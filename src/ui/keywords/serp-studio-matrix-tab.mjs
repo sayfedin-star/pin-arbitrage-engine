@@ -42,15 +42,21 @@ export function renderSerpStudioMatrixTab() {
             <div class="w-10 h-10 rounded-xl kw-p mx-auto flex items-center justify-center">
               ${renderIcon('search', 'w-5 h-5')}
             </div>
-            <h3 class="text-sm font-semibold kw-i capitalize" x-text="serpScope === 'newborn' ? ('No Newborn Pins for &quot;' + decodeText(selectedKeyword?.keyword || activeKeywordQuery) + '&quot;') : ('No Snapshots for &quot;' + decodeText(selectedKeyword?.keyword || activeKeywordQuery) + '&quot;')"></h3>
-            <p class="text-xs kw-m" x-text="serpScope === 'newborn' ? 'Adjust the window or stage filter, or launch a background extraction to surface fresh breakout pins.' : 'Queue a background fleet sync to index organic SERP pins for this keyword.'"></p>
-            <template x-if="serpScope === 'newborn'">
+            <h3 class="text-sm font-semibold kw-i capitalize" x-text="hasActiveSerpMatrixFilters() ? 'No Pins Match Active Filters' : (serpScope === 'newborn' ? ('No Newborn Pins for &quot;' + decodeText(selectedKeyword?.keyword || activeKeywordQuery) + '&quot;') : (serpScope === 'displaced' ? ('No Displaced Pins for &quot;' + decodeText(selectedKeyword?.keyword || activeKeywordQuery) + '&quot;') : ('No Snapshots for &quot;' + decodeText(selectedKeyword?.keyword || activeKeywordQuery) + '&quot;')))"></h3>
+            <p class="text-xs kw-m" x-text="hasActiveSerpMatrixFilters() ? 'Clear or adjust the search, format, tag, domain, or creator filters to view matching pins.' : (serpScope === 'newborn' ? 'Adjust the window or stage filter, or launch a background extraction to surface fresh breakout pins.' : 'Queue a background fleet sync to index organic SERP pins for this keyword.')"></p>
+            <template x-if="hasActiveSerpMatrixFilters()">
+              <button type="button" @click="resetSerpMatrixFilters()" class="px-4 py-2 rounded-xl text-xs font-semibold kw-btn inline-flex items-center gap-2 mx-auto kw-rf">
+                ${renderIcon('x', 'w-3.5 h-3.5')}
+                <span>Reset Filters</span>
+              </button>
+            </template>
+            <template x-if="!hasActiveSerpMatrixFilters() && serpScope === 'newborn'">
               <button type="button" @click="triggerKeywordNewbornExtract()" :disabled="isExtractingNewborn || !selectedKeyword?.id" class="px-4 py-2 rounded-xl text-xs font-semibold kw-pri inline-flex items-center gap-2 mx-auto disabled:opacity-50 kw-rf">
                 ${renderIcon('sprout', 'w-3.5 h-3.5')}
                 <span x-text="isExtractingNewborn ? 'Queueing...' : 'Extract Newborn'">Extract Newborn</span>
               </button>
             </template>
-            <template x-if="serpScope !== 'newborn'">
+            <template x-if="!hasActiveSerpMatrixFilters() && serpScope !== 'newborn'">
               <button type="button" @click="rescanActiveKeyword(true)" class="px-4 py-2 rounded-xl text-xs font-semibold kw-pri inline-flex items-center gap-2 mx-auto kw-rf">
                 ${renderIcon('refresh-cw', 'w-3.5 h-3.5')}
                 <span x-text="'Sync Top ' + effectiveSerpTopN + ' Pins'">Sync Pins</span>

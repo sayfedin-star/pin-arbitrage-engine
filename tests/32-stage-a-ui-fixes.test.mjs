@@ -99,13 +99,13 @@ describe('32. Stage A UI Fixes — F-04 Sparklines Batching & F-05 SERP/Dashboar
   it('F-05: clamps effectivePinPage & effectiveDashboardPage across range, indices, and pills, and binds page=1 resets', () => {
     const html = getKeywordsPageHtml();
     for (const needle of [
-      'x-model="pinSearch" @input="pinPage = 1"',
-      "@click=\"pinSearch = ''; pinPage = 1\"",
-      'x-model="formatFilter" @change="pinPage = 1"',
-      'x-model="pinSort" @change="pinPage = 1"',
+      'x-model="pinSearch" @input="onSerpMatrixFilterChange({ debounce: true })"',
+      "@click=\"pinSearch = ''; onSerpMatrixFilterChange()\"",
+      'x-model="formatFilter" @change="onSerpMatrixFilterChange()"',
+      'x-model="pinSort" @change="onSerpMatrixFilterChange()"',
       'x-model.number="pinPageSize" @change="onPinPageSizeChange()"',
-      'x-model="dashboardSearch" @input="dashboardPage = 1"',
-      'x-model="dashboardPageSize" @change="dashboardPage = 1"'
+      'x-model="dashboardSearch" @input="onDashboardSearchInput()"',
+      'x-model="dashboardPageSize" @change="onDashboardFilterChange()"'
     ]) {
       assert.ok(html.includes(needle), `Missing reset binding: ${needle}`);
     }

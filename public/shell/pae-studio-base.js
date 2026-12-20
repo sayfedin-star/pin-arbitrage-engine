@@ -13,9 +13,7 @@
   var win = typeof globalScope !== 'undefined' ? globalScope : (typeof window !== 'undefined' ? window : null);
   if (!win) return;
 
-  function getDoc(overrideDoc) { return overrideDoc || (win && win.document) || (typeof document !== 'undefined' ? document : null); }
   function scheduleStudioIconRefresh(ctx) { if (win.PAE && typeof win.PAE.scheduleIconRefresh === 'function') win.PAE.scheduleIconRefresh(ctx); }
-  function isHttpUrl(url) { return typeof url === 'string' && /^https?:\/\//i.test(url); }
   function decodeEntityText(val) {
     if (val === null || val === undefined) return '';
     return (win.PAE && typeof win.PAE.decodeHtmlEntities === 'function') ? win.PAE.decodeHtmlEntities(String(val)) : String(val);
@@ -26,41 +24,8 @@
   function apiJson(url, opts) { return win.PAE.apiJson(url, opts); }
   function requestJson(url, opts) { return win.PAE.requestJson(url, opts); }
   function buildQueryUrl(basePath, params, opts) { return win.PAE.buildQueryUrl(basePath, params, opts); }
-
-  function triggerDownloadAnchor(doc, href, downloadName) {
-    var link = doc.createElement('a');
-    link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer';
-    if (downloadName) link.download = downloadName;
-    doc.body.appendChild(link);
-    if (typeof link.click === 'function') link.click();
-    if (typeof doc.body.removeChild === 'function') doc.body.removeChild(link);
-  }
-
   function downloadHdAsset(pinOrUrl, pinIdOrOpts, maybeOpts) {
-    var opts = {}, rawUrl = '', pinId = '';
-    if (pinOrUrl && typeof pinOrUrl === 'object') {
-      rawUrl = pinOrUrl.image_hd_url || pinOrUrl.image_large_url || pinOrUrl.image_url || pinOrUrl.url || '';
-      pinId = pinOrUrl.pin_id || pinOrUrl.id || '';
-      opts = (pinIdOrOpts && typeof pinIdOrOpts === 'object') ? pinIdOrOpts : (maybeOpts || {});
-    } else {
-      rawUrl = typeof pinOrUrl === 'string' ? pinOrUrl : '';
-      if (pinIdOrOpts && typeof pinIdOrOpts === 'object') { opts = pinIdOrOpts; pinId = opts.pinId || ''; }
-      else { pinId = pinIdOrOpts || ''; opts = (maybeOpts && typeof maybeOpts === 'object') ? maybeOpts : {}; }
-    }
-    if (opts.pinId) pinId = opts.pinId;
-    var notifyErr = function(msg) { if (opts.notifyOnError && win.PAE && typeof win.PAE.toast === 'function') win.PAE.toast(msg, 'error'); };
-    if (!rawUrl) { notifyErr('No image asset URL available for this pin.'); return false; }
-    var pae = win.PAE || {};
-    var safeUrlFn = typeof pae.safeUrl === 'function' ? pae.safeUrl : function() { return '#'; };
-    var resolveLossless = typeof pae.resolveLosslessImageUrl === 'function' ? pae.resolveLosslessImageUrl : function() { return ''; };
-    var resolveHd = typeof pae.resolveHdImageUrl === 'function' ? pae.resolveHdImageUrl : function() { return ''; };
-    var safeOriginal = safeUrlFn(resolveLossless(rawUrl)), safeHd = safeUrlFn(resolveHd(rawUrl));
-    var targetUrl = isHttpUrl(safeOriginal) ? safeOriginal : (isHttpUrl(safeHd) ? safeHd : '');
-    if (!targetUrl) { notifyErr('Asset URL is invalid or unsafe to download.'); return false; }
-    var doc = getDoc(opts.doc);
-    if (!doc || !doc.body || typeof doc.createElement !== 'function') return false;
-    try { triggerDownloadAnchor(doc, targetUrl, 'pin_' + (pinId || 'hd') + '_asset.jpg'); return true; }
-    catch (_) { if (isHttpUrl(safeHd)) { triggerDownloadAnchor(doc, safeHd, ''); return true; } notifyErr('Could not trigger HD asset download.'); return false; }
+    return (win.PAE && typeof win.PAE.downloadHdAsset === 'function') ? win.PAE.downloadHdAsset(pinOrUrl, pinIdOrOpts, maybeOpts) : false;
   }
 
   function makeRequestGate() {
@@ -192,8 +157,18 @@
       paeIconHref: paeCall('paeIconHref', '/vendor/pae-icons.svg#icon-circle'),
       getWorkspaceEpoch: paeCall('getWorkspaceEpoch', 1),
       paePaginateList: paeCall('paginateStudioList', { items: [], page: 1, pageSize: 10, total: 0, totalPages: 1, rangeText: '' }),
-      paeCopyText: function(text, label) { return win.PAE.copyToClipboard(text, label, toastFn); },
-      isOrganicDomain: paeCall('isOrganicDomain', false), toast: toastFn, decodeText: decodeEntityText
+      paeCopyText: function(text, labelOrOpts) {
+        if (!win.PAE || typeof win.PAE.copyToClipboard !== 'function') return Promise.resolve(false);
+        var cpOpts = (labelOrOpts && typeof labelOrOpts === 'object')
+          ? labelOrOpts
+          : (labelOrOpts === false
+            ? { toast: false }
+            : { toast: true, successMessage: (typeof labelOrOpts === 'string' && labelOrOpts) ? (/^copied\b/i.test(labelOrOpts) ? labelOrOpts : (labelOrOpts + ' copied.')) : 'Copied to clipboard.' });
+        return win.PAE.copyToClipboard(text, cpOpts);
+      },
+      isOrganicDomain: paeCall('isOrganicDomain', false),
+      isPinterestInternalDomain: paeCall('isPinterestInternalDomain', false),
+      toast: toastFn, decodeText: decodeEntityText
     };
     for (var bi = 0; bi < PAE_BRIDGE_SPECS.length; bi++) baseMethods[PAE_BRIDGE_SPECS[bi][0]] = paeCall(PAE_BRIDGE_SPECS[bi][2] || PAE_BRIDGE_SPECS[bi][0], PAE_BRIDGE_SPECS[bi][1]);
     for (var di = 0; di < DASH_FNS.length; di++) baseMethods[DASH_FNS[di]] = paeCall(DASH_FNS[di], '\u2014');
@@ -242,7 +217,7 @@
       return avail;
     };
 
-    async function fetchVisualFeed(ctx, url, fallbackErrorMsg, isBoard) {
+    async function fetchVisualFeed(ctx, url, fallbackErrorMsg, isBoard, boardFallback) {
       var req = feedGate.next();
       ctx.visualFeedError = ''; ctx.visualFeedPins = []; ctx.visualFeedTrackBusy = {};
       ctx.isVisualFeedLoading = true; ctx.isVisualFeedModalOpen = true;
@@ -251,14 +226,9 @@
       if (res.aborted || !req.isCurrent()) return;
       var data = res.data;
       if (res.ok) {
-        var seenPinIds = new Set();
-        ctx.visualFeedPins = (Array.isArray(data.pins) ? data.pins : []).filter(function(p) {
-          var pid = String((p && (p.id || p.pin_id)) || '').trim();
-          if (!pid) return true;
-          if (seenPinIds.has(pid)) return false;
-          seenPinIds.add(pid);
-          return true;
-        });
+        ctx.visualFeedPins = (win.PAE && typeof win.PAE.dedupeVisualFeedPins === 'function')
+          ? win.PAE.dedupeVisualFeedPins(data.pins)
+          : (Array.isArray(data.pins) ? data.pins : []);
         var isPers = Boolean(data.is_personal_account), srcUser = data.creator || data.user || null;
         if (srcUser || data.is_personal_account !== undefined) {
           ctx.visualFeedUser = Object.assign({}, ctx.visualFeedUser || {}, srcUser || {}, {
@@ -266,15 +236,10 @@
             image_medium_url: (srcUser && (srcUser.image_xlarge_url || srcUser.image_medium_url || srcUser.image_small_url || srcUser.avatar_url)) || (ctx.visualFeedUser && ctx.visualFeedUser.image_medium_url) || ''
           }, data.is_personal_account !== undefined ? { is_personal_account: isPers, account_classification: data.account_classification || (isPers ? 'personal' : '') } : {});
         }
-        var compId = data.competitor_id || (srcUser && (srcUser.competitor_id || srcUser.id)) || null;
-        var isEnrolled = Boolean(!isPers && (data.is_enrolled_competitor || (compId && data.is_tracked_in_workspace !== false)));
-        ctx.visualFeedMeta = {
-          competitor_id: compId, is_tracked_in_workspace: Boolean(data.is_tracked_in_workspace),
-          is_enrolled_competitor: isEnrolled, preview_only: Boolean(data.preview_only),
-          is_personal_account: isPers, account_classification: data.account_classification || (isPers ? 'personal' : ''),
-          can_track_creator: Boolean(!isPers && !isEnrolled && data.can_track_creator),
-          can_track_pins: Boolean(!isPers && (data.can_track_pins === true || isEnrolled))
-        };
+        var metaFb = Object.assign({ isBoard: Boolean(isBoard) }, boardFallback || {});
+        ctx.visualFeedMeta = (win.PAE && typeof win.PAE.normalizeVisualFeedMeta === 'function')
+          ? win.PAE.normalizeVisualFeedMeta(data, metaFb)
+          : defaultFeedMeta();
         if (isBoard && data.board && data.board.name) ctx.boardFeedModalTitle = decodeEntityText(data.board.name);
         var availFolders = syncTrackFolder(ctx);
         if (ctx.visualFeedMeta.can_track_creator && !availFolders.length && !ctx._visualFeedFoldersFetched) {
@@ -333,7 +298,12 @@
         this.visualFeedUser = { username: cleanUser, full_name: (creatorObj && creatorObj.display_name) ? decodeEntityText(creatorObj.display_name) : ('@' + cleanUser), image_medium_url: (creatorObj && creatorObj.avatar_url) || '' };
         this.boardFeedModalTitle = decodeEntityText(title);
         var url = buildQueryUrl('/api/creators/' + encodeURIComponent(cleanUser) + '/boards/' + encodeURIComponent(cleanBoardId) + '/latest-pins', { slug: slug });
-        await fetchVisualFeed(this, url, 'Could not load board visual feed.', true);
+        var fbCompId = (isObj && usernameOrBoard.competitor_id) || (creatorObj && (creatorObj.competitor_id || creatorObj.id)) || null;
+        var hasFullSweep = Boolean(this.activeCreatorDetail && this.activeCreatorDetail.has_full_sweep === true);
+        await fetchVisualFeed(this, url, 'Could not load board visual feed.', true, {
+          competitorId: fbCompId,
+          isEnrolled: Boolean(fbCompId && (hasFullSweep || !this.activeCreatorDetail))
+        });
       },
 
       toggleQuickPeekPinTrack: async function(pin) {
@@ -378,6 +348,20 @@
           var data = res.data;
           var compId = (data.competitor && data.competitor.id) || data.competitor_id || data.id || meta.competitor_id || null;
           this.visualFeedMeta = Object.assign({}, meta, { competitor_id: compId, is_tracked_in_workspace: true, is_enrolled_competitor: true, preview_only: false, can_track_creator: false, can_track_pins: true });
+          if (fid > 0 && win.PAE && typeof win.PAE.emitCampaignCountsUpdated === 'function') {
+            win.PAE.emitCampaignCountsUpdated({ folder_id: fid, action: 'creator_enrolled', username: this.visualFeedUsername, competitor_id: compId });
+          }
+          var trackedDetail = { username: this.visualFeedUsername, folder_id: fid, competitor_id: compId, data: data };
+          if (typeof opts.onCreatorTracked === 'function') {
+            try { opts.onCreatorTracked.call(this, trackedDetail); } catch (_) {}
+          } else if (typeof this.onCreatorTracked === 'function') {
+            try { this.onCreatorTracked(trackedDetail); } catch (_) {}
+          } else if (typeof this.fetchCreators === 'function') {
+            try { var p = this.fetchCreators(); if (p && typeof p.catch === 'function') p.catch(function() {}); } catch (_) {}
+          }
+          if (typeof this.markCreatorEnrolled === 'function') {
+            try { this.markCreatorEnrolled(this.visualFeedUsername); } catch (_) {}
+          }
           notify(this, 'Enrolled @' + this.visualFeedUsername + ' — per-pin tracking unlocked.', 'success');
           scheduleStudioIconRefresh(this);
           return true;
@@ -391,23 +375,9 @@
     };
   }
 
-  async function runCampaignHeaderAction(state, kind, fid, nbDisabled, toastFn) {
-    if (!fid || !state) return;
-    var isHunt = kind === 'hunt';
-    var toast = function(m, t) { if (typeof toastFn === 'function') toastFn(m, t); else if (win.PAE && typeof win.PAE.toast === 'function') win.PAE.toast(m, t); };
-    if (isHunt && nbDisabled) { toast('Newborn discovery crawl is disabled for this campaign. Enable it in Campaign Settings to run a hunt.', 'warning'); return; }
-    if ((isHunt && state.hdrHunting) || (!isHunt && state.hdrAuditing)) return;
-    if (isHunt) state.hdrHunting = true; else state.hdrAuditing = true;
-    var res = await apiJson('/api/folders/' + encodeURIComponent(fid) + (isHunt ? '/newborn-hunt' : '/dispatch-audit'), { method: 'POST', json: {} });
-    if (isHunt) state.hdrHunting = false; else state.hdrAuditing = false;
-    if (res.ok || res.status === 202) toast((res.data && res.data.message) || (isHunt ? 'Newborn hunt queued for this campaign' : 'Fleet audit dispatched for this campaign'), 'success');
-    else toast(res.error || ('Request failed (HTTP ' + res.status + ')'), res.status === 409 ? 'warning' : 'error');
-  }
-
   win.PAE = Object.assign({}, win.PAE || {}, {
     createStudioBaseMethods: createStudioBaseMethods, createVisualFeedMixin: createVisualFeedMixin,
-    downloadHdAsset: downloadHdAsset, resolveBootstrapFolder: resolveBootstrapFolder,
-    isCampaignNewbornDisabled: isCampaignNewbornDisabled, confirmDeleteFolder: confirmDeleteFolderWithInvalidation,
-    runCampaignHeaderAction: runCampaignHeaderAction
+    resolveBootstrapFolder: resolveBootstrapFolder,
+    isCampaignNewbornDisabled: isCampaignNewbornDisabled, confirmDeleteFolder: confirmDeleteFolderWithInvalidation
   });
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this));

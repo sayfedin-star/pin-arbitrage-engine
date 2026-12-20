@@ -126,8 +126,10 @@ export function getAppSidebarClientScriptCode() {
 
               if (Array.isArray(res.keywords) && res.keywords.length > 0) {
                 var kwItems = res.keywords.map(function(k) {
-                  var hasVol = k.search_volume != null && k.search_volume !== '' && isFinite(Number(k.search_volume));
-                  var volText = hasVol ? (paeCompactMetric(Number(k.search_volume)) + ' vol') : '— vol';
+                  var fmtVol = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatKeywordSearchVolume === 'function')
+                    ? window.PAE.formatKeywordSearchVolume(k.search_volume)
+                    : (Number(k.search_volume) > 0 ? paeCompactMetric(Number(k.search_volume)) : '—');
+                  var volText = (fmtVol && fmtVol !== '—') ? (paeCompactMetric(Number(k.search_volume)) + ' vol') : '—';
                   var pins = Number(k.active_pin_count || 0);
                   var kwHref = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.keywordHref === 'function')
                     ? window.PAE.keywordHref(k.slug || k.canonical_keyword || k.keyword || '')
@@ -301,7 +303,7 @@ export function getAppSidebarClientScriptCode() {
                 var activeWsId = this.getCmdWorkspaceId();
                 var fetchOpts = { headers: { Accept: 'application/json' } };
                 if (controller) fetchOpts.signal = controller.signal;
-                var res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/search/autocomplete?q=' + encodeURIComponent(q) + '&limit=5', fetchOpts);
+                var res = await ((window.PAE && window.PAE.apiFetch) || window.apiFetch)('/api/search/autocomplete?q=' + encodeURIComponent(q) + '&limit=5', fetchOpts);
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 var data = await res.json();
                 if (seq !== this._cmdSeq || this.cmdTrimmed.toLowerCase() !== q.toLowerCase()) return;

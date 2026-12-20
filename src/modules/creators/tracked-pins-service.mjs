@@ -16,6 +16,10 @@ import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { buildCreatorPinVelocityGateCtesSql, creatorHasFullSweepModeSql } from './creator-velocity-anchor-sql.mjs';
 import {
+  CREATOR_PLACEHOLDER_HANDLES,
+  resolveCreatorVerifiedDomainsFromDb
+} from './creator-verified-domains-sql.mjs';
+import {
   enrollCreatorTrackedPinsByIds,
   removeCreatorTrackedPins,
   listCreatorTrackedPins
@@ -53,9 +57,14 @@ async function resolveCreatorTarget(sql, { competitorId = null, username = '' } 
   if (!resolvedId) {
     return { competitorId: null, username: '' };
   }
-  const [row] = await sql`SELECT username FROM public.competitor_profiles WHERE id = ${resolvedId} LIMIT 1;`;
+  const [row] = await sql`SELECT username, website_url, metadata FROM public.competitor_profiles WHERE id = ${resolvedId} LIMIT 1;`;
   const resolvedUser = normalizePinterestUsername(row?.username || cleanUser);
-  return { competitorId: Number(resolvedId), username: resolvedUser };
+  return {
+    competitorId: Number(resolvedId),
+    username: resolvedUser,
+    websiteUrl: row?.website_url || '',
+    metadata: row?.metadata || {}
+  };
 }
 
 /**
@@ -113,6 +122,8 @@ export async function bulkEnrollTrackedPins(
     pinIds = [],
     action = 'enroll',
     filters = {},
+    includeCurators = false,
+    scope = '',
     enrollmentSource = 'manual_filter',
     sourceFolderId = null,
     fetchPinsBatchFromPidgetsFn = undefined
@@ -194,6 +205,27 @@ export async function bulkEnrollTrackedPins(
   const rawQuery = toSafePrimitiveString(f.q ?? f.search).trim();
   const searchPattern = rawQuery ? `%${escapeSqlWildcards(rawQuery.toLowerCase())}%` : null;
   const normCreator = target.username;
+  const cleanScope = toSafePrimitiveString(scope || f.scope).trim().toLowerCase();
+  const wantCurators = Boolean(
+    includeCurators === true || includeCurators === 'true'
+    || f.include_curators === true || f.include_curators === 'true'
+    || cleanScope === 'ecosystem' || cleanScope === 'all'
+  );
+  let safeVerifiedDomains = [];
+  let safeBrandAliases = [];
+  if (wantCurators) {
+    const verifiedInfo = await resolveCreatorVerifiedDomainsFromDb(sql, {
+      compId: target.competitorId,
+      username: normCreator,
+      websiteUrl: target.websiteUrl || '',
+      metadata: target.metadata || {},
+      wid,
+      effectiveFullSweep: true
+    });
+    safeVerifiedDomains = Array.isArray(verifiedInfo?.verifiedDomains) ? verifiedInfo.verifiedDomains : [];
+    safeBrandAliases = Array.isArray(verifiedInfo?.brandPreviewAliases) ? verifiedInfo.brandPreviewAliases : [];
+  }
+  const matchCuratorsOnDomains = wantCurators && safeVerifiedDomains.length > 0;
 
   const rows = await runInTx(sql, async (tx) => {
     const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(tx, { wid, pinIdsCteName: 'candidate_pins' });
@@ -234,8 +266,20 @@ export async function bulkEnrollTrackedPins(
         AND (
           (tc.has_full_sweep = TRUE AND cbp.competitor_id = tc.id)
           OR (
-            ${normCreator}::text <> ''
-            AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normCreator}
+            (
+              (
+                ${normCreator}::text <> ''
+                AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normCreator}
+              )
+              OR (
+                ${matchCuratorsOnDomains} = TRUE
+                AND ump.clean_domain IS NOT NULL
+                AND ump.clean_domain <> ''
+                AND ump.clean_domain = ANY(${safeVerifiedDomains}::text[])
+                AND NOT (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${CREATOR_PLACEHOLDER_HANDLES}::text[]))
+                AND NOT (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${safeBrandAliases}::text[]))
+              )
+            )
             AND (
               EXISTS (
                 SELECT 1 FROM keyword_serp_positions ksp

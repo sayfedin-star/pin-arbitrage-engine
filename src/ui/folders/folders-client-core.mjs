@@ -43,7 +43,7 @@ export function getFoldersClientCoreMembers() {
           const reqOpts = { method: opts.method || 'GET', headers };
           if (opts.signal) reqOpts.signal = opts.signal;
           if (opts.json !== undefined) { headers['Content-Type'] = 'application/json'; reqOpts.body = JSON.stringify(opts.json); }
-          const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(url, reqOpts);
+          const res = await (window.PAE?.apiFetch || window.apiFetch)(url, reqOpts);
           const data = await res.json().catch(() => ({}));
           const ok = Boolean(res && res.ok && data && data.success !== false);
           return { ok, status: res ? res.status : 0, data, error: ok ? '' : (data.message || data.error || ('HTTP ' + (res ? res.status : 'ERR'))) };
@@ -156,9 +156,9 @@ export function getFoldersClientCoreMembers() {
         _applyActiveFolderMetadata(fetched) {
           if (!fetched || typeof fetched !== 'object') return;
           this.activeFolder = this.activeFolder ? { ...this.activeFolder, ...fetched } : { ...fetched };
-          if (fetched.promoted_ads_count != null && this.promotedAdsLoaded && !this.promotedAdsFilter?.activeOnly) this.promotedAdsTotal = Number(fetched.promoted_ads_count);
+          if (fetched.promoted_ads_count != null && this.promotedAdsTotal == null && !this.promotedAdsFilter?.activeOnly) this.promotedAdsTotal = Number(fetched.promoted_ads_count);
           const taxCount = fetched.taxonomy_terms_count ?? fetched.campaign_total_unique_slugs;
-          if (taxCount != null && Number(taxCount) > 0) this.campTaxTotalUniqueSlugs = Number(taxCount);
+          if (taxCount != null && Number(taxCount) > 0 && !this.campTaxLoaded) this.campTaxTotalUniqueSlugs = Number(taxCount);
           if (fetched.pin_graph_seeds_count != null && !this.pinGraphSeedsLoaded) this.pinGraphSeedsCount = Number(fetched.pin_graph_seeds_count);
           this.syncFolderSettingsFromActive();
         },
@@ -244,11 +244,11 @@ export function getFoldersClientCoreMembers() {
               await this.loadActiveFolder(false);
             } else {
               const bootTasks = [this.loadActiveFolder(false)];
-              if (this.currentRoom === 'settings') { bootTasks.push(this.fetchWorkspaceSettingsDefaults()); bootTasks.push(this.loadPruneKeywords(false)); }
+              if (this.currentRoom === 'settings') bootTasks.push(this.fetchWorkspaceSettingsDefaults(), this.loadPruneKeywords(false));
+              else if (this.currentRoom === 'promoted') bootTasks.push(this.loadPromotedAds(true));
+              else if (this.currentRoom === 'taxonomy') bootTasks.push(this.taxStudioLoad(this.taxStudioSurface || 'all', { refresh: false }));
               await Promise.all(bootTasks);
               this.syncFolderSettingsFromActive();
-              if (this.currentRoom === 'promoted') await this.loadPromotedAds(true);
-              else if (this.currentRoom === 'taxonomy') await this.taxStudioLoad(this.taxStudioSurface || 'all', { refresh: false });
             }
           } else {
             await this.loadFolders();

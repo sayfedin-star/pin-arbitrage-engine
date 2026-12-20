@@ -251,6 +251,7 @@ function formatPinSummary(p) {
     ...(discoverySurface ? { discovery_surface: discoverySurface } : {}),
     ...(typeof p.has_creator_studio === 'boolean' ? { has_creator_studio: p.has_creator_studio } : {}),
     ...(p.profile_status ? { profile_status: p.profile_status } : {}),
+    is_watchlisted: Boolean(p.is_watchlisted),
     ...(isVaultSurge ? { is_vault_surge: true } : {}),
     ...(isDisplaced ? { is_displaced: true } : {}),
     ...(overlapCount > 1 ? { overlap_count: overlapCount } : {}),

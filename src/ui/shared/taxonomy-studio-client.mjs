@@ -106,7 +106,7 @@ export function getTaxonomyStudioClientMembers({ context = 'campaign' } = {}) {
         _taxStudioApiUrl(path) { return typeof this.getApiUrl === 'function' ? this.getApiUrl(path) : path; },
 
         _taxStudioFetch(url, opts = {}) {
-          const fn = window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch;
+          const fn = window.PAE?.apiFetch || window.apiFetch;
           return fn(this._taxStudioApiUrl(url), opts);
         },
 
@@ -277,6 +277,12 @@ ${getTaxonomyStudioInspectorClientMembers()},
               : await this._taxStudioFetch('/api/workspaces/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taxonomy_scope_include_related: next }) });
             const data = await res.json().catch(() => ({}));
             if (!res.ok || data.success === false) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+            if (fid) {
+              if (data.folder && typeof data.folder === 'object') this.activeFolder = this.activeFolder ? { ...this.activeFolder, ...data.folder } : data.folder;
+              else if (this.activeFolder && typeof this.activeFolder === 'object') this.activeFolder = { ...this.activeFolder, taxonomy_scope_include_related: next };
+              if (typeof this.syncFolderSettingsFromActive === 'function') this.syncFolderSettingsFromActive();
+            }
+            window.PAE?.invalidateBootstrap?.(fid ? 'folders' : 'workspace_settings');
           } catch (err) {
             this.taxStudioIncludeRelated = prev;
             this.taxStudioSurface = prevSurf;
@@ -287,21 +293,30 @@ ${getTaxonomyStudioInspectorClientMembers()},
           if (this.taxStudioInspector?.active) await this.taxStudioLoadPins({ resetPage: true });
         },
 
-        async taxStudioTrackTerm(rawTerm) {
+        async _taxStudioSubmitKeyword(rawTerm, folderId, successLabel, failLabel, refreshFolders = false) {
           const term = this.decodeText(rawTerm || '').trim();
           if (!term || this.taxStudioActionBusy) return;
           this.taxStudioActionBusy = true;
           try {
+            const fid = Number(folderId || 0) || null;
             const res = await this._taxStudioFetch('/api/keywords/intake', {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ keywords: [term], folder_id: this.activeFolderId ? Number(this.activeFolderId) : null })
+              body: JSON.stringify({ keywords: [term], folder_id: fid })
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok || data.success === false) throw new Error(data.message || data.error || ('HTTP ' + res.status));
-            this.showToast('Tracked keyword "' + term + '"', 'success');
+            this.showToast(successLabel.replace('%s', term), 'success');
+            window.PAE?.invalidateBootstrap?.('folders');
+            if (fid) window.PAE?.emitCampaignCountsUpdated?.({ folder_id: fid, ...(data?.folder ? { folder: data.folder } : {}), refresh: true });
             if (typeof this.fetchKeywords === 'function') this.fetchKeywords(true).catch(() => {});
+            if (refreshFolders && typeof this.fetchFolders === 'function') this.fetchFolders().catch(() => {});
             if (typeof this.loadActiveFolder === 'function') this.loadActiveFolder(false).catch(() => {});
-          } catch (err) { this.showToast('Track keyword failed: ' + err.message, 'error'); } finally { this.taxStudioActionBusy = false; }
+          } catch (err) { this.showToast(failLabel + ': ' + err.message, 'error'); } finally { this.taxStudioActionBusy = false; }
+        },
+
+        async taxStudioTrackTerm(rawTerm) {
+          const folderId = Number(this.activeFolderId || this.taxStudioTargetFolderId || 0) || null;
+          return this._taxStudioSubmitKeyword(rawTerm, folderId, 'Tracked keyword "%s"', 'Track keyword failed', false);
         },
 
         async taxStudioAddToCampaign(rawTerm) {
@@ -309,19 +324,7 @@ ${getTaxonomyStudioInspectorClientMembers()},
           if (!term || this.taxStudioActionBusy) return;
           const folderId = Number(this.activeFolderId || this.taxStudioTargetFolderId || 0);
           if (!folderId) { this.showToast('Select or create a campaign first.', 'warning'); return; }
-          this.taxStudioActionBusy = true;
-          try {
-            const res = await this._taxStudioFetch('/api/keywords/intake', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ keywords: [term], folder_id: folderId })
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok || data.success === false) throw new Error(data.message || data.error || ('HTTP ' + res.status));
-            this.showToast('Added "' + term + '" to campaign', 'success');
-            if (typeof this.fetchKeywords === 'function') this.fetchKeywords(true).catch(() => {});
-            if (typeof this.fetchFolders === 'function') this.fetchFolders().catch(() => {});
-            if (typeof this.loadActiveFolder === 'function') this.loadActiveFolder(false).catch(() => {});
-          } catch (err) { this.showToast('Add to campaign failed: ' + err.message, 'error'); } finally { this.taxStudioActionBusy = false; }
+          return this._taxStudioSubmitKeyword(term, folderId, 'Added "%s" to campaign', 'Add to campaign failed', true);
         },
 
         async taxStudioTriggerSync(forceRefresh = false) {

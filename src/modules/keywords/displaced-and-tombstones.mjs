@@ -102,7 +102,11 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
   const kid = Number(keywordId);
   if (!kid) throw new Error('Valid keyword ID is required');
 
-  const { limit = 10, offset = 0, status = 'ALL', filter = 'all', vault_filter = null, workspaceId = null, skipOwnershipCheck = false } = options;
+  const {
+    limit = 10, offset = 0, status = 'ALL', filter = 'all', vault_filter = null,
+    q = '', format = 'ALL', sort = '', tag = '', domain = '', creator = '',
+    workspaceId = null, skipOwnershipCheck = false
+  } = options;
   if (!skipOwnershipCheck && workspaceId !== null && workspaceId !== undefined) {
     await assertKeywordInWorkspace(sql, kid, workspaceId);
   }
@@ -119,6 +123,43 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
   }
   const lim = Math.min(500, Math.max(1, Number(limit) || 10));
   const off = Math.max(0, Number(offset) || 0);
+  const qClean = String(q || '').trim().toLowerCase();
+  const qPat = qClean ? `%${qClean.replace(/[\\%_]/g, '\\$&')}%` : null;
+  const domClean = String(domain || '').trim().toLowerCase().replace(/^www\./, '');
+  const creatorClean = String(creator || '').replace(/^@+/, '').trim().toLowerCase();
+  const tagList = String(tag || '').split(/[|,]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const fmtRaw = String(format || 'ALL').trim().toUpperCase();
+  const fmtClean = ['STANDARD IMAGE', 'VIDEO PIN', 'IDEA PIN', 'PRODUCT PIN', 'CAROUSEL'].includes(fmtRaw) ? fmtRaw : 'ALL';
+  const sortRaw = String(sort || '').trim().toLowerCase();
+  const sortClean = ['rank', 'velocity', 'saves', 'age', 'vacuum'].includes(sortRaw) ? sortRaw : 'vacuum';
+  const hasResFilter = Boolean(qPat || domClean || creatorClean || tagList.length > 0 || fmtClean !== 'ALL');
+  const unresExcluded = Boolean(tagList.length > 0 || (fmtClean !== 'ALL' && fmtClean !== 'STANDARD IMAGE'));
+  const qResSql = qPat ? sql`AND (LOWER(COALESCE(ump.title,'')) LIKE ${qPat} ESCAPE '\\' OR LOWER(COALESCE(ump.clean_domain,'')) LIKE ${qPat} ESCAPE '\\' OR LOWER(COALESCE(ump.board_name,'')) LIKE ${qPat} ESCAPE '\\' OR LOWER(COALESCE(ump.creator_username,'')) LIKE ${qPat} ESCAPE '\\' OR LOWER(COALESCE(ump.metadata->'pinner'->>'full_name','')) LIKE ${qPat} ESCAPE '\\' OR ksp.pin_id::text LIKE ${qPat} ESCAPE '\\')` : sql``;
+  const domResSql = domClean ? sql`AND REGEXP_REPLACE(LOWER(COALESCE(ump.clean_domain,'')), '^www\\.', '') = ${domClean}` : sql``;
+  const creResSql = creatorClean ? sql`AND (LOWER(REGEXP_REPLACE(COALESCE(ump.creator_username,''), '^@+', '')) = ${creatorClean} OR LOWER(COALESCE(ump.metadata->'pinner'->>'full_name','')) = ${creatorClean})` : sql``;
+  const tagResSql = tagList.length > 0 ? sql`AND NOT EXISTS (SELECT 1 FROM UNNEST(${tagList}::text[]) req(t) WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(ump.visual_annotations,'[]'::jsonb)) va WHERE LOWER(COALESCE(va->>'name', va->>'label', va->>'tag', TRIM(BOTH '"' FROM va::text))) = req.t))` : sql``;
+  const fmtResSql = fmtClean === 'VIDEO PIN' ? sql`AND ump.is_video = TRUE`
+    : (fmtClean === 'PRODUCT PIN' ? sql`AND ump.is_product = TRUE`
+      : (fmtClean === 'CAROUSEL' ? sql`AND (COALESCE((ump.metadata->>'is_carousel')::boolean, FALSE) = TRUE OR LOWER(COALESCE(ump.creation_method,'')) LIKE '%carousel%')`
+        : (fmtClean === 'IDEA PIN' ? sql`AND ump.is_linkless = TRUE AND (LOWER(COALESCE(ump.creation_method,'')) IN ('idea_pin','story_pin') OR UPPER(COALESCE(ump.metadata->>'format','')) = 'IDEA PIN')`
+          : (fmtClean === 'STANDARD IMAGE' ? sql`AND COALESCE(ump.is_video, FALSE) = FALSE AND COALESCE(ump.is_product, FALSE) = FALSE` : sql``))));
+  const resJoinUmpSql = (hasResFilter || sortClean === 'saves' || sortClean === 'age') ? sql`JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id` : sql``;
+  const resCteOrderSql = sortClean === 'saves' ? sql`ORDER BY ump.save_count DESC NULLS LAST, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) ASC NULLS LAST LIMIT ${lim} OFFSET ${off}`
+    : (sortClean === 'age' ? sql`ORDER BY ump.created_at_pinterest DESC NULLS LAST, ksp.displaced_date DESC NULLS LAST LIMIT ${lim} OFFSET ${off}`
+      : (sortClean === 'rank' ? sql`ORDER BY LEAST(COALESCE(ksp.last_known_rank, 999), COALESCE(ksp.last_known_guest_rank, 999)) ASC, ksp.vacuum_opportunity_score DESC NULLS LAST LIMIT ${lim} OFFSET ${off}`
+        : (sortClean === 'velocity' ? sql`` : sql`ORDER BY ksp.vacuum_opportunity_score DESC NULLS LAST, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) ASC NULLS LAST LIMIT ${lim} OFFSET ${off}`)));
+  const resOuterOrderSql = sortClean === 'velocity' ? sql`ORDER BY CASE WHEN NOT ws_vel.is_tombstoned THEN ws_vel.daily_save_velocity ELSE NULL END DESC NULLS LAST, ump.save_count DESC NULLS LAST LIMIT ${lim} OFFSET ${off}`
+    : (sortClean === 'saves' ? sql`ORDER BY ump.save_count DESC NULLS LAST, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) ASC NULLS LAST`
+      : (sortClean === 'age' ? sql`ORDER BY ump.created_at_pinterest DESC NULLS LAST, ksp.displaced_date DESC NULLS LAST`
+        : (sortClean === 'rank' ? sql`ORDER BY LEAST(COALESCE(ksp.last_known_rank, 999), COALESCE(ksp.last_known_guest_rank, 999)) ASC, ksp.vacuum_opportunity_score DESC NULLS LAST`
+          : sql`ORDER BY ksp.vacuum_opportunity_score DESC NULLS LAST, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) ASC NULLS LAST`)));
+  const unresFilterSql = unresExcluded ? sql`AND FALSE` : sql`
+    ${qPat ? sql`AND (LOWER(COALESCE(ksgu.title,'')) LIKE ${qPat} ESCAPE '\\' OR LOWER(COALESCE(ksgu.clean_domain,ksgu.domain,'')) LIKE ${qPat} ESCAPE '\\' OR LOWER(COALESCE(ksgu.board_name,'')) LIKE ${qPat} ESCAPE '\\' OR LOWER(COALESCE(ksgu.creator_username,'')) LIKE ${qPat} ESCAPE '\\')` : sql``}
+    ${domClean ? sql`AND REGEXP_REPLACE(LOWER(COALESCE(ksgu.clean_domain,ksgu.domain,'')), '^www\\.', '') = ${domClean}` : sql``}
+    ${creatorClean ? sql`AND LOWER(REGEXP_REPLACE(COALESCE(ksgu.creator_username,''), '^@+', '')) = ${creatorClean}` : sql``}`;
+  const unresOrderSql = sortClean === 'saves' ? sql`ksgu.save_count DESC NULLS LAST, ksgu.last_known_guest_rank ASC NULLS LAST`
+    : (sortClean === 'rank' ? sql`ksgu.last_known_guest_rank ASC NULLS LAST, ksgu.displaced_date DESC NULLS LAST`
+      : sql`ksgu.displaced_date DESC NULLS LAST, ksgu.last_known_guest_rank ASC NULLS LAST`);
 
   const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
     wid, pinIdsCteName: 'displaced_ksp', pinIdColumn: 'pin_id', anchorCteName: 'ws_pin_anchors'
@@ -135,13 +176,11 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
         ksp.serp_presence, ksp.first_seen_at, ksp.displaced_date,
         ksp.vacuum_opportunity_score, ksp.updated_at
       FROM keyword_serp_positions ksp
+      ${resJoinUmpSql}
       WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ${kid} AND ksp.is_displaced = TRUE
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
-        )
-      ORDER BY ksp.vacuum_opportunity_score DESC NULLS LAST, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) ASC NULLS LAST
-      LIMIT ${lim} OFFSET ${off}
+        AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id)
+        ${qResSql} ${domResSql} ${creResSql} ${tagResSql} ${fmtResSql}
+      ${resCteOrderSql}
     ),
     ${anchorsCteSql}
     SELECT
@@ -168,7 +207,7 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
     LEFT JOIN ws_pin_anchors pa ON pa.pin_id = ksp.pin_id
     LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, (ksp.first_seen_at AT TIME ZONE 'UTC')::date) AS anchor_date) resolved_anchor ON TRUE
     ${velLateralSql}
-    ORDER BY ksp.vacuum_opportunity_score DESC NULLS LAST, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) ASC NULLS LAST;
+    ${resOuterOrderSql};
   `;
 
   const unresolvedQuery = (uLim = lim, uOff = off) => sql`
@@ -191,7 +230,8 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
       '{}'::jsonb AS metadata, ksgu.updated_at AS created_at
     FROM keyword_serp_guest_unresolved ksgu
     WHERE ksgu.workspace_id = ${wid} AND ksgu.keyword_id = ${kid} AND ksgu.is_displaced = TRUE
-    ORDER BY ksgu.displaced_date DESC NULLS LAST, ksgu.last_known_guest_rank ASC NULLS LAST
+      ${unresFilterSql}
+    ORDER BY ${unresOrderSql}
     LIMIT ${uLim} OFFSET ${uOff};
   `;
 
@@ -202,20 +242,17 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
       WITH displaced_union AS (
         SELECT 'resolved'::text AS kind
         FROM keyword_serp_positions ksp
+        ${hasResFilter ? sql`JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id` : sql``}
         WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ${kid} AND ksp.is_displaced = TRUE
-          AND NOT EXISTS (
-            SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
-          )
+          AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id)
+          ${qResSql} ${domResSql} ${creResSql} ${tagResSql} ${fmtResSql}
         UNION ALL
         SELECT 'unresolved'::text AS kind
         FROM keyword_serp_guest_unresolved ksgu
         WHERE ksgu.workspace_id = ${wid} AND ksgu.keyword_id = ${kid} AND ksgu.is_displaced = TRUE
+          ${unresFilterSql}
       )
-      SELECT
-        COUNT(*)::int AS total,
-        COUNT(*) FILTER (WHERE kind = 'resolved')::int AS resolved_total,
-        COUNT(*) FILTER (WHERE kind = 'unresolved')::int AS unresolved_total
+      SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE kind = 'resolved')::int AS resolved_total, COUNT(*) FILTER (WHERE kind = 'unresolved')::int AS unresolved_total
       FROM displaced_union;
     `,
     sql`

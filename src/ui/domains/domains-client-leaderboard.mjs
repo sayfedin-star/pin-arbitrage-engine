@@ -24,13 +24,11 @@ export function getDomainsClientLeaderboardMembers() {
             applyFolders(bootFolders);
             if (!boot?.partial) return;
           }
-          try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders?lite=true');
-            if (res.ok) {
-              const data = await res.json();
-              applyFolders(Array.isArray(data.folders) ? data.folders : (Array.isArray(data) ? data : []));
-            }
-          } catch (_) {}
+          const res = await this.paeApiJson('/api/folders?lite=true');
+          if (res.ok) {
+            const data = res.data;
+            applyFolders(Array.isArray(data?.folders) ? data.folders : (Array.isArray(data) ? data : []));
+          }
         },
 
         visibleDomains() {
@@ -128,6 +126,7 @@ export function getDomainsClientLeaderboardMembers() {
         },
 
         async loadDomains(resetPage = false, forceRefresh = false, _steppedBack = false) {
+          this._leaderboardLoadedOnce = true;
           if (resetPage) this.currentPage = 1;
           this.loading = true;
           this.loadError = null;
@@ -145,18 +144,14 @@ export function getDomainsClientLeaderboardMembers() {
           const params = this.buildDomainQueryParams({ page: this.currentPage, limit: this.limit, forceRefresh });
 
           try {
-            const fetchFn = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
-            const res = await fetchFn('/api/domains?' + params.toString(), {
+            const res = await this.paeApiJson('/api/domains?' + params.toString(), {
               signal,
               timeout: 18000,
-              cache: forceRefresh ? 'no-store' : 'default',
-              headers: { 'Accept': 'application/json' }
+              cache: forceRefresh ? 'no-store' : 'default'
             });
-            if (reqSeq !== this._loadReqSeq) return;
-            if (!res.ok) throw new Error('HTTP ' + res.status);
-            const data = await res.json();
-            if (reqSeq !== this._loadReqSeq) return;
-            if (data.success === false) throw new Error(data.error || 'Server error');
+            if (res.aborted || reqSeq !== this._loadReqSeq) return;
+            if (!res.ok) throw new Error(res.data?.error || res.error || ('HTTP ' + res.status));
+            const data = res.data || {};
 
             const rawDomains = Array.isArray(data.domains) ? data.domains : [];
             const total = data.total ?? (data.overview ? data.overview.total_domains : 0) ?? 0;

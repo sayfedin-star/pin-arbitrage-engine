@@ -45,15 +45,19 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
     actualKeyword = null;
   }
   const { env = null, workspaceId = null, country = null, forceRefresh = false } = opts || {};
-  const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : 1;
+  const validWid = (workspaceId !== null && workspaceId !== undefined && workspaceId !== '' && Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0)
+    ? Number(workspaceId)
+    : null;
+  const wid = validWid ?? 1;
   const countryKey = country ? String(country).trim().toUpperCase() : 'auto';
-  const cacheKey = (workspaceId !== null && workspaceId !== undefined)
-    ? `ws:${wid}:kw:${kid}:serp:${getSqlInstanceTag(sql)}:${countryKey}`
+  const cacheKey = validWid !== null
+    ? `ws:${validWid}:kw:${kid}:serp:${getSqlInstanceTag(sql)}:${countryKey}`
     : null;
   if (cacheKey && !forceRefresh) {
     const cached = serpDossierCache.get(cacheKey);
     if (cached) return cached;
   }
+  const epochSnapshot = cacheKey ? serpDossierCache.captureEpochSnapshot(cacheKey, { workspaceId: validWid }) : null;
   if (workspaceId !== null && workspaceId !== undefined) {
     await assertKeywordInWorkspace(sql, kid, workspaceId);
   }
@@ -206,7 +210,7 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
       velocity_chart: { points: [], explosive: 0, trending: 0, steady: 0, stagnant: 0 },
       stats: { total: 0, climbed: 0, dropped: 0, stable: 0, new_entries: 0, dropped_out: 0 }
     };
-    if (cacheKey) serpDossierCache.set(cacheKey, neverCrawledOut, { ttlMs: 12_000 });
+    if (cacheKey) serpDossierCache.set(cacheKey, neverCrawledOut, { ttlMs: 12_000, epochSnapshot });
     return neverCrawledOut;
   }
 
@@ -293,6 +297,6 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
     velocity_chart: { points: sparklinePoints, explosive: explosiveCount, trending: trendingCount, steady: steadyCount, stagnant: stagnantCount },
     stats: { total: currentPins.length, climbed, dropped, stable, new_entries: newEntries, dropped_out: totalDisplacedCount }
   };
-  if (cacheKey) serpDossierCache.set(cacheKey, activeOut, { ttlMs: 12_000 });
+  if (cacheKey) serpDossierCache.set(cacheKey, activeOut, { ttlMs: 12_000, epochSnapshot });
   return activeOut;
 }

@@ -157,6 +157,7 @@ async function loadRawPinDossierRows(
     loadPinRelatedPinsContext(sql, cleanPinId, {
       workspaceId: effectiveWatchlistWid,
       limit: 10,
+      sort: 'velocity',
       includeCandidateFallback: true,
       captureDbErr
     })

@@ -36,6 +36,8 @@ import {
 } from './route-helpers.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
 import { registerKeywordSyncRoute } from './keywords-sync-route.mjs';
+import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
+import { KEYWORDS_LIST_200_SCHEMA } from './schemas/keywords-taxonomy-schemas.mjs';
 
 async function invalidateKeywordMutationCaches(
   workspaceId,
@@ -124,9 +126,12 @@ async function upsertWorkspaceKeywordStatusBatch(tx, numericWid, ids, isActive) 
 
 export async function keywordsCrudRoutesPlugin(app) {
   // 1. GET /api/keywords
-  app.get('/api/keywords', async (request, reply) => {
+  app.get('/api/keywords', buildOkResponseSchema(KEYWORDS_LIST_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
-    const search = searchParams.get('search') || '';
+    const search = String(searchParams.get('search') || searchParams.get('q') || '').trim();
+    const status = String(searchParams.get('status') || 'ALL').trim().toUpperCase();
+    const sort = String(searchParams.get('sort') || 'created_desc').trim().toLowerCase();
+    const fields = String(searchParams.get('fields') || '').trim().toLowerCase();
     const { limit, offset, page } = parsePaginationParams(searchParams, { defaultLimit: 50, maxLimit: 50 });
     const forceRefresh = searchParams.get('refresh') === 'true';
     const fRes = await resolveOptionalScopedId(
@@ -135,23 +140,33 @@ export async function keywordsCrudRoutesPlugin(app) {
     );
     if (!fRes.ok) return fRes.response;
 
-    const cacheKey = buildCanonicalCacheKey('keywords:hub', { workspace_id: workspaceId, search, limit, offset, folder_id: fRes.id });
+    const cacheKey = buildCanonicalCacheKey('keywords:hub', {
+      workspace_id: workspaceId, search, status, sort, fields, limit, offset, folder_id: fRes.id
+    });
 
     try {
-      const keywords = await getCachedOrFetch(
+      const result = await getCachedOrFetch(
         cacheKey,
-        () => listKeywords(sql, { search, limit, offset, folderId: fRes.id, workspaceId }),
+        () => listKeywords(sql, { search, status, sort, fields, limit, offset, folderId: fRes.id, workspaceId, includeMeta: true }),
         21600000,
         3600000,
         { forceRefresh }
       );
-      const safeKeywords = Array.isArray(keywords) ? keywords : [];
+      const safeKeywords = Array.isArray(result) ? result : (Array.isArray(result?.keywords) ? result.keywords : []);
+      const total = Array.isArray(result) ? safeKeywords.length : Math.max(safeKeywords.length, Number(result?.total ?? safeKeywords.length));
+      const totalPages = Math.max(1, Math.ceil(total / limit));
+      const hasMore = (offset + safeKeywords.length) < total;
       const payload = enforceArrayWireBudget({
         success: true,
         keywords: safeKeywords,
+        total,
+        ...(result && !Array.isArray(result) && result.active_count != null ? { active_count: Number(result.active_count) } : {}),
+        ...(result && !Array.isArray(result) && result.paused_count != null ? { paused_count: Number(result.paused_count) } : {}),
         limit,
         offset,
         page,
+        total_pages: totalPages,
+        has_more: hasMore,
         source: 'unified_postgres'
       }, {
         listPaths: ['keywords'],

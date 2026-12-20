@@ -22,11 +22,13 @@ export function getKeywordsClientIntelMembers() {
           if (!pin || pin.is_linkless === true || pin.is_go_linkless === true || pin.isGoLinkless === true) return false;
           const rawLink = String(pin.destination_url || pin.link || pin.tracked_link || pin.metadata?.destination_url || '').trim();
           const rawDom = String(pin.clean_domain || pin.domain || pin.metadata?.domain || '').trim().toLowerCase().replace(/^www\\./, '');
-          if (rawDom === 'uploaded by user' || rawDom === 'uploaded-by-user' || rawDom === 'organic' || rawDom === 'pin.it' || rawDom.endsWith('pinterest.com')) return false;
+          const isOrg = (v) => (typeof this.isOrganicDomain === 'function' ? this.isOrganicDomain(v) : Boolean(window.PAE?.isOrganicDomain?.(v)));
+          const isPint = (v) => (typeof this.isPinterestInternalDomain === 'function' ? this.isPinterestInternalDomain(v) : Boolean(window.PAE?.isPinterestInternalDomain?.(v)));
+          if (rawDom && isOrg(rawDom)) return false;
           if (rawLink && /^https?:\\/\\//i.test(rawLink)) {
             try {
               const host = new URL(rawLink).hostname.toLowerCase().replace(/^www\\./, '');
-              if (host && host !== 'pin.it' && !host.endsWith('pinterest.com')) return true;
+              if (host && !isPint(host)) return true;
             } catch (_) {}
           }
           return Boolean(rawDom && rawDom.includes('.'));
@@ -112,9 +114,8 @@ export function getKeywordsClientIntelMembers() {
             else stdCount++;
 
             const cleanDom = String(pin?.clean_domain || pin?.domain || '').trim().toLowerCase().replace(/^www\\./, '');
-            const isExcludedDom = !cleanDom || !cleanDom.includes('.') || cleanDom.includes(' ')
-              || cleanDom === 'uploaded by user' || cleanDom === 'uploaded-by-user' || cleanDom === 'organic'
-              || /(?:^|\\.)(?:pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$/i.test(cleanDom);
+            const isOrgDom = typeof this.isOrganicDomain === 'function' ? this.isOrganicDomain(cleanDom) : Boolean(window.PAE?.isOrganicDomain?.(cleanDom));
+            const isExcludedDom = !cleanDom || !cleanDom.includes('.') || cleanDom.includes(' ') || isOrgDom;
             if (!isExcludedDom) {
               const cur = domMap.get(cleanDom) || { domain: cleanDom, pinCount: 0, totalSaves: 0, savesN: 0, bestRank: 9999, hasDomainDossier: false };
               cur.pinCount++;
@@ -241,7 +242,8 @@ export function getKeywordsClientIntelMembers() {
           this.activeVisualTagFilter = this.activeVisualTagFilter === clean ? '' : clean;
           if (this.activeTab !== 'serp' && this.serpScope === 'newborn') this.serpScope = 'all';
           this.setStudioTab('serp');
-          this.pinPage = 1;
+          if (typeof this.onSerpMatrixFilterChange === 'function') this.onSerpMatrixFilterChange();
+          else this.pinPage = 1;
         },
 
         filterByDomain(domain) {
@@ -249,7 +251,8 @@ export function getKeywordsClientIntelMembers() {
           this.activeDomainFilter = this.activeDomainFilter === clean ? '' : clean;
           if (this.activeTab !== 'serp' && this.serpScope === 'newborn') this.serpScope = 'all';
           this.setStudioTab('serp');
-          this.pinPage = 1;
+          if (typeof this.onSerpMatrixFilterChange === 'function') this.onSerpMatrixFilterChange();
+          else this.pinPage = 1;
         },
 
         filterByCreator(creator) {
@@ -257,7 +260,8 @@ export function getKeywordsClientIntelMembers() {
           this.activeCreatorFilter = this.activeCreatorFilter === clean ? '' : clean;
           if (this.activeTab !== 'serp' && this.serpScope === 'newborn') this.serpScope = 'all';
           this.setStudioTab('serp');
-          this.pinPage = 1;
+          if (typeof this.onSerpMatrixFilterChange === 'function') this.onSerpMatrixFilterChange();
+          else this.pinPage = 1;
         },
 
         async openPinInspector(pin) {
@@ -284,7 +288,7 @@ export function getKeywordsClientIntelMembers() {
           this.isDossierLoading = true;
           try {
             const qs = keywordId ? ('?keyword_id=' + encodeURIComponent(keywordId) + '&range=all') : '?range=all';
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/pins/' + encodeURIComponent(pinId) + qs), { signal });
+            const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/pins/' + encodeURIComponent(pinId) + qs), { signal });
             if (reqId !== this._dossierReqCounter) return;
             if (res.ok) {
               const data = await res.json();
@@ -365,7 +369,7 @@ export function getKeywordsClientIntelMembers() {
           try {
             const opts = { timeout: 6000 };
             if (req.signal) opts.signal = req.signal;
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/urls/global-saves?url=' + encodeURIComponent(url), opts);
+            const res = await (window.PAE?.apiFetch || window.apiFetch)('/api/urls/global-saves?url=' + encodeURIComponent(url), opts);
             if (!req.isCurrent()) return;
             if (res.ok) {
               const data = await res.json();

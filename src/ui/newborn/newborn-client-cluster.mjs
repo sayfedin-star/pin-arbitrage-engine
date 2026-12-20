@@ -13,6 +13,7 @@ export function getNewbornClientClusterJs() {
         clusterEnrichQueuedMessage: '',
         isLoadingMoreClusterKeywords: false,
         clusterServerPage: 1,
+        _clusterEnrichAbort: null,
 
         async buildClusterFromOmnibar() {
           const seed = String(this.huntInput || '').trim();
@@ -43,18 +44,74 @@ export function getNewbornClientClusterJs() {
           if (cluster?.idea_page?.found) this.ideaPageInfo = cluster.idea_page;
         },
 
-        async _postClusterEnrich(payload) {
-          const { data } = await this.apiJson('/api/newborn/cluster/enrich', {
-            method: 'POST',
-            body: JSON.stringify({ cluster_id: this.activeCluster.id, ...payload })
-          });
-          if (data?.cluster) {
-            this._setActiveCluster(data.cluster);
-            this.clusterEnrichQueuedMessage = '';
-          } else if (data?.queued) {
-            this.clusterEnrichQueuedMessage = 'Queued on GitHub Fleet (cluster_sync) at ' + this.formatUtcDateTime(new Date().toISOString()) + ' — ' + Number(data.targeted_count || 0) + ' keyword(s).';
+        _mergeClusterEnrichResponse(incomingCluster) {
+          if (!incomingCluster || typeof incomingCluster !== 'object') return;
+          const prev = this.activeCluster;
+          const prevRows = Array.isArray(prev?.keywords) ? prev.keywords : [];
+          const nextRows = Array.isArray(incomingCluster.keywords) ? incomingCluster.keywords : [];
+          if (!prev || String(prev.id) !== String(incomingCluster.id) || prevRows.length === 0) {
+            this._setActiveCluster(incomingCluster);
+            return;
           }
-          return data;
+          const incomingByKey = new Map();
+          for (const row of nextRows) {
+            const key = String(row?.keyword || '').toLowerCase();
+            if (key) incomingByKey.set(key, row);
+          }
+          const seen = new Set();
+          const merged = prevRows.map((row) => {
+            const key = String(row?.keyword || '').toLowerCase();
+            if (key) seen.add(key);
+            return (key && incomingByKey.has(key)) ? incomingByKey.get(key) : row;
+          });
+          for (const row of nextRows) {
+            const key = String(row?.keyword || '').toLowerCase();
+            if (key && !seen.has(key)) { seen.add(key); merged.push(row); }
+          }
+          const total = Number(incomingCluster.keyword_count ?? incomingCluster.pagination?.total ?? prev.keyword_count ?? merged.length);
+          const preservedPage = Math.max(Number(this.clusterServerPage || 1), Number(incomingCluster.pagination?.page || 1));
+          const limit = Number(incomingCluster.pagination?.limit || prev.pagination?.limit || 50);
+          this._setActiveCluster({
+            ...prev,
+            ...incomingCluster,
+            keywords: merged,
+            keyword_count: total,
+            pagination: {
+              ...(prev.pagination || {}),
+              ...(incomingCluster.pagination || {}),
+              page: preservedPage,
+              limit,
+              total,
+              total_pages: Math.max(preservedPage, Number(incomingCluster.pagination?.total_pages || Math.ceil(total / Math.max(1, limit)))),
+              has_more: merged.length < total
+            }
+          });
+        },
+
+        async _postClusterEnrich(payload) {
+          if (this._clusterEnrichAbort && typeof this._clusterEnrichAbort.abort === 'function') {
+            try { this._clusterEnrichAbort.abort(); } catch (_) {}
+          }
+          const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          this._clusterEnrichAbort = controller;
+          try {
+            const reqOpts = {
+              method: 'POST',
+              body: JSON.stringify({ cluster_id: this.activeCluster.id, ...payload }),
+              ...(controller ? { signal: controller.signal } : {})
+            };
+            const { data } = await this.apiJson('/api/newborn/cluster/enrich', reqOpts);
+            if (this.enrichStopRequested) return null;
+            if (data?.cluster) {
+              this._mergeClusterEnrichResponse(data.cluster);
+              this.clusterEnrichQueuedMessage = '';
+            } else if (data?.queued) {
+              this.clusterEnrichQueuedMessage = 'Queued on GitHub Fleet (cluster_sync) at ' + this.formatUtcDateTime(new Date().toISOString()) + ' — ' + Number(data.targeted_count || 0) + ' keyword(s).';
+            }
+            return data;
+          } finally {
+            if (this._clusterEnrichAbort === controller) this._clusterEnrichAbort = null;
+          }
         },
 
         async openSavedCluster(clusterId) {
@@ -85,7 +142,18 @@ export function getNewbornClientClusterJs() {
           this.isLoadingMoreClusterKeywords = true;
           try {
             const nextPage = Math.max(2, Number(this.clusterServerPage || 1) + 1);
-            const { data } = await this.apiJson('/api/newborn/clusters/' + encodeURIComponent(this.activeCluster.id) + '/keywords?page=' + nextPage + '&limit=50');
+            const f = this.clusterFilters || {};
+            const params = new URLSearchParams({
+              page: String(nextPage),
+              limit: '50',
+              sort: String(f.sort || 'score'),
+              sort_dir: f.sortDir === 'asc' ? 'asc' : 'desc'
+            });
+            if (String(f.q || '').trim()) params.set('q', String(f.q).trim());
+            if (f.source && f.source !== 'all') params.set('source', String(f.source));
+            if (f.taxonomyOnly) params.set('taxonomy_only', 'true');
+            if (Number(f.minVolume || 0) > 0) params.set('min_volume', String(Math.floor(Number(f.minVolume))));
+            const { data } = await this.apiJson('/api/newborn/clusters/' + encodeURIComponent(this.activeCluster.id) + '/keywords?' + params.toString());
             const incoming = Array.isArray(data?.keywords) ? data.keywords : [];
             const existing = Array.isArray(this.activeCluster.keywords) ? this.activeCluster.keywords : [];
             const seen = new Set(existing.map((k) => String(k.keyword || '').toLowerCase()));
@@ -188,6 +256,10 @@ export function getNewbornClientClusterJs() {
 
         stopEnrichingCluster() {
           this.enrichStopRequested = true;
+          if (this._clusterEnrichAbort && typeof this._clusterEnrichAbort.abort === 'function') {
+            try { this._clusterEnrichAbort.abort(); } catch (_) {}
+            this._clusterEnrichAbort = null;
+          }
         },
 
         async enrichClusterVolumesNow(execMode = 'fleet') {

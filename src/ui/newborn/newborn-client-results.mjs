@@ -261,12 +261,10 @@ export function getNewbornClientResultsJs() {
             this.promoteForm.newFolderName = '';
             this.selectedPinIds = [];
             if (newFolderName) {
-              if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
-                window.PAE.invalidateBootstrap('folders');
-              }
+              window.PAE?.invalidateBootstrap?.('folders');
               await this.loadFoldersList();
             }
-            const resolvedFolderId = Number(folderId || data?.folder_id || data?.folder?.id || 0);
+            const resolvedFolderId = Number(folderId || data?.pins?.folder_id || data?.folder_id || data?.folder?.id || 0);
             if (resolvedFolderId > 0 && typeof window !== 'undefined') window.PAE?.emitCampaignCountsUpdated?.({ folder_id: resolvedFolderId });
             await this.loadCandidates(false);
             this.toast('Enrolled ' + this.promotePinIds.length + ' pin(s) in daily tracking', 'success');
@@ -345,6 +343,7 @@ export function getNewbornClientResultsJs() {
               body: JSON.stringify({ name })
             });
             const newId = String(data?.folder?.id || data?.id || '');
+            window.PAE?.invalidateBootstrap?.('folders');
             await this.loadFoldersList();
             if (newId) {
               if (this.quickCampaignTarget === 'promote') this.promoteForm.folderId = newId;

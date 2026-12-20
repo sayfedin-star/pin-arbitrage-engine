@@ -19,6 +19,11 @@ export function getKeywordsClientStateMembers() {
 
         // Dashboard state
         keywords: [],
+        keywordsTotal: 0,
+        keywordsActiveCount: null,
+        keywordsPausedCount: null,
+        keywordsServerPaginated: false,
+        _keywordsSearchTimer: null,
         folders: [],
         currentKeywordFolders: [],
         isKeywordsLoading: false,
@@ -155,6 +160,7 @@ export function getKeywordsClientStateMembers() {
         displacedOffset: 0,
         isDisplacedLoading: false,
         isLoadingMoreDisplaced: false,
+        _displacedFilterTimer: null,
 
         // Pin cache fields
         _cachedCombinedPins: [],

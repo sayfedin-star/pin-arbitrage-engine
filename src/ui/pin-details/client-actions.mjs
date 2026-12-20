@@ -72,7 +72,17 @@ export function getPinDetailsClientActionsMembers() {
           if (typeof this.syncDefaultRelatedTargetCampaign === 'function') {
             this.syncDefaultRelatedTargetCampaign();
           }
+          this._relatedServerPaged = false;
+          this._relatedServerFiltered = false;
           this.relatedPage = 1;
+          const needsFilteredReload = Boolean(
+            (typeof this.hasActiveRelatedFilters === 'function' && this.hasActiveRelatedFilters())
+            || (this.relatedSortBy && this.relatedSortBy !== 'velocity')
+            || (Number(this.relatedPageSize) || 10) !== 10
+          );
+          if (needsFilteredReload && data?.related_pins && (Number(data.related_pins.total_related_pins || 0) > 0 || (Array.isArray(data.related_pins.nodes) && data.related_pins.nodes.length > 0)) && typeof this.loadRelatedPinsServerPage === 'function') {
+            this.loadRelatedPinsServerPage(1);
+          }
         },
 
         async loadDossier(forceRefresh = false, silent = false) {
@@ -95,8 +105,6 @@ export function getPinDetailsClientActionsMembers() {
           if (silent) this.isSilentRefreshing = true;
           const requestPinId = this.pinId;
           try {
-            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
-            if (!fetcher) return;
             const isForce = forceRefresh === true;
             if (isForce) {
               if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
@@ -118,11 +126,10 @@ export function getPinDetailsClientActionsMembers() {
             const fetchOpts = isForce
               ? { cache: 'no-store', headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }, signal: combinedSig }
               : { signal: combinedSig };
-            const res = await fetcher('/api/pins/' + encodeURIComponent(requestPinId) + qs, fetchOpts);
-            if (!req.isCurrent() || requestPinId !== this.pinId) return;
+            const res = await this.paeApiJson('/api/pins/' + encodeURIComponent(requestPinId) + qs, fetchOpts);
+            if (res.aborted || !req.isCurrent() || requestPinId !== this.pinId) return;
             if (res.ok) {
-              const data = await res.json().catch(() => null);
-              if (!req.isCurrent() || requestPinId !== this.pinId) return;
+              const data = res.data;
               if (!data || data.success === false) {
                 this.isDbBusy = Boolean(data?.error === 'DB_UNAVAILABLE');
                 this.errorMessage = data?.message || data?.error || 'Failed to parse pin dossier response.';
@@ -138,14 +145,14 @@ export function getPinDetailsClientActionsMembers() {
                 this.hydrateUrlGlobalSaves(data.creative.destination_url, requestPinId);
               }
             } else {
-              const errData = await res.json().catch(() => ({}));
-              this.isDbBusy = (res.status === 503);
+              const errData = res.data || {};
+              this.isDbBusy = Boolean(res.status === 503 || errData?.error === 'DB_UNAVAILABLE');
               const defaultMsg = res.status === 503
                 ? 'Database is temporarily busy. Please retry.'
                 : (res.status === 404
                   ? ('Pin #' + requestPinId + ' was not found in this workspace.')
                   : ('Failed to load pin dossier (HTTP ' + res.status + ').'));
-              this.errorMessage = errData?.message || errData?.error || defaultMsg;
+              this.errorMessage = errData?.message || errData?.error || res.error || defaultMsg;
               if (!silent) {
                 this.dossier = null;
                 this.showToast(this.errorMessage, 'error');
@@ -167,16 +174,11 @@ export function getPinDetailsClientActionsMembers() {
         async hydrateUrlGlobalSaves(url, expectedPinId = null) {
           if (!url) return;
           const targetPinId = expectedPinId || this.pinId;
-          try {
-            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
-            if (!fetcher) return;
-            const res = await fetcher('/api/urls/global-saves?url=' + encodeURIComponent(url));
-            if (targetPinId !== this.pinId || !res.ok) return;
-            const data = await res.json().catch(() => null);
-            if (data?.success && data.global_saves !== undefined && this.dossier?.creative) {
-              this.dossier.creative.url_global_saves = Number(data.global_saves || 0);
-            }
-          } catch (_) {}
+          const res = await this.paeApiJson('/api/urls/global-saves?url=' + encodeURIComponent(url));
+          if (targetPinId !== this.pinId || !res.ok) return;
+          if (res.data?.global_saves !== undefined && this.dossier?.creative) {
+            this.dossier.creative.url_global_saves = Number(res.data.global_saves || 0);
+          }
         },
 
         async triggerLiveDeepSync() {
@@ -184,17 +186,15 @@ export function getPinDetailsClientActionsMembers() {
           this.isSyncing = true;
           this.showToast('Syncing live pin telemetry...');
           try {
-            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
-            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/sync', {
+            const res = await this.paeApiJson('/api/pins/' + encodeURIComponent(this.pinId) + '/sync', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify({ mode: 'deep' })
+              json: { mode: 'deep' }
             });
-            const data = await res.json().catch(() => ({}));
+            const data = res.data || {};
             if (res.status === 202) {
               this.showToast(data?.message || ('Pin #' + this.pinId + ' sync queued in background.'));
               await this.loadDossier(true, true);
-            } else if (res.ok && data?.success !== false) {
+            } else if (res.ok) {
               const hasFullDossier = Boolean(
                 data?.dossier && data.dossier.success === true && data.dossier.pin_id && data.dossier.creative && !this.originKeywordId
               );
@@ -209,11 +209,9 @@ export function getPinDetailsClientActionsMembers() {
               this.showToast(data?.message || ('Pinterest rate limit active.' + waitHint), 'error');
             } else if (res.status === 503) {
               this.showToast(data?.message || 'Sync service is currently unavailable. Please retry shortly.', 'error');
-            } else {
-              this.showToast(data?.message || data?.error || ('Sync failed (HTTP ' + res.status + ')'), 'error');
+            } else if (!res.aborted) {
+              this.showToast(data?.message || data?.error || res.error || ('Sync failed (HTTP ' + res.status + ')'), 'error');
             }
-          } catch (err) {
-            this.showToast('Sync error: ' + err.message, 'error');
           } finally {
             this.isSyncing = false;
           }
@@ -225,23 +223,19 @@ export function getPinDetailsClientActionsMembers() {
           this.isEnrichingDomain = true;
           this.showToast('Enriching WHOIS & ads.txt for ' + domain + '...');
           try {
-            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
-            const res = await fetcher('/api/domains/enrich', {
+            const res = await this.paeApiJson('/api/domains/enrich', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify({ domain, pin_id: this.pinId, force: Boolean(force) })
+              json: { domain, pin_id: this.pinId, force: Boolean(force) }
             });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data?.success !== false && data?.facts) {
+            const data = res.data || {};
+            if (res.ok && data?.facts) {
               if (!this.dossier) this.dossier = {};
               if (!this.dossier.domain_summary) this.dossier.domain_summary = { clean_domain: domain, is_linkless: false };
               this.dossier.domain_summary.facts = data.facts;
               this.showToast('Enriched ' + domain + ' (' + (data.facts.ad_network || 'checked') + ').');
-            } else {
-              this.showToast(data?.message || data?.error || ('Domain enrichment failed (HTTP ' + res.status + ')'), 'error');
+            } else if (!res.aborted) {
+              this.showToast(data?.message || data?.error || res.error || ('Domain enrichment failed (HTTP ' + res.status + ')'), 'error');
             }
-          } catch (err) {
-            this.showToast('Domain enrichment error: ' + err.message, 'error');
           } finally {
             this.isEnrichingDomain = false;
           }
@@ -251,14 +245,12 @@ export function getPinDetailsClientActionsMembers() {
           if (this.isRecheckingAnnotations || !this.pinId) return;
           this.isRecheckingAnnotations = true;
           try {
-            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
-            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/annotations/recheck', {
+            const res = await this.paeApiJson('/api/pins/' + encodeURIComponent(this.pinId) + '/annotations/recheck', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: '{}'
+              json: {}
             });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data?.success !== false) {
+            const data = res.data || {};
+            if (res.ok) {
               if (data?.dossier?.success && data.dossier.creative && !this.originKeywordId) {
                 this._applyDossierData(data.dossier);
               } else {
@@ -276,11 +268,9 @@ export function getPinDetailsClientActionsMembers() {
             } else if (res.status === 429) {
               const waitHint = data?.retry_after ? (' Retry in ' + data.retry_after + 's.') : '';
               this.showToast(data?.message || ('Pinterest rate limit active.' + waitHint), 'error');
-            } else {
-              this.showToast(data?.message || data?.error || ('Annotation re-check failed (HTTP ' + res.status + ')'), 'error');
+            } else if (!res.aborted) {
+              this.showToast(data?.message || data?.error || res.error || ('Annotation re-check failed (HTTP ' + res.status + ')'), 'error');
             }
-          } catch (err) {
-            this.showToast('Annotation re-check error: ' + err.message, 'error');
           } finally {
             this.isRecheckingAnnotations = false;
           }

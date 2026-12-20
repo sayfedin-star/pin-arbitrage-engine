@@ -30,10 +30,12 @@ export function getRadarClientAppScript() {
         var scopedFolderId = /^\\d+$/.test(rawFolderId) ? rawFolderId : '';
 
         var base = window.PAE.createStudioBaseMethods({ decodeMethodNames: ['decodeTitle'] });
+        var wlMixin = window.PAE.createWatchlistToggleMixin({ toastMethodName: 'showToast' });
         var pulseGate = base.createRequestGate();
 
         return {
           ...base,
+          ...wlMixin,
           ...(window.PAE && typeof window.PAE.readStudioShellState === 'function'
             ? window.PAE.readStudioShellState()
             : { isDark: false, isMobileMenuOpen: false, isSidebarCollapsed: false }),
@@ -75,7 +77,6 @@ export function getRadarClientAppScript() {
             active_domains: 0,
             domainless_viral: 0
           },
-          watchlistKeys: {},
           _hasInitialized: false,
 
           init() {
@@ -164,8 +165,9 @@ export function getRadarClientAppScript() {
 
           clampedPageFor(totalCount) {
             var tp = this.totalPagesFor(totalCount);
-            var p = parseInt(this.currentPage, 10) || 1;
-            return Math.min(Math.max(1, p), tp);
+            return typeof this.paeClampPage === 'function'
+              ? this.paeClampPage(this.currentPage, tp)
+              : Math.min(Math.max(1, parseInt(this.currentPage, 10) || 1), tp);
           },
 
           paginationRangeText(totalCount) {
@@ -213,10 +215,10 @@ export function getRadarClientAppScript() {
 
           async loadPulse(forceRefresh) {
             var req = pulseGate.next();
+            this.isLoading = true;
             this.isPulseDegraded = false;
             this.errors.pulse = '';
             try {
-              var reqFn = window.apiFetch || window.safeApiFetch || (window.PAE && window.PAE.apiFetch);
               var win = this.timeframe === '3d' ? '3d' : '24h';
               var params = [];
               if (this.scopedFolderId) params.push('folder_id=' + encodeURIComponent(this.scopedFolderId));
@@ -224,18 +226,22 @@ export function getRadarClientAppScript() {
               var url = '/api/pulse/' + encodeURIComponent(win) + (params.length ? ('?' + params.join('&')) : '');
               var opts = { credentials: 'same-origin' };
               if (req.signal) opts.signal = req.signal;
-              var res = await reqFn(url, opts);
-              if (!req.isCurrent()) return;
-              if (!res.ok) {
-                this.errors.pulse = 'Failed to load Pulse data (HTTP ' + res.status + ').';
+              var customFetch = (typeof window !== 'undefined' && typeof window.apiFetch === 'function' && window.apiFetch !== (window.PAE && window.PAE.apiFetch)) ? window.apiFetch : null;
+              var out;
+              if (customFetch) {
+                var rawRes = await customFetch(url, opts);
+                if (!req.isCurrent()) return;
+                var rawData = rawRes && typeof rawRes.json === 'function' ? await rawRes.json().catch(function() { return {}; }) : {};
+                out = { ok: Boolean(rawRes && rawRes.ok && rawData.success !== false), status: rawRes ? rawRes.status : 0, data: rawData, error: (rawData && (rawData.message || rawData.error)) || '', aborted: false };
+              } else {
+                out = await this.paeApiJson(url, opts);
+              }
+              if (out.aborted || !req.isCurrent()) return;
+              if (!out.ok) {
+                this.errors.pulse = String(out.error || ('Failed to load Pulse data' + (out.status ? (' (HTTP ' + out.status + ')') : '') + '.'));
                 return;
               }
-              var data = await res.json();
-              if (!req.isCurrent()) return;
-              if (!data || data.success === false) {
-                this.errors.pulse = String((data && (data.message || data.error)) || 'Failed to load Pulse data.');
-                return;
-              }
+              var data = out.data || {};
               this.errors.pulse = '';
               this.isPulseDegraded = data.degraded === true;
               var rows = Array.isArray(data.breakout_pins)
@@ -247,6 +253,8 @@ export function getRadarClientAppScript() {
               this.pulsePins = freeze(rows);
               this.freshRocketPins = freeze(Array.isArray(data.fresh_rocket_pins) ? data.fresh_rocket_pins : []);
               this.vaultSurgePins = freeze(Array.isArray(data.vault_surge_pins) ? data.vault_surge_pins : []);
+              this._hydrateWatchlistFromPulse(data);
+              this.currentPage = this.clampedPageFor(this.filteredActivePulsePins.length);
               this.expandedAnnotations = {};
               this.expandedCampaigns = {};
               var gainSum = 0;
@@ -283,6 +291,11 @@ export function getRadarClientAppScript() {
               if (err && err.name === 'AbortError') return;
               if (!req.isCurrent()) return;
               this.errors.pulse = String((err && err.message) || 'Failed to load Pulse data.');
+            } finally {
+              if (req.isCurrent()) {
+                this.isLoading = false;
+                this._refreshIcons();
+              }
             }
           },
 ${getRadarWatchlistAndFilterMembers()}

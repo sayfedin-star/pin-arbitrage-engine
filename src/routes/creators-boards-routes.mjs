@@ -50,6 +50,8 @@ import {
   resolveEffectiveWorkspaceId,
   sendDbUnavailableDegraded
 } from './route-helpers.mjs';
+import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
+import { CREATOR_BOARDS_200_SCHEMA } from './schemas/creators-related-schemas.mjs';
 
 const VALID_BOARD_SORTS = new Set(['growing_7d', 'saves_desc', 'repins_desc', 'age_asc', 'pins_desc']);
 
@@ -66,7 +68,7 @@ function sendPidgetsFetchResult(res, { okPayload, failCode, failMessage }) {
 
 export async function creatorsBoardsRoutesPlugin(app) {
   // 1. GET /api/creators/boards (tenant-guarded)
-  app.get('/api/creators/boards', async (request) => {
+  app.get('/api/creators/boards', buildOkResponseSchema(CREATOR_BOARDS_200_SCHEMA), async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const resolved = resolveCreatorTarget(null, searchParams);
     if (!resolved.ok) return jsonResponse(resolved.payload, resolved.status);
@@ -333,13 +335,28 @@ export async function creatorsBoardsRoutesPlugin(app) {
         pin_count: Number(safePidgetsBoard.pin_count ?? boardRow.pin_count ?? 0),
         follower_count: Number(safePidgetsBoard.follower_count ?? boardRow.follower_count ?? 0)
       };
+      const isPersonalAccount = String(own.owned?.profile?.profile_status || own.owned?.profile_status || '').trim().toLowerCase() === 'personal';
+      const isEnrolledCompetitor = Boolean(!isPersonalAccount && Number.isInteger(ownedCompId) && ownedCompId > 0);
+      const canTrackPins = Boolean(isEnrolledCompetitor && !isPersonalAccount);
       const safePins = await annotateQuickPeekPins(sql, res.pins, {
         workspaceId: numericWid,
         competitorId: ownedCompId,
         limit: clampLimit(searchParams.get('limit'), 50, 50)
       });
       return sendPidgetsFetchResult(res, {
-        okPayload: { board: safeBoard, pins: safePins, count: safePins.length },
+        okPayload: {
+          username: own.owned?.username || cleanUser,
+          competitor_id: isEnrolledCompetitor ? ownedCompId : null,
+          is_tracked_in_workspace: isEnrolledCompetitor,
+          is_enrolled_competitor: isEnrolledCompetitor,
+          preview_only: !isEnrolledCompetitor,
+          is_personal_account: isPersonalAccount,
+          can_track_pins: canTrackPins,
+          has_full_sweep: own.owned?.hasFullSweep === true,
+          board: safeBoard,
+          pins: safePins,
+          count: safePins.length
+        },
         failCode: 'BOARD_LATEST_PINS_FETCH_FAILED',
         failMessage: 'Failed to fetch board latest pins.'
       });

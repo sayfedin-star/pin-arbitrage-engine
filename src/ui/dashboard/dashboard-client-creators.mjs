@@ -1,8 +1,9 @@
 /**
  * src/ui/dashboard/dashboard-client-creators.mjs
  *
- * Creators Radar & Campaign Creators fetching, Role/Surface filters,
- * folder assignment, and dismissal (`dismissed_creators`). Strictly < 420 LOC.
+ * Creators Radar & Campaign Creators fetching (full server pagination across >25 creators +
+ * complete `linked_ids` hydration for Assign Existing modal), Role/Surface filters,
+ * folder assignment, and dismissal (`dismissed_creators`). Strictly < 418 NL.
  */
 import { getDashboardClientCreatorActionsMembers } from './dashboard-client-creator-actions.mjs';
 
@@ -21,19 +22,15 @@ export function getDashboardClientCreatorsMembers() {
             const endpoint = '/api/creators?limit=' + requestedLimit + (bypassCache ? ('&_t=' + Date.now() + '&refresh=true') : '');
             const fetchOpts = bypassCache ? { cache: 'no-store' } : {};
             if (req.signal) fetchOpts.signal = req.signal;
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(endpoint, fetchOpts);
-            if (!req.isCurrent()) return;
+            const res = await this.paeApiJson(endpoint, fetchOpts);
+            if (res.aborted || !req.isCurrent()) return;
             if (res.ok) {
-              const data = await res.json();
-              if (!req.isCurrent()) return;
-              this.competitors = this.freezeRows(data.competitors || []);
+              this.competitors = this.freezeRows(res.data?.competitors || []);
+              this._competitorsLoaded = true;
               if (typeof this.loadWatchlistStatus === 'function') this.loadWatchlistStatus();
             } else {
               this.competitors = [];
             }
-          } catch (e) {
-            if (this._isAbortError(e, req.signal)) return;
-            this.competitors = [];
           } finally {
             if (req.isCurrent() && typeof this._refreshIcons === 'function') {
               this._refreshIcons();
@@ -58,11 +55,22 @@ export function getDashboardClientCreatorsMembers() {
               applyFolders(data.folders);
               if (!data.partial) return;
             }
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders?lite=true');
+            const res = await this.paeApiJson('/api/folders?lite=true');
             if (!res.ok) return;
-            data = await res.json();
-            applyFolders(data.folders || []);
+            applyFolders(res.data?.folders || []);
           } catch (_) {}
+        },
+
+        async fetchFolderLinkedCreatorIds(folderId) {
+          const fid = String(folderId || this.scopedFolderId || this.folderFilter || '').trim();
+          if (!fid) return;
+          const res = await this.paeApiJson('/api/folders/' + encodeURIComponent(fid) + '/creators?linked_ids=true');
+          if (!res.ok || !Array.isArray(res.data?.linked_ids)) return;
+          const linkedIds = new Set(res.data.linked_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0));
+          this.folderCreatorMap[fid] = linkedIds;
+          if (String(this.scopedFolderId || this.folderFilter || '') === fid) {
+            this.scopedFolderCreatorIds = linkedIds;
+          }
         },
 
         async loadFolderCreators(folderId, opts = {}) {
@@ -76,35 +84,64 @@ export function getDashboardClientCreatorsMembers() {
           }
           this._loadingFolderCreatorsKey = reqKey;
           const req = this._nextGate('competitors');
+          const explicitPage = opts && opts.page ? Number(opts.page) : null;
+          const pageLimit = Math.max(1, Math.min(50, Number(opts && opts.limit) || 50));
           this._loadingFolderCreatorsPromise = (async () => {
             try {
-              const qs = new URLSearchParams({ discovery: 'true' });
-              if (effSurface && effSurface !== 'all') qs.set('surface', effSurface);
-              if (effRole && effRole !== 'all') qs.set('role', effRole);
-              if (opts && opts.page) qs.set('page', String(opts.page));
-              if (opts && opts.limit) qs.set('limit', String(opts.limit));
-              const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
-                '/api/folders/' + encodeURIComponent(fid) + '/creators?' + qs.toString(),
-                req.signal ? { signal: req.signal } : {}
-              );
-              if (!req.isCurrent()) return;
-              if (res.ok) {
-                const data = await res.json();
-                if (!req.isCurrent()) return;
-                const allList = Array.isArray(data.creators) ? data.creators : [];
-                const linkedIds = new Set(
-                  allList
-                    .filter(c => c && (c.is_linked || c.is_tracked))
-                    .map(c => Number(c.competitor_id || c.id))
-                    .filter(Boolean)
+              const allList = [];
+              const seenKeys = new Set();
+              let offset = explicitPage ? (Math.max(1, explicitPage) - 1) * pageLimit : 0;
+              let latestData = null;
+              const maxPages = explicitPage ? 1 : 20;
+              for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
+                const qs = new URLSearchParams({ discovery: 'true', limit: String(pageLimit) });
+                if (effSurface && effSurface !== 'all') qs.set('surface', effSurface);
+                if (effRole && effRole !== 'all') qs.set('role', effRole);
+                if (explicitPage) qs.set('page', String(explicitPage));
+                else qs.set('offset', String(offset));
+                const res = await this.paeApiJson(
+                  '/api/folders/' + encodeURIComponent(fid) + '/creators?' + qs.toString(),
+                  req.signal ? { signal: req.signal } : {}
                 );
+                if (res.aborted || !req.isCurrent()) return;
+                if (!res.ok) break;
+                const data = res.data || {};
+                latestData = data;
+                const batch = Array.isArray(data.creators) ? data.creators : [];
+                for (const c of batch) {
+                  const key = this.getCreatorSelectionKey(c) || String(c?.username || '').toLowerCase();
+                  if (key && seenKeys.has(key)) continue;
+                  if (key) seenKeys.add(key);
+                  allList.push(c);
+                }
+                const reportedTotal = Number(data.total ?? data.pagination?.total ?? 0);
+                const hasMore = data.has_more === true
+                  || data.pagination?.has_more === true
+                  || (reportedTotal > offset + batch.length && batch.length > 0);
+                offset += batch.length;
+                if (!hasMore || batch.length === 0) break;
+              }
+              if (!req.isCurrent() || !latestData) return;
+              const linkedIds = new Set(
+                allList
+                  .filter(c => c && (c.is_linked || c.is_tracked))
+                  .map(c => Number(c.competitor_id || c.id))
+                  .filter(Boolean)
+              );
+              if (effSurface === 'all' && effRole === 'all') {
                 this.folderCreatorMap[fid] = linkedIds;
                 this.scopedFolderCreatorIds = linkedIds;
-                this.folderCompetitorTotalsData = data.totals || null;
-                this.folderAutoDiscoverCreators = data.auto_discover_creators !== false;
-                this.competitors = this.freezeRows(allList);
-                if (typeof this.loadWatchlistStatus === 'function') this.loadWatchlistStatus();
+              } else {
+                const existing = this.folderCreatorMap[fid] instanceof Set ? new Set(this.folderCreatorMap[fid]) : new Set();
+                for (const id of linkedIds) existing.add(id);
+                this.folderCreatorMap[fid] = existing;
+                this.scopedFolderCreatorIds = existing;
               }
+              this.folderCompetitorTotalsData = latestData.totals || null;
+              this.folderAutoDiscoverCreators = latestData.auto_discover_creators !== false;
+              this.competitors = this.freezeRows(allList);
+              this._competitorsLoaded = true;
+              if (typeof this.loadWatchlistStatus === 'function') this.loadWatchlistStatus();
             } catch (_) {
             } finally {
               if (this._loadingFolderCreatorsKey === reqKey) {
@@ -145,12 +182,10 @@ export function getDashboardClientCreatorsMembers() {
           try {
             const q = this.cleanHandle(query);
             const endpoint = '/api/creators?limit=100' + (q ? ('&search=' + encodeURIComponent(q)) : '');
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(endpoint);
+            const res = await this.paeApiJson(endpoint);
             if (res.ok) {
-              const data = await res.json().catch(() => ({}));
-              this.assignCatalogCreators = Array.isArray(data.competitors) ? data.competitors : [];
+              this.assignCatalogCreators = Array.isArray(res.data?.competitors) ? res.data.competitors : [];
             }
-          } catch (_) {
           } finally {
             this.isLoadingAssignCatalog = false;
           }
@@ -159,6 +194,8 @@ export function getDashboardClientCreatorsMembers() {
         openAssignExistingCreatorModal() {
           this.assignCreatorSearch = '';
           this.isAssignExistingCreatorModalOpen = true;
+          const activeFid = this.scopedFolderId || this.folderFilter;
+          if (activeFid) this.fetchFolderLinkedCreatorIds(activeFid);
           this.fetchAssignCatalogCreators('');
           if (typeof this._refreshIcons === 'function') this._refreshIcons();
         },
@@ -185,35 +222,29 @@ export function getDashboardClientCreatorsMembers() {
           const url = isAlreadyIn
             ? ('/api/folders/' + encodeURIComponent(fid) + '/creators/' + encodeURIComponent(isNumeric ? cid : cleanUser))
             : ('/api/folders/' + encodeURIComponent(fid) + '/creators');
-          try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(url, isAlreadyIn ? { method: 'DELETE' } : {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(isNumeric ? { competitor_id: cid } : { username: cleanUser })
-            });
-            if (res.ok) {
-              if (!this.folderCreatorMap[fid]) this.folderCreatorMap[fid] = new Set();
-              if (isAlreadyIn) {
-                this.folderCreatorMap[fid].delete(cid);
-                if (cleanUser) this.folderCreatorMap[fid].delete(cleanUser);
-                this.showToast('Creator unlinked from campaign.', 'info');
-              } else {
-                this.folderCreatorMap[fid].add(cid);
-                if (cleanUser) this.folderCreatorMap[fid].add(cleanUser);
-                this.showToast('Creator linked to campaign.', 'success');
-              }
-              if (this.scopedFolderId && String(this.scopedFolderId) === fid) {
-                await this.loadFolderCreators(fid);
-              } else if (this.folderFilter && String(this.folderFilter) === fid) {
-                await this.loadFolderCreators(fid);
-              }
-              const unfilteredCount = (this.creatorRoleFilter === 'all' && this.creatorSurfaceFilter === 'all' && String(this.scopedFolderId || this.folderFilter) === fid)
-                ? (this.folderCompetitorTotalsData?.total_creators ?? this.competitors?.length ?? null)
-                : null;
-              this._emitCampaignCounts(fid, unfilteredCount);
+          const res = await this.paeApiJson(url, isAlreadyIn
+            ? { method: 'DELETE' }
+            : { method: 'POST', json: isNumeric ? { competitor_id: cid } : { username: cleanUser } });
+          if (res.ok) {
+            if (!this.folderCreatorMap[fid]) this.folderCreatorMap[fid] = new Set();
+            if (isAlreadyIn) {
+              this.folderCreatorMap[fid].delete(cid);
+              if (cleanUser) this.folderCreatorMap[fid].delete(cleanUser);
+              this.showToast('Creator unlinked from campaign.', 'info');
+            } else {
+              this.folderCreatorMap[fid].add(cid);
+              if (cleanUser) this.folderCreatorMap[fid].add(cleanUser);
+              this.showToast('Creator linked to campaign.', 'success');
             }
-          } catch (e) {
-            this.showToast('Network error: ' + e.message, 'error');
+            if ((this.scopedFolderId && String(this.scopedFolderId) === fid) || (this.folderFilter && String(this.folderFilter) === fid)) {
+              await this.loadFolderCreators(fid);
+            }
+            const unfilteredCount = (this.creatorRoleFilter === 'all' && this.creatorSurfaceFilter === 'all' && String(this.scopedFolderId || this.folderFilter) === fid)
+              ? (this.folderCompetitorTotalsData?.total_creators ?? this.competitors?.length ?? null)
+              : null;
+            this._emitCampaignCounts(fid, unfilteredCount);
+          } else if (!res.aborted) {
+            this.showToast('Network error: ' + (res.error || 'Request failed'), 'error');
           }
         },
 
@@ -242,35 +273,29 @@ export function getDashboardClientCreatorsMembers() {
             if (!confirmed) return;
             const prev = [...(this.competitors || [])];
             this.competitors = this.freezeRows(this.competitors.filter(c => this.getCreatorSelectionKey(c) !== key));
-            try {
-              const res = (isLinked && numericId)
-                ? await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders/' + encodeURIComponent(activeFolderId) + '/creators/' + encodeURIComponent(numericId), { method: 'DELETE' })
-                : await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders/' + encodeURIComponent(activeFolderId) + '/creators', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                      ...(cleanUsername ? { username: cleanUsername } : {}),
-                      ...(numericId && !cleanUsername ? { competitor_id: numericId } : {}),
-                      tracked: false
-                    })
-                  });
-              if (res.ok) {
-                if (this.folderCreatorMap[String(activeFolderId)] && numericId) {
-                  this.folderCreatorMap[String(activeFolderId)].delete(numericId);
-                }
-                await this.loadFolderCreators(activeFolderId);
-                const unfilteredCount = (this.creatorRoleFilter === 'all' && this.creatorSurfaceFilter === 'all')
-                  ? (this.folderCompetitorTotalsData?.total_creators ?? this.competitors?.length ?? null)
-                  : null;
-                this._emitCampaignCounts(activeFolderId, unfilteredCount);
-                this.showToast((isLinked ? 'Removed @' : 'Dismissed @') + (cleanUsername || numericId) + ' from campaign.', 'success');
-              } else {
-                this.competitors = prev;
-                this.showToast('Could not remove creator from campaign.', 'error');
+            const res = (isLinked && numericId)
+              ? await this.paeApiJson('/api/folders/' + encodeURIComponent(activeFolderId) + '/creators/' + encodeURIComponent(numericId), { method: 'DELETE' })
+              : await this.paeApiJson('/api/folders/' + encodeURIComponent(activeFolderId) + '/creators', {
+                  method: 'POST',
+                  json: {
+                    ...(cleanUsername ? { username: cleanUsername } : {}),
+                    ...(numericId && !cleanUsername ? { competitor_id: numericId } : {}),
+                    tracked: false
+                  }
+                });
+            if (res.ok) {
+              if (this.folderCreatorMap[String(activeFolderId)] && numericId) {
+                this.folderCreatorMap[String(activeFolderId)].delete(numericId);
               }
-            } catch (e) {
+              await this.loadFolderCreators(activeFolderId);
+              const unfilteredCount = (this.creatorRoleFilter === 'all' && this.creatorSurfaceFilter === 'all')
+                ? (this.folderCompetitorTotalsData?.total_creators ?? this.competitors?.length ?? null)
+                : null;
+              this._emitCampaignCounts(activeFolderId, unfilteredCount);
+              this.showToast((isLinked ? 'Removed @' : 'Dismissed @') + (cleanUsername || numericId) + ' from campaign.', 'success');
+            } else {
               this.competitors = prev;
-              this.showToast('Network error: ' + e.message, 'error');
+              this.showToast(res.error || 'Could not remove creator from campaign.', 'error');
             }
             return;
           }

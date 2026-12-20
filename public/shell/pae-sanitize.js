@@ -144,15 +144,38 @@
     return '"' + str.replace(/"/g, '""') + '"';
   }
 
+  var PINTEREST_INTERNAL_HOST_RE = /(^|\.)(pinterest\.([a-z]{2,}(\.[a-z]{2,})*|xn--[a-z0-9-]{1,58}[a-z0-9])|pinimg\.([a-z]{2,}(\.[a-z]{2,})*|xn--[a-z0-9-]{1,58}[a-z0-9])|pin\.it)$/i;
+  var ORGANIC_PLACEHOLDER_RE = /^(?:uploaded by user|uploaded by pinner|uploaded-by-user|organic|none|null|undefined|unknown|n\/a|localhost)$/i;
+  var RESERVED_LOCAL_TLD_RE = /(^|\.)(local|internal|lan|home|corp|test|invalid|arpa|onion|localhost)$/i;
+  var IPV4_HOST_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/;
   var INTERNAL_DOMAIN_RE = /^(?:uploaded by user|uploaded by pinner|uploaded-by-user|organic|none|null|undefined|unknown|n\/a|localhost|(?:[a-z0-9-]+\.)*(?:pinterest\.(?:[a-z.]+|xn--[a-z0-9-]{1,58}[a-z0-9])|pinimg\.(?:[a-z.]+|xn--[a-z0-9-]{1,58}[a-z0-9])|pin\.it|local|internal|lan|home|corp|test|example|invalid|arpa|onion|localhost))$/i;
   var FQDN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,58}[a-z0-9])$/;
+
+  function extractCandidateHostname(raw) {
+    var s = toSafePrimitiveString(raw).trim().toLowerCase();
+    if (!s) return '';
+    return s.replace(/^https?:\/\//, '').replace(/[/?#][\s\S]*$/, '').replace(/^[\s\S]*@/, '').replace(/:[0-9]*$/, '').replace(/\.+$/, '').replace(/^www\./, '');
+  }
+
+  function isPinterestInternalDomain(hostOrUrl) {
+    var host = extractCandidateHostname(hostOrUrl);
+    return Boolean(host && PINTEREST_INTERNAL_HOST_RE.test(host));
+  }
+
+  function isOrganicDomain(val) {
+    var raw = toSafePrimitiveString(val).trim().toLowerCase();
+    if (!raw || ORGANIC_PLACEHOLDER_RE.test(raw) || /\s/.test(raw)) return true;
+    var host = extractCandidateHostname(raw);
+    if (!host || host.length > 253 || ORGANIC_PLACEHOLDER_RE.test(host)) return true;
+    return PINTEREST_INTERNAL_HOST_RE.test(host) || RESERVED_LOCAL_TLD_RE.test(host) || IPV4_HOST_RE.test(host) || host.charAt(0) === '[';
+  }
 
   function hasExternalHost(val, requireHttp) {
     var s = toSafePrimitiveString(val).trim();
     if (!s || (requireHttp && !/^https?:\/\//i.test(s))) return false;
     var low = s.toLowerCase();
     if (INTERNAL_DOMAIN_RE.test(low)) return false;
-    var host = low.replace(/^https?:\/\//, '').replace(/[/?#][\s\S]*$/, '').replace(/^[\s\S]*@/, '').replace(/:[0-9]*$/, '').replace(/\.+$/, '').replace(/^www\./, '');
+    var host = extractCandidateHostname(low);
     if (!host || host.length > 253 || INTERNAL_DOMAIN_RE.test(host)) return false;
     return FQDN_RE.test(host);
   }
@@ -327,6 +350,9 @@
     safeImageUrl: safeImageUrl,
     safeColor: safeColor,
     sanitizeCsvCell: sanitizeCsvCell,
+    extractCandidateHostname: extractCandidateHostname,
+    isPinterestInternalDomain: isPinterestInternalDomain,
+    isOrganicDomain: isOrganicDomain,
     isTrueIdeaPin: isTrueIdeaPin,
     hasValidVideoSignal: hasValidVideoSignal,
     resolvePinFormat: resolvePinFormat,
@@ -349,6 +375,8 @@
   if (!win.escapeHtml) win.escapeHtml = escapeHtml;
   if (!win.safeColor) win.safeColor = safeColor;
   if (!win.sanitizeCsvCell) win.sanitizeCsvCell = sanitizeCsvCell;
+  if (!win.isPinterestInternalDomain) win.isPinterestInternalDomain = isPinterestInternalDomain;
+  if (!win.isOrganicDomain) win.isOrganicDomain = isOrganicDomain;
   if (!win.isTrueIdeaPin) win.isTrueIdeaPin = isTrueIdeaPin;
   if (!win.resolvePinFormat) win.resolvePinFormat = resolvePinFormat;
   if (!win.formatPinMethod) win.formatPinMethod = formatPinMethod;

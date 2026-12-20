@@ -39,6 +39,7 @@ export function getWatchlistClientPinActionsJs() {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data.success === false) throw new Error(data.message || data.error || 'Failed to update auto-extract setting');
+        window.PAE?.invalidateBootstrap?.('workspace_settings');
         const saved = typeof data.watchlist_pins_auto_related_enabled === 'boolean' ? data.watchlist_pins_auto_related_enabled : nextVal;
         this.watchlistPinsAutoRelatedEnabled = saved;
         this.showToast(

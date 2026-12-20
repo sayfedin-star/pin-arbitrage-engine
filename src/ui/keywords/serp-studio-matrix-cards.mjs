@@ -166,20 +166,20 @@ export function renderSerpStudioMatrixFooter() {
 
             <template x-if="pinTotalPages > 1">
               <div class="flex items-center gap-1">
-                <button type="button" @click="setPinPage(1)" :disabled="effectivePinPage <= 1" aria-label="First page" class="${PAGE_ICON}">${renderIcon('chevrons-left', 'w-4 h-4')}</button>
-                <button type="button" @click="setPinPage(effectivePinPage - 1)" :disabled="effectivePinPage <= 1" aria-label="Previous page" class="${PAGE_ICON}">${renderIcon('chevron-left', 'w-4 h-4')}</button>
+                <button type="button" @click="setPinPage(1)" :disabled="effectivePinPage <= 1 || isDisplacedLoading" aria-label="First page" class="${PAGE_ICON}">${renderIcon('chevrons-left', 'w-4 h-4')}</button>
+                <button type="button" @click="setPinPage(effectivePinPage - 1)" :disabled="effectivePinPage <= 1 || isDisplacedLoading" aria-label="Previous page" class="${PAGE_ICON}">${renderIcon('chevron-left', 'w-4 h-4')}</button>
                 <div class="flex items-center gap-1 px-1">
                   <template x-for="(p, pIdx) in pinPageNumbers" :key="'pp-' + pIdx + '-' + p">
                     <div>
                       <template x-if="p === '...'"><span class="px-2 py-1 kw-m kw-n text-xs">...</span></template>
                       <template x-if="p !== '...'">
-                        <button type="button" @click="setPinPage(p)" class="min-w-8 h-8 px-2 rounded-lg text-xs kw-n font-semibold transition cursor-pointer kw-rf" :class="pageBtnClass(effectivePinPage === p)" x-text="p"></button>
+                        <button type="button" @click="setPinPage(p)" :disabled="isDisplacedLoading" class="min-w-8 h-8 px-2 rounded-lg text-xs kw-n font-semibold transition cursor-pointer disabled:opacity-40 kw-rf" :class="pageBtnClass(effectivePinPage === p)" x-text="p"></button>
                       </template>
                     </div>
                   </template>
                 </div>
-                <button type="button" @click="setPinPage(effectivePinPage + 1)" :disabled="effectivePinPage >= pinTotalPages" aria-label="Next page" class="${PAGE_ICON}">${renderIcon('chevron-right', 'w-4 h-4')}</button>
-                <button type="button" @click="setPinPage(pinTotalPages)" :disabled="effectivePinPage >= pinTotalPages" aria-label="Last page" class="${PAGE_ICON}">${renderIcon('chevrons-right', 'w-4 h-4')}</button>
+                <button type="button" @click="setPinPage(effectivePinPage + 1)" :disabled="effectivePinPage >= pinTotalPages || isDisplacedLoading" aria-label="Next page" class="${PAGE_ICON}">${renderIcon('chevron-right', 'w-4 h-4')}</button>
+                <button type="button" @click="setPinPage(pinTotalPages)" :disabled="effectivePinPage >= pinTotalPages || isDisplacedLoading" aria-label="Last page" class="${PAGE_ICON}">${renderIcon('chevrons-right', 'w-4 h-4')}</button>
               </div>
             </template>
           </div>

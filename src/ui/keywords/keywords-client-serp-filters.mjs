@@ -170,8 +170,10 @@ export function getKeywordsClientSerpFilterMembers() {
             }
             if (this.newbornStageFilter === 'discovered') list = list.filter(p => !this.isNewbornPinTracked(p));
             else if (this.newbornStageFilter === 'tracked') list = list.filter(p => this.isNewbornPinTracked(p));
-          } else if (scope === 'displaced') list = [...this.displacedVaultPins];
-          else list = [...this.allCombinedPins];
+          } else if (scope === 'displaced') {
+            if (this.isServerDisplacedPaging) return [...this.displacedVaultPins];
+            list = [...this.displacedVaultPins];
+          } else list = [...this.allCombinedPins];
 
           if (this.activeVisualTagFilter) {
             const target = this.activeVisualTagFilter.toLowerCase();
@@ -208,7 +210,8 @@ export function getKeywordsClientSerpFilterMembers() {
               const fmt = rawFmt || 'STANDARD IMAGE';
               if (fmt === 'IDEA PIN') {
                 const dom = String(p?.clean_domain || p?.domain || '').trim().toLowerCase();
-                const hasRealDom = Boolean(dom && dom !== 'uploaded by user' && dom !== 'uploaded-by-user' && dom !== 'organic' && dom !== 'pin.it' && !dom.endsWith('pinterest.com'));
+                const isOrg = typeof this.isOrganicDomain === 'function' ? this.isOrganicDomain(dom) : Boolean(window.PAE?.isOrganicDomain?.(dom));
+                const hasRealDom = Boolean(dom && !isOrg);
                 const hasUrl = /^https?:\\/\\//i.test(String(p?.destination_url || p?.link || '').trim());
                 if (p?.is_linkless === false || hasRealDom || hasUrl) return (p?.is_video || p?.metadata?.is_video || p?.videos || p?.metadata?.videos) ? 'VIDEO PIN' : 'STANDARD IMAGE';
               }

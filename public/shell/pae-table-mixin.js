@@ -339,26 +339,6 @@
     return qs ? (base + (base.indexOf('?') !== -1 ? '&' : '?') + qs) : base;
   }
 
-  function isOrganicDomain(dom) {
-    var d = String(dom || '').trim().toLowerCase();
-    return !d || d === 'uploaded by user' || d === 'uploaded-by-user' || d === 'uploaded by pinner' || d === 'organic' || /\s/.test(d);
-  }
-
-  async function copyToClipboard(text, label, notifyFn) {
-    var val = String(text == null ? '' : text);
-    if (!val) return false;
-    var notify = typeof notifyFn === 'function' ? notifyFn : function(m, t) { if (win.PAE && typeof win.PAE.toast === 'function') win.PAE.toast(m, t); };
-    try {
-      if (win.navigator && win.navigator.clipboard && typeof win.navigator.clipboard.writeText === 'function') {
-        await win.navigator.clipboard.writeText(val);
-        if (label !== false) notify((label ? (label + ' copied.') : 'Copied to clipboard.'), 'success');
-        return true;
-      }
-    } catch (_) {}
-    if (label !== false) notify('Could not copy to clipboard.', 'error');
-    return false;
-  }
-
   function paginateStudioList(rows, optsOrPage, maybePageSize) {
     var cfg = optsOrPage && typeof optsOrPage === 'object'
       ? optsOrPage
@@ -374,12 +354,11 @@
   var tableExports = {
     Table: tableApi,
     createTableMixin: createTableMixin,
+    paeClampPage: paeClampPage,
     stepBackIfEmptyPage: paeStepBackIfEmptyPage,
     paeStepBackIfEmptyPage: paeStepBackIfEmptyPage,
     readStudioShellState: readStudioShellState,
     buildQueryUrl: buildQueryUrl,
-    isOrganicDomain: isOrganicDomain,
-    copyToClipboard: copyToClipboard,
     paginateStudioList: paginateStudioList
   };
 

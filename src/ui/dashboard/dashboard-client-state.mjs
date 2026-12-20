@@ -10,7 +10,11 @@ export function getDashboardClientStateMembers() {
           defaultColorFallback: '#cbd5e1'
         }),
         ...window.PAE.createVisualFeedMixin(),
+        ...(typeof window !== 'undefined' && window.PAE && typeof window.PAE.createWatchlistToggleMixin === 'function'
+          ? window.PAE.createWatchlistToggleMixin({ defaultSweepMode: 'metrics_only' })
+          : {}),
         _hasInitialized: false,
+        _competitorsLoaded: false,
         _requestGates: null,
         _loadingFolderCreatorsKey: null,
         _loadingFolderCreatorsPromise: null,
@@ -161,6 +165,9 @@ export function getDashboardClientStateMembers() {
         activeBoardCreator: null,
         boardPins: [],
         boardPinsTotal: 0,
+        boardPinsKpis: null,
+        boardPinsTotalPagesServer: 1,
+        _boardPinsServerPaged: false,
         boardPinsSearch: '',
         boardPinsFilter: 'all',
         boardPinsSort: 'saves_desc',

@@ -151,8 +151,10 @@ export function getTaxonomyStudioInspectorClientMembers() {
           if (!cap?.path) return;
           this.taxStudioTabPage = 1;
           if (cap.kind === 'unmapped') {
+            const hadBranch = Boolean(this.taxStudioBranchFilter);
             this.taxStudioBranchFilter = '';
             this.taxStudioInspector = { active: true, key: 'branch:__unmapped_emerging__', title: 'Unmapped & Emerging', breadcrumbs: ['Taxonomy', 'Unmapped & Emerging'], trackTerm: '', mode: 'unmapped', tags: [], tree: '__unmapped_emerging__' };
+            if (hadBranch && this.taxStudioLoaded) this.taxStudioLoad(this.taxStudioSurface, { silent: true });
             this.taxStudioLoadPins({ resetPage: true });
             return;
           }

@@ -21,7 +21,7 @@ export function getPinDetailsClientAttributionMembers() {
             .replace(/\\.+$/, '')
             .replace(/^www\\./, '');
           if (!host) return false;
-          if (/(?:^|\\.)(?:pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$/i.test(host)) return true;
+          if (this.isPinterestInternalDomain(host)) return true;
           if (this._sharedMultiTenantHosts && this._sharedMultiTenantHosts.has(host)) return true;
           let dotIdx = host.indexOf('.');
           while (dotIdx !== -1) {
@@ -93,6 +93,9 @@ export function getPinDetailsClientAttributionMembers() {
         },
 
         _isPersonalAccount422Response(res, data) {
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.isPersonalAccountRejection === 'function') {
+            if (window.PAE.isPersonalAccountRejection(res?.status, data)) return true;
+          }
           const status = Number(res?.status || 0);
           if (data?.is_personal_account === true || data?.isPersonalAccount === true) return true;
           if (status !== 422) return false;

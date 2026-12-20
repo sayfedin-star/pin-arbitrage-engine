@@ -72,6 +72,9 @@ export function getDashboardClientNavMembers() {
               window.history.pushState({}, '', target);
             }
           }
+          if (!this._competitorsLoaded && (!this.competitors || this.competitors.length === 0) && typeof this.refreshAll === 'function') {
+            this.refreshAll(false).catch(() => {});
+          }
           this._refreshIcons();
         },
 

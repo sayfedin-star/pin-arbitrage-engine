@@ -64,7 +64,9 @@ describe('118.1 — Single Request Kernel, Workspace-Epoch Abort, Strict /discov
   it('enforces GET/HEAD-only retries, stamps x-workspace-id, aborts old epoch on workspace switch, and rejects mismatched [B5] events', async () => {
     assert.ok(SHELL_MODULE_FILENAMES.includes('shell/pae-dialog.js'));
     assert.ok(SHELL_MODULE_FILENAMES.includes('shell/pae-request.js'));
+    assert.ok(SHELL_MODULE_FILENAMES.includes('shell/pae-watchlist-and-ads.js'));
     assert.ok(SHELL_MODULE_FILENAMES.indexOf('shell/pae-request.js') < SHELL_MODULE_FILENAMES.indexOf('shell/pae-table-mixin.js'));
+    assert.ok(SHELL_MODULE_FILENAMES.indexOf('shell/pae-watchlist-and-ads.js') < SHELL_MODULE_FILENAMES.indexOf('shell/pae-studio-base.js'));
 
     const calls = [];
     const { win } = bootShellKernel({

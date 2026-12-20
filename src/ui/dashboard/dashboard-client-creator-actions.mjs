@@ -31,14 +31,13 @@ export function getDashboardClientCreatorActionsMembers() {
           const prev = [...(this.competitors || [])];
           this.competitors = this.freezeRows(this.competitors.filter(c => this.getCreatorSelectionKey(c) !== key));
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators?id=' + encodeURIComponent(numericId), {
+            const res = await this.paeApiJson('/api/creators?id=' + encodeURIComponent(numericId), {
               method: 'DELETE',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
+              json: {
                 id: numericId,
                 ...(cleanUsername ? { username: cleanUsername } : {}),
                 remove_from_watchlist: Boolean(this.removeCreatorAlsoFromWatchlist)
-              })
+              }
             });
             if (res.ok) {
               if (removeFromWatchlist && cleanUsername && this.watchlistedCreators) {
@@ -59,8 +58,7 @@ export function getDashboardClientCreatorActionsMembers() {
               );
             } else {
               this.competitors = prev;
-              const err = await res.json().catch(() => ({}));
-              this.showToast(err.message || err.error || 'Could not remove creator.', 'error');
+              this.showToast(res.data?.message || res.data?.error || res.error || 'Could not remove creator.', 'error');
             }
           } catch (e) {
             this.competitors = prev;
@@ -78,10 +76,9 @@ export function getDashboardClientCreatorActionsMembers() {
           });
           if (!confirmed) return;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/snapshot?id=' + encodeURIComponent(snapshotId), { method: 'DELETE' });
+            const res = await this.paeApiJson('/api/creators/snapshot?id=' + encodeURIComponent(snapshotId), { method: 'DELETE' });
             if (!res.ok) {
-              const err = await res.json().catch(() => ({}));
-              this.showToast(err.message || err.error || 'Could not delete snapshot.', 'error');
+              this.showToast(res.data?.message || res.data?.error || res.error || 'Could not delete snapshot.', 'error');
               return;
             }
             this.activeCreatorSnapshots = this.freezeRows(this.activeCreatorSnapshots.filter(s => String(s.id) !== String(snapshotId)));
@@ -123,19 +120,18 @@ export function getDashboardClientCreatorActionsMembers() {
           }
           this.isSubmittingCreator = true;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators', {
+            const res = await this.paeApiJson('/api/creators', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
+              json: {
                 username: handle,
                 is_active: true,
                 add_to_watchlist: addToWatchlist,
                 ...(targetFolderId ? { folder_id: Number(targetFolderId) } : {})
-              })
+              }
             });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok || data.success === false) {
-              this.showToast(data.message || data.error || 'Could not add creator.', 'error');
+            const data = res.data || {};
+            if (!res.ok) {
+              this.showToast(data.message || data.error || res.error || 'Could not add creator.', 'error');
               return;
             }
             if (addToWatchlist && !this.isCreatorWatchlisted(handle)) {
@@ -150,17 +146,15 @@ export function getDashboardClientCreatorActionsMembers() {
                 (wl && String(wl.sweep_mode || '').toLowerCase() === 'full_sweep') ||
                 String(data?.competitor?.tracking_mode || '').toLowerCase() === 'full_sweep'
               );
-              const syncRes = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/dispatch-crawl', {
+              const syncRes = await this.paeApiJson('/api/creators/dispatch-crawl', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
+                json: {
                   username: handle,
                   crawl_mode: isFullSweep ? 'full_sweep' : 'metrics_only',
                   ...(targetFolderId ? { folder_id: Number(targetFolderId) } : {})
-                })
+                }
               });
-              const syncData = await syncRes.json().catch(() => ({}));
-              this._handleFleetResponse(syncRes, syncData, 'Initial sync for @' + handle);
+              this._handleFleetResponse(syncRes, syncRes.data || {}, 'Initial sync for @' + handle);
             } else {
               this.showToast('Added @' + handle + (addToWatchlist ? ' to Personal Watchlist.' : ' to campaign creators.'), 'success');
             }

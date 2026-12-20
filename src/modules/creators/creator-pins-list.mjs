@@ -8,6 +8,7 @@
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
+import { toNullableNumber } from '../../lib/validators.mjs';
 import { isPinterestInternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
@@ -144,9 +145,11 @@ function formatCreatorPinsListPayload({
         attribution_source: r.attribution_source || 'official',
         curator_username: r.curator_username || cleanUsername || '',
         saves: Number(r.save_count || 0),
+        save_count: toNullableNumber(r.save_count),
         repins: repinsVal,
         repin_count: repinsVal,
         comments: Number(r.comment_count || 0),
+        comment_count: toNullableNumber(r.comment_count),
         share_count: Number(r.share_count || 0),
         velocity: velocityVal,
         daily_save_velocity: velocityVal,
@@ -187,7 +190,11 @@ function formatCreatorPinsListPayload({
     page: pNum,
     limit: pLim,
     total_pages: Math.ceil(total / pLim),
-    boards: (boardsRows || []).map((b) => ({ ...b, board_name: decodeHtmlEntities(b.board_name || '') }))
+    boards: (boardsRows || []).map((b) => ({
+      ...b,
+      board_name: decodeHtmlEntities(b.board_name || ''),
+      ...(b.pin_count !== undefined ? { pin_count: toNullableNumber(b.pin_count) } : {})
+    }))
   };
 }
 

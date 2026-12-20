@@ -72,7 +72,7 @@ export function getFoldersClientPruneMembers() {
           if (!this.activeFolderId) return;
           this.pruningLoading = true;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders/' + this.activeFolderId + '/prune-pins', {
+            const res = await (window.PAE?.apiFetch || window.apiFetch)('/api/folders/' + this.activeFolderId + '/prune-pins', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(this.buildPrunePayload(true))
@@ -103,7 +103,7 @@ export function getFoldersClientPruneMembers() {
           if (!confirmed) return;
           this.pruningLoading = true;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders/' + this.activeFolderId + '/prune-pins', {
+            const res = await (window.PAE?.apiFetch || window.apiFetch)('/api/folders/' + this.activeFolderId + '/prune-pins', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(this.buildPrunePayload(false))

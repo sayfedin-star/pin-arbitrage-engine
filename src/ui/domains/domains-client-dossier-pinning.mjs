@@ -13,15 +13,15 @@ export function getDomainsClientDossierPinningMembers() {
           if (!sampleUrls.length) return;
           (async () => {
             try {
-              const batchRes = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/urls/batch-global-saves', {
+              const batchRes = await this.paeApiJson('/api/urls/batch-global-saves', {
                 method: 'POST',
                 credentials: 'same-origin',
-                headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-                body: JSON.stringify({ urls: sampleUrls }),
+                headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                json: { urls: sampleUrls },
                 ...(signal ? { signal } : {})
               });
-              if (reqSeq !== this._dossierReqSeq || (signal && signal.aborted) || !batchRes.ok) return;
-              const batchData = await batchRes.json();
+              if (batchRes.aborted || reqSeq !== this._dossierReqSeq || (signal && signal.aborted) || !batchRes.ok) return;
+              const batchData = batchRes.data;
               const rawResults = batchData && (batchData.results ?? batchData.counts ?? batchData.data);
               const results = Array.isArray(rawResults)
                 ? rawResults
@@ -108,17 +108,16 @@ export function getDomainsClientDossierPinningMembers() {
           if (this.pinDomainSubmitting) return false;
           this.pinDomainSubmitting = true;
           try {
-            const fetchFn = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
-            const res = await fetchFn('/api/folders/' + encodeURIComponent(String(fid)) + '/domains', {
+            const res = await this.paeApiJson('/api/folders/' + encodeURIComponent(String(fid)) + '/domains', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-              body: JSON.stringify({ domain: clean })
+              json: { domain: clean }
             });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok || (data && data.success === false)) {
-              throw new Error((data && (data.message || data.error)) || ('HTTP ' + res.status));
+            const data = res.data || {};
+            if (!res.ok) {
+              throw new Error((data && (data.message || data.error)) || res.error || ('HTTP ' + res.status));
             }
-            if (String(this.scopedFolderId || this.selectedFolderId || '') === String(fid)) {
+            const isActiveFolderMatch = String(this.scopedFolderId || this.selectedFolderId || '') === String(fid);
+            if (isActiveFolderMatch) {
               const next = new Set(this.pinnedDomains);
               next.add(clean);
               this.pinnedDomains = next;
@@ -126,7 +125,7 @@ export function getDomainsClientDossierPinningMembers() {
             if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.emitCampaignCountsUpdated === 'function') {
               window.PAE.emitCampaignCountsUpdated({
                 folder_id: fid,
-                pinned_domain_count: String(this.scopedFolderId || this.selectedFolderId || '') === String(fid) ? this.pinnedDomains.size : undefined,
+                ...(isActiveFolderMatch ? { header_counts: { pinned_domain_count: this.pinnedDomains.size }, pinned_domain_count: this.pinnedDomains.size } : {}),
                 action: 'domain_pinned',
                 domain: clean
               });

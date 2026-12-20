@@ -191,8 +191,8 @@ export function getFoldersPromotedViewHtml() {
                 <tr x-show="!promotedAdsLoading && getFilteredPromotedAds().length === 0">
                   <td colspan="7" class="p-10 text-center pae-muted font-sans">
                     <div class="space-y-2">
-                      <p class="font-medium text-slate-700 dark:text-slate-300" x-text="promotedAds.length ? 'No promoted ads match the current filters' : 'No promoted ads captured for this campaign yet'"></p>
-                      <button type="button" x-show="promotedAds.length > 0 || promotedAdsFilter.activeOnly" @click="resetPromotedFilters()" class="pae-btn px-3 py-1 rounded-lg">Reset Filters</button>
+                      <p class="font-medium text-slate-700 dark:text-slate-300" x-text="(promotedAds.length || hasActivePromotedFilters()) ? 'No promoted ads match the current filters' : 'No promoted ads captured for this campaign yet'"></p>
+                      <button type="button" x-show="promotedAds.length > 0 || hasActivePromotedFilters()" @click="resetPromotedFilters()" class="pae-btn px-3 py-1 rounded-lg">Reset Filters</button>
                     </div>
                   </td>
                 </tr>

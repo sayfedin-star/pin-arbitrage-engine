@@ -1,8 +1,9 @@
 /**
  * src/ui/dashboard/dashboard-client-watchlist.mjs
  *
- * Workspace Watchlist state helpers, 1-click creator/domain toggles,
- * and handle/domain helpers. Strictly < 420 LOC.
+ * Workspace Watchlist state helpers & 1-click creator/domain toggles backed by
+ * Phase 0's `window.PAE.createWatchlistToggleMixin` (personal-422 & busy-lock guards).
+ * Strictly < 418 NL.
  */
 
 export function getDashboardClientWatchlistMembers() {
@@ -98,14 +99,24 @@ export function getDashboardClientWatchlistMembers() {
             for (const d of detail.domains) {
               const k = String(d?.domain || '').trim().toLowerCase().replace(/^www\\./, '');
               if (!k) continue;
-              if (d.is_watchlisted === true) next[k] = next[k] || true;
-              else if (d.is_watchlisted === false) delete next[k];
+              if (d.is_watchlisted === true) {
+                next[k] = next[k] || true;
+                if (typeof this.setWatchlistKeyState === 'function') this.setWatchlistKeyState('domain', k, true);
+              } else if (d.is_watchlisted === false) {
+                delete next[k];
+                if (typeof this.setWatchlistKeyState === 'function') this.setWatchlistKeyState('domain', k, false);
+              }
             }
           }
           const profDom = String(detail.profile?.website_domain || '').trim().toLowerCase().replace(/^www\\./, '');
           if (profDom) {
-            if (detail.profile?.is_official_domain_watchlisted === true) next[profDom] = next[profDom] || true;
-            else if (detail.profile?.is_official_domain_watchlisted === false) delete next[profDom];
+            if (detail.profile?.is_official_domain_watchlisted === true) {
+              next[profDom] = next[profDom] || true;
+              if (typeof this.setWatchlistKeyState === 'function') this.setWatchlistKeyState('domain', profDom, true);
+            } else if (detail.profile?.is_official_domain_watchlisted === false) {
+              delete next[profDom];
+              if (typeof this.setWatchlistKeyState === 'function') this.setWatchlistKeyState('domain', profDom, false);
+            }
           }
           this.watchlistedDomains = next;
         },
@@ -114,6 +125,7 @@ export function getDashboardClientWatchlistMembers() {
           const list = Array.isArray(this.competitors) ? this.competitors : [];
           if (!list.some((c) => c && typeof c.is_watchlisted === 'boolean')) return;
           const creatorMap = {};
+          const watchedItems = [];
           for (const c of list) {
             if (!c || c.is_watchlisted !== true) continue;
             const key = this.cleanHandle(c.username).toLowerCase();
@@ -123,8 +135,12 @@ export function getDashboardClientWatchlistMembers() {
               sweep_mode: c.watchlist_sweep_mode || c.tracking_mode || 'metrics_only',
               is_paused: Boolean(c.watchlist_is_paused)
             };
+            watchedItems.push({ entity_type: 'creator', entity_key: key });
           }
           this.watchlistedCreators = creatorMap;
+          if (typeof this.hydrateWatchlistKeys === 'function') {
+            this.hydrateWatchlistKeys(watchedItems, true);
+          }
         },
 
         _patchCompetitorWatchlistRow(cleanHandleKey, patch) {
@@ -141,11 +157,15 @@ export function getDashboardClientWatchlistMembers() {
           if (changed) this.competitors = this.freezeRows(next);
         },
 
+        markCreatorPersonal(cleanHandleKey) {
+          const clean = this.cleanHandle(cleanHandleKey).toLowerCase();
+          if (!clean) return;
+          this._patchCompetitorWatchlistRow(clean, { is_personal_account: true, profile_status: 'personal', is_watchlisted: false });
+        },
+
         async _syncActiveCreatorAfterWatchlistChange(cleanHandleKey, { hasFullSweep = false, watchlistMode = null } = {}) {
           const clean = this.cleanHandle(cleanHandleKey).toLowerCase();
-          if (clean && this._clientCache?.creators) {
-            this._clientCache.creators.delete(clean);
-          }
+          if (clean && this._clientCache?.creators) this._clientCache.creators.delete(clean);
           this._clientCache?.boards?.clear();
           this._clientCache?.topUrls?.clear?.();
           this._clientCache?.pins?.clear?.();
@@ -169,30 +189,25 @@ export function getDashboardClientWatchlistMembers() {
           this.expandedUrlPins = [];
 
           const numericId = this.getNumericCreatorId(this.activeCreator);
-          const detailParams = new URLSearchParams();
-          detailParams.set('username', clean);
+          const detailParams = new URLSearchParams({ username: clean });
           if (numericId) detailParams.set('id', String(numericId));
-          try {
-            const detailRes = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/detail?' + detailParams.toString());
-            if (detailRes && detailRes.ok) {
-              const freshDetail = await detailRes.json().catch(() => null);
-              if (freshDetail && (freshDetail.profile || typeof freshDetail.has_full_sweep === 'boolean' || Array.isArray(freshDetail.domains) || Array.isArray(freshDetail.boards))) {
-                const effFullSweep = typeof freshDetail.has_full_sweep === 'boolean' ? freshDetail.has_full_sweep : Boolean(hasFullSweep);
-                const effMode = freshDetail.watchlist_mode !== undefined ? freshDetail.watchlist_mode : watchlistMode;
-                this.activeCreatorDetail = { ...freshDetail, has_full_sweep: effFullSweep, watchlist_mode: effMode };
-                if (Array.isArray(freshDetail.snapshots)) this.activeCreatorSnapshots = this.freezeRows(freshDetail.snapshots);
-                if (Array.isArray(freshDetail.boards)) this.activeCreatorBoards = this.freezeRows(freshDetail.boards);
-                this.creatorTopUrlsTotal = Number(freshDetail.top_urls_count ?? freshDetail.domain_ecosystem?.ecosystem_unique_urls ?? 0);
-                if (freshDetail.profile) {
-                  this.activeCreator = { ...this.activeCreator, ...freshDetail.profile, has_full_sweep: effFullSweep };
-                }
-                this._hydrateDomainWatchlistFromDetail(this.activeCreatorDetail);
-                if (this._clientCache?.creators) {
-                  this._clientCache.creators.set(clean, { detail: this.activeCreatorDetail, cachedAt: Date.now() });
-                }
-              }
+          const detailRes = await this.paeApiJson('/api/creators/detail?' + detailParams.toString());
+          const freshDetail = detailRes.ok ? detailRes.data : null;
+          if (freshDetail && (freshDetail.profile || typeof freshDetail.has_full_sweep === 'boolean' || Array.isArray(freshDetail.domains) || Array.isArray(freshDetail.boards))) {
+            const effFullSweep = typeof freshDetail.has_full_sweep === 'boolean' ? freshDetail.has_full_sweep : Boolean(hasFullSweep);
+            const effMode = freshDetail.watchlist_mode !== undefined ? freshDetail.watchlist_mode : watchlistMode;
+            this.activeCreatorDetail = { ...freshDetail, has_full_sweep: effFullSweep, watchlist_mode: effMode };
+            if (Array.isArray(freshDetail.snapshots)) this.activeCreatorSnapshots = this.freezeRows(freshDetail.snapshots);
+            if (Array.isArray(freshDetail.boards)) this.activeCreatorBoards = this.freezeRows(freshDetail.boards);
+            this.creatorTopUrlsTotal = Number(freshDetail.top_urls_count ?? freshDetail.domain_ecosystem?.ecosystem_unique_urls ?? 0);
+            if (freshDetail.profile) {
+              this.activeCreator = { ...this.activeCreator, ...freshDetail.profile, has_full_sweep: effFullSweep };
             }
-          } catch (_) {}
+            this._hydrateDomainWatchlistFromDetail(this.activeCreatorDetail);
+            if (this._clientCache?.creators) {
+              this._clientCache.creators.set(clean, { detail: this.activeCreatorDetail, cachedAt: Date.now() });
+            }
+          }
 
           const fetches = [];
           if (typeof this.fetchCreatorAllPins === 'function') fetches.push(this.fetchCreatorAllPins());
@@ -205,180 +220,150 @@ export function getDashboardClientWatchlistMembers() {
         async toggleCreatorWatchlist(creator) {
           const rawHandle = typeof creator === 'string' ? creator : (creator?.username || '');
           const clean = this.cleanHandle(rawHandle).toLowerCase();
-          if (!clean) return;
+          if (!clean) return false;
           const existing = this.getCreatorWatchlistItem(clean);
-          try {
-            if (existing) {
-              const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
-                '/api/watchlist?entity_type=creator&entity_key=' + encodeURIComponent(clean),
-                { method: 'DELETE' }
-              );
-              const data = await res.json().catch(() => ({}));
-              if (res.ok && data.success) {
-                const next = { ...this.watchlistedCreators };
-                delete next[clean];
-                this.watchlistedCreators = next;
-                if (creator && typeof creator === 'object' && !Object.isFrozen(creator)) creator.is_watchlisted = false;
-                this._patchCompetitorWatchlistRow(clean, { is_watchlisted: false, watchlist_id: null, watchlist_sweep_mode: null, watchlist_is_paused: false });
-                const keepCampaignFullSweep = Boolean(this.activeCreatorDetail?.campaign_full_sweep === true);
-                await this._syncActiveCreatorAfterWatchlistChange(clean, {
-                  hasFullSweep: keepCampaignFullSweep,
-                  watchlistMode: 'not_watched'
-                });
-                this.showToast('Removed @' + clean + ' from Personal Watchlist.', 'info');
-              } else {
-                this.showToast(data.error || 'Could not remove from Watchlist.', 'error');
+          if (typeof this.setWatchlistKeyState === 'function') {
+            this.setWatchlistKeyState('creator', clean, Boolean(existing));
+          }
+          let changed = null;
+          const ok = await this.toggleWatchlistEntity('creator', clean, {
+            sweepMode: 'metrics_only',
+            onChanged: (detail) => { changed = detail; }
+          });
+          if (!ok || !changed) return false;
+
+          if (!changed.watched) {
+            const next = { ...(this.watchlistedCreators || {}) };
+            delete next[clean];
+            this.watchlistedCreators = next;
+            if (creator && typeof creator === 'object' && !Object.isFrozen(creator)) creator.is_watchlisted = false;
+            this._patchCompetitorWatchlistRow(clean, { is_watchlisted: false, watchlist_id: null, watchlist_sweep_mode: null, watchlist_is_paused: false });
+            const keepCampaignFullSweep = Boolean(this.activeCreatorDetail?.campaign_full_sweep === true);
+            await this._syncActiveCreatorAfterWatchlistChange(clean, {
+              hasFullSweep: keepCampaignFullSweep,
+              watchlistMode: 'not_watched'
+            });
+          } else {
+            const data = changed.data || {};
+            const nextMode = data.item?.sweep_mode || 'metrics_only';
+            const nextPaused = Boolean(data.item?.is_paused);
+            this.watchlistedCreators = {
+              ...(this.watchlistedCreators || {}),
+              [clean]: { id: data.item?.id || null, sweep_mode: nextMode, is_paused: nextPaused }
+            };
+            if (creator && typeof creator === 'object' && !Object.isFrozen(creator)) creator.is_watchlisted = true;
+            this._patchCompetitorWatchlistRow(clean, {
+              is_watchlisted: true,
+              watchlist_id: data.item?.id || null,
+              watchlist_sweep_mode: nextMode,
+              watchlist_is_paused: nextPaused
+            });
+            await this._syncActiveCreatorAfterWatchlistChange(clean, {
+              hasFullSweep: nextMode === 'full_sweep' || Boolean(this.activeCreatorDetail?.campaign_full_sweep === true),
+              watchlistMode: nextMode
+            });
+          }
+          return true;
+        },
+
+        _syncDomainWatchlistAcrossDetail(dom, flag, dossierFlag) {
+          if (Array.isArray(this.activeCreatorDetail?.domains)) {
+            this.activeCreatorDetail = {
+              ...this.activeCreatorDetail,
+              domains: this.activeCreatorDetail.domains.map((d) => (
+                String(d?.domain || '').trim().toLowerCase().replace(/^www\\./, '') === dom
+                  ? { ...d, is_watchlisted: flag, ...(typeof dossierFlag === 'boolean' ? { has_domain_dossier: dossierFlag } : {}) }
+                  : d
+              ))
+            };
+          }
+          const profDom = String(this.activeCreatorDetail?.profile?.website_domain || '').trim().toLowerCase().replace(/^www\\./, '');
+          if (profDom && profDom === dom && this.activeCreatorDetail?.profile) {
+            this.activeCreatorDetail = {
+              ...this.activeCreatorDetail,
+              profile: {
+                ...this.activeCreatorDetail.profile,
+                is_official_domain_watchlisted: flag,
+                ...(typeof dossierFlag === 'boolean' ? { has_official_domain_dossier: dossierFlag } : {})
               }
-            } else {
-              const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/watchlist', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ entity_type: 'creator', entity_key: clean, sweep_mode: 'metrics_only' })
-              });
-              const data = await res.json().catch(() => ({}));
-              if (res.ok && data.success) {
-                const nextMode = data.item?.sweep_mode || 'metrics_only';
-                const nextPaused = Boolean(data.item?.is_paused);
-                this.watchlistedCreators = {
-                  ...this.watchlistedCreators,
-                  [clean]: { id: data.item?.id || null, sweep_mode: nextMode, is_paused: nextPaused }
-                };
-                if (creator && typeof creator === 'object' && !Object.isFrozen(creator)) creator.is_watchlisted = true;
-                this._patchCompetitorWatchlistRow(clean, {
-                  is_watchlisted: true,
-                  watchlist_id: data.item?.id || null,
-                  watchlist_sweep_mode: nextMode,
-                  watchlist_is_paused: nextPaused
-                });
-                await this._syncActiveCreatorAfterWatchlistChange(clean, {
-                  hasFullSweep: nextMode === 'full_sweep' || Boolean(this.activeCreatorDetail?.campaign_full_sweep === true),
-                  watchlistMode: nextMode
-                });
-                this.showToast('Added @' + clean + ' to Watchlist.', 'success');
-              } else {
-                this.showToast(data.error || 'Could not add to Watchlist.', 'error');
+            };
+          }
+          if (Array.isArray(this.activeCreatorTopUrls)) {
+            let urlsChanged = false;
+            const nextUrls = this.activeCreatorTopUrls.map((u) => {
+              if (String(u?.domain || '').trim().toLowerCase().replace(/^www\\./, '') === dom) {
+                urlsChanged = true;
+                return { ...u, is_domain_watchlisted: flag, ...(typeof dossierFlag === 'boolean' ? { has_domain_dossier: dossierFlag } : {}) };
               }
-            }
-          } catch (e) {
-            this.showToast('Watchlist error: ' + (e.message || 'Network error'), 'error');
+              return u;
+            });
+            if (urlsChanged) this.activeCreatorTopUrls = this.freezeRows(nextUrls);
+          }
+          if (Array.isArray(this.competitors) && typeof this.extractCreatorDomain === 'function' && typeof dossierFlag === 'boolean') {
+            let compsChanged = false;
+            const nextComps = this.competitors.map((c) => {
+              const cDom = String(this.extractCreatorDomain(c) || '').trim().toLowerCase().replace(/^www\\./, '');
+              if (cDom && cDom === dom) {
+                compsChanged = true;
+                return { ...c, has_domain_dossier: dossierFlag };
+              }
+              return c;
+            });
+            if (compsChanged) this.competitors = this.freezeRows(nextComps);
           }
         },
 
         async toggleDomainWatchlist(item) {
           const dom = String(typeof item === 'string' ? item : (item?.domain || '')).trim().toLowerCase().replace(/^www\\./, '');
-          if (!dom) return;
+          if (!dom || this.isOrganicDomain(dom)) return false;
           const already = Boolean(
             (typeof item === 'object' && (item?.is_domain_watchlisted || item?.is_watchlisted)) ||
             this.isDomainWatchlisted(dom)
           );
-          const syncDetailDomains = (flag, dossierFlag) => {
-            if (Array.isArray(this.activeCreatorDetail?.domains)) {
-              this.activeCreatorDetail = {
-                ...this.activeCreatorDetail,
-                domains: this.activeCreatorDetail.domains.map((d) => (
-                  String(d?.domain || '').trim().toLowerCase().replace(/^www\\./, '') === dom
-                    ? { ...d, is_watchlisted: flag, ...(typeof dossierFlag === 'boolean' ? { has_domain_dossier: dossierFlag } : {}) }
-                    : d
-                ))
-              };
-            }
-            const profDom = String(this.activeCreatorDetail?.profile?.website_domain || '').trim().toLowerCase().replace(/^www\\./, '');
-            if (profDom && profDom === dom && this.activeCreatorDetail?.profile) {
-              this.activeCreatorDetail = {
-                ...this.activeCreatorDetail,
-                profile: {
-                  ...this.activeCreatorDetail.profile,
-                  is_official_domain_watchlisted: flag,
-                  ...(typeof dossierFlag === 'boolean' ? { has_official_domain_dossier: dossierFlag } : {})
-                }
-              };
-            }
-            if (Array.isArray(this.activeCreatorTopUrls)) {
-              let urlsChanged = false;
-              const nextUrls = this.activeCreatorTopUrls.map((u) => {
-                if (String(u?.domain || '').trim().toLowerCase().replace(/^www\\./, '') === dom) {
-                  urlsChanged = true;
-                  return { ...u, is_domain_watchlisted: flag, ...(typeof dossierFlag === 'boolean' ? { has_domain_dossier: dossierFlag } : {}) };
-                }
-                return u;
-              });
-              if (urlsChanged) this.activeCreatorTopUrls = this.freezeRows(nextUrls);
-            }
-            if (Array.isArray(this.competitors) && typeof this.extractCreatorDomain === 'function' && typeof dossierFlag === 'boolean') {
-              let compsChanged = false;
-              const nextComps = this.competitors.map((c) => {
-                const cDom = String(this.extractCreatorDomain(c) || '').trim().toLowerCase().replace(/^www\\./, '');
-                if (cDom && cDom === dom) {
-                  compsChanged = true;
-                  return { ...c, has_domain_dossier: dossierFlag };
-                }
-                return c;
-              });
-              if (compsChanged) this.competitors = this.freezeRows(nextComps);
-            }
-          };
-          const activeHandle = this.activeCreator ? this.cleanHandle(this.activeCreator.username).toLowerCase() : '';
-          try {
-            if (already) {
-              const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
-                '/api/watchlist?entity_type=domain&entity_key=' + encodeURIComponent(dom),
-                { method: 'DELETE' }
-              );
-              const data = await res.json().catch(() => ({}));
-              if (res.ok && data.success) {
-                const next = { ...this.watchlistedDomains };
-                delete next[dom];
-                this.watchlistedDomains = next;
-                if (typeof item === 'object' && item && !Object.isFrozen(item)) {
-                  item.is_domain_watchlisted = false;
-                  item.is_watchlisted = false;
-                  item.has_domain_dossier = false;
-                }
-                syncDetailDomains(false, false);
-                if (activeHandle && this._clientCache?.creators) this._clientCache.creators.delete(activeHandle);
-                if (activeHandle) {
-                  try {
-                    const numericId = this.getNumericCreatorId(this.activeCreator);
-                    const dp = new URLSearchParams({ username: activeHandle });
-                    if (numericId) dp.set('id', String(numericId));
-                    const dRes = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/detail?' + dp.toString());
-                    if (dRes && dRes.ok) {
-                      const fd = await dRes.json().catch(() => null);
-                      if (fd && (fd.profile || Array.isArray(fd.domains))) {
-                        this.activeCreatorDetail = { ...this.activeCreatorDetail, ...fd };
-                        this._hydrateDomainWatchlistFromDetail(this.activeCreatorDetail);
-                        if (this._clientCache?.creators) this._clientCache.creators.set(activeHandle, { detail: this.activeCreatorDetail, cachedAt: Date.now() });
-                      }
-                    }
-                  } catch (_) {}
-                }
-                this.showToast('Removed ' + dom + ' from Watchlist.', 'info');
-              } else {
-                this.showToast(data.error || 'Could not remove domain from Watchlist.', 'error');
-              }
-            } else {
-              const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/watchlist', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ entity_type: 'domain', entity_key: dom })
-              });
-              const data = await res.json().catch(() => ({}));
-              if (res.ok && data.success) {
-                this.watchlistedDomains = { ...this.watchlistedDomains, [dom]: { id: data.item?.id || null } };
-                if (typeof item === 'object' && item && !Object.isFrozen(item)) {
-                  item.is_domain_watchlisted = true;
-                  item.is_watchlisted = true;
-                  item.has_domain_dossier = true;
-                }
-                syncDetailDomains(true, true);
-                if (activeHandle && this._clientCache?.creators) this._clientCache.creators.delete(activeHandle);
-                this.showToast('Added ' + dom + ' to Watchlist.', 'success');
-              } else {
-                this.showToast(data.error || 'Could not watchlist domain.', 'error');
-              }
-            }
-          } catch (e) {
-            this.showToast('Watchlist error: ' + (e.message || 'Network error'), 'error');
+          if (typeof this.setWatchlistKeyState === 'function') {
+            this.setWatchlistKeyState('domain', dom, already);
           }
+          let changed = null;
+          const ok = await this.toggleWatchlistEntity('domain', dom, {
+            onChanged: (detail) => { changed = detail; }
+          });
+          if (!ok || !changed) return false;
+
+          const activeHandle = this.activeCreator ? this.cleanHandle(this.activeCreator.username).toLowerCase() : '';
+          if (!changed.watched) {
+            const next = { ...(this.watchlistedDomains || {}) };
+            delete next[dom];
+            this.watchlistedDomains = next;
+            if (typeof item === 'object' && item && !Object.isFrozen(item)) {
+              item.is_domain_watchlisted = false;
+              item.is_watchlisted = false;
+              item.has_domain_dossier = false;
+            }
+            this._syncDomainWatchlistAcrossDetail(dom, false, false);
+            if (activeHandle && this._clientCache?.creators) this._clientCache.creators.delete(activeHandle);
+            if (activeHandle) {
+              const numericId = this.getNumericCreatorId(this.activeCreator);
+              const dp = new URLSearchParams({ username: activeHandle });
+              if (numericId) dp.set('id', String(numericId));
+              const dRes = await this.paeApiJson('/api/creators/detail?' + dp.toString());
+              const fd = dRes.ok ? dRes.data : null;
+              if (fd && (fd.profile || Array.isArray(fd.domains))) {
+                this.activeCreatorDetail = { ...this.activeCreatorDetail, ...fd };
+                this._hydrateDomainWatchlistFromDetail(this.activeCreatorDetail);
+                if (this._clientCache?.creators) this._clientCache.creators.set(activeHandle, { detail: this.activeCreatorDetail, cachedAt: Date.now() });
+              }
+            }
+          } else {
+            const data = changed.data || {};
+            this.watchlistedDomains = { ...(this.watchlistedDomains || {}), [dom]: { id: data.item?.id || null } };
+            if (typeof item === 'object' && item && !Object.isFrozen(item)) {
+              item.is_domain_watchlisted = true;
+              item.is_watchlisted = true;
+              item.has_domain_dossier = true;
+            }
+            this._syncDomainWatchlistAcrossDetail(dom, true, true);
+            if (activeHandle && this._clientCache?.creators) this._clientCache.creators.delete(activeHandle);
+          }
+          return true;
         }`;
 }

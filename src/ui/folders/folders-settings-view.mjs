@@ -87,7 +87,7 @@ export function getFoldersSettingsViewHtml() {
                     </div>
                     <span class="text-xs pae-num font-bold pae-text" x-text="'Top ' + getEffectiveSerpTopN() + ' / keyword'"></span>
                   </div>
-                  <input id="room5-serp-top-n" type="range" min="5" max="50" step="5" x-model.number="folderSettings.serp_top_n" @input="serpTopNInherited = false" class="w-full accent-slate-900 dark:accent-slate-100 cursor-pointer">
+                  <input id="room5-serp-top-n" type="range" min="5" max="50" step="1" x-model.number="folderSettings.serp_top_n" @input="serpTopNInherited = false" class="w-full accent-slate-900 dark:accent-slate-100 cursor-pointer">
                   <div class="flex justify-between text-[10px] pae-muted pae-num">
                     <span>Top 5</span>
                     <span x-text="'Workspace Default: Top ' + (workspaceSettingsDefaults.default_serp_top_n || 25)"></span>

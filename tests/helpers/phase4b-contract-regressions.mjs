@@ -116,7 +116,7 @@ export async function runPhase4BContractRegressions() {
 
   kw.activeFolderId = 42;
   await kw.fetchKeywords(true);
-  assert.ok(kwCalls.some((c) => c.url === '/api/keywords?folder_id=42&refresh=true' && c.method === 'GET'));
+  assert.ok(kwCalls.some((c) => c.method === 'GET' && c.url.startsWith('/api/keywords?') && c.url.includes('folder_id=42') && c.url.includes('refresh=true')));
 
   kw.selectedKeywordIds = [7];
   await kw.bulkSyncKeywords();

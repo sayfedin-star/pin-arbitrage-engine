@@ -445,7 +445,7 @@ describe('30. Stage 3 — Cmd+K Global Search (entities.pins[], search_volume, 1
     const kwSec = sections.find((s) => s.key === 'keywords');
     assert.ok(kwSec && kwSec.items.length === 3);
     assert.equal(kwSec.items[0].subtitle, 'Food · 24.5K vol');
-    assert.equal(kwSec.items[1].subtitle, 'Home · — vol');
+    assert.equal(kwSec.items[1].subtitle, 'Home · —');
     assert.equal(kwSec.items[2].subtitle, 'Food · 10M+ vol');
 
     const crSec = sections.find((s) => s.key === 'creators');

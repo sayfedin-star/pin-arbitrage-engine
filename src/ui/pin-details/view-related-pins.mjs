@@ -54,8 +54,8 @@ export function getPinDetailsRelatedPinsHtml() {
                 </div>
                 <div class="p-3.5">
                   <div class="pd-lbl">Filtered Match</div>
-                  <div class="text-base font-bold font-mono tabular-nums pd-i mt-0.5" x-text="formatNumber(getFilteredRelatedNodes().length)"></div>
-                  <div class="text-[10px] font-mono tabular-nums pd-m mt-0.5" x-text="hasActiveRelatedFilters() ? ('of ' + formatNumber(getAllRelatedNodes().length) + ' loaded') : 'All loaded shown'"></div>
+                  <div class="text-base font-bold font-mono tabular-nums pd-i mt-0.5" x-text="formatNumber(_getRelatedEffectiveTotal())"></div>
+                  <div class="text-[10px] font-mono tabular-nums pd-m mt-0.5" x-text="hasActiveRelatedFilters() ? ('of ' + formatNumber(getRelatedSummary().total_extracted) + ' extracted') : 'All extracted shown'"></div>
                 </div>
                 <div class="p-3.5">
                   <div class="pd-lbl">Fresh Pins (&lt;= 30d)</div>
@@ -147,7 +147,7 @@ export function getPinDetailsRelatedPinsHtml() {
               <div class="px-3.5 py-2.5 rounded-2xl border pd-div bg-slate-50 dark:bg-slate-900/90 flex items-center justify-between gap-2.5 flex-wrap text-xs">
                 <div class="flex items-center gap-2.5 flex-wrap">
                   <span class="font-mono tabular-nums font-semibold pd-i" x-text="relatedSelectedIds.length > 0 ? (formatNumber(relatedSelectedIds.length) + ' selected') : 'Bulk Selection'"></span>
-                  <button type="button" @click="selectAllFilteredRelated()" :disabled="getTrackableFilteredRelatedNodes().length === 0 || isBulkTrackingRelated" class="pd-btn pd-f disabled:opacity-40" x-text="'Select All Filtered (' + formatNumber(getTrackableFilteredRelatedNodes().length) + ')'"></button>
+                  <button type="button" @click="selectAllFilteredRelated()" :disabled="getTrackableFilteredRelatedCount() === 0 || isBulkTrackingRelated" class="pd-btn pd-f disabled:opacity-40" x-text="'Select All Filtered (' + formatNumber(getTrackableFilteredRelatedCount()) + ')'"></button>
                   <template x-if="relatedSelectedIds.length > 0">
                     <button type="button" @click="clearRelatedSelection()" :disabled="isBulkTrackingRelated" class="px-2 py-1 rounded-lg text-[11px] font-medium pd-m hover:underline cursor-pointer disabled:opacity-40 pd-f">Clear Selection</button>
                   </template>

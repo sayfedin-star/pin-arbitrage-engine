@@ -180,6 +180,10 @@ export function buildPulseWinningCtesSql({ safeWid, safeFid }) {
         COALESCE(NULLIF(ump.creation_method, ''), 'pinterest_platform') AS creation_method,
         COALESCE((wca.attr_json->>'has_creator_studio')::boolean, FALSE) AS has_creator_studio,
         wca.attr_json->>'profile_status' AS profile_status,
+        EXISTS (
+          SELECT 1 FROM workspace_watchlist ww_p
+          WHERE ww_p.workspace_id = ${safeWid} AND ww_p.entity_type = 'pin' AND ww_p.entity_key = wpb.pin_id
+        ) AS is_watchlisted,
         COALESCE(wsa.serp_keywords, '[]'::jsonb) AS serp_keywords,
         COALESCE(wtk.tracked_folders, '[]'::jsonb) AS tracked_folders,
         COALESCE(wtk.tracked_sources, ARRAY[]::text[]) AS tracked_sources,

@@ -44,6 +44,8 @@ import {
   hasOwn,
   isPlainObj
 } from './route-helpers.mjs';
+import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
+import { NEWBORN_CANDIDATES_200_SCHEMA } from './schemas/folders-newborn-schemas.mjs';
 
 export async function newbornCandidatesRoutesPlugin(app) {
   const guardOwnership = async (sql, searchParams, workspaceId) => {
@@ -93,7 +95,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
   });
 
   // 2. GET /api/newborn/candidates
-  app.get('/api/newborn/candidates', async (request, reply) => {
+  app.get('/api/newborn/candidates', buildOkResponseSchema(NEWBORN_CANDIDATES_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     try {
       const errRes = await guardOwnership(sql, searchParams, workspaceId);

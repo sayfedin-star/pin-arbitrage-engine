@@ -216,7 +216,7 @@ export function getKeywordsClientUiHelpersMembers() {
           return this.serpScope === 'displaced' && Boolean(this.displacedLoadedFromVaultApi);
         },
         get effectivePinTotalCount() {
-          return this.isServerDisplacedPaging ? Math.max(this.filteredPins.length, Number(this.totalDisplacedCountServer || 0)) : this.filteredPins.length;
+          return this.isServerDisplacedPaging ? Number(this.totalDisplacedCountServer ?? this.filteredPins.length) : this.filteredPins.length;
         },
         get pinTotalPages() {
           return Math.max(1, Math.ceil(this.effectivePinTotalCount / this.effectivePinPageSize));
@@ -280,20 +280,21 @@ export function getKeywordsClientUiHelpersMembers() {
           this.isExtractingRelatedBulk = true;
           try {
             let res;
+            const apiFetch = window.PAE?.apiFetch || window.apiFetch;
             if (this.activeFolderId) {
-              res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/pin-graph-seeds'), {
+              res = await apiFetch(this.getApiUrl('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/pin-graph-seeds'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ pin_ids: pinIds, depth: 1, dispatch_now: true, max_pages: Number(this.appSettings?.pin_graph_rules?.max_pages || 20) })
               });
             } else if (this.selectedKeyword?.id) {
-              res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/' + encodeURIComponent(this.selectedKeyword.id) + '/related-pins/crawl'), {
+              res = await apiFetch(this.getApiUrl('/api/keywords/' + encodeURIComponent(this.selectedKeyword.id) + '/related-pins/crawl'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ pin_ids: pinIds, max_pages: Number(this.appSettings?.pin_graph_rules?.max_pages || 20), force_recrawl: false })
               });
             } else {
-              res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/pins/' + encodeURIComponent(pinIds[0]) + '/related-pins/crawl'), {
+              res = await apiFetch(this.getApiUrl('/api/pins/' + encodeURIComponent(pinIds[0]) + '/related-pins/crawl'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ max_pages: Number(this.appSettings?.pin_graph_rules?.max_pages || 20), force_recrawl: false })

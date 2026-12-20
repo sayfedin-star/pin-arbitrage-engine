@@ -34,6 +34,13 @@ import {
   parsePaginationParams,
   sendRateLimitedResponse
 } from './route-helpers.mjs';
+import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
+import {
+  KEYWORD_SERP_COMPARE_200_SCHEMA,
+  KEYWORD_DISPLACED_200_SCHEMA,
+  SCOPED_TAXONOMY_200_SCHEMA,
+  SCOPED_TAXONOMY_PINS_200_SCHEMA
+} from './schemas/keywords-taxonomy-schemas.mjs';
 
 function handleScopedKeywordError(err) {
   if (err?.code === 'CIRCUIT_BREAKER_OPEN') {
@@ -75,7 +82,7 @@ function parseKeywordTaxonomyCommonParams(request) {
 
 export async function keywordsSerpRoutesPlugin(app) {
   // 3. GET /api/keywords/serp-compare
-  app.get('/api/keywords/serp-compare', async (request) => {
+  app.get('/api/keywords/serp-compare', buildOkResponseSchema(KEYWORD_SERP_COMPARE_200_SCHEMA), async (request) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const rawKwId = searchParams.get('keyword_id');
     let keywordId = null;
@@ -105,27 +112,37 @@ export async function keywordsSerpRoutesPlugin(app) {
     }
   });
 
-  // 4. GET /api/keywords/displaced
-  app.get('/api/keywords/displaced', async (request) => {
+  // 4. GET /api/keywords/displaced & GET /api/keywords/:keywordId/displaced
+  const handleDisplacedRequest = async (request, explicitKeywordId = null) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
-    const keywordId = parseStrictPositiveInt(searchParams.get('keyword_id'));
+    const keywordId = parseStrictPositiveInt(explicitKeywordId ?? searchParams.get('keyword_id'));
     if (!keywordId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id is required' }, 400);
     const status = searchParams.get('status') || 'ALL';
     const filter = String(searchParams.get('filter') || searchParams.get('vault_filter') || 'all').trim().toLowerCase();
+    const q = String(searchParams.get('q') || searchParams.get('search') || '').trim();
+    const format = String(searchParams.get('format') || 'ALL').trim().toUpperCase();
+    const sort = String(searchParams.get('sort') || '').trim().toLowerCase();
+    const tag = String(searchParams.get('tag') || searchParams.get('tags') || '').trim();
+    const domain = String(searchParams.get('domain') || '').trim();
+    const creator = String(searchParams.get('creator') || '').trim();
     const { limit, offset } = parsePaginationParams(searchParams, { defaultLimit: 10, maxLimit: 500 });
-    const cacheKey = buildCanonicalCacheKey('keywords:displaced', { workspace_id: workspaceId, keyword_id: keywordId, status, filter, limit, offset });
+    const cacheKey = buildCanonicalCacheKey('keywords:displaced', {
+      workspace_id: workspaceId, keyword_id: keywordId, status, filter, q, format, sort, tag, domain, creator, limit, offset
+    });
     const forceRefresh = searchParams.get('refresh') === 'true';
     try {
       const result = await getCachedOrFetch(
         cacheKey,
-        () => getKeywordDisplacedPins(sql, keywordId, { status, filter, limit, offset, env, forceRefresh, workspaceId }),
+        () => getKeywordDisplacedPins(sql, keywordId, { status, filter, q, format, sort, tag, domain, creator, limit, offset, env, forceRefresh, workspaceId }),
         30000, 120000, { forceRefresh }
       );
       return jsonResponse(result, 200, 15);
     } catch (err) {
       return handleScopedKeywordError(err);
     }
-  });
+  };
+  app.get('/api/keywords/displaced', buildOkResponseSchema(KEYWORD_DISPLACED_200_SCHEMA), (request) => handleDisplacedRequest(request, null));
+  app.get('/api/keywords/:keywordId/displaced', buildOkResponseSchema(KEYWORD_DISPLACED_200_SCHEMA), (request) => handleDisplacedRequest(request, request.params?.keywordId));
 
   // 4B. GET /api/keywords/promoted
   app.get('/api/keywords/promoted', async (request) => {
@@ -196,7 +213,7 @@ export async function keywordsSerpRoutesPlugin(app) {
   });
 
   // 6A. GET /api/keywords/:keywordId/taxonomy
-  app.get('/api/keywords/:keywordId/taxonomy', async (request) => {
+  app.get('/api/keywords/:keywordId/taxonomy', buildOkResponseSchema(SCOPED_TAXONOMY_200_SCHEMA), async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const common = parseKeywordTaxonomyCommonParams(request);
     if (!common.ok) return common.response;
@@ -224,7 +241,7 @@ export async function keywordsSerpRoutesPlugin(app) {
   });
 
   // 6B. GET /api/keywords/:keywordId/taxonomy/pins
-  app.get('/api/keywords/:keywordId/taxonomy/pins', async (request) => {
+  app.get('/api/keywords/:keywordId/taxonomy/pins', buildOkResponseSchema(SCOPED_TAXONOMY_PINS_200_SCHEMA), async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const common = parseKeywordTaxonomyCommonParams(request);
     if (!common.ok) return common.response;

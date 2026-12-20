@@ -13,6 +13,11 @@
 
 import { isTransientPgConnectionError } from '../db/client.mjs';
 import { getCompetitorDetail } from '../modules/creators/creator-detail-service.mjs';
+import {
+  handleCreatorBoardPinsRequest,
+  queryBoardPinKpis,
+  resolveAllPinsPageAndOffset
+} from './creators-board-pins-helpers.mjs';
 import { listCompetitorAccountPins } from '../modules/creators/creator-pins-list.mjs';
 import { getTopDestinationUrls, getTopDestinationUrlPins } from '../modules/creators/creator-harvest-and-archive.mjs';
 import {
@@ -44,6 +49,7 @@ import {
 } from './route-helpers.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import { CREATOR_DETAIL_200_SCHEMA } from './schemas/creator-detail-schema.mjs';
+import { CREATOR_ALL_PINS_200_SCHEMA, CREATOR_TOP_URLS_200_SCHEMA } from './schemas/creators-related-schemas.mjs';
 
 async function runCachedCreatorRead(searchParams, {
   cachePrefix,
@@ -107,8 +113,8 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     });
   });
 
-  // 2. GET /api/creators/all-pins (tenant-guarded)
-  app.get('/api/creators/all-pins', async (request) => {
+  // 2. GET /api/creators/all-pins (tenant-guarded, supports page + offset + board_kpis)
+  app.get('/api/creators/all-pins', buildOkResponseSchema(CREATOR_ALL_PINS_200_SCHEMA), async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const numericWid = resolveEffectiveWorkspaceId(workspaceId);
     const folderCheck = await validateOptionalFolderParam(sql, null, searchParams, ['folder_id', 'source_folder_id'], numericWid);
@@ -116,6 +122,8 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { missingMessage: 'id or username is required' });
     if (!v.ok) return v.response;
     const hasFullSweep = v.owned?.hasFullSweep === true;
+    const { limit, page, offset } = resolveAllPinsPageAndOffset(searchParams, 10, 100);
+    const includeBoardKpis = searchParams.get('include_board_kpis') === 'true' || searchParams.get('include_board_kpis') === '1';
     const cacheParams = {
       ...parseCreatorAllPinsQueryParams(searchParams, {
         workspaceId: numericWid,
@@ -123,7 +131,10 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
         username: v.username,
         folderId: folderCheck.folderId
       }),
-      limit: clampLimit(searchParams.get('limit'), 10, 100),
+      page,
+      limit,
+      offset,
+      include_board_kpis: includeBoardKpis,
       include_curators: searchParams.get('include_curators') === 'true',
       hasFullSweep,
       has_full_sweep: hasFullSweep
@@ -131,13 +142,39 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     return runCachedCreatorRead(searchParams, {
       cachePrefix: 'creators:all-pins',
       cacheParams,
-      fetcher: () => listCompetitorAccountPins(sql, v.target, { ...cacheParams, prefetchedProfile: v.owned?.profile || null }),
+      fetcher: async () => {
+        const wantsKpis = includeBoardKpis && Boolean(cacheParams.board || cacheParams.board_id);
+        const [listData, boardKpis] = await Promise.all([
+          listCompetitorAccountPins(sql, v.target, { ...cacheParams, prefetchedProfile: v.owned?.profile || null }),
+          wantsKpis
+            ? queryBoardPinKpis(sql, {
+                competitorId: v.owned?.id || null,
+                workspaceId: numericWid,
+                hasFullSweep,
+                normCreator: v.username,
+                boardId: cacheParams.board_id,
+                boardName: cacheParams.board
+              })
+            : Promise.resolve(null)
+        ]);
+        const pinsCount = Array.isArray(listData?.pins) ? listData.pins.length : 0;
+        const total = Number(listData?.total || 0);
+        return {
+          ...listData,
+          offset,
+          has_more: (offset + pinsCount) < total,
+          ...(boardKpis ? { board_kpis: boardKpis } : {})
+        };
+      },
       resolveErrorStatus: () => 500
     });
   });
 
+  // 2b. GET /api/creators/boards/:boardId/pins (dedicated board detail server pagination + board_kpis)
+  app.get('/api/creators/boards/:boardId/pins', buildOkResponseSchema(CREATOR_ALL_PINS_200_SCHEMA), (request) => handleCreatorBoardPinsRequest(request, runCachedCreatorRead));
+
   // 3. GET /api/creators/top-urls & GET /api/creators/top-urls/pins (tenant-guarded)
-  app.get('/api/creators/top-urls', async (request) => {
+  app.get('/api/creators/top-urls', buildOkResponseSchema(CREATOR_TOP_URLS_200_SCHEMA), async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const numericWid = resolveEffectiveWorkspaceId(workspaceId);
     const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { missingMessage: 'competitor_id is required' });
@@ -249,13 +286,23 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
         return jsonResponse({ error: 'Valid pin_ids are required' }, 400);
       }
       const mode = (body.mode !== undefined ? toSafePrimitiveString(body.mode) : ((Array.isArray(body.pin_ids) || Array.isArray(body.pinIds)) ? 'ids' : 'filter')).trim().toLowerCase();
-      const filters = (body.filters && typeof body.filters === 'object') ? body.filters : {
+      const rawFilters = (body.filters && typeof body.filters === 'object') ? body.filters : {
         min_age_days: body.min_age_days, max_age_days: body.max_age_days,
         min_saves: body.min_saves, max_saves: body.max_saves,
         min_repins: body.min_repins, max_repins: body.max_repins,
         min_velocity_24h: body.min_velocity_24h ?? body.min_velocity,
         board_id: body.board_id, board: body.board ?? body.board_name,
         link_state: body.link_state ?? body.link_filter, q: body.q ?? body.search
+      };
+      const rawScope = toSafePrimitiveString(body.scope ?? rawFilters.scope).trim().toLowerCase();
+      const includeCurators = Boolean(
+        body.include_curators === true || body.include_curators === 'true'
+        || rawFilters.include_curators === true || rawFilters.include_curators === 'true'
+        || rawScope === 'ecosystem' || rawScope === 'all'
+      );
+      const filters = {
+        ...rawFilters,
+        ...(includeCurators ? { include_curators: true, scope: rawScope || 'ecosystem' } : (rawScope ? { scope: rawScope } : {}))
       };
       const result = await bulkEnrollTrackedPins(sql, {
         workspaceId: numericWid,
@@ -266,6 +313,8 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
         pinIds: body.pin_ids || body.pinIds || [],
         action: body.action || 'enroll',
         filters,
+        includeCurators,
+        scope: rawScope || (includeCurators ? 'ecosystem' : 'official'),
         enrollmentSource: toSafePrimitiveString(body.enrollment_source) || 'manual_filter',
         sourceFolderId: folderCheck.folderId
       });

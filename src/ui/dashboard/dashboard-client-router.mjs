@@ -34,14 +34,20 @@ export function getDashboardClientRouterMembers() {
 
           this.loadFolders();
 
+          let isDirectDetail = false;
           if (typeof window !== 'undefined') {
-            this._hydrateRouteFromLocation(window.location.pathname || '/', window.location.search || '');
+            isDirectDetail = Boolean(this._hydrateRouteFromLocation(window.location.pathname || '/', window.location.search || ''));
             window.addEventListener('popstate', () => {
-              this._hydrateRouteFromLocation(window.location.pathname || '/', window.location.search || '', true);
+              const directOnPop = Boolean(this._hydrateRouteFromLocation(window.location.pathname || '/', window.location.search || '', true));
+              if (!directOnPop && !this._competitorsLoaded && (!this.competitors || this.competitors.length === 0)) {
+                this.refreshAll(false).catch((err) => console.error('refreshAll error:', err));
+              }
             });
           }
 
-          this.refreshAll(false).catch((err) => console.error('refreshAll error:', err));
+          if (!isDirectDetail) {
+            this.refreshAll(false).catch((err) => console.error('refreshAll error:', err));
+          }
           this._refreshIcons();
         },
 
@@ -73,14 +79,14 @@ export function getDashboardClientRouterMembers() {
 
           if (cleanFirst === 'pin' && second) {
             this.openPinPage(second, false);
-            return;
+            return true;
           }
 
           if ((cleanFirst === 'folders' || cleanFirst === 'campaigns') && second && third.toLowerCase() === 'creators') {
             if (this.activeBoardName) this.closeBoardPage(false);
             if (this.activeCreator) this.closeCreatorProfile(false);
             this.currentTab = 'creators_archive';
-            return;
+            return false;
           }
 
           if (cleanFirst === 'creators' && second) {
@@ -98,12 +104,12 @@ export function getDashboardClientRouterMembers() {
                   ) || { name: decodedThird.replace(/-/g, ' ') };
                   this.openBoardPage(matchBoard, this.activeCreator, false);
                 });
-                return;
+                return true;
               }
               const tab = thirdLower && CREATOR_SUB_TABS[thirdLower] ? CREATOR_SUB_TABS[thirdLower] : 'overview';
               if (thirdLower === 'tracked-pins') this.creatorPinsViewMode = 'tracked';
               this.openCreatorByHandle(handle, tab, false);
-              return;
+              return true;
             }
           }
 
@@ -123,11 +129,12 @@ export function getDashboardClientRouterMembers() {
                 if (targetCreator) this.newCompetitorHandle = targetCreator;
               } else if (targetCreator) {
                 this.openCreatorByHandle(targetCreator, 'overview', false);
+                return true;
               } else if (searchFilter) {
                 this.competitorSearch = searchFilter;
               }
             }
-            return;
+            return false;
           }
 
           if (first && (!RESERVED_SYSTEM_SLUGS.has(cleanFirst) || first.startsWith('@'))) {
@@ -137,14 +144,14 @@ export function getDashboardClientRouterMembers() {
               window.location.href = (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.pinHref === 'function')
                 ? window.PAE.nav.pinHref(third, { query: { creator: cleanUser.toLowerCase() } })
                 : ('/pin/' + encodeURIComponent(third) + '?creator=' + encodeURIComponent(cleanUser.toLowerCase()));
-              return;
+              return true;
             }
             if (second && CREATOR_SUB_TABS[second.toLowerCase()]) {
               if (this.activeBoardName) this.closeBoardPage(false);
               const targetTab = CREATOR_SUB_TABS[second.toLowerCase()];
               if (second.toLowerCase() === 'tracked-pins') this.creatorPinsViewMode = 'tracked';
               this.openCreatorByHandle(cleanUser, targetTab, false);
-              return;
+              return true;
             }
             if (second) {
               const decodedSecond = _safeDecode(second);
@@ -157,17 +164,18 @@ export function getDashboardClientRouterMembers() {
                 ) || { name: decodedSecond.replace(/-/g, ' ') };
                 this.openBoardPage(matchBoard, this.activeCreator, false);
               });
-              return;
+              return true;
             }
             if (this.activeBoardName) this.closeBoardPage(false);
             this.openCreatorByHandle(cleanUser, 'overview', false);
-            return;
+            return true;
           }
 
           if (isPopstate) {
             if (this.activeBoardName) this.closeBoardPage(false);
             if (this.activeCreator) this.closeCreatorProfile(false);
           }
+          return false;
         },
 
         async refreshAll(forceRefresh = true) {
@@ -279,11 +287,11 @@ export function getDashboardClientRouterMembers() {
           detailParams.set('include_curators', this.includeCurators ? 'true' : 'false');
 
           try {
-            const detailRes = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
+            const detailRes = await this.paeApiJson(
               '/api/creators/detail?' + detailParams.toString(),
               detailReq.signal ? { signal: detailReq.signal } : {}
             );
-            if (!detailReq.isCurrent()) return;
+            if (detailRes.aborted || !detailReq.isCurrent()) return;
 
             if (!detailRes.ok) {
               if (detailRes.status === 404) {
@@ -295,14 +303,13 @@ export function getDashboardClientRouterMembers() {
               return;
             }
 
-            const freshDetail = await detailRes.json();
-            if (!detailReq.isCurrent()) return;
-
+            const freshDetail = detailRes.data || {};
             this.creatorPreviewState = null;
             this.activeCreatorDetail = freshDetail;
             if (typeof this._hydrateDomainWatchlistFromDetail === 'function') this._hydrateDomainWatchlistFromDetail(freshDetail);
             this.activeCreatorSnapshots = this.freezeRows(freshDetail.snapshots || []);
-            this.activeCreatorBoards = this.freezeRows(freshDetail.boards || []);
+            const hasEmbeddedBoards = Array.isArray(freshDetail.boards);
+            this.activeCreatorBoards = this.freezeRows(hasEmbeddedBoards ? freshDetail.boards : []);
             this.creatorTopUrlsTotal = Number(freshDetail.top_urls_count ?? freshDetail.domain_ecosystem?.ecosystem_unique_urls ?? 0);
             if (freshDetail.profile) {
               this.activeCreator = { ...this.activeCreator, ...freshDetail.profile };
@@ -310,17 +317,21 @@ export function getDashboardClientRouterMembers() {
             if (this._clientCache?.creators) {
               this._clientCache.creators.set(handle, { detail: freshDetail, cachedAt: Date.now() });
             }
+            if (hasEmbeddedBoards && this._clientCache?.boards) {
+              const effId = this.getNumericCreatorId(this.activeCreator) || handle;
+              this._clientCache.boards.set(String(effId) + ':' + handle + ':pins_desc', this.activeCreatorBoards);
+            }
 
             const fetches = [this.fetchCreatorAllPins(), this.fetchCreatorTrackedPins()];
             if (this.activeCreatorTab === 'top_urls') {
               fetches.push(this.fetchCreatorTopUrls());
             } else if (this.activeCreatorTab === 'boards') {
-              fetches.push(this.fetchCreatorBoards(this.activeCreator, true));
+              const sortMode = this.creatorBoardSort || 'pins_desc';
+              if (!hasEmbeddedBoards || sortMode !== 'pins_desc') {
+                fetches.push(this.fetchCreatorBoards(this.activeCreator, sortMode !== 'pins_desc'));
+              }
             }
             await Promise.all(fetches);
-          } catch (e) {
-            if (this._isAbortError(e, detailReq.signal)) return;
-            console.error('openCreatorPage error:', e);
           } finally {
             if (detailReq.isCurrent()) {
               this._refreshIcons();

@@ -128,7 +128,7 @@ function resolveOfficialDomainOwnerPayload({
   const officialAttrFlags = parseDualAttrJsonObj(pin?.official_owner_attr_flags);
   const matchesPre = Boolean(preOwner && normalizePinterestUsername(preOwner.username) === ownerHandle);
   const matchesCreatorProf = Boolean(profileIsOwned && profileHandle === ownerHandle);
-  const matchesOriginProf = Boolean(originProfileRaw && originProfileRaw.id != null && originProfileHandle === ownerHandle);
+  const matchesOriginProf = Boolean(originProfileRaw && Number(originProfileRaw.id) > 0 && originProfileHandle === ownerHandle);
 
   const isPersonalAcct = (matchesPre && typeof preOwner.is_personal_account === 'boolean')
     ? preOwner.is_personal_account
@@ -213,12 +213,12 @@ export function computeDualAttributionPayload({ pin = null, masterRecord = null,
         mergedMeta?.native_creator?.username, mergedMeta?.origin_pinner?.username
       );
 
-  const profileIsOwned = Boolean(creatorProfile && creatorProfile.id != null);
+  const profileIsOwned = Boolean(creatorProfile && Number(creatorProfile.id) > 0);
   const profileHandle = normalizePinterestUsername(creatorProfile?.username) || null;
   const originProfileRaw = parseDualAttrJsonObj(creatorProfile?.origin_creator_profile);
   const originProfileHandle = normalizePinterestUsername(originProfileRaw?.username) || null;
   const matchedSaverProfile = (profileIsOwned && savedByUsername && profileHandle === savedByUsername) ? creatorProfile : null;
-  const matchedOriginProfile = (originCreatorUsername && originProfileRaw && originProfileRaw.id != null && originProfileHandle === originCreatorUsername)
+  const matchedOriginProfile = (originCreatorUsername && originProfileRaw && Number(originProfileRaw.id) > 0 && originProfileHandle === originCreatorUsername)
     ? originProfileRaw
     : ((profileIsOwned && originCreatorUsername && profileHandle === originCreatorUsername) ? creatorProfile : null);
 

@@ -47,13 +47,9 @@ export function getDomainsClientEnrichmentMembers() {
           if (!domain || this.isOrganicDomain(domain) || this.enrichingDomains[domain]) return;
           this.enrichingDomains = { ...this.enrichingDomains, [domain]: true };
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/domains/enrich-age', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ domain, force })
-            });
-            if (!res.ok) throw new Error('HTTP ' + res.status);
-            const data = await res.json();
+            const res = await this.paeApiJson('/api/domains/enrich-age', { method: 'POST', json: { domain, force } });
+            if (!res.ok) throw new Error(res.data?.error || res.error || ('HTTP ' + res.status));
+            const data = res.data || {};
             if (data.age_info) {
               this._applyAgeRecordToRow({ domain, ...data.age_info });
               if (this.dossierData && this.dossierDomain === domain) {
@@ -75,13 +71,9 @@ export function getDomainsClientEnrichmentMembers() {
           if (!domain || this.isOrganicDomain(domain) || this.enrichingAds[domain]) return;
           this.enrichingAds = { ...this.enrichingAds, [domain]: true };
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/domains/enrich-ads', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ domain, force })
-            });
-            if (!res.ok) throw new Error('HTTP ' + res.status);
-            const data = await res.json();
+            const res = await this.paeApiJson('/api/domains/enrich-ads', { method: 'POST', json: { domain, force } });
+            if (!res.ok) throw new Error(res.data?.error || res.error || ('HTTP ' + res.status));
+            const data = res.data || {};
             const adInfo = data.ad_info || (Array.isArray(data.results) ? data.results[0] : null);
             if (adInfo) {
               this._applyAdRecordToRow({ domain, ...adInfo });
@@ -111,14 +103,10 @@ export function getDomainsClientEnrichmentMembers() {
           this.enrichingDomains = { ...this.enrichingDomains, [domain]: true };
           this.enrichingAds = { ...this.enrichingAds, [domain]: true };
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/domains/enrich', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-              body: JSON.stringify({ domain, force: true })
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok || (data && data.success === false)) {
-              throw new Error((data && (data.message || data.error)) || ('HTTP ' + res.status));
+            const res = await this.paeApiJson('/api/domains/enrich', { method: 'POST', json: { domain, force: true } });
+            const data = res.data || {};
+            if (!res.ok) {
+              throw new Error((data && (data.message || data.error)) || res.error || ('HTTP ' + res.status));
             }
             this.invalidateBootstrap();
             const ageInfo = data.age_info || null;

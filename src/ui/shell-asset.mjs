@@ -24,6 +24,7 @@ export const SHELL_MODULE_FILENAMES = Object.freeze([
   'shell/pae-nav.js',
   'shell/pae-header-bus.js',
   'shell/pae-drawer-attribution.js',
+  'shell/pae-watchlist-and-ads.js',
   'shell/pae-studio-base.js'
 ]);
 

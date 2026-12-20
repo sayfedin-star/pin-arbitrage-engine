@@ -43,69 +43,84 @@ export function getPinDetailsClientRelatedMembers() {
           await this.loadRelatedPinsServerPage(1);
         },
 
+        _buildRelatedQueryParams({ limit = 10, offset = 0 } = {}) {
+          const params = new URLSearchParams();
+          params.set('limit', String(limit));
+          params.set('offset', String(offset));
+          params.set('sort', String(this.relatedSortBy || 'velocity'));
+          if (this.relatedLinkFilter && this.relatedLinkFilter !== 'all') params.set('link_filter', String(this.relatedLinkFilter));
+          const cleanQuery = String(this.relatedSearchQuery || '').trim();
+          if (cleanQuery) params.set('q', cleanQuery);
+          if (String(this.relatedMinAgeDays ?? '').trim() !== '') params.set('min_age_days', String(this.relatedMinAgeDays).trim());
+          if (String(this.relatedMaxAgeDays ?? '').trim() !== '') params.set('max_age_days', String(this.relatedMaxAgeDays).trim());
+          if (String(this.relatedMinSaves ?? '').trim() !== '') params.set('min_saves', String(this.relatedMinSaves).trim());
+          if (String(this.relatedMinRepins ?? '').trim() !== '') params.set('min_repins', String(this.relatedMinRepins).trim());
+          return params;
+        },
+
+        async _relatedApiJson(url, opts = {}) {
+          if (typeof this.paeApiJson === 'function') return await this.paeApiJson(url, opts);
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.apiJson === 'function') {
+            return await window.PAE.apiJson(url, opts);
+          }
+          const fetcher = (typeof window !== 'undefined' && (window.PAE?.apiFetch || window.safeApiFetch || window.apiFetch)) || (typeof fetch === 'function' ? fetch : null);
+          if (!fetcher) return { ok: false, status: 0, data: {}, error: 'No fetcher', aborted: false };
+          const reqOpts = { ...opts, headers: { Accept: 'application/json', ...(opts.headers || {}) } };
+          if (reqOpts.json !== undefined) {
+            reqOpts.headers['Content-Type'] = 'application/json';
+            reqOpts.body = JSON.stringify(reqOpts.json);
+            delete reqOpts.json;
+          }
+          const res = await fetcher(url, reqOpts);
+          const data = res && typeof res.json === 'function' ? await res.json().catch(() => ({})) : {};
+          const ok = Boolean(res && res.ok && data?.success !== false);
+          return { ok, status: Number(res?.status || 0), data: data || {}, error: ok ? '' : (data?.message || data?.error || ('HTTP ' + (res?.status || 0))), aborted: false };
+        },
+
         async loadRelatedPinsServerPage(page = 1) {
           if (!this.pinId || !this.dossier?.related_pins) return;
-          const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
-          if (!fetcher) return;
           const seq = ++this._relatedLoadSeq;
           const pageSize = Math.max(10, Math.min(50, Number(this.relatedPageSize) || 10));
           const safePage = Math.max(1, Number(page) || 1);
           const offset = (safePage - 1) * pageSize;
-          const cleanQuery = String(this.relatedSearchQuery || '').trim();
-          try {
-            const params = new URLSearchParams();
-            params.set('limit', String(pageSize));
-            params.set('offset', String(offset));
-            params.set('sort', String(this.relatedSortBy || 'velocity'));
-            if (this.relatedLinkFilter && this.relatedLinkFilter !== 'all') params.set('link_filter', String(this.relatedLinkFilter));
-            if (cleanQuery) params.set('q', cleanQuery);
-            if (String(this.relatedMinAgeDays ?? '').trim() !== '') params.set('min_age_days', String(this.relatedMinAgeDays).trim());
-            if (String(this.relatedMaxAgeDays ?? '').trim() !== '') params.set('max_age_days', String(this.relatedMaxAgeDays).trim());
-            if (String(this.relatedMinSaves ?? '').trim() !== '') params.set('min_saves', String(this.relatedMinSaves).trim());
-            if (String(this.relatedMinRepins ?? '').trim() !== '') params.set('min_repins', String(this.relatedMinRepins).trim());
-            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/related-pins?' + params.toString(), { headers: { Accept: 'application/json' } });
-            if (!res || !res.ok || seq !== this._relatedLoadSeq) return;
-            const data = await res.json().catch(() => null);
-            if (!data || data.success === false || seq !== this._relatedLoadSeq) return;
-            const batch = Array.isArray(data.nodes) ? data.nodes : [];
-            this._relatedServerPaged = true;
-            this._relatedServerFiltered = Boolean(cleanQuery || (this.relatedLinkFilter && this.relatedLinkFilter !== 'all') || String(this.relatedMinAgeDays ?? '').trim() || String(this.relatedMaxAgeDays ?? '').trim() || String(this.relatedMinSaves ?? '').trim() || String(this.relatedMinRepins ?? '').trim());
-            const prepared = typeof this._prepareRelatedNodes === 'function' ? this._prepareRelatedNodes(batch) : batch;
-            this.dossier.related_pins.nodes = typeof this._freezeLeafRows === 'function'
-              ? this._freezeLeafRows(prepared)
-              : ((typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
-                ? window.PAE.freezeRows(prepared)
-                : prepared);
-            if (data.summary && typeof data.summary === 'object') this.dossier.related_pins.summary = data.summary;
-            if (data.total_related_pins !== undefined) this.dossier.related_pins.total_related_pins = Number(data.total_related_pins || 0);
-            if (data.filtered_total !== undefined) this.dossier.related_pins.filtered_total = Number(data.filtered_total || 0);
-            this.relatedPage = safePage;
-          } catch (_) {}
+          const params = this._buildRelatedQueryParams({ limit: pageSize, offset });
+          const res = await this._relatedApiJson('/api/pins/' + encodeURIComponent(this.pinId) + '/related-pins?' + params.toString());
+          if (!res.ok || seq !== this._relatedLoadSeq) return;
+          const data = res.data || {};
+          const batch = Array.isArray(data.nodes) ? data.nodes : [];
+          this._relatedServerPaged = true;
+          this._relatedServerFiltered = this.hasActiveRelatedFilters();
+          const prepared = typeof this._prepareRelatedNodes === 'function' ? this._prepareRelatedNodes(batch) : batch;
+          this.dossier.related_pins.nodes = typeof this._freezeLeafRows === 'function'
+            ? this._freezeLeafRows(prepared)
+            : ((typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
+              ? window.PAE.freezeRows(prepared)
+              : prepared);
+          if (data.summary && typeof data.summary === 'object') this.dossier.related_pins.summary = data.summary;
+          if (data.total_related_pins !== undefined) this.dossier.related_pins.total_related_pins = Number(data.total_related_pins || 0);
+          if (data.filtered_total !== undefined) this.dossier.related_pins.filtered_total = Number(data.filtered_total || 0);
+          this.relatedPage = safePage;
         },
 
         async hydrateRelatedPinsPidgets() {
           if (this.relatedHydratingPidgets || !this.pinId) return;
           this.relatedHydratingPidgets = true;
           try {
-            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             const visibleIds = this.getPaginatedRelatedNodes().map((n) => this.getRelatedNodeId(n)).filter(Boolean);
-            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/related-pins/hydrate', {
+            const res = await this._relatedApiJson('/api/pins/' + encodeURIComponent(this.pinId) + '/related-pins/hydrate', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify({ candidate_pin_ids: visibleIds.length > 0 ? visibleIds : undefined, limit: 60 })
+              json: { candidate_pin_ids: visibleIds.length > 0 ? visibleIds : undefined, limit: 60 }
             });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data?.success !== false) {
+            const data = res.data || {};
+            if (res.ok) {
               this.showToast('Hydrated ' + this.formatNumber(data.hydrated_count || 0) + ' related pins.');
               await this.loadRelatedPinsServerPage(this.relatedPage);
             } else if (res.status === 429) {
               const waitHint = data?.retry_after ? (' Retry in ' + data.retry_after + 's.') : '';
               this.showToast(data?.message || ('Public preview rate limit active.' + waitHint), 'error');
-            } else {
-              this.showToast(data?.message || data?.error || ('Hydration failed (HTTP ' + res.status + ')'), 'error');
+            } else if (!res.aborted) {
+              this.showToast(data?.message || data?.error || res.error || ('Hydration failed (HTTP ' + res.status + ')'), 'error');
             }
-          } catch (err) {
-            this.showToast('Hydration error: ' + err.message, 'error');
           } finally {
             this.relatedHydratingPidgets = false;
           }
@@ -251,6 +266,15 @@ export function getPinDetailsClientRelatedMembers() {
         },
 
         getTrackableFilteredRelatedNodes() { return this.getFilteredRelatedNodes().filter((n) => this.getRelatedNodeId(n) && !this.isRelatedNodeTracked(n)); },
+        getTrackableFilteredRelatedCount() {
+          const loadedTrackable = this.getTrackableFilteredRelatedNodes().length;
+          const loadedTotal = this.getAllRelatedNodes().length;
+          const effTotal = this._getRelatedEffectiveTotal();
+          if (effTotal <= loadedTotal) return loadedTrackable;
+          if (this.hasActiveRelatedFilters()) return Math.max(loadedTrackable, effTotal);
+          const sum = this.getRelatedSummary();
+          return Math.max(loadedTrackable, Math.max(0, Number(sum.total_extracted || 0) - Number(sum.tracked_count || 0)));
+        },
         _getRelatedEffectiveTotal() {
           const nodes = this.getAllRelatedNodes();
           const hasSrvTotal = this._relatedServerPaged || this.hasActiveRelatedFilters();

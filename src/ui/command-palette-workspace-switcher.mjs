@@ -36,7 +36,7 @@ export function getWorkspaceSwitcherAndBootstrapJs() {
           _sharedWorkspacesPromise = null;
         }
         if (!_sharedWorkspacesPromise) {
-          var apiFetch = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
+          var apiFetch = (window.PAE && window.PAE.apiFetch) || window.apiFetch;
           _sharedWorkspacesPromise = apiFetch('/api/workspaces', { credentials: 'same-origin' })
             .then(function(res) { return res && res.ok ? res.json() : null; })
             .then(function(payload) {
@@ -100,7 +100,7 @@ export function getWorkspaceSwitcherAndBootstrapJs() {
               }
               this.errorMsg = '';
               try {
-                var apiFetch = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
+                var apiFetch = (window.PAE && window.PAE.apiFetch) || window.apiFetch;
                 var res = await apiFetch('/api/workspaces/switch', {
                   method: 'POST',
                   credentials: 'same-origin',
@@ -136,14 +136,17 @@ export function getWorkspaceSwitcherAndBootstrapJs() {
                   }
                 } catch (_) {}
                 try {
-                  if (typeof localStorage !== 'undefined' && localStorage && typeof localStorage.length === 'number' && typeof localStorage.key === 'function') {
-                    var staleLocalKeys = [];
-                    for (var li = 0; li < localStorage.length; li++) {
-                      var lk = localStorage.key(li);
-                      if (lk && lk.indexOf('pae_ws_') === 0) staleLocalKeys.push(lk);
-                    }
-                    for (var lj = 0; lj < staleLocalKeys.length; lj++) {
-                      localStorage.removeItem(staleLocalKeys[lj]);
+                  if (typeof localStorage !== 'undefined' && localStorage) {
+                    localStorage.removeItem('pae_pin_breadcrumb_ctx');
+                    if (typeof localStorage.length === 'number' && typeof localStorage.key === 'function') {
+                      var staleLocalKeys = [];
+                      for (var li = 0; li < localStorage.length; li++) {
+                        var lk = localStorage.key(li);
+                        if (lk && lk.indexOf('pae_ws_') === 0) staleLocalKeys.push(lk);
+                      }
+                      for (var lj = 0; lj < staleLocalKeys.length; lj++) {
+                        localStorage.removeItem(staleLocalKeys[lj]);
+                      }
                     }
                   }
                 } catch (_) {}
@@ -151,9 +154,16 @@ export function getWorkspaceSwitcherAndBootstrapJs() {
                   var rawPath = String(window.location.pathname || '/');
                   var cleanPath = rawPath.replace(/\\/+$/, '') || '/';
                   var currentSearch = String(window.location.search || '');
-                  var isAllowedReloadPath = /^\\/(?:|radar|watchlist|settings|campaigns|keywords|domains|creators|discover(?:\\/.*)?)$/i.test(cleanPath);
+                  var isDiscoverClusterDetail = /^\\/discover\\/cluster\\/.+/i.test(cleanPath);
+                  var isAllowedReloadPath = /^\\/(?:|radar|watchlist|settings|campaigns|keywords|domains|creators|discover(?:\\/(?:trends|cluster|results|history))?)$/i.test(cleanPath);
                   var hasEntityQueryParam = /[?&](?:folder_id|run_id|keyword_id|q|keyword|slug|domain|creator|competitor|folder|pin_id|seed_pin_id)=/i.test(currentSearch);
-                  if (!isAllowedReloadPath || hasEntityQueryParam) {
+                  if (isDiscoverClusterDetail) {
+                    if (typeof window.location.assign === 'function') {
+                      window.location.assign('/discover');
+                    } else {
+                      window.location.href = '/discover';
+                    }
+                  } else if (!isAllowedReloadPath || hasEntityQueryParam) {
                     if (typeof window.location.assign === 'function') {
                       window.location.assign('/radar');
                     } else {
@@ -174,7 +184,7 @@ export function getWorkspaceSwitcherAndBootstrapJs() {
               this.saving = true;
               this.errorMsg = '';
               try {
-                var apiFetch = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
+                var apiFetch = (window.PAE && window.PAE.apiFetch) || window.apiFetch;
                 var res = await apiFetch('/api/workspaces', {
                   method: 'POST',
                   credentials: 'same-origin',

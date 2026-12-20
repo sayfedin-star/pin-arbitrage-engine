@@ -38,16 +38,12 @@ export function getDashboardClientCrawlMembers() {
           const detailParams = new URLSearchParams({ username: handle, include_curators: next ? 'true' : 'false' });
           if (numericId) detailParams.set('id', String(numericId));
           fetches.push((async () => {
-            try {
-              const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/detail?' + detailParams.toString());
-              if (res && res.ok) {
-                const fresh = await res.json().catch(() => null);
-                if (fresh && (fresh.profile || Array.isArray(fresh.domains))) {
-                  this.activeCreatorDetail = { ...this.activeCreatorDetail, ...fresh };
-                  this.creatorTopUrlsTotal = Number(fresh.top_urls_count ?? fresh.domain_ecosystem?.ecosystem_unique_urls ?? this.creatorTopUrlsTotal ?? 0);
-                }
-              }
-            } catch (_) {}
+            const res = await this.paeApiJson('/api/creators/detail?' + detailParams.toString());
+            const fresh = res.ok ? res.data : null;
+            if (fresh && (fresh.profile || Array.isArray(fresh.domains))) {
+              this.activeCreatorDetail = { ...this.activeCreatorDetail, ...fresh };
+              this.creatorTopUrlsTotal = Number(fresh.top_urls_count ?? fresh.domain_ecosystem?.ecosystem_unique_urls ?? this.creatorTopUrlsTotal ?? 0);
+            }
           })());
           await Promise.allSettled(fetches);
           this._refreshIcons();
@@ -57,14 +53,13 @@ export function getDashboardClientCrawlMembers() {
           this.activeCreator = null;
           this.activeCreatorDetail = null;
           try {
-            const probeRes = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
+            const probeRes = await this.paeApiJson(
               '/api/creators/' + encodeURIComponent(handle) + '/latest-pins',
               detailReq && detailReq.signal ? { signal: detailReq.signal } : {}
             );
-            if (detailReq && !detailReq.isCurrent()) return;
-            if (probeRes && probeRes.ok) {
-              const data = await probeRes.json().catch(() => ({}));
-              if (detailReq && !detailReq.isCurrent()) return;
+            if (probeRes.aborted || (detailReq && !detailReq.isCurrent())) return;
+            if (probeRes.ok) {
+              const data = probeRes.data || {};
               const isPers = Boolean(data.is_personal_account);
               const src = data.creator || data.user || { username: handle, display_name: handle };
               this.creatorPreviewState = {
@@ -121,11 +116,9 @@ export function getDashboardClientCrawlMembers() {
               is_active: true,
               add_to_watchlist: false
             };
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-            });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data.success !== false) {
+            const res = await this.paeApiJson('/api/creators', { method: 'POST', json: body });
+            const data = res.data || {};
+            if (res.ok) {
               this._clientCache?.creators?.delete(handle);
               this.creatorPreviewState = null;
               this._emitCampaignCounts(targetFolderId);
@@ -133,7 +126,7 @@ export function getDashboardClientCrawlMembers() {
               await this.openCreatorPage(data.competitor || { username: handle, id: data.competitor_id || data.id }, 'overview', false);
               return true;
             }
-            this.showToast(data.message || data.error || 'Could not track creator.', 'error');
+            this.showToast(data.message || data.error || res.error || 'Could not track creator.', 'error');
             return false;
           } catch (err) {
             this.showToast('Network error: ' + (err?.message || 'Unknown error'), 'error');
@@ -321,10 +314,8 @@ export function getDashboardClientCrawlMembers() {
           }
           this.isSyncingActiveCreator = true;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/dispatch-crawl', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
-            });
-            const data = await res.json().catch(() => ({}));
+            const res = await this.paeApiJson('/api/creators/dispatch-crawl', { method: 'POST', json: payload });
+            const data = res.data || {};
             const label = mode === 'metrics_only' ? ('Metrics pulse for @' + cleanUser)
               : (mode === 'selected_boards' ? ('Selected boards crawl (' + (payload.board_ids?.length || 0) + ') for @' + cleanUser)
                 : (mode === 'single_board' ? ('Board crawl for @' + cleanUser) : ('Full sweep for @' + cleanUser)));

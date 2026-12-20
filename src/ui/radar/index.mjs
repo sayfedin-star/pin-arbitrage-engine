@@ -159,7 +159,7 @@ function renderRadarPulsePanelHtml() {
                       </div>
                     </td>
                     <td class="px-4 py-3 text-right align-top whitespace-nowrap">
-                      <button type="button" @click="toggleWatchlist('pin', p.pin_id, decodeTitle(p.title) || ('Pin #' + p.pin_id))" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold" :class="isWatched('pin', p.pin_id) ? 'pae-btn-pri' : 'pae-btn'" :aria-pressed="isWatched('pin', p.pin_id) ? 'true' : 'false'" x-text="isWatched('pin', p.pin_id) ? 'Watchlisted' : '+ Watchlist'"></button>
+                      <button type="button" @click="toggleWatchlist('pin', p.pin_id, decodeTitle(p.title) || ('Pin #' + p.pin_id))" :disabled="isWatchlistBusy('pin', p.pin_id)" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold disabled:opacity-50" :class="isWatched('pin', p.pin_id) ? 'pae-btn-pri' : 'pae-btn'" :aria-pressed="isWatched('pin', p.pin_id) ? 'true' : 'false'" x-text="isWatched('pin', p.pin_id) ? 'Watchlisted' : '+ Watchlist'"></button>
                     </td>
                   </tr>
                 </template>
@@ -272,7 +272,7 @@ ${renderAppSidebar({
               <p class="text-[11px] text-amber-800 dark:text-amber-200 mt-0.5">One or more background pulse queries timed out. Showing partial verified metrics; refresh to retry full telemetry.</p>
             </div>
           </div>
-          <button type="button" @click="loadPulse()" class="pae-btn px-2.5 py-1 rounded-lg border-amber-300 dark:border-amber-700 text-[11px] font-semibold text-amber-900 dark:text-amber-200 shrink-0">Retry</button>
+          <button type="button" @click="loadPulse(true)" :disabled="isLoading" class="pae-btn px-2.5 py-1 rounded-lg border-amber-300 dark:border-amber-700 text-[11px] font-semibold text-amber-900 dark:text-amber-200 shrink-0 disabled:opacity-50">Retry</button>
         </div>
       </template>
 

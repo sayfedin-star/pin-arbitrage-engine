@@ -20,6 +20,7 @@ export function getKeywordsClientDashboardMembers() {
 
         get filteredDashboardKeywords() {
           let list = Array.isArray(this.keywords) ? [...this.keywords] : [];
+          if (this.keywordsServerPaginated) return list;
           const q = (this.dashboardSearch || '').trim().toLowerCase();
           if (q) {
             list = list.filter(k => {
@@ -53,9 +54,12 @@ export function getKeywordsClientDashboardMembers() {
           return (Number.isFinite(n) && n > 0) ? Math.min(50, Math.max(10, Math.floor(n))) : 10;
         },
 
+        get effectiveDashboardTotalCount() {
+          return this.keywordsServerPaginated ? Math.max(Number(this.keywordsTotal || 0), (this.keywords || []).length) : this.filteredDashboardKeywords.length;
+        },
+
         get dashboardTotalPages() {
-          const total = this.filteredDashboardKeywords.length;
-          return Math.max(1, Math.ceil(total / this.effectiveDashboardPageSize));
+          return Math.max(1, Math.ceil(this.effectiveDashboardTotalCount / this.effectiveDashboardPageSize));
         },
 
         get effectiveDashboardPage() {
@@ -64,19 +68,20 @@ export function getKeywordsClientDashboardMembers() {
 
         get paginatedDashboardKeywords() {
           const list = this.filteredDashboardKeywords;
+          if (this.keywordsServerPaginated) return list;
           const size = this.effectiveDashboardPageSize;
           const start = (this.effectiveDashboardPage - 1) * size;
           return list.slice(start, start + size);
         },
 
         get dashboardRangeStart() {
-          const total = this.filteredDashboardKeywords.length;
+          const total = this.effectiveDashboardTotalCount;
           if (total === 0) return 0;
           return ((this.effectiveDashboardPage - 1) * this.effectiveDashboardPageSize) + 1;
         },
 
         get dashboardRangeEnd() {
-          const total = this.filteredDashboardKeywords.length;
+          const total = this.effectiveDashboardTotalCount;
           if (total === 0) return 0;
           return Math.min(this.effectiveDashboardPage * this.effectiveDashboardPageSize, total);
         },
@@ -96,7 +101,25 @@ export function getKeywordsClientDashboardMembers() {
         setDashboardPage(p) {
           const num = Number(p);
           if (!Number.isFinite(num)) return;
-          this.dashboardPage = Math.min(Math.max(1, num), this.dashboardTotalPages);
+          const next = Math.min(Math.max(1, num), this.dashboardTotalPages);
+          if (next === this.dashboardPage && this.keywordsServerPaginated) return;
+          this.dashboardPage = next;
+          if (this.keywordsServerPaginated) this.fetchKeywords(false);
+        },
+
+        onDashboardFilterChange() {
+          this.dashboardPage = 1;
+          if (this.keywordsServerPaginated) this.fetchKeywords(false);
+        },
+
+        onDashboardSearchInput() {
+          this.dashboardPage = 1;
+          if (!this.keywordsServerPaginated) return;
+          if (this._keywordsSearchTimer) clearTimeout(this._keywordsSearchTimer);
+          this._keywordsSearchTimer = setTimeout(() => {
+            this._keywordsSearchTimer = null;
+            this.fetchKeywords(false);
+          }, 200);
         },
 
         getKeywordTotalPins(kw) {
@@ -126,7 +149,7 @@ export function getKeywordsClientDashboardMembers() {
 
         filterByFolder(folderId) {
           this.dashboardFolderFilter = folderId;
-          this.dashboardPage = 1;
+          this.onDashboardFilterChange();
         },
 
         openQuickFolderModal(kw) {
@@ -152,10 +175,12 @@ export function getKeywordsClientDashboardMembers() {
         },
 
         get activeKeywordsCount() {
+          if (this.keywordsServerPaginated && this.keywordsActiveCount !== null && this.keywordsActiveCount !== undefined) return Number(this.keywordsActiveCount);
           return (this.keywords || []).filter(k => k.is_active !== false).length;
         },
 
         get pausedKeywordsCount() {
+          if (this.keywordsServerPaginated && this.keywordsPausedCount !== null && this.keywordsPausedCount !== undefined) return Number(this.keywordsPausedCount);
           return (this.keywords || []).filter(k => k.is_active === false).length;
         },
 
@@ -213,28 +238,59 @@ export function getKeywordsClientDashboardMembers() {
           return Math.min(100, Math.round((active / total) * 100));
         },
 
-        async fetchKeywords(forceRefresh = false) {
+        async fetchKeywords(forceRefresh = false, opts = {}) {
+          const req = typeof this._getReqGate === 'function' ? this._getReqGate('keywords').next() : { isCurrent: () => true, signal: null };
           this.isKeywordsLoading = true;
           try {
             const isForce = forceRefresh === true;
             if (isForce && typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
               window.PAE.invalidateBootstrap();
             }
-            const qs = new URLSearchParams();
-            if (this.activeFolderId) qs.set('folder_id', String(this.activeFolderId));
+            const lim = this.effectiveDashboardPageSize;
+            const page = Math.max(1, Number(this.dashboardPage) || 1);
+            const offset = (page - 1) * lim;
+            const qs = new URLSearchParams({ limit: String(lim), offset: String(offset), fields: 'slim' });
+            const effectiveFolder = this.activeFolderId || (this.dashboardFolderFilter && this.dashboardFolderFilter !== 'ALL' ? this.dashboardFolderFilter : '');
+            if (effectiveFolder) qs.set('folder_id', String(effectiveFolder));
+            const cleanQ = String(this.dashboardSearch || '').trim();
+            if (cleanQ) qs.set('q', cleanQ);
+            if (this.dashboardStatusFilter === 'ACTIVE' || this.dashboardStatusFilter === 'PAUSED') qs.set('status', this.dashboardStatusFilter);
+            if (this.dashboardSort) qs.set('sort', String(this.dashboardSort));
             if (isForce) qs.set('refresh', 'true');
-            const suffix = qs.toString() ? ('?' + qs.toString()) : '';
-            const url = this.getApiUrl('/api/keywords' + suffix);
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(url, isForce ? { cache: 'no-store' } : undefined);
+            const url = this.getApiUrl('/api/keywords?' + qs.toString());
+            const fetchOpts = { ...(isForce ? { cache: 'no-store' } : {}), ...(req.signal ? { signal: req.signal } : {}) };
+            const res = await (window.PAE?.apiFetch || window.apiFetch)(url, Object.keys(fetchOpts).length ? fetchOpts : undefined);
+            if (!req.isCurrent()) return;
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();
+            if (!req.isCurrent()) return;
             const rows = Array.isArray(data) ? data : (data.keywords || data.data || []);
+            if (data && typeof data === 'object' && !Array.isArray(data) && data.total !== undefined && data.total !== null) {
+              const total = Math.max(0, Number(data.total));
+              const step = !opts?._steppedBack && typeof this.paeStepBackIfEmptyPage === 'function'
+                ? this.paeStepBackIfEmptyPage({ itemsLength: rows.length, total, page, pageSize: lim })
+                : null;
+              if (step?.shouldRetry) {
+                this.dashboardPage = step.nextPage;
+                return await this.fetchKeywords(false, { _steppedBack: true });
+              }
+              this.keywordsServerPaginated = true;
+              this.keywordsTotal = total;
+              this.keywordsActiveCount = data.active_count != null ? Number(data.active_count) : null;
+              this.keywordsPausedCount = data.paused_count != null ? Number(data.paused_count) : null;
+            } else {
+              this.keywordsServerPaginated = false;
+              this.keywordsTotal = rows.length;
+              this.keywordsActiveCount = null;
+              this.keywordsPausedCount = null;
+            }
             this.keywords = this._freezeRows(rows.map(k => this.normalizeKeyword(k)));
           } catch (err) {
+            if ((err && err.name === 'AbortError') || !req.isCurrent()) return;
             console.error('fetchKeywords error:', err);
             this.showToast('Failed to load keywords: ' + err.message, 'error');
           } finally {
-            this.isKeywordsLoading = false;
+            if (req.isCurrent()) this.isKeywordsLoading = false;
           }
         },
 

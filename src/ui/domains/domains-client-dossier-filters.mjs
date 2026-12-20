@@ -295,10 +295,12 @@ export function getDomainsClientActionsMembers() {
           this.exportingCsv = true;
           try {
             const params = this.buildDomainQueryParams({ page: 1, limit: 10000, forceRefresh: false });
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/domains?' + params.toString(), { timeout: 30000, headers: { Accept: 'application/json' } });
-            if (!res.ok) throw new Error('HTTP ' + res.status);
-            const data = await res.json();
-            if (data && data.success === false) throw new Error(data.error || 'Server error');
+            params.set('export', 'csv');
+            params.set('for_export', 'true');
+            const res = await this.paeApiJson('/api/domains?' + params.toString(), { timeout: 30000 });
+            if (res.aborted) return;
+            if (!res.ok) throw new Error(res.data?.error || res.error || ('HTTP ' + res.status));
+            const data = res.data || {};
             let fetchedRows = Array.isArray(data?.domains) ? data.domains : [];
             if (this.domainTypeFilter === 'external') fetchedRows = fetchedRows.filter(d => !this.isOrganicDomain(d?.domain));
             else if (this.domainTypeFilter === 'linkless') fetchedRows = fetchedRows.filter(d => this.isOrganicDomain(d?.domain));

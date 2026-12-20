@@ -4,8 +4,8 @@
  * Extracted Campaign Folder entity sub-routes:
  * - Delegates Tracked Pins, Promoted Ads, Pin Graph Seeds & Newborn Inbox to `./folders-tracking-routes.mjs`
  * - Pruning (`/api/folders/:id/prune-pins`)
- * - Creators (`/api/folders/:id/creators*`)
- * - Pinned domains (`/api/folders/:id/domains*`)
+ * - Creators (`/api/folders/:id/creators*`) with server pagination (`limit`, `offset`, `q`, `sort`, `linked_ids`)
+ * - Pinned domains (`/api/folders/:id/domains*` & `/api/folders/:id/pinned-domains`) with server pagination
  * - Campaign 5-Surface Taxonomy (`/api/folders/:id/taxonomy*`)
  */
 
@@ -25,127 +25,35 @@ import {
   getScopedTaxonomyPins
 } from '../modules/keywords/scoped-taxonomy-engine.mjs';
 import { dispatchOrRunTaxonomySync } from '../../scripts/lib/taxonomy-harvester-core.mjs';
-import { normalizePinterestUsername, toSafePrimitiveString } from '../domain/normalizers.mjs';
-import { assertKeywordsInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
-import { assertCompetitorInWorkspace } from '../modules/creators/competitors-crud.mjs';
+import { toSafePrimitiveString } from '../domain/normalizers.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
-import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
 import { jsonResponse } from '../http/security-and-response.mjs';
 import {
   enforceArrayWireBudget,
   enforceTaxonomyRoomWireBudget,
-  paginateArraySlice,
   parseCampaignRoomPagination
 } from '../lib/wire-budget.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
-import { resolveCreatorTarget } from './creators-route-helpers.mjs';
 import {
-  collectAliasValues,
   executeTaxonomySyncRoute,
-  parseOptionalStrictBoolQuery,
-  resolveExplicitStrictId
+  parseOptionalStrictBoolQuery
 } from './route-helpers.mjs';
 import { registerFolderTrackingSubroutes } from './folders-tracking-routes.mjs';
-
-const badReq = (message) => ({ ok: false, response: jsonResponse({ success: false, error: 'BAD_REQUEST', message }, 400) });
-
-function resolveNormalizedOptionalUsername(body, searchParams) {
-  const rawVals = collectAliasValues(body, searchParams, ['username', 'account', 'target_account', 'handle']);
-  let clean = '';
-  for (const raw of rawVals) {
-    if (raw === null || typeof raw === 'object' || typeof raw === 'boolean') return { ok: false };
-    if (typeof raw === 'string' && raw.trim() === '') return { ok: false };
-    const norm = normalizePinterestUsername(String(raw).replace(/^serp_/i, ''));
-    if (!norm) return { ok: false };
-    if (clean && clean !== norm) return { ok: false };
-    clean = norm;
-  }
-  return { ok: true, username: clean };
-}
-
-async function assertOwnedCompetitorMatch(sql, competitorId, expectedUsername, workspaceId) {
-  let owned;
-  try {
-    owned = await assertCompetitorInWorkspace(sql, competitorId, workspaceId);
-  } catch (err) {
-    if (err?.status === 400 || err?.status === 404) {
-      return { ok: false, response: await handleRouteContractError(err, { allowedStatuses: [400, 404, 409] }) };
-    }
-    throw err;
-  }
-  if (expectedUsername && normalizePinterestUsername(owned?.username) !== expectedUsername) {
-    return badReq('competitor_id does not match username.');
-  }
-  return { ok: true, competitorId };
-}
-
-async function findActiveFolderCreatorByUsername(sql, folderId, workspaceId, username) {
-  const [existing] = await sql`
-    SELECT cp.id
-    FROM folder_competitor_items fci
-    JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-    WHERE fci.folder_id = ${folderId}
-      AND fci.workspace_id = ${workspaceId}
-      AND fci.is_active = TRUE
-      AND cp.username = ${username}
-    LIMIT 1;
-  `;
-  return existing?.id ? { ok: true, competitorId: Number(existing.id) } : { ok: true, skipped: true };
-}
-
-async function validateOwnedPruneKeywordIds(sql, rawKids, workspaceId) {
-  if (rawKids === undefined || rawKids === null) return { ok: true, ids: undefined };
-  const parsed = parseStrictPositiveIntList(rawKids);
-  if (!parsed.ok) return badReq('Valid positive integer keyword_ids array is required');
-  try {
-    await assertKeywordsInWorkspace(sql, parsed.ids, workspaceId);
-  } catch (err) {
-    if (err?.status === 400 || err?.status === 404) {
-      return { ok: false, response: await handleRouteContractError(err, { allowedStatuses: [400, 404, 409] }) };
-    }
-    throw err;
-  }
-  return { ok: true, ids: parsed.ids };
-}
-
-async function resolveFolderCreatorLinkInput(sql, body, workspaceId, searchParams = null) {
-  const targetRes = resolveCreatorTarget(body, searchParams);
-  if (!targetRes.ok) return badReq(targetRes.payload.message);
-  if (targetRes.competitorId !== null) {
-    const ownedCheck = await assertOwnedCompetitorMatch(sql, targetRes.competitorId, targetRes.username, workspaceId);
-    return ownedCheck.ok ? { ok: true, mode: 'id', competitorId: ownedCheck.competitorId } : ownedCheck;
-  }
-  if (targetRes.username) return { ok: true, mode: 'username', username: targetRes.username };
-  return { ok: false, response: jsonResponse({ success: false, error: 'Valid competitor_id or username is required' }, 400) };
-}
-
-async function resolveFolderCreatorUnlinkInput(sql, request, { folderId = null, workspaceId = 1 } = {}) {
-  const { searchParams } = request.paeApi;
-  const body = await request.json().catch(() => ({}));
-  const userRes = resolveNormalizedOptionalUsername(body, searchParams);
-  if (!userRes.ok) return badReq('Valid Pinterest creator username is required');
-  const idRes = resolveExplicitStrictId(body, searchParams, ['competitor_id', 'cid', 'creator_id', 'id'], 'competitor_id');
-  if (!idRes.ok) return badReq(idRes.payload.message);
-  if (request.params?.cid !== undefined) {
-    const rawCid = String(request.params.cid).trim();
-    const cid = parseStrictPositiveInt(rawCid);
-    if (cid) {
-      if (idRes.present && idRes.id !== cid) return badReq('Conflicting competitor_id values supplied.');
-      return await assertOwnedCompetitorMatch(sql, cid, userRes.username, workspaceId);
-    }
-    if (/^[+-]?\d+(?:\.\d+)?$/.test(rawCid)) {
-      return badReq('Valid positive integer competitorId is required');
-    }
-    const paramUser = normalizePinterestUsername(rawCid.replace(/^serp_/i, ''));
-    if (!paramUser) return badReq('Valid positive integer competitorId or Pinterest username is required');
-    if (idRes.present) return badReq('Conflicting competitor_id and username values supplied.');
-    if (userRes.username && userRes.username !== paramUser) return badReq('Conflicting username values supplied.');
-    return await findActiveFolderCreatorByUsername(sql, folderId, workspaceId, paramUser);
-  }
-  if (idRes.present) return await assertOwnedCompetitorMatch(sql, idRes.id, userRes.username, workspaceId);
-  if (userRes.username) return await findActiveFolderCreatorByUsername(sql, folderId, workspaceId, userRes.username);
-  return { ok: false, response: jsonResponse({ success: false, error: 'Valid creator ID or username is required' }, 400) };
-}
+import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
+import { FOLDER_CREATORS_200_SCHEMA, FOLDER_PINNED_DOMAINS_200_SCHEMA } from './schemas/folders-newborn-schemas.mjs';
+import { SCOPED_TAXONOMY_200_SCHEMA, SCOPED_TAXONOMY_PINS_200_SCHEMA } from './schemas/keywords-taxonomy-schemas.mjs';
+import {
+  applyFolderCreatorsWireBudget,
+  buildFolderCreatorsIdsPayload,
+  buildFolderPinnedDomainsPayload,
+  filterAndSortFolderCreators,
+  isFolderCreatorIdsOnlyQuery,
+  resolveFolderCreatorLinkInput,
+  resolveFolderCreatorUnlinkInput,
+  resolveFolderListPagination,
+  sliceCollectionWithOffset,
+  validateOwnedPruneKeywordIds
+} from './folders-subroutes-helpers.mjs';
 
 export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches, parseNumericFolderId }) {
   async function requireOwnedFolder(sql, rawId, workspaceId) {
@@ -191,7 +99,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
   });
 
   // 7. Folder creators: /api/folders/:id/creators/*
-  app.get('/api/folders/:id/creators', async (request, reply) => {
+  app.get('/api/folders/:id/creators', buildOkResponseSchema(FOLDER_CREATORS_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
@@ -200,39 +108,66 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     const vaultScope = searchParams.get('vault_scope') || 'high_signal';
     const surface = searchParams.get('surface') || 'all';
     const role = searchParams.get('role') || 'all';
-    const pg = parseCampaignRoomPagination(searchParams, { defaultLimit: 25, maxLimit: 50 });
+    const q = searchParams.get('q') || searchParams.get('search') || '';
+    const sort = searchParams.get('sort') || '';
+    const pg = resolveFolderListPagination(searchParams, { defaultLimit: 25, maxLimit: 50 });
     try {
+      if (isFolderCreatorIdsOnlyQuery(searchParams)) {
+        const linked = await listFolderCreators(sql, own.folderId, { workspaceId, verifiedFolder: own.folderRow });
+        return jsonResponse(buildFolderCreatorsIdsPayload(own.folderId, linked), 200, refresh ? 0 : 15);
+      }
       let payload;
       if (withDiscovery) {
+        const needsPostProcess = Boolean(q.trim() || sort.trim() || !pg.isPageAligned || pg.hasExplicitOffset);
         const discoveryData = await listFolderCreatorsWithDiscovery(sql, own.folderId, {
-          vaultScope, surface, role, page: pg.page, limit: pg.limit, workspaceId, verifiedFolder: own.folderRow
+          vaultScope, surface, role,
+          page: needsPostProcess ? 1 : pg.page,
+          limit: needsPostProcess ? null : pg.limit,
+          workspaceId, verifiedFolder: own.folderRow
         });
-        payload = {
-          success: true, folder_id: own.folderId, creators: discoveryData.creators,
-          pagination: discoveryData.pagination, auto_discover_creators: discoveryData.auto_discover_creators,
-          vault_scope: vaultScope, totals: discoveryData.totals
-        };
+        if (needsPostProcess) {
+          const processed = filterAndSortFolderCreators(discoveryData.creators || [], { q, sort });
+          const sliced = sliceCollectionWithOffset(processed, pg);
+          payload = {
+            success: true, folder_id: own.folderId, creators: sliced.items,
+            total: sliced.total, limit: sliced.limit, offset: sliced.offset, has_more: sliced.has_more,
+            pagination: {
+              page: sliced.page, limit: sliced.limit, offset: sliced.offset,
+              total: sliced.total, total_pages: sliced.total_pages, has_more: sliced.has_more
+            },
+            auto_discover_creators: discoveryData.auto_discover_creators,
+            vault_scope: vaultScope, totals: discoveryData.totals
+          };
+        } else {
+          const total = Number(discoveryData.pagination?.total ?? discoveryData.totals?.total_creators ?? discoveryData.creators?.length ?? 0);
+          const effLimit = Number(discoveryData.pagination?.limit ?? pg.limit);
+          const effPage = Number(discoveryData.pagination?.page ?? pg.page);
+          const effOffset = (effPage - 1) * effLimit;
+          const hasMore = (effOffset + (discoveryData.creators?.length || 0)) < total;
+          payload = {
+            success: true, folder_id: own.folderId, creators: discoveryData.creators,
+            total, limit: effLimit, offset: effOffset, has_more: hasMore,
+            pagination: { ...(discoveryData.pagination || { page: effPage, limit: effLimit, total, total_pages: Math.max(1, Math.ceil(total / effLimit)) }), offset: effOffset, has_more: hasMore },
+            auto_discover_creators: discoveryData.auto_discover_creators,
+            vault_scope: vaultScope, totals: discoveryData.totals
+          };
+        }
       } else {
         const allCreators = await listFolderCreators(sql, own.folderId, { workspaceId, verifiedFolder: own.folderRow });
-        const sliced = paginateArraySlice(allCreators, pg);
+        const processed = filterAndSortFolderCreators(allCreators, { q, sort });
+        const sliced = sliceCollectionWithOffset(processed, pg);
         payload = {
           success: true, creators: sliced.items, total: sliced.total,
+          limit: sliced.limit, offset: sliced.offset, has_more: sliced.has_more,
           totals: { total_creators: sliced.total },
-          pagination: { page: sliced.page, limit: sliced.limit, total: sliced.total, total_pages: sliced.total_pages },
+          pagination: {
+            page: sliced.page, limit: sliced.limit, offset: sliced.offset,
+            total: sliced.total, total_pages: sliced.total_pages, has_more: sliced.has_more
+          },
           folder_id: own.folderId, vault_scope: vaultScope
         };
       }
-      const budgeted = enforceArrayWireBudget(payload, {
-        listPaths: ['creators'],
-        compactSteps: [(p, { truncateText }) => {
-          if (Array.isArray(p?.creators)) {
-            p.creators = p.creators.map((c) => (c && typeof c === 'object'
-              ? { ...c, display_name: truncateText(c.display_name, 80), custom_label: truncateText(c.custom_label, 60), creator_attribution: undefined }
-              : c));
-          }
-        }]
-      });
-      return jsonResponse(budgeted, 200, refresh ? 0 : 30);
+      return jsonResponse(applyFolderCreatorsWireBudget(payload), 200, refresh ? 0 : 30);
     } catch (err) {
       return await handleRouteContractError(err, { env, reply });
     }
@@ -280,37 +215,21 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     return jsonResponse({ success: true, unlinked, folder_id: own.folderId });
   });
 
-  // 8. Folder pinned domains: /api/folders/:id/domains/*
-  app.get('/api/folders/:id/domains', async (request, reply) => {
+  // 8. Folder pinned domains: /api/folders/:id/domains/* (& /api/folders/:id/pinned-domains alias)
+  async function handleListFolderPinnedDomains(request, reply) {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
-    const pg = parseCampaignRoomPagination(searchParams, { defaultLimit: 25, maxLimit: 50 });
+    const pg = resolveFolderListPagination(searchParams, { defaultLimit: 25, maxLimit: 50 });
     try {
       const allDomains = await listFolderPinnedDomains(sql, own.folderId, { workspaceId, verifiedFolder: own.folderRow });
-      const sliced = paginateArraySlice(allDomains, pg);
-      const payload = enforceArrayWireBudget({
-        success: true,
-        folder_id: own.folderId,
-        total: sliced.total,
-        pinned_domain_count: sliced.total,
-        pagination: { page: sliced.page, limit: sliced.limit, total: sliced.total, total_pages: sliced.total_pages },
-        domains: sliced.items,
-        pinned_domains: sliced.items
-      }, {
-        listPaths: ['domains', 'pinned_domains'],
-        compactSteps: [(p, { truncateText }) => {
-          if (Array.isArray(p?.domains)) {
-            p.domains = p.domains.map((d) => (d && typeof d === 'object' ? { ...d, notes: truncateText(d.notes, 80) } : d));
-            p.pinned_domains = p.domains;
-          }
-        }]
-      });
-      return jsonResponse(payload, 200, 15);
+      return jsonResponse(buildFolderPinnedDomainsPayload(own.folderId, allDomains, pg), 200, 15);
     } catch (err) {
       return await handleRouteContractError(err, { env, reply });
     }
-  });
+  }
+  app.get('/api/folders/:id/domains', buildOkResponseSchema(FOLDER_PINNED_DOMAINS_200_SCHEMA), handleListFolderPinnedDomains);
+  app.get('/api/folders/:id/pinned-domains', buildOkResponseSchema(FOLDER_PINNED_DOMAINS_200_SCHEMA), handleListFolderPinnedDomains);
 
   app.post('/api/folders/:id/domains', async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
@@ -342,7 +261,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
   });
 
   // 9. Campaign 5-Surface Taxonomy & Intelligence Engine: /api/folders/:id/taxonomy*
-  app.get('/api/folders/:id/taxonomy', async (request, reply) => {
+  app.get('/api/folders/:id/taxonomy', buildOkResponseSchema(SCOPED_TAXONOMY_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
@@ -371,7 +290,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     }
   });
 
-  app.get('/api/folders/:id/taxonomy/pins', async (request, reply) => {
+  app.get('/api/folders/:id/taxonomy/pins', buildOkResponseSchema(SCOPED_TAXONOMY_PINS_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;

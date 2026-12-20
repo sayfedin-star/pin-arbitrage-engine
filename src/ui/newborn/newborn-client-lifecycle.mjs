@@ -57,24 +57,8 @@ export function getNewbornClientLifecycleJs() {
         },
 
         async apiJson(url, options = {}) {
-          if (typeof this.paeRequestJson === 'function') {
-            return this.paeRequestJson(url, options);
-          }
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.requestJson === 'function') {
-            return window.PAE.requestJson(url, options);
-          }
-          const fetcher = (typeof window !== 'undefined' && (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch));
-          const headers = this.getAuthHeaders({ Accept: 'application/json', ...(options.headers || {}) });
-          if (options.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
-          const res = await fetcher(url, { ...options, headers });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok || data?.success === false) {
-            const err = new Error(data?.message || data?.error || ('HTTP ' + res.status));
-            err.status = res.status;
-            err.data = data;
-            throw err;
-          }
-          return { ok: true, res, status: res.status, data };
+          if (typeof this.paeRequestJson === 'function') return this.paeRequestJson(url, options);
+          return window.PAE.requestJson(url, options);
         },
 
         handleEscapeKey() {

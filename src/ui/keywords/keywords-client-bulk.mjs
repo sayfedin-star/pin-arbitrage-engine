@@ -10,9 +10,9 @@ export function getKeywordsClientBulkMembers() {
               keyword_ids: [...this.selectedKeywordIds],
               ...(this.activeFolderId ? { folder_id: this.activeFolderId } : {}),
               force: true,
-              execution_mode: 'fleet'
+              execution_mode: this.appSettings?.execution_mode || 'fleet'
             };
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/sync'), {
+            const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/keywords/sync'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(payload)
@@ -47,7 +47,7 @@ export function getKeywordsClientBulkMembers() {
           if (!this.selectedKeywordIds.length || this.isBulkLoading) return;
           this.isBulkLoading = true;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/status'), {
+            const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/keywords/status'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ ids: this.selectedKeywordIds, is_active: Boolean(targetStatus) })
@@ -75,7 +75,7 @@ export function getKeywordsClientBulkMembers() {
           if (!ok) return;
           this.isBulkLoading = true;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords'), {
+            const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/keywords'), {
               method: 'DELETE',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ ids: this.selectedKeywordIds })
@@ -86,7 +86,7 @@ export function getKeywordsClientBulkMembers() {
             this.clearSelectedKeywords();
             window.PAE?.invalidateBootstrap?.('folders');
             await Promise.all([this.fetchKeywords(true), this.fetchFolders()]);
-            if (this.activeFolderId) this._emitHeaderCountsForFolder(this.activeFolderId, (this.keywords || []).length, data?.folder || null);
+            if (this.activeFolderId) this._emitHeaderCountsForFolder(this.activeFolderId, this._resolvedActiveFolderKeywordCount(), data?.folder || null);
           } catch (err) {
             this.showToast('Bulk delete failed: ' + err.message, 'error');
           } finally {
@@ -106,7 +106,7 @@ export function getKeywordsClientBulkMembers() {
           let removedCount = 0;
           try {
             for (const id of this.selectedKeywordIds) {
-              const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
+              const res = await (window.PAE?.apiFetch || window.apiFetch)(
                 this.getApiUrl('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/items/' + encodeURIComponent(id)),
                 { method: 'DELETE' }
               );
@@ -120,7 +120,7 @@ export function getKeywordsClientBulkMembers() {
             this.clearSelectedKeywords();
             window.PAE?.invalidateBootstrap?.('folders');
             await Promise.all([this.fetchKeywords(true), this.fetchFolders()]);
-            this._emitHeaderCountsForFolder(this.activeFolderId, (this.keywords || []).length);
+            this._emitHeaderCountsForFolder(this.activeFolderId, this._resolvedActiveFolderKeywordCount());
           } catch (err) {
             this.showToast('Remove failed: ' + err.message, 'error');
           } finally {
@@ -138,7 +138,7 @@ export function getKeywordsClientBulkMembers() {
           if (!this.bulkTargetFolderId || !this.selectedKeywordIds.length) return;
           this.isBulkLoading = true;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
+            const res = await (window.PAE?.apiFetch || window.apiFetch)(
               this.getApiUrl('/api/folders/' + encodeURIComponent(this.bulkTargetFolderId) + '/items'),
               {
                 method: 'POST',
@@ -155,7 +155,7 @@ export function getKeywordsClientBulkMembers() {
             window.PAE?.invalidateBootstrap?.('folders');
             await Promise.all([this.fetchKeywords(true), this.fetchFolders()]);
             const sameAsActive = this.activeFolderId && String(targetFid) === String(this.activeFolderId);
-            this._emitHeaderCountsForFolder(targetFid, sameAsActive ? (this.keywords || []).length : null, data?.folder || null);
+            this._emitHeaderCountsForFolder(targetFid, sameAsActive ? this._resolvedActiveFolderKeywordCount() : null, data?.folder || null);
           } catch (err) {
             this.showToast('Failed to add to campaign: ' + err.message, 'error');
           } finally {
@@ -167,7 +167,7 @@ export function getKeywordsClientBulkMembers() {
           if (!kw?.id) return;
           const nextActive = kw.is_active === false;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/status'), {
+            const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/keywords/status'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ id: kw.id, is_active: nextActive })
@@ -204,7 +204,7 @@ export function getKeywordsClientBulkMembers() {
           }
           this.isFoldersLoading = true;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/folders?lite=true'));
+            const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/folders?lite=true'));
             if (res.ok) {
               const data = await res.json();
               this.folders = this._freezeRows(Array.isArray(data) ? data : (data.folders || []));
@@ -228,7 +228,7 @@ export function getKeywordsClientBulkMembers() {
           const name = String(this.newFolder?.name || '').trim();
           if (!name) return;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/folders'), {
+            const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/folders'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -241,6 +241,7 @@ export function getKeywordsClientBulkMembers() {
             if (!res.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
             this.isCreateFolderModalOpen = false;
             this.showToast('Campaign created.', 'success');
+            window.PAE?.invalidateBootstrap?.('folders');
             await this.fetchFolders();
             const createdId = data?.folder?.id || data?.id;
             if (createdId && this.isIntakeModalOpen) {
@@ -261,7 +262,7 @@ export function getKeywordsClientBulkMembers() {
           const req = this._getReqGate('kwFolders').next();
           try {
             const opts = req.signal ? { signal: req.signal } : undefined;
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/folders/by-keyword?keyword_id=' + encodeURIComponent(kwId)), opts);
+            const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/folders/by-keyword?keyword_id=' + encodeURIComponent(kwId)), opts);
             if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(kwId)) return;
             if (res.ok) {
               const data = await res.json();
@@ -282,19 +283,25 @@ export function getKeywordsClientBulkMembers() {
             const url = exists
               ? this.getApiUrl('/api/folders/' + encodeURIComponent(folderId) + '/items/' + encodeURIComponent(this.selectedKeyword.id))
               : this.getApiUrl('/api/folders/' + encodeURIComponent(folderId) + '/items');
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(url, exists
+            const res = await (window.PAE?.apiFetch || window.apiFetch)(url, exists
               ? { method: 'DELETE' }
               : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keyword_ids: [this.selectedKeyword.id] }) });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
             window.PAE?.invalidateBootstrap?.('folders');
-            await Promise.all([this.fetchCurrentKeywordFolders(), this.fetchFolders()]);
+            await Promise.all([this.fetchCurrentKeywordFolders(), this.fetchFolders(), this.fetchKeywords(true)]);
             const sameAsActive = this.activeFolderId && String(folderId) === String(this.activeFolderId);
-            this._emitHeaderCountsForFolder(folderId, sameAsActive ? (this.keywords || []).length : null, data?.folder || null);
+            this._emitHeaderCountsForFolder(folderId, sameAsActive ? this._resolvedActiveFolderKeywordCount() : null, data?.folder || null);
             this.showToast(exists ? 'Removed from campaign.' : 'Added to campaign.', 'success');
           } catch (err) {
             this.showToast('Campaign update failed: ' + err.message, 'error');
           }
+        },
+
+        _resolvedActiveFolderKeywordCount() {
+          const hasSubFilter = Boolean((this.dashboardSearch || '').trim()) || (this.dashboardStatusFilter && this.dashboardStatusFilter !== 'ALL');
+          if (hasSubFilter) return null;
+          return this.keywordsServerPaginated ? Number(this.keywordsTotal || 0) : (this.keywords || []).length;
         },
 
         _emitHeaderCountsForFolder(folderId, kwCountOverride = null, serverFolder = null) {

@@ -37,6 +37,8 @@ import {
   sendRateLimitedResponse,
   validatePinIdParam
 } from './route-helpers.mjs';
+import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
+import { PIN_RELATED_PINS_200_SCHEMA } from './schemas/creators-related-schemas.mjs';
 
 const INVALID_RELATED_PIN_MSG = 'Pin ID must be a valid numeric Snowflake identifier (10-30 digits).';
 const badReqRes = (message) => jsonResponse({ success: false, error: 'BAD_REQUEST', message }, 400, -1);
@@ -60,7 +62,7 @@ function sanitizeLivePreviewPayload(preview) {
 
 export function registerPinRelatedRoutes(app) {
   // GET /api/pins/:pin_id/related-pins
-  app.get('/api/pins/:pin_id/related-pins', async (request, reply) => {
+  app.get('/api/pins/:pin_id/related-pins', buildOkResponseSchema(PIN_RELATED_PINS_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);
     const pinCheck = validatePinIdParam(request.params?.pin_id, { cacheSeconds: -1, message: INVALID_RELATED_PIN_MSG });

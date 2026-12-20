@@ -33,7 +33,7 @@ function resolveMatchedOriginCreator({
   if (!originCreatorUsername || originCreatorUsername === savedByUsername) return null;
   const originProfileRaw = parseDualAttrJsonObj(creatorProfile?.origin_creator_profile);
   const originProfileHandle = normalizePinterestUsername(originProfileRaw?.username) || null;
-  const matchedOriginProfile = (originProfileRaw && originProfileRaw.id != null && originProfileHandle === originCreatorUsername)
+  const matchedOriginProfile = (originProfileRaw && Number(originProfileRaw.id) > 0 && originProfileHandle === originCreatorUsername)
     ? originProfileRaw
     : ((profileIsValid && profileHandle === originCreatorUsername) ? creatorProfile : null);
 
@@ -99,7 +99,7 @@ export function resolveCreatorSummaryDualAttribution({
   dualAttribution
 }) {
   const dual = dualAttribution || parseDualAttrJsonObj(snapMeta?._dual_attribution);
-  const profileIsValid = Boolean(creatorProfile && creatorProfile.id != null);
+  const profileIsValid = Boolean(creatorProfile && Number(creatorProfile.id) > 0);
   const profileHandle = normalizePinterestUsername(creatorProfile?.username) || null;
   const originProfileRaw = parseDualAttrJsonObj(creatorProfile?.origin_creator_profile);
   const originProfileHandle = normalizePinterestUsername(originProfileRaw?.username) || null;
@@ -157,7 +157,7 @@ export function resolveCreatorSummaryDualAttribution({
       const ownerHandle = normalizePinterestUsername(pre.username);
       if (ownerHandle) {
         const matchesCreatorProf = Boolean(profileIsValid && profileHandle === ownerHandle);
-        const matchesOriginProf = Boolean(originProfileRaw && originProfileRaw.id != null && originProfileHandle === ownerHandle);
+        const matchesOriginProf = Boolean(originProfileRaw && Number(originProfileRaw.id) > 0 && originProfileHandle === ownerHandle);
         const ownerIsPersonal = Boolean(pre.is_personal_account);
         const ownerTomb = ownerIsPersonal
           ? { is_removed_404: false, removed_at: null }
@@ -194,7 +194,7 @@ export function resolveCreatorSummaryDualAttribution({
       if (verified.verified && verified.username) {
         const ownerHandle = verified.username;
         const matchesCreatorProf = Boolean(profileIsValid && profileHandle === ownerHandle);
-        const matchesOriginProf = Boolean(originProfileRaw && originProfileRaw.id != null && originProfileHandle === ownerHandle);
+        const matchesOriginProf = Boolean(originProfileRaw && Number(originProfileRaw.id) > 0 && originProfileHandle === ownerHandle);
         const ownerTomb = pickFirstTombstone(
           matchesCreatorProf ? creatorProfile : null,
           matchesOriginProf ? originProfileRaw : null

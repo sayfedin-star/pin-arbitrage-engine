@@ -149,6 +149,11 @@ export function buildCreatorSummaryPayload({
       );
 
   if (!isOwned) {
+    const fallbackProfileHandle = normalizePinterestUsername(creatorProfile?.username) || null;
+    const hasUntrackedFallback = Boolean(
+      creatorProfile && Number(creatorProfile.id) === 0 && !dualAttr.saved_by_is_personal &&
+      (!safeUsername || !fallbackProfileHandle || fallbackProfileHandle === safeUsername)
+    );
     return {
       competitor_id: null,
       username: safeUsername,
@@ -165,11 +170,11 @@ export function buildCreatorSummaryPayload({
       is_watchlisted: false,
       is_paused: false,
       is_creator_tracked_pin: false,
-      total_audience: null,
-      impressions: null,
-      follower_count: null,
+      total_audience: hasUntrackedFallback ? toNullableNum(creatorProfile.monthly_reach) : null,
+      impressions: hasUntrackedFallback ? toNullableNum(creatorProfile.profile_views) : null,
+      follower_count: hasUntrackedFallback ? toNullableInt(creatorProfile.follower_count) : null,
       following_count: null,
-      total_pins: null,
+      total_pins: hasUntrackedFallback ? toNullableInt(creatorProfile.total_pins) : null,
       total_boards: null,
       workspace_held_pins: null,
       workspace_tracked_pins: null,
@@ -180,7 +185,7 @@ export function buildCreatorSummaryPayload({
       delta_boards_24h: null,
       pin_saves_velocity_24h: null,
       pin_saves_gained_24h: null,
-      last_synced_at: null
+      last_synced_at: hasUntrackedFallback ? (creatorProfile.last_synced_at || null) : null
     };
   }
 

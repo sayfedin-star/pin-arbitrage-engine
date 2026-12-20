@@ -148,15 +148,18 @@ export function getNewbornClientBasketJs() {
           }
           this.isSubmittingBasketCampaign = true;
           try {
-            const rawTopN = Number(this.basketCampaignForm.serpTopN || this.workspaceSettings?.default_serp_top_n || 25);
-            const topN = Number.isFinite(rawTopN) ? Math.min(50, Math.max(5, Math.round(rawTopN))) : 25;
+            const wsRawDefault = Number(this.workspaceSettings?.default_serp_top_n ?? 25);
+            const wsDefaultTopN = Number.isFinite(wsRawDefault) ? Math.min(50, Math.max(5, Math.round(wsRawDefault))) : 25;
+            const rawTopN = Number(this.basketCampaignForm.serpTopN || wsDefaultTopN);
+            const topN = Number.isFinite(rawTopN) ? Math.min(50, Math.max(5, Math.round(rawTopN))) : wsDefaultTopN;
+            const isExplicitTopN = this.basketCampaignForm.serpTopN != null && Number.isFinite(Number(this.basketCampaignForm.serpTopN)) && topN !== wsDefaultTopN;
             const isNewFolderMode = this.basketCampaignForm.mode === 'new';
             let folderId = null;
             let createFolderPayload = null;
             if (isNewFolderMode) {
               const name = String(this.basketCampaignForm.newName || '').trim();
               if (!name) throw new Error('Campaign name is required.');
-              createFolderPayload = { name, serp_top_n: topN };
+              createFolderPayload = { name, serp_top_n: isExplicitTopN ? topN : null };
             } else {
               const rawExisting = String(this.basketCampaignForm.existingFolderId || '').trim();
               const parsedId = rawExisting ? Number(rawExisting) : 0;
@@ -192,12 +195,13 @@ export function getNewbornClientBasketJs() {
                 run_serp: Boolean(this.basketCampaignForm.trackTopNDaily),
                 extract_newborn_pins: extractNewborn,
                 run_newborn: extractNewborn,
-                enable_related_pins: Boolean(rawSurfaces.related_pins === true),
+                enable_related_pins: Boolean(surfaces.related_pins),
                 surfaces
               })
             });
             const resolvedFolderId = Number(intakeData?.folder_id || folderId || 0);
             if (isNewFolderMode || intakeData?.folder_created) {
+              window.PAE?.invalidateBootstrap?.('folders');
               await this.loadFoldersList();
             }
             this.basketCampaignModalOpen = false;

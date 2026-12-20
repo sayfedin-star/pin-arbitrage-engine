@@ -129,7 +129,13 @@ window.watchlistApp = function watchlistApp() {
     },
 
     _reqFetch(url, opts) {
-      return (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(url, opts);
+      return window.PAE.apiFetch(url, opts);
+    },
+
+    _clampPages() {
+      this.creatorPage = this.paeClampPage(this.creatorPage, this.totalCreatorPages);
+      this.domainPage = this.paeClampPage(this.domainPage, this.totalDomainPages);
+      this.pinPage = this.paeClampPage(this.pinPage, this.totalPinPages);
     },
 
     setActiveTab(tab) {
@@ -290,6 +296,7 @@ window.watchlistApp = function watchlistApp() {
         this.items = Array.isArray(data.items) ? data.items : [];
         this.counts = data.counts || { all: this.items.length, creator: 0, domain: 0, pin: 0 };
         this.pruneStaleSelections();
+        this._clampPages();
       } catch (err) {
         this.errorMessage = err.message || 'Failed to load workspace watchlist.';
       } finally {

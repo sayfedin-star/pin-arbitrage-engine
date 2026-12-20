@@ -21,11 +21,10 @@ export function getDomainsClientCreatorsEnrollMembers() {
         },
 
         isPersonalAccountApiRejection(status, data) {
-          if (!data || typeof data !== 'object') return false;
-          if (data.is_personal_account === true) return true;
-          if (String(data.account_classification || '').trim().toLowerCase() === 'personal') return true;
-          const text = [data.code, data.error, data.message].filter(Boolean).join(' ');
-          return /personal/i.test(text) && (Number(status) === 422 || /personal/i.test(String(data.error || data.code || '')));
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.isPersonalAccountRejection === 'function') {
+            return window.PAE.isPersonalAccountRejection(status, data);
+          }
+          return Boolean(data && data.is_personal_account === true);
         },
 
         async openCreatorVisualFeed(username, contextOrOpts) {
@@ -98,19 +97,17 @@ export function getDomainsClientCreatorsEnrollMembers() {
           this.trackCreatorBusy = { ...(this.trackCreatorBusy || {}), [handle]: true };
           this.trackCreatorSubmitting = true;
           try {
-            const fetchFn = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
-            const res = await fetchFn('/api/creators', {
+            const res = await this.paeApiJson('/api/creators', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-              body: JSON.stringify({
+              json: {
                 username: handle,
                 folder_id: fid,
                 is_active: true,
                 add_to_watchlist: false
-              })
+              }
             });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data && data.success !== false) {
+            const data = res.data || {};
+            if (res.ok) {
               this.markCreatorEnrolled(handle);
               if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.emitCampaignCountsUpdated === 'function') {
                 window.PAE.emitCampaignCountsUpdated({ folder_id: fid, action: 'creator_linked', username: handle });
@@ -121,10 +118,9 @@ export function getDomainsClientCreatorsEnrollMembers() {
             if (this.isPersonalAccountApiRejection(res.status, data)) {
               this.markCreatorPersonal(handle);
             }
-            this.showToast((data && (data.message || data.error)) || ('Could not track creator (HTTP ' + res.status + ')'), 'error');
-            return false;
-          } catch (err) {
-            this.showToast('Failed to track creator: ' + (err && err.message ? err.message : 'Network error'), 'error');
+            if (!res.aborted) {
+              this.showToast((data && (data.message || data.error)) || res.error || ('Could not track creator (HTTP ' + res.status + ')'), 'error');
+            }
             return false;
           } finally {
             const copy = { ...(this.trackCreatorBusy || {}) };

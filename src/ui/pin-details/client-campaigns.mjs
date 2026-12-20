@@ -15,19 +15,16 @@ export function getPinDetailsClientCampaignsMembers() {
             return { ok: true, folders: bootFolders };
           }
           if (this._campaignFoldersPromise) return this._campaignFoldersPromise;
-          const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
-          if (!fetcher) return { ok: false, folders: [] };
           this._campaignFoldersPromise = (async () => {
             try {
-              const res = await fetcher('/api/folders?lite=true', { headers: { Accept: 'application/json' } });
-              const data = await res.json().catch(() => ({}));
-              if (res && res.ok) {
-                const folders = Array.isArray(data?.folders) ? data.folders : [];
+              const res = await this.paeApiJson('/api/folders?lite=true');
+              if (res.ok) {
+                const folders = Array.isArray(res.data?.folders) ? res.data.folders : [];
                 this.v4CampaignFolders = folders;
                 this.relatedCampaignOptionsLoaded = true;
                 return { ok: true, folders };
               }
-              return { ok: false, error: data?.error || 'Failed to load campaigns list', folders: [] };
+              return { ok: false, error: res.data?.error || res.error || 'Failed to load campaigns list', folders: [] };
             } finally {
               this._campaignFoldersPromise = null;
             }
@@ -120,14 +117,12 @@ export function getPinDetailsClientCampaignsMembers() {
           this.v4CampaignActionBusy = true;
           try {
             const fid = Number(this.v4SelectedFolderId);
-            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
-            const res = await fetcher('/api/folders/' + encodeURIComponent(this.v4SelectedFolderId) + '/tracked-pins', {
+            const res = await this.paeApiJson('/api/folders/' + encodeURIComponent(this.v4SelectedFolderId) + '/tracked-pins', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify({ pin_ids: [String(this.pinId)], source_type: 'related', source_ref: 'pin_dossier' })
+              json: { pin_ids: [String(this.pinId)], source_type: 'related', source_ref: 'pin_dossier' }
             });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data?.success) {
+            const data = res.data || {};
+            if (res.ok) {
               const matchedFolder = (this.v4CampaignFolders || []).find((f) => Number(f.id) === fid);
               const folderName = this.decodeText(matchedFolder?.name || ('Campaign #' + fid));
               const folderColor = matchedFolder?.color || null;
@@ -174,13 +169,11 @@ export function getPinDetailsClientCampaignsMembers() {
           this.v4CampaignActionBusy = true;
           try {
             const qs = sourceType ? ('?source_type=' + encodeURIComponent(sourceType)) : '';
-            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
-            const res = await fetcher('/api/folders/' + encodeURIComponent(fid) + '/tracked-pins/' + encodeURIComponent(String(this.pinId)) + qs, {
-              method: 'DELETE',
-              headers: { Accept: 'application/json' }
+            const res = await this.paeApiJson('/api/folders/' + encodeURIComponent(fid) + '/tracked-pins/' + encodeURIComponent(String(this.pinId)) + qs, {
+              method: 'DELETE'
             });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data?.success !== false) {
+            const data = res.data || {};
+            if (res.ok) {
               this.trackedCampaigns = (this.trackedCampaigns || []).filter((tc) => {
                 if (Number(tc.folder_id) !== fid) return true;
                 if (sourceType && String(tc.source_type || '') !== String(sourceType)) return true;
@@ -214,14 +207,12 @@ export function getPinDetailsClientCampaignsMembers() {
           if (!this.v4SelectedFolderId || this.v4CampaignActionBusy) return;
           this.v4CampaignActionBusy = true;
           try {
-            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
-            const res = await fetcher('/api/folders/' + encodeURIComponent(this.v4SelectedFolderId) + '/pin-graph-seeds', {
+            const res = await this.paeApiJson('/api/folders/' + encodeURIComponent(this.v4SelectedFolderId) + '/pin-graph-seeds', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify({ pin_ids: [String(this.pinId)], source_type: 'manual', dispatch_now: true })
+              json: { pin_ids: [String(this.pinId)], source_type: 'manual', dispatch_now: true }
             });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data?.success) {
+            const data = res.data || {};
+            if (res.ok) {
               this.showToast(
                 data?.dispatch?.dispatched
                   ? ('Dispatched Related Pins crawl for Pin #' + this.pinId)
@@ -281,21 +272,19 @@ export function getPinDetailsClientCampaignsMembers() {
           }
           this.trackCreatorSubmitting = true;
           try {
-            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
-            const res = await fetcher('/api/creators', {
+            const res = await this.paeApiJson('/api/creators', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify({
+              json: {
                 username: handle,
                 folder_id: fid,
                 tracking_mode: mode,
                 sweep_mode: mode,
                 is_active: true,
                 add_to_watchlist: false
-              })
+              }
             });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data?.success !== false) {
+            const data = res.data || {};
+            if (res.ok) {
               this.markHandleEnrolled(handle);
               if (Number.isInteger(fid) && fid > 0 && typeof window !== 'undefined') {
                 window.PAE?.emitCampaignCountsUpdated?.({ folder_id: fid });

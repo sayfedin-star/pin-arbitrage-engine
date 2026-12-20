@@ -7,19 +7,13 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
   return `        async savePinToWatchlist() {
           if (this.v4WatchlistBusy || !this.pinId) return;
           this.v4WatchlistBusy = true;
-          const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
-          if (!fetcher) {
-            this.v4WatchlistBusy = false;
-            return;
-          }
           try {
             if (this.isWatchlisted) {
               const delUrl = this.watchlistItemId
                 ? ('/api/watchlist/' + encodeURIComponent(String(this.watchlistItemId)))
                 : ('/api/watchlist?entity_type=pin&entity_key=' + encodeURIComponent(String(this.pinId)));
-              const delRes = await fetcher(delUrl, { method: 'DELETE', headers: { Accept: 'application/json' } });
-              const delData = await delRes.json().catch(() => ({}));
-              if (delRes.ok && delData?.success !== false) {
+              const delRes = await this.paeApiJson(delUrl, { method: 'DELETE' });
+              if (delRes.ok) {
                 this.isWatchlisted = false;
                 this.watchlistItemId = null;
                 if (this.dossier?.watchlist) {
@@ -27,23 +21,22 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
                   this.dossier.watchlist.item_id = null;
                 }
                 this.showToast('Pin #' + this.pinId + ' removed from Watchlist');
-              } else {
-                this.showToast(delData?.error || 'Could not remove pin from Watchlist', 'error');
+              } else if (!delRes.aborted) {
+                this.showToast(delRes.data?.error || delRes.error || 'Could not remove pin from Watchlist', 'error');
               }
               return;
             }
 
-            const res = await fetcher('/api/watchlist', {
+            const res = await this.paeApiJson('/api/watchlist', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify({
+              json: {
                 entity_type: 'pin',
                 entity_key: String(this.pinId),
                 notes: this.dossier?.creative?.title ? this.decodeText(this.dossier.creative.title).slice(0, 140) : ''
-              })
+              }
             });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data?.success !== false) {
+            const data = res.data || {};
+            if (res.ok) {
               const savedId = data?.item?.id ?? data?.id ?? null;
               this.isWatchlisted = true;
               this.watchlistItemId = savedId != null ? Number(savedId) : this.watchlistItemId;
@@ -51,11 +44,9 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
                 this.dossier.watchlist = { is_watchlisted: true, item_id: this.watchlistItemId };
               }
               this.showToast('Pin #' + this.pinId + ' added to Watchlist');
-            } else {
-              this.showToast(data?.error || 'Could not add pin to Watchlist', 'error');
+            } else if (!res.aborted) {
+              this.showToast(data?.error || res.error || 'Could not add pin to Watchlist', 'error');
             }
-          } catch (err) {
-            this.showToast('Watchlist error: ' + err.message, 'error');
           } finally {
             this.v4WatchlistBusy = false;
           }
@@ -71,14 +62,10 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
           if (isPrimary) this.isCreatorWatchlistBusy = true;
           this.creatorWatchlistBusyMap = { ...(this.creatorWatchlistBusyMap || {}), [key]: true };
           try {
-            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             if (currentlyWatchlisted) {
-              const res = await fetcher('/api/watchlist?entity_type=creator&entity_key=' + encodeURIComponent(cleanUser), {
-                method: 'DELETE',
-                headers: { Accept: 'application/json' }
-              });
-              const data = await res.json().catch(() => ({}));
-              if (res.ok && data?.success !== false) {
+              const res = await this.paeApiJson('/api/watchlist?entity_type=creator&entity_key=' + encodeURIComponent(cleanUser), { method: 'DELETE' });
+              const data = res.data || {};
+              if (res.ok) {
                 this.watchlistedCreatorsMap = { ...(this.watchlistedCreatorsMap || {}), [key]: false };
                 if (isPrimary) {
                   this.isCreatorWatchlisted = false;
@@ -102,20 +89,15 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
                 if (this.dossier && isPrimary) await this.loadDossier(true, true);
                 return true;
               }
-              this.showToast(data?.message || data?.error || 'Could not remove creator from Watchlist', 'error');
+              if (!res.aborted) this.showToast(data?.message || data?.error || res.error || 'Could not remove creator from Watchlist', 'error');
               return false;
             }
-            const res = await fetcher('/api/watchlist', {
+            const res = await this.paeApiJson('/api/watchlist', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify({
-                entity_type: 'creator',
-                entity_key: cleanUser,
-                sweep_mode: 'metrics_only'
-              })
+              json: { entity_type: 'creator', entity_key: cleanUser, sweep_mode: 'metrics_only' }
             });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data?.success !== false) {
+            const data = res.data || {};
+            if (res.ok) {
               this.watchlistedCreatorsMap = { ...(this.watchlistedCreatorsMap || {}), [key]: true };
               const savedMode = data?.item?.sweep_mode || (this.dossier?.creator_summary?.watchlist_status === 'full_sweep' ? 'full_sweep' : 'metrics_only');
               if (isPrimary) {
@@ -145,10 +127,7 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
               this.showToast(data?.message || data?.error || ('@' + cleanUser + ' is a Personal Account.'), 'error');
               return false;
             }
-            this.showToast(data?.message || data?.error || 'Could not add creator to Watchlist', 'error');
-            return false;
-          } catch (err) {
-            this.showToast('Watchlist error: ' + err.message, 'error');
+            if (!res.aborted) this.showToast(data?.message || data?.error || res.error || 'Could not add creator to Watchlist', 'error');
             return false;
           } finally {
             if (isPrimary) this.isCreatorWatchlistBusy = false;
@@ -160,17 +139,12 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
 
         async toggleDomainWatchlist(domain) {
           const cleanDomain = String(domain || this.getPinDomain() || '').trim().toLowerCase();
-          if (!cleanDomain || this.isDomainWatchlistBusy) return;
+          if (!cleanDomain || this.isOrganicDomain(cleanDomain) || this.isDomainWatchlistBusy) return;
           this.isDomainWatchlistBusy = true;
           try {
-            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
             if (this.isDomainWatchlisted) {
-              const res = await fetcher('/api/watchlist?entity_type=domain&entity_key=' + encodeURIComponent(cleanDomain), {
-                method: 'DELETE',
-                headers: { Accept: 'application/json' }
-              });
-              const data = await res.json().catch(() => ({}));
-              if (res.ok && data?.success !== false) {
+              const res = await this.paeApiJson('/api/watchlist?entity_type=domain&entity_key=' + encodeURIComponent(cleanDomain), { method: 'DELETE' });
+              if (res.ok) {
                 this.isDomainWatchlisted = false;
                 if (this.dossier?.domain_summary) {
                   this.dossier.domain_summary.is_watchlisted = false;
@@ -179,29 +153,25 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
                   }
                 }
                 this.showToast(cleanDomain + ' removed from Watchlist');
-              } else {
-                this.showToast(data?.error || 'Could not remove domain from Watchlist', 'error');
+              } else if (!res.aborted) {
+                this.showToast(res.data?.error || res.error || 'Could not remove domain from Watchlist', 'error');
               }
             } else {
-              const res = await fetcher('/api/watchlist', {
+              const res = await this.paeApiJson('/api/watchlist', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-                body: JSON.stringify({ entity_type: 'domain', entity_key: cleanDomain })
+                json: { entity_type: 'domain', entity_key: cleanDomain }
               });
-              const data = await res.json().catch(() => ({}));
-              if (res.ok && data?.success !== false) {
+              if (res.ok) {
                 this.isDomainWatchlisted = true;
                 if (this.dossier?.domain_summary) {
                   this.dossier.domain_summary.is_watchlisted = true;
                   this.dossier.domain_summary.has_domain_dossier = true;
                 }
                 this.showToast(cleanDomain + ' added to Watchlist');
-              } else {
-                this.showToast(data?.error || 'Could not add domain to Watchlist', 'error');
+              } else if (!res.aborted) {
+                this.showToast(res.data?.error || res.error || 'Could not add domain to Watchlist', 'error');
               }
             }
-          } catch (err) {
-            this.showToast('Watchlist error: ' + err.message, 'error');
           } finally {
             this.isDomainWatchlistBusy = false;
           }
@@ -219,19 +189,15 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
           if (!ok) return;
           this.isDeleting = true;
           try {
-            const fetcher = (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch);
-            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId), { method: 'DELETE' });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data?.success) {
+            const res = await this.paeApiJson('/api/pins/' + encodeURIComponent(this.pinId), { method: 'DELETE' });
+            if (res.ok) {
               this.showToast('Pin #' + this.pinId + ' removed');
               if (typeof window !== 'undefined') {
                 setTimeout(() => { window.location.href = this.getBackUrl(); }, 800);
               }
-            } else {
-              this.showToast(data?.message || data?.error || 'Could not remove pin', 'error');
+            } else if (!res.aborted) {
+              this.showToast(res.data?.message || res.data?.error || res.error || 'Could not remove pin', 'error');
             }
-          } catch (err) {
-            this.showToast('Removal error: ' + err.message, 'error');
           } finally {
             this.isDeleting = false;
           }

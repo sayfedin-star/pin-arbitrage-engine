@@ -36,6 +36,7 @@ export function getDomainsClientStateMembers() {
         linklessSummary: null,
         folders: [],
         _foldersLoadedOnce: false,
+        _leaderboardLoadedOnce: false,
         totalDomains: 0,
         currentPage: 1,
         totalPages: 1,
@@ -164,14 +165,12 @@ export function getDomainsClientStateMembers() {
             this.selectedFolderId = String(this.scopedFolderId);
             this.fetchPinnedDomains();
             (async () => {
-              try {
-                const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders/' + encodeURIComponent(this.scopedFolderId));
-                if (res.ok) {
-                  const data = await res.json();
-                  if (data && data.folder) this.activeFolder = data.folder;
-                  else if (data && data.id) this.activeFolder = data;
-                }
-              } catch (_) {}
+              const res = await this.paeApiJson('/api/folders/' + encodeURIComponent(this.scopedFolderId));
+              if (res.ok) {
+                const data = res.data;
+                if (data && data.folder) this.activeFolder = data.folder;
+                else if (data && data.id) this.activeFolder = data;
+              }
             })();
           }
           if (!this.scopedFolderId && this.selectedFolderId) { this.fetchPinnedDomains(); }
@@ -191,9 +190,21 @@ export function getDomainsClientStateMembers() {
             this.$watch(key, resetDossierPages);
           }
 
+          let initialDossierDomain = this.dossierDomain || '';
+          if (!initialDossierDomain && typeof window !== 'undefined' && window.location) {
+            const pathMatch = window.location.pathname.match(/(?:\\/(?:folders|campaigns)\\/[^/]+)?\\/(?:keywords\\/)?domains\\/([^/?#]+)/);
+            if (pathMatch && pathMatch[1]) {
+              initialDossierDomain = safeDecodeDomain(pathMatch[1]);
+            }
+          }
+
           this.fetchFolders();
-          this.fetchWatchlist();
-          this.loadDomains();
+          if (initialDossierDomain) {
+            this.openDossier(initialDossierDomain, false);
+          } else {
+            this.fetchWatchlist();
+            this.loadDomains();
+          }
 
           if (typeof window !== 'undefined') {
             window.addEventListener('popstate', (e) => {
@@ -207,26 +218,7 @@ export function getDomainsClientStateMembers() {
                 this.closeDossier(false);
               }
             });
-
-            if (this.dossierDomain) {
-              this.openDossier(this.dossierDomain, false);
-            } else {
-              const pathMatch = window.location.pathname.match(/(?:\\/(?:folders|campaigns)\\/[^/]+)?\\/(?:keywords\\/)?domains\\/([^/?#]+)/);
-              if (pathMatch && pathMatch[1]) {
-                this.openDossier(safeDecodeDomain(pathMatch[1]), false);
-              }
-            }
           }
-        },
-
-        isOrganicDomain(domain) {
-          const s = String(domain || '').trim();
-          if (!s) return false;
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.isOrganicDomain === 'function') {
-            return window.PAE.isOrganicDomain(s);
-          }
-          const low = s.toLowerCase();
-          return low === 'uploaded by user' || low === 'uploaded-by-user' || low === 'organic';
         },
 
         normalizeInputDomain(raw) {
@@ -261,7 +253,7 @@ export function getDomainsClientStateMembers() {
           const raw = typeof rowOrDomain === 'string' ? rowOrDomain : (rowOrDomain.domain || rowOrDomain.clean_domain || '');
           const host = this.normalizeInputDomain(raw);
           if (!host || this.isOrganicDomain(host)) return false;
-          if (/(?:^|\\.)(?:pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$/i.test(host)) return true;
+          if (this.isPinterestInternalDomain(host)) return true;
           if (this._sharedMultiTenantHosts && this._sharedMultiTenantHosts.has(host)) return true;
           let dotIdx = host.indexOf('.');
           while (dotIdx !== -1) {

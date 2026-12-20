@@ -37,6 +37,7 @@ import {
   enforceCrossoverWireBudget
 } from '../lib/wire-budget.mjs';
 import { FOLDER_DETAIL_200_SCHEMA } from './schemas/hot-responses.mjs';
+import { FOLDERS_LIST_200_SCHEMA, FOLDER_CROSSOVER_200_SCHEMA } from './schemas/folders-newborn-schemas.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import {
   hasOwn,
@@ -101,7 +102,7 @@ function resolveFolderPathId(rawParam) {
 
 export async function foldersRoutesPlugin(app) {
   // 1. Server-Paginated Campaign Overview & Crossover (v10) on /api/folders/:id/crossover
-  app.get('/api/folders/:id/crossover', async (request, reply) => {
+  app.get('/api/folders/:id/crossover', buildOkResponseSchema(FOLDER_CROSSOVER_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId, env, ctx, searchParams } = request.paeApi;
     const folderId = parseStrictPositiveInt(request.params?.id);
     if (!folderId) {
@@ -300,7 +301,7 @@ export async function foldersRoutesPlugin(app) {
     return jsonResponse({ success: true, folder }, 200, refreshFolder ? 0 : 15);
   }
 
-  app.get('/api/folders', async (request, reply) => {
+  app.get('/api/folders', buildOkResponseSchema(FOLDERS_LIST_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     if (searchParams.has('id') || searchParams.has('folder_id')) {
       const rawId = searchParams.has('id') ? searchParams.get('id') : searchParams.get('folder_id');

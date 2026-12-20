@@ -96,7 +96,7 @@ export function getFoldersClientSettingsMembers() {
               ? window.PAE.getBootstrapSlice('workspace_settings')
               : null;
             if (!data || data.success === false || !data.settings?.pin_graph_rules || !data.settings?.extraction_targets) {
-              const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/workspaces/settings');
+              const res = await (window.PAE?.apiFetch || window.apiFetch)('/api/workspaces/settings');
               if (!res.ok) return;
               data = await res.json().catch(() => ({}));
             }
@@ -105,13 +105,14 @@ export function getFoldersClientSettingsMembers() {
         },
 
         getEffectiveSerpTopN() {
-          const wsTopN = Number(this.workspaceSettingsDefaults?.default_serp_top_n || 25);
+          const wsRaw = this.workspaceSettingsDefaults?.default_serp_top_n;
+          const wsTopN = (wsRaw !== null && wsRaw !== undefined && Number.isFinite(Number(wsRaw))) ? Number(wsRaw) : null;
           if (this.serpTopNInherited) {
-            const inheritedVal = Number(this.activeFolder?.effective_serp_top_n ?? wsTopN);
-            return Math.min(50, Math.max(5, Number.isFinite(inheritedVal) ? inheritedVal : wsTopN));
+            const inheritedVal = Number(wsTopN ?? this.activeFolder?.effective_serp_top_n ?? 25);
+            return Math.min(50, Math.max(5, Number.isFinite(inheritedVal) ? inheritedVal : 25));
           }
-          const explicit = Number(this.folderSettings?.serp_top_n || this.activeFolder?.effective_serp_top_n || wsTopN);
-          return Math.min(50, Math.max(5, Number.isFinite(explicit) ? explicit : wsTopN));
+          const explicit = Number(this.folderSettings?.serp_top_n || this.activeFolder?.effective_serp_top_n || wsTopN || 25);
+          return Math.min(50, Math.max(5, Number.isFinite(explicit) ? explicit : 25));
         },
 
         isSerpTopNInherited() {
@@ -166,10 +167,10 @@ export function getFoldersClientSettingsMembers() {
             const explicit = Number(this.folderSettings.taxonomy_refresh_mode);
             if (valid.includes(explicit)) return explicit;
           }
-          const folderEff = this.activeFolder?.effective_taxonomy_refresh_days;
-          if (folderEff !== null && folderEff !== undefined && valid.includes(Number(folderEff))) return Number(folderEff);
           const wsDef = this.workspaceSettingsDefaults?.default_taxonomy_refresh_days;
           if (wsDef !== null && wsDef !== undefined && valid.includes(Number(wsDef))) return Number(wsDef);
+          const folderEff = this.activeFolder?.effective_taxonomy_refresh_days;
+          if (folderEff !== null && folderEff !== undefined && valid.includes(Number(folderEff))) return Number(folderEff);
           return 7;
         },
 
@@ -340,7 +341,7 @@ export function getFoldersClientSettingsMembers() {
               ...(pgrInherited ? { reset_pin_graph_rules: true } : { pin_graph_rules: this._buildPinGraphRulesPatch() })
             };
 
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders/' + this.activeFolderId, {
+            const res = await (window.PAE?.apiFetch || window.apiFetch)('/api/folders/' + this.activeFolderId, {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(payload)

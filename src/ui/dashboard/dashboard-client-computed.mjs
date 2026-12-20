@@ -219,6 +219,7 @@ ${getDashboardClientTrajectoryMembers()},
 
         get filteredBoardPins() {
           let list = this.boardPins || [];
+          if (this._boardPinsServerPaged) return list;
           if (this.boardPinsFilter === 'qualified') list = list.filter(p => p.is_qualified);
           else if (this.boardPinsFilter === 'product') list = list.filter(p => p.is_product);
           if (this.boardPinsSearch) {
@@ -243,6 +244,7 @@ ${getDashboardClientTrajectoryMembers()},
         },
 
         get paginatedBoardPins() {
+          if (this._boardPinsServerPaged) return this.boardPins || [];
           const list = this.filteredBoardPins;
           const sz = this.boardPinsPageSize || 10;
           const start = (this.boardPinsPage - 1) * sz;
@@ -250,14 +252,23 @@ ${getDashboardClientTrajectoryMembers()},
         },
 
         get boardProductPinsCount() {
+          if (this.boardPinsKpis && this.boardPinsKpis.product_pins_count != null) {
+            return Number(this.boardPinsKpis.product_pins_count);
+          }
           return (this.boardPins || []).filter(p => p.is_product).length;
         },
 
         get boardWinningPinsCount() {
+          if (this.boardPinsKpis && this.boardPinsKpis.winning_pins_count != null) {
+            return Number(this.boardPinsKpis.winning_pins_count);
+          }
           return (this.boardPins || []).filter(p => p.is_qualified).length;
         },
 
         get boardPinsTotalPages() {
+          if (this._boardPinsServerPaged) {
+            return Math.max(1, Number(this.boardPinsTotalPagesServer || Math.ceil((Number(this.boardPinsTotal || 0)) / (this.boardPinsPageSize || 10))));
+          }
           return Math.max(1, Math.ceil((this.filteredBoardPins.length || 0) / (this.boardPinsPageSize || 10)));
         },
 
@@ -265,13 +276,14 @@ ${getDashboardClientTrajectoryMembers()},
           if (typeof this.hasActiveCreatorFullSweep === 'function' && !this.hasActiveCreatorFullSweep()) {
             return null;
           }
-          const pins = this.boardPins || [];
-          if (pins.length === 0) {
-            if (this.activeBoard && this.activeBoard.last_swept_at && this.activeBoard.total_saves != null) {
-              return Number(this.activeBoard.total_saves);
-            }
-            return null;
+          if (this.boardPinsKpis && this.boardPinsKpis.total_saves != null) {
+            return Number(this.boardPinsKpis.total_saves);
           }
+          if (this.activeBoard && this.activeBoard.last_swept_at && this.activeBoard.total_saves != null) {
+            return Number(this.activeBoard.total_saves);
+          }
+          const pins = this.boardPins || [];
+          if (pins.length === 0) return null;
           return pins.reduce((acc, p) => acc + (Number(p.saves ?? p.save_count) || 0), 0);
         }`;
 }

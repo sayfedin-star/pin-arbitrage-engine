@@ -128,16 +128,71 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
       ORDER BY pc.priority ASC, cp.last_synced_at DESC NULLS LAST, cp.id ASC
       LIMIT 1
     ),
+    newborn_reach_fallback AS (
+      SELECT
+        0::int AS id,
+        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(
+          NULLIF(BTRIM(wnp.metadata->>'effective_creator_username'), ''),
+          (SELECT ${sql.unsafe(PINNER_PRIORITY1_SQL)} FROM public.universal_master_pins WHERE pin_id = ${cleanPinId} LIMIT 1),
+          ''
+        ), '@', ''))) AS username,
+        NULL::text AS display_name, NULL::text AS avatar_url, NULL::text AS website_url, NULL::text AS bio,
+        'active'::text AS profile_status, NULL::timestamptz AS deleted_at,
+        FALSE AS is_watchlisted, FALSE AS is_paused, 'not_watched'::text AS watchlist_status,
+        CASE WHEN (wnp.metadata->>'creator_monthly_reach') ~ '^\d+(\.\d+)?$' THEN ROUND((wnp.metadata->>'creator_monthly_reach')::numeric)::bigint ELSE NULL::bigint END AS monthly_reach,
+        NULL::bigint AS delta_reach_24h,
+        CASE WHEN (wnp.metadata->>'creator_profile_views') ~ '^\d+(\.\d+)?$' THEN ROUND((wnp.metadata->>'creator_profile_views')::numeric)::bigint ELSE NULL::bigint END AS profile_views,
+        NULL::bigint AS delta_views_24h,
+        CASE WHEN COALESCE(wnp.metadata->>'creator_pin_count', wnp.metadata->>'pinner_pin_count') ~ '^\d+(\.\d+)?$' THEN LEAST(2147483647, ROUND(COALESCE(wnp.metadata->>'creator_pin_count', wnp.metadata->>'pinner_pin_count')::numeric))::integer ELSE NULL::integer END AS total_pins,
+        NULL::integer AS delta_pins_24h, NULL::integer AS total_boards, NULL::integer AS delta_boards_24h,
+        CASE WHEN COALESCE(wnp.metadata->>'effective_creator_followers', wnp.metadata->>'pinner_followers') ~ '^\d+(\.\d+)?$' THEN LEAST(2147483647, ROUND(COALESCE(wnp.metadata->>'effective_creator_followers', wnp.metadata->>'pinner_followers')::numeric))::integer ELSE NULL::integer END AS follower_count,
+        NULL::integer AS following_count, NULL::bigint AS delta_followers_24h,
+        0::int AS workspace_tracked_pins, FALSE AS is_creator_tracked_pin, FALSE AS _has_full_sweep,
+        wnp.updated_at AS last_synced_at, COALESCE(wnp.metadata, '{}'::jsonb) AS metadata
+      FROM public.workspace_newborn_pins wnp
+      WHERE wnp.pin_id = ${cleanPinId}
+        AND wnp.workspace_id = COALESCE(${cleanWid}::int, ${effectiveWatchlistWid}::int)
+        AND (
+          NULLIF(BTRIM(wnp.metadata->>'creator_monthly_reach'), '') IS NOT NULL
+          OR NULLIF(BTRIM(wnp.metadata->>'creator_profile_views'), '') IS NOT NULL
+          OR NULLIF(BTRIM(COALESCE(wnp.metadata->>'effective_creator_followers', wnp.metadata->>'pinner_followers')), '') IS NOT NULL
+        )
+      ORDER BY wnp.updated_at DESC NULLS LAST
+      LIMIT 1
+    ),
+    effective_creator AS (
+      SELECT
+        mc.id, mc.username, mc.display_name, mc.avatar_url, mc.website_url, mc.bio,
+        mc.profile_status, mc.deleted_at, mc.is_watchlisted, mc.is_paused, mc.watchlist_status,
+        CASE WHEN mc.monthly_reach IS NULL OR (mc.monthly_reach = 0 AND mc.last_synced_at IS NULL) THEN COALESCE(nrf.monthly_reach, mc.monthly_reach) ELSE mc.monthly_reach END AS monthly_reach,
+        mc.delta_reach_24h,
+        CASE WHEN mc.profile_views IS NULL OR (mc.profile_views = 0 AND mc.last_synced_at IS NULL) THEN COALESCE(nrf.profile_views, mc.profile_views) ELSE mc.profile_views END AS profile_views,
+        mc.delta_views_24h,
+        COALESCE(NULLIF(mc.total_pins, 0), nrf.total_pins, mc.total_pins) AS total_pins,
+        mc.delta_pins_24h, mc.total_boards, mc.delta_boards_24h,
+        CASE WHEN mc.follower_count IS NULL OR (mc.follower_count = 0 AND mc.last_synced_at IS NULL) THEN COALESCE(nrf.follower_count, mc.follower_count) ELSE mc.follower_count END AS follower_count,
+        mc.following_count, mc.delta_followers_24h,
+        mc.workspace_tracked_pins, mc.is_creator_tracked_pin, mc._has_full_sweep,
+        COALESCE(mc.last_synced_at, nrf.last_synced_at) AS last_synced_at, mc.metadata
+      FROM matched_creator mc
+      LEFT JOIN newborn_reach_fallback nrf ON nrf.username = mc.username
+      UNION ALL
+      SELECT nrf.*
+      FROM newborn_reach_fallback nrf
+      WHERE NOT EXISTS (SELECT 1 FROM matched_creator)
+        AND NULLIF(BTRIM(nrf.username), '') IS NOT NULL
+    ),
     creator_pins AS (
       SELECT DISTINCT pin_id FROM (
         SELECT cbp_c.pin_id
-        FROM matched_creator mc
-        JOIN competitor_board_pins cbp_c ON mc._has_full_sweep = TRUE AND cbp_c.competitor_id = mc.id
+        FROM effective_creator mc
+        JOIN competitor_board_pins cbp_c ON mc.id > 0 AND mc._has_full_sweep = TRUE AND cbp_c.competitor_id = mc.id
         UNION ALL
         SELECT ump_c.pin_id
-        FROM matched_creator mc
+        FROM effective_creator mc
         JOIN universal_master_pins ump_c
-          ON ${sql.unsafe(normAt('ump_c.creator_username'))} = mc.username
+          ON mc.id > 0
+         AND ${sql.unsafe(normAt('ump_c.creator_username'))} = mc.username
          AND ${liveMasterPinPredicateSql(sql, 'ump_c')}
          AND ${scopePinFilterSql}
       ) c_pins
@@ -177,8 +232,8 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
       COALESCE(wcp.pin_saves_gained_24h, 0)::bigint AS pin_saves_gained_24h,
       mc.last_synced_at, mc.metadata,
       ocp.profile_json AS origin_creator_profile
-    FROM matched_creator mc
-    LEFT JOIN ws_creator_pins wcp ON TRUE
+    FROM effective_creator mc
+    LEFT JOIN ws_creator_pins wcp ON mc.id > 0
     LEFT JOIN LATERAL (
       SELECT jsonb_build_object(
         'id', cp_oc.id, 'username', cp_oc.username, 'display_name', cp_oc.display_name,

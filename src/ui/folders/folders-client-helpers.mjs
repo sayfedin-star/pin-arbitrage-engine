@@ -8,7 +8,7 @@ export function getFoldersClientHelperMembers() {
         async createFolder() {
           if (!this.newFolderName.trim()) return;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders', {
+            const res = await (window.PAE?.apiFetch || window.apiFetch)('/api/folders', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -47,7 +47,7 @@ export function getFoldersClientHelperMembers() {
           const id = this.deleteModalFolderId;
           if (!id) return;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders/' + id, { method: 'DELETE' });
+            const res = await (window.PAE?.apiFetch || window.apiFetch)('/api/folders/' + id, { method: 'DELETE' });
             if (res.ok) {
               this.invalidateBootstrap();
               if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.clearPrefetchState === 'function') {
@@ -71,7 +71,7 @@ export function getFoldersClientHelperMembers() {
         async resolveShortlinkSearch(url) {
           if (!url) return null;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/pins/resolve-shortlink?url=' + encodeURIComponent(url), { timeout: 8000 });
+            const res = await (window.PAE?.apiFetch || window.apiFetch)('/api/pins/resolve-shortlink?url=' + encodeURIComponent(url), { timeout: 8000 });
             if (!res.ok) return null;
             const data = await res.json().catch(() => ({}));
             if (data?.success && data.pin_id) {
@@ -119,7 +119,7 @@ export function getFoldersClientHelperMembers() {
           if (!this.activeFolderId) return;
           this.pinGraphSeedsLoading = true;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders/' + this.activeFolderId + '/pin-graph-seeds');
+            const res = await (window.PAE?.apiFetch || window.apiFetch)('/api/folders/' + this.activeFolderId + '/pin-graph-seeds');
             if (res.ok) {
               const data = await res.json().catch(() => ({}));
               const list = Array.isArray(data.seeds) ? data.seeds : [];
@@ -142,7 +142,7 @@ export function getFoldersClientHelperMembers() {
           }
           this.queueingPinGraphSeeds = true;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders/' + this.activeFolderId + '/pin-graph-seeds', {
+            const res = await (window.PAE?.apiFetch || window.apiFetch)('/api/folders/' + this.activeFolderId + '/pin-graph-seeds', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ pin_ids: pinIds, depth: 1, dispatch_now: true })
@@ -189,7 +189,7 @@ export function getFoldersClientHelperMembers() {
         async removePinGraphSeed(pinId) {
           if (!this.activeFolderId || !pinId) return;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/folders/' + this.activeFolderId + '/pin-graph-seeds/' + encodeURIComponent(pinId), { method: 'DELETE' });
+            const res = await (window.PAE?.apiFetch || window.apiFetch)('/api/folders/' + this.activeFolderId + '/pin-graph-seeds/' + encodeURIComponent(pinId), { method: 'DELETE' });
             if (res.ok) {
               this.showToast('Removed seed Pin #' + pinId, 'info');
               this.invalidateBootstrap('folders');

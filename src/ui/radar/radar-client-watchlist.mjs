@@ -7,68 +7,29 @@
 
 export function getRadarWatchlistAndNavMembers() {
   return `
-          isWatched(entityType, entityKey) {
-            return Boolean(this.watchlistKeys[String(entityType) + ':' + String(entityKey || '').toLowerCase()]);
-          },
-
-          async toggleWatchlist(entityType, entityKey, displayName, sweepMode) {
-            if (!entityKey) return;
-            if (entityType === 'domain' && this.isOrganicDomain(entityKey)) return;
-            var key = String(entityType) + ':' + String(entityKey).toLowerCase();
-            var reqFn = window.apiFetch || window.safeApiFetch || (window.PAE && window.PAE.apiFetch);
-            if (this.watchlistKeys[key]) {
-              try {
-                var delRes = await reqFn(
-                  '/api/watchlist?entity_type=' + encodeURIComponent(entityType) + '&entity_key=' + encodeURIComponent(String(entityKey)),
-                  { method: 'DELETE', credentials: 'same-origin', headers: { Accept: 'application/json' } }
-                );
-                if (delRes.ok) {
-                  var nextMap = Object.assign({}, this.watchlistKeys);
-                  delete nextMap[key];
-                  this.watchlistKeys = nextMap;
-                  this.showToast('Removed from Watchlist', 'info');
-                } else {
-                  var delErr = await delRes.json().catch(function() { return {}; });
-                  this.showToast(delErr.message || delErr.error || 'Could not remove from Watchlist', 'error');
+          _hydrateWatchlistFromPulse(data) {
+            var seed = [];
+            var lists = [this.pulsePins, this.freshRocketPins, this.vaultSurgePins];
+            for (var li = 0; li < lists.length; li++) {
+              var arr = Array.isArray(lists[li]) ? lists[li] : [];
+              for (var pi = 0; pi < arr.length; pi++) {
+                var item = arr[pi];
+                if (item && item.is_watchlisted === true && item.pin_id) {
+                  seed.push({ entity_type: 'pin', entity_key: String(item.pin_id) });
                 }
-              } catch (_) {
-                this.showToast('Network error updating Watchlist', 'error');
               }
-              return;
             }
-            await this.addToWatchlist(entityType, entityKey, displayName, sweepMode);
+            if (data && Array.isArray(data.watchlist_items)) {
+              for (var wi = 0; wi < data.watchlist_items.length; wi++) seed.push(data.watchlist_items[wi]);
+            }
+            if (typeof this.hydrateWatchlistKeys === 'function') {
+              this.hydrateWatchlistKeys(seed, false);
+            }
           },
 
           async addToWatchlist(entityType, entityKey, displayName, sweepMode) {
-            if (!entityKey) return;
-            try {
-              var reqFn = window.apiFetch || window.safeApiFetch || (window.PAE && window.PAE.apiFetch);
-              var payload = {
-                entity_type: entityType,
-                entity_key: String(entityKey),
-                sweep_mode: sweepMode === 'full_sweep' ? 'full_sweep' : 'metrics_only'
-              };
-              if (displayName && String(displayName).trim() && String(displayName).trim() !== String(entityKey).trim()) {
-                payload.notes = String(displayName).trim();
-              }
-              var res = await reqFn('/api/watchlist', {
-                method: 'POST',
-                credentials: 'same-origin',
-                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-                body: JSON.stringify(payload)
-              });
-              if (res.ok) {
-                this.watchlistKeys = Object.assign({}, this.watchlistKeys, {
-                  [String(entityType) + ':' + String(entityKey).toLowerCase()]: true
-                });
-                this.showToast('Added to Workspace Watchlist', 'success');
-              } else {
-                var err = await res.json().catch(function() { return {}; });
-                this.showToast(err.message || err.error || 'Could not add to Watchlist', 'error');
-              }
-            } catch (_) {
-              this.showToast('Network error adding to Watchlist', 'error');
-            }
+            if (!entityKey || this.isWatched(entityType, entityKey)) return false;
+            return this.toggleWatchlist(entityType, entityKey, displayName, sweepMode);
           },
 
           pinKeywordLabel(p) {

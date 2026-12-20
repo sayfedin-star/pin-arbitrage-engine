@@ -79,8 +79,8 @@ export function getKeywordsClientPromotedMembers() {
         promotedAdDomainHref(ad) {
           if (ad?.has_domain_dossier !== true) return '';
           const dom = this.promotedAdDomainLabel(ad).toLowerCase().replace(/^www\\./, '');
-          if (!dom || /^(pinterest\\.[a-z.]+|pinimg\\.com|uploaded by user|linkless)$/.test(dom)) return '';
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.isOrganicDomain === 'function' && window.PAE.isOrganicDomain(dom)) return '';
+          const isOrg = typeof this.isOrganicDomain === 'function' ? this.isOrganicDomain(dom) : Boolean(window.PAE?.isOrganicDomain?.(dom));
+          if (!dom || dom === 'linkless' || isOrg) return '';
           if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.domainHref === 'function') {
             return window.PAE.nav.domainHref(dom, { folder_id: this.activeFolderId || '' });
           }
@@ -197,7 +197,7 @@ export function getKeywordsClientPromotedMembers() {
             if (this.activeFolderId) qs.set('folder_id', String(this.activeFolderId));
             if (wasActiveOnly) qs.set('active_only', 'true');
             const opts = req.signal ? { signal: req.signal } : undefined;
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/promoted?' + qs.toString()), opts);
+            const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/keywords/promoted?' + qs.toString()), opts);
             if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(kwId)) return;
             const data = await res.json().catch(() => ({}));
             if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(kwId)) return;
@@ -220,7 +220,10 @@ export function getKeywordsClientPromotedMembers() {
           const td = this.trendsData;
           const kwPop = Array.isArray(this.selectedKeywordDetails?.popular_pins) ? this.selectedKeywordDetails.popular_pins : [];
           const tdPop = Array.isArray(td?.popular_pins) ? td.popular_pins : [];
-          const rawPop = tdPop.length > 0 ? tdPop : kwPop;
+          const hasPinId = (arr) => arr.some((p) => this.isValidPinId(p?.resolved_pin_id || p?.pin_id));
+          const rawPop = hasPinId(tdPop)
+            ? [...tdPop, ...kwPop]
+            : (hasPinId(kwPop) ? [...kwPop, ...tdPop] : (tdPop.length > 0 ? tdPop : kwPop));
           const collageImgs = Array.isArray(td?.collage_images) ? td.collage_images.filter(Boolean) : [];
           if (rawPop.length === 0 && collageImgs.length === 0) return [];
           const termLabel = this.decodeText(td?.term || this.selectedKeyword?.keyword || this.activeKeywordQuery || 'Popular Pin');

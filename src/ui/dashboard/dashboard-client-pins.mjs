@@ -3,8 +3,8 @@
  *
  * Account Studio Tab 2: Account Pins (`All Account Pins` <-> `Tracked Daily`),
  * Power Filter Bar helpers, Gmail-style `Select All Filtered (N pins)` enrollment
- * via `POST /api/creators/tracked-pins/bulk`, and tracked pin unenrollment.
- * Strictly < 450 LOC.
+ * (with `include_curators` / `scope: 'ecosystem'` parity) via `POST /api/creators/tracked-pins/bulk`,
+ * and tracked pin unenrollment. Strictly < 418 NL.
  */
 
 export function getDashboardClientPinsMembers() {
@@ -67,6 +67,10 @@ export function getDashboardClientPinsMembers() {
             if (matchedBoard && matchedBoard.board_id) {
               filters.board_id = String(matchedBoard.board_id);
             }
+          }
+          if (this.includeCurators) {
+            filters.include_curators = true;
+            filters.scope = 'ecosystem';
           }
           return filters;
         },
@@ -143,11 +147,10 @@ export function getDashboardClientPinsMembers() {
             p.set('include_curators', this.includeCurators ? 'true' : 'false');
             p.set('page', page);
             p.set('limit', String(limit));
-            const res = await (window.apiFetch || window.safeApiFetch || window.PAE?.apiFetch)('/api/creators/all-pins?' + p.toString(), req.signal ? { signal: req.signal } : {});
-            if (!req.isCurrent()) return;
+            const res = await this.paeApiJson('/api/creators/all-pins?' + p.toString(), req.signal ? { signal: req.signal } : {});
+            if (res.aborted || !req.isCurrent()) return;
             if (res.ok) {
-              const data = await res.json();
-              if (!req.isCurrent()) return;
+              const data = res.data || {};
               const pins = Array.isArray(data.pins) ? data.pins : [];
               const total = Number(data.total || 0);
               const step = !_steppedBack && typeof this.paeStepBackIfEmptyPage === 'function' ? this.paeStepBackIfEmptyPage({ itemsLength: pins.length, total, page, pageSize: limit }) : null;
@@ -159,9 +162,6 @@ export function getDashboardClientPinsMembers() {
               this.activeCreatorAllPinsTotalPages = data.total_pages || 1;
               if (data.boards) this.activeCreatorAllPinsBoards = data.boards;
             }
-          } catch (e) {
-            if (this._isAbortError(e, req.signal)) return;
-            console.error('fetchCreatorAllPins error:', e);
           } finally {
             if (req.isCurrent()) { this.isLoadingAllPins = false; this._refreshIcons(); }
           }
@@ -215,9 +215,9 @@ export function getDashboardClientPinsMembers() {
             if (this.trackedPinsEnrollmentFilter && this.trackedPinsEnrollmentFilter !== 'all') p.set('enrollment_filter', this.trackedPinsEnrollmentFilter);
             if (this.trackedPinsSearch && this.trackedPinsSearch.trim()) p.set('q', this.trackedPinsSearch.trim());
             if (this.trackedPinsSort) p.set('sort', this.trackedPinsSort);
-            const res = await (window.apiFetch || window.safeApiFetch || window.PAE?.apiFetch)('/api/creators/tracked-pins?' + p.toString());
+            const res = await this.paeApiJson('/api/creators/tracked-pins?' + p.toString());
             if (res.ok) {
-              const data = await res.json();
+              const data = res.data || {};
               const items = Array.isArray(data.items) ? data.items : [];
               const total = Number(data.total ?? items.length);
               const step = !_steppedBack && typeof this.paeStepBackIfEmptyPage === 'function' ? this.paeStepBackIfEmptyPage({ itemsLength: items.length, total, page, pageSize: limit, offset }) : null;
@@ -227,8 +227,6 @@ export function getDashboardClientPinsMembers() {
               this.activeCreatorTrackedPinsTotalPages = Math.max(1, Number(data.total_pages || Math.ceil(total / limit)));
               this.selectedTrackedPinIds = [];
             }
-          } catch (e) {
-            if (!(e?.name === 'AbortError' || e?.aborted)) console.error('fetchCreatorTrackedPins error:', e);
           } finally {
             if (!retrying) { this.isLoadingTrackedPins = false; this._refreshIcons(); }
           }
@@ -253,6 +251,8 @@ export function getDashboardClientPinsMembers() {
                   ...(compId ? { competitor_id: compId } : {}),
                   username: handle,
                   mode: 'filter',
+                  include_curators: Boolean(this.includeCurators),
+                  scope: this.includeCurators ? 'ecosystem' : 'official',
                   filters: this.buildPinFilterPayload()
                 }
               : {
@@ -262,24 +262,14 @@ export function getDashboardClientPinsMembers() {
                   pin_ids: [...this.selectedCreatorPinIds]
                 };
 
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
-              '/api/creators/tracked-pins/bulk',
-              {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body)
-              }
-            );
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data.success) {
-              this.showToast('Enrolled ' + this.formatNumberSafe(data.enrolled_count) + ' pin(s) for daily tracking.', 'success');
+            const res = await this.paeApiJson('/api/creators/tracked-pins/bulk', { method: 'POST', json: body });
+            if (res.ok) {
+              this.showToast('Enrolled ' + this.formatNumberSafe(res.data?.enrolled_count) + ' pin(s) for daily tracking.', 'success');
               this.clearSelectedCreatorPins();
               await Promise.all([this.fetchCreatorAllPins(), this.fetchCreatorTrackedPins()]);
-            } else {
-              this.showToast(data.error || data.message || 'Could not enroll pins for daily tracking.', 'error');
+            } else if (!res.aborted) {
+              this.showToast(res.data?.error || res.data?.message || res.error || 'Could not enroll pins for daily tracking.', 'error');
             }
-          } catch (e) {
-            this.showToast('Network error: ' + e.message, 'error');
           } finally {
             this.isBulkTrackingPins = false;
           }
@@ -294,34 +284,20 @@ export function getDashboardClientPinsMembers() {
           }
           const handle = this.cleanHandle(this.activeCreator.username);
           const compId = this.getNumericCreatorId(this.activeCreator);
-          try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
-              '/api/creators/tracked-pins/bulk',
-              {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  ...(compId ? { competitor_id: compId } : {}),
-                  username: handle,
-                  mode: 'ids',
-                  pin_ids: [pinId]
-                })
-              }
+          const res = await this.paeApiJson('/api/creators/tracked-pins/bulk', {
+            method: 'POST',
+            json: { ...(compId ? { competitor_id: compId } : {}), username: handle, mode: 'ids', pin_ids: [pinId] }
+          });
+          if (res.ok) {
+            if (!Object.isFrozen(pin)) pin.is_tracked = true;
+            this.activeCreatorAllPins = this.freezeRows(
+              (this.activeCreatorAllPins || []).map(p => (String(p.pin_id) === pinId ? { ...p, is_tracked: true } : p))
             );
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data.success) {
-              if (!Object.isFrozen(pin)) pin.is_tracked = true;
-              this.activeCreatorAllPins = this.freezeRows(
-                (this.activeCreatorAllPins || []).map(p => (String(p.pin_id) === pinId ? { ...p, is_tracked: true } : p))
-              );
-              this.activeCreatorTrackedPinsTotal = Number(this.activeCreatorTrackedPinsTotal || 0) + (data.enrolled_count > 0 ? 1 : 0);
-              this.showToast('Pin enrolled for daily tracking.', 'success');
-              this.fetchCreatorTrackedPins();
-            } else {
-              this.showToast(data.error || 'Could not track pin.', 'error');
-            }
-          } catch (e) {
-            this.showToast('Network error: ' + e.message, 'error');
+            this.activeCreatorTrackedPinsTotal = Number(this.activeCreatorTrackedPinsTotal || 0) + (res.data?.enrolled_count > 0 ? 1 : 0);
+            this.showToast('Pin enrolled for daily tracking.', 'success');
+            this.fetchCreatorTrackedPins();
+          } else if (!res.aborted) {
+            this.showToast(res.data?.error || res.error || 'Could not track pin.', 'error');
           }
         },
 
@@ -329,38 +305,25 @@ export function getDashboardClientPinsMembers() {
           if (!this.activeCreator || !Array.isArray(pinIds) || pinIds.length === 0) return;
           const handle = this.cleanHandle(this.activeCreator.username);
           const compId = this.getNumericCreatorId(this.activeCreator);
-          try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
-              '/api/creators/tracked-pins',
-              {
-                method: 'DELETE',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  ...(compId ? { competitor_id: compId } : {}),
-                  username: handle,
-                  pin_ids: pinIds
-                })
-              }
-            );
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data.success) {
-              const drop = new Set(pinIds.map(String));
-              this.activeCreatorTrackedPins = this.freezeRows(this.activeCreatorTrackedPins.filter(tp => !drop.has(String(tp.pin_id))));
-              this.selectedTrackedPinIds = (this.selectedTrackedPinIds || []).filter(id => !drop.has(String(id)));
-              this.activeCreatorAllPins = this.freezeRows(this.activeCreatorAllPins.map(p => (drop.has(String(p.pin_id)) ? { ...p, is_tracked: false } : p)));
-              this.activeCreatorTrackedPinsTotal = Math.max(0, Number(this.activeCreatorTrackedPinsTotal || 0) - Number(data.removed_count || pinIds.length));
-              const lim = Math.max(1, Number(this.activeCreatorTrackedPinsLimit) || 10);
-              this.activeCreatorTrackedPinsTotalPages = Math.max(1, Math.ceil(this.activeCreatorTrackedPinsTotal / lim));
-              if (this.activeCreatorTrackedPins.length === 0 && this.activeCreatorTrackedPinsTotal > 0 && this.activeCreatorTrackedPinsPage > 1) {
-                this.activeCreatorTrackedPinsPage = Math.max(1, this.activeCreatorTrackedPinsPage - 1);
-                this.fetchCreatorTrackedPins();
-              }
-              this.showToast('Stopped daily tracking for ' + (data.removed_count || pinIds.length) + ' pin(s).', 'info');
-            } else {
-              this.showToast(data.error || 'Could not remove tracked pin.', 'error');
+          const res = await this.paeApiJson('/api/creators/tracked-pins', {
+            method: 'DELETE',
+            json: { ...(compId ? { competitor_id: compId } : {}), username: handle, pin_ids: pinIds }
+          });
+          if (res.ok) {
+            const drop = new Set(pinIds.map(String));
+            this.activeCreatorTrackedPins = this.freezeRows(this.activeCreatorTrackedPins.filter(tp => !drop.has(String(tp.pin_id))));
+            this.selectedTrackedPinIds = (this.selectedTrackedPinIds || []).filter(id => !drop.has(String(id)));
+            this.activeCreatorAllPins = this.freezeRows(this.activeCreatorAllPins.map(p => (drop.has(String(p.pin_id)) ? { ...p, is_tracked: false } : p)));
+            this.activeCreatorTrackedPinsTotal = Math.max(0, Number(this.activeCreatorTrackedPinsTotal || 0) - Number(res.data?.removed_count || pinIds.length));
+            const lim = Math.max(1, Number(this.activeCreatorTrackedPinsLimit) || 10);
+            this.activeCreatorTrackedPinsTotalPages = Math.max(1, Math.ceil(this.activeCreatorTrackedPinsTotal / lim));
+            if (this.activeCreatorTrackedPins.length === 0 && this.activeCreatorTrackedPinsTotal > 0 && this.activeCreatorTrackedPinsPage > 1) {
+              this.activeCreatorTrackedPinsPage = Math.max(1, this.activeCreatorTrackedPinsPage - 1);
+              this.fetchCreatorTrackedPins();
             }
-          } catch (e) {
-            this.showToast('Network error: ' + e.message, 'error');
+            this.showToast('Stopped daily tracking for ' + (res.data?.removed_count || pinIds.length) + ' pin(s).', 'info');
+          } else if (!res.aborted) {
+            this.showToast(res.data?.error || res.error || 'Could not remove tracked pin.', 'error');
           }
         },
 
@@ -374,32 +337,19 @@ export function getDashboardClientPinsMembers() {
           if (!confirmed) return;
           const handle = this.cleanHandle(this.activeCreator.username);
           const compId = this.getNumericCreatorId(this.activeCreator);
-          try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(
-              '/api/creators/tracked-pins',
-              {
-                method: 'DELETE',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  ...(compId ? { competitor_id: compId } : {}),
-                  username: handle,
-                  all_for_competitor: true
-                })
-              }
-            );
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data.success) {
-              this.activeCreatorTrackedPins = [];
-              this.activeCreatorTrackedPinsTotal = 0;
-              this.activeCreatorTrackedPinsPage = 1;
-              this.activeCreatorTrackedPinsTotalPages = 1;
-              this.activeCreatorAllPins = this.freezeRows(this.activeCreatorAllPins.map(p => ({ ...p, is_tracked: false })));
-              this.showToast('Cleared all tracked daily pins.', 'info');
-            } else {
-              this.showToast(data.error || 'Could not clear tracked pins.', 'error');
-            }
-          } catch (e) {
-            this.showToast('Network error: ' + e.message, 'error');
+          const res = await this.paeApiJson('/api/creators/tracked-pins', {
+            method: 'DELETE',
+            json: { ...(compId ? { competitor_id: compId } : {}), username: handle, all_for_competitor: true }
+          });
+          if (res.ok) {
+            this.activeCreatorTrackedPins = [];
+            this.activeCreatorTrackedPinsTotal = 0;
+            this.activeCreatorTrackedPinsPage = 1;
+            this.activeCreatorTrackedPinsTotalPages = 1;
+            this.activeCreatorAllPins = this.freezeRows(this.activeCreatorAllPins.map(p => ({ ...p, is_tracked: false })));
+            this.showToast('Cleared all tracked daily pins.', 'info');
+          } else if (!res.aborted) {
+            this.showToast(res.data?.error || res.error || 'Could not clear tracked pins.', 'error');
           }
         }`;
 }

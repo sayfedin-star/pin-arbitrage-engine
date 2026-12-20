@@ -15,9 +15,12 @@ export function getKeywordsClientIntakeMembers() {
             ...(alwaysIncludeHomeFeed || et.home_feed !== undefined ? { home_feed: Boolean(et.home_feed?.enabled) } : {})
           };
           const firstFolderId = Array.isArray(this.folders) && this.folders.length > 0 && this.folders[0]?.id ? String(this.folders[0].id) : '';
+          const rawCapsuleMode = String(this.appSettings?.default_capsule_mode || '').trim();
+          const capsuleMode = rawCapsuleMode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
           return {
             folder_id: this.activeFolderId ? String(this.activeFolderId) : firstFolderId,
             serp_top_n: Math.min(50, Math.max(5, defaultTopN || 25)),
+            capsule_mode: capsuleMode,
             trackingMode: 'newborn_and_serp',
             run_expansion: true,
             extract_newborn_pins: true,
@@ -45,6 +48,7 @@ export function getKeywordsClientIntakeMembers() {
           const defaults = this._buildDefaultIntakeSettings({ alwaysIncludeHomeFeed: true });
           this.intakeForm.folder_id = defaults.folder_id;
           this.intakeForm.serp_top_n = defaults.serp_top_n;
+          this.intakeForm.capsule_mode = defaults.capsule_mode;
           this.intakeForm.trackingMode = defaults.trackingMode;
           this.intakeForm.run_expansion = defaults.run_expansion;
           this.intakeForm.extract_newborn_pins = defaults.extract_newborn_pins;
@@ -105,11 +109,12 @@ export function getKeywordsClientIntakeMembers() {
           const country = this.intakeForm.country || 'US';
           this.intakeExpansionLoading = true;
           try {
+            const apiFetch = window.PAE?.apiFetch || window.apiFetch;
             const [expRes, trRes, riRes, taRes] = await Promise.all([
-              (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/expansions?seed_term=' + encodeURIComponent(seed) + '&limit=120'), fetchOpts).catch(() => null),
-              (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/trends?term=' + encodeURIComponent(seed) + '&country=' + encodeURIComponent(country)), fetchOpts).catch(() => null),
-              (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/related-interests?q=' + encodeURIComponent(seed)), fetchOpts).catch(() => null),
-              (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/typeahead?q=' + encodeURIComponent(seed)), fetchOpts).catch(() => null)
+              apiFetch(this.getApiUrl('/api/keywords/expansions?seed_term=' + encodeURIComponent(seed) + '&limit=120'), fetchOpts).catch(() => null),
+              apiFetch(this.getApiUrl('/api/keywords/trends?term=' + encodeURIComponent(seed) + '&country=' + encodeURIComponent(country)), fetchOpts).catch(() => null),
+              apiFetch(this.getApiUrl('/api/keywords/related-interests?q=' + encodeURIComponent(seed)), fetchOpts).catch(() => null),
+              apiFetch(this.getApiUrl('/api/keywords/typeahead?q=' + encodeURIComponent(seed)), fetchOpts).catch(() => null)
             ]);
             if (isStale()) return;
 
@@ -195,7 +200,7 @@ export function getKeywordsClientIntakeMembers() {
           if (!seeds.length || this.intakeExpansionLoading) return;
           this.intakeExpansionLoading = true;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/trends/refresh'), {
+            const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/keywords/trends/refresh'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ term: seeds[0], country: this.intakeForm.country || 'US' })
@@ -246,7 +251,7 @@ export function getKeywordsClientIntakeMembers() {
         async routeExpansionIds(expansionIds, routingStatus) {
           if (!Array.isArray(expansionIds) || !expansionIds.length) return;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/expansions/route'), {
+            const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/keywords/expansions/route'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -296,7 +301,7 @@ export function getKeywordsClientIntakeMembers() {
                 : {})
             };
 
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/intake'), {
+            const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/keywords/intake'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(payload)
@@ -334,7 +339,8 @@ export function getKeywordsClientIntakeMembers() {
             if (payload.folder_id) {
               const sameAsActive = this.activeFolderId && String(payload.folder_id) === String(this.activeFolderId);
               if (typeof this._emitHeaderCountsForFolder === 'function') {
-                this._emitHeaderCountsForFolder(payload.folder_id, sameAsActive ? (this.keywords || []).length : null, data?.folder || null);
+                const countArg = sameAsActive && typeof this._resolvedActiveFolderKeywordCount === 'function' ? this._resolvedActiveFolderKeywordCount() : null;
+                this._emitHeaderCountsForFolder(payload.folder_id, countArg, data?.folder || null);
               } else {
                 window.PAE?.emitCampaignCountsUpdated?.({ folder_id: payload.folder_id, refresh: true });
               }

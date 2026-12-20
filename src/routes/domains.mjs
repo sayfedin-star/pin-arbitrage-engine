@@ -101,7 +101,12 @@ export async function domainsRoutesPlugin(app) {
 
       const pinnedOnly = searchParams.get('pinned_only') === 'true' || searchParams.get('pinned_only') === '1';
       const domainType = normalizeDomainType(searchParams.get('domain_type') || searchParams.get('type') || 'all');
-      const roomPg = validatedFolderId ? parseCampaignRoomPagination(searchParams, { defaultLimit: 10, maxLimit: 50 }) : null;
+      const isExport = searchParams.get('export') === 'csv'
+        || searchParams.get('for_export') === 'true'
+        || searchParams.get('for_export') === '1';
+      const roomPg = (validatedFolderId && !isExport)
+        ? parseCampaignRoomPagination(searchParams, { defaultLimit: 10, maxLimit: 50 })
+        : null;
 
       const cacheParams = {
         workspaceId: numericWid,
@@ -153,7 +158,7 @@ export async function domainsRoutesPlugin(app) {
         return { ...raw, workspace_id: numericWid, workspace_scoped: true, pinned_scoped: pinnedOnly };
       };
 
-      const bypassCacheForLargeExport = cacheParams.limit > 200;
+      const bypassCacheForLargeExport = isExport || cacheParams.limit > 200;
       const data = (isForceRefresh || bypassCacheForLargeExport)
         ? await fetchDomains()
         : await domainIntelligenceCache.getOrFetch(cacheKey, fetchDomains, {
@@ -163,7 +168,7 @@ export async function domainsRoutesPlugin(app) {
             shouldCache: (val) => Boolean(val && val.success !== false && !val.degraded)
           });
 
-      const wirePayload = validatedFolderId
+      const wirePayload = (validatedFolderId && !isExport)
         ? enforceCampaignDomainsWireBudget({ success: true, ...data })
         : { success: true, ...data };
       return jsonResponse(wirePayload, 200, bypassCacheForLargeExport ? 0 : 15);

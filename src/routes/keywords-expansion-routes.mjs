@@ -44,6 +44,8 @@ import {
 } from './route-helpers.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
 import { verifyKeywordWorkflowDispatchOwnership } from './keywords-dispatch-helpers.mjs';
+import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
+import { SEARCH_AUTOCOMPLETE_200_SCHEMA } from './schemas/keywords-taxonomy-schemas.mjs';
 
 const INVALID_COUNTRY_MSG = 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).';
 const EXPANSION_ACTION_MAP = {
@@ -186,7 +188,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
   });
 
   // 2. GET /api/search/autocomplete
-  app.get('/api/search/autocomplete', async (request) => {
+  app.get('/api/search/autocomplete', buildOkResponseSchema(SEARCH_AUTOCOMPLETE_200_SCHEMA), async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const q = String(searchParams.get('q') || searchParams.get('query') || '').trim();
     const lim = clampLimit(searchParams.get('limit'), AUTOCOMPLETE_DEFAULT_LIMIT, AUTOCOMPLETE_MAX_LIMIT);

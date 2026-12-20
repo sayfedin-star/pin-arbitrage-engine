@@ -3,7 +3,8 @@
  *
  * Account Studio Tab 3 (Website Links + inline pin preview),
  * Tab 4 (Boards Intelligence + Sections modal + click-to-filter Account Pins),
- * and Dedicated Board Detail Page (`/:username/:board`). Strictly < 450 LOC.
+ * and Dedicated Board Detail Page (`/:username/:board`) with true server pagination
+ * (`limit`, `offset`, `board_kpis`). Strictly < 418 NL.
  */
 
 export function getDashboardClientUrlsBoardsMembers() {
@@ -24,19 +25,15 @@ export function getDashboardClientUrlsBoardsMembers() {
             p.set('page', this.creatorTopUrlsPage || 1);
             p.set('limit', String(Math.max(1, Number(this.creatorTopUrlsLimit) || 10)));
 
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/top-urls?' + p.toString(), req.signal ? { signal: req.signal } : {});
-            if (!req.isCurrent()) return;
+            const res = await this.paeApiJson('/api/creators/top-urls?' + p.toString(), req.signal ? { signal: req.signal } : {});
+            if (res.aborted || !req.isCurrent()) return;
             if (res.ok) {
-              const data = await res.json();
-              if (!req.isCurrent()) return;
+              const data = res.data || {};
               this.activeCreatorTopUrls = this.freezeRows(data.urls || []);
               this.creatorTopUrlsTotal = Number(data.total || 0);
               this.creatorTopUrlsPage = data.page || 1;
               this.creatorTopUrlsTotalPages = data.total_pages || 1;
             }
-          } catch (e) {
-            if (this._isAbortError(e, req.signal)) return;
-            console.error('fetchCreatorTopUrls error:', e);
           } finally {
             if (req.isCurrent()) {
               this.isLoadingTopUrls = false;
@@ -67,15 +64,12 @@ export function getDashboardClientUrlsBoardsMembers() {
             p.set('include_curators', this.includeCurators ? 'true' : 'false');
             p.set('limit', 30);
 
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/top-urls/pins?' + p.toString());
+            const res = await this.paeApiJson('/api/creators/top-urls/pins?' + p.toString());
             if (res.ok) {
-              const data = await res.json();
-              this.expandedUrlPins = this.freezeRows(Array.isArray(data.pins) ? data.pins : []);
-            } else {
-              this.showToast('Could not load driving pins for this URL.', 'error');
+              this.expandedUrlPins = this.freezeRows(Array.isArray(res.data?.pins) ? res.data.pins : []);
+            } else if (!res.aborted) {
+              this.showToast(res.error || 'Could not load driving pins for this URL.', 'error');
             }
-          } catch (e) {
-            this.showToast('Network error loading URL pins: ' + e.message, 'error');
           } finally {
             this.isLoadingUrlPins = false;
             this._refreshIcons();
@@ -101,11 +95,10 @@ export function getDashboardClientUrlsBoardsMembers() {
             if (cleanUser) p.set('username', cleanUser);
             p.set('sort', sort);
             p.set('limit', '100');
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/boards?' + p.toString(), req.signal ? { signal: req.signal } : {});
-            if (!req.isCurrent()) return;
+            const res = await this.paeApiJson('/api/creators/boards?' + p.toString(), req.signal ? { signal: req.signal } : {});
+            if (res.aborted || !req.isCurrent()) return;
             if (res.ok) {
-              const data = await res.json();
-              if (!req.isCurrent()) return;
+              const data = res.data || {};
               const boards = this.freezeRows(data.boards || []);
               if (this._clientCache?.boards) this._clientCache.boards.set(cacheKey, boards);
               this.activeCreatorBoards = boards;
@@ -115,9 +108,6 @@ export function getDashboardClientUrlsBoardsMembers() {
                 }
               }
             }
-          } catch (e) {
-            if (this._isAbortError(e, req.signal)) return;
-            console.error('fetchCreatorBoards error:', e);
           } finally {
             if (req.isCurrent()) {
               this.isLoadingBoards = false;
@@ -139,17 +129,16 @@ export function getDashboardClientUrlsBoardsMembers() {
           if (!numericId && !cleanUser) return false;
           this.isSyncingBoards = true;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/boards/sync-metadata', {
+            const res = await this.paeApiJson('/api/creators/boards/sync-metadata', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
+              json: {
                 ...(numericId ? { competitor_id: numericId } : {}),
                 ...(cleanUser ? { username: cleanUser } : {}),
                 sort: this.creatorBoardSort || 'pins_desc'
-              })
+              }
             });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data.success !== false) {
+            const data = res.data || {};
+            if (res.ok) {
               this._clientCache?.boards?.clear();
               if (Array.isArray(data.boards)) {
                 this.activeCreatorBoards = this.freezeRows(data.boards);
@@ -165,10 +154,7 @@ export function getDashboardClientUrlsBoardsMembers() {
               this.showToast('Synced ' + this.formatNumberSafe(count) + ' public board(s).', 'success');
               return true;
             }
-            this.showToast(data.message || data.error || 'Could not sync boards.', 'error');
-            return false;
-          } catch (e) {
-            this.showToast('Board sync error: ' + (e.message || 'Network error'), 'error');
+            this.showToast(data.message || data.error || res.error || 'Could not sync boards.', 'error');
             return false;
           } finally {
             this.isSyncingBoards = false;
@@ -203,18 +189,77 @@ export function getDashboardClientUrlsBoardsMembers() {
             if (cleanUser) p.set('username', cleanUser);
             if (slug) p.set('slug', slug);
             const qs = p.toString() ? ('?' + p.toString()) : '';
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/boards/' + encodeURIComponent(cleanId) + '/sections' + qs);
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data.success) {
-              this.boardSectionsList = data.sections || [];
-            } else {
-              this.showToast(data.message || data.error || 'Could not load board sections.', 'error');
+            const res = await this.paeApiJson('/api/boards/' + encodeURIComponent(cleanId) + '/sections' + qs);
+            if (res.ok) {
+              this.boardSectionsList = res.data?.sections || [];
+            } else if (!res.aborted) {
+              this.showToast(res.data?.message || res.data?.error || res.error || 'Could not load board sections.', 'error');
             }
-          } catch (err) {
-            this.showToast('Network error loading board sections: ' + err.message, 'error');
           } finally {
             this.isLoadingBoardSections = false;
             this._refreshIcons();
+          }
+        },
+
+        async fetchBoardPinsPage({ resetPage = false, _steppedBack = false, gateReq = null } = {}) {
+          if (!this.activeBoardName) return;
+          const targetCreator = this.activeBoardCreator || this.activeCreator;
+          const cleanUser = targetCreator ? this.cleanHandle(targetCreator.username).toLowerCase() : '';
+          const numericId = this.getNumericCreatorId(targetCreator);
+          if (!numericId && !cleanUser) return;
+          if (resetPage) this.boardPinsPage = 1;
+
+          const req = gateReq || this._nextGate('board_pins');
+          const limit = Math.max(1, Math.min(100, Number(this.boardPinsPageSize) || 10));
+          const page = Math.max(1, Number(this.boardPinsPage) || 1);
+          const offset = (page - 1) * limit;
+          this.isLoadingBoardPins = true;
+          let retrying = false;
+          try {
+            const p = new URLSearchParams();
+            if (numericId) p.set('id', String(numericId));
+            if (cleanUser) p.set('username', cleanUser);
+            p.set('board', this.activeBoardName);
+            const rawBid = String(this.activeBoard?.board_id || '').trim();
+            if (rawBid && !rawBid.startsWith('cb-')) p.set('board_id', rawBid);
+            if (this.boardPinsSearch && this.boardPinsSearch.trim()) p.set('search', this.boardPinsSearch.trim());
+            if (this.boardPinsFilter === 'qualified') p.set('qualified_only', 'true');
+            else if (this.boardPinsFilter === 'product') p.set('product_only', 'true');
+            if (this.boardPinsSort) p.set('sort', this.boardPinsSort);
+            p.set('limit', String(limit));
+            p.set('page', String(page));
+            p.set('offset', String(offset));
+            p.set('include_board_kpis', 'true');
+
+            const res = await this.paeApiJson('/api/creators/all-pins?' + p.toString(), req.signal ? { signal: req.signal } : {});
+            if (res.aborted || !req.isCurrent()) return;
+            if (res.ok) {
+              const data = res.data || {};
+              const pins = Array.isArray(data.pins) ? data.pins : [];
+              const total = Number(data.total ?? pins.length);
+              const step = !_steppedBack && typeof this.paeStepBackIfEmptyPage === 'function'
+                ? this.paeStepBackIfEmptyPage({ itemsLength: pins.length, total, page, pageSize: limit, offset })
+                : null;
+              if (step?.shouldRetry) {
+                retrying = true;
+                this.boardPinsPage = step.nextPage;
+                return await this.fetchBoardPinsPage({ _steppedBack: true, gateReq: req });
+              }
+              this.boardPins = this.freezeRows(pins);
+              this.boardPinsTotal = total;
+              this.boardPinsTotalPagesServer = Math.max(1, Number(data.total_pages || Math.ceil(total / limit)));
+              this._boardPinsServerPaged = true;
+              if (data.board_kpis && typeof data.board_kpis === 'object') {
+                this.boardPinsKpis = data.board_kpis;
+              }
+            } else {
+              this.showToast(res.error || 'Error loading board pins.', 'error');
+            }
+          } finally {
+            if (!retrying && req.isCurrent()) {
+              this.isLoadingBoardPins = false;
+              this._refreshIcons();
+            }
           }
         },
 
@@ -228,6 +273,10 @@ export function getDashboardClientUrlsBoardsMembers() {
           this.activeBoardCreator = targetCreator;
           this.activeBoard = typeof boardOrName === 'object' ? { ...boardOrName } : { name: boardName };
           this.boardPins = [];
+          this.boardPinsTotal = 0;
+          this.boardPinsKpis = null;
+          this.boardPinsTotalPagesServer = 1;
+          this._boardPinsServerPaged = false;
           this.boardPinsSearch = '';
           this.boardPinsFilter = 'all';
           this.boardPinsSort = 'saves_desc';
@@ -245,37 +294,20 @@ export function getDashboardClientUrlsBoardsMembers() {
           }
 
           const boardReq = this._nextGate('board');
-
+          const reqOpts = boardReq.signal ? { signal: boardReq.signal } : {};
+          const boardPreviewSuffix = !this.hasActiveCreatorFullSweep(targetCreator) ? '&preview=1' : '';
           try {
-            const numericId = this.getNumericCreatorId(targetCreator);
-            const p = new URLSearchParams();
-            if (numericId) p.set('id', String(numericId));
-            if (cleanUser) p.set('username', cleanUser);
-            p.set('board', boardName);
-            p.set('limit', 1000);
-            const reqOpts = boardReq.signal ? { signal: boardReq.signal } : {};
-            const boardPreviewSuffix = !this.hasActiveCreatorFullSweep(targetCreator) ? '&preview=1' : '';
-            const [pinsRes, detailRes] = await Promise.all([
-              (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/all-pins?' + p.toString(), reqOpts),
-              cleanUser ? (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)('/api/creators/board-detail?username=' + encodeURIComponent(cleanUser) + '&board=' + encodeURIComponent(boardName) + boardPreviewSuffix, reqOpts) : Promise.resolve(null)
+            const [, detailRes] = await Promise.all([
+              this.fetchBoardPinsPage({ gateReq: boardReq }),
+              cleanUser
+                ? this.paeApiJson('/api/creators/board-detail?username=' + encodeURIComponent(cleanUser) + '&board=' + encodeURIComponent(boardName) + boardPreviewSuffix, reqOpts)
+                : Promise.resolve(null)
             ]);
             if (!boardReq.isCurrent()) return;
-
-            if (detailRes && detailRes.ok) {
-              const dData = await detailRes.json();
-              if (dData.board) {
-                this.activeBoard = { ...this.activeBoard, ...dData.board };
-                if (dData.board.name) this.activeBoardName = dData.board.name;
-              }
+            if (detailRes && detailRes.ok && detailRes.data?.board) {
+              this.activeBoard = { ...this.activeBoard, ...detailRes.data.board };
+              if (detailRes.data.board.name) this.activeBoardName = detailRes.data.board.name;
             }
-            if (pinsRes && pinsRes.ok) {
-              const data = await pinsRes.json();
-              this.boardPins = this.freezeRows(data.pins || []);
-              this.boardPinsTotal = data.total || this.boardPins.length;
-            }
-          } catch (err) {
-            if (this._isAbortError(err, boardReq.signal) || !boardReq.isCurrent()) return;
-            this.showToast('Error loading board pins.', 'error');
           } finally {
             if (boardReq.isCurrent()) {
               this.isLoadingBoardPins = false;
@@ -285,9 +317,14 @@ export function getDashboardClientUrlsBoardsMembers() {
         },
 
         closeBoardPage(updateHistory = true) {
+          this._abortGates('board', 'board_pins');
           this.activeBoardName = null;
           this.activeBoard = null;
           this.boardPins = [];
+          this.boardPinsTotal = 0;
+          this.boardPinsKpis = null;
+          this.boardPinsTotalPagesServer = 1;
+          this._boardPinsServerPaged = false;
           this.boardPinsSearch = '';
           this.boardPinsPage = 1;
           if (updateHistory && typeof window !== 'undefined') {

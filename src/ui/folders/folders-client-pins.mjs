@@ -185,7 +185,7 @@ export function getFoldersClientPinsMembers() {
           try {
             const qs = this.buildCrossoverQueryString({ refresh });
             const url = '/api/folders/' + encodeURIComponent(this.activeFolderId) + '/crossover?' + qs;
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(url, { timeout: 30000, retries: 1, ...(signal ? { signal } : {}) });
+            const res = await (window.PAE?.apiFetch || window.apiFetch)(url, { timeout: 30000, retries: 1, ...(signal ? { signal } : {}) });
             if (reqSeq !== this._crossoverReqSeq || (signal && signal.aborted)) return null;
             if (!res.ok) {
               const errData = await res.json().catch(() => ({}));
@@ -200,6 +200,21 @@ export function getFoldersClientPinsMembers() {
               if (Array.isArray(rawCross.all_pins)) rawCross.all_pins = _fr(rawCross.all_pins);
               if (Array.isArray(rawCross.super_pins)) rawCross.super_pins = _fr(rawCross.super_pins);
               if (rawCross.folder) this._applyActiveFolderMetadata(rawCross.folder);
+              if (this.activeFolder && rawCross.summary && typeof rawCross.summary === 'object') {
+                const nextCounts = {
+                  ...(this.activeFolder.header_counts && typeof this.activeFolder.header_counts === 'object' ? this.activeFolder.header_counts : {}),
+                  ...(rawCross.folder?.header_counts && typeof rawCross.folder.header_counts === 'object' ? rawCross.folder.header_counts : {}),
+                  ...(rawCross.summary.total_unique_pins != null ? { unique_pins_count: Number(rawCross.summary.total_unique_pins) } : {}),
+                  ...(rawCross.summary.total_keywords != null ? { keyword_count: Number(rawCross.summary.total_keywords) } : {}),
+                  ...(rawCross.summary.pin_graph_seeds_count != null ? { pin_graph_seeds_count: Number(rawCross.summary.pin_graph_seeds_count) } : {})
+                };
+                this.activeFolder = {
+                  ...this.activeFolder,
+                  ...(nextCounts.unique_pins_count != null ? { unique_pins_count: nextCounts.unique_pins_count } : {}),
+                  ...(nextCounts.keyword_count != null ? { keyword_count: nextCounts.keyword_count } : {}),
+                  header_counts: nextCounts
+                };
+              }
               if (rawCross.summary?.pin_graph_seeds_count != null && !this.pinGraphSeedsLoaded) {
                 this.pinGraphSeedsCount = Number(rawCross.summary.pin_graph_seeds_count);
               }

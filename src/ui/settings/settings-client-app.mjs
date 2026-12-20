@@ -13,20 +13,10 @@ import {
 export function getSettingsClientAppJs() {
   return `
 window.settingsApp = function settingsApp() {
-  const reqFetch = (url, opts) => (
-    (window.apiFetch || window.safeApiFetch || window.PAE?.apiFetch || window.PAE?.safeApiFetch || window.PAE?.fetch)(url, opts)
-  );
   const reqJson = async (url, opts = {}) => {
-    if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.apiJson === 'function') {
-      return window.PAE.apiJson(url, opts);
-    }
-    const headers = Object.assign({ Accept: 'application/json' }, opts.headers || {});
-    const reqOpts = { method: opts.method || 'GET', headers };
-    if (opts.json !== undefined) {
-      headers['Content-Type'] = 'application/json';
-      reqOpts.body = JSON.stringify(opts.json);
-    }
-    const res = await reqFetch(url, reqOpts);
+    if (window.PAE && typeof window.PAE.apiJson === 'function') return window.PAE.apiJson(url, opts);
+    const headers = Object.assign({ Accept: 'application/json' }, opts.json !== undefined ? { 'Content-Type': 'application/json' } : {}, opts.headers || {});
+    const res = await (window.PAE?.apiFetch || window.PAE?.fetch)(url, { method: opts.method || 'GET', headers, ...(opts.json !== undefined ? { body: JSON.stringify(opts.json) } : {}) });
     const data = await res.json().catch(() => ({}));
     const ok = Boolean(res && res.ok && data && data.success !== false);
     return { ok, status: res ? res.status : 0, data, error: ok ? '' : (data.message || data.error || ('HTTP ' + (res ? res.status : 'ERR'))) };
@@ -143,7 +133,8 @@ ${getSettingsClientFormHelpersJs()},
           ['taxonomy_annotation_cooldown_days', 'taxonomy_unmapped_retry_days', 'taxonomy_min_annotation_pins', 'empty_annotation_retry_enabled', 'empty_annotation_retry_days'].every((k) => bs[k] !== undefined)
         );
         const settingsPromise = hasBootSettings ? Promise.resolve({ ok: true, data: bootSettings }) : reqJson('/api/workspaces/settings');
-        const cookiePromise = (hasBootSettings && bootSettings.cookie_status && typeof bootSettings.cookie_status === 'object')
+        const hasBootCookie = Boolean(!forceRefresh && bootSettings && bootSettings.success !== false && bootSettings.cookie_status && typeof bootSettings.cookie_status === 'object');
+        const cookiePromise = hasBootCookie
           ? Promise.resolve({ ok: true, data: bootSettings.cookie_status })
           : reqJson('/api/workspaces/cookie');
 
@@ -209,6 +200,7 @@ ${getSettingsClientFormHelpersJs()},
       try {
         const res = await reqJson('/api/workspaces/cookie', { method: 'POST', json: { cookie: raw } });
         if (!res.ok) throw new Error(res.error || 'Failed to save session cookie');
+        invalidateBoot('workspace_settings');
         this.cookieInput = '';
         this._applyCookiePayload(res.data, 'save');
         this.notify('Session cookie saved. Click Test Cookie to verify live.', 'success');
@@ -225,6 +217,7 @@ ${getSettingsClientFormHelpersJs()},
       try {
         const res = await reqJson('/api/workspaces/cookie/test', { method: 'POST' });
         if (!res.ok) throw new Error(res.error || ('Cookie probe failed (HTTP ' + res.status + ')'));
+        invalidateBoot('workspace_settings');
         const nextHealth = this._applyCookiePayload(res.data, 'test');
         if (nextHealth === 'valid') this.notify('Session cookie verified live with Pinterest', 'success');
         else if (nextHealth === 'decrypt_failed') this.notify('Cookie decryption failed. Check encryption key or re-save cookie.', 'error');
@@ -252,6 +245,7 @@ ${getSettingsClientFormHelpersJs()},
       try {
         const res = await reqJson('/api/workspaces/cookie', { method: 'DELETE' });
         if (!res.ok) throw new Error(res.error || 'Failed to clear session cookie');
+        invalidateBoot('workspace_settings');
         this.cookieInput = '';
         this.hasCookie = false;
         this.cookieHealth = 'missing';

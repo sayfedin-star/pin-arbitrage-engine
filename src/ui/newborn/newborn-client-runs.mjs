@@ -183,7 +183,7 @@ export function getNewbornClientRunsJs() {
           try {
             await this.apiJson('/api/newborn/runs/' + encodeURIComponent(run.id), { method: 'DELETE' });
             this.selectedRunIds = this.selectedRunIds.filter((x) => x !== Number(run.id));
-            if (this.activeRunId === Number(run.id)) this.activeRunId = null;
+            if (this.activeRunId === Number(run.id)) { this.activeRunId = null; this.activeRun = null; }
             await Promise.all([this.loadOverviewAndRuns(), this.loadCandidates(false)]);
             this.toast('Deleted Hunt #' + run.id, 'success');
           } catch (err) {
@@ -205,11 +205,17 @@ export function getNewbornClientRunsJs() {
           if (!ok) return;
           this.isBulkDeletingRuns = true;
           try {
-            await this.apiJson('/api/newborn/runs', {
+            const targetIds = this.selectedRunIds.map((x) => Number(x));
+            const { data } = await this.apiJson('/api/newborn/runs', {
               method: 'DELETE',
               body: JSON.stringify({ run_ids: this.selectedRunIds })
             });
+            const deletedIds = new Set([...targetIds, ...(Array.isArray(data?.deleted_run_ids) ? data.deleted_run_ids.map((x) => Number(x)) : [])]);
             this.selectedRunIds = [];
+            if (this.activeRunId && deletedIds.has(Number(this.activeRunId))) {
+              this.activeRunId = null;
+              this.activeRun = null;
+            }
             await Promise.all([this.loadOverviewAndRuns(), this.loadCandidates(false)]);
             this.toast('Deleted selected hunts', 'success');
           } catch (err) {
@@ -231,11 +237,29 @@ export function getNewbornClientRunsJs() {
           if (!ok) return;
           this.isClearingRuns = true;
           try {
-            await this.apiJson('/api/newborn/runs', {
+            const { data } = await this.apiJson('/api/newborn/runs', {
               method: 'DELETE',
               body: JSON.stringify({ folder_id: this.scopedFolderId ? Number(this.scopedFolderId) : undefined })
             });
-            await this.loadOverviewAndRuns();
+            const deletedIds = new Set(Array.isArray(data?.deleted_run_ids) ? data.deleted_run_ids.map((x) => Number(x)) : []);
+            if (deletedIds.size === 0) {
+              for (const r of (this.runs || [])) {
+                if (!r || this.isRunActiveStatus(r.status)) continue;
+                const st = String(r.status || '').toLowerCase();
+                const funnel = this.getRunFunnel(r);
+                if (st === 'failed' || st === 'cancelled' || st === 'error' || (Number(funnel?.verifiedWinners || 0) === 0 && Number(r.candidates_qualified || 0) === 0)) {
+                  deletedIds.add(Number(r.id));
+                }
+              }
+            }
+            if (deletedIds.size > 0) {
+              this.selectedRunIds = this.selectedRunIds.filter((x) => !deletedIds.has(Number(x)));
+              if (this.activeRunId && deletedIds.has(Number(this.activeRunId))) {
+                this.activeRunId = null;
+                this.activeRun = null;
+              }
+            }
+            await Promise.all([this.loadOverviewAndRuns(), this.loadCandidates(false)]);
             this.toast('Cleared failed and empty hunts', 'success');
           } catch (err) {
             if (!(err?.name === 'AbortError' || err?.aborted)) this.toast('Clear failed: ' + err.message, 'error');

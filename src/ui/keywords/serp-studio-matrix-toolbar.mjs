@@ -86,25 +86,25 @@ export function renderSerpStudioToolbar() {
           <template x-if="activeVisualTagFilter">
             <div class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl kw-p text-xs">
               <span class="font-semibold kw-n" x-text="'Tag: #' + decodeText(activeVisualTagFilter)"></span>
-              <button type="button" @click="activeVisualTagFilter = ''; pinPage = 1" aria-label="Clear visual tag filter" class="${CHIP_X}">${renderIcon('x', 'w-3 h-3')}</button>
+              <button type="button" @click="activeVisualTagFilter = ''; onSerpMatrixFilterChange()" aria-label="Clear visual tag filter" class="${CHIP_X}">${renderIcon('x', 'w-3 h-3')}</button>
             </div>
           </template>
           <template x-if="activeVisualTagPair">
             <div class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl kw-p text-xs">
               <span class="font-semibold kw-n" x-text="'Pattern: #' + decodeText(activeVisualTagPair.tagA) + ' + #' + decodeText(activeVisualTagPair.tagB) + (activeVisualTagPair.extraTags?.length ? (' + #' + decodeText(activeVisualTagPair.extraTags[0])) : '')"></span>
-              <button type="button" @click="activeVisualTagPair = null; pinPage = 1" aria-label="Clear visual tag pattern filter" class="${CHIP_X}">${renderIcon('x', 'w-3 h-3')}</button>
+              <button type="button" @click="activeVisualTagPair = null; onSerpMatrixFilterChange()" aria-label="Clear visual tag pattern filter" class="${CHIP_X}">${renderIcon('x', 'w-3 h-3')}</button>
             </div>
           </template>
           <template x-if="activeDomainFilter">
             <div class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl kw-p text-xs">
               <span class="font-semibold kw-n" x-text="'Domain: ' + activeDomainFilter"></span>
-              <button type="button" @click="activeDomainFilter = ''; pinPage = 1" aria-label="Clear domain filter" class="${CHIP_X}">${renderIcon('x', 'w-3 h-3')}</button>
+              <button type="button" @click="activeDomainFilter = ''; onSerpMatrixFilterChange()" aria-label="Clear domain filter" class="${CHIP_X}">${renderIcon('x', 'w-3 h-3')}</button>
             </div>
           </template>
           <template x-if="activeCreatorFilter">
             <div class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl kw-p text-xs">
               <span class="font-semibold kw-n" x-text="'Creator: @' + activeCreatorFilter"></span>
-              <button type="button" @click="activeCreatorFilter = ''; pinPage = 1" aria-label="Clear creator filter" class="${CHIP_X}">${renderIcon('x', 'w-3 h-3')}</button>
+              <button type="button" @click="activeCreatorFilter = ''; onSerpMatrixFilterChange()" aria-label="Clear creator filter" class="${CHIP_X}">${renderIcon('x', 'w-3 h-3')}</button>
             </div>
           </template>
         </div>
@@ -112,10 +112,10 @@ export function renderSerpStudioToolbar() {
         <div class="flex flex-wrap items-center gap-2">
           <div class="relative">
             ${renderIcon('search', 'w-3.5 h-3.5 kw-m absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none')}
-            <input type="text" x-model="pinSearch" @input="pinPage = 1" aria-label="Filter SERP pins by title, creator, or domain" placeholder="Filter title, creator, domain..." class="w-44 sm:w-52 pl-8 pr-7 py-1.5 text-xs rounded-xl kw-s kw-i kw-rf">
-            <button type="button" x-show="pinSearch" @click="pinSearch = ''; pinPage = 1" aria-label="Clear pin filter" class="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-6 h-6 rounded kw-ico kw-rf">${renderIcon('x', 'w-3 h-3')}</button>
+            <input type="text" x-model="pinSearch" @input="onSerpMatrixFilterChange({ debounce: true })" aria-label="Filter SERP pins by title, creator, or domain" placeholder="Filter title, creator, domain..." class="w-44 sm:w-52 pl-8 pr-7 py-1.5 text-xs rounded-xl kw-s kw-i kw-rf">
+            <button type="button" x-show="pinSearch" @click="pinSearch = ''; onSerpMatrixFilterChange()" aria-label="Clear pin filter" class="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-6 h-6 rounded kw-ico kw-rf">${renderIcon('x', 'w-3 h-3')}</button>
           </div>
-          <select x-model="formatFilter" @change="pinPage = 1" aria-label="Filter pin format" class="${SEL_CLS}">
+          <select x-model="formatFilter" @change="onSerpMatrixFilterChange()" aria-label="Filter pin format" class="${SEL_CLS}">
             <option value="ALL">All Formats</option>
             <option value="STANDARD IMAGE">Standard Image</option>
             <option value="VIDEO PIN">Video Pin</option>
@@ -123,7 +123,7 @@ export function renderSerpStudioToolbar() {
             <option value="PRODUCT PIN">Product Pin</option>
             <option value="CAROUSEL">Carousel</option>
           </select>
-          <select x-model="pinSort" @change="pinPage = 1" aria-label="Sort SERP pins" class="${SEL_CLS}">
+          <select x-model="pinSort" @change="onSerpMatrixFilterChange()" aria-label="Sort SERP pins" class="${SEL_CLS}">
             <option value="rank" x-text="'Sort: SERP Rank #1-' + effectiveSerpTopN">Sort: SERP Rank</option>
             <option value="velocity">Sort: 24h Velocity</option>
             <option value="saves">Sort: Saves</option>

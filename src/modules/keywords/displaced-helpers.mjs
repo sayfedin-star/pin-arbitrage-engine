@@ -16,6 +16,7 @@ import {
 } from '../../domain/normalizers.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal, resolveCanonicalPinFormat } from '../../domain/pin-format.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
+import { toNullableNumber } from '../../lib/validators.mjs';
 import {
   decodeWireTextOnce,
   isWireDecoded,
@@ -198,10 +199,10 @@ export function formatDisplacedPinRow(pin, { domainlessTop10Count = 0, medianTop
   const deletedStatus = isDeleted ? resolveTombstonedStatus(pin) : null;
   pin.is_deleted = isDeleted;
   pin.deleted_status = deletedStatus;
-  pin.save_count = pin.save_count != null ? Number(pin.save_count) : (pin.current_saves != null ? Number(pin.current_saves) : null);
-  pin.repin_count = pin.repin_count != null ? Number(pin.repin_count) : (pin.current_repins != null ? Number(pin.current_repins) : null);
-  pin.comment_count = pin.comment_count != null ? Number(pin.comment_count) : (pin.current_comments != null ? Number(pin.current_comments) : null);
-  pin.share_count = pin.share_count != null ? Number(pin.share_count) : (pin.current_shares != null ? Number(pin.current_shares) : null);
+  pin.save_count = toNullableNumber(pin.save_count ?? pin.current_saves);
+  pin.repin_count = toNullableNumber(pin.repin_count ?? pin.current_repins);
+  pin.comment_count = toNullableNumber(pin.comment_count ?? pin.current_comments);
+  pin.share_count = toNullableNumber(pin.share_count ?? pin.current_shares);
   if (isDeleted) {
     pin.daily_save_velocity = null;
     pin.calculated_daily_velocity = null;
@@ -212,11 +213,15 @@ export function formatDisplacedPinRow(pin, { domainlessTop10Count = 0, medianTop
     if ('gains_7d' in pin) pin.gains_7d = null;
     if ('gains_10d' in pin) pin.gains_10d = null;
     if ('gains_15d' in pin) pin.gains_15d = null;
-  } else if (pin.daily_save_velocity === undefined && pin.calculated_velocity !== undefined) {
-    pin.daily_save_velocity = pin.calculated_velocity != null ? Number(pin.calculated_velocity) : null;
-  } else if (pin.daily_save_velocity !== null && pin.daily_save_velocity !== undefined) {
-    pin.daily_save_velocity = Number(pin.daily_save_velocity);
+  } else {
+    const rawVel = pin.daily_save_velocity !== undefined ? pin.daily_save_velocity : pin.calculated_velocity;
+    pin.daily_save_velocity = toNullableNumber(rawVel);
+    if ('calculated_daily_velocity' in pin) pin.calculated_daily_velocity = toNullableNumber(pin.calculated_daily_velocity);
+    if ('daily_repin_velocity' in pin) pin.daily_repin_velocity = toNullableNumber(pin.daily_repin_velocity);
+    if ('delta_saves_24h' in pin) pin.delta_saves_24h = toNullableNumber(pin.delta_saves_24h);
+    if ('delta_repins_24h' in pin) pin.delta_repins_24h = toNullableNumber(pin.delta_repins_24h);
   }
+  if ('vacuum_opportunity_score' in pin) pin.vacuum_opportunity_score = toNullableNumber(pin.vacuum_opportunity_score);
   const parsePosRank = (v) => (v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v)) && Number(v) >= 1 ? Number(v) : null);
   pin.guest_seen_count = Number(pin.guest_seen_count || 0);
   pin.last_known_rank = parsePosRank(pin.last_known_rank);

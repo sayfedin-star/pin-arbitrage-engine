@@ -6,6 +6,7 @@
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
+import { toNullableNumber } from '../../lib/validators.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
@@ -24,6 +25,7 @@ export function sanitizeKeywordSummaryRow(kw) {
     ...kw,
     ...(kw.keyword != null ? { keyword: decodeWireTextOnce(kw.keyword, already) } : {}),
     ...(kw.category != null ? { category: decodeWireTextOnce(kw.category, already) } : {}),
+    ...(kw.search_volume !== undefined ? { search_volume: toNullableNumber(kw.search_volume) } : {}),
     top_pin_title: kw.top_pin_title != null ? decodeWireTextOnce(kw.top_pin_title, already) : kw.top_pin_title,
     top_pin_image: kw.top_pin_image ? (sanitizeHttpUrl(toSafePrimitiveString(kw.top_pin_image)) || '') : kw.top_pin_image
   };
@@ -45,17 +47,25 @@ export function sanitizeKeywordSummaryRow(kw) {
   return markWireDecoded(out);
 }
 
-export async function listKeywords(sql, { search = '', limit = 1000, offset = 0, folderId = null, workspaceId = null } = {}) {
+export async function listKeywords(sql, {
+  search = '', limit = 1000, offset = 0, folderId = null, workspaceId = null,
+  status = 'ALL', sort = 'created_desc', fields = '', includeMeta = false
+} = {}) {
   const lim = Math.max(1, Math.min(Number.isNaN(Number(limit)) ? 1000 : Number(limit), 1000));
   const off = Math.max(0, Number.isNaN(Number(offset)) ? 0 : Number(offset));
   const fId = (folderId !== null && folderId !== undefined && !Number.isNaN(Number(folderId))) ? Number(folderId) : null;
   const parsedWs = (workspaceId !== null && workspaceId !== undefined && workspaceId !== '') ? Number(workspaceId) : null;
   let effectiveWid = (parsedWs !== null && Number.isSafeInteger(parsedWs) && parsedWs > 0) ? parsedWs : null;
   const pattern = search ? `%${escapeSqlWildcards(search.toLowerCase().trim())}%` : null;
+  const rawStatus = String(status || 'ALL').trim().toUpperCase();
+  const statusFilter = (rawStatus === 'ACTIVE' || rawStatus === 'PAUSED') ? rawStatus : 'ALL';
+  const rawSort = String(sort || 'created_desc').trim().toLowerCase();
+  const sortMode = ['total_pins', 'created_desc', 'created_asc', 'crawled', 'name'].includes(rawSort) ? rawSort : 'created_desc';
+  const isSlim = String(fields || '').trim().toLowerCase() === 'slim';
 
   if (effectiveWid === null && fId !== null) {
     const [folderRow] = await sql`SELECT workspace_id::int AS workspace_id FROM keyword_folders WHERE id = ${fId} LIMIT 1;`;
-    if (!folderRow?.workspace_id) return [];
+    if (!folderRow?.workspace_id) return includeMeta ? { keywords: [], total: 0, active_count: 0, paused_count: 0, has_more: false } : [];
     effectiveWid = Number(folderRow.workspace_id);
   }
 
@@ -74,7 +84,13 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
         ))
       )`
     : sql``;
-  const countExprSql = hasWs ? sql`COUNT(*)::int` : sql`COUNT(DISTINCT ksp.pin_id)::int`;
+  const folderSearchWsSql = hasWs ? sql`AND kfi_s.workspace_id = ${effectiveWid} AND kf_s.workspace_id = ${effectiveWid}` : sql``;
+  const countActiveSql = hasWs
+    ? sql`COUNT(*) FILTER (WHERE ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1))::int`
+    : sql`COUNT(DISTINCT ksp.pin_id) FILTER (WHERE ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1))::int`;
+  const countDispSql = hasWs
+    ? sql`COUNT(*) FILTER (WHERE ksp.is_displaced = TRUE)::int`
+    : sql`COUNT(DISTINCT ksp.pin_id) FILTER (WHERE ksp.is_displaced = TRUE)::int`;
   const kspWsFilterSql = hasWs ? sql`ksp.workspace_id = ${effectiveWid} AND ` : sql``;
   const kipWsMatchSql = hasWs ? sql`kip.workspace_id = ${effectiveWid}` : sql`kip.workspace_id = ksp.workspace_id`;
   const folderMapWsSql = hasWs ? sql`AND kfi.workspace_id = ${effectiveWid} AND f.workspace_id = ${effectiveWid}` : sql``;
@@ -83,22 +99,22 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
   const selectColsSql = hasWs
     ? sql`
         pk.id, pk.keyword, pk.category,
-        pk.interest_id, pk.search_volume, pk.seo_breadcrumbs, pk.taxonomy_checked_at,
-        COALESCE(cfg.top_n, ws.default_serp_top_n, 25)::int AS target_pin_count,
-        wk.last_crawled_at, wk.last_auth_crawled_at, wk.last_guest_crawled_at, wk.last_crawl_status,
+        pk.interest_id, pk.search_volume, ${isSlim ? sql`'[]'::jsonb AS seo_breadcrumbs` : sql`pk.seo_breadcrumbs`}, pk.taxonomy_checked_at,
+        COALESCE(pk.cfg_top_n, ws.default_serp_top_n, 25)::int AS target_pin_count,
+        pk.eff_last_crawled_at AS last_crawled_at, wk.last_auth_crawled_at, wk.last_guest_crawled_at, wk.last_crawl_status,
         wk.top_pin_id, wk.top_pin_title, wk.top_pin_image,
-        COALESCE(cfg.is_active, wk.is_active, TRUE) AS is_active,
+        pk.eff_is_active AS is_active,
         '[]'::jsonb AS tags,
-        (COALESCE(wk.metadata, pk.tk_metadata, '{}'::jsonb) - 'last_dropped_pins' - 'popular_pins') AS metadata,
+        ${isSlim ? sql`'{}'::jsonb AS metadata` : sql`(COALESCE(wk.metadata, pk.tk_metadata, '{}'::jsonb) - 'last_dropped_pins' - 'popular_pins') AS metadata`},
         pk.created_at,
         COALESCE(wk.updated_at, pk.tk_updated_at) AS updated_at`
     : sql`
         pk.id, pk.keyword, pk.category,
-        COALESCE(cfg.top_n, 25)::int AS target_pin_count,
-        wk_agg.last_crawled_at, wk_agg.top_pin_id, wk_agg.top_pin_title, wk_agg.top_pin_image,
-        COALESCE(cfg.is_active, wk_agg.is_active, TRUE) AS is_active,
+        COALESCE(pk.cfg_top_n, 25)::int AS target_pin_count,
+        pk.eff_last_crawled_at AS last_crawled_at, wk_agg.top_pin_id, wk_agg.top_pin_title, wk_agg.top_pin_image,
+        pk.eff_is_active AS is_active,
         '[]'::jsonb AS tags,
-        (COALESCE(pk.tk_metadata, '{}'::jsonb) - 'last_dropped_pins' - 'popular_pins') AS metadata,
+        ${isSlim ? sql`'{}'::jsonb AS metadata` : sql`(COALESCE(pk.tk_metadata, '{}'::jsonb) - 'last_dropped_pins' - 'popular_pins') AS metadata`},
         pk.created_at,
         COALESCE(wk_agg.updated_at, pk.tk_updated_at) AS updated_at`;
 
@@ -116,36 +132,66 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
           FROM workspace_keywords wk WHERE wk.keyword_id = pk.id
         ) wk_agg ON TRUE`;
 
+  const orderInnerSql = sortMode === 'name'
+    ? sql`LOWER(sf.keyword) ASC, sf.id ASC`
+    : (sortMode === 'created_asc'
+      ? sql`sf.created_at ASC, sf.id ASC`
+      : (sortMode === 'crawled'
+        ? sql`sf.eff_last_crawled_at DESC NULLS LAST, sf.created_at DESC, sf.id DESC`
+        : (sortMode === 'total_pins'
+          ? sql`(COALESCE(kc.active_cnt, 0) + COALESCE(kc.displaced_cnt, 0)) DESC, sf.created_at DESC, sf.id DESC`
+          : sql`sf.created_at DESC, sf.id DESC`)));
+  const orderOuterSql = sortMode === 'name'
+    ? sql`LOWER(pk.keyword) ASC, pk.id ASC`
+    : (sortMode === 'created_asc'
+      ? sql`pk.created_at ASC, pk.id ASC`
+      : (sortMode === 'crawled'
+        ? sql`pk.eff_last_crawled_at DESC NULLS LAST, pk.created_at DESC, pk.id DESC`
+        : (sortMode === 'total_pins'
+          ? sql`(COALESCE(pk.active_cnt, 0) + COALESCE(pk.displaced_cnt, 0)) DESC, pk.created_at DESC, pk.id DESC`
+          : sql`pk.created_at DESC, pk.id DESC`)));
+  const statusCondSql = statusFilter === 'ACTIVE'
+    ? sql`fk.eff_is_active = TRUE`
+    : (statusFilter === 'PAUSED' ? sql`fk.eff_is_active = FALSE` : sql`TRUE`);
+
+  const effActiveExprSql = hasWs ? sql`COALESCE(cfg_f.is_active, wk_f.is_active, TRUE)` : sql`COALESCE(cfg_f.is_active, TRUE)`;
+  const kwSearchWhereSql = sql`WHERE (${pattern}::text IS NULL OR LOWER(tk.keyword) LIKE ${pattern} ESCAPE '\\' OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_s JOIN keyword_folders kf_s ON kf_s.id = kfi_s.folder_id WHERE kfi_s.keyword_id = tk.id ${folderSearchWsSql} AND LOWER(kf_s.name) LIKE ${pattern} ESCAPE '\\')) ${pagedWhereWsSql}`;
+  const wkFilterJoinSql = hasWs ? sql`LEFT JOIN workspace_keywords wk_f ON wk_f.workspace_id = ${effectiveWid} AND wk_f.keyword_id = tk.id` : sql``;
   const rows = await sql`
     WITH paged_keywords AS (
-      SELECT tk.id, tk.keyword, tk.category, tk.interest_id, tk.search_volume, tk.seo_breadcrumbs, tk.taxonomy_checked_at, tk.metadata AS tk_metadata, tk.created_at, tk.updated_at AS tk_updated_at, tk.canonical_keyword
-      FROM tracked_keywords tk
-      WHERE (${pattern}::text IS NULL OR LOWER(tk.keyword) LIKE ${pattern} ESCAPE '\\')
-        ${pagedWhereWsSql}
-      ORDER BY tk.created_at DESC
+      SELECT sf.*, COALESCE(kc.active_cnt, 0)::int AS active_cnt, COALESCE(kc.displaced_cnt, 0)::int AS displaced_cnt
+      FROM (
+        SELECT fk.*, COUNT(*) OVER()::int AS _total_count
+        FROM (
+          SELECT tk.id, tk.keyword, tk.category, tk.interest_id, tk.search_volume, tk.seo_breadcrumbs, tk.taxonomy_checked_at,
+                 tk.metadata AS tk_metadata, tk.created_at, tk.updated_at AS tk_updated_at, tk.canonical_keyword,
+                 cfg_f.top_n AS cfg_top_n,
+                 ${effActiveExprSql} AS eff_is_active,
+                 ${hasWs ? sql`wk_f.last_crawled_at` : sql`(SELECT MAX(wk_l.last_crawled_at) FROM workspace_keywords wk_l WHERE wk_l.keyword_id = tk.id)`} AS eff_last_crawled_at,
+                 SUM(CASE WHEN ${effActiveExprSql} = TRUE THEN 1 ELSE 0 END) OVER()::int AS _active_count,
+                 SUM(CASE WHEN ${effActiveExprSql} = FALSE THEN 1 ELSE 0 END) OVER()::int AS _paused_count
+          FROM tracked_keywords tk
+          ${wkFilterJoinSql}
+          LEFT JOIN LATERAL (
+            SELECT MAX(COALESCE(kfi_q.serp_top_n, kf_q.serp_top_n)) AS top_n, BOOL_OR(kfi_q.is_active) AS is_active
+            FROM keyword_folder_items kfi_q JOIN keyword_folders kf_q ON kf_q.id = kfi_q.folder_id
+            WHERE kfi_q.keyword_id = tk.id ${cfgWsSql}
+          ) cfg_f ON TRUE
+          ${kwSearchWhereSql}
+        ) fk
+        WHERE ${statusCondSql}
+      ) sf
+      LEFT JOIN LATERAL (
+        SELECT ${countActiveSql} AS active_cnt, ${countDispSql} AS displaced_cnt
+        FROM keyword_serp_positions ksp
+        WHERE ${kspWsFilterSql}ksp.keyword_id = sf.id
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip
+            WHERE ${kipWsMatchSql} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          )
+      ) kc ON TRUE
+      ORDER BY ${orderInnerSql}
       LIMIT ${lim} OFFSET ${off}
-    ),
-    pin_counts AS (
-      SELECT ksp.keyword_id, ${countExprSql} AS cnt
-      FROM keyword_serp_positions ksp
-      WHERE ${kspWsFilterSql}ksp.keyword_id IN (SELECT id FROM paged_keywords)
-        AND ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE ${kipWsMatchSql} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-        )
-      GROUP BY ksp.keyword_id
-    ),
-    displaced_pin_counts AS (
-      SELECT ksp.keyword_id, ${countExprSql} AS cnt
-      FROM keyword_serp_positions ksp
-      WHERE ${kspWsFilterSql}ksp.keyword_id IN (SELECT id FROM paged_keywords)
-        AND ksp.is_displaced = TRUE
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE ${kipWsMatchSql} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-        )
-      GROUP BY ksp.keyword_id
     ),
     folder_map AS (
       SELECT kfi.keyword_id, json_agg(json_build_object('id', f.id, 'name', f.name, 'color', f.color)) AS folders
@@ -157,25 +203,61 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
     SELECT
       ${selectColsSql},
       pk.canonical_keyword,
-      COALESCE(pc.cnt, 0)::int AS active_pins_count,
-      COALESCE(dpc.cnt, 0)::int AS displaced_pins_count,
-      COALESCE(pc.cnt, 0)::int AS snapshots_count,
-      (COALESCE(pc.cnt, 0) + COALESCE(dpc.cnt, 0))::int AS total_pins_count,
-      COALESCE(fm.folders, '[]'::json) AS folders
+      pk.active_cnt AS active_pins_count,
+      pk.displaced_cnt AS displaced_pins_count,
+      pk.active_cnt AS snapshots_count,
+      (pk.active_cnt + pk.displaced_cnt)::int AS total_pins_count,
+      COALESCE(fm.folders, '[]'::json) AS folders,
+      pk._total_count, pk._active_count, pk._paused_count
     FROM paged_keywords pk
     ${wkJoinSql}
-    LEFT JOIN LATERAL (
-      SELECT MAX(COALESCE(kfi_q.serp_top_n, kf_q.serp_top_n)) AS top_n, BOOL_OR(kfi_q.is_active) AS is_active
-      FROM keyword_folder_items kfi_q
-      JOIN keyword_folders kf_q ON kf_q.id = kfi_q.folder_id
-      WHERE kfi_q.keyword_id = pk.id ${cfgWsSql}
-    ) cfg ON TRUE
-    LEFT JOIN pin_counts pc ON pc.keyword_id = pk.id
-    LEFT JOIN displaced_pin_counts dpc ON dpc.keyword_id = pk.id
     LEFT JOIN folder_map fm ON fm.keyword_id = pk.id
-    ORDER BY pk.created_at DESC;
+    ORDER BY ${orderOuterSql};
   `;
-  return (rows || []).map(sanitizeKeywordSummaryRow);
+  const rawList = Array.isArray(rows) ? rows : [];
+  let total = rawList.length > 0 && rawList[0]?._total_count != null ? Number(rawList[0]._total_count) : rawList.length;
+  let activeCount = rawList.length > 0 && rawList[0]?._active_count != null ? Number(rawList[0]._active_count) : null;
+  let pausedCount = rawList.length > 0 && rawList[0]?._paused_count != null ? Number(rawList[0]._paused_count) : null;
+  if (includeMeta && rawList.length === 0 && off > 0) {
+    const [cntRow] = await sql`
+      SELECT COUNT(*) FILTER (WHERE ${statusCondSql})::int AS total,
+             COUNT(*) FILTER (WHERE fk.eff_is_active = TRUE)::int AS active_count,
+             COUNT(*) FILTER (WHERE fk.eff_is_active = FALSE)::int AS paused_count
+      FROM (
+        SELECT ${effActiveExprSql} AS eff_is_active FROM tracked_keywords tk ${wkFilterJoinSql}
+        LEFT JOIN LATERAL (
+          SELECT BOOL_OR(kfi_q.is_active) AS is_active FROM keyword_folder_items kfi_q
+          JOIN keyword_folders kf_q ON kf_q.id = kfi_q.folder_id WHERE kfi_q.keyword_id = tk.id ${cfgWsSql}
+        ) cfg_f ON TRUE
+        ${kwSearchWhereSql}
+      ) fk;
+    `;
+    total = Number(cntRow?.total || 0);
+    if (cntRow?.active_count != null) activeCount = Number(cntRow.active_count);
+    if (cntRow?.paused_count != null) pausedCount = Number(cntRow.paused_count);
+  }
+  const cleanKeywords = rawList.map((r) => {
+    const row = sanitizeKeywordSummaryRow(r);
+    if (row && typeof row === 'object') {
+      delete row._total_count;
+      delete row._active_count;
+      delete row._paused_count;
+      if (isSlim) {
+        if (typeof row.top_pin_title === 'string' && row.top_pin_title.length > 90) row.top_pin_title = row.top_pin_title.slice(0, 89) + '…';
+        row.metadata = {};
+        row.seo_breadcrumbs = [];
+      }
+    }
+    return row;
+  });
+  if (!includeMeta) return cleanKeywords;
+  return {
+    keywords: cleanKeywords,
+    total,
+    active_count: activeCount,
+    paused_count: pausedCount,
+    has_more: (off + cleanKeywords.length) < total
+  };
 }
 
 export function sanitizeSerpReadRow(p, { slimMetadata = false } = {}) {
@@ -197,6 +279,9 @@ export function sanitizeSerpReadRow(p, { slimMetadata = false } = {}) {
   for (const k of ['guest_rank_position', 'prev_guest_rank_position', 'last_known_guest_rank', 'rank_position', 'prev_rank_position', 'last_known_rank']) {
     p[k] = p[k] != null ? Number(p[k]) : null;
   }
+  for (const k of ['save_count', 'current_saves', 'repin_count', 'current_repins', 'comment_count', 'current_comments', 'share_count', 'current_shares', 'vacuum_opportunity_score', 'pin_age_days']) {
+    if (k in p) p[k] = toNullableNumber(p[k]);
+  }
   if (isDeleted) {
     p.daily_save_velocity = null;
     p.daily_repin_velocity = null;
@@ -204,8 +289,11 @@ export function sanitizeSerpReadRow(p, { slimMetadata = false } = {}) {
     p.delta_repins_24h = null;
     if ('calculated_daily_velocity' in p) p.calculated_daily_velocity = null;
   } else {
-    p.daily_save_velocity = p.daily_save_velocity != null ? Number(p.daily_save_velocity) : null;
-    p.daily_repin_velocity = p.daily_repin_velocity != null ? Number(p.daily_repin_velocity) : null;
+    p.daily_save_velocity = toNullableNumber(p.daily_save_velocity);
+    p.daily_repin_velocity = toNullableNumber(p.daily_repin_velocity);
+    if ('delta_saves_24h' in p) p.delta_saves_24h = toNullableNumber(p.delta_saves_24h);
+    if ('delta_repins_24h' in p) p.delta_repins_24h = toNullableNumber(p.delta_repins_24h);
+    if ('calculated_daily_velocity' in p) p.calculated_daily_velocity = toNullableNumber(p.calculated_daily_velocity);
   }
   p.serp_presence = p.serp_presence || (
     p.rank_position != null && p.guest_rank_position != null ? 'dual'

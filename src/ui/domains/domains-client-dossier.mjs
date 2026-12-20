@@ -57,16 +57,15 @@ export function getDomainsClientDossierMembers() {
             const activeFid = this.scopedFolderId || this.selectedFolderId || '';
             const folderParam = activeFid ? '&folder_id=' + encodeURIComponent(activeFid) : '';
             const apiUrl = '/api/domains/dossier?domain=' + encodeURIComponent(domain) + folderParam + (forceRefresh ? '&refresh=true' : '');
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(apiUrl, {
+            const res = await this.paeApiJson(apiUrl, {
               timeout: 28000,
               ...(forceRefresh ? { cache: 'no-store' } : {}),
               ...(signal ? { signal } : {})
             });
-            if (reqSeq !== this._dossierReqSeq || (signal && signal.aborted)) return;
-            const data = await res.json().catch(() => null);
-            if (reqSeq !== this._dossierReqSeq || (signal && signal.aborted)) return;
+            if (res.aborted || reqSeq !== this._dossierReqSeq || (signal && signal.aborted)) return;
+            const data = res.data;
             if (!res.ok || !data || data.success === false) {
-              throw new Error((data && (data.message || data.error)) || ('HTTP ' + res.status));
+              throw new Error((data && (data.message || data.error)) || res.error || ('HTTP ' + res.status));
             }
             if (data && typeof data === 'object') {
               this.hydrateDossierPinRefs(data);
@@ -74,6 +73,22 @@ export function getDomainsClientDossierMembers() {
               if (Array.isArray(data.accounts)) data.accounts = this.freezeRows(data.accounts);
               if (Array.isArray(data.keyword_monopoly)) data.keyword_monopoly = this.freezeRows(data.keyword_monopoly);
               if (Array.isArray(data.money_urls)) data.money_urls = this.freezeRows(data.money_urls);
+              const domKey = typeof this.normalizeWatchDomain === 'function' ? this.normalizeWatchDomain(domain) : domain;
+              if (domKey && (data.is_watchlisted === true || data.summary?.is_watchlisted === true)) {
+                const nextDomWl = new Set(this.watchlistDomains);
+                nextDomWl.add(domKey);
+                this.watchlistDomains = nextDomWl;
+              }
+              if (Array.isArray(data.accounts) && data.accounts.some((a) => a && a.is_watchlisted === true)) {
+                const nextCreatorWl = new Set(this.watchlistCreators);
+                for (const a of data.accounts) {
+                  if (a && a.is_watchlisted === true && a.username) {
+                    const ck = typeof this.normalizeWatchCreator === 'function' ? this.normalizeWatchCreator(a.username) : String(a.username).toLowerCase();
+                    if (ck) nextCreatorWl.add(ck);
+                  }
+                }
+                this.watchlistCreators = nextCreatorWl;
+              }
             }
             this.dossierData = data;
             if (this.isOrganicDomain(domain) && (!Array.isArray(data && data.money_urls) || data.money_urls.length === 0)) {
@@ -213,6 +228,12 @@ export function getDomainsClientDossierMembers() {
             if (window.location.pathname !== basePath) {
               window.history.pushState({ folderId: this.scopedFolderId }, '', basePath);
             }
+          }
+          if (!this._leaderboardLoadedOnce && typeof this.loadDomains === 'function') {
+            this.loadDomains();
+          }
+          if (!this.watchlistLoaded && typeof this.fetchWatchlist === 'function') {
+            this.fetchWatchlist();
           }
         },
 

@@ -21,7 +21,7 @@ function renderBoardKpiCard(title, valueExpr, subHtml) {
 
 function getDashboardBoardViewHtml() {
   const filterBtn = (key, label) =>
-    `<button type="button" @click="boardPinsFilter = '${key}'; boardPinsPage = 1" class="px-3 py-1 rounded-lg transition cursor-pointer" :class="boardPinsFilter === '${key}' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400'">${label}</button>`;
+    `<button type="button" @click="boardPinsFilter = '${key}'; boardPinsPage = 1; fetchBoardPinsPage()" class="px-3 py-1 rounded-lg transition cursor-pointer" :class="boardPinsFilter === '${key}' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400'">${label}</button>`;
   const viewBtn = (mode, label) =>
     `<button type="button" @click="boardPinsViewMode = '${mode}'" class="px-2.5 py-1 rounded-lg transition cursor-pointer" :class="boardPinsViewMode === '${mode}' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400'">${label}</button>`;
 
@@ -93,7 +93,7 @@ function getDashboardBoardViewHtml() {
           <div class="pae-th">Related Board Topics</div>
           <div class="flex flex-wrap gap-1.5">
             <template x-for="v in activeBoard.board_vase" :key="v.text || v">
-              <button type="button" @click="boardPinsSearch = (v.text || v)" class="pae-badge rounded-lg px-2.5 py-1 text-xs hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer" x-text="'#' + decodeText(v.text || v)"></button>
+              <button type="button" @click="boardPinsSearch = (v.text || v); boardPinsPage = 1; fetchBoardPinsPage()" class="pae-badge rounded-lg px-2.5 py-1 text-xs hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer" x-text="'#' + decodeText(v.text || v)"></button>
             </template>
           </div>
         </div>
@@ -101,7 +101,7 @@ function getDashboardBoardViewHtml() {
 
       <!-- 4 KPI Cards -->
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pae-num">
-        ${renderBoardKpiCard('Board Pins', '(activeBoard && activeBoard.pin_count ? activeBoard.pin_count : 0) || boardPinsTotal || boardPins.length || 0', `<div class="text-[11px] font-sans pae-muted" x-text="boardPins.length + ' indexed'"></div>`)}
+        ${renderBoardKpiCard('Board Pins', '(activeBoard && activeBoard.pin_count ? activeBoard.pin_count : 0) || boardPinsKpis?.indexed_pins || boardPinsTotal || boardPins.length || 0', `<div class="text-[11px] font-sans pae-muted" x-text="formatNumber(boardPinsKpis?.indexed_pins ?? boardPinsTotal ?? boardPins.length) + ' indexed'"></div>`)}
         ${renderBoardKpiCard('Total Saves', "boardTotalSaves != null ? formatNumber(boardTotalSaves) : '—'", '<div class="text-[11px] font-sans pae-muted">Cumulative saves</div>')}
         ${renderBoardKpiCard('High-Engagement Pins', 'formatNumber(boardWinningPinsCount)', '<div class="text-[11px] font-sans pae-muted">Top performers</div>')}
         ${renderBoardKpiCard('Product Pins', 'formatNumber(boardProductPinsCount)', '<div class="text-[11px] font-sans pae-muted">Shopping &amp; catalog</div>')}
@@ -118,9 +118,9 @@ function getDashboardBoardViewHtml() {
         <div class="flex flex-wrap items-center gap-2">
           <div class="relative">
             ${renderIcon('search', 'w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2')}
-            <input type="text" x-model="boardPinsSearch" aria-label="Search board pins" placeholder="Search title or domain..." class="pae-input h-9 w-48 sm:w-56 pl-8 pr-3" />
+            <input type="text" x-model="boardPinsSearch" @input.debounce.250ms="boardPinsPage = 1; fetchBoardPinsPage()" aria-label="Search board pins" placeholder="Search title or domain..." class="pae-input h-9 w-48 sm:w-56 pl-8 pr-3" />
           </div>
-          <select x-model="boardPinsSort" aria-label="Sort board pins" class="pae-input h-9 px-3 font-semibold cursor-pointer">
+          <select x-model="boardPinsSort" @change="boardPinsPage = 1; fetchBoardPinsPage()" aria-label="Sort board pins" class="pae-input h-9 px-3 font-semibold cursor-pointer">
             <option value="saves_desc">Most Saves</option>
             <option value="repins_desc">Most Repins</option>
             <option value="velocity">Highest Velocity</option>
@@ -207,14 +207,14 @@ function getDashboardBoardViewHtml() {
 
       ${renderPaginationBar({
         showExpr: '!isLoadingBoardPins && filteredBoardPins.length > 0',
-        summaryExpr: "'Showing ' + (((boardPinsPage - 1) * boardPinsPageSize) + 1) + '–' + Math.min(boardPinsPage * boardPinsPageSize, filteredBoardPins.length) + ' of ' + filteredBoardPins.length + ' pins'",
+        summaryExpr: "'Showing ' + (((boardPinsPage - 1) * boardPinsPageSize) + 1) + '–' + Math.min(boardPinsPage * boardPinsPageSize, _boardPinsServerPaged ? boardPinsTotal : filteredBoardPins.length) + ' of ' + formatNumber(_boardPinsServerPaged ? boardPinsTotal : filteredBoardPins.length) + ' pins'",
         pageExpr: 'boardPinsPage',
         totalPagesExpr: 'boardPinsTotalPages',
         pagePrefix: 'Page ',
-        prevClick: 'boardPinsPage = Math.max(1, boardPinsPage - 1)',
-        nextClick: 'boardPinsPage = boardPinsPage + 1',
+        prevClick: 'if (boardPinsPage > 1) { boardPinsPage--; fetchBoardPinsPage(); }',
+        nextClick: 'if (boardPinsPage < boardPinsTotalPages) { boardPinsPage++; fetchBoardPinsPage(); }',
         limitModel: 'boardPinsPageSize',
-        limitChange: 'boardPinsPage = 1',
+        limitChange: 'boardPinsPage = 1; fetchBoardPinsPage()',
         limitAriaLabel: 'Board pins rows per page',
         className: 'pae-card px-5 py-3'
       })}

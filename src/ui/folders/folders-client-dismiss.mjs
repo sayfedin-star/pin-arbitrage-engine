@@ -253,7 +253,7 @@ export function getFoldersClientPromotedMembers() {
                 this.promotedAdsPagination = { page: pg, page_size: ps, total_items: total, total_pages: Math.max(1, Math.ceil(total / ps)) };
               }
               const headerTotal = data.unfiltered_total != null ? Number(data.unfiltered_total) : (data.total != null ? Number(data.total) : items.length);
-              if (!f.activeOnly) {
+              if (data.unfiltered_total != null || !this.hasActivePromotedFilters()) {
                 this.promotedAdsTotal = headerTotal;
                 if (this.activeFolder) this.activeFolder = { ...this.activeFolder, promoted_ads_count: headerTotal };
               }
@@ -374,6 +374,11 @@ export function getFoldersClientPromotedMembers() {
             if (seenDiff !== 0) return seenDiff;
             return (a.best_slot != null ? Number(a.best_slot) : 9999) - (b.best_slot != null ? Number(b.best_slot) : 9999);
           });
+        },
+
+        hasActivePromotedFilters() {
+          const f = this.promotedAdsFilter || {};
+          return Boolean(String(f.q || '').trim() || (f.domain && f.domain !== 'all') || (f.keyword && f.keyword !== 'all') || f.activeOnly);
         },
 
         resetPromotedFilters() {

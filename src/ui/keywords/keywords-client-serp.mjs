@@ -13,6 +13,7 @@ export function getKeywordsClientSerpMembers() {
           this.totalDisplacedCountServer = 0; this.displacedOffset = 0;
           this.selectedPinIds = []; this.activeVisualTagFilter = ''; this.activeVisualTagPair = null;
           this.activeDomainFilter = ''; this.activeCreatorFilter = ''; this.trendsData = null; this.relatedInterestsData = null;
+          if (this._displacedFilterTimer) { clearTimeout(this._displacedFilterTimer); this._displacedFilterTimer = null; }
           this._resetPromotedState(); this._resetNewbornState();
           if (typeof this._resetTaxStudioState === 'function') this._resetTaxStudioState();
           this.closeHoverPreview(); this.closeAnnotationPopover();
@@ -82,7 +83,7 @@ export function getKeywordsClientSerpMembers() {
             const probeReq = typeof this._getReqGate === 'function' ? this._getReqGate('slugLookup').next() : { isCurrent: () => true, signal: null };
             try {
               const fetchOpts = probeReq.signal ? { signal: probeReq.signal } : undefined;
-              const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/serp-compare?slug=' + encodeURIComponent(clean)), fetchOpts);
+              const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/keywords/serp-compare?slug=' + encodeURIComponent(clean)), fetchOpts);
               if (!probeReq.isCurrent()) return;
               if (res.ok) {
                 const data = await res.json();
@@ -108,7 +109,7 @@ export function getKeywordsClientSerpMembers() {
           this._abortKeywordScopedGates(false);
           try {
             const fetchOpts = existingReq.signal ? { signal: existingReq.signal } : undefined;
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/serp-compare?slug=' + encodeURIComponent(clean)), fetchOpts);
+            const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/keywords/serp-compare?slug=' + encodeURIComponent(clean)), fetchOpts);
             if (!existingReq.isCurrent()) return;
             if (res.ok) {
               const data = await res.json();
@@ -163,7 +164,7 @@ export function getKeywordsClientSerpMembers() {
               let data = hasPreloaded ? opts.preloadedData : null;
               if (!data) {
                 const fetchOpts = req.signal ? { signal: req.signal } : undefined;
-                const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/serp-compare?keyword_id=' + encodeURIComponent(kw.id)), fetchOpts);
+                const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/keywords/serp-compare?keyword_id=' + encodeURIComponent(kw.id)), fetchOpts);
                 if (!req.isCurrent()) return;
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 data = await res.json();
@@ -249,13 +250,14 @@ export function getKeywordsClientSerpMembers() {
           this.isTrendsLoading = true;
           try {
             const country = this.appSettings?.default_country || 'US';
+            const kwId = this.selectedKeyword?.id || null;
             const url = force
               ? this.getApiUrl('/api/keywords/trends/refresh')
-              : this.getApiUrl('/api/keywords/trends?term=' + encodeURIComponent(clean) + '&country=' + encodeURIComponent(country));
-            const payload = { term: clean, country, keyword_id: this.selectedKeyword?.id || undefined, folder_id: this.activeFolderId || undefined };
+              : this.getApiUrl('/api/keywords/trends?term=' + encodeURIComponent(clean) + '&country=' + encodeURIComponent(country) + (kwId ? ('&keyword_id=' + encodeURIComponent(kwId)) : ''));
+            const payload = { term: clean, country, keyword_id: kwId || undefined, folder_id: this.activeFolderId || undefined };
             const opts = force ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } : {};
             if (req.signal) opts.signal = req.signal;
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(url, Object.keys(opts).length ? opts : undefined);
+            const res = await (window.PAE?.apiFetch || window.apiFetch)(url, Object.keys(opts).length ? opts : undefined);
             if (!req.isCurrent()) return;
             if (res.ok) {
               const data = await res.json();
@@ -275,11 +277,53 @@ export function getKeywordsClientSerpMembers() {
           }
         },
 
+        onSerpMatrixFilterChange({ debounce = false } = {}) {
+          this.pinPage = 1;
+          if (this.serpScope !== 'displaced' || !this.selectedKeyword?.id) return;
+          if (this._displacedFilterTimer) { clearTimeout(this._displacedFilterTimer); this._displacedFilterTimer = null; }
+          if (debounce) {
+            this._displacedFilterTimer = setTimeout(() => {
+              this._displacedFilterTimer = null;
+              if (this.serpScope === 'displaced' && this.selectedKeyword?.id) this.fetchDisplacedPins(this.selectedKeyword.id, { page: 1 });
+            }, 200);
+          } else {
+            this.fetchDisplacedPins(this.selectedKeyword.id, { page: 1 });
+          }
+        },
+
+        hasActiveSerpMatrixFilters() {
+          return Boolean(
+            String(this.pinSearch || '').trim()
+            || (this.formatFilter && this.formatFilter !== 'ALL')
+            || this.activeVisualTagFilter
+            || this.activeVisualTagPair
+            || this.activeDomainFilter
+            || this.activeCreatorFilter
+            || (this.serpScope === 'displaced' && this.displacedFilter && this.displacedFilter !== 'all')
+          );
+        },
+
+        resetSerpMatrixFilters() {
+          if (this._displacedFilterTimer) { clearTimeout(this._displacedFilterTimer); this._displacedFilterTimer = null; }
+          this.pinSearch = '';
+          this.formatFilter = 'ALL';
+          this.activeVisualTagFilter = '';
+          this.activeVisualTagPair = null;
+          this.activeDomainFilter = '';
+          this.activeCreatorFilter = '';
+          if (this.serpScope === 'displaced') this.displacedFilter = 'all';
+          this.pinPage = 1;
+          if (this.serpScope === 'displaced' && this.selectedKeyword?.id) {
+            this.fetchDisplacedPins(this.selectedKeyword.id, { page: 1 });
+          }
+        },
+
         async fetchDisplacedPins(keywordId = null, optsOrAppend = false) {
           const id = keywordId || this.selectedKeyword?.id;
           if (!id) return;
           const isObj = typeof optsOrAppend === 'object' && optsOrAppend !== null;
           const append = isObj ? Boolean(optsOrAppend.append) : Boolean(optsOrAppend);
+          const steppedBack = isObj ? Boolean(optsOrAppend._steppedBack) : false;
           const page = isObj && optsOrAppend.page != null ? Math.max(1, Number(optsOrAppend.page) || 1) : Math.max(1, Number(this.pinPage) || 1);
           const lim = typeof this.effectivePinPageSize === 'number' ? this.effectivePinPageSize : 10;
           const filter = ['all', 'resolved', 'unresolved'].includes(String(this.displacedFilter || '').toLowerCase()) ? String(this.displacedFilter).toLowerCase() : 'all';
@@ -289,24 +333,43 @@ export function getKeywordsClientSerpMembers() {
           try {
             const offset = append ? this.displacedOffset : ((page - 1) * lim);
             const opts = req.signal ? { signal: req.signal } : undefined;
-            const qs = 'keyword_id=' + encodeURIComponent(id) + '&filter=' + encodeURIComponent(filter) + '&limit=' + encodeURIComponent(lim) + '&offset=' + encodeURIComponent(offset);
-            const res = await (window.safeApiFetch || window.apiFetch || window.PAE?.apiFetch)(this.getApiUrl('/api/keywords/displaced?' + qs), opts);
+            const qp = new URLSearchParams({ keyword_id: String(id), filter, limit: String(lim), offset: String(offset) });
+            const cleanQ = String(this.pinSearch || '').trim();
+            if (cleanQ) qp.set('q', cleanQ);
+            if (this.formatFilter && this.formatFilter !== 'ALL') qp.set('format', String(this.formatFilter));
+            if (this.pinSort) qp.set('sort', String(this.pinSort));
+            const tagParam = this.activeVisualTagPair?.tagA && this.activeVisualTagPair?.tagB
+              ? [this.activeVisualTagPair.tagA, this.activeVisualTagPair.tagB, ...(this.activeVisualTagPair.extraTags || [])].filter(Boolean).join('|')
+              : String(this.activeVisualTagFilter || '').trim();
+            if (tagParam) qp.set('tag', tagParam);
+            if (this.activeDomainFilter) qp.set('domain', String(this.activeDomainFilter).trim());
+            if (this.activeCreatorFilter) qp.set('creator', String(this.activeCreatorFilter).trim());
+            const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/keywords/displaced?' + qp.toString()), opts);
             if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(id)) return;
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();
             if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(id)) return;
             const fr = (a) => (typeof this._freezeRows === 'function' ? this._freezeRows(a) : a);
             const batch = Array.isArray(data?.pins) ? data.pins : (Array.isArray(data?.displaced_pins) ? data.displaced_pins : []);
+            const srvTotal = Number(data?.total ?? data?.total_count ?? batch.length);
+            if (!append && !steppedBack && typeof this.paeStepBackIfEmptyPage === 'function') {
+              const step = this.paeStepBackIfEmptyPage({ itemsLength: batch.length, total: srvTotal, page, pageSize: lim });
+              if (step?.shouldRetry) {
+                this.pinPage = step.nextPage;
+                return await this.fetchDisplacedPins(id, { page: step.nextPage, _steppedBack: true });
+              }
+            }
             const marked = batch.map(p => this._normalizePinRecord(p, { is_displaced: true }));
             if (append) {
               const seen = new Set(this.displacedPins.map(p => String(p.pin_id || ('sig:' + p.image_signature))));
               this.displacedPins = fr([...this.displacedPins, ...marked.filter(p => !seen.has(String(p.pin_id || ('sig:' + p.image_signature))))]);
             } else {
               this.displacedPins = fr(marked);
+              if (srvTotal === 0) this.pinPage = 1;
             }
             this.displacedLoadedFromVaultApi = !append;
             this.displacedOffset = offset + marked.length;
-            this.totalDisplacedCountServer = Number(data?.total ?? data?.total_count ?? marked.length);
+            this.totalDisplacedCountServer = srvTotal;
             this.displacedAllTotal = Number(data?.all_total ?? this.totalDisplacedCountServer);
             this.displacedResolvedTotal = Number(data?.resolved_total ?? this.displacedResolvedTotal);
             this.displacedUnresolvedTotal = Number(data?.displaced_unresolved_total ?? data?.unresolved_total ?? this.displacedUnresolvedTotal);

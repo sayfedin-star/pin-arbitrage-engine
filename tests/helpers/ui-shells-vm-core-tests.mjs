@@ -368,11 +368,6 @@ export async function runCoreShellAndPaletteVmTests() {
     if (u.startsWith('/api/folders/8/creators')) {
       return new Response(JSON.stringify({ creators: [{ id: 80, username: 'f8', is_linked: true, is_watchlisted: true, watchlist_id: 99, watchlist_sweep_mode: 'full_sweep', watchlist_is_paused: false }] }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
-    return new Response(JSON.stringify({ folders: [], items: [], competitors: [], overview: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
-  };
-  dashWin.apiFetch = async (url) => {
-    const u = String(url);
-    dashFetchUrls.push(u);
     if (u.startsWith('/api/creators/all-pins')) {
       pinsCalls += 1;
       if (pinsCalls === 1) {
@@ -382,8 +377,9 @@ export async function runCoreShellAndPaletteVmTests() {
       }
       return new Response(JSON.stringify({ pins: [{ pin_id: 'fresh' }], total: 1 }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
-    return dashWin.safeApiFetch(url);
+    return new Response(JSON.stringify({ folders: [], items: [], competitors: [], overview: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
   };
+  dashWin.apiFetch = dashWin.safeApiFetch;
   dashApp.$watch = () => {};
   await dashApp.initDashboard();
   await new Promise((r) => setTimeout(r, 20));

@@ -9,6 +9,7 @@ import { createHttpError } from '../../http/security-and-response.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { invalidateWorkspaceMutation } from '../workspaces/workspace-invalidation.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { toNullableNumber } from '../../lib/validators.mjs';
 import {
   normalizeExternalDomain,
   canonicalExternalDomainSql
@@ -142,6 +143,9 @@ export async function listFolderPinnedDomains(sql, folderId, { workspaceId = nul
     row && typeof row === 'object'
       ? {
           ...row,
+          total_pins: toNullableNumber(row.total_pins),
+          total_saves: toNullableNumber(row.total_saves),
+          age_years: toNullableNumber(row.age_years),
           avg_velocity: normalizeRollupVelocity(row.avg_velocity),
           notes: row.notes != null ? decodeHtmlEntities(row.notes) : row.notes
         }

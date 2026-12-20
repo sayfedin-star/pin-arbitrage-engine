@@ -8,6 +8,7 @@
 
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { normalizePinterestUsername, decodeHtmlEntities, isValidCreatorHandle } from '../../domain/normalizers.mjs';
+import { toNullableNumber } from '../../lib/validators.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { sanitizeHttpUrl, sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
 import { runInTx } from '../../db/client.mjs';
@@ -155,6 +156,9 @@ export async function listFolderCreators(sql, folderId, { workspaceId = null, ve
     const isHydrated = r.last_synced_at != null;
     return {
       ...r,
+      monthly_reach: toNullableNumber(r.monthly_reach),
+      profile_views: toNullableNumber(r.profile_views),
+      follower_count: toNullableNumber(r.follower_count),
       total_pins: isHydrated && r.total_pins != null ? Number(r.total_pins) : null,
       total_boards: isHydrated && r.total_boards != null ? Number(r.total_boards) : null,
       profile_status: profStatus,
