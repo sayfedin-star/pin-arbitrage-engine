@@ -128,7 +128,7 @@ jobs:
   # STAGE 1: Sharded Newborn Discovery / Watchlist Poll Fleet (Up to 20 Workers)
   # ============================================================================
   hunter-fleet:
-    name: Newborn Worker · ${{ matrix.label || format('Run #{0} Shard {1}/{2}', matrix.run_id, matrix.worker_index, matrix.worker_total) }}
+    name: "Newborn Worker · ${{ matrix.label || format('Run #{0} Shard {1}/{2}', matrix.run_id, matrix.worker_index, matrix.worker_total) }}"
     needs: [dispatch]
     if: needs.dispatch.outputs.task_count != '0'
     runs-on: ubuntu-latest

@@ -40,15 +40,16 @@ const TEST_KEY_HEX = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789
 const TEST_PREV_KEY_HEX = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
 const GH_ENV = { GITHUB_PAT: 'ghp_pg16_batch1_test_tok', GITHUB_REPOSITORY: 'owner/pae', GITHUB_REF: 'main' };
 
+const ROLLBACK_SENTINEL = new Error('__pg16_batch1_rollback__');
+
 async function withRolledBackTx(sql, fn) {
-  const ROLLBACK = Symbol('ROLLBACK');
   try {
     await sql.begin(async (tx) => {
       await fn(tx);
-      throw ROLLBACK;
+      throw ROLLBACK_SENTINEL;
     });
   } catch (err) {
-    if (err !== ROLLBACK) throw err;
+    if (err !== ROLLBACK_SENTINEL) throw err;
   }
 }
 
@@ -189,11 +190,11 @@ export async function runBatch1CookiePoolAndWorkItemsPg16Tests(sql, databaseUrl)
       VALUES (${ws.id}, ${folder.id}, 'b1 oak decor', 'GB', 4, 1, 'ready') RETURNING id;
     `;
     await tx`
-      INSERT INTO public.newborn_cluster_keywords (cluster_id, workspace_id, keyword, slug, metadata) VALUES
-        (${cl.id}, ${ws.id}, 'b1 oak table', 'b1-oak-table', '{}'::jsonb),
-        (${cl.id}, ${ws.id}, 'b1 oak bench', 'b1-oak-bench', '{}'::jsonb),
-        (${cl.id}, ${ws.id}, 'b1 oak shelf', 'b1-oak-shelf', '{}'::jsonb),
-        (${cl.id}, ${ws.id}, 'b1 oak stool', 'b1-oak-stool', '{}'::jsonb);
+      INSERT INTO public.newborn_cluster_keywords (cluster_id, workspace_id, normalized_keyword, keyword, slug, metadata) VALUES
+        (${cl.id}, ${ws.id}, 'b1 oak table', 'b1 oak table', 'b1-oak-table', '{}'::jsonb),
+        (${cl.id}, ${ws.id}, 'b1 oak bench', 'b1 oak bench', 'b1-oak-bench', '{}'::jsonb),
+        (${cl.id}, ${ws.id}, 'b1 oak shelf', 'b1 oak shelf', 'b1-oak-shelf', '{}'::jsonb),
+        (${cl.id}, ${ws.id}, 'b1 oak stool', 'b1 oak stool', 'b1-oak-stool', '{}'::jsonb);
     `;
     await tx`
       INSERT INTO public.pinterest_interest_taxonomy (country, slug, mapped, interest_id, expires_at) VALUES
@@ -207,8 +208,8 @@ export async function runBatch1CookiePoolAndWorkItemsPg16Tests(sql, databaseUrl)
 
     const [kw] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES ('b1 oak table', 'b1-oak-table') RETURNING id;`;
     await tx`
-      INSERT INTO public.keyword_expansions (workspace_id, cluster_id, seed_term, expanded_term, source)
-      VALUES (${ws.id}, ${cl.id}, 'b1 oak table', 'b1 oak table rustic', 'guided_search');
+      INSERT INTO public.keyword_expansions (workspace_id, cluster_id, seed_term, expanded_term, source_type)
+      VALUES (${ws.id}, ${cl.id}, 'b1 oak table', 'b1 oak table rustic', 'serp_capsule');
     `;
     const link1 = await linkKeywordExpansionsOnIntakeTx(tx, { workspaceId: ws.id, folderId: folder.id, clusterId: cl.id, registeredKeywords: [{ id: kw.id, keyword: 'b1 oak table' }] });
     const link2 = await linkKeywordExpansionsOnIntakeTx(tx, { workspaceId: ws.id, folderId: folder.id, clusterId: cl.id, registeredKeywords: [{ id: kw.id, keyword: 'b1 oak table' }] });

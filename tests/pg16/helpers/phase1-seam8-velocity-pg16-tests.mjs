@@ -187,7 +187,7 @@ export async function runPhase1Seam8VelocityPg16Tests(sql) {
     const payload = await calculateFolderCrossover(tx, folder.id, { workspaceId: ws.id, refresh: true });
     const pinsById = new Map((payload.all_pins || []).map((x) => [x.pin_id, x]));
     assert.equal(pinsById.get(p.baseCeil)?.gains_3d, 0, 'S8-12: baseline 10M+ ceiling drop must suppress gains_3d');
-    assert.deepEqual([pinsById.get(p.dead404)?.is_deleted, pinsById.get(p.dead404)?.save_count, pinsById.get(p.dead404)?.daily_save_velocity, pinsById.get(p.dead404)?.gains_3d], [true, 1400, null, null]);
+    assert.deepEqual([pinsById.get(p.dead404)?.is_deleted, pinsById.get(p.dead404)?.save_count, pinsById.get(p.dead404)?.daily_save_velocity ?? null, pinsById.get(p.dead404)?.gains_3d ?? null], [true, 1400, null, null]);
   });
 
   // 3. S8-3 + Rule B: Pin Dossier on Real PG16

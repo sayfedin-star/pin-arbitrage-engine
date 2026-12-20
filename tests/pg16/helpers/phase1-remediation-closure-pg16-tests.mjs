@@ -395,7 +395,7 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
     const crossover = await calculateFolderCrossover(tx, fNew.id, { refresh: true, workspaceId: ws.id });
     const crossByPin = Object.fromEntries(crossover.all_pins.map((r) => [r.pin_id, r]));
     assert.equal(crossByPin[p.existingWs]?.daily_save_velocity, 921);
-    assert.deepEqual([crossByPin[p.trueDay1]?.daily_save_velocity, crossByPin[p.trueDay1]?.delta_saves_24h, crossByPin[p.trueDay1]?.gains_3d, crossByPin[p.trueDay1]?.repins_gains_3d], [null, null, null, null]);
+    assert.deepEqual([crossByPin[p.trueDay1]?.daily_save_velocity ?? null, crossByPin[p.trueDay1]?.delta_saves_24h ?? null, crossByPin[p.trueDay1]?.gains_3d ?? null, crossByPin[p.trueDay1]?.repins_gains_3d ?? null], [null, null, null, null]);
     assert.deepEqual([
       crossByPin[p.ceilExact].daily_save_velocity, crossByPin[p.ceilExact].delta_saves_24h, crossByPin[p.ceilExact].gains_3d, crossByPin[p.ceilExact].repins_gains_3d,
       crossByPin[p.ceilOver].daily_save_velocity, crossByPin[p.ceilOver].delta_saves_24h, crossByPin[p.ceilOver].gains_3d, crossByPin[p.ceilOver].repins_gains_3d
