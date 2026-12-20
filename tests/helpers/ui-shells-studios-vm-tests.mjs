@@ -65,6 +65,8 @@ export async function runRemainingStudiosVmTests(_shellWin) {
   assert.equal(kwApp.settingsApplyGlobal, undefined);
   kwApp.activeFolderId = 999;
   await kwApp.fetchFolders();
+  assert.equal(kwApp.folders.length, 1);
+  assert.equal(kwApp.folders[0].id, 13);
   assert.equal(kwApp.activeFolder, null);
   await kwApp.downloadHdAsset('javascript:alert(1)', '12345');
   assert.equal(createdAnchors.length, 0);

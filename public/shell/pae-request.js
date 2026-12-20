@@ -206,6 +206,7 @@
       if (csrfToken) attachHeaderIfMissing(opts, 'x-csrf-token', csrfToken);
     }
 
+    if (typeof win.fetch !== 'function') throw new TypeError('win.fetch is not a function');
     var reqEpoch = workspaceEpoch;
     var cancelGroup = composeSignals([callerSignal, getWorkspaceEpochSignal()]);
     var cancelSig = cancelGroup.signal;
@@ -317,11 +318,16 @@
   }
 
   function resolveTransportFetcher() {
-    if (typeof win.safeApiFetch === 'function' && win.safeApiFetch !== safeApiFetch) return win.safeApiFetch;
-    if (typeof win.apiFetch === 'function' && win.apiFetch !== safeApiFetch) return win.apiFetch;
-    if (typeof win.safeApiFetch === 'function') return win.safeApiFetch;
-    if (typeof win.apiFetch === 'function') return win.apiFetch;
+    if (typeof win.safeApiFetch === 'function' && win.safeApiFetch !== safeApiFetch && win.safeApiFetch !== dispatchApiFetch) return win.safeApiFetch;
+    if (typeof win.apiFetch === 'function' && win.apiFetch !== safeApiFetch && win.apiFetch !== dispatchApiFetch) return win.apiFetch;
+    if (typeof win.safeApiFetch === 'function' && win.safeApiFetch !== dispatchApiFetch) return win.safeApiFetch;
+    if (typeof win.apiFetch === 'function' && win.apiFetch !== dispatchApiFetch) return win.apiFetch;
     return safeApiFetch;
+  }
+
+  function dispatchApiFetch(url, options) {
+    var fn = resolveTransportFetcher();
+    return fn === safeApiFetch ? safeApiFetch(url, options) : fn(url, options);
   }
 
   async function requestJson(url, options) {
@@ -386,7 +392,7 @@
   }
 
   win.PAE = Object.assign({}, win.PAE || {}, {
-    apiFetch: safeApiFetch,
+    apiFetch: dispatchApiFetch,
     safeApiFetch: safeApiFetch,
     requestJson: requestJson,
     apiJson: apiJson,
@@ -395,5 +401,5 @@
     notifyWorkspaceSwitch: notifyWorkspaceSwitch
   });
   if (!win.safeApiFetch) win.safeApiFetch = safeApiFetch;
-  if (!win.apiFetch) win.apiFetch = safeApiFetch;
+  if (!win.apiFetch) win.apiFetch = dispatchApiFetch;
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this));
