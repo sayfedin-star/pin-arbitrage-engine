@@ -9,8 +9,6 @@ import { sanitizeForJsonb } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import { stampAutomationRunTimestamp } from './settings.mjs';
-import { buildRelatedPinsStatus } from '../workspaces/context.mjs';
 import { mergeCampaignPinGraphRules } from '../related-pins/rule-evaluator.mjs';
 import { autoEnrollCreatorTrackedPinsBatch } from '../creators/tracked-pins-repo.mjs';
 import { evaluatePinAutoRules, buildNewbornCrossoverMatrix } from './intelligence.mjs';
@@ -51,7 +49,6 @@ export async function finalizeHarvestPipeline(ctx) {
   let creatorTrackedEnrolledCount = Number(persistedSummary?.creatorTrackedEnrolledCount || 0);
   let autoPromotedCount = Number(persistedSummary?.autoPromotedCount || 0);
   const mergedGraphRules = mergeCampaignPinGraphRules(wsSettings?.pin_graph_rules || {}, folderPinGraphRules);
-  const relatedPinsStatus = buildRelatedPinsStatus(mergedGraphRules, { enabledOverride: false });
 
   if (!alreadyPersisted) {
     if (sql && typeof sql === 'function' && persistedCandidates.length > 0) {
@@ -160,7 +157,7 @@ export async function finalizeHarvestPipeline(ctx) {
     ...(isBudgetTimeout ? { partial_timeout: true, keywords_completed: keywordsCompleted, keywords_remaining: keywordsRemaining } : {}),
     salvaged_pins_count: salvagedPinsCount,
     creator_tracked_enrolled_count: creatorTrackedEnrolledCount,
-    related_pins_status: relatedPinsStatus,
+    pin_graph_rules: mergedGraphRules,
     ...(Object.keys(surfaceDiagnostics).length > 0 ? { surface_diagnostics: surfaceDiagnostics } : {}),
     applied_filters: { max_age_days: maxAge, min_repin_count: minRepinsGate, min_save_count: minSavesGate, resolve_root_pin: resolveRootPin }
   });
@@ -211,10 +208,6 @@ export async function finalizeHarvestPipeline(ctx) {
       });
       shardTelemetryPersisted = true;
     } else if (!isShardMode) {
-      await stampAutomationRunTimestamp(sql, 'discovery', new Date(nowMs).toISOString(), { workspaceId: wid }).catch((dbErr) => {
-        console.error('[newborn/harvester] stampAutomationRunTimestamp DB error:', redactSecrets(dbErr?.message || String(dbErr)));
-        throw dbErr;
-      });
       if (runRowId !== null) {
         await sql`
           UPDATE newborn_runs
@@ -283,7 +276,7 @@ export async function finalizeHarvestPipeline(ctx) {
     surfaces_executed: uniqueSurfacesExecuted,
     snowball_hops_executed: state.snowballHopsExecuted,
     idea_page: state.runIdeaPage,
-    related_pins_status: relatedPinsStatus,
+    pin_graph_rules: mergedGraphRules,
     funnel: summaryFunnel,
     stats: {
       scrolled_pins: funnel.scrolled_pins,

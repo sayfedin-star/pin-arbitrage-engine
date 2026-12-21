@@ -6,8 +6,11 @@
  */
 
 import { parseStrictPositiveInt as parsePositiveWorkspaceId } from '../../src/lib/validators.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { buildZoneARelatedModulesHeaders } from '../../src/core/pinterest/client-transport.mjs';
 import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
+import { loadWorkspaceCookiePool } from '../../src/modules/workspaces/cookie-pool.mjs';
+import { createShardCookiePoolSession } from '../../src/modules/workspaces/auth-session-guard.mjs';
 import { upsertCandidateGraphEdges } from '../../src/modules/related-pins/graph-writer.mjs';
 import { upsertKeywordExpansionsBatch } from '../../src/modules/keywords/expansion-engine.mjs';
 import { createZoneASeedAuthState } from './cluster-intel-http.mjs';
@@ -98,8 +101,33 @@ async function persistPinGraphCapsulesToExpansions(sql, sqlWithRetry, { seed, pi
   return totalUpserted;
 }
 
+function resolveEffectiveShardIndex(explicitIndex, env = process.env) {
+  for (const raw of [explicitIndex, env?.WORKER_INDEX, env?.SHARD_INDEX]) {
+    if (raw === null || raw === undefined || raw === '') continue;
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= 0) return n;
+  }
+  const shardNum = Number(env?.SHARD_NUMBER);
+  if (Number.isInteger(shardNum) && shardNum >= 1) return shardNum - 1;
+  return 0;
+}
+
+function getOrCreateCookieAuthState({ sql, workspaceId, cookieId = null, cookieSource = '', authState = null, authStateByWorkspace = null }) {
+  if (authState) return authState;
+  const cacheKey = cookieId !== null ? `${workspaceId}:${cookieId}` : workspaceId;
+  if (authStateByWorkspace instanceof Map) {
+    const existing = authStateByWorkspace.get(cacheKey);
+    if (existing) return existing;
+    const created = createZoneASeedAuthState({ sql, workspaceId, cookieId, cookieSource });
+    authStateByWorkspace.set(cacheKey, created);
+    return created;
+  }
+  return createZoneASeedAuthState({ sql, workspaceId, cookieId, cookieSource });
+}
+
 /**
- * Crawl seed pin candidates graph across up to configured paginated bookmarks.
+ * Crawl seed pin candidates graph across up to configured paginated bookmarks
+ * using shard-distributed multi-cookie pool failover (`createShardCookiePoolSession`).
  */
 export async function crawlSeed(sql, seed, {
   signal = null,
@@ -108,6 +136,8 @@ export async function crawlSeed(sql, seed, {
   noRetrySql,
   authState = null,
   authStateByWorkspace = null,
+  poolSessionByWorkspace = null,
+  shardIndex = null,
   fetchImpl = undefined,
   skipDelay = false,
   skipEnrich = false,
@@ -131,62 +161,122 @@ export async function crawlSeed(sql, seed, {
   if (seedWorkspaceId === null) {
     throw new RangeError(`crawlSeed requires a valid positive integer workspace_id for seed ${pinId}; refusing to default to workspace 1.`);
   }
-  const wsBundle = await getWorkspaceSettingsBundle(sql, seedWorkspaceId, { includeCookieEnc: true, env });
+  const wsBundle = await getWorkspaceSettingsBundle(sql, seedWorkspaceId, { includeCookieEnc: false, env });
   const workspacePinGraphRules = wsBundle?.wsSettings?.pin_graph_rules || null;
   const maxPages = resolveSeedCrawlMaxPages(seed, env?.MAX_PAGES, workspacePinGraphRules);
-  const resolvedCookieInfo = wsBundle?.resolvedCookie || { rawCookie: '', source: '' };
-  const engineMode = await resolveSeedEngineMode(
-    sql,
-    seed,
-    seedWorkspaceId,
-    env,
-    workspacePinGraphRules
-  );
-  let seedAuthState = authState;
-  if (!seedAuthState && authStateByWorkspace instanceof Map) {
-    seedAuthState = authStateByWorkspace.get(seedWorkspaceId) || null;
-    if (!seedAuthState) {
-      seedAuthState = createZoneASeedAuthState({
-        sql,
-        workspaceId: seedWorkspaceId,
-        cookieSource: resolvedCookieInfo?.source || ''
-      });
-      authStateByWorkspace.set(seedWorkspaceId, seedAuthState);
-    }
-  } else if (!seedAuthState) {
-    seedAuthState = createZoneASeedAuthState({
+  const engineMode = await resolveSeedEngineMode(sql, seed, seedWorkspaceId, env, workspacePinGraphRules);
+  const effectiveShardIndex = resolveEffectiveShardIndex(shardIndex, env);
+
+  // Phase 1.6 P0-1: `guest_only_discovery` is strictly Discovery-scoped and never strips Vault cookies here.
+  let poolSession = (poolSessionByWorkspace instanceof Map) ? (poolSessionByWorkspace.get(seedWorkspaceId) || null) : null;
+  let ownsLocalPoolSession = false;
+  if (!poolSession) {
+    const pool = await loadWorkspaceCookiePool(sql, seedWorkspaceId, { env, enabledOnly: true });
+    poolSession = createShardCookiePoolSession({
       sql,
       workspaceId: seedWorkspaceId,
-      cookieSource: resolvedCookieInfo?.source || ''
+      cookies: pool.cookies,
+      shardIndex: effectiveShardIndex
     });
+    if (poolSessionByWorkspace instanceof Map) {
+      poolSessionByWorkspace.set(seedWorkspaceId, poolSession);
+    } else {
+      ownsLocalPoolSession = true;
+    }
   }
-  const { headers: baseHeaders, guestHeaders, usedAuthCookie } = buildZoneARelatedModulesHeaders({
-    pinId,
-    rawCookie: seedAuthState.degraded ? '' : (resolvedCookieInfo?.rawCookie || '')
-  });
-  console.log(`[*] Related Pins Engine Routing (ws=${seedWorkspaceId}, mode=${engineMode}): ${usedAuthCookie ? 'Zone-A Authenticated (_auth=1)' : 'Guest Fallback (Zero-Cookie)'}`);
 
-  const crawlPagesResult = await crawlSeedRelatedPages({
-    sql,
-    workspaceId: seedWorkspaceId,
-    cookieSource: resolvedCookieInfo?.source || '',
-    leaseMode,
-    leaseOptions,
-    pinId,
-    engineMode,
-    maxPages,
-    baseHeaders,
-    guestHeaders,
-    usedAuthCookie,
-    seedAuthState,
-    signal,
-    dispatcher,
-    fetchImpl,
-    skipDelay,
-    env
-  });
-  const { candidatesMap, guidedSearchCapsulesMap, totalPagesFetched = 0 } = crawlPagesResult;
-  let { authoritativeCandidateCounts } = crawlPagesResult;
+  let crawlPagesResult = null;
+  let finalSeedAuthState = null;
+  let guestHeaders = buildZoneARelatedModulesHeaders({ pinId, rawCookie: '' }).guestHeaders;
+
+  const runPagesWithCookie = async ({ rawCookie = '', cookieId = null, cookieSource = '' }) => {
+    const slotAuthState = getOrCreateCookieAuthState({
+      sql, workspaceId: seedWorkspaceId, cookieId, cookieSource, authState, authStateByWorkspace
+    });
+    const headerBundle = buildZoneARelatedModulesHeaders({
+      pinId,
+      rawCookie: slotAuthState.degraded ? '' : rawCookie
+    });
+    guestHeaders = headerBundle.guestHeaders;
+    console.log(`[*] Related Pins Engine Routing (ws=${seedWorkspaceId}, shard=${effectiveShardIndex}, cookie=${cookieId ?? 'guest'}, mode=${engineMode}): ${headerBundle.usedAuthCookie ? 'Zone-A Authenticated (_auth=1)' : 'Guest Fallback (Zero-Cookie)'}`);
+    const res = await crawlSeedRelatedPages({
+      sql,
+      workspaceId: seedWorkspaceId,
+      cookieId,
+      cookieSource,
+      leaseMode,
+      leaseOptions,
+      pinId,
+      engineMode,
+      maxPages,
+      baseHeaders: headerBundle.headers,
+      guestHeaders: headerBundle.guestHeaders,
+      usedAuthCookie: headerBundle.usedAuthCookie,
+      seedAuthState: slotAuthState,
+      signal,
+      dispatcher,
+      fetchImpl,
+      skipDelay,
+      env
+    });
+    return { res, slotAuthState };
+  };
+
+  try {
+    if (poolSession.size > 0 && !authState?.degraded) {
+      const failoverOut = await poolSession.runWithCookieFailover(async (sel) => {
+        const { res, slotAuthState } = await runPagesWithCookie({
+          rawCookie: sel.cookie,
+          cookieId: sel.cookieId,
+          cookieSource: sel.cookieSource
+        });
+        if (sel.slot) {
+          if (slotAuthState.degraded) {
+            sel.slot.expired = true;
+            sel.slot.expiredReason = slotAuthState.degradedReason || 'AUTH_EXPIRED';
+          }
+          if (slotAuthState.cooldownUntilMs > sel.slot.cooldownUntilMs) {
+            sel.slot.cooldownUntilMs = slotAuthState.cooldownUntilMs;
+          }
+        }
+        const slotBlocked = Boolean(slotAuthState.degraded || slotAuthState.cooldownUntilMs > Date.now());
+        const missedSeoAuth = (engineMode === 'seo_pure' || engineMode === 'both')
+          && slotBlocked
+          && poolSession.size > 1
+          && !(Array.isArray(res.enginesUsed) && res.enginesUsed.includes('related_pin_feed'));
+        const shouldFailover = !signal?.aborted && slotBlocked && (res.totalPagesFetched === 0 || missedSeoAuth);
+        return { failover: shouldFailover, res, slotAuthState };
+      }, { allowSleepWhenAllCooling: true, signal });
+
+      if (failoverOut.ok && failoverOut.result?.res) {
+        crawlPagesResult = failoverOut.result.res;
+        finalSeedAuthState = failoverOut.result.slotAuthState;
+      } else if (failoverOut.lastResult?.res?.totalPagesFetched > 0) {
+        crawlPagesResult = failoverOut.lastResult.res;
+        finalSeedAuthState = failoverOut.lastResult.slotAuthState;
+      }
+    }
+
+    if (!crawlPagesResult && !signal?.aborted) {
+      const guestRun = await runPagesWithCookie({ rawCookie: '', cookieId: null, cookieSource: '' });
+      crawlPagesResult = guestRun.res;
+      finalSeedAuthState = guestRun.slotAuthState;
+    }
+  } finally {
+    if (ownsLocalPoolSession && poolSession) {
+      await poolSession.flushTelemetry().catch((err) => {
+        if (isFatalPgSqlError(err)) throw err;
+      });
+    }
+  }
+
+  const seedAuthState = finalSeedAuthState;
+  const { candidatesMap, guidedSearchCapsulesMap, totalPagesFetched = 0 } = crawlPagesResult || {
+    candidatesMap: new Map(),
+    guidedSearchCapsulesMap: new Map(),
+    totalPagesFetched: 0
+  };
+  let { authoritativeCandidateCounts } = crawlPagesResult || { authoritativeCandidateCounts: null };
 
   const allCandidates = Array.from(candidatesMap.values());
   const totalCandidates = allCandidates.length;

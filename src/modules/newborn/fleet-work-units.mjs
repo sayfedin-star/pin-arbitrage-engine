@@ -9,6 +9,7 @@
  * 3. Option B retires legacy `snowball_pins` / `related_pin_snowball` shard planning (0 phantom runners).
  */
 
+import { applyCookieAwareShardCap } from '../workspaces/cookie-pool.mjs';
 import {
   MAX_FLEET_SHARDS,
   isPlainObject,
@@ -16,7 +17,6 @@ import {
   foldWorkspaceTargetsIntoFleetOverrides,
   resolveSurfaceActivity,
   resolveDynamicNewbornTargetShards,
-  applyCookieAwareShardCap,
   estimateNewbornPinWorkload,
   buildMultiDimensionalSurfaceUnits,
   buildSeedAssetUnits
@@ -57,6 +57,7 @@ export function planNewbornFleetShards({
   seedBoards = [],
   settingsOverrides = null,
   workspaceSettings = null,
+  cookiePoolSummary = null,
   requestedShards = null,
   maxShards = MAX_FLEET_SHARDS
 } = {}) {
@@ -84,6 +85,7 @@ export function planNewbornFleetShards({
   const clampedRequested = applyCookieAwareShardCap({
     plannedShards: rawClampedRequested,
     workspaceSettings,
+    cookiePoolSummary,
     settingsOverrides: effectiveOverrides
   });
 

@@ -139,18 +139,49 @@ function parseSafePoolMax(raw, fallback) {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
 }
 
+const NON_SHARD_CI_APP_RE = /(?:consolidat|mainten|retention|migrat|rollup|finaliz|dispatch|plan|pg16-test)/i;
+const SHARD_CI_APP_RE = /(?:velocity|crawler|worker|shard|cluster-intelligence|domain-enrich|creator-profile-metrics|taxonomy-harvester|newborn)/i;
+
+function isCiShardWorkerConnection({ isCi, applicationName, maxConnections, env }) {
+  if (!isCi) return false;
+  if (NON_SHARD_CI_APP_RE.test(applicationName)) return false;
+  if (maxConnections === 1) return true;
+  const workerTotal = Number(env?.WORKER_TOTAL ?? env?.SHARD_TOTAL ?? 0);
+  if (Number.isFinite(workerTotal) && workerTotal > 1) return true;
+  if (env?.WORKER_INDEX !== undefined && String(env.WORKER_INDEX).trim() !== '') return true;
+  if (env?.SHARD_NUMBER !== undefined && String(env.SHARD_NUMBER).trim() !== '') return true;
+  return SHARD_CI_APP_RE.test(applicationName);
+}
+
+function resolveOptionalConnParam(optVal, envVal, fallback) {
+  if (optVal !== undefined && optVal !== null && String(optVal).trim() !== '') {
+    return String(optVal).trim();
+  }
+  if (envVal !== undefined && envVal !== null && String(envVal).trim() !== '') {
+    return String(envVal).trim();
+  }
+  return fallback;
+}
+
 export function buildPostgresClientOptions(cleanDsn, options = {}) {
-  const isCi = typeof process !== 'undefined' && Boolean(process.env?.GITHUB_ACTIONS);
+  const procEnv = typeof process !== 'undefined' ? (process.env || {}) : {};
+  const isCi = Boolean(procEnv.GITHUB_ACTIONS);
   const defaultMax = isCi ? 3 : 15;
   const requestedMax = options.max !== undefined
     ? parseSafePoolMax(options.max, defaultMax)
-    : parseSafePoolMax(typeof process !== 'undefined' ? process.env?.PG_POOL_MAX : undefined, defaultMax);
+    : parseSafePoolMax(procEnv.PG_POOL_MAX, defaultMax);
   // Cap GITHUB_ACTIONS pool size to 3-4 connections
   const maxConnections = isCi ? Math.max(1, Math.min(requestedMax, 4)) : Math.max(1, requestedMax);
   const defaultStatementTimeoutMs = isCi ? 45000 : 15000;
   const resolvedStatementTimeoutMs = Number(options.connection?.statement_timeout ?? defaultStatementTimeoutMs);
   const defaultIdleInTxTimeoutMs = Math.max(isCi ? 60000 : 30000, resolvedStatementTimeoutMs);
   const resolvedApplicationName = resolveApplicationName(options);
+  const isShardWorker = isCiShardWorkerConnection({
+    isCi,
+    applicationName: resolvedApplicationName,
+    maxConnections,
+    env: procEnv
+  });
 
   let maxLifetimeOption;
   if (typeof options.max_lifetime === 'function') {
@@ -164,13 +195,17 @@ export function buildPostgresClientOptions(cleanDsn, options = {}) {
       : 0;
   }
 
-  const rawJitOpt = options.connection?.jit;
-  const rawJitEnv = typeof process !== 'undefined' ? process.env?.PG_JIT : undefined;
-  const resolvedJit = (rawJitOpt !== undefined && rawJitOpt !== null && String(rawJitOpt).trim() !== '')
-    ? String(rawJitOpt).trim()
-    : ((rawJitEnv !== undefined && rawJitEnv !== null && String(rawJitEnv).trim() !== '')
-      ? String(rawJitEnv).trim()
-      : 'off');
+  const resolvedJit = resolveOptionalConnParam(options.connection?.jit, procEnv.PG_JIT, 'off');
+  const resolvedWorkMem = resolveOptionalConnParam(
+    options.connection?.work_mem,
+    procEnv.PG_WORK_MEM,
+    isShardWorker ? '16MB' : '64MB'
+  );
+  const resolvedMaxParallelWorkers = resolveOptionalConnParam(
+    options.connection?.max_parallel_workers_per_gather,
+    procEnv.PG_MAX_PARALLEL_WORKERS_PER_GATHER,
+    isShardWorker ? '0' : '2'
+  );
 
   const resolvedSsl = resolveSqlSslOption(cleanDsn, options);
   return {
@@ -185,6 +220,8 @@ export function buildPostgresClientOptions(cleanDsn, options = {}) {
       ...(options.connection || {}),
       TimeZone: String(options.connection?.TimeZone ?? options.connection?.timezone ?? 'UTC'),
       jit: resolvedJit,
+      work_mem: resolvedWorkMem,
+      max_parallel_workers_per_gather: resolvedMaxParallelWorkers,
       application_name: resolvedApplicationName,
       statement_timeout: resolvedStatementTimeoutMs,
       idle_in_transaction_session_timeout: Number(

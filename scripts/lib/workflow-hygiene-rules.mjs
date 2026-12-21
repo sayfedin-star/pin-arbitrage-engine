@@ -8,7 +8,14 @@
 
 export const EXPECTED_WORKFLOWS = Object.freeze([
   'ci.yml', 'crawler-pipeline.yml', 'creator-profile-metrics.yml', 'domain-intelligence.yml',
-  'keyword-intelligence-velocity.yml', 'newborn-hunter.yml', 'related-pins-crawler.yml', 'taxonomy-harvester.yml'
+  'keyword-intelligence-velocity.yml', 'newborn-hunter.yml', 'overnight-orchestrator.yml',
+  'related-pins-crawler.yml', 'taxonomy-harvester.yml'
+]);
+
+export const WORKER_WORKFLOWS = Object.freeze([
+  'crawler-pipeline.yml', 'creator-profile-metrics.yml', 'domain-intelligence.yml',
+  'keyword-intelligence-velocity.yml', 'newborn-hunter.yml', 'related-pins-crawler.yml',
+  'taxonomy-harvester.yml'
 ]);
 
 export const ALLOWED_COOKIE_SECRET_JOBS = Object.freeze({
@@ -18,37 +25,29 @@ export const ALLOWED_COOKIE_SECRET_JOBS = Object.freeze({
   'domain-intelligence.yml': new Set(),
   'keyword-intelligence-velocity.yml': new Set(['phase1a-serp']),
   'newborn-hunter.yml': new Set(['hunter-fleet']),
+  'overnight-orchestrator.yml': new Set(['daily-pulse']),
   'related-pins-crawler.yml': new Set(['crawl-seeds']),
   'taxonomy-harvester.yml': new Set()
 });
 
 export const STAGE0_TIMEOUT_JOBS = Object.freeze({
-  'crawler-pipeline.yml': 'dispatch',
-  'creator-profile-metrics.yml': 'plan-metrics',
-  'domain-intelligence.yml': 'plan-domains',
-  'keyword-intelligence-velocity.yml': 'dispatch',
-  'newborn-hunter.yml': 'dispatch',
-  'related-pins-crawler.yml': 'check-seeds',
+  'crawler-pipeline.yml': 'dispatch', 'creator-profile-metrics.yml': 'plan-metrics',
+  'domain-intelligence.yml': 'plan-domains', 'keyword-intelligence-velocity.yml': 'dispatch',
+  'newborn-hunter.yml': 'dispatch', 'related-pins-crawler.yml': 'check-seeds',
   'taxonomy-harvester.yml': 'plan-fleet'
 });
 
 export const STAGE1_SHARD_JOBS = Object.freeze({
-  'crawler-pipeline.yml': new Set(['crawl-fleet']),
-  'creator-profile-metrics.yml': new Set(['sync-metrics']),
-  'domain-intelligence.yml': new Set(['enrich-domains']),
-  'keyword-intelligence-velocity.yml': new Set(['phase1a-serp', 'phase1b-velocity']),
-  'newborn-hunter.yml': new Set(['hunter-fleet']),
-  'related-pins-crawler.yml': new Set(['crawl-seeds', 'enrich-candidates']),
+  'crawler-pipeline.yml': new Set(['crawl-fleet']), 'creator-profile-metrics.yml': new Set(['sync-metrics']),
+  'domain-intelligence.yml': new Set(['enrich-domains']), 'keyword-intelligence-velocity.yml': new Set(['phase1a-serp', 'phase1b-velocity']),
+  'newborn-hunter.yml': new Set(['hunter-fleet']), 'related-pins-crawler.yml': new Set(['crawl-seeds', 'enrich-candidates']),
   'taxonomy-harvester.yml': new Set(['harvest-shard'])
 });
 
 export const DB_COOLDOWN_30M_JOBS = Object.freeze({
-  'crawler-pipeline.yml': new Set(['consolidate']),
-  'domain-intelligence.yml': new Set(['rollup-and-notify']),
-  'keyword-intelligence-velocity.yml': new Set(['consolidate']),
-  'newborn-hunter.yml': new Set(['consolidate']),
-  'related-pins-crawler.yml': new Set(['plan-enrich', 'consolidate']),
-  'taxonomy-harvester.yml': new Set(['finalize-and-notify'])
+  'crawler-pipeline.yml': new Set(['consolidate']), 'domain-intelligence.yml': new Set(['rollup-and-notify']),
+  'keyword-intelligence-velocity.yml': new Set(['consolidate']), 'newborn-hunter.yml': new Set(['consolidate']),
+  'related-pins-crawler.yml': new Set(['plan-enrich', 'consolidate']), 'taxonomy-harvester.yml': new Set(['finalize-and-notify'])
 });
 
 export const HARDCODED_MACHINE_ID_RE = /\bm_agq2t32m5xv5joj67rqoze5h4u\b/;
@@ -66,6 +65,13 @@ export const LEGACY_SETUP_ACTION_RE = /\.\/\.github\/actions\/setup-instabox-db\
 export const BUN_LOCK_REF_RE = /\bbun\.lockb?\b/i;
 export const MANUAL_PID_CLEANUP_RE = /\/tmp\/pae-cloudflared\.pid|pkill\s+-f\s+["']?cloudflared access tcp/;
 export const INLINE_CLOUDFLARED_INSTALL_RE = /cloudflared-linux-amd64\.deb|dpkg\s+-i\s+\/tmp\/cloudflared\.deb|~\/\.cache\/cloudflared/;
+export const SECRETS_INHERIT_RE = /^\s*secrets:\s*['"]?inherit['"]?\s*(?:#.*)?$/m;
+const REUSABLE_WORKFLOW_USES_RE = /^\s*uses:\s*['"]?\.\/\.github\/workflows\/[a-zA-Z0-9._-]+\.ya?ml['"]?\s*(?:#.*)?$/m;
+export const GITHUB_WORKFLOW_EXPR_RE = /\bgithub\.workflow\b/;
+
+export function isReusableCallerJob(headerLines) {
+  return REUSABLE_WORKFLOW_USES_RE.test((headerLines || []).join('\n'));
+}
 
 function stripYamlTrailingComment(raw) {
   const str = String(raw || '');
@@ -332,5 +338,70 @@ export function checkCiWorkflow(jobs, fullText, errors, { strictHardening = fals
   }
   if (!/EXPECTED_COMMIT_SHA:.*inputs\.mode\s*==\s*'deploy_and_verify'/.test(step5)) {
     errors.push('ci.yml: Step 5 EXPECTED_COMMIT_SHA must bind github.sha on both push and deploy_and_verify dispatch.');
+  }
+}
+
+const OVERNIGHT_CALLER_STAGES = Object.freeze([
+  ['daily-pulse', './.github/workflows/keyword-intelligence-velocity.yml'],
+  ['phase1b-pass2', './.github/workflows/keyword-intelligence-velocity.yml'],
+  ['creator-sync', './.github/workflows/crawler-pipeline.yml'],
+  ['taxonomy-harvester', './.github/workflows/taxonomy-harvester.yml'],
+  ['creator-profile-metrics', './.github/workflows/creator-profile-metrics.yml'],
+  ['domain-intelligence', './.github/workflows/domain-intelligence.yml']
+]);
+
+export function checkOvernightOrchestratorWorkflow(jobs, fullText, errors) {
+  const txt = String(fullText || '');
+  const lines = txt.split('\n');
+  const jobsIdx = lines.findIndex((l) => /^jobs:\s*(?:#.*)?$/.test(l));
+  const headerLines = jobsIdx === -1 ? lines : lines.slice(0, jobsIdx);
+  if (!hasScheduleTrigger(txt) || !/cron:\s*['"]?17 1 \* \* \*['"]?/.test(txt)) {
+    errors.push("overnight-orchestrator.yml: must declare single off-peak schedule cron '17 1 * * *'.");
+  }
+  if (!hasYamlKeyInSection(headerLines, 0, 'concurrency', 'group', /^['"]?overnight-turbo-train['"]?$/) || !hasYamlKeyInSection(headerLines, 0, 'concurrency', 'cancel-in-progress', /^false$/)) {
+    errors.push('overnight-orchestrator.yml: concurrency must use static group "overnight-turbo-train" with cancel-in-progress: false.');
+  }
+  for (const [jobId, targetWf] of OVERNIGHT_CALLER_STAGES) {
+    const jLines = jobs.get(jobId);
+    if (!jLines) { errors.push(`overnight-orchestrator.yml: missing required stage job "${jobId}".`); continue; }
+    if (!jLines.join('\n').includes(`uses: ${targetWf}`)) errors.push(`overnight-orchestrator.yml [job:${jobId}]: must call ${targetWf}.`);
+    if (!hasYamlKeyInSection(jLines, 4, 'with', 'trigger_source', /^['"]?overnight['"]?$/)) {
+      errors.push(`overnight-orchestrator.yml [job:${jobId}]: must pass explicit trigger_source: 'overnight'.`);
+    }
+  }
+  for (const jobId of ['phase1b-pass2', 'creator-sync', 'taxonomy-harvester', 'creator-profile-metrics', 'domain-intelligence', 'maintenance-retention', 'kickoff-tail']) {
+    const jLines = jobs.get(jobId);
+    if (!jLines) continue;
+    const { headerLines: jHead } = splitJobSteps(jLines);
+    if (!collectMultilineKeyEntries(jHead, new Set(['if'])).some((e) => /always\(\)\s*&&\s*!cancelled\(\)/.test(e.value))) {
+      errors.push(`overnight-orchestrator.yml [job:${jobId}]: downstream stage must declare if: always() && !cancelled().`);
+    }
+  }
+  const p2Lines = jobs.get('phase1b-pass2') || [];
+  if (p2Lines.length > 0 && (!p2Lines.join('\n').includes("needs.daily-pulse.outputs.needs_resume == 'true'") || !hasYamlKeyInSection(p2Lines, 4, 'with', 'enable_serp_harvest', /^['"]?false['"]?$/))) {
+    errors.push("overnight-orchestrator.yml [job:phase1b-pass2]: must gate on needs.daily-pulse.outputs.needs_resume == 'true' and set enable_serp_harvest: 'false'.");
+  }
+  const csLines = jobs.get('creator-sync') || [];
+  if (csLines.length > 0 && !hasYamlKeyInSection(csLines, 4, 'with', 'force_refresh', /^['"]?false['"]?$/)) {
+    errors.push("overnight-orchestrator.yml [job:creator-sync]: must pass explicit force_refresh: false.");
+  }
+  const maintLines = jobs.get('maintenance-retention');
+  if (!maintLines) errors.push('overnight-orchestrator.yml: missing Stage 6 inline job "maintenance-retention".');
+  else {
+    const { headerLines: mHead } = splitJobSteps(maintLines);
+    const mTm = Number(mHead.join('\n').match(/^\s*timeout-minutes:\s*(\d+)\s*(?:#.*)?$/m)?.[1] || 0);
+    if (!hasYamlKeyInSection(mHead, 4, 'env', 'PG_POOL_MAX', /^['"]?4['"]?$/)) errors.push("overnight-orchestrator.yml [job:maintenance-retention]: must set PG_POOL_MAX: '4'.");
+    if (mTm < 20) errors.push(`overnight-orchestrator.yml [job:maintenance-retention]: timeout-minutes must be >= 20 (got ${mTm || 'unset'}).`);
+    if (!/node scripts\/maintenance-retention\.mjs/.test(maintLines.join('\n'))) errors.push('overnight-orchestrator.yml [job:maintenance-retention]: must invoke node scripts/maintenance-retention.mjs.');
+  }
+  const tailLines = jobs.get('kickoff-tail');
+  if (!tailLines) errors.push('overnight-orchestrator.yml: missing Stage 7 inline job "kickoff-tail".');
+  else {
+    const tTxt = tailLines.join('\n');
+    if (!/^\s*runs-on:\s*ubuntu-slim\s*(?:#.*)?$/m.test(tTxt)) errors.push('overnight-orchestrator.yml [job:kickoff-tail]: must use runs-on: ubuntu-slim.');
+    if (SETUP_PAE_NODE_ACTION_RE.test(tTxt)) errors.push('overnight-orchestrator.yml [job:kickoff-tail]: ubuntu-slim kickoff job must not invoke setup-pae-node.');
+    if (!NOTIFY_FANOUT_ACTION_RE.test(tTxt) || !tTxt.includes('/api/overnight/tail-drain/start') || !tTxt.includes('overnight_tail')) {
+      errors.push("overnight-orchestrator.yml [job:kickoff-tail]: must invoke notify-fanout against /api/overnight/tail-drain/start with trigger_source/source 'overnight_tail'.");
+    }
   }
 }

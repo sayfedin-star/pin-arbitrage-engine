@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 
 import { createSqlClient, runInTx, runInSavepoint, jsonbParam } from '../../../src/db/client.mjs';
-import { resolveWorkspaceRawCookie, resolveActivePinterestCookie } from '../../../src/modules/workspaces/context.mjs';
+import { listWorkspaceCookies, resolveActivePinterestCookie } from '../../../src/modules/workspaces/context.mjs';
 
 export async function runPg16JsonbAndCookieErrorTests(sql) {
   assert.equal(jsonbParam(sql, null), null);
@@ -73,22 +73,22 @@ export async function runPg16JsonbAndCookieErrorTests(sql) {
   assert.equal(probe.s_pin_val, '900000000000000001');
   assert.equal(probe.s_nul_val, 'abcdef', 'NUL byte must be stripped before PG16 JSONB bind');
 
-  // Verify resolveWorkspaceRawCookie & resolveActivePinterestCookie rethrow real PG16 errors without WS1 env/runtime fallback
+  // Verify listWorkspaceCookies & resolveActivePinterestCookie rethrow real PG16 errors without WS1 env/runtime fallback
   await runInTx(sql, async (tx) => {
     await tx`SET LOCAL search_path = pg_temp;`;
-    let rawThrewInside = false;
+    let listThrewInside = false;
     await assert.rejects(
-      () => runInSavepoint(tx, 'raw_cookie_pg_err', async (spTx) => {
+      () => runInSavepoint(tx, 'list_cookie_pg_err', async (spTx) => {
         try {
-          await resolveWorkspaceRawCookie(spTx, 1);
+          await listWorkspaceCookies(spTx, 1);
         } catch (err) {
-          rawThrewInside = String(err?.code || '') === '42P01';
+          listThrewInside = String(err?.code || '') === '42P01';
           throw err;
         }
       }),
       (err) => String(err?.code || '') === '42P01'
     );
-    assert.equal(rawThrewInside, true, 'resolveWorkspaceRawCookie must rethrow real PG16 error');
+    assert.equal(listThrewInside, true, 'listWorkspaceCookies must rethrow real PG16 error');
 
     let activeThrewInside = false;
     await assert.rejects(

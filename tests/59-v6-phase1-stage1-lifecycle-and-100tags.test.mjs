@@ -395,7 +395,7 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
         { watchlist_sweep_interval_days: 15 },
         { extraction_targets: { search: { enabled: true, target_pins: 9999 } } },
         { pin_graph_rules: { max_pages: 999 } },
-        { qualification: { max_age_days: 0 } }
+        { max_pin_age_days: 0 }
       ]) {
         const badRes = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: AUTH_HDR, payload: badPayload });
         assert.equal(badRes.statusCode, 400, `Expected 400 for ${JSON.stringify(badPayload)}, got ${badRes.statusCode}: ${badRes.body}`);
@@ -415,10 +415,10 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
       assert.deepEqual([dbRow.extraction_targets.taxonomy_refresh_days, dbRow.extraction_targets.empty_annotation_retry_days, dbRow.extraction_targets.default_capsule_mode, dbRow.extraction_targets.search.target_pins, dbRow.extraction_targets.boards.max_boards_per_keyword], [14, 10, 'raw_capsule', 600, 8]);
       assert.deepEqual([dbRow.pin_graph_rules.min_saves, dbRow.pin_graph_rules.min_repins, dbRow.pin_graph_rules.linkless_only, dbRow.pin_graph_rules.max_pages, dbRow.pin_graph_rules.match_mode], [500, 2500, true, 45, 'all']);
 
-      // 2) Partial PATCH /api/workspaces/settings with qualification + discovery aliases -> updates without clobbering sibling nested objects
+      // 2) Partial PATCH /api/workspaces/settings with canonical keys -> updates without clobbering sibling nested objects
       const rAlias = await app.inject({
         method: 'PATCH', url: '/api/workspaces/settings', headers: AUTH_HDR,
-        payload: { qualification: { max_age_days: 180, min_save_count: 9_250_000 }, discovery: { related_engine_mode: 'both' } }
+        payload: { max_pin_age_days: 180, min_save_count: 9_250_000, pin_graph_rules: { engine_mode: 'both' } }
       });
       assert.equal(rAlias.statusCode, 200, rAlias.body);
       assertNoSecretLeak(rAlias.body);
@@ -426,13 +426,14 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
       assert.deepEqual([dbRow.extraction_targets.taxonomy_refresh_days, dbRow.extraction_targets.empty_annotation_retry_days, dbRow.extraction_targets.default_capsule_mode], [14, 10, 'raw_capsule']);
       assert.deepEqual([dbRow.pin_graph_rules.min_saves, dbRow.pin_graph_rules.min_repins, dbRow.pin_graph_rules.linkless_only, 'auto_trigger_enabled' in dbRow.pin_graph_rules, dbRow.pin_graph_rules.max_pages, dbRow.pin_graph_rules.seed_dedup_days], [500, 2500, true, false, 45, 21]);
 
-      // 3) Canonical GET /api/workspaces/settings omits duplicate static catalogs, returns schedule, cookie_status & zero secrets
+      // 3) Canonical lean GET /api/workspaces/settings returns strictly 5 keys, cookie_status & zero secrets
       const rGet = await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: AUTH_HDR });
       assert.equal(rGet.statusCode, 200, rGet.body);
       assertNoSecretLeak(rGet.body);
       const body = rGet.json();
-      assert.deepEqual([body.settings.max_pin_age_days, body.settings.min_save_count, body.pin_graph_rules.engine_mode, body.pin_graph_rules.min_saves], [180, 9_250_000, 'both', 500]);
-      assert.ok(body.schedule && typeof body.schedule.auto_track_enabled === 'boolean' && typeof body.schedule.cadence === 'string');
+      assert.deepEqual(Object.keys(body).sort(), ['cookie_status', 'settings', 'success', 'workspace_id', 'zone_a_guard']);
+      assert.deepEqual([body.settings.max_pin_age_days, body.settings.min_save_count, body.settings.pin_graph_rules.engine_mode, body.settings.pin_graph_rules.min_saves], [180, 9_250_000, 'both', 500]);
+      assert.equal('schedule' in body, false);
       assert.deepEqual([body.cookie_status.has_cookie, body.cookie_status.preview, body.cookie_status.cookie_health], [true, '[CONFIGURED]', 'valid']);
       for (const dropped of ['surfaces_catalog', 'valid_upload_provenance', 'l1_interests_catalog', 'supported_trend_types', 'supported_countries']) {
         assert.equal(dropped in body, false, `Static catalog ${dropped} must be served from /assets/js/catalogs.js only`);

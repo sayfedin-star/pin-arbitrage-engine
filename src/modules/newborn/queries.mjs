@@ -11,15 +11,12 @@ import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
   SURFACES_CATALOG,
   OFFICIAL_L1_INTERESTS,
-  getNewbornSettings,
-  evaluateAutomationSchedule,
   getNewbornCookieStatus
 } from './settings.mjs';
 import { computeNextNewbornRehuntAt } from './settings-schedule.mjs';
 import { buildNewbornCrossoverMatrix } from './intelligence.mjs';
 import {
   assertFolderInWorkspace,
-  buildRelatedPinsStatus,
   getWorkspaceSettingsBundle
 } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
@@ -139,7 +136,7 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
     : Promise.resolve([]);
 
   const [bundle, statsRows, recentRuns, topCandidates, nextSchedRows] = await Promise.all([
-    getWorkspaceSettingsBundle(sql, wid, { includeNewborn: true, includeCookieEnc, env }),
+    getWorkspaceSettingsBundle(sql, wid, { includeNewborn: false, includeCookieEnc, env }),
     statsPromise,
     includeHighlights ? fetchRecentRuns() : Promise.resolve([]),
     topCandidatesPromise,
@@ -150,19 +147,15 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
     })
   ]);
   const wsSettings = bundle.wsSettings;
-  const [settings, cookieStatus] = await Promise.all([
-    getNewbornSettings(sql, { workspaceId: wid, preloadedRow: bundle.newbornSettings }),
-    getNewbornCookieStatus(sql, env, {
-      workspaceId: wid,
-      resolvedCookie: bundle.resolvedCookie,
-      wsSettings,
-      cookiePoolSummary: bundle.cookiePoolSummary,
-      metadataOnly: !includeCookieEnc
-    })
-  ]);
+  const cookieStatus = await getNewbornCookieStatus(sql, env, {
+    workspaceId: wid,
+    resolvedCookie: bundle.resolvedCookie,
+    wsSettings,
+    cookiePoolSummary: bundle.cookiePoolSummary,
+    metadataOnly: !includeCookieEnc
+  });
 
   const counts = statsRows?.[0] || {};
-  const schedule = evaluateAutomationSchedule(settings);
   const defaultNextRehuntAt = computeNextNewbornRehuntAt({
     cadenceDays: wsSettings?.default_newborn_cadence_days ?? 10
   });
@@ -189,11 +182,10 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
     },
     cookie_status: cookieStatus,
     automation_schedule: {
-      ...schedule,
       next_rehunt_at: realNextRehuntAt,
       default_next_rehunt_at: defaultNextRehuntAt
     },
-    related_pins_status: buildRelatedPinsStatus(wsSettings?.pin_graph_rules),
+    pin_graph_rules: wsSettings?.pin_graph_rules || null,
     surfaces_catalog: SURFACES_CATALOG,
     l1_interests_catalog: OFFICIAL_L1_INTERESTS,
     crossover_highlights: crossoverHighlights,

@@ -381,10 +381,10 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
     await assert.rejects(() => getScopedTaxonomyIntelligence(pg42Sql, { scope: 'campaign', folderId: 12, workspaceId: 1 }), { code: '42P01' });
     await assert.rejects(() => createFolder(pg42Sql, { name: 'New Camp', workspaceId: 1, newborn_crawl_enabled: false }), { code: '42P01' });
 
-    const vm = makeFoldersRig(async () => okJson({ settings: { extraction_targets: { taxonomy_refresh_days: 14 } } })).appInstance;
-    assert.deepEqual([vm.workspaceSettingsDefaults.default_taxonomy_refresh_days, vm.getEffectiveTaxonomyRefreshDays(), vm.formatTaxonomyRefreshLabel(null), vm.formatTaxonomyRefreshLabel(0)], [7, 7, 'Every 7d', 'Manual']);
+    const vm = makeFoldersRig(async () => okJson({ settings: { taxonomy_refresh_days: 14 } })).appInstance;
+    assert.deepEqual([vm.workspaceSettingsDefaults.taxonomy_refresh_days, vm.getEffectiveTaxonomyRefreshDays(), vm.formatTaxonomyRefreshLabel(null), vm.formatTaxonomyRefreshLabel(0)], [7, 7, 'Every 7d', 'Manual']);
     await vm.fetchWorkspaceSettingsDefaults();
-    assert.equal(vm.workspaceSettingsDefaults.default_taxonomy_refresh_days, 14);
+    assert.equal(vm.workspaceSettingsDefaults.taxonomy_refresh_days, 14);
 
     // P1-2: buildTaxonomyEntrySummary honors has_explicit_volume for 0 vs null
     assert.equal(buildTaxonomyEntrySummary('unverified-zero', { mapped: true, interest_id: '701', search_volume: 0, internal_search_count: 0 }).search_volume, null);

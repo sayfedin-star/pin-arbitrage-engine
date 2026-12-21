@@ -277,7 +277,7 @@ export async function runPhase4BContractRegressions() {
   );
   assert.equal(nb.buildSparklinePoints(['bad', Infinity, 5]).includes('NaN'), false);
 
-  // 5. Settings: forwards raw default_serp_top_n (no silent client clamp; server enforces strict 400) & re-hydrates response
+  // 5. Settings: Option C1 strict client validation blocks out-of-range default_serp_top_n BEFORE PATCH, then valid PATCH re-hydrates response
   let patchedSettingsBody = null;
   const setRig = instantiateStudioWithShell({
     shellCode: PAE_SHELL_TEXT,
@@ -288,14 +288,18 @@ export async function runPhase4BContractRegressions() {
     fetchImpl: async (url, opts = {}) => {
       if (String(url) === '/api/workspaces/settings' && String(opts.method || '').toUpperCase() === 'PATCH') {
         patchedSettingsBody = JSON.parse(opts.body);
-        return okJson({ success: true, settings: { default_serp_top_n: 50, watchlist_sweep_interval_days: 30, execution_mode: 'fleet' } });
+        return okJson({ success: true, settings: { default_serp_top_n: 50, watchlist_sweep_interval_days: 30 } });
       }
       return okJson({ success: true, settings: {} });
     }
   });
   setRig.appInstance.form.default_serp_top_n = 999;
   await setRig.appInstance.saveSettings();
-  assert.equal(patchedSettingsBody?.default_serp_top_n, 999, 'saveSettings must send raw default_serp_top_n without silent client clamp');
+  assert.equal(patchedSettingsBody, null, 'Option C1 client validation must block out-of-range 999 before PATCH');
+  assert.equal(setRig.appInstance.form.default_serp_top_n, 999, 'Invalid input must not be silently clamped');
+  setRig.appInstance.form.default_serp_top_n = 45;
+  await setRig.appInstance.saveSettings();
+  assert.equal(patchedSettingsBody?.default_serp_top_n, 45, 'Valid saveSettings must PATCH default_serp_top_n=45');
   assert.equal(setRig.appInstance.form.default_serp_top_n, 50, 'saveSettings must re-hydrate backend values');
   assert.equal(setRig.appInstance.deleteWorkspace, undefined, 'Dead deleteWorkspace alias must be purged');
 }

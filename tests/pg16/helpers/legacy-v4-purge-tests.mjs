@@ -156,8 +156,13 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   // 3. Exact ci.yml Job 3 Step B: runMigrations() atomically purges 100% of V4 & rebuilds pure 44-table V6
   assert.deepEqual(
     CANONICAL_V6_MIGRATIONS.map((m) => [m.version, m.name]),
-    [['001', 'clean_schema'], ['002', 'cookie_pool_and_work_items'], ['003', 'hub_stats_retention_and_storage_hygiene']],
-    'CANONICAL_V6_MIGRATIONS must dynamically discover strictly 001 + 002 + 003'
+    [
+      ['001', 'clean_schema'],
+      ['002', 'cookie_pool_and_work_items'],
+      ['003', 'hub_stats_retention_and_storage_hygiene'],
+      ['004', 'settings_ssot_and_autovacuum']
+    ],
+    'CANONICAL_V6_MIGRATIONS must dynamically discover strictly 001 + 002 + 003 + 004'
   );
   assert.deepEqual(getCanonicalV6Migrations(), CANONICAL_V6_MIGRATIONS);
   const purgePass = await runMigrations({ sqlClient: sql });
@@ -223,7 +228,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   assert.equal(rootCol?.column_name, 'root_pin_id', 'universal_master_pins.root_pin_id column must exist');
 
   const [ws1] = await sql`
-    SELECT w.id, w.slug, w.is_default, ws.execution_mode, ws.auth_max_concurrent_shards_per_cookie
+    SELECT w.id, w.slug, w.is_default, ws.auth_max_concurrent_shards_per_cookie, ws.retention_days
     FROM public.workspaces w
     JOIN public.workspace_settings ws ON ws.workspace_id = w.id
     WHERE w.id = 1;
@@ -231,8 +236,8 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   assert.equal(Number(ws1?.id), 1);
   assert.equal(ws1?.slug, 'default');
   assert.equal(ws1?.is_default, true);
-  assert.equal(ws1?.execution_mode, 'fleet');
   assert.equal(Number(ws1?.auth_max_concurrent_shards_per_cookie), 4);
+  assert.equal(Number(ws1?.retention_days), 95);
 
   // 5. Re-running migrate.mjs a second time must be a fast idempotent no-op
   const noopPass = await runMigrations({ sqlClient: sql });

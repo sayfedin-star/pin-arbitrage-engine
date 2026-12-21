@@ -13,7 +13,6 @@ import { MAX_INTAKE_KEYWORDS, INTAKE_BATCH_RETENTION_DAYS, MAX_INTAKE_BATCHES_PE
 import { batchRegisterKeywords } from '../src/modules/keywords/keyword-batch-registration.mjs';
 import { stampWorkspaceKeywordsIntakeBatch } from '../src/modules/keywords/intake-rollback.mjs';
 import { executeIntakeSerpAndFleetDispatch } from '../src/modules/keywords/intake-dispatch.mjs';
-import { buildRelatedPinsStatus } from '../src/modules/workspaces/context.mjs';
 import { planNewbornFleetShards, resolveShardAssignmentForWorker } from '../src/modules/newborn/fleet-work-units.mjs';
 import { getKeywordsIntakeModalHtml } from '../src/ui/keywords/keywords-intake-modal.mjs';
 import { getKeywordsClientIntakeMembers } from '../src/ui/keywords/keywords-client-intake.mjs';
@@ -131,10 +130,6 @@ function makeGhFetchRouter({ kwStatus = 204, newbornStatus = 204 } = {}) {
 describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', () => {
   it('1. enforces 1..500 intake cap, default pipeline flags, and pre-flight 503 before DB mutations', async () => {
     assert.deepEqual([MAX_INTAKE_KEYWORDS, INTAKE_BATCH_RETENTION_DAYS, MAX_INTAKE_BATCHES_PER_ROW], [500, 7, 16]);
-    const rpDef = buildRelatedPinsStatus({});
-    const rpEnabled = buildRelatedPinsStatus({}, { enabledOverride: true });
-    assert.deepEqual([rpDef.enabled, 'auto_trigger_enabled' in rpDef, rpDef.match_mode], [false, false, 'all']);
-    assert.deepEqual([rpEnabled.enabled, 'auto_trigger_enabled' in rpEnabled, rpEnabled.match_mode], [true, false, 'all']);
 
     const sqlNoTok = createIntakeMockSql();
     const appNoTok = await createPooledTestApp({ sql: sqlNoTok, env: NO_GH_ENV });
@@ -154,7 +149,7 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
         const res = await app500.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: Array.from({ length: 500 }, (_, i) => `niche term ${i + 1}`), folder_id: 7 } });
         assert.equal(res.statusCode, 200);
         const body = res.json();
-        assert.deepEqual([body.keywords.length, body.expansions_summary.enabled, body.serp_results[0].dispatched, body.newborn_run.ok, body.newborn_run.execution_mode, body.related_pins_status.match_mode], [500, true, true, true, 'fleet', 'all']);
+        assert.deepEqual([body.keywords.length, body.expansions_summary.enabled, body.serp_results[0].dispatched, body.newborn_run.ok, body.newborn_run.execution_mode, 'related_pins_status' in body], [500, true, true, true, 'fleet', false]);
         assert.ok(sql500.calls.some((c) => /INSERT\s+INTO\s+workspace_keywords[\s\S]*ON\s+CONFLICT\s*\(workspace_id,\s*keyword_id\)\s+DO\s+UPDATE\s+SET[\s\S]*is_active\s*=\s*TRUE/i.test(c.sql)));
       });
     } finally { await app500.close(); }

@@ -9,9 +9,10 @@
  * - `dispatchOrRunTaxonomySync`: shared HTTP route orchestration for campaign/keyword/cluster sync.
  */
 
+import { sleepAbortable } from '../../src/utils.mjs';
 import { checkPinterestCircuitBreaker, createHttpError, redactSecrets } from '../../src/http/security-and-response.mjs';
 import { dispatchGitHubWorkflow } from '../../src/http/github-workflow.mjs';
-import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
+import { resolveEffectiveExecutionMode } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { persistTermKnowledgeWriteThrough } from '../../src/modules/keywords/taxonomy-knowledge-ssot.mjs';
 import {
   invalidateTaxonomyCache,
@@ -170,6 +171,10 @@ export async function harvestTermsFromManifest(manifestOrItems, {
   const safeIndex = Math.max(0, Math.min(safeTotal - 1, Math.trunc(Number(workerIndex) || 0)));
   const items = typeof manifestOrItems === 'string' ? decodeHarvestManifest(manifestOrItems) : (Array.isArray(manifestOrItems) ? manifestOrItems : []);
   const shardQueue = sliceManifestForShard(items, safeIndex, safeTotal);
+  const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
+  if (!isTestEnv && safeTotal > 1 && safeIndex > 0 && (jitterMinMs > 0 || jitterMaxMs > 0) && shardQueue.length > 0 && !signal?.aborted) {
+    await sleepAbortable(Math.min(15000, safeIndex * 750), signal);
+  }
 
   let cacheWritten = 0;
   let predictedPeaksWritten = 0;
@@ -224,20 +229,11 @@ export async function dispatchOrRunTaxonomySync(sql, {
     throw createHttpError(400, 'Request body must be a JSON object.', { code: 'BAD_REQUEST' });
   }
   const b = body || {};
-  let requestedMode = null;
-  if (b.execution_mode !== undefined && b.execution_mode !== null && b.execution_mode !== '') {
-    if (typeof b.execution_mode !== 'string') throw createHttpError(400, 'execution_mode must be a string.', { code: 'BAD_REQUEST' });
-    const norm = b.execution_mode.trim().toLowerCase();
-    if (norm !== 'fleet' && norm !== 'direct' && norm !== 'auto') {
-      throw createHttpError(400, `Invalid execution_mode "${b.execution_mode}". Expected fleet, direct, or auto.`, { code: 'BAD_REQUEST' });
-    }
-    requestedMode = norm === 'auto' ? 'fleet' : norm;
-  }
+  const effectiveMode = resolveEffectiveExecutionMode({
+    requestedMode: b.execution_mode ?? null,
+    env: env || process.env
+  });
   const forceRefresh = Boolean(b.force_refresh ?? b.forceRefresh ?? b.force ?? false);
-
-  const wsSettings = await getWorkspaceSettings(sql, workspaceId);
-  const wsMode = typeof wsSettings?.execution_mode === 'string' ? wsSettings.execution_mode.trim().toLowerCase() : 'fleet';
-  const effectiveMode = requestedMode || (wsMode === 'direct' ? 'direct' : 'fleet');
 
   if (effectiveMode === 'fleet') {
     const dispatchInputs = {

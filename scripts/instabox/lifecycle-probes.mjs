@@ -12,10 +12,15 @@ import {
   resolveNonNegMs,
   resolvePosInt,
   sanitizeShellToken,
+  sanitizeAppDir,
   buildAuthHeaders,
   parseRetryAfterSeconds,
-  fetchInstaBoxJson
+  fetchInstaBoxJson,
+  redactCapsuleSecrets
 } from './http-client.mjs';
+
+const FREE_PLAN_EXTENDED_MINUTES = 480;
+const FREE_PLAN_TOUCH_REMAINING_MINUTES = 30;
 
 export function extractCooldownUntilMs(res, nowMs, fallbackWaitSec = 0) {
   const errObj = res?.data?.error && typeof res.data.error === 'object' ? res.data.error : {};
@@ -114,4 +119,71 @@ export async function probeInstaBoxPostgresReady(opts = {}) {
     if (attempt < maxAttempts && retryDelayMs > 0) await sleepFn(retryDelayMs);
   }
   return { ready: false, skipped: false, attempts: maxAttempts, lastStatus, lastExitCode, vmNotRunning: false, lastError };
+}
+
+/**
+ * Fail-open read-only Free-Tier runtime auto-extension probe (`120m -> 480m`):
+ * Issues strictly ONE `GET /v1/machines/{id}/files?path=/data/app` request ONLY when
+ * `INSTABOX_API_KEY` is configured AND `free === true && state === 'running' &&
+ * maxRunMinutes > 0 && maxRunMinutes < 480 && remainingMinutes <= 30`.
+ */
+export async function touchFreePlanRuntimeIfDue(opts = {}) {
+  const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
+  const apiKey = String(opts.apiKey ?? env.INSTABOX_API_KEY ?? env.IB_API_KEY ?? '').trim();
+  if (!apiKey) {
+    return { touched: false, ok: true, skipped: true, reason: 'no_api_key', remainingMinutes: null, status: 0 };
+  }
+  const src = opts.meta && typeof opts.meta === 'object' ? opts.meta : opts;
+  const free = src.free === true;
+  if (!free) {
+    return { touched: false, ok: true, skipped: true, reason: 'not_free_plan', remainingMinutes: null, status: 0 };
+  }
+  const state = String(src.state || '').trim().toLowerCase();
+  if (state !== 'running') {
+    return { touched: false, ok: true, skipped: true, reason: 'not_running', remainingMinutes: null, status: 0 };
+  }
+  const maxRunMinutes = Number(src.maxRunMinutes ?? src.max_run_minutes ?? 0);
+  if (!Number.isFinite(maxRunMinutes) || maxRunMinutes <= 0 || maxRunMinutes >= FREE_PLAN_EXTENDED_MINUTES) {
+    return {
+      touched: false,
+      ok: true,
+      skipped: true,
+      reason: maxRunMinutes >= FREE_PLAN_EXTENDED_MINUTES ? 'already_extended' : 'invalid_max_run_minutes',
+      remainingMinutes: null,
+      status: 0
+    };
+  }
+  const runStartedAt = String(src.runStartedAt ?? src.run_started_at ?? '').trim();
+  const startedMs = Date.parse(runStartedAt);
+  if (!Number.isFinite(startedMs)) {
+    return { touched: false, ok: true, skipped: true, reason: 'missing_run_started_at', remainingMinutes: null, status: 0 };
+  }
+  const nowFn = typeof opts.nowFn === 'function' ? opts.nowFn : Date.now;
+  const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : nowFn();
+  const elapsedMinutes = Math.max(0, (nowMs - startedMs) / 60_000);
+  const remainingMinutes = maxRunMinutes - elapsedMinutes;
+  if (remainingMinutes > FREE_PLAN_TOUCH_REMAINING_MINUTES) {
+    return { touched: false, ok: true, skipped: true, reason: 'not_due', remainingMinutes, status: 0 };
+  }
+
+  const machineId = String(opts.machineId ?? env.INSTABOX_MACHINE_ID ?? env.IB_MACHINE_ID ?? '').trim() || INSTABOX_DEFAULTS.defaultMachineId;
+  const apiBaseUrl = String(opts.apiBaseUrl ?? env.INSTABOX_API_BASE_URL ?? INSTABOX_DEFAULTS.apiBaseUrl).replace(/\/+$/, '');
+  const touchPath = sanitizeAppDir(opts.appDir ?? env.INSTABOX_APP_DIR, INSTABOX_DEFAULTS.defaultAppDir);
+  const fetchImpl = typeof opts.fetchImpl === 'function' ? opts.fetchImpl : globalThis.fetch;
+  const timeoutMs = resolvePosInt(opts.requestTimeoutMs, 10_000);
+  const logger = opts.logger && typeof opts.logger.log === 'function' ? opts.logger : console;
+  const url = `${apiBaseUrl}/machines/${encodeURIComponent(machineId)}/files?path=${touchPath}`;
+
+  try {
+    const res = await fetchInstaBoxJson(fetchImpl, url, { method: 'GET', headers: buildAuthHeaders(apiKey), timeoutMs });
+    if (res.ok) {
+      logger.log(`[instabox] Free-tier runtime probe ok for ${machineId} (remaining=${remainingMinutes.toFixed(1)}m, maxRun=${maxRunMinutes}m).`);
+    } else {
+      logger.warn?.(`[instabox] Free-tier runtime probe returned HTTP ${res.status} for ${machineId} (fail-open).`);
+    }
+    return { touched: true, ok: Boolean(res.ok), skipped: false, reason: res.ok ? 'touched' : 'probe_non_2xx', remainingMinutes, status: res.status };
+  } catch (err) {
+    logger.warn?.(`[instabox] Free-tier runtime probe error for ${machineId} (fail-open): ${redactCapsuleSecrets(err?.message || String(err), [apiKey])}`);
+    return { touched: true, ok: false, skipped: false, reason: 'probe_error', remainingMinutes, status: 0 };
+  }
 }

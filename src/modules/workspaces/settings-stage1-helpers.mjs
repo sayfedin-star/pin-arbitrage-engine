@@ -9,7 +9,7 @@ import { parseStrictFiniteNumber } from '../../lib/validators.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 
 export const VALID_RELATED_PIN_ENGINE_MODES = Object.freeze(['seo_pure', 'personalized', 'both']);
-export const VALID_EMPTY_ANNOTATION_RETRY_DAYS = Object.freeze([3, 7, 10, 14]);
+const VALID_EMPTY_ANNOTATION_RETRY_DAYS = Object.freeze([3, 7, 10, 14]);
 export const MAX_DISMISSED_CREATOR_HANDLES = 2000;
 
 /**
@@ -202,21 +202,6 @@ export function normalizePinGraphRules(raw = {}, base = DEFAULT_PIN_GRAPH_RULES)
   };
 }
 
-export function buildRelatedPinsStatus(rules, { enabledOverride } = {}) {
-  const r = normalizePinGraphRules(rules);
-  return {
-    enabled: Boolean(enabledOverride ?? false),
-    min_saves: r.min_saves,
-    min_repins: r.min_repins,
-    max_pin_age_days: r.max_pin_age_days,
-    match_mode: r.match_mode,
-    linkless_only: Boolean(r.linkless_only),
-    max_pages: r.max_pages,
-    seed_dedup_days: r.seed_dedup_days,
-    engine_mode: r.engine_mode
-  };
-}
-
 function assertPlainSettingsObject(val, fieldName) {
   if (val === undefined) return;
   if (!val || typeof val !== 'object' || Array.isArray(val)) {
@@ -225,7 +210,7 @@ function assertPlainSettingsObject(val, fieldName) {
 }
 
 const KNOWN_EXT_SURFACE_KEYS = new Set(['search', 'boards', 'idea_page', 'home_feed']);
-const RETIRED_EXT_SURFACE_KEYS = new Set(['related_pins']);
+const RETIRED_EXT_SURFACE_KEYS = new Set(['related_pins', 'default_taxonomy_refresh_days']);
 
 export function assertWorkspaceSettingsPatchObjects(patch = {}) {
   assertPlainSettingsObject(patch.extraction_targets, 'extraction_targets');
@@ -248,4 +233,80 @@ export function extractExtraExtractionTargetKeys(rawExistingExt = {}) {
     }
   }
   return extra;
+}
+
+export const DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC = '08:00';
+
+/**
+ * Canonical Zero-VPS-Egress SSOT execution-mode resolver.
+ * Production ALWAYS resolves `'fleet'` (except bounded zero-cookie `allowBoundedDirect`).
+ * Test suites (`NODE_ENV === 'test'`) and explicit opt-in (`PAE_ALLOW_DIRECT_EXECUTION === '1'`)
+ * honor explicit per-request `requestedMode === 'direct'`.
+ */
+export function resolveEffectiveExecutionMode({
+  requestedMode = null,
+  allowBoundedDirect = false,
+  env = process.env
+} = {}) {
+  let clean = '';
+  if (requestedMode !== undefined && requestedMode !== null) {
+    if (typeof requestedMode !== 'string') {
+      throw Object.assign(new Error('Invalid execution_mode. Expected fleet, direct, or auto.'), { status: 400, statusCode: 400, code: 'BAD_REQUEST' });
+    }
+    clean = requestedMode.trim().toLowerCase();
+    if (clean && clean !== 'fleet' && clean !== 'direct' && clean !== 'auto') {
+      throw Object.assign(new Error(`Invalid execution_mode "${requestedMode}". Expected fleet, direct, or auto.`), { status: 400, statusCode: 400, code: 'BAD_REQUEST' });
+    }
+  }
+  if (clean === 'fleet') return 'fleet';
+  if (allowBoundedDirect === true) return 'direct';
+  const effEnv = (env && typeof env === 'object') ? env : process.env;
+  const nodeEnv = Object.prototype.hasOwnProperty.call(effEnv, 'NODE_ENV') ? effEnv.NODE_ENV : process.env.NODE_ENV;
+  const directFlag = Object.prototype.hasOwnProperty.call(effEnv, 'PAE_ALLOW_DIRECT_EXECUTION')
+    ? effEnv.PAE_ALLOW_DIRECT_EXECUTION
+    : process.env.PAE_ALLOW_DIRECT_EXECUTION;
+  const directAllowed = String(nodeEnv || '').trim().toLowerCase() === 'test'
+    || String(directFlag || '').trim() === '1';
+  return (directAllowed && clean === 'direct') ? 'direct' : 'fleet';
+}
+
+function parseOvernightTailCutoffUtc(raw, fallback = DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC) {
+  const tryParse = (val) => {
+    const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(val ?? '').trim());
+    if (!m) return null;
+    const hour = Number(m[1]);
+    const minute = Number(m[2]);
+    return {
+      hour,
+      minute,
+      minutesOfDay: hour * 60 + minute,
+      label: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
+    };
+  };
+  return tryParse(raw) || tryParse(fallback) || { hour: 8, minute: 0, minutesOfDay: 480, label: '08:00' };
+}
+
+/**
+ * Evaluates whether the current UTC clock has reached or passed the configurable Morning Cutoff
+ * (`env.OVERNIGHT_TAIL_CUTOFF_UTC`, default `'08:00'`).
+ */
+export function evaluateOvernightTailCutoff({ env = process.env, nowMs = Date.now(), cutoffUtc = null } = {}) {
+  const effEnv = (env && typeof env === 'object') ? env : process.env;
+  const raw = cutoffUtc
+    ?? (Object.prototype.hasOwnProperty.call(effEnv, 'OVERNIGHT_TAIL_CUTOFF_UTC')
+      ? effEnv.OVERNIGHT_TAIL_CUTOFF_UTC
+      : process.env.OVERNIGHT_TAIL_CUTOFF_UTC)
+    ?? DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC;
+  const parsed = parseOvernightTailCutoffUtc(raw, DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC);
+  const dt = new Date(Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now());
+  const utcHour = dt.getUTCHours();
+  const utcMinute = dt.getUTCMinutes();
+  const currentMinutes = utcHour * 60 + utcMinute;
+  return {
+    past_cutoff: currentMinutes >= parsed.minutesOfDay,
+    cutoff_utc: parsed.label,
+    cutoff_minutes: parsed.minutesOfDay,
+    current_utc: `${String(utcHour).padStart(2, '0')}:${String(utcMinute).padStart(2, '0')}`,
+    current_minutes: currentMinutes
+  };
 }

@@ -303,7 +303,7 @@ describe('P2-02: getAppSettings & serp-crawler Partial-Preload Fix', () => {
     assert.equal(settings.default_serp_top_n, 50);
     assert.equal(settings.auto_track_serp_creators, false);
     assert.equal(settings.default_newborn_cadence_days, 14);
-    assert.equal(settings.execution_mode, 'direct');
+    assert.equal(settings.execution_mode, 'fleet');
     assert.equal(settings.has_pinterest_cookie, true);
     assert.equal(sql.calls.length, 2, 'Must read workspace_settings + workspace_cookie_pool summary (0 ciphertext selects)');
     assert.equal(sql.calls.some((c) => /\bpinterest_cookie_enc\b|\bcookie_enc\b/i.test(c.sql)), false, 'Must skip cookie ciphertext when resolvedCookie is pre-passed');

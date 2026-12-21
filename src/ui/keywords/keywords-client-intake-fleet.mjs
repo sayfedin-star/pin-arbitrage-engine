@@ -19,8 +19,7 @@ export function getKeywordsClientIntakeFleetMembers() {
               body: JSON.stringify({
                 keyword_id: id,
                 keyword: kwObj?.keyword || '',
-                force: Boolean(force),
-                execution_mode: this.appSettings?.execution_mode || 'fleet'
+                force: Boolean(force)
               })
             });
             const data = await res.json().catch(() => ({}));
@@ -31,7 +30,7 @@ export function getKeywordsClientIntakeFleetMembers() {
             if (!res.ok && res.status !== 202) {
               throw new Error(data.error || data.message || ('HTTP ' + res.status));
             }
-            if (res.status === 202 || data?.queued || data?.dispatched || data?.execution_mode === 'fleet') {
+            if (res.status === 202 || data?.queued || data?.dispatched) {
               this.showToast('Background fleet sync queued for "' + this.decodeText(kwObj?.keyword || 'keyword') + '".', 'success');
             } else {
               this.showToast('Sync completed.', 'success');
@@ -104,10 +103,7 @@ export function getKeywordsClientIntakeFleetMembers() {
               return;
             }
             if (res.ok && data?.success) {
-              const msg = data.execution_mode === 'direct'
-                ? 'Direct SERP sync completed.'
-                : 'Background fleet sync dispatched.';
-              this.showToast(msg, 'success');
+              this.showToast('Background fleet sync dispatched.', 'success');
             } else {
               this.showToast('Dispatch note: ' + (data.message || data.error || 'Background fleet dispatch unavailable'), 'error');
             }

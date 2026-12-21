@@ -11,7 +11,7 @@ import { resolveGitHubAuth } from '../http/github-workflow.mjs';
 import { createHttpError, jsonResponse, invalidateWorkspaceEdgeCache, redactSecrets } from '../http/security-and-response.mjs';
 import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { isNewbornFolderPaused } from '../lib/sql-guards.mjs';
-import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
+import { assertFolderInWorkspace, resolveEffectiveExecutionMode } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { assertRunInWorkspace } from '../modules/newborn/queries.mjs';
 import { getNewbornKeywordClusterById } from '../modules/newborn/cluster-builder.mjs';
@@ -55,13 +55,15 @@ export function resolveNewbornDedupWindowHours(body) {
   return Number.isInteger(n) && n > 0 ? Math.min(24, n) : null;
 }
 
-export function resolveExecutionMode({ requestedMode = 'fleet', env = null } = {}) {
-  if (requestedMode !== null && requestedMode !== undefined && typeof requestedMode !== 'string') {
-    return { mode: 'fleet', hasGitHubToken: false, error: 'BAD_REQUEST', status: 400, message: 'execution_mode must be a string.' };
+export function resolveExecutionMode({ requestedMode = null, env = null } = {}) {
+  let effectiveMode = 'fleet';
+  try {
+    effectiveMode = resolveEffectiveExecutionMode({ requestedMode, env: env || process.env });
+  } catch (err) {
+    return { mode: 'fleet', hasGitHubToken: false, error: 'BAD_REQUEST', status: 400, message: err.message };
   }
-  const raw = String(requestedMode || 'fleet').trim().toLowerCase();
   const hasGitHubToken = Boolean(resolveGitHubAuth(env, { allowPat: true })?.token);
-  if (raw === 'direct') return { mode: 'direct', hasGitHubToken };
+  if (effectiveMode === 'direct') return { mode: 'direct', hasGitHubToken };
   if (!hasGitHubToken) {
     return {
       mode: 'fleet', hasGitHubToken: false, error: 'GITHUB_TOKEN_MISSING', status: 503,

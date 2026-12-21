@@ -2,13 +2,14 @@
  * src/ui/settings/settings-storage-client.mjs
  *
  * Alpine.js client controller mixin for Storage Telemetry & Opt-In Retention (`/settings`),
- * injected into `window.settingsApp()` by `src/ui/settings/settings-client-app.mjs` (`<= 145 NL`).
+ * injected into `window.settingsApp()` by `src/ui/settings/settings-client-app.mjs`.
  */
 
 export function getSettingsStorageClientMembersJs() {
   return `
     storageDisk: {
       available: false,
+      mount_path: null,
       total_bytes: null,
       used_bytes: null,
       free_bytes: null,
@@ -21,6 +22,12 @@ export function getSettingsStorageClientMembersJs() {
     },
     isLoadingStorage: false,
     storageError: '',
+    retentionEnabled: false,
+    savedRetentionEnabled: false,
+    retentionDaysInput: 95,
+    savedRetentionDays: 95,
+    isSavingRetentionPolicy: false,
+    retentionPolicyError: '',
     isPruningRetention: false,
     retentionPruneAction: '',
     retentionPruneResult: null,
@@ -44,8 +51,14 @@ export function getSettingsStorageClientMembersJs() {
       return (pct !== null && pct !== undefined && Number.isFinite(n)) ? (n.toFixed(1) + '%') : 'Unavailable';
     },
 
-    diskGaugeMax() {
-      return 100;
+    diskWarningPct() {
+      const n = Number(this.storageDisk?.thresholds?.warning_pct);
+      return Number.isFinite(n) && n > 0 ? Math.round(n) : 70;
+    },
+
+    diskCriticalPct() {
+      const n = Number(this.storageDisk?.thresholds?.critical_pct);
+      return Number.isFinite(n) && n > 0 ? Math.round(n) : 85;
     },
 
     diskUsageBarPct() {
@@ -63,8 +76,8 @@ export function getSettingsStorageClientMembersJs() {
 
     diskAlertBadgeLabel() {
       const lvl = String(this.storageDisk?.alert_level || 'unknown');
-      if (lvl === 'critical') return 'Critical · >= 85%';
-      if (lvl === 'warning') return 'Warning · >= 70%';
+      if (lvl === 'critical') return 'Critical · >= ' + this.diskCriticalPct() + '%';
+      if (lvl === 'warning') return 'Warning · >= ' + this.diskWarningPct() + '%';
       if (lvl === 'ok') return 'Healthy · ' + this.formatDiskPct(this.storageDisk?.usage_pct);
       return this.isLoadingStorage ? 'Checking...' : 'Unavailable';
     },
@@ -77,6 +90,41 @@ export function getSettingsStorageClientMembersJs() {
       return 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400';
     },
 
+    _parseRetentionDaysInput() {
+      return parseStrictSettingInt(this.retentionDaysInput, 30, 3650, 'Retention Window');
+    },
+
+    isRetentionChipActive(days) {
+      const p = this._parseRetentionDaysInput();
+      return p.ok && p.value === days;
+    },
+
+    selectRetentionPreset(days) {
+      this.retentionDaysInput = days;
+      this.retentionPolicyError = '';
+    },
+
+    formatRetentionWindowBadge() {
+      const p = this._parseRetentionDaysInput();
+      if (!p.ok) return 'Invalid (30–3,650d)';
+      return p.value === 95 ? '95d (90+5d)' : (p.value + 'd');
+    },
+
+    get isRetentionDaysValid() {
+      return this._parseRetentionDaysInput().ok;
+    },
+
+    get isRetentionPolicyDirty() {
+      if (Boolean(this.retentionEnabled) !== Boolean(this.savedRetentionEnabled)) return true;
+      const p = this._parseRetentionDaysInput();
+      if (!p.ok) return true;
+      return p.value !== Number(this.savedRetentionDays);
+    },
+
+    get isManualPruneBlocked() {
+      return Boolean(this.isPruningRetention || this.isSavingRetentionPolicy || !this.isRetentionDaysValid || this.isRetentionPolicyDirty);
+    },
+
     formatPruneBreakdown(res) {
       if (!res || !res.classes) return '';
       const parts = [];
@@ -86,36 +134,30 @@ export function getSettingsStorageClientMembersJs() {
         const cnt = Number(v || 0);
         if (cnt > 0) parts.push(k + ': ' + this.formatNumberSafe(cnt));
       }
-      return parts.length > 0 ? parts.join(' · ') : '0 eligible rows older than ' + (res.retention_days || 95) + 'd (Day-1 anchors and shared rows preserved).';
+      return parts.length > 0 ? parts.join(' · ') : '0 eligible rows older than ' + (res.retention_days || this.savedRetentionDays || 95) + 'd (Day-1 anchors and shared rows preserved).';
     },
 
-    async loadStorageTelemetry(opts = {}) {
+    async loadStorageTelemetry() {
       this.isLoadingStorage = true;
       this.storageError = '';
       try {
         const res = await reqJson('/api/workspaces/storage');
         if (!res.ok) throw new Error(res.error || 'Failed to load storage telemetry');
         if (res.data && res.data.disk && typeof res.data.disk === 'object') {
+          const d = res.data.disk;
           this.storageDisk = {
-            available: Boolean(res.data.disk.available),
-            total_bytes: res.data.disk.total_bytes ?? null,
-            used_bytes: res.data.disk.used_bytes ?? null,
-            free_bytes: res.data.disk.free_bytes ?? null,
-            usage_pct: res.data.disk.usage_pct ?? null,
-            alert_level: String(res.data.disk.alert_level || 'unknown'),
-            thresholds: res.data.disk.thresholds || { warning_pct: 70, critical_pct: 85 },
-            database_size_bytes: res.data.disk.database_size_bytes ?? null,
-            top_tables: Array.isArray(res.data.disk.top_tables) ? res.data.disk.top_tables : [],
-            collected_at: res.data.disk.collected_at || null
+            available: Boolean(d.available),
+            mount_path: d.mount_path ? String(d.mount_path) : null,
+            total_bytes: d.total_bytes ?? null,
+            used_bytes: d.used_bytes ?? null,
+            free_bytes: d.free_bytes ?? null,
+            usage_pct: d.usage_pct ?? null,
+            alert_level: String(d.alert_level || 'unknown'),
+            thresholds: d.thresholds || { warning_pct: 70, critical_pct: 85 },
+            database_size_bytes: d.database_size_bytes ?? null,
+            top_tables: Array.isArray(d.top_tables) ? d.top_tables : [],
+            collected_at: d.collected_at || null
           };
-        }
-        if (opts && opts.syncSettings && res.data && res.data.retention && typeof res.data.retention === 'object' && this.form) {
-          const ret = res.data.retention;
-          if (typeof ret.retention_enabled === 'boolean') this.form.retention_enabled = ret.retention_enabled;
-          const rDays = Number(ret.retention_days);
-          if (Number.isFinite(rDays) && rDays >= 30 && rDays <= 3650) this.form.retention_days = Math.round(rDays);
-          const nbCap = Number(ret.newborn_max_daily_campaigns);
-          if (Number.isFinite(nbCap) && nbCap >= 1 && nbCap <= 50) this.form.newborn_max_daily_campaigns = Math.round(nbCap);
         }
       } catch (err) {
         this.storageError = err.message || 'Failed to load storage telemetry';
@@ -124,14 +166,65 @@ export function getSettingsStorageClientMembersJs() {
       }
     },
 
+    async saveRetentionPolicy() {
+      if (this.isSavingRetentionPolicy) return;
+      const parsed = this._parseRetentionDaysInput();
+      if (!parsed.ok) {
+        this.retentionPolicyError = parsed.error;
+        this.notify(parsed.error, 'error');
+        return;
+      }
+      this.isSavingRetentionPolicy = true;
+      this.retentionPolicyError = '';
+      try {
+        const payload = {
+          retention_enabled: Boolean(this.retentionEnabled),
+          retention_days: parsed.value
+        };
+        const res = await reqJson('/api/workspaces/settings', { method: 'PATCH', json: payload });
+        if (!res.ok) throw new Error(res.error || 'Failed to save retention policy');
+        invalidateBoot('workspace_settings');
+        const saved = res.data?.settings || {};
+        const nextEnabled = typeof saved.retention_enabled === 'boolean' ? saved.retention_enabled : payload.retention_enabled;
+        const parsedSavedDays = parseStrictSettingInt(saved.retention_days, 30, 3650, 'Retention Window');
+        const nextDays = parsedSavedDays.ok ? parsedSavedDays.value : payload.retention_days;
+        this.savedRetentionEnabled = nextEnabled;
+        this.retentionEnabled = nextEnabled;
+        this.savedRetentionDays = nextDays;
+        this.retentionDaysInput = nextDays;
+        this.notify('Retention policy saved', 'success');
+      } catch (err) {
+        this.retentionPolicyError = err.message || 'Could not save retention policy';
+        this.notify(this.retentionPolicyError, 'error');
+      } finally {
+        this.isSavingRetentionPolicy = false;
+      }
+    },
+
+    _validateRetentionForManualPrune() {
+      const parsed = this._parseRetentionDaysInput();
+      if (!parsed.ok) {
+        this.retentionPolicyError = parsed.error;
+        this.notify(parsed.error, 'error');
+        return null;
+      }
+      if (this.isRetentionPolicyDirty) {
+        this.retentionPolicyError = 'Save Retention Policy changes before running Manual Prune.';
+        this.notify(this.retentionPolicyError, 'warning');
+        return null;
+      }
+      this.retentionPolicyError = '';
+      return parsed.value;
+    },
+
     async previewWorkspacePrune() {
-      if (this.isPruningRetention) return;
+      if (this.isPruningRetention || this.isSavingRetentionPolicy) return;
+      const days = this._validateRetentionForManualPrune();
+      if (days === null) return;
       this.isPruningRetention = true;
       this.retentionPruneAction = 'preview';
       try {
-        const days = Math.round(Number(this.form?.retention_days));
-        const body = { dry_run: true, ...(Number.isInteger(days) && days >= 30 && days <= 3650 ? { retention_days: days } : {}) };
-        const res = await reqJson('/api/workspaces/retention/prune', { method: 'POST', json: body });
+        const res = await reqJson('/api/workspaces/retention/prune', { method: 'POST', json: { dry_run: true, retention_days: days } });
         if (!res.ok) throw new Error(res.error || 'Dry-run preview failed');
         this.retentionPruneResult = res.data || null;
         const total = Number(res.data?.totals?.total || 0);
@@ -145,8 +238,9 @@ export function getSettingsStorageClientMembersJs() {
     },
 
     async executeWorkspacePrune() {
-      if (this.isPruningRetention) return;
-      const days = Math.round(Number(this.form?.retention_days || 95));
+      if (this.isPruningRetention || this.isSavingRetentionPolicy) return;
+      const days = this._validateRetentionForManualPrune();
+      if (days === null) return;
       const confirmed = await this.confirmAction({
         title: 'Prune Workspace History',
         message: 'Permanently delete historical rows older than ' + days + ' days for this workspace (Class B + exclusively-owned Class C)? Shared multi-workspace rows and Day-1 baseline anchors are preserved.',
@@ -158,8 +252,7 @@ export function getSettingsStorageClientMembersJs() {
       this.isPruningRetention = true;
       this.retentionPruneAction = 'prune';
       try {
-        const body = { dry_run: false, ...(Number.isInteger(days) && days >= 30 && days <= 3650 ? { retention_days: days } : {}) };
-        const res = await reqJson('/api/workspaces/retention/prune', { method: 'POST', json: body });
+        const res = await reqJson('/api/workspaces/retention/prune', { method: 'POST', json: { dry_run: false, retention_days: days } });
         if (!res.ok) throw new Error(res.error || 'Workspace prune failed');
         this.retentionPruneResult = res.data || null;
         const total = Number(res.data?.totals?.total || 0);

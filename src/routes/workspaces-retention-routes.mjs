@@ -1,9 +1,9 @@
 /**
  * src/routes/workspaces-retention-routes.mjs
  *
- * Layer-5 Workspace Storage Telemetry & Manual Opt-In Retention Pruner Routes (`<= 120 NL`, 0 SCCs):
- * - `GET /api/workspaces/storage`: live disk capacity, alert levels (`ok` / `warning` >= 70% / `critical` >= 85%),
- *   PostgreSQL DB + top-5 table sizes, and active workspace retention policy.
+ * Layer-5 Workspace Storage Telemetry & Manual Opt-In Retention Pruner Routes (`<= 115 NL`, 0 SCCs):
+ * - `GET /api/workspaces/storage`: live host disk capacity (including monitored `mount_path`),
+ *   alert levels (`ok` / `warning` >= 70% / `critical` >= 85%), and PostgreSQL DB + top-5 table sizes.
  * - `POST /api/workspaces/retention/prune`: strictly workspace-scoped manual dry-run preview or execution
  *   (`WS1 === WSN`, Class B + exclusively-owned Class C, reusing canonical `scripts/lib/retention-pruner.mjs`).
  */
@@ -15,10 +15,9 @@ import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { jsonResponse, invalidateWorkspaceEdgeCache } from '../http/security-and-response.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
-  parsePositiveWorkspaceId,
-  getWorkspaceSettings
+  parsePositiveWorkspaceId
 } from '../modules/workspaces/context.mjs';
-import { isPlainObj } from './route-helpers.mjs';
+import { hasOwn, isPlainObj } from './route-helpers.mjs';
 import {
   WORKSPACE_STORAGE_200_SCHEMA,
   WORKSPACE_RETENTION_PRUNE_200_SCHEMA
@@ -32,16 +31,16 @@ function parsePruneRequestBody(body) {
     return { error: 'Request body must be a JSON object.' };
   }
   let dryRun = true;
-  if (body.dry_run !== undefined) {
+  if (hasOwn(body, 'dry_run') && body.dry_run !== undefined) {
     if (typeof body.dry_run !== 'boolean') {
       return { error: 'dry_run must be a boolean.' };
     }
     dryRun = body.dry_run;
   }
   let retentionDays = null;
-  if (body.retention_days !== undefined && body.retention_days !== null) {
+  if (hasOwn(body, 'retention_days') && body.retention_days !== undefined) {
     const raw = body.retention_days;
-    const parsed = (raw === '' || typeof raw === 'boolean') ? null : parseStrictFiniteNumber(raw);
+    const parsed = (raw === null || raw === '' || typeof raw === 'boolean') ? null : parseStrictFiniteNumber(raw);
     if (parsed === null || !Number.isInteger(parsed) || parsed < 30 || parsed > 3650) {
       return { error: 'Invalid retention_days. Expected integer between 30 and 3650.' };
     }
@@ -51,23 +50,15 @@ function parsePruneRequestBody(body) {
 }
 
 export function registerWorkspaceRetentionRoutes(app) {
-  // GET /api/workspaces/storage — live host disk telemetry, PG top-5 tables & workspace retention policy
+  // GET /api/workspaces/storage — live host disk telemetry & PG top-5 tables
   app.get('/api/workspaces/storage', buildOkResponseSchema(WORKSPACE_STORAGE_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
     reply.header('Cache-Control', NO_STORE_HEADER);
     const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const [disk, wsSettings] = await Promise.all([
-      collectDiskTelemetry({ sql, env }),
-      getWorkspaceSettings(sql, numericWid)
-    ]);
+    const disk = await collectDiskTelemetry({ sql, env });
     return jsonResponse({
       success: true,
       workspace_id: numericWid,
-      retention: {
-        retention_enabled: Boolean(wsSettings?.retention_enabled === true),
-        retention_days: Number(wsSettings?.retention_days ?? 95),
-        newborn_max_daily_campaigns: Number(wsSettings?.newborn_max_daily_campaigns ?? 5)
-      },
       disk
     }, 200, -1);
   });
@@ -77,8 +68,15 @@ export function registerWorkspaceRetentionRoutes(app) {
     const { sql, workspaceId } = request.paeApi;
     reply.header('Cache-Control', NO_STORE_HEADER);
     const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const rawBody = await request.json().catch(() => null);
-    const parsed = parsePruneRequestBody(rawBody === null ? {} : rawBody);
+
+    let rawBody;
+    try {
+      rawBody = typeof request.json === 'function' ? await request.json() : (request.body ?? {});
+    } catch (_) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Malformed JSON request body.' }, 400, -1);
+    }
+
+    const parsed = parsePruneRequestBody(rawBody);
     if (parsed.error) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: parsed.error }, 400, -1);
     }
@@ -97,7 +95,7 @@ export function registerWorkspaceRetentionRoutes(app) {
       timeBudgetMs: 20_000
     });
 
-    if (!result.dry_run && Number(result.totals?.total || 0) > 0) {
+    if (!result.dry_run && (Number(result.totals?.total || 0) > 0 || Number(result.totals?.nullified || 0) > 0)) {
       invalidateWorkspaceCaches(numericWid);
       await invalidateWorkspaceEdgeCache(numericWid).catch(() => {});
     }
@@ -110,6 +108,7 @@ export function registerWorkspaceRetentionRoutes(app) {
       retention_days: result.retention_days,
       budget_exhausted: Boolean(result.budget_exhausted),
       classes: result.classes,
+      ...(result.nullified ? { nullified: result.nullified } : {}),
       totals: result.totals
     }, 200, -1);
   });

@@ -245,8 +245,7 @@ export async function runModularKeywordIntakeControlsTests() {
   assert.equal(intakeOut.success, true);
   assert.equal(intakeOut.effective_serp_top_n, 25);
   assert.equal(intakeOut.keywords.length, 1);
-  assert.equal(intakeOut.related_pins_status.enabled, false);
-  assert.equal(intakeOut.related_pins_status.min_saves, 120);
+  assert.equal('related_pins_status' in intakeOut, false);
 
   // Post-SERP Newborn Dual Capture stages qualifying fresh Top-N SERP pins with outlier_ratio
   const dualCaptureCalls = [];

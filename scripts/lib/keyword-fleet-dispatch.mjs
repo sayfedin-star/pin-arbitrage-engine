@@ -26,7 +26,10 @@ import {
   buildDailyPulseManifestKey,
   saveDailyPulseManifestSnapshot
 } from './keyword-fleet-manifest.mjs';
-import { dispatchFolderPinPartitionMode } from './keyword-fleet-dispatch-folder-queries.mjs';
+import {
+  dispatchFolderPinPartitionMode,
+  resolvePhase1ACookieAwareCap
+} from './keyword-fleet-dispatch-folder-queries.mjs';
 import {
   clampSerpTopN, parseOptionalWorkspaceId, ensureKeywordRow, resolveStage0ExpansionConfig,
   resolveKeywordCampaignSwitches,
@@ -199,15 +202,22 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
         0
       );
       const sweepItemCount = Math.max(serpTargetRows.length, velocityTargetRows.length, expansionTargetRows.length);
-      laneBudget = resolveFleetLaneBudget({ workflow: 'daily_pulse', keywordCount: sweepItemCount, env });
+      laneBudget = resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: env.TRIGGER_SOURCE || '', keywordCount: sweepItemCount, env });
       const phase1aItems = Math.max(serpTargetRows.length, expansionTargetRows.length);
-      const phase1aWorkerCount = phase1aItems > 0
+      const rawPhase1aWorkerCount = phase1aItems > 0
         ? Math.min(phase1aItems, resolveDynamicFleetWorkerCount({
             itemCount: phase1aItems,
             effectivePinWorkload: serpDualPinBudget + expansionTargetRows.length * 10,
             maxWorkers: laneBudget.maxShards,
             env
           }))
+        : 0;
+      const phase1aWorkerCount = rawPhase1aWorkerCount > 0
+        ? await resolvePhase1ACookieAwareCap(sql, {
+            plannedShards: rawPhase1aWorkerCount,
+            workspaceId,
+            serpKeywordIds: serpTargetRows.map((r) => r.id)
+          })
         : 0;
       const hasPhase1bWork = velocityTargetRows.length > 0 || totalStandaloneTracked > 0;
       const phase1bWorkerCount = hasPhase1bWork

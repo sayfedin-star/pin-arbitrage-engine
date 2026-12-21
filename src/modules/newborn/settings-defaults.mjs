@@ -70,13 +70,6 @@ export function cleanNullablePositiveInt(val, fallback = null) {
   return fallback;
 }
 
-export function cleanIsoOrNull(val, fallback = null) {
-  if (val === undefined) return fallback;
-  if (val === null || val === '') return null;
-  const d = new Date(val);
-  return Number.isNaN(d.getTime()) ? fallback : d.toISOString();
-}
-
 function normalizeProvenanceArray(rawList, fallbackList) {
   if (!Array.isArray(rawList)) return [...fallbackList];
   const out = [];
@@ -307,9 +300,7 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
           start_hour: clampInt(patchWin.start_hour, baseWin.start_hour ?? 0, 0, 23),
           end_hour: clampInt(patchWin.end_hour, baseWin.end_hour ?? 23, 0, 23)
         },
-        cooldown_minutes: clampInt(patchSched.cooldown_minutes, baseSched.cooldown_minutes ?? 60, 0, 43200),
-        last_discovery_run_at: cleanIsoOrNull(patchSched.last_discovery_run_at, baseSched.last_discovery_run_at ?? null),
-        last_watchlist_poll_at: cleanIsoOrNull(patchSched.last_watchlist_poll_at, baseSched.last_watchlist_poll_at ?? null)
+        cooldown_minutes: clampInt(patchSched.cooldown_minutes, baseSched.cooldown_minutes ?? 60, 0, 43200)
       },
       pin_promotion_rules: {
         watchlist_thresholds: {

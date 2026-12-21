@@ -12,6 +12,7 @@
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
 import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
 import { normalizeTrendCountry } from '../modules/keywords/trends-service.mjs';
+import { resolveEffectiveExecutionMode } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import {
   getNewbornLaunchpadFeed,
@@ -200,7 +201,7 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
         scopes: ['newborn', 'trends', 'folders'],
         edgePrefixes: ['newborn', 'trends', 'folders']
       });
-      return jsonResponse(enforceClusterWireBudget({ success: true, cluster, related_pins_status: cluster.related_pins_status }), 200, -1);
+      return jsonResponse(enforceClusterWireBudget({ success: true, cluster, pin_graph_rules: cluster.pin_graph_rules || null }), 200, -1);
     } catch (err) {
       return await handleNewbornRouteError(err, env);
     }
@@ -219,17 +220,8 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer batch_limit is required.' }, 400, -1);
       }
       const rawExecMode = body?.execution_mode ?? body?.executionMode;
-      let execMode = 'fleet';
-      if (rawExecMode !== undefined && rawExecMode !== null && rawExecMode !== '') {
-        if (typeof rawExecMode !== 'string') {
-          return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'execution_mode must be a string.' }, 400, -1);
-        }
-        const normMode = rawExecMode.trim().toLowerCase();
-        if (normMode !== 'fleet' && normMode !== 'direct' && normMode !== 'auto') {
-          return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Invalid execution_mode "${rawExecMode}". Expected fleet, direct, or auto.` }, 400, -1);
-        }
-        execMode = normMode === 'direct' ? 'direct' : 'fleet';
-      }
+      resolveEffectiveExecutionMode({ requestedMode: rawExecMode ?? null, env });
+      const normReqExec = typeof rawExecMode === 'string' ? rawExecMode.trim().toLowerCase() : '';
 
       const rawRetry = Array.isArray(body?.retry_keywords) ? body.retry_keywords : (Array.isArray(body?.retryKeywords) ? body.retryKeywords : null);
       if (rawRetry && rawRetry.some((v) => v !== null && v !== undefined && typeof v !== 'string' && typeof v !== 'number')) {
@@ -249,14 +241,20 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
           : (counts.total > 0 ? counts.remaining : Number(clusterRow.remaining_unenriched_count || 0)));
       const targetedCount = parsedBatchLimit !== null ? Math.min(rawTargetedCount, parsedBatchLimit) : rawTargetedCount;
 
+      if (normReqExec === 'direct' && targetedCount > MAX_DIRECT_ENRICH_KEYWORDS) {
+        return jsonResponse({
+          success: false,
+          error: 'DIRECT_ENRICH_LIMIT_EXCEEDED',
+          message: `Direct VPS enrichment is limited to ${MAX_DIRECT_ENRICH_KEYWORDS} keywords (targeted ${targetedCount}). Use Fleet (Background) mode instead.`
+        }, 400, -1);
+      }
+      const execMode = resolveEffectiveExecutionMode({
+        requestedMode: rawExecMode ?? null,
+        allowBoundedDirect: normReqExec === 'direct' && targetedCount <= MAX_DIRECT_ENRICH_KEYWORDS,
+        env
+      });
+
       if (execMode === 'direct') {
-        if (targetedCount > MAX_DIRECT_ENRICH_KEYWORDS) {
-          return jsonResponse({
-            success: false,
-            error: 'DIRECT_ENRICH_LIMIT_EXCEEDED',
-            message: `Direct VPS enrichment is limited to ${MAX_DIRECT_ENRICH_KEYWORDS} keywords (targeted ${targetedCount}). Use Fleet (Background) mode instead.`
-          }, 400, -1);
-        }
         const cb = await checkClusterCircuitBreakers(env);
         if (cb?.active) return sendDirectModeCircuitBreaker(cb, reply);
         const cluster = await enrichClusterRemainingVolumes(sql, clusterRow.id, {

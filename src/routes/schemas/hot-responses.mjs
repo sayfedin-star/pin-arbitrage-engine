@@ -17,7 +17,6 @@ import {
   NULLABLE_BOOL,
   STR_ARRAY,
   NULLABLE_STR_ARRAY,
-  NULLABLE_INT_ARRAY,
   FLEX_OBJ,
   FLEX_OBJ_ARRAY,
   WORKSPACE_ID_INT_PROP,
@@ -34,6 +33,7 @@ const DISK_TOP_TABLE_SCHEMA = openObject({
 
 const DISK_TELEMETRY_SCHEMA = openObject({
   available: BOOL,
+  mount_path: NULLABLE_STR,
   ...propsOf(NULLABLE_NUM, ['total_bytes', 'used_bytes', 'free_bytes', 'usage_pct', 'database_size_bytes']),
   alert_level: STR,
   thresholds: openObject(propsOf(INT, ['warning_pct', 'critical_pct']), { nullable: true }),
@@ -55,11 +55,6 @@ export const HEALTH_RESPONSE_200_SCHEMA = openObject({
 export const WORKSPACE_STORAGE_200_SCHEMA = openObject({
   success: BOOL,
   ...WORKSPACE_ID_INT_PROP,
-  retention: openObject({
-    retention_enabled: BOOL,
-    retention_days: INT,
-    newborn_max_daily_campaigns: NULLABLE_INT
-  }, { nullable: true }),
   disk: DISK_TELEMETRY_SCHEMA
 });
 
@@ -75,7 +70,11 @@ export const WORKSPACE_RETENTION_PRUNE_200_SCHEMA = openObject({
     class_b: FLEX_OBJ,
     class_c: FLEX_OBJ
   }, { nullable: true }),
-  totals: openObject(propsOf(INT, ['class_a', 'class_b', 'class_c', 'total']), { nullable: true })
+  nullified: FLEX_OBJ,
+  totals: openObject({
+    ...propsOf(INT, ['class_a', 'class_b', 'class_c', 'total']),
+    nullified: NULLABLE_INT
+  }, { nullable: true })
 });
 
 export const WORKSPACES_LIST_200_SCHEMA = openObject({
@@ -99,33 +98,40 @@ const SHARED_PIN_GRAPH_RULE_PROPS = {
 
 const PIN_GRAPH_RULES_SCHEMA = closedObject(SHARED_PIN_GRAPH_RULE_PROPS, { nullable: true });
 
-const RELATED_PINS_STATUS_SCHEMA = closedObject({
-  enabled: BOOL,
-  ...SHARED_PIN_GRAPH_RULE_PROPS
-}, { nullable: true });
-
 const EXTRACTION_SURFACE_TARGET_SCHEMA = closedObject({
   enabled: BOOL,
   target_pins: INT
 }, { nullable: true });
 
-const SHARED_WORKSPACE_SETTING_PROPS = {
-  ...propsOf(NULLABLE_BOOL, [
-    'guest_only_discovery', 'taxonomy_scope_include_related',
-    'empty_annotation_retry_enabled', 'watchlist_daily_metrics_enabled',
-    'watchlist_full_sweep_enabled', 'watchlist_pins_auto_related_enabled',
-    'retention_enabled'
-  ]),
+const WORKSPACE_SETTING_OBJECT_PROPS = {
+  ...WORKSPACE_ID_INT_PROP,
   ...propsOf(NULLABLE_INT, [
-    'default_taxonomy_refresh_days', 'taxonomy_annotation_cooldown_days',
+    'max_pin_age_days', 'min_repin_count', 'min_save_count', 'default_serp_top_n', 'default_newborn_cadence_days',
+    'taxonomy_refresh_days', 'taxonomy_annotation_cooldown_days',
     'taxonomy_unmapped_retry_days', 'taxonomy_min_annotation_pins',
     'empty_annotation_retry_days', 'watchlist_sweep_interval_days',
     'watchlist_pins_related_limit', 'auth_max_concurrent_shards_per_cookie',
     'newborn_max_daily_campaigns', 'retention_days'
   ]),
+  ...propsOf(NULLABLE_BOOL, [
+    'auto_track_serp_creators', 'guest_only_discovery', 'taxonomy_scope_include_related',
+    'empty_annotation_retry_enabled', 'watchlist_daily_metrics_enabled',
+    'watchlist_full_sweep_enabled', 'watchlist_pins_auto_related_enabled',
+    'retention_enabled'
+  ]),
   default_capsule_mode: NULLABLE_STR,
+  extraction_targets: closedObject({
+    search: EXTRACTION_SURFACE_TARGET_SCHEMA,
+    boards: closedObject({
+      enabled: BOOL,
+      max_boards_per_keyword: INT,
+      target_pins_per_board: INT
+    }, { nullable: true }),
+    idea_page: EXTRACTION_SURFACE_TARGET_SCHEMA,
+    home_feed: EXTRACTION_SURFACE_TARGET_SCHEMA
+  }, { nullable: true }),
   pin_graph_rules: PIN_GRAPH_RULES_SCHEMA,
-  related_pins_status: RELATED_PINS_STATUS_SCHEMA
+  updated_at: NULLABLE_STR
 };
 
 const ZONE_A_GUARD_SCHEMA = closedObject({
@@ -185,15 +191,7 @@ export const WORKSPACE_COOKIES_LIST_200_SCHEMA = closedObject({
 export const WORKSPACE_SETTINGS_200_SCHEMA = closedObject({
   success: BOOL,
   ...WORKSPACE_ID_INT_PROP,
-  ...SHARED_WORKSPACE_SETTING_PROPS,
-  schedule: closedObject({
-    ...propsOf(BOOL, ['auto_track_enabled', 'in_target_window', 'cooldown_active', 'discovery_due', 'watchlist_poll_due']),
-    cadence: STR,
-    ...propsOf(NUM, ['interval_minutes', 'watchlist_poll_interval_minutes']),
-    ...propsOf(INT, ['current_utc_hour', 'cooldown_remaining_seconds']),
-    target_window_utc: closedObject(propsOf(INT, ['start_hour', 'end_hour'])),
-    ...propsOf(NULLABLE_STR, ['last_discovery_run_at', 'last_watchlist_poll_at', 'next_discovery_at', 'next_watchlist_poll_at'])
-  }, { nullable: true }),
+  settings: closedObject(WORKSPACE_SETTING_OBJECT_PROPS, { nullable: true }),
   cookie_status: closedObject({
     ...propsOf(BOOL, ['has_cookie', 'is_configured']),
     ...propsOf(NULLABLE_BOOL, ['guest_only_discovery', 'misconfigured']),
@@ -202,38 +200,7 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = closedObject({
     ...propsOf(STR_ARRAY, ['auth_surfaces_unlocked', 'zero_cookie_surfaces']),
     ...propsOf(NULLABLE_INT, ['pool_size', 'enabled_count', 'healthy_count', 'cooling_count', 'expired_count'])
   }, { nullable: true }),
-  zone_a_guard: ZONE_A_GUARD_SCHEMA,
-  ...propsOf(NULLABLE_STR_ARRAY, [
-    'valid_related_pin_engine_modes', 'valid_default_capsule_modes'
-  ]),
-  ...propsOf(NULLABLE_INT_ARRAY, [
-    'valid_watchlist_sweep_intervals', 'valid_newborn_cadence_days',
-    'valid_taxonomy_refresh_days', 'valid_taxonomy_annotation_cooldown_days',
-    'valid_taxonomy_unmapped_retry_days', 'valid_taxonomy_min_annotation_pins',
-    'valid_empty_annotation_retry_days'
-  ]),
-  settings: closedObject({
-    ...WORKSPACE_ID_INT_PROP,
-    ...propsOf(NULLABLE_INT, [
-      'max_pin_age_days', 'min_repin_count', 'min_save_count', 'default_serp_top_n', 'default_newborn_cadence_days',
-      'pool_size', 'enabled_count', 'healthy_count', 'cooling_count', 'expired_count'
-    ]),
-    auto_track_serp_creators: NULLABLE_BOOL,
-    ...SHARED_WORKSPACE_SETTING_PROPS,
-    execution_mode: NULLABLE_STR,
-    extraction_targets: closedObject({
-      search: EXTRACTION_SURFACE_TARGET_SCHEMA,
-      boards: closedObject({
-        enabled: BOOL,
-        max_boards_per_keyword: INT,
-        target_pins_per_board: INT
-      }, { nullable: true }),
-      idea_page: EXTRACTION_SURFACE_TARGET_SCHEMA,
-      home_feed: EXTRACTION_SURFACE_TARGET_SCHEMA
-    }, { nullable: true }),
-    has_cookie: NULLABLE_BOOL,
-    ...propsOf(NULLABLE_STR, ['cookie_health', 'cookie_checked_at', 'cookie_last_error', 'updated_at'])
-  }, { nullable: true })
+  zone_a_guard: ZONE_A_GUARD_SCHEMA
 });
 
 export const WATCHLIST_GET_200_SCHEMA = openObject({

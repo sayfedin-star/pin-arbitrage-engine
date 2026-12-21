@@ -1,0 +1,233 @@
+name: Overnight Turbo Train
+
+on:
+  schedule:
+    # Single off-peak nightly orchestrator (01:17 UTC) running Stages 1..7 sequentially
+    - cron: '17 1 * * *'
+  workflow_dispatch:
+    inputs:
+      workspace_id:
+        description: 'Target workspace ID scope ("all" or positive integer workspace ID)'
+        required: false
+        type: string
+        default: 'all'
+
+concurrency:
+  group: overnight-turbo-train
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  # ============================================================================
+  # STAGE 1: Daily Pulse (Phase 1A Zone-A SERP -> Phase 1B 20/20 Velocity)
+  # Sole caller job granted COOKIE_ENCRYPTION_KEY* secrets
+  # ============================================================================
+  daily-pulse:
+    name: Stage 1 - Daily Pulse
+    uses: ./.github/workflows/keyword-intelligence-velocity.yml
+    with:
+      workspace_id: ${{ inputs.workspace_id || 'all' }}
+      enable_serp_harvest: 'true'
+      force_refresh: false
+      force_deep_refresh: false
+      trigger_source: 'overnight'
+    secrets:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
+      COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
+      API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+      APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+      INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_MACHINE_ID }}
+
+  # ============================================================================
+  # STAGE 1 (PASS 2): Conditional In-DAG Phase 1B Resume (100% Zero-Cookie)
+  # ============================================================================
+  phase1b-pass2:
+    name: Stage 1 (Pass 2) - Phase 1B Velocity Resume
+    needs: [daily-pulse]
+    if: always() && !cancelled() && needs.daily-pulse.outputs.needs_resume == 'true'
+    uses: ./.github/workflows/keyword-intelligence-velocity.yml
+    with:
+      workspace_id: ${{ inputs.workspace_id || 'all' }}
+      enable_serp_harvest: 'false'
+      force_refresh: false
+      force_deep_refresh: false
+      trigger_source: 'overnight'
+    secrets:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+      APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+      INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_MACHINE_ID }}
+
+  # ============================================================================
+  # STAGE 2: Creator Sync (Zone-B, 20/20, 75m soft / 90m hard)
+  # ============================================================================
+  creator-sync:
+    name: Stage 2 - Creator Sync
+    needs: [daily-pulse, phase1b-pass2]
+    if: always() && !cancelled()
+    uses: ./.github/workflows/crawler-pipeline.yml
+    with:
+      crawl_mode: 'refresh'
+      personal_boards_only: true
+      workspace_id: ${{ inputs.workspace_id || 'all' }}
+      force_refresh: false
+      trigger_source: 'overnight'
+    secrets:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+      APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+      INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_MACHINE_ID }}
+
+  # ============================================================================
+  # STAGE 3: Taxonomy Harvester (Zone-B, 20/20, 75m soft / 90m hard)
+  # ============================================================================
+  taxonomy-harvester:
+    name: Stage 3 - Taxonomy Harvester
+    needs: [creator-sync]
+    if: always() && !cancelled()
+    uses: ./.github/workflows/taxonomy-harvester.yml
+    with:
+      mode: 'scheduled_due'
+      workspace_id: ${{ inputs.workspace_id || 'all' }}
+      force_refresh: false
+      skip_wakeup: 'false'
+      trigger_source: 'overnight'
+    secrets:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+      APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+      INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_MACHINE_ID }}
+
+  # ============================================================================
+  # STAGE 4: Creator Profile Metrics (Zone-B, 20/20, 60m soft / 75m hard)
+  # ============================================================================
+  creator-profile-metrics:
+    name: Stage 4 - Creator Profile Metrics
+    needs: [taxonomy-harvester]
+    if: always() && !cancelled()
+    uses: ./.github/workflows/creator-profile-metrics.yml
+    with:
+      mode: 'due_only'
+      workspace_id: ${{ inputs.workspace_id || 'all' }}
+      force_refresh: false
+      skip_wakeup: 'false'
+      trigger_source: 'overnight'
+    secrets:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+      APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+      INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_MACHINE_ID }}
+
+  # ============================================================================
+  # STAGE 5: Domain Intelligence (Zone-B, 20/20, 60m soft / 75m hard)
+  # Zero Pinterest egress provides natural cooldown buffer before Zone-A Tail
+  # ============================================================================
+  domain-intelligence:
+    name: Stage 5 - Domain Intelligence
+    needs: [creator-profile-metrics]
+    if: always() && !cancelled()
+    uses: ./.github/workflows/domain-intelligence.yml
+    with:
+      mode: 'full'
+      workspace_id: ${{ inputs.workspace_id || 'all' }}
+      force_refresh: false
+      skip_wakeup: 'false'
+      trigger_source: 'overnight'
+    secrets:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+      APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+      INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_MACHINE_ID }}
+
+  # ============================================================================
+  # STAGE 6: Standalone Telemetry Retention Pruner & Hot-Table ANALYZE
+  # ============================================================================
+  maintenance-retention:
+    name: Stage 6 - Retention Pruner & Table Maintenance
+    needs: [domain-intelligence]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PG_POOL_MAX: '4'
+    steps:
+      - name: 1. Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - name: 2. Setup Node.js 22 & restore dependencies
+        uses: ./.github/actions/setup-pae-node
+        with:
+          omit-dev: 'true'
+
+      - name: 3. Setup Database Bridge
+        uses: ./.github/actions/setup-db-bridge
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        with:
+          instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
+          machine-id: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
+          db-hostname: ${{ vars.DB_HOSTNAME || '' }}
+          cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
+
+      - name: 4. Run Telemetry Retention Pruner & ANALYZE
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: node scripts/maintenance-retention.mjs
+
+  # ============================================================================
+  # STAGE 7: Zero-Minute Handoff to Overnight Tail Drain (Newborn -> Related Pins)
+  # ============================================================================
+  kickoff-tail:
+    name: Stage 7 - Kickoff Overnight Tail Drain
+    needs: [maintenance-retention]
+    if: always() && !cancelled()
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: 1. Checkout notify action
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+          sparse-checkout: .github/actions/notify-fanout
+
+      - name: 2. Kickoff Overnight Tail Drain (Newborn -> Related Pins)
+        uses: ./.github/actions/notify-fanout
+        with:
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          endpoint: '/api/overnight/tail-drain/start?trigger_source=overnight_tail'
+          source: 'overnight_tail'
+          workspace-id: ${{ inputs.workspace_id || 'all' }}
+          workspace-id-mode: 'raw'
+          timeout-seconds: '25'
+          max-attempts: '3'
+          label: 'Overnight Tail Drain kickoff'

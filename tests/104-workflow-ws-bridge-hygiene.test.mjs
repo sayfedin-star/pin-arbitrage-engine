@@ -29,7 +29,7 @@ import {
   runNotifyFanoutForTest
 } from '../.github/actions/notify-fanout/main.mjs';
 
-const EXPECTED_23_DB_JOBS = Object.freeze([
+const EXPECTED_24_DB_JOBS = Object.freeze([
   'crawler-pipeline.yml:consolidate',
   'crawler-pipeline.yml:crawl-fleet',
   'crawler-pipeline.yml:dispatch',
@@ -45,6 +45,7 @@ const EXPECTED_23_DB_JOBS = Object.freeze([
   'newborn-hunter.yml:consolidate',
   'newborn-hunter.yml:dispatch',
   'newborn-hunter.yml:hunter-fleet',
+  'overnight-orchestrator.yml:maintenance-retention',
   'related-pins-crawler.yml:check-seeds',
   'related-pins-crawler.yml:consolidate',
   'related-pins-crawler.yml:crawl-seeds',
@@ -169,8 +170,8 @@ function makeBaseWorkflows() {
       '  consolidate:',
       '    steps:',
       makeGoodBridgeStep(),
-      '      - name: Trigger Scheduled Re-Hunt',
-      '        run: echo /api/newborn/scheduled-rehunt/trigger /api/watchlist/pins/scheduled-related/trigger'
+      "      - name: Consolidate\n        if: needs.dispatch.outputs.task_count != '0' || inputs.intake_batch_id != ''",
+      '        run: echo consolidate'
     ].join('\n') + '\n',
     'newborn-hunter.yml': [
       'on:',
@@ -185,6 +186,7 @@ function makeBaseWorkflows() {
       makeGoodBridgeStep(),
       '      - run: \'{scopes: ["newborn", "pulse", "folders", "domains", "creators", "keywords", "search", "pins"]}\''
     ].join('\n') + '\n',
+    'overnight-orchestrator.yml': `on:\n  schedule:\n    - cron: '17 1 * * *'\nconcurrency:\n  group: overnight-turbo-train\n  cancel-in-progress: false\njobs:\n  daily-pulse:\n    uses: ./.github/workflows/keyword-intelligence-velocity.yml\n    with:\n      trigger_source: 'overnight'\n  maintenance-retention:\n    if: always() && !cancelled()\n    timeout-minutes: 20\n    env:\n      PG_POOL_MAX: '4'\n    steps:\n${makeGoodBridgeStep()}\n      - run: node scripts/maintenance-retention.mjs\n`,
     'related-pins-crawler.yml': [
       'on:',
       '  workflow_dispatch:',
@@ -221,13 +223,13 @@ function makeBaseWorkflows() {
   };
 }
 
-describe('104. Node 24 setup-db-bridge Action, 23-Job Workflow Hygiene & Subprocess E2E', () => {
-  it('1. verifies live repository Node 24 action, all 23 DB-connected jobs & bare-Node import closure (0 capsule AST imports)', () => {
+describe('104. Node 24 setup-db-bridge Action, 24-Job Workflow Hygiene & Subprocess E2E', () => {
+  it('1. verifies live repository Node 24 action, all 24 DB-connected jobs & bare-Node import closure (0 capsule AST imports)', () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([live.ok, live.workflowCount, live.errors.length], [true, 8, 0]);
-    assert.equal(live.dbJobCount, 23, 'All 23 DB-connected jobs across the 7 fleet workflows must be audited');
-    assert.equal(live.setupActionCount, 23, 'All 23 DB-connected jobs must invoke ./.github/actions/setup-db-bridge');
-    assert.deepEqual([...live.dbJobs].sort(), [...EXPECTED_23_DB_JOBS]);
+    assert.deepEqual([live.ok, live.workflowCount, live.errors.length], [true, 9, 0]);
+    assert.equal(live.dbJobCount, 24, 'All 24 DB-connected jobs across the fleet + overnight orchestrator must be audited');
+    assert.equal(live.setupActionCount, 24, 'All 24 DB-connected jobs must invoke ./.github/actions/setup-db-bridge');
+    assert.deepEqual([...live.dbJobs].sort(), [...EXPECTED_24_DB_JOBS]);
     assert.equal(live.dbJobs.includes('creator-profile-metrics.yml:notify-cache'), false);
 
     // Bare-Node closure lock for .github/actions/{setup-db-bridge,notify-fanout}/*.mjs (0 third-party deps, 0 scripts/instabox/ imports)
@@ -305,7 +307,7 @@ describe('104. Node 24 setup-db-bridge Action, 23-Job Workflow Hygiene & Subproc
       .replace('runs-on: ubuntu-slim', 'runs-on: ubuntu-latest')
       .replace('timeout-minutes: 30', 'timeout-minutes: 10');
     dirty['newborn-hunter.yml'] = "on:\n  schedule:\n    - cron: '0 0 * * *'\n  workflow_dispatch:\n" + dirty['newborn-hunter.yml'].slice(dirty['newborn-hunter.yml'].indexOf('jobs:'));
-    dirty['keyword-intelligence-velocity.yml'] = dirty['keyword-intelligence-velocity.yml'].replace('/api/newborn/scheduled-rehunt/trigger', '/api/other');
+    dirty['keyword-intelligence-velocity.yml'] += '      - run: echo /api/newborn/scheduled-rehunt/trigger /api/watchlist/pins/scheduled-related/trigger\n';
     dirty['taxonomy-harvester.yml'] += [
       '      - uses: actions/setup-node@v5',
       '        with:',
@@ -322,7 +324,7 @@ describe('104. Node 24 setup-db-bridge Action, 23-Job Workflow Hygiene & Subproc
     for (const expected of [
       'manual tunnel-PID cleanup', 'crawler run step must not inject InstaBox env',
       'ubuntu-slim', 'Stage 0 timeout-minutes must be >= 30',
-      '0 schedule triggers', 'due Newborn re-hunt trigger',
+      '0 schedule triggers', 'retired Step 8 Newborn trigger', 'retired Step 9 Watchlist related trigger',
       "redundant cache: 'npm'", 'inline cloudflared bash install',
       'hardcoded machine ID', 'file-existence gated'
     ]) {
@@ -368,7 +370,7 @@ describe('104. Node 24 setup-db-bridge Action, 23-Job Workflow Hygiene & Subproc
     ]) {
       assert.ok(parMsg.includes(expected), `Missing W1-A hygiene error: ${expected}\nGot: ${parMsg}`);
     }
-    assert.equal(parMsg.includes('domain-intelligence.yml: expected PG_POOL_MAX'), false, "PG_POOL_MAX: '2' must be accepted");
+    assert.equal(parMsg.includes("domain-intelligence.yml: expected top-level PG_POOL_MAX"), false, "top-level PG_POOL_MAX: '2' must be accepted");
 
     let badSetupNodeMsg = '';
     await withTempSyntheticRepo('pae-104-bad-node-', {

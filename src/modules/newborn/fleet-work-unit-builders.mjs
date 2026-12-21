@@ -192,33 +192,6 @@ export function resolveDynamicNewbornTargetShards({ itemCount, effectivePinWorkl
   return Math.max(1, Math.min(maxCap, Math.max(2, Math.min(MAX_FLEET_SHARDS - 1, Math.max(fromItems, fromWorkload)))));
 }
 
-/**
- * Lock-free static concurrency protection against Pinterest Zone-A cookie saturation:
- * when `healthyPoolCount > 0 && auth_max_concurrent_shards_per_cookie > 0` (and not Pure Guest),
- * clamps `effectiveShards = Math.min(plannedShards, healthyPoolCount * auth_max_concurrent_shards_per_cookie)`.
- */
-export function applyCookieAwareShardCap({
-  plannedShards = 1,
-  workspaceSettings = null,
-  settingsOverrides = null
-} = {}) {
-  const base = Math.max(0, Math.floor(Number(plannedShards) || 0));
-  if (base <= 0) return 0;
-  const guestOnly = typeof settingsOverrides?.discovery?.guest_only_discovery === 'boolean'
-    ? settingsOverrides.discovery.guest_only_discovery
-    : Boolean(workspaceSettings?.guest_only_discovery === true);
-  if (guestOnly) return base;
-  const healthyPoolCount = Number(workspaceSettings?.healthy_count ?? 0);
-  const maxPerCookie = Number(workspaceSettings?.auth_max_concurrent_shards_per_cookie ?? 0);
-  if (
-    Number.isFinite(healthyPoolCount) && healthyPoolCount > 0 &&
-    Number.isFinite(maxPerCookie) && maxPerCookie > 0
-  ) {
-    return Math.max(1, Math.min(base, Math.floor(healthyPoolCount) * Math.floor(maxPerCookie)));
-  }
-  return base;
-}
-
 export function estimateNewbornPinWorkload({
   cleanKeywords,
   cleanBoards,

@@ -20,7 +20,7 @@ import {
   persistInterestExpansions,
   handleExpansionPersistError
 } from '../keywords/expansion-engine.mjs';
-import { buildRelatedPinsStatus, getWorkspaceSettingsBundle } from '../workspaces/context.mjs';
+import { getWorkspaceSettingsBundle } from '../workspaces/context.mjs';
 import {
   OFFICIAL_L1_INTERESTS,
   SUPPORTED_TREND_TYPES,
@@ -155,7 +155,7 @@ export async function getNewbornLaunchpadFeed(sql, options = {}) {
     l1_interests_catalog: OFFICIAL_L1_INTERESTS,
     supported_trend_types: SUPPORTED_TREND_TYPES,
     supported_countries: SUPPORTED_TREND_COUNTRIES,
-    related_pins_status: buildRelatedPinsStatus(wsSettings?.pin_graph_rules),
+    pin_graph_rules: wsSettings?.pin_graph_rules || null,
     cached_at: bucket?.fetched_at || zeroQueryPayload?.fetched_at || null
   };
 }
@@ -294,7 +294,7 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
     trends: allTrends.slice(0, resolvedLimit).map(sanitizeLaunchpadTrendItem),
     popular_terms: popularTerms, ideas_for_you_terms: ideasForYouTerms,
     zero_query_used_guest_fallback: Boolean(zeroQueryRes.used_guest_fallback),
-    related_pins_status: buildRelatedPinsStatus(wsSettings?.pin_graph_rules),
+    pin_graph_rules: wsSettings?.pin_graph_rules || null,
     router_telemetry: router.getRedactedTelemetry(), cached_at: nowIso
   };
 }

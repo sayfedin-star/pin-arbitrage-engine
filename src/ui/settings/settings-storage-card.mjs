@@ -2,8 +2,8 @@
  * src/ui/settings/settings-storage-card.mjs
  *
  * Calm Slate Monochrome SSR Card for Disk Telemetry Alerts & Opt-In History Retention (`/settings`).
- * Strictly zero DOM-XSS sinks (0 `x-html`/`innerHTML`), pre-compiled Tailwind utilities only,
- * `<= 195 NL`. Client controller mixin lives in `./settings-storage-client.mjs`.
+ * Strictly zero DOM-XSS sinks, pre-compiled Tailwind utilities only,
+ * `< 240 NL`. Client controller mixin lives in `./settings-storage-client.mjs`.
  */
 
 import { renderIcon } from '../shared/pae-icon.mjs';
@@ -35,12 +35,12 @@ export function getSettingsStorageCardHtml() {
           </div>
         </div>
 
-        <!-- Honest Disk Usage Threshold Alert Banners (70% Warning / 85% Critical) -->
+        <!-- Honest Disk Usage Threshold Alert Banners (Dynamic Thresholds) -->
         <template x-if="storageDisk.alert_level === 'critical'">
           <div role="alert" class="px-3.5 py-3 rounded-xl border bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 flex items-start gap-2.5 text-xs">
             <span class="shrink-0 mt-0.5">${renderIcon('alert-circle', 'w-4 h-4')}</span>
             <div class="space-y-0.5">
-              <p class="font-semibold" x-text="'Critical Disk Usage (' + formatDiskPct(storageDisk.usage_pct) + ' — >= 85% threshold)'"></p>
+              <p class="font-semibold" x-text="'Critical Disk Usage (' + formatDiskPct(storageDisk.usage_pct) + ' — >= ' + diskCriticalPct() + '% threshold)'"></p>
               <p class="text-[11px]">Disk space is critically low. Run a Dry-Run Preview below to inspect prunable history, enable opt-in retention, or expand server storage.</p>
             </div>
           </div>
@@ -50,8 +50,8 @@ export function getSettingsStorageCardHtml() {
           <div role="status" class="px-3.5 py-3 rounded-xl border bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 flex items-start gap-2.5 text-xs">
             <span class="shrink-0 mt-0.5">${renderIcon('alert-triangle', 'w-4 h-4')}</span>
             <div class="space-y-0.5">
-              <p class="font-semibold" x-text="'Elevated Disk Usage (' + formatDiskPct(storageDisk.usage_pct) + ' — >= 70% threshold)'"></p>
-              <p class="text-[11px]">Disk usage has crossed the 70% warning threshold. Consider previewing workspace history retention below.</p>
+              <p class="font-semibold" x-text="'Elevated Disk Usage (' + formatDiskPct(storageDisk.usage_pct) + ' — >= ' + diskWarningPct() + '% threshold)'"></p>
+              <p class="text-[11px]" x-text="'Disk usage has crossed the ' + diskWarningPct() + '% warning threshold. Consider previewing workspace history retention below.'"></p>
             </div>
           </div>
         </template>
@@ -68,7 +68,7 @@ export function getSettingsStorageCardHtml() {
               <span class="pae-num font-semibold pae-text" x-text="storageDisk.available ? formatDiskPct(storageDisk.usage_pct) : 'Unavailable'">—</span>
             </div>
 
-            <div class="w-full h-2 rounded-full overflow-hidden bg-slate-200 dark:bg-slate-800" role="progressbar" aria-label="Disk usage percentage" :aria-valuenow="diskUsageBarPct()" :aria-valuemin="0" :aria-valuemax="diskGaugeMax()">
+            <div class="w-full h-2 rounded-full overflow-hidden bg-slate-200 dark:bg-slate-800" role="progressbar" aria-label="Disk usage percentage" :aria-valuenow="diskUsageBarPct()" aria-valuemin="0" aria-valuemax="100">
               <div class="h-full rounded-full transition-all duration-300" :style="diskUsageBarStyle()"></div>
             </div>
 
@@ -82,11 +82,20 @@ export function getSettingsStorageCardHtml() {
                 <span class="block mt-0.5 pae-num font-semibold pae-text" x-text="storageDisk.available ? formatBytes(storageDisk.free_bytes) : 'Unavailable'">—</span>
               </div>
               <div class="p-2.5 rounded-lg bg-white dark:bg-slate-900 border pae-border col-span-2 flex items-center justify-between gap-2">
+                <span class="text-[10px] font-mono uppercase pae-muted">Monitored Mount</span>
+                <span class="font-mono text-[11px] font-semibold pae-text truncate" x-text="storageDisk.mount_path || '—'">—</span>
+              </div>
+              <div class="p-2.5 rounded-lg bg-white dark:bg-slate-900 border pae-border col-span-2 flex items-center justify-between gap-2">
                 <span class="text-[10px] font-mono uppercase pae-muted">PostgreSQL Database Size</span>
                 <span class="pae-num font-semibold pae-text" x-text="storageDisk.database_size_bytes !== null ? formatBytes(storageDisk.database_size_bytes) : '—'">—</span>
               </div>
             </div>
-            <p class="text-[10px] pae-muted">Warning alert at 70% used · Critical alert at 85% used.</p>
+            <div class="flex items-center justify-between gap-2 flex-wrap text-[10px] pae-muted">
+              <span x-text="'Warning alert at ' + diskWarningPct() + '% used · Critical alert at ' + diskCriticalPct() + '% used.'">Warning and critical disk thresholds.</span>
+              <template x-if="storageDisk.collected_at">
+                <span class="pae-num" x-text="'Updated ' + formatCookieCheckedAtUtc(storageDisk.collected_at)"></span>
+              </template>
+            </div>
           </div>
 
           <div class="lg:col-span-7 pae-panel p-4 space-y-2.5">
@@ -111,7 +120,7 @@ export function getSettingsStorageCardHtml() {
           </div>
         </div>
 
-        <!-- Opt-In Retention Policy Controls -->
+        <!-- Opt-In Retention Policy Controls (Instant-Save Operational Manager) -->
         <div class="pt-3 border-t pae-border space-y-4">
           <div class="pae-panel p-3.5 flex items-start justify-between gap-3">
             <div class="space-y-0.5 min-w-0">
@@ -120,38 +129,51 @@ export function getSettingsStorageCardHtml() {
             </div>
             <div class="flex items-center gap-2 shrink-0 pt-0.5">
               <span class="text-[10px] font-mono uppercase font-semibold px-1.5 py-0.5 rounded border"
-                    :class="form.retention_enabled ? '${TOGGLE_ON}' : '${TOGGLE_OFF}'"
-                    x-text="form.retention_enabled ? 'ON · Opt-In' : 'OFF · Keep All'">OFF · Keep All</span>
-              <input id="set-retention-enabled" type="checkbox" x-model="form.retention_enabled" class="${CHK}" />
+                    :class="retentionEnabled ? '${TOGGLE_ON}' : '${TOGGLE_OFF}'"
+                    x-text="retentionEnabled ? 'ON · Opt-In' : 'OFF · Keep All'">OFF · Keep All</span>
+              <input id="set-retention-enabled" type="checkbox" x-model="retentionEnabled" @change="retentionPolicyError = ''" class="${CHK}" />
             </div>
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
-            <div class="pae-panel p-3.5 space-y-2">
+            <form @submit.prevent="saveRetentionPolicy()" class="pae-panel p-3.5 space-y-2.5">
               <div class="flex items-center justify-between gap-2 text-xs">
                 <label for="set-retention-days" class="font-semibold pae-text">Retention Window (30–3,650 days)</label>
-                <span class="pae-num font-semibold pae-text" x-text="(form.retention_days || 95) + 'd'">95d</span>
+                <span class="pae-num font-semibold pae-text" x-text="formatRetentionWindowBadge()">95d (90+5d)</span>
               </div>
               <div class="flex items-center gap-1.5 flex-wrap">
                 <template x-for="days in [30, 60, 95, 180, 365]" :key="'ret-days-' + days">
-                  <button type="button" @click="form.retention_days = days" :aria-pressed="Number(form.retention_days) === days ? 'true' : 'false'" class="${CHIP_BASE}" :class="Number(form.retention_days) === days ? '${CHIP_ON}' : ''" x-text="days + 'd'"></button>
+                  <button type="button" @click="selectRetentionPreset(days)" :aria-pressed="isRetentionChipActive(days) ? 'true' : 'false'" class="${CHIP_BASE}" :class="isRetentionChipActive(days) ? '${CHIP_ON}' : ''" x-text="days === 95 ? '95d (90+5d)' : (days + 'd')"></button>
                 </template>
-                <input id="set-retention-days" type="number" min="30" max="3650" x-model.number="form.retention_days" aria-label="History retention window in days (30 to 3650)" class="pae-input pae-num w-24 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900" />
+                <input id="set-retention-days" type="number" min="30" max="3650" x-model="retentionDaysInput" @input="retentionPolicyError = ''" aria-label="History retention window in days (30 to 3650)" class="pae-input pae-num w-24 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900" />
               </div>
-              <p class="text-[11px] pae-muted">Click Save Workspace Settings above to persist automatic policy changes.</p>
-            </div>
+              <p class="text-[11px] pae-muted">Preserves full 90-day Pin Dossier charts + 5d UTC buffer.</p>
+              <template x-if="retentionPolicyError">
+                <div role="alert" class="text-[11px] font-mono text-rose-700 dark:text-rose-300" x-text="retentionPolicyError"></div>
+              </template>
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+                <span class="text-[11px] pae-muted" x-text="isRetentionPolicyDirty ? 'Unsaved retention policy changes.' : 'Retention policy saved.'">Retention policy saved.</span>
+                <button type="submit" :disabled="isSavingRetentionPolicy || !isRetentionPolicyDirty" class="pae-btn-pri px-3 py-1.5 disabled:opacity-40">
+                  ${renderIcon('save', 'w-3.5 h-3.5')}
+                  <span x-text="isSavingRetentionPolicy ? 'Saving...' : 'Save Retention Policy'">Save Retention Policy</span>
+                </button>
+              </div>
+            </form>
 
             <div class="pae-panel p-3.5 space-y-2.5">
               <div class="space-y-0.5">
                 <span class="block text-xs font-semibold pae-text">Manual Workspace Prune (Active Workspace Only)</span>
                 <p class="text-[11px] pae-muted">Scoped strictly to this workspace (Class B history + exclusively-owned Class C rows; shared multi-workspace rows and Day-1 anchors are never deleted).</p>
               </div>
+              <template x-if="!isRetentionDaysValid || isRetentionPolicyDirty">
+                <p class="text-[11px] text-amber-700 dark:text-amber-300" x-text="!isRetentionDaysValid ? 'Enter a valid Retention Window (30–3,650 days) and save the policy before running Manual Prune.' : 'Save Retention Policy changes before running Manual Prune.'"></p>
+              </template>
               <div class="flex flex-wrap items-center gap-2">
-                <button type="button" @click="previewWorkspacePrune()" :disabled="isPruningRetention" class="pae-btn px-3 py-1.5 font-semibold disabled:opacity-50">
+                <button type="button" @click="previewWorkspacePrune()" :disabled="isManualPruneBlocked" class="pae-btn px-3 py-1.5 font-semibold disabled:opacity-50">
                   ${renderIcon('history', 'w-3.5 h-3.5')}
                   <span x-text="isPruningRetention && retentionPruneAction === 'preview' ? 'Scanning...' : 'Dry-Run Preview'">Dry-Run Preview</span>
                 </button>
-                <button type="button" @click="executeWorkspacePrune()" :disabled="isPruningRetention" class="pae-btn-pri px-3 py-1.5 disabled:opacity-50">
+                <button type="button" @click="executeWorkspacePrune()" :disabled="isManualPruneBlocked" class="pae-btn-pri px-3 py-1.5 disabled:opacity-50">
                   ${renderIcon('trash-2', 'w-3.5 h-3.5')}
                   <span x-text="isPruningRetention && retentionPruneAction === 'prune' ? 'Pruning...' : 'Prune Workspace Now'">Prune Workspace Now</span>
                 </button>

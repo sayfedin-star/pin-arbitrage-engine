@@ -2,8 +2,8 @@
  * scripts/lib/keyword-velocity-phase1b.mjs
  *
  * Phase 1B streaming concurrent pin inspection (250–500 pin batches),
- * 80-minute soft wall-clock exit, same-day UTC skip preservation,
- * and incremental Unified PostgreSQL flush (`<= 140 NL`).
+ * configurable soft wall-clock exit (80m default, 110m overnight), same-day UTC skip preservation,
+ * and incremental Unified PostgreSQL flush (`<= 160 NL`).
  */
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
@@ -24,7 +24,7 @@ const DEFAULT_STREAM_FLUSH_BATCH_SIZE = 350;
 
 /**
  * Shared Phase 1B workspace settings lookup, streaming concurrent pin inspection (250–500 pin batches),
- * 80-minute soft wall-clock exit, and incremental Unified PostgreSQL flush.
+ * configurable soft wall-clock exit (80m default, 110m overnight), and incremental Unified PostgreSQL flush.
  */
 export async function inspectAndFlushVelocitySlice({
   sql, pins, context, sliceLabel, workspaceId = null,
@@ -65,7 +65,7 @@ export async function inspectAndFlushVelocitySlice({
     if (signal?.aborted) break;
     if (effectiveDeadlineMs && Date.now() >= effectiveDeadlineMs) {
       softWallClockHit = true;
-      console.warn(`${logPrefix} Soft wall-clock budget reached after ${processedPins}/${pins.length} pins — exiting cleanly for Stage-2 resume.`);
+      console.warn(`${logPrefix} Soft wall-clock budget reached after ${processedPins}/${pins.length} pins — exiting cleanly for bounded resume.`);
       break;
     }
 

@@ -36,7 +36,7 @@ export function getTaxonomyStudioClientMembers({ context = 'campaign' } = {}) {
         taxStudioSearch: '',
         taxStudioExpandedTrees: {},
         taxStudioSurfaceCounts: { all: 0, active_serp: 0, displaced_vault: 0, newborn: 0, related: 0 },
-        taxStudioTelemetry: { total_pins: 0, total_unique_slugs: 0, mapped_count: 0, unmapped_count: 0, pending_count: 0, due_count: 0, coverage_pct: 0, zero_annotation_pins_count: 0, execution_mode: 'fleet', last_synced_at: null, last_updated_at: null },
+        taxStudioTelemetry: { total_pins: 0, total_unique_slugs: 0, mapped_count: 0, unmapped_count: 0, pending_count: 0, due_count: 0, coverage_pct: 0, zero_annotation_pins_count: 0, last_synced_at: null, last_updated_at: null },
         taxStudioCapsules: [],
         taxStudioTreeRoots: [],
         taxStudioTopInterests: [],
@@ -342,7 +342,7 @@ ${getTaxonomyStudioInspectorClientMembers()},
               return;
             }
             if (!res.ok && res.status !== 202) throw new Error(data.message || data.error || ('HTTP ' + res.status));
-            const isFleet = res.status === 202 || data.queued || data.execution_mode === 'fleet';
+            const isFleet = res.status === 202 || Boolean(data.queued || data.dispatched);
             this.showToast(data.message || (isFleet ? 'Taxonomy sync queued via background fleet.' : 'Taxonomy synced.'), 'success');
             if (!isFleet) { const st = this._taxStudioCache(); st.payloads.clear(); st.pins.clear(); await this.taxStudioLoad(this.taxStudioSurface, { refresh: true }); }
           } catch (err) { this.showToast('Taxonomy sync failed: ' + err.message, 'error'); } finally { this.taxStudioSyncing = false; }
@@ -404,7 +404,7 @@ ${getTaxonomyStudioInspectorClientMembers()},
           this.taxStudioTripletsTotal = 0;
           this.taxStudioZeroAnnotationCount = 0;
           this.taxStudioSurfaceCounts = { all: 0, active_serp: 0, displaced_vault: 0, newborn: 0, related: 0 };
-          this.taxStudioTelemetry = { total_pins: 0, total_unique_slugs: 0, mapped_count: 0, unmapped_count: 0, pending_count: 0, due_count: 0, coverage_pct: 0, zero_annotation_pins_count: 0, execution_mode: 'fleet', last_synced_at: null, last_updated_at: null };
+          this.taxStudioTelemetry = { total_pins: 0, total_unique_slugs: 0, mapped_count: 0, unmapped_count: 0, pending_count: 0, due_count: 0, coverage_pct: 0, zero_annotation_pins_count: 0, last_synced_at: null, last_updated_at: null };
           this.taxStudioLoaded = false;
           this.campTaxLoaded = false;
           this.kwTaxLoadedForKeywordId = null;

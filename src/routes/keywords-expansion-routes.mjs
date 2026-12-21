@@ -11,10 +11,9 @@ import { listKeywordExpansions, routeKeywordExpansions } from '../modules/keywor
 import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
 import { MAX_INTAKE_KEYWORDS, validateIntakeBatchId } from '../modules/keywords/intake-helpers.mjs';
 import { normalizeTrendCountry, fetchPinterestTrends, fetchPinterestTrendsPopularPins, fetchKeywordRelatedInterests } from '../modules/keywords/trends-service.mjs';
-import { isFatalPgSqlError } from '../db/retry.mjs';
 import { formatExpansionRouteWireResponse } from '../modules/keywords/intake-wire.mjs';
 import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
-import { assertFolderInWorkspace, getWorkspaceSettings, invalidateWorkspaceCache } from '../modules/workspaces/context.mjs';
+import { assertFolderInWorkspace, invalidateWorkspaceCache, resolveEffectiveExecutionMode } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
 import { dispatchGitHubWorkflow, parseStrictWorkflowBoolean } from '../http/github-workflow.mjs';
 import { isBrowserSessionRequest } from '../http/auth-gate.mjs';
@@ -328,29 +327,21 @@ export async function keywordsExpansionRoutesPlugin(app) {
     }
 
     const rawExecMode = body.execution_mode ?? body.executionMode;
-    if (rawExecMode !== undefined && rawExecMode !== null && typeof rawExecMode !== 'string') {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'execution_mode must be a string.' }, 400);
-    }
-    const explicitExecMode = typeof rawExecMode === 'string' && rawExecMode.trim() ? rawExecMode.trim().toLowerCase() : null;
-    if (explicitExecMode && explicitExecMode !== 'fleet' && explicitExecMode !== 'direct') {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: "Invalid execution_mode. Allowed values: 'fleet', 'direct'." }, 400);
+    let effectiveExecMode;
+    try {
+      effectiveExecMode = resolveEffectiveExecutionMode({ requestedMode: rawExecMode ?? null, env });
+    } catch (err) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: err.message }, 400);
     }
 
     try {
-      const wsSettings = (!isMachineAllScope && !explicitExecMode && body.force_fleet !== true)
-        ? await getWorkspaceSettings(sql, numericWid).catch((err) => {
-            if (isFatalPgSqlError(err)) throw err;
-            return null;
-          })
-        : null;
-      const effectiveExecMode = explicitExecMode || String(wsSettings?.execution_mode || 'fleet').trim().toLowerCase();
       if (!isMachineAllScope && effectiveExecMode === 'direct' && body.force_fleet !== true) {
         return jsonResponse({
           success: false,
           error: 'DIRECT_EXECUTION_MODE_ACTIVE',
           code: 'DIRECT_EXECUTION_MODE_ACTIVE',
           execution_mode: 'direct',
-          message: 'Workspace execution mode is set to Direct (VPS). Switch to Background Fleet in Settings or run Direct Sync instead.'
+          message: 'Direct (VPS) execution mode requested on workflow-only trigger. Use fleet mode or set force_fleet: true.'
         }, 409);
       }
 

@@ -11,10 +11,8 @@ import {
   VALID_WATCHLIST_TYPES,
   VALID_WATCHLIST_SWEEP_MODES,
   VALID_CREATOR_TRACKING_MODES,
-  VALID_WATCHLIST_SWEEP_INTERVALS,
   normalizeWatchlistSweepMode,
   normalizePinGraphRules,
-  buildRelatedPinsStatus,
   assertFolderInWorkspace
 } from '../../src/modules/workspaces/context.mjs';
 import {
@@ -30,7 +28,6 @@ export async function runPhase4AConstantsAndNormalizationTests() {
   assert.deepEqual(VALID_WATCHLIST_TYPES, ['creator', 'domain', 'pin']);
   assert.deepEqual(VALID_WATCHLIST_SWEEP_MODES, ['metrics_only', 'full_sweep']);
   assert.equal(VALID_CREATOR_TRACKING_MODES, VALID_WATCHLIST_SWEEP_MODES);
-  assert.deepEqual(VALID_WATCHLIST_SWEEP_INTERVALS, [7, 14, 21, 30]);
 
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.watchlist_daily_metrics_enabled, true);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.watchlist_full_sweep_enabled, true);
@@ -70,15 +67,6 @@ export async function runPhase4AConstantsAndNormalizationTests() {
   assert.equal(rules.match_mode, 'all');
   assert.equal(rules.min_saves, 250);
   assert.equal(rules.seed_dedup_days, 21);
-
-  const statusDefault = buildRelatedPinsStatus(rules);
-  assert.equal(statusDefault.enabled, false);
-  assert.equal('auto_trigger_enabled' in statusDefault, false);
-  assert.equal(statusDefault.seed_dedup_days, 21);
-
-  const statusEnabled = buildRelatedPinsStatus(rules, { enabledOverride: true });
-  assert.equal(statusEnabled.enabled, true);
-  assert.equal('auto_trigger_enabled' in statusEnabled, false);
 
   const folderSql = createMockSql((q) => {
     if (q.includes('WITH target_pins')) {
@@ -129,7 +117,7 @@ export async function runWorkspaceSettingsPersistenceTests() {
       savedDailyMetrics = Boolean(vals[7]);
       savedFullSweep = Boolean(vals[8]);
       savedInterval = Number(vals[9]);
-      savedPinGraphRules = typeof vals[12] === 'string' ? JSON.parse(vals[12]) : (vals[12]?.value ?? vals[12]);
+      savedPinGraphRules = typeof vals[11] === 'string' ? JSON.parse(vals[11]) : (vals[11]?.value ?? vals[11]);
       return [{
         workspace_id: 1,
         max_pin_age_days: vals[1],
@@ -141,14 +129,8 @@ export async function runWorkspaceSettingsPersistenceTests() {
         watchlist_daily_metrics_enabled: savedDailyMetrics,
         watchlist_full_sweep_enabled: savedFullSweep,
         watchlist_sweep_interval_days: savedInterval,
-        execution_mode: vals[10],
         extraction_targets: DEFAULT_WORKSPACE_SETTINGS.extraction_targets,
         pin_graph_rules: savedPinGraphRules,
-        has_cookie: false,
-        cookie_health: 'missing',
-        cookie_checked_at: null,
-        cookie_last_error: null,
-        rule_profiles: [],
         updated_at: '2026-12-02T00:00:00.000Z'
       }];
     }
@@ -162,14 +144,8 @@ export async function runWorkspaceSettingsPersistenceTests() {
         watchlist_daily_metrics_enabled: savedDailyMetrics,
         watchlist_full_sweep_enabled: savedFullSweep,
         watchlist_sweep_interval_days: savedInterval,
-        execution_mode: 'fleet',
         extraction_targets: DEFAULT_WORKSPACE_SETTINGS.extraction_targets,
         pin_graph_rules: savedPinGraphRules,
-        has_cookie: false,
-        cookie_health: 'missing',
-        cookie_checked_at: null,
-        cookie_last_error: null,
-        rule_profiles: [],
         updated_at: '2026-12-02T00:00:00.000Z'
       }];
     }
@@ -248,10 +224,10 @@ export async function runWorkspaceSettingsPersistenceTests() {
     });
     assert.equal(patchRes.statusCode, 200);
     const patchBody = patchRes.json();
-    assert.equal(patchBody.watchlist_sweep_interval_days, 14);
+    assert.deepEqual(Object.keys(patchBody).sort(), ['cookie_status', 'settings', 'success', 'workspace_id', 'zone_a_guard']);
     assert.equal(patchBody.settings.watchlist_sweep_interval_days, 14);
-    assert.equal(patchBody.related_pins_status.enabled, false);
-    assert.equal(patchBody.settings.related_pins_status.match_mode, 'all');
+    assert.equal(patchBody.settings.pin_graph_rules.match_mode, 'all');
+    assert.equal('related_pins_status' in patchBody, false);
 
     const getRes = await app.inject({
       method: 'GET',
@@ -260,9 +236,10 @@ export async function runWorkspaceSettingsPersistenceTests() {
     });
     assert.equal(getRes.statusCode, 200);
     const getBody = getRes.json();
-    assert.equal(getBody.watchlist_sweep_interval_days, 14);
-    assert.equal(getBody.related_pins_status.min_saves, 150);
-    assert.equal(getBody.settings.related_pins_status.enabled, false);
+    assert.deepEqual(Object.keys(getBody).sort(), ['cookie_status', 'settings', 'success', 'workspace_id', 'zone_a_guard']);
+    assert.equal(getBody.settings.watchlist_sweep_interval_days, 14);
+    assert.equal(getBody.settings.pin_graph_rules.min_saves, 150);
+    assert.equal('related_pins_status' in getBody.settings, false);
   } finally {
     await app.close();
   }

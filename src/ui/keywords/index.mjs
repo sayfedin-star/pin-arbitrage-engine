@@ -109,7 +109,7 @@ function renderKeywordsModalsHtml() {
         </div>
       </div>
       <div class="flex items-center justify-between pt-3 border-t kw-b">
-        <span class="text-[11px] kw-m kw-n" x-text="appSettings.execution_mode === 'direct' ? 'Execution: Direct (VPS)' : 'Execution: Fleet (Async)'">Execution: Fleet (Async)</span>
+        <span class="text-[11px] kw-m kw-n">Execution: Fleet (Async)</span>
         <div class="flex items-center gap-2">
           <button type="button" @click="isFleetDispatchModalOpen = false" class="px-4 py-2 rounded-xl text-xs font-medium kw-btn kw-rf">Cancel</button>
           <button type="button" @click="executeFleetDispatch()" :disabled="isWorkflowDispatching" class="px-4 py-2 rounded-xl text-xs font-semibold kw-pri disabled:opacity-50 shadow-xs inline-flex items-center gap-1.5 kw-rf">

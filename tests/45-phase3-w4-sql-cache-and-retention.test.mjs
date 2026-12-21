@@ -40,27 +40,30 @@ import { TtlSingleflightCache } from '../src/lib/ttl-cache.mjs';
 import { createEdgeCachePrimitives } from '../src/http/edge-cache.mjs';
 import { crossoverCache, scopedTaxonomyCache, pulseMemoryCache } from '../src/lib/cache-registry.mjs';
 import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
+import { runMaintenanceRetention } from '../scripts/maintenance-retention.mjs';
 import { runKeywordFleetConsolidate } from '../scripts/lib/keyword-fleet-consolidate.mjs';
 import { createMockSql, loadMigrationBytes } from './helpers/mock-harness.mjs';
 
-describe('45.1 Consolidated Clean-Slate 001 + 002 + 003 & CANONICAL_V6_MIGRATIONS Contract', () => {
-  it('registers dynamic canonical 001 + 002 + 003 migrations and enforces LF-only DDL with 0 BOM', async () => {
+describe('45.1 Consolidated Clean-Slate 001..004 & CANONICAL_V6_MIGRATIONS Contract', () => {
+  it('registers dynamic canonical 001..004 migrations and enforces LF-only DDL with 0 BOM', async () => {
     const files = getMigrationFiles();
     assert.equal(files.length, CANONICAL_V6_MIGRATIONS.length);
-    assert.equal(files.length, 3);
+    assert.equal(files.length, 4);
     assert.deepEqual(CANONICAL_V6_MIGRATIONS, [
       { version: '001', name: 'clean_schema' },
       { version: '002', name: 'cookie_pool_and_work_items' },
-      { version: '003', name: 'hub_stats_retention_and_storage_hygiene' }
+      { version: '003', name: 'hub_stats_retention_and_storage_hygiene' },
+      { version: '004', name: 'settings_ssot_and_autovacuum' }
     ]);
 
     const appliedMap = new Map(CANONICAL_V6_MIGRATIONS.map((m) => [m.version, { version: m.version, name: m.name }]));
     assert.equal(isAppliedMapCanonicalV6(appliedMap), true);
 
-    const [mig001, mig002, mig003] = files;
+    const [mig001, mig002, mig003, mig004] = files;
     assert.equal(mig001.filename, '001_clean_schema.sql');
     assert.equal(mig002.filename, '002_cookie_pool_and_work_items.sql');
     assert.equal(mig003.filename, '003_hub_stats_retention_and_storage_hygiene.sql');
+    assert.equal(mig004.filename, '004_settings_ssot_and_autovacuum.sql');
 
     const raw = await loadMigrationBytes('001_clean_schema.sql');
     assert.equal(raw.filter((b) => b === 13).length, 0, '001 must have 0 CR bytes');
@@ -70,7 +73,7 @@ describe('45.1 Consolidated Clean-Slate 001 + 002 + 003 & CANONICAL_V6_MIGRATION
     assert.equal(validation.valid, true);
     assert.equal(validation.hasConcurrently, false);
 
-    for (const mig of [mig002, mig003]) {
+    for (const mig of [mig002, mig003, mig004]) {
       const rawBytes = await loadMigrationBytes(mig.filename);
       assert.equal(rawBytes.filter((b) => b === 13).length, 0, `${mig.version} must have 0 CR bytes`);
       assert.equal(rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf, false, `${mig.version} must have 0 UTF-8 BOM`);
@@ -355,13 +358,14 @@ describe('45.5 Batched Telemetry Retention Pruner & Global-Sweep Gating', () => 
     const nrCall = pruneSql.calls.find((c) => /DELETE FROM newborn_runs/i.test(c.sql));
     assert.match(nrCall.sql, /nr\.started_at </i);
 
-    // Gating: global all-workspace sweep invokes retention pruner; scoped/targeted sweep does NOT
+    // Decoupled Stage 6 Maintenance: runKeywordFleetConsolidate executes 0 retention deletes; standalone runMaintenanceRetention owns pruning + ANALYZE
     const globalSql = createMockSql((q) => (/WHERE retention_enabled = TRUE/i.test(q) ? [{ workspace_id: 1, retention_days: 95 }] : []));
     await runKeywordFleetConsolidate({ sql: globalSql, env: { MODE: 'keyword_sweep' } });
-    assert.ok(globalSql.calls.some((c) => /DELETE FROM pins_daily_metrics/i.test(c.sql)), 'Global keyword_sweep must invoke retention pruner');
+    assert.equal(globalSql.calls.some((c) => /DELETE FROM pins_daily_metrics/i.test(c.sql)), false, 'Daily Pulse consolidate must no longer run retention pruner (decoupled to Stage 6 maintenance-retention)');
 
-    const scopedSql = createMockSql((q) => (/WHERE retention_enabled = TRUE/i.test(q) ? [{ workspace_id: 2, retention_days: 95 }] : []));
-    await runKeywordFleetConsolidate({ sql: scopedSql, env: { MODE: 'keyword_sweep', WORKSPACE_ID: '2' } });
-    assert.equal(scopedSql.calls.some((c) => /DELETE FROM pins_daily_metrics/i.test(c.sql)), false, 'Workspace-scoped sweep must NOT invoke global retention pruner');
+    const maintSql = createMockSql((q) => (/WHERE retention_enabled = TRUE/i.test(q) ? [{ workspace_id: 1, retention_days: 95 }] : []));
+    const maintRes = await runMaintenanceRetention({ sql: maintSql, argv: [], env: {} });
+    assert.ok(maintSql.calls.some((c) => /DELETE FROM pins_daily_metrics/i.test(c.sql)), 'Stage 6 maintenance-retention must invoke retention pruner');
+    assert.ok(maintRes.analyzed_tables >= 30, 'Stage 6 maintenance-retention must ANALYZE hot tables');
   });
 });

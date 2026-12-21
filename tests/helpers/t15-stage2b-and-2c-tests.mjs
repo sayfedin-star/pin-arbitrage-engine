@@ -243,7 +243,8 @@ export async function runPhase4A11Stage2CRouteHostileTests() {
         { method: 'POST', url: '/api/newborn/snowball', payload: { pin_id: badObj }, expect: 404 },
         { method: 'POST', url: '/api/newborn/cluster/hunt', payload: { keywords: [{ keyword: badObj }] }, expect: 400 },
         { method: 'POST', url: '/api/keywords/dispatch-workflow', payload: { intake_batch_id: badObj }, expect: 400 },
-        { method: 'POST', url: '/api/workspaces/cookie', payload: { cookie: badObj }, expect: 400 }
+        { method: 'POST', url: '/api/workspaces/cookies', payload: { cookie: badObj }, expect: 400 },
+        { method: 'POST', url: '/api/workspaces/cookie', payload: { cookie: badObj }, expect: 405 }
       ];
       for (const c of cases) {
         const r = await app.inject({ method: c.method, url: c.url, headers: WS_HEADERS(2), payload: JSON.stringify(c.payload) });

@@ -302,15 +302,22 @@ describe('43. Phase 3 W2 — Honest cookie_health State Machine & pae_workspace_
     });
 
     const encWs1 = encryptSecret(RAW_AUTH_COOKIE, { aad: buildWorkspaceCookieAad(1), env: { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX } });
-    const wsSql = createMockSql((q) => (
-      /FROM workspaces/i.test(q) ? [{ id: 1, name: 'WS1', slug: 'default', icon: 'briefcase', is_default: true }, { id: 2, name: 'WS2', slug: 'ws2', icon: 'flame', is_default: false }]
-        : /UPDATE workspace_cookie_pool/i.test(q) ? [{ id: 1, workspace_id: 1, label: 'Primary', is_enabled: true, cookie_health: 'valid', cookie_checked_at: '2026-12-10T03:00:00.000Z', cookie_last_error: 'HTTP_429', auth_cooldown_until: null, auth_daily_date: '2026-12-10', auth_daily_requests: 0 }]
-          : /FROM workspace_cookie_pool/i.test(q) ? [{ id: 1, workspace_id: 1, label: 'Primary', cookie_enc: encWs1, is_enabled: true, cookie_health: 'valid', cookie_checked_at: '2026-12-10T03:00:00.000Z', cookie_last_error: null, auth_cooldown_until: null, auth_daily_date: '2026-12-10', auth_daily_requests: 0 }]
-            : /FROM workspace_settings/i.test(q) ? [{ guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: 4 }] : []
-    ));
+    let persistedLastErr = null;
+    const wsSql = createMockSql((q, vals) => {
+      if (/FROM workspaces/i.test(q)) return [{ id: 1, name: 'WS1', slug: 'default', icon: 'briefcase', is_default: true }, { id: 2, name: 'WS2', slug: 'ws2', icon: 'flame', is_default: false }];
+      if (/UPDATE workspace_cookie_pool/i.test(q)) {
+        persistedLastErr = typeof vals[1] === 'string' ? vals[1] : 'HTTP_429';
+        return [{ id: 1, workspace_id: 1, label: 'Primary', is_enabled: true, cookie_health: 'valid', cookie_checked_at: '2026-12-10T03:00:00.000Z', cookie_last_error: persistedLastErr, auth_cooldown_until: null, auth_daily_date: '2026-12-10', auth_daily_requests: 0 }];
+      }
+      if (/FROM workspace_cookie_pool/i.test(q)) {
+        return [{ id: 1, workspace_id: 1, label: 'Primary', cookie_enc: encWs1, is_enabled: true, cookie_health: 'valid', cookie_checked_at: '2026-12-10T03:00:00.000Z', cookie_last_error: persistedLastErr, auth_cooldown_until: null, auth_daily_date: '2026-12-10', auth_daily_requests: 0 }];
+      }
+      if (/FROM workspace_settings/i.test(q)) return [{ guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: 4 }];
+      return [];
+    });
     const app = makeTestApp({ sql: wsSql, env: { PINTEREST_COOKIE_PROBE_FN: async () => ({ valid: false, inconclusive: true, status: 429, error: 'HTTP_429' }) } });
     try {
-      const testRes = await app.inject({ method: 'POST', url: '/api/workspaces/cookie/test', headers: { 'x-api-key': TEST_API_KEY } });
+      const testRes = await app.inject({ method: 'POST', url: '/api/workspaces/cookies/1/test', headers: { 'x-api-key': TEST_API_KEY } });
       assert.deepEqual([testRes.statusCode, testRes.json().inconclusive, testRes.json().cookie_health, testRes.json().cookie_last_error], [200, true, 'valid', 'HTTP_429']);
       const swRes = await app.inject({ method: 'POST', url: '/api/workspaces/switch', headers: { 'x-api-key': TEST_API_KEY, 'x-forwarded-proto': 'https', 'content-type': 'application/json' }, payload: { workspace_id: 2 } });
       assert.equal(swRes.statusCode, 200);
@@ -419,7 +426,7 @@ describe('43. Phase 3 W2 — Newborn Cadence UTC-Midnight Flooring, Staggering &
       assert.deepEqual([res.dispatched[0].folder_id, res.dispatched[0].keywords_count], [10, 75]);
       assert.ok(res.dispatched[0].next_hunt_at.endsWith('T00:00:00.000Z'));
       assert.ok(res.skipped.some((s) => s.folder_id === 11 && s.reason === 'workspace_chain_deferred'));
-      assert.deepEqual(ghDispatches.map((d) => Number(d.body.inputs.shards)), [8, 7]);
+      assert.deepEqual(ghDispatches.map((d) => Number(d.body.inputs.shards)), [20, 7]);
       assert.deepEqual(ghDispatches.map((d) => d.body.inputs.concurrency_scope), ['scheduled_rehunt', 'scheduled_rehunt']);
       assert.ok(rehuntSql.calls.some((c) => /UPDATE keyword_folders[\s\S]*newborn_next_hunt_at/i.test(c.sql)));
     });

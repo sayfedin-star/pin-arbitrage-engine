@@ -164,7 +164,6 @@ ${getKeywordsClientIntakePreviewMembers()}
               country: this.intakeForm.country || 'US',
               ...(isExplicitTopN ? { serp_top_n: serpTopN } : {}),
               capsule_mode: this.intakeForm.capsule_mode || 'smart_compound',
-              execution_mode: this.appSettings?.execution_mode || 'fleet',
               guest_only_discovery: Boolean(this.intakeForm.guest_only_discovery),
               run_expansion: Boolean(this.intakeForm.run_expansion),
               run_serp: runSerp,
@@ -211,8 +210,6 @@ ${getKeywordsClientIntakePreviewMembers()}
               this.showToast('Registered ' + keywords.length + ' keyword(s) with notes: ' + notes.join('; '), 'warning');
             } else if (!runSerp && !extractNewborn) {
               this.showToast('Saved ' + keywords.length + ' keyword(s) to Campaign (no crawls queued).', 'info');
-            } else if ((data?.execution_mode || payload.execution_mode) === 'direct' && !data?.newborn_run?.queued) {
-              this.showToast('Completed direct intake for ' + keywords.length + ' keyword(s).', 'success');
             } else {
               this.showToast('Intake queued for ' + keywords.length + ' keyword(s) via background fleet.', 'success');
             }

@@ -14,7 +14,8 @@ import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
   DEFAULT_WORKSPACE_ID, resolveVerifiedFolder, getWorkspaceSettingsBundle,
-  normalizeExtractionTargets, parsePositiveWorkspaceId
+  normalizeExtractionTargets, parsePositiveWorkspaceId,
+  resolveEffectiveExecutionMode, evaluateOvernightTailCutoff
 } from '../workspaces/context.mjs';
 import { resolveFleetLaneBudget } from '../../../scripts/lib/fleet-lane-budget.mjs';
 import { validateNewbornPreflightSurfaces } from './preflight-surfaces.mjs';
@@ -54,7 +55,8 @@ function buildScheduledRehuntOverrides(wsSettings = null) {
  * `Search + Idea Page + Boards` default surfaces (never `Home Feed` or `Related Pins`).
  */
 export async function triggerDueNewbornRehunts(sql, {
-  env = null, workspaceId = null, limit = 25, dryRun = false, source = 'manual', nowMs = Date.now()
+  env = null, workspaceId = null, limit = 25, dryRun = false, source = 'manual',
+  triggerSource = null, overnightScopeAll = undefined, enforceCutoff = undefined, nowMs = Date.now()
 } = {}) {
   if (!sql || typeof sql !== 'function') {
     throw Object.assign(new Error('Database client is required to check due Newborn re-hunts.'), { status: 503 });
@@ -65,16 +67,32 @@ export async function triggerDueNewbornRehunts(sql, {
     : null;
   const maxFolders = Math.max(1, Math.min(100, Number(limit) || 25));
   const cleanSource = String(source || 'manual').trim().slice(0, 64) || 'manual';
+  const lowerSource = cleanSource.toLowerCase();
+  const effectiveTriggerSource = ['manual', 'scheduled_rehunt', 'overnight_tail'].includes(String(triggerSource || '').trim())
+    ? String(triggerSource).trim()
+    : (lowerSource === 'overnight_tail' ? 'overnight_tail' : 'scheduled_rehunt');
   const nowDate = new Date(nowMs);
   const nowIso = nowDate.toISOString();
+  const shouldEnforceCutoff = enforceCutoff !== undefined
+    ? Boolean(enforceCutoff)
+    : (lowerSource === 'overnight_tail' || lowerSource === 'rehunt_chain' || effectiveTriggerSource === 'overnight_tail');
+  if (shouldEnforceCutoff) {
+    const cutoff = evaluateOvernightTailCutoff({ env: env || process.env, nowMs });
+    if (cutoff.past_cutoff) {
+      return {
+        ok: true, dry_run: Boolean(dryRun), source: cleanSource, trigger_source: effectiveTriggerSource,
+        checked_at: nowIso, cutoff_reached: true, cutoff_utc: cutoff.cutoff_utc, current_utc: cutoff.current_utc,
+        reason: 'morning_cutoff_reached', active_rehunt_workspaces: [], reaped_stale_runs: 0,
+        due_folders_found: 0, dispatched_count: 0, skipped_count: 0, error_count: 0, dispatched: [], skipped: [], errors: []
+      };
+    }
+  }
   const utcDayStartIso = new Date(Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate())).toISOString();
-
-  const reapRes = await reapStaleNewbornRuns(sql, { workspaceId: targetWid, nowMs })
-    .catch((err) => {
-      if (isFatalPgSqlError(err)) throw err;
-      console.warn('[rehunt-scheduler] reapStaleNewbornRuns warning:', redactSecrets(err?.message || String(err)));
-      return { reapedCount: 0, reapedIds: [] };
-    });
+  const reapRes = await reapStaleNewbornRuns(sql, { workspaceId: targetWid, nowMs }).catch((err) => {
+    if (isFatalPgSqlError(err)) throw err;
+    console.warn('[rehunt-scheduler] reapStaleNewbornRuns warning:', redactSecrets(err?.message || String(err)));
+    return { reapedCount: 0, reapedIds: [] };
+  });
 
   const [activeRehuntRows, dailyRehuntRows] = await Promise.all([
     sql`
@@ -163,7 +181,7 @@ export async function triggerDueNewbornRehunts(sql, {
           WHERE nr.workspace_id = kf.workspace_id AND nr.folder_id = kf.id
             AND (
               (nr.status IN ('queued', 'running', 'waiting_for_serp') AND nr.started_at > (${nowIso}::timestamptz - INTERVAL '6 hours'))
-              OR (nr.run_type = 'scheduled_rehunt' AND nr.status = 'failed' AND nr.started_at >= ${utcDayStartIso}::timestamptz)
+              OR (nr.run_type = 'scheduled_rehunt' AND nr.status IN ('failed', 'partial', 'partial_rate_limited') AND nr.started_at >= ${utcDayStartIso}::timestamptz)
             )
         )
       GROUP BY kf.id, kf.workspace_id, kf.name, kf.newborn_crawl_enabled, kf.newborn_cadence_days,
@@ -214,34 +232,29 @@ export async function triggerDueNewbornRehunts(sql, {
       continue;
     }
     if (dispatchedWorkspaces.has(wid)) { skipped.push({ workspace_id: wid, folder_id: fid, reason: 'workspace_chain_deferred' }); continue; }
-
-    const dueKeywords = Array.from(new Set(
-      (Array.isArray(row.due_keywords) ? row.due_keywords : []).map((k) => String(k || '').trim().toLowerCase()).filter(Boolean)
-    ));
+    const dueKeywords = Array.from(new Set((Array.isArray(row.due_keywords) ? row.due_keywords : []).map((k) => String(k || '').trim().toLowerCase()).filter(Boolean)));
     if (dueKeywords.length === 0) { skipped.push({ workspace_id: wid, folder_id: fid, reason: 'no_due_keywords' }); continue; }
-
     const folderCadenceDays = Number(row.newborn_cadence_days ?? row.ws_default_cadence_days ?? 10);
-    const staggeredNextHuntAt = computeNextNewbornRehuntAt({
-      cadenceDays: folderCadenceDays, emptyCycles: 0, fromDate: new Date(nowMs), staggerKey: fid
-    });
+    const staggeredNextHuntAt = computeNextNewbornRehuntAt({ cadenceDays: folderCadenceDays, emptyCycles: 0, fromDate: new Date(nowMs), staggerKey: fid });
     const wsBundle = await loadWsBundle(wid);
     const wsSettings = wsBundle?.wsSettings || null;
+    const cookiePoolSummary = wsBundle?.cookiePoolSummary || null;
     const scheduledOverrides = buildScheduledRehuntOverrides(wsSettings);
     const runPreflight = () => validateNewbornPreflightSurfaces(sql, {
       workspaceId: wid, env, settingsOverrides: scheduledOverrides,
-      wsSettings, resolvedCookie: wsBundle?.resolvedCookie || null, preloadedRow: wsBundle?.newbornSettings
+      wsSettings, resolvedCookie: wsBundle?.resolvedCookie || null, cookiePoolSummary, preloadedRow: wsBundle?.newbornSettings
     });
 
     if (dryRun) {
       const preflight = await runPreflight();
-      if (!preflight.ok) {
-        skipped.push({ workspace_id: wid, folder_id: fid, reason: preflight.error, message: preflight.message });
-        continue;
-      }
-      const laneBudget = resolveFleetLaneBudget({ workflow: 'newborn', runType: 'scheduled_rehunt', keywordCount: dueKeywords.length, env: env || {} });
+      if (!preflight.ok) { skipped.push({ workspace_id: wid, folder_id: fid, reason: preflight.error, message: preflight.message }); continue; }
+      const laneBudget = resolveFleetLaneBudget({
+        workflow: 'newborn', runType: 'scheduled_rehunt', triggerSource: effectiveTriggerSource,
+        keywordCount: dueKeywords.length, cookiePoolSummary, workspaceSettings: wsSettings, env: env || {}
+      });
       const dryRunShards = planNewbornFleetShards({
         runType: 'scheduled_rehunt', keywords: dueKeywords, settingsOverrides: preflight.sanitized_overrides,
-        workspaceSettings: wsSettings, requestedShards: null, maxShards: laneBudget.maxShards
+        workspaceSettings: wsSettings, cookiePoolSummary, requestedShards: null, maxShards: laneBudget.maxShards
       }).effectiveShards;
       dispatchedWorkspaces.add(wid);
       dailyRehuntCountByWid.set(wid, runsToday + 1);
@@ -264,7 +277,7 @@ export async function triggerDueNewbornRehunts(sql, {
         runType: 'scheduled_rehunt', workspaceId: wid, folderId: fid,
         seedQueries: dueKeywords, selectedKeywords: dueKeywords,
         settingsOverrides: preflight.sanitized_overrides, shards: null,
-        dedupActiveFolderWindowHours: 6, nowMs, env, wsSettings
+        dedupActiveFolderWindowHours: 6, triggerSource: effectiveTriggerSource, overnightScopeAll, nowMs, env, wsSettings, cookiePoolSummary
       });
       if (fleetRes?.skipped) {
         skipped.push({ workspace_id: wid, folder_id: fid, reason: fleetRes.reason || 'already_queued_or_running' });
@@ -299,7 +312,8 @@ export async function triggerDueNewbornRehunts(sql, {
   }
 
   return {
-    ok: errors.length === 0, dry_run: Boolean(dryRun), source: cleanSource, checked_at: nowIso,
+    ok: errors.length === 0, dry_run: Boolean(dryRun), source: cleanSource, trigger_source: effectiveTriggerSource,
+    checked_at: nowIso, cutoff_reached: false, active_rehunt_workspaces: Array.from(activeRehuntWorkspaces),
     reaped_stale_runs: Number(reapRes?.reapedCount || 0),
     due_folders_found: (dueFolderRows || []).length,
     dispatched_count: dispatched.length, skipped_count: skipped.length, error_count: errors.length,
@@ -314,6 +328,7 @@ export async function triggerManualFolderNewbornHunt(sql, {
   env = null, workspaceId = DEFAULT_WORKSPACE_ID, folderId, keywords = null,
   executionMode = null, settingsOverrides = null, shards = null, ctx = null,
   wsSettings: preloadedWsSettings = null, resolvedCookie: preloadedResolvedCookie = null,
+  cookiePoolSummary: preloadedCookiePoolSummary = null,
   preloadedRow = undefined, verifiedFolder = null
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
@@ -350,49 +365,38 @@ export async function triggerManualFolderNewbornHunt(sql, {
     );
   }
 
-  const bundle = (!preloadedWsSettings || !preloadedResolvedCookie || preloadedRow === undefined)
+  const bundle = (!preloadedWsSettings || !preloadedResolvedCookie || !preloadedCookiePoolSummary || preloadedRow === undefined)
     ? await getWorkspaceSettingsBundle(sql, wid, { includeNewborn: true, includeCookieEnc: true, env: env || {} })
     : null;
   const wsSettings = preloadedWsSettings || bundle?.wsSettings || null;
   const resolvedCookie = preloadedResolvedCookie || bundle?.resolvedCookie || null;
+  const cookiePoolSummary = preloadedCookiePoolSummary || bundle?.cookiePoolSummary || null;
   const effectivePreloadedRow = preloadedRow !== undefined ? preloadedRow : bundle?.newbornSettings;
-
   const preflight = await validateNewbornPreflightSurfaces(sql, {
-    workspaceId: wid, env, settingsOverrides,
-    wsSettings, resolvedCookie, preloadedRow: effectivePreloadedRow
+    workspaceId: wid, env, settingsOverrides, wsSettings, resolvedCookie, cookiePoolSummary, preloadedRow: effectivePreloadedRow
   });
   if (!preflight.ok) {
-    return {
-      ok: false, status: preflight.status || 400, error: preflight.error,
-      message: preflight.message, guest_dead_surfaces: preflight.guest_dead_surfaces || []
-    };
+    return { ok: false, status: preflight.status || 400, error: preflight.error, message: preflight.message, guest_dead_surfaces: preflight.guest_dead_surfaces || [] };
   }
 
-  const mode = String(executionMode || wsSettings?.execution_mode || 'fleet').trim().toLowerCase();
-  const wrapResult = (res) => ({
-    ...res, folder_id: fid, keywords_count: targetKeywords.length,
-    preflight_warnings: preflight.warnings, stripped_surfaces: preflight.stripped_surfaces
-  });
+  const mode = resolveEffectiveExecutionMode({ requestedMode: executionMode, env });
+  const wrapResult = (res) => ({ ...res, folder_id: fid, keywords_count: targetKeywords.length, preflight_warnings: preflight.warnings, stripped_surfaces: preflight.stripped_surfaces });
 
   if (mode === 'direct') {
-    const queued = await enqueueNewbornRun(sql, {
+    return wrapResult(await enqueueNewbornRun(sql, {
       runType: 'discovery', workspaceId: wid, folderId: fid, seedQueries: targetKeywords,
       settingsOverrides: preflight.sanitized_overrides,
       routerOptions: { env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) },
       env, ctx, wsSettings, resolvedCookie, preloadedRow: effectivePreloadedRow, verifiedFolder: folderRow
-    });
-    return wrapResult(queued);
+    }));
   }
 
   const requestedShards = (shards !== null && shards !== undefined && shards !== '' && Number.isFinite(Number(shards)) && Number(shards) > 0)
     ? Math.min(20, Math.max(1, Math.round(Number(shards))))
     : null;
-
-  const fleetRes = await createFleetBackedNewbornRun(sql, {
-    runType: 'discovery', workspaceId: wid, folderId: fid,
-    seedQueries: targetKeywords, selectedKeywords: targetKeywords,
+  return wrapResult(await createFleetBackedNewbornRun(sql, {
+    runType: 'discovery', workspaceId: wid, folderId: fid, seedQueries: targetKeywords, selectedKeywords: targetKeywords,
     settingsOverrides: preflight.sanitized_overrides, shards: requestedShards,
-    dedupActiveFolderWindowHours: 6, env, wsSettings, verifiedFolder: folderRow
-  });
-  return wrapResult(fleetRes);
+    dedupActiveFolderWindowHours: 6, env, wsSettings, cookiePoolSummary, verifiedFolder: folderRow
+  }));
 }

@@ -59,35 +59,27 @@ export function projectSettingsSlice(enriched, { includeDiscoverCatalogs = false
     min_save_count: Number(src.min_save_count ?? 0),
     default_serp_top_n: Number(src.default_serp_top_n ?? 25),
     auto_track_serp_creators: src.auto_track_serp_creators !== false,
-    guest_only_discovery: Boolean(src.guest_only_discovery ?? enriched.guest_only_discovery),
+    guest_only_discovery: Boolean(src.guest_only_discovery),
     default_newborn_cadence_days: Number(src.default_newborn_cadence_days ?? 10),
-    default_taxonomy_refresh_days: Number(src.default_taxonomy_refresh_days ?? enriched.default_taxonomy_refresh_days ?? 7),
+    taxonomy_refresh_days: Number(src.taxonomy_refresh_days ?? 7),
     taxonomy_scope_include_related: src.taxonomy_scope_include_related !== false,
-    execution_mode: String(src.execution_mode || 'fleet'),
-    default_capsule_mode: String(src.default_capsule_mode || enriched.default_capsule_mode || 'smart_compound'),
+    default_capsule_mode: String(src.default_capsule_mode || 'smart_compound'),
     watchlist_daily_metrics_enabled: src.watchlist_daily_metrics_enabled !== false,
     watchlist_full_sweep_enabled: src.watchlist_full_sweep_enabled !== false,
     watchlist_sweep_interval_days: Number(src.watchlist_sweep_interval_days ?? 7),
-    watchlist_pins_auto_related_enabled: Boolean(src.watchlist_pins_auto_related_enabled ?? enriched.watchlist_pins_auto_related_enabled),
-    watchlist_pins_related_limit: Number(src.watchlist_pins_related_limit ?? enriched.watchlist_pins_related_limit ?? 30),
-    auth_max_concurrent_shards_per_cookie: Number(src.auth_max_concurrent_shards_per_cookie ?? enriched.auth_max_concurrent_shards_per_cookie ?? 4),
-    cookie_health: String(src.cookie_health || enriched.cookie_status?.cookie_health || 'missing')
+    watchlist_pins_auto_related_enabled: Boolean(src.watchlist_pins_auto_related_enabled),
+    watchlist_pins_related_limit: Number(src.watchlist_pins_related_limit ?? 30),
+    auth_max_concurrent_shards_per_cookie: Number(src.auth_max_concurrent_shards_per_cookie ?? 4),
+    newborn_max_daily_campaigns: Number(src.newborn_max_daily_campaigns ?? 5),
+    retention_enabled: Boolean(src.retention_enabled === true),
+    retention_days: Number(src.retention_days ?? 95)
   };
   if (includeDiscoverCatalogs || includeFullRules) {
-    scalarSettings.taxonomy_annotation_cooldown_days = Number(
-      src.taxonomy_annotation_cooldown_days ?? enriched.taxonomy_annotation_cooldown_days ?? 60
-    );
-    scalarSettings.taxonomy_unmapped_retry_days = Number(
-      src.taxonomy_unmapped_retry_days ?? enriched.taxonomy_unmapped_retry_days ?? 30
-    );
-    scalarSettings.taxonomy_min_annotation_pins = Number(
-      src.taxonomy_min_annotation_pins ?? enriched.taxonomy_min_annotation_pins ?? 1
-    );
-    scalarSettings.empty_annotation_retry_enabled =
-      (src.empty_annotation_retry_enabled ?? enriched.empty_annotation_retry_enabled) !== false;
-    scalarSettings.empty_annotation_retry_days = Number(
-      src.empty_annotation_retry_days ?? enriched.empty_annotation_retry_days ?? 7
-    );
+    scalarSettings.taxonomy_annotation_cooldown_days = Number(src.taxonomy_annotation_cooldown_days ?? 60);
+    scalarSettings.taxonomy_unmapped_retry_days = Number(src.taxonomy_unmapped_retry_days ?? 30);
+    scalarSettings.taxonomy_min_annotation_pins = Number(src.taxonomy_min_annotation_pins ?? 1);
+    scalarSettings.empty_annotation_retry_enabled = src.empty_annotation_retry_enabled !== false;
+    scalarSettings.empty_annotation_retry_days = Number(src.empty_annotation_retry_days ?? 7);
     if (isPlainObj(src.extraction_targets)) scalarSettings.extraction_targets = src.extraction_targets;
     if (isPlainObj(src.pin_graph_rules)) scalarSettings.pin_graph_rules = src.pin_graph_rules;
   }
@@ -95,30 +87,42 @@ export function projectSettingsSlice(enriched, { includeDiscoverCatalogs = false
   const slice = {
     success: true,
     workspace_id: Number(enriched.workspace_id || DEFAULT_WORKSPACE_ID),
-    guest_only_discovery: Boolean(enriched.guest_only_discovery),
-    default_capsule_mode: enriched.default_capsule_mode,
-    watchlist_pins_auto_related_enabled: Boolean(enriched.watchlist_pins_auto_related_enabled),
-    watchlist_pins_related_limit: enriched.watchlist_pins_related_limit,
     settings: scalarSettings
   };
-  if ((includeDiscoverCatalogs || includeFullRules) && enriched.cookie_status) {
-    const cs = enriched.cookie_status;
-    slice.cookie_status = {
-      has_cookie: Boolean(cs.has_cookie),
-      is_configured: Boolean(cs.is_configured ?? cs.has_cookie),
-      guest_only_discovery: Boolean(cs.guest_only_discovery),
-      ...(cs.misconfigured ? { misconfigured: true, status: 'misconfigured', error_code: String(cs.error_code || 'SECRET_DECRYPT_FAILED') } : {}),
-      preview: cs.has_cookie && !cs.misconfigured ? '[CONFIGURED]' : '',
-      zone_routing_mode: String(cs.zone_routing_mode || 'guest_zero_cookie_fallback'),
-      cookie_health: String(cs.cookie_health || 'missing'),
-      cookie_checked_at: cs.cookie_checked_at || null,
-      cookie_last_error: cs.cookie_last_error || null,
-      pool_size: Number(cs.pool_size ?? src.pool_size ?? 0),
-      enabled_count: Number(cs.enabled_count ?? src.enabled_count ?? 0),
-      healthy_count: Number(cs.healthy_count ?? src.healthy_count ?? 0),
-      cooling_count: Number(cs.cooling_count ?? src.cooling_count ?? 0),
-      expired_count: Number(cs.expired_count ?? src.expired_count ?? 0)
-    };
+  if (includeDiscoverCatalogs || includeFullRules) {
+    if (enriched.cookie_status) {
+      const cs = enriched.cookie_status;
+      slice.cookie_status = {
+        has_cookie: Boolean(cs.has_cookie),
+        is_configured: Boolean(cs.is_configured ?? cs.has_cookie),
+        guest_only_discovery: Boolean(cs.guest_only_discovery),
+        ...(cs.misconfigured ? { misconfigured: true, status: 'misconfigured', error_code: String(cs.error_code || 'SECRET_DECRYPT_FAILED') } : {}),
+        preview: cs.has_cookie && !cs.misconfigured ? '[CONFIGURED]' : '',
+        zone_routing_mode: String(cs.zone_routing_mode || 'guest_zero_cookie_fallback'),
+        cookie_health: String(cs.cookie_health || 'missing'),
+        cookie_checked_at: cs.cookie_checked_at || null,
+        cookie_last_error: cs.cookie_last_error || null,
+        pool_size: Number(cs.pool_size ?? 0),
+        enabled_count: Number(cs.enabled_count ?? 0),
+        healthy_count: Number(cs.healthy_count ?? 0),
+        cooling_count: Number(cs.cooling_count ?? 0),
+        expired_count: Number(cs.expired_count ?? 0)
+      };
+    }
+    if (isPlainObj(enriched.zone_a_guard)) {
+      const zg = enriched.zone_a_guard;
+      slice.zone_a_guard = {
+        daily_requests: Number(zg.daily_requests || 0),
+        daily_date: zg.daily_date || null,
+        cooldown_until: zg.cooldown_until || null,
+        is_cooling_down: Boolean(zg.is_cooling_down),
+        parallel_mode: Boolean(zg.parallel_mode),
+        pool_size: Number(zg.pool_size || 0),
+        healthy_count: Number(zg.healthy_count || 0),
+        cooling_count: Number(zg.cooling_count || 0),
+        expired_count: Number(zg.expired_count || 0)
+      };
+    }
   }
   return slice;
 }

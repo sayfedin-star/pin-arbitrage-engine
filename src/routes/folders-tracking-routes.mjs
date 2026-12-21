@@ -6,6 +6,7 @@
  */
 
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
+import { resolveEffectiveExecutionMode } from '../modules/workspaces/context.mjs';
 import {
   addCampaignTrackedPins,
   getCampaignTrackedPinsSummary,
@@ -151,10 +152,12 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
     if (hasBadPrimList(body.pin_ids) || isBadPrimScalar(body.pin_id) || isBadPrimScalar(body.source_type) || isBadPrimScalar(body.source) || isBadPrimScalar(body.source_ref)) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid pin_ids or source_type value.' }, 400);
     }
-    if (body.execution_mode !== undefined && body.execution_mode !== null && typeof body.execution_mode !== 'string') {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'execution_mode must be a string.' }, 400);
+    let explicitExecMode;
+    try {
+      explicitExecMode = resolveEffectiveExecutionMode({ requestedMode: body.execution_mode ?? null, env });
+    } catch (err) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: err.message }, 400);
     }
-    const explicitExecMode = typeof body.execution_mode === 'string' && body.execution_mode.trim() ? body.execution_mode.trim() : null;
     const pinIds = Array.isArray(body.pin_ids) ? body.pin_ids : (body.pin_id ? [body.pin_id] : []);
     const rawSourceType = toSafePrimitiveString(body.source_type || body.source || 'newborn').trim().toLowerCase() || 'newborn';
     const effectiveSourceType = rawSourceType === 'creator' ? 'search' : rawSourceType;

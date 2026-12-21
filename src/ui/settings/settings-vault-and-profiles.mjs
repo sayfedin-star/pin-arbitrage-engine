@@ -1,10 +1,11 @@
 /**
  * src/ui/settings/settings-vault-and-profiles.mjs
  *
- * Calm Slate Monochrome SSR fragments for Settings Cards 4–6:
- * - Interest Taxonomy Harvester (Zero-Cookie cadence, cooldowns, Active Discovery scope, 7d empty retry)
- * - Write-Only Session Cookie Vault (Honest 5-state health + live Test Cookie)
- * - Workspace Switcher & CRUD (/api/workspaces)
+ * Calm Slate Monochrome SSR fragments for Settings Cards 4–7:
+ * - Card 4: Interest Taxonomy Harvester (Zero-Cookie cadence, cooldowns, Active Discovery scope, reactive empty retry)
+ * - Card 5: Write-Only Multi-Cookie Pool Vault (instant-save shard cap + live pool manager)
+ * - Card 6: Storage Telemetry & Opt-In History Retention (instant-save policy + safe manual prune)
+ * - Card 7: Workspace Switcher & CRUD (/api/workspaces)
  */
 
 import { renderIcon } from '../shared/pae-icon.mjs';
@@ -36,19 +37,19 @@ export function getSettingsSecondaryCardsHtml() {
           'settings-card-taxonomy-title',
           'tags',
           'Interest Taxonomy Harvester',
-          'Zero-Cookie Pinterest Ideas taxonomy cadence, annotation &amp; unmapped cooldowns, Active Discovery scope, and 7-day empty-annotation retry.',
-          '<span class="pae-panel self-start sm:self-auto px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300">Zero-Cookie · 100y Cache</span>'
+          'Zero-Cookie Pinterest Ideas taxonomy cadence, annotation &amp; unmapped cooldowns, Active Discovery scope, and empty-annotation retry.',
+          '<span class="pae-panel self-start sm:self-auto px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300">Zero-Cookie · Permanent Taxonomy Store</span>'
         )}
 
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           <div class="pae-panel p-3.5 space-y-2">
             <div class="flex items-center justify-between gap-2 text-xs">
               <span class="font-semibold pae-text">Default Taxonomy Refresh Cadence</span>
-              <span class="pae-num font-semibold pae-text" x-text="formatTaxonomyRefresh(form.default_taxonomy_refresh_days)">Every 7d</span>
+              <span class="pae-num font-semibold pae-text" x-text="formatTaxonomyRefresh(form.taxonomy_refresh_days)">Every 7d</span>
             </div>
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5" role="group" aria-label="Default Taxonomy Refresh Cadence">
               <template x-for="days in [0, 7, 14, 30]" :key="days">
-                <button type="button" @click="form.default_taxonomy_refresh_days = days" :aria-pressed="Number(form.default_taxonomy_refresh_days) === days ? 'true' : 'false'" class="${CHIP_BASE}" :class="Number(form.default_taxonomy_refresh_days) === days ? '${CHIP_ON}' : ''" x-text="days === 0 ? 'Manual' : ('Every ' + days + 'd')"></button>
+                <button type="button" @click="form.taxonomy_refresh_days = days" :aria-pressed="isStrictIntEqual(form.taxonomy_refresh_days, days) ? 'true' : 'false'" class="${CHIP_BASE}" :class="isStrictIntEqual(form.taxonomy_refresh_days, days) ? '${CHIP_ON}' : ''" x-text="days === 0 ? 'Manual' : ('Every ' + days + 'd')"></button>
               </template>
             </div>
             <p class="text-[11px] pae-muted">Refresh cadence for active tracked keywords and pivots. Manual retains cached nodes until forced.</p>
@@ -59,7 +60,7 @@ export function getSettingsSecondaryCardsHtml() {
             <select id="set-tax-annotation-cooldown" aria-describedby="set-tax-annotation-cooldown-hint" x-model.number="form.taxonomy_annotation_cooldown_days" class="pae-input w-full px-3 py-2">
               <option value="14">14 Days</option><option value="30">30 Days</option><option value="60">60 Days (Recommended)</option><option value="90">90 Days</option>
             </select>
-            <p id="set-tax-annotation-cooldown-hint" class="text-[11px] pae-muted">Cached term volume cooldown (60d default) before re-querying InterestResource for already-cached tags. Distinct from the 7-Day Empty-Annotation Retry for 0-tag pins below.</p>
+            <p id="set-tax-annotation-cooldown-hint" class="text-[11px] pae-muted" x-text="'Cached term volume cooldown (' + form.taxonomy_annotation_cooldown_days + 'd) before re-querying InterestResource for already-cached tags. Distinct from the ' + form.empty_annotation_retry_days + '-Day Empty-Annotation Retry for 0-tag pins below.'">Cached term volume cooldown before re-querying InterestResource for already-cached tags.</p>
           </div>
 
           <div class="pae-panel p-3.5 space-y-2">
@@ -110,8 +111,8 @@ export function getSettingsSecondaryCardsHtml() {
                 <span class="text-[10px] font-mono uppercase font-semibold px-1.5 py-0.5 rounded border" :class="form.empty_annotation_retry_enabled ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800' : 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'" x-text="form.empty_annotation_retry_enabled ? 'ON' : 'OFF'">ON</span>
               </div>
               <div class="space-y-0.5 min-w-0">
-                <label for="set-empty-ann-retry-enabled" class="block text-xs font-semibold pae-text cursor-pointer">7-Day Empty-Annotation Retry (Stage-1 Zero-Cookie PinResource)</label>
-                <p id="set-empty-ann-retry-hint" class="text-[11px] pae-muted leading-relaxed">Pins with 0 visual annotations retry Stage-1 PinResource ONCE after this window (default 7d) to catch newly indexed Pinterest Vision Tags — separate from the 60-Day cached term volume cooldown above.</p>
+                <label for="set-empty-ann-retry-enabled" class="block text-xs font-semibold pae-text cursor-pointer" x-text="form.empty_annotation_retry_days + '-Day Empty-Annotation Retry (Stage-1 Zero-Cookie PinResource)'">Empty-Annotation Retry (Stage-1 Zero-Cookie PinResource)</label>
+                <p id="set-empty-ann-retry-hint" class="text-[11px] pae-muted leading-relaxed" x-text="'Pins with 0 visual annotations retry Stage-1 PinResource ONCE after ' + form.empty_annotation_retry_days + 'd to catch newly indexed Pinterest Vision Tags — separate from the ' + form.taxonomy_annotation_cooldown_days + '-Day cached term volume cooldown above.'">Pins with 0 visual annotations retry Stage-1 PinResource ONCE after the selected window to catch newly indexed Pinterest Vision Tags.</p>
               </div>
             </div>
             <div class="flex items-center gap-1.5 shrink-0 transition-opacity" :class="form.empty_annotation_retry_enabled ? '' : 'opacity-50'" role="group" aria-label="Empty-Annotation Retry Interval">

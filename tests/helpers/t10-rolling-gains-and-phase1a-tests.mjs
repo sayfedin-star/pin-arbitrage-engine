@@ -160,7 +160,7 @@ export async function runCreatorFleetAndPhase1APurgeTests() {
     env: { WORKSPACE_ID: 'all', TARGET_ACCOUNT: 'all', GITHUB_EVENT_NAME: 'schedule' },
     pruneDeadZeroOneCreatorsFn: mockPruneFn
   });
-  assert.equal(schedRes.taskCount, 16);
+  assert.equal(schedRes.taskCount, 20);
   assert.equal(dispatchRes.activeTrackedPinsCount, 42);
   assert.equal(dispatchRes.fullSweepDueCreators, 2);
   assert.equal(dispatchRes.matrixTasks[0]?.tracked_pins_total, 42);

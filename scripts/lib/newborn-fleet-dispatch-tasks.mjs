@@ -82,6 +82,7 @@ function appendDiscoveryTasks({
   boards,
   seedPinIds,
   wsSettings = null,
+  cookiePoolSummary = null,
   shards,
   maxShards = DEFAULT_FLEET_WORKER_TOTAL,
   forceStr,
@@ -95,6 +96,7 @@ function appendDiscoveryTasks({
     seedBoards: boards,
     seedPinIds,
     workspaceSettings: wsSettings,
+    cookiePoolSummary,
     requestedShards: shards,
     maxShards: safeMaxShards
   });
@@ -154,6 +156,7 @@ export function enforceCompactNewbornMatrix(matrixTasks = []) {
 export function buildWorkspaceFleetTasks({
   parsedArgs,
   wsSettings = null,
+  cookiePoolSummary = null,
   maxShards = DEFAULT_FLEET_WORKER_TOTAL,
   ciRedact
 }) {
@@ -164,6 +167,7 @@ export function buildWorkspaceFleetTasks({
     boards: parsedArgs.seedBoards || [],
     seedPinIds: parsedArgs.seedPinIds || [],
     wsSettings,
+    cookiePoolSummary,
     shards: parsedArgs.shards,
     maxShards,
     forceStr: 'true',

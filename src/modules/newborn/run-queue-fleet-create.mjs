@@ -13,7 +13,6 @@ import { invalidateEdgeCache, redactSecrets } from '../../http/security-and-resp
 import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../../http/github-workflow.mjs';
 import {
   resolveVerifiedFolder,
-  buildRelatedPinsStatus,
   getWorkspaceSettingsBundle
 } from '../workspaces/context.mjs';
 import { resolveFleetLaneBudget } from '../../../scripts/lib/fleet-lane-budget.mjs';
@@ -46,7 +45,10 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     chainedAfterIntakeBatchId = null, chained_after_intake_batch_id = null,
     settingsOverrides = null, shards = null, force = false, env = null,
     dedupActiveFolderWindowHours = null, nowMs = Date.now(),
+    triggerSource = null,
+    overnightScopeAll = undefined,
     wsSettings: preloadedWsSettings = null,
+    cookiePoolSummary: preloadedCookiePoolSummary = null,
     verifiedFolder = null
   } = options;
   const rawChainedBatch = chainedAfterIntakeBatchId ?? chained_after_intake_batch_id ?? null;
@@ -113,16 +115,23 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     };
   }
 
-  const settingsBundle = !preloadedWsSettings
-    ? await getWorkspaceSettingsBundle(sql, wid, { includeNewborn: true, includeCookieEnc: false, env: env || {} })
+  const settingsBundle = (!preloadedWsSettings || !preloadedCookiePoolSummary)
+    ? await getWorkspaceSettingsBundle(sql, wid, { includeNewborn: false, includeCookieEnc: false, env: env || {} })
     : null;
   const wsSettings = preloadedWsSettings || settingsBundle?.wsSettings || null;
+  const cookiePoolSummary = preloadedCookiePoolSummary || settingsBundle?.cookiePoolSummary || null;
   const effectiveOverrides = foldWorkspaceTargetsIntoFleetOverrides(settingsOverrides, wsSettings);
+  const effectiveTriggerSource = ['manual', 'scheduled_rehunt', 'overnight_tail'].includes(String(triggerSource || '').trim())
+    ? String(triggerSource).trim()
+    : (runType === 'scheduled_rehunt' ? 'scheduled_rehunt' : 'manual');
   const laneBudget = resolveFleetLaneBudget({
     workflow: 'newborn',
     runType,
+    triggerSource: effectiveTriggerSource,
     keywordCount: combinedKeywords.length,
     requestedMaxShards: rawShards,
+    cookiePoolSummary,
+    workspaceSettings: wsSettings,
     env: env || {}
   });
   const shardPlan = planNewbornFleetShards({
@@ -131,6 +140,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     seedBoards: normalizedBoards,
     settingsOverrides: effectiveOverrides,
     workspaceSettings: wsSettings,
+    cookiePoolSummary,
     requestedShards: rawShards,
     maxShards: laneBudget.maxShards
   });
@@ -170,6 +180,9 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     ? 'Waiting for SERP crawl to complete before launching Newborn Fleet…'
     : `Queued — dispatching ${clampedShards} GitHub Actions Fleet runner${clampedShards === 1 ? '' : 's'}…`;
   const initialPct = isWaitingForSerp ? 1 : 2;
+  const initialTelemetry = overnightScopeAll === false
+    ? { shards: {}, funnel: {}, overnight_scope_all: false }
+    : { shards: {}, funnel: {} };
 
   let createdRow = null;
   if (dedupHours !== null && effectiveFolderId !== null) {
@@ -190,7 +203,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
           ${runType}, ${initialStatus}, 'fleet', ${initialStage}, ${initialDetail}, ${initialPct},
           ${effectiveFolderId}, ${numericClusterId}, ${cleanChainedBatchId},
           ${jsonbParam(tx, combinedKeywords)}, ${jsonbParam(tx, combinedKeywords)}, ${jsonbParam(tx, configSnapshot)},
-          ${clampedShards}, 0, 0, 'pending', '{"shards":{},"funnel":{}}'::jsonb, NOW(), ${wid}
+          ${clampedShards}, 0, 0, 'pending', ${jsonbParam(tx, initialTelemetry)}, NOW(), ${wid}
         WHERE NOT EXISTS (
           SELECT 1 FROM newborn_runs nr
           WHERE nr.workspace_id = ${wid}
@@ -223,7 +236,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
         ${runType}, ${initialStatus}, 'fleet', ${initialStage}, ${initialDetail}, ${initialPct},
         ${effectiveFolderId}, ${numericClusterId}, ${cleanChainedBatchId},
         ${jsonbParam(sql, combinedKeywords)}, ${jsonbParam(sql, combinedKeywords)}, ${jsonbParam(sql, configSnapshot)},
-        ${clampedShards}, 0, 0, 'pending', '{"shards":{},"funnel":{}}'::jsonb, NOW(), ${wid}
+        ${clampedShards}, 0, 0, 'pending', ${jsonbParam(sql, initialTelemetry)}, NOW(), ${wid}
       )
       RETURNING *;
     `;
@@ -251,7 +264,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
       shards_total: clampedShards,
       workflow: 'newborn-hunter.yml',
       repo: cleanRepo,
-      related_pins_status: buildRelatedPinsStatus(wsSettings?.pin_graph_rules),
+      pin_graph_rules: wsSettings?.pin_graph_rules || null,
       run: projectWireNewbornRun(createdRow)
     };
   }
@@ -267,7 +280,8 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
       cluster_id: numericClusterId ? String(numericClusterId) : '',
       shards: String(clampedShards),
       force: 'true',
-      concurrency_scope: concurrencyScope
+      concurrency_scope: concurrencyScope,
+      trigger_source: effectiveTriggerSource
     }
   });
 
@@ -311,7 +325,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     shards_total: clampedShards,
     workflow: 'newborn-hunter.yml',
     repo: ghRes.githubRepo,
-    related_pins_status: buildRelatedPinsStatus(wsSettings?.pin_graph_rules),
+    pin_graph_rules: wsSettings?.pin_graph_rules || null,
     run: projectWireNewbornRun(createdRow)
   };
 }

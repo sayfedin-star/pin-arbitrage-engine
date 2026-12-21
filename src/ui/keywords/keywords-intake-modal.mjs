@@ -14,7 +14,7 @@ export function getKeywordsIntakeModalHtml() {
               <div class="w-9 h-9 rounded-xl kw-pri flex items-center justify-center shrink-0 pointer-events-none">${renderIcon('plus-circle', 'w-4 h-4')}</div>
               <div class="min-w-0">
                 <h3 class="text-sm font-bold kw-i truncate">Modular Keyword Intake</h3>
-                <p class="text-[11px] kw-m truncate" x-text="appSettings.execution_mode === 'direct' ? 'Expand seeds across 4 sources and run direct SERP or Newborn discovery.' : 'Expand seeds across 4 sources and dispatch via background fleet.'">Expand seeds across 4 sources and dispatch via background fleet.</p>
+                <p class="text-[11px] kw-m truncate">Expand seeds across 4 sources and dispatch via background fleet.</p>
               </div>
             </div>
             <button type="button" @click="closeIntakeModal()" :disabled="intakeSubmitting" aria-label="Close Keyword Intake modal" class="${CLOSE_BTN} disabled:opacity-50">${renderIcon('x', 'w-4 h-4')}</button>
@@ -156,7 +156,7 @@ export function getKeywordsIntakeModalHtml() {
           </div>
 
           <div class="px-6 py-4 border-t kw-b kw-w flex items-center justify-between gap-3 shrink-0">
-            <span class="text-[11px] kw-n kw-m" x-text="appSettings.execution_mode === 'direct' ? 'Execution: Direct (VPS)' : 'Execution: Background Fleet'">Execution: Background Fleet</span>
+            <span class="text-[11px] kw-n kw-m">Execution: Background Fleet</span>
             <div class="flex items-center gap-2">
               <button type="button" @click="closeIntakeModal()" :disabled="intakeSubmitting" class="px-4 py-2 rounded-xl text-xs font-medium kw-btn disabled:opacity-50 kw-rf">Cancel</button>
               <button type="button" @click="submitKeywordIntake()" :disabled="intakeSubmitting || !isIntakeFormSubmittable()" class="px-5 py-2 rounded-xl text-xs font-semibold kw-pri disabled:opacity-50 inline-flex items-center gap-1.5 kw-rf">${renderIcon('send', 'w-3.5 h-3.5', `:class="intakeSubmitting ? 'animate-pulse' : ''"`)}<span x-text="intakeSubmitting ? 'Submitting Intake...' : ('Launch Intake (' + getParsedIntakeKeywords().length + ')')"></span></button>

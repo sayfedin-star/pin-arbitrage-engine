@@ -13,6 +13,7 @@ import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.
 import {
   getWorkspaceSettingsBundle,
   normalizeRelatedPinEngineMode,
+  resolveEffectiveExecutionMode,
   VALID_RELATED_PIN_ENGINE_MODES
 } from '../modules/workspaces/context.mjs';
 import { fetchLiveRelatedPinsPageOnePreview } from '../modules/related-pins/live-preview.mjs';
@@ -198,7 +199,7 @@ export function registerPinRelatedRoutes(app) {
         if (isFatalPgSqlError(err)) throw err;
         return null;
       });
-      const executionMode = String(body?.execution_mode || bundle?.wsSettings?.execution_mode || 'fleet').trim().toLowerCase() === 'direct' ? 'direct' : 'fleet';
+      const executionMode = resolveEffectiveExecutionMode({ requestedMode: body?.execution_mode ?? null, env });
       const defaultMaxPages = bundle?.wsSettings?.pin_graph_rules?.max_pages ?? 20;
 
       if (executionMode === 'direct') {

@@ -9,7 +9,6 @@ import { invalidateWorkspaceEdgeCache, redactSecrets } from '../../src/http/secu
 import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { refreshFolderSummaryStats } from '../../src/modules/keywords/folder-summary-stats.mjs';
-import { stampAutomationRunTimestamp } from '../../src/modules/newborn/settings.mjs';
 import { advanceNewbornCadenceAfterRun } from '../../src/modules/newborn/cadence-store.mjs';
 import { getRunWorkItemSummary, markWorkItemsCompleted } from '../../src/modules/newborn/work-items-repo.mjs';
 import { MAX_NEWBORN_RESUME_ATTEMPTS } from '../../src/modules/newborn/run-resume-service.mjs';
@@ -281,11 +280,6 @@ export async function consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs,
         });
       }
 
-      await stampAutomationRunTimestamp(sql, 'discovery', new Date(nowMs).toISOString(), { workspaceId: wid })
-        .catch((stampErr) => {
-          if (isFatalPgSqlError(stampErr)) throw stampErr;
-          console.warn('[newborn-fleet-consolidate] stampAutomationRunTimestamp warning:', redactSecrets(stampErr?.message || String(stampErr)));
-        });
       const targetFolderIds = runRow.folder_id ? [Number(runRow.folder_id)] : null;
       await refreshFolderSummaryStats(sql, wid, targetFolderIds, { chunkSize: 10 })
         .catch((statsErr) => {
@@ -310,10 +304,18 @@ export async function consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs,
         }
       }
 
-      // Strictly AFTER terminal run status commit in PG16: chain next due scheduled_rehunt campaign
+      // Strictly AFTER terminal run status commit in PG16: advance chain for completed, partial,
+      // partial_rate_limited, and failed runs (skipping cancelled or actively auto-resuming runs);
+      // VPS /api/newborn/scheduled-rehunt/trigger hands off cleanly to Related Pins Drain once done/capped.
       let rehuntChain = { eligible: false, attempted: false, triggered: false };
-      if (runTypeNorm === 'scheduled_rehunt' && !autoResume.triggered && finalStatus === 'completed') {
-        const chainRes = await triggerScheduledRehuntChain({ workspaceId: wid, env, fetchImpl });
+      if (
+        runTypeNorm === 'scheduled_rehunt' &&
+        !autoResume.triggered &&
+        !runRow.cancel_requested_at &&
+        finalStatus !== 'cancelled'
+      ) {
+        const chainGlobalHandoff = existingTelemetry.overnight_scope_all === false ? false : undefined;
+        const chainRes = await triggerScheduledRehuntChain({ workspaceId: wid, globalHandoff: chainGlobalHandoff, env, fetchImpl });
         rehuntChain = { eligible: true, ...chainRes };
       }
 

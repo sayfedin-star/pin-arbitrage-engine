@@ -12,9 +12,7 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_NEWBORN_SETTINGS,
   normalizeNewbornSettings,
-  evaluateAutomationSchedule,
-  getNewbornSettings,
-  stampAutomationRunTimestamp
+  getNewbornSettings
 } from '../../src/modules/newborn/settings.mjs';
 import * as intelligenceMod from '../../src/modules/newborn/intelligence.mjs';
 import {
@@ -144,18 +142,13 @@ export async function runNewbornSettingsAndScoringTests() {
   assert.equal(overridesUncapped.discovery.surfaces.fresh_boards.max_boards_per_keyword, 12);
   assert.equal('max_boards' in overridesUncapped.discovery.surfaces.fresh_boards, false);
 
-  // 5. Settings derived from first-class workspace_settings columns (0 newborn_settings / app_settings queries)
+  // 5. Settings derived from first-class workspace_settings columns (0 newborn_settings / app_settings / dropped schedule-stamp queries)
   const settingsSql = createMockSql((q) => {
-    if (q.includes('INSERT INTO workspace_settings')) {
-      return [{ workspace_id: 2, last_discovery_run_at: '2026-05-01T12:00:00.000Z', last_watchlist_poll_at: null }];
-    }
     if (q.includes('FROM workspace_settings')) {
       return [{
         max_pin_age_days: 14,
         min_repin_count: 35,
-        pin_graph_rules: { min_repins: 200 },
-        last_discovery_run_at: '2026-05-01T11:00:00.000Z',
-        last_watchlist_poll_at: null
+        pin_graph_rules: { min_repins: 200 }
       }];
     }
     return [];
@@ -164,37 +157,14 @@ export async function runNewbornSettingsAndScoringTests() {
   assert.equal(loaded.qualification.max_age_days, 14);
   assert.equal(loaded.qualification.min_repin_count, 35);
   assert.equal('snowball' in loaded.discovery, false);
-  assert.equal(loaded.automation.schedule.last_discovery_run_at, '2026-05-01T11:00:00.000Z');
-  const stamped = await stampAutomationRunTimestamp(settingsSql, 'discovery', '2026-05-01T12:00:00Z', { workspaceId: 2 });
-  assert.equal(stamped.last_discovery_run_at, '2026-05-01T12:00:00.000Z');
-  assert.ok(settingsSql.calls.some((c) => /INSERT INTO workspace_settings/i.test(c.sql) && /last_discovery_run_at/i.test(c.sql) && c.values.includes(2)));
+  assert.equal(settingsSql.calls.some((c) => /last_discovery_run_at|last_watchlist_poll_at/i.test(c.sql)), false);
   assert.equal(settingsSql.calls.some((c) => /newborn_settings/i.test(c.sql)), false);
   assert.equal(settingsSql.calls.some((c) => RETIRED_TABLE_RE.test(c.sql)), false);
 
-  // 6. Schedule due/not-due evaluation
+  // 6. Qualification normalization
   const normalized = normalizeNewbornSettings({ qualification: { age_window_preset: '14d', min_repin_count: 25 } });
   assert.equal(normalized.qualification.max_age_days, 14);
   assert.equal(normalizeNewbornSettings({ qualification: { max_pin_age_days: 14 } }).qualification.max_age_days, 14);
-
-  const nowRef = new Date('2026-05-01T12:00:00Z');
-  const dueSched = evaluateAutomationSchedule({
-    automation: {
-      auto_track_enabled: true,
-      schedule: { interval_minutes: 180, cooldown_minutes: 30, target_window_utc: { start_hour: 0, end_hour: 23 }, last_discovery_run_at: '2026-05-01T06:00:00Z' }
-    }
-  }, nowRef);
-  assert.equal(dueSched.discovery_due, true);
-  assert.equal(dueSched.cooldown_active, false);
-
-  const notDueSched = evaluateAutomationSchedule({
-    automation: {
-      auto_track_enabled: true,
-      schedule: { interval_minutes: 180, cooldown_minutes: 30, target_window_utc: { start_hour: 0, end_hour: 23 }, last_discovery_run_at: '2026-05-01T11:45:00Z' }
-    }
-  }, nowRef);
-  assert.equal(notDueSched.discovery_due, false);
-  assert.equal(notDueSched.cooldown_active, true);
-  assert.equal(evaluateAutomationSchedule({ automation: { auto_track_enabled: false } }, nowRef).discovery_due, false);
 
   // 7. Extraction targets + outlier_ratio = saves / GREATEST(follower_count, 50)
   const withTargets = applyWorkspaceExtractionTargetsToSettings(normalized, {
@@ -319,14 +289,15 @@ export async function runNewbornIdeaPageAndLaunchpadTests() {
   });
   const lpFeed = await getNewbornLaunchpadFeed(lpSql, { workspaceId: 2 });
   assert.equal(lpFeed.trends.length, 1);
-  assert.ok(lpFeed.related_pins_status, 'Launchpad feed must include related_pins_status');
+  assert.ok(lpFeed.pin_graph_rules, 'Launchpad feed must expose canonical pin_graph_rules');
+  assert.equal('related_pins_status' in lpFeed, false, 'Retired related_pins_status must be absent from Launchpad feed');
   const lpRefresh = await refreshNewbornLaunchpadFeed(lpSql, {
     workspaceId: 2,
     harvestTrendsFn: async () => ({ ok: true, trends: [{ term: 'warm kitchen', weekly_change: 40 }] }),
     harvestZeroQueryFn: async () => ({ ok: true, popular_terms: ['autumn decor'], ideas_for_you_terms: [] })
   });
   assert.equal(lpRefresh.ok, true);
-  assert.ok(lpRefresh.related_pins_status);
+  assert.equal('related_pins_status' in lpRefresh, false);
   assert.ok(lpSql.calls.some((c) => /INSERT INTO trends_cache/i.test(c.sql)));
   assert.equal(lpSql.calls.some((c) => RETIRED_TABLE_RE.test(c.sql)), false);
 

@@ -108,8 +108,8 @@ export async function runPhase4A11NewP21All24RoutesTests() {
         ['POST', '/api/workspaces', { name: coerceObj }, 400],
         ['POST', '/api/workspaces', { name: plainObj }, 400],
         ['PATCH', '/api/workspaces/2', { name: coerceObj }, 400],
-        ['PATCH', '/api/workspaces/settings', { execution_mode: coerceObj }, 400],
-        ['PATCH', '/api/workspaces/settings', { execution_mode: plainObj }, 400],
+        ['PATCH', '/api/workspaces/settings', { default_capsule_mode: coerceObj }, 400],
+        ['PATCH', '/api/workspaces/settings', { default_capsule_mode: plainObj }, 400],
         ['POST', '/api/cache/invalidate', { folder_id: coerceObj }, 400],
         ['POST', '/api/cache/invalidate', { scope: plainObj }, 400],
         ['POST', '/api/cache/invalidate', { event: plainObj }, 400]

@@ -25,21 +25,6 @@ export async function clearWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_
   return clearWorkspaceCookiePool(sql, workspaceId);
 }
 
-export async function resolveWorkspaceRawCookie(sql, workspaceId = DEFAULT_WORKSPACE_ID, options = {}) {
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const resolved = await resolvePrimaryPoolCookie(sql, wid, {
-    env: options?.env || null,
-    shardIndex: options?.shardIndex ?? 0
-  });
-  return {
-    cookieId: resolved.cookieId,
-    rawCookie: resolved.rawCookie,
-    source: resolved.source,
-    decryptFailed: resolved.decryptFailed,
-    ...(resolved.errorCode ? { errorCode: resolved.errorCode } : {})
-  };
-}
-
 export async function resolveActivePinterestCookie(
   sql,
   { workspaceId = DEFAULT_WORKSPACE_ID, env = null, shardIndex = 0 } = {}

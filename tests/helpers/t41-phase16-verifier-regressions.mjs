@@ -133,16 +133,20 @@ export async function runPhase16VerifierEdgeCaseTests() {
   assert.equal(mixedFleetPlan.activity.searchEnabled, false);
   assert.equal(mixedFleetPlan.units.some((u) => u.type === 'pin_serp_capsules'), false);
 
-  // 4. P2-4A: Settings client clearZoneACookie() preserves pure_guest_discovery_override from DELETE response
+  // 4. P2-4A: Settings client clearZoneACookie() calls DELETE /api/workspaces/cookies and resets pool/health (0 dead hasCookie/cookieZoneMode)
+  const deletedUrls = [];
   const sandbox = {
     window: {
       PAE: {
         createStudioBaseMethods: () => ({ confirmAction: async () => true }),
         confirm: async () => true,
-        fetch: async () => ({
-          ok: true,
-          json: async () => ({ success: true, zone_routing_mode: 'pure_guest_discovery_override', guest_only_discovery: true })
-        })
+        fetch: async (url, init) => {
+          deletedUrls.push(`${init?.method || 'GET'} ${url}`);
+          return {
+            ok: true,
+            json: async () => ({ success: true, has_cookie: false, cookie_health: 'missing', pool_size: 0, enabled_count: 0, healthy_count: 0, cooling_count: 0, expired_count: 0, deleted_count: 1 })
+          };
+        }
       }
     },
     localStorage: { getItem: () => null, setItem: () => {} },
@@ -151,13 +155,15 @@ export async function runPhase16VerifierEdgeCaseTests() {
   };
   vm.runInNewContext(getSettingsClientAppJs(), sandbox);
   const appState = (sandbox.window.settingsApp || sandbox.settingsApp)();
-  appState.form = { guest_only_discovery: true };
-  appState.hasCookie = true;
-  appState.cookieZoneMode = 'pure_guest_discovery_override';
+  assert.equal(appState.hasCookie, undefined, 'Dead hasCookie state must be retired');
+  assert.equal(appState.cookieZoneMode, undefined, 'Dead cookieZoneMode state must be retired');
+  appState.cookiePool = [{ id: 1, label: 'Primary', is_enabled: true, cookie_health: 'valid' }];
+  appState.cookieHealth = 'valid';
   appState.notify = () => {};
   await appState.clearZoneACookie();
-  assert.equal(appState.hasCookie, false);
-  assert.equal(appState.cookieZoneMode, 'pure_guest_discovery_override');
+  assert.deepEqual(deletedUrls, ['DELETE /api/workspaces/cookies']);
+  assert.deepEqual(Array.from(appState.cookiePool), []);
+  assert.equal(appState.cookieHealth, 'missing');
 
   // 5. P1-3B (a): keyword_sharded keeps home_feed enabled ONLY on Shard 0 even with enabled_surfaces
   const kwShardedPlan = planNewbornFleetShards({

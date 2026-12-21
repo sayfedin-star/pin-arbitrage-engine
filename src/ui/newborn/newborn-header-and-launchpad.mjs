@@ -246,11 +246,11 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
                   </button>
                 </div>
                 <div class="space-y-2 text-xs">
-                  ${renderPinTargetField('Search Pins', 'huntPaths.search.target_pins', 'Search target pins', 25, 1000, 25)}
+                  ${renderPinTargetField('Search Pins', 'huntPaths.search.target_pins', 'Search target pins', 10, 1000, 10)}
                   ${renderPinTargetField('Idea Page Pins', 'huntPaths.idea_page.target_pins', 'Idea Page target pins', 10, 1000, 10)}
                   ${renderPinTargetField('Boards / Keyword', 'huntPaths.boards.max_boards_per_keyword', 'Max boards per keyword', 1, 50, 1)}
-                  ${renderPinTargetField('Pins / Board', 'huntPaths.boards.target_pins_per_board', 'Pins per board target', 25, 400, 25)}
-                  ${renderPinTargetField('Home Feed Pins', 'huntPaths.home_feed.target_pins', 'Home Feed target pins', 25, 2000, 25)}
+                  ${renderPinTargetField('Pins / Board', 'huntPaths.boards.target_pins_per_board', 'Pins per board target', 10, 400, 10)}
+                  ${renderPinTargetField('Home Feed Pins', 'huntPaths.home_feed.target_pins', 'Home Feed target pins', 10, 2000, 10)}
                 </div>
                 <div class="pt-2 border-t pae-border flex items-center justify-end">
                   <button type="button" @click="savePinTargetsToWorkspaceSettings()" :disabled="isSavingPinTargets"

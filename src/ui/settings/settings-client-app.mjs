@@ -2,7 +2,8 @@
  * src/ui/settings/settings-client-app.mjs
  *
  * Alpine.js client controller for Centralized Workspace Settings (`/settings`),
- * including Session Cookie Vault and Workspace Switcher / CRUD lifecycle.
+ * implementing Option C1 pure per-card UX: Cards 1–4 Workspace Defaults form with
+ * dirty-state diff + sticky save bar, and Cards 5–7 instant-save operational managers.
  */
 
 import {
@@ -41,15 +42,13 @@ ${getSettingsClientConstantsAndDefaultsJs()}
     errorMessage: '',
 
     workspaceId: 1,
-    defaultCapsuleMode: 'smart_compound',
     form: buildDefaultForm(),
+    savedFormSnapshot: buildDefaultForm(),
 
-    hasCookie: false,
     cookieHealth: 'missing',
     cookieCheckedAt: null,
     cookieLastError: null,
     cookieError: '',
-    cookieZoneMode: 'guest_zero_cookie_fallback',
     cookieInput: '',
     isSavingCookie: false,
     isTestingCookie: false,
@@ -61,6 +60,20 @@ ${getSettingsClientConstantsAndDefaultsJs()}
     editingWorkspaceName: '',
     isSavingWorkspace: false,
     isSwitchingWorkspace: false,
+
+    get unsavedChangesCount() {
+      return countDefaultsFormDiffs(this.form, this.savedFormSnapshot);
+    },
+
+    get hasUnsavedChanges() {
+      return this.unsavedChangesCount > 0;
+    },
+
+    discardChanges() {
+      this.form = cloneDefaultsForm(this.savedFormSnapshot);
+      this.errorMessage = '';
+      this.notify('Unsaved workspace default changes discarded', 'info');
+    },
 ${getSettingsClientFormHelpersJs()},
 ${getSettingsCookiePoolClientMembersJs()},
 ${getSettingsStorageClientMembersJs()},
@@ -77,7 +90,6 @@ ${getSettingsStorageClientMembersJs()},
       } catch (_) {}
 
       await this.loadAll(false);
-      await this.loadStorageTelemetry({ syncSettings: true });
       this._refreshIcons();
     },
 
@@ -104,10 +116,8 @@ ${getSettingsStorageClientMembersJs()},
       this._applyPoolSummary(cData);
       if (mode !== 'test' && (cData.misconfigured || cData.cookie_health === 'decrypt_failed')) {
         this.cookieHealth = 'decrypt_failed';
-        this.hasCookie = false;
         this.cookieCheckedAt = cData.cookie_checked_at || null;
         this.cookieLastError = cData.cookie_last_error || cData.error_code || 'SECRET_DECRYPT_FAILED';
-        this.cookieZoneMode = cData.zone_routing_mode || 'misconfigured_cookie_vault';
         return 'decrypt_failed';
       }
       const rawHealth = String(cData.cookie_health || '').trim().toLowerCase();
@@ -118,14 +128,6 @@ ${getSettingsStorageClientMembersJs()},
       this.cookieHealth = resolved;
       this.cookieCheckedAt = cData.cookie_checked_at || (mode === 'test' ? new Date().toISOString() : null);
       this.cookieLastError = cData.cookie_last_error || null;
-      this.hasCookie = mode === 'test'
-        ? resolved === 'valid'
-        : (resolved === 'valid' || (resolved === 'untested' && Boolean(cData.has_cookie)));
-      this.cookieZoneMode = cData.zone_routing_mode || (
-        resolved === 'valid'
-          ? 'two_zone_auth_plus_zero_cookie'
-          : (resolved === 'decrypt_failed' ? 'misconfigured_cookie_vault' : 'guest_zero_cookie_fallback')
-      );
       return resolved;
     },
 
@@ -140,29 +142,39 @@ ${getSettingsStorageClientMembersJs()},
         const bs = bootSettings && bootSettings.success !== false ? bootSettings.settings : null;
         const hasBootSettings = Boolean(
           bs && typeof bs === 'object' && bs.pin_graph_rules && bs.extraction_targets &&
-          ['taxonomy_annotation_cooldown_days', 'taxonomy_unmapped_retry_days', 'taxonomy_min_annotation_pins', 'empty_annotation_retry_enabled', 'empty_annotation_retry_days'].every((k) => bs[k] !== undefined)
+          [
+            'taxonomy_refresh_days',
+            'taxonomy_annotation_cooldown_days',
+            'taxonomy_unmapped_retry_days',
+            'taxonomy_min_annotation_pins',
+            'empty_annotation_retry_enabled',
+            'empty_annotation_retry_days',
+            'newborn_max_daily_campaigns',
+            'retention_enabled',
+            'retention_days'
+          ].every((k) => bs[k] !== undefined)
         );
         const settingsPromise = hasBootSettings ? Promise.resolve({ ok: true, data: bootSettings }) : reqJson('/api/workspaces/settings');
-        const hasBootCookie = Boolean(!forceRefresh && bootSettings && bootSettings.success !== false && bootSettings.cookie_status && typeof bootSettings.cookie_status === 'object');
-        const cookiePromise = hasBootCookie
-          ? Promise.resolve({ ok: true, data: bootSettings.cookie_status })
-          : reqJson('/api/workspaces/cookie');
 
-        const [settingsRes, cookieRes, wData] = await Promise.all([
+        const [settingsRes, wData, poolRes] = await Promise.all([
           settingsPromise,
-          cookiePromise,
           this._loadWorkspacesSlice(forceRefresh),
           this.loadCookiePool(),
-          ...(forceRefresh ? [this.loadStorageTelemetry()] : [])
+          this.loadStorageTelemetry()
         ]);
 
         if (!settingsRes.ok) throw new Error(settingsRes.error || 'Failed to load workspace settings');
         const sData = settingsRes.data || {};
+        const poolStale = Boolean(poolRes?.stale || (poolRes?.reqSeq && poolRes.reqSeq !== this._cookiePoolReqSeq));
         this.workspaceId = Number(sData.workspace_id || 1);
-        this._hydrateSettingsForm(sData.settings || {}, sData);
-        this._applyZoneAGuard(sData.zone_a_guard);
-        if (cookieRes.ok && this.cookiePool.length === 0) this._applyCookiePayload(cookieRes.data, 'load');
-        else if (!cookieRes.ok && this.cookiePool.length === 0) this.cookieError = cookieRes.error || 'Failed to load session cookie status';
+        this._hydrateSettingsForm(sData.settings || {});
+        this._hydrateOperationalPolicies(sData.settings || {}, { skipShardCap: Boolean(poolRes?.hasShardCap || poolStale) });
+        if (!poolRes?.hasZoneAGuard && !poolStale) this._applyZoneAGuard(sData.zone_a_guard);
+        if (!poolRes?.ok && !poolStale && sData.cookie_status && typeof sData.cookie_status === 'object') {
+          const prevErr = this.cookieError;
+          this._applyCookiePayload(sData.cookie_status, 'load');
+          if (prevErr) this.cookieError = prevErr;
+        }
 
         if (wData && Array.isArray(wData.workspaces)) {
           this.workspaces = wData.workspaces;
@@ -178,25 +190,26 @@ ${getSettingsStorageClientMembersJs()},
 
     async saveSettings() {
       if (this.isSaving) return;
+      const validated = validateDefaultsForm(this.form);
+      if (!validated.ok) {
+        this.errorMessage = validated.error;
+        this.notify(this.errorMessage, 'error');
+        return;
+      }
       this.isSaving = true;
       this.errorMessage = '';
       try {
-        this.form.default_serp_top_n = Number(this.form.default_serp_top_n);
-        this.form.auth_max_concurrent_shards_per_cookie = Number(this.form.auth_max_concurrent_shards_per_cookie);
-        this.form.newborn_max_daily_campaigns = Number(this.form.newborn_max_daily_campaigns);
-        this.form.retention_enabled = Boolean(this.form.retention_enabled);
-        this.form.retention_days = Number(this.form.retention_days);
-        this.form.default_capsule_mode = this.defaultCapsuleMode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
-        const res = await reqJson('/api/workspaces/settings', { method: 'PATCH', json: this.form });
+        const res = await reqJson('/api/workspaces/settings', { method: 'PATCH', json: validated.payload });
         if (!res.ok) throw new Error(res.error || 'Failed to save workspace settings');
+        this._cookiePoolReqSeq += 1;
         invalidateBoot('workspace_settings');
         if (res.data.settings && typeof res.data.settings === 'object') {
-          this._hydrateSettingsForm(res.data.settings, res.data);
+          this._hydrateSettingsForm(res.data.settings);
+        } else {
+          this.savedFormSnapshot = cloneDefaultsForm(validated.payload);
         }
         this._applyZoneAGuard(res.data.zone_a_guard);
-        this._applyPoolSummary(res.data.cookie_status || res.data.settings);
-        this._syncCookieZoneModeAfterSave();
-        this.setDefaultCapsuleMode(this.defaultCapsuleMode);
+        this._applyPoolSummary(res.data.cookie_status);
         this.notify('Workspace settings saved', 'success');
       } catch (err) {
         this.errorMessage = err.message || 'Could not save settings';
@@ -213,6 +226,16 @@ ${getSettingsStorageClientMembersJs()},
       }
       const res = await reqJson('/api/workspaces').catch(() => null);
       return res && res.ok ? res.data : null;
+    },
+
+    async _refreshWorkspacesListOnly() {
+      invalidateBoot('workspaces');
+      const wData = await this._loadWorkspacesSlice(true);
+      if (wData && Array.isArray(wData.workspaces)) {
+        this.workspaces = wData.workspaces;
+        if (wData.active_workspace_id) this.workspaceId = Number(wData.active_workspace_id);
+      }
+      this._refreshIcons();
     },
 
     clearWorkspaceClientCaches() {
@@ -262,8 +285,7 @@ ${getSettingsStorageClientMembersJs()},
         const res = await reqJson('/api/workspaces', { method: 'POST', json: { name } });
         if (!res.ok) throw new Error(res.error || 'Failed to create workspace');
         this.newWorkspaceName = '';
-        invalidateBoot('workspaces');
-        await this.loadAll(true);
+        await this._refreshWorkspacesListOnly();
         this._notifyWorkspacesChanged();
         this.notify('Workspace created', 'success');
       } catch (err) {
@@ -288,8 +310,7 @@ ${getSettingsStorageClientMembersJs()},
         if (!res.ok) throw new Error(res.error || 'Failed to rename workspace');
         this.editingWorkspaceId = null;
         this.editingWorkspaceName = '';
-        invalidateBoot('workspaces');
-        await this.loadAll(true);
+        await this._refreshWorkspacesListOnly();
         this._notifyWorkspacesChanged();
         this.notify('Workspace renamed', 'success');
       } catch (err) {
@@ -330,8 +351,7 @@ ${getSettingsStorageClientMembersJs()},
       try {
         const res = await reqJson('/api/workspaces/' + encodeURIComponent(ws.id), { method: 'DELETE' });
         if (!res.ok) throw new Error(res.error || 'Failed to delete workspace');
-        invalidateBoot('workspaces');
-        await this.loadAll(true);
+        await this._refreshWorkspacesListOnly();
         this._notifyWorkspacesChanged();
         this.notify('Workspace deleted', 'success');
       } catch (err) {

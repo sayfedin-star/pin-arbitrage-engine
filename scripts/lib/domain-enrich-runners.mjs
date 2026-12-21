@@ -51,9 +51,12 @@ export async function runDomainWhoisEnrich(sql, {
   enrichBatchFn = null,
   getStatsFn = null
 } = {}) {
+  const safeWorkerTotal = Math.max(1, Math.floor(Number(workerTotal) || 1));
+  const maxWhoisConcurrency = safeWorkerTotal >= 16 ? 3 : Math.max(1, Math.min(5, Math.floor(60 / safeWorkerTotal)));
+  const effectiveConcurrency = Math.max(1, Math.min(maxWhoisConcurrency, Math.floor(Number(concurrency) || maxWhoisConcurrency)));
   console.log(
-    `[*] [DomainWhois] ws=${workspaceId ?? 'all'} folder=${folderId ?? 'all'} shard=${workerIndex + 1}/${workerTotal} ` +
-    `batch=${batchSize} conc=${concurrency} force=${forceRefresh} manifest=${Array.isArray(candidateDomains) ? candidateDomains.length : 'live'}`
+    `[*] [DomainWhois] ws=${workspaceId ?? 'all'} folder=${folderId ?? 'all'} shard=${workerIndex + 1}/${safeWorkerTotal} ` +
+    `batch=${batchSize} conc=${effectiveConcurrency} force=${forceRefresh} manifest=${Array.isArray(candidateDomains) ? candidateDomains.length : 'live'}`
   );
 
   const effSkipStats = skipStats !== undefined ? Boolean(skipStats) : (typeof getStatsFn !== 'function');
@@ -63,9 +66,9 @@ export async function runDomainWhoisEnrich(sql, {
     folderId,
     forceRefresh,
     workerIndex,
-    workerTotal,
+    workerTotal: safeWorkerTotal,
     batchSize,
-    concurrency,
+    concurrency: effectiveConcurrency,
     maxTotal,
     candidateDomains,
     deadlineMs,

@@ -15,14 +15,12 @@ import {
   toRelativeIdeaSourceUrl,
   selectDistinctPivotQueries
 } from './surface-ideas-metadata.mjs';
+import { applyCookieAwareShardCap, getWorkspaceCookiePoolSummary } from '../workspaces/cookie-pool.mjs';
 import {
   planNewbornFleetShards,
   resolveShardAssignmentForWorker
 } from './fleet-work-units.mjs';
-import {
-  resolveSurfaceActivity,
-  applyCookieAwareShardCap
-} from './fleet-work-unit-builders.mjs';
+import { resolveSurfaceActivity } from './fleet-work-unit-builders.mjs';
 import {
   normalizeWorkItemKey,
   seedRunWorkItems,
@@ -47,6 +45,7 @@ export async function planAndPersistStage0WorkItems(sql, {
   seedBoards = [],
   settingsOverrides = null,
   workspaceSettings = null,
+  cookiePoolSummary = null,
   country = 'US',
   requestedShards = null,
   maxShards = 20,
@@ -55,6 +54,10 @@ export async function planAndPersistStage0WorkItems(sql, {
   nowMs = Date.now(),
   signal = null
 } = {}) {
+  const effectivePoolSummary = cookiePoolSummary
+    || (workspaceSettings?.healthy_count === undefined && typeof sql === 'function'
+      ? await getWorkspaceCookiePoolSummary(sql, workspaceId, { nowMs })
+      : null);
   const existing = await getRunWorkItemSummary(sql, { runId, workspaceId });
   if (existing.total_work_items > 0) {
     if (existing.pending_work_items <= 0) {
@@ -69,7 +72,7 @@ export async function planAndPersistStage0WorkItems(sql, {
       ? Math.max(1, Math.min(maxShards, Math.round(Number(requestedShards))))
       : Math.max(1, Math.min(maxShards, existing.pending_work_items));
     const cappedResumeShards = applyCookieAwareShardCap({
-      plannedShards: baseResumeShards, workspaceSettings, settingsOverrides
+      plannedShards: baseResumeShards, workspaceSettings, cookiePoolSummary: effectivePoolSummary, settingsOverrides
     });
     const rebal = await rebalancePendingRunWorkItems(sql, {
       runId, workspaceId, effectiveShards: cappedResumeShards
@@ -86,10 +89,10 @@ export async function planAndPersistStage0WorkItems(sql, {
     (Array.isArray(keywords) ? keywords : [keywords]).map(normalizeWorkItemKey).filter(Boolean)
   ));
   const shardPlan = planNewbornFleetShards({
-    runType, keywords: cleanKeywords, seedBoards, settingsOverrides, workspaceSettings, requestedShards, maxShards
+    runType, keywords: cleanKeywords, seedBoards, settingsOverrides, workspaceSettings, cookiePoolSummary: effectivePoolSummary, requestedShards, maxShards
   });
   const effectiveShards = applyCookieAwareShardCap({
-    plannedShards: shardPlan.effectiveShards, workspaceSettings, settingsOverrides
+    plannedShards: shardPlan.effectiveShards, workspaceSettings, cookiePoolSummary: effectivePoolSummary, settingsOverrides
   });
   if (effectiveShards <= 0 || shardPlan.strategy === 'empty') {
     return {

@@ -9,7 +9,7 @@ export function getFoldersClientSettingsMembers() {
         workspaceSettingsDefaults: {
           default_serp_top_n: 25,
           default_newborn_cadence_days: 10,
-          default_taxonomy_refresh_days: 7,
+          taxonomy_refresh_days: 7,
           taxonomy_scope_include_related: true,
           auto_track_serp_creators: true,
           pin_graph_rules: {
@@ -70,7 +70,7 @@ export function getFoldersClientSettingsMembers() {
           const parsedCadence = (rawCadence !== null && rawCadence !== undefined && rawCadence !== '') ? Number(rawCadence) : 10;
           const wsCadenceDays = validCadences.includes(parsedCadence) ? parsedCadence : 10;
           const validTaxDays = [0, 7, 14, 30];
-          const rawTaxDays = ws.default_taxonomy_refresh_days ?? ws.extraction_targets?.taxonomy_refresh_days;
+          const rawTaxDays = ws.taxonomy_refresh_days ?? ws.extraction_targets?.taxonomy_refresh_days;
           const parsedTaxDays = (rawTaxDays !== null && rawTaxDays !== undefined && rawTaxDays !== '') ? Number(rawTaxDays) : 7;
           const wsTaxRefreshDays = validTaxDays.includes(parsedTaxDays) ? parsedTaxDays : 7;
           const wsAutoTrack = (ws.auto_track_serp_creators === undefined || ws.auto_track_serp_creators === null)
@@ -82,7 +82,7 @@ export function getFoldersClientSettingsMembers() {
           this.workspaceSettingsDefaults = {
             default_serp_top_n: wsTopN,
             default_newborn_cadence_days: wsCadenceDays,
-            default_taxonomy_refresh_days: wsTaxRefreshDays,
+            taxonomy_refresh_days: wsTaxRefreshDays,
             taxonomy_scope_include_related: wsScopeRelated,
             auto_track_serp_creators: wsAutoTrack,
             pin_graph_rules: this._normalizePinGraphRules(wsPgr, this.workspaceSettingsDefaults.pin_graph_rules)
@@ -167,7 +167,7 @@ export function getFoldersClientSettingsMembers() {
             const explicit = Number(this.folderSettings.taxonomy_refresh_mode);
             if (valid.includes(explicit)) return explicit;
           }
-          const wsDef = this.workspaceSettingsDefaults?.default_taxonomy_refresh_days;
+          const wsDef = this.workspaceSettingsDefaults?.taxonomy_refresh_days;
           if (wsDef !== null && wsDef !== undefined && valid.includes(Number(wsDef))) return Number(wsDef);
           const folderEff = this.activeFolder?.effective_taxonomy_refresh_days;
           if (folderEff !== null && folderEff !== undefined && valid.includes(Number(folderEff))) return Number(folderEff);

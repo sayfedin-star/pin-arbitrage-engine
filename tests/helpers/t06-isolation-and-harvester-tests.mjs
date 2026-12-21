@@ -166,7 +166,7 @@ export async function runNewbornWorkspaceIsolationAndInboxTests() {
 
   // 4. Overview, Unified Dossier, Stage transition, Folders CRUD
   const overview = await getNewbornOverview(sql, {}, { workspaceId: 2, folderId: 13 });
-  assert.ok(overview.related_pins_status);
+  assert.equal('related_pins_status' in overview, false);
   assert.equal(overview.counts.rookie_accounts_count, undefined);
   const dossier = await fetchUniversalPinDossier({ sql, pinId: '91000000000001', workspaceId: 2 });
   assert.equal(dossier.pin_id, '91000000000001');
@@ -199,7 +199,8 @@ export async function runNewbornWorkspaceIsolationAndInboxTests() {
     assert.equal(settingsRes.statusCode, 200);
     const settingsJson = settingsRes.json();
     assert.equal(settingsJson.success, true);
-    assert.ok(settingsJson.related_pins_status);
+    assert.ok(settingsJson.settings?.pin_graph_rules);
+    assert.equal('related_pins_status' in settingsJson, false);
 
     const rookiePromoteRes = await app.inject({
       method: 'POST',
@@ -385,8 +386,7 @@ export async function runNewbornHarvesterUmpFirstTests() {
 
     assert.equal(result.ok, true);
     assert.equal(result.resolve_root_pin, true);
-    assert.ok(result.related_pins_status, 'Harvester must return related_pins_status');
-    assert.equal(result.related_pins_status.enabled, false, 'General Newborn runs must stay manual-only for Related Pins ([F-48])');
+    assert.equal('related_pins_status' in result, false, 'Retired related_pins_status must be omitted from harvester output');
     assert.equal(result.related_pins_auto_seed, undefined, 'Dead related_pins_auto_seed boilerplate must be retired');
     assert.equal(mockFetch.requests.filter((r) => /PinResource\/get/i.test(r.url)).length, 0);
     assert.equal(result.funnel.db_pre_hydrated, 2);

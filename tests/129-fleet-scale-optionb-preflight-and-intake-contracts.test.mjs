@@ -438,15 +438,10 @@ describe('129.4 — P1-9/P1-11 Pre-TX 0-Surface 400, P1-10 409, P1-13/P2-5/P2-6 
         assert.deepEqual([b.code, b.existing_folder?.id, b.existing_folder?.name], ['FOLDER_NAME_EXISTS', 44, 'Autumn Decor'], `${label} must preserve existing_folder`);
       }
 
-      // KW-4: /dispatch-workflow honors workspace execution_mode='direct' (409) & empty campaign (400)
-      const rDirect409 = await app.inject({
-        method: 'POST', url: '/api/keywords/dispatch-workflow', headers: AUTH_HDR,
-        payload: JSON.stringify({ folder_id: 45 })
-      });
-      assert.deepEqual([rDirect409.statusCode, rDirect409.json().code], [409, 'DIRECT_EXECUTION_MODE_ACTIVE']);
+      // KW-4: /dispatch-workflow always targets fleet (Option B2; retired DIRECT_EXECUTION_MODE_ACTIVE) & rejects empty campaign (400)
       const rEmpty400 = await app.inject({
         method: 'POST', url: '/api/keywords/dispatch-workflow', headers: AUTH_HDR,
-        payload: JSON.stringify({ folder_id: 45, execution_mode: 'fleet' })
+        payload: JSON.stringify({ folder_id: 45 })
       });
       assert.deepEqual([rEmpty400.statusCode, rEmpty400.json().code], [400, 'EMPTY_CAMPAIGN']);
 

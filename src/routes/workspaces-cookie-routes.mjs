@@ -1,7 +1,7 @@
 /**
  * src/routes/workspaces-cookie-routes.mjs
  *
- * Layer-5 Multi-Cookie Pool Vault Fastify Routes (`/api/workspaces/cookie*` & `/api/workspaces/cookies*`).
+ * Layer-5 Unified Plural Multi-Cookie Pool Vault Fastify Routes (`/api/workspaces/cookies*`).
  * Strictly `Cache-Control: no-store`, write-only (0 secrets/hashes on wire), `WS1 === WSN` isolated.
  */
 
@@ -22,8 +22,6 @@ import {
   getWorkspaceCookieStatus,
   saveWorkspaceCookie,
   clearWorkspaceCookie,
-  resolveWorkspaceRawCookie,
-  resolveActivePinterestCookie,
   listWorkspaceCookies,
   updateWorkspaceCookie,
   deleteWorkspaceCookie,
@@ -163,7 +161,7 @@ function parseCookiePathId(raw) {
   return { id };
 }
 
-async function handleSaveCookieRequest(request, reply, successStatus = 200) {
+async function handleSaveCookieRequest(request, reply, successStatus = 201) {
   const { sql, workspaceId, env } = request.paeApi;
   reply.header('Cache-Control', NO_STORE_HEADER);
   try {
@@ -203,37 +201,23 @@ async function handleSaveCookieRequest(request, reply, successStatus = 200) {
 }
 
 export function registerWorkspaceCookieRoutes(app) {
-  // GET /api/workspaces/cookie — aggregate pool status (100% symmetric WS1 === WSN)
-  app.get('/api/workspaces/cookie', buildOkResponseSchema(WORKSPACE_COOKIE_STATUS_200_SCHEMA), async (request, reply) => {
+  // GET /api/workspaces/cookies — live AES-256-GCM decrypt-verified pool list + aggregate summary
+  app.get('/api/workspaces/cookies', buildOkResponseSchema(WORKSPACE_COOKIES_LIST_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
     reply.header('Cache-Control', NO_STORE_HEADER);
-    const [wsStatus, wsResolved] = await Promise.all([
-      getWorkspaceCookieStatus(sql, workspaceId),
-      resolveWorkspaceRawCookie(sql, workspaceId, { env })
-    ]);
-    if (wsResolved?.decryptFailed) {
-      return jsonResponse(buildCookieEnvelopeFromSummary({
-        ...wsStatus,
-        has_cookie: false,
-        misconfigured: true,
-        cookie_health: 'decrypt_failed',
-        cookie_last_error: wsResolved.errorCode || wsStatus?.cookie_last_error || 'SECRET_DECRYPT_FAILED',
-        zone_routing_mode: 'misconfigured_cookie_vault'
-      }, {
-        error_code: wsResolved.errorCode || 'SECRET_DECRYPT_FAILED',
-        status: 'misconfigured'
-      }), 200, -1);
-    }
-    return jsonResponse(buildCookieEnvelopeFromSummary(wsStatus), 200, -1);
+    const listed = await listWorkspaceCookies(sql, workspaceId, { env });
+    return jsonResponse(buildCookieEnvelopeFromSummary(listed, {
+      cookies: Array.isArray(listed?.cookies) ? listed.cookies : []
+    }), 200, -1);
   });
 
-  // POST /api/workspaces/cookie — add encrypted cookie to workspace pool
-  app.post('/api/workspaces/cookie', buildOkResponseSchema(WORKSPACE_COOKIE_STATUS_200_SCHEMA), async (request, reply) => (
-    handleSaveCookieRequest(request, reply, 200)
+  // POST /api/workspaces/cookies — add a new encrypted cookie to the pool (201)
+  app.post('/api/workspaces/cookies', { schema: { response: { 201: WORKSPACE_COOKIE_STATUS_200_SCHEMA } } }, async (request, reply) => (
+    handleSaveCookieRequest(request, reply, 201)
   ));
 
-  // DELETE /api/workspaces/cookie — clear entire workspace cookie pool
-  app.delete('/api/workspaces/cookie', buildOkResponseSchema(WORKSPACE_COOKIE_STATUS_200_SCHEMA), async (request, reply) => {
+  // DELETE /api/workspaces/cookies — clear entire workspace cookie pool
+  app.delete('/api/workspaces/cookies', buildOkResponseSchema(WORKSPACE_COOKIE_STATUS_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId } = request.paeApi;
     reply.header('Cache-Control', NO_STORE_HEADER);
     const cleared = await clearWorkspaceCookie(sql, workspaceId);
@@ -243,8 +227,8 @@ export function registerWorkspaceCookieRoutes(app) {
     }), 200, -1);
   });
 
-  // POST /api/workspaces/cookie/test — live probe (specific cookie_id, test_all, or primary)
-  app.post('/api/workspaces/cookie/test', buildOkResponseSchema(WORKSPACE_COOKIE_STATUS_200_SCHEMA), async (request, reply) => {
+  // POST /api/workspaces/cookies/test — live probe (all enabled by default, or specific cookie_id)
+  app.post('/api/workspaces/cookies/test', buildOkResponseSchema(WORKSPACE_COOKIE_STATUS_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
     reply.header('Cache-Control', NO_STORE_HEADER);
     const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
@@ -259,63 +243,42 @@ export function registerWorkspaceCookieRoutes(app) {
       return jsonResponse(out.envelope, 200, -1);
     }
 
-    if (body?.test_all === true) {
-      const pool = await loadWorkspaceCookiePool(sql, numericWid, { env, enabledOnly: true });
-      const targets = [...pool.cookies, ...(pool.decryptFailedCookies || [])].sort((a, b) => Number(a.id) - Number(b.id));
-      const results = [];
-      for (const slot of targets) {
-        const out = await probeSingleResolvedCookie({ sql, workspaceId: numericWid, env, resolved: slot });
-        const fallbackHealth = slot.decryptFailed ? 'decrypt_failed' : (out.isValid ? 'valid' : 'expired');
-        const fallbackErr = slot.decryptFailed ? (slot.errorCode || 'SECRET_DECRYPT_FAILED') : null;
-        results.push({
-          cookie_id: slot.id,
-          label: slot.label || '',
-          is_valid: out.isValid,
-          inconclusive: out.inconclusive,
-          cookie_health: out.cookie?.cookie_health || fallbackHealth,
-          cookie_checked_at: out.cookie?.cookie_checked_at || null,
-          cookie_last_error: out.cookie?.cookie_last_error ?? fallbackErr
-        });
-      }
-      const summary = await getWorkspaceCookieStatus(sql, numericWid);
-      const allDecryptFailed = pool.cookies.length === 0 && pool.decryptFailedCount > 0;
-      const effectiveSummary = allDecryptFailed
-        ? {
-            ...summary,
-            has_cookie: false,
-            misconfigured: true,
-            cookie_health: 'decrypt_failed',
-            cookie_last_error: pool.firstDecryptError || summary.cookie_last_error || 'SECRET_DECRYPT_FAILED',
-            zone_routing_mode: 'misconfigured_cookie_vault'
-          }
-        : summary;
-      return jsonResponse(buildCookieEnvelopeFromSummary(effectiveSummary, {
-        ...(allDecryptFailed ? { status: 'misconfigured', error_code: pool.firstDecryptError || 'SECRET_DECRYPT_FAILED' } : {}),
-        is_valid: results.some((r) => r.is_valid),
-        inconclusive: results.length > 0 && results.every((r) => r.inconclusive),
-        results
-      }), 200, -1);
+    const pool = await loadWorkspaceCookiePool(sql, numericWid, { env, enabledOnly: true });
+    const targets = [...pool.cookies, ...(pool.decryptFailedCookies || [])].sort((a, b) => Number(a.id) - Number(b.id));
+    const results = [];
+    for (const slot of targets) {
+      const out = await probeSingleResolvedCookie({ sql, workspaceId: numericWid, env, resolved: slot });
+      const fallbackHealth = slot.decryptFailed ? 'decrypt_failed' : (out.isValid ? 'valid' : 'expired');
+      const fallbackErr = slot.decryptFailed ? (slot.errorCode || 'SECRET_DECRYPT_FAILED') : null;
+      results.push({
+        cookie_id: slot.id,
+        label: slot.label || '',
+        is_valid: out.isValid,
+        inconclusive: out.inconclusive,
+        cookie_health: out.cookie?.cookie_health || fallbackHealth,
+        cookie_checked_at: out.cookie?.cookie_checked_at || null,
+        cookie_last_error: out.cookie?.cookie_last_error ?? fallbackErr
+      });
     }
-
-    const resolved = await resolveActivePinterestCookie(sql, { workspaceId: numericWid, env });
-    const out = await probeSingleResolvedCookie({ sql, workspaceId: numericWid, env, resolved });
-    return jsonResponse(out.envelope, 200, -1);
-  });
-
-  // GET /api/workspaces/cookies — full sanitized multi-cookie pool list + aggregate summary
-  app.get('/api/workspaces/cookies', buildOkResponseSchema(WORKSPACE_COOKIES_LIST_200_SCHEMA), async (request, reply) => {
-    const { sql, workspaceId } = request.paeApi;
-    reply.header('Cache-Control', NO_STORE_HEADER);
-    const listed = await listWorkspaceCookies(sql, workspaceId);
-    return jsonResponse(buildCookieEnvelopeFromSummary(listed, {
-      cookies: Array.isArray(listed?.cookies) ? listed.cookies : []
+    const summary = await getWorkspaceCookieStatus(sql, numericWid);
+    const allDecryptFailed = pool.cookies.length === 0 && pool.decryptFailedCount > 0;
+    const effectiveSummary = allDecryptFailed
+      ? {
+          ...summary,
+          has_cookie: false,
+          misconfigured: true,
+          cookie_health: 'decrypt_failed',
+          cookie_last_error: pool.firstDecryptError || summary.cookie_last_error || 'SECRET_DECRYPT_FAILED',
+          zone_routing_mode: 'misconfigured_cookie_vault'
+        }
+      : summary;
+    return jsonResponse(buildCookieEnvelopeFromSummary(effectiveSummary, {
+      ...(allDecryptFailed ? { status: 'misconfigured', error_code: pool.firstDecryptError || 'SECRET_DECRYPT_FAILED' } : {}),
+      is_valid: results.some((r) => r.is_valid),
+      inconclusive: results.length > 0 && results.every((r) => r.inconclusive),
+      results
     }), 200, -1);
   });
-
-  // POST /api/workspaces/cookies — add a new encrypted cookie to the pool (201)
-  app.post('/api/workspaces/cookies', { schema: { response: { 201: WORKSPACE_COOKIE_STATUS_200_SCHEMA } } }, async (request, reply) => (
-    handleSaveCookieRequest(request, reply, 201)
-  ));
 
   // PATCH /api/workspaces/cookies/:id — update label and/or is_enabled
   app.patch('/api/workspaces/cookies/:id', buildOkResponseSchema(WORKSPACE_COOKIE_STATUS_200_SCHEMA), async (request, reply) => {

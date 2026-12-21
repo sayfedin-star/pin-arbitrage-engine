@@ -29,7 +29,7 @@ export async function runModularKeywordIntake(sql, options = {}) {
   const {
     wid, cleanKeywords, safeCountry, cleanNewFolderName, createFolderSpec, sourceClusterId, strictCreate,
     runExpansion, expandKeywords, runSerp, runNewborn, settingsBundle, workspaceSettings,
-    effectiveSerpTopN, kfiOverrideSerpTopN, mergedPinGraphRules, relatedPinsStatus, capsuleMode,
+    effectiveSerpTopN, kfiOverrideSerpTopN, mergedPinGraphRules, capsuleMode,
     useFleetDispatch, serpBlockedByFolder, expansionBlockedByFolder, newbornBlockedByFolder,
     newbornOverrides, newbornPreflight, category, shouldPrepareFleetBatch, intakeBatchId,
     intakePatch, intakeBatchMeta
@@ -166,6 +166,6 @@ export async function runModularKeywordIntake(sql, options = {}) {
     expansions_summary: expansionSummary,
     serp_results: serpResults,
     newborn_run: newbornRun,
-    related_pins_status: relatedPinsStatus
+    pin_graph_rules: mergedPinGraphRules
   }, { registeredKeywords });
 }

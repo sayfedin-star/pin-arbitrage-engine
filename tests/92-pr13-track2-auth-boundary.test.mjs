@@ -402,7 +402,7 @@ describe('92. PR #13 Track 2 — Origin Browser-Session Trust Boundary & Workflo
 
     // Live workflow hygiene check passes cleanly on `.github/workflows/newborn-hunter.yml` (incl. post-hunt scopes)
     const hygiene = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([hygiene.ok, hygiene.workflowCount, hygiene.errors.length], [true, 8, 0]);
+    assert.deepEqual([hygiene.ok, hygiene.workflowCount, hygiene.errors.length], [true, 9, 0]);
 
     const envGh = { GITHUB_TOKEN: 'ghp_track2_wf_token', GITHUB_REPOSITORY: 'owner/repo' };
     const dispatchedModes = [];

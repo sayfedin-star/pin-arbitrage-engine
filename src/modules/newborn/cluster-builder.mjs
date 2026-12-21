@@ -17,7 +17,7 @@ import { fetchKeywordTypeahead } from '../keywords/typeahead.mjs';
 import { listKeywordExpansions } from '../keywords/expansion-engine.mjs';
 import { hydrateTermsFromGlobalKnowledge } from '../keywords/taxonomy-knowledge-ssot.mjs';
 import { resolveTrendsLatestAvailableDate, harvestGrowingTrendsSurface, resolveIdeaPageIntelligence } from './surface-trends.mjs';
-import { resolveVerifiedFolder, buildRelatedPinsStatus, getWorkspaceSettings } from '../workspaces/context.mjs';
+import { resolveVerifiedFolder, getWorkspaceSettings } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
 import { upsertClusterKeywords } from './cluster-keywords-repo.mjs';
 import {
@@ -332,6 +332,6 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
     pagination: { page: 1, limit: firstPageLimit, total: cleanKeywordsToStore.length, total_pages: totalPages, has_more: cleanKeywordsToStore.length > firstPageLimit },
     last_enriched_at: metadata.last_enriched_at,
     status: 'ready', last_run_id: null, metadata,
-    related_pins_status: buildRelatedPinsStatus(wsSettings?.pin_graph_rules), created_at: createdAt
+    pin_graph_rules: wsSettings?.pin_graph_rules || null, created_at: createdAt
   });
 }

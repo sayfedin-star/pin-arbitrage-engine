@@ -28,7 +28,8 @@ import {
 import {
   extractCooldownUntilMs,
   isCooldownResponse,
-  probeInstaBoxPostgresReady
+  probeInstaBoxPostgresReady,
+  touchFreePlanRuntimeIfDue
 } from './lifecycle-probes.mjs';
 import { computeShardJitterMs, probeOriginHttpHealth } from './probes.mjs';
 
@@ -158,14 +159,18 @@ export async function ensureInstaBoxMachineReady(opts = {}) {
         await sleepCooldownSeconds(waitSec, 'HTTP 429 rate-limit window (GET machine)');
         continue;
       }
+      const rawMaxRun = Number(res.data?.maxRunMinutes ?? res.data?.max_run_minutes ?? 0);
       return {
         ok: res.ok, status: res.status,
         state: String(res.data?.state || 'unknown').trim().toLowerCase() || 'unknown',
         cooldownUntil: String(res.data?.cooldownUntil || '').trim(),
-        operationId: String(res.data?.operationId || res.data?.activeOperationId || res.data?.currentOperation?.id || '').trim()
+        operationId: String(res.data?.operationId || res.data?.activeOperationId || res.data?.currentOperation?.id || '').trim(),
+        free: res.data?.free === true,
+        maxRunMinutes: Number.isFinite(rawMaxRun) && rawMaxRun > 0 ? rawMaxRun : 0,
+        runStartedAt: String(res.data?.runStartedAt ?? res.data?.run_started_at ?? '').trim()
       };
     }
-    return { ok: false, status: 429, state: 'unknown', cooldownUntil: '', operationId: '' };
+    return { ok: false, status: 429, state: 'unknown', cooldownUntil: '', operationId: '', free: false, maxRunMinutes: 0, runStartedAt: '' };
   };
 
   const waitOutTransitionsAndCooldown = async (startMeta) => {
@@ -331,6 +336,9 @@ export async function ensureInstaBoxMachineReady(opts = {}) {
       pgReady: true, pgProbeAttempts: 0, readinessSource: 'origin_http'
     });
   }
+  await touchFreePlanRuntimeIfDue({
+    apiKey, machineId, apiBaseUrl, meta, fetchImpl, nowFn, requestTimeoutMs, logger
+  });
   if (skipPgProbe) {
     return buildResult({
       reason: 'running', initialState: initialMeta.state, finalState: meta.state,

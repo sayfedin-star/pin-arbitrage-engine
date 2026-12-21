@@ -253,6 +253,22 @@ describe('W4.2 Bug #5 Layer 1 — Daily Pulse Soft-Wall-Clock & Monotonic Progre
     });
     assert.deepEqual([r2.resume_dispatched, r2.resume_count, r2.remaining_due, dispatches.length], [true, 2, 800, 2]);
 
+    // 5b. Per-scope resume_count_by_scope isolation & overnight in-DAG needs_resume (0 out-of-band dispatches)
+    remainingInDb = 700;
+    const cappedScope1 = await evaluateAndDispatchDailyPulseResume(sql, {
+      env: baseEnv, manifestKey, softWallClockHit: true, workspaceId: 2, folderId: 9, nowMs: fixedNow + 35_000, fetchImpl: fetchStub, sleepImpl: async () => {}
+    });
+    assert.deepEqual([cappedScope1.capped, cappedScope1.reason, cappedScope1.resume_count], [true, 'max_resumes_reached', 2]);
+    // Distinct scope w2:global must NOT be blocked by w2:f9's cap and in-DAG overnight trigger must emit needs_resume=true with 0 HTTP dispatches
+    const dispatchesBeforeOvernight = dispatches.length;
+    const overnightRes = await evaluateAndDispatchDailyPulseResume(sql, {
+      env: { ...baseEnv, TRIGGER_SOURCE: 'overnight' }, manifestKey, softWallClockHit: true, workspaceId: 2, nowMs: fixedNow + 40_000, fetchImpl: fetchStub, sleepImpl: async () => {}
+    });
+    assert.deepEqual(
+      [overnightRes.needs_resume, overnightRes.resume_dispatched, overnightRes.resume_count, overnightRes.scope_key, overnightRes.reason, dispatches.length],
+      [true, false, 1, 'w2:global', 'in_dag_resume_requested', dispatchesBeforeOvernight]
+    );
+
     // 6. Phase-1B inspectAndFlushVelocitySlice writes soft_wall_clock_hit ONLY when deadline is reached (0 writes when clean),
     //    AND P1-5: latches soft_wall_clock_hit even when deadline triggers mid-way through a single/final chunk (<= 350 pins)!
     const wallSql = createMockSql(() => []);
@@ -373,8 +389,8 @@ describe('W4.3 Bug #5 Layer 2 — Same-Day Attempt Guard for Non-Transient Unhyd
     });
     assert.deepEqual([liveCalls, nextDayOut[0].save_count, nextDayOut[0].is_hydrated, nextDayOut[0].extra_meta?.hydration_attempted_utc], [1, 55, true, undefined]);
 
-    // 4. countRemainingUnhydratedTodayPins excludes same-day hydration_attempted_utc in both folder & keyword-id SQL branches
-    for (const scope of [{ folderId: 9 }, { velocityKeywordIds: [7, 8] }]) {
+    // 4. countRemainingUnhydratedTodayPins covers all 6 pin pools in global sweep & excludes same-day hydration_attempted_utc
+    for (const scope of [{ folderId: 9 }, { targetKeyword: 'boho lamp', velocityKeywordIds: [7, 8] }, { velocityKeywordIds: [7, 8] }]) {
       const remSql = createMockSql((q) => (/AS remaining/i.test(q) ? [{ remaining: 0 }] : []));
       const res = await evaluateAndDispatchDailyPulseResume(remSql, {
         env: { STAGE1B_RESULT: 'success' }, workspaceId: 2, ...scope, nowMs: todayMs
@@ -383,6 +399,11 @@ describe('W4.3 Bug #5 Layer 2 — Same-Day Attempt Guard for Non-Transient Unhyd
       const remCall = remSql.calls.find((c) => /AS remaining/i.test(c.sql));
       assert.match(remCall.sql, /COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\)\s*<>\s*\$\d+/i);
       assert.ok(remCall.values.includes(todayUtc));
+      if (!scope.folderId && !scope.targetKeyword) {
+        for (const tbl of ['keyword_serp_positions', 'campaign_tracked_pins', 'workspace_watchlist', 'workspace_newborn_pins', 'workspace_creator_tracked_pins', 'competitor_board_pins']) {
+          assert.ok(remCall.sql.includes(tbl), `Global 6-pool remaining query must include ${tbl}`);
+        }
+      }
     }
   });
 });

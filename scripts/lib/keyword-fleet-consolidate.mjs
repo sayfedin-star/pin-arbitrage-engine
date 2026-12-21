@@ -1,8 +1,8 @@
 /**
  * scripts/lib/keyword-fleet-consolidate.mjs
  *
- * Stage 2 Fleet Velocity, Cache Purge (Trends Cache),
- * Retention Pruning & Executive Report Consolidator.
+ * Stage 2 Fleet Velocity, Hub Summary Pre-Warm, Bounded Phase-1B Resume Evaluation
+ * & Executive Report Consolidator (retention pruning & ANALYZE live in Stage 6 `maintenance-retention.mjs`).
  */
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
@@ -20,7 +20,6 @@ import {
   refreshRollingWindowGainsBatch,
   pruneConsumedAndExpiredIntakeMetadata
 } from './keyword-fleet-gains.mjs';
-import { runTelemetryRetentionPruner } from './retention-pruner.mjs';
 import {
   consolidateFolderCluster,
   consolidateSingleKeyword,
@@ -117,6 +116,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
       env,
       manifestKey,
       softWallClockHit: Boolean(manifest?.softWallClockHit),
+      triggerSource: env.TRIGGER_SOURCE || '',
       workspaceId: effectiveWid,
       folderId: effectiveFid,
       targetKeyword: isWildcard ? '' : targetKeyword,
@@ -125,6 +125,8 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     });
     if (resumeRes.resume_dispatched) {
       console.log(`  ↻ Dispatched Phase-1B-only self-resume (${resumeRes.resume_count}/${resumeRes.max_resumes}, remaining=${resumeRes.remaining_due}).`);
+    } else if (resumeRes.needs_resume && resumeRes.reason === 'in_dag_resume_requested') {
+      console.log(`  ↻ Signaled in-DAG Phase-1B pass-2 resume (${resumeRes.resume_count}/${resumeRes.max_resumes}, remaining=${resumeRes.remaining_due}).`);
     } else if (resumeRes.capped) {
       console.warn(`  [!] Daily Pulse self-resume cap reached (${resumeRes.resume_count}/${resumeRes.max_resumes}, remaining=${resumeRes.remaining_due}).`);
     } else if (resumeRes.reason === 'no_progress') {
@@ -134,12 +136,10 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     if (isFatalPgSqlError(resumeErr)) throw resumeErr;
     console.warn('[!] Daily Pulse self-resume evaluation warning:', resumeErr?.message || String(resumeErr));
   }
+  await writeGitHubOutput('needs_resume', resumeRes.needs_resume ? 'true' : 'false', env.GITHUB_OUTPUT || null);
   await writeGitHubOutput('resume_dispatched', resumeRes.resume_dispatched ? 'true' : 'false', env.GITHUB_OUTPUT || null);
   await writeGitHubOutput('remaining_due', String(resumeRes.remaining_due || 0), env.GITHUB_OUTPUT || null);
 
-  if (isGlobalSweep && !resumeRes.resume_dispatched) {
-    await runTelemetryRetentionPruner(sql);
-  }
   if (intakeBatchId) {
     try {
       const pruned = await pruneConsumedAndExpiredIntakeMetadata(sql, { intakeBatchId, workspaceId, isGlobalSweep: false });
@@ -152,30 +152,13 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     }
   }
 
-  try {
-    await sql`
-      ANALYZE
-        universal_master_pins, pins_daily_metrics, keyword_serp_positions,
-        keyword_serp_guest_unresolved, keyword_serp_promoted_pins, tracked_keywords,
-        campaign_tracked_pins, competitor_profiles, competitor_board_pins,
-        competitor_boards, competitor_history_snapshots, workspace_newborn_pins,
-        keyword_expansions, trends_cache, keyword_serp_daily_history,
-        keyword_popular_pins_history, campaign_dismissed_pins;
-    `.catch((err) => {
-      if (isFatalPgSqlError(err)) throw err;
-      console.warn('  [!] ANALYZE live tables warning:', err.message);
-    });
-  } catch (anErr) {
-    if (isFatalPgSqlError(anErr)) throw anErr;
-    console.warn('[!] Hub ANALYZE non-fatal warning:', anErr.message);
-  }
-
   appendStepSummary(outcome.mdReport, stepSummaryPath);
   return {
     mode,
     skipped: false,
     linked_serp_creators: linkedSerpCreators,
     folder_summary_refreshed: folderSummaryRefreshed,
+    needs_resume: Boolean(resumeRes.needs_resume),
     resume_dispatched: Boolean(resumeRes.resume_dispatched),
     resume: resumeRes
   };

@@ -66,20 +66,24 @@ export function getSettingsCookieVaultCardHtml() {
           </template>
         </div>
 
-        <!-- Shard Concurrency Control + Live 20-Shard Distribution Preview -->
+        <!-- Shard Concurrency Control (Instant-Save) + Live 20-Shard Distribution Preview -->
         <div class="pae-panel p-3.5 space-y-3">
           <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div class="space-y-0.5">
               <label for="set-auth-max-shards-per-cookie" class="block text-xs font-semibold pae-text">Max Concurrent Shards / Cookie (0 = Unlimited, 1–20)</label>
               <p class="text-[11px] pae-muted" x-text="poolShardSplitSummary()"></p>
             </div>
-            <div class="flex items-center gap-1.5 flex-wrap">
+            <form @submit.prevent="saveShardCap()" class="flex items-center gap-1.5 flex-wrap">
               <template x-for="cap in [0, 2, 4, 5, 10, 20]" :key="'shard-cap-' + cap">
-                <button type="button" @click="form.auth_max_concurrent_shards_per_cookie = cap" :aria-pressed="Number(form.auth_max_concurrent_shards_per_cookie) === cap ? 'true' : 'false'" class="${CHIP_BASE}" :class="Number(form.auth_max_concurrent_shards_per_cookie) === cap ? '${CHIP_ON}' : ''" x-text="cap === 0 ? 'Unlim' : (cap + '/ck')"></button>
+                <button type="button" @click="applyShardCap(cap)" :disabled="isSavingShardCap" :aria-pressed="isShardCapChipActive(cap) ? 'true' : 'false'" class="${CHIP_BASE} disabled:opacity-50" :class="isShardCapChipActive(cap) ? '${CHIP_ON}' : ''" x-text="cap === 0 ? 'Unlim' : (cap + '/ck')"></button>
               </template>
-              <input id="set-auth-max-shards-per-cookie" type="number" min="0" max="20" x-model.number="form.auth_max_concurrent_shards_per_cookie" aria-label="Max concurrent shards per cookie" class="pae-input pae-num w-16 px-2 py-1 rounded-lg bg-white dark:bg-slate-900" />
-            </div>
+              <input id="set-auth-max-shards-per-cookie" type="number" min="0" max="20" x-model="shardCapInput" @input="shardCapError = ''" aria-label="Max concurrent shards per cookie" class="pae-input pae-num w-16 px-2 py-1 rounded-lg bg-white dark:bg-slate-900" />
+              <button type="submit" :disabled="isSavingShardCap || !isShardCapDirty" class="pae-btn-pri px-2.5 py-1 rounded-lg text-[11px] disabled:opacity-40" x-text="isSavingShardCap ? 'Saving...' : 'Apply'">Apply</button>
+            </form>
           </div>
+          <template x-if="shardCapError">
+            <div role="alert" class="text-[11px] font-mono text-rose-700 dark:text-rose-300" x-text="shardCapError"></div>
+          </template>
 
           <div class="space-y-1.5">
             <div class="flex items-center justify-between text-[10px] font-mono uppercase pae-muted">

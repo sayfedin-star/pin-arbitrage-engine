@@ -86,7 +86,6 @@ export function getKeywordsClientStateMembers() {
         appSettings: {
           default_serp_top_n: 25,
           default_country: 'US',
-          execution_mode: 'fleet',
           guest_only_discovery: false,
           pin_graph_rules: {
             min_repins: 1500,

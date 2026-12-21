@@ -4,7 +4,7 @@
  * Calm Slate Monochrome SSR fragments for Settings Cards 1–3:
  * 1. Global Discovery & SERP Defaults (including Default Capsule Mode & Extraction Targets)
  * 2. Watchlist Full-Sweep Cadence (Every 7 / 14 / 21 / 30 days)
- * 3. Related Pins Graph Rules (All 9 canonical keys)
+ * 3. Related Pins Graph Rules (All 8 canonical keys)
  */
 
 import { renderIcon } from '../shared/pae-icon.mjs';
@@ -80,7 +80,7 @@ export function getSettingsCoreCardsHtml() {
           </div>
         </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t border-slate-100 dark:border-slate-800">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-slate-100 dark:border-slate-800">
           <div>
             <label for="set-top-n" class="${LBL} mb-1.5">Default SERP Top N (5–50)</label>
             <div class="flex items-center gap-1.5 mb-2 flex-wrap">
@@ -88,9 +88,9 @@ export function getSettingsCoreCardsHtml() {
                 <button
                   type="button"
                   @click="form.default_serp_top_n = n"
-                  :aria-pressed="Number(form.default_serp_top_n) === n ? 'true' : 'false'"
+                  :aria-pressed="isStrictIntEqual(form.default_serp_top_n, n) ? 'true' : 'false'"
                   class="px-2.5 py-1 rounded-lg border text-[11px] pae-num font-semibold cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                  :class="Number(form.default_serp_top_n) === n ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900' : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                  :class="isStrictIntEqual(form.default_serp_top_n, n) ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900' : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
                   x-text="'Top ' + n"></button>
               </template>
             </div>
@@ -98,29 +98,22 @@ export function getSettingsCoreCardsHtml() {
           </div>
 
           <div>
-            <label for="set-exec-mode" class="${LBL} mb-1.5">Execution Mode</label>
-            <select id="set-exec-mode" x-model="form.execution_mode" class="${SEL_INPUT}">
-              <option value="fleet">Fleet (Default Parallel Workers)</option>
-              <option value="direct">Direct (Single Request · 100-Term Taxonomy Cap)</option>
-            </select>
-            <p class="text-[11px] pae-muted mt-1.5">Fleet shards taxonomy up to 5,000 terms; Direct caps at 100 terms/request.</p>
-          </div>
-
-          <div>
             <span class="${LBL} mb-1.5">Default Capsule Mode</span>
             <div class="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border pae-border w-full" role="group" aria-label="Default capsule mode">
               <button
                 type="button"
-                @click="setDefaultCapsuleMode('smart_compound')"
+                @click="form.default_capsule_mode = 'smart_compound'"
+                :aria-pressed="form.default_capsule_mode === 'smart_compound' ? 'true' : 'false'"
                 class="flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
-                :class="defaultCapsuleMode === 'smart_compound' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'">
+                :class="form.default_capsule_mode === 'smart_compound' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'">
                 Smart Compound
               </button>
               <button
                 type="button"
-                @click="setDefaultCapsuleMode('raw_capsule')"
+                @click="form.default_capsule_mode = 'raw_capsule'"
+                :aria-pressed="form.default_capsule_mode === 'raw_capsule' ? 'true' : 'false'"
                 class="flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
-                :class="defaultCapsuleMode === 'raw_capsule' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'">
+                :class="form.default_capsule_mode === 'raw_capsule' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'">
                 Raw Capsule
               </button>
             </div>

@@ -12,7 +12,8 @@ import {
   parsePositiveWorkspaceId,
   normalizeNewbornCadenceDays,
   getWorkspaceSettingsBundle,
-  resolveActivePinterestCookie
+  resolveActivePinterestCookie,
+  resolveEffectiveExecutionMode
 } from '../workspaces/context.mjs';
 
 const MIN_SERP_QUOTA = 5;
@@ -74,7 +75,7 @@ export async function getAppSettings(
   let maxPinAgeDays = 30;
   let minRepinCount = 1500;
   let minSaveCount = 0;
-  let executionMode = 'fleet';
+  const executionMode = resolveEffectiveExecutionMode({ requestedMode: null, env });
   let pinGraphRules = {};
 
   const bundle = (!wsSettings && sql && typeof sql === 'function')
@@ -90,7 +91,6 @@ export async function getAppSettings(
     if (row.max_pin_age_days != null) maxPinAgeDays = Math.max(1, Math.min(3650, Math.round(Number(row.max_pin_age_days) || 30)));
     if (row.min_repin_count != null) minRepinCount = Math.max(0, Math.round(Number(row.min_repin_count) || 0));
     if (row.min_save_count != null) minSaveCount = Math.max(0, Math.round(Number(row.min_save_count) || 0));
-    if (row.execution_mode) executionMode = String(row.execution_mode);
     if (row.pin_graph_rules && typeof row.pin_graph_rules === 'object') pinGraphRules = row.pin_graph_rules;
   }
 

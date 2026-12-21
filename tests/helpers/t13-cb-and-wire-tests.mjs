@@ -292,14 +292,15 @@ export async function runPhase4A9OutboundJsonbSweepTests() {
       method: 'PATCH',
       url: '/api/workspaces/settings',
       headers: WS_HEADERS(1),
-      payload: JSON.stringify({ default_serp_top_n: 20, execution_mode: 'fleet' })
+      payload: JSON.stringify({ default_serp_top_n: 20 })
     });
     assert.equal(patchWs.statusCode, 200);
     assert.equal(patchWs.json().settings.default_serp_top_n, 20);
 
     const getWs = await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: WS_HEADERS(1) });
     assert.equal(getWs.statusCode, 200);
-    assert.equal(getWs.json().settings.execution_mode, 'fleet');
+    assert.equal(getWs.json().settings.default_serp_top_n, 20);
+    assert.equal('execution_mode' in getWs.json().settings, false);
 
     // 4. GET /api/newborn/rules is permanently retired (404) in V6
     const rp = await app.inject({ method: 'GET', url: '/api/newborn/rules', headers: WS_HEADERS(1) });

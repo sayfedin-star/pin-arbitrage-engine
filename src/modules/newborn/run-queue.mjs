@@ -17,7 +17,6 @@ import { runNewbornDiscovery } from './harvester.mjs';
 import { schedulePostCrawlFanout } from '../fanout/post-crawl-fanout.mjs';
 import {
   resolveVerifiedFolder,
-  buildRelatedPinsStatus,
   getWorkspaceSettings
 } from '../workspaces/context.mjs';
 import {
@@ -139,7 +138,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
   }
 
   const wsSettings = preloadedWsSettings || await getWorkspaceSettings(sql, wid);
-  const relatedPinsStatus = buildRelatedPinsStatus(wsSettings?.pin_graph_rules);
+  const pinGraphRules = wsSettings?.pin_graph_rules || null;
 
   const dedupeKey = buildNewbornDedupeKey(runType, {
     seedQueries: cleanSeeds, seedPinIds: cleanPinIds, seedBoards: cleanBoards,
@@ -150,7 +149,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
   const buildDeduplicatedRes = (runId, currentRow) => ({
     ok: true, queued: true, deduplicated: true,
     execution_mode: currentRow.execution_mode || 'direct',
-    run_id: runId, cluster_id: numericClusterId, related_pins_status: relatedPinsStatus, run: projectWireNewbornRun(currentRow)
+    run_id: runId, cluster_id: numericClusterId, pin_graph_rules: pinGraphRules, run: projectWireNewbornRun(currentRow)
   });
 
   while (true) {
@@ -371,7 +370,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
       deduplicated: false,
       execution_mode: 'direct',
       run_id: runRowId,
-      related_pins_status: relatedPinsStatus,
+      pin_graph_rules: pinGraphRules,
       run: projectWireNewbornRun(insertedRun)
     };
   } catch (err) {

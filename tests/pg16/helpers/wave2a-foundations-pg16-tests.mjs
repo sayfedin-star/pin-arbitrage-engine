@@ -223,7 +223,6 @@ export async function runWave2aFoundationsPg16Tests(sql) {
       INSERT INTO public.workspace_cookie_pool (workspace_id, label, cookie_enc, cookie_health, is_enabled)
       VALUES (${ws.id}, 'Wave2A Primary', ${encBlob}, 'valid', TRUE);
     `;
-    await tx`UPDATE public.workspace_settings SET last_discovery_run_at = NOW() WHERE workspace_id = ${ws.id};`;
     const hdr = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(ws.id), 'content-type': 'application/json' };
     const app = makeTestApp({ sql: tx, env: { COOKIE_ENCRYPTION_KEY: encKey } });
     try {
@@ -231,11 +230,9 @@ export async function runWave2aFoundationsPg16Tests(sql) {
         for (const forbidden of ['"pinterest_cookie_enc"', 'Wave2AVaultSuperSecret99887766', encBlob, '"newborn_settings"']) {
           assert.equal(rawText.includes(forbidden), false, `Settings wire leaked ${forbidden}`);
         }
-        for (const key of ['schedule', 'cookie_status', 'related_pins_status', 'zone_a_guard']) {
-          assert.ok(json[key] !== undefined && json[key] !== null, `Missing canonical settings key ${key}`);
-        }
-        for (const dropped of ['surfaces_catalog', 'valid_upload_provenance', 'l1_interests_catalog', 'supported_trend_types', 'supported_countries']) {
-          assert.equal(dropped in json, false, `Dropped static catalog ${dropped} must not be on /api/workspaces/settings`);
+        assert.deepEqual(Object.keys(json).sort(), ['cookie_status', 'settings', 'success', 'workspace_id', 'zone_a_guard'], 'Option A1 lean /api/workspaces/settings must emit strictly 5 keys');
+        for (const dropped of ['schedule', 'related_pins_status', 'surfaces_catalog', 'valid_upload_provenance', 'l1_interests_catalog', 'supported_trend_types', 'supported_countries']) {
+          assert.equal(dropped in json, false, `Dropped key ${dropped} must not be on /api/workspaces/settings`);
         }
         assert.deepEqual([json.cookie_status.has_cookie, json.cookie_status.preview, json.cookie_status.cookie_health], [true, '[CONFIGURED]', 'valid']);
       };
@@ -252,8 +249,8 @@ export async function runWave2aFoundationsPg16Tests(sql) {
       assertCleanWire(p1.body, p1Json);
       assert.deepEqual([
         p1Json.settings.extraction_targets.search.target_pins, p1Json.settings.extraction_targets.boards.max_boards_per_keyword,
-        p1Json.settings.default_taxonomy_refresh_days, p1Json.pin_graph_rules.min_saves,
-        p1Json.pin_graph_rules.max_pages, p1Json.pin_graph_rules.seed_dedup_days
+        p1Json.settings.taxonomy_refresh_days, p1Json.settings.pin_graph_rules.min_saves,
+        p1Json.settings.pin_graph_rules.max_pages, p1Json.settings.pin_graph_rules.seed_dedup_days
       ], [650, 9, 14, 750, 40, 21]);
 
       for (const method of ['GET', 'PATCH']) {

@@ -2,16 +2,17 @@
  * scripts/lib/workflow-hygiene-check.mjs
  *
  * Automated CI / Static Hygiene Lock (`<= 418 NL`, split alongside `workflow-hygiene-rules.mjs`):
- *   - Enforces 8 GitHub workflows, Node 24 `.github/actions/setup-db-bridge/action.yml`,
- *     23 DB-connected jobs invoking setup-db-bridge, 0 hardcoded machine IDs, 0 secret leaks,
- *     multi-line YAML block/folded scalar anti-bypass checks (`R2-GT-P1-06`), Stage 0/1/consolidation
- *     timeouts, manual-only Newborn & Related workflows, PG_POOL_MAX=2, and 1..20 shard parallelism.
+ *   - Enforces 9 GitHub workflows (incl. 24/7-VPS-native `overnight-orchestrator.yml`), Node 24
+ *     `setup-db-bridge`, 24 DB-connected jobs, 0 `secrets: inherit`, static concurrency slugs,
+ *     0 worker cron schedules, PG_POOL_MAX tiers (`1` matrix / `2` single / `4` maintenance),
+ *     0 hardcoded machine IDs, 0 secret leaks, and multi-line YAML anti-bypass checks.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import {
   EXPECTED_WORKFLOWS,
+  WORKER_WORKFLOWS,
   ALLOWED_COOKIE_SECRET_JOBS,
   STAGE0_TIMEOUT_JOBS,
   STAGE1_SHARD_JOBS,
@@ -31,6 +32,9 @@ import {
   BUN_LOCK_REF_RE,
   MANUAL_PID_CLEANUP_RE,
   INLINE_CLOUDFLARED_INSTALL_RE,
+  SECRETS_INHERIT_RE,
+  GITHUB_WORKFLOW_EXPR_RE,
+  isReusableCallerJob,
   splitWorkflowJobs,
   splitJobSteps,
   normalizeStepLines,
@@ -42,12 +46,15 @@ import {
   checkSetupDbBridgeActionHygiene,
   checkSetupPaeNodeActionHygiene,
   checkNotifyFanoutActionHygiene,
-  checkCiWorkflow
+  checkCiWorkflow,
+  checkOvernightOrchestratorWorkflow
 } from './workflow-hygiene-rules.mjs';
 
 const MULTILINE_POLICY_KEYS = new Set(['DB_HOSTNAME', 'APP_PUBLIC_URL', 'app-public-url']);
 const IF_KEY_SET = new Set(['if']);
 const CACHE_PATH_KEY_SET = new Set(['path']);
+const SECRETS_KEY_SET = new Set(['secrets']);
+const WORKER_WORKFLOW_SET = new Set(WORKER_WORKFLOWS);
 
 function checkSetupBridgeSteps(fileName, jobId, steps, hasParentDbUrl, errors, stats, { requireShardIndex = false } = {}) {
   let setupCount = 0;
@@ -134,11 +141,18 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
   const jobs = splitWorkflowJobs(text);
   const allLines = text.split('\n');
   const jobsLineIdx = allLines.findIndex((l) => /^jobs:\s*(?:#.*)?$/.test(l));
-  const hasWorkflowDbUrl = hasYamlKeyInSection(jobsLineIdx === -1 ? allLines : allLines.slice(0, jobsLineIdx), 0, 'env', 'DATABASE_URL', DB_URL_EXPR_RE);
+  const wfHeaderLines = jobsLineIdx === -1 ? allLines : allLines.slice(0, jobsLineIdx);
+  const hasWorkflowDbUrl = hasYamlKeyInSection(wfHeaderLines, 0, 'env', 'DATABASE_URL', DB_URL_EXPR_RE);
   const stage0JobId = STAGE0_TIMEOUT_JOBS[fileName] || null;
   const stage1ShardSet = STAGE1_SHARD_JOBS[fileName] || new Set();
   const cooldown30mSet = DB_COOLDOWN_30M_JOBS[fileName] || new Set();
 
+  if (fileName !== 'ci.yml' && hasYamlKeyInSection(wfHeaderLines, 0, 'concurrency', 'group', GITHUB_WORKFLOW_EXPR_RE)) {
+    errors.push(`${fileName}: concurrency.group must use a static slug (forbidding github.workflow expression).`);
+  }
+  if (allowedJobs.size === 0 && Object.prototype.hasOwnProperty.call(ALLOWED_COOKIE_SECRET_JOBS, fileName) && /\bCOOKIE_ENCRYPTION_KEY(?:_PREV)?\b/.test(wfHeaderLines.join('\n'))) {
+    errors.push(`${fileName}: Zone-B workflow must not declare COOKIE_ENCRYPTION_KEY* in workflow_call secrets.`);
+  }
   if (strictHardening) {
     for (const reqJob of [...stage1ShardSet, ...cooldown30mSet]) {
       if (!jobs.has(reqJob)) errors.push(`${fileName}: missing expected fleet job "${reqJob}".`);
@@ -147,6 +161,9 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
 
   for (const [jobId, jobLines] of jobs.entries()) {
     const jobText = jobLines.join('\n');
+    if (SECRETS_INHERIT_RE.test(jobText) || collectMultilineKeyEntries(jobLines, SECRETS_KEY_SET).some((e) => e.unquoted === 'inherit')) {
+      errors.push(`${fileName} [job:${jobId}]: forbidden 'secrets: inherit' — pass explicit per-stage secrets blocks.`);
+    }
     if (COOKIE_SECRET_REF_RE.test(jobText) && !allowedJobs.has(jobId)) errors.push(`${fileName} [job:${jobId}]: forbidden COOKIE_ENCRYPTION_KEY* secret exposure.`);
     if (SSH_PRIVATE_KEY_REF_RE.test(jobText) && !(fileName === 'ci.yml' && jobId === 'deploy_and_verify')) {
       errors.push(`${fileName} [job:${jobId}]: forbidden VPS_SSH_PRIVATE_KEY secret exposure.`);
@@ -157,6 +174,7 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
       }
     }
     const { headerLines, steps } = splitJobSteps(jobLines);
+    const isCallerJob = isReusableCallerJob(headerLines);
     checkJobRedundantNpmCache(fileName, jobId, steps, errors);
     checkNotifyFanoutSteps(fileName, jobId, steps, errors);
 
@@ -170,7 +188,7 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
     if (strictHardening && cooldown30mSet.has(jobId) && tmVal < 30) {
       errors.push(`${fileName} [job:${jobId}]: DB-connected planner/consolidation timeout-minutes must be >= 30 (got ${tmVal || 'unset'}).`);
     }
-    if (fileName !== 'ci.yml') {
+    if (fileName !== 'ci.yml' && !isCallerJob) {
       const hasJobDbUrl = hasYamlKeyInSection(headerLines, 4, 'env', 'DATABASE_URL', DB_URL_EXPR_RE);
       const setupCount = checkSetupBridgeSteps(fileName, jobId, steps, hasWorkflowDbUrl || hasJobDbUrl, errors, stats, {
         requireShardIndex: strictHardening && stage1ShardSet.has(jobId)
@@ -180,27 +198,48 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
         if (setupCount === 0) errors.push(`${fileName} [job:${jobId}]: DB-connected job must invoke ./.github/actions/setup-db-bridge.`);
       }
     }
+    if (isCallerJob) {
+      for (const [k, v] of [...scanYamlSectionEntries(headerLines, 4, 'env'), ...scanYamlSectionEntries(headerLines, 4, 'with')]) {
+        if (k === 'DB_HOSTNAME' && /^['"]?db\.hymum\.com['"]?$/i.test(v)) errors.push(`${fileName}: hardcoded DB_HOSTNAME: 'db.hymum.com' defeats 24/7 VPS pass-through.`);
+        if ((k === 'APP_PUBLIC_URL' || k === 'app-public-url') && !CANONICAL_APP_URL_INLINE_RE.test(v)) errors.push(`${fileName}: APP_PUBLIC_URL must use vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com'.`);
+      }
+      for (const [k, v] of scanYamlSectionEntries(headerLines, 4, 'secrets')) {
+        if (k === 'APP_PUBLIC_URL' && !/^\$\{\{\s*secrets\.APP_PUBLIC_URL\s*\}\}$/.test(v)) {
+          errors.push(`${fileName} [job:${jobId}]: reusable caller secret APP_PUBLIC_URL must forward \${{ secrets.APP_PUBLIC_URL }}.`);
+        }
+      }
+    } else {
+      for (const entry of collectMultilineKeyEntries(jobLines, MULTILINE_POLICY_KEYS)) {
+        if (entry.key === 'DB_HOSTNAME' && /^db\.hymum\.com$/i.test(entry.unquoted)) {
+          errors.push(`${fileName}: hardcoded DB_HOSTNAME: 'db.hymum.com' defeats 24/7 VPS pass-through.`);
+        }
+        if ((entry.key === 'APP_PUBLIC_URL' || entry.key === 'app-public-url') && !CANONICAL_APP_URL_INLINE_RE.test(entry.value)) {
+          errors.push(`${fileName}: APP_PUBLIC_URL must use vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com'.`);
+        }
+      }
+    }
   }
 
-  for (const entry of collectMultilineKeyEntries(allLines, MULTILINE_POLICY_KEYS)) {
-    if (entry.key === 'DB_HOSTNAME' && /^db\.hymum\.com$/i.test(entry.unquoted)) {
+  for (const [k, v] of scanYamlSectionEntries(wfHeaderLines, 0, 'env')) {
+    if (k === 'DB_HOSTNAME' && /^['"]?db\.hymum\.com['"]?$/i.test(v)) {
       errors.push(`${fileName}: hardcoded DB_HOSTNAME: 'db.hymum.com' defeats 24/7 VPS pass-through.`);
     }
-    if ((entry.key === 'APP_PUBLIC_URL' || entry.key === 'app-public-url') && !CANONICAL_APP_URL_INLINE_RE.test(entry.value)) {
+    if ((k === 'APP_PUBLIC_URL' || k === 'app-public-url') && !CANONICAL_APP_URL_INLINE_RE.test(v)) {
       errors.push(`${fileName}: APP_PUBLIC_URL must use vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com'.`);
     }
   }
 
   if (fileName === 'ci.yml') checkCiWorkflow(jobs, text, errors, { strictHardening });
-  if ((fileName === 'newborn-hunter.yml' || fileName === 'related-pins-crawler.yml') && hasScheduleTrigger(text)) {
-    errors.push(`${fileName}: must be manual/API workflow_dispatch ONLY (0 schedule triggers).`);
+  if (fileName === 'overnight-orchestrator.yml') checkOvernightOrchestratorWorkflow(jobs, text, errors);
+  if (WORKER_WORKFLOW_SET.has(fileName) && hasScheduleTrigger(text)) {
+    errors.push(`${fileName}: worker workflow must have 0 schedule triggers (scheduled exclusively via overnight-orchestrator.yml).`);
   }
   if (fileName === 'keyword-intelligence-velocity.yml') {
     const consJob = (jobs.get('consolidate') || []).join('\n');
     const p1aJob = (jobs.get('phase1a-serp') || []).join('\n');
     const p1bJob = (jobs.get('phase1b-velocity') || []).join('\n');
-    if (!consJob.includes('/api/newborn/scheduled-rehunt/trigger')) errors.push('keyword-intelligence-velocity.yml [job:consolidate]: missing server-authenticated due Newborn re-hunt trigger.');
-    if (!consJob.includes('/api/watchlist/pins/scheduled-related/trigger')) errors.push('keyword-intelligence-velocity.yml [job:consolidate]: missing server-authenticated Watchlist Pins related trigger.');
+    if (consJob.includes('/api/newborn/scheduled-rehunt/trigger')) errors.push('keyword-intelligence-velocity.yml [job:consolidate]: retired Step 8 Newborn trigger must be removed (handled by overnight-orchestrator Stage 7).');
+    if (consJob.includes('/api/watchlist/pins/scheduled-related/trigger')) errors.push('keyword-intelligence-velocity.yml [job:consolidate]: retired Step 9 Watchlist related trigger must be removed (handled by overnight-orchestrator Stage 7).');
     if (!/needs\.dispatch\.outputs\.task_count != '0' \|\| inputs\.intake_batch_id != ''/.test(consJob)) {
       errors.push('keyword-intelligence-velocity.yml [job:consolidate]: must run Step 6 fan-out when inputs.intake_batch_id != "" even if task_count == 0.');
     }
@@ -208,13 +247,22 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
       const p1aTm = Number(p1aJob.match(/^\s*timeout-minutes:\s*(\d+)\s*(?:#.*)?$/m)?.[1] || 0);
       const p1bTm = Number(p1bJob.match(/^\s*timeout-minutes:\s*(\d+)\s*(?:#.*)?$/m)?.[1] || 0);
       if (p1aTm < 60) errors.push(`keyword-intelligence-velocity.yml [job:phase1a-serp]: timeout-minutes must be >= 60 (got ${p1aTm || 'unset'}).`);
-      if (p1bTm < 90) errors.push(`keyword-intelligence-velocity.yml [job:phase1b-velocity]: timeout-minutes must be >= 90 (got ${p1bTm || 'unset'}).`);
+      if (p1bTm < 135) errors.push(`keyword-intelligence-velocity.yml [job:phase1b-velocity]: timeout-minutes must be >= 135 (got ${p1bTm || 'unset'}).`);
+      if (!/^\s*SOFT_WALL_CLOCK_MS:\s*['"]?6600000['"]?\s*(?:#.*)?$/m.test(p1bJob)) {
+        errors.push("keyword-intelligence-velocity.yml [job:phase1b-velocity]: must set SOFT_WALL_CLOCK_MS: '6600000' (110m inside 120m clamp).");
+      }
       if (!/^\s*needs:\s*\[[^\]]*\bphase1a-serp\b[^\]]*\]/m.test(p1bJob)) {
         errors.push('keyword-intelligence-velocity.yml [job:phase1b-velocity]: must declare needs including phase1a-serp.');
       }
-      if (!consJob.includes("steps.consolidate.outputs.resume_dispatched != 'true'")) {
-        errors.push('keyword-intelligence-velocity.yml [job:consolidate]: Steps 8 & 9 must gate on steps.consolidate.outputs.resume_dispatched != \'true\'.');
+      if (!/\bneeds_resume:[\s\S]*?\bvalue:\s*\$\{\{\s*jobs\.consolidate\.outputs\.needs_resume\s*\}\}/.test(wfHeaderLines.join('\n')) || !/\bneeds_resume:\s*\$\{\{\s*steps\.consolidate\.outputs\.needs_resume\s*\}\}/.test(consJob)) {
+        errors.push('keyword-intelligence-velocity.yml: workflow_call and consolidate job must expose needs_resume output for overnight phase1b-pass2.');
       }
+    }
+  }
+  if (strictHardening && fileName === 'taxonomy-harvester.yml') {
+    const finJob = (jobs.get('finalize-and-notify') || []).join('\n');
+    if (finJob.includes('taxonomy_auto_resume') && !finJob.includes("inputs.trigger_source != 'overnight'")) {
+      errors.push("taxonomy-harvester.yml [job:finalize-and-notify]: out-of-band taxonomy_auto_resume must be disabled when inputs.trigger_source == 'overnight'.");
     }
   }
   if (strictHardening && fileName === 'crawler-pipeline.yml') {
@@ -228,8 +276,12 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
   }
   if (strictHardening && fileName === 'related-pins-crawler.yml') {
     const crawlJob = (jobs.get('crawl-seeds') || []).join('\n');
+    const consJob = (jobs.get('consolidate') || []).join('\n');
     if (/^\s*MAX_PAGES:\s*\$\{\{\s*inputs\.max_pages\s*\|\|\s*['"]60['"]\s*\}\}/m.test(crawlJob)) {
       errors.push("related-pins-crawler.yml [job:crawl-seeds]: MAX_PAGES must not hardcode '60' fallback (P1-S5).");
+    }
+    if (consJob.includes('Chain-Drain') && (!consJob.includes("inputs.trigger_source == 'overnight_tail'") || !consJob.includes('trigger_source=overnight_tail'))) {
+      errors.push("related-pins-crawler.yml [job:consolidate]: Chain-Drain step must forward overnight_tail trigger_source/source.");
     }
   }
   if (fileName === 'newborn-hunter.yml') {
@@ -278,37 +330,32 @@ function validateWorkflowHygieneSpecs({ workflows = {}, actionYml = '', setupPae
 
 function validateFleetParallelismSpecs({ workflows = {}, actionYml = '' } = {}) {
   const errors = [];
-  for (const wfName of [
-    'crawler-pipeline.yml',
-    'creator-profile-metrics.yml',
-    'domain-intelligence.yml',
-    'keyword-intelligence-velocity.yml',
-    'newborn-hunter.yml',
-    'related-pins-crawler.yml',
-    'taxonomy-harvester.yml'
-  ]) {
+  for (const wfName of WORKER_WORKFLOWS) {
     if (!Object.prototype.hasOwnProperty.call(workflows, wfName)) continue;
     const yamlText = String(workflows[wfName] || '');
-    if (!/^\s*PG_POOL_MAX:\s*['"]?2['"]?\s*(?:#.*)?$/m.test(yamlText)) {
-      errors.push(`${wfName}: expected PG_POOL_MAX: '2' so 20 parallel runners stay <= 40 sockets.`);
+    const allLines = yamlText.split('\n');
+    const jobsIdx = allLines.findIndex((l) => /^jobs:\s*(?:#.*)?$/.test(l));
+    const headerLines = jobsIdx === -1 ? allLines : allLines.slice(0, jobsIdx);
+    if (!hasYamlKeyInSection(headerLines, 0, 'env', 'PG_POOL_MAX', /^['"]?2['"]?$/)) {
+      errors.push(`${wfName}: expected top-level PG_POOL_MAX: '2' for single-runner Stage-0/Stage-2 jobs.`);
     }
     const inputCount = countWorkflowDispatchInputs(yamlText);
     if (inputCount > 10) errors.push(`${wfName}: declares ${inputCount} workflow_dispatch inputs (max 10).`);
   }
-  for (const [wfName, jobName] of [
-    ['domain-intelligence.yml', 'enrich-domains'],
-    ['creator-profile-metrics.yml', 'sync-metrics'],
-    ['taxonomy-harvester.yml', 'harvest-shard'],
-    ['crawler-pipeline.yml', 'crawl-fleet'],
-    ['keyword-intelligence-velocity.yml', 'phase1a-serp'],
-    ['keyword-intelligence-velocity.yml', 'phase1b-velocity'],
-    ['newborn-hunter.yml', 'hunter-fleet'],
-    ['related-pins-crawler.yml', 'crawl-seeds'],
-    ['related-pins-crawler.yml', 'enrich-candidates']
-  ]) {
+  for (const [wfName, shardJobs] of Object.entries(STAGE1_SHARD_JOBS)) {
     if (!Object.prototype.hasOwnProperty.call(workflows, wfName)) continue;
-    const jobText = (splitWorkflowJobs(String(workflows[wfName] || '')).get(jobName) || []).join('\n');
-    if (!/^\s*max-parallel:\s*20\s*(?:#.*)?$/m.test(jobText)) errors.push(`${wfName} [job:${jobName}]: expected max-parallel: 20 for full 1..20 shard fleet parallelism.`);
+    const jobsMap = splitWorkflowJobs(String(workflows[wfName] || ''));
+    for (const jobName of shardJobs) {
+      const jobLines = jobsMap.get(jobName) || [];
+      const { headerLines } = splitJobSteps(jobLines);
+      const jobText = jobLines.join('\n');
+      if (!/^\s*max-parallel:\s*20\s*(?:#.*)?$/m.test(jobText)) {
+        errors.push(`${wfName} [job:${jobName}]: expected max-parallel: 20 for full 1..20 shard fleet parallelism.`);
+      }
+      if (!hasYamlKeyInSection(headerLines, 4, 'env', 'PG_POOL_MAX', /^['"]?1['"]?$/)) {
+        errors.push(`${wfName} [job:${jobName}]: expected PG_POOL_MAX: '1' on 20-runner Stage-1 matrix job.`);
+      }
+    }
   }
   if (/<=\s*6\s*shards/i.test(String(workflows['taxonomy-harvester.yml'] || ''))) {
     errors.push('taxonomy-harvester.yml: stale <=6 shards fanout cap documentation still present.');

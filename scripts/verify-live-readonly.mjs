@@ -85,9 +85,9 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
   const settingsPage = await get('/settings', { workspaceId: wid });
   const settingsBoot = evaluateSsrBootstrap({ html: settingsPage.text, route: '/settings', expectedWorkspaceId: wid });
   const settingsDom = evaluateBannedLegacyDomTokens(settingsPage.text);
-  const cookieApi = await get('/api/workspaces/cookie', { workspaceId: wid });
+  const cookieApi = await get('/api/workspaces/cookies', { workspaceId: wid });
   const cookieEval = evaluateCookieWriteOnlyPayload(cookieApi.json);
-  addCheck(`${tag} GET /settings & /api/workspaces/cookie (Zone A Write-Only)`, settingsPage.status === 200 && settingsBoot.pass && settingsDom.pass && cookieApi.status === 200 && cookieEval.pass && Number(cookieApi.json?.workspace_id ?? wid) === wid, `HTML HTTP ${settingsPage.status} (${fmtBoot(settingsBoot)}${settingsDom.detail ? `, ${settingsDom.detail}` : ''}), API HTTP ${cookieApi.status}, has_cookie=${cookieEval.hasCookie}, mode=${cookieEval.zoneRoutingMode}, leaked=${cookieEval.leakedSecret}`);
+  addCheck(`${tag} GET /settings & /api/workspaces/cookies (Zone A Write-Only)`, settingsPage.status === 200 && settingsBoot.pass && settingsDom.pass && cookieApi.status === 200 && cookieEval.pass && Number(cookieApi.json?.workspace_id ?? wid) === wid, `HTML HTTP ${settingsPage.status} (${fmtBoot(settingsBoot)}${settingsDom.detail ? `, ${settingsDom.detail}` : ''}), API HTTP ${cookieApi.status}, has_cookie=${cookieEval.hasCookie}, mode=${cookieEval.zoneRoutingMode}, leaked=${cookieEval.leakedSecret}`);
 
   await checkSsr({ path: '/radar', label: 'GET /radar HTML (< 150 KiB, SSR bootstrap <= 3.5 KiB & zero dead tabs)', maxHtmlBytes: BYTE_BUDGETS.radarHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.radar, requiredSubstrings: ['Rising Pins Studio', '24h', '3d'] });
   const [pulse24h, pulse3d] = await Promise.all([get('/api/pulse/24h', { workspaceId: wid }), get('/api/pulse/3d', { workspaceId: wid })]);

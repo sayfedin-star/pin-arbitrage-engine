@@ -1,20 +1,17 @@
 /**
  * src/modules/newborn/settings.mjs
  *
- * First-Class Newborn Configuration & Workspace Settings SSOT (`< 330 LOC`).
- * Derived strictly from first-class `public.workspace_settings` columns (zero JSONB shadow doc):
- * qualification/extraction/pin-graph SSOT columns plus `last_discovery_run_at` / `last_watchlist_poll_at`.
- * Named Rule Profiles are permanently retired in V6.
+ * First-Class Newborn Configuration & Workspace Settings SSOT (`< 280 LOC`).
+ * Derived strictly from first-class `public.workspace_settings` columns (zero JSONB shadow doc).
+ * Named Rule Profiles and dead schedule-stamp columns are permanently retired in V6.
  */
 
 import { parseJsonObject } from '../../utils.mjs';
-import { jsonbParam } from '../../db/client.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   computeWorkspaceZoneRoutingMode,
   getWorkspaceCookieStatus,
   normalizeExtractionTargets,
-  normalizePinGraphRules,
   normalizeRelatedPinEngineMode,
   resolveActivePinterestCookie
 } from '../workspaces/context.mjs';
@@ -25,10 +22,8 @@ import {
   SUPPORTED_TREND_COUNTRIES,
   DEFAULT_NEWBORN_SETTINGS,
   cleanNullablePositiveInt,
-  cleanIsoOrNull,
   normalizeNewbornSettings
 } from './settings-defaults.mjs';
-import { evaluateAutomationSchedule } from './settings-schedule.mjs';
 
 export {
   SURFACES_CATALOG,
@@ -36,8 +31,7 @@ export {
   SUPPORTED_TREND_TYPES,
   SUPPORTED_TREND_COUNTRIES,
   DEFAULT_NEWBORN_SETTINGS,
-  normalizeNewbornSettings,
-  evaluateAutomationSchedule
+  normalizeNewbornSettings
 };
 
 function buildSurfacePatchFromWorkspaceExtractionTargets(rawExtTargets) {
@@ -62,8 +56,7 @@ function buildSurfacePatchFromWorkspaceExtractionTargets(rawExtTargets) {
 
 async function selectRawWorkspaceSettingsRow(sql, wid) {
   const rows = await sql`
-    SELECT max_pin_age_days, min_repin_count, min_save_count, guest_only_discovery, extraction_targets, pin_graph_rules,
-      last_discovery_run_at, last_watchlist_poll_at, updated_at
+    SELECT max_pin_age_days, min_repin_count, min_save_count, guest_only_discovery, extraction_targets, pin_graph_rules, updated_at
     FROM workspace_settings
     WHERE workspace_id = ${wid}
     LIMIT 1;
@@ -87,12 +80,6 @@ function deriveNewbornSettingsFromRow(row) {
       ...(typeof row.guest_only_discovery === 'boolean' ? { guest_only_discovery: row.guest_only_discovery } : {}),
       ...(rawPg.engine_mode ? { related_engine_mode: normalizeRelatedPinEngineMode(rawPg.engine_mode, 'seo_pure') } : {}),
       ...(wsSurfacesPatch ? { surfaces: wsSurfacesPatch } : {})
-    },
-    automation: {
-      schedule: {
-        last_discovery_run_at: cleanIsoOrNull(row.last_discovery_run_at, null),
-        last_watchlist_poll_at: cleanIsoOrNull(row.last_watchlist_poll_at, null)
-      }
     }
   };
   return {
@@ -116,40 +103,6 @@ export async function getNewbornSettings(sql, { workspaceId = 1, preloadedRow = 
   const wid = cleanNullablePositiveInt(workspaceId, 1) || 1;
   const row = await selectRawWorkspaceSettingsRow(sql, wid);
   return deriveNewbornSettingsFromRow(row);
-}
-
-/**
- * Atomically stamps the first-class `workspace_settings.last_discovery_run_at` or
- * `last_watchlist_poll_at` TIMESTAMPTZ column (single-row upsert, zero read-modify-write race).
- * Returns `{ workspace_id, run_kind, last_discovery_run_at, last_watchlist_poll_at }` (ISO strings | null).
- */
-export async function stampAutomationRunTimestamp(sql, runKind = 'discovery', timestampIso = new Date().toISOString(), { workspaceId = 1 } = {}) {
-  if (!sql || typeof sql !== 'function') return null;
-  const wid = cleanNullablePositiveInt(workspaceId, 1) || 1;
-  const isPoll = runKind === 'watchlist_poll';
-  const cleanIso = cleanIsoOrNull(timestampIso, new Date().toISOString());
-  const pgRules = jsonbParam(sql, normalizePinGraphRules());
-
-  const [saved] = isPoll
-    ? await sql`
-        INSERT INTO workspace_settings (workspace_id, pin_graph_rules, last_watchlist_poll_at)
-        VALUES (${wid}, ${pgRules}, ${cleanIso}::timestamptz)
-        ON CONFLICT (workspace_id) DO UPDATE SET last_watchlist_poll_at = EXCLUDED.last_watchlist_poll_at
-        RETURNING workspace_id, last_discovery_run_at, last_watchlist_poll_at;
-      `
-    : await sql`
-        INSERT INTO workspace_settings (workspace_id, pin_graph_rules, last_discovery_run_at)
-        VALUES (${wid}, ${pgRules}, ${cleanIso}::timestamptz)
-        ON CONFLICT (workspace_id) DO UPDATE SET last_discovery_run_at = EXCLUDED.last_discovery_run_at
-        RETURNING workspace_id, last_discovery_run_at, last_watchlist_poll_at;
-      `;
-
-  return {
-    workspace_id: wid,
-    run_kind: isPoll ? 'watchlist_poll' : 'discovery',
-    last_discovery_run_at: saved ? cleanIsoOrNull(saved.last_discovery_run_at, null) : (isPoll ? null : cleanIso),
-    last_watchlist_poll_at: saved ? cleanIsoOrNull(saved.last_watchlist_poll_at, null) : (isPoll ? cleanIso : null)
-  };
 }
 
 /**

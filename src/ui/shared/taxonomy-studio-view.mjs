@@ -30,7 +30,7 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
           <div class="inline-flex items-center gap-1.5">
             <label for="camp-tax-cadence" class="text-[10px] kw-n uppercase kw-m">Cadence</label>
             <select id="camp-tax-cadence" :value="campTaxCadenceMode" @change="campTaxSaveCadence($event.target.value)" :disabled="campTaxSavingCadence" aria-label="Taxonomy refresh cadence" class="px-2 py-1 ${INP} kw-n cursor-pointer disabled:opacity-50 ${F}">
-              <option value="" x-text="'Inherit (' + formatTaxonomyRefreshLabel(workspaceSettingsDefaults.default_taxonomy_refresh_days) + ')'"></option>
+              <option value="" x-text="'Inherit (' + formatTaxonomyRefreshLabel(workspaceSettingsDefaults.taxonomy_refresh_days) + ')'"></option>
               <option value="0">Manual (0d)</option><option value="7">7d</option><option value="14">14d</option><option value="30">30d</option>
             </select>
           </div>` : '';

@@ -119,21 +119,29 @@ export async function runWorkspacesHttpRoutesTests() {
     });
     assert.equal(retiredNbCookie.statusCode, 404);
 
-    // Canonical POST /api/workspaces/cookie writes encrypted ciphertext ONLY to workspace_settings
-    const saveCookieRes = await app.inject({
+    // Canonical POST /api/workspaces/cookies writes encrypted ciphertext ONLY to workspace_cookie_pool
+    const retiredSingular = await app.inject({
       method: 'POST',
       url: '/api/workspaces/cookie',
       headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+      payload: { cookie: '_pinterest_sess=shouldNotUseSingular; _auth=1' }
+    });
+    assert.ok(retiredSingular.statusCode === 404 || retiredSingular.statusCode === 405, `Retired POST /api/workspaces/cookie must return 404/405 (got ${retiredSingular.statusCode})`);
+
+    const saveCookieRes = await app.inject({
+      method: 'POST',
+      url: '/api/workspaces/cookies',
+      headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
       payload: { cookie: '_pinterest_sess=ws1FreshToken_123456; _auth=1' }
     });
-    assert.equal(saveCookieRes.statusCode, 200);
+    assert.equal(saveCookieRes.statusCode, 201);
     assert.match(String(saveCookieRes.headers['cache-control'] || ''), /no-store/i);
     assert.equal(workspaceCookieWrites.length, 1);
     assert.equal(isEncryptedSecret(workspaceCookieWrites[0].stored), true);
 
     const cookieRes = await app.inject({
       method: 'GET',
-      url: '/api/workspaces/cookie',
+      url: '/api/workspaces/cookies',
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
     });
     assert.equal(cookieRes.statusCode, 200);
@@ -141,6 +149,7 @@ export async function runWorkspacesHttpRoutesTests() {
     const body = cookieRes.json();
     assert.equal(body.has_cookie, true);
     assert.equal(body.preview, '[CONFIGURED]');
+    assert.ok(Array.isArray(body.cookies));
     assert.ok(!cookieRes.body.includes('superSecretCookie999'));
 
     // Unauthenticated /api/workspaces/settings & /api/watchlist must fail closed with 401

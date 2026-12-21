@@ -9,11 +9,17 @@ export function getSettingsCookiePoolClientMembersJs() {
   return `
     cookiePool: [],
     isLoadingCookiePool: false,
+    _cookiePoolReqSeq: 0,
+    _cookiePoolInFlight: 0,
     cookieLabelInput: '',
     editingCookieId: null,
     editingCookieLabel: '',
     testingCookieId: null,
     mutatingCookieId: null,
+    savedShardCap: 4,
+    shardCapInput: 4,
+    isSavingShardCap: false,
+    shardCapError: '',
     poolSummary: { pool_size: 0, enabled_count: 0, healthy_count: 0, cooling_count: 0, expired_count: 0 },
 
     _applyPoolSummary(data) {
@@ -46,24 +52,89 @@ export function getSettingsCookiePoolClientMembersJs() {
       return 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400';
     },
 
+    _parseShardCapInput(rawOverride = undefined) {
+      const raw = rawOverride !== undefined ? rawOverride : this.shardCapInput;
+      return parseStrictSettingInt(raw, 0, 20, 'Max Concurrent Shards / Cookie');
+    },
+
+    get isShardCapDirty() {
+      const p = this._parseShardCapInput();
+      return !p.ok || p.value !== Number(this.savedShardCap);
+    },
+
+    isShardCapChipActive(cap) {
+      const p = this._parseShardCapInput();
+      return p.ok && p.value === cap;
+    },
+
+    _effectiveShardCapForPreview() {
+      const p = this._parseShardCapInput();
+      if (p.ok) return p.value;
+      const saved = parseStrictSettingInt(this.savedShardCap, 0, 20, 'Max Concurrent Shards / Cookie');
+      return saved.ok ? saved.value : 4;
+    },
+
+    applyShardCap(cap) {
+      this.shardCapInput = cap;
+      this.shardCapError = '';
+      if (Number(cap) === Number(this.savedShardCap)) return Promise.resolve();
+      return this.saveShardCap(cap);
+    },
+
+    async saveShardCap(overrideVal = undefined) {
+      if (this.isSavingShardCap) return;
+      const parsed = this._parseShardCapInput(overrideVal);
+      if (!parsed.ok) {
+        this.shardCapError = parsed.error;
+        this.notify(parsed.error, 'error');
+        return;
+      }
+      this.isSavingShardCap = true;
+      this.shardCapError = '';
+      try {
+        const res = await reqJson('/api/workspaces/settings', {
+          method: 'PATCH',
+          json: { auth_max_concurrent_shards_per_cookie: parsed.value }
+        });
+        if (!res.ok) throw new Error(res.error || 'Failed to save shard cap');
+        this._cookiePoolReqSeq += 1;
+        invalidateBoot('workspace_settings');
+        const savedVal = parseStrictSettingInt(res.data?.settings?.auth_max_concurrent_shards_per_cookie, 0, 20, 'Max Concurrent Shards / Cookie');
+        const nextCap = savedVal.ok ? savedVal.value : parsed.value;
+        this.savedShardCap = nextCap;
+        this.shardCapInput = nextCap;
+        this._applyZoneAGuard(res.data?.zone_a_guard);
+        this._applyPoolSummary(res.data?.cookie_status);
+        this.notify('Max concurrent shards per cookie saved', 'success');
+      } catch (err) {
+        this.shardCapError = err.message || 'Could not save shard cap';
+        this.notify(this.shardCapError, 'error');
+      } finally {
+        this.isSavingShardCap = false;
+      }
+    },
+
     cookiePoolActiveEligible() {
       return (Array.isArray(this.cookiePool) ? this.cookiePool : [])
-        .filter((c) => c && c.is_enabled !== false && c.cookie_health !== 'expired' && c.cookie_health !== 'decrypt_failed')
+        .filter((c) => c && c.is_enabled !== false && c.cookie_health !== 'expired' && c.cookie_health !== 'decrypt_failed' && !c.is_cooling_down)
         .slice()
         .sort((a, b) => Number(a.id) - Number(b.id));
     },
 
     poolEffectiveAuthShards() {
-      const k = this.cookiePoolActiveEligible().length;
+      const active = this.cookiePoolActiveEligible();
+      const k = (Array.isArray(this.cookiePool) && this.cookiePool.length > 0)
+        ? active.length
+        : Math.max(0, Number(this.poolSummary?.healthy_count || 0));
       if (k === 0) return 0;
-      const cap = Math.max(0, Math.min(20, Math.round(Number(this.form?.auth_max_concurrent_shards_per_cookie ?? 4))));
+      const cap = this._effectiveShardCapForPreview();
       return cap === 0 ? 20 : Math.min(20, k * cap);
     },
 
     cookiePoolShardPreview() {
       const active = this.cookiePoolActiveEligible();
       const k = active.length;
-      const cap = Math.max(0, Math.min(20, Math.round(Number(this.form?.auth_max_concurrent_shards_per_cookie ?? 4))));
+      const cap = this._effectiveShardCapForPreview();
       const perCookieAssigned = {};
       const out = [];
       for (let i = 0; i < 20; i++) {
@@ -88,19 +159,29 @@ export function getSettingsCookiePoolClientMembersJs() {
     },
 
     poolShardSplitSummary() {
-      const k = this.cookiePoolActiveEligible().length;
-      if (k === 0) return '0 active cookies — all 20 shards run in Guest Zero-Cookie mode.';
-      const cap = Math.max(0, Math.min(20, Math.round(Number(this.form?.auth_max_concurrent_shards_per_cookie ?? 4))));
+      const active = this.cookiePoolActiveEligible();
+      const k = (Array.isArray(this.cookiePool) && this.cookiePool.length > 0)
+        ? active.length
+        : Math.max(0, Number(this.poolSummary?.healthy_count || 0));
+      const cooling = Math.max(0, Number(this.poolSummary?.cooling_count || 0));
+      if (k === 0) {
+        return cooling > 0
+          ? ('0 healthy cookies (' + cooling + ' cooling) — all 20 shards run in Guest Zero-Cookie mode until cooldown clears.')
+          : '0 healthy cookies — all 20 shards run in Guest Zero-Cookie mode.';
+      }
+      const cap = this._effectiveShardCapForPreview();
       const basePer = Math.floor(20 / k);
       const maxPer = Math.ceil(20 / k);
       const splitTxt = basePer === maxPer ? (basePer + ' shards/cookie') : (basePer + '–' + maxPer + ' shards/cookie');
       const capTxt = cap === 0 ? 'unlimited concurrency (20/20)' : ('cap ' + Math.min(20, k * cap) + '/20 concurrent (' + cap + '/cookie)');
-      return '20 shards split across ' + k + ' active cookie' + (k === 1 ? '' : 's') + ' (' + splitTxt + ' · ' + capTxt + ').';
+      const coolSuffix = cooling > 0 ? (' · ' + cooling + ' cooling excluded') : '';
+      return '20 shards split across ' + k + ' healthy cookie' + (k === 1 ? '' : 's') + ' (' + splitTxt + ' · ' + capTxt + coolSuffix + ').';
     },
 
     formatCookieAssignedShards(item) {
       if (!item || item.is_enabled === false) return 'Disabled (0 shards)';
       if (item.cookie_health === 'expired' || item.cookie_health === 'decrypt_failed') return 'Excluded (0 shards)';
+      if (item.is_cooling_down) return 'Cooling down (0 shards)';
       const active = this.cookiePoolActiveEligible();
       const idx = active.findIndex((c) => Number(c.id) === Number(item.id));
       if (idx === -1 || active.length === 0) return '0 shards';
@@ -117,17 +198,34 @@ export function getSettingsCookiePoolClientMembersJs() {
     },
 
     async loadCookiePool() {
+      const reqSeq = ++this._cookiePoolReqSeq;
+      this._cookiePoolInFlight += 1;
       this.isLoadingCookiePool = true;
       try {
         const res = await reqJson('/api/workspaces/cookies');
+        if (reqSeq !== this._cookiePoolReqSeq) {
+          return { ok: false, stale: true, reqSeq, hasZoneAGuard: false, hasShardCap: false };
+        }
         if (!res.ok) throw new Error(res.error || 'Failed to load cookie pool');
         this.cookiePool = Array.isArray(res.data?.cookies) ? res.data.cookies : [];
         this._applyPoolSummary(res.data);
         this._applyCookiePayload(res.data, 'load');
+        const capFromPool = parseStrictSettingInt(res.data?.auth_max_concurrent_shards_per_cookie, 0, 20, 'Max Concurrent Shards / Cookie');
+        if (capFromPool.ok) {
+          const wasDirty = this.isShardCapDirty;
+          this.savedShardCap = capFromPool.value;
+          if (!wasDirty) this.shardCapInput = capFromPool.value;
+        }
+        return { ok: true, stale: false, reqSeq, hasZoneAGuard: Boolean(res.data?.zone_a_guard && typeof res.data.zone_a_guard === 'object'), hasShardCap: capFromPool.ok };
       } catch (err) {
+        if (reqSeq !== this._cookiePoolReqSeq) {
+          return { ok: false, stale: true, reqSeq, hasZoneAGuard: false, hasShardCap: false };
+        }
         this.cookieError = err.message || 'Failed to load workspace cookie pool';
+        return { ok: false, stale: false, reqSeq, hasZoneAGuard: false, hasShardCap: false };
       } finally {
-        this.isLoadingCookiePool = false;
+        this._cookiePoolInFlight = Math.max(0, this._cookiePoolInFlight - 1);
+        this.isLoadingCookiePool = this._cookiePoolInFlight > 0;
       }
     },
 
@@ -143,6 +241,7 @@ export function getSettingsCookiePoolClientMembersJs() {
         const label = String(this.cookieLabelInput || '').trim();
         const res = await reqJson('/api/workspaces/cookies', { method: 'POST', json: { cookie: raw, ...(label ? { label } : {}) } });
         if (!res.ok) throw new Error(res.error || 'Failed to add session cookie');
+        this._cookiePoolReqSeq += 1;
         invalidateBoot('workspace_settings');
         this.cookieInput = '';
         this.cookieLabelInput = '';
@@ -161,8 +260,9 @@ export function getSettingsCookiePoolClientMembersJs() {
       if (this.isTestingCookie || this.isSavingCookie) return;
       this.isTestingCookie = true;
       try {
-        const res = await reqJson('/api/workspaces/cookie/test', { method: 'POST', json: { test_all: true } });
+        const res = await reqJson('/api/workspaces/cookies/test', { method: 'POST', json: { test_all: true } });
         if (!res.ok) throw new Error(res.error || ('Cookie probe failed (HTTP ' + res.status + ')'));
+        this._cookiePoolReqSeq += 1;
         invalidateBoot('workspace_settings');
         const probeData = res.data || {};
         this._applyPoolSummary(probeData);
@@ -191,6 +291,7 @@ export function getSettingsCookiePoolClientMembersJs() {
       try {
         const res = await reqJson('/api/workspaces/cookies/' + encodeURIComponent(cookieId) + '/test', { method: 'POST' });
         if (!res.ok) throw new Error(res.error || 'Cookie probe failed');
+        this._cookiePoolReqSeq += 1;
         invalidateBoot('workspace_settings');
         this._applyPoolSummary(res.data);
         this._applyCookiePayload(res.data, 'test');
@@ -220,6 +321,7 @@ export function getSettingsCookiePoolClientMembersJs() {
       try {
         const res = await reqJson('/api/workspaces/cookies/' + encodeURIComponent(cookieId), { method: 'PATCH', json: { label: String(this.editingCookieLabel || '').trim() } });
         if (!res.ok) throw new Error(res.error || 'Failed to update cookie label');
+        this._cookiePoolReqSeq += 1;
         this.editingCookieId = null;
         this.editingCookieLabel = '';
         await this.loadCookiePool();
@@ -238,6 +340,7 @@ export function getSettingsCookiePoolClientMembersJs() {
         const nextEnabled = !item.is_enabled;
         const res = await reqJson('/api/workspaces/cookies/' + encodeURIComponent(item.id), { method: 'PATCH', json: { is_enabled: nextEnabled } });
         if (!res.ok) throw new Error(res.error || 'Failed to toggle cookie');
+        this._cookiePoolReqSeq += 1;
         invalidateBoot('workspace_settings');
         this._applyPoolSummary(res.data);
         await this.loadCookiePool();
@@ -263,6 +366,7 @@ export function getSettingsCookiePoolClientMembersJs() {
       try {
         const res = await reqJson('/api/workspaces/cookies/' + encodeURIComponent(item.id), { method: 'DELETE' });
         if (!res.ok) throw new Error(res.error || 'Failed to delete cookie');
+        this._cookiePoolReqSeq += 1;
         invalidateBoot('workspace_settings');
         this._applyPoolSummary(res.data);
         await this.loadCookiePool();
@@ -286,8 +390,9 @@ export function getSettingsCookiePoolClientMembersJs() {
       if (!confirmed) return;
       this.isSavingCookie = true;
       try {
-        const res = await reqJson('/api/workspaces/cookie', { method: 'DELETE' });
+        const res = await reqJson('/api/workspaces/cookies', { method: 'DELETE' });
         if (!res.ok) throw new Error(res.error || 'Failed to clear cookie pool');
+        this._cookiePoolReqSeq += 1;
         invalidateBoot('workspace_settings');
         this.cookieInput = '';
         this.cookieLabelInput = '';

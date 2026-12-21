@@ -8,7 +8,6 @@
 import { parseStrictFiniteNumber } from '../../lib/validators.mjs';
 import {
   VALID_RELATED_PIN_ENGINE_MODES,
-  VALID_EMPTY_ANNOTATION_RETRY_DAYS,
   MAX_DISMISSED_CREATOR_HANDLES,
   DEFAULT_PIN_GRAPH_RULES,
   clampSettingsInt as clampInt,
@@ -20,14 +19,15 @@ import {
   buildStage1DeepDnaMetaPatch,
   normalizeRelatedPinEngineMode,
   normalizePinGraphRules,
-  buildRelatedPinsStatus,
-  normalizeDismissedCreatorHandles
+  normalizeDismissedCreatorHandles,
+  DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC,
+  resolveEffectiveExecutionMode,
+  evaluateOvernightTailCutoff
 } from './settings-stage1-helpers.mjs';
 
 export { parseStrictPositiveInt as parsePositiveWorkspaceId } from '../../lib/validators.mjs';
 export {
   VALID_RELATED_PIN_ENGINE_MODES,
-  VALID_EMPTY_ANNOTATION_RETRY_DAYS,
   MAX_DISMISSED_CREATOR_HANDLES,
   normalizeEmptyAnnotationRetryEnabled,
   normalizeEmptyAnnotationRetryDays,
@@ -35,8 +35,10 @@ export {
   buildStage1DeepDnaMetaPatch,
   normalizeRelatedPinEngineMode,
   normalizePinGraphRules,
-  buildRelatedPinsStatus,
-  normalizeDismissedCreatorHandles
+  normalizeDismissedCreatorHandles,
+  DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC,
+  resolveEffectiveExecutionMode,
+  evaluateOvernightTailCutoff
 };
 
 export const DEFAULT_WORKSPACE_ID = 1;
@@ -45,12 +47,12 @@ export const VALID_TRACKING_SOURCES = Object.freeze(['search', 'newborn', 'relat
 export const VALID_WATCHLIST_TYPES = Object.freeze(['creator', 'domain', 'pin']);
 export const VALID_WATCHLIST_SWEEP_MODES = Object.freeze(['metrics_only', 'full_sweep']);
 export const VALID_CREATOR_TRACKING_MODES = VALID_WATCHLIST_SWEEP_MODES;
-export const VALID_WATCHLIST_SWEEP_INTERVALS = Object.freeze([7, 14, 21, 30]);
-export const VALID_NEWBORN_CADENCE_DAYS = Object.freeze([0, 7, 10, 14, 30]);
+const VALID_WATCHLIST_SWEEP_INTERVALS = Object.freeze([7, 14, 21, 30]);
+const VALID_NEWBORN_CADENCE_DAYS = Object.freeze([0, 7, 10, 14, 30]);
 export const VALID_TAXONOMY_REFRESH_DAYS = Object.freeze([0, 7, 14, 30]);
-export const VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS = Object.freeze([14, 30, 60, 90]);
-export const VALID_TAXONOMY_UNMAPPED_RETRY_DAYS = Object.freeze([14, 30, 60, 90]);
-export const VALID_TAXONOMY_MIN_ANNOTATION_PINS = Object.freeze([1, 2, 3, 5]);
+const VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS = Object.freeze([14, 30, 60, 90]);
+const VALID_TAXONOMY_UNMAPPED_RETRY_DAYS = Object.freeze([14, 30, 60, 90]);
+const VALID_TAXONOMY_MIN_ANNOTATION_PINS = Object.freeze([1, 2, 3, 5]);
 export const VALID_DEFAULT_CAPSULE_MODES = Object.freeze(['smart_compound', 'raw_capsule']);
 
 export const EXTRACTION_TARGET_BOUNDS = Object.freeze({
@@ -70,7 +72,7 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   auto_track_serp_creators: true,
   guest_only_discovery: false,
   default_newborn_cadence_days: 10,
-  default_taxonomy_refresh_days: 7,
+  taxonomy_refresh_days: 7,
   taxonomy_annotation_cooldown_days: 60,
   taxonomy_unmapped_retry_days: 30,
   taxonomy_min_annotation_pins: 1,
@@ -82,7 +84,6 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   watchlist_sweep_interval_days: 7,
   watchlist_pins_auto_related_enabled: false,
   watchlist_pins_related_limit: 30,
-  execution_mode: 'fleet',
   default_capsule_mode: 'smart_compound',
   extraction_targets: {
     search: { enabled: true, target_pins: 500 },
@@ -166,7 +167,7 @@ export function normalizeNewbornCadenceDays(raw, fallback = 10, { allowNull = fa
 }
 
 export function normalizeTaxonomyRefreshDays(raw, fallback = 7, opts = {}) {
-  return normalizeDiscreteInt(raw, fallback, VALID_TAXONOMY_REFRESH_DAYS, 'default_taxonomy_refresh_days', opts);
+  return normalizeDiscreteInt(raw, fallback, VALID_TAXONOMY_REFRESH_DAYS, 'taxonomy_refresh_days', opts);
 }
 
 export function normalizeTaxonomyAnnotationCooldownDays(raw, fallback = 60, opts = {}) {
@@ -235,7 +236,6 @@ const WORKSPACE_SETTINGS_INT_BOUNDS = Object.freeze({
   max_pin_age_days: Object.freeze([1, 3650]),
   min_repin_count: Object.freeze([0, 10_000_000]),
   min_save_count: Object.freeze([0, 10_000_000]),
-  pin_graph_max_pages: Object.freeze([1, 200]),
   auth_max_concurrent_shards_per_cookie: Object.freeze([0, 20]),
   newborn_max_daily_campaigns: Object.freeze([1, 50]),
   retention_days: Object.freeze([30, 3650])
@@ -249,7 +249,6 @@ const EXT_SURFACE_BOUNDS = Object.freeze({
   idea_page: { target_pins: EXTRACTION_TARGET_BOUNDS.idea_page },
   home_feed: { target_pins: EXTRACTION_TARGET_BOUNDS.home_feed }
 });
-const VALID_EXECUTION_MODES = Object.freeze(['direct', 'fleet']);
 const VALID_MATCH_MODES = Object.freeze(['all', 'any']);
 const STRICT = { strict: true };
 const EXT_TAXONOMY_VALIDATORS = Object.freeze([
@@ -296,11 +295,8 @@ function assertSettingObject(raw, field) {
 export function assertWorkspaceSettingsPatchBounds(patch = {}) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw settingsBadRequest('Settings patch must be a JSON object.');
   for (const [field, bounds] of Object.entries(WORKSPACE_SETTINGS_INT_BOUNDS)) assertBoundedSettingInt(patch[field], bounds, field);
-  assertSettingObject(patch.keyword_settings, 'keyword_settings');
-  assertBoundedSettingInt(patch.keyword_settings?.breakout_max_pin_age_days, WORKSPACE_SETTINGS_INT_BOUNDS.max_pin_age_days, 'keyword_settings.breakout_max_pin_age_days');
   assertSettingEnum(patch.default_newborn_cadence_days, VALID_NEWBORN_CADENCE_DAYS, 'default_newborn_cadence_days');
   assertSettingEnum(patch.watchlist_sweep_interval_days, VALID_WATCHLIST_SWEEP_INTERVALS, 'watchlist_sweep_interval_days');
-  assertSettingEnum(patch.execution_mode, VALID_EXECUTION_MODES, 'execution_mode');
   for (const k of ['auto_track_serp_creators', 'guest_only_discovery', 'watchlist_daily_metrics_enabled', 'watchlist_full_sweep_enabled', 'watchlist_pins_auto_related_enabled', 'retention_enabled']) {
     assertSettingBool(patch[k], k);
   }
@@ -312,9 +308,8 @@ export function assertWorkspaceSettingsPatchBounds(patch = {}) {
     assertSettingBool(ext[surface].enabled, `extraction_targets.${surface}.enabled`);
     for (const [k, b] of Object.entries(numBounds)) assertBoundedSettingInt(ext[surface][k], [b.min, b.max], `extraction_targets.${surface}.${k}`);
   }
-  const taxonomyAliases = { taxonomy_refresh_days: 'default_taxonomy_refresh_days' };
   for (const [extKey, norm] of EXT_TAXONOMY_VALIDATORS) {
-    for (const v of [ext[extKey], patch[taxonomyAliases[extKey] || extKey]]) {
+    for (const v of [ext[extKey], patch[extKey]]) {
       if (v !== undefined) norm(v, undefined, STRICT);
     }
   }
@@ -334,7 +329,7 @@ export function buildDefaultExtractionTargetsForDb() {
   return {
     ...normalizeExtractionTargets(),
     default_capsule_mode: DEFAULT_WORKSPACE_SETTINGS.default_capsule_mode,
-    taxonomy_refresh_days: DEFAULT_WORKSPACE_SETTINGS.default_taxonomy_refresh_days,
+    taxonomy_refresh_days: DEFAULT_WORKSPACE_SETTINGS.taxonomy_refresh_days,
     taxonomy_annotation_cooldown_days: DEFAULT_WORKSPACE_SETTINGS.taxonomy_annotation_cooldown_days,
     taxonomy_unmapped_retry_days: DEFAULT_WORKSPACE_SETTINGS.taxonomy_unmapped_retry_days,
     taxonomy_min_annotation_pins: DEFAULT_WORKSPACE_SETTINGS.taxonomy_min_annotation_pins,
@@ -345,7 +340,7 @@ export function buildDefaultExtractionTargetsForDb() {
 }
 
 /**
- * Canonical SSOT helper computing `zone_routing_mode` across all `/api/workspaces/cookie*`
+ * Canonical SSOT helper computing `zone_routing_mode` across all `/api/workspaces/cookies*`
  * and Discovery cookie status endpoints.
  */
 export function computeWorkspaceZoneRoutingMode({

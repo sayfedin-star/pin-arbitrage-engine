@@ -1,25 +1,21 @@
 /**
  * scripts/lib/fleet-lane-budget.mjs
  *
- * Pure leaf centralized 20-runner GitHub Free lane-budget planner (0 imports, 0 I/O).
- * Enforces deterministic Stage-0 matrix shard caps while workflow YAMLs retain
- * `max-parallel: 20` for `workflow-hygiene-check.mjs` compatibility:
- *   - Repo-wide cap: 20 runners
- *   - Overnight solo crons (`schedule`): 16 for `daily_pulse` & `creator_sync`;
- *     12 for `taxonomy`, `creator_metrics`, and `domain_intel`
- *   - Background drains (`scheduled_rehunt`, `related_drain`): 8 shards
- *     (strictly 1 concurrent run at a time per workspace)
- *   - Interactive user bursts (`interactive`): 12 shards (16 for explicit
- *     mega-clusters with >= 200 keywords)
- *   - Targeted 3-prong fan-out enrichers (`fanout`): 6 shards per prong
- *     (6 + 6 + 6 = 18 <= 20)
+ * Pure leaf 2-Regime 20-runner GitHub Free lane-budget SSOT (0 imports, 0 I/O, 24/7-VPS-native).
+ * Resolves deterministic Stage-0 matrix shard caps strictly from `trigger_source`:
+ *   - Overnight sequential train (`overnight` / `overnight_tail`):
+ *       Zone-B = 20, Zone-A = min(20, K * M) (20 if Pure Guest / K = 0 / M = 0)
+ *   - Daytime interactive user bursts (`interactive` / `manual`):
+ *       Zone-B = 12 (16 mega-cluster >= 200 keywords), Zone-A = min(12|16, K * M)
+ *   - Daytime 3-prong post-crawl fan-out (`fanout`):
+ *       6 shards per prong (6 + 6 + 6 = 18 <= 20)
  */
 
 const REPO_RUNNER_CAP = 20;
+const OVERNIGHT_CAP = 20;
 const MEGA_CLUSTER_KEYWORD_THRESHOLD = 200;
 const INTERACTIVE_BASE_CAP = 12;
 const INTERACTIVE_MEGA_CLUSTER_CAP = 16;
-const BACKGROUND_DRAIN_CAP = 8;
 const FANOUT_PRONG_CAP = 6;
 
 const WORKFLOW_ALIASES = Object.freeze({
@@ -60,25 +56,16 @@ const WORKFLOW_ALIASES = Object.freeze({
   'related-pins-crawler.yml': 'related_pins'
 });
 
-const SCHEDULE_CAPS_BY_WORKFLOW = Object.freeze({
-  daily_pulse: 16,
-  creator_sync: 16,
-  taxonomy: 12,
-  creator_metrics: 12,
-  domain_intel: 12,
-  newborn: BACKGROUND_DRAIN_CAP,
-  related_pins: BACKGROUND_DRAIN_CAP,
-  generic: 12
-});
-
 const LANE_ALIASES = Object.freeze({
-  schedule: 'schedule',
-  cron: 'schedule',
-  overnight: 'schedule',
-  scheduled_rehunt: 'scheduled_rehunt',
-  rehunt: 'scheduled_rehunt',
-  related_drain: 'related_drain',
-  scheduled_related: 'related_drain',
+  overnight: 'overnight',
+  overnight_tail: 'overnight_tail',
+  'overnight-tail': 'overnight_tail',
+  schedule: 'overnight',
+  cron: 'overnight',
+  scheduled_rehunt: 'overnight_tail',
+  rehunt: 'overnight_tail',
+  related_drain: 'overnight_tail',
+  scheduled_related: 'overnight_tail',
   fanout: 'fanout',
   fan_out: 'fanout',
   'fan-out': 'fanout',
@@ -89,6 +76,7 @@ const LANE_ALIASES = Object.freeze({
   burst: 'interactive'
 });
 
+const TAIL_WORKFLOWS = new Set(['newborn', 'related_pins']);
 const MEGA_CLUSTER_WORKFLOWS = new Set(['daily_pulse', 'newborn', 'taxonomy', 'generic']);
 
 function normalizeToken(raw) {
@@ -100,10 +88,8 @@ function normalizeWorkflow(rawWorkflow) {
   return WORKFLOW_ALIASES[token] || 'generic';
 }
 
-function resolveScheduleLaneForWorkflow(workflow) {
-  if (workflow === 'newborn') return 'scheduled_rehunt';
-  if (workflow === 'related_pins') return 'related_drain';
-  return 'schedule';
+function resolveOvernightLaneForWorkflow(workflow) {
+  return TAIL_WORKFLOWS.has(workflow) ? 'overnight_tail' : 'overnight';
 }
 
 function resolveEffectiveLane({
@@ -115,9 +101,13 @@ function resolveEffectiveLane({
   crawlMode = '',
   env = null
 }) {
-  const explicitLane = LANE_ALIASES[normalizeToken(lane)] || '';
+  const explicitRaw = normalizeToken(lane);
+  const explicitLane = LANE_ALIASES[explicitRaw] || '';
   if (explicitLane) {
-    return explicitLane === 'schedule' ? resolveScheduleLaneForWorkflow(workflow) : explicitLane;
+    if (explicitRaw === 'schedule' || explicitRaw === 'cron') {
+      return resolveOvernightLaneForWorkflow(workflow);
+    }
+    return explicitLane;
   }
 
   const safeEnv = env && typeof env === 'object' ? env : {};
@@ -126,71 +116,65 @@ function resolveEffectiveLane({
   const crawlModeToken = normalizeToken(crawlMode);
   const eventToken = normalizeToken(safeEnv.GITHUB_EVENT_NAME);
 
-  if (triggerToken === 'fanout' || triggerToken === 'fan_out' || triggerToken === 'fan-out') {
-    return 'fanout';
-  }
-  if (triggerToken === 'scheduled_rehunt' || triggerToken === 'rehunt') {
-    return 'scheduled_rehunt';
-  }
-  if (triggerToken === 'related_drain' || triggerToken === 'scheduled_related') {
-    return 'related_drain';
+  if (triggerToken === 'overnight') return 'overnight';
+  if (triggerToken === 'overnight_tail' || triggerToken === 'overnight-tail') return 'overnight_tail';
+  if (triggerToken === 'fanout' || triggerToken === 'fan_out' || triggerToken === 'fan-out') return 'fanout';
+  if (
+    triggerToken === 'scheduled_rehunt' ||
+    triggerToken === 'rehunt' ||
+    triggerToken === 'related_drain' ||
+    triggerToken === 'scheduled_related'
+  ) {
+    return 'overnight_tail';
   }
   if (triggerToken === 'cron' || triggerToken === 'schedule') {
-    return resolveScheduleLaneForWorkflow(workflow);
+    return resolveOvernightLaneForWorkflow(workflow);
   }
-
-  if (runTypeToken === 'scheduled_rehunt' || runTypeToken === 'auto_cycle') {
-    return 'scheduled_rehunt';
-  }
-  if (crawlModeToken === 'related_drain') {
-    return 'related_drain';
-  }
-
-  if (eventToken === 'schedule') {
-    return resolveScheduleLaneForWorkflow(workflow);
-  }
-
-  if (triggerToken === 'interactive' || triggerToken === 'manual' || triggerToken === 'ui' || triggerToken === 'api') {
+  if (
+    triggerToken === 'interactive' ||
+    triggerToken === 'manual' ||
+    triggerToken === 'ui' ||
+    triggerToken === 'api' ||
+    triggerToken === 'burst'
+  ) {
     return 'interactive';
   }
-  if (crawlModeToken === 'watchlist_pins') {
-    return 'related_drain';
-  }
+
+  if (runTypeToken === 'scheduled_rehunt' || runTypeToken === 'auto_cycle') return 'overnight_tail';
+  if (crawlModeToken === 'related_drain') return 'overnight_tail';
+  if (eventToken === 'schedule') return resolveOvernightLaneForWorkflow(workflow);
 
   const workflowToken = normalizeToken(rawWorkflow);
-  if (workflowToken === 'scheduled_rehunt') return 'scheduled_rehunt';
-  if (workflowToken === 'related_drain') return 'related_drain';
+  if (workflowToken === 'scheduled_rehunt' || workflowToken === 'related_drain') return 'overnight_tail';
 
   return 'interactive';
 }
 
+function resolveZoneACap(baseCap, {
+  guestOnly = false,
+  healthyCookieCount = null,
+  healthyPoolCount = null,
+  maxShardsPerCookie = null,
+  authMaxConcurrentShardsPerCookie = null,
+  workspaceSettings = null,
+  cookiePoolSummary = null
+}) {
+  const isGuestOnly = typeof guestOnly === 'boolean' && guestOnly
+    ? true
+    : Boolean(workspaceSettings?.guest_only_discovery === true);
+  if (isGuestOnly) return baseCap;
+  const rawK = healthyCookieCount ?? healthyPoolCount ?? cookiePoolSummary?.healthy_count ?? workspaceSettings?.healthy_count ?? 0;
+  const rawM = maxShardsPerCookie ?? authMaxConcurrentShardsPerCookie ?? workspaceSettings?.auth_max_concurrent_shards_per_cookie ?? cookiePoolSummary?.auth_max_concurrent_shards_per_cookie ?? 0;
+  const k = Number(rawK);
+  const m = Number(rawM);
+  if (Number.isFinite(k) && k > 0 && Number.isFinite(m) && m > 0) {
+    return Math.max(1, Math.min(baseCap, Math.floor(k) * Math.floor(m)));
+  }
+  return baseCap;
+}
+
 /**
- * Resolves the deterministic GitHub Free 20-runner Stage-0 lane budget for a workflow invocation.
- *
- * @param {object} [options={}]
- * @param {string} [options.workflow=''] Canonical workflow key (`daily_pulse`, `creator_sync`,
- *   `taxonomy`, `creator_metrics`, `domain_intel`, `newborn`, `related_pins`) or workflow alias.
- * @param {string} [options.lane=''] Explicit lane override (`schedule`, `scheduled_rehunt`,
- *   `related_drain`, `fanout`, `interactive`).
- * @param {string} [options.triggerSource=''] Trigger source token (`cron`, `fanout`, `manual`,
- *   `scheduled_rehunt`, `related_drain`); falls back to `env.TRIGGER_SOURCE`.
- * @param {string} [options.runType=''] Newborn run type (`discovery`, `scheduled_rehunt`, `auto_cycle`).
- * @param {string} [options.crawlMode=''] Related-pins crawl mode (`seed_deep`, `watchlist_pins`, `related_drain`).
- * @param {number} [options.keywordCount=0] Explicit keyword count for interactive mega-cluster (`>= 200`) sizing.
- * @param {boolean|undefined} [options.isMegaCluster=undefined] Set `false` to opt out of mega-cluster bump on
- *   non-cluster manual sweeps; when `!== false`, interactive keyword bursts with `keywordCount >= 200` receive 16 shards.
- * @param {number|null} [options.requestedMaxShards=null] Optional tighter caller ceiling (clamped `<= laneCap`).
- * @param {Record<string, string|undefined>} [options.env=process.env] Environment map (`GITHUB_EVENT_NAME`, `TRIGGER_SOURCE`).
- * @returns {{
- *   workflow: string,
- *   lane: 'schedule'|'scheduled_rehunt'|'related_drain'|'fanout'|'interactive',
- *   maxShards: number,
- *   baseCap: number,
- *   repoCap: number,
- *   isMegaCluster: boolean,
- *   megaClusterThreshold: number,
- *   maxConcurrentRunsPerWorkspace: number|null
- * }}
+ * Resolves the deterministic 2-Regime 20-runner Stage-0 lane budget for a workflow invocation.
  */
 export function resolveFleetLaneBudget(options = {}) {
   const {
@@ -199,11 +183,20 @@ export function resolveFleetLaneBudget(options = {}) {
     triggerSource = '',
     runType = '',
     crawlMode = '',
+    zone = 'zone_b',
     keywordCount = 0,
     isMegaCluster = undefined,
     requestedMaxShards = null,
+    guestOnly = false,
+    healthyCookieCount = null,
+    healthyPoolCount = null,
+    maxShardsPerCookie = null,
+    authMaxConcurrentShardsPerCookie = null,
+    workspaceSettings = null,
+    cookiePoolSummary = null,
     env = process.env
   } = (options && typeof options === 'object' ? options : {});
+
   const canonicalWorkflow = normalizeWorkflow(workflow);
   const resolvedLane = resolveEffectiveLane({
     rawWorkflow: workflow,
@@ -214,6 +207,8 @@ export function resolveFleetLaneBudget(options = {}) {
     crawlMode,
     env
   });
+  const isOvernightRegime = resolvedLane === 'overnight' || resolvedLane === 'overnight_tail';
+  const regime = isOvernightRegime ? 'overnight' : 'daytime';
 
   const safeKeywordCount = Number.isFinite(Number(keywordCount))
     ? Math.max(0, Math.floor(Number(keywordCount)))
@@ -226,30 +221,43 @@ export function resolveFleetLaneBudget(options = {}) {
   );
 
   let baseCap = INTERACTIVE_BASE_CAP;
-  if (resolvedLane === 'schedule') {
-    baseCap = SCHEDULE_CAPS_BY_WORKFLOW[canonicalWorkflow] ?? 12;
-  } else if (resolvedLane === 'scheduled_rehunt' || resolvedLane === 'related_drain') {
-    baseCap = BACKGROUND_DRAIN_CAP;
+  if (isOvernightRegime) {
+    baseCap = OVERNIGHT_CAP;
   } else if (resolvedLane === 'fanout') {
     baseCap = FANOUT_PRONG_CAP;
   }
 
-  let effectiveCap = megaClusterActive ? INTERACTIVE_MEGA_CLUSTER_CAP : baseCap;
-  effectiveCap = Math.max(1, Math.min(REPO_RUNNER_CAP, effectiveCap));
+  let zoneBMaxShards = megaClusterActive ? INTERACTIVE_MEGA_CLUSTER_CAP : baseCap;
+  zoneBMaxShards = Math.max(1, Math.min(REPO_RUNNER_CAP, zoneBMaxShards));
 
   if (requestedMaxShards !== null && requestedMaxShards !== undefined && requestedMaxShards !== '') {
     const parsedReq = Number(requestedMaxShards);
     if (Number.isFinite(parsedReq) && parsedReq >= 1) {
-      effectiveCap = Math.max(1, Math.min(effectiveCap, Math.floor(parsedReq)));
+      zoneBMaxShards = Math.max(1, Math.min(zoneBMaxShards, Math.floor(parsedReq)));
     }
   }
 
+  const zoneAMaxShards = resolveZoneACap(zoneBMaxShards, {
+    guestOnly,
+    healthyCookieCount,
+    healthyPoolCount,
+    maxShardsPerCookie,
+    authMaxConcurrentShardsPerCookie,
+    workspaceSettings,
+    cookiePoolSummary
+  });
+  const normalizedZone = normalizeToken(zone) === 'zone_a' ? 'zone_a' : 'zone_b';
+  const maxShards = normalizedZone === 'zone_a' ? zoneAMaxShards : zoneBMaxShards;
   const maxConcurrentRunsPerWorkspace = resolvedLane === 'interactive' ? null : 1;
 
   return Object.freeze({
     workflow: canonicalWorkflow,
+    regime,
     lane: resolvedLane,
-    maxShards: effectiveCap,
+    zone: normalizedZone,
+    maxShards,
+    zoneBMaxShards,
+    zoneAMaxShards,
     baseCap,
     repoCap: REPO_RUNNER_CAP,
     isMegaCluster: megaClusterActive,

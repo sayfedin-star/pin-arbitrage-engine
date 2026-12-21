@@ -374,26 +374,26 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
   });
 
   it('P2-4: unifies Cookie Vault zone_routing_mode SSOT, guards isVaultCookieSource, and clamps seed_dedup_days to 1..365', async () => {
-    let guestOnlyFlag = true, savedEnc = ENC_WS1_COOKIE, health = 'valid';
-    const sql = createMockSql((q) => {
+    let guestOnlyFlag = true, poolRows = [{ id: 1, workspace_id: 1, label: 'Primary', cookie_enc: ENC_WS1_COOKIE, is_enabled: true, cookie_health: 'valid', cookie_checked_at: '2026-12-08T00:00:00Z', cookie_last_error: null, auth_cooldown_until: null, auth_daily_date: null, auth_daily_requests: 0 }];
+    const sql = createMockSql((q, vals) => {
       if (q.includes('FROM workspaces')) return [{ id: 1, name: 'Default', slug: 'default', is_default: true }];
-      if (q.includes('FROM workspace_settings')) return [{ workspace_id: 1, pinterest_cookie_enc: savedEnc, cookie_health: health, guest_only_discovery: guestOnlyFlag }];
-      if (q.includes('INSERT INTO workspace_settings')) { savedEnc = ENC_WS1_COOKIE; health = 'valid'; return [{ workspace_id: 1, cookie_health: health, guest_only_discovery: guestOnlyFlag }]; }
-      if (q.includes('UPDATE workspace_settings') && q.includes('SET pinterest_cookie_enc = NULL')) { savedEnc = null; health = 'missing'; return [{ workspace_id: 1, cookie_health: health, guest_only_discovery: guestOnlyFlag }]; }
-      if (q.includes('UPDATE workspace_settings')) return [{ workspace_id: 1, cookie_health: health, guest_only_discovery: guestOnlyFlag }];
+      if (q.includes('FROM workspace_settings')) return [{ workspace_id: 1, guest_only_discovery: guestOnlyFlag, auth_max_concurrent_shards_per_cookie: 4 }];
+      if (q.includes('INSERT INTO workspace_cookie_pool')) { const r = { id: 2, workspace_id: 1, label: vals[1] || '', cookie_enc: ENC_WS1_COOKIE, is_enabled: true, cookie_health: 'untested', cookie_checked_at: null, cookie_last_error: null, auth_cooldown_until: null, auth_daily_date: null, auth_daily_requests: 0 }; poolRows.push(r); return [r]; }
+      if (q.includes('DELETE FROM workspace_cookie_pool')) { const del = poolRows.map((r) => ({ id: r.id })); poolRows = []; return del; }
+      if (q.includes('FROM workspace_cookie_pool')) return poolRows.map((r) => ({ ...r }));
       return [];
     });
     const app = await createPooledTestApp({ sql, env: { COOKIE_ENCRYPTION_KEY: TEST_ENC_KEY } });
     try {
-      const getRes = await app.inject({ method: 'GET', url: '/api/workspaces/cookie', headers: { 'x-api-key': TEST_API_KEY } });
-      assert.deepEqual([getRes.json().zone_routing_mode, getRes.json().guest_only_discovery], ['pure_guest_discovery_override', true]);
-      const postRes = await app.inject({ method: 'POST', url: '/api/workspaces/cookie', headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' }, payload: JSON.stringify({ cookie: RAW_VAULT_COOKIE }) });
-      assert.deepEqual([postRes.json().zone_routing_mode, postRes.json().guest_only_discovery], ['pure_guest_discovery_override', true]);
-      const nbStatus = await getNewbornCookieStatus(sql, { COOKIE_ENCRYPTION_KEY: TEST_ENC_KEY }, { workspaceId: 1, wsSettings: { guest_only_discovery: true, cookie_health: 'valid' } });
+      const getRes = await app.inject({ method: 'GET', url: '/api/workspaces/cookies', headers: { 'x-api-key': TEST_API_KEY } });
+      assert.deepEqual([getRes.statusCode, getRes.json().zone_routing_mode, getRes.json().guest_only_discovery], [200, 'pure_guest_discovery_override', true]);
+      const postRes = await app.inject({ method: 'POST', url: '/api/workspaces/cookies', headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' }, payload: JSON.stringify({ cookie: '_pinterest_sess=secondWs1VaultCookie_987654; _auth=1' }) });
+      assert.deepEqual([postRes.statusCode, postRes.json().zone_routing_mode, postRes.json().guest_only_discovery], [201, 'pure_guest_discovery_override', true]);
+      const nbStatus = await getNewbornCookieStatus(sql, { COOKIE_ENCRYPTION_KEY: TEST_ENC_KEY }, { workspaceId: 1, wsSettings: { guest_only_discovery: true } });
       assert.deepEqual([nbStatus.zone_routing_mode, nbStatus.auth_surfaces_unlocked], ['pure_guest_discovery_override', []]);
       guestOnlyFlag = false;
-      const delRes = await app.inject({ method: 'DELETE', url: '/api/workspaces/cookie', headers: { 'x-api-key': TEST_API_KEY } });
-      assert.deepEqual([delRes.json().zone_routing_mode, delRes.json().guest_only_discovery], ['guest_zero_cookie_fallback', false]);
+      const delRes = await app.inject({ method: 'DELETE', url: '/api/workspaces/cookies', headers: { 'x-api-key': TEST_API_KEY } });
+      assert.deepEqual([delRes.statusCode, delRes.json().zone_routing_mode, delRes.json().guest_only_discovery], [200, 'guest_zero_cookie_fallback', false]);
     } finally { await app.close(); }
 
     let vaultMutated = false;

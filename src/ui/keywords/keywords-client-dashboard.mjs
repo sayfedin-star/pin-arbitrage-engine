@@ -232,9 +232,6 @@ export function getKeywordsClientDashboardMembers() {
         },
 
         get scheduledSyncStatusBadge() {
-          if (String(this.appSettings?.execution_mode || '').toLowerCase() === 'direct') {
-            return { label: 'Direct Mode', cls: 'kw-p' };
-          }
           if (this.effectiveDashboardTotalCount === 0) {
             return { label: 'Idle (0 KW)', cls: 'kw-p' };
           }

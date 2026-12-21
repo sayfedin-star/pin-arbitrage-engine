@@ -5,6 +5,7 @@
  * Zero rookie subsystem routes or branches.
  */
 
+import { resolveEffectiveExecutionMode } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import {
   getNewbornOverview,
@@ -216,10 +217,12 @@ export async function newbornCandidatesRoutesPlugin(app) {
     ) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'source, notes, keyword, and new_folder_name must be strings.' }, 400, -1);
     }
-    if (nonStrOpt(body?.execution_mode)) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'execution_mode must be a string.' }, 400, -1);
+    let explicitExecMode;
+    try {
+      explicitExecMode = resolveEffectiveExecutionMode({ requestedMode: body?.execution_mode ?? null, env });
+    } catch (err) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: err.message }, 400, -1);
     }
-    const explicitExecMode = typeof body?.execution_mode === 'string' && body.execution_mode.trim() ? body.execution_mode.trim() : null;
     const rawNewFolderName = body?.new_folder_name ?? body?.newFolderName ?? body?.destinations?.new_folder_name ?? null;
     const cleanNewFolderName = typeof rawNewFolderName === 'string' && rawNewFolderName.trim() ? rawNewFolderName.trim() : null;
     const strictCreate = Boolean(

@@ -188,11 +188,11 @@ describe('125.2 — Keywords Studio ([P1-9], [P1-10], [P1-S2], [P1-S3], [P2-7])'
     kw.openIntakeModal('linen sofa');
     assert.equal(kw.intakeForm.capsule_mode, 'raw_capsule');
 
-    // [P1-S3] bulkSyncKeywords honors workspace execution_mode instead of hardcoding 'fleet'
+    // [P1-S3] bulkSyncKeywords omits retired execution_mode (Option B2 server default fleet)
     kw.selectedKeywordIds = [77];
     await kw.bulkSyncKeywords();
     const syncCall = calls.find((c) => c.url === '/api/keywords/sync');
-    assert.equal(syncCall?.body?.execution_mode, 'direct');
+    assert.equal('execution_mode' in (syncCall?.body || {}), false);
 
     // [P2-7] dismissNewbornPin emits pae:campaign-counts-updated
     kw.activeFolderId = 88;
@@ -433,7 +433,7 @@ describe('125.5 — Campaigns/Folders Studio ([#14] TTI waterfall, [P1-S6] Reset
     const fApp = rig.appInstance;
 
     // [P1-S6] Reset reads workspaceSettingsDefaults BEFORE stale activeFolder.effective_*
-    fApp.workspaceSettingsDefaults = { ...fApp.workspaceSettingsDefaults, default_serp_top_n: 20, default_taxonomy_refresh_days: 14 };
+    fApp.workspaceSettingsDefaults = { ...fApp.workspaceSettingsDefaults, default_serp_top_n: 20, taxonomy_refresh_days: 14 };
     fApp.activeFolder = { id: 42, name: 'Camp 42', serp_top_n: 45, effective_serp_top_n: 45, taxonomy_refresh_days: 30, effective_taxonomy_refresh_days: 30, header_counts: { unique_pins_count: 10, keyword_count: 2 } };
     fApp.syncFolderSettingsFromActive();
     assert.deepEqual([fApp.getEffectiveSerpTopN(), fApp.getEffectiveTaxonomyRefreshDays()], [45, 30]);

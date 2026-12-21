@@ -31,27 +31,47 @@ function toSafeNonNegNum(raw) {
   return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
 }
 
-function resolveCandidatePaths(statfsPath, env) {
+function resolveCandidatePaths(
+  statfsPath,
+  env,
+  { platform = process.platform, existsSyncFn = fs.existsSync } = {}
+) {
   const candidates = [];
   const pushUnique = (val) => {
     const clean = typeof val === 'string' ? val.trim() : '';
     if (clean && !candidates.includes(clean)) candidates.push(clean);
   };
   pushUnique(statfsPath);
-  pushUnique(env?.PGDATA);
   pushUnique(env?.PAE_DISK_PATH);
-  if (process.platform !== 'win32') pushUnique('/');
+  pushUnique(env?.PGDATA);
+  if (platform !== 'win32') {
+    let hasDataMount = false;
+    try {
+      hasDataMount = typeof existsSyncFn === 'function' ? Boolean(existsSyncFn('/data')) : false;
+    } catch (_) {
+      hasDataMount = false;
+    }
+    if (hasDataMount) pushUnique('/data');
+  }
   try {
     pushUnique(process.cwd());
   } catch (_) {}
+  if (platform !== 'win32') pushUnique('/');
   return candidates;
 }
 
-function readFilesystemStats({ statfsPath = null, env = process.env, statfsSyncFn = null } = {}) {
+function readFilesystemStats({
+  statfsPath = null,
+  env = process.env,
+  statfsSyncFn = null,
+  existsSyncFn = fs.existsSync,
+  platform = process.platform
+} = {}) {
   const statFn = typeof statfsSyncFn === 'function' ? statfsSyncFn : fs.statfsSync;
   if (typeof statFn !== 'function') {
     return {
       available: false,
+      mount_path: null,
       total_bytes: null,
       used_bytes: null,
       free_bytes: null,
@@ -59,7 +79,7 @@ function readFilesystemStats({ statfsPath = null, env = process.env, statfsSyncF
       alert_level: 'unknown'
     };
   }
-  const candidates = resolveCandidatePaths(statfsPath, env);
+  const candidates = resolveCandidatePaths(statfsPath, env, { platform, existsSyncFn });
   for (const targetPath of candidates) {
     try {
       const st = statFn(targetPath);
@@ -76,6 +96,7 @@ function readFilesystemStats({ statfsPath = null, env = process.env, statfsSyncF
       const usagePct = totalBytes > 0 ? Math.round((usedBytes / totalBytes) * 1000) / 10 : null;
       return {
         available: true,
+        mount_path: targetPath,
         total_bytes: totalBytes,
         used_bytes: usedBytes,
         free_bytes: freeBytes,
@@ -88,6 +109,7 @@ function readFilesystemStats({ statfsPath = null, env = process.env, statfsSyncF
   }
   return {
     available: false,
+    mount_path: null,
     total_bytes: null,
     used_bytes: null,
     free_bytes: null,
@@ -146,9 +168,11 @@ export async function collectDiskTelemetry({
   sql = null,
   env = process.env,
   statfsPath = null,
-  statfsSyncFn = null
+  statfsSyncFn = null,
+  existsSyncFn = fs.existsSync,
+  platform = process.platform
 } = {}) {
-  const fsStats = readFilesystemStats({ statfsPath, env, statfsSyncFn });
+  const fsStats = readFilesystemStats({ statfsPath, env, statfsSyncFn, existsSyncFn, platform });
   const pgStats = await readPostgresStorageStats(sql);
   return {
     ...fsStats,

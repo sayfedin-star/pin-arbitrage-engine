@@ -1,0 +1,186 @@
+#!/usr/bin/env node
+
+/**
+ * scripts/maintenance-retention.mjs
+ *
+ * Stage 6 Standalone Overnight Maintenance & Retention CLI Runner:
+ * - Executes `runTelemetryRetentionPruner` (global all-workspace 3-class sweep, 120s default budget)
+ * - Runs `ANALYZE` across all hot PG16 catalog, SERP, creator, newborn, domain, graph, & cache tables
+ * - Emits structured GitHub outputs (`total_deleted`, `total_nullified`, `budget_exhausted`, `analyzed_tables`)
+ *   and Markdown Step Summary without coupling maintenance onto Daily Pulse Stage-2 consolidation.
+ */
+
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isFatalPgSqlError } from '../src/db/retry.mjs';
+import { redactSecrets } from '../src/http/security-and-response.mjs';
+import { clampInt, parseBoolFlag } from './lib/fleet-matrix.mjs';
+import {
+  runFleetLifecycle,
+  parseCliFlags,
+  writeGitHubOutput,
+  appendStepSummary,
+  renderMarkdownTable
+} from './lib/fleet-runner.mjs';
+import { runTelemetryRetentionPruner } from './lib/retention-pruner.mjs';
+
+export const DEFAULT_MAINTENANCE_BUDGET_MS = 120_000;
+
+export const HOT_ANALYZE_TABLE_GROUPS = Object.freeze([
+  Object.freeze([
+    'universal_master_pins', 'pins_daily_metrics', 'keyword_serp_positions',
+    'keyword_serp_guest_unresolved', 'keyword_serp_promoted_pins', 'keyword_serp_daily_history',
+    'keyword_popular_pins_history', 'tracked_keywords', 'workspace_keywords',
+    'keyword_folders', 'keyword_folder_items', 'campaign_tracked_pins',
+    'campaign_dismissed_pins', 'keyword_expansions', 'folder_summary_stats'
+  ]),
+  Object.freeze([
+    'competitor_profiles', 'competitor_boards', 'competitor_board_pins',
+    'competitor_history_snapshots', 'workspace_creator_tracked_pins', 'workspace_watchlist',
+    'workspace_newborn_pins', 'newborn_runs', 'newborn_run_candidates', 'newborn_run_work_items'
+  ]),
+  Object.freeze([
+    'domain_facts', 'domain_intelligence_rollup', 'workspace_linkless_rollup',
+    'cluster_seeds', 'candidate_graph_nodes', 'campaign_pin_graph_seeds',
+    'pinterest_interest_taxonomy', 'trends_cache'
+  ])
+]);
+
+export const HOT_ANALYZE_TABLES = Object.freeze(HOT_ANALYZE_TABLE_GROUPS.flat());
+
+export function parseMaintenanceRetentionArgs(argv = process.argv.slice(2), env = process.env) {
+  const { flags } = parseCliFlags(argv, { booleanFlags: ['dry-run', 'skip-analyze'] });
+  return {
+    timeBudgetMs: clampInt(
+      flags['time-budget-ms'] ?? flags.time_budget_ms ?? env?.RETENTION_TIME_BUDGET_MS,
+      DEFAULT_MAINTENANCE_BUDGET_MS, 1000, 300_000
+    ),
+    batchSize: clampInt(
+      flags['batch-size'] ?? flags.batch_size ?? env?.RETENTION_BATCH_SIZE,
+      5000, 100, 20_000
+    ),
+    dryRun: parseBoolFlag(flags['dry-run'] ?? flags.dry_run ?? env?.DRY_RUN, false),
+    skipAnalyze: parseBoolFlag(flags['skip-analyze'] ?? flags.skip_analyze ?? env?.SKIP_ANALYZE, false),
+    poolMax: clampInt(env?.PG_POOL_MAX, 4, 1, 4)
+  };
+}
+
+async function analyzeHotTables(sql) {
+  let analyzedCount = 0;
+  const warnings = [];
+  const statements = [
+    () => sql`
+      ANALYZE
+        universal_master_pins, pins_daily_metrics, keyword_serp_positions,
+        keyword_serp_guest_unresolved, keyword_serp_promoted_pins, keyword_serp_daily_history,
+        keyword_popular_pins_history, tracked_keywords, workspace_keywords,
+        keyword_folders, keyword_folder_items, campaign_tracked_pins,
+        campaign_dismissed_pins, keyword_expansions, folder_summary_stats;
+    `,
+    () => sql`
+      ANALYZE
+        competitor_profiles, competitor_boards, competitor_board_pins,
+        competitor_history_snapshots, workspace_creator_tracked_pins, workspace_watchlist,
+        workspace_newborn_pins, newborn_runs, newborn_run_candidates, newborn_run_work_items;
+    `,
+    () => sql`
+      ANALYZE
+        domain_facts, domain_intelligence_rollup, workspace_linkless_rollup,
+        cluster_seeds, candidate_graph_nodes, campaign_pin_graph_seeds,
+        pinterest_interest_taxonomy, trends_cache;
+    `
+  ];
+  for (let i = 0; i < statements.length; i++) {
+    try {
+      await statements[i]();
+      analyzedCount += HOT_ANALYZE_TABLE_GROUPS[i].length;
+    } catch (err) {
+      if (isFatalPgSqlError(err)) throw err;
+      const msg = redactSecrets(err?.message || String(err));
+      warnings.push(`group_${i + 1}: ${msg}`);
+      console.warn(`[maintenance-retention] ANALYZE group ${i + 1} non-fatal warning: ${msg}`);
+    }
+  }
+  return { analyzedCount, warnings };
+}
+
+export async function runMaintenanceRetention({ sql, argv = [], env = process.env } = {}) {
+  const cfg = parseMaintenanceRetentionArgs(argv, env);
+  const startedAt = Date.now();
+  console.log('================================================================');
+  console.log('   🧹 STAGE 6: STANDALONE RETENTION PRUNER & PG16 ANALYZE');
+  console.log('================================================================');
+  console.log(`[Config] Budget: ${cfg.timeBudgetMs}ms | Batch: ${cfg.batchSize} | Dry-Run: ${cfg.dryRun} | Skip ANALYZE: ${cfg.skipAnalyze}`);
+
+  const pruneResult = await runTelemetryRetentionPruner(sql, {
+    workspaceId: null,
+    timeBudgetMs: cfg.timeBudgetMs,
+    batchSize: cfg.batchSize,
+    dryRun: cfg.dryRun
+  });
+
+  let analyzeResult = { analyzedCount: 0, warnings: [] };
+  if (!cfg.skipAnalyze && !cfg.dryRun) {
+    analyzeResult = await analyzeHotTables(sql);
+    console.log(`  ✓ ANALYZE completed across ${analyzeResult.analyzedCount}/${HOT_ANALYZE_TABLES.length} hot PG16 tables.`);
+  }
+
+  const totalDeleted = Number(pruneResult?.totals?.total || 0);
+  const totalNullified = Number(pruneResult?.totals?.nullified || 0);
+  const budgetExhausted = Boolean(pruneResult?.budget_exhausted);
+  const durationMs = Date.now() - startedAt;
+
+  const githubOutputPath = env?.GITHUB_OUTPUT || null;
+  await writeGitHubOutput('total_deleted', String(totalDeleted), githubOutputPath);
+  await writeGitHubOutput('total_nullified', String(totalNullified), githubOutputPath);
+  await writeGitHubOutput('budget_exhausted', budgetExhausted ? 'true' : 'false', githubOutputPath);
+  await writeGitHubOutput('analyzed_tables', String(analyzeResult.analyzedCount), githubOutputPath);
+
+  const stepSummaryPath = env?.GITHUB_STEP_SUMMARY || null;
+  if (stepSummaryPath) {
+    const md = '## Stage 6: Standalone Maintenance & Retention\n\n' + renderMarkdownTable(
+      ['Metric', 'Value'],
+      [
+        ['Class A Deleted (Caches/Intake)', String(pruneResult?.totals?.class_a || 0)],
+        ['Class B Deleted (Workspace History)', String(pruneResult?.totals?.class_b || 0)],
+        ['Class C Deleted (Shared History)', String(pruneResult?.totals?.class_c || 0)],
+        ['Total Rows Deleted', `**${totalDeleted}**`],
+        ['Newborn Last-Run References Nullified (UPDATE)', String(totalNullified)],
+        ['Opt-In Workspaces', String(pruneResult?.enabled_workspace_count || 0)],
+        ['Budget Exhausted', budgetExhausted ? 'Yes' : 'No'],
+        ['Hot Tables Analyzed', `${analyzeResult.analyzedCount}/${HOT_ANALYZE_TABLES.length}`],
+        ['Duration', `${(durationMs / 1000).toFixed(1)}s`]
+      ],
+      ['left', 'right']
+    ) + '\n';
+    appendStepSummary(md, stepSummaryPath);
+  }
+
+  return {
+    prune: pruneResult,
+    analyzed_tables: analyzeResult.analyzedCount,
+    analyze_warnings: analyzeResult.warnings,
+    total_deleted: totalDeleted,
+    total_nullified: totalNullified,
+    budget_exhausted: budgetExhausted,
+    duration_ms: durationMs
+  };
+}
+
+const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMainModule) {
+  const argv = process.argv.slice(2);
+  const cfg = parseMaintenanceRetentionArgs(argv, process.env);
+  runFleetLifecycle(
+    'maintenance-retention',
+    async ({ sql }) => runMaintenanceRetention({ sql, argv, env: process.env }),
+    {
+      sqlOptions: { max: cfg.poolMax, connection: { statement_timeout: 180_000 } },
+      enableHttpKeepAlive: false,
+      skipStartupJitter: true
+    }
+  ).catch((err) => {
+    console.error('[-] Fatal Maintenance Retention Error:', redactSecrets(err?.message || String(err)));
+    process.exit(1);
+  });
+}

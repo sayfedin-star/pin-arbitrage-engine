@@ -48,13 +48,13 @@ const makeDirtyHubRow = (wid = 5) => ({
   keywords_preview: [], _total_count: 12, _dirty_folder_ids: [1, 2, 3, 4, 5, 6], _dirty_count: 6, _ws_total_folders: 12, _ws_total_keywords: 36
 });
 
-describe('139.1 [P0-1] Failed scheduled_rehunt Chain Gate, Same-Day Cooldown & 3/Day Failure Cap', () => {
-  it('fires triggerScheduledRehuntChain strictly on completed runs (never failed, cancelled, partial, or partial_rate_limited)', async () => {
+describe('139.1 [P0-1 / Batch 3] scheduled_rehunt Chain Advance (Non-Cancelled), Same-Day Cooldown & 3/Day Failure Cap', () => {
+  it('advances triggerScheduledRehuntChain on completed/partial/partial_rate_limited/failed runs while never advancing cancelled runs', async () => {
     const scenarios = [
-      { label: 'failed', row: { shards_total: 2, shards_completed: 0, shards_failed: 2, telemetry: {} }, wantStatus: 'failed', wantChain: false },
+      { label: 'failed', row: { shards_total: 2, shards_completed: 0, shards_failed: 2, telemetry: {} }, wantStatus: 'failed', wantChain: true },
       { label: 'cancelled', row: { cancel_requested_at: '2026-12-21T01:00:00Z', shards_total: 2, shards_completed: 1, shards_failed: 0, telemetry: {} }, wantStatus: 'cancelled', wantChain: false },
-      { label: 'partial', row: { shards_total: 2, shards_completed: 1, shards_failed: 1, telemetry: {} }, wantStatus: 'partial', wantChain: false },
-      { label: 'partial_rate_limited', row: { shards_total: 1, shards_completed: 1, shards_failed: 0, telemetry: { shards: { s0: { status: 'partial_rate_limited', scrolled_pins: 5 } } } }, wantStatus: 'partial_rate_limited', wantChain: false },
+      { label: 'partial', row: { shards_total: 2, shards_completed: 1, shards_failed: 1, telemetry: {} }, wantStatus: 'partial', wantChain: true },
+      { label: 'partial_rate_limited', row: { shards_total: 1, shards_completed: 1, shards_failed: 0, telemetry: { shards: { s0: { status: 'partial_rate_limited', scrolled_pins: 5 } } } }, wantStatus: 'partial_rate_limited', wantChain: true },
       { label: 'completed', row: { shards_total: 2, shards_completed: 2, shards_failed: 0, telemetry: { shards: { s0: { status: 'completed', scrolled_pins: 10 }, s1: { status: 'completed', scrolled_pins: 8 } } } }, wantStatus: 'completed', wantChain: true }
     ];
 
@@ -126,8 +126,8 @@ describe('139.1 [P0-1] Failed scheduled_rehunt Chain Gate, Same-Day Cooldown & 3
     assert.ok(dueQ.values.includes(3), 'SQL failure cap parameter must bind MAX_DAILY_FAILED_REHUNTS_PER_WORKSPACE=3');
     assert.match(
       dueQ.sql,
-      /nr\.run_type\s*=\s*'scheduled_rehunt'\s+AND\s+nr\.status\s*=\s*'failed'\s+AND\s+nr\.started_at\s*>=\s*\$\d+::timestamptz/i,
-      'Must exclude folders with a failed scheduled_rehunt started today UTC'
+      /nr\.run_type\s*=\s*'scheduled_rehunt'\s+AND\s+nr\.status\s+IN\s*\('failed',\s*'partial',\s*'partial_rate_limited'\)\s+AND\s+nr\.started_at\s*>=\s*\$\d+::timestamptz/i,
+      'Must exclude folders with a failed/partial scheduled_rehunt started today UTC'
     );
   });
 });

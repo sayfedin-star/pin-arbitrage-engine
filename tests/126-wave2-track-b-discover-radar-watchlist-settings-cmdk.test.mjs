@@ -364,7 +364,7 @@ describe('126.4 — Watchlist Sync, Settings Boot TTI ([#14]) & Cmd+K / Switcher
           return okJson({ success: true, items, counts: { all: items.length, creator: itemCount, domain: itemCount, pin: itemCount } });
         }
         if (u === '/api/workspaces/settings' && m === 'PATCH') {
-          return okJson({ success: true, watchlist_pins_auto_related_enabled: true });
+          return okJson({ success: true, settings: { watchlist_pins_auto_related_enabled: true } });
         }
         return okJson({ success: true });
       }
@@ -384,31 +384,28 @@ describe('126.4 — Watchlist Sync, Settings Boot TTI ([#14]) & Cmd+K / Switcher
     assert.ok(invalidated.includes('workspace_settings'), 'Daily Auto-Extract toggle must invalidate workspace_settings bootstrap');
   });
 
-  it('skips redundant /api/workspaces/cookie fetch on Settings boot when SSR bootstrap includes cookie_status ([#14])', async () => {
+  it('hydrates from SSR bootstrap without calling retired /api/workspaces/cookie and refetches live on forceRefresh ([#14])', async () => {
     const urls = [];
     const bootState = {
       workspace_settings: {
-        success: true,
-        workspace_id: 2,
+        success: true, workspace_id: 2,
         settings: {
           max_pin_age_days: 30, min_repin_count: 1500, min_save_count: 0, default_serp_top_n: 25,
+          newborn_max_daily_campaigns: 5, retention_enabled: false, retention_days: 95,
           pin_graph_rules: { min_repins: 100 }, extraction_targets: { search: { enabled: true } },
-          taxonomy_annotation_cooldown_days: 60, taxonomy_unmapped_retry_days: 30,
+          taxonomy_refresh_days: 7, taxonomy_annotation_cooldown_days: 60, taxonomy_unmapped_retry_days: 30,
           taxonomy_min_annotation_pins: 1, empty_annotation_retry_enabled: true, empty_annotation_retry_days: 7
         },
         cookie_status: { has_cookie: true, cookie_health: 'valid', zone_routing_mode: 'two_zone_auth_plus_zero_cookie' }
       },
-      workspaces: {
-        success: true, active_workspace_id: 2,
-        workspaces: [{ id: 1, name: 'Default', is_default: true }, { id: 2, name: 'Growth', is_default: false }]
-      }
+      workspaces: { success: true, active_workspace_id: 2, workspaces: [{ id: 1, name: 'Default', is_default: true }, { id: 2, name: 'Growth', is_default: false }] }
     };
     const rig = makeStudioRig('settings', 'window.settingsApp()', '/settings', {
       fetchImpl: async (url, opts = {}) => {
         const u = String(url);
         urls.push(`${String(opts.method || 'GET').toUpperCase()} ${u}`);
         if (u === '/api/workspaces/cookies') return okJson({ success: true, cookies: [{ id: 1, workspace_id: 2, label: 'Primary', is_enabled: true, cookie_health: 'valid' }], pool_size: 1, enabled_count: 1, healthy_count: 1, cooling_count: 0, expired_count: 0, has_cookie: true, cookie_health: 'valid', zone_routing_mode: 'two_zone_auth_plus_zero_cookie' });
-        if (u === '/api/workspaces/cookie') return okJson({ success: true, has_cookie: false, cookie_health: 'missing' });
+        if (u === '/api/workspaces/storage') return okJson({ success: true, workspace_id: 2, disk: { available: false, mount_path: null, alert_level: 'unknown' } });
         if (u === '/api/workspaces/settings') return okJson(bootState.workspace_settings);
         if (u === '/api/workspaces') return okJson(bootState.workspaces);
         return okJson({ success: true });
@@ -419,13 +416,12 @@ describe('126.4 — Watchlist Sync, Settings Boot TTI ([#14]) & Cmd+K / Switcher
     rig.win.PAE.invalidateBootstrap = (k) => { if (k) delete bootState[k]; else { delete bootState.workspace_settings; delete bootState.workspaces; } };
 
     await app.loadAll(false);
-    assert.equal(urls.includes('GET /api/workspaces/cookie'), false, 'Initial boot must skip GET /api/workspaces/cookie when SSR bootstrap has cookie_status');
-    assert.ok(urls.includes('GET /api/workspaces/cookies'), 'Initial boot loads multi-cookie pool lazily via GET /api/workspaces/cookies');
-    assert.equal(app.hasCookie, true);
-    assert.equal(app.cookieHealth, 'valid');
+    assert.deepEqual([urls.includes('GET /api/workspaces/cookie'), urls.includes('GET /api/workspaces/settings'), urls.includes('GET /api/workspaces/cookies'), urls.includes('GET /api/workspaces/storage')], [false, false, true, true]);
+    assert.deepEqual([app.cookieHealth, app.poolSummary.healthy_count], ['valid', 1]);
 
+    urls.length = 0;
     await app.loadAll(true);
-    assert.ok(urls.includes('GET /api/workspaces/cookie'), 'Explicit forceRefresh=true must fetch GET /api/workspaces/cookie');
+    assert.deepEqual([urls.includes('GET /api/workspaces/cookie'), urls.includes('GET /api/workspaces/settings'), urls.includes('GET /api/workspaces/cookies'), urls.includes('GET /api/workspaces/storage')], [false, true, true, true]);
   });
 
   it('redirects /discover/cluster/:id to /discover on workspace switch, clears breadcrumb ctx in both storages, and renders honest zero-volume in Cmd+K ([P1-18])', async () => {

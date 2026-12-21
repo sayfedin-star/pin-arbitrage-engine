@@ -5,7 +5,7 @@
  * and mounted Launchpad + Cluster routes.
  */
 
-import { buildRelatedPinsStatus, getWorkspaceSettingsBundle } from '../modules/workspaces/context.mjs';
+import { getWorkspaceSettingsBundle } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { parseSmartHuntInput } from '../modules/newborn/surface-normalizers.mjs';
 import { listNewbornRuns, countNewbornRuns, deleteNewbornRun, deleteNewbornRunsBulk, clearFailedAndEmptyNewbornRuns } from '../modules/newborn/queries.mjs';
@@ -13,6 +13,7 @@ import { getNewbornRunById, cancelNewbornRun, enqueueNewbornRun, createFleetBack
 import { resumePartialNewbornRun } from '../modules/newborn/run-resume-service.mjs';
 import { projectWireNewbornRun } from '../modules/newborn/run-queue-wire.mjs';
 import { triggerDueNewbornRehunts, validateNewbornPreflightSurfaces } from '../modules/newborn/rehunt-scheduler.mjs';
+import { runOvernightTailDrain } from './overnight-routes.mjs';
 import { enforceArrayWireBudget } from '../lib/wire-budget.mjs';
 import { jsonResponse, clampLimit, checkPinterestCircuitBreaker } from '../http/security-and-response.mjs';
 import { buildCircuitBreakerErrorPayload } from '../http/circuit-breaker-guard.mjs';
@@ -51,7 +52,7 @@ async function dispatchHuntExecution({
     ? await getWorkspaceSettingsBundle(sql, workspaceId, { includeNewborn: true, includeCookieEnc: true, env })
     : null;
   const wsSettings = bundle?.wsSettings || null;
-  const relatedPinsStatus = buildRelatedPinsStatus(wsSettings?.pin_graph_rules);
+  const pinGraphRules = wsSettings?.pin_graph_rules || null;
 
   const preflight = await validateNewbornPreflightSurfaces(sql, {
     workspaceId, env,
@@ -75,7 +76,7 @@ async function dispatchHuntExecution({
     : {};
   const computedEstimatedPins = typeof estimatedPins === 'function' ? estimatedPins(wsSettings) : estimatedPins;
   const modeDecision = resolveExecutionMode({
-    requestedMode: (body?.execution_mode ?? null) || wsSettings?.execution_mode || 'fleet',
+    requestedMode: body?.execution_mode ?? null,
     keywordsCount,
     estimatedPins: computedEstimatedPins,
     env
@@ -99,7 +100,7 @@ async function dispatchHuntExecution({
     const fleetRes = await createFleetBackedNewbornRun(sql, {
       runType, folderId, workspaceId, shards: requestedShards, env,
       ...(dedupWindowHours !== null ? { dedupActiveFolderWindowHours: dedupWindowHours } : {}),
-      ...(fleetOpts ? { ...fleetOpts, settingsOverrides: preflight.sanitized_overrides, wsSettings } : fleetOpts)
+      ...(fleetOpts ? { ...fleetOpts, settingsOverrides: preflight.sanitized_overrides, wsSettings, cookiePoolSummary: bundle?.cookiePoolSummary || null } : fleetOpts)
     });
     if (!fleetRes.ok) {
       return {
@@ -112,7 +113,7 @@ async function dispatchHuntExecution({
       status: 202,
       body: {
         success: true, estimated_pins: computedEstimatedPins,
-        related_pins_status: fleetRes.related_pins_status || relatedPinsStatus,
+        pin_graph_rules: fleetRes.pin_graph_rules || pinGraphRules,
         ...preflightMeta, ...extraFields, ...sanitizeDispatchPayload(fleetRes)
       }
     };
@@ -140,7 +141,7 @@ async function dispatchHuntExecution({
     status: 202,
     body: {
       success: true, estimated_pins: computedEstimatedPins,
-      related_pins_status: queued.related_pins_status || relatedPinsStatus,
+      pin_graph_rules: queued.pin_graph_rules || pinGraphRules,
       ...preflightMeta, ...extraFields, ...sanitizeDispatchPayload(queued)
     }
   };
@@ -370,14 +371,41 @@ export async function newbornRunsRoutesPlugin(app) {
     const wsCheck = parseOptionalPositiveIntField(rawWsInput, 'workspace_id', { allowAll: true });
     if (!wsCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: wsCheck.message }, 400, -1);
     const source = String(searchParams?.get('source') || body?.source || 'manual').trim().slice(0, 64) || 'manual';
+    const lowerSource = source.toLowerCase();
+    const triggerSource = String(searchParams?.get('trigger_source') || body?.trigger_source || '').trim() || null;
+    const isOvernightChain = lowerSource === 'rehunt_chain' || lowerSource === 'overnight_tail' || triggerSource === 'overnight_tail';
 
     try {
+      if (isOvernightChain) {
+        const explicitGlobal = body?.global_handoff ?? body?.globalHandoff;
+        const tailRes = await runOvernightTailDrain(sql, {
+          env,
+          workspaceId: wsCheck.value,
+          globalHandoff: typeof explicitGlobal === 'boolean' ? explicitGlobal : lowerSource === 'rehunt_chain',
+          source,
+          triggerSource: triggerSource || 'overnight_tail',
+          dryRun: body?.dry_run === true || body?.dryRun === true,
+          limit: clampLimit(body?.limit, 25, 100),
+          staleMinutes: body?.stale_minutes ?? body?.staleMinutes ?? 0
+        });
+        return jsonResponse({
+          success: true,
+          ...(tailRes.newborn || {}),
+          stage: tailRes.stage,
+          cutoff_reached: tailRes.cutoff_reached,
+          cutoff_utc: tailRes.cutoff_utc,
+          current_utc: tailRes.current_utc,
+          handoff_to_related_pins: tailRes.handoff_to_related_pins,
+          related_pins: tailRes.related_pins
+        }, 200, -1);
+      }
       const result = await triggerDueNewbornRehunts(sql, {
         env,
         workspaceId: wsCheck.value,
         limit: clampLimit(body?.limit, 25, 100),
         dryRun: body?.dry_run === true || body?.dryRun === true,
-        source
+        source,
+        triggerSource
       });
       return jsonResponse({ success: true, ...result }, 200, -1);
     } catch (err) {

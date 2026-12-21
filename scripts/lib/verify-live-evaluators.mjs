@@ -160,10 +160,23 @@ export function evaluateWorkspaceSettingsPayload(payload) {
   const maxBoardsPerKeyword = Number(settings?.extraction_targets?.boards?.max_boards_per_keyword ?? settings?.boards?.max_boards_per_keyword ?? NaN);
   const defaultSerpTopN = Number(settings?.default_serp_top_n ?? NaN);
   const serpTopNValid = Number.isInteger(defaultSerpTopN) && defaultSerpTopN >= 5 && defaultSerpTopN <= 50;
+  const hasOwn = (obj, k) => Boolean(obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, k));
   const hasRetiredKeys =
-    Object.prototype.hasOwnProperty.call(settings, 'taxonomy_daily_harvest_limit')
-    || Object.prototype.hasOwnProperty.call(settings, 'taxonomy_interactive_sync_limit')
-    || Boolean(settings?.extraction_targets?.boards && Object.prototype.hasOwnProperty.call(settings.extraction_targets.boards, 'max_boards'));
+    hasOwn(settings, 'taxonomy_daily_harvest_limit')
+    || hasOwn(settings, 'taxonomy_interactive_sync_limit')
+    || hasOwn(settings, 'execution_mode')
+    || hasOwn(settings, 'default_taxonomy_refresh_days')
+    || hasOwn(settings, 'related_pins_status')
+    || hasOwn(settings, 'has_cookie')
+    || hasOwn(settings, 'cookie_health')
+    || hasOwn(settings, 'pool_size')
+    || hasOwn(payload, 'schedule')
+    || hasOwn(payload, 'related_pins_status')
+    || hasOwn(payload, 'valid_newborn_cadence_days')
+    || hasOwn(payload, 'guest_only_discovery')
+    || hasOwn(payload, 'default_taxonomy_refresh_days')
+    || Boolean(settings?.extraction_targets && hasOwn(settings.extraction_targets, 'related_pins'))
+    || Boolean(settings?.extraction_targets?.boards && hasOwn(settings.extraction_targets.boards, 'max_boards'));
   const guard = payload?.zone_a_guard && typeof payload.zone_a_guard === 'object' ? payload.zone_a_guard : null;
   const guardValid = !guard || (
     guard.parallel_mode === true
@@ -211,13 +224,17 @@ export function selectRepresentativeKeywordId(payload) {
 export function evaluateCookieWriteOnlyPayload(payload) {
   const rawPreview = String(payload?.preview || '');
   const leakedRaw = rawPreview !== '' && rawPreview !== '[CONFIGURED]';
-  const hasRawField = Boolean(payload?.cookie || payload?.raw_cookie || payload?.pinterest_cookie);
+  const hasRawField = Boolean(payload?.cookie || payload?.raw_cookie || payload?.pinterest_cookie || payload?.cookie_enc || payload?.cookie_fingerprint);
+  const cookiesList = Array.isArray(payload?.cookies) ? payload.cookies : [];
+  const leakedItemSecret = cookiesList.some((c) => Boolean(
+    c && typeof c === 'object' && (c.cookie_enc || c.cookie_fingerprint || c.cookie || c.raw_cookie || c.pinterest_cookie)
+  ));
   return {
     hasCookie: Boolean(payload?.has_cookie),
     preview: rawPreview,
     zoneRoutingMode: payload?.zone_routing_mode || 'unknown',
-    leakedSecret: leakedRaw || hasRawField,
-    pass: Boolean(payload?.success) && !leakedRaw && !hasRawField
+    leakedSecret: leakedRaw || hasRawField || leakedItemSecret,
+    pass: Boolean(payload?.success) && !leakedRaw && !hasRawField && !leakedItemSecret
   };
 }
 
