@@ -14,7 +14,7 @@ import { computeWebSocketAcceptKey } from '../../src/lib/ws-frame-codec.mjs';
 export const DEFAULT_MAX_RETRY_AFTER_MS = 10_000;
 export const DEFAULT_BRIDGE_PATH = '/api/internal/db-bridge';
 export const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
-export const DEFAULT_MAX_RETRIES = 3;
+export const DEFAULT_MAX_RETRIES = 6;
 export const DEFAULT_RETRY_BASE_DELAY_MS = 150;
 export const SOCKET_KEEPALIVE_DELAY_MS = 15_000;
 
@@ -201,6 +201,7 @@ export async function dialUpstreamWithRetry(target, apiSecretKey, opts, isAborte
   const maxRetryDelayMs = Math.max(0, Number(opts.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_AFTER_MS));
   const sleepFn = typeof opts.sleepFn === 'function' ? opts.sleepFn : waitMs;
   const nowFn = typeof opts.nowFn === 'function' ? opts.nowFn : Date.now;
+  const randomFn = typeof opts.randomFn === 'function' ? opts.randomFn : Math.random;
   let lastResult = null;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (isAbortedFn()) return { ok: false, statusCode: 0, retryable: false, reason: 'Local client disconnected.' };
@@ -209,7 +210,11 @@ export async function dialUpstreamWithRetry(target, apiSecretKey, opts, isAborte
     const retryAfterMs = lastResult.retryAfterRaw
       ? parseRetryAfterMs(lastResult.retryAfterRaw, { nowMs: nowFn(), maxDelayMs: maxRetryDelayMs })
       : null;
-    const expDelayMs = Math.min(maxRetryDelayMs, retryBaseDelayMs * (2 ** attempt));
+    const rawExpDelayMs = Math.min(maxRetryDelayMs, retryBaseDelayMs * (2 ** attempt));
+    const jitterRatio = 0.5 + (0.5 * Math.max(0, Math.min(1, Number(randomFn()) || 0)));
+    const expDelayMs = rawExpDelayMs > 0
+      ? Math.min(maxRetryDelayMs, Math.max(1, Math.round(rawExpDelayMs * jitterRatio)))
+      : 0;
     const delayMs = retryAfterMs !== null ? retryAfterMs : expDelayMs;
     if (delayMs > 0) await sleepFn(delayMs);
   }

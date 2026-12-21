@@ -16,9 +16,31 @@ import { formatOpaqueIdList, redactFolder, redactKeyword } from '../../src/lib/c
 import { formatLocaleNumber, formatUtcTimestamp, isWildcardTarget, splitCsv } from './fleet-matrix.mjs';
 import { formatFleetStatusBadge, renderMarkdownTable } from './fleet-runner.mjs';
 
+const MAX_STEP_SUMMARY_TABLE_BYTES = 480 * 1024;
+
 function computeWinsorizedAvgVelocity(values) {
   const robust = winsorize(values, 0.95);
   return robust.length > 0 ? Math.round(robust.reduce((a, b) => a + b, 0) / robust.length) : 0;
+}
+
+function renderByteCappedKeywordTable(headers, rows, alignments, { maxBytes = MAX_STEP_SUMMARY_TABLE_BYTES } = {}) {
+  const safeRows = Array.isArray(rows) ? rows : [];
+  const headerMd = renderMarkdownTable(headers, [], alignments);
+  const footerReserve = 256;
+  let bytes = Buffer.byteLength(headerMd, 'utf8');
+  const kept = [];
+  for (const row of safeRows) {
+    const line = `| ${row.join(' | ')} |\n`;
+    const lineBytes = Buffer.byteLength(line, 'utf8');
+    if (bytes + lineBytes + footerReserve > maxBytes) break;
+    kept.push(row);
+    bytes += lineBytes;
+  }
+  let md = renderMarkdownTable(headers, kept, alignments);
+  if (kept.length < safeRows.length) {
+    md += `\n> _Summary table truncated to stay under 500 KiB (${kept.length} of ${safeRows.length} keywords shown)._\n`;
+  }
+  return md;
 }
 
 function renderTopRisingPinsSection(heading, topRising) {
@@ -180,7 +202,7 @@ export async function consolidateFolderCluster(sql, folderIdInput, env, workspac
     ['left', 'center', 'left']
   ) + '\n';
   md += '### 📋 Cluster Tracked Keywords (Opaque IDs)\n\n';
-  md += renderMarkdownTable(
+  md += renderByteCappedKeywordTable(
     ['Keyword ID', 'Unique Pins', 'Status'],
     clusterKeywords.map((k) => [`**\`Keyword #${k.id}\`**`, k.pin_count || 0, '🟢 Fresh']),
     ['left', 'center', 'center']
@@ -331,7 +353,7 @@ export async function consolidateGlobalBroadcast(sql, env, workspaceId = null, t
   let md = '## 🚀 Multi-Keyword Distributed Fleet Radar Report\n\n';
   md += `> **Scope**: \`${kwSummary}\` | **Keywords Processed**: **${keywords.length}** | **Status**: ${formatFleetStatusBadge(env)}\n\n`;
   md += '### 📊 Tracked Keywords Performance Matrix (Opaque IDs)\n\n';
-  md += renderMarkdownTable(
+  md += renderByteCappedKeywordTable(
     ['Keyword ID', 'SERP Target', 'Inspected Pins (Catalog + Vault)', 'Last Updated', 'Status'],
     keywords.map((k) => [
       `**\`Keyword #${k.id}\`**`,

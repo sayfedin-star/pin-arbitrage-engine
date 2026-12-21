@@ -9,6 +9,7 @@
 
 import { renderIcon } from '../shared/pae-icon.mjs';
 import { getSettingsCookieVaultCardHtml } from './settings-cookie-pool.mjs';
+import { getSettingsStorageCardHtml } from './settings-storage-card.mjs';
 
 const CHIP_BASE = 'pae-btn px-2 py-1.5 rounded-lg text-[11px] pae-num font-semibold';
 const CHIP_ON = 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900';
@@ -124,7 +125,9 @@ export function getSettingsSecondaryCardsHtml() {
 
 ${getSettingsCookieVaultCardHtml()}
 
-      <!-- Card 6: Workspace Switcher & CRUD (/api/workspaces) -->
+${getSettingsStorageCardHtml()}
+
+      <!-- Card 7: Workspace Switcher & CRUD (/api/workspaces) -->
       <section aria-labelledby="settings-card-workspaces-title" class="pae-card p-5 space-y-4">
         ${renderCardHeader(
           'settings-card-workspaces-title',

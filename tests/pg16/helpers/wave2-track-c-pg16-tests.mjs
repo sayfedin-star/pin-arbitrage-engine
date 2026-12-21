@@ -19,7 +19,7 @@ import { jsonbParam } from '../../../src/db/client.mjs';
 import { planSeedDedupAndReuse } from '../../../src/modules/related-pins/rule-evaluator.mjs';
 import { probeCreatorsDue } from '../../../src/modules/fanout/fanout-due-probes.mjs';
 import {
-  countDueCreatorMetricsTargets,
+  collectDueCreatorMetricsUsernames,
   loadDueCreatorMetricsTargets
 } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
 import { recordCampaignRelatedPins } from '../../../scripts/lib/cluster-intel-campaign.mjs';
@@ -94,24 +94,27 @@ async function verifyRetentionAndWsAnchors(sql) {
         (${ws1.id}, ${kw.id}, ((NOW() AT TIME ZONE 'UTC')::date - 10), ${sharedPin}, ${sharedPin}, 1);
     `;
 
-    // keyword_popular_pins_history: US has ONLY old rows (-140d DEL, -110d KEEP as MAX); GB has (-140d DEL, -5d KEEP)
+    // keyword_popular_pins_history: 3 dates each so global MIN + MAX survive while middle >95d row deletes
     const sig1 = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     const sig2 = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const sig3 = 'cccccccccccccccccccccccccccccccc';
     await tx`
       INSERT INTO public.keyword_popular_pins_history (keyword_id, country, recorded_date, slot_rank, image_signature, image_url)
       VALUES
-        (${kw.id}, 'US', ((NOW() AT TIME ZONE 'UTC')::date - 140), 1, ${sig1}, 'https://i.pinimg.com/736x/a/1.jpg'),
+        (${kw.id}, 'US', ((NOW() AT TIME ZONE 'UTC')::date - 150), 1, ${sig1}, 'https://i.pinimg.com/736x/a/1.jpg'),
+        (${kw.id}, 'US', ((NOW() AT TIME ZONE 'UTC')::date - 125), 1, ${sig3}, 'https://i.pinimg.com/736x/a/mid.jpg'),
         (${kw.id}, 'US', ((NOW() AT TIME ZONE 'UTC')::date - 110), 1, ${sig2}, 'https://i.pinimg.com/736x/a/2.jpg'),
-        (${kw.id}, 'GB', ((NOW() AT TIME ZONE 'UTC')::date - 140), 1, ${sig1}, 'https://i.pinimg.com/736x/b/1.jpg'),
+        (${kw.id}, 'GB', ((NOW() AT TIME ZONE 'UTC')::date - 150), 1, ${sig1}, 'https://i.pinimg.com/736x/b/1.jpg'),
+        (${kw.id}, 'GB', ((NOW() AT TIME ZONE 'UTC')::date - 125), 1, ${sig3}, 'https://i.pinimg.com/736x/b/mid.jpg'),
         (${kw.id}, 'GB', ((NOW() AT TIME ZONE 'UTC')::date - 5), 1, ${sig2}, 'https://i.pinimg.com/736x/b/2.jpg');
     `;
 
-    // keyword_expansions: stale suggested & dismissed DEL; stale queued_newborn, tracked_keyword & fresh suggested KEEP
+    // keyword_expansions: stale suggested & dismissed (>95d) DEL; stale queued_newborn, tracked_keyword & fresh suggested KEEP
     for (const [term, status, daysAgo] of [
-      ['w2c stale sug', 'suggested', 60],
-      ['w2c stale dism', 'dismissed', 60],
-      ['w2c stale qnb', 'queued_newborn', 60],
-      ['w2c stale trk', 'tracked_keyword', 60],
+      ['w2c stale sug', 'suggested', 110],
+      ['w2c stale dism', 'dismissed', 110],
+      ['w2c stale qnb', 'queued_newborn', 110],
+      ['w2c stale trk', 'tracked_keyword', 110],
       ['w2c fresh sug', 'suggested', 5]
     ]) {
       await tx`
@@ -120,22 +123,22 @@ async function verifyRetentionAndWsAnchors(sql) {
       `;
     }
 
-    // Displaced keyword_serp_guest_unresolved: -20d DEL (under 14d default), -7d KEEP
+    // Displaced keyword_serp_guest_unresolved: -110d DEL (under ws retention_days=95), -7d KEEP
     await tx`
       INSERT INTO public.keyword_serp_guest_unresolved (workspace_id, keyword_id, image_signature, last_known_guest_rank, is_displaced, displaced_date, last_seen_at)
       VALUES
-        (${ws1.id}, ${kw.id}, ${sig1}, 3, TRUE, NOW() - INTERVAL '20 days', NOW() - INTERVAL '20 days'),
+        (${ws1.id}, ${kw.id}, ${sig1}, 3, TRUE, NOW() - INTERVAL '110 days', NOW() - INTERVAL '110 days'),
         (${ws1.id}, ${kw.id}, ${sig2}, 4, TRUE, NOW() - INTERVAL '7 days', NOW() - INTERVAL '7 days');
     `;
 
-    // newborn_runs: old partial & partial_rate_limited DEL after nullifying wnp.last_run_id; fresh completed & old running KEEP
+    // newborn_runs: old partial & partial_rate_limited (>95d) DEL after nullifying wnp.last_run_id; fresh completed & old running KEEP
     const [nrPartial] = await tx`
       INSERT INTO public.newborn_runs (workspace_id, status, started_at)
-      VALUES (${ws1.id}, 'partial', NOW() - INTERVAL '75 days') RETURNING id;
+      VALUES (${ws1.id}, 'partial', NOW() - INTERVAL '110 days') RETURNING id;
     `;
     const [nrPrl] = await tx`
       INSERT INTO public.newborn_runs (workspace_id, status, started_at)
-      VALUES (${ws1.id}, 'partial_rate_limited', NOW() - INTERVAL '75 days') RETURNING id;
+      VALUES (${ws1.id}, 'partial_rate_limited', NOW() - INTERVAL '110 days') RETURNING id;
     `;
     const [nrFresh] = await tx`
       INSERT INTO public.newborn_runs (workspace_id, status, shards_total, shards_completed, started_at)
@@ -143,7 +146,7 @@ async function verifyRetentionAndWsAnchors(sql) {
     `;
     const [nrRunning] = await tx`
       INSERT INTO public.newborn_runs (workspace_id, status, started_at)
-      VALUES (${ws1.id}, 'running', NOW() - INTERVAL '75 days') RETURNING id;
+      VALUES (${ws1.id}, 'running', NOW() - INTERVAL '110 days') RETURNING id;
     `;
     await tx`
       INSERT INTO public.workspace_newborn_pins (workspace_id, pin_id, stage, first_run_id, last_run_id)
@@ -153,7 +156,7 @@ async function verifyRetentionAndWsAnchors(sql) {
         (${ws1.id}, ${nbPinFresh}, 'discovered', ${nrFresh.id}, ${nrFresh.id});
     `;
 
-    // pinterest_interest_taxonomy: expired unmapped DEL; expired mapped & future unmapped KEEP
+    // pinterest_interest_taxonomy: expired unmapped DEL (Class A); expired mapped & future unmapped KEEP
     await tx`
       INSERT INTO public.pinterest_interest_taxonomy (country, slug, mapped, interest_id, expires_at)
       VALUES
@@ -162,7 +165,24 @@ async function verifyRetentionAndWsAnchors(sql) {
         ('US', 'w2c-fresh-unmapped', FALSE, NULL, NOW() + INTERVAL '20 days');
     `;
 
-    const summary = await runTelemetryRetentionPruner(tx, { batchSize: 100, maxBatchesPerTable: 5 });
+    // Pass 1: Default retention_enabled=FALSE -> Class A cleans expired unmapped taxonomy, 0 Class B/C rows deleted
+    const offSummary = await runTelemetryRetentionPruner(tx, { batchSize: 100, maxBatchesPerTable: 5 });
+    assert.deepEqual([offSummary.enabled_workspace_count, offSummary.pins_daily_metrics, offSummary.keyword_serp_daily_history], [0, 0, 0]);
+    const [pdmOffCnt] = await tx`SELECT COUNT(*)::int AS c FROM public.pins_daily_metrics WHERE pin_id = ${sharedPin};`;
+    assert.equal(pdmOffCnt.c, 5, 'Default retention_enabled=FALSE must preserve 100% of Class C PDM rows');
+    const pitRemain = await tx`SELECT slug FROM public.pinterest_interest_taxonomy WHERE slug LIKE 'w2c-%' ORDER BY slug ASC;`;
+    assert.deepEqual(pitRemain.map((r) => r.slug), ['w2c-exp-mapped', 'w2c-fresh-unmapped'], 'Class A expired unmapped taxonomy still cleaned under default OFF');
+
+    // Pass 2: Opt-in ws1 ONLY (ws2 remains FALSE) -> Class C sharedPin untouched (multi-WS protection), ws1 Class B pruned
+    await tx`UPDATE public.workspace_settings SET retention_enabled = TRUE, retention_days = 95 WHERE workspace_id = ${ws1.id};`;
+    const ws1OnlySum = await runTelemetryRetentionPruner(tx, { batchSize: 100, maxBatchesPerTable: 5 });
+    const [pdmSharedProtected] = await tx`SELECT COUNT(*)::int AS c FROM public.pins_daily_metrics WHERE pin_id = ${sharedPin};`;
+    assert.equal(pdmSharedProtected.c, 5, 'Shared Class C pin must stay 100% intact while any owning workspace has retention_enabled=FALSE');
+    assert.ok(ws1OnlySum.workspace_newborn_pins_last_run_nullified >= 2 && ws1OnlySum.newborn_runs >= 2);
+
+    // Pass 3: Opt-in ws2 as well -> Class C sharedPin & kpph prune cleanly while keeping global MIN/MAX + WS Day-1 anchors
+    await tx`UPDATE public.workspace_settings SET retention_enabled = TRUE, retention_days = 95 WHERE workspace_id = ${ws2.id};`;
+    await runTelemetryRetentionPruner(tx, { batchSize: 100, maxBatchesPerTable: 5 });
 
     // Verify WS1 + WS2 Day-1 PDM anchors preserved while mid-history rows deleted
     const pdmRemain = await tx`
@@ -182,7 +202,7 @@ async function verifyRetentionAndWsAnchors(sql) {
       WHERE keyword_id = ${kw.id}
       ORDER BY country ASC, days_ago DESC;
     `;
-    assert.deepEqual(kpphRemain.map((r) => [r.country.trim(), r.days_ago]), [['GB', 5], ['US', 110]]);
+    assert.deepEqual(kpphRemain.map((r) => [r.country.trim(), r.days_ago]), [['GB', 150], ['GB', 5], ['US', 150], ['US', 110]]);
 
     const keRemain = await tx`
       SELECT expanded_term FROM public.keyword_expansions
@@ -211,13 +231,6 @@ async function verifyRetentionAndWsAnchors(sql) {
       wnpRows.map((r) => [r.pin_id, r.last_run_id === null ? null : Number(r.last_run_id)]),
       [[nbPinA, null], [nbPinOrphan, null], [nbPinFresh, Number(nrFresh.id)]]
     );
-
-    const pitRemain = await tx`
-      SELECT slug FROM public.pinterest_interest_taxonomy
-      WHERE slug LIKE 'w2c-%' ORDER BY slug ASC;
-    `;
-    assert.deepEqual(pitRemain.map((r) => r.slug), ['w2c-exp-mapped', 'w2c-fresh-unmapped']);
-    assert.ok(summary.workspace_newborn_pins_last_run_nullified >= 2 && summary.newborn_runs >= 2);
   });
 }
 
@@ -247,7 +260,7 @@ async function verifyPausedExclusionOnPg16(sql) {
       VALUES (${wsPausedOnly.id}, ${cpPaused.id}, ${pausedPin}, TRUE);
     `;
 
-    assert.equal(await countDueCreatorMetricsTargets(tx, { workspaceId: wsPausedOnly.id, forceAll: true }), 0);
+    assert.equal((await collectDueCreatorMetricsUsernames(tx, { workspaceId: wsPausedOnly.id, forceAll: true })).length, 0);
     assert.deepEqual(await loadDueCreatorMetricsTargets(tx, { workspaceId: wsPausedOnly.id, forceAll: true }), []);
     assert.equal((await probeCreatorsDue(tx, { workspaceId: wsPausedOnly.id })).has_due, false);
 

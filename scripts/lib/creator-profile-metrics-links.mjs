@@ -74,28 +74,34 @@ export async function autoLinkSerpCreatorsToFoldersBatch(sql, activeRows = []) {
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
 
   const linked = await sql`
-    WITH incoming AS (
+    WITH incoming AS MATERIALIZED (
       SELECT u.competitor_id, u.username
       FROM jsonb_to_recordset(${jsonbParam(sql, cleanRows)}) AS u(competitor_id int, username text)
+    ),
+    matched_pins AS (
+      SELECT inc.competitor_id, inc.username, ump.pin_id
+      FROM incoming inc
+      JOIN universal_master_pins ump
+        ON LOWER(TRIM(BOTH FROM REPLACE((COALESCE(ump.creator_username, ''::character varying))::text, '@'::text, ''::text))) = inc.username
+       AND ${livePinSql}
+      UNION ALL
+      SELECT inc.competitor_id, inc.username, ump.pin_id
+      FROM incoming inc
+      JOIN universal_master_pins ump
+        ON ump.metadata ? 'domain_official_user'
+       AND jsonb_typeof(ump.metadata->'domain_official_user') = 'object'
+       AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.metadata->'domain_official_user'->>'username', ''), '@', ''))) = inc.username
+       AND ${livePinSql}
     ),
     serp_matches AS (
       SELECT DISTINCT
         kfi.folder_id,
         kf.workspace_id,
         kf.name AS folder_name,
-        inc.competitor_id
-      FROM incoming inc
-      JOIN universal_master_pins ump
-        ON ${livePinSql}
-       AND (
-         LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, '')::text, '@', ''))) = inc.username
-         OR (
-           jsonb_typeof(ump.metadata->'domain_official_user') = 'object'
-           AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.metadata->'domain_official_user'->>'username', ''), '@', ''))) = inc.username
-         )
-       )
+        mp.competitor_id
+      FROM matched_pins mp
       JOIN keyword_serp_positions ksp
-        ON ksp.pin_id = ump.pin_id
+        ON ksp.pin_id = mp.pin_id
        AND ksp.is_displaced IS FALSE
        AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
       JOIN keyword_folder_items kfi
@@ -122,7 +128,7 @@ export async function autoLinkSerpCreatorsToFoldersBatch(sql, activeRows = []) {
           jsonb_typeof(kf.metadata->'dismissed_creators') = 'array'
           AND EXISTS (
             SELECT 1 FROM jsonb_array_elements_text(kf.metadata->'dismissed_creators') AS fd(handle)
-            WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(fd.handle, ''), '@', ''))) = inc.username
+            WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(fd.handle, ''), '@', ''))) = mp.username
           ),
           FALSE
         )
@@ -130,7 +136,7 @@ export async function autoLinkSerpCreatorsToFoldersBatch(sql, activeRows = []) {
           jsonb_typeof(ws.extraction_targets->'dismissed_creator_handles') = 'array'
           AND EXISTS (
             SELECT 1 FROM jsonb_array_elements_text(ws.extraction_targets->'dismissed_creator_handles') AS wd(handle)
-            WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(wd.handle, ''), '@', ''))) = inc.username
+            WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(wd.handle, ''), '@', ''))) = mp.username
           ),
           FALSE
         )

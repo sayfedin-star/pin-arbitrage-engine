@@ -3,7 +3,8 @@
  *
  * Streaming Chunked PostgreSQL SSOT Flush Engine (`< 310 LOC`):
  * - Processes enriched pins in independent 500-pin transactions (eliminating monolithic 65s lock/timeout rollbacks)
- * - Fetches 16-day `pins_daily_metrics` snapshots per chunk to compute authentic rolling deltas/velocity
+ * - Delegates 24h velocity/delta math strictly to `ingestPinsBatch` SQL LATERALs (0 duplicate 16-day JS SELECTs)
+ *   and 5d/7d/10d/15d rolling gains to Stage 2 `refreshRollingWindowGainsBatch`
  * - Preserves continuous `vacuum_opportunity_score` (never clobbering with crude tier constants)
  * - Stamps `workspace_newborn_pins.last_polled_at = NOW()` for all live-scraped non-dismissed Newborn pins
  */
@@ -11,14 +12,10 @@
 import {
   withDbRetry,
   runInTx,
-  jsonbParam,
-  isTransientPgConnectionError,
-  isStatementTimeoutError
+  jsonbParam
 } from '../../src/db/client.mjs';
-import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
 import { tombstoneMasterPins } from '../../src/modules/pins/tombstone.mjs';
-import { calculateRollingGainsFromSnapshots } from '../../src/lib/math-rolling-gains.mjs';
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
   sanitizeVisualAnnotations
@@ -211,7 +208,7 @@ async function stampDeletedPinsTx(tx, deletedSlice) {
   return res.pinIds.length;
 }
 
-async function flushSingleChunk(activeSql, batchEntries, { kw, signal, todayUtcIso, workspaceId }) {
+async function flushSingleChunk(activeSql, batchEntries, { kw, signal, workspaceId }) {
   let timedOut = false;
   let timerId;
 
@@ -229,104 +226,23 @@ async function flushSingleChunk(activeSql, batchEntries, { kw, signal, todayUtcI
     const activeSlice = activeEntries.map((e) => e.pin);
 
     if (activeSlice.length > 0) {
-      const pinIds = Array.from(new Set(activeSlice.map((sp) => String(sp.pin_id)))).sort((a, b) => a.localeCompare(b));
-      let snapshots = [];
-      let snapQueryFailed = false;
-      try {
-        const chunkSnaps = await activeSql`
-          SELECT pin_id, recorded_date AS snapshot_date, save_count, repin_count, daily_save_velocity, daily_repin_velocity, is_hydrated
-          FROM pins_daily_metrics
-          WHERE pin_id = ANY(${pinIds}::text[])
-            AND recorded_date >= ((NOW() AT TIME ZONE 'UTC')::date - INTERVAL '16 days')::date
-          ORDER BY recorded_date DESC;
-        `;
-        if (Array.isArray(chunkSnaps)) snapshots = chunkSnaps;
-      } catch (snapErr) {
-        if (isFatalPgSqlError(snapErr) || isTransientPgConnectionError(snapErr) || isStatementTimeoutError(snapErr) || timedOut || signal?.aborted) {
-          throw snapErr;
-        }
-        snapQueryFailed = true;
-        console.warn(`    [Unified DB] Snapshots query warning: ${snapErr.message}`);
-      }
-
-      const pinSnapshotsMap = new Map();
-      for (const snap of snapshots) {
-        if (!snap?.pin_id) continue;
-        if (!pinSnapshotsMap.has(snap.pin_id)) pinSnapshotsMap.set(snap.pin_id, []);
-        pinSnapshotsMap.get(snap.pin_id).push(snap);
-      }
-
+      // 24h velocity & deltas are computed authoritatively inside `ingestPinsBatch` SQL LATERALs;
+      // 5d/7d/10d/15d rolling gains are computed in Stage 2 `refreshRollingWindowGainsBatch` (0 duplicate 16d JS SELECTs).
       for (const sp of activeSlice) {
         sp.visual_annotations = sanitizeVisualAnnotations(sp.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
-
-        if (sp.was_live_scraped === false || sp.from_hydration_cache === true) {
-          sp.daily_save_velocity = null;
-          sp.daily_repin_velocity = null;
-          sp.delta_saves_24h = null;
-          sp.delta_repins_24h = null;
-          sp.gains_5d = null;
-          sp.gains_7d = null;
-          sp.gains_10d = null;
-          sp.gains_15d = null;
-        } else {
-          const allSnaps = pinSnapshotsMap.get(String(sp.pin_id)) || [];
-          const priorDaySnaps = [];
-          let todayPrevSnap = null;
-          for (const snap of allSnaps) {
-            const snapIso = snap?.snapshot_date
-              ? (snap.snapshot_date instanceof Date ? snap.snapshot_date.toISOString().slice(0, 10) : String(snap.snapshot_date).slice(0, 10))
-              : null;
-            if (snapIso === todayUtcIso) {
-              if (!todayPrevSnap) todayPrevSnap = snap;
-            } else if (snapIso && snapIso < todayUtcIso) {
-              priorDaySnaps.push(snap);
-            }
-          }
-
-          if (sp.save_count != null) {
-            const currentSnap = {
-              snapshot_date: todayUtcIso,
-              save_count: Number(sp.save_count),
-              repin_count: sp.repin_count != null ? Number(sp.repin_count) : null,
-              is_hydrated: true,
-              created_at_pinterest: sp.created_at_pinterest || null
-            };
-            const gains = calculateRollingGainsFromSnapshots([currentSnap, ...priorDaySnaps]);
-            if (priorDaySnaps.length > 0 && gains.daily_save_velocity != null) {
-              sp.daily_save_velocity = Number(gains.daily_save_velocity);
-              sp.delta_saves_24h = gains.delta_saves_24h != null ? Math.round(Number(gains.delta_saves_24h)) : null;
-              sp.delta_repins_24h = gains.delta_repins_24h != null ? Math.round(Number(gains.delta_repins_24h)) : null;
-              sp.daily_repin_velocity = gains.daily_repin_velocity ?? gains.delta_repins_24h ?? null;
-            } else if (todayPrevSnap) {
-              sp.daily_save_velocity = null;
-              sp.delta_saves_24h = null;
-              sp.delta_repins_24h = null;
-              sp.daily_repin_velocity = null;
-            } else if (priorDaySnaps.length === 0 && !snapQueryFailed) {
-              sp.daily_save_velocity = gains.daily_save_velocity ?? null;
-              sp.delta_saves_24h = gains.delta_saves_24h != null ? Math.round(Number(gains.delta_saves_24h)) : null;
-              sp.delta_repins_24h = null;
-              sp.daily_repin_velocity = null;
-            }
-            sp.gains_5d = gains.gains_5d;
-            sp.gains_7d = gains.gains_7d;
-            sp.gains_10d = gains.gains_10d;
-            sp.gains_15d = gains.gains_15d;
-          } else {
-            sp.save_count = null;
-            sp.repin_count = sp.repin_count != null ? Number(sp.repin_count) : null;
-            sp.daily_save_velocity = null;
-            sp.daily_repin_velocity = null;
-            sp.delta_saves_24h = null;
-            sp.delta_repins_24h = null;
-            sp.gains_5d = null;
-            sp.gains_7d = null;
-            sp.gains_10d = null;
-            sp.gains_15d = null;
-            sp.is_hydrated = false;
-          }
+        sp.daily_save_velocity = null;
+        sp.daily_repin_velocity = null;
+        sp.delta_saves_24h = null;
+        sp.delta_repins_24h = null;
+        sp.gains_5d = null;
+        sp.gains_7d = null;
+        sp.gains_10d = null;
+        sp.gains_15d = null;
+        if (sp.was_live_scraped !== false && sp.from_hydration_cache !== true && sp.save_count == null) {
+          sp.save_count = null;
+          sp.repin_count = sp.repin_count != null ? Number(sp.repin_count) : null;
+          sp.is_hydrated = false;
         }
-
         const rawMeta = (sp.extra_meta && typeof sp.extra_meta === 'object') ? sp.extra_meta : (sp.metadata || {});
         sp.metadata = sanitizePinMeta(buildRichPinMetadataPayload(sp, rawMeta));
       }
@@ -383,7 +299,6 @@ export async function flushToUnifiedPostgres(enrichedPins, kw = null, signal = n
   const groupedEntries = groupEnrichedPinsForFlush(enrichedPins, kw);
   if (groupedEntries.length === 0) return 0;
   const chunkSize = Math.max(50, Math.min(500, Number(options?.chunkSize) || DEFAULT_FLUSH_CHUNK_SIZE));
-  const todayUtcIso = options?.todayUtcIso || new Date().toISOString().slice(0, 10);
   const workspaceId = options?.workspaceId ?? kw?.workspace_id ?? null;
 
   let chunksCommitted = 0;
@@ -393,7 +308,7 @@ export async function flushToUnifiedPostgres(enrichedPins, kw = null, signal = n
         throw new Error('Unified Postgres streaming flush aborted by signal');
       }
       const batchEntries = groupedEntries.slice(i, i + chunkSize);
-      await flushSingleChunk(activeSql, batchEntries, { kw, signal, todayUtcIso, workspaceId });
+      await flushSingleChunk(activeSql, batchEntries, { kw, signal, workspaceId });
       chunksCommitted++;
     }
     return chunksCommitted;

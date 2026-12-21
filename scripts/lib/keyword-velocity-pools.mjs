@@ -7,7 +7,6 @@
 
 import crypto from 'node:crypto';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
-import { sleep } from '../../src/core/pinterest/index.mjs';
 import {
   activeVelocityCampaignFilterSql,
   shardModSql,
@@ -16,26 +15,24 @@ import {
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import { crawlKeywordSERP } from '../../src/modules/keywords/serp-crawler.mjs';
-import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
-import {
-  normalizeEmptyAnnotationRetryEnabled,
-  normalizeEmptyAnnotationRetryDays
-} from '../../src/modules/workspaces/settings-helpers.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { redactText } from '../../src/lib/ci-redaction.mjs';
-import { clampInt, toPositiveIntOrNull } from './fleet-matrix.mjs';
+import { clampInt, resolveFleetRunToken, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { runSettledFatalSafe } from './fleet-runner.mjs';
-import { buildUnifiedSyncList } from './keyword-velocity-guard.mjs';
-import { inspectPinsConcurrently } from './keyword-velocity-inspect.mjs';
-import { flushToUnifiedPostgres } from './keyword-velocity-flush.mjs';
 import { runStage1ExpansionSlice } from './keyword-fleet-expansion.mjs';
 import { fetchIntakeCapsuleModeByKeywordId } from './keyword-fleet-dispatch-config.mjs';
 import {
   classifyFatalSerpSqlError,
   createPhase1AShardContextCache,
-  stampPhase1ABarrierToken,
+  releaseKeywordCrawlLease,
   runPhase1ASerpHarvestForKeyword
 } from './keyword-velocity-db.mjs';
+import {
+  PHASE1B_SOFT_WALL_CLOCK_MS,
+  inspectAndFlushVelocitySlice
+} from './keyword-velocity-phase1b.mjs';
+
+export { PHASE1B_SOFT_WALL_CLOCK_MS, inspectAndFlushVelocitySlice };
 
 function normalizePoolShard({ workerIndex = 0, workerTotal = 20, folderId = null, workspaceId = null } = {}) {
   const wTotal = Math.max(1, Number(workerTotal) || 20);
@@ -241,10 +238,10 @@ export async function fetchFullSweepWatchlistBoardPinsForWorker(targetSql, opts 
 
 /**
  * Shared Phase 1A SERP harvest semaphore runner with fatal-SQL propagation
- * and guaranteed barrier token stamping across Modes A, B, and C.
+ * and guaranteed `workspace_keywords` lease release across Modes A, B, and C.
  */
 export async function runPhase1ASerpBatch(sql, keywordIds, {
-  concurrency = 2, runToken, cookie = null, explicitMaxSerpPins = null,
+  concurrency = 2, cookie = null, explicitMaxSerpPins = null,
   explicitFolderId = null, explicitWorkspaceId = null, intakeBatchId = null,
   redactCtx = {}, signal = null, logStartPerKeyword = false
 } = {}) {
@@ -261,7 +258,7 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
     await runSettledFatalSafe(
       keywordIds.map((kid) => sem.run(async () => {
         if (signal?.aborted) return;
-        const effectiveToken = crypto.randomUUID();
+        const effectiveToken = `${resolveFleetRunToken()}:${crypto.randomUUID()}`.slice(0, 128);
         let taskFatalErr = null;
         const kwCapsuleMode = capsuleModeByKwId.get(Number(kid)) || null;
         const crawlFn = kwCapsuleMode
@@ -296,13 +293,13 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
           }
         } finally {
           try {
-            await stampPhase1ABarrierToken(sql, kid, runToken, effectiveToken);
-          } catch (barrierErr) {
-            if (isFatalPgSqlError(barrierErr)) {
-              if (!fatalSerpDbErr) fatalSerpDbErr = barrierErr;
-              if (!taskFatalErr) taskFatalErr = barrierErr;
+            await releaseKeywordCrawlLease(sql, kid, effectiveToken, explicitWorkspaceId);
+          } catch (leaseErr) {
+            if (isFatalPgSqlError(leaseErr)) {
+              if (!fatalSerpDbErr) fatalSerpDbErr = leaseErr;
+              if (!taskFatalErr) taskFatalErr = leaseErr;
             } else {
-              console.warn(`  [!] [Phase 1A] Keyword ID ${kid} barrier token update failed: ${redactSecrets(redactText(barrierErr?.message || String(barrierErr)))}`);
+              console.warn(`  [!] [Phase 1A] Keyword ID ${kid} crawl lease release warning: ${redactSecrets(redactText(leaseErr?.message || String(leaseErr)))}`);
             }
           }
         }
@@ -329,45 +326,6 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
 }
 
 /**
- * Dynamically scales the Phase 1A barrier timeout between 150s and 900s based on total fleet keywords.
- */
-export function computePhase1ABarrierTimeoutMs(totalKeywords = 0) {
-  const count = Math.max(0, Number(totalKeywords) || 0);
-  return Math.max(150_000, Math.min(900_000, Math.ceil(count / 20) * 18_000));
-}
-
-/**
- * Shared Phase 1A distributed barrier polling loop (500ms fast-poll for first 10s, then 1000ms).
- */
-export async function pollPhase1ABarrier({ signal = null, checkPending, totalKeywords = 0, timeoutMs = null, logClear = true } = {}) {
-  const budgetMs = (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0)
-    ? timeoutMs
-    : computePhase1ABarrierTimeoutMs(totalKeywords);
-  const barrierStart = Date.now();
-  let lastPendingCount = null;
-  while (Date.now() - barrierStart < budgetMs && !signal?.aborted) {
-    const pollDelayMs = (Date.now() - barrierStart) < 10_000 ? 500 : 1000;
-    try {
-      const pendingCount = await checkPending();
-      lastPendingCount = pendingCount;
-      if (pendingCount === 0) {
-        if (logClear) console.log(`[Phase 1A] Barrier Sync cleared in ${((Date.now() - barrierStart) / 1000).toFixed(1)}s!`);
-        return true;
-      }
-      if (pendingCount > 0) console.log(`  [Phase 1A Sync] ${pendingCount} keyword(s) still harvesting SERP...`);
-    } catch (pollErr) {
-      if (isFatalPgSqlError(pollErr)) throw pollErr;
-      console.warn(`  [Phase 1A Sync] Transient barrier poll warning: ${redactSecrets(redactText(pollErr?.message || String(pollErr)))}`);
-    }
-    await sleep(pollDelayMs);
-  }
-  if (!signal?.aborted) {
-    console.warn(`[Phase 1A] Barrier Sync TIMED OUT after ${((Date.now() - barrierStart) / 1000).toFixed(1)}s (budget=${Math.round(budgetMs / 1000)}s, pending=${lastPendingCount ?? 'unknown'}); proceeding to Phase 1B with partial SERP state.`);
-  }
-  return false;
-}
-
-/**
  * Shared Stage-1 expansion runner with fatal-SQL rethrow and redacted warning handling.
  */
 export async function runStage1ExpansionSafe(sql, { runnerLabel, redactCtx = {}, ...expOpts }) {
@@ -380,35 +338,4 @@ export async function runStage1ExpansionSafe(sql, { runnerLabel, redactCtx = {},
     if (isFatalPgSqlError(expErr)) throw expErr;
     console.warn(`[Phase 1A-Exp] ${runnerLabel} expansion warning: ${redactSecrets(redactText(expErr?.message || String(expErr), redactCtx))}`);
   }
-}
-
-/**
- * Shared Phase 1B workspace settings lookup, concurrent pin inspection, and Unified PostgreSQL flush.
- */
-export async function inspectAndFlushVelocitySlice({
-  sql, pins, context, sliceLabel, workspaceId = null,
-  logPrefix = '[Velocity]', defaultKeywordId = null, signal = null
-}) {
-  const wsSettings = workspaceId
-    ? await getWorkspaceSettings(sql, workspaceId).catch((err) => {
-        if (isFatalPgSqlError(err)) throw err;
-        console.warn(`${logPrefix} Workspace ${workspaceId} settings lookup warning:`, redactSecrets(err?.message || String(err)));
-        return null;
-      })
-    : null;
-  const enrichedList = await inspectPinsConcurrently(pins, context, sliceLabel, {
-    signal,
-    emptyAnnotationRetryEnabled: normalizeEmptyAnnotationRetryEnabled(wsSettings?.empty_annotation_retry_enabled, true),
-    emptyAnnotationRetryDays: normalizeEmptyAnnotationRetryDays(wsSettings?.empty_annotation_retry_days, 7)
-  });
-  const unifiedDbSynced = await flushToUnifiedPostgres(
-    buildUnifiedSyncList(pins, enrichedList, defaultKeywordId),
-    context,
-    signal,
-    { sql, workspaceId }
-  );
-  const cachedCount = enrichedList.filter((p) => p.from_hydration_cache).length;
-  const fetchedCount = enrichedList.filter((p) => !p.from_hydration_cache).length;
-  const deadCount = enrichedList.filter((p) => p.is_deleted).length;
-  return { enrichedList, unifiedDbSynced, cachedCount, fetchedCount, deadCount };
 }

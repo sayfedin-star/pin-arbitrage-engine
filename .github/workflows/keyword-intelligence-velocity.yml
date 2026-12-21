@@ -37,10 +37,10 @@ on:
         type: string
         default: ''
       force_refresh:
-        description: 'Bypass 10-minute Pidgets dedup window on manual dispatch (default: true)'
+        description: 'Bypass same-day UTC hydration skip and 10-minute Pidgets dedup window (default: false)'
         required: false
         type: boolean
-        default: true
+        default: false
       force_deep_refresh:
         description: 'Force Stage 2 deep structural PinResource/SSR re-extraction for all pins (default: false)'
         required: false
@@ -53,7 +53,7 @@ on:
         default: 'all'
 
 concurrency:
-  group: keyword-intelligence-${{ github.workflow }}-${{ github.ref }}-${{ inputs.folder_id != '' && format('folder-{0}', inputs.folder_id) || (inputs.intake_batch_id != '' && format('batch-{0}', inputs.intake_batch_id) || (inputs.target_keyword != '' && format('targeted-ws-{0}', inputs.workspace_id || 'all') || (github.event_name == 'schedule' && 'cron' || 'dispatch-all'))) }}
+  group: keyword-intelligence-${{ github.workflow }}-${{ github.ref }}-${{ inputs.folder_id != '' && format('folder-{0}', inputs.folder_id) || (inputs.intake_batch_id != '' && format('batch-{0}', inputs.intake_batch_id) || (inputs.target_keyword != '' && format('targeted-ws-{0}', inputs.workspace_id || 'all') || ((inputs.workspace_id != '' && inputs.workspace_id != 'all') && format('ws-{0}', inputs.workspace_id) || 'global-all'))) }}
   cancel-in-progress: false
 
 permissions:
@@ -74,8 +74,12 @@ jobs:
     timeout-minutes: 30
     outputs:
       matrix_tasks: ${{ steps.dispatcher.outputs.matrix_tasks }}
+      phase1a_matrix_tasks: ${{ steps.dispatcher.outputs.phase1a_matrix_tasks }}
+      phase1a_task_count: ${{ steps.dispatcher.outputs.phase1a_task_count }}
+      phase1b_task_count: ${{ steps.dispatcher.outputs.phase1b_task_count }}
       mode: ${{ steps.dispatcher.outputs.mode }}
       task_count: ${{ steps.dispatcher.outputs.task_count }}
+      manifest_key: ${{ steps.dispatcher.outputs.manifest_key }}
     steps:
       - name: 1. Checkout repository
         uses: actions/checkout@v5
@@ -128,14 +132,115 @@ jobs:
           node scripts/keyword-fleet.mjs --stage=dispatch
 
   # ============================================================================
-  # STAGE 1: Concurrent Distributed Fleet Matrix (1..20 Dynamic Workers)
+  # STAGE 1A: Zone-A SERP Harvest & Keyword Expansion (Sole Cookie-Armed Job)
   # ============================================================================
-  crawl-fleet:
-    name: Fleet Worker · ${{ matrix.display_label }}
+  phase1a-serp:
+    name: Phase 1A SERP · ${{ matrix.display_label }}
     needs: [dispatch]
-    if: needs.dispatch.outputs.task_count != '0'
+    if: needs.dispatch.outputs.phase1a_task_count != '0'
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        include: ${{ fromJson(needs.dispatch.outputs.phase1a_matrix_tasks) }}
+
+    steps:
+      - name: 1. Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - name: 2. Setup Node.js 22 & restore dependencies
+        uses: ./.github/actions/setup-pae-node
+        with:
+          omit-dev: 'true'
+
+      - name: 3. Runner Egress IP Diagnostics
+        run: |
+          echo "=== Runner Egress IP ==="
+          curl -s --max-time 3 https://api.ipify.org || echo "ip-diagnostics unavailable (non-fatal)"
+          echo ""
+          echo "========================"
+
+      - name: 4b. Setup Database Bridge
+        uses: ./.github/actions/setup-db-bridge
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        with:
+          instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
+          machine-id: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
+          db-hostname: ${{ vars.DB_HOSTNAME || '' }}
+          cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          skip-wakeup: 'true'
+          shard-index: ${{ strategy.job-index }}
+
+      - name: 5. Execute Phase 1A SERP & Expansion Worker
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
+          COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
+          FLEET_PHASE: 'phase1a'
+          MANIFEST_KEY: ${{ needs.dispatch.outputs.manifest_key }}
+          WORKSPACE_ID: ${{ matrix.workspace_id || inputs.workspace_id || 'all' }}
+          MODE: ${{ matrix.mode }}
+          COMPACT_MATRIX: ${{ matrix.compact_matrix && 'true' || 'false' }}
+          SCOPED_KEYWORDS: ${{ matrix.scoped_keywords && 'true' || 'false' }}
+          SCOPED_KEYWORD_IDS: ${{ matrix.scoped_keyword_ids || '' }}
+          KEYWORD_ID: ${{ matrix.keyword_id }}
+          KEYWORD_IDS: ${{ matrix.keyword_ids || '' }}
+          SERP_KEYWORD_IDS: ${{ matrix.serp_keyword_ids || '' }}
+          ALL_KEYWORD_IDS: ${{ matrix.all_keyword_ids || '' }}
+          VELOCITY_KEYWORD_IDS: ${{ matrix.velocity_keyword_ids || '' }}
+          ALL_SERP_KEYWORD_IDS: ${{ matrix.all_serp_keyword_ids || '' }}
+          RUN_KEYWORD_EXPANSION: ${{ matrix.run_expansion && 'true' || 'false' }}
+          EXPANSION_KEYWORD_IDS: ${{ matrix.expansion_keyword_ids || '' }}
+          EXPANSION_COUNTRY: ${{ matrix.expansion_country || 'US' }}
+          FOLDER_ID: ${{ matrix.folder_id }}
+          WORKER_INDEX: ${{ matrix.worker_index }}
+          WORKER_TOTAL: ${{ matrix.worker_total }}
+          INTAKE_BATCH_ID: ${{ matrix.intake_batch_id || inputs.intake_batch_id || '' }}
+          MAX_SERP_PINS: ${{ matrix.max_serp_pins }}
+          MAX_CATALOG_INSPECT: ${{ matrix.max_catalog_inspect }}
+          ENABLE_SERP_HARVEST: ${{ matrix.enable_serp_harvest }}
+          FORCE_REFRESH: ${{ inputs.force_refresh && 'true' || 'false' }}
+          FORCE_DEEP_REFRESH: ${{ inputs.force_deep_refresh && 'true' || 'false' }}
+          CONCURRENCY: '12'
+          SLEEP_MS_MIN: '300'
+          SLEEP_MS_MAX: '600'
+          BATCH_SIZE: '250'
+        run: |
+          TARGET_KEYWORD=""
+          if [ "${SCOPED_KEYWORDS}" = "true" ]; then
+            TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+            if [ -n "$TARGET_KEYWORD" ]; then
+              printf '::add-mask::%s\n' "$TARGET_KEYWORD"
+              IFS=',' read -ra _KW_PARTS <<< "$TARGET_KEYWORD"
+              for _kw in "${_KW_PARTS[@]}"; do
+                _kw_trim="${_kw#"${_kw%%[![:space:]]*}"}"
+                _kw_trim="${_kw_trim%"${_kw_trim##*[![:space:]]}"}"
+                if [ -n "$_kw_trim" ]; then
+                  printf '::add-mask::%s\n' "$_kw_trim"
+                fi
+              done
+            fi
+          fi
+          export TARGET_KEYWORD
+          node scripts/keyword-velocity-crawler.mjs
+
+  # ============================================================================
+  # STAGE 1B: 100% Zero-Cookie Velocity Hydration & Metrics Fleet (80m soft cap)
+  # ============================================================================
+  phase1b-velocity:
+    name: Phase 1B Velocity · ${{ matrix.display_label }}
+    needs: [dispatch, phase1a-serp]
+    if: always() && !cancelled() && needs.dispatch.result == 'success' && needs.dispatch.outputs.phase1b_task_count != '0' && needs.phase1a-serp.result != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       max-parallel: 20
@@ -175,34 +280,35 @@ jobs:
           skip-wakeup: 'true'
           shard-index: ${{ strategy.job-index }}
 
-      - name: 5. Execute Fleet Worker
+      - name: 5. Execute Phase 1B Zero-Cookie Velocity Worker
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
-          COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
+          FLEET_PHASE: 'phase1b'
+          MANIFEST_KEY: ${{ needs.dispatch.outputs.manifest_key }}
           WORKSPACE_ID: ${{ matrix.workspace_id || inputs.workspace_id || 'all' }}
           MODE: ${{ matrix.mode }}
           COMPACT_MATRIX: ${{ matrix.compact_matrix && 'true' || 'false' }}
           SCOPED_KEYWORDS: ${{ matrix.scoped_keywords && 'true' || 'false' }}
           SCOPED_KEYWORD_IDS: ${{ matrix.scoped_keyword_ids || '' }}
           KEYWORD_ID: ${{ matrix.keyword_id }}
-          KEYWORD_IDS: ${{ matrix.keyword_ids || '' }}
-          SERP_KEYWORD_IDS: ${{ matrix.serp_keyword_ids || '' }}
+          KEYWORD_IDS: ''
+          SERP_KEYWORD_IDS: ''
           ALL_KEYWORD_IDS: ${{ matrix.all_keyword_ids || '' }}
           VELOCITY_KEYWORD_IDS: ${{ matrix.velocity_keyword_ids || '' }}
-          ALL_SERP_KEYWORD_IDS: ${{ matrix.all_serp_keyword_ids || '' }}
-          RUN_KEYWORD_EXPANSION: ${{ matrix.run_expansion && 'true' || 'false' }}
-          EXPANSION_KEYWORD_IDS: ${{ matrix.expansion_keyword_ids || '' }}
-          EXPANSION_COUNTRY: ${{ matrix.expansion_country || 'US' }}
+          ALL_SERP_KEYWORD_IDS: ''
+          RUN_KEYWORD_EXPANSION: 'false'
+          EXPANSION_KEYWORD_IDS: ''
+          EXPANSION_COUNTRY: 'US'
           FOLDER_ID: ${{ matrix.folder_id }}
           WORKER_INDEX: ${{ matrix.worker_index }}
           WORKER_TOTAL: ${{ matrix.worker_total }}
           INTAKE_BATCH_ID: ${{ matrix.intake_batch_id || inputs.intake_batch_id || '' }}
           MAX_SERP_PINS: ${{ matrix.max_serp_pins }}
           MAX_CATALOG_INSPECT: ${{ matrix.max_catalog_inspect }}
-          ENABLE_SERP_HARVEST: ${{ matrix.enable_serp_harvest }}
-          FORCE_REFRESH: ${{ github.event_name == 'workflow_dispatch' && (inputs.force_refresh != false && 'true' || 'false') || 'false' }}
+          ENABLE_SERP_HARVEST: 'false'
+          FORCE_REFRESH: ${{ inputs.force_refresh && 'true' || 'false' }}
           FORCE_DEEP_REFRESH: ${{ inputs.force_deep_refresh && 'true' || 'false' }}
+          SOFT_WALL_CLOCK_MS: '4800000'
           CONCURRENCY: '12'
           SLEEP_MS_MIN: '300'
           SLEEP_MS_MAX: '600'
@@ -231,7 +337,7 @@ jobs:
   # ============================================================================
   consolidate:
     name: Stage 2 - Telemetry & Visual Crossover Consolidation
-    needs: [dispatch, crawl-fleet]
+    needs: [dispatch, phase1a-serp, phase1b-velocity]
     if: always() && !cancelled() && needs.dispatch.result == 'success' && (needs.dispatch.outputs.task_count != '0' || inputs.intake_batch_id != '' || github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == ''))
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -263,14 +369,20 @@ jobs:
           skip-wakeup: 'true'
 
       - name: 4. Execute Consolidation & Report Engine
+        id: consolidate
         if: always() && !cancelled() && needs.dispatch.outputs.task_count != '0'
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+          MANIFEST_KEY: ${{ needs.dispatch.outputs.manifest_key }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           MODE: ${{ needs.dispatch.outputs.mode }}
           FOLDER_ID: ${{ inputs.folder_id }}
           INTAKE_BATCH_ID: ${{ inputs.intake_batch_id || '' }}
-          STAGE1_RESULT: ${{ needs.crawl-fleet.result }}
+          STAGE1A_RESULT: ${{ needs.phase1a-serp.result }}
+          STAGE1B_RESULT: ${{ needs.phase1b-velocity.result }}
+          STAGE1_RESULT: ${{ (needs.phase1a-serp.result == 'failure' || needs.phase1b-velocity.result == 'failure') && 'failure' || ((needs.phase1a-serp.result == 'cancelled' || needs.phase1b-velocity.result == 'cancelled') && 'cancelled' || 'success') }}
         run: |
           TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
           if [ -n "$TARGET_KEYWORD" ]; then
@@ -285,7 +397,8 @@ jobs:
         with:
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           api-secret-key: ${{ secrets.API_SECRET_KEY }}
-          endpoint: '/api/cache/post-crawl-fanout'
+          endpoint: ${{ github.event_name == 'schedule' && '/api/cache/invalidate' || '/api/cache/post-crawl-fanout' }}
+          event: ${{ github.event_name == 'schedule' && 'daily_pulse_schedule' || '' }}
           source: 'keyword_intelligence_velocity'
           workspace-id: ${{ inputs.workspace_id || 'all' }}
           folder-id: ${{ inputs.folder_id || '' }}
@@ -295,7 +408,7 @@ jobs:
           label: 'VPS post-crawl fan-out'
 
       - name: 8. Trigger Server-Authenticated Due Newborn Re-Hunts
-        if: always() && !cancelled() && (github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == '' && inputs.intake_batch_id == ''))
+        if: always() && !cancelled() && steps.consolidate.outputs.resume_dispatched != 'true' && (github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == '' && inputs.intake_batch_id == ''))
         uses: ./.github/actions/notify-fanout
         with:
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
@@ -309,7 +422,7 @@ jobs:
           label: 'Server-authenticated Newborn re-hunt trigger'
 
       - name: 9. Trigger Server-Authenticated Watchlist Pins Related Extraction
-        if: always() && !cancelled() && (github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == '' && inputs.intake_batch_id == ''))
+        if: always() && !cancelled() && steps.consolidate.outputs.resume_dispatched != 'true' && (github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == '' && inputs.intake_batch_id == ''))
         uses: ./.github/actions/notify-fanout
         with:
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
@@ -323,7 +436,7 @@ jobs:
           label: 'Server-authenticated Watchlist Pins related trigger'
 
       - name: 10. Fail if Stage 1 Fleet Crawl Failed
-        if: always() && !cancelled() && needs.crawl-fleet.result != 'success' && needs.crawl-fleet.result != 'skipped'
+        if: always() && !cancelled() && ((needs.phase1a-serp.result != 'success' && needs.phase1a-serp.result != 'skipped') || (needs.phase1b-velocity.result != 'success' && needs.phase1b-velocity.result != 'skipped'))
         run: |
-          echo "❌ Stage 1 crawl-fleet ended with status: ${{ needs.crawl-fleet.result }}"
+          echo "❌ Stage 1 ended with phase1a-serp=${{ needs.phase1a-serp.result }}, phase1b-velocity=${{ needs.phase1b-velocity.result }}"
           exit 1

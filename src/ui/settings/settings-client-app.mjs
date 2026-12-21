@@ -10,6 +10,7 @@ import {
   getSettingsClientFormHelpersJs
 } from './settings-client-helpers.mjs';
 import { getSettingsCookiePoolClientMembersJs } from './settings-cookie-pool.mjs';
+import { getSettingsStorageClientMembersJs } from './settings-storage-client.mjs';
 
 export function getSettingsClientAppJs() {
   return `
@@ -62,6 +63,7 @@ ${getSettingsClientConstantsAndDefaultsJs()}
     isSwitchingWorkspace: false,
 ${getSettingsClientFormHelpersJs()},
 ${getSettingsCookiePoolClientMembersJs()},
+${getSettingsStorageClientMembersJs()},
 
     async init() {
       const shell = typeof window !== 'undefined' && window.PAE && typeof window.PAE.readStudioShellState === 'function'
@@ -75,6 +77,7 @@ ${getSettingsCookiePoolClientMembersJs()},
       } catch (_) {}
 
       await this.loadAll(false);
+      await this.loadStorageTelemetry({ syncSettings: true });
       this._refreshIcons();
     },
 
@@ -149,7 +152,8 @@ ${getSettingsCookiePoolClientMembersJs()},
           settingsPromise,
           cookiePromise,
           this._loadWorkspacesSlice(forceRefresh),
-          this.loadCookiePool()
+          this.loadCookiePool(),
+          ...(forceRefresh ? [this.loadStorageTelemetry()] : [])
         ]);
 
         if (!settingsRes.ok) throw new Error(settingsRes.error || 'Failed to load workspace settings');
@@ -179,6 +183,9 @@ ${getSettingsCookiePoolClientMembersJs()},
       try {
         this.form.default_serp_top_n = Number(this.form.default_serp_top_n);
         this.form.auth_max_concurrent_shards_per_cookie = Number(this.form.auth_max_concurrent_shards_per_cookie);
+        this.form.newborn_max_daily_campaigns = Number(this.form.newborn_max_daily_campaigns);
+        this.form.retention_enabled = Boolean(this.form.retention_enabled);
+        this.form.retention_days = Number(this.form.retention_days);
         this.form.default_capsule_mode = this.defaultCapsuleMode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
         const res = await reqJson('/api/workspaces/settings', { method: 'PATCH', json: this.form });
         if (!res.ok) throw new Error(res.error || 'Failed to save workspace settings');

@@ -16,7 +16,7 @@ import { slugifyInterestTerm, interestSlugPgExprSql } from '../../../src/domain/
 import { PAE_SHELL_TEXT } from '../../../src/ui/shell-asset.mjs';
 import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from '../../../src/modules/fanout/fanout-due-probes.mjs';
 import { isTaxonomyCandidateDue } from '../../../src/modules/fanout/taxonomy-due-policy.mjs';
-import { countDueCreatorMetricsTargets } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
+import { collectDueCreatorMetricsUsernames } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
 import { collectShardedGlobalDueTerms } from '../../../scripts/lib/taxonomy-harvester-queries.mjs';
 import { queryScopedTaxonomyUniverse } from '../../../src/modules/keywords/scoped-taxonomy-sql.mjs';
 import { indexAndMineScopedPins } from '../../../src/modules/keywords/scoped-taxonomy-apriori.mjs';
@@ -248,7 +248,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     await tx`INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, is_active) VALUES (${fG.id}, ${wsG.id}, ${cpIn.id}, FALSE);`;
     await tx`INSERT INTO public.universal_master_pins (pin_id, title, creator_username, is_hydrated) VALUES ('996299900000000001', 'Paused Watch Pin', 'paused_watch_pin_cr', TRUE);`;
     await tx`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key, is_paused) VALUES (${wsG.id}, 'pin', '996299900000000001', TRUE);`;
-    assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: wsG.id })).has_due, await countDueCreatorMetricsTargets(tx, { workspaceId: wsG.id })], [false, 0]);
+    assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: wsG.id })).has_due, (await collectDueCreatorMetricsUsernames(tx, { workspaceId: wsG.id })).length], [false, 0]);
   });
 
   // 3. 2,500 due domains across 4 shards + all 12 tricky domain vectors -> postProbeDue === 0 in 1 pass

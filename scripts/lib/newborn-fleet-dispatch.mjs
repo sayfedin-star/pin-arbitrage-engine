@@ -22,6 +22,7 @@ import {
   DEFAULT_FLEET_WORKER_TOTAL,
   parseOptionalWorkspaceId
 } from './fleet-runner.mjs';
+import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
 import { isCiRedactionEnabled } from '../../src/lib/ci-redaction.mjs';
 import {
   resolveActiveWorkspaceIds,
@@ -39,31 +40,15 @@ export {
   isNewbornCampaignBlocked
 };
 
-const TERMINAL_RUN_STATUSES = new Set([
-  'completed',
-  'partial',
-  'partial_rate_limited',
-  'cancelled',
-  'failed'
-]);
+const TERMINAL_RUN_STATUSES = new Set(['completed', 'partial', 'partial_rate_limited', 'cancelled', 'failed']);
 
 async function loadWorkspaceSettingsBundleMap(sql, workspaceIds = [], env = process.env) {
   const bundlesByWid = new Map();
   for (const wid of workspaceIds) {
     const numWid = Number(wid);
-    const bundle = await getWorkspaceSettingsBundle(sql, numWid, {
-      includeNewborn: true,
-      includeCookieEnc: false,
-      env: env || {}
-    });
-    const newbornSettings = await getNewbornSettings(sql, {
-      workspaceId: numWid,
-      preloadedRow: bundle?.newbornSettings
-    });
-    bundlesByWid.set(numWid, {
-      wsSettings: bundle?.wsSettings || null,
-      newbornSettings
-    });
+    const bundle = await getWorkspaceSettingsBundle(sql, numWid, { includeNewborn: true, includeCookieEnc: false, env: env || {} });
+    const newbornSettings = await getNewbornSettings(sql, { workspaceId: numWid, preloadedRow: bundle?.newbornSettings });
+    bundlesByWid.set(numWid, { wsSettings: bundle?.wsSettings || null, newbornSettings });
   }
   return bundlesByWid;
 }
@@ -118,17 +103,19 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
       ? runRow.seed_queries
       : (parsedArgs.seedQueries || []));
   const snapshot = isPlainObject(runRow.config_snapshot) ? runRow.config_snapshot : {};
+  const runType = runRow.run_type || 'discovery';
+  const laneBudget = resolveFleetLaneBudget({ workflow: 'newborn', runType, keywordCount: selectedKw.length, env });
   const stage0Plan = await planAndPersistStage0WorkItems(sql, {
     runId: resolvedRunId,
     workspaceId: wid,
-    runType: runRow.run_type || 'discovery',
+    runType,
     keywords: selectedKw,
     seedBoards: Array.isArray(snapshot.seed_boards) ? snapshot.seed_boards : [],
     settingsOverrides: extractSettingsOverridesFromSnapshot(snapshot),
     workspaceSettings: wsSettings,
     country: snapshot.country || snapshot.discovery?.country || 'US',
     requestedShards: parsedArgs.shards || (Number(runRow.telemetry?.resume_attempt || 0) > 0 ? null : (runRow.shards_total ? Number(runRow.shards_total) : null)),
-    maxShards: DEFAULT_FLEET_WORKER_TOTAL,
+    maxShards: laneBudget.maxShards,
     env,
     nowMs
   });
@@ -223,13 +210,15 @@ async function dispatchScheduledWorkspaces({ sql, targetWorkspaceIds, parsedArgs
     return { matrixTasks: [], skipReason: lastWsSkip || 'schedule_not_due', primarySchedule, totalWatchlistCount: 0 };
   }
 
+  const laneBudget = resolveFleetLaneBudget({ workflow: 'newborn', runType: 'auto_cycle', env });
   const planned = dueWorkspaces.map((item) => {
-    const built = buildWorkspaceFleetTasks({ parsedArgs, wsSettings: item.wsSettings, ciRedact });
+    const built = buildWorkspaceFleetTasks({ parsedArgs, wsSettings: item.wsSettings, maxShards: laneBudget.maxShards, ciRedact });
     if (built.skipReason) lastWsSkip = built.skipReason;
     return { ...item, tasks: built.wsTasks };
   });
   const totalDesired = planned.reduce((sum, p) => sum + p.tasks.length, 0);
-  const shardBudgetCap = Math.max(DEFAULT_FLEET_WORKER_TOTAL, planned.filter((p) => p.tasks.length > 0).length);
+  const activeWsCount = planned.filter((p) => p.tasks.length > 0).length;
+  const shardBudgetCap = Math.min(DEFAULT_FLEET_WORKER_TOTAL, Math.max(laneBudget.maxShards, activeWsCount));
 
   if (totalDesired > shardBudgetCap) {
     const budgets = planned.map((p) => (p.tasks.length > 0 ? 1 : 0));

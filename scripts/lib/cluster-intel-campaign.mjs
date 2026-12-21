@@ -121,10 +121,10 @@ export async function pruneClusterArbitrageMetrics(dbSql, seedPinId, keepLimit =
  * Fetches due `cluster_seeds` (`last_crawled_at IS NULL` or older than `seed_dedup_days`) that still
  * have an active owning workspace across all 6 canonical ownership paths.
  */
-export async function fetchDueOwnedClusterSeeds(dbSql, { shardIdx = null, shardTotal = 20, limit = 100 } = {}) {
+export async function fetchDueOwnedClusterSeeds(dbSql, { shardIdx = null, shardTotal = 20, limit = 5000 } = {}) {
   if (!dbSql || typeof dbSql !== 'function') return [];
   const effectiveShardTot = Math.max(1, Number(shardTotal) || 20);
-  const safeLimit = clampInt(limit, 100, 1, 500);
+  const safeLimit = clampInt(limit, 5000, 1, 10000);
   const rows = await dbSql`
     SELECT cs.pin_id, cs.label, cs.is_competitor, cs.velocity, cs.last_crawled_at,
            owner_ws.workspace_id::int AS workspace_id,
@@ -187,9 +187,9 @@ export async function fetchDueOwnedClusterSeeds(dbSql, { shardIdx = null, shardT
  * Fetches owned `cluster_seeds` crawled since `runStartedAt` that already have `candidate_graph_nodes`
  * so Job 2 (`--job=enrich`) and Stage 2 (`--job=finalize`) process all seeds crawled in Job 1.
  */
-export async function fetchRecentlyCrawledOwnedSeeds(dbSql, { runStartedAt, limit = 200 } = {}) {
+export async function fetchRecentlyCrawledOwnedSeeds(dbSql, { runStartedAt, limit = 5000 } = {}) {
   if (!dbSql || typeof dbSql !== 'function' || !runStartedAt) return [];
-  const safeLimit = clampInt(limit, 200, 1, 500);
+  const safeLimit = clampInt(limit, 5000, 1, 10000);
   const rows = await dbSql`
     SELECT cs.pin_id, cs.label, cs.is_competitor, cs.velocity, cs.last_crawled_at,
       COALESCE(
@@ -222,11 +222,11 @@ export async function fetchRecentlyCrawledOwnedSeeds(dbSql, { runStartedAt, limi
  */
 export async function fetchQueuedCampaignPinGraphSeeds(
   dbSql,
-  { shardIdx = null, shardTotal = 20, limit = 100, pinIds = null, workspaceId = null, folderId = null, includeAllStatuses = false } = {}
+  { shardIdx = null, shardTotal = 20, limit = 5000, pinIds = null, workspaceId = null, folderId = null, includeAllStatuses = false } = {}
 ) {
   if (!dbSql || typeof dbSql !== 'function') return [];
   const effectiveShardTot = Math.max(1, Number(shardTotal) || 20);
-  const safeLimit = clampInt(limit, 100, 1, 500);
+  const safeLimit = clampInt(limit, 5000, 1, 10000);
   const cleanPinIds = Array.isArray(pinIds) && pinIds.length > 0
     ? Array.from(new Set(pinIds.map((id) => String(id || '').trim()).filter((id) => /^\d{10,30}$/.test(id))))
     : null;

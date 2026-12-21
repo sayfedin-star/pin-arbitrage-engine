@@ -1,6 +1,8 @@
 /**
- * Campaign Folders Client Mixin — Core Lifecycle, 1-Request Boot, Navigation & Actions (<= 430 LOC)
+ * Campaign Folders Client Mixin — Core Lifecycle, 1-Request Boot, Navigation & Actions (<= 418 LOC)
  */
+import { getFoldersHubControlMembers } from './folders-hub-controls.mjs';
+
 export function getFoldersClientCoreMembers() {
   return `
         ...window.PAE.createStudioBaseMethods({
@@ -34,6 +36,7 @@ export function getFoldersClientCoreMembers() {
         deleteModalFolderId: null,
         folderHubSearch: '',
         colorOptions: ['#0f172a', '#334155', '#475569', '#64748b', '#94a3b8', '#cbd5e1'],
+${getFoldersHubControlMembers()},
 
         async _apiJson(url, opts = {}) {
           if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.apiJson === 'function') {
@@ -63,11 +66,13 @@ export function getFoldersClientCoreMembers() {
           if (this.activeFolderId) {
             return Number(this.activeFolder?.header_counts?.keyword_count ?? this.activeFolder?.keyword_count ?? this.crossoverData?.summary?.total_keywords ?? 0);
           }
+          if (this.folderHubTotalKeywords !== null && this.folderHubTotalKeywords !== undefined) return Number(this.folderHubTotalKeywords);
           return (this.foldersList || []).reduce((acc, f) => acc + (Number(f.keyword_count) || 0), 0);
         },
 
         get filteredFoldersList() {
           const all = this.foldersList || [];
+          if (this._folderHubServerBacked) return all;
           const q = String(this.folderHubSearch || '').trim().toLowerCase();
           if (!q) return all;
           return all.filter((f) => {
@@ -229,14 +234,7 @@ export function getFoldersClientCoreMembers() {
           if (this.isDark) document.documentElement.classList.add('dark');
           else document.documentElement.classList.remove('dark');
 
-          if (!this.activeFolderId && typeof window !== 'undefined' && window.location?.search) {
-            try {
-              const urlParams = new URLSearchParams(window.location.search || '');
-              const hubQ = (urlParams.get('search') || urlParams.get('q') || '').trim();
-              if (hubQ) this.folderHubSearch = hubQ;
-            } catch (_) {}
-          }
-
+          this._initHubQueryFromUrl();
           this._hydrateFromBootstrapSync();
 
           if (this.activeFolderId) {
@@ -297,15 +295,17 @@ export function getFoldersClientCoreMembers() {
           const signal = controller ? controller.signal : undefined;
           this.foldersLoading = true;
           try {
-            const url = this.activeFolderId ? '/api/folders?lite=true' : '/api/folders';
+            const url = this.activeFolderId ? '/api/folders?lite=true' : this.buildHubFoldersUrl(forceRefresh === true);
             const res = await this._apiJson(url, signal ? { signal } : {});
             if (res.aborted || (signal && signal.aborted)) return;
             if (res.ok) {
-              this.foldersList = res.data.folders || [];
-              this._foldersListPartial = false;
               if (this.activeFolderId) {
+                this.foldersList = res.data.folders || [];
+                this._foldersListPartial = false;
                 const matched = this.foldersList.find((f) => String(f.id) === String(this.activeFolderId));
                 if (matched) this.activeFolder = this.activeFolder ? { ...matched, ...this.activeFolder } : matched;
+              } else {
+                this.applyHubFoldersResponse(res.data);
               }
             } else if (!this.activeFolder) {
               this.showToast('Failed to load campaigns', 'error');

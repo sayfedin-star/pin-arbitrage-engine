@@ -6,7 +6,11 @@
  * and `keyword_folders.metadata.dismissed_creators` management.
  */
 
-import { normalizePinterestUsername, SQL_BLOCKED_CREATOR_HANDLES } from '../../domain/normalizers.mjs';
+import {
+  normalizePinterestUsername,
+  RESERVED_PINTEREST_HANDLES,
+  SQL_BLOCKED_CREATOR_HANDLES
+} from '../../domain/normalizers.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
@@ -19,7 +23,9 @@ import {
 } from '../workspaces/workspace-velocity-sql.mjs';
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 
-export const BLOCKED_CREATOR_HANDLES = [...SQL_BLOCKED_CREATOR_HANDLES];
+export const BLOCKED_CREATOR_HANDLES = Object.freeze(
+  Array.from(new Set([...SQL_BLOCKED_CREATOR_HANDLES, ...RESERVED_PINTEREST_HANDLES]))
+);
 const VALID_CREATOR_SURFACES = new Set(['all', 'active_serp', 'displaced_vault', 'newborn', 'related', 'tracked']);
 
 export function normalizeCreatorSurfaceFilter(rawSurface) {

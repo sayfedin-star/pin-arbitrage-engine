@@ -17,6 +17,18 @@ const DEFAULT_WS_ID = 1;
 const parsePositiveInt = (val) => parseStrictPositiveInt(val, { allowLeadingZeros: true });
 const getContextWorkspaceId = () => parsePositiveInt(globalThis.__requestContextStorage?.getStore?.()?.workspaceId);
 const workspaceCacheRegistry = new Map();
+const FOLDER_STATS_DIRTY_SCOPES = new Set(['folders', 'newborn', 'domains', 'keywords', 'creators', 'watchlist', 'pins', 'taxonomy', 'pulse']);
+let folderSummaryDirtyHook = null;
+
+export function setFolderSummaryDirtyHook(fn) {
+  folderSummaryDirtyHook = typeof fn === 'function' ? fn : null;
+}
+
+function triggerFolderSummaryDirtyHook(wid, fids, sql = null) {
+  if (!folderSummaryDirtyHook) return;
+  const folderIds = fids && fids.size > 0 ? Array.from(fids) : null;
+  folderSummaryDirtyHook({ workspaceId: wid, folderIds, sql });
+}
 
 function hasEvictionMethod(inst) {
   return Boolean(inst && typeof inst === 'object' && (
@@ -255,7 +267,7 @@ function applyNarrowedEpochScopes(epochScopes, scopeSet, { fids, kids, pids }) {
  */
 export function invalidateWorkspaceCaches(
   workspaceId = null,
-  { folderId = null, folderIds = null, keywordId = null, keywordIds = null, pinId = null, pinIds = null, scopes = null } = {}
+  { folderId = null, folderIds = null, keywordId = null, keywordIds = null, pinId = null, pinIds = null, scopes = null, sql = null, skipFolderDirty = false } = {}
 ) {
   const wid = parsePositiveInt(workspaceId);
   const fids = collectNormalizedSet(folderId, folderIds, parsePositiveInt);
@@ -319,6 +331,9 @@ export function invalidateWorkspaceCaches(
     if (foldedScopes.length > 0) for (const entry of unmatchedEntries) entry.cache.syncReadEpochs?.(wid, foldedScopes);
   }
   if (wid !== null && globalEvictedScopes.size > 0) bumpWorkspaceScopeEpoch(null, globalEvictedScopes);
+  if (!skipFolderDirty && (!scopeSet || evicted.includes('foldersListCache') || (epochScopes && Array.from(epochScopes).some((s) => FOLDER_STATS_DIRTY_SCOPES.has(s))))) {
+    triggerFolderSummaryDirtyHook(wid, hasFids ? fids : null, sql);
+  }
 
   return { workspace_id: wid, global: wid === null, evicted_caches: evicted, expanded_scopes: epochScopes ? Array.from(epochScopes) : [] };
 }
@@ -375,6 +390,8 @@ export function invalidateFolderCache(folderId = null, workspaceId = null) {
     for (const c of [...folderExactCaches, discoverCache, foldersList, searchCache]) c?.invalidate?.();
     bumpWorkspaceScopeEpoch(null, ['folders', 'folders_ws', 'search']);
   }
+  const dirtyFidSet = folderId ? new Set([Number(folderId)]) : null;
+  triggerFolderSummaryDirtyHook(parsedWs ?? getContextWorkspaceId(), dirtyFidSet, null);
 }
 
 export async function invalidateGlobalPulseCache(workspaceId = null, folderId = null) {

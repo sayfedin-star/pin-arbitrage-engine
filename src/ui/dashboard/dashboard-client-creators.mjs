@@ -17,19 +17,45 @@ export function getDashboardClientCreatorsMembers() {
             return this.loadFolderCreators(this.scopedFolderId || this.folderFilter);
           }
           const req = this._nextGate('competitors');
-          const requestedLimit = Number(opts && opts.limit) > 0 ? Number(opts.limit) : 5000;
+          const requestedTotal = Number(opts && opts.limit) > 0 ? Math.trunc(Number(opts.limit)) : 5000;
+          const pageLimit = Math.max(1, Math.min(200, requestedTotal));
+          const maxPages = Math.max(1, Math.min(25, Math.ceil(requestedTotal / pageLimit)));
+          const cacheBust = bypassCache ? ('&_t=' + Date.now() + '&refresh=true') : '';
           try {
-            const endpoint = '/api/creators?limit=' + requestedLimit + (bypassCache ? ('&_t=' + Date.now() + '&refresh=true') : '');
-            const fetchOpts = bypassCache ? { cache: 'no-store' } : {};
-            if (req.signal) fetchOpts.signal = req.signal;
-            const res = await this.paeApiJson(endpoint, fetchOpts);
-            if (res.aborted || !req.isCurrent()) return;
-            if (res.ok) {
-              this.competitors = this.freezeRows(res.data?.competitors || []);
+            const allList = [];
+            const seenKeys = new Set();
+            let offset = 0;
+            let loadedAny = false;
+            for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
+              const endpoint = '/api/creators?limit=' + pageLimit + (offset > 0 ? ('&offset=' + offset) : '') + cacheBust;
+              const fetchOpts = bypassCache ? { cache: 'no-store' } : {};
+              if (req.signal) fetchOpts.signal = req.signal;
+              const res = await this.paeApiJson(endpoint, fetchOpts);
+              if (res.aborted || !req.isCurrent()) return;
+              if (!res.ok) {
+                if (!loadedAny) this.competitors = [];
+                break;
+              }
+              loadedAny = true;
+              const data = res.data || {};
+              const batch = Array.isArray(data.competitors) ? data.competitors : [];
+              for (const c of batch) {
+                const key = this.getCreatorSelectionKey(c) || String(c?.id || c?.username || '').toLowerCase();
+                if (key && seenKeys.has(key)) continue;
+                if (key) seenKeys.add(key);
+                allList.push(c);
+                if (allList.length >= requestedTotal) break;
+              }
+              const reportedTotal = Number(data.total ?? 0);
+              const hasMore = data.has_more === true || (reportedTotal > offset + batch.length && batch.length > 0);
+              offset += batch.length;
+              if (!hasMore || batch.length === 0 || allList.length >= requestedTotal) break;
+            }
+            if (!req.isCurrent()) return;
+            if (loadedAny) {
+              this.competitors = this.freezeRows(allList);
               this._competitorsLoaded = true;
               if (typeof this.loadWatchlistStatus === 'function') this.loadWatchlistStatus();
-            } else {
-              this.competitors = [];
             }
           } finally {
             if (req.isCurrent() && typeof this._refreshIcons === 'function') {

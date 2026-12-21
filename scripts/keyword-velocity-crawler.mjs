@@ -11,6 +11,7 @@
  * 3. MODE='keyword_sweep' (Global Two-Phase Distributed Pin Swarm: SERP + Campaign Tracked + Watchlist + Newborn Inbox)
  */
 
+import { isFatalPgSqlError } from '../src/db/retry.mjs';
 import { setDefaultDispatcher } from '../src/core/pinterest/index.mjs';
 import { DEEP_DNA_RECHECK_WINDOW_MS } from '../src/domain/pin-intelligence-meta.mjs';
 import { validateIntakeBatchId } from '../src/modules/keywords/intake-helpers.mjs';
@@ -43,6 +44,8 @@ import {
 } from './lib/keyword-velocity-modes-bc.mjs';
 import { runGlobalKeywordSweepMode } from './lib/keyword-velocity-mode-a.mjs';
 import { fetchIntakeBatchKeywordsForDispatch } from './lib/keyword-fleet-dispatch-queries.mjs';
+import { loadDailyPulseManifestSnapshot } from './lib/keyword-fleet-manifest.mjs';
+import { PHASE1B_SOFT_WALL_CLOCK_MS } from './lib/keyword-velocity-pools.mjs';
 
 export {
   DEEP_DNA_RECHECK_WINDOW_MS,
@@ -62,6 +65,13 @@ const isMainModule = Boolean(process.argv[1] && (
 
 function readWorkerRuntimeConfig() {
   const mode = (process.env.MODE || 'keyword_sweep').toLowerCase().trim();
+  const rawPhase = String(process.env.FLEET_PHASE || 'all').toLowerCase().trim();
+  const fleetPhase = (rawPhase === 'phase1a' || rawPhase === 'phase1b') ? rawPhase : 'all';
+  const manifestKey = String(process.env.MANIFEST_KEY || '').trim();
+  const softWallClockMs = parseIntEnv(
+    process.env.PHASE1B_SOFT_WALL_CLOCK_MS ?? process.env.SOFT_WALL_CLOCK_MS,
+    PHASE1B_SOFT_WALL_CLOCK_MS, 0, 120 * 60 * 1000
+  );
   const { workerIndex, workerTotal } = resolveWorkerPartition();
   const compactMatrix = parseBoolFlag(process.env.COMPACT_MATRIX, false);
   const keywordIdsInput = parseCsvPositiveInts(process.env.KEYWORD_IDS);
@@ -110,7 +120,7 @@ function readWorkerRuntimeConfig() {
     || targetKeywordIdsInput.length > 0;
 
   return {
-    mode, compactMatrix, workerIndex, workerTotal,
+    mode, fleetPhase, manifestKey, softWallClockMs, compactMatrix, workerIndex, workerTotal,
     hasExplicitKeywordIdsEnv, hasExplicitAllKeywordIdsEnv, hasExplicitAllSerpKeywordIdsEnv, hasExplicitExpansionIdsEnv,
     runExpansion, expansionKeywordIdsInput, expansionCountry,
     scopedKeywordsEnv, scopedKeywordIdsInput, targetKeywordIdsInput,
@@ -129,11 +139,42 @@ async function run({ sql: dbSql, signal = null } = {}) {
   console.log('===============================================================');
   console.log('🚀 KEYWORD INTELLIGENCE & VELOCITY AUTONOMOUS WORKER');
   console.log('===============================================================');
-  console.log(`[Config] Execution Mode:  ${cfg.mode.toUpperCase()}${cfg.compactMatrix ? ' (COMPACT)' : ''}`);
+  console.log(`[Config] Execution Mode:  ${cfg.mode.toUpperCase()} (${cfg.fleetPhase.toUpperCase()})${cfg.compactMatrix ? ' (COMPACT)' : ''}`);
   console.log(`[Config] Worker Slot:     ${cfg.workerIndex + 1} / ${cfg.workerTotal}`);
   console.log(`[Config] Target Keyword:  "${cfg.targetKeyword ? redactKeyword(cfg.targetKeyword, { id: cfg.keywordIdInput }) : '<AUTO-RESOLVE>'}"`);
   console.log(`[Config] Workspace Scope: ${cfg.workspaceIdInput ?? 'all'}`);
+  if (cfg.manifestKey) console.log(`[Config] Snapshot Key:    ${cfg.manifestKey}`);
   if (cfg.intakeBatchId) console.log(`[Config] Intake Batch ID: ${cfg.intakeBatchId}`);
+
+  if (cfg.manifestKey && typeof dbSql === 'function') {
+    const snap = await loadDailyPulseManifestSnapshot(dbSql, cfg.manifestKey).catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      return null;
+    });
+    if (snap) {
+      if (cfg.velocityKeywordIdsInput.length === 0 && snap.velocityKeywordIds.length > 0) {
+        cfg.velocityKeywordIdsInput = snap.velocityKeywordIds;
+        cfg.allKeywordIdsInput = snap.velocityKeywordIds;
+        cfg.hasExplicitAllKeywordIdsEnv = true;
+      }
+      if (cfg.enableSerpHarvest && snap.serpKeywordIds.length > 0) {
+        if (cfg.allSerpKeywordIdsInput.length === 0) {
+          cfg.allSerpKeywordIdsInput = snap.serpKeywordIds;
+          cfg.hasExplicitAllSerpKeywordIdsEnv = true;
+        }
+        if (cfg.serpKeywordIdsInput.length === 0) {
+          const mySerpSlice = snap.serpKeywordIds.filter((_, idx) => idx % cfg.workerTotal === cfg.workerIndex);
+          cfg.serpKeywordIdsInput = mySerpSlice;
+          cfg.keywordIdsInput = mySerpSlice;
+          cfg.hasExplicitKeywordIdsEnv = true;
+        }
+      }
+      if (cfg.runExpansion && cfg.expansionKeywordIdsInput.length === 0 && snap.expansionKeywordIds.length > 0) {
+        cfg.expansionKeywordIdsInput = snap.expansionKeywordIds.filter((_, idx) => idx % cfg.workerTotal === cfg.workerIndex);
+        cfg.hasExplicitExpansionIdsEnv = true;
+      }
+    }
+  }
 
   if (
     cfg.intakeBatchId &&

@@ -1,66 +1,92 @@
 /**
  * scripts/lib/retention-pruner.mjs
  *
- * Layer-6 Pure-JS/SQL Batched Sliding-Window Telemetry Retention Pruner (`<= 418 NL`).
- * Invoked strictly during global all-workspace Stage-2 consolidation sweeps (`mode === 'keyword_sweep'`,
- * wildcard/empty `TARGET_KEYWORD`, `workspaceId === null`).
+ * Layer-6 3-Class Opt-In Telemetry Retention Pruner (`<= 418 NL`, 0 SCCs).
+ * Supports both global all-workspace sweeps (maintenance/consolidate cron) and
+ * workspace-scoped manual prunes (`POST /api/workspaces/retention/prune`, `dryRun: true|false`).
  *
- * Sacred Invariants:
- * - Strictly preserves global `MIN(recorded_date)` AND every workspace's Day-1 PDM anchor
- *   baseline row per `(workspace_id, pin_id)` in `pins_daily_metrics` forever (`WS1 === WSN`).
- * - Propagates fatal PostgreSQL SQLSTATE errors (`22*`/`23*`/`42*`) immediately via `isFatalPgSqlError`.
- * - Batch-nullifies `workspace_newborn_pins.last_run_id` strictly BEFORE deleting terminal `newborn_runs`.
- * - Never touches `universal_master_pins`, `workspace_settings`, cookies, active SERP rows,
- *   `'queued_newborn'`/`'tracked_keyword'` expansions, or mapped rows (`mapped = TRUE`) in `pinterest_interest_taxonomy`.
+ * 3-Class Policy (`WS1 === WSN`, 100% Data Preservation Default):
+ * - Class A (ephemeral TTL caches/tokens): ALWAYS auto-cleaned in global sweeps regardless of
+ *   `retention_enabled` (`trends_cache` batched `LIMIT 5000`, expired unmapped taxonomy, intake tokens).
+ * - Class B (workspace-scoped history): pruned strictly for workspaces with `retention_enabled = TRUE`
+ *   using each workspace's own `retention_days` (0 rows deleted for `retention_enabled = FALSE`).
+ * - Class C (shared global history: `pins_daily_metrics`, `keyword_popular_pins_history`,
+ *   `competitor_history_snapshots`): eligible ONLY IF every owning workspace has `retention_enabled = TRUE`
+ *   AND `recorded_date < UTC today - MAX(owner.retention_days)` (or exclusively owned by target workspace
+ *   in manual workspace mode), while preserving global `MIN(recorded_date)` + every owning workspace's Day-1 anchor.
+ * - Uses monotonic ascending keyset cursors bounded by a 60s wall-clock budget (zero 100k/anchor stall ceiling).
  */
 
 import { Semaphore } from '../../src/utils.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { parseStrictPositiveInt } from '../../src/lib/validators.mjs';
 import { purgeExpiredTrendsCache } from '../../src/modules/keywords/trends-cache.mjs';
 import {
   INTAKE_BATCH_RETENTION_DAYS,
   MAX_INTAKE_BATCHES_PER_ROW
 } from '../../src/modules/keywords/intake-helpers.mjs';
 import {
-  deletePinsDailyMetricsBatch,
+  deleteExpiredTrendsCacheBatch,
+  deleteExpiredUnmappedTaxonomyBatch,
+  pruneWorkspaceKeywordIntakeBatches,
+  pruneTrackedKeywordIntakeMetaBatch
+} from './retention-pruner-class-a-queries.mjs';
+import {
+  loadRetentionEnabledWorkspaces,
+  loadWorkspaceRetentionPolicy,
   deleteKeywordSerpDailyHistoryBatch,
-  deleteKeywordPopularPinsHistoryBatch,
   deleteStaleKeywordExpansionsBatch,
   deleteDisplacedSerpPositionsBatch,
   deleteDisplacedGuestUnresolvedBatch,
   deleteInactivePromotedPinsBatch,
   nullifyPrunableNewbornPinLastRunBatch,
-  deleteTerminalNewbornRunsBatch,
-  deleteCompetitorHistorySnapshotsBatch,
-  pruneWorkspaceKeywordIntakeBatches,
-  pruneTrackedKeywordIntakeMetaBatch,
-  deleteExpiredUnmappedTaxonomyBatch
+  deleteTerminalNewbornRunsBatch
 } from './retention-pruner-queries.mjs';
+import { prunePinsDailyMetricsBatch } from './retention-pruner-pdm-queries.mjs';
+import {
+  pruneKeywordPopularPinsHistoryBatch,
+  pruneCompetitorHistorySnapshotsBatch
+} from './retention-pruner-shared-queries.mjs';
 
 const RETENTION_DEFAULTS = Object.freeze({
   batchSize: 5000,
-  maxBatchesPerTable: 20,
-  pdmRetentionDays: 95,
-  serpDailyHistoryDays: 95,
-  popularPinsHistoryDays: 95,
-  keywordExpansionsDays: 45,
-  serpDisplacedDays: 60,
-  guestUnresolvedDisplacedDays: 14,
-  promotedInactiveDays: 45,
-  newbornTerminalRunsDays: 60,
-  competitorSnapshotsDays: 90,
+  defaultRetentionDays: 95,
+  timeBudgetMs: 60_000,
   intakeBatchRetentionDays: INTAKE_BATCH_RETENTION_DAYS,
   maxIntakeBatchesPerRow: MAX_INTAKE_BATCHES_PER_ROW
 });
 
-async function runBatchedDelete(runOneBatch, { batchSize, maxBatchesPerTable, label }) {
-  let totalDeleted = 0;
+function clampRetentionDays(raw, fallback = RETENTION_DEFAULTS.defaultRetentionDays) {
+  const n = Math.round(Number(raw));
+  return Number.isFinite(n) ? Math.min(3650, Math.max(30, n)) : fallback;
+}
+
+function parseRowCount(res) {
+  if (Array.isArray(res)) {
+    if (res.length === 1 && res[0] && typeof res[0] === 'object' && 'cnt' in res[0]) {
+      return Math.max(0, Number(res[0].cnt) || 0);
+    }
+    return res.length;
+  }
+  return Math.max(0, Number(res) || 0);
+}
+
+async function runBatchedDelete(runOneBatch, { batchSize, maxBatches, deadlineMs, dryRun, label, markExhausted }) {
+  let totalAffected = 0;
   let batches = 0;
   try {
-    for (let i = 0; i < maxBatchesPerTable; i++) {
-      const deleted = await runOneBatch(batchSize);
-      const count = Array.isArray(deleted) ? deleted.length : Math.max(0, Number(deleted) || 0);
-      totalDeleted += count;
+    if (dryRun) {
+      const rows = await runOneBatch(batchSize);
+      return { affected: parseRowCount(rows), batches: 1 };
+    }
+    while (batches < maxBatches) {
+      if (Date.now() >= deadlineMs) {
+        markExhausted();
+        break;
+      }
+      const res = await runOneBatch(batchSize);
+      const count = parseRowCount(res);
+      totalAffected += count;
       batches += 1;
       if (count < batchSize) break;
     }
@@ -68,43 +94,81 @@ async function runBatchedDelete(runOneBatch, { batchSize, maxBatchesPerTable, la
     if (isFatalPgSqlError(err)) throw err;
     console.warn(`[retention-pruner] ${label} warning:`, err?.message || String(err));
   }
-  return { deleted: totalDeleted, batches };
+  return { affected: totalAffected, batches };
+}
+
+async function runKeysetBatchLoop(runOneBatch, extractNextCursor, { batchSize, maxBatches, deadlineMs, label, markExhausted }) {
+  let totalAffected = 0;
+  let batches = 0;
+  let cursor = null;
+  let prevCursorKey = null;
+  try {
+    while (batches < maxBatches) {
+      if (Date.now() >= deadlineMs) {
+        markExhausted();
+        break;
+      }
+      const rows = await runOneBatch(batchSize, cursor);
+      const row = Array.isArray(rows) ? rows[0] : null;
+      batches += 1;
+      if (!row || typeof row !== 'object') break;
+      const affected = Math.max(0, Number(row.affected_count) || 0);
+      const scanned = Math.max(0, Number(row.scanned_count) || 0);
+      totalAffected += affected;
+      if (scanned < batchSize) break;
+      const next = extractNextCursor(row);
+      if (!next || !next.key || next.key === prevCursorKey) break;
+      prevCursorKey = next.key;
+      cursor = next.cursor;
+    }
+  } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
+    console.warn(`[retention-pruner] ${label} warning:`, err?.message || String(err));
+  }
+  return { affected: totalAffected, batches };
+}
+
+async function executeLanes(lanes, concurrency) {
+  if (concurrency <= 1) {
+    for (const lane of lanes) await lane();
+    return;
+  }
+  const sem = new Semaphore(concurrency);
+  const settled = await Promise.allSettled(lanes.map((lane) => sem.run(lane)));
+  for (const res of settled) {
+    if (res.status === 'rejected' && isFatalPgSqlError(res.reason)) throw res.reason;
+  }
 }
 
 /**
- * Executes batched sliding-window telemetry retention pruning across time-series & cache tables.
+ * Executes 3-class retention pruning in either global sweep mode (`workspaceId: null`)
+ * or workspace-scoped manual mode (`workspaceId: <positiveInt>, dryRun: true | false`).
  */
 export async function runTelemetryRetentionPruner(sql, options = {}) {
+  const targetWorkspaceId = options.workspaceId !== undefined && options.workspaceId !== null
+    ? parseStrictPositiveInt(options.workspaceId)
+    : null;
+  if (options.workspaceId !== undefined && options.workspaceId !== null && !targetWorkspaceId) {
+    throw Object.assign(new Error('Invalid workspaceId for retention pruner.'), { status: 400, statusCode: 400, code: 'BAD_REQUEST' });
+  }
+  const isWorkspaceScoped = targetWorkspaceId !== null;
+  const dryRun = Boolean(options.dryRun === true);
   const batchSize = Math.max(1, Math.min(20_000, Number(options.batchSize) || RETENTION_DEFAULTS.batchSize));
-  const maxBatchesPerTable = Math.max(1, Math.min(100, Number(options.maxBatchesPerTable) || RETENTION_DEFAULTS.maxBatchesPerTable));
-  const pdmDays = Math.max(30, Number(options.pdmRetentionDays) || RETENTION_DEFAULTS.pdmRetentionDays);
-  const serpHistoryDays = Math.max(30, Number(options.serpDailyHistoryDays) || RETENTION_DEFAULTS.serpDailyHistoryDays);
-  const popularPinsHistoryDays = Math.max(30, Number(options.popularPinsHistoryDays) || RETENTION_DEFAULTS.popularPinsHistoryDays);
-  const keywordExpansionsDays = Math.max(14, Number(options.keywordExpansionsDays) || RETENTION_DEFAULTS.keywordExpansionsDays);
-  const serpDisplacedDays = Math.max(14, Number(options.serpDisplacedDays) || RETENTION_DEFAULTS.serpDisplacedDays);
-  const guestUnresolvedDays = Math.max(7, Number(options.guestUnresolvedDisplacedDays) || RETENTION_DEFAULTS.guestUnresolvedDisplacedDays);
-  const promotedDays = Math.max(14, Number(options.promotedInactiveDays) || RETENTION_DEFAULTS.promotedInactiveDays);
-  const newbornRunsDays = Math.max(14, Number(options.newbornTerminalRunsDays) || RETENTION_DEFAULTS.newbornTerminalRunsDays);
-  const compSnapsDays = Math.max(30, Number(options.competitorSnapshotsDays) || RETENTION_DEFAULTS.competitorSnapshotsDays);
+  const maxBatches = options.maxBatchesPerTable !== undefined && options.maxBatchesPerTable !== null
+    ? Math.max(1, Math.min(100_000, Math.trunc(Number(options.maxBatchesPerTable))))
+    : Number.POSITIVE_INFINITY;
+  const timeBudgetMs = Math.max(500, Math.min(300_000, Number(options.timeBudgetMs) || RETENTION_DEFAULTS.timeBudgetMs));
+  const deadlineMs = Date.now() + timeBudgetMs;
   const intakeBatchDays = Math.max(1, Number(options.intakeBatchRetentionDays) || RETENTION_DEFAULTS.intakeBatchRetentionDays);
   const maxIntakeBatches = Math.max(1, Math.min(64, Number(options.maxIntakeBatchesPerRow) || RETENTION_DEFAULTS.maxIntakeBatchesPerRow));
-
-  let trendsCachePurged = 0;
-  try {
-    trendsCachePurged = Number(await purgeExpiredTrendsCache(sql)) || 0;
-    if (trendsCachePurged > 0) console.log(`  ✓ Purged ${trendsCachePurged} expired trends cache entries.`);
-  } catch (err) {
-    if (isFatalPgSqlError(err)) throw err;
-    console.warn('[retention-pruner] trends cache warning:', err?.message || String(err));
-  }
-
-  const opts = (label) => ({ batchSize, maxBatchesPerTable, label });
   const isInsideTx = Boolean(sql && typeof sql.savepoint === 'function');
-  const requestedConcurrency = Math.max(1, Math.min(6, Number(options.concurrency) || 3));
-  const concurrency = isInsideTx ? 1 : requestedConcurrency;
+  const concurrency = isInsideTx ? 1 : Math.max(1, Math.min(6, Number(options.concurrency) || 3));
 
-  const summary = {
-    trends_cache: trendsCachePurged,
+  let budgetExhausted = false;
+  const markExhausted = () => { budgetExhausted = true; };
+
+  const counts = {
+    trends_cache: 0,
     pinterest_interest_taxonomy: 0,
     pins_daily_metrics: 0,
     keyword_serp_daily_history: 0,
@@ -120,43 +184,225 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
     tracked_keywords_intake_meta: 0
   };
 
-  // Independent retention lanes with bounded parallelism (concurrency=1 inside PG transactions).
-  // Strictly preserves causal chains:
-  //   (a) nullifyPrunableNewbornPinLastRunBatch -> deleteTerminalNewbornRunsBatch
-  //   (b) pruneWorkspaceKeywordIntakeBatches -> pruneTrackedKeywordIntakeMetaBatch
-  const lanes = [
-    async () => { summary.pins_daily_metrics = (await runBatchedDelete((lim) => deletePinsDailyMetricsBatch(sql, { pdmDays, lim }), opts('pins_daily_metrics'))).deleted; },
-    async () => { summary.keyword_serp_daily_history = (await runBatchedDelete((lim) => deleteKeywordSerpDailyHistoryBatch(sql, { serpHistoryDays, lim }), opts('keyword_serp_daily_history'))).deleted; },
-    async () => { summary.keyword_popular_pins_history = (await runBatchedDelete((lim) => deleteKeywordPopularPinsHistoryBatch(sql, { popularPinsHistoryDays, lim }), opts('keyword_popular_pins_history'))).deleted; },
-    async () => { summary.keyword_expansions = (await runBatchedDelete((lim) => deleteStaleKeywordExpansionsBatch(sql, { keywordExpansionsDays, lim }), opts('keyword_expansions'))).deleted; },
-    async () => { summary.keyword_serp_positions = (await runBatchedDelete((lim) => deleteDisplacedSerpPositionsBatch(sql, { serpDisplacedDays, lim }), opts('keyword_serp_positions'))).deleted; },
-    async () => { summary.keyword_serp_guest_unresolved = (await runBatchedDelete((lim) => deleteDisplacedGuestUnresolvedBatch(sql, { guestUnresolvedDays, lim }), opts('keyword_serp_guest_unresolved'))).deleted; },
-    async () => { summary.keyword_serp_promoted_pins = (await runBatchedDelete((lim) => deleteInactivePromotedPinsBatch(sql, { promotedDays, lim }), opts('keyword_serp_promoted_pins'))).deleted; },
-    async () => {
-      summary.workspace_newborn_pins_last_run_nullified = (await runBatchedDelete((lim) => nullifyPrunableNewbornPinLastRunBatch(sql, { newbornRunsDays, lim }), opts('workspace_newborn_pins_last_run'))).deleted;
-      summary.newborn_runs = (await runBatchedDelete((lim) => deleteTerminalNewbornRunsBatch(sql, { newbornRunsDays, lim }), opts('newborn_runs'))).deleted;
-    },
-    async () => { summary.competitor_history_snapshots = (await runBatchedDelete((lim) => deleteCompetitorHistorySnapshotsBatch(sql, { compSnapsDays, lim }), opts('competitor_history_snapshots'))).deleted; },
-    async () => {
-      summary.workspace_keywords_intake_batches = (await runBatchedDelete((lim) => pruneWorkspaceKeywordIntakeBatches(sql, { intakeBatchDays, maxIntakeBatches, lim }), opts('workspace_keywords_intake_batches'))).deleted;
-      summary.tracked_keywords_intake_meta = (await runBatchedDelete((lim) => pruneTrackedKeywordIntakeMetaBatch(sql, { intakeBatchDays, lim }), opts('tracked_keywords_intake_meta'))).deleted;
-    },
-    async () => { summary.pinterest_interest_taxonomy = (await runBatchedDelete((lim) => deleteExpiredUnmappedTaxonomyBatch(sql, { lim }), opts('pinterest_interest_taxonomy'))).deleted; }
-  ];
+  // Class A: Ephemeral TTL caches & intake tokens — ALWAYS cleaned in global sweep mode.
+  if (!isWorkspaceScoped && !dryRun) {
+    const classALanes = [
+      async () => {
+        const res = await runBatchedDelete(
+          (lim) => deleteExpiredTrendsCacheBatch(sql, { lim }),
+          { batchSize, maxBatches, deadlineMs, dryRun: false, label: 'trends_cache', markExhausted }
+        );
+        counts.trends_cache = res.affected;
+        if (res.affected > 0) {
+          try {
+            await purgeExpiredTrendsCache(async () => []);
+          } catch (err) {
+            if (isFatalPgSqlError(err)) throw err;
+            console.warn('[retention-pruner] trends cache memory clear warning:', err?.message || String(err));
+          }
+          console.log(`  ✓ Purged ${counts.trends_cache} expired trends cache entries.`);
+        }
+      },
+      async () => {
+        counts.pinterest_interest_taxonomy = (await runBatchedDelete(
+          (lim) => deleteExpiredUnmappedTaxonomyBatch(sql, { lim }),
+          { batchSize, maxBatches, deadlineMs, dryRun: false, label: 'pinterest_interest_taxonomy', markExhausted }
+        )).affected;
+      },
+      async () => {
+        counts.workspace_keywords_intake_batches = (await runBatchedDelete(
+          (lim) => pruneWorkspaceKeywordIntakeBatches(sql, { intakeBatchDays, maxIntakeBatches, lim }),
+          { batchSize, maxBatches, deadlineMs, dryRun: false, label: 'workspace_keywords_intake_batches', markExhausted }
+        )).affected;
+        counts.tracked_keywords_intake_meta = (await runBatchedDelete(
+          (lim) => pruneTrackedKeywordIntakeMetaBatch(sql, { intakeBatchDays, lim }),
+          { batchSize, maxBatches, deadlineMs, dryRun: false, label: 'tracked_keywords_intake_meta', markExhausted }
+        )).affected;
+      }
+    ];
+    await executeLanes(classALanes, concurrency);
+  }
 
-  if (concurrency <= 1) {
-    for (const lane of lanes) await lane();
+  // Determine opt-in eligibility & effective retention window for Class B + Class C.
+  let enabledWorkspaceCount = 0;
+  let effectiveRetentionDays = null;
+  let minCutoffDays = RETENTION_DEFAULTS.defaultRetentionDays;
+  let shouldRunHistoryPrune = false;
+
+  if (isWorkspaceScoped) {
+    const rows = await loadWorkspaceRetentionPolicy(sql, targetWorkspaceId);
+    const row = Array.isArray(rows) ? rows[0] : null;
+    const savedDays = clampRetentionDays(row?.retention_days, RETENTION_DEFAULTS.defaultRetentionDays);
+    effectiveRetentionDays = options.retentionDays !== undefined && options.retentionDays !== null
+      ? clampRetentionDays(options.retentionDays, savedDays)
+      : savedDays;
+    minCutoffDays = effectiveRetentionDays;
+    enabledWorkspaceCount = row?.retention_enabled === true ? 1 : 0;
+    shouldRunHistoryPrune = true;
   } else {
-    const sem = new Semaphore(concurrency);
-    const settled = await Promise.allSettled(lanes.map((lane) => sem.run(lane)));
-    for (const res of settled) {
-      if (res.status === 'rejected' && isFatalPgSqlError(res.reason)) throw res.reason;
+    const enabledRows = await loadRetentionEnabledWorkspaces(sql);
+    const enabledList = Array.isArray(enabledRows) ? enabledRows : [];
+    enabledWorkspaceCount = enabledList.length;
+    if (enabledWorkspaceCount > 0) {
+      minCutoffDays = Math.min(...enabledList.map((r) => clampRetentionDays(r?.retention_days)));
+      shouldRunHistoryPrune = true;
     }
   }
 
-  const totalPruned = Object.values(summary).reduce((acc, n) => acc + n, 0);
-  if (totalPruned > 0) {
-    console.log(`  ✓ Telemetry retention prune summary: ${JSON.stringify(summary)}`);
+  if (shouldRunHistoryPrune) {
+    const bOpts = (label) => ({ batchSize, maxBatches, deadlineMs, dryRun, label, markExhausted });
+    const kOpts = (label) => ({ batchSize, maxBatches, deadlineMs, label, markExhausted });
+    const classBArgs = { workspaceId: targetWorkspaceId, retentionDays: effectiveRetentionDays ?? minCutoffDays, dryRun };
+
+    const historyLanes = [
+      // Class B — workspace-scoped history tables
+      async () => {
+        counts.keyword_serp_daily_history = (await runBatchedDelete(
+          (lim) => deleteKeywordSerpDailyHistoryBatch(sql, { ...classBArgs, lim }),
+          bOpts('keyword_serp_daily_history')
+        )).affected;
+      },
+      async () => {
+        counts.keyword_expansions = (await runBatchedDelete(
+          (lim) => deleteStaleKeywordExpansionsBatch(sql, { ...classBArgs, lim }),
+          bOpts('keyword_expansions')
+        )).affected;
+      },
+      async () => {
+        counts.keyword_serp_positions = (await runBatchedDelete(
+          (lim) => deleteDisplacedSerpPositionsBatch(sql, { ...classBArgs, lim }),
+          bOpts('keyword_serp_positions')
+        )).affected;
+      },
+      async () => {
+        counts.keyword_serp_guest_unresolved = (await runBatchedDelete(
+          (lim) => deleteDisplacedGuestUnresolvedBatch(sql, { ...classBArgs, lim }),
+          bOpts('keyword_serp_guest_unresolved')
+        )).affected;
+      },
+      async () => {
+        counts.keyword_serp_promoted_pins = (await runBatchedDelete(
+          (lim) => deleteInactivePromotedPinsBatch(sql, { ...classBArgs, lim }),
+          bOpts('keyword_serp_promoted_pins')
+        )).affected;
+      },
+      async () => {
+        counts.workspace_newborn_pins_last_run_nullified = (await runBatchedDelete(
+          (lim) => nullifyPrunableNewbornPinLastRunBatch(sql, { ...classBArgs, lim }),
+          bOpts('workspace_newborn_pins_last_run')
+        )).affected;
+        counts.newborn_runs = (await runBatchedDelete(
+          (lim) => deleteTerminalNewbornRunsBatch(sql, { ...classBArgs, lim }),
+          bOpts('newborn_runs')
+        )).affected;
+      },
+      // Class C — shared global history tables (keyset cursor + multi-workspace intersection + Day-1 anchors)
+      async () => {
+        counts.pins_daily_metrics = (await runKeysetBatchLoop(
+          (lim, cur) => prunePinsDailyMetricsBatch(sql, {
+            minCutoffDays,
+            workspaceId: targetWorkspaceId,
+            retentionDays: effectiveRetentionDays ?? minCutoffDays,
+            lim,
+            cursorDate: cur?.date || null,
+            cursorPinId: cur?.pinId || null,
+            dryRun
+          }),
+          (row) => (row.last_recorded_date && row.last_pin_id
+            ? { key: `${row.last_recorded_date}|${row.last_pin_id}`, cursor: { date: String(row.last_recorded_date), pinId: String(row.last_pin_id) } }
+            : null),
+          kOpts('pins_daily_metrics')
+        )).affected;
+      },
+      async () => {
+        counts.keyword_popular_pins_history = (await runKeysetBatchLoop(
+          (lim, cur) => pruneKeywordPopularPinsHistoryBatch(sql, {
+            minCutoffDays,
+            workspaceId: targetWorkspaceId,
+            retentionDays: effectiveRetentionDays ?? minCutoffDays,
+            lim,
+            cursorDate: cur?.date || null,
+            cursorKeywordId: cur?.keywordId ?? null,
+            cursorCountry: cur?.country || null,
+            cursorSlotRank: cur?.slotRank ?? null,
+            dryRun
+          }),
+          (row) => (row.last_recorded_date && row.last_keyword_id != null && row.last_country && row.last_slot_rank != null
+            ? {
+                key: `${row.last_recorded_date}|${row.last_keyword_id}|${row.last_country}|${row.last_slot_rank}`,
+                cursor: {
+                  date: String(row.last_recorded_date),
+                  keywordId: Number(row.last_keyword_id),
+                  country: String(row.last_country).trim(),
+                  slotRank: Number(row.last_slot_rank)
+                }
+              }
+            : null),
+          kOpts('keyword_popular_pins_history')
+        )).affected;
+      },
+      async () => {
+        counts.competitor_history_snapshots = (await runKeysetBatchLoop(
+          (lim, cur) => pruneCompetitorHistorySnapshotsBatch(sql, {
+            minCutoffDays,
+            workspaceId: targetWorkspaceId,
+            retentionDays: effectiveRetentionDays ?? minCutoffDays,
+            lim,
+            cursorDate: cur?.date || null,
+            cursorId: cur?.id ?? null,
+            dryRun
+          }),
+          (row) => (row.last_recorded_date && row.last_id != null
+            ? { key: `${row.last_recorded_date}|${row.last_id}`, cursor: { date: String(row.last_recorded_date), id: Number(row.last_id) } }
+            : null),
+          kOpts('competitor_history_snapshots')
+        )).affected;
+      }
+    ];
+    await executeLanes(historyLanes, concurrency);
   }
-  return summary;
+
+  const classA = {
+    trends_cache: counts.trends_cache,
+    pinterest_interest_taxonomy: counts.pinterest_interest_taxonomy,
+    workspace_keywords_intake_batches: counts.workspace_keywords_intake_batches,
+    tracked_keywords_intake_meta: counts.tracked_keywords_intake_meta
+  };
+  const classB = {
+    keyword_serp_daily_history: counts.keyword_serp_daily_history,
+    keyword_expansions: counts.keyword_expansions,
+    keyword_serp_positions: counts.keyword_serp_positions,
+    keyword_serp_guest_unresolved: counts.keyword_serp_guest_unresolved,
+    keyword_serp_promoted_pins: counts.keyword_serp_promoted_pins,
+    workspace_newborn_pins_last_run_nullified: counts.workspace_newborn_pins_last_run_nullified,
+    newborn_runs: counts.newborn_runs
+  };
+  const classC = {
+    pins_daily_metrics: counts.pins_daily_metrics,
+    keyword_popular_pins_history: counts.keyword_popular_pins_history,
+    competitor_history_snapshots: counts.competitor_history_snapshots
+  };
+  const sumObj = (obj) => Object.values(obj).reduce((acc, n) => acc + n, 0);
+  const totals = {
+    class_a: sumObj(classA),
+    class_b: sumObj(classB),
+    class_c: sumObj(classC),
+    total: sumObj(classA) + sumObj(classB) + sumObj(classC)
+  };
+
+  if (totals.total > 0 && !dryRun) {
+    console.log(`  ✓ Telemetry retention prune summary (${isWorkspaceScoped ? `ws=${targetWorkspaceId}` : 'global'}): ${JSON.stringify(counts)}`);
+  }
+
+  return {
+    ...counts,
+    mode: isWorkspaceScoped ? 'workspace_manual' : 'global_sweep',
+    dry_run: dryRun,
+    workspace_id: targetWorkspaceId,
+    retention_days: effectiveRetentionDays,
+    enabled_workspace_count: enabledWorkspaceCount,
+    budget_exhausted: budgetExhausted,
+    classes: { class_a: classA, class_b: classB, class_c: classC },
+    totals
+  };
 }

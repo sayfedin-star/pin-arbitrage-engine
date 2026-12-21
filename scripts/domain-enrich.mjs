@@ -23,12 +23,21 @@ import {
 } from '../src/modules/domains/enrichment-scope-sql.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { redactText } from '../src/lib/ci-redaction.mjs';
+import { normalizeExternalDomain } from '../src/domain/pin-intelligence-domain.mjs';
 import { clampInt, parseBoolFlag } from './lib/fleet-matrix.mjs';
+import { resolveFleetLaneBudget } from './lib/fleet-lane-budget.mjs';
 import {
   runFleetLifecycle,
   parseCliFlags,
   writeGitHubOutput
 } from './lib/fleet-runner.mjs';
+import {
+  DOMAIN_SOFT_WALL_CLOCK_MS,
+  buildDomainManifestKey,
+  saveDomainManifestSnapshot,
+  loadDomainManifestSnapshot,
+  sliceDomainsForShard
+} from './lib/domain-enrich-manifest.mjs';
 import {
   checkPinBackedRollupDue,
   runDomainWhoisEnrich,
@@ -48,12 +57,19 @@ const MODE_ALIASES = Object.freeze({
 
 const DOMAINS_PER_SHARD = 25;
 
-export function computeDomainShardCount(dueCount) {
+export function computeDomainShardCount(dueCount, optionsOrMax = {}) {
+  const opts = (typeof optionsOrMax === 'number' || typeof optionsOrMax === 'string')
+    ? { maxShards: optionsOrMax }
+    : (optionsOrMax && typeof optionsOrMax === 'object' ? optionsOrMax : {});
+  const { triggerSource = '', lane = '', maxShards = null, env = process.env } = opts;
   const parsed = Number(dueCount);
   if (!Number.isFinite(parsed)) return 0;
   const n = Math.floor(parsed);
   if (n <= 0) return 0;
-  return Math.min(MAX_DOMAIN_SHARDS, Math.ceil(n / DOMAINS_PER_SHARD));
+  const budget = resolveFleetLaneBudget({
+    workflow: 'domain_intel', lane, triggerSource, requestedMaxShards: maxShards, env
+  });
+  return Math.min(budget.maxShards, Math.ceil(n / DOMAINS_PER_SHARD));
 }
 
 /**
@@ -114,6 +130,11 @@ export function parseDomainEnrichArgs(argv = process.argv.slice(2), env = proces
   const forceRefresh = parseBoolFlag(flags['force-refresh'] ?? flags.force_refresh ?? flags.force ?? env?.FORCE_REFRESH, false);
   const skipRollup = parseBoolFlag(flags['skip-rollup'] ?? flags.skip_rollup ?? env?.SKIP_ROLLUP, false);
   const triggerSource = String(flags['trigger-source'] ?? flags.trigger_source ?? env?.TRIGGER_SOURCE ?? 'manual').trim().toLowerCase() || 'manual';
+  const manifestKey = String(flags['manifest-key'] ?? flags.manifest_key ?? env?.MANIFEST_KEY ?? '').trim();
+  const softWallClockMs = clampInt(
+    flags['soft-wall-clock-ms'] ?? flags.soft_wall_clock_ms ?? env?.DOMAIN_SOFT_WALL_CLOCK_MS ?? env?.SOFT_WALL_CLOCK_MS,
+    DOMAIN_SOFT_WALL_CLOCK_MS, 1000, 120 * 60 * 1000
+  );
 
   const workerTotal = clampInt(flags['worker-total'] ?? flags['shard-total'] ?? flags.worker_total ?? env?.WORKER_TOTAL, 1, 1, MAX_DOMAIN_SHARDS);
   const workerIndex = clampInt(flags['worker-index'] ?? flags['shard-index'] ?? flags.worker_index ?? env?.WORKER_INDEX, 0, 0, workerTotal - 1);
@@ -122,7 +143,8 @@ export function parseDomainEnrichArgs(argv = process.argv.slice(2), env = proces
   const shardMaxTotal = computeShardMaxTotal(maxTotal, workerIndex, workerTotal);
 
   return {
-    mode, plan, skipRollup, workspaceId, folderId, triggerSource, workerIndex, workerTotal,
+    mode, plan, skipRollup, workspaceId, folderId, triggerSource, manifestKey, softWallClockMs,
+    workerIndex, workerTotal, env,
     whoisBatchSize: clampInt(flags.batch, 25, 5, 50),
     adsBatchSize: clampInt(flags.batch, 200, 5, 500),
     whoisConcurrency: clampInt(flags.concurrency, 4, 1, 5),
@@ -134,46 +156,84 @@ export function parseDomainEnrichArgs(argv = process.argv.slice(2), env = proces
   };
 }
 
-async function countDueDomainsByClause(sql, scopeCte, dueWhereFrag) {
+async function collectDueDomainManifest(sql, scopeCte, { mode, forceRefresh }) {
+  const wantWhois = mode === 'whois' || mode === 'all';
+  const wantAds = mode === 'ads' || mode === 'all';
+  const whoisWhere = wantWhois ? buildWhoisDueWhereFrag({ forceRefresh }) : sqlFrag`FALSE`;
+  const adsWhere = wantAds ? buildAdsDueWhereFrag({ forceRefresh }) : sqlFrag`FALSE`;
   const tail = sqlFrag`
-    SELECT COUNT(*)::int AS cnt
+    SELECT
+      sed.domain,
+      (${whoisWhere}) AS is_whois_due,
+      (${adsWhere}) AS is_ads_due
     FROM scoped_external_domains sed
     LEFT JOIN domain_facts df ON df.domain = sed.domain
-    WHERE ${dueWhereFrag};
+    WHERE (${whoisWhere}) OR (${adsWhere})
+    ORDER BY sed.visibility_score DESC, sed.total_saves DESC, sed.domain ASC;
   `;
-  const [row] = await execComposedSql(sql, ['', ' ', ''], scopeCte, tail);
-  return Number(row?.cnt || 0);
+  const rows = await execComposedSql(sql, ['', ' ', ''], scopeCte, tail);
+  const list = Array.isArray(rows) ? rows : [];
+  if (list.length === 1 && list[0]?.domain === undefined && list[0]?.cnt !== undefined) {
+    const cnt = Number(list[0].cnt || 0);
+    return { whoisDomains: [], adsDomains: [], whoisDue: wantWhois ? cnt : 0, adsDue: wantAds ? cnt : 0 };
+  }
+  const whoisDomains = [];
+  const adsDomains = [];
+  const seenWhois = new Set();
+  const seenAds = new Set();
+  for (const r of list) {
+    const dom = normalizeExternalDomain(r?.domain);
+    if (!dom) continue;
+    if (wantWhois && r.is_whois_due !== false && !seenWhois.has(dom)) { seenWhois.add(dom); whoisDomains.push(dom); }
+    if (wantAds && r.is_ads_due !== false && !seenAds.has(dom)) { seenAds.add(dom); adsDomains.push(dom); }
+  }
+  return { whoisDomains, adsDomains, whoisDue: whoisDomains.length, adsDue: adsDomains.length };
 }
 
 /**
- * Stage 0 Planner (`--plan`): counts due WHOIS & ads.txt domains under the unified 24-hour
- * failed/shielded cooldown and emits 0..20 shards to `GITHUB_OUTPUT`.
+ * Stage 0 Planner (`--plan`): collects due WHOIS & ads.txt domains in 1 single CTE scan,
+ * saves a deterministic `trends_cache` snapshot manifest, enforces lane budgets (`12` cron/manual,
+ * `6` fanout), and emits `manifest_key` + `0..12` shards to `GITHUB_OUTPUT`.
  */
 export async function runDomainEnrichPlan(sql, parsed) {
   let whoisDue = 0;
   let adsDue = 0;
+  let whoisDomains = [];
+  let adsDomains = [];
   const scopeCte = parsed.mode !== 'rollup'
     ? buildWorkspaceExternalDomainsCteSql(parsed.workspaceId, { folderId: parsed.folderId })
     : null;
 
   if (scopeCte) {
-    if (parsed.mode === 'whois' || parsed.mode === 'all') {
-      whoisDue = await countDueDomainsByClause(sql, scopeCte, buildWhoisDueWhereFrag({ forceRefresh: parsed.forceRefresh }));
-    }
-    if (parsed.mode === 'ads' || parsed.mode === 'all') {
-      adsDue = await countDueDomainsByClause(sql, scopeCte, buildAdsDueWhereFrag({ forceRefresh: parsed.forceRefresh }));
-    }
+    const collected = await collectDueDomainManifest(sql, scopeCte, { mode: parsed.mode, forceRefresh: parsed.forceRefresh });
+    whoisDue = collected.whoisDue;
+    adsDue = collected.adsDue;
+    whoisDomains = Number.isFinite(parsed.maxTotal) ? collected.whoisDomains.slice(0, parsed.maxTotal) : collected.whoisDomains;
+    adsDomains = Number.isFinite(parsed.maxTotal) ? collected.adsDomains.slice(0, parsed.maxTotal) : collected.adsDomains;
   }
 
   const rawDue = parsed.mode === 'whois'
     ? whoisDue
     : (parsed.mode === 'ads' ? adsDue : Math.max(whoisDue, adsDue));
   const dueCount = Number.isFinite(parsed.maxTotal) ? Math.min(rawDue, parsed.maxTotal) : rawDue;
-  const shardCount = computeDomainShardCount(dueCount);
+  const budget = resolveFleetLaneBudget({
+    workflow: 'domain_intel',
+    triggerSource: parsed.triggerSource,
+    env: parsed.env || process.env
+  });
+  const shardCount = computeDomainShardCount(dueCount, { triggerSource: parsed.triggerSource, env: parsed.env || process.env });
   const shards = Array.from({ length: shardCount }, (_, idx) => ({
     worker_index: idx, worker_total: shardCount, shard_slot: idx + 1
   }));
   const hasWork = dueCount > 0 && shardCount > 0;
+  let manifestKey = '';
+  if (hasWork && (whoisDomains.length > 0 || adsDomains.length > 0)) {
+    manifestKey = buildDomainManifestKey({ mode: parsed.mode, workspaceId: parsed.workspaceId, folderId: parsed.folderId });
+    await saveDomainManifestSnapshot(sql, {
+      key: manifestKey, mode: parsed.mode, workspaceId: parsed.workspaceId, folderId: parsed.folderId,
+      whoisDomains, adsDomains
+    });
+  }
   const rollupDue = (scopeCte && parsed.mode === 'all' && !hasWork && parsed.triggerSource !== 'cron')
     ? await checkPinBackedRollupDue(sql, { workspaceId: parsed.workspaceId, folderId: parsed.folderId })
     : false;
@@ -185,28 +245,37 @@ export async function runDomainEnrichPlan(sql, parsed) {
   await writeGitHubOutput('ads_due', String(adsDue));
   await writeGitHubOutput('shard_count', String(shardCount));
   await writeGitHubOutput('shards', JSON.stringify(shards));
+  await writeGitHubOutput('manifest_key', manifestKey);
   await writeGitHubOutput('needs_rollup', needsRollup ? 'true' : 'false');
 
   console.log(
     `[DomainEnrich:Plan] mode=${parsed.mode} ws=${parsed.workspaceId ?? 'all'} folder=${parsed.folderId ?? 'all'} ` +
-    `trigger=${parsed.triggerSource} force=${parsed.forceRefresh} whoisDue=${whoisDue} adsDue=${adsDue} ` +
-    `due=${dueCount} shards=${shardCount}/${MAX_DOMAIN_SHARDS} needsRollup=${needsRollup}`
+    `trigger=${parsed.triggerSource} lane=${budget.lane} force=${parsed.forceRefresh} whoisDue=${whoisDue} adsDue=${adsDue} ` +
+    `due=${dueCount} shards=${shardCount}/${budget.maxShards} manifest=${manifestKey || 'none'} needsRollup=${needsRollup}`
   );
-  return { hasWork, dueCount, whoisDue, adsDue, shardCount, shards, needsRollup };
+  return { hasWork, dueCount, whoisDue, adsDue, shardCount, shards, manifestKey, lane: budget.lane, maxShards: budget.maxShards, needsRollup };
 }
 
 async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
   const env = options.env || process.env;
   const parsed = parseDomainEnrichArgs(argv, env);
-  const needsExtendedTimeout = parsed.plan || parsed.mode === 'ads' || parsed.mode === 'rollup' || parsed.mode === 'all';
   const poolMax = clampInt(env?.PG_POOL_MAX, 1, 1, 4);
-  const sqlOptions = needsExtendedTimeout
-    ? { max: poolMax, connection: { statement_timeout: 120000 } }
-    : { max: poolMax };
+  const sqlOptions = { max: poolMax, connection: { statement_timeout: 120000 } };
 
   return runFleetLifecycle(
     `domain-enrich-${parsed.plan ? 'plan' : parsed.mode}`,
     async ({ sql, signal }) => {
+      if (parsed.plan) return await runDomainEnrichPlan(sql, parsed);
+      const deadlineMs = parsed.softWallClockMs > 0 ? (Date.now() + parsed.softWallClockMs) : null;
+      let whoisCandidates = null;
+      let adsCandidates = null;
+      if (parsed.manifestKey && parsed.mode !== 'rollup') {
+        const snap = await loadDomainManifestSnapshot(sql, { key: parsed.manifestKey });
+        if (snap) {
+          whoisCandidates = sliceDomainsForShard(snap.whoisDomains, parsed.workerIndex, parsed.workerTotal);
+          adsCandidates = sliceDomainsForShard(snap.adsDomains, parsed.workerIndex, parsed.workerTotal);
+        }
+      }
       const commonOpts = {
         workspaceId: parsed.workspaceId,
         folderId: parsed.folderId,
@@ -214,14 +283,14 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
         workerIndex: parsed.workerIndex,
         workerTotal: parsed.workerTotal,
         maxTotal: parsed.shardMaxTotal,
+        deadlineMs,
         signal
       };
-      const whoisOpts = { ...commonOpts, batchSize: parsed.whoisBatchSize, concurrency: parsed.whoisConcurrency };
-      const adsOpts = { ...commonOpts, batchSize: parsed.adsBatchSize, concurrency: parsed.adsConcurrency };
+      const whoisOpts = { ...commonOpts, batchSize: parsed.whoisBatchSize, concurrency: parsed.whoisConcurrency, candidateDomains: whoisCandidates };
+      const adsOpts = { ...commonOpts, batchSize: parsed.adsBatchSize, concurrency: parsed.adsConcurrency, candidateDomains: adsCandidates };
       const shardHasBudget = !Number.isFinite(parsed.shardMaxTotal) || parsed.shardMaxTotal > 0;
 
       try {
-        if (parsed.plan) return await runDomainEnrichPlan(sql, parsed);
         if (parsed.mode === 'whois') return shardHasBudget ? await runDomainWhoisEnrich(sql, whoisOpts) : { processed: 0, skipped: true };
         if (parsed.mode === 'ads') return shardHasBudget ? await runDomainAdsEnrich(sql, adsOpts) : { processed: 0, detectedCounts: {}, skipped: true };
         if (parsed.mode === 'rollup') return await runDomainRollupRefresh(sql, { workspaceId: parsed.workspaceId });
@@ -240,7 +309,12 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
         await closeSafeExternalFetch().catch(() => {});
       }
     },
-    { ...options, sqlOptions: options.sqlOptions ?? sqlOptions }
+    {
+      ...options,
+      sqlOptions: options.sqlOptions ?? sqlOptions,
+      worker: { workerIndex: parsed.workerIndex, workerTotal: parsed.workerTotal, defaultTotal: 1 },
+      skipStartupJitter: parsed.plan || parsed.mode === 'rollup'
+    }
   );
 }
 

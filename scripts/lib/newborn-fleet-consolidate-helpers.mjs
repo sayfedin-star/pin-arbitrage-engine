@@ -8,16 +8,22 @@
 import { invalidateWorkspaceEdgeCache, redactSecrets } from '../../src/http/security-and-response.mjs';
 import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { refreshFolderSummaryStats } from '../../src/modules/keywords/folder-summary-stats.mjs';
 import { stampAutomationRunTimestamp } from '../../src/modules/newborn/settings.mjs';
 import { advanceNewbornCadenceAfterRun } from '../../src/modules/newborn/cadence-store.mjs';
 import { getRunWorkItemSummary, markWorkItemsCompleted } from '../../src/modules/newborn/work-items-repo.mjs';
 import { MAX_NEWBORN_RESUME_ATTEMPTS } from '../../src/modules/newborn/run-resume-service.mjs';
 import { isPlainObject } from './fleet-matrix.mjs';
-import { renderMarkdownTable } from './fleet-runner.mjs';
 import { parsePositiveInt } from './newborn-fleet-dispatch.mjs';
+import {
+  triggerServerPatAutoResume,
+  triggerScheduledRehuntChain,
+  buildNewbornTelemetryMarkdown
+} from './newborn-fleet-consolidate-io.mjs';
+
+export { buildNewbornTelemetryMarkdown };
 
 const FINISHED_SHARD_STATUSES = new Set(['completed', 'partial', 'partial_rate_limited', 'partial_timeout', 'cancelled']);
-const RETRYABLE_RESUME_STATUSES = new Set([0, 502, 503, 504]);
 
 function summarizeRunConsolidationStatus(runRow, {
   shardsTotal, shardsCompleted, shardsFailed, anyRateLimited, anyPartialTimeout, partialTimeoutShards,
@@ -102,73 +108,6 @@ async function computePerKeywordNetNewMap(sql, { runId, workspaceId, completedKe
     if (k) out.set(k, Number(r.net_new_count || 0));
   }
   return out;
-}
-
-/**
- * Invokes server-PAT `POST /api/newborn/runs/:id/resume` AFTER `status = 'partial'` is committed.
- */
-async function triggerServerPatAutoResume({
-  runId,
-  workspaceId,
-  env = process.env,
-  fetchImpl = null,
-  sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)),
-  maxAttempts = 3
-} = {}) {
-  const baseUrl = String(env?.APP_PUBLIC_URL || '').trim().replace(/\/+$/, '');
-  const apiKey = String(env?.API_SECRET_KEY || '').trim();
-  if (!baseUrl || !apiKey) {
-    return { attempted: false, triggered: false, skipped: true, reason: !apiKey ? 'missing_api_secret_key' : 'missing_app_public_url', status: 0 };
-  }
-  const doFetch = typeof fetchImpl === 'function'
-    ? fetchImpl
-    : (typeof env?.NEWBORN_RESUME_FETCH_IMPL === 'function' ? env.NEWBORN_RESUME_FETCH_IMPL : globalThis.fetch);
-  if (typeof doFetch !== 'function') {
-    return { attempted: false, triggered: false, skipped: true, reason: 'fetch_unavailable', status: 0 };
-  }
-
-  const targetUrl = `${baseUrl}/api/newborn/runs/${encodeURIComponent(String(runId))}/resume`;
-  const payload = JSON.stringify({
-    workspace_id: Number(workspaceId),
-    source: 'newborn_consolidate_auto_resume'
-  });
-  let status = 0;
-  let lastError = '';
-  const attemptsCap = Math.max(1, Math.min(5, Number(maxAttempts) || 3));
-
-  for (let attempt = 1; attempt <= attemptsCap; attempt++) {
-    status = 0;
-    lastError = '';
-    try {
-      const res = await doFetch(targetUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': apiKey,
-          'x-workspace-id': String(workspaceId)
-        },
-        body: payload,
-        signal: AbortSignal.timeout(25_000)
-      });
-      status = Number(res?.status || 0);
-      if (status >= 200 && status < 300) {
-        return { attempted: true, triggered: true, status, attempts: attempt, targetUrl };
-      }
-      const txt = typeof res?.text === 'function' ? await res.text().catch(() => '') : '';
-      lastError = redactSecrets(txt).slice(0, 200);
-    } catch (err) {
-      status = 0;
-      lastError = redactSecrets(err?.message || String(err)).slice(0, 200);
-    }
-    if (RETRYABLE_RESUME_STATUSES.has(status) && attempt < attemptsCap) {
-      await sleepImpl(attempt * 3000);
-      continue;
-    }
-    break;
-  }
-
-  console.warn(`[newborn-fleet-consolidate] Server-PAT auto-resume failed for run #${runId} (HTTP ${status}): ${lastError}`);
-  return { attempted: true, triggered: false, status, error: lastError, targetUrl };
 }
 
 export async function consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs, env = process.env, fetchImpl = null } = {}) {
@@ -347,6 +286,12 @@ export async function consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs,
           if (isFatalPgSqlError(stampErr)) throw stampErr;
           console.warn('[newborn-fleet-consolidate] stampAutomationRunTimestamp warning:', redactSecrets(stampErr?.message || String(stampErr)));
         });
+      const targetFolderIds = runRow.folder_id ? [Number(runRow.folder_id)] : null;
+      await refreshFolderSummaryStats(sql, wid, targetFolderIds, { chunkSize: 10 })
+        .catch((statsErr) => {
+          if (isFatalPgSqlError(statsErr)) throw statsErr;
+          console.warn('[newborn-fleet-consolidate] refreshFolderSummaryStats warning:', redactSecrets(statsErr?.message || String(statsErr)));
+        });
       await invalidateWorkspaceEdgeCache(wid, 'newborn');
 
       let autoResume = {
@@ -365,53 +310,23 @@ export async function consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs,
         }
       }
 
+      // Strictly AFTER terminal run status commit in PG16: chain next due scheduled_rehunt campaign
+      let rehuntChain = { eligible: false, attempted: false, triggered: false };
+      if (runTypeNorm === 'scheduled_rehunt' && !autoResume.triggered && finalStatus === 'completed') {
+        const chainRes = await triggerScheduledRehuntChain({ workspaceId: wid, env, fetchImpl });
+        rehuntChain = { eligible: true, ...chainRes };
+      }
+
       consolidatedRun = {
         run_id: runId, status: finalStatus, stop_reason: stopReason,
         shards_total: shardsTotal, shards_completed: shardsCompleted, shards_failed: shardsFailed,
         ...(anyPartialTimeout || hasPendingWorkItems ? { partial_timeout_shards: partialTimeoutShards, keywords_completed: effCompletedKw, keywords_remaining: effPendingKw } : {}),
         scrolled_pins: totals.scrolled_pins, db_pre_hydrated: totals.db_pre_hydrated, hydrated_pins: totals.hydrated_pins,
         verified_winners: verifiedWinners, golden_pins_count: goldenCount, rookie_creators_count: rookieCreatorsCount,
-        net_new_pins: effectiveNetNewPins, surfaces_used: mergedSurfaces, auto_resume: autoResume
+        net_new_pins: effectiveNetNewPins, surfaces_used: mergedSurfaces, auto_resume: autoResume, rehunt_chain: rehuntChain
       };
     }
   }
 
   return { wid, consolidatedRun };
-}
-
-export function buildNewbornTelemetryMarkdown({ consolidatedRun, overview }) {
-  const c = overview.counts || {};
-  let md = '## Newborn Breakout Hunter — Executive Telemetry Summary\n\n';
-  if (consolidatedRun) {
-    md += `### Consolidated Fleet Run #${consolidatedRun.run_id}\n\n`
-      + `- **Final Status**: \`${consolidatedRun.status}\` (Shards: **${consolidatedRun.shards_completed}/${consolidatedRun.shards_total}** ok, **${consolidatedRun.shards_failed}** failed)\n`
-      + `- **Funnel**: **${consolidatedRun.scrolled_pins}** scrolled -> **${consolidatedRun.verified_winners}** winners (**${consolidatedRun.golden_pins_count}** golden, **${consolidatedRun.net_new_pins || 0}** net-new)\n`;
-    if (consolidatedRun.auto_resume?.eligible) {
-      md += `- **Auto-Resume**: triggered=\`${Boolean(consolidatedRun.auto_resume.triggered)}\` (attempt ${consolidatedRun.auto_resume.resume_attempt + 1}/${consolidatedRun.auto_resume.max_attempts}, pending=${consolidatedRun.auto_resume.pending_work_items})\n`;
-    }
-    md += '\n';
-  }
-  md += renderMarkdownTable(
-    ['Metric', 'Count / Status'],
-    [
-      ['**Staged Candidates**', `**${c.total_candidates || 0}** (Daily Catch: **${c.daily_catch_count || 0}**)`],
-      ['**Golden Pins**', `**${c.golden_pins_count || 0}** (Avg Score: \`${c.avg_golden_score || 0}\`)`],
-      ['**Linkless Vacuums**', `**${c.linkless_vacuum_count || 0}**`],
-      ['**Watchlist / Promoted**', `**${c.watchlist_count || 0}** / **${c.promoted_count || 0}**`],
-      ['**Daily Velocity Anchors**', `**${c.active_daily_anchors_count || 0}**`],
-      ['**Cookie Zone**', `\`${overview.cookie_status?.zone_routing_mode || 'guest_zero_cookie_fallback'}\``]
-    ],
-    ['left', 'center']
-  ) + '\n';
-  if (Array.isArray(overview.crossover_highlights) && overview.crossover_highlights.length > 0) {
-    md += '### Top Semantic Crossover Clusters (Opaque IDs)\n\n' + renderMarkdownTable(
-      ['Cluster', 'Conviction', 'Pins', 'Golden', 'Linkless %', 'Avg Repin/d'],
-      overview.crossover_highlights.slice(0, 8).map((cl, idx) => [
-        `\`${cl.id ? `Cluster #${cl.id}` : `Cluster #${idx + 1}`}\``,
-        `**${cl.conviction_score}**`, cl.pin_count, cl.golden_pin_count, `${cl.linkless_share_pct}%`, `+${cl.avg_repin_per_day}/d`
-      ]),
-      ['left', 'center', 'center', 'center', 'center', 'center']
-    ) + '\n';
-  }
-  return md;
 }

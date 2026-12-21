@@ -158,7 +158,7 @@ export async function runPhase4A3ScopedModeCTests() {
     return [];
   });
   const modeCRes = await runKeywordFleetDispatch({ sql: scopedModeCSql, env: { FOLDER_ID: '13', TARGET_KEYWORD: 'matcha cake', WORKSPACE_ID: '2', RUN_KEYWORD_EXPANSION: 'false' } });
-  assert.deepEqual([modeCRes.mode, modeCRes.taskCount, modeCRes.matrixTasks[0].target_keyword, modeCRes.matrixTasks[0].all_keyword_ids, modeCRes.matrixTasks[0].workspace_id], ['folder_pin_partition', 20, 'matcha cake', '701', '2']);
+  assert.deepEqual([modeCRes.mode, modeCRes.taskCount, modeCRes.matrixTasks[0].target_keyword, modeCRes.matrixTasks[0].all_keyword_ids, modeCRes.matrixTasks[0].workspace_id], ['folder_pin_partition', 12, 'matcha cake', '701', '2']);
   assert.ok(scopedModeCSql.calls.some((c) => /LOWER\(tk\.keyword\)\s*=\s*ANY\(/i.test(c.sql)));
 
   // 2. Mode C worker enforces workspace mismatch guard AND scopes barrier + Phase 1B SQL when rawTargetKeyword is set
@@ -178,8 +178,8 @@ export async function runPhase4A3ScopedModeCTests() {
     if (/COUNT\(\*\)::int as pending/i.test(q)) return [{ pending: 0 }];
     return [];
   });
-  await runFolderPinPartitionMode({ sql: scopedWorkerSql, cfg: { ...baseWorkerCfg, workerIndex: 1, workerTotal: 2, enableSerpHarvest: true } });
-  assert.ok(scopedWorkerSql.calls.some((c) => /COUNT\(\*\)::int as pending/i.test(c.sql) && /LOWER\(tk\.keyword\)\s*=\s*ANY\(/i.test(c.sql)));
+  await runFolderPinPartitionMode({ sql: scopedWorkerSql, cfg: { ...baseWorkerCfg, workerIndex: 1, workerTotal: 2, enableSerpHarvest: false } });
+  assert.equal(scopedWorkerSql.calls.some((c) => /COUNT\(\*\)::int as pending/i.test(c.sql)), false, 'Two-job architecture eliminates obsolete Phase 1A barrier polling');
   assert.ok(scopedWorkerSql.calls.some((c) => /FROM keyword_serp_positions ksp/i.test(c.sql) && /JOIN tracked_keywords tk/i.test(c.sql) && /LOWER\(tk\.keyword\)\s*=\s*ANY\(/i.test(c.sql)));
   assert.equal(scopedWorkerSql.calls.some((c) => /FROM campaign_tracked_pins/i.test(c.sql)), false, 'Scoped Mode C must skip full-folder campaign_tracked_pins pool');
 
@@ -250,8 +250,8 @@ export async function runPhase4A3ModesABGatingTests() {
   assert.ok(qSql.calls.some((c) => /workspace_keywords wk/i.test(c.sql) && c.values.includes(1)));
   assert.ok(qSql.calls.some((c) => /workspace_keywords wk/i.test(c.sql) && c.values.includes(2)));
 
-  // 3. P1-6b: Mode A multi-worker comma dispatch uses explicit allSerpKeywordIdsInput
-  const commaModeASql = createMockSql((q) => (/COUNT\(\*\)::int AS pending/i.test(q) ? [{ pending: 0 }] : []));
+  // 3. P1-6b: Mode A multi-worker comma dispatch runs zero-barrier Phase 1B strictly scoped without blowing out to unscoped pools
+  const commaModeASql = createMockSql(() => []);
   await runGlobalKeywordSweepMode({
     sql: commaModeASql,
     cfg: {
@@ -259,11 +259,11 @@ export async function runPhase4A3ModesABGatingTests() {
       hasExplicitAllKeywordIdsEnv: true, allKeywordIdsInput: [701, 702], velocityKeywordIdsInput: [701, 702],
       hasExplicitAllSerpKeywordIdsEnv: true, allSerpKeywordIdsInput: [701],
       rawTargetKeyword: 'kw a,kw b', targetKeyword: '', keywordIdInput: null, workspaceIdInput: 2,
-      crawlScope: 'all_pins', cookie: '', stepSummaryPath: null, explicitMaxSerpPins: null, maxCatalogInspect: 0, enableSerpHarvest: true
+      crawlScope: 'all_pins', cookie: '', stepSummaryPath: null, explicitMaxSerpPins: null, maxCatalogInspect: 0, enableSerpHarvest: false
     }
   });
-  const barrierCall = commaModeASql.calls.find((c) => /COUNT\(\*\)::int AS pending/i.test(c.sql));
-  assert.ok(barrierCall && Array.isArray(barrierCall.values[0]) && barrierCall.values[0].length === 1 && barrierCall.values[0][0] === 701);
+  assert.equal(commaModeASql.calls.some((c) => /COUNT\(\*\)::int AS pending/i.test(c.sql)), false, 'Two-job architecture must execute 0 barrier polls');
+  assert.ok(commaModeASql.calls.some((c) => /FROM keyword_serp_positions ksp/i.test(c.sql)));
   assert.equal(commaModeASql.calls.some((c) => /FROM campaign_tracked_pins|FROM workspace_watchlist|FROM workspace_newborn_pins/i.test(c.sql)), false);
 
   // 4. Intake 500-keyword cap, intake_batch_id workspace guard & workflow dispatch parity

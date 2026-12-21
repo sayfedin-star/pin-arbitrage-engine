@@ -19,6 +19,7 @@ import {
 } from '../lib/cache-registry.mjs';
 import { normalizeWorkspaceSettingsPatchBody, buildEnrichedWorkspaceSettingsResponse } from './workspaces-settings-payload.mjs';
 import { registerWorkspaceCookieRoutes } from './workspaces-cookie-routes.mjs';
+import { registerWorkspaceRetentionRoutes } from './workspaces-retention-routes.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   parsePositiveWorkspaceId,
@@ -40,7 +41,8 @@ const STATIC_WORKSPACE_SUBPATH_ALLOW = {
   switch: 'POST',
   settings: 'GET, PATCH',
   cookie: 'GET, POST, DELETE',
-  cookies: 'GET, POST'
+  cookies: 'GET, POST',
+  storage: 'GET'
 };
 const WORKSPACE_TAXONOMY_SETTING_KEYS = [
   'taxonomy_scope_include_related', 'default_taxonomy_refresh_days', 'taxonomy_refresh_days',
@@ -132,6 +134,9 @@ export async function workspacesRoutesPlugin(app) {
 
   // 4. Multi-Cookie Pool Vault Routes (`/api/workspaces/cookie*` & `/api/workspaces/cookies*`)
   registerWorkspaceCookieRoutes(app);
+
+  // 4B. Storage Telemetry & Manual Workspace Retention Prune Routes (`/api/workspaces/storage`, `/api/workspaces/retention/prune`)
+  registerWorkspaceRetentionRoutes(app);
 
   // 5. GET / PATCH / DELETE /api/workspaces/:id
   app.get('/api/workspaces/:id', async (request) => {

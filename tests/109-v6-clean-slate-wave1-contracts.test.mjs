@@ -86,16 +86,21 @@ function flattenFrag(frag) {
   return { sqlText: parts.join(''), flatVals: vals };
 }
 
-describe('109A. Wave 1 Dynamic Migrations, Consolidated 001+002 Schema & UTC/JIT Defaults', () => {
-  it('discovers strictly 2 canonical 001+002 migrations, discovers custom dirs dynamically, and defaults TimeZone=UTC + jit=off', async () => {
+describe('109A. Wave 1 Dynamic Migrations, Consolidated 001+002+003 Schema & UTC/JIT Defaults', () => {
+  it('discovers strictly 3 canonical 001+002+003 migrations, discovers custom dirs dynamically, and defaults TimeZone=UTC + jit=off', async () => {
     assert.deepEqual(CANONICAL_V6_MIGRATIONS, [
       { version: '001', name: 'clean_schema' },
-      { version: '002', name: 'cookie_pool_and_work_items' }
+      { version: '002', name: 'cookie_pool_and_work_items' },
+      { version: '003', name: 'hub_stats_retention_and_storage_hygiene' }
     ]);
     const onDisk = getMigrationFiles();
-    assert.equal(onDisk.length, 2);
-    assert.deepEqual(onDisk.map((f) => f.filename), ['001_clean_schema.sql', '002_cookie_pool_and_work_items.sql']);
-    for (const legacyPrefix of ['003_', '004_', '005_', '006_', '007_']) {
+    assert.equal(onDisk.length, 3);
+    assert.deepEqual(onDisk.map((f) => f.filename), [
+      '001_clean_schema.sql',
+      '002_cookie_pool_and_work_items.sql',
+      '003_hub_stats_retention_and_storage_hygiene.sql'
+    ]);
+    for (const legacyPrefix of ['004_', '005_', '006_', '007_']) {
       assert.equal(onDisk.some((f) => f.filename.startsWith(legacyPrefix)), false, `Retired ${legacyPrefix} must be deleted`);
     }
 

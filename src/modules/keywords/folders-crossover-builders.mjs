@@ -36,7 +36,10 @@ export async function buildFolderCrossoverMatrix({
   repinWindowDegraded = false,
   todayUtcDate = null,
   workspaceId = null,
-  pinGraphSeedsCount = null
+  pinGraphSeedsCount = null,
+  sqlPaginated = false,
+  sqlSummary = null,
+  sqlFilteredTotal = null
 }) {
   const effectiveWorkspaceId = parsePositiveWorkspaceId(workspaceId ?? folder?.workspace_id);
   if (effectiveWorkspaceId === null) {
@@ -196,48 +199,98 @@ export async function buildFolderCrossoverMatrix({
   };
 
   const resolvedSeedsCount = Number(pinGraphSeedsCount ?? folder?.pin_graph_seeds_count ?? 0);
+  const useSqlFullSummary = Boolean(
+    sqlPaginated && sqlSummary && typeof sqlSummary === 'object'
+    && Number(sqlSummary.total_unique_pins || 0) > allPins.length
+  );
+
+  let topCreatorsOut = creatorMonopoly;
+  if (useSqlFullSummary && Array.isArray(sqlSummary.top_creators_json) && sqlSummary.top_creators_json.length > 0) {
+    const sqlCreatorMap = new Map();
+    for (const tc of sqlSummary.top_creators_json) {
+      const uname = String(tc?.username || '').trim().toLowerCase();
+      if (!uname) continue;
+      sqlCreatorMap.set(uname, {
+        username: uname,
+        display_name: uname,
+        keywords_set: { size: Number(tc.keywords_count || 0) },
+        pin_count: Number(tc.pin_count || 0),
+        total_saves: Number(tc.total_saves || 0)
+      });
+    }
+    topCreatorsOut = buildCreatorMonopolyAndAudienceGains(creatorRows, sqlCreatorMap, { totalKeywords, safeTotalKeywords }).creatorMonopoly;
+  }
+
+  const totalUniquePins = useSqlFullSummary ? Number(sqlSummary.total_unique_pins || 0) : allPins.length;
+  const effActivePins = useSqlFullSummary ? Number(sqlSummary.active_pins_count || 0) : activePinsCount;
+  const effVaultPins = useSqlFullSummary ? Number(sqlSummary.vault_pins_count || 0) : vaultPinsCount;
+  const effTrackedOnly = useSqlFullSummary ? Number(sqlSummary.tracked_only_pins_count || 0) : trackedOnlyPinsCount;
+  const effSuperPins = useSqlFullSummary ? Number(sqlSummary.super_pins_count || 0) : superPins.length;
+  const effNewbornPins = useSqlFullSummary ? Number(sqlSummary.newborn_pins_count || 0) : newbornPinsCount;
+  const effRelatedPins = useSqlFullSummary ? Number(sqlSummary.related_pins_count || 0) : relatedPinsCount;
+  const effTrackedPins = useSqlFullSummary ? Number(sqlSummary.tracked_pins_count || 0) : trackedPinsCount;
+  const effDomainCount = useSqlFullSummary ? Number(sqlSummary.monopoly_domain_count || 0) : commercialDomainsSet.size;
+  const effCreatorCount = useSqlFullSummary ? Number(sqlSummary.monopoly_creator_count || 0) : creatorMap.size;
+
+  const s24Total = useSqlFullSummary
+    ? (sqlSummary.saves_24h_total != null ? Number(sqlSummary.saves_24h_total) : null)
+    : saves24h.total;
+  const s24Cov = useSqlFullSummary ? Number(sqlSummary.saves_24h_cov || 0) : saves24h.coverage;
+  const r24Total = useSqlFullSummary
+    ? (sqlSummary.repins_24h_total != null ? Number(sqlSummary.repins_24h_total) : null)
+    : repins24h.total;
+  const r24Cov = useSqlFullSummary ? Number(sqlSummary.repins_24h_cov || 0) : repins24h.coverage;
+  const s3Total = useSqlFullSummary
+    ? (sqlSummary.saves_3d_total != null ? Number(sqlSummary.saves_3d_total) : saves3d.total)
+    : saves3d.total;
+  const s3Cov = useSqlFullSummary ? Math.max(Number(sqlSummary.saves_3d_cov || 0), saves3d.coverage) : saves3d.coverage;
+  const allSavesOut = useSqlFullSummary ? Number(sqlSummary.total_saves_all || 0) : Math.round(totalSavesAll);
+  const allRepinsOut = useSqlFullSummary ? Number(sqlSummary.total_repins_all || 0) : Math.round(totalRepinsAll);
 
   return {
     _crossover_schema_v: CROSSOVER_SCHEMA_VERSION,
+    ...(sqlPaginated ? { _sql_paginated: true, _sql_filtered_total: Number(sqlFilteredTotal ?? totalUniquePins) } : {}),
     ...(degraded ? { degraded: true } : {}),
     folder: {
       ...folder,
       pin_graph_seeds_count: resolvedSeedsCount,
-      domain_count: folder?.domain_count ?? commercialDomainsSet.size,
-      discovered_creator_count: folder?.discovered_creator_count ?? creatorMap.size,
-      unique_pins_count: allPins.length,
-      total_unique_pins: allPins.length,
-      pin_count: allPins.length
+      domain_count: folder?.domain_count ?? effDomainCount,
+      discovered_creator_count: folder?.discovered_creator_count ?? effCreatorCount,
+      unique_pins_count: totalUniquePins,
+      total_unique_pins: totalUniquePins,
+      pin_count: totalUniquePins
     },
     summary: {
       total_keywords: totalKeywords,
-      total_unique_pins: allPins.length,
-      unique_creative_pins_count: uniqueCreativePins.length,
-      active_pins_count: activePinsCount,
-      active_serp_slots_count: activeSerpSlotsCount,
-      vault_pins_count: vaultPinsCount,
-      tracked_only_pins_count: trackedOnlyPinsCount,
-      super_pins_count: superPins.length,
-      newborn_pins_count: newbornPinsCount,
-      related_pins_count: relatedPinsCount,
-      tracked_pins_count: trackedPinsCount,
-      vacuum_pins_count: vacuumPinsCount,
-      breakout_baby_domains_count: breakoutBabyDomainsCount,
-      rockets_count: rocketsCount,
-      surging_24h_count: surging24hCount,
+      total_unique_pins: totalUniquePins,
+      unique_creative_pins_count: useSqlFullSummary ? Number(sqlSummary.unique_creative_pins_count || 0) : uniqueCreativePins.length,
+      active_pins_count: effActivePins,
+      active_serp_slots_count: useSqlFullSummary ? Number(sqlSummary.active_serp_slots_count || 0) : activeSerpSlotsCount,
+      vault_pins_count: effVaultPins,
+      tracked_only_pins_count: effTrackedOnly,
+      super_pins_count: effSuperPins,
+      newborn_pins_count: effNewbornPins,
+      related_pins_count: effRelatedPins,
+      tracked_pins_count: effTrackedPins,
+      vacuum_pins_count: useSqlFullSummary ? Number(sqlSummary.vacuum_pins_count || 0) : vacuumPinsCount,
+      breakout_baby_domains_count: useSqlFullSummary ? Number(sqlSummary.breakout_baby_domains_count || 0) : breakoutBabyDomainsCount,
+      rockets_count: useSqlFullSummary ? Number(sqlSummary.rockets_count || 0) : rocketsCount,
+      surging_24h_count: useSqlFullSummary ? Number(sqlSummary.surging_24h_count || 0) : surging24hCount,
       universal_tags_count: universalTagsCount,
-      monopoly_domain_count: commercialDomainsSet.size,
-      monopoly_creator_count: creatorMap.size,
+      monopoly_domain_count: effDomainCount,
+      monopoly_creator_count: effCreatorCount,
       pin_graph_seeds_count: resolvedSeedsCount,
-      avg_daily_velocity: avgDailyVelocity,
+      avg_daily_velocity: useSqlFullSummary
+        ? (sqlSummary.avg_daily_velocity != null ? Number(sqlSummary.avg_daily_velocity) : null)
+        : avgDailyVelocity,
       scope_counts: {
-        all: allPins.length,
-        active_only: activePinsCount,
-        vault_only: vaultPinsCount,
-        tracked_only: trackedOnlyPinsCount,
-        super_only: superPins.length,
-        newborn_only: newbornPinsCount,
-        related_only: relatedPinsCount
+        all: totalUniquePins,
+        active_only: effActivePins,
+        vault_only: effVaultPins,
+        tracked_only: effTrackedOnly,
+        super_only: effSuperPins,
+        newborn_only: effNewbornPins,
+        related_only: effRelatedPins
       },
       competitor_audience_gains: {
         '24h': Math.round(clusterReach24h),
@@ -247,29 +300,14 @@ export async function buildFolderCrossoverMatrix({
         matched_3d_creators_count: matched3dCreatorsCount
       },
       multi_window_gains: {
-        '24h': {
-          saves: saves24h.total,
-          repins: repins24h.total,
-          saves_coverage: saves24h.coverage,
-          repins_coverage: repins24h.coverage
-        },
-        '3d': {
-          saves: saves3d.total,
-          repins: repin3dTotal,
-          saves_coverage: saves3d.coverage,
-          repins_coverage: repin3dCov
-        },
-        'all': {
-          saves: Math.round(totalSavesAll),
-          repins: Math.round(totalRepinsAll),
-          saves_coverage: allPins.length,
-          repins_coverage: allPins.length
-        }
+        '24h': { saves: s24Total, repins: r24Total, saves_coverage: s24Cov, repins_coverage: r24Cov },
+        '3d': { saves: s3Total, repins: repin3dTotal, saves_coverage: s3Cov, repins_coverage: repin3dCov },
+        'all': { saves: allSavesOut, repins: allRepinsOut, saves_coverage: totalUniquePins, repins_coverage: totalUniquePins }
       }
     },
-    all_pins: allPins.slice().sort(cmpVelDesc),
+    all_pins: sqlPaginated ? allPins : allPins.slice().sort(cmpVelDesc),
     super_pins: superPins,
-    has_super_pins: superPins.length > 0,
-    top_creators: creatorMonopoly
+    has_super_pins: effSuperPins > 0,
+    top_creators: topCreatorsOut
   };
 }

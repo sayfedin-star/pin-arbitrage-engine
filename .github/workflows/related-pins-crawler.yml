@@ -37,6 +37,15 @@ on:
         required: false
         type: boolean
         default: false
+      trigger_source:
+        description: 'Dispatch origin: manual (user burst), related_drain (background queue drain), or fanout'
+        required: false
+        type: choice
+        options:
+          - manual
+          - related_drain
+          - fanout
+        default: 'manual'
 
 concurrency:
   group: related-pins-${{ inputs.mode || 'seed_deep' }}-${{ inputs.workspace_id || 'all' }}-${{ github.ref }}
@@ -63,6 +72,7 @@ jobs:
       shards: ${{ steps.seed_check.outputs.shards }}
       shard_count: ${{ steps.seed_check.outputs.shard_count }}
       run_started_at: ${{ steps.seed_check.outputs.run_started_at }}
+      manifest_key: ${{ steps.seed_check.outputs.manifest_key }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -92,6 +102,7 @@ jobs:
           CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
           MAX_PAGES: ${{ inputs.max_pages || '' }}
           FORCE_RECRAWL: ${{ inputs.force_recrawl && 'true' || 'false' }}
+          TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
           DYNAMIC_SHARD_SIZING: 'true'
         run: |
           TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
@@ -150,6 +161,8 @@ jobs:
           SHARD_NUMBER: ${{ matrix.shard }}
           SHARD_TOTAL: ${{ needs.check-seeds.outputs.shard_count }}
           RUN_STARTED_AT: ${{ needs.check-seeds.outputs.run_started_at }}
+          MANIFEST_KEY: ${{ needs.check-seeds.outputs.manifest_key }}
+          TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
         run: |
           TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
           [ -n "$TARGET_PIN_ID" ] && printf '::add-mask::%s\n' "$TARGET_PIN_ID"
@@ -201,6 +214,8 @@ jobs:
           CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
           FORCE_RECRAWL: ${{ inputs.force_recrawl && 'true' || 'false' }}
           RUN_STARTED_AT: ${{ needs.check-seeds.outputs.run_started_at }}
+          MANIFEST_KEY: ${{ needs.check-seeds.outputs.manifest_key }}
+          TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
           DYNAMIC_SHARD_SIZING: 'true'
         run: |
           TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
@@ -256,6 +271,8 @@ jobs:
           SHARD_NUMBER: ${{ matrix.shard }}
           SHARD_TOTAL: ${{ needs.plan-enrich.outputs.enrich_shard_count }}
           RUN_STARTED_AT: ${{ needs.check-seeds.outputs.run_started_at }}
+          MANIFEST_KEY: ${{ needs.check-seeds.outputs.manifest_key }}
+          TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
         run: |
           TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
           [ -n "$TARGET_PIN_ID" ] && printf '::add-mask::%s\n' "$TARGET_PIN_ID"
@@ -302,6 +319,8 @@ jobs:
           CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
           FORCE_RECRAWL: ${{ inputs.force_recrawl && 'true' || 'false' }}
           RUN_STARTED_AT: ${{ needs.check-seeds.outputs.run_started_at }}
+          MANIFEST_KEY: ${{ needs.check-seeds.outputs.manifest_key }}
+          TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
         run: |
           TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
           [ -n "$TARGET_PIN_ID" ] && printf '::add-mask::%s\n' "$TARGET_PIN_ID"
@@ -309,6 +328,19 @@ jobs:
           for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
           export TARGET_PIN_ID
           node scripts/cluster-intelligence.mjs --job=finalize
+      - name: Chain-Drain Remaining Queued Campaign Pin Graph Seeds
+        if: success() && needs.crawl-seeds.result == 'success'
+        uses: ./.github/actions/notify-fanout
+        with:
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          endpoint: '/api/watchlist/pins/scheduled-related/trigger?source=related_drain'
+          source: 'related_drain'
+          workspace-id: ${{ inputs.workspace_id || 'all' }}
+          workspace-id-mode: 'raw'
+          timeout-seconds: '25'
+          max-attempts: '3'
+          label: 'Related Pins queued campaign seeds chain-drain'
       - name: Notify VPS Server Post-Crawl Fan-Out
         uses: ./.github/actions/notify-fanout
         with:

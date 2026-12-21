@@ -33,16 +33,13 @@ import { runSettledFatalSafe } from '../scripts/lib/fleet-runner.mjs';
 import { readWorkerRuntimeConfig } from '../scripts/keyword-velocity-crawler.mjs';
 import { runGlobalKeywordSweepMode } from '../scripts/lib/keyword-velocity-mode-a.mjs';
 import { runStage1ExpansionSlice } from '../scripts/lib/keyword-fleet-expansion.mjs';
-import {
-  pollPhase1ABarrier,
-  runPhase1ASerpBatch
-} from '../scripts/lib/keyword-velocity-pools.mjs';
+import { runPhase1ASerpBatch } from '../scripts/lib/keyword-velocity-pools.mjs';
 import {
   parseCliArgsForTest as parseCreatorMetricsArgs,
   runWorkerForTest as runCreatorMetricsWorker
 } from '../scripts/creator-profile-metrics.mjs';
 import {
-  countDueCreatorMetricsTargets,
+  collectDueCreatorMetricsUsernames,
   loadDueCreatorMetricsTargets
 } from '../scripts/lib/creator-profile-metrics-queries.mjs';
 import { parseWorkerRuntimeEnv } from '../scripts/creator-velocity-crawler.mjs';
@@ -238,7 +235,7 @@ describe('112.2 P0-8 runSettledFatalSafe & Fatal PG SQLSTATE Propagation', () =>
       (e) => e?.code === '22P02'
     );
 
-    // 5. keyword-velocity-pools.mjs (runPhase1ASerpBatch + barrier + pollPhase1ABarrier)
+    // 5. keyword-velocity-pools.mjs (runPhase1ASerpBatch fatal SQL propagation; zero barrier token writes)
     const poolSql = createMockSql((q) => {
       if (/FROM keyword_folder_items/i.test(q)) throw makePgFatalErr('42703', 'missing column');
       return [];
@@ -246,18 +243,6 @@ describe('112.2 P0-8 runSettledFatalSafe & Fatal PG SQLSTATE Propagation', () =>
     await assert.rejects(
       () => runPhase1ASerpBatch(poolSql, [77], { runToken: 'tok_1', explicitWorkspaceId: 1 }),
       (e) => e?.code === '42703' && e?.sqlState === '42703'
-    );
-    const barrierFatalSql = createMockSql((q) => {
-      if (/UPDATE tracked_keywords/i.test(q)) throw makePgFatalErr('42P01', 'barrier table missing');
-      return [];
-    });
-    await assert.rejects(
-      () => runPhase1ASerpBatch(barrierFatalSql, [77], { runToken: 'tok_2' }),
-      (e) => e?.code === '42P01' && e?.sqlState === '42P01'
-    );
-    await assert.rejects(
-      () => pollPhase1ABarrier({ checkPending: async () => { throw makePgFatalErr('42P01', 'relation missing'); }, timeoutMs: 200 }),
-      (e) => e?.code === '42P01'
     );
 
     // 6. seed-deep-dispatch.mjs rollback fatal PG error rethrow
@@ -407,8 +392,8 @@ describe('112.4 P0-7 Eliminated Silent Fleet Wideners & is_paused Exclusion', ()
     assert.ok(cappedRes.matrixTasks.length > 0 && cappedRes.matrixTasks.length <= 20, `expected <= 20 tasks, got ${cappedRes.matrixTasks.length}`);
 
     // is_paused = TRUE exclusion even on forceAll=true + wctp guards
-    const cpmPauseSql = createMockSql(() => [{ cnt: 0 }]);
-    await countDueCreatorMetricsTargets(cpmPauseSql, { workspaceId: 1, forceAll: true });
+    const cpmPauseSql = createMockSql(() => []);
+    await collectDueCreatorMetricsUsernames(cpmPauseSql, { workspaceId: 1, forceAll: true });
     await loadDueCreatorMetricsTargets(cpmPauseSql, { workspaceId: 1, forceAll: true });
     for (const call of cpmPauseSql.calls) {
       assert.equal(/::boolean\s*=\s*TRUE\s+OR\s+COALESCE\(ww\.is_paused/i.test(call.sql), false);
@@ -426,31 +411,43 @@ describe('112.4 P0-7 Eliminated Silent Fleet Wideners & is_paused Exclusion', ()
   });
 });
 
-describe('112.5 R2-5 & R2-S1-P1-04 Retention Pruner Hardening', () => {
-  it('propagates fatal PG errors, nullifies wnp.last_run_id before newborn_runs delete, uses 14d ksgu, and guards WS Day-1 PDM anchors', async () => {
+describe('112.5 R2-5 & Batch 2 Opt-In 3-Class Retention Pruner Hardening', () => {
+  it('keeps Class B/C untouched when retention_enabled=FALSE, runs causal chains + keyset PDM when opted-in, and propagates fatal PG errors', async () => {
+    // 1. Default retention_enabled = FALSE: Class A runs, 0 Class B/C deletes execute
+    const offSql = createMockSql((q) => {
+      if (/FROM workspace_settings[\s\S]*retention_enabled\s*=\s*TRUE/i.test(q)) return [];
+      if (/DELETE FROM trends_cache/i.test(q)) return [{ ctid: '1' }];
+      return [];
+    });
+    const offSummary = await runTelemetryRetentionPruner(offSql, { maxBatchesPerTable: 1, concurrency: 3 });
+    assert.deepEqual([offSummary.trends_cache, offSummary.enabled_workspace_count, offSummary.pins_daily_metrics, offSummary.newborn_runs], [1, 0, 0, 0]);
+    assert.equal(offSql.calls.some((c) => /DELETE FROM (pins_daily_metrics|keyword_serp_daily_history|keyword_popular_pins_history|newborn_runs)/i.test(c.sql)), false);
+
+    // 2. Opt-in retention_enabled = TRUE: Class A + Class B + Class C run in strict causal order
     const order = [];
     const okSql = createMockSql((q) => {
+      if (/FROM workspace_settings[\s\S]*retention_enabled\s*=\s*TRUE/i.test(q)) return [{ workspace_id: 1, retention_days: 95 }];
       if (/UPDATE workspace_newborn_pins[\s\S]*SET last_run_id = NULL/i.test(q)) { order.push('nullify_wnp'); return [{ pin_id: '1' }]; }
       if (/DELETE FROM newborn_runs/i.test(q)) { order.push('delete_nr'); return [{ id: 2 }]; }
       if (/UPDATE workspace_keywords target/i.test(q)) { order.push('prune_wk_intake'); return [{ keyword_id: 3 }]; }
       if (/UPDATE tracked_keywords target/i.test(q)) { order.push('prune_tk_intake'); return [{ id: 3 }]; }
+      if (/DELETE FROM pins_daily_metrics/i.test(q)) return [{ affected_count: 1, scanned_count: 1, last_recorded_date: '2026-01-01', last_pin_id: '1' }];
       return [];
     });
     const summary = await runTelemetryRetentionPruner(okSql, { maxBatchesPerTable: 1, concurrency: 3 });
     assert.ok(order.indexOf('nullify_wnp') < order.indexOf('delete_nr'), 'causal chain A preserved under parallel pool');
     assert.ok(order.indexOf('prune_wk_intake') < order.indexOf('prune_tk_intake'), 'causal chain B preserved under parallel pool');
-    assert.equal(summary.workspace_newborn_pins_last_run_nullified, 1);
-    assert.equal(summary.newborn_runs, 1);
+    assert.deepEqual([summary.enabled_workspace_count, summary.workspace_newborn_pins_last_run_nullified, summary.newborn_runs, summary.pins_daily_metrics], [1, 1, 1, 1]);
 
     // Reserved transaction (sql.savepoint) forces sequential concurrency=1
     let activeInTx = 0;
     let maxConcurrentInTx = 0;
-    const txSql = createMockSql(async () => {
+    const txSql = createMockSql(async (q) => {
       activeInTx += 1;
       maxConcurrentInTx = Math.max(maxConcurrentInTx, activeInTx);
       await new Promise((r) => setTimeout(r, 2));
       activeInTx -= 1;
-      return [];
+      return /FROM workspace_settings[\s\S]*retention_enabled\s*=\s*TRUE/i.test(q) ? [{ workspace_id: 1, retention_days: 95 }] : [];
     });
     txSql.savepoint = async (fn) => fn(txSql);
     await runTelemetryRetentionPruner(txSql, { maxBatchesPerTable: 1, concurrency: 3 });
@@ -458,13 +455,15 @@ describe('112.5 R2-5 & R2-S1-P1-04 Retention Pruner Hardening', () => {
 
     const pdmCall = okSql.calls.find((c) => /DELETE FROM pins_daily_metrics/i.test(c.sql));
     assert.match(pdmCall.sql, /candidate_pdm AS MATERIALIZED/i);
+    assert.match(pdmCall.sql, /ORDER BY pdm\.recorded_date ASC, pdm\.pin_id ASC/i);
+    assert.match(pdmCall.sql, /BOOL_AND\(COALESCE\(ws\.retention_enabled,\s*FALSE\)\)/i);
     assert.match(pdmCall.sql, /GROUP BY ws_adm\.workspace_id/i);
     const ksguCall = okSql.calls.find((c) => /DELETE FROM keyword_serp_guest_unresolved/i.test(c.sql));
-    assert.equal(ksguCall.values.includes(14), true);
+    assert.match(ksguCall.sql, /ws\.retention_enabled\s*=\s*TRUE/i);
     const nrCall = okSql.calls.find((c) => /DELETE FROM newborn_runs/i.test(c.sql));
     assert.match(nrCall.sql, /'partial'[\s\S]*'partial_rate_limited'/i);
     assert.ok(okSql.calls.some((c) => /DELETE FROM keyword_serp_daily_history/i.test(c.sql)));
-    assert.ok(okSql.calls.some((c) => /DELETE FROM keyword_popular_pins_history/i.test(c.sql) && /SELECT MAX\(k2\.recorded_date\)/i.test(c.sql)));
+    assert.ok(okSql.calls.some((c) => /DELETE FROM keyword_popular_pins_history/i.test(c.sql) && /MIN\(k2\.recorded_date\)[\s\S]*MAX\(k2\.recorded_date\)/i.test(c.sql)));
     assert.ok(okSql.calls.some((c) => /DELETE FROM keyword_expansions/i.test(c.sql) && /'suggested',\s*'dismissed'/i.test(c.sql)));
 
     const fatalTrendsSql = createMockSql((q) => {
@@ -474,6 +473,7 @@ describe('112.5 R2-5 & R2-S1-P1-04 Retention Pruner Hardening', () => {
     await assert.rejects(() => runTelemetryRetentionPruner(fatalTrendsSql), (e) => e?.code === '42P01');
 
     const fatalBatchSql = createMockSql((q) => {
+      if (/FROM workspace_settings[\s\S]*retention_enabled\s*=\s*TRUE/i.test(q)) return [{ workspace_id: 1, retention_days: 95 }];
       if (/DELETE FROM pins_daily_metrics/i.test(q)) throw makePgFatalErr('22P02', 'invalid date');
       return [];
     });

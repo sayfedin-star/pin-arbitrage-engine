@@ -9,7 +9,7 @@
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { Semaphore, parseJsonObject } from '../../src/utils.mjs';
-import { activeCampaignFolderFilterSql } from '../../src/lib/sql-guards.mjs';
+import { activeCampaignFolderFilterSql, shardModSql } from '../../src/lib/sql-guards.mjs';
 import { fetchKeywordTypeahead } from '../../src/modules/keywords/typeahead.mjs';
 import {
   normalizeTrendCountry,
@@ -138,7 +138,7 @@ async function runStage0KeywordExpansions(
 
 /**
  * Resolves and executes a Stage-1 worker's independently partitioned expansion-keyword slice
- * (either explicit `expansionKeywordIds` or compact PG16 `ROW_NUMBER()` modulo slice).
+ * (either explicit `expansionKeywordIds` / Stage-0 snapshot or deterministic `hashtext` modulo slice).
  */
 export async function runStage1ExpansionSlice(sql, {
   expansionKeywordIds = [],
@@ -211,66 +211,48 @@ export async function runStage1ExpansionSlice(sql, {
         )`;
     if (cleanBatchId) {
       targetRows = await sql`
-        WITH ordered_exp AS (
-          SELECT
-            tk.id, tk.keyword, tk.metadata, wk.metadata AS wk_metadata,
-            (ROW_NUMBER() OVER (ORDER BY tk.id ASC) - 1) AS row_idx
-          FROM workspace_keywords wk
-          JOIN tracked_keywords tk ON tk.id = wk.keyword_id
-          WHERE wk.workspace_id = ${wid}
-            AND wk.is_active = TRUE
-            AND (
-              wk.metadata->>'intake_batch_id' = ${cleanBatchId}
-              OR (jsonb_typeof(wk.metadata->'intake_batches') = 'object' AND wk.metadata->'intake_batches' ? ${cleanBatchId})
-            )
-            AND ${folderExpansionGuardSql}
-        )
-        SELECT id, keyword, metadata, wk_metadata
-        FROM ordered_exp
-        WHERE (row_idx % ${safeTotal}) = ${safeIndex}
-        ORDER BY id ASC;
+        SELECT tk.id, tk.keyword, tk.metadata, wk.metadata AS wk_metadata
+        FROM workspace_keywords wk
+        JOIN tracked_keywords tk ON tk.id = wk.keyword_id
+        WHERE wk.workspace_id = ${wid}
+          AND wk.is_active = TRUE
+          AND (
+            wk.metadata->>'intake_batch_id' = ${cleanBatchId}
+            OR (jsonb_typeof(wk.metadata->'intake_batches') = 'object' AND wk.metadata->'intake_batches' ? ${cleanBatchId})
+          )
+          AND ${folderExpansionGuardSql}
+          AND ${shardModSql(sql, 'tk.id::text', safeIndex, safeTotal)}
+        ORDER BY tk.id ASC;
       `;
     } else if (cleanScopedTerms.length > 0) {
       targetRows = await sql`
-        WITH ordered_exp AS (
-          SELECT
-            tk.id, tk.keyword, tk.metadata, wk.metadata AS wk_metadata,
-            (ROW_NUMBER() OVER (ORDER BY tk.id ASC) - 1) AS row_idx
-          FROM workspace_keywords wk
-          JOIN tracked_keywords tk ON tk.id = wk.keyword_id
-          WHERE wk.workspace_id = ${wid}
-            AND wk.is_active = TRUE
-            AND LOWER(tk.keyword) = ANY(${cleanScopedTerms})
-            AND ${folderExpansionGuardSql}
-        )
-        SELECT id, keyword, metadata, wk_metadata
-        FROM ordered_exp
-        WHERE (row_idx % ${safeTotal}) = ${safeIndex}
-        ORDER BY id ASC;
+        SELECT tk.id, tk.keyword, tk.metadata, wk.metadata AS wk_metadata
+        FROM workspace_keywords wk
+        JOIN tracked_keywords tk ON tk.id = wk.keyword_id
+        WHERE wk.workspace_id = ${wid}
+          AND wk.is_active = TRUE
+          AND LOWER(tk.keyword) = ANY(${cleanScopedTerms})
+          AND ${folderExpansionGuardSql}
+          AND ${shardModSql(sql, 'tk.id::text', safeIndex, safeTotal)}
+        ORDER BY tk.id ASC;
       `;
     } else if (fid !== null) {
       targetRows = await sql`
-        WITH ordered_exp AS (
-          SELECT
-            tk.id, tk.keyword, tk.metadata, wk.metadata AS wk_metadata,
-            (ROW_NUMBER() OVER (ORDER BY tk.id ASC) - 1) AS row_idx
-          FROM keyword_folder_items kfi
-          JOIN keyword_folders kf ON kf.id = kfi.folder_id
-          JOIN workspace_keywords wk
-            ON wk.workspace_id = kfi.workspace_id
-           AND wk.keyword_id = kfi.keyword_id
-          JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
-          WHERE kfi.folder_id = ${fid}
-            AND kfi.workspace_id = ${wid}
-            AND kf.workspace_id = ${wid}
-            AND kfi.is_active = TRUE
-            AND wk.is_active = TRUE
-            AND ${activeCampaignFolderFilterSql(sql, 'kf')}
-        )
-        SELECT id, keyword, metadata, wk_metadata
-        FROM ordered_exp
-        WHERE (row_idx % ${safeTotal}) = ${safeIndex}
-        ORDER BY id ASC;
+        SELECT tk.id, tk.keyword, tk.metadata, wk.metadata AS wk_metadata
+        FROM keyword_folder_items kfi
+        JOIN keyword_folders kf ON kf.id = kfi.folder_id
+        JOIN workspace_keywords wk
+          ON wk.workspace_id = kfi.workspace_id
+         AND wk.keyword_id = kfi.keyword_id
+        JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+        WHERE kfi.folder_id = ${fid}
+          AND kfi.workspace_id = ${wid}
+          AND kf.workspace_id = ${wid}
+          AND kfi.is_active = TRUE
+          AND wk.is_active = TRUE
+          AND ${activeCampaignFolderFilterSql(sql, 'kf')}
+          AND ${shardModSql(sql, 'tk.id::text', safeIndex, safeTotal)}
+        ORDER BY tk.id ASC;
       `;
     }
   }

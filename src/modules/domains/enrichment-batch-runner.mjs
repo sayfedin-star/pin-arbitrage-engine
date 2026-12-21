@@ -80,6 +80,7 @@ export async function runNextUncheckedDomainBatchCore(sql, scopeCte, {
   excludeDomains = [],
   stalenessWhereFrag,
   enrichOne,
+  processDomainList = null,
   getStats,
   skipStats = false,
   onExternalError,
@@ -139,6 +140,11 @@ export async function runNextUncheckedDomainBatchCore(sql, scopeCte, {
   const results = [];
   const sem = new Semaphore(conc);
   await batchEligibilityStore.run({ workspaceId: wid, eligibleSet }, async () => {
+    if (typeof processDomainList === 'function') {
+      const outcomes = await processDomainList(sql, domainList, { concurrency: conc, onExternalError });
+      results.push(...(Array.isArray(outcomes) ? outcomes.filter(Boolean) : []));
+      return;
+    }
     const outcomes = await Promise.all(domainList.map((dom) => sem.run(async () => {
       try {
         return await enrichOne(sql, dom);

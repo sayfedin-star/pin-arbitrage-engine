@@ -35,9 +35,13 @@ function resolveForceRefreshFlag(options = {}) {
   return (
     process.argv.includes('--force') ||
     rawForce === 'true' ||
-    rawForce === '1' ||
-    process.env.GITHUB_EVENT_NAME === 'workflow_dispatch'
+    rawForce === '1'
   );
+}
+
+function toUtcDateIso(tsMs) {
+  if (!Number.isFinite(tsMs)) return '';
+  return new Date(tsMs).toISOString().slice(0, 10);
 }
 
 function resolveForceDeepFlag(options = {}) {
@@ -118,20 +122,39 @@ export function evaluateHydrationGuard(pin, currentUtcTimestamp = Date.now(), op
 
   const lastScrapedMs = toTimestampMs(lastScrapedTs);
   const elapsedMs = Number.isFinite(lastScrapedMs) ? (currentUtcTimestamp - lastScrapedMs) : Infinity;
+  const reuseTelemetry = {
+    save_count: pin.save_count != null ? Number(pin.save_count) : null,
+    repin_count: pin.repin_count != null ? Number(pin.repin_count) : null,
+    comment_count: pin.comment_count != null ? Number(pin.comment_count) : null,
+    share_count: pin.share_count != null ? Number(pin.share_count) : null,
+    daily_save_velocity: null
+  };
 
   if (!isForce && Number.isFinite(lastScrapedMs) && elapsedMs >= 0 && elapsedMs < dedupWindowMs) {
     return {
       shouldFetch: false,
       lane: 'cache',
       shouldFetchDeep: false,
+      sameDaySkipped: false,
       reason: 'pidgets_dedup_window_10m',
-      reuseTelemetry: {
-        save_count: pin.save_count != null ? Number(pin.save_count) : null,
-        repin_count: pin.repin_count != null ? Number(pin.repin_count) : null,
-        comment_count: pin.comment_count != null ? Number(pin.comment_count) : null,
-        share_count: pin.share_count != null ? Number(pin.share_count) : null,
-        daily_save_velocity: null
-      }
+      reuseTelemetry
+    };
+  }
+
+  const sameUtcDay = (
+    !isForce &&
+    options.skipSameDayUtc !== false &&
+    Number.isFinite(lastScrapedMs) &&
+    toUtcDateIso(lastScrapedMs) === toUtcDateIso(currentUtcTimestamp)
+  );
+  if (sameUtcDay) {
+    return {
+      shouldFetch: false,
+      lane: 'cache',
+      shouldFetchDeep: false,
+      sameDaySkipped: true,
+      reason: 'same_day_utc_hydrated_skip',
+      reuseTelemetry
     };
   }
 
@@ -139,6 +162,7 @@ export function evaluateHydrationGuard(pin, currentUtcTimestamp = Date.now(), op
     shouldFetch: true,
     lane: 'pidgets',
     shouldFetchDeep: false,
+    sameDaySkipped: false,
     reason: isForce ? 'force_pidgets_refresh' : 'pidgets_fast_telemetry',
     reuseTelemetry: null
   };

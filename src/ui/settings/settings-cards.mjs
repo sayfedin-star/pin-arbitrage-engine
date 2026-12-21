@@ -163,6 +163,17 @@ export function getSettingsCoreCardsHtml() {
               </template>
             </div>
             <p class="text-[11px] pae-muted">Default re-hunt schedule inherited by campaigns unless overridden.</p>
+            <div class="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+              <label for="set-newborn-max-daily-campaigns" class="text-[11px] font-semibold pae-text">Daily Re-Hunt Cap (1–50)</label>
+              <input
+                id="set-newborn-max-daily-campaigns"
+                type="number"
+                min="1"
+                max="50"
+                x-model.number="form.newborn_max_daily_campaigns"
+                aria-label="Max daily automated Newborn re-hunt campaigns (1 to 50)"
+                class="pae-input pae-num w-20 px-2 py-1 rounded-lg bg-white dark:bg-slate-900" />
+            </div>
           </div>
         </div>
 

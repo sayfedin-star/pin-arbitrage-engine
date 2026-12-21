@@ -125,7 +125,7 @@ export async function runPhase4A10CreatorsAndFoldersStoreRawTests() {
     }
     if (/AS keywords_preview[\s\S]*FROM keyword_folders/i.test(q)) {
       return [{
-        id: 20, workspace_id: 2, name: DBL, description: DBL, color: '#6366f1', icon: 'folder',
+        id: 20, workspace_id: 2, source_cluster_id: 77, name: DBL, description: DBL, color: '#6366f1', icon: 'folder',
         keyword_count: 1, creator_count: 0, pinned_domain_count: 0, metadata: {},
         keywords_preview: [{ id: 50, keyword: DBL }]
       }];

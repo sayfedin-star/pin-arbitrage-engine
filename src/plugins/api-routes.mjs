@@ -22,6 +22,7 @@ import {
   activeRunAbortControllers
 } from '../modules/newborn/run-queue-state.mjs';
 import { POST_CRAWL_FANOUT_PATH, executePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
+import { markFolderSummaryDirty } from '../modules/keywords/folder-summary-stats.mjs';
 import { validateIntakeBatchId } from '../modules/keywords/intake-helpers.mjs';
 import { normalizeRawUrlPathForRouter, parseStrictPositiveInt } from '../lib/validators.mjs';
 import { isBrowserSessionRequest } from '../http/auth-gate.mjs';
@@ -159,6 +160,7 @@ export async function apiRoutesPlugin(app, options = {}) {
     if (outerStore) {
       outerStore.workspaceId = workspaceId;
       outerStore.ctx = effectiveCtx;
+      outerStore.sql = sql;
     }
 
     request.paeApi = { sql, workspaceId, env, ctx: effectiveCtx, searchParams };
@@ -166,7 +168,7 @@ export async function apiRoutesPlugin(app, options = {}) {
 
   // Authenticated Cache Invalidation Endpoint (atomic multi-scope + machine all-workspaces sentinel + gated resets)
   app.post('/api/cache/invalidate', async (request) => {
-    const { workspaceId, searchParams } = request.paeApi;
+    const { sql, workspaceId, searchParams } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     if (body?.scope !== undefined && body?.scope !== null && typeof body.scope !== 'string') {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'scope must be a string.' }, 400, -1);
@@ -240,23 +242,28 @@ export async function apiRoutesPlugin(app, options = {}) {
         effectiveScopes = specificScopes.includes('newborn') && !specificScopes.includes('domains')
           ? [...specificScopes, 'domains']
           : specificScopes;
-        regRes = invalidateWorkspaceCaches(null, { scopes: effectiveScopes });
+        regRes = invalidateWorkspaceCaches(null, { scopes: effectiveScopes, skipFolderDirty: true });
         const nonCanonical = effectiveScopes.filter((s) => !CANONICAL_SCOPE_SET.has(s) && s !== 'settings');
         if (nonCanonical.length > 0) await invalidateEdgeCache(...nonCanonical);
       } else {
-        regRes = invalidateWorkspaceCaches(null);
+        regRes = invalidateWorkspaceCaches(null, { skipFolderDirty: true });
         await invalidateEdgeCache();
       }
     } else if (isSpecificScope) {
-      regRes = invalidateWorkspaceCaches(targetWorkspaceId, { folderId, scopes: specificScopes });
+      regRes = invalidateWorkspaceCaches(targetWorkspaceId, { folderId, scopes: specificScopes, skipFolderDirty: true });
       const nonCanonical = specificScopes.filter((s) => !CANONICAL_SCOPE_SET.has(s) && s !== 'settings');
       if (nonCanonical.length > 0) await invalidateWorkspaceEdgeCache(targetWorkspaceId, ...nonCanonical);
     } else {
-      regRes = invalidateWorkspaceCaches(targetWorkspaceId, { folderId });
+      regRes = invalidateWorkspaceCaches(targetWorkspaceId, { folderId, skipFolderDirty: true });
       await invalidateWorkspaceEdgeCache(targetWorkspaceId);
     }
 
     const expandedSet = new Set([...effectiveScopes, ...(regRes?.expanded_scopes || [])]);
+    const shouldDirtyFolderStats = !isSpecificScope || hasWorkspaceWildcard
+      || ['folders', 'newborn', 'domains', 'keywords', 'creators', 'watchlist', 'pins', 'taxonomy', 'pulse'].some((s) => expandedSet.has(s));
+    if (sql && shouldDirtyFolderStats) {
+      await markFolderSummaryDirty(sql, isGlobal ? null : targetWorkspaceId, isGlobal ? null : folderId);
+    }
     const regEvictedSet = new Set(regRes?.evicted_caches || []);
     if ((!isSpecificScope || hasWorkspaceWildcard || expandedSet.has('workspace_settings') || expandedSet.has('settings'))
       && !regEvictedSet.has('workspaceSettingsBootstrapCache')) {
@@ -337,6 +344,7 @@ export async function apiRoutesPlugin(app, options = {}) {
         intakeBatchId: batchCheck.batchId || null,
         runId: runCheck.value,
         source: typeof body?.source === 'string' ? body.source : 'crawler',
+        event: typeof body?.event === 'string' ? body.event : null,
         scopes: scopesCheck.value
       });
       return jsonResponse(result, 200, -1);

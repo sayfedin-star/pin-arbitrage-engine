@@ -11,24 +11,25 @@ import { sleep } from '../../src/core/pinterest/index.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { redactKeyword } from '../../src/lib/ci-redaction.mjs';
-import { resolveFleetRunToken } from './fleet-matrix.mjs';
 import { appendStepSummary } from './fleet-runner.mjs';
 import { resolveKeywordCampaignSwitches } from './keyword-fleet-dispatch-queries.mjs';
 import {
   runPhase1ASerpBatch,
-  pollPhase1ABarrier,
   runStage1ExpansionSafe,
   inspectAndFlushVelocitySlice
 } from './keyword-velocity-pools.mjs';
 
 export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg }) {
   const {
+    fleetPhase = 'all',
     workerIndex, workerTotal, targetKeyword, keywordIdInput, workspaceIdInput,
     hasExplicitKeywordIdsEnv = false, keywordIdsInput = [], serpKeywordIdsInput = keywordIdsInput,
     hasExplicitAllKeywordIdsEnv = false, allKeywordIdsInput = [], velocityKeywordIdsInput = allKeywordIdsInput,
     runExpansion = false, hasExplicitExpansionIdsEnv = false, expansionKeywordIdsInput = [], expansionCountry = 'US',
-    cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest
+    cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest, softWallClockMs = null
   } = cfg;
+  const runPhase1A = fleetPhase !== 'phase1b';
+  const runPhase1B = fleetPhase !== 'phase1a';
 
   let kwRow = null;
   if (keywordIdInput) {
@@ -73,43 +74,20 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     return;
   }
 
-  const runToken = resolveFleetRunToken(process.env);
   const kwRedactCtx = { keywords: kwRow?.keyword ? [kwRow.keyword] : [] };
 
   let phase1aFailedB = false;
-  let phase1aBarrierTimedOutB = false;
-  if (effectiveSerpHarvest && !signal?.aborted) {
+  if (runPhase1A && effectiveSerpHarvest && !signal?.aborted) {
     if (workerIndex === 0) {
       const batchRes = await runPhase1ASerpBatch(sql, [kwRow.id], {
-        concurrency: 1, runToken, cookie, explicitMaxSerpPins,
+        concurrency: 1, cookie, explicitMaxSerpPins,
         explicitWorkspaceId: workspaceIdInput, redactCtx: kwRedactCtx, signal
       });
       phase1aFailedB = batchRes.allFailed;
-    } else if (workerTotal > 1) {
-      const barrierPollSql = sql?.noRetry || sql;
-      const barrierCleared = await pollPhase1ABarrier({
-        signal,
-        totalKeywords: 1,
-        logClear: false,
-        checkPending: async () => {
-          const rows = await withDbRetry(() => barrierPollSql`
-            SELECT COALESCE(
-              CASE WHEN (metadata->'phase1a_runs'->${runToken}->>'completed_at') IS NOT NULL THEN ${runToken} ELSE NULL END,
-              metadata->>'phase1a_completed_token'
-            ) AS barrier_token
-            FROM tracked_keywords WHERE id = ${kwRow.id}
-          `, { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 });
-          return rows?.[0]?.barrier_token === runToken ? 0 : -1;
-        }
-      });
-      if (!barrierCleared && !signal?.aborted) {
-        phase1aBarrierTimedOutB = true;
-        console.warn(`[Phase 1A] Mode B worker ${workerIndex + 1}/${workerTotal} proceeding into Phase 1B after barrier timeout for Keyword #${kwRow.id} (token: ${runToken}).`);
-      }
     }
   }
 
-  if (hasExpansionWork && !signal?.aborted) {
+  if (runPhase1A && hasExpansionWork && !signal?.aborted) {
     await runStage1ExpansionSafe(sql, {
       runnerLabel: `Worker ${workerIndex + 1}/${workerTotal}`,
       redactCtx: kwRedactCtx,
@@ -119,6 +97,11 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
       country: expansionCountry,
       signal
     });
+  }
+
+  if (!runPhase1B) {
+    if (phase1aFailedB && !signal?.aborted) process.exitCode = 1;
+    return;
   }
 
   if (signal?.aborted) return;
@@ -177,20 +160,20 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     return;
   }
 
-  const { enrichedList, unifiedDbSynced, cachedCount, fetchedCount, deadCount } = await inspectAndFlushVelocitySlice({
+  const { enrichedList, unifiedDbSynced, cachedCount, fetchedCount, deadCount, skippedSameDayCount, softWallClockHit, remainingCount } = await inspectAndFlushVelocitySlice({
     sql, pins: allPins, context: kwRow,
     sliceLabel: `Keyword Slice ${workerIndex + 1}/${workerTotal}`,
-    workspaceId: workspaceIdInput, logPrefix: '[Mode B]', defaultKeywordId: kwRow.id, signal
+    workspaceId: workspaceIdInput, logPrefix: '[Mode B]', defaultKeywordId: kwRow.id, signal, softWallClockMs
   });
-  console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins | Flushed ${unifiedDbSynced} chunk(s) to Unified PostgreSQL.`);
+  console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins (same-day skipped: ${skippedSameDayCount}) | Flushed ${unifiedDbSynced} chunk(s) to Unified PostgreSQL${softWallClockHit ? ` [soft-wall-clock: ${remainingCount} deferred]` : ''}.`);
 
   if (stepSummaryPath) {
     let md = `### 🧩 Runner Slice ${workerIndex + 1}/${workerTotal} Summary\n\n`;
     md += `- **Keyword**: \`Keyword #${kwRow.id}\`\n`;
-    if (phase1aBarrierTimedOutB) md += '- **Phase 1A Barrier**: ⚠️ Timed out waiting for worker 1; Phase 1B proceeded with available SERP pins\n';
-    md += `- **Assigned Slice Pins**: **${allPins.length}** | **Cached**: **${cachedCount}** | **Live**: **${fetchedCount}** | **Dead/404**: **${deadCount}** | **Synced**: **${unifiedDbSynced > 0 ? 'Yes' : 'No'}**\n\n`;
+    if (softWallClockHit) md += `- **Phase 1B Soft Wall-Clock**: ⏱️ Cleanly exited at 80m budget (**${remainingCount}** pins deferred)\n`;
+    md += `- **Assigned Slice Pins**: **${allPins.length}** | **Cached**: **${cachedCount}** (Same-Day UTC Skip: **${skippedSameDayCount}**) | **Live**: **${fetchedCount}** | **Dead/404**: **${deadCount}** | **Synced**: **${unifiedDbSynced > 0 || skippedSameDayCount > 0 ? 'Yes' : 'No'}**\n\n`;
     appendStepSummary(md, stepSummaryPath);
   }
 
-  if ((phase1aFailedB || (allPins.length > 0 && enrichedList.length === 0)) && !signal?.aborted) process.exitCode = 1;
+  if ((phase1aFailedB || (!softWallClockHit && allPins.length > 0 && enrichedList.length === 0)) && !signal?.aborted) process.exitCode = 1;
 }

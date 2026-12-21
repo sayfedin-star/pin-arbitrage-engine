@@ -136,7 +136,12 @@ export async function listNewbornCandidates(sql, filters = {}) {
     : sql``;
   const orderBy = buildCandidateOrderBySql(sql, sort, runId !== null);
   const isVelocitySort = sort === 'save_velocity' || sort === 'save_per_day' || sort === 'repin_velocity' || sort === 'repin_per_day';
-  const velOrderBy = (sort === 'repin_velocity' || sort === 'repin_per_day')
+  const isRepinVelSort = sort === 'repin_velocity' || sort === 'repin_per_day';
+  const velCandidateWindow = Math.min(2000, Math.max(250, (offset + limit) * 6));
+  const velPreOrderBy = isRepinVelSort
+    ? sql`ORDER BY CASE WHEN ump.is_hydrated = TRUE AND COALESCE(ump.repin_count, 0) < 10000001 THEN ump.daily_repin_velocity ELSE NULL END DESC NULLS LAST, CASE WHEN ump.is_hydrated = TRUE AND COALESCE(ump.save_count, 0) < 10000001 THEN ump.daily_save_velocity ELSE NULL END DESC NULLS LAST, wnp.golden_score DESC, wnp.pin_id ASC`
+    : sql`ORDER BY CASE WHEN ump.is_hydrated = TRUE AND COALESCE(ump.save_count, 0) < 10000001 THEN ump.daily_save_velocity ELSE NULL END DESC NULLS LAST, wnp.golden_score DESC, wnp.pin_id ASC`;
+  const velOrderBy = isRepinVelSort
     ? sql`ORDER BY ws_vel.daily_repin_velocity DESC NULLS LAST, ws_vel.daily_save_velocity DESC NULLS LAST, cs.golden_score DESC, cs.pin_id ASC`
     : sql`ORDER BY ws_vel.daily_save_velocity DESC NULLS LAST, cs.golden_score DESC, cs.pin_id ASC`;
   const candidateSelectColsSql = sql`
@@ -192,6 +197,8 @@ export async function listNewbornCandidates(sql, filters = {}) {
           JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
           ${runJoin}
           WHERE ${whereCond}
+          ${velPreOrderBy}
+          LIMIT ${velCandidateWindow}
         ),
         ${buildWorkspacePinAdmissionAnchorsCteSql(sql, {
           wid,
@@ -199,7 +206,8 @@ export async function listNewbornCandidates(sql, filters = {}) {
           pinIdColumn: 'pin_id',
           anchorCteName: 'ws_nb_anchors',
           includeCrawledGraphSeeds: true,
-          pinIdsAlreadyDistinct: true
+          pinIdsAlreadyDistinct: true,
+          smallTargetSet: velCandidateWindow <= 500
         })},
         paged_nb AS MATERIALIZED (
           SELECT

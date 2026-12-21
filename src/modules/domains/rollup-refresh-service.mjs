@@ -25,8 +25,13 @@ import {
 } from './domain-official-owners-cache.mjs';
 
 const inflightByScope = new Map();
+const DEFAULT_LOCK_WAIT_MS = 30_000;
 
-async function refreshSingleWorkspaceRollup(sql, wid, referenceTime, { lockRetries = 2, lockRetryDelayMs = 150 } = {}) {
+async function refreshSingleWorkspaceRollup(sql, wid, referenceTime, {
+  lockWaitMs = DEFAULT_LOCK_WAIT_MS,
+  lockRetries = 0,
+  lockRetryDelayMs = 250
+} = {}) {
   const aggCtes = buildDomainAggregationCtes({
     workspaceId: wid,
     referenceTime,
@@ -179,10 +184,11 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime, { lockRetri
 
   const runScoped = async (timeoutMs, fn) => {
     if (typeof sql.begin === 'function') {
+      const effectiveWaitMs = Math.max(0, Math.min(120_000, Math.floor(Number(lockWaitMs ?? DEFAULT_LOCK_WAIT_MS) || 0)));
       const maxAttempts = Math.max(1, 1 + Math.max(0, Math.floor(Number(lockRetries) || 0)));
       const baseDelayMs = Math.max(0, Math.floor(Number(lockRetryDelayMs) || 0));
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        const outcome = await sql.begin(async (tx) => {
+        const fastOutcome = await sql.begin(async (tx) => {
           const lockRows = await tx`
             SELECT set_config('statement_timeout', ${String(timeoutMs)}, true) AS timeout_set,
                    pg_try_advisory_xact_lock(706165900, ${wid}) AS lock_acquired;
@@ -192,13 +198,40 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime, { lockRetri
           }
           return await fn(tx);
         });
-        if (!outcome?.skipped) return outcome;
+        if (!fastOutcome?.skipped) return fastOutcome;
+
+        if (effectiveWaitMs > 0) {
+          try {
+            const waitedOutcome = await sql.begin(async (tx) => {
+              const waitStmtTimeoutMs = Math.max(timeoutMs, effectiveWaitMs + 5_000);
+              await tx`
+                SELECT set_config('statement_timeout', ${String(waitStmtTimeoutMs)}, true) AS timeout_set,
+                       set_config('lock_timeout', ${String(effectiveWaitMs)}, true) AS lock_timeout_set;
+              `;
+              const waitRows = await tx`
+                SELECT pg_advisory_xact_lock(706165900, ${wid}) AS lock_wait,
+                       TRUE AS lock_acquired;
+              `;
+              if (waitRows?.[0]?.lock_acquired !== true) {
+                return { count: 0, skipped: true, skip_reason: 'lock_contention', completed: false, lock_attempts: attempt, lock_waited_ms: effectiveWaitMs };
+              }
+              await tx`
+                SELECT set_config('statement_timeout', ${String(timeoutMs)}, true) AS timeout_set,
+                       set_config('lock_timeout', '0', true) AS lock_timeout_set;
+              `;
+              return await fn(tx);
+            });
+            if (!waitedOutcome?.skipped) return waitedOutcome;
+          } catch (waitErr) {
+            if (isFatalPgSqlError(waitErr) || String(waitErr?.code || '') !== '55P03') throw waitErr;
+          }
+        }
         if (attempt < maxAttempts) {
           if (baseDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, baseDelayMs * attempt));
           continue;
         }
-        console.warn(`[refreshDomainIntelligenceRollup] Advisory lock contention for ws=${wid} after ${attempt} attempt(s); skipping refresh.`);
-        return outcome;
+        console.warn(`[refreshDomainIntelligenceRollup] Advisory lock contention for ws=${wid} after waiting ${effectiveWaitMs}ms (${attempt} attempt(s)); skipping refresh.`);
+        return { count: 0, skipped: true, skip_reason: 'lock_contention', completed: false, lock_attempts: attempt, lock_waited_ms: effectiveWaitMs };
       }
     }
     return await fn(sql);
@@ -223,8 +256,9 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime, { lockRetri
 export async function refreshDomainIntelligenceRollup(sql, {
   workspaceId = null,
   throwOnError = false,
-  lockRetries = 2,
-  lockRetryDelayMs = 150
+  lockWaitMs = DEFAULT_LOCK_WAIT_MS,
+  lockRetries = 0,
+  lockRetryDelayMs = 250
 } = {}) {
   const wid = parseOptionalWorkspaceId(workspaceId);
   const lockKey = wid !== null ? `ws:${wid}` : 'all';
@@ -248,7 +282,7 @@ export async function refreshDomainIntelligenceRollup(sql, {
       let skippedCount = 0;
       const perWorkspace = {};
       for (const targetWid of targetWorkspaceIds) {
-        const res = await refreshSingleWorkspaceRollup(sql, targetWid, referenceTime, { lockRetries, lockRetryDelayMs });
+        const res = await refreshSingleWorkspaceRollup(sql, targetWid, referenceTime, { lockWaitMs, lockRetries, lockRetryDelayMs });
         perWorkspace[targetWid] = res.count;
         totalCount += res.count;
         if (res.skipped) skippedCount += 1;

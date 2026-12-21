@@ -13,7 +13,6 @@ import { redactFolder } from '../../src/lib/ci-redaction.mjs';
 import {
   clampInt,
   isWildcardTarget,
-  resolveFleetRunToken,
   splitCsv,
   toPositiveIntOrNull
 } from './fleet-matrix.mjs';
@@ -22,8 +21,6 @@ import {
   fetchCampaignTrackedPinsForWorker,
   fetchNewbornInboxPinsForWorker,
   runPhase1ASerpBatch,
-  computePhase1ABarrierTimeoutMs,
-  pollPhase1ABarrier,
   runStage1ExpansionSafe,
   inspectAndFlushVelocitySlice
 } from './keyword-velocity-pools.mjs';
@@ -45,18 +42,17 @@ async function queryModeCCompactFolderSerpSlice(sql, {
   const cleanTerms = Array.isArray(terms) ? terms.filter(Boolean) : [];
   const termsClause = cleanTerms.length > 0 ? sql`AND LOWER(tk.keyword) = ANY(${cleanTerms})` : sql``;
   const rows = await sql`
-    WITH ordered_kw AS (
-      SELECT tk.id, (ROW_NUMBER() OVER (ORDER BY tk.id ASC) - 1) AS row_idx
-      FROM keyword_folder_items kfi
-      JOIN keyword_folders kf ON kf.id = kfi.folder_id
-      JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
-      WHERE kfi.folder_id = ${fid}
-        AND kfi.is_active = TRUE
-        AND (${wid}::int IS NULL OR kf.workspace_id = ${wid}::int)
-        ${termsClause}
-        AND ${activeSerpCampaignFilterSql(sql, 'kf')}
-    )
-    SELECT id FROM ordered_kw WHERE (row_idx % ${safeTotal}) = ${safeIndex} ORDER BY id ASC;
+    SELECT tk.id
+    FROM keyword_folder_items kfi
+    JOIN keyword_folders kf ON kf.id = kfi.folder_id
+    JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+    WHERE kfi.folder_id = ${fid}
+      AND kfi.is_active = TRUE
+      AND (${wid}::int IS NULL OR kf.workspace_id = ${wid}::int)
+      ${termsClause}
+      AND ${activeSerpCampaignFilterSql(sql, 'kf')}
+      AND ${shardModSql(sql, 'tk.id::text', safeIndex, safeTotal)}
+    ORDER BY tk.id ASC;
   `;
   return (rows || []).map((r) => toPositiveIntOrNull(r.id)).filter((n) => n !== null);
 }
@@ -85,6 +81,7 @@ function mergePriorityPins(allPins, extraPins, flagKey) {
  */
 export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
   const {
+    fleetPhase = 'all',
     workerIndex, workerTotal, folderIdInput: fid, workspaceIdInput,
     compactMatrix = false, intakeBatchId = '',
     rawTargetKeyword = '', keywordIdsInput = [], serpKeywordIdsInput = keywordIdsInput,
@@ -92,8 +89,10 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
     scopedKeywordIdsInput = [], targetKeywordIdsInput = [],
     runExpansion = false, expansionKeywordIdsInput = [], expansionCountry = 'US',
     scopedKeywordsEnv = false,
-    cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest
+    cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest, softWallClockMs = null
   } = cfg;
+  const runPhase1A = fleetPhase !== 'phase1b';
+  const runPhase1B = fleetPhase !== 'phase1a';
 
   if (!fid) {
     console.error('[-] FATAL: FOLDER_ID is required for folder_pin_partition.');
@@ -141,25 +140,25 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
 
   console.log(`[*] Target Folder Identified: ${redactFolder(folderRow.name, { id: folderRow.id })}`);
 
-  const effectiveSerpHarvest = enableSerpHarvest && folderRow.serp_crawl_enabled !== false;
-  const mySerpKeywordIds = effectiveMySerpInput.length > 0
-    ? effectiveMySerpInput
-    : (compactMatrix && effectiveSerpHarvest && !intakeBatchId && (!scopedKeywordsEnv || targetKeywordsList.length > 0)
-      ? await queryModeCCompactFolderSerpSlice(sql, {
-          folderId: fid, workspaceId: effectiveFolderWid, terms: targetKeywordsList, workerIndex, workerTotal
-        })
-      : (effectiveSerpHarvest && allSerpKeywordIdsInput.length > 0
-        ? allSerpKeywordIdsInput.filter((_, idx) => idx % workerTotal === workerIndex)
-        : []));
-  const folderRunToken = resolveFleetRunToken(process.env);
+  const effectiveSerpHarvest = runPhase1A && enableSerpHarvest && folderRow.serp_crawl_enabled !== false;
+  const mySerpKeywordIds = !runPhase1A
+    ? []
+    : (effectiveMySerpInput.length > 0
+      ? effectiveMySerpInput
+      : (compactMatrix && effectiveSerpHarvest && !intakeBatchId && (!scopedKeywordsEnv || targetKeywordsList.length > 0)
+        ? await queryModeCCompactFolderSerpSlice(sql, {
+            folderId: fid, workspaceId: effectiveFolderWid, terms: targetKeywordsList, workerIndex, workerTotal
+          })
+        : (effectiveSerpHarvest && allSerpKeywordIdsInput.length > 0
+          ? allSerpKeywordIdsInput.filter((_, idx) => idx % workerTotal === workerIndex)
+          : [])));
   const folderRedactCtx = { folders: folderRow?.name ? [folderRow.name] : [] };
 
   let phase1aTotalFailureC = false;
   if (effectiveSerpHarvest && mySerpKeywordIds.length > 0 && !signal?.aborted) {
-    console.log(`[Phase 1A] Runner ${workerIndex + 1}/${workerTotal}: Ingesting assigned ${mySerpKeywordIds.length} keywords in parallel (token: ${folderRunToken})...`);
+    console.log(`[Phase 1A] Runner ${workerIndex + 1}/${workerTotal}: Ingesting assigned ${mySerpKeywordIds.length} keywords in parallel...`);
     const batchRes = await runPhase1ASerpBatch(sql, mySerpKeywordIds, {
       concurrency: Math.min(4, Math.max(1, mySerpKeywordIds.length)),
-      runToken: folderRunToken,
       cookie,
       explicitMaxSerpPins,
       explicitFolderId: fid,
@@ -172,60 +171,12 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
       phase1aTotalFailureC = true;
       console.warn(`[Phase 1A Warning] All ${batchRes.serpErrorCount} assigned keyword SERP harvests failed on runner ${workerIndex + 1}/${workerTotal}.`);
     }
-  } else if (!effectiveSerpHarvest) {
-    console.log('[Phase 1A] SERP harvest disabled for this folder/run. Skipping directly to Phase 1B.');
-  } else {
-    console.log('[Phase 1A] No keywords assigned to this runner. Waiting for peers at barrier sync...');
-  }
-
-  const mySerpIdSetC = new Set(mySerpKeywordIds);
-  const serpBarrierIdsC = allSerpKeywordIdsInput.length > 0 ? allSerpKeywordIdsInput : scopedKeywordIds;
-  const allSerpCompleteLocallyC = (serpBarrierIdsC.length > 0 && serpBarrierIdsC.every((id) => mySerpIdSetC.has(id)))
-    || (scopedKeywordsEnv && targetKeywordsList.length === 0 && serpBarrierIdsC.length === 0);
-  let phase1aBarrierTimedOutC = false;
-  if (effectiveSerpHarvest && workerTotal > 1 && !allSerpCompleteLocallyC && !signal?.aborted) {
-    const barrierTotalKw = Math.max(
-      serpBarrierIdsC.length,
-      targetKeywordsList.length,
-      effectiveVelocityIds.length,
-      mySerpKeywordIds.length * workerTotal
-    );
-    const barrierTimeoutMs = computePhase1ABarrierTimeoutMs(barrierTotalKw);
-    console.log(`[Phase 1A] Barrier Sync: Waiting for peer runners (token: ${folderRunToken}, timeout: ${Math.round(barrierTimeoutMs / 1000)}s)...`);
-    const barrierPollSql = sql?.noRetry || sql;
-    const scopeClause = targetKeywordsList.length > 0
-      ? barrierPollSql`AND LOWER(tk.keyword) = ANY(${targetKeywordsList})`
-      : (serpBarrierIdsC.length > 0 ? barrierPollSql`AND tk.id = ANY(${serpBarrierIdsC})` : barrierPollSql``);
-    const barrierCleared = await pollPhase1ABarrier({
-      signal,
-      totalKeywords: barrierTotalKw,
-      timeoutMs: barrierTimeoutMs,
-      checkPending: async () => {
-        const [row] = await withDbRetry(() => barrierPollSql`
-          SELECT COUNT(*)::int as pending
-          FROM keyword_folder_items kfi
-          JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
-          WHERE kfi.folder_id = ${fid}
-            AND kfi.is_active = TRUE
-            ${scopeClause}
-            AND COALESCE(
-              tk.metadata->'phase1a_runs'->${folderRunToken}->>'completed_at',
-              CASE WHEN tk.metadata->>'phase1a_completed_token' = ${folderRunToken} THEN ${folderRunToken} ELSE NULL END
-            ) IS NULL;
-        `, { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 });
-        return Number(row?.pending || 0);
-      }
-    });
-    if (!barrierCleared && !signal?.aborted) {
-      phase1aBarrierTimedOutC = true;
-      console.warn(`[Phase 1A] Mode C runner ${workerIndex + 1}/${workerTotal} proceeding into Phase 1B after barrier timeout on Folder #${fid} (token: ${folderRunToken}).`);
-    }
-  } else if (effectiveSerpHarvest && !signal?.aborted) {
-    console.log('[Phase 1A] Barrier Sync fast-bypassed (all folder SERP keywords completed locally).');
+  } else if (runPhase1A && !effectiveSerpHarvest) {
+    console.log('[Phase 1A] SERP harvest disabled for this folder/run.');
   }
 
   const hasExpansionWork = Boolean(
-    runExpansion && effectiveFolderWid && (
+    runPhase1A && runExpansion && effectiveFolderWid && (
       expansionKeywordIdsInput.length > 0
       || (compactMatrix && (!scopedKeywordsEnv || Boolean(intakeBatchId) || targetKeywordsList.length > 0))
     )
@@ -247,6 +198,11 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
     });
   }
 
+  if (!runPhase1B) {
+    if (phase1aTotalFailureC && !signal?.aborted) process.exitCode = 1;
+    return;
+  }
+
   if (signal?.aborted) return;
   if (folderRow.velocity_tracking_enabled === false) {
     console.log(`[Phase 1B] Velocity tracking disabled on folder #${fid} (velocity_tracking_enabled=false). Exiting cleanly.`);
@@ -264,31 +220,43 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
   const phase1bRetryOpts = { maxRetries: 2, baseDelayMs: 1500, maxDelayMs: 6000, retryOnStatementTimeout: true };
 
   let allPins = await withDbRetry(() => phase1bSql`
-    WITH folder_ksp AS (
-      SELECT ksp.pin_id, ksp.keyword_id, ksp.rank_position, ksp.last_known_rank, ksp.guest_rank_position, ksp.last_known_guest_rank, ump.creator_username, ump.board_name, ump.board_id, ump.board_url, ump.description, ump.alt_text, ump.dominant_color, ump.comment_count, ump.share_count, ump.save_count, ump.repin_count, ump.daily_save_velocity, ump.created_at_pinterest, ump.creation_method, ump.is_hydrated, ump.is_hydrated AS is_deep_hydrated, ump.last_scraped_at, ump.visual_annotations, ump.image_signature, ump.is_repin, ump.root_age_verified, ump.root_pin_id, ump.metadata, ump.title, COALESCE(ump.clean_domain, ump.domain, '') AS domain, ump.destination_url, ump.image_url, ksp.crawled_at, ksp.updated_at, ksp.is_displaced,
-        CASE WHEN ump.last_scraped_at IS NOT NULL AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN ump.save_count ELSE NULL END AS baseline_day_saves,
-        CASE WHEN ump.last_scraped_at IS NOT NULL AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN (ump.last_scraped_at AT TIME ZONE 'UTC')::date ELSE NULL END AS baseline_day_date
+    WITH scoped_folder_ksp AS MATERIALIZED (
+      SELECT ksp.pin_id, ksp.keyword_id, ksp.rank_position, ksp.last_known_rank, ksp.guest_rank_position, ksp.last_known_guest_rank, ksp.crawled_at, ksp.updated_at, ksp.is_displaced
       FROM keyword_serp_positions ksp
       JOIN keyword_folder_items kfi ON kfi.workspace_id = ksp.workspace_id AND kfi.keyword_id = ksp.keyword_id
       JOIN tracked_keywords tk ON tk.id = ksp.keyword_id
-      JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE kfi.folder_id = ${fid}
         AND kfi.workspace_id = ${folderRow.workspace_id}
         AND kfi.is_active = TRUE
         AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
-        AND ${liveMasterPinPredicateSql(phase1bSql, 'ump')}
         AND (${targetKeywordsList.length === 0}::boolean OR LOWER(tk.keyword) = ANY(${targetKeywordsList}))
         AND (${targetKeywordsList.length > 0 || phase1bScopedIds.length === 0}::boolean OR ksp.keyword_id = ANY(${phase1bScopedIds}))
         AND ${shardModSql(phase1bSql, 'ksp.pin_id', workerIndex, workerTotal)}
         AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
     ),
+    best_folder_ksp AS (
+      SELECT DISTINCT ON (sk.pin_id) sk.*
+      FROM scoped_folder_ksp sk
+      ORDER BY sk.pin_id, sk.is_displaced ASC, LEAST(COALESCE(sk.rank_position, 9999), COALESCE(sk.guest_rank_position, 9999)) ASC
+    ),
     aggregated_positions AS (
       SELECT pin_id, jsonb_agg(jsonb_build_object('keyword_id', keyword_id, 'rank_position', rank_position, 'guest_rank_position', guest_rank_position, 'is_displaced', is_displaced, 'last_known_rank', last_known_rank, 'last_known_guest_rank', last_known_guest_rank)) AS folder_positions
-      FROM folder_ksp GROUP BY pin_id
+      FROM scoped_folder_ksp GROUP BY pin_id
     )
-    SELECT DISTINCT ON (f.pin_id) f.*, ap.folder_positions
-    FROM folder_ksp f JOIN aggregated_positions ap ON ap.pin_id = f.pin_id
-    ORDER BY f.pin_id, f.is_displaced ASC, LEAST(COALESCE(f.rank_position, 9999), COALESCE(f.guest_rank_position, 9999)) ASC;
+    SELECT bk.pin_id, bk.keyword_id, bk.rank_position, bk.last_known_rank, bk.guest_rank_position, bk.last_known_guest_rank,
+      ump.creator_username, ump.board_name, ump.board_id, ump.board_url, ump.description, ump.alt_text, ump.dominant_color,
+      ump.comment_count, ump.share_count, ump.save_count, ump.repin_count, ump.daily_save_velocity, ump.created_at_pinterest,
+      ump.creation_method, ump.is_hydrated, ump.is_hydrated AS is_deep_hydrated, ump.last_scraped_at, ump.visual_annotations,
+      ump.image_signature, ump.is_repin, ump.root_age_verified, ump.root_pin_id, ump.metadata, ump.title,
+      COALESCE(ump.clean_domain, ump.domain, '') AS domain, ump.destination_url, ump.image_url,
+      bk.crawled_at, bk.updated_at, bk.is_displaced,
+      CASE WHEN ump.last_scraped_at IS NOT NULL AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN ump.save_count ELSE NULL END AS baseline_day_saves,
+      CASE WHEN ump.last_scraped_at IS NOT NULL AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN (ump.last_scraped_at AT TIME ZONE 'UTC')::date ELSE NULL END AS baseline_day_date,
+      ap.folder_positions
+    FROM best_folder_ksp bk
+    JOIN universal_master_pins ump ON ump.pin_id = bk.pin_id
+    JOIN aggregated_positions ap ON ap.pin_id = bk.pin_id
+    WHERE ${liveMasterPinPredicateSql(phase1bSql, 'ump')};
   `, phase1bRetryOpts);
 
   const [folderTrackedPins, folderNewbornInboxPins] = isScopedFolderTarget
@@ -340,21 +308,21 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
   }
   const folderContext = { is_synthetic_context: true, folder_id: fid, workspace_id: effectiveFolderWid, keyword: folderRow.name, all_keyword_ids: Array.from(folderKeywordIdSet), id: null };
 
-  const { enrichedList, unifiedDbSynced, cachedCount, fetchedCount, deadCount } = await inspectAndFlushVelocitySlice({
+  const { enrichedList, unifiedDbSynced, cachedCount, fetchedCount, deadCount, skippedSameDayCount, softWallClockHit, remainingCount } = await inspectAndFlushVelocitySlice({
     sql, pins: myPins, context: folderContext,
     sliceLabel: `Folder Slice ${workerIndex + 1}/${workerTotal}`,
-    workspaceId: effectiveFolderWid, logPrefix: '[Mode C]', signal
+    workspaceId: effectiveFolderWid, logPrefix: '[Mode C]', signal, softWallClockMs
   });
-  console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins | Flushed ${unifiedDbSynced} chunk(s) to Unified PostgreSQL.`);
+  console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins (same-day skipped: ${skippedSameDayCount}) | Flushed ${unifiedDbSynced} chunk(s) to Unified PostgreSQL${softWallClockHit ? ` [soft-wall-clock: ${remainingCount} deferred]` : ''}.`);
 
   if (stepSummaryPath) {
     let md = `### 📁 Folder Runner Slice ${workerIndex + 1}/${workerTotal} Summary\n\n`;
     md += `- **Folder**: \`Folder #${fid}\`\n`;
     if (phase1aTotalFailureC) md += '- **Phase 1A Status**: ⚠️ All assigned SERP harvests failed on this runner\n';
-    if (phase1aBarrierTimedOutC) md += '- **Phase 1A Barrier**: ⚠️ Timed out waiting for peer runners; Phase 1B proceeded with available SERP pins\n';
-    md += `- **Assigned Slice Pins**: **${myPins.length}** | **Cached**: **${cachedCount}** | **Live**: **${fetchedCount}** | **Deferred**: **${myPins.length - enrichedList.length}** | **Dead/404**: **${deadCount}** | **Synced**: **${unifiedDbSynced > 0 ? 'Yes' : 'No'}**\n\n`;
+    if (softWallClockHit) md += `- **Phase 1B Soft Wall-Clock**: ⏱️ Cleanly exited at 80m budget (**${remainingCount}** pins deferred)\n`;
+    md += `- **Assigned Slice Pins**: **${myPins.length}** | **Cached**: **${cachedCount}** (Same-Day UTC Skip: **${skippedSameDayCount}**) | **Live**: **${fetchedCount}** | **Deferred**: **${myPins.length - enrichedList.length}** | **Dead/404**: **${deadCount}** | **Synced**: **${unifiedDbSynced > 0 || skippedSameDayCount > 0 ? 'Yes' : 'No'}**\n\n`;
     appendStepSummary(md, stepSummaryPath);
   }
 
-  if ((phase1aTotalFailureC || (myPins.length > 0 && enrichedList.length === 0)) && !signal?.aborted) process.exitCode = 1;
+  if ((phase1aTotalFailureC || (!softWallClockHit && myPins.length > 0 && enrichedList.length === 0)) && !signal?.aborted) process.exitCode = 1;
 }

@@ -16,6 +16,7 @@ import {
   COMPACT_MATRIX_BYTE_THRESHOLD,
   renderMarkdownTable
 } from './fleet-runner.mjs';
+import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
 import {
   ensureKeywordRow,
   resolveStage0ExpansionConfig,
@@ -24,22 +25,28 @@ import {
   fetchKeywordExistingPinCount
 } from './keyword-fleet-dispatch-queries.mjs';
 
-export function buildDispatchStepSummary({ mode, matrixTasks, summaryDetails, globalFallbackSerpPins }) {
+export function buildDispatchStepSummary({
+  mode, matrixTasks, phase1aMatrixTasks = [], summaryDetails, globalFallbackSerpPins, laneBudget = null
+}) {
+  const phase1aCount = Array.isArray(phase1aMatrixTasks) ? phase1aMatrixTasks.length : 0;
+  const phase1bCount = Array.isArray(matrixTasks) ? matrixTasks.length : 0;
+  const laneCapText = laneBudget ? `${laneBudget.maxShards} (${laneBudget.lane})` : '20';
   let md = '## 🚀 Stage 0: Dynamic Fleet Orchestrator & Dispatcher\n\n';
-  md += `> **Fleet Mode**: \`${summaryDetails.mode}\` | **Tasks Dispatched**: **${matrixTasks.length}** (Max Concurrent Runners: **20**) | **Topology**: \`Unified PostgreSQL SSOT\`\n\n`;
+  md += `> **Fleet Mode**: \`${summaryDetails.mode}\` | **Phase 1A (SERP)**: **${phase1aCount}** | **Phase 1B (Velocity)**: **${phase1bCount}** | **Lane Cap**: **${laneCapText}** | **Topology**: \`Two-Job Zero-Barrier PG16\`\n\n`;
 
   if (mode === 'folder_pin_partition') {
     const kwSummary = formatOpaqueIdList(summaryDetails.keywordIds || [], { label: 'Keywords' });
-    md += '### 📁 Folder Cluster True Distributed SERP & Pin Partition\n\n';
+    md += '### 📁 Folder Cluster Two-Job Distributed SERP & Pin Partition\n\n';
     md += `- **Folder**: \`Folder #${summaryDetails.folderId}\`\n`;
-    md += `- **Cluster Scope**: **${kwSummary}** distributed across **${matrixTasks.length}** parallel runner(s)\n`;
-    md += '- **Execution Architecture**: Two-Phase Distributed Fleet (Phase 1A: Parallel SERP Harvest + Phase 1B: Pin Slice Sharding)\n\n';
+    md += `- **Cluster Scope**: **${kwSummary}** (Phase 1A: **${phase1aCount}** Zone-A runner(s) -> Phase 1B: **${phase1bCount}** Zero-Cookie runner(s))\n`;
+    md += '- **Execution Architecture**: Two-Job Distributed Fleet (`phase1a-serp` -> `phase1b-velocity`, 0 barrier polling)\n\n';
   } else if (mode === 'keyword_sweep') {
     const kwSummary = formatOpaqueIdList(summaryDetails.keywordIds || [], { label: 'Keywords' });
-    md += `### 📋 Assigned Global Swarm Workers Matrix (${kwSummary} -> ${matrixTasks.length} Worker(s))\n\n`;
+    const displayTasks = phase1aCount > 0 ? phase1aMatrixTasks : matrixTasks;
+    md += `### 📋 Assigned Global Swarm Workers Matrix (${kwSummary} -> Phase 1A: ${phase1aCount}, Phase 1B: ${phase1bCount})\n\n`;
     md += renderMarkdownTable(
       ['Runner #', 'Assigned Shard', 'Keywords Count', 'SERP Quota'],
-      matrixTasks.map((t) => [
+      displayTasks.map((t) => [
         `**Runner ${t.worker_index + 1}/${t.worker_total}**`,
         `\`${t.display_label || `Shard ${t.worker_index + 1}/${t.worker_total}`}\``,
         t.keywords_count || 0,
@@ -48,10 +55,10 @@ export function buildDispatchStepSummary({ mode, matrixTasks, summaryDetails, gl
       ['center', 'left', 'center', 'center']
     );
   } else {
-    md += '### 🎯 Single-Keyword Distributed Partition\n\n';
+    md += '### 🎯 Single-Keyword Two-Job Distributed Partition\n\n';
     md += `- **Target Keyword**: \`Keyword #${summaryDetails.keywordId}\`\n`;
-    md += `- **Parallel Runners**: **${matrixTasks.length}** runner(s) allocated\n`;
-    md += '- **Execution Architecture**: Two-Phase Distributed Fleet (Phase 1A: Lead Runner SERP Harvest + Phase 1B: Pin Slice Inspection)\n\n';
+    md += `- **Parallel Runners**: Phase 1A **${phase1aCount}** -> Phase 1B **${phase1bCount}** runner(s)\n`;
+    md += '- **Execution Architecture**: Two-Job Distributed Fleet (`phase1a-serp` -> `phase1b-velocity`, 0 barrier polling)\n\n';
   }
   return md;
 }
@@ -163,54 +170,99 @@ export async function dispatchSinglePinPartitionMode(sql, ctx) {
   const existingKwPins = sw.velocityAllowed
     ? await fetchKeywordExistingPinCount(sql, { keywordId: kwRow.id, workspaceId: ctx.workspaceId })
     : 0;
+  const laneBudget = resolveFleetLaneBudget({
+    workflow: 'daily_pulse',
+    keywordCount: 1,
+    env: ctx.env
+  });
   const numWorkers = resolveDynamicFleetWorkerCount({
     itemCount: 1,
     effectivePinWorkload: existingKwPins + (singleSerpEnabled ? singleKeywordTargetPins * 2 : 0),
+    maxWorkers: laneBudget.maxShards,
     env: ctx.env
   });
   const singleSerpIdsCsv = singleSerpEnabled ? String(kwRow.id) : '';
   const singleVelocityIdsCsv = sw.velocityAllowed ? String(kwRow.id) : '';
+  const workspaceIdStr = ctx.workspaceId !== null ? String(ctx.workspaceId) : 'all';
 
-  const matrixTasks = Array.from({ length: numWorkers }, (_, idx) => {
-    const assignExpHere = Boolean(shouldRunExpansion && idx === 0);
-    return {
-      mode,
-      compact_matrix: false,
-      display_label: formatOpaqueShardLabel({
-        slot: idx + 1, total: numWorkers, entityLabel: 'Keyword', entityId: kwRow.id,
-        extra: singleSerpEnabled ? `Top ${singleKeywordTargetPins}` : (assignExpHere ? 'Expand' : `Top ${singleKeywordTargetPins}`)
-      }),
-      keyword: `Keyword #${kwRow.id}`,
-      keyword_id: kwRow.id,
-      workspace_id: ctx.workspaceId !== null ? String(ctx.workspaceId) : 'all',
-      intake_batch_id: '',
-      keyword_ids: singleSerpIdsCsv,
-      serp_keyword_ids: singleSerpIdsCsv,
-      velocity_keyword_ids: singleVelocityIdsCsv,
-      all_keyword_ids: singleVelocityIdsCsv,
-      run_expansion: assignExpHere,
-      expansion_keyword_ids: assignExpHere ? String(kwRow.id) : '',
-      expansion_keywords_count: assignExpHere ? 1 : 0,
-      expansion_country: expansionCountry,
-      worker_index: idx,
-      worker_slot: idx + 1,
-      worker_total: numWorkers,
-      max_serp_pins: singleDispatchedMaxPins,
-      max_catalog_inspect: ctx.maxCatalogInspect,
-      enable_serp_harvest: singleSerpEnabled
-    };
-  });
+  const phase1aMatrixTasks = (singleSerpEnabled || shouldRunExpansion)
+    ? [{
+        mode,
+        compact_matrix: false,
+        display_label: formatOpaqueShardLabel({
+          slot: 1, total: 1, entityLabel: 'Keyword', entityId: kwRow.id,
+          extra: singleSerpEnabled ? `SERP Top ${singleKeywordTargetPins}` : 'Expand'
+        }),
+        keyword: `Keyword #${kwRow.id}`,
+        keyword_id: kwRow.id,
+        workspace_id: workspaceIdStr,
+        intake_batch_id: '',
+        keyword_ids: singleSerpIdsCsv,
+        serp_keyword_ids: singleSerpIdsCsv,
+        velocity_keyword_ids: '',
+        all_keyword_ids: '',
+        run_expansion: shouldRunExpansion,
+        expansion_keyword_ids: shouldRunExpansion ? String(kwRow.id) : '',
+        expansion_keywords_count: shouldRunExpansion ? 1 : 0,
+        expansion_country: expansionCountry,
+        worker_index: 0,
+        worker_slot: 1,
+        worker_total: 1,
+        max_serp_pins: singleDispatchedMaxPins,
+        max_catalog_inspect: ctx.maxCatalogInspect,
+        enable_serp_harvest: singleSerpEnabled
+      }]
+    : [];
+
+  const matrixTasks = sw.velocityAllowed
+    ? Array.from({ length: numWorkers }, (_, idx) => ({
+        mode,
+        compact_matrix: false,
+        display_label: formatOpaqueShardLabel({
+          slot: idx + 1, total: numWorkers, entityLabel: 'Keyword', entityId: kwRow.id,
+          extra: `Velocity Top ${singleKeywordTargetPins}`
+        }),
+        keyword: `Keyword #${kwRow.id}`,
+        keyword_id: kwRow.id,
+        workspace_id: workspaceIdStr,
+        intake_batch_id: '',
+        keyword_ids: '',
+        serp_keyword_ids: '',
+        velocity_keyword_ids: singleVelocityIdsCsv,
+        all_keyword_ids: singleVelocityIdsCsv,
+        run_expansion: false,
+        expansion_keyword_ids: '',
+        expansion_keywords_count: 0,
+        expansion_country: expansionCountry,
+        worker_index: idx,
+        worker_slot: idx + 1,
+        worker_total: numWorkers,
+        max_serp_pins: singleDispatchedMaxPins,
+        max_catalog_inspect: ctx.maxCatalogInspect,
+        enable_serp_harvest: false
+      }))
+    : [];
 
   return {
     earlyResult: null,
     mode,
+    phase1aMatrixTasks,
     matrixTasks,
+    laneBudget,
+    manifestPayload: {
+      workspaceId: ctx.workspaceId,
+      folderId: null,
+      intakeBatchId: '',
+      serpKeywordIds: singleSerpEnabled ? [kwRow.id] : [],
+      velocityKeywordIds: sw.velocityAllowed ? [kwRow.id] : [],
+      expansionKeywordIds: shouldRunExpansion ? [kwRow.id] : []
+    },
     expansionSummary,
     summaryDetails: {
-      mode: 'Single-Keyword Distributed Pin Partition',
+      mode: 'Single-Keyword Two-Job Distributed Pin Partition',
       keyword: redactKeyword(kwRow.keyword, { id: kwRow.id, force: true }),
       keywordId: kwRow.id,
-      runnersAssigned: matrixTasks.length
+      runnersAssigned: Math.max(phase1aMatrixTasks.length, matrixTasks.length)
     }
   };
 }

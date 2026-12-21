@@ -17,6 +17,7 @@ import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { assertFolderInWorkspace, getWorkspaceSettings, invalidateWorkspaceCache } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
 import { dispatchGitHubWorkflow, parseStrictWorkflowBoolean } from '../http/github-workflow.mjs';
+import { isBrowserSessionRequest } from '../http/auth-gate.mjs';
 import { searchMultiEntityAutocomplete, normalizeAutocompleteQuery, AUTOCOMPLETE_DEFAULT_LIMIT, AUTOCOMPLETE_MAX_LIMIT } from '../modules/search/autocomplete-service.mjs';
 import { jsonResponse, clampLimit, checkPinterestCircuitBreaker, buildCanonicalCacheKey, getCachedOrFetch, invalidateEdgeCache } from '../http/security-and-response.mjs';
 import { parsePaginationParams, primStr, rejectForbiddenClientCookie, resolveEffectiveWorkspaceId, resolveOptionalScopedId, sendRateLimitedResponse } from './route-helpers.mjs';
@@ -306,8 +307,17 @@ export async function keywordsExpansionRoutesPlugin(app) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required' }, 400);
     }
     const folderIdInput = primStr(body.folder_id).trim();
+    const rawWsToken = String(body.workspace_id ?? '').trim().toLowerCase();
+    const requestedAllWorkspaces = rawWsToken === 'all';
+    if (requestedAllWorkspaces && isBrowserSessionRequest(request)) {
+      return jsonResponse({ success: false, error: 'CROSS_WORKSPACE_DISPATCH_FORBIDDEN', message: 'Browser session callers may not dispatch global all-workspace workflows.' }, 403);
+    }
+    const isMachineAllScope = requestedAllWorkspaces && !folderIdInput && !targetKw && !String(body.intake_batch_id || '').trim();
+    if (requestedAllWorkspaces && !isMachineAllScope) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'workspace_id="all" cannot be combined with folder_id, target_keyword, or intake_batch_id.' }, 400);
+    }
     const numericWid = resolveEffectiveWorkspaceId(workspaceId);
-    const batchCheck = validateIntakeBatchId(body.intake_batch_id, numericWid);
+    const batchCheck = validateIntakeBatchId(body.intake_batch_id, isMachineAllScope ? null : numericWid);
     if (!batchCheck.ok) return jsonResponse({ success: false, error: batchCheck.code || 'BAD_REQUEST', message: batchCheck.message }, 400);
 
     let explicitSerpHarvest = null;
@@ -327,14 +337,14 @@ export async function keywordsExpansionRoutesPlugin(app) {
     }
 
     try {
-      const wsSettings = (!explicitExecMode && body.force_fleet !== true)
+      const wsSettings = (!isMachineAllScope && !explicitExecMode && body.force_fleet !== true)
         ? await getWorkspaceSettings(sql, numericWid).catch((err) => {
             if (isFatalPgSqlError(err)) throw err;
             return null;
           })
         : null;
       const effectiveExecMode = explicitExecMode || String(wsSettings?.execution_mode || 'fleet').trim().toLowerCase();
-      if (effectiveExecMode === 'direct' && body.force_fleet !== true) {
+      if (!isMachineAllScope && effectiveExecMode === 'direct' && body.force_fleet !== true) {
         return jsonResponse({
           success: false,
           error: 'DIRECT_EXECUTION_MODE_ACTIVE',
@@ -344,22 +354,24 @@ export async function keywordsExpansionRoutesPlugin(app) {
         }, 409);
       }
 
-      const ownRes = await verifyKeywordWorkflowDispatchOwnership(sql, {
-        folderIdInput,
-        targetKw,
-        batchId: batchCheck.batchId,
-        explicitSerpHarvest,
-        numericWid,
-        env,
-        reply
-      });
+      const ownRes = isMachineAllScope
+        ? { ok: true, resolvedSerpEnabled: explicitSerpHarvest !== null ? explicitSerpHarvest : true }
+        : await verifyKeywordWorkflowDispatchOwnership(sql, {
+            folderIdInput,
+            targetKw,
+            batchId: batchCheck.batchId,
+            explicitSerpHarvest,
+            numericWid,
+            env,
+            reply
+          });
       if (!ownRes.ok) return ownRes.response;
 
       const inputs = {
         target_keyword: targetKw,
         intake_batch_id: batchCheck.batchId,
         folder_id: folderIdInput,
-        workspace_id: String(numericWid),
+        workspace_id: isMachineAllScope ? 'all' : String(numericWid),
         max_serp_pins: primStr(body.max_serp_pins).trim(),
         max_catalog_inspect: primStr(body.max_catalog_inspect).trim() || '0',
         enable_serp_harvest: ownRes.resolvedSerpEnabled ? 'true' : 'false'

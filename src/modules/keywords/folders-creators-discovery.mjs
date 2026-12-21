@@ -6,13 +6,12 @@
  * `keyword_folders.metadata.dismissed_creators` filtering, and Contract 12 zero-wrapper wire.
  */
 
-import { decodeHtmlEntities, isValidCreatorHandle } from '../../domain/normalizers.mjs';
+import { isValidCreatorHandle } from '../../domain/normalizers.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
-import { sanitizeHttpUrl, sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
+import { sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
 import { fetchUserResource } from '../../core/pinterest/creators.mjs';
-import { Semaphore } from '../../utils.mjs';
+import { escapeSqlWildcards, Semaphore } from '../../utils.mjs';
 import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
-import { sanitizeStoredCeilingDelta } from '../creators/competitors-crud.mjs';
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
@@ -35,37 +34,45 @@ import {
   buildPagedCreatorVelocitiesCteSql,
   buildActiveSerpCreatorHandlesSql
 } from './folders-creators-sql.mjs';
-
-const EMPTY_TOTALS = { total_linked: 0, total_discovered: 0, total_creators: 0, combined_audience: 0, combined_impressions: 0, combined_pins: 0, avg_pinning_cadence: 0 };
-
-function resolveCreatorRole(isOrigin, isSaved) {
-  if (isOrigin && isSaved) return 'both';
-  if (isOrigin) return 'origin';
-  if (isSaved) return 'saved_by';
-  return 'linked';
-}
+import {
+  EMPTY_CREATOR_TOTALS,
+  buildFolderCreatorsOrderBySql,
+  buildFolderCreatorsTotalsAggCteSql,
+  filterRawDiscoveredCreatorRows,
+  formatDiscoveredCreatorRow,
+  computeFolderCreatorsTotalsFromRows,
+  normalizeSqlCreatorsTotals
+} from './folders-creators-format.mjs';
 
 export async function listFolderCreatorsWithDiscovery(sql, folderId, {
   vaultScope = 'high_signal',
   surface = 'all',
   role = 'all',
+  q = '',
+  sort = '',
   workspaceId = null,
   verifiedFolder: preVerifiedFolder = null,
   page = 1,
-  limit = null
+  limit = null,
+  offset = null
 } = {}) {
   const fid = Number(folderId);
   const effSurface = normalizeCreatorSurfaceFilter(surface);
   const effRole = normalizeCreatorRoleFilter(role);
   const hasExplicitLimit = limit !== null && limit !== undefined && Number(limit) > 0;
-  const safeLimit = hasExplicitLimit ? ([10, 25, 50].includes(Number(limit)) ? Number(limit) : Math.max(1, Math.trunc(Number(limit)))) : null;
+  const safeLimit = hasExplicitLimit ? Math.max(1, Math.min(200, Math.trunc(Number(limit)))) : null;
   const safePage = Math.max(1, Math.trunc(Number(page) || 1));
+  const hasExplicitOffset = offset !== null && offset !== undefined && String(offset).trim() !== '' && Number.isFinite(Number(offset));
+  const safeOffset = hasExplicitOffset
+    ? Math.max(0, Math.trunc(Number(offset)))
+    : (safeLimit ? (safePage - 1) * safeLimit : 0);
+  const effPage = safeLimit ? (Math.floor(safeOffset / safeLimit) + 1) : 1;
   if (!fid) {
     return {
       creators: [],
       auto_discover_creators: true, vault_scope: vaultScope,
-      pagination: { page: safePage, limit: safeLimit || 10, total: 0, total_pages: 1 },
-      totals: { ...EMPTY_TOTALS }
+      pagination: { page: effPage, limit: safeLimit || 25, offset: safeOffset, total: 0, total_pages: 1, has_more: false },
+      totals: { ...EMPTY_CREATOR_TOTALS }
     };
   }
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
@@ -85,7 +92,14 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
   const cpAttrSql = creatorAttributionFlagsSql(sql, { workspaceId: wid, folderId: fid, cpAlias: 'cp', usernameExpr: 'cp.username' });
 
   const dismissedArr = Array.from(dismissedHandles);
-  const pageLimitSql = safeLimit ? sql`LIMIT ${safeLimit} OFFSET ${(safePage - 1) * safeLimit}` : sql``;
+  const cleanQ = String(q || '').trim().toLowerCase().replace(/^@+/, '');
+  const qPattern = cleanQ ? `%${escapeSqlWildcards(cleanQ)}%` : null;
+  const searchWhereSql = qPattern
+    ? sql`AND (LOWER(cc.username) LIKE ${qPattern} ESCAPE '\\' OR LOWER(COALESCE(cc.display_name, '')) LIKE ${qPattern} ESCAPE '\\' OR LOWER(COALESCE(cc.website_url, '')) LIKE ${qPattern} ESCAPE '\\')`
+    : sql``;
+  const orderBySql = buildFolderCreatorsOrderBySql(sql, sort);
+  const pageLimitSql = safeLimit ? sql`LIMIT ${safeLimit} OFFSET ${safeOffset}` : sql``;
+
   const combinedRows = await sql`
     WITH ${buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, { filterValidHandles: false, surface: effSurface, includeVelocity: false })},
     folder_creators_serp AS (
@@ -133,12 +147,21 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
       UNION ALL
       SELECT * FROM linked_only_rows
     ),
-    page_creators AS MATERIALIZED (
-      SELECT LOWER(cc.username) AS username
+    filtered_creators AS MATERIALIZED (
+      SELECT cc.*
       FROM combined_creators cc
       WHERE (cc.is_linked OR NOT (LOWER(cc.username) = ANY(${dismissedArr}::text[])))
+        AND (${effSurface === 'all'} = TRUE OR COALESCE(cc.campaign_pins_count, cc.pin_count, 0) > 0 OR cc.is_linked)
         AND (${effRole} = 'all' OR (${effRole} = 'origin' AND cc.is_origin_creator) OR (${effRole} = 'saved_by' AND cc.is_saved_by_pinner))
-      ORDER BY cc._row_src ASC, cc.is_linked DESC, cc.pin_count DESC, COALESCE(cc.monthly_reach, 0) DESC
+        ${searchWhereSql}
+    ),
+    ${buildFolderCreatorsTotalsAggCteSql(sql)},
+    page_creators AS MATERIALIZED (
+      SELECT
+        LOWER(cc.username) AS username,
+        ROW_NUMBER() OVER (ORDER BY ${orderBySql})::int AS _page_ord
+      FROM filtered_creators cc
+      ORDER BY ${orderBySql}
       ${pageLimitSql}
     ),
     ${buildPagedCreatorVelocitiesCteSql(sql, wid)}
@@ -151,93 +174,54 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
       cc.tracking_mode, cc.custom_label, cc.is_watchlisted, cc.watchlist_id, cc.watchlist_sweep_mode, cc.watchlist_is_paused,
       cc.delta_reach_24h, cc.reach_delta_7d, cc.delta_views_24h, cc.views_delta_7d,
       cc.delta_pins_24h, cc.delta_boards_24h, cc.pins_delta_7d, cc.boards_delta_7d,
-      cc.creator_attribution, cc.discovery_source, cc.is_linked, cc.is_tracked, cc.auto_discovered
-    FROM combined_creators cc
-    LEFT JOIN page_creator_velocities pcv ON pcv.clean_username = LOWER(cc.username)
-    ORDER BY cc._row_src ASC, cc.is_linked DESC, cc.pin_count DESC, COALESCE(cc.monthly_reach, 0) DESC;
+      cc.creator_attribution, cc.discovery_source, cc.is_linked, cc.is_tracked, cc.auto_discovered,
+      TRUE AS _sql_paged,
+      to_jsonb(ta) AS _sql_totals
+    FROM totals_agg ta
+    LEFT JOIN page_creators pc ON TRUE
+    LEFT JOIN filtered_creators cc ON LOWER(cc.username) = pc.username
+    LEFT JOIN page_creator_velocities pcv ON pcv.clean_username = pc.username
+    ORDER BY pc._page_ord ASC NULLS LAST;
   `;
 
-  const seenUsernames = new Set();
-  const filteredRows = (Array.isArray(combinedRows) ? combinedRows : [])
-    .filter((r) => {
-      const uname = String(r?.username || '').trim().toLowerCase();
-      if (!uname || !isValidCreatorHandle(uname) || seenUsernames.has(uname)) return false;
-      seenUsernames.add(uname);
-      if (dismissedHandles.has(uname) && !r.is_linked) return false;
-      const pStatus = String(r?.creator_attribution?.profile_status || r?.profile_status || '').toLowerCase();
-      if (pStatus === 'personal') return false;
-      if (effSurface !== 'all' && Number(r.campaign_pins_count ?? r.pin_count ?? 0) === 0 && !r.is_linked) return false;
-      if (effRole === 'origin' && !r.is_origin_creator) return false;
-      if (effRole === 'saved_by' && !r.is_saved_by_pinner) return false;
-      return true;
-    });
+  const rawList = Array.isArray(combinedRows) ? combinedRows : [];
+  const isSqlPaged = rawList.length > 0 && rawList[0]?._sql_paged === true;
+  const sqlTotals = isSqlPaged && rawList[0]?._sql_totals && typeof rawList[0]._sql_totals === 'object'
+    ? normalizeSqlCreatorsTotals(rawList[0]._sql_totals)
+    : null;
+
+  const filteredRows = filterRawDiscoveredCreatorRows(rawList, { dismissedHandles, effSurface, effRole });
 
   const candidateDomains = Array.from(new Set(
     filteredRows.map((r) => normalizeExternalDomain(sanitizeDestinationUrl(r.website_url) || '')).filter(Boolean)
   ));
   const dossierDomainSet = candidateDomains.length > 0 ? await queryDomainsWithDossierSet(sql, wid, candidateDomains) : new Set();
-  const allRows = filteredRows.map((r) => {
-    const [monthlyReach, profileViews, pinsDelta7d, deltaPins24h] = [Number(r.monthly_reach || 0), Number(r.profile_views || 0), Number(r.pins_delta_7d || 0), Number(r.delta_pins_24h || 0)];
-    const safeWebsite = sanitizeDestinationUrl(r.website_url) || null;
-    const normDom = normalizeExternalDomain(safeWebsite || '');
-    const attr = (r.creator_attribution && typeof r.creator_attribution === 'object') ? r.creator_attribution : null;
-    const profStatus = String(attr?.profile_status || r.profile_status || 'active').toLowerCase();
-    const isHydratedProfile = Boolean(r.competitor_id != null && r.last_synced_at != null);
-    const totalPins = (isHydratedProfile && r.total_pins !== null && r.total_pins !== undefined) ? Number(r.total_pins) : null;
-    const totalBoards = (isHydratedProfile && r.total_boards !== null && r.total_boards !== undefined) ? Number(r.total_boards) : null;
-    const isOriginCreator = Boolean(r.is_origin_creator);
-    const isSavedByPinner = Boolean(r.is_saved_by_pinner);
-    const campaignPinsCount = Number(r.campaign_pins_count ?? r.pin_count ?? 0);
-    return {
-      ...r, website_url: safeWebsite, has_domain_dossier: Boolean(normDom && dossierDomainSet.has(normDom)),
-      profile_status: profStatus, is_personal_account: profStatus === 'personal',
-      is_removed_404: profStatus === 'removed_404' || r.deleted_at != null,
-      removed_at: r.deleted_at || null,
-      last_pin_at: r.last_pin_at ? new Date(r.last_pin_at).toISOString() : null,
-      avatar_url: sanitizeHttpUrl(r.avatar_url) || null, display_name: r.display_name ? decodeHtmlEntities(String(r.display_name)) : r.username,
-      is_watchlisted: Boolean(r.is_watchlisted),
-      watchlist_id: r.watchlist_id != null ? Number(r.watchlist_id) : null,
-      watchlist_sweep_mode: r.watchlist_sweep_mode || null,
-      watchlist_is_paused: Boolean(r.watchlist_is_paused),
-      pin_count: Number(r.pin_count ?? campaignPinsCount),
-      campaign_pins_count: campaignPinsCount,
-      is_origin_creator: isOriginCreator,
-      is_saved_by_pinner: isSavedByPinner,
-      creator_role: resolveCreatorRole(isOriginCreator, isSavedByPinner),
-      active_pin_count: Number(r.active_pin_count || 0), vault_pin_count: Number(r.vault_pin_count || 0),
-      has_active_pins: Boolean(r.has_active_pins), has_vault_pins: Boolean(r.has_vault_pins), top_pin_saves: Number(r.top_pin_saves || 0),
-      follower_count: Number(r.follower_count || 0), monthly_reach: monthlyReach, profile_views: profileViews,
-      total_pins: totalPins, total_boards: totalBoards,
-      delta_reach_24h: sanitizeStoredCeilingDelta(monthlyReach, r.delta_reach_24h), reach_delta_7d: sanitizeStoredCeilingDelta(monthlyReach, r.reach_delta_7d),
-      delta_views_24h: sanitizeStoredCeilingDelta(profileViews, r.delta_views_24h), views_delta_7d: sanitizeStoredCeilingDelta(profileViews, r.views_delta_7d),
-      delta_pins_24h: deltaPins24h, pins_delta_7d: pinsDelta7d, delta_boards_24h: Number(r.delta_boards_24h || 0), boards_delta_7d: Number(r.boards_delta_7d || 0),
-      pins_per_day: pinsDelta7d > 0 ? Number((pinsDelta7d / 7).toFixed(1)) : (deltaPins24h > 0 ? Number(deltaPins24h.toFixed(1)) : null)
-    };
-  });
+  const formattedRows = filteredRows.map((r) => formatDiscoveredCreatorRow(r, dossierDomainSet));
 
-  const linkedCount = allRows.filter((r) => r.is_linked).length;
-  const discoveredCount = allRows.length - linkedCount;
-  const nonAgg = allRows.filter((r) => Number(r.total_pins || 0) < 1_000_000);
-  const cadenceRows = nonAgg.filter((r) => r.pins_per_day !== null && r.pins_per_day > 0);
-  const sum = (arr, k) => arr.reduce((s, r) => s + Number(r[k] || 0), 0);
-  const deltaReach = sum(allRows, 'delta_reach_24h');
-  const effLimit = safeLimit || (allRows.length > 0 ? allRows.length : 10);
-  const totalPages = safeLimit ? Math.max(1, Math.ceil(allRows.length / safeLimit)) : 1;
-  const clampedPage = safeLimit ? Math.min(safePage, totalPages) : 1;
-  const creators = safeLimit ? allRows.slice((clampedPage - 1) * safeLimit, clampedPage * safeLimit) : allRows;
+  const totals = sqlTotals || computeFolderCreatorsTotalsFromRows(formattedRows);
+  const totalCount = isSqlPaged ? Math.max(formattedRows.length, Number(totals.total_creators || 0)) : formattedRows.length;
+  const effLimit = safeLimit || (totalCount > 0 ? totalCount : 25);
+  const totalPages = safeLimit ? Math.max(1, Math.ceil(totalCount / safeLimit)) : 1;
+  const clampedPage = safeLimit ? Math.min(effPage, totalPages) : 1;
+  const skipFallbackSlice = !isSqlPaged && Boolean(cleanQ || String(sort || '').trim() || hasExplicitOffset);
+  const creators = (isSqlPaged || skipFallbackSlice)
+    ? formattedRows
+    : (safeLimit ? formattedRows.slice(safeOffset, safeOffset + safeLimit) : formattedRows);
 
   return {
     creators,
+    _sql_paged: isSqlPaged,
     auto_discover_creators: normalizeFolderMetadata(verifiedFolder?.metadata).auto_discover_creators !== false,
     vault_scope: vaultScope,
-    pagination: { page: clampedPage, limit: effLimit, total: allRows.length, total_pages: totalPages },
-    totals: {
-      total_linked: linkedCount, total_discovered: discoveredCount, total_creators: allRows.length,
-      combined_audience: sum(allRows, 'monthly_reach'), combined_impressions: sum(allRows, 'profile_views'), combined_pins: sum(allRows, 'total_pins'),
-      combined_pins_ex_aggregators: sum(nonAgg, 'total_pins'), mega_aggregator_count: allRows.length - nonAgg.length,
-      avg_pinning_cadence: cadenceRows.length > 0 ? Number((sum(cadenceRows, 'pins_per_day') / cadenceRows.length).toFixed(1)) : 0,
-      delta_24h: deltaReach, delta_reach_24h: deltaReach, delta_impressions_24h: sum(allRows, 'delta_views_24h'), delta_pins_24h: sum(allRows, 'delta_pins_24h')
-    }
+    pagination: {
+      page: clampedPage,
+      limit: effLimit,
+      offset: safeOffset,
+      total: totalCount,
+      total_pages: totalPages,
+      has_more: (safeOffset + creators.length) < totalCount
+    },
+    totals
   };
 }
 

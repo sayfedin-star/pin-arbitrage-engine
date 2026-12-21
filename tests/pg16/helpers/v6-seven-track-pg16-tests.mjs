@@ -42,7 +42,7 @@ import { listCompetitors } from '../../../src/modules/creators/competitors-crud.
 import {
   MAX_CREATOR_METRICS_SHARDS,
   computeCreatorMetricsShardCount,
-  countDueCreatorMetricsTargets,
+  collectDueCreatorMetricsUsernames,
   loadDueCreatorMetricsTargets,
   upsertCreatorProfileMetricsBatch
 } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
@@ -287,13 +287,13 @@ async function testTrack5Modulo20ShardPlanners(tx) {
   assert.equal(MAX_TAXONOMY_SHARDS, 20);
   assert.deepEqual(
     [0, -1, Number.NaN, null, 1, 8, 19, 20, 25, 40, 41, 80, 360, 600, 800, 1200].map((n) => computeCreatorMetricsShardCount(n)),
-    [0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 9, 15, 20, 20]
+    [0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 9, 12, 12, 12]
   );
   assert.deepEqual(
     [0, -1, Number.NaN, null, 1, 8, 19, 20, 25, 26, 40, 200, 500, 900].map((n) => computeDomainShardCount(n)),
-    [0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 8, 20, 20]
+    [0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 8, 12, 12]
   );
-  assert.equal(computeDynamicShardPlan(2000, { triggerSource: 'fanout' }).shardCount, 20);
+  assert.equal(computeDynamicShardPlan(2000, { triggerSource: 'fanout' }).shardCount, 6);
 
   const ws = await createWorkspace(tx, { name: 'PG16 Track5 Mod20', icon: 'cpu' });
   const [folder] = await tx`INSERT INTO public.keyword_folders (name, workspace_id, project_id) VALUES ('Mod20 Folder', ${ws.id}, 'default') RETURNING id;`;
@@ -316,7 +316,7 @@ async function testTrack5Modulo20ShardPlanners(tx) {
     await tx`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) VALUES (${folder.id}, ${ws.id}, ${kw.id}, TRUE);`;
   }
 
-  const dueCreatorsCount = await countDueCreatorMetricsTargets(tx, { workspaceId: ws.id });
+  const dueCreatorsCount = (await collectDueCreatorMetricsUsernames(tx, { workspaceId: ws.id })).length;
   assert.deepEqual([dueCreatorsCount, computeCreatorMetricsShardCount(dueCreatorsCount)], [25, 1]);
 
   const domPlan25 = await runDomainEnrichPlan(tx, parseDomainEnrichArgs(['--plan', '--mode=all', `--workspace-id=${ws.id}`], {}));
@@ -367,7 +367,7 @@ export async function runV6SevenTrackPg16Tests(sql) {
       (SELECT COUNT(*)::int FROM pg_tables WHERE schemaname = 'public') AS table_count,
       (SELECT COUNT(*)::int FROM public.schema_migrations) AS migration_count;
   `;
-  assert.equal(Number(counts.table_count), 43, 'Batch 1 schema lock: strictly 43 public tables');
+  assert.equal(Number(counts.table_count), 44, 'Batch 2 schema lock: strictly 44 public tables');
   assert.equal(Number(counts.migration_count), CANONICAL_V6_MIGRATIONS.length, `Zero-DDL invariant: strictly ${CANONICAL_V6_MIGRATIONS.length} locked migrations`);
 
   await withRolledBackTx(sql, testTrack2DomainNumericFilters);

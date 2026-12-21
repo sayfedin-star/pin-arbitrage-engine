@@ -103,6 +103,7 @@ function makeInfraStateSql(state) {
     if (/FROM newborn_runs\b/i.test(q) && /SELECT id, status, workspace_id/i.test(q)) return [{ id: 501, status: 'completed', workspace_id: 1 }];
     if (/SELECT pin_id FROM newborn_run_candidates\b/i.test(q)) return [{ pin_id: '900000001234' }];
     if (/DELETE FROM newborn_runs\b/i.test(q)) return [{ id: 501 }];
+    if (/INSERT INTO folder_summary_stats\b/i.test(q)) return [];
     if (/FROM keyword_folders\b/i.test(q)) {
       if (isWs2) {
         counts.foldersWs2 += 1;

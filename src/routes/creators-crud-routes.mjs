@@ -32,6 +32,8 @@ import {
   resolveExplicitStrictId,
   sendDbUnavailableDegraded
 } from './route-helpers.mjs';
+import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
+import { CREATORS_LIST_200_SCHEMA } from './schemas/creators-related-schemas.mjs';
 
 export async function creatorsCrudRoutesPlugin(app) {
   // 1. DELETE /api/creators/snapshot
@@ -58,7 +60,7 @@ export async function creatorsCrudRoutesPlugin(app) {
   });
 
   // 4. GET /api/creators (100% Symmetric WS1 === WSN via 3 Canonical V6 Ownership Tables)
-  app.get('/api/creators', async (request) => {
+  app.get('/api/creators', buildOkResponseSchema(CREATORS_LIST_200_SCHEMA), async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const search = searchParams.get('search') || '';
     const rawSort = String(searchParams.get('sort') || 'gain_24h_desc').trim().toLowerCase();
@@ -66,7 +68,7 @@ export async function creatorsCrudRoutesPlugin(app) {
       'gain_24h_desc', 'audience_desc', 'impressions_24h_desc', 'impressions_desc', 'pins_desc', 'boards_desc', 'last_pin_desc'
     ]);
     const sort = ALLOWED_SORTS.has(rawSort) ? rawSort : 'gain_24h_desc';
-    const limit = clampLimit(searchParams.get('limit'), 5000, 5000);
+    const limit = clampLimit(searchParams.get('limit'), 25, 200);
     const offset = Math.max(0, parseInt(searchParams.get('offset'), 10) || 0);
     const numericWid = resolveEffectiveWorkspaceId(workspaceId);
     const folderCheck = await validateOptionalFolderParam(sql, null, searchParams, ['folder_id', 'folderId'], numericWid);
@@ -84,11 +86,33 @@ export async function creatorsCrudRoutesPlugin(app) {
     try {
       const bypass = isBypassCacheQuery(searchParams, { includeTimestamp: true });
       const data = await getCreatorCachedOrFetch(cacheKey, async () => {
-        const [overview, competitors] = await Promise.all([
+        const [overview, listRes] = await Promise.all([
           getCompetitorsOverview(sql, { workspaceId: numericWid, folderId: folderCheck.folderId }),
-          listCompetitors(sql, { search, sort, limit, offset, workspaceId: numericWid, folderId: folderCheck.folderId })
+          listCompetitors(sql, { search, sort, limit, offset, workspaceId: numericWid, folderId: folderCheck.folderId, includeMeta: true })
         ]);
-        return { overview, competitors, workspace_id: numericWid, workspace_scoped: true };
+        const safeCompetitors = Array.isArray(listRes?.competitors)
+          ? listRes.competitors
+          : (Array.isArray(listRes) ? listRes : []);
+        const hasSqlTotal = listRes && typeof listRes === 'object' && listRes.total !== null && listRes.total !== undefined && Number.isFinite(Number(listRes.total));
+        const hasSearch = Boolean(String(search || '').trim());
+        const total = hasSqlTotal
+          ? Math.max(safeCompetitors.length, Number(listRes.total))
+          : hasSearch
+            ? (offset + safeCompetitors.length)
+            : Math.max(
+                safeCompetitors.length,
+                Number(overview?.total_scoped_creators ?? overview?.tracked_profiles ?? safeCompetitors.length)
+              );
+        return {
+          overview,
+          competitors: safeCompetitors,
+          total,
+          limit,
+          offset,
+          has_more: (offset + safeCompetitors.length) < total,
+          workspace_id: numericWid,
+          workspace_scoped: true
+        };
       }, { ttlMs: 8000, staleMs: 30000, forceRefresh: isAuthenticatedRequest(request) && bypass });
 
       return jsonResponse({ success: true, ...data }, 200, bypass ? 0 : 10);

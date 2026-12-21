@@ -407,13 +407,14 @@ describe('111.3 R2-S2-P0-1: Multi-Keyword Rank Isolation, Pidgets Guards & Chunk
     // 1. skipSerpUpsert: true => ZERO INSERT INTO keyword_serp_positions calls
     assert.equal(flushSql.calls.some((c) => /INSERT INTO keyword_serp_positions/i.test(c.sql)), false);
 
-    // 2. sharedPinId appears in UMP ingest EXACTLY ONCE with intact velocity=40 (never split across chunks)
+    // 2. sharedPinId appears in UMP ingest EXACTLY ONCE (never split across chunks), delegating 24h velocity strictly to ingestPinsBatch SQL LATERALs (0 standalone 16d JS PDM SELECTs)
+    assert.equal(flushSql.calls.some((c) => /^\s*SELECT[\s\S]*FROM pins_daily_metrics/i.test(c.sql)), false);
     const umpRows = flushSql.calls
       .filter((c) => /INSERT INTO universal_master_pins/i.test(c.sql))
       .flatMap((c) => unwrapJsonParam(c.values[0]));
     const sharedMatches = umpRows.filter((r) => r.pin_id === sharedPinId);
     assert.equal(sharedMatches.length, 1);
-    assert.equal(sharedMatches[0].daily_save_velocity, 40);
+    assert.equal(sharedMatches[0].daily_save_velocity, null);
     assert.equal(umpRows.some((r) => r.pin_id === tombPinId), false, 'Cross-chunk 410 tombstone must exclude pin from active UMP/daily_metrics');
 
     // 3. ksp crawled_at UPDATE uses exact (pin_id, keyword_id) pairs (NEVER keyword_id = ANY(...))

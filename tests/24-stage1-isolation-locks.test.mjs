@@ -13,7 +13,7 @@ import { crawlSeed } from '../scripts/lib/cluster-intel-crawl.mjs';
 import { fetchDueOwnedClusterSeeds, recordCampaignRelatedPins, evaluateSeedDedupBeforeCrawl } from '../scripts/lib/cluster-intel-campaign.mjs';
 import { runStage1ExpansionSlice } from '../scripts/lib/keyword-fleet-expansion.mjs';
 import { runNewbornFleetWorker } from '../scripts/lib/newborn-fleet-worker.mjs';
-import { stampPhase1ABarrierToken, resolveSerpCookieForKeyword, runPhase1ASerpHarvestForKeyword } from '../scripts/lib/keyword-velocity-db.mjs';
+import { resolveSerpCookieForKeyword, runPhase1ASerpHarvestForKeyword } from '../scripts/lib/keyword-velocity-db.mjs';
 import { bulkCreateClusterSeedsService } from '../src/modules/related-pins/seed-writer.mjs';
 import { runGlobalKeywordSweepMode } from '../scripts/lib/keyword-velocity-mode-a.mjs';
 import { runSingleKeywordPartitionMode } from '../scripts/lib/keyword-velocity-mode-b.mjs';
@@ -246,40 +246,32 @@ describe('24. Stage 1 — P1-1.1b/c/d Discovery, Pre-Anchor Metrics & Orphan Rea
 });
 
 describe('24. Stage 1 — P1-1.1g/h/i Barriers & Workspace-Scoped Cache Invalidation', () => {
-  it('namespaces Phase 1A barrier tokens under phase1a_runs across stamp + Modes A/B/C without scalar overwrite', async () => {
+  it('runs Modes A/B/C with zero DB phase1a_runs barrier polling after the two-job phase1a-serp -> phase1b-velocity split', async () => {
     const prevRunId = process.env.CRAWL_RUN_ID;
     process.env.CRAWL_RUN_ID = 'run_ws1_tok';
     try {
       const barrierSql = createMockSql((q) => {
-        if (/SELECT COUNT\(\*\)::int AS pending/i.test(q)) return [{ pending: 0 }];
-        if (/AS barrier_token/i.test(q)) return [{ barrier_token: 'run_ws1_tok' }];
         if (/FROM keyword_folders/i.test(q)) return [{ id: 20, name: 'Camp', workspace_id: 2, metadata: {}, serp_crawl_enabled: true, velocity_tracking_enabled: false }];
         if (/FROM tracked_keywords tk/i.test(q)) return [{ id: 10, keyword: 'matcha', category: 'Food' }];
         if (/linked_count/i.test(q)) return [{ linked_count: 1, total_linked_count: 1, has_active_serp: true, has_active_velocity: false }];
         return [];
       });
 
-      await stampPhase1ABarrierToken(barrierSql, 10, 'run_ws1_tok', '11111111-1111-4111-8111-111111111111', 1);
-      const stampCall = barrierSql.calls.find((c) => /UPDATE tracked_keywords/i.test(c.sql));
-      assert.match(stampCall.sql, /'\{phase1a_runs\}'/i);
-      assert.match(stampCall.sql, /INTERVAL '24 hours'/i);
-      assert.equal(/\$\d+::jsonb/.test(stampCall.sql), false);
-
       await runGlobalKeywordSweepMode({
         sql: barrierSql,
-        cfg: { workerIndex: 1, workerTotal: 2, hasExplicitKeywordIdsEnv: true, keywordIdsInput: [], serpKeywordIdsInput: [], hasExplicitAllSerpKeywordIdsEnv: true, allSerpKeywordIdsInput: [10], hasExplicitAllKeywordIdsEnv: true, allKeywordIdsInput: [], velocityKeywordIdsInput: [], scopedKeywordsEnv: true, rawTargetKeyword: 'matcha', targetKeyword: 'matcha', workspaceIdInput: 1, enableSerpHarvest: true, crawlScope: 'all_pins', explicitMaxSerpPins: null, maxCatalogInspect: 0, cookie: '', stepSummaryPath: null }
+        cfg: { workerIndex: 1, workerTotal: 2, hasExplicitKeywordIdsEnv: true, keywordIdsInput: [], serpKeywordIdsInput: [], hasExplicitAllSerpKeywordIdsEnv: true, allSerpKeywordIdsInput: [10], hasExplicitAllKeywordIdsEnv: true, allKeywordIdsInput: [], velocityKeywordIdsInput: [], scopedKeywordsEnv: true, rawTargetKeyword: 'matcha', targetKeyword: 'matcha', workspaceIdInput: 1, enableSerpHarvest: false, crawlScope: 'all_pins', explicitMaxSerpPins: null, maxCatalogInspect: 0, cookie: '', stepSummaryPath: null }
       });
       await runSingleKeywordPartitionMode({
         sql: barrierSql,
-        cfg: { workerIndex: 1, workerTotal: 2, targetKeyword: 'matcha', keywordIdInput: 10, hasExplicitKeywordIdsEnv: true, keywordIdsInput: [10], serpKeywordIdsInput: [10], workspaceIdInput: 1, enableSerpHarvest: true, crawlScope: 'all_pins', explicitMaxSerpPins: null, maxCatalogInspect: 0, cookie: '', stepSummaryPath: null, hasExplicitAllKeywordIdsEnv: true, allKeywordIdsInput: [], velocityKeywordIdsInput: [] }
+        cfg: { workerIndex: 1, workerTotal: 2, targetKeyword: 'matcha', keywordIdInput: 10, hasExplicitKeywordIdsEnv: true, keywordIdsInput: [10], serpKeywordIdsInput: [], workspaceIdInput: 1, enableSerpHarvest: false, crawlScope: 'all_pins', explicitMaxSerpPins: null, maxCatalogInspect: 0, cookie: '', stepSummaryPath: null, hasExplicitAllKeywordIdsEnv: true, allKeywordIdsInput: [], velocityKeywordIdsInput: [] }
       });
       await runFolderPinPartitionMode({
         sql: barrierSql,
-        cfg: { workerIndex: 1, workerTotal: 2, folderIdInput: 20, workspaceIdInput: 2, keywordIdsInput: [], allSerpKeywordIdsInput: [10], allKeywordIdsInput: [], rawTargetKeyword: '', scopedKeywordsEnv: false, enableSerpHarvest: true, crawlScope: 'all_pins', explicitMaxSerpPins: null, maxCatalogInspect: 0, cookie: '', stepSummaryPath: null }
+        cfg: { workerIndex: 1, workerTotal: 2, folderIdInput: 20, workspaceIdInput: 2, keywordIdsInput: [], allSerpKeywordIdsInput: [10], allKeywordIdsInput: [], rawTargetKeyword: '', scopedKeywordsEnv: false, enableSerpHarvest: false, crawlScope: 'all_pins', explicitMaxSerpPins: null, maxCatalogInspect: 0, cookie: '', stepSummaryPath: null }
       });
 
-      const phase1aPolls = barrierSql.calls.filter((c) => /metadata->'phase1a_runs'/i.test(c.sql));
-      assert.ok(phase1aPolls.length >= 3, `All 3 modes (A, B, C) must poll namespaced phase1a_runs (got ${phase1aPolls.length})`);
+      const phase1aPolls = barrierSql.calls.filter((c) => /metadata->'phase1a_runs'|phase1a_runs/i.test(c.sql));
+      assert.equal(phase1aPolls.length, 0, 'Two-job phase1a-serp -> phase1b-velocity split removes legacy phase1a_runs barrier polling across Modes A/B/C');
     } finally {
       if (prevRunId === undefined) delete process.env.CRAWL_RUN_ID;
       else process.env.CRAWL_RUN_ID = prevRunId;

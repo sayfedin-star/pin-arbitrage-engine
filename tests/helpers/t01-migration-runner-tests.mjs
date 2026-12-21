@@ -195,11 +195,11 @@ export async function runMigrationCliAndBaselineTests() {
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, "DELETE FROM public.schema_migrations WHERE version = '001';\n"), /DELETE FROM schema_migrations/i);
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, 'CREATE INDEX CONCURRENTLY idx_x ON t(c);\nUPDATE t SET c = 1;\n'), /CONCURRENTLY/);
 
-  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS (001 + 002)
+  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS (001 + 002 + 003)
   const files = getMigrationFiles();
-  assert.equal(files.length, 2, 'PAE V6 Rev 7.0+ must ship strictly 2 canonical migration files (001 + 002)');
+  assert.equal(files.length, 3, 'PAE V6 Rev 7.0+ must ship strictly 3 canonical migration files (001 + 002 + 003)');
   assert.equal(files.length, CANONICAL_V6_MIGRATIONS.length, `Expected strictly ${CANONICAL_V6_MIGRATIONS.length} canonical V6 migration files in scripts/migrations/`);
-  const [baseline, mig002] = files;
+  const [baseline, mig002, mig003] = files;
   assert.deepEqual(
     files.map((f) => [f.version, f.name]),
     CANONICAL_V6_MIGRATIONS.map((m) => [m.version, m.name])
@@ -209,6 +209,14 @@ export async function runMigrationCliAndBaselineTests() {
   assert.equal(rawBytes002[0] === 0xef && rawBytes002[1] === 0xbb && rawBytes002[2] === 0xbf, false, '002 must have 0 UTF-8 BOM');
   const text002 = rawBytes002.toString('utf8');
   assert.ok(text002.includes('workspace_cookie_pool') && text002.includes('newborn_run_work_items'), '002 must define workspace_cookie_pool & newborn_run_work_items');
+
+  const rawBytes003 = await loadMigrationBytes(mig003.filename);
+  assert.equal(rawBytes003.filter((b) => b === 13).length, 0, '003_hub_stats_retention_and_storage_hygiene.sql must be strictly LF-only (0 CR bytes)');
+  assert.equal(rawBytes003[0] === 0xef && rawBytes003[1] === 0xbb && rawBytes003[2] === 0xbf, false, '003 must have 0 UTF-8 BOM');
+  const text003 = rawBytes003.toString('utf8');
+  for (const tok of ['folder_summary_stats', 'newborn_max_daily_campaigns', 'retention_enabled', 'retention_days', 'idx_ksdh_recorded_date_brin', 'idx_kpph_recorded_date_brin', 'idx_kfi_ws_folder_kw']) {
+    assert.ok(text003.includes(tok), `003 must define ${tok}`);
+  }
 
   const rawBytes = await loadMigrationBytes('001_clean_schema.sql');
   const crCount = rawBytes.filter((b) => b === 13).length;

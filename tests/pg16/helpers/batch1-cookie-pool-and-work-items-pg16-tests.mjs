@@ -70,7 +70,7 @@ export async function runBatch1CookiePoolAndWorkItemsPg16Tests(sql, databaseUrl)
         WHERE ix.indrelid = 'public.workspace_cookie_pool'::regclass
       ) AS wcp_indexed_cols;
   `;
-  assert.equal(Number(schemaInfo.table_count), 43, 'Batch 1 schema must contain strictly 43 public tables');
+  assert.equal(Number(schemaInfo.table_count), 44, 'Canonical schema must contain strictly 44 public tables');
   assert.ok((schemaInfo.wcp_reloptions || []).some((o) => /fillfactor=80/i.test(String(o))), 'workspace_cookie_pool must have fillfactor=80');
   for (const mutableCol of ['cookie_health', 'auth_cooldown_until', 'auth_daily_requests', 'auth_daily_date', 'cookie_checked_at', 'updated_at']) {
     assert.equal((schemaInfo.wcp_indexed_cols || []).includes(mutableCol), false, `HOT safety violated: mutable column ${mutableCol} must NOT be indexed`);

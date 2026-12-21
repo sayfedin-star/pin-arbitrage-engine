@@ -26,7 +26,7 @@ import {
   buildWhoisDueWhereFrag,
   buildAdsDueWhereFrag
 } from '../../../src/modules/domains/enrichment-scope-sql.mjs';
-import { countDueCreatorMetricsTargets, loadDueCreatorMetricsTargets } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
+import { collectDueCreatorMetricsUsernames, loadDueCreatorMetricsTargets } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
 import { collectShardedGlobalDueTerms } from '../../../scripts/lib/taxonomy-harvester-queries.mjs';
 import {
   measurePg16CpuScale,
@@ -122,7 +122,7 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
       (SELECT ARRAY_AGG(t.tgname ORDER BY t.tgname) FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND NOT t.tgisinternal) AS trg_names;
   `;
-  assert.deepEqual([schemaLock.info_tables, schemaLock.pg_tables_cnt, schemaLock.matviews_cnt], [43, 43, 0]);
+  assert.deepEqual([schemaLock.info_tables, schemaLock.pg_tables_cnt, schemaLock.matviews_cnt], [44, 44, 0]);
   assert.deepEqual(schemaLock.fn_names || [], ['pae_extract_annotation_tags', 'pae_sync_canonical_keyword', 'pae_sync_clean_domain', 'trg_normalize_pinned_domain']);
   assert.deepEqual(schemaLock.trg_names || [], ['trg_fpd_normalize_domain', 'trg_tk_sync_canonical_keyword', 'trg_ump_sync_clean_domain_ins', 'trg_ump_sync_clean_domain_upd']);
 
@@ -193,7 +193,7 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
     await tx`INSERT INTO public.workspace_newborn_pins (workspace_id, pin_id, folder_id, stage) VALUES (${ws.id}, ${pins.nbDisc}, ${folder.id}, 'discarded');`;
 
     assert.deepEqual(await probeCreatorsDue(tx, { workspaceId: ws.id }), { due: 0, has_due: false, reason: 'fresh' });
-    assert.equal(await countDueCreatorMetricsTargets(tx, { workspaceId: ws.id }), 0);
+    assert.equal((await collectDueCreatorMetricsUsernames(tx, { workspaceId: ws.id })).length, 0);
 
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, last_known_rank, is_displaced) VALUES (${ws.id}, ${kw.id}, ${pins.serpAct}, 1, 1, FALSE), (${ws.id}, ${kw.id}, ${pins.serpVault}, NULL, 5, TRUE);`;
     await tx`INSERT INTO public.campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, is_active) VALUES (${folder.id}, ${ws.id}, ${pins.ctpAct}, 'newborn', TRUE);`;
@@ -222,13 +222,13 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
     assert.deepEqual((await loadDueCreatorMetricsTargets(tx, { workspaceId: ws.id })).map((r) => r.username), ['p1_dead_404_user']);
 
     await upsertCreatorProfileNegCacheBatch(tx, [{ username: 'p1_dead_404_user', status: 'not_found', ttlSeconds: CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS }]);
-    assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: ws.id })).has_due, await countDueCreatorMetricsTargets(tx, { workspaceId: ws.id })], [false, 0]);
+    assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: ws.id })).has_due, (await collectDueCreatorMetricsUsernames(tx, { workspaceId: ws.id })).length], [false, 0]);
 
     await upsertCreatorProfileNegCacheBatch(tx, [{ username: 'p1_dead_404_user', status: 'transient_error', ttlSeconds: CREATOR_PROFILE_NEG_TRANSIENT_TTL_SECONDS }]);
-    assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: ws.id })).has_due, await countDueCreatorMetricsTargets(tx, { workspaceId: ws.id })], [false, 0]);
+    assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: ws.id })).has_due, (await collectDueCreatorMetricsUsernames(tx, { workspaceId: ws.id })).length], [false, 0]);
 
     await tx`UPDATE public.trends_cache SET expires_at = NOW() - INTERVAL '1 minute' WHERE cache_kind = 'creator_profile_neg' AND country = 'GL' AND filter_key = 'p1_dead_404_user';`;
-    assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: ws.id })).has_due, await countDueCreatorMetricsTargets(tx, { workspaceId: ws.id })], [true, 1]);
+    assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: ws.id })).has_due, (await collectDueCreatorMetricsUsernames(tx, { workspaceId: ws.id })).length], [true, 1]);
   });
 
   // 4. Prong 2 Unified 24-Hour Failed/Shielded Cooldown & 14-Day Resolved Refresh Parity

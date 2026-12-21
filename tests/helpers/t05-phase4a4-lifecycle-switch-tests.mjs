@@ -181,7 +181,7 @@ export async function runPhase4A4CrossWorkspaceSwitchTests() {
     return [];
   });
   const modeCOut = await runKeywordFleetDispatch({ sql: modeCSql, env: { FOLDER_ID: '13', WORKSPACE_ID: '2', RUN_KEYWORD_EXPANSION: 'false' } });
-  assert.deepEqual([modeCOut.taskCount, modeCOut.matrixTasks[0].all_serp_keyword_ids, modeCOut.matrixTasks[19].all_serp_keyword_ids], [20, '701,702', '701,702']);
+  assert.deepEqual([modeCOut.taskCount, modeCOut.phase1aMatrixTasks[0].all_serp_keyword_ids, modeCOut.phase1aMatrixTasks[1].all_serp_keyword_ids, modeCOut.matrixTasks.length], [12, '701,702', '701,702', 12]);
 }
 
 export async function runPhase4A4Stage2ConsolidationTests() {
@@ -213,7 +213,7 @@ export async function runPhase4A4Stage2ConsolidationTests() {
   assert.equal(sOut.skipped, false);
   const singleKwLookup = singleSql.calls.find((c) => /FROM tracked_keywords tk/i.test(c.sql));
   assert.ok(singleKwLookup && /workspace_keywords|keyword_folder_items/i.test(singleKwLookup.sql) && singleKwLookup.values.includes(2));
-  assert.equal(singleSql.calls.filter((c) => /keyword_ignored_pins/i.test(c.sql) && c.values.includes(2)).length, 5);
+  assert.equal(singleSql.calls.filter((c) => /keyword_ignored_pins/i.test(c.sql) && c.values.includes(2)).length, 6);
 
   // 3. Folder cluster skips when folder belongs to WS1 while WORKSPACE_ID='2'
   const foreignFolderSql = createMockSql((q) => (/FROM keyword_folders WHERE id =/i.test(q) ? [{ id: 14, name: 'WS1 Folder', description: '', workspace_id: 1 }] : []));
@@ -278,7 +278,7 @@ export async function runPhase4A4FleetIntakeFidelityTests() {
   );
   assert.equal(seenStage0HttpUrls.length, 0, `Stage 0 must perform 0 Pinterest HTTP calls, got: ${seenStage0HttpUrls.join(', ')}`);
   assert.deepEqual(
-    [stage0GbOut.expansionSummary?.enabled, stage0GbOut.expansionSummary?.deferred_to_stage1, stage0GbOut.matrixTasks[0]?.run_expansion, stage0GbOut.matrixTasks[0]?.expansion_country, stage0GbOut.matrixTasks[0]?.expansion_keyword_ids],
+    [stage0GbOut.expansionSummary?.enabled, stage0GbOut.expansionSummary?.deferred_to_stage1, stage0GbOut.phase1aMatrixTasks[0]?.run_expansion, stage0GbOut.phase1aMatrixTasks[0]?.expansion_country, stage0GbOut.phase1aMatrixTasks[0]?.expansion_keyword_ids],
     [true, true, true, 'GB', '851']
   );
 
@@ -295,7 +295,7 @@ export async function runPhase4A4FleetIntakeFidelityTests() {
     () => runStage1ExpansionSlice(stage0GbSql, {
       expansionKeywords: [{ id: 851, keyword: 'uk tea set', metadata: { intake_ws_2: { country: 'GB', run_expansion: true } } }],
       workspaceId: 2,
-      country: stage0GbOut.matrixTasks[0].expansion_country
+      country: stage0GbOut.phase1aMatrixTasks[0].expansion_country
     })
   );
   assert.ok(seenTrendsUrls.some((u) => /country=GB/i.test(u)), `Stage 1 Trends must forward GB country from intake_ws_2, got: ${seenTrendsUrls.join(', ')}`);

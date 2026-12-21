@@ -6,7 +6,6 @@
  */
 
 import {
-  jsonbParam,
   withDbRetry,
   isTransientPgConnectionError,
   isStatementTimeoutError
@@ -133,36 +132,12 @@ export function classifyFatalSerpSqlError(err) {
   return /^(22|42|23)/.test(sqlState) || /jsonb_to_recordset|syntax error|column .* does not exist/i.test(String(err?.message || ''));
 }
 
-export async function stampPhase1ABarrierToken(sql, kid, token, leaseToken, workspaceId = null) {
-  const barrierSql = sql?.noRetry || sql;
+export async function releaseKeywordCrawlLease(sql, kid, leaseToken, workspaceId = null) {
+  const leaseSql = sql?.noRetry || sql;
   const cleanWid = toPositiveIntOrNull(workspaceId);
-  const cleanToken = String(token || 'default').trim() || 'default';
-  const entryPatch = { [cleanToken]: { completed_at: new Date().toISOString() } };
+  if (typeof leaseSql !== 'function' || !kid || !leaseToken) return;
   await withDbRetry(async () => {
-    await barrierSql`
-      UPDATE tracked_keywords
-      SET metadata = jsonb_set(
-            (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END),
-            '{phase1a_runs}',
-            COALESCE(
-              (
-                SELECT jsonb_object_agg(k, v)
-                FROM jsonb_each(
-                  CASE WHEN jsonb_typeof(metadata->'phase1a_runs') = 'object' THEN metadata->'phase1a_runs' ELSE '{}'::jsonb END
-                ) AS e(k, v)
-                WHERE k <> ${cleanToken}
-                  AND jsonb_typeof(v) = 'object'
-                  AND (v->>'completed_at') ~ '^\\d{4}-\\d{2}-\\d{2}T'
-                  AND (v->>'completed_at')::timestamptz >= NOW() - INTERVAL '24 hours'
-              ),
-              '{}'::jsonb
-            ) || ${jsonbParam(barrierSql, entryPatch)},
-            true
-          ),
-          updated_at = NOW()
-      WHERE id = ${kid};
-    `;
-    await barrierSql`
+    await leaseSql`
       UPDATE workspace_keywords
       SET crawl_lease_token = NULL,
           crawl_lease_until = NULL,

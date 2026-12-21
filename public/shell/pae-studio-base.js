@@ -243,7 +243,7 @@
         if (isBoard && data.board && data.board.name) ctx.boardFeedModalTitle = decodeEntityText(data.board.name);
         var availFolders = syncTrackFolder(ctx);
         if (ctx.visualFeedMeta.can_track_creator && !availFolders.length && !ctx._visualFeedFoldersFetched) {
-          var fRes = await apiJson('/api/folders', req.signal ? { signal: req.signal } : {});
+          var fRes = await apiJson('/api/folders?lite=true', req.signal ? { signal: req.signal } : {});
           if (req.isCurrent() && fRes.ok) {
             ctx._visualFeedFoldersFetched = true;
             var fetched = Array.isArray(fRes.data) ? fRes.data : (Array.isArray(fRes.data.folders) ? fRes.data.folders : []);

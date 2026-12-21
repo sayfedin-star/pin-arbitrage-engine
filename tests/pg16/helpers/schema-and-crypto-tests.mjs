@@ -37,7 +37,7 @@ export async function runPg16SchemaAndCryptoTests(sql) {
         WHERE n.nspname = 'public' AND NOT t.tgisinternal
       ) AS trg_names;
   `;
-  assert.equal(Number(inventory.table_count), 43, `Expected strictly 43 public base tables, got ${inventory.table_count}`);
+  assert.equal(Number(inventory.table_count), 44, `Expected strictly 44 public base tables, got ${inventory.table_count}`);
   assert.equal(Number(inventory.matview_count), 0, `Expected 0 materialized views, got ${inventory.matview_count}`);
   const [sessionDefaults] = await sql`SELECT current_setting('TimeZone') AS tz, current_setting('jit') AS jit;`;
   assert.equal(sessionDefaults?.tz, 'UTC', 'createSqlClient session TimeZone must default to UTC');
@@ -45,8 +45,8 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   const migRows = await sql`SELECT version, name FROM public.schema_migrations ORDER BY version ASC;`;
   assert.deepEqual(
     migRows.map((r) => [r.version, r.name]),
-    [['001', 'clean_schema'], ['002', 'cookie_pool_and_work_items']],
-    'Expected strictly 2 canonical migrations (001 + 002)'
+    [['001', 'clean_schema'], ['002', 'cookie_pool_and_work_items'], ['003', 'hub_stats_retention_and_storage_hygiene']],
+    'Expected strictly 3 canonical migrations (001 + 002 + 003)'
   );
   assert.deepEqual(
     inventory.fn_names || [],
@@ -98,6 +98,10 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       to_regclass('public.workspace_linkless_rollup') AS wlr,
       to_regclass('public.workspace_cookie_pool') AS wcp,
       to_regclass('public.newborn_run_work_items') AS nrwi,
+      to_regclass('public.folder_summary_stats') AS fss,
+      to_regclass('public.idx_ksdh_recorded_date_brin') AS idx_ksdh_brin,
+      to_regclass('public.idx_kpph_recorded_date_brin') AS idx_kpph_brin,
+      to_regclass('public.idx_kfi_ws_folder_kw') AS idx_kfi_ws_folder_kw,
       to_regclass('public.idx_ww_ws_active_type') AS dropped_idx_ww_active,
       to_regclass('public.idx_wctp_ws_comp_active') AS dropped_idx_wctp_comp_active,
       to_regclass('public.idx_cp_trgm_display_name') AS idx_cp_trgm_dn,
@@ -137,6 +141,10 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.ok(created.wlr, 'workspace_linkless_rollup must exist');
   assert.ok(created.wcp, '002 workspace_cookie_pool must exist');
   assert.ok(created.nrwi, '002 newborn_run_work_items must exist');
+  assert.ok(created.fss, '003 folder_summary_stats must exist');
+  assert.ok(created.idx_ksdh_brin, '003 idx_ksdh_recorded_date_brin must exist');
+  assert.ok(created.idx_kpph_brin, '003 idx_kpph_recorded_date_brin must exist');
+  assert.ok(created.idx_kfi_ws_folder_kw, '003 idx_kfi_ws_folder_kw must exist');
   assert.equal(created.dropped_idx_ww_active, null, 'redundant idx_ww_ws_active_type must be dropped');
   assert.equal(created.dropped_idx_wctp_comp_active, null, 'redundant idx_wctp_ws_comp_active must be dropped');
   assert.ok(created.idx_cp_trgm_dn, 'idx_cp_trgm_display_name must exist');
@@ -239,6 +247,9 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       watchlist_sweep_interval_days,
       watchlist_pins_auto_related_enabled,
       watchlist_pins_related_limit,
+      newborn_max_daily_campaigns,
+      retention_enabled,
+      retention_days,
       execution_mode,
       extraction_targets,
       pin_graph_rules
@@ -256,6 +267,9 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.equal(Number(ws1Settings?.watchlist_sweep_interval_days), 7);
   assert.equal(ws1Settings?.watchlist_pins_auto_related_enabled, false);
   assert.equal(Number(ws1Settings?.watchlist_pins_related_limit), 30);
+  assert.equal(Number(ws1Settings?.newborn_max_daily_campaigns), 5);
+  assert.equal(ws1Settings?.retention_enabled, false);
+  assert.equal(Number(ws1Settings?.retention_days), 95);
   assert.equal(ws1Settings?.execution_mode, 'fleet');
   assert.equal('enabled' in (ws1Settings?.extraction_targets?.related_pins || {}), false);
   assert.equal(Number(ws1Settings?.extraction_targets?.related_pins?.target_pins), 300);
@@ -329,6 +343,23 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   );
   await assert.rejects(
     () => sql`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (1, 'creator', 'community_curator');`,
+    (err) => String(err?.code || '') === '23514'
+  );
+  // 003 CHECK constraints: newborn_max_daily_campaigns [1,50] & retention_days [30,3650]
+  await assert.rejects(
+    () => sql`UPDATE public.workspace_settings SET newborn_max_daily_campaigns = 0 WHERE workspace_id = 1;`,
+    (err) => String(err?.code || '') === '23514'
+  );
+  await assert.rejects(
+    () => sql`UPDATE public.workspace_settings SET newborn_max_daily_campaigns = 51 WHERE workspace_id = 1;`,
+    (err) => String(err?.code || '') === '23514'
+  );
+  await assert.rejects(
+    () => sql`UPDATE public.workspace_settings SET retention_days = 29 WHERE workspace_id = 1;`,
+    (err) => String(err?.code || '') === '23514'
+  );
+  await assert.rejects(
+    () => sql`UPDATE public.workspace_settings SET retention_days = 3651 WHERE workspace_id = 1;`,
     (err) => String(err?.code || '') === '23514'
   );
 

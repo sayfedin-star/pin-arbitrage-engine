@@ -26,6 +26,9 @@ export function getSettingsClientConstantsAndDefaultsJs() {
     auto_track_serp_creators: true,
     guest_only_discovery: false,
     default_newborn_cadence_days: 10,
+    newborn_max_daily_campaigns: 5,
+    retention_enabled: false,
+    retention_days: 95,
     default_taxonomy_refresh_days: 7,
     taxonomy_annotation_cooldown_days: 60,
     taxonomy_unmapped_retry_days: 30,
@@ -205,6 +208,9 @@ export function getSettingsClientFormHelpersJs() {
       this.form.watchlist_pins_auto_related_enabled = pickBool('watchlist_pins_auto_related_enabled', false);
       this.form.watchlist_pins_related_limit = pickClamped('watchlist_pins_related_limit', 10, 50, 30);
       this.form.auth_max_concurrent_shards_per_cookie = pickClamped('auth_max_concurrent_shards_per_cookie', 0, 20, 4);
+      this.form.newborn_max_daily_campaigns = pickClamped('newborn_max_daily_campaigns', 1, 50, 5);
+      this.form.retention_enabled = pickBool('retention_enabled', false);
+      this.form.retention_days = pickClamped('retention_days', 30, 3650, 95);
       this.form.default_newborn_cadence_days = pickDiscrete('default_newborn_cadence_days', VALID_NEWBORN_CADENCES, 10);
       this.form.default_taxonomy_refresh_days = pickDiscrete('default_taxonomy_refresh_days', VALID_TAXONOMY_REFRESH_DAYS, 7);
       this.form.taxonomy_annotation_cooldown_days = pickDiscrete('taxonomy_annotation_cooldown_days', VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS, 60);

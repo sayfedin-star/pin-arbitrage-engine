@@ -9,13 +9,9 @@
  * - `dispatchOrRunTaxonomySync`: shared HTTP route orchestration for campaign/keyword/cluster sync.
  */
 
-import { sleepAbortable } from '../../src/utils.mjs';
-import { fetchTrendsMetricsBatch } from '../../src/core/pinterest/trends-metrics.mjs';
-import { normalizePinterestInterestId } from '../../src/domain/interest-slug.mjs';
 import { checkPinterestCircuitBreaker, createHttpError, redactSecrets } from '../../src/http/security-and-response.mjs';
 import { dispatchGitHubWorkflow } from '../../src/http/github-workflow.mjs';
 import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
-import { fetchPinterestInterestTaxonomyOutcome } from '../../src/modules/keywords/trends-interest.mjs';
 import { persistTermKnowledgeWriteThrough } from '../../src/modules/keywords/taxonomy-knowledge-ssot.mjs';
 import {
   invalidateTaxonomyCache,
@@ -33,153 +29,18 @@ import {
   finalizeTaxonomyHarvest,
   notifyVpsCacheInvalidate
 } from './taxonomy-harvester-sync.mjs';
+import {
+  DEFAULT_CONCURRENCY,
+  DEFAULT_JITTER_MIN_MS,
+  DEFAULT_JITTER_MAX_MS,
+  MAX_CONSECUTIVE_RATE_LIMITS,
+  DEFAULT_BATCH_FLUSH_SIZE,
+  TAXONOMY_SOFT_WALL_CLOCK_MS,
+  fetchPredictedPeaksMetricsZeroCookie,
+  runHttpHarvestLoop
+} from './taxonomy-harvester-loop.mjs';
 
-export { finalizeTaxonomyHarvest, notifyVpsCacheInvalidate };
-
-const DEFAULT_CONCURRENCY = 4;
-const MAX_CONCURRENCY = 8;
-const DEFAULT_JITTER_MIN_MS = 100;
-const DEFAULT_JITTER_MAX_MS = 220;
-const MAX_CONSECUTIVE_RATE_LIMITS = 3;
-const DEFAULT_BATCH_FLUSH_SIZE = 100;
-
-function randomJitterMs(minMs, maxMs) {
-  const lo = Math.max(0, Number(minMs) || 0);
-  const hi = Math.max(lo, Number(maxMs) || lo);
-  return lo + Math.floor(Math.random() * (hi - lo + 1));
-}
-
-function buildMappedCachePayload(slug, data) {
-  const interestId = normalizePinterestInterestId(data.interest_id ?? data.id);
-  const rawVol = data.internal_search_count !== undefined ? data.internal_search_count : data.search_volume;
-  const parsedVol = (rawVol !== null && rawVol !== undefined && !(typeof rawVol === 'string' && rawVol.trim() === '') && Number.isFinite(Number(rawVol)) && Number(rawVol) >= 0)
-    ? Math.round(Number(rawVol))
-    : null;
-  const hasExplicitVolume = data.has_explicit_volume === true || (parsedVol !== null && parsedVol > 0);
-  const searchVolume = (parsedVol === 0 && !hasExplicitVolume) ? null : parsedVol;
-  return {
-    mapped: Boolean(interestId), slug, interest_id: interestId, name: data.name || data.key || slug,
-    url_name: data.url_name || slug, search_volume: interestId ? searchVolume : null,
-    has_explicit_volume: Boolean(interestId && hasExplicitVolume),
-    feed_update_time: data.feed_update_time || null, canonical_url: interestId ? (data.canonical_url || null) : null,
-    seo_breadcrumbs: Array.isArray(data.seo_breadcrumbs) ? data.seo_breadcrumbs : [],
-    seo_breadcrumb_links: Array.isArray(data.seo_breadcrumb_links) ? data.seo_breadcrumb_links : [],
-    related_interests: Array.isArray(data.seo_related_objects) ? data.seo_related_objects : [],
-    ideas_pivots: Array.isArray(data.ideas_pivots) ? data.ideas_pivots : []
-  };
-}
-
-/** Zero-cookie `/metrics/` batch extractor via L2 `trends-metrics.mjs` (0 DB connections held). */
-async function fetchPredictedPeaksMetricsZeroCookie(items = [], { country = 'US', signal = null, fetchImpl = undefined, logger = console } = {}) {
-  const terms = Array.from(new Set(
-    (Array.isArray(items) ? items : []).map((it) => String(it?.normalizedKeyword || it?.term || '').replace(/\s+/g, ' ').trim().toLowerCase()).filter(Boolean)
-  ));
-  if (terms.length === 0 || signal?.aborted) return [];
-  const effCountry = normalizeHarvestCountry(country);
-  try {
-    const batch = await fetchTrendsMetricsBatch(terms, {
-      country: effCountry, chunkSize: 12, concurrency: 4, signal, fetchImpl
-    });
-    const out = [];
-    for (const [term, parsed] of batch.results.entries()) {
-      if (parsed) out.push({ keyword: term, ...parsed });
-    }
-    return out;
-  } catch (err) {
-    logger?.warn?.(`[taxonomy-harvester] /metrics/ batch failed (${effCountry}):`, redactSecrets(err?.message || String(err)));
-    return [];
-  }
-}
-
-async function runHttpHarvestLoop(queue, {
-  concurrency = DEFAULT_CONCURRENCY, jitterMinMs = DEFAULT_JITTER_MIN_MS, jitterMaxMs = DEFAULT_JITTER_MAX_MS,
-  maxConsecutiveRateLimits = MAX_CONSECUTIVE_RATE_LIMITS, workspaceId = null, country = 'US',
-  signal = null, fetchImpl = undefined, fetchOutcomeFn = null, logger = console, onItemEvent = null
-} = {}) {
-  const effCountry = normalizeHarvestCountry(country);
-  const safeConc = Math.max(1, Math.min(MAX_CONCURRENCY, Math.trunc(Number(concurrency) || DEFAULT_CONCURRENCY)));
-  const rateLimitThreshold = Math.max(1, Math.trunc(Number(maxConsecutiveRateLimits) || MAX_CONSECUTIVE_RATE_LIMITS));
-  const resolver = typeof fetchOutcomeFn === 'function' ? fetchOutcomeFn : fetchPinterestInterestTaxonomyOutcome;
-  const stats = { processed: 0, mapped: 0, unmapped: 0, transient_errors: 0, rate_limited: false, aborted: false };
-  const cacheEntries = [];
-  const mappedItems = [];
-  let cursor = 0;
-  let consecutiveRateLimits = 0;
-  let consecutiveTransient = 0;
-  let stopEarly = false;
-
-  const workerLoop = async () => {
-    while (!stopEarly && !signal?.aborted) {
-      const idx = cursor++;
-      if (idx >= queue.length) break;
-      const item = queue[idx];
-      const delayMs = randomJitterMs(jitterMinMs, jitterMaxMs) + (consecutiveTransient > 0 ? Math.min(1200, consecutiveTransient * 250) : 0);
-      if (delayMs > 0 && idx > 0) {
-        try { await sleepAbortable(delayMs, signal); } catch (_) { stats.aborted = true; stopEarly = true; break; }
-      }
-      if (stopEarly || signal?.aborted) break;
-
-      let outcome;
-      try {
-        outcome = await resolver(item.term, { sql: null, country: effCountry, force: true, skipCacheWrite: true, persistExpansions: false, signal, fetchImpl });
-      } catch (err) {
-        if (isPgProgrammingError(err)) throw err;
-        outcome = { outcome: 'transient_error', found: false, transient_error: true, http_status: err?.status || null, reason: redactSecrets(err?.message || 'fetch_error') };
-      }
-
-      stats.processed += 1;
-      onItemEvent?.(item, 'processed');
-      const status = outcome?.http_status ?? outcome?.status ?? null;
-      const isRateLimited = Boolean(outcome?.transient_error && (status === 429 || status === 403 || outcome?.reason === 'circuit_breaker_open'));
-
-      if (outcome?.transient_error || outcome?.outcome === 'transient_error') {
-        stats.transient_errors += 1;
-        consecutiveTransient += 1;
-        onItemEvent?.(item, 'transient_error');
-        if (isRateLimited) {
-          consecutiveRateLimits += 1;
-          if (consecutiveRateLimits >= rateLimitThreshold) {
-            stats.rate_limited = true;
-            onItemEvent?.(item, 'rate_limited');
-            stopEarly = true;
-            logger?.warn?.(`[taxonomy-harvester] Rate-limit guard tripped after ${consecutiveRateLimits} consecutive 429/403 responses — stopping early without cache poisoning.`);
-            break;
-          }
-          try { await sleepAbortable(Math.min(4000, consecutiveRateLimits * 850), signal); } catch (_) { stats.aborted = true; stopEarly = true; break; }
-        } else if (jitterMaxMs > 0) {
-          try { await sleepAbortable(Math.min(1800, consecutiveTransient * 350), signal); } catch (_) { stats.aborted = true; stopEarly = true; break; }
-        }
-        continue;
-      }
-
-      consecutiveRateLimits = 0;
-      consecutiveTransient = 0;
-      if (outcome?.outcome === 'mapped' && outcome.data) {
-        const mappedPayload = buildMappedCachePayload(item.slug, outcome.data);
-        if (mappedPayload.mapped) {
-          stats.mapped += 1;
-          onItemEvent?.(item, 'mapped');
-          cacheEntries.push({ slug: item.slug, term: item.term, payload: mappedPayload });
-          mappedItems.push({ slug: item.slug, term: item.term, mappedData: outcome.data, workspaceId: item.workspaceId ?? workspaceId });
-        } else {
-          stats.unmapped += 1;
-          onItemEvent?.(item, 'unmapped');
-          cacheEntries.push({ slug: item.slug, term: item.term, payload: { mapped: false, slug: item.slug, reason: 'invalid_interest_id' } });
-        }
-      } else if (outcome?.outcome === 'unmapped') {
-        stats.unmapped += 1;
-        onItemEvent?.(item, 'unmapped');
-        cacheEntries.push({ slug: item.slug, term: item.term, payload: { mapped: false, slug: item.slug, reason: outcome.reason || 'not_found' } });
-      }
-    }
-  };
-
-  if (queue.length > 0) {
-    await Promise.all(Array.from({ length: Math.min(safeConc, queue.length) }, () => workerLoop()));
-  }
-  if (signal?.aborted) stats.aborted = true;
-  return { stats, cacheEntries, mappedItems };
-}
+export { TAXONOMY_SOFT_WALL_CLOCK_MS, finalizeTaxonomyHarvest, notifyVpsCacheInvalidate };
 
 /** Scoped Zero-Cookie harvester with optional DB release during HTTP polling (`reconnectSqlFn`). */
 export async function harvestTaxonomyForScope(sql, {
@@ -187,6 +48,7 @@ export async function harvestTaxonomyForScope(sql, {
   forceRefresh = false, workerIndex = 0, workerTotal = 1,
   concurrency = DEFAULT_CONCURRENCY, jitterMinMs = DEFAULT_JITTER_MIN_MS, jitterMaxMs = DEFAULT_JITTER_MAX_MS,
   maxConsecutiveRateLimits = MAX_CONSECUTIVE_RATE_LIMITS, batchSize = DEFAULT_BATCH_FLUSH_SIZE,
+  softWallClockMs = TAXONOMY_SOFT_WALL_CLOCK_MS,
   skipDomainSync = false, skipFolderSummary = false, notifyCache = false,
   reconnectSqlFn = null, signal = null, fetchImpl = undefined, fetchOutcomeFn = null, logger = console
 } = {}) {
@@ -204,6 +66,7 @@ export async function harvestTaxonomyForScope(sql, {
     fresh_skipped: collected.freshSkipped, global_due_count: collected.globalDueCount,
     shard_due_count: collected.shardDue.length, processed: 0, mapped: 0, unmapped: 0,
     transient_errors: 0, keywords_synced: 0, expansions_synced: 0, predicted_peaks_written: 0,
+    flushed_batches: 0, remaining_unprocessed: 0, soft_wall_clock_hit: false,
     rate_limited: false, aborted: false, duration_ms: 0
   };
   const campaignScopes = collected.scopes.filter((s) => s.kind === 'campaign' && s.folderId);
@@ -223,15 +86,36 @@ export async function harvestTaxonomyForScope(sql, {
       if (st) { if (kind === 'rate_limited') st.rate_limited = true; else st[kind] += 1; }
     }
   };
+  const runScopedWrite = async (writeCb) => {
+    let writeSql = sql;
+    let reopened = false;
+    try {
+      if (hasReconnect) { writeSql = await reconnectSqlFn(); reopened = true; }
+      return await writeCb(writeSql);
+    } finally {
+      if (reopened && writeSql && typeof writeSql.end === 'function') await writeSql.end({ timeout: 3 }).catch(() => {});
+    }
+  };
 
-  const { stats, cacheEntries, mappedItems } = await runHttpHarvestLoop(collected.shardDue, {
+  let totalFlushedCache = 0;
+  const { stats, touchedSlugs } = await runHttpHarvestLoop(collected.shardDue, {
     concurrency, jitterMinMs, jitterMaxMs, maxConsecutiveRateLimits, workspaceId, country: effCountry,
-    signal, fetchImpl, fetchOutcomeFn, logger, onItemEvent
+    startedAt, softWallClockMs, flushEvery: batchSize, signal, fetchImpl, fetchOutcomeFn, logger, onItemEvent,
+    onFlushBatch: async (batchCache, batchMapped) => {
+      await runScopedWrite(async (writeSql) => {
+        if (batchCache.length > 0) totalFlushedCache += await flushCacheEntries(writeSql, batchCache, batchSize, { country: effCountry });
+        if (!skipDomainSync && batchMapped.length > 0) {
+          const synced = await flushDomainSyncItems(writeSql, batchMapped, { batchSize, workspaceId });
+          summary.keywords_synced += synced.keywordsSynced;
+          summary.expansions_synced += synced.expansionsSynced;
+        }
+      });
+    }
   });
   let peakEntries = [];
-  if (cleanMode === 'cluster_sync' && !stats.aborted) {
-    const touchedSlugs = new Set(cacheEntries.map((e) => e.slug));
-    const peakTargets = collected.shardDue.filter((it) => it.needsPeak !== false && (!stats.rate_limited || touchedSlugs.has(it.slug)));
+  if (cleanMode === 'cluster_sync' && !stats.aborted && !stats.soft_wall_clock_hit) {
+    const touchedSet = new Set(touchedSlugs.map((e) => e.slug));
+    const peakTargets = collected.shardDue.filter((it) => it.needsPeak !== false && (!stats.rate_limited || touchedSet.has(it.slug)));
     if (peakTargets.length > 0) {
       peakEntries = await fetchPredictedPeaksMetricsZeroCookie(peakTargets, { country: effCountry, signal, fetchImpl, logger });
     }
@@ -239,26 +123,16 @@ export async function harvestTaxonomyForScope(sql, {
   Object.assign(summary, stats);
 
   const foldersToStamp = (!skipFolderSummary && !summary.aborted && collected.workerIndex === 0) ? Array.from(folderStatsMap.values()) : [];
-  const needDomainSync = !skipDomainSync && mappedItems.length > 0;
   const needClusterFinalize = !skipDomainSync && cleanMode === 'cluster_sync' && Boolean(clusterId);
-  if (cacheEntries.length > 0 || peakEntries.length > 0 || needDomainSync || needClusterFinalize || foldersToStamp.length > 0) {
-    let writeSql = sql;
-    let reopened = false;
-    try {
-      if (hasReconnect) { writeSql = await reconnectSqlFn(); reopened = true; }
-      if (cacheEntries.length > 0) await flushCacheEntries(writeSql, cacheEntries, batchSize, { country: effCountry });
+  if (peakEntries.length > 0 || needClusterFinalize || foldersToStamp.length > 0) {
+    await runScopedWrite(async (writeSql) => {
       if (peakEntries.length > 0) {
         const wt = await persistTermKnowledgeWriteThrough(writeSql, peakEntries, { country: effCountry, workspaceId, folderId, clusterId });
         summary.predicted_peaks_written = Number(wt.predictedPeaksUpdated || 0);
       }
-      if (needDomainSync) {
-        const flushed = await flushDomainSyncItems(writeSql, mappedItems, { batchSize, workspaceId });
-        summary.keywords_synced = flushed.keywordsSynced;
-        summary.expansions_synced = flushed.expansionsSynced;
-      }
       if (needClusterFinalize) {
         await finalizeTaxonomyHarvest(writeSql, {
-          slugs: cacheEntries.map((e) => ({ slug: e.slug, term: e.term })), mode: cleanMode, workspaceId, folderId, clusterId, country: effCountry,
+          slugs: touchedSlugs, mode: cleanMode, workspaceId, folderId, clusterId, country: effCountry,
           transientErrors: summary.transient_errors, rateLimited: summary.rate_limited, batchSize, logger
         });
       }
@@ -268,9 +142,9 @@ export async function harvestTaxonomyForScope(sql, {
           logger?.warn?.(`[taxonomy-harvester] folder metadata stamp failed (${st.folderId}):`, redactSecrets(err?.message || String(err)));
         });
       }
-    } finally {
-      if (reopened && writeSql && typeof writeSql.end === 'function') await writeSql.end({ timeout: 3 }).catch(() => {});
-    }
+    });
+  }
+  if (totalFlushedCache > 0 || peakEntries.length > 0 || needClusterFinalize || foldersToStamp.length > 0) {
     invalidateTaxonomyCache(workspaceId, { folderId, keywordId });
   }
   if (notifyCache && !summary.aborted) {
@@ -280,12 +154,13 @@ export async function harvestTaxonomyForScope(sql, {
   return summary;
 }
 
-/** Stage-1 shard worker (`--from-manifest`): 0 discovery SQL, 0 DB during HTTP, cache + predicted_peaks write. */
+/** Stage-1 shard worker (`--from-manifest`): 0 discovery SQL, streaming 100-term flush, 35m soft wall-clock. */
 export async function harvestTermsFromManifest(manifestOrItems, {
   workerIndex = 0, workerTotal = 1, concurrency = DEFAULT_CONCURRENCY,
   mode = 'scheduled_due', workspaceId = null, folderId = null, clusterId = null, country = 'US',
   jitterMinMs = DEFAULT_JITTER_MIN_MS, jitterMaxMs = DEFAULT_JITTER_MAX_MS,
   maxConsecutiveRateLimits = MAX_CONSECUTIVE_RATE_LIMITS, batchSize = DEFAULT_BATCH_FLUSH_SIZE,
+  softWallClockMs = TAXONOMY_SOFT_WALL_CLOCK_MS,
   withWriteSqlFn = null, writeSql = null, signal = null, fetchImpl = undefined, fetchOutcomeFn = null, logger = console
 } = {}) {
   const startedAt = Date.now();
@@ -296,31 +171,42 @@ export async function harvestTermsFromManifest(manifestOrItems, {
   const items = typeof manifestOrItems === 'string' ? decodeHarvestManifest(manifestOrItems) : (Array.isArray(manifestOrItems) ? manifestOrItems : []);
   const shardQueue = sliceManifestForShard(items, safeIndex, safeTotal);
 
-  const { stats, cacheEntries } = await runHttpHarvestLoop(shardQueue, {
-    concurrency, jitterMinMs, jitterMaxMs, maxConsecutiveRateLimits, country: effCountry, signal, fetchImpl, fetchOutcomeFn, logger
+  let cacheWritten = 0;
+  let predictedPeaksWritten = 0;
+  const runWrite = async (persistFn, statsSnap = null) => {
+    if (typeof withWriteSqlFn === 'function') return withWriteSqlFn(persistFn, statsSnap);
+    if (typeof writeSql === 'function') return persistFn(writeSql);
+    return 0;
+  };
+  const hasWriter = typeof withWriteSqlFn === 'function' || typeof writeSql === 'function';
+
+  const { stats, touchedSlugs } = await runHttpHarvestLoop(shardQueue, {
+    concurrency, jitterMinMs, jitterMaxMs, maxConsecutiveRateLimits, country: effCountry,
+    startedAt, softWallClockMs, flushEvery: batchSize, signal, fetchImpl, fetchOutcomeFn, logger,
+    onFlushBatch: hasWriter
+      ? async (batchCache) => {
+          if (batchCache.length === 0) return;
+          await runWrite(async (sqlConn) => {
+            cacheWritten += await flushCacheEntries(sqlConn, batchCache, batchSize, { country: effCountry });
+            return cacheWritten;
+          });
+        }
+      : null
   });
   let peakEntries = [];
-  if (cleanMode === 'cluster_sync' && !stats.aborted) {
-    const touchedSlugs = new Set(cacheEntries.map((e) => e.slug));
-    const peakTargets = shardQueue.filter((it) => it.needsPeak !== false && (!stats.rate_limited || touchedSlugs.has(it.slug)));
+  if (cleanMode === 'cluster_sync' && !stats.aborted && !stats.soft_wall_clock_hit) {
+    const touchedSet = new Set(touchedSlugs.map((e) => e.slug));
+    const peakTargets = shardQueue.filter((it) => it.needsPeak !== false && (!stats.rate_limited || touchedSet.has(it.slug)));
     if (peakTargets.length > 0) {
       peakEntries = await fetchPredictedPeaksMetricsZeroCookie(peakTargets, { country: effCountry, signal, fetchImpl, logger });
     }
   }
-
-  let cacheWritten = 0;
-  let predictedPeaksWritten = 0;
-  if (cacheEntries.length > 0 || peakEntries.length > 0) {
-    const persistFn = async (sqlConn) => {
-      if (cacheEntries.length > 0) cacheWritten = await flushCacheEntries(sqlConn, cacheEntries, batchSize, { country: effCountry });
-      if (peakEntries.length > 0) {
-        const wt = await persistTermKnowledgeWriteThrough(sqlConn, peakEntries, { country: effCountry, workspaceId, folderId, clusterId });
-        predictedPeaksWritten = Number(wt.predictedPeaksUpdated || 0);
-      }
-      return cacheWritten;
-    };
-    if (typeof withWriteSqlFn === 'function') await withWriteSqlFn(persistFn, stats);
-    else if (typeof writeSql === 'function') await persistFn(writeSql);
+  if (peakEntries.length > 0 && hasWriter) {
+    await runWrite(async (sqlConn) => {
+      const wt = await persistTermKnowledgeWriteThrough(sqlConn, peakEntries, { country: effCountry, workspaceId, folderId, clusterId });
+      predictedPeaksWritten = Number(wt.predictedPeaksUpdated || 0);
+      return predictedPeaksWritten;
+    }, stats);
   }
   return {
     worker_index: safeIndex, worker_total: safeTotal, manifest_total: items.length,

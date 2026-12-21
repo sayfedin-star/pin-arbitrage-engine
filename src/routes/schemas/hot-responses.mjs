@@ -27,6 +27,20 @@ import {
   openArrayOf
 } from './shared-primitives.mjs';
 
+const DISK_TOP_TABLE_SCHEMA = openObject({
+  table_name: STR,
+  ...propsOf(NUM, ['total_bytes', 'table_bytes', 'index_bytes', 'estimated_rows'])
+});
+
+const DISK_TELEMETRY_SCHEMA = openObject({
+  available: BOOL,
+  ...propsOf(NULLABLE_NUM, ['total_bytes', 'used_bytes', 'free_bytes', 'usage_pct', 'database_size_bytes']),
+  alert_level: STR,
+  thresholds: openObject(propsOf(INT, ['warning_pct', 'critical_pct']), { nullable: true }),
+  top_tables: { type: 'array', items: DISK_TOP_TABLE_SCHEMA },
+  collected_at: NULLABLE_STR
+}, { nullable: true });
+
 export const HEALTH_RESPONSE_200_SCHEMA = openObject({
   success: BOOL,
   ...propsOf(STR, ['status', 'server', 'database', 'topology', 'commit', 'timestamp']),
@@ -34,7 +48,34 @@ export const HEALTH_RESPONSE_200_SCHEMA = openObject({
   uptime_seconds: NUM,
   ...propsOf(INT, ['active_http_requests', 'active_db_bridge_sockets', 'seconds_since_last_request']),
   background_queue: openObject(propsOf(INT, ['pending', 'active', 'max_pending']), { nullable: true }),
+  disk: DISK_TELEMETRY_SCHEMA,
   error: NULLABLE_STR
+});
+
+export const WORKSPACE_STORAGE_200_SCHEMA = openObject({
+  success: BOOL,
+  ...WORKSPACE_ID_INT_PROP,
+  retention: openObject({
+    retention_enabled: BOOL,
+    retention_days: INT,
+    newborn_max_daily_campaigns: NULLABLE_INT
+  }, { nullable: true }),
+  disk: DISK_TELEMETRY_SCHEMA
+});
+
+export const WORKSPACE_RETENTION_PRUNE_200_SCHEMA = openObject({
+  success: BOOL,
+  ...WORKSPACE_ID_INT_PROP,
+  mode: STR,
+  dry_run: BOOL,
+  retention_days: NULLABLE_INT,
+  budget_exhausted: BOOL,
+  classes: openObject({
+    class_a: FLEX_OBJ,
+    class_b: FLEX_OBJ,
+    class_c: FLEX_OBJ
+  }, { nullable: true }),
+  totals: openObject(propsOf(INT, ['class_a', 'class_b', 'class_c', 'total']), { nullable: true })
 });
 
 export const WORKSPACES_LIST_200_SCHEMA = openObject({
@@ -72,13 +113,15 @@ const SHARED_WORKSPACE_SETTING_PROPS = {
   ...propsOf(NULLABLE_BOOL, [
     'guest_only_discovery', 'taxonomy_scope_include_related',
     'empty_annotation_retry_enabled', 'watchlist_daily_metrics_enabled',
-    'watchlist_full_sweep_enabled', 'watchlist_pins_auto_related_enabled'
+    'watchlist_full_sweep_enabled', 'watchlist_pins_auto_related_enabled',
+    'retention_enabled'
   ]),
   ...propsOf(NULLABLE_INT, [
     'default_taxonomy_refresh_days', 'taxonomy_annotation_cooldown_days',
     'taxonomy_unmapped_retry_days', 'taxonomy_min_annotation_pins',
     'empty_annotation_retry_days', 'watchlist_sweep_interval_days',
-    'watchlist_pins_related_limit', 'auth_max_concurrent_shards_per_cookie'
+    'watchlist_pins_related_limit', 'auth_max_concurrent_shards_per_cookie',
+    'newborn_max_daily_campaigns', 'retention_days'
   ]),
   default_capsule_mode: NULLABLE_STR,
   pin_graph_rules: PIN_GRAPH_RULES_SCHEMA,

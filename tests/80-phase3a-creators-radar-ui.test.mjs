@@ -274,7 +274,7 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
     const toasts = [];
     const { app, requests } = makeDashboardRig({
       fetchImpl: async (url, method, body) => {
-        if (url === '/api/folders') return makeJsonRes({ success: true, folders: lazyFoldersPayload });
+        if (url === '/api/folders' || url === '/api/folders?lite=true') return makeJsonRes({ success: true, folders: lazyFoldersPayload });
         if (url.startsWith('/api/creators/enrolled_biz/latest-pins')) return makeJsonRes({ success: true, username: 'enrolled_biz', competitor_id: 55, is_tracked_in_workspace: true, is_enrolled_competitor: true, preview_only: false, is_personal_account: false, can_track_creator: false, can_track_pins: true, creator: { username: 'enrolled_biz', full_name: 'Enrolled Biz' }, pins: mockPins });
         if (url === '/api/creators/unenrolled_biz/latest-pins') return makeJsonRes({ success: true, username: 'unenrolled_biz', competitor_id: null, is_tracked_in_workspace: false, is_enrolled_competitor: false, preview_only: true, is_personal_account: false, can_track_creator: true, can_track_pins: false, creator: { username: 'unenrolled_biz', full_name: 'Unenrolled Biz' }, pins: mockPins.slice(0, 5) });
         if (url === '/api/creators/personal_acct/latest-pins') return makeJsonRes({ success: true, username: 'personal_acct', competitor_id: null, is_tracked_in_workspace: false, is_enrolled_competitor: false, preview_only: true, is_personal_account: true, account_classification: 'personal', can_track_creator: false, can_track_pins: false, creator: { username: 'personal_acct', full_name: 'Personal Acct' }, pins: mockPins.slice(0, 5) });

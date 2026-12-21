@@ -19,6 +19,7 @@ import {
 import { formatOpaqueShardLabel, redactFolder } from '../../src/lib/ci-redaction.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { appendStepSummary, resolveDynamicFleetWorkerCount } from './fleet-runner.mjs';
+import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
 import { resolveStage0ExpansionConfig } from './keyword-fleet-dispatch-config.mjs';
 
 export { resolveStage0ExpansionConfig };
@@ -330,55 +331,58 @@ export async function dispatchFolderPinPartitionMode(sql, ctx) {
     ? folderKeywords.reduce((sum, k) => sum + clampSerpTopN(ctx.explicitEnvSerpPins ?? k.effective_serp_top_n ?? k.target_pin_count, folderFallbackTopN) * 2, 0)
     : 0;
   const folderItemCount = Math.max(folderKeywords.length, folderVelocityKeywords.length, expansionTargetRows.length);
-  const numWorkers = resolveDynamicFleetWorkerCount({ itemCount: folderItemCount, effectivePinWorkload: existingFolderPins + serpPinBudget, env: ctx.env });
+  const laneBudget = resolveFleetLaneBudget({ workflow: 'daily_pulse', keywordCount: folderItemCount, env: ctx.env });
+  const phase1aItems = Math.max(folderKeywords.length, expansionTargetRows.length);
+  const phase1aWorkers = phase1aItems > 0
+    ? Math.min(phase1aItems, resolveDynamicFleetWorkerCount({ itemCount: phase1aItems, effectivePinWorkload: serpPinBudget + expansionTargetRows.length * 10, maxWorkers: laneBudget.maxShards, env: ctx.env }))
+    : 0;
+  const hasPhase1bWork = velocityEnabled && (folderVelocityKeywords.length > 0 || existingFolderPins > 0 || folderKeywords.length > 0);
+  const phase1bWorkers = hasPhase1bWork
+    ? resolveDynamicFleetWorkerCount({ itemCount: Math.max(folderVelocityKeywords.length, folderKeywords.length), effectivePinWorkload: existingFolderPins + serpPinBudget, maxWorkers: laneBudget.maxShards, env: ctx.env })
+    : 0;
   const folderTopNLabel = `Top ${ctx.explicitEnvSerpPins ?? folderFallbackTopN}`;
-
-  const matrixTasks = ctx.buildBoundedShardedTasks({
-    mode,
-    workerCount: numWorkers,
-    itemCount: folderItemCount,
-    hasDurableDbReloadKey: ctx.isSweepAll || Boolean(ctx.intakeBatchId),
-    serpRows: folderKeywords,
-    velocityRows: folderVelocityKeywords,
-    expansionRows: expansionTargetRows,
-    intakeBatchId: ctx.intakeBatchId,
-    isSweepAll: ctx.isSweepAll,
-    ciRedact: ctx.ciRedact,
-    commaKeywords: ctx.commaKeywords,
-    workspaceIdStr: String(folderRow.workspace_id),
-    hasExpansionTargets,
-    expansionCountry,
-    resolvedMaxSerpPins,
-    resolvedMaxCatalogInspect,
-    enableSerpHarvest: effectiveSerpEnabled,
-    buildExtraFields: ({ w, serpChunk, expChunk }) => ({
-      folder_id: fid,
-      folder_name: `Folder #${fid}`,
-      display_label: formatOpaqueShardLabel({
-        slot: w + 1,
-        total: numWorkers,
-        entityLabel: 'Folder',
-        entityId: fid,
-        count: serpChunk.length || expChunk.length,
-        unit: 'kw',
-        extra: serpChunk.length > 0 ? folderTopNLabel : (expChunk.length > 0 ? 'Expand' : folderTopNLabel)
-      }),
-      keyword: `Folder #${fid}`
-    })
+  const commonArgs = {
+    mode, itemCount: folderItemCount, hasDurableDbReloadKey: ctx.isSweepAll || Boolean(ctx.intakeBatchId),
+    intakeBatchId: ctx.intakeBatchId, isSweepAll: ctx.isSweepAll, ciRedact: ctx.ciRedact, commaKeywords: ctx.commaKeywords,
+    workspaceIdStr: String(folderRow.workspace_id), expansionCountry, resolvedMaxSerpPins, resolvedMaxCatalogInspect
+  };
+  const mkExtra = (total, extraTag) => ({ w, serpChunk, expChunk }) => ({
+    folder_id: fid,
+    folder_name: `Folder #${fid}`,
+    display_label: formatOpaqueShardLabel({
+      slot: w + 1, total, entityLabel: 'Folder', entityId: fid, count: serpChunk.length || expChunk.length,
+      unit: 'kw', extra: serpChunk.length > 0 ? folderTopNLabel : (expChunk.length > 0 ? 'Expand' : extraTag)
+    }),
+    keyword: `Folder #${fid}`
   });
 
+  const phase1aMatrixTasks = phase1aWorkers > 0
+    ? ctx.buildBoundedShardedTasks({
+        ...commonArgs, workerCount: phase1aWorkers, serpRows: folderKeywords, velocityRows: [],
+        expansionRows: expansionTargetRows, hasExpansionTargets, enableSerpHarvest: effectiveSerpEnabled,
+        buildExtraFields: mkExtra(phase1aWorkers, folderTopNLabel)
+      })
+    : [];
+  const matrixTasks = phase1bWorkers > 0
+    ? ctx.buildBoundedShardedTasks({
+        ...commonArgs, workerCount: phase1bWorkers, serpRows: [], velocityRows: folderVelocityKeywords,
+        expansionRows: [], hasExpansionTargets: false, enableSerpHarvest: false,
+        buildExtraFields: mkExtra(phase1bWorkers, 'Velocity')
+      })
+    : [];
+
   return {
-    earlyResult: null,
-    mode,
-    matrixTasks,
-    expansionSummary,
+    earlyResult: null, mode, phase1aMatrixTasks, matrixTasks, laneBudget, expansionSummary,
+    manifestPayload: {
+      workspaceId: effectiveWid, folderId: fid, intakeBatchId: ctx.intakeBatchId,
+      serpKeywordIds: folderKeywords.map((k) => k.id),
+      velocityKeywordIds: folderVelocityKeywords.map((k) => k.id),
+      expansionKeywordIds: expansionTargetRows.map((k) => k.id)
+    },
     summaryDetails: {
-      mode: 'Folder Cluster True Distributed SERP & Pin Partition',
-      folderName: `Folder #${fid}`,
-      folderId: fid,
-      keywordsCount: folderKeywords.length,
-      keywordIds: folderKeywords.map((k) => k.id),
-      runnersAssigned: matrixTasks.length
+      mode: 'Folder Cluster Two-Job Distributed SERP & Pin Partition',
+      folderName: `Folder #${fid}`, folderId: fid, keywordsCount: folderKeywords.length,
+      keywordIds: folderKeywords.map((k) => k.id), runnersAssigned: Math.max(phase1aMatrixTasks.length, matrixTasks.length)
     }
   };
 }

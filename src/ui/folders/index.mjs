@@ -9,6 +9,7 @@ import { getFoldersPromotedViewHtml } from './folders-promoted-view.mjs';
 import { renderTaxonomyStudioHtml } from '../shared/taxonomy-studio-view.mjs';
 import { getFoldersSettingsViewHtml } from './folders-settings-view.mjs';
 import { getFoldersModalsHtml } from './folders-modals.mjs';
+import { getFoldersHubSortBarHtml, getFoldersHubPaginationHtml } from './folders-hub-controls.mjs';
 import { renderClientJsScriptTag, renderPageBootstrapScript } from '../client-assets.mjs';
 import { renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
 import {
@@ -157,18 +158,20 @@ function getFoldersHubViewHtml() {
       <!-- Hub Header & Filter Bar -->
       <div class="pae-card p-5 flex items-center justify-between flex-wrap gap-4">
         <div>
-          <div class="flex items-center gap-2.5">
+          <div class="flex items-center gap-2.5 flex-wrap">
             <h1 class="text-base font-bold pae-text tracking-tight">Campaign Directory</h1>
-            <span class="pae-badge pae-num px-2 text-[11px]" x-text="foldersList.length + ' campaigns'"></span>
+            <span class="pae-badge pae-num px-2 text-[11px]" x-text="formatNumber(folderHubTotal || foldersList.length) + ' campaigns'"></span>
+            <span x-show="folderHubStatsRefreshing" class="pae-badge pae-num px-2 text-[10px]" x-cloak>Syncing stats…</span>
           </div>
           <p class="text-xs pae-muted mt-1">Organize tracked keywords into niche topic clusters, review newborn discoveries, and inspect cross-SERP pin overlap.</p>
         </div>
 
         <div class="flex items-center gap-3 flex-wrap">
           <div class="relative w-64 sm:w-72">
-            <input type="search" x-model="folderHubSearch" placeholder="Filter campaigns or keywords..." aria-label="Filter campaigns" class="pae-input w-full pl-8 pr-3 py-2 bg-slate-50 dark:bg-slate-950" />
+            <input type="search" x-model="folderHubSearch" @input="onFolderHubSearchInput()" @keydown.escape="clearFolderHubSearch()" placeholder="Filter campaigns or keywords..." aria-label="Filter campaigns" class="pae-input w-full pl-8 pr-3 py-2 bg-slate-50 dark:bg-slate-950" />
             <span class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400">${renderIcon('search', 'w-3.5 h-3.5')}</span>
           </div>
+${getFoldersHubSortBarHtml()}
           <button type="button" @click="openNewFolderModal = true" class="pae-btn-pri px-3.5 py-2">
             ${renderIcon('plus', 'w-3.5 h-3.5')}
             <span>Create Campaign</span>
@@ -180,15 +183,15 @@ function getFoldersHubViewHtml() {
       <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div class="pae-card rounded-xl p-4 flex flex-col gap-1">
           <span class="text-[11px] pae-num uppercase tracking-wider pae-muted">Total Campaigns</span>
-          <span class="text-2xl font-bold pae-num pae-text" x-text="foldersList.length">0</span>
+          <span class="text-2xl font-bold pae-num pae-text" x-text="formatNumber(folderHubTotal || foldersList.length)">0</span>
         </div>
         <div class="pae-card rounded-xl p-4 flex flex-col gap-1">
           <span class="text-[11px] pae-num uppercase tracking-wider pae-muted">Tracked Keywords</span>
-          <span class="text-2xl font-bold pae-num pae-text" x-text="totalKeywordsCount">0</span>
+          <span class="text-2xl font-bold pae-num pae-text" x-text="formatNumber(totalKeywordsCount)">0</span>
         </div>
         <div class="pae-card rounded-xl p-4 flex flex-col gap-1">
           <span class="text-[11px] pae-num uppercase tracking-wider pae-muted">Workspace Status</span>
-          <span class="text-sm font-semibold pae-num pae-text pt-1">Active</span>
+          <span class="text-sm font-semibold pae-num pae-text pt-1" x-text="folderHubStatsRefreshing ? 'Syncing Stats' : 'Active'">Active</span>
         </div>
       </div>
 
@@ -217,10 +220,11 @@ function getFoldersHubViewHtml() {
               </template>
             </div>
 
-            <div class="grid grid-cols-3 gap-2 py-2 px-3 pae-panel pae-num text-center">
-              <div class="flex flex-col"><span class="text-[9px] uppercase tracking-wider pae-muted">Keywords</span><span class="text-sm font-bold pae-text" x-text="f.keyword_count || 0">0</span></div>
-              <div class="flex flex-col border-x pae-border"><span class="text-[9px] uppercase tracking-wider pae-muted">Creators</span><span class="text-sm font-bold pae-text" x-text="f.creator_count || 0">0</span></div>
-              <div class="flex flex-col"><span class="text-[9px] uppercase tracking-wider pae-muted">Domains</span><span class="text-sm font-bold pae-text" x-text="(f.domain_count || 0) + (f.pinned_domain_count ? ' (' + f.pinned_domain_count + ')' : '')">0</span></div>
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-2 py-2 px-3 pae-panel pae-num text-center">
+              <div class="flex flex-col"><span class="text-[9px] uppercase tracking-wider pae-muted">Pins</span><span class="text-sm font-bold pae-text" x-text="formatNumber(f.unique_pins_count || 0)">0</span></div>
+              <div class="flex flex-col"><span class="text-[9px] uppercase tracking-wider pae-muted">Keywords</span><span class="text-sm font-bold pae-text" x-text="formatNumber(f.keyword_count || 0)">0</span></div>
+              <div class="flex flex-col"><span class="text-[9px] uppercase tracking-wider pae-muted">Domains</span><span class="text-sm font-bold pae-text" x-text="formatNumber(f.domain_count || 0)">0</span></div>
+              <div class="flex flex-col"><span class="text-[9px] uppercase tracking-wider pae-muted">Taxonomy</span><span class="text-sm font-bold pae-text" x-text="formatNumber(f.taxonomy_terms_count || 0)">0</span></div>
             </div>
 
             <div class="pt-3 border-t pae-border flex items-center justify-between">
@@ -239,8 +243,10 @@ function getFoldersHubViewHtml() {
         </template>
       </div>
 
+${getFoldersHubPaginationHtml()}
+
       <!-- Empty State -->
-      <div x-show="!foldersList.length && !foldersLoading" class="pae-card" x-cloak>
+      <div x-show="!foldersList.length && !String(folderHubSearch || '').trim() && !foldersLoading" class="pae-card" x-cloak>
         ${renderEmptyState({
           icon: 'folder',
           title: 'No Campaigns Yet',
@@ -250,9 +256,9 @@ function getFoldersHubViewHtml() {
       </div>
 
       <!-- Filtered Empty State -->
-      <div x-show="foldersList.length > 0 && !filteredFoldersList.length && !foldersLoading" class="pae-card p-10 text-center flex flex-col items-center justify-center gap-3" x-cloak>
+      <div x-show="!filteredFoldersList.length && String(folderHubSearch || '').trim() && !foldersLoading" class="pae-card p-10 text-center flex flex-col items-center justify-center gap-3" x-cloak>
         <h3 class="text-sm font-bold pae-text">No campaigns match "<span x-text="folderHubSearch"></span>"</h3>
-        <button type="button" @click="folderHubSearch = ''" class="pae-btn px-3.5 py-1.5 rounded-lg font-semibold">Clear Filter</button>
+        <button type="button" @click="clearFolderHubSearch()" class="pae-btn px-3.5 py-1.5 rounded-lg font-semibold">Clear Filter</button>
       </div>
 
     </div>`;

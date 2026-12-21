@@ -45,7 +45,7 @@ function computeDeterministicStaggerOffsetDays(staggerKey, effectiveDays) {
   if (staggerKey === null || staggerKey === undefined || staggerKey === '') return 0;
   const str = String(staggerKey).trim();
   if (!str) return 0;
-  const bucketCount = Math.min(3, Math.max(1, effectiveDays));
+  const bucketCount = Math.max(1, Math.floor(Number(effectiveDays) || 1));
   let hash = 2166136261;
   for (let i = 0; i < str.length; i++) {
     hash ^= str.charCodeAt(i);
@@ -58,7 +58,7 @@ function computeDeterministicStaggerOffsetDays(staggerKey, effectiveDays) {
  * Computes the next scheduled Newborn re-hunt timestamp (`ISO` string or `null` for Once-only).
  * Floors `fromDate` to UTC midnight (`00:00:00.000Z`) so off-peak crons never suffer +24h cadence slip,
  * applies 2-empty-cycle auto-relaxation to `30d`, and optionally adds a deterministic
- * `staggerKey` day offset (`0..min(2, effectiveDays - 1)`) to spread multi-campaign bursts.
+ * `staggerKey` day offset (`0..effectiveDays - 1`) to spread multi-campaign bursts across the full cadence window.
  */
 export function computeNextNewbornRehuntAt({
   cadenceDays = 10,

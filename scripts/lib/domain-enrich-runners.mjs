@@ -12,23 +12,10 @@ import {
 } from '../../src/modules/domains/ad-network-service.mjs';
 import { upsertDomainFactsAdsBatchSql } from '../../src/modules/domains/domain-facts-batch-upsert.mjs';
 import { Semaphore } from '../../src/utils.mjs';
-import {
-  normalizeExternalDomain,
-  canonicalExternalDomainSqlExpr,
-  eligibleExternalDomainWhereSql
-} from '../../src/domain/pin-intelligence-domain.mjs';
-import { parseStrictPositiveInt } from '../../src/lib/validators.mjs';
-import { TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../src/lib/sql-guards.mjs';
-import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../src/lib/live-pin-sql.mjs';
+import { normalizeExternalDomain } from '../../src/domain/pin-intelligence-domain.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
-import { buildCampaignPinMembershipUnionSql } from '../../src/modules/workspaces/campaign-scope-sql.mjs';
-import {
-  creatorNotPersonalStatusSql,
-  creatorNotRemoved404StatusSql
-} from '../../src/modules/workspaces/entity-status-sql.mjs';
 import {
   sqlFrag,
-  fragSqlAdapter,
   execComposedSql
 } from '../../src/lib/sql-fragments.mjs';
 import {
@@ -40,147 +27,9 @@ import { sleep } from '../../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { renderProgressBar } from './fleet-runner.mjs';
 import { redactDomain, redactText } from '../../src/lib/ci-redaction.mjs';
+import { checkPinBackedRollupDue } from './domain-enrich-manifest.mjs';
 
-const WCTP_WATCHLIST_GUARD_FRAG = sqlFrag([TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias: 'wctp', cpAlias: 'cp' })]);
-const WCTP_K2_CREATOR_FRAG = sqlFrag`(${creatorNotPersonalStatusSql(fragSqlAdapter, 'cp')} AND ${creatorNotRemoved404StatusSql(fragSqlAdapter, 'cp')})`;
-const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
-const UMP_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('ump.clean_domain')]);
-const ELIGIBLE_ED_DOMAIN_FRAG = sqlFrag([eligibleExternalDomainWhereSql('ed.domain')]);
-
-/**
- * Checks whether any active discovery-pin external domain (`has_pin = TRUE`, strictly
- * excluding pin-less `folder_pinned_domains` and `workspace_watchlist(entity_type='domain')`)
- * is missing or older than 60 minutes in `domain_intelligence_rollup`, matching `probeDomainsDue`.
- */
-export async function checkPinBackedRollupDue(sql, { workspaceId = null, folderId = null } = {}) {
-  const wid = parseStrictPositiveInt(workspaceId);
-  const fid = parseStrictPositiveInt(folderId);
-  let surfacePinsFrag;
-  if (fid !== null && wid !== null) {
-    const k1Union = buildCampaignPinMembershipUnionSql(fragSqlAdapter, {
-      fid, wid, surface: 'all', includeRelated: true
-    });
-    surfacePinsFrag = sqlFrag`
-      SELECT ${wid}::int AS workspace_id, cpm.pin_id
-      FROM (${k1Union}) cpm
-      UNION ALL
-      SELECT ww.workspace_id, ww.entity_key AS pin_id
-      FROM workspace_watchlist ww
-      LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-      WHERE ww.workspace_id = ${wid}
-        AND ww.entity_type = 'pin'
-        AND ww.is_paused = FALSE
-        AND ww.added_from_folder_id = ${fid}
-        AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
-      UNION ALL
-      SELECT wctp.workspace_id, wctp.pin_id
-      FROM workspace_creator_tracked_pins wctp
-      JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
-      WHERE wctp.workspace_id = ${wid}
-        AND wctp.is_active = TRUE
-        AND wctp.source_folder_id = ${fid}
-        AND ${WCTP_K2_CREATOR_FRAG}
-        AND ${WCTP_WATCHLIST_GUARD_FRAG}
-    `;
-  } else {
-    const serpOwn = fid !== null
-      ? sqlFrag`EXISTS (
-          SELECT 1 FROM keyword_folder_items kfi
-          WHERE kfi.workspace_id = ksp.workspace_id
-            AND kfi.folder_id = ${fid}
-            AND kfi.keyword_id = ksp.keyword_id
-            AND kfi.is_active = TRUE
-        )`
-      : sqlFrag`(
-          EXISTS (
-            SELECT 1 FROM workspace_keywords wk
-            WHERE wk.workspace_id = ksp.workspace_id
-              AND wk.keyword_id = ksp.keyword_id
-              AND wk.is_active = TRUE
-          )
-          OR EXISTS (
-            SELECT 1 FROM keyword_folder_items kfi
-            WHERE kfi.workspace_id = ksp.workspace_id
-              AND kfi.keyword_id = ksp.keyword_id
-              AND kfi.is_active = TRUE
-          )
-        )`;
-    const wnpDismissedGuard = fid !== null
-      ? sqlFrag` AND NOT EXISTS (SELECT 1 FROM campaign_dismissed_pins cdp WHERE cdp.workspace_id = wnp.workspace_id AND cdp.folder_id = ${fid} AND cdp.pin_id = wnp.pin_id)`
-      : sqlFrag``;
-    surfacePinsFrag = sqlFrag`
-      SELECT ksp.workspace_id, ksp.pin_id
-      FROM keyword_serp_positions ksp
-      WHERE (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
-        AND ${serpOwn}
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = ksp.workspace_id
-            AND kip.keyword_id = ksp.keyword_id
-            AND kip.pin_id = ksp.pin_id
-        )
-      UNION ALL
-      SELECT ctp.workspace_id, ctp.pin_id
-      FROM campaign_tracked_pins ctp
-      WHERE (${wid}::int IS NULL OR ctp.workspace_id = ${wid})
-        AND ctp.is_active = TRUE
-        AND (${fid}::int IS NULL OR ctp.folder_id = ${fid})
-      UNION ALL
-      SELECT wnp.workspace_id, wnp.pin_id
-      FROM workspace_newborn_pins wnp
-      WHERE (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
-        AND wnp.stage <> 'discarded'
-        AND (${fid}::int IS NULL OR wnp.folder_id = ${fid})${wnpDismissedGuard}
-      UNION ALL
-      SELECT ww.workspace_id, ww.entity_key AS pin_id
-      FROM workspace_watchlist ww
-      LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-      WHERE (${wid}::int IS NULL OR ww.workspace_id = ${wid})
-        AND ww.entity_type = 'pin'
-        AND ww.is_paused = FALSE
-        AND (${fid}::int IS NULL OR ww.added_from_folder_id = ${fid})
-        AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
-      UNION ALL
-      SELECT wctp.workspace_id, wctp.pin_id
-      FROM workspace_creator_tracked_pins wctp
-      JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
-      WHERE (${wid}::int IS NULL OR wctp.workspace_id = ${wid})
-        AND wctp.is_active = TRUE
-        AND (${fid}::int IS NULL OR wctp.source_folder_id = ${fid})
-        AND ${WCTP_K2_CREATOR_FRAG}
-        AND ${WCTP_WATCHLIST_GUARD_FRAG}
-    `;
-  }
-  const queryFrag = sqlFrag`
-    WITH surface_pins AS MATERIALIZED (
-      SELECT DISTINCT sp_raw.workspace_id, sp_raw.pin_id
-      FROM (${surfacePinsFrag}) sp_raw
-    ),
-    ext_domains AS (
-      SELECT
-        sp.workspace_id,
-        ${UMP_CANON_DOMAIN_FRAG} AS domain,
-        TRUE AS has_pin
-      FROM surface_pins sp
-      JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
-      WHERE ${LIVE_UMP_FRAG}
-        AND ump.clean_domain IS NOT NULL
-        AND ump.clean_domain <> ''
-      GROUP BY 1, 2
-    )
-    SELECT EXISTS (
-      SELECT 1
-      FROM ext_domains ed
-      LEFT JOIN domain_intelligence_rollup dir
-        ON dir.workspace_id = ed.workspace_id AND dir.domain = ed.domain
-      WHERE ed.has_pin = TRUE
-        AND ${ELIGIBLE_ED_DOMAIN_FRAG}
-        AND (dir.domain IS NULL OR dir.refreshed_at < NOW() - INTERVAL '60 minutes')
-    ) AS needs_rollup;
-  `;
-  const [row] = await execComposedSql(sql, ['', ''], queryFrag);
-  return Boolean(row?.needs_rollup);
-}
+export { checkPinBackedRollupDue };
 
 /**
  * Mode `whois`: Multi-tier RDAP / Port-43 WHOIS / CT Log domain age verification
@@ -194,6 +43,8 @@ export async function runDomainWhoisEnrich(sql, {
   batchSize = 25,
   concurrency = 4,
   maxTotal = Infinity,
+  candidateDomains = null,
+  deadlineMs = null,
   signal = null,
   sleepFn = sleep,
   skipStats = undefined,
@@ -202,7 +53,7 @@ export async function runDomainWhoisEnrich(sql, {
 } = {}) {
   console.log(
     `[*] [DomainWhois] ws=${workspaceId ?? 'all'} folder=${folderId ?? 'all'} shard=${workerIndex + 1}/${workerTotal} ` +
-    `batch=${batchSize} conc=${concurrency} force=${forceRefresh}`
+    `batch=${batchSize} conc=${concurrency} force=${forceRefresh} manifest=${Array.isArray(candidateDomains) ? candidateDomains.length : 'live'}`
   );
 
   const effSkipStats = skipStats !== undefined ? Boolean(skipStats) : (typeof getStatsFn !== 'function');
@@ -216,6 +67,8 @@ export async function runDomainWhoisEnrich(sql, {
     batchSize,
     concurrency,
     maxTotal,
+    candidateDomains,
+    deadlineMs,
     skipStats: effSkipStats,
     signal,
     sleepFn,
@@ -232,9 +85,14 @@ export async function runDomainWhoisEnrich(sql, {
   const totalElapsed = ((Date.now() - startTime) / 1000).toFixed(1);
   console.log(
     `\n[✓] [DomainWhois] Done in ${totalElapsed}s: processed=${loopRes.processed}, ` +
-    `resolved=${loopRes.resolved}, failed=${loopRes.failed}`
+    `resolved=${loopRes.resolved}, failed=${loopRes.failed}${loopRes.softWallClockHit ? ' [soft-wall-clock]' : ''}`
   );
-  return { processed: loopRes.processed, resolved: loopRes.resolved, failed: loopRes.failed };
+  return {
+    processed: loopRes.processed,
+    resolved: loopRes.resolved,
+    failed: loopRes.failed,
+    softWallClockHit: Boolean(loopRes.softWallClockHit)
+  };
 }
 
 /**
@@ -252,6 +110,8 @@ export async function runDomainAdsEnrich(sql, {
   concurrency = 3,
   maxTotal = Infinity,
   forceRefresh = false,
+  candidateDomains = null,
+  deadlineMs = null,
   signal = null,
   fetchAdNetworkFn = fetchAndCacheDomainAdNetwork,
   sleepFn = sleep
@@ -259,16 +119,19 @@ export async function runDomainAdsEnrich(sql, {
   const effBatch = Math.max(1, Math.min(500, Number(batchSize) || 200));
   const conc = Math.max(1, Math.min(10, Number(concurrency) || 3));
   const useBatchedPersist = fetchAdNetworkFn === fetchAndCacheDomainAdNetwork;
+  const hasManifestList = Array.isArray(candidateDomains);
   console.log(
     `[*] [DomainAds] ws=${workspaceId ?? 'all'} folder=${folderId ?? 'all'} shard=${workerIndex + 1}/${workerTotal} ` +
-    `batch=${effBatch} conc=${conc} force=${forceRefresh}`
+    `batch=${effBatch} conc=${conc} force=${forceRefresh} manifest=${hasManifestList ? candidateDomains.length : 'live'}`
   );
 
-  const scopeCte = buildWorkspaceExternalDomainsCteSql(workspaceId, { folderId });
-  const adsWhere = buildAdsDueWhereFrag({ forceRefresh, workerIndex, workerTotal });
+  const scopeCte = hasManifestList ? null : buildWorkspaceExternalDomainsCteSql(workspaceId, { folderId });
+  const adsWhere = hasManifestList ? null : buildAdsDueWhereFrag({ forceRefresh, workerIndex, workerTotal });
 
   let processedCount = 0;
   let batchCount = 0;
+  let manifestCursor = 0;
+  let softWallClockHit = false;
   const detectedCounts = {
     raptive: 0, mediavine: 0, journey: 0, ezoic: 0,
     adsense: 0, affiliate_only: 0, protected: 0, failed: 0, other: 0, switches: 0
@@ -277,41 +140,56 @@ export async function runDomainAdsEnrich(sql, {
   const startTime = Date.now();
 
   while (!signal?.aborted && processedCount < maxTotal) {
+    if (deadlineMs && Date.now() >= deadlineMs) {
+      softWallClockHit = true;
+      console.warn(`[!] [DomainAds] Soft wall-clock budget reached after ${processedCount} domains — exiting cleanly.`);
+      break;
+    }
     const remaining = Number.isFinite(maxTotal) ? Math.max(1, maxTotal - processedCount) : effBatch;
     const lim = Math.min(effBatch, remaining);
-    const excludeArr = Array.from(seenDomains);
-    const selectTail = sqlFrag`
-      SELECT sed.domain
-      FROM scoped_external_domains sed
-      LEFT JOIN domain_facts df ON df.domain = sed.domain
-      WHERE (
-        ${excludeArr.length === 0} = TRUE
-        OR NOT (sed.domain = ANY(${excludeArr}::text[]))
-      )
-      AND (${adsWhere})
-      ORDER BY sed.visibility_score DESC, sed.total_saves DESC
-      LIMIT ${lim};
-    `;
-    const candidateRows = await execComposedSql(sql, ['', ' ', ''], scopeCte, selectTail);
-    const rawCount = Array.isArray(candidateRows) ? candidateRows.length : 0;
-    if (rawCount === 0) break;
-
-    batchCount += 1;
+    let rawCount = 0;
+    let domainList = [];
     const prevSeenSize = seenDomains.size;
-    const domainList = [];
-    const batchDedup = new Set();
-    for (const r of candidateRows) {
-      const rawDom = String(r?.domain || '').trim().toLowerCase();
-      if (rawDom) seenDomains.add(rawDom);
-      const norm = normalizeExternalDomain(rawDom);
-      if (norm) {
-        seenDomains.add(norm);
-        if (!batchDedup.has(norm)) {
-          batchDedup.add(norm);
-          domainList.push(norm);
+
+    if (hasManifestList) {
+      const slice = candidateDomains.slice(manifestCursor, manifestCursor + lim);
+      manifestCursor += slice.length;
+      rawCount = slice.length;
+      if (rawCount === 0) break;
+      domainList = [...new Set(slice.map((d) => normalizeExternalDomain(d)).filter(Boolean))];
+    } else {
+      const excludeArr = Array.from(seenDomains);
+      const selectTail = sqlFrag`
+        SELECT sed.domain
+        FROM scoped_external_domains sed
+        LEFT JOIN domain_facts df ON df.domain = sed.domain
+        WHERE (
+          ${excludeArr.length === 0} = TRUE
+          OR NOT (sed.domain = ANY(${excludeArr}::text[]))
+        )
+        AND (${adsWhere})
+        ORDER BY sed.visibility_score DESC, sed.total_saves DESC
+        LIMIT ${lim};
+      `;
+      const candidateRows = await execComposedSql(sql, ['', ' ', ''], scopeCte, selectTail);
+      rawCount = Array.isArray(candidateRows) ? candidateRows.length : 0;
+      if (rawCount === 0) break;
+      const batchDedup = new Set();
+      for (const r of candidateRows) {
+        const rawDom = String(r?.domain || '').trim().toLowerCase();
+        if (rawDom) seenDomains.add(rawDom);
+        const norm = normalizeExternalDomain(rawDom);
+        if (norm) {
+          seenDomains.add(norm);
+          if (!batchDedup.has(norm)) {
+            batchDedup.add(norm);
+            domainList.push(norm);
+          }
         }
       }
     }
+
+    batchCount += 1;
 
     if (batchCount === 1) {
       console.log(`[*] [DomainAds] Batch #1 discovered ${domainList.length} candidate domains pending ads.txt enrichment.`);
@@ -379,7 +257,7 @@ export async function runDomainAdsEnrich(sql, {
       console.log(`  [${processedCount}] ${redactDomain(r.domain).padEnd(28)} -> ${conf.badge}${switchNotice}`);
     }
 
-    if (rawCount < lim || (domainList.length === 0 && seenDomains.size === prevSeenSize) || signal?.aborted) {
+    if (rawCount < lim || (!hasManifestList && domainList.length === 0 && seenDomains.size === prevSeenSize) || signal?.aborted) {
       break;
     }
     if (typeof sleepFn === 'function') {
@@ -388,8 +266,11 @@ export async function runDomainAdsEnrich(sql, {
   }
 
   const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
-  console.log(`[✓] [DomainAds] Done in ${elapsedSec}s: processed=${processedCount}, batches=${batchCount}, switches=${detectedCounts.switches}`);
-  return { processed: processedCount, batches: batchCount, detectedCounts };
+  console.log(
+    `[✓] [DomainAds] Done in ${elapsedSec}s: processed=${processedCount}, batches=${batchCount}, ` +
+    `switches=${detectedCounts.switches}${softWallClockHit ? ' [soft-wall-clock]' : ''}`
+  );
+  return { processed: processedCount, batches: batchCount, detectedCounts, softWallClockHit };
 }
 
 /**

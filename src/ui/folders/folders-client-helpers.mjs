@@ -82,6 +82,13 @@ export function getFoldersClientHelperMembers() {
                 window.PAE.clearPrefetchState();
               }
               this.foldersList = this.foldersList.filter((f) => String(f.id) !== String(id));
+              if (!this.activeFolderId) {
+                this.folderHubTotal = Math.max(0, Number(this.folderHubTotal || 0) - 1);
+                if (!this.foldersList.length && this.folderHubPage > 1) {
+                  this.folderHubPage = Math.max(1, this.folderHubPage - 1);
+                }
+                this.loadFolders(true).catch(() => {});
+              }
               this.deleteModalFolderId = null;
               this.showToast('Campaign deleted', 'success');
               if (String(this.activeFolderId) === String(id)) {

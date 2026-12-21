@@ -255,13 +255,13 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
       ['taxonomy-harvester.yml', false, 'fanout']
     ]);
 
-    // P2-11 & P2-15: repeat folder 21 coalesces within 20s AND still flushes & bumps epochs; sibling folder 22 & ws-wide 'all' unblocked; ws-wide 'all' coalesces folder 23; ws 6 unblocked; failed 503 does not stamp burst window
+    // P2-11 & P2-15: repeat folder 21 coalesces within 120s AND still flushes & bumps epochs; sibling folder 22 & ws-wide 'all' unblocked; ws-wide 'all' coalesces folder 23; ws 6 unblocked; failed 503 does not stamp burst window
     const allDueProbes = { creators: async () => ({ due: 2 }), domains: async () => ({ due: 1 }), taxonomy: async () => ({ due: 1 }) };
     const okDispatch = async (_e, opts) => { dispatchedCalls.push(opts); return { ok: true, status: 204 }; };
     nowMs += 10_000;
     const preEp5 = getWorkspaceScopeEpoch(5, 'folders');
     const p2Same = await executePostCrawlFanout({ sql: async () => [], env: { GITHUB_TOKEN: 'ghp_t' }, workspaceId: 5, folderId: 21, scopes: ['folders'], source: 'keyword_fleet', dispatchWorkflowFn: okDispatch, nowFn: () => nowMs, probes: allDueProbes });
-    assert.deepEqual([p2Same.flushed, p2Same.epochs.scopes.folders > preEp5, p2Same.dispatched.creators.coalesced, p2Same.dispatched.taxonomy.coalesced, p2Same.dispatched.domains.dispatched, p2Same.dispatched.creators.retry_after_ms], [true, true, true, true, true, 10_000]);
+    assert.deepEqual([p2Same.flushed, p2Same.epochs.scopes.folders > preEp5, p2Same.dispatched.creators.coalesced, p2Same.dispatched.taxonomy.coalesced, p2Same.dispatched.domains.dispatched, p2Same.dispatched.creators.retry_after_ms], [true, true, true, true, true, 110_000]);
     assert.equal('skip_wakeup' in dispatchedCalls.at(-1).inputs, false, 'domain-intelligence.yml fanout payload omits staging skip_wakeup');
 
     const p2Sib = await executePostCrawlFanout({ sql: async () => [], env: { GITHUB_TOKEN: 'ghp_t' }, workspaceId: 5, folderId: 22, source: 'keyword_fleet', dispatchWorkflowFn: okDispatch, nowFn: () => nowMs, probes: allDueProbes });
@@ -277,8 +277,8 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
     const p2Ws6Retry = await executePostCrawlFanout({ sql: async () => [], env: { GITHUB_TOKEN: 'ghp_t' }, workspaceId: 6, folderId: 21, source: 'keyword_fleet', dispatchWorkflowFn: okDispatch, nowFn: () => nowMs, probes: allDueProbes });
     assert.deepEqual([p2Ws6Retry.dispatched.creators.dispatched, p2Ws6Retry.dispatched.domains.dispatched, p2Ws6Retry.dispatched.taxonomy.dispatched], [true, true, true]);
 
-    // After 20s window expires (>= 20_000ms), prongs dispatch again; self_source skips own prong
-    nowMs += 21_000;
+    // After 120s window expires (>= 120_000ms), prongs dispatch again; self_source skips own prong
+    nowMs += 121_000;
     const p3 = await executePostCrawlFanout({
       sql: async () => [], env: { GITHUB_TOKEN: 'ghp_t' }, workspaceId: 5, source: 'creator_profile_metrics',
       dispatchWorkflowFn: okDispatch, nowFn: () => nowMs,
@@ -308,20 +308,18 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
 
     const failHandoffRes = await executePostCrawlFanout({
       sql: chainSql, env: { GITHUB_TOKEN: 'ghp_t' }, workspaceId: 5, folderId: 21,
-      intakeBatchId: 'intake_ws_5_chain_2', source: 'keyword_fleet', nowFn: () => nowMs + 30_000,
+      intakeBatchId: 'intake_ws_5_chain_2', source: 'keyword_fleet', nowFn: () => nowMs + 130_000,
       dispatchWorkflowFn: async (_e, opts) => (opts.workflowFile === 'newborn-hunter.yml' ? { ok: false, status: 503, error: 'gh_down' } : { ok: true, status: 204 }),
       probes: { creators: async () => ({ due: 1 }), domains: async () => ({ due: 0 }), taxonomy: async () => ({ due: 0 }) }
     });
     assert.deepEqual([failHandoffRes.deferred_for_chained_newborn, failHandoffRes.dispatched.creators.dispatched], [false, true]);
     assert.ok(chainSql.calls.some((c) => /UPDATE newborn_runs[\s\S]*status = 'failed'/i.test(c.sql)));
 
-    const noCapRes = await executePostCrawlFanout({
+    const decoupledRes = await executePostCrawlFanout({
       sql: chainSql, env: {}, workspaceId: null, folderId: null, keywordId: null,
       probes: { creators: async () => ({ due: 0 }), domains: async () => ({ due: 0 }), taxonomy: async () => ({ due: 0 }) }
     });
-    assert.deepEqual(noCapRes.workspace_ids, [1, 2]);
-    const wsListQ = chainSql.calls.find((c) => /SELECT id FROM workspaces/i.test(c.sql))?.sql || '';
-    assert.equal(/LIMIT\s+50/i.test(wsListQ), false, 'resolveAllActiveWorkspaceIds must not impose LIMIT 50');
+    assert.deepEqual([decoupledRes.due_probes_skipped, decoupledRes.workspace_ids], ['global_schedule_decoupled', []]);
 
     _resetFanoutBurstWindowForTest();
     _resetCacheEpochsForTest();

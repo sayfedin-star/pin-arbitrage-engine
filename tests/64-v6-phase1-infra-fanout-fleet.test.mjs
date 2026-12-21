@@ -171,13 +171,13 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
     assert.equal(five.filter((r) => r.dispatched.creators.dispatched).length, 1);
     assert.equal(five.filter((r) => r.dispatched.creators.coalesced).length, 4);
 
-    // S10-4: post-dispatch stamp at T0+5000 keeps T0+22000 within 20s window (retry_after_ms=3000)
+    // S10-4: post-dispatch stamp at T0+5000 keeps T0+22000 within 120s window (retry_after_ms=103000)
     clockMs = 1_800_000_022_000;
     const postCheck = await executePostCrawlFanout({
       sql: async () => [], env: { GITHUB_TOKEN: 'ghp_sf' }, workspaceId: 4, folderId: 18,
       source: 'keyword_fleet', dispatchWorkflowFn: slowDispatch, nowFn: () => clockMs, probes: dueProbes
     });
-    assert.deepEqual([postCheck.dispatched.creators.coalesced, postCheck.dispatched.creators.retry_after_ms], [true, 3000]);
+    assert.deepEqual([postCheck.dispatched.creators.coalesced, postCheck.dispatched.creators.retry_after_ms], [true, 103_000]);
 
     // 503 failure must clear in-flight entry in finally without stamping burst window
     const failGate = mkDeferred();
@@ -205,10 +205,10 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
     });
     assert.deepEqual([retryCount, retryRes.dispatched.creators.dispatched], [1, true]);
 
-    // S5-5: fatal PG SQL errors propagate cleanly from resolveAllActiveWorkspaceIds & createFleetBackedNewbornRun
-    const fatal42p01 = Object.assign(new Error('relation "workspaces" does not exist'), { code: '42P01' });
+    // S5-5: fatal PG SQL errors propagate cleanly from resolveFanoutWorkspaceIds & createFleetBackedNewbornRun
+    const fatal42p01 = Object.assign(new Error('relation "keyword_folders" does not exist'), { code: '42P01' });
     await assert.rejects(
-      () => executePostCrawlFanout({ sql: async () => { throw fatal42p01; }, workspaceId: null, folderId: null, keywordId: null }),
+      () => executePostCrawlFanout({ sql: async () => { throw fatal42p01; }, workspaceId: null, folderId: 18, keywordId: null }),
       (e) => e === fatal42p01
     );
     const fatal42703 = Object.assign(new Error('column "bogus_col" does not exist'), { code: '42703' });
@@ -245,10 +245,10 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
       sql: modeASql,
       env: { TARGET_KEYWORD: kws45.join(','), WORKSPACE_ID: '1', DYNAMIC_SHARD_SIZING: 'true', RUN_KEYWORD_EXPANSION: 'false' }
     });
-    assert.equal(dispA.taskCount, 20);
+    assert.equal(dispA.taskCount, 12);
     assert.ok(Buffer.byteLength(JSON.stringify(dispA.matrixTasks), 'utf8') < 256 * 1024);
-    const unionSerpA = dispA.matrixTasks.flatMap((t) => (t.serp_keyword_ids ? t.serp_keyword_ids.split(',').map(Number) : [])).sort((a, b) => a - b);
-    assert.equal(unionSerpA.length, 45, 'Mode A >40 comma dispatch must emit 100% of 45 SERP keyword IDs across shards');
+    const unionSerpA = dispA.phase1aMatrixTasks.flatMap((t) => (t.serp_keyword_ids ? t.serp_keyword_ids.split(',').map(Number) : [])).sort((a, b) => a - b);
+    assert.equal(unionSerpA.length, 45, 'Mode A >40 comma dispatch must emit 100% of 45 SERP keyword IDs across Phase 1A shards');
     assert.ok(dispA.matrixTasks.every((t) => t.compact_matrix === true && t.target_keyword === '' && t.scoped_keywords === true && t.velocity_keyword_ids.split(',').length === 45));
 
     // Feeding shard 0 into Mode A Stage 1 must run SQL for its scoped velocity/SERP IDs (never 0 queries!)
@@ -289,10 +289,10 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
       sql: modeCSql,
       env: { FOLDER_ID: '7', TARGET_KEYWORD: kws45.join(','), WORKSPACE_ID: '1', DYNAMIC_SHARD_SIZING: 'true', RUN_KEYWORD_EXPANSION: 'false' }
     });
-    assert.equal(dispC.taskCount, 20);
+    assert.equal(dispC.taskCount, 12);
     assert.ok(Buffer.byteLength(JSON.stringify(dispC.matrixTasks), 'utf8') < 256 * 1024);
-    const unionSerpC = dispC.matrixTasks.flatMap((t) => (t.serp_keyword_ids ? t.serp_keyword_ids.split(',').map(Number) : [])).sort((a, b) => a - b);
-    assert.equal(unionSerpC.length, 45, 'Mode C >40 comma dispatch must emit all 45 scoped SERP IDs');
+    const unionSerpC = dispC.phase1aMatrixTasks.flatMap((t) => (t.serp_keyword_ids ? t.serp_keyword_ids.split(',').map(Number) : [])).sort((a, b) => a - b);
+    assert.equal(unionSerpC.length, 45, 'Mode C >40 comma dispatch must emit all 45 scoped SERP IDs across Phase 1A shards');
 
     const shard0C = dispC.matrixTasks[0];
     const workerCSql = createMockSql((q) => (/FROM\s+keyword_folders/i.test(q) ? [{ id: 7, name: 'Fall', serp_crawl_enabled: true, velocity_tracking_enabled: true, workspace_id: 1 }] : []));
@@ -306,11 +306,11 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
         compactMatrix: shard0C.compact_matrix,
         scopedKeywordsEnv: shard0C.scoped_keywords,
         rawTargetKeyword: '',
-        keywordIdsInput: shard0C.keyword_ids.split(',').map(Number),
-        serpKeywordIdsInput: shard0C.serp_keyword_ids.split(',').map(Number),
+        keywordIdsInput: shard0C.keyword_ids ? shard0C.keyword_ids.split(',').map(Number) : [],
+        serpKeywordIdsInput: [],
         velocityKeywordIdsInput: shard0C.velocity_keyword_ids.split(',').map(Number),
         allKeywordIdsInput: [],
-        allSerpKeywordIdsInput: shard0C.all_serp_keyword_ids.split(',').map(Number),
+        allSerpKeywordIdsInput: shard0C.all_serp_keyword_ids ? shard0C.all_serp_keyword_ids.split(',').map(Number) : [],
         enableSerpHarvest: false
       }
     });

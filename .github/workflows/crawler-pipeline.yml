@@ -48,7 +48,7 @@ on:
         default: 'all'
 
 concurrency:
-  group: crawler-pipeline-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target_account != '' && format('targeted-ws-{0}-{1}', inputs.workspace_id || 'all', github.run_id) || (github.event_name == 'schedule' && 'cron' || 'dispatch-all') }}
+  group: crawler-pipeline-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target_account != '' && format('targeted-ws-{0}', inputs.workspace_id || 'all') || ((inputs.workspace_id != '' && inputs.workspace_id != 'all') && format('ws-{0}', inputs.workspace_id) || 'global-all') }}
   cancel-in-progress: false
 
 permissions:
@@ -300,7 +300,8 @@ jobs:
         with:
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           api-secret-key: ${{ secrets.API_SECRET_KEY }}
-          endpoint: '/api/cache/post-crawl-fanout'
+          endpoint: ${{ github.event_name == 'schedule' && '/api/cache/invalidate' || '/api/cache/post-crawl-fanout' }}
+          event: ${{ github.event_name == 'schedule' && 'crawler_pipeline_schedule' || '' }}
           source: 'crawler_pipeline'
           workspace-id: ${{ inputs.workspace_id || 'all' }}
           folder-id: ${{ inputs.folder_id || '' }}

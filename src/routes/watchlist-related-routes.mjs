@@ -223,18 +223,47 @@ export function registerWatchlistRelatedRoutes(app) {
     reply.header('Cache-Control', NO_STORE_HEADER);
     const guardErr = guardMachineOnlyRoute(request, '/api/watchlist/pins/scheduled-related/trigger');
     if (guardErr) return guardErr;
-    const { sql, env } = request.paeApi;
+    const { sql, env, searchParams } = request.paeApi;
     if (!sql) return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
 
     const body = await request.json().catch(() => ({}));
-    const widCheck = parseOptionalPositiveIntField(body?.workspace_id ?? body?.workspaceId ?? null, 'workspace_id', { allowAll: true });
+    const rawWid = body?.workspace_id ?? body?.workspaceId ?? searchParams?.get('workspace_id') ?? null;
+    const widCheck = parseOptionalPositiveIntField(rawWid, 'workspace_id', { allowAll: true });
     if (!widCheck.ok) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer workspace_id (or "all") is required.' }, 400, -1);
     }
     const filterWid = widCheck.value;
     const dryRun = Boolean(body?.dry_run === true || body?.dryRun === true);
+    const source = String(searchParams?.get('source') || body?.source || '').trim().toLowerCase();
 
     try {
+      if (source === 'related_drain') {
+        const strandedDrain = await drainStrandedCampaignGraphSeeds(sql, {
+          workspaceId: filterWid,
+          dryRun,
+          staleMinutes: body?.stale_minutes ?? body?.staleMinutes ?? 0,
+          limitPerWorkspace: 25,
+          source: 'related_drain',
+          env
+        });
+        if (!dryRun && Number(strandedDrain?.dispatched_count || 0) > 0) {
+          invalidateWorkspaceMutation(filterWid || null, { scopes: ['watchlist', 'pins', 'folders'] });
+        }
+        return jsonResponse({
+          success: true,
+          source: 'related_drain',
+          dry_run: dryRun,
+          scanned_workspaces: strandedDrain.scanned_workspaces,
+          dispatched_count: strandedDrain.dispatched_count,
+          skipped_count: Number(strandedDrain.skipped_count || 0),
+          error_count: strandedDrain.error_count,
+          dispatched: strandedDrain.dispatched,
+          skipped: Array.isArray(strandedDrain.skipped) ? strandedDrain.skipped : [],
+          errors: strandedDrain.errors,
+          stranded_campaign_seeds: strandedDrain
+        }, 200, -1);
+      }
+
       const wsRows = await sql`
         SELECT workspace_id, watchlist_pins_auto_related_enabled, watchlist_pins_related_limit, pin_graph_rules
         FROM workspace_settings

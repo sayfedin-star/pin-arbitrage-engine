@@ -13,7 +13,7 @@
  * orphaned in `'queued'` status.
  */
 
-import { runInTx } from '../../db/client.mjs';
+import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../../http/github-workflow.mjs';
 import { createHttpError, isValidPinId, redactSecrets } from '../../http/security-and-response.mjs';
@@ -27,6 +27,8 @@ import { assertPinVisibleWithAnchor } from '../workspaces/ownership-sql.mjs';
 import { bulkCreateClusterSeedsService } from './seed-writer.mjs';
 
 const RELATED_CRAWLER_WORKFLOW = 'related-pins-crawler.yml';
+const RELATED_DRAIN_CACHE_KIND = 'related_drain_count';
+const MAX_RELATED_DRAIN_PER_DAY = 10;
 
 function normalizeValidatedSeedPinIds(pinIds) {
   const rawList = Array.isArray(pinIds) ? pinIds : (pinIds === null || pinIds === undefined ? [] : [pinIds]);
@@ -64,7 +66,12 @@ async function buildSeedPayloadsWithTitles(sql, cleanPinIds, fallbackPrefix) {
   }));
 }
 
-function dispatchRelatedCrawlerWorkflow(env, { mode, pinIds, maxPages, workspaceId, folderId = null, forceRecrawl = false }) {
+function dispatchRelatedCrawlerWorkflow(env, {
+  mode, pinIds, maxPages, workspaceId, folderId = null, forceRecrawl = false, triggerSource = 'manual'
+}) {
+  const cleanTrigger = ['manual', 'related_drain', 'fanout'].includes(String(triggerSource || '').trim())
+    ? String(triggerSource).trim()
+    : 'manual';
   return dispatchGitHubWorkflow(env, {
     workflowFile: RELATED_CRAWLER_WORKFLOW,
     allowPat: true,
@@ -75,7 +82,8 @@ function dispatchRelatedCrawlerWorkflow(env, { mode, pinIds, maxPages, workspace
       max_pages: String(maxPages),
       workspace_id: String(workspaceId),
       folder_id: folderId !== null ? String(folderId) : '',
-      force_recrawl: forceRecrawl ? 'true' : 'false'
+      force_recrawl: forceRecrawl ? 'true' : 'false',
+      trigger_source: cleanTrigger
     }
   });
 }
@@ -234,15 +242,22 @@ export async function drainStrandedCampaignGraphSeeds(sql, {
   dryRun = false,
   staleMinutes = 15,
   limitPerWorkspace = 25,
+  source = 'scheduled',
+  maxDailyDrains = MAX_RELATED_DRAIN_PER_DAY,
+  nowMs = Date.now(),
   env = null
 } = {}) {
+  const cleanSource = String(source || 'scheduled').trim() || 'scheduled';
+  const isChainDrain = cleanSource.toLowerCase() === 'related_drain';
+  const safeMaxDrains = Math.max(1, Math.min(50, Math.floor(Number(maxDailyDrains) || MAX_RELATED_DRAIN_PER_DAY)));
   if (!sql || typeof sql !== 'function') {
-    return { scanned_workspaces: 0, dispatched_count: 0, error_count: 0, dispatched: [], errors: [] };
+    return { source: cleanSource, scanned_workspaces: 0, dispatched_count: 0, skipped_count: 0, error_count: 0, dispatched: [], skipped: [], errors: [] };
   }
   const filterWid = parsePositiveWorkspaceId(workspaceId);
   const rawStale = Number(staleMinutes);
   const safeStaleMin = Number.isFinite(rawStale) ? Math.max(0, Math.min(10_080, Math.round(rawStale))) : 15;
   const safeLimit = Math.max(1, Math.min(50, Math.round(Number(limitPerWorkspace) || 25)));
+  const todayUtcIso = new Date(nowMs).toISOString().slice(0, 10);
 
   const rows = await sql`
     SELECT
@@ -260,6 +275,14 @@ export async function drainStrandedCampaignGraphSeeds(sql, {
       AND (${filterWid}::int IS NULL OR cpgs.workspace_id = ${filterWid}::int)
       AND cpgs.created_at <= NOW() - MAKE_INTERVAL(mins => ${safeStaleMin})
       AND (cs.crawl_lease_until IS NULL OR cs.crawl_lease_until < NOW())
+      AND NOT EXISTS (
+        SELECT 1
+        FROM campaign_pin_graph_seeds active_s
+        JOIN cluster_seeds active_cs ON active_cs.pin_id = active_s.seed_pin_id
+        WHERE active_s.workspace_id = cpgs.workspace_id
+          AND active_s.status IN ('queued', 'crawling', 'running')
+          AND active_cs.crawl_lease_until > NOW()
+      )
     ORDER BY cpgs.workspace_id ASC, cpgs.created_at ASC, cpgs.seed_pin_id ASC
     LIMIT 250;
   `;
@@ -281,25 +304,94 @@ export async function drainStrandedCampaignGraphSeeds(sql, {
     }
   }
 
+  const drainCountByWid = new Map();
+  if (isChainDrain && byWorkspace.size > 0) {
+    const counterKeys = Array.from(byWorkspace.keys()).map((w) => `related_drain_count:${w}:${todayUtcIso}`);
+    const counterRows = await sql`
+      SELECT filter_key, payload
+      FROM trends_cache
+      WHERE cache_kind = ${RELATED_DRAIN_CACHE_KIND}
+        AND country = 'GL'
+        AND filter_key = ANY(${counterKeys}::text[])
+        AND expires_at > NOW();
+    `;
+    for (const cr of (Array.isArray(counterRows) ? counterRows : [])) {
+      const m = /^related_drain_count:(\d+):/.exec(String(cr?.filter_key || ''));
+      const cw = m ? parsePositiveWorkspaceId(m[1]) : null;
+      const rawPay = cr?.payload;
+      let pay = rawPay && typeof rawPay === 'object' && !Array.isArray(rawPay) ? rawPay : {};
+      if (typeof rawPay === 'string') {
+        try { pay = JSON.parse(rawPay) || {}; } catch (_) { pay = {}; }
+      }
+      if (cw) drainCountByWid.set(cw, Math.max(0, Math.trunc(Number(pay.drain_count || 0))));
+    }
+  }
+
   const dispatched = [];
+  const skipped = [];
   const errors = [];
   for (const [wid, bucket] of byWorkspace.entries()) {
     const cleanPinIds = bucket.pinIds.slice().sort((a, b) => a.localeCompare(b));
     if (cleanPinIds.length === 0) continue;
+    const currentDrains = isChainDrain ? (drainCountByWid.get(wid) || 0) : 0;
+    if (isChainDrain && currentDrains >= safeMaxDrains) {
+      skipped.push({
+        workspace_id: wid,
+        reason: 'related_drain_daily_cap_reached',
+        drain_count: currentDrains,
+        max_daily_drains: safeMaxDrains,
+        seed_count: cleanPinIds.length
+      });
+      continue;
+    }
     if (dryRun) {
-      dispatched.push({ workspace_id: wid, dry_run: true, mode: 'seed_deep', seed_count: cleanPinIds.length, seed_pin_ids: cleanPinIds });
+      dispatched.push({
+        workspace_id: wid, dry_run: true, mode: 'seed_deep', trigger_source: 'related_drain',
+        seed_count: cleanPinIds.length, seed_pin_ids: cleanPinIds,
+        ...(isChainDrain ? { drain_count: currentDrains + 1, max_daily_drains: safeMaxDrains } : {})
+      });
       continue;
     }
     const ghRes = await dispatchRelatedCrawlerWorkflow(env, {
-      mode: 'seed_deep', pinIds: cleanPinIds, maxPages: bucket.maxPages, workspaceId: wid
+      mode: 'seed_deep', pinIds: cleanPinIds, maxPages: bucket.maxPages, workspaceId: wid, triggerSource: 'related_drain'
     });
     if (ghRes.ok) {
-      dispatched.push({ workspace_id: wid, mode: 'seed_deep', seed_count: cleanPinIds.length, seed_pin_ids: cleanPinIds, workflow: RELATED_CRAWLER_WORKFLOW });
+      let nextCount = currentDrains;
+      if (isChainDrain) {
+        nextCount = currentDrains + 1;
+        const counterKey = `related_drain_count:${wid}:${todayUtcIso}`;
+        const nextPayload = {
+          workspace_id: wid,
+          drain_count: nextCount,
+          max_daily_drains: safeMaxDrains,
+          today_utc: todayUtcIso,
+          seed_count: cleanPinIds.length,
+          updated_at: new Date(nowMs).toISOString()
+        };
+        await sql`
+          INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+          VALUES (${RELATED_DRAIN_CACHE_KIND}, 'GL', ${counterKey}, ${jsonbParam(sql, nextPayload)}, NOW() + INTERVAL '24 hours', NOW())
+          ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
+            payload = EXCLUDED.payload,
+            expires_at = EXCLUDED.expires_at,
+            updated_at = NOW();
+        `;
+        drainCountByWid.set(wid, nextCount);
+      }
+      dispatched.push({
+        workspace_id: wid, mode: 'seed_deep', trigger_source: 'related_drain',
+        seed_count: cleanPinIds.length, seed_pin_ids: cleanPinIds, workflow: RELATED_CRAWLER_WORKFLOW,
+        ...(isChainDrain ? { drain_count: nextCount, max_daily_drains: safeMaxDrains } : {})
+      });
     } else {
       const errRes = buildDispatchErrorResult(ghRes, 'Failed to dispatch stranded campaign_pin_graph_seeds workflow.');
       errors.push({ workspace_id: wid, status: errRes.status, error: errRes.error, message: errRes.message });
     }
   }
 
-  return { scanned_workspaces: byWorkspace.size, dispatched_count: dispatched.length, error_count: errors.length, dispatched, errors };
+  return {
+    source: cleanSource, scanned_workspaces: byWorkspace.size,
+    dispatched_count: dispatched.length, skipped_count: skipped.length, error_count: errors.length,
+    dispatched, skipped, errors
+  };
 }

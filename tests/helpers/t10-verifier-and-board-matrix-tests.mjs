@@ -278,7 +278,7 @@ export async function runBoardMatcherAndCreatorFleetMatrixTests() {
     env: { TARGET_ACCOUNT: 'all', WORKSPACE_ID: '2' },
     pruneDeadZeroOneCreatorsFn: async () => ({ deleted_count: 0 })
   });
-  assert.equal(modeAWs2.taskCount, 20);
+  assert.equal(modeAWs2.taskCount, 12);
   assert.ok(modeAWs2.matrixTasks.every((t) => t.workspace_id === '2'), 'Mode A matrixTasks must carry workspace_id="2"');
 
   const modeAAll = await runCreatorFleetDispatch({
@@ -286,7 +286,7 @@ export async function runBoardMatcherAndCreatorFleetMatrixTests() {
     env: { TARGET_ACCOUNT: 'all' },
     pruneDeadZeroOneCreatorsFn: async () => ({ deleted_count: 0 })
   });
-  assert.equal(modeAAll.taskCount, 20);
+  assert.equal(modeAAll.taskCount, 12);
   assert.ok(modeAAll.matrixTasks.every((t) => t.workspace_id === 'all'), 'Mode A matrixTasks must default workspace_id="all"');
 
   const modeBWs3 = await runCreatorFleetDispatch({
@@ -294,6 +294,6 @@ export async function runBoardMatcherAndCreatorFleetMatrixTests() {
     env: { TARGET_ACCOUNT: 'fleet_ws_creator', WORKSPACE_ID: '3' },
     pruneDeadZeroOneCreatorsFn: async () => ({ deleted_count: 0 })
   });
-  assert.equal(modeBWs3.taskCount, 20);
+  assert.equal(modeBWs3.taskCount, 12);
   assert.ok(modeBWs3.matrixTasks.every((t) => t.workspace_id === '3'), 'Mode B matrixTasks must carry workspace_id="3"');
 }

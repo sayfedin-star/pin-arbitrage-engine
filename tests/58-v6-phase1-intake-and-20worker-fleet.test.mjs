@@ -358,7 +358,7 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
       return [];
     });
     assert.equal((await runKeywordFleetDispatch({ sql: makeSingleKwSql(0), env: { TARGET_KEYWORD: 'mini lamp', WORKSPACE_ID: '1', MAX_SERP_PINS: '5', RUN_KEYWORD_EXPANSION: 'false', ...dynEnv } })).taskCount, 1);
-    assert.equal((await runKeywordFleetDispatch({ sql: makeSingleKwSql(150), env: { TARGET_KEYWORD: 'mini lamp', WORKSPACE_ID: '1', MAX_SERP_PINS: '25', RUN_KEYWORD_EXPANSION: 'false', ...dynEnv } })).taskCount, 20);
+    assert.equal((await runKeywordFleetDispatch({ sql: makeSingleKwSql(150), env: { TARGET_KEYWORD: 'mini lamp', WORKSPACE_ID: '1', MAX_SERP_PINS: '25', RUN_KEYWORD_EXPANSION: 'false', ...dynEnv } })).taskCount, 12);
 
     const nbPlanSingle = planNewbornFleetShards({ runType: 'discovery', keywords: ['ceramic mug'] });
     assert.deepEqual([nbPlanSingle.effectiveShards, nbPlanSingle.strategy, nbPlanSingle.units.length], [7, 'multi_dimensional', 7]);
@@ -381,8 +381,8 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
         const mockSql = createMockSql((q) => (/COUNT\(DISTINCT\s+cgn\.candidate_pin_id\)/i.test(q) ? [{ cnt: candCount }] : []));
         return runClusterIntelligenceMain({ getSql: () => mockSql, sql: mockSql, noRetrySql: mockSql, sqlWithRetry: (fn) => fn(), enrichCandidatesWithPinMetrics: async () => ({ enrichedRows: [] }), buildTargetPinSeeds: (ids) => ids.map((pin_id) => ({ pin_id })), jobMode });
       };
-      assert.deepEqual([(await runCluster('plan-crawl', 3)).shardCount, (await runCluster('plan-crawl', 25)).shardCount], [3, 20]);
-      assert.deepEqual([(await runCluster('plan-enrich', 2, 1)).enrichShardCount, (await runCluster('plan-enrich', 2, 8)).enrichShardCount, (await runCluster('plan-enrich', 2, 50)).enrichShardCount], [1, 8, 20]);
+      assert.deepEqual([(await runCluster('plan-crawl', 3)).shardCount, (await runCluster('plan-crawl', 25)).shardCount], [3, 12]);
+      assert.deepEqual([(await runCluster('plan-enrich', 2, 1)).enrichShardCount, (await runCluster('plan-enrich', 2, 8)).enrichShardCount, (await runCluster('plan-enrich', 2, 50)).enrichShardCount], [1, 8, 12]);
 
       Object.assign(process.env, { TARGET_PIN_ID: '100000000001', SHARD_INDEX: '3', SHARD_TOTAL: '20' });
       const enrichCalls = [];
@@ -401,13 +401,13 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
     const creators45 = Array.from({ length: 45 }, (_, i) => ({ id: i + 1, username: `creator_${i + 1}`, total_pins: 50 }));
     const cr45Sql = createMockSql((q) => (/FROM\s+competitor_profiles/i.test(q) ? creators45 : [{ total: 0, cnt: 0 }]));
     const cr45 = await runCreatorFleetDispatch({ sql: cr45Sql, env: { TARGET_ACCOUNT: 'all', WORKSPACE_ID: '1', ...dynEnv }, pruneDeadZeroOneCreatorsFn: async () => ({ deleted_count: 0 }) });
-    assert.deepEqual([cr1.taskCount, cr20.taskCount, cr45.taskCount, cr45.matrixTasks.every((t) => t.compact_matrix === true)], [1, 20, 20, true]);
+    assert.deepEqual([cr1.taskCount, cr20.taskCount, cr45.taskCount, cr45.matrixTasks.every((t) => t.compact_matrix === true)], [1, 12, 12, true]);
 
     assert.deepEqual([
       computeDynamicShardPlan(0).shardCount, computeDynamicShardPlan(1).shardCount,
       computeDynamicShardPlan(150).shardCount,
       computeDynamicShardPlan(1000).shardCount, computeDynamicShardPlan(1000, { triggerSource: 'fanout' }).shardCount
-    ], [0, 1, 3, 20, 20]);
+    ], [0, 1, 3, 12, 6]);
     const bounded = encodeHarvestManifestBounded([{ slug: 'a', term: 'alpha' }, { slug: 'b', term: 'beta' }], { maxBytes: 10 });
     assert.deepEqual([bounded.dbFallback, bounded.manifestGzB64], [true, '']);
   });
@@ -419,7 +419,7 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
     const kwRows45 = Array.from({ length: 45 }, (_, i) => ({ id: i + 1, keyword: `decor term ${i + 1}`, target_pin_count: 25, effective_serp_top_n: 25 }));
     const sql45 = createMockSql((q) => (/FROM\s+workspace_settings/i.test(q) ? [{ workspace_id: 1, default_serp_top_n: 25 }] : (/FROM\s+(tracked|workspace)_keywords/i.test(q) ? kwRows45 : [{ total: 0, cnt: 0 }])));
     const res45 = await runKeywordFleetDispatch({ sql: sql45, env: { TARGET_KEYWORD: 'all', WORKSPACE_ID: '1', DYNAMIC_SHARD_SIZING: 'true' } });
-    assert.equal(res45.taskCount, 20);
+    assert.equal(res45.taskCount, 12);
     assert.ok(res45.matrixTasks.every((t) => t.compact_matrix === true && t.keyword_ids === '' && t.expansion_keyword_ids === ''));
     assert.ok(Buffer.byteLength(JSON.stringify(res45.matrixTasks), 'utf8') < 256 * 1024);
 
@@ -433,13 +433,13 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
     const batch6 = Array.from({ length: 6 }, (_, i) => ({ id: 201 + i, keyword: `seed ${i + 1}`, target_pin_count: 25, effective_serp_top_n: 25, metadata: { intake_ws_1: { country: 'US', run_expansion: true } } }));
     const sqlA = createMockSql((q) => (/FROM\s+workspace_settings/i.test(q) ? [{ workspace_id: 1, default_serp_top_n: 25 }] : (/intake_batch_id/i.test(q) ? batch6 : [{ total: 0, cnt: 0 }])));
     const modeARes = await runKeywordFleetDispatch({ sql: sqlA, env: { INTAKE_BATCH_ID: 'intake_ws_1_exp_0001', WORKSPACE_ID: '1', ENABLE_SERP_HARVEST: 'false', DYNAMIC_SHARD_SIZING: 'true' } });
-    assert.deepEqual(modeARes.matrixTasks.flatMap((t) => (t.expansion_keyword_ids ? t.expansion_keyword_ids.split(',').map(Number) : [])).sort((a, b) => a - b), [201, 202, 203, 204, 205, 206]);
-    assert.ok(modeARes.matrixTasks.every((t) => t.enable_serp_harvest === false && t.serp_keyword_ids === '' && t.run_expansion === true));
+    assert.deepEqual(modeARes.phase1aMatrixTasks.flatMap((t) => (t.expansion_keyword_ids ? t.expansion_keyword_ids.split(',').map(Number) : [])).sort((a, b) => a - b), [201, 202, 203, 204, 205, 206]);
+    assert.ok(modeARes.phase1aMatrixTasks.every((t) => t.enable_serp_harvest === false && t.serp_keyword_ids === '' && t.run_expansion === true));
 
     const sqlC = createMockSql((q) => (/FROM\s+workspace_settings/i.test(q) ? [{ workspace_id: 1, default_serp_top_n: 25 }] : (/FROM\s+keyword_folders/i.test(q) ? [{ id: 7, workspace_id: 1, name: 'Paused SERP Camp', serp_crawl_enabled: false, velocity_tracking_enabled: false, serp_top_n: 25, workspace_default_serp_top_n: 25, metadata: {} }] : (/intake_batch_id/i.test(q) ? batch6.slice(0, 5) : [{ total: 0, cnt: 0 }]))));
     const modeCRes = await runKeywordFleetDispatch({ sql: sqlC, env: { FOLDER_ID: '7', INTAKE_BATCH_ID: 'intake_ws_1_exp_0002', WORKSPACE_ID: '1', DYNAMIC_SHARD_SIZING: 'true' } });
-    assert.deepEqual(modeCRes.matrixTasks.flatMap((t) => (t.expansion_keyword_ids ? t.expansion_keyword_ids.split(',').map(Number) : [])).sort((a, b) => a - b), [201, 202, 203, 204, 205]);
-    assert.ok(modeCRes.matrixTasks.every((t) => t.enable_serp_harvest === false && t.serp_keyword_ids === ''));
+    assert.deepEqual(modeCRes.phase1aMatrixTasks.flatMap((t) => (t.expansion_keyword_ids ? t.expansion_keyword_ids.split(',').map(Number) : [])).sort((a, b) => a - b), [201, 202, 203, 204, 205]);
+    assert.ok(modeCRes.phase1aMatrixTasks.every((t) => t.enable_serp_harvest === false && t.serp_keyword_ids === ''));
 
     const expFetch = createMockFetchRouter([{ match: /AdvancedTypeaheadResource/, json: { resource_response: { data: { items: [{ query: 'ceramic bowl ideas' }] } } } }, { match: /InterestResource|ideas|trends\.pinterest\.com/, status: 404, json: {} }]);
     await withMockedGlobalFetch(expFetch, async () => {

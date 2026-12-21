@@ -3,7 +3,7 @@
  *
  * Ephemeral PostgreSQL 16 Real-Database Integration Suite entrypoint (< 150 LOC).
  * Orchestrates modular PG16 suites under `tests/pg16/helpers/`:
- * - Clean empty-DB migration replay (`001_clean_schema.sql` + `002_cookie_pool_and_work_items.sql`), idempotency & `--force`
+ * - Clean empty-DB migration replay (`001_clean_schema.sql` + `002_cookie_pool_and_work_items.sql` + `003_hub_stats_retention_and_storage_hygiene.sql`), idempotency & `--force`
  * - Dropped legacy objects, canonical tables/WS1 seeds, CHECK constraints & key rotation
  * - Composite FKs, ON DELETE SET NULL, WS-scoped tombstones, ingestPinsBatch & cascade delete
  * - Typed OID 3802 JSONB via `jsonbParam`, PG16 cookie error rethrows, savepoints & advisory locks
@@ -57,6 +57,7 @@ import { runPostWave4AuditClosuresPg16Tests } from './helpers/post-wave4-audit-c
 import { runV6RedteamClosuresPg16Tests } from './helpers/v6-redteam-closures-pg16-tests.mjs';
 import { runV6MasterRemediationPg16Tests } from './helpers/v6-master-remediation-pg16-tests.mjs';
 import { runBatch1CookiePoolAndWorkItemsPg16Tests } from './helpers/batch1-cookie-pool-and-work-items-pg16-tests.mjs';
+import { runBatch2ScaleAndConcurrencyPg16Tests } from './helpers/batch2-scale-and-concurrency-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -65,7 +66,7 @@ if (!DATABASE_URL && REQUIRE_PG16) {
   throw new Error('PAE_REQUIRE_PG16=1 is set but DATABASE_URL is empty; refusing to skip PG16 integration suite.');
 }
 
-describe('PG16 Real-Database Integration (001+002 Canonical Schema & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
+describe('PG16 Real-Database Integration (001+002+003 Canonical Schema & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
   let sql;
 
   before(async () => {
@@ -92,7 +93,7 @@ describe('PG16 Real-Database Integration (001+002 Canonical Schema & Behavioral 
     await runPg16LegacyV4PurgeTests(sql);
   });
 
-  it('omits dropped legacy & transitional objects, creates all 43 canonical tables + WS1 seeds, enforces constraints, and rotates keys', async () => {
+  it('omits dropped legacy & transitional objects, creates all 44 canonical tables + WS1 seeds, enforces constraints, and rotates keys', async () => {
     await runPg16SchemaAndCryptoTests(sql);
   });
 
@@ -148,7 +149,7 @@ describe('PG16 Real-Database Integration (001+002 Canonical Schema & Behavioral 
     await runWave2aFoundationsPg16Tests(sql);
   });
 
-  it('proves Phase 2 (Pillars 2A-2D): default PG16 JIT off, 43/4/2 sacred lock, 5-surface taxonomy + 9-tag Apriori + 404 preservation, <15ms 3-tab Radar + 304 ETag, and v10 paginated Campaign Overview + bulk dismiss + unified Pin Graph Seeds', async () => {
+  it('proves Phase 2 (Pillars 2A-2D): default PG16 JIT off, 44/4/3 sacred lock, 5-surface taxonomy + 9-tag Apriori + 404 preservation, <15ms 3-tab Radar + 304 ETag, and v10 paginated Campaign Overview + bulk dismiss + unified Pin Graph Seeds', async () => {
     await runPhase2FeaturesPg16Tests(sql);
   });
 
@@ -168,7 +169,7 @@ describe('PG16 Real-Database Integration (001+002 Canonical Schema & Behavioral 
     await runPg16Gate11InvariantsAndColdBenchTests(sql);
   });
 
-  it('proves V6 7-Track Overhaul on real PG16: 43/2 schema lock, display-parity numeric domain filters, Watchlist domain bridge + 3-tier Activity + bulk reaping, 3-case uncapped >10M+1 retention & 20-shard modulo-20 planners', async () => {
+  it('proves V6 7-Track Overhaul on real PG16: 44/3 schema lock, display-parity numeric domain filters, Watchlist domain bridge + 3-tier Activity + bulk reaping, 3-case uncapped >10M+1 retention & 20-shard modulo-20 planners', async () => {
     await runV6SevenTrackPg16Tests(sql);
   });
 
@@ -228,7 +229,11 @@ describe('PG16 Real-Database Integration (001+002 Canonical Schema & Behavioral 
     await runV6MasterRemediationPg16Tests(sql);
   });
 
-  it('proves Batch 1 Multi-Cookie Pool & Work-Items on real PG16: 001->002 x2 idempotency, 43 tables, HOT fillfactor=80 & 0 mutable secondary indexes, lazy fingerprint backfill + 409 dedup, 2-session concurrent board claims + FK cascade, atomic resume & live LATERAL cluster counts', async () => {
+  it('proves Batch 1 Multi-Cookie Pool & Work-Items on real PG16: 001->003 x2 idempotency, 44 tables, HOT fillfactor=80 & 0 mutable secondary indexes, lazy fingerprint backfill + 409 dedup, 2-session concurrent board claims + FK cascade, atomic resume & live LATERAL cluster counts', async () => {
     await runBatch1CookiePoolAndWorkItemsPg16Tests(sql, DATABASE_URL);
+  });
+
+  it('proves Batch 2 50-Campaign Scale, Concurrency & Storage Hygiene on real PG16: 003 schema/BRIN/HOT lock, <250ms 50-campaign global sort & pagination, 2-session dirty_version race + ABA guard, SQL-paginated crossover/Pulse 3d, and 3-class opt-in retention past 5,600 anchors', async () => {
+    await runBatch2ScaleAndConcurrencyPg16Tests(sql, DATABASE_URL);
   });
 });

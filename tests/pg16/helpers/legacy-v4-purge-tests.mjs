@@ -153,11 +153,11 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   assert.equal(cookiePrePass2.total, 0);
   assert.equal(cookiePrePass2.skippedLegacySchema, true, 'Legacy V4 schema_migrations must skip cookie decryption before wipe');
 
-  // 3. Exact ci.yml Job 3 Step B: runMigrations() atomically purges 100% of V4 & rebuilds pure 43-table V6
+  // 3. Exact ci.yml Job 3 Step B: runMigrations() atomically purges 100% of V4 & rebuilds pure 44-table V6
   assert.deepEqual(
     CANONICAL_V6_MIGRATIONS.map((m) => [m.version, m.name]),
-    [['001', 'clean_schema'], ['002', 'cookie_pool_and_work_items']],
-    'CANONICAL_V6_MIGRATIONS must dynamically discover strictly 001 + 002'
+    [['001', 'clean_schema'], ['002', 'cookie_pool_and_work_items'], ['003', 'hub_stats_retention_and_storage_hygiene']],
+    'CANONICAL_V6_MIGRATIONS must dynamically discover strictly 001 + 002 + 003'
   );
   assert.deepEqual(getCanonicalV6Migrations(), CANONICAL_V6_MIGRATIONS);
   const purgePass = await runMigrations({ sqlClient: sql });
@@ -194,7 +194,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
       to_regclass('public.idx_ump_search_trgm') AS idx_ump_search_trgm,
       to_regclass('public.idx_ump_visual_annotations_tags_gin') AS idx_ump_visual_tags_gin;
   `;
-  assert.equal(Number(counts.table_count), 43, `Expected strictly 43 canonical V6 tables, got ${counts.table_count}`);
+  assert.equal(Number(counts.table_count), 44, `Expected strictly 44 canonical V6 tables, got ${counts.table_count}`);
   assert.equal(Number(counts.matview_count), 0, 'Expected 0 materialized views after V4 purge');
   assert.equal(Number(counts.view_count), 0, 'Expected 0 legacy views after V4 purge');
   assert.equal(Number(counts.ump_rows), 0, 'Expected 0 V4 carryover rows in universal_master_pins');
@@ -304,7 +304,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   assert.ok(backfilledSerp?.auth_last_seen_at, 'keyword_serp_positions.auth_last_seen_at must persist');
   assert.equal(new Date(backfilledSerp.auth_last_seen_at).toISOString(), new Date(backfilledSerp.crawled_at).toISOString());
 
-  // 8. PG16 Retention Pruner Day-1 Anchor Baseline Preservation + Expired Row Pruning Proof
+  // 8. PG16 Retention Pruner Default OFF (0 deletes) -> Opt-In ON Day-1 Anchor Preservation + Expired Row Pruning Proof
   await sql`
     INSERT INTO public.pins_daily_metrics (pin_id, recorded_date, save_count, repin_count)
     VALUES
@@ -312,15 +312,22 @@ export async function runPg16LegacyV4PurgeTests(sql) {
       ('1098245059167667005', (CURRENT_DATE - 120), 250, 25),
       ('1098245059167667005', (CURRENT_DATE - 10), 420, 42);
   `;
-  const pruneSummary = await runTelemetryRetentionPruner(sql, { batchSize: 100, pdmRetentionDays: 95 });
-  assert.equal(pruneSummary.pins_daily_metrics, 1, 'Retention pruner must delete only non-anchor >95d pins_daily_metrics row');
-  const survivingPdm = await sql`
-    SELECT (CURRENT_DATE - recorded_date)::int AS age_days
-    FROM public.pins_daily_metrics
-    WHERE pin_id = '1098245059167667005'
-    ORDER BY recorded_date ASC;
-  `;
-  assert.deepEqual(survivingPdm.map((r) => Number(r.age_days)), [180, 10], 'Day-1 MIN(recorded_date) baseline row (180d old) and recent row (10d) must both survive');
+  const offPrune = await runTelemetryRetentionPruner(sql, { batchSize: 100 });
+  assert.equal(offPrune.pins_daily_metrics, 0, 'Default retention_enabled=FALSE must delete 0 historical PDM rows');
+  await sql`UPDATE public.workspace_settings SET retention_enabled = TRUE, retention_days = 95 WHERE workspace_id = 1;`;
+  try {
+    const pruneSummary = await runTelemetryRetentionPruner(sql, { batchSize: 100 });
+    assert.equal(pruneSummary.pins_daily_metrics, 1, 'Opt-in retention pruner must delete only non-anchor >95d pins_daily_metrics row');
+    const survivingPdm = await sql`
+      SELECT (CURRENT_DATE - recorded_date)::int AS age_days
+      FROM public.pins_daily_metrics
+      WHERE pin_id = '1098245059167667005'
+      ORDER BY recorded_date ASC;
+    `;
+    assert.deepEqual(survivingPdm.map((r) => Number(r.age_days)), [180, 10], 'Day-1 MIN(recorded_date) baseline row (180d old) and recent row (10d) must both survive');
+  } finally {
+    await sql`UPDATE public.workspace_settings SET retention_enabled = FALSE, retention_days = 95 WHERE workspace_id = 1;`;
+  }
 
   // 9. Real-PG16 Execution Smoke Verification for all Objective-4.1 Accelerated Queries, Rollup Lock & cgn HOT Upsert
   await sql`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (1, ${kwSeed.id}, TRUE) ON CONFLICT DO NOTHING;`;

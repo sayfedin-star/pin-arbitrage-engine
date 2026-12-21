@@ -1,5 +1,5 @@
 /**
- * Keyword Folders Crossover Matrix & Server-Paginated Overview Engine (v10)
+ * Keyword Folders Crossover Matrix & SQL-Paginated Overview Engine (v10)
  * Extracted from src/modules/keywords/folders-service.mjs
  */
 
@@ -44,10 +44,61 @@ const crossoverViewCache = registerWorkspaceCache(
   }
 );
 
+function buildEmptyCrossoverSnapshot(folderWithHeader, auxCounts) {
+  return {
+    _crossover_schema_v: CROSSOVER_SCHEMA_VERSION,
+    _sql_paginated: true,
+    _sql_filtered_total: 0,
+    folder: {
+      ...folderWithHeader,
+      domain_count: 0,
+      discovered_creator_count: auxCounts.creator_count,
+      unique_pins_count: 0,
+      total_unique_pins: 0,
+      pin_count: 0
+    },
+    summary: {
+      total_keywords: 0,
+      total_unique_pins: 0,
+      unique_creative_pins_count: 0,
+      active_pins_count: 0,
+      active_serp_slots_count: 0,
+      vault_pins_count: 0,
+      tracked_only_pins_count: 0,
+      super_pins_count: 0,
+      newborn_pins_count: 0,
+      related_pins_count: 0,
+      tracked_pins_count: 0,
+      vacuum_pins_count: 0,
+      breakout_baby_domains_count: 0,
+      rockets_count: 0,
+      surging_24h_count: 0,
+      universal_tags_count: 0,
+      monopoly_domain_count: 0,
+      monopoly_creator_count: 0,
+      pin_graph_seeds_count: auxCounts.pin_graph_seeds_count,
+      avg_daily_velocity: null,
+      scope_counts: {
+        all: 0, active_only: 0, vault_only: 0, tracked_only: 0,
+        super_only: 0, newborn_only: 0, related_only: 0
+      },
+      competitor_audience_gains: { '24h': 0, '3d': null, 'all': 0, matched_creators_count: 0, matched_3d_creators_count: 0 },
+      multi_window_gains: {
+        '24h': { saves: null, repins: null, saves_coverage: 0, repins_coverage: 0 },
+        '3d': { saves: null, repins: null, saves_coverage: 0, repins_coverage: 0 },
+        'all': { saves: 0, repins: 0, saves_coverage: 0, repins_coverage: 0 }
+      }
+    },
+    all_pins: [],
+    has_super_pins: false,
+    top_creators: []
+  };
+}
+
 /**
- * Server-Paginated Campaign Overview Intelligence Engine (v10, < 65 KiB wire lock).
- * Caches the computed base campaign pin & summary snapshot under `ws:${wid}:folder:${fid}`
- * and serves warm window/filter/sort/page switches in < 2ms with atomic exact+prefix eviction.
+ * SQL-Paginated Campaign Overview Intelligence Engine (v10, < 65 KiB wire lock).
+ * `crossoverCache` holds ONLY lightweight campaign header/keyword metadata (never full 15k-pin arrays),
+ * while `crossoverViewCache` caches per-query lean `< 65 KiB` paginated views (32 MB + 16 MB = 48 MB cap).
  */
 export async function calculateFolderCrossover(sql, folderId, options = {}) {
   const { refresh = false, workspaceId = null, searchParams = null } = options || {};
@@ -65,16 +116,12 @@ export async function calculateFolderCrossover(sql, folderId, options = {}) {
     throw err;
   }
 
-  // Upfront strict query & window validation (rejects retired 5d/7d/10d/15d/30d with HTTP 400)
   const queryOpts = parseCrossoverQueryOptions(searchParams || options);
-
   const key = buildFolderCacheKey(fid, parsedWid);
   const viewKey = `${key}:v10:${queryOpts.cacheSuffix}`;
   let effectiveRefresh = Boolean(refresh);
   let cooldownServed = false;
 
-  // [INVARIANT: FOLDER-FORCE-REFRESH-COOLDOWN]
-  // 15-second per-folder in-memory cooldown on forced ?refresh=true requests
   if (effectiveRefresh && folderForceRefreshCooldown.has(key)) {
     effectiveRefresh = false;
     cooldownServed = true;
@@ -85,25 +132,38 @@ export async function calculateFolderCrossover(sql, folderId, options = {}) {
     if (cachedView && cachedView._crossover_schema_v === CROSSOVER_SCHEMA_VERSION) {
       return cooldownServed ? { ...cachedView, cooldown_cached: true } : cachedView;
     }
-    const cachedBase = crossoverCache.get(key);
-    if (cachedBase && cachedBase._crossover_schema_v === CROSSOVER_SCHEMA_VERSION) {
-      const sliced = sliceFolderCrossoverResponse(cachedBase, queryOpts);
-      if (cachedBase.degraded !== true) {
-        crossoverViewCache.set(viewKey, sliced, { ttlMs: CROSSOVER_TTL_MS });
-      }
-      return cooldownServed ? { ...sliced, cooldown_cached: true } : sliced;
-    }
-  }
-
-  if (effectiveRefresh) {
+  } else {
     folderForceRefreshCooldown.set(key, Date.now());
   }
 
-  let baseSnapshot;
+  let sliced;
   try {
-    baseSnapshot = await crossoverCache.getOrFetch(
-      key,
-      async () => await _executeFolderCrossover(sql, fid, parsedWid),
+    sliced = await crossoverViewCache.getOrFetch(
+      viewKey,
+      async () => {
+        const meta = await crossoverCache.getOrFetch(
+          key,
+          async () => await _loadFolderCrossoverMeta(sql, fid, parsedWid),
+          {
+            ttlMs: CROSSOVER_TTL_MS,
+            forceRefresh: effectiveRefresh,
+            shouldCache: (val) => Boolean(val && val._meta_schema_v === CROSSOVER_SCHEMA_VERSION)
+          }
+        );
+        if (meta.isEmpty) {
+          return sliceFolderCrossoverResponse(meta.emptySnapshot, queryOpts);
+        }
+        if (!effectiveRefresh && meta._unpaginatedBase && meta._unpaginatedBase._crossover_schema_v === CROSSOVER_SCHEMA_VERSION) {
+          return sliceFolderCrossoverResponse(meta._unpaginatedBase, queryOpts);
+        }
+        const pageSnapshot = await _executeFolderCrossoverPage(sql, fid, parsedWid, meta, queryOpts);
+        if (pageSnapshot?.degraded === true) {
+          crossoverCache.delete(key);
+        } else if (pageSnapshot && pageSnapshot._sql_paginated !== true && pageSnapshot._crossover_schema_v === CROSSOVER_SCHEMA_VERSION) {
+          meta._unpaginatedBase = pageSnapshot;
+        }
+        return sliceFolderCrossoverResponse(pageSnapshot, queryOpts);
+      },
       {
         ttlMs: CROSSOVER_TTL_MS,
         forceRefresh: effectiveRefresh,
@@ -111,21 +171,14 @@ export async function calculateFolderCrossover(sql, folderId, options = {}) {
       }
     );
   } catch (err) {
-    if (effectiveRefresh) {
-      folderForceRefreshCooldown.delete(key);
-    }
+    if (effectiveRefresh) folderForceRefreshCooldown.delete(key);
     throw err;
   }
 
-  const sliced = sliceFolderCrossoverResponse(baseSnapshot, queryOpts);
-  if (baseSnapshot && baseSnapshot.degraded !== true) {
-    crossoverViewCache.set(viewKey, sliced, { ttlMs: CROSSOVER_TTL_MS });
-  }
   return cooldownServed ? { ...sliced, cooldown_cached: true } : sliced;
 }
 
-async function _executeFolderCrossover(sql, fid, wid) {
-  // 1. Fetch Folder & Member Keywords (strictly scoped to caller's workspace)
+async function _loadFolderCrossoverMeta(sql, fid, wid) {
   const [folder] = await sql`
     SELECT
       kf.*,
@@ -148,14 +201,9 @@ async function _executeFolderCrossover(sql, fid, wid) {
   const [folderKeywords, auxCounts] = await Promise.all([
     sql`
       SELECT
-        tk.id,
-        tk.keyword,
-        tk.category,
+        tk.id, tk.keyword, tk.category,
         COALESCE(i.serp_top_n, kf_kw.serp_top_n, ws_kw.default_serp_top_n, 25)::int AS target_pin_count,
-        wk.top_pin_id,
-        wk.top_pin_title,
-        wk.top_pin_image,
-        wk.last_crawled_at,
+        wk.top_pin_id, wk.top_pin_title, wk.top_pin_image, wk.last_crawled_at,
         COALESCE(wk.metadata, tk.metadata, '{}'::jsonb) AS metadata
       FROM keyword_folder_items i
       JOIN keyword_folders kf_kw ON kf_kw.id = i.folder_id
@@ -196,59 +244,54 @@ async function _executeFolderCrossover(sql, fid, wid) {
     activeTrackedPinsCount = Number(cntRow?.cnt || 0);
   }
 
-  if (totalKeywords === 0 && activeTrackedPinsCount === 0) {
-    return {
-      _crossover_schema_v: CROSSOVER_SCHEMA_VERSION,
-      folder: {
-        ...folderWithHeader,
-        domain_count: 0,
-        discovered_creator_count: auxCounts.creator_count,
-        unique_pins_count: 0,
-        total_unique_pins: 0,
-        pin_count: 0
-      },
-      summary: {
-        total_keywords: 0,
-        total_unique_pins: 0,
-        unique_creative_pins_count: 0,
-        active_pins_count: 0,
-        active_serp_slots_count: 0,
-        vault_pins_count: 0,
-        tracked_only_pins_count: 0,
-        super_pins_count: 0,
-        newborn_pins_count: 0,
-        related_pins_count: 0,
-        tracked_pins_count: 0,
-        vacuum_pins_count: 0,
-        breakout_baby_domains_count: 0,
-        rockets_count: 0,
-        surging_24h_count: 0,
-        universal_tags_count: 0,
-        monopoly_domain_count: 0,
-        monopoly_creator_count: 0,
-        pin_graph_seeds_count: auxCounts.pin_graph_seeds_count,
-        avg_daily_velocity: null,
-        scope_counts: {
-          all: 0, active_only: 0, vault_only: 0, tracked_only: 0,
-          super_only: 0, newborn_only: 0, related_only: 0
-        },
-        competitor_audience_gains: { '24h': 0, '3d': null, 'all': 0, matched_creators_count: 0, matched_3d_creators_count: 0 },
-        multi_window_gains: {
-          '24h': { saves: null, repins: null, saves_coverage: 0, repins_coverage: 0 },
-          '3d': { saves: null, repins: null, saves_coverage: 0, repins_coverage: 0 },
-          'all': { saves: 0, repins: 0, saves_coverage: 0, repins_coverage: 0 }
-        }
-      },
-      all_pins: [],
-      has_super_pins: false,
-      top_creators: []
-    };
+  const isEmpty = totalKeywords === 0 && activeTrackedPinsCount === 0;
+  return {
+    _meta_schema_v: CROSSOVER_SCHEMA_VERSION,
+    folderWithHeader,
+    safeKeywords,
+    totalKeywords,
+    auxCounts,
+    isEmpty,
+    emptySnapshot: isEmpty ? buildEmptyCrossoverSnapshot(folderWithHeader, auxCounts) : null
+  };
+}
+
+async function _executeFolderCrossoverPage(sql, fid, wid, meta, queryOpts) {
+  const { folderWithHeader, safeKeywords, totalKeywords, auxCounts } = meta;
+  let repinWindowDegraded = false;
+  let rawRows = await queryAggregatedFolderPins(sql, fid, wid, {
+    includeRelated: true,
+    queryOpts,
+    totalKeywords
+  });
+  if (!Array.isArray(rawRows)) rawRows = [];
+
+  const sqlPaginated = rawRows.length > 0 && rawRows[0]?._sql_paginated === true;
+  let sqlSummary = sqlPaginated && rawRows[0]?._sql_summary && typeof rawRows[0]._sql_summary === 'object'
+    ? rawRows[0]._sql_summary
+    : null;
+  let sqlFilteredTotal = sqlPaginated && rawRows[0]?._filtered_total != null
+    ? Number(rawRows[0]._filtered_total)
+    : null;
+  let pinRows = sqlPaginated ? rawRows.filter((r) => r && r.pin_id != null) : rawRows;
+
+  // Clamp out-of-range explicit page back to last valid page cleanly
+  if (sqlPaginated && pinRows.length === 0 && sqlFilteredTotal > 0 && queryOpts.page > 1) {
+    const clampedPage = Math.max(1, Math.ceil(sqlFilteredTotal / queryOpts.pageSize));
+    if (clampedPage !== queryOpts.page) {
+      const retryRows = await queryAggregatedFolderPins(sql, fid, wid, {
+        includeRelated: true,
+        queryOpts: { ...queryOpts, page: clampedPage },
+        totalKeywords
+      });
+      if (Array.isArray(retryRows) && retryRows.length > 0) {
+        sqlSummary = retryRows[0]?._sql_summary || sqlSummary;
+        sqlFilteredTotal = retryRows[0]?._filtered_total != null ? Number(retryRows[0]._filtered_total) : sqlFilteredTotal;
+        pinRows = retryRows.filter((r) => r && r.pin_id != null);
+      }
+    }
   }
 
-  // 2. Execute 5-surface union ONCE in queryAggregatedFolderPins, then reuse resolved pins for window metrics
-  let repinWindowDegraded = false;
-  let pinRows = await queryAggregatedFolderPins(sql, fid, wid, { includeRelated: true });
-  if (!pinRows) pinRows = [];
   let repinWindowRows = pinRows.length > 0
     ? await queryAnchoredPinWindowMetrics(sql, fid, wid, { includeRelated: true, precomputedPins: pinRows }).catch((err) => {
         if (isPgProgrammingError(err)) throw err;
@@ -257,7 +300,6 @@ async function _executeFolderCrossover(sql, fid, wid) {
         return [];
       })
     : [];
-
   if (!repinWindowRows) repinWindowRows = [];
 
   const matrix = await buildFolderCrossoverMatrix({
@@ -270,7 +312,10 @@ async function _executeFolderCrossover(sql, fid, wid) {
     repinWindowRows,
     repinWindowDegraded,
     workspaceId: wid,
-    pinGraphSeedsCount: auxCounts.pin_graph_seeds_count
+    pinGraphSeedsCount: auxCounts.pin_graph_seeds_count,
+    sqlPaginated,
+    sqlSummary,
+    sqlFilteredTotal
   });
   if (repinWindowDegraded && matrix && typeof matrix === 'object') {
     matrix.degraded = true;

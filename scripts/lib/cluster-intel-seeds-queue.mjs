@@ -8,7 +8,7 @@
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
-import { toPositiveIntOrNull } from './fleet-matrix.mjs';
+import { toPositiveIntOrNull, clampInt } from './fleet-matrix.mjs';
 import {
   mergePinGraphCrawlDepth,
   fetchDueOwnedClusterSeeds,
@@ -17,6 +17,9 @@ import {
   markCampaignPinGraphSeedStatus
 } from './cluster-intel-campaign.mjs';
 import { fetchDueWatchlistPinSeeds } from './cluster-intel-staging.mjs';
+
+const DEFAULT_SEED_QUEUE_LIMIT = 5000;
+const MAX_SEED_QUEUE_LIMIT = 10000;
 
 export async function markSeedLinkFailed(dbSql, link) {
   try {
@@ -32,10 +35,15 @@ export async function markSeedLinkFailed(dbSql, link) {
 export async function resolveSeedsQueue({
   sql, sqlWithRetry, crawlMode, workspaceFilterId, folderFilterId,
   rawIdsAll, shardIdx, shardTot, buildTargetPinSeeds,
-  applySeedSharding = true, runStartedAt = null, includeRecentlyCrawled = false
+  applySeedSharding = true, runStartedAt = null, includeRecentlyCrawled = false,
+  queueLimit = null
 }) {
   const effectiveShardTot = (shardTot !== null && !Number.isNaN(shardTot) && shardTot > 0) ? shardTot : 20;
   const effShardIdx = applySeedSharding ? shardIdx : null;
+  const effectiveQueueLimit = clampInt(
+    queueLimit ?? process.env.RELATED_SEED_QUEUE_LIMIT,
+    DEFAULT_SEED_QUEUE_LIMIT, 1, MAX_SEED_QUEUE_LIMIT
+  );
 
   let rawIds = rawIdsAll;
   if (rawIdsAll.length > 0 && effShardIdx !== null) {
@@ -62,7 +70,7 @@ export async function resolveSeedsQueue({
       ? []
       : await fetchQueuedCampaignPinGraphSeeds(sql, {
           pinIds: cleanRawIds, workspaceId: workspaceFilterId, folderId: folderFilterId,
-          includeAllStatuses: true, limit: Math.min(500, Math.max(20, cleanRawIds.length * 5))
+          includeAllStatuses: true, limit: Math.min(MAX_SEED_QUEUE_LIMIT, Math.max(effectiveQueueLimit, cleanRawIds.length * 5))
         });
     const campaignLinksByPin = new Map();
     for (const cs of matchedCampaignSeeds) {
@@ -79,7 +87,7 @@ export async function resolveSeedsQueue({
 
   if (crawlMode === 'watchlist_pins') {
     const seeds = await sqlWithRetry(() => fetchDueWatchlistPinSeeds(sql, {
-      workspaceId: workspaceFilterId, shardIdx: effShardIdx, shardTotal: effectiveShardTot, limit: 200
+      workspaceId: workspaceFilterId, shardIdx: effShardIdx, shardTotal: effectiveShardTot, limit: effectiveQueueLimit
     }));
     return { seeds, emptyForShard: effShardIdx !== null && seeds.length === 0, effectiveShardTot };
   }
@@ -87,10 +95,10 @@ export async function resolveSeedsQueue({
   let seedsToProcess = [];
   if (workspaceFilterId === null && folderFilterId === null) {
     seedsToProcess = await sqlWithRetry(() => fetchDueOwnedClusterSeeds(sql, {
-      shardIdx: effShardIdx, shardTotal: effectiveShardTot, limit: 200
+      shardIdx: effShardIdx, shardTotal: effectiveShardTot, limit: effectiveQueueLimit
     }));
     if (includeRecentlyCrawled && runStartedAt) {
-      const recent = await sqlWithRetry(() => fetchRecentlyCrawledOwnedSeeds(sql, { runStartedAt, limit: 200 }));
+      const recent = await sqlWithRetry(() => fetchRecentlyCrawledOwnedSeeds(sql, { runStartedAt, limit: effectiveQueueLimit }));
       const seen = new Set(seedsToProcess.map((s) => String(s.pin_id)));
       for (const r of recent) {
         if (r?.pin_id && !seen.has(String(r.pin_id))) {
@@ -103,7 +111,7 @@ export async function resolveSeedsQueue({
 
   const campaignSeeds = await fetchQueuedCampaignPinGraphSeeds(sql, {
     shardIdx: effShardIdx, shardTotal: effectiveShardTot,
-    workspaceId: workspaceFilterId, folderId: folderFilterId, limit: 200
+    workspaceId: workspaceFilterId, folderId: folderFilterId, limit: effectiveQueueLimit
   });
   if (campaignSeeds.length > 0) {
     const validCampaignSeeds = campaignSeeds.filter((cs) => /^\d{10,30}$/.test(String(cs.pin_id || '').trim()));
