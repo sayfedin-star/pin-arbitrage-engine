@@ -115,6 +115,9 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
   const cpgsScopeSql = isSingle
     ? sql`s.folder_id = ${fid} AND s.workspace_id = ${wid}`
     : (hasFolderIds ? sql`s.folder_id = ANY(${folderIds}::int[]) AND s.workspace_id = ${wid}` : sql`s.workspace_id = ${wid}`);
+  const ctpScopeSql = isSingle
+    ? sql`ct.folder_id = ${fid} AND ct.workspace_id = ${wid}`
+    : (hasFolderIds ? sql`ct.folder_id = ANY(${folderIds}::int[]) AND ct.workspace_id = ${wid}` : sql`ct.workspace_id = ${wid}`);
 
   return sql`
     folder_pin_sources AS (
@@ -186,6 +189,14 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
         JOIN cluster_seeds cs ON cs.pin_id = fp.pin_id AND cs.last_crawled_at IS NOT NULL
         WHERE fp.has_non_related = TRUE
           AND fp.pin_id <> ''
+        UNION ALL
+        SELECT ct.folder_id, ct.pin_id AS seed_pin_id
+        FROM campaign_tracked_pins ct
+        JOIN scoped_folders sf ON sf.id = ct.folder_id
+        JOIN cluster_seeds cs ON cs.pin_id = ct.pin_id AND cs.last_crawled_at IS NOT NULL
+        WHERE ${ctpScopeSql}
+          AND ct.is_active = TRUE
+          AND ct.pin_id <> ''
       ) u
       GROUP BY u.folder_id
     ),
