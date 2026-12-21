@@ -104,12 +104,12 @@ async function proveCampaignTaxonomyHeaderRoomParity(sql) {
     // Total unique slugs for folderNoRel (kw1 only, include_related=false, pActive+pTomb only, no direct expansions):
     //   'pr29-protein-bowl', 'chicken-bowl', 'macro-friendly', 'tombstone-tag' = 4!
     await tx`
-      INSERT INTO public.universal_master_pins (pin_id, title, save_count, is_hydrated, pin_status, visual_annotations)
+      INSERT INTO public.universal_master_pins (pin_id, title, save_count, is_hydrated, is_linkless, pin_status, deleted_at, visual_annotations, metadata)
       VALUES
-        (${pActive}, 'Active Pin', 250, TRUE, 'live', ${jsonbParam(tx, ['pr29 protein bowl', 'x', { label: 'Chicken Bowl' }, { term: 'Macro Friendly' }])}),
-        (${pTomb}, 'Tombstone Pin', 120, TRUE, 'archived_404', ${jsonbParam(tx, [{ name: 'Tombstone Tag' }])}),
-        (${pTrackedOnly}, 'Tracked Only Pin', 90, TRUE, 'live', ${jsonbParam(tx, ['Tracked Only Tag'])}),
-        (${pRelated}, 'Related Graph Pin', 300, TRUE, 'live', ${jsonbParam(tx, ['Related Tag'])});
+        (${pActive}, 'Active Pin', 250, TRUE, TRUE, 'live', NULL, ${jsonbParam(tx, ['pr29 protein bowl', 'x', { label: 'Chicken Bowl' }, { term: 'Macro Friendly' }])}, '{}'::jsonb),
+        (${pTomb}, 'Tombstone Pin', 120, TRUE, TRUE, 'archived_404', NOW(), ${jsonbParam(tx, [{ name: 'Tombstone Tag' }])}, ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })}),
+        (${pTrackedOnly}, 'Tracked Only Pin', 90, TRUE, TRUE, 'live', NULL, ${jsonbParam(tx, ['Tracked Only Tag'])}, '{}'::jsonb),
+        (${pRelated}, 'Related Graph Pin', 300, TRUE, TRUE, 'live', NULL, ${jsonbParam(tx, ['Related Tag'])}, '{}'::jsonb);
     `;
 
     await tx`
@@ -143,7 +143,7 @@ async function proveCampaignTaxonomyHeaderRoomParity(sql) {
       INSERT INTO public.keyword_expansions (
         workspace_id, folder_id, seed_keyword_id, seed_term, expanded_term, display_label, source_type, country, routing_status
       ) VALUES
-        (${wid}, ${fid}, ${kw1Id}, 'pr29 protein bowl', 'direct folder pivot', 'Direct Folder Pivot', 'serp_capsule', 'US', 'suggested'),
+        (${wid}, ${fid}, NULL, 'pr29 protein bowl', 'direct folder pivot', 'Direct Folder Pivot', 'serp_capsule', 'US', 'suggested'),
         (${wid}, NULL, ${kw2Id}, 'pr29 meal prep', 'seed linked pivot', 'Seed Linked Pivot', 'typeahead', 'US', 'suggested'),
         (${wid}, ${fid}, ${kw1Id}, 'pr29 protein bowl', 'dismissed pivot', 'Dismissed Pivot', 'serp_capsule', 'US', 'dismissed')
       RETURNING id, expanded_term;
@@ -274,7 +274,9 @@ async function proveNewbornMetadataHygieneAndPostMigrationCleanup(sql) {
     // 4. Seed synced folder_summary_stats row + keep childPid2 polluted -> runPostMigrationDataHygiene cleans & bumps once, then no-ops!
     await tx`
       INSERT INTO public.folder_summary_stats (workspace_id, folder_id, taxonomy_terms_count, dirty_version, synced_version)
-      VALUES (${wid}, ${fid}, 1, 10, 10);
+      VALUES (${wid}, ${fid}, 1, 10, 10)
+      ON CONFLICT (workspace_id, folder_id) DO UPDATE SET
+        taxonomy_terms_count = 1, dirty_version = 10, synced_version = 10;
     `;
     const pass1 = await runPostMigrationDataHygiene(tx);
     assert.ok(pass1.strippedWnpRows >= 1, 'Pass 1 hygiene must strip legacy polluted wnp row');
