@@ -17,6 +17,7 @@ import { createFastifyApp } from '../../src/server.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES_DIR = path.resolve(__dirname, '..', 'fixtures');
 const MIGRATIONS_DIR = path.resolve(__dirname, '..', '..', 'scripts', 'migrations');
+const WORKFLOWS_DIR = path.resolve(__dirname, '..', '..', '.github', 'workflows');
 
 export const OID_3802_SYM = Symbol.for('pae.mock.oid3802');
 
@@ -51,6 +52,12 @@ export async function loadMigrationBytes(filename) {
   const base = path.basename(String(filename || ''));
   if (!base || base !== filename || !base.endsWith('.sql')) throw new Error(`Invalid migration filename: ${filename}`);
   return await readFile(path.join(MIGRATIONS_DIR, base));
+}
+
+export async function loadWorkflowText(filename) {
+  const base = path.basename(String(filename || ''));
+  if (!base || base !== filename || !/\.ya?ml$/i.test(base)) throw new Error(`Invalid workflow filename: ${filename}`);
+  return await readFile(path.join(WORKFLOWS_DIR, base), 'utf8');
 }
 
 export async function readTempFileText(absTempPath) {

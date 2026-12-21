@@ -91,7 +91,8 @@ export function buildCampaignPinMembershipUnionSql(sql, {
   skipNewborn = false,
   skipTracked = false,
   skipRelatedSeeds = false,
-  skipDismissed = false
+  skipDismissed = false,
+  skipKwResolution = false
 } = {}) {
   const cleanWid = parsePositiveWorkspaceId(wid) || DEFAULT_WORKSPACE_ID;
   const cleanFid = fid !== null && fid !== undefined ? Number(fid) : null;
@@ -106,6 +107,7 @@ export function buildCampaignPinMembershipUnionSql(sql, {
   const allowTracked = includeTrackedSearch !== false;
 
   return buildSqlOrFrag(sql, (t, raw) => {
+    const omitKw = skipKwResolution === true;
     const kfiFolderCond = useScopedCte ? t`kfi.workspace_id = ${cleanWid}` : t`kfi.folder_id = ${cleanFid} AND kfi.workspace_id = ${cleanWid}`;
     const ctpFolderCond = useScopedCte ? t`ctp.workspace_id = ${cleanWid}` : t`ctp.folder_id = ${cleanFid} AND ctp.workspace_id = ${cleanWid}`;
     const cpgsFolderCond = useScopedCte ? t`cpgs.workspace_id = ${cleanWid}` : t`cpgs.folder_id = ${cleanFid} AND cpgs.workspace_id = ${cleanWid}`;
@@ -145,7 +147,7 @@ export function buildCampaignPinMembershipUnionSql(sql, {
     if (eff === 'all' || eff === 'active_serp') {
       baseParts.push(t`
         SELECT kfi.folder_id, ksp.pin_id, 'active_serp'::text AS surface_name, ksp.first_seen_at AS anchor_ts,
-               kfi.keyword_id AS kw_id,
+               ${omitKw ? t`NULL::int` : t`kfi.keyword_id`} AS kw_id,
                NULLIF(ksp.rank_position, 0) AS active_rank_position,
                NULLIF(ksp.guest_rank_position, 0) AS active_guest_rank_position,
                NULL::int AS displaced_rank,
@@ -166,7 +168,7 @@ export function buildCampaignPinMembershipUnionSql(sql, {
     if (eff === 'all' || eff === 'displaced_vault') {
       baseParts.push(t`
         SELECT kfi.folder_id, ksp.pin_id, 'displaced_vault'::text AS surface_name, ksp.first_seen_at AS anchor_ts,
-               kfi.keyword_id AS kw_id,
+               ${omitKw ? t`NULL::int` : t`kfi.keyword_id`} AS kw_id,
                NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position,
                NULLIF(ksp.last_known_rank, 0) AS displaced_rank,
                NULLIF(ksp.last_known_guest_rank, 0) AS displaced_guest_rank,
@@ -186,7 +188,7 @@ export function buildCampaignPinMembershipUnionSql(sql, {
       if (!skipNewborn) {
         baseParts.push(t`
           SELECT nb.folder_id, nb.pin_id, 'newborn'::text AS surface_name, nb.first_seen_at AS anchor_ts,
-                 COALESCE(nb.source_keyword_id, ${kwByQuerySql(raw('nb.seed_query'), raw('nb.folder_id'))}) AS kw_id,
+                 ${omitKw ? t`NULL::int` : t`COALESCE(nb.source_keyword_id, ${kwByQuerySql(raw('nb.seed_query'), raw('nb.folder_id'))})`} AS kw_id,
                  ${NULL_RANK_COLS_SQL(t)},
                  'newborn'::text AS source_type, NULL::text AS source_ref,
                  COALESCE(NULLIF(BTRIM(nb.seed_query), ''), NULLIF(BTRIM(nb.metadata->>'root_seed_query'), ''), NULLIF(BTRIM(nb.crossover_blueprint->>'primary_keyword'), '')) AS seed_query
@@ -196,7 +198,7 @@ export function buildCampaignPinMembershipUnionSql(sql, {
       if (!skipTracked) {
         baseParts.push(t`
           SELECT ctp.folder_id, ctp.pin_id, 'newborn'::text AS surface_name, ctp.added_at AS anchor_ts,
-                 ${kwByQuerySql(raw('ctp.seed_query'), useScopedCte ? raw('ctp.folder_id') : fidExpr)} AS kw_id,
+                 ${omitKw ? t`NULL::int` : kwByQuerySql(raw('ctp.seed_query'), useScopedCte ? raw('ctp.folder_id') : fidExpr)} AS kw_id,
                  ${NULL_RANK_COLS_SQL(t)},
                  ctp.source_type, NULLIF(BTRIM(ctp.source_ref), '') AS source_ref, NULLIF(BTRIM(ctp.seed_query), '') AS seed_query
           FROM campaign_tracked_pins ctp
@@ -213,7 +215,7 @@ export function buildCampaignPinMembershipUnionSql(sql, {
       const sourcePred = eff === 'tracked' ? t`` : t` AND ctp.source_type = 'search'`;
       baseParts.push(t`
         SELECT ctp.folder_id, ctp.pin_id, 'tracked'::text AS surface_name, ctp.added_at AS anchor_ts,
-               ${kwByQuerySql(raw('ctp.seed_query'), useScopedCte ? raw('ctp.folder_id') : fidExpr)} AS kw_id,
+               ${omitKw ? t`NULL::int` : kwByQuerySql(raw('ctp.seed_query'), useScopedCte ? raw('ctp.folder_id') : fidExpr)} AS kw_id,
                ${NULL_RANK_COLS_SQL(t)},
                ctp.source_type, NULLIF(BTRIM(ctp.source_ref), '') AS source_ref, NULLIF(BTRIM(ctp.seed_query), '') AS seed_query
         FROM campaign_tracked_pins ctp
@@ -227,11 +229,11 @@ export function buildCampaignPinMembershipUnionSql(sql, {
     const trackedRelatedPart = (!skipTracked && allowRelated && (eff === 'all' || eff === 'related'))
       ? t`
           SELECT ctp.folder_id, ctp.pin_id, 'related'::text AS surface_name, ctp.added_at AS anchor_ts,
-                 COALESCE(${kwByQuerySql(raw('ctp.seed_query'), useScopedCte ? raw('ctp.folder_id') : fidExpr)}, (
+                 ${omitKw ? t`NULL::int` : t`COALESCE(${kwByQuerySql(raw('ctp.seed_query'), useScopedCte ? raw('ctp.folder_id') : fidExpr)}, (
                    SELECT kfi_rs.keyword_id FROM keyword_folder_items kfi_rs
                    JOIN keyword_serp_positions ksp_rs ON ksp_rs.workspace_id = ${cleanWid} AND ksp_rs.keyword_id = kfi_rs.keyword_id AND ksp_rs.pin_id = ctp.source_ref
                    WHERE kfi_rs.folder_id = ctp.folder_id AND kfi_rs.workspace_id = ${cleanWid} AND ctp.source_ref <> '' LIMIT 1
-                 )) AS kw_id,
+                 ))`} AS kw_id,
                  ${NULL_RANK_COLS_SQL(t)},
                  ctp.source_type, NULLIF(BTRIM(ctp.source_ref), '') AS source_ref, NULLIF(BTRIM(ctp.seed_query), '') AS seed_query
           FROM campaign_tracked_pins ctp
@@ -249,15 +251,7 @@ export function buildCampaignPinMembershipUnionSql(sql, {
     const reuseBaseForCampSeeds = Boolean(eff === 'all' && allowRelated && !skipRelatedSeeds && allowTracked && baseParts.length > 0);
 
     if (allowRelated && !skipRelatedSeeds && (eff === 'all' || eff === 'related')) {
-      relatedParts.push(t`
-        SELECT cpgs.folder_id, cgn.candidate_pin_id AS pin_id, 'related'::text AS surface_name,
-               GREATEST(cpgs.created_at, COALESCE(cpgs.last_crawled_at, cpgs.created_at), COALESCE(cgn.extracted_at, cpgs.created_at)) AS anchor_ts,
-               seed_kw.kw_id,
-               ${NULL_RANK_COLS_SQL(t)},
-               'related'::text AS source_type, cpgs.seed_pin_id AS source_ref, NULL::text AS seed_query
-        FROM campaign_pin_graph_seeds cpgs
-        ${sfJoinCpgs}
-        JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cpgs.seed_pin_id
+      const seedKwLateralSql = omitKw ? t`` : t`
         LEFT JOIN LATERAL (
           SELECT kfi_sk.keyword_id AS kw_id
           FROM keyword_folder_items kfi_sk
@@ -271,50 +265,58 @@ export function buildCampaignPinMembershipUnionSql(sql, {
             AND wnp_sk.stage <> 'discarded' AND wnp_sk.source_keyword_id IS NOT NULL
             AND EXISTS (SELECT 1 FROM keyword_folder_items kfi_wk WHERE kfi_wk.folder_id = cpgs.folder_id AND kfi_wk.workspace_id = ${cleanWid} AND kfi_wk.keyword_id = wnp_sk.source_keyword_id)
           LIMIT 1
-        ) seed_kw ON TRUE
+        ) seed_kw ON TRUE`;
+      relatedParts.push(t`
+        SELECT cpgs.folder_id, cgn.candidate_pin_id AS pin_id, 'related'::text AS surface_name,
+               GREATEST(cpgs.created_at, COALESCE(cpgs.last_crawled_at, cpgs.created_at), COALESCE(cgn.extracted_at, cpgs.created_at)) AS anchor_ts,
+               ${omitKw ? t`NULL::int AS kw_id` : t`seed_kw.kw_id`},
+               ${NULL_RANK_COLS_SQL(t)},
+               'related'::text AS source_type, cpgs.seed_pin_id AS source_ref, NULL::text AS seed_query
+        FROM campaign_pin_graph_seeds cpgs
+        ${sfJoinCpgs}
+        JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cpgs.seed_pin_id${seedKwLateralSql}
         WHERE ${cpgsFolderCond}
           AND (cpgs.status = 'crawled' OR EXISTS (SELECT 1 FROM cluster_seeds cs_c WHERE cs_c.pin_id = cpgs.seed_pin_id AND cs_c.last_crawled_at IS NOT NULL))${notDismissedCond(raw('cpgs.folder_id'), raw('cgn.candidate_pin_id'))}
       `);
 
       if (reuseBaseForCampSeeds) {
+        const baseSeedsSubSql = omitKw
+          ? t`SELECT b.folder_id, b.pin_id AS seed_pin_id, NULL::int AS kw_id, MIN(b.anchor_ts) AS seed_anchor_ts FROM _base_scope b GROUP BY b.folder_id, b.pin_id`
+          : t`SELECT b.folder_id, b.pin_id AS seed_pin_id, b.kw_id, MIN(b.anchor_ts) AS seed_anchor_ts FROM _base_scope b GROUP BY b.folder_id, b.pin_id, b.kw_id`;
         relatedParts.push(t`
           SELECT camp_seeds.folder_id, cgn.candidate_pin_id AS pin_id, 'related'::text AS surface_name,
                  GREATEST(camp_seeds.seed_anchor_ts, COALESCE(cgn.extracted_at, camp_seeds.seed_anchor_ts)) AS anchor_ts,
                  camp_seeds.kw_id,
                  ${NULL_RANK_COLS_SQL(t)},
                  'related'::text AS source_type, camp_seeds.seed_pin_id AS source_ref, NULL::text AS seed_query
-          FROM (
-            SELECT b.folder_id, b.pin_id AS seed_pin_id, b.kw_id, MIN(b.anchor_ts) AS seed_anchor_ts
-            FROM _base_scope b
-            GROUP BY b.folder_id, b.pin_id, b.kw_id
-          ) camp_seeds
+          FROM (${baseSeedsSubSql}) camp_seeds
           JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = camp_seeds.seed_pin_id
           WHERE EXISTS (SELECT 1 FROM cluster_seeds cs WHERE cs.pin_id = cgn.seed_pin_id AND cs.last_crawled_at IS NOT NULL)${notDismissedCond(raw('camp_seeds.folder_id'), raw('cgn.candidate_pin_id'))}
         `);
       } else {
         const campSeedBranches = [t`
-          SELECT kfi_r.folder_id, ksp_r.pin_id AS seed_pin_id, kfi_r.keyword_id AS kw_id, MIN(ksp_r.first_seen_at) AS seed_anchor_ts
+          SELECT kfi_r.folder_id, ksp_r.pin_id AS seed_pin_id, ${omitKw ? t`NULL::int` : t`kfi_r.keyword_id`} AS kw_id, MIN(ksp_r.first_seen_at) AS seed_anchor_ts
           FROM keyword_folder_items kfi_r
           ${useScopedCte ? t`JOIN ${raw(sfCte)} sf ON sf.id = kfi_r.folder_id` : t``}
           JOIN keyword_serp_positions ksp_r ON ksp_r.workspace_id = ${cleanWid} AND ksp_r.keyword_id = kfi_r.keyword_id
           WHERE ${useScopedCte ? t`kfi_r.workspace_id = ${cleanWid}` : t`kfi_r.folder_id = ${cleanFid} AND kfi_r.workspace_id = ${cleanWid}`}${skipIgnoredPins ? t`` : t`
             AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_r WHERE kip_r.workspace_id = ${cleanWid} AND kip_r.keyword_id = ksp_r.keyword_id AND kip_r.pin_id = ksp_r.pin_id)`}
-          GROUP BY kfi_r.folder_id, ksp_r.pin_id, kfi_r.keyword_id
+          GROUP BY ${omitKw ? t`kfi_r.folder_id, ksp_r.pin_id` : t`kfi_r.folder_id, ksp_r.pin_id, kfi_r.keyword_id`}
         `];
         if (!skipNewborn) {
           campSeedBranches.push(t`
-            SELECT nb.folder_id, nb.pin_id AS seed_pin_id, COALESCE(nb.source_keyword_id, ${kwByQuerySql(raw('nb.seed_query'), raw('nb.folder_id'))}) AS kw_id, MIN(nb.first_seen_at) AS seed_anchor_ts
+            SELECT nb.folder_id, nb.pin_id AS seed_pin_id, ${omitKw ? t`NULL::int` : t`COALESCE(nb.source_keyword_id, ${kwByQuerySql(raw('nb.seed_query'), raw('nb.folder_id'))})`} AS kw_id, MIN(nb.first_seen_at) AS seed_anchor_ts
             FROM (${scopedNewbornUnion()}) nb
-            GROUP BY nb.folder_id, nb.pin_id, nb.source_keyword_id, nb.seed_query
+            GROUP BY ${omitKw ? t`nb.folder_id, nb.pin_id` : t`nb.folder_id, nb.pin_id, nb.source_keyword_id, nb.seed_query`}
           `);
         }
         if (!skipTracked) {
           campSeedBranches.push(t`
-            SELECT ctp_r.folder_id, ctp_r.pin_id AS seed_pin_id, ${kwByQuerySql(raw('ctp_r.seed_query'), useScopedCte ? raw('ctp_r.folder_id') : fidExpr)} AS kw_id, MIN(ctp_r.added_at) AS seed_anchor_ts
+            SELECT ctp_r.folder_id, ctp_r.pin_id AS seed_pin_id, ${omitKw ? t`NULL::int` : kwByQuerySql(raw('ctp_r.seed_query'), useScopedCte ? raw('ctp_r.folder_id') : fidExpr)} AS kw_id, MIN(ctp_r.added_at) AS seed_anchor_ts
             FROM campaign_tracked_pins ctp_r
             ${useScopedCte ? t`JOIN ${raw(sfCte)} sf ON sf.id = ctp_r.folder_id` : t``}
             WHERE ${useScopedCte ? t`ctp_r.workspace_id = ${cleanWid}` : t`ctp_r.folder_id = ${cleanFid} AND ctp_r.workspace_id = ${cleanWid}`} AND ctp_r.is_active = TRUE
-            GROUP BY ctp_r.folder_id, ctp_r.pin_id, ctp_r.seed_query
+            GROUP BY ${omitKw ? t`ctp_r.folder_id, ctp_r.pin_id` : t`ctp_r.folder_id, ctp_r.pin_id, ctp_r.seed_query`}
           `);
         }
         const campSeedsUnion = campSeedBranches.reduce((acc, b) => (acc ? t`${acc} UNION ${b}` : b), null);

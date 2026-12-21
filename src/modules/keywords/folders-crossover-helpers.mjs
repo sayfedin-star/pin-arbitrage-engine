@@ -117,6 +117,25 @@ export const STOPWORDS = new Set([
   'breakfast', 'friend', 'friends', 'family', 'kid', 'kids', 'crowd', 'potluck'
 ]);
 
+export function normTagText(raw) {
+  return String(raw || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/ {2,}/g, ' ').trim();
+}
+
+export function expandNormalizedTagVariants(raw) {
+  const s = normTagText(raw);
+  if (!s) return [];
+  const variants = [s];
+  const lem = normalizeTagLemma(s);
+  if (lem && lem !== s) variants.push(lem);
+  const stripped = s.split(' ').filter((w) => w.length >= 2 && !STOPWORDS.has(w)).join(' ');
+  if (stripped && stripped !== s) {
+    variants.push(stripped);
+    const strippedLem = normalizeTagLemma(stripped);
+    if (strippedLem && strippedLem !== stripped) variants.push(strippedLem);
+  }
+  return variants;
+}
+
 /**
  * Commercial Domain Sanitizer delegating to canonical `normalizeCleanDomain` SSOT.
  */

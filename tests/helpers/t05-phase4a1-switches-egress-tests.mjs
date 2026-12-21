@@ -281,7 +281,7 @@ export async function runPhase4A1SwitchesAndEgressTests() {
   assert.ok(fleetRes.matrixTasks.length > 0);
   assert.ok(fleetSql.calls.some((c) => /serp_crawl_enabled/i.test(c.sql)));
   assert.ok(fleetSql.calls.some((c) => /velocity_tracking_enabled/i.test(c.sql)));
-  const allSerpAssigned = fleetRes.matrixTasks.flatMap((t) => String(t.serp_keyword_ids || '').split(',').filter(Boolean));
+  const allSerpAssigned = fleetRes.phase1aMatrixTasks.flatMap((t) => String(t.serp_keyword_ids || '').split(',').filter(Boolean));
   assert.deepEqual(allSerpAssigned, ['101']);
   assert.deepEqual([fleetRes.matrixTasks[0].velocity_keyword_ids, fleetRes.matrixTasks[0].all_keyword_ids], ['101,202', '101,202']);
 

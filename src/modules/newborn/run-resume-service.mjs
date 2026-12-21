@@ -90,7 +90,7 @@ export async function resumePartialNewbornRun(sql, runId, {
   const claimRes = await runInTx(sql, async (tx) => {
     const rows = await tx`
       SELECT
-        id, workspace_id, folder_id, cluster_id, status, cancel_requested_at,
+        id, workspace_id, folder_id, cluster_id, run_type, status, cancel_requested_at,
         shards_total, shards_completed, shards_failed,
         progress_stage, progress_detail, progress_pct, completed_at, started_at, telemetry
       FROM newborn_runs
@@ -208,6 +208,7 @@ export async function resumePartialNewbornRun(sql, runId, {
     return {
       ok: true,
       rowWid,
+      runType: String(row.run_type || 'discovery').trim().toLowerCase(),
       clusterId: row.cluster_id ? Number(row.cluster_id) : null,
       pendingCount,
       currentAttempt,
@@ -237,7 +238,8 @@ export async function resumePartialNewbornRun(sql, runId, {
       run_id: String(rid),
       cluster_id: claimRes.clusterId ? String(claimRes.clusterId) : '',
       shards: '',
-      force: 'true'
+      force: 'true',
+      concurrency_scope: claimRes.runType === 'scheduled_rehunt' ? 'scheduled_rehunt' : 'manual'
     }
   });
 

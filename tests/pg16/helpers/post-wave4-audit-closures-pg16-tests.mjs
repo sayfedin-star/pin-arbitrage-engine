@@ -346,9 +346,9 @@ async function proveTrackCDAndEClosures(tx) {
   const remainingLinks = await tx`SELECT id FROM public.folder_competitor_items WHERE competitor_id IN (${cpApp.id}, ${cpFleet.id});`;
   assert.equal(remainingLinks.length, 0, 'Personal churn must unlink folder_competitor_items on both app & fleet paths');
 
-  // (E1) 43-table lock, zero auth_lease_* columns, parallel >1200 telemetry & Cookie Pool cooldown hygiene
+  // (E1) 44-table lock, zero auth_lease_* columns, parallel >1200 telemetry & Cookie Pool cooldown hygiene
   const [tblCnt] = await tx`SELECT COUNT(*)::int AS cnt FROM pg_tables WHERE schemaname = 'public';`;
-  assert.equal(Number(tblCnt.cnt), 43, 'Expected strictly 43 public base tables');
+  assert.equal(Number(tblCnt.cnt), 44, 'Expected strictly 44 public base tables');
   const leaseCols = await tx`
     SELECT column_name FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'workspace_settings' AND column_name LIKE 'auth_lease_%';

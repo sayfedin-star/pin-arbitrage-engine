@@ -29,7 +29,7 @@ import {
   runNotifyFanoutForTest
 } from '../.github/actions/notify-fanout/main.mjs';
 
-const EXPECTED_22_DB_JOBS = Object.freeze([
+const EXPECTED_23_DB_JOBS = Object.freeze([
   'crawler-pipeline.yml:consolidate',
   'crawler-pipeline.yml:crawl-fleet',
   'crawler-pipeline.yml:dispatch',
@@ -39,8 +39,9 @@ const EXPECTED_22_DB_JOBS = Object.freeze([
   'domain-intelligence.yml:plan-domains',
   'domain-intelligence.yml:rollup-and-notify',
   'keyword-intelligence-velocity.yml:consolidate',
-  'keyword-intelligence-velocity.yml:crawl-fleet',
   'keyword-intelligence-velocity.yml:dispatch',
+  'keyword-intelligence-velocity.yml:phase1a-serp',
+  'keyword-intelligence-velocity.yml:phase1b-velocity',
   'newborn-hunter.yml:consolidate',
   'newborn-hunter.yml:dispatch',
   'newborn-hunter.yml:hunter-fleet',
@@ -152,12 +153,18 @@ function makeBaseWorkflows() {
       '    timeout-minutes: 30',
       '    steps:',
       makeGoodBridgeStep(),
-      '  crawl-fleet:',
+      '  phase1a-serp:',
       '    steps:',
       makeGoodBridgeStep(),
       '      - name: Run Worker',
       '        env:',
       '          COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}',
+      '        run: node scripts/keyword-velocity-crawler.mjs',
+      '  phase1b-velocity:',
+      '    needs: [dispatch, phase1a-serp]',
+      '    steps:',
+      makeGoodBridgeStep(),
+      '      - name: Run Phase 1B Worker',
       '        run: node scripts/keyword-velocity-crawler.mjs',
       '  consolidate:',
       '    steps:',
@@ -214,13 +221,13 @@ function makeBaseWorkflows() {
   };
 }
 
-describe('104. Node 24 setup-db-bridge Action, 22-Job Workflow Hygiene & Subprocess E2E', () => {
-  it('1. verifies live repository Node 24 action, all 22 DB-connected jobs & bare-Node import closure (0 capsule AST imports)', () => {
+describe('104. Node 24 setup-db-bridge Action, 23-Job Workflow Hygiene & Subprocess E2E', () => {
+  it('1. verifies live repository Node 24 action, all 23 DB-connected jobs & bare-Node import closure (0 capsule AST imports)', () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
     assert.deepEqual([live.ok, live.workflowCount, live.errors.length], [true, 8, 0]);
-    assert.equal(live.dbJobCount, 22, 'All 22 DB-connected jobs across the 7 fleet workflows must be audited');
-    assert.equal(live.setupActionCount, 22, 'All 22 DB-connected jobs must invoke ./.github/actions/setup-db-bridge');
-    assert.deepEqual([...live.dbJobs].sort(), [...EXPECTED_22_DB_JOBS]);
+    assert.equal(live.dbJobCount, 23, 'All 23 DB-connected jobs across the 7 fleet workflows must be audited');
+    assert.equal(live.setupActionCount, 23, 'All 23 DB-connected jobs must invoke ./.github/actions/setup-db-bridge');
+    assert.deepEqual([...live.dbJobs].sort(), [...EXPECTED_23_DB_JOBS]);
     assert.equal(live.dbJobs.includes('creator-profile-metrics.yml:notify-cache'), false);
 
     // Bare-Node closure lock for .github/actions/{setup-db-bridge,notify-fanout}/*.mjs (0 third-party deps, 0 scripts/instabox/ imports)
@@ -342,14 +349,14 @@ describe('104. Node 24 setup-db-bridge Action, 22-Job Workflow Hygiene & Subproc
     }
 
     const parMsg = await captureErr({
-      'domain-intelligence.yml': "env:\n  PG_POOL_MAX: '3'\njobs:\n  enrich-domains:\n    strategy:\n      max-parallel: 5\n  rollup-and-notify:\n    steps:\n      - name: 5. Invalidate VPS Domains Cache\n        uses: ./.github/actions/notify-fanout\n        with:\n          app-public-url: https://bad.example\n          workspace-id: '2'\n",
+      'domain-intelligence.yml': "env:\n  PG_POOL_MAX: '2'\njobs:\n  enrich-domains:\n    strategy:\n      max-parallel: 5\n  rollup-and-notify:\n    steps:\n      - name: 5. Invalidate VPS Domains Cache\n        uses: ./.github/actions/notify-fanout\n        with:\n          app-public-url: https://bad.example\n          workspace-id: '2'\n",
       'creator-profile-metrics.yml': "env:\n  PG_POOL_MAX: '4'\njobs:\n  sync-metrics:\n    strategy:\n      max-parallel: 20\n  notify-cache:\n    runs-on: ubuntu-slim\n    steps:\n      - uses: ./.github/actions/setup-pae-node\n",
       'crawler-pipeline.yml': "jobs:\n  crawl-fleet:\n    strategy:\n      max-parallel: 20\n    steps:\n      - run: echo bun.lock\n",
       'related-pins-crawler.yml': "on:\n  workflow_dispatch:\njobs:\n  crawl-seeds:\n    strategy:\n      max-parallel: 20\n    steps:\n      - env:\n          MAX_PAGES: ${{ inputs.max_pages || '60' }}\n        run: node scripts/cluster-intelligence.mjs --job=crawl\n"
     }, goodAct);
     for (const expected of [
       'max-parallel: 20',
-      'PG_POOL_MAX in 1..3',
+      "PG_POOL_MAX: '2'",
       'omit workspace_id',
       'must not invoke setup-pae-node',
       'missing COMPACT_MATRIX',
@@ -361,7 +368,7 @@ describe('104. Node 24 setup-db-bridge Action, 22-Job Workflow Hygiene & Subproc
     ]) {
       assert.ok(parMsg.includes(expected), `Missing W1-A hygiene error: ${expected}\nGot: ${parMsg}`);
     }
-    assert.equal(parMsg.includes('domain-intelligence.yml: expected PG_POOL_MAX'), false, "PG_POOL_MAX: '3' must be accepted");
+    assert.equal(parMsg.includes('domain-intelligence.yml: expected PG_POOL_MAX'), false, "PG_POOL_MAX: '2' must be accepted");
 
     let badSetupNodeMsg = '';
     await withTempSyntheticRepo('pae-104-bad-node-', {

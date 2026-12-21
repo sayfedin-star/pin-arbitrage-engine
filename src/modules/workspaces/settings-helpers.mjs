@@ -91,7 +91,10 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
     home_feed: { enabled: false, target_pins: 250 }
   },
   pin_graph_rules: { ...DEFAULT_PIN_GRAPH_RULES },
-  auth_max_concurrent_shards_per_cookie: 4
+  auth_max_concurrent_shards_per_cookie: 4,
+  newborn_max_daily_campaigns: 5,
+  retention_enabled: false,
+  retention_days: 95
 });
 
 /**
@@ -233,7 +236,9 @@ const WORKSPACE_SETTINGS_INT_BOUNDS = Object.freeze({
   min_repin_count: Object.freeze([0, 10_000_000]),
   min_save_count: Object.freeze([0, 10_000_000]),
   pin_graph_max_pages: Object.freeze([1, 200]),
-  auth_max_concurrent_shards_per_cookie: Object.freeze([0, 20])
+  auth_max_concurrent_shards_per_cookie: Object.freeze([0, 20]),
+  newborn_max_daily_campaigns: Object.freeze([1, 50]),
+  retention_days: Object.freeze([30, 3650])
 });
 const PIN_GRAPH_INT_BOUNDS = Object.freeze({
   min_saves: [0, 10_000_000], min_repins: [0, 10_000_000], max_pin_age_days: [1, 3650], max_pages: [1, 200], seed_dedup_days: [1, 365]
@@ -296,7 +301,7 @@ export function assertWorkspaceSettingsPatchBounds(patch = {}) {
   assertSettingEnum(patch.default_newborn_cadence_days, VALID_NEWBORN_CADENCE_DAYS, 'default_newborn_cadence_days');
   assertSettingEnum(patch.watchlist_sweep_interval_days, VALID_WATCHLIST_SWEEP_INTERVALS, 'watchlist_sweep_interval_days');
   assertSettingEnum(patch.execution_mode, VALID_EXECUTION_MODES, 'execution_mode');
-  for (const k of ['auto_track_serp_creators', 'guest_only_discovery', 'watchlist_daily_metrics_enabled', 'watchlist_full_sweep_enabled', 'watchlist_pins_auto_related_enabled']) {
+  for (const k of ['auto_track_serp_creators', 'guest_only_discovery', 'watchlist_daily_metrics_enabled', 'watchlist_full_sweep_enabled', 'watchlist_pins_auto_related_enabled', 'retention_enabled']) {
     assertSettingBool(patch[k], k);
   }
   assertSettingObject(patch.extraction_targets, 'extraction_targets');

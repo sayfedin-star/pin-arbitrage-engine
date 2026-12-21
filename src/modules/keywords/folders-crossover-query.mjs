@@ -7,7 +7,7 @@
  */
 
 import { createHttpError } from '../../http/security-and-response.mjs';
-import { normalizeTagLemma, STOPWORDS } from './folders-crossover-helpers.mjs';
+import { normalizeTagLemma, normTagText, expandNormalizedTagVariants } from './folders-crossover-helpers.mjs';
 
 const VALID_CROSSOVER_WINDOWS = Object.freeze(['24h', '3d', 'all']);
 const VALID_CROSSOVER_SORTS = Object.freeze([
@@ -126,25 +126,6 @@ function vaLabel(va) {
   return (typeof va === 'object' && va !== null)
     ? String(va.name || va.tag || va.label || va.term || '').trim()
     : String(va || '').trim();
-}
-
-function normTagText(raw) {
-  return String(raw || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/ {2,}/g, ' ').trim();
-}
-
-function expandNormalizedTagVariants(raw) {
-  const s = normTagText(raw);
-  if (!s) return [];
-  const variants = [s];
-  const lem = normalizeTagLemma(s);
-  if (lem && lem !== s) variants.push(lem);
-  const stripped = s.split(' ').filter((w) => w.length >= 2 && !STOPWORDS.has(w)).join(' ');
-  if (stripped && stripped !== s) {
-    variants.push(stripped);
-    const strippedLem = normalizeTagLemma(stripped);
-    if (strippedLem && strippedLem !== stripped) variants.push(strippedLem);
-  }
-  return variants;
 }
 
 function buildNormalizedTagSet(pin) {
@@ -327,6 +308,36 @@ export function sliceFolderCrossoverResponse(baseSnapshot, rawQueryOpts = {}) {
   const opts = rawQueryOpts && rawQueryOpts.cacheSuffix
     ? rawQueryOpts
     : parseCrossoverQueryOptions(rawQueryOpts);
+
+  if (baseSnapshot?._sql_paginated === true) {
+    const sqlPins = Array.isArray(baseSnapshot.all_pins) ? baseSnapshot.all_pins : [];
+    const totalFiltered = Math.max(sqlPins.length, Number(baseSnapshot._sql_filtered_total ?? sqlPins.length));
+    const totalPages = Math.max(1, Math.ceil(totalFiltered / opts.pageSize));
+    const effectivePage = Math.min(Math.max(1, opts.page), totalPages);
+    const maxWireRankings = opts.pageSize > 25 ? MAX_WIRE_RANKINGS_PAGE50 : MAX_WIRE_RANKINGS;
+    const pagePins = sqlPins.slice(0, opts.pageSize).map((p) => projectLeanOverviewPin(p, maxWireRankings));
+    return {
+      _crossover_schema_v: baseSnapshot?._crossover_schema_v || 10,
+      ...(baseSnapshot?.degraded ? { degraded: true } : {}),
+      ...(baseSnapshot?.cooldown_cached ? { cooldown_cached: true } : {}),
+      folder: projectLeanWireFolder(baseSnapshot?.folder),
+      summary: baseSnapshot?.summary,
+      window: opts.window,
+      filters: {
+        scope: opts.scope, sort: opts.sort, q: opts.q, tags: opts.tags, tag_mode: opts.tagMode,
+        domain: opts.domain, creator: opts.creator, surging_24h: opts.surging24h,
+        fresh_14d: opts.fresh14d, young_domains: opts.youngDomains, linkless: opts.linkless
+      },
+      pagination: {
+        page: effectivePage, page_size: opts.pageSize, total: totalFiltered,
+        total_filtered: totalFiltered, total_pages: totalPages,
+        has_prev: effectivePage > 1, has_next: effectivePage < totalPages
+      },
+      all_pins: pagePins,
+      has_super_pins: Boolean(baseSnapshot?.has_super_pins),
+      top_creators: Array.isArray(baseSnapshot?.top_creators) ? baseSnapshot.top_creators : []
+    };
+  }
 
   let filtered = Array.isArray(baseSnapshot?.all_pins) ? baseSnapshot.all_pins : [];
 

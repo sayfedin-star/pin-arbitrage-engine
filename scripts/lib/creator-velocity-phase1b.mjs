@@ -37,6 +37,7 @@ export async function runPhase1BWatchlistFullSweep(
     skipProfileCheck = true,
     incrementalDays = INCREMENTAL_SWEEP_CUTOFF_DAYS,
     nowMs = Date.now(),
+    deadlineMs = null,
     env = process.env,
     signal = null,
     syncCompetitorProfileFn = syncCompetitorProfile,
@@ -72,7 +73,7 @@ export async function runPhase1BWatchlistFullSweep(
 
   const fullSem = new Semaphore(Math.min(3, Math.max(1, dueAccounts.length)));
   const settled = await Promise.allSettled(dueAccounts.map(({ acc, cleanUser, dueEntries }, idx) => fullSem.run(async () => {
-    if (signal?.aborted) return;
+    if (signal?.aborted || (deadlineMs && Date.now() >= deadlineMs)) return;
     const primaryWorkspaceId = workspaceId ?? dueEntries[0]?.workspace_id ?? null;
 
     const creatorLabel = redactCreator(cleanUser, { id: acc.id, env });
@@ -172,6 +173,7 @@ export async function runModeACreatorSweep(
   {
     env = process.env,
     signal = null,
+    deadlineMs = null,
     pidgetsDedupMinutes = 360,
     loadWatchlistCreatorContextFn,
     runPhase1ABatchPulseFn,
@@ -234,19 +236,21 @@ export async function runModeACreatorSweep(
     personalBoardsOnly: cfg.personalBoardsOnly,
     excludeIds: phase1aRes.deadIds,
     skipProfileCheck: true,
+    deadlineMs,
     env,
     signal
   });
-  if (signal?.aborted) {
+  if (signal?.aborted || (deadlineMs && Date.now() >= deadlineMs)) {
     return {
-      aborted: true,
+      aborted: Boolean(signal?.aborted),
+      softWallClockHit: Boolean(deadlineMs && Date.now() >= deadlineMs),
       phase1aRes,
       phase1bRes,
       phase2Res: { sliceCount: 0, refreshedCount: 0, pidgetsHitCount: 0, syncedCount: 0 }
     };
   }
 
-  // PHASE 2: 20-Worker workspace_creator_tracked_pins 50-pin Pidgets Hydration
+  // PHASE 2: Streaming uncapped workspace_creator_tracked_pins Pidgets Hydration
   const phase2Res = await runPhase2TrackedPinsHydrationFn(dbSql, {
     workerIndex: cfg.workerIndex,
     workerTotal: cfg.workerTotal,
@@ -256,6 +260,7 @@ export async function runModeACreatorSweep(
     maxDeepFallback: cfg.phase2MaxDeepFallback,
     pidgetsDedupMinutes,
     deepFreshnessHours: cfg.phase2FreshHours,
+    deadlineMs,
     signal
   });
 

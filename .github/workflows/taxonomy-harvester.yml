@@ -63,14 +63,14 @@ on:
         default: 'manual'
 
 concurrency:
-  group: taxonomy-harvester-${{ github.ref }}-${{ inputs.cluster_id != '' && format('cluster-{0}', inputs.cluster_id) || (inputs.folder_id != '' && format('folder-{0}', inputs.folder_id) || (inputs.keyword_id != '' && format('kw-{0}-ws-{1}', inputs.keyword_id, inputs.workspace_id || 'all') || (github.event_name == 'schedule' && 'cron' || format('ws-{0}-{1}', inputs.workspace_id || 'all', inputs.mode || 'scheduled_due')))) }}
+  group: taxonomy-harvester-${{ github.ref }}-${{ inputs.cluster_id != '' && format('cluster-{0}', inputs.cluster_id) || (inputs.folder_id != '' && format('folder-{0}', inputs.folder_id) || (inputs.keyword_id != '' && format('kw-{0}-ws-{1}', inputs.keyword_id, inputs.workspace_id || 'all') || ((inputs.workspace_id != '' && inputs.workspace_id != 'all') && format('ws-{0}-{1}', inputs.workspace_id, inputs.mode || 'scheduled_due') || 'global-all'))) }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 env:
-  PG_POOL_MAX: '3'
+  PG_POOL_MAX: '2'
   DB_HOSTNAME: ${{ vars.DB_HOSTNAME || '' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
@@ -232,6 +232,7 @@ jobs:
           skip-wakeup: 'true'
 
       - name: 4. Consolidate Domain Sync, Stamp True Folder Totals & Invalidate VPS Cache
+        id: finalize
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
@@ -246,3 +247,18 @@ jobs:
           COUNTRY: ${{ needs.plan-fleet.outputs.resolved_country || inputs.country || '' }}
           TRIGGER_SOURCE: ${{ github.event_name == 'schedule' && 'cron' || (inputs.trigger_source || 'manual') }}
         run: node scripts/taxonomy-harvester.mjs --finalize
+
+      - name: 5. Trigger Bounded Taxonomy Auto-Resume (Server-PAT)
+        if: success() && steps.finalize.outputs.needs_resume == 'true'
+        uses: ./.github/actions/notify-fanout
+        with:
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          endpoint: '/api/cache/post-crawl-fanout'
+          source: 'taxonomy_auto_resume'
+          event: "mode=${{ github.event_name == 'schedule' && 'scheduled_due' || (inputs.mode || 'scheduled_due') }}&kw=${{ inputs.keyword_id || '' }}&cluster=${{ inputs.cluster_id || '' }}&country=${{ needs.plan-fleet.outputs.resolved_country || inputs.country || 'US' }}&trigger=${{ github.event_name == 'schedule' && 'cron' || (inputs.trigger_source || 'manual') }}"
+          workspace-id: ${{ inputs.workspace_id || 'all' }}
+          folder-id: ${{ inputs.folder_id || '' }}
+          timeout-seconds: '25'
+          max-attempts: '3'
+          label: 'Taxonomy bounded auto-resume'

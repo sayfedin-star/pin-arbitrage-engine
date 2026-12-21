@@ -138,9 +138,33 @@ export function encodeWsCloseFrame(code = WS_CLOSE_CODE.NORMAL, reason = '', { m
   return encodeWsFrame(WS_OPCODE.CLOSE, payload, { mask, fin: true });
 }
 
+function encodeWsFrameHeader(opcode, payloadLen, { fin = true } = {}) {
+  const b0 = (fin ? 0x80 : 0x00) | (opcode & 0x0f);
+  if (payloadLen < 126) {
+    const hdr = Buffer.allocUnsafe(2);
+    hdr[0] = b0;
+    hdr[1] = payloadLen;
+    return hdr;
+  }
+  if (payloadLen <= 0xffff) {
+    const hdr = Buffer.allocUnsafe(4);
+    hdr[0] = b0;
+    hdr[1] = 126;
+    hdr.writeUInt16BE(payloadLen, 2);
+    return hdr;
+  }
+  const hdr = Buffer.allocUnsafe(10);
+  hdr[0] = b0;
+  hdr[1] = 127;
+  hdr.writeBigUInt64BE(BigInt(payloadLen), 2);
+  return hdr;
+}
+
 /**
  * Slices an outbound TCP buffer chunk into standalone unfragmented RFC 6455 binary frames
  * (`FIN=1`, opcode `0x02`) capped at `maxChunkBytes` (default 32 KiB) and writes to `socket`.
+ * Uses zero-copy `cork() + write(header) + write(slice)` strictly for unmasked (`mask: false`)
+ * server-to-client frames while preserving single-write-per-frame behavior for masked client frames.
  * Returns `false` if any underlying `socket.write(...)` signaled backpressure.
  */
 export function writeWsBinaryChunked(socket, data, {
@@ -150,26 +174,35 @@ export function writeWsBinaryChunked(socket, data, {
   const buf = Buffer.isBuffer(data) ? data : Buffer.from(data || '');
   if (buf.length === 0) return true;
   const cap = Math.max(1, Math.trunc(Number(maxChunkBytes) || WS_MAX_OUTBOUND_CHUNK_BYTES));
-  const multiFrame = buf.length > cap;
+  const useZeroCopyUnmasked = !mask;
+  const shouldCork = (useZeroCopyUnmasked || buf.length > cap) && typeof socket.cork === 'function';
   let canContinue = true;
 
-  if (multiFrame && typeof socket.cork === 'function') socket.cork();
+  if (shouldCork) socket.cork();
   try {
     for (let offset = 0; offset < buf.length; offset += cap) {
       const end = Math.min(buf.length, offset + cap);
       const slice = buf.subarray(offset, end);
-      const frame = encodeWsFrame(WS_OPCODE.BINARY, slice, { mask, fin: true });
-      if (!socket.write(frame)) canContinue = false;
+      if (useZeroCopyUnmasked) {
+        const header = encodeWsFrameHeader(WS_OPCODE.BINARY, slice.length, { fin: true });
+        if (!socket.write(header)) canContinue = false;
+        if (!socket.write(slice)) canContinue = false;
+      } else {
+        const frame = encodeWsFrame(WS_OPCODE.BINARY, slice, { mask: true, fin: true });
+        if (!socket.write(frame)) canContinue = false;
+      }
     }
   } finally {
-    if (multiFrame && typeof socket.uncork === 'function') socket.uncork();
+    if (shouldCork && typeof socket.uncork === 'function') socket.uncork();
   }
   return canContinue;
 }
 
 /**
  * Creates a Ping interval + dead-peer watchdog controller.
- * Defaults to 25s Ping interval and 45s dead-peer watchdog timeout.
+ * Uses a single self-rescheduling `setTimeout` + `lastActivityMs` timestamp (0 timer syscalls
+ * per frame on `markActivity()`, exact `timeoutMs` precision even when `sendPing === null`
+ * or `intervalMs === 0`). Defaults to 25s Ping interval and 45s dead-peer watchdog timeout.
  */
 export function createWsHeartbeat({
   sendPing = null,
@@ -183,6 +216,7 @@ export function createWsHeartbeat({
   let pingTimer = null;
   let watchdogTimer = null;
   let pingSeq = 0;
+  let lastActivityMs = Date.now();
 
   const stop = () => {
     if (stopped) return;
@@ -191,19 +225,25 @@ export function createWsHeartbeat({
     if (watchdogTimer) { clearTimeout(watchdogTimer); watchdogTimer = null; }
   };
 
-  const armWatchdog = () => {
+  const scheduleWatchdog = (delayMs) => {
     if (stopped || !(safeTimeout > 0)) return;
-    if (watchdogTimer) clearTimeout(watchdogTimer);
     watchdogTimer = setTimeout(() => {
+      watchdogTimer = null;
+      if (stopped) return;
+      const remainingMs = (lastActivityMs + safeTimeout) - Date.now();
+      if (remainingMs > 0) {
+        scheduleWatchdog(remainingMs);
+        return;
+      }
       stop();
       onTimeout?.();
-    }, safeTimeout);
+    }, Math.max(1, delayMs));
     watchdogTimer.unref?.();
   };
 
   const markActivity = () => {
     if (stopped) return;
-    armWatchdog();
+    lastActivityMs = Date.now();
   };
 
   if (typeof sendPing === 'function' && safeInterval > 0) {
@@ -217,6 +257,6 @@ export function createWsHeartbeat({
     pingTimer.unref?.();
   }
 
-  armWatchdog();
+  scheduleWatchdog(safeTimeout);
   return { markActivity, stop };
 }

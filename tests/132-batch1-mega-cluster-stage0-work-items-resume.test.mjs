@@ -190,7 +190,7 @@ describe('132. Batch 1 — Synthetic 353-Keyword Mega-Cluster, Stage-0, Work-Ite
       return [];
     });
     const dispatched = await runNewbornFleetDispatch({ sql: dispatchSql, parsedArgs: { targetMode: 'db_run', runId: 777, workspaceId: 1 }, env: GH_ENV });
-    assert.equal(dispatched.taskCount, 20);
+    assert.equal(dispatched.taskCount, 16, 'Interactive mega-cluster (>=200 keywords) caps at 16 shards under lane budget');
     const matrixJson = JSON.stringify(dispatched.matrixTasks);
     assert.ok(Buffer.byteLength(matrixJson, 'utf8') < 2048, `Compact GHA matrix must be < 2 KB (got ${Buffer.byteLength(matrixJson, 'utf8')} B)`);
     assert.deepEqual(Object.keys(dispatched.matrixTasks[0]).sort(), ['run_id', 'worker_index', 'worker_total']);

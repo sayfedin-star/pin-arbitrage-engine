@@ -269,8 +269,8 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
   const cleanType = entityType && VALID_WATCHLIST_TYPES.includes(String(entityType).toLowerCase())
     ? String(entityType).toLowerCase()
     : null;
-  const lim = Math.max(1, Math.min(500, Number(limit) || 250));
-  const off = Math.max(0, Number(offset) || 0);
+  const lim = Math.max(1, Math.min(500, Math.trunc(Number(limit)) || 250));
+  const off = Math.max(0, Math.trunc(Number(offset)) || 0);
 
   const creatorIsPersonalPred = creatorIsPersonalSql(sql, { cpAlias: 'cp', handleExpr: 'w.entity_key' });
   const [rows, countRows] = await Promise.all([

@@ -105,42 +105,24 @@ describe('51A. github-workflow.mjs taxonomy-harvester.yml 6-Input Contract', () 
 
 describe('51B. 4-Tier Priority Queue Ordering & Manual (0) Cadence Scope Semantics', () => {
   it('orders candidates strictly Tier 1 (keywords) -> Tier 2 (expansions) -> Tier 3 (multi-pin) -> Tier 4 (1-pin) with slug dedup and zero cached snowball explosion', async () => {
-    const sql = createMockSql((q, vals) => {
-      if (/FROM keyword_folders kf/i.test(q)) {
+    const mkSetRow = (o) => ({
+      total_candidates: 6, workspace_id: 1, folder_ids: [12], keyword_id: null,
+      refresh_days: 7, ann_mapped_days: 60, annotation_cooldown_days: 60, unmapped_retry_days: 30,
+      pin_count: 0, velocity_sum: 0, max_saves: 0, pit_mapped: null, pit_updated_at: null, ...o
+    });
+    const sql = createMockSql((q) => {
+      if (/FROM keyword_folders kf/i.test(q) && !/FROM candidate_totals ct/i.test(q)) {
         return [{ folder_id: 12, workspace_id: 1, name: 'Tier Camp', metadata: {}, ws_targets: { taxonomy_refresh_days: 7 } }];
       }
-      if (/FROM keyword_folder_items kfi JOIN tracked_keywords tk/i.test(q)) {
+      if (/FROM candidate_totals ct/i.test(q)) {
         return [
-          { id: 1, term: 'Easy Lunch Ideas' },
-          { id: 2, term: 'Bento Box' }
+          mkSetRow({ slug: 'easy-lunch-ideas', term: 'Easy Lunch Ideas', tier: 1, keyword_id: 1, pit_mapped: true, pit_updated_at: new Date().toISOString() }),
+          mkSetRow({ slug: 'bento-box', term: 'Bento Box', tier: 1, keyword_id: 2 }),
+          mkSetRow({ slug: 'work-lunch-prep', term: 'Work Lunch Prep', tier: 2 }),
+          mkSetRow({ slug: 'protein-bowl', term: 'Protein Bowl', tier: 3, pin_count: 6, velocity_sum: 75, max_saves: 2000 }),
+          mkSetRow({ slug: 'cold-lunch', term: 'Cold Lunch', tier: 3, pin_count: 3, velocity_sum: 20, max_saves: 1500 }),
+          mkSetRow({ slug: 'mason-jar-salad', term: 'Mason Jar Salad', tier: 4, pin_count: 1, velocity_sum: 5, max_saves: 900 })
         ];
-      }
-      if (/FROM keyword_expansions/i.test(q)) {
-        return [
-          { term: 'Easy Lunch Ideas' }, // Duplicate of Tier 1 -> must stay Tier 1!
-          { term: 'Work Lunch Prep' }
-        ];
-      }
-      if (/FROM pin_tags WHERE slug_val/i.test(q)) {
-        return [
-          { slug: 'work-lunch-prep', term: 'Work Lunch Prep', pin_count: 9, velocity_sum: 90, max_saves: 5000 }, // Dup of Tier 2
-          { slug: 'protein-bowl', term: 'Protein Bowl', pin_count: 6, velocity_sum: 75, max_saves: 2000 },
-          { slug: 'cold-lunch', term: 'Cold Lunch', pin_count: 3, velocity_sum: 20, max_saves: 1500 },
-          { slug: 'mason-jar-salad', term: 'Mason Jar Salad', pin_count: 1, velocity_sum: 5, max_saves: 900 }
-        ];
-      }
-      if (/FROM pinterest_interest_taxonomy/i.test(q)) {
-        const keys = Array.isArray(vals[1]) ? vals[1] : [];
-        if (keys.includes('easy-lunch-ideas')) {
-          return [{
-            slug: 'easy-lunch-ideas',
-            mapped: true,
-            updated_at: new Date().toISOString(),
-            ideas_pivots: [{ full_name: 'Healthy School Lunch', label: 'School' }],
-            related_interests: [{ name: 'Meal Prep Containers' }]
-          }];
-        }
-        return [];
       }
       return [];
     });
@@ -185,21 +167,11 @@ describe('51B. 4-Tier Priority Queue Ordering & Manual (0) Cadence Scope Semanti
       if (/FROM keyword_folders kf/i.test(q) && /WHERE kf\.id =/i.test(q)) {
         return [{ folder_id: 10, workspace_id: 1, name: 'Manual Override Campaign', metadata: { taxonomy_refresh_days: 0 }, ws_targets: { taxonomy_refresh_days: 7 } }];
       }
-      if (/FROM keyword_folder_items kfi JOIN tracked_keywords tk/i.test(q)) {
+      if (/FROM candidate_totals ct/i.test(q)) {
         return [
-          { id: 1, term: 'Fresh Term' },
-          { id: 2, term: 'Missing Term' }
+          { total_candidates: 2, slug: 'fresh-term', term: 'Fresh Term', tier: 1, workspace_id: 1, folder_ids: [10], keyword_id: 1, refresh_days: 0, ann_mapped_days: 0, annotation_cooldown_days: 60, unmapped_retry_days: 30, pin_count: 0, velocity_sum: 0, max_saves: 0, pit_mapped: true, pit_updated_at: '2025-01-01T00:00:00Z' },
+          { total_candidates: 2, slug: 'missing-term', term: 'Missing Term', tier: 1, workspace_id: 1, folder_ids: [10], keyword_id: 2, refresh_days: 0, ann_mapped_days: 0, annotation_cooldown_days: 60, unmapped_retry_days: 30, pin_count: 0, velocity_sum: 0, max_saves: 0, pit_mapped: null, pit_updated_at: null }
         ];
-      }
-      if (/FROM pinterest_interest_taxonomy/i.test(q)) {
-        return [{
-          slug: 'fresh-term',
-          mapped: true,
-          interest_id: '9001',
-          search_volume: 10000,
-          has_explicit_volume: true,
-          updated_at: '2025-01-01T00:00:00Z' // 1+ year old, still permanently fresh for Manual (0)
-        }];
       }
       return [];
     });
@@ -238,11 +210,11 @@ describe('51C. Zero-Cookie Purity, Anti-Poisoning, Rate-Limit Early Stop & Domai
       if (/FROM keyword_folders kf/i.test(q) && /WHERE kf\.id =/i.test(q)) {
         return [{ folder_id: 12, workspace_id: 1, name: 'Dinner Ops', metadata: {}, ws_targets: { taxonomy_refresh_days: 7 } }];
       }
-      if (/FROM keyword_folder_items kfi JOIN tracked_keywords tk/i.test(q)) {
+      if (/FROM candidate_totals ct/i.test(q)) {
         return [
-          { id: 101, term: 'Sheet Pan Dinner' },
-          { id: 102, term: 'Nonexistent Obscure Term' },
-          { id: 103, term: 'Server Glitch Term' }
+          { total_candidates: 3, slug: 'sheet-pan-dinner', term: 'Sheet Pan Dinner', tier: 1, workspace_id: 1, folder_ids: [12], keyword_id: 101, refresh_days: 7, ann_mapped_days: 60, annotation_cooldown_days: 60, unmapped_retry_days: 30, pin_count: 0, velocity_sum: 0, max_saves: 0, pit_mapped: null, pit_updated_at: null },
+          { total_candidates: 3, slug: 'nonexistent-obscure-term', term: 'Nonexistent Obscure Term', tier: 1, workspace_id: 1, folder_ids: [12], keyword_id: 102, refresh_days: 7, ann_mapped_days: 60, annotation_cooldown_days: 60, unmapped_retry_days: 30, pin_count: 0, velocity_sum: 0, max_saves: 0, pit_mapped: null, pit_updated_at: null },
+          { total_candidates: 3, slug: 'server-glitch-term', term: 'Server Glitch Term', tier: 1, workspace_id: 1, folder_ids: [12], keyword_id: 103, refresh_days: 7, ann_mapped_days: 60, annotation_cooldown_days: 60, unmapped_retry_days: 30, pin_count: 0, velocity_sum: 0, max_saves: 0, pit_mapped: null, pit_updated_at: null }
         ];
       }
       if (/INSERT INTO pinterest_interest_taxonomy/i.test(q)) {
@@ -343,8 +315,13 @@ describe('51C. Zero-Cookie Purity, Anti-Poisoning, Rate-Limit Early Stop & Domai
       if (/FROM keyword_folders kf/i.test(q) && /WHERE kf\.id =/i.test(q)) {
         return [{ folder_id: 12, workspace_id: 1, name: 'RL Test', metadata: {}, ws_targets: { taxonomy_refresh_days: 7 } }];
       }
-      if (/FROM keyword_folder_items kfi JOIN tracked_keywords tk/i.test(q)) {
-        return Array.from({ length: 8 }, (_, i) => ({ id: i + 1, term: `Rate Limit Term ${i + 1}` }));
+      if (/FROM candidate_totals ct/i.test(q)) {
+        return Array.from({ length: 8 }, (_, i) => ({
+          total_candidates: 8, slug: `rate-limit-term-${i + 1}`, term: `Rate Limit Term ${i + 1}`, tier: 1,
+          workspace_id: 1, folder_ids: [12], keyword_id: i + 1, refresh_days: 7, ann_mapped_days: 60,
+          annotation_cooldown_days: 60, unmapped_retry_days: 30, pin_count: 0, velocity_sum: 0, max_saves: 0,
+          pit_mapped: null, pit_updated_at: null
+        }));
       }
       if (/INSERT INTO trends_cache/i.test(q)) { rlWrites.push(q); return []; }
       return [];
@@ -382,9 +359,9 @@ describe('51C. Zero-Cookie Purity, Anti-Poisoning, Rate-Limit Early Stop & Domai
     assert.ok(overflow.bytes >= 64);
 
     assert.equal(computeDynamicShardPlan(150, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 3);
-    assert.equal(computeDynamicShardPlan(1000, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 20);
+    assert.equal(computeDynamicShardPlan(1000, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 6);
     assert.equal(computeDynamicShardPlan(1, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 1);
-    assert.equal(computeDynamicShardPlan(1000, { env: {} }).shardCount, 20);
+    assert.equal(computeDynamicShardPlan(1000, { env: {} }).shardCount, 12);
   });
 
   it('executes cluster_sync mode with non-US country, predicted_peaks_90d metrics, uncapped >5000 terms & trends_cache manifest snapshots', async () => {

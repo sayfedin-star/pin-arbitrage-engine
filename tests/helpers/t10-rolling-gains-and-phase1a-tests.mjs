@@ -101,9 +101,10 @@ export async function runNewbornRollingGainsPropagationTests() {
   });
   const flushIngestCall = flushSql.calls.find((c) => /INSERT INTO universal_master_pins/i.test(c.sql));
   assert.ok(flushIngestCall, 'flushToUnifiedPostgres must delegate to ingestPinsBatch');
+  assert.equal(flushSql.calls.some((c) => /^\s*SELECT[\s\S]*FROM pins_daily_metrics/i.test(c.sql)), false, 'flushToUnifiedPostgres must execute 0 standalone 16d JS PDM SELECTs');
   const flushRows = JSON.parse(String(flushIngestCall.values[0]));
   assert.equal(flushRows[0]?.pin_id, '97000000000002');
-  assert.equal(flushRows[0]?.gains_5d, 35, 'flushToUnifiedPostgres must pass gains_5d === 35 into ingestPinsBatch');
+  assert.equal(flushRows[0]?.gains_5d, null, 'flushToUnifiedPostgres delegates rolling gains strictly to Stage 2 refreshRollingWindowGainsBatch');
 }
 
 export async function runCreatorFleetAndPhase1APurgeTests() {
@@ -153,7 +154,13 @@ export async function runCreatorFleetAndPhase1APurgeTests() {
     pruneDeadZeroOneCreatorsFn: mockPruneFn
   });
   assert.equal(dispatchRes.mode, 'creator_sweep');
-  assert.equal(dispatchRes.taskCount, 20);
+  assert.equal(dispatchRes.taskCount, 12);
+  const schedRes = await runCreatorFleetDispatch({
+    sql: fleetSql,
+    env: { WORKSPACE_ID: 'all', TARGET_ACCOUNT: 'all', GITHUB_EVENT_NAME: 'schedule' },
+    pruneDeadZeroOneCreatorsFn: mockPruneFn
+  });
+  assert.equal(schedRes.taskCount, 16);
   assert.equal(dispatchRes.activeTrackedPinsCount, 42);
   assert.equal(dispatchRes.fullSweepDueCreators, 2);
   assert.equal(dispatchRes.matrixTasks[0]?.tracked_pins_total, 42);

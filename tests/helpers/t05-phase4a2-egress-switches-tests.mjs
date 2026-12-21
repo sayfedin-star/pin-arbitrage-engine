@@ -134,8 +134,8 @@ export async function runPhase4A2SingleKeywordSwitchParityTests() {
   });
   const singleRes = await runKeywordFleetDispatch({ sql: singleSerpOnlySql, env: { TARGET_KEYWORD: 'serp only kw', WORKSPACE_ID: '1', RUN_KEYWORD_EXPANSION: 'false' } });
   assert.deepEqual(
-    [singleRes.mode, singleRes.matrixTasks[0].serp_keyword_ids, singleRes.matrixTasks[19].keyword_ids, singleRes.matrixTasks[0].velocity_keyword_ids, singleRes.matrixTasks[0].all_keyword_ids, singleRes.matrixTasks[0].enable_serp_harvest],
-    ['pin_partition', '301', '301', '', '', true]
+    [singleRes.mode, singleRes.phase1aMatrixTasks[0].serp_keyword_ids, singleRes.phase1aMatrixTasks[0].keyword_ids, singleRes.matrixTasks.length, singleRes.phase1aMatrixTasks[0].velocity_keyword_ids, singleRes.phase1aMatrixTasks[0].enable_serp_harvest],
+    ['pin_partition', '301', '301', 0, '', true]
   );
   assert.ok(singleSerpOnlySql.calls.some((c) => /velocity_tracking_enabled/i.test(c.sql)));
 
@@ -179,7 +179,7 @@ export async function runPhase4A2SingleKeywordSwitchParityTests() {
     return [];
   });
   const compactRes = await runKeywordFleetDispatch({ sql: compactModeASql, env: { WORKSPACE_ID: '2', ...dynEnv } });
-  assert.deepEqual([compactRes.taskCount, compactRes.matrixTasks[0].compact_matrix, compactRes.matrixTasks[0].serp_keyword_ids, compactRes.matrixTasks[0].velocity_keyword_ids], [20, true, '', '']);
+  assert.deepEqual([compactRes.taskCount, compactRes.matrixTasks[0].compact_matrix, compactRes.matrixTasks[0].serp_keyword_ids, compactRes.matrixTasks[0].velocity_keyword_ids], [12, true, '', '']);
   assert.ok(Buffer.byteLength(JSON.stringify(compactRes.matrixTasks), 'utf8') < 256 * 1024);
 
   const zeroSerpCreatorSql = createMockSql((q) => {
@@ -189,7 +189,7 @@ export async function runPhase4A2SingleKeywordSwitchParityTests() {
     return [];
   });
   const zeroSerpRes = await runKeywordFleetDispatch({ sql: zeroSerpCreatorSql, env: { WORKSPACE_ID: '2', ...dynEnv } });
-  assert.deepEqual([zeroSerpRes.mode, zeroSerpRes.taskCount, zeroSerpRes.matrixTasks[0].creator_tracked_pins_count], ['keyword_sweep', 20, 120]);
+  assert.deepEqual([zeroSerpRes.mode, zeroSerpRes.taskCount, zeroSerpRes.matrixTasks[0].creator_tracked_pins_count], ['keyword_sweep', 12, 120]);
 
   // 6. Expansion-only Stage-0 dispatch when SERP & velocity disabled across Mode B & Mode C
   const expOnlyModeBSql = createMockSql((q) => {
@@ -199,7 +199,7 @@ export async function runPhase4A2SingleKeywordSwitchParityTests() {
     return [];
   });
   const expOnlyB = await runKeywordFleetDispatch({ sql: expOnlyModeBSql, env: { TARGET_KEYWORD: 'expand only kw', WORKSPACE_ID: '2', ENABLE_SERP_HARVEST: 'false', ...dynEnv } });
-  assert.deepEqual([expOnlyB.mode, expOnlyB.taskCount, expOnlyB.matrixTasks[0].run_expansion, expOnlyB.matrixTasks[0].expansion_keyword_ids, expOnlyB.matrixTasks[0].expansion_country, expOnlyB.matrixTasks[0].enable_serp_harvest], ['pin_partition', 1, true, '910', 'CA', false]);
+  assert.deepEqual([expOnlyB.mode, expOnlyB.phase1aTaskCount, expOnlyB.matrixTasks.length, expOnlyB.phase1aMatrixTasks[0].run_expansion, expOnlyB.phase1aMatrixTasks[0].expansion_keyword_ids, expOnlyB.phase1aMatrixTasks[0].expansion_country, expOnlyB.phase1aMatrixTasks[0].enable_serp_harvest], ['pin_partition', 1, 0, true, '910', 'CA', false]);
 
   const expOnlyModeCSql = createMockSql((q) => {
     if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, default_serp_top_n: 20 }];
@@ -208,7 +208,7 @@ export async function runPhase4A2SingleKeywordSwitchParityTests() {
     return [];
   });
   const expOnlyC = await runKeywordFleetDispatch({ sql: expOnlyModeCSql, env: { FOLDER_ID: '77', TARGET_KEYWORD: 'folder exp kw', WORKSPACE_ID: '2', ENABLE_SERP_HARVEST: 'false', ...dynEnv } });
-  assert.deepEqual([expOnlyC.mode, expOnlyC.taskCount, expOnlyC.matrixTasks[0].run_expansion, expOnlyC.matrixTasks[0].expansion_keyword_ids, expOnlyC.matrixTasks[0].expansion_country], ['folder_pin_partition', 1, true, '911', 'FR']);
+  assert.deepEqual([expOnlyC.mode, expOnlyC.phase1aTaskCount, expOnlyC.matrixTasks.length, expOnlyC.phase1aMatrixTasks[0].run_expansion, expOnlyC.phase1aMatrixTasks[0].expansion_keyword_ids, expOnlyC.phase1aMatrixTasks[0].expansion_country], ['folder_pin_partition', 1, 0, true, '911', 'FR']);
 
   // 7. Confirmed 404/410 guard (archived_404, 0 daily metric rows, skip already-deleted), 100-tag retention & Stage-2 intake pruning
   assert.equal(classifyInspectPinOutcome({ ok: false, status: 410 }).isConfirmed404, true);

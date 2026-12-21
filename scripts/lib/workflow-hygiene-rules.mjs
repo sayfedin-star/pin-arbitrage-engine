@@ -16,7 +16,7 @@ export const ALLOWED_COOKIE_SECRET_JOBS = Object.freeze({
   'crawler-pipeline.yml': new Set(),
   'creator-profile-metrics.yml': new Set(),
   'domain-intelligence.yml': new Set(),
-  'keyword-intelligence-velocity.yml': new Set(['crawl-fleet']),
+  'keyword-intelligence-velocity.yml': new Set(['phase1a-serp']),
   'newborn-hunter.yml': new Set(['hunter-fleet']),
   'related-pins-crawler.yml': new Set(['crawl-seeds']),
   'taxonomy-harvester.yml': new Set()
@@ -36,7 +36,7 @@ export const STAGE1_SHARD_JOBS = Object.freeze({
   'crawler-pipeline.yml': new Set(['crawl-fleet']),
   'creator-profile-metrics.yml': new Set(['sync-metrics']),
   'domain-intelligence.yml': new Set(['enrich-domains']),
-  'keyword-intelligence-velocity.yml': new Set(['crawl-fleet']),
+  'keyword-intelligence-velocity.yml': new Set(['phase1a-serp', 'phase1b-velocity']),
   'newborn-hunter.yml': new Set(['hunter-fleet']),
   'related-pins-crawler.yml': new Set(['crawl-seeds', 'enrich-candidates']),
   'taxonomy-harvester.yml': new Set(['harvest-shard'])

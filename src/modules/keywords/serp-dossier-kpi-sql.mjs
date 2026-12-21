@@ -83,47 +83,139 @@ export function buildKeywordsOrderSql(sql, sortMode) {
 }
 
 /**
+ * Set-based Index-Only Scan per-keyword SERP pin count CTEs (`idx_ksp_ws_kw_displaced`)
+ * minus tiny `keyword_ignored_pins`, replacing the 15k-keyword correlated `kcLateralSql` scan
+ * when `sort=total_pins`.
+ */
+export function buildKeywordsSetBasedPinCountsCtesSql(sql, { effectiveWid = null, hasWs = false } = {}) {
+  if (hasWs) {
+    return sql`kw_raw_counts AS (
+        SELECT
+          ksp.keyword_id,
+          COUNT(*) FILTER (WHERE ksp.is_displaced = FALSE)::int AS active_cnt,
+          COUNT(*) FILTER (WHERE ksp.is_displaced = TRUE)::int AS displaced_cnt
+        FROM keyword_serp_positions ksp
+        WHERE ksp.workspace_id = ${effectiveWid}
+          AND ksp.keyword_id IN (SELECT id FROM filtered_sf)
+        GROUP BY ksp.keyword_id
+      ),
+      kw_ignored_counts AS (
+        SELECT
+          kip.keyword_id,
+          COUNT(*) FILTER (WHERE ksp.is_displaced = FALSE)::int AS ign_active,
+          COUNT(*) FILTER (WHERE ksp.is_displaced = TRUE)::int AS ign_disp
+        FROM keyword_ignored_pins kip
+        JOIN keyword_serp_positions ksp
+          ON ksp.workspace_id = kip.workspace_id
+         AND ksp.keyword_id = kip.keyword_id
+         AND ksp.pin_id = kip.pin_id
+        WHERE kip.workspace_id = ${effectiveWid}
+          AND kip.keyword_id IN (SELECT id FROM filtered_sf)
+        GROUP BY kip.keyword_id
+      ),
+      kw_pin_counts AS (
+        SELECT
+          rc.keyword_id,
+          GREATEST(0, rc.active_cnt - COALESCE(ic.ign_active, 0))::int AS active_cnt,
+          GREATEST(0, rc.displaced_cnt - COALESCE(ic.ign_disp, 0))::int AS displaced_cnt
+        FROM kw_raw_counts rc
+        LEFT JOIN kw_ignored_counts ic ON ic.keyword_id = rc.keyword_id
+      ),`;
+  }
+  return sql`kw_pin_counts AS (
+      SELECT
+        ksp.keyword_id,
+        COUNT(DISTINCT ksp.pin_id) FILTER (WHERE ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1))::int AS active_cnt,
+        COUNT(DISTINCT ksp.pin_id) FILTER (WHERE ksp.is_displaced = TRUE)::int AS displaced_cnt
+      FROM keyword_serp_positions ksp
+      WHERE ksp.keyword_id IN (SELECT id FROM filtered_sf)
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_ignored_pins kip
+          WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+        )
+      GROUP BY ksp.keyword_id
+    ),`;
+}
+
+/**
  * Queries true aggregate SERP pin counts (`total_monitored_pins`, `total_active_pins`,
  * `total_displaced_pins`) across the entire filtered keyword scope.
  */
 export async function queryKeywordsScopePinKpis(sql, scopeArgs = {}, prebuiltParts = null) {
   const parts = prebuiltParts || buildKeywordsScopeSqlParts(sql, scopeArgs);
-  const { hasWs } = scopeArgs;
-  const activeCountExpr = hasWs
-    ? sql`COUNT(*) FILTER (WHERE ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1))::int`
-    : sql`COUNT(DISTINCT (ksp.keyword_id, ksp.pin_id)) FILTER (WHERE ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1))::int`;
-  const displacedCountExpr = hasWs
-    ? sql`COUNT(*) FILTER (WHERE ksp.is_displaced = TRUE)::int`
-    : sql`COUNT(DISTINCT (ksp.keyword_id, ksp.pin_id)) FILTER (WHERE ksp.is_displaced = TRUE)::int`;
-
+  const { hasWs, effectiveWid = null } = scopeArgs;
   try {
-    const rows = await sql`
-      WITH scoped_keywords AS (
-        SELECT fk.id
-        FROM (
-          SELECT tk.id, ${parts.effActiveExprSql} AS eff_is_active
-          FROM tracked_keywords tk
-          ${parts.wkFilterJoinSql}
-          LEFT JOIN LATERAL (
-            SELECT BOOL_OR(kfi_q.is_active) AS is_active
-            FROM keyword_folder_items kfi_q
-            JOIN keyword_folders kf_q ON kf_q.id = kfi_q.folder_id
-            WHERE kfi_q.keyword_id = tk.id ${parts.cfgWsSql}
-          ) cfg_f ON TRUE
-          ${parts.kwSearchWhereSql}
-        ) fk
-        WHERE ${parts.statusCondSql}
-      )
-      SELECT
-        COALESCE(${activeCountExpr}, 0)::int AS total_active_pins,
-        COALESCE(${displacedCountExpr}, 0)::int AS total_displaced_pins
-      FROM keyword_serp_positions ksp
-      JOIN scoped_keywords sk ON sk.id = ksp.keyword_id
-      WHERE ${parts.kspWsFilterSql}NOT EXISTS (
-        SELECT 1 FROM keyword_ignored_pins kip
-        WHERE ${parts.kipWsMatchSql} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-      );
-    `;
+    const rows = hasWs
+      ? await sql`
+          WITH scoped_keywords AS MATERIALIZED (
+            SELECT fk.id
+            FROM (
+              SELECT tk.id, ${parts.effActiveExprSql} AS eff_is_active
+              FROM tracked_keywords tk
+              ${parts.wkFilterJoinSql}
+              LEFT JOIN LATERAL (
+                SELECT BOOL_OR(kfi_q.is_active) AS is_active
+                FROM keyword_folder_items kfi_q
+                JOIN keyword_folders kf_q ON kf_q.id = kfi_q.folder_id
+                WHERE kfi_q.keyword_id = tk.id ${parts.cfgWsSql}
+              ) cfg_f ON TRUE
+              ${parts.kwSearchWhereSql}
+            ) fk
+            WHERE ${parts.statusCondSql}
+          ),
+          raw_totals AS (
+            SELECT
+              COUNT(*) FILTER (WHERE ksp.is_displaced = FALSE)::int AS active_cnt,
+              COUNT(*) FILTER (WHERE ksp.is_displaced = TRUE)::int AS displaced_cnt
+            FROM keyword_serp_positions ksp
+            JOIN scoped_keywords sk ON sk.id = ksp.keyword_id
+            WHERE ksp.workspace_id = ${effectiveWid}
+          ),
+          ignored_totals AS (
+            SELECT
+              COUNT(*) FILTER (WHERE ksp.is_displaced = FALSE)::int AS ign_active,
+              COUNT(*) FILTER (WHERE ksp.is_displaced = TRUE)::int AS ign_disp
+            FROM keyword_ignored_pins kip
+            JOIN scoped_keywords sk ON sk.id = kip.keyword_id
+            JOIN keyword_serp_positions ksp
+              ON ksp.workspace_id = kip.workspace_id
+             AND ksp.keyword_id = kip.keyword_id
+             AND ksp.pin_id = kip.pin_id
+            WHERE kip.workspace_id = ${effectiveWid}
+          )
+          SELECT
+            GREATEST(0, COALESCE(rt.active_cnt, 0) - COALESCE(it.ign_active, 0))::int AS total_active_pins,
+            GREATEST(0, COALESCE(rt.displaced_cnt, 0) - COALESCE(it.ign_disp, 0))::int AS total_displaced_pins
+          FROM raw_totals rt
+          CROSS JOIN ignored_totals it;
+        `
+      : await sql`
+          WITH scoped_keywords AS (
+            SELECT fk.id
+            FROM (
+              SELECT tk.id, ${parts.effActiveExprSql} AS eff_is_active
+              FROM tracked_keywords tk
+              ${parts.wkFilterJoinSql}
+              LEFT JOIN LATERAL (
+                SELECT BOOL_OR(kfi_q.is_active) AS is_active
+                FROM keyword_folder_items kfi_q
+                JOIN keyword_folders kf_q ON kf_q.id = kfi_q.folder_id
+                WHERE kfi_q.keyword_id = tk.id ${parts.cfgWsSql}
+              ) cfg_f ON TRUE
+              ${parts.kwSearchWhereSql}
+            ) fk
+            WHERE ${parts.statusCondSql}
+          )
+          SELECT
+            COALESCE(COUNT(DISTINCT (ksp.keyword_id, ksp.pin_id)) FILTER (WHERE ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)), 0)::int AS total_active_pins,
+            COALESCE(COUNT(DISTINCT (ksp.keyword_id, ksp.pin_id)) FILTER (WHERE ksp.is_displaced = TRUE), 0)::int AS total_displaced_pins
+          FROM keyword_serp_positions ksp
+          JOIN scoped_keywords sk ON sk.id = ksp.keyword_id
+          WHERE NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip
+            WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          );
+        `;
     const row = Array.isArray(rows) ? rows[0] : null;
     if (!row || (row.total_active_pins == null && row.total_displaced_pins == null)) return null;
     const totalActive = Math.max(0, Number(row.total_active_pins || 0));

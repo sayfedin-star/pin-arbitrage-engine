@@ -197,6 +197,7 @@ export async function runMultiAccountBatchWorker(
   {
     env = process.env,
     signal = null,
+    deadlineMs = null,
     runPhase1ABatchPulseFn = runPhase1ABatchPulse,
     syncCompetitorProfileFn = syncCompetitorProfile,
     syncCompetitorBoardsFn = syncCompetitorBoards,
@@ -243,7 +244,7 @@ export async function runMultiAccountBatchWorker(
   let accountsProcessed = 0, boardsCrawled = 0, stampedCount = 0;
   const errors = [];
   for (const acc of accounts) {
-    if (signal?.aborted) break;
+    if (signal?.aborted || (deadlineMs && Date.now() >= deadlineMs)) break;
     const targetId = Number(acc.id);
     const targetAccount = normalizePinterestUsername(acc.username) || String(acc.username || '').replace(/^@+/, '').trim().toLowerCase();
     if (!targetAccount) continue;
@@ -316,7 +317,7 @@ export async function runMultiAccountBatchWorker(
     accountsProcessed++;
   }
 
-  if (!signal?.aborted && shouldCrawlBoards && shardBoardsAcrossWorkers) {
+  if (!signal?.aborted && !(deadlineMs && Date.now() >= deadlineMs) && shouldCrawlBoards && shardBoardsAcrossWorkers) {
     await waitForSiblingBoardsSyncBarrier(dbSql, {
       allBatchAccounts,
       ownAccountIds,
@@ -326,7 +327,7 @@ export async function runMultiAccountBatchWorker(
       timeoutMs: cfg?.boardsBarrierTimeoutMs ?? 30_000,
       sleepFn
     });
-    if (!signal?.aborted) {
+    if (!signal?.aborted && !(deadlineMs && Date.now() >= deadlineMs)) {
       boardsCrawled += await crawlShardedBatchBoardsPass({
         dbSql, allBatchAccounts, personalBoardsOnly, hasTargetBoards, targetBoardTokens,
         maxBoards: syncBounds.maxBoards, workerIndex, workerTotal, targetPages,
@@ -336,10 +337,10 @@ export async function runMultiAccountBatchWorker(
   }
 
   let phase2RefreshedCount = 0;
-  if (!signal?.aborted && allBatchAccounts.length > 0) {
+  if (!signal?.aborted && !(deadlineMs && Date.now() >= deadlineMs) && allBatchAccounts.length > 0) {
     try {
       phase2RefreshedCount = await runMultiAccountBatchPhase2Slice(
-        dbSql, allBatchAccounts.map((a) => Number(a.id)), cfg, { signal }
+        dbSql, allBatchAccounts.map((a) => Number(a.id)), cfg, { signal, deadlineMs }
       );
     } catch (p2Err) {
       if (isFatalPgSqlError(p2Err)) throw p2Err;

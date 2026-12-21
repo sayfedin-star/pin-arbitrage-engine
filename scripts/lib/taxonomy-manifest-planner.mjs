@@ -4,12 +4,13 @@
  * Provider-neutral Stage-0 taxonomy harvest manifest codec, deterministic `trends_cache`
  * snapshot manifest store (eliminating racy `dbFallback` live re-queries), dynamic 1..20
  * shard planner, and modulo shard slicer.
- * Imports ONLY built-in Node core modules + `./fleet-matrix.mjs` (0 third-party deps).
+ * Imports ONLY built-in Node core modules + `./fleet-matrix.mjs` + `./fleet-lane-budget.mjs` (0 third-party deps).
  */
 
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { COMPACT_MATRIX_BYTE_THRESHOLD } from './fleet-matrix.mjs';
+import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
 
 export const MAX_TAXONOMY_SHARDS = 20;
 const TAXONOMY_TERMS_PER_SHARD = 50;
@@ -162,19 +163,50 @@ export function sliceManifestForShard(items = [], workerIndex = 0, workerTotal =
 }
 
 /**
- * Computes a dynamic 1..20 shard plan across fanout, cron, manual, and standalone triggers.
+ * Builds a deterministic UTC-day `trends_cache.filter_key` for bounded auto-resume chaining
+ * (zero extra GitHub Actions workflow inputs required).
  */
-export function computeDynamicShardPlan(dueCount, { maxShards = null } = {}) {
+export function buildTaxonomyAutoResumeKey({
+  mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, clusterId = null,
+  country = 'US', utcDate = new Date().toISOString().slice(0, 10)
+} = {}) {
+  const cleanMode = String(mode || 'scheduled_due').trim().toLowerCase().replace(/[^a-z0-9_]/g, '') || 'scheduled_due';
+  const scopeTag = clusterId ? `c${clusterId}`
+    : (folderId ? `f${folderId}`
+      : (keywordId ? `k${keywordId}` : (workspaceId ? `w${workspaceId}` : 'all')));
+  const cc = normalizeCountry(country);
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(String(utcDate || '')) ? String(utcDate) : new Date().toISOString().slice(0, 10);
+  return `resume:${cleanMode}:${scopeTag}:${cc}:${day}`.slice(0, 255);
+}
+
+/**
+ * Computes a dynamic lane-budgeted shard plan enforcing GitHub Free 20-runner lane caps
+ * (`12` cron/interactive, `16` interactive mega-cluster >= 200, `6` fanout).
+ */
+export function computeDynamicShardPlan(dueCount, {
+  maxShards = null,
+  triggerSource = '',
+  lane = '',
+  keywordCount = 0,
+  isMegaCluster = undefined,
+  env = process.env
+} = {}) {
+  const budget = resolveFleetLaneBudget({
+    workflow: 'taxonomy',
+    lane,
+    triggerSource,
+    keywordCount,
+    isMegaCluster,
+    requestedMaxShards: maxShards,
+    env
+  });
   const count = Math.max(0, Math.trunc(Number(dueCount) || 0));
   if (count === 0) return { strategy: 'noop', shardCount: 0, shards: [] };
-  const effectiveMax = maxShards !== null && maxShards !== undefined
-    ? Math.max(1, Math.min(MAX_TAXONOMY_SHARDS, Math.trunc(Number(maxShards) || MAX_TAXONOMY_SHARDS)))
-    : MAX_TAXONOMY_SHARDS;
-  const shardCount = Math.min(effectiveMax, Math.ceil(count / TAXONOMY_TERMS_PER_SHARD));
+  const shardCount = Math.min(budget.maxShards, Math.ceil(count / TAXONOMY_TERMS_PER_SHARD));
   const shards = Array.from({ length: shardCount }, (_, idx) => ({
     worker_index: idx,
     worker_total: shardCount,
     shard_slot: idx + 1
   }));
-  return { strategy: 'sharded', shardCount, shards };
+  return { strategy: 'sharded', shardCount, shards, maxShards: budget.maxShards, lane: budget.lane };
 }

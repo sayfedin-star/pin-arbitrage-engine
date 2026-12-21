@@ -29,71 +29,97 @@ import {
   processCreatorCatalogPin
 } from './creator-velocity-pin-refresh.mjs';
 
-export async function runMultiAccountBatchPhase2Slice(dbSql, batchIds, cfg, { signal = null } = {}) {
+export async function runMultiAccountBatchPhase2Slice(dbSql, batchIds, cfg, { signal = null, deadlineMs = null } = {}) {
   if (!Array.isArray(batchIds) || batchIds.length === 0 || signal?.aborted) return 0;
   const workerIndex = Number.isInteger(Number(cfg?.workerIndex)) && Number(cfg.workerIndex) >= 0 ? Number(cfg.workerIndex) : 0;
   const workerTotal = Number.isInteger(Number(cfg?.workerTotal)) && Number(cfg.workerTotal) >= 1 ? Number(cfg.workerTotal) : 1;
   const cleanWid = Number.isInteger(Number(cfg?.workspaceIdInput)) && Number(cfg.workspaceIdInput) > 0 ? Number(cfg.workspaceIdInput) : null;
-  const maxLimit = Math.max(1, Math.min(5000, Number(cfg?.phase2MaxPins) || 1000));
+  const parsedMax = cfg?.phase2MaxPins !== null && cfg?.phase2MaxPins !== undefined && cfg?.phase2MaxPins !== '' ? Number(cfg.phase2MaxPins) : NaN;
+  const maxTotalPins = Number.isFinite(parsedMax) && parsedMax > 0 ? Math.floor(parsedMax) : Infinity;
+  const effBatchSize = 1000;
   const freshnessClause = buildCreatorPhase2FreshnessClause(dbSql, {
     pidgetsDedupMinutes: PHASE2_PIDGETS_DEDUP_MINUTES,
     deepFreshnessHours: Number(cfg?.phase2FreshHours) || 18
   });
 
-  const rows = await dbSql`
-    WITH candidate_tracked AS (
-      SELECT DISTINCT ON (wctp.pin_id)
-        wctp.pin_id, wctp.competitor_id, wctp.workspace_id, cp.username AS account_username,
-        p.board_name, p.board_id, p.save_count AS saves, p.repin_count AS repins,
-        p.comment_count AS comments, p.share_count, p.daily_save_velocity AS velocity,
-        p.updated_at AS last_updated_at, p.created_at_pinterest, p.last_scraped_at,
-        p.visual_annotations, p.image_signature, p.is_hydrated, p.creation_method,
-        p.is_repin, p.root_pin_id, p.root_age_verified, p.metadata AS ump_metadata
-      FROM public.workspace_creator_tracked_pins wctp
-      INNER JOIN public.competitor_profiles cp ON cp.id = wctp.competitor_id
-      INNER JOIN public.universal_master_pins p ON p.pin_id = wctp.pin_id
-      WHERE wctp.is_active = TRUE
-        AND wctp.competitor_id = ANY(${batchIds}::int[])
-        AND ${creatorNotRemoved404Sql(dbSql, 'cp')}
-        AND ${creatorNotPersonalStatusSql(dbSql, 'cp')}
-        AND ${shardModSql(dbSql, 'wctp.pin_id', workerIndex, workerTotal)}
-        AND (${cleanWid}::int IS NULL OR wctp.workspace_id = ${cleanWid})
-        AND ${trackedCreatorPinWatchlistGuardSql(dbSql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
-        AND ${freshnessClause}
-      ORDER BY wctp.pin_id ASC, wctp.enrolled_at DESC
-    )
-    SELECT * FROM candidate_tracked
-    ORDER BY last_scraped_at ASC NULLS FIRST, saves DESC NULLS LAST
-    LIMIT ${maxLimit};
-  `;
-  const slice = Array.isArray(rows) ? rows : [];
-  if (slice.length === 0 || signal?.aborted) return 0;
-
-  const refreshedPins = [];
-  const masterPinsToSync = [];
+  let totalProcessed = 0;
   let refreshedCount = 0;
   let deepUsed = 0;
+  const seenPinIds = new Set();
   const maxDeep = Number.isFinite(Number(cfg?.phase2MaxDeepFallback)) ? Math.max(0, Number(cfg.phase2MaxDeepFallback)) : 100;
   const tryConsumeDeepFallbackFn = () => {
     if (deepUsed >= maxDeep) return false;
     deepUsed += 1;
     return true;
   };
-  const pidgetsMap = await prehydrateCreatorCatalogWithPidgets(slice, {
-    useFreshnessGate: true, useUmpFields: false, includeAllValidPins: true, signal
-  });
-  const sem = new Semaphore(8);
-  await runSettledFatalSafe(slice.map((p) => sem.run(async () => {
-    if (signal?.aborted) return;
-    const res = await processCreatorCatalogPin(
-      p,
-      { useFreshnessGate: true, useUmpFields: false, tryConsumeDeepFallbackFn },
-      { refreshedPins, masterPinsToSync, pidgetsMap }
-    );
-    if (res?.refreshed) refreshedCount += 1;
-  })));
-  if (refreshedPins.length > 0 && masterPinsToSync.length > 0) {
-    await syncPinsToMasterCatalog(dbSql, masterPinsToSync);
+
+  while (!signal?.aborted && totalProcessed < maxTotalPins) {
+    if (deadlineMs && Date.now() >= deadlineMs) break;
+    const remaining = Number.isFinite(maxTotalPins) ? Math.max(1, maxTotalPins - totalProcessed) : effBatchSize;
+    const batchLim = Math.min(effBatchSize, remaining);
+    const excludeArr = seenPinIds.size > 0 ? Array.from(seenPinIds) : [];
+    const excludeClause = excludeArr.length > 0 ? dbSql`AND NOT (wctp.pin_id = ANY(${excludeArr}::text[]))` : dbSql``;
+
+    const rows = await dbSql`
+      WITH candidate_tracked AS (
+        SELECT DISTINCT ON (wctp.pin_id)
+          wctp.pin_id, wctp.competitor_id, wctp.workspace_id, cp.username AS account_username,
+          p.board_name, p.board_id, p.save_count AS saves, p.repin_count AS repins,
+          p.comment_count AS comments, p.share_count, p.daily_save_velocity AS velocity,
+          p.updated_at AS last_updated_at, p.created_at_pinterest, p.last_scraped_at,
+          p.visual_annotations, p.image_signature, p.is_hydrated, p.creation_method,
+          p.is_repin, p.root_pin_id, p.root_age_verified, p.metadata AS ump_metadata
+        FROM public.workspace_creator_tracked_pins wctp
+        INNER JOIN public.competitor_profiles cp ON cp.id = wctp.competitor_id
+        INNER JOIN public.universal_master_pins p ON p.pin_id = wctp.pin_id
+        WHERE wctp.is_active = TRUE
+          AND wctp.competitor_id = ANY(${batchIds}::int[])
+          AND ${creatorNotRemoved404Sql(dbSql, 'cp')}
+          AND ${creatorNotPersonalStatusSql(dbSql, 'cp')}
+          AND ${shardModSql(dbSql, 'wctp.pin_id', workerIndex, workerTotal)}
+          AND (${cleanWid}::int IS NULL OR wctp.workspace_id = ${cleanWid})
+          AND ${trackedCreatorPinWatchlistGuardSql(dbSql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
+          AND ${freshnessClause}
+          ${excludeClause}
+        ORDER BY wctp.pin_id ASC, wctp.enrolled_at DESC
+      )
+      SELECT * FROM candidate_tracked
+      ORDER BY last_scraped_at ASC NULLS FIRST, saves DESC NULLS LAST
+      LIMIT ${batchLim};
+    `;
+    const slice = Array.isArray(rows) ? rows : [];
+    if (slice.length === 0 || signal?.aborted) break;
+
+    const prevSeenSize = seenPinIds.size;
+    const uniqueSlice = [];
+    for (const r of slice) {
+      const pid = String(r?.pin_id || '').trim();
+      if (!pid || seenPinIds.has(pid)) continue;
+      seenPinIds.add(pid);
+      uniqueSlice.push(r);
+    }
+    if (uniqueSlice.length === 0 && seenPinIds.size === prevSeenSize) break;
+    totalProcessed += uniqueSlice.length;
+
+    const refreshedPins = [];
+    const masterPinsToSync = [];
+    const pidgetsMap = await prehydrateCreatorCatalogWithPidgets(uniqueSlice, {
+      useFreshnessGate: true, useUmpFields: false, includeAllValidPins: true, signal
+    });
+    const sem = new Semaphore(8);
+    await runSettledFatalSafe(uniqueSlice.map((p) => sem.run(async () => {
+      if (signal?.aborted || (deadlineMs && Date.now() >= deadlineMs)) return;
+      const res = await processCreatorCatalogPin(
+        p,
+        { useFreshnessGate: true, useUmpFields: false, tryConsumeDeepFallbackFn },
+        { refreshedPins, masterPinsToSync, pidgetsMap }
+      );
+      if (res?.refreshed) refreshedCount += 1;
+    })));
+    if (refreshedPins.length > 0 && masterPinsToSync.length > 0) {
+      await syncPinsToMasterCatalog(dbSql, masterPinsToSync);
+    }
+    if (slice.length < batchLim || (deadlineMs && Date.now() >= deadlineMs)) break;
   }
   return refreshedCount;
 }

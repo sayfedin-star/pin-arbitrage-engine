@@ -364,17 +364,20 @@ export async function newbornRunsRoutesPlugin(app) {
     const blocked = guardMachineOnlyRoute(request, '/api/newborn/scheduled-rehunt/trigger');
     if (blocked) return blocked;
 
-    const { sql, env } = request.paeApi;
+    const { sql, env, searchParams } = request.paeApi;
     const body = await request.json().catch(() => ({}));
-    const wsCheck = parseOptionalPositiveIntField(body?.workspace_id, 'workspace_id', { allowAll: true });
+    const rawWsInput = body?.workspace_id !== undefined ? body.workspace_id : searchParams?.get('workspace_id');
+    const wsCheck = parseOptionalPositiveIntField(rawWsInput, 'workspace_id', { allowAll: true });
     if (!wsCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: wsCheck.message }, 400, -1);
+    const source = String(searchParams?.get('source') || body?.source || 'manual').trim().slice(0, 64) || 'manual';
 
     try {
       const result = await triggerDueNewbornRehunts(sql, {
         env,
         workspaceId: wsCheck.value,
         limit: clampLimit(body?.limit, 25, 100),
-        dryRun: body?.dry_run === true || body?.dryRun === true
+        dryRun: body?.dry_run === true || body?.dryRun === true,
+        source
       });
       return jsonResponse({ success: true, ...result }, 200, -1);
     } catch (err) {

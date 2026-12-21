@@ -116,6 +116,7 @@ export async function enrichAndFormatCompetitorRows(sql, rows, wid) {
       follower_count: Number(p.follower_count || 0)
     };
     delete row.metadata;
+    delete row._total_count;
     return row;
   });
 }

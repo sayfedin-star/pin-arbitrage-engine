@@ -35,6 +35,7 @@ import {
   deleteCreatorProfileNegCacheBatch
 } from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
 import { clampInt, toPositiveIntOrNull } from './fleet-matrix.mjs';
+import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
 
 import { toCanonicalFleetProfileFields } from './creator-profile-metrics-record.mjs';
 import {
@@ -48,12 +49,19 @@ export { markExistingCreatorsPersonalChurn };
 export const MAX_CREATOR_METRICS_SHARDS = 20;
 const CREATOR_METRICS_PER_SHARD = 40;
 
-export function computeCreatorMetricsShardCount(dueCount) {
+export function computeCreatorMetricsShardCount(dueCount, optionsOrMax = {}) {
+  const opts = (typeof optionsOrMax === 'number' || typeof optionsOrMax === 'string')
+    ? { maxShards: optionsOrMax }
+    : (optionsOrMax && typeof optionsOrMax === 'object' ? optionsOrMax : {});
+  const { triggerSource = '', lane = '', maxShards = null, env = process.env } = opts;
   const parsed = Number(dueCount);
   if (!Number.isFinite(parsed)) return 0;
   const n = Math.floor(parsed);
   if (n <= 0) return 0;
-  return Math.min(MAX_CREATOR_METRICS_SHARDS, Math.ceil(n / CREATOR_METRICS_PER_SHARD));
+  const budget = resolveFleetLaneBudget({
+    workflow: 'creator_metrics', lane, triggerSource, requestedMaxShards: maxShards, env
+  });
+  return Math.min(budget.maxShards, Math.ceil(n / CREATOR_METRICS_PER_SHARD));
 }
 
 function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = null } = {}) {
@@ -155,12 +163,37 @@ function buildValidHandlesCteSql(sql, opts) {
   )`;
 }
 
-export async function countDueCreatorMetricsTargets(sql, { workspaceId = null, folderId = null, forceAll = false } = {}) {
-  const [row] = await sql`
+export async function collectDueCreatorMetricsUsernames(sql, { workspaceId = null, folderId = null, forceAll = false } = {}) {
+  const rows = await sql`
     WITH ${buildValidHandlesCteSql(sql, { workspaceId, folderId })}
-    SELECT COUNT(*)::int AS cnt FROM valid_handles vh LEFT JOIN competitor_profiles cp ON cp.username = vh.username
-    WHERE ${buildValidCreatorHandleWhereSql(sql)} AND ${buildCreatorProfileDueWhereSql(sql, { forceRefresh: forceAll })};`;
-  return Number(row?.cnt || 0);
+    SELECT vh.username FROM valid_handles vh LEFT JOIN competitor_profiles cp ON cp.username = vh.username
+    WHERE ${buildValidCreatorHandleWhereSql(sql)} AND ${buildCreatorProfileDueWhereSql(sql, { forceRefresh: forceAll })}
+    ORDER BY (cp.last_synced_at IS NULL) DESC, cp.last_synced_at ASC NULLS FIRST, vh.username ASC;`;
+  const out = [];
+  const seen = new Set();
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    const clean = normalizePinterestUsername(r?.username);
+    if (!clean || !isValidCreatorHandle(clean) || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+export async function loadCreatorMetricsTargetsByUsernames(sql, usernames = []) {
+  const cleanUsers = [...new Set((Array.isArray(usernames) ? usernames : []).map((u) => normalizePinterestUsername(u)).filter((u) => u && isValidCreatorHandle(u)))];
+  if (cleanUsers.length === 0) return [];
+  const rows = await sql`
+    SELECT u.username, cp.id, cp.display_name, cp.avatar_url, cp.bio, cp.website_url,
+           cp.monthly_reach, cp.profile_views, cp.total_pins, cp.total_boards,
+           cp.follower_count, cp.following_count, cp.profile_status, cp.deleted_at, cp.metadata, cp.last_synced_at
+    FROM UNNEST(${cleanUsers}::text[]) WITH ORDINALITY AS u(username, ord)
+    LEFT JOIN competitor_profiles cp ON cp.username = u.username
+    ORDER BY u.ord ASC;`;
+  return (Array.isArray(rows) ? rows : []).map((r) => {
+    const clean = normalizePinterestUsername(r?.username);
+    return (clean && isValidCreatorHandle(clean)) ? { ...r, username: clean, id: r?.id != null ? Number(r.id) : null } : null;
+  }).filter(Boolean);
 }
 
 export async function loadDueCreatorMetricsTargets(sql, {

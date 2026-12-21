@@ -78,7 +78,11 @@ export const FOLDERS_LIST_200_SCHEMA = openObject({
   success: BOOL,
   workspace_id: NULLABLE_INT,
   folder: FOLDER_ITEM_SCHEMA,
-  folders: openArrayOf(FOLDER_ITEM_PROPS, { nullable: true })
+  folders: openArrayOf(FOLDER_ITEM_PROPS, { nullable: true }),
+  ...propsOf(NULLABLE_INT, ['total', 'limit', 'offset', 'page', 'total_pages', 'total_keywords_count']),
+  ...propsOf(NULLABLE_BOOL, ['has_more', 'stats_refreshing']),
+  ...propsOf(NULLABLE_STR, ['sort', 'sort_dir', 'q']),
+  pagination: FOLDER_PAGINATION_SCHEMA
 });
 
 export const FOLDER_CROSSOVER_200_SCHEMA = openObject({

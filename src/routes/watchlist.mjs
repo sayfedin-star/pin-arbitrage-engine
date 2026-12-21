@@ -49,8 +49,8 @@ export async function watchlistRoutesPlugin(app) {
     if (!sql) return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
     try {
       const entityType = String(searchParams?.get('entity_type') || '').trim().toLowerCase() || null;
-      const limit = Number(searchParams?.get('limit') || 250);
-      const offset = Number(searchParams?.get('offset') || 0);
+      const limit = Math.max(1, Math.min(500, Math.trunc(Number(searchParams?.get('limit'))) || 250));
+      const offset = Math.max(0, Math.trunc(Number(searchParams?.get('offset'))) || 0);
       const bypassCache = isBypassCacheQuery(searchParams);
       const cacheKey = `ws:${workspaceId}:watchlist:t:${entityType || 'all'}:l:${limit}:o:${offset}:db:${getSqlInstanceTag(sql)}`;
       const payload = await watchlistListCache.getOrFetch(cacheKey, async () => {

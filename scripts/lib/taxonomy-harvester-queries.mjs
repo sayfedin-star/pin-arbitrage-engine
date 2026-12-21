@@ -15,20 +15,20 @@ import { liveMasterPinPredicateSql, rawJsonbAnnotationTermsSql } from '../../src
 import { interestSlugPgExprSql, slugifyInterestTerm } from '../../src/domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../src/domain/normalizers.mjs';
 import { parseJsonObject } from '../../src/utils.mjs';
-import { normalizeTaxonomyAnnotationCooldownDays } from '../../src/modules/workspaces/context.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../../src/modules/workspaces/campaign-scope-sql.mjs';
-import { getInterestTaxonomyCacheEntries } from '../../src/modules/keywords/trends-cache.mjs';
 import {
   normalizeTaxonomySurface,
   resolveTaxonomyScopePolicy,
-  pickMinActiveRefreshDays,
-  buildTaxonomyPreLimitDueFilterSql,
   isTaxonomyCandidateDue,
   buildSerpSurfaceConditionSql
 } from '../../src/modules/fanout/taxonomy-due-policy.mjs';
 import { clampInt, toPositiveIntOrNull } from './fleet-matrix.mjs';
+import { buildTaxonomyAutoResumeKey } from './taxonomy-manifest-planner.mjs';
+import { collectAllScopesTermsSetBased } from './taxonomy-set-based-queries.mjs';
 
 const PREDICTED_PEAKS_CACHE_KIND = 'predicted_peaks_90d';
+const TAXONOMY_AUTO_RESUME_CACHE_KIND = 'taxonomy_auto_resume';
+export const DEFAULT_MAX_TAXONOMY_AUTO_RESUMES = 3;
 
 export function normalizeHarvestCountry(raw, fallback = 'US') {
   const cc = String(raw || '').trim().toUpperCase();
@@ -218,97 +218,6 @@ async function collectClusterScopeTerms(sql, scope, { forceRefresh = false, effC
   return { due, totalCandidates: byNorm.size, freshSkipped };
 }
 
-async function collectPriorityTermsForScope(sql, scope, { forceRefresh = false, mode = null, triggerSource = '', minAnnotationPins = null, country = '' } = {}) {
-  const effCountry = normalizeHarvestCountry(country || scope.country);
-  if (scope.kind === 'cluster' && scope.clusterId) return collectClusterScopeTerms(sql, scope, { forceRefresh, effCountry });
-
-  const cleanMode = String(mode || '').trim().toLowerCase();
-  const isAutomatedDue = isAutomatedDueMode(cleanMode, triggerSource);
-  const effectiveMinPins = clampInt(isAutomatedDue ? (minAnnotationPins ?? scope.minAnnotationPins ?? 1) : (minAnnotationPins ?? 1), 1, 1);
-  const refreshDays = Number.isFinite(Number(scope.refreshDays)) ? Number(scope.refreshDays) : 7;
-  const annotationCooldownDays = normalizeTaxonomyAnnotationCooldownDays(scope.annotationCooldownDays, 60);
-  const unmappedRetryDays = Number(scope.unmappedRetryDays ?? 30) || 30;
-  const annMappedDays = refreshDays === 0 ? 0 : Math.max(refreshDays > 0 ? refreshDays : 7, annotationCooldownDays);
-  const { kind, workspaceId: wid, folderId: fid, keywordId: kid } = scope;
-  const effSurface = requireValidSurface(scope.surface || 'all');
-  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const activeSurfaceGuardSql = effSurface === 'active_serp'
-    ? sql`${livePinSql}`
-    : sql`(${livePinSql} OR (ump.pin_status IN ('archived_404', 'deleted_404') AND jsonb_typeof(ump.visual_annotations) = 'array' AND jsonb_array_length(ump.visual_annotations) > 0))`;
-  const activeDueSql = buildTaxonomyPreLimitDueFilterSql(sql, { forceRefresh, refreshDays, unmappedRetryDays });
-  const annDueSql = buildTaxonomyPreLimitDueFilterSql(sql, { forceRefresh, refreshDays: annMappedDays, unmappedRetryDays });
-
-  const kwPromise = kind === 'keyword' && kid
-    ? sql`SELECT id, keyword AS term FROM tracked_keywords WHERE id = ${kid};`
-    : (kind === 'campaign' && fid
-      ? sql`SELECT tk.id, tk.keyword AS term FROM keyword_folder_items kfi JOIN tracked_keywords tk ON tk.id = kfi.keyword_id WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid} ORDER BY tk.search_volume DESC NULLS LAST, tk.id ASC;`
-      : Promise.resolve([]));
-  const expScopeClause = kind === 'keyword' && kid
-    ? sql`AND ke.seed_keyword_id = ${kid}`
-    : (kind === 'campaign' && fid
-      ? sql`AND (ke.folder_id = ${fid} OR ke.seed_keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fid} AND workspace_id = ${wid}))`
-      : sql`AND ke.folder_id IS NULL`);
-  const expPromise = sql`
-    SELECT ke.expanded_term AS term FROM keyword_expansions ke
-    LEFT JOIN pinterest_interest_taxonomy pit ON pit.country = ${effCountry} AND pit.slug = ${interestSlugPgExprSql(sql, 'ke.expanded_term')}
-    WHERE ke.workspace_id = ${wid} ${expScopeClause} AND ke.routing_status <> 'dismissed' AND ${activeDueSql}
-    ORDER BY ke.expansion_score DESC;`;
-  const annPromise = sql`
-    WITH scoped_pins AS MATERIALIZED (${buildScopePinsUnionSql(sql, { ...scope, surface: effSurface })}),
-    pin_tags AS (
-      SELECT DISTINCT ON (sp.pin_id, sl.slug_val) sp.pin_id, ump.save_count,
-             CASE WHEN ${livePinSql} THEN ump.daily_save_velocity ELSE NULL::double precision END AS live_velocity, t.raw_tag, sl.slug_val
-      FROM scoped_pins sp JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
-      CROSS JOIN LATERAL ${rawJsonbAnnotationTermsSql(sql, 'ump.visual_annotations')} AS t_raw
-      CROSS JOIN LATERAL (SELECT LOWER(BTRIM(t_raw.term)) AS raw_tag) t
-      CROSS JOIN LATERAL (SELECT ${interestSlugPgExprSql(sql, 't.raw_tag')} AS slug_val) sl
-      WHERE ${activeSurfaceGuardSql} AND t_raw.term IS NOT NULL AND LENGTH(t.raw_tag) >= 2 AND sl.slug_val <> ''
-      ORDER BY sp.pin_id, sl.slug_val, LENGTH(t.raw_tag) ASC
-    ),
-    grouped_tags AS (
-      SELECT slug_val AS slug, MIN(raw_tag) AS term, COUNT(DISTINCT pin_id)::int AS pin_count,
-             COALESCE(SUM(GREATEST(0, COALESCE(live_velocity, 0))), 0)::double precision AS velocity_sum, COALESCE(MAX(save_count), 0)::bigint AS max_saves
-      FROM pin_tags WHERE slug_val <> '' GROUP BY slug_val HAVING COUNT(DISTINCT pin_id) >= ${effectiveMinPins}
-    )
-    SELECT gt.slug, gt.term, gt.pin_count, gt.velocity_sum, gt.max_saves
-    FROM grouped_tags gt LEFT JOIN pinterest_interest_taxonomy pit ON pit.country = ${effCountry} AND pit.slug = gt.slug
-    WHERE ${annDueSql}
-    ORDER BY (gt.pin_count >= 2) DESC, CASE WHEN gt.pin_count >= 2 THEN gt.pin_count ELSE 0 END DESC,
-             CASE WHEN gt.pin_count >= 2 THEN gt.velocity_sum ELSE 0 END DESC, gt.max_saves DESC;`;
-
-  const [kwRows, expRows, annRows] = await Promise.all([kwPromise, expPromise, annPromise]);
-  const bySlug = new Map();
-  const addCandidate = (rawTerm, tier, meta = {}) => {
-    const rawStr = toSafePrimitiveString(rawTerm).trim();
-    const slug = slugifyInterestTerm(rawStr);
-    if (!slug || slug.length < 2 || bySlug.has(slug)) return;
-    const clean = decodeHtmlEntities(rawStr).replace(/\s+/g, ' ').trim() || rawStr;
-    bySlug.set(slug, { slug, term: clean, tier, workspaceId: wid, folderId: fid ?? null, country: effCountry, refreshDays, annotationCooldownDays, unmappedRetryDays, pinCount: 0, velocitySum: 0, maxSaves: 0, ...meta });
-  };
-  for (const r of (Array.isArray(kwRows) ? kwRows : [])) addCandidate(r.term, 1, { keywordId: r.id });
-  for (const r of (Array.isArray(expRows) ? expRows : [])) addCandidate(r.term, 2);
-  for (const r of (Array.isArray(annRows) ? annRows : [])) {
-    const pinCount = Number(r.pin_count || 0);
-    if (pinCount < effectiveMinPins) continue;
-    addCandidate(r.term || r.slug, pinCount >= 2 ? 3 : 4, { pinCount, velocitySum: Number(r.velocity_sum || 0), maxSaves: Number(r.max_saves || 0) });
-  }
-
-  const allCandidates = Array.from(bySlug.values());
-  const existingMap = allCandidates.length > 0 ? await getInterestTaxonomyCacheEntries(sql, allCandidates.map((c) => c.slug), { country: effCountry }) : new Map();
-  const due = []; let freshSkipped = 0;
-  for (const cand of allCandidates) {
-    const cached = existingMap.get(cand.slug);
-    const isDue = isTaxonomyCandidateDue({
-      updatedAt: cached?.hit ? cached.updated_at : null, mapped: cached?.payload?.mapped !== false,
-      slug: cand.slug, refreshDays: cand.tier >= 3 ? annMappedDays : refreshDays,
-      unmappedRetryDays, forceRefresh, applyJitter: isAutomatedDue
-    });
-    if (!isDue) { freshSkipped += 1; continue; }
-    due.push(cand);
-  }
-  return { due, totalCandidates: allCandidates.length, freshSkipped };
-}
-
 export async function collectShardedGlobalDueTerms(sql, {
   mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, clusterId = null,
   country = '', forceRefresh = false, triggerSource = '', workerIndex = 0, workerTotal = 1
@@ -320,34 +229,103 @@ export async function collectShardedGlobalDueTerms(sql, {
   const resolvedCountry = normalizeHarvestCountry(country || scopes[0]?.country);
   if (scopes.length === 0) return { scopes: [], skippedManual, totalCandidates: 0, freshSkipped: 0, globalDueCount: 0, shardDue: [], workerIndex: safeIndex, workerTotal: safeTotal, country: resolvedCountry };
 
-  const mergedByKey = new Map(); let totalCandidates = 0; let freshSkipped = 0;
-  for (const scope of scopes) {
-    const collected = await collectPriorityTermsForScope(sql, scope, { forceRefresh, mode: cleanMode, triggerSource, country: scope.country || resolvedCountry });
-    totalCandidates += collected.totalCandidates; freshSkipped += collected.freshSkipped;
-    for (const item of collected.due) {
-      const dedupeKey = cleanMode === 'cluster_sync' ? (item.normalizedKeyword || item.slug) : item.slug;
-      const prev = mergedByKey.get(dedupeKey);
-      if (!prev) { mergedByKey.set(dedupeKey, { ...item, folderIds: scope.folderId ? [scope.folderId] : [] }); continue; }
-      prev.tier = Math.min(prev.tier, item.tier);
-      if (prev.workspaceId !== item.workspaceId) prev.workspaceId = null;
-      prev.refreshDays = pickMinActiveRefreshDays(prev.refreshDays, item.refreshDays);
-      prev.annotationCooldownDays = Math.min(prev.annotationCooldownDays || 60, item.annotationCooldownDays || 60);
-      prev.unmappedRetryDays = Math.min(prev.unmappedRetryDays || 30, item.unmappedRetryDays || 30);
-      prev.pinCount = Math.max(prev.pinCount || 0, item.pinCount || 0);
-      prev.velocitySum = Math.max(prev.velocitySum || 0, item.velocitySum || 0);
-      prev.maxSaves = Math.max(prev.maxSaves || 0, item.maxSaves || 0);
-      if (item.needsPeak) prev.needsPeak = true;
-      if (scope.folderId && !prev.folderIds.includes(scope.folderId)) prev.folderIds.push(scope.folderId);
+  const clusterScopes = scopes.filter((s) => s.kind === 'cluster' && s.clusterId);
+  const nonClusterScopes = scopes.filter((s) => !(s.kind === 'cluster' && s.clusterId));
+
+  let ordered = [];
+  let totalCandidates = 0;
+  let freshSkipped = 0;
+
+  if (clusterScopes.length > 0) {
+    const mergedCluster = new Map();
+    for (const cs of clusterScopes) {
+      const collected = await collectClusterScopeTerms(sql, cs, { forceRefresh, effCountry: normalizeHarvestCountry(cs.country || resolvedCountry) });
+      totalCandidates += collected.totalCandidates;
+      freshSkipped += collected.freshSkipped;
+      for (const item of collected.due) {
+        const key = item.normalizedKeyword || item.slug;
+        if (!mergedCluster.has(key)) mergedCluster.set(key, { ...item, folderIds: cs.folderId ? [cs.folderId] : [] });
+      }
     }
+    ordered = Array.from(mergedCluster.values()).sort((a, b) => (
+      (a.tier - b.tier) || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0) ||
+      String(a.normalizedKeyword || '').localeCompare(String(b.normalizedKeyword || ''))
+    ));
   }
-  const ordered = Array.from(mergedByKey.values()).sort((a, b) => (
-    (a.tier - b.tier) || ((b.pinCount >= 2 ? 1 : 0) - (a.pinCount >= 2 ? 1 : 0)) ||
-    ((b.pinCount || 0) - (a.pinCount || 0)) || ((b.velocitySum || 0) - (a.velocitySum || 0)) ||
-    ((b.maxSaves || 0) - (a.maxSaves || 0)) || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0) ||
-    String(a.normalizedKeyword || '').localeCompare(String(b.normalizedKeyword || ''))
-  ));
+
+  if (nonClusterScopes.length > 0) {
+    const setRes = await collectAllScopesTermsSetBased(sql, nonClusterScopes, {
+      forceRefresh,
+      isAutomatedDue: isAutomatedDueMode(cleanMode, triggerSource),
+      fallbackCountry: resolvedCountry
+    });
+    totalCandidates += setRes.totalCandidates;
+    freshSkipped += setRes.freshSkipped;
+    ordered = ordered.length > 0 ? [...ordered, ...setRes.ordered] : setRes.ordered;
+  }
+
   const shardDue = safeTotal === 1 ? ordered : ordered.filter((item) => (fnv1a32(item.slug) % safeTotal) === safeIndex);
   return { scopes, skippedManual, totalCandidates, freshSkipped, globalDueCount: ordered.length, shardDue, workerIndex: safeIndex, workerTotal: safeTotal, country: resolvedCountry };
+}
+
+/**
+ * Evaluates bounded Stage-2 auto-resume via a UTC-day `trends_cache` counter (zero extra GHA inputs).
+ * Counts manifest slugs still unharvested (>2h stale or missing in `pinterest_interest_taxonomy`),
+ * skips chaining on rate-limit or once `maxResumes` (default 3) is reached, and bumps counter atomically.
+ */
+export async function evaluateTaxonomyAutoResume(sql, {
+  slugs = [], mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null,
+  clusterId = null, country = 'US', rateLimited = false,
+  maxResumes = DEFAULT_MAX_TAXONOMY_AUTO_RESUMES, nowMs = Date.now()
+} = {}) {
+  const safeMax = Math.max(0, Math.min(10, Math.trunc(Number(maxResumes) || DEFAULT_MAX_TAXONOMY_AUTO_RESUMES)));
+  const effCountry = normalizeHarvestCountry(country);
+  const utcDate = new Date(nowMs).toISOString().slice(0, 10);
+  const scopeKey = buildTaxonomyAutoResumeKey({ mode, workspaceId, folderId, keywordId, clusterId, country: effCountry, utcDate });
+  const uniqueSlugs = Array.from(new Set((Array.isArray(slugs) ? slugs : []).map((s) => String(s || '').trim()).filter(Boolean)));
+
+  if (typeof sql !== 'function' || uniqueSlugs.length === 0 || safeMax === 0) {
+    return { needs_resume: false, remaining_due: 0, resume_count: 0, max_resumes: safeMax, capped: false, scope_key: scopeKey, reason: 'nothing_remaining' };
+  }
+  const [remRow] = await sql`
+    SELECT COUNT(*)::int AS remaining_due
+    FROM UNNEST(${uniqueSlugs}::text[]) AS u(slug)
+    LEFT JOIN pinterest_interest_taxonomy pit ON pit.country = ${effCountry} AND pit.slug = u.slug
+    WHERE pit.slug IS NULL OR pit.updated_at IS NULL OR pit.updated_at < NOW() - INTERVAL '2 hours';`;
+  const remainingDue = Math.max(0, Number(remRow?.remaining_due || 0));
+  if (remainingDue === 0 || rateLimited) {
+    return {
+      needs_resume: false, remaining_due: remainingDue, resume_count: 0, max_resumes: safeMax,
+      capped: false, scope_key: scopeKey, reason: rateLimited ? 'rate_limited' : 'complete'
+    };
+  }
+  const [counterRow] = await sql`
+    SELECT payload FROM trends_cache
+    WHERE cache_kind = ${TAXONOMY_AUTO_RESUME_CACHE_KIND} AND country = ${effCountry}
+      AND filter_key = ${scopeKey} AND expires_at > NOW()
+    LIMIT 1;`;
+  const prevPayload = parseJsonObject(counterRow?.payload, { fallback: {} });
+  const currentCount = Math.max(0, Math.trunc(Number(prevPayload.resume_count || 0)));
+  if (currentCount >= safeMax) {
+    return {
+      needs_resume: false, remaining_due: remainingDue, resume_count: currentCount,
+      max_resumes: safeMax, capped: true, scope_key: scopeKey, reason: 'max_resumes_reached'
+    };
+  }
+  const nextCount = currentCount + 1;
+  const nextPayload = {
+    resume_count: nextCount, max_resumes: safeMax, remaining_due: remainingDue,
+    mode: String(mode || 'scheduled_due'), updated_at: new Date(nowMs).toISOString()
+  };
+  await sql`
+    INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+    VALUES (${TAXONOMY_AUTO_RESUME_CACHE_KIND}, ${effCountry}, ${scopeKey}, ${jsonbParam(sql, nextPayload)}, NOW() + INTERVAL '24 hours', NOW())
+    ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
+      payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = NOW();`;
+  return {
+    needs_resume: true, remaining_due: remainingDue, resume_count: nextCount,
+    max_resumes: safeMax, capped: false, scope_key: scopeKey, reason: 'remaining_due_after_soft_exit'
+  };
 }
 
 export async function queryFolderTaxonomyTotals(sql, { workspaceId, folderId, includeRelated = true, surface = 'all', country = 'US' } = {}) {

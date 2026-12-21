@@ -17,7 +17,12 @@ import { slimSerpPinMetadata, sanitizeVisualAnnotationsWire } from './displaced-
 import { resolveTombstonedStatus } from './displaced-helpers.mjs';
 import { getLeanInterestTaxonomyCacheEntries, isPgProgrammingError } from './trends-cache.mjs';
 import { sanitizePopularPinsList } from './trends-popular-pins.mjs';
-import { buildKeywordsOrderSql, buildKeywordsScopeSqlParts, queryKeywordsScopePinKpis } from './serp-dossier-kpi-sql.mjs';
+import {
+  buildKeywordsOrderSql,
+  buildKeywordsScopeSqlParts,
+  buildKeywordsSetBasedPinCountsCtesSql,
+  queryKeywordsScopePinKpis
+} from './serp-dossier-kpi-sql.mjs';
 
 export function sanitizeKeywordSummaryRow(kw) {
   if (!kw || typeof kw !== 'object') return kw;
@@ -130,11 +135,14 @@ export async function listKeywords(sql, {
           WHERE ${kipWsMatchSql} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
     ) kc ON TRUE`;
+  const prePagePinCountsCtesSql = sortMode === 'total_pins'
+    ? buildKeywordsSetBasedPinCountsCtesSql(sql, { effectiveWid, hasWs })
+    : sql``;
   const pagedCteSql = sortMode === 'total_pins'
     ? sql`
         SELECT sf.*, COALESCE(kc.active_cnt, 0)::int AS active_cnt, COALESCE(kc.displaced_cnt, 0)::int AS displaced_cnt
         FROM filtered_sf sf
-        ${kcLateralSql}
+        LEFT JOIN kw_pin_counts kc ON kc.keyword_id = sf.id
         ORDER BY ${orderInnerSql}
         LIMIT ${lim} OFFSET ${off}`
     : sql`
@@ -163,6 +171,7 @@ export async function listKeywords(sql, {
       ) fk
       WHERE ${statusCondSql}
     ),
+    ${prePagePinCountsCtesSql}
     paged_keywords AS (${pagedCteSql}),
     folder_map AS (
       SELECT kfi.keyword_id, json_agg(json_build_object('id', f.id, 'name', f.name, 'color', f.color)) AS folders

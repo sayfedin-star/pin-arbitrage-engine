@@ -14,7 +14,7 @@ import vm from 'node:vm';
 
 import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from '../src/modules/fanout/fanout-due-probes.mjs';
 import { buildTaxonomyProbePinsSql } from '../src/modules/fanout/taxonomy-due-policy.mjs';
-import { countDueCreatorMetricsTargets, loadDueCreatorMetricsTargets } from '../scripts/lib/creator-profile-metrics-queries.mjs';
+import { collectDueCreatorMetricsUsernames, loadDueCreatorMetricsTargets } from '../scripts/lib/creator-profile-metrics-queries.mjs';
 import { collectShardedGlobalDueTerms } from '../scripts/lib/taxonomy-harvester-queries.mjs';
 import { ensureKeywordTaxonomySynced } from '../src/modules/keywords/taxonomy-service.mjs';
 import { buildSurfacePinsUnionSql } from '../src/modules/keywords/campaign-taxonomy-surface-sql.mjs';
@@ -117,8 +117,8 @@ describe('66A. Non-Starving Probes, Precedence & Live-Pin Quarantine (S4-1/2/5/6
     assert.equal(precFrag.values.includes(55), false, 'Keyword ID must not override folder scope when fid is set');
 
     // S4-6 & S2-3: creator-profile-metrics-queries aligns active/paused & live-pin quarantine
-    const cmSql = createMockSql(() => [{ cnt: 0 }]);
-    await countDueCreatorMetricsTargets(cmSql, { workspaceId: 2 });
+    const cmSql = createMockSql(() => []);
+    await collectDueCreatorMetricsUsernames(cmSql, { workspaceId: 2 });
     await loadDueCreatorMetricsTargets(cmSql, { workspaceId: 2, limit: 10 });
     for (const c of cmSql.calls) {
       assert.match(c.sql, /fci\.is_active = TRUE/i);
@@ -146,12 +146,17 @@ describe('66B. Single-Pass Slugification, Browser Studio Parity & Taxonomy S8-2 
   });
 
   it('prevents double-decoding across taxonomy harvester, taxonomy-service, campaign/keyword helpers & visual intelligence', async () => {
-    // 1. Harvester SQL uses single-pass rawJsonbAnnotationTermsSql + live pin predicate, and single-pass JS slug
+    // 1. Harvester SQL uses single-pass set-based rawJsonbAnnotationTermsSql + live pin predicate, and single-pass JS slug
     const harvSql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return [{ workspace_id: 1, ws_targets: { taxonomy_refresh_days: 7, taxonomy_min_annotation_pins: 1 } }];
-      if (/FROM keyword_folders/i.test(q)) return [{ folder_id: 1, workspace_id: 1, name: 'Default Campaign', metadata: {} }];
-      if (/FROM pin_tags WHERE slug_val/i.test(q)) return [{ term: "men&amp;#39;s fashion", slug: 'men-39-s-fashion', pin_count: 2 }];
-      if (/JOIN tracked_keywords tk/i.test(q)) return [{ id: 1, term: 'Thermomix&trade; recipes' }, { id: 2, term: 'caf&amp;#233;' }];
+      if (/FROM keyword_folders/i.test(q) && !/FROM candidate_totals ct/i.test(q)) return [{ folder_id: 1, workspace_id: 1, name: 'Default Campaign', metadata: {} }];
+      if (/FROM candidate_totals ct/i.test(q)) {
+        return [
+          { total_candidates: 3, slug: 'thermomixtm-recipes', term: 'Thermomix&trade; recipes', tier: 1, workspace_id: 1, folder_ids: [1], keyword_id: 1, refresh_days: 7, ann_mapped_days: 60, annotation_cooldown_days: 60, unmapped_retry_days: 30, pin_count: 1, velocity_sum: 0, max_saves: 0, pit_mapped: null, pit_updated_at: null },
+          { total_candidates: 3, slug: 'caf-233', term: 'caf&amp;#233;', tier: 1, workspace_id: 1, folder_ids: [1], keyword_id: 2, refresh_days: 7, ann_mapped_days: 60, annotation_cooldown_days: 60, unmapped_retry_days: 30, pin_count: 1, velocity_sum: 0, max_saves: 0, pit_mapped: null, pit_updated_at: null },
+          { total_candidates: 3, slug: 'men-39-s-fashion', term: "men&amp;#39;s fashion", tier: 3, workspace_id: 1, folder_ids: [1], keyword_id: null, refresh_days: 7, ann_mapped_days: 60, annotation_cooldown_days: 60, unmapped_retry_days: 30, pin_count: 2, velocity_sum: 0, max_saves: 0, pit_mapped: null, pit_updated_at: null }
+        ];
+      }
       return [];
     });
     const due = await collectShardedGlobalDueTerms(harvSql, { mode: 'workspace_sync', workspaceId: 1, triggerSource: 'fanout' });

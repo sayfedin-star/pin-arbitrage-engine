@@ -28,6 +28,7 @@ import {
 } from './lib/fleet-runner.mjs';
 import { collectShardedGlobalDueTerms, normalizeHarvestCountry } from './lib/taxonomy-harvester-queries.mjs';
 import {
+  TAXONOMY_SOFT_WALL_CLOCK_MS,
   harvestTaxonomyForScope,
   harvestTermsFromManifest,
   finalizeTaxonomyHarvest,
@@ -147,7 +148,12 @@ async function runStage0({ mode, workspaceId, folderId, keywordId, clusterId, co
     });
 
     const dueCount = Number(collected.globalDueCount || 0);
-    const shardPlan = computeDynamicShardPlan(dueCount, { triggerSource, env: process.env });
+    const shardPlan = computeDynamicShardPlan(dueCount, {
+      triggerSource,
+      keywordCount: dueCount,
+      isMegaCluster: mode === 'cluster_sync' || Boolean(clusterId),
+      env: process.env
+    });
 
     if (shardPlan.strategy === 'noop') {
       await notifyVpsCacheInvalidate({ workspaceId, folderId });
@@ -163,13 +169,13 @@ async function runStage0({ mode, workspaceId, folderId, keywordId, clusterId, co
     }
 
     const { manifestGzB64, bytes: manifestBytes, dbFallback } = collected.bounded;
-    const capMax = MAX_TAXONOMY_SHARDS;
+    const capMax = shardPlan.maxShards || MAX_TAXONOMY_SHARDS;
     await emitStage0Outputs({
       dueCount, hasDue: true, ranInline: false, shardCount: shardPlan.shardCount, shards: shardPlan.shards,
       manifestGzB64, manifestKey: collected.manifestKey, resolvedCountry: collected.effCountry
     });
     console.log(
-      `[taxonomy-harvester:stage0] mode=${mode} country=${collected.effCountry} due=${dueCount} strategy=sharded shards=${shardPlan.shardCount}/${capMax} ` +
+      `[taxonomy-harvester:stage0] mode=${mode} country=${collected.effCountry} due=${dueCount} strategy=sharded lane=${shardPlan.lane} shards=${shardPlan.shardCount}/${capMax} ` +
       `trigger=${triggerSource || 'standalone'} manifestMode=${dbFallback ? 'trends_cache_snapshot' : 'gzip_b64'} ` +
       `manifestBytes=${manifestBytes} scopes=${collected.scopes.length} skippedManual=${collected.skippedManual}`
     );
@@ -178,7 +184,7 @@ async function runStage0({ mode, workspaceId, folderId, keywordId, clusterId, co
       ['Country', `\`${collected.effCountry}\``],
       ['Active Scopes', `${collected.scopes.length} (skipped manual: ${collected.skippedManual})`],
       ['Due Terms', `${dueCount} (fresh skipped: ${collected.freshSkipped})`],
-      ['Dynamic Shards', `${shardPlan.shardCount} / ${capMax}`],
+      ['Dynamic Shards', `${shardPlan.shardCount} / ${capMax} (lane: \`${shardPlan.lane}\`)`],
       ['Manifest Store', dbFallback ? `Deterministic snapshot (\`${collected.manifestKey}\`)` : `${(manifestGzB64.length / 1024).toFixed(1)} KiB gzip+b64`]
     ]);
   }, { requireDb: false, dbUrl: null, setDefaultDispatcher, worker: { defaultTotal: 1 }, skipStartupJitter: true });
@@ -193,16 +199,21 @@ async function runFromManifest({ manifestGzB64, manifestKey, concurrency, partit
         loadHarvestManifestSnapshot(sql, { key: manifestKey, country: effCountry })
       ));
     }
+    const softWallClockMs = clampInt(
+      process.env.TAXONOMY_SOFT_WALL_CLOCK_MS ?? process.env.SOFT_WALL_CLOCK_MS,
+      TAXONOMY_SOFT_WALL_CLOCK_MS, 1000, 120 * 60 * 1000
+    );
     const summary = await harvestTermsFromManifest(manifestSource, {
-      workerIndex, workerTotal, concurrency, mode, workspaceId, folderId, clusterId, country: effCountry, signal,
+      workerIndex, workerTotal, concurrency, mode, workspaceId, folderId, clusterId, country: effCountry,
+      softWallClockMs, signal,
       withWriteSqlFn: async (writeCb) => withShortManagedSql(`pae-taxonomy-s${workerSlot}of${workerTotal}`, writeCb)
     });
     console.log(`[taxonomy-harvester:shard ${workerSlot}/${workerTotal}] Completed:`, JSON.stringify(summary));
     appendMetricSummary(`Zero-Cookie Taxonomy Shard ${workerSlot}/${workerTotal}`, [
       ['Shard Share', `${summary.shard_due_count} / ${summary.manifest_total} (${manifestGzB64 ? '0 discovery SQL' : 'deterministic snapshot'})`],
       ['Harvested', `${summary.processed} (mapped: ${summary.mapped}, unmapped: ${summary.unmapped}, transient: ${summary.transient_errors})`],
-      ['Cache Upserted', `${summary.cache_written} (predicted_peaks: ${summary.predicted_peaks_written})`],
-      ['Rate Limited', summary.rate_limited ? 'Yes (stopped early safely)' : 'No'],
+      ['Cache Upserted', `${summary.cache_written} (flushed_batches: ${summary.flushed_batches || 0}, predicted_peaks: ${summary.predicted_peaks_written})`],
+      ['Wall-Clock / Limit', summary.soft_wall_clock_hit ? `Soft exit (${summary.remaining_unprocessed} remaining for auto-resume)` : (summary.rate_limited ? 'Rate-limited (stopped early safely)' : 'Completed')],
       ['Duration', `${(summary.duration_ms / 1000).toFixed(1)}s`]
     ]);
   }, {
@@ -231,9 +242,16 @@ async function runFinalize({ manifestGzB64, manifestKey, mode, workspaceId, fold
       }
       return finalizeTaxonomyHarvest(sql, {
         slugs, mode, workspaceId, folderId, keywordId, clusterId, country: effCountry,
-        processed: (folderId || clusterId) ? slugs.length : null
+        processed: (folderId || clusterId) ? slugs.length : null,
+        autoResume: true
       });
     });
+    const resume = result.auto_resume || { needs_resume: false, resume_count: 0, max_resumes: 3, remaining_due: 0, capped: false };
+    await writeGitHubOutput('needs_resume', resume.needs_resume ? 'true' : 'false');
+    await writeGitHubOutput('resume_count', String(resume.resume_count || 0));
+    await writeGitHubOutput('max_resumes', String(resume.max_resumes || 3));
+    await writeGitHubOutput('remaining_due', String(resume.remaining_due || 0));
+    await writeGitHubOutput('resume_capped', resume.capped ? 'true' : 'false');
     await notifyVpsCacheInvalidate({ workspaceId, folderId });
     console.log('[taxonomy-harvester:finalize] Completed:', JSON.stringify(result));
     appendMetricSummary('Zero-Cookie Taxonomy Stage 2 (Consolidated Finalize)', [
@@ -241,7 +259,8 @@ async function runFinalize({ manifestGzB64, manifestKey, mode, workspaceId, fold
       ['Country', `\`${effCountry}\``],
       ['Harvested Slugs Checked', result.slugs_checked],
       ['Domain Back-Sync', `keywords: ${result.keywords_synced}, expansions: ${result.expansions_synced}, cluster_keywords: ${result.cluster_keywords_synced || 0}`],
-      ['Folders Stamped', result.folders_stamped]
+      ['Folders Stamped', result.folders_stamped],
+      ['Auto-Resume', resume.needs_resume ? `Queued (${resume.resume_count}/${resume.max_resumes}, remaining: ${resume.remaining_due})` : (resume.capped ? `Capped (${resume.resume_count}/${resume.max_resumes}, remaining: ${resume.remaining_due})` : 'Complete')]
     ]);
   }, { requireDb: false, dbUrl: null, worker: { defaultTotal: 1 }, skipStartupJitter: true });
 }

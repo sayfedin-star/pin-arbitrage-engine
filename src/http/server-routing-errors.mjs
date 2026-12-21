@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getPoolStats, isTransientPgConnectionError } from '../db/client.mjs';
 import { getWorkspaceCacheRegistryStats } from '../lib/cache-registry.mjs';
+import { collectDiskTelemetry } from '../lib/disk-telemetry.mjs';
 import { isLoopbackIp } from '../lib/validators.mjs';
 import { isReservedKeywordRouteSegment, safeDecodeUriParam } from '../domain/keyword-slug.mjs';
 import { HEALTH_RESPONSE_200_SCHEMA } from '../routes/schemas/hot-responses.mjs';
@@ -332,6 +333,10 @@ export function registerInternalServerRoutes(app, { env, taskQueue, getServerSql
     }
 
     const poolStats = getPoolStats(currentSql);
+    const diskTelemetry = await collectDiskTelemetry({
+      sql: dbStatus === 'connected' ? (currentSql?.noRetry || currentSql) : null,
+      env
+    });
     const payload = {
       success: isHealthy,
       status: isHealthy ? 'healthy' : 'degraded',
@@ -351,6 +356,7 @@ export function registerInternalServerRoutes(app, { env, taskQueue, getServerSql
         max_pending: taskQueue.maxPending
       },
       cache_registry: getWorkspaceCacheRegistryStats(),
+      disk: diskTelemetry,
       timestamp: new Date().toISOString()
     };
 

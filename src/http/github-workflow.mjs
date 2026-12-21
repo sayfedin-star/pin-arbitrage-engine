@@ -11,10 +11,12 @@ const VALID_WORKFLOW_CHOICES = Object.freeze({
     crawl_mode: Object.freeze(['sharded_boards', 'discovery', 'refresh', 'pulse_only'])
   }),
   'newborn-hunter.yml': Object.freeze({
-    mode: Object.freeze(['auto_cycle', 'discovery', 'db_run'])
+    mode: Object.freeze(['auto_cycle', 'discovery', 'db_run']),
+    concurrency_scope: Object.freeze(['manual', 'scheduled_rehunt'])
   }),
   'related-pins-crawler.yml': Object.freeze({
-    mode: Object.freeze(['seed_deep', 'watchlist_pins'])
+    mode: Object.freeze(['seed_deep', 'watchlist_pins']),
+    trigger_source: Object.freeze(['manual', 'related_drain', 'fanout'])
   }),
   'taxonomy-harvester.yml': Object.freeze({
     mode: Object.freeze(['scheduled_due', 'campaign_sync', 'keyword_sync', 'workspace_sync', 'cluster_sync']),
@@ -34,6 +36,7 @@ const VALID_WORKFLOW_CHOICES = Object.freeze({
 });
 
 const MAX_GITHUB_WORKFLOW_INPUTS = 10;
+const MAX_GITHUB_WORKFLOW_INPUTS_BYTES = 65_535;
 
 const DECLARED_WORKFLOW_INPUTS = Object.freeze({
   'crawler-pipeline.yml': new Set([
@@ -46,10 +49,10 @@ const DECLARED_WORKFLOW_INPUTS = Object.freeze({
     'force_refresh', 'force_deep_refresh', 'workspace_id'
   ]),
   'newborn-hunter.yml': new Set([
-    'mode', 'query', 'shards', 'run_id', 'cluster_id', 'workspace_id', 'force'
+    'mode', 'query', 'shards', 'run_id', 'cluster_id', 'workspace_id', 'force', 'concurrency_scope'
   ]),
   'related-pins-crawler.yml': new Set([
-    'mode', 'seed_pin_id', 'max_pages', 'workspace_id', 'folder_id', 'force_recrawl'
+    'mode', 'seed_pin_id', 'max_pages', 'workspace_id', 'folder_id', 'force_recrawl', 'trigger_source'
   ]),
   'taxonomy-harvester.yml': new Set([
     'mode', 'workspace_id', 'folder_id', 'keyword_id', 'cluster_id', 'country', 'force_refresh', 'skip_wakeup', 'trigger_source'
@@ -143,6 +146,13 @@ function validateWorkflowInputContract(workflowFile, inputs) {
       }
       normalizedInputs[key] = parsed.value;
     }
+  }
+  const serializedBytes = Buffer.byteLength(JSON.stringify(normalizedInputs), 'utf8');
+  if (serializedBytes > MAX_GITHUB_WORKFLOW_INPUTS_BYTES) {
+    return {
+      ok: false,
+      message: `GitHub workflow_dispatch inputs payload (${serializedBytes} bytes) exceeds the ${MAX_GITHUB_WORKFLOW_INPUTS_BYTES}-byte GitHub API limit for ${workflowFile}.`
+    };
   }
   return { ok: true, normalizedInputs };
 }

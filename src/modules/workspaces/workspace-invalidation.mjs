@@ -96,7 +96,8 @@ export function invalidateWorkspaceMutation(
     pinId = null,
     pinIds = null,
     scopes = null,
-    edgePrefixes = null
+    edgePrefixes = null,
+    skipFolderDirty = false
   } = {}
 ) {
   const wid = parsePosInt(workspaceId);
@@ -109,7 +110,8 @@ export function invalidateWorkspaceMutation(
     ...(fids.length === 1 ? { folderId: fids[0] } : fids.length > 1 ? { folderIds: fids } : {}),
     ...(kids.length === 1 ? { keywordId: kids[0] } : kids.length > 1 ? { keywordIds: kids } : {}),
     ...(pids.length === 1 ? { pinId: pids[0] } : pids.length > 1 ? { pinIds: pids } : {}),
-    ...(normScopes ? { scopes: normScopes } : {})
+    ...(normScopes ? { scopes: normScopes } : {}),
+    ...(skipFolderDirty ? { skipFolderDirty: true } : {})
   });
 
   const extraEdge = extractNonCanonicalEdgePrefixes(edgePrefixes);

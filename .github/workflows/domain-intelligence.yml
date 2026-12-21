@@ -52,14 +52,14 @@ on:
         default: 'manual'
 
 concurrency:
-  group: domain-intelligence-${{ github.ref }}-${{ inputs.folder_id != '' && format('folder-{0}', inputs.folder_id) || (github.event_name == 'schedule' && 'cron' || format('ws-{0}-{1}', inputs.workspace_id || 'all', inputs.mode || 'full')) }}
+  group: domain-intelligence-${{ github.ref }}-${{ inputs.folder_id != '' && format('folder-{0}', inputs.folder_id) || ((inputs.workspace_id != '' && inputs.workspace_id != 'all') && format('ws-{0}-{1}', inputs.workspace_id, inputs.mode || 'full') || 'global-all') }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 env:
-  PG_POOL_MAX: '3'
+  PG_POOL_MAX: '2'
   DB_HOSTNAME: ${{ vars.DB_HOSTNAME || '' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
@@ -77,6 +77,7 @@ jobs:
       shard_count: ${{ steps.plan.outputs.shard_count }}
       shards: ${{ steps.plan.outputs.shards }}
       needs_rollup: ${{ steps.plan.outputs.needs_rollup }}
+      manifest_key: ${{ steps.plan.outputs.manifest_key }}
     steps:
       - name: 1. Checkout repository
         uses: actions/checkout@v5
@@ -157,6 +158,7 @@ jobs:
       - name: 4. Run Domain Intelligence Shard (WHOIS / ads.txt)
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          MANIFEST_KEY: ${{ needs.plan-domains.outputs.manifest_key }}
           ENRICH_MODE: ${{ github.event_name == 'schedule' && 'full' || (inputs.mode || 'full') }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}

@@ -21,6 +21,7 @@ import {
   isCiRedactionEnabled, formatOpaqueShardLabel, redactCreator, redactFolder, redactText
 } from '../src/lib/ci-redaction.mjs';
 import { isWildcardTarget, shouldUseCompactMatrix } from './lib/fleet-matrix.mjs';
+import { resolveFleetLaneBudget } from './lib/fleet-lane-budget.mjs';
 import {
   appendStepSummary, resolveDynamicFleetWorkerCount, parseOptionalWorkspaceId,
   formatFleetStatusBadge, enforceBoundedFleetMatrix, emitFleetDispatchOutputs,
@@ -98,6 +99,7 @@ export async function runCreatorFleetDispatch({
   const targetBoards = String(env.TARGET_BOARDS || '').trim();
   const stepSummaryPath = env.GITHUB_STEP_SUMMARY || null;
   const githubOutputPath = env.GITHUB_OUTPUT || null;
+  const laneBudget = resolveFleetLaneBudget({ workflow: 'creator_sync', env });
 
   let validatedMaxPages = null;
   if (rawMaxPages) {
@@ -201,7 +203,7 @@ export async function runCreatorFleetDispatch({
     } else {
       const maxPages = isPulseOnlyDispatch ? 1 : (validatedMaxPages ?? 3);
       const effectivePinWorkload = isPulseOnlyDispatch ? 0 : (counts.activeTrackedPinsCount + activeProfiles.length * (maxPages * 25));
-      const workerCount = resolveDynamicFleetWorkerCount({ itemCount: activeProfiles.length, effectivePinWorkload, env });
+      const workerCount = resolveDynamicFleetWorkerCount({ itemCount: activeProfiles.length, effectivePinWorkload, maxWorkers: laneBudget.maxShards, env });
       const compactMatrix = shouldUseCompactMatrix({ itemCount: activeProfiles.length }) || exceedsBoardCompactThreshold;
 
       matrixTasks = Array.from({ length: workerCount }, (_, w) => {
@@ -251,7 +253,7 @@ export async function runCreatorFleetDispatch({
     const batchPinWorkload = isPulseOnlyDispatch
       ? 0
       : Math.max(dbBatchWorkload, activeTargets.reduce((sum, acc) => sum + Math.max(Number(acc?.total_pins || 0), maxPages * 25), 0));
-    const workerCount = resolveDynamicFleetWorkerCount({ itemCount: activeTargets.length, effectivePinWorkload: batchPinWorkload, env });
+    const workerCount = resolveDynamicFleetWorkerCount({ itemCount: activeTargets.length, effectivePinWorkload: batchPinWorkload, maxWorkers: laneBudget.maxShards, env });
     const compactMatrix = shouldUseCompactMatrix({ itemCount: activeTargets.length }) || exceedsBoardCompactThreshold;
     const allBatchIdsCsv = compactMatrix ? '' : activeTargets.map((p) => p.id).join(',');
 
@@ -289,7 +291,7 @@ export async function runCreatorFleetDispatch({
     const isPulseOnlyDispatch = crawlMode === 'pulse_only';
     const maxPages = isPulseOnlyDispatch ? 1 : (validatedMaxPages ?? 1000);
     const effectivePinWorkload = isPulseOnlyDispatch ? 0 : Math.max(Math.max(0, Number(accRow.total_pins) || 0), maxPages * 25);
-    const workerCount = resolveDynamicFleetWorkerCount({ itemCount: 1, effectivePinWorkload, env });
+    const workerCount = resolveDynamicFleetWorkerCount({ itemCount: 1, effectivePinWorkload, maxWorkers: laneBudget.maxShards, env });
 
     matrixTasks = Array.from({ length: workerCount }, (_, idx) => {
       const displayLabel = formatOpaqueShardLabel({ slot: idx + 1, total: workerCount, entityLabel: 'Creator', entityId: accRow.id, extra: crawlMode });

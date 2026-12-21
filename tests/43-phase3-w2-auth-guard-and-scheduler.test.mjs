@@ -162,7 +162,7 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
     await assert.rejects(() => getWorkspaceAuthGuardState(syntaxErrSql, 2), (e) => e.code === '42601');
   });
 
-  it('shards Auth SERP across all 20 active workers alongside 20 ZERO_COOKIE workers in keyword-fleet-dispatch.mjs', async () => {
+  it('shards Auth SERP into phase1aMatrixTasks & velocity into matrixTasks under lane budgets in keyword-fleet-dispatch.mjs', async () => {
     const twentyKeywords = Array.from({ length: 20 }, (_, i) => ({
       id: 1001 + i, keyword: `kw ${i}`, category: 'Food', target_pin_count: 25, effective_serp_top_n: 25
     }));
@@ -172,8 +172,8 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
           : /COUNT\(/i.test(q) ? [{ total: 0 }] : []
     ));
     const modeA = await runKeywordFleetDispatch({ sql: sweepSql, env: { WORKSPACE_ID: '1', DYNAMIC_SHARD_SIZING: 'true' } });
-    const serpTasksA = modeA.matrixTasks.filter((t) => String(t.serp_keyword_ids || '').length > 0);
-    assert.deepEqual([modeA.taskCount, serpTasksA.length, modeA.matrixTasks[19].serp_keyword_ids, modeA.matrixTasks[19].all_serp_keyword_ids.split(',').length], [20, 20, '1020', 20]);
+    const serpTasksA = modeA.phase1aMatrixTasks.filter((t) => String(t.serp_keyword_ids || '').length > 0);
+    assert.deepEqual([modeA.taskCount, serpTasksA.length, modeA.phase1aMatrixTasks[11].all_serp_keyword_ids.split(',').length, modeA.matrixTasks.length], [12, 12, 20, 12]);
     assert.deepEqual(serpTasksA.flatMap((t) => t.serp_keyword_ids.split(',').map(Number)).sort((a, b) => a - b), twentyKeywords.map((k) => k.id));
 
     const folderSql = createMockSql((q) => (
@@ -184,7 +184,7 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
               : /COUNT\(/i.test(q) ? [{ total: 2000 }] : []
     ));
     const modeC = await runKeywordFleetDispatch({ sql: folderSql, env: { FOLDER_ID: '19', WORKSPACE_ID: '2', DYNAMIC_SHARD_SIZING: 'true', RUN_KEYWORD_EXPANSION: 'false' } });
-    assert.deepEqual([modeC.taskCount, modeC.matrixTasks.filter((t) => t.serp_keyword_ids).length, modeC.matrixTasks[19].all_serp_keyword_ids.split(',').length], [20, 20, 20]);
+    assert.deepEqual([modeC.taskCount, modeC.phase1aMatrixTasks.filter((t) => t.serp_keyword_ids).length, modeC.phase1aMatrixTasks[11].all_serp_keyword_ids.split(',').length], [12, 12, 20]);
   });
 
   it('refreshes resolveSerpCookieForKeyword on 15s TTL, coordinates lease in runPhase1ASerpHarvestForKeyword, and guards cluster-intel-http', async () => {
@@ -383,10 +383,10 @@ describe('43. Phase 3 W2 — Newborn Cadence UTC-Midnight Flooring, Staggering &
       assert.ok(iso.endsWith('T00:00:00.000Z'));
       staggeredSet.add(iso);
     }
-    assert.ok(staggeredSet.size >= 2 && staggeredSet.size <= 3);
+    assert.ok(staggeredSet.size >= 4 && staggeredSet.size <= 10, `Widened full-cadence stagger should spread across 4..10 days, got ${staggeredSet.size}`);
   });
 
-  it('reaps stale runs, caps scheduled rehunts to 1 folder/workspace/tick with <=2 shards & 100-kw slice, and enforces 6h dedup on manual hunt', async () => {
+  it('reaps stale runs, chains scheduled rehunts sequentially per workspace with <=8 shards & concurrency_scope, and enforces 6h dedup on manual hunt', async () => {
     const nowMs = Date.parse('2026-12-18T01:17:00.000Z');
     const seventyFiveKws = Array.from({ length: 75 }, (_, i) => `term ${i}`);
     const queryOrder = [];
@@ -418,8 +418,9 @@ describe('43. Phase 3 W2 — Newborn Cadence UTC-Midnight Flooring, Staggering &
       assert.deepEqual([res.reaped_stale_runs, queryOrder[0], queryOrder[1], res.dispatched_count], [1, 'reap', 'due_query', 2]);
       assert.deepEqual([res.dispatched[0].folder_id, res.dispatched[0].keywords_count], [10, 75]);
       assert.ok(res.dispatched[0].next_hunt_at.endsWith('T00:00:00.000Z'));
-      assert.ok(res.skipped.some((s) => s.folder_id === 11 && s.reason === 'workspace_tick_cap_deferred'));
-      assert.deepEqual(ghDispatches.map((d) => Number(d.body.inputs.shards)), [20, 7]);
+      assert.ok(res.skipped.some((s) => s.folder_id === 11 && s.reason === 'workspace_chain_deferred'));
+      assert.deepEqual(ghDispatches.map((d) => Number(d.body.inputs.shards)), [8, 7]);
+      assert.deepEqual(ghDispatches.map((d) => d.body.inputs.concurrency_scope), ['scheduled_rehunt', 'scheduled_rehunt']);
       assert.ok(rehuntSql.calls.some((c) => /UPDATE keyword_folders[\s\S]*newborn_next_hunt_at/i.test(c.sql)));
     });
 

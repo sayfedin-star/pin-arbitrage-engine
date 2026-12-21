@@ -87,6 +87,8 @@ const isDirectCrawlerRun = Boolean(
   )
 );
 
+const CREATOR_SOFT_WALL_CLOCK_MS = 45 * 60 * 1000;
+
 function parseWorkerRuntimeEnv(env = process.env) {
   const mode = String(env.MODE || 'creator_sweep').toLowerCase().trim();
   const { workerIndex, workerTotal } = resolveWorkerPartition({ env });
@@ -106,15 +108,22 @@ function parseWorkerRuntimeEnv(env = process.env) {
   const personalBoardsOnly = env.PERSONAL_BOARDS_ONLY !== 'false';
   const targetBoardsInput = String(env.TARGET_BOARDS || '').trim();
   const stepSummaryPath = env.GITHUB_STEP_SUMMARY || null;
-  const phase2MaxPins = clampInt(env.PHASE2_MAX_PINS, 1000, 1, 5000);
+  const rawPhase2Max = String(env.PHASE2_MAX_PINS ?? '').trim().toLowerCase();
+  const phase2MaxPins = (!rawPhase2Max || rawPhase2Max === '0' || rawPhase2Max === 'all' || rawPhase2Max === 'unlimited')
+    ? null
+    : clampInt(rawPhase2Max, 1000, 1, 100000);
   const phase2MaxDeepFallback = clampInt(env.PHASE2_MAX_DEEP_FALLBACK, 100, 0, 2000);
   const phase2FreshHours = clampInt(env.PHASE2_FRESHNESS_HOURS, 18, 1);
+  const softWallClockMs = clampInt(
+    env.CREATOR_SOFT_WALL_CLOCK_MS ?? env.SOFT_WALL_CLOCK_MS,
+    CREATOR_SOFT_WALL_CLOCK_MS, 1000, 120 * 60 * 1000
+  );
 
   return {
     mode, compactMatrix, workerIndex, workerTotal, hasExplicitAccountIdsEnv, hasExplicitAllAccountIdsEnv,
     targetAccountInput, targetAccountsInput, accountIdInput, accountIdsInput, allAccountIdsInput, workspaceIdInput,
     folderIdInput, crawlMode, maxPages, personalBoardsOnly, targetBoardsInput, stepSummaryPath,
-    phase2MaxPins, phase2MaxDeepFallback, phase2FreshHours
+    phase2MaxPins, phase2MaxDeepFallback, phase2FreshHours, softWallClockMs
   };
 }
 
@@ -123,6 +132,7 @@ function parseWorkerRuntimeEnv(env = process.env) {
  */
 async function run({ sql: dbSql, signal = null, env = process.env } = {}) {
   const cfg = parseWorkerRuntimeEnv(env);
+  const deadlineMs = cfg.softWallClockMs > 0 ? (Date.now() + cfg.softWallClockMs) : null;
 
   console.log('================================================================');
   console.log(`   🐝 CREATOR VELOCITY WORKER #${cfg.workerIndex + 1}/${cfg.workerTotal}`);
@@ -132,9 +142,10 @@ async function run({ sql: dbSql, signal = null, env = process.env } = {}) {
   console.log(`[Worker] Workspace:      ${cfg.workspaceIdInput ?? 'all'}`);
   console.log(`[Worker] Worker Slot:    ${cfg.workerIndex + 1} of ${cfg.workerTotal}`);
   console.log(`[Worker] Max Pages:      ${cfg.maxPages}`);
+  console.log(`[Worker] Phase2 Cap:     ${cfg.phase2MaxPins ?? 'uncapped'} | Soft Wall-Clock: ${Math.round(cfg.softWallClockMs / 60000)}m`);
 
   if (cfg.mode === 'single_account_swarm') {
-    return runSingleAccountSwarm(dbSql, { ...cfg, env }, { signal });
+    return runSingleAccountSwarm(dbSql, { ...cfg, env }, { signal, deadlineMs });
   }
   if (cfg.mode === 'multi_account_batch') {
     const myAccountIds = await resolveAssignedAccountIds(dbSql, cfg);
@@ -151,7 +162,7 @@ async function run({ sql: dbSql, signal = null, env = process.env } = {}) {
       : [];
     const myIdSet = new Set(myAccountIds);
     const myAccounts = allBatchAccounts.filter((acc) => myIdSet.has(Number(acc.id)));
-    const batchRes = await runMultiAccountBatchWorker(dbSql, myAccounts, { ...cfg, allBatchAccounts }, { env, signal });
+    const batchRes = await runMultiAccountBatchWorker(dbSql, myAccounts, { ...cfg, allBatchAccounts }, { env, signal, deadlineMs });
     console.log(`\n✅ Multi-Account Batch Worker #${cfg.workerIndex + 1}/${cfg.workerTotal} Complete: processed=${batchRes.accountsProcessed}/${batchRes.accountsAssigned}, boards=${batchRes.boardsCrawled}, phase2=${batchRes.phase2RefreshedCount || 0}, stamped=${batchRes.stampedCount}.`);
     if (cfg.stepSummaryPath) {
       appendStepSummary(
@@ -186,6 +197,7 @@ async function run({ sql: dbSql, signal = null, env = process.env } = {}) {
   const sweepRes = await runModeACreatorSweep(dbSql, myAccounts, cfg, {
     env,
     signal,
+    deadlineMs,
     pidgetsDedupMinutes: PHASE2_PIDGETS_DEDUP_MINUTES,
     loadWatchlistCreatorContextFn: loadWatchlistCreatorContext,
     runPhase1ABatchPulseFn: runPhase1ABatchPulse,

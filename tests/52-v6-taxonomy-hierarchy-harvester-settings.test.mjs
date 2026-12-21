@@ -217,23 +217,28 @@ describe('52B. Choice 3A/4A/5B Zero-Cookie Harvester, HOT Cache, Anti-Poisoning,
   it('enforces pre-LIMIT freshness SQL, PG16 HOT updates, strict anti-poisoning, graduated unmapped jitter, disjoint shards & Phase-2 DB disconnect', async () => {
     clearInterestVolumeCachesForTest();
 
-    // 1. Pre-LIMIT SQL freshness join (terms #1501+ not starved) + scheduled minAnnotationPins
+    // 1. Single set-based pre-LIMIT SQL freshness join (terms #1501+ not starved) + scheduled minAnnotationPins
     const preLimitSql = createMockSql((q) => {
-      if (/FROM keyword_folders kf/i.test(q)) {
+      if (/FROM keyword_folders kf/i.test(q) && !/FROM candidate_totals ct/i.test(q)) {
         return [{ id: 12, folder_id: 12, workspace_id: 1, name: 'PL', metadata: {}, ws_targets: { taxonomy_refresh_days: 7, taxonomy_unmapped_retry_days: 30, taxonomy_min_annotation_pins: 2 } }];
       }
-      if (/FROM grouped_tags gt/i.test(q)) {
-        return [{ slug: 'deep-term-1501', term: 'Deep Term 1501', pin_count: 2, velocity_sum: 10, max_saves: 100 }];
+      if (/FROM candidate_totals ct/i.test(q)) {
+        return [{
+          total_candidates: 1, slug: 'deep-term-1501', term: 'Deep Term 1501', tier: 3,
+          workspace_id: 1, folder_ids: [12], keyword_id: null, refresh_days: 7, ann_mapped_days: 60,
+          annotation_cooldown_days: 60, unmapped_retry_days: 30, pin_count: 2, velocity_sum: 10, max_saves: 100,
+          pit_mapped: null, pit_updated_at: null
+        }];
       }
       return [];
     });
     const plRes = await collectShardedGlobalDueTerms(preLimitSql, {
       mode: 'campaign_sync', workspaceId: 1, folderId: 12, triggerSource: 'fanout', forceRefresh: false
     });
-    const annQ = preLimitSql.calls.find((c) => /FROM grouped_tags gt/i.test(c.sql));
+    const annQ = preLimitSql.calls.find((c) => /FROM candidate_totals ct/i.test(c.sql));
     assert.ok(annQ && annQ.sql.includes('LEFT JOIN pinterest_interest_taxonomy pit') && annQ.sql.includes('pit.slug IS NULL'));
-    assert.equal(/FROM grouped_tags gt[\s\S]*\bLIMIT\s+\d+/i.test(annQ.sql), false, 'Annotation harvest query must be uncapped (no LIMIT 1500/5000)');
-    assert.ok(annQ.sql.includes('HAVING COUNT(DISTINCT pin_id) >='));
+    assert.equal(/FROM candidate_totals ct[\s\S]*\bLIMIT\s+\d+/i.test(annQ.sql), false, 'Set-based harvest query must be uncapped (no LIMIT 1500/5000)');
+    assert.match(annQ.sql, /HAVING COUNT\(DISTINCT pt\.pin_id\) >= ss\.min_annotation_pins/i);
     assert.deepEqual(plRes.shardDue.map((d) => d.slug), ['deep-term-1501']);
 
     // 2. PG16 HOT-update SQL check on single & batch writes
@@ -286,17 +291,27 @@ describe('52B. Choice 3A/4A/5B Zero-Cookie Harvester, HOT Cache, Anti-Poisoning,
     assert.equal(j1, j2);
 
     // 5. Disjoint Wi ∩ Wj = ∅ modulo sharding + Choice 5B min-active refreshDays
-    const shardSql = createMockSql((q, vals) => {
-      if (/FROM keyword_folders kf/i.test(q)) {
+    const shardSql = createMockSql((q) => {
+      if (/FROM keyword_folders kf/i.test(q) && !/FROM candidate_totals ct/i.test(q)) {
         return [
           { folder_id: 1, workspace_id: 1, name: 'C30', metadata: { taxonomy_refresh_days: 30 }, ws_targets: { taxonomy_refresh_days: 30 } },
           { folder_id: 2, workspace_id: 2, name: 'C7', metadata: { taxonomy_refresh_days: 7 }, ws_targets: { taxonomy_refresh_days: 30 } }
         ];
       }
-      if (/FROM keyword_folder_items kfi JOIN tracked_keywords tk/i.test(q)) {
-        return Number(vals[0]) === 1
-          ? Array.from({ length: 12 }, (_, i) => ({ id: i + 1, term: `Shared Term ${i}` }))
-          : [{ id: 1, term: 'Shared Term 0' }, { id: 99, term: 'Fast Only Term' }];
+      if (/FROM candidate_totals ct/i.test(q)) {
+        const rows = Array.from({ length: 12 }, (_, i) => ({
+          total_candidates: 13, slug: `shared-term-${i}`, term: `Shared Term ${i}`, tier: 1,
+          workspace_id: i === 0 ? null : 1, folder_ids: i === 0 ? [1, 2] : [1], keyword_id: i + 1,
+          refresh_days: i === 0 ? 7 : 30, ann_mapped_days: 60, annotation_cooldown_days: 60, unmapped_retry_days: 30,
+          pin_count: 0, velocity_sum: 0, max_saves: 0, pit_mapped: null, pit_updated_at: null
+        }));
+        rows.push({
+          total_candidates: 13, slug: 'fast-only-term', term: 'Fast Only Term', tier: 1,
+          workspace_id: 2, folder_ids: [2], keyword_id: 99, refresh_days: 7, ann_mapped_days: 60,
+          annotation_cooldown_days: 60, unmapped_retry_days: 30, pin_count: 0, velocity_sum: 0, max_saves: 0,
+          pit_mapped: null, pit_updated_at: null
+        });
+        return rows;
       }
       return [];
     });
@@ -317,8 +332,15 @@ describe('52B. Choice 3A/4A/5B Zero-Cookie Harvester, HOT Cache, Anti-Poisoning,
     // 6. Phase-2 DB disconnect & Phase-3 reconnect lifecycle
     const events = [];
     const phase1Sql = createMockSql((q) => {
-      if (/FROM keyword_folders kf/i.test(q)) return [{ folder_id: 12, workspace_id: 1, name: 'LC', metadata: {}, ws_targets: {} }];
-      if (/FROM keyword_folder_items kfi JOIN tracked_keywords tk/i.test(q)) return [{ id: 1, term: 'Lifecycle Wrap' }];
+      if (/FROM keyword_folders kf/i.test(q) && !/FROM candidate_totals ct/i.test(q)) return [{ folder_id: 12, workspace_id: 1, name: 'LC', metadata: {}, ws_targets: {} }];
+      if (/FROM candidate_totals ct/i.test(q)) {
+        return [{
+          total_candidates: 1, slug: 'lifecycle-wrap', term: 'Lifecycle Wrap', tier: 1,
+          workspace_id: 1, folder_ids: [12], keyword_id: 1, refresh_days: 7, ann_mapped_days: 60,
+          annotation_cooldown_days: 60, unmapped_retry_days: 30, pin_count: 0, velocity_sum: 0, max_saves: 0,
+          pit_mapped: null, pit_updated_at: null
+        }];
+      }
       return [];
     });
     phase1Sql.end = async () => { events.push('p1_end'); };
@@ -332,7 +354,7 @@ describe('52B. Choice 3A/4A/5B Zero-Cookie Harvester, HOT Cache, Anti-Poisoning,
         return { outcome: 'mapped', found: true, transient_error: false, http_status: 200, data: { id: '7771', name: 'Lifecycle Wrap', internal_search_count: 1000, seo_breadcrumbs: ['Food', 'Lunch'] } };
       }
     });
-    assert.deepEqual(events, ['p1_end', 'p2_http', 'p3_open', 'p3_write', 'p3_end']);
+    assert.deepEqual(events, ['p1_end', 'p2_http', 'p3_open', 'p3_write', 'p3_end', 'p3_open', 'p3_end']);
   });
 });
 

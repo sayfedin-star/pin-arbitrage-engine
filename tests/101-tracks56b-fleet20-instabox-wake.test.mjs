@@ -36,7 +36,11 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
     );
     assert.deepEqual(
       [1, 25, 26, 50, 100, 200, 450, 500, 900, 2500].map((n) => computeDomainShardCount(n)),
-      [1, 1, 2, 2, 4, 8, 18, 20, 20, 20]
+      [1, 1, 2, 2, 4, 8, 12, 12, 12, 12]
+    );
+    assert.deepEqual(
+      [1, 50, 200, 500].map((n) => computeDomainShardCount(n, { triggerSource: 'fanout' })),
+      [1, 2, 6, 6]
     );
 
     const arg20 = parseDomainEnrichArgs(['--mode=full', '--worker-total=20', '--worker-index=19'], {});
@@ -51,10 +55,10 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
     assert.deepEqual([zeroPlan.hasWork, zeroPlan.dueCount, zeroPlan.shardCount, zeroPlan.shards.length], [false, 0, 0, 0]);
 
     const bigSql = createMockSql(() => [{ cnt: 950, needs_rollup: false }]);
-    const plan20 = await runDomainEnrichPlan(bigSql, parseDomainEnrichArgs(['--plan', '--mode=full', '--workspace-id=1'], {}));
-    assert.deepEqual([plan20.hasWork, plan20.dueCount, plan20.shardCount, plan20.shards.length, plan20.needsRollup], [true, 950, 20, 20, true]);
-    assert.deepEqual(plan20.shards[0], { worker_index: 0, worker_total: 20, shard_slot: 1 });
-    assert.deepEqual(plan20.shards[19], { worker_index: 19, worker_total: 20, shard_slot: 20 });
+    const plan12 = await runDomainEnrichPlan(bigSql, parseDomainEnrichArgs(['--plan', '--mode=full', '--workspace-id=1'], {}));
+    assert.deepEqual([plan12.hasWork, plan12.dueCount, plan12.shardCount, plan12.shards.length, plan12.needsRollup], [true, 950, 12, 12, true]);
+    assert.deepEqual(plan12.shards[0], { worker_index: 0, worker_total: 12, shard_slot: 1 });
+    assert.deepEqual(plan12.shards[11], { worker_index: 11, worker_total: 12, shard_slot: 12 });
 
     const cappedPlan = await runDomainEnrichPlan(bigSql, parseDomainEnrichArgs(['--plan', '--mode=full', '--max-limit=200'], {}));
     assert.deepEqual([cappedPlan.dueCount, cappedPlan.shardCount, cappedPlan.shards.length], [200, 8, 8]);
@@ -64,30 +68,30 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
     assert.deepEqual(subCappedPlan.shards[0], { worker_index: 0, worker_total: 1, shard_slot: 1 });
   });
 
-  it('scales Taxonomy Harvester dynamically 1..20 across fanout, manual, cron & standalone triggers', () => {
+  it('scales Taxonomy Harvester dynamically under lane budgets across fanout (6), manual (12) & cron (12)', () => {
     assert.equal(MAX_TAXONOMY_SHARDS, 20);
-    for (const opts of [
-      { triggerSource: 'fanout' },
-      { triggerSource: 'manual' },
-      { triggerSource: 'cron' },
-      { env: { TRIGGER_SOURCE: 'fanout' } },
-      {}
+    for (const [opts, expMax] of [
+      [{ triggerSource: 'fanout' }, 6],
+      [{ triggerSource: 'manual' }, 12],
+      [{ triggerSource: 'cron' }, 12],
+      [{ env: { TRIGGER_SOURCE: 'fanout' } }, 6],
+      [{}, 12]
     ]) {
       assert.deepEqual(
         [0, 1, 50, 51, 250, 1000, 2000, 5000].map((n) => computeDynamicShardPlan(n, opts).shardCount),
-        [0, 1, 1, 2, 5, 20, 20, 20]
+        [0, 1, 1, 2, 5, expMax, expMax, expMax]
       );
     }
-    const plan20 = computeDynamicShardPlan(2000, { triggerSource: 'fanout' });
-    assert.equal(plan20.strategy, 'sharded');
-    assert.deepEqual(plan20.shards[19], { worker_index: 19, worker_total: 20, shard_slot: 20 });
-    assert.equal(computeDynamicShardPlan(2000, { triggerSource: 'fanout', maxShards: 8 }).shardCount, 8);
-    assert.equal(computeDynamicShardPlan(2000, { triggerSource: 'fanout', maxShards: 99 }).shardCount, 20);
+    const planFan = computeDynamicShardPlan(2000, { triggerSource: 'fanout' });
+    assert.equal(planFan.strategy, 'sharded');
+    assert.deepEqual(planFan.shards[5], { worker_index: 5, worker_total: 6, shard_slot: 6 });
+    assert.equal(computeDynamicShardPlan(2000, { triggerSource: 'manual', maxShards: 8 }).shardCount, 8);
+    assert.equal(computeDynamicShardPlan(2000, { triggerSource: 'fanout', maxShards: 99 }).shardCount, 6);
   });
 
-  it('enforces 20-shard workflow matrices, PG16 250-conn pool ceiling & Node 24 bridge runtime hygiene', async () => {
+  it('enforces 23-job workflow matrices, PG_POOL_MAX=2 ceiling & Node 24 bridge runtime hygiene', async () => {
     const vault = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([vault.ok, vault.workflowCount, vault.dbJobCount, vault.setupActionCount, vault.errors.length], [true, 8, 22, 22, 0]);
+    assert.deepEqual([vault.ok, vault.workflowCount, vault.dbJobCount, vault.setupActionCount, vault.errors.length], [true, 8, 23, 23, 0]);
 
     assert.equal(MAX_CREATOR_METRICS_SHARDS, 20);
     assert.deepEqual(
@@ -96,8 +100,9 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
     );
     assert.deepEqual(
       [1, 40, 41, 80, 360, 800, 5000].map((n) => computeCreatorMetricsShardCount(n)),
-      [1, 1, 2, 2, 9, 20, MAX_CREATOR_METRICS_SHARDS]
+      [1, 1, 2, 2, 9, 12, 12]
     );
+    assert.equal(computeCreatorMetricsShardCount(5000, { triggerSource: 'fanout' }), 6);
 
     // Negative synthetic regression assertions via verifyWorkflowVaultAndDualModeHygiene
     await withTempSyntheticRepo('pae-101-bad-par-', {

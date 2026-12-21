@@ -427,8 +427,9 @@ export async function runFourLayerCooldownCliAndIndexOnlyTests() {
   const planZero = await runDomainEnrichPlan(planSql, parseDomainEnrichArgs(['--plan', '--mode=all', '--workspace-id=2'], {}));
   assert.deepEqual([planZero.hasWork, planZero.dueCount, planZero.shardCount], [false, 0, 0]);
   assert.ok(planSql.calls.every((c) => c.values.includes(2)), 'CLI --plan must bind explicit workspaceId=2 on every query');
-  assert.match(planSql.calls[0].sql, /INTERVAL '24 hours'/i);
-  assert.match(planSql.calls[1].sql, /INTERVAL '24 hours'/i);
+  assert.match(planSql.calls[0].sql, /whois_checked_at[\s\S]*INTERVAL '24 hours'/i);
+  assert.match(planSql.calls[0].sql, /ads_checked_at[\s\S]*INTERVAL '24 hours'/i);
+  assert.match(planSql.calls[1].sql, /AS needs_rollup/i);
 
   const runnerCalls = [];
   const runnerSql = createMockSql((q) => {

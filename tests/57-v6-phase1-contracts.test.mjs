@@ -409,15 +409,35 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
 
   it('12. [W1.2] enforces 1-to-1 Prong 3 fanout jitter, minAnnotationPins, and refreshDays=0 parity vs manual sync across all 3 modes', async () => {
     const age161h = new Date(Date.now() - (161 * 3_600_000)).toISOString();
-    const makeParitySql = (wsTargets) => createMockSql((q) => {
+    const makeParitySql = (wsTargets) => createMockSql((q, vals) => {
+      if (/FROM candidate_totals ct/i.test(q)) {
+        const rawSpecs = vals[0]?.value ?? vals[0];
+        const specs = typeof rawSpecs === 'string' ? JSON.parse(rawSpecs) : (Array.isArray(rawSpecs) ? rawSpecs : []);
+        const minPins = Math.min(...specs.map((s) => Number(s.min_annotation_pins) || 1));
+        const rDays = specs[0]?.refresh_days ?? 7;
+        const rows = [
+          {
+            total_candidates: minPins <= 1 ? 2 : 1, slug: 'autumn-porch-probe-1', term: 'autumn porch probe 1', tier: 1,
+            workspace_id: 1, folder_ids: [11], keyword_id: 42, refresh_days: rDays, ann_mapped_days: rDays === 0 ? 0 : 60,
+            annotation_cooldown_days: 60, unmapped_retry_days: 30, pin_count: 0, velocity_sum: 0, max_saves: 0,
+            pit_mapped: true, pit_updated_at: age161h
+          }
+        ];
+        if (minPins <= 1) {
+          rows.push({
+            total_candidates: 2, slug: 'one-pin-tag', term: 'one pin tag', tier: 4,
+            workspace_id: 1, folder_ids: [11], keyword_id: null, refresh_days: rDays, ann_mapped_days: rDays === 0 ? 0 : 60,
+            annotation_cooldown_days: 60, unmapped_retry_days: 30, pin_count: 1, velocity_sum: 5, max_saves: 100,
+            pit_mapped: null, pit_updated_at: null
+          });
+        }
+        return rows;
+      }
       if (/FROM workspace_settings/i.test(q) && !/FROM keyword_folders/i.test(q) && !/FROM tracked_keywords/i.test(q) && !/FROM workspaces/i.test(q)) return [{ ws_targets: wsTargets }];
       if (/FROM tracked_keywords tk LEFT JOIN workspace_keywords/i.test(q)) return [{ keyword_id: 42, keyword: 'autumn porch probe 1', workspace_id: 1, ws_targets: wsTargets, folder_meta: {} }];
       if (/FROM keyword_folders kf/i.test(q)) return [{ folder_id: 11, workspace_id: 1, name: 'Fall', metadata: {}, folder_meta: {}, ws_targets: wsTargets }];
       if (/FROM workspaces w/i.test(q)) return [{ workspace_id: 1, ws_targets: wsTargets, folder_meta: {} }];
       if (/FROM slugged s/i.test(q)) return [{ slug: 'autumn-porch-probe-1', eff_days: 7, updated_at: age161h, is_mapped: true }];
-      if (/FROM keyword_folder_items kfi JOIN tracked_keywords/i.test(q) || /FROM tracked_keywords WHERE id/i.test(q)) return [{ id: 42, term: 'autumn porch probe 1' }];
-      if (/FROM grouped_tags gt/i.test(q)) return [{ slug: 'one-pin-tag', term: 'one pin tag', pin_count: 1, velocity_sum: 5, max_saves: 100 }];
-      if (/FROM pinterest_interest_taxonomy/i.test(q)) return [{ slug: 'autumn-porch-probe-1', updated_at: age161h, mapped: true }];
       return [];
     });
 

@@ -72,7 +72,7 @@ async function recomputeAndUpdateFolderSchedules(db, wid, sortedFolderIds, { now
       } else if (fallbackEmptyFolder && Number(agg.active_items_count || 0) === 0) {
         const folderBase = agg.newborn_cadence_days ?? agg.default_newborn_cadence_days ?? 10;
         nextHuntIso = computeNextNewbornRehuntAt({
-          cadenceDays: folderBase, emptyCycles: hasNetNew ? 0 : 1, fromDate: new Date(nowMs)
+          cadenceDays: folderBase, emptyCycles: hasNetNew ? 0 : 1, fromDate: new Date(nowMs), staggerKey: targetFid
         });
       }
     }
@@ -168,7 +168,7 @@ export async function initializeFolderKeywordNewbornScheduleTx(db, {
     workspaceId: wid, folderId: fid, explicitCadenceDays: cadenceDays
   });
   const nextHuntIso = computeNextNewbornRehuntAt({
-    cadenceDays: effectiveDays, emptyCycles: 0, fromDate: new Date(nowMs)
+    cadenceDays: effectiveDays, emptyCycles: 0, fromDate: new Date(nowMs), staggerKey: fid
   });
 
   let updatedItems = 0;
@@ -231,12 +231,13 @@ export async function syncFolderNewbornScheduleOnUpdate(db, {
   const rawUpdates = [];
   for (const item of (Array.isArray(items) ? items : [])) {
     const anchorDate = item.newborn_last_hunted_at ? new Date(item.newborn_last_hunted_at) : new Date(nowMs);
+    const itemFid = Number(item.folder_id || fid);
     const nextIso = computeNextNewbornRehuntAt({
-      cadenceDays: effectiveDays, emptyCycles: Number(item.newborn_empty_cycles || 0), fromDate: anchorDate
+      cadenceDays: effectiveDays, emptyCycles: Number(item.newborn_empty_cycles || 0), fromDate: anchorDate, staggerKey: itemFid
     });
     rawUpdates.push({
       id: Number(item.id || 0),
-      folder_id: Number(item.folder_id || fid),
+      folder_id: itemFid,
       keyword_id: Number(item.keyword_id || 0),
       next_hunt_at: nextIso
     });
@@ -248,7 +249,7 @@ export async function syncFolderNewbornScheduleOnUpdate(db, {
 
   await bulkUpdateItemNextHuntAt(db, wid, rawUpdates);
 
-  const folderFallbackIso = computeNextNewbornRehuntAt({ cadenceDays: effectiveDays, emptyCycles: 0, fromDate: new Date(nowMs) });
+  const folderFallbackIso = computeNextNewbornRehuntAt({ cadenceDays: effectiveDays, emptyCycles: 0, fromDate: new Date(nowMs), staggerKey: fid });
   const folderNextIso = earliestNextMs !== null ? new Date(earliestNextMs).toISOString() : folderFallbackIso;
   await db`UPDATE keyword_folders SET newborn_next_hunt_at = ${folderNextIso}::timestamptz WHERE id = ${fid} AND workspace_id = ${wid};`;
   return { effective_cadence_days: effectiveDays, next_hunt_at: folderNextIso };
@@ -318,10 +319,15 @@ export async function advanceNewbornCadenceAfterRun(sql, {
     const itemHasNetNew = kwNetNew !== null ? kwNetNew > 0 : hasNetNew;
     const prevEmpty = Number(row.newborn_empty_cycles || 0);
     const nextEmptyCycles = itemHasNetNew ? 0 : (preserveEmptyCyclesOnZero ? prevEmpty : (prevEmpty + 1));
+    const rowFid = Number(row.folder_id || fid || 0);
     const nextHuntAt = row.newborn_crawl_enabled === false
       ? null
-      : computeNextNewbornRehuntAt({ cadenceDays: baseCadence, emptyCycles: nextEmptyCycles, fromDate: new Date(nowMs) });
-    const rowFid = Number(row.folder_id || fid || 0);
+      : computeNextNewbornRehuntAt({
+          cadenceDays: baseCadence,
+          emptyCycles: nextEmptyCycles,
+          fromDate: new Date(nowMs),
+          staggerKey: rowFid > 0 ? rowFid : null
+        });
     rawItemUpdates.push({
       id: Number(row.id || 0), folder_id: rowFid, keyword_id: Number(row.keyword_id || 0),
       last_hunted_at: nowIso, empty_cycles: nextEmptyCycles, next_hunt_at: nextHuntAt

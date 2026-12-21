@@ -16,6 +16,7 @@ import {
   buildRelatedPinsStatus,
   getWorkspaceSettingsBundle
 } from '../workspaces/context.mjs';
+import { resolveFleetLaneBudget } from '../../../scripts/lib/fleet-lane-budget.mjs';
 import {
   planNewbornFleetShards,
   foldWorkspaceTargetsIntoFleetOverrides
@@ -117,6 +118,13 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     : null;
   const wsSettings = preloadedWsSettings || settingsBundle?.wsSettings || null;
   const effectiveOverrides = foldWorkspaceTargetsIntoFleetOverrides(settingsOverrides, wsSettings);
+  const laneBudget = resolveFleetLaneBudget({
+    workflow: 'newborn',
+    runType,
+    keywordCount: combinedKeywords.length,
+    requestedMaxShards: rawShards,
+    env: env || {}
+  });
   const shardPlan = planNewbornFleetShards({
     runType,
     keywords: combinedKeywords,
@@ -124,7 +132,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     settingsOverrides: effectiveOverrides,
     workspaceSettings: wsSettings,
     requestedShards: rawShards,
-    maxShards: 20
+    maxShards: laneBudget.maxShards
   });
   const clampedShards = shardPlan.effectiveShards;
   if (clampedShards <= 0 || shardPlan.strategy === 'empty') {
@@ -166,9 +174,11 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
   let createdRow = null;
   if (dedupHours !== null && effectiveFolderId !== null) {
     const claimNowIso = new Date(nowMs).toISOString();
+    const isScheduledRehunt = runType === 'scheduled_rehunt';
+    const lockKey = isScheduledRehunt ? `newborn_rehunt_ws:${wid}` : `newborn_rehunt:${wid}:${effectiveFolderId}`;
     createdRow = await runInTx(sql, async (tx) => {
       if (typeof sql.begin === 'function') {
-        await tx`SELECT pg_advisory_xact_lock(hashtext(${`newborn_rehunt:${wid}:${effectiveFolderId}`}));`;
+        await tx`SELECT pg_advisory_xact_lock(hashtext(${lockKey}));`;
       }
       const claimedRows = await tx`
         INSERT INTO newborn_runs (
@@ -184,7 +194,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
         WHERE NOT EXISTS (
           SELECT 1 FROM newborn_runs nr
           WHERE nr.workspace_id = ${wid}
-            AND nr.folder_id = ${effectiveFolderId}
+            AND (nr.folder_id = ${effectiveFolderId} OR (${isScheduledRehunt}::boolean = TRUE AND nr.run_type = 'scheduled_rehunt'))
             AND nr.status IN ('waiting_for_serp', 'queued', 'running')
             AND nr.started_at > (${claimNowIso}::timestamptz - MAKE_INTERVAL(hours => ${dedupHours}))
         )
@@ -197,7 +207,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
         ok: true,
         skipped: true,
         already_queued: true,
-        reason: 'already_queued_or_running',
+        reason: isScheduledRehunt ? 'workspace_rehunt_active' : 'already_queued_or_running',
         workspace_id: wid,
         folder_id: effectiveFolderId
       };
@@ -246,6 +256,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     };
   }
 
+  const concurrencyScope = runType === 'scheduled_rehunt' ? 'scheduled_rehunt' : 'manual';
   const ghRes = await dispatchGitHubWorkflow(env, {
     workflowFile: 'newborn-hunter.yml',
     allowPat: true,
@@ -255,7 +266,8 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
       run_id: String(runRowId),
       cluster_id: numericClusterId ? String(numericClusterId) : '',
       shards: String(clampedShards),
-      force: 'true'
+      force: 'true',
+      concurrency_scope: concurrencyScope
     }
   });
 

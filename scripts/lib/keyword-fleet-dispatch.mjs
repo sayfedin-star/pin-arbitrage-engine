@@ -17,8 +17,15 @@ import {
 import { isWildcardTarget, splitCsv } from './fleet-matrix.mjs';
 import {
   resolveDynamicFleetWorkerCount,
-  emitFleetShardPlanOutputs
+  emitFleetShardPlanOutputs,
+  serializeFleetMatrixJson,
+  writeGitHubOutput
 } from './fleet-runner.mjs';
+import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
+import {
+  buildDailyPulseManifestKey,
+  saveDailyPulseManifestSnapshot
+} from './keyword-fleet-manifest.mjs';
 import { dispatchFolderPinPartitionMode } from './keyword-fleet-dispatch-folder-queries.mjs';
 import {
   clampSerpTopN, parseOptionalWorkspaceId, ensureKeywordRow, resolveStage0ExpansionConfig,
@@ -93,7 +100,17 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
 
   const explicitExpOff = ['false', '0'].includes(String(env.RUN_KEYWORD_EXPANSION || '').trim().toLowerCase());
   const runExpansionEnabled = (Boolean(intakeBatchId) || (!isSweepAll && commaKeywords.length > 0)) && !explicitExpOff;
-  const emitEmptyOutputs = (outMode) => emitFleetShardPlanOutputs({ mode: outMode, matrixTasks: [], githubOutputPath });
+  const emitEmptyOutputs = (outMode) => emitFleetShardPlanOutputs({
+    mode: outMode,
+    matrixTasks: [],
+    githubOutputPath,
+    extraOutputs: {
+      phase1a_task_count: '0',
+      phase1a_matrix_tasks: '[]',
+      phase1b_task_count: '0',
+      manifest_key: ''
+    }
+  });
 
   const sharedCtx = {
     rawFolderId, workspaceId, env, envHarvest, enableSerpHarvest, globalFallbackSerpPins,
@@ -103,14 +120,17 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   };
 
   let mode = 'keyword_sweep';
+  let phase1aMatrixTasks = [];
   let matrixTasks = [];
+  let laneBudget = null;
+  let manifestPayload = null;
   let summaryDetails = {};
   let expansionSummary = null;
 
   if (rawFolderId) {
     const out = await dispatchFolderPinPartitionMode(sql, sharedCtx);
     if (out.earlyResult) return out.earlyResult;
-    ({ mode, matrixTasks, summaryDetails, expansionSummary } = out);
+    ({ mode, phase1aMatrixTasks, matrixTasks, laneBudget, manifestPayload, summaryDetails, expansionSummary } = out);
   } else if (isSweepAll || Boolean(intakeBatchId) || commaKeywords.length > 1) {
     let serpTargetRows = [];
     let velocityTargetRows = [];
@@ -179,67 +199,151 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
         0
       );
       const sweepItemCount = Math.max(serpTargetRows.length, velocityTargetRows.length, expansionTargetRows.length);
-      const workerCount = resolveDynamicFleetWorkerCount({ itemCount: sweepItemCount, effectivePinWorkload: totalStandaloneTracked + existingSerpAndVaultPins + serpDualPinBudget, env });
+      laneBudget = resolveFleetLaneBudget({ workflow: 'daily_pulse', keywordCount: sweepItemCount, env });
+      const phase1aItems = Math.max(serpTargetRows.length, expansionTargetRows.length);
+      const phase1aWorkerCount = phase1aItems > 0
+        ? Math.min(phase1aItems, resolveDynamicFleetWorkerCount({
+            itemCount: phase1aItems,
+            effectivePinWorkload: serpDualPinBudget + expansionTargetRows.length * 10,
+            maxWorkers: laneBudget.maxShards,
+            env
+          }))
+        : 0;
+      const hasPhase1bWork = velocityTargetRows.length > 0 || totalStandaloneTracked > 0;
+      const phase1bWorkerCount = hasPhase1bWork
+        ? resolveDynamicFleetWorkerCount({
+            itemCount: velocityTargetRows.length,
+            effectivePinWorkload: totalStandaloneTracked + existingSerpAndVaultPins + serpDualPinBudget,
+            maxWorkers: laneBudget.maxShards,
+            env
+          })
+        : 0;
       const topNExtra = `Top ${explicitEnvSerpPins ?? globalFallbackSerpPins}`;
       const idleLabel = velocityTargetRows.length > 0
         ? 'Velocity'
         : (campaignTrackedPinsCount > 0 ? 'Campaign Tracked' : (newbornInboxPinsCount > 0 ? 'Newborn Inbox' : (creatorTrackedPinsCount > 0 || fullSweepWatchlistBoardPinsCount > 0 ? 'Creator Pins' : 'Watchlist')));
-
-      matrixTasks = buildBoundedShardedTasks({
-        mode, workerCount, itemCount: sweepItemCount,
-        hasDurableDbReloadKey: isSweepAll || Boolean(intakeBatchId),
-        serpRows: serpTargetRows, velocityRows: velocityTargetRows, expansionRows: expansionTargetRows,
+      const commonSweepArgs = {
+        mode, itemCount: sweepItemCount, hasDurableDbReloadKey: isSweepAll || Boolean(intakeBatchId),
         intakeBatchId, isSweepAll, ciRedact, commaKeywords,
         workspaceIdStr: workspaceId !== null ? String(workspaceId) : 'all',
-        hasExpansionTargets, expansionCountry,
+        expansionCountry,
         resolvedMaxSerpPins: explicitEnvSerpPins !== null ? String(explicitEnvSerpPins) : '',
-        resolvedMaxCatalogInspect: maxCatalogInspect,
-        enableSerpHarvest,
-        buildExtraFields: ({ w, serpChunk, expChunk }) => {
-          const displayLabel = serpChunk.length > 0
-            ? formatOpaqueShardLabel({ slot: w + 1, total: workerCount, count: serpChunk.length, unit: 'kw', extra: topNExtra })
-            : (expChunk.length > 0
-              ? formatOpaqueShardLabel({ slot: w + 1, total: workerCount, count: expChunk.length, unit: 'kw', extra: 'Expand' })
-              : formatOpaqueShardLabel({ slot: w + 1, total: workerCount, extra: idleLabel }));
-          return {
-            display_label: displayLabel,
-            keyword: displayLabel,
-            keyword_id: serpChunk[0]?.id || expChunk[0]?.id || serpTargetRows[0]?.id || velocityTargetRows[0]?.id || expansionTargetRows[0]?.id || null,
-            velocity_keywords_count: velocityTargetRows.length,
-            campaign_tracked_pins_count: campaignTrackedPinsCount,
-            watchlist_pins_count: watchlistPinsCount,
-            newborn_inbox_pins_count: newbornInboxPinsCount,
-            creator_tracked_pins_count: creatorTrackedPinsCount,
-            full_sweep_watchlist_board_pins_count: fullSweepWatchlistBoardPinsCount,
-            category: 'Global Pin Swarm'
-          };
-        }
-      });
+        resolvedMaxCatalogInspect: maxCatalogInspect
+      };
+      const mkSweepExtra = (total) => ({ w, serpChunk, expChunk }) => {
+        const displayLabel = serpChunk.length > 0
+          ? formatOpaqueShardLabel({ slot: w + 1, total, count: serpChunk.length, unit: 'kw', extra: topNExtra })
+          : (expChunk.length > 0
+            ? formatOpaqueShardLabel({ slot: w + 1, total, count: expChunk.length, unit: 'kw', extra: 'Expand' })
+            : formatOpaqueShardLabel({ slot: w + 1, total, extra: idleLabel }));
+        return {
+          display_label: displayLabel,
+          keyword: displayLabel,
+          keyword_id: serpChunk[0]?.id || expChunk[0]?.id || serpTargetRows[0]?.id || velocityTargetRows[0]?.id || expansionTargetRows[0]?.id || null,
+          velocity_keywords_count: velocityTargetRows.length,
+          campaign_tracked_pins_count: campaignTrackedPinsCount,
+          watchlist_pins_count: watchlistPinsCount,
+          newborn_inbox_pins_count: newbornInboxPinsCount,
+          creator_tracked_pins_count: creatorTrackedPinsCount,
+          full_sweep_watchlist_board_pins_count: fullSweepWatchlistBoardPinsCount,
+          category: 'Global Pin Swarm'
+        };
+      };
+
+      if (phase1aWorkerCount > 0) {
+        phase1aMatrixTasks = buildBoundedShardedTasks({
+          ...commonSweepArgs,
+          workerCount: phase1aWorkerCount,
+          serpRows: serpTargetRows,
+          velocityRows: [],
+          expansionRows: expansionTargetRows,
+          hasExpansionTargets,
+          enableSerpHarvest,
+          buildExtraFields: mkSweepExtra(phase1aWorkerCount)
+        });
+      }
+      if (phase1bWorkerCount > 0) {
+        matrixTasks = buildBoundedShardedTasks({
+          ...commonSweepArgs,
+          workerCount: phase1bWorkerCount,
+          serpRows: [],
+          velocityRows: velocityTargetRows,
+          expansionRows: [],
+          hasExpansionTargets: false,
+          enableSerpHarvest: false,
+          buildExtraFields: mkSweepExtra(phase1bWorkerCount)
+        });
+      }
     }
 
+    manifestPayload = {
+      workspaceId,
+      folderId: null,
+      intakeBatchId,
+      serpKeywordIds: serpTargetRows.map((r) => r.id),
+      velocityKeywordIds: velocityTargetRows.map((r) => r.id),
+      expansionKeywordIds: expansionTargetRows.map((r) => r.id)
+    };
     summaryDetails = {
-      mode: `Global Two-Phase Distributed Pin Swarm (${matrixTasks.length} Worker${matrixTasks.length === 1 ? '' : 's'})`,
+      mode: `Global Two-Job Distributed Pin Swarm (1A:${phase1aMatrixTasks.length} / 1B:${matrixTasks.length})`,
       keywordsCount: serpTargetRows.length,
       keywordIds: serpTargetRows.map((r) => r.id),
       velocityKeywordsCount: velocityTargetRows.length,
       campaignTrackedPinsCount, watchlistPinsCount, newbornInboxPinsCount,
       creatorTrackedPinsCount, fullSweepWatchlistBoardPinsCount,
-      runnersAssigned: matrixTasks.length
+      runnersAssigned: Math.max(phase1aMatrixTasks.length, matrixTasks.length)
     };
   } else {
     const out = await dispatchSinglePinPartitionMode(sql, sharedCtx);
     if (out.earlyResult) return out.earlyResult;
-    ({ mode, matrixTasks, summaryDetails, expansionSummary } = out);
+    ({ mode, phase1aMatrixTasks, matrixTasks, laneBudget, manifestPayload, summaryDetails, expansionSummary } = out);
   }
 
+  let manifestKey = '';
+  const hasSnapshotIds = manifestPayload && (
+    manifestPayload.serpKeywordIds.length > 0 ||
+    manifestPayload.velocityKeywordIds.length > 0 ||
+    manifestPayload.expansionKeywordIds.length > 0
+  );
+  if (hasSnapshotIds && typeof sql === 'function') {
+    manifestKey = buildDailyPulseManifestKey({
+      mode,
+      workspaceId: manifestPayload.workspaceId,
+      folderId: manifestPayload.folderId,
+      intakeBatchId: manifestPayload.intakeBatchId
+    });
+    await saveDailyPulseManifestSnapshot(sql, { key: manifestKey, mode, ...manifestPayload });
+  }
+
+  const { matrixJson: phase1aMatrixJson } = serializeFleetMatrixJson(phase1aMatrixTasks, { label: 'phase1a_matrix_tasks' });
+  const totalTaskCount = Math.max(phase1aMatrixTasks.length, matrixTasks.length);
   const planOut = await emitFleetShardPlanOutputs({
     mode,
     matrixTasks,
     githubOutputPath,
     stepSummaryPath,
     stepSummaryMarkdown: stepSummaryPath
-      ? buildDispatchStepSummary({ mode, matrixTasks, summaryDetails, globalFallbackSerpPins })
-      : ''
+      ? buildDispatchStepSummary({ mode, matrixTasks, phase1aMatrixTasks, summaryDetails, globalFallbackSerpPins, laneBudget })
+      : '',
+    extraOutputs: {
+      phase1a_task_count: String(phase1aMatrixTasks.length),
+      phase1a_matrix_tasks: phase1aMatrixJson,
+      phase1b_task_count: String(matrixTasks.length),
+      manifest_key: manifestKey
+    }
   });
-  return { mode: planOut.mode, taskCount: planOut.taskCount, matrixTasks: planOut.matrixTasks, expansionSummary };
+  if (totalTaskCount !== matrixTasks.length) {
+    await writeGitHubOutput('task_count', String(totalTaskCount), githubOutputPath);
+  }
+  return {
+    mode: planOut.mode,
+    taskCount: totalTaskCount,
+    matrixTasks: planOut.matrixTasks,
+    phase1aTaskCount: phase1aMatrixTasks.length,
+    phase1aMatrixTasks,
+    phase1bTaskCount: matrixTasks.length,
+    manifestKey,
+    laneBudget,
+    expansionSummary
+  };
 }

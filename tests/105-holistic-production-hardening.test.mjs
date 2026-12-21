@@ -26,7 +26,6 @@ import { runModularKeywordIntake } from '../src/modules/keywords/intake-orchestr
 import { clearInterestVolumeCachesForTest } from '../src/modules/keywords/trends-interest.mjs';
 import { runKeywordFleetConsolidate } from '../scripts/lib/keyword-fleet-consolidate.mjs';
 import { runStage1ExpansionSlice } from '../scripts/lib/keyword-fleet-expansion.mjs';
-import { computePhase1ABarrierTimeoutMs, pollPhase1ABarrier } from '../scripts/lib/keyword-velocity-pools.mjs';
 import { _resetCacheEpochsForTest } from '../src/lib/cache-epochs.mjs';
 import { folderDetailCache } from '../src/lib/cache-registry.mjs';
 import { inspectStaticImportClosure } from '../scripts/lib/dag-file-hygiene.mjs';
@@ -280,21 +279,20 @@ describe('105C. Non-Loopback PostgreSQL TLS Guard & Comprehensive Secret Redacti
   });
 });
 
-describe('105D. Unified Global All-Workspace Post-Crawl Fanout Coalescing', () => {
-  it('short-circuits sequential probes, dispatches <= 1 global run per due prong with Taxonomy scheduled_due, and coalesces 20s bursts & in-flight calls', async () => {
+describe('105D. Global Schedule Decoupling, Taxonomy Auto-Resume & 120s Post-Crawl Fanout Coalescing', () => {
+  it('decouples unscoped global sweeps, honors taxonomy_auto_resume, propagates fatal PG errors, and coalesces 120s bursts & in-flight calls', async () => {
     _resetFanoutBurstWindowForTest();
     _resetCacheEpochsForTest();
 
-    // 1. Fatal PostgreSQL error propagation during active-workspace discovery is preserved
-    const fatalErr = Object.assign(new Error('relation "workspaces" does not exist'), { code: '42P01' });
+    // 1. Fatal PostgreSQL error propagation during workspace resolution is preserved on scoped calls
+    const fatalErr = Object.assign(new Error('relation "keyword_folders" does not exist'), { code: '42P01' });
     await assert.rejects(
-      () => executePostCrawlFanout({ sql: async () => { throw fatalErr; }, workspaceId: null, folderId: null, keywordId: null }),
+      () => executePostCrawlFanout({ sql: async () => { throw fatalErr; }, workspaceId: null, folderId: 19, keywordId: null }),
       (e) => e === fatalErr
     );
 
-    // 2. Sequential per-prong probing stops immediately at first due workspace & dispatches <= 1 global run per due prong
+    // 2. Unscoped global call flushes caches cleanly & decouples from parallel 3-prong fan-out
     let clockMs = 1_900_000_000_000;
-    const probeOrder = { creators: [], domains: [], taxonomy: [] };
     const dispatches = [];
     const activeWsSql = createMockSql((q) => (/SELECT id FROM workspaces/i.test(q) ? [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }] : []));
     const ghEnv = { GITHUB_TOKEN: 'ghp_1234567890abcdef' };
@@ -304,28 +302,46 @@ describe('105D. Unified Global All-Workspace Post-Crawl Fanout Coalescing', () =
       source: 'keyword_fleet', nowFn: () => clockMs,
       dispatchWorkflowFn: async (_env, opts) => { dispatches.push(opts); return { ok: true, status: 204 }; },
       probes: {
-        creators: async (_sql, { workspaceId }) => {
-          probeOrder.creators.push(workspaceId);
-          return workspaceId === 2 ? { due: 4, has_due: true, reason: 'creators_due' } : { due: 0, has_due: false, reason: 'fresh' };
-        },
-        domains: async (_sql, { workspaceId }) => { probeOrder.domains.push(workspaceId); return { due: 0, has_due: false, reason: 'fresh' }; },
-        taxonomy: async (_sql, { workspaceId }) => {
-          probeOrder.taxonomy.push(workspaceId);
-          return workspaceId === 1 ? { due: 2, has_due: true, reason: 'tracked_keywords_due' } : { due: 0, has_due: false, reason: 'fresh' };
-        }
+        creators: async () => { throw new Error('unscoped global call must not run prong probes'); },
+        domains: async () => { throw new Error('unscoped global call must not run prong probes'); },
+        taxonomy: async () => { throw new Error('unscoped global call must not run prong probes'); }
       }
     });
+    assert.deepEqual([globalRes.flushed, globalRes.due_probes_skipped, globalRes.workspace_ids, dispatches.length], [true, 'global_schedule_decoupled', [], 0]);
 
-    assert.deepEqual([globalRes.workspace_id, globalRes.workspace_ids, dispatches.length], [null, [1, 2, 3, 4], 2]);
-    assert.deepEqual([probeOrder.creators, probeOrder.domains, probeOrder.taxonomy], [[1, 2], [1, 2, 3, 4], [1]]);
+    // 2b. taxonomy_auto_resume still dispatches taxonomy-harvester.yml with force_refresh: 'false' & skip_wakeup: 'true'
+    const resumeRes = await executePostCrawlFanout({
+      sql: activeWsSql, env: ghEnv, workspaceId: null, folderId: null, keywordId: null,
+      source: 'taxonomy_auto_resume', event: 'mode=scheduled_due&trigger=cron&country=US', nowFn: () => clockMs,
+      dispatchWorkflowFn: async (_env, opts) => { dispatches.push(opts); return { ok: true, status: 204 }; }
+    });
+    assert.equal(resumeRes.dispatched.taxonomy.dispatched, true);
+    assert.equal(validateWorkflowChoiceInputs('taxonomy-harvester.yml', dispatches.at(-1).inputs).ok, true);
+    assert.deepEqual(dispatches.at(-1).inputs, {
+      mode: 'scheduled_due', workspace_id: 'all', folder_id: '', keyword_id: '', cluster_id: '',
+      country: 'US', force_refresh: 'false', skip_wakeup: 'true', trigger_source: 'cron'
+    });
+
+    // 3. Workspace-scoped dispatch stamps 120s burst window covering child folder bursts
+    dispatches.length = 0;
+    const ws3Res = await executePostCrawlFanout({
+      sql: activeWsSql, env: ghEnv, workspaceId: 3, folderId: null, source: 'keyword_fleet', nowFn: () => clockMs,
+      dispatchWorkflowFn: async (_env, opts) => { dispatches.push(opts); return { ok: true, status: 204 }; },
+      probes: {
+        creators: async () => ({ due: 4, has_due: true, reason: 'creators_due' }),
+        domains: async () => ({ due: 0, has_due: false, reason: 'fresh' }),
+        taxonomy: async () => ({ due: 2, has_due: true, reason: 'tracked_keywords_due' })
+      }
+    });
+    assert.equal(dispatches.length, 2);
     const byWf = Object.fromEntries(dispatches.map((d) => [d.workflowFile, d.inputs]));
-    assert.deepEqual(byWf['creator-profile-metrics.yml'], { mode: 'due_only', workspace_id: 'all', trigger_source: 'fanout' });
-    assert.deepEqual(byWf['taxonomy-harvester.yml'], { mode: 'scheduled_due', workspace_id: 'all', trigger_source: 'fanout' });
+    assert.deepEqual(byWf['creator-profile-metrics.yml'], { mode: 'due_only', workspace_id: '3', trigger_source: 'fanout' });
+    assert.deepEqual(byWf['taxonomy-harvester.yml'], { mode: 'workspace_sync', workspace_id: '3', trigger_source: 'fanout' });
     assert.equal(validateWorkflowChoiceInputs('creator-profile-metrics.yml', byWf['creator-profile-metrics.yml']).ok, true);
     assert.equal(validateWorkflowChoiceInputs('taxonomy-harvester.yml', byWf['taxonomy-harvester.yml']).ok, true);
-    assert.deepEqual([globalRes.dispatched.creators.dispatched, globalRes.dispatched.domains.dispatched, globalRes.dispatched.taxonomy.dispatched], [true, false, true]);
+    assert.deepEqual([ws3Res.dispatched.creators.dispatched, ws3Res.dispatched.domains.dispatched, ws3Res.dispatched.taxonomy.dispatched], [true, false, true]);
 
-    // 3. Single-workspace burst arriving within 20s window is coalesced for globally stamped prongs
+    // 3b. Folder burst within 120s window is coalesced for ws-wide stamped prongs (retry_after_ms=115_000), while domains still dispatches
     clockMs += 5_000;
     let blockedProbes = 0;
     const burstRes = await executePostCrawlFanout({
@@ -340,12 +356,12 @@ describe('105D. Unified Global All-Workspace Post-Crawl Fanout Coalescing', () =
     assert.equal(blockedProbes, 0);
     assert.deepEqual(
       [burstRes.dispatched.creators.coalesced, burstRes.dispatched.creators.retry_after_ms, burstRes.dispatched.taxonomy.coalesced, burstRes.dispatched.domains.dispatched],
-      [true, 15_000, true, true]
+      [true, 115_000, true, true]
     );
     assert.deepEqual(dispatches.at(-1).inputs, { mode: 'full', workspace_id: '3', folder_id: '19', trigger_source: 'fanout' });
 
-    // 4. After 20s window expires, single-workspace dispatch uses Taxonomy `workspace_sync` mode
-    clockMs += 16_000;
+    // 4. After 120s window expires, single-workspace dispatch uses Taxonomy `workspace_sync` mode
+    clockMs += 116_000;
     const singleAfter = await executePostCrawlFanout({
       sql: activeWsSql, env: ghEnv, workspaceId: 3, source: 'keyword_fleet', nowFn: () => clockMs,
       dispatchWorkflowFn: async (_env, opts) => { dispatches.push(opts); return { ok: true, status: 204 }; },
@@ -354,12 +370,12 @@ describe('105D. Unified Global All-Workspace Post-Crawl Fanout Coalescing', () =
     assert.equal(singleAfter.dispatched.taxonomy.dispatched, true);
     assert.deepEqual(dispatches.at(-1).inputs, { mode: 'workspace_sync', workspace_id: '3', trigger_source: 'fanout' });
 
-    // 5. In-flight global dispatch coalesces concurrent single-workspace & folder bursts without duplicate runs
+    // 5. In-flight workspace-wide dispatch coalesces concurrent child folder bursts without duplicate runs
     _resetFanoutBurstWindowForTest();
     const inFlightGate = mkDeferred();
     const inFlightDispatches = [];
-    const concurrentGlobal = executePostCrawlFanout({
-      sql: activeWsSql, env: ghEnv, workspaceId: null, source: 'keyword_fleet', nowFn: () => clockMs,
+    const concurrentWs = executePostCrawlFanout({
+      sql: activeWsSql, env: ghEnv, workspaceId: 2, source: 'keyword_fleet', nowFn: () => clockMs,
       dispatchWorkflowFn: async (_env, opts) => { inFlightDispatches.push(opts); await inFlightGate.promise; return { ok: true, status: 204 }; },
       probes: { creators: async () => ({ due: 1 }), domains: async () => ({ due: 1 }), taxonomy: async () => ({ due: 1 }) }
     });
@@ -367,11 +383,11 @@ describe('105D. Unified Global All-Workspace Post-Crawl Fanout Coalescing', () =
     await waitMs(10);
     assert.equal(inFlightDispatches.length, 3);
     const forbidProbe = { creators: async () => { throw new Error('must coalesce'); }, domains: async () => { throw new Error('must coalesce'); }, taxonomy: async () => { throw new Error('must coalesce'); } };
-    const wsFollower1 = executePostCrawlFanout({ sql: activeWsSql, env: ghEnv, workspaceId: 2, source: 'keyword_fleet', nowFn: () => clockMs, dispatchWorkflowFn: async (_e, o) => { inFlightDispatches.push(o); return { ok: true, status: 204 }; }, probes: forbidProbe });
-    const wsFollower2 = executePostCrawlFanout({ sql: activeWsSql, env: ghEnv, workspaceId: 4, folderId: 8, source: 'keyword_fleet', nowFn: () => clockMs, dispatchWorkflowFn: async (_e, o) => { inFlightDispatches.push(o); return { ok: true, status: 204 }; }, probes: forbidProbe });
+    const wsFollower1 = executePostCrawlFanout({ sql: activeWsSql, env: ghEnv, workspaceId: 2, folderId: 7, source: 'keyword_fleet', nowFn: () => clockMs, dispatchWorkflowFn: async (_e, o) => { inFlightDispatches.push(o); return { ok: true, status: 204 }; }, probes: forbidProbe });
+    const wsFollower2 = executePostCrawlFanout({ sql: activeWsSql, env: ghEnv, workspaceId: 2, folderId: 8, source: 'keyword_fleet', nowFn: () => clockMs, dispatchWorkflowFn: async (_e, o) => { inFlightDispatches.push(o); return { ok: true, status: 204 }; }, probes: forbidProbe });
 
     inFlightGate.resolve();
-    const [gOut, f1Out, f2Out] = await Promise.all([concurrentGlobal, wsFollower1, wsFollower2]);
+    const [gOut, f1Out, f2Out] = await Promise.all([concurrentWs, wsFollower1, wsFollower2]);
     assert.equal(inFlightDispatches.length, 3);
     assert.deepEqual([gOut.dispatched.creators.dispatched, gOut.dispatched.domains.dispatched, gOut.dispatched.taxonomy.dispatched], [true, true, true]);
     assert.deepEqual([f1Out.dispatched.creators.coalesced, f1Out.dispatched.domains.coalesced, f1Out.dispatched.taxonomy.coalesced], [true, true, true]);
@@ -382,8 +398,8 @@ describe('105D. Unified Global All-Workspace Post-Crawl Fanout Coalescing', () =
   });
 });
 
-describe('105E. Track B SERP Fleet Hygiene, Dynamic Barrier Scaling & Live Taxonomy Write-Through', () => {
-  it('disables both detached safeWaitUntil calls in Fleet SERP mode, links creators via set-based SQL in Stage 2, scales barrier timeout, and writes through taxonomy SQL', async () => {
+describe('105E. Track B SERP Fleet Hygiene, Set-Based Creator Linking & Live Taxonomy Write-Through', () => {
+  it('disables both detached safeWaitUntil calls in Fleet SERP mode, links creators via set-based SQL in Stage 2, and writes through taxonomy SQL', async () => {
     // 1. serp-crawler.mjs disables both detached safeWaitUntil calls when authLeaseMode === 'fleet'
     const runCrawler = async (authLeaseMode) => {
       const waitTasks = [];
@@ -434,23 +450,7 @@ describe('105E. Track B SERP Fleet Hygiene, Dynamic Barrier Scaling & Live Taxon
     const consOut = await runKeywordFleetConsolidate({ sql: consSql, env: { MODE: 'folder_pin_partition', FOLDER_ID: '14', WORKSPACE_ID: '2' } });
     assert.deepEqual([consOut.skipped, consOut.linked_serp_creators], [false, 1]);
 
-    // 3. Dynamic pollPhase1ABarrier scaling & timeout handling
-    assert.deepEqual(
-      [0, 1, 160, 200, 500, 1000, 5000].map(computePhase1ABarrierTimeoutMs),
-      [150_000, 150_000, 150_000, 180_000, 450_000, 900_000, 900_000]
-    );
-    const warnings = [];
-    const origWarn = console.warn;
-    console.warn = (...a) => { warnings.push(a.join(' ')); };
-    try {
-      const timedOut = await pollPhase1ABarrier({ checkPending: async () => 3, timeoutMs: 25, totalKeywords: 40 });
-      assert.equal(timedOut, false);
-      assert.ok(warnings.some((w) => /Barrier Sync TIMED OUT/i.test(w) && /pending=3/i.test(w)));
-    } finally {
-      console.warn = origWarn;
-    }
-
-    // 4. keyword-fleet-expansion.mjs passes { sql } to fetchPinterestInterestVolume for live taxonomy write-through
+    // 3. keyword-fleet-expansion.mjs passes { sql } to fetchPinterestInterestVolume for live taxonomy write-through
     clearInterestVolumeCachesForTest();
     const expSql = createMockSql(() => []);
     await withMockedGlobalFetch(async (url) => {

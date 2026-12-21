@@ -401,10 +401,11 @@ describe('20. Phase C — Hot-Endpoint SQL Collapses & Fastify v5 Schemas', () =
 });
 
 describe('20. Phase C — Pinterest Extraction & Hydration Speedups', () => {
-  it('passes full pidgetsIds concurrently, raises PHASE2_MAX_PINS=1000 & PHASE2_MAX_DEEP_FALLBACK=100, caps Stage 2 fallbacks, and tunes widgets AIMD max=8 + 25ms pacing', async () => {
+  it('passes full pidgetsIds concurrently, lifts PHASE2_MAX_PINS to uncapped default (<=100k explicit) & PHASE2_MAX_DEEP_FALLBACK=100, caps Stage 2 fallbacks, and tunes widgets AIMD max=8 + 25ms pacing', async () => {
     const defCfg = parseWorkerRuntimeEnv({});
     const clampedCfg = parseWorkerRuntimeEnv({ PHASE2_MAX_PINS: '99999', PHASE2_MAX_DEEP_FALLBACK: '50' });
-    assert.deepEqual([defCfg.phase2MaxPins, defCfg.phase2MaxDeepFallback, clampedCfg.phase2MaxPins, clampedCfg.phase2MaxDeepFallback], [1000, 100, 5000, 50]);
+    const overMaxCfg = parseWorkerRuntimeEnv({ PHASE2_MAX_PINS: '250000' });
+    assert.deepEqual([defCfg.phase2MaxPins, defCfg.phase2MaxDeepFallback, clampedCfg.phase2MaxPins, clampedCfg.phase2MaxDeepFallback, overMaxCfg.phase2MaxPins], [null, 100, 99999, 50, 100000]);
 
     const ac = new AbortController();
     const calls = [];

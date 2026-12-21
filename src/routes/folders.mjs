@@ -24,8 +24,9 @@ import {
 import { calculateFolderCrossover } from '../modules/keywords/folders-crossover.mjs';
 import { assertFolderInWorkspace, invalidateWorkspaceCache } from '../modules/workspaces/context.mjs';
 import { invalidateWorkspaceMutation } from '../modules/workspaces/workspace-invalidation.mjs';
+import { markFolderSummaryDirty } from '../modules/keywords/folder-summary-stats.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
-import { jsonResponse, methodNotAllowedResponse } from '../http/security-and-response.mjs';
+import { jsonResponse, methodNotAllowedResponse, requestContextStorage } from '../http/security-and-response.mjs';
 import {
   buildClampedRoomSearchParams,
   enforceCrossoverWireBudget
@@ -70,12 +71,17 @@ async function invalidateFolderCrossCaches(
   const scopes = ['folders', 'domains', 'pins', 'pulse', 'newborn', 'keywords'];
   if (includeCreators) scopes.push('creators', 'watchlist');
   if (includeTaxonomy) scopes.push('trends', 'taxonomy');
+  const activeSql = requestContextStorage.getStore()?.sql || null;
   invalidateWorkspaceMutation(workspaceId, {
     folderId: workspaceWide ? null : fid,
     scopes,
-    edgePrefixes: includeWorkspaces ? ['workspaces'] : null
+    edgePrefixes: includeWorkspaces ? ['workspaces'] : null,
+    skipFolderDirty: Boolean(activeSql)
   });
   if (includeWorkspaces) invalidateWorkspaceCache();
+  if (activeSql) {
+    await markFolderSummaryDirty(activeSql, workspaceId, workspaceWide ? null : fid);
+  }
 }
 
 function resolveFolderPathId(rawParam) {
@@ -257,11 +263,49 @@ export async function foldersRoutesPlugin(app) {
     const isLite = searchParams.get('lite') === 'true';
     const bypassCache = isBypassCacheQuery(searchParams);
     try {
-      const folders = isLite
-        ? await listFoldersLite(sql, { projectId, workspaceId, bypassCache })
-        : await listFolders(sql, { projectId, workspaceId, bypassCache });
-      return jsonResponse({ success: true, workspace_id: workspaceId, folders: Array.isArray(folders) ? folders : [] }, 200, bypassCache ? 0 : 10);
+      if (isLite) {
+        const folders = await listFoldersLite(sql, { projectId, workspaceId, bypassCache });
+        return jsonResponse({ success: true, workspace_id: workspaceId, folders: Array.isArray(folders) ? folders : [] }, 200, bypassCache ? 0 : 10);
+      }
+      const hub = await listFolders(sql, {
+        projectId,
+        workspaceId,
+        bypassCache,
+        q: searchParams.get('q') || searchParams.get('search') || '',
+        sort: searchParams.get('sort') || '',
+        sortDir: searchParams.get('sort_dir') || searchParams.get('dir') || '',
+        limit: searchParams.get('limit') ?? searchParams.get('page_size'),
+        page: searchParams.get('page'),
+        offset: searchParams.get('offset'),
+        includeMeta: true
+      });
+      const folders = Array.isArray(hub?.folders) ? hub.folders : [];
+      return jsonResponse({
+        success: true,
+        workspace_id: workspaceId,
+        folders,
+        total: Number(hub?.total ?? folders.length),
+        limit: Number(hub?.limit ?? 50),
+        offset: Number(hub?.offset ?? 0),
+        page: Number(hub?.page ?? 1),
+        total_pages: Number(hub?.total_pages ?? 1),
+        has_more: Boolean(hub?.has_more),
+        pagination: {
+          page: Number(hub?.page ?? 1),
+          limit: Number(hub?.limit ?? 50),
+          offset: Number(hub?.offset ?? 0),
+          total: Number(hub?.total ?? folders.length),
+          total_pages: Number(hub?.total_pages ?? 1),
+          has_more: Boolean(hub?.has_more)
+        },
+        sort: hub?.sort || 'updated_at',
+        sort_dir: hub?.sort_dir || 'desc',
+        ...(hub?.q ? { q: hub.q } : {}),
+        stats_refreshing: Boolean(hub?.stats_refreshing),
+        total_keywords_count: Number(hub?.total_keywords_count ?? 0)
+      }, 200, (bypassCache || hub?.stats_refreshing) ? 0 : 10);
     } catch (err) {
+      if (err?.status === 400) return await handleFolderErr(err, env, reply, [400]);
       console.warn('[Folders Fallback] listFolders failed:', err.message);
       return await handleRouteContractError(err, {
         env,

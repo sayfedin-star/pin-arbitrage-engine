@@ -207,10 +207,13 @@ export async function getCompetitorsOverview(sql, options = {}) {
 /**
  * List tracked profiles with reach/view deltas and board stats (decoded display names & URLs)
  */
-export async function listCompetitors(sql, { search = '', sort = 'gain_24h_desc', limit = 1000, offset = 0, workspaceId = null, workspace_id = null, folderId = null, folder_id = null } = {}) {
+export async function listCompetitors(sql, {
+  search = '', sort = 'gain_24h_desc', limit = 25, offset = 0,
+  workspaceId = null, workspace_id = null, folderId = null, folder_id = null, includeMeta = false
+} = {}) {
   try {
-    const lim = Math.max(1, Math.min(isNaN(Number(limit)) ? 1000 : Number(limit), 5000));
-    const off = Math.max(0, isNaN(Number(offset)) ? 0 : Number(offset));
+    const lim = Math.max(1, Math.min(isNaN(Number(limit)) ? 25 : Math.trunc(Number(limit)), 200));
+    const off = Math.max(0, isNaN(Number(offset)) ? 0 : Math.trunc(Number(offset)));
     const cleanSearch = (search && typeof search === 'string' && search.trim())
       ? escapeSqlWildcards(search.toLowerCase().replace('@', '').trim())
       : null;
@@ -257,7 +260,8 @@ export async function listCompetitors(sql, { search = '', sort = 'gain_24h_desc'
             )) AS campaigns,
             ${cpMetricsHeadSql},
             CASE WHEN ww.sweep_mode = 'full_sweep' OR fci.tracking_mode = 'full_sweep' THEN COALESCE(NULLIF(cbc.board_count, 0), cp.total_boards, 0) ELSE COALESCE(cp.total_boards, 0) END::int AS total_boards,
-            ${cpMetricsTailSql}
+            ${cpMetricsTailSql},
+            COUNT(*) OVER()::int AS _total_count
           FROM folder_competitor_items fci
           JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
           JOIN competitor_profiles cp ON cp.id = fci.competitor_id
@@ -297,7 +301,8 @@ export async function listCompetitors(sql, { search = '', sort = 'gain_24h_desc'
               COALESCE(fci_agg.campaigns, '[]'::json) AS campaigns,
               ${cpMetricsHeadSql},
               CASE WHEN ww.sweep_mode = 'full_sweep' OR COALESCE(fci_agg.any_campaign_full_sweep, FALSE) THEN COALESCE(NULLIF(cbc.board_count, 0), cp.total_boards, 0) ELSE COALESCE(cp.total_boards, 0) END::int AS total_boards,
-              ${cpMetricsTailSql}
+              ${cpMetricsTailSql},
+              COUNT(*) OVER()::int AS _total_count
             FROM competitor_profiles cp
             LEFT JOIN creator_board_counts cbc ON cbc.competitor_id = cp.id
             LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = cp.username
@@ -332,7 +337,8 @@ export async function listCompetitors(sql, { search = '', sort = 'gain_24h_desc'
               '[]'::json AS campaigns,
               monthly_reach, delta_reach_24h, reach_delta_7d, profile_views, delta_views_24h, views_delta_7d,
               total_pins, delta_pins_24h, pins_delta_7d, total_boards, delta_boards_24h, boards_delta_7d,
-              follower_count, profile_status, deleted_at, last_pin_at, last_synced_at, updated_at, created_at
+              follower_count, profile_status, deleted_at, last_pin_at, last_synced_at, updated_at, created_at,
+              COUNT(*) OVER()::int AS _total_count
             FROM competitor_profiles
             WHERE (${searchPattern}::text IS NULL OR username LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
               AND ${aliveBareSql}
@@ -340,8 +346,37 @@ export async function listCompetitors(sql, { search = '', sort = 'gain_24h_desc'
             LIMIT ${lim} OFFSET ${off};
           `;
 
-    if (!Array.isArray(query) || query.length === 0) return [];
-    return await enrichAndFormatCompetitorRows(sql, query, wid);
+    if (!Array.isArray(query) || query.length === 0) {
+      if (!includeMeta) return [];
+      if (off === 0) return { competitors: [], total: 0 };
+      if (searchPattern === null) return { competitors: [], total: null };
+      const cntRows = wid !== null && fid !== null
+        ? await sql`
+            SELECT COUNT(*)::int AS total
+            FROM folder_competitor_items fci
+            JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+            WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE AND ${aliveCpSql} AND ${cpSearchWhereSql};
+          `
+        : wid !== null
+          ? await sql`
+              SELECT COUNT(*)::int AS total
+              FROM competitor_profiles cp
+              WHERE ${cpSearchWhereSql} AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')} AND ${aliveCpSql};
+            `
+          : await sql`
+              SELECT COUNT(*)::int AS total
+              FROM competitor_profiles
+              WHERE (${searchPattern}::text IS NULL OR username LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
+                AND ${aliveBareSql};
+            `;
+      return { competitors: [], total: Math.max(0, Number(cntRows?.[0]?.total || 0)) };
+    }
+    const rawTotal = query[0]?._total_count;
+    const sqlTotal = rawTotal !== null && rawTotal !== undefined && Number.isFinite(Number(rawTotal))
+      ? Math.max(query.length, Number(rawTotal))
+      : null;
+    const formatted = await enrichAndFormatCompetitorRows(sql, query, wid);
+    return includeMeta ? { competitors: formatted, total: sqlTotal } : formatted;
   } catch (err) {
     console.warn('[listCompetitors] Query failed:', err.message);
     throw err;

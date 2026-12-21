@@ -30,62 +30,81 @@ function tagDatabaseError(err) {
  * Tier 4: Bounded 2 MiB Certificate Transparency (crt.sh) lower-bound fallback ONLY when unavailable/redacted
  * Enforces 24-hour retry cooldown on failed lookups and strict NULL-wipe immunity on resolved dates/ages.
  */
-export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = false, fastPath = false, throwOnDbError = false, workspaceId = null, preverifiedEligible = false, resolveDatesFn = resolveDomainRegistrationDates } = {}) {
+export async function fetchAndCacheDomainAge(sql, rawDomain, {
+  forceRefresh = false,
+  fastPath = false,
+  throwOnDbError = false,
+  workspaceId = null,
+  preverifiedEligible = false,
+  deferPersist = false,
+  existingRow = undefined,
+  resolveDatesFn = resolveDomainRegistrationDates
+} = {}) {
   const cleanDomain = normalizeExternalDomain(rawDomain);
   if (!cleanDomain) return null;
 
+  const formatCachedRow = (cached) => {
+    const createdAt = cached.domain_created_at ?? cached.registered_at ?? null;
+    const expiresAt = cached.domain_expires_at ?? cached.expires_at ?? null;
+    return {
+      ...cached,
+      domain_created_at: createdAt,
+      registered_at: createdAt,
+      domain_expires_at: expiresAt,
+      expires_at: expiresAt,
+      cached: true,
+      age_days: cached.age_days != null ? Number(cached.age_days) : null,
+      age_years: cached.age_years != null ? Number(cached.age_years) : null
+    };
+  };
+
   if (!forceRefresh) {
-    try {
-      const referenceTime = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString();
-      const [cached] = await sql`
-        SELECT
-          domain,
-          domain_created_at,
-          domain_created_at AS registered_at,
-          updated_at_whois,
-          domain_expires_at,
-          domain_expires_at AS expires_at,
-          lookup_source,
-          COALESCE(NULLIF(lookup_status, 'pending'), NULLIF(age_status, 'unchecked'), lookup_status) AS lookup_status,
-          age_status,
-          whois_checked_at AS checked_at,
-          CASE
-            WHEN domain_created_at IS NOT NULL THEN GREATEST(1, FLOOR(EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - domain_created_at)) / 86400))::int
-            ELSE age_days
-          END AS age_days,
-          CASE
-            WHEN domain_created_at IS NOT NULL THEN ROUND((EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - domain_created_at)) / 31557600)::numeric, 2)
-            ELSE age_years
-          END AS age_years
-        FROM domain_facts
-        WHERE domain = ${cleanDomain}
-          AND (
-            lookup_status = 'resolved'
-            OR age_status = 'resolved'
-            OR domain_created_at IS NOT NULL
-            OR (whois_checked_at IS NOT NULL AND whois_checked_at > NOW() - make_interval(mins => ${DOMAIN_RETRY_COOLDOWN_MINUTES}))
-            OR ((lookup_status = 'failed' OR age_status = 'failed') AND COALESCE(whois_checked_at, updated_at) > NOW() - make_interval(mins => ${DOMAIN_RETRY_COOLDOWN_MINUTES}))
-          )
-        LIMIT 1;
-      `;
-      if (cached && (cached.lookup_status === 'resolved' || !forceRefresh)) {
-        const createdAt = cached.domain_created_at ?? cached.registered_at ?? null;
-        const expiresAt = cached.domain_expires_at ?? cached.expires_at ?? null;
-        return {
-          ...cached,
-          domain_created_at: createdAt,
-          registered_at: createdAt,
-          domain_expires_at: expiresAt,
-          expires_at: expiresAt,
-          cached: true,
-          age_days: cached.age_days != null ? Number(cached.age_days) : null,
-          age_years: cached.age_years != null ? Number(cached.age_years) : null
-        };
+    if (existingRow !== undefined) {
+      if (existingRow && existingRow.whois_is_fresh !== false && (existingRow.lookup_status === 'resolved' || !forceRefresh)) {
+        return formatCachedRow(existingRow);
       }
-    } catch (dbReadErr) {
-      console.error(`[whois-age-service] DB cache read failed for ${redactDomain(cleanDomain)}:`, redactSecrets(redactText(dbReadErr?.message || String(dbReadErr), { domains: [cleanDomain] })));
-      if (throwOnDbError) {
-        throw tagDatabaseError(dbReadErr);
+    } else {
+      try {
+        const referenceTime = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString();
+        const [cached] = await sql`
+          SELECT
+            domain,
+            domain_created_at,
+            domain_created_at AS registered_at,
+            updated_at_whois,
+            domain_expires_at,
+            domain_expires_at AS expires_at,
+            lookup_source,
+            COALESCE(NULLIF(lookup_status, 'pending'), NULLIF(age_status, 'unchecked'), lookup_status) AS lookup_status,
+            age_status,
+            whois_checked_at AS checked_at,
+            CASE
+              WHEN domain_created_at IS NOT NULL THEN GREATEST(1, FLOOR(EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - domain_created_at)) / 86400))::int
+              ELSE age_days
+            END AS age_days,
+            CASE
+              WHEN domain_created_at IS NOT NULL THEN ROUND((EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - domain_created_at)) / 31557600)::numeric, 2)
+              ELSE age_years
+            END AS age_years
+          FROM domain_facts
+          WHERE domain = ${cleanDomain}
+            AND (
+              lookup_status = 'resolved'
+              OR age_status = 'resolved'
+              OR domain_created_at IS NOT NULL
+              OR (whois_checked_at IS NOT NULL AND whois_checked_at > NOW() - make_interval(mins => ${DOMAIN_RETRY_COOLDOWN_MINUTES}))
+              OR ((lookup_status = 'failed' OR age_status = 'failed') AND COALESCE(whois_checked_at, updated_at) > NOW() - make_interval(mins => ${DOMAIN_RETRY_COOLDOWN_MINUTES}))
+            )
+          LIMIT 1;
+        `;
+        if (cached && (cached.lookup_status === 'resolved' || !forceRefresh)) {
+          return formatCachedRow(cached);
+        }
+      } catch (dbReadErr) {
+        console.error(`[whois-age-service] DB cache read failed for ${redactDomain(cleanDomain)}:`, redactSecrets(redactText(dbReadErr?.message || String(dbReadErr), { domains: [cleanDomain] })));
+        if (throwOnDbError) {
+          throw tagDatabaseError(dbReadErr);
+        }
       }
     }
   }
@@ -142,13 +161,35 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
   }
 
   const status = isValidCreated ? 'resolved' : 'failed';
+  const createdIso = isValidCreated ? parsedCreated.toISOString() : null;
+  const cappedAgeYears = ageYears != null ? Math.min(999.99, Number(ageYears)) : null;
+
+  if (deferPersist) {
+    const persistRow = {
+      domain: cleanDomain,
+      domain_created_at: createdIso,
+      updated_at_whois: parsedUpdated,
+      domain_expires_at: parsedExpires,
+      age_days: ageDays,
+      age_years: cappedAgeYears,
+      lookup_source: source,
+      lookup_status: status,
+      age_status: status
+    };
+    return {
+      ...persistRow,
+      registered_at: createdIso,
+      expires_at: parsedExpires,
+      cached: false,
+      _persistRow: persistRow
+    };
+  }
 
   const eligibleCte = (Boolean(preverifiedEligible) || isBatchPreverifiedEligible(cleanDomain, workspaceId))
     ? sql`WITH eligible AS (SELECT 1 AS ok)`
     : domainFactsEligibleCteSql(sql, cleanDomain, { workspaceId });
 
   try {
-    const cappedAgeYears = ageYears != null ? Math.min(999.99, Number(ageYears)) : null;
     const [saved] = await sql`
       ${eligibleCte}
       INSERT INTO domain_facts (

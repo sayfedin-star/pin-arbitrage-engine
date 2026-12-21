@@ -287,6 +287,7 @@ export function attachDbWsBridge(httpServer, {
       pgSocket.on('data', (chunk) => {
         if (cleanedUp || socket.destroyed || !socket.writable) return;
         touchActivity();
+        heartbeat?.markActivity();
         const ok = writeWsBinaryChunked(socket, chunk, { mask: false, maxChunkBytes: effectiveMaxChunkBytes });
         if (!ok && !pgSocket.destroyed) pgSocket.pause();
       });

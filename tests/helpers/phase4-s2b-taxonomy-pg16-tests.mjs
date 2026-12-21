@@ -38,10 +38,10 @@ import { createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
 
 export function registerPhase4S2bTaxonomyFleetTests() {
   describe('51D. Stage-0 Dynamic Volume Routing & Compressed gzip+base64 Manifest Codec', () => {
-    it('routes 0->noop and scales 1..20 dynamic shards across standalone and fan-out triggers accurately', () => {
+    it('routes 0->noop and scales 1..12 interactive/cron & 1..6 fanout dynamic shards accurately', () => {
       assert.deepEqual(computeDynamicShardPlan(0), { strategy: 'noop', shardCount: 0, shards: [] });
       assert.deepEqual(computeDynamicShardPlan(1), {
-        strategy: 'sharded', shardCount: 1, shards: [{ worker_index: 0, worker_total: 1, shard_slot: 1 }]
+        strategy: 'sharded', shardCount: 1, shards: [{ worker_index: 0, worker_total: 1, shard_slot: 1 }], maxShards: 12, lane: 'interactive'
       });
       const p3 = computeDynamicShardPlan(150);
       assert.equal(p3.strategy, 'sharded');
@@ -50,10 +50,10 @@ export function registerPhase4S2bTaxonomyFleetTests() {
         { worker_index: 1, worker_total: 3, shard_slot: 2 },
         { worker_index: 2, worker_total: 3, shard_slot: 3 }
       ]);
-      assert.deepEqual([50, 200, 1000, 5000].map((n) => computeDynamicShardPlan(n).shardCount), [1, 4, 20, 20]);
+      assert.deepEqual([50, 200, 1000, 5000].map((n) => computeDynamicShardPlan(n).shardCount), [1, 4, 12, 12]);
       assert.deepEqual(
         [1, 150, 500, 1000].map((n) => computeDynamicShardPlan(n, { triggerSource: 'fanout' }).shardCount),
-        [1, 3, 10, 20]
+        [1, 3, 6, 6]
       );
     });
 
@@ -313,33 +313,24 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       const now = Date.now();
       const daysAgoIso = (d) => new Date(now - (d * 86_400_000)).toISOString();
 
+      const mkRow = (o) => ({
+        total_candidates: 7, workspace_id: 1, folder_ids: [12], keyword_id: null,
+        refresh_days: 7, ann_mapped_days: 60, annotation_cooldown_days: 60, unmapped_retry_days: 30,
+        pin_count: 0, velocity_sum: 0, max_saves: 0, pit_mapped: null, pit_updated_at: null, ...o
+      });
       const sql = createMockSql((q) => {
-        if (/FROM keyword_folders kf/i.test(q)) {
+        if (/FROM keyword_folders kf/i.test(q) && !/FROM candidate_totals ct/i.test(q)) {
           return [{ folder_id: 12, workspace_id: 1, name: 'Cooldown Camp', metadata: {}, ws_targets: { taxonomy_refresh_days: 7 } }];
         }
-        if (/FROM keyword_folder_items kfi JOIN tracked_keywords tk/i.test(q)) {
-          return [{ id: 1, term: 'Active Keyword 15d' }];
-        }
-        if (/FROM keyword_expansions/i.test(q)) {
-          return [{ term: 'Pivot Expansion 15d' }];
-        }
-        if (/FROM pin_tags WHERE slug_val/i.test(q)) {
+        if (/FROM candidate_totals ct/i.test(q)) {
           return [
-            { slug: 'ann-pending-new', term: 'Ann Pending New', pin_count: 4, velocity_sum: 40, max_saves: 1200 },
-            { slug: 'ann-mapped-15d', term: 'Ann Mapped 15d', pin_count: 5, velocity_sum: 50, max_saves: 1500 },
-            { slug: 'ann-mapped-65d', term: 'Ann Mapped 65d', pin_count: 3, velocity_sum: 30, max_saves: 900 },
-            { slug: 'ann-unmapped-45d', term: 'Ann Unmapped 45d', pin_count: 2, velocity_sum: 10, max_saves: 400 },
-            { slug: 'ann-unmapped-70d', term: 'Ann Unmapped 70d', pin_count: 1, velocity_sum: 5, max_saves: 200 }
-          ];
-        }
-        if (/FROM pinterest_interest_taxonomy/i.test(q)) {
-          return [
-            { slug: 'active-keyword-15d', updated_at: daysAgoIso(15), mapped: true },
-            { slug: 'pivot-expansion-15d', updated_at: daysAgoIso(15), mapped: true },
-            { slug: 'ann-mapped-15d', updated_at: daysAgoIso(15), mapped: true },
-            { slug: 'ann-mapped-65d', updated_at: daysAgoIso(65), mapped: true },
-            { slug: 'ann-unmapped-45d', updated_at: daysAgoIso(45), mapped: false },
-            { slug: 'ann-unmapped-70d', updated_at: daysAgoIso(70), mapped: false }
+            mkRow({ slug: 'active-keyword-15d', term: 'Active Keyword 15d', tier: 1, keyword_id: 1, pit_mapped: true, pit_updated_at: daysAgoIso(15) }),
+            mkRow({ slug: 'pivot-expansion-15d', term: 'Pivot Expansion 15d', tier: 2, pit_mapped: true, pit_updated_at: daysAgoIso(15) }),
+            mkRow({ slug: 'ann-pending-new', term: 'Ann Pending New', tier: 3, pin_count: 4, velocity_sum: 40, max_saves: 1200 }),
+            mkRow({ slug: 'ann-mapped-15d', term: 'Ann Mapped 15d', tier: 3, pin_count: 5, velocity_sum: 50, max_saves: 1500, pit_mapped: true, pit_updated_at: daysAgoIso(15) }),
+            mkRow({ slug: 'ann-mapped-65d', term: 'Ann Mapped 65d', tier: 3, pin_count: 3, velocity_sum: 30, max_saves: 900, pit_mapped: true, pit_updated_at: daysAgoIso(65) }),
+            mkRow({ slug: 'ann-unmapped-45d', term: 'Ann Unmapped 45d', tier: 3, pin_count: 2, velocity_sum: 10, max_saves: 400, pit_mapped: false, pit_updated_at: daysAgoIso(45) }),
+            mkRow({ slug: 'ann-unmapped-70d', term: 'Ann Unmapped 70d', tier: 4, pin_count: 1, velocity_sum: 5, max_saves: 200, pit_mapped: false, pit_updated_at: daysAgoIso(70) })
           ];
         }
         return [];
@@ -385,11 +376,16 @@ export function registerPhase4S2bTaxonomyFleetTests() {
 
       // Stage-0 collectShardedGlobalDueTerms for campaign_sync is fully uncapped (> 5,000 terms)
       const bigCampSql = createMockSql((q) => {
-        if (/FROM keyword_folders kf/i.test(q)) {
+        if (/FROM keyword_folders kf/i.test(q) && !/FROM candidate_totals ct/i.test(q)) {
           return [{ folder_id: 12, workspace_id: 1, name: 'Big Campaign', metadata: {}, ws_targets: {} }];
         }
-        if (/FROM pin_tags WHERE slug_val/i.test(q)) {
-          return Array.from({ length: 5150 }, (_, i) => ({ slug: `bulk-ann-${i}`, term: `Bulk Ann ${i}`, pin_count: 2, velocity_sum: 10, max_saves: 100 }));
+        if (/FROM candidate_totals ct/i.test(q)) {
+          return Array.from({ length: 5150 }, (_, i) => ({
+            total_candidates: 5150, slug: `bulk-ann-${i}`, term: `Bulk Ann ${i}`, tier: 3,
+            workspace_id: 1, folder_ids: [12], keyword_id: null, refresh_days: 7, ann_mapped_days: 60,
+            annotation_cooldown_days: 60, unmapped_retry_days: 30, pin_count: 2, velocity_sum: 10, max_saves: 100,
+            pit_mapped: null, pit_updated_at: null
+          }));
         }
         return [];
       });

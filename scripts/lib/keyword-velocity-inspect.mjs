@@ -169,6 +169,10 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
   let cacheHitCount = 0;
   const total = pins.length;
   const nowMs = options.nowMs ?? Date.now();
+  const deadlineMs = Number.isFinite(Number(options.deadlineMs)) && Number(options.deadlineMs) > 0
+    ? Number(options.deadlineMs)
+    : null;
+  const isPastDeadline = () => Boolean(deadlineMs && Date.now() >= deadlineMs);
   const batchPidgetsFn = typeof options.batchPidgetsFn === 'function' ? options.batchPidgetsFn : fetchPinsBatchFromPidgets;
 
   const pinDecisions = pins.map((p) => ({
@@ -186,7 +190,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
 
   let pidgetsMap = new Map();
   let pidgetsTransientSkipCount = 0;
-  if (pidgetsCandidateIds.length > 0 && !options.signal?.aborted) {
+  if (pidgetsCandidateIds.length > 0 && !options.signal?.aborted && !isPastDeadline()) {
     try {
       const batchRes = await batchPidgetsFn(pidgetsCandidateIds, {
         concurrency: 5,
@@ -201,12 +205,17 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
   console.log(`  [*] ${label}: Inspecting ${total} pins (Stage-1 Pidgets candidates: ${pidgetsCandidateIds.length}, Concurrency: ${CONCURRENCY}, Hub Batch: ${BATCH_SIZE})...`);
 
   const pool = pinDecisions.map(({ pin: p, guard }) => sem.run(async () => {
-    if (options.signal?.aborted) return;
+    if (options.signal?.aborted || isPastDeadline()) return;
     try {
       if (guard.lane === 'deleted') return;
       if (!guard.shouldFetch && guard.reuseTelemetry) {
         cacheHitCount++;
-        enrichedPins.push(buildCachedCarryoverRecord(p, kw, guard.reuseTelemetry));
+        const cachedRec = buildCachedCarryoverRecord(p, kw, guard.reuseTelemetry);
+        if (guard.sameDaySkipped) {
+          cachedRec.same_day_skipped = true;
+          cachedRec.skip_db_flush = true;
+        }
+        enrichedPins.push(cachedRec);
         return;
       }
 

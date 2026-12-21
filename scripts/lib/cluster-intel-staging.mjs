@@ -68,11 +68,11 @@ async function stampCompletedSeedOwnership(dbSql, workspaceId, pinId, label = ''
 }
 
 export async function fetchDueWatchlistPinSeeds(dbSql, {
-  workspaceId = null, shardIdx = null, shardTotal = 20, limit = 100
+  workspaceId = null, shardIdx = null, shardTotal = 20, limit = 5000
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId);
   const effShardTot = Number.isInteger(Number(shardTotal)) && Number(shardTotal) > 0 ? Number(shardTotal) : 20;
-  const lim = Math.max(1, Math.min(200, Number(limit) || 100));
+  const lim = Math.max(1, Math.min(10000, Number(limit) || 5000));
   const rows = await dbSql`
     WITH ranked_due AS (
       SELECT

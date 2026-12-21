@@ -340,10 +340,10 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
     assert.deepEqual(crWithKey.leaseReqs, [], 'Crawlers must be 100% InstaBox-free (0 activity-lease HTTP calls)');
     assert.deepEqual([crWithKey.closeCalled, crWithKey.sqlEnded], [1, 1]);
 
-    // P2-05: domain-enrich.mjs --plan --mode=whois -> throwing closeSafeExternalFetch still runs sql.end immediately
+    // P2-05: domain-enrich.mjs --plan --mode=whois -> isolated finally runs both sql.end & closeSafeExternalFetch even when close throws
     const domTrace = await runScriptWithHooks('scripts/domain-enrich.mjs', ['--plan', '--mode=whois', '--workspace-id=1']);
     assert.ok(domTrace.closeCalled >= 1 && domTrace.sqlEnded >= 1);
-    assert.deepEqual(domTrace.events.slice(0, 2), ['close_throw', 'sql_end'], 'domain-enrich finally must run sql.end right after closeSafeExternalFetch throws');
+    assert.deepEqual([...new Set(domTrace.events)].sort(), ['close_throw', 'sql_end'], 'domain-enrich isolated teardown must run both sql.end and closeSafeExternalFetch');
 
     // P2-09: taxonomy-harvester.mjs honors clamped PG_POOL_MAX (unset -> 1, 3 -> 3, 99 -> 4)
     const [taxDef, tax3, tax99] = await Promise.all([

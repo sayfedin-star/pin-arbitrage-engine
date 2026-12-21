@@ -34,8 +34,20 @@ export function buildPulseGainingPinsCtesSql({ is3d }) {
         p3.gains_3d,
         p3.gains_3d::double precision AS ws_win_gain,
         p3.daily_save_velocity, p3.delta_saves_24h, p3.delta_repins_24h
-      FROM live_universe lu
-      CROSS JOIN (SELECT (NOW() AT TIME ZONE 'UTC')::date AS d_today) dt
+      FROM (
+        SELECT lu.*, dt.d_today
+        FROM live_universe lu
+        CROSS JOIN (SELECT (NOW() AT TIME ZONE 'UTC')::date AS d_today) dt
+        WHERE lu.is_hydrated = TRUE
+          AND COALESCE(lu.save_count, 0) < 10000001
+          AND lu.anchor_date IS NOT NULL
+          AND lu.anchor_date < dt.d_today
+          AND NOT (lu.last_scraped_at IS NOT NULL AND (lu.last_scraped_at AT TIME ZONE 'UTC')::date <= lu.anchor_date)
+          AND NOT (lu.first_discovered_at IS NOT NULL AND lu.last_scraped_at IS NOT NULL AND (lu.last_scraped_at AT TIME ZONE 'UTC')::date <= (lu.first_discovered_at AT TIME ZONE 'UTC')::date)
+          AND (lu.last_scraped_at IS NULL OR (GREATEST(lu.last_scraped_at, COALESCE(lu.updated_at, lu.last_scraped_at)) AT TIME ZONE 'UTC')::date >= (dt.d_today - 3))
+        OFFSET 0
+      ) lu
+      CROSS JOIN LATERAL (SELECT lu.d_today) dt
       ${GAINS_3D_LATERAL_FRAG}
       WHERE p3.gains_3d > 0
     )`;

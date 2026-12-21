@@ -1,11 +1,10 @@
 /**
  * src/modules/keywords/folders-crossover-sql.mjs
  *
- * Extracted workspace-scoped SQL leaf for Campaign Crossover Matrix (Layer L4, < 240 LOC).
- * Uses Kernel 1 (`campaign-scope-sql.mjs`) for 5-surface Campaign Pin Membership,
- * `campaign_dismissed_pins` exclusion (with Active Top-N SERP auto-resurrection),
- * Global Repin Liberation (`0` `is_repin` filter), `PROMOTED_CREATIVE_KEY_SQL` 1-to-1 parity,
- * and Kernel 2 (`liveMasterPinPredicateSql`) for `ump.pin_status = 'live'`.
+ * Extracted workspace-scoped SQL leaf for Campaign Crossover Matrix (Layer L4, < 270 LOC).
+ * Pushes filtering, sorting, and `LIMIT/OFFSET` into SQL BEFORE `ws_pin_anchors` and
+ * `ws_vel` LATERAL so velocity & 30d window aggregations execute strictly for the `10–50`
+ * pins on the current page.
  */
 
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
@@ -19,25 +18,48 @@ import {
   buildWorkspaceDailyVelocityLateralSql
 } from '../workspaces/workspace-velocity-sql.mjs';
 import { buildCampaignUnifiedSeedCountsCteSql } from '../workspaces/seed-ownership-sql.mjs';
+import {
+  buildCrossoverSqlFilterWhere,
+  buildCrossoverSqlOrderBy,
+  buildCrossoverBaseFlagsExprSql,
+  buildCampaignSummaryCtesSql
+} from './folders-crossover-page-sql.mjs';
 
 export { queryAnchoredPinWindowMetrics } from './folders-crossover-window-sql.mjs';
 
-export async function queryAggregatedFolderPins(sql, fid, wid, { includeRelated = true } = {}) {
+export async function queryAggregatedFolderPins(sql, fid, wid, {
+  includeRelated = true,
+  queryOpts = null,
+  totalKeywords = 0
+} = {}) {
+  const opts = queryOpts || {
+    window: '24h', scope: 'all', sort: 'velocity_desc', page: 1, pageSize: 50,
+    q: '', tags: [], tagMode: 'anchors', domain: '', creator: '',
+    surging24h: false, fresh14d: false, youngDomains: false, linkless: false
+  };
+  const pageSize = Math.max(1, Math.min(100, Number(opts.pageSize) || 25));
+  const page = Math.max(1, Number(opts.page) || 1);
+  const offset = (page - 1) * pageSize;
+  const minSuperOverlap = Number(totalKeywords) > 1 ? 2 : 1;
+
   const membershipUnionSql = buildCampaignPinMembershipUnionSql(sql, {
-    fid,
-    wid,
-    surface: 'all',
-    includeRelated
+    fid, wid, surface: 'all', includeRelated
   });
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
+  const baseFlagsSql = buildCrossoverBaseFlagsExprSql(sql, { livePinSql, minSuperOverlap });
+  const filterWhereSql = buildCrossoverSqlFilterWhere(sql, opts);
+  const orderBySql = buildCrossoverSqlOrderBy(sql, opts.sort, opts.window);
+  const summaryCtesSql = buildCampaignSummaryCtesSql(sql);
   const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
     wid,
-    pinIdsCteName: 'combined_pins',
+    pinIdsCteName: 'paged_pins',
     pinIdColumn: 'pin_id',
-    anchorCteName: 'ws_pin_anchors'
+    anchorCteName: 'ws_pin_anchors',
+    pinIdsAlreadyDistinct: true,
+    smallTargetSet: true
   });
   const velLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
-    pinIdExpr: 'cp.pin_id',
+    pinIdExpr: 'pp.pin_id',
     umpAlias: 'ump',
     anchorDateCol: 'resolved_anchor.anchor_date',
     lateralAlias: 'ws_vel'
@@ -78,28 +100,26 @@ export async function queryAggregatedFolderPins(sql, fid, wid, { includeRelated 
         fp.pin_id,
         BOOL_OR(NOT fp.is_displaced) AS has_active_rank,
         BOOL_OR(fp.is_displaced) AS has_vault_rank,
+        COUNT(DISTINCT fp.keyword_id)::int AS overlap_count,
+        COUNT(*) FILTER (WHERE NOT fp.is_displaced)::int AS active_serp_slots_count,
+        MIN(COALESCE(
+          CASE WHEN NOT fp.is_displaced THEN LEAST(fp.rank_position, fp.guest_rank_position) ELSE LEAST(fp.last_known_rank, fp.last_known_guest_rank) END
+        ))::int AS min_rank,
+        COALESCE(ARRAY_AGG(DISTINCT LOWER(BTRIM(fp.keyword_text))) FILTER (WHERE fp.keyword_text IS NOT NULL), ARRAY[]::text[]) AS kw_lower_arr,
         MIN(fp.pin_first_seen_at) AS pin_first_seen_at,
         MIN(fp.folder_added_at) AS folder_added_at,
         MAX(fp.crawled_at) AS crawled_at,
         MAX(fp.snapshot_date) AS snapshot_date,
         JSONB_AGG(
           JSONB_BUILD_OBJECT(
-            'keyword_id', fp.keyword_id,
-            'keyword', fp.keyword_text,
-            'rank_position', fp.rank_position,
-            'guest_rank_position', fp.guest_rank_position,
-            'last_known_rank', fp.last_known_rank,
-            'last_known_guest_rank', fp.last_known_guest_rank,
-            'auth_last_seen_at', fp.auth_last_seen_at,
-            'guest_last_seen_at', fp.guest_last_seen_at,
-            'serp_presence', fp.serp_presence,
-            'is_displaced', fp.is_displaced
+            'keyword_id', fp.keyword_id, 'keyword', fp.keyword_text,
+            'rank_position', fp.rank_position, 'guest_rank_position', fp.guest_rank_position,
+            'last_known_rank', fp.last_known_rank, 'last_known_guest_rank', fp.last_known_guest_rank,
+            'auth_last_seen_at', fp.auth_last_seen_at, 'guest_last_seen_at', fp.guest_last_seen_at,
+            'serp_presence', fp.serp_presence, 'is_displaced', fp.is_displaced
           )
-          ORDER BY fp.is_displaced ASC,
-            fp.rank_position ASC NULLS LAST,
-            fp.guest_rank_position ASC NULLS LAST,
-            fp.last_known_rank ASC NULLS LAST,
-            fp.last_known_guest_rank ASC NULLS LAST
+          ORDER BY fp.is_displaced ASC, fp.rank_position ASC NULLS LAST, fp.guest_rank_position ASC NULLS LAST,
+            fp.last_known_rank ASC NULLS LAST, fp.last_known_guest_rank ASC NULLS LAST
         ) AS rankings
       FROM folder_positions fp
       GROUP BY fp.pin_id
@@ -126,96 +146,131 @@ export async function queryAggregatedFolderPins(sql, fid, wid, { includeRelated 
     ),
     combined_pins AS (
       SELECT
-        sa.pin_id,
-        sa.surfaces,
+        sa.pin_id, sa.surfaces,
         COALESCE(pa.has_active_rank, FALSE) AS has_active_rank,
         COALESCE(pa.has_vault_rank, FALSE) AS has_vault_rank,
+        COALESCE(pa.overlap_count, 0)::int AS overlap_count,
+        COALESCE(pa.active_serp_slots_count, 0)::int AS active_serp_slots_count,
+        pa.min_rank,
+        COALESCE(pa.kw_lower_arr, ARRAY[]::text[]) AS kw_lower_arr,
         LEAST(pa.pin_first_seen_at, sa.min_anchor_ts) AS pin_first_seen_at,
         (LEAST(pa.pin_first_seen_at, sa.min_anchor_ts) AT TIME ZONE 'UTC')::date AS ws_anchor_date,
         COALESCE(pa.folder_added_at, sa.tracked_added_at, sa.min_anchor_ts) AS folder_added_at,
         COALESCE(pa.crawled_at, sa.tracked_added_at, sa.min_anchor_ts) AS crawled_at,
         COALESCE(pa.snapshot_date, sa.tracked_added_at, sa.min_anchor_ts) AS snapshot_date,
         COALESCE(pa.rankings, '[]'::jsonb) AS rankings,
-        sa.is_tracked_pin,
-        sa.tracked_sources,
-        sa.is_newborn_tracked,
-        sa.newborn_seed_query,
-        sa.creator_source_ref,
-        sa.related_source_ref
+        sa.is_tracked_pin, sa.tracked_sources, sa.is_newborn_tracked,
+        sa.newborn_seed_query, sa.creator_source_ref, sa.related_source_ref
       FROM surface_agg sa
       LEFT JOIN pin_agg pa ON pa.pin_id = sa.pin_id
     ),
-    ${anchorsCteSql}
+    base_raw AS (
+      SELECT
+        cp.pin_id, cp.surfaces, cp.overlap_count, cp.active_serp_slots_count, cp.min_rank, cp.kw_lower_arr,
+        cp.pin_first_seen_at, cp.ws_anchor_date, cp.folder_added_at, cp.crawled_at, cp.snapshot_date, cp.rankings,
+        cp.is_tracked_pin, cp.tracked_sources, cp.is_newborn_tracked,
+        cp.newborn_seed_query, cp.creator_source_ref, cp.related_source_ref,
+        ump.title, COALESCE(ump.clean_domain, '') AS domain, ump.destination_url, ump.image_url,
+        ump.image_signature, ump.is_repin, ump.pin_status, ump.deleted_at,
+        ump.creator_username, ump.board_name, ump.dominant_color,
+        COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations,
+        ump.creation_method, ump.save_count, ump.repin_count, ump.comment_count,
+        ump.first_discovered_at, ump.is_video, ump.is_carousel, ump.is_product, ump.is_linkless,
+        ump.created_at_pinterest,
+        (ump.metadata->>'aspect_ratio') AS aspect_ratio,
+        (ump.metadata->>'format') AS format,
+        (ump.metadata->>'seo_title') AS seo_title,
+        ${baseFlagsSql}
+      FROM combined_pins cp
+      JOIN universal_master_pins ump ON ump.pin_id = cp.pin_id
+      LEFT JOIN domain_facts df ON df.domain = NULLIF(ump.clean_domain, '')
+    ),
+    base_pins AS MATERIALIZED (
+      SELECT
+        br.*,
+        br.eff_has_active_rank AS has_active_rank,
+        br.eff_has_vault_rank AS has_vault_rank,
+        (COALESCE(br.fast_vel_24h, 0) > 0 OR COALESCE(br.fast_repins_24h, 0) > 0) AS is_surging_fast,
+        (br.dom_age_days > 0 AND br.dom_age_days <= 730 AND (COALESCE(br.fast_gains_3d, 0) >= 5 OR COALESCE(br.fast_vel_24h, 0) > 0 OR COALESCE(br.fast_repins_24h, 0) > 0)) AS is_breakout_baby_domain,
+        (' ' || REGEXP_REPLACE(LOWER(COALESCE(br.title, '') || ' ' || COALESCE(br.seo_title, '') || ' ' || COALESCE(br.visual_annotations::text, '')), '[^a-z0-9 ]', ' ', 'g') || ' ') AS modifier_blob
+      FROM base_raw br
+    ),
+    ${summaryCtesSql},
+    filtered_pins AS (
+      SELECT bp.*
+      FROM base_pins bp
+      WHERE ${filterWhereSql}
+    ),
+    filtered_count AS (
+      SELECT COUNT(*)::int AS _filtered_total FROM filtered_pins
+    ),
+    paged_pins AS MATERIALIZED (
+      SELECT
+        bp.*,
+        ROW_NUMBER() OVER (ORDER BY ${orderBySql})::int AS _page_ord
+      FROM filtered_pins bp
+      ORDER BY ${orderBySql}
+      LIMIT ${pageSize} OFFSET ${offset}
+    ),
+    ${anchorsCteSql},
+    paged_enriched AS (
+      SELECT
+        pp._page_ord, pp.pin_id, pp.surfaces, pp.has_active_rank, pp.has_vault_rank, pp.pin_first_seen_at,
+        COALESCE(pa.anchor_date, pp.ws_anchor_date) AS ws_anchor_date,
+        pp.folder_added_at, pp.crawled_at, pp.snapshot_date, pp.rankings,
+        pp.is_tracked_pin, pp.tracked_sources, pp.is_newborn_tracked,
+        pp.newborn_seed_query, pp.creator_source_ref, pp.related_source_ref,
+        pp.title, pp.domain, pp.destination_url, pp.image_url,
+        pp.image_signature, pp.is_repin, pp.pin_status, pp.deleted_at,
+        pp.creator_username, pp.board_name, pp.dominant_color,
+        pp.visual_annotations, pp.creation_method, pp.save_count, pp.repin_count, pp.comment_count,
+        pp.first_discovered_at, pp.is_video, pp.is_carousel, pp.is_product, pp.is_linkless,
+        ws_vel.daily_save_velocity, ws_vel.daily_repin_velocity,
+        ws_vel.delta_saves_24h, ws_vel.delta_repins_24h, ws_vel.is_day1_blocked,
+        pp.is_deleted, pp.deleted_status, pp.created_at_pinterest,
+        pp.aspect_ratio, pp.format, pp.seo_title
+      FROM paged_pins pp
+      JOIN universal_master_pins ump ON ump.pin_id = pp.pin_id
+      LEFT JOIN ws_pin_anchors pa ON pa.pin_id = pp.pin_id
+      LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, pp.ws_anchor_date) AS anchor_date) resolved_anchor ON TRUE
+      ${velLateralSql}
+    )
     SELECT
-      cp.pin_id, cp.surfaces, cp.has_active_rank, cp.has_vault_rank, cp.pin_first_seen_at,
-      COALESCE(pa.anchor_date, cp.ws_anchor_date) AS ws_anchor_date,
-      cp.folder_added_at, cp.crawled_at, cp.snapshot_date, cp.rankings,
-      cp.is_tracked_pin, cp.tracked_sources, cp.is_newborn_tracked,
-      cp.newborn_seed_query, cp.creator_source_ref, cp.related_source_ref,
-      ump.title, COALESCE(ump.clean_domain, '') AS domain, ump.destination_url, ump.image_url,
-      ump.image_signature, ump.is_repin, ump.pin_status, ump.deleted_at,
-      ump.creator_username, ump.board_name, ump.dominant_color,
-      COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations,
-      ump.creation_method, ump.save_count, ump.repin_count, ump.comment_count,
-      ump.first_discovered_at, ump.is_video, ump.is_carousel, ump.is_product, ump.is_linkless,
-      ws_vel.daily_save_velocity, ws_vel.daily_repin_velocity,
-      ws_vel.delta_saves_24h, ws_vel.delta_repins_24h,
-      ws_vel.is_day1_blocked,
-      (NOT ${livePinSql}) AS is_deleted,
-      CASE
-        WHEN ump.pin_status IS NOT NULL AND ump.pin_status <> 'live' THEN ump.pin_status
-        WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata->>'deleted_status'
-        ELSE NULL
-      END AS deleted_status,
-      ump.created_at_pinterest,
-      (ump.metadata->>'aspect_ratio') AS aspect_ratio,
-      (ump.metadata->>'format') AS format,
-      (ump.metadata->>'seo_title') AS seo_title
-    FROM combined_pins cp
-    JOIN universal_master_pins ump ON ump.pin_id = cp.pin_id
-    LEFT JOIN ws_pin_anchors pa ON pa.pin_id = cp.pin_id
-    LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, cp.ws_anchor_date) AS anchor_date) resolved_anchor ON TRUE
-    ${velLateralSql}
-    ORDER BY ws_vel.daily_save_velocity DESC NULLS LAST, ump.save_count DESC NULLS LAST;
+      pe.*,
+      TRUE AS _sql_paginated,
+      fc._filtered_total,
+      to_jsonb(cs) AS _sql_summary
+    FROM campaign_summary cs
+    CROSS JOIN filtered_count fc
+    LEFT JOIN paged_enriched pe ON TRUE
+    ORDER BY pe._page_ord ASC NULLS LAST;
   `;
 }
 
-/**
- * Lightweight single-query campaign header auxiliary counters (unified Pin Graph Seeds count,
- * Promoted Ads deduplicated creative count, linked alive creators count, pinned domains count).
- */
 export async function queryFolderOverviewAuxCounts(sql, fid, wid) {
   const seedCountsCteSql = buildCampaignUnifiedSeedCountsCteSql(sql, wid, {
-    foldersCteName: 'scoped_folders',
-    cteName: 'seed_counts'
+    foldersCteName: 'scoped_folders', cteName: 'seed_counts'
   });
   const creativeKeySql = promotedCreativeKeySql(sql, 'kspp');
   const rows = await sql`
-    WITH scoped_folders AS (
-      SELECT ${fid}::int AS id
-    ),
+    WITH scoped_folders AS (SELECT ${fid}::int AS id),
     ${seedCountsCteSql}
     SELECT
       COALESCE((SELECT sc.pin_graph_seeds_count FROM seed_counts sc WHERE sc.folder_id = ${fid} LIMIT 1), 0)::int AS pin_graph_seeds_count,
       COALESCE((
         SELECT COUNT(DISTINCT ${creativeKeySql})::int
         FROM keyword_folder_items kfi
-        JOIN keyword_serp_promoted_pins kspp
-          ON kspp.workspace_id = kfi.workspace_id
-         AND kspp.keyword_id = kfi.keyword_id
+        JOIN keyword_serp_promoted_pins kspp ON kspp.workspace_id = kfi.workspace_id AND kspp.keyword_id = kfi.keyword_id
         WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}
       ), 0)::int AS promoted_ads_count,
       COALESCE((
-        SELECT COUNT(fpd.id)::int
-        FROM folder_pinned_domains fpd
+        SELECT COUNT(fpd.id)::int FROM folder_pinned_domains fpd
         WHERE fpd.folder_id = ${fid} AND fpd.workspace_id = ${wid}
       ), 0)::int AS pinned_domain_count,
       COALESCE((
         SELECT COUNT(fci.competitor_id)::int
-        FROM folder_competitor_items fci
-        JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-        WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
-          AND fci.is_active = TRUE
+        FROM folder_competitor_items fci JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+        WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE
           AND NOT COALESCE(${creatorIsPersonalSql(sql, { cpAlias: 'cp' })}, FALSE)
       ), 0)::int AS creator_count;
   `;

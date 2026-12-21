@@ -223,10 +223,12 @@ export async function runSerpIgnoredTombstoneGuardTests() {
   const consolidateOut = await runKeywordFleetConsolidate({ sql: fleetSql, env: { MODE: 'folder_pin_partition', FOLDER_ID: '14' } });
   assert.deepEqual([consolidateOut.mode, consolidateOut.skipped], ['folder_pin_partition', false]);
   const kipFleetCalls = fleetSql.calls.filter((c) => c.sql.includes('keyword_ignored_pins'));
-  assert.equal(kipFleetCalls.length, 5, 'Folder consolidation must execute all 5 keyword_ignored_pins-guarded queries');
+  assert.equal(kipFleetCalls.length, 7, 'Folder consolidation must execute all 7 keyword_ignored_pins-guarded queries (5 core + Hub warmup + resume probe)');
+  const coreKipCalls = kipFleetCalls.filter((c) => c.sql.includes('kip.workspace_id = kfi.workspace_id'));
+  assert.ok(coreKipCalls.length >= 5, 'Core consolidation + auto-link queries must enforce kip.workspace_id = kfi.workspace_id');
   for (const call of kipFleetCalls) {
-    assert.ok(call.sql.includes('kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id'));
-    assert.ok(call.values.includes(14));
+    assert.match(call.sql, /kip\.workspace_id\s*=\s*(?:kfi\.workspace_id|ksp\.workspace_id|\$\d+)/i);
+    assert.match(call.sql, /kip\.keyword_id\s*=\s*ksp\.keyword_id\s+AND\s+kip\.pin_id\s*=\s*ksp\.pin_id/i);
   }
 }
 

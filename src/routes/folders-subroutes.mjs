@@ -118,14 +118,15 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       }
       let payload;
       if (withDiscovery) {
-        const needsPostProcess = Boolean(q.trim() || sort.trim() || !pg.isPageAligned || pg.hasExplicitOffset);
         const discoveryData = await listFolderCreatorsWithDiscovery(sql, own.folderId, {
-          vaultScope, surface, role,
-          page: needsPostProcess ? 1 : pg.page,
-          limit: needsPostProcess ? null : pg.limit,
+          vaultScope, surface, role, q, sort,
+          page: pg.page,
+          limit: pg.limit,
+          offset: pg.offset,
           workspaceId, verifiedFolder: own.folderRow
         });
-        if (needsPostProcess) {
+        const needsFallbackPostProcess = discoveryData._sql_paged !== true && Boolean(q.trim() || sort.trim() || !pg.isPageAligned || pg.hasExplicitOffset);
+        if (needsFallbackPostProcess) {
           const processed = filterAndSortFolderCreators(discoveryData.creators || [], { q, sort });
           const sliced = sliceCollectionWithOffset(processed, pg);
           payload = {
@@ -141,8 +142,8 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
         } else {
           const total = Number(discoveryData.pagination?.total ?? discoveryData.totals?.total_creators ?? discoveryData.creators?.length ?? 0);
           const effLimit = Number(discoveryData.pagination?.limit ?? pg.limit);
+          const effOffset = Number(discoveryData.pagination?.offset ?? pg.offset);
           const effPage = Number(discoveryData.pagination?.page ?? pg.page);
-          const effOffset = (effPage - 1) * effLimit;
           const hasMore = (effOffset + (discoveryData.creators?.length || 0)) < total;
           payload = {
             success: true, folder_id: own.folderId, creators: discoveryData.creators,

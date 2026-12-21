@@ -42,9 +42,17 @@ on:
         required: false
         type: boolean
         default: true
+      concurrency_scope:
+        description: 'Concurrency lane: manual (per run_id) or scheduled_rehunt (strictly 1/workspace sequential chain)'
+        required: false
+        type: choice
+        options:
+          - manual
+          - scheduled_rehunt
+        default: 'manual'
 
 concurrency:
-  group: newborn-hunter-${{ github.event_name == 'workflow_dispatch' && inputs.run_id != '' && format('run-{0}', inputs.run_id) || format('{0}-{1}-{2}', github.workflow, github.event_name, github.ref) }}
+  group: newborn-hunter-${{ inputs.concurrency_scope == 'scheduled_rehunt' && format('rehunt-ws-{0}', inputs.workspace_id || 'all') || (inputs.run_id != '' && format('run-{0}', inputs.run_id) || format('{0}-{1}-{2}', github.workflow, github.event_name, github.ref)) }}
   cancel-in-progress: false
 
 permissions:
@@ -108,6 +116,7 @@ jobs:
           NEWBORN_CLUSTER_ID: ${{ inputs.cluster_id || '' }}
           NEWBORN_WORKSPACE_ID: ${{ inputs.workspace_id || '' }}
           NEWBORN_FORCE: ${{ github.event_name == 'workflow_dispatch' && (inputs.force == false && 'false' || 'true') || 'false' }}
+          TRIGGER_SOURCE: ${{ inputs.concurrency_scope == 'scheduled_rehunt' && 'scheduled_rehunt' || 'manual' }}
         run: |
           NEWBORN_QUERY="$(jq -r '.inputs.query // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
           if [ -n "$NEWBORN_QUERY" ]; then

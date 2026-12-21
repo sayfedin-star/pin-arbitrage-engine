@@ -43,22 +43,24 @@ import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs
 import { runKeywordFleetConsolidate } from '../scripts/lib/keyword-fleet-consolidate.mjs';
 import { createMockSql, loadMigrationBytes } from './helpers/mock-harness.mjs';
 
-describe('45.1 Consolidated Clean-Slate 001 + 002 & CANONICAL_V6_MIGRATIONS Contract', () => {
-  it('registers dynamic canonical 001 + 002 migrations and enforces LF-only DDL with 0 BOM', async () => {
+describe('45.1 Consolidated Clean-Slate 001 + 002 + 003 & CANONICAL_V6_MIGRATIONS Contract', () => {
+  it('registers dynamic canonical 001 + 002 + 003 migrations and enforces LF-only DDL with 0 BOM', async () => {
     const files = getMigrationFiles();
     assert.equal(files.length, CANONICAL_V6_MIGRATIONS.length);
-    assert.equal(files.length, 2);
+    assert.equal(files.length, 3);
     assert.deepEqual(CANONICAL_V6_MIGRATIONS, [
       { version: '001', name: 'clean_schema' },
-      { version: '002', name: 'cookie_pool_and_work_items' }
+      { version: '002', name: 'cookie_pool_and_work_items' },
+      { version: '003', name: 'hub_stats_retention_and_storage_hygiene' }
     ]);
 
     const appliedMap = new Map(CANONICAL_V6_MIGRATIONS.map((m) => [m.version, { version: m.version, name: m.name }]));
     assert.equal(isAppliedMapCanonicalV6(appliedMap), true);
 
-    const [mig001, mig002] = files;
+    const [mig001, mig002, mig003] = files;
     assert.equal(mig001.filename, '001_clean_schema.sql');
     assert.equal(mig002.filename, '002_cookie_pool_and_work_items.sql');
+    assert.equal(mig003.filename, '003_hub_stats_retention_and_storage_hygiene.sql');
 
     const raw = await loadMigrationBytes('001_clean_schema.sql');
     assert.equal(raw.filter((b) => b === 13).length, 0, '001 must have 0 CR bytes');
@@ -68,12 +70,14 @@ describe('45.1 Consolidated Clean-Slate 001 + 002 & CANONICAL_V6_MIGRATIONS Cont
     assert.equal(validation.valid, true);
     assert.equal(validation.hasConcurrently, false);
 
-    const raw002 = await loadMigrationBytes('002_cookie_pool_and_work_items.sql');
-    assert.equal(raw002.filter((b) => b === 13).length, 0, '002 must have 0 CR bytes');
-    assert.equal(raw002[0] === 0xef && raw002[1] === 0xbb && raw002[2] === 0xbf, false, '002 must have 0 UTF-8 BOM');
-    const val002 = validateMigrationContent(mig002, raw002.toString('utf8'));
-    assert.equal(val002.valid, true);
-    assert.equal(val002.hasConcurrently, false);
+    for (const mig of [mig002, mig003]) {
+      const rawBytes = await loadMigrationBytes(mig.filename);
+      assert.equal(rawBytes.filter((b) => b === 13).length, 0, `${mig.version} must have 0 CR bytes`);
+      assert.equal(rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf, false, `${mig.version} must have 0 UTF-8 BOM`);
+      const val = validateMigrationContent(mig, rawBytes.toString('utf8'));
+      assert.equal(val.valid, true);
+      assert.equal(val.hasConcurrently, false);
+    }
 
     const stmts = splitSqlStatements(text.replace(/^\s*--.*$/gm, '')).join('\n');
     for (const required of [
@@ -308,8 +312,15 @@ describe('45.4 TtlSingleflightCache maxBytes Accounting & LRU Byte Eviction', ()
 });
 
 describe('45.5 Batched Telemetry Retention Pruner & Global-Sweep Gating', () => {
-  it('prunes in LIMIT batches while strictly preserving Day-1 MIN(recorded_date) baseline and runs ONLY on global sweep', async () => {
-    const defaultSql = createMockSql(() => []);
+  it('preserves 100% of Class B/C when retention_enabled=FALSE, prunes opt-in workspaces with keyset Day-1 protection, and runs ONLY on global sweep', async () => {
+    // Default retention_enabled = FALSE (0 enabled workspaces): Class A runs, 0 Class B/C deletes
+    const disabledSql = createMockSql(() => []);
+    const disabledSummary = await runTelemetryRetentionPruner(disabledSql, {});
+    assert.equal(disabledSummary.enabled_workspace_count, 0);
+    assert.ok(disabledSql.calls.some((c) => /DELETE FROM trends_cache/i.test(c.sql)), 'Class A trends_cache must still run by default');
+    assert.equal(disabledSql.calls.some((c) => /DELETE FROM pins_daily_metrics/i.test(c.sql)), false, 'Class C PDM must NOT delete when retention_enabled=FALSE');
+
+    const defaultSql = createMockSql((q) => (/WHERE retention_enabled = TRUE/i.test(q) ? [{ workspace_id: 1, retention_days: 95 }] : []));
     await runTelemetryRetentionPruner(defaultSql, {});
     const defaultPdmCall = defaultSql.calls.find((c) => /DELETE FROM pins_daily_metrics/i.test(c.sql));
     assert.equal(defaultPdmCall.values.includes(5000), true);
@@ -317,9 +328,12 @@ describe('45.5 Batched Telemetry Retention Pruner & Global-Sweep Gating', () => 
 
     let pdmBatchCalls = 0;
     const pruneSql = createMockSql((q) => {
+      if (/WHERE retention_enabled = TRUE/i.test(q)) return [{ workspace_id: 1, retention_days: 95 }];
       if (/DELETE FROM pins_daily_metrics/i.test(q)) {
         pdmBatchCalls += 1;
-        return pdmBatchCalls === 1 ? [{ pin_id: '1' }, { pin_id: '2' }] : [{ pin_id: '3' }];
+        return pdmBatchCalls === 1
+          ? [{ affected_count: 2, scanned_count: 2, last_recorded_date: '2026-01-01', last_pin_id: '100' }]
+          : [{ affected_count: 1, scanned_count: 1, last_recorded_date: '2026-01-02', last_pin_id: '101' }];
       }
       if (/DELETE FROM keyword_serp_positions/i.test(q)) return [{ pin_id: '9' }];
       if (/DELETE FROM keyword_serp_promoted_pins/i.test(q)) return [{ ad_identity_key: 'ad1' }];
@@ -327,25 +341,26 @@ describe('45.5 Batched Telemetry Retention Pruner & Global-Sweep Gating', () => 
       return [];
     });
     const summary = await runTelemetryRetentionPruner(pruneSql, { batchSize: 2, maxBatchesPerTable: 5 });
-    assert.equal(pdmBatchCalls, 2, 'Batched pruner must loop until deleted < batchSize');
+    assert.equal(pdmBatchCalls, 2, 'Keyset pruner must advance cursor until scanned < batchSize');
     assert.equal(summary.pins_daily_metrics, 3);
     assert.equal(summary.keyword_serp_positions, 1);
     assert.equal(summary.keyword_serp_promoted_pins, 1);
     assert.equal(summary.newborn_runs, 1);
 
     const pdmCall = pruneSql.calls.find((c) => /DELETE FROM pins_daily_metrics/i.test(c.sql));
-    assert.match(pdmCall.sql, /SELECT MIN\(p2\.recorded_date\)\s+FROM pins_daily_metrics p2\s+WHERE p2\.pin_id = pdm\.pin_id/i);
+    assert.match(pdmCall.sql, /MIN\(p2\.recorded_date\)\s+AS\s+min_date/i);
+    assert.match(pdmCall.sql, /ORDER BY pdm\.recorded_date ASC, pdm\.pin_id ASC/i);
     const ksppCall = pruneSql.calls.find((c) => /DELETE FROM keyword_serp_promoted_pins/i.test(c.sql));
     assert.match(ksppCall.sql, /kspp\.is_active_latest = FALSE/i);
     const nrCall = pruneSql.calls.find((c) => /DELETE FROM newborn_runs/i.test(c.sql));
     assert.match(nrCall.sql, /nr\.started_at </i);
 
-    // Gating: global all-workspace sweep runs retention pruner; scoped/targeted sweep does NOT
-    const globalSql = createMockSql(() => []);
+    // Gating: global all-workspace sweep invokes retention pruner; scoped/targeted sweep does NOT
+    const globalSql = createMockSql((q) => (/WHERE retention_enabled = TRUE/i.test(q) ? [{ workspace_id: 1, retention_days: 95 }] : []));
     await runKeywordFleetConsolidate({ sql: globalSql, env: { MODE: 'keyword_sweep' } });
     assert.ok(globalSql.calls.some((c) => /DELETE FROM pins_daily_metrics/i.test(c.sql)), 'Global keyword_sweep must invoke retention pruner');
 
-    const scopedSql = createMockSql(() => []);
+    const scopedSql = createMockSql((q) => (/WHERE retention_enabled = TRUE/i.test(q) ? [{ workspace_id: 2, retention_days: 95 }] : []));
     await runKeywordFleetConsolidate({ sql: scopedSql, env: { MODE: 'keyword_sweep', WORKSPACE_ID: '2' } });
     assert.equal(scopedSql.calls.some((c) => /DELETE FROM pins_daily_metrics/i.test(c.sql)), false, 'Workspace-scoped sweep must NOT invoke global retention pruner');
   });

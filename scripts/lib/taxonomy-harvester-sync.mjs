@@ -24,8 +24,10 @@ import { getClusterKeywordCounts, listClusterKeywordsForWork } from '../../src/m
 import { normalizeClusterTerm, syncSeedIdeaPageFromCanonicalRow } from '../../src/modules/newborn/cluster-builder-scoring.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 import {
+  DEFAULT_MAX_TAXONOMY_AUTO_RESUMES,
   normalizeHarvestCountry,
   resolveHarvestScopes,
+  evaluateTaxonomyAutoResume,
   queryFolderTaxonomyTotals,
   stampFolderTaxonomySyncMetadata
 } from './taxonomy-harvester-queries.mjs';
@@ -248,7 +250,8 @@ async function finalizeClusterSyncScope(sql, { clusterScope, resolvedEntries = [
 /** Stage-2 finalizer: 1 consolidated set-based domain back-sync + true folder/cluster summary stamping. */
 export async function finalizeTaxonomyHarvest(sql, {
   slugs = [], mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, clusterId = null,
-  country = '', processed = null, transientErrors = 0, rateLimited = false, batchSize = 500, logger = console
+  country = '', processed = null, transientErrors = 0, rateLimited = false, batchSize = 500,
+  autoResume = false, maxAutoResumes = DEFAULT_MAX_TAXONOMY_AUTO_RESUMES, logger = console
 } = {}) {
   const explicitCountry = String(country || '').trim();
   const { scopes } = await resolveHarvestScopes(sql, {
@@ -332,10 +335,23 @@ export async function finalizeTaxonomyHarvest(sql, {
       logger?.warn?.(`[taxonomy-harvester] finalize folder stamp failed (${s.folderId}):`, redactSecrets(err?.message || String(err)));
     }
   }
+  let autoResumeResult = null;
+  if (autoResume) {
+    try {
+      autoResumeResult = await evaluateTaxonomyAutoResume(sql, {
+        slugs: uniqueSlugs, mode, workspaceId, folderId, keywordId, clusterId,
+        country: effCountry, rateLimited, maxResumes: maxAutoResumes
+      });
+    } catch (err) {
+      if (isPgProgrammingError(err)) throw err;
+      logger?.warn?.('[taxonomy-harvester] auto-resume evaluation failed (non-fatal):', redactSecrets(err?.message || String(err)));
+    }
+  }
   invalidateTaxonomyCache(workspaceId, { folderId, keywordId });
   return {
     slugs_checked: uniqueSlugs.length, keywords_synced: keywordsSynced, expansions_synced: expansionsSynced,
-    cluster_keywords_synced: clusterKeywordsSynced, folders_stamped: foldersStamped, folder_totals: folderTotals
+    cluster_keywords_synced: clusterKeywordsSynced, folders_stamped: foldersStamped, folder_totals: folderTotals,
+    ...(autoResumeResult ? { auto_resume: autoResumeResult } : {})
   };
 }
 

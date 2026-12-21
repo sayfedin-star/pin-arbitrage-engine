@@ -9,16 +9,14 @@
  * and dispatching `newborn-hunter.yml` using the server's configured GitHub PAT (`allowPat: true`).
  */
 
-import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
+import { activeNewbornCampaignFilterSql, isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
-  DEFAULT_WORKSPACE_ID,
-  resolveVerifiedFolder,
-  getWorkspaceSettingsBundle,
-  normalizeExtractionTargets,
-  parsePositiveWorkspaceId
+  DEFAULT_WORKSPACE_ID, resolveVerifiedFolder, getWorkspaceSettingsBundle,
+  normalizeExtractionTargets, parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
+import { resolveFleetLaneBudget } from '../../../scripts/lib/fleet-lane-budget.mjs';
 import { validateNewbornPreflightSurfaces } from './preflight-surfaces.mjs';
 import { planNewbornFleetShards } from './fleet-work-units.mjs';
 import { createFleetBackedNewbornRun } from './run-queue-fleet.mjs';
@@ -30,6 +28,7 @@ export { validateNewbornPreflightSurfaces };
 
 // In-process concurrency guard complementing PG16 pg_advisory_xact_lock + atomic conditional INSERT
 const inflightRehuntFolderClaims = new Set();
+const MAX_DAILY_FAILED_REHUNTS_PER_WORKSPACE = 3;
 
 function buildScheduledRehuntOverrides(wsSettings = null) {
   const ext = normalizeExtractionTargets(wsSettings?.extraction_targets);
@@ -55,11 +54,7 @@ function buildScheduledRehuntOverrides(wsSettings = null) {
  * `Search + Idea Page + Boards` default surfaces (never `Home Feed` or `Related Pins`).
  */
 export async function triggerDueNewbornRehunts(sql, {
-  env = null,
-  workspaceId = null,
-  limit = 25,
-  dryRun = false,
-  nowMs = Date.now()
+  env = null, workspaceId = null, limit = 25, dryRun = false, source = 'manual', nowMs = Date.now()
 } = {}) {
   if (!sql || typeof sql !== 'function') {
     throw Object.assign(new Error('Database client is required to check due Newborn re-hunts.'), { status: 503 });
@@ -69,7 +64,10 @@ export async function triggerDueNewbornRehunts(sql, {
     ? parsePositiveWorkspaceId(workspaceId)
     : null;
   const maxFolders = Math.max(1, Math.min(100, Number(limit) || 25));
-  const nowIso = new Date(nowMs).toISOString();
+  const cleanSource = String(source || 'manual').trim().slice(0, 64) || 'manual';
+  const nowDate = new Date(nowMs);
+  const nowIso = nowDate.toISOString();
+  const utcDayStartIso = new Date(Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate())).toISOString();
 
   const reapRes = await reapStaleNewbornRuns(sql, { workspaceId: targetWid, nowMs })
     .catch((err) => {
@@ -77,6 +75,40 @@ export async function triggerDueNewbornRehunts(sql, {
       console.warn('[rehunt-scheduler] reapStaleNewbornRuns warning:', redactSecrets(err?.message || String(err)));
       return { reapedCount: 0, reapedIds: [] };
     });
+
+  const [activeRehuntRows, dailyRehuntRows] = await Promise.all([
+    sql`
+      SELECT DISTINCT workspace_id::int AS workspace_id
+      FROM newborn_runs
+      WHERE run_type = 'scheduled_rehunt'
+        AND status IN ('waiting_for_serp', 'queued', 'running')
+        AND started_at > (${nowIso}::timestamptz - INTERVAL '6 hours')
+        AND (${targetWid}::int IS NULL OR workspace_id = ${targetWid});
+    `,
+    sql`
+      SELECT
+        workspace_id::int AS workspace_id,
+        COUNT(*)::int AS runs_today,
+        COUNT(*) FILTER (WHERE status = 'failed')::int AS failed_today
+      FROM newborn_runs
+      WHERE run_type = 'scheduled_rehunt'
+        AND status <> 'cancelled'
+        AND started_at >= ${utcDayStartIso}::timestamptz
+        AND (${targetWid}::int IS NULL OR workspace_id = ${targetWid})
+      GROUP BY workspace_id;
+    `
+  ]);
+  const activeRehuntWorkspaces = new Set(
+    (Array.isArray(activeRehuntRows) ? activeRehuntRows : []).map((r) => parsePositiveWorkspaceId(r?.workspace_id)).filter(Boolean)
+  );
+  const dailyRehuntCountByWid = new Map();
+  const dailyFailedRehuntCountByWid = new Map();
+  for (const r of (Array.isArray(dailyRehuntRows) ? dailyRehuntRows : [])) {
+    const w = parsePositiveWorkspaceId(r?.workspace_id);
+    if (!w) continue;
+    dailyRehuntCountByWid.set(w, Math.max(0, Number(r?.runs_today || 0)));
+    dailyFailedRehuntCountByWid.set(w, Math.max(0, Number(r?.failed_today || 0)));
+  }
 
   const dueItemFilterSql = sql`
     kfi.is_active = TRUE
@@ -89,28 +121,67 @@ export async function triggerDueNewbornRehunts(sql, {
   `;
 
   const dueFolderRows = await sql`
+    WITH ws_daily_rehunt AS (
+      SELECT
+        workspace_id,
+        COUNT(*)::int AS ws_runs_today,
+        COUNT(*) FILTER (WHERE status = 'failed')::int AS ws_failed_today
+      FROM newborn_runs
+      WHERE run_type = 'scheduled_rehunt'
+        AND status <> 'cancelled'
+        AND started_at >= ${utcDayStartIso}::timestamptz
+        AND (${targetWid}::int IS NULL OR workspace_id = ${targetWid})
+      GROUP BY workspace_id
+    ),
+    due_candidates AS (
+      SELECT
+        kf.id AS folder_id, kf.workspace_id, kf.name AS folder_name, kf.newborn_crawl_enabled,
+        kf.newborn_cadence_days, kf.newborn_last_hunted_at, kf.newborn_next_hunt_at, kf.metadata,
+        COALESCE(ws.default_newborn_cadence_days, 10)::int AS ws_default_cadence_days,
+        COALESCE(ws.newborn_max_daily_campaigns, 5)::int AS ws_max_daily_campaigns,
+        ARRAY_AGG(DISTINCT LOWER(tk.keyword) ORDER BY LOWER(tk.keyword)) FILTER (WHERE ${dueItemFilterSql}) AS due_keywords,
+        MIN(COALESCE(kfi.newborn_next_hunt_at, kf.newborn_next_hunt_at, kf.created_at)) AS earliest_due
+      FROM keyword_folders kf
+      LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
+      LEFT JOIN ws_daily_rehunt wdr ON wdr.workspace_id = kf.workspace_id
+      JOIN keyword_folder_items kfi
+        ON kfi.folder_id = kf.id AND kfi.workspace_id = kf.workspace_id AND kfi.is_active = TRUE
+      JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+      WHERE kf.newborn_crawl_enabled = TRUE
+        AND ${activeNewbornCampaignFilterSql(sql, 'kf')}
+        AND (${targetWid}::int IS NULL OR kf.workspace_id = ${targetWid})
+        AND COALESCE(wdr.ws_runs_today, 0) < LEAST(50, GREATEST(1, COALESCE(ws.newborn_max_daily_campaigns, 5)))
+        AND COALESCE(wdr.ws_failed_today, 0) < ${MAX_DAILY_FAILED_REHUNTS_PER_WORKSPACE}
+        AND NOT EXISTS (
+          SELECT 1 FROM newborn_runs nr_ws
+          WHERE nr_ws.workspace_id = kf.workspace_id AND nr_ws.run_type = 'scheduled_rehunt'
+            AND nr_ws.status IN ('waiting_for_serp', 'queued', 'running')
+            AND nr_ws.started_at > (${nowIso}::timestamptz - INTERVAL '6 hours')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM newborn_runs nr
+          WHERE nr.workspace_id = kf.workspace_id AND nr.folder_id = kf.id
+            AND (
+              (nr.status IN ('queued', 'running', 'waiting_for_serp') AND nr.started_at > (${nowIso}::timestamptz - INTERVAL '6 hours'))
+              OR (nr.run_type = 'scheduled_rehunt' AND nr.status = 'failed' AND nr.started_at >= ${utcDayStartIso}::timestamptz)
+            )
+        )
+      GROUP BY kf.id, kf.workspace_id, kf.name, kf.newborn_crawl_enabled, kf.newborn_cadence_days,
+               kf.newborn_last_hunted_at, kf.newborn_next_hunt_at, kf.metadata,
+               ws.default_newborn_cadence_days, ws.newborn_max_daily_campaigns
+      HAVING COUNT(kfi.id) FILTER (WHERE ${dueItemFilterSql}) > 0
+    ),
+    ranked_due AS (
+      SELECT dc.*, ROW_NUMBER() OVER (PARTITION BY dc.workspace_id ORDER BY dc.earliest_due ASC, dc.folder_id ASC) AS ws_rank
+      FROM due_candidates dc
+    )
     SELECT
-      kf.id AS folder_id, kf.workspace_id, kf.name AS folder_name, kf.newborn_crawl_enabled,
-      kf.newborn_cadence_days, kf.newborn_last_hunted_at, kf.newborn_next_hunt_at, kf.metadata,
-      COALESCE(ws.default_newborn_cadence_days, 10)::int AS ws_default_cadence_days,
-      ARRAY_AGG(DISTINCT LOWER(tk.keyword) ORDER BY LOWER(tk.keyword)) FILTER (WHERE ${dueItemFilterSql}) AS due_keywords
-    FROM keyword_folders kf
-    LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
-    JOIN keyword_folder_items kfi
-      ON kfi.folder_id = kf.id AND kfi.workspace_id = kf.workspace_id AND kfi.is_active = TRUE
-    JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
-    WHERE kf.newborn_crawl_enabled = TRUE
-      AND (${targetWid}::int IS NULL OR kf.workspace_id = ${targetWid})
-      AND NOT EXISTS (
-        SELECT 1 FROM newborn_runs nr
-        WHERE nr.workspace_id = kf.workspace_id AND nr.folder_id = kf.id
-          AND nr.status IN ('queued', 'running', 'waiting_for_serp')
-          AND nr.started_at > (${nowIso}::timestamptz - INTERVAL '6 hours')
-      )
-    GROUP BY kf.id, kf.workspace_id, kf.name, kf.newborn_crawl_enabled, kf.newborn_cadence_days,
-             kf.newborn_last_hunted_at, kf.newborn_next_hunt_at, kf.metadata, ws.default_newborn_cadence_days
-    HAVING COUNT(kfi.id) FILTER (WHERE ${dueItemFilterSql}) > 0
-    ORDER BY MIN(COALESCE(kfi.newborn_next_hunt_at, kf.newborn_next_hunt_at, kf.created_at)) ASC
+      folder_id, workspace_id, folder_name, newborn_crawl_enabled,
+      newborn_cadence_days, newborn_last_hunted_at, newborn_next_hunt_at, metadata,
+      ws_default_cadence_days, ws_max_daily_campaigns, due_keywords
+    FROM ranked_due
+    WHERE (${targetWid}::int IS NOT NULL OR ws_rank = 1)
+    ORDER BY earliest_due ASC, folder_id ASC
     LIMIT ${maxFolders};
   `;
 
@@ -119,12 +190,9 @@ export async function triggerDueNewbornRehunts(sql, {
   const errors = [];
   const dispatchedWorkspaces = new Set();
   const bundleByWid = new Map();
-
   const loadWsBundle = async (targetWorkspaceId) => {
     if (bundleByWid.has(targetWorkspaceId)) return bundleByWid.get(targetWorkspaceId);
-    const loaded = await getWorkspaceSettingsBundle(sql, targetWorkspaceId, {
-      includeNewborn: true, includeCookieEnc: true, env: env || {}
-    });
+    const loaded = await getWorkspaceSettingsBundle(sql, targetWorkspaceId, { includeNewborn: true, includeCookieEnc: true, env: env || {} });
     bundleByWid.set(targetWorkspaceId, loaded);
     return loaded;
   };
@@ -132,24 +200,25 @@ export async function triggerDueNewbornRehunts(sql, {
   for (const row of (dueFolderRows || [])) {
     const fid = Number(row.folder_id);
     const wid = Number(row.workspace_id) || DEFAULT_WORKSPACE_ID;
-    if (isNewbornFolderPaused(row)) {
-      skipped.push({ workspace_id: wid, folder_id: fid, reason: 'folder_paused_or_blocked' });
+    if (isNewbornFolderPaused(row)) { skipped.push({ workspace_id: wid, folder_id: fid, reason: 'folder_paused_or_blocked' }); continue; }
+    if (activeRehuntWorkspaces.has(wid)) { skipped.push({ workspace_id: wid, folder_id: fid, reason: 'workspace_rehunt_active' }); continue; }
+    const failedToday = dailyFailedRehuntCountByWid.get(wid) || 0;
+    if (failedToday >= MAX_DAILY_FAILED_REHUNTS_PER_WORKSPACE) {
+      skipped.push({ workspace_id: wid, folder_id: fid, reason: 'workspace_daily_failure_cap_reached', failed_today: failedToday, max_daily_failed: MAX_DAILY_FAILED_REHUNTS_PER_WORKSPACE });
       continue;
     }
-    if (dispatchedWorkspaces.has(wid)) {
-      skipped.push({ workspace_id: wid, folder_id: fid, reason: 'workspace_tick_cap_deferred' });
+    const maxDailyCampaigns = Math.max(1, Math.min(50, Math.floor(Number(row.ws_max_daily_campaigns ?? 5) || 5)));
+    const runsToday = dailyRehuntCountByWid.get(wid) || 0;
+    if (runsToday >= maxDailyCampaigns) {
+      skipped.push({ workspace_id: wid, folder_id: fid, reason: 'workspace_daily_quota_reached', runs_today: runsToday, max_daily_campaigns: maxDailyCampaigns });
       continue;
     }
+    if (dispatchedWorkspaces.has(wid)) { skipped.push({ workspace_id: wid, folder_id: fid, reason: 'workspace_chain_deferred' }); continue; }
 
     const dueKeywords = Array.from(new Set(
-      (Array.isArray(row.due_keywords) ? row.due_keywords : [])
-        .map((k) => String(k || '').trim().toLowerCase())
-        .filter(Boolean)
+      (Array.isArray(row.due_keywords) ? row.due_keywords : []).map((k) => String(k || '').trim().toLowerCase()).filter(Boolean)
     ));
-    if (dueKeywords.length === 0) {
-      skipped.push({ workspace_id: wid, folder_id: fid, reason: 'no_due_keywords' });
-      continue;
-    }
+    if (dueKeywords.length === 0) { skipped.push({ workspace_id: wid, folder_id: fid, reason: 'no_due_keywords' }); continue; }
 
     const folderCadenceDays = Number(row.newborn_cadence_days ?? row.ws_default_cadence_days ?? 10);
     const staggeredNextHuntAt = computeNextNewbornRehuntAt({
@@ -169,31 +238,28 @@ export async function triggerDueNewbornRehunts(sql, {
         skipped.push({ workspace_id: wid, folder_id: fid, reason: preflight.error, message: preflight.message });
         continue;
       }
+      const laneBudget = resolveFleetLaneBudget({ workflow: 'newborn', runType: 'scheduled_rehunt', keywordCount: dueKeywords.length, env: env || {} });
       const dryRunShards = planNewbornFleetShards({
         runType: 'scheduled_rehunt', keywords: dueKeywords, settingsOverrides: preflight.sanitized_overrides,
-        workspaceSettings: wsSettings, requestedShards: null, maxShards: 20
+        workspaceSettings: wsSettings, requestedShards: null, maxShards: laneBudget.maxShards
       }).effectiveShards;
       dispatchedWorkspaces.add(wid);
+      dailyRehuntCountByWid.set(wid, runsToday + 1);
       dispatched.push({
         dry_run: true, workspace_id: wid, folder_id: fid, shards_planned: dryRunShards,
         next_hunt_at: staggeredNextHuntAt, keywords_count: dueKeywords.length,
+        runs_today: runsToday + 1, max_daily_campaigns: maxDailyCampaigns,
         stripped_surfaces: preflight.stripped_surfaces, warnings: preflight.warnings
       });
       continue;
     }
 
     const claimKey = `${wid}:${fid}`;
-    if (inflightRehuntFolderClaims.has(claimKey)) {
-      skipped.push({ workspace_id: wid, folder_id: fid, reason: 'already_queued_or_running' });
-      continue;
-    }
+    if (inflightRehuntFolderClaims.has(claimKey)) { skipped.push({ workspace_id: wid, folder_id: fid, reason: 'already_queued_or_running' }); continue; }
     inflightRehuntFolderClaims.add(claimKey);
     try {
       const preflight = await runPreflight();
-      if (!preflight.ok) {
-        skipped.push({ workspace_id: wid, folder_id: fid, reason: preflight.error, message: preflight.message });
-        continue;
-      }
+      if (!preflight.ok) { skipped.push({ workspace_id: wid, folder_id: fid, reason: preflight.error, message: preflight.message }); continue; }
       const fleetRes = await createFleetBackedNewbornRun(sql, {
         runType: 'scheduled_rehunt', workspaceId: wid, folderId: fid,
         seedQueries: dueKeywords, selectedKeywords: dueKeywords,
@@ -203,13 +269,10 @@ export async function triggerDueNewbornRehunts(sql, {
       if (fleetRes?.skipped) {
         skipped.push({ workspace_id: wid, folder_id: fid, reason: fleetRes.reason || 'already_queued_or_running' });
       } else if (!fleetRes.ok) {
-        errors.push({
-          workspace_id: wid, folder_id: fid,
-          error: fleetRes.error || 'DISPATCH_FAILED',
-          message: fleetRes.message || 'Failed to dispatch scheduled Newborn re-hunt.'
-        });
+        errors.push({ workspace_id: wid, folder_id: fid, error: fleetRes.error || 'DISPATCH_FAILED', message: fleetRes.message || 'Failed to dispatch scheduled Newborn re-hunt.' });
       } else {
         dispatchedWorkspaces.add(wid);
+        dailyRehuntCountByWid.set(wid, runsToday + 1);
         if (staggeredNextHuntAt) {
           await sql`
             UPDATE keyword_folders
@@ -223,6 +286,7 @@ export async function triggerDueNewbornRehunts(sql, {
         dispatched.push({
           workspace_id: wid, folder_id: fid, run_id: fleetRes.run_id, shards_total: fleetRes.shards_total,
           next_hunt_at: staggeredNextHuntAt, keywords_count: dueKeywords.length,
+          runs_today: runsToday + 1, max_daily_campaigns: maxDailyCampaigns,
           stripped_surfaces: preflight.stripped_surfaces, warnings: preflight.warnings
         });
       }
@@ -235,7 +299,7 @@ export async function triggerDueNewbornRehunts(sql, {
   }
 
   return {
-    ok: errors.length === 0, dry_run: Boolean(dryRun), checked_at: nowIso,
+    ok: errors.length === 0, dry_run: Boolean(dryRun), source: cleanSource, checked_at: nowIso,
     reaped_stale_runs: Number(reapRes?.reapedCount || 0),
     due_folders_found: (dueFolderRows || []).length,
     dispatched_count: dispatched.length, skipped_count: skipped.length, error_count: errors.length,
@@ -260,9 +324,7 @@ export async function triggerManualFolderNewbornHunt(sql, {
   if (isNewbornFolderPaused(folderRow)) {
     const isToggleDisabled = folderRow?.newborn_crawl_enabled === false;
     throw Object.assign(
-      new Error(isToggleDisabled
-        ? `Newborn discovery crawling is disabled for campaign folder ${fid}.`
-        : `Campaign folder ${fid} is paused or fleet crawling is blocked.`),
+      new Error(isToggleDisabled ? `Newborn discovery crawling is disabled for campaign folder ${fid}.` : `Campaign folder ${fid} is paused or fleet crawling is blocked.`),
       { status: 409, code: isToggleDisabled ? 'CAMPAIGN_NEWBORN_CRAWL_DISABLED' : 'FOLDER_CRAWLING_PAUSED' }
     );
   }

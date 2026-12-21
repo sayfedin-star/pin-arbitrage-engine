@@ -49,6 +49,23 @@ const RELATED_PIN_NODE_PROPS = {
   }, { nullable: true })
 };
 
+export const CREATORS_LIST_200_SCHEMA = openObject({
+  success: BOOL,
+  workspace_id: NULLABLE_INT,
+  workspace_scoped: NULLABLE_BOOL,
+  ...propsOf(NULLABLE_INT, ['total', 'limit', 'offset']),
+  has_more: NULLABLE_BOOL,
+  overview: openObject({
+    ...propsOf(NULLABLE_INT, ['tracked_profiles', 'total_scoped_creators', 'active_count', 'paused_count']),
+    ...propsOf(NULLABLE_NUM, ['total_audience', 'total_impressions', 'avg_monthly_views', 'combined_reach', 'pins_tracked']),
+    top_competitor: openObject({
+      handle: NULLABLE_STR,
+      reach: NULLABLE_STR
+    }, { nullable: true })
+  }, { nullable: true }),
+  competitors: FLEX_OBJ_ARRAY
+});
+
 export const CREATOR_ALL_PINS_200_SCHEMA = openObject({
   success: BOOL,
   board_id: NULLABLE_ID,

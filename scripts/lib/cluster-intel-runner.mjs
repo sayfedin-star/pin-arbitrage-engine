@@ -5,12 +5,15 @@
  * extracted from `scripts/cluster-intelligence.mjs`.
  */
 
+import crypto from 'node:crypto';
+import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { CANONICAL_FINGERPRINT } from '../../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { clampInt, parseBoolFlag, toPositiveIntOrNull } from './fleet-matrix.mjs';
+import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
 import {
   parseCliFlags,
   resolveDynamicFleetWorkerCount,
@@ -37,6 +40,35 @@ import {
 } from './cluster-intel-seeds-queue.mjs';
 
 const VALID_CLUSTER_JOBS = new Set(['plan-crawl', 'crawl', 'plan-enrich', 'enrich', 'finalize', 'all']);
+const RELATED_MANIFEST_CACHE_KIND = 'related_pins_manifest';
+const RELATED_CRAWL_SOFT_WALL_CLOCK_MS = 50 * 60 * 1000;
+const RELATED_ENRICH_SOFT_WALL_CLOCK_MS = 35 * 60 * 1000;
+
+async function saveRelatedSeedManifest(sql, { crawlMode, workspaceFilterId, folderFilterId, pinIds = [] }) {
+  const cleanIds = [...new Set((Array.isArray(pinIds) ? pinIds : []).map((id) => String(id || '').trim()).filter((id) => /^\d{10,30}$/.test(id)))];
+  if (typeof sql !== 'function' || cleanIds.length === 0) return '';
+  const scopeTag = folderFilterId ? `f${folderFilterId}` : (workspaceFilterId ? `w${workspaceFilterId}` : 'all');
+  const key = `related-manifest:${String(crawlMode || 'seed_deep')}:${scopeTag}:${Date.now()}:${crypto.randomBytes(6).toString('hex')}`.slice(0, 255);
+  const payload = { version: 1, crawl_mode: crawlMode, count: cleanIds.length, pin_ids: cleanIds, created_at: new Date().toISOString() };
+  await sql`
+    INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+    VALUES (${RELATED_MANIFEST_CACHE_KIND}, 'GL', ${key}, ${jsonbParam(sql, payload)}, NOW() + INTERVAL '6 hours', NOW())
+    ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
+      payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = NOW();`;
+  return key;
+}
+
+async function loadRelatedSeedManifestIds(sql, manifestKey = '') {
+  const cleanKey = String(manifestKey || '').trim().slice(0, 255);
+  if (typeof sql !== 'function' || !cleanKey) return null;
+  const rows = await sql`
+    SELECT payload FROM trends_cache
+    WHERE cache_kind = ${RELATED_MANIFEST_CACHE_KIND} AND country = 'GL'
+      AND filter_key = ${cleanKey} AND expires_at > NOW()
+    LIMIT 1;`;
+  const ids = Array.isArray(rows) ? rows[0]?.payload?.pin_ids : null;
+  return Array.isArray(ids) && ids.length > 0 ? ids.map((id) => String(id || '').trim()).filter((id) => /^\d{10,30}$/.test(id)) : null;
+}
 
 export function parseClusterJobMode(argv = process.argv, env = process.env) {
   const { flags } = parseCliFlags(Array.isArray(argv) ? argv : []);
@@ -52,7 +84,7 @@ const DEFAULT_GUEST_HEADERS = Object.freeze({
 });
 
 async function runJob2EnrichAndStage({
-  sql, signal, dispatcher, targetSeeds, shardIdx, shardTot,
+  sql, signal, deadlineMs = null, dispatcher, targetSeeds, shardIdx, shardTot,
   workspaceFilterId, folderFilterId, enrichCandidatesWithPinMetrics
 }) {
   const workerTotal = (shardTot !== null && !Number.isNaN(shardTot) && shardTot > 0) ? shardTot : 1;
@@ -61,7 +93,7 @@ async function runJob2EnrichAndStage({
   let failureCount = 0;
 
   for (const seed of targetSeeds) {
-    if (signal?.aborted) break;
+    if (signal?.aborted || (deadlineMs && Date.now() >= deadlineMs)) break;
     const firstLinkWid = Array.isArray(seed.campaign_links)
       ? seed.campaign_links.map((l) => toPositiveIntOrNull(l?.workspace_id)).find((id) => id !== null) ?? null
       : null;
@@ -115,8 +147,25 @@ export async function runClusterIntelligenceMain({
   const crawlMode = String(process.env.CRAWL_MODE || 'seed_deep').trim().toLowerCase();
   const forceRecrawl = parseBoolFlag(process.env.FORCE_RECRAWL, false);
   const runStartedAt = String(process.env.RUN_STARTED_AT || '').trim() || null;
+  const manifestKeyInput = String(process.env.MANIFEST_KEY || '').trim();
   const { shardIdx, shardTot } = parseShardConfig();
-  const rawIdsAll = parseTargetPinIdsInput();
+  let rawIdsAll = parseTargetPinIdsInput();
+  if (rawIdsAll.length === 0 && manifestKeyInput && jobMode !== 'plan-crawl') {
+    const snapIds = await loadRelatedSeedManifestIds(sql, manifestKeyInput).catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      return null;
+    });
+    if (Array.isArray(snapIds) && snapIds.length > 0) rawIdsAll = snapIds;
+  }
+  const laneBudget = resolveFleetLaneBudget({
+    workflow: 'related_pins',
+    crawlMode,
+    triggerSource: process.env.TRIGGER_SOURCE || '',
+    env: process.env
+  });
+  const defaultSoftWallMs = jobMode === 'enrich' ? RELATED_ENRICH_SOFT_WALL_CLOCK_MS : RELATED_CRAWL_SOFT_WALL_CLOCK_MS;
+  const softWallClockMs = clampInt(process.env.RELATED_SOFT_WALL_CLOCK_MS ?? process.env.SOFT_WALL_CLOCK_MS, defaultSoftWallMs, 1000, 120 * 60 * 1000);
+  const deadlineMs = softWallClockMs > 0 ? (Date.now() + softWallClockMs) : null;
 
   const resolveQueue = (overrides = {}) => resolveSeedsQueue({
     sql, sqlWithRetry, crawlMode, workspaceFilterId, folderFilterId, rawIdsAll,
@@ -126,8 +175,9 @@ export async function runClusterIntelligenceMain({
   });
 
   const emitShardPlan = async (flagKey, countKey, shardsKey, count, maxWorkers, effectivePinWorkload, extra = null) => {
+    const cappedMax = Math.max(1, Math.min(laneBudget.maxShards, Number(maxWorkers) || laneBudget.maxShards));
     const shardCount = count > 0
-      ? resolveDynamicFleetWorkerCount({ itemCount: count, effectivePinWorkload, maxWorkers, env: { ...process.env, DYNAMIC_SHARD_SIZING: 'true' } })
+      ? resolveDynamicFleetWorkerCount({ itemCount: count, effectivePinWorkload, maxWorkers: cappedMax, env: { ...process.env, DYNAMIC_SHARD_SIZING: 'true' } })
       : 0;
     await writeGitHubOutput(flagKey, count > 0 ? 'true' : 'false');
     await writeGitHubOutput(countKey, String(shardCount));
@@ -146,9 +196,15 @@ export async function runClusterIntelligenceMain({
     });
     const seedCount = seeds.length;
     const maxPages = clampInt(process.env.MAX_PAGES, 60, 1, 200);
-    const shardCount = await emitShardPlan('has_seeds', 'shard_count', 'shards', seedCount, Math.min(20, seedCount), seedCount * maxPages * 25, { run_started_at: nowIso });
-    console.log(`[plan-crawl] seeds=${seedCount}, shards=${shardCount}, run_started_at=${nowIso}`);
-    return { seedCount, shardCount, runStartedAt: nowIso };
+    const manifestKey = seedCount > 0
+      ? await saveRelatedSeedManifest(sql, { crawlMode, workspaceFilterId, folderFilterId, pinIds: seeds.map((s) => s.pin_id) })
+      : '';
+    const shardCount = await emitShardPlan(
+      'has_seeds', 'shard_count', 'shards', seedCount, Math.min(laneBudget.maxShards, seedCount),
+      seedCount * maxPages * 25, { run_started_at: nowIso, manifest_key: manifestKey }
+    );
+    console.log(`[plan-crawl] lane=${laneBudget.lane} maxShards=${laneBudget.maxShards} seeds=${seedCount}, shards=${shardCount}, manifest=${manifestKey || 'none'}, run_started_at=${nowIso}`);
+    return { seedCount, shardCount, lane: laneBudget.lane, maxShards: laneBudget.maxShards, manifestKey, runStartedAt: nowIso };
   }
 
   if (jobMode === 'plan-enrich') {
@@ -164,9 +220,9 @@ export async function runClusterIntelligenceMain({
         `)
       : [];
     const candidateCount = Number(rows?.[0]?.cnt || 0);
-    const enrichShardCount = await emitShardPlan('has_candidates', 'enrich_shard_count', 'enrich_shards', candidateCount, 20, candidateCount);
-    console.log(`[plan-enrich] seeds=${seedIds.length}, candidates=${candidateCount}, enrich_shards=${enrichShardCount}`);
-    return { seedCount: seedIds.length, candidateCount, enrichShardCount };
+    const enrichShardCount = await emitShardPlan('has_candidates', 'enrich_shard_count', 'enrich_shards', candidateCount, laneBudget.maxShards, candidateCount);
+    console.log(`[plan-enrich] lane=${laneBudget.lane} maxShards=${laneBudget.maxShards} seeds=${seedIds.length}, candidates=${candidateCount}, enrich_shards=${enrichShardCount}`);
+    return { seedCount: seedIds.length, candidateCount, enrichShardCount, lane: laneBudget.lane, maxShards: laneBudget.maxShards };
   }
 
   if (jobMode === 'enrich' || jobMode === 'finalize') {
@@ -181,7 +237,7 @@ export async function runClusterIntelligenceMain({
       return;
     }
     await runJob2EnrichAndStage({
-      sql, signal, dispatcher, targetSeeds: seeds, shardIdx, shardTot,
+      sql, signal, deadlineMs, dispatcher, targetSeeds: seeds, shardIdx, shardTot,
       workspaceFilterId, folderFilterId, enrichCandidatesWithPinMetrics
     });
     console.log('[+] Related Pins Job-2 enrich & staging worker finished.');
@@ -246,6 +302,10 @@ export async function runClusterIntelligenceMain({
 
   for (const seed of seedsToProcess) {
     if (signal?.aborted) break;
+    if (deadlineMs && Date.now() >= deadlineMs) {
+      console.warn('[!] Soft wall-clock budget reached in Related Pins crawl loop — exiting cleanly.');
+      break;
+    }
     const dedupOutcome = await evaluateSeedDedupBeforeCrawl(sql, seed, { forceRecrawl });
     if (dedupOutcome.skipHttpCrawl) continue;
     const activeLinks = dedupOutcome.linksNeedingCrawl;

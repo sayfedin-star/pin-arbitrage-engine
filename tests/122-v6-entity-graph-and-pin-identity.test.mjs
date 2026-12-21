@@ -38,7 +38,7 @@ import { listWatchlist } from '../src/modules/workspaces/watchlist-queries.mjs';
 import { queryWatchlistCampaignMaps } from '../src/modules/workspaces/watchlist-campaign-maps.mjs';
 import { getCompetitorsOverview } from '../src/modules/creators/competitors-crud.mjs';
 import {
-  countDueCreatorMetricsTargets,
+  collectDueCreatorMetricsUsernames,
   upsertCreatorProfileMetricsBatch,
   markExistingCreatorsPersonalChurn
 } from '../scripts/lib/creator-profile-metrics-queries.mjs';
@@ -382,8 +382,8 @@ describe('122.3 Cross-Studio Entity Graph & Tenant Isolation', () => {
   });
 
   it('wires domain_official_user surface handles, set-based folder auto-linking & full personal churn cleanup', async () => {
-    const dueSql = createMockSql(() => [{ cnt: 2 }]);
-    await countDueCreatorMetricsTargets(dueSql, { workspaceId: 2 });
+    const dueSql = createMockSql(() => [{ username: 'live_brand' }, { username: 'other_brand' }]);
+    await collectDueCreatorMetricsUsernames(dueSql, { workspaceId: 2 });
     assert.match(dueSql.calls[0].sql, /^[\s]*WITH\s+raw_handles/i);
     assert.match(dueSql.calls[0].sql, /domain_official_user'->>'username'/i);
 
@@ -447,7 +447,7 @@ describe('122.3 Cross-Studio Entity Graph & Tenant Isolation', () => {
       const busySql = createMockSql((q) => (/pg_try_advisory_xact_lock/i.test(q) ? [{ timeout_set: '120000', lock_acquired: false }] : []));
       const busyOut = await refreshDomainIntelligenceRollup(busySql, { workspaceId: 9, lockRetries: 2, lockRetryDelayMs: 0 });
       assert.deepEqual([busyOut.skipped, busyOut.skip_reason, busyOut.completed], [true, 'lock_contention', false]);
-      assert.ok(warnings.some((w) => /Advisory lock contention for ws=9 after 3 attempt/i.test(w)));
+      assert.ok(warnings.some((w) => /Advisory lock contention for ws=9.*3 attempt/i.test(w)));
     } finally {
       console.warn = origWarn;
     }

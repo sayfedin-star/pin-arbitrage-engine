@@ -85,24 +85,25 @@ export async function runTaxonomyPlannerAndRetryAfterTests() {
   assert.deepEqual(sliceManifestForShard(manyItems, 99, 5), sliceManifestForShard(manyItems, 4, 5));
 
   assert.deepEqual(computeDynamicShardPlan(0), { strategy: 'noop', shardCount: 0, shards: [] });
-  for (const opts of [
-    { triggerSource: 'fanout' },
-    { triggerSource: 'cron' },
-    { triggerSource: 'manual' },
-    { env: { TRIGGER_SOURCE: 'fanout' } },
-    {}
+  for (const [opts, cap] of [
+    [{ triggerSource: 'fanout' }, 6],
+    [{ triggerSource: 'cron' }, 12],
+    [{ triggerSource: 'manual' }, 12],
+    [{ env: { TRIGGER_SOURCE: 'fanout' } }, 6],
+    [{}, 12]
   ]) {
     assert.deepEqual(
       [0, 1, 50, 150, 500, 1000, 5000].map((n) => computeDynamicShardPlan(n, opts).shardCount),
-      [0, 1, 1, 3, 10, 20, 20]
+      [0, 1, 1, 3, Math.min(10, cap), cap, cap]
     );
   }
-  const plan20 = computeDynamicShardPlan(1000, { triggerSource: 'fanout' });
-  assert.equal(plan20.strategy, 'sharded');
-  assert.deepEqual(plan20.shards[0], { worker_index: 0, worker_total: 20, shard_slot: 1 });
-  assert.deepEqual(plan20.shards[19], { worker_index: 19, worker_total: 20, shard_slot: 20 });
+  const planFan = computeDynamicShardPlan(1000, { triggerSource: 'fanout' });
+  assert.equal(planFan.strategy, 'sharded');
+  assert.deepEqual(planFan.shards[0], { worker_index: 0, worker_total: 6, shard_slot: 1 });
+  assert.deepEqual(planFan.shards[5], { worker_index: 5, worker_total: 6, shard_slot: 6 });
   assert.equal(computeDynamicShardPlan(1000, { maxShards: 7 }).shardCount, 7);
-  assert.equal(computeDynamicShardPlan(1000, { maxShards: 99 }).shardCount, 20);
+  assert.equal(computeDynamicShardPlan(1000, { maxShards: 99 }).shardCount, 12);
+  assert.equal(computeDynamicShardPlan(1000, { triggerSource: 'manual', keywordCount: 250 }).shardCount, 16);
 
   // 3. Live createDbWsTunnelServer honors Retry-After (float seconds, HTTP-date, clamped ceiling) on 503/524/502
   const fixedNow = Date.parse('Wed, 21 Oct 2026 07:28:00 GMT');

@@ -1,0 +1,131 @@
+/**
+ * scripts/lib/keyword-velocity-phase1b.mjs
+ *
+ * Phase 1B streaming concurrent pin inspection (250–500 pin batches),
+ * 80-minute soft wall-clock exit, same-day UTC skip preservation,
+ * and incremental Unified PostgreSQL flush (`<= 140 NL`).
+ */
+
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
+import {
+  normalizeEmptyAnnotationRetryEnabled,
+  normalizeEmptyAnnotationRetryDays
+} from '../../src/modules/workspaces/settings-helpers.mjs';
+import { redactSecrets } from '../../src/http/security-and-response.mjs';
+import { clampInt } from './fleet-matrix.mjs';
+import { buildUnifiedSyncList } from './keyword-velocity-guard.mjs';
+import { inspectPinsConcurrently } from './keyword-velocity-inspect.mjs';
+import { flushToUnifiedPostgres } from './keyword-velocity-flush.mjs';
+
+export const PHASE1B_SOFT_WALL_CLOCK_MS = 80 * 60 * 1000;
+const DEFAULT_STREAM_FLUSH_BATCH_SIZE = 350;
+
+/**
+ * Shared Phase 1B workspace settings lookup, streaming concurrent pin inspection (250–500 pin batches),
+ * 80-minute soft wall-clock exit, and incremental Unified PostgreSQL flush.
+ */
+export async function inspectAndFlushVelocitySlice({
+  sql, pins, context, sliceLabel, workspaceId = null,
+  logPrefix = '[Velocity]', defaultKeywordId = null, signal = null,
+  streamBatchSize = null, softWallClockMs = null, deadlineMs = null
+}) {
+  const wsSettings = workspaceId
+    ? await getWorkspaceSettings(sql, workspaceId).catch((err) => {
+        if (isFatalPgSqlError(err)) throw err;
+        console.warn(`${logPrefix} Workspace ${workspaceId} settings lookup warning:`, redactSecrets(err?.message || String(err)));
+        return null;
+      })
+    : null;
+  const emptyAnnotationRetryEnabled = normalizeEmptyAnnotationRetryEnabled(wsSettings?.empty_annotation_retry_enabled, true);
+  const emptyAnnotationRetryDays = normalizeEmptyAnnotationRetryDays(wsSettings?.empty_annotation_retry_days, 7);
+  const effectiveBatchSize = clampInt(
+    streamBatchSize ?? process.env.PHASE1B_STREAM_BATCH_SIZE ?? process.env.BATCH_SIZE,
+    DEFAULT_STREAM_FLUSH_BATCH_SIZE, 250, 500
+  );
+  const resolvedWallMs = softWallClockMs !== null && softWallClockMs !== undefined
+    ? Number(softWallClockMs)
+    : clampInt(process.env.PHASE1B_SOFT_WALL_CLOCK_MS ?? process.env.SOFT_WALL_CLOCK_MS, PHASE1B_SOFT_WALL_CLOCK_MS, 0, 120 * 60 * 1000);
+  const effectiveDeadlineMs = Number.isFinite(Number(deadlineMs)) && Number(deadlineMs) > 0
+    ? Number(deadlineMs)
+    : (Number.isFinite(resolvedWallMs) && resolvedWallMs > 0 ? (Date.now() + resolvedWallMs) : null);
+
+  const enrichedList = [];
+  let unifiedDbSynced = 0;
+  let cachedCount = 0;
+  let fetchedCount = 0;
+  let deadCount = 0;
+  let skippedSameDayCount = 0;
+  let softWallClockHit = false;
+  let processedPins = 0;
+
+  for (let offset = 0; offset < pins.length; offset += effectiveBatchSize) {
+    if (signal?.aborted) break;
+    if (effectiveDeadlineMs && Date.now() >= effectiveDeadlineMs) {
+      softWallClockHit = true;
+      console.warn(`${logPrefix} Soft wall-clock budget reached after ${processedPins}/${pins.length} pins — exiting cleanly for Stage-2 resume.`);
+      break;
+    }
+
+    const chunkPins = pins.slice(offset, offset + effectiveBatchSize);
+    const chunkLabel = pins.length > effectiveBatchSize
+      ? `${sliceLabel} [${offset + 1}-${offset + chunkPins.length}/${pins.length}]`
+      : sliceLabel;
+    const chunkEnriched = await inspectPinsConcurrently(chunkPins, context, chunkLabel, {
+      signal,
+      deadlineMs: effectiveDeadlineMs,
+      emptyAnnotationRetryEnabled,
+      emptyAnnotationRetryDays
+    });
+    processedPins += chunkPins.length;
+
+    const flushableEnriched = [];
+    const sameDayPinIds = new Set();
+    for (const rec of chunkEnriched) {
+      if (rec?.from_hydration_cache) cachedCount += 1;
+      else fetchedCount += 1;
+      if (rec?.is_deleted) deadCount += 1;
+      if (rec?.skip_db_flush === true) {
+        skippedSameDayCount += 1;
+        sameDayPinIds.add(String(rec.pin_id));
+      } else {
+        flushableEnriched.push(rec);
+      }
+      enrichedList.push({
+        pin_id: rec.pin_id,
+        from_hydration_cache: Boolean(rec.from_hydration_cache),
+        is_deleted: Boolean(rec.is_deleted)
+      });
+    }
+
+    const flushableCandidates = sameDayPinIds.size > 0
+      ? chunkPins.filter((p) => !sameDayPinIds.has(String(p?.pin_id)))
+      : chunkPins;
+    if (flushableCandidates.length > 0 && flushableEnriched.length > 0) {
+      unifiedDbSynced += await flushToUnifiedPostgres(
+        buildUnifiedSyncList(flushableCandidates, flushableEnriched, defaultKeywordId),
+        context,
+        signal,
+        { sql, workspaceId }
+      );
+    }
+
+    if (effectiveDeadlineMs && Date.now() >= effectiveDeadlineMs && offset + chunkPins.length < pins.length) {
+      softWallClockHit = true;
+      console.warn(`${logPrefix} Soft wall-clock budget reached after streaming flush (${processedPins}/${pins.length} pins) — exiting cleanly.`);
+      break;
+    }
+  }
+
+  return {
+    enrichedList,
+    enrichedCount: enrichedList.length,
+    unifiedDbSynced,
+    cachedCount,
+    fetchedCount,
+    deadCount,
+    skippedSameDayCount,
+    softWallClockHit,
+    remainingCount: Math.max(0, pins.length - processedPins)
+  };
+}

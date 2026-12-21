@@ -7,10 +7,15 @@
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { linkEligibleSerpCreatorsToFoldersSql } from '../../src/modules/keywords/folders-creators-discovery.mjs';
+import { refreshFolderSummaryStats } from '../../src/modules/keywords/folder-summary-stats.mjs';
 import { validateIntakeBatchId } from '../../src/modules/keywords/intake-helpers.mjs';
 import { isWildcardTarget } from './fleet-matrix.mjs';
-import { appendStepSummary } from './fleet-runner.mjs';
+import { appendStepSummary, writeGitHubOutput } from './fleet-runner.mjs';
 import { parseOptionalWorkspaceId } from './keyword-fleet-dispatch-queries.mjs';
+import {
+  loadDailyPulseManifestSnapshot,
+  evaluateAndDispatchDailyPulseResume
+} from './keyword-fleet-manifest.mjs';
 import {
   refreshRollingWindowGainsBatch,
   pruneConsumedAndExpiredIntakeMetadata
@@ -67,12 +72,68 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
 
   const isWildcard = !intakeBatchId && isWildcardTarget(targetKeyword);
   const isGlobalSweep = mode === 'keyword_sweep' && !folderIdInput && !intakeBatchId && isWildcard && workspaceId === null;
+  const effectiveWid = outcome.workspaceId ?? workspaceId;
+  const effectiveFid = outcome.folderId ?? folderIdInput;
 
   console.log('[*] Consolidating authentic rolling window gains (5d/7d/10d/15d)...');
   const updatedGainsCount = await refreshRollingWindowGainsBatch(sql, { clearStaleGlobal: isGlobalSweep });
   console.log(`  ✓ Rolling Window Gains Consolidated: ${updatedGainsCount} pins updated.`);
 
-  if (isGlobalSweep) {
+  let folderSummaryRefreshed = 0;
+  try {
+    if (effectiveFid && effectiveWid !== null) {
+      const res = await refreshFolderSummaryStats(sql, effectiveWid, [effectiveFid], { chunkSize: 10 });
+      folderSummaryRefreshed += Number(res?.refreshed || 0);
+    } else if (effectiveWid !== null) {
+      const res = await refreshFolderSummaryStats(sql, effectiveWid, null, { chunkSize: 10 });
+      folderSummaryRefreshed += Number(res?.refreshed || 0);
+    } else {
+      const wsRows = await sql`
+        SELECT DISTINCT workspace_id::int AS workspace_id
+        FROM keyword_folders
+        ORDER BY workspace_id ASC;
+      `;
+      for (const row of wsRows || []) {
+        const wid = Number(row?.workspace_id || 0);
+        if (!Number.isInteger(wid) || wid <= 0) continue;
+        const res = await refreshFolderSummaryStats(sql, wid, null, { chunkSize: 10 });
+        folderSummaryRefreshed += Number(res?.refreshed || 0);
+      }
+    }
+    if (folderSummaryRefreshed > 0) {
+      console.log(`  ✓ Pre-warmed Hub folder summary snapshots (${folderSummaryRefreshed} folder(s), chunk=10).`);
+    }
+  } catch (statsErr) {
+    if (isFatalPgSqlError(statsErr)) throw statsErr;
+    console.warn('[!] Hub folder summary warmup non-fatal warning:', statsErr?.message || String(statsErr));
+  }
+
+  let resumeRes = { resume_dispatched: false, needs_resume: false, remaining_due: 0, reason: 'skipped' };
+  try {
+    const manifestKey = String(env.MANIFEST_KEY || '').trim();
+    const manifest = manifestKey ? await loadDailyPulseManifestSnapshot(sql, manifestKey) : null;
+    const velocityKeywordIds = (manifest?.velocityKeywordIds?.length ? manifest.velocityKeywordIds : outcome.keywordIds) || [];
+    resumeRes = await evaluateAndDispatchDailyPulseResume(sql, {
+      env,
+      workspaceId: effectiveWid,
+      folderId: effectiveFid,
+      targetKeyword: isWildcard ? '' : targetKeyword,
+      intakeBatchId,
+      velocityKeywordIds
+    });
+    if (resumeRes.resume_dispatched) {
+      console.log(`  ↻ Dispatched Phase-1B-only self-resume (${resumeRes.resume_count}/${resumeRes.max_resumes}, remaining=${resumeRes.remaining_due}).`);
+    } else if (resumeRes.capped) {
+      console.warn(`  [!] Daily Pulse self-resume cap reached (${resumeRes.resume_count}/${resumeRes.max_resumes}, remaining=${resumeRes.remaining_due}).`);
+    }
+  } catch (resumeErr) {
+    if (isFatalPgSqlError(resumeErr)) throw resumeErr;
+    console.warn('[!] Daily Pulse self-resume evaluation warning:', resumeErr?.message || String(resumeErr));
+  }
+  await writeGitHubOutput('resume_dispatched', resumeRes.resume_dispatched ? 'true' : 'false', env.GITHUB_OUTPUT || null);
+  await writeGitHubOutput('remaining_due', String(resumeRes.remaining_due || 0), env.GITHUB_OUTPUT || null);
+
+  if (isGlobalSweep && !resumeRes.resume_dispatched) {
     await runTelemetryRetentionPruner(sql);
   }
   if (intakeBatchId) {
@@ -106,5 +167,12 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   }
 
   appendStepSummary(outcome.mdReport, stepSummaryPath);
-  return { mode, skipped: false, linked_serp_creators: linkedSerpCreators };
+  return {
+    mode,
+    skipped: false,
+    linked_serp_creators: linkedSerpCreators,
+    folder_summary_refreshed: folderSummaryRefreshed,
+    resume_dispatched: Boolean(resumeRes.resume_dispatched),
+    resume: resumeRes
+  };
 }

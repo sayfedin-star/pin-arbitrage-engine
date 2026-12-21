@@ -55,6 +55,7 @@ export async function runSingleAccountSwarm(
   } = {},
   {
     signal = null,
+    deadlineMs = null,
     syncCompetitorProfileFn = syncCompetitorProfile,
     syncCompetitorBoardsFn = syncCompetitorBoards,
     syncCompetitorPinsFn = syncCompetitorPins,
@@ -272,7 +273,7 @@ export async function runSingleAccountSwarm(
 
       const boardSem = new Semaphore(4);
       const boardSettled = await Promise.allSettled(myBoards.map((b) => boardSem.run(async () => {
-        if (signal?.aborted) return;
+        if (signal?.aborted || (deadlineMs && Date.now() >= deadlineMs)) return;
         try {
           await syncCompetitorBoardPinsFn(targetSql, targetId, targetAccount, b, {
             mode: 'discovery',
@@ -311,7 +312,7 @@ export async function runSingleAccountSwarm(
     }
   }
 
-  if (signal?.aborted) return;
+  if (signal?.aborted || (deadlineMs && Date.now() >= deadlineMs)) return;
 
   if (hasTargetBoards && (!matchedBoardIds || matchedBoardIds.length === 0)) {
     console.log(`[Phase 2] Worker #${workerIndex + 1}/${workerTotal}: 0 boards matched target_boards (${ciRedact ? `${targetBoardTokens.length} board(s)` : targetBoardTokens.join(', ')}); skipping Phase 2.`);
@@ -362,7 +363,7 @@ export async function runSingleAccountSwarm(
     });
     const sem = new Semaphore(8);
     await Promise.allSettled(myCatalogSlice.map((p) => sem.run(async () => {
-      if (signal?.aborted) return;
+      if (signal?.aborted || (deadlineMs && Date.now() >= deadlineMs)) return;
       const res = await processCreatorCatalogPin(
         p,
         {

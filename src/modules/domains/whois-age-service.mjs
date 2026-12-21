@@ -9,10 +9,15 @@
  */
 
 import { sleep } from '../../core/pinterest/index.mjs';
+import { Semaphore } from '../../utils.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
-import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligence-domain.mjs';
+import {
+  normalizeExternalDomain,
+  PINTEREST_INTERNAL_DOMAIN_SQL_REGEX
+} from '../../domain/pin-intelligence-domain.mjs';
 import { sqlFrag, execComposedSql } from '../../lib/sql-fragments.mjs';
 import {
   buildWorkspaceExternalDomainsCteSql,
@@ -22,6 +27,10 @@ import {
 } from './enrichment-scope-sql.mjs';
 import { escapeSqlLike } from './whois-transport.mjs';
 import { fetchAndCacheDomainAge } from './whois-resolver.mjs';
+import {
+  loadDomainFactsWhoisBatchSql,
+  upsertDomainFactsWhoisBatchSql
+} from './whois-batch-upsert.mjs';
 
 export {
   escapeSqlLike,
@@ -140,21 +149,63 @@ export async function getDatabaseEnrichmentStats(sql, { workspaceId = null, thro
   }
 }
 
+async function runBatchedWhoisDomainList(sql, domainList, {
+  workspaceId = null,
+  forceRefresh = false,
+  concurrency = 4,
+  signal = null,
+  fetchAgeFn = fetchAndCacheDomainAge,
+  onExternalError = null
+} = {}) {
+  const cleanList = [...new Set((Array.isArray(domainList) ? domainList : []).map((d) => normalizeExternalDomain(d)).filter(Boolean))];
+  if (cleanList.length === 0) return [];
+  const useBatchedDb = fetchAgeFn === fetchAndCacheDomainAge;
+  const existingByDomain = useBatchedDb ? await loadDomainFactsWhoisBatchSql(sql, cleanList) : new Map();
+  const conc = Math.max(1, Math.min(5, Number(concurrency) || 4));
+  const sem = new Semaphore(conc);
+  const outcomes = await Promise.all(cleanList.map((dom) => sem.run(async () => {
+    if (signal?.aborted) return null;
+    try {
+      return await fetchAgeFn(sql, dom, {
+        forceRefresh,
+        throwOnDbError: true,
+        workspaceId,
+        preverifiedEligible: true,
+        ...(useBatchedDb ? { deferPersist: true, existingRow: existingByDomain.get(dom) ?? null } : {})
+      });
+    } catch (err) {
+      if (err?.isDbError || isFatalPgSqlError(err)) throw err;
+      if (typeof onExternalError === 'function') return onExternalError(dom, err);
+      console.warn(`[whois-age-service] External lookup error for ${redactDomain(dom)}:`, redactSecrets(redactText(err?.message || String(err), { domains: [dom] })));
+      return { domain: dom, lookup_status: 'failed', age_years: null };
+    }
+  })));
+  const validOutcomes = outcomes.filter(Boolean);
+  if (useBatchedDb) {
+    const toPersist = validOutcomes.filter((r) => r && r._persistRow && !r.cached).map((r) => r._persistRow);
+    if (toPersist.length > 0) {
+      await upsertDomainFactsWhoisBatchSql(sql, toPersist, { forceRefresh });
+    }
+  }
+  return validOutcomes;
+}
+
 /**
  * Enriches the next priority batch of unchecked domains (workspace-scoped when `workspaceId` is passed):
  * Selects domains ordered by visibility_score DESC and total_saves DESC,
- * resolves them using the multi-tier engine and persists into shared `domain_facts (domain)`.
+ * resolves them using the multi-tier engine and persists via batched `domain_facts` SELECT/UPSERT.
  */
 async function enrichNextUncheckedBatch(sql, {
   workspaceId = null,
   folderId = null,
-  batchSize = 20,
-  concurrency = 3,
+  batchSize = 25,
+  concurrency = 4,
   forceRefresh = false,
   workerIndex = 0,
   workerTotal = 1,
   excludeDomains = [],
   skipStats = false,
+  signal = null,
   fetchAgeFn = fetchAndCacheDomainAge
 } = {}) {
   const stalenessWhereFrag = buildWhoisDueWhereFrag({ forceRefresh, workerIndex, workerTotal });
@@ -162,14 +213,17 @@ async function enrichNextUncheckedBatch(sql, {
     workspaceId,
     folderId,
     batchSize,
-    defaultBatchSize: 20,
+    defaultBatchSize: 25,
     concurrency,
-    defaultConcurrency: 3,
+    defaultConcurrency: 4,
     maxConcurrency: 5,
     excludeDomains,
     skipStats,
     stalenessWhereFrag,
     enrichOne: (db, dom) => fetchAgeFn(db, dom, { forceRefresh, throwOnDbError: true, workspaceId }),
+    processDomainList: (db, list, { concurrency: conc, onExternalError }) => runBatchedWhoisDomainList(db, list, {
+      workspaceId, forceRefresh, concurrency: conc, signal, fetchAgeFn, onExternalError
+    }),
     getStats: getDatabaseEnrichmentStats,
     onExternalError: (dom, err) => {
       console.warn(`[whois-age-service] External lookup error for ${redactDomain(dom)}:`, redactSecrets(redactText(err?.message || String(err), { domains: [dom] })));
@@ -220,6 +274,8 @@ export async function runWhoisEnrichBatchLoop(sql, {
   batchSize = 25,
   concurrency = 4,
   maxTotal = Infinity,
+  candidateDomains = null,
+  deadlineMs = null,
   skipStats = false,
   signal = null,
   sleepFn = sleep,
@@ -230,6 +286,7 @@ export async function runWhoisEnrichBatchLoop(sql, {
   fetchAgeFn = fetchAndCacheDomainAge
 } = {}) {
   let startStats = null;
+  const hasManifestList = Array.isArray(candidateDomains);
   if (!skipStats) {
     startStats = await getStatsFn(sql, { workspaceId, throwOnError: true });
     if (startStats?.error) {
@@ -237,12 +294,12 @@ export async function runWhoisEnrichBatchLoop(sql, {
     }
     if (typeof onStartStats === 'function') onStartStats(startStats);
 
-    if (!forceRefresh && Number(startStats?.unchecked_domains || 0) === 0 && !folderId) {
+    if (!hasManifestList && !forceRefresh && Number(startStats?.unchecked_domains || 0) === 0 && !folderId) {
       const hasDue = typeof sql === 'function'
         ? await hasWhoisDueDomains(sql, { workspaceId, folderId, forceRefresh, workerIndex, workerTotal })
         : Number(startStats?.failed_domains || 0) > 0;
       if (!hasDue) {
-        return { processed: 0, resolved: 0, failed: 0, startStats, finalStats: startStats };
+        return { processed: 0, resolved: 0, failed: 0, softWallClockHit: false, startStats, finalStats: startStats };
       }
     }
   }
@@ -250,88 +307,97 @@ export async function runWhoisEnrichBatchLoop(sql, {
   let totalProcessed = 0;
   let totalResolved = 0;
   let totalFailed = 0;
+  let softWallClockHit = false;
   let lastStats = startStats;
   const seenDomains = new Set();
+  const effBatch = Math.max(1, Math.min(50, Math.trunc(Number(batchSize) || 25)));
 
-  while (!signal?.aborted && totalProcessed < maxTotal) {
-    const remaining = Number.isFinite(maxTotal) ? Math.max(1, maxTotal - totalProcessed) : batchSize;
-    const effectiveBatchSize = Math.min(batchSize, remaining);
-    const batchRes = await enrichBatchFn(sql, {
-      workspaceId,
-      folderId,
-      forceRefresh,
-      workerIndex,
-      workerTotal,
-      batchSize: effectiveBatchSize,
-      concurrency,
-      excludeDomains: Array.from(seenDomains),
-      skipStats,
-      fetchAgeFn
-    });
-    const rawCandidateCount = Number(
-      batchRes?.raw_candidate_count !== undefined
-        ? batchRes.raw_candidate_count
-        : (batchRes?.batch_size || 0)
-    );
-    if (!batchRes || rawCandidateCount === 0) {
-      break;
-    }
-
-    const prevSeenSize = seenDomains.size;
-    for (const rawDom of (Array.isArray(batchRes.raw_candidates) ? batchRes.raw_candidates : [])) {
-      const cleanRaw = String(rawDom || '').trim().toLowerCase();
-      if (cleanRaw) seenDomains.add(cleanRaw);
-    }
-    for (const r of (Array.isArray(batchRes.results) ? batchRes.results : [])) {
-      if (r?.domain) seenDomains.add(String(r.domain).trim().toLowerCase());
-    }
-    totalProcessed += Number(batchRes.enriched || 0);
-    totalResolved += Number(batchRes.resolved || 0);
-    totalFailed += Number(batchRes.failed || 0);
-
-    let currentStats = batchRes.stats || null;
-    if (!skipStats && !currentStats) {
-      currentStats = await getStatsFn(sql, { workspaceId, throwOnError: true });
-    }
-    if (currentStats?.error) {
-      throw new Error(currentStats.error);
-    }
-    lastStats = currentStats;
-
-    if (typeof onProgress === 'function') {
-      onProgress({
-        processed: totalProcessed,
-        resolved: totalResolved,
-        failed: totalFailed,
-        stats: currentStats
+  if (hasManifestList) {
+    const queue = Number.isFinite(maxTotal) ? candidateDomains.slice(0, Math.max(0, Math.floor(maxTotal))) : candidateDomains;
+    for (let i = 0; i < queue.length && !signal?.aborted; i += effBatch) {
+      if (deadlineMs && Date.now() >= deadlineMs) { softWallClockHit = true; break; }
+      const outcomes = await runBatchedWhoisDomainList(sql, queue.slice(i, i + effBatch), {
+        workspaceId, forceRefresh, concurrency, signal, fetchAgeFn
       });
+      totalProcessed += outcomes.length;
+      totalResolved += outcomes.filter((r) => r.lookup_status === 'resolved').length;
+      totalFailed += outcomes.filter((r) => r.lookup_status === 'failed').length;
+      if (typeof onProgress === 'function') {
+        onProgress({ processed: totalProcessed, resolved: totalResolved, failed: totalFailed, stats: lastStats });
+      }
+      if (i + effBatch < queue.length && !signal?.aborted && typeof sleepFn === 'function') {
+        await sleepFn(200);
+      }
     }
+  } else {
+    while (!signal?.aborted && totalProcessed < maxTotal) {
+      if (deadlineMs && Date.now() >= deadlineMs) { softWallClockHit = true; break; }
+      const remaining = Number.isFinite(maxTotal) ? Math.max(1, maxTotal - totalProcessed) : effBatch;
+      const effectiveBatchSize = Math.min(effBatch, remaining);
+      const batchRes = await enrichBatchFn(sql, {
+        workspaceId,
+        folderId,
+        forceRefresh,
+        workerIndex,
+        workerTotal,
+        batchSize: effectiveBatchSize,
+        concurrency,
+        excludeDomains: Array.from(seenDomains),
+        skipStats,
+        signal,
+        fetchAgeFn
+      });
+      const rawCandidateCount = Number(
+        batchRes?.raw_candidate_count !== undefined
+          ? batchRes.raw_candidate_count
+          : (batchRes?.batch_size || 0)
+      );
+      if (!batchRes || rawCandidateCount === 0) break;
 
-    if (
-      rawCandidateCount < effectiveBatchSize
-      || (Number(batchRes.enriched || 0) === 0 && seenDomains.size === prevSeenSize)
-      || signal?.aborted
-    ) {
-      break;
-    }
+      const prevSeenSize = seenDomains.size;
+      for (const rawDom of (Array.isArray(batchRes.raw_candidates) ? batchRes.raw_candidates : [])) {
+        const cleanRaw = String(rawDom || '').trim().toLowerCase();
+        if (cleanRaw) seenDomains.add(cleanRaw);
+      }
+      for (const r of (Array.isArray(batchRes.results) ? batchRes.results : [])) {
+        if (r?.domain) seenDomains.add(String(r.domain).trim().toLowerCase());
+      }
+      totalProcessed += Number(batchRes.enriched || 0);
+      totalResolved += Number(batchRes.resolved || 0);
+      totalFailed += Number(batchRes.failed || 0);
 
-    if (typeof sleepFn === 'function') {
-      await sleepFn(400);
+      let currentStats = batchRes.stats || null;
+      if (!skipStats && !currentStats) {
+        currentStats = await getStatsFn(sql, { workspaceId, throwOnError: true });
+      }
+      if (currentStats?.error) throw new Error(currentStats.error);
+      lastStats = currentStats;
+
+      if (typeof onProgress === 'function') {
+        onProgress({ processed: totalProcessed, resolved: totalResolved, failed: totalFailed, stats: currentStats });
+      }
+      if (
+        rawCandidateCount < effectiveBatchSize
+        || (Number(batchRes.enriched || 0) === 0 && seenDomains.size === prevSeenSize)
+        || signal?.aborted
+      ) {
+        break;
+      }
+      if (typeof sleepFn === 'function') await sleepFn(400);
     }
   }
 
   let finalStats = lastStats;
   if (!skipStats) {
     finalStats = await getStatsFn(sql, { workspaceId, throwOnError: true });
-    if (finalStats?.error) {
-      throw new Error(finalStats.error);
-    }
+    if (finalStats?.error) throw new Error(finalStats.error);
   }
 
   return {
     processed: totalProcessed,
     resolved: totalResolved,
     failed: totalFailed,
+    softWallClockHit,
     startStats,
     finalStats: finalStats || lastStats
   };

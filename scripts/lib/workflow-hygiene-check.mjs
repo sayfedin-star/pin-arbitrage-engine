@@ -3,9 +3,9 @@
  *
  * Automated CI / Static Hygiene Lock (`<= 418 NL`, split alongside `workflow-hygiene-rules.mjs`):
  *   - Enforces 8 GitHub workflows, Node 24 `.github/actions/setup-db-bridge/action.yml`,
- *     22 DB-connected jobs invoking setup-db-bridge, 0 hardcoded machine IDs, 0 secret leaks,
+ *     23 DB-connected jobs invoking setup-db-bridge, 0 hardcoded machine IDs, 0 secret leaks,
  *     multi-line YAML block/folded scalar anti-bypass checks (`R2-GT-P1-06`), Stage 0/1/consolidation
- *     timeouts, manual-only Newborn & Related workflows, and 1..20 shard parallelism.
+ *     timeouts, manual-only Newborn & Related workflows, PG_POOL_MAX=2, and 1..20 shard parallelism.
  */
 
 import fs from 'node:fs';
@@ -197,16 +197,33 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
   }
   if (fileName === 'keyword-intelligence-velocity.yml') {
     const consJob = (jobs.get('consolidate') || []).join('\n');
+    const p1aJob = (jobs.get('phase1a-serp') || []).join('\n');
+    const p1bJob = (jobs.get('phase1b-velocity') || []).join('\n');
     if (!consJob.includes('/api/newborn/scheduled-rehunt/trigger')) errors.push('keyword-intelligence-velocity.yml [job:consolidate]: missing server-authenticated due Newborn re-hunt trigger.');
     if (!consJob.includes('/api/watchlist/pins/scheduled-related/trigger')) errors.push('keyword-intelligence-velocity.yml [job:consolidate]: missing server-authenticated Watchlist Pins related trigger.');
     if (!/needs\.dispatch\.outputs\.task_count != '0' \|\| inputs\.intake_batch_id != ''/.test(consJob)) {
       errors.push('keyword-intelligence-velocity.yml [job:consolidate]: must run Step 6 fan-out when inputs.intake_batch_id != "" even if task_count == 0.');
+    }
+    if (strictHardening) {
+      const p1aTm = Number(p1aJob.match(/^\s*timeout-minutes:\s*(\d+)\s*(?:#.*)?$/m)?.[1] || 0);
+      const p1bTm = Number(p1bJob.match(/^\s*timeout-minutes:\s*(\d+)\s*(?:#.*)?$/m)?.[1] || 0);
+      if (p1aTm < 60) errors.push(`keyword-intelligence-velocity.yml [job:phase1a-serp]: timeout-minutes must be >= 60 (got ${p1aTm || 'unset'}).`);
+      if (p1bTm < 90) errors.push(`keyword-intelligence-velocity.yml [job:phase1b-velocity]: timeout-minutes must be >= 90 (got ${p1bTm || 'unset'}).`);
+      if (!/^\s*needs:\s*\[[^\]]*\bphase1a-serp\b[^\]]*\]/m.test(p1bJob)) {
+        errors.push('keyword-intelligence-velocity.yml [job:phase1b-velocity]: must declare needs including phase1a-serp.');
+      }
+      if (!consJob.includes("steps.consolidate.outputs.resume_dispatched != 'true'")) {
+        errors.push('keyword-intelligence-velocity.yml [job:consolidate]: Steps 8 & 9 must gate on steps.consolidate.outputs.resume_dispatched != \'true\'.');
+      }
     }
   }
   if (strictHardening && fileName === 'crawler-pipeline.yml') {
     const fleetJob = (jobs.get('crawl-fleet') || []).join('\n');
     if (!/^\s*COMPACT_MATRIX:\s*\$\{\{\s*matrix\.compact_matrix\b/m.test(fleetJob)) {
       errors.push('crawler-pipeline.yml [job:crawl-fleet]: missing COMPACT_MATRIX env wiring (P0-3).');
+    }
+    if (/^concurrency:[\s\S]*?github\.run_id/m.test(text.slice(0, Math.max(0, text.indexOf('\njobs:'))))) {
+      errors.push('crawler-pipeline.yml: concurrency.group must not embed github.run_id.');
     }
   }
   if (strictHardening && fileName === 'related-pins-crawler.yml') {
@@ -261,21 +278,30 @@ function validateWorkflowHygieneSpecs({ workflows = {}, actionYml = '', setupPae
 
 function validateFleetParallelismSpecs({ workflows = {}, actionYml = '' } = {}) {
   const errors = [];
-  for (const [wfName, jobName] of [
-    ['domain-intelligence.yml', 'enrich-domains'],
-    ['creator-profile-metrics.yml', 'sync-metrics'],
-    ['taxonomy-harvester.yml', 'harvest-shard']
+  for (const wfName of [
+    'crawler-pipeline.yml',
+    'creator-profile-metrics.yml',
+    'domain-intelligence.yml',
+    'keyword-intelligence-velocity.yml',
+    'newborn-hunter.yml',
+    'related-pins-crawler.yml',
+    'taxonomy-harvester.yml'
   ]) {
+    if (!Object.prototype.hasOwnProperty.call(workflows, wfName)) continue;
     const yamlText = String(workflows[wfName] || '');
-    const jobText = (splitWorkflowJobs(yamlText).get(jobName) || []).join('\n');
-    if (!/^\s*max-parallel:\s*20\s*(?:#.*)?$/m.test(jobText)) errors.push(`${wfName} [job:${jobName}]: expected max-parallel: 20 for full 1..20 shard fleet parallelism.`);
-    if (!/^\s*PG_POOL_MAX:\s*['"]?[1-3]['"]?\s*(?:#.*)?$/m.test(yamlText)) errors.push(`${wfName}: expected PG_POOL_MAX in 1..3 so 20 parallel runners stay well within PG16 250-connection ceiling.`);
+    if (!/^\s*PG_POOL_MAX:\s*['"]?2['"]?\s*(?:#.*)?$/m.test(yamlText)) {
+      errors.push(`${wfName}: expected PG_POOL_MAX: '2' so 20 parallel runners stay <= 40 sockets.`);
+    }
     const inputCount = countWorkflowDispatchInputs(yamlText);
     if (inputCount > 10) errors.push(`${wfName}: declares ${inputCount} workflow_dispatch inputs (max 10).`);
   }
   for (const [wfName, jobName] of [
+    ['domain-intelligence.yml', 'enrich-domains'],
+    ['creator-profile-metrics.yml', 'sync-metrics'],
+    ['taxonomy-harvester.yml', 'harvest-shard'],
     ['crawler-pipeline.yml', 'crawl-fleet'],
-    ['keyword-intelligence-velocity.yml', 'crawl-fleet'],
+    ['keyword-intelligence-velocity.yml', 'phase1a-serp'],
+    ['keyword-intelligence-velocity.yml', 'phase1b-velocity'],
     ['newborn-hunter.yml', 'hunter-fleet'],
     ['related-pins-crawler.yml', 'crawl-seeds'],
     ['related-pins-crawler.yml', 'enrich-candidates']
