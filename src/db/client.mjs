@@ -6,7 +6,12 @@
 import postgres from 'postgres';
 import { sanitizeForJsonb } from '../utils.mjs';
 import { buildPostgresClientOptions } from './client-config.mjs';
-import { isTransientPgConnectionError, isStatementTimeoutError, withDbRetry } from './retry.mjs';
+import {
+  isTransientPgConnectionError,
+  isStatementTimeoutError,
+  isRetryablePgLockError,
+  withDbRetry
+} from './retry.mjs';
 import {
   CLIENT_POOL_METRICS,
   getGlobalQueryMetrics,
@@ -16,6 +21,7 @@ import {
 export {
   isTransientPgConnectionError,
   isStatementTimeoutError,
+  isRetryablePgLockError,
   withDbRetry
 };
 
@@ -196,6 +202,36 @@ export async function runInTx(sql, fn) {
     return await sql.begin(async (tx) => fn(tx));
   }
   return await fn(sql);
+}
+
+/**
+ * Executes `fn(tx)` inside a retryable PostgreSQL transaction using `sql?.noRetry || sql`
+ * with full-jitter exponential backoff on server-aborted lock/deadlock/serialization SQLSTATEs
+ * (`40P01`, `55P03`, `40001`) and pre-callback transient connection drops (`53300`/`08*`).
+ * Degrades cleanly on active `tx` handles (`.savepoint` without `.begin`) and bare unit-test mocks.
+ *
+ * @template T
+ * @param {Function} sql
+ * @param {(tx: Function) => Promise<T>} fn
+ * @param {object} [options]
+ * @returns {Promise<T>}
+ */
+export async function runInRetryableTx(sql, fn, options = {}) {
+  if (typeof fn !== 'function') {
+    throw new TypeError('runInRetryableTx requires a callback function');
+  }
+  const txSql = sql?.noRetry || sql;
+  if (txSql && typeof txSql.begin !== 'function' && typeof txSql.savepoint === 'function') {
+    return await fn(txSql);
+  }
+  return await withDbRetry(() => runInTx(txSql, fn), {
+    maxRetries: 4,
+    baseDelayMs: 120,
+    maxDelayMs: 2500,
+    retryOnLockConflict: true,
+    fullJitter: true,
+    ...options
+  });
 }
 
 /**

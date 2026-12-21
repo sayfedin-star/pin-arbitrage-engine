@@ -115,6 +115,8 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     const velocityKeywordIds = (manifest?.velocityKeywordIds?.length ? manifest.velocityKeywordIds : outcome.keywordIds) || [];
     resumeRes = await evaluateAndDispatchDailyPulseResume(sql, {
       env,
+      manifestKey,
+      softWallClockHit: Boolean(manifest?.softWallClockHit),
       workspaceId: effectiveWid,
       folderId: effectiveFid,
       targetKeyword: isWildcard ? '' : targetKeyword,
@@ -125,6 +127,8 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
       console.log(`  ↻ Dispatched Phase-1B-only self-resume (${resumeRes.resume_count}/${resumeRes.max_resumes}, remaining=${resumeRes.remaining_due}).`);
     } else if (resumeRes.capped) {
       console.warn(`  [!] Daily Pulse self-resume cap reached (${resumeRes.resume_count}/${resumeRes.max_resumes}, remaining=${resumeRes.remaining_due}).`);
+    } else if (resumeRes.reason === 'no_progress') {
+      console.warn(`  [!] Daily Pulse self-resume halted (no progress: remaining=${resumeRes.remaining_due}, prev=${resumeRes.prev_remaining_due}).`);
     }
   } catch (resumeErr) {
     if (isFatalPgSqlError(resumeErr)) throw resumeErr;

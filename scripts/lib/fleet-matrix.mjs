@@ -74,14 +74,6 @@ export function isWildcardTarget(raw) {
   return !clean || clean === 'all' || clean === 'cron' || clean === '*';
 }
 
-export function resolveFleetRunToken(env = process.env) {
-  return String(
-    env?.CRAWL_RUN_ID ||
-    (env?.GITHUB_RUN_ID ? `${env.GITHUB_RUN_ID}_${env.GITHUB_RUN_ATTEMPT || '1'}` : null) ||
-    `bucket_${Math.floor(Date.now() / 600000)}`
-  );
-}
-
 export function formatLocaleNumber(num) {
   const val = Number(num);
   return Number.isFinite(val) ? val.toLocaleString() : '0';

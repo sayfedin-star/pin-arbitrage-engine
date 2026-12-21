@@ -21,6 +21,7 @@ import {
   parseRetryAfterSeconds, resolveEffectiveZoneForUrl, normalizeHeadersToPlainObject,
   mergeHeadersCaseInsensitive, enforceCookieZoneHeaders
 } from './client-transport.mjs';
+import { sanitizeOutgoingHeaders } from './header-encoding.mjs';
 
 const INITIAL_GLOBAL_FETCH = globalThis.fetch;
 
@@ -111,6 +112,30 @@ function buildTimeoutControl(effectiveTimeoutMs, callerSignal) {
   };
 }
 
+const LOCAL_CLIENT_TYPE_ERROR_RE = /ByteString|Invalid URL|invalid header|Header name|Failed to parse URL|ERR_INVALID_URL|not a valid HTTP method|cannot have body/i;
+const NETWORK_CAUSE_CODE_RE = /^(?:E[A-Z0-9_]+|UND_ERR_|ERR_TLS_|ERR_SSL_|HPE_)/i;
+
+/**
+ * Returns true strictly for local client-side `TypeError`s (invalid URL, WebIDL `ByteString`,
+ * malformed header/RequestInit) and strictly false for actual network `TypeError('fetch failed')`
+ * or socket/DNS/TLS failures so host circuit breakers are never poisoned by local request bugs.
+ */
+export function isLocalClientRequestTypeError(err) {
+  if (!err || (!(err instanceof TypeError) && err?.name !== 'TypeError')) return false;
+  if (err?.code === 'ERR_INVALID_URL') return true;
+  const msg = String(err?.message || '');
+  if (/^fetch failed\b/i.test(msg)) return false;
+  const cause = err?.cause;
+  if (cause) {
+    if (cause?.code === 'ERR_INVALID_URL') return true;
+    const causeCode = String(cause?.code || '').trim();
+    if (causeCode && NETWORK_CAUSE_CODE_RE.test(causeCode)) return false;
+    if (!(cause instanceof TypeError) && cause?.name !== 'TypeError') return false;
+    return LOCAL_CLIENT_TYPE_ERROR_RE.test(msg) || LOCAL_CLIENT_TYPE_ERROR_RE.test(String(cause?.message || ''));
+  }
+  return LOCAL_CLIENT_TYPE_ERROR_RE.test(msg);
+}
+
 function isDispatcherMismatchError(err) {
   return Boolean(
     err?.name === 'InvalidArgumentError' || err?.code === 'UND_ERR_INVALID_ARG' ||
@@ -133,7 +158,7 @@ export async function pinterestFetch(url, options = {}) {
   const effectiveTimeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? Math.min(60000, Math.max(500, Math.round(parsedTimeout))) : 15000;
   if (callerSignal?.aborted) throw callerSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
 
-  const outgoingHeaders = enforceCookieZoneHeaders(mergeHeadersCaseInsensitive({}, normalizeHeadersToPlainObject(incomingHeaders)), { zone: effectiveZone, cookie, url, method: restInit.method });
+  const outgoingHeaders = sanitizeOutgoingHeaders(enforceCookieZoneHeaders(mergeHeadersCaseInsensitive({}, normalizeHeadersToPlainObject(incomingHeaders)), { zone: effectiveZone, cookie, url, method: restInit.method }));
   const hasAuthCookieHeader = Boolean(effectiveZone === 'AUTH_COOKIE' && Object.keys(outgoingHeaders).some((k) => k.toLowerCase() === 'cookie' && String(outgoingHeaders[k] || '').trim().length > 0));
   const resolvedBreaker = circuitBreaker === undefined ? resolvePinterestCircuitBreaker(url, { isAuth: hasAuthCookieHeader }) : circuitBreaker;
   const activeBreaker = (!skipCircuitBreaker && resolvedBreaker) ? resolvedBreaker : null;
@@ -177,14 +202,18 @@ export async function pinterestFetch(url, options = {}) {
       try {
         return runWithResponse(await fetchFn(url, fetchOpts));
       } catch (err) {
-        if (callerSignal?.aborted) { probeSettled = true; activeBreaker?.releaseProbe?.(); throw err; }
+        if (callerSignal?.aborted || isLocalClientRequestTypeError(err)) {
+          probeSettled = true;
+          activeBreaker?.releaseProbe?.();
+          throw err;
+        }
         if (effectiveDispatcher && isDispatcherMismatchError(err)) {
           if (rawDispatcher === globalDefaultDispatcher) globalDefaultDispatcher = null;
           try {
             return runWithResponse(await globalThis.fetch(url, { ...restInit, headers: outgoingHeaders, signal }));
           } catch (retryErr) {
             probeSettled = true;
-            if (callerSignal?.aborted) activeBreaker?.releaseProbe?.();
+            if (callerSignal?.aborted || isLocalClientRequestTypeError(retryErr)) activeBreaker?.releaseProbe?.();
             else { if (isTimeoutError(retryErr)) aimdController?.recordFailure?.(aimdLane, 'TIMEOUT'); activeBreaker?.recordFailure?.(null, retryErr); }
             throw retryErr;
           }

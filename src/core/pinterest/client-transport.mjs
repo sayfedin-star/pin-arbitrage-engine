@@ -8,6 +8,11 @@
 
 import crypto from 'node:crypto';
 import { normalizePinterestCookie } from '../../utils.mjs';
+import {
+  encodeHeaderPath,
+  sanitizeHeaderByteString,
+  sanitizeOutgoingHeaders
+} from './header-encoding.mjs';
 
 const PINTEREST_ORIGIN = 'https://www.pinterest.com';
 const TRENDS_ORIGIN = 'https://trends.pinterest.com';
@@ -272,21 +277,26 @@ export function getStandardPinterestHeaders({
     'priority': 'u=0, i'
   };
 
-  if (referer && typeof referer === 'string') headers['Referer'] = referer;
+  if (referer && typeof referer === 'string') {
+    const safeReferer = sanitizeHeaderByteString(referer, 'referer');
+    if (safeReferer) headers['Referer'] = safeReferer;
+  }
   if (extra) mergeHeadersCaseInsensitive(headers, extra);
   if (extraHeaders) mergeHeadersCaseInsensitive(headers, extraHeaders);
-  return enforceCookieZoneHeaders(headers, { zone, cookie, url, method });
+  return sanitizeOutgoingHeaders(enforceCookieZoneHeaders(headers, { zone, cookie, url, method }));
 }
 
 export function getPinterestXhrHeaders(username = '', activeCookie = '', options = {}) {
   const cleanUser = String(username || '').replace(/^@/, '').trim();
-  const src = options.sourceUrl || (cleanUser ? `/${cleanUser}/_created/` : '/');
+  const rawSrc = String(options.sourceUrl || (cleanUser ? `/${cleanUser}/_created/` : '/')).trim() || '/';
+  const isFullSrc = /^https?:\/\//i.test(rawSrc);
+  const src = encodeHeaderPath(isFullSrc || rawSrc.startsWith('/') ? rawSrc : `/${rawSrc}`) || '/';
   const handler = options.handler || (cleanUser ? `www/${cleanUser}/_created.js` : 'www/index.js');
 
   return getStandardPinterestHeaders({
     cookie: activeCookie,
     zone: options.zone || 'ZERO_COOKIE',
-    referer: `${PINTEREST_ORIGIN}${src}`,
+    referer: isFullSrc ? src : `${PINTEREST_ORIGIN}${src}`,
     extraHeaders: {
       'X-Pinterest-AppState': 'active',
       'X-Pinterest-PWS-Handler': handler,
@@ -297,9 +307,12 @@ export function getPinterestXhrHeaders(username = '', activeCookie = '', options
 }
 
 export function buildBaseXhrHeaders({ sourceUrl = '/', handler = 'www/index.js', referer = null, extraHeaders = {} } = {}) {
-  const cleanSource = sourceUrl.startsWith('/') ? sourceUrl : `/${sourceUrl}`;
+  const rawSource = String(sourceUrl || '/').trim() || '/';
+  const isFullSource = /^https?:\/\//i.test(rawSource);
+  const cleanSource = encodeHeaderPath(isFullSource || rawSource.startsWith('/') ? rawSource : `/${rawSource}`) || '/';
+  const cleanReferer = referer ? encodeHeaderPath(referer) : (isFullSource ? cleanSource : `${PINTEREST_ORIGIN}${cleanSource}`);
   const normalizedExtra = normalizeHeadersToPlainObject(extraHeaders, { skipNullValues: true, stringifyPlainValues: true });
-  return {
+  return sanitizeOutgoingHeaders({
     'User-Agent': CANONICAL_FINGERPRINT.USER_AGENT,
     'X-App-Version': CANONICAL_FINGERPRINT.APP_VERSION,
     'Accept': 'application/json, text/javascript, */*, q=0.01',
@@ -308,7 +321,7 @@ export function buildBaseXhrHeaders({ sourceUrl = '/', handler = 'www/index.js',
     'X-Pinterest-AppState': 'active',
     'X-Pinterest-PWS-Handler': handler,
     'X-Pinterest-Source-Url': cleanSource,
-    'Referer': referer || `${PINTEREST_ORIGIN}${cleanSource}`,
+    'Referer': cleanReferer,
     'Sec-Ch-Ua': `"Google Chrome";v="${CANONICAL_FINGERPRINT.CHROME_MAJOR}", "Chromium";v="${CANONICAL_FINGERPRINT.CHROME_MAJOR}", "Not_A Brand";v="24"`,
     'Sec-Ch-Ua-Mobile': '?0',
     'Sec-Ch-Ua-Platform': '"Windows"',
@@ -317,7 +330,7 @@ export function buildBaseXhrHeaders({ sourceUrl = '/', handler = 'www/index.js',
     'Sec-Fetch-Site': 'same-origin',
     'priority': 'u=0, i',
     ...normalizedExtra
-  };
+  });
 }
 
 export function buildZoneARelatedModulesHeaders({ pinId = '', rawCookie = '', extraHeaders = {} } = {}) {

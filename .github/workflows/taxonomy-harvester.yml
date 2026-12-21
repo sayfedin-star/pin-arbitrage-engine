@@ -198,10 +198,10 @@ jobs:
         run: node scripts/taxonomy-harvester.mjs --from-manifest --trigger-source="${TRIGGER_SOURCE}"
 
   # ============================================================================
-  # STAGE 2: Consolidated Domain Back-Sync, True Folder Summary & Cache Notify
+  # STAGE 2: Consolidated Taxonomy Back-Sync, True Folder Summary & Cache Notify
   # ============================================================================
   finalize-and-notify:
-    name: Stage 2 - Finalize Domain Sync & Notify VPS
+    name: Stage 2 - Finalize Taxonomy Sync & Notify VPS
     needs: [plan-fleet, harvest-shard]
     if: always() && !cancelled() && needs.plan-fleet.result == 'success' && needs.plan-fleet.outputs.has_due == 'true' && needs.plan-fleet.outputs.ran_inline != 'true' && needs.plan-fleet.outputs.shard_count != '0'
     runs-on: ubuntu-latest
@@ -231,7 +231,7 @@ jobs:
           api-secret-key: ${{ secrets.API_SECRET_KEY }}
           skip-wakeup: 'true'
 
-      - name: 4. Consolidate Domain Sync, Stamp True Folder Totals & Invalidate VPS Cache
+      - name: 4. Consolidate Taxonomy Sync, Stamp True Folder Totals & Invalidate VPS Cache
         id: finalize
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}

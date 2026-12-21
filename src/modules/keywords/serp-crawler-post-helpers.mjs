@@ -5,9 +5,48 @@
  * transaction runner extracted from `serp-crawler-post.mjs`.
  */
 
+import { runInRetryableTx, withDbRetry } from '../../db/client.mjs';
 import { extractImageSignature } from '../../domain/normalizers.mjs';
 import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
+
+const SNOWFLAKE_PIN_ID_RE = /^[0-9]{10,30}$/;
+
+function resolvePinSigHelper(p) {
+  const raw = String(p?.image_signature || '').trim().toLowerCase();
+  if (IMAGE_SIG_RE.test(raw)) return raw;
+  const sig = extractImageSignature(p, p?.image_url || '') || (p?.raw_item ? extractImageSignature(p.raw_item, p?.image_url || '') : null);
+  return sig && IMAGE_SIG_RE.test(sig) ? sig.toLowerCase() : null;
+}
+
+export function buildPromoPinsPayload({
+  pinsToIngest = [],
+  livePreparedPins = [],
+  liveGuestIngestPins = [],
+  liveResolvedGuestPins = []
+} = {}) {
+  const promoPinsById = new Map();
+  const primarySourcePids = new Set();
+  for (const p of [...pinsToIngest, ...livePreparedPins, ...liveGuestIngestPins]) {
+    const pid = String(p?.pin_id || '').trim();
+    if (!SNOWFLAKE_PIN_ID_RE.test(pid)) continue;
+    primarySourcePids.add(pid);
+    if (promoPinsById.has(pid)) continue;
+    const sig = resolvePinSigHelper(p);
+    if (sig) promoPinsById.set(pid, { ...p, pin_id: pid, image_signature: sig });
+  }
+  for (const gp of liveResolvedGuestPins) {
+    const pid = String(gp?.pin_id || '').trim();
+    if (!SNOWFLAKE_PIN_ID_RE.test(pid) || primarySourcePids.has(pid) || promoPinsById.has(pid)) continue;
+    const sig = resolvePinSigHelper(gp);
+    if (sig) promoPinsById.set(pid, { ...gp, pin_id: pid, image_signature: sig });
+  }
+  return Array.from(promoPinsById.values()).sort((a, b) => a.pin_id.localeCompare(b.pin_id));
+}
+
+export function hasFreshLiveMetrics(pin) {
+  return Boolean(pin?.was_live_scraped || pin?.metadata?.is_deep_hydrated || pin?.is_hydrated);
+}
 
 export function deduplicateAuthSerpPayload(hubSerpPayload = []) {
   const dedupAuthPayload = [];
@@ -143,10 +182,14 @@ export function buildPinsToIngestBatch({
   liveResolvedGuestPins = [],
   immediateMap = new Map(),
   globalSavesMap = new Map(),
+  masterCacheMap = new Map(),
   authPassRan = false,
   guestPassRan = false,
   skipTopEnrich = false
 } = {}) {
+  const isKnownExistingUmp = (pid) => Boolean(
+    immediateMap?.has?.(pid) || globalSavesMap?.has?.(pid) || masterCacheMap?.has?.(pid)
+  );
   const resolvedGuestIdSet = new Set(
     liveResolvedGuestPins.map((gp) => String(gp?.pin_id || '').trim()).filter(Boolean)
   );
@@ -157,8 +200,7 @@ export function buildPinsToIngestBatch({
       if (!pid) continue;
       const neededForGuest = guestPassRan && resolvedGuestIdSet.has(pid);
       if (!authPassRan && !neededForGuest) continue;
-      const isExistingPin = immediateMap.has(pid) || globalSavesMap.has(pid);
-      if (!neededForGuest && skipTopEnrich && isExistingPin && !p.was_live_scraped && !p.metadata?.is_deep_hydrated) continue;
+      if (skipTopEnrich && isKnownExistingUmp(pid) && !hasFreshLiveMetrics(p)) continue;
       pinsToIngestById.set(pid, { ...p, keyword_id: kid, is_displaced: false });
     }
   }
@@ -166,6 +208,7 @@ export function buildPinsToIngestBatch({
     for (const gp of liveGuestIngestPins) {
       const pid = String(gp?.pin_id || '').trim();
       if (!pid || pinsToIngestById.has(pid)) continue;
+      if (skipTopEnrich && isKnownExistingUmp(pid) && !hasFreshLiveMetrics(gp)) continue;
       pinsToIngestById.set(pid, { ...gp, keyword_id: kid, is_displaced: false });
     }
   }
@@ -262,18 +305,45 @@ export function buildNewbornAndCreatorPayloads({ livePreparedPins = [], liveGues
   return { newbornCandidatePool, creatorItems };
 }
 
-export async function executeSerpTxBatch(sql, txBatch) {
-  if (typeof sql.transaction === 'function') {
-    const isLazyRequired = Boolean(sql.__atomicBuilderWrapped || typeof sql.begin === 'function' || (sql.options && sql.options.max !== undefined));
-    const txPayload = isLazyRequired
-      ? txBatch.map((b) => (typeof b === 'function' ? b : () => b))
-      : txBatch.map((b) => (typeof b === 'function' ? b(sql) : b));
-    await sql.transaction(txPayload);
-  } else if (typeof sql.begin === 'function') {
-    await sql.begin(async (tx) => {
-      for (const builder of txBatch) await builder(tx);
-    });
-  } else {
-    for (const builder of txBatch) await builder(sql);
+export async function executeSerpTxBatch(sql, txBatch, retryOptions = {}) {
+  if (!Array.isArray(txBatch) || txBatch.length === 0) return {};
+  const runBuilders = async (db) => {
+    const attemptState = {};
+    for (const builder of txBatch) {
+      await (typeof builder === 'function' ? builder(db, attemptState) : builder);
+    }
+    return attemptState;
+  };
+  if (typeof sql?.begin === 'function') {
+    return await runInRetryableTx(sql, runBuilders, retryOptions);
   }
+  if (typeof sql?.transaction === 'function') {
+    const isLazyRequired = Boolean(sql.__atomicBuilderWrapped || (sql.options && sql.options.max !== undefined));
+    return await withDbRetry(async () => {
+      const attemptState = {};
+      const txPayload = isLazyRequired
+        ? txBatch.map((b) => (typeof b === 'function' ? (tx) => b(tx, attemptState) : () => b))
+        : txBatch.map((b) => (typeof b === 'function' ? b(sql, attemptState) : b));
+      await sql.transaction(txPayload);
+      return attemptState;
+    }, {
+      maxRetries: 4,
+      baseDelayMs: 120,
+      maxDelayMs: 2500,
+      retryOnLockConflict: true,
+      fullJitter: true,
+      ...retryOptions
+    });
+  }
+  if (sql && typeof sql.savepoint === 'function') {
+    return await runBuilders(sql);
+  }
+  return await withDbRetry(() => runBuilders(sql), {
+    maxRetries: 4,
+    baseDelayMs: 120,
+    maxDelayMs: 2500,
+    retryOnLockConflict: true,
+    fullJitter: true,
+    ...retryOptions
+  });
 }

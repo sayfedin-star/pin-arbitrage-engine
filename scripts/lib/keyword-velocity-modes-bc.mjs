@@ -79,7 +79,7 @@ function mergePriorityPins(allPins, extraPins, flagKey) {
 /**
  * Execution Mode C: Folder Cluster Pin-Slice Sharding
  */
-export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
+export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPhase1ASerpBatchFn = runPhase1ASerpBatch }) {
   const {
     fleetPhase = 'all',
     workerIndex, workerTotal, folderIdInput: fid, workspaceIdInput,
@@ -89,7 +89,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
     scopedKeywordIdsInput = [], targetKeywordIdsInput = [],
     runExpansion = false, expansionKeywordIdsInput = [], expansionCountry = 'US',
     scopedKeywordsEnv = false,
-    cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest, softWallClockMs = null
+    cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest, softWallClockMs = null, manifestKey = ''
   } = cfg;
   const runPhase1A = fleetPhase !== 'phase1b';
   const runPhase1B = fleetPhase !== 'phase1a';
@@ -157,8 +157,8 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
   let phase1aTotalFailureC = false;
   if (effectiveSerpHarvest && mySerpKeywordIds.length > 0 && !signal?.aborted) {
     console.log(`[Phase 1A] Runner ${workerIndex + 1}/${workerTotal}: Ingesting assigned ${mySerpKeywordIds.length} keywords in parallel...`);
-    const batchRes = await runPhase1ASerpBatch(sql, mySerpKeywordIds, {
-      concurrency: Math.min(4, Math.max(1, mySerpKeywordIds.length)),
+    const batchRes = await runPhase1ASerpBatchFn(sql, mySerpKeywordIds, {
+      concurrency: Math.min(2, Math.max(1, mySerpKeywordIds.length)),
       cookie,
       explicitMaxSerpPins,
       explicitFolderId: fid,
@@ -311,7 +311,8 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
   const { enrichedList, unifiedDbSynced, cachedCount, fetchedCount, deadCount, skippedSameDayCount, softWallClockHit, remainingCount } = await inspectAndFlushVelocitySlice({
     sql, pins: myPins, context: folderContext,
     sliceLabel: `Folder Slice ${workerIndex + 1}/${workerTotal}`,
-    workspaceId: effectiveFolderWid, logPrefix: '[Mode C]', signal, softWallClockMs
+    workspaceId: effectiveFolderWid, logPrefix: '[Mode C]', signal, softWallClockMs,
+    manifestKey, workerIndex
   });
   console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins (same-day skipped: ${skippedSameDayCount}) | Flushed ${unifiedDbSynced} chunk(s) to Unified PostgreSQL${softWallClockHit ? ` [soft-wall-clock: ${remainingCount} deferred]` : ''}.`);
 

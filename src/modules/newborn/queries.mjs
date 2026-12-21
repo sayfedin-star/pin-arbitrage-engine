@@ -53,7 +53,7 @@ export {
 /**
  * Single-pass Executive Overview for `/api/newborn/overview`.
  */
-export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folderId = null, includeHighlights = false, skipOwnershipCheck = false } = {}) {
+export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folderId = null, includeHighlights = false, skipOwnershipCheck = false, includeCookieEnc = true } = {}) {
   const wid = parseStrictPositiveInt(workspaceId) || 1;
   const fid = parseStrictPositiveInt(folderId);
   if (fid !== null && !skipOwnershipCheck) await assertFolderInWorkspace(sql, fid, wid);
@@ -139,7 +139,7 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
     : Promise.resolve([]);
 
   const [bundle, statsRows, recentRuns, topCandidates, nextSchedRows] = await Promise.all([
-    getWorkspaceSettingsBundle(sql, wid, { includeNewborn: true, includeCookieEnc: true, env }),
+    getWorkspaceSettingsBundle(sql, wid, { includeNewborn: true, includeCookieEnc, env }),
     statsPromise,
     includeHighlights ? fetchRecentRuns() : Promise.resolve([]),
     topCandidatesPromise,
@@ -156,7 +156,8 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
       workspaceId: wid,
       resolvedCookie: bundle.resolvedCookie,
       wsSettings,
-      cookiePoolSummary: bundle.cookiePoolSummary
+      cookiePoolSummary: bundle.cookiePoolSummary,
+      metadataOnly: !includeCookieEnc
     })
   ]);
 

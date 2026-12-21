@@ -12,6 +12,7 @@ import {
   getDefaultDispatcher,
   pinterestFetch
 } from './client.mjs';
+import { encodeHeaderPath } from './header-encoding.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { formatPin } from './pin-formatter.mjs';
@@ -47,6 +48,7 @@ export async function fetchBoardSectionsResource(boardId, usernameOrSourceUrl = 
       sourceUrl = slug ? `/${cleanUser}/${slug}/` : `/${cleanUser}/`;
     }
   }
+  sourceUrl = encodeHeaderPath(sourceUrl) || '/';
 
   const dataPayload = { options: { board_id: cleanBoardId }, context: {} };
   const url = `https://www.pinterest.com/resource/BoardSectionsResource/get/?source_url=${encodeURIComponent(sourceUrl)}&data=${encodeURIComponent(JSON.stringify(dataPayload))}`;
@@ -146,7 +148,7 @@ export async function fetchBoardsResource(username, _activeCookie = '', maxPages
     };
     if (bookmark) opts.bookmarks = [bookmark];
 
-    const src = `/${cleanUser}/`;
+    const src = encodeHeaderPath(`/${cleanUser}/`) || '/';
     const url = `https://www.pinterest.com/resource/BoardsResource/get/?source_url=${encodeURIComponent(src)}&data=${encodeURIComponent(JSON.stringify({ options: opts, context: {} }))}&_=${Date.now()}`;
     const headers = getPinterestXhrHeaders(cleanUser, '', { sourceUrl: src, zone: 'ZERO_COOKIE' });
 
@@ -311,6 +313,7 @@ export async function fetchBoardFeedResource(boardId, boardUrl, bookmark = null,
   }
   if (!srcUrl.startsWith('/')) srcUrl = `/${srcUrl}`;
   if (!srcUrl.endsWith('/')) srcUrl = `${srcUrl}/`;
+  srcUrl = encodeHeaderPath(srcUrl) || '/';
 
   const pathParts = srcUrl.split('/').filter(Boolean);
   const username = pathParts[0] || '';

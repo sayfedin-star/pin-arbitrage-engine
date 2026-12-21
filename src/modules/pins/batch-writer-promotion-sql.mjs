@@ -101,18 +101,27 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
           ELSE NULL
         END,
         updated_at = NOW()
-      FROM effective_promotions ep
-      WHERE ep.target_guest_rank IS NOT NULL
-        AND ksp_occ.workspace_id = ep.workspace_id
-        AND ksp_occ.keyword_id = ep.keyword_id
-        AND ksp_occ.guest_rank_position = ep.target_guest_rank
-        AND ksp_occ.pin_id <> ep.pin_id
-        AND NOT EXISTS (
+      FROM (
+        SELECT ksp_occ.workspace_id, ksp_occ.keyword_id, ksp_occ.pin_id
+        FROM keyword_serp_positions ksp_occ
+        JOIN effective_promotions ep
+          ON ep.target_guest_rank IS NOT NULL
+         AND ksp_occ.workspace_id = ep.workspace_id
+         AND ksp_occ.keyword_id = ep.keyword_id
+         AND ksp_occ.guest_rank_position = ep.target_guest_rank
+         AND ksp_occ.pin_id <> ep.pin_id
+        WHERE NOT EXISTS (
           SELECT 1 FROM effective_promotions ep2
           WHERE ep2.workspace_id = ksp_occ.workspace_id
             AND ep2.keyword_id = ksp_occ.keyword_id
             AND ep2.pin_id = ksp_occ.pin_id
         )
+        ORDER BY ksp_occ.workspace_id ASC, ksp_occ.keyword_id ASC, ksp_occ.pin_id ASC
+        FOR UPDATE OF ksp_occ
+      ) locked_occ
+      WHERE ksp_occ.workspace_id = locked_occ.workspace_id
+        AND ksp_occ.keyword_id = locked_occ.keyword_id
+        AND ksp_occ.pin_id = locked_occ.pin_id
     ),
     upserted AS (
       INSERT INTO keyword_serp_positions (
@@ -193,11 +202,22 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
     ),
     deleted_sig_history AS (
       DELETE FROM keyword_serp_daily_history ksdh
-      USING sig_history_targets sht
-      WHERE ksdh.workspace_id = sht.workspace_id AND ksdh.keyword_id = sht.keyword_id
-        AND ksdh.entity_key = ('sig:' || sht.image_signature)
-      RETURNING ksdh.workspace_id, ksdh.keyword_id, ksdh.recorded_date, sht.pin_id,
-        COALESCE(ksdh.image_signature, sht.image_signature) AS image_signature, ksdh.auth_rank, ksdh.guest_rank, ksdh.recorded_at
+      USING (
+        SELECT h.workspace_id, h.keyword_id, h.recorded_date, h.entity_key, sht.pin_id, sht.image_signature
+        FROM keyword_serp_daily_history h
+        JOIN sig_history_targets sht
+          ON h.workspace_id = sht.workspace_id
+         AND h.keyword_id = sht.keyword_id
+         AND h.entity_key = ('sig:' || sht.image_signature)
+        ORDER BY h.workspace_id ASC, h.keyword_id ASC, h.recorded_date ASC, h.entity_key ASC
+        FOR UPDATE OF h SKIP LOCKED
+      ) locked_sig
+      WHERE ksdh.workspace_id = locked_sig.workspace_id
+        AND ksdh.keyword_id = locked_sig.keyword_id
+        AND ksdh.recorded_date = locked_sig.recorded_date
+        AND ksdh.entity_key = locked_sig.entity_key
+      RETURNING ksdh.workspace_id, ksdh.keyword_id, ksdh.recorded_date, locked_sig.pin_id,
+        COALESCE(ksdh.image_signature, locked_sig.image_signature) AS image_signature, ksdh.auth_rank, ksdh.guest_rank, ksdh.recorded_at
     ),
     synthetic_promo_history AS (
       SELECT dp.workspace_id, dp.keyword_id,
@@ -247,24 +267,56 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
     ),
     backfill_daily_history_sig AS (
       UPDATE keyword_serp_daily_history ksdh
-      SET image_signature = inc.image_signature
-      FROM incoming_sigs inc
-      WHERE ksdh.image_signature IS NULL
-        AND ksdh.pin_id = inc.pin_id
-        AND ksdh.image_signature IS DISTINCT FROM inc.image_signature
-        AND NOT EXISTS (
-          SELECT 1 FROM promoted_history_rows ph
-          WHERE ph.workspace_id = ksdh.workspace_id
-            AND ph.keyword_id = ksdh.keyword_id
-            AND ph.recorded_date = ksdh.recorded_date
-            AND ph.pin_id = ksdh.pin_id
-        )
+      SET image_signature = targets.image_signature
+      FROM (
+        SELECT h.workspace_id, h.keyword_id, h.recorded_date, h.entity_key, inc.image_signature
+        FROM keyword_serp_daily_history h
+        JOIN (
+          SELECT DISTINCT ON (pin_id) pin_id, image_signature
+          FROM incoming_sigs
+          ORDER BY pin_id ASC, image_signature ASC
+        ) inc ON h.pin_id = inc.pin_id
+        WHERE h.image_signature IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM promoted_history_rows ph
+            WHERE ph.workspace_id = h.workspace_id
+              AND ph.keyword_id = h.keyword_id
+              AND ph.recorded_date = h.recorded_date
+              AND ph.pin_id = h.pin_id
+          )
+        ORDER BY h.workspace_id ASC, h.keyword_id ASC, h.recorded_date ASC, h.entity_key ASC
+        FOR UPDATE OF h SKIP LOCKED
+      ) targets
+      WHERE ksdh.workspace_id = targets.workspace_id
+        AND ksdh.keyword_id = targets.keyword_id
+        AND ksdh.recorded_date = targets.recorded_date
+        AND ksdh.entity_key = targets.entity_key
+        AND ksdh.image_signature IS NULL
+        AND ksdh.image_signature IS DISTINCT FROM targets.image_signature
     ),
     backfill_popular_pins AS (
       UPDATE keyword_popular_pins_history kpph
-      SET resolved_pin_id = b.pin_id
-      FROM best_ump b
-      WHERE kpph.image_signature = b.image_signature
+      SET resolved_pin_id = targets.pin_id
+      FROM (
+        SELECT p.keyword_id, p.country, p.recorded_date, p.slot_rank, b.pin_id
+        FROM keyword_popular_pins_history p
+        JOIN best_ump b ON p.image_signature = b.image_signature
+        WHERE (
+          p.resolved_pin_id IS NULL
+          OR NOT EXISTS (
+            SELECT 1 FROM universal_master_pins ump_live
+            WHERE ump_live.pin_id = p.resolved_pin_id
+              AND ump_live.pin_status = 'live'
+          )
+        )
+          AND p.resolved_pin_id IS DISTINCT FROM b.pin_id
+        ORDER BY p.keyword_id ASC, p.country ASC, p.recorded_date ASC, p.slot_rank ASC
+        FOR UPDATE OF p SKIP LOCKED
+      ) targets
+      WHERE kpph.keyword_id = targets.keyword_id
+        AND kpph.country = targets.country
+        AND kpph.recorded_date = targets.recorded_date
+        AND kpph.slot_rank = targets.slot_rank
         AND (
           kpph.resolved_pin_id IS NULL
           OR NOT EXISTS (
@@ -273,16 +325,26 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
               AND ump_live.pin_status = 'live'
           )
         )
-        AND kpph.resolved_pin_id IS DISTINCT FROM b.pin_id
+        AND kpph.resolved_pin_id IS DISTINCT FROM targets.pin_id
     ),
     backfill_promoted_pins AS (
       UPDATE keyword_serp_promoted_pins kspp
-      SET pin_id = b.pin_id, updated_at = NOW()
-      FROM best_ump b
-      WHERE kspp.pin_id IS NULL
-        AND kspp.image_signature IS NOT NULL
-        AND kspp.image_signature = b.image_signature
-        AND kspp.pin_id IS DISTINCT FROM b.pin_id
+      SET pin_id = targets.pin_id, updated_at = NOW()
+      FROM (
+        SELECT p.workspace_id, p.keyword_id, p.ad_identity_key, b.pin_id
+        FROM keyword_serp_promoted_pins p
+        JOIN best_ump b ON p.image_signature = b.image_signature
+        WHERE p.pin_id IS NULL
+          AND p.image_signature IS NOT NULL
+          AND p.pin_id IS DISTINCT FROM b.pin_id
+        ORDER BY p.workspace_id ASC, p.keyword_id ASC, p.ad_identity_key ASC
+        FOR UPDATE OF p SKIP LOCKED
+      ) targets
+      WHERE kspp.workspace_id = targets.workspace_id
+        AND kspp.keyword_id = targets.keyword_id
+        AND kspp.ad_identity_key = targets.ad_identity_key
+        AND kspp.pin_id IS NULL
+        AND kspp.pin_id IS DISTINCT FROM targets.pin_id
     )
     DELETE FROM keyword_serp_guest_unresolved u
     USING matched_unresolved mu

@@ -87,8 +87,44 @@ export async function loadDailyPulseManifestSnapshot(sql, manifestKey = '') {
     intakeBatchId: String(payload.intake_batch_id || '').trim(),
     serpKeywordIds: normalizePositiveIdList(payload.serp_keyword_ids),
     velocityKeywordIds: normalizePositiveIdList(payload.velocity_keyword_ids),
-    expansionKeywordIds: normalizePositiveIdList(payload.expansion_keyword_ids)
+    expansionKeywordIds: normalizePositiveIdList(payload.expansion_keyword_ids),
+    softWallClockHit: Boolean(payload.soft_wall_clock_hit === true)
   };
+}
+
+export async function recordDailyPulseSoftWallClockHit(sql, {
+  manifestKey = '', workerIndex = null, remainingCount = 0, nowMs = Date.now()
+} = {}) {
+  const cleanKey = String(manifestKey || '').trim().slice(0, 255);
+  if (typeof sql !== 'function' || !cleanKey) return false;
+  const parsedWorker = workerIndex !== null && workerIndex !== undefined && Number.isFinite(Number(workerIndex))
+    ? Math.max(0, Math.trunc(Number(workerIndex)))
+    : null;
+  const patch = {
+    soft_wall_clock_hit: true,
+    soft_wall_clock_worker: parsedWorker,
+    soft_wall_clock_remaining: Math.max(0, Math.trunc(Number(remainingCount) || 0)),
+    soft_wall_clock_at: new Date(nowMs).toISOString()
+  };
+  await sql`
+    INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+    VALUES (${DAILY_PULSE_MANIFEST_CACHE_KIND}, 'GL', ${cleanKey}, ${jsonbParam(sql, patch)}, NOW() + INTERVAL '6 hours', NOW())
+    ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
+      payload = (CASE WHEN jsonb_typeof(trends_cache.payload) = 'object' THEN trends_cache.payload ELSE '{}'::jsonb END) || EXCLUDED.payload,
+      updated_at = NOW();
+  `;
+  return true;
+}
+
+function buildDailyPulseResumeScopeKey({ workspaceId = null, folderId = null, targetKeyword = '', intakeBatchId = '' } = {}) {
+  const wid = toPositiveIntOrNull(workspaceId);
+  const fid = toPositiveIntOrNull(folderId);
+  const wTag = `w${wid ?? 'all'}`;
+  if (fid !== null) return `${wTag}:f${fid}`;
+  const batch = String(intakeBatchId || '').trim();
+  if (batch) return `${wTag}:b${batch.slice(0, 48)}`;
+  const kw = String(targetKeyword || '').trim().toLowerCase();
+  return kw ? `${wTag}:k${kw.slice(0, 48)}` : `${wTag}:global`;
 }
 
 function buildDailyPulseResumeCounterKey(todayUtcIso) {
@@ -96,6 +132,27 @@ function buildDailyPulseResumeCounterKey(todayUtcIso) {
     ? String(todayUtcIso)
     : new Date().toISOString().slice(0, 10);
   return `daily_pulse_resume_count:${cleanDay}`;
+}
+
+async function clearDailyPulseScopeProgressLatch(sql, counterKey, scopeKey, nowMs) {
+  const [row] = await sql`
+    SELECT payload FROM trends_cache
+    WHERE cache_kind = ${DAILY_PULSE_RESUME_CACHE_KIND} AND country = 'GL' AND filter_key = ${counterKey} AND expires_at > NOW()
+    LIMIT 1;
+  `;
+  const prev = parseJsonObject(row?.payload, { fallback: null });
+  if (!prev) return;
+  const byScope = (prev.last_remaining_by_scope && typeof prev.last_remaining_by_scope === 'object') ? { ...prev.last_remaining_by_scope } : {};
+  const hadScope = Object.prototype.hasOwnProperty.call(byScope, scopeKey);
+  const matchedTop = prev.scope_key === scopeKey || (!prev.scope_key && prev.last_remaining_due !== undefined);
+  if (!hadScope && !matchedTop) return;
+  delete byScope[scopeKey];
+  const next = { ...prev, last_remaining_by_scope: byScope, updated_at: new Date(nowMs).toISOString() };
+  if (matchedTop) { delete next.last_remaining_due; delete next.remaining_due; delete next.scope_key; }
+  await sql`
+    UPDATE trends_cache SET payload = ${jsonbParam(sql, next)}, updated_at = NOW()
+    WHERE cache_kind = ${DAILY_PULSE_RESUME_CACHE_KIND} AND country = 'GL' AND filter_key = ${counterKey};
+  `;
 }
 
 async function countRemainingUnhydratedTodayPins(sql, {
@@ -112,6 +169,7 @@ async function countRemainingUnhydratedTodayPins(sql, {
     OR ump.last_scraped_at IS NULL
     OR (ump.last_scraped_at AT TIME ZONE 'UTC')::date < ${todayUtcIso}::date
   )`;
+  const notAttemptedTodaySql = sql`COALESCE(ump.metadata->>'hydration_attempted_utc', '') <> ${todayUtcIso}`;
   const notIgnoredSql = sql`NOT EXISTS (
     SELECT 1 FROM keyword_ignored_pins kip
     WHERE kip.workspace_id = ksp.workspace_id
@@ -134,7 +192,8 @@ async function countRemainingUnhydratedTodayPins(sql, {
         AND kfi.is_active = TRUE
         AND ${notIgnoredSql}
         AND ${liveUmpSql}
-        AND ${staleCondSql};
+        AND ${staleCondSql}
+        AND ${notAttemptedTodaySql};
     `;
     return Math.max(0, Number(rows?.[0]?.remaining || 0));
   }
@@ -147,7 +206,8 @@ async function countRemainingUnhydratedTodayPins(sql, {
         AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
         AND ${notIgnoredSql}
         AND ${liveUmpSql}
-        AND ${staleCondSql};
+        AND ${staleCondSql}
+        AND ${notAttemptedTodaySql};
     `;
     return Math.max(0, Number(rows?.[0]?.remaining || 0));
   }
@@ -224,6 +284,8 @@ async function dispatchPhase1BOnlyResumeViaServer({
  */
 export async function evaluateAndDispatchDailyPulseResume(sql, {
   env = process.env,
+  manifestKey = '',
+  softWallClockHit = undefined,
   workspaceId = null,
   folderId = null,
   targetKeyword = '',
@@ -262,27 +324,53 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
     console.warn('[daily-pulse-resume] Remaining pin check warning:', redactSecrets(err?.message || String(err)));
     return { ...base, reason: 'remaining_check_failed' };
   }
-  if (remainingDue <= 0) return { ...base, reason: 'complete' };
+  const scopeKey = buildDailyPulseResumeScopeKey({ workspaceId, folderId, targetKeyword, intakeBatchId });
+  const clearLatchSafe = () => clearDailyPulseScopeProgressLatch(sql, counterKey, scopeKey, nowMs).catch((err) => {
+    if (isFatalPgSqlError(err)) throw err;
+  });
+  if (remainingDue <= 0) {
+    await clearLatchSafe();
+    return { ...base, reason: 'complete' };
+  }
+
+  let effectiveSoftWallClockHit = typeof softWallClockHit === 'boolean' ? softWallClockHit : false;
+  const resolvedManifestKey = String(manifestKey || env?.MANIFEST_KEY || '').trim();
+  if (softWallClockHit === undefined && resolvedManifestKey) {
+    const snap = await loadDailyPulseManifestSnapshot(sql, resolvedManifestKey).catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      return null;
+    });
+    effectiveSoftWallClockHit = Boolean(snap?.softWallClockHit);
+  }
+  if (stage1bResult === 'success' && !effectiveSoftWallClockHit) {
+    await clearLatchSafe();
+    console.log(`[Daily Pulse] Phase 1B completed cleanly (0 wall-clock deferrals; ${remainingDue} unhydratable pin(s) skipped until next UTC day) — no self-resume needed.`);
+    return { ...base, remaining_due: remainingDue, reason: 'phase1b_clean_no_wall_clock_hit' };
+  }
 
   const [counterRow] = await sql`
-    SELECT payload
-    FROM trends_cache
-    WHERE cache_kind = ${DAILY_PULSE_RESUME_CACHE_KIND}
-      AND country = 'GL'
-      AND filter_key = ${counterKey}
-      AND expires_at > NOW()
+    SELECT payload FROM trends_cache
+    WHERE cache_kind = ${DAILY_PULSE_RESUME_CACHE_KIND} AND country = 'GL' AND filter_key = ${counterKey} AND expires_at > NOW()
     LIMIT 1;
   `;
   const prevPayload = parseJsonObject(counterRow?.payload, { fallback: {} });
   const currentCount = Math.max(0, Math.trunc(Number(prevPayload.resume_count || 0)));
   if (currentCount >= safeMax) {
-    return {
-      ...base,
-      remaining_due: remainingDue,
-      resume_count: currentCount,
-      capped: true,
-      reason: 'max_resumes_reached'
-    };
+    return { ...base, remaining_due: remainingDue, resume_count: currentCount, capped: true, reason: 'max_resumes_reached' };
+  }
+
+  const prevByScope = (prevPayload.last_remaining_by_scope && typeof prevPayload.last_remaining_by_scope === 'object')
+    ? prevPayload.last_remaining_by_scope : {};
+  const sameScopeOrUnscoped = !prevPayload.scope_key || prevPayload.scope_key === scopeKey;
+  const rawPrevRemaining = prevByScope[scopeKey] !== undefined
+    ? prevByScope[scopeKey]
+    : (sameScopeOrUnscoped ? (prevPayload.last_remaining_due ?? prevPayload.remaining_due) : undefined);
+  const prevRemainingDue = (rawPrevRemaining !== undefined && rawPrevRemaining !== null && Number.isFinite(Number(rawPrevRemaining)))
+    ? Math.max(0, Math.trunc(Number(rawPrevRemaining)))
+    : null;
+  if (prevRemainingDue !== null && remainingDue >= prevRemainingDue) {
+    console.log(`[Daily Pulse] Phase 1B self-resume halted (no progress: remaining=${remainingDue} >= prev=${prevRemainingDue}).`);
+    return { ...base, remaining_due: remainingDue, prev_remaining_due: prevRemainingDue, resume_count: currentCount, reason: 'no_progress' };
   }
 
   const dispatchRes = await dispatchPhase1BOnlyResumeViaServer({
@@ -304,6 +392,9 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
     resume_count: nextCount,
     max_resumes: safeMax,
     remaining_due: remainingDue,
+    last_remaining_due: remainingDue,
+    scope_key: scopeKey,
+    last_remaining_by_scope: { ...prevByScope, [scopeKey]: remainingDue },
     today_utc: todayUtcIso,
     updated_at: new Date(nowMs).toISOString()
   };

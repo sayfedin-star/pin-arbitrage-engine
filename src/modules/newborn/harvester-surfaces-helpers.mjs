@@ -19,6 +19,7 @@ import {
   claimBoardsBatch,
   resolveCanonicalBoardWorkKey
 } from './work-items-repo.mjs';
+import { runIsolatedWorkItem } from './work-item-isolation.mjs';
 
 export function createZoneABurstRunner({ sql, router, wid, cookieSource = '', signal = null, surfaceDiagnostics = {}, isRateLimitError }) {
   let zoneAPermanentlyDisabledReason = null;
@@ -145,38 +146,47 @@ export async function runStage0PivotsIdeasPath({
   e1RootBySeedQuery,
   ingestCandidate,
   runZoneABurst,
-  isHalted
+  isHalted,
+  workItemTracker = null,
+  isBudgetAbortError = null
 }) {
   const defaultTarget = Number(surfacesCfg.ideas_feeds?.target_pins ?? 100) || 100;
   for (const piv of chunkPivots) {
     if (isHalted()) break;
     const pivotQuery = String(piv?.query || piv?.item_key || '').trim();
     if (!pivotQuery) continue;
-    const rootTerm = String(piv?.root_seed_query || '').trim().toLowerCase();
-    const targetPins = Number(piv?.target_pins) > 0 ? Number(piv.target_pins) : Math.max(25, Math.min(250, defaultTarget));
-    const localPins = new Map();
-    const localE1 = [];
-    const subRes = await runZoneABurst((activeRouter) => harvestIdeasLikeThisQuery(activeRouter, pivotQuery, {
-      sourceUrl: piv?.source_url || '/ideas/',
-      maxPages: Math.max(1, Math.min(40, Math.ceil(targetPins / 25) + 2)),
-      targetPins,
-      pinsMap: localPins,
-      guestE1Items: localE1,
-      signal: effectiveSignal
-    }));
-    funnel.pages_scrolled += Number(subRes?.pages_fetched || 0);
-    for (const e1 of localE1) {
-      const e1Seed = String(e1?.seed_query || pivotQuery).trim().toLowerCase();
-      if (rootTerm && e1Seed && !e1RootBySeedQuery.has(e1Seed)) e1RootBySeedQuery.set(e1Seed, rootTerm);
-      guestE1Queue.push(e1);
-    }
-    for (const p of localPins.values()) {
-      if (p && typeof p === 'object') {
-        if (rootTerm && !p.root_seed_query) p.root_seed_query = rootTerm;
-        if (!p.pivot_query) p.pivot_query = pivotQuery;
+    const pivotKey = String(piv?.item_key || pivotQuery).trim();
+    await runIsolatedWorkItem({
+      itemKind: 'pivot', itemKey: pivotKey, surface: 'ideas_feeds_pivot',
+      tracker: workItemTracker, signal: effectiveSignal, isBudgetAbortError,
+      fn: async () => {
+        const rootTerm = String(piv?.root_seed_query || '').trim().toLowerCase();
+        const targetPins = Number(piv?.target_pins) > 0 ? Number(piv.target_pins) : Math.max(25, Math.min(250, defaultTarget));
+        const localPins = new Map();
+        const localE1 = [];
+        const subRes = await runZoneABurst((activeRouter) => harvestIdeasLikeThisQuery(activeRouter, pivotQuery, {
+          sourceUrl: piv?.source_url || '/ideas/',
+          maxPages: Math.max(1, Math.min(40, Math.ceil(targetPins / 25) + 2)),
+          targetPins,
+          pinsMap: localPins,
+          guestE1Items: localE1,
+          signal: effectiveSignal
+        }));
+        funnel.pages_scrolled += Number(subRes?.pages_fetched || 0);
+        for (const e1 of localE1) {
+          const e1Seed = String(e1?.seed_query || pivotQuery).trim().toLowerCase();
+          if (rootTerm && e1Seed && !e1RootBySeedQuery.has(e1Seed)) e1RootBySeedQuery.set(e1Seed, rootTerm);
+          guestE1Queue.push(e1);
+        }
+        for (const p of localPins.values()) {
+          if (p && typeof p === 'object') {
+            if (rootTerm && !p.root_seed_query) p.root_seed_query = rootTerm;
+            if (!p.pivot_query) p.pivot_query = pivotQuery;
+          }
+          ingestCandidate(p);
+        }
       }
-      ingestCandidate(p);
-    }
+    });
   }
 }
 
@@ -233,7 +243,9 @@ export async function runBoardDiscoveryPath({
   ingestPinsWithRoot,
   runZoneABurst,
   isZoneADisabled,
-  isHalted
+  isHalted,
+  workItemTracker = null,
+  isBudgetAbortError = null
 }) {
   const isDeadlineReached = () => {
     const limit = Number(deadlineMs);
@@ -285,18 +297,24 @@ export async function runBoardDiscoveryPath({
     surfacesExecuted.push('fresh_boards');
     for (const q of boardQueriesToRun) {
       if (halted()) break;
-      const bRes = await harvestFreshBoardsSurface(router, q, {
-        maxPages: surfacesCfg.fresh_boards.max_pages, maxBoards: maxBoardsPerKeyword,
-        maxBoardAgeDays: settings.discovery.max_board_age_days, nowMs, signal, deadlineMs, wallClockNow
+      await runIsolatedWorkItem({
+        itemKind: 'keyword', itemKey: q, surface: 'fresh_boards',
+        tracker: workItemTracker, signal, isBudgetAbortError,
+        fn: async () => {
+          const bRes = await harvestFreshBoardsSurface(router, q, {
+            maxPages: surfacesCfg.fresh_boards.max_pages, maxBoards: maxBoardsPerKeyword,
+            maxBoardAgeDays: settings.discovery.max_board_age_days, nowMs, signal, deadlineMs, wallClockNow
+          });
+          const qSliceCfg = boardSlicesByQuery?.[q] || null;
+          const qBoardsRaw = (Array.isArray(bRes.boards) ? bRes.boards : []).slice(0, maxBoardsPerKeyword);
+          const qBoardsFiltered = (qSliceCfg && qSliceCfg.total > 1 && Array.isArray(qSliceCfg.indices) && qSliceCfg.indices.length > 0)
+            ? qBoardsRaw.filter((_, idx) => qSliceCfg.indices.includes(idx % qSliceCfg.total))
+            : qBoardsRaw;
+          for (const b of qBoardsFiltered) {
+            registerShardBoard(b, q);
+          }
+        }
       });
-      const qSliceCfg = boardSlicesByQuery?.[q] || null;
-      const qBoardsRaw = (Array.isArray(bRes.boards) ? bRes.boards : []).slice(0, maxBoardsPerKeyword);
-      const qBoardsFiltered = (qSliceCfg && qSliceCfg.total > 1 && Array.isArray(qSliceCfg.indices) && qSliceCfg.indices.length > 0)
-        ? qBoardsRaw.filter((_, idx) => qSliceCfg.indices.includes(idx % qSliceCfg.total))
-        : qBoardsRaw;
-      for (const b of qBoardsFiltered) {
-        registerShardBoard(b, q);
-      }
     }
   }
 

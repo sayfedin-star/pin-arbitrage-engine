@@ -29,6 +29,7 @@ import {
   runBoardDiscoveryPath,
   runStage0PivotsIdeasPath
 } from './harvester-surfaces-helpers.mjs';
+import { runIsolatedWorkItem } from './work-item-isolation.mjs';
 
 export function isAbortError(err, signal = null) {
   return Boolean(signal?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR');
@@ -67,7 +68,7 @@ export async function runDiscoverySurfacePaths({
   sql, router, settings, wsSettings = null, settingsOverrides, options, wid, runRowId = null, numericFolderId, numericClusterId,
   leaseMode = 'fleet', leaseOptions = {}, cookieSource = '',
   cleanSeeds, cleanSeedBoards, hasExplicitIntent, isShardMode, numericShardIndex, nowMs, signal,
-  chunkIndex = 0, chunkPivots = null, keywordPayloads = null, workItemsManaged = false,
+  chunkIndex = 0, chunkPivots = null, keywordPayloads = null, workItemsManaged = false, workItemTracker = null,
   deadlineMs = null, wallClockNow = Date.now, shardSeenBoardIds = new Map(), seenScrolledPinIds = null,
   funnel, candidateMap, activeQueryPool, discoveredCapsules, discoveredTrends, freshBoardsDiscovered,
   surfacesExecuted, surfaceDiagnostics = {}, ingestCandidate, reportProgress, state
@@ -240,40 +241,42 @@ export async function runDiscoverySurfacePaths({
       pathTasks.push(runPathGuard(async () => {
         for (const q of searchQueriesToRun) {
           if (signal?.aborted || discoveryHalted || checkBudgetStop()) break;
-          let serpPagesReported = 0;
-          const serpRes = await runZoneABurst((activeRouter) => harvestPinSerpWithCapsulesSurface(activeRouter, q, {
-            maxPages: surfacesCfg.pin_serp_capsules.max_pages,
-            pageSize: 25,
-            targetPins: surfacesCfg.pin_serp_capsules.target_pins ?? null,
-            collectGuestE1: guestE1Queue,
-            signal: effectiveSignal,
-            onPageProgress: async ({ pagesFetched }) => {
-              serpPagesReported += 1;
-              funnel.pages_scrolled += 1;
-              const liveScrolled = getLiveScrolledCount();
-              funnel.scrolled_pins = liveScrolled;
-              await reportProgress('harvesting', `1. Deep-scrolling Search (page ${pagesFetched}, ${liveScrolled} pins scrolled)…`, Math.min(30, 12 + Math.round(pagesFetched * 0.4)), { scrolled_pins: liveScrolled, candidates_discovered: liveScrolled });
+          await runIsolatedWorkItem({ itemKind: 'keyword', itemKey: q, surface: 'pin_serp_capsules', tracker: workItemTracker, signal: effectiveSignal, isBudgetAbortError, fn: async () => {
+            let serpPagesReported = 0;
+            const serpRes = await runZoneABurst((activeRouter) => harvestPinSerpWithCapsulesSurface(activeRouter, q, {
+              maxPages: surfacesCfg.pin_serp_capsules.max_pages,
+              pageSize: 25,
+              targetPins: surfacesCfg.pin_serp_capsules.target_pins ?? null,
+              collectGuestE1: guestE1Queue,
+              signal: effectiveSignal,
+              onPageProgress: async ({ pagesFetched }) => {
+                serpPagesReported += 1;
+                funnel.pages_scrolled += 1;
+                const liveScrolled = getLiveScrolledCount();
+                funnel.scrolled_pins = liveScrolled;
+                await reportProgress('harvesting', `1. Deep-scrolling Search (page ${pagesFetched}, ${liveScrolled} pins scrolled)…`, Math.min(30, 12 + Math.round(pagesFetched * 0.4)), { scrolled_pins: liveScrolled, candidates_discovered: liveScrolled });
+              }
+            }));
+            funnel.pages_scrolled += Math.max(0, Number(serpRes.pages_fetched || 0) - serpPagesReported);
+            ingestPinsWithRoot(serpRes.pins, q);
+            const discoveredGuides = serpRes.ranked_guides || serpRes.capsules || [];
+            for (const cap of discoveredGuides) {
+              if (cap?.term) discoveredCapsules.add(`${q} ${cap.term}`.trim().toLowerCase());
             }
-          }));
-          funnel.pages_scrolled += Math.max(0, Number(serpRes.pages_fetched || 0) - serpPagesReported);
-          ingestPinsWithRoot(serpRes.pins, q);
-          const discoveredGuides = serpRes.ranked_guides || serpRes.capsules || [];
-          for (const cap of discoveredGuides) {
-            if (cap?.term) discoveredCapsules.add(`${q} ${cap.term}`.trim().toLowerCase());
-          }
-          if (typeof sql === 'function' && discoveredGuides.length > 0) {
-            const rawCapsuleMode = String(
-              settingsOverrides?.discovery?.capsule_mode ||
-              settings?.discovery?.capsule_mode ||
-              wsSettings?.default_capsule_mode ||
-              'smart_compound'
-            ).trim().toLowerCase();
-            const capsuleMode = rawCapsuleMode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
-            await persistSearchRankedGuides(sql, {
-              workspaceId: wid, folderId: numericFolderId, clusterId: numericClusterId, seedTerm: q,
-              guides: discoveredGuides, mode: capsuleMode, sourceType: 'serp_capsule', hopDepth: 1, country: settings.discovery.country
-            }).catch(handleExpansionPersistError('serp_capsule'));
-          }
+            if (typeof sql === 'function' && discoveredGuides.length > 0) {
+              const rawCapsuleMode = String(
+                settingsOverrides?.discovery?.capsule_mode ||
+                settings?.discovery?.capsule_mode ||
+                wsSettings?.default_capsule_mode ||
+                'smart_compound'
+              ).trim().toLowerCase();
+              const capsuleMode = rawCapsuleMode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
+              await persistSearchRankedGuides(sql, {
+                workspaceId: wid, folderId: numericFolderId, clusterId: numericClusterId, seedTerm: q,
+                guides: discoveredGuides, mode: capsuleMode, sourceType: 'serp_capsule', hopDepth: 1, country: settings.discovery.country
+              }).catch(handleExpansionPersistError('serp_capsule'));
+            }
+          } });
         }
       }));
     }
@@ -283,7 +286,7 @@ export async function runDiscoverySurfacePaths({
       pathTasks.push(runPathGuard(() => runBoardDiscoveryPath({
         sql, wid, runRowId, numericShardIndex, router, settings, settingsOverrides, surfacesCfg, boardQueriesToRun, boardSlicesByQuery,
         cleanSeedBoards: chunkSeedBoards, shardSeenBoardIds, surfaceDiagnostics, nowMs, signal: effectiveSignal, deadlineMs, wallClockNow, funnel, freshBoardsDiscovered, surfacesExecuted,
-        ingestPinsWithRoot, runZoneABurst, isZoneADisabled, isHalted: () => Boolean(signal?.aborted || discoveryHalted || checkBudgetStop())
+        ingestPinsWithRoot, runZoneABurst, isZoneADisabled, workItemTracker, isBudgetAbortError, isHalted: () => Boolean(signal?.aborted || discoveryHalted || checkBudgetStop())
       })));
     }
 
@@ -302,7 +305,7 @@ export async function runDiscoverySurfacePaths({
       if (useStage0Pivots) {
         pathTasks.push(runPathGuard(() => runStage0PivotsIdeasPath({
           chunkPivots, surfacesCfg, effectiveSignal, funnel, guestE1Queue, e1RootBySeedQuery, ingestCandidate, runZoneABurst,
-          isHalted: () => Boolean(signal?.aborted || discoveryHalted || checkBudgetStop())
+          workItemTracker, isBudgetAbortError, isHalted: () => Boolean(signal?.aborted || discoveryHalted || checkBudgetStop())
         })));
       } else {
         const coveredSearchQueries = new Set([
@@ -313,28 +316,30 @@ export async function runDiscoverySurfacePaths({
         pathTasks.push(runPathGuard(async () => {
           for (const interestTerm of ideasQueriesToRun) {
             if (signal?.aborted || discoveryHalted || checkBudgetStop()) break;
-            const rootTerm = String(interestTerm || '').trim().toLowerCase();
-            const preFromWork = keywordPayloads instanceof Map ? (keywordPayloads.get(rootTerm)?.interest || null) : null;
-            const preResolvedInterest = preFromWork || ((state.runIdeaPage?.found && state.runIdeaPage.term === rootTerm) ? state.runIdeaPage : null);
-            const localIdeaE1 = [];
-            const idRes = await runZoneABurst((activeRouter) => harvestIdeasHubSurface(activeRouter, interestTerm, {
-              maxPages: surfacesCfg.ideas_feeds.max_pages, targetPins: surfacesCfg.ideas_feeds.target_pins ?? null,
-              preResolvedInterest, coveredSearchQueries, collectGuestE1: localIdeaE1, signal: effectiveSignal
-            }));
-            for (const e1 of localIdeaE1) {
-              const e1Seed = String(e1?.seed_query || '').trim().toLowerCase();
-              if (rootTerm && e1Seed && !e1RootBySeedQuery.has(e1Seed)) e1RootBySeedQuery.set(e1Seed, rootTerm);
-              guestE1Queue.push(e1);
-            }
-            funnel.pages_scrolled += Number(idRes.pages_fetched || 0);
-            for (const p of (idRes.pins || [])) {
-              if (p && typeof p === 'object' && rootTerm) {
-                const candSeed = String(p.seed_query || '').trim();
-                if (!p.root_seed_query) p.root_seed_query = rootTerm;
-                if (candSeed && candSeed.toLowerCase() !== rootTerm && !p.pivot_query) p.pivot_query = candSeed;
+            await runIsolatedWorkItem({ itemKind: 'keyword', itemKey: interestTerm, surface: 'ideas_feeds', tracker: workItemTracker, signal: effectiveSignal, isBudgetAbortError, fn: async () => {
+              const rootTerm = String(interestTerm || '').trim().toLowerCase();
+              const preFromWork = keywordPayloads instanceof Map ? (keywordPayloads.get(rootTerm)?.interest || null) : null;
+              const preResolvedInterest = preFromWork || ((state.runIdeaPage?.found && state.runIdeaPage.term === rootTerm) ? state.runIdeaPage : null);
+              const localIdeaE1 = [];
+              const idRes = await runZoneABurst((activeRouter) => harvestIdeasHubSurface(activeRouter, interestTerm, {
+                maxPages: surfacesCfg.ideas_feeds.max_pages, targetPins: surfacesCfg.ideas_feeds.target_pins ?? null,
+                preResolvedInterest, coveredSearchQueries, collectGuestE1: localIdeaE1, signal: effectiveSignal
+              }));
+              for (const e1 of localIdeaE1) {
+                const e1Seed = String(e1?.seed_query || '').trim().toLowerCase();
+                if (rootTerm && e1Seed && !e1RootBySeedQuery.has(e1Seed)) e1RootBySeedQuery.set(e1Seed, rootTerm);
+                guestE1Queue.push(e1);
               }
-              ingestCandidate(p);
-            }
+              funnel.pages_scrolled += Number(idRes.pages_fetched || 0);
+              for (const p of (idRes.pins || [])) {
+                if (p && typeof p === 'object' && rootTerm) {
+                  const candSeed = String(p.seed_query || '').trim();
+                  if (!p.root_seed_query) p.root_seed_query = rootTerm;
+                  if (candSeed && candSeed.toLowerCase() !== rootTerm && !p.pivot_query) p.pivot_query = candSeed;
+                }
+                ingestCandidate(p);
+              }
+            } });
           }
         }));
       }

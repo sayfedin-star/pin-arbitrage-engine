@@ -6,6 +6,7 @@
  */
 
 import { safeString } from '../../core/pinterest/pins.mjs';
+import { encodeHeaderPath } from '../../core/pinterest/header-encoding.mjs';
 import { normalizePinterestInterestId } from '../../domain/interest-slug.mjs';
 
 export const NATURAL_IPSF_PAGE_SIZE = 25;
@@ -26,18 +27,21 @@ export function normalizeQueryKey(raw) {
 }
 
 export function toRelativeIdeaSourceUrl(rawUrl, fallbackPath) {
+  const safeFallback = encodeHeaderPath(fallbackPath) || '/ideas/';
   const s = String(rawUrl || '').trim();
-  if (!s || s.includes('\\')) return fallbackPath;
+  if (!s || s.includes('\\')) return safeFallback;
   if (s.startsWith('/')) {
-    if (s.startsWith('//')) return fallbackPath;
-    return s;
+    if (s.startsWith('//')) return safeFallback;
+    return encodeHeaderPath(s) || safeFallback;
   }
   try {
     const u = new URL(s);
     const pathname = u.pathname || '';
-    return pathname.startsWith('/') && !pathname.startsWith('//') ? pathname : fallbackPath;
+    return pathname.startsWith('/') && !pathname.startsWith('//')
+      ? (encodeHeaderPath(pathname) || safeFallback)
+      : safeFallback;
   } catch (_) {
-    return fallbackPath;
+    return safeFallback;
   }
 }
 
@@ -82,9 +86,10 @@ export async function resolveInterestMetadata(router, cleanTerm, slug, preResolv
     };
   }
 
+  const interestSourceUrl = encodeHeaderPath(`/ideas/${slug}/`) || '/ideas/';
   const interestRes = await router.requestJson(
-    buildIdeaResourceUrl('InterestResource', `/ideas/${slug}/`, { interest: slug, field_set_key: 'ideas_hub' }),
-    { endpointKey: 'interest_resource', sourceUrl: `/ideas/${slug}/`, handler: IDEAS_HANDLER, signal }
+    buildIdeaResourceUrl('InterestResource', interestSourceUrl, { interest: slug, field_set_key: 'ideas_hub' }),
+    { endpointKey: 'interest_resource', sourceUrl: interestSourceUrl, handler: IDEAS_HANDLER, signal }
   );
 
   const data = interestRes.data?.resource_response?.data || interestRes.data?.data || null;

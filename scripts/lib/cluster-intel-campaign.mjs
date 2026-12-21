@@ -9,7 +9,7 @@
  */
 
 import { parseStrictPositiveInt as parsePositiveWorkspaceId } from '../../src/lib/validators.mjs';
-import { runInTx } from '../../src/db/client.mjs';
+import { runInRetryableTx } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { isPinTombstoned, liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { activeCampaignFolderFilterSql, shardModSql } from '../../src/lib/sql-guards.mjs';
@@ -302,7 +302,7 @@ markCampaignPinGraphSeedStatus._isCanonicalStatusUpdater = true;
 
 /**
  * Enrolls qualifying Related Pins for a crawled Campaign seed into `campaign_tracked_pins`
- * (`source_type = 'related'`, `is_active = TRUE`) inside `runInTx` via UMP-first `ingestPinsBatch`.
+ * (`source_type = 'related'`, `is_active = TRUE`) inside `runInRetryableTx` via UMP-first `ingestPinsBatch`.
  */
 export async function recordCampaignRelatedPins(dbSql, {
   folderId, workspaceId = null, seedPinId, candidates = [], rules = {}, workspaceRules = undefined
@@ -327,7 +327,7 @@ export async function recordCampaignRelatedPins(dbSql, {
   const matchingIds = Array.from(matchedByPin.keys()).sort((a, b) => a.localeCompare(b));
   if (matchingIds.length === 0) return { tracked: 0, skippedReason: 'no_matching_candidates' };
 
-  const tracked = await runInTx(dbSql, async (tx) => {
+  const tracked = await runInRetryableTx(dbSql, async (tx) => {
     const discardedRows = await tx`
       SELECT pin_id FROM campaign_dismissed_pins WHERE workspace_id = ${wid} AND folder_id = ${fid} AND pin_id = ANY(${matchingIds}::text[])
       UNION

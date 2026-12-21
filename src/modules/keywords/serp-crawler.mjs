@@ -44,13 +44,15 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
   const crawlLockKey = `${effectiveWorkspaceId}:${kid}`;
   if (activeKeywordCrawls.has(crawlLockKey) && !force) {
-    return { success: false, in_progress: true, message: `Crawl already in progress locally for keyword ID ${kid}` };
+    return { success: false, in_progress: true, lease_released: false, message: `Crawl already in progress locally for keyword ID ${kid}` };
   }
   const localCrawlLockToken = Symbol(`kw_crawl_${crawlLockKey}`);
   activeKeywordCrawls.set(crawlLockKey, localCrawlLockToken);
 
   let leaseAcquired = false;
   let leaseCommittedInTx = false;
+  let leaseReleased = false;
+  let resultPayload = null;
   const skipLeaseRelease = Boolean(options?.skip_lease_release);
 
   const callerLeaseToken = isUuid(options?.lease_token) ? options.lease_token : null;
@@ -66,7 +68,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
     const acquired = await acquireKeywordCrawlLease(sql, { workspaceId: effectiveWorkspaceId, keywordId: kid, callerLeaseToken, effectiveToken });
     if (!acquired) {
-      return { success: false, in_progress: true, message: `Crawl actively locked by another node for keyword ID ${kid}` };
+      return { success: false, in_progress: true, lease_released: false, message: `Crawl actively locked by another node for keyword ID ${kid}` };
     }
     leaseAcquired = true;
 
@@ -100,7 +102,8 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
     const enableSerpHarvest = options.enable_serp_harvest ?? appSettings.enable_serp_harvest ?? true;
     if (!enableSerpHarvest && !force) {
-      return { success: true, skipped: true, reason: 'SERP_HARVEST_DISABLED', keyword: keywordRow.keyword, crawled_pins: 0, pins_collected: 0 };
+      resultPayload = { success: true, skipped: true, reason: 'SERP_HARVEST_DISABLED', keyword: keywordRow.keyword, crawled_pins: 0, pins_collected: 0, lease_released: false };
+      return resultPayload;
     }
 
     const targetCount = resolveEffectiveSerpQuota({
@@ -260,9 +263,11 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
         WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid} AND crawl_lease_token = ${effectiveToken}::uuid;
       `;
       leaseCommittedInTx = true;
+      leaseReleased = !skipLeaseRelease;
 
       return {
         success: false, incomplete: true, soft_blocked: true, reason: softBlockReason,
+        lease_released: Boolean(!skipLeaseRelease && leaseAcquired && leaseReleased),
         keyword: keywordRow.keyword, crawled_pins: 0, guest_pins_count: 0, unresolved_guest_count: 0,
         e1_token_count: (authFetchRes?.e1TokenCount || 0) + guestE1Count, promoted_count: totalPromotedObserved
       };
@@ -283,11 +288,15 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const priorActiveCount = immediateSnapshots.length;
     const priorGuestCount = guestImmediateSnapshots.length + priorActiveKsguCount;
     const effectiveTarget = targetCount || Number(keywordRow.target_pin_count) || Number(appSettings?.default_serp_top_n || 25);
-    const {
-      expectedCount,
-      minRequiredForEviction,
-      guestMinRequiredForEviction
-    } = computeDualSerpEvictionThresholds({ effectiveTarget, priorActiveCount, priorGuestCount });
+    const { expectedCount, minRequiredForEviction, guestMinRequiredForEviction } = computeDualSerpEvictionThresholds({
+      effectiveTarget, priorActiveCount, priorGuestCount,
+      authOrganicCount: preparedPins.length,
+      authPromotedCount: authFetchRes?.promotedPins?.length || 0,
+      authPaginationAborted: Boolean(authFetchRes?.paginationAbortedByHttp),
+      guestOrganicCount: totalGuestObserved,
+      guestPromotedCount: guestFetchRes?.promotedPins?.length || 0,
+      guestPaginationAborted: Boolean(guestFetchRes?.paginationAbortedByHttp)
+    });
     const isSuspectedIncompleteCrawl = authPassSucceeded
       ? (preparedPins.length < minRequiredForEviction || Boolean(authFetchRes?.paginationAbortedByHttp))
       : false;
@@ -329,7 +338,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       preparedGuides: mergedGuides,
       capsuleMode: resolveEffectiveCapsuleMode(options.capsule_mode, effectiveWsSettings),
       hubSerpPayload,
-      immediateMap, globalSavesMap, isSuspectedIncompleteCrawl, minRequiredForEviction, expectedCount, priorActiveCount,
+      immediateMap, globalSavesMap, masterCacheMap, isSuspectedIncompleteCrawl, minRequiredForEviction, expectedCount, priorActiveCount,
       authPassRan: authPassSucceeded, guestPassRan: guestPassSucceeded, guestIncomplete, guestMinRequiredForEviction,
       resolvedGuestPins: guestResolution.resolvedGuestPins, unresolvedGuestPins: guestResolution.unresolvedGuestPins,
       guestIngestPins, authPromoted: authFetchRes?.promotedPins || [], guestPromoted: guestFetchRes?.promotedPins || [],
@@ -338,6 +347,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       updatedMetadata, skipTopEnrich: Boolean(options.skip_top_enrich), appSettings
     });
     leaseCommittedInTx = true;
+    leaseReleased = !skipLeaseRelease;
 
     const isFleetMode = options.authLeaseMode === 'fleet' || options.fleetMode === true || options.fleet_mode === true;
     const runCreatorDiscovery = () => runPostSerpCreatorAutoDiscovery(sql, {
@@ -369,6 +379,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
     return {
       success: true,
+      lease_released: Boolean(!skipLeaseRelease && leaseAcquired && leaseReleased),
       ...(crawlStatus === 'partial' ? { incomplete: true } : {}),
       ...(creatorDiscoveryResult ? { creator_discovery: creatorDiscoveryResult } : {}),
       mode: authPassSucceeded && guestPassSucceeded ? 'dual' : (authPassSucceeded ? 'auth_only' : 'guest_only'),
@@ -394,7 +405,10 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
   } finally {
     if (activeKeywordCrawls.get(crawlLockKey) === localCrawlLockToken) activeKeywordCrawls.delete(crawlLockKey);
     if (leaseAcquired && !leaseCommittedInTx && !skipLeaseRelease) {
-      await releaseKeywordCrawlLease(sql, { workspaceId: effectiveWorkspaceId, keywordId: kid, effectiveToken });
+      leaseReleased = await releaseKeywordCrawlLease(sql, { workspaceId: effectiveWorkspaceId, keywordId: kid, effectiveToken });
+    }
+    if (resultPayload && leaseAcquired) {
+      resultPayload.lease_released = Boolean(!skipLeaseRelease && leaseReleased);
     }
   }
 }

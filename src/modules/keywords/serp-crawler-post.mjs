@@ -7,7 +7,9 @@
  * and `auto_serp` Creator Tracked Pins enrollment) (`< 400 LOC`).
  */
 
-import { jsonbParam } from '../../db/client.mjs';
+import { jsonbParam, runInRetryableTx, runInSavepoint, isRetryablePgLockError } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactKeyword } from '../../lib/ci-redaction.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
@@ -21,10 +23,12 @@ import { persistGuestSerpAndUnresolvedTx } from './serp-guest-store.mjs';
 import { persistSerpPromotedPinsTx } from './serp-promoted-store.mjs';
 import { stageSerpNewbornDualCapture } from './serp-newborn-capture.mjs';
 import {
+  hasFreshLiveMetrics,
   partitionSerpCrawlPayload,
   deduplicateAuthSerpPayload,
   deduplicateGuestSerpPins,
   buildPinsToIngestBatch,
+  buildPromoPinsPayload,
   buildDailyHistoryRows,
   buildNewbornAndCreatorPayloads,
   executeSerpTxBatch
@@ -82,7 +86,7 @@ function buildMergedSignatureToPinId({ authSignatureDict, signatureToPinId, pinG
 export async function persistSerpTransaction(sql, {
   kid, effectiveWorkspaceId, folderId = null, keywordRow,
   preparedPins = [], preparedGuides = [], capsuleMode = 'smart_compound', hubSerpPayload = [],
-  immediateMap = new Map(), globalSavesMap = new Map(),
+  immediateMap = new Map(), globalSavesMap = new Map(), masterCacheMap = new Map(),
   isSuspectedIncompleteCrawl = false, minRequiredForEviction = 1, expectedCount = 25, priorActiveCount = 0,
   authPassRan = false, guestPassRan = false, guestIncomplete = false, guestMinRequiredForEviction = 1,
   resolvedGuestPins = [], unresolvedGuestPins = [], guestIngestPins = [],
@@ -93,7 +97,6 @@ export async function persistSerpTransaction(sql, {
   updatedMetadata = {}, skipTopEnrich = false, appSettings = {}
 }) {
   const txBatch = [(db) => db`SET CONSTRAINTS uq_ksp_auth_rank, uq_ksp_guest_rank, uq_ksgu_guest_rank DEFERRED;`];
-  let newbornStagedCount = 0, autoEnrolledCreatorPinsCount = 0, promotedPersistedCount = 0;
 
   const { deletedPinEntryById, deletedPinIds, livePreparedPins, liveGuestIngestPins, liveResolvedGuestPins, liveHubSerpPayload, effectiveTopPin } =
     partitionSerpCrawlPayload({ preparedPins, guestIngestPins, resolvedGuestPins, hubSerpPayload, topPin });
@@ -103,16 +106,31 @@ export async function persistSerpTransaction(sql, {
   const canCommitAuthSerp = Boolean(authPassRan && !isSuspectedIncompleteCrawl && dedupAuthPayload.length >= minRequiredForEviction);
   const canCommitGuestSerp = Boolean(guestPassRan && !guestIncomplete && totalLiveGuestObserved >= guestMinRequiredForEviction);
 
-  const pinsToIngest = buildPinsToIngestBatch({ kid, livePreparedPins, liveGuestIngestPins, liveResolvedGuestPins, immediateMap, globalSavesMap, authPassRan, guestPassRan, skipTopEnrich });
-  if (pinsToIngest.length > 0) {
-    txBatch.push((db) => ingestPinsBatch(db, pinsToIngest, { pillar: 'keyword', inTransaction: true, skipSerpUpsert: true, skipGuestPromotion: true }));
+  const pinsToIngest = buildPinsToIngestBatch({
+    kid, livePreparedPins, liveGuestIngestPins, liveResolvedGuestPins,
+    immediateMap, globalSavesMap, masterCacheMap, authPassRan, guestPassRan, skipTopEnrich
+  });
+  const liveUpdatePins = skipTopEnrich ? pinsToIngest.filter((p) => hasFreshLiveMetrics(p)) : pinsToIngest;
+  const stubPinsToEnsure = skipTopEnrich ? pinsToIngest.filter((p) => !hasFreshLiveMetrics(p)) : [];
+  const isAlreadyInTx = Boolean(sql && typeof sql.begin !== 'function' && typeof sql.savepoint === 'function');
+
+  // Step A: Pre-transaction short UMP writes so global UMP row locks are NEVER held across keyword SERP work.
+  if (stubPinsToEnsure.length > 0) {
+    await ingestPinsBatch(sql, stubPinsToEnsure, {
+      pillar: 'keyword', inTransaction: isAlreadyInTx, skipSerpUpsert: true, skipGuestPromotion: true, insertMissingOnly: true
+    });
+  }
+  if (liveUpdatePins.length > 0) {
+    await ingestPinsBatch(sql, liveUpdatePins, {
+      pillar: 'keyword', inTransaction: isAlreadyInTx, skipSerpUpsert: true, skipGuestPromotion: true
+    });
   }
 
   // Rule A/B: Stamp canonical tombstone + clear all 8 live velocities ONLY on already-cataloged UMP rows
   // (never mint ghost 0-save UMP rows for uncataloged 404 pins) and displace active SERP rows into Vault.
   if (deletedPinIds.length > 0) {
     const tombstoneEntries = deletedPinIds.map((pid) => deletedPinEntryById.get(pid));
-    txBatch.push((db) => tombstoneMasterPins(db, tombstoneEntries, {
+    await runInRetryableTx(sql, (tx) => tombstoneMasterPins(tx, tombstoneEntries, {
       inTransaction: true,
       displaceSerp: true
     }));
@@ -228,7 +246,9 @@ export async function persistSerpTransaction(sql, {
       resolvedGuestPins: liveResolvedGuestPins,
       unresolvedGuestPins,
       minRequiredForEviction: guestMinRequiredForEviction,
-      guestIncomplete
+      guestIncomplete,
+      constraintsAlreadyDeferred: true,
+      skipTombstoneDisplacement: true
     }));
   }
 
@@ -279,7 +299,7 @@ export async function persistSerpTransaction(sql, {
   });
 
   if (authPassRan || guestPassRan) {
-    txBatch.push(async (db) => {
+    txBatch.push(async (db, state) => {
       const adRes = await persistSerpPromotedPinsTx(db, {
         workspaceId: effectiveWorkspaceId,
         keywordId: kid,
@@ -288,19 +308,16 @@ export async function persistSerpTransaction(sql, {
         signatureToPinId: mergedSignatureToPinId,
         deactivateUnseen: (!authPassRan || canCommitAuthSerp) && (!guestPassRan || canCommitGuestSerp)
       });
-      promotedPersistedCount = Number(adRes?.persisted_count || 0);
+      state.promotedPersistedCount = Number(adRes?.persisted_count || 0);
     });
   }
 
-  const promoPins = [];
-  for (const p of pinsToIngest) {
-    const pid = String(p?.pin_id || '').trim();
-    const sig = SNOWFLAKE_PIN_ID_RE.test(pid) ? resolvePinSig(p) : null;
-    if (sig) promoPins.push({ ...p, pin_id: pid, image_signature: sig });
-  }
-  if (promoPins.length > 0) {
-    txBatch.push((db) => promoteUnresolvedGuestPinsBatch(db, promoPins));
-  }
+  const promoPins = buildPromoPinsPayload({
+    pinsToIngest,
+    livePreparedPins,
+    liveGuestIngestPins,
+    liveResolvedGuestPins
+  });
 
   if (preparedGuides.length > 0) {
     txBatch.push((db) => persistSearchRankedGuides(db, {
@@ -321,7 +338,7 @@ export async function persistSerpTransaction(sql, {
     liveGuestIngestPins
   });
   if (newbornCaptureEnabled && newbornCandidatePool.length > 0 && (canCommitAuthSerp || canCommitGuestSerp)) {
-    txBatch.push(async (db) => {
+    txBatch.push(async (db, state) => {
       const res = await stageSerpNewbornDualCapture(db, {
         workspaceId: effectiveWorkspaceId,
         folderId: newbornFolderId ?? folderId,
@@ -330,19 +347,19 @@ export async function persistSerpTransaction(sql, {
         pins: newbornCandidatePool,
         appSettings
       });
-      newbornStagedCount = Number(res?.staged_count || 0);
+      state.newbornStagedCount = Number(res?.staged_count || 0);
     });
   }
 
   if (newbornCandidatePool.length > 0 && (canCommitAuthSerp || canCommitGuestSerp) && creatorItems.length > 0) {
-    txBatch.push(async (db) => {
+    txBatch.push(async (db, state) => {
       const enrolled = await autoEnrollCreatorTrackedPinsBatch(db, {
         workspaceId: effectiveWorkspaceId,
         items: creatorItems,
         enrollmentSource: 'auto_serp',
         sourceFolderId: folderId
       });
-      autoEnrolledCreatorPinsCount = Number(enrolled?.enrolled_count || 0);
+      state.autoEnrolledCreatorPinsCount = Number(enrolled?.enrolled_count || 0);
     });
   }
 
@@ -364,7 +381,33 @@ export async function persistSerpTransaction(sql, {
       AND crawl_lease_token = ${effectiveToken}::uuid;
   `);
 
-  await executeSerpTxBatch(sql, txBatch);
+  const txCounters = (await executeSerpTxBatch(sql, txBatch)) || {};
 
-  return { newbornStagedCount, autoEnrolledCreatorPinsCount, promotedPersistedCount };
+  // Step C: Decoupled post-commit cross-keyword guest promotion micro-tx (zero hold-and-wait with SERP tx locks).
+  if (promoPins.length > 0) {
+    try {
+      if (isAlreadyInTx) {
+        await runInSavepoint(sql, 'serp_guest_promo', (sp) => promoteUnresolvedGuestPinsBatch(sp, promoPins, {
+          constraintsAlreadyDeferred: true
+        }));
+      } else {
+        await runInRetryableTx(sql, (tx) => promoteUnresolvedGuestPinsBatch(tx, promoPins, {
+          constraintsAlreadyDeferred: false
+        }));
+      }
+    } catch (promoErr) {
+      if (isFatalPgSqlError(promoErr)) throw promoErr;
+      const errKind = isRetryablePgLockError(promoErr) ? 'lock_conflict' : 'transient';
+      console.warn(
+        `[SERP Promo] Non-fatal post-commit guest promotion ${errKind} warning for ${redactKeyword(keywordRow?.keyword, { id: kid })} (code=${promoErr?.code || 'N/A'}):`,
+        redactSecrets(promoErr?.message || String(promoErr))
+      );
+    }
+  }
+
+  return {
+    newbornStagedCount: Number(txCounters.newbornStagedCount || 0),
+    autoEnrolledCreatorPinsCount: Number(txCounters.autoEnrolledCreatorPinsCount || 0),
+    promotedPersistedCount: Number(txCounters.promotedPersistedCount || 0)
+  };
 }

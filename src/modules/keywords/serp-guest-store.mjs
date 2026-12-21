@@ -22,9 +22,13 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
   resolvedGuestPins = [],
   unresolvedGuestPins = [],
   minRequiredForEviction = 1,
-  guestIncomplete = false
+  guestIncomplete = false,
+  constraintsAlreadyDeferred = false,
+  skipTombstoneDisplacement = false
 } = {}) {
-  await tx`SET CONSTRAINTS uq_ksp_auth_rank, uq_ksp_guest_rank, uq_ksgu_guest_rank DEFERRED;`;
+  if (!constraintsAlreadyDeferred) {
+    await tx`SET CONSTRAINTS uq_ksp_auth_rank, uq_ksp_guest_rank, uq_ksgu_guest_rank DEFERRED;`;
+  }
 
   const {
     dedupResolved,
@@ -220,23 +224,25 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
     `;
   }
 
-  await tx`
-    UPDATE keyword_serp_positions ksp
-    SET
-      is_displaced = TRUE,
-      last_known_rank = COALESCE(ksp.rank_position, ksp.last_known_rank),
-      last_known_guest_rank = COALESCE(ksp.guest_rank_position, ksp.last_known_guest_rank),
-      rank_position = NULL,
-      guest_rank_position = NULL,
-      displaced_date = COALESCE(ksp.displaced_date, NOW()),
-      updated_at = NOW()
-    WHERE ksp.workspace_id = ${workspaceId}
-      AND ksp.keyword_id = ${keywordId}
-      AND (ksp.is_displaced = FALSE OR ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL)
-      AND EXISTS (
-        SELECT 1 FROM universal_master_pins ump_d
-        WHERE ump_d.pin_id = ksp.pin_id
-          AND NOT ${liveMasterPinPredicateSql(tx, 'ump_d')}
-      );
-  `;
+  if (!skipTombstoneDisplacement) {
+    await tx`
+      UPDATE keyword_serp_positions ksp
+      SET
+        is_displaced = TRUE,
+        last_known_rank = COALESCE(ksp.rank_position, ksp.last_known_rank),
+        last_known_guest_rank = COALESCE(ksp.guest_rank_position, ksp.last_known_guest_rank),
+        rank_position = NULL,
+        guest_rank_position = NULL,
+        displaced_date = COALESCE(ksp.displaced_date, NOW()),
+        updated_at = NOW()
+      WHERE ksp.workspace_id = ${workspaceId}
+        AND ksp.keyword_id = ${keywordId}
+        AND (ksp.is_displaced = FALSE OR ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL)
+        AND EXISTS (
+          SELECT 1 FROM universal_master_pins ump_d
+          WHERE ump_d.pin_id = ksp.pin_id
+            AND NOT ${liveMasterPinPredicateSql(tx, 'ump_d')}
+        );
+    `;
+  }
 }

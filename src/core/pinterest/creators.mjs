@@ -12,6 +12,7 @@ import {
   getDefaultDispatcher,
   pinterestFetch
 } from './client.mjs';
+import { encodeHeaderPath } from './header-encoding.mjs';
 import { decodeHtmlEntities, normalizeUtcTimestampIso } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { formatPin } from './pin-formatter.mjs';
@@ -53,7 +54,7 @@ export async function fetchUserResource(username, _activeCookie = '', options = 
   const timeoutMs = options.timeoutMs || 10000;
   const breakerOpt = options.circuitBreaker !== undefined ? { circuitBreaker: options.circuitBreaker } : {};
 
-  const sourceUrl = encodeURIComponent(`/${cleanUser}/`);
+  const sourceUrl = encodeURIComponent(encodeHeaderPath(`/${cleanUser}/`) || '/');
   const dataParam = encodeURIComponent(JSON.stringify({
     options: { username: cleanUser, field_set_key: 'profile' },
     context: {}
@@ -230,7 +231,7 @@ export async function fetchUserActivityPinsResource(username, bookmarkOrOptions 
   const dispatcher = optsArg.dispatcher || getDefaultDispatcher();
   const timeoutMs = optsArg.timeoutMs || 8000;
   const breakerOpt = optsArg.circuitBreaker !== undefined ? { circuitBreaker: optsArg.circuitBreaker } : {};
-  const src = `/${cleanUser}/_created/`;
+  const src = encodeHeaderPath(`/${cleanUser}/_created/`) || '/';
 
   const allPins = [];
   const seenPinIds = new Set();

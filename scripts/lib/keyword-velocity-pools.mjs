@@ -17,7 +17,7 @@ import { Semaphore } from '../../src/utils.mjs';
 import { crawlKeywordSERP } from '../../src/modules/keywords/serp-crawler.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { redactText } from '../../src/lib/ci-redaction.mjs';
-import { clampInt, resolveFleetRunToken, toPositiveIntOrNull } from './fleet-matrix.mjs';
+import { clampInt, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { runSettledFatalSafe } from './fleet-runner.mjs';
 import { runStage1ExpansionSlice } from './keyword-fleet-expansion.mjs';
 import { fetchIntakeCapsuleModeByKeywordId } from './keyword-fleet-dispatch-config.mjs';
@@ -258,19 +258,22 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
     await runSettledFatalSafe(
       keywordIds.map((kid) => sem.run(async () => {
         if (signal?.aborted) return;
-        const effectiveToken = `${resolveFleetRunToken()}:${crypto.randomUUID()}`.slice(0, 128);
+        const effectiveToken = crypto.randomUUID();
         let taskFatalErr = null;
+        let leaseConfirmedClear = false;
         const kwCapsuleMode = capsuleModeByKwId.get(Number(kid)) || null;
         const crawlFn = kwCapsuleMode
           ? (tSql, kwId, opts) => crawlKeywordSERP(tSql, kwId, { ...opts, capsule_mode: kwCapsuleMode })
           : undefined;
         try {
           if (logStartPerKeyword) console.log(`  [*] [Phase 1A] Harvesting SERP for Keyword ID ${kid}...`);
-          const { crawlRes: res, dynamicMaxTopN, syncRes, syncWarning } = await runPhase1ASerpHarvestForKeyword(sql, kid, {
+          const { crawlRes: res, workspaceResults = [], dynamicMaxTopN, syncRes, syncWarning } = await runPhase1ASerpHarvestForKeyword(sql, kid, {
             cookie, explicitMaxSerpPins, leaseToken: effectiveToken,
             ...(crawlFn ? { crawlFn } : {}),
             explicitFolderId, explicitWorkspaceId, shardContextCache, resolveWorkspaceCookie: true
           });
+          leaseConfirmedClear = Array.isArray(workspaceResults)
+            && workspaceResults.every((wr) => wr?.crawlRes?.lease_released === true || wr?.crawlRes?.in_progress === true);
           const authCount = Number(res?.crawled_pins || 0);
           const guestCount = Number(res?.guest_pins_count || 0) + Number(res?.unresolved_guest_count || 0);
           if (res && res.success === false && !res.in_progress) {
@@ -292,14 +295,16 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
             if (isFatalPgSqlError(err)) taskFatalErr = err;
           }
         } finally {
-          try {
-            await releaseKeywordCrawlLease(sql, kid, effectiveToken, explicitWorkspaceId);
-          } catch (leaseErr) {
-            if (isFatalPgSqlError(leaseErr)) {
-              if (!fatalSerpDbErr) fatalSerpDbErr = leaseErr;
-              if (!taskFatalErr) taskFatalErr = leaseErr;
-            } else {
-              console.warn(`  [!] [Phase 1A] Keyword ID ${kid} crawl lease release warning: ${redactSecrets(redactText(leaseErr?.message || String(leaseErr)))}`);
+          if (!leaseConfirmedClear) {
+            try {
+              await releaseKeywordCrawlLease(sql, kid, effectiveToken, explicitWorkspaceId);
+            } catch (leaseErr) {
+              if (isFatalPgSqlError(leaseErr)) {
+                if (!fatalSerpDbErr) fatalSerpDbErr = leaseErr;
+                if (!taskFatalErr) taskFatalErr = leaseErr;
+              } else {
+                console.warn(`  [!] [Phase 1A] Keyword ID ${kid} crawl lease release warning: ${redactSecrets(redactText(leaseErr?.message || String(leaseErr)))}`);
+              }
             }
           }
         }

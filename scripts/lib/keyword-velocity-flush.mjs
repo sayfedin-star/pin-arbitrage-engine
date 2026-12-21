@@ -97,7 +97,7 @@ async function flushChunkToHub(activeEntries, kw, targetSql = null, workspaceId 
 async function stampNewbornPolledAtTx(tx, batchSlice, workspaceId = null) {
   const livePinIds = Array.from(new Set(
     batchSlice
-      .filter((sp) => sp?.pin_id && sp.was_live_scraped !== false && sp.from_hydration_cache !== true && !sp.scrape_failed)
+      .filter((sp) => sp?.pin_id && sp.was_live_scraped !== false && sp.from_hydration_cache !== true && !sp.scrape_failed && sp.save_count != null && sp.has_explicit_saves !== false)
       .map((sp) => String(sp.pin_id).trim())
       .filter((id) => /^\d{10,30}$/.test(id))
   )).sort((a, b) => a.localeCompare(b));
@@ -113,6 +113,39 @@ async function stampNewbornPolledAtTx(tx, batchSlice, workspaceId = null) {
       AND stage IN ('discovered', 'watchlist', 'promoted')
       AND (${cleanWid}::int IS NULL OR workspace_id = ${cleanWid})
     RETURNING pin_id;
+  `;
+  return Array.isArray(updated) ? updated.length : 0;
+}
+
+/**
+ * Stamps `universal_master_pins.metadata.hydration_attempted_utc` strictly for non-transient
+ * deep fetches that yielded no accepted `save_count` (preserving `is_hydrated=false`, `save_count=NULL`,
+ * and `0` extra SQL queries on normal chunks).
+ */
+async function stampHydrationAttemptedUtcTx(tx, batchSlice) {
+  const rows = [];
+  const seen = new Set();
+  for (const sp of batchSlice) {
+    if (!sp?.pin_id || sp.is_deleted || sp.from_hydration_cache === true) continue;
+    if (sp.has_explicit_saves === true || sp.was_live_scraped === true) continue;
+    const pid = String(sp.pin_id).trim();
+    if (!pid || seen.has(pid)) continue;
+    const attemptedUtc = String(sp.extra_meta?.hydration_attempted_utc ?? sp.metadata?.hydration_attempted_utc ?? '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(attemptedUtc)) continue;
+    seen.add(pid);
+    rows.push({ pin_id: pid, attempted_utc: attemptedUtc });
+  }
+  if (rows.length === 0) return 0;
+  rows.sort((a, b) => a.pin_id.localeCompare(b.pin_id));
+  const updated = await tx`
+    UPDATE universal_master_pins ump
+    SET metadata = (CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata ELSE '{}'::jsonb END)
+                   || jsonb_build_object('hydration_attempted_utc', u.attempted_utc),
+        updated_at = NOW()
+    FROM jsonb_to_recordset(${jsonbParam(tx, rows)}) AS u(pin_id text, attempted_utc text)
+    WHERE ump.pin_id = u.pin_id
+      AND COALESCE(ump.metadata->>'hydration_attempted_utc', '') IS DISTINCT FROM u.attempted_utc
+    RETURNING ump.pin_id;
   `;
   return Array.isArray(updated) ? updated.length : 0;
 }
@@ -159,7 +192,7 @@ function groupEnrichedPinsForFlush(enrichedPins, kw = null) {
     const pid = String(sp.pin_id || '').trim();
     if (!pid) continue;
     const isDeleted = isFlushPinConfirmedDeleted(sp);
-    const wasLive = !isDeleted && (sp.was_live_scraped !== undefined
+    const wasLive = !isDeleted && sp.save_count != null && sp.has_explicit_saves !== false && (sp.was_live_scraped !== undefined
       ? Boolean(sp.was_live_scraped)
       : (!sp.from_hydration_cache && !sp.scrape_failed));
     const itemKwIds = extractRecordKeywordIds(sp, kw);
@@ -258,6 +291,7 @@ async function flushSingleChunk(activeSql, batchEntries, { kw, signal, workspace
       }
       if (activeSlice.length > 0) {
         await ingestPinsBatch(tx, activeSlice, { pillar: 'keyword', inTransaction: true, skipSerpUpsert: true });
+        await stampHydrationAttemptedUtcTx(tx, activeSlice);
         if (kw) {
           await flushChunkToHub(activeEntries, kw, tx, workspaceId);
         }

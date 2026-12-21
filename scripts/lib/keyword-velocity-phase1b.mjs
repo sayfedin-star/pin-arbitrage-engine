@@ -17,6 +17,7 @@ import { clampInt } from './fleet-matrix.mjs';
 import { buildUnifiedSyncList } from './keyword-velocity-guard.mjs';
 import { inspectPinsConcurrently } from './keyword-velocity-inspect.mjs';
 import { flushToUnifiedPostgres } from './keyword-velocity-flush.mjs';
+import { recordDailyPulseSoftWallClockHit } from './keyword-fleet-manifest.mjs';
 
 export const PHASE1B_SOFT_WALL_CLOCK_MS = 80 * 60 * 1000;
 const DEFAULT_STREAM_FLUSH_BATCH_SIZE = 350;
@@ -28,7 +29,8 @@ const DEFAULT_STREAM_FLUSH_BATCH_SIZE = 350;
 export async function inspectAndFlushVelocitySlice({
   sql, pins, context, sliceLabel, workspaceId = null,
   logPrefix = '[Velocity]', defaultKeywordId = null, signal = null,
-  streamBatchSize = null, softWallClockMs = null, deadlineMs = null
+  streamBatchSize = null, softWallClockMs = null, deadlineMs = null,
+  manifestKey = null, workerIndex = null, inspectOptions = null
 }) {
   const wsSettings = workspaceId
     ? await getWorkspaceSettings(sql, workspaceId).catch((err) => {
@@ -71,13 +73,16 @@ export async function inspectAndFlushVelocitySlice({
     const chunkLabel = pins.length > effectiveBatchSize
       ? `${sliceLabel} [${offset + 1}-${offset + chunkPins.length}/${pins.length}]`
       : sliceLabel;
+    const chunkStats = { deadlineSkipped: 0, deadlineHit: false };
     const chunkEnriched = await inspectPinsConcurrently(chunkPins, context, chunkLabel, {
+      ...(inspectOptions && typeof inspectOptions === 'object' ? inspectOptions : {}),
       signal,
       deadlineMs: effectiveDeadlineMs,
       emptyAnnotationRetryEnabled,
-      emptyAnnotationRetryDays
+      emptyAnnotationRetryDays,
+      statsOut: chunkStats
     });
-    processedPins += chunkPins.length;
+    processedPins += Math.max(0, chunkPins.length - chunkStats.deadlineSkipped);
 
     const flushableEnriched = [];
     const sameDayPinIds = new Set();
@@ -110,10 +115,26 @@ export async function inspectAndFlushVelocitySlice({
       );
     }
 
-    if (effectiveDeadlineMs && Date.now() >= effectiveDeadlineMs && offset + chunkPins.length < pins.length) {
+    if (chunkStats.deadlineHit || (effectiveDeadlineMs && Date.now() >= effectiveDeadlineMs && offset + chunkPins.length < pins.length)) {
       softWallClockHit = true;
       console.warn(`${logPrefix} Soft wall-clock budget reached after streaming flush (${processedPins}/${pins.length} pins) — exiting cleanly.`);
       break;
+    }
+  }
+
+  const remainingCount = Math.max(0, pins.length - processedPins);
+  if (softWallClockHit && typeof sql === 'function') {
+    const effectiveManifestKey = String(manifestKey ?? process.env.MANIFEST_KEY ?? '').trim();
+    const resolvedWorkerIdx = workerIndex ?? process.env.WORKER_INDEX ?? null;
+    if (effectiveManifestKey) {
+      await recordDailyPulseSoftWallClockHit(sql, {
+        manifestKey: effectiveManifestKey,
+        workerIndex: resolvedWorkerIdx,
+        remainingCount
+      }).catch((err) => {
+        if (isFatalPgSqlError(err)) throw err;
+        console.warn(`${logPrefix} Soft wall-clock manifest stamp warning:`, redactSecrets(err?.message || String(err)));
+      });
     }
   }
 
@@ -126,6 +147,6 @@ export async function inspectAndFlushVelocitySlice({
     deadCount,
     skippedSameDayCount,
     softWallClockHit,
-    remainingCount: Math.max(0, pins.length - processedPins)
+    remainingCount
   };
 }

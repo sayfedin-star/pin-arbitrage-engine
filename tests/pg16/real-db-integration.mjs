@@ -58,6 +58,7 @@ import { runV6RedteamClosuresPg16Tests } from './helpers/v6-redteam-closures-pg1
 import { runV6MasterRemediationPg16Tests } from './helpers/v6-master-remediation-pg16-tests.mjs';
 import { runBatch1CookiePoolAndWorkItemsPg16Tests } from './helpers/batch1-cookie-pool-and-work-items-pg16-tests.mjs';
 import { runBatch2ScaleAndConcurrencyPg16Tests } from './helpers/batch2-scale-and-concurrency-pg16-tests.mjs';
+import { runPr28HardeningPg16Tests } from './helpers/pr28-hardening-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -235,5 +236,9 @@ describe('PG16 Real-Database Integration (001+002+003 Canonical Schema & Behavio
 
   it('proves Batch 2 50-Campaign Scale, Concurrency & Storage Hygiene on real PG16: 003 schema/BRIN/HOT lock, <250ms 50-campaign global sort & pagination, 2-session dirty_version race + ABA guard, SQL-paginated crossover/Pulse 3d, and 3-class opt-in retention past 5,600 anchors', async () => {
     await runBatch2ScaleAndConcurrencyPg16Tests(sql, DATABASE_URL);
+  });
+
+  it('proves PR #28 Hardening on real PG16: executeFourTableGuestPromotionSql modifying-CTE FOR UPDATE [SKIP LOCKED] across all 4 tables, 2-session concurrent SKIP LOCKED isolation, two-phase insertMissingOnly SERP commit + SAVEPOINT Step C & typed JSONB markWorkItemsFailed', async () => {
+    await runPr28HardeningPg16Tests(sql, DATABASE_URL);
   });
 });

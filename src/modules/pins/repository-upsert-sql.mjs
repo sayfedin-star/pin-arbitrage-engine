@@ -9,28 +9,16 @@
 
 import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
-import { FORBIDDEN_UMP_METADATA_KEYS } from '../../domain/pin-intelligence-meta.mjs';
 import { tombstoneStripKeysSql } from './tombstone.mjs';
+import {
+  TOAST_BLOAT_ARRAY_LITERAL,
+  FORBIDDEN_META_ARRAY_LITERAL,
+  buildCapVisualAnnotationsSql
+} from './repository-insert-missing-sql.mjs';
 import {
   buildPinIngestVelocityCtesSql,
   buildUpsertDailyMetricsCteSql
 } from './repository-daily-metrics.mjs';
-
-const TOAST_BLOAT_ARRAY_LITERAL = "ARRAY['rich_metadata','story_pin_data','carousel_data','embed_data','native_pin_stats','pin_join_annotations','shopping_data','videos','images','raw_pin']::text[]";
-const FORBIDDEN_META_ARRAY_LITERAL = `ARRAY[${FORBIDDEN_UMP_METADATA_KEYS.map((k) => `'${k}'`).join(',')}]::text[]`;
-
-function buildCapVisualAnnotationsSql(tx, colExpr) {
-  const col = makeRawSqlFragment(tx, colExpr);
-  return tx`CASE
-    WHEN jsonb_typeof(${col}) <> 'array' THEN '[]'::jsonb
-    WHEN jsonb_array_length(${col}) > 9 THEN COALESCE((
-      SELECT jsonb_agg(e.val ORDER BY e.ord)
-      FROM jsonb_array_elements(${col}) WITH ORDINALITY AS e(val, ord)
-      WHERE e.ord <= 9
-    ), '[]'::jsonb)
-    ELSE ${col}
-  END`;
-}
 
 function buildUmpMetadataOnConflictSql(tx, { isLiveSync, stripToastMetaFrag, stripConflictMetaFrag }) {
   return tx`
