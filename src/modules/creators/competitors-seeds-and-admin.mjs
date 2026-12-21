@@ -48,7 +48,7 @@ export {
   resolveLocalCompetitorId
 } from './competitors-seeds-repo.mjs';
 
-const NUMERIC_LITERAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+const NUMERIC_LITERAL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 
 function parseCreatorGuardTarget(idOrUsername) {
   if (idOrUsername === null || idOrUsername === undefined || typeof idOrUsername === 'boolean' || typeof idOrUsername === 'object') {

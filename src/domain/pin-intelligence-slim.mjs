@@ -64,7 +64,7 @@ export function slimAnnotationsWithLinks(list) {
   for (const item of list) {
     if (!item || typeof item !== 'object') continue;
     const name = toSafePrimitiveString(item.name || item.label).trim().slice(0, 80);
-    if (!name || name.length < 2 || /^\[object\s+[^\]]+\]$/i.test(name)) continue;
+    if (!name || name.length < 2 || /^\[object\s[^\]]+\]$/i.test(name)) continue;
     const lower = name.toLowerCase();
     if (lower === 'not-given' || lower === 'not given' || lower === 'null' || lower === 'undefined' || seen.has(lower)) continue;
     seen.add(lower);

@@ -212,7 +212,7 @@ export function parseAdsTxtContent(rawText) {
     const lower = uncommented.toLowerCase();
 
     // Check managerdomain= parameter (IAB Tech Lab standard) with strict FQDN validation
-    const mgrMatch = lower.match(/^managerdomain\s*=\s*(.+)$/);
+    const mgrMatch = lower.match(/^managerdomain\s*=(.+)$/);
     if (mgrMatch) {
       const mDom = mgrMatch[1].trim().split(',')[0]?.trim().replace(/\.+$/, '');
       if (mDom && mDom.length <= 120 && VALID_MANAGER_DOMAIN_RE.test(mDom)) {

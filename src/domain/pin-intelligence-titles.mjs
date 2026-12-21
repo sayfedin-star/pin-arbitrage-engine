@@ -17,7 +17,7 @@ const SENTINEL_GARBAGE_TAGS = new Set([
 const ANNOTATION_TAG_CACHE = new Map();
 const TITLE_ASCII_BUF = typeof Buffer !== 'undefined' ? Buffer.allocUnsafe(512) : null;
 
-const CORRUPTED_OBJECT_STRING_RE = /^\[object\s+[^\]]+\]$/i;
+const CORRUPTED_OBJECT_STRING_RE = /^\[object\s[^\]]+\]$/i;
 export const MAX_VISUAL_ANNOTATION_TAGS = 9;
 export const MAX_CANONICAL_ANNOTATIONS = 9;
 
@@ -219,7 +219,7 @@ export function isSyntheticGarbageTitle(rawTitle, pinId = '') {
   if (/^\d+$/.test(t)) return true;
   if (/^https?:\/\//i.test(t)) return true;
 
-  if (/^(untitled(\s+pin)?|pin(\s*#?\s*\w+)?|pinterest(\s+pin)?(\s+idea)?|pinterest\s+visual\s+guide|not[\s_-]?given|null|undefined|n\/a|none|image|photo)$/i.test(lower)) {
+  if (/^(untitled(\s+pin)?|pin(\s*(?:#\s*)?\w+)?|pinterest(\s+pin)?(\s+idea)?|pinterest\s+visual\s+guide|not[\s_-]?given|null|undefined|n\/a|none|image|photo)$/i.test(lower)) {
     return true;
   }
   if (/^discover\s+(more\s+)?ideas/i.test(lower)) return true;

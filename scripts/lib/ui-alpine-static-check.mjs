@@ -356,7 +356,7 @@ export function auditAlpineTemplateHtml({ html, appInstance = null, vmCtx = null
     }
     const xForAttr = tok.attrs.find((a) => baseDir(a.name.toLowerCase()) === 'x-for');
     if (xForAttr?.value.trim()) {
-      const fm = xForAttr.value.match(/^([\s\S]+?)\s+in\s+([\s\S]+)$/);
+      const fm = xForAttr.value.match(/^([\s\S]*?\S)\s+in\s+(\S[\s\S]*)$/);
       const rhs = fm ? fm[2].trim() : xForAttr.value.trim();
       const outerCtx = getActiveContext();
       const rhsScopes = pushedScope ? [...outerCtx.xDataScopes, pushedScope] : outerCtx.xDataScopes;

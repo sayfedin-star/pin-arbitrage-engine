@@ -266,7 +266,7 @@ export function extractPinFromHtml(rawHtml, pinId) {
     } catch (_) {}
   }
 
-  const prefetchMatch = html.match(/__PWS_RELAY_PREFETCHED_QUERIES__\s*=\s*([\s\S]*?);<\/script>/i);
+  const prefetchMatch = html.match(/__PWS_RELAY_PREFETCHED_QUERIES__\s*=([\s\S]*?);<\/script>/i);
   if (prefetchMatch) {
     try {
       const found = findPinInTree(JSON.parse(prefetchMatch[1]), pinId);

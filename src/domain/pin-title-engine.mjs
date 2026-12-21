@@ -21,7 +21,7 @@ const PIN_TITLE_TIERS = Object.freeze({
 const UNICODE_ALNUM_GLOBAL_RE = /[\p{L}\p{N}]/gu;
 const HASHTAG_TOKEN_RE = /(?:^|\s)#(?![0-9]+(?:\s|$))[^\s]+/g;
 const HASHTAG_DETECT_RE = /(?:^|\s)#(?![0-9]+(?:\s|$))[\p{L}\p{N}_]+/u;
-const SYNTHETIC_EXACT_RE = /^(?:untitled(?:\s+pin)?|pin(?:\s*#?\s*\w+)?|pinterest(?:\s+pin)?(?:\s+idea)?|pinterest\s+visual\s+guide|not[\s_-]?given|null|undefined|n\/a|none|image|photo)$/i;
+const SYNTHETIC_EXACT_RE = /^(?:untitled(?:\s+pin)?|pin(?:\s*(?:#\s*)?\w+)?|pinterest(?:\s+pin)?(?:\s+idea)?|pinterest\s+visual\s+guide|not[\s_-]?given|null|undefined|n\/a|none|image|photo)$/i;
 const SLUG_NOISE_SEGMENT_RE = /^(?:index|home|page|post|blog|p|pin|article|category|tag|archives|\d+)(?:\.[a-z0-9]+)?$/i;
 
 const AI_VISION_CAPTION_PATTERNS = [
@@ -73,6 +73,17 @@ function isSyntheticTitleText(text, pinId = '') {
   return /\b(?:inspiration|idea)\s*$/i.test(lower) && nfkc.split(/\s+/).length <= 3;
 }
 
+const TITLE_LEAD_NOISE_CHARS = new Set(['|', '•', '·', '-', '–', '—', ':', ';', ',', '.']);
+const TITLE_TRAIL_NOISE_CHARS = new Set(['|', '•', '·', '-', '–', '—']);
+
+function trimTitleEdgeNoise(str) {
+  let start = 0;
+  let end = str.length;
+  while (start < end && (TITLE_LEAD_NOISE_CHARS.has(str[start]) || /\s/.test(str[start]))) start += 1;
+  while (end > start && (TITLE_TRAIL_NOISE_CHARS.has(str[end - 1]) || /\s/.test(str[end - 1]))) end -= 1;
+  return str.slice(start, end);
+}
+
 export function cleanPinTitleCandidate(raw, { pinId = '', stripTrailingSitePipe = true, maxLen = 140, decodeEntities = true } = {}) {
   const rawStr = toSafePrimitiveString(raw);
   const decoded = decodeHtmlEntities(rawStr).replace(/[\u0000-\u001F\u007F\u200B-\u200D\uFEFF]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -80,10 +91,11 @@ export function cleanPinTitleCandidate(raw, { pinId = '', stripTrailingSitePipe 
   const base = decodeEntities ? decoded : rawStr.replace(/[\u0000-\u001F\u007F\u200B-\u200D\uFEFF]+/g, ' ').replace(/\s+/g, ' ').trim();
   let text = base
     .replace(/https?:\/\/\S+/gi, ' ').replace(/\bwww\.\S+/gi, ' ').replace(HASHTAG_TOKEN_RE, ' ')
+    .replace(/\s+/g, ' ').trim()
     .replace(/\s*(?:[|\-–—•·:]|\bon\b)\s*pinterest(?:\s+ideas?)?\s*$/i, '')
     .replace(/\s+[-–—]\s+(?:www\.)?[a-z0-9-]+\.[a-z]{2,}\s*$/i, '');
   if (stripTrailingSitePipe) text = stripTrailingSitePipeSegment(text);
-  text = text.replace(/\s+/g, ' ').replace(/^[\s|•·\-–—:;,.]+|[\s|•·\-–—]+$/g, '').trim();
+  text = trimTitleEdgeNoise(text.replace(/\s+/g, ' '));
   if (!text) return '';
   const checkText = decodeEntities ? text : decodeHtmlEntities(text);
   const alnumMatches = checkText.normalize('NFKC').match(UNICODE_ALNUM_GLOBAL_RE);
@@ -95,7 +107,7 @@ export function cleanPinTitleCandidate(raw, { pinId = '', stripTrailingSitePipe 
 function extractHeadlineClause(raw, decodeEntities = true) {
   const base = (decodeEntities ? decodeHtmlEntities(toSafePrimitiveString(raw)) : toSafePrimitiveString(raw)).replace(/[\r\n]+/g, '\n').trim();
   if (!base) return '';
-  const firstLine = base.split('\n').map((l) => l.trim()).find(Boolean) || '';
+  const firstLine = (base.split('\n').map((l) => l.trim()).find(Boolean) || '').replace(/\s+/g, ' ');
   return (firstLine.split(/(?<=[.!?])\s+|\s+\|\s+/)[0] || firstLine).trim();
 }
 
@@ -236,11 +248,39 @@ function normalizeSeoComparableBody(text) {
     .trim();
 }
 
+function inspectTrailingEllipsis(text) {
+  let end = text.length;
+  let hasTrailingEllipsis = false;
+  while (end > 0) {
+    const ch = text.charCodeAt(end - 1);
+    if (ch === 0x2026) {
+      end -= 1;
+      hasTrailingEllipsis = true;
+      continue;
+    }
+    if (ch === 0x2e) {
+      let dotStart = end - 1;
+      while (dotStart > 0 && text.charCodeAt(dotStart - 1) === 0x2e) dotStart -= 1;
+      if (end - dotStart >= 2) {
+        end = dotStart;
+        hasTrailingEllipsis = true;
+        continue;
+      }
+    }
+    break;
+  }
+  return {
+    hasTrailingEllipsis,
+    stripped: hasTrailingEllipsis ? text.slice(0, end) : text
+  };
+}
+
 export function isRedundantOrTruncatedSeoDescription(seoDesc, mainDesc) {
   const rawSeo = decodeHtmlEntities(toSafePrimitiveString(seoDesc)).replace(/\s+/g, ' ').trim();
   if (!rawSeo) return true;
-  const isClipped = /(?:…|\.{2,})\s*$/u.test(rawSeo) || (rawSeo.length >= 290 && rawSeo.length <= 310 && !/[.!?]$/.test(rawSeo));
-  const strippedSeo = stripLeadingSeoDatePrefix(rawSeo).replace(/(?:…|\.{2,})+$/u, '').trim();
+  const rawTail = inspectTrailingEllipsis(rawSeo);
+  const isClipped = rawTail.hasTrailingEllipsis || (rawSeo.length >= 290 && rawSeo.length <= 310 && !/[.!?]$/.test(rawSeo));
+  const strippedSeo = inspectTrailingEllipsis(stripLeadingSeoDatePrefix(rawSeo)).stripped.trim();
   const seoBody = normalizeSeoComparableBody(strippedSeo);
   if (!seoBody) return true;
   const rawMain = decodeHtmlEntities(toSafePrimitiveString(mainDesc)).replace(/\s+/g, ' ').trim();

@@ -32,7 +32,7 @@ import {
   resolveExplicitStrictId
 } from './route-helpers.mjs';
 
-const NUMERIC_LITERAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+const NUMERIC_LITERAL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 const CREATOR_ID_KEYS = ['competitor_id', 'creator_id', 'id'];
 const CREATOR_BATCH_ID_KEYS = ['competitor_ids', 'creator_ids', 'ids'];
 const CREATOR_USER_KEYS = ['username', 'account', 'target_account', 'handle'];
