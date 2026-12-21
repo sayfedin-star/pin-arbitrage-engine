@@ -283,7 +283,7 @@ export async function upsertCompetitorBoardPinsBatch(tx, competitorRows) {
  * 4. Backfills `pin_id` in `keyword_serp_promoted_pins` via deterministic `best_ump`
  * 5. Deletes promoted rows from `keyword_serp_guest_unresolved`
  */
-export async function promoteUnresolvedGuestPinsBatch(tx, pins = []) {
+export async function promoteUnresolvedGuestPinsBatch(tx, pins = [], options = {}) {
   if (typeof tx !== 'function' || !Array.isArray(pins) || pins.length === 0) return [];
   const sigByPair = new Map();
   for (const p of pins) {
@@ -308,7 +308,9 @@ export async function promoteUnresolvedGuestPinsBatch(tx, pins = []) {
   );
   if (deduped.length === 0) return [];
 
-  await tx`SET CONSTRAINTS uq_ksp_auth_rank, uq_ksp_guest_rank, uq_ksgu_guest_rank DEFERRED;`;
+  if (!options?.constraintsAlreadyDeferred) {
+    await tx`SET CONSTRAINTS uq_ksp_auth_rank, uq_ksp_guest_rank, uq_ksgu_guest_rank DEFERRED;`;
+  }
 
   const imageSigs = Array.from(new Set(deduped.map((d) => d.image_signature))).sort();
   const sigEntityKeys = imageSigs.map((s) => `sig:${s}`);

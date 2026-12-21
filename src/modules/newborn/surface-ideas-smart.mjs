@@ -23,6 +23,7 @@ import { isCommercialOrAdPin } from '../../domain/ad-classifier.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { extractImageSignature } from '../../domain/normalizers.mjs';
 import { extractPwsInitialProps, collectPinsFromSsrTree } from '../../core/pinterest/pin-ssr-tree.mjs';
+import { encodeHeaderPath } from '../../core/pinterest/header-encoding.mjs';
 import {
   extractBookmark,
   normalizeSurfaceCandidatePin,
@@ -187,7 +188,7 @@ export async function harvestIdeasHubSurface(
   }
 
   const urlName = interest.url_name || slug;
-  const ideasSourceUrl = `/ideas/${urlName}/${interest.id}/`;
+  const ideasSourceUrl = encodeHeaderPath(`/ideas/${urlName}/${interest.id}/`) || '/ideas/';
   const canonicalDisplayName = interest.display_name || interest.key || cleanTerm;
   const pinTarget = targetPins !== null && targetPins !== undefined && Number(targetPins) > 0
     ? Math.max(10, Math.min(1000, Math.round(Number(targetPins))))

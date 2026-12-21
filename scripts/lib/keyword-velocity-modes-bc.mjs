@@ -79,7 +79,7 @@ function mergePriorityPins(allPins, extraPins, flagKey) {
 /**
  * Execution Mode C: Folder Cluster Pin-Slice Sharding
  */
-export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
+export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPhase1ASerpBatchFn = runPhase1ASerpBatch }) {
   const {
     fleetPhase = 'all',
     workerIndex, workerTotal, folderIdInput: fid, workspaceIdInput,
@@ -157,8 +157,8 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
   let phase1aTotalFailureC = false;
   if (effectiveSerpHarvest && mySerpKeywordIds.length > 0 && !signal?.aborted) {
     console.log(`[Phase 1A] Runner ${workerIndex + 1}/${workerTotal}: Ingesting assigned ${mySerpKeywordIds.length} keywords in parallel...`);
-    const batchRes = await runPhase1ASerpBatch(sql, mySerpKeywordIds, {
-      concurrency: Math.min(4, Math.max(1, mySerpKeywordIds.length)),
+    const batchRes = await runPhase1ASerpBatchFn(sql, mySerpKeywordIds, {
+      concurrency: Math.min(2, Math.max(1, mySerpKeywordIds.length)),
       cookie,
       explicitMaxSerpPins,
       explicitFolderId: fid,

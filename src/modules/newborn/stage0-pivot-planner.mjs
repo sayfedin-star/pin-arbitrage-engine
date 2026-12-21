@@ -6,11 +6,13 @@
  */
 
 import { sanitizeForJsonb } from '../../utils.mjs';
+import { encodeHeaderPath } from '../../core/pinterest/header-encoding.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import {
   MAX_IDEA_AUTO_PIVOTS,
   NATURAL_IPSF_PAGE_SIZE,
   normalizeQueryKey,
+  toRelativeIdeaSourceUrl,
   selectDistinctPivotQueries
 } from './surface-ideas-metadata.mjs';
 import {
@@ -126,7 +128,7 @@ export async function planAndPersistStage0WorkItems(sql, {
       });
       if (selected.length === 0) continue;
       const perPivotTarget = Math.max(NATURAL_IPSF_PAGE_SIZE, Math.ceil(ideaPinTarget / selected.length));
-      const fallbackUrl = `/ideas/${entry.url_name || slug}/${entry.interest_id}/`;
+      const fallbackUrl = encodeHeaderPath(`/ideas/${entry.url_name || slug}/${entry.interest_id}/`) || '/ideas/';
       for (const piv of selected) {
         const key = normalizeWorkItemKey(piv.normalized);
         if (!key || globalSeenSet.has(key)) continue;
@@ -135,7 +137,7 @@ export async function planAndPersistStage0WorkItems(sql, {
           item_kind: 'pivot',
           item_key: key,
           payload: sanitizeForJsonb({
-            query: piv.query, root_seed_query: kw, source_url: piv.url || fallbackUrl,
+            query: piv.query, root_seed_query: kw, source_url: toRelativeIdeaSourceUrl(piv.url, fallbackUrl),
             interest_id: entry.interest_id, target_pins: perPivotTarget
           })
         });

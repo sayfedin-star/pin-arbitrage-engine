@@ -159,7 +159,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     keywordIdsInput = [], serpKeywordIdsInput = keywordIdsInput,
     allKeywordIdsInput = [], allSerpKeywordIdsInput = [], velocityKeywordIdsInput = allKeywordIdsInput,
     workspaceIdInput, intakeBatchId = '', cookie, stepSummaryPath, explicitMaxSerpPins,
-    maxCatalogInspect, enableSerpHarvest, softWallClockMs = null
+    maxCatalogInspect, enableSerpHarvest, softWallClockMs = null, manifestKey = ''
   } = cfg;
   const runPhase1A = fleetPhase !== 'phase1b';
   const runPhase1B = fleetPhase !== 'phase1a';
@@ -351,7 +351,8 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   const { enrichedList, unifiedDbSynced, cachedCount, fetchedCount, deadCount, skippedSameDayCount, softWallClockHit, remainingCount } = await inspectAndFlushVelocitySlice({
     sql, pins: myPins, context: fleetContext,
     sliceLabel: `Global Swarm Slice ${workerIndex + 1}/${workerTotal}`,
-    workspaceId: workspaceIdInput, logPrefix: '[Mode A]', signal, softWallClockMs
+    workspaceId: workspaceIdInput, logPrefix: '[Mode A]', signal, softWallClockMs,
+    manifestKey, workerIndex
   });
   console.log(`\n✅ Global Swarm Slice ${workerIndex + 1}/${workerTotal} Complete: Enriched ${enrichedList.length}/${myPins.length} unique pins (same-day skipped: ${skippedSameDayCount}) | Synced ${unifiedDbSynced} chunk(s) to Unified PostgreSQL${softWallClockHit ? ` [soft-wall-clock: ${remainingCount} deferred]` : ''}.`);
 

@@ -215,6 +215,59 @@ export async function markWorkItemsCompleted(sql, { runId, workspaceId, items = 
   return { updatedCount };
 }
 
+/**
+ * Marks deterministic poison-pill work items `'failed'` and merges redacted `last_error` and
+ * `failed_at` metadata into `payload` so operators can inspect them without stranding the shard.
+ */
+export async function markWorkItemsFailed(sql, { runId, workspaceId, items = [], failedAtIso = null } = {}) {
+  const rid = parseStrictPositiveInt(runId);
+  const wid = parseStrictPositiveInt(workspaceId);
+  if (typeof sql !== 'function' || !rid || !wid || !Array.isArray(items) || items.length === 0) return { updatedCount: 0 };
+
+  const failedAt = typeof failedAtIso === 'string' && failedAtIso.trim() ? failedAtIso.trim() : new Date().toISOString();
+  const deduped = new Map();
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const kind = String(item.item_kind || '').trim().toLowerCase();
+    if (!VALID_ITEM_KINDS.has(kind)) continue;
+    const key = kind === 'board' ? String(item.item_key || '').trim().slice(0, 255) : normalizeWorkItemKey(item.item_key);
+    if (!key) continue;
+    const errMsg = String(item.error ?? item.last_error ?? 'work_item_failed').trim().slice(0, 300) || 'work_item_failed';
+    deduped.set(`${kind}:${key}`, {
+      item_kind: kind,
+      item_key: key,
+      error_patch: sanitizeForJsonb({ last_error: errMsg, failed_at: failedAt })
+    });
+  }
+  const sorted = Array.from(deduped.values()).sort(
+    (a, b) => compareKeyAsc(a.item_kind, b.item_kind) || compareKeyAsc(a.item_key, b.item_key)
+  );
+  if (sorted.length === 0) return { updatedCount: 0 };
+
+  let updatedCount = 0;
+  for (let i = 0; i < sorted.length; i += WORK_ITEM_BATCH_SIZE) {
+    const chunk = sorted.slice(i, i + WORK_ITEM_BATCH_SIZE);
+    const rows = await withDbRetry(() => sql`
+      WITH failed_items AS (
+        SELECT r.item_kind, r.item_key, r.error_patch
+        FROM jsonb_to_recordset(${jsonbParam(sql, chunk)}) AS r(item_kind text, item_key text, error_patch jsonb)
+        ORDER BY r.item_kind ASC, r.item_key ASC
+      )
+      UPDATE newborn_run_work_items nrwi
+      SET
+        status = 'failed',
+        payload = COALESCE(nrwi.payload, '{}'::jsonb) || COALESCE(f.error_patch, '{}'::jsonb),
+        completed_at = NOW()
+      FROM failed_items f
+      WHERE nrwi.run_id = ${rid} AND nrwi.workspace_id = ${wid}
+        AND nrwi.item_kind = f.item_kind AND nrwi.item_key = f.item_key AND nrwi.status = 'pending'
+      RETURNING nrwi.item_kind, nrwi.item_key;
+    `);
+    updatedCount += Array.isArray(rows) ? rows.length : 0;
+  }
+  return { updatedCount };
+}
+
 function isPgDeadlockError(err) {
   const code = String(err?.code || err?.sqlState || '').trim().toUpperCase();
   return code === '40P01' || /deadlock detected/i.test(String(err?.message || ''));

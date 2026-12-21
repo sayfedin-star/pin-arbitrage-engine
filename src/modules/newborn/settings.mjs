@@ -12,6 +12,7 @@ import { jsonbParam } from '../../db/client.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   computeWorkspaceZoneRoutingMode,
+  getWorkspaceCookieStatus,
   normalizeExtractionTargets,
   normalizePinGraphRules,
   normalizeRelatedPinEngineMode,
@@ -194,20 +195,54 @@ export async function resolveNewbornRawCookie(sql, env = {}, { workspaceId = nul
   };
 }
 
+const ZERO_COOKIE_SURFACES = [
+  'growing_trends', 'fresh_boards', 'board_feed', 'PinResource/get', 'Pidgets', 'UserResource/get', 'InterestResource/get'
+];
+const AUTH_SURFACES = [
+  'pin_serp_capsules', 'board_more_ideas', 'ideas_feeds', 'home_feed', 'zero_query_popular'
+];
+
 /**
  * Returns strictly redacted Newborn cookie & multi-cookie pool routing status safe for UI/API responses.
+ * When `metadataOnly: true`, derives authentic pool health & zone routing strictly from non-secret
+ * pool metadata (`workspace_cookie_pool` health/cooldown counts) with ZERO AES decryption attempts.
  */
-export async function getNewbornCookieStatus(sql, env = {}, { workspaceId = null, resolvedCookie = null, wsSettings = null, cookiePoolSummary = null } = {}) {
-  const { rawCookie, source, decryptFailed, errorCode } = await resolveNewbornRawCookie(sql, env, {
-    workspaceId,
-    resolvedCookie
-  });
-  const poolSrc = cookiePoolSummary || wsSettings || {};
+export async function getNewbornCookieStatus(
+  sql,
+  env = {},
+  { workspaceId = null, resolvedCookie = null, wsSettings = null, cookiePoolSummary = null, metadataOnly = false } = {}
+) {
+  let effectivePoolSummary = cookiePoolSummary;
+  let rawCookie = '';
+  let source = 'none';
+  let decryptFailed = false;
+  let errorCode = null;
+
+  if (metadataOnly) {
+    if (!effectivePoolSummary && !wsSettings && typeof sql === 'function') {
+      const targetWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0
+        ? Number(workspaceId)
+        : DEFAULT_WORKSPACE_ID;
+      effectivePoolSummary = await getWorkspaceCookieStatus(sql, targetWid);
+    }
+    const metaPool = effectivePoolSummary || wsSettings || {};
+    const metaHealth = String(metaPool.cookie_health || '').trim().toLowerCase();
+    decryptFailed = Boolean(metaPool.misconfigured === true || metaHealth === 'decrypt_failed');
+    if (decryptFailed) errorCode = metaPool.cookie_last_error || 'SECRET_DECRYPT_FAILED';
+  } else {
+    ({ rawCookie, source, decryptFailed, errorCode } = await resolveNewbornRawCookie(sql, env, {
+      workspaceId,
+      resolvedCookie
+    }));
+  }
+
+  const poolSrc = effectivePoolSummary || wsSettings || {};
   const poolSize = Number(poolSrc.pool_size ?? 0);
   const enabledCount = Number(poolSrc.enabled_count ?? 0);
   const healthyCount = Number(poolSrc.healthy_count ?? 0);
   const coolingCount = Number(poolSrc.cooling_count ?? 0);
   const expiredCount = Number(poolSrc.expired_count ?? 0);
+  const cooldownUntil = poolSrc.zone_a_guard?.cooldown_until ?? poolSrc.cooldown_until ?? null;
   const poolFields = {
     pool_size: poolSize,
     enabled_count: enabledCount,
@@ -215,7 +250,8 @@ export async function getNewbornCookieStatus(sql, env = {}, { workspaceId = null
     cooling_count: coolingCount,
     expired_count: expiredCount,
     cookie_checked_at: poolSrc.cookie_checked_at || null,
-    cookie_last_error: poolSrc.cookie_last_error || null
+    cookie_last_error: poolSrc.cookie_last_error || null,
+    ...(cooldownUntil ? { cooldown_until: cooldownUntil } : {})
   };
 
   if (decryptFailed) {
@@ -229,23 +265,32 @@ export async function getNewbornCookieStatus(sql, env = {}, { workspaceId = null
       preview: '',
       zone_routing_mode: 'misconfigured_cookie_vault',
       auth_surfaces_unlocked: [],
-      zero_cookie_surfaces: ['growing_trends', 'fresh_boards', 'board_feed', 'PinResource/get', 'Pidgets', 'UserResource/get', 'InterestResource/get'],
+      zero_cookie_surfaces: ZERO_COOKIE_SURFACES,
       source: 'decrypt_error',
       ...poolFields
     };
   }
-  const hasCookie = Boolean(rawCookie && rawCookie.length > 10);
-  const guestOnly = Boolean(wsSettings?.guest_only_discovery === true);
+  const hasCookie = metadataOnly
+    ? Boolean(poolSrc.has_cookie === true || enabledCount > 0)
+    : Boolean(rawCookie && rawCookie.length > 10);
+  const guestOnly = Boolean(wsSettings?.guest_only_discovery === true || poolSrc.guest_only_discovery === true);
   const rawHealth = String(poolSrc.cookie_health || (hasCookie ? 'untested' : 'missing')).trim().toLowerCase();
   const hasPoolCounts = poolSize > 0;
   const allPoolUnusable = hasPoolCounts && healthyCount <= 0 && coolingCount <= 0;
   const cookieHealth = allPoolUnusable
     ? (expiredCount > 0 ? 'expired' : (enabledCount <= 0 ? 'missing' : rawHealth))
     : rawHealth;
+  const isCoolingOnly = hasCookie && !allPoolUnusable && healthyCount <= 0 && coolingCount > 0;
+  const status = !hasCookie
+    ? (poolSize > 0 && enabledCount <= 0 ? 'disabled' : 'unconfigured')
+    : (allPoolUnusable
+      ? (expiredCount > 0 ? 'expired' : 'disabled')
+      : (isCoolingOnly ? 'cooling_down' : (cookieHealth === 'valid' ? 'healthy' : 'configured')));
   const authActive = hasCookie && !guestOnly && !allPoolUnusable && cookieHealth !== 'expired' && cookieHealth !== 'decrypt_failed';
   return {
     has_cookie: hasCookie,
     is_configured: hasCookie,
+    status,
     guest_only_discovery: guestOnly,
     cookie_health: cookieHealth,
     preview: hasCookie ? '[CONFIGURED]' : '',
@@ -254,11 +299,9 @@ export async function getNewbornCookieStatus(sql, env = {}, { workspaceId = null
       cookieHealth,
       guestOnlyDiscovery: guestOnly
     }),
-    auth_surfaces_unlocked: authActive
-      ? ['pin_serp_capsules', 'board_more_ideas', 'ideas_feeds', 'home_feed', 'zero_query_popular']
-      : [],
-    zero_cookie_surfaces: ['growing_trends', 'fresh_boards', 'board_feed', 'PinResource/get', 'Pidgets', 'UserResource/get', 'InterestResource/get'],
-    source: hasCookie ? source : 'none',
+    auth_surfaces_unlocked: authActive ? AUTH_SURFACES : [],
+    zero_cookie_surfaces: ZERO_COOKIE_SURFACES,
+    source: hasCookie ? (metadataOnly ? 'workspace_pool_metadata' : source) : 'none',
     ...poolFields
   };
 }

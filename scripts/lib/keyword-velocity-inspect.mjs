@@ -30,6 +30,48 @@ const BATCH_SIZE = parseIntEnv(process.env.BATCH_SIZE, 250, 10, 1000);
 const SLEEP_MS_MIN = parseIntEnv(process.env.SLEEP_MS_MIN, 300, 150, 30000);
 const SLEEP_MS_MAX = parseIntEnv(process.env.SLEEP_MS_MAX, 600, SLEEP_MS_MIN, 60000);
 
+function isForceRefreshEnabled(options = {}) {
+  if (options.force !== undefined) return Boolean(options.force);
+  const rawForce = String(process.env.FORCE_REFRESH ?? '').trim().toLowerCase();
+  if (rawForce === 'false' || rawForce === '0') return false;
+  return process.argv.includes('--force') || rawForce === 'true' || rawForce === '1';
+}
+
+function isForceDeepEnabled(options = {}) {
+  if (options.forceDeep !== undefined) return Boolean(options.forceDeep);
+  if (options.forceDeepRefresh !== undefined) return Boolean(options.forceDeepRefresh);
+  return process.argv.includes('--force-deep') || process.env.FORCE_DEEP_REFRESH === 'true' || process.env.FORCE_DEEP_REFRESH === '1';
+}
+
+function isSameDayUnhydratableSkip(pin, nowMs, options = {}) {
+  if (!pin || typeof pin !== 'object') return false;
+  if (options.skipSameDayUtc === false || isForceRefreshEnabled(options) || isForceDeepEnabled(options)) return false;
+  const attemptedUtc = String(pin.metadata?.hydration_attempted_utc || '').trim();
+  if (!attemptedUtc) return false;
+  const todayUtcIso = new Date(nowMs).toISOString().slice(0, 10);
+  return attemptedUtc === todayUtcIso && (pin.save_count == null || pin.is_hydrated === false);
+}
+
+function isNonTransientDeepAttempt(fetchRes, fetchError, signal = null) {
+  if (signal?.aborted || fetchError || !fetchRes || typeof fetchRes !== 'object') return false;
+  if (fetchRes.isTransient === true || fetchRes.is_transient_error === true) return false;
+  if (fetchRes.rate_limited === true || fetchRes.rateLimited === true) return false;
+  if (fetchRes.circuit_open === true || fetchRes.circuitOpen === true) return false;
+  const outcome = classifyInspectPinOutcome(fetchRes, fetchError);
+  if (outcome.isRateLimited || outcome.isTransient || outcome.isConfirmed404) return false;
+  const status = Number(fetchRes.status);
+  if (Number.isFinite(status) && status > 0) {
+    if (status === 429 || status === 403 || status === 408 || status === 412 || status >= 500) return false;
+  } else if (fetchRes.ok !== true) {
+    return false;
+  }
+  const errMsg = String(fetchRes.error || '').toLowerCase();
+  if (/(?:breaker|circuit|timeout|aborted|rate[_ ]limit|429|403|econn|socket|network|fetch failed)/i.test(errMsg)) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Deep Closeup Inspection for a single pin entity (Stage 2 fallback, In-Memory Enrichment, Zero DB writes).
  */
@@ -57,7 +99,8 @@ async function inspectPin(pin, kw, options = {}) {
   try {
     fetchRes = await hybridFn(pin.pin_id, signal ? { signal } : {});
     const { isRateLimited, isTransient, isConfirmed404: isConfirmedDead } = classifyInspectPinOutcome(fetchRes, null);
-    if (!fetchRes?.ok && !isConfirmedDead && !isRateLimited && !isTransient && !signal?.aborted) {
+    const isBlockedOrTransient = isRateLimited || isTransient || fetchRes?.isTransient === true || Number(fetchRes?.status) === 403;
+    if (!fetchRes?.ok && !isConfirmedDead && !isBlockedOrTransient && !signal?.aborted) {
       const retryJitter = options.skipJitter ? 0 : (500 + Math.floor(Math.random() * 600));
       if (retryJitter > 0) await new Promise((r) => setTimeout(r, retryJitter));
       fetchRes = await htmlFn(pin.pin_id, '', signal ? { signal } : undefined);
@@ -150,8 +193,14 @@ async function inspectPin(pin, kw, options = {}) {
     await new Promise((r) => setTimeout(r, jitter));
   }
 
-  if (!detail && !isDead) return null;
-  return buildInspectedPinRecord(pin, detail, { fetchRes, fetchError, isDead, pinResourceChecked }, kw);
+  const nonTransientDeepAttempt = !isDead && isNonTransientDeepAttempt(fetchRes, fetchError, signal);
+  if (!detail && !isDead && !nonTransientDeepAttempt) return null;
+  return buildInspectedPinRecord(
+    pin,
+    detail,
+    { fetchRes, fetchError, isDead, pinResourceChecked, nonTransientDeepAttempt, nowMs: options.nowMs ?? Date.now() },
+    kw
+  );
 }
 
 /**
@@ -177,13 +226,14 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
 
   const pinDecisions = pins.map((p) => ({
     pin: p,
-    guard: evaluateHydrationGuard(p, nowMs, options)
+    guard: evaluateHydrationGuard(p, nowMs, options),
+    sameDayAttemptSkipped: isSameDayUnhydratableSkip(p, nowMs, options)
   }));
 
   const pidgetsCandidateIds = [];
-  for (const { pin, guard } of pinDecisions) {
+  for (const { pin, guard, sameDayAttemptSkipped } of pinDecisions) {
     const pid = String(pin?.pin_id || '').trim();
-    if (guard.lane === 'pidgets' && /^\d{10,30}$/.test(pid)) {
+    if (!sameDayAttemptSkipped && guard.lane === 'pidgets' && /^\d{10,30}$/.test(pid)) {
       pidgetsCandidateIds.push(pid);
     }
   }
@@ -204,10 +254,26 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
 
   console.log(`  [*] ${label}: Inspecting ${total} pins (Stage-1 Pidgets candidates: ${pidgetsCandidateIds.length}, Concurrency: ${CONCURRENCY}, Hub Batch: ${BATCH_SIZE})...`);
 
-  const pool = pinDecisions.map(({ pin: p, guard }) => sem.run(async () => {
+  const pool = pinDecisions.map(({ pin: p, guard, sameDayAttemptSkipped }) => sem.run(async () => {
     if (options.signal?.aborted || isPastDeadline()) return;
     try {
       if (guard.lane === 'deleted') return;
+      if (sameDayAttemptSkipped) {
+        cacheHitCount++;
+        const cachedRec = buildCachedCarryoverRecord(p, kw, {
+          save_count: p.save_count != null ? Number(p.save_count) : null,
+          repin_count: p.repin_count != null ? Number(p.repin_count) : null,
+          comment_count: p.comment_count != null ? Number(p.comment_count) : null,
+          share_count: p.share_count != null ? Number(p.share_count) : null,
+          daily_save_velocity: null
+        });
+        cachedRec.is_hydrated = Boolean(p.is_hydrated && p.save_count != null);
+        cachedRec.same_day_skipped = true;
+        cachedRec.same_day_attempt_skipped = true;
+        cachedRec.skip_db_flush = true;
+        enrichedPins.push(cachedRec);
+        return;
+      }
       if (!guard.shouldFetch && guard.reuseTelemetry) {
         cacheHitCount++;
         const cachedRec = buildCachedCarryoverRecord(p, kw, guard.reuseTelemetry);

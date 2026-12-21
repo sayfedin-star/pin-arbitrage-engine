@@ -7,6 +7,7 @@
  * signature promotion in a single transaction.
  */
 
+import { runInRetryableTx } from '../../db/client.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
 import { prepareBatchIngestionPayload } from './ingest-normalizer.mjs';
@@ -14,6 +15,7 @@ import {
   displaceTombstonedSerpPositionsTx,
   applyLiveTombstoneOverrides
 } from './tombstone.mjs';
+import { executeUmpInsertMissingOnlyBatchSql } from './repository-insert-missing-sql.mjs';
 import { executeUmpUpsertBatchSql } from './repository-upsert-sql.mjs';
 import {
   upsertSerpPositionsBatch,
@@ -71,14 +73,21 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
   }
 
   const isLiveSync = Boolean(options.isLiveSync);
+  const insertMissingOnly = Boolean(options.insertMissingOnly);
   applyLiveTombstoneOverrides(pins, rows, { isLiveSync });
 
   const executeAtomicBatch = async (tx) => {
-    const res = rows.length > 0 ? await executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) : [];
+    const res = rows.length > 0
+      ? (insertMissingOnly
+        ? await executeUmpInsertMissingOnlyBatchSql(tx, rows)
+        : await executeUmpUpsertBatchSql(tx, rows, { isLiveSync }))
+      : [];
 
     const tombstonedPinIds = rows.filter((r) => isPinTombstoned(r)).map((r) => r.pin_id);
+    let constraintsDeferred = false;
     if (!options.skipSerpUpsert && serpRows.length > 0) {
       await upsertSerpPositionsBatch(tx, serpRows);
+      constraintsDeferred = true;
       const sigByPin = new Map(rows.map((r) => [r.pin_id, typeof r.image_signature === 'string' && IMAGE_SIG_RE.test(r.image_signature) ? r.image_signature : null]));
       const historyRows = buildActiveSerpHistoryRows(serpRows, new Set(tombstonedPinIds), sigByPin);
       if (historyRows.length > 0) await upsertSerpDailyHistoryBatch(tx, historyRows);
@@ -93,7 +102,9 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
       (r) => !isPinTombstoned(r) && typeof r.image_signature === 'string' && IMAGE_SIG_RE.test(r.image_signature)
     );
     if (!options.skipGuestPromotion && liveRowsForPromo.length > 0) {
-      await promoteUnresolvedGuestPinsBatch(tx, liveRowsForPromo);
+      await promoteUnresolvedGuestPinsBatch(tx, liveRowsForPromo, {
+        constraintsAlreadyDeferred: constraintsDeferred
+      });
     }
 
     return res;
@@ -102,7 +113,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
   const res = options.inTransaction
     ? await executeAtomicBatch(sql)
     : (typeof sql.begin === 'function'
-      ? await sql.begin(executeAtomicBatch)
+      ? await runInRetryableTx(sql, executeAtomicBatch)
       : (typeof sql.transaction === 'function' ? await sql.transaction(executeAtomicBatch) : await executeAtomicBatch(sql)));
 
   const inserted = Array.isArray(res) ? res.filter((r) => r.is_insert).length : 0;

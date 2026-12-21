@@ -401,7 +401,7 @@ export async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env =
     : await resolveActiveWorkspaceIds(sql, null);
   const overviews = [];
   for (const wsId of summaryWorkspaceIds) {
-    overviews.push({ workspace_id: wsId, overview: await getNewbornOverview(sql, env, { workspaceId: wsId, includeHighlights: true }) });
+    overviews.push({ workspace_id: wsId, overview: await getNewbornOverview(sql, env, { workspaceId: wsId, includeHighlights: true, includeCookieEnc: false }) });
   }
   const overview = overviews[0]?.overview || { counts: {}, cookie_status: {}, crossover_highlights: [] };
 

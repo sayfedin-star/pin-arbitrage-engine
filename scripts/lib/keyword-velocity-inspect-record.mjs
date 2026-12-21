@@ -18,7 +18,12 @@ import { resolvePinKeywordId } from './keyword-velocity-guard.mjs';
 /**
  * Pure inspected-pin record synthesizer combining Stage-2 deep detail with baseline pin metadata.
  */
-export function buildInspectedPinRecord(pin, detail, { fetchRes, fetchError, isDead, pinResourceChecked }, kw) {
+export function buildInspectedPinRecord(
+  pin,
+  detail,
+  { fetchRes, fetchError, isDead, pinResourceChecked, nonTransientDeepAttempt = undefined, nowMs = Date.now() },
+  kw
+) {
   const meta = (pin.metadata && typeof pin.metadata === 'object') ? pin.metadata : {};
   const prevKnownSaves = pin.save_count != null ? Number(pin.save_count) : null;
   const prevKnownRepins = pin.repin_count != null ? Number(pin.repin_count) : null;
@@ -28,6 +33,30 @@ export function buildInspectedPinRecord(pin, detail, { fetchRes, fetchError, isD
   });
   const authenticSaves = acceptance.saveCount;
   const hasExplicitDetailSaves = acceptance.acceptedSaves;
+  const isNonTransientResponse = Boolean(
+    !isDead &&
+    !fetchError &&
+    (nonTransientDeepAttempt === true || (
+      nonTransientDeepAttempt !== false &&
+      fetchRes &&
+      typeof fetchRes === 'object' &&
+      fetchRes.isTransient !== true &&
+      fetchRes.is_transient_error !== true &&
+      fetchRes.rate_limited !== true &&
+      fetchRes.rateLimited !== true &&
+      fetchRes.circuit_open !== true &&
+      fetchRes.circuitOpen !== true &&
+      Number(fetchRes.status) !== 429 &&
+      Number(fetchRes.status) !== 403 &&
+      Number(fetchRes.status) !== 408 &&
+      Number(fetchRes.status) !== 412 &&
+      !(Number(fetchRes.status) >= 500) &&
+      (fetchRes.ok === true || (Number.isFinite(Number(fetchRes.status)) && Number(fetchRes.status) > 0 && Number(fetchRes.status) < 500))
+    ))
+  );
+  const safeNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const todayUtcIso = new Date(safeNowMs).toISOString().slice(0, 10);
+  const shouldStampAttemptUtc = Boolean(!isDead && isNonTransientResponse && !hasExplicitDetailSaves);
   const authenticRepins = acceptance.repinCount;
   const authenticComments = (detail?.comments != null || detail?.comment_count != null)
     ? Number(detail?.comments ?? detail?.comment_count)
@@ -129,6 +158,7 @@ export function buildInspectedPinRecord(pin, detail, { fetchRes, fetchError, isD
     annotations_with_links: cleanLinkedAnnotations.length > 0 ? cleanLinkedAnnotations : (meta.annotations_with_links || []),
     deep_dna_checked_at: deepDnaCheckedAt,
     ...(emptyAnnotationRetriedAt ? { empty_annotation_retried_at: emptyAnnotationRetriedAt } : {}),
+    ...(shouldStampAttemptUtc ? { hydration_attempted_utc: todayUtcIso } : {}),
     golden_set_interest: detail?.golden_set_interest || meta.golden_set_interest || null,
     ...(typeof resolvedHasExplicitRepinFlag === 'boolean' ? { has_explicit_repin_flag: resolvedHasExplicitRepinFlag } : {}),
     ...(typeof resolvedRootAgeVerified === 'boolean' ? { root_age_verified: resolvedRootAgeVerified } : {}),
@@ -181,6 +211,7 @@ export function buildInspectedPinRecord(pin, detail, { fetchRes, fetchError, isD
     keyword_id: resolvePinKeywordId(pin, kw),
     is_deleted: isDead,
     from_hydration_cache: false,
+    ...(shouldStampAttemptUtc ? { scrape_failed: true } : {}),
     was_live_scraped: !isDead && acceptance.acceptedSaves,
     is_hydrated: isDead ? false : Boolean(detail && (acceptance.acceptedSaves || acceptance.acceptedRepins) && authenticSaves !== null),
     enrichment_lane: isDead ? 'deleted' : 'deep',

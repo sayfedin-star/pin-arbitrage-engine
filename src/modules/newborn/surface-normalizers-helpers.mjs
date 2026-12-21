@@ -6,6 +6,7 @@
  */
 
 import { safeString } from '../../core/pinterest/pins.mjs';
+import { encodeHeaderPath } from '../../core/pinterest/header-encoding.mjs';
 import { isValidPinId, RESERVED_KEYWORD_SLUGS } from '../../http/security-and-response.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence-titles.mjs';
 import { normalizePinterestInterestId } from '../../domain/interest-slug.mjs';
@@ -164,7 +165,8 @@ export function parseBoardPath(boardUrl = '', fallbackOwner = '') {
   const owner = extractUsernameFromProfileUrl('', parts[0] || fallbackOwner || '');
   const rawSlug = parts.length >= 2 ? parts[1] : '';
   const slug = rawSlug && rawSlug !== 'more_ideas' && !rawSlug.startsWith('_') ? rawSlug : '';
-  const cleanPath = owner && slug ? `/${owner}/${slug}/` : (pathname.startsWith('/') ? pathname : `/${pathname}`);
+  const rawCleanPath = owner && slug ? `/${owner}/${slug}/` : (pathname.startsWith('/') ? pathname : `/${pathname}`);
+  const cleanPath = encodeHeaderPath(rawCleanPath) || '/';
   return {
     owner_username: owner,
     board_slug: slug,

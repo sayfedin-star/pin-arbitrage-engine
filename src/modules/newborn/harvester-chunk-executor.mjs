@@ -33,7 +33,7 @@ import {
   enrichAndScoreCandidates,
   hydrateOptInCreators
 } from './harvester-hydration.mjs';
-import { markWorkItemsCompleted } from './work-items-repo.mjs';
+import { createWorkItemTracker, persistChunkWorkItemOutcomes } from './work-item-isolation.mjs';
 
 const DEFAULT_NEWBORN_CHUNK_SIZE = 4;
 const DEFAULT_WORKER_WALL_CLOCK_BUDGET_MS = 150 * 60 * 1000;
@@ -145,6 +145,7 @@ export async function executeHarvestChunks({
     const activeQueryPool = new Set(chunkSeeds);
     const chunkRootPinCache = new Map();
     const chunkFreshBoards = [];
+    const workItemTracker = createWorkItemTracker();
 
     const ingestCandidate = (cand) => {
       if (!cand || !cand.pin_id) return null;
@@ -181,7 +182,7 @@ export async function executeHarvestChunks({
       cleanSeeds: chunkSeeds, cleanSeedBoards: chunkIndex === 0 ? cleanSeedBoards : [],
       hasExplicitIntent: chunkIndex === 0 ? hasExplicitIntent : true,
       isShardMode, numericShardIndex, nowMs, signal,
-      chunkIndex, chunkPivots, keywordPayloads, workItemsManaged,
+      chunkIndex, chunkPivots, keywordPayloads, workItemsManaged, workItemTracker,
       deadlineMs, wallClockNow, shardSeenBoardIds, seenScrolledPinIds,
       funnel, candidateMap, activeQueryPool, discoveredCapsules, discoveredTrends,
       freshBoardsDiscovered: chunkFreshBoards, surfacesExecuted, surfaceDiagnostics,
@@ -348,21 +349,11 @@ export async function executeHarvestChunks({
     chunksExecuted += 1;
 
     const chunkFinishedCleanly = !discoveryInterruptedByBudget && !state.cancelledTriggered && !signal?.aborted && !state.salvageTriggered && !state.hydrationRateLimitedGlobal;
-    if (chunkFinishedCleanly) {
-      keywordsCompleted += chunkSeeds.length;
-      if (typeof sql === 'function' && runRowId > 0 && (chunkSeeds.length > 0 || chunkPivots.length > 0)) {
-        const doneItems = [
-          ...(deferKeywordCompletion ? [] : chunkSeeds.map((k) => ({ item_kind: 'keyword', item_key: k }))),
-          ...chunkPivots.map((p) => ({ item_kind: 'pivot', item_key: p.item_key }))
-        ];
-        if (doneItems.length > 0) {
-          await markWorkItemsCompleted(sql, { runId: runRowId, workspaceId: wid, items: doneItems }).catch((wiErr) => {
-            if (isFatalPgSqlError(wiErr)) throw wiErr;
-            console.warn('[newborn/harvester] markWorkItemsCompleted warning:', redactSecrets(wiErr?.message || String(wiErr)));
-          });
-        }
-      }
-    }
+    const outcomeRes = await persistChunkWorkItemOutcomes(sql, {
+      runId: runRowId, workspaceId: wid, chunkSeeds, chunkPivots,
+      deferKeywordCompletion, chunkFinishedCleanly, tracker: workItemTracker, surfaceDiagnostics
+    });
+    if (chunkFinishedCleanly) keywordsCompleted += outcomeRes.completedKeywordsInChunk;
     if (chunkIndex < chunks.length - 1 && isWallClockExceeded()) {
       markWallClockBudgetStop();
     }

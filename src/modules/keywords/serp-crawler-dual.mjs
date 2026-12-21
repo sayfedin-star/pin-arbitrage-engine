@@ -120,33 +120,63 @@ export async function renewKeywordCrawlLease(sql, { workspaceId, keywordId, call
 }
 
 export async function releaseKeywordCrawlLease(sql, { workspaceId, keywordId, effectiveToken }) {
-  await sql`
-    UPDATE workspace_keywords
-    SET crawl_lease_token = NULL, crawl_lease_until = NULL, updated_at = NOW()
-    WHERE workspace_id = ${workspaceId} AND keyword_id = ${keywordId} AND crawl_lease_token = ${effectiveToken}::uuid;
-  `.catch((err) => {
+  try {
+    await sql`
+      UPDATE workspace_keywords
+      SET crawl_lease_token = NULL, crawl_lease_until = NULL, updated_at = NOW()
+      WHERE workspace_id = ${workspaceId} AND keyword_id = ${keywordId} AND crawl_lease_token = ${effectiveToken}::uuid;
+    `;
+    return true;
+  } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
     console.warn(`[serp-crawler] Crawl lease release failed for ws=${workspaceId} kw=${keywordId}:`, redactSecrets(err?.message || String(err)));
-  });
+    return false;
+  }
+}
+
+function calibrateAdDenseEvictionFloor(baseMin, organicCount, promotedCount, paginationAborted, safeTarget) {
+  if (paginationAborted || organicCount === null || organicCount === undefined) return baseMin;
+  const rawOrg = Number(organicCount);
+  const rawPromo = Number(promotedCount);
+  if (!Number.isFinite(rawOrg) || !Number.isFinite(rawPromo)) return baseMin;
+  const org = Math.max(0, Math.round(rawOrg));
+  const promo = Math.max(0, Math.round(rawPromo));
+  if (org >= 1 && promo >= 5 && (org + promo) >= Math.min(15, safeTarget)) {
+    return Math.min(baseMin, Math.max(1, Math.min(org, safeTarget - promo)));
+  }
+  return baseMin;
 }
 
 export function computeDualSerpEvictionThresholds({
   effectiveTarget = 25,
   priorActiveCount = 0,
-  priorGuestCount = 0
+  priorGuestCount = 0,
+  authOrganicCount = null,
+  authPromotedCount = 0,
+  guestOrganicCount = null,
+  guestPromotedCount = 0,
+  authPaginationAborted = false,
+  guestPaginationAborted = false
 } = {}) {
   const safeTarget = Math.max(1, Math.round(Number(effectiveTarget) || 25));
   const safePriorAuth = Math.max(0, Math.round(Number(priorActiveCount) || 0));
   const safePriorGuest = Math.max(0, Math.round(Number(priorGuestCount) || 0));
 
   const expectedCount = safePriorAuth > 0 ? Math.min(safeTarget, safePriorAuth) : safeTarget;
-  const minRequiredForEviction = safePriorAuth === 0
+  const baseMinAuth = safePriorAuth === 0
     ? Math.min(5, safeTarget)
     : Math.min(Math.max(5, Math.floor(expectedCount * 0.70)), Math.max(5, expectedCount));
+  const minRequiredForEviction = calibrateAdDenseEvictionFloor(
+    baseMinAuth, authOrganicCount, authPromotedCount, Boolean(authPaginationAborted), safeTarget
+  );
 
   const expectedGuestCount = safePriorGuest > 0 ? Math.min(safeTarget, safePriorGuest) : safeTarget;
-  const guestMinRequiredForEviction = safePriorGuest === 0
+  const baseMinGuest = safePriorGuest === 0
     ? Math.min(5, safeTarget)
     : Math.min(Math.max(5, Math.floor(expectedGuestCount * 0.70)), Math.max(5, expectedGuestCount));
+  const guestMinRequiredForEviction = calibrateAdDenseEvictionFloor(
+    baseMinGuest, guestOrganicCount, guestPromotedCount, Boolean(guestPaginationAborted), safeTarget
+  );
 
   return {
     expectedCount,
