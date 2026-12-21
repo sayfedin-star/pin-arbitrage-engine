@@ -10,7 +10,6 @@ import { invalidateWorkspaceEdgeCache } from '../../http/security-and-response.m
 import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
 import {
   resolveVerifiedFolder,
-  buildRelatedPinsStatus,
   getWorkspaceSettings
 } from '../workspaces/context.mjs';
 import {
@@ -64,13 +63,13 @@ export async function runNewbornDiscovery(sql, options = {}) {
 
   await invalidateWorkspaceEdgeCache(wid, 'newborn');
 
-  if (!res.related_pins_status) {
+  if (!res.pin_graph_rules) {
     const wsSettings = options.wsSettings || (
       sql && typeof sql === 'function'
         ? await getWorkspaceSettings(sql, wid)
         : null
     );
-    res.related_pins_status = buildRelatedPinsStatus(wsSettings?.pin_graph_rules);
+    res.pin_graph_rules = wsSettings?.pin_graph_rules || null;
   }
   return res;
 }

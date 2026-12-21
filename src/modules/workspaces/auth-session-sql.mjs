@@ -116,10 +116,10 @@ export function aggregatePoolGuardTelemetry(rowsOrRow = null, { nowMs = Date.now
 
     totalDailyRequests += dailyRequests;
     if (dailyDate && (!latestDailyDate || dailyDate > latestDailyDate)) latestDailyDate = dailyDate;
-    if (health === 'expired' || health === 'decrypt_failed') expiredCount += 1;
 
     if (!enabled) continue;
     enabledCount += 1;
+    if (health === 'expired' || health === 'decrypt_failed') expiredCount += 1;
     if (checkedMs > latestCheckedAtMs) latestCheckedAtMs = checkedMs;
 
     if (health === 'valid' || health === 'untested') {

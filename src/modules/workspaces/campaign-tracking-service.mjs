@@ -13,7 +13,8 @@ import {
   DEFAULT_WORKSPACE_ID,
   VALID_TRACKING_SOURCES,
   parsePositiveWorkspaceId,
-  resolveVerifiedFolder
+  resolveVerifiedFolder,
+  resolveEffectiveExecutionMode
 } from './context.mjs';
 import { assertPinAdmissibleInWorkspace } from './pin-admission-sql.mjs';
 import {
@@ -50,13 +51,7 @@ export async function addCampaignTrackedPins(sql, {
   ctx = null
 } = {}) {
   const rawExecMode = executionMode ?? execution_mode;
-  if (rawExecMode !== undefined && rawExecMode !== null && typeof rawExecMode !== 'string') {
-    const err = new Error('execution_mode must be a string.');
-    err.status = 400;
-    err.code = 'BAD_REQUEST';
-    throw err;
-  }
-  const cleanExecutionMode = typeof rawExecMode === 'string' && rawExecMode.trim() ? rawExecMode.trim() : null;
+  const cleanExecutionMode = resolveEffectiveExecutionMode({ requestedMode: rawExecMode ?? null, env: env || process.env });
   await resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder);
 
   const cleanSource = String(sourceType || '').trim().toLowerCase();

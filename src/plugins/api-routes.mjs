@@ -59,6 +59,7 @@ import { creatorsAnalyticsRoutesPlugin } from '../routes/creators-analytics-rout
 import { keywordsCrudRoutesPlugin } from '../routes/keywords-crud-routes.mjs';
 import { keywordsSerpRoutesPlugin } from '../routes/keywords-serp-routes.mjs';
 import { keywordsExpansionRoutesPlugin } from '../routes/keywords-expansion-routes.mjs';
+import { overnightRoutesPlugin } from '../routes/overnight-routes.mjs';
 import {
   CANONICAL_SCOPE_SET,
   GLOBAL_WILDCARD_SCOPES,
@@ -374,4 +375,5 @@ export async function apiRoutesPlugin(app, options = {}) {
   app.register(keywordsCrudRoutesPlugin);
   app.register(keywordsSerpRoutesPlugin);
   app.register(keywordsExpansionRoutesPlugin);
+  app.register(overnightRoutesPlugin);
 }

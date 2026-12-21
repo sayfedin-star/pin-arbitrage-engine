@@ -428,7 +428,7 @@ export async function runWave2bTierIsolationAndRetiredAliasTests() {
     const healthVary = parseVarySet(healthRes.headers.vary);
     assert.ok(healthVary.has('cookie') && healthVary.has('authorization') && healthVary.has('x-api-key'), `Health Vary missing auth headers: ${healthRes.headers.vary}`);
 
-    for (const t2Url of ['/api/workspaces/settings', '/api/watchlist', '/api/workspaces/cookie', '/api/folders?refresh=true', '/api/folders?bypass_cache=1', '/api/folders?_ts=1730000000', '/api/folders?_t=1730000000']) {
+    for (const t2Url of ['/api/workspaces/settings', '/api/watchlist', '/api/workspaces/cookies', '/api/folders?refresh=true', '/api/folders?bypass_cache=1', '/api/folders?_ts=1730000000', '/api/folders?_t=1730000000']) {
       const r = await app.inject({ method: 'GET', url: t2Url, headers: authWs1 });
       assert.equal(r.statusCode, 200, `Tier 2 GET ${t2Url} expected 200`);
       assert.match(String(r.headers['cache-control'] || ''), /no-store/i, `Tier 2 GET ${t2Url} must be no-store`);

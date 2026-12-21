@@ -312,11 +312,6 @@ export function getNewbornClientBasketJs() {
           if (!runSerp && !extractNewborn) {
             return { message: 'Saved ' + count + ' keyword(s) to Campaign (no crawls queued).', type: 'info' };
           }
-          const mode = String(intakeData?.execution_mode || this.workspaceSettings?.execution_mode || 'fleet').toLowerCase();
-          const anyQueued = Boolean(intakeData?.newborn_run?.queued || intakeData?.newborn_run?.run?.id || serpArr.some((s) => s?.dispatched || s?.queued));
-          if (mode === 'direct' && !anyQueued) {
-            return { message: 'Completed direct intake for ' + count + ' keyword(s) in Campaign.', type: 'success' };
-          }
           return { message: 'Queued intake for ' + count + ' keyword(s) in Campaign.', type: 'success' };
         },
 
@@ -366,7 +361,6 @@ export function getNewbornClientBasketJs() {
               country: this.selectedCountry || 'US',
               ...(hasTopNOverride ? { serp_top_n: clampedTopN } : {}),
               capsule_mode: this.capsuleMode || 'smart_compound',
-              execution_mode: this.workspaceSettings?.execution_mode || 'fleet',
               guest_only_discovery: Boolean(this.basketCampaignForm.guestOnlyDiscovery),
               run_expansion: !prov.allFromSameCluster,
               ...(prov.sourceClusterId ? { source_cluster_id: prov.sourceClusterId } : {}),

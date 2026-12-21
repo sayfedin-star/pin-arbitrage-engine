@@ -13,30 +13,43 @@ import {
 } from '../../src/modules/workspaces/settings-helpers.mjs';
 import {
   CREATOR_PIDGETS_DEDUP_WINDOW_MS,
-  PHASE2_PIDGETS_DEDUP_MINUTES
+  PHASE2_PIDGETS_DEDUP_MINUTES,
+  isOvernightCreatorTrigger
 } from './creator-velocity-context.mjs';
 
 export function resolveCreatorForceRefresh(options = {}) {
   if (options.forceRefresh !== undefined) return Boolean(options.forceRefresh);
-  const envForce = String(process.env.FORCE_REFRESH ?? '').trim().toLowerCase();
+  const env = options.env && typeof options.env === 'object' ? options.env : process.env;
+  const envForce = String(env?.FORCE_REFRESH ?? '').trim().toLowerCase();
   if (envForce === 'false' || envForce === '0') return false;
-  return (
-    process.argv.includes('--force') ||
-    envForce === 'true' ||
-    envForce === '1' ||
-    process.env.GITHUB_EVENT_NAME === 'workflow_dispatch'
-  );
+  if (process.argv.includes('--force') || envForce === 'true' || envForce === '1') return true;
+  if (isOvernightCreatorTrigger(options, env)) return false;
+  return env?.GITHUB_EVENT_NAME === 'workflow_dispatch';
 }
 
 /**
- * Builds the Phase 2 SQL freshness predicate aligned with the 10-minute
- * Pidgets dedup window while honoring FORCE_REFRESH / --force / workflow_dispatch.
+ * Builds the Phase 2 SQL freshness predicate:
+ * - Overnight sequential train (`trigger_source === 'overnight'`): same-UTC-day skip so pins
+ *   already hydrated (or attempted) today in Daily Pulse Stage 1B are not re-fetched.
+ * - Daytime interactive sweeps: 10-minute Pidgets dedup window + 18h deep freshness gate.
  */
 export function buildCreatorPhase2FreshnessClause(sqlTag, options = {}) {
   const livePinGuard = liveMasterPinPredicateSql(sqlTag, 'p');
   const forceRefresh = resolveCreatorForceRefresh(options);
   if (forceRefresh) {
     return sqlTag`(${livePinGuard})`;
+  }
+  const env = options.env && typeof options.env === 'object' ? options.env : process.env;
+  if (isOvernightCreatorTrigger(options, env)) {
+    return sqlTag`(
+      ${livePinGuard}
+      AND COALESCE(p.metadata->>'hydration_attempted_utc', '') <> TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD')
+      AND (
+        p.last_scraped_at IS NULL
+        OR p.save_count IS NULL
+        OR (p.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+      )
+    )`;
   }
   const pidgetsDedupMinutes = Math.max(1, Number(options.pidgetsDedupMinutes || PHASE2_PIDGETS_DEDUP_MINUTES));
   const deepFreshnessHours = Math.max(1, Number(options.deepFreshnessHours || 18));
@@ -71,7 +84,9 @@ export function buildCreatorPhase2FreshnessClause(sqlTag, options = {}) {
 
 export function isSameUtcCalendarDay(tsRaw, nowMs = Date.now()) {
   if (!tsRaw) return false;
-  const tsMs = tsRaw instanceof Date ? tsRaw.getTime() : Date.parse(String(tsRaw));
+  const tsMs = typeof tsRaw === 'number'
+    ? tsRaw
+    : (tsRaw instanceof Date ? tsRaw.getTime() : Date.parse(String(tsRaw)));
   if (!Number.isFinite(tsMs) || tsMs <= 0) return false;
   const d1 = new Date(tsMs);
   const d2 = new Date(nowMs);
@@ -82,8 +97,17 @@ export function isSameUtcCalendarDay(tsRaw, nowMs = Date.now()) {
   );
 }
 
-export function isWithinCreatorPidgetsDedupWindow(lastScrapedAt, nowMs = Date.now(), windowMs = CREATOR_PIDGETS_DEDUP_WINDOW_MS) {
+export function isWithinCreatorPidgetsDedupWindow(
+  lastScrapedAt,
+  nowMs = Date.now(),
+  windowMs = CREATOR_PIDGETS_DEDUP_WINDOW_MS,
+  options = {}
+) {
   if (!lastScrapedAt || windowMs <= 0) return false;
+  const env = options?.env && typeof options.env === 'object' ? options.env : process.env;
+  if (windowMs === CREATOR_PIDGETS_DEDUP_WINDOW_MS && isOvernightCreatorTrigger(options, env)) {
+    return isSameUtcCalendarDay(lastScrapedAt, nowMs);
+  }
   const ts = new Date(lastScrapedAt).getTime();
   if (!Number.isFinite(ts)) return false;
   const elapsed = nowMs - ts;

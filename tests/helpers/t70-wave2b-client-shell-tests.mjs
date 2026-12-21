@@ -146,8 +146,8 @@ export async function runWave2bClientRevalidationAndBootstrapTests() {
       if (String(url).includes('/api/workspaces/cookies')) {
         return jsonRes({ success: true, cookies: [], pool_size: 0, enabled_count: 0, healthy_count: 0, cooling_count: 0, expired_count: 0, has_cookie: false, cookie_health: 'missing' });
       }
-      if (String(url).includes('/api/workspaces/cookie')) {
-        return jsonRes({ success: true, has_cookie: false, cookie_health: 'missing' });
+      if (String(url).includes('/api/workspaces/storage')) {
+        return jsonRes({ success: true, workspace_id: 1, disk: { available: false, mount_path: null, alert_level: 'unknown' } });
       }
       return jsonRes({ success: true, workspaces: [{ id: 1, name: 'Default', is_default: true }] });
     }
@@ -164,6 +164,10 @@ export async function runWave2bClientRevalidationAndBootstrapTests() {
         settings: {
           default_serp_top_n: 30,
           default_newborn_cadence_days: 14,
+          newborn_max_daily_campaigns: 5,
+          retention_enabled: false,
+          retention_days: 95,
+          taxonomy_refresh_days: 7,
           taxonomy_annotation_cooldown_days: 14,
           taxonomy_unmapped_retry_days: 7,
           taxonomy_min_annotation_pins: 10,
@@ -182,7 +186,7 @@ export async function runWave2bClientRevalidationAndBootstrapTests() {
   assert.equal(sliceB.workspaces[0].name, 'Shared WS', 'getBootstrapSlice must return independent clones idempotently');
 
   await Promise.all([setRig.wsSwitcherApp.init(), setRig.appInstance.loadAll()]);
-  assert.deepEqual(setCalls.map((c) => c.url), ['/api/workspaces/cookie', '/api/workspaces/cookies'], 'Sidebar + Settings concurrent boot must share bootstrap and fire strictly cookie summary + pool list GETs');
+  assert.deepEqual(setCalls.map((c) => c.url), ['/api/workspaces/cookies', '/api/workspaces/storage'], 'Sidebar + Settings concurrent boot must share bootstrap and fire strictly plural cookie pool + storage GETs');
   assert.equal(setRig.appInstance.form.default_serp_top_n, 30);
 
   // GET keeps bootstrap intact; POST/PATCH/PUT/DELETE and notifyWorkspaceSwitch deterministically invalidate it

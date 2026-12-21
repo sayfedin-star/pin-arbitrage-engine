@@ -157,7 +157,7 @@ export async function runPhase4BBehavioralAndAlpineAudits() {
   assert.equal(intakeReq.body.folder_id, 42);
   assert.equal(intakeReq.body.serp_top_n, 30);
   assert.equal(intakeReq.body.capsule_mode, 'raw_capsule');
-  assert.equal(intakeReq.body.execution_mode, 'fleet');
+  assert.equal('execution_mode' in intakeReq.body, false, 'Keywords intake UI must omit retired execution_mode');
   assert.equal(intakeReq.body.run_serp, true);
   assert.equal(intakeReq.body.run_newborn, true);
   assert.equal(kwRig.appInstance.isIntakeModalOpen, false);
@@ -166,7 +166,7 @@ export async function runPhase4BBehavioralAndAlpineAudits() {
   await kwRig.appInstance.rescanKeyword(101, true);
   const syncReq = kwRequests.find((r) => r.url.includes('/api/keywords/sync') && r.method === 'POST');
   assert.ok(syncReq, 'rescanKeyword() must POST /api/keywords/sync');
-  assert.equal(syncReq.body.execution_mode, 'fleet');
+  assert.equal('execution_mode' in syncReq.body, false, 'Keywords sync UI must omit retired execution_mode');
   assert.equal(kwRig.appInstance.syncingKeywordId, null);
 
   kwSyncMode = '503';
@@ -375,10 +375,13 @@ export async function runPhase4BBehavioralAndAlpineAudits() {
       if (u === '/api/workspaces/settings' && method === 'PATCH') {
         return makeJsonRes({ success: true, settings: body });
       }
-      if (u === '/api/workspaces/cookie') {
-        return makeJsonRes({ success: true, has_cookie: false, cookie_health: 'missing' });
+      if (u === '/api/workspaces/cookies') {
+        return makeJsonRes({ success: true, cookies: [], pool_size: 0, enabled_count: 0, healthy_count: 0, cooling_count: 0, expired_count: 0, has_cookie: false, cookie_health: 'missing' });
       }
-      return makeJsonRes({ success: true, profiles: [], workspaces: [{ id: 1, name: 'Default', is_default: true }] });
+      if (u === '/api/workspaces/storage') {
+        return makeJsonRes({ success: true, workspace_id: 1, disk: { available: false, mount_path: null, alert_level: 'unknown' } });
+      }
+      return makeJsonRes({ success: true, workspaces: [{ id: 1, name: 'Default', is_default: true }] });
     }
   });
   assertAlpineTemplateBindings({

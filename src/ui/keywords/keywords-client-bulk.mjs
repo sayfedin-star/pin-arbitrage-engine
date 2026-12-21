@@ -9,8 +9,7 @@ export function getKeywordsClientBulkMembers() {
             const payload = {
               keyword_ids: [...this.selectedKeywordIds],
               ...(this.activeFolderId ? { folder_id: this.activeFolderId } : {}),
-              force: true,
-              execution_mode: this.appSettings?.execution_mode || 'fleet'
+              force: true
             };
             const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/keywords/sync'), {
               method: 'POST',

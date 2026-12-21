@@ -173,7 +173,7 @@ export async function runCommit8AuditClosureTests() {
   try {
     const probeRes = await probeApp.inject({
       method: 'POST',
-      url: '/api/workspaces/cookie/test',
+      url: '/api/workspaces/cookies/test',
       headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
       payload: {}
     });

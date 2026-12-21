@@ -213,7 +213,7 @@ export async function runRemainingStudiosVmTests(_shellWin) {
   assert.equal(wlApp.formatSignedGrowth(4200), '+4.2K');
   assert.equal(wlApp.catalogPins, undefined);
 
-  // 11. settings (5-state cookieHealth + POST /api/workspaces/cookie/test + rule profile preservation)
+  // 11. settings (5-state cookieHealth + POST /api/workspaces/cookies/test + Option C1 defaults save)
   const cookieTestCalls = [];
   const savedSettingsBodies = [];
   let mockCookieGetPayload = {
@@ -222,15 +222,20 @@ export async function runRemainingStudiosVmTests(_shellWin) {
     misconfigured: true,
     cookie_health: 'decrypt_failed',
     cookie_checked_at: '2026-12-01T09:00:00Z',
-    cookie_last_error: 'SECRET_DECRYPT_FAILED'
+    cookie_last_error: 'SECRET_DECRYPT_FAILED',
+    pool_size: 1, enabled_count: 1, healthy_count: 0, cooling_count: 0, expired_count: 0,
+    cookies: [{ id: 1, label: 'Primary', is_enabled: true, cookie_health: 'decrypt_failed' }]
   };
   let mockCookieTestPayload = {
     success: true,
     workspace_id: 1,
     has_cookie: true,
+    is_valid: true,
     cookie_health: 'valid',
     cookie_checked_at: '2026-12-01T12:00:00Z',
-    cookie_last_error: null
+    cookie_last_error: null,
+    pool_size: 1, enabled_count: 1, healthy_count: 1, cooling_count: 0, expired_count: 0,
+    results: [{ id: 1, is_valid: true, cookie_health: 'valid' }]
   };
   const setWin = {
     apiFetch: async (url, opts) => {
@@ -244,18 +249,21 @@ export async function runRemainingStudiosVmTests(_shellWin) {
         return new Response(JSON.stringify({
           success: true,
           workspace_id: 1,
-          settings: { has_cookie: true, max_pin_age_days: 30, min_repin_count: 20 }
+          settings: { max_pin_age_days: 30, min_repin_count: 20 }
         }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
-      if ((u === '/api/workspaces/cookie' || u === '/api/workspaces/cookies') && m === 'GET') {
-        return new Response(JSON.stringify({ ...mockCookieGetPayload, cookies: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      if (u === '/api/workspaces/cookies' && m === 'GET') {
+        return new Response(JSON.stringify(mockCookieGetPayload), { status: 200, headers: { 'content-type': 'application/json' } });
       }
-      if (u === '/api/workspaces/cookie/test' && m === 'POST') {
-        cookieTestCalls.push({ url: u, method: m });
-        mockCookieGetPayload = { ...mockCookieTestPayload };
+      if (u === '/api/workspaces/cookies/test' && m === 'POST') {
+        cookieTestCalls.push({ url: u, method: m, body: opts?.body ? JSON.parse(opts.body) : null });
+        mockCookieGetPayload = { ...mockCookieTestPayload, cookies: [{ id: 1, label: 'Primary', is_enabled: true, cookie_health: mockCookieTestPayload.cookie_health }] };
         return new Response(JSON.stringify(mockCookieTestPayload), { status: 200, headers: { 'content-type': 'application/json' } });
       }
-      return new Response(JSON.stringify({ success: true, settings: {}, profiles: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      if (u === '/api/workspaces/storage' && m === 'GET') {
+        return new Response(JSON.stringify({ success: true, workspace_id: 1, disk: { available: false, mount_path: null, alert_level: 'unknown' } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ success: true, settings: {}, workspaces: [{ id: 1, name: 'Default', is_default: true }] }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
   };
   setWin.window = setWin;
@@ -266,9 +274,9 @@ export async function runRemainingStudiosVmTests(_shellWin) {
   const setApp = setWin.settingsApp();
   setApp.$nextTick = () => {};
 
+  assert.equal(setApp.hasCookie, undefined, 'Dead hasCookie state must be removed');
   await setApp.loadAll();
   assert.equal(setApp.cookieHealth, 'decrypt_failed');
-  assert.equal(setApp.hasCookie, false);
   assert.equal(setApp.cookieLastError, 'SECRET_DECRYPT_FAILED');
 
   mockCookieGetPayload = {
@@ -277,31 +285,36 @@ export async function runRemainingStudiosVmTests(_shellWin) {
     misconfigured: false,
     cookie_health: 'expired',
     cookie_checked_at: '2026-12-01T10:00:00Z',
-    cookie_last_error: 'SESSION_EXPIRED'
+    cookie_last_error: 'SESSION_EXPIRED',
+    pool_size: 1, enabled_count: 1, healthy_count: 0, cooling_count: 0, expired_count: 1,
+    cookies: [{ id: 1, label: 'Primary', is_enabled: true, cookie_health: 'expired' }]
   };
   await setApp.loadAll();
   assert.equal(setApp.cookieHealth, 'expired');
-  assert.equal(setApp.hasCookie, false);
   assert.equal(setApp.cookieLastError, 'SESSION_EXPIRED');
 
   await setApp.testZoneACookie();
   assert.equal(cookieTestCalls.length, 1);
+  assert.deepEqual(cookieTestCalls[0], { url: '/api/workspaces/cookies/test', method: 'POST', body: { test_all: true } });
   assert.equal(setApp.cookieHealth, 'valid');
-  assert.equal(setApp.hasCookie, true);
+  assert.equal(setApp.poolSummary.healthy_count, 1);
   assert.equal(setApp.isTestingCookie, false);
 
   mockCookieTestPayload = {
     success: true,
     workspace_id: 1,
     has_cookie: false,
+    is_valid: false,
     cookie_health: 'expired',
     cookie_checked_at: '2026-12-01T12:05:00Z',
-    cookie_last_error: 'SESSION_EXPIRED'
+    cookie_last_error: 'SESSION_EXPIRED',
+    pool_size: 1, enabled_count: 1, healthy_count: 0, cooling_count: 0, expired_count: 1,
+    results: [{ id: 1, is_valid: false, cookie_health: 'expired' }]
   };
   await setApp.testZoneACookie();
   assert.equal(cookieTestCalls.length, 2);
   assert.equal(setApp.cookieHealth, 'expired');
-  assert.equal(setApp.hasCookie, false);
+  assert.equal(setApp.poolSummary.healthy_count, 0);
   assert.equal(typeof setApp.editRuleProfile, 'undefined', 'Retired /api/newborn/rules rule-profile controller methods must be pruned');
 
   setApp.form.max_pin_age_days = 21;

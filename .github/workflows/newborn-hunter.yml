@@ -50,9 +50,18 @@ on:
           - manual
           - scheduled_rehunt
         default: 'manual'
+      trigger_source:
+        description: 'Dispatch origin: manual, scheduled_rehunt, or overnight_tail'
+        required: false
+        type: choice
+        options:
+          - manual
+          - scheduled_rehunt
+          - overnight_tail
+        default: 'manual'
 
 concurrency:
-  group: newborn-hunter-${{ inputs.concurrency_scope == 'scheduled_rehunt' && format('rehunt-ws-{0}', inputs.workspace_id || 'all') || (inputs.run_id != '' && format('run-{0}', inputs.run_id) || format('{0}-{1}-{2}', github.workflow, github.event_name, github.ref)) }}
+  group: newborn-hunter-${{ inputs.concurrency_scope == 'scheduled_rehunt' && format('rehunt-ws-{0}', inputs.workspace_id || 'all') || (inputs.run_id != '' && format('run-{0}', inputs.run_id) || format('{0}-{1}', github.event_name, github.ref)) }}
   cancel-in-progress: false
 
 permissions:
@@ -116,7 +125,7 @@ jobs:
           NEWBORN_CLUSTER_ID: ${{ inputs.cluster_id || '' }}
           NEWBORN_WORKSPACE_ID: ${{ inputs.workspace_id || '' }}
           NEWBORN_FORCE: ${{ github.event_name == 'workflow_dispatch' && (inputs.force == false && 'false' || 'true') || 'false' }}
-          TRIGGER_SOURCE: ${{ inputs.concurrency_scope == 'scheduled_rehunt' && 'scheduled_rehunt' || 'manual' }}
+          TRIGGER_SOURCE: ${{ (inputs.trigger_source != '' && inputs.trigger_source != 'manual') && inputs.trigger_source || (inputs.concurrency_scope == 'scheduled_rehunt' && 'scheduled_rehunt' || 'manual') }}
         run: |
           NEWBORN_QUERY="$(jq -r '.inputs.query // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
           if [ -n "$NEWBORN_QUERY" ]; then
@@ -142,6 +151,8 @@ jobs:
     if: needs.dispatch.outputs.task_count != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    env:
+      PG_POOL_MAX: '1'
     strategy:
       fail-fast: false
       max-parallel: 20
@@ -266,6 +277,21 @@ jobs:
           NEWBORN_CLUSTER_ID: ${{ needs.dispatch.outputs.cluster_id || '' }}
           NEWBORN_WORKSPACE_ID: ${{ needs.dispatch.outputs.workspace_id || '' }}
         run: node scripts/newborn-fleet.mjs --mode=consolidate
+
+      - name: 4b. Advance Scheduled Re-Hunt Chain on Stage-0 Skip
+        if: always() && !cancelled() && needs.dispatch.outputs.task_count == '0' && inputs.concurrency_scope == 'scheduled_rehunt' && needs.dispatch.outputs.skip_reason != 'run_cancelled'
+        uses: ./.github/actions/notify-fanout
+        with:
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          endpoint: '/api/newborn/scheduled-rehunt/trigger?source=rehunt_chain'
+          source: 'rehunt_chain'
+          scopes: '["newborn"]'
+          workspace-id: ${{ needs.dispatch.outputs.workspace_id || inputs.workspace_id || 'all' }}
+          workspace-id-mode: 'raw'
+          timeout-seconds: '25'
+          max-attempts: '3'
+          label: 'Newborn Stage-0 skip rehunt_chain advance'
 
       - name: 5. Notify Origin Server Post-Crawl Fan-Out
         if: always() && !cancelled()

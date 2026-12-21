@@ -13,6 +13,7 @@
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sleepAbortable } from '../src/utils.mjs';
 import { parseStrictPositiveInt } from '../src/lib/validators.mjs';
 import { closeSafeExternalFetch } from '../src/lib/net-guard.mjs';
 import { sqlFrag, execComposedSql } from '../src/lib/sql-fragments.mjs';
@@ -141,13 +142,15 @@ export function parseDomainEnrichArgs(argv = process.argv.slice(2), env = proces
 
   const maxTotal = Number.isFinite(parsedMax) && parsedMax >= 1 ? parsedMax : Infinity;
   const shardMaxTotal = computeShardMaxTotal(maxTotal, workerIndex, workerTotal);
+  const maxWhoisConcurrency = workerTotal >= 16 ? 3 : Math.max(1, Math.min(5, Math.floor(60 / workerTotal)));
+  const defaultWhoisConcurrency = workerTotal >= 16 ? 3 : Math.min(4, maxWhoisConcurrency);
 
   return {
     mode, plan, skipRollup, workspaceId, folderId, triggerSource, manifestKey, softWallClockMs,
     workerIndex, workerTotal, env,
     whoisBatchSize: clampInt(flags.batch, 25, 5, 50),
     adsBatchSize: clampInt(flags.batch, 200, 5, 500),
-    whoisConcurrency: clampInt(flags.concurrency, 4, 1, 5),
+    whoisConcurrency: clampInt(flags.concurrency, defaultWhoisConcurrency, 1, maxWhoisConcurrency),
     adsConcurrency: clampInt(flags.concurrency, 3, 1, 5),
     maxTotal,
     shardMaxTotal,
@@ -192,8 +195,8 @@ async function collectDueDomainManifest(sql, scopeCte, { mode, forceRefresh }) {
 
 /**
  * Stage 0 Planner (`--plan`): collects due WHOIS & ads.txt domains in 1 single CTE scan,
- * saves a deterministic `trends_cache` snapshot manifest, enforces lane budgets (`12` cron/manual,
- * `6` fanout), and emits `manifest_key` + `0..12` shards to `GITHUB_OUTPUT`.
+ * saves a deterministic `trends_cache` snapshot manifest, enforces 2-regime lane budgets
+ * (`20` overnight/cron, `12` interactive/manual, `6` fanout), and emits `manifest_key` + `0..20` shards.
  */
 export async function runDomainEnrichPlan(sql, parsed) {
   let whoisDue = 0;
@@ -234,10 +237,11 @@ export async function runDomainEnrichPlan(sql, parsed) {
       whoisDomains, adsDomains
     });
   }
-  const rollupDue = (scopeCte && parsed.mode === 'all' && !hasWork && parsed.triggerSource !== 'cron')
+  const isNightlyTrigger = parsed.triggerSource === 'cron' || parsed.triggerSource === 'overnight';
+  const rollupDue = (scopeCte && parsed.mode === 'all' && !hasWork && !isNightlyTrigger)
     ? await checkPinBackedRollupDue(sql, { workspaceId: parsed.workspaceId, folderId: parsed.folderId })
     : false;
-  const needsRollup = parsed.mode === 'rollup' || hasWork || rollupDue || (parsed.mode === 'all' && parsed.triggerSource === 'cron');
+  const needsRollup = parsed.mode === 'rollup' || hasWork || rollupDue || (parsed.mode === 'all' && isNightlyTrigger);
 
   await writeGitHubOutput('has_work', hasWork ? 'true' : 'false');
   await writeGitHubOutput('due_count', String(dueCount));
@@ -266,6 +270,11 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
     `domain-enrich-${parsed.plan ? 'plan' : parsed.mode}`,
     async ({ sql, signal }) => {
       if (parsed.plan) return await runDomainEnrichPlan(sql, parsed);
+      const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
+      if (!isTestEnv && parsed.mode !== 'rollup' && parsed.workerTotal > 1 && parsed.workerIndex > 0) {
+        await sleepAbortable(Math.min(15000, parsed.workerIndex * 750), signal);
+        if (signal?.aborted) return { aborted: true };
+      }
       const deadlineMs = parsed.softWallClockMs > 0 ? (Date.now() + parsed.softWallClockMs) : null;
       let whoisCandidates = null;
       let adsCandidates = null;
@@ -313,7 +322,7 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
       ...options,
       sqlOptions: options.sqlOptions ?? sqlOptions,
       worker: { workerIndex: parsed.workerIndex, workerTotal: parsed.workerTotal, defaultTotal: 1 },
-      skipStartupJitter: parsed.plan || parsed.mode === 'rollup'
+      skipStartupJitter: true
     }
   );
 }

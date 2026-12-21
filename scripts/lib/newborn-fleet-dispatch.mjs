@@ -10,7 +10,6 @@ import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
-import { getNewbornSettings, evaluateAutomationSchedule } from '../../src/modules/newborn/settings.mjs';
 import { extractSettingsOverridesFromSnapshot } from '../../src/modules/newborn/fleet-work-units.mjs';
 import { planAndPersistStage0WorkItems } from '../../src/modules/newborn/stage0-pivot-planner.mjs';
 import { reapStaleNewbornRuns } from '../../src/modules/newborn/run-queue-state.mjs';
@@ -46,35 +45,37 @@ async function loadWorkspaceSettingsBundleMap(sql, workspaceIds = [], env = proc
   const bundlesByWid = new Map();
   for (const wid of workspaceIds) {
     const numWid = Number(wid);
-    const bundle = await getWorkspaceSettingsBundle(sql, numWid, { includeNewborn: true, includeCookieEnc: false, env: env || {} });
-    const newbornSettings = await getNewbornSettings(sql, { workspaceId: numWid, preloadedRow: bundle?.newbornSettings });
-    bundlesByWid.set(numWid, { wsSettings: bundle?.wsSettings || null, newbornSettings });
+    const bundle = await getWorkspaceSettingsBundle(sql, numWid, { includeCookieEnc: false, env: env || {} });
+    bundlesByWid.set(numWid, {
+      wsSettings: bundle?.wsSettings || null,
+      cookiePoolSummary: bundle?.cookiePoolSummary || null
+    });
   }
   return bundlesByWid;
 }
 
 async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, preloadedRunRow, parsedArgs, env, nowMs }) {
-  let primarySchedule = null;
-  let totalWatchlistCount = 0;
+  const totalWatchlistCount = 0;
   let clusterId = resolvedClusterId;
   let wsSettings = null;
+  let cookiePoolSummary = null;
 
   if (wid !== null) {
     const bundlesMap = await loadWorkspaceSettingsBundleMap(sql, [wid], env);
     const entry = bundlesMap.get(Number(wid));
     wsSettings = entry?.wsSettings || null;
-    primarySchedule = evaluateAutomationSchedule(entry?.newbornSettings, new Date(nowMs));
+    cookiePoolSummary = entry?.cookiePoolSummary || null;
   }
 
-  if (!resolvedRunId) return { matrixTasks: [], skipReason: 'missing_run_id', primarySchedule, totalWatchlistCount, resolvedClusterId: clusterId };
-  if (!sql || typeof sql !== 'function') return { matrixTasks: [], skipReason: 'database_unavailable', primarySchedule, totalWatchlistCount, resolvedClusterId: clusterId };
-  if (wid === null) return { matrixTasks: [], skipReason: preloadedRunRow ? 'missing_workspace_id' : 'run_not_found', primarySchedule, totalWatchlistCount, resolvedClusterId: clusterId };
+  if (!resolvedRunId) return { matrixTasks: [], skipReason: 'missing_run_id', totalWatchlistCount, resolvedClusterId: clusterId };
+  if (!sql || typeof sql !== 'function') return { matrixTasks: [], skipReason: 'database_unavailable', totalWatchlistCount, resolvedClusterId: clusterId };
+  if (wid === null) return { matrixTasks: [], skipReason: preloadedRunRow ? 'missing_workspace_id' : 'run_not_found', totalWatchlistCount, resolvedClusterId: clusterId };
 
   const runRow = preloadedRunRow;
   if (!clusterId && runRow?.cluster_id) clusterId = Number(runRow.cluster_id) || null;
-  if (!runRow) return { matrixTasks: [], skipReason: 'run_not_found', primarySchedule, totalWatchlistCount, resolvedClusterId: clusterId };
+  if (!runRow) return { matrixTasks: [], skipReason: 'run_not_found', totalWatchlistCount, resolvedClusterId: clusterId };
   if (runRow.cancel_requested_at || runRow.status === 'cancelled') {
-    return { matrixTasks: [], skipReason: 'run_cancelled', primarySchedule, totalWatchlistCount, resolvedClusterId: clusterId };
+    return { matrixTasks: [], skipReason: 'run_cancelled', totalWatchlistCount, resolvedClusterId: clusterId };
   }
 
   const folderPaused = runRow.folder_id
@@ -91,10 +92,10 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
       WHERE id = ${resolvedRunId}
         AND status NOT IN ('completed', 'partial', 'partial_rate_limited', 'cancelled', 'failed');
     `;
-    return { matrixTasks: [], skipReason: 'folder_paused_or_blocked', primarySchedule, totalWatchlistCount, resolvedClusterId: clusterId };
+    return { matrixTasks: [], skipReason: 'folder_paused_or_blocked', totalWatchlistCount, resolvedClusterId: clusterId };
   }
   if (TERMINAL_RUN_STATUSES.has(String(runRow.status || ''))) {
-    return { matrixTasks: [], skipReason: 'run_already_terminal', primarySchedule, totalWatchlistCount, resolvedClusterId: clusterId };
+    return { matrixTasks: [], skipReason: 'run_already_terminal', totalWatchlistCount, resolvedClusterId: clusterId };
   }
 
   const selectedKw = Array.isArray(runRow.selected_keywords) && runRow.selected_keywords.length > 0
@@ -104,7 +105,13 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
       : (parsedArgs.seedQueries || []));
   const snapshot = isPlainObject(runRow.config_snapshot) ? runRow.config_snapshot : {};
   const runType = runRow.run_type || 'discovery';
-  const laneBudget = resolveFleetLaneBudget({ workflow: 'newborn', runType, keywordCount: selectedKw.length, env });
+  const laneBudget = resolveFleetLaneBudget({
+    workflow: 'newborn',
+    runType,
+    triggerSource: env?.TRIGGER_SOURCE || '',
+    keywordCount: selectedKw.length,
+    env
+  });
   const stage0Plan = await planAndPersistStage0WorkItems(sql, {
     runId: resolvedRunId,
     workspaceId: wid,
@@ -113,6 +120,7 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
     seedBoards: Array.isArray(snapshot.seed_boards) ? snapshot.seed_boards : [],
     settingsOverrides: extractSettingsOverridesFromSnapshot(snapshot),
     workspaceSettings: wsSettings,
+    cookiePoolSummary,
     country: snapshot.country || snapshot.discovery?.country || 'US',
     requestedShards: parsedArgs.shards || (Number(runRow.telemetry?.resume_attempt || 0) > 0 ? null : (runRow.shards_total ? Number(runRow.shards_total) : null)),
     maxShards: laneBudget.maxShards,
@@ -124,7 +132,7 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
     return {
       matrixTasks: [],
       skipReason: stage0Plan.skipReason || 'no_pending_work_items',
-      primarySchedule, totalWatchlistCount, resolvedClusterId: clusterId
+      totalWatchlistCount, resolvedClusterId: clusterId
     };
   }
 
@@ -164,7 +172,7 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
       return {
         matrixTasks: [],
         skipReason: latest.cancel_requested_at || latest.status === 'cancelled' ? 'run_cancelled' : 'run_already_terminal',
-        primarySchedule, totalWatchlistCount, resolvedClusterId: clusterId
+        totalWatchlistCount, resolvedClusterId: clusterId
       };
     }
   }
@@ -175,44 +183,39 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
     worker_index: w,
     worker_total: effectiveShards
   }));
-  return { matrixTasks, skipReason: '', primarySchedule, totalWatchlistCount, resolvedClusterId: clusterId };
+  return { matrixTasks, skipReason: '', totalWatchlistCount, resolvedClusterId: clusterId };
 }
 
-async function dispatchScheduledWorkspaces({ sql, targetWorkspaceIds, parsedArgs, ciRedact, env, nowMs }) {
+async function dispatchScheduledWorkspaces({ sql, targetWorkspaceIds, parsedArgs, ciRedact, env }) {
   if (!Array.isArray(targetWorkspaceIds) || targetWorkspaceIds.length === 0) {
-    return { matrixTasks: [], skipReason: 'no_active_workspaces', primarySchedule: null, totalWatchlistCount: 0 };
+    return { matrixTasks: [], skipReason: 'no_active_workspaces', totalWatchlistCount: 0 };
   }
   const bundlesMap = await loadWorkspaceSettingsBundleMap(sql, targetWorkspaceIds, env);
   const isMultiWs = targetWorkspaceIds.length > 1;
-  const dueWorkspaces = [];
-  let primarySchedule = null;
+  const dueWorkspaces = targetWorkspaceIds.map((wid) => {
+    const entry = bundlesMap.get(Number(wid));
+    return {
+      wid,
+      wsSettings: entry?.wsSettings || null,
+      cookiePoolSummary: entry?.cookiePoolSummary || null
+    };
+  });
   let lastWsSkip = '';
 
-  for (const wid of targetWorkspaceIds) {
-    const entry = bundlesMap.get(Number(wid));
-    const schedule = evaluateAutomationSchedule(entry?.newbornSettings, new Date(nowMs));
-    if (!primarySchedule) primarySchedule = schedule;
-    const scheduleDue = schedule?.should_run !== undefined
-      ? Boolean(schedule.should_run)
-      : Boolean(schedule?.discovery_due);
-    if (!parsedArgs?.force && !scheduleDue) {
-      lastWsSkip = !schedule.auto_track_enabled
-        ? 'auto_track_disabled'
-        : (schedule.cooldown_active
-          ? 'cooldown_active'
-          : (!schedule.in_target_window ? 'outside_target_window' : 'schedule_not_due'));
-      continue;
-    }
-    dueWorkspaces.push({ wid, wsSettings: entry?.wsSettings || null });
-  }
-
-  if (dueWorkspaces.length === 0) {
-    return { matrixTasks: [], skipReason: lastWsSkip || 'schedule_not_due', primarySchedule, totalWatchlistCount: 0 };
-  }
-
-  const laneBudget = resolveFleetLaneBudget({ workflow: 'newborn', runType: 'auto_cycle', env });
+  const laneBudget = resolveFleetLaneBudget({
+    workflow: 'newborn',
+    runType: 'auto_cycle',
+    triggerSource: env?.TRIGGER_SOURCE || '',
+    env
+  });
   const planned = dueWorkspaces.map((item) => {
-    const built = buildWorkspaceFleetTasks({ parsedArgs, wsSettings: item.wsSettings, maxShards: laneBudget.maxShards, ciRedact });
+    const built = buildWorkspaceFleetTasks({
+      parsedArgs,
+      wsSettings: item.wsSettings,
+      cookiePoolSummary: item.cookiePoolSummary,
+      maxShards: laneBudget.maxShards,
+      ciRedact
+    });
     if (built.skipReason) lastWsSkip = built.skipReason;
     return { ...item, tasks: built.wsTasks };
   });
@@ -241,6 +244,7 @@ async function dispatchScheduledWorkspaces({ sql, targetWorkspaceIds, parsedArgs
         const rebuilt = buildWorkspaceFleetTasks({
           parsedArgs: { ...parsedArgs, shards: budgets[i] },
           wsSettings: planned[i].wsSettings,
+          cookiePoolSummary: planned[i].cookiePoolSummary,
           maxShards: budgets[i],
           ciRedact
         });
@@ -261,7 +265,6 @@ async function dispatchScheduledWorkspaces({ sql, targetWorkspaceIds, parsedArgs
   return {
     matrixTasks,
     skipReason: matrixTasks.length === 0 ? lastWsSkip : '',
-    primarySchedule,
     totalWatchlistCount: 0
   };
 }
@@ -331,16 +334,9 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
     (parsedArgs.folderId && await isNewbornCampaignBlocked(sql, parsedArgs.folderId)) ||
     (resolvedClusterId && await isClusterCampaignBlocked(sql, resolvedClusterId))
   ) {
-    const bundlesMap = targetWorkspaceIds.length > 0
-      ? await loadWorkspaceSettingsBundleMap(sql, [targetWorkspaceIds[0]], env)
-      : new Map();
-    const settings = targetWorkspaceIds.length > 0
-      ? (bundlesMap.get(Number(targetWorkspaceIds[0]))?.newbornSettings || {})
-      : {};
     dispatchRes = {
       matrixTasks: [],
       skipReason: 'folder_paused_or_blocked',
-      primarySchedule: evaluateAutomationSchedule(settings, new Date(nowMs)),
       totalWatchlistCount: 0
     };
   } else {
@@ -349,17 +345,15 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
       targetWorkspaceIds,
       parsedArgs,
       ciRedact,
-      env,
-      nowMs
+      env
     });
   }
 
-  const { matrixTasks: rawMatrixTasks, skipReason, primarySchedule, totalWatchlistCount } = dispatchRes;
+  const { matrixTasks: rawMatrixTasks, skipReason, totalWatchlistCount } = dispatchRes;
   const { matrixTasks } = enforceCompactNewbornMatrix(rawMatrixTasks);
   const outputWorkspaceId = requestedMode === 'db_run'
     ? (targetWorkspaceIds[0] !== undefined ? String(targetWorkspaceIds[0]) : '')
     : (requestedWid !== null ? String(requestedWid) : (targetWorkspaceIds.length === 1 ? String(targetWorkspaceIds[0]) : 'all'));
-  const schedule = primarySchedule || evaluateAutomationSchedule({}, new Date(nowMs));
   const watchlistCount = totalWatchlistCount;
 
   await emitFleetDispatchOutputs({
@@ -382,8 +376,6 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
     md += `- **Requested Mode**: \`${requestedMode}\`\n`;
     md += `- **Workspaces**: \`${outputWorkspaceId}\` (${targetWorkspaceIds.join(', ')})\n`;
     if (resolvedRunId) md += `- **DB Run ID**: \`#${resolvedRunId}\`${resolvedClusterId ? ` (Cluster \`#${resolvedClusterId}\`)` : ''}\n`;
-    md += `- **Auto-Track Master Switch**: \`${schedule.auto_track_enabled ? 'ENABLED' : 'DISABLED'}\`\n`;
-    md += `- **UTC Target Window**: \`${schedule.target_window_utc.start_hour}:00–${schedule.target_window_utc.end_hour}:59 UTC\` (In Window: \`${schedule.in_target_window}\`)\n`;
     md += `- **Staged Watchlist Queue**: **${watchlistCount}** pins\n`;
     md += `- **Dispatched Worker Tasks**: **${matrixTasks.length}**${skipReason ? ` (Skipped: \`${skipReason}\`)` : ''}\n\n`;
     appendStepSummary(md, stepSummaryPath);
@@ -399,7 +391,6 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
     folderId: resolvedFolderId,
     taskCount: matrixTasks.length,
     skipReason: skipReason || null,
-    schedule,
     watchlistCount,
     matrixTasks
   };

@@ -13,7 +13,8 @@ import { toNullableNumber } from '../../lib/validators.mjs';
 import { scopedTaxonomyCache } from '../../lib/cache-registry.mjs';
 import {
   normalizeTaxonomyRefreshDays,
-  normalizeTaxonomyUnmappedRetryDays
+  normalizeTaxonomyUnmappedRetryDays,
+  resolveEffectiveExecutionMode
 } from '../workspaces/context.mjs';
 import { getLeanInterestTaxonomyCacheEntries, isInterestTaxonomyFresh, isPgProgrammingError } from './trends-cache.mjs';
 import { formatFolderRow } from './folders-read.mjs';
@@ -116,8 +117,8 @@ export function buildScopedBaseCacheKey({ scope, wid, fid, kid, cleanSurface, in
  * Deterministic 3-tier Include-Related resolution:
  * explicit query param -> campaign folder metadata (`metadata.taxonomy_scope_include_related`) -> workspace discovery default -> `true`.
  */
-export async function resolveScopedTaxonomyConfig(sql, { wid, folderRow = null, explicitIncludeRelated = null }) {
-  const wsRows = await sql`SELECT execution_mode, extraction_targets FROM workspace_settings WHERE workspace_id = ${wid} LIMIT 1;`
+export async function resolveScopedTaxonomyConfig(sql, { wid, folderRow = null, explicitIncludeRelated = null, env = process.env }) {
+  const wsRows = await sql`SELECT extraction_targets FROM workspace_settings WHERE workspace_id = ${wid} LIMIT 1;`
     .catch((err) => { if (isPgProgrammingError(err)) throw err; return []; });
   const rawTargets = wsRows?.[0]?.extraction_targets ?? folderRow?.ws_extraction_targets;
   const targets = parseWsTargetsObj(rawTargets);
@@ -131,8 +132,8 @@ export async function resolveScopedTaxonomyConfig(sql, { wid, folderRow = null, 
     ? 'query'
     : (hasFolderOverride ? 'campaign_folder' : 'workspace_default');
 
-  const executionMode = String(wsRows?.[0]?.execution_mode || 'fleet').trim().toLowerCase() === 'direct' ? 'direct' : 'fleet';
-  const refreshDays = normalizeTaxonomyRefreshDays(targets.taxonomy_refresh_days ?? targets.default_taxonomy_refresh_days, 7);
+  const executionMode = resolveEffectiveExecutionMode({ requestedMode: null, env });
+  const refreshDays = normalizeTaxonomyRefreshDays(targets.taxonomy_refresh_days, 7);
   const unmappedRetryDays = normalizeTaxonomyUnmappedRetryDays(targets.taxonomy_unmapped_retry_days, 30);
   return { rawTargets, targets, includeRelated, includeRelatedSource, executionMode, refreshDays, unmappedRetryDays };
 }

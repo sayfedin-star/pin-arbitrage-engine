@@ -1,9 +1,6 @@
 name: Creator Sync
 
 on:
-  schedule:
-    # Runs daily at 03:43 UTC (off-peak, clear of 01:17 keyword pipeline) for 24h delta tracking & single nightly rollup
-    - cron: '43 3 * * *'
   workflow_dispatch:
     inputs:
       target_account:
@@ -46,9 +43,85 @@ on:
         required: false
         type: string
         default: 'all'
+      force_refresh:
+        description: 'Bypass same-UTC-day skip in overnight mode (default: false)'
+        required: false
+        type: boolean
+        default: false
+      trigger_source:
+        description: 'Dispatch origin: manual, fanout, or overnight'
+        required: false
+        type: choice
+        options:
+          - manual
+          - fanout
+          - overnight
+        default: 'manual'
+  workflow_call:
+    inputs:
+      target_account:
+        description: 'Target account username or comma-separated list'
+        required: false
+        type: string
+        default: ''
+      crawl_mode:
+        description: 'Crawl Mode (refresh, sharded_boards, discovery, or pulse_only)'
+        required: false
+        type: string
+        default: 'refresh'
+      max_pages:
+        description: 'Maximum pages to fetch per account'
+        required: false
+        type: string
+        default: ''
+      personal_boards_only:
+        description: 'Crawl Personal Boards only (exclude Group Boards)'
+        required: false
+        type: boolean
+        default: true
+      target_boards:
+        description: 'Optional target board filter'
+        required: false
+        type: string
+        default: ''
+      folder_id:
+        description: 'Optional campaign folder ID'
+        required: false
+        type: string
+        default: ''
+      workspace_id:
+        description: 'Target workspace ID scope ("all" or positive integer workspace ID)'
+        required: false
+        type: string
+        default: 'all'
+      force_refresh:
+        description: 'Bypass same-UTC-day skip (default: false)'
+        required: false
+        type: boolean
+        default: false
+      trigger_source:
+        description: 'Dispatch origin (overnight / manual / fanout)'
+        required: false
+        type: string
+        default: 'overnight'
+    secrets:
+      DATABASE_URL:
+        required: true
+      API_SECRET_KEY:
+        required: false
+      APP_PUBLIC_URL:
+        required: false
+      CF_ACCESS_CLIENT_ID:
+        required: false
+      CF_ACCESS_CLIENT_SECRET:
+        required: false
+      INSTABOX_API_KEY:
+        required: false
+      INSTABOX_MACHINE_ID:
+        required: false
 
 concurrency:
-  group: crawler-pipeline-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target_account != '' && format('targeted-ws-{0}', inputs.workspace_id || 'all') || ((inputs.workspace_id != '' && inputs.workspace_id != 'all') && format('ws-{0}', inputs.workspace_id) || 'global-all') }}
+  group: creator-sync-${{ github.ref }}-${{ inputs.target_account != '' && format('targeted-ws-{0}', inputs.workspace_id || 'all') || ((inputs.workspace_id != '' && inputs.workspace_id != 'all') && format('ws-{0}', inputs.workspace_id) || 'global-all') }}
   cancel-in-progress: false
 
 permissions:
@@ -104,7 +177,9 @@ jobs:
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           CRAWL_MODE: ${{ inputs.crawl_mode || 'refresh' }}
           MAX_PAGES: ${{ inputs.max_pages || '' }}
-          PERSONAL_BOARDS_ONLY: ${{ (github.event_name == 'workflow_dispatch' && (inputs.personal_boards_only == false || inputs.personal_boards_only == 'false' || inputs.target_boards != '')) && 'false' || 'true' }}
+          PERSONAL_BOARDS_ONLY: ${{ (format('{0}', inputs.personal_boards_only) == 'false' || inputs.target_boards != '') && 'false' || 'true' }}
+          FORCE_REFRESH: ${{ format('{0}', inputs.force_refresh) == 'true' && 'true' || 'false' }}
+          TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
         run: |
           TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
           TARGET_BOARDS="$(jq -r '.inputs.target_boards // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
@@ -147,7 +222,9 @@ jobs:
     needs: [dispatch]
     if: needs.dispatch.outputs.task_count != '0'
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 90
+    env:
+      PG_POOL_MAX: '1'
     strategy:
       fail-fast: false
       max-parallel: 20
@@ -202,6 +279,9 @@ jobs:
           CRAWL_MODE: ${{ matrix.crawl_mode || 'refresh' }}
           MAX_PAGES: ${{ matrix.max_pages }}
           PERSONAL_BOARDS_ONLY: ${{ matrix.personal_boards_only }}
+          FORCE_REFRESH: ${{ format('{0}', inputs.force_refresh) == 'true' && 'true' || 'false' }}
+          TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
+          SOFT_WALL_CLOCK_MS: '4500000'
         run: |
           TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
           TARGET_BOARDS="$(jq -r '.inputs.target_boards // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
@@ -275,6 +355,7 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           MODE: ${{ needs.dispatch.outputs.mode }}
+          TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
           STAGE1_RESULT: ${{ needs.crawl-fleet.result }}
         run: |
           TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
@@ -300,8 +381,8 @@ jobs:
         with:
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           api-secret-key: ${{ secrets.API_SECRET_KEY }}
-          endpoint: ${{ github.event_name == 'schedule' && '/api/cache/invalidate' || '/api/cache/post-crawl-fanout' }}
-          event: ${{ github.event_name == 'schedule' && 'crawler_pipeline_schedule' || '' }}
+          endpoint: ${{ inputs.trigger_source == 'overnight' && '/api/cache/invalidate' || '/api/cache/post-crawl-fanout' }}
+          event: ${{ inputs.trigger_source == 'overnight' && 'crawler_pipeline_schedule' || '' }}
           source: 'crawler_pipeline'
           workspace-id: ${{ inputs.workspace_id || 'all' }}
           folder-id: ${{ inputs.folder_id || '' }}

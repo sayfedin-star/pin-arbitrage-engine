@@ -10,7 +10,11 @@ import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { checkPinterestCircuitBreaker, createHttpError } from '../../http/security-and-response.mjs';
-import { getWorkspaceSettingsBundle, resolveVerifiedFolder } from '../workspaces/context.mjs';
+import {
+  getWorkspaceSettingsBundle,
+  resolveVerifiedFolder,
+  resolveEffectiveExecutionMode
+} from '../workspaces/context.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
@@ -217,17 +221,8 @@ export async function extractKeywordNewbornPins(sql, options = {}) {
     throw createHttpError(400, 'settings_overrides must be a plain object.', { code: 'BAD_REQUEST' });
   }
 
-  let requestedMode = null;
-  if (body.execution_mode !== undefined && body.execution_mode !== null) {
-    if (typeof body.execution_mode !== 'string') {
-      throw createHttpError(400, 'execution_mode must be a string.', { code: 'BAD_REQUEST' });
-    }
-    const normReq = body.execution_mode.trim().toLowerCase() || 'fleet';
-    if (normReq !== 'fleet' && normReq !== 'direct' && normReq !== 'auto') {
-      throw createHttpError(400, `Invalid execution_mode "${body.execution_mode}". Expected fleet, direct, or auto.`, { code: 'BAD_REQUEST' });
-    }
-    requestedMode = normReq === 'auto' ? 'fleet' : normReq;
-  }
+  const env = options.env || null;
+  const effectiveMode = resolveEffectiveExecutionMode({ requestedMode: body.execution_mode ?? null, env: env || process.env });
 
   // 2. Strict 404 ownership checks (keyword & optional campaign folder)
   const { rawKeyword } = await loadOwnedKeyword(sql, kid, wid);
@@ -246,19 +241,18 @@ export async function extractKeywordNewbornPins(sql, options = {}) {
   }
 
   // 4. Settings bundle, surface preflight & dispatch (503 fleet / 429 direct CB)
-  const env = options.env || null;
   const bundle = await getWorkspaceSettingsBundle(sql, wid, { includeNewborn: true, includeCookieEnc: true, env: env || {} });
   const wsSettings = bundle?.wsSettings || null;
   const preflight = await validateNewbornPreflightSurfaces(sql, {
     workspaceId: wid, env, settingsOverrides: rawOverrides,
-    wsSettings, resolvedCookie: bundle?.resolvedCookie || null, preloadedRow: bundle ? bundle.newbornSettings : undefined
+    wsSettings, resolvedCookie: bundle?.resolvedCookie || null,
+    cookiePoolSummary: bundle?.cookiePoolSummary || null,
+    preloadedRow: bundle ? bundle.newbornSettings : undefined
   });
   if (!preflight.ok) {
     return { status: preflight.status || 400, payload: { success: false, error: preflight.error, message: preflight.message, guest_dead_surfaces: preflight.guest_dead_surfaces || [] } };
   }
 
-  const wsMode = typeof wsSettings?.execution_mode === 'string' ? (wsSettings.execution_mode.trim().toLowerCase() || 'fleet') : 'fleet';
-  const effectiveMode = requestedMode || (wsMode === 'direct' ? 'direct' : 'fleet');
   const preflightMeta = preflight.warnings.length > 0 ? { preflight_warnings: preflight.warnings, stripped_surfaces: preflight.stripped_surfaces } : {};
   const decodedKeyword = decodeHtmlEntities(rawKeyword);
   const wrapQueued = (mode, res) => ({
@@ -279,7 +273,8 @@ export async function extractKeywordNewbornPins(sql, options = {}) {
     const fleetRes = await createFleetBackedNewbornRun(sql, {
       runType: 'discovery', folderId, workspaceId: wid, shards: requestedShards,
       seedQueries: [cleanKeyword], selectedKeywords: [cleanKeyword],
-      settingsOverrides: preflight.sanitized_overrides, wsSettings, verifiedFolder: folderRow, env
+      settingsOverrides: preflight.sanitized_overrides, wsSettings,
+      cookiePoolSummary: bundle?.cookiePoolSummary || null, verifiedFolder: folderRow, env
     });
     if (!fleetRes.ok) {
       return {

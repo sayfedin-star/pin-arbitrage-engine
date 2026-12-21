@@ -12,7 +12,7 @@ import {
   invalidateWorkspaceCache,
   saveWorkspaceCookie,
   clearWorkspaceCookie,
-  resolveWorkspaceRawCookie,
+  listWorkspaceCookies,
   getWorkspaceCookieStatus,
   resolveActivePinterestCookie,
   deleteWorkspace
@@ -83,7 +83,7 @@ export async function runCookieVaultEncryptFailClosedTests() {
   assert.equal(isEncryptedSecret(storedCiphertext), true);
   assert.ok(!storedCiphertext.includes('ws2SecretToken'));
 
-  const resolved = await resolveWorkspaceRawCookie(sql, 2, { env });
+  const resolved = await resolveActivePinterestCookie(sql, { workspaceId: 2, env });
   assert.equal(resolved.rawCookie, '_pinterest_sess=ws2SecretToken; _auth=1');
   assert.equal(resolved.decryptFailed, false);
 
@@ -114,7 +114,7 @@ export async function runCookieVaultRejectPlaintextTests() {
   });
 
   const env = { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX };
-  const raw = await resolveWorkspaceRawCookie(plaintextSql, 1, { env });
+  const raw = await resolveActivePinterestCookie(plaintextSql, { workspaceId: 1, env });
   assert.equal(raw.rawCookie, '');
   assert.equal(raw.decryptFailed, true);
   assert.equal(raw.errorCode, 'UNENCRYPTED_SECRET_REJECTED');
@@ -125,9 +125,16 @@ export async function runCookieVaultRejectPlaintextTests() {
 
   const app = await createPooledTestApp({ sql: plaintextSql, env });
   try {
-    const res = await app.inject({
+    const retiredRes = await app.inject({
       method: 'GET',
       url: '/api/workspaces/cookie',
+      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
+    });
+    assert.ok(retiredRes.statusCode === 400 || retiredRes.statusCode === 404, `Retired singular GET /api/workspaces/cookie must not mount (got ${retiredRes.statusCode})`);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/workspaces/cookies',
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
     });
     assert.equal(res.statusCode, 200);
@@ -201,7 +208,7 @@ export async function runWorkspacePgErrorAndMissingKeyTests() {
   };
 
   await assert.rejects(
-    () => resolveWorkspaceRawCookie(failingSql, 1, { env: envWithFallback }),
+    () => listWorkspaceCookies(failingSql, 1, { env: envWithFallback }),
     (err) => err === dbErr || err?.code === 'ECONNREFUSED'
   );
   await assert.rejects(
@@ -270,7 +277,7 @@ export async function runWorkspacePgErrorAndMissingKeyTests() {
   try {
     const decFailRes = await wrongKeyApp.inject({
       method: 'GET',
-      url: '/api/workspaces/cookie',
+      url: '/api/workspaces/cookies',
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
     });
     assert.equal(decFailRes.statusCode, 200);
@@ -323,7 +330,7 @@ export async function runWorkspacePgErrorAndMissingKeyTests() {
   try {
     const ws1Res = await envFallbackApp.inject({
       method: 'GET',
-      url: '/api/workspaces/cookie',
+      url: '/api/workspaces/cookies',
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
     });
     assert.equal(ws1Res.statusCode, 200);
@@ -334,7 +341,7 @@ export async function runWorkspacePgErrorAndMissingKeyTests() {
 
     const ws2Res = await envFallbackApp.inject({
       method: 'GET',
-      url: '/api/workspaces/cookie',
+      url: '/api/workspaces/cookies',
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
     });
     assert.equal(ws2Res.statusCode, 200);

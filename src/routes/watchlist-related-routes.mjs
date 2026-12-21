@@ -19,7 +19,11 @@ import { invalidateWorkspaceMutation } from '../modules/workspaces/workspace-inv
 import { handleRouteContractError } from './route-contract.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal } from '../domain/pin-format.mjs';
 import { extractCanonicalNumericPinId } from '../core/pinterest/index.mjs';
-import { getWorkspaceSettingsBundle, normalizeRelatedPinEngineMode } from '../modules/workspaces/context.mjs';
+import {
+  getWorkspaceSettingsBundle,
+  normalizeRelatedPinEngineMode,
+  resolveEffectiveExecutionMode
+} from '../modules/workspaces/context.mjs';
 import { normalizeWatchlistPinsRelatedLimit } from '../modules/workspaces/settings-helpers.mjs';
 import { fetchLiveRelatedPinsPageOnePreview } from '../modules/related-pins/live-preview.mjs';
 import { extractCreatorAndLinkMeta, upsertCandidateGraphEdges } from '../modules/related-pins/graph-writer.mjs';
@@ -115,10 +119,11 @@ export function registerWatchlistRelatedRoutes(app) {
 
     const wid = resolveEffectiveWorkspaceId(workspaceId);
     const body = await request.json().catch(() => ({}));
-    const hasExecField = body?.execution_mode !== undefined && body?.execution_mode !== null && String(body.execution_mode).trim() !== '';
-    const rawExec = typeof body?.execution_mode === 'string' ? body.execution_mode.trim().toLowerCase() : '';
-    if (hasExecField && rawExec !== 'fleet' && rawExec !== 'direct') {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid execution_mode. Allowed values: fleet, direct' }, 400, -1);
+    let execMode;
+    try {
+      execMode = resolveEffectiveExecutionMode({ requestedMode: body?.execution_mode ?? null, env });
+    } catch (err) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: err.message }, 400, -1);
     }
     const parsed = parseExplicitPinIds(body);
     if (parsed.invalid) {
@@ -126,10 +131,9 @@ export function registerWatchlistRelatedRoutes(app) {
     }
 
     try {
-      const wantDirectHint = rawExec === 'direct';
+      const wantDirectHint = execMode === 'direct';
       const bundle = await getWorkspaceSettingsBundle(sql, wid, { includeCookieEnc: wantDirectHint, env });
       const wsSettings = bundle?.wsSettings || {};
-      const execMode = rawExec || (wsSettings.execution_mode === 'direct' ? 'direct' : 'fleet');
       const pinLimit = Math.max(1, Math.min(50, Math.round(Number(body?.limit) || normalizeWatchlistPinsRelatedLimit(wsSettings.watchlist_pins_related_limit, 30))));
 
       let targetPinIds = [];
@@ -235,15 +239,19 @@ export function registerWatchlistRelatedRoutes(app) {
     const filterWid = widCheck.value;
     const dryRun = Boolean(body?.dry_run === true || body?.dryRun === true);
     const source = String(searchParams?.get('source') || body?.source || '').trim().toLowerCase();
+    const triggerSource = String(searchParams?.get('trigger_source') || body?.trigger_source || '').trim() || null;
 
     try {
-      if (source === 'related_drain') {
+      if (source === 'related_drain' || source === 'overnight_tail' || triggerSource === 'overnight_tail') {
+        const effSource = source === 'overnight_tail' ? 'overnight_tail' : 'related_drain';
+        const effTrigger = triggerSource === 'overnight_tail' || source === 'overnight_tail' ? 'overnight_tail' : 'related_drain';
         const strandedDrain = await drainStrandedCampaignGraphSeeds(sql, {
           workspaceId: filterWid,
           dryRun,
           staleMinutes: body?.stale_minutes ?? body?.staleMinutes ?? 0,
           limitPerWorkspace: 25,
-          source: 'related_drain',
+          source: effSource,
+          triggerSource: effTrigger,
           env
         });
         if (!dryRun && Number(strandedDrain?.dispatched_count || 0) > 0) {
@@ -251,8 +259,11 @@ export function registerWatchlistRelatedRoutes(app) {
         }
         return jsonResponse({
           success: true,
-          source: 'related_drain',
+          source: effSource,
+          trigger_source: effTrigger,
           dry_run: dryRun,
+          cutoff_reached: Boolean(strandedDrain?.cutoff_reached),
+          ...(strandedDrain?.cutoff_utc ? { cutoff_utc: strandedDrain.cutoff_utc, current_utc: strandedDrain.current_utc } : {}),
           scanned_workspaces: strandedDrain.scanned_workspaces,
           dispatched_count: strandedDrain.dispatched_count,
           skipped_count: Number(strandedDrain.skipped_count || 0),

@@ -45,8 +45,13 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   const migRows = await sql`SELECT version, name FROM public.schema_migrations ORDER BY version ASC;`;
   assert.deepEqual(
     migRows.map((r) => [r.version, r.name]),
-    [['001', 'clean_schema'], ['002', 'cookie_pool_and_work_items'], ['003', 'hub_stats_retention_and_storage_hygiene']],
-    'Expected strictly 3 canonical migrations (001 + 002 + 003)'
+    [
+      ['001', 'clean_schema'],
+      ['002', 'cookie_pool_and_work_items'],
+      ['003', 'hub_stats_retention_and_storage_hygiene'],
+      ['004', 'settings_ssot_and_autovacuum']
+    ],
+    'Expected strictly 4 canonical migrations (001 + 002 + 003 + 004)'
   );
   assert.deepEqual(
     inventory.fn_names || [],
@@ -183,7 +188,8 @@ export async function runPg16SchemaAndCryptoTests(sql) {
         OR (table_name = 'workspace_settings' AND column_name IN (
           'qualification_rules', 'creator_settings', 'keyword_settings', 'expansion_rules',
           'pinterest_cookie_enc', 'cookie_health', 'cookie_checked_at', 'cookie_last_error',
-          'auth_cooldown_until', 'auth_daily_date', 'auth_daily_requests'
+          'auth_cooldown_until', 'auth_daily_date', 'auth_daily_requests',
+          'last_watchlist_poll_at', 'last_discovery_run_at', 'execution_mode'
         ))
         OR (table_name = 'workspace_watchlist' AND column_name IN ('creator_tracking_mode', 'metadata'))
         OR (table_name = 'pins_daily_metrics' AND column_name = 'snapshot_date')
@@ -250,7 +256,6 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       newborn_max_daily_campaigns,
       retention_enabled,
       retention_days,
-      execution_mode,
       extraction_targets,
       pin_graph_rules
     FROM public.workspace_settings
@@ -270,9 +275,8 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.equal(Number(ws1Settings?.newborn_max_daily_campaigns), 5);
   assert.equal(ws1Settings?.retention_enabled, false);
   assert.equal(Number(ws1Settings?.retention_days), 95);
-  assert.equal(ws1Settings?.execution_mode, 'fleet');
-  assert.equal('enabled' in (ws1Settings?.extraction_targets?.related_pins || {}), false);
-  assert.equal(Number(ws1Settings?.extraction_targets?.related_pins?.target_pins), 300);
+  assert.equal('related_pins' in (ws1Settings?.extraction_targets || {}), false, '004 must strip related_pins from extraction_targets');
+  assert.equal(Number(ws1Settings?.extraction_targets?.taxonomy_refresh_days), 7);
   assert.equal(ws1Settings?.extraction_targets?.home_feed?.enabled, false);
   assert.equal(ws1Settings?.pin_graph_rules?.match_mode, 'all');
   assert.equal(Number(ws1Settings?.pin_graph_rules?.min_repins), 1500);
@@ -280,11 +284,21 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.equal(ws1Settings?.pin_graph_rules?.engine_mode, 'seo_pure');
   assert.equal('auto_trigger_enabled' in (ws1Settings?.pin_graph_rules || {}), false);
 
-  // CHECK constraint rejects retired 'auto' execution_mode and invalid watchlist_sweep_interval_days
-  await assert.rejects(
-    () => sql`UPDATE public.workspace_settings SET execution_mode = 'auto' WHERE workspace_id = 1;`,
-    (err) => String(err?.code || '') === '23514'
-  );
+  // 004 autovacuum_vacuum_scale_factor = 0.02 & analyze = 0.01 on universal_master_pins & pins_daily_metrics
+  const avRows = await sql`
+    SELECT c.relname, c.reloptions
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relname IN ('universal_master_pins', 'pins_daily_metrics')
+    ORDER BY c.relname ASC;
+  `;
+  assert.equal(avRows.length, 2);
+  for (const r of avRows) {
+    assert.ok((r.reloptions || []).includes('autovacuum_vacuum_scale_factor=0.02'), `${r.relname} must set autovacuum_vacuum_scale_factor=0.02`);
+    assert.ok((r.reloptions || []).includes('autovacuum_analyze_scale_factor=0.01'), `${r.relname} must set autovacuum_analyze_scale_factor=0.01`);
+  }
+
+  // CHECK constraint rejects invalid watchlist_sweep_interval_days
   await assert.rejects(
     () => sql`
       UPDATE public.workspace_settings

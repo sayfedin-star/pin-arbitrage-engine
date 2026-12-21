@@ -3,6 +3,7 @@
 # Root `/usr/local/sbin/pae-boot-postgres.sh` handles Docker/PG16; APP_OWNER runs git sync, npm ci, TCP wait, cookie vault backfill & migrate.
 set -euo pipefail
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
+export PAE_DISK_PATH="${PAE_DISK_PATH:-/data/postgres}"
 APP_DIR="${INSTABOX_APP_DIR:-/data/app}"
 PG_BOOT_HELPER="/usr/local/sbin/pae-boot-postgres.sh"
 MODE="${1:---sync}"
@@ -244,6 +245,7 @@ PGBOOT_EOF
     sudo mkdir -p /etc/systemd/system/pae-server.service.d
     sudo tee /etc/systemd/system/pae-server.service.d/boot-sync.conf >/dev/null <<EOF
 [Service]
+Environment=PAE_DISK_PATH=/data/postgres
 ExecStartPre=+${PG_BOOT_HELPER}
 ExecStartPre=/bin/bash ${APP_DIR}/scripts/instabox/boot-sync.sh --boot
 EOF

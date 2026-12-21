@@ -195,7 +195,7 @@ export function getFoldersSettingsViewHtml() {
                   <span class="text-xs pae-num font-bold pae-text" x-text="formatTaxonomyRefreshLabel(getEffectiveTaxonomyRefreshDays())"></span>
                 </div>
                 <select id="room5-taxonomy-cadence" x-model="folderSettings.taxonomy_refresh_mode" class="pae-input w-full px-2.5 py-1.5 rounded-lg font-mono cursor-pointer">
-                  <option value="" x-text="'Inherit Workspace Default (' + formatTaxonomyRefreshLabel(workspaceSettingsDefaults.default_taxonomy_refresh_days) + ')'"></option>
+                  <option value="" x-text="'Inherit Workspace Default (' + formatTaxonomyRefreshLabel(workspaceSettingsDefaults.taxonomy_refresh_days) + ')'"></option>
                   <option value="0">Manual only (0d)</option>
                   <option value="7">Every 7 days (7d)</option>
                   <option value="14">Every 14 days (14d)</option>

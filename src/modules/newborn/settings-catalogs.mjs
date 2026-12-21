@@ -239,9 +239,7 @@ export const DEFAULT_NEWBORN_SETTINGS = Object.freeze({
       interval_minutes: 14400,
       watchlist_poll_interval_minutes: 1440,
       target_window_utc: { start_hour: 0, end_hour: 23 },
-      cooldown_minutes: 60,
-      last_discovery_run_at: null,
-      last_watchlist_poll_at: null
+      cooldown_minutes: 60
     },
     pin_promotion_rules: {
       watchlist_thresholds: {

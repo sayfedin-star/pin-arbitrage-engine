@@ -21,7 +21,8 @@ import { activeCampaignFolderFilterSql } from '../../lib/sql-guards.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   resolveVerifiedFolder,
-  parsePositiveWorkspaceId
+  parsePositiveWorkspaceId,
+  evaluateOvernightTailCutoff
 } from '../workspaces/context.mjs';
 import { assertPinVisibleWithAnchor } from '../workspaces/ownership-sql.mjs';
 import { bulkCreateClusterSeedsService } from './seed-writer.mjs';
@@ -69,7 +70,7 @@ async function buildSeedPayloadsWithTitles(sql, cleanPinIds, fallbackPrefix) {
 function dispatchRelatedCrawlerWorkflow(env, {
   mode, pinIds, maxPages, workspaceId, folderId = null, forceRecrawl = false, triggerSource = 'manual'
 }) {
-  const cleanTrigger = ['manual', 'related_drain', 'fanout'].includes(String(triggerSource || '').trim())
+  const cleanTrigger = ['manual', 'related_drain', 'fanout', 'overnight_tail'].includes(String(triggerSource || '').trim())
     ? String(triggerSource).trim()
     : 'manual';
   return dispatchGitHubWorkflow(env, {
@@ -238,20 +239,32 @@ export async function launchWatchlistPinsRelatedFleet(sql, {
  * (`mode: 'seed_deep'`) per workspace so orphaned queued rows self-heal without adding any workflow cron.
  */
 export async function drainStrandedCampaignGraphSeeds(sql, {
-  workspaceId = null,
-  dryRun = false,
-  staleMinutes = 15,
-  limitPerWorkspace = 25,
-  source = 'scheduled',
-  maxDailyDrains = MAX_RELATED_DRAIN_PER_DAY,
-  nowMs = Date.now(),
-  env = null
+  workspaceId = null, dryRun = false, staleMinutes = 15, limitPerWorkspace = 25,
+  source = 'scheduled', triggerSource = null, enforceCutoff = undefined,
+  maxDailyDrains = MAX_RELATED_DRAIN_PER_DAY, nowMs = Date.now(), env = null
 } = {}) {
   const cleanSource = String(source || 'scheduled').trim() || 'scheduled';
-  const isChainDrain = cleanSource.toLowerCase() === 'related_drain';
+  const lowerSource = cleanSource.toLowerCase();
+  const effectiveTrigger = ['manual', 'related_drain', 'fanout', 'overnight_tail'].includes(String(triggerSource || '').trim())
+    ? String(triggerSource).trim()
+    : (lowerSource === 'overnight_tail' ? 'overnight_tail' : 'related_drain');
+  const isChainDrain = lowerSource === 'related_drain' || lowerSource === 'overnight_tail' || effectiveTrigger === 'overnight_tail';
+  const shouldEnforceCutoff = enforceCutoff !== undefined
+    ? Boolean(enforceCutoff)
+    : (lowerSource === 'overnight_tail' || effectiveTrigger === 'overnight_tail');
+  if (shouldEnforceCutoff) {
+    const cutoff = evaluateOvernightTailCutoff({ env: env || process.env, nowMs });
+    if (cutoff.past_cutoff) {
+      return {
+        source: cleanSource, trigger_source: effectiveTrigger, cutoff_reached: true,
+        cutoff_utc: cutoff.cutoff_utc, current_utc: cutoff.current_utc, reason: 'morning_cutoff_reached',
+        scanned_workspaces: 0, dispatched_count: 0, skipped_count: 0, error_count: 0, dispatched: [], skipped: [], errors: []
+      };
+    }
+  }
   const safeMaxDrains = Math.max(1, Math.min(50, Math.floor(Number(maxDailyDrains) || MAX_RELATED_DRAIN_PER_DAY)));
   if (!sql || typeof sql !== 'function') {
-    return { source: cleanSource, scanned_workspaces: 0, dispatched_count: 0, skipped_count: 0, error_count: 0, dispatched: [], skipped: [], errors: [] };
+    return { source: cleanSource, trigger_source: effectiveTrigger, cutoff_reached: false, scanned_workspaces: 0, dispatched_count: 0, skipped_count: 0, error_count: 0, dispatched: [], skipped: [], errors: [] };
   }
   const filterWid = parsePositiveWorkspaceId(workspaceId);
   const rawStale = Number(staleMinutes);
@@ -346,14 +359,14 @@ export async function drainStrandedCampaignGraphSeeds(sql, {
     }
     if (dryRun) {
       dispatched.push({
-        workspace_id: wid, dry_run: true, mode: 'seed_deep', trigger_source: 'related_drain',
+        workspace_id: wid, dry_run: true, mode: 'seed_deep', trigger_source: effectiveTrigger,
         seed_count: cleanPinIds.length, seed_pin_ids: cleanPinIds,
         ...(isChainDrain ? { drain_count: currentDrains + 1, max_daily_drains: safeMaxDrains } : {})
       });
       continue;
     }
     const ghRes = await dispatchRelatedCrawlerWorkflow(env, {
-      mode: 'seed_deep', pinIds: cleanPinIds, maxPages: bucket.maxPages, workspaceId: wid, triggerSource: 'related_drain'
+      mode: 'seed_deep', pinIds: cleanPinIds, maxPages: bucket.maxPages, workspaceId: wid, triggerSource: effectiveTrigger
     });
     if (ghRes.ok) {
       let nextCount = currentDrains;
@@ -379,7 +392,7 @@ export async function drainStrandedCampaignGraphSeeds(sql, {
         drainCountByWid.set(wid, nextCount);
       }
       dispatched.push({
-        workspace_id: wid, mode: 'seed_deep', trigger_source: 'related_drain',
+        workspace_id: wid, mode: 'seed_deep', trigger_source: effectiveTrigger,
         seed_count: cleanPinIds.length, seed_pin_ids: cleanPinIds, workflow: RELATED_CRAWLER_WORKFLOW,
         ...(isChainDrain ? { drain_count: nextCount, max_daily_drains: safeMaxDrains } : {})
       });
@@ -390,7 +403,7 @@ export async function drainStrandedCampaignGraphSeeds(sql, {
   }
 
   return {
-    source: cleanSource, scanned_workspaces: byWorkspace.size,
+    source: cleanSource, trigger_source: effectiveTrigger, cutoff_reached: false, scanned_workspaces: byWorkspace.size,
     dispatched_count: dispatched.length, skipped_count: skipped.length, error_count: errors.length,
     dispatched, skipped, errors
   };

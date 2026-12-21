@@ -108,13 +108,12 @@ export async function runWave2BWatchlistAndSettingsTests() {
   assert.ok(wlSql.calls.some((c) => c.sql.includes('WITH wl_pin_ids') && c.sql.includes('ws_vel')), 'listWatchlist must query Wave-1 workspace-anchored velocity');
 
   // 3. Manual Sync Now on PAUSED Full Sweep Watchlist creator succeeds (0 false 403s, preserves is_paused=true)
-  let syncExecMode = 'fleet';
   const syncSql = createMockSql((q) => {
     if (q.includes('SELECT id, workspace_id, entity_type, entity_key, sweep_mode, is_paused')) {
       return [{ id: 42, workspace_id: 1, entity_type: 'creator', entity_key: 'paused_chef', sweep_mode: 'full_sweep', is_paused: true }];
     }
     if (q.includes('FROM workspace_settings')) {
-      return [{ workspace_id: 1, execution_mode: syncExecMode, updated_at: null }];
+      return [{ workspace_id: 1, updated_at: null }];
     }
     if (q.includes('INSERT INTO competitor_profiles')) {
       return [{ id: 88, username: 'paused_chef' }];
@@ -139,28 +138,27 @@ export async function runWave2BWatchlistAndSettingsTests() {
       assert.equal(body.is_paused, true, 'manual Sync Now must NOT unpause scheduled sweep state');
     });
 
-    // Direct execution_mode from workspace_settings (wsSettings.execution_mode = 'direct') + open 'www' CB -> 429 + X-Circuit-Breaker: OPEN
-    syncExecMode = 'direct';
+    // Option B2 explicit per-request execution_mode='direct' (in NODE_ENV=test) + open 'www' CB -> 429 + X-Circuit-Breaker: OPEN
     await tripPinterestCircuitBreaker(syncEnv, 'test www 429', 90, 'www');
     const cbRes = await syncApp.inject({
       method: 'POST',
       url: '/api/watchlist/42/sync',
       headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
-      payload: { crawl_mode: 'full_sweep', manual_sync: true }
+      payload: { crawl_mode: 'full_sweep', manual_sync: true, execution_mode: 'direct' }
     });
     assert.equal(cbRes.statusCode, 429, 'direct-mode watchlist sync with open www circuit breaker must return 429 (not 503)');
     assert.equal(cbRes.headers['x-circuit-breaker'], 'OPEN');
     assert.ok(Number(cbRes.headers['retry-after']) >= 1, '429 response must include Retry-After from remaining_seconds');
     await resetPinterestCircuitBreakerForTest('www');
 
-    // Direct execution_mode with closed CB queues direct full sweep for paused creator without requiring GITHUB_PAT
+    // Option B2 explicit per-request execution_mode='direct' with closed CB queues direct full sweep for paused creator without requiring GITHUB_PAT
     const directOnlyApp = await createPooledTestApp({ sql: syncSql, env: {} });
     try {
       const directRes = await directOnlyApp.inject({
         method: 'POST',
         url: '/api/watchlist/42/sync',
         headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
-        payload: { crawl_mode: 'full_sweep', manual_sync: true }
+        payload: { crawl_mode: 'full_sweep', manual_sync: true, execution_mode: 'direct' }
       });
       assert.equal(directRes.statusCode, 202, 'direct-mode paused creator Sync Now must succeed without GITHUB_PAT');
       const directBody = directRes.json();
@@ -203,11 +201,13 @@ export async function runWave2BWatchlistAndSettingsTests() {
   const effNb = await resolveEffectiveNewbornSettings(freshNbSql, { workspaceId: 3 });
   assert.equal(effNb.settings.qualification.max_age_days, 21);
 
-  // SSR /settings markup verification
+  // SSR /settings markup verification (Option C1 reactive labels + Permanent Taxonomy Store)
   const settingsHtml = getSettingsPageHtml();
   assert.ok(settingsHtml.includes('Watchlist Seed Pins / Run'), 'Settings must display accurate Watchlist Seed Pins / Run label');
-  assert.ok(settingsHtml.includes('7-Day Empty-Annotation Retry'), 'Settings must surface 7-Day Empty-Annotation Retry toggle');
-  assert.ok(settingsHtml.includes('60-Day'), 'Settings must contrast 7-Day retry against 60-Day cached term volume cooldown');
+  assert.ok(settingsHtml.includes("form.empty_annotation_retry_days + '-Day Empty-Annotation Retry"), 'Settings must bind reactive Empty-Annotation Retry label');
+  assert.ok(settingsHtml.includes("form.taxonomy_annotation_cooldown_days + '-Day cached term volume cooldown"), 'Settings must bind reactive cached term volume cooldown label');
+  assert.ok(settingsHtml.includes('Zero-Cookie · Permanent Taxonomy Store'));
+  assert.equal(settingsHtml.includes('Execution Mode'), false, 'Retired Execution Mode control must be absent from /settings HTML');
   assert.ok(settingsHtml.includes('[3, 7, 10, 14]'), 'Settings must offer [3d, 7d, 10d, 14d] retry interval selector');
 
   // 5. NewbornCookieRouter forwards method + body on POST requests (e.g. /term_images/)

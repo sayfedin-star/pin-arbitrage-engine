@@ -16,7 +16,7 @@ import { resolveGitHubAuth } from '../http/github-workflow.mjs';
 import { runFullSweepCreator } from '../modules/creators/creator-harvest-and-archive.mjs';
 import {
   VALID_WATCHLIST_TYPES, VALID_WATCHLIST_SWEEP_MODES, VALID_CREATOR_TRACKING_MODES,
-  assertFolderInWorkspace, getWorkspaceSettingsBundle, normalizeWatchlistSweepMode
+  assertFolderInWorkspace, normalizeWatchlistSweepMode, resolveEffectiveExecutionMode
 } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import {
@@ -242,10 +242,12 @@ export async function watchlistRoutesPlugin(app) {
         }
       }
 
-      const bundle = await getWorkspaceSettingsBundle(sql, workspaceId);
-      const wsMode = String(bundle?.wsSettings?.execution_mode || 'fleet').toLowerCase() === 'direct' ? 'direct' : 'fleet';
-      const reqExec = String(body?.execution_mode || '').toLowerCase();
-      const execMode = (reqExec === 'direct' || reqExec === 'fleet') ? reqExec : wsMode;
+      let execMode;
+      try {
+        execMode = resolveEffectiveExecutionMode({ requestedMode: body?.execution_mode ?? null, env });
+      } catch (err) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: err.message }, 400, -1);
+      }
 
       if (execMode === 'fleet') {
         if (!resolveGitHubAuth(env, { allowPat: true })?.token) {

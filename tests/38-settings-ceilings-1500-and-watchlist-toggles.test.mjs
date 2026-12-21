@@ -39,7 +39,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
   it('renders 6 empirical ceiling hints & aligned max caps on /settings and clamps fantasy backend targets', () => {
     const html = getSettingsPageHtml();
     assert.ok(Buffer.byteLength(html, 'utf8') < 120 * 1024, '/settings HTML must stay < 120 KiB');
-    assert.ok(html.includes('Default SERP Top N (5–50)') && html.includes('min="5" max="50"') && !html.includes('max="100"'));
+    assert.ok(html.includes('Default SERP Top N (5–50)') && html.includes('min="5" max="50"') && !/\smax="100"/.test(html));
 
     // Verify all 5 empirical ceiling helper sub-labels & aligned HTML max attributes (ext-related retired per Option A)
     for (const [id, expectedMax, snippet] of [
@@ -237,23 +237,24 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     assert.equal(patchLog[0].watchlist_full_sweep_enabled, true);
     assert.equal(patchLog[0].watchlist_sweep_interval_days, 21);
 
-    // Out-of-bounds value is sent raw without silent client clamp so server 400 validation enforces bounds
+    // Out-of-bounds value is blocked client-side (0 PATCHes, no silent clamp mutation)
     vm.form.default_serp_top_n = 100;
     await vm.saveSettings();
-    assert.equal(patchLog.length, 2);
-    assert.equal(patchLog[1].default_serp_top_n, 100);
+    assert.equal(patchLog.length, 1);
+    assert.match(vm.errorMessage, /Default SERP Top N/i);
+    assert.equal(vm.form.default_serp_top_n, 100);
 
-    // cookieRes.ok === false must set cookieError and preserve prior cookie state (no silent reset to missing)
+    // cookieRes.ok === false must set cookieError and preserve prior cookieHealth (no silent reset to missing)
     const errRig = instantiateStudioWithShell({
       shellCode: PAE_SHELL_TEXT, cmdCode, studioCode: settingsCode, factoryExpr: 'window.settingsApp()', pathname: '/settings',
-      fetchImpl: async (url) => ((String(url) === '/api/workspaces/cookie' || String(url) === '/api/workspaces/cookies')
+      fetchImpl: async (url) => (String(url) === '/api/workspaces/cookies'
         ? okJson({ success: false, error: 'COOKIE_VAULT_UNAVAILABLE' }, 500)
         : okJson({ success: true, workspace_id: 1, settings: { default_serp_top_n: 25 }, workspaces: [{ id: 1, name: 'Default', is_default: true }] }))
     });
-    errRig.appInstance.hasCookie = true;
+    assert.equal(errRig.appInstance.hasCookie, undefined, 'Dead hasCookie state must be removed');
     errRig.appInstance.cookieHealth = 'valid';
     await errRig.appInstance.loadAll(true);
-    assert.deepEqual([errRig.appInstance.hasCookie, errRig.appInstance.cookieHealth], [true, 'valid']);
+    assert.equal(errRig.appInstance.cookieHealth, 'valid');
     assert.ok(errRig.appInstance.cookieError.includes('COOKIE_VAULT_UNAVAILABLE'));
 
     // Fastify API + hot-responses wire schema across all 4 states + WS1/WS2 isolation + 400 validation
@@ -281,7 +282,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
       if (q.includes('INSERT INTO workspace_settings')) {
         const wid = Number(vals[0]);
         wsState[wid] = { daily: Boolean(vals[7]), full: Boolean(vals[8]), interval: Number(vals[9]) };
-        return [makeRow(wid, wsState[wid], { max_pin_age_days: vals[1], min_repin_count: vals[2], min_save_count: vals[3], default_serp_top_n: vals[4], auto_track_serp_creators: vals[5], default_newborn_cadence_days: vals[6], execution_mode: vals[10] })];
+        return [makeRow(wid, wsState[wid], { max_pin_age_days: vals[1], min_repin_count: vals[2], min_save_count: vals[3], default_serp_top_n: vals[4], auto_track_serp_creators: vals[5], default_newborn_cadence_days: vals[6] })];
       }
       if (q.includes('FROM workspace_settings')) {
         const wid = Number(vals[0] || 1);
@@ -301,8 +302,8 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
         });
         assert.equal(pRes.statusCode, 200);
         const pb = pRes.json();
-        assert.equal(pb.watchlist_daily_metrics_enabled, daily, 'Top-level daily toggle must not be stripped');
-        assert.equal(pb.watchlist_full_sweep_enabled, full, 'Top-level full-sweep toggle must not be stripped');
+        assert.equal('watchlist_daily_metrics_enabled' in pb, false, 'Option A1 lean payload omits duplicated top-level keys');
+        assert.equal('watchlist_full_sweep_enabled' in pb, false, 'Option A1 lean payload omits duplicated top-level keys');
         assert.equal(pb.settings.watchlist_daily_metrics_enabled, daily);
         assert.equal(pb.settings.watchlist_full_sweep_enabled, full);
 
@@ -312,8 +313,8 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
           headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
         });
         assert.equal(gRes.statusCode, 200);
-        assert.equal(gRes.json().watchlist_daily_metrics_enabled, daily);
-        assert.equal(gRes.json().watchlist_full_sweep_enabled, full);
+        assert.equal(gRes.json().settings.watchlist_daily_metrics_enabled, daily);
+        assert.equal(gRes.json().settings.watchlist_full_sweep_enabled, full);
       }
 
       // WS1=OFF/OFF must NEVER mutate WS2 (still ON/ON with 14d interval)
@@ -323,9 +324,9 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
         headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
       });
       assert.equal(ws2Get.statusCode, 200);
-      assert.equal(ws2Get.json().watchlist_daily_metrics_enabled, true);
-      assert.equal(ws2Get.json().watchlist_full_sweep_enabled, true);
-      assert.equal(ws2Get.json().watchlist_sweep_interval_days, 14);
+      assert.equal(ws2Get.json().settings.watchlist_daily_metrics_enabled, true);
+      assert.equal(ws2Get.json().settings.watchlist_full_sweep_enabled, true);
+      assert.equal(ws2Get.json().settings.watchlist_sweep_interval_days, 14);
 
       // Non-boolean values rejected with HTTP 400
       const badDaily = await app.inject({

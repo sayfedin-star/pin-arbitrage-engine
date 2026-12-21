@@ -93,7 +93,10 @@ export async function runPhase4FreshWorkspacePg16Tests(sql) {
     assert.equal(Number(rawSettings.min_repin_count), 1500);
     assert.equal(rawSettings.auto_track_serp_creators, true);
     assert.equal(Number(rawSettings.default_newborn_cadence_days), 10);
-    assert.equal(rawSettings.execution_mode, 'fleet');
+    assert.equal('execution_mode' in rawSettings, false, '004 drops workspace_settings.execution_mode');
+    assert.equal(Number(rawSettings.newborn_max_daily_campaigns), 5);
+    assert.equal(rawSettings.retention_enabled, false);
+    assert.equal(Number(rawSettings.retention_days), 95);
     assert.equal(Number(rawSettings.auth_max_concurrent_shards_per_cookie), 4);
     assert.equal('cookie_health' in rawSettings || 'pinterest_cookie_enc' in rawSettings, false);
     assert.equal(rawSettings.pin_graph_rules?.engine_mode, 'seo_pure');
@@ -101,7 +104,7 @@ export async function runPhase4FreshWorkspacePg16Tests(sql) {
 
     const wsSettings = await getWorkspaceSettings(tx, ws4.id);
     assert.equal(wsSettings.workspace_id, ws4.id);
-    assert.equal(wsSettings.has_cookie, false);
+    assert.equal('has_cookie' in wsSettings, false, 'Lean wsSettings omits duplicated cookie pool counters');
     assert.equal(wsSettings.default_serp_top_n, 25);
 
     // Seed sibling WS1 baseline domain/pin so we prove 0% cross-workspace bleed
@@ -312,7 +315,7 @@ export async function runPhase4FreshWorkspacePg16Tests(sql) {
     await saveWorkspaceCookie(tx, wsAuth.id, rawSecret, { env: { COOKIE_ENCRYPTION_KEY: PG16_ENC_KEY } });
 
     const bundle = await getWorkspaceSettingsBundle(tx, wsAuth.id, { includeCookieEnc: true, env: { COOKIE_ENCRYPTION_KEY: PG16_ENC_KEY } });
-    assert.equal(bundle.wsSettings.has_cookie, true);
+    assert.equal(bundle.cookiePoolSummary.has_cookie, true);
     assert.equal(JSON.stringify(bundle.wsSettings).includes(rawSecret), false, 'Zero cookie secret leak in wsSettings');
     assert.equal(bundle.resolvedCookie.hasCookie, true);
 

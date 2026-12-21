@@ -373,7 +373,7 @@ describe('135. Batch 1 — Adversarial Audit Regressions (P1 #1..#4 & P2)', () =
     const badApp = makeTestApp({ sql: badSql, env: { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX } });
     let testAllPayload;
     try {
-      const res = await badApp.inject({ method: 'POST', url: '/api/workspaces/cookie/test', headers: AUTH(1), payload: { test_all: true } });
+      const res = await badApp.inject({ method: 'POST', url: '/api/workspaces/cookies/test', headers: AUTH(1), payload: { test_all: true } });
       assert.equal(res.statusCode, 200, res.body);
       testAllPayload = res.json();
       assert.deepEqual(
@@ -393,7 +393,7 @@ describe('135. Batch 1 — Adversarial Audit Regressions (P1 #1..#4 & P2)', () =
       studioCode: getClientJsAsset('settings').code,
       factoryExpr: 'window.settingsApp()',
       pathname: '/settings',
-      fetchImpl: async (url) => (String(url).includes('/api/workspaces/cookie/test') ? okJson(testAllPayload) : okJson({ success: true, cookies: [], pool_size: 1, healthy_count: 0, expired_count: 1 }))
+      fetchImpl: async (url) => (String(url).includes('/api/workspaces/cookies/test') ? okJson(testAllPayload) : okJson({ success: true, cookies: [], pool_size: 1, healthy_count: 0, expired_count: 1 }))
     });
     setRig.appInstance.notify = (msg, kind) => toasts.push({ msg, kind });
     await setRig.appInstance.testZoneACookie();
@@ -444,11 +444,11 @@ describe('135. Batch 1 — Adversarial Audit Regressions (P1 #1..#4 & P2)', () =
     const app = makeTestApp({ sql: fatalSql, env: { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX } });
     try {
       for (const [method, url, payload] of [
-        ['POST', '/api/workspaces/cookie', { cookie: '_pinterest_sess=validPayload_123456; _auth=1' }],
         ['POST', '/api/workspaces/cookies', { cookie: '_pinterest_sess=validPayload_123456; _auth=1', label: 'A' }],
-        ['PATCH', '/api/workspaces/cookies/1', { label: 'Renamed' }]
+        ['PATCH', '/api/workspaces/cookies/1', { label: 'Renamed' }],
+        ['DELETE', '/api/workspaces/cookies', undefined]
       ]) {
-        const res = await app.inject({ method, url, headers: AUTH(1), payload });
+        const res = await app.inject({ method, url, headers: AUTH(1), ...(payload !== undefined ? { payload } : {}) });
         assert.equal(res.statusCode, 500, `${method} ${url} must rethrow PG 42703 as HTTP 500 (got ${res.statusCode})`);
       }
     } finally {

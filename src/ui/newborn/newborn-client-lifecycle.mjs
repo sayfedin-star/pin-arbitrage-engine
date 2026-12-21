@@ -158,11 +158,10 @@ export function getNewbornClientLifecycleJs() {
           const age = ws.max_pin_age_days ?? 30;
           const repins = ws.min_repin_count ?? 1500;
           const saves = ws.min_save_count ?? 0;
-          const mode = String(ws.execution_mode || 'fleet').toUpperCase();
           const rawTopN = Number(ws.default_serp_top_n ?? 25);
           const topN = Number.isFinite(rawTopN) ? Math.min(50, Math.max(5, Math.round(rawTopN))) : 25;
           const guestSuffix = ws.guest_only_discovery === true ? ' · GUEST' : '';
-          return 'Age <= ' + age + 'd · Min Re-pins ' + repins + ' · Min Saves ' + saves + ' · Top ' + topN + ' · ' + mode + guestSuffix;
+          return 'Age <= ' + age + 'd · Min Re-pins ' + repins + ' · Min Saves ' + saves + ' · Top ' + topN + guestSuffix;
         },
 
         async saveSettings(patch = {}) {
@@ -181,10 +180,10 @@ export function getNewbornClientLifecycleJs() {
           try {
             const p = this.huntPaths || {};
             const extraction_targets = {
-              search: { enabled: Boolean(p.search?.enabled), target_pins: Math.max(25, Math.min(1000, Number(p.search?.target_pins) || 500)) },
-              idea_page: { enabled: Boolean(p.idea_page?.enabled), target_pins: Math.max(10, Math.min(1000, Number(p.idea_page?.target_pins) || 250)) },
-              boards: { enabled: Boolean(p.boards?.enabled), max_boards_per_keyword: Math.max(1, Math.min(50, Number(p.boards?.max_boards_per_keyword) || 5)), target_pins_per_board: Math.max(25, Math.min(400, Number(p.boards?.target_pins_per_board) || 100)) },
-              home_feed: { enabled: Boolean(p.home_feed?.enabled), target_pins: Math.max(25, Math.min(2000, Number(p.home_feed?.target_pins) || 250)) }
+              search: { enabled: Boolean(p.search?.enabled), target_pins: Math.max(10, Math.min(1000, Math.round(Number(p.search?.target_pins)) || 500)) },
+              idea_page: { enabled: Boolean(p.idea_page?.enabled), target_pins: Math.max(10, Math.min(1000, Math.round(Number(p.idea_page?.target_pins)) || 250)) },
+              boards: { enabled: Boolean(p.boards?.enabled), max_boards_per_keyword: Math.max(1, Math.min(50, Math.round(Number(p.boards?.max_boards_per_keyword)) || 5)), target_pins_per_board: Math.max(10, Math.min(400, Math.round(Number(p.boards?.target_pins_per_board)) || 100)) },
+              home_feed: { enabled: Boolean(p.home_feed?.enabled), target_pins: Math.max(10, Math.min(2000, Math.round(Number(p.home_feed?.target_pins)) || 250)) }
             };
             await this.saveSettings({ extraction_targets });
             this.pinTargetsPopoverOpen = false;

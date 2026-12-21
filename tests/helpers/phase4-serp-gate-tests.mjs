@@ -265,9 +265,11 @@ export async function runFreshWorkspaceColdStartAndLegacyContractTests() {
   assert.equal(ws4SettingsVals[4], 25, 'Fresh workspace default_serp_top_n must default to 25');
   assert.equal(ws4SettingsVals[5], true, 'Fresh workspace auto_track_serp_creators must default to true');
   assert.equal(ws4SettingsVals[13], 4, 'Fresh workspace auth_max_concurrent_shards_per_cookie must default to 4');
-  assert.equal(ws4SettingsVals[14], 'fleet', 'Fresh workspace execution_mode must default to fleet');
-  assert.deepEqual(parseJsonVal(ws4SettingsVals[15]), buildDefaultExtractionTargetsForDb());
-  assert.equal(parseJsonVal(ws4SettingsVals[16])?.engine_mode, 'seo_pure');
+  assert.equal(ws4SettingsVals[14], 5, 'Fresh workspace newborn_max_daily_campaigns must default to 5');
+  assert.equal(ws4SettingsVals[15], false, 'Fresh workspace retention_enabled must default to false');
+  assert.equal(ws4SettingsVals[16], 95, 'Fresh workspace retention_days must default to 95');
+  assert.deepEqual(parseJsonVal(ws4SettingsVals[17]), buildDefaultExtractionTargetsForDb());
+  assert.equal(parseJsonVal(ws4SettingsVals[18])?.engine_mode, 'seo_pure');
 
   // 2. Fresh-Workspace 5-Keyword Cold-Start Intake in BOTH Zero-Cookie Guest-Only AND Authenticated Dual-SERP modes
   const fiveKeywords = ['sourdough starter', 'ceramic mug', 'linen curtains', 'matcha whisk', 'cedar planter'];

@@ -32,20 +32,20 @@ import { collectDiskTelemetry } from '../src/lib/disk-telemetry.mjs';
 import { TWO_WORKSPACES_FIXTURE, createMockSql, makeTestApp, makeWsHeaders, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 
 describe('137.1 Free-Tier 20-Runner Lane Budgets & PG_POOL_MAX=2 Fleet Parity', () => {
-  it('enforces resolveFleetLaneBudget caps across all 7 workflows & 5 lanes and verifies PG_POOL_MAX=2 on all live workflows', () => {
+  it('enforces 2-regime resolveFleetLaneBudget caps across all 7 workflows and verifies PG_POOL_MAX tiers on all live workflows', () => {
     const dpSched = resolveFleetLaneBudget({ workflow: 'daily_pulse', env: { GITHUB_EVENT_NAME: 'schedule' } });
-    assert.deepEqual([dpSched.lane, dpSched.repoCap, dpSched.megaClusterThreshold, dpSched.maxShards], ['schedule', 20, 200, 16]);
-    assert.equal(resolveFleetLaneBudget({ workflow: 'creator_sync', env: { GITHUB_EVENT_NAME: 'schedule' } }).maxShards, 16);
+    assert.deepEqual([dpSched.regime, dpSched.lane, dpSched.repoCap, dpSched.megaClusterThreshold, dpSched.maxShards], ['overnight', 'overnight', 20, 200, 20]);
+    assert.equal(resolveFleetLaneBudget({ workflow: 'creator_sync', triggerSource: 'overnight' }).maxShards, 20);
     for (const wf of ['taxonomy', 'creator_metrics', 'domain_intel']) {
       const b = resolveFleetLaneBudget({ workflow: wf, triggerSource: 'cron' });
-      assert.deepEqual([b.lane, b.maxShards, b.maxConcurrentRunsPerWorkspace, b.repoCap], ['schedule', 12, 1, 20]);
+      assert.deepEqual([b.regime, b.lane, b.maxShards, b.maxConcurrentRunsPerWorkspace, b.repoCap], ['overnight', 'overnight', 20, 1, 20]);
     }
 
-    // Scheduled rehunt & related drain lanes: 8 shards + 1 concurrent run/workspace
+    // Overnight tail lanes (scheduled_rehunt & related_drain): 20/20 overnight regime + 1 concurrent run/workspace
     const rehunt = resolveFleetLaneBudget({ workflow: 'newborn', runType: 'scheduled_rehunt' });
-    assert.deepEqual([rehunt.lane, rehunt.maxShards, rehunt.maxConcurrentRunsPerWorkspace], ['scheduled_rehunt', 8, 1]);
+    assert.deepEqual([rehunt.regime, rehunt.lane, rehunt.maxShards, rehunt.maxConcurrentRunsPerWorkspace], ['overnight', 'overnight_tail', 20, 1]);
     const drain = resolveFleetLaneBudget({ workflow: 'related_pins', triggerSource: 'related_drain' });
-    assert.deepEqual([drain.lane, drain.maxShards, drain.maxConcurrentRunsPerWorkspace], ['related_drain', 8, 1]);
+    assert.deepEqual([drain.regime, drain.lane, drain.maxShards, drain.maxConcurrentRunsPerWorkspace], ['overnight', 'overnight_tail', 20, 1]);
 
     // Fanout lane: 6 shards each (3 simultaneous prongs = 18 <= 20 free-tier cap!)
     const fanSum = ['creator_metrics', 'domain_intel', 'taxonomy']
@@ -54,17 +54,17 @@ describe('137.1 Free-Tier 20-Runner Lane Budgets & PG_POOL_MAX=2 Fleet Parity', 
     assert.equal(fanSum, 18);
     assert.ok(fanSum <= dpSched.repoCap);
 
-    // Interactive lane: 12 default, 16 for mega-cluster (>= 200 keywords) on keyword workflows
+    // Daytime interactive lane: 12 default, 16 for mega-cluster (>= 200 keywords) on keyword workflows
     assert.equal(resolveFleetLaneBudget({ workflow: 'daily_pulse', keywordCount: 199 }).maxShards, 12);
     assert.equal(resolveFleetLaneBudget({ workflow: 'daily_pulse', keywordCount: 200 }).maxShards, 16);
     assert.equal(resolveFleetLaneBudget({ workflow: 'newborn', keywordCount: 250 }).maxShards, 16);
     assert.equal(resolveFleetLaneBudget({ workflow: 'creator_sync', keywordCount: 500 }).maxShards, 12);
     assert.equal(resolveFleetLaneBudget({ workflow: 'related_pins', triggerSource: 'manual' }).maxShards, 12);
 
-    // Live workflow audit confirms PG_POOL_MAX='2', 23 DB jobs, and 0 violations across all 7 fleet workflows
+    // Live workflow audit confirms 9 workflows, 24 DB jobs, and 0 violations
     const audit = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
     assert.equal(audit.ok, true, `Workflow hygiene failed: ${audit.errors.join(' | ')}`);
-    assert.equal(audit.dbJobCount, 23);
+    assert.deepEqual([audit.workflowCount, audit.dbJobCount], [9, 24]);
   });
 });
 
@@ -146,7 +146,7 @@ describe('137.2 Widened Stagger Persistence, Sequential rehunt_chain & related_d
     assert.equal(out.dispatched[0].folder_id, 401);
     assert.equal(dispatchedGh.length, 1);
     assert.equal(dispatchedGh[0].body.inputs.concurrency_scope, 'scheduled_rehunt');
-    assert.ok(Number(dispatchedGh[0].body.inputs.shards) <= 8);
+    assert.ok(Number(dispatchedGh[0].body.inputs.shards) <= 20);
     assert.deepEqual(
       out.skipped.map((s) => [s.folder_id, s.reason]),
       [[201, 'workspace_rehunt_active'], [301, 'workspace_daily_quota_reached'], [402, 'workspace_chain_deferred']]
@@ -311,7 +311,9 @@ describe('137.4 POST /api/workspaces/retention/prune & Disk Telemetry (/api/heal
 
       const storRes = await app.inject({ method: 'GET', url: '/api/workspaces/storage', headers: makeWsHeaders(2) });
       assert.equal(storRes.statusCode, 200);
-      assert.deepEqual(storRes.json().retention, { retention_enabled: false, retention_days: 120, newborn_max_daily_campaigns: 7 });
+      assert.deepEqual(Object.keys(storRes.json()).sort(), ['disk', 'success', 'workspace_id']);
+      assert.equal('retention' in storRes.json(), false, 'Lean /api/workspaces/storage must omit duplicated retention object');
+      assert.equal('mount_path' in (storRes.json().disk || {}), true, 'disk telemetry must expose mount_path');
 
       // POST /api/workspaces/retention/prune dry_run=true -> 0 DELETEs executed, strictly workspace-scoped
       const dryRes = await app.inject({

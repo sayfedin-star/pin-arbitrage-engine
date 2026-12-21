@@ -26,12 +26,13 @@ import { sanitizeFolderPinGraphRules } from '../src/modules/keywords/folders-cru
 import { formatPin } from '../src/core/pinterest/pin-formatter.mjs';
 import { resolveCanonicalPinTitle } from '../src/domain/pin-intelligence-titles.mjs';
 import { buildHuntOverridesFromBody } from '../src/routes/newborn-helpers.mjs';
+import { encryptSecret, buildWorkspaceCookieAad } from '../src/lib/secret-crypto.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getSettingsPageHtml } from '../src/ui/settings/index.mjs';
 import { getNewbornPageHtml } from '../src/ui/newborn/index.mjs';
 import { getCampaignSettingsPageHtml } from '../src/ui/folders/index.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, TEST_ENCRYPTION_KEY_HEX, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 import {
   assertAlpineTemplateBindings,
   instantiateStudioWithShell
@@ -100,12 +101,15 @@ describe('40. Phase 1.5 Part 2 — Pure Guest Discovery, Vault Preservation & Ze
     // Fastify hot-responses wire schema + 400 validation + Vault cookie preservation
     let storedGuestOnly = false;
     let storedEngineMode = 'seo_pure';
-    const fakeVaultCipher = 'enc:v1:preserved-ws1-secret-ciphertext';
+    const fakeVaultCipher = encryptSecret('_pinterest_sess=preservedWs1Secret_123456; _auth=1', {
+      aad: buildWorkspaceCookieAad(1),
+      env: { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX }
+    });
     const apiSql = createMockSql((q, vals) => {
       if (q.includes('INSERT INTO workspace_settings')) {
-        const pgRaw = vals[12]?.value ?? vals[12];
+        const pgRaw = vals[11]?.value ?? vals[11];
         storedEngineMode = (typeof pgRaw === 'string' ? JSON.parse(pgRaw) : pgRaw).engine_mode;
-        storedGuestOnly = Boolean(vals[13]);
+        storedGuestOnly = Boolean(vals[12]);
       }
       if (q.includes('FROM workspace_cookie_pool')) {
         return [{ id: 1, workspace_id: 1, label: 'Primary', cookie_enc: fakeVaultCipher, is_enabled: true, cookie_health: 'valid', updated_at: '2026-12-08T00:00:00.000Z' }];
@@ -132,11 +136,11 @@ describe('40. Phase 1.5 Part 2 — Pure Guest Discovery, Vault Preservation & Ze
       });
       assert.equal(patchRes.statusCode, 200);
       const body = patchRes.json();
-      assert.equal(body.guest_only_discovery, true);
+      assert.deepEqual(Object.keys(body).sort(), ['cookie_status', 'settings', 'success', 'workspace_id', 'zone_a_guard']);
       assert.equal(body.settings.guest_only_discovery, true);
       assert.equal(body.settings.pin_graph_rules.engine_mode, 'both');
-      assert.deepEqual(body.valid_related_pin_engine_modes, ['seo_pure', 'personalized', 'both']);
-      assert.equal(body.settings.cookie_health, 'valid', 'Toggling Pure Guest must NOT invalidate Vault cookie');
+      assert.equal('valid_related_pin_engine_modes' in body, false);
+      assert.equal(body.cookie_status.cookie_health, 'valid', 'Toggling Pure Guest must NOT invalidate Vault cookie');
 
       const badGuest = await app.inject({
         method: 'PATCH',

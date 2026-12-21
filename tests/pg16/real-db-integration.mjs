@@ -3,7 +3,7 @@
  *
  * Ephemeral PostgreSQL 16 Real-Database Integration Suite entrypoint (< 150 LOC).
  * Orchestrates modular PG16 suites under `tests/pg16/helpers/`:
- * - Clean empty-DB migration replay (`001_clean_schema.sql` + `002_cookie_pool_and_work_items.sql` + `003_hub_stats_retention_and_storage_hygiene.sql`), idempotency & `--force`
+ * - Clean empty-DB migration replay (`001_clean_schema.sql` + `002_cookie_pool_and_work_items.sql` + `003_hub_stats_retention_and_storage_hygiene.sql` + `004_settings_ssot_and_autovacuum.sql`), idempotency & `--force`
  * - Dropped legacy objects, canonical tables/WS1 seeds, CHECK constraints & key rotation
  * - Composite FKs, ON DELETE SET NULL, WS-scoped tombstones, ingestPinsBatch & cascade delete
  * - Typed OID 3802 JSONB via `jsonbParam`, PG16 cookie error rethrows, savepoints & advisory locks
@@ -68,7 +68,7 @@ if (!DATABASE_URL && REQUIRE_PG16) {
   throw new Error('PAE_REQUIRE_PG16=1 is set but DATABASE_URL is empty; refusing to skip PG16 integration suite.');
 }
 
-describe('PG16 Real-Database Integration (001+002+003 Canonical Schema & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
+describe('PG16 Real-Database Integration (001+002+003+004 Canonical Schema & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
   let sql;
 
   before(async () => {

@@ -381,7 +381,7 @@ async function proveTrackCDAndEClosures(tx) {
   const freshSettings = await getWorkspaceSettings(tx, ws.id);
   for (const s of [ws1Settings, freshSettings]) {
     assert.equal(s.pin_graph_rules.match_mode, 'all');
-    assert.equal('enabled' in (s.extraction_targets?.related_pins || {}), false);
+    assert.equal('related_pins' in (s.extraction_targets || {}), false);
     assert.equal(s.extraction_targets?.boards?.max_boards_per_keyword, 5);
     assert.equal('max_boards' in (s.extraction_targets?.boards || {}), false);
     assert.equal('taxonomy_daily_harvest_limit' in s || 'taxonomy_interactive_sync_limit' in s, false);

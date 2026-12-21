@@ -1,9 +1,6 @@
 name: Domain Intelligence (Zero-Cookie)
 
 on:
-  schedule:
-    # Run daily at 08:41 UTC (de-collided from SERP 01:17, Creators 03:43, Taxonomy 05:17, Creator Metrics 07:23)
-    - cron: '41 8 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -42,14 +39,67 @@ on:
         type: string
         default: 'false'
       trigger_source:
-        description: 'Dispatch origin: manual, fanout, or cron'
+        description: 'Dispatch origin: manual, fanout, cron, or overnight'
         required: false
         type: choice
         options:
           - manual
           - fanout
           - cron
+          - overnight
         default: 'manual'
+  workflow_call:
+    inputs:
+      mode:
+        description: 'Execution mode (full, whois, ads_txt, or rollup)'
+        required: false
+        type: string
+        default: 'full'
+      workspace_id:
+        description: 'Target workspace ID ("all" or positive integer)'
+        required: false
+        type: string
+        default: 'all'
+      folder_id:
+        description: 'Optional campaign folder ID scope'
+        required: false
+        type: string
+        default: ''
+      max_limit:
+        description: 'Optional maximum domains to enrich per shard'
+        required: false
+        type: string
+        default: ''
+      force_refresh:
+        description: 'Force refresh ignoring 24-hour cooldown (default: false)'
+        required: false
+        type: boolean
+        default: false
+      skip_wakeup:
+        description: 'Skip preemptive host wakeup (default: false)'
+        required: false
+        type: string
+        default: 'false'
+      trigger_source:
+        description: 'Dispatch origin (overnight / manual / fanout)'
+        required: false
+        type: string
+        default: 'overnight'
+    secrets:
+      DATABASE_URL:
+        required: true
+      API_SECRET_KEY:
+        required: false
+      APP_PUBLIC_URL:
+        required: false
+      CF_ACCESS_CLIENT_ID:
+        required: false
+      CF_ACCESS_CLIENT_SECRET:
+        required: false
+      INSTABOX_API_KEY:
+        required: false
+      INSTABOX_MACHINE_ID:
+        required: false
 
 concurrency:
   group: domain-intelligence-${{ github.ref }}-${{ inputs.folder_id != '' && format('folder-{0}', inputs.folder_id) || ((inputs.workspace_id != '' && inputs.workspace_id != 'all') && format('ws-{0}-{1}', inputs.workspace_id, inputs.mode || 'full') || 'global-all') }}
@@ -107,12 +157,12 @@ jobs:
         id: plan
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          ENRICH_MODE: ${{ github.event_name == 'schedule' && 'full' || (inputs.mode || 'full') }}
+          ENRICH_MODE: ${{ inputs.mode || 'full' }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           MAX_LIMIT: ${{ inputs.max_limit || '' }}
-          FORCE_REFRESH: ${{ inputs.force_refresh && 'true' || 'false' }}
-          TRIGGER_SOURCE: ${{ github.event_name == 'schedule' && 'cron' || (inputs.trigger_source || 'manual') }}
+          FORCE_REFRESH: ${{ format('{0}', inputs.force_refresh) == 'true' && 'true' || 'false' }}
+          TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
         run: node scripts/domain-enrich.mjs --plan
 
   # ============================================================================
@@ -123,7 +173,9 @@ jobs:
     needs: [plan-domains]
     if: needs.plan-domains.outputs.has_work == 'true' && needs.plan-domains.outputs.shard_count != '0'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
+    env:
+      PG_POOL_MAX: '1'
     strategy:
       fail-fast: false
       max-parallel: 20
@@ -159,12 +211,13 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           MANIFEST_KEY: ${{ needs.plan-domains.outputs.manifest_key }}
-          ENRICH_MODE: ${{ github.event_name == 'schedule' && 'full' || (inputs.mode || 'full') }}
+          ENRICH_MODE: ${{ inputs.mode || 'full' }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           MAX_LIMIT: ${{ inputs.max_limit || '' }}
-          FORCE_REFRESH: ${{ inputs.force_refresh && 'true' || 'false' }}
-          TRIGGER_SOURCE: ${{ github.event_name == 'schedule' && 'cron' || (inputs.trigger_source || 'manual') }}
+          FORCE_REFRESH: ${{ format('{0}', inputs.force_refresh) == 'true' && 'true' || 'false' }}
+          TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
+          SOFT_WALL_CLOCK_MS: '3600000'
         run: node scripts/domain-enrich.mjs --skip-rollup --worker-index=${{ matrix.worker_index }} --worker-total=${{ matrix.worker_total }}
 
   # ============================================================================

@@ -193,7 +193,7 @@ describe('107C. Settings Workspace Guards, zone_a_guard (0 Cookie Bytes) & Copy 
       const delActive = await app.inject({ method: 'DELETE', url: '/api/workspaces/2', headers: AUTH(2) });
       assert.deepEqual([delActive.statusCode, delActive.json().code], [409, 'CANNOT_DELETE_ACTIVE_WORKSPACE']);
 
-      const cookieRes = await app.inject({ method: 'GET', url: '/api/workspaces/cookie', headers: AUTH(2) });
+      const cookieRes = await app.inject({ method: 'GET', url: '/api/workspaces/cookies', headers: AUTH(2) });
       assert.equal(cookieRes.statusCode, 200);
       const cBody = cookieRes.json();
       assert.deepEqual(
@@ -209,11 +209,11 @@ describe('107C. Settings Workspace Guards, zone_a_guard (0 Cookie Bytes) & Copy 
       assert.deepEqual([sBody.zone_a_guard.daily_requests, sBody.zone_a_guard.parallel_mode, sBody.zone_a_guard.is_cooling_down], [77, true, true]);
       assert.equal('pinterest_cookie_enc' in sBody || 'pinterest_cookie_enc' in (sBody.settings || {}) || setRes.body.includes(secretVal) || setRes.body.includes(encCookie) || setRes.body.includes('enc:v1:'), false);
 
-      // POST /cookie adds a healthy pool cookie, POST /cookie/test & DELETE /cookie return fresh zone_a_guard
-      const postC = await app.inject({ method: 'POST', url: '/api/workspaces/cookie', headers: AUTH(2), payload: { cookie: secretVal2 } });
-      const testC = await app.inject({ method: 'POST', url: '/api/workspaces/cookie/test', headers: AUTH(2) });
-      const delC = await app.inject({ method: 'DELETE', url: '/api/workspaces/cookie', headers: AUTH(2) });
-      assert.deepEqual([postC.statusCode, postC.json().zone_a_guard.is_cooling_down, postC.json().zone_a_guard.parallel_mode, postC.json().zone_a_guard.daily_requests], [200, false, true, 77]);
+      // POST /cookies adds a healthy pool cookie (201), POST /cookies/test & DELETE /cookies return fresh zone_a_guard
+      const postC = await app.inject({ method: 'POST', url: '/api/workspaces/cookies', headers: AUTH(2), payload: { cookie: secretVal2 } });
+      const testC = await app.inject({ method: 'POST', url: '/api/workspaces/cookies/test', headers: AUTH(2), payload: {} });
+      const delC = await app.inject({ method: 'DELETE', url: '/api/workspaces/cookies', headers: AUTH(2) });
+      assert.deepEqual([postC.statusCode, postC.json().zone_a_guard.is_cooling_down, postC.json().zone_a_guard.parallel_mode, postC.json().zone_a_guard.daily_requests], [201, false, true, 77]);
       assert.deepEqual([delC.statusCode, delC.json().zone_a_guard.is_cooling_down, delC.json().zone_a_guard.parallel_mode], [200, false, true]);
       assert.deepEqual([testC.statusCode, typeof testC.json().zone_a_guard?.daily_requests], [200, 'number']);
       assert.ok(sql.calls.some((c) => /INSERT INTO workspace_cookie_pool/i.test(c.sql)));
@@ -244,8 +244,10 @@ describe('107C. Settings Workspace Guards, zone_a_guard (0 Cookie Bytes) & Copy 
     assert.equal(vm.workspaceDeleteTooltip(vm.workspaces[1]), 'Switch to another workspace before deleting the active workspace');
     assert.ok(vm.formatWorkspaceCreatedAt('2026-01-01T00:00:00.000Z').startsWith('Created '));
     assert.match(settingsHtml, /Requires EITHER Min Saves OR Min Re-pins[\s\S]*Requires BOTH Min Saves AND Min Re-pins/);
+    assert.equal(vm.setDefaultCapsuleMode, undefined, 'Dead setDefaultCapsuleMode method must be retired');
+    assert.equal(vm.defaultCapsuleMode, undefined, 'Dead defaultCapsuleMode state must be retired');
     rig.storage.setItem('pae_default_capsule_mode', 'raw_capsule');
-    vm.setDefaultCapsuleMode('smart_compound');
+    vm.form.default_capsule_mode = 'smart_compound';
     assert.equal(rig.storage.getItem('pae_default_capsule_mode'), 'raw_capsule');
     vm.clearWorkspaceClientCaches();
     assert.equal(rig.storage.getItem('pae_default_capsule_mode'), null);

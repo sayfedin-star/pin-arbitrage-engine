@@ -109,6 +109,7 @@ export function triggerServerPatAutoResume({
  */
 export function triggerScheduledRehuntChain({
   workspaceId,
+  globalHandoff = undefined,
   env = process.env,
   fetchImpl = null,
   sleepImpl = undefined,
@@ -117,7 +118,7 @@ export function triggerScheduledRehuntChain({
   return postServerPatJson({
     path: '/api/newborn/scheduled-rehunt/trigger?source=rehunt_chain',
     workspaceId,
-    bodyObj: { workspace_id: Number(workspaceId), source: 'rehunt_chain' },
+    bodyObj: { workspace_id: Number(workspaceId), source: 'rehunt_chain', ...(globalHandoff === false ? { global_handoff: false } : {}) },
     env,
     fetchImpl,
     sleepImpl,

@@ -155,8 +155,7 @@ export function getKeywordsClientNewbornMembers() {
             if (!res.ok && res.status !== 202) {
               throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
             }
-            const modeLabel = data?.execution_mode === 'direct' ? 'direct queue' : 'background fleet';
-            this.showToast('Newborn extraction queued for "' + this.decodeText(this.selectedKeyword?.keyword || 'keyword') + '" via ' + modeLabel + '.', 'success');
+            this.showToast('Newborn extraction queued for "' + this.decodeText(this.selectedKeyword?.keyword || 'keyword') + '" via background fleet.', 'success');
           } catch (err) {
             this.showToast('Newborn extraction failed: ' + err.message, 'error');
           } finally {

@@ -12,7 +12,7 @@ import { getOrSyncBoardDetail, syncCompetitorBoardPins } from '../modules/creato
 import { quickPulseCreator, runFullSweepCreator } from '../modules/creators/creator-harvest-and-archive.mjs';
 import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
-import { getWorkspaceSettings } from '../modules/workspaces/context.mjs';
+import { resolveEffectiveExecutionMode } from '../modules/workspaces/context.mjs';
 import { invalidateWorkspaceMutation } from '../modules/workspaces/workspace-invalidation.mjs';
 import { normalizePinterestUsername } from '../domain/normalizers.mjs';
 import { matchesTargetBoard } from '../domain/board-matcher.mjs';
@@ -298,12 +298,12 @@ export async function creatorsSyncRoutesPlugin(app) {
     const sweepCheck = await assertFullSweepOrUpgrade(sql, { ...sweepGateArgs, dryRun: true });
     if (!sweepCheck.ok) return sweepCheck.response;
 
-    const rawExec = body?.execution_mode;
-    if (rawExec !== undefined && rawExec !== null && typeof rawExec !== 'string') return apiError('BAD_REQUEST', 'execution_mode must be a string.', 400);
-    const explicitExec = typeof rawExec === 'string' ? rawExec.trim().toLowerCase() : '';
-    if (explicitExec && explicitExec !== 'fleet' && explicitExec !== 'direct') return apiError('BAD_REQUEST', `Invalid execution_mode "${rawExec}". Expected fleet or direct.`, 400);
-    const wsSettings = explicitExec ? null : await getWorkspaceSettings(sql, numericWid);
-    const effectiveExecMode = explicitExec || (String(wsSettings?.execution_mode || 'fleet').trim().toLowerCase() === 'direct' ? 'direct' : 'fleet');
+    let effectiveExecMode;
+    try {
+      effectiveExecMode = resolveEffectiveExecutionMode({ requestedMode: body?.execution_mode ?? null, env });
+    } catch (err) {
+      return apiError('BAD_REQUEST', err.message, 400);
+    }
 
     if (effectiveExecMode === 'direct') {
       if (await guardDirectModeCircuitBreaker(env, reply, 'www')) return;

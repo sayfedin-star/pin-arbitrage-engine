@@ -374,7 +374,6 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
     keyword_serp_positions: counts.keyword_serp_positions,
     keyword_serp_guest_unresolved: counts.keyword_serp_guest_unresolved,
     keyword_serp_promoted_pins: counts.keyword_serp_promoted_pins,
-    workspace_newborn_pins_last_run_nullified: counts.workspace_newborn_pins_last_run_nullified,
     newborn_runs: counts.newborn_runs
   };
   const classC = {
@@ -382,15 +381,22 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
     keyword_popular_pins_history: counts.keyword_popular_pins_history,
     competitor_history_snapshots: counts.competitor_history_snapshots
   };
+  const nullified = {
+    workspace_newborn_pins_last_run_nullified: counts.workspace_newborn_pins_last_run_nullified
+  };
   const sumObj = (obj) => Object.values(obj).reduce((acc, n) => acc + n, 0);
+  const classATotal = sumObj(classA);
+  const classBTotal = sumObj(classB);
+  const classCTotal = sumObj(classC);
   const totals = {
-    class_a: sumObj(classA),
-    class_b: sumObj(classB),
-    class_c: sumObj(classC),
-    total: sumObj(classA) + sumObj(classB) + sumObj(classC)
+    class_a: classATotal,
+    class_b: classBTotal,
+    class_c: classCTotal,
+    total: classATotal + classBTotal + classCTotal,
+    nullified: counts.workspace_newborn_pins_last_run_nullified
   };
 
-  if (totals.total > 0 && !dryRun) {
+  if ((totals.total > 0 || totals.nullified > 0) && !dryRun) {
     console.log(`  ✓ Telemetry retention prune summary (${isWorkspaceScoped ? `ws=${targetWorkspaceId}` : 'global'}): ${JSON.stringify(counts)}`);
   }
 
@@ -403,6 +409,7 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
     enabled_workspace_count: enabledWorkspaceCount,
     budget_exhausted: budgetExhausted,
     classes: { class_a: classA, class_b: classB, class_c: classC },
+    nullified,
     totals
   };
 }

@@ -142,7 +142,7 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
     const pfOk = verifyGitHubDispatchPreflight({ GITHUB_TOKEN: 'ghp_valid_123', GITHUB_REPOSITORY: 'owner/repo' });
     assert.deepEqual([pfOk.ok, pfOk.authSource, pfOk.githubRepo], [true, 'token', 'owner/repo']);
 
-    // P2-01A: POST /api/keywords/sync omits execution_mode -> respects workspace_settings.execution_mode='direct' (0 GH calls)
+    // P2-01A: Option B2 — POST /api/keywords/sync defaults to fleet when execution_mode omitted, honors explicit execution_mode='direct' in test mode (0 GH calls)
     const directFetch = createMockFetchRouter([
       { match: /BaseSearchResource/, json: { resource_response: { data: { results: [] }, bookmark: '-end-' } } },
       { match: /api\.github\.com/, handler: () => { throw new Error('Direct mode must not call GitHub'); } }
@@ -151,7 +151,9 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
     const appFleet = await createPooledTestApp({ sql: makeSyncRouteSql({ execMode: 'fleet', existingTracked: false }), env: NO_GH_ENV });
     try {
       await withMockedGlobalFetch(directFetch, async () => {
-        const rDirectSync = await appDirect.inject({ method: 'POST', url: '/api/keywords/sync', headers: AUTH_HDR, payload: { keyword_id: 11 } });
+        const rDefaultFleet503 = await appDirect.inject({ method: 'POST', url: '/api/keywords/sync', headers: AUTH_HDR, payload: { keyword_id: 11 } });
+        assert.equal(rDefaultFleet503.statusCode, 503, 'Option B2: omitted execution_mode must default to fleet (503 when GH token missing)');
+        const rDirectSync = await appDirect.inject({ method: 'POST', url: '/api/keywords/sync', headers: AUTH_HDR, payload: { keyword_id: 11, execution_mode: 'direct' } });
         assert.equal(rDirectSync.statusCode, 200);
         assert.equal(directFetch.requests.filter((r) => /github\.com/.test(r.url)).length, 0);
 
@@ -159,13 +161,13 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
         assert.equal((await appFleet.inject({ method: 'POST', url: '/api/newborn/promote', headers: AUTH_HDR, payload: { pin_ids: ['123456789012'], folder_id: 7, execution_mode: 123 } })).statusCode, 400);
         assert.equal((await appFleet.inject({ method: 'POST', url: '/api/folders/7/tracked-pins', headers: AUTH_HDR, payload: { pin_ids: ['123456789012'], source_type: 'newborn', execution_mode: { bad: 1 } } })).statusCode, 400);
 
-        // Explicit execution_mode='direct' overrides fleet workspace setting (0 GH preflight 503)
+        // Explicit execution_mode='direct' succeeds in NODE_ENV=test (0 GH preflight 503)
         const promDirect = await appFleet.inject({ method: 'POST', url: '/api/newborn/promote', headers: AUTH_HDR, payload: { pin_ids: ['123456789012'], folder_id: 7, promote_top_annotation_as_keyword: true, keyword: 'fresh velvet stool', execution_mode: 'direct' } });
         assert.equal(promDirect.statusCode, 200);
         const trackDirect = await appFleet.inject({ method: 'POST', url: '/api/folders/7/tracked-pins', headers: AUTH_HDR, payload: { pin_ids: ['123456789012'], source_type: 'newborn', execution_mode: 'direct' } });
         assert.equal(trackDirect.statusCode, 200);
 
-        // Explicit execution_mode='fleet' overrides direct workspace setting -> enforces 503 preflight
+        // Explicit execution_mode='fleet' enforces 503 preflight
         const appDirectUntracked = await createPooledTestApp({ sql: makeSyncRouteSql({ execMode: 'direct', existingTracked: false }), env: NO_GH_ENV });
         try {
           assert.equal((await appDirectUntracked.inject({ method: 'POST', url: '/api/newborn/promote', headers: AUTH_HDR, payload: { pin_ids: ['123456789012'], folder_id: 7, promote_top_annotation_as_keyword: true, keyword: 'fresh velvet stool', execution_mode: 'fleet' } })).statusCode, 503);

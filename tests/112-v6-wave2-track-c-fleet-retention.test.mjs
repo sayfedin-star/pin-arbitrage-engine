@@ -371,17 +371,12 @@ describe('112.4 P0-7 Eliminated Silent Fleet Wideners & is_paused Exclusion', ()
     assert.deepEqual(await resolveAssignedAccountIds(crSql, { mode: 'creator_sweep', hasExplicitAccountIdsEnv: true, compactMatrix: false, accountIdsInput: [], allAccountIdsInput: [], workerIndex: 0, workerTotal: 4 }), []);
     assert.equal(crSql.calls.length, 0);
 
-    // Newborn resolveActiveWorkspaceIds returns [] (never [1]), gates unforced schedule, and caps WORKSPACE_ID='all' <= 20
+    // Newborn resolveActiveWorkspaceIds returns [] (never [1]), skips cleanly on 0 active workspaces, and caps WORKSPACE_ID='all' <= 20
     assert.deepEqual(await resolveActiveWorkspaceIds(createMockSql(() => []), null), []);
-    const unforcedSql = createMockSql((q) => {
-      if (/SELECT id FROM workspaces/i.test(q)) return [{ id: 1 }];
-      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1 }];
-      return [];
+    const emptyWsRes = await runNewbornFleetDispatch({
+      sql: createMockSql(() => []), parsedArgs: { targetMode: 'discovery', force: false, workspaceId: null, seedQueries: [], seedBoards: [], seedPinIds: [] }, env: {}
     });
-    const unforcedRes = await runNewbornFleetDispatch({
-      sql: unforcedSql, parsedArgs: { targetMode: 'discovery', force: false, workspaceId: null, seedQueries: [], seedBoards: [], seedPinIds: [] }, env: {}
-    });
-    assert.deepEqual([unforcedRes.taskCount, unforcedRes.skipReason], [0, 'auto_track_disabled']);
+    assert.deepEqual([emptyWsRes.taskCount, emptyWsRes.skipReason], [0, 'no_active_workspaces']);
 
     const manyWsSql = createMockSql((q) => (/SELECT id FROM workspaces/i.test(q) ? [{ id: 1 }, { id: 2 }, { id: 3 }] : []));
     const cappedRes = await runNewbornFleetDispatch({

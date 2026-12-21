@@ -31,16 +31,16 @@ import {
 
 export {
   DEFAULT_WORKSPACE_ID, VALID_TRACKING_SOURCES, VALID_WATCHLIST_TYPES,
-  VALID_WATCHLIST_SWEEP_MODES, VALID_CREATOR_TRACKING_MODES, VALID_WATCHLIST_SWEEP_INTERVALS,
-  VALID_NEWBORN_CADENCE_DAYS, VALID_TAXONOMY_REFRESH_DAYS, VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS,
-  VALID_TAXONOMY_UNMAPPED_RETRY_DAYS, VALID_TAXONOMY_MIN_ANNOTATION_PINS, VALID_RELATED_PIN_ENGINE_MODES,
-  VALID_DEFAULT_CAPSULE_MODES, VALID_EMPTY_ANNOTATION_RETRY_DAYS, EXTRACTION_TARGET_BOUNDS,
-  DEFAULT_WORKSPACE_SETTINGS, parsePositiveWorkspaceId, normalizeWatchlistSweepMode,
+  VALID_WATCHLIST_SWEEP_MODES, VALID_CREATOR_TRACKING_MODES,
+  VALID_TAXONOMY_REFRESH_DAYS, VALID_RELATED_PIN_ENGINE_MODES,
+  VALID_DEFAULT_CAPSULE_MODES, EXTRACTION_TARGET_BOUNDS,
+  DEFAULT_WORKSPACE_SETTINGS, DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC,
+  parsePositiveWorkspaceId, normalizeWatchlistSweepMode,
   normalizeNewbornCadenceDays, normalizeTaxonomyRefreshDays, normalizeTaxonomyAnnotationCooldownDays,
   normalizeTaxonomyUnmappedRetryDays, normalizeTaxonomyMinAnnotationPins, normalizeTaxonomyScopeIncludeRelated,
   normalizeEmptyAnnotationRetryEnabled, normalizeEmptyAnnotationRetryDays, normalizeDefaultCapsuleMode,
   normalizeExtractionTargets, normalizeRelatedPinEngineMode, normalizePinGraphRules,
-  buildRelatedPinsStatus, computeWorkspaceZoneRoutingMode
+  resolveEffectiveExecutionMode, evaluateOvernightTailCutoff, computeWorkspaceZoneRoutingMode
 } from './settings-helpers.mjs';
 
 export {
@@ -58,7 +58,6 @@ export {
   getWorkspaceCookieStatus,
   saveWorkspaceCookie,
   clearWorkspaceCookie,
-  resolveWorkspaceRawCookie,
   resolveActivePinterestCookie
 } from './cookie-vault.mjs';
 
@@ -312,8 +311,9 @@ export async function createWorkspace(sql, { name, icon = 'briefcase', ownerUser
           auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
           watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
           watchlist_pins_auto_related_enabled, watchlist_pins_related_limit,
-          auth_max_concurrent_shards_per_cookie,
-          execution_mode, extraction_targets, pin_graph_rules, updated_at
+          auth_max_concurrent_shards_per_cookie, newborn_max_daily_campaigns,
+          retention_enabled, retention_days,
+          extraction_targets, pin_graph_rules, updated_at
         ) VALUES (
           ${row.id}, ${DEFAULT_WORKSPACE_SETTINGS.max_pin_age_days}, ${DEFAULT_WORKSPACE_SETTINGS.min_repin_count},
           ${DEFAULT_WORKSPACE_SETTINGS.min_save_count}, ${DEFAULT_WORKSPACE_SETTINGS.default_serp_top_n},
@@ -322,8 +322,8 @@ export async function createWorkspace(sql, { name, icon = 'briefcase', ownerUser
           ${DEFAULT_WORKSPACE_SETTINGS.watchlist_daily_metrics_enabled}, ${DEFAULT_WORKSPACE_SETTINGS.watchlist_full_sweep_enabled},
           ${DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days},
           ${DEFAULT_WORKSPACE_SETTINGS.watchlist_pins_auto_related_enabled}, ${DEFAULT_WORKSPACE_SETTINGS.watchlist_pins_related_limit},
-          ${DEFAULT_WORKSPACE_SETTINGS.auth_max_concurrent_shards_per_cookie},
-          ${DEFAULT_WORKSPACE_SETTINGS.execution_mode},
+          ${DEFAULT_WORKSPACE_SETTINGS.auth_max_concurrent_shards_per_cookie}, ${DEFAULT_WORKSPACE_SETTINGS.newborn_max_daily_campaigns},
+          ${DEFAULT_WORKSPACE_SETTINGS.retention_enabled}, ${DEFAULT_WORKSPACE_SETTINGS.retention_days},
           ${jsonbParam(tx, defaultExtractionTargets)}, ${jsonbParam(tx, defaultPinGraphRules)}, NOW()
         )
         ON CONFLICT (workspace_id) DO NOTHING;

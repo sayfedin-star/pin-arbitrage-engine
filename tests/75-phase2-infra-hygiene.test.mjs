@@ -173,14 +173,14 @@ describe('75. Phase 2 Pillar 2D — Performance, DB JIT & Cache Hygiene', () => 
       assert.equal((await app.inject({ method: 'GET', url: '/discover', headers: hWs1 })).statusCode, 200);
       assert.equal(counts.settingsWs1, s1Warm, 'Warm /discover SSR hit must execute 0 extra settings SQL');
 
-      // POST /api/workspaces/cookie
-      const saveRes = await app.inject({ method: 'POST', url: '/api/workspaces/cookie', headers: hWs1, payload: { cookie: rawSecretCookie } });
-      assert.equal(saveRes.statusCode, 200);
+      // POST /api/workspaces/cookies
+      const saveRes = await app.inject({ method: 'POST', url: '/api/workspaces/cookies', headers: hWs1, payload: { cookie: rawSecretCookie } });
+      assert.equal(saveRes.statusCode, 201);
       assert.match(String(saveRes.headers['cache-control'] || ''), /no-store/i);
       assert.equal(saveRes.body.includes('TOP_SECRET_SESSION_TOKEN') || saveRes.body.includes('enc:v1:'), false);
 
       const disc1AfterSave = await app.inject({ method: 'GET', url: '/discover', headers: hWs1 });
-      assert.ok(counts.settingsWs1 > s1Warm, 'POST /api/workspaces/cookie must evict WS1 workspaceSettingsBootstrapCache');
+      assert.ok(counts.settingsWs1 > s1Warm, 'POST /api/workspaces/cookies must evict WS1 workspaceSettingsBootstrapCache');
       const saveBoot = extractBootstrapFromHtml(disc1AfterSave.body).payload.slices.workspace_settings.cookie_status;
       assert.equal(saveBoot.has_cookie, true);
       assert.equal(saveBoot.cookie_health, 'untested');
@@ -188,22 +188,22 @@ describe('75. Phase 2 Pillar 2D — Performance, DB JIT & Cache Hygiene', () => 
       assert.equal((await app.inject({ method: 'GET', url: '/discover', headers: hWs2 })).statusCode, 200);
       assert.equal(counts.settingsWs2, s2Warm, 'WS1 cookie save must NOT evict WS2 bootstrap cache');
 
-      // POST /api/workspaces/cookie/test
+      // POST /api/workspaces/cookies/test
       const s1PreProbe = counts.settingsWs1;
-      const probeRes = await app.inject({ method: 'POST', url: '/api/workspaces/cookie/test', headers: hWs1 });
+      const probeRes = await app.inject({ method: 'POST', url: '/api/workspaces/cookies/test', headers: hWs1 });
       assert.equal(probeRes.statusCode, 200);
       assert.match(String(probeRes.headers['cache-control'] || ''), /no-store/i);
       const disc1AfterProbe = await app.inject({ method: 'GET', url: '/discover', headers: hWs1 });
-      assert.ok(counts.settingsWs1 > s1PreProbe, 'POST /api/workspaces/cookie/test must evict WS1 bootstrap cache');
+      assert.ok(counts.settingsWs1 > s1PreProbe, 'POST /api/workspaces/cookies/test must evict WS1 bootstrap cache');
       assert.equal(extractBootstrapFromHtml(disc1AfterProbe.body).payload.slices.workspace_settings.cookie_status.cookie_health, 'valid');
 
-      // DELETE /api/workspaces/cookie
+      // DELETE /api/workspaces/cookies
       const s1PreDel = counts.settingsWs1;
-      const delRes = await app.inject({ method: 'DELETE', url: '/api/workspaces/cookie', headers: hWs1 });
+      const delRes = await app.inject({ method: 'DELETE', url: '/api/workspaces/cookies', headers: hWs1 });
       assert.equal(delRes.statusCode, 200);
       assert.match(String(delRes.headers['cache-control'] || ''), /no-store/i);
       const disc1AfterDel = await app.inject({ method: 'GET', url: '/discover', headers: hWs1 });
-      assert.ok(counts.settingsWs1 > s1PreDel, 'DELETE /api/workspaces/cookie must evict WS1 bootstrap cache');
+      assert.ok(counts.settingsWs1 > s1PreDel, 'DELETE /api/workspaces/cookies must evict WS1 bootstrap cache');
       const delBoot = extractBootstrapFromHtml(disc1AfterDel.body).payload.slices.workspace_settings.cookie_status;
       assert.equal(delBoot.has_cookie, false);
       assert.equal(delBoot.cookie_health, 'missing');

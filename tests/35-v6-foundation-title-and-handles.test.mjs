@@ -248,8 +248,8 @@ describe('35. V6 Foundation — Layer-3 Seed Ownership SSOT, Lifecycle & Watchli
           min_repin_count: Number(vals[2]),
           min_save_count: Number(vals[3]),
           default_serp_top_n: Number(vals[4]),
-          watchlist_pins_auto_related_enabled: Boolean(vals[14]),
-          watchlist_pins_related_limit: Number(vals[15]),
+          watchlist_pins_auto_related_enabled: Boolean(vals[13]),
+          watchlist_pins_related_limit: Number(vals[14]),
           pinterest_cookie_enc: 'enc:v1:MUST_NEVER_LEAK',
           has_cookie: true,
           cookie_health: 'valid'
@@ -287,8 +287,8 @@ describe('35. V6 Foundation — Layer-3 Seed Ownership SSOT, Lifecycle & Watchli
       default_serp_top_n: 50,
       max_pin_age_days: 3650
     });
-    assert.equal(capturedInsertVals[14], true);
-    assert.equal(capturedInsertVals[15], 50);
+    assert.equal(capturedInsertVals[13], true);
+    assert.equal(capturedInsertVals[14], 50);
     assert.equal(saved.watchlist_pins_auto_related_enabled, true);
     assert.equal(saved.watchlist_pins_related_limit, 50);
     assert.equal(saved.default_serp_top_n, 50);

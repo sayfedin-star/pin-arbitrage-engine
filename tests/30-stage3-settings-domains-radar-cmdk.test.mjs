@@ -41,7 +41,7 @@ describe('30. Stage 3 — /settings V6 Defaults & Persistence', () => {
     assert.ok(byteLen < 120 * 1024, `settings-ui HTML (${byteLen} B) must remain < 120 KiB`);
     assert.ok(html.includes('[10, 20, 25, 30, 50]'), '/settings must include 25 in SERP Top N preset buttons');
     assert.ok(html.includes('Default SERP Top N (5–50)') && html.includes('min="5" max="50"'), '/settings must enforce 5-50 SERP Top N UI ceiling');
-    assert.equal(html.includes('5–100') || html.includes('max="100"'), false, '/settings must eliminate legacy 100 SERP Top N ceiling');
+    assert.equal(html.includes('5–100') || /\smax="100"/.test(html), false, '/settings must eliminate legacy 100 SERP Top N ceiling');
     assert.ok(html.includes('form.auto_track_serp_creators'), '/settings must render auto_track_serp_creators control');
     assert.ok(html.includes('form.default_newborn_cadence_days'), '/settings must render default_newborn_cadence_days selector');
     assert.equal(/newborn_rule_profiles|rule_profiles|\/api\/newborn\/rules|profile_id/i.test(html), false, '/settings must have 0 Named Rule Profiles UI');
@@ -69,8 +69,11 @@ describe('30. Stage 3 — /settings V6 Defaults & Persistence', () => {
           patchPayloads.push(body);
           return okJson({ success: true, workspace_id: 1, settings: body });
         }
-        if (u === '/api/workspaces/cookie') {
-          return okJson({ success: true, has_cookie: false, cookie_health: 'missing' });
+        if (u === '/api/workspaces/cookies') {
+          return okJson({ success: true, cookies: [], pool_size: 0, enabled_count: 0, healthy_count: 0, cooling_count: 0, expired_count: 0, has_cookie: false, cookie_health: 'missing' });
+        }
+        if (u === '/api/workspaces/storage') {
+          return okJson({ success: true, workspace_id: 1, disk: { available: false, mount_path: null, alert_level: 'unknown' } });
         }
         return okJson({ success: true, workspaces: [{ id: 1, name: 'Default', is_default: true }] });
       }
@@ -144,14 +147,17 @@ describe('30. Stage 3 — /settings V6 Defaults & Persistence', () => {
     assert.equal(patchPayloads[0].pin_graph_rules.linkless_only, false);
     assert.equal('related_pins' in patchPayloads[0].extraction_targets, false);
 
-    // saveSettings() forwards raw values without silent client clamp so server enforces strict HTTP 400
+    // saveSettings() blocks out-of-bounds/empty values client-side (0 PATCHes) without mutating user input
     app.form.default_serp_top_n = 100;
     await app.saveSettings();
-    assert.equal(patchPayloads[1].default_serp_top_n, 100);
+    assert.equal(patchPayloads.length, 1);
+    assert.match(app.errorMessage, /Default SERP Top N/i);
+    assert.equal(app.form.default_serp_top_n, 100);
     app.form.default_serp_top_n = 2;
     await app.saveSettings();
-    assert.equal(patchPayloads[2].default_serp_top_n, 2);
-    app._hydrateSettingsForm({ default_serp_top_n: 100 }, {});
+    assert.equal(patchPayloads.length, 1);
+    assert.equal(app.form.default_serp_top_n, 2);
+    app._hydrateSettingsForm({ default_serp_top_n: 100 });
     assert.equal(app.form.default_serp_top_n, 50);
   });
 });

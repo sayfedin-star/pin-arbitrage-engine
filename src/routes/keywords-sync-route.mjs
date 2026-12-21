@@ -16,8 +16,8 @@ import { buildUnknownSlugSyncPayload } from '../modules/keywords/intake-rollback
 import { isCampaignFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import {
   assertFolderInWorkspace,
-  getWorkspaceSettings,
-  getWorkspaceSettingsBundle
+  getWorkspaceSettingsBundle,
+  resolveEffectiveExecutionMode
 } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { invalidateWorkspaceMutation } from '../modules/workspaces/workspace-invalidation.mjs';
@@ -71,14 +71,11 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
     const folderBlocked = folderPauseErrorRes(folderRow, body.force);
     if (folderBlocked) return folderBlocked;
 
-    const rawExec = body?.execution_mode;
-    if (rawExec !== undefined && rawExec !== null && typeof rawExec !== 'string') {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'execution_mode must be a string.' }, 400);
-    }
-    let execMode = typeof rawExec === 'string' ? rawExec.trim().toLowerCase() : '';
-    if (!execMode) {
-      const wsSettings = await getWorkspaceSettings(sql, numericWid);
-      execMode = String(wsSettings?.execution_mode || 'fleet').trim().toLowerCase() === 'direct' ? 'direct' : 'fleet';
+    let execMode;
+    try {
+      execMode = resolveEffectiveExecutionMode({ requestedMode: body?.execution_mode ?? null, env });
+    } catch (err) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: err.message }, 400);
     }
 
     if (hasOwn(body, 'keyword_ids') && body.keyword_ids !== undefined) {

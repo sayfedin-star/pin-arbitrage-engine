@@ -40,12 +40,12 @@ const NO_STORE_HEADER = 'private, no-store, no-cache, must-revalidate';
 const STATIC_WORKSPACE_SUBPATH_ALLOW = {
   switch: 'POST',
   settings: 'GET, PATCH',
-  cookie: 'GET, POST, DELETE',
-  cookies: 'GET, POST',
-  storage: 'GET'
+  cookies: 'GET, POST, DELETE',
+  storage: 'GET',
+  retention: 'POST'
 };
 const WORKSPACE_TAXONOMY_SETTING_KEYS = [
-  'taxonomy_scope_include_related', 'default_taxonomy_refresh_days', 'taxonomy_refresh_days',
+  'taxonomy_scope_include_related', 'taxonomy_refresh_days',
   'taxonomy_annotation_cooldown_days', 'taxonomy_unmapped_retry_days', 'taxonomy_min_annotation_pins',
   'empty_annotation_retry_enabled', 'empty_annotation_retry_days'
 ];
@@ -132,7 +132,7 @@ export async function workspacesRoutesPlugin(app) {
     return jsonResponse(await buildEnrichedWorkspaceSettingsResponse(sql, numericWid, { env, savedSettings: rawSaved }), 200, -1);
   });
 
-  // 4. Multi-Cookie Pool Vault Routes (`/api/workspaces/cookie*` & `/api/workspaces/cookies*`)
+  // 4. Multi-Cookie Pool Vault Routes (`/api/workspaces/cookies*`)
   registerWorkspaceCookieRoutes(app);
 
   // 4B. Storage Telemetry & Manual Workspace Retention Prune Routes (`/api/workspaces/storage`, `/api/workspaces/retention/prune`)

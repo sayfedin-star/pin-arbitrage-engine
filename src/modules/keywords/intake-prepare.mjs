@@ -12,7 +12,7 @@ import {
   assertFolderInWorkspace,
   getWorkspaceSettingsBundle,
   parsePositiveWorkspaceId,
-  buildRelatedPinsStatus
+  resolveEffectiveExecutionMode
 } from '../workspaces/context.mjs';
 import { mergeCampaignPinGraphRules } from '../related-pins/rule-evaluator.mjs';
 import { clampSerpTopN } from './settings.mjs';
@@ -181,9 +181,7 @@ export async function prepareModularKeywordIntake(sql, options = {}) {
     throw createHttpError(400, 'capsule_mode must be a string.', { code: 'BAD_REQUEST' });
   }
   const rawExec = options.execution_mode ?? options.executionMode;
-  if (rawExec !== undefined && rawExec !== null && typeof rawExec !== 'string') {
-    throw createHttpError(400, 'execution_mode must be a string.', { code: 'BAD_REQUEST' });
-  }
+  const effectiveExecMode = resolveEffectiveExecutionMode({ requestedMode: rawExec ?? null, env: options.env || process.env });
   if (options.category !== undefined && options.category !== null && typeof options.category !== 'string') {
     throw createHttpError(400, 'category must be a string.', { code: 'BAD_REQUEST' });
   }
@@ -210,14 +208,12 @@ export async function prepareModularKeywordIntake(sql, options = {}) {
     folderRow?.pin_graph_rules || createFolderSpec?.pin_graph_rules || {},
     options.pin_graph_rules || {}
   );
-  const relatedPinsStatus = buildRelatedPinsStatus(mergedPinGraphRules, { enabledOverride: false });
 
   const wsDefaultCapsuleMode = workspaceSettings?.default_capsule_mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
   const rawCapsuleMode = typeof options.capsule_mode === 'string' ? options.capsule_mode.trim().toLowerCase() : '';
   const hasExplicitCapsuleMode = rawCapsuleMode === 'raw_capsule' || rawCapsuleMode === 'smart_compound';
   const capsuleMode = hasExplicitCapsuleMode ? rawCapsuleMode : wsDefaultCapsuleMode;
 
-  const effectiveExecMode = String(rawExec ?? workspaceSettings?.execution_mode ?? 'fleet').trim().toLowerCase();
   const useFleetDispatch = effectiveExecMode !== 'direct';
 
   const folderMetaPaused = folderRow ? isCampaignFolderMetadataPaused(folderRow.metadata) : false;
@@ -246,6 +242,7 @@ export async function prepareModularKeywordIntake(sql, options = {}) {
       rawCookieOverride: options.cookie ?? null,
       wsSettings: workspaceSettings,
       resolvedCookie: settingsBundle.resolvedCookie,
+      cookiePoolSummary: settingsBundle.cookiePoolSummary,
       preloadedRow: settingsBundle.newbornSettings
     });
     if (!newbornPreflight.ok) {
@@ -314,7 +311,7 @@ export async function prepareModularKeywordIntake(sql, options = {}) {
     wid, cleanKeywords, safeCountry, cleanNewFolderName, createFolderSpec, sourceClusterId, strictCreate,
     folderId, folderRow, runExpansion, expandKeywords, skipExpansionKeywords, runSerp, runNewborn,
     settingsBundle, workspaceSettings, effectiveSerpTopN, kfiOverrideSerpTopN, mergedPinGraphRules,
-    relatedPinsStatus, capsuleMode, useFleetDispatch, serpBlockedByFolder, expansionBlockedByFolder,
+    capsuleMode, useFleetDispatch, serpBlockedByFolder, expansionBlockedByFolder,
     newbornBlockedByFolder, newbornOverrides, newbornPreflight, category, shouldPrepareFleetBatch,
     intakeBatchId, intakePatch, intakeBatchMeta
   };

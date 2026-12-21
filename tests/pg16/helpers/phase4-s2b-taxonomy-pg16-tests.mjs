@@ -394,7 +394,7 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
 
   // 9. Real PG16 Workspace Settings Round-Trip for all new Taxonomy & Watchlist Auto-Related keys
   const wsPatch = {
-    default_taxonomy_refresh_days: 14, taxonomy_unmapped_retry_days: 60,
+    taxonomy_refresh_days: 14, taxonomy_unmapped_retry_days: 60,
     taxonomy_min_annotation_pins: 2, taxonomy_scope_include_related: false,
     watchlist_pins_auto_related_enabled: true, watchlist_pins_related_limit: 40
   };

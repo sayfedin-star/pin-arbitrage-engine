@@ -459,7 +459,7 @@ describe('120.4 Wave 1-B PG16 Pins/Search/Pulse Speedups, Set-Based Watchlist Bu
       const r429 = await app.inject({ method: 'POST', url: '/api/watchlist/5/sync', headers: hdr(1), payload: {} });
       assert.deepEqual([r429.statusCode, r429.json().error], [429, 'PINTEREST_RATE_LIMITED']);
       await resetPinterestCircuitBreakerForTest('www');
-      assert.equal((await app.inject({ method: 'POST', url: '/api/watchlist/pins/extract-related', headers: hdr(1), payload: { execution_mode: 'auto' } })).statusCode, 400);
+      assert.equal((await app.inject({ method: 'POST', url: '/api/watchlist/pins/extract-related', headers: hdr(1), payload: { execution_mode: 'invalid_mode' } })).statusCode, 400);
 
       const warmPinId = '123456789099';
       pinDossierCache.set(buildPinDossierCacheKey(1, warmPinId, { sql: appSql }), { success: true, pin_id: warmPinId, creative: { pin_id: warmPinId } });

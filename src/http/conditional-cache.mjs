@@ -17,8 +17,8 @@ const STRICT_NO_STORE_EXACT_PATHS = new Set([
   '/login',
   '/api/health',
   '/api/workspaces/settings',
+  '/api/workspaces/storage',
   '/api/watchlist',
-  '/api/workspaces/cookie',
   '/api/workspaces/cookies'
 ]);
 
@@ -26,8 +26,8 @@ const STRICT_NO_STORE_PREFIXES = [
   '/api/auth/',
   '/api/internal/',
   '/api/watchlist/',
-  '/api/workspaces/cookie/',
-  '/api/workspaces/cookies/'
+  '/api/workspaces/cookies/',
+  '/api/workspaces/retention/'
 ];
 
 const BOOL_FORCE_REFRESH_KEYS = new Set([

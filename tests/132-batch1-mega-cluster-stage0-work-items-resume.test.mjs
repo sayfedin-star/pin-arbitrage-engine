@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 
 import { hydrateStage0TaxonomyBatch } from '../src/modules/newborn/stage0-taxonomy-hydrator.mjs';
 import { planAndPersistStage0WorkItems } from '../src/modules/newborn/stage0-pivot-planner.mjs';
-import { applyCookieAwareShardCap } from '../src/modules/newborn/fleet-work-unit-builders.mjs';
+import { applyCookieAwareShardCap } from '../src/modules/workspaces/cookie-pool.mjs';
 import { planNewbornFleetShards, resolveShardAssignmentForWorker } from '../src/modules/newborn/fleet-work-units.mjs';
 import { claimBoardsBatch, resolveCanonicalBoardWorkKey } from '../src/modules/newborn/work-items-repo.mjs';
 import { resumePartialNewbornRun, MAX_NEWBORN_RESUME_ATTEMPTS } from '../src/modules/newborn/run-resume-service.mjs';

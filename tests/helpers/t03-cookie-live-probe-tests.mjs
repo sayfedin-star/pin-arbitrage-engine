@@ -1,7 +1,7 @@
 /**
  * tests/helpers/t03-cookie-live-probe-tests.mjs
  *
- * Suite 03: POST /api/workspaces/cookie/test live probe state transitions.
+ * Suite 03: POST /api/workspaces/cookies/test live probe state transitions.
  */
 
 import assert from 'node:assert/strict';
@@ -82,7 +82,7 @@ export async function runWorkspaceCookieLiveProbeTests() {
       try {
         const missRes = await missingApp.inject({
           method: 'POST',
-          url: '/api/workspaces/cookie/test',
+          url: '/api/workspaces/cookies/test',
           headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
         });
         assert.equal(missRes.statusCode, 200);
@@ -97,7 +97,7 @@ export async function runWorkspaceCookieLiveProbeTests() {
         // Save encrypted cookie -> untested
         const saveRes = await missingApp.inject({
           method: 'POST',
-          url: '/api/workspaces/cookie',
+          url: '/api/workspaces/cookies',
           headers: {
             'x-api-key': TEST_API_KEY,
             'x-workspace-id': '2',
@@ -105,14 +105,14 @@ export async function runWorkspaceCookieLiveProbeTests() {
           },
           payload: { cookie: `_pinterest_sess=${rawSecretToken}; _auth=1` }
         });
-        assert.equal(saveRes.statusCode, 200);
+        assert.equal(saveRes.statusCode, 201);
         assert.equal(saveRes.json().cookie_health, 'untested');
         assert.equal(saveRes.body.includes(rawSecretToken), false);
 
         // 2. untested -> valid
         const validRes = await missingApp.inject({
           method: 'POST',
-          url: '/api/workspaces/cookie/test',
+          url: '/api/workspaces/cookies/test',
           headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
         });
         assert.equal(validRes.statusCode, 200);
@@ -143,7 +143,7 @@ export async function runWorkspaceCookieLiveProbeTests() {
       try {
         const expRes = await expiredApp.inject({
           method: 'POST',
-          url: '/api/workspaces/cookie/test',
+          url: '/api/workspaces/cookies/test',
           headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
         });
         assert.equal(expRes.statusCode, 200);
@@ -155,10 +155,10 @@ export async function runWorkspaceCookieLiveProbeTests() {
         assert.match(String(expBody.cookie_last_error || ''), /SESSION_EXPIRED/);
         assert.equal(expRes.body.includes(rawSecretToken), false);
 
-        // P3-3: GET /api/workspaces/cookie aligns zone_routing_mode with expired health state
+        // P3-3: GET /api/workspaces/cookies aligns zone_routing_mode with expired health state
         const expiredGetRes = await expiredApp.inject({
           method: 'GET',
-          url: '/api/workspaces/cookie',
+          url: '/api/workspaces/cookies',
           headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
         });
         assert.equal(expiredGetRes.statusCode, 200);
@@ -184,7 +184,7 @@ export async function runWorkspaceCookieLiveProbeTests() {
       try {
         const decRes = await badKeyApp.inject({
           method: 'POST',
-          url: '/api/workspaces/cookie/test',
+          url: '/api/workspaces/cookies/test',
           headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
         });
         assert.equal(decRes.statusCode, 200);
