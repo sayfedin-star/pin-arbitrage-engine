@@ -147,7 +147,7 @@ export function buildFolderNewbornOwnershipSql(sql, wid, fid, { includeDismissed
 }
 
 export function formatNewbornWireItem(row) {
-  const cleanMeta = sanitizeNewbornWireMetadata(row.metadata);
+  const cleanMeta = sanitizeNewbornWireMetadata(row.metadata, { stripForbiddenPinKeys: true });
   const meta = cleanMeta && typeof cleanMeta === 'object' ? cleanMeta : {};
   return {
     ...row,

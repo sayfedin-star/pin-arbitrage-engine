@@ -9,6 +9,7 @@ import { safeString } from '../../core/pinterest/pins.mjs';
 import { encodeHeaderPath } from '../../core/pinterest/header-encoding.mjs';
 import { isValidPinId, RESERVED_KEYWORD_SLUGS } from '../../http/security-and-response.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence-titles.mjs';
+import { stripForbiddenPinMetadataKeys } from '../../domain/pin-intelligence-meta.mjs';
 import { normalizePinterestInterestId } from '../../domain/interest-slug.mjs';
 import {
   decodeHtmlEntities,
@@ -51,11 +52,11 @@ export function sanitizeNewbornOptionalUrl(raw) {
   return sanitizeHttpUrl(raw, { allowRelative: false }) || null;
 }
 
-export function sanitizeNewbornWireMetadata(raw) {
+export function sanitizeNewbornWireMetadata(raw, { stripForbiddenPinKeys = false } = {}) {
   if (raw === null || raw === undefined) return raw;
   const cleaned = sanitizeWireMetadata(raw, { fallback: {} });
   if (!cleaned || typeof cleaned !== 'object' || Array.isArray(cleaned)) return {};
-  return cleaned;
+  return stripForbiddenPinKeys ? stripForbiddenPinMetadataKeys(cleaned) : cleaned;
 }
 
 const UNSAFE_DEST_SCHEME_RE = /^(?:javascript|vbscript|data|file|blob):/i;

@@ -105,7 +105,14 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
   const eligibleDomainSql = eligibleExternalDomainSql(sql, 'd.domain');
   const isPersonalHandleSql = creatorIsPersonalSql(sql, { cpAlias: 'cp_p', handleExpr: 'comb.clean_username' });
   const isPersonalFciSql = creatorIsPersonalSql(sql, { cpAlias: 'cp_fci', handleExpr: 'cp_fci.username' });
-  const tagSlugSql = interestSlugPgExprSql(sql, 'raw_tags.raw_tag');
+  const annSlugSql = interestSlugPgExprSql(sql, 'ann_terms.raw_tag');
+  const kpSlugSql = interestSlugPgExprSql(sql, 'kp_terms.raw_term');
+  const kfiScopeSql = isSingle
+    ? sql`kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}`
+    : (hasFolderIds ? sql`kfi.folder_id = ANY(${folderIds}::int[]) AND kfi.workspace_id = ${wid}` : sql`kfi.workspace_id = ${wid}`);
+  const keDirectScopeSql = isSingle
+    ? sql`ke.folder_id = ${fid} AND ke.workspace_id = ${wid}`
+    : (hasFolderIds ? sql`ke.folder_id = ANY(${folderIds}::int[]) AND ke.workspace_id = ${wid}` : sql`ke.workspace_id = ${wid}`);
   const fciScopeSql = isSingle
     ? sql`fci.folder_id = ${fid} AND fci.workspace_id = ${wid}`
     : (hasFolderIds ? sql`fci.folder_id = ANY(${folderIds}::int[]) AND fci.workspace_id = ${wid}` : sql`fci.workspace_id = ${wid}`);
@@ -130,6 +137,7 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
         BOOL_OR(fps.surface_name = 'active_serp') AS has_active,
         BOOL_OR(fps.surface_name = 'displaced_vault') AS has_vault,
         BOOL_OR(fps.surface_name IN ('newborn', 'related', 'tracked')) AS has_tracked,
+        BOOL_OR(fps.surface_name IN ('active_serp', 'displaced_vault', 'newborn')) AS has_taxonomy_base_surface,
         BOOL_OR(fps.surface_name <> 'related') AS has_non_related,
         BOOL_OR(fps.surface_name = 'related') AS has_related,
         BOOL_OR(fps.surface_name <> 'displaced_vault') AS has_non_vault_surface,
@@ -150,7 +158,7 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
         dfp.has_non_related,
         dfp.has_non_vault_surface,
         dfp.min_pin_rank,
-        (dfp.has_non_related OR (dfp.has_related AND sf.include_related)) AS in_taxonomy_scope,
+        (dfp.has_taxonomy_base_surface OR (dfp.has_related AND sf.include_related)) AS in_taxonomy_scope,
         (wnp_inb.pin_id IS NOT NULL) AS is_newborn_inbox,
         CASE
           WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND COALESCE(ump.is_linkless, FALSE) = FALSE
@@ -282,26 +290,73 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
     ),
     taxonomy_term_counts AS (
       SELECT
-        raw_tags.folder_id,
-        COUNT(DISTINCT NULLIF(${tagSlugSql}, ''))::int AS taxonomy_terms_count
+        all_tax.folder_id,
+        COUNT(DISTINCT all_tax.slug)::int AS taxonomy_terms_count
       FROM (
-        SELECT DISTINCT
-          fp.folder_id,
-          CASE
-            WHEN jsonb_typeof(va.elem) = 'string' THEN BTRIM(va.elem #>> '{}')
-            WHEN jsonb_typeof(va.elem) = 'object' AND jsonb_typeof(va.elem->'name') = 'string' THEN BTRIM(va.elem->>'name')
-            ELSE NULL
-          END AS raw_tag
-        FROM folder_pins fp
-        CROSS JOIN LATERAL jsonb_array_elements(
-          CASE WHEN jsonb_typeof(fp.visual_annotations) = 'array' THEN fp.visual_annotations ELSE '[]'::jsonb END
-        ) WITH ORDINALITY AS va(elem, ord)
-        WHERE fp.in_taxonomy_scope = TRUE
-          AND va.ord <= 9
-        OFFSET 0
-      ) raw_tags
-      WHERE raw_tags.raw_tag IS NOT NULL AND raw_tags.raw_tag <> ''
-      GROUP BY raw_tags.folder_id
+        SELECT ann_slugs.folder_id, ann_slugs.slug
+        FROM (
+          SELECT
+            ann_terms.folder_id,
+            ${annSlugSql} AS slug
+          FROM (
+            SELECT DISTINCT
+              fp.folder_id,
+              CASE
+                WHEN jsonb_typeof(va.elem) = 'string' THEN BTRIM(va.elem #>> '{}')
+                WHEN jsonb_typeof(va.elem) = 'object' THEN COALESCE(
+                  CASE WHEN jsonb_typeof(va.elem->'name') = 'string' THEN NULLIF(BTRIM(va.elem->>'name'), '') ELSE NULL END,
+                  CASE WHEN jsonb_typeof(va.elem->'label') = 'string' THEN NULLIF(BTRIM(va.elem->>'label'), '') ELSE NULL END,
+                  CASE WHEN jsonb_typeof(va.elem->'term') = 'string' THEN NULLIF(BTRIM(va.elem->>'term'), '') ELSE NULL END
+                )
+                ELSE NULL
+              END AS raw_tag
+            FROM folder_pins fp
+            CROSS JOIN LATERAL jsonb_array_elements(
+              CASE WHEN jsonb_typeof(fp.visual_annotations) = 'array' THEN fp.visual_annotations ELSE '[]'::jsonb END
+            ) WITH ORDINALITY AS va(elem, ord)
+            WHERE fp.in_taxonomy_scope = TRUE
+              AND va.ord <= 9
+            OFFSET 0
+          ) ann_terms
+          WHERE ann_terms.raw_tag IS NOT NULL AND ann_terms.raw_tag <> ''
+        ) ann_slugs
+        WHERE CHAR_LENGTH(ann_slugs.slug) >= 2
+        UNION ALL
+        SELECT
+          kp_terms.folder_id,
+          NULLIF(${kpSlugSql}, '') AS slug
+        FROM (
+          SELECT DISTINCT raw_kp.folder_id, raw_kp.raw_term
+          FROM (
+            SELECT kfi.folder_id, tk.keyword AS raw_term
+            FROM keyword_folder_items kfi
+            JOIN scoped_folders sf ON sf.id = kfi.folder_id
+            JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+            WHERE ${kfiScopeSql}
+              AND tk.keyword IS NOT NULL AND BTRIM(tk.keyword) <> ''
+            UNION ALL
+            SELECT ke.folder_id, ke.expanded_term AS raw_term
+            FROM keyword_expansions ke
+            JOIN scoped_folders sf ON sf.id = ke.folder_id
+            WHERE ${keDirectScopeSql}
+              AND ke.routing_status <> 'dismissed'
+              AND ke.expanded_term IS NOT NULL AND BTRIM(ke.expanded_term) <> ''
+            UNION ALL
+            SELECT kfi.folder_id, ke.expanded_term AS raw_term
+            FROM keyword_folder_items kfi
+            JOIN scoped_folders sf ON sf.id = kfi.folder_id
+            JOIN keyword_expansions ke
+              ON ke.workspace_id = ${wid}
+             AND ke.seed_keyword_id = kfi.keyword_id
+            WHERE ${kfiScopeSql}
+              AND ke.routing_status <> 'dismissed'
+              AND ke.expanded_term IS NOT NULL AND BTRIM(ke.expanded_term) <> ''
+          ) raw_kp
+          OFFSET 0
+        ) kp_terms
+      ) all_tax
+      WHERE all_tax.slug IS NOT NULL AND all_tax.slug <> ''
+      GROUP BY all_tax.folder_id
     ),
     combined_summary AS (
       SELECT

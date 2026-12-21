@@ -15,7 +15,7 @@ import { invalidateWorkspaceMutation } from '../workspaces/workspace-invalidatio
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { formatPinterestBoardUrl } from '../../domain/wire-sanitizer.mjs';
-import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
+import { stripForbiddenPinMetadataKeys } from '../../domain/pin-intelligence-meta.mjs';
 import { normalizeCandidateForMasterIngest } from '../keywords/campaign-enrollment.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -220,10 +220,9 @@ export async function upsertStagedCandidatesBatch(
       ?? (lowerSeedQuery ? (kwIdByLowerQuery.get(lowerSeedQuery) ?? null) : null);
 
     const domainOfficialUser = extractDomainOfficialUser(c);
-    const metadata = sanitizeForJsonb({
+    const metadata = stripForbiddenPinMetadataKeys(sanitizeForJsonb({
       disqualification_reasons: c.disqualification_reasons || [],
       qualified: c.qualified !== false,
-      root_pin_id: resolveNonSelfRootPinId(c.root_pin_id || c.canonical_pin_id, pid),
       root_age_verified: Boolean(c.is_hydrated && c.root_age_verified === true),
       ...(domainOfficialUser ? { domain_official_user: domainOfficialUser } : {}),
       ...(lowerRootSeedQuery ? { root_seed_query: lowerRootSeedQuery } : {}),
@@ -241,7 +240,7 @@ export async function upsertStagedCandidatesBatch(
       ...(Array.isArray(c.guided_capsules) && c.guided_capsules.length > 0 ? { guided_capsules: c.guided_capsules } : {}),
       ...(dailyRepinDelta != null ? { daily_repin_delta: dailyRepinDelta } : {}),
       ...(dailySaveDelta != null ? { daily_save_delta: dailySaveDelta } : {})
-    });
+    }));
 
     const masterRecord = normalizeCandidateForMasterIngest({
       ...c,
