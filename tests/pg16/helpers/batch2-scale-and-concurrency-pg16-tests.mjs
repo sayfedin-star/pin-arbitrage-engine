@@ -71,7 +71,7 @@ async function verifyMigration003Hygiene(sql) {
       (SELECT COUNT(*)::int FROM pg_tables WHERE schemaname = 'public') AS table_count,
       (SELECT reloptions FROM pg_class WHERE oid = 'public.folder_summary_stats'::regclass) AS fss_opts,
       (SELECT COUNT(*)::int FROM pg_index WHERE indrelid = 'public.folder_summary_stats'::regclass AND NOT indisprimary) AS fss_sec_idx,
-      (SELECT reloptions FROM pg_class WHERE oid = 'public.pins_daily_metrics'::regclass) AS pdm_opts,
+      (SELECT reloptions FROM pg_class WHERE oid = 'public.competitor_history_snapshots'::regclass) AS chs_opts,
       (SELECT reloptions FROM pg_class WHERE oid = 'public.keyword_serp_daily_history'::regclass) AS ksdh_opts,
       (SELECT reloptions FROM pg_class WHERE oid = 'public.keyword_popular_pins_history'::regclass) AS kpph_opts,
       (SELECT am.amname FROM pg_class c JOIN pg_am am ON am.oid = c.relam WHERE c.oid = 'public.idx_ksdh_recorded_date_brin'::regclass) AS ksdh_brin_am,
@@ -83,7 +83,7 @@ async function verifyMigration003Hygiene(sql) {
   assert.equal(Number(meta.table_count), 44);
   assert.ok((meta.fss_opts || []).some((o) => /fillfactor=80/i.test(String(o))));
   assert.equal(Number(meta.fss_sec_idx), 0, 'folder_summary_stats must have 0 secondary indexes for 100% HOT updates');
-  for (const opts of [meta.pdm_opts, meta.ksdh_opts, meta.kpph_opts]) {
+  for (const opts of [meta.chs_opts, meta.ksdh_opts, meta.kpph_opts]) {
     assert.ok((opts || []).some((o) => /fillfactor=100/i.test(String(o))), 'Append-only history tables must set fillfactor=100');
   }
   assert.deepEqual([meta.ksdh_brin_am, meta.kpph_brin_am], ['brin', 'brin']);
@@ -217,8 +217,8 @@ async function verifyRetentionMultiWsAndZeroStall(sql) {
     const sharedPin = '995900000000000001';
     const exclPin = '995900000000000002';
     await tx`
-      INSERT INTO public.universal_master_pins (pin_id, title, pin_status, first_discovered_pillar)
-      VALUES (${sharedPin}, 'Shared Pin', 'live', 'serp'), (${exclPin}, 'Excl Pin', 'live', 'serp');
+      INSERT INTO public.universal_master_pins (pin_id, title, is_linkless, pin_status, first_discovered_pillar)
+      VALUES (${sharedPin}, 'Shared Pin', TRUE, 'live', 'serp'), (${exclPin}, 'Excl Pin', TRUE, 'live', 'serp');
     `;
     await tx`
       INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, first_seen_at)
@@ -237,8 +237,8 @@ async function verifyRetentionMultiWsAndZeroStall(sql) {
 
     // Seed 5,600 protected Day-1 anchor rows (> 5,500) older than 200d so ASC order visits all 5,600 anchors FIRST!
     await tx`
-      INSERT INTO public.universal_master_pins (pin_id, title, pin_status, first_discovered_pillar)
-      SELECT (995800000000000000 + g)::text, 'Anchor ' || g, 'live', 'serp'
+      INSERT INTO public.universal_master_pins (pin_id, title, is_linkless, pin_status, first_discovered_pillar)
+      SELECT (995800000000000000 + g)::text, 'Anchor ' || g, TRUE, 'live', 'serp'
       FROM generate_series(1, 5600) AS g;
     `;
     await tx`

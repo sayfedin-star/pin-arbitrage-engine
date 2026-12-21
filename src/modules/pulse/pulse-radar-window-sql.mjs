@@ -38,13 +38,15 @@ export function buildPulseGainingPinsCtesSql({ is3d }) {
         SELECT lu.*, dt.d_today
         FROM live_universe lu
         CROSS JOIN (SELECT (NOW() AT TIME ZONE 'UTC')::date AS d_today) dt
-        WHERE lu.is_hydrated = TRUE
+        WHERE (CASE WHEN (
+          lu.is_hydrated = TRUE
           AND COALESCE(lu.save_count, 0) < 10000001
           AND lu.anchor_date IS NOT NULL
           AND lu.anchor_date < dt.d_today
           AND NOT (lu.last_scraped_at IS NOT NULL AND (lu.last_scraped_at AT TIME ZONE 'UTC')::date <= lu.anchor_date)
           AND NOT (lu.first_discovered_at IS NOT NULL AND lu.last_scraped_at IS NOT NULL AND (lu.last_scraped_at AT TIME ZONE 'UTC')::date <= (lu.first_discovered_at AT TIME ZONE 'UTC')::date)
           AND (lu.last_scraped_at IS NULL OR (GREATEST(lu.last_scraped_at, COALESCE(lu.updated_at, lu.last_scraped_at)) AT TIME ZONE 'UTC')::date >= (dt.d_today - 3))
+        ) THEN TRUE ELSE FALSE END)
         OFFSET 0
       ) lu
       CROSS JOIN LATERAL (SELECT lu.d_today) dt

@@ -115,11 +115,11 @@ export function buildCrossoverSqlOrderBy(sql, sort = 'velocity_desc', win = '24h
   switch (sort) {
     case 'velocity_desc':
       if (win === 'all') return sql`bp.save_count DESC NULLS LAST, bp.pin_id ASC`;
-      if (win === '3d') return sql`bp.fast_gains_3d DESC NULLS LAST, bp.save_count DESC NULLS LAST, bp.pin_id ASC`;
+      if (win === '3d') return sql`bp.fast_gains_3d DESC NULLS LAST, bp.fast_vel_24h DESC NULLS LAST, bp.save_count DESC NULLS LAST, bp.pin_id ASC`;
       return sql`bp.fast_vel_24h DESC NULLS LAST, bp.save_count DESC NULLS LAST, bp.pin_id ASC`;
     case 'repins_24h_desc':
       if (win === 'all') return sql`bp.repin_count DESC NULLS LAST, bp.pin_id ASC`;
-      if (win === '3d') return sql`bp.fast_gains_3d DESC NULLS LAST, bp.repin_count DESC NULLS LAST, bp.pin_id ASC`;
+      if (win === '3d') return sql`bp.fast_gains_3d DESC NULLS LAST, bp.fast_repins_24h DESC NULLS LAST, bp.repin_count DESC NULLS LAST, bp.pin_id ASC`;
       return sql`bp.fast_repins_24h DESC NULLS LAST, bp.repin_count DESC NULLS LAST, bp.pin_id ASC`;
     case 'saves_desc':
       return sql`bp.save_count DESC NULLS LAST, bp.pin_id ASC`;
@@ -181,13 +181,7 @@ export function buildCrossoverBaseFlagsExprSql(sql, { livePinSql, minSuperOverla
         WHEN COALESCE(ump.repin_count, 0) >= ${CEIL} THEN 0::bigint
         ELSE COALESCE(ump.delta_repins_24h, CASE WHEN ump.daily_repin_velocity IS NOT NULL THEN ROUND(ump.daily_repin_velocity::numeric)::bigint ELSE NULL END)
       END AS fast_repins_24h,
-      CASE
-        WHEN (NOT ${livePinSql})
-          OR (cp.ws_anchor_date IS NOT NULL AND cp.ws_anchor_date > ((NOW() AT TIME ZONE 'UTC')::date - 3))
-          THEN NULL::bigint
-        WHEN COALESCE(ump.save_count, 0) >= ${CEIL} THEN 0::bigint
-        ELSE ump.gains_3d
-      END AS fast_gains_3d,
+      NULL::bigint AS fast_gains_3d,
       (
         COALESCE(ump.image_url, '') <> ''
         AND (
