@@ -80,7 +80,7 @@ export async function runNewbornPhase4A5WireSanitizerTests() {
     title: 'Safe Newborn', alt_text: 'Clean Alt', image_url: validImg, destination_url: 'https://example.com/ok',
     board_url: '/chef/dinner-recipes/', discovery_board_url: '/chef/dinner-recipes/', pin_board_url: '/chef/dinner-recipes/',
     visual_annotations: [{ name: 'Safe', url: '/ideas/safe/999999/' }],
-    metadata: { image_url: validImg, avatar_url: validAvatar, board_url: '/chef/dinner-recipes/', board_cover_url: validImg }
+    metadata: { image_url: validImg, avatar_url: validAvatar, idea_url: '/ideas/dinner-recipes/12345/', board_url: '/chef/dinner-recipes/', board_cover_url: validImg }
   };
 
   const candSql = createMockSql((q) => {
@@ -105,8 +105,8 @@ export async function runNewbornPhase4A5WireSanitizerTests() {
       [null, 'Cozy & Bright', null, undefined, undefined, undefined, undefined, undefined, undefined, undefined, '/ideas/good-meta/555555/', validImg, undefined, '/ideas/tag-safe/123456/']
     );
     assert.deepEqual(
-      [c1.image_url, c1.board_url, c1.metadata.board_url, c1.metadata.board_cover_url, c1.metadata.avatar_url],
-      [validImg, 'https://www.pinterest.com/chef/dinner-recipes/', '/chef/dinner-recipes/', validImg, validAvatar]
+      [c1.image_url, c1.board_url, c1.metadata.idea_url, c1.metadata.board_url, c1.metadata.board_cover_url, c1.metadata.avatar_url],
+      [validImg, 'https://www.pinterest.com/chef/dinner-recipes/', '/ideas/dinner-recipes/12345/', undefined, validImg, validAvatar]
     );
 
     assert.equal((await app.inject({ method: 'GET', url: '/api/newborn/candidates/888111222333444', headers: wsHeaders(1) })).statusCode, 404);
@@ -119,7 +119,7 @@ export async function runNewbornPhase4A5WireSanitizerTests() {
 
   const [wirePoison, wireSafe] = [formatNewbornWireItem(poisonedRow), formatNewbornWireItem(safeRow)];
   assert.equal(DANGEROUS_SCHEME_RE.test(JSON.stringify([wirePoison, wireSafe])), false);
-  assert.deepEqual([wirePoison.image_url, wirePoison.metadata.board_cover_url, wireSafe.image_url, wireSafe.metadata.board_url], [null, undefined, validImg, '/chef/dinner-recipes/']);
+  assert.deepEqual([wirePoison.image_url, wirePoison.metadata.board_cover_url, wireSafe.image_url, wireSafe.metadata.idea_url, wireSafe.metadata.board_url], [null, undefined, validImg, '/ideas/dinner-recipes/12345/', undefined]);
 
   const acctSql = createMockSql((q) => {
     if (/FROM workspace_newborn_pins wnp/i.test(q)) {

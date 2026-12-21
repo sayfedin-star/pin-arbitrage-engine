@@ -1,11 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * scripts/migrate.mjs
- *
- * Canonical Unified Migration Runner for Pin Arbitrage Engine (PAE)
- * Applies SQL schema migrations sequentially from scripts/migrations/
- * while tracking idempotent execution status and SHA-256 checksums in schema_migrations.
+ * scripts/migrate.mjs — Canonical Unified Migration Runner for Pin Arbitrage Engine (PAE).
  */
 
 import fs from 'node:fs';
@@ -28,6 +24,7 @@ import {
   runCleanSlateRetirementCleanup
 } from './lib/migrate-cleanup.mjs';
 import { MIGRATION_CLIENT_OPTIONS, ensureDatabaseJitOff } from './lib/migrate-jit.mjs';
+import { runPostMigrationDataHygiene } from './lib/migrate-data-hygiene.mjs';
 
 export { splitSqlStatements, calculateChecksum, validateMigrationContent, getMigrationFiles, parseCliArgs };
 
@@ -134,9 +131,6 @@ async function execMigrationBodyInTx(tx, migration, statements, checksum, { rese
   `;
 }
 
-/**
- * Executes a single migration file against the database endpoint with cold-start retries.
- */
 export async function applyMigration(sql, migration, { dryRun = false, reset = false, maxRetries = 3 } = {}) {
   const content = fs.readFileSync(migration.filepath, 'utf8');
   validateMigrationContent(migration, content);
@@ -213,9 +207,6 @@ export async function applyMigration(sql, migration, { dryRun = false, reset = f
   }
 }
 
-/**
- * Runs all pending migrations sequentially against the target database.
- */
 export async function runMigrations({
   dbUrl = process.env.DATABASE_URL,
   migrationsDir = path.join(__dirname, 'migrations'),
@@ -349,6 +340,9 @@ export async function runMigrations({
       results.details.push({ version: mig.version, status: 'applied', ...res });
     }
 
+    if (!dryRun && !singleFile && !upToVersion && allFiles.some(isCleanSlateBaselineMigration)) {
+      results.hygiene = await runPostMigrationDataHygiene(activeSql);
+    }
     console.log(`[*] Migration complete: ${results.applied} applied, ${results.skipped} skipped, ${results.total} total.`);
     return results;
   } finally {

@@ -59,6 +59,7 @@ import { runV6MasterRemediationPg16Tests } from './helpers/v6-master-remediation
 import { runBatch1CookiePoolAndWorkItemsPg16Tests } from './helpers/batch1-cookie-pool-and-work-items-pg16-tests.mjs';
 import { runBatch2ScaleAndConcurrencyPg16Tests } from './helpers/batch2-scale-and-concurrency-pg16-tests.mjs';
 import { runPr28HardeningPg16Tests } from './helpers/pr28-hardening-pg16-tests.mjs';
+import { runPr29ParityAndMetaHygienePg16Tests } from './helpers/pr29-parity-and-meta-hygiene-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -240,5 +241,9 @@ describe('PG16 Real-Database Integration (001+002+003 Canonical Schema & Behavio
 
   it('proves PR #28 Hardening on real PG16: executeFourTableGuestPromotionSql modifying-CTE FOR UPDATE [SKIP LOCKED] across all 4 tables, 2-session concurrent SKIP LOCKED isolation, two-phase insertMissingOnly SERP commit + SAVEPOINT Step C & typed JSONB markWorkItemsFailed', async () => {
     await runPr28HardeningPg16Tests(sql, DATABASE_URL);
+  });
+
+  it('proves PR #29 Live-Verify Parity & Metadata Hygiene on real PG16: 3-source campaign header/room taxonomy parity (incl. include_related=false & dismissal lockstep), 0 forbidden workspace_newborn_pins metadata keys & idempotent post-migration hygiene', async () => {
+    await runPr29ParityAndMetaHygienePg16Tests(sql);
   });
 });

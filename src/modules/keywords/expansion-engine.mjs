@@ -8,7 +8,7 @@
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
+import { invalidateWorkspaceMutation } from '../workspaces/workspace-invalidation.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   parsePositiveWorkspaceId,
@@ -256,10 +256,24 @@ export async function routeKeywordExpansions(sql, {
     throw err;
   }
 
+  const affectedFolderIds = Array.from(new Set([
+    ...(fid ? [fid] : []),
+    ...ownedRows.map((r) => Number(r?.folder_id)).filter((n) => Number.isInteger(n) && n > 0)
+  ]));
+
   if (status === 'tracked_keyword' && typeof runKeywordIntakeFn === 'function') {
-    return await routeExpansionsViaIntake(sql, {
+    const intakeOut = await routeExpansionsViaIntake(sql, {
       wid, status, fid, cleanNewFolderName, kwId, ownedRows, env, ctx, runKeywordIntakeFn, intakeOptions
     });
+    const postFolderIds = Array.from(new Set([
+      ...affectedFolderIds,
+      ...(Number.isInteger(Number(intakeOut?.folder_id)) && Number(intakeOut.folder_id) > 0 ? [Number(intakeOut.folder_id)] : [])
+    ]));
+    invalidateWorkspaceMutation(wid, {
+      ...(postFolderIds.length > 0 ? { folderIds: postFolderIds } : {}),
+      scopes: ['folders', 'taxonomy']
+    });
+    return intakeOut;
   }
 
   let effectiveFid = fid;
@@ -283,8 +297,15 @@ export async function routeKeywordExpansions(sql, {
       RETURNING id;
     `;
   });
+  const postFolderIds = Array.from(new Set([
+    ...affectedFolderIds,
+    ...(effectiveFid ? [effectiveFid] : [])
+  ]));
+  invalidateWorkspaceMutation(wid, {
+    ...(postFolderIds.length > 0 ? { folderIds: postFolderIds } : {}),
+    scopes: ['folders', 'taxonomy']
+  });
   if (createdFolder && effectiveFid) {
-    invalidateFolderCache(effectiveFid, wid);
     invalidateWorkspaceCache(sql);
   }
   return {

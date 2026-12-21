@@ -70,7 +70,7 @@ export function buildNewbornSurfaceWhereSql(sql, rawSurface, { includeRunAlias =
  */
 export function enrichCandidateRow(row) {
   if (!row || typeof row !== 'object') return row;
-  const cleanMeta = sanitizeNewbornWireMetadata(row.metadata);
+  const cleanMeta = sanitizeNewbornWireMetadata(row.metadata, { stripForbiddenPinKeys: true });
   const meta = (cleanMeta && typeof cleanMeta === 'object') ? cleanMeta : {};
   const matchedQueries = Array.isArray(row.run_matched_queries) && row.run_matched_queries.length > 0
     ? row.run_matched_queries

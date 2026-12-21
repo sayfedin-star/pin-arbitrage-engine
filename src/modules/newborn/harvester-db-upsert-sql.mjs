@@ -6,6 +6,8 @@
  */
 
 import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
+import { FORBIDDEN_META_ARRAY_LITERAL } from '../pins/repository-insert-missing-sql.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 
 const CHUNK_SIZE = 300;
@@ -43,6 +45,7 @@ async function persistSingleCandidateChunkTx(tx, { chunkMaster, chunkWnp, chunkR
 
   // 2. Upsert lean 30-column workspace overlay in deterministic (workspace_id, pin_id) lock order
   if (chunkWnp.length > 0) {
+    const stripForbiddenMetaFrag = makeRawSqlFragment(tx, FORBIDDEN_META_ARRAY_LITERAL);
     await tx`
       INSERT INTO workspace_newborn_pins (
         workspace_id, pin_id, stage, qualified, folder_id, source_keyword_id,
@@ -61,7 +64,8 @@ async function persistSingleCandidateChunkTx(tx, { chunkMaster, chunkWnp, chunkR
         u.consecutive_qualifying_days, NULLIF(u.last_qualified_date, '')::date,
         COALESCE(u.crossover_blueprint, '{}'::jsonb), COALESCE(u.promoted_destinations, '[]'::jsonb),
         NULLIF(u.watchlist_added_at, '')::timestamptz, NULLIF(u.promoted_at, '')::timestamptz,
-        NULLIF(u.last_polled_at, '')::timestamptz, NOW(), NOW(), NOW(), COALESCE(u.metadata, '{}'::jsonb)
+        NULLIF(u.last_polled_at, '')::timestamptz, NOW(), NOW(), NOW(),
+        (COALESCE(u.metadata, '{}'::jsonb) - ${stripForbiddenMetaFrag})
       FROM jsonb_to_recordset(${jsonbParam(tx, chunkWnp)}) AS u(
         workspace_id int, pin_id text, stage text, qualified boolean, folder_id int, source_keyword_id int,
         first_run_id bigint, last_run_id bigint, first_surface text, discovered_surfaces jsonb, seed_query text,
@@ -98,7 +102,8 @@ async function persistSingleCandidateChunkTx(tx, { chunkMaster, chunkWnp, chunkR
         watchlist_added_at = COALESCE(workspace_newborn_pins.watchlist_added_at, EXCLUDED.watchlist_added_at),
         last_polled_at = COALESCE(EXCLUDED.last_polled_at, workspace_newborn_pins.last_polled_at),
         metadata = jsonb_set(
-          COALESCE(workspace_newborn_pins.metadata, '{}'::jsonb) || jsonb_strip_nulls(COALESCE(EXCLUDED.metadata, '{}'::jsonb)),
+          ((COALESCE(workspace_newborn_pins.metadata, '{}'::jsonb) - ${stripForbiddenMetaFrag})
+            || (jsonb_strip_nulls(COALESCE(EXCLUDED.metadata, '{}'::jsonb)) - ${stripForbiddenMetaFrag})),
           '{root_age_verified}',
           to_jsonb(COALESCE((workspace_newborn_pins.metadata->>'root_age_verified')::boolean, false) OR COALESCE((EXCLUDED.metadata->>'root_age_verified')::boolean, false)),
           true
