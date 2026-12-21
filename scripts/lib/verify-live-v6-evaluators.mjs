@@ -113,7 +113,7 @@ export function evaluateSsrBootstrap({ html, route = '/', maxBytes = V6_BUDGETS.
   const secretFindings = SECRET_VALUE_PATTERNS.filter((p) => p.test(source)).map((p) => `html:${p.source}`);
   const activeWidMatch = source.match(/window\.__PAE_ACTIVE_WORKSPACE_ID__\s*=\s*(\d+)\s*;/);
   const renderedActiveWid = activeWidMatch ? Number(activeWidMatch[1]) : null;
-  const bootMatch = source.match(/<script\b[^>]*>\s*window\.__PAE_SSR_BOOTSTRAP__\s*=\s*([\s\S]*?);?\s*<\/script>/i);
+  const bootMatch = source.match(/<script\b[^>]*>\s*window\.__PAE_SSR_BOOTSTRAP__\s*=([\s\S]*?)<\/script>/i);
   if (!bootMatch) {
     return {
       route, present: false, bytes: 0, kib: formatKiB(0), maxBytes, withinBudget: false,
@@ -127,7 +127,7 @@ export function evaluateSsrBootstrap({ html, route = '/', maxBytes = V6_BUDGETS.
   let parsed = null;
   let parseError = null;
   try {
-    parsed = JSON.parse(bootMatch[1]);
+    parsed = JSON.parse(bootMatch[1].trim().replace(/;$/, '').trim());
   } catch (err) {
     parseError = err?.message || 'INVALID_JSON';
   }

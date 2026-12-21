@@ -29,6 +29,7 @@ import {
 import { inspectRepositoryFileHygiene, inspectStaticImportClosure } from './lib/dag-file-hygiene.mjs';
 import { computeDeadExports } from './lib/dag-dead-exports.mjs';
 import { inspectPulseDirectorySqlHygiene, inspectPulseFileSqlHygiene } from './lib/dag-pulse-sql-hygiene.mjs';
+import { inspectRepoRegexHygiene } from './lib/dag-regex-hygiene.mjs';
 import { CANONICAL_V6_MIGRATIONS, RETIRED_V5_MIGRATION_FILES, getCanonicalV6Migrations } from './lib/migrate-cleanup.mjs';
 import { splitSqlStatements, isConcurrentlyStatement } from './lib/migrate-sql-parser.mjs';
 import { stripSqlCommentsAndLiterals } from '../src/db/sql-readonly.mjs';
@@ -293,12 +294,15 @@ export function verifyAcyclicModuleDag(
     }
   }
 
-  for (const pubJs of collectPublicShellJsFiles(absRoot)) {
+  const publicShellFiles = collectPublicShellJsFiles(absRoot);
+  for (const pubJs of publicShellFiles) {
     const info = parseModuleInfo(pubJs, { sourceType: 'script' });
+    parsedByFile.set(pubJs, info);
     const rel = path.relative(absRoot, pubJs).replace(/\\/g, '/');
     domXssViolations.push(...inspectRuntimeDomXssHygiene(info.ast, rel, { checkHtmlAttr: true, code: info.code }));
   }
 
+  const regexReDoSViolations = inspectRepoRegexHygiene(absRoot, [...runtimeFiles, ...publicShellFiles], parsedByFile);
   const pulseSqlViolations = inspectPulseDirectorySqlHygiene(absRoot, runtimeFiles, parsedByFile);
   const fileHygiene = inspectRepositoryFileHygiene(absRoot, { maxProdNewlines, maxTestNewlines, enforceWave4Caps });
 
@@ -330,6 +334,7 @@ export function verifyAcyclicModuleDag(
     rawJsonbViolations.length === 0 &&
     pulseSqlViolations.length === 0 &&
     domXssViolations.length === 0 &&
+    regexReDoSViolations.length === 0 &&
     liveVerifierThirdPartyImports.length === 0 &&
     migrationParityViolations.length === 0 &&
     fileHygiene.locViolations.length === 0 &&
@@ -352,6 +357,7 @@ export function verifyAcyclicModuleDag(
     rawJsonbViolations,
     pulseSqlViolations,
     domXssViolations,
+    regexReDoSViolations,
     liveVerifierThirdPartyImports,
     migrationParityViolations,
     locViolations: fileHygiene.locViolations,
@@ -378,7 +384,7 @@ if (isMain) {
       `${report.scannedTestFiles} test files, ${report.scannedHygieneFiles} hygiene-checked files, ` +
       `0 SCCs, 0 non-literal dynamic imports, 0 dead exports, 0 fs-read bypasses, 0 public-IP dials, ` +
       `0 retired table refs, 0 raw/unsafe ::jsonb, 0 Pulse jsonb_object_agg/CROSS JOIN, ` +
-      `0 DOM XSS sinks, 0 migration violations, 0 LOC/CRLF/BOM (${elapsedMs}ms).`
+      `0 DOM XSS sinks, 0 ReDoS regexes, 0 migration violations, 0 LOC/CRLF/BOM (${elapsedMs}ms).`
     );
     process.exit(0);
   }
@@ -394,6 +400,7 @@ if (isMain) {
   logViolationGroup('Forbidden raw/unsafe/double-encoded JSONB', report.rawJsonbViolations);
   logViolationGroup('Forbidden Pulse jsonb_object_agg + CROSS JOIN/LATERAL', report.pulseSqlViolations);
   logViolationGroup('Forbidden DOM XSS sinks (x-html/innerHTML/outerHTML/insertAdjacentHTML/document.write)', report.domXssViolations);
+  logViolationGroup('Catastrophic backtracking (ReDoS R1-R4) regexes', report.regexReDoSViolations);
   logViolationGroup('Forbidden third-party imports in bare-Node live verifier closure', report.liveVerifierThirdPartyImports);
   logViolationGroup('Migration parity & DDL hygiene violations', report.migrationParityViolations);
   logViolationGroup('File LOC cap violations', report.locViolations);

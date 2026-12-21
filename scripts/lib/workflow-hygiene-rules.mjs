@@ -197,7 +197,7 @@ export function collectMultilineKeyEntries(lines, keyNameSet) {
   const results = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const m = line.match(/^( *(?:-\s+)?)([A-Za-z0-9_-]+):\s*(.*)$/);
+    const m = line.match(/^( *(?:-\s+)?)([A-Za-z0-9_-]+):(.*)$/);
     if (!m || !keyNameSet.has(m[2])) continue;
     const indent = m[1].length;
     const { value, nextIdx } = collectMultilineValue(lines, i, indent, m[3]);
@@ -323,7 +323,7 @@ export function checkCiWorkflow(jobs, fullText, errors, { strictHardening = fals
     if (!/git\b.*fetch\b/.test(step3) || !/scripts\/encrypt-workspace-cookies\.mjs/.test(step3) || !/scripts\/migrate\.mjs/.test(step3) || !/systemctl\s+restart/.test(step3)) {
       errors.push('ci.yml: Step 3 SSH deploy branch must run atomic git fetch/checkout, cookie encryption check, migrations, and service restart.');
     }
-    if (!/\bVPS_DEPLOY_HOOK_URL\b/.test(step3) || !/Authorization:\s*Bearer\s+\$\{?API_SECRET_KEY\}?/.test(step3) || !/curl\s+[^\n]*--fail/.test(step3)) {
+    if (!/\bVPS_DEPLOY_HOOK_URL\b/.test(step3) || !/Authorization:\s*Bearer\s+\$\{?API_SECRET_KEY\}?/.test(step3) || !/curl\s[^\n]*--fail/.test(step3)) {
       errors.push('ci.yml: Step 3 must support authenticated POST webhook deploy (VPS_DEPLOY_HOOK_URL + Authorization: Bearer + curl --fail).');
     }
     if (!/\belse\b[\s\S]*\bexit\s+1\b/.test(step3) || /skipping optional capsule deploy \(no-op\)/i.test(step3)) {

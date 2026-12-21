@@ -69,7 +69,7 @@ function getGitCommitSha(forceRefresh = false, envObj = null) {
   try {
     let gitDir = path.resolve(process.cwd(), '.git');
     if (fs.existsSync(gitDir) && fs.statSync(gitDir).isFile()) {
-      const m = fs.readFileSync(gitDir, 'utf8').match(/^gitdir:\s*(.+)$/im);
+      const m = fs.readFileSync(gitDir, 'utf8').match(/^gitdir:[^\S\r\n]*(\S[^\r\n]*)$/im);
       if (m) gitDir = path.resolve(process.cwd(), m[1].trim());
     }
     const gitHeadPath = path.resolve(gitDir, 'HEAD');

@@ -10,13 +10,14 @@
  */
 
 const JSONB_TYPE_SRC = '(?:"?pg_catalog"?\\s*\\.\\s*)?(?:"jsonb?"|jsonb?\\b)';
-const INTERMEDIATE_CAST_SRC = '(?:::\\s*(?:"?[a-z_][a-z0-9_"]*"?\\s*\\.\\s*)?"?[a-z_][a-z0-9_"]*"?(?:\\s*\\[\\s*\\])?\\s*\\)*\\s*)*';
-const DIRECT_JSONB_CAST_RE = new RegExp(`^\\s*\\)*\\s*${INTERMEDIATE_CAST_SRC}::\\s*${JSONB_TYPE_SRC}`, 'i');
-const CAST_AS_JSONB_RE = new RegExp(`^\\s*\\)*\\s*${INTERMEDIATE_CAST_SRC}\\s+AS\\s+${JSONB_TYPE_SRC}`, 'i');
-const AFTER_CLOSE_JSONB_RE = new RegExp(`^\\s*\\)*\\s*${INTERMEDIATE_CAST_SRC}(?:::\\s*|\\s+AS\\s+)${JSONB_TYPE_SRC}`, 'i');
+const IDENT_PART_SRC = '(?:"[a-z_][a-z0-9_]*"|[a-z_][a-z0-9_]*)';
+const INTERMEDIATE_CAST_SRC = `(?:::\\s*(?:${IDENT_PART_SRC}\\s*\\.\\s*)?${IDENT_PART_SRC}(?:\\s*\\[\\s*\\])?[\\s)]*)*`;
+const DIRECT_JSONB_CAST_RE = new RegExp(`^[\\s)]*${INTERMEDIATE_CAST_SRC}::\\s*${JSONB_TYPE_SRC}`, 'i');
+const CAST_AS_JSONB_RE = new RegExp(`^(?:[\\s)]+AS|[\\s)]*(?:::\\s*(?:${IDENT_PART_SRC}\\s*\\.\\s*)?${IDENT_PART_SRC}(?:\\s*\\[\\s*\\])?[\\s)]*)+\\bAS)\\s+${JSONB_TYPE_SRC}`, 'i');
+const AFTER_CLOSE_JSONB_RE = new RegExp(`^(?:[\\s)]*${INTERMEDIATE_CAST_SRC}::\\s*|[\\s)]+AS\\s+|[\\s)]*(?:::\\s*(?:${IDENT_PART_SRC}\\s*\\.\\s*)?${IDENT_PART_SRC}(?:\\s*\\[\\s*\\])?[\\s)]*)+\\bAS\\s+)${JSONB_TYPE_SRC}`, 'i');
 const BEFORE_CLOSE_AS_JSONB_RE = new RegExp(`\\s+AS\\s+${JSONB_TYPE_SRC}\\s*$`, 'i');
-const FUNC_JSONB_TAIL_RE = new RegExp(`^\\s*(?:\\)*\\s*(?:::\\s*[a-z_"]+)*)?,\\s*(?:'[^']*'|[^)]+)\\)\\s*(?:::\\s*|AS\\s+)${JSONB_TYPE_SRC}`, 'i');
-const STRINGIFY_JSONB_TAIL_RE = new RegExp(`^\\s*['")]*\\s*(?:::\\s*|AS\\s+)${JSONB_TYPE_SRC}`, 'i');
+const FUNC_JSONB_TAIL_RE = new RegExp(`^[\\s)]*(?:::\\s*[a-z_"]+[\\s)]*)*,\\s*(?:'[^']*'|[^\\s)][^)]*)\\)\\s*(?:::\\s*|AS\\s+)${JSONB_TYPE_SRC}`, 'i');
+const STRINGIFY_JSONB_TAIL_RE = new RegExp(`^[\\s'")]*(?:::\\s*|AS\\s+)${JSONB_TYPE_SRC}`, 'i');
 const DOUBLE_DECODE_JSONB_RE = new RegExp(`(?:#>>\\s*'\\{\\}'[\\s)]*::\\s*${JSONB_TYPE_SRC}|\\bCAST\\s*\\([^;]{0,120}#>>\\s*'\\{\\}'[\\s)]*\\bAS\\s+${JSONB_TYPE_SRC})`, 'gi');
 const CASE_TOKEN_RE = /\b(CASE|END)\b/gi;
 const CAST_OPEN_BEFORE_PAREN_RE = /\bCAST\s*$/i;
@@ -170,9 +171,9 @@ function hasJsonbCastAroundSlot(prevRaw, nextRaw, prefixSql, suffixSql, expr = n
   const nextNorm = normalizeSqlForCastScan(nextRaw);
   const hasDirectCast = DIRECT_JSONB_CAST_RE.test(nextNorm);
   if (hasDirectCast) return true;
-  const hasCastFunc = /\bCAST\s*\(\s*\(*\s*$/i.test(prevNorm) && CAST_AS_JSONB_RE.test(nextNorm);
+  const hasCastFunc = /\bCAST\s*\([\s(]*$/i.test(prevNorm) && CAST_AS_JSONB_RE.test(nextNorm);
   if (hasCastFunc) return true;
-  const hasCoalesceCast = /\b(?:COALESCE|NULLIF)\s*\(\s*\(*\s*$/i.test(prevNorm) && FUNC_JSONB_TAIL_RE.test(nextNorm);
+  const hasCoalesceCast = /\b(?:COALESCE|NULLIF)\s*\([\s(]*$/i.test(prevNorm) && FUNC_JSONB_TAIL_RE.test(nextNorm);
   if (hasCoalesceCast) return true;
   if (/\bCASE\b/i.test(prefixSql) && /json/i.test(suffixSql) && hasUnclosedCaseEndingInJsonb(prefixSql, suffixSql)) return true;
   if (prefixSql.includes('(') && suffixSql.includes(')') && /json/i.test(suffixSql) && hasWrappedFuncCastJsonb(prefixSql, suffixSql)) return true;
@@ -246,7 +247,7 @@ function collectAstLocalHelpers(ast, src) {
   const stringVars = new Map();
   const stringifyVars = new Set();
   const stringifyFnAliases = new Set();
-  const needStringVars = /\.unsafe\b|\bunsafe['"]\s*\]|\+\s*['"`\s]*[\w):]*json|\bJSON\s*\[/i.test(src);
+  const needStringVars = /\.unsafe\b|\bunsafe['"]\s*\]|\+['"`\s]*[\w):]*json|\bJSON\s*\[/i.test(src);
   const needStringifyVars = /\bJSON\b/.test(src);
   if (!needStringVars && !needStringifyVars) return { stringVars, stringifyVars, stringifyFnAliases };
   const bindings = [];

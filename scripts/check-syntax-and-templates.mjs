@@ -112,7 +112,7 @@ function stripRawTextElements(html) {
 
 function parseHtmlElementTree(html) {
   const cleanHtml = stripRawTextElements(html);
-  const tagRegex = /<!--[\s\S]*?-->|<(\/)?([a-zA-Z0-9-]+)((?:\s+[^"'/>\s]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/)?>/g;
+  const tagRegex = /<!--[\s\S]*?-->|<(\/)?([a-zA-Z0-9-]+)((?:\s+[^"'/>=\s]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/)?>/g;
   const root = { tag: 'ROOT', attrs: {}, children: [], parent: null };
   const stack = [root];
 
