@@ -5,15 +5,17 @@
  * - Always rethrows fatal PG SQL errors (`isFatalPgSqlError`) and aborts (`signal?.aborted`).
  * - Leaves transient upstream failures (`CIRCUIT_BREAKER_OPEN`, HTTP 429/403/5xx, network
  *   timeouts / `fetch failed` socket drops) `'pending'` so auto-resume retries them cleanly.
- * - Isolates deterministic per-item poison errors (`TypeError`, `RangeError`, `URIError`,
- *   `SyntaxError`, malformed payload/argument errors), records redacted metadata, marks them
- *   `'failed'` in `newborn_run_work_items`, and lets sibling work items on the shard complete.
+ * - Isolates deterministic per-item poison errors (local request `TypeError` via
+ *   `isLocalClientRequestTypeError`, `RangeError`, `URIError`, malformed payload/argument errors),
+ *   records redacted metadata, marks them `'failed'` in `newborn_run_work_items`, and lets
+ *   sibling work items on the shard complete.
  */
 
 import {
   isFatalPgSqlError,
   isTransientPgConnectionError,
-  isStatementTimeoutError
+  isStatementTimeoutError,
+  isRetryablePgLockError
 } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { CircuitBreakerOpenError, isLocalClientRequestTypeError } from '../../core/pinterest/client.mjs';
@@ -24,7 +26,7 @@ import {
   markWorkItemsFailed
 } from './work-items-repo.mjs';
 
-const TRANSIENT_NETWORK_MSG_RE = /^fetch failed\b|network error|socket hang up|ECONNRESET|ETIMEDOUT|ENOTFOUND|ECONNREFUSED|EAI_AGAIN|EPIPE|UND_ERR_|rate limit|too many requests/i;
+const TRANSIENT_NETWORK_MSG_RE = /^fetch failed\b|network error|socket hang up|terminated|other side closed|premature close|ECONNRESET|ETIMEDOUT|ENOTFOUND|ECONNREFUSED|EAI_AGAIN|EPIPE|UND_ERR_|rate limit|too many requests/i;
 const TRANSIENT_NET_CODE_RE = /^(?:E[A-Z0-9_]+|UND_ERR_|ERR_TLS_|ERR_SSL_|HPE_)/i;
 const DETERMINISTIC_POISON_CODE_RE = /^(?:ERR_INVALID_URL|ERR_INVALID_ARG_TYPE|ERR_INVALID_ARG_VALUE|ERR_OUT_OF_RANGE)$/i;
 const DETERMINISTIC_POISON_MSG_RE = /ByteString|Invalid URL|invalid header|Header name|Failed to parse URL|malformed|invalid argument|cannot parse/i;
@@ -44,7 +46,9 @@ function classifyWorkItemError(err, { signal = null, isBudgetAbortError = null }
   const status = Number(err?.httpStatus ?? err?.status ?? 0);
   if (status === 429 || status === 403 || status >= 500) return 'transient';
   if (err?.rate_limited === true) return 'transient';
-  if (isTimeoutError(err) || isTransientPgConnectionError(err) || isStatementTimeoutError(err)) return 'transient';
+  if (isTimeoutError(err) || isTransientPgConnectionError(err) || isStatementTimeoutError(err) || isRetryablePgLockError(err)) {
+    return 'transient';
+  }
   if (isLocalClientRequestTypeError(err)) return 'poison';
 
   const msg = String(err?.message || '');
@@ -59,8 +63,8 @@ function classifyWorkItemError(err, { signal = null, isBudgetAbortError = null }
   }
 
   if (
-    err instanceof TypeError || err instanceof RangeError || err instanceof URIError || err instanceof SyntaxError ||
-    err?.name === 'TypeError' || err?.name === 'RangeError' || err?.name === 'URIError' || err?.name === 'SyntaxError' ||
+    err instanceof RangeError || err instanceof URIError ||
+    err?.name === 'RangeError' || err?.name === 'URIError' ||
     (code && DETERMINISTIC_POISON_CODE_RE.test(code)) ||
     DETERMINISTIC_POISON_MSG_RE.test(msg)
   ) {

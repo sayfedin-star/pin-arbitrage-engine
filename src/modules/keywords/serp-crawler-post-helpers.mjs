@@ -306,22 +306,26 @@ export function buildNewbornAndCreatorPayloads({ livePreparedPins = [], liveGues
 }
 
 export async function executeSerpTxBatch(sql, txBatch, retryOptions = {}) {
-  if (!Array.isArray(txBatch) || txBatch.length === 0) return;
+  if (!Array.isArray(txBatch) || txBatch.length === 0) return {};
+  const runBuilders = async (db) => {
+    const attemptState = {};
+    for (const builder of txBatch) {
+      await (typeof builder === 'function' ? builder(db, attemptState) : builder);
+    }
+    return attemptState;
+  };
   if (typeof sql?.begin === 'function') {
-    await runInRetryableTx(sql, async (tx) => {
-      for (const builder of txBatch) {
-        await (typeof builder === 'function' ? builder(tx) : builder);
-      }
-    }, retryOptions);
-    return;
+    return await runInRetryableTx(sql, runBuilders, retryOptions);
   }
   if (typeof sql?.transaction === 'function') {
     const isLazyRequired = Boolean(sql.__atomicBuilderWrapped || (sql.options && sql.options.max !== undefined));
-    await withDbRetry(async () => {
+    return await withDbRetry(async () => {
+      const attemptState = {};
       const txPayload = isLazyRequired
-        ? txBatch.map((b) => (typeof b === 'function' ? b : () => b))
-        : txBatch.map((b) => (typeof b === 'function' ? b(sql) : b));
+        ? txBatch.map((b) => (typeof b === 'function' ? (tx) => b(tx, attemptState) : () => b))
+        : txBatch.map((b) => (typeof b === 'function' ? b(sql, attemptState) : b));
       await sql.transaction(txPayload);
+      return attemptState;
     }, {
       maxRetries: 4,
       baseDelayMs: 120,
@@ -330,18 +334,11 @@ export async function executeSerpTxBatch(sql, txBatch, retryOptions = {}) {
       fullJitter: true,
       ...retryOptions
     });
-    return;
   }
-  const runBuilders = async () => {
-    for (const builder of txBatch) {
-      await (typeof builder === 'function' ? builder(sql) : builder);
-    }
-  };
   if (sql && typeof sql.savepoint === 'function') {
-    await runBuilders();
-    return;
+    return await runBuilders(sql);
   }
-  await withDbRetry(runBuilders, {
+  return await withDbRetry(() => runBuilders(sql), {
     maxRetries: 4,
     baseDelayMs: 120,
     maxDelayMs: 2500,

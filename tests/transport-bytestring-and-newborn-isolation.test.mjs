@@ -383,7 +383,11 @@ describe('W2.3 — Newborn Per-Work-Item Poison-Pill Isolation & Status Persiste
 
     const transPivots = [
       { item_key: 'piv net', query: 'piv net', root_seed_query: 'p', source_url: '/ideas/piv-net/1/', target_pins: 25 },
-      { item_key: 'piv good', query: 'piv good', root_seed_query: 'p', source_url: '/ideas/piv-good/2/', target_pins: 25 }
+      { item_key: 'piv html', query: 'piv html', root_seed_query: 'p', source_url: '/ideas/piv-html/2/', target_pins: 25 },
+      { item_key: 'piv trunc', query: 'piv trunc', root_seed_query: 'p', source_url: '/ideas/piv-trunc/3/', target_pins: 25 },
+      { item_key: 'piv term', query: 'piv term', root_seed_query: 'p', source_url: '/ideas/piv-term/4/', target_pins: 25 },
+      { item_key: 'piv lock', query: 'piv lock', root_seed_query: 'p', source_url: '/ideas/piv-lock/5/', target_pins: 25 },
+      { item_key: 'piv good', query: 'piv good', root_seed_query: 'p', source_url: '/ideas/piv-good/6/', target_pins: 25 }
     ];
     const { sql: transSql, table: transTable } = createWorkItemTableSql(transPivots.map((p) => ({ item_kind: 'pivot', item_key: p.item_key, payload: {} })));
     const origWarn = console.warn;
@@ -396,6 +400,10 @@ describe('W2.3 — Newborn Per-Work-Item Poison-Pill Isolation & Status Persiste
           requestJson: async (url) => {
             const opts = JSON.parse(new URL(String(url)).searchParams.get('data') || '{}')?.options || {};
             if (opts.query === 'piv net') throw new TypeError('fetch failed', { cause: Object.assign(new Error('socket reset'), { code: 'ECONNRESET' }) });
+            if (opts.query === 'piv html') throw new SyntaxError('Unexpected token \'<\', "<!DOCTYPE html>" is not valid JSON');
+            if (opts.query === 'piv trunc') throw new SyntaxError('Unexpected end of JSON input');
+            if (opts.query === 'piv term') throw new TypeError('terminated');
+            if (opts.query === 'piv lock') throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
             return { ok: true, data: { resource_response: { data: { results: [] }, bookmark: '-end-' } } };
           }
         }
@@ -403,7 +411,11 @@ describe('W2.3 — Newborn Per-Work-Item Poison-Pill Isolation & Status Persiste
     } finally {
       console.warn = origWarn;
     }
-    assert.deepEqual([transTable.get('pivot:piv net').status, transTable.get('pivot:piv good').status], ['pending', 'completed']);
+    assert.deepEqual(
+      ['piv net', 'piv html', 'piv trunc', 'piv term', 'piv lock', 'piv good'].map((k) => transTable.get(`pivot:${k}`).status),
+      ['pending', 'pending', 'pending', 'pending', 'pending', 'completed'],
+      'P1-2: HTML-challenge SyntaxError, truncated JSON SyntaxError, undici TypeError("terminated"), and PG 55P03 must stay pending (never failed)'
+    );
 
     const kwTracker = createWorkItemTracker();
     const seenKws = [];

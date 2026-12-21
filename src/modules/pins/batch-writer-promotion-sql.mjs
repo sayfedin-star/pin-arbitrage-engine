@@ -101,18 +101,27 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
           ELSE NULL
         END,
         updated_at = NOW()
-      FROM effective_promotions ep
-      WHERE ep.target_guest_rank IS NOT NULL
-        AND ksp_occ.workspace_id = ep.workspace_id
-        AND ksp_occ.keyword_id = ep.keyword_id
-        AND ksp_occ.guest_rank_position = ep.target_guest_rank
-        AND ksp_occ.pin_id <> ep.pin_id
-        AND NOT EXISTS (
+      FROM (
+        SELECT ksp_occ.workspace_id, ksp_occ.keyword_id, ksp_occ.pin_id
+        FROM keyword_serp_positions ksp_occ
+        JOIN effective_promotions ep
+          ON ep.target_guest_rank IS NOT NULL
+         AND ksp_occ.workspace_id = ep.workspace_id
+         AND ksp_occ.keyword_id = ep.keyword_id
+         AND ksp_occ.guest_rank_position = ep.target_guest_rank
+         AND ksp_occ.pin_id <> ep.pin_id
+        WHERE NOT EXISTS (
           SELECT 1 FROM effective_promotions ep2
           WHERE ep2.workspace_id = ksp_occ.workspace_id
             AND ep2.keyword_id = ksp_occ.keyword_id
             AND ep2.pin_id = ksp_occ.pin_id
         )
+        ORDER BY ksp_occ.workspace_id ASC, ksp_occ.keyword_id ASC, ksp_occ.pin_id ASC
+        FOR UPDATE OF ksp_occ
+      ) locked_occ
+      WHERE ksp_occ.workspace_id = locked_occ.workspace_id
+        AND ksp_occ.keyword_id = locked_occ.keyword_id
+        AND ksp_occ.pin_id = locked_occ.pin_id
     ),
     upserted AS (
       INSERT INTO keyword_serp_positions (
@@ -193,11 +202,22 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
     ),
     deleted_sig_history AS (
       DELETE FROM keyword_serp_daily_history ksdh
-      USING sig_history_targets sht
-      WHERE ksdh.workspace_id = sht.workspace_id AND ksdh.keyword_id = sht.keyword_id
-        AND ksdh.entity_key = ('sig:' || sht.image_signature)
-      RETURNING ksdh.workspace_id, ksdh.keyword_id, ksdh.recorded_date, sht.pin_id,
-        COALESCE(ksdh.image_signature, sht.image_signature) AS image_signature, ksdh.auth_rank, ksdh.guest_rank, ksdh.recorded_at
+      USING (
+        SELECT h.workspace_id, h.keyword_id, h.recorded_date, h.entity_key, sht.pin_id, sht.image_signature
+        FROM keyword_serp_daily_history h
+        JOIN sig_history_targets sht
+          ON h.workspace_id = sht.workspace_id
+         AND h.keyword_id = sht.keyword_id
+         AND h.entity_key = ('sig:' || sht.image_signature)
+        ORDER BY h.workspace_id ASC, h.keyword_id ASC, h.recorded_date ASC, h.entity_key ASC
+        FOR UPDATE OF h SKIP LOCKED
+      ) locked_sig
+      WHERE ksdh.workspace_id = locked_sig.workspace_id
+        AND ksdh.keyword_id = locked_sig.keyword_id
+        AND ksdh.recorded_date = locked_sig.recorded_date
+        AND ksdh.entity_key = locked_sig.entity_key
+      RETURNING ksdh.workspace_id, ksdh.keyword_id, ksdh.recorded_date, locked_sig.pin_id,
+        COALESCE(ksdh.image_signature, locked_sig.image_signature) AS image_signature, ksdh.auth_rank, ksdh.guest_rank, ksdh.recorded_at
     ),
     synthetic_promo_history AS (
       SELECT dp.workspace_id, dp.keyword_id,

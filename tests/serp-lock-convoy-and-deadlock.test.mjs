@@ -335,6 +335,8 @@ describe('W3.3 Two-Phase SERP Split, Single DEFERRED RTT & Post-Commit Promotion
     assert.deepEqual(lockCall.values[0], [SIG_1, SIG_2, SIG_3, SIG_4], 'All 4 Auth+Guest signatures must reach post-commit promotion even when skipped from UMP');
     const fourTableCall = promoTxCalls.find((c) => /WITH locked_unresolved AS/i.test(c.sql));
     assert.ok(fourTableCall);
+    assert.match(fourTableCall.sql, /ORDER BY ksp_occ\.workspace_id ASC, ksp_occ\.keyword_id ASC, ksp_occ\.pin_id ASC[\s\S]*FOR UPDATE OF ksp_occ\b/i);
+    assert.match(fourTableCall.sql, /DELETE FROM keyword_serp_daily_history ksdh[\s\S]*ORDER BY h\.workspace_id ASC, h\.keyword_id ASC, h\.recorded_date ASC, h\.entity_key ASC[\s\S]*FOR UPDATE OF h SKIP LOCKED/i);
     assert.match(fourTableCall.sql, /ORDER BY h\.workspace_id ASC, h\.keyword_id ASC, h\.recorded_date ASC, h\.entity_key ASC[\s\S]*FOR UPDATE OF h SKIP LOCKED/i);
     assert.match(fourTableCall.sql, /ORDER BY p\.keyword_id ASC, p\.country ASC, p\.recorded_date ASC, p\.slot_rank ASC[\s\S]*FOR UPDATE OF p SKIP LOCKED/i);
     assert.match(fourTableCall.sql, /ORDER BY p\.workspace_id ASC, p\.keyword_id ASC, p\.ad_identity_key ASC[\s\S]*FOR UPDATE OF p SKIP LOCKED/i);
@@ -439,5 +441,50 @@ describe('W3.4 Mode C Concurrency Cap (<= 2) & Campaign Related Pins 40P01 Retry
     });
     assert.equal(attempts, 2, 'recordCampaignRelatedPins must retry 40P01 via runInRetryableTx');
     assert.equal(res.tracked, 1);
+  });
+
+  it('P2-2/P2-3: uses SAVEPOINT for Step C on active tx and aborts retry sleep immediately on AbortSignal', async () => {
+    const savepoints = [];
+    const activeTx = createMockSql((q) => {
+      if (/FOR UPDATE SKIP LOCKED/i.test(q)) throw makePgErr('55P03', 'lock timeout in savepoint');
+      return [];
+    });
+    activeTx.begin = undefined;
+    activeTx.savepoint = async (name, fn) => { savepoints.push(name); return fn(activeTx); };
+    const origWarn = console.warn;
+    console.warn = () => {};
+    try {
+      await persistSerpTransaction(activeTx, {
+        kid: 63, effectiveWorkspaceId: 2, keywordRow: { id: 63, keyword: 'maple stool', top_pin_id: null },
+        authPassRan: true, guestPassRan: false, skipTopEnrich: true,
+        masterCacheMap: new Map([['500000000009', { is_hydrated: true }]]),
+        preparedPins: [{ pin_id: '500000000009', rank_position: 1, image_signature: SIG_1 }],
+        hubSerpPayload: [{ pin_id: '500000000009', rank_position: 1 }],
+        effectiveToken: LEASE_TOKEN, newbornCaptureEnabled: false
+      });
+    } finally {
+      console.warn = origWarn;
+    }
+    assert.deepEqual(savepoints, ['serp_guest_promo']);
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    let preCalls = 0;
+    await assert.rejects(
+      () => withDbRetry(async () => { preCalls += 1; throw makePgErr('55P03', 'lock'); }, { retryOnLockConflict: true, maxRetries: 4, baseDelayMs: 500, signal: preAborted.signal }),
+      (err) => err?.code === '55P03'
+    );
+    assert.equal(preCalls, 1);
+
+    const midAbort = new AbortController();
+    let midCalls = 0;
+    const t0 = Date.now();
+    setTimeout(() => midAbort.abort(), 20);
+    await assert.rejects(
+      () => withDbRetry(async () => { midCalls += 1; throw makePgErr('40P01', 'deadlock'); }, { retryOnLockConflict: true, maxRetries: 4, baseDelayMs: 5000, maxDelayMs: 5000, signal: midAbort.signal }),
+      (err) => err?.code === '40P01'
+    );
+    assert.equal(midCalls, 1);
+    assert.ok(Date.now() - t0 < 1000);
   });
 });

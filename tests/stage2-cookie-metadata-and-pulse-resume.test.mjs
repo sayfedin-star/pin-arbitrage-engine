@@ -158,6 +158,13 @@ describe('W4.1 Bug #4 — Newborn Stage-2 Zero-Secret Cookie Metadata Read', () 
     } finally {
       console.error = prevErr;
     }
+
+    // P2-5: Direct metadataOnly caller passing partial wsSettings without embedded pool stats falls back to DB pool metadata
+    const fallbackSql = createMockSql((q) => (/FROM workspace_cookie_pool/i.test(q) ? scenarios[0].rows : []));
+    const fbStatus = await getNewbornCookieStatus(fallbackSql, {}, {
+      workspaceId: 1, wsSettings: { guest_only_discovery: false }, metadataOnly: true
+    });
+    assert.deepEqual([fbStatus.pool_size, fbStatus.healthy_count, fbStatus.zone_routing_mode], [scenarios[0].rows.length, scenarios[0].rows.length, 'two_zone_auth_plus_zero_cookie']);
   });
 });
 
@@ -177,6 +184,11 @@ describe('W4.2 Bug #5 Layer 1 — Daily Pulse Soft-Wall-Clock & Monotonic Progre
           ? { ...existing, ...incoming }
           : incoming;
         cache.set(k, merged);
+        return [];
+      }
+      if (/UPDATE trends_cache SET payload =/i.test(q)) {
+        const [rawPayload, kind, fk] = vals;
+        cache.set(mkKey(kind, fk), unwrapJsonb(rawPayload));
         return [];
       }
       if (/SELECT payload[\s\S]*FROM trends_cache/i.test(q)) {
@@ -229,14 +241,20 @@ describe('W4.2 Bug #5 Layer 1 — Daily Pulse Soft-Wall-Clock & Monotonic Progre
     });
     assert.deepEqual([stalled.resume_dispatched, stalled.reason, stalled.prev_remaining_due, dispatches.length], [false, 'no_progress', 500, 1]);
 
-    // 5. Strict progress (remaining drops 500 -> 200) -> dispatches resume #2
-    remainingInDb = 200;
+    // 5. P1-4: Clean completion clears stale no_progress latch so a later same-day run with higher remaining still resumes!
+    remainingInDb = 0;
+    const doneRes = await evaluateAndDispatchDailyPulseResume(sql, {
+      env: baseEnv, manifestKey, softWallClockHit: false, workspaceId: 2, folderId: 9, nowMs: fixedNow + 25_000, fetchImpl: fetchStub, sleepImpl: async () => {}
+    });
+    assert.equal(doneRes.reason, 'complete');
+    remainingInDb = 800; // higher than morning's 500 — must NOT falsely trigger no_progress!
     const r2 = await evaluateAndDispatchDailyPulseResume(sql, {
       env: baseEnv, manifestKey, softWallClockHit: true, workspaceId: 2, folderId: 9, nowMs: fixedNow + 30_000, fetchImpl: fetchStub, sleepImpl: async () => {}
     });
-    assert.deepEqual([r2.resume_dispatched, r2.resume_count, r2.remaining_due, dispatches.length], [true, 2, 200, 2]);
+    assert.deepEqual([r2.resume_dispatched, r2.resume_count, r2.remaining_due, dispatches.length], [true, 2, 800, 2]);
 
-    // 6. Phase-1B inspectAndFlushVelocitySlice writes soft_wall_clock_hit ONLY when deadline is reached (0 writes when clean)
+    // 6. Phase-1B inspectAndFlushVelocitySlice writes soft_wall_clock_hit ONLY when deadline is reached (0 writes when clean),
+    //    AND P1-5: latches soft_wall_clock_hit even when deadline triggers mid-way through a single/final chunk (<= 350 pins)!
     const wallSql = createMockSql(() => []);
     const cleanSlice = await inspectAndFlushVelocitySlice({
       sql: wallSql, pins: [], context: { id: 11 }, sliceLabel: 'Clean', manifestKey, workerIndex: 0
@@ -244,24 +262,37 @@ describe('W4.2 Bug #5 Layer 1 — Daily Pulse Soft-Wall-Clock & Monotonic Progre
     assert.equal(cleanSlice.softWallClockHit, false);
     assert.equal(wallSql.calls.some((c) => /trends_cache/i.test(c.sql)), false);
 
-    const hitSlice = await inspectAndFlushVelocitySlice({
+    let midChunkNow = Date.now();
+    const singleChunkPins = Array.from({ length: 16 }, (_, i) => ({
+      pin_id: String(900000000100 + i), keyword_id: 11, is_hydrated: false, save_count: null, metadata: {}
+    }));
+    const midHitSlice = await inspectAndFlushVelocitySlice({
       sql: wallSql,
-      pins: [{ pin_id: '900000000001', keyword_id: 11, metadata: {} }],
+      pins: singleChunkPins,
       context: { id: 11 },
-      sliceLabel: 'WallHit',
-      deadlineMs: Date.now() - 1000,
+      sliceLabel: 'SingleChunkWallHit',
+      deadlineMs: midChunkNow + 15,
       manifestKey,
-      workerIndex: 4
+      workerIndex: 4,
+      inspectOptions: {
+        skipJitter: true,
+        batchPidgetsFn: async () => new Map(),
+        fetchPinHybridFn: async (pid) => {
+          await new Promise((r) => setTimeout(r, 25));
+          return { ok: true, status: 200, pin: { pin_id: pid, save_count: 10, has_explicit_saves: true } };
+        }
+      }
     });
-    assert.deepEqual([hitSlice.softWallClockHit, hitSlice.remainingCount], [true, 1]);
+    assert.equal(midHitSlice.softWallClockHit, true, 'P1-5: Mid-chunk deadline inside single/final chunk must set softWallClockHit=true');
+    assert.ok(midHitSlice.remainingCount > 0, `P1-5: Mid-chunk skipped pins must be counted in remainingCount (got ${midHitSlice.remainingCount})`);
     const latchCall = wallSql.calls.find((c) => /INSERT INTO trends_cache/i.test(c.sql));
-    assert.ok(latchCall, 'Soft wall-clock hit must latch manifest in trends_cache');
+    assert.ok(latchCall, 'P1-5: Single/final-chunk soft wall-clock hit must latch manifest in trends_cache');
     assert.equal(unwrapJsonb(latchCall.values[2]).soft_wall_clock_hit, true);
   });
 });
 
 describe('W4.3 Bug #5 Layer 2 — Same-Day Attempt Guard for Non-Transient Unhydratable Pins', () => {
-  it('stamps hydration_attempted_utc on non-transient null-saves (both empty detail & null-save detail), never on transient errors, skips same-day retries, and filters remaining SQL', async () => {
+  it('stamps hydration_attempted_utc ONLY on clean HTTP 200 null-saves, never on 302/400/401/451/ok:false or transient errors, skips same-day retries, and filters remaining SQL', async () => {
     const todayMs = Date.parse('2026-12-21T08:00:00.000Z');
     const todayUtc = '2026-12-21';
     const mkPin = (pinId, extra = {}) => ({
@@ -269,52 +300,50 @@ describe('W4.3 Bug #5 Layer 2 — Same-Day Attempt Guard for Non-Transient Unhyd
       is_hydrated: false, last_scraped_at: null, metadata: {}, ...extra
     });
 
-    // 1. Non-transient Path 1 (HTTP 200 pin with null saves) & Path 2 (HTTP 200 parse_failed -> detail=null)
+    // 1. Clean HTTP 200 OK pin with null saves stamps hydration_attempted_utc (without forging save_count or is_hydrated)
     const pNullSaves = mkPin('940000000001');
-    const pParseFail = mkPin('940000000002');
-    const nonTransientOut = await inspectPinsConcurrently([pNullSaves, pParseFail], { id: 7 }, 'NonTransient', {
+    const nonTransientOut = await inspectPinsConcurrently([pNullSaves], { id: 7 }, 'NonTransient', {
       nowMs: todayMs,
       skipJitter: true,
       batchPidgetsFn: async () => new Map(),
-      fetchPinHybridFn: async (pid) => (pid === '940000000001'
-        ? { ok: true, status: 200, pinResourceChecked: true, pin: { pin_id: pid, title: 'Ad Pin Without Saves' } }
-        : { ok: false, status: 200, pin: null, error: 'parse_failed' }),
+      fetchPinHybridFn: async (pid) => ({
+        ok: true, status: 200, pinResourceChecked: true, pin: { pin_id: pid, title: 'Ad Pin Without Saves' }
+      }),
       fetchPinFromPinterestFn: async () => ({ ok: false, status: 200, pin: null, error: 'parse_failed' })
     });
 
-    assert.equal(nonTransientOut.length, 2, 'Must NOT silently drop non-transient unhydratable pins');
-    for (const rec of nonTransientOut) {
-      assert.equal(rec.is_hydrated, false, 'Must NEVER falsely mark is_hydrated=true');
-      assert.equal(rec.save_count, null, 'Must NEVER forge save_count=0');
-      assert.equal(rec.has_explicit_saves, false);
-      assert.equal(rec.was_live_scraped, false);
-      assert.equal(rec.scrape_failed, true);
-      assert.equal(rec.extra_meta?.hydration_attempted_utc, todayUtc);
-    }
+    assert.equal(nonTransientOut.length, 1, 'Clean HTTP 200 null-saves pin must emit attempt record');
+    assert.equal(nonTransientOut[0].is_hydrated, false, 'Must NEVER falsely mark is_hydrated=true');
+    assert.equal(nonTransientOut[0].save_count, null, 'Must NEVER forge save_count=0');
+    assert.equal(nonTransientOut[0].has_explicit_saves, false);
+    assert.equal(nonTransientOut[0].was_live_scraped, false);
+    assert.equal(nonTransientOut[0].scrape_failed, true);
+    assert.equal(nonTransientOut[0].extra_meta?.hydration_attempted_utc, todayUtc);
 
     // Flush persists hydration_attempted_utc atomically without bumping crawled_at or last_polled_at
     const flushSql = createMockSql(() => []);
-    const syncList = buildUnifiedSyncList([pNullSaves, pParseFail], nonTransientOut, 7);
+    const syncList = buildUnifiedSyncList([pNullSaves], nonTransientOut, 7);
     await flushToUnifiedPostgres(syncList, { id: 7, workspace_id: 2 }, null, { sql: flushSql, workspaceId: 2 });
     const stampCall = flushSql.calls.find((c) => /UPDATE universal_master_pins ump[\s\S]*hydration_attempted_utc/i.test(c.sql));
     assert.ok(stampCall, 'flushToUnifiedPostgres must atomically stamp hydration_attempted_utc on UMP');
-    const stampedRows = unwrapJsonb(stampCall.values[0]);
-    assert.deepEqual(stampedRows, [
-      { pin_id: '940000000001', attempted_utc: todayUtc },
-      { pin_id: '940000000002', attempted_utc: todayUtc }
-    ]);
+    assert.deepEqual(unwrapJsonb(stampCall.values[0]), [{ pin_id: '940000000001', attempted_utc: todayUtc }]);
     assert.equal(flushSql.calls.some((c) => /UPDATE keyword_serp_positions/i.test(c.sql)), false, 'Unhydratable attempt must not bump SERP crawled_at');
     assert.equal(flushSql.calls.some((c) => /UPDATE workspace_newborn_pins/i.test(c.sql)), false, 'Unhydratable attempt must not bump newborn last_polled_at');
 
-    // 2. Transient errors (429, 403, 503, timeout isTransient, breaker open) MUST NEVER stamp hydration_attempted_utc
-    const transientCases = [
+    // 2. P1-3: Transient errors AND non-2xx/ok:false HTTP responses (302, 400, 401, 451, { ok: false, status: 200 }) MUST NEVER stamp hydration_attempted_utc
+    const blockedCases = [
       { label: '429', res: { ok: false, status: 429, rate_limited: true, error: 'HTTP 429' } },
       { label: '403', res: { ok: false, status: 403, error: 'HTTP 403' } },
       { label: '503', res: { ok: false, status: 503, is_transient_error: true, error: 'HTTP 503' } },
       { label: 'timeout', res: { ok: false, status: 0, isTransient: true, error: 'ETIMEDOUT' } },
-      { label: 'breaker', res: { ok: false, status: 429, circuit_open: true, error: 'CIRCUIT_BREAKER_OPEN' } }
+      { label: 'breaker', res: { ok: false, status: 429, circuit_open: true, error: 'CIRCUIT_BREAKER_OPEN' } },
+      { label: '302-redirect', res: { ok: false, status: 302, error: 'HTTP 302' } },
+      { label: '400-bad-req', res: { ok: false, status: 400, error: 'HTTP 400' } },
+      { label: '401-unauth', res: { ok: false, status: 401, error: 'HTTP 401' } },
+      { label: '451-legal', res: { ok: false, status: 451, error: 'HTTP 451' } },
+      { label: '200-ok-false-parse-fail', res: { ok: false, status: 200, pin: null, error: 'parse_failed' } }
     ];
-    for (const tc of transientCases) {
+    for (const tc of blockedCases) {
       const out = await inspectPinsConcurrently([mkPin('940000000010')], { id: 7 }, `Tr-${tc.label}`, {
         nowMs: todayMs,
         skipJitter: true,
@@ -322,7 +351,7 @@ describe('W4.3 Bug #5 Layer 2 — Same-Day Attempt Guard for Non-Transient Unhyd
         fetchPinHybridFn: async () => tc.res,
         fetchPinFromPinterestFn: async () => tc.res
       });
-      assert.equal(out.length, 0, `Transient ${tc.label} must NOT emit hydration_attempted_utc record`);
+      assert.equal(out.length, 0, `${tc.label} must NOT emit hydration_attempted_utc record`);
     }
 
     // 3. Same-day attempted pin is skipped with 0 HTTP fetches today, then retried tomorrow UTC or on force=true

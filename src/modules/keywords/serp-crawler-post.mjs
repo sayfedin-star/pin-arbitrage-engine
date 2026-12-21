@@ -7,7 +7,7 @@
  * and `auto_serp` Creator Tracked Pins enrollment) (`< 400 LOC`).
  */
 
-import { jsonbParam, runInRetryableTx, isRetryablePgLockError } from '../../db/client.mjs';
+import { jsonbParam, runInRetryableTx, runInSavepoint, isRetryablePgLockError } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactKeyword } from '../../lib/ci-redaction.mjs';
@@ -97,7 +97,6 @@ export async function persistSerpTransaction(sql, {
   updatedMetadata = {}, skipTopEnrich = false, appSettings = {}
 }) {
   const txBatch = [(db) => db`SET CONSTRAINTS uq_ksp_auth_rank, uq_ksp_guest_rank, uq_ksgu_guest_rank DEFERRED;`];
-  let newbornStagedCount = 0, autoEnrolledCreatorPinsCount = 0, promotedPersistedCount = 0;
 
   const { deletedPinEntryById, deletedPinIds, livePreparedPins, liveGuestIngestPins, liveResolvedGuestPins, liveHubSerpPayload, effectiveTopPin } =
     partitionSerpCrawlPayload({ preparedPins, guestIngestPins, resolvedGuestPins, hubSerpPayload, topPin });
@@ -300,7 +299,7 @@ export async function persistSerpTransaction(sql, {
   });
 
   if (authPassRan || guestPassRan) {
-    txBatch.push(async (db) => {
+    txBatch.push(async (db, state) => {
       const adRes = await persistSerpPromotedPinsTx(db, {
         workspaceId: effectiveWorkspaceId,
         keywordId: kid,
@@ -309,7 +308,7 @@ export async function persistSerpTransaction(sql, {
         signatureToPinId: mergedSignatureToPinId,
         deactivateUnseen: (!authPassRan || canCommitAuthSerp) && (!guestPassRan || canCommitGuestSerp)
       });
-      promotedPersistedCount = Number(adRes?.persisted_count || 0);
+      state.promotedPersistedCount = Number(adRes?.persisted_count || 0);
     });
   }
 
@@ -339,7 +338,7 @@ export async function persistSerpTransaction(sql, {
     liveGuestIngestPins
   });
   if (newbornCaptureEnabled && newbornCandidatePool.length > 0 && (canCommitAuthSerp || canCommitGuestSerp)) {
-    txBatch.push(async (db) => {
+    txBatch.push(async (db, state) => {
       const res = await stageSerpNewbornDualCapture(db, {
         workspaceId: effectiveWorkspaceId,
         folderId: newbornFolderId ?? folderId,
@@ -348,19 +347,19 @@ export async function persistSerpTransaction(sql, {
         pins: newbornCandidatePool,
         appSettings
       });
-      newbornStagedCount = Number(res?.staged_count || 0);
+      state.newbornStagedCount = Number(res?.staged_count || 0);
     });
   }
 
   if (newbornCandidatePool.length > 0 && (canCommitAuthSerp || canCommitGuestSerp) && creatorItems.length > 0) {
-    txBatch.push(async (db) => {
+    txBatch.push(async (db, state) => {
       const enrolled = await autoEnrollCreatorTrackedPinsBatch(db, {
         workspaceId: effectiveWorkspaceId,
         items: creatorItems,
         enrollmentSource: 'auto_serp',
         sourceFolderId: folderId
       });
-      autoEnrolledCreatorPinsCount = Number(enrolled?.enrolled_count || 0);
+      state.autoEnrolledCreatorPinsCount = Number(enrolled?.enrolled_count || 0);
     });
   }
 
@@ -382,14 +381,20 @@ export async function persistSerpTransaction(sql, {
       AND crawl_lease_token = ${effectiveToken}::uuid;
   `);
 
-  await executeSerpTxBatch(sql, txBatch);
+  const txCounters = (await executeSerpTxBatch(sql, txBatch)) || {};
 
   // Step C: Decoupled post-commit cross-keyword guest promotion micro-tx (zero hold-and-wait with SERP tx locks).
   if (promoPins.length > 0) {
     try {
-      await runInRetryableTx(sql, (tx) => promoteUnresolvedGuestPinsBatch(tx, promoPins, {
-        constraintsAlreadyDeferred: isAlreadyInTx
-      }));
+      if (isAlreadyInTx) {
+        await runInSavepoint(sql, 'serp_guest_promo', (sp) => promoteUnresolvedGuestPinsBatch(sp, promoPins, {
+          constraintsAlreadyDeferred: true
+        }));
+      } else {
+        await runInRetryableTx(sql, (tx) => promoteUnresolvedGuestPinsBatch(tx, promoPins, {
+          constraintsAlreadyDeferred: false
+        }));
+      }
     } catch (promoErr) {
       if (isFatalPgSqlError(promoErr)) throw promoErr;
       const errKind = isRetryablePgLockError(promoErr) ? 'lock_conflict' : 'transient';
@@ -400,5 +405,9 @@ export async function persistSerpTransaction(sql, {
     }
   }
 
-  return { newbornStagedCount, autoEnrolledCreatorPinsCount, promotedPersistedCount };
+  return {
+    newbornStagedCount: Number(txCounters.newbornStagedCount || 0),
+    autoEnrolledCreatorPinsCount: Number(txCounters.autoEnrolledCreatorPinsCount || 0),
+    promotedPersistedCount: Number(txCounters.promotedPersistedCount || 0)
+  };
 }

@@ -323,14 +323,44 @@ describe('W1.4 Finding #8 High-Ad Page-1 Fullness Calibration in [SERP Guard]', 
       { expectedCount: 25, minRequiredForEviction: 5, expectedGuestCount: 25, guestMinRequiredForEviction: 5 }
     );
 
-    // 2. High-Ad Auth + Guest Page-1 (4 organic + 16 promoted = 20 >= 15, promo >= 5, no HTTP abort) -> lowers from 14 to 4
+    // 2. High-Ad Auth + Guest Page-1 (7 organic + 16 promoted = 23 >= 15, available=9 -> warm floor=floor(9*0.70)=6; 4 org + 19 ads -> avail=6 -> floor=4)
     assert.deepEqual(
       computeDualSerpEvictionThresholds({
         effectiveTarget: 25, priorActiveCount: 20, priorGuestCount: 20,
-        authOrganicCount: 4, authPromotedCount: 16, authPaginationAborted: false,
-        guestOrganicCount: 3, guestPromotedCount: 15, guestPaginationAborted: false
+        authOrganicCount: 7, authPromotedCount: 16, authPaginationAborted: false,
+        guestOrganicCount: 4, guestPromotedCount: 19, guestPaginationAborted: false
       }),
-      { expectedCount: 20, minRequiredForEviction: 4, expectedGuestCount: 20, guestMinRequiredForEviction: 3 }
+      { expectedCount: 20, minRequiredForEviction: 6, expectedGuestCount: 20, guestMinRequiredForEviction: 4 }
+    );
+    // Cold-start High-Ad (prior=0, baseMin=5, 4 org + 16 ads -> avail=9 -> floor(9*0.50)=4)
+    assert.equal(
+      computeDualSerpEvictionThresholds({
+        effectiveTarget: 25, priorActiveCount: 0, authOrganicCount: 4, authPromotedCount: 16
+      }).minRequiredForEviction,
+      4
+    );
+
+    // 2b. P1-1 Non-tautological guard: degraded 50%-loss (org=10, promo=5, target=25/50) MUST NOT collapse floor to org!
+    assert.equal(
+      computeDualSerpEvictionThresholds({
+        effectiveTarget: 25, priorActiveCount: 25, authOrganicCount: 10, authPromotedCount: 5
+      }).minRequiredForEviction,
+      14,
+      'org=10 + promo=5 (avail=20, prior=25) must compute floor=14 (> 10) and block false eviction'
+    );
+    assert.equal(
+      computeDualSerpEvictionThresholds({
+        effectiveTarget: 50, priorActiveCount: 45, authOrganicCount: 10, authPromotedCount: 5
+      }).minRequiredForEviction,
+      31,
+      'Multi-page target=50 with org=10 + promo=5 (15 < fullnessMin=30) must keep strict baseMin=31'
+    );
+    assert.equal(
+      computeDualSerpEvictionThresholds({
+        effectiveTarget: 50, priorActiveCount: 45, authOrganicCount: 20, authPromotedCount: 10
+      }).minRequiredForEviction,
+      28,
+      'Multi-page target=50 with org=20 + promo=10 (avail=40) must compute floor=28 (> 20) and block false eviction'
     );
 
     // 3. Extreme-Ad edge case (25 ads + 2 organic -> safeTarget - promo = 0 -> floor clamps cleanly to 1 so org=2 passes)
@@ -390,11 +420,11 @@ describe('W1.4 Finding #8 High-Ad Page-1 Fullness Calibration in [SERP Guard]', 
       repin_count: 10
     }));
     const adDenseResults = [
-      ...Array.from({ length: 4 }, (_, i) => makeOrganicPin(i, 971000000001)),
+      ...Array.from({ length: 7 }, (_, i) => makeOrganicPin(i, 971000000001)),
       ...Array.from({ length: 16 }, (_, i) => makePromotedPin(i, 981000000001))
     ];
 
-    // A. Ad-dense Page 1 (4 organic + 16 promoted = 20) against 20 prior active -> commits Auth & Guest SERP cleanly!
+    // A. Ad-dense Page 1 (7 organic + 16 promoted = 23) against 20 prior active -> commits Auth & Guest SERP cleanly!
     const adDenseSql = makeSerpBatchMockSql({ priorActiveSnapshots: priorSnapshots });
     await withMockedGlobalFetch(
       async () => okJson({ resource_response: { bookmark: '-end-', data: { results: adDenseResults, guides: [] } } }),
@@ -404,9 +434,9 @@ describe('W1.4 Finding #8 High-Ad Page-1 Fullness Calibration in [SERP Guard]', 
           skip_top_enrich: true, enable_newborn_capture: false
         });
         assert.equal(res.success, true);
-        assert.notEqual(res.incomplete, true, 'Ad-dense Page 1 (4 organic + 16 ads) must not be marked incomplete');
-        assert.equal(res.crawled_pins, 4);
-        assert.equal(res.guest_pins_count, 4);
+        assert.notEqual(res.incomplete, true, 'Ad-dense Page 1 (7 organic + 16 ads) must not be marked incomplete');
+        assert.equal(res.crawled_pins, 7);
+        assert.equal(res.guest_pins_count, 7);
       }
     );
     assert.ok(

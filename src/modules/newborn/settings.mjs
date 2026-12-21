@@ -219,7 +219,12 @@ export async function getNewbornCookieStatus(
   let errorCode = null;
 
   if (metadataOnly) {
-    if (!effectivePoolSummary && !wsSettings && typeof sql === 'function') {
+    const hasEmbeddedPoolStats = Boolean(
+      wsSettings && typeof wsSettings === 'object' && (
+        wsSettings.pool_size !== undefined || wsSettings.cookie_health !== undefined
+      )
+    );
+    if (!effectivePoolSummary && !hasEmbeddedPoolStats && typeof sql === 'function') {
       const targetWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0
         ? Number(workspaceId)
         : DEFAULT_WORKSPACE_ID;

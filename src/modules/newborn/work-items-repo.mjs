@@ -268,28 +268,10 @@ export async function markWorkItemsFailed(sql, { runId, workspaceId, items = [],
   return { updatedCount };
 }
 
-function isPgDeadlockError(err) {
-  const code = String(err?.code || err?.sqlState || '').trim().toUpperCase();
-  return code === '40P01' || /deadlock detected/i.test(String(err?.message || ''));
-}
-
-async function withDeadlockSafeDbRetry(operation, { maxDeadlockRetries = 3, baseDelayMs = 25 } = {}) {
-  let attempt = 0;
-  while (true) {
-    try {
-      return await withDbRetry(operation);
-    } catch (err) {
-      if (!isPgDeadlockError(err) || attempt >= maxDeadlockRetries) throw err;
-      attempt += 1;
-      await new Promise((resolve) => setTimeout(resolve, baseDelayMs * attempt + Math.floor(Math.random() * 25)));
-    }
-  }
-}
-
 /**
  * Deadlock-free cross-shard `board_more_ideas` claim (1 batch per chunk):
  * monotonic `ORDER BY r.item_key ASC` + `ON CONFLICT (run_id, item_kind, item_key) DO NOTHING RETURNING item_key`
- * wrapped in `withDbRetry` + explicit `40P01` deadlock retry belt-and-suspenders.
+ * wrapped in unified `withDbRetry(..., { retryOnLockConflict: true })`.
  */
 export async function claimBoardsBatch(sql, { runId, workspaceId, shardIndex = 0, boards = [] } = {}) {
   const claimedKeys = new Set();
@@ -319,14 +301,14 @@ export async function claimBoardsBatch(sql, { runId, workspaceId, shardIndex = 0
 
   for (let i = 0; i < rows.length; i += WORK_ITEM_BATCH_SIZE) {
     const chunk = rows.slice(i, i + WORK_ITEM_BATCH_SIZE);
-    const won = await withDeadlockSafeDbRetry(() => sql`
+    const won = await withDbRetry(() => sql`
       INSERT INTO newborn_run_work_items (run_id, workspace_id, item_kind, item_key, shard_index, status, payload, completed_at)
       SELECT ${rid}::bigint, ${wid}::int, 'board', r.item_key, ${sIdx}::smallint, 'completed', COALESCE(r.payload, '{}'::jsonb), NOW()
       FROM jsonb_to_recordset(${jsonbParam(sql, chunk)}) AS r(item_key text, payload jsonb)
       ORDER BY r.item_key ASC
       ON CONFLICT (run_id, item_kind, item_key) DO NOTHING
       RETURNING item_key;
-    `);
+    `, { maxRetries: 3, baseDelayMs: 25, maxDelayMs: 250, retryOnLockConflict: true, fullJitter: true });
     for (const r of (Array.isArray(won) ? won : [])) {
       const k = String(r?.item_key || '').trim();
       if (k) claimedKeys.add(k);

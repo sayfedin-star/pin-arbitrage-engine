@@ -54,17 +54,14 @@ function isSameDayUnhydratableSkip(pin, nowMs, options = {}) {
 
 function isNonTransientDeepAttempt(fetchRes, fetchError, signal = null) {
   if (signal?.aborted || fetchError || !fetchRes || typeof fetchRes !== 'object') return false;
+  if (fetchRes.ok !== true) return false;
   if (fetchRes.isTransient === true || fetchRes.is_transient_error === true) return false;
   if (fetchRes.rate_limited === true || fetchRes.rateLimited === true) return false;
   if (fetchRes.circuit_open === true || fetchRes.circuitOpen === true) return false;
   const outcome = classifyInspectPinOutcome(fetchRes, fetchError);
   if (outcome.isRateLimited || outcome.isTransient || outcome.isConfirmed404) return false;
   const status = Number(fetchRes.status);
-  if (Number.isFinite(status) && status > 0) {
-    if (status === 429 || status === 403 || status === 408 || status === 412 || status >= 500) return false;
-  } else if (fetchRes.ok !== true) {
-    return false;
-  }
+  if (Number.isFinite(status) && status > 0 && (status < 200 || status >= 300)) return false;
   const errMsg = String(fetchRes.error || '').toLowerCase();
   if (/(?:breaker|circuit|timeout|aborted|rate[_ ]limit|429|403|econn|socket|network|fetch failed)/i.test(errMsg)) {
     return false;
@@ -193,8 +190,8 @@ async function inspectPin(pin, kw, options = {}) {
     await new Promise((r) => setTimeout(r, jitter));
   }
 
-  const nonTransientDeepAttempt = !isDead && isNonTransientDeepAttempt(fetchRes, fetchError, signal);
-  if (!detail && !isDead && !nonTransientDeepAttempt) return null;
+  const nonTransientDeepAttempt = !isDead && Boolean(detail) && isNonTransientDeepAttempt(fetchRes, fetchError, signal);
+  if (!detail && !isDead) return null;
   return buildInspectedPinRecord(
     pin,
     detail,
@@ -216,6 +213,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
   let pidgetsHitCount = 0;
   let deepFallbackCount = 0;
   let cacheHitCount = 0;
+  let deadlineSkippedCount = 0;
   const total = pins.length;
   const nowMs = options.nowMs ?? Date.now();
   const deadlineMs = Number.isFinite(Number(options.deadlineMs)) && Number(options.deadlineMs) > 0
@@ -255,7 +253,11 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
   console.log(`  [*] ${label}: Inspecting ${total} pins (Stage-1 Pidgets candidates: ${pidgetsCandidateIds.length}, Concurrency: ${CONCURRENCY}, Hub Batch: ${BATCH_SIZE})...`);
 
   const pool = pinDecisions.map(({ pin: p, guard, sameDayAttemptSkipped }) => sem.run(async () => {
-    if (options.signal?.aborted || isPastDeadline()) return;
+    if (options.signal?.aborted) return;
+    if (isPastDeadline()) {
+      deadlineSkippedCount += 1;
+      return;
+    }
     try {
       if (guard.lane === 'deleted') return;
       if (sameDayAttemptSkipped) {
@@ -312,5 +314,9 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
   }));
 
   await Promise.allSettled(pool);
+  if (options.statsOut && typeof options.statsOut === 'object') {
+    options.statsOut.deadlineSkipped = deadlineSkippedCount;
+    options.statsOut.deadlineHit = deadlineSkippedCount > 0;
+  }
   return enrichedPins;
 }

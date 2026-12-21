@@ -89,7 +89,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
     scopedKeywordIdsInput = [], targetKeywordIdsInput = [],
     runExpansion = false, expansionKeywordIdsInput = [], expansionCountry = 'US',
     scopedKeywordsEnv = false,
-    cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest, softWallClockMs = null
+    cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest, softWallClockMs = null, manifestKey = ''
   } = cfg;
   const runPhase1A = fleetPhase !== 'phase1b';
   const runPhase1B = fleetPhase !== 'phase1a';
@@ -311,7 +311,8 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
   const { enrichedList, unifiedDbSynced, cachedCount, fetchedCount, deadCount, skippedSameDayCount, softWallClockHit, remainingCount } = await inspectAndFlushVelocitySlice({
     sql, pins: myPins, context: folderContext,
     sliceLabel: `Folder Slice ${workerIndex + 1}/${workerTotal}`,
-    workspaceId: effectiveFolderWid, logPrefix: '[Mode C]', signal, softWallClockMs
+    workspaceId: effectiveFolderWid, logPrefix: '[Mode C]', signal, softWallClockMs,
+    manifestKey, workerIndex
   });
   console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins (same-day skipped: ${skippedSameDayCount}) | Flushed ${unifiedDbSynced} chunk(s) to Unified PostgreSQL${softWallClockHit ? ` [soft-wall-clock: ${remainingCount} deferred]` : ''}.`);
 

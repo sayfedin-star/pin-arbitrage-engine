@@ -134,15 +134,18 @@ export async function releaseKeywordCrawlLease(sql, { workspaceId, keywordId, ef
   }
 }
 
-function calibrateAdDenseEvictionFloor(baseMin, organicCount, promotedCount, paginationAborted, safeTarget) {
+function calibrateAdDenseEvictionFloor(baseMin, organicCount, promotedCount, paginationAborted, safeTarget, safePrior = 0) {
   if (paginationAborted || organicCount === null || organicCount === undefined) return baseMin;
   const rawOrg = Number(organicCount);
   const rawPromo = Number(promotedCount);
   if (!Number.isFinite(rawOrg) || !Number.isFinite(rawPromo)) return baseMin;
   const org = Math.max(0, Math.round(rawOrg));
   const promo = Math.max(0, Math.round(rawPromo));
-  if (org >= 1 && promo >= 5 && (org + promo) >= Math.min(15, safeTarget)) {
-    return Math.min(baseMin, Math.max(1, Math.min(org, safeTarget - promo)));
+  const fullnessMin = Math.min(safeTarget, Math.max(15, Math.ceil(safeTarget * 0.60)));
+  if (org >= 1 && promo >= 5 && (org + promo) >= fullnessMin) {
+    const availableSlots = Math.max(1, safeTarget - promo);
+    const ratio = safePrior === 0 ? 0.50 : 0.70;
+    return Math.min(baseMin, Math.max(1, Math.floor(availableSlots * ratio)));
   }
   return baseMin;
 }
@@ -167,7 +170,7 @@ export function computeDualSerpEvictionThresholds({
     ? Math.min(5, safeTarget)
     : Math.min(Math.max(5, Math.floor(expectedCount * 0.70)), Math.max(5, expectedCount));
   const minRequiredForEviction = calibrateAdDenseEvictionFloor(
-    baseMinAuth, authOrganicCount, authPromotedCount, Boolean(authPaginationAborted), safeTarget
+    baseMinAuth, authOrganicCount, authPromotedCount, Boolean(authPaginationAborted), safeTarget, safePriorAuth
   );
 
   const expectedGuestCount = safePriorGuest > 0 ? Math.min(safeTarget, safePriorGuest) : safeTarget;
@@ -175,7 +178,7 @@ export function computeDualSerpEvictionThresholds({
     ? Math.min(5, safeTarget)
     : Math.min(Math.max(5, Math.floor(expectedGuestCount * 0.70)), Math.max(5, expectedGuestCount));
   const guestMinRequiredForEviction = calibrateAdDenseEvictionFloor(
-    baseMinGuest, guestOrganicCount, guestPromotedCount, Boolean(guestPaginationAborted), safeTarget
+    baseMinGuest, guestOrganicCount, guestPromotedCount, Boolean(guestPaginationAborted), safeTarget, safePriorGuest
   );
 
   return {

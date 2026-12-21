@@ -33,25 +33,24 @@ export function buildInspectedPinRecord(
   });
   const authenticSaves = acceptance.saveCount;
   const hasExplicitDetailSaves = acceptance.acceptedSaves;
+  const resStatus = Number(fetchRes?.status);
+  const hasClean2xxStatus = !Number.isFinite(resStatus) || resStatus === 0 || (resStatus >= 200 && resStatus < 300);
   const isNonTransientResponse = Boolean(
     !isDead &&
     !fetchError &&
+    detail &&
     (nonTransientDeepAttempt === true || (
       nonTransientDeepAttempt !== false &&
       fetchRes &&
       typeof fetchRes === 'object' &&
+      fetchRes.ok === true &&
+      hasClean2xxStatus &&
       fetchRes.isTransient !== true &&
       fetchRes.is_transient_error !== true &&
       fetchRes.rate_limited !== true &&
       fetchRes.rateLimited !== true &&
       fetchRes.circuit_open !== true &&
-      fetchRes.circuitOpen !== true &&
-      Number(fetchRes.status) !== 429 &&
-      Number(fetchRes.status) !== 403 &&
-      Number(fetchRes.status) !== 408 &&
-      Number(fetchRes.status) !== 412 &&
-      !(Number(fetchRes.status) >= 500) &&
-      (fetchRes.ok === true || (Number.isFinite(Number(fetchRes.status)) && Number(fetchRes.status) > 0 && Number(fetchRes.status) < 500))
+      fetchRes.circuitOpen !== true
     ))
   );
   const safeNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();

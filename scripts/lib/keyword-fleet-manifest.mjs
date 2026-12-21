@@ -134,6 +134,27 @@ function buildDailyPulseResumeCounterKey(todayUtcIso) {
   return `daily_pulse_resume_count:${cleanDay}`;
 }
 
+async function clearDailyPulseScopeProgressLatch(sql, counterKey, scopeKey, nowMs) {
+  const [row] = await sql`
+    SELECT payload FROM trends_cache
+    WHERE cache_kind = ${DAILY_PULSE_RESUME_CACHE_KIND} AND country = 'GL' AND filter_key = ${counterKey} AND expires_at > NOW()
+    LIMIT 1;
+  `;
+  const prev = parseJsonObject(row?.payload, { fallback: null });
+  if (!prev) return;
+  const byScope = (prev.last_remaining_by_scope && typeof prev.last_remaining_by_scope === 'object') ? { ...prev.last_remaining_by_scope } : {};
+  const hadScope = Object.prototype.hasOwnProperty.call(byScope, scopeKey);
+  const matchedTop = prev.scope_key === scopeKey || (!prev.scope_key && prev.last_remaining_due !== undefined);
+  if (!hadScope && !matchedTop) return;
+  delete byScope[scopeKey];
+  const next = { ...prev, last_remaining_by_scope: byScope, updated_at: new Date(nowMs).toISOString() };
+  if (matchedTop) { delete next.last_remaining_due; delete next.remaining_due; delete next.scope_key; }
+  await sql`
+    UPDATE trends_cache SET payload = ${jsonbParam(sql, next)}, updated_at = NOW()
+    WHERE cache_kind = ${DAILY_PULSE_RESUME_CACHE_KIND} AND country = 'GL' AND filter_key = ${counterKey};
+  `;
+}
+
 async function countRemainingUnhydratedTodayPins(sql, {
   todayUtcIso,
   workspaceId = null,
@@ -303,7 +324,14 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
     console.warn('[daily-pulse-resume] Remaining pin check warning:', redactSecrets(err?.message || String(err)));
     return { ...base, reason: 'remaining_check_failed' };
   }
-  if (remainingDue <= 0) return { ...base, reason: 'complete' };
+  const scopeKey = buildDailyPulseResumeScopeKey({ workspaceId, folderId, targetKeyword, intakeBatchId });
+  const clearLatchSafe = () => clearDailyPulseScopeProgressLatch(sql, counterKey, scopeKey, nowMs).catch((err) => {
+    if (isFatalPgSqlError(err)) throw err;
+  });
+  if (remainingDue <= 0) {
+    await clearLatchSafe();
+    return { ...base, reason: 'complete' };
+  }
 
   let effectiveSoftWallClockHit = typeof softWallClockHit === 'boolean' ? softWallClockHit : false;
   const resolvedManifestKey = String(manifestKey || env?.MANIFEST_KEY || '').trim();
@@ -315,35 +343,24 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
     effectiveSoftWallClockHit = Boolean(snap?.softWallClockHit);
   }
   if (stage1bResult === 'success' && !effectiveSoftWallClockHit) {
+    await clearLatchSafe();
     console.log(`[Daily Pulse] Phase 1B completed cleanly (0 wall-clock deferrals; ${remainingDue} unhydratable pin(s) skipped until next UTC day) — no self-resume needed.`);
     return { ...base, remaining_due: remainingDue, reason: 'phase1b_clean_no_wall_clock_hit' };
   }
 
   const [counterRow] = await sql`
-    SELECT payload
-    FROM trends_cache
-    WHERE cache_kind = ${DAILY_PULSE_RESUME_CACHE_KIND}
-      AND country = 'GL'
-      AND filter_key = ${counterKey}
-      AND expires_at > NOW()
+    SELECT payload FROM trends_cache
+    WHERE cache_kind = ${DAILY_PULSE_RESUME_CACHE_KIND} AND country = 'GL' AND filter_key = ${counterKey} AND expires_at > NOW()
     LIMIT 1;
   `;
   const prevPayload = parseJsonObject(counterRow?.payload, { fallback: {} });
   const currentCount = Math.max(0, Math.trunc(Number(prevPayload.resume_count || 0)));
   if (currentCount >= safeMax) {
-    return {
-      ...base,
-      remaining_due: remainingDue,
-      resume_count: currentCount,
-      capped: true,
-      reason: 'max_resumes_reached'
-    };
+    return { ...base, remaining_due: remainingDue, resume_count: currentCount, capped: true, reason: 'max_resumes_reached' };
   }
 
-  const scopeKey = buildDailyPulseResumeScopeKey({ workspaceId, folderId, targetKeyword, intakeBatchId });
   const prevByScope = (prevPayload.last_remaining_by_scope && typeof prevPayload.last_remaining_by_scope === 'object')
-    ? prevPayload.last_remaining_by_scope
-    : {};
+    ? prevPayload.last_remaining_by_scope : {};
   const sameScopeOrUnscoped = !prevPayload.scope_key || prevPayload.scope_key === scopeKey;
   const rawPrevRemaining = prevByScope[scopeKey] !== undefined
     ? prevByScope[scopeKey]

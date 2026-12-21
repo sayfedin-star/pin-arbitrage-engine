@@ -30,7 +30,7 @@ export async function inspectAndFlushVelocitySlice({
   sql, pins, context, sliceLabel, workspaceId = null,
   logPrefix = '[Velocity]', defaultKeywordId = null, signal = null,
   streamBatchSize = null, softWallClockMs = null, deadlineMs = null,
-  manifestKey = null, workerIndex = null
+  manifestKey = null, workerIndex = null, inspectOptions = null
 }) {
   const wsSettings = workspaceId
     ? await getWorkspaceSettings(sql, workspaceId).catch((err) => {
@@ -73,13 +73,16 @@ export async function inspectAndFlushVelocitySlice({
     const chunkLabel = pins.length > effectiveBatchSize
       ? `${sliceLabel} [${offset + 1}-${offset + chunkPins.length}/${pins.length}]`
       : sliceLabel;
+    const chunkStats = { deadlineSkipped: 0, deadlineHit: false };
     const chunkEnriched = await inspectPinsConcurrently(chunkPins, context, chunkLabel, {
+      ...(inspectOptions && typeof inspectOptions === 'object' ? inspectOptions : {}),
       signal,
       deadlineMs: effectiveDeadlineMs,
       emptyAnnotationRetryEnabled,
-      emptyAnnotationRetryDays
+      emptyAnnotationRetryDays,
+      statsOut: chunkStats
     });
-    processedPins += chunkPins.length;
+    processedPins += Math.max(0, chunkPins.length - chunkStats.deadlineSkipped);
 
     const flushableEnriched = [];
     const sameDayPinIds = new Set();
@@ -112,7 +115,7 @@ export async function inspectAndFlushVelocitySlice({
       );
     }
 
-    if (effectiveDeadlineMs && Date.now() >= effectiveDeadlineMs && offset + chunkPins.length < pins.length) {
+    if (chunkStats.deadlineHit || (effectiveDeadlineMs && Date.now() >= effectiveDeadlineMs && offset + chunkPins.length < pins.length)) {
       softWallClockHit = true;
       console.warn(`${logPrefix} Soft wall-clock budget reached after streaming flush (${processedPins}/${pins.length} pins) — exiting cleanly.`);
       break;

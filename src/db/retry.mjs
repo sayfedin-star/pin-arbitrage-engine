@@ -59,15 +59,28 @@ export function isFatalPgSqlError(err) {
     || /invalid input syntax|jsonb_to_recordset|syntax error|column .* does not exist|relation .* does not exist/i.test(String(err?.message || ''));
 }
 
+function sleepWithSignal(ms, signal, customSleepFn = null) {
+  if (typeof customSleepFn === 'function') return customSleepFn(ms, signal);
+  if (!signal) return new Promise((resolve) => setTimeout(resolve, ms));
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    let timer = null;
+    const onAbort = () => { clearTimeout(timer); resolve(); };
+    timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 /**
  * Executes an async database operation with Exponential Backoff + Jitter on transient connection errors,
  * optionally SQLSTATE 57014 statement timeouts (`retryOnStatementTimeout: true` for idempotent reads),
  * and optionally server-aborted lock/deadlock/serialization conflicts (`retryOnLockConflict: true` for
  * retryable transactions, safely bypassing `__paeEnteredTxCallback` ONLY for `40P01`/`55P03`/`40001`).
+ * Respects `options.signal?.aborted` before and during retry backoff sleep.
  *
  * @template T
  * @param {() => Promise<T>} operation
- * @param {{ maxRetries?: number, baseDelayMs?: number, maxDelayMs?: number, retryOnStatementTimeout?: boolean, retryOnLockConflict?: boolean, fullJitter?: boolean, jitterFn?: () => number, sleepFn?: (ms: number) => Promise<void> }} [options]
+ * @param {{ maxRetries?: number, baseDelayMs?: number, maxDelayMs?: number, retryOnStatementTimeout?: boolean, retryOnLockConflict?: boolean, fullJitter?: boolean, signal?: AbortSignal | null, jitterFn?: () => number, sleepFn?: (ms: number, signal?: AbortSignal | null) => Promise<void> }} [options]
  * @returns {Promise<T>}
  */
 export async function withDbRetry(operation, options = {}) {
@@ -77,10 +90,9 @@ export async function withDbRetry(operation, options = {}) {
   const retryOnStatementTimeout = Boolean(options.retryOnStatementTimeout);
   const retryOnLockConflict = Boolean(options.retryOnLockConflict);
   const fullJitter = Boolean(options.fullJitter);
+  const signal = options.signal || null;
   const jitterFn = typeof options.jitterFn === 'function' ? options.jitterFn : Math.random;
-  const sleepFn = typeof options.sleepFn === 'function'
-    ? options.sleepFn
-    : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const customSleepFn = typeof options.sleepFn === 'function' ? options.sleepFn : null;
 
   let attempt = 0;
   while (true) {
@@ -93,7 +105,7 @@ export async function withDbRetry(operation, options = {}) {
           (retryOnStatementTimeout && isStatementTimeoutError(err))
         )
       );
-      if (!canRetry || attempt >= maxRetries) {
+      if (signal?.aborted || !canRetry || attempt >= maxRetries) {
         throw err;
       }
       const expDelay = Math.min(maxDelayMs, baseDelayMs * (2 ** attempt));
@@ -102,7 +114,10 @@ export async function withDbRetry(operation, options = {}) {
         ? Math.floor(rand * expDelay)
         : expDelay + Math.floor(rand * Math.max(20, Math.floor(expDelay * 0.5)));
       attempt += 1;
-      await sleepFn(delayMs);
+      await sleepWithSignal(delayMs, signal, customSleepFn);
+      if (signal?.aborted) {
+        throw err;
+      }
     }
   }
 }
