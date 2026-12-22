@@ -44,26 +44,28 @@ import { runMaintenanceRetention } from '../scripts/maintenance-retention.mjs';
 import { runKeywordFleetConsolidate } from '../scripts/lib/keyword-fleet-consolidate.mjs';
 import { createMockSql, loadMigrationBytes } from './helpers/mock-harness.mjs';
 
-describe('45.1 Consolidated Clean-Slate 001..004 & CANONICAL_V6_MIGRATIONS Contract', () => {
-  it('registers dynamic canonical 001..004 migrations and enforces LF-only DDL with 0 BOM', async () => {
+describe('45.1 Consolidated Clean-Slate 001..005 & CANONICAL_V6_MIGRATIONS Contract', () => {
+  it('registers dynamic canonical 001..005 migrations and enforces LF-only DDL with 0 BOM', async () => {
     const files = getMigrationFiles();
     assert.equal(files.length, CANONICAL_V6_MIGRATIONS.length);
-    assert.equal(files.length, 4);
+    assert.equal(files.length, 5);
     assert.deepEqual(CANONICAL_V6_MIGRATIONS, [
       { version: '001', name: 'clean_schema' },
       { version: '002', name: 'cookie_pool_and_work_items' },
       { version: '003', name: 'hub_stats_retention_and_storage_hygiene' },
-      { version: '004', name: 'settings_ssot_and_autovacuum' }
+      { version: '004', name: 'settings_ssot_and_autovacuum' },
+      { version: '005', name: 'pg16_scaling_indexes_and_btree_hygiene' }
     ]);
 
     const appliedMap = new Map(CANONICAL_V6_MIGRATIONS.map((m) => [m.version, { version: m.version, name: m.name }]));
     assert.equal(isAppliedMapCanonicalV6(appliedMap), true);
 
-    const [mig001, mig002, mig003, mig004] = files;
+    const [mig001, mig002, mig003, mig004, mig005] = files;
     assert.equal(mig001.filename, '001_clean_schema.sql');
     assert.equal(mig002.filename, '002_cookie_pool_and_work_items.sql');
     assert.equal(mig003.filename, '003_hub_stats_retention_and_storage_hygiene.sql');
     assert.equal(mig004.filename, '004_settings_ssot_and_autovacuum.sql');
+    assert.equal(mig005.filename, '005_pg16_scaling_indexes_and_btree_hygiene.sql');
 
     const raw = await loadMigrationBytes('001_clean_schema.sql');
     assert.equal(raw.filter((b) => b === 13).length, 0, '001 must have 0 CR bytes');
@@ -73,7 +75,7 @@ describe('45.1 Consolidated Clean-Slate 001..004 & CANONICAL_V6_MIGRATIONS Contr
     assert.equal(validation.valid, true);
     assert.equal(validation.hasConcurrently, false);
 
-    for (const mig of [mig002, mig003, mig004]) {
+    for (const mig of [mig002, mig003, mig004, mig005]) {
       const rawBytes = await loadMigrationBytes(mig.filename);
       assert.equal(rawBytes.filter((b) => b === 13).length, 0, `${mig.version} must have 0 CR bytes`);
       assert.equal(rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf, false, `${mig.version} must have 0 UTF-8 BOM`);
@@ -117,7 +119,7 @@ describe('45.2 Hot UI SQL Acceleration Contracts (Q12, Q1a, Q2, Q3b/c, Q4, Q6a, 
 
     await queryAutocompletePins(sql, { wid: 1, norm: textNorm, lim: 5 });
     const q12cText = sql.calls[2];
-    assert.match(q12cText.sql, /WITH candidate_pins AS/i);
+    assert.match(q12cText.sql, /\bcandidate_pins AS MATERIALIZED\b/i);
     assert.match(q12cText.sql, /\(LOWER\(COALESCE\(ump\.title, ''\)\) \|\| ' ' \|\| LOWER\(COALESCE\(ump\.clean_domain, ''\)\)\) LIKE/i);
     assert.ok(q12cText.values.includes(false), 'Non-numeric query must disable numeric pin_id prefix branch');
 
@@ -287,10 +289,12 @@ describe('45.4 TtlSingleflightCache maxBytes Accounting & LRU Byte Eviction', ()
     assert.equal(cache.has('k3'), true);
     assert.ok(cache.currentBytes <= 1200);
 
-    // Single entry larger than maxBytes is retained while older entries are evicted
-    cache.set('huge', 'x'.repeat(2000));
-    assert.equal(cache.size, 1);
-    assert.equal(cache.has('huge'), true);
+    // Single entry larger than maxBytes is strictly rejected without evicting existing entries (PR #34 P2-24)
+    assert.equal(cache.set('huge', 'x'.repeat(2000)), null);
+    assert.equal(cache.size, 2);
+    assert.equal(cache.has('huge'), false);
+    assert.equal(cache.oversizedRejections, 1);
+    assert.ok(cache.currentBytes <= 1200);
 
     // Circular value must never throw
     const cyclic = { label: 'loop' };

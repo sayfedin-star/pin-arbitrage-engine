@@ -31,7 +31,7 @@ const DAY_MS = 86_400_000;
 const NUMERIC_ID_RE = /^[1-9]\d{0,29}$/;
 const trendsDbMemoryCache = registerWorkspaceCache(
   'trendsDbMemoryCache',
-  new TtlSingleflightCache({ maxEntries: 400, defaultTtlMs: 5 * 60 * 1000 }),
+  new TtlSingleflightCache({ maxEntries: 400, maxBytes: 8 * 1024 * 1024, defaultTtlMs: 5 * 60 * 1000 }),
   { scope: 'trends', workspaceScoped: false }
 );
 

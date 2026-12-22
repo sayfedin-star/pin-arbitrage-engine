@@ -16,10 +16,10 @@ import { parseStrictPositiveInt as parseOptionalWorkspaceId } from '../../lib/va
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import {
   normalizeExternalDomain,
-  canonicalExternalDomainSql,
   canonicalExternalDomainSqlExpr
 } from '../../domain/pin-intelligence-domain.mjs';
 import { isSharedMultiTenantHost } from '../../domain/verified-domain-ownership.mjs';
+import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { sqlFrag } from '../../lib/sql-fragments.mjs';
 import { buildWorkspaceAdmittedPinsCtesSql } from './workspace-domain-pins-sql.mjs';
 import {
@@ -40,7 +40,9 @@ export {
   prioritizeSampleAccounts
 };
 
-const CP_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('cp.website_url')]);
+const CP_VERIFIED_DOMAIN_EXPR = `LEFT(${canonicalExternalDomainSqlExpr('cp.website_url')}, 255)`;
+const CP_CANON_DOMAIN_FRAG = sqlFrag([CP_VERIFIED_DOMAIN_EXPR]);
+const OWNER_UPDATE_BATCH_SIZE = 500;
 const inflightWarmByWorkspace = new Map();
 
 /**
@@ -142,7 +144,8 @@ export async function persistWorkspaceDomainOwnersTx(execSql, workspaceId, rollu
     .map(([domain, info]) => ({ domain, owner_username: info.username }))
     .sort((a, b) => a.domain.localeCompare(b.domain));
 
-  if (ownerPairs.length > 0) {
+  for (let i = 0; i < ownerPairs.length; i += OWNER_UPDATE_BATCH_SIZE) {
+    const chunk = ownerPairs.slice(i, i + OWNER_UPDATE_BATCH_SIZE);
     await execSql`
       UPDATE domain_intelligence_rollup dir
       SET sample_accounts = (
@@ -163,7 +166,7 @@ export async function persistWorkspaceDomainOwnersTx(execSql, workspaceId, rollu
           LIMIT 5
         ) ranked
       )
-      FROM jsonb_to_recordset(${jsonbParam(execSql, ownerPairs)}) AS x(domain text, owner_username text)
+      FROM jsonb_to_recordset(${jsonbParam(execSql, chunk)}) AS x(domain text, owner_username text)
       WHERE dir.workspace_id = ${wid}
         AND dir.domain = x.domain
         AND COALESCE(dir.sample_accounts->>0, '') IS DISTINCT FROM x.owner_username;
@@ -190,7 +193,7 @@ export async function warmWorkspaceDomainOwnersCache(sql, workspaceId, {
     inflight = (async () => {
       const admittedCtes = buildWorkspaceAdmittedPinsCtesSql(sql, wid);
       const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-      const cpDomSql = canonicalExternalDomainSql(sql, 'cp.website_url');
+      const cpDomSql = makeRawSqlFragment(sql, CP_VERIFIED_DOMAIN_EXPR);
       const signalRows = await sql`
         WITH ${admittedCtes},
         ws_rollup_domains AS (
@@ -321,7 +324,7 @@ export async function readDossierDomainOwnerSignals(sql, {
       WHERE cp.profile_status = 'active'
         AND cp.deleted_at IS NULL
         AND cp.metadata->'domain_verified' = 'true'::jsonb
-        AND ${canonicalExternalDomainSql(sql, 'cp.website_url')} = ${dom}
+        AND ${makeRawSqlFragment(sql, CP_VERIFIED_DOMAIN_EXPR)} = ${dom}
       ORDER BY cp.follower_count DESC NULLS LAST, cp.id ASC
       LIMIT 5;
     `.catch(catchTimeout('domain_verified_profiles'))

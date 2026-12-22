@@ -143,12 +143,19 @@ export async function queryWhoisSocket(cleanDomain, socketOpts = {}) {
 
     const host = WHOIS_SERVERS[tld] || `whois.nic.${tld}`;
     const MAX_BUFFER_BYTES = 64 * 1024; // 64KB protection ceiling
+    const readTimeoutMs = Number.isFinite(Number(socketOpts?.timeoutMs)) && Number(socketOpts.timeoutMs) > 0
+      ? Math.trunc(Number(socketOpts.timeoutMs))
+      : 3500;
     const socket = await connectSafeTcpSocket({
       host,
       port: 43,
-      timeoutMs: 3500,
+      timeoutMs: readTimeoutMs,
       ...socketOpts
     });
+    if (!socket || socket.destroyed) {
+      try { socket?.destroy?.(); } catch (_) {}
+      return null;
+    }
 
     return await new Promise((resolve) => {
       let resolved = false;
@@ -156,45 +163,89 @@ export async function queryWhoisSocket(cleanDomain, socketOpts = {}) {
       const decoder = new StringDecoder('utf8');
       let buffer = '';
 
-      const done = (result) => {
-        if (resolved) return;
-        resolved = true;
-        if (timer) {
-          clearTimeout(timer);
-          timer = null;
-        }
-        try {
-          socket.removeAllListeners();
-          socket.destroy();
-        } catch (_) {}
-        resolve(result);
-      };
-
-      timer = setTimeout(() => {
-        done(buffer || null);
-      }, 3500);
-      timer?.unref?.();
-
-      socket.on('data', (chunk) => {
+      const onData = (chunk) => {
         if (buffer.length < MAX_BUFFER_BYTES) {
           buffer += decoder.write(chunk);
           if (buffer.length >= MAX_BUFFER_BYTES) {
             done(buffer.slice(0, MAX_BUFFER_BYTES));
           }
         }
-      });
+      };
 
-      socket.on('end', () => {
+      const onEnd = () => {
         buffer += decoder.end();
         done(buffer || null);
-      });
+      };
 
-      socket.on('error', () => {
+      const onError = () => {
         done(null);
-      });
+      };
+
+      const onClose = (hadError) => {
+        if (hadError) {
+          done(null);
+          return;
+        }
+        buffer += decoder.end();
+        done(buffer || null);
+      };
+
+      const cleanupListeners = () => {
+        try {
+          if (typeof socket.off === 'function') {
+            socket.off('data', onData);
+            socket.off('end', onEnd);
+            socket.off('error', onError);
+            socket.off('close', onClose);
+          } else if (typeof socket.removeListener === 'function') {
+            socket.removeListener('data', onData);
+            socket.removeListener('end', onEnd);
+            socket.removeListener('error', onError);
+            socket.removeListener('close', onClose);
+          } else {
+            socket.removeAllListeners?.();
+          }
+        } catch (_) {}
+      };
+
+      function done(result) {
+        if (resolved) return;
+        resolved = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        cleanupListeners();
+        try {
+          if (!socket.destroyed) {
+            socket.once?.('error', () => {});
+            socket.destroy();
+          }
+        } catch (_) {}
+        resolve(result);
+      }
+
+      if (socket.destroyed) {
+        done(null);
+        return;
+      }
+
+      timer = setTimeout(() => {
+        done(buffer || null);
+      }, readTimeoutMs);
+      timer?.unref?.();
+
+      socket.on('data', onData);
+      socket.on('end', onEnd);
+      socket.on('error', onError);
+      socket.on('close', onClose);
 
       try {
         socket.write(`${cleanDomain}\r\n`);
+        if (!resolved && socket.destroyed) {
+          buffer += decoder.end();
+          done(buffer || null);
+        }
       } catch (_) {
         done(null);
       }

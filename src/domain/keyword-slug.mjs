@@ -11,6 +11,8 @@ import { decodeHtmlEntities, toSafePrimitiveString } from './normalizers.mjs';
 const MAX_KEYWORD_SLUG_LEN = 255;
 const COMBINING_MARKS_RE = /[\u0300-\u036f]+/g;
 const NON_ALNUM_RUN_RE = /[^a-z0-9]+/g;
+const PG_CANONICAL_NON_ALNUM_RE = /[^a-zA-Z0-9]+/g;
+const PG_ASCII_TRIM_RE = /^ +| +$/g;
 const EDGE_HYPHENS_RE = /^-+|-+$/g;
 
 // Canonical reserved route segments protecting studio/API/action subpaths from route swallowing.
@@ -82,6 +84,22 @@ export function toCanonicalKeywordSlug(raw) {
     .replace(EDGE_HYPHENS_RE, '')
     .slice(0, MAX_KEYWORD_SLUG_LEN)
     .replace(EDGE_HYPHENS_RE, '');
+}
+
+/**
+ * Computes the exact `LEFT(base_slug, 255)` value used by PostgreSQL trigger
+ * `pae_sync_canonical_keyword()` (`001_clean_schema.sql`) to acquire
+ * `pg_advisory_xact_lock(hashtext('kw_canon:' || LEFT(base_slug, 255)))`.
+ * Matches PG16 1:1 (ASCII space trim, `[^a-zA-Z0-9]+ -> '-'`, edge-hyphen strip,
+ * lowercase, `'kw'` empty fallback, `LEFT(..., 255)` without post-slice hyphen re-trim).
+ */
+export function toCanonicalKeywordLockSlug(rawKeyword) {
+  const raw = toSafePrimitiveString(rawKeyword).replace(PG_ASCII_TRIM_RE, '');
+  const baseSlug = raw
+    .replace(PG_CANONICAL_NON_ALNUM_RE, '-')
+    .replace(EDGE_HYPHENS_RE, '')
+    .toLowerCase();
+  return (baseSlug || 'kw').slice(0, MAX_KEYWORD_SLUG_LEN);
 }
 
 function serializeQueryParams(queryParams) {

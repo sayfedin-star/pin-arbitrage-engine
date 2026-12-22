@@ -31,7 +31,7 @@ export class TtlSingleflightCache {
     this.scopeResolver = typeof scopeResolver === 'function' ? scopeResolver : null;
 
     this.store = new Map();
-    this._currentBytes = 0;
+    this._currentBytes = 0; this._oversizedRejections = 0;
     this.inflight = new Map();
     this.inflightEpochs = new Map();
     this.swrInflight = new Map();
@@ -94,6 +94,7 @@ export class TtlSingleflightCache {
   _normKey(key) { return String(key); }
   get size() { return this.store.size; }
   get currentBytes() { return this._currentBytes; }
+  get oversizedRejections() { return this._oversizedRejections; }
   keys() { return this.store.keys(); }
   entries() { return this.store.entries(); }
   values() { return this.store.values(); }
@@ -199,6 +200,8 @@ export class TtlSingleflightCache {
     }
     const effTtl = Math.max(1, Number(ttlMs) || this.defaultTtlMs);
     const effStale = Math.max(0, Number(staleMs ?? swrMs ?? this.defaultStaleMs) || 0);
+    const approxBytes = estimateApproxBytes(k, value);
+    if (this.maxBytes > 0 && approxBytes > this.maxBytes) { this._deleteStoredEntry(k); this._oversizedRejections += 1; return null; }
 
     if (this.store.has(k)) {
       this._deleteStoredEntry(k);
@@ -210,7 +213,6 @@ export class TtlSingleflightCache {
       }
     }
 
-    const approxBytes = estimateApproxBytes(k, value);
     const entry = {
       value, data: value, timestamp: now,
       expiresAt: now + effTtl, staleUntil: now + effTtl + effStale,
@@ -220,7 +222,7 @@ export class TtlSingleflightCache {
     this._currentBytes += approxBytes;
 
     if (this.maxBytes > 0) {
-      while (this._currentBytes > this.maxBytes && this.store.size > 1) {
+      while (this._currentBytes > this.maxBytes && this.store.size > 0) {
         const oldestKey = this.store.keys().next().value;
         if (oldestKey === undefined || oldestKey === k) break;
         this._deleteStoredEntry(oldestKey);

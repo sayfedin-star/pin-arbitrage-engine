@@ -5,9 +5,10 @@
  * (isolating guest `www` breaker) and enforces `checkGuardOnStart = true`.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { sleepAbortable } from '../../src/utils.mjs';
 import { withDbRetry } from '../../src/db/client.mjs';
 import { globalPinterestAuthCircuitBreaker } from '../../src/core/pinterest/circuit-breaker-hosts.mjs';
-import { sleep, CircuitBreakerOpenError, globalPinterestCircuitBreaker, globalPinterestAimdController, pinterestRequestJson } from '../../src/core/pinterest/index.mjs';
+import { CircuitBreakerOpenError, globalPinterestCircuitBreaker, globalPinterestAimdController, pinterestRequestJson } from '../../src/core/pinterest/index.mjs';
 import { stripAllCookiesFromHeaders } from '../../src/core/pinterest/client-transport.mjs';
 import { resolvePoolCookieId } from '../../src/modules/workspaces/auth-session-sql.mjs';
 import { createWorkspacePinterestAuthHooks } from '../../src/modules/workspaces/auth-session-guard.mjs';
@@ -59,8 +60,18 @@ export function createZoneASeedAuthState({
 
 export async function fetchWithRetry(url, headers, maxRetries = 3, options = {}) {
   const aimd = options.aimdController !== undefined ? options.aimdController : globalPinterestAimdController;
-  const sleepFn = typeof options.sleepImpl === 'function' ? options.sleepImpl : sleep;
+  const customSleepFn = typeof options.sleepImpl === 'function' ? options.sleepImpl : null;
   const signal = options.signal || null;
+  const makeAbortErr = () => Object.assign(new Error('Fetch aborted by caller signal'), { name: 'AbortError' });
+  const waitBackoff = async (ms) => {
+    if (signal?.aborted) throw makeAbortErr();
+    if (customSleepFn) {
+      await customSleepFn(ms, signal);
+      if (signal?.aborted) throw makeAbortErr();
+      return;
+    }
+    await sleepAbortable(ms, signal, 'Fetch aborted by caller signal');
+  };
   const ownsEphemeralAuthState = !options.authState && typeof options.sql === 'function';
   const authState = options.authState || (ownsEphemeralAuthState
     ? createZoneASeedAuthState({
@@ -113,10 +124,10 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
         if (res.status === 404 || res.status === 410) throw termErr(`HTTP error ${res.status}: Not Found`);
         if (res.status === 401 || res.status === 412) throw termErr(`HTTP error ${res.status}: Login required`, { httpStatus: res.status, authRequired: true });
         if (attempt === maxRetries) throw termErr(`HTTP error ${res.status}: ${res.error || 'Failed'}`);
-        await sleepFn(res.status === 429 ? Math.min(60000, 15000 * attempt) : 3000 * attempt);
+        await waitBackoff(res.status === 429 ? Math.min(60000, 15000 * attempt) : 3000 * attempt);
       } catch (err) {
         if (err instanceof CircuitBreakerOpenError || err?.code === 'CIRCUIT_BREAKER_OPEN' || signal?.aborted || err?.noRetry || attempt === maxRetries) throw err;
-        await sleepFn(2500 * attempt);
+        await waitBackoff(2500 * attempt);
       }
     }
   } finally {

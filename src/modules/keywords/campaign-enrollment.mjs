@@ -7,7 +7,8 @@
  */
 
 import { runInSavepoint } from '../../db/client.mjs';
-import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { isFatalPgSqlError, isRetryablePgLockError } from '../../db/retry.mjs';
+import { toCanonicalKeywordLockSlug } from '../../domain/keyword-slug.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { stripPgNulAndLoneSurrogates, clampPgVarchar } from '../../domain/pg-payload-guards.mjs';
 import {
@@ -325,11 +326,17 @@ export async function ensureFolderKeywordsLinkedTx(tx, {
     }
 
     if (missingTerms.length > 0) {
+      missingTerms.sort((a, b) => {
+        const sa = toCanonicalKeywordLockSlug(a);
+        const sb = toCanonicalKeywordLockSlug(b);
+        if (sa !== sb) return sa < sb ? -1 : 1;
+        return a < b ? -1 : (a > b ? 1 : 0);
+      });
       const insertedRows = await tx`
         INSERT INTO tracked_keywords (keyword, canonical_keyword, category, created_at, updated_at)
         SELECT u.keyword, NULL, ${cleanCategory}, NOW(), NOW()
         FROM UNNEST(${missingTerms}::text[]) AS u(keyword)
-        ORDER BY u.keyword ASC
+        ORDER BY hashtext('kw_canon:' || LEFT(COALESCE(NULLIF(LOWER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(u.keyword, '')), '[^a-zA-Z0-9]+', '-', 'g'), '^-+|-+$', '', 'g')), ''), 'kw'), 255)) ASC, u.keyword ASC
         ON CONFLICT (keyword) DO UPDATE SET
           canonical_keyword = COALESCE(NULLIF(tracked_keywords.canonical_keyword, ''), NULL),
           updated_at = NOW()
@@ -389,7 +396,7 @@ export async function ensureFolderKeywordsLinkedTx(tx, {
         })
       );
     } catch (schedErr) {
-      if (isFatalPgSqlError(schedErr)) throw schedErr;
+      if (isFatalPgSqlError(schedErr) || isRetryablePgLockError(schedErr)) throw schedErr;
       console.warn('[campaign-enrollment] Newborn schedule init warning:', schedErr?.message || String(schedErr));
     }
   }

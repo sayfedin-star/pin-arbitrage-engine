@@ -18,6 +18,8 @@ import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { normalizeRollupVelocity } from '../domains/domain-velocity-sentinel.mjs';
 import { searchAutocompleteCache } from '../../lib/cache-registry.mjs';
 import {
+  MIN_NUMERIC_PREFIX_DIGITS,
+  AUTOCOMPLETE_CANDIDATE_PIN_LIMIT,
   queryAutocompleteKeywords,
   queryAutocompleteCreators,
   queryAutocompleteFolders,
@@ -65,6 +67,8 @@ export function normalizeAutocompleteQuery(rawQuery) {
   const creatorMatchPattern = creatorLower.length <= AUTOCOMPLETE_MIN_CHARS
     ? creatorPrefixPattern
     : `%${escapedCreatorLower}%`;
+  const isNumericQuery = /^\d+$/.test(raw);
+  const isNumericPrefixEligible = isNumericQuery && raw.length >= MIN_NUMERIC_PREFIX_DIGITS;
 
   return {
     raw,
@@ -73,6 +77,8 @@ export function normalizeAutocompleteQuery(rawQuery) {
     effectiveLen,
     tooShort,
     isShortPrefix,
+    isNumericQuery,
+    isNumericPrefixEligible,
     prefixPattern,
     matchPattern,
     creatorPrefixPattern,
@@ -158,7 +164,9 @@ export async function searchMultiEntityAutocomplete(sql, {
         runCreators ? queryAutocompleteCreators(sql, { wid, norm, lim }) : Promise.resolve([]),
         runFolders ? queryAutocompleteFolders(sql, { wid, projectId, norm, lim }) : Promise.resolve([]),
         runDomains ? queryAutocompleteDomains(sql, { wid, norm, lim }) : Promise.resolve([]),
-        runPins ? queryAutocompletePins(sql, { wid, norm, lim }) : Promise.resolve([])
+        runPins
+          ? queryAutocompletePins(sql, { wid, norm, lim, candidateLimit: AUTOCOMPLETE_CANDIDATE_PIN_LIMIT })
+          : Promise.resolve([])
       ]);
 
       const keywords = (kwRows || []).map((r) => {

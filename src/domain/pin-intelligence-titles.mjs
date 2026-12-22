@@ -15,11 +15,36 @@ const SENTINEL_GARBAGE_TAGS = new Set([
 ]);
 
 const ANNOTATION_TAG_CACHE = new Map();
+const ANNOTATION_TAG_CACHE_MAX = 30000;
+const ANNOTATION_TAG_CACHE_MAX_INPUT_LEN = 256;
 const TITLE_ASCII_BUF = typeof Buffer !== 'undefined' ? Buffer.allocUnsafe(512) : null;
 
 const CORRUPTED_OBJECT_STRING_RE = /^\[object\s[^\]]+\]$/i;
 export const MAX_VISUAL_ANNOTATION_TAGS = 9;
 export const MAX_CANONICAL_ANNOTATIONS = 9;
+
+function setBoundedAnnotationTagCache(key, value) {
+  if (ANNOTATION_TAG_CACHE.has(key)) {
+    ANNOTATION_TAG_CACHE.delete(key);
+  } else if (ANNOTATION_TAG_CACHE.size >= ANNOTATION_TAG_CACHE_MAX) {
+    const oldestKey = ANNOTATION_TAG_CACHE.keys().next().value;
+    if (oldestKey !== undefined) ANNOTATION_TAG_CACHE.delete(oldestKey);
+  }
+  ANNOTATION_TAG_CACHE.set(key, value);
+}
+
+export function _resetAnnotationTagCacheForTest() {
+  ANNOTATION_TAG_CACHE.clear();
+}
+
+export function _getAnnotationTagCacheStatsForTest(probeKey = null) {
+  return {
+    size: ANNOTATION_TAG_CACHE.size,
+    maxEntries: ANNOTATION_TAG_CACHE_MAX,
+    maxInputLength: ANNOTATION_TAG_CACHE_MAX_INPUT_LEN,
+    hasKey: probeKey !== null ? ANNOTATION_TAG_CACHE.has(String(probeKey)) : false
+  };
+}
 
 export function normalizeAnnotationTag(rawTag, { lemmatize = false } = {}) {
   if (!rawTag) return '';
@@ -29,9 +54,17 @@ export function normalizeAnnotationTag(rawTag, { lemmatize = false } = {}) {
   if (!str || typeof str !== 'string') return '';
   if (CORRUPTED_OBJECT_STRING_RE.test(str.trim())) return '';
 
-  const cacheKey = `${lemmatize ? '1' : '0'}:${str}`;
-  const cached = ANNOTATION_TAG_CACHE.get(cacheKey);
-  if (cached !== undefined) return cached;
+  const cacheable = str.length <= ANNOTATION_TAG_CACHE_MAX_INPUT_LEN;
+  let cacheKey = '';
+  if (cacheable) {
+    cacheKey = `${lemmatize ? '1' : '0'}:${str}`;
+    const cached = ANNOTATION_TAG_CACHE.get(cacheKey);
+    if (cached !== undefined) {
+      ANNOTATION_TAG_CACHE.delete(cacheKey);
+      ANNOTATION_TAG_CACHE.set(cacheKey, cached);
+      return cached;
+    }
+  }
 
   const cleaned = str
     .replace(/https?:\/\/\S+/gi, ' ')
@@ -41,13 +74,13 @@ export function normalizeAnnotationTag(rawTag, { lemmatize = false } = {}) {
     .toLowerCase();
 
   if (!cleaned || cleaned.length < 2 || cleaned.length > 65 || /^\d+$/.test(cleaned) || SENTINEL_GARBAGE_TAGS.has(cleaned)) {
-    if (ANNOTATION_TAG_CACHE.size < 30000) ANNOTATION_TAG_CACHE.set(cacheKey, '');
+    if (cacheable) setBoundedAnnotationTagCache(cacheKey, '');
     return '';
   }
 
   const tokens = cleaned.split(' ').filter(Boolean);
   if (tokens.length === 0 || tokens.length > 6) {
-    if (ANNOTATION_TAG_CACHE.size < 30000) ANNOTATION_TAG_CACHE.set(cacheKey, '');
+    if (cacheable) setBoundedAnnotationTagCache(cacheKey, '');
     return '';
   }
 
@@ -61,8 +94,8 @@ export function normalizeAnnotationTag(rawTag, { lemmatize = false } = {}) {
     result = tokens.join(' ').trim();
   }
 
-  if (ANNOTATION_TAG_CACHE.size < 30000) {
-    ANNOTATION_TAG_CACHE.set(cacheKey, result);
+  if (cacheable) {
+    setBoundedAnnotationTagCache(cacheKey, result);
   }
   return result;
 }

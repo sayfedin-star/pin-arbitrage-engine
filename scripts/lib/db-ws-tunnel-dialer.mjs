@@ -10,6 +10,7 @@ import net from 'node:net';
 import tls from 'node:tls';
 import { redactCredentialSecrets } from '../../src/lib/ci-redaction.mjs';
 import { computeWebSocketAcceptKey } from '../../src/lib/ws-frame-codec.mjs';
+import { sleepAbortable } from '../../src/utils.mjs';
 
 export const DEFAULT_MAX_RETRY_AFTER_MS = 10_000;
 export const DEFAULT_BRIDGE_PATH = '/api/internal/db-bridge';
@@ -25,7 +26,45 @@ const TRANSIENT_NET_ERROR_CODES = new Set([
   'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'EAI_AGAIN', 'ENOTFOUND', 'EHOSTUNREACH'
 ]);
 
-export const waitMs = (ms) => new Promise((resolve) => { const t = setTimeout(resolve, ms); t.unref?.(); });
+export const waitMs = (ms, signal = null) => {
+  if (!signal) {
+    return new Promise((resolve) => { const t = setTimeout(resolve, ms); t.unref?.(); });
+  }
+  return sleepAbortable(ms, signal, 'Local client disconnected.');
+};
+
+function createDerivedAbortControl(callerSignal, isAbortedFn, pollMs = 25) {
+  const ctrl = new AbortController();
+  let pollTimer = null;
+  const triggerAbort = () => {
+    if (!ctrl.signal.aborted) ctrl.abort();
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  };
+  const onCallerAbort = () => triggerAbort();
+  const checkAborted = () => {
+    try { return typeof isAbortedFn === 'function' ? Boolean(isAbortedFn()) : false; } catch (_) { return true; }
+  };
+  if (callerSignal?.aborted || checkAborted()) {
+    triggerAbort();
+  } else {
+    if (callerSignal && typeof callerSignal.addEventListener === 'function') {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+    if (typeof isAbortedFn === 'function') {
+      pollTimer = setInterval(() => {
+        if (checkAborted()) triggerAbort();
+      }, pollMs);
+      pollTimer.unref?.();
+    }
+  }
+  const dispose = () => {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    if (callerSignal && typeof callerSignal.removeEventListener === 'function') {
+      callerSignal.removeEventListener('abort', onCallerAbort);
+    }
+  };
+  return { signal: ctrl.signal, dispose };
+}
 
 /**
  * Normalizes `APP_PUBLIC_URL` into upstream TCP/TLS dial parameters targeting `/api/internal/db-bridge`.
@@ -97,7 +136,10 @@ function parseUpgradeResponseHead(headerText) {
   return { ok: true, statusCode: Number(statusMatch[1]), headers };
 }
 
-function dialUpstreamOnce(target, apiSecretKey, { connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS, rejectUnauthorized = true } = {}) {
+function dialUpstreamOnce(target, apiSecretKey, { connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS, rejectUnauthorized = true, signal = null } = {}) {
+  if (signal?.aborted) {
+    return Promise.resolve({ ok: false, statusCode: 0, retryable: false, reason: 'Local client disconnected.' });
+  }
   return new Promise((resolve) => {
     let settled = false;
     let timer = null;
@@ -114,10 +156,17 @@ function dialUpstreamOnce(target, apiSecretKey, { connectTimeoutMs = DEFAULT_CON
       })
       : net.connect({ host: target.hostname, port: target.port });
 
+    function onAbort() {
+      finish({ ok: false, statusCode: 0, retryable: false, reason: 'Local client disconnected.' });
+    }
+
     function finish(result) {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      if (signal && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onAbort);
+      }
       let handoffErrorGuard = null;
       if (result.ok) {
         handoffErrorGuard = () => { try { upstream.destroy(); } catch (_) {} };
@@ -127,8 +176,19 @@ function dialUpstreamOnce(target, apiSecretKey, { connectTimeoutMs = DEFAULT_CON
       upstream.off('error', onHandshakeError);
       upstream.off('close', onHandshakeClose);
       upstream.off('end', onHandshakeClose);
-      if (!result.ok) { try { upstream.destroy(); } catch (_) {} }
+      if (!result.ok) {
+        upstream.on('error', () => {});
+        try { upstream.destroy(); } catch (_) {}
+      }
       resolve(handoffErrorGuard ? { ...result, handoffErrorGuard } : result);
+    }
+
+    if (signal && typeof signal.addEventListener === 'function') {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
     }
 
     timer = setTimeout(() => finish({ ok: false, statusCode: 0, retryable: true, reason: 'Upstream upgrade handshake timed out.' }), connectTimeoutMs);
@@ -195,28 +255,75 @@ function dialUpstreamOnce(target, apiSecretKey, { connectTimeoutMs = DEFAULT_CON
   });
 }
 
-export async function dialUpstreamWithRetry(target, apiSecretKey, opts, isAbortedFn) {
-  const maxRetries = Math.max(0, Math.trunc(Number(opts.maxRetries ?? DEFAULT_MAX_RETRIES)));
-  const retryBaseDelayMs = Math.max(0, Number(opts.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS));
-  const maxRetryDelayMs = Math.max(0, Number(opts.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_AFTER_MS));
-  const sleepFn = typeof opts.sleepFn === 'function' ? opts.sleepFn : waitMs;
-  const nowFn = typeof opts.nowFn === 'function' ? opts.nowFn : Date.now;
-  const randomFn = typeof opts.randomFn === 'function' ? opts.randomFn : Math.random;
-  let lastResult = null;
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    if (isAbortedFn()) return { ok: false, statusCode: 0, retryable: false, reason: 'Local client disconnected.' };
-    lastResult = await dialUpstreamOnce(target, apiSecretKey, opts);
-    if (lastResult.ok || !lastResult.retryable || attempt >= maxRetries) return lastResult;
-    const retryAfterMs = lastResult.retryAfterRaw
-      ? parseRetryAfterMs(lastResult.retryAfterRaw, { nowMs: nowFn(), maxDelayMs: maxRetryDelayMs })
-      : null;
-    const rawExpDelayMs = Math.min(maxRetryDelayMs, retryBaseDelayMs * (2 ** attempt));
-    const jitterRatio = 0.5 + (0.5 * Math.max(0, Math.min(1, Number(randomFn()) || 0)));
-    const expDelayMs = rawExpDelayMs > 0
-      ? Math.min(maxRetryDelayMs, Math.max(1, Math.round(rawExpDelayMs * jitterRatio)))
-      : 0;
-    const delayMs = retryAfterMs !== null ? retryAfterMs : expDelayMs;
-    if (delayMs > 0) await sleepFn(delayMs);
+async function sleepRetryDelay(delayMs, signal, customSleepFn) {
+  if (delayMs <= 0) return !signal?.aborted;
+  if (signal?.aborted) return false;
+  if (!customSleepFn) {
+    try {
+      await sleepAbortable(delayMs, signal, 'Local client disconnected.');
+      return !signal?.aborted;
+    } catch (_) {
+      return false;
+    }
   }
-  return lastResult;
+  let onAbort = null;
+  try {
+    const sleepPromise = Promise.resolve(customSleepFn(delayMs, signal));
+    if (!signal || typeof signal.addEventListener !== 'function') {
+      await sleepPromise;
+      return !signal?.aborted;
+    }
+    const abortPromise = new Promise((resolve) => {
+      onAbort = () => resolve('aborted');
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    const outcome = await Promise.race([sleepPromise.then(() => 'slept'), abortPromise]);
+    if (outcome === 'aborted') {
+      sleepPromise.catch(() => {});
+      return false;
+    }
+    return !signal.aborted;
+  } finally {
+    if (signal && onAbort && typeof signal.removeEventListener === 'function') {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
+export async function dialUpstreamWithRetry(target, apiSecretKey, opts = {}, isAbortedFn = null) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const maxRetries = Math.max(0, Math.trunc(Number(safeOpts.maxRetries ?? DEFAULT_MAX_RETRIES)));
+  const retryBaseDelayMs = Math.max(0, Number(safeOpts.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS));
+  const maxRetryDelayMs = Math.max(0, Number(safeOpts.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_AFTER_MS));
+  const customSleepFn = (typeof safeOpts.sleepFn === 'function' && safeOpts.sleepFn !== waitMs) ? safeOpts.sleepFn : null;
+  const nowFn = typeof safeOpts.nowFn === 'function' ? safeOpts.nowFn : Date.now;
+  const randomFn = typeof safeOpts.randomFn === 'function' ? safeOpts.randomFn : Math.random;
+  const isAborted = typeof isAbortedFn === 'function' ? isAbortedFn : () => false;
+  const abortCtrl = createDerivedAbortControl(safeOpts.signal || null, isAbortedFn);
+  const abortedResult = () => ({ ok: false, statusCode: 0, retryable: false, reason: 'Local client disconnected.' });
+  let lastResult = null;
+  try {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (abortCtrl.signal.aborted || isAborted()) return abortedResult();
+      lastResult = await dialUpstreamOnce(target, apiSecretKey, { ...safeOpts, signal: abortCtrl.signal });
+      if (lastResult.ok || !lastResult.retryable || attempt >= maxRetries) return lastResult;
+      if (abortCtrl.signal.aborted || isAborted()) return abortedResult();
+      const retryAfterMs = lastResult.retryAfterRaw
+        ? parseRetryAfterMs(lastResult.retryAfterRaw, { nowMs: nowFn(), maxDelayMs: maxRetryDelayMs })
+        : null;
+      const rawExpDelayMs = Math.min(maxRetryDelayMs, retryBaseDelayMs * (2 ** attempt));
+      const jitterRatio = 0.5 + (0.5 * Math.max(0, Math.min(1, Number(randomFn()) || 0)));
+      const expDelayMs = rawExpDelayMs > 0
+        ? Math.min(maxRetryDelayMs, Math.max(1, Math.round(rawExpDelayMs * jitterRatio)))
+        : 0;
+      const delayMs = retryAfterMs !== null ? retryAfterMs : expDelayMs;
+      if (delayMs > 0) {
+        const slept = await sleepRetryDelay(delayMs, abortCtrl.signal, customSleepFn);
+        if (!slept || abortCtrl.signal.aborted || isAborted()) return abortedResult();
+      }
+    }
+    return lastResult;
+  } finally {
+    abortCtrl.dispose();
+  }
 }

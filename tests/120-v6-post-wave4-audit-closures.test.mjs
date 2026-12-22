@@ -393,10 +393,10 @@ describe('120.4 Wave 1-B PG16 Pins/Search/Pulse Speedups, Set-Based Watchlist Bu
     assert.match(crSql.calls[0].sql, /cp\.display_name IS NOT NULL AND cp\.display_name <> '' AND LOWER\(cp\.display_name\) LIKE/i);
 
     const [pSql1, pSql9] = [createMockSql(() => []), createMockSql(() => [])];
-    await queryAutocompletePins(pSql1, { wid: 1, norm: { raw: '1299', matchPattern: '%1299%', prefixPattern: '1299%' }, lim: 8 });
-    await queryAutocompletePins(pSql9, { wid: 1, norm: { raw: '999', matchPattern: '%999%', prefixPattern: '999%' }, lim: 8 });
+    await queryAutocompletePins(pSql1, { wid: 1, norm: { raw: '123499', matchPattern: '%123499%', prefixPattern: '123499%' }, lim: 8 });
+    await queryAutocompletePins(pSql9, { wid: 1, norm: { raw: '999999', matchPattern: '%999999%', prefixPattern: '999999%' }, lim: 8 });
     assert.match(pSql1.calls[0].sql, /ump\.pin_id >= \$\d+ AND ump\.pin_id < \$\d+/i);
-    assert.equal(pSql1.calls[0].values.includes('13'), true);
+    assert.equal(pSql1.calls[0].values.includes('1235'), true);
     assert.equal(/ump\.pin_id < \$/i.test(pSql9.calls[0].sql), false);
 
     const spy3d = createMockSql(() => []);

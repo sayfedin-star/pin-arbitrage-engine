@@ -41,13 +41,13 @@ export { normalizeTrendCountry };
 
 const interestCache = registerWorkspaceCache(
   'interestTaxonomyMemoryCache',
-  new TtlSingleflightCache({ maxEntries: 500, defaultTtlMs: 2 * 60 * 60 * 1000 }),
+  new TtlSingleflightCache({ maxEntries: 500, maxBytes: 6 * 1024 * 1024, defaultTtlMs: 2 * 60 * 60 * 1000 }),
   { scope: 'trends', workspaceScoped: false }
 );
 const INTEREST_NEGATIVE_TTL_MS = 20 * 60 * 1000;
 const interestNegativeCache = registerWorkspaceCache(
   'interestNegativeCache',
-  new TtlSingleflightCache({ maxEntries: 800, defaultTtlMs: INTEREST_NEGATIVE_TTL_MS }),
+  new TtlSingleflightCache({ maxEntries: 800, maxBytes: 1 * 1024 * 1024, defaultTtlMs: INTEREST_NEGATIVE_TTL_MS }),
   { scope: 'trends', workspaceScoped: false }
 );
 const DEFAULT_INTEREST_TIMEOUT_MS = 3500;
