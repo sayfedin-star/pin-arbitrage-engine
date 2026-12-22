@@ -66,8 +66,14 @@ const makeAbortAwareNeverFetch = (onCall = null) => async (url, init) => {
   if (typeof onCall === 'function') onCall(url, init);
   return await new Promise((_, reject) => {
     const sig = init?.signal;
-    const fail = () => reject(sig?.reason || new DOMException('The operation was aborted.', 'AbortError'));
+    let keepAlive = null;
+    const fail = () => {
+      if (keepAlive !== null) { clearTimeout(keepAlive); keepAlive = null; }
+      reject(sig?.reason || new DOMException('The operation was aborted.', 'AbortError'));
+    };
     if (sig?.aborted) { fail(); return; }
+    // Keep Node 24 event loop ref'd like a live TCP socket until abort fires (deadlineTimer & AbortSignal.timeout are unref'd).
+    keepAlive = setTimeout(fail, 30_000);
     sig?.addEventListener('abort', fail, { once: true });
   });
 };
