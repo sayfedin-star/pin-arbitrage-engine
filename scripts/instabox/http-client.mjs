@@ -6,7 +6,6 @@
 import crypto from 'node:crypto';
 
 export const INSTABOX_DEFAULTS = Object.freeze({
-  defaultMachineId: 'm_agq2t32m5xv5joj67rqoze5h4u',
   apiBaseUrl: 'https://api.instabox.sh/v1',
   defaultLeaseTtlSeconds: 3600,
   minLeaseTtlSeconds: 60,
@@ -69,9 +68,37 @@ export function parseOptionalShardIndex(raw) {
   return Number.isSafeInteger(n) && n >= 0 ? n : null;
 }
 
+const SECRET_KV_RE = new RegExp(
+  '\\b((?:password|passwd|pwd|secret|token|shield_pin|shield-pin|session_hmac_secret|api_secret_key_prev|api_secret_key|api_key|api-key|apikey|admin_key|internal_ingest_key|instabox_api_key|ib_api_key|github_token|github_pat|gh_token|cookie_encryption_key_prev|cookie_encryption_key|cookie_enc|cf_access_client_secret|cf_access_client_id|vps_ssh_private_key|ssh_private_key|vps_deploy_hook_url|x-api-key|x-pae-edge-auth|pae_shield_auth|pae_session|postgres_password|database_url)["\']?\\s*[=:]\\s*)(?!["\']?\\[REDACTED(?:_[A-Z0-9_]+)?\\])(?:"[^"\\r\\n]*"|\'[^\'\\r\\n]*\'|[^\\s,;\'"`&}]+)',
+  'gi'
+);
+const BEARER_SECRET_RE = /(\bBearer\s+)(?!\[REDACTED(?:_[A-Z0-9_]+)?\])[^\s,;'"`<>]+/gi;
+const AUTH_SCHEME_SECRET_RE = /(\b(?:proxy-)?authorization["']?\s*[=:]\s*["']?(?:Basic|Digest|Token)\s+)(?!\[REDACTED(?:_[A-Z0-9_]+)?\])[^\s,;'"`<>}]+/gi;
+
+function scrubPemPrivateKeys(text) {
+  if (!text.includes('-----BEGIN ')) return text;
+  let out = '';
+  let pos = 0;
+  let nextEnd = text.indexOf('-----END ', 0);
+  while (pos < text.length) {
+    const start = text.indexOf('-----BEGIN ', pos);
+    if (start === -1) { out += text.slice(pos); break; }
+    const hdrEnd = text.indexOf('-----', start + 11);
+    if (hdrEnd === -1) { out += text.slice(pos); break; }
+    const label = hdrEnd - (start + 11) <= 64 ? text.slice(start + 11, hdrEnd) : '';
+    if (!label.includes('PRIVATE KEY')) { out += text.slice(pos, start + 11); pos = start + 11; continue; }
+    out += `${text.slice(pos, start)}[REDACTED_PRIVATE_KEY]`;
+    while (nextEnd !== -1 && nextEnd < hdrEnd + 5) nextEnd = text.indexOf('-----END ', nextEnd + 9);
+    const endClose = nextEnd !== -1 ? text.indexOf('-----', nextEnd + 9) : -1;
+    const endLabel = endClose !== -1 && endClose - (nextEnd + 9) <= 64 ? text.slice(nextEnd + 9, endClose) : '';
+    pos = endLabel.includes('PRIVATE KEY') ? endClose + 5 : hdrEnd + 5;
+  }
+  return out;
+}
+
 /**
- * Scrubs InstaBox tokens, Bearer credentials, URL passwords, sensitive env/header assignments,
- * and explicit caller-known secrets from thrown remote error text.
+ * Scrubs InstaBox/GitHub/Bearer/Basic tokens, URL passwords, PEM private keys, `enc:v1:*` envelopes,
+ * Pinterest cookies, sensitive env/header assignments, and caller-known secrets from error/log text.
  */
 export function redactCapsuleSecrets(rawText, extraSecrets = []) {
   let out = String(rawText ?? '');
@@ -82,19 +109,22 @@ export function redactCapsuleSecrets(rawText, extraSecrets = []) {
       if (secret.length < 6) continue;
       out = out.split(secret).join('[REDACTED_SECRET]');
       const encoded = encodeURIComponent(secret);
-      if (encoded !== secret && encoded.length >= 6) {
-        out = out.split(encoded).join('[REDACTED_SECRET]');
-      }
+      if (encoded !== secret && encoded.length >= 6) out = out.split(encoded).join('[REDACTED_SECRET]');
     }
   }
-  return out
-    .replace(/\bibk_[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_INSTABOX_KEY]')
-    .replace(/(\bBearer\s+)[^\s,;'"`]+/gi, '$1[REDACTED]')
+  return scrubPemPrivateKeys(out)
+    .replace(/\benc:v1:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+\b/g, '[REDACTED_ENC_V1]')
+    .replace(/\bibk_[A-Za-z0-9_-]{4,}\b/g, '[REDACTED_INSTABOX_KEY]')
+    .replace(/\bgh[pousr]_[A-Za-z0-9_]{10,}\b/gi, '[REDACTED_GH_TOKEN]')
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{10,}\b/gi, '[REDACTED_GH_PAT]')
+    .replace(BEARER_SECRET_RE, '$1[REDACTED]')
+    .replace(AUTH_SCHEME_SECRET_RE, '$1[REDACTED]')
     .replace(/((?:postgres(?:ql)?|https?|wss?):\/\/[^:@/\s]+:)([^@/\s]+)(@)/gi, '$1[REDACTED]$3')
-    .replace(
-      /\b((?:password|passwd|pwd|shield_pin|session_hmac_secret|api_secret_key_prev|api_secret_key|admin_key|internal_ingest_key|instabox_api_key|ib_api_key|github_token|cookie_encryption_key_prev|cookie_encryption_key|cf_access_client_secret|x-api-key|postgres_password|database_url)\s*[=:]\s*)[^\s,;'"`&]+/gi,
-      '$1[REDACTED]'
-    );
+    .replace(/(_pinterest_sess=)(?:"[^"]*"|'[^']*'|[^;\s"']+)/gi, '$1[REDACTED_COOKIE]')
+    .replace(SECRET_KV_RE, (match, prefix) => {
+      const q = match.charAt(prefix.length);
+      return q === '"' || q === "'" ? `${prefix}${q}[REDACTED]${q}` : `${prefix}[REDACTED]`;
+    });
 }
 
 export function clampLeaseTtlSeconds(raw, fallback = INSTABOX_DEFAULTS.defaultLeaseTtlSeconds) {
@@ -104,9 +134,28 @@ export function clampLeaseTtlSeconds(raw, fallback = INSTABOX_DEFAULTS.defaultLe
   return Math.max(INSTABOX_DEFAULTS.minLeaseTtlSeconds, Math.min(INSTABOX_DEFAULTS.maxLeaseTtlSeconds, parsed));
 }
 
+/**
+ * Resolves and validates a required InstaBox machine ID from explicit input or environment.
+ * Fails closed whenever unset or whitespace-only (refusing implicit production fallback).
+ */
+export function requireInstaboxMachineId(rawMachineId, env = null) {
+  let candidate = '';
+  if (rawMachineId !== undefined && rawMachineId !== null) {
+    candidate = String(rawMachineId).trim();
+  } else if (env && typeof env === 'object') {
+    candidate = String(env.INSTABOX_MACHINE_ID || '').trim() || String(env.IB_MACHINE_ID || '').trim();
+  }
+  if (!candidate) {
+    throw new Error(
+      'INSTABOX_MACHINE_ID is required (refusing implicit production fallback); pass --machine-id or set INSTABOX_MACHINE_ID.'
+    );
+  }
+  return candidate;
+}
+
 /** Deterministic CI wake idempotency key (60s bucket or post-cooldown anchor epoch second). */
 export function buildCiWakeIdempotencyKey(machineId, nowMs = Date.now(), { cooldownUntilMs = null } = {}) {
-  const safeId = String(machineId || INSTABOX_DEFAULTS.defaultMachineId).trim();
+  const safeId = requireInstaboxMachineId(machineId);
   const cdMs = cooldownUntilMs === null || cooldownUntilMs === undefined || cooldownUntilMs === ''
     ? NaN
     : Number(cooldownUntilMs);
@@ -343,30 +392,15 @@ export function parseCliArgs(argv = [], env = process.env) {
     flags,
     json: toBool(flags.json),
     apiKey: pick(['api-key'], ['INSTABOX_API_KEY', 'IB_API_KEY'], ''),
-    machineId: pick(['machine-id'], ['INSTABOX_MACHINE_ID', 'IB_MACHINE_ID'], INSTABOX_DEFAULTS.defaultMachineId),
+    machineId: pick(['machine-id'], ['INSTABOX_MACHINE_ID', 'IB_MACHINE_ID'], ''),
     apiBaseUrl: pick(['api-base-url'], ['INSTABOX_API_BASE_URL'], INSTABOX_DEFAULTS.apiBaseUrl),
-    ttlSeconds: clampLeaseTtlSeconds(
-      pick(['ttl-seconds'], ['INSTABOX_LEASE_TTL_SECONDS'], ''),
-      INSTABOX_DEFAULTS.defaultLeaseTtlSeconds
-    ),
+    ttlSeconds: clampLeaseTtlSeconds(pick(['ttl-seconds'], ['INSTABOX_LEASE_TTL_SECONDS'], ''), INSTABOX_DEFAULTS.defaultLeaseTtlSeconds),
     leaseId: pick(['lease-id'], ['INSTABOX_LEASE_ID'], ''),
     label: pick(['label', 'reason'], ['INSTABOX_LEASE_LABEL'], ''),
-    maxCooldownWaitSec: resolveNonNegMs(
-      pick(['max-cooldown-wait-sec'], ['INSTABOX_MAX_COOLDOWN_WAIT_SEC'], ''),
-      INSTABOX_DEFAULTS.maxCooldownWaitSec
-    ),
-    pgContainerName: sanitizeShellToken(
-      pick(['pg-container'], ['INSTABOX_PG_CONTAINER'], INSTABOX_DEFAULTS.pgContainerName),
-      INSTABOX_DEFAULTS.pgContainerName
-    ),
-    pgUser: sanitizeShellToken(
-      pick(['pg-user'], ['INSTABOX_PG_USER'], INSTABOX_DEFAULTS.pgUser),
-      INSTABOX_DEFAULTS.pgUser
-    ),
-    pgDatabase: sanitizeShellToken(
-      pick(['pg-db'], ['INSTABOX_PG_DB'], INSTABOX_DEFAULTS.pgDatabase),
-      INSTABOX_DEFAULTS.pgDatabase
-    ),
+    maxCooldownWaitSec: resolveNonNegMs(pick(['max-cooldown-wait-sec'], ['INSTABOX_MAX_COOLDOWN_WAIT_SEC'], ''), INSTABOX_DEFAULTS.maxCooldownWaitSec),
+    pgContainerName: sanitizeShellToken(pick(['pg-container'], ['INSTABOX_PG_CONTAINER'], INSTABOX_DEFAULTS.pgContainerName), INSTABOX_DEFAULTS.pgContainerName),
+    pgUser: sanitizeShellToken(pick(['pg-user'], ['INSTABOX_PG_USER'], INSTABOX_DEFAULTS.pgUser), INSTABOX_DEFAULTS.pgUser),
+    pgDatabase: sanitizeShellToken(pick(['pg-db'], ['INSTABOX_PG_DB'], INSTABOX_DEFAULTS.pgDatabase), INSTABOX_DEFAULTS.pgDatabase),
     expectedCommitSha: pick(['commit-sha'], ['EXPECTED_COMMIT_SHA', 'EXPECTED_SHA', 'GITHUB_SHA'], ''),
     appDir: sanitizeAppDir(pick(['app-dir'], ['INSTABOX_APP_DIR'], INSTABOX_DEFAULTS.defaultAppDir)),
     originUrl: pick(['origin-url'], ['APP_BASE_URL'], INSTABOX_DEFAULTS.defaultOriginUrl),

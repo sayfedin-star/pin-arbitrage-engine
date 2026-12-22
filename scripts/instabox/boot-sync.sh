@@ -200,7 +200,7 @@ if [ "${needs_recreate}" -eq 1 ]; then
     --ulimit nofile=65536:65536 \
     -v /data/postgres:/var/lib/postgresql/data -v /data/tmp:/data/tmp \
     --env-file "${pg_env_file}" -p 127.0.0.1:5432:5432 \
-    postgres:16-alpine -c max_connections=250; then
+    postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93 -c max_connections=250; then
     echo "[pae-boot-postgres] ❌ Failed launching pae-postgres container." >&2
     exit 1
   fi

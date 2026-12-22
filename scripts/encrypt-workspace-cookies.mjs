@@ -18,6 +18,7 @@
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createSqlClient } from '../src/db/client.mjs';
+import { redactCredentialSecrets } from '../src/lib/ci-redaction.mjs';
 import { normalizePinterestCookie } from '../src/utils.mjs';
 import { loadDotEnvIfPresent } from './lib/fleet-runner.mjs';
 import { CANONICAL_V6_MIGRATIONS } from './lib/migrate-cleanup.mjs';
@@ -340,7 +341,7 @@ if (isDirectExecution) {
       process.exitCode = 2;
     }
   } catch (err) {
-    console.error('[encrypt-workspace-cookies] Failed:', err?.message || String(err));
+    console.error('[encrypt-workspace-cookies] Failed:', redactCredentialSecrets(err?.message || String(err)));
     process.exitCode = 1;
   } finally {
     await sql.end({ timeout: 3 }).catch(() => {});

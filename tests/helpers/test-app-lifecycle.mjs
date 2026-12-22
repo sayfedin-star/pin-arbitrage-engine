@@ -15,6 +15,7 @@ import { after } from 'node:test';
 import { createFastifyApp } from '../../src/server.mjs';
 import { resolveRuntimeEnvMode } from '../../src/http/auth-gate.mjs';
 import { _resetLoginRateLimiterForTest } from '../../src/http/client-ip.mjs';
+import { _resetFleetDispatchCooldownForTest } from '../../src/routes/fleet-dispatch-cooldown.mjs';
 import { parseTrustedProxyOption } from '../../src/lib/validators.mjs';
 import { _resetCacheEpochsForTest } from '../../src/lib/cache-epochs.mjs';
 import { invalidateWorkspaceCaches } from '../../src/lib/cache-registry.mjs';
@@ -73,6 +74,7 @@ export async function resetTestRuntimeState() {
   _resetCacheEpochsForTest();
   resetAllPinterestCircuitBreakers();
   _resetLoginRateLimiterForTest();
+  _resetFleetDispatchCooldownForTest();
   for (const runId of Array.from(inMemoryRunProgressCache.keys())) {
     if (!activeRunAbortControllers.has(runId)) {
       inMemoryRunProgressCache.delete(runId);

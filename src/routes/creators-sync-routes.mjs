@@ -37,6 +37,7 @@ import {
   dedupeDirectCrawlTargets,
   executeDirectCreatorCrawl
 } from './creators-sync-direct.mjs';
+import { acquireFleetDispatchCooldown } from './fleet-dispatch-cooldown.mjs';
 
 const CREATOR_MUTATION_SCOPES = Object.freeze(['creators', 'domains', 'folders', 'pins', 'pulse', 'search', 'watchlist']);
 const invalidateCreatorsSyncState = (wid, folderId = null) => invalidateWorkspaceMutation(wid, {
@@ -131,12 +132,14 @@ export async function creatorsSyncRoutesPlugin(app) {
     if (!ghToken) {
       return apiError('GITHUB_TOKEN_MISSING', 'GITHUB_TOKEN secret is not configured in server environment.', 503, { execution_mode: 'fleet' });
     }
-    if (sweepCheck.needsUpgrade) {
-      const committed = await assertFullSweepOrUpgrade(sql, { ...sweepGateArgs, dryRun: false });
-      if (!committed.ok) return committed.response;
-      if (committed.upgraded) invalidateCreatorsSyncState(numericWid, folderCheck.folderId);
-    }
+    const creatorScope = `${dispatchMode}|f:${folderCheck.folderId ?? '-'}|u:${usernames.slice().sort().join(',')}|b:${targetBoardsInfo.serialized || ''}`;
+    const cooldown = acquireFleetDispatchCooldown(app, {
+      env, workspaceId: numericWid, workflow: 'crawler-pipeline.yml',
+      route: 'creators_dispatch_crawl', scopeKey: creatorScope
+    });
+    if (!cooldown.ok) return cooldown.send(reply);
 
+    let dRes;
     const isPulseOnly = dispatchMode === 'pulse_only';
     const defaultMaxPages = isPulseOnly ? 1 : (dispatchMode === 'refresh' ? 10 : dispatchMode === 'discovery' ? 3 : 500);
     const rawMaxPages = (typeof body.max_pages === 'number' || typeof body.max_pages === 'string') ? Number(body.max_pages) : NaN;
@@ -147,22 +150,37 @@ export async function creatorsSyncRoutesPlugin(app) {
       ? !targetBoardsInfo.hasTargetBoards
       : body.personal_boards_only;
 
-    const dRes = await dispatchGitHubWorkflow(env, {
-      workflowFile: 'crawler-pipeline.yml',
-      inputs: {
-        target_account: usernames.join(','),
-        folder_id: folderCheck.folderId !== null ? String(folderCheck.folderId) : '',
-        target_boards: isPulseOnly ? '' : targetBoardsInfo.serialized,
-        crawl_mode: dispatchMode,
-        max_pages: maxPages,
-        personal_boards_only: String(personalBoardsOnlyBool),
-        workspace_id: String(numericWid)
-      },
-      allowPat: true
-    });
+    try {
+      if (sweepCheck.needsUpgrade) {
+        const committed = await assertFullSweepOrUpgrade(sql, { ...sweepGateArgs, dryRun: false });
+        if (!committed.ok) {
+          cooldown.release();
+          return committed.response;
+        }
+        if (committed.upgraded) invalidateCreatorsSyncState(numericWid, folderCheck.folderId);
+      }
+
+      dRes = await dispatchGitHubWorkflow(env, {
+        workflowFile: 'crawler-pipeline.yml',
+        inputs: {
+          target_account: usernames.join(','),
+          folder_id: folderCheck.folderId !== null ? String(folderCheck.folderId) : '',
+          target_boards: isPulseOnly ? '' : targetBoardsInfo.serialized,
+          crawl_mode: dispatchMode,
+          max_pages: maxPages,
+          personal_boards_only: String(personalBoardsOnlyBool),
+          workspace_id: String(numericWid)
+        },
+        allowPat: true
+      });
+    } catch (err) {
+      cooldown.release();
+      throw err;
+    }
     const results = usernames.map((targetUser) => (dRes.ok ? { username: targetUser, ok: true } : { username: targetUser, ok: false, error: dRes.error }));
     const successCount = dRes.ok ? usernames.length : 0;
     if (successCount === 0) {
+      cooldown.release();
       return apiError('GITHUB_DISPATCH_FAILED', results[0]?.error || 'Failed to dispatch creator crawl to GitHub Actions.', 502, {
         execution_mode: 'fleet',
         dispatched_count: 0,
@@ -172,6 +190,7 @@ export async function creatorsSyncRoutesPlugin(app) {
         results
       });
     }
+    cooldown.commit();
 
     const modeLabel = isPulseOnly
       ? 'Lightweight Profile Pulse'

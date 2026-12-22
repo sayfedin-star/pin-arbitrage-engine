@@ -239,7 +239,7 @@ export function buildRemoteDeployScript({ appDir = INSTABOX_DEFAULTS.defaultAppD
     `git -c safe.directory=${safeDir} checkout -f -B main origin/main`,
     `git -c safe.directory=${safeDir} reset --hard origin/main`,
     'bash scripts/instabox/boot-sync.sh --install-hook',
-    '(npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund)',
+    'npm ci --omit=dev --no-audit --no-fund',
     'node scripts/migrate.mjs',
     'node scripts/encrypt-workspace-cookies.mjs --allow-duplicates',
     'sudo systemctl start pae-server'

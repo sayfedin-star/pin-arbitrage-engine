@@ -9,6 +9,8 @@
 
 import { drainSqlClient } from '../db/client.mjs';
 import { resolveRuntimeEnvMode } from './auth-gate.mjs';
+import { isTrustedProxyPeerIp } from './client-ip.mjs';
+import { requestContextStorage } from './security-and-response.mjs';
 
 /**
  * Concurrency-limited, bounded in-memory background task queue (p-limit(4), maxPending=250).
@@ -160,9 +162,9 @@ export function registerHttpActivityTracker(app, { activityNowFn = Date.now } = 
 
 /**
  * Registers baseline HTTP security headers (nosniff, X-Frame-Options, Referrer-Policy,
- * Permissions-Policy, and conditional HSTS).
+ * Permissions-Policy, and conditional HSTS gated on trusted proxy peers for `x-forwarded-proto`).
  */
-export function registerSecurityHeadersHook(app, { isProdMode = true, allowDevIframe = false } = {}) {
+export function registerSecurityHeadersHook(app, { isProdMode = true, allowDevIframe = false, env = null } = {}) {
   app.addHook('onSend', async (request, reply, payload) => {
     if (!reply.hasHeader('X-Content-Type-Options')) reply.header('X-Content-Type-Options', 'nosniff');
     if (!allowDevIframe && !reply.hasHeader('X-Frame-Options')) reply.header('X-Frame-Options', 'DENY');
@@ -170,8 +172,17 @@ export function registerSecurityHeadersHook(app, { isProdMode = true, allowDevIf
     if (!reply.hasHeader('Permissions-Policy')) {
       reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
     }
+    const effectiveEnv = env ?? requestContextStorage.getStore()?.env ?? request?.paeApi?.env ?? {};
+    const rawPeerIp = String(
+      request?.raw?.socket?.remoteAddress ||
+      request?.socket?.remoteAddress ||
+      request?.raw?.connection?.remoteAddress ||
+      request?.ip ||
+      ''
+    ).trim();
     const forwardedProto = String(request?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
-    if ((isProdMode || request?.protocol === 'https' || forwardedProto === 'https') && !reply.hasHeader('Strict-Transport-Security')) {
+    const isTrustedForwardedHttps = forwardedProto === 'https' && Boolean(rawPeerIp) && isTrustedProxyPeerIp(rawPeerIp, effectiveEnv);
+    if ((isProdMode || request?.protocol === 'https' || isTrustedForwardedHttps) && !reply.hasHeader('Strict-Transport-Security')) {
       reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
     return payload;

@@ -102,7 +102,7 @@ on:
         required: false
 
 concurrency:
-  group: domain-intelligence-${{ github.ref }}-${{ inputs.folder_id != '' && format('folder-{0}', inputs.folder_id) || ((inputs.workspace_id != '' && inputs.workspace_id != 'all') && format('ws-{0}-{1}', inputs.workspace_id, inputs.mode || 'full') || 'global-all') }}
+  group: domain-intelligence-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -130,9 +130,10 @@ jobs:
       manifest_key: ${{ steps.plan.outputs.manifest_key }}
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: 2. Setup Node.js 22 & restore dependencies
         uses: ./.github/actions/setup-pae-node
@@ -183,9 +184,10 @@ jobs:
         include: ${{ fromJson(needs.plan-domains.outputs.shards) }}
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: 2. Setup Node.js 22 & restore dependencies
         uses: ./.github/actions/setup-pae-node
@@ -218,7 +220,9 @@ jobs:
           FORCE_REFRESH: ${{ format('{0}', inputs.force_refresh) == 'true' && 'true' || 'false' }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
           SOFT_WALL_CLOCK_MS: '3600000'
-        run: node scripts/domain-enrich.mjs --skip-rollup --worker-index=${{ matrix.worker_index }} --worker-total=${{ matrix.worker_total }}
+          WORKER_INDEX: ${{ matrix.worker_index }}
+          WORKER_TOTAL: ${{ matrix.worker_total }}
+        run: node scripts/domain-enrich.mjs --skip-rollup --worker-index="${WORKER_INDEX}" --worker-total="${WORKER_TOTAL}"
 
   # ============================================================================
   # STAGE 2: Consolidated Domain Intelligence Rollup + VPS Cache Invalidation
@@ -231,9 +235,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: 2. Setup Node.js 22 & restore dependencies
         uses: ./.github/actions/setup-pae-node

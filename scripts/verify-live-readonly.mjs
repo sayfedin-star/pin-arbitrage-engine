@@ -12,6 +12,7 @@
  */
 
 import { pathToFileURL } from 'node:url';
+import { isCiRedactionEnabled, redactCredentialSecrets } from '../src/lib/ci-redaction.mjs';
 import { appendStepSummary } from './lib/fleet-matrix.mjs';
 import {
   BYTE_BUDGETS, DEAD_SYMBOLS, RETIRED_PULSE_WINDOWS, fetchReadOnly, formatKiB, shaMatches,
@@ -42,13 +43,13 @@ const ORGANIC_LINKLESS_NAMES = new Set(['uploaded by user', 'uploaded-by-user', 
 const BLOCKED_NON_PUBLIC_TLD_RE = /(?:^|\.)(?:local|internal|lan|home|corp|test|example|invalid|arpa|onion|localhost)$/i;
 const fmtBoot = (b) => `boot=${b.present ? `${b.bytes}B/${b.maxBytes}B` : 'missing'}, ws=${b.bootstrapWorkspaceId ?? 'none'}(dom=${b.renderedActiveWid ?? 'none'}), secrets=${b.secretFindings.join(',') || 'none'}`;
 
-async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
+async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck, ciRedact = false }) {
   const wid = ws.id;
   const tag = `[WS${wid}]`;
 
   const checkSsr = async ({
     path: routePath, label, maxHtmlBytes = 0, forbiddenSymbols = [], requiredSubstrings = [],
-    bootstrapCap = V6_BUDGETS.ssrBootstrapStandardMaxBytes, redirect = 'follow', extraHtmlCheck = null
+    bootstrapCap = V6_BUDGETS.ssrBootstrapStandardMaxBytes, redirect = 'error', extraHtmlCheck = null
   }) => {
     const res = await get(routePath, { workspaceId: wid, redirect });
     const h = maxHtmlBytes
@@ -140,7 +141,8 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
   addCheck(`${tag} GET /api/domains (4-KPI, 5-Col & Linkless Separation)`, domainsAllRes.status === 200 && domainsLinklessRes.status === 200 && evaluateDomainsPayload(domainsAllRes.json).pass && domV6.pass, `HTTP ${domainsAllRes.status}/${domainsLinklessRes.status}, rows=${domV6.domainsCount}/${domV6.totalRows}, externalKpi=${domV6.externalRankedTotal}, linkless=${domV6.linklessCount}${linklessDossierRes ? `, linklessDossier=HTTP${linklessDossierRes.status}` : ''}`);
   if (topExternalDomain && extDossierRes) {
     const extEval = evaluateExternalDomainDossierContract(extDossierRes.json, extDossierRes.bytes, { expectedDomain: topExternalDomain, expectedWorkspaceId: wid });
-    addCheck(`${tag} GET /api/domains/dossier?domain=${topExternalDomain} (< 65 KiB, normalized pin_ids/slot_refs & 0 retired keys)`, extDossierRes.status === 200 && extEval.pass, `HTTP ${extDossierRes.status}, ${extEval.detail}`);
+    const domainLabel = ciRedact ? '<redacted>' : topExternalDomain;
+    addCheck(`${tag} GET /api/domains/dossier?domain=${domainLabel} (< 65 KiB, normalized pin_ids/slot_refs & 0 retired keys)`, extDossierRes.status === 200 && extEval.pass, `HTTP ${extDossierRes.status}, ${extEval.detail}`);
   }
 
   const [whoisStatusRes, adsStatusRes] = await Promise.all([get('/api/domains/enrich-status', { workspaceId: wid }), get('/api/domains/ads-status', { workspaceId: wid })]);
@@ -242,7 +244,8 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
     const pinApiRes = await get(`/api/pins/${repPinId}`, { workspaceId: wid });
     pinApiPayload = pinApiRes.json;
     const pinEval = evaluatePinDossierV6Contract(pinApiRes.json);
-    addCheck(`${tag} GET /api/pins/${repPinId} (V6 Dossier <= 9 annotations, provenance & indicators)`, pinApiRes.status === 200 && pinEval.pass, `HTTP ${pinApiRes.status}, annotations=${pinEval.annotationsCount}, campaigns=${pinEval.campaignsCount}, personal=${pinEval.savedByIsPersonal}, pin404=${pinEval.isDeleted}, creator404=${pinEval.creatorRemoved404}`);
+    const pinLabel = ciRedact ? '<redacted>' : repPinId;
+    addCheck(`${tag} GET /api/pins/${pinLabel} (V6 Dossier <= 9 annotations, provenance & indicators)`, pinApiRes.status === 200 && pinEval.pass, `HTTP ${pinApiRes.status}, annotations=${pinEval.annotationsCount}, campaigns=${pinEval.campaignsCount}, personal=${pinEval.savedByIsPersonal}, pin404=${pinEval.isDeleted}, creator404=${pinEval.creatorRemoved404}`);
   } else {
     addCheck(`${tag} GET /api/pins/:id (Empty Fresh DB WS${wid})`, true, `0 discovered pins in WS${wid}; live dossier API probe skipped cleanly`);
   }
@@ -255,13 +258,15 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
   addCheck(
     `${tag} Zero Self-Ref Pins & Forbidden UMP Metadata Keys`,
     failedSelfRef.length === 0,
-    failedSelfRef.length === 0 ? `inspected=${totalInspectedPins}, selfRef=0, forbiddenMetaKeys=0` : failedSelfRef.map((e) => e.detail).join(' | ')
+    failedSelfRef.length === 0
+      ? `inspected=${totalInspectedPins}, selfRef=0, forbiddenMetaKeys=0`
+      : failedSelfRef.map((e) => (ciRedact ? `selfRef=${e.selfRefPinIds.length + e.pgSelfRefCount}, forbiddenMeta=${e.forbiddenMetadataFindings.length + e.pgForbiddenKeyCount}` : e.detail)).join(' | ')
   );
 
   return {
-    id: wid, name: ws.name, hasCookie: cookieEval.hasCookie,
+    id: wid, name: ciRedact ? `Workspace #${wid}` : ws.name, hasCookie: cookieEval.hasCookie,
     foldersCount: Array.isArray(foldersList) ? foldersList.length : 0,
-    targetFolderId, targetKeywordId, representativePinId: repPinId, domainEnrichment: enrichTelemetry.coverageState
+    targetFolderId, targetKeywordId, representativePinId: ciRedact ? (repPinId ? '<redacted>' : null) : repPinId, domainEnrichment: enrichTelemetry.coverageState
   };
 }
 
@@ -326,8 +331,9 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
   const sweepTargets = activeWorkspaces.length > 0 ? activeWorkspaces : [{ id: 1, name: 'Default Workspace', slug: 'default', is_default: true }];
 
   const workspaceSummaries = [];
+  const ciRedact = isCiRedactionEnabled(env);
   for (let i = 0; i < sweepTargets.length; i++) {
-    workspaceSummaries.push(await verifyWorkspaceSlice({ ws: sweepTargets[i], isPrimary: i === 0, get, addCheck }));
+    workspaceSummaries.push(await verifyWorkspaceSlice({ ws: sweepTargets[i], isPrimary: i === 0, get, addCheck, ciRedact }));
   }
 
   const primarySummary = workspaceSummaries[0];
@@ -376,7 +382,7 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
   }
 
   return {
-    allPassed: checks.every((c) => c.pass), target: baseUrl, commit: deployedCommit,
+    allPassed: checks.every((c) => c.pass), target: redactCredentialSecrets(baseUrl), commit: deployedCommit,
     timestamp: new Date().toISOString(), workspacesChecked: sweepTargets.map((w) => w.id),
     workspaceSummaries, passedCount: checks.filter((c) => c.pass).length, totalCount: checks.length, checks
   };
@@ -387,11 +393,11 @@ if (isMain) {
   runLiveReadOnlyVerification(process.env)
     .then((report) => {
       console.log(JSON.stringify(report, null, 2));
-      appendStepSummary(formatMarkdownSummary(report));
+      appendStepSummary(formatMarkdownSummary(report, { env: process.env }));
       process.exit(report.allPassed ? 0 : 1);
     })
     .catch((err) => {
-      console.error(`❌ Live Read-Only verification error: ${err.message}`);
+      console.error(`❌ Live Read-Only verification error: ${redactCredentialSecrets(err?.message || String(err))}`);
       process.exit(1);
     });
 }

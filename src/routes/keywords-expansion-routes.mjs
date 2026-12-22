@@ -23,6 +23,7 @@ import { jsonResponse, clampLimit, checkPinterestCircuitBreaker, buildCanonicalC
 import { parsePaginationParams, primStr, rejectForbiddenClientCookie, resolveEffectiveWorkspaceId, resolveOptionalScopedId, sendRateLimitedResponse } from './route-helpers.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
 import { verifyKeywordWorkflowDispatchOwnership } from './keywords-dispatch-helpers.mjs';
+import { acquireFleetDispatchCooldown, parseStrictClampedMaxSerpPins, parseStrictClampedMaxCatalogInspect } from './fleet-dispatch-cooldown.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import { SEARCH_AUTOCOMPLETE_200_SCHEMA } from './schemas/keywords-taxonomy-schemas.mjs';
 
@@ -180,7 +181,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
       if (err?.code === 'CAMPAIGN_REQUIRED' && !err?.status && !err?.statusCode) {
         err.status = 400;
       }
-      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 502, 503] });
+      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 429, 502, 503] });
     }
   });
 
@@ -361,13 +362,17 @@ export async function keywordsExpansionRoutesPlugin(app) {
           });
       if (!ownRes.ok) return ownRes.response;
 
+      const serpCheck = parseStrictClampedMaxSerpPins(body.max_serp_pins);
+      if (!serpCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: serpCheck.message }, 400);
+      const catCheck = parseStrictClampedMaxCatalogInspect(body.max_catalog_inspect);
+      if (!catCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: catCheck.message }, 400);
       const inputs = {
         target_keyword: targetKw,
         intake_batch_id: batchCheck.batchId,
         folder_id: folderIdInput,
         workspace_id: isMachineAllScope ? 'all' : String(numericWid),
-        max_serp_pins: primStr(body.max_serp_pins).trim(),
-        max_catalog_inspect: primStr(body.max_catalog_inspect).trim() || '0',
+        max_serp_pins: serpCheck.value,
+        max_catalog_inspect: catCheck.value ?? '0',
         enable_serp_harvest: ownRes.resolvedSerpEnabled ? 'true' : 'false'
       };
       for (const boolField of ['force_refresh', 'force_deep_refresh']) {
@@ -378,11 +383,26 @@ export async function keywordsExpansionRoutesPlugin(app) {
         }
       }
 
-      const dRes = await dispatchGitHubWorkflow(env, { workflowFile: 'keyword-intelligence-velocity.yml', allowPat: true, timeoutMs: 8000, inputs });
-      if (!dRes.ok) return jsonResponse({ success: false, error: dRes.missingToken ? 'GITHUB_TOKEN_MISSING' : dRes.error, message: dRes.error }, dRes.missingToken ? 503 : (dRes.status || 502));
+      const cooldown = acquireFleetDispatchCooldown(app, {
+        env, workspaceId: isMachineAllScope ? 'all' : numericWid, workflow: 'keyword-intelligence-velocity.yml',
+        route: 'keywords_dispatch_workflow', scopeKey: `f:${folderIdInput || '-'}|b:${batchCheck.batchId || '-'}|k:${targetKw.trim().toLowerCase() || 'all'}`
+      });
+      if (!cooldown.ok) return cooldown.send(reply);
+      let dRes;
+      try {
+        dRes = await dispatchGitHubWorkflow(env, { workflowFile: 'keyword-intelligence-velocity.yml', allowPat: true, timeoutMs: 8000, inputs });
+      } catch (dispErr) {
+        cooldown.release();
+        throw dispErr;
+      }
+      if (!dRes.ok) {
+        cooldown.release();
+        return jsonResponse({ success: false, error: dRes.missingToken ? 'GITHUB_TOKEN_MISSING' : dRes.error, message: dRes.error }, dRes.missingToken ? 503 : (dRes.status || 502));
+      }
+      cooldown.commit();
       return jsonResponse({ success: true, message: 'Workflow dispatched successfully' });
     } catch (err) {
-      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 502, 503] });
+      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 429, 502, 503] });
     }
   });
 }

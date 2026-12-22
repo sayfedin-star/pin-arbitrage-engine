@@ -17,6 +17,7 @@ import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { parseJsonObject } from '../../src/utils.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { cancelResponseBody, readBoundedResponseText } from '../../src/lib/bounded-response.mjs';
+import { assertSafeAuthenticatedUrl } from '../../src/lib/safe-callback-url.mjs';
 import { activeVelocityCampaignFilterSql, trackedCreatorPinWatchlistGuardSql } from '../../src/lib/sql-guards.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
@@ -188,6 +189,11 @@ async function dispatchPhase1BOnlyResumeViaServer({
   const doFetch = typeof fetchImpl === 'function' ? fetchImpl : globalThis.fetch;
   if (typeof doFetch !== 'function') return { ok: false, skipped: true, reason: 'fetch_unavailable', status: 0 };
   const targetUrl = `${baseUrl}/api/keywords/dispatch-workflow`;
+  try {
+    assertSafeAuthenticatedUrl(targetUrl, { label: 'APP_PUBLIC_URL' });
+  } catch (err) {
+    return { ok: false, skipped: false, reason: 'insecure_callback_url', status: 0, error: redactSecrets(err?.message || String(err)).slice(0, 200), targetUrl: redactSecrets(targetUrl) };
+  }
   const widVal = toPositiveIntOrNull(workspaceId);
   const body = JSON.stringify({
     workspace_id: widVal !== null ? widVal : 'all',
@@ -205,7 +211,7 @@ async function dispatchPhase1BOnlyResumeViaServer({
       const res = await doFetch(targetUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, ...(widVal !== null ? { 'x-workspace-id': String(widVal) } : {}) },
-        body, signal: AbortSignal.timeout(25_000)
+        body, redirect: 'error', signal: AbortSignal.timeout(25_000)
       });
       status = Number(res?.status || 0);
       if (status >= 200 && status < 300) {

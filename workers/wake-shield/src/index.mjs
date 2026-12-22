@@ -127,6 +127,17 @@ function handleLogoutRequest(request, url, methodUpper) {
 async function handlePinAuthRequest({ request, env, ctx, validPins, machineId, apiKey, nowMs }) {
   const ipKey = getClientIpKey(request);
   const rateCheck = await checkPinRateLimit(ipKey, nowMs, env);
+  if (rateCheck.serviceUnavailable) {
+    return new Response(JSON.stringify({
+      success: false,
+      error: 'RATE_LIMIT_UNAVAILABLE',
+      message: 'Edge PIN rate limiter is temporarily unavailable. Please retry shortly.',
+      retryAfter: rateCheck.retryAfterSec
+    }), {
+      status: 503,
+      headers: buildNoStoreJsonHeaders({ 'Retry-After': String(rateCheck.retryAfterSec) })
+    });
+  }
   if (rateCheck.limited) {
     return new Response(JSON.stringify({
       success: false,

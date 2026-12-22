@@ -60,7 +60,7 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
       return [];
     });
 
-    const foreignApp = await createPooledTestApp({ sql: foreignSql });
+    const foreignApp = await createPooledTestApp({ sql: foreignSql, env: { PAE_FLEET_DISPATCH_COOLDOWN_MS: '0' } });
     try {
       const ws1Headers = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
       const ws2Headers = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' };

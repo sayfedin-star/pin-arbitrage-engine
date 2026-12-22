@@ -5,83 +5,23 @@
  */
 
 import { cancelResponseBody, readBoundedResponseText } from '../lib/bounded-response.mjs';
+import {
+  VALID_WORKFLOW_CHOICES,
+  DECLARED_WORKFLOW_INPUTS,
+  BOOLEAN_WORKFLOW_INPUTS
+} from './github-workflow-schemas.mjs';
 
 const DEFAULT_GITHUB_REPOSITORY = 'sayfedin-star/pin-arbitrage-engine';
-
-const VALID_WORKFLOW_CHOICES = Object.freeze({
-  'crawler-pipeline.yml': Object.freeze({
-    crawl_mode: Object.freeze(['sharded_boards', 'discovery', 'refresh', 'pulse_only']),
-    trigger_source: Object.freeze(['manual', 'fanout', 'overnight'])
-  }),
-  'keyword-intelligence-velocity.yml': Object.freeze({
-    trigger_source: Object.freeze(['manual', 'fanout', 'overnight'])
-  }),
-  'newborn-hunter.yml': Object.freeze({
-    mode: Object.freeze(['auto_cycle', 'discovery', 'db_run']),
-    concurrency_scope: Object.freeze(['manual', 'scheduled_rehunt']),
-    trigger_source: Object.freeze(['manual', 'scheduled_rehunt', 'overnight_tail'])
-  }),
-  'related-pins-crawler.yml': Object.freeze({
-    mode: Object.freeze(['seed_deep', 'watchlist_pins']),
-    trigger_source: Object.freeze(['manual', 'related_drain', 'fanout', 'overnight_tail'])
-  }),
-  'taxonomy-harvester.yml': Object.freeze({
-    mode: Object.freeze(['scheduled_due', 'campaign_sync', 'keyword_sync', 'workspace_sync', 'cluster_sync']),
-    trigger_source: Object.freeze(['manual', 'fanout', 'cron', 'overnight'])
-  }),
-  'creator-profile-metrics.yml': Object.freeze({
-    mode: Object.freeze(['due_only', 'workspace_sync', 'force_all']),
-    trigger_source: Object.freeze(['manual', 'fanout', 'cron', 'overnight'])
-  }),
-  'domain-intelligence.yml': Object.freeze({
-    mode: Object.freeze(['full', 'whois', 'ads_txt', 'rollup']),
-    trigger_source: Object.freeze(['manual', 'fanout', 'cron', 'overnight'])
-  }),
-  'ci.yml': Object.freeze({
-    mode: Object.freeze(['verify_only', 'deploy_and_verify'])
-  })
-});
-
 const MAX_GITHUB_WORKFLOW_INPUTS = 10;
 const MAX_GITHUB_WORKFLOW_INPUTS_BYTES = 65_535;
+const FORBIDDEN_WORKFLOW_CONTROL_RE = /[\r\n\0]/;
 
-const DECLARED_WORKFLOW_INPUTS = Object.freeze({
-  'crawler-pipeline.yml': new Set([
-    'target_account', 'crawl_mode', 'max_pages', 'personal_boards_only',
-    'target_boards', 'folder_id', 'workspace_id', 'force_refresh', 'trigger_source'
-  ]),
-  'keyword-intelligence-velocity.yml': new Set([
-    'target_keyword', 'intake_batch_id', 'max_serp_pins',
-    'max_catalog_inspect', 'enable_serp_harvest', 'folder_id',
-    'force_refresh', 'force_deep_refresh', 'workspace_id', 'trigger_source'
-  ]),
-  'newborn-hunter.yml': new Set([
-    'mode', 'query', 'shards', 'run_id', 'cluster_id', 'workspace_id', 'force', 'concurrency_scope', 'trigger_source'
-  ]),
-  'related-pins-crawler.yml': new Set([
-    'mode', 'seed_pin_id', 'max_pages', 'workspace_id', 'folder_id', 'force_recrawl', 'trigger_source'
-  ]),
-  'taxonomy-harvester.yml': new Set([
-    'mode', 'workspace_id', 'folder_id', 'keyword_id', 'cluster_id', 'country', 'force_refresh', 'skip_wakeup', 'trigger_source'
-  ]),
-  'creator-profile-metrics.yml': new Set([
-    'mode', 'workspace_id', 'folder_id', 'force_refresh', 'skip_wakeup', 'trigger_source'
-  ]),
-  'domain-intelligence.yml': new Set([
-    'mode', 'workspace_id', 'folder_id', 'max_limit', 'force_refresh', 'skip_wakeup', 'trigger_source'
-  ]),
-  'ci.yml': new Set(['mode'])
-});
-
-const BOOLEAN_WORKFLOW_INPUTS = Object.freeze({
-  'crawler-pipeline.yml': new Set(['personal_boards_only', 'force_refresh']),
-  'keyword-intelligence-velocity.yml': new Set(['enable_serp_harvest', 'force_refresh', 'force_deep_refresh']),
-  'newborn-hunter.yml': new Set(['force']),
-  'related-pins-crawler.yml': new Set(['force_recrawl']),
-  'taxonomy-harvester.yml': new Set(['force_refresh', 'skip_wakeup']),
-  'creator-profile-metrics.yml': new Set(['force_refresh', 'skip_wakeup']),
-  'domain-intelligence.yml': new Set(['force_refresh', 'skip_wakeup'])
-});
+function hasForbiddenWorkflowControlChars(value, depth = 0) {
+  if (typeof value === 'string') return FORBIDDEN_WORKFLOW_CONTROL_RE.test(value);
+  if (!value || typeof value !== 'object' || depth > 5) return false;
+  const entries = Array.isArray(value) ? value : Object.values(value);
+  return entries.some((entry) => hasForbiddenWorkflowControlChars(entry, depth + 1));
+}
 
 export function parseStrictWorkflowBoolean(raw) {
   if (raw === true || raw === 1) return { ok: true, value: 'true' };
@@ -100,13 +40,23 @@ export function parseStrictWorkflowBoolean(raw) {
 export function validateWorkflowChoiceInputs(workflowFile, inputs = {}) {
   const rawWorkflow = String(workflowFile || '').trim();
   const basename = rawWorkflow.split(/[\\/]/).pop() || '';
-  const schema = VALID_WORKFLOW_CHOICES[basename];
-  if (!schema) return { ok: true };
+  const schema = Object.prototype.hasOwnProperty.call(VALID_WORKFLOW_CHOICES, basename)
+    ? VALID_WORKFLOW_CHOICES[basename]
+    : null;
+  if (!schema) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'BAD_REQUEST',
+      error: 'BAD_REQUEST',
+      message: `Unknown or undeclared workflow "${basename || rawWorkflow}" for GitHub dispatch.`
+    };
+  }
 
   if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs)) return { ok: true };
   for (const [key, allowed] of Object.entries(schema)) {
     if (inputs[key] !== undefined && inputs[key] !== null && inputs[key] !== '') {
-      if (typeof inputs[key] !== 'string') {
+      if (typeof inputs[key] !== 'string' || FORBIDDEN_WORKFLOW_CONTROL_RE.test(inputs[key])) {
         return {
           ok: false,
           status: 400,
@@ -134,17 +84,30 @@ function validateWorkflowInputContract(workflowFile, inputs) {
   if (inputs !== undefined && (inputs === null || typeof inputs !== 'object' || Array.isArray(inputs))) {
     return { ok: false, message: 'Workflow dispatch inputs must be a plain object.' };
   }
+  const declared = Object.prototype.hasOwnProperty.call(DECLARED_WORKFLOW_INPUTS, workflowFile)
+    ? DECLARED_WORKFLOW_INPUTS[workflowFile]
+    : null;
+  if (!declared) {
+    return { ok: false, message: `Unknown or undeclared workflow "${workflowFile}" for GitHub dispatch.` };
+  }
   const safeInputs = inputs ?? {};
   const keys = Object.keys(safeInputs);
   if (keys.length > MAX_GITHUB_WORKFLOW_INPUTS) {
     return { ok: false, message: `GitHub workflow_dispatch supports at most ${MAX_GITHUB_WORKFLOW_INPUTS} inputs (received ${keys.length} for ${workflowFile}).` };
   }
-  const declared = DECLARED_WORKFLOW_INPUTS[workflowFile];
-  const boolKeys = BOOLEAN_WORKFLOW_INPUTS[workflowFile];
+  const boolKeys = Object.prototype.hasOwnProperty.call(BOOLEAN_WORKFLOW_INPUTS, workflowFile)
+    ? BOOLEAN_WORKFLOW_INPUTS[workflowFile]
+    : null;
   const normalizedInputs = { ...safeInputs };
   for (const key of keys) {
-    if (declared && !declared.has(key)) {
+    if (!declared.has(key)) {
       return { ok: false, message: `Undeclared workflow_dispatch input "${key}" for ${workflowFile}.` };
+    }
+    if (hasForbiddenWorkflowControlChars(safeInputs[key])) {
+      return {
+        ok: false,
+        message: `Workflow dispatch input "${key}" for ${workflowFile} contains forbidden control characters (CR, LF, or NUL).`
+      };
     }
     if (boolKeys?.has(key) && safeInputs[key] !== undefined && safeInputs[key] !== null && safeInputs[key] !== '') {
       const parsed = parseStrictWorkflowBoolean(safeInputs[key]);
@@ -241,7 +204,7 @@ export async function dispatchGitHubWorkflow(envOrOptions, maybeOptions = {}) {
   if (!/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(cleanRepo) || cleanRepo.includes('..')) {
     return failDispatch(400, 'Invalid GITHUB_REPOSITORY format for GitHub dispatch', { hasToken: true, githubRepo: cleanRepo });
   }
-  if (!cleanRef || !/^[^\s?#\\]+$/.test(cleanRef) || cleanRef.includes('..')) {
+  if (!cleanRef || !/^[^\s?#\\]+$/.test(cleanRef) || cleanRef.includes('..') || FORBIDDEN_WORKFLOW_CONTROL_RE.test(cleanRef)) {
     return failDispatch(400, 'Invalid git ref for GitHub dispatch', { hasToken: true, githubRepo: cleanRepo });
   }
 

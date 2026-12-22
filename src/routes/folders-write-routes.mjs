@@ -15,10 +15,16 @@ import {
 import { decodeHtmlEntities } from '../domain/normalizers.mjs';
 import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
 import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
+import { clampSerpTopN } from '../lib/validators.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { jsonResponse } from '../http/security-and-response.mjs';
 import { primStr } from './route-helpers.mjs';
+import {
+  acquireFleetDispatchCooldown,
+  parseStrictClampedMaxSerpPins,
+  parseStrictClampedMaxCatalogInspect
+} from './fleet-dispatch-cooldown.mjs';
 
 const ALLOWED_FOLDER_STATUSES = new Set(['active', 'archived', 'paused', 'completed']);
 
@@ -89,26 +95,47 @@ export function registerFolderWriteRoutes(app, {
         }, 409);
       }
 
-      const maxSerpPinsInput = primStr(body.max_serp_pins ?? folderRow?.serp_top_n ?? folderMeta.max_serp_pins ?? '').trim();
-      const maxCatalogInspectInput = primStr(body.max_catalog_inspect || folderMeta.max_catalog_inspect || '0') || '0';
+      const serpCheck = parseStrictClampedMaxSerpPins(body.max_serp_pins);
+      if (!serpCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: serpCheck.message }, 400);
+      const fallbackSerp = clampSerpTopN(folderRow?.serp_top_n ?? folderMeta.max_serp_pins, null, { allowNull: true });
+      const maxSerpPinsInput = serpCheck.value || (fallbackSerp !== null ? String(fallbackSerp) : '');
 
-      const dRes = await dispatchGitHubWorkflow(env, {
-        workflowFile: 'keyword-intelligence-velocity.yml',
-        allowPat: true,
-        timeoutMs: 8000,
-        inputs: {
-          target_keyword: '',
-          intake_batch_id: '',
-          folder_id: String(folderId),
-          workspace_id: String(Number(workspaceId) || 1),
-          max_serp_pins: maxSerpPinsInput,
-          max_catalog_inspect: maxCatalogInspectInput,
-          enable_serp_harvest: effectiveSerpEnabled ? 'true' : 'false'
-        }
+      const catCheck = parseStrictClampedMaxCatalogInspect(body.max_catalog_inspect);
+      if (!catCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: catCheck.message }, 400);
+      const metaCatCheck = parseStrictClampedMaxCatalogInspect(folderMeta.max_catalog_inspect);
+      const maxCatalogInspectInput = catCheck.value ?? (metaCatCheck.ok && metaCatCheck.value !== null ? metaCatCheck.value : '0');
+
+      const cooldown = acquireFleetDispatchCooldown(app, {
+        env, workspaceId, workflow: 'keyword-intelligence-velocity.yml',
+        route: 'folders_dispatch_audit', scopeKey: `folder:${folderId}`
       });
+      if (!cooldown.ok) return cooldown.send(reply);
+
+      let dRes;
+      try {
+        dRes = await dispatchGitHubWorkflow(env, {
+          workflowFile: 'keyword-intelligence-velocity.yml',
+          allowPat: true,
+          timeoutMs: 8000,
+          inputs: {
+            target_keyword: '',
+            intake_batch_id: '',
+            folder_id: String(folderId),
+            workspace_id: String(Number(workspaceId) || 1),
+            max_serp_pins: maxSerpPinsInput,
+            max_catalog_inspect: maxCatalogInspectInput,
+            enable_serp_harvest: effectiveSerpEnabled ? 'true' : 'false'
+          }
+        });
+      } catch (dispErr) {
+        cooldown.release();
+        throw dispErr;
+      }
       if (!dRes.ok) {
+        cooldown.release();
         return jsonResponse({ success: false, error: dRes.missingToken ? 'GITHUB_TOKEN_MISSING' : dRes.error, message: dRes.error }, dRes.missingToken ? 503 : (dRes.status || 502));
       }
+      cooldown.commit();
       const safeFolderName = decodeHtmlEntities(String(folderRow.name || ''));
       return jsonResponse({
         success: true,

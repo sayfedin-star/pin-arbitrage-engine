@@ -25,13 +25,16 @@ const SIMPLE_CARD_BASE_CSS = `    * { box-sizing: border-box; margin: 0; padding
     .btn:hover { background: #BE123C; }`;
 
 /**
- * Escapes `<`, `>`, and `&` for safe embedding inside HTML `<script>` blocks.
+ * Escapes `<`, `>`, `&`, U+2028, and U+2029 for safe embedding inside HTML `<script>` blocks.
  */
 export function serializeSafeJsonForScript(value) {
-  return JSON.stringify(value)
+  const json = JSON.stringify(value);
+  return (json === undefined ? 'null' : json)
     .replace(/</g, '\\u003c')
     .replace(/>/g, '\\u003e')
-    .replace(/&/g, '\\u0026');
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 }
 
 export function renderAuthGateHtml() {

@@ -42,6 +42,7 @@ import {
 } from './route-helpers.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import { PIN_RELATED_PINS_200_SCHEMA } from './schemas/creators-related-schemas.mjs';
+import { acquireFleetDispatchCooldown } from './fleet-dispatch-cooldown.mjs';
 
 const INVALID_RELATED_PIN_MSG = 'Pin ID must be a valid numeric Snowflake identifier (10-30 digits).';
 const MAX_RELATED_PAGE = 1_000;
@@ -285,18 +286,37 @@ export function registerPinRelatedRoutes(app) {
         }, 200, -1);
       }
 
-      const result = await launchManualRelatedSeedDeep(sql, {
-        workspaceId: effectiveWid,
-        folderId: body?.folder_id ?? body?.folderId ?? null,
-        pinIds: [pinId],
-        maxPages: body?.max_pages ?? body?.maxPages ?? defaultMaxPages,
-        forceRecrawl: Boolean(body?.force_recrawl ?? body?.forceRecrawl ?? body?.force),
-        sourceType: 'manual',
-        env
+      const fleetFolderInput = body?.folder_id ?? body?.folderId ?? null;
+      let fleetFolderId = null;
+      if (fleetFolderInput !== null && fleetFolderInput !== undefined && fleetFolderInput !== '') {
+        fleetFolderId = parseStrictPositiveInt(fleetFolderInput, { allowLeadingZeros: true });
+        if (!fleetFolderId) return badReqRes('Valid positive integer folder_id is required.');
+      }
+      const cooldown = acquireFleetDispatchCooldown(app, {
+        env, workspaceId: effectiveWid, workflow: 'related-pins-crawler.yml',
+        route: 'pins_related_crawl', scopeKey: `pin:${pinId}|f:${fleetFolderId ?? '-'}`
       });
+      if (!cooldown.ok) return cooldown.send(reply);
+      let result;
+      try {
+        result = await launchManualRelatedSeedDeep(sql, {
+          workspaceId: effectiveWid,
+          folderId: fleetFolderId,
+          pinIds: [pinId],
+          maxPages: body?.max_pages ?? body?.maxPages ?? defaultMaxPages,
+          forceRecrawl: Boolean(body?.force_recrawl ?? body?.forceRecrawl ?? body?.force),
+          sourceType: 'manual',
+          env
+        });
+      } catch (dispErr) {
+        cooldown.release();
+        throw dispErr;
+      }
       if (!result.ok) {
+        cooldown.release();
         return jsonResponse({ success: false, error: result.error || 'DISPATCH_FAILED', message: result.message || 'Failed to dispatch Related Pins Fleet.' }, result.status || 502, -1);
       }
+      cooldown.commit();
       return jsonResponse({ success: true, execution_mode: 'fleet', ...result }, 202, -1);
     } catch (err) {
       if (err?.status === 400 || err?.status === 404 || err?.status === 409) {

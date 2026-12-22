@@ -79,11 +79,19 @@ const SECRET_FIELD_NAMES = [
   'x-pae-edge-auth', 'x_pae_edge_auth',
   'x-pae-csrf', 'x-csrf-token',
   'pae_shield_auth', 'pae_session',
-  'pinterest_cookie_enc', 'pinterest_cookie'
+  'pinterest_cookie_enc', 'pinterest_cookie',
+  'cookie_enc', 'cookie-enc',
+  'vps_ssh_private_key', 'vps-ssh-private-key',
+  'vps_deploy_hook_url', 'vps-deploy-hook-url',
+  'ssh_private_key', 'ssh-private-key'
 ].join('|');
 
 const BEARER_TOKEN_RE = /(Bearer\s+)(?!\[REDACTED(?:_[A-Z0-9_]+)?\]|token(?:\s+(?:or|required|missing|invalid|header|must|is)\b))[^\s,;'"<>]+/gi;
 const AUTH_SCHEME_TOKEN_RE = /(\b(?:proxy-)?authorization["']?\s*[=:]\s*(?:["'])?(?:Basic|Digest|Token)\s+)(?!\[REDACTED(?:_[A-Z0-9_]+)?\])[^\s,;'"<>}]+/gi;
+const ENC_V1_ENVELOPE_RE = /\benc:v1:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+\b/g;
+const URL_USERINFO_RE = /((?:https?|wss?):\/\/)[^\s"'<>/?#,;)]+@/gi;
+const PEM_BEGIN_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 -]{0,40}PRIVATE KEY(?: BLOCK)?-----/gi;
+const PEM_END_PRIVATE_KEY_RE = /-----END [A-Z0-9 -]{0,40}PRIVATE KEY(?: BLOCK)?-----/gi;
 const SECRET_QUERY_PARAM_RE = new RegExp(
   `([?&](?:${SECRET_FIELD_NAMES})=)(?!\\[REDACTED(?:_[A-Z0-9_]+)?\\])[^&\\s"'<>]+`,
   'gi'
@@ -94,13 +102,54 @@ const SECRET_KV_RE = new RegExp(
 );
 
 /**
+ * Linear O(N) two-pointer PEM private key scrubber (no unanchored dotall regex).
+ * Redacts full BEGIN..END private key blocks as well as standalone single-line PEM headers/footers.
+ */
+function redactPemPrivateKeys(str) {
+  if (!str || !str.includes('-----')) return str;
+  PEM_BEGIN_PRIVATE_KEY_RE.lastIndex = 0;
+  PEM_END_PRIVATE_KEY_RE.lastIndex = 0;
+  let out = '';
+  let cursor = 0;
+  let nextEnd = null;
+  let noMoreEnds = false;
+  let match;
+  while ((match = PEM_BEGIN_PRIVATE_KEY_RE.exec(str)) !== null) {
+    const beginStart = match.index;
+    const beginEnd = beginStart + match[0].length;
+    out += str.slice(cursor, beginStart);
+    while (!noMoreEnds && (!nextEnd || nextEnd.index < beginEnd)) {
+      if (PEM_END_PRIVATE_KEY_RE.lastIndex < beginEnd) PEM_END_PRIVATE_KEY_RE.lastIndex = beginEnd;
+      nextEnd = PEM_END_PRIVATE_KEY_RE.exec(str);
+      if (!nextEnd) noMoreEnds = true;
+    }
+    if (nextEnd && nextEnd.index >= beginEnd) {
+      const endEnd = nextEnd.index + nextEnd[0].length;
+      out += '[REDACTED_PRIVATE_KEY]';
+      cursor = endEnd;
+      PEM_BEGIN_PRIVATE_KEY_RE.lastIndex = endEnd;
+      nextEnd = null;
+    } else {
+      out += '[REDACTED_PRIVATE_KEY]';
+      cursor = beginEnd;
+    }
+  }
+  PEM_BEGIN_PRIVATE_KEY_RE.lastIndex = 0;
+  PEM_END_PRIVATE_KEY_RE.lastIndex = 0;
+  const stitched = cursor === 0 ? str : (out + str.slice(cursor));
+  return stitched.replace(PEM_END_PRIVATE_KEY_RE, '[REDACTED_PRIVATE_KEY]');
+}
+
+/**
  * Pure zero-dependency credential & secret redactor shared across HTTP handlers,
  * CI diagnostics, and the bare-Node database WebSocket tunnel/action closure.
  */
 export function redactCredentialSecrets(str) {
   if (!str || typeof str !== 'string') return '';
-  return str
+  return redactPemPrivateKeys(str)
+    .replace(ENC_V1_ENVELOPE_RE, '[REDACTED_ENC_V1]')
     .replace(/postgres(?:ql)?:\/\/[^\s"'<>]+/gi, '[REDACTED_DATABASE_URL]')
+    .replace(URL_USERINFO_RE, '$1[REDACTED]@')
     .replace(BEARER_TOKEN_RE, '$1[REDACTED_TOKEN]')
     .replace(AUTH_SCHEME_TOKEN_RE, '$1[REDACTED_TOKEN]')
     .replace(/\bibk_[A-Za-z0-9_-]{4,}\b/g, '[REDACTED_INSTABOX_KEY]')

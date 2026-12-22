@@ -235,7 +235,7 @@ describe('142.2 [Lock #5A] overnight-orchestrator.yml Static Hygiene Locks & 2-R
       '.github/actions/setup-db-bridge/action.yml': "runs:\n  using: 'node24'\n  main: 'main.mjs'\n  post: 'post.mjs'\n  post-if: 'always()'\ninputs:\n  machine-id:\n    default: ''\n  db-hostname:\n    default: ''\n  shard-index:\n    default: ''\n",
       '.github/actions/setup-db-bridge/main.mjs': 'export {};\n',
       '.github/actions/setup-db-bridge/post.mjs': 'export {};\n',
-      '.github/actions/setup-pae-node/action.yml': "runs:\n  using: 'composite'\n  steps:\n    - uses: actions/setup-node@v4\n    - uses: actions/cache@v4\n      with:\n        path: node_modules\n        key: ${{ hashFiles('package.json', 'package-lock.json', 'scripts/patch-postgres.mjs') }}\n    - run: npm ci --omit=dev\n",
+      '.github/actions/setup-pae-node/action.yml': "runs:\n  using: 'composite'\n  steps:\n    - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0\n    - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0\n      with:\n        path: node_modules\n        key: ${{ hashFiles('package.json', 'package-lock.json', 'scripts/patch-postgres.mjs') }}\n    - run: npm ci --omit=dev\n",
       '.github/actions/notify-fanout/action.yml': "inputs:\n  app-public-url:\n    required: true\n  api-secret-key:\n    required: true\n  scopes:\n    required: true\nruns:\n  using: 'node24'\n  main: 'main.mjs'\n",
       '.github/actions/notify-fanout/main.mjs': 'export {};\n'
     };

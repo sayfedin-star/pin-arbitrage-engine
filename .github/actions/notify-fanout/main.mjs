@@ -3,16 +3,185 @@
 /**
  * .github/actions/notify-fanout/main.mjs
  *
- * Bare Node 24 action entrypoint (zero third-party deps, zero node_modules, ubuntu-slim compatible).
+ * Self-contained bare Node 24 action entrypoint (Node core built-ins ONLY, 0 third-party deps,
+ * 0 imports outside `.github/actions/notify-fanout/` so `sparse-checkout: .github/actions/notify-fanout`
+ * works on `ubuntu-slim` runners without `src/` or `node_modules`).
  * Consolidates non-fatal authenticated POST notifications for VPS post-crawl fan-out,
  * global/scoped cache invalidation, and server-authenticated scheduled triggers.
  */
 
+import net from 'node:net';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const POSITIVE_INT_RE = /^[1-9][0-9]*$/;
 const RETRYABLE_STATUSES = new Set([0, 502, 503, 504]);
+const MAX_ERROR_BODY_BYTES = 64 * 1024;
+
+const SECRET_FIELD_NAMES = [
+  'password', 'passwd', 'pwd', 'secret', 'token',
+  'shield_pin', 'shield-pin', 'session_hmac_secret', 'session-hmac-secret',
+  'api_secret_key_prev', 'api-secret-key-prev', 'api_secret_key', 'api-secret-key',
+  'api_key', 'api-key', 'apikey', 'x-api-key', 'x_api_key',
+  'admin_key', 'admin-key', 'internal_ingest_key', 'internal-ingest-key',
+  'pae_internal_secret', 'pae-internal-secret', 'pin_arbitrage_secret', 'pin-arbitrage-secret',
+  'arbitrage_secret', 'arbitrage-secret', 'instabox_api_key', 'instabox-api-key', 'ib_api_key', 'ib-api-key',
+  'github_token', 'github-token', 'github_pat', 'github-pat', 'gh_token', 'gh-token',
+  'cookie_encryption_key_prev', 'cookie-encryption-key-prev', 'cookie_encryption_key', 'cookie-encryption-key',
+  'cf_access_client_id', 'cf-access-client-id', 'cf_access_client_secret', 'cf-access-client-secret',
+  'cf_authorization', 'cf-authorization', 'cf_access_jwt_assertion', 'cf-access-jwt-assertion',
+  'tunnel_service_token_id', 'tunnel-service-token-id', 'tunnel_service_token_secret', 'tunnel-service-token-secret',
+  'x-pae-edge-auth', 'x_pae_edge_auth', 'x-pae-csrf', 'x-csrf-token',
+  'pae_shield_auth', 'pae_session', 'pinterest_cookie_enc', 'pinterest_cookie',
+  'cookie_enc', 'cookie-enc', 'vps_ssh_private_key', 'vps-ssh-private-key',
+  'vps_deploy_hook_url', 'vps-deploy-hook-url', 'ssh_private_key', 'ssh-private-key'
+].join('|');
+
+const BEARER_TOKEN_RE = /(Bearer\s+)(?!\[REDACTED(?:_[A-Z0-9_]+)?\]|token(?:\s+(?:or|required|missing|invalid|header|must|is)\b))[^\s,;'"<>]+/gi;
+const AUTH_SCHEME_TOKEN_RE = /(\b(?:proxy-)?authorization["']?\s*[=:]\s*(?:["'])?(?:Basic|Digest|Token)\s+)(?!\[REDACTED(?:_[A-Z0-9_]+)?\])[^\s,;'"<>}]+/gi;
+const ENC_V1_ENVELOPE_RE = /\benc:v1:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+\b/g;
+const URL_USERINFO_RE = /((?:https?|wss?):\/\/)[^\s"'<>/?#,;)]+@/gi;
+const PEM_BEGIN_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 -]{0,40}PRIVATE KEY(?: BLOCK)?-----/gi;
+const PEM_END_PRIVATE_KEY_RE = /-----END [A-Z0-9 -]{0,40}PRIVATE KEY(?: BLOCK)?-----/gi;
+const SECRET_QUERY_PARAM_RE = new RegExp(`([?&](?:${SECRET_FIELD_NAMES})=)(?!\\[REDACTED(?:_[A-Z0-9_]+)?\\])[^&\\s"'<>]+`, 'gi');
+const SECRET_KV_RE = new RegExp(
+  `\\b((?:${SECRET_FIELD_NAMES})["']?\\s*[=:]\\s*)(?!["']?\\[REDACTED(?:_[A-Z0-9_]+)?\\])(?:(["'])(?:(?!\\2)[^\\r\\n])+\\2|[^\\s,;'"&}]+)`,
+  'gi'
+);
+
+function redactPemPrivateKeys(str) {
+  if (!str || !str.includes('-----')) return str;
+  PEM_BEGIN_PRIVATE_KEY_RE.lastIndex = 0;
+  PEM_END_PRIVATE_KEY_RE.lastIndex = 0;
+  let out = '';
+  let cursor = 0;
+  let nextEnd = null;
+  let noMoreEnds = false;
+  let match;
+  while ((match = PEM_BEGIN_PRIVATE_KEY_RE.exec(str)) !== null) {
+    const beginStart = match.index;
+    const beginEnd = beginStart + match[0].length;
+    out += str.slice(cursor, beginStart);
+    while (!noMoreEnds && (!nextEnd || nextEnd.index < beginEnd)) {
+      if (PEM_END_PRIVATE_KEY_RE.lastIndex < beginEnd) PEM_END_PRIVATE_KEY_RE.lastIndex = beginEnd;
+      nextEnd = PEM_END_PRIVATE_KEY_RE.exec(str);
+      if (!nextEnd) noMoreEnds = true;
+    }
+    if (nextEnd && nextEnd.index >= beginEnd) {
+      const endEnd = nextEnd.index + nextEnd[0].length;
+      out += '[REDACTED_PRIVATE_KEY]';
+      cursor = endEnd;
+      PEM_BEGIN_PRIVATE_KEY_RE.lastIndex = endEnd;
+      nextEnd = null;
+    } else {
+      out += '[REDACTED_PRIVATE_KEY]';
+      cursor = beginEnd;
+    }
+  }
+  PEM_BEGIN_PRIVATE_KEY_RE.lastIndex = 0;
+  PEM_END_PRIVATE_KEY_RE.lastIndex = 0;
+  const stitched = cursor === 0 ? str : (out + str.slice(cursor));
+  return stitched.replace(PEM_END_PRIVATE_KEY_RE, '[REDACTED_PRIVATE_KEY]');
+}
+
+function redactCredentialSecrets(str) {
+  if (!str || typeof str !== 'string') return '';
+  return redactPemPrivateKeys(str)
+    .replace(ENC_V1_ENVELOPE_RE, '[REDACTED_ENC_V1]')
+    .replace(/postgres(?:ql)?:\/\/[^\s"'<>]+/gi, '[REDACTED_DATABASE_URL]')
+    .replace(URL_USERINFO_RE, '$1[REDACTED]@')
+    .replace(BEARER_TOKEN_RE, '$1[REDACTED_TOKEN]')
+    .replace(AUTH_SCHEME_TOKEN_RE, '$1[REDACTED_TOKEN]')
+    .replace(/\bibk_[A-Za-z0-9_-]{4,}\b/g, '[REDACTED_INSTABOX_KEY]')
+    .replace(/(gh[pousr]_[A-Za-z0-9_]{10,})/gi, '[REDACTED_GH_TOKEN]')
+    .replace(/(github_pat_[A-Za-z0-9_]{10,})/gi, '[REDACTED_GH_PAT]')
+    .replace(/(_pinterest_sess=)(?:"[^"]*"|'[^']*'|[^;\s"']+)/gi, '$1[REDACTED_COOKIE]')
+    .replace(SECRET_QUERY_PARAM_RE, '$1[REDACTED]')
+    .replace(SECRET_KV_RE, (_m, prefix, quote) => (
+      quote ? `${prefix}${quote}[REDACTED]${quote}` : `${prefix}[REDACTED]`
+    ));
+}
+
+function isLoopbackHostname(rawHost) {
+  const host = String(rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return false;
+  if (host === 'localhost' || host === '::1' || host === '127.0.0.1') return true;
+  return net.isIPv4(host) && host.startsWith('127.');
+}
+
+function assertSafeAuthenticatedUrl(rawUrl, label = 'APP_PUBLIC_URL') {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) throw new Error(`Missing ${label}.`);
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch (_) {
+    throw new Error(`Invalid ${label}: ${redactCredentialSecrets(trimmed)}`);
+  }
+  const proto = parsed.protocol.toLowerCase();
+  if (proto !== 'https:' && proto !== 'http:') {
+    throw new Error(`Unsupported ${label} protocol "${proto}" (requires https:).`);
+  }
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (parsed.username || parsed.password) {
+    throw new Error(`Refusing ${label} with embedded URL credentials (host="${redactCredentialSecrets(hostname)}").`);
+  }
+  if (proto === 'http:' && !isLoopbackHostname(hostname)) {
+    throw new Error(`Refusing cleartext "${proto}" ${label} for non-loopback host "${redactCredentialSecrets(hostname)}" (https: required).`);
+  }
+  return parsed;
+}
+
+async function cancelResponseBody(res) {
+  try {
+    if (res?.body && !res.bodyUsed && typeof res.body.cancel === 'function') {
+      await res.body.cancel();
+    }
+  } catch (_) {}
+}
+
+async function readBoundedResponseText(res, maxBytes = MAX_ERROR_BODY_BYTES) {
+  if (!res) return '';
+  const limit = Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0 ? Math.trunc(Number(maxBytes)) : MAX_ERROR_BODY_BYTES;
+  const rawLen = typeof res?.headers?.get === 'function' ? res.headers.get('content-length') : null;
+  if (rawLen !== null && rawLen !== '' && Number.isFinite(Number(rawLen)) && Number(rawLen) > limit) {
+    await cancelResponseBody(res);
+    throw new Error(`HTTP response body exceeded max limit (${Number(rawLen)} > ${limit} bytes)`);
+  }
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        const buf = value instanceof Uint8Array
+          ? value
+          : (typeof value === 'string' ? Buffer.from(value, 'utf8') : Buffer.from(value));
+        totalBytes += buf.byteLength;
+        if (totalBytes > limit) {
+          await reader.cancel().catch(() => {});
+          throw new Error(`HTTP response body exceeded max limit (${totalBytes} > ${limit} bytes)`);
+        }
+        chunks.push(buf);
+      }
+    } catch (err) {
+      await reader.cancel().catch(() => {});
+      throw err;
+    } finally {
+      try { reader.releaseLock(); } catch (_) {}
+    }
+    return new TextDecoder('utf-8').decode(Buffer.concat(chunks, totalBytes));
+  }
+  if (typeof res.text === 'function') {
+    const text = String((await res.text()) ?? '');
+    if (Buffer.byteLength(text, 'utf8') > limit) throw new Error(`HTTP response body exceeded max limit (> ${limit} bytes)`);
+    return text;
+  }
+  return '';
+}
 
 function readActionInput(env, hyphenName, fallback = '') {
   const upperHyphen = `INPUT_${hyphenName.toUpperCase()}`;
@@ -102,6 +271,15 @@ export async function runNotifyFanoutForTest({
   const maxAttempts = clampInt(readActionInput(env, 'max-attempts', '3'), 3, 1, 5);
   const payload = buildNotifyPayloadForTest(env);
 
+  try {
+    assertSafeAuthenticatedUrl(targetUrl, 'APP_PUBLIC_URL');
+  } catch (err) {
+    const msg = redactSecret(redactCredentialSecrets(err?.message || String(err)), apiSecretKey);
+    logger.log(`⚠️ Refusing insecure ${label} target: ${msg}`);
+    return { ok: false, skipped: false, status: 0, attempts: 0, targetUrl, payload, error: msg };
+  }
+
+  const safeLogUrl = redactSecret(redactCredentialSecrets(targetUrl), apiSecretKey);
   const headers = { 'Content-Type': 'application/json' };
   if (authHeader === 'authorization') {
     headers.Authorization = `Bearer ${apiSecretKey}`;
@@ -117,25 +295,29 @@ export async function runNotifyFanoutForTest({
     attempts = attempt;
     status = 0;
     lastSnippet = '';
+    let res = null;
     try {
-      const res = await fetchImpl(targetUrl, {
+      res = await fetchImpl(targetUrl, {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
+        redirect: 'error',
         signal: AbortSignal.timeout(timeoutSeconds * 1000)
       });
       status = Number(res?.status || 0);
       if (status < 200 || status >= 300) {
-        const bodyText = typeof res?.text === 'function' ? await res.text().catch(() => '') : '';
-        lastSnippet = redactSecret(bodyText, apiSecretKey).slice(0, 200);
+        const bodyText = await readBoundedResponseText(res, MAX_ERROR_BODY_BYTES).catch(() => '');
+        lastSnippet = redactSecret(redactCredentialSecrets(bodyText), apiSecretKey).slice(0, 200);
       }
     } catch (err) {
       status = 0;
-      lastSnippet = redactSecret(err?.message || String(err), apiSecretKey).slice(0, 200);
+      lastSnippet = redactSecret(redactCredentialSecrets(err?.message || String(err)), apiSecretKey).slice(0, 200);
+    } finally {
+      await cancelResponseBody(res);
     }
 
     const codeStr = status === 0 ? '000' : String(status);
-    logger.log(`Attempt ${attempt}/${maxAttempts}: ${label} (${targetUrl}) returned HTTP ${codeStr}.`);
+    logger.log(`Attempt ${attempt}/${maxAttempts}: ${label} (${safeLogUrl}) returned HTTP ${codeStr}.`);
 
     if (RETRYABLE_STATUSES.has(status) && attempt < maxAttempts) {
       await sleepImpl(attempt * retryBackoffMs);
@@ -165,7 +347,7 @@ if (isMain) {
       process.exit(0);
     })
     .catch((err) => {
-      console.warn('⚠️ Unexpected error in notify-fanout action (non-fatal):', err?.message || String(err));
+      console.warn('⚠️ Unexpected error in notify-fanout action (non-fatal):', redactCredentialSecrets(err?.message || String(err)));
       process.exit(0);
     });
 }
