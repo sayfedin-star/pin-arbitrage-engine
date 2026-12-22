@@ -7,11 +7,13 @@
 
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { registerWorkspaceCache } from '../../lib/cache-registry.mjs';
+import { cancelResponseBody, readBoundedResponseText } from '../../lib/bounded-response.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { getStandardPinterestHeaders, getDefaultDispatcher, pinterestFetch } from './client.mjs';
 
 const MAX_COUNT_JSON_BYTES = 2 * 1024 * 1024;
 const URL_SAVES_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const SHORTLINK_SLUG_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
 const urlSavesMemoryCache = registerWorkspaceCache(
   'urlSavesMemoryCache',
@@ -22,50 +24,6 @@ const urlSavesMemoryCache = registerWorkspaceCache(
   }),
   { scope: 'url_saves', workspaceScoped: false }
 );
-
-async function readBoundedResponseText(res, maxBytes = MAX_COUNT_JSON_BYTES) {
-  const rawContentLength = typeof res.headers?.get === 'function' ? res.headers.get('content-length') : null;
-  if (rawContentLength !== null && rawContentLength !== '') {
-    const declaredLen = Number(rawContentLength);
-    if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
-      if (res.body && typeof res.body.cancel === 'function') {
-        await res.body.cancel().catch(() => {});
-      }
-      return { ok: false, text: '', error: 'response_too_large' };
-    }
-  }
-
-  if (res.body && typeof res.body.getReader === 'function') {
-    const reader = res.body.getReader();
-    const chunks = [];
-    let totalBytes = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value) continue;
-        const buf = value instanceof Uint8Array
-          ? value
-          : (typeof value === 'string' ? Buffer.from(value, 'utf8') : Buffer.from(value));
-        totalBytes += buf.byteLength;
-        if (totalBytes > maxBytes) {
-          await reader.cancel().catch(() => {});
-          return { ok: false, text: '', error: 'response_too_large' };
-        }
-        chunks.push(buf);
-      }
-    } finally {
-      try { reader.releaseLock(); } catch (_) {}
-    }
-    return { ok: true, text: Buffer.concat(chunks, totalBytes).toString('utf8') };
-  }
-
-  const text = await res.text();
-  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
-    return { ok: false, text: '', error: 'response_too_large' };
-  }
-  return { ok: true, text };
-}
 
 /**
  * Normalizes a pin's exact outbound destination URL for `api.pinterest.com/v1/urls/count.json`
@@ -156,15 +114,19 @@ export async function fetchUrlGlobalSaves(rawUrl, options = {}) {
       });
 
       if (!res.ok) {
-        if (res.body) await res.body.cancel().catch(() => {});
+        await cancelResponseBody(res);
         return { ok: false, url: exactUrl, count: 0, status: res.status, error: `http_${res.status}` };
       }
 
-      const bodyRead = await readBoundedResponseText(res, MAX_COUNT_JSON_BYTES);
-      if (!bodyRead.ok) {
-        return { ok: false, url: exactUrl, count: 0, error: bodyRead.error };
+      let text;
+      try {
+        text = await readBoundedResponseText(res, MAX_COUNT_JSON_BYTES);
+      } catch (readErr) {
+        if (readErr?.code === 'RESPONSE_TOO_LARGE') {
+          return { ok: false, url: exactUrl, count: 0, error: 'response_too_large' };
+        }
+        throw readErr;
       }
-      const text = bodyRead.text;
       const parsePayload = (rawJson) => {
         const parsed = JSON.parse(rawJson);
         const count = Number(parsed?.count || 0);
@@ -178,11 +140,18 @@ export async function fetchUrlGlobalSaves(rawUrl, options = {}) {
         };
       };
 
-      const match = text.match(/receiveCount\(\s*(\{[\s\S]*\})\s*\)/);
-      if (match && match[1]) {
-        try {
-          return parsePayload(match[1]);
-        } catch (_) {}
+      const jsonpPrefix = 'receiveCount(';
+      const prefixIdx = text.indexOf(jsonpPrefix);
+      if (prefixIdx !== -1) {
+        const closeParenIdx = text.lastIndexOf(')');
+        if (closeParenIdx > prefixIdx + jsonpPrefix.length) {
+          const inner = text.slice(prefixIdx + jsonpPrefix.length, closeParenIdx).trim();
+          if (inner.startsWith('{') && inner.endsWith('}')) {
+            try {
+              return parsePayload(inner);
+            } catch (_) {}
+          }
+        }
       }
 
       try {
@@ -227,8 +196,35 @@ export async function resolvePinterestShortlink(inputUrlOrSlug, options = {}) {
     return { ok: false, pin_id: null, resolved_url: '', slug: '', error: 'invalid_shortlink' };
   }
 
-  const slugMatch = raw.match(/pin\.it\/([a-zA-Z0-9_-]+)/i);
-  const cleanSlug = slugMatch ? slugMatch[1] : raw.replace(/^https?:\/\//i, '').replace(/^pin\.it\//i, '').split('/')[0].split('?')[0].trim();
+  let candidateSlug = '';
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      const parsed = new URL(raw);
+      const host = parsed.hostname.toLowerCase();
+      if (host !== 'pin.it' && host !== 'www.pin.it') {
+        return { ok: false, pin_id: null, resolved_url: '', slug: '', error: 'invalid_shortlink' };
+      }
+      const hostPos = (raw.indexOf('\u0130') === -1 ? raw : raw.replace(/\u0130/g, 'i')).toLowerCase().indexOf(parsed.host.toLowerCase());
+      const rawPath = hostPos !== -1
+        ? raw.slice(hostPos + parsed.host.length).split(/[?#]/)[0]
+        : parsed.pathname;
+      const rawSegments = rawPath.split('/').filter(Boolean);
+      if (rawSegments.length !== 1) {
+        return { ok: false, pin_id: null, resolved_url: '', slug: '', error: 'invalid_shortlink' };
+      }
+      candidateSlug = rawSegments[0];
+    } catch (_) {
+      return { ok: false, pin_id: null, resolved_url: '', slug: '', error: 'invalid_shortlink' };
+    }
+  } else {
+    const stripped = raw.replace(/^(?:www\.)?pin\.it\//i, '').split(/[?#]/)[0].replace(/\/+$/, '');
+    if (stripped.includes('/')) {
+      return { ok: false, pin_id: null, resolved_url: '', slug: '', error: 'invalid_shortlink' };
+    }
+    candidateSlug = stripped.trim();
+  }
+
+  const cleanSlug = SHORTLINK_SLUG_RE.test(candidateSlug) ? candidateSlug : '';
   if (!cleanSlug) {
     return { ok: false, pin_id: null, resolved_url: '', slug: '', error: 'invalid_shortlink' };
   }
@@ -250,7 +246,7 @@ export async function resolvePinterestShortlink(inputUrlOrSlug, options = {}) {
     });
 
     const location = res.headers.get('location') || '';
-    if (res.body) await res.body.cancel().catch(() => {});
+    await cancelResponseBody(res);
 
     if (location) {
       const safeResolvedUrl = sanitizeHttpUrl(location);

@@ -274,7 +274,7 @@ export function getDomainsClientActionsMembers() {
           const formatted = rawRows.map((row) => this._formatDomainCsvRow(row));
           const filename = 'domain_intelligence_' + new Date().toISOString().slice(0, 10) + '.csv';
           const out = this.paeExportCsv(filename, formatted, { headers, columns: headers });
-          const cappedNote = (totalServerCount != null && totalServerCount > rawRows.length && rawRows.length >= 10000) ? ' (first 10,000 rows)' : '';
+          const cappedNote = (totalServerCount != null && totalServerCount > rawRows.length && rawRows.length >= 2000) ? ' (first 2,000 rows)' : '';
           this.showToast('Exported ' + rawRows.length + ' domains to CSV' + cappedNote, 'success');
           return out;
         },

@@ -260,7 +260,8 @@ export async function syncPinAcrossAllFourPillars({
       if (!apiCb?.active) {
         await reconcileArticleUrlGlobalSaves(dbSql, exactOutboundUrl, {
           persist: true,
-          timeoutMs: 5000
+          timeoutMs: 5000,
+          workspaceId: cleanWid
         });
       }
     } catch (_) {

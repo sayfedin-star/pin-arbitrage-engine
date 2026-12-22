@@ -15,6 +15,7 @@ import { extractImageSignature, toSafePrimitiveString } from '../../domain/norma
 import { isCommercialOrAdPin, extractPromotedPinRecord } from './displaced-helpers.mjs';
 import { extractRankedGuidesFromSearchResponse } from './expansion-engine.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import { cancelResponseBody, readBoundedResponseJson } from '../../lib/bounded-response.mjs';
 import { resolvePoolCookieId } from '../workspaces/auth-session-sql.mjs';
 
 const serpAuth412Counts = new Map();
@@ -104,7 +105,7 @@ export async function fetchSerpSearchPages({
       lastHttpStatus = res.status;
 
       if (res.status === 401 || res.status === 412) {
-        if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+        await cancelResponseBody(res);
         if (useAuthZone) {
           if (res.status === 401) {
             authExpired = true;
@@ -128,7 +129,7 @@ export async function fetchSerpSearchPages({
       }
 
       if (res.status === 403 || res.status === 429) {
-        if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+        await cancelResponseBody(res);
         if (useAuthZone) {
           authRateLimited = true;
           authRateLimitStatus = res.status;
@@ -159,7 +160,7 @@ export async function fetchSerpSearchPages({
         if (countKey !== null) serpAuth412Counts.delete(countKey);
       }
 
-      const data = await res.json();
+      const data = await readBoundedResponseJson(res, 4 * 1024 * 1024);
       const rr = data?.resource_response || {};
       const pageItems = rr?.data?.results || [];
 
@@ -235,7 +236,7 @@ export async function fetchSerpSearchPages({
       paginationAbortedByHttp = true;
       break;
     } finally {
-      if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      await cancelResponseBody(res);
     }
   }
 

@@ -31,11 +31,13 @@ import {
   resolveEffectiveWorkspaceId,
   resolveExplicitStrictId
 } from './route-helpers.mjs';
+import { boundPageParam } from './route-bounds-helpers.mjs';
 
 const NUMERIC_LITERAL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 const CREATOR_ID_KEYS = ['competitor_id', 'creator_id', 'id'];
 const CREATOR_BATCH_ID_KEYS = ['competitor_ids', 'creator_ids', 'ids'];
 const CREATOR_USER_KEYS = ['username', 'account', 'target_account', 'handle'];
+const MAX_CREATOR_BATCH_RAW = 500;
 
 const badRequest = (message) => ({ ok: false, status: 400, payload: { success: false, error: 'BAD_REQUEST', message } });
 
@@ -60,7 +62,7 @@ function scopedErrResult(err) {
   throw err;
 }
 
-function resolveCreatorBatchIds(body) {
+function resolveCreatorBatchIds(body, maxRawLength = MAX_CREATOR_BATCH_RAW) {
   const b = isPlainObj(body) ? body : null;
   const presentKeys = b ? CREATOR_BATCH_ID_KEYS.filter((k) => hasOwn(b, k) && b[k] !== undefined) : [];
   if (presentKeys.length === 0) return { ok: true, hasBatch: false, ids: [] };
@@ -68,7 +70,13 @@ function resolveCreatorBatchIds(body) {
   let canonicalSig = null;
   for (const k of presentKeys) {
     const raw = b[k];
-    if (!Array.isArray(raw) || raw.length === 0 || raw.some((v) => parseStrictPositiveInt(v) === null)) {
+    if (!Array.isArray(raw) || raw.length === 0) {
+      return badRequest('Valid non-empty array of positive integer competitor_ids is required.');
+    }
+    if (Number.isInteger(maxRawLength) && maxRawLength > 0 && raw.length > maxRawLength) {
+      return badRequest(`Batch creator request is limited to at most ${maxRawLength} items.`);
+    }
+    if (raw.some((v) => parseStrictPositiveInt(v) === null)) {
       return badRequest('Valid non-empty array of positive integer competitor_ids is required.');
     }
     const parsed = raw.map((v) => parseStrictPositiveInt(v));
@@ -182,7 +190,8 @@ export async function resolveCreatorBatchOrSingleTargets(sql, body, searchParams
   maxBatchSize = null,
   missingMessage = 'username or competitor_id is required'
 } = {}) {
-  const batch = resolveCreatorBatchIds(body);
+  const rawCap = Number.isInteger(maxBatchSize) && maxBatchSize > 0 ? Math.min(maxBatchSize, MAX_CREATOR_BATCH_RAW) : MAX_CREATOR_BATCH_RAW;
+  const batch = resolveCreatorBatchIds(body, rawCap);
   if (!batch.ok) return { ok: false, response: jsonResponse(batch.payload, batch.status) };
   const singleResolved = resolveCreatorTarget(body, searchParams);
   if (!singleResolved.ok) return { ok: false, response: jsonResponse(singleResolved.payload, singleResolved.status) };
@@ -193,6 +202,9 @@ export async function resolveCreatorBatchOrSingleTargets(sql, body, searchParams
   if (hasUsernames) {
     if (!Array.isArray(b.usernames) || b.usernames.length === 0) {
       return { ok: false, response: jsonResponse(badRequest('Valid non-empty array of Pinterest usernames is required.').payload, 400) };
+    }
+    if (b.usernames.length > rawCap) {
+      return { ok: false, response: jsonResponse(badRequest(`Batch creator request is limited to at most ${rawCap} items.`).payload, 400) };
     }
     for (const u of b.usernames) {
       const clean = (typeof u === 'string' && u.trim() !== '' && !isInvalidNumericCreatorTarget(u))
@@ -206,7 +218,9 @@ export async function resolveCreatorBatchOrSingleTargets(sql, body, searchParams
   }
 
   if (batch.hasBatch || hasUsernames) {
-    if (Number.isInteger(maxBatchSize) && maxBatchSize > 0 && (new Set(batch.ids).size > maxBatchSize || new Set(parsedUsernames).size > maxBatchSize)) {
+    const uniqueBatchIds = [...new Set(batch.ids)];
+    const uniqueUsernames = [...new Set(parsedUsernames)];
+    if (Number.isInteger(maxBatchSize) && maxBatchSize > 0 && (uniqueBatchIds.length > maxBatchSize || uniqueUsernames.length > maxBatchSize)) {
       return { ok: false, response: jsonResponse(badRequest(`Batch creator request is limited to at most ${maxBatchSize} unique creators.`).payload, 400) };
     }
     const effectiveWid = resolveEffectiveWorkspaceId(numericWid);
@@ -226,12 +240,12 @@ export async function resolveCreatorBatchOrSingleTargets(sql, body, searchParams
       const singleOwn = await checkCreatorOwnership(sql, singleResolved, numericWid);
       if (!singleOwn.ok) return { ok: false, response: jsonResponse(singleOwn.payload, singleOwn.status) };
     }
-    const idBatchRes = await checkBatchOwned(batch.ids);
+    const idBatchRes = await checkBatchOwned(uniqueBatchIds);
     if (!idBatchRes.ok) return idBatchRes;
-    const userBatchRes = await checkBatchOwned(parsedUsernames);
+    const userBatchRes = await checkBatchOwned(uniqueUsernames);
     if (!userBatchRes.ok) return userBatchRes;
-    const ownedFromIds = batch.ids.map((cid, i) => ({ rawId: cid, owned: idBatchRes.items[i] }));
-    const ownedFromUsers = parsedUsernames.map((u, i) => ({ rawId: userBatchRes.items[i]?.id || u, owned: userBatchRes.items[i] }));
+    const ownedFromIds = uniqueBatchIds.map((cid, i) => ({ rawId: cid, owned: idBatchRes.items[i] }));
+    const ownedFromUsers = uniqueUsernames.map((u, i) => ({ rawId: userBatchRes.items[i]?.id || u, owned: userBatchRes.items[i] }));
     if (batch.hasBatch && hasUsernames) {
       const idSig = [...new Set(ownedFromIds.map(ownedIdentityKey).filter(Boolean))].sort().join(',');
       const uSig = [...new Set(ownedFromUsers.map(ownedIdentityKey).filter(Boolean))].sort().join(',');
@@ -309,7 +323,7 @@ export function parseCreatorAllPinsQueryParams(searchParams, { workspaceId, idOr
     min_velocity: searchParams.get('min_velocity') ?? searchParams.get('min_velocity_24h') ?? '',
     link_filter: searchParams.get('link_filter') || searchParams.get('link_state') || 'all',
     sort: searchParams.get('sort') || 'saves_desc',
-    page: Number(searchParams.get('page') || 1),
+    page: boundPageParam(searchParams.get('page')),
     limit: clampLimit(searchParams.get('limit'), 10, 1000),
     qualified_only: searchParams.get('qualified_only') === 'true',
     product_only: searchParams.get('product_only') === 'true',
@@ -358,7 +372,8 @@ export function resolveBoardTargetFromRow(boardRow, fallbackUsername = '', query
 
 export function paginateBoardsList(allBoards, page = 1, limit = 10) {
   const list = Array.isArray(allBoards) ? allBoards : [];
+  const safePage = boundPageParam(page);
   const total = list.length;
-  const start = (page - 1) * limit;
-  return { boards: list.slice(start, start + limit), total, page, limit, total_pages: Math.max(1, Math.ceil(total / limit)) };
+  const start = (safePage - 1) * limit;
+  return { boards: list.slice(start, start + limit), total, page: safePage, limit, total_pages: Math.max(1, Math.ceil(total / limit)) };
 }

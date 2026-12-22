@@ -28,7 +28,8 @@ import {
   resolvePoolCookieById,
   buildZoneAGuardTelemetry
 } from '../modules/workspaces/context.mjs';
-import { loadWorkspaceCookiePool } from '../modules/workspaces/cookie-pool.mjs';
+import { MAX_WORKSPACE_COOKIES, loadWorkspaceCookiePool } from '../modules/workspaces/cookie-pool.mjs';
+import { createDisconnectAbortController } from './route-bounds-helpers.mjs';
 import { defaultLivePinterestCookieProbe, persistCookieProbeHealth } from './workspaces-cookie-probe.mjs';
 import {
   WORKSPACE_COOKIE_STATUS_200_SCHEMA,
@@ -80,7 +81,7 @@ function resolveProbeFn(env) {
     || defaultLivePinterestCookieProbe;
 }
 
-async function probeSingleResolvedCookie({ sql, workspaceId, env, resolved }) {
+async function probeSingleResolvedCookie({ sql, workspaceId, env, resolved, signal = null }) {
   const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   if (!resolved || resolved.decryptFailed || !resolved.hasCookie) {
     const isDecryptFail = Boolean(resolved?.decryptFailed);
@@ -120,7 +121,8 @@ async function probeSingleResolvedCookie({ sql, workspaceId, env, resolved }) {
     cookieId: resolved.cookieId,
     cookieSource: resolved.source,
     env,
-    formattedCookie: normalizePinterestCookie(resolved.rawCookie, { authFlag: 1 })
+    formattedCookie: normalizePinterestCookie(resolved.rawCookie, { authFlag: 1 }),
+    ...(signal ? { signal } : {})
   });
   const isValid = Boolean(probeRes?.valid);
   const isInconclusive = !isValid && probeRes?.inconclusive === true;
@@ -191,9 +193,12 @@ async function handleSaveCookieRequest(request, reply, successStatus = 201) {
     const isKeyMissing = err?.code === 'COOKIE_ENCRYPTION_KEY_MISSING' && rawStatus === 503;
     if (!isClientErr && !isKeyMissing) throw err;
     const msg = redactSecrets(err?.message || String(err));
+    const typedErrCode = (err?.code === 'DUPLICATE_COOKIE' || err?.code === 'COOKIE_TOO_LARGE' || err?.code === 'COOKIE_POOL_LIMIT_EXCEEDED')
+      ? err.code
+      : msg;
     return jsonResponse({
       success: false,
-      error: err?.code === 'DUPLICATE_COOKIE' ? 'DUPLICATE_COOKIE' : msg,
+      error: typedErrCode,
       ...(err?.code ? { code: err.code } : {}),
       message: msg
     }, rawStatus, -1);
@@ -234,50 +239,58 @@ export function registerWorkspaceCookieRoutes(app) {
     const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
     const body = await request.json().catch(() => ({}));
 
-    if (body?.cookie_id !== undefined && body?.cookie_id !== null) {
-      const cid = parsePositiveWorkspaceId(body.cookie_id);
-      if (!cid) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer cookie_id is required.' }, 400, -1);
-      const target = await resolvePoolCookieById(sql, numericWid, cid, { env });
-      if (!target) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Cookie ${cid} not found in workspace ${numericWid}.` }, 404, -1);
-      const out = await probeSingleResolvedCookie({ sql, workspaceId: numericWid, env, resolved: target });
-      return jsonResponse(out.envelope, 200, -1);
-    }
+    const { controller, cleanup } = createDisconnectAbortController(request, reply);
+    try {
+      if (body?.cookie_id !== undefined && body?.cookie_id !== null) {
+        const cid = parsePositiveWorkspaceId(body.cookie_id);
+        if (!cid) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer cookie_id is required.' }, 400, -1);
+        const target = await resolvePoolCookieById(sql, numericWid, cid, { env });
+        if (!target) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Cookie ${cid} not found in workspace ${numericWid}.` }, 404, -1);
+        const out = await probeSingleResolvedCookie({ sql, workspaceId: numericWid, env, resolved: target, signal: controller.signal });
+        return jsonResponse(out.envelope, 200, -1);
+      }
 
-    const pool = await loadWorkspaceCookiePool(sql, numericWid, { env, enabledOnly: true });
-    const targets = [...pool.cookies, ...(pool.decryptFailedCookies || [])].sort((a, b) => Number(a.id) - Number(b.id));
-    const results = [];
-    for (const slot of targets) {
-      const out = await probeSingleResolvedCookie({ sql, workspaceId: numericWid, env, resolved: slot });
-      const fallbackHealth = slot.decryptFailed ? 'decrypt_failed' : (out.isValid ? 'valid' : 'expired');
-      const fallbackErr = slot.decryptFailed ? (slot.errorCode || 'SECRET_DECRYPT_FAILED') : null;
-      results.push({
-        cookie_id: slot.id,
-        label: slot.label || '',
-        is_valid: out.isValid,
-        inconclusive: out.inconclusive,
-        cookie_health: out.cookie?.cookie_health || fallbackHealth,
-        cookie_checked_at: out.cookie?.cookie_checked_at || null,
-        cookie_last_error: out.cookie?.cookie_last_error ?? fallbackErr
-      });
+      const pool = await loadWorkspaceCookiePool(sql, numericWid, { env, enabledOnly: true });
+      const targets = [...pool.cookies, ...(pool.decryptFailedCookies || [])]
+        .sort((a, b) => Number(a.id) - Number(b.id))
+        .slice(0, MAX_WORKSPACE_COOKIES);
+      const results = [];
+      for (const slot of targets) {
+        if (controller.signal.aborted) break;
+        const out = await probeSingleResolvedCookie({ sql, workspaceId: numericWid, env, resolved: slot, signal: controller.signal });
+        const fallbackHealth = slot.decryptFailed ? 'decrypt_failed' : (out.isValid ? 'valid' : 'expired');
+        const fallbackErr = slot.decryptFailed ? (slot.errorCode || 'SECRET_DECRYPT_FAILED') : null;
+        results.push({
+          cookie_id: slot.id,
+          label: slot.label || '',
+          is_valid: out.isValid,
+          inconclusive: out.inconclusive,
+          cookie_health: out.cookie?.cookie_health || fallbackHealth,
+          cookie_checked_at: out.cookie?.cookie_checked_at || null,
+          cookie_last_error: out.cookie?.cookie_last_error ?? fallbackErr
+        });
+      }
+      const summary = await getWorkspaceCookieStatus(sql, numericWid);
+      const allDecryptFailed = pool.cookies.length === 0 && pool.decryptFailedCount > 0;
+      const effectiveSummary = allDecryptFailed
+        ? {
+            ...summary,
+            has_cookie: false,
+            misconfigured: true,
+            cookie_health: 'decrypt_failed',
+            cookie_last_error: pool.firstDecryptError || summary.cookie_last_error || 'SECRET_DECRYPT_FAILED',
+            zone_routing_mode: 'misconfigured_cookie_vault'
+          }
+        : summary;
+      return jsonResponse(buildCookieEnvelopeFromSummary(effectiveSummary, {
+        ...(allDecryptFailed ? { status: 'misconfigured', error_code: pool.firstDecryptError || 'SECRET_DECRYPT_FAILED' } : {}),
+        is_valid: results.some((r) => r.is_valid),
+        inconclusive: results.length > 0 && results.every((r) => r.inconclusive),
+        results
+      }), 200, -1);
+    } finally {
+      cleanup();
     }
-    const summary = await getWorkspaceCookieStatus(sql, numericWid);
-    const allDecryptFailed = pool.cookies.length === 0 && pool.decryptFailedCount > 0;
-    const effectiveSummary = allDecryptFailed
-      ? {
-          ...summary,
-          has_cookie: false,
-          misconfigured: true,
-          cookie_health: 'decrypt_failed',
-          cookie_last_error: pool.firstDecryptError || summary.cookie_last_error || 'SECRET_DECRYPT_FAILED',
-          zone_routing_mode: 'misconfigured_cookie_vault'
-        }
-      : summary;
-    return jsonResponse(buildCookieEnvelopeFromSummary(effectiveSummary, {
-      ...(allDecryptFailed ? { status: 'misconfigured', error_code: pool.firstDecryptError || 'SECRET_DECRYPT_FAILED' } : {}),
-      is_valid: results.some((r) => r.is_valid),
-      inconclusive: results.length > 0 && results.every((r) => r.inconclusive),
-      results
-    }), 200, -1);
   });
 
   // PATCH /api/workspaces/cookies/:id — update label and/or is_enabled
@@ -332,7 +345,12 @@ export function registerWorkspaceCookieRoutes(app) {
     if (!target) {
       return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Cookie ${parsed.id} not found.` }, 404, -1);
     }
-    const out = await probeSingleResolvedCookie({ sql, workspaceId: numericWid, env, resolved: target });
-    return jsonResponse(out.envelope, 200, -1);
+    const { controller, cleanup } = createDisconnectAbortController(request, reply);
+    try {
+      const out = await probeSingleResolvedCookie({ sql, workspaceId: numericWid, env, resolved: target, signal: controller.signal });
+      return jsonResponse(out.envelope, 200, -1);
+    } finally {
+      cleanup();
+    }
   });
 }

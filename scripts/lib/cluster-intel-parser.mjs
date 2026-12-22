@@ -316,8 +316,14 @@ export function extractPinsFromEntity(item) {
   return pins;
 }
 
-export function captureGuidedSearchCapsules(obj, { pinId, guidedSearchBubbles, guidedSearchCapsulesMap, env = process.env }) {
-  if (!obj || typeof obj !== 'object') return;
+const MAX_GUIDED_SEARCH_DEPTH = 24;
+
+export function captureGuidedSearchCapsules(obj, { pinId, guidedSearchBubbles, guidedSearchCapsulesMap, env = process.env, maxDepth = MAX_GUIDED_SEARCH_DEPTH }, depth = 0, seen = new WeakSet()) {
+  const depthCap = Number.isFinite(Number(maxDepth)) && Number(maxDepth) >= 0
+    ? Math.min(MAX_GUIDED_SEARCH_DEPTH, Math.trunc(Number(maxDepth)))
+    : MAX_GUIDED_SEARCH_DEPTH;
+  if (!obj || typeof obj !== 'object' || depth > depthCap || seen.has(obj)) return;
+  seen.add(obj);
   const hasExploreSignal = (
     obj.type === 'explorearticle' ||
     obj.story_type === 'BUBBLE_ONE_COL' ||
@@ -362,10 +368,11 @@ export function captureGuidedSearchCapsules(obj, { pinId, guidedSearchBubbles, g
     }
   }
 
+  if (depth >= depthCap) return;
   for (const key of ['objects', 'items', 'bubbles', 'expanded_viewport_objects']) {
     if (Array.isArray(obj[key])) {
       for (const sub of obj[key]) {
-        captureGuidedSearchCapsules(sub, { pinId, guidedSearchBubbles, guidedSearchCapsulesMap, env });
+        captureGuidedSearchCapsules(sub, { pinId, guidedSearchBubbles, guidedSearchCapsulesMap, env, maxDepth: depthCap }, depth + 1, seen);
       }
     }
   }

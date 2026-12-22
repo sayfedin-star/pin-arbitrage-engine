@@ -11,6 +11,7 @@
  */
 
 import { Semaphore } from '../../utils.mjs';
+import { cancelResponseBody, readBoundedResponseJson, readBoundedResponseText } from '../../lib/bounded-response.mjs';
 import { pinterestFetch } from './client.mjs';
 import { enforceCookieZoneHeaders } from './client-transport.mjs';
 import {
@@ -124,8 +125,9 @@ async function requestTrendsJsonStrict(url, { router = null, fetchImpl = undefin
       const code = status === 429 ? 'HTTP_429_RATE_LIMIT' : 'TRENDS_HTTP_ERROR';
       throw createTrendsMetricsError(`Pinterest Trends HTTP ${status || 'error'}`, { status, code, retryAfter });
     }
-    const rawText = typeof res.text === 'function' ? await res.text() : null;
-    if (rawText === null) return await res.json();
+    const hasReadableText = Boolean((res.body && typeof res.body.getReader === 'function') || typeof res.text === 'function');
+    if (!hasReadableText) return await readBoundedResponseJson(res, 2 * 1024 * 1024);
+    const rawText = await readBoundedResponseText(res, 2 * 1024 * 1024);
     const trimmed = rawText.trim();
     if (!trimmed) return null;
     try {
@@ -135,7 +137,7 @@ async function requestTrendsJsonStrict(url, { router = null, fetchImpl = undefin
       throw createTrendsMetricsError('Invalid JSON from Pinterest Trends API', { status: Number(res.status || 502), code: 'TRENDS_INVALID_JSON', cause: parseErr });
     }
   } finally {
-    if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+    await cancelResponseBody(res);
   }
 }
 

@@ -14,7 +14,6 @@
  */
 
 import net from 'node:net';
-import dns from 'node:dns/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Agent, fetch as undiciFetch } from 'undici';
 import {
@@ -31,6 +30,7 @@ export {
 
 const SENSITIVE_REDIRECT_HEADERS = ['authorization', 'cookie', 'proxy-authorization', 'x-api-key'];
 const DEFAULT_SAFE_FETCH_TIMEOUT_MS = 15_000;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 function stripCrossOriginRedirectHeaders(headersInit, prevOrigin, nextOrigin) {
   if (!headersInit || prevOrigin === nextOrigin) return headersInit;
@@ -68,7 +68,7 @@ function stripCrossOriginRedirectHeaders(headersInit, prevOrigin, nextOrigin) {
  * `connect.lookup` callback strictly serves the pre-validated IP(s) resolved for each hop.
  */
 function createPinnedSafeFetch({
-  lookupFn = dns.lookup,
+  lookupFn = null,
   defaultMaxRedirects = 5,
   connectTimeoutMs = 6000,
   keepAliveTimeoutMs = 10_000,
@@ -89,7 +89,7 @@ function createPinnedSafeFetch({
         : records;
       const chosen = matching.length > 0 ? matching : records;
       if (lookupOpts.all) {
-        return cb(null, chosen);
+        return cb(null, chosen.map((r) => ({ address: r.address, family: r.family })));
       }
       return cb(null, chosen[0].address, chosen[0].family);
     };
@@ -99,12 +99,19 @@ function createPinnedSafeFetch({
     }
 
     // Defense-in-depth fallback if socket pool dials outside immediate hop store
-    resolveAndValidateHost(cleanHost, { lookupFn: store?.lookupFn || lookupFn })
+    const fallbackTimeoutMs = store?.deadlineAt > 0 ? Math.max(1, store.deadlineAt - Date.now()) : undefined;
+    resolveAndValidateHost(cleanHost, {
+      lookupFn: store?.lookupFn || lookupFn,
+      ...(fallbackTimeoutMs !== undefined ? { timeoutMs: fallbackTimeoutMs } : {}),
+      signal: store?.signal || null,
+      resolverServers: store?.resolverServers || null
+    })
       .then((records) => deliver(records))
       .catch((err) => cb(err));
   };
 
   const agent = new Agent({
+    connections: 16,
     connect: {
       timeout: connectTimeoutMs,
       lookup: pinnedLookup
@@ -120,6 +127,8 @@ function createPinnedSafeFetch({
       disableTimeout = false,
       followRedirects = options.redirect !== 'manual',
       lookupFn: perCallLookupFn = null,
+      fetchFn: perCallFetchFn = null,
+      resolverServers = null,
       ...fetchInit
     } = options;
 
@@ -131,6 +140,7 @@ function createPinnedSafeFetch({
       : (Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : DEFAULT_SAFE_FETCH_TIMEOUT_MS);
 
     const effectiveLookupFn = perCallLookupFn || lookupFn;
+    const activeFetchFn = typeof perCallFetchFn === 'function' ? perCallFetchFn : fetchFn;
     let currentUrl = rawUrl instanceof URL ? rawUrl.toString() : String(rawUrl || '');
     let currentHeaders = fetchInit.headers;
     let currentMethod = String(fetchInit.method || 'GET').toUpperCase();
@@ -141,6 +151,16 @@ function createPinnedSafeFetch({
       ? Math.max(0, Number.isFinite(parsedMaxRedirects) ? Math.trunc(parsedMaxRedirects) : defaultMaxRedirects)
       : 0;
 
+    const callerSignal = fetchInit.signal || null;
+    const deadlineAt = effectiveTimeoutMs > 0 ? (Date.now() + effectiveTimeoutMs) : 0;
+    let combinedSignal = callerSignal;
+    if (effectiveTimeoutMs > 0) {
+      const timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
+      combinedSignal = callerSignal && typeof AbortSignal.any === 'function'
+        ? AbortSignal.any([callerSignal, timeoutSignal])
+        : timeoutSignal;
+    }
+
     for (let hop = 0; hop <= hopLimit; hop++) {
       const check = validateSafeExternalUrl(currentUrl);
       if (!check.safe) {
@@ -150,27 +170,45 @@ function createPinnedSafeFetch({
         });
       }
 
-      const verifiedRecords = await resolveAndValidateHost(check.host, { lookupFn: effectiveLookupFn });
+      if (combinedSignal?.aborted) {
+        throw combinedSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
+      }
 
-      let signal = fetchInit.signal;
-      if (!signal && effectiveTimeoutMs > 0) {
-        signal = AbortSignal.timeout(effectiveTimeoutMs);
+      let remainingMs = 0;
+      if (deadlineAt > 0) {
+        remainingMs = deadlineAt - Date.now();
+        if (remainingMs <= 0) {
+          const timeoutErr = new DOMException(`The operation timed out after ${effectiveTimeoutMs}ms.`, 'TimeoutError');
+          timeoutErr.code = 'ETIMEDOUT';
+          throw timeoutErr;
+        }
+      }
+
+      const verifiedRecords = await resolveAndValidateHost(check.host, {
+        lookupFn: effectiveLookupFn,
+        timeoutMs: deadlineAt > 0 ? remainingMs : 0,
+        signal: combinedSignal,
+        resolverServers
+      });
+
+      if (combinedSignal?.aborted) {
+        throw combinedSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
       }
 
       const res = await pinnedHopContext.run(
-        { host: check.host, records: verifiedRecords, lookupFn: effectiveLookupFn },
-        () => fetchFn(check.url, {
+        { host: check.host, records: verifiedRecords, lookupFn: effectiveLookupFn, deadlineAt, signal: combinedSignal, resolverServers },
+        () => activeFetchFn(check.url, {
           ...fetchInit,
           method: currentMethod,
           headers: currentHeaders,
           body: currentBody,
-          signal,
+          ...(combinedSignal ? { signal: combinedSignal } : {}),
           redirect: 'manual',
           dispatcher: agent
         })
       );
 
-      if (!followRedirects || res.status < 300 || res.status >= 400) {
+      if (!followRedirects || !REDIRECT_STATUSES.has(res.status)) {
         return res;
       }
 
@@ -186,7 +224,15 @@ function createPinnedSafeFetch({
         throw new Error(`Maximum safe redirect hops (${hopLimit}) exceeded`);
       }
 
-      const nextUrlObj = new URL(location, check.url);
+      let nextUrlObj;
+      try {
+        nextUrlObj = new URL(location, check.url);
+      } catch (_) {
+        throw new SsrfBlockedError(`Malformed redirect Location URL from ${check.host}`, {
+          host: check.host,
+          reason: 'INVALID_REDIRECT_URL'
+        });
+      }
       currentHeaders = stripCrossOriginRedirectHeaders(currentHeaders, check.parsed.origin, nextUrlObj.origin);
       if (res.status === 303 || ((res.status === 301 || res.status === 302) && currentMethod === 'POST')) {
         currentMethod = 'GET';
@@ -239,7 +285,9 @@ export async function connectSafeTcpSocket({
   host,
   port = 43,
   timeoutMs = 3500,
-  lookupFn = dns.lookup,
+  signal = null,
+  lookupFn = null,
+  resolverServers = null,
   createConnectionFn = net.createConnection
 } = {}) {
   const numericPort = Number(port);
@@ -247,21 +295,52 @@ export async function connectSafeTcpSocket({
     throw new SsrfBlockedError(`Invalid TCP port: ${port}`, { host: String(host || ''), reason: 'INVALID_PORT' });
   }
 
-  const verifiedRecords = await resolveAndValidateHost(host, { lookupFn });
+  const parsedTimeout = Number(timeoutMs);
+  const totalTimeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? Math.trunc(parsedTimeout) : 0;
+  const deadlineAt = totalTimeoutMs > 0 ? (Date.now() + totalTimeoutMs) : 0;
+
+  const verifiedRecords = await resolveAndValidateHost(host, {
+    lookupFn,
+    timeoutMs: totalTimeoutMs > 0 ? totalTimeoutMs : 0,
+    signal,
+    resolverServers
+  });
   const primary = verifiedRecords[0];
+
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : new DOMException(String(signal.reason || 'The operation was aborted.'), 'AbortError');
+  }
+
+  const remainingMs = deadlineAt > 0 ? (deadlineAt - Date.now()) : 0;
+  if (deadlineAt > 0 && remainingMs <= 0) {
+    const timeoutErr = new Error(`TCP connect timeout after ${totalTimeoutMs}ms`);
+    timeoutErr.code = 'ETIMEDOUT';
+    throw timeoutErr;
+  }
 
   return await new Promise((resolve, reject) => {
     let settled = false;
     let timer = null;
     let socket = null;
+    let onAbort = null;
 
-    const fail = (err) => {
-      if (settled) return;
-      settled = true;
+    const cleanup = () => {
       if (timer) {
         clearTimeout(timer);
         timer = null;
       }
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+        onAbort = null;
+      }
+    };
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       if (socket) {
         try {
           socket.removeAllListeners();
@@ -271,12 +350,21 @@ export async function connectSafeTcpSocket({
       reject(err);
     };
 
-    if (timeoutMs > 0) {
+    if (signal) {
+      onAbort = () => fail(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new DOMException(String(signal.reason || 'The operation was aborted.'), 'AbortError')
+      );
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    if (remainingMs > 0) {
       timer = setTimeout(() => {
-        const timeoutErr = new Error(`TCP connect timeout after ${timeoutMs}ms`);
+        const timeoutErr = new Error(`TCP connect timeout after ${totalTimeoutMs}ms`);
         timeoutErr.code = 'ETIMEDOUT';
         fail(timeoutErr);
-      }, timeoutMs);
+      }, remainingMs);
       timer?.unref?.();
     }
 
@@ -290,10 +378,7 @@ export async function connectSafeTcpSocket({
       socket.once('connect', () => {
         if (settled) return;
         settled = true;
-        if (timer) {
-          clearTimeout(timer);
-          timer = null;
-        }
+        cleanup();
         resolve(socket);
       });
 

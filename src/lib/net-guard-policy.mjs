@@ -5,7 +5,11 @@
  */
 
 import net from 'node:net';
-import dns from 'node:dns/promises';
+import {
+  createAbortError,
+  resolveHostViaCares,
+  resolveHostViaCustomLookup
+} from './net-guard-dns.mjs';
 
 export class SsrfBlockedError extends Error {
   constructor(message, { host = '', address = '', reason = 'SSRF_BLOCKED' } = {}) {
@@ -168,11 +172,41 @@ export function validateSafeExternalUrl(rawUrl) {
   return { safe: true, url: parsed.toString(), parsed, host, isIpLiteral: false };
 }
 
+const DEFAULT_DNS_TIMEOUT_MS = 5000;
+
+function createDnsLookupFailedError(host, err) {
+  return new SsrfBlockedError(`DNS lookup failed for ${host}: ${err?.message || err || 'no records'}`, {
+    host,
+    reason: 'DNS_LOOKUP_FAILED'
+  });
+}
+
+function validateResolvedRecords(host, records) {
+  const validated = [];
+  for (const rec of records) {
+    const address = String(rec?.address || '').trim();
+    const family = rec?.family === 6 || net.isIP(address) === 6 ? 6 : 4;
+    if (!address || isBlockedIp(address)) {
+      throw new SsrfBlockedError(`Hostname ${host} resolved to blocked IP ${address || 'invalid'}`, {
+        host,
+        address,
+        reason: 'RESOLVED_TO_BLOCKED_IP'
+      });
+    }
+    validated.push({ address, family });
+  }
+  return validated;
+}
+
 /**
- * Resolves DNS via `lookupFn` (`dns.lookup` by default) and validates EVERY returned address
- * against `isBlockedIp`. Rejects with `SsrfBlockedError` if any A/AAAA record is unsafe.
+ * Resolves DNS via non-blocking c-ares (`dns.Resolver` `resolve4` + `resolve6` by default,
+ * or injected `lookupFn` for tests) under a bounded `timeoutMs`/`signal` deadline and
+ * validates EVERY returned address against `isBlockedIp`.
  */
-export async function resolveAndValidateHost(rawHost, { lookupFn = dns.lookup } = {}) {
+export async function resolveAndValidateHost(
+  rawHost,
+  { lookupFn = null, timeoutMs = DEFAULT_DNS_TIMEOUT_MS, signal = null, resolverServers = null } = {}
+) {
   const host = normalizeHostLiteral(rawHost);
   if (!host) {
     throw new SsrfBlockedError('Empty target hostname', { host, reason: 'EMPTY_HOST' });
@@ -197,16 +231,21 @@ export async function resolveAndValidateHost(rawHost, { lookupFn = dns.lookup } 
     });
   }
 
-  let rawRecords;
-  try {
-    rawRecords = await lookupFn(host, { all: true, verbatim: true });
-  } catch (err) {
-    if (err instanceof SsrfBlockedError) throw err;
-    throw new SsrfBlockedError(`DNS lookup failed for ${host}: ${err?.message || err}`, {
-      host,
-      reason: 'DNS_LOOKUP_FAILED'
-    });
-  }
+  if (signal?.aborted) throw createAbortError(signal);
+
+  const rawRecords = typeof lookupFn === 'function'
+    ? await resolveHostViaCustomLookup(host, lookupFn, {
+        timeoutMs,
+        signal,
+        createLookupFailedError: createDnsLookupFailedError
+      })
+    : await resolveHostViaCares(host, {
+        timeoutMs,
+        signal,
+        resolverServers,
+        validateRecords: (recs) => validateResolvedRecords(host, recs),
+        createLookupFailedError: createDnsLookupFailedError
+      });
 
   const records = Array.isArray(rawRecords)
     ? rawRecords
@@ -221,19 +260,5 @@ export async function resolveAndValidateHost(rawHost, { lookupFn = dns.lookup } 
     });
   }
 
-  const validated = [];
-  for (const rec of records) {
-    const address = String(rec?.address || '').trim();
-    const family = rec?.family === 6 || net.isIP(address) === 6 ? 6 : 4;
-    if (!address || isBlockedIp(address)) {
-      throw new SsrfBlockedError(`Hostname ${host} resolved to blocked IP ${address || 'invalid'}`, {
-        host,
-        address,
-        reason: 'RESOLVED_TO_BLOCKED_IP'
-      });
-    }
-    validated.push({ address, family });
-  }
-
-  return validated;
+  return validateResolvedRecords(host, records);
 }

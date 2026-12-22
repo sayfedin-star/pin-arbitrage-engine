@@ -52,7 +52,92 @@ import {
   resolveEffectiveWorkspaceId
 } from './route-helpers.mjs';
 
+const DOSSIER_REFRESH_WINDOW_MS = 60_000;
+const DOSSIER_REFRESH_MAX_PER_WINDOW = 6;
+const DOMAIN_EXPORT_WINDOW_MS = 60_000;
+const DOMAIN_EXPORT_MAX_PER_WINDOW = 5;
+const DOMAIN_NON_EXPORT_MAX_LIMIT = 200;
+const DOMAIN_EXPORT_MAX_LIMIT = 2_000;
+const DOMAIN_MAX_PAGE = 1_000;
+const DOMAIN_MAX_OFFSET = 50_000;
+const DOMAIN_LIMITER_MAX_KEYS = 500;
+
+const rateLimit429 = (message, retryAfterSec) => jsonResponse(
+  { success: false, error: 'RATE_LIMITED', message, retry_after_seconds: retryAfterSec },
+  429,
+  0,
+  { 'Retry-After': String(retryAfterSec) }
+);
+
+function createBoundedSlidingWindowLimiter({ windowMs, maxRequests, maxKeys = DOMAIN_LIMITER_MAX_KEYS }) {
+  const buckets = new Map();
+  return {
+    check(key, nowMs = Date.now()) {
+      const k = String(key);
+      const existing = buckets.get(k);
+      const recent = existing ? existing.filter((t) => nowMs - t < windowMs) : [];
+      if (recent.length >= maxRequests) {
+        buckets.delete(k);
+        buckets.set(k, recent);
+        return { limited: true, retryAfterSec: Math.max(1, Math.ceil((windowMs - (nowMs - recent[0])) / 1000)) };
+      }
+      recent.push(nowMs);
+      if (buckets.has(k)) buckets.delete(k);
+      else while (buckets.size >= maxKeys) {
+        const oldestKey = buckets.keys().next().value;
+        if (oldestKey === undefined) break;
+        buckets.delete(oldestKey);
+      }
+      buckets.set(k, recent);
+      return { limited: false, retryAfterSec: 0 };
+    }
+  };
+}
+
+function parseBoundedDomainsPagination(searchParams, { isExport, validatedFolderId }) {
+  const rawPage = searchParams.get('page');
+  const rawOffset = searchParams.get('offset');
+  const hasPage = rawPage !== null && String(rawPage).trim() !== '';
+  const hasOffset = rawOffset !== null && String(rawOffset).trim() !== '';
+
+  if (hasPage) {
+    const n = Number(String(rawPage).trim());
+    if (!Number.isSafeInteger(n) || n < 1 || n > DOMAIN_MAX_PAGE) {
+      return { ok: false, message: `page must be an integer between 1 and ${DOMAIN_MAX_PAGE}.` };
+    }
+  }
+  if (hasOffset) {
+    const n = Number(String(rawOffset).trim());
+    if (!Number.isSafeInteger(n) || n < 0 || n > DOMAIN_MAX_OFFSET) {
+      return { ok: false, message: `offset must be an integer between 0 and ${DOMAIN_MAX_OFFSET}.` };
+    }
+  }
+
+  const maxLimit = isExport ? DOMAIN_EXPORT_MAX_LIMIT : DOMAIN_NON_EXPORT_MAX_LIMIT;
+  const roomPg = (validatedFolderId && !isExport)
+    ? parseCampaignRoomPagination(searchParams, { defaultLimit: 10, maxLimit: 50 })
+    : null;
+  const limit = roomPg ? roomPg.limit : clampLimit(searchParams.get('limit'), 10, maxLimit);
+  const page = roomPg
+    ? roomPg.page
+    : (hasPage ? Number(String(rawPage).trim()) : (hasOffset ? Math.floor(Number(String(rawOffset).trim()) / limit) + 1 : 1));
+  const derivedOffset = hasOffset ? Number(String(rawOffset).trim()) : (page - 1) * limit;
+  if (page > DOMAIN_MAX_PAGE || derivedOffset > DOMAIN_MAX_OFFSET) {
+    return { ok: false, message: `Pagination exceeds maximum allowed (page <= ${DOMAIN_MAX_PAGE}, offset <= ${DOMAIN_MAX_OFFSET}).` };
+  }
+  return { ok: true, page, limit };
+}
+
 export async function domainsRoutesPlugin(app) {
+  // Per-server-registration rate limiters so isolated Fastify test apps never collide.
+  const dossierRefreshLimiter = createBoundedSlidingWindowLimiter({
+    windowMs: DOSSIER_REFRESH_WINDOW_MS,
+    maxRequests: DOSSIER_REFRESH_MAX_PER_WINDOW
+  });
+  const domainExportLimiter = createBoundedSlidingWindowLimiter({
+    windowMs: DOMAIN_EXPORT_WINDOW_MS,
+    maxRequests: DOMAIN_EXPORT_MAX_PER_WINDOW
+  });
   // 1a. POST /api/domains/refresh-rollup (workspace-scoped + fail-open self-healing enrichment dispatch)
   app.post('/api/domains/refresh-rollup', async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
@@ -94,20 +179,28 @@ export async function domainsRoutesPlugin(app) {
         validateKeywordScope(sql, searchParams.get('keyword_id'), numericWid)
       ]);
 
-      if (isForceRefresh && canMutateInBackground) {
-        domainIntelligenceCache.invalidateWorkspace(numericWid, 'domains:leaderboard');
-        await invalidateWorkspaceEdgeCache(numericWid, 'domains:leaderboard');
-      }
-
       const pinnedOnly = searchParams.get('pinned_only') === 'true' || searchParams.get('pinned_only') === '1';
       const domainType = normalizeDomainType(searchParams.get('domain_type') || searchParams.get('type') || 'all');
       const isExport = searchParams.get('export') === 'csv'
         || searchParams.get('for_export') === 'true'
         || searchParams.get('for_export') === '1';
-      const roomPg = (validatedFolderId && !isExport)
-        ? parseCampaignRoomPagination(searchParams, { defaultLimit: 10, maxLimit: 50 })
-        : null;
+      const pg = parseBoundedDomainsPagination(searchParams, { isExport, validatedFolderId });
+      if (!pg.ok) {
+        return apiError('BAD_REQUEST', pg.message, 400);
+      }
+      if (isExport) {
+        const expRl = domainExportLimiter.check(numericWid);
+        if (expRl.limited) {
+          return rateLimit429('Too many domain export requests for this workspace; please retry shortly.', expRl.retryAfterSec);
+        }
+      }
 
+      if (isForceRefresh && canMutateInBackground) {
+        domainIntelligenceCache.invalidateWorkspace(numericWid, 'domains:leaderboard');
+        await invalidateWorkspaceEdgeCache(numericWid, 'domains:leaderboard');
+      }
+
+      const rawMinPins = Number(searchParams.get('min_pins') || 1);
       const cacheParams = {
         workspaceId: numericWid,
         workspaceScope: 1,
@@ -126,10 +219,10 @@ export async function domainsRoutesPlugin(app) {
         minVelocity: thresholdFilters.minVelocity !== null ? String(thresholdFilters.minVelocity) : '',
         sizeFilter: searchParams.get('size_filter') || 'all',
         logicMode: searchParams.get('logic_mode') || 'and',
-        minPins: Number(searchParams.get('min_pins') || 1),
+        minPins: Number.isFinite(rawMinPins) ? Math.max(1, Math.min(100_000, Math.trunc(rawMinPins))) : 1,
         sortBy: searchParams.get('sort') || 'visibility',
-        page: roomPg ? roomPg.page : Math.max(1, Number(searchParams.get('page') || 1)),
-        limit: roomPg ? roomPg.limit : clampLimit(searchParams.get('limit'), 10, 10000)
+        page: pg.page,
+        limit: pg.limit
       };
       const queryParams = {
         ...cacheParams,
@@ -158,7 +251,7 @@ export async function domainsRoutesPlugin(app) {
         return { ...raw, workspace_id: numericWid, workspace_scoped: true, pinned_scoped: pinnedOnly };
       };
 
-      const bypassCacheForLargeExport = isExport || cacheParams.limit > 200;
+      const bypassCacheForLargeExport = isExport || cacheParams.limit > DOMAIN_NON_EXPORT_MAX_LIMIT;
       const data = (isForceRefresh || bypassCacheForLargeExport)
         ? await fetchDomains()
         : await domainIntelligenceCache.getOrFetch(cacheKey, fetchDomains, {
@@ -208,6 +301,12 @@ export async function domainsRoutesPlugin(app) {
       }
 
       const isForceRefresh = isBypassCacheQuery(searchParams);
+      if (isForceRefresh) {
+        const refreshRl = dossierRefreshLimiter.check(numericWid);
+        if (refreshRl.limited) {
+          return rateLimit429('Too many dossier cache-bust refreshes for this workspace; please retry shortly.', refreshRl.retryAfterSec);
+        }
+      }
       const folderId = parsedFolderId ? String(parsedFolderId) : null;
       const keywordId = parsedKeywordId ? String(parsedKeywordId) : null;
       const cacheKey = buildCanonicalCacheKey('domains:dossier', { workspaceId: numericWid, domain: cleanDomain, folderId, keywordId });

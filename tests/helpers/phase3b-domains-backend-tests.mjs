@@ -452,18 +452,23 @@ export async function runPillar3B3SentinelFiltersAnd10kLimitTests() {
   fastDbHits = 0;
   const app = await createPooledTestApp({ sql: exportSql });
   try {
-    const rExport1 = await app.inject({ method: 'GET', url: '/api/domains?limit=10000&saves_filter=vel_20', headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' } });
+    const rExport1 = await app.inject({ method: 'GET', url: '/api/domains?limit=10000&for_export=true&saves_filter=vel_20', headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' } });
     assert.equal(rExport1.statusCode, 200);
-    assert.equal(rExport1.json().limit, 10000);
-    assert.equal(domainIntelligenceCache.size, 0, 'limit > 200 MUST bypass 6h in-memory cache');
+    assert.equal(rExport1.json().limit, 2000);
+    assert.equal(domainIntelligenceCache.size, 0, 'for_export=true MUST bypass 6h in-memory cache');
 
-    const rExport2 = await app.inject({ method: 'GET', url: '/api/domains?limit=10000&saves_filter=vel_20', headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' } });
+    const rExport2 = await app.inject({ method: 'GET', url: '/api/domains?limit=10000&for_export=true&saves_filter=vel_20', headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' } });
     assert.equal(rExport2.statusCode, 200);
     assert.equal(fastDbHits, 2);
 
+    const rClamped = await app.inject({ method: 'GET', url: '/api/domains?limit=10000&saves_filter=vel_20', headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' } });
+    assert.equal(rClamped.statusCode, 200);
+    assert.equal(rClamped.json().limit, 200, 'Non-export limit must clamp to 200');
+    assert.equal(domainIntelligenceCache.size, 1);
+
     const rSmall = await app.inject({ method: 'GET', url: '/api/domains?limit=50&velocity_filter=vel_50', headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' } });
     assert.equal(rSmall.statusCode, 200);
-    assert.equal(domainIntelligenceCache.size, 1);
+    assert.equal(domainIntelligenceCache.size, 2);
   } finally {
     await app.close();
   }

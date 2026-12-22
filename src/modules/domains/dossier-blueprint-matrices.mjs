@@ -113,10 +113,10 @@ export function computePinAgeDays(dateVal) {
  * Detects marketing angle and search intent based on title, keywords, and visual annotations.
  */
 function detectMarketingAngle({ title = '', keywords = [], annotations = [], alreadyDecoded = false } = {}) {
-  const normAnnotations = Array.isArray(annotations) ? unpackVisualAnnotations(annotations, alreadyDecoded) : [];
+  const normAnnotations = Array.isArray(annotations) && annotations.length > 0 ? unpackVisualAnnotations(annotations, alreadyDecoded) : [];
   const decodedTitle = decodeWireTextOnce(title || '', alreadyDecoded);
-  const decodedKeywords = Array.isArray(keywords) ? keywords.map((k) => decodeWireTextOnce(k || '', alreadyDecoded)).join(' ') : '';
-  const combined = `${decodedTitle} ${decodedKeywords} ${normAnnotations.join(' ')}`.toLowerCase();
+  const decodedKeywords = Array.isArray(keywords) && keywords.length > 0 ? keywords.map((k) => decodeWireTextOnce(k || '', alreadyDecoded)).join(' ') : '';
+  const combined = `${decodedTitle} ${decodedKeywords} ${normAnnotations.length > 0 ? normAnnotations.join(' ') : ''}`.toLowerCase();
 
   for (const rule of MARKETING_ANGLE_RULES) {
     if (rule.pattern.test(combined)) {
@@ -167,15 +167,17 @@ export function buildVisualDnaProfile(allPins = []) {
 }
 
 function computeDateAgeBounds(items) {
-  const dates = items
-    .map((item) => (item.created_at_pinterest ? new Date(item.created_at_pinterest).getTime() : null))
-    .filter((t) => t !== null && isFinite(t));
-  const ages = items.map((item) => item.pin_age_days).filter((d) => d !== null && Number.isFinite(d));
+  let minD = Infinity, maxD = -Infinity, minA = Infinity, maxA = -Infinity;
+  for (const it of items) {
+    const t = it.created_at_pinterest ? Date.parse(it.created_at_pinterest) : NaN;
+    if (Number.isFinite(t)) { if (t < minD) minD = t; if (t > maxD) maxD = t; }
+    if (Number.isFinite(it.pin_age_days)) { if (it.pin_age_days < minA) minA = it.pin_age_days; if (it.pin_age_days > maxA) maxA = it.pin_age_days; }
+  }
   return {
-    newestPinDate: dates.length > 0 ? new Date(Math.max(...dates)).toISOString() : null,
-    oldestPinDate: dates.length > 0 ? new Date(Math.min(...dates)).toISOString() : null,
-    minPinAgeDays: ages.length > 0 ? Math.min(...ages) : null,
-    maxPinAgeDays: ages.length > 0 ? Math.max(...ages) : null
+    newestPinDate: maxD !== -Infinity ? new Date(maxD).toISOString() : null,
+    oldestPinDate: minD !== Infinity ? new Date(minD).toISOString() : null,
+    minPinAgeDays: minA !== Infinity ? minA : null,
+    maxPinAgeDays: maxA !== -Infinity ? maxA : null
   };
 }
 
@@ -231,7 +233,7 @@ export function buildMoneyUrlsAndFinalizePins({
           url_global_saves: null, daily_velocity: 0, measured_velocity_pins: 0,
           delta_saves_24h: 0, delta_repins_24h: 0, gains_7d: 0,
           best_rank: null, best_vault_rank: null, best_vault_guest_rank: null, displaced_origin: null,
-          keywords_set: new Set(), pin_meta: [], angles_targeted: new Set()
+          keywords_set: new Set(), pin_meta: [], _pinIdSet: new Set(), angles_targeted: new Set()
         });
       }
       const uGroup = urlGroupsMap.get(slugKey);
@@ -263,7 +265,9 @@ export function buildMoneyUrlsAndFinalizePins({
       }
       uGroup.angles_targeted.add(angleInfo.angle);
 
-      if (!uGroup.pin_meta.some((existing) => String(existing.pin_id) === String(p.pin_id))) {
+      const pidKey = String(p.pin_id);
+      if (!uGroup._pinIdSet.has(pidKey)) {
+        uGroup._pinIdSet.add(pidKey);
         uGroup.pin_meta.push({
           pin_id: p.pin_id,
           saves: Number(p.saves || 0),

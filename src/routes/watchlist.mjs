@@ -32,6 +32,7 @@ import { normalizeExternalDomain } from '../domain/pin-intelligence-domain.mjs';
 import { registerWatchlistRelatedRoutes } from './watchlist-related-routes.mjs';
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
 import { getSqlInstanceTag, isBypassCacheQuery } from './route-helpers.mjs';
+import { boundPageParam, boundOffsetParam } from './route-bounds-helpers.mjs';
 import {
   watchlistListCache, bustAllWorkspaceStudioCaches, sendBreaker429, errJson,
   dispatchCreatorFullSweepWorkflow, maybeDispatchCreatorFullSweepFleet,
@@ -49,8 +50,11 @@ export async function watchlistRoutesPlugin(app) {
     if (!sql) return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
     try {
       const entityType = String(searchParams?.get('entity_type') || '').trim().toLowerCase() || null;
-      const limit = Math.max(1, Math.min(500, Math.trunc(Number(searchParams?.get('limit'))) || 250));
-      const offset = Math.max(0, Math.trunc(Number(searchParams?.get('offset'))) || 0);
+      const limit = boundPageParam(searchParams?.get('limit'), { defaultPage: 250, maxPage: 500 });
+      const rawOffset = searchParams?.get('offset');
+      const hasOffset = rawOffset !== null && rawOffset !== undefined && String(rawOffset).trim() !== '';
+      const page = boundPageParam(searchParams?.get('page'));
+      const offset = hasOffset ? boundOffsetParam(rawOffset) : boundOffsetParam((page - 1) * limit);
       const bypassCache = isBypassCacheQuery(searchParams);
       const cacheKey = `ws:${workspaceId}:watchlist:t:${entityType || 'all'}:l:${limit}:o:${offset}:db:${getSqlInstanceTag(sql)}`;
       const payload = await watchlistListCache.getOrFetch(cacheKey, async () => {
@@ -73,7 +77,7 @@ export async function watchlistRoutesPlugin(app) {
     try {
       const body = await request.json().catch(() => ({}));
       if (Array.isArray(body?.ids) || Array.isArray(body?.item_ids)) {
-        return await handleBulkWatchlistPost(sql, env, ctx, reply, workspaceId, body);
+        return await handleBulkWatchlistPost(sql, env, ctx, reply, workspaceId, body, request);
       }
 
       const rawEntityType = typeof body?.entity_type === 'string' ? body.entity_type.trim().toLowerCase() : '';

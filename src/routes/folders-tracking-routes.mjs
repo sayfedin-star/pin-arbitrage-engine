@@ -13,20 +13,13 @@ import {
   removeCampaignTrackedPin,
   bulkDismissCampaignTrackedPins
 } from '../modules/workspaces/campaign-tracking-service.mjs';
-import {
-  addCampaignPinGraphSeeds,
-  listCampaignPinGraphSeeds,
-  removeCampaignPinGraphSeed
-} from '../modules/workspaces/pin-graph-seeds-service.mjs';
+import { addCampaignPinGraphSeeds, listCampaignPinGraphSeeds, removeCampaignPinGraphSeed } from '../modules/workspaces/pin-graph-seeds-service.mjs';
 import { listFolderKeywordsSlim } from '../modules/keywords/folders-read.mjs';
 import { listFolderPromotedPins } from '../modules/keywords/serp-promoted-store.mjs';
 import { triggerManualFolderNewbornHunt } from '../modules/newborn/rehunt-scheduler.mjs';
 import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
 import { buildHuntOverridesFromBody } from './newborn-helpers.mjs';
-import {
-  jsonResponse,
-  redactSecrets
-} from '../http/security-and-response.mjs';
+import { jsonResponse, redactSecrets } from '../http/security-and-response.mjs';
 import {
   enforceArrayWireBudget,
   enforcePromotedAdsWireBudget,
@@ -34,8 +27,10 @@ import {
   parseCampaignRoomPagination
 } from '../lib/wire-budget.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
-import { parseStrictPinIdList } from './route-helpers.mjs';
+import { parsePaginationParams, parseStrictPinIdList } from './route-helpers.mjs';
 
+const MAX_BULK_PIN_IDS = 500;
+const tooManyPinIdsResp = (cnt) => jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Maximum ${MAX_BULK_PIN_IDS} pin_ids allowed per request (received ${cnt}).` }, 400);
 const isBadPrimScalar = (v) => v !== undefined && v !== null && typeof v !== 'string' && typeof v !== 'number';
 const hasBadPrimList = (v) => v !== undefined && v !== null && (Array.isArray(v)
   ? v.some((x) => typeof x !== 'string' && typeof x !== 'number')
@@ -99,15 +94,7 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
     }
     const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
     const q = String(searchParams.get('q') ?? searchParams.get('search') ?? '').trim();
-    const rawLimit = searchParams.get('limit') ?? searchParams.get('page_size');
-    const parsedLimit = rawLimit !== null && rawLimit !== '' ? Number.parseInt(String(rawLimit), 10) : NaN;
-    const limit = Number.isInteger(parsedLimit) && parsedLimit >= 1 ? Math.min(500, parsedLimit) : 500;
-    const rawPage = searchParams.get('page');
-    const parsedPage = rawPage !== null && rawPage !== '' ? Number.parseInt(String(rawPage), 10) : NaN;
-    const page = Number.isInteger(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
-    const rawOffset = searchParams.get('offset');
-    const parsedOffset = rawOffset !== null && rawOffset !== '' ? Number.parseInt(String(rawOffset), 10) : NaN;
-    const offset = Number.isInteger(parsedOffset) && parsedOffset >= 0 ? parsedOffset : (page - 1) * limit;
+    const { limit, offset, page } = parsePaginationParams(searchParams, { defaultLimit: 500, maxLimit: 500, limitParamNames: ['limit', 'page_size'] });
     try {
       const res = await listFolderKeywordsSlim(sql, own.folderId, { workspaceId, q, limit, offset, page, includeMeta: true });
       const payload = enforceArrayWireBudget({
@@ -149,6 +136,7 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     const body = await request.json().catch(() => ({}));
+    if (Array.isArray(body.pin_ids) && body.pin_ids.length > MAX_BULK_PIN_IDS) return tooManyPinIdsResp(body.pin_ids.length);
     if (hasBadPrimList(body.pin_ids) || isBadPrimScalar(body.pin_id) || isBadPrimScalar(body.source_type) || isBadPrimScalar(body.source) || isBadPrimScalar(body.source_ref)) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid pin_ids or source_type value.' }, 400);
     }
@@ -288,6 +276,10 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     const body = await request.json().catch(() => ({}));
+    const overBulkCount = Array.isArray(body.pin_ids) && body.pin_ids.length > MAX_BULK_PIN_IDS
+      ? body.pin_ids.length
+      : (Array.isArray(body.seed_pin_ids) && body.seed_pin_ids.length > MAX_BULK_PIN_IDS ? body.seed_pin_ids.length : 0);
+    if (overBulkCount > 0) return tooManyPinIdsResp(overBulkCount);
     if (
       hasBadPrimList(body.pin_ids) || hasBadPrimList(body.seed_pin_ids)
       || isBadPrimScalar(body.pin_id) || isBadPrimScalar(body.seed_pin_id)
@@ -301,9 +293,11 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
         ? body.seed_pin_ids
         : (body.pin_id !== undefined ? [body.pin_id] : (body.seed_pin_id !== undefined ? [body.seed_pin_id] : [])));
     const rawPinList = Array.isArray(rawPinsInput) ? rawPinsInput : (rawPinsInput !== null ? [rawPinsInput] : []);
-    const parsedPins = parseStrictPinIdList(rawPinList, { max: Number.MAX_SAFE_INTEGER });
+    const parsedPins = parseStrictPinIdList(rawPinList, { max: MAX_BULK_PIN_IDS });
     if (!parsedPins.ok) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Provide at least one valid numeric pin_id (10-30 digits).' }, 400);
+      return parsedPins.exceededMax
+        ? tooManyPinIdsResp(rawPinList.length)
+        : jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Provide at least one valid numeric pin_id (10-30 digits).' }, 400);
     }
     const cleanPinIds = parsedPins.pinIds;
     const cleanSource = toSafePrimitiveString(body.source_type || body.source).trim().toLowerCase() || 'manual';

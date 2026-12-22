@@ -11,6 +11,7 @@ import { toSafePrimitiveString } from '../../src/domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { parseJsonArray, parseJsonObject, sanitizeForJsonb, sleepAbortable } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
+import { cancelResponseBody } from '../../src/lib/bounded-response.mjs';
 import { buildCanonicalTaxonomyChain } from '../../src/modules/keywords/taxonomy-service.mjs';
 import { persistTermKnowledgeWriteThrough } from '../../src/modules/keywords/taxonomy-knowledge-ssot.mjs';
 import {
@@ -386,6 +387,7 @@ export async function notifyVpsCacheInvalidate({
         body: JSON.stringify(payload), signal: AbortSignal.timeout(25_000)
       });
       lastStatus = Number(res?.status || 0);
+      await cancelResponseBody(res);
       if (lastStatus >= 200 && lastStatus < 300) {
         logger?.log?.(`[taxonomy-harvester] VPS cache invalidation returned HTTP ${lastStatus} (attempt ${attempt}/3).`);
         return { ok: true, skipped: false, status: lastStatus };

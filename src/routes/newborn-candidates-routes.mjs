@@ -43,10 +43,13 @@ import {
   getSqlInstanceTag,
   hasNonPrimitivePinList,
   hasOwn,
-  isPlainObj
+  isPlainObj,
+  parsePaginationParams
 } from './route-helpers.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import { NEWBORN_CANDIDATES_200_SCHEMA } from './schemas/folders-newborn-schemas.mjs';
+
+const MAX_BULK_PIN_IDS = 500;
 
 export async function newbornCandidatesRoutesPlugin(app) {
   const guardOwnership = async (sql, searchParams, workspaceId) => {
@@ -155,6 +158,9 @@ export async function newbornCandidatesRoutesPlugin(app) {
     const { sql, workspaceId, env } = request.paeApi;
     const body = await request.json();
     const rawPins = body?.pin_ids ?? body?.pinIds ?? (body?.pin_id !== undefined ? [body.pin_id] : []);
+    if (Array.isArray(rawPins) && rawPins.length > MAX_BULK_PIN_IDS) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Maximum ${MAX_BULK_PIN_IDS} pin_ids allowed per stage update (received ${rawPins.length}).` }, 400, -1);
+    }
     if (hasNonPrimitivePinList(rawPins) || typeof body?.stage !== 'string') {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid pin_ids and stage string are required.' }, 400, -1);
     }
@@ -173,6 +179,9 @@ export async function newbornCandidatesRoutesPlugin(app) {
     const body = await request.json().catch(() => ({}));
     try {
       const pinIds = body?.pin_ids ?? body?.pinIds ?? (body?.pin_id !== undefined ? [body.pin_id] : []);
+      if (Array.isArray(pinIds) && pinIds.length > MAX_BULK_PIN_IDS) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Maximum ${MAX_BULK_PIN_IDS} pin_ids allowed per request (received ${pinIds.length}).` }, 400, -1);
+      }
       if (hasNonPrimitivePinList(pinIds)) {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid pin_ids are required.' }, 400, -1);
       }
@@ -202,7 +211,13 @@ export async function newbornCandidatesRoutesPlugin(app) {
       return await handleRouteContractError(err, { env, reply, cacheSeconds: -1, allowedStatuses: [400, 404, 409, 502, 503] });
     }
 
-    if (!Array.isArray(pinIds) || pinIds.length === 0 || hasNonPrimitivePinList(pinIds)) {
+    if (!Array.isArray(pinIds) || pinIds.length === 0) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Provide at least one valid "pin_ids" entry to promote.' }, 400, -1);
+    }
+    if (pinIds.length > MAX_BULK_PIN_IDS) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Maximum ${MAX_BULK_PIN_IDS} pin_ids allowed per promotion batch (received ${pinIds.length}).` }, 400, -1);
+    }
+    if (hasNonPrimitivePinList(pinIds)) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Provide at least one valid "pin_ids" entry to promote.' }, 400, -1);
     }
     const nonStrOpt = (v) => v !== undefined && v !== null && typeof v !== 'string';
@@ -316,10 +331,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
     let page;
     let limit;
     if (fields === 'keywords_only') {
-      const rawPage = Number(searchParams.get('page'));
-      const rawLim = Number(searchParams.get('limit'));
-      page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.trunc(rawPage) : 1;
-      limit = Number.isFinite(rawLim) && rawLim >= 1 ? Math.min(500, Math.trunc(rawLim)) : 500;
+      ({ page, limit } = parsePaginationParams(searchParams, { defaultLimit: 500, maxLimit: 500 }));
     } else {
       ({ page, limit } = parseCampaignRoomPagination(searchParams, { defaultLimit: 50, maxLimit: 50 }));
     }

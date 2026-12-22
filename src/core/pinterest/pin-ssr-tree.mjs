@@ -7,19 +7,23 @@
 
 import { isCommercialOrAdPin } from '../../domain/ad-classifier.mjs';
 import { extractRelayCompletedPayloads } from './pin-html-extractor.mjs';
+import { extractScriptBlocks, getTagAttributeValue } from './html-scan-helpers.mjs';
 
 export function extractPwsInitialProps(rawHtml) {
   if (!rawHtml || typeof rawHtml !== 'string') return null;
   const html = rawHtml.length > 4_000_000 ? rawHtml.slice(0, 4_000_000) : rawHtml;
+  const scriptBlocks = extractScriptBlocks(html);
 
-  const initialPropsMatch = html.match(/<script[^>]*\bid=["']__PWS_INITIAL_PROPS__["'][^>]*>([\s\S]*?)<\/script>/i);
-  if (initialPropsMatch && initialPropsMatch[1]) {
-    try { return JSON.parse(initialPropsMatch[1]); } catch (_) {}
+  for (const block of scriptBlocks) {
+    if ((getTagAttributeValue(block.openTag, 'id') || '').toLowerCase() === '__pws_initial_props__' && block.body) {
+      try { return JSON.parse(block.body); } catch (_) {}
+    }
   }
 
-  const pwsDataMatch = html.match(/<script[^>]*\bid=["']__PWS_DATA__["'][^>]*>([\s\S]*?)<\/script>/i);
-  if (pwsDataMatch && pwsDataMatch[1]) {
-    try { return JSON.parse(pwsDataMatch[1]); } catch (_) {}
+  for (const block of scriptBlocks) {
+    if ((getTagAttributeValue(block.openTag, 'id') || '').toLowerCase() === '__pws_data__' && block.body) {
+      try { return JSON.parse(block.body); } catch (_) {}
+    }
   }
 
   const relayPayloads = extractRelayCompletedPayloads(html);

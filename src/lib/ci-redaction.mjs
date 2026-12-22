@@ -24,13 +24,35 @@ const INFRA_HOST_ALLOWLIST = new Set([
   'app.hymum.com'
 ]);
 
-const MULTI_PART_TLD_PAT = '(?:co\\.uk|org\\.uk|ac\\.uk|com\\.au|net\\.au|org\\.au|co\\.nz|co\\.jp|com\\.br|co\\.za|co\\.in|com\\.mx|com\\.sg|com\\.tr|com\\.ar|com\\.es|com\\.my|com\\.ph|com\\.hk|com\\.tw|com\\.vn|com\\.ua|com\\.pl|co\\.kr|co\\.il|co\\.id)';
-const SINGLE_TLD_PAT = '(?:com|net|org|io|co|us|uk|ca|de|fr|au|nl|es|it|jp|be|ch|at|se|no|dk|fi|pl|pt|ie|nz|in|br|mx|za|kr|tw|hk|sg|eu|to|ly|cc|ws|fm|am|so|sh|vc|ac|im|nu|cx|la|info|biz|blog|shop|store|site|online|me|tv|gg|ai|app|dev|xyz|club|life|style|recipes|kitchen|home|design|news|media|world|pro|food|health|fitness|cooking|diy|craft|crafts|fashion|beauty|travel|tech|cloud|digital|agency|studio|guide|tips|today|live)';
-const GENERIC_DOMAIN_RE = new RegExp(
-  `\\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:${MULTI_PART_TLD_PAT}|${SINGLE_TLD_PAT})\\b`,
-  'gi'
-);
+const MULTI_PART_TLD_SET = new Set([
+  'co.uk', 'org.uk', 'ac.uk', 'com.au', 'net.au', 'org.au', 'co.nz', 'co.jp',
+  'com.br', 'co.za', 'co.in', 'com.mx', 'com.sg', 'com.tr', 'com.ar', 'com.es',
+  'com.my', 'com.ph', 'com.hk', 'com.tw', 'com.vn', 'com.ua', 'com.pl', 'co.kr',
+  'co.il', 'co.id'
+]);
+const SINGLE_TLD_SET = new Set([
+  'com', 'net', 'org', 'io', 'co', 'us', 'uk', 'ca', 'de', 'fr', 'au', 'nl', 'es', 'it', 'jp',
+  'be', 'ch', 'at', 'se', 'no', 'dk', 'fi', 'pl', 'pt', 'ie', 'nz', 'in', 'br', 'mx', 'za',
+  'kr', 'tw', 'hk', 'sg', 'eu', 'to', 'ly', 'cc', 'ws', 'fm', 'am', 'so', 'sh', 'vc', 'ac',
+  'im', 'nu', 'cx', 'la', 'info', 'biz', 'blog', 'shop', 'store', 'site', 'online', 'me', 'tv',
+  'gg', 'ai', 'app', 'dev', 'xyz', 'club', 'life', 'style', 'recipes', 'kitchen', 'home',
+  'design', 'news', 'media', 'world', 'pro', 'food', 'health', 'fitness', 'cooking', 'diy',
+  'craft', 'crafts', 'fashion', 'beauty', 'travel', 'tech', 'cloud', 'digital', 'agency',
+  'studio', 'guide', 'tips', 'today', 'live'
+]);
+// Linear dotted-hostname token matcher (no trailing TLD backtrack); TLD membership is checked in JS.
+const GENERIC_DOMAIN_RE = /\b[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\b/gi;
 const HANDLE_TOKEN_RE = /(^|[\s([{"':,])@[a-zA-Z0-9_][a-zA-Z0-9._-]{1,63}\b/g;
+
+function hasKnownGenericTld(hostname) {
+  const labels = String(hostname || '').toLowerCase().split('.');
+  if (labels.length < 2) return false;
+  const last = labels[labels.length - 1];
+  if (labels.length >= 3 && MULTI_PART_TLD_SET.has(`${labels[labels.length - 2]}.${last}`)) {
+    return true;
+  }
+  return SINGLE_TLD_SET.has(last);
+}
 
 const SECRET_FIELD_NAMES = [
   'password', 'passwd', 'pwd', 'secret', 'token',
@@ -286,9 +308,10 @@ export function redactText(text, {
   }
 
   out = out.replace(HANDLE_TOKEN_RE, '$1[redacted-creator]');
-  out = out.replace(GENERIC_DOMAIN_RE, (match) => (
-    isAllowedInfraHost(match) ? match : '[redacted-domain]'
-  ));
+  out = out.replace(GENERIC_DOMAIN_RE, (match) => {
+    if (!hasKnownGenericTld(match)) return match;
+    return isAllowedInfraHost(match) ? match : '[redacted-domain]';
+  });
 
   return out;
 }

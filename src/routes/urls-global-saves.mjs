@@ -29,13 +29,35 @@ import {
   persistUrlGlobalSavesWriteBack,
   reconcileArticleUrlGlobalSaves
 } from './urls-global-saves-guards.mjs';
+import { createSingleUrlSavesRateLimiter } from './urls-global-saves-policy.mjs';
+import { resolveEffectiveWorkspaceId } from './route-helpers.mjs';
+
+const MAX_BATCH_RAW_URLS = 50;
+const MAX_ALIASES_PER_CANONICAL = 8;
 
 /**
  * Native Fastify plugin registering `GET /api/urls/global-saves` and `POST /api/urls/batch-global-saves`.
  */
 export async function urlGlobalSavesRoutesPlugin(app) {
+  // Per-server-registration GET rate limiter so isolated test app instances do not collide.
+  const singleUrlRateLimiter = createSingleUrlSavesRateLimiter();
+
   app.get('/api/urls/global-saves', async (request, reply) => {
     const paeApi = request.paeApi || {};
+    const { sql = null, env = {}, workspaceId = null } = paeApi;
+    const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);
+    const rateLimit = singleUrlRateLimiter.check(request, env, effectiveWid);
+    if (rateLimit.limited) {
+      return apiError(
+        'RATE_LIMITED',
+        'Too many global-saves requests. Please retry shortly.',
+        429,
+        { retry_after_seconds: rateLimit.retryAfterSec },
+        { 'Retry-After': String(rateLimit.retryAfterSec) },
+        reply
+      );
+    }
+
     const searchParams = paeApi.searchParams || new URL(request.fullUrl || request.url || '/', 'http://127.0.0.1').searchParams;
     const rawUrl = searchParams.get('url') || searchParams.get('destination_url') || '';
     if (!rawUrl) {
@@ -44,7 +66,6 @@ export async function urlGlobalSavesRoutesPlugin(app) {
     if (rawUrl.includes('%') && !safeDecodeUriParam(rawUrl).ok) {
       return apiError('BAD_REQUEST', 'Invalid percent-encoding in destination url', 400, null, null, reply);
     }
-    const { sql = null } = paeApi;
     const exactUrl = normalizeExactPinUrlForCount(rawUrl);
     const cleanUrl = sanitizeDestinationUrl(rawUrl);
     if (!cleanUrl || !exactUrl) {
@@ -52,7 +73,10 @@ export async function urlGlobalSavesRoutesPlugin(app) {
     }
 
     try {
-      const fetchRes = await reconcileArticleUrlGlobalSaves(sql, exactUrl, { persist: false });
+      const fetchRes = await reconcileArticleUrlGlobalSaves(sql, exactUrl, {
+        persist: false,
+        workspaceId: effectiveWid
+      });
       const count = Number(fetchRes?.count || 0);
       if (fetchRes && fetchRes.ok) {
         // [INVARIANT: READ-ONLY-GET-SAFE] Never persist DB mutations inside GET /api/urls/global-saves
@@ -85,12 +109,13 @@ export async function urlGlobalSavesRoutesPlugin(app) {
 
   app.post('/api/urls/batch-global-saves', async (request, reply) => {
     const { sql = null, env = {}, ctx = null, workspaceId = null } = request.paeApi || {};
+    const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);
     const originCheck = verifySameOriginBrowserOrApiRequest(request, env);
     if (!originCheck.allowed) {
       return apiError('FORBIDDEN', originCheck.reason || 'Cross-origin request rejected.', 403, null, null, reply);
     }
 
-    const rateLimit = enforceBatchGlobalSavesRateLimit(request);
+    const rateLimit = enforceBatchGlobalSavesRateLimit(request, { env });
     if (rateLimit.limited) {
       return apiError(
         'RATE_LIMITED',
@@ -110,6 +135,16 @@ export async function urlGlobalSavesRoutesPlugin(app) {
     }
 
     const rawList = Array.isArray(body?.urls) ? body.urls : (Array.isArray(body?.destination_urls) ? body.destination_urls : []);
+    if (rawList.length > MAX_BATCH_RAW_URLS) {
+      return apiError(
+        'TOO_MANY_URLS',
+        `Maximum ${MAX_BATCH_RAW_URLS} URLs per batch-global-saves request.`,
+        400,
+        null,
+        null,
+        reply
+      );
+    }
     const canonicalToRawMap = new Map();
     const canonicalToExactMap = new Map();
     const cleanUrls = [];
@@ -126,10 +161,12 @@ export async function urlGlobalSavesRoutesPlugin(app) {
         canonicalToExactMap.set(canonical, new Set());
         cleanUrls.push(canonical);
       }
-      if (sanitized) canonicalToRawMap.get(canonical).add(sanitized);
+      const rawAliases = canonicalToRawMap.get(canonical);
+      const exactAliases = canonicalToExactMap.get(canonical);
+      if (sanitized && rawAliases.size < MAX_ALIASES_PER_CANONICAL) rawAliases.add(sanitized);
       if (exact) {
-        canonicalToRawMap.get(canonical).add(exact);
-        canonicalToExactMap.get(canonical).add(exact);
+        if (rawAliases.size < MAX_ALIASES_PER_CANONICAL) rawAliases.add(exact);
+        if (exactAliases.size < MAX_ALIASES_PER_CANONICAL) exactAliases.add(exact);
       }
     }
 
@@ -139,7 +176,9 @@ export async function urlGlobalSavesRoutesPlugin(app) {
 
     const results = {};
     const uncached = [];
-    const dbCachedMap = await queryDbCachedUrlGlobalSaves(sql, cleanUrls, canonicalToRawMap);
+    const dbCachedMap = await queryDbCachedUrlGlobalSaves(sql, cleanUrls, canonicalToRawMap, {
+      workspaceId: effectiveWid
+    });
 
     for (const u of cleanUrls) {
       const lookupKey = u.replace(/\/+$/, '') || u;
@@ -165,7 +204,8 @@ export async function urlGlobalSavesRoutesPlugin(app) {
           const primaryExact = exactSet[0] || u;
           return reconcileArticleUrlGlobalSaves(sql, primaryExact, {
             extraExactUrls: exactSet.slice(1),
-            persist: false
+            persist: false,
+            workspaceId: effectiveWid
           });
         }));
         fetchResults.push(...chunkRes);

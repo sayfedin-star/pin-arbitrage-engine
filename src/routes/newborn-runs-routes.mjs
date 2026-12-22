@@ -25,7 +25,7 @@ import {
   handleNewbornRouteError, validateNewbornQueryOwnership,
   assertOptionalSettingsPlainObject, parseDeleteNewbornRunsTarget
 } from './newborn-helpers.mjs';
-import { guardMachineOnlyRoute, parseOptionalPositiveIntField, parsePaginationParams } from './route-helpers.mjs';
+import { guardMachineOnlyRoute, parseOptionalPositiveIntField, parsePaginationParams, resolveBodyWorkspaceOverride } from './route-helpers.mjs';
 import { registerNewbornClusterRoutes } from './newborn-cluster-routes.mjs';
 
 const invalidRunIdResp = (rawRunId) => jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Invalid run ID "${rawRunId}". Expected a positive integer.` }, 400, -1);
@@ -232,12 +232,9 @@ export async function newbornRunsRoutesPlugin(app) {
     const runId = parseStrictPositiveInt(rawRunId);
     if (runId === null) return invalidRunIdResp(rawRunId);
     const body = await request.json().catch(() => ({}));
-    let targetWid = workspaceId;
-    if (request.authMode === 'api_key' && body?.workspace_id !== undefined && body?.workspace_id !== null && body?.workspace_id !== '') {
-      const wsCheck = parseOptionalPositiveIntField(body.workspace_id, 'workspace_id');
-      if (!wsCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: wsCheck.message }, 400, -1);
-      targetWid = wsCheck.value;
-    }
+    const wsRes = resolveBodyWorkspaceOverride(request, body?.workspace_id, workspaceId, { errorCode: 'CROSS_WORKSPACE_RESUME_FORBIDDEN', actionLabel: 'resume runs' });
+    if (!wsRes.ok) return wsRes.response;
+    const targetWid = wsRes.workspaceId;
     try {
       const resumeRes = await resumePartialNewbornRun(sql, runId, {
         workspaceId: targetWid,

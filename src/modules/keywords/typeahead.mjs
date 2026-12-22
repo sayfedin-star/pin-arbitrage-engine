@@ -12,6 +12,7 @@ import { getStandardPinterestHeaders, pinterestFetch } from '../../core/pinteres
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { markWireDecoded, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { typeaheadCache } from '../../lib/cache-registry.mjs';
+import { cancelResponseBody, readBoundedResponseJson } from '../../lib/bounded-response.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactKeyword, redactText } from '../../lib/ci-redaction.mjs';
 
@@ -63,7 +64,7 @@ export async function fetchKeywordTypeahead(term, options = {}) {
         return { success: false, term: cleanTerm, suggestions: [], accounts: [], error: `Pinterest Typeahead HTTP ${res.status}` };
       }
 
-      const data = await res.json();
+      const data = await readBoundedResponseJson(res, 2 * 1024 * 1024);
       const rawQueries = data?.resource_response?.data?.items || data?.resource_response?.data?.queries || [];
 
       const suggestionsSet = new Set();
@@ -113,9 +114,7 @@ export async function fetchKeywordTypeahead(term, options = {}) {
       console.warn(`[!] fetchKeywordTypeahead error for ${redactKeyword(cleanTerm)}:`, redactSecrets(redactText(err?.message || String(err), { keywords: [cleanTerm] })));
       return { success: false, term: cleanTerm, suggestions: [], accounts: [], error: safeErrMsg };
     } finally {
-      if (res?.body && !res.bodyUsed) {
-        await res.body.cancel().catch(() => {});
-      }
+      await cancelResponseBody(res);
     }
   };
 

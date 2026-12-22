@@ -25,6 +25,15 @@ import {
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 
 const NO_STORE_HEADER = 'private, no-store, no-cache, must-revalidate';
+const DEFAULT_PRUNE_COOLDOWN_MS = 30_000;
+const MAX_COOLDOWN_TRACKED_KEYS = 256;
+
+function resolvePruneCooldownMs(env) {
+  const raw = env?.PAE_RETENTION_PRUNE_COOLDOWN_MS ?? process.env.PAE_RETENTION_PRUNE_COOLDOWN_MS;
+  if (raw === undefined || raw === null || String(raw).trim() === '') return DEFAULT_PRUNE_COOLDOWN_MS;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.min(300_000, Math.trunc(parsed)) : DEFAULT_PRUNE_COOLDOWN_MS;
+}
 
 function parsePruneRequestBody(body) {
   if (!isPlainObj(body)) {
@@ -50,6 +59,18 @@ function parsePruneRequestBody(body) {
 }
 
 export function registerWorkspaceRetentionRoutes(app) {
+  let pruneInFlight = false;
+  const cooldownMapBySql = new WeakMap();
+  const getCooldownMap = (sqlRef) => {
+    const key = sqlRef.noRetry || sqlRef;
+    let map = cooldownMapBySql.get(key);
+    if (!map) {
+      map = new Map();
+      cooldownMapBySql.set(key, map);
+    }
+    return map;
+  };
+
   // GET /api/workspaces/storage — live host disk telemetry & PG top-5 tables
   app.get('/api/workspaces/storage', buildOkResponseSchema(WORKSPACE_STORAGE_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
@@ -65,7 +86,7 @@ export function registerWorkspaceRetentionRoutes(app) {
 
   // POST /api/workspaces/retention/prune — workspace-scoped dry-run preview or manual prune (`WS1 === WSN`)
   app.post('/api/workspaces/retention/prune', buildOkResponseSchema(WORKSPACE_RETENTION_PRUNE_200_SCHEMA), async (request, reply) => {
-    const { sql, workspaceId } = request.paeApi;
+    const { sql, workspaceId, env } = request.paeApi;
     reply.header('Cache-Control', NO_STORE_HEADER);
     const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
 
@@ -88,12 +109,56 @@ export function registerWorkspaceRetentionRoutes(app) {
       }, 503, -1);
     }
 
-    const result = await runTelemetryRetentionPruner(sql, {
-      workspaceId: numericWid,
-      dryRun: parsed.dryRun,
-      ...(parsed.retentionDays !== null ? { retentionDays: parsed.retentionDays } : {}),
-      timeBudgetMs: 20_000
-    });
+    if (pruneInFlight) {
+      return jsonResponse({
+        success: false,
+        error: 'PRUNE_IN_PROGRESS',
+        code: 'PRUNE_IN_PROGRESS',
+        message: 'A telemetry retention prune is already running. Retry once the active run completes.'
+      }, 409, -1, { 'Retry-After': '5' });
+    }
+
+    const cooldownMs = resolvePruneCooldownMs(env);
+    const cooldownKey = `${numericWid}:${parsed.dryRun ? 'dry' : 'live'}`;
+    const lastPruneCompletedAt = getCooldownMap(sql);
+    if (cooldownMs > 0) {
+      const lastDoneAt = lastPruneCompletedAt.get(cooldownKey);
+      if (lastDoneAt !== undefined) {
+        const elapsedMs = Date.now() - lastDoneAt;
+        if (elapsedMs < cooldownMs) {
+          const retryAfterSec = Math.max(1, Math.ceil((cooldownMs - elapsedMs) / 1000));
+          return jsonResponse({
+            success: false,
+            error: 'PRUNE_COOLDOWN_ACTIVE',
+            code: 'PRUNE_COOLDOWN_ACTIVE',
+            retry_after_seconds: retryAfterSec,
+            message: `Retention prune cooldown active for workspace ${numericWid}. Retry in ${retryAfterSec}s.`
+          }, 429, -1, { 'Retry-After': String(retryAfterSec) });
+        }
+        lastPruneCompletedAt.delete(cooldownKey);
+      }
+    }
+
+    pruneInFlight = true;
+    let result;
+    try {
+      result = await runTelemetryRetentionPruner(sql, {
+        workspaceId: numericWid,
+        dryRun: parsed.dryRun,
+        ...(parsed.retentionDays !== null ? { retentionDays: parsed.retentionDays } : {}),
+        timeBudgetMs: 20_000,
+        concurrency: 1
+      });
+      if (cooldownMs > 0) {
+        if (lastPruneCompletedAt.size >= MAX_COOLDOWN_TRACKED_KEYS) {
+          const oldestKey = lastPruneCompletedAt.keys().next().value;
+          if (oldestKey !== undefined) lastPruneCompletedAt.delete(oldestKey);
+        }
+        lastPruneCompletedAt.set(cooldownKey, Date.now());
+      }
+    } finally {
+      pruneInFlight = false;
+    }
 
     if (!result.dry_run && (Number(result.totals?.total || 0) > 0 || Number(result.totals?.nullified || 0) > 0)) {
       invalidateWorkspaceCaches(numericWid);

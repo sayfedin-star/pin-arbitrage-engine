@@ -60,6 +60,13 @@ export function normalizeCreatorCrawlMode(body = {}, { hasTargetBoards = false }
   return { ok: true, crawlMode: 'discovery', requestedMode: 'discovery' };
 }
 
+const MAX_TARGET_BOARDS = 50;
+const tooManyTargetBoardsError = () => ({
+  ok: false,
+  status: 400,
+  payload: { success: false, error: 'BAD_REQUEST', message: `At most ${MAX_TARGET_BOARDS} target boards may be supplied per request.` }
+});
+
 /**
  * Parses `board_ids`, `board_slugs`, `target_boards`, `boards`, and single-board aliases
  * into a deduplicated array serialized as a delimiter-safe JSON array string (`JSON.stringify`).
@@ -73,6 +80,7 @@ export function parseTargetBoardsInput(body = {}, searchParams = null) {
     const raw = body?.[field];
     if (raw === undefined || raw === null) continue;
     if (Array.isArray(raw)) {
+      if (raw.length > MAX_TARGET_BOARDS) return tooManyTargetBoardsError();
       for (const item of raw) {
         if (typeof item !== 'string' && typeof item !== 'number') {
           return {
@@ -82,7 +90,10 @@ export function parseTargetBoardsInput(body = {}, searchParams = null) {
           };
         }
         const trimmed = toSafePrimitiveString(item).trim();
-        if (trimmed) collected.push(trimmed);
+        if (trimmed) {
+          collected.push(trimmed);
+          if (collected.length > MAX_TARGET_BOARDS) return tooManyTargetBoardsError();
+        }
       }
       continue;
     }
@@ -93,6 +104,7 @@ export function parseTargetBoardsInput(body = {}, searchParams = null) {
         try {
           const parsed = JSON.parse(str);
           if (Array.isArray(parsed)) {
+            if (parsed.length > MAX_TARGET_BOARDS) return tooManyTargetBoardsError();
             for (const item of parsed) {
               if (typeof item !== 'string' && typeof item !== 'number') {
                 return {
@@ -102,7 +114,10 @@ export function parseTargetBoardsInput(body = {}, searchParams = null) {
                 };
               }
               const trimmed = toSafePrimitiveString(item).trim();
-              if (trimmed) collected.push(trimmed);
+              if (trimmed) {
+                collected.push(trimmed);
+                if (collected.length > MAX_TARGET_BOARDS) return tooManyTargetBoardsError();
+              }
             }
             continue;
           }
@@ -113,10 +128,14 @@ export function parseTargetBoardsInput(body = {}, searchParams = null) {
       if (field === 'target_boards' || field === 'boards') {
         for (const part of str.split(',')) {
           const trimmed = part.trim();
-          if (trimmed) collected.push(trimmed);
+          if (trimmed) {
+            collected.push(trimmed);
+            if (collected.length > MAX_TARGET_BOARDS) return tooManyTargetBoardsError();
+          }
         }
       } else {
         collected.push(str);
+        if (collected.length > MAX_TARGET_BOARDS) return tooManyTargetBoardsError();
       }
       continue;
     }
@@ -138,17 +157,24 @@ export function parseTargetBoardsInput(body = {}, searchParams = null) {
         };
       }
       const trimmed = toSafePrimitiveString(rawBody).trim();
-      if (trimmed) collected.push(trimmed);
+      if (trimmed) {
+        collected.push(trimmed);
+        if (collected.length > MAX_TARGET_BOARDS) return tooManyTargetBoardsError();
+      }
       continue;
     }
     const rawQuery = searchParams?.get(field);
     if (rawQuery) {
       const trimmed = String(rawQuery).trim();
-      if (trimmed) collected.push(trimmed);
+      if (trimmed) {
+        collected.push(trimmed);
+        if (collected.length > MAX_TARGET_BOARDS) return tooManyTargetBoardsError();
+      }
     }
   }
 
   const cleanTargets = Array.from(new Set(collected));
+  if (cleanTargets.length > MAX_TARGET_BOARDS) return tooManyTargetBoardsError();
   return {
     ok: true,
     targets: cleanTargets,

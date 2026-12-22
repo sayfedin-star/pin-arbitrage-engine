@@ -14,6 +14,9 @@ import { slugifyInterestTerm } from './interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from './normalizers.mjs';
 import { sanitizeHttpUrl } from './wire-sanitizer.mjs';
 
+export const MAX_TAXONOMY_BREADCRUMB_DEPTH = 16;
+
+const MAX_BREADCRUMB_DIET_ITEMS = 512;
 const IDEAS_URL_RE = /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})\/ideas\//i;
 const NUMERIC_ID_RE = /^[1-9]\d{0,29}$/;
 
@@ -87,13 +90,17 @@ function extractIdeaIdFromUrl(cleanedUrl) {
  * Packs `seo_breadcrumb_links` / `seo_breadcrumbs` / compact `breadcrumbs` into
  * minimal `[{ name, id }]` (preserving `url` ONLY when non-standard; raw-encoded `name`).
  */
-export function packCompactBreadcrumbs(rawLinks = [], rawBreadcrumbs = []) {
+export function packCompactBreadcrumbs(rawLinks = [], rawBreadcrumbs = [], { maxDepth = null } = {}) {
   const primary = parseRawArray(rawLinks);
   const source = primary.length > 0 ? primary : parseRawArray(rawBreadcrumbs);
+  const limit = (maxDepth !== null && Number.isFinite(Number(maxDepth)) && Number(maxDepth) > 0)
+    ? Math.min(MAX_BREADCRUMB_DIET_ITEMS, Math.trunc(Number(maxDepth)))
+    : MAX_BREADCRUMB_DIET_ITEMS;
   const out = [];
   const seen = new Set();
 
   for (const item of source) {
+    if (out.length >= limit) break;
     let rawName = '';
     let rawUrl = '';
     let rawId = '';
@@ -125,13 +132,17 @@ export function packCompactBreadcrumbs(rawLinks = [], rawBreadcrumbs = []) {
  * Unpacks compact or legacy breadcrumbs into `{ seo_breadcrumbs, seo_breadcrumb_links }`,
  * synthesizing canonical `https://www.pinterest.com/ideas/<slug>/<id>/` URLs deterministically.
  */
-export function unpackCompactBreadcrumbs(rawLinks = [], rawBreadcrumbs = [], { decode = false } = {}) {
+export function unpackCompactBreadcrumbs(rawLinks = [], rawBreadcrumbs = [], { decode = false, maxDepth = null } = {}) {
   const primary = parseRawArray(rawLinks);
   const source = primary.length > 0 ? primary : parseRawArray(rawBreadcrumbs);
+  const limit = (maxDepth !== null && Number.isFinite(Number(maxDepth)) && Number(maxDepth) > 0)
+    ? Math.min(MAX_BREADCRUMB_DIET_ITEMS, Math.trunc(Number(maxDepth)))
+    : MAX_BREADCRUMB_DIET_ITEMS;
   const links = [];
   const seen = new Set();
 
   for (const item of source) {
+    if (links.length >= limit) break;
     let rawName = '';
     let rawUrl = '';
     let rawId = '';

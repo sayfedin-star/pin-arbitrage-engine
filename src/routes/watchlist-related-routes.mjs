@@ -37,6 +37,7 @@ import {
 } from './route-helpers.mjs';
 
 const NO_STORE_HEADER = 'private, no-store, no-cache, must-revalidate';
+const MAX_EXPLICIT_PIN_IDS = 500;
 
 function buildDirectCandidateEdge(seedPinId, raw) {
   const candidatePinId = extractCanonicalNumericPinId(raw);
@@ -65,7 +66,15 @@ function parseExplicitPinIds(body) {
     ? rawList
     : (single !== undefined && single !== null && String(single).trim() !== '' ? [single] : null);
   if (raw === null) return { explicit: false, invalid: false, pinIds: [] };
-  const parsed = parseStrictPinIdList(raw, { max: Number.MAX_SAFE_INTEGER });
+  if (raw.length > MAX_EXPLICIT_PIN_IDS) {
+    return {
+      explicit: true,
+      invalid: true,
+      message: `At most ${MAX_EXPLICIT_PIN_IDS} pin_ids may be supplied per request.`,
+      pinIds: []
+    };
+  }
+  const parsed = parseStrictPinIdList(raw, { max: MAX_EXPLICIT_PIN_IDS });
   if (!parsed.ok) return { explicit: true, invalid: true, pinIds: [] };
   return { explicit: true, invalid: false, pinIds: parsed.pinIds.slice(0, 50) };
 }
@@ -127,7 +136,7 @@ export function registerWatchlistRelatedRoutes(app) {
     }
     const parsed = parseExplicitPinIds(body);
     if (parsed.invalid) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Provide valid numeric pin_id values (10-30 digits).' }, 400, -1);
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: parsed.message || 'Provide valid numeric pin_id values (10-30 digits).' }, 400, -1);
     }
 
     try {

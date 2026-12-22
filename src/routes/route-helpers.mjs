@@ -7,7 +7,6 @@
 
 import { isBrowserSessionRequest } from '../http/auth-gate.mjs';
 import {
-  clampLimit,
   isValidPinId,
   jsonResponse,
   redactSecrets,
@@ -66,14 +65,76 @@ export function isBypassCacheQuery(searchParams, { includeTimestamp = false } = 
   );
 }
 
-export function parsePaginationParams(searchParams, { defaultLimit = 50, maxLimit = 500 } = {}) {
-  const limit = clampLimit(searchParams?.get?.('limit'), defaultLimit, maxLimit);
+const MAX_PAGINATION_PAGE = 1_000;
+const MAX_PAGINATION_OFFSET = 50_000;
+const compareAscii = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
+
+function parseBoundedPaginationInt(raw, { min, max, fallback }) {
+  if (raw === null || raw === undefined) return fallback;
+  const s = String(raw).trim();
+  if (!s) return fallback;
+  const num = Number(s);
+  if (!Number.isFinite(num)) return fallback;
+  const trunc = Math.trunc(num);
+  if (!Number.isSafeInteger(trunc)) return trunc > 0 ? max : fallback;
+  if (trunc < min) return fallback;
+  return Math.min(max, trunc);
+}
+
+/**
+ * Resolves an optional body `workspace_id` override.
+ * - Pure machine API-key callers (`authMode === 'api_key'` and `!isBrowserSessionRequest(request)`) may override.
+ * - Browser sessions (including Wake-Shield cookie sessions where `authMode === 'api_key'` and `isBrowserSessionRequest(request)`)
+ *   are rejected with HTTP 403 whenever `body.workspace_id` differs from `activeWorkspaceId`.
+ */
+export function resolveBodyWorkspaceOverride(request, rawWorkspaceId, activeWorkspaceId, {
+  errorCode = 'FORBIDDEN',
+  actionLabel = 'perform this action'
+} = {}) {
+  const wsCheck = parseOptionalPositiveIntField(rawWorkspaceId, 'workspace_id');
+  if (!wsCheck.ok) {
+    return { ok: false, response: jsonResponse({ success: false, error: 'BAD_REQUEST', message: wsCheck.message }, 400, -1) };
+  }
+  if (!wsCheck.explicit || wsCheck.value === null) {
+    return { ok: true, workspaceId: activeWorkspaceId };
+  }
+  if (isBrowserSessionRequest(request)) {
+    if (wsCheck.value !== activeWorkspaceId) {
+      return {
+        ok: false,
+        response: jsonResponse({
+          success: false,
+          error: errorCode,
+          message: `Browser session callers may only ${actionLabel} for their active workspace.`
+        }, 403, -1)
+      };
+    }
+    return { ok: true, workspaceId: activeWorkspaceId };
+  }
+  return { ok: true, workspaceId: request.authMode === 'api_key' ? wsCheck.value : activeWorkspaceId };
+}
+
+export function parsePaginationParams(searchParams, { defaultLimit = 50, maxLimit = 500, limitParamNames = null } = {}) {
+  const safeMax = Number.isSafeInteger(maxLimit) && maxLimit >= 1 ? maxLimit : 500;
+  const safeDefault = Number.isSafeInteger(defaultLimit) && defaultLimit >= 1 ? Math.min(safeMax, defaultLimit) : Math.min(safeMax, 50);
+  let rawLimit = null;
+  if (Array.isArray(limitParamNames) && limitParamNames.length > 0) {
+    for (const name of limitParamNames) {
+      const v = searchParams?.get?.(name);
+      if (v !== null && v !== undefined && String(v).trim() !== '') { rawLimit = v; break; }
+    }
+  } else {
+    rawLimit = searchParams?.get?.('limit');
+  }
+  const limit = parseBoundedPaginationInt(rawLimit, { min: 1, max: safeMax, fallback: safeDefault });
+  const page = parseBoundedPaginationInt(searchParams?.get?.('page'), { min: 1, max: MAX_PAGINATION_PAGE, fallback: 1 });
   const hasOffset = Boolean(searchParams?.has?.('offset'));
-  const rawPage = parseInt(searchParams?.get?.('page'), 10);
-  const page = Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : 1;
-  const offset = hasOffset
-    ? Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0)
-    : (page > 1 ? (page - 1) * limit : 0);
+  const parsedOffset = hasOffset
+    ? parseBoundedPaginationInt(searchParams.get('offset'), { min: 0, max: MAX_PAGINATION_OFFSET, fallback: 0 })
+    : null;
+  const offset = parsedOffset !== null
+    ? parsedOffset
+    : Math.min(MAX_PAGINATION_OFFSET, page > 1 ? (page - 1) * limit : 0);
   return { limit, offset, page };
 }
 
@@ -217,17 +278,25 @@ export async function resolveOptionalScopedId(raw, fieldName, assertFn, sql, wor
 }
 
 export function parseStrictPinIdList(rawList, { max = 250, min = 1 } = {}) {
-  if (!Array.isArray(rawList) || rawList.length < min || rawList.length > max) {
-    return { ok: false, pinIds: [] };
+  const hasFiniteMax = Number.isFinite(max);
+  const exceededMax = Array.isArray(rawList) && hasFiniteMax && rawList.length > max;
+  if (!Array.isArray(rawList) || rawList.length < min || exceededMax) {
+    return { ok: false, pinIds: [], ...(exceededMax ? { exceededMax: true } : {}) };
   }
+  const seen = new Set();
   for (const id of rawList) {
-    if ((typeof id !== 'string' && typeof id !== 'number') || !isValidPinId(String(id).trim())) {
+    if (typeof id !== 'string' && typeof id !== 'number') {
       return { ok: false, pinIds: [] };
     }
+    const trimmed = String(id).trim();
+    if (!isValidPinId(trimmed)) {
+      return { ok: false, pinIds: [] };
+    }
+    seen.add(trimmed);
   }
   return {
     ok: true,
-    pinIds: Array.from(new Set(rawList.map((id) => String(id).trim()))).sort((a, b) => a.localeCompare(b))
+    pinIds: Array.from(seen).sort(compareAscii)
   };
 }
 

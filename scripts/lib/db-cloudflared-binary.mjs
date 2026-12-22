@@ -9,6 +9,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cancelResponseBody } from '../../src/lib/bounded-response.mjs';
 
 const CLOUDFLARED_PINNED_RELEASE = Object.freeze({
   version: '2026.3.0',
@@ -107,7 +108,10 @@ export async function ensureCloudflaredBinary({
   const init = { redirect: 'follow' };
   if (typeof AbortSignal?.timeout === 'function' && timeoutMs > 0) init.signal = AbortSignal.timeout(timeoutMs);
   const res = await fetchImpl(resolvedUrl, init);
-  if (!res || !res.ok) throw new Error(`Failed to download cloudflared binary (HTTP ${res?.status || 0}).`);
+  if (!res || !res.ok) {
+    await cancelResponseBody(res);
+    throw new Error(`Failed to download cloudflared binary (HTTP ${res?.status || 0}).`);
+  }
 
   const bytes = Buffer.from(await res.arrayBuffer());
   fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });

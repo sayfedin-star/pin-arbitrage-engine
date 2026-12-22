@@ -376,12 +376,18 @@ export async function reapStaleNewbornRuns(sql, {
   return { reapedCount: reapedIds.length, reapedIds };
 }
 
-function canonicalizeJsonValue(val) {
+const MAX_CANONICAL_JSON_DEPTH = 16;
+
+function canonicalizeJsonValue(val, depth = 0, seen = new WeakSet()) {
   if (val === null || val === undefined || typeof val !== 'object') return val;
-  if (Array.isArray(val)) return val.map(canonicalizeJsonValue);
-  const sorted = {};
-  for (const key of Object.keys(val).sort()) sorted[key] = canonicalizeJsonValue(val[key]);
-  return sorted;
+  if (depth >= MAX_CANONICAL_JSON_DEPTH || seen.has(val)) return Array.isArray(val) ? [] : {};
+  seen.add(val);
+  try {
+    if (Array.isArray(val)) return val.map((item) => canonicalizeJsonValue(item, depth + 1, seen));
+    const sorted = {};
+    for (const key of Object.keys(val).sort()) sorted[key] = canonicalizeJsonValue(val[key], depth + 1, seen);
+    return sorted;
+  } finally { seen.delete(val); }
 }
 
 export function buildNewbornDedupeKey(runType, {

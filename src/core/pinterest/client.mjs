@@ -7,6 +7,7 @@
  */
 
 import { redactSecrets } from '../../http/security-and-response.mjs';
+import { cancelResponseBody, readBoundedResponseJson, readBoundedResponseText } from '../../lib/bounded-response.mjs';
 import { globalPinterestAimdController } from './aimd-controller.mjs';
 import {
   CircuitBreakerOpenError, globalPinterestCircuitBreaker, globalPinterestAuthCircuitBreaker,
@@ -273,8 +274,12 @@ export async function pinterestRequestJson(url, options = {}) {
   const baseHeaders = buildRequestJsonHeaders({ explicitHeaders, isDocumentHtml, rule, sourceUrl, handler, referer, extraHeaders });
   const netOpts = { method, ...(body !== undefined ? { body } : {}), timeoutMs, signal, circuitBreaker, skipCircuitBreaker, aimdController, dispatcher, fetchImpl };
   const fail = (status, resZone, usedAuthCookie, extra = {}) => ({ ok: false, status, zone: resZone, usedAuthCookie, retryAfter: null, breakerRecorded: true, data: null, error: `HTTP_${status}`, ...extra });
-  const okResp = async (res, resZone, usedAuthCookie, extra = {}) => ({ ok: true, status: res.status, zone: resZone, usedAuthCookie, retryAfter: extractRetryAfterHeader(res), breakerRecorded: true, data: isDocumentHtml ? await res.text() : await res.json(), ...extra });
-  const drain = async (res) => { if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {}); };
+  const okResp = async (res, resZone, usedAuthCookie, extra = {}) => ({
+    ok: true, status: res.status, zone: resZone, usedAuthCookie, retryAfter: extractRetryAfterHeader(res), breakerRecorded: true,
+    data: isDocumentHtml ? await readBoundedResponseText(res, 5 * 1024 * 1024) : await readBoundedResponseJson(res, 4 * 1024 * 1024),
+    ...extra
+  });
+  const drain = (res) => cancelResponseBody(res);
 
   const execGuest = async (extra = {}, guestNetOverrides = null) => {
     const autoGuestBreaker = netOpts.circuitBreaker === globalPinterestAuthCircuitBreaker ? { circuitBreaker: undefined } : null;

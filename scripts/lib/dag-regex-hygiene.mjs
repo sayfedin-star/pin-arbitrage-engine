@@ -3,8 +3,8 @@
  *
  * Static AST ReDoS Hygiene Gate (`<= 418 NL`, 0 third-party deps):
  * Inspects RegExp literals and statically resolvable `new RegExp(...)` / `RegExp(...)`
- * calls across runtime `.mjs` and public shell `.js` ASTs for four catastrophic
- * backtracking classes (R1..R4).
+ * calls across runtime `.mjs` and public shell `.js` ASTs for five catastrophic / quadratic
+ * backtracking classes (R1..R5).
  */
 
 import path from 'node:path';
@@ -90,7 +90,38 @@ function hasFailureTrigger(node) {
   return false;
 }
 
-function analyzeRegexAst(root) {
+function isUniversalWildcardCs(cs) {
+  return Boolean(
+    cs &&
+    cs.w0 === -1 && cs.w1 === -1 && cs.w2 === -1 && cs.w3 === -1 &&
+    cs.nonAsciiSpace === true && cs.nonAsciiOther === true
+  );
+}
+
+function isUniversalWildcardUnit(node) {
+  if (!node) return false;
+  if (node.type === 'Atom') return isUniversalWildcardCs(node.cs);
+  if (node.type === 'Group') return isUniversalWildcardUnit(node.body);
+  if (node.type === 'Alt') return node.branches.some(isUniversalWildcardUnit);
+  return false;
+}
+
+function hasConsumingClosingDelimiter(node) {
+  if (!node || node.type === 'Anchor' || node.type === 'Lookaround') return false;
+  if (node.type === 'Atom' || node.type === 'Backref') return true;
+  if (node.type === 'Group') return hasConsumingClosingDelimiter(node.body);
+  if (node.type === 'Quant') return node.min >= 1 && hasConsumingClosingDelimiter(node.node);
+  if (node.type === 'Seq') return node.items.some(hasConsumingClosingDelimiter);
+  if (node.type === 'Alt') return node.branches.every(hasConsumingClosingDelimiter);
+  return false;
+}
+
+function isRootStartAnchored(root, pattern, flags) {
+  if (!pattern || flags.includes('m') || !pattern.startsWith('^')) return false;
+  return root?.type === 'Seq' && root.items[0]?.type === 'Anchor';
+}
+
+function analyzeRegexAst(root, { pattern = '', flags = '', checkR5 = true } = {}) {
   const findings = new Set();
 
   const checkLoopBody = (node, afterItems, loopStartCs) => {
@@ -211,13 +242,40 @@ function analyzeRegexAst(root) {
     if (node.type === 'Alt') for (const b of node.branches) walk(b, hasOuterFail);
   };
 
+  const checkUnanchoredDotAll = (node, hasTrailingDelimiter) => {
+    if (!node || node.type === 'Anchor' || node.type === 'Lookaround' || node.type === 'Atom' || node.type === 'Backref') return;
+    if (node.type === 'Quant') {
+      if (
+        node.max === Infinity &&
+        hasTrailingDelimiter &&
+        isUniversalWildcardUnit(node.node)
+      ) {
+        findings.add('R5:unanchored-dotall-wildcard');
+      }
+      checkUnanchoredDotAll(node.node, hasTrailingDelimiter);
+      return;
+    }
+    if (node.type === 'Seq') {
+      for (let i = 0; i < node.items.length; i++) {
+        const tailDelim = hasTrailingDelimiter || node.items.slice(i + 1).some(hasConsumingClosingDelimiter);
+        checkUnanchoredDotAll(node.items[i], tailDelim);
+      }
+      return;
+    }
+    if (node.type === 'Group') { checkUnanchoredDotAll(node.body, hasTrailingDelimiter); return; }
+    if (node.type === 'Alt') for (const b of node.branches) checkUnanchoredDotAll(b, hasTrailingDelimiter);
+  };
+
   walk(root, false);
+  if (checkR5 && !isRootStartAnchored(root, pattern, flags)) {
+    checkUnanchoredDotAll(root, false);
+  }
   return [...findings].sort();
 }
 
 export function inspectRegexPatternForTest(pattern, flags = '') {
   if (typeof pattern !== 'string' || !pattern) return [];
-  return analyzeRegexAst(parseRegexPattern(pattern, flags));
+  return analyzeRegexAst(parseRegexPattern(pattern, flags), { pattern, flags, checkR5: true });
 }
 
 function resolveStaticString(node, consts, arrays = null, depth = 0) {
@@ -266,7 +324,7 @@ function lineFromOffset(code, offset) {
   return line;
 }
 
-export function inspectRuntimeRegexHygieneForTest(ast, relPath = '<memory>', code = '') {
+export function inspectRuntimeRegexHygieneForTest(ast, relPath = '<memory>', code = '', { checkR5 = true } = {}) {
   if (!ast || typeof ast !== 'object') return [];
   const consts = new Map();
   const arrays = new Map();
@@ -299,7 +357,7 @@ export function inspectRuntimeRegexHygieneForTest(ast, relPath = '<memory>', cod
   collectConsts(ast);
 
   const checkOne = (pattern, flags, node, sourceKind) => {
-    const rules = analyzeRegexAst(parseRegexPattern(pattern, flags));
+    const rules = analyzeRegexAst(parseRegexPattern(pattern, flags), { pattern, flags, checkR5 });
     if (rules.length > 0) {
       const line = node.loc?.start?.line || lineFromOffset(code, node.start);
       const preview = pattern.length > 72 ? `${pattern.slice(0, 69)}...` : pattern;
@@ -333,7 +391,10 @@ export function inspectRepoRegexHygiene(absRoot, files, parsedByFile) {
     const parsed = parsedByFile.get(filePath);
     if (!parsed?.ast) continue;
     const rel = path.relative(absRoot, filePath).replace(/\\/g, '/');
-    violations.push(...inspectRuntimeRegexHygieneForTest(parsed.ast, rel, parsed.code || ''));
+    const isStaticRepoScript = rel.startsWith('scripts/');
+    violations.push(...inspectRuntimeRegexHygieneForTest(parsed.ast, rel, parsed.code || '', {
+      checkR5: !isStaticRepoScript
+    }));
   }
   return violations;
 }

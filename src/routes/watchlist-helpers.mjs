@@ -26,8 +26,10 @@ import { bulkUpdateWatchlistItems } from '../modules/workspaces/watchlist-servic
 import { parseBulkWatchlistIds, normalizeBulkUpdatePayload, ensureWatchlistCompetitorProfileRow } from '../modules/workspaces/watchlist-bulk.mjs';
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
 import { resolveEffectiveWorkspaceId } from './route-helpers.mjs';
+import { createDisconnectAbortController } from './route-bounds-helpers.mjs';
 
 const INITIAL_GLOBAL_FETCH = globalThis.fetch;
+const MAX_INLINE_METRICS_SYNC = 10;
 
 export const watchlistListCache = registerWorkspaceCache(
   'watchlistListCache',
@@ -85,8 +87,37 @@ export async function dispatchCreatorFullSweepWorkflow(sql, env, workspaceId, us
   });
 }
 
+function isItemEligibleForFullSweepFleet(item) {
+  return Boolean(
+    item
+    && String(item.entity_type || '').toLowerCase() === 'creator'
+    && item.sweep_mode === 'full_sweep'
+    && !item.is_paused
+    && item.should_dispatch_full_sweep !== false
+  );
+}
+
+async function dispatchCreatorsFullSweepBatch(sql, env, workspaceId, usernames, { signal = null } = {}) {
+  const uniqueUsers = [...new Set(
+    (Array.isArray(usernames) ? usernames : [])
+      .map((u) => String(u || '').trim())
+      .filter(Boolean)
+  )];
+  if (uniqueUsers.length === 0) return { ok: false, skipped: true };
+  if (!resolveGitHubAuth(env, { allowPat: true })?.token) return { ok: false, error: 'GITHUB_TOKEN_MISSING' };
+  for (const username of uniqueUsers) {
+    if (signal?.aborted) return { ok: false, aborted: true };
+    await ensureWatchlistCompetitorProfileRow(sql, username, { clearPulseOnly: true });
+  }
+  if (signal?.aborted) return { ok: false, aborted: true };
+  return dispatchGitHubWorkflow(env, {
+    workflowFile: 'crawler-pipeline.yml', allowPat: true,
+    inputs: { target_account: uniqueUsers.join(','), crawl_mode: 'sharded_boards', workspace_id: String(workspaceId) }
+  });
+}
+
 export async function maybeDispatchCreatorFullSweepFleet(sql, env, workspaceId, item) {
-  if (!item || String(item.entity_type || '').toLowerCase() !== 'creator' || item.sweep_mode !== 'full_sweep' || item.is_paused || item.should_dispatch_full_sweep === false) return false;
+  if (!isItemEligibleForFullSweepFleet(item)) return false;
   if (!resolveGitHubAuth(env, { allowPat: true })?.token) return false;
   const dRes = await dispatchCreatorFullSweepWorkflow(sql, env, workspaceId, item.entity_key).catch(() => ({ ok: false }));
   return Boolean(dRes?.ok);
@@ -146,7 +177,7 @@ export async function runGateBeforeInsertCreatorPulse(sql, env, reply, workspace
   return { ok: true, profile: synced || liveRes, pulsed: true };
 }
 
-export async function runInlineZeroCookieMetricsSync(sql, workspaceId, username) {
+export async function runInlineZeroCookieMetricsSync(sql, workspaceId, username, { signal = null } = {}) {
   const profileId = await ensureWatchlistCompetitorProfileRow(sql, username);
   let capturedProfile = null;
   const pulse = await quickPulseCreator(sql, profileId, '', {
@@ -154,7 +185,7 @@ export async function runInlineZeroCookieMetricsSync(sql, workspaceId, username)
     syncCompetitorProfileFn: async (s, u, _c, opts) => {
       const synced = await syncCompetitorProfile(s, u, '', {
         ...opts, forceRefresh: true, skipBoardsMetadata: true,
-        fetchUserResource: (handle) => fetchUserResource(handle, '', { timeoutMs: 6500 })
+        fetchUserResource: (handle) => fetchUserResource(handle, '', { timeoutMs: 6500, ...(signal ? { signal } : {}) })
       });
       capturedProfile = synced || null;
       return synced;
@@ -172,61 +203,119 @@ export async function runInlineZeroCookieMetricsSync(sql, workspaceId, username)
   };
 }
 
-export async function handleBulkWatchlistPost(sql, env, ctx, reply, workspaceId, body) {
+export async function handleBulkWatchlistPost(sql, env, ctx, reply, workspaceId, body, request = null) {
   const rawIds = Array.isArray(body?.ids) ? body.ids : body?.item_ids;
   const parsed = normalizeBulkUpdatePayload(body);
+  const { controller, cleanup } = createDisconnectAbortController(request, reply);
 
-  if (parsed.bulkAction === 'sync') {
-    const cleanIds = parseBulkWatchlistIds(rawIds);
-    const targetRows = await sql`
-      SELECT id, entity_type, entity_key, sweep_mode, is_paused FROM workspace_watchlist
-      WHERE workspace_id = ${workspaceId} AND id = ANY(${cleanIds}::bigint[]) AND entity_type = 'creator'
-      ORDER BY id ASC;
-    `;
-    const list = Array.isArray(targetRows) ? targetRows : [];
-    const metricsRows = list.filter((r) => String(r.sweep_mode || '').toLowerCase() !== 'full_sweep');
-    const fullRows = list.filter((r) => String(r.sweep_mode || '').toLowerCase() === 'full_sweep');
-    if (metricsRows.length > 0) {
-      const cb = await checkPinterestCircuitBreaker(env, 'www');
-      if (cb?.active) return sendBreaker429(reply, cb);
-    }
+  try {
+    if (parsed.bulkAction === 'sync') {
+      const cleanIds = parseBulkWatchlistIds(rawIds);
+      const targetRows = await sql`
+        SELECT id, entity_type, entity_key, sweep_mode, is_paused FROM workspace_watchlist
+        WHERE workspace_id = ${workspaceId} AND id = ANY(${cleanIds}::bigint[]) AND entity_type = 'creator'
+        ORDER BY id ASC;
+      `;
+      const list = Array.isArray(targetRows) ? targetRows : [];
+      const metricsRows = list.filter((r) => String(r.sweep_mode || '').toLowerCase() !== 'full_sweep');
+      const fullRows = list.filter((r) => String(r.sweep_mode || '').toLowerCase() === 'full_sweep');
+      const inlineMetricsRows = metricsRows.slice(0, MAX_INLINE_METRICS_SYNC);
+      const deferredMetricsRows = metricsRows.slice(MAX_INLINE_METRICS_SYNC);
 
-    const results = [];
-    let breakerTripped = false;
-    for (const r of metricsRows) {
-      if (breakerTripped) {
-        results.push({ id: Number(r.id), username: r.entity_key, crawl_mode: 'metrics_only', ok: false, error: 'CIRCUIT_BREAKER_OPEN' });
-        continue;
+      if (inlineMetricsRows.length > 0) {
+        const cb = await checkPinterestCircuitBreaker(env, 'www');
+        if (cb?.active) return sendBreaker429(reply, cb);
       }
-      try {
-        const res = await runInlineZeroCookieMetricsSync(sql, workspaceId, String(r.entity_key));
-        results.push({ id: Number(r.id), username: r.entity_key, crawl_mode: 'metrics_only', ok: true, is_paused: Boolean(r.is_paused), ...res });
-      } catch (err) {
-        const msg = redactSecrets(err?.message || String(err));
-        if (err?.status === 429 || err?.statusCode === 429 || msg.includes('429')) {
-          breakerTripped = true;
-          await tripPinterestCircuitBreaker(env, `Rate limit in bulk watchlist sync: ${msg}`, 900, 'www').catch(() => {});
+
+      const results = [];
+      let breakerTripped = false;
+      for (const r of inlineMetricsRows) {
+        if (controller.signal.aborted) {
+          results.push({ id: Number(r.id), username: r.entity_key, crawl_mode: 'metrics_only', ok: false, aborted: true, error: 'CLIENT_DISCONNECTED' });
+          continue;
         }
-        results.push({ id: Number(r.id), username: r.entity_key, crawl_mode: 'metrics_only', ok: false, error: msg });
+        if (breakerTripped) {
+          results.push({ id: Number(r.id), username: r.entity_key, crawl_mode: 'metrics_only', ok: false, error: 'CIRCUIT_BREAKER_OPEN' });
+          continue;
+        }
+        try {
+          const res = await runInlineZeroCookieMetricsSync(sql, workspaceId, String(r.entity_key), { signal: controller.signal });
+          results.push({ id: Number(r.id), username: r.entity_key, crawl_mode: 'metrics_only', ok: true, is_paused: Boolean(r.is_paused), ...res });
+        } catch (err) {
+          if (controller.signal.aborted || err?.name === 'AbortError') {
+            results.push({ id: Number(r.id), username: r.entity_key, crawl_mode: 'metrics_only', ok: false, aborted: true, error: 'CLIENT_DISCONNECTED' });
+            continue;
+          }
+          const msg = redactSecrets(err?.message || String(err));
+          if (err?.status === 429 || err?.statusCode === 429 || msg.includes('429')) {
+            breakerTripped = true;
+            await tripPinterestCircuitBreaker(env, `Rate limit in bulk watchlist sync: ${msg}`, 900, 'www').catch(() => {});
+          }
+          results.push({ id: Number(r.id), username: r.entity_key, crawl_mode: 'metrics_only', ok: false, error: msg });
+        }
       }
+      for (const r of deferredMetricsRows) {
+        results.push({
+          id: Number(r.id), username: r.entity_key, crawl_mode: 'metrics_only',
+          ok: false, deferred: true, error: 'INLINE_SYNC_CAP_EXCEEDED'
+        });
+      }
+
+      let dispatchedCount = 0;
+      if (fullRows.length > 0) {
+        const hasGh = Boolean(resolveGitHubAuth(env, { allowPat: true })?.token);
+        if (!hasGh) {
+          for (const r of fullRows) {
+            results.push({ id: Number(r.id), username: r.entity_key, crawl_mode: 'full_sweep', ok: false, error: 'GITHUB_TOKEN_MISSING' });
+          }
+        } else if (controller.signal.aborted) {
+          for (const r of fullRows) {
+            results.push({ id: Number(r.id), username: r.entity_key, crawl_mode: 'full_sweep', ok: false, dispatched: false, aborted: true, error: 'CLIENT_DISCONNECTED' });
+          }
+        } else {
+          const dRes = await dispatchCreatorsFullSweepBatch(
+            sql, env, workspaceId, fullRows.map((r) => String(r.entity_key)), { signal: controller.signal }
+          ).catch(() => ({ ok: false }));
+          const ok = Boolean(dRes?.ok);
+          if (ok) dispatchedCount = fullRows.length;
+          for (const r of fullRows) {
+            results.push({
+              id: Number(r.id), username: r.entity_key, crawl_mode: 'full_sweep',
+              ok, dispatched: ok, is_paused: Boolean(r.is_paused),
+              ...(dRes?.aborted ? { aborted: true, error: 'CLIENT_DISCONNECTED' } : {})
+            });
+          }
+        }
+      }
+      await bustAllWorkspaceStudioCaches(workspaceId);
+      schedulePostCrawlFanout({ sql, env, ctx, workspaceId, source: 'watchlist_bulk_sync', scopes: ['watchlist', 'creators', 'domains'] });
+      return jsonResponse({
+        success: true, bulk: true, action: 'sync',
+        synced_count: results.filter((x) => x.crawl_mode === 'metrics_only' && x.ok).length,
+        dispatched_count: dispatchedCount,
+        ...(deferredMetricsRows.length > 0 ? { deferred_count: deferredMetricsRows.length, inline_sync_limit: MAX_INLINE_METRICS_SYNC } : {}),
+        ...(controller.signal.aborted ? { aborted: true } : {}),
+        results
+      }, 200, -1);
     }
-    let dispatchedCount = 0;
-    const hasGh = Boolean(resolveGitHubAuth(env, { allowPat: true })?.token);
-    for (const r of fullRows) {
-      if (!hasGh) { results.push({ id: Number(r.id), username: r.entity_key, crawl_mode: 'full_sweep', ok: false, error: 'GITHUB_TOKEN_MISSING' }); continue; }
-      const dRes = await dispatchCreatorFullSweepWorkflow(sql, env, workspaceId, String(r.entity_key)).catch(() => ({ ok: false }));
-      if (dRes?.ok) dispatchedCount++;
-      results.push({ id: Number(r.id), username: r.entity_key, crawl_mode: 'full_sweep', ok: Boolean(dRes?.ok), dispatched: Boolean(dRes?.ok), is_paused: Boolean(r.is_paused) });
+
+    const bulkRes = await bulkUpdateWatchlistItems(sql, { workspaceId, ids: rawIds, ...parsed });
+    const eligibleFullItems = bulkRes.items.filter(isItemEligibleForFullSweepFleet);
+    let fleetDispatchedCount = 0;
+    if (eligibleFullItems.length > 0 && !controller.signal.aborted) {
+      const dRes = await dispatchCreatorsFullSweepBatch(
+        sql, env, workspaceId, eligibleFullItems.map((item) => String(item.entity_key)), { signal: controller.signal }
+      ).catch(() => ({ ok: false }));
+      if (dRes?.ok) fleetDispatchedCount = eligibleFullItems.length;
     }
     await bustAllWorkspaceStudioCaches(workspaceId);
-    schedulePostCrawlFanout({ sql, env, ctx, workspaceId, source: 'watchlist_bulk_sync', scopes: ['watchlist', 'creators', 'domains'] });
-    return jsonResponse({ success: true, bulk: true, action: 'sync', synced_count: results.filter((x) => x.crawl_mode === 'metrics_only' && x.ok).length, dispatched_count: dispatchedCount, results }, 200, -1);
+    schedulePostCrawlFanout({ sql, env, ctx, workspaceId, source: 'watchlist_bulk_update', scopes: ['watchlist', 'creators', 'domains', 'pins'] });
+    return jsonResponse({
+      success: true, bulk: true, action: parsed.bulkAction || 'update',
+      updated_count: bulkRes.updated_count, fleet_dispatched: fleetDispatchedCount > 0,
+      fleet_dispatched_count: fleetDispatchedCount, items: bulkRes.items
+    }, 200, -1);
+  } finally {
+    cleanup();
   }
-
-  const bulkRes = await bulkUpdateWatchlistItems(sql, { workspaceId, ids: rawIds, ...parsed });
-  let fleetDispatchedCount = 0;
-  for (const item of bulkRes.items) if (await maybeDispatchCreatorFullSweepFleet(sql, env, workspaceId, item)) fleetDispatchedCount++;
-  await bustAllWorkspaceStudioCaches(workspaceId);
-  schedulePostCrawlFanout({ sql, env, ctx, workspaceId, source: 'watchlist_bulk_update', scopes: ['watchlist', 'creators', 'domains', 'pins'] });
-  return jsonResponse({ success: true, bulk: true, action: parsed.bulkAction || 'update', updated_count: bulkRes.updated_count, fleet_dispatched: fleetDispatchedCount > 0, fleet_dispatched_count: fleetDispatchedCount, items: bulkRes.items }, 200, -1);
 }

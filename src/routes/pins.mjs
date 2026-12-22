@@ -200,6 +200,12 @@ export async function pinsRoutesPlugin(app) {
           resolved_url: safeResolvedUrl || `https://www.pinterest.com/pin/${res.pin_id}/`
         }, 200, 2592000);
       }
+      if (res?.error === 'invalid_shortlink') {
+        return apiError('BAD_REQUEST', 'Invalid Pinterest shortlink or slug', 400, {
+          pin_id: null,
+          resolved_url: ''
+        });
+      }
       return apiError(res?.error || 'SHORTLINK_RESOLUTION_FAILED', 'Unable to resolve Pinterest shortlink', 404, {
         pin_id: null,
         resolved_url: safeResolvedUrl || ''

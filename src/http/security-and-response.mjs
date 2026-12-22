@@ -180,7 +180,11 @@ export function safeWaitUntil(promiseOrCtx, explicitPromiseOrCtx = null, taskNam
       // Request context may have already closed
     }
   } else if (defaultBackgroundQueue && typeof defaultBackgroundQueue.add === 'function') {
-    defaultBackgroundQueue.add(isLazyThunk ? runLoggedThunk : () => effectiveTask).catch(() => {});
+    defaultBackgroundQueue.add(isLazyThunk ? runLoggedThunk : () => effectiveTask).catch((err) => {
+      if (err?.code === 'QUEUE_SATURATED' || err?.code === 'QUEUE_OVERFLOW' || err?.name === 'QueueOverflowError') {
+        console.warn(`[safeWaitUntil] Background queue overflow dropping task "${taskName}":`, redactSecrets(err?.message || String(err)));
+      }
+    });
   } else if (isLazyThunk) {
     runLoggedThunk();
   }

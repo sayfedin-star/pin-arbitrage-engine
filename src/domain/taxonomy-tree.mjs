@@ -11,11 +11,12 @@ import {
   isValidPinterestInterestId
 } from './interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from './normalizers.mjs';
-import { unpackCompactBreadcrumbs } from './taxonomy-diet.mjs';
+import { MAX_TAXONOMY_BREADCRUMB_DEPTH, unpackCompactBreadcrumbs } from './taxonomy-diet.mjs';
 import { sanitizeHttpUrl } from './wire-sanitizer.mjs';
 
 export const STANDALONE_TREE_KEY = '__standalone__';
 
+const MAX_FINALIZE_DEPTH = 24;
 const IDEAS_URL_RE = /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})\/ideas\//i;
 const round1 = (n) => Math.round(n * 10) / 10;
 
@@ -32,14 +33,16 @@ function buildIdeaUrl(rawUrl, fallbackName, fallbackId) {
     : `https://www.pinterest.com/ideas/${segSlug}/`;
 }
 
-export function normalizeTaxonomyBreadcrumbLinks(rawLinks = [], rawBreadcrumbs = []) {
-  return unpackCompactBreadcrumbs(rawLinks, rawBreadcrumbs, { decode: true }).seo_breadcrumb_links;
+export function normalizeTaxonomyBreadcrumbLinks(rawLinks = [], rawBreadcrumbs = [], { maxDepth = null } = {}) {
+  return unpackCompactBreadcrumbs(rawLinks, rawBreadcrumbs, { decode: true, maxDepth }).seo_breadcrumb_links;
 }
 
 export function classifyInterestHierarchy({
   slug = '', label = '', interestId = null, canonicalUrl = null, mapped = false, links = []
 } = {}) {
-  const cleanLinks = Array.isArray(links) ? links.filter((l) => l && typeof l.name === 'string' && l.name.trim()) : [];
+  const cleanLinks = Array.isArray(links)
+    ? links.filter((l) => l && typeof l.name === 'string' && l.name.trim()).slice(0, MAX_TAXONOMY_BREADCRUMB_DEPTH)
+    : [];
   const termSlug = slugifyInterestTerm(slug || label);
   const hasSelfLeaf = cleanLinks.length > 0 && termSlug !== '' && slugifyInterestTerm(cleanLinks[cleanLinks.length - 1].name) === termSlug;
   const parentLinks = hasSelfLeaf ? cleanLinks.slice(0, -1) : cleanLinks;
@@ -136,12 +139,19 @@ function resolveBucketMetrics(bucket, pinMetricsByKey, totalScopedPins = 0) {
 function extractRowBranchSegments(row, termSlug) {
   const rawSegs = (Array.isArray(row.display_links) && row.display_links.length > 0 ? row.display_links : null)
     || (Array.isArray(row.category_tree_links) && row.category_tree_links.length > 0 ? row.category_tree_links : []);
-  let segs = rawSegs.filter((l) => l && typeof l.name === 'string' && l.name.trim());
+  let segs = rawSegs.filter((l) => l && typeof l.name === 'string' && l.name.trim()).slice(0, MAX_TAXONOMY_BREADCRUMB_DEPTH + 1);
   if (segs.length === 0) {
     const text = toSafePrimitiveString(row.parent_branch || row.category_tree || '').trim();
-    if (text) segs = text.split(/\s*>\s*/).map((s) => s.trim()).filter(Boolean).map((name) => ({ name, url: buildIdeaUrl('', name, null), id: null }));
+    if (text) {
+      segs = text.split(/\s*>\s*/).map((s) => s.trim()).filter(Boolean)
+        .slice(0, MAX_TAXONOMY_BREADCRUMB_DEPTH + 1)
+        .map((name) => ({ name, url: buildIdeaUrl('', name, null), id: null }));
+    }
   }
-  return (segs.length > 0 && termSlug && slugifyInterestTerm(segs[segs.length - 1].name) === termSlug) ? segs.slice(0, -1) : segs;
+  const withoutSelf = (segs.length > 0 && termSlug && slugifyInterestTerm(segs[segs.length - 1].name) === termSlug)
+    ? segs.slice(0, -1)
+    : segs;
+  return withoutSelf.slice(0, MAX_TAXONOMY_BREADCRUMB_DEPTH);
 }
 
 export function resolveRowTaxonomyBranch(row = null) {
@@ -222,16 +232,18 @@ export function buildUnifiedCategoryTrees(rows = [], { pinMetricsByKey = null, m
 
   const isMicroLeaf = (n) => n.depth >= 1 && n.children.length === 0 && n.annotation_count <= 1 && n.pin_count <= 1;
   const niches = [];
-  const finalizeNode = (node) => {
+  const finalizeNode = (node, depth = 0) => {
     const children = [];
     let foldedMicroLeafCount = 0;
-    for (const child of node.childrenMap.values()) {
-      const fin = finalizeNode(child);
-      const isSelfLeaf = fin.children.length === 0 && child.annotation_count === 1 && child.soleTermSlug && slugifyInterestTerm(child.name) === child.soleTermSlug;
-      if (!isSelfLeaf && !isMicroLeaf(fin)) {
-        children.push(fin);
-      } else if (!isSelfLeaf) {
-        foldedMicroLeafCount += 1;
+    if (depth < MAX_FINALIZE_DEPTH) {
+      for (const child of node.childrenMap.values()) {
+        const fin = finalizeNode(child, depth + 1);
+        const isSelfLeaf = fin.children.length === 0 && child.annotation_count === 1 && child.soleTermSlug && slugifyInterestTerm(child.name) === child.soleTermSlug;
+        if (!isSelfLeaf && !isMicroLeaf(fin)) {
+          children.push(fin);
+        } else if (!isSelfLeaf) {
+          foldedMicroLeafCount += 1;
+        }
       }
     }
     children.sort(byNodeRank);
@@ -253,7 +265,7 @@ export function buildUnifiedCategoryTrees(rows = [], { pinMetricsByKey = null, m
     return out;
   };
 
-  const roots = Array.from(rootNodes.values()).map(finalizeNode).sort(byNodeRank).slice(0, Math.max(1, Number(maxRoots) || 200));
+  const roots = Array.from(rootNodes.values()).map((root) => finalizeNode(root, 0)).sort(byNodeRank).slice(0, Math.max(1, Number(maxRoots) || 200));
   const multiNiches = niches.filter((n) => !(n.depth >= 1 && n.annotation_count <= 1 && n.pin_count <= 1));
   const topNiches = (multiNiches.length > 0 ? multiNiches : niches).sort(byNodeRank).slice(0, 40);
   return {

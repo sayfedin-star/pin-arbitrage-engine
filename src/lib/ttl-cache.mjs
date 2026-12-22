@@ -75,9 +75,7 @@ export class TtlSingleflightCache {
     return isEpochVectorStale(captured);
   }
 
-  /**
-   * Captures a full pre-fetch local + multi-scope external epoch vector for `key`.
-   */
+  // Captures a full pre-fetch local + multi-scope external epoch vector for `key`.
   captureEpochSnapshot(key, opts = {}) {
     const k = this._normKey(key);
     const ext = this._captureExternalEpochs(k, opts);
@@ -258,32 +256,39 @@ export class TtlSingleflightCache {
   invalidateWorkspace(workspaceId, prefix = '') {
     const wid = Number(workspaceId);
     if (!Number.isInteger(wid) || wid <= 0) { this.invalidate(prefix); return; }
-    this.invalidate(`ws:${wid}:${String(prefix || '').replace(/^ws:\d+:/, '')}`);
+    const fmt = (p) => `ws:${wid}:${String(p || '').replace(/^ws:\d+:/, '')}`;
+    if (Array.isArray(prefix) || prefix instanceof Set) { const list = Array.from(prefix, fmt); if (list.length > 0) this.invalidate(list); }
+    else this.invalidate(fmt(prefix));
   }
 
   invalidate(prefix = '') {
-    const nextEpoch = ++this.epoch;
-    if (!prefix) {
-      this.globalClearEpoch = nextEpoch;
-      this.minEvictedEpoch = 0;
-      this.prefixEpochs.clear();
-      this.keyEpochs.clear();
-      this.store.clear();
-      this._currentBytes = 0;
-      this.inflight.clear();
-      this.inflightEpochs.clear();
-      this.swrInflight.clear();
+    const isMulti = Array.isArray(prefix) || prefix instanceof Set;
+    const rawList = isMulti ? Array.from(prefix) : [prefix];
+    if (isMulti && rawList.length === 0) return;
+    if (rawList.some((p) => !p)) {
+      this.globalClearEpoch = ++this.epoch; this.minEvictedEpoch = 0;
+      this.prefixEpochs.clear(); this.keyEpochs.clear(); this.store.clear(); this._currentBytes = 0;
+      this.inflight.clear(); this.inflightEpochs.clear(); this.swrInflight.clear();
       return;
     }
-    const pfx = String(prefix);
-    this.prefixEpochs.delete(pfx);
-    this.prefixEpochs.set(pfx, nextEpoch);
+    const pfxs = Array.from(new Set(rawList.map(String)));
+    const nextEpoch = ++this.epoch;
+    for (const pfx of pfxs) { this.prefixEpochs.delete(pfx); this.prefixEpochs.set(pfx, nextEpoch); }
     this._pruneEpochMapsIfNeeded();
-    for (const k of this.store.keys()) { if (this._matchesPrefix(k, pfx)) this._deleteStoredEntry(k); }
-    for (const k of this.inflight.keys()) {
-      if (this._matchesPrefix(k, pfx)) { this.inflight.delete(k); this.inflightEpochs.delete(k); }
-    }
-    for (const k of this.swrInflight.keys()) { if (this._matchesPrefix(k, pfx)) this.swrInflight.delete(k); }
+    const matchesAny = (k) => {
+      let stripped = null;
+      for (const pfx of pfxs) {
+        if (k.startsWith(pfx)) return true;
+        if (!pfx.startsWith('ws:')) {
+          if (stripped === null) stripped = k.replace(/^ws:\d+:/, '');
+          if (stripped !== k && stripped.startsWith(pfx)) return true;
+        }
+      }
+      return false;
+    };
+    for (const k of this.store.keys()) { if (matchesAny(k)) this._deleteStoredEntry(k); }
+    for (const k of this.inflight.keys()) { if (matchesAny(k)) { this.inflight.delete(k); this.inflightEpochs.delete(k); } }
+    for (const k of this.swrInflight.keys()) { if (matchesAny(k)) this.swrInflight.delete(k); }
   }
 
   async _runWithOptionalTimeout(key, fetcher, timeoutMs) {

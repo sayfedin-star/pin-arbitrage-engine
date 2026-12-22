@@ -5,6 +5,7 @@
  * Delegates pure item parsing to `./pin-pidgets-parser.mjs`.
  */
 
+import { cancelResponseBody, readBoundedResponseJson } from '../../lib/bounded-response.mjs';
 import {
   sleep,
   getDefaultDispatcher,
@@ -130,12 +131,12 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
         });
 
         if (!res.ok) {
-          if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+          await cancelResponseBody(res);
           markChunkTransientError(slice, res.status, res.status === 429);
           continue;
         }
 
-        const json = await res.json();
+        const json = await readBoundedResponseJson(res, 4 * 1024 * 1024);
         const rawPins = json?.data?.pins || json?.pins || json?.data || [];
         const pinList = Array.isArray(rawPins) ? rawPins : Object.values(rawPins);
         const returnedIds = new Set();

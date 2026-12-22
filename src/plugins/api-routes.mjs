@@ -70,6 +70,8 @@ import {
   parseOptionalFanoutScopes
 } from './api-routes-guards.mjs';
 
+const MAX_INVALIDATE_SCOPES = 32;
+
 /**
  * Registers all native Fastify v5 domain API route plugins under an encapsulated
  * `preHandler` hook that populates `request.paeApi`.
@@ -175,7 +177,17 @@ export async function apiRoutesPlugin(app, options = {}) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'scope must be a string.' }, 400, -1);
     }
     if (body?.scopes !== undefined && body?.scopes !== null) {
-      if (!Array.isArray(body.scopes) || body.scopes.some((s) => typeof s !== 'string' || !s.trim())) {
+      if (!Array.isArray(body.scopes)) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'scopes must be an array of non-empty strings.' }, 400, -1);
+      }
+      if (body.scopes.length > MAX_INVALIDATE_SCOPES) {
+        return jsonResponse({
+          success: false,
+          error: 'TOO_MANY_SCOPES',
+          message: `At most ${MAX_INVALIDATE_SCOPES} cache invalidation scopes may be provided per request.`
+        }, 400, -1);
+      }
+      if (body.scopes.some((s) => typeof s !== 'string' || !s.trim())) {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'scopes must be an array of non-empty strings.' }, 400, -1);
       }
     }
@@ -214,19 +226,42 @@ export async function apiRoutesPlugin(app, options = {}) {
     if (!fidCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: fidCheck.message }, 400, -1);
     const folderId = fidCheck.value;
 
-    const requestedScopes = [];
+    const requestedScopeSet = new Set();
+    let rawScopeTokens = 0;
+    const tooManyScopesResponse = () => jsonResponse({
+      success: false,
+      error: 'TOO_MANY_SCOPES',
+      message: `At most ${MAX_INVALIDATE_SCOPES} cache invalidation scopes may be provided per request.`
+    }, 400, -1);
     const pushScopeToken = (raw) => {
       const tok = String(raw || '').trim().toLowerCase();
-      if (tok && !requestedScopes.includes(tok)) requestedScopes.push(tok);
+      if (!tok) return true;
+      rawScopeTokens += 1;
+      if (rawScopeTokens > MAX_INVALIDATE_SCOPES) return false;
+      requestedScopeSet.add(tok);
+      return true;
     };
-    if (typeof body?.scope === 'string') {
-      for (const part of body.scope.split(',')) pushScopeToken(part);
+    if (typeof body?.scope === 'string' && body.scope) {
+      let start = 0;
+      let partsSeen = 0;
+      while (start <= body.scope.length) {
+        partsSeen += 1;
+        if (partsSeen > MAX_INVALIDATE_SCOPES * 4) return tooManyScopesResponse();
+        const comma = body.scope.indexOf(',', start);
+        const part = comma === -1 ? body.scope.slice(start) : body.scope.slice(start, comma);
+        if (!pushScopeToken(part)) return tooManyScopesResponse();
+        if (comma === -1) break;
+        start = comma + 1;
+      }
     }
     if (Array.isArray(body?.scopes)) {
-      for (const item of body.scopes) pushScopeToken(item);
+      for (const item of body.scopes) {
+        if (!pushScopeToken(item)) return tooManyScopesResponse();
+      }
     }
+    const requestedScopes = Array.from(requestedScopeSet);
     const hasGlobalWildcard = requestedScopes.some((s) => GLOBAL_WILDCARD_SCOPES.has(s));
-    const hasWorkspaceWildcard = requestedScopes.includes('workspace');
+    const hasWorkspaceWildcard = requestedScopeSet.has('workspace');
     const specificScopes = requestedScopes.filter((s) => !GLOBAL_WILDCARD_SCOPES.has(s) && s !== 'workspace');
     const isSpecificScope = specificScopes.length > 0 && !hasGlobalWildcard && !hasWorkspaceWildcard;
 
@@ -240,12 +275,12 @@ export async function apiRoutesPlugin(app, options = {}) {
     let effectiveScopes = specificScopes;
     if (isGlobal) {
       if (isSpecificScope) {
-        effectiveScopes = specificScopes.includes('newborn') && !specificScopes.includes('domains')
+        effectiveScopes = requestedScopeSet.has('newborn') && !requestedScopeSet.has('domains')
           ? [...specificScopes, 'domains']
           : specificScopes;
         regRes = invalidateWorkspaceCaches(null, { scopes: effectiveScopes, skipFolderDirty: true });
         const nonCanonical = effectiveScopes.filter((s) => !CANONICAL_SCOPE_SET.has(s) && s !== 'settings');
-        if (nonCanonical.length > 0) await invalidateEdgeCache(...nonCanonical);
+        if (nonCanonical.length > 0) await invalidateEdgeCache(nonCanonical);
       } else {
         regRes = invalidateWorkspaceCaches(null, { skipFolderDirty: true });
         await invalidateEdgeCache();
@@ -253,7 +288,7 @@ export async function apiRoutesPlugin(app, options = {}) {
     } else if (isSpecificScope) {
       regRes = invalidateWorkspaceCaches(targetWorkspaceId, { folderId, scopes: specificScopes, skipFolderDirty: true });
       const nonCanonical = specificScopes.filter((s) => !CANONICAL_SCOPE_SET.has(s) && s !== 'settings');
-      if (nonCanonical.length > 0) await invalidateWorkspaceEdgeCache(targetWorkspaceId, ...nonCanonical);
+      if (nonCanonical.length > 0) await invalidateWorkspaceEdgeCache(targetWorkspaceId, nonCanonical);
     } else {
       regRes = invalidateWorkspaceCaches(targetWorkspaceId, { folderId, skipFolderDirty: true });
       await invalidateWorkspaceEdgeCache(targetWorkspaceId);

@@ -6,6 +6,7 @@
  * from `./creators-rss.mjs` and authentic titles from `L0` `pin-title-engine.mjs`.
  */
 
+import { cancelResponseBody, readBoundedResponseJson } from '../../lib/bounded-response.mjs';
 import {
   getDefaultDispatcher,
   globalPidgetsCircuitBreaker,
@@ -191,10 +192,10 @@ export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
     dispatcher: options.dispatcher || getDefaultDispatcher(pidgetsUrl)
   }).then(async (r) => {
     if (!r.ok) {
-      if (r.body && !r.bodyUsed) await r.body.cancel().catch(() => {});
+      await cancelResponseBody(r);
       return { ok: false, status: r.status };
     }
-    return { ok: true, status: r.status, data: await r.json() };
+    return { ok: true, status: r.status, data: await readBoundedResponseJson(r, 4 * 1024 * 1024) };
   });
 
   const [pidgetsResult, rssResult] = await Promise.allSettled([
@@ -276,11 +277,11 @@ export async function fetchBoardPinsPidgets(username, boardSlug, options = {}) {
       dispatcher: options.dispatcher || getDefaultDispatcher(url)
     });
     if (!res.ok) {
-      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      await cancelResponseBody(res);
       return { ok: false, status: res.status, rate_limited: res.status === 429, error: `HTTP ${res.status}`, pins: [], board: null, total: 0 };
     }
 
-    const json = await res.json();
+    const json = await readBoundedResponseJson(res, 4 * 1024 * 1024);
     const rawBoard = json?.data?.board || null;
     const board = rawBoard ? {
       board_id: rawBoard.id ? String(rawBoard.id) : null,
@@ -324,11 +325,11 @@ export async function fetchSectionPinsPidgets(sectionId, options = {}) {
       dispatcher: options.dispatcher || getDefaultDispatcher(url)
     });
     if (!res.ok) {
-      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      await cancelResponseBody(res);
       return { ok: false, status: res.status, rate_limited: res.status === 429, error: `HTTP ${res.status}`, pins: [], total: 0 };
     }
 
-    const json = await res.json();
+    const json = await readBoundedResponseJson(res, 4 * 1024 * 1024);
     const rawPins = Array.isArray(json?.data?.pins) ? json.data.pins : (Array.isArray(json?.pins) ? json.pins : []);
     const pins = collectUniqueFormattedPidgetsPins(rawPins, '');
     return { ok: true, pins, total: pins.length };

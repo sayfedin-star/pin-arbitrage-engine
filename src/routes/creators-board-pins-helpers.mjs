@@ -17,17 +17,19 @@ import {
   resolveCreatorTarget
 } from './creators-route-helpers.mjs';
 import { resolveEffectiveWorkspaceId } from './route-helpers.mjs';
+import { boundPageParam, boundOffsetParam } from './route-bounds-helpers.mjs';
 
 export function resolveAllPinsPageAndOffset(searchParams, defaultLimit = 10, maxLimit = 100) {
   const limit = clampLimit(searchParams.get('limit'), defaultLimit, maxLimit);
   const rawOffset = searchParams.get('offset');
   const hasOffset = rawOffset !== null && String(rawOffset).trim() !== '';
-  const hasPage = searchParams.get('page') !== null && String(searchParams.get('page') || '').trim() !== '';
-  const parsedOffset = hasOffset ? Math.max(0, parseInt(rawOffset, 10) || 0) : null;
+  const rawPage = searchParams.get('page');
+  const hasPage = rawPage !== null && String(rawPage).trim() !== '';
+  const parsedOffset = hasOffset ? boundOffsetParam(rawOffset) : null;
   const page = hasPage
-    ? Math.max(1, parseInt(searchParams.get('page'), 10) || 1)
-    : (parsedOffset !== null ? (Math.floor(parsedOffset / limit) + 1) : 1);
-  const offset = parsedOffset !== null ? parsedOffset : (page - 1) * limit;
+    ? boundPageParam(rawPage)
+    : (parsedOffset !== null ? boundPageParam(Math.floor(parsedOffset / limit) + 1) : 1);
+  const offset = parsedOffset !== null ? parsedOffset : boundOffsetParam((page - 1) * limit);
   return { limit, page, offset };
 }
 

@@ -50,17 +50,84 @@ export function escapeHtml(val) {
     .replace(/\u2029/g, '&#8233;');
 }
 
+const PRESERVED_HTML_TAGS = ['script', 'style', 'pre', 'textarea'];
+
+function isPreservedTagBoundary(code) {
+  return code === 62 || code === 47 || code === 32 || code === 9 || code === 10 || code === 13 || code === 12;
+}
+
+function preserveRawHtmlBlocks(src, preserved) {
+  const lower = (src.indexOf('\u0130') === -1 ? src : src.replace(/\u0130/g, 'i')).toLowerCase();
+  const len = src.length;
+  const unclosedTags = new Set();
+  let out = '';
+  let outStart = 0;
+  let pos = 0;
+
+  while (pos < len) {
+    const lt = lower.indexOf('<', pos);
+    if (lt === -1) break;
+    let matchedTag = '';
+    for (const tag of PRESERVED_HTML_TAGS) {
+      if (unclosedTags.has(tag)) continue;
+      if (lower.startsWith(tag, lt + 1)) {
+        const afterIdx = lt + 1 + tag.length;
+        if (afterIdx < len && isPreservedTagBoundary(lower.charCodeAt(afterIdx))) {
+          matchedTag = tag;
+          break;
+        }
+      }
+    }
+    if (!matchedTag) {
+      pos = lt + 1;
+      continue;
+    }
+    const closeNeedle = `</${matchedTag}>`;
+    const closeIdx = lower.indexOf(closeNeedle, lt + 1 + matchedTag.length);
+    if (closeIdx === -1) {
+      unclosedTags.add(matchedTag);
+      pos = lt + 1;
+      continue;
+    }
+    const blockEnd = closeIdx + closeNeedle.length;
+    out += src.slice(outStart, lt);
+    const idx = preserved.push(src.slice(lt, blockEnd)) - 1;
+    out += `<!--PAE_KEEP_${idx}-->`;
+    outStart = blockEnd;
+    pos = blockEnd;
+  }
+
+  return outStart === 0 ? src : (out + src.slice(outStart));
+}
+
+function stripNonKeepHtmlComments(src) {
+  const len = src.length;
+  let out = '';
+  let outStart = 0;
+  let pos = 0;
+
+  while (pos < len) {
+    const open = src.indexOf('<!--', pos);
+    if (open === -1) break;
+    const end = src.indexOf('-->', open + 4);
+    if (end === -1) break;
+    const inner = src.slice(open + 4, end);
+    if (/^PAE_KEEP_\d+$/.test(inner)) {
+      pos = end + 3;
+      continue;
+    }
+    out += src.slice(outStart, open);
+    outStart = end + 3;
+    pos = end + 3;
+  }
+
+  return outStart === 0 ? src : (out + src.slice(outStart));
+}
+
 export function compactHtmlFragment(html) {
   const preserved = [];
-  const tokenized = String(html || '').replace(
-    /<(script|style|pre|textarea)\b[\s\S]*?<\/\1>/gi,
-    (match) => {
-      const idx = preserved.push(match) - 1;
-      return `<!--PAE_KEEP_${idx}-->`;
-    }
-  );
-  const compacted = tokenized
-    .replace(/<!--(?!PAE_KEEP_\d+-->)[\s\S]*?-->/g, '')
+  const tokenized = preserveRawHtmlBlocks(String(html || ''), preserved);
+  const compacted = stripNonKeepHtmlComments(tokenized)
     .replace(/^[ \t]+/gm, '')
     .replace(/>\s+</g, '><')
     .replace(/\n(?=[a-zA-Z0-9_:@.-]+=)/g, ' ')

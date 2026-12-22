@@ -27,29 +27,60 @@ import { isOrganicVaultName, queryIsDomainAllowedInWorkspace, bustDomainCaches }
 import { handleRouteContractError } from './route-contract.mjs';
 import { resolveEffectiveWorkspaceId } from './route-helpers.mjs';
 
-const safeInt = (v, fb) => ((typeof v === 'number' || typeof v === 'string') && Number(v) ? Number(v) : fb);
+const safeInt = (v, fb) => ((typeof v === 'number' || typeof v === 'string') && Number.isFinite(Number(v)) && Number(v) ? Math.trunc(Number(v)) : fb);
 const MANUAL_RESCAN_WINDOW_MS = 60_000;
 const MANUAL_RESCAN_MAX_PER_WINDOW = 3;
+const MANUAL_RESCAN_MAX_BUCKETS = 1000;
 const manualForceRescanBuckets = new Map();
 
 export function _resetManualEnrichCooldownForTest() {
   manualForceRescanBuckets.clear();
 }
 
-function checkManualForceAntiAbuse(workspaceId, domain, nowMs = Date.now()) {
-  const key = `${workspaceId}:${domain}`;
-  if (manualForceRescanBuckets.size > 1000) {
-    for (const [k, stamps] of manualForceRescanBuckets.entries()) {
-      const fresh = stamps.filter((t) => nowMs - t < MANUAL_RESCAN_WINDOW_MS);
-      if (fresh.length === 0) manualForceRescanBuckets.delete(k);
-      else manualForceRescanBuckets.set(k, fresh);
+export function _getManualEnrichBucketCountForTest() {
+  return manualForceRescanBuckets.size;
+}
+
+export function _checkManualForceAntiAbuseForTest(workspaceId, domains, nowMs = Date.now()) {
+  return checkManualForceAntiAbuseBatch(workspaceId, Array.isArray(domains) ? domains : [domains], nowMs);
+}
+
+function checkManualForceAntiAbuseBatch(workspaceId, domains, nowMs = Date.now()) {
+  const uniqueDomains = Array.from(new Set(domains.filter(Boolean)));
+  const pending = [];
+  let maxRetryAfterSec = 0;
+
+  // Phase 1: check all domains up front without mutating any bucket so a rejected batch never partially burns quota.
+  for (const domain of uniqueDomains) {
+    const key = `${workspaceId}:${domain}`;
+    const existing = manualForceRescanBuckets.get(key);
+    const recent = existing ? existing.filter((t) => nowMs - t < MANUAL_RESCAN_WINDOW_MS) : [];
+    if (recent.length >= MANUAL_RESCAN_MAX_PER_WINDOW) {
+      const retrySec = Math.max(1, Math.ceil((MANUAL_RESCAN_WINDOW_MS - (nowMs - recent[0])) / 1000));
+      if (retrySec > maxRetryAfterSec) maxRetryAfterSec = retrySec;
+    } else {
+      pending.push({ key, recent });
     }
   }
-  const recent = (manualForceRescanBuckets.get(key) || []).filter((t) => nowMs - t < MANUAL_RESCAN_WINDOW_MS);
-  if (recent.length >= MANUAL_RESCAN_MAX_PER_WINDOW) return false;
-  recent.push(nowMs);
-  manualForceRescanBuckets.set(key, recent);
-  return true;
+  if (maxRetryAfterSec > 0) {
+    return { allowed: false, retryAfterSec: maxRetryAfterSec };
+  }
+
+  // Phase 2: commit atomically with O(1) LRU eviction capped at MANUAL_RESCAN_MAX_BUCKETS.
+  for (const { key, recent } of pending) {
+    recent.push(nowMs);
+    if (manualForceRescanBuckets.has(key)) {
+      manualForceRescanBuckets.delete(key);
+    } else {
+      while (manualForceRescanBuckets.size >= MANUAL_RESCAN_MAX_BUCKETS) {
+        const oldestKey = manualForceRescanBuckets.keys().next().value;
+        if (oldestKey === undefined) break;
+        manualForceRescanBuckets.delete(oldestKey);
+      }
+    }
+    manualForceRescanBuckets.set(key, recent);
+  }
+  return { allowed: true, retryAfterSec: 0 };
 }
 
 function buildUnifiedFactsPayload(ageInfo, adInfo) {
@@ -182,7 +213,8 @@ async function persistPinAuthorizedDomainFacts(sql, cleanDomain, ageInfo, adInfo
 async function parseAndAuthorizeEnrichTarget(sql, numericWid, body, searchParams, defaultBatchLimit) {
   if (Array.isArray(body.domains) && body.domains.length > 0) {
     if (body.domains.length > 100) return { ok: false, response: jsonResponse({ success: false, error: 'Maximum 100 domains per batch request' }, 400) };
-    const batchLimit = Math.max(1, Math.min(safeInt(body.limit, defaultBatchLimit), 50));
+    const maxBatchLimit = Math.max(1, Math.trunc(Number(defaultBatchLimit) || 50));
+    const batchLimit = Math.max(1, Math.min(safeInt(body.limit, maxBatchLimit), maxBatchLimit));
     const normalized = [];
     const seen = new Set();
     for (const rawItem of body.domains) {
@@ -233,8 +265,21 @@ export function registerDomainEnrichmentRoutes(app) {
         return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Domain not found in current workspace' }, 404);
       }
       const forceRefresh = Boolean(body.force);
-      if (forceRefresh && !checkManualForceAntiAbuse(numericWid, cleanDomain)) {
-        return jsonResponse({ success: false, error: 'RATE_LIMITED', message: 'Too many manual re-scans for this domain; please retry shortly.' }, 429, 0);
+      if (forceRefresh) {
+        const antiAbuse = checkManualForceAntiAbuseBatch(numericWid, [cleanDomain]);
+        if (!antiAbuse.allowed) {
+          return jsonResponse(
+            {
+              success: false,
+              error: 'RATE_LIMITED',
+              message: 'Too many manual re-scans for this domain; please retry shortly.',
+              retry_after_seconds: antiAbuse.retryAfterSec
+            },
+            429,
+            0,
+            { 'Retry-After': String(antiAbuse.retryAfterSec) }
+          );
+        }
       }
       const [ageInfo, adInfo] = await Promise.all([
         fetchAndCacheDomainAge(sql, cleanDomain, { forceRefresh, throwOnDbError: true, workspaceId: numericWid }),
@@ -258,10 +303,30 @@ export function registerDomainEnrichmentRoutes(app) {
       const target = await parseAndAuthorizeEnrichTarget(sql, numericWid, body, searchParams, defaultBatchLimit);
       if (!target.ok) return target.response;
       const forceRefresh = Boolean(body.force);
-      if (target.mode === 'single' && forceRefresh && !checkManualForceAntiAbuse(numericWid, target.domain)) {
-        return jsonResponse({ success: false, error: 'RATE_LIMITED', message: 'Too many manual re-scans for this domain; please retry shortly.' }, 429, 0);
+      if (forceRefresh) {
+        const domainsToCheck = target.mode === 'batch' ? target.domains : [target.domain];
+        const antiAbuse = checkManualForceAntiAbuseBatch(numericWid, domainsToCheck);
+        if (!antiAbuse.allowed) {
+          return jsonResponse(
+            {
+              success: false,
+              error: 'RATE_LIMITED',
+              message: 'Too many manual re-scans for this domain; please retry shortly.',
+              retry_after_seconds: antiAbuse.retryAfterSec
+            },
+            429,
+            0,
+            { 'Retry-After': String(antiAbuse.retryAfterSec) }
+          );
+        }
       }
-      const opts = { forceRefresh, throwOnDbError: true, workspaceId: numericWid };
+      const opts = {
+        forceRefresh,
+        throwOnDbError: true,
+        workspaceId: numericWid,
+        ...(typeof env?.FETCH_DOMAIN_AGE === 'function' ? { fetchAgeFn: env.FETCH_DOMAIN_AGE, delayFn: async () => {} } : {}),
+        ...(typeof env?.FETCH_DOMAIN_ADS === 'function' ? { fetchAdFn: env.FETCH_DOMAIN_ADS, delayFn: async () => {} } : {})
+      };
       const res = target.mode === 'batch'
         ? await batchFn(sql, target.domains, target.batchLimit, opts)
         : { [singleKey]: await singleFn(sql, target.domain, opts) };

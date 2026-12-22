@@ -50,6 +50,7 @@ import {
   resolveEffectiveWorkspaceId,
   sendDbUnavailableDegraded
 } from './route-helpers.mjs';
+import { boundPageParam } from './route-bounds-helpers.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import { CREATOR_BOARDS_200_SCHEMA } from './schemas/creators-related-schemas.mjs';
 
@@ -82,7 +83,7 @@ export async function creatorsBoardsRoutesPlugin(app) {
     const hasFullSweep = own.owned?.hasFullSweep === true;
     const sort = normalizeBoardSort(searchParams.get('sort'));
     const limit = clampLimit(searchParams.get('limit'), 10, 100);
-    const page = Math.max(1, parseInt(searchParams.get('page'), 10) || 1);
+    const page = boundPageParam(searchParams.get('page'));
     const cacheKey = buildCanonicalCacheKey('creators:boards', {
       workspace_id: numericWid, idOrUser: canonicalTarget, username: canonicalUser, sort, page, limit, has_full_sweep: hasFullSweep
     });

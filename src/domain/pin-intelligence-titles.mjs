@@ -163,15 +163,31 @@ export function sanitizeVisualAnnotations(rawInput, { maxItems = MAX_VISUAL_ANNO
   return out;
 }
 
+const MAX_ANNOTATION_EXTRACT_DEPTH = 16;
+
 export function extractCanonicalAnnotations(rawInput, { lemmatizeDedupe = true, titleCase = false, limit = MAX_CANONICAL_ANNOTATIONS } = {}) {
   const cap = Math.max(1, Math.min(MAX_CANONICAL_ANNOTATIONS, Math.trunc(Number(limit)) || MAX_CANONICAL_ANNOTATIONS));
   if (!rawInput) return [];
 
+  let current = rawInput;
+  if (typeof current === 'object' && !Array.isArray(current)) {
+    const seen = new WeakSet();
+    for (let depth = 0; depth < MAX_ANNOTATION_EXTRACT_DEPTH; depth++) {
+      if (!current || typeof current !== 'object' || Array.isArray(current)) break;
+      if (seen.has(current)) return [];
+      seen.add(current);
+      const candidate = current.visual_annotations || current.annotations || current.metadata?.visual_annotations;
+      if (!candidate || candidate === current) break;
+      current = candidate;
+    }
+    if (current && typeof current === 'object' && !Array.isArray(current)) return [];
+  }
+
   let list = [];
-  if (Array.isArray(rawInput)) {
-    list = rawInput;
-  } else if (typeof rawInput === 'string') {
-    const trimmed = rawInput.trim();
+  if (Array.isArray(current)) {
+    list = current;
+  } else if (typeof current === 'string') {
+    const trimmed = current.trim();
     if (!trimmed || trimmed === '[]' || trimmed === '{}' || trimmed === 'null') return [];
     if (trimmed.startsWith('[')) {
       try {
@@ -182,11 +198,6 @@ export function extractCanonicalAnnotations(rawInput, { lemmatizeDedupe = true, 
       }
     } else {
       list = trimmed.split(',').map((s) => s.trim());
-    }
-  } else if (typeof rawInput === 'object') {
-    const candidate = rawInput.visual_annotations || rawInput.annotations || rawInput.metadata?.visual_annotations;
-    if (candidate && candidate !== rawInput) {
-      return extractCanonicalAnnotations(candidate, { lemmatizeDedupe, titleCase, limit });
     }
   }
 

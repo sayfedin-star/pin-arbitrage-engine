@@ -35,6 +35,9 @@ import {
   invalidateWorkspaceCache
 } from '../workspaces/context.mjs';
 
+const MAX_PROMOTE_PIN_IDS = 500;
+const compareAscii = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
+
 /**
  * Promotes staged Newborn candidate pins into selected SSOT destinations inside a single
  * atomic PostgreSQL transaction (`runInTx`):
@@ -67,12 +70,20 @@ export async function promoteNewbornCandidates(sql, options = {}) {
   }
   const cleanExecutionMode = typeof rawExecMode === 'string' && rawExecMode.trim() ? rawExecMode.trim() : null;
 
+  const rawPinList = Array.isArray(pinIds) ? pinIds : [pinIds];
+  if (rawPinList.length > MAX_PROMOTE_PIN_IDS) {
+    const err = new Error(`Maximum ${MAX_PROMOTE_PIN_IDS} pin_ids allowed per promotion batch (received ${rawPinList.length}).`);
+    err.status = 400;
+    err.statusCode = 400;
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
   const cleanPinIds = Array.from(new Set(
-    (Array.isArray(pinIds) ? pinIds : [pinIds])
+    rawPinList
       .filter((id) => typeof id === 'string' || typeof id === 'number')
       .map((id) => String(id).trim())
       .filter(isValidPinId)
-  )).sort((a, b) => a.localeCompare(b));
+  )).sort(compareAscii);
 
   if (cleanPinIds.length === 0) {
     return {
@@ -165,7 +176,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
   const createdKeywords = [];
   let clusterSeedsCreated = 0;
   let intakeResult = null;
-  const promotedIds = candidateRows.map((c) => String(c.pin_id)).sort((a, b) => a.localeCompare(b));
+  const promotedIds = candidateRows.map((c) => String(c.pin_id)).sort(compareAscii);
 
   // Identify candidate keywords before DB commit so untracked terms route through unified Intake SSOT
   // (pre-flight GitHub auth check + rollback + truthful 502/503; 0 GITHUB_TOKEN needed when 0 untracked terms)

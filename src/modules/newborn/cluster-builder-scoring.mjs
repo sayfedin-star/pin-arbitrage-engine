@@ -15,6 +15,8 @@ import { OFFICIAL_L1_INTERESTS } from './settings-catalogs.mjs';
 import { computeClusterKeywordScore, compareClusterRank } from './cluster-score-ssot.mjs';
 
 export const TREND_TABS = Object.freeze(['growing', 'seasonal', 'monthly', 'yearly']);
+const MAX_CLUSTER_FILTER_TERMS = 50;
+const MAX_CLUSTER_FILTER_TERM_CHARS = 64;
 const TRENDS_SOURCE_SET = new Set(['trends', 'trends_growing', 'trends_seasonal', 'trends_monthly', 'trends_yearly', 'trends_related']);
 const IDEA_SOURCE_SET = new Set(['related_interest', 'idea_pivot', 'seo_related_interest', 'ideas_pivot']);
 const BUBBLE_SOURCE_SET = new Set(['search_bubble', 'serp_capsule', 'pin_graph_capsule']);
@@ -146,8 +148,12 @@ function pickNewerIso(a, b) {
  * Idea Page Related Interests, Search Bubbles, and Global Knowledge SSOT into unified rows.
  */
 export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], decodeText = true, l1Interest = 'all' } = {}) {
-  const excludeList = (Array.isArray(excludeTerms) ? excludeTerms : String(excludeTerms || '').split(','))
-    .map(normalizeClusterTerm).filter(Boolean);
+  const rawExclude = Array.isArray(excludeTerms) ? excludeTerms : String(excludeTerms || '').split(',');
+  const excludeList = [];
+  for (let i = 0; i < rawExclude.length && excludeList.length < MAX_CLUSTER_FILTER_TERMS; i++) {
+    const clean = normalizeClusterTerm(rawExclude[i]).slice(0, MAX_CLUSTER_FILTER_TERM_CHARS);
+    if (clean) excludeList.push(clean);
+  }
   const bySlug = new Map();
 
   for (const raw of (Array.isArray(entries) ? entries : [])) {

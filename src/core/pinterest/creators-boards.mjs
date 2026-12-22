@@ -5,6 +5,7 @@
  * (Zero Inline 429/403 Retries).
  */
 
+import { cancelResponseBody, readBoundedResponseJson } from '../../lib/bounded-response.mjs';
 import {
   getPinterestXhrHeaders,
   randomJitterMs,
@@ -65,15 +66,15 @@ export async function fetchBoardSectionsResource(boardId, usernameOrSourceUrl = 
     });
 
     if (res.status === 404) {
-      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      await cancelResponseBody(res);
       return { ok: false, status: 404, error: 'board_not_found', board_id: cleanBoardId, sections: [] };
     }
     if (!res.ok) {
-      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      await cancelResponseBody(res);
       return { ok: false, status: res.status, rate_limited: res.status === 429, error: `http_${res.status}`, board_id: cleanBoardId, sections: [] };
     }
 
-    const json = await res.json();
+    const json = await readBoundedResponseJson(res, 4 * 1024 * 1024);
     const rawSections = json?.resource_response?.data || json?.data || [];
     const sectionList = Array.isArray(rawSections) ? rawSections : [];
 
@@ -163,7 +164,7 @@ export async function fetchBoardsResource(username, _activeCookie = '', maxPages
       });
 
       if (!res.ok) {
-        if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+        await cancelResponseBody(res);
         if (res.status === 429 || res.status === 403) {
           encounteredRateLimit = true;
           if (page === 1) {
@@ -183,7 +184,7 @@ export async function fetchBoardsResource(username, _activeCookie = '', maxPages
         break;
       }
 
-      const json = await res.json();
+      const json = await readBoundedResponseJson(res, 4 * 1024 * 1024);
       if (json.resource_response?.status === 'failure' || json.resource_response?.error) {
         if (page === 1) {
           const errMsg = json.resource_response?.error?.message || json.resource_response?.message || 'Pinterest resource failure';
@@ -347,10 +348,10 @@ export async function fetchBoardFeedResource(boardId, boardUrl, bookmark = null,
     });
 
     if (!res.ok) {
-      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      await cancelResponseBody(res);
       return { ok: false, status: res.status, rate_limited: res.status === 429, pins: [], nextBookmark: null };
     }
-    const json = await res.json();
+    const json = await readBoundedResponseJson(res, 4 * 1024 * 1024);
     if (json.resource_response?.status === 'failure' || json.resource_response?.error) {
       const errMsg = json.resource_response?.error?.message || json.resource_response?.message || 'Pinterest resource failure';
       return { ok: false, error: errMsg, pins: [], nextBookmark: null };

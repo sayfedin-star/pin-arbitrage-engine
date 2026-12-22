@@ -151,21 +151,16 @@ export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets
     });
   }
 
-  function evictGlobalEdgePrefix(prefix) {
-    const clean = String(prefix || '').replace(/^ws:\d+:/, '').trim();
-    if (!clean) {
-      edgeCache.invalidate('');
-      return;
-    }
-    edgeCache.invalidate(clean);
-    const mapped = mapEdgePrefixToRegistryScopes(clean);
-    if (Array.isArray(mapped)) {
-      for (const s of mapped) {
-        for (const alias of getEdgePrefixesForScope(s)) {
-          if (alias !== clean) edgeCache.invalidate(alias);
-        }
+  function flattenPrefixArgs(args) {
+    const out = [];
+    for (const item of args) {
+      if (Array.isArray(item) || item instanceof Set) {
+        for (const sub of item) out.push(sub);
+      } else {
+        out.push(item);
       }
     }
+    return out;
   }
 
   async function invalidateWorkspaceEdgeCache(workspaceId, ...prefixes) {
@@ -178,32 +173,34 @@ export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets
       invalidateWorkspaceCaches(wid);
       return Promise.resolve();
     }
+    const flatPrefixes = flattenPrefixArgs(prefixes);
+    if (flatPrefixes.length === 0) return Promise.resolve();
     const scopes = new Set();
+    const wsEdgePrefixes = new Set();
     let fullWorkspace = false;
-    for (const prefix of prefixes) {
+    for (const prefix of flatPrefixes) {
       const str = typeof prefix === 'string' ? prefix : '';
       const wsMatch = WS_PREFIX_RE.exec(str);
       if (!str || (wsMatch && !wsMatch[2])) {
         fullWorkspace = true;
         continue;
       }
-      edgeCache.invalidateWorkspace(wid, str);
+      wsEdgePrefixes.add(str);
       const mapped = mapEdgePrefixToRegistryScopes(str);
       if (mapped === null) {
         fullWorkspace = true;
       } else {
         for (const s of mapped) {
           scopes.add(s);
-          for (const alias of getEdgePrefixesForScope(s)) {
-            if (alias !== str) edgeCache.invalidateWorkspace(wid, alias);
-          }
+          for (const alias of getEdgePrefixesForScope(s)) wsEdgePrefixes.add(alias);
         }
       }
     }
     if (fullWorkspace) {
       invalidateWorkspaceCaches(wid);
-    } else if (scopes.size > 0) {
-      invalidateWorkspaceCaches(wid, { scopes });
+    } else {
+      if (wsEdgePrefixes.size > 0) edgeCache.invalidateWorkspace(wid, wsEdgePrefixes);
+      if (scopes.size > 0) invalidateWorkspaceCaches(wid, { scopes });
     }
     return Promise.resolve();
   }
@@ -213,12 +210,16 @@ export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets
       invalidateWorkspaceCaches(null);
       return Promise.resolve();
     }
+    const flatPrefixes = flattenPrefixArgs(prefixes);
+    if (flatPrefixes.length === 0) return Promise.resolve();
     const globalScopes = new Set();
+    const globalEdgePrefixes = new Set();
     let fullGlobal = false;
     const wsBuckets = new Map();
+    const wsEdgePrefixes = new Map();
     const wsFullSet = new Set();
 
-    for (const prefix of prefixes) {
+    for (const prefix of flatPrefixes) {
       if (prefix === undefined || prefix === null || prefix === '') {
         fullGlobal = true;
         continue;
@@ -231,7 +232,9 @@ export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets
         if (!tail) {
           wsFullSet.add(parsedWid);
         } else {
-          edgeCache.invalidateWorkspace(parsedWid, tail);
+          if (!wsEdgePrefixes.has(parsedWid)) wsEdgePrefixes.set(parsedWid, new Set());
+          const pfxSet = wsEdgePrefixes.get(parsedWid);
+          pfxSet.add(tail);
           const mapped = mapEdgePrefixToRegistryScopes(tail);
           if (mapped === null) {
             wsFullSet.add(parsedWid);
@@ -239,9 +242,7 @@ export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets
             if (!wsBuckets.has(parsedWid)) wsBuckets.set(parsedWid, new Set());
             for (const s of mapped) {
               wsBuckets.get(parsedWid).add(s);
-              for (const alias of getEdgePrefixesForScope(s)) {
-                if (alias !== tail) edgeCache.invalidateWorkspace(parsedWid, alias);
-              }
+              for (const alias of getEdgePrefixesForScope(s)) pfxSet.add(alias);
             }
           }
         }
@@ -252,12 +253,20 @@ export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets
         fullGlobal = true;
         continue;
       }
-      evictGlobalEdgePrefix(str);
-      const mapped = mapEdgePrefixToRegistryScopes(str);
+      const clean = str.replace(/^ws:\d+:/, '').trim();
+      if (!clean) {
+        fullGlobal = true;
+        continue;
+      }
+      globalEdgePrefixes.add(clean);
+      const mapped = mapEdgePrefixToRegistryScopes(clean);
       if (mapped === null) {
         fullGlobal = true;
       } else if (Array.isArray(mapped) && mapped.length > 0) {
-        for (const s of mapped) globalScopes.add(s);
+        for (const s of mapped) {
+          globalScopes.add(s);
+          for (const alias of getEdgePrefixesForScope(s)) globalEdgePrefixes.add(alias);
+        }
       }
     }
 
@@ -265,11 +274,19 @@ export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets
       invalidateWorkspaceCaches(null);
       return Promise.resolve();
     }
+    if (globalEdgePrefixes.size > 0) {
+      edgeCache.invalidate(globalEdgePrefixes);
+    }
     if (globalScopes.size > 0) {
       invalidateWorkspaceCaches(null, { scopes: globalScopes });
     }
     for (const wid of wsFullSet) {
       invalidateWorkspaceCaches(wid);
+    }
+    for (const [wid, pfxSet] of wsEdgePrefixes.entries()) {
+      if (!wsFullSet.has(wid) && pfxSet.size > 0) {
+        edgeCache.invalidateWorkspace(wid, pfxSet);
+      }
     }
     for (const [wid, scopes] of wsBuckets.entries()) {
       if (!wsFullSet.has(wid) && scopes.size > 0) {

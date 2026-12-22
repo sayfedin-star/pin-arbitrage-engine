@@ -19,31 +19,39 @@ import {
 import { hasOwn, isPlainObj, safeNum } from './route-helpers.mjs';
 
 const FORBIDDEN_MERGE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_MERGE_DEPTH = 16;
 
 const hasNonEmptyParam = (raw) => raw !== undefined && raw !== null && (typeof raw !== 'string' || raw.trim() !== '');
 const toSurfaceObj = (v) => (typeof v === 'boolean' ? { enabled: v } : (v || {}));
 const clampRound = (v, fb, lo, hi) => Math.max(lo, Math.min(hi, Math.round(safeNum(v, fb) || fb)));
 const clampVal = (v, fb, lo, hi) => Math.max(lo, Math.min(hi, safeNum(v, fb) || fb));
 
-function deepMergePlain(base, extra) {
+function deepMergePlain(base, extra, depth = 0, maxDepth = MAX_MERGE_DEPTH, seen = new WeakSet()) {
   if (!isPlainObj(extra)) return base;
-  const out = {};
-  if (isPlainObj(base)) {
-    for (const k of Object.keys(base)) {
-      if (!FORBIDDEN_MERGE_KEYS.has(k)) out[k] = base[k];
+  if (depth >= maxDepth || seen.has(extra)) return isPlainObj(base) ? { ...base } : {};
+  seen.add(extra);
+  try {
+    const out = {};
+    if (isPlainObj(base)) {
+      for (const k of Object.keys(base)) {
+        if (!FORBIDDEN_MERGE_KEYS.has(k)) out[k] = base[k];
+      }
     }
-  }
-  for (const k of Object.keys(extra)) {
-    if (FORBIDDEN_MERGE_KEYS.has(k)) continue;
-    const v = extra[k];
-    if (isPlainObj(v)) {
-      const existing = hasOwn(out, k) && isPlainObj(out[k]) ? out[k] : {};
-      out[k] = deepMergePlain(existing, v);
-    } else if (v !== undefined) {
-      out[k] = v;
+    for (const k of Object.keys(extra)) {
+      if (FORBIDDEN_MERGE_KEYS.has(k)) continue;
+      const v = extra[k];
+      if (isPlainObj(v)) {
+        if (depth + 1 >= maxDepth || seen.has(v)) continue;
+        const existing = hasOwn(out, k) && isPlainObj(out[k]) ? out[k] : {};
+        out[k] = deepMergePlain(existing, v, depth + 1, maxDepth, seen);
+      } else if (v !== undefined) {
+        out[k] = v;
+      }
     }
+    return out;
+  } finally {
+    seen.delete(extra);
   }
-  return out;
 }
 
 /**
