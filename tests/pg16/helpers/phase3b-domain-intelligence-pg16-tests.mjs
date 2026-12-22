@@ -391,15 +391,19 @@ export async function runPhase3bDomainIntelligencePg16Tests(sql) {
       assert.deepEqual(legRes.domains.map((d) => d.domain), ['p3b3-rocket.com'], 'Legacy saves_filter=vel_20 must route to velocity_filter');
 
       domainIntelligenceCache.invalidateWorkspace(ws.id);
-      const exp1 = await app.inject({ method: 'GET', url: '/api/domains?limit=10000', headers: wsHeaders(ws.id) });
-      assert.equal(exp1.statusCode, 200);
-      assert.equal(exp1.json().limit, 10000, 'limit=10000 must be honored');
-      assert.match(String(exp1.headers['cache-control'] || ''), /no-store|max-age=0/i, '>200 export must disable HTTP response caching');
+      const nonExp = await app.inject({ method: 'GET', url: '/api/domains?limit=10000', headers: wsHeaders(ws.id) });
+      assert.equal(nonExp.statusCode, 200);
+      assert.equal(nonExp.json().limit, 200, 'non-export limit=10000 must clamp to 200 (PR #32 P2-15)');
 
-      // Mutate total_saves directly in rollup and re-query limit=10000 to prove >200 bypasses domainIntelligenceCache
+      const exp1 = await app.inject({ method: 'GET', url: '/api/domains?limit=10000&for_export=true', headers: wsHeaders(ws.id) });
+      assert.equal(exp1.statusCode, 200);
+      assert.equal(exp1.json().limit, 2000, 'for_export limit=10000 must clamp to 2000 (PR #32 P2-15)');
+      assert.match(String(exp1.headers['cache-control'] || ''), /no-store|max-age=0/i, 'export must disable HTTP response caching');
+
+      // Mutate total_saves directly in rollup and re-query export to prove export bypasses domainIntelligenceCache
       await tx`UPDATE public.domain_intelligence_rollup SET total_saves = 99999 WHERE workspace_id = ${ws.id} AND domain = 'p3b3-rocket.com';`;
-      const exp2 = (await app.inject({ method: 'GET', url: '/api/domains?limit=10000', headers: wsHeaders(ws.id) })).json();
-      assert.equal(exp2.domains.find((d) => d.domain === 'p3b3-rocket.com')?.total_saves, 99999, 'limit > 200 must bypass in-memory domainIntelligenceCache');
+      const exp2 = (await app.inject({ method: 'GET', url: '/api/domains?limit=10000&for_export=true', headers: wsHeaders(ws.id) })).json();
+      assert.equal(exp2.domains.find((d) => d.domain === 'p3b3-rocket.com')?.total_saves, 99999, 'for_export must bypass in-memory domainIntelligenceCache');
     } finally {
       await app.close();
       invalidateWorkspaceCaches(ws.id);

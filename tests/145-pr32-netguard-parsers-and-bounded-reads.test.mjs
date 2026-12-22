@@ -72,6 +72,11 @@ async function withLoopbackBlackholeDns(fn) {
   }
 }
 
+async function withRefKeepAlive(fn) {
+  const keepAlive = setTimeout(() => {}, 10_000);
+  try { return await fn(); } finally { clearTimeout(keepAlive); }
+}
+
 describe('145A. PR #32 Net-Guard P1 (c-ares DNS, Combined Deadlines, Redirect URL & Agent Close)', () => {
   it('enforces c-ares dns.Resolver timeout and AbortSignal cancellation via resolver.cancel()', async () => {
     await withLoopbackBlackholeDns(async (blackholeServer) => {
@@ -113,7 +118,7 @@ describe('145A. PR #32 Net-Guard P1 (c-ares DNS, Combined Deadlines, Redirect UR
     );
   });
 
-  it('enforces safeExternalFetch timeout EVEN when caller supplies an active AbortSignal', async () => {
+  it('enforces safeExternalFetch timeout EVEN when caller supplies an active AbortSignal', () => withRefKeepAlive(async () => {
     await closeSafeExternalFetch();
     const okLookup = async () => [{ address: '1.1.1.1', family: 4 }];
     const neverEndingFetch = (_url, init) => new Promise((_resolve, reject) => {
@@ -165,9 +170,9 @@ describe('145A. PR #32 Net-Guard P1 (c-ares DNS, Combined Deadlines, Redirect UR
     } finally {
       await closeSafeExternalFetch();
     }
-  });
+  }));
 
-  it('bounds connectSafeTcpSocket DNS + TCP under a shared timeoutMs budget and closes cleanly on server onClose', async () => {
+  it('bounds connectSafeTcpSocket DNS + TCP under a shared timeoutMs budget and closes cleanly on server onClose', () => withRefKeepAlive(async () => {
     let tcpCalls = 0;
     const t0 = performance.now();
     await assert.rejects(
@@ -208,7 +213,7 @@ describe('145A. PR #32 Net-Guard P1 (c-ares DNS, Combined Deadlines, Redirect UR
     const app = makeTestApp({ sql: createMockSql(() => TWO_WORKSPACES_FIXTURE) });
     await assert.rejects(() => safeExternalFetch('http://127.0.0.1/blocked'), SsrfBlockedError);
     await app.close();
-  });
+  }));
 });
 
 describe('145B. PR #32 Bounded Response Reader & Undici Body Drains', () => {
