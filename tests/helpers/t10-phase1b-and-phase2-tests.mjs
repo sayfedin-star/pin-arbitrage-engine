@@ -215,7 +215,7 @@ export async function runPhase2TrackedPinsShardingTests() {
     }
   });
 
-  assert.deepEqual(pidgetsBatchCalls, [{ size: 115, concurrency: 4 }], 'Phase 2 must pass full pidgetsIds array into batchPidgetsFn with concurrency: 4');
+  assert.deepEqual(pidgetsBatchCalls, [{ size: 115, concurrency: 2 }], 'Phase 2 must pass full pidgetsIds array into batchPidgetsFn with concurrency: 2');
   assert.equal(phase2Res.sliceCount, 115);
   assert.equal(phase2Res.refreshedCount, 115);
   assert.equal(phase2Res.pidgetsHitCount, 115);
@@ -236,5 +236,5 @@ export async function runPhase2TrackedPinsShardingTests() {
       return new Map();
     }
   });
-  assert.deepEqual(seenBatches, [{ size: 60, concurrency: 4 }]);
+  assert.deepEqual(seenBatches, [{ size: 60, concurrency: 2 }]);
 }

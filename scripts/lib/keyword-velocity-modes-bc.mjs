@@ -308,19 +308,20 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
   }
   const folderContext = { is_synthetic_context: true, folder_id: fid, workspace_id: effectiveFolderWid, keyword: folderRow.name, all_keyword_ids: Array.from(folderKeywordIdSet), id: null };
 
-  const { enrichedList, unifiedDbSynced, cachedCount, fetchedCount, deadCount, skippedSameDayCount, softWallClockHit, remainingCount } = await inspectAndFlushVelocitySlice({
+  const { enrichedList, unifiedDbSynced, cachedCount, fetchedCount, deadCount, skippedSameDayCount, transientDeferredCount = 0, softWallClockHit, remainingCount } = await inspectAndFlushVelocitySlice({
     sql, pins: myPins, context: folderContext,
     sliceLabel: `Folder Slice ${workerIndex + 1}/${workerTotal}`,
     workspaceId: effectiveFolderWid, logPrefix: '[Mode C]', signal, softWallClockMs,
     manifestKey, workerIndex
   });
-  console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins (same-day skipped: ${skippedSameDayCount}) | Flushed ${unifiedDbSynced} chunk(s) to Unified PostgreSQL${softWallClockHit ? ` [soft-wall-clock: ${remainingCount} deferred]` : ''}.`);
+  console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins (same-day skipped: ${skippedSameDayCount}) | Flushed ${unifiedDbSynced} chunk(s) to Unified PostgreSQL${softWallClockHit ? ` [soft-wall-clock: ${remainingCount} deferred]` : ''}${transientDeferredCount > 0 ? ` [pidgets-deferred: ${transientDeferredCount}]` : ''}.`);
 
   if (stepSummaryPath) {
     let md = `### 📁 Folder Runner Slice ${workerIndex + 1}/${workerTotal} Summary\n\n`;
     md += `- **Folder**: \`Folder #${fid}\`\n`;
     if (phase1aTotalFailureC) md += '- **Phase 1A Status**: ⚠️ All assigned SERP harvests failed on this runner\n';
     if (softWallClockHit) md += `- **Phase 1B Soft Wall-Clock**: ⏱️ Cleanly exited at 80m budget (**${remainingCount}** pins deferred)\n`;
+    if (transientDeferredCount > 0) md += `- **Phase 1B Transient Deferrals**: ⚠️ **${transientDeferredCount}** Pidgets pin(s) deferred to bounded resume\n`;
     md += `- **Assigned Slice Pins**: **${myPins.length}** | **Cached**: **${cachedCount}** (Same-Day UTC Skip: **${skippedSameDayCount}**) | **Live**: **${fetchedCount}** | **Deferred**: **${myPins.length - enrichedList.length}** | **Dead/404**: **${deadCount}** | **Synced**: **${unifiedDbSynced > 0 || skippedSameDayCount > 0 ? 'Yes' : 'No'}**\n\n`;
     appendStepSummary(md, stepSummaryPath);
   }

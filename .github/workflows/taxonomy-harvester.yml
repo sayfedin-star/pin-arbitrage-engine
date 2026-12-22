@@ -121,6 +121,10 @@ on:
         required: false
       INSTABOX_MACHINE_ID:
         required: false
+    outputs:
+      needs_resume:
+        description: 'True when Taxonomy Harvester Pass 1 left remaining due slugs for in-DAG Pass 2'
+        value: ${{ jobs.finalize-and-notify.outputs.needs_resume }}
 
 concurrency:
   group: taxonomy-harvester-${{ github.ref }}
@@ -138,7 +142,7 @@ jobs:
   # ============================================================================
   # STAGE 0: Unified Volume-Driven Fleet Planner (ALL Modes, 1..20 Dynamic Shards)
   # - due == 0: stamp fresh summary, invalidate VPS cache, 0 shards spawned
-  # - > 0 due: emit bounded gzip+base64 manifest (or deterministic trends_cache snapshot key) + 1..20 shards
+  # - > 0 due: persist deterministic trends_cache harvest_manifest snapshot (manifest_key) + 1..20 shards
   # ============================================================================
   plan-fleet:
     name: Stage 0 - Plan & Route Taxonomy Fleet
@@ -150,7 +154,6 @@ jobs:
       due_count: ${{ steps.plan.outputs.due_count }}
       shard_count: ${{ steps.plan.outputs.shard_count }}
       shards: ${{ steps.plan.outputs.shards }}
-      manifest_gz_b64: ${{ steps.plan.outputs.manifest_gz_b64 }}
       manifest_key: ${{ steps.plan.outputs.manifest_key }}
       resolved_country: ${{ steps.plan.outputs.resolved_country }}
     steps:
@@ -246,7 +249,6 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
           APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
-          MANIFEST_GZ_B64: ${{ needs.plan-fleet.outputs.manifest_gz_b64 }}
           MANIFEST_KEY: ${{ needs.plan-fleet.outputs.manifest_key }}
           HARVEST_MODE: ${{ inputs.mode || 'scheduled_due' }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
@@ -271,6 +273,9 @@ jobs:
     if: always() && !cancelled() && needs.plan-fleet.result == 'success' && needs.plan-fleet.outputs.has_due == 'true' && needs.plan-fleet.outputs.ran_inline != 'true' && needs.plan-fleet.outputs.shard_count != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      needs_resume: ${{ steps.finalize.outputs.needs_resume }}
+      remaining_due: ${{ steps.finalize.outputs.remaining_due }}
     steps:
       - name: 1. Checkout repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -303,7 +308,6 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
           APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
-          MANIFEST_GZ_B64: ${{ needs.plan-fleet.outputs.manifest_gz_b64 }}
           MANIFEST_KEY: ${{ needs.plan-fleet.outputs.manifest_key }}
           HARVEST_MODE: ${{ inputs.mode || 'scheduled_due' }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
@@ -312,7 +316,8 @@ jobs:
           CLUSTER_ID: ${{ inputs.cluster_id || '' }}
           COUNTRY: ${{ needs.plan-fleet.outputs.resolved_country || inputs.country || '' }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
-        run: node scripts/taxonomy-harvester.mjs --finalize
+          STAGE1_RESULT: ${{ needs.harvest-shard.result }}
+        run: node scripts/taxonomy-harvester.mjs --finalize --trigger-source="${TRIGGER_SOURCE}"
 
       - name: 5a. Encode Taxonomy Auto-Resume Event Query
         id: resume_event

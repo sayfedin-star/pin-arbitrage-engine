@@ -17,6 +17,7 @@ export const BRIDGE_STATE_KEYS = Object.freeze({
   daemonPid: 'PAE_BRIDGE_DAEMON_PID',
   pidFile: 'PAE_BRIDGE_PID_FILE',
   leaseId: 'PAE_BRIDGE_LEASE_ID',
+  leaseFile: 'PAE_BRIDGE_LEASE_FILE',
   machineId: 'PAE_BRIDGE_MACHINE_ID',
   apiBaseUrl: 'PAE_BRIDGE_API_BASE_URL'
 });
@@ -211,7 +212,7 @@ export async function runOptionalCapsuleSubprocess({
   });
 }
 
-export function buildBridgeLauncherEnv(baseEnv, inputs) {
+export function buildBridgeLauncherEnv(baseEnv, inputs, leaseRenewal = null) {
   const next = {
     ...baseEnv,
     SKIP_TUNNEL: inputs.skipTunnel ? 'true' : 'false',
@@ -226,9 +227,20 @@ export function buildBridgeLauncherEnv(baseEnv, inputs) {
   };
   delete next.IB_API_KEY;
   delete next.IB_MACHINE_ID;
+  delete next.PAE_LEASE_RENEW_ENABLED;
+  delete next.PAE_LEASE_RENEW_FILE;
+  delete next.INSTABOX_LEASE_ID;
   if (inputs.shardIndex !== '') next.SHARD_INDEX = inputs.shardIndex;
   else delete next.SHARD_INDEX;
   if (inputs.apiBaseUrl) next.INSTABOX_API_BASE_URL = inputs.apiBaseUrl;
+  if (leaseRenewal && leaseRenewal.enabled) {
+    next.PAE_LEASE_RENEW_ENABLED = '1';
+    if (leaseRenewal.machineId) next.INSTABOX_MACHINE_ID = leaseRenewal.machineId;
+    if (leaseRenewal.leaseId) next.INSTABOX_LEASE_ID = leaseRenewal.leaseId;
+    if (leaseRenewal.leaseStateFile) next.PAE_LEASE_RENEW_FILE = leaseRenewal.leaseStateFile;
+    if (leaseRenewal.ttlSeconds) next.INSTABOX_LEASE_TTL_SECONDS = String(leaseRenewal.ttlSeconds);
+    if (leaseRenewal.capsuleCliPath) next.PAE_CAPSULE_CLI_PATH = leaseRenewal.capsuleCliPath;
+  }
   return next;
 }
 

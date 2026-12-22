@@ -237,10 +237,18 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
       }
     }
   }
-  if (strictHardening && fileName === 'taxonomy-harvester.yml') {
-    const finJob = (jobs.get('finalize-and-notify') || []).join('\n');
-    if (finJob.includes('taxonomy_auto_resume') && !finJob.includes("inputs.trigger_source != 'overnight'")) {
-      errors.push("taxonomy-harvester.yml [job:finalize-and-notify]: out-of-band taxonomy_auto_resume must be disabled when inputs.trigger_source == 'overnight'.");
+  if (fileName === 'taxonomy-harvester.yml') {
+    if (/\b(?:MANIFEST_GZ_B64|manifest_gz_b64|manifest-gz-b64)\b/.test(text)) {
+      errors.push('taxonomy-harvester.yml: forbidden MANIFEST_GZ_B64/manifest_gz_b64 env/output (Linux E2BIG risk — use DB MANIFEST_KEY SSOT).');
+    }
+    if (strictHardening) {
+      const finJob = (jobs.get('finalize-and-notify') || []).join('\n');
+      if (finJob.includes('taxonomy_auto_resume') && !finJob.includes("inputs.trigger_source != 'overnight'")) {
+        errors.push("taxonomy-harvester.yml [job:finalize-and-notify]: out-of-band taxonomy_auto_resume must be disabled when inputs.trigger_source == 'overnight'.");
+      }
+      if (!/\bneeds_resume:[\s\S]*?\bvalue:\s*\$\{\{\s*jobs\.finalize-and-notify\.outputs\.needs_resume\s*\}\}/.test(wfHeaderLines.join('\n')) || !/\bneeds_resume:\s*\$\{\{\s*steps\.finalize\.outputs\.needs_resume\s*\}\}/.test(finJob)) {
+        errors.push('taxonomy-harvester.yml: workflow_call and finalize-and-notify job must expose needs_resume output for overnight taxonomy-harvester-pass2.');
+      }
     }
   }
   if (strictHardening && fileName === 'crawler-pipeline.yml') {

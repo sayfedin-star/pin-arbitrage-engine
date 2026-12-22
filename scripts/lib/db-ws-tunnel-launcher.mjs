@@ -13,6 +13,16 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ensureCloudflaredBinary } from './db-cloudflared-binary.mjs';
 import { probePgWireHandshake, isLoopbackDatabaseUrl, parseDatabaseTarget, redactTunnelSecrets, createDbWsTunnelServer } from './db-ws-tunnel-client.mjs';
+import {
+  resolveCapsuleCliPath,
+  buildAllowlistedEnv,
+  buildCapsuleChildEnv,
+  buildWsDaemonEnv,
+  extractDaemonLeaseRenewalConfig
+} from './db-tunnel-env-allowlist.mjs';
+import { startDaemonLeaseRenewal } from './db-tunnel-lease-renewer.mjs';
+
+export { resolveCapsuleCliPath, buildCapsuleChildEnv };
 
 const DEFAULT_DB_HOSTNAME = 'db.hymum.com';
 const DEFAULT_PROBE_ATTEMPTS = 20;
@@ -23,46 +33,6 @@ const RECOVER_TIMEOUT_HEADROOM_SEC = 180;
 const INLINE_NODE_EVAL_LONG_RE = /^--(?:eval|print)(?:=|$)/;
 const INLINE_NODE_EVAL_SHORT_RE = /^-(?:e|p|pe|ep)(?:=|$)/;
 const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-const BASE_CHILD_ENV_KEYS = Object.freeze([
-  'PATH', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA',
-  'SYSTEMROOT', 'COMSPEC', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'USER', 'USERNAME',
-  'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR', 'LANG', 'LC_ALL', 'TZ', 'NODE_ENV',
-  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'
-]);
-const WS_DAEMON_ENV_KEYS = Object.freeze([
-  'PAE_WS_HEARTBEAT_INTERVAL_MS', 'PAE_WS_HEARTBEAT_TIMEOUT_MS', 'PAE_WS_MAX_RETRIES', 'PAE_WS_RETRY_DELAY_MS'
-]);
-const CAPSULE_COMMON_ENV_KEYS = Object.freeze([
-  'INSTABOX_API_BASE_URL', 'INSTABOX_LEASE_TTL_SECONDS', 'INSTABOX_LEASE_ID', 'INSTABOX_LEASE_LABEL',
-  'INSTABOX_MAX_COOLDOWN_WAIT_SEC', 'INSTABOX_PG_CONTAINER', 'INSTABOX_PG_USER', 'INSTABOX_PG_DB', 'INSTABOX_APP_DIR',
-  'GITHUB_ACTIONS', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_JOB', 'GITHUB_WORKFLOW', 'GITHUB_SHA', 'GITHUB_REF',
-  'SHARD_INDEX', 'WORKER_INDEX'
-]);
-const CAPSULE_WAKE_ENV_KEYS = Object.freeze(['APP_PUBLIC_URL', 'API_SECRET_KEY']);
-const CAPSULE_TEST_HARNESS_KEYS = Object.freeze([
-  'TEST_CAPSULE_MARKER', 'TEST_CAPSULE_VERBOSE', 'TEST_CAPSULE_FAIL', 'TEST_CAPSULE_LOG',
-  'TEST_BRIDGE_OPEN_FILE', 'PAE_TUNNEL_PID_FILE'
-]);
-
-function buildAllowlistedEnv(src, extraKeys = [], overrides = {}) {
-  const out = {};
-  if (src && typeof src === 'object') {
-    const allowedUpper = new Set([...BASE_CHILD_ENV_KEYS, ...extraKeys].map((k) => k.toUpperCase()));
-    for (const k of Object.keys(src)) {
-      if (src[k] !== undefined && allowedUpper.has(k.toUpperCase())) out[k] = src[k];
-    }
-  }
-  return Object.assign(out, overrides);
-}
-
-/** Builds a minimal explicit env allowlist for spawned InstaBox capsule CLI subcommands. */
-export function buildCapsuleChildEnv(src, { subcommand = '', apiKey, machineId, apiBaseUrl = '', includeTestHarness = false } = {}) {
-  const needsWake = subcommand === 'wake-and-lease' || subcommand === 'recover';
-  const extra = [...CAPSULE_COMMON_ENV_KEYS, ...(needsWake ? CAPSULE_WAKE_ENV_KEYS : []), ...(includeTestHarness ? CAPSULE_TEST_HARNESS_KEYS : [])];
-  const overrides = { INSTABOX_API_KEY: apiKey, INSTABOX_MACHINE_ID: machineId, ...(apiBaseUrl ? { INSTABOX_API_BASE_URL: apiBaseUrl } : {}) };
-  return buildAllowlistedEnv(src, extra, overrides);
-}
 
 /** Detects inline Node eval/print flags (`-e`, `--eval`, `-p`, `--print`) before `--`. */
 function hasInlineNodeEvalFlag(execArgv = process.execArgv) {
@@ -87,11 +57,6 @@ function isDirectCliExecution(moduleUrl, { argv = process.argv, execArgv = proce
   } catch (_) {
     return false;
   }
-}
-
-/** Computes default optional capsule CLI path (`scripts/instabox/cli.mjs`) with 0 AST imports. */
-export function resolveCapsuleCliPath(baseModuleUrl = import.meta.url) {
-  return path.resolve(path.dirname(fileURLToPath(baseModuleUrl)), '..', 'instabox', 'cli.mjs');
 }
 
 function resolvePosInt(raw, fallback) {
@@ -214,9 +179,12 @@ async function runOptionalCapsuleRecover({ env = process.env, capsuleCliPath, sp
 async function runWsTunnelDaemonFromEnv({ env = process.env, logger = console } = {}) {
   const apiSecretKey = String(env.API_SECRET_KEY || '').trim();
   const parsed = parseDatabaseTarget(env.DATABASE_URL, '127.0.0.1', 5432);
+  const leaseRenewalConfig = extractDaemonLeaseRenewalConfig(env);
   if (env === process.env) {
     delete process.env.API_SECRET_KEY;
     delete process.env.DATABASE_URL;
+    delete process.env.INSTABOX_API_KEY;
+    delete process.env.IB_API_KEY;
   }
   const appPublicUrl = String(env.APP_PUBLIC_URL || '').trim();
   const host = String(env.PAE_TUNNEL_LISTEN_HOST || '').trim() || parsed.host || '127.0.0.1';
@@ -236,11 +204,17 @@ async function runWsTunnelDaemonFromEnv({ env = process.env, logger = console } 
   });
   logger.log(`[db-ws-tunnel:daemon] Listening on ${tunnel.host}:${tunnel.port} -> ${redactTunnelSecrets(appPublicUrl)}/api/internal/db-bridge`);
 
+  const leaseRenewer = leaseRenewalConfig
+    ? startDaemonLeaseRenewal({ ...leaseRenewalConfig, baseEnv: env, extraSecrets: [apiSecretKey], logger })
+    : null;
+  tunnel.server.once('close', () => { leaseRenewer?.stop(); });
+
   let shuttingDown = false;
   const shutdown = async (signal) => {
     if (shuttingDown) return;
     shuttingDown = true;
     logger.log(`[db-ws-tunnel:daemon] Received ${signal}; closing tunnel cleanly...`);
+    leaseRenewer?.stop();
     try { await tunnel.close(); } catch (_) {}
     process.exit(0);
   };
@@ -318,9 +292,8 @@ export async function runTunnelCliLauncher({
     }
     cmdArgs = ['access', 'tcp', '--hostname', plan.dbHostname, '--url', `${host}:${port}`];
   } else {
-    childEnv = buildAllowlistedEnv(env, WS_DAEMON_ENV_KEYS, {
-      PAE_WS_TUNNEL_DAEMON: '1', PAE_TUNNEL_LISTEN_HOST: host, PAE_TUNNEL_LISTEN_PORT: String(port),
-      APP_PUBLIC_URL: plan.appPublicUrl, API_SECRET_KEY: plan.apiSecretKey
+    childEnv = buildWsDaemonEnv(env, {
+      host, port, appPublicUrl: plan.appPublicUrl, apiSecretKey: plan.apiSecretKey, capsuleCliPath
     });
     cmd = process.execPath;
     cmdArgs = [path.resolve(entryScriptPath)];

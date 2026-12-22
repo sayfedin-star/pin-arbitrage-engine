@@ -117,11 +117,34 @@ jobs:
       INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_MACHINE_ID }}
 
   # ============================================================================
+  # STAGE 3 (PASS 2): Conditional In-DAG Taxonomy Harvester Resume (Zone-B)
+  # ============================================================================
+  taxonomy-harvester-pass2:
+    name: Stage 3 (Pass 2) - Taxonomy Harvester Resume
+    needs: [taxonomy-harvester]
+    if: always() && !cancelled() && needs.taxonomy-harvester.outputs.needs_resume == 'true'
+    uses: ./.github/workflows/taxonomy-harvester.yml
+    with:
+      mode: 'scheduled_due'
+      workspace_id: ${{ inputs.workspace_id || 'all' }}
+      force_refresh: false
+      skip_wakeup: 'false'
+      trigger_source: 'overnight'
+    secrets:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+      APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+      INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_MACHINE_ID }}
+
+  # ============================================================================
   # STAGE 4: Creator Profile Metrics (Zone-B, 20/20, 60m soft / 75m hard)
   # ============================================================================
   creator-profile-metrics:
     name: Stage 4 - Creator Profile Metrics
-    needs: [taxonomy-harvester]
+    needs: [creator-sync, taxonomy-harvester, taxonomy-harvester-pass2]
     if: always() && !cancelled()
     uses: ./.github/workflows/creator-profile-metrics.yml
     with:

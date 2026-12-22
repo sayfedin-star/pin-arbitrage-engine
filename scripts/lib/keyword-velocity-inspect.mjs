@@ -206,7 +206,14 @@ async function inspectPin(pin, kw, options = {}) {
  * - Stage 2: Deep `fetchPinHybrid` fallback ONLY for missing DNA, `--force-deep`, or Pidgets fallback cases.
  */
 export async function inspectPinsConcurrently(pins, kw, label = 'Worker', options = {}) {
-  if (!pins || pins.length === 0) return [];
+  if (!pins || pins.length === 0) {
+    if (options.statsOut && typeof options.statsOut === 'object') {
+      options.statsOut.deadlineSkipped = 0;
+      options.statsOut.deadlineHit = false;
+      options.statsOut.pidgetsTransientSkipCount = 0;
+    }
+    return [];
+  }
   const sem = new Semaphore(CONCURRENCY);
   const enrichedPins = [];
   let completedCount = 0;
@@ -241,8 +248,9 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
   if (pidgetsCandidateIds.length > 0 && !options.signal?.aborted && !isPastDeadline()) {
     try {
       const batchRes = await batchPidgetsFn(pidgetsCandidateIds, {
-        concurrency: 5,
-        ...(options.signal ? { signal: options.signal } : {})
+        concurrency: 2,
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(deadlineMs !== null ? { deadlineMs } : {})
       });
       if (batchRes instanceof Map) pidgetsMap = batchRes;
     } catch (pErr) {
@@ -254,10 +262,6 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
 
   const pool = pinDecisions.map(({ pin: p, guard, sameDayAttemptSkipped }) => sem.run(async () => {
     if (options.signal?.aborted) return;
-    if (isPastDeadline()) {
-      deadlineSkippedCount += 1;
-      return;
-    }
     try {
       if (guard.lane === 'deleted') return;
       if (sameDayAttemptSkipped) {
@@ -287,17 +291,21 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
         return;
       }
 
-      if (guard.lane === 'pidgets') {
-        const pidgetsPin = pidgetsMap.get(String(p.pin_id));
-        if (canSatisfyPinFromPidgets(p, pidgetsPin, nowMs, options)) {
-          pidgetsHitCount++;
-          enrichedPins.push(buildPidgetsEnrichedPin(p, pidgetsPin, kw));
-          return;
-        }
-        if (pidgetsPin?.is_transient_error === true) {
-          pidgetsTransientSkipCount++;
-          return;
-        }
+      const pidgetsPin = guard.lane === 'pidgets' ? pidgetsMap.get(String(p.pin_id)) : undefined;
+      if (guard.lane === 'pidgets' && canSatisfyPinFromPidgets(p, pidgetsPin, nowMs, options)) {
+        pidgetsHitCount++;
+        enrichedPins.push(buildPidgetsEnrichedPin(p, pidgetsPin, kw));
+        return;
+      }
+
+      if (isPastDeadline()) {
+        deadlineSkippedCount += 1;
+        return;
+      }
+
+      if (guard.lane === 'pidgets' && pidgetsPin?.is_transient_error === true) {
+        pidgetsTransientSkipCount++;
+        return;
       }
 
       deepFallbackCount++;
@@ -317,6 +325,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
   if (options.statsOut && typeof options.statsOut === 'object') {
     options.statsOut.deadlineSkipped = deadlineSkippedCount;
     options.statsOut.deadlineHit = deadlineSkippedCount > 0;
+    options.statsOut.pidgetsTransientSkipCount = pidgetsTransientSkipCount;
   }
   return enrichedPins;
 }

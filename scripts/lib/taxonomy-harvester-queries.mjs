@@ -268,64 +268,62 @@ export async function collectShardedGlobalDueTerms(sql, {
   return { scopes, skippedManual, totalCandidates, freshSkipped, globalDueCount: ordered.length, shardDue, workerIndex: safeIndex, workerTotal: safeTotal, country: resolvedCountry };
 }
 
-/**
- * Evaluates bounded Stage-2 auto-resume via a UTC-day `trends_cache` counter (zero extra GHA inputs).
- * Counts manifest slugs still unharvested (>2h stale or missing in `pinterest_interest_taxonomy`),
- * skips chaining on rate-limit or once `maxResumes` (default 3) is reached, and bumps counter atomically.
- */
+/** Evaluates Stage-2 resume via UTC-day `trends_cache`: in-DAG Pass 2 on `overnight` (0 external quota burned) + monotonic progress guard. */
 export async function evaluateTaxonomyAutoResume(sql, {
   slugs = [], mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null,
-  clusterId = null, country = 'US', rateLimited = false,
+  clusterId = null, country = 'US', rateLimited = false, triggerSource = '', inDagResume = undefined,
+  stage1Result = '', softWallClockHit = false, aborted = false,
   maxResumes = DEFAULT_MAX_TAXONOMY_AUTO_RESUMES, nowMs = Date.now()
 } = {}) {
-  const safeMax = Math.max(0, Math.min(10, Math.trunc(Number(maxResumes) || DEFAULT_MAX_TAXONOMY_AUTO_RESUMES)));
+  const safeMax = maxResumes === 0 ? 0 : Math.max(0, Math.min(10, Math.trunc(Number(maxResumes) || DEFAULT_MAX_TAXONOMY_AUTO_RESUMES)));
   const effCountry = normalizeHarvestCountry(country);
-  const utcDate = new Date(nowMs).toISOString().slice(0, 10);
-  const scopeKey = buildTaxonomyAutoResumeKey({ mode, workspaceId, folderId, keywordId, clusterId, country: effCountry, utcDate });
+  const scopeKey = buildTaxonomyAutoResumeKey({ mode, workspaceId, folderId, keywordId, clusterId, country: effCountry, utcDate: new Date(nowMs).toISOString().slice(0, 10) });
   const uniqueSlugs = Array.from(new Set((Array.isArray(slugs) ? slugs : []).map((s) => String(s || '').trim()).filter(Boolean)));
+  const useInDag = inDagResume !== undefined ? Boolean(inDagResume) : String(triggerSource || '').trim().toLowerCase() === 'overnight';
+  const cleanStage1 = String(stage1Result || '').trim().toLowerCase();
+  const base = { needs_resume: false, remaining_due: 0, resume_count: 0, max_resumes: safeMax, capped: false, scope_key: scopeKey, in_dag_resume: useInDag };
+  if (cleanStage1 === 'cancelled') return { ...base, reason: 'stage1_cancelled' };
+  if (typeof sql !== 'function' || uniqueSlugs.length === 0 || (!useInDag && safeMax === 0)) return { ...base, reason: 'nothing_remaining' };
 
-  if (typeof sql !== 'function' || uniqueSlugs.length === 0 || safeMax === 0) {
-    return { needs_resume: false, remaining_due: 0, resume_count: 0, max_resumes: safeMax, capped: false, scope_key: scopeKey, reason: 'nothing_remaining' };
-  }
   const [remRow] = await sql`
-    SELECT COUNT(*)::int AS remaining_due
-    FROM UNNEST(${uniqueSlugs}::text[]) AS u(slug)
+    SELECT COUNT(*)::int AS remaining_due FROM UNNEST(${uniqueSlugs}::text[]) AS u(slug)
     LEFT JOIN pinterest_interest_taxonomy pit ON pit.country = ${effCountry} AND pit.slug = u.slug
     WHERE pit.slug IS NULL OR pit.updated_at IS NULL OR pit.updated_at < NOW() - INTERVAL '2 hours';`;
   const remainingDue = Math.max(0, Number(remRow?.remaining_due || 0));
-  if (remainingDue === 0 || rateLimited) {
-    return {
-      needs_resume: false, remaining_due: remainingDue, resume_count: 0, max_resumes: safeMax,
-      capped: false, scope_key: scopeKey, reason: rateLimited ? 'rate_limited' : 'complete'
-    };
-  }
+  const latchField = useInDag ? 'in_dag_last_remaining_due' : 'last_remaining_due';
   const [counterRow] = await sql`
     SELECT payload FROM trends_cache
-    WHERE cache_kind = ${TAXONOMY_AUTO_RESUME_CACHE_KIND} AND country = ${effCountry}
-      AND filter_key = ${scopeKey} AND expires_at > NOW()
-    LIMIT 1;`;
+    WHERE cache_kind = ${TAXONOMY_AUTO_RESUME_CACHE_KIND} AND country = ${effCountry} AND filter_key = ${scopeKey} AND expires_at > NOW() LIMIT 1;`;
   const prevPayload = parseJsonObject(counterRow?.payload, { fallback: {} });
   const currentCount = Math.max(0, Math.trunc(Number(prevPayload.resume_count || 0)));
-  if (currentCount >= safeMax) {
-    return {
-      needs_resume: false, remaining_due: remainingDue, resume_count: currentCount,
-      max_resumes: safeMax, capped: true, scope_key: scopeKey, reason: 'max_resumes_reached'
-    };
+  const nowIso = new Date(nowMs).toISOString();
+
+  if (remainingDue === 0) {
+    if (counterRow?.payload && (Object.prototype.hasOwnProperty.call(prevPayload, latchField) || (!useInDag && Object.prototype.hasOwnProperty.call(prevPayload, 'remaining_due')))) {
+      const cleaned = { ...prevPayload, updated_at: nowIso };
+      delete cleaned[latchField];
+      if (!useInDag) delete cleaned.remaining_due;
+      await sql`UPDATE trends_cache SET payload = ${jsonbParam(sql, cleaned)}, updated_at = NOW() WHERE cache_kind = ${TAXONOMY_AUTO_RESUME_CACHE_KIND} AND country = ${effCountry} AND filter_key = ${scopeKey};`;
+    }
+    return { ...base, remaining_due: 0, resume_count: currentCount, reason: 'complete' };
   }
-  const nextCount = currentCount + 1;
-  const nextPayload = {
-    resume_count: nextCount, max_resumes: safeMax, remaining_due: remainingDue,
-    mode: String(mode || 'scheduled_due'), updated_at: new Date(nowMs).toISOString()
-  };
+  if (!useInDag && rateLimited) return { ...base, remaining_due: remainingDue, resume_count: currentCount, reason: 'rate_limited' };
+  if (!useInDag && currentCount >= safeMax) return { ...base, remaining_due: remainingDue, resume_count: currentCount, capped: true, reason: 'max_resumes_reached' };
+  const rawPrevRem = prevPayload[latchField] ?? (!useInDag ? prevPayload.remaining_due : undefined);
+  const prevRemainingDue = (rawPrevRem !== undefined && rawPrevRem !== null && Number.isFinite(Number(rawPrevRem))) ? Math.max(0, Math.trunc(Number(rawPrevRem))) : null;
+  if (prevRemainingDue !== null && remainingDue >= prevRemainingDue) {
+    return { ...base, remaining_due: remainingDue, prev_remaining_due: prevRemainingDue, resume_count: currentCount, reason: 'no_progress' };
+  }
+  const nextCount = useInDag ? currentCount : currentCount + 1;
+  const nextPayload = useInDag
+    ? { ...prevPayload, resume_count: currentCount, max_resumes: safeMax, in_dag_resume_count: Math.max(0, Math.trunc(Number(prevPayload.in_dag_resume_count || 0))) + 1, in_dag_last_remaining_due: remainingDue, mode: String(mode || 'scheduled_due'), updated_at: nowIso }
+    : { ...prevPayload, resume_count: nextCount, max_resumes: safeMax, remaining_due: remainingDue, last_remaining_due: remainingDue, mode: String(mode || 'scheduled_due'), updated_at: nowIso };
   await sql`
     INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
     VALUES (${TAXONOMY_AUTO_RESUME_CACHE_KIND}, ${effCountry}, ${scopeKey}, ${jsonbParam(sql, nextPayload)}, NOW() + INTERVAL '24 hours', NOW())
-    ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
-      payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = NOW();`;
-  return {
-    needs_resume: true, remaining_due: remainingDue, resume_count: nextCount,
-    max_resumes: safeMax, capped: false, scope_key: scopeKey, reason: 'remaining_due_after_soft_exit'
-  };
+    ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = NOW();`;
+  const interruption = softWallClockHit ? 'soft_wall_clock' : (rateLimited ? 'rate_limited' : (aborted ? 'aborted' : (cleanStage1 === 'failure' ? 'stage1_failure' : 'remaining_due')));
+  return { ...base, needs_resume: true, remaining_due: remainingDue, resume_count: nextCount, reason: useInDag ? 'in_dag_resume_requested' : 'remaining_due_after_soft_exit', interruption };
 }
 
 export async function queryFolderTaxonomyTotals(sql, { workspaceId, folderId, includeRelated = true, surface = 'all', country = 'US' } = {}) {

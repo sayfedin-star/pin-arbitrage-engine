@@ -95,6 +95,7 @@ export async function syncCompetitorBoardPins(
   let truncatedByBudget = false;
   let rateLimited = false;
   let rateLimitedHost = null;
+  let rateLimitedRetryAfter = null;
   let circuitBreakerHost = null;
   let rssDegraded = Boolean(rssState?.disabled);
   let pubDatesMap = new Map();
@@ -124,6 +125,7 @@ export async function syncCompetitorBoardPins(
       allQualifiedCount += stage1.allQualifiedCount;
       rateLimited = stage1.rateLimited;
       rateLimitedHost = stage1.rateLimitedHost || null;
+      rateLimitedRetryAfter = stage1.retryAfter ?? null;
       stoppedReason = stage1.stoppedReason;
       truncatedByBudget = stage1.truncatedByBudget;
       rssDegraded = Boolean(rssDegraded || stage1.rssDegraded);
@@ -169,6 +171,7 @@ export async function syncCompetitorBoardPins(
     pages_crawled: pagesCrawled, total_fetched: totalFetched, crawled: totalFetched,
     qualified: allQualifiedCount, inserted: allQualifiedCount, rate_limited: rateLimited,
     ...(rateLimitedHost ? { rate_limited_host: rateLimitedHost } : {}),
+    ...(rateLimitedRetryAfter ? { retry_after: rateLimitedRetryAfter } : {}),
     ...(circuitBreakerHost ? { circuit_breaker_host: circuitBreakerHost } : {}),
     ...(rssDegraded ? { rss_degraded: true } : {}),
     ...(pidgetsForbiddenSkipped ? { pidgets_skipped_403: true } : {}),

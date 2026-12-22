@@ -101,7 +101,7 @@ export function classifyRouteError(err, {
   // 1. Pinterest Circuit Breaker / Rate Limit -> 429 PINTEREST_RATE_LIMITED
   if (isPinterestCircuitBreakerError(err, rawStatus)) {
     const host = String(err?.host || 'www').trim() || 'www';
-    const retryAfter = Math.max(1, Number(err?.retryAfter ?? err?.retry_after ?? err?.remaining_seconds) || 60);
+    const retryAfter = Math.max(1, Number(err?.retryAfterSeconds ?? err?.remainingSeconds ?? err?.retryAfter ?? err?.retry_after ?? err?.remaining_seconds) || 60);
     const reason = redactSecrets(err?.reason || err?.message || 'HTTP 429/403 Rate Limit');
     return {
       kind: 'circuit_breaker',

@@ -355,7 +355,19 @@ export function buildZoneARelatedModulesHeaders({ pinId = '', rawCookie = '', ex
 }
 
 export function extractRetryAfterHeader(res) {
-  return res?.headers?.get?.('retry-after') ?? null;
+  const retryAfter = res?.headers?.get?.('retry-after');
+  if (retryAfter !== null && retryAfter !== undefined && String(retryAfter).trim() !== '') {
+    return retryAfter;
+  }
+  const xRetryAfter = res?.headers?.get?.('x-retry-after');
+  if (xRetryAfter !== null && xRetryAfter !== undefined && String(xRetryAfter).trim() !== '') {
+    return xRetryAfter;
+  }
+  return null;
+}
+
+export function isPinterestRateLimitedHeader(res) {
+  return String(res?.headers?.get?.('x-pinterest-rate-limited') ?? '').trim().toLowerCase() === 'true';
 }
 
 export function randomJitterMs(min = 2500, max = 4000) {
@@ -369,11 +381,18 @@ export function sleep(ms) {
 }
 
 export function parseRetryAfterSeconds(headerValue, defaultSec = 3) {
-  if (!headerValue) return defaultSec;
-  const num = parseInt(headerValue, 10);
-  if (!isNaN(num) && num > 0) return num;
-  const parsedDate = Date.parse(headerValue);
-  if (!isNaN(parsedDate)) {
+  if (headerValue === null || headerValue === undefined || headerValue === '') return defaultSec;
+  if (typeof headerValue === 'number') {
+    return Number.isFinite(headerValue) && headerValue > 0 ? Math.max(1, Math.ceil(headerValue)) : defaultSec;
+  }
+  const trimmed = String(headerValue).trim();
+  if (!trimmed) return defaultSec;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const num = Number(trimmed);
+    return Number.isFinite(num) && num > 0 ? Math.max(1, Math.ceil(num)) : defaultSec;
+  }
+  const parsedDate = Date.parse(trimmed);
+  if (!Number.isNaN(parsedDate)) {
     const diff = Math.ceil((parsedDate - Date.now()) / 1000);
     return diff > 0 ? diff : defaultSec;
   }

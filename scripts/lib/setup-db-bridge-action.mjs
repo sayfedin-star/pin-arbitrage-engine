@@ -12,10 +12,13 @@
  */
 
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveTunnelTransportTier, runTunnelCliLauncher } from './db-ws-tunnel-launcher.mjs';
+import { writeLeaseHandoffFile } from './db-tunnel-env-allowlist.mjs';
 import { ensureCloudflaredBinary } from './db-cloudflared-binary.mjs';
 import {
   BRIDGE_STATE_KEYS,
@@ -33,6 +36,25 @@ import {
   defaultIsPidAlive,
   terminateProcessSafe
 } from './setup-db-bridge-helpers.mjs';
+
+function resolveLeaseHandoffPath(env, stateFile) {
+  const explicit = String(env?.PAE_LEASE_RENEW_FILE || '').trim();
+  if (explicit) return explicit;
+  const pidFile = String(env?.PAE_TUNNEL_PID_FILE || '').trim();
+  if (pidFile) return `${pidFile}.lease.json`;
+  if (stateFile) return `${stateFile}.lease.json`;
+  const dir = process.platform === 'win32' ? os.tmpdir() : '/tmp';
+  return path.join(dir, `pae-bridge-lease-${process.pid}-${randomBytes(4).toString('hex')}.json`);
+}
+
+function removeFileIfExists(filePath) {
+  const target = String(filePath || '').trim();
+  if (!target) return false;
+  try {
+    if (fs.existsSync(target)) { fs.rmSync(target, { force: true }); return true; }
+  } catch (_) {}
+  return false;
+}
 
 /**
  * Node 24 Action `main` entrypoint:
@@ -55,11 +77,14 @@ export async function runSetupDbBridgeMain({
   const stateFile = String(env?.GITHUB_STATE || '').trim();
   const hasOverride = Boolean(capsuleCliPath || String(env?.PAE_CAPSULE_CLI_PATH || '').trim());
   const effectiveCliPath = hasOverride ? resolveEffectiveCapsuleCliPath(capsuleCliPath, env) : undefined;
+  const resolvedCliPath = resolveEffectiveCapsuleCliPath(capsuleCliPath, env);
+  const capsuleCliPresent = fs.existsSync(resolvedCliPath);
 
   let wakeResult = { attempted: false, ok: true, skipped: true, reason: inputs.skipWakeup ? 'skip_wakeup' : 'not_applicable', exitCode: 0, parsed: null };
   let leaseResult = { attempted: false, ok: true, skipped: true, reason: inputs.skipWakeup ? 'not_run' : 'wake_handled', exitCode: 0, parsed: null };
   let leaseId = '';
   let leaseMachineId = inputs.machineId;
+  let leaseTtlSeconds = null;
 
   if (!inputs.skipWakeup) {
     wakeResult = await runOptionalCapsuleSubprocess({
@@ -80,6 +105,9 @@ export async function runSetupDbBridgeMain({
     if (wakeResult.attempted && wakeResult.parsed) {
       leaseId = String(wakeResult.parsed.leaseId || '').trim();
       leaseMachineId = String(wakeResult.parsed.machineId || inputs.machineId).trim();
+      if (Number.isFinite(Number(wakeResult.parsed.ttlSeconds)) && Number(wakeResult.parsed.ttlSeconds) > 0) {
+        leaseTtlSeconds = Math.trunc(Number(wakeResult.parsed.ttlSeconds));
+      }
       if (leaseId) {
         writeGitHubState(stateFile, {
           [BRIDGE_STATE_KEYS.leaseId]: leaseId,
@@ -95,8 +123,36 @@ export async function runSetupDbBridgeMain({
     logger?.log?.('[setup-db-bridge] skip-wakeup=true — launching and verifying DB bridge first before optional per-job lease.');
   }
 
-  const bridgeEnv = buildBridgeLauncherEnv(env, inputs);
-  const plan = resolveTunnelTransportTier({ env: bridgeEnv });
+  const baseBridgeEnv = buildBridgeLauncherEnv(env, inputs);
+  const plan = resolveTunnelTransportTier({ env: baseBridgeEnv });
+  const canArmDaemonRenewal = Boolean(
+    !inputs.skipTunnel &&
+    plan.tier === 'ws_bridge' &&
+    capsuleCliPresent &&
+    inputs.instaboxApiKey &&
+    (leaseMachineId || inputs.machineId)
+  );
+  let deferredLeaseFile = '';
+  let leaseRenewalCfg = null;
+  if (canArmDaemonRenewal && !inputs.skipWakeup && leaseId) {
+    leaseRenewalCfg = {
+      enabled: true,
+      leaseId,
+      machineId: leaseMachineId || inputs.machineId,
+      ttlSeconds: leaseTtlSeconds,
+      capsuleCliPath: effectiveCliPath
+    };
+  } else if (canArmDaemonRenewal && inputs.skipWakeup) {
+    deferredLeaseFile = resolveLeaseHandoffPath(env, stateFile);
+    removeFileIfExists(deferredLeaseFile);
+    leaseRenewalCfg = {
+      enabled: true,
+      leaseStateFile: deferredLeaseFile,
+      machineId: inputs.machineId,
+      capsuleCliPath: effectiveCliPath
+    };
+  }
+  const bridgeEnv = leaseRenewalCfg ? buildBridgeLauncherEnv(env, inputs, leaseRenewalCfg) : baseBridgeEnv;
   const wrappedEnsureBinary = async (binOpts) => {
     const res = await ensureBinaryFn(binOpts);
     if (res?.binaryPath && (res.provisioned || res.cached) && env?.GITHUB_PATH) {
@@ -134,6 +190,7 @@ export async function runSetupDbBridgeMain({
   }
 
   const ok = launchRes?.exitCode === 0;
+  const spawnedWsDaemon = Boolean(ok && launchRes?.pid && launchRes?.mode === 'ws_bridge');
   if (ok && inputs.skipWakeup) {
     leaseResult = await runOptionalCapsuleSubprocess({
       subcommand: 'acquire-lease',
@@ -152,9 +209,18 @@ export async function runSetupDbBridgeMain({
       if (acquiredId) {
         leaseId = acquiredId;
         leaseMachineId = String(leaseResult.parsed.machineId || inputs.machineId).trim();
+        const acquiredTtl = Number.isFinite(Number(leaseResult.parsed.ttlSeconds)) && Number(leaseResult.parsed.ttlSeconds) > 0
+          ? Math.trunc(Number(leaseResult.parsed.ttlSeconds))
+          : undefined;
+        if (deferredLeaseFile && spawnedWsDaemon) {
+          try { writeLeaseHandoffFile(deferredLeaseFile, { active: true, leaseId, machineId: leaseMachineId, ttlSeconds: acquiredTtl }); } catch (err) {
+            logger?.warn?.(`[setup-db-bridge] Could not write deferred lease handoff file: ${err?.message || String(err)}`);
+          }
+        }
         writeGitHubState(stateFile, {
           [BRIDGE_STATE_KEYS.leaseId]: leaseId,
           [BRIDGE_STATE_KEYS.machineId]: leaseMachineId,
+          ...(deferredLeaseFile && spawnedWsDaemon ? { [BRIDGE_STATE_KEYS.leaseFile]: deferredLeaseFile } : {}),
           ...(inputs.apiBaseUrl ? { [BRIDGE_STATE_KEYS.apiBaseUrl]: inputs.apiBaseUrl } : {})
         });
         logger?.log?.(`[setup-db-bridge] Acquired per-job activity lease (machine=${leaseMachineId || 'none'}, leaseId=${leaseId}).`);
@@ -162,6 +228,12 @@ export async function runSetupDbBridgeMain({
     } else if (leaseResult.attempted) {
       logger?.warn?.(`[setup-db-bridge] Optional acquire-lease not active (reason=${leaseResult.reason}, http=${leaseResult.parsed?.httpStatus ?? 0}) — continuing fail-open.`);
     }
+    if (deferredLeaseFile && spawnedWsDaemon && !leaseId) {
+      try { writeLeaseHandoffFile(deferredLeaseFile, { active: false }); } catch (_) {}
+      writeGitHubState(stateFile, { [BRIDGE_STATE_KEYS.leaseFile]: deferredLeaseFile });
+    }
+  } else if (!ok && deferredLeaseFile) {
+    removeFileIfExists(deferredLeaseFile);
   }
 
   return {
@@ -195,6 +267,7 @@ export async function runSetupDbBridgePost({
   const statePid = parsePositivePid(env?.[`STATE_${BRIDGE_STATE_KEYS.daemonPid}`]);
   const statePidFile = String(env?.[`STATE_${BRIDGE_STATE_KEYS.pidFile}`] || '').trim();
   const stateLeaseId = String(env?.[`STATE_${BRIDGE_STATE_KEYS.leaseId}`] || '').trim();
+  const stateLeaseFile = String(env?.[`STATE_${BRIDGE_STATE_KEYS.leaseFile}`] || '').trim();
   const stateMachineId = String(env?.[`STATE_${BRIDGE_STATE_KEYS.machineId}`] || '').trim() || inputs.machineId;
   const stateApiBaseUrl = String(env?.[`STATE_${BRIDGE_STATE_KEYS.apiBaseUrl}`] || '').trim() || inputs.apiBaseUrl;
 
@@ -217,11 +290,9 @@ export async function runSetupDbBridgePost({
   }
 
   let pidFileRemoved = false;
-  if (statePidFile) {
-    try {
-      if (fs.existsSync(statePidFile)) { fs.rmSync(statePidFile, { force: true }); pidFileRemoved = true; }
-    } catch (_) {}
-  }
+  if (statePidFile) pidFileRemoved = removeFileIfExists(statePidFile);
+  if (stateLeaseFile) removeFileIfExists(stateLeaseFile);
+  else if (statePidFile) removeFileIfExists(`${statePidFile}.lease.json`);
 
   let leaseAttempted = false;
   let leaseReleased = false;

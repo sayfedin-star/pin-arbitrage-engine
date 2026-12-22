@@ -14,8 +14,9 @@ import net from 'node:net';
 import { inspectStaticImportClosure } from '../../scripts/check-module-dag.mjs';
 import {
   MAX_TAXONOMY_SHARDS,
-  encodeHarvestManifestBounded,
-  decodeHarvestManifest,
+  buildHarvestManifestSnapshotKey,
+  saveHarvestManifestSnapshot,
+  loadHarvestManifestSnapshot,
   sliceManifestForShard,
   computeDynamicShardPlan
 } from '../../scripts/lib/taxonomy-manifest-planner.mjs';
@@ -23,7 +24,7 @@ import {
   probePgWireHandshake,
   createDbWsTunnelServer
 } from '../../scripts/lib/db-ws-tunnel-client.mjs';
-import { TEST_API_KEY, makeTestApp } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
 import { startMockPgWireServer } from './ws-db-bridge-test-helpers.mjs';
 
 export async function runTaxonomyPlannerAndRetryAfterTests() {
@@ -45,10 +46,21 @@ export async function runTaxonomyPlannerAndRetryAfterTests() {
     );
   }
 
-  // 2. Taxonomy manifest codec, bounded fallback, shard slicing & 1..20 dynamic shard planning
+  // 2. Taxonomy DB MANIFEST_KEY snapshot store, shard slicing & 1..20 dynamic shard planning
   assert.equal(MAX_TAXONOMY_SHARDS, 20);
-  assert.equal(encodeHarvestManifestBounded([]).manifestGzB64, '');
-  assert.deepEqual(decodeHarvestManifest(''), []);
+  let storedManifest = null;
+  const manifestSql = createMockSql((q, vals) => {
+    if (/INSERT INTO trends_cache/i.test(q)) {
+      const raw = vals[3]?.value ?? vals[3];
+      storedManifest = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      return [];
+    }
+    if (/FROM trends_cache/i.test(q)) return storedManifest ? [{ payload: storedManifest }] : [];
+    return [];
+  });
+  assert.equal((await saveHarvestManifestSnapshot(manifestSql, { key: 'manifest:empty', items: [] })).saved, false);
+  assert.deepEqual(await loadHarvestManifestSnapshot(manifestSql, { key: '' }), []);
+  await assert.rejects(() => loadHarvestManifestSnapshot(manifestSql, { key: 'manifest:missing', required: true }), /missing, expired, or empty/i);
 
   const sampleTerms = [
     { slug: 'minimalist-kitchen', term: 'Minimalist Kitchen' },
@@ -57,22 +69,15 @@ export async function runTaxonomyPlannerAndRetryAfterTests() {
     { slug: '   ', term: 'Blank Slug Skipped' },
     { slug: 'autumn-decor' }
   ];
-  const underBound = encodeHarvestManifestBounded(sampleTerms, { maxBytes: 4096 });
-  const encoded = underBound.manifestGzB64;
-  assert.ok(encoded.length > 0);
-  const decoded = decodeHarvestManifest(encoded);
+  const snapKey = buildHarvestManifestSnapshotKey({ mode: 'scheduled_due', country: 'US' });
+  const savedSnap = await saveHarvestManifestSnapshot(manifestSql, { key: snapKey, items: sampleTerms, country: 'US' });
+  assert.deepEqual([savedSnap.saved, savedSnap.count], [true, 3]);
+  const decoded = await loadHarvestManifestSnapshot(manifestSql, { key: snapKey, country: 'US', required: true });
   assert.deepEqual(decoded, [
     { slug: 'minimalist-kitchen', term: 'Minimalist Kitchen' },
     { slug: 'cozy-bedroom', term: 'Cozy Bedroom' },
     { slug: 'autumn-decor', term: 'autumn-decor' }
   ]);
-  assert.equal(underBound.dbFallback, false);
-  assert.ok(underBound.bytes > 0 && underBound.bytes < 4096);
-
-  const overBound = encodeHarvestManifestBounded(sampleTerms, { maxBytes: 10 });
-  assert.equal(overBound.dbFallback, true);
-  assert.equal(overBound.manifestGzB64, '');
-  assert.ok(overBound.bytes >= 10);
 
   const manyItems = Array.from({ length: 47 }, (_, i) => ({ slug: `slug-${i}`, term: `Term ${i}` }));
   assert.deepEqual(sliceManifestForShard([], 0, 4), []);

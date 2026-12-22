@@ -13,6 +13,11 @@ import {
   pinterestFetch
 } from './client.mjs';
 import {
+  extractRetryAfterHeader,
+  isPinterestRateLimitedHeader,
+  parseRetryAfterSeconds
+} from './client-transport.mjs';
+import {
   decodeHtmlEntities,
   decodeStoryPinCreatedAt,
   normalizePinterestUsername,
@@ -157,12 +162,25 @@ function formatPidgetsWidgetPin(p, fallbackUsername = '', rssData = null, boardC
   };
 }
 
-function buildPidgetsErr(err, extra = {}) {
-  const isBreakerOpen = err?.code === 'CIRCUIT_BREAKER_OPEN';
+function resolveBreakerRetryAfterSec(breaker) {
+  const remMs = Number(breaker?.getRemainingCooldownMs?.() ?? 0);
+  return remMs > 0 ? Math.max(1, Math.ceil(remMs / 1000)) : null;
+}
+
+function resolvePidgets429RetryAfter(res, breaker) {
+  return parseRetryAfterSeconds(extractRetryAfterHeader(res), null) ?? resolveBreakerRetryAfterSec(breaker);
+}
+
+function buildPidgetsErr(err, extra = {}, breaker = null) {
+  const isBreakerOpen = err?.code === 'CIRCUIT_BREAKER_OPEN' || err?.name === 'CircuitBreakerOpenError';
+  const retryAfter = isBreakerOpen
+    ? (parseRetryAfterSeconds(err?.retryAfterSeconds ?? err?.remainingSeconds ?? err?.retryAfter ?? err?.retry_after, null) ?? resolveBreakerRetryAfterSec(breaker))
+    : null;
   return {
     ok: false,
     status: isBreakerOpen ? 429 : (Number(err?.status) || 0),
     rate_limited: isBreakerOpen,
+    ...(retryAfter !== null ? { retryAfter } : {}),
     error: err.message,
     pins: [],
     total: 0,
@@ -191,9 +209,12 @@ export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
     circuitBreaker: pidgetsBreaker,
     dispatcher: options.dispatcher || getDefaultDispatcher(pidgetsUrl)
   }).then(async (r) => {
-    if (!r.ok) {
+    const isRlHdr = isPinterestRateLimitedHeader(r);
+    if (!r.ok || isRlHdr) {
       await cancelResponseBody(r);
-      return { ok: false, status: r.status };
+      const effStatus = isRlHdr ? 429 : r.status;
+      const retryAfter = effStatus === 429 ? resolvePidgets429RetryAfter(r, pidgetsBreaker) : null;
+      return { ok: false, status: effStatus, ...(retryAfter !== null ? { retryAfter } : {}) };
     }
     return { ok: true, status: r.status, data: await readBoundedResponseJson(r, 4 * 1024 * 1024) };
   });
@@ -204,9 +225,11 @@ export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
   ]);
 
   const pidgetsOk = pidgetsResult.status === 'fulfilled' && pidgetsResult.value.ok === true;
+  const isPidgetsBreakerReject = pidgetsResult.status === 'rejected' &&
+    (pidgetsResult.reason?.code === 'CIRCUIT_BREAKER_OPEN' || pidgetsResult.reason?.name === 'CircuitBreakerOpenError');
   const pidgetsStatus = pidgetsResult.status === 'fulfilled'
     ? Number(pidgetsResult.value?.status || 0)
-    : (pidgetsResult.reason?.code === 'CIRCUIT_BREAKER_OPEN' ? 429 : Number(pidgetsResult.reason?.status || 0));
+    : (isPidgetsBreakerReject ? 429 : Number(pidgetsResult.reason?.status || 0));
   const rssOk = rssResult.status === 'fulfilled' && rssResult.value.ok === true;
   const rssStatus = rssResult.status === 'fulfilled'
     ? Number(rssResult.value?.status || 0)
@@ -216,9 +239,17 @@ export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
     const errMsg = pidgetsResult.status === 'rejected'
       ? (pidgetsResult.reason?.message || 'pidgets_failed')
       : `HTTP ${pidgetsStatus || 0}`;
-    const isRateLimited = pidgetsStatus === 429 || (pidgetsResult.status === 'rejected' && pidgetsResult.reason?.code === 'CIRCUIT_BREAKER_OPEN');
+    const isRateLimited = pidgetsStatus === 429 || isPidgetsBreakerReject;
+    const retryAfter = pidgetsResult.status === 'fulfilled'
+      ? (pidgetsResult.value?.retryAfter ?? (isRateLimited ? resolveBreakerRetryAfterSec(pidgetsBreaker) : null))
+      : (parseRetryAfterSeconds(
+        pidgetsResult.reason?.retryAfterSeconds ?? pidgetsResult.reason?.remainingSeconds ?? pidgetsResult.reason?.retryAfter ?? pidgetsResult.reason?.retry_after,
+        null
+      ) ?? (isRateLimited ? resolveBreakerRetryAfterSec(pidgetsBreaker) : null));
     return {
-      ok: false, error: errMsg, status: pidgetsStatus || 0, rate_limited: isRateLimited, rss_status: rssStatus || 0,
+      ok: false, error: errMsg, status: pidgetsStatus || 0, rate_limited: isRateLimited,
+      ...(retryAfter !== null ? { retryAfter } : {}),
+      rss_status: rssStatus || 0,
       breaker_host: 'pidgets', user: null, pins: [], count: 0
     };
   }
@@ -267,18 +298,26 @@ export async function fetchBoardPinsPidgets(username, boardSlug, options = {}) {
   }
 
   const url = `https://widgets.pinterest.com/v3/pidgets/boards/${encodeURIComponent(cleanUser)}/${encodeURIComponent(cleanSlug)}/pins/`;
+  const pidgetsBreaker = options.circuitBreaker !== undefined ? options.circuitBreaker : globalPidgetsCircuitBreaker;
   try {
     const res = await pinterestFetch(url, {
       zone: 'ZERO_COOKIE',
       headers: { ...PIDGETS_ZERO_COOKIE_HEADERS },
       timeoutMs: options.timeoutMs || 8000,
       signal: options.signal,
-      circuitBreaker: options.circuitBreaker !== undefined ? options.circuitBreaker : globalPidgetsCircuitBreaker,
+      circuitBreaker: pidgetsBreaker,
       dispatcher: options.dispatcher || getDefaultDispatcher(url)
     });
-    if (!res.ok) {
+    const isRlHdr = isPinterestRateLimitedHeader(res);
+    if (!res.ok || isRlHdr) {
       await cancelResponseBody(res);
-      return { ok: false, status: res.status, rate_limited: res.status === 429, error: `HTTP ${res.status}`, pins: [], board: null, total: 0 };
+      const effStatus = isRlHdr ? 429 : res.status;
+      const retryAfter = effStatus === 429 ? resolvePidgets429RetryAfter(res, pidgetsBreaker) : null;
+      return {
+        ok: false, status: effStatus, rate_limited: effStatus === 429,
+        ...(retryAfter !== null ? { retryAfter } : {}),
+        error: `HTTP ${effStatus}`, pins: [], board: null, total: 0
+      };
     }
 
     const json = await readBoundedResponseJson(res, 4 * 1024 * 1024);
@@ -301,7 +340,7 @@ export async function fetchBoardPinsPidgets(username, boardSlug, options = {}) {
     const pins = collectUniqueFormattedPidgetsPins(json?.data?.pins, cleanUser, rssData, board);
     return { ok: true, pins, board, total: pins.length };
   } catch (err) {
-    return buildPidgetsErr(err, { board: null });
+    return buildPidgetsErr(err, { board: null }, pidgetsBreaker);
   }
 }
 
@@ -315,18 +354,26 @@ export async function fetchSectionPinsPidgets(sectionId, options = {}) {
   }
 
   const url = `https://widgets.pinterest.com/v3/pidgets/sections/${encodeURIComponent(cleanSectionId)}/pins/`;
+  const pidgetsBreaker = options.circuitBreaker !== undefined ? options.circuitBreaker : globalPidgetsCircuitBreaker;
   try {
     const res = await pinterestFetch(url, {
       zone: 'ZERO_COOKIE',
       headers: { ...PIDGETS_ZERO_COOKIE_HEADERS },
       timeoutMs: options.timeoutMs || 8000,
       signal: options.signal,
-      circuitBreaker: options.circuitBreaker !== undefined ? options.circuitBreaker : globalPidgetsCircuitBreaker,
+      circuitBreaker: pidgetsBreaker,
       dispatcher: options.dispatcher || getDefaultDispatcher(url)
     });
-    if (!res.ok) {
+    const isRlHdr = isPinterestRateLimitedHeader(res);
+    if (!res.ok || isRlHdr) {
       await cancelResponseBody(res);
-      return { ok: false, status: res.status, rate_limited: res.status === 429, error: `HTTP ${res.status}`, pins: [], total: 0 };
+      const effStatus = isRlHdr ? 429 : res.status;
+      const retryAfter = effStatus === 429 ? resolvePidgets429RetryAfter(res, pidgetsBreaker) : null;
+      return {
+        ok: false, status: effStatus, rate_limited: effStatus === 429,
+        ...(retryAfter !== null ? { retryAfter } : {}),
+        error: `HTTP ${effStatus}`, pins: [], total: 0
+      };
     }
 
     const json = await readBoundedResponseJson(res, 4 * 1024 * 1024);
@@ -334,6 +381,6 @@ export async function fetchSectionPinsPidgets(sectionId, options = {}) {
     const pins = collectUniqueFormattedPidgetsPins(rawPins, '');
     return { ok: true, pins, total: pins.length };
   } catch (err) {
-    return buildPidgetsErr(err);
+    return buildPidgetsErr(err, {}, pidgetsBreaker);
   }
 }

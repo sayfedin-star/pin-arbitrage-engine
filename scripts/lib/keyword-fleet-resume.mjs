@@ -51,16 +51,22 @@ function buildDailyPulseResumeCounterKey(todayUtcIso) {
   return `daily_pulse_resume_count:${cleanDay}`;
 }
 
-async function loadManifestSoftWallClockHit(sql, manifestKey = '') {
+async function loadManifestResumeSignals(sql, manifestKey = '') {
   const cleanKey = String(manifestKey || '').trim().slice(0, 255);
-  if (typeof sql !== 'function' || !cleanKey) return false;
+  if (typeof sql !== 'function' || !cleanKey) {
+    return { softWallClockHit: false, transientDeferredCount: 0 };
+  }
   const rows = await sql`
     SELECT payload FROM trends_cache
     WHERE cache_kind = ${DAILY_PULSE_MANIFEST_CACHE_KIND} AND country = 'GL'
       AND filter_key = ${cleanKey} AND expires_at > NOW()
     LIMIT 1;`;
   const payload = parseJsonObject(rows?.[0]?.payload, { fallback: null });
-  return Boolean(payload?.soft_wall_clock_hit === true);
+  const rawDeferred = Number(payload?.transient_deferred_count);
+  return {
+    softWallClockHit: Boolean(payload?.soft_wall_clock_hit === true),
+    transientDeferredCount: Number.isFinite(rawDeferred) && rawDeferred > 0 ? Math.trunc(rawDeferred) : 0
+  };
 }
 
 async function clearDailyPulseScopeProgressLatch(sql, counterKey, scopeKey, nowMs) {
@@ -235,7 +241,8 @@ async function dispatchPhase1BOnlyResumeViaServer({
  * or triggers a bounded out-of-band Phase-1B-only self-resume, capped per scope at `MAX_DAILY_PULSE_RESUMES` (2).
  */
 export async function evaluateAndDispatchDailyPulseResume(sql, {
-  env = process.env, manifestKey = '', softWallClockHit = undefined, triggerSource = '', inDagResume = undefined,
+  env = process.env, manifestKey = '', softWallClockHit = undefined, transientDeferredCount = undefined,
+  triggerSource = '', inDagResume = undefined,
   workspaceId = null, folderId = null, targetKeyword = '', intakeBatchId = '', velocityKeywordIds = [],
   maxResumes = MAX_DAILY_PULSE_RESUMES, nowMs = Date.now(), fetchImpl = null, sleepImpl = undefined
 } = {}) {
@@ -245,7 +252,7 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
   const scopeKey = buildDailyPulseResumeScopeKey({ workspaceId, folderId, targetKeyword, intakeBatchId });
   const base = {
     counter_key: counterKey, scope_key: scopeKey, needs_resume: false, resume_dispatched: false,
-    resume_count: 0, max_resumes: safeMax, remaining_due: 0, capped: false
+    resume_count: 0, max_resumes: safeMax, remaining_due: 0, transient_deferred_count: 0, capped: false
   };
   if (typeof sql !== 'function') return { ...base, reason: 'db_unavailable' };
   const stage1bResult = String(env?.STAGE1B_RESULT || '').trim().toLowerCase();
@@ -271,18 +278,28 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
     return { ...base, reason: 'complete' };
   }
 
-  let effectiveSoftWallClockHit = typeof softWallClockHit === 'boolean' ? softWallClockHit : false;
+  const hasExplicitSoftWall = typeof softWallClockHit === 'boolean';
+  const hasExplicitDeferred = transientDeferredCount !== undefined && transientDeferredCount !== null;
+  let effectiveSoftWallClockHit = hasExplicitSoftWall ? softWallClockHit : false;
+  let effectiveTransientDeferredCount = hasExplicitDeferred
+    ? (Number.isFinite(Number(transientDeferredCount)) && Number(transientDeferredCount) > 0
+      ? Math.trunc(Number(transientDeferredCount))
+      : 0)
+    : 0;
   const resolvedManifestKey = String(manifestKey || env?.MANIFEST_KEY || '').trim();
-  if (softWallClockHit === undefined && resolvedManifestKey) {
-    effectiveSoftWallClockHit = await loadManifestSoftWallClockHit(sql, resolvedManifestKey).catch((err) => {
+  if ((!hasExplicitSoftWall || !hasExplicitDeferred) && resolvedManifestKey) {
+    const signals = await loadManifestResumeSignals(sql, resolvedManifestKey).catch((err) => {
       if (isFatalPgSqlError(err)) throw err;
-      return false;
+      return { softWallClockHit: false, transientDeferredCount: 0 };
     });
+    if (!hasExplicitSoftWall) effectiveSoftWallClockHit = signals.softWallClockHit;
+    if (!hasExplicitDeferred) effectiveTransientDeferredCount = signals.transientDeferredCount;
   }
-  if (stage1bResult === 'success' && !effectiveSoftWallClockHit) {
+  const baseWithSignals = { ...base, transient_deferred_count: effectiveTransientDeferredCount };
+  if (stage1bResult === 'success' && !effectiveSoftWallClockHit && effectiveTransientDeferredCount === 0) {
     await clearLatchSafe();
-    console.log(`[Daily Pulse] Phase 1B completed cleanly (0 wall-clock deferrals; ${remainingDue} unhydratable pin(s) skipped until next UTC day) — no self-resume needed.`);
-    return { ...base, remaining_due: remainingDue, reason: 'phase1b_clean_no_wall_clock_hit' };
+    console.log(`[Daily Pulse] Phase 1B completed cleanly (0 wall-clock deferrals, 0 transient Pidgets deferrals; ${remainingDue} remaining due pin(s) not deferred by Phase 1B, e.g. newly added mid-run) — no self-resume needed.`);
+    return { ...baseWithSignals, remaining_due: remainingDue, reason: 'phase1b_clean_no_wall_clock_hit' };
   }
 
   const [counterRow] = await sql`
@@ -304,7 +321,7 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
     : (!hasScopedCounts && sameScopeOrUnscoped ? prevPayload.resume_count : 0);
   const currentCount = Math.max(0, Math.trunc(Number(rawCurrentCount || 0)));
   if (currentCount >= safeMax) {
-    return { ...base, remaining_due: remainingDue, resume_count: currentCount, capped: true, reason: 'max_resumes_reached' };
+    return { ...baseWithSignals, remaining_due: remainingDue, resume_count: currentCount, capped: true, reason: 'max_resumes_reached' };
   }
 
   const rawPrevRemaining = Object.prototype.hasOwnProperty.call(prevByScope, scopeKey)
@@ -315,7 +332,7 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
     : null;
   if (prevRemainingDue !== null && remainingDue >= prevRemainingDue) {
     console.log(`[Daily Pulse] Phase 1B self-resume halted (no progress: remaining=${remainingDue} >= prev=${prevRemainingDue}).`);
-    return { ...base, remaining_due: remainingDue, prev_remaining_due: prevRemainingDue, resume_count: currentCount, reason: 'no_progress' };
+    return { ...baseWithSignals, remaining_due: remainingDue, prev_remaining_due: prevRemainingDue, resume_count: currentCount, reason: 'no_progress' };
   }
 
   const triggerTok = String(triggerSource || env?.TRIGGER_SOURCE || '').trim().toLowerCase();
@@ -329,7 +346,7 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
     });
     if (!dispatchRes.ok) {
       return {
-        ...base,
+        ...baseWithSignals,
         needs_resume: true,
         remaining_due: remainingDue,
         resume_count: currentCount,
@@ -360,7 +377,7 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
       updated_at = NOW();
   `;
   return {
-    ...base,
+    ...baseWithSignals,
     needs_resume: true,
     resume_dispatched: !useInDagResume,
     remaining_due: remainingDue,

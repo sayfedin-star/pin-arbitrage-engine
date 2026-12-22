@@ -73,7 +73,7 @@ export async function enrichAndScoreCandidates(targetIds, ctx, progressLabelPref
     );
     try {
       const pidgetsMap = await pretriageCandidatesWithPidgets(activeTargetIds, router, {
-        concurrency: 6,
+        concurrency: 2,
         signal,
         onBatchProgress: async ({ completedBatches, totalBatches }) => {
           const pct = 34 + Math.round((completedBatches / Math.max(1, totalBatches)) * 12);

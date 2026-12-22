@@ -246,7 +246,13 @@ export async function handleQuickPeekPinTrack(
       throw makeErr(404, 'PIN_NOT_FOUND', `Pin ${cleanPinId} was not found on Pinterest.`);
     }
     if (livePin.is_transient_error) {
-      throw makeErr(livePin.rate_limited ? 429 : 502, livePin.rate_limited ? 'PINTEREST_RATE_LIMITED' : 'PIN_FETCH_FAILED', 'Unable to fetch pin details from Pinterest.');
+      const err = makeErr(livePin.rate_limited ? 429 : 502, livePin.rate_limited ? 'PINTEREST_RATE_LIMITED' : 'PIN_FETCH_FAILED', 'Unable to fetch pin details from Pinterest.');
+      if (livePin.rate_limited) {
+        err.host = 'pidgets';
+        const ra = Number(livePin.retryAfter ?? livePin.retry_after ?? batchMap?.retryAfter ?? batchMap?.retry_after);
+        if (Number.isFinite(ra) && ra > 0) err.retryAfter = Math.max(1, Math.ceil(ra));
+      }
+      throw err;
     }
     if (!verifyPinBelongsToCreator(livePin, verifyCtx)) {
       throw makeErr(403, 'PIN_CREATOR_MISMATCH', `Pin ${cleanPinId} does not belong to @${creatorHandle}.`);

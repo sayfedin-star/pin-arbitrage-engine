@@ -6,7 +6,7 @@
  */
 
 import { jsonbParam } from '../../src/db/client.mjs';
-import { isStatementTimeoutError } from '../../src/db/retry.mjs';
+import { isFatalPgSqlError, isStatementTimeoutError } from '../../src/db/retry.mjs';
 import { interestSlugPgExprSql, interestSlugNoAmpPgExprSql, normalizePinterestInterestId } from '../../src/domain/interest-slug.mjs';
 import { toSafePrimitiveString } from '../../src/domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
@@ -258,7 +258,8 @@ async function finalizeClusterSyncScope(sql, { clusterScope, resolvedEntries = [
 export async function finalizeTaxonomyHarvest(sql, {
   slugs = [], mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, clusterId = null,
   country = '', processed = null, transientErrors = 0, rateLimited = false, batchSize = 500,
-  autoResume = false, maxAutoResumes = DEFAULT_MAX_TAXONOMY_AUTO_RESUMES, logger = console
+  autoResume = false, maxAutoResumes = DEFAULT_MAX_TAXONOMY_AUTO_RESUMES,
+  triggerSource = '', stage1Result = '', softWallClockHit = false, aborted = false, logger = console
 } = {}) {
   const explicitCountry = String(country || '').trim();
   const { scopes } = await resolveHarvestScopes(sql, { mode, workspaceId, folderId, keywordId, clusterId, country: explicitCountry });
@@ -342,11 +343,11 @@ export async function finalizeTaxonomyHarvest(sql, {
   if (autoResume) {
     try {
       autoResumeResult = await evaluateTaxonomyAutoResume(sql, {
-        slugs: uniqueSlugs, mode, workspaceId, folderId, keywordId, clusterId,
-        country: effCountry, rateLimited, maxResumes: maxAutoResumes
+        slugs: uniqueSlugs, mode, workspaceId, folderId, keywordId, clusterId, country: effCountry,
+        rateLimited, triggerSource, stage1Result, softWallClockHit, aborted, maxResumes: maxAutoResumes
       });
     } catch (err) {
-      if (isPgProgrammingError(err) || isStatementTimeoutError(err)) throw err;
+      if (isFatalPgSqlError(err) || isPgProgrammingError(err) || isStatementTimeoutError(err)) throw err;
       logger?.warn?.('[taxonomy-harvester] auto-resume evaluation failed (non-fatal):', redactSecrets(err?.message || String(err)));
     }
   }

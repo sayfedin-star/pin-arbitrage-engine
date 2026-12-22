@@ -23,7 +23,7 @@ import {
   collectShardedGlobalDueTerms,
   stampFolderTaxonomySyncMetadata
 } from './taxonomy-harvester-queries.mjs';
-import { decodeHarvestManifest, sliceManifestForShard } from './taxonomy-manifest-planner.mjs';
+import { sliceManifestForShard } from './taxonomy-manifest-planner.mjs';
 import {
   flushCacheEntries,
   flushDomainSyncItems,
@@ -156,7 +156,7 @@ export async function harvestTaxonomyForScope(sql, {
 }
 
 /** Stage-1 shard worker (`--from-manifest`): 0 discovery SQL, streaming 100-term flush, 35m soft wall-clock. */
-export async function harvestTermsFromManifest(manifestOrItems, {
+export async function harvestTermsFromManifest(manifestItems, {
   workerIndex = 0, workerTotal = 1, concurrency = DEFAULT_CONCURRENCY,
   mode = 'scheduled_due', workspaceId = null, folderId = null, clusterId = null, country = 'US',
   jitterMinMs = DEFAULT_JITTER_MIN_MS, jitterMaxMs = DEFAULT_JITTER_MAX_MS,
@@ -164,13 +164,15 @@ export async function harvestTermsFromManifest(manifestOrItems, {
   softWallClockMs = TAXONOMY_SOFT_WALL_CLOCK_MS,
   withWriteSqlFn = null, writeSql = null, signal = null, fetchImpl = undefined, fetchOutcomeFn = null, logger = console
 } = {}) {
+  if (!Array.isArray(manifestItems)) {
+    throw new TypeError('harvestTermsFromManifest requires an array of manifest items loaded via MANIFEST_KEY.');
+  }
   const startedAt = Date.now();
   const effCountry = normalizeHarvestCountry(country);
   const cleanMode = String(mode || 'scheduled_due').trim().toLowerCase();
   const safeTotal = Math.max(1, Math.trunc(Number(workerTotal) || 1));
   const safeIndex = Math.max(0, Math.min(safeTotal - 1, Math.trunc(Number(workerIndex) || 0)));
-  const items = typeof manifestOrItems === 'string' ? decodeHarvestManifest(manifestOrItems) : (Array.isArray(manifestOrItems) ? manifestOrItems : []);
-  const shardQueue = sliceManifestForShard(items, safeIndex, safeTotal);
+  const shardQueue = sliceManifestForShard(manifestItems, safeIndex, safeTotal);
   const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
   if (!isTestEnv && safeTotal > 1 && safeIndex > 0 && (jitterMinMs > 0 || jitterMaxMs > 0) && shardQueue.length > 0 && !signal?.aborted) {
     await sleepAbortable(Math.min(15000, safeIndex * 750), signal);
@@ -214,7 +216,7 @@ export async function harvestTermsFromManifest(manifestOrItems, {
     }, stats);
   }
   return {
-    worker_index: safeIndex, worker_total: safeTotal, manifest_total: items.length,
+    worker_index: safeIndex, worker_total: safeTotal, manifest_total: manifestItems.length,
     shard_due_count: shardQueue.length, ...stats, cache_written: cacheWritten,
     predicted_peaks_written: predictedPeaksWritten,
     keywords_synced: 0, expansions_synced: 0, duration_ms: Date.now() - startedAt

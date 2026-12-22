@@ -17,7 +17,10 @@ import { clampInt } from './fleet-matrix.mjs';
 import { buildUnifiedSyncList } from './keyword-velocity-guard.mjs';
 import { inspectPinsConcurrently } from './keyword-velocity-inspect.mjs';
 import { flushToUnifiedPostgres } from './keyword-velocity-flush.mjs';
-import { recordDailyPulseSoftWallClockHit } from './keyword-fleet-manifest.mjs';
+import {
+  recordDailyPulseSoftWallClockHit,
+  recordDailyPulseTransientDeferrals
+} from './keyword-fleet-manifest.mjs';
 
 export const PHASE1B_SOFT_WALL_CLOCK_MS = 80 * 60 * 1000;
 const DEFAULT_STREAM_FLUSH_BATCH_SIZE = 350;
@@ -58,6 +61,7 @@ export async function inspectAndFlushVelocitySlice({
   let fetchedCount = 0;
   let deadCount = 0;
   let skippedSameDayCount = 0;
+  let transientDeferredCount = 0;
   let softWallClockHit = false;
   let processedPins = 0;
 
@@ -73,7 +77,7 @@ export async function inspectAndFlushVelocitySlice({
     const chunkLabel = pins.length > effectiveBatchSize
       ? `${sliceLabel} [${offset + 1}-${offset + chunkPins.length}/${pins.length}]`
       : sliceLabel;
-    const chunkStats = { deadlineSkipped: 0, deadlineHit: false };
+    const chunkStats = { deadlineSkipped: 0, deadlineHit: false, pidgetsTransientSkipCount: 0 };
     const chunkEnriched = await inspectPinsConcurrently(chunkPins, context, chunkLabel, {
       ...(inspectOptions && typeof inspectOptions === 'object' ? inspectOptions : {}),
       signal,
@@ -83,6 +87,7 @@ export async function inspectAndFlushVelocitySlice({
       statsOut: chunkStats
     });
     processedPins += Math.max(0, chunkPins.length - chunkStats.deadlineSkipped);
+    transientDeferredCount += Math.max(0, Math.trunc(Number(chunkStats.pidgetsTransientSkipCount) || 0));
 
     const flushableEnriched = [];
     const sameDayPinIds = new Set();
@@ -123,18 +128,30 @@ export async function inspectAndFlushVelocitySlice({
   }
 
   const remainingCount = Math.max(0, pins.length - processedPins);
-  if (softWallClockHit && typeof sql === 'function') {
+  if ((softWallClockHit || transientDeferredCount > 0) && typeof sql === 'function') {
     const effectiveManifestKey = String(manifestKey ?? process.env.MANIFEST_KEY ?? '').trim();
     const resolvedWorkerIdx = workerIndex ?? process.env.WORKER_INDEX ?? null;
     if (effectiveManifestKey) {
-      await recordDailyPulseSoftWallClockHit(sql, {
-        manifestKey: effectiveManifestKey,
-        workerIndex: resolvedWorkerIdx,
-        remainingCount
-      }).catch((err) => {
-        if (isFatalPgSqlError(err)) throw err;
-        console.warn(`${logPrefix} Soft wall-clock manifest stamp warning:`, redactSecrets(err?.message || String(err)));
-      });
+      if (softWallClockHit) {
+        await recordDailyPulseSoftWallClockHit(sql, {
+          manifestKey: effectiveManifestKey,
+          workerIndex: resolvedWorkerIdx,
+          remainingCount
+        }).catch((err) => {
+          if (isFatalPgSqlError(err)) throw err;
+          console.warn(`${logPrefix} Soft wall-clock manifest stamp warning:`, redactSecrets(err?.message || String(err)));
+        });
+      }
+      if (transientDeferredCount > 0) {
+        await recordDailyPulseTransientDeferrals(sql, {
+          manifestKey: effectiveManifestKey,
+          workerIndex: resolvedWorkerIdx,
+          deferredCount: transientDeferredCount
+        }).catch((err) => {
+          if (isFatalPgSqlError(err)) throw err;
+          console.warn(`${logPrefix} Transient deferral manifest stamp warning:`, redactSecrets(err?.message || String(err)));
+        });
+      }
     }
   }
 
@@ -146,6 +163,7 @@ export async function inspectAndFlushVelocitySlice({
     fetchedCount,
     deadCount,
     skippedSameDayCount,
+    transientDeferredCount,
     softWallClockHit,
     remainingCount
   };

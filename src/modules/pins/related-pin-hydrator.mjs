@@ -74,17 +74,26 @@ export async function hydrateRelatedPinCandidatesPidgets({
       ok: false,
       status: isRateLimited ? 429 : 502,
       rate_limited: isRateLimited,
-      ...(isRateLimited ? { retry_after: Math.max(1, Number(err?.remainingSeconds ?? err?.retryAfter ?? err?.retry_after) || 60) } : {}),
+      ...(isRateLimited ? { retry_after: Math.max(1, Number(err?.retryAfterSeconds ?? err?.remainingSeconds ?? err?.retryAfter ?? err?.retry_after) || 60) } : {}),
       error: err?.message || 'Zero-cookie Pidgets hydration failed.'
     };
   }
 
   if (pidgetsMap?.rateLimited) {
+    let maxPinRetryAfter = null;
+    if (pidgetsMap instanceof Map) {
+      for (const entry of pidgetsMap.values()) {
+        const cand = Number(entry?.retryAfter ?? entry?.retry_after);
+        if (Number.isFinite(cand) && cand > 0) {
+          maxPinRetryAfter = maxPinRetryAfter === null ? cand : Math.max(maxPinRetryAfter, cand);
+        }
+      }
+    }
     return {
       ok: false,
       status: 429,
       rate_limited: true,
-      retry_after: Math.max(1, Number(pidgetsMap?.retryAfter ?? pidgetsMap?.retry_after) || 60),
+      retry_after: Math.max(1, Number(pidgetsMap?.retryAfter ?? pidgetsMap?.retry_after ?? maxPinRetryAfter) || 60),
       error: 'Pinterest Pidgets API rate limited (HTTP 429).'
     };
   }
@@ -99,7 +108,7 @@ export async function hydrateRelatedPinCandidatesPidgets({
         ok: false,
         status: 429,
         rate_limited: true,
-        retry_after: Math.max(1, Number(p?.retryAfter ?? p?.retry_after) || 60),
+        retry_after: Math.max(1, Number(p?.retryAfter ?? p?.retry_after ?? pidgetsMap?.retryAfter ?? pidgetsMap?.retry_after) || 60),
         error: 'Pinterest Pidgets API rate limited (HTTP 429).'
       };
     }

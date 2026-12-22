@@ -99,6 +99,16 @@ export async function runHostCircuitBreakerIsolationTests() {
     detBreaker.recordFailure(429, now, '120');
     assert.equal(detBreaker.openUntil, now + 120_000, 'Longer Retry-After while OPEN must extend openUntil');
     detBreaker.reset();
+
+    // Pidgets maxRetryAfterMs isolation (600s) + immediateTripOn429 while www/trends/api keep 180s clamp & threshold
+    globalPidgetsCircuitBreaker.reset();
+    globalPidgetsCircuitBreaker.recordFailure(429, now, '600');
+    assert.deepEqual(
+      [globalPidgetsCircuitBreaker.getState().state, globalPidgetsCircuitBreaker.getState().consecutiveFailures, globalPidgetsCircuitBreaker.openUntil],
+      ['OPEN', 1, now + 600_000],
+      'Pidgets breaker must trip immediately on 1st 429 honoring 600s Retry-After'
+    );
+    globalPidgetsCircuitBreaker.reset();
   } finally {
     globalPinterestCircuitBreaker.reset();
     globalPidgetsCircuitBreaker.reset();
@@ -114,52 +124,72 @@ export async function runAimdControllerScalingTests() {
   try {
     assert.ok(aimd && typeof aimd.acquire === 'function');
 
-    // Host resolution & per-host profiles: widgets 4/1/6, www 4/1/8, trends 2/1/4, api 2/1/4
+    // Host resolution & per-host profiles: widgets 2/1/2, www 4/1/8, trends 2/1/4, api 2/1/4
     assert.equal(aimd.resolveHost('https://widgets.pinterest.com/v3/pidgets/pins/info/'), 'widgets.pinterest.com');
     assert.equal(aimd.resolveHost('widgets'), 'widgets.pinterest.com');
     assert.equal(aimd.resolveHost('https://www.pinterest.com/pin/123/'), 'www.pinterest.com');
     assert.equal(aimd.resolveHost('https://trends.pinterest.com/top_trends_filtered/'), 'trends.pinterest.com');
     assert.equal(aimd.resolveHost('https://api.pinterest.com/v3/pins/'), 'api.pinterest.com');
 
-    assert.equal(aimd.getLimit('widgets'), 4);
+    assert.equal(aimd.getLimit('widgets'), 2);
     assert.equal(aimd.getLimit('www'), 4);
     assert.equal(aimd.getLimit('trends'), 2);
     assert.equal(aimd.getLimit('api'), 2);
 
-    // Additive increase: +1 after 20 consecutive healthy 2xx with p95 < 1500ms, capped at max (widgets max=8)
-    for (let i = 0; i < 19; i++) aimd.recordSuccess('widgets', 220, 200);
-    assert.equal(aimd.getLimit('widgets'), 4, 'Limit must not increase before 20 consecutive 2xx');
-    aimd.recordSuccess('widgets', 220, 200);
-    assert.equal(aimd.getLimit('widgets'), 5);
-    for (let i = 0; i < 20; i++) aimd.recordSuccess('widgets', 250, 200);
-    assert.equal(aimd.getLimit('widgets'), 6);
-    for (let i = 0; i < 20; i++) aimd.recordSuccess('widgets', 250, 200);
-    assert.equal(aimd.getLimit('widgets'), 7);
-    for (let i = 0; i < 20; i++) aimd.recordSuccess('widgets', 250, 200);
-    assert.equal(aimd.getLimit('widgets'), 8);
-    for (let i = 0; i < 20; i++) aimd.recordSuccess('widgets', 250, 200);
-    assert.equal(aimd.getLimit('widgets'), 8, 'widgets concurrency must stay capped at max 8');
+    // widgets profile stays strictly capped at max 2 even after 100 fast 2xx responses
+    for (let i = 0; i < 100; i++) aimd.recordSuccess('widgets', 220, 200);
+    assert.equal(aimd.getLimit('widgets'), 2, 'widgets concurrency must remain capped at max 2');
 
-    // Slow p95 gate: no +1 when 20-sample p95 >= 1500ms
+    // widgets proactive latency step-down (8-sample p95 >= 1000ms -> 2 -> 1 + degraded pacing) & <800ms recovery
+    for (let i = 0; i < 7; i++) aimd.recordSuccess('widgets', 220, 200);
+    aimd.recordSuccess('widgets', 1100, 200);
+    assert.equal(aimd.getLimit('widgets'), 1, 'widgets p95 >= 1000ms must step down 2 -> 1');
+    assert.equal(aimd.getSnapshot()['widgets.pinterest.com'].pacingDegraded, true);
+    assert.ok(aimd.getHostPacingRangeMs('widgets').minMs >= 1050);
+    for (let i = 0; i < 8; i++) aimd.recordSuccess('widgets', 250, 200);
+    assert.equal(aimd.getLimit('widgets'), 2, 'widgets clean 8-sample window < 800ms must recover 1 -> 2');
+    assert.equal(aimd.getSnapshot()['widgets.pinterest.com'].pacingDegraded, false);
+    assert.equal(aimd.getHostPacingRangeMs('widgets').minMs, 650);
+
+    // Deterministic widgets pacing: 0ms on first idle call, 650..720ms on immediate second call
+    const pacingSleeps = [];
+    let fakeNow = 10_000;
+    const w0 = await aimd.paceHostRequest('widgets', { nowFn: () => fakeNow, sleepFn: async (ms) => { pacingSleeps.push(ms); }, randomFn: () => 0 });
+    const w1 = await aimd.paceHostRequest('widgets', { nowFn: () => fakeNow, sleepFn: async (ms) => { pacingSleeps.push(ms); }, randomFn: () => 0 });
+    assert.deepEqual([w0, w1, pacingSleeps], [0, 650, [650]]);
+
+    // Slow p95 gate on www: no +1 when 20-sample p95 >= 1500ms
     for (let i = 0; i < 18; i++) aimd.recordSuccess('www', 200, 200);
     aimd.recordSuccess('www', 1600, 200);
     aimd.recordSuccess('www', 1800, 200);
     assert.equal(aimd.getLimit('www'), 4, 'p95 >= 1500ms must suppress additive increase');
 
-    // Next 20 fast 2xx -> steps up 4 -> 5
-    for (let i = 0; i < 20; i++) aimd.recordSuccess('www', 300, 200);
+    // Additive increase on www: +1 after 20 consecutive healthy 2xx with p95 < 1500ms, capped at max 8
+    for (let i = 0; i < 19; i++) aimd.recordSuccess('www', 220, 200);
+    assert.equal(aimd.getLimit('www'), 4, 'Limit must not increase before 20 consecutive 2xx');
+    aimd.recordSuccess('www', 220, 200);
     assert.equal(aimd.getLimit('www'), 5);
+    for (let i = 0; i < 20; i++) aimd.recordSuccess('www', 250, 200);
+    assert.equal(aimd.getLimit('www'), 6);
+    for (let i = 0; i < 20; i++) aimd.recordSuccess('www', 250, 200);
+    assert.equal(aimd.getLimit('www'), 7);
+    for (let i = 0; i < 20; i++) aimd.recordSuccess('www', 250, 200);
+    assert.equal(aimd.getLimit('www'), 8);
+    for (let i = 0; i < 20; i++) aimd.recordSuccess('www', 250, 200);
+    assert.equal(aimd.getLimit('www'), 8, 'www concurrency must stay capped at max 8');
 
     // Multiplicative decrease: Math.max(min, Math.floor(limit * 0.5)) on 429, 503, 403, timeout
     aimd.recordFailure('www', 429);
-    assert.equal(aimd.getLimit('www'), 2);
+    assert.equal(aimd.getLimit('www'), 4);
     aimd.recordFailure('www', 503);
+    assert.equal(aimd.getLimit('www'), 2);
+    aimd.recordFailure('www', 403);
     assert.equal(aimd.getLimit('www'), 1);
     aimd.recordFailure('www', 403);
     assert.equal(aimd.getLimit('www'), 1, 'www concurrency must clamp at min 1');
 
     aimd.recordFailure('widgets', 'TIMEOUT');
-    assert.equal(aimd.getLimit('widgets'), 4);
+    assert.equal(aimd.getLimit('widgets'), 1);
 
     // Non-throttle statuses (401, 412, 404) MUST NOT reduce concurrency
     aimd.recordFailure('trends', 401);
@@ -176,7 +206,7 @@ export async function runAimdControllerScalingTests() {
     const snap = aimd.getSnapshot();
     assert.ok(snap && snap['widgets.pinterest.com'] && snap['www.pinterest.com'] && snap['trends.pinterest.com'] && snap['api.pinterest.com']);
     aimd.reset();
-    assert.equal(aimd.getLimit('widgets'), 4);
+    assert.equal(aimd.getLimit('widgets'), 2);
     assert.equal(aimd.getLimit('www'), 4);
     assert.equal(aimd.getLimit('trends'), 2);
     assert.equal(aimd.getLimit('api'), 2);

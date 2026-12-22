@@ -3,7 +3,7 @@
  *
  * Behavioral test suite for Wave-1 Vertical 4 (`harvester-settings`):
  * - Stage-0 dynamic volume routing (`0` noop, `<= 200` inline, `> 200` `2..20` sharded)
- * - Compressed `gzip+base64` manifest round-trip & disjoint balanced shard slicing
+ * - Deterministic `trends_cache` (`MANIFEST_KEY`) snapshot round-trip & disjoint balanced shard slicing
  * - Stage-1 `--from-manifest` (`0` discovery SQL, `0` DB during HTTP, cache-only write)
  * - Stage-2 consolidated `--finalize` domain back-sync, true folder totals & VPS invalidate
  * - Differentiated `7d` active vs `60d` pin annotation cooldowns (`0` delay on `pending`) & uncapped `campaign_sync`
@@ -16,8 +16,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  encodeHarvestManifestBounded,
-  decodeHarvestManifest,
+  buildHarvestManifestSnapshotKey,
+  saveHarvestManifestSnapshot,
+  loadHarvestManifestSnapshot,
   sliceManifestForShard,
   computeDynamicShardPlan
 } from '../../scripts/lib/taxonomy-manifest-planner.mjs';
@@ -37,7 +38,7 @@ import {
 import { createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
 
 export function registerPhase4S2bTaxonomyFleetTests() {
-  describe('51D. Stage-0 Dynamic Volume Routing & Compressed gzip+base64 Manifest Codec', () => {
+  describe('51D. Stage-0 Dynamic Volume Routing & Unified DB MANIFEST_KEY Snapshot Store', () => {
     it('routes 0->noop and scales 1..12 interactive/cron & 1..6 fanout dynamic shards accurately', () => {
       assert.deepEqual(computeDynamicShardPlan(0), { strategy: 'noop', shardCount: 0, shards: [] });
       assert.deepEqual(computeDynamicShardPlan(1), {
@@ -57,9 +58,20 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       );
     });
 
-    it('round-trips gzip+base64 manifests with compression, dedup, and disjoint balanced shard slicing', () => {
-      assert.equal(encodeHarvestManifestBounded([]).manifestGzB64, '');
-      assert.deepEqual(decodeHarvestManifest(''), []);
+    it('round-trips trends_cache MANIFEST_KEY snapshots with dedup, fail-closed required load, and disjoint balanced shard slicing', async () => {
+      let stored = null;
+      const snapSql = createMockSql((q, vals) => {
+        if (/INSERT INTO trends_cache/i.test(q)) {
+          const raw = vals[3]?.value ?? vals[3];
+          stored = typeof raw === 'string' ? JSON.parse(raw) : raw;
+          return [];
+        }
+        if (/FROM trends_cache/i.test(q)) return stored ? [{ payload: stored }] : [];
+        return [];
+      });
+      assert.equal((await saveHarvestManifestSnapshot(snapSql, { key: 'manifest:empty', items: [] })).saved, false);
+      assert.deepEqual(await loadHarvestManifestSnapshot(snapSql, { key: '' }), []);
+      await assert.rejects(() => loadHarvestManifestSnapshot(snapSql, { key: 'manifest:missing', required: true }), /missing, expired, or empty/i);
 
       const input = Array.from({ length: 450 }, (_, i) => ({
         slug: `healthy-dinner-idea-${i}`,
@@ -67,11 +79,11 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       }));
       input.push({ slug: 'healthy-dinner-idea-0', term: 'Duplicate Should Dedup' });
 
-      const encoded = encodeHarvestManifestBounded(input, { maxBytes: 1024 * 1024 }).manifestGzB64;
-      const rawJsonLen = JSON.stringify(input.slice(0, 450).map((x) => [x.slug, x.term])).length;
-      assert.ok(encoded.length > 0 && encoded.length < rawJsonLen, 'gzip+base64 manifest must compress below raw JSON');
+      const key = buildHarvestManifestSnapshotKey({ mode: 'scheduled_due', country: 'US' });
+      const saved = await saveHarvestManifestSnapshot(snapSql, { key, items: input, country: 'US' });
+      assert.deepEqual([saved.saved, saved.count], [true, 450]);
 
-      const decoded = decodeHarvestManifest(encoded);
+      const decoded = await loadHarvestManifestSnapshot(snapSql, { key, country: 'US', required: true });
       assert.equal(decoded.length, 450);
       assert.deepEqual(decoded[0], { slug: 'healthy-dinner-idea-0', term: 'Healthy Dinner Idea 0' });
       assert.deepEqual(decoded[449], { slug: 'healthy-dinner-idea-449', term: 'Healthy Dinner Idea 449' });
@@ -93,12 +105,13 @@ export function registerPhase4S2bTaxonomyFleetTests() {
 
   describe('51E. Stage-1 Zero-Discovery Manifest Harvest & Stage-2 Consolidated Finalization', () => {
     it('executes 0 discovery SQL, 0 DB during HTTP harvest, and cache-only writes on --from-manifest shards', async () => {
-      const manifest = encodeHarvestManifestBounded([
+      const manifest = [
         { slug: 'sheet-pan-chicken', term: 'Sheet Pan Chicken' },
         { slug: 'oven-baked-salmon', term: 'Oven Baked Salmon' },
         { slug: 'ghost-term-404', term: 'Ghost Term 404' },
         { slug: 'transient-glitch', term: 'Transient Glitch' }
-      ], { maxBytes: 1024 * 1024 }).manifestGzB64;
+      ];
+      await assert.rejects(() => harvestTermsFromManifest('not-an-array'), TypeError);
 
       const timeline = [];
       const sqlQueries = [];

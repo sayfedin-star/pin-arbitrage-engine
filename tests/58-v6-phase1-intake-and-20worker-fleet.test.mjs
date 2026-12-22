@@ -26,7 +26,7 @@ import { runFolderPinPartitionMode } from '../scripts/lib/keyword-velocity-modes
 import { enforceCompactNewbornMatrix } from '../scripts/lib/newborn-fleet-dispatch-tasks.mjs';
 import { runClusterIntelligenceMain } from '../scripts/lib/cluster-intel-runner.mjs';
 import { runCreatorFleetDispatch } from '../scripts/creator-fleet.mjs';
-import { computeDynamicShardPlan, encodeHarvestManifestBounded } from '../scripts/lib/taxonomy-manifest-planner.mjs';
+import { computeDynamicShardPlan, buildHarvestManifestSnapshotKey, saveHarvestManifestSnapshot, loadHarvestManifestSnapshot } from '../scripts/lib/taxonomy-manifest-planner.mjs';
 import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
 import { TEST_API_KEY, createMockSql, withMockedGlobalFetch, createMockFetchRouter } from './helpers/mock-harness.mjs';
 import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
@@ -403,11 +403,18 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
       computeDynamicShardPlan(150).shardCount,
       computeDynamicShardPlan(1000).shardCount, computeDynamicShardPlan(1000, { triggerSource: 'fanout' }).shardCount
     ], [0, 1, 3, 12, 6]);
-    const bounded = encodeHarvestManifestBounded([{ slug: 'a', term: 'alpha' }, { slug: 'b', term: 'beta' }], { maxBytes: 10 });
-    assert.deepEqual([bounded.dbFallback, bounded.manifestGzB64], [true, '']);
+    let snapRow = null;
+    const taxSnapSql = createMockSql((q, vals) => {
+      if (/INSERT INTO trends_cache/i.test(q)) { const raw = vals[3]?.value ?? vals[3]; snapRow = typeof raw === 'string' ? JSON.parse(raw) : raw; return []; }
+      return /FROM trends_cache/i.test(q) && snapRow ? [{ payload: snapRow }] : [];
+    });
+    const taxKey = buildHarvestManifestSnapshotKey({ mode: 'scheduled_due', country: 'US' });
+    const taxSaved = await saveHarvestManifestSnapshot(taxSnapSql, { key: taxKey, items: [{ slug: 'a', term: 'alpha' }, { slug: 'b', term: 'beta' }], country: 'US' });
+    assert.deepEqual([taxSaved.saved, taxSaved.count, (await loadHarvestManifestSnapshot(taxSnapSql, { key: taxKey, country: 'US', required: true })).length], [true, 2, 2]);
   });
 
-  it('6. switches to compact < 256 KB matrix mode (> 40 items or >= 220 KB) across Keyword & Newborn fleets', async () => {
+  it('6. switches to compact < 256 KB matrix mode (> 40 items or >= 96 KiB) across Keyword & Newborn fleets', async () => {
+    assert.equal(COMPACT_MATRIX_BYTE_THRESHOLD, 96 * 1024);
     assert.deepEqual([shouldUseCompactMatrix({ itemCount: 40 }), shouldUseCompactMatrix({ itemCount: 41 }), shouldUseCompactMatrix({ matrixTasks: [{ blob: 'x'.repeat(COMPACT_MATRIX_BYTE_THRESHOLD) }] })], [false, true, true]);
     assert.throws(() => serializeFleetMatrixJson([{ blob: 'x'.repeat(256 * 1024) }]), RangeError);
 
