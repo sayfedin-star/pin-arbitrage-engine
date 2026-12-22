@@ -472,13 +472,15 @@ describe('159.4 [P2-25] WHOIS Immediate Close / Pre-Destroyed Settlement & Keywo
       return [];
     });
     lateFatalSql.begin = async (fn) => fn(lateFatalSql);
-    await assert.rejects(
-      () => flushToUnifiedPostgres(samplePin, { id: 7, workspace_id: 1 }, null, {
-        sql: lateFatalSql, chunkTimeoutMs: 30, workspaceId: 1,
-        onLateError: (e) => lateFatalCaptured.push(e)
-      }),
-      (err) => err?.code === 'FLUSH_CHUNK_TIMEOUT'
-    );
+    const keepAliveFlush = setTimeout(() => {}, 2000);
+    try {
+      await assert.rejects(
+        () => flushToUnifiedPostgres(samplePin, { id: 7, workspace_id: 1 }, null, {
+          sql: lateFatalSql, chunkTimeoutMs: 30, workspaceId: 1, onLateError: (e) => lateFatalCaptured.push(e)
+        }),
+        (err) => err?.code === 'FLUSH_CHUNK_TIMEOUT'
+      );
+    } finally { clearTimeout(keepAliveFlush); }
     triggerLateFatal(Object.assign(new Error('missing column'), { code: '42703', sqlState: '42703' }));
     await waitMs(25);
     assert.equal(lateFatalCaptured.length, 1, 'Late fatal PG error after timeout must be surfaced via onLateError, never silently swallowed');

@@ -166,7 +166,7 @@ async function proveBtreeHygieneAndPinDeletePlans(sql) {
       INSERT INTO public.keyword_ignored_pins (workspace_id, keyword_id, pin_id)
       SELECT ${wid1}::int, ${kw.id}::int, '9998349999000' || lpad(g::text, 5, '0') FROM generate_series(1, 200) AS g
       UNION ALL
-      SELECT ${wid2}::int, ${kw.id}::int, '9998349999100' || lpad(g::text, 5, '0') FROM generate_series(1, 50) AS g;
+      SELECT ${wid2}::int, ${kw.id}::int, '1000000000000' || lpad(g::text, 5, '0') FROM generate_series(1, 500) AS g;
     `;
     await tx`INSERT INTO public.keyword_serp_promoted_pins (workspace_id, keyword_id, ad_identity_key, pin_id, is_active_latest, last_seen_at) VALUES (${wid1}, ${kw.id}, 'ad_pr34_1', ${targetPin}, TRUE, NOW()), (${wid1}, ${kw.id}, 'ad_pr34_old', NULL, FALSE, NOW() - INTERVAL '120 days');`;
     await tx`INSERT INTO public.keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, auth_rank) VALUES (${wid1}, ${kw.id}, CURRENT_DATE, ${targetPin}, ${targetPin}, 1), (${wid2}, ${kw.id}, CURRENT_DATE - 30, ${targetPin}, ${targetPin}, 5);`;
