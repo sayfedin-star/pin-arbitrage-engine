@@ -136,7 +136,7 @@ export async function getDatabaseEnrichmentStats(sql, { workspaceId = null, thro
       percent_complete: Number(stats?.percent_complete || 0)
     };
   } catch (err) {
-    if (throwOnError) throw err;
+    if (throwOnError || isFatalPgSqlError(err)) throw err;
     return {
       total_domains: 0,
       checked_domains: 0,

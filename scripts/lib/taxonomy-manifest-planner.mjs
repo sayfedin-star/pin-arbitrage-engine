@@ -11,6 +11,9 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { COMPACT_MATRIX_BYTE_THRESHOLD } from './fleet-matrix.mjs';
 import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
+import { clampPgVarchar, stripPgNulAndLoneSurrogates } from '../../src/domain/pg-payload-guards.mjs';
+import { jsonbParam } from '../../src/utils.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 
 export const MAX_TAXONOMY_SHARDS = 20;
 const TAXONOMY_TERMS_PER_SHARD = 50;
@@ -21,8 +24,6 @@ const normalizeCountry = (raw) => {
   return /^[A-Z]{2}$/.test(cc) ? cc : 'US';
 };
 
-const isFatalPgCode = (err) => /^(?:22|23|42)/.test(String(err?.code || ''));
-
 function normalizeManifestPairs(dueTerms = []) {
   if (!Array.isArray(dueTerms) || dueTerms.length === 0) return [];
   const pairs = [];
@@ -30,10 +31,11 @@ function normalizeManifestPairs(dueTerms = []) {
   for (const item of dueTerms) {
     const rawSlug = Array.isArray(item) ? item[0] : (item?.slug ?? '');
     const rawTerm = Array.isArray(item) ? item[1] : (item?.term ?? rawSlug);
-    const slug = String(rawSlug || '').trim();
+    const slug = stripPgNulAndLoneSurrogates(rawSlug).trim();
     if (!slug || seen.has(slug)) continue;
     seen.add(slug);
-    pairs.push([slug, String(rawTerm || slug).trim() || slug]);
+    const term = stripPgNulAndLoneSurrogates(rawTerm || slug).trim() || slug;
+    pairs.push([slug, term]);
   }
   return pairs;
 }
@@ -42,9 +44,10 @@ function pairsToManifestItems(pairs = []) {
   if (!Array.isArray(pairs)) return [];
   const items = [];
   for (const entry of pairs) {
-    const slug = String(Array.isArray(entry) ? entry[0] : (entry?.slug ?? '')).trim();
+    const slug = stripPgNulAndLoneSurrogates(Array.isArray(entry) ? entry[0] : (entry?.slug ?? '')).trim();
     if (!slug) continue;
-    items.push({ slug, term: String(Array.isArray(entry) ? entry[1] : (entry?.term ?? slug)).trim() || slug });
+    const term = stripPgNulAndLoneSurrogates(Array.isArray(entry) ? entry[1] : (entry?.term ?? slug)).trim() || slug;
+    items.push({ slug, term });
   }
   return items;
 }
@@ -101,21 +104,21 @@ export function buildHarvestManifestSnapshotKey({
 export async function saveHarvestManifestSnapshot(sql, {
   key = '', items = [], country = 'US', mode = 'scheduled_due', clusterId = null, ttlSeconds = 21600
 } = {}) {
-  const cleanKey = String(key || '').trim().slice(0, 255);
+  const cleanKey = clampPgVarchar(key, 255, { trim: true });
   const pairs = normalizeManifestPairs(items);
   if (typeof sql !== 'function' || !cleanKey || pairs.length === 0) return { saved: false, key: cleanKey, count: 0 };
   const cc = normalizeCountry(country);
   const safeTtl = Math.max(300, Math.min(86400, Math.trunc(Number(ttlSeconds) || 21600)));
   const payload = {
     version: 1,
-    mode: String(mode || 'scheduled_due').trim().toLowerCase(),
+    mode: stripPgNulAndLoneSurrogates(mode || 'scheduled_due').trim().toLowerCase(),
     country: cc,
     ...(clusterId ? { cluster_id: Number(clusterId) } : {}),
     created_at: new Date().toISOString(),
     count: pairs.length,
     items: pairs
   };
-  const jsonVal = typeof sql.json === 'function' ? sql.json(payload) : payload;
+  const jsonVal = jsonbParam(sql, payload);
   try {
     await sql`
       INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
@@ -125,7 +128,7 @@ export async function saveHarvestManifestSnapshot(sql, {
     `;
     return { saved: true, key: cleanKey, count: pairs.length };
   } catch (err) {
-    if (isFatalPgCode(err)) throw err;
+    if (isFatalPgSqlError(err)) throw err;
     throw err;
   }
 }
@@ -134,7 +137,7 @@ export async function saveHarvestManifestSnapshot(sql, {
  * Loads a Stage-0 manifest snapshot from `public.trends_cache` (`cache_kind = 'harvest_manifest'`).
  */
 export async function loadHarvestManifestSnapshot(sql, { key = '', country = 'US' } = {}) {
-  const cleanKey = String(key || '').trim().slice(0, 255);
+  const cleanKey = clampPgVarchar(key, 255, { trim: true });
   if (typeof sql !== 'function' || !cleanKey) return [];
   const cc = normalizeCountry(country);
   try {
@@ -147,7 +150,7 @@ export async function loadHarvestManifestSnapshot(sql, { key = '', country = 'US
     if (!payload || typeof payload !== 'object') return [];
     return pairsToManifestItems(payload.items);
   } catch (err) {
-    if (isFatalPgCode(err)) throw err;
+    if (isFatalPgSqlError(err)) throw err;
     throw err;
   }
 }

@@ -8,15 +8,20 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
+import { clampPgVarchar, clampPgSmallInt, clampPgInt4, clampPgBigInt, toSafePgDate, isValidNumericPinId } from '../../domain/pg-payload-guards.mjs';
 import { executeFourTableGuestPromotionSql } from './batch-writer-promotion-sql.mjs';
 
-const SNOWFLAKE_RE = /^\d{10,30}$/;
+const toPosRank = (v) => (v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isInteger(Number(v)) && Number(v) >= 1 ? clampPgSmallInt(Number(v), { fallback: null, min: 1 }) : null);
 
 /**
  * Upserts workspace-scoped SERP positions (`keyword_serp_positions (workspace_id, keyword_id, pin_id)`)
  * maintaining Dual-SERP constraints and monotonic `best_auth_rank`/`best_guest_rank`.
  */
 export async function upsertSerpPositionsBatch(tx, serpRows) {
+  const safeSerpRows = (Array.isArray(serpRows) ? serpRows : []).map((r) => ({
+    ...r, rank_position: toPosRank(r?.rank_position), guest_rank_position: toPosRank(r?.guest_rank_position),
+    last_known_rank: toPosRank(r?.last_known_rank), last_known_guest_rank: toPosRank(r?.last_known_guest_rank)
+  }));
   await tx`SET CONSTRAINTS uq_ksp_auth_rank, uq_ksp_guest_rank, uq_ksgu_guest_rank DEFERRED;`;
   await tx`
     WITH incoming AS (
@@ -28,7 +33,7 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
         u.last_known_rank, u.last_known_guest_rank, u.vacuum_opportunity_score,
         COALESCE(u.was_live_scraped, FALSE) AS was_live_scraped,
         COALESCE(u.is_cached_carryover, FALSE) AS is_cached_carryover
-      FROM jsonb_to_recordset(${jsonbParam(tx, serpRows)}) AS u(
+      FROM jsonb_to_recordset(${jsonbParam(tx, safeSerpRows)}) AS u(
         workspace_id int, pin_id text, keyword_id int, rank_position int, guest_rank_position int,
         is_displaced boolean, last_known_rank int, last_known_guest_rank int,
         vacuum_opportunity_score double precision, was_live_scraped boolean, is_cached_carryover boolean
@@ -259,47 +264,43 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
   `;
 }
 
-/**
- * Upserts competitor board pin memberships (`competitor_board_pins`) inside an active batch transaction.
- */
+/** Upserts competitor board pin memberships (`competitor_board_pins`) inside an active batch transaction. */
 export async function upsertCompetitorBoardPinsBatch(tx, competitorRows) {
+  const safeRows = (Array.isArray(competitorRows) ? competitorRows : []).map((r) => ({
+    ...r, pin_id: String(r?.pin_id || '').trim(),
+    competitor_id: Number.isInteger(Number(r?.competitor_id)) && Number(r.competitor_id) > 0 ? clampPgInt4(Number(r.competitor_id), { fallback: null, min: 1 }) : null,
+    board_id: clampPgVarchar(r?.board_id, 64, { trim: true }),
+    ...(r?.board_slug != null ? { board_slug: clampPgVarchar(r.board_slug, 256, { trim: true }) } : {}),
+    ...(r?.dominant_color != null ? { dominant_color: clampPgVarchar(r.dominant_color, 32, { trim: true }) } : {})
+  })).filter((r) => isValidNumericPinId(r.pin_id) && r.competitor_id !== null);
+  if (safeRows.length === 0) return;
   await tx`
     INSERT INTO competitor_board_pins (competitor_id, board_id, pin_id, discovered_at)
     SELECT DISTINCT ON (u.competitor_id, COALESCE(u.board_id, ''), u.pin_id)
-      u.competitor_id, COALESCE(u.board_id, ''), u.pin_id, NOW()
-    FROM jsonb_to_recordset(${jsonbParam(tx, competitorRows)}) AS u(pin_id text, competitor_id int, board_id text)
-    WHERE u.competitor_id IS NOT NULL AND u.competitor_id > 0
-      AND EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.pin_id = u.pin_id)
+      u.competitor_id, LEFT(COALESCE(u.board_id, ''), 64), u.pin_id, NOW()
+    FROM jsonb_to_recordset(${jsonbParam(tx, safeRows)}) AS u(pin_id text, competitor_id int, board_id text)
+    WHERE u.competitor_id IS NOT NULL AND u.competitor_id > 0 AND EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.pin_id = u.pin_id)
     ORDER BY u.competitor_id ASC, COALESCE(u.board_id, '') ASC, u.pin_id ASC
     ON CONFLICT (competitor_id, board_id, pin_id) DO NOTHING;
   `;
 }
 
-/**
- * K7 Unified 4-Table Atomic Signature Promotion CTE:
- * 1. Promotes matching `keyword_serp_guest_unresolved` rows into `keyword_serp_positions`
- * 2. Promotes `'sig:' || image_signature` and backfills missing `image_signature` in `keyword_serp_daily_history`
- * 3. Backfills `resolved_pin_id` in `keyword_popular_pins_history` via deterministic `best_ump`
- * 4. Backfills `pin_id` in `keyword_serp_promoted_pins` via deterministic `best_ump`
- * 5. Deletes promoted rows from `keyword_serp_guest_unresolved`
- */
+/** K7 Unified 4-Table Atomic Signature Promotion CTE (unresolved -> positions, daily_history, popular_pins, promoted_pins). */
 export async function promoteUnresolvedGuestPinsBatch(tx, pins = [], options = {}) {
   if (typeof tx !== 'function' || !Array.isArray(pins) || pins.length === 0) return [];
   const sigByPair = new Map();
   for (const p of pins) {
     const pid = String(p?.pin_id || '').trim();
     const sig = String(p?.image_signature || '').trim().toLowerCase();
-    if (!SNOWFLAKE_RE.test(pid) || !IMAGE_SIG_RE.test(sig)) continue;
+    if (!isValidNumericPinId(pid) || !IMAGE_SIG_RE.test(sig)) continue;
     const key = `${sig}:${pid}`;
     if (!sigByPair.has(key)) {
       sigByPair.set(key, {
-        image_signature: sig,
-        pin_id: pid,
-        clean_domain: String(p?.clean_domain || p?.domain || '').trim().toLowerCase() || null,
-        creator_username: String(p?.creator_username || p?.pinner_username || '').replace(/^@+/, '').trim().toLowerCase() || null,
+        image_signature: sig, pin_id: pid,
+        clean_domain: clampPgVarchar(p?.clean_domain || p?.domain, 256, { trim: true }).toLowerCase() || null,
+        creator_username: clampPgVarchar(String(p?.creator_username || p?.pinner_username || '').replace(/^@+/, ''), 128, { trim: true }).toLowerCase() || null,
         destination_url: String(p?.destination_url || '').trim() || null,
-        save_count: Number.isFinite(Number(p?.save_count)) ? Math.round(Number(p.save_count)) : -1,
-        is_hydrated: Boolean(p?.is_hydrated)
+        save_count: clampPgBigInt(p?.save_count, { fallback: -1, min: 0 }), is_hydrated: Boolean(p?.is_hydrated)
       });
     }
   }
@@ -355,14 +356,14 @@ export async function upsertSerpDailyHistoryBatch(tx, rows = []) {
     const kid = Number(r?.keyword_id);
     if (!Number.isInteger(wid) || wid <= 0 || !Number.isInteger(kid) || kid <= 0) continue;
     const rawPin = String(r?.pin_id || '').trim();
-    const pinId = SNOWFLAKE_RE.test(rawPin) ? rawPin : null;
+    const pinId = isValidNumericPinId(rawPin) ? rawPin : null;
     const rawSig = String(r?.image_signature || '').trim().toLowerCase();
     const sig = IMAGE_SIG_RE.test(rawSig) ? rawSig : null;
     const entityKey = pinId || (sig ? `sig:${sig}` : null);
     if (!entityKey) continue;
-    const recDate = typeof r?.recorded_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.recorded_date.trim()) ? r.recorded_date.trim() : null;
-    const aRank = Number.isInteger(Number(r?.auth_rank)) && Number(r.auth_rank) >= 1 ? Number(r.auth_rank) : null;
-    const gRank = Number.isInteger(Number(r?.guest_rank)) && Number(r.guest_rank) >= 1 ? Number(r.guest_rank) : null;
+    const recDate = toSafePgDate(r?.recorded_date);
+    const aRank = toPosRank(r?.auth_rank);
+    const gRank = toPosRank(r?.guest_rank);
     if (aRank === null && gRank === null) continue;
     const mapKey = `${wid}:${kid}:${recDate || ''}:${entityKey}`;
     const prev = byKey.get(mapKey);

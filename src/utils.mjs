@@ -2,6 +2,8 @@
  * Shared Utilities for Cloudflare Workers & Node.js Engine
  */
 
+import { stripPgNulAndLoneSurrogates, toSafePgIsoTimestamp } from './domain/pg-payload-guards.mjs';
+
 /**
  * Unified Pinterest Cookie Normalizer (SSOT)
  *
@@ -113,18 +115,12 @@ export class Semaphore {
   }
 }
 
-const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-const NEEDS_JSONB_STRING_CLEAN_RE = /[\u0000\uD800-\uDFFF]|\\u0000/;
 const HAS_OWN = Object.prototype.hasOwnProperty;
 const MAX_JSONB_DEPTH = 32;
 const MAX_JSONB_NODES = 100_000;
 
 function sanitizeJsonbString(str) {
-  if (!NEEDS_JSONB_STRING_CLEAN_RE.test(str)) return str;
-  return str
-    .replace(/\u0000/g, '')
-    .replace(/\\u0000/g, '')
-    .replace(LONE_SURROGATE_RE, '');
+  return stripPgNulAndLoneSurrogates(str);
 }
 
 /**
@@ -224,6 +220,20 @@ export function sanitizeForJsonb(input, seen = new Set(), depth = 0, state = { c
     }
   }
   return input;
+}
+
+/**
+ * Sanitizes a JS value (stripping null bytes & lone surrogates, handling BigInt/Date/cycles)
+ * and binds it as a typed JSONB parameter (`OID 3802`) via `sql.json(clean)` when available,
+ * or falls back to `JSON.stringify(clean)` for minimal mocks without `.json()`.
+ */
+export function jsonbParam(sql, value) {
+  if (value === null || value === undefined) return null;
+  const clean = sanitizeForJsonb(value);
+  if (sql && typeof sql.json === 'function') {
+    return sql.json(clean);
+  }
+  return JSON.stringify(clean);
 }
 
 /**
@@ -330,11 +340,11 @@ export function toTimestampMs(val) {
 }
 
 /**
- * Coerces a Date, epoch ms, or date string into an ISO-8601 UTC string, or `null` when invalid.
+ * Coerces a Date, epoch ms/sec, or valid date string into a PG16-safe 4-digit-year
+ * ISO-8601 UTC string within `[1970, 2100]`, or `null` when invalid or out of range.
  */
 export function toIsoOrNull(val) {
-  const ms = toTimestampMs(val);
-  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  return toSafePgIsoTimestamp(val);
 }
 
 /**

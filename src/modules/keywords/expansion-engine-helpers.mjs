@@ -5,8 +5,14 @@
  * for `src/modules/keywords/expansion-engine.mjs`.
  */
 
-import { toNullableNumber, toNullableInt } from '../../lib/validators.mjs';
+import { toNullableNumber } from '../../lib/validators.mjs';
 import { jsonbParam } from '../../db/client.mjs';
+import {
+  stripPgNulAndLoneSurrogates,
+  clampPgVarchar,
+  clampPgBigInt,
+  toSafePgDate
+} from '../../domain/pg-payload-guards.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import {
   SOURCE_TYPE_SET,
@@ -19,20 +25,27 @@ import { formatIntakeWireResponse } from './intake-wire.mjs';
 
 export function prepareExpansionUpsertRows(items, defaults = {}) {
   const wid = parsePositiveWorkspaceId(defaults.workspaceId) || DEFAULT_WORKSPACE_ID;
-  const posOrNull = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) : null);
-  const defaultFolderId = posOrNull(defaults.folderId);
-  const defaultClusterId = posOrNull(defaults.clusterId);
-  const defaultSeedKeywordId = posOrNull(defaults.seedKeywordId);
-  const defaultSeedPinId = defaults.seedPinId ? String(defaults.seedPinId).trim().slice(0, 64) : null;
+  const posInt4OrNull = (v) => {
+    const n = Number(v);
+    return Number.isInteger(n) && n > 0 && n <= 2147483647 ? n : null;
+  };
+  const posBigIntOrNull = (v) => {
+    const n = Number(v);
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  };
+  const defaultFolderId = posInt4OrNull(defaults.folderId);
+  const defaultClusterId = posBigIntOrNull(defaults.clusterId);
+  const defaultSeedKeywordId = posInt4OrNull(defaults.seedKeywordId);
+  const defaultSeedPinId = defaults.seedPinId ? (clampPgVarchar(defaults.seedPinId, 64, { trim: true }) || null) : null;
   const defaultCountry = normalizeCountryCode(defaults.country);
   const defaultHop = clampHopDepth(defaults.hopDepth, 1);
 
   const dedupMap = new Map();
   for (const raw of items) {
     if (!raw || typeof raw !== 'object') continue;
-    const seedTerm = cleanTermText(raw.seed_term ?? defaults.seedTerm ?? '', 240).toLowerCase();
-    const expandedTerm = cleanTermText(raw.expanded_term ?? raw.term ?? '', 240).toLowerCase();
-    const sourceType = String(raw.source_type ?? defaults.sourceType ?? '').trim().toLowerCase();
+    const seedTerm = clampPgVarchar(cleanTermText(stripPgNulAndLoneSurrogates(raw.seed_term ?? defaults.seedTerm ?? ''), 512), 240, { trim: true }).toLowerCase();
+    const expandedTerm = clampPgVarchar(cleanTermText(stripPgNulAndLoneSurrogates(raw.expanded_term ?? raw.term ?? ''), 512), 240, { trim: true }).toLowerCase();
+    const sourceType = stripPgNulAndLoneSurrogates(raw.source_type ?? defaults.sourceType ?? '').trim().toLowerCase();
     if (!seedTerm || !expandedTerm || !SOURCE_TYPE_SET.has(sourceType)) continue;
 
     const country = normalizeCountryCode(raw.country ?? defaultCountry);
@@ -41,32 +54,30 @@ export function prepareExpansionUpsertRows(items, defaults = {}) {
 
     const candidate = {
       workspace_id: wid,
-      folder_id: posOrNull(raw.folder_id) ?? defaultFolderId,
-      cluster_id: posOrNull(raw.cluster_id) ?? defaultClusterId,
-      seed_keyword_id: posOrNull(raw.seed_keyword_id) ?? defaultSeedKeywordId,
-      seed_pin_id: raw.seed_pin_id ? String(raw.seed_pin_id).trim().slice(0, 64) : defaultSeedPinId,
+      folder_id: posInt4OrNull(raw.folder_id) ?? defaultFolderId,
+      cluster_id: posBigIntOrNull(raw.cluster_id) ?? defaultClusterId,
+      seed_keyword_id: posInt4OrNull(raw.seed_keyword_id) ?? defaultSeedKeywordId,
+      seed_pin_id: raw.seed_pin_id ? (clampPgVarchar(raw.seed_pin_id, 64, { trim: true }) || null) : defaultSeedPinId,
       seed_term: seedTerm,
       expanded_term: expandedTerm,
-      display_label: cleanTermText(raw.display_label || raw.expanded_term || expandedTerm, 240),
+      display_label: clampPgVarchar(cleanTermText(stripPgNulAndLoneSurrogates(raw.display_label || raw.expanded_term || expandedTerm), 512), 240, { trim: true }),
       source_type: sourceType,
       hop_depth: clampHopDepth(raw.hop_depth, defaultHop),
       country,
-      l1_interest: raw.l1_interest ? cleanTermText(raw.l1_interest, 128) : null,
-      interest_id: raw.interest_id ? String(raw.interest_id).trim().slice(0, 64) : null,
-      idea_url: raw.idea_url ? String(raw.idea_url).trim().slice(0, 1000) : null,
-      search_volume: toNullableInt(raw.search_volume),
+      l1_interest: raw.l1_interest ? (clampPgVarchar(cleanTermText(stripPgNulAndLoneSurrogates(raw.l1_interest), 256), 128, { trim: true }) || null) : null,
+      interest_id: raw.interest_id ? (clampPgVarchar(raw.interest_id, 64, { trim: true }) || null) : null,
+      idea_url: raw.idea_url ? (clampPgVarchar(raw.idea_url, 1000, { trim: true }) || null) : null,
+      search_volume: clampPgBigInt(raw.search_volume, { fallback: null, min: 0 }),
       has_taxonomy: Boolean(raw.has_taxonomy),
       weekly_change: toNullableNumber(raw.weekly_change),
       monthly_change: toNullableNumber(raw.monthly_change),
       yearly_change: toNullableNumber(raw.yearly_change),
       predicted_90d_growth: toNullableNumber(raw.predicted_90d_growth),
-      predicted_peak_date: typeof raw.predicted_peak_date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw.predicted_peak_date.trim())
-        ? raw.predicted_peak_date.trim().slice(0, 10)
-        : null,
+      predicted_peak_date: toSafePgDate(raw.predicted_peak_date),
       seasonality_score: toNullableNumber(raw.seasonality_score),
       expansion_score: score,
-      dominant_color: raw.dominant_color ? String(raw.dominant_color).trim().slice(0, 32) : null,
-      image_url: raw.image_url ? String(raw.image_url).trim().slice(0, 1000) : null,
+      dominant_color: raw.dominant_color ? (clampPgVarchar(raw.dominant_color, 32, { trim: true }) || null) : null,
+      image_url: raw.image_url ? (clampPgVarchar(raw.image_url, 1000, { trim: true }) || null) : null,
       routing_status: ROUTING_STATUS_SET.has(String(raw.routing_status || '').trim()) ? String(raw.routing_status).trim() : 'suggested',
       metadata: (raw.metadata && typeof raw.metadata === 'object' && !Array.isArray(raw.metadata)) ? raw.metadata : {}
     };
@@ -99,7 +110,7 @@ export async function routeExpansionsViaIntake(sql, {
 }) {
   const termEntries = ownedRows.map((row) => ({
     id: Number(row.id),
-    term: cleanTermText(row.expanded_term || '', 240).toLowerCase(),
+    term: clampPgVarchar(cleanTermText(stripPgNulAndLoneSurrogates(row.expanded_term || ''), 512), 240, { trim: true }).toLowerCase(),
     country: row.country ? normalizeCountryCode(row.country) : null
   }));
   const uniqueTerms = Array.from(new Set(termEntries.map((e) => e.term).filter((t) => t.length >= 2)));

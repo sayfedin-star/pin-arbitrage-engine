@@ -9,6 +9,8 @@
 
 import crypto from 'node:crypto';
 import { isFatalPgSqlError } from '../db/retry.mjs';
+import { clampPgBigInt } from '../domain/pg-payload-guards.mjs';
+import { redactSecrets } from '../http/security-and-response.mjs';
 import { escapeSqlWildcards } from '../utils.mjs';
 import { safeDecodeUriParam } from '../domain/keyword-slug.mjs';
 import {
@@ -145,7 +147,7 @@ async function discoverArticleUrlVariants(sql, rawUrl, { maxVariants = 6, extraE
       }
     } catch (err) {
       if (isFatalPgSqlError(err)) throw err;
-      console.warn('[urls-global-saves] Variant discovery failed, using exact URL only:', err?.message || err);
+      console.warn('[urls-global-saves] Variant discovery failed, using exact URL only:', redactSecrets(err?.message || String(err)));
     }
   }
   return { exactInput, base, variants };
@@ -183,7 +185,7 @@ export async function reconcileArticleUrlGlobalSaves(sql, rawUrl, options = {}) 
     const outcome = settled[i];
     if (outcome.status === 'fulfilled' && outcome.value?.ok) {
       anyOk = true;
-      const cnt = Math.max(0, Number(outcome.value.count || 0));
+      const cnt = clampPgBigInt(outcome.value.count, { fallback: 0, min: 0 });
       const echoed = outcome.value.echoed_url ? (normalizeExactPinUrlForCount(outcome.value.echoed_url) || outcome.value.echoed_url) : v;
       if (echoedBuckets.get(echoed) === undefined || cnt > echoedBuckets.get(echoed)) echoedBuckets.set(echoed, cnt);
     } else if (!firstError) {
@@ -205,7 +207,7 @@ export async function reconcileArticleUrlGlobalSaves(sql, rawUrl, options = {}) 
     const dedupSig = `${makeSlashFoldedExactKey(bucketUrl)}|${bucketCount}`;
     if (seenSlashCount.has(dedupSig)) continue;
     seenSlashCount.add(dedupSig);
-    totalCount += bucketCount;
+    totalCount = clampPgBigInt(totalCount + bucketCount, { fallback: totalCount, min: 0 });
     countedVariants.push({ url: bucketUrl, count: bucketCount });
   }
 
@@ -249,7 +251,7 @@ export async function queryDbCachedUrlGlobalSaves(sql, cleanUrls, canonicalToRaw
     }
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
-    console.warn('[urls-global-saves] DB pre-read failed, falling back to live fetch:', err?.message || err);
+    console.warn('[urls-global-saves] DB pre-read failed, falling back to live fetch:', redactSecrets(err?.message || String(err)));
   }
   return dbCachedMap;
 }
@@ -259,8 +261,9 @@ export async function persistUrlGlobalSavesWriteBack(sql, writeBackEntries) {
   const exactMap = new Map();
   const prefixRows = [];
   for (const e of (Array.isArray(writeBackEntries) ? writeBackEntries : [])) {
-    const count = Math.round(Number(e?.count || 0));
-    if (!Number.isFinite(count) || count <= 0 || !e?.url) continue;
+    const rawCount = (e?.count !== null && e?.count !== undefined && typeof e?.count !== 'boolean') ? Math.round(Number(e.count)) : NaN;
+    const count = (Number.isFinite(rawCount) && rawCount > 0) ? clampPgBigInt(rawCount, { fallback: null, min: 1 }) : null;
+    if (count === null || !e?.url) continue;
     const base = buildArticleBaseParts(e.url);
     const cleanNoSlash = base?.baseNoSlash || String(e.url).replace(/\/+$/, '');
     const cleanWithSlash = base?.baseWithSlash || `${cleanNoSlash}/`;

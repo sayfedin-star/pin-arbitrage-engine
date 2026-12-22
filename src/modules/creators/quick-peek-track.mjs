@@ -31,11 +31,16 @@ import {
   resolveCreatorVerifiedDomains
 } from '../../domain/verified-domain-ownership.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import {
+  clampPgBigInt,
+  clampPgInt4,
+  clampPgVarchar,
+  isValidNumericPinId,
+  toSafePgIsoTimestamp
+} from '../../domain/pg-payload-guards.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { removeCreatorTrackedPins } from './tracked-pins-repo.mjs';
 import { mapEnrollmentBadge } from './tracked-pins-repo-sql.mjs';
-
-const PIN_ID_RE = /^[0-9]{10,30}$/;
 
 function makeErr(status, code, message) {
   const err = new Error(message);
@@ -110,7 +115,7 @@ export async function handleQuickPeekPinTrack(
   if (!cid) throw makeErr(400, 'BAD_REQUEST', 'Valid competitor_id is required.');
 
   const cleanPinId = toSafePrimitiveString(pinId).trim();
-  if (!PIN_ID_RE.test(cleanPinId)) {
+  if (!isValidNumericPinId(cleanPinId)) {
     throw makeErr(400, 'BAD_REQUEST', 'Valid numeric pin_id (10-30 digits) is required.');
   }
 
@@ -251,19 +256,28 @@ export async function handleQuickPeekPinTrack(
   await runInTx(sql, async (tx) => {
     if (livePin) {
       const destUrl = sanitizeDestinationUrl(toSafePrimitiveString(livePin.destination_url || livePin.link)) || '';
-      const cleanDom = normalizeExternalDomain(toSafePrimitiveString(livePin.domain || destUrl)) || null;
+      const rawCleanDom = normalizeExternalDomain(toSafePrimitiveString(livePin.domain || destUrl)) || null;
+      const cleanDom = rawCleanDom ? (clampPgVarchar(rawCleanDom, 256, { trim: true }) || null) : null;
       const isLinkless = !cleanDom && !destUrl;
       const imageUrl = sanitizeHttpUrl(toSafePrimitiveString(livePin.image_url)) || '';
       const storyPinId = toSafePrimitiveString(livePin.story_pin_id).trim() || null;
-      const createdAt = livePin.created_at_pinterest || livePin.created_at || (storyPinId ? decodeStoryPinCreatedAt(storyPinId) : null) || null;
-      const saveCount = livePin.save_count != null && Number.isFinite(Number(livePin.save_count)) ? Math.max(0, Math.trunc(Number(livePin.save_count))) : null;
-      const repinCount = livePin.repin_count != null && Number.isFinite(Number(livePin.repin_count)) ? Math.max(0, Math.trunc(Number(livePin.repin_count))) : null;
-      const commentCount = livePin.comment_count != null && Number.isFinite(Number(livePin.comment_count)) ? Math.max(0, Math.trunc(Number(livePin.comment_count))) : null;
+      const createdAt = toSafePgIsoTimestamp(livePin.created_at_pinterest)
+        ?? toSafePgIsoTimestamp(livePin.created_at)
+        ?? (storyPinId ? toSafePgIsoTimestamp(decodeStoryPinCreatedAt(storyPinId)) : null);
+      const saveCount = clampPgBigInt(livePin.save_count, { fallback: null, min: 0 });
+      const repinCount = clampPgBigInt(livePin.repin_count, { fallback: null, min: 0 });
+      const commentCount = clampPgInt4(livePin.comment_count, { fallback: null, min: 0 });
+      const doneCount = clampPgBigInt(livePin.done_count, { fallback: null, min: 0 });
       const pinnerUser = normalizePinterestUsername(livePin.pinner?.username || livePin.creator_username) || creatorHandle;
       const nativeUser = normalizePinterestUsername(livePin.native_creator?.username) || null;
+      const safeCreatorUser = clampPgVarchar(nativeUser || pinnerUser || creatorHandle, 128, { trim: true });
+      const safePinnerUser = clampPgVarchar(pinnerUser || creatorHandle, 128, { trim: true });
+      const safeOriginUser = nativeUser ? (clampPgVarchar(nativeUser, 128, { trim: true }) || null) : null;
+      const safeBoardId = clampPgVarchar(toSafePrimitiveString(livePin.board?.id ?? livePin.board_id), 64, { trim: true }) || null;
+      const safeDominantColor = clampPgVarchar(toSafePrimitiveString(livePin.dominant_color), 32, { trim: true }) || '#888888';
       const metaObj = {
         ...(storyPinId ? { story_pin_id: storyPinId } : {}),
-        ...(livePin.done_count != null ? { done_count: Number(livePin.done_count) } : {}),
+        ...(doneCount !== null ? { done_count: doneCount } : {}),
         ...(livePin.pinner ? { pinner: livePin.pinner } : {}),
         ...(livePin.native_creator ? { native_creator: livePin.native_creator } : {}),
         ...(livePin.domain_official_user ? { domain_official_user: livePin.domain_official_user } : {})
@@ -279,10 +293,10 @@ export async function handleQuickPeekPinTrack(
           is_hydrated, metadata, last_scraped_at, updated_at
         ) VALUES (
           ${cleanPinId},
-          ${nativeUser || pinnerUser || creatorHandle},
-          ${pinnerUser || creatorHandle},
-          ${nativeUser},
-          ${toSafePrimitiveString(livePin.board?.id).trim() || null},
+          ${safeCreatorUser},
+          ${safePinnerUser},
+          ${safeOriginUser},
+          ${safeBoardId},
           ${decodeHtmlEntities(toSafePrimitiveString(livePin.board?.name)).trim()},
           ${sanitizeHttpUrl(toSafePrimitiveString(livePin.board?.url), { allowRelative: true }) || null},
           ${decodeHtmlEntities(toSafePrimitiveString(livePin.title)).trim()},
@@ -292,7 +306,7 @@ export async function handleQuickPeekPinTrack(
           ${destUrl},
           ${isLinkless},
           ${imageUrl},
-          ${toSafePrimitiveString(livePin.dominant_color).trim() || '#888888'},
+          ${safeDominantColor},
           ${createdAt}::timestamptz,
           'creator',
           ${saveCount}::bigint,

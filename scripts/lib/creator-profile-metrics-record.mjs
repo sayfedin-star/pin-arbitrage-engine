@@ -12,6 +12,7 @@ import {
   normalizeUtcTimestampIso
 } from '../../src/domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
+import { clampPgBigInt, clampPgInt4, clampPgVarchar } from '../../src/domain/pg-payload-guards.mjs';
 import {
   isPinterestClampSentinel,
   normalizeCeilingMetric,
@@ -39,54 +40,64 @@ export function toCanonicalFleetProfileFields(rec) {
   };
 }
 
+const PG_INT4_MIN = -2147483648;
+const PG_BIGINT_MIN = -Number.MAX_SAFE_INTEGER;
+
 /** Shared profile-metric, 10M+ ceiling guard, 24h/7d delta, and 404 self-healing record builder. */
 export function buildCreatorProfileMetricRecord(acc, res, hist = {}, { mode = 'metrics' } = {}) {
   const isPulse = mode === 'pulse';
   const cleanUser = normalizePinterestUsername(acc.username);
   const rawReach = Number(res.monthly_reach ?? res.total_audience ?? 0);
   const rawViews = Number(res.profile_views ?? res.monthly_views ?? 0);
-  const rawPins = (res.total_pins != null || res.pin_count != null) ? Math.max(0, Number(res.total_pins ?? res.pin_count ?? 0)) : null;
-  const rawBoards = (res.total_boards != null || res.board_count != null) ? Math.max(0, Number(res.total_boards ?? res.board_count ?? 0)) : null;
-  const rawFollowers = isPulse ? Number(res.follower_count ?? 0) : Math.max(0, Number(res.follower_count ?? 0));
-  const rawFollowing = isPulse ? Number(res.following_count ?? 0) : Math.max(0, Number(res.following_count ?? 0));
+  const rawPins = (res.total_pins != null || res.pin_count != null) ? clampPgInt4(res.total_pins ?? res.pin_count, { fallback: null, min: 0 }) : null;
+  const rawBoards = (res.total_boards != null || res.board_count != null) ? clampPgInt4(res.total_boards ?? res.board_count, { fallback: null, min: 0 }) : null;
+  const rawFollowers = clampPgInt4(res.follower_count, { fallback: 0, min: 0 });
+  const rawFollowing = clampPgInt4(res.following_count, { fallback: 0, min: 0 });
   if (isDeadZeroOrOneCreator({ monthly_reach: rawReach, profile_views: rawViews, is_synced: true })) return { dead: true, deadReason: 'inactive' };
 
   const [prevReach, prevViews, prevPins, prevBoards, prevFollowers, prevFollowing] = [
-    Number(acc.monthly_reach || 0), Number(acc.profile_views || 0), Number(acc.total_pins || 0),
-    Number(acc.total_boards || 0), Number(acc.follower_count || 0), Number(acc.following_count || 0)
+    clampPgBigInt(acc.monthly_reach, { fallback: 0, min: 0 }),
+    clampPgBigInt(acc.profile_views, { fallback: 0, min: 0 }),
+    clampPgInt4(acc.total_pins, { fallback: 0, min: 0 }),
+    clampPgInt4(acc.total_boards, { fallback: 0, min: 0 }),
+    clampPgInt4(acc.follower_count, { fallback: 0, min: 0 }),
+    clampPgInt4(acc.following_count, { fallback: 0, min: 0 })
   ];
   const prior24h = hist.prior24h || null;
   const baseline7d = hist.baseline7d || null;
   const [priorReach, priorViews, baseReach, baseViews] = [
-    Number(prior24h?.monthly_reach || 0), Number(prior24h?.profile_views || 0),
-    Number(baseline7d?.monthly_reach || 0), Number(baseline7d?.profile_views || 0)
+    clampPgBigInt(prior24h?.monthly_reach, { fallback: 0, min: 0 }),
+    clampPgBigInt(prior24h?.profile_views, { fallback: 0, min: 0 }),
+    clampPgBigInt(baseline7d?.monthly_reach, { fallback: 0, min: 0 }),
+    clampPgBigInt(baseline7d?.profile_views, { fallback: 0, min: 0 })
   ];
-  const monthlyReach = normalizeCeilingMetric(rawReach, prevReach, priorReach, baseReach);
-  const profileViews = normalizeCeilingMetric(rawViews, prevViews, priorViews, baseViews);
+  const monthlyReach = clampPgBigInt(normalizeCeilingMetric(rawReach, prevReach, priorReach, baseReach), { fallback: 0, min: 0 });
+  const profileViews = clampPgBigInt(normalizeCeilingMetric(rawViews, prevViews, priorViews, baseViews), { fallback: 0, min: 0 });
   if (isDeadZeroOrOneCreator({ monthly_reach: monthlyReach, profile_views: profileViews, is_synced: true })) return { dead: true, deadReason: 'inactive' };
 
-  const totalPins = (rawPins !== null && Number.isFinite(rawPins)) ? (isPulse ? Math.max(rawPins, prevPins) : (rawPins > 0 ? rawPins : prevPins)) : prevPins;
-  const totalBoards = (rawBoards !== null && Number.isFinite(rawBoards)) ? (isPulse ? Math.max(rawBoards, prevBoards) : (rawBoards > 0 ? rawBoards : prevBoards)) : prevBoards;
+  const totalPins = rawPins !== null ? (isPulse ? Math.max(rawPins, prevPins) : (rawPins > 0 ? rawPins : prevPins)) : prevPins;
+  const totalBoards = rawBoards !== null ? (isPulse ? Math.max(rawBoards, prevBoards) : (rawBoards > 0 ? rawBoards : prevBoards)) : prevBoards;
   const followers = rawFollowers > 0 ? rawFollowers : prevFollowers;
   const following = rawFollowing > 0 ? (isPulse ? Math.max(rawFollowing, prevFollowing) : rawFollowing) : prevFollowing;
-  const deltaReach24h = prior24h ? sanitizeCeilingDelta(monthlyReach, priorReach, rawReach) : 0;
-  const deltaViews24h = prior24h ? sanitizeCeilingDelta(profileViews, priorViews, rawViews) : 0;
-  const deltaPins24h = (prior24h && (isPulse || totalPins > 0)) ? (totalPins - Number(prior24h.total_pins || 0)) : 0;
-  const deltaBoards24h = (prior24h && (isPulse || totalBoards > 0)) ? (totalBoards - Number(prior24h.total_boards || 0)) : 0;
-  const reachDelta7d = baseline7d ? sanitizeCeilingDelta(monthlyReach, baseReach, rawReach) : 0;
-  const viewsDelta7d = baseline7d ? sanitizeCeilingDelta(profileViews, baseViews, rawViews) : 0;
-  const pinsDelta7d = (baseline7d && (isPulse || totalPins > 0)) ? (totalPins - Number(baseline7d.total_pins || 0)) : 0;
-  const boardsDelta7d = (baseline7d && (isPulse || totalBoards > 0)) ? (totalBoards - Number(baseline7d.total_boards || 0)) : 0;
+  const deltaReach24h = prior24h ? clampPgBigInt(sanitizeCeilingDelta(monthlyReach, priorReach, rawReach), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
+  const deltaViews24h = prior24h ? clampPgBigInt(sanitizeCeilingDelta(profileViews, priorViews, rawViews), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
+  const deltaPins24h = (prior24h && (isPulse || totalPins > 0)) ? clampPgInt4(totalPins - clampPgInt4(prior24h.total_pins, { fallback: 0, min: 0 }), { fallback: 0, min: PG_INT4_MIN }) : 0;
+  const deltaBoards24h = (prior24h && (isPulse || totalBoards > 0)) ? clampPgInt4(totalBoards - clampPgInt4(prior24h.total_boards, { fallback: 0, min: 0 }), { fallback: 0, min: PG_INT4_MIN }) : 0;
+  const reachDelta7d = baseline7d ? clampPgBigInt(sanitizeCeilingDelta(monthlyReach, baseReach, rawReach), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
+  const viewsDelta7d = baseline7d ? clampPgBigInt(sanitizeCeilingDelta(profileViews, baseViews, rawViews), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
+  const pinsDelta7d = (baseline7d && (isPulse || totalPins > 0)) ? clampPgInt4(totalPins - clampPgInt4(baseline7d.total_pins, { fallback: 0, min: 0 }), { fallback: 0, min: PG_INT4_MIN }) : 0;
+  const boardsDelta7d = (baseline7d && (isPulse || totalBoards > 0)) ? clampPgInt4(totalBoards - clampPgInt4(baseline7d.total_boards, { fallback: 0, min: 0 }), { fallback: 0, min: PG_INT4_MIN }) : 0;
 
   const avatarUrl = isPulse
     ? (res.avatar_url || acc.avatar_url || null)
     : ((res.avatar_url ? sanitizeHttpUrl(String(res.avatar_url), { allowRelative: false }) : null)
       || (acc.avatar_url ? sanitizeHttpUrl(String(acc.avatar_url), { allowRelative: false }) : null) || null);
-  const displayName = isPulse ? (res.display_name || acc.display_name || cleanUser) : (decodeHtmlEntities(res.display_name || acc.display_name || cleanUser) || cleanUser);
+  const rawDisplayName = isPulse ? (res.display_name || acc.display_name || cleanUser) : (decodeHtmlEntities(res.display_name || acc.display_name || cleanUser) || cleanUser);
+  const displayName = clampPgVarchar(rawDisplayName, 255, { trim: true }) || clampPgVarchar(cleanUser, 255, { trim: true });
   const hasBio = res.bio != null && String(res.bio).trim() !== '';
   const bio = hasBio ? (isPulse ? String(res.bio) : decodeHtmlEntities(String(res.bio))) : (acc.bio || null);
   const websiteUrl = (res.website_url ? (sanitizeDestinationUrl(String(res.website_url)) || null) : null)
-    || (isPulse ? (acc.website_url || null) : (acc.website_url ? sanitizeDestinationUrl(String(acc.website_url)) : null)) || null;
+    || (acc.website_url ? (sanitizeDestinationUrl(String(acc.website_url)) || null) : null) || null;
 
   const metaUpdate = {};
   for (const k of SYNC_META_KEYS) if (res[k] !== undefined && res[k] !== null && res[k] !== '') metaUpdate[k] = res[k];

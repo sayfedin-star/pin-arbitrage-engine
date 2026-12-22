@@ -60,6 +60,7 @@ import { runBatch1CookiePoolAndWorkItemsPg16Tests } from './helpers/batch1-cooki
 import { runBatch2ScaleAndConcurrencyPg16Tests } from './helpers/batch2-scale-and-concurrency-pg16-tests.mjs';
 import { runPr28HardeningPg16Tests } from './helpers/pr28-hardening-pg16-tests.mjs';
 import { runPr29ParityAndMetaHygienePg16Tests } from './helpers/pr29-parity-and-meta-hygiene-pg16-tests.mjs';
+import { runPr33ToxicPayloadFortressPg16Tests } from './helpers/pr33-toxic-payload-fortress-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -245,5 +246,9 @@ describe('PG16 Real-Database Integration (001+002+003+004 Canonical Schema & Beh
 
   it('proves PR #29 Live-Verify Parity & Metadata Hygiene on real PG16: 3-source campaign header/room taxonomy parity (incl. include_related=false & dismissal lockstep), 0 forbidden workspace_newborn_pins metadata keys & idempotent post-migration hygiene', async () => {
     await runPr29ParityAndMetaHygienePg16Tests(sql);
+  });
+
+  it('proves PR #33 Toxic Payload Fortress on real PG16: direct TEXT/TEXT[] NUL stripping, 4-byte emoji URL & >240 seed_query B-Tree safety, hostile ads.txt & WHOIS bounds, >300 VARCHAR clamps, colliding kw+surrogate dedup, rollup NUMERIC LEAST() clamping & manifest JSONB hygiene', async () => {
+    await runPr33ToxicPayloadFortressPg16Tests(sql);
   });
 });

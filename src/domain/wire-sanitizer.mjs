@@ -10,6 +10,11 @@ import {
   toSafePrimitiveString
 } from './normalizers.mjs';
 import { normalizePinterestInterestId } from './interest-slug.mjs';
+import {
+  MAX_URL_HOSTNAME_LEN,
+  finalizeParsedHttpUrl,
+  sanitizeRelativeHttpPath
+} from './wire-url-bounds.mjs';
 
 const CTRL_CHARS_RE = /[\u0000-\u001F\u007F]/;
 const UNSAFE_URL_CHARS_RE = /["<>\\\s]/;
@@ -100,26 +105,21 @@ function normalizeRawUrlInput(rawUrl) {
 function promotePinterestProtoRelative(cleaned) {
   if (!PINTEREST_PROTO_REL_RE.test(cleaned)) return '';
   const promoted = `https:${cleaned}`;
-  try {
-    const parsed = new URL(promoted);
-    return (parsed.protocol === 'https:' && parsed.hostname && !parsed.hostname.includes('&')) ? promoted : '';
-  } catch (_) { return ''; }
+  try { return finalizeParsedHttpUrl(new URL(promoted), promoted, { allowHttp: false, canonicalHref: true }); } catch (_) { return ''; }
 }
 
 export function sanitizeDestinationUrl(rawUrl) {
   const cleaned = normalizeRawUrlInput(rawUrl);
   if (!cleaned) return '';
   if (cleaned.startsWith('//')) return promotePinterestProtoRelative(cleaned);
-  if (cleaned.startsWith('/')) return '';
-  if (EXPLICIT_SCHEME_RE.test(cleaned) && !/^https?:\/\//i.test(cleaned)) return '';
+  if (cleaned.startsWith('/') || (EXPLICIT_SCHEME_RE.test(cleaned) && !/^https?:\/\//i.test(cleaned))) return '';
   const hasExplicitHttp = /^https?:\/\//i.test(cleaned);
   if (!hasExplicitHttp && /[&:]/.test(cleaned.split('/')[0])) return '';
   const candidate = hasExplicitHttp ? cleaned : `https://${cleaned}`;
   try {
     const parsed = new URL(candidate);
-    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname || parsed.hostname.includes('&')) return '';
     if (!hasExplicitHttp && !parsed.hostname.includes('.')) return '';
-    return candidate;
+    return finalizeParsedHttpUrl(parsed, candidate, { allowHttp: true, canonicalHref: true });
   } catch (_) { return ''; }
 }
 
@@ -127,15 +127,9 @@ export function sanitizeHttpUrl(rawUrl, { allowRelative = false, pinterestBase =
   const cleaned = normalizeRawUrlInput(rawUrl);
   if (!cleaned) return '';
   if (cleaned.startsWith('//')) return promotePinterestProtoRelative(cleaned);
-  if (cleaned.startsWith('/')) {
-    if (/[\\&:]/.test(cleaned.split('?')[0])) return '';
-    return pinterestBase ? `https://www.pinterest.com${cleaned}` : (allowRelative ? cleaned : '');
-  }
+  if (cleaned.startsWith('/')) return sanitizeRelativeHttpPath(cleaned, { allowRelative, pinterestBase });
   if (!/^https?:\/\//i.test(cleaned)) return '';
-  try {
-    const parsed = new URL(cleaned);
-    return ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname && !parsed.hostname.includes('&')) ? cleaned : '';
-  } catch (_) { return ''; }
+  try { return finalizeParsedHttpUrl(new URL(cleaned), cleaned, { allowHttp: true, canonicalHref: false }); } catch (_) { return ''; }
 }
 
 export function formatPinterestBoardUrl(rawUrl) {
@@ -149,7 +143,7 @@ export function formatPinterestBoardUrl(rawUrl) {
   if (hasHttp || PINTEREST_SCHEMELESS_RE.test(cleaned)) {
     try {
       const parsed = new URL(hasHttp ? cleaned : `https://${cleaned}`);
-      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !PINTEREST_HOST_RE.test(parsed.hostname)) return '';
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.hostname.length > MAX_URL_HOSTNAME_LEN || !PINTEREST_HOST_RE.test(parsed.hostname)) return '';
       const segs = parsed.pathname.split('/').filter(Boolean);
       if (segs.some((s) => /[&:]/.test(s))) return '';
       return segs.length > 0 ? `https://www.pinterest.com/${segs.join('/')}/` : 'https://www.pinterest.com/';
@@ -174,18 +168,11 @@ function sanitizeUrlStringForKey(key, val) {
 function sanitizeUrlArray(arr, allowRelative, options, depth) {
   if (!Array.isArray(arr) || depth >= 6) return [];
   return arr.reduce((acc, el) => {
-    if (typeof el === 'string') {
-      const s = sanitizeHttpUrl(el, { allowRelative });
-      if (s) acc.push(s);
-    } else if (Array.isArray(el)) {
-      acc.push(sanitizeUrlArray(el, allowRelative, options, depth + 1));
-    } else if (el instanceof Date) {
-      acc.push(serializeDateIso(el));
-    } else if (el && typeof el === 'object') {
-      acc.push(sanitizeWireMetadata(el, options, depth + 1));
-    } else if (typeof el === 'boolean' || typeof el === 'number') {
-      acc.push(el);
-    }
+    if (typeof el === 'string') { const s = sanitizeHttpUrl(el, { allowRelative }); if (s) acc.push(s); }
+    else if (Array.isArray(el)) acc.push(sanitizeUrlArray(el, allowRelative, options, depth + 1));
+    else if (el instanceof Date) acc.push(serializeDateIso(el));
+    else if (el && typeof el === 'object') acc.push(sanitizeWireMetadata(el, options, depth + 1));
+    else if (typeof el === 'boolean' || typeof el === 'number') acc.push(el);
     return acc;
   }, []);
 }
@@ -195,19 +182,11 @@ export function sanitizePopularPinsWire(raw, options = { keepEmptyUrlStrings: tr
   const keepEmpty = options?.keepEmptyUrlStrings !== false;
   const decodeText = options?.decodeText !== false;
   const out = raw.reduce((acc, el) => {
-    if (typeof el === 'string') {
-      const s = sanitizeHttpUrl(el, { allowRelative: false });
-      if (s) acc.push(s);
-    } else if (Array.isArray(el)) {
-      acc.push(sanitizePopularPinsWire(el, { keepEmptyUrlStrings: keepEmpty, decodeText }, depth + 1));
-    } else if (el instanceof Date) {
-      acc.push(serializeDateIso(el));
-    } else if (el && typeof el === 'object') {
-      const cleaned = sanitizeWireMetadata(el, { parseJson: false, keepEmptyUrlStrings: keepEmpty, decodeText }, depth + 1);
-      acc.push(cleaned);
-    } else if (typeof el === 'boolean' || typeof el === 'number') {
-      acc.push(el);
-    }
+    if (typeof el === 'string') { const s = sanitizeHttpUrl(el, { allowRelative: false }); if (s) acc.push(s); }
+    else if (Array.isArray(el)) acc.push(sanitizePopularPinsWire(el, { keepEmptyUrlStrings: keepEmpty, decodeText }, depth + 1));
+    else if (el instanceof Date) acc.push(serializeDateIso(el));
+    else if (el && typeof el === 'object') acc.push(sanitizeWireMetadata(el, { parseJson: false, keepEmptyUrlStrings: keepEmpty, decodeText }, depth + 1));
+    else if (typeof el === 'boolean' || typeof el === 'number') acc.push(el);
     return acc;
   }, []);
   return decodeText ? markWireDecoded(out) : out;

@@ -13,9 +13,7 @@ import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { evaluateLivePinMetricAcceptance } from '../../lib/math-hydration.mjs';
 import { fetchPinsBatchFromPidgets } from '../../core/pinterest/index.mjs';
-import {
-  redactSecrets
-} from '../../http/security-and-response.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { decodeStoryPinCreatedAt, qualifyPin } from '../../domain/normalizers.mjs';
 import { cleanPinTitleCandidate, extractAuthenticPinTitle } from '../../domain/pin-title-engine.mjs';
 import {
@@ -342,39 +340,48 @@ export async function syncBoardPidgetsAndSectionsStage(
   if (sectionCount > 0 && boardId && !boardId.startsWith('cb-') && !signal?.aborted) {
     const wwwCbSec = rssDegraded ? { active: true } : await readHostBreakerSafe(env, 'www', 'syncBoardPidgetsAndSectionsStage');
     if (!wwwCbSec?.active) {
+      let secRes = null;
       try {
-        const secRes = await runHttp(() => fetchBoardSectionsFn(boardId, cleanUsername, boardSlug, { signal }));
-        if (isRateLimitOrForbidden(secRes?.status, secRes?.error)) {
-          rssDegraded = true;
-          if (rssState) rssState.disabled = true;
-          const safeErr = redactSecrets(secRes?.error || `HTTP ${secRes?.status || 429} in BoardSectionsResource`);
-          await tripBreakerSafe(env, `HTTP ${secRes?.status || '429/403'} in BoardSectionsResource (@${cleanUsername}): ${safeErr}`, 900, 'www', 'syncBoardPidgetsAndSectionsStage');
-        } else {
-          const sections = Array.isArray(secRes?.sections) ? secRes.sections : [];
-          await Promise.all(sections.map(async (sec) => {
-            const secId = String(sec?.id || sec?.section_id || '').trim();
-            if (!secId || signal?.aborted || rateLimited) return;
-            const spRes = await runHttp(() => Promise.resolve(fetchSectionPinsPidgetsFn(secId, { signal }))).catch(() => ({ ok: false, pins: [] }));
-            if (isPidgetsRateLimited(spRes?.status, spRes?.error, spRes?.rate_limited)) {
-              const alreadyRateLimited = rateLimited;
-              rateLimited = true;
-              rateLimitedHost = 'pidgets';
-              stoppedReason = 'rate_limited';
-              truncatedByBudget = true;
-              if (!alreadyRateLimited) {
-                const safeSpErr = redactSecrets(spRes?.error || `HTTP ${spRes?.status || 429} in Section Pidgets`);
-                await tripBreakerSafe(env, `HTTP ${spRes?.status || 429} in Section Pidgets (@${cleanUsername}): ${safeSpErr}`, 900, 'pidgets', 'syncBoardPidgetsAndSectionsStage');
-              }
-              return;
+        secRes = await runHttp(() => fetchBoardSectionsFn(boardId, cleanUsername, boardSlug, { signal }));
+      } catch (secFetchErr) {
+        if (isFatalPgSqlError(secFetchErr)) throw secFetchErr;
+        console.warn('[syncBoardPidgetsAndSectionsStage] BoardSectionsResource fetch warning:', redactSecrets(secFetchErr?.message || String(secFetchErr)));
+      }
+      if (secRes && isRateLimitOrForbidden(secRes?.status, secRes?.error)) {
+        rssDegraded = true;
+        if (rssState) rssState.disabled = true;
+        const safeErr = redactSecrets(secRes?.error || `HTTP ${secRes?.status || 429} in BoardSectionsResource`);
+        await tripBreakerSafe(env, `HTTP ${secRes?.status || '429/403'} in BoardSectionsResource (@${cleanUsername}): ${safeErr}`, 900, 'www', 'syncBoardPidgetsAndSectionsStage');
+      } else if (secRes) {
+        const sections = Array.isArray(secRes?.sections) ? secRes.sections : [];
+        await Promise.all(sections.map(async (sec) => {
+          const secId = String(sec?.id || sec?.section_id || '').trim();
+          if (!secId || signal?.aborted || rateLimited) return;
+          const spRes = await runHttp(() => Promise.resolve(fetchSectionPinsPidgetsFn(secId, { signal }))).catch(() => ({ ok: false, pins: [] }));
+          if (isPidgetsRateLimited(spRes?.status, spRes?.error, spRes?.rate_limited)) {
+            const alreadyRateLimited = rateLimited;
+            rateLimited = true;
+            rateLimitedHost = 'pidgets';
+            stoppedReason = 'rate_limited';
+            truncatedByBudget = true;
+            if (!alreadyRateLimited) {
+              const safeSpErr = redactSecrets(spRes?.error || `HTTP ${spRes?.status || 429} in Section Pidgets`);
+              await tripBreakerSafe(env, `HTTP ${spRes?.status || 429} in Section Pidgets (@${cleanUsername}): ${safeSpErr}`, 900, 'pidgets', 'syncBoardPidgetsAndSectionsStage');
             }
-            if (isPidgetsForbidden(spRes?.status, spRes?.error, spRes?.rate_limited)) {
-              sectionsSkippedForbidden += 1;
-              return;
-            }
+            return;
+          }
+          if (isPidgetsForbidden(spRes?.status, spRes?.error, spRes?.rate_limited)) {
+            sectionsSkippedForbidden += 1;
+            return;
+          }
+          try {
             await enrichAndPersistStagePins(spRes?.pins);
-          }));
-        }
-      } catch (_) {}
+          } catch (persistErr) {
+            if (isFatalPgSqlError(persistErr)) throw persistErr;
+            console.warn('[syncBoardPidgetsAndSectionsStage] Section pins persist warning:', redactSecrets(persistErr?.message || String(persistErr)));
+          }
+        }));
+      }
     }
   }
 

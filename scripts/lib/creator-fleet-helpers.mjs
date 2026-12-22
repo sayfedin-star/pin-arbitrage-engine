@@ -6,6 +6,8 @@
  */
 
 import { PINTEREST_CLAMP_VALUE, PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/pin-metrics.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import {
   activeCreatorFolderFilterSql,
@@ -150,7 +152,8 @@ export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}
       `;
     }
   } catch (healErr) {
-    console.warn('[!] Creator sequence/ceiling heal warning:', healErr.message);
+    if (isFatalPgSqlError(healErr)) throw healErr;
+    console.warn('[!] Creator sequence/ceiling heal warning:', redactSecrets(healErr?.message || String(healErr)));
   }
 }
 

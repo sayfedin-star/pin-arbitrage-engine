@@ -4,7 +4,7 @@
  */
 
 import postgres from 'postgres';
-import { sanitizeForJsonb } from '../utils.mjs';
+import { jsonbParam } from '../utils.mjs';
 import { buildPostgresClientOptions } from './client-config.mjs';
 import {
   isTransientPgConnectionError,
@@ -19,6 +19,7 @@ import {
 } from './tx-bridge.mjs';
 
 export {
+  jsonbParam,
   isTransientPgConnectionError,
   isStatementTimeoutError,
   isRetryablePgLockError,
@@ -33,24 +34,6 @@ function clearSharedClientIfMatching(pgClient, wrappedClient) {
     sharedClient = null;
     sharedDsn = null;
   }
-}
-
-/**
- * Sanitizes a JS value (stripping null bytes & lone surrogates, handling BigInt/Date/cycles)
- * and binds it as a typed JSONB parameter (`OID 3802`) via `sql.json(clean)` when available,
- * or falls back to `JSON.stringify(clean)` for minimal mocks without `.json()`.
- *
- * @param {Function|null|undefined} sql
- * @param {unknown} value
- * @returns {unknown}
- */
-export function jsonbParam(sql, value) {
-  if (value === null || value === undefined) return null;
-  const clean = sanitizeForJsonb(value);
-  if (sql && typeof sql.json === 'function') {
-    return sql.json(clean);
-  }
-  return JSON.stringify(clean);
 }
 
 /**

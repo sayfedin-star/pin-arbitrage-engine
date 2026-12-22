@@ -15,6 +15,15 @@ import { invalidateWorkspaceMutation } from '../workspaces/workspace-invalidatio
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { formatPinterestBoardUrl } from '../../domain/wire-sanitizer.mjs';
+import {
+  clampPgVarchar,
+  clampPgInt4,
+  toFiniteNumberOr,
+  toSafePgIsoTimestamp,
+  toSafePgDate,
+  isValidNumericPinId,
+  stripPgNulAndLoneSurrogates
+} from '../../domain/pg-payload-guards.mjs';
 import { stripForbiddenPinMetadataKeys } from '../../domain/pin-intelligence-meta.mjs';
 import { normalizeCandidateForMasterIngest } from '../keywords/campaign-enrollment.mjs';
 import {
@@ -35,6 +44,7 @@ export {
 export { applyWorkspaceExtractionTargetsToSettings };
 
 const SQL_BATCH_CHUNK_SIZE = 500;
+const VALID_WNP_STAGES = new Set(['discovered', 'watchlist', 'promoted', 'discarded']);
 
 function toIsoDateUtc(ms = Date.now()) {
   return new Date(ms).toISOString().slice(0, 10);
@@ -66,14 +76,16 @@ export async function upsertStagedCandidatesBatch(
   const numericRunId = runId != null && Number(runId) > 0 ? Number(runId) : null;
   const numericFolderId = folderId != null && Number(folderId) > 0 ? Number(folderId) : null;
   const numericSourceKwId = parseOptionalPositiveInt(sourceKeywordId);
-  const normalizedRootSeedQuery = typeof rootSeedQuery === 'string' && rootSeedQuery.trim()
-    ? rootSeedQuery.trim().toLowerCase()
-    : null;
+  const normalizedRootSeedQuery = clampPgVarchar(
+    typeof rootSeedQuery === 'string' ? rootSeedQuery : '',
+    240,
+    { trim: true }
+  ).toLowerCase() || null;
 
   const dedupMap = new Map();
   for (const c of candidates) {
-    const pid = String(c?.pin_id || '').trim();
-    if (pid) dedupMap.set(pid, c);
+    const pid = stripPgNulAndLoneSurrogates(c?.pin_id).trim();
+    if (isValidNumericPinId(pid)) dedupMap.set(pid, c);
   }
   const pinIds = Array.from(dedupMap.keys()).sort((a, b) => a.localeCompare(b));
   if (pinIds.length === 0) return { upserted: 0, rows: [] };
@@ -83,8 +95,8 @@ export async function upsertStagedCandidatesBatch(
       .flatMap((pid) => {
         const cand = dedupMap.get(pid);
         return [
-          String(cand?.seed_query || '').trim().toLowerCase(),
-          String(cand?.root_seed_query ?? cand?.metadata?.root_seed_query ?? normalizedRootSeedQuery ?? '').trim().toLowerCase()
+          clampPgVarchar(cand?.seed_query, 240, { trim: true }).toLowerCase(),
+          clampPgVarchar(cand?.root_seed_query ?? cand?.metadata?.root_seed_query ?? normalizedRootSeedQuery ?? '', 240, { trim: true }).toLowerCase()
         ];
       })
       .filter(Boolean)
@@ -177,7 +189,8 @@ export async function upsertStagedCandidatesBatch(
       ...(Array.isArray(c.discovered_surfaces) ? c.discovered_surfaces : [c.first_surface || 'pin_serp_capsules'])
     ].filter((s) => s && String(s).toLowerCase() !== 'pin_resource')));
 
-    let nextStage = c.stage || prev?.stage || 'discovered';
+    const rawStage = clampPgVarchar(c.stage || prev?.stage || 'discovered', 32, { trim: true }).toLowerCase();
+    let nextStage = VALID_WNP_STAGES.has(rawStage) ? rawStage : 'discovered';
     if (prev?.stage === 'promoted') nextStage = prev.stage;
     else if (prev?.stage === 'watchlist' && nextStage === 'discovered') nextStage = 'watchlist';
 
@@ -188,22 +201,25 @@ export async function upsertStagedCandidatesBatch(
       c.qualified !== false
     );
 
-    const prevRepins = prev?.repin_count != null ? Number(prev.repin_count) : null;
-    const prevSaves = prev?.save_count != null ? Number(prev.save_count) : null;
-    const dailyRepinDelta = (c.repin_count != null && prevRepins != null) ? Math.max(0, Number(c.repin_count) - prevRepins) : (c.daily_repin_delta ?? null);
-    const dailySaveDelta = (c.save_count != null && prevSaves != null) ? Math.max(0, Number(c.save_count) - prevSaves) : (c.daily_save_delta ?? null);
-    const watchlistAddedAt = nextStage === 'watchlist'
-      ? (prev?.watchlist_added_at ? new Date(prev.watchlist_added_at).toISOString() : nowIso)
-      : (prev?.watchlist_added_at ? new Date(prev.watchlist_added_at).toISOString() : null);
+    const prevRepins = toFiniteNumberOr(prev?.repin_count, null);
+    const prevSaves = toFiniteNumberOr(prev?.save_count, null);
+    const curRepins = toFiniteNumberOr(c.repin_count, null);
+    const curSaves = toFiniteNumberOr(c.save_count, null);
+    const dailyRepinDelta = (curRepins !== null && prevRepins !== null) ? Math.max(0, curRepins - prevRepins) : toFiniteNumberOr(c.daily_repin_delta, null);
+    const dailySaveDelta = (curSaves !== null && prevSaves !== null) ? Math.max(0, curSaves - prevSaves) : toFiniteNumberOr(c.daily_save_delta, null);
+    const prevWatchlistIso = toSafePgIsoTimestamp(prev?.watchlist_added_at);
+    const watchlistAddedAt = nextStage === 'watchlist' ? (prevWatchlistIso || nowIso) : prevWatchlistIso;
 
     const outlierRatio = resolveCandidateOutlierRatio(c);
     const pinnerPinCount = c.pinner_pin_count ?? c.creator_pin_count ?? null;
-    const rawSeedQuery = String(c.seed_query || '').trim();
+    const rawSeedQuery = clampPgVarchar(c.seed_query, 240, { trim: true });
     const lowerSeedQuery = rawSeedQuery.toLowerCase();
-    const lowerRootSeedQuery = String(
-      c.root_seed_query ?? c.metadata?.root_seed_query ?? normalizedRootSeedQuery ?? ''
-    ).trim().toLowerCase();
-    const explicitPivotQuery = String(c.pivot_query ?? c.metadata?.pivot_query ?? '').trim();
+    const lowerRootSeedQuery = clampPgVarchar(
+      c.root_seed_query ?? c.metadata?.root_seed_query ?? normalizedRootSeedQuery ?? '',
+      240,
+      { trim: true }
+    ).toLowerCase();
+    const explicitPivotQuery = clampPgVarchar(c.pivot_query ?? c.metadata?.pivot_query ?? '', 240, { trim: true });
     const derivedPivotQuery = explicitPivotQuery || (
       lowerRootSeedQuery && lowerSeedQuery && lowerSeedQuery !== lowerRootSeedQuery ? rawSeedQuery : ''
     );
@@ -276,23 +292,23 @@ export async function upsertStagedCandidatesBatch(
       source_keyword_id: resolvedSourceKwId,
       first_run_id: numericRunId,
       last_run_id: numericRunId,
-      first_surface: c.first_surface || 'pin_serp_capsules',
+      first_surface: clampPgVarchar(c.first_surface, 64, { trim: true }) || 'pin_serp_capsules',
       discovered_surfaces: mergedSurfaces,
-      seed_query: rawSeedQuery || lowerRootSeedQuery || null,
-      snowball_parent_pin_id: c.snowball_parent_pin_id || null,
-      snowball_hop: Number(c.snowball_hop ?? 0),
+      seed_query: clampPgVarchar(rawSeedQuery || lowerRootSeedQuery, 240, { trim: true }) || null,
+      snowball_parent_pin_id: clampPgVarchar(c.snowball_parent_pin_id, 64, { trim: true }) || null,
+      snowball_hop: clampPgInt4(c.snowball_hop, { fallback: 0, min: 0 }),
       discovery_board_name: c.discovery_board_name || null,
       discovery_board_url: formatPinterestBoardUrl(c.discovery_board_url || '') || null,
-      golden_score: Number(c.golden_score ?? 0),
+      golden_score: toFiniteNumberOr(c.golden_score, 0),
       is_golden_pin: Boolean(c.is_golden_pin),
       is_rookie_outlier: Boolean(c.is_rookie_outlier),
-      outlier_ratio: outlierRatio,
-      consecutive_qualifying_days: consec.consecutive_qualifying_days,
-      last_qualified_date: consec.last_qualified_date,
+      outlier_ratio: toFiniteNumberOr(outlierRatio, null),
+      consecutive_qualifying_days: clampPgInt4(consec.consecutive_qualifying_days, { fallback: 0, min: 0 }),
+      last_qualified_date: toSafePgDate(consec.last_qualified_date),
       crossover_blueprint: c.crossover_blueprint && typeof c.crossover_blueprint === 'object' && !Array.isArray(c.crossover_blueprint) ? c.crossover_blueprint : {},
       promoted_destinations: Array.isArray(prev?.promoted_destinations) ? prev.promoted_destinations : [],
       watchlist_added_at: watchlistAddedAt,
-      promoted_at: prev?.promoted_at ? new Date(prev.promoted_at).toISOString() : null,
+      promoted_at: toSafePgIsoTimestamp(prev?.promoted_at),
       last_polled_at: isWatchlistPoll ? nowIso : null,
       metadata
     };

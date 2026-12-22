@@ -23,6 +23,7 @@ import {
   sanitizeHttpUrl,
   sanitizeWireMetadata
 } from '../../domain/wire-sanitizer.mjs';
+import { clampPgVarchar } from '../../domain/pg-payload-guards.mjs';
 
 export function extractUsernameFromProfileUrl(profileUrl = '', explicitUsername = '') {
   const direct = normalizePinterestUsername(explicitUsername);
@@ -195,7 +196,7 @@ export function parseSmartHuntInput(rawInput = '') {
     try {
       decodedIdea = decodeURIComponent(ideasUrlMatch[1]);
     } catch (_) {}
-    const cleanIdeaTerm = decodedIdea.replace(/[-_]+/g, ' ').trim().toLowerCase();
+    const cleanIdeaTerm = clampPgVarchar(decodedIdea.replace(/[-_]+/g, ' ').toLowerCase(), 240, { trim: true });
     if (cleanIdeaTerm) return { kind: 'idea', query: cleanIdeaTerm };
   }
 
@@ -210,22 +211,25 @@ export function parseSmartHuntInput(rawInput = '') {
       parsed.board_slug &&
       !['pin', 'pins', 'ideas', 'search', 'today', 'trends'].includes(parsed.owner_username.toLowerCase())
     ) {
+      const boardSlug = clampPgVarchar(parsed.board_slug, 256, { trim: true });
+      const boardName = clampPgVarchar(boardSlug.replace(/[-_]+/g, ' '), 240, { trim: true });
       return {
         kind: 'board',
         board: {
           board_id: '',
-          name: parsed.board_slug.replace(/[-_]+/g, ' '),
+          name: boardName,
           url: `https://www.pinterest.com${parsed.clean_path}`,
           clean_path: parsed.clean_path,
           owner_username: parsed.owner_username,
-          board_slug: parsed.board_slug
+          board_slug: boardSlug
         },
-        query: parsed.board_slug.replace(/[-_]+/g, ' ').toLowerCase()
+        query: clampPgVarchar(boardName.toLowerCase(), 240, { trim: true })
       };
     }
   }
 
-  return { kind: 'query', query: str.toLowerCase() };
+  const clampedQuery = clampPgVarchar(str.toLowerCase(), 240, { trim: true });
+  return clampedQuery ? { kind: 'query', query: clampedQuery } : null;
 }
 
 export function extractBookmark(json) {

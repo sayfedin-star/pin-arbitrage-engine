@@ -21,7 +21,8 @@ import {
   sanitizeFolderMetadataPatch, assertUniqueCampaignNameTx
 } from './folders-crud-helpers.mjs';
 import { formatFolderRow, listFoldersLite, listFolders, getFolder } from './folders-read.mjs';
-import { isPgProgrammingError } from './trends-cache.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { stripPgNulAndLoneSurrogates } from '../../domain/pg-payload-guards.mjs';
 import { computeNextNewbornRehuntAt, parseNullableNewbornCadenceDays } from '../newborn/settings-schedule.mjs';
 import { resolveEffectiveFolderCadenceDays, initializeFolderKeywordNewbornScheduleTx, syncFolderNewbornScheduleOnUpdate } from '../newborn/cadence-store.mjs';
 
@@ -31,10 +32,14 @@ export { pinDomainToFolder, unpinDomainFromFolder, listFolderPinnedDomains, prun
 
 const VALID_FOLDER_STATUSES = ['active', 'archived', 'paused', 'completed'];
 
-function assertOptionalString(val, fieldName) {
-  if (val !== undefined && val !== null && typeof val !== 'string') {
-    throw createHttpError(400, `${fieldName} must be a string.`);
+function cleanOptionalString(val, fieldName, maxLen = null) {
+  if (val === undefined || val === null) return null;
+  if (typeof val !== 'string') throw createHttpError(400, `${fieldName} must be a string.`);
+  const cleaned = stripPgNulAndLoneSurrogates(val).trim();
+  if (maxLen !== null && cleaned.length > maxLen) {
+    throw createHttpError(400, `${fieldName} must be ${maxLen} characters or fewer.`);
   }
+  return cleaned;
 }
 
 function parseOptionalSerpTopN(raw) {
@@ -69,6 +74,7 @@ async function runOptionalNewbornScheduleOp(db, spName, fn) {
       await fn(db);
     }
   } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
     console.warn(`[folders-crud] ${spName} warning:`, err?.message || String(err));
   }
 }
@@ -93,19 +99,19 @@ function applyTaxonomyMetadataOverride(meta, key, parsed, initialStrip = false) 
 }
 
 export async function createFolder(sql, {
-  name, description = '', color = '#ec4899', icon = 'folder', projectId = 'default',
+  name, description = '', color = '#ec4899', icon = 'folder', projectId = undefined, project_id = undefined,
   workspaceId = DEFAULT_WORKSPACE_ID, serp_top_n = null,
   serp_crawl_enabled = true, newborn_crawl_enabled = true, velocity_tracking_enabled = true,
   newborn_cadence_days = null, taxonomy_refresh_days = undefined, taxonomy_scope_include_related = undefined,
   auto_track_serp_creators = undefined,
   pin_graph_rules = {}, status = 'active', metadata = {}
 }) {
-  if (typeof name !== 'string' || !name.trim()) throw createHttpError(400, 'Folder name is required.');
-  const cleanName = name.trim();
+  const cleanName = typeof name === 'string' ? stripPgNulAndLoneSurrogates(name).trim() : '';
+  if (!cleanName) throw createHttpError(400, 'Folder name is required.');
   if (cleanName.length > 255) throw createHttpError(400, 'Folder name must be 255 characters or fewer.');
-  assertOptionalString(description, 'description');
-  assertOptionalString(icon, 'icon');
-  assertOptionalString(projectId, 'project_id');
+  const cleanDescription = cleanOptionalString(description, 'description') ?? '';
+  const cleanIcon = cleanOptionalString(icon, 'icon', 64) || 'folder';
+  const cleanProjectId = cleanOptionalString(projectId !== undefined ? projectId : (project_id !== undefined ? project_id : 'default'), 'project_id', 64) || 'default';
   if (status !== null && status !== undefined && typeof status !== 'string') {
     throw createHttpError(400, 'Invalid folder status. Allowed values: active, archived, paused, completed');
   }
@@ -143,8 +149,8 @@ export async function createFolder(sql, {
         newborn_cadence_days, newborn_next_hunt_at, auto_track_serp_creators,
         pin_graph_rules, metadata, created_at, updated_at
       ) VALUES (
-        ${cleanName}, ${String(description || '').trim()}, ${cleanColor}, ${String(icon || 'folder').trim()},
-        ${String(projectId || 'default').trim()}, ${wid},
+        ${cleanName}, ${cleanDescription}, ${cleanColor}, ${cleanIcon},
+        ${cleanProjectId}, ${wid},
         ${cleanSerpTopN}, ${cleanSerpCrawl}, ${cleanNewbornCrawl}, ${cleanVelocityTrack},
         ${cleanCadenceDays}, ${initialNextHuntAt}::timestamptz, ${cleanAutoTrackCreators},
         ${jsonbParam(tx, cleanPinGraphRules)}, ${jsonbParam(tx, cleanMetadata)},
@@ -157,7 +163,7 @@ export async function createFolder(sql, {
   if (!created) return null;
   if (cleanMetadata.taxonomy_refresh_days === undefined) {
     const wsRows = await sql`SELECT extraction_targets FROM workspace_settings WHERE workspace_id = ${wid} LIMIT 1;`
-      .catch((err) => { if (isPgProgrammingError(err)) throw err; return []; });
+      .catch((err) => { if (isFatalPgSqlError(err)) throw err; return []; });
     if (wsRows?.[0]?.extraction_targets !== undefined) created.ws_extraction_targets = wsRows[0].extraction_targets;
   }
   invalidateWorkspaceMutation(wid, { folderId: created.id, scopes: ['folders'] });
@@ -177,13 +183,11 @@ export async function updateFolder(sql, folderId, {
   if (!fid || !Number.isInteger(fid) || fid <= 0) throw createHttpError(400, 'Invalid folder ID');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
 
-  if (name !== undefined && (typeof name !== 'string' || !name.trim())) throw createHttpError(400, 'Folder name cannot be empty.');
-  const cleanName = name !== undefined ? name.trim() : null;
+  const cleanName = name !== undefined ? stripPgNulAndLoneSurrogates(typeof name === 'string' ? name : '').trim() : null;
+  if (name !== undefined && (typeof name !== 'string' || !cleanName)) throw createHttpError(400, 'Folder name cannot be empty.');
   if (cleanName !== null && cleanName.length > 255) throw createHttpError(400, 'Folder name must be 255 characters or fewer.');
-  assertOptionalString(description, 'description');
-  assertOptionalString(icon, 'icon');
-  const cleanDescription = (description !== undefined && description !== null) ? description.trim() : null;
-  const cleanIcon = (icon !== undefined && icon !== null) ? icon.trim() : null;
+  const cleanDescription = cleanOptionalString(description, 'description');
+  const cleanIcon = cleanOptionalString(icon, 'icon', 64);
   const cleanColor = color !== undefined ? sanitizeHexColor(color) : null;
 
   const hasSerpTopN = serp_top_n !== undefined;
@@ -327,7 +331,7 @@ export async function addKeywordToFolder(sql, folderId, keywordId, notes = '', {
 
   const [item] = await sql`
     INSERT INTO keyword_folder_items (folder_id, workspace_id, keyword_id, notes, added_at)
-    VALUES (${fid}, ${wid}, ${kid}, ${String(notes || '').trim()}, NOW())
+    VALUES (${fid}, ${wid}, ${kid}, ${stripPgNulAndLoneSurrogates(notes || '').trim()}, NOW())
     ON CONFLICT (folder_id, keyword_id) DO UPDATE SET notes = EXCLUDED.notes
     RETURNING *;
   `;

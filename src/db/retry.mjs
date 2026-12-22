@@ -47,16 +47,20 @@ export function isStatementTimeoutError(err) {
   return /canceling statement due to statement timeout/i.test(msg);
 }
 
+const FATAL_PG_SQLSTATE_RE = /^(?:0A|21|22|23|28|3D|3F|42|44|54)[0-9A-Z]{3}$|^25P02$/i;
+const FATAL_PG_MESSAGE_RE = /invalid input syntax|jsonb_to_recordset|syntax error|column .* does not exist|relation .* does not exist|index row size|index row requires|cannot affect row a second time/i;
+
 /**
- * Returns true if error is a fatal PostgreSQL programming/schema/constraint SQLSTATE
- * (strict 5-char `22*`, `23*`, or `42*` code, or canonical PG syntax/schema error message),
- * never falsely matching non-5-char HTTP/rate-limit codes like `429` or `422`.
+ * Returns true if error is a fatal PostgreSQL programming/schema/constraint/data/limit SQLSTATE
+ * (strict 5-char `0A*`/`21*`/`22*`/`23*`/`28*`/`3D*`/`3F*`/`42*`/`44*`/`54*` or `25P02`,
+ * or canonical PG syntax/schema/B-Tree/cardinality error message), never falsely matching
+ * transient/lock/timeout SQLSTATEs (`08*`, `40*`, `53*`, `55P03`, `57*`) or 3-digit HTTP codes (`429`, `422`).
  */
 export function isFatalPgSqlError(err) {
   if (!err) return false;
   const sqlState = String(err?.code || err?.sqlState || '').trim();
-  return /^(?:22|23|42)[0-9A-Z]{3}$/i.test(sqlState)
-    || /invalid input syntax|jsonb_to_recordset|syntax error|column .* does not exist|relation .* does not exist/i.test(String(err?.message || ''));
+  return FATAL_PG_SQLSTATE_RE.test(sqlState)
+    || FATAL_PG_MESSAGE_RE.test(String(err?.message || ''));
 }
 
 function sleepWithSignal(ms, signal, customSleepFn = null) {

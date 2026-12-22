@@ -94,8 +94,11 @@ export async function creatorsBoardsRoutesPlugin(app) {
       }, { ttlMs: 30000, staleMs: 60000, forceRefresh: isBypassCacheQuery(searchParams, { includeTimestamp: true }) });
       return jsonResponse(boardsData, 200, 30);
     } catch (err) {
-      console.error('[CreatorsRoute.GET /boards] DB error:', err?.message || err);
-      return sendDbUnavailableDegraded('Competitor boards temporarily unavailable while database is waking up. Retry in 3 seconds.');
+      if (isTransientPgConnectionError(err)) {
+        console.error('[CreatorsRoute.GET /boards] DB error:', redactSecrets(err?.message || String(err)));
+        return sendDbUnavailableDegraded('Competitor boards temporarily unavailable while database is waking up. Retry in 3 seconds.');
+      }
+      throw err;
     }
   });
 

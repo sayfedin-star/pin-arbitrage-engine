@@ -63,10 +63,11 @@ export async function runPhase1BWatchlistFullSweep(
   }
 
   if (dueAccounts.length === 0 || signal?.aborted) {
-    return { eligibleCount: 0, sweptCount: 0, stampedCount: 0, skippedCount: Math.max(0, (accounts?.length || 0)), errors: [] };
+    return { eligibleCount: 0, attemptedCount: 0, sweptCount: 0, stampedCount: 0, skippedCount: Math.max(0, (accounts?.length || 0)), errors: [] };
   }
 
   console.log(`\n[*] [Phase 1B] Executing Zero-Cookie Full Sweep for ${dueAccounts.length} due full_sweep creator(s) (incremental=${incrementalDays}d)...`);
+  let attemptedCount = 0;
   let sweptCount = 0;
   let stampedCount = 0;
   const errors = [];
@@ -96,6 +97,7 @@ export async function runPhase1BWatchlistFullSweep(
 
     if (signal?.aborted) return;
 
+    attemptedCount += 1;
     try {
       const catalogRes = await syncFullCreatorCatalogFn(targetSql, acc.id, cleanUser, {
         maxPages: syncBounds.maxPages,
@@ -123,6 +125,8 @@ export async function runPhase1BWatchlistFullSweep(
           ...(hasCampaignFullSweep ? { includeCampaignStamp: true } : {})
         });
         stampedCount += Array.isArray(stamped) ? stamped.length : 0;
+      } else if (catalogRes?.ok === false && !blockedStop && !(Array.isArray(catalogRes?.errors) && catalogRes.errors.length > 0)) {
+        errors.push(redactSecrets(String(catalogRes?.error || `Full sweep returned ok=false for ${creatorLabel}`)));
       }
 
       console.log(
@@ -130,7 +134,7 @@ export async function runPhase1BWatchlistFullSweep(
         `board_pins=${catalogRes?.board_pins_ingested || 0}, created_pins=${catalogRes?.created_pins_ingested || 0}, ` +
         `errors=${catalogRes?.errors?.length || 0}`
       );
-      if (Array.isArray(catalogRes?.errors) && catalogRes.errors.length > 0) {
+      if (!blockedStop && Array.isArray(catalogRes?.errors) && catalogRes.errors.length > 0) {
         errors.push(...catalogRes.errors.map((e) => redactSecrets(typeof e === 'string' ? e : (e?.message || JSON.stringify(e)))));
       }
     } catch (catErr) {
@@ -154,6 +158,7 @@ export async function runPhase1BWatchlistFullSweep(
 
   return {
     eligibleCount: dueAccounts.length,
+    attemptedCount,
     sweptCount,
     stampedCount,
     skippedCount: Math.max(0, (accounts?.length || 0) - dueAccounts.length),
@@ -201,7 +206,7 @@ export async function runModeACreatorSweep(
     return {
       aborted: true,
       phase1aRes,
-      phase1bRes: { eligibleCount: 0, sweptCount: 0, stampedCount: 0, skippedCount: myAccounts.length, errors: [] },
+      phase1bRes: { eligibleCount: 0, attemptedCount: 0, sweptCount: 0, stampedCount: 0, skippedCount: myAccounts.length, errors: [] },
       phase2Res: { sliceCount: 0, refreshedCount: 0, pidgetsHitCount: 0, syncedCount: 0 }
     };
   }
@@ -213,6 +218,7 @@ export async function runModeACreatorSweep(
       phase1aRes,
       phase1bRes: {
         eligibleCount: 0,
+        attemptedCount: 0,
         sweptCount: 0,
         stampedCount: 0,
         skippedCount: Array.isArray(myAccounts) ? myAccounts.length : 0,

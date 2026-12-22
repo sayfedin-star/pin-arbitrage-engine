@@ -11,6 +11,7 @@ import { isPeakMetricsChecked } from '../../core/pinterest/trends-metrics.mjs';
 import { normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { clampPgVarchar, stripPgNulAndLoneSurrogates, toSafePgDate, toFiniteNumberOr } from '../../domain/pg-payload-guards.mjs';
 import { enforceArrayWireBudget, WIRE_BUDGET_BYTES } from '../../lib/wire-budget.mjs';
 import { escapeSqlWildcards, parseJsonArray, parseJsonObject, sanitizeForJsonb, toIsoOrNull, toTimestampMs } from '../../utils.mjs';
 
@@ -18,10 +19,10 @@ const PREDICTED_PEAKS_CACHE_KIND = 'predicted_peaks_90d';
 const UPSERT_CHUNK_SIZE = 300;
 const EMPTY_SOURCE_COUNTS = Object.freeze({ trends: 0, typeahead: 0, idea_page: 0, search_bubbles: 0, verified_taxonomy: 0 });
 
-const normTerm = (v) => String(v ?? '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 255);
+const normTerm = (v) => clampPgVarchar(stripPgNulAndLoneSurrogates(v).replace(/\s+/g, ' ').trim().toLowerCase(), 255).trim();
 const normCountry = (v) => { const cc = String(v || '').trim().toUpperCase(); return /^[A-Z]{2}$/.test(cc) ? cc : 'US'; };
-const toNum = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
-const toDateOnly = (v) => (v instanceof Date ? (Number.isFinite(v.getTime()) ? v.toISOString().slice(0, 10) : null) : (/^\d{4}-\d{2}-\d{2}/.test(String(v || '').trim()) ? String(v).trim().slice(0, 10) : null));
+const toNum = (v) => (v === null || v === undefined || v === '' || typeof v === 'boolean' || !Number.isFinite(Number(v)) ? null : Number(v));
+const toDateOnly = (v) => toSafePgDate(v);
 function parseTermFilterList(raw) {
   const arr = Array.isArray(raw) ? raw : String(raw || '').split(',');
   return Array.from(new Set(arr.map((t) => String(t ?? '').replace(/\s+/g, ' ').trim().toLowerCase()).filter(Boolean))).slice(0, 25);
@@ -107,12 +108,16 @@ function hydrateJoinedClusterKeywordRow(row) {
 function toUpsertRecord(kw) {
   const normalized = normTerm(kw?.keyword ?? kw?.term ?? kw?.name);
   if (!normalized) return null;
-  const display = String(kw?.keyword ?? kw?.term ?? normalized).replace(/\s+/g, ' ').trim().slice(0, 255) || normalized;
-  const slug = slugifyInterestTerm(kw?.slug || normalized).slice(0, 255) || null;
+  const display = clampPgVarchar(
+    stripPgNulAndLoneSurrogates(kw?.keyword ?? kw?.term ?? normalized).replace(/\s+/g, ' '),
+    255,
+    { trim: true }
+  ) || normalized;
+  const slug = clampPgVarchar(slugifyInterestTerm(stripPgNulAndLoneSurrogates(kw?.slug || normalized)), 255, { trim: true }) || null;
   const interestId = normalizePinterestInterestId(kw?.interest_id);
   const hasTax = Boolean(interestId);
   const ideaUrl = hasTax && kw?.idea_url ? (sanitizeHttpUrl(String(kw.idea_url), { allowRelative: true }) || null) : null;
-  const sources = Array.isArray(kw?.sources) ? kw.sources.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean) : [];
+  const sources = Array.isArray(kw?.sources) ? kw.sources.map((s) => stripPgNulAndLoneSurrogates(s).trim().toLowerCase()).filter(Boolean) : [];
   const volNum = toNum(kw?.volume);
   const pred90 = toNum(kw?.predicted_90d_growth);
   const predDate = toDateOnly(kw?.predicted_peak_date);
@@ -139,8 +144,8 @@ function toUpsertRecord(kw) {
     weekly_change: toNum(kw?.weekly_change), monthly_change: toNum(kw?.monthly_change), yearly_change: toNum(kw?.yearly_change),
     predicted_90d_growth: hasPred ? pred90 : null, predicted_peak_date: hasPred ? predDate : null,
     volume_error: Boolean(kw?.volume_error && !kw?.volume_enriched),
-    volume_error_reason: kw?.volume_error && !kw?.volume_enriched && kw?.volume_error_reason ? String(kw.volume_error_reason).slice(0, 64) : null,
-    sort_score: toNum(kw?.cluster_score ?? kw?.sort_score) ?? 0, metadata: meta
+    volume_error_reason: kw?.volume_error && !kw?.volume_enriched && kw?.volume_error_reason ? (clampPgVarchar(kw.volume_error_reason, 64, { trim: true }) || null) : null,
+    sort_score: toFiniteNumberOr(kw?.cluster_score ?? kw?.sort_score, 0), metadata: meta
   };
 }
 

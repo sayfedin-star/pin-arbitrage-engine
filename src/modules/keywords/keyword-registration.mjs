@@ -8,7 +8,9 @@
 
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { runInTx, runInSavepoint } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { safeDecodeUriParam, toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
+import { stripPgNulAndLoneSurrogates } from '../../domain/pg-payload-guards.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizePopularPinsWire, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import {
@@ -87,6 +89,7 @@ async function linkKeywordToWorkspaceAndFolder(db, { folderId, wid, keywordId, e
       })
     );
   } catch (schedErr) {
+    if (isFatalPgSqlError(schedErr)) throw schedErr;
     console.warn('[keyword-registration] Newborn schedule init warning:', schedErr?.message || String(schedErr));
   }
 }
@@ -94,10 +97,19 @@ async function linkKeywordToWorkspaceAndFolder(db, { folderId, wid, keywordId, e
 async function upsertOrLinkKeyword(tx, {
   cleanKeyword, category, kfiSerpTopN = null, wid = DEFAULT_WORKSPACE_ID, targetFolderId = null, notes = null
 }) {
+  const safeKeyword = stripPgNulAndLoneSurrogates(cleanKeyword).replace(/\s+/g, ' ').trim().toLowerCase();
+  if (safeKeyword.length < 2 || safeKeyword.length > 255) {
+    throw createHttpError(400, 'Keyword must be between 2 and 255 characters.', { code: 'BAD_REQUEST' });
+  }
+  const strippedCategory = typeof category === 'string' ? stripPgNulAndLoneSurrogates(category).trim() : '';
+  if (strippedCategory.length > 100) {
+    throw createHttpError(400, 'Keyword category must be 100 characters or fewer.', { code: 'BAD_REQUEST' });
+  }
+  const safeCategory = strippedCategory || 'General';
   const existingRows = await tx`
     SELECT id, keyword, canonical_keyword, category
     FROM tracked_keywords
-    WHERE LOWER(keyword) = ${cleanKeyword}
+    WHERE LOWER(keyword) = ${safeKeyword}
     ORDER BY id ASC
     LIMIT 1;
   `;
@@ -118,7 +130,7 @@ async function upsertOrLinkKeyword(tx, {
     INSERT INTO tracked_keywords (
       keyword, canonical_keyword, category, created_at, updated_at
     ) VALUES (
-      ${cleanKeyword}, NULL, ${category}, NOW(), NOW()
+      ${safeKeyword}, NULL, ${safeCategory}, NOW(), NOW()
     )
     ON CONFLICT (keyword) DO UPDATE SET
       canonical_keyword = COALESCE(NULLIF(tracked_keywords.canonical_keyword, ''), NULL),
@@ -141,7 +153,7 @@ export async function resolveKeywordBySlug(sql, slug, autoCreate = false, option
   if (!slug || typeof slug !== 'string') return null;
   const dec = safeDecodeUriParam(slug);
   if (!dec.ok) return null;
-  const raw = dec.value.trim();
+  const raw = stripPgNulAndLoneSurrogates(dec.value).trim();
   if (!raw) return null;
   const rawLower = raw.replace(/\s+/g, ' ').toLowerCase();
   const normalized = raw.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();

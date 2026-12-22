@@ -14,6 +14,7 @@ import { redactKeyword } from '../../lib/ci-redaction.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
 import { extractImageSignature } from '../../domain/normalizers.mjs';
+import { stripPgNulAndLoneSurrogates, clampPgVarchar } from '../../domain/pg-payload-guards.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import { promoteUnresolvedGuestPinsBatch, upsertSerpDailyHistoryBatch } from '../pins/batch-writer-joins.mjs';
 import { tombstoneMasterPins } from '../pins/tombstone.mjs';
@@ -363,11 +364,13 @@ export async function persistSerpTransaction(sql, {
     });
   }
 
+  const nextTopTitle = effectiveTopPin && (canCommitAuthSerp || canCommitGuestSerp) ? effectiveTopPin.title : (keywordRow.top_pin_title ?? null);
+  const nextTopImage = effectiveTopPin && (canCommitAuthSerp || canCommitGuestSerp) ? effectiveTopPin.imageUrl : (keywordRow.top_pin_image ?? null);
   txBatch.push((db) => db`
     UPDATE workspace_keywords SET
-      top_pin_id = ${effectiveTopPin && (canCommitAuthSerp || canCommitGuestSerp) ? effectiveTopPin.pinId : (keywordRow.top_pin_id ?? null)},
-      top_pin_title = ${effectiveTopPin && (canCommitAuthSerp || canCommitGuestSerp) ? effectiveTopPin.title : (keywordRow.top_pin_title ?? null)},
-      top_pin_image = ${effectiveTopPin && (canCommitAuthSerp || canCommitGuestSerp) ? effectiveTopPin.imageUrl : (keywordRow.top_pin_image ?? null)},
+      top_pin_id = ${effectiveTopPin && (canCommitAuthSerp || canCommitGuestSerp) ? (clampPgVarchar(effectiveTopPin.pinId, 64, { trim: true }) || null) : (keywordRow.top_pin_id ?? null)},
+      top_pin_title = ${nextTopTitle != null ? stripPgNulAndLoneSurrogates(nextTopTitle) : null},
+      top_pin_image = ${nextTopImage != null ? stripPgNulAndLoneSurrogates(nextTopImage) : null},
       last_crawled_at = COALESCE(${lastCrawledAtVal}::timestamptz, last_crawled_at),
       last_auth_crawled_at = COALESCE(${lastAuthCrawledAtVal}::timestamptz, last_auth_crawled_at),
       last_guest_crawled_at = COALESCE(${lastGuestCrawledAtVal}::timestamptz, last_guest_crawled_at),

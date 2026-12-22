@@ -11,6 +11,13 @@ import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../domain/p
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
+import {
+  clampPgVarchar,
+  clampPgBigInt,
+  toSafePgIsoTimestamp,
+  isValidNumericPinId,
+  stripPgNulAndLoneSurrogates
+} from '../../domain/pg-payload-guards.mjs';
 import { sanitizeDestinationUrl } from '../../core/pinterest/pins.mjs';
 
 function normalizeComparableText(str) {
@@ -36,7 +43,7 @@ export function extractCreatorAndLinkMeta(rawPin, { rawText = false } = {}) {
     pin.native_creator?.username ||
     pin.creator_username ||
     '';
-  const creatorUsername = toSafePrimitiveString(rawCreator).trim().replace(/^@+/, '').trim().slice(0, 100);
+  const creatorUsername = clampPgVarchar(toSafePrimitiveString(rawCreator).trim().replace(/^@+/, ''), 100, { trim: true });
 
   const rawCreatorName =
     pin.pinner?.full_name ||
@@ -45,14 +52,14 @@ export function extractCreatorAndLinkMeta(rawPin, { rawText = false } = {}) {
     pin.creator_name ||
     '';
   const skipDecode = rawText === true || isWireDecoded(pin);
-  const creatorName = decodeWireTextOnce(rawCreatorName, skipDecode).trim().slice(0, 255);
+  const creatorName = clampPgVarchar(decodeWireTextOnce(rawCreatorName, skipDecode), 255, { trim: true });
 
   const destinationUrl = sanitizeDestinationUrl(toSafePrimitiveString(pin.link || pin.destination_url || '').trim()) || '';
 
   const rawDomainVal = pin.domain || pin.link_domain?.id || pin.link_domain || '';
   const rawDomain = typeof rawDomainVal === 'string' ? rawDomainVal.trim() : '';
   const cleanDomain = normalizeExternalDomain(rawDomain, { fallbackUrl: destinationUrl }) || null;
-  const domain = (cleanDomain || '').slice(0, 255);
+  const domain = clampPgVarchar(cleanDomain || '', 255, { trim: true });
   const domainOfficialUser = extractDomainOfficialUser(pin);
 
   const out = {
@@ -66,12 +73,11 @@ export function extractCreatorAndLinkMeta(rawPin, { rawText = false } = {}) {
   return rawText === true ? out : markWireDecoded(out);
 }
 
-const PIN_ID_RE = /^\d{10,30}$/;
-
 function parseNullableInt(val) {
-  if (val === null || val === undefined || val === '') return null;
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return null;
   const n = Number(val);
-  return Number.isFinite(n) ? Math.max(0, Math.round(n)) : null;
+  if (!Number.isFinite(n)) return null;
+  return clampPgBigInt(Math.round(n), { fallback: null, min: 0 });
 }
 
 /**
@@ -81,12 +87,12 @@ function parseNullableInt(val) {
 function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '', rawText = false } = {}) {
   if (!edge || typeof edge !== 'object') return null;
 
-  const seedPinId = String(edge.seed_pin_id || defaultSeedPinId || '').trim();
-  const candidatePinId = String(edge.candidate_pin_id || '').trim();
-  if (!PIN_ID_RE.test(seedPinId) || !PIN_ID_RE.test(candidatePinId) || seedPinId === candidatePinId) return null;
+  const seedPinId = stripPgNulAndLoneSurrogates(edge.seed_pin_id || defaultSeedPinId).trim();
+  const candidatePinId = stripPgNulAndLoneSurrogates(edge.candidate_pin_id).trim();
+  if (!isValidNumericPinId(seedPinId) || !isValidNumericPinId(candidatePinId) || seedPinId === candidatePinId) return null;
 
-  const rawColor = typeof edge.dominant_color === 'string' ? edge.dominant_color.trim() : '';
-  const dominantColor = (rawColor && rawColor.toLowerCase() !== '#888888') ? rawColor.slice(0, 32) : null;
+  const rawColor = typeof edge.dominant_color === 'string' ? clampPgVarchar(edge.dominant_color, 32, { trim: true }) : '';
+  const dominantColor = (rawColor && rawColor.toLowerCase() !== '#888888') ? rawColor : null;
 
   const rawDomain = typeof edge.domain === 'string' ? edge.domain.trim() : '';
   const destinationUrl = typeof edge.destination_url === 'string'
@@ -95,11 +101,11 @@ function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '', rawText = fa
   const cleanDomain = normalizeExternalDomain(edge.clean_domain || '', { fallbackUrl: '' })
     || normalizeExternalDomain(rawDomain, { fallbackUrl: destinationUrl })
     || null;
-  const domain = (cleanDomain || '').slice(0, 255);
+  const domain = clampPgVarchar(cleanDomain || '', 255, { trim: true });
 
   const skipDecode = rawText === true || isWireDecoded(edge);
-  const creatorUsername = toSafePrimitiveString(edge.creator_username).trim().replace(/^@+/, '').trim().slice(0, 100);
-  const creatorName = decodeWireTextOnce(edge.creator_name || '', skipDecode).trim().slice(0, 255);
+  const creatorUsername = clampPgVarchar(toSafePrimitiveString(edge.creator_username).trim().replace(/^@+/, ''), 100, { trim: true });
+  const creatorName = clampPgVarchar(decodeWireTextOnce(edge.creator_name || '', skipDecode), 255, { trim: true });
 
   const rawOcr = typeof edge.ocr_text === 'string' ? decodeWireTextOnce(edge.ocr_text, skipDecode).trim() : '';
   const nonAiOcr = rawOcr && !isAiVisionCaptionTitle(rawOcr) ? rawOcr : '';
@@ -115,15 +121,15 @@ function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '', rawText = fa
     { allowSlugFallback: true, allowTagFallback: false, decodeEntities: !skipDecode }
   );
 
-  const finalTitle = titleInfo.title.slice(0, 500);
+  const finalTitle = clampPgVarchar(titleInfo.title, 500);
   const ocrText = suppressDuplicateOrAiOcr(nonAiOcr, finalTitle);
 
   const saves = parseNullableInt(edge.saves);
   const repins = parseNullableInt(edge.repins);
 
   const normalized = {
-    seed_pin_id: seedPinId.slice(0, 64),
-    candidate_pin_id: candidatePinId.slice(0, 64),
+    seed_pin_id: clampPgVarchar(seedPinId, 64),
+    candidate_pin_id: clampPgVarchar(candidatePinId, 64),
     title: finalTitle,
     title_tier: titleInfo.title_tier,
     image_url: typeof edge.image_url === 'string' ? edge.image_url.trim() : '',
@@ -136,17 +142,13 @@ function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '', rawText = fa
     destination_url: destinationUrl,
     is_product: Boolean(edge.is_product),
     ocr_text: ocrText,
-    pin_created_at: edge.pin_created_at ? String(edge.pin_created_at).trim() : null,
+    pin_created_at: toSafePgIsoTimestamp(edge.pin_created_at),
     age_days: toNullableNumber(edge.age_days),
     daily_velocity: toNullableNumber(edge.daily_velocity),
-    provenance_engine: typeof edge.provenance_engine === 'string' && edge.provenance_engine.trim()
-      ? edge.provenance_engine.trim().slice(0, 64)
-      : 'P2P_TWO_TOWER',
+    provenance_engine: clampPgVarchar(typeof edge.provenance_engine === 'string' ? edge.provenance_engine : '', 64, { trim: true }) || 'P2P_TWO_TOWER',
     individual_prod_score: toNullableNumber(edge.individual_prod_score),
     recgpt_transition_score: toNullableNumber(edge.recgpt_transition_score),
-    sequence_role: typeof edge.sequence_role === 'string' && edge.sequence_role.trim()
-      ? edge.sequence_role.trim().slice(0, 64)
-      : 'DIRECT_MATCH',
+    sequence_role: clampPgVarchar(typeof edge.sequence_role === 'string' ? edge.sequence_role : '', 64, { trim: true }) || 'DIRECT_MATCH',
     is_video: Boolean(edge.is_video),
     creator_username: creatorUsername,
     creator_name: creatorName,

@@ -8,7 +8,14 @@
 
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
+import {
+  clampPgInt4,
+  clampPgVarchar,
+  toFiniteNumberOr,
+  toSafePgIsoTimestamp
+} from '../../domain/pg-payload-guards.mjs';
 import {
   DOMAIN_RETRY_COOLDOWN_MINUTES,
   domainFactsEligibleCteSql
@@ -17,7 +24,9 @@ import { isBatchPreverifiedEligible } from './enrichment-batch-runner.mjs';
 import { resolveDomainRegistrationDates } from './whois-transport.mjs';
 
 function tagDatabaseError(err) {
-  const wrapped = err instanceof Error ? err : new Error(String(err));
+  const wrapped = err instanceof Error
+    ? err
+    : Object.assign(new Error(String(err?.message || err)), { code: err?.code, sqlState: err?.sqlState });
   wrapped.isDbError = true;
   return wrapped;
 }
@@ -83,7 +92,7 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
               ELSE age_days
             END AS age_days,
             CASE
-              WHEN domain_created_at IS NOT NULL THEN ROUND((EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - domain_created_at)) / 31557600)::numeric, 2)
+              WHEN domain_created_at IS NOT NULL THEN LEAST(999.99, GREATEST(0::numeric, ROUND((EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - domain_created_at)) / 31557600)::numeric, 2)))
               ELSE age_years
             END AS age_years
           FROM domain_facts
@@ -102,7 +111,7 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
         }
       } catch (dbReadErr) {
         console.error(`[whois-age-service] DB cache read failed for ${redactDomain(cleanDomain)}:`, redactSecrets(redactText(dbReadErr?.message || String(dbReadErr), { domains: [cleanDomain] })));
-        if (throwOnDbError) {
+        if (isFatalPgSqlError(dbReadErr) || throwOnDbError) {
           throw tagDatabaseError(dbReadErr);
         }
       }
@@ -141,28 +150,34 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
   let { ageDays = null, ageYears = null } = resolvedDates;
 
   const nowMs = Date.now();
-  const parsedCreated = created ? new Date(created) : null;
-  const isValidCreated = Boolean(
-    parsedCreated &&
-    !isNaN(parsedCreated.getTime()) &&
-    parsedCreated.getUTCFullYear() >= 1985 &&
-    parsedCreated.getTime() <= (nowMs + 86400000)
-  );
-  const parsedUpdated = (updated && !isNaN(new Date(updated).getTime())) ? new Date(updated).toISOString() : null;
-  const parsedExpires = (expires && !isNaN(new Date(expires).getTime())) ? new Date(expires).toISOString() : null;
+  const safeCreatedIso = toSafePgIsoTimestamp(created, { minYear: 1985, maxYear: 2100 });
+  const createdMs = safeCreatedIso ? Date.parse(safeCreatedIso) : NaN;
+  const isValidCreated = Boolean(safeCreatedIso && Number.isFinite(createdMs) && createdMs <= (nowMs + 86400000));
+  const parsedUpdated = toSafePgIsoTimestamp(updated, { minYear: 1970, maxYear: 2100 });
+  const parsedExpires = toSafePgIsoTimestamp(expires, { minYear: 1970, maxYear: 2100 });
 
   if (isValidCreated) {
-    const computedDays = Math.max(1, Math.floor((nowMs - parsedCreated.getTime()) / 86400000));
-    ageDays = (ageDays && ageDays > 0 && ageDays < 25000) ? ageDays : computedDays;
-    ageYears = (ageYears && ageYears > 0 && ageYears < 68) ? ageYears : Number((computedDays / 365.25).toFixed(2));
+    const computedDays = clampPgInt4(
+      Math.max(1, Math.floor((nowMs - createdMs) / 86400000)),
+      { fallback: 1, min: 1, max: 2147483647 }
+    );
+    const candDays = toFiniteNumberOr(ageDays, null);
+    ageDays = (candDays != null && candDays >= 1 && candDays < 25000)
+      ? clampPgInt4(candDays, { fallback: computedDays, min: 1, max: 24999 })
+      : computedDays;
+    const candYears = toFiniteNumberOr(ageYears, null);
+    ageYears = (candYears != null && candYears > 0 && candYears < 68)
+      ? Number(candYears.toFixed(2))
+      : Number((computedDays / 365.25).toFixed(2));
   } else {
     ageDays = null;
     ageYears = null;
   }
 
   const status = isValidCreated ? 'resolved' : 'failed';
-  const createdIso = isValidCreated ? parsedCreated.toISOString() : null;
-  const cappedAgeYears = ageYears != null ? Math.min(999.99, Number(ageYears)) : null;
+  const createdIso = isValidCreated ? safeCreatedIso : null;
+  const cappedAgeYears = toFiniteNumberOr(ageYears, null, { min: 0, max: 999.99 });
+  const safeSource = source != null ? (clampPgVarchar(source, 32, { trim: true }) || null) : null;
 
   if (deferPersist) {
     const persistRow = {
@@ -172,7 +187,7 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
       domain_expires_at: parsedExpires,
       age_days: ageDays,
       age_years: cappedAgeYears,
-      lookup_source: source,
+      lookup_source: safeSource,
       lookup_status: status,
       age_status: status
     };
@@ -199,12 +214,12 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
       )
       SELECT
         ${cleanDomain},
-        ${isValidCreated ? parsedCreated.toISOString() : null},
+        ${createdIso},
         ${parsedUpdated},
         ${parsedExpires},
         ${ageDays},
         ${cappedAgeYears},
-        ${source},
+        ${safeSource},
         ${status},
         ${status},
         NOW(),
@@ -360,7 +375,7 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
           ELSE age_days
         END AS age_days,
         CASE
-          WHEN domain_created_at IS NOT NULL THEN ROUND((EXTRACT(EPOCH FROM (NOW() - domain_created_at)) / 31557600)::numeric, 2)
+          WHEN domain_created_at IS NOT NULL THEN LEAST(999.99, GREATEST(0::numeric, ROUND((EXTRACT(EPOCH FROM (NOW() - domain_created_at)) / 31557600)::numeric, 2)))
           ELSE age_years
         END AS age_years;
     `;
@@ -379,7 +394,6 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
       };
     }
 
-    const createdIso = isValidCreated ? parsedCreated.toISOString() : null;
     return {
       domain: cleanDomain,
       domain_created_at: createdIso,
@@ -388,8 +402,8 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
       domain_expires_at: parsedExpires,
       expires_at: parsedExpires,
       age_days: ageDays,
-      age_years: ageYears,
-      lookup_source: source,
+      age_years: cappedAgeYears,
+      lookup_source: safeSource,
       lookup_status: status,
       age_status: status
     };

@@ -318,7 +318,7 @@ export function buildDomainAggregationCtes({
         CASE WHEN dp.is_linkless THEN 0 ELSE GREATEST(1, COUNT(DISTINCT dp.url_slug) FILTER (WHERE dp.url_slug IS NOT NULL AND dp.url_slug <> '/'))::int END AS unique_urls,
         CASE
           WHEN dp.is_linkless THEN NULL::numeric
-          ELSE ROUND(COUNT(*)::numeric / GREATEST(1, COUNT(DISTINCT dp.url_slug) FILTER (WHERE dp.url_slug IS NOT NULL AND dp.url_slug <> '/')), 2)
+          ELSE LEAST(9999.99, GREATEST(0::numeric, ROUND(COUNT(*)::numeric / GREATEST(1, COUNT(DISTINCT dp.url_slug) FILTER (WHERE dp.url_slug IS NOT NULL AND dp.url_slug <> '/')), 2)))
         END AS pins_per_url,
         COUNT(*) FILTER (WHERE dp.best_serp_rank IS NOT NULL)::int AS active_serp_pins,
         COUNT(*) FILTER (WHERE dp.best_serp_rank <= 3)::int AS top3_pins,
@@ -326,18 +326,18 @@ export function buildDomainAggregationCtes({
         COUNT(*) FILTER (WHERE dp.best_serp_rank > 10 AND dp.best_serp_rank <= 50)::int AS rank_11_50_pins,
         COUNT(*) FILTER (WHERE dp.is_displaced_only = TRUE AND dp.is_serp_ranked = TRUE)::int AS displaced_pins,
         MIN(dp.best_serp_rank)::int AS best_rank,
-        ROUND(AVG(dp.best_serp_rank), 1) AS avg_rank,
-        ROUND(((COUNT(*) FILTER (WHERE dp.best_serp_rank <= 3) * 100) + (COUNT(*) FILTER (WHERE dp.best_serp_rank > 3 AND dp.best_serp_rank <= 10) * 45) + (COUNT(*) FILTER (WHERE dp.best_serp_rank > 10 AND dp.best_serp_rank <= 50) * 12))::numeric, 1) AS visibility_score,
+        CASE WHEN AVG(dp.best_serp_rank) IS NULL THEN NULL::numeric ELSE LEAST(999.99, GREATEST(0::numeric, ROUND(AVG(dp.best_serp_rank), 1))) END AS avg_rank,
+        LEAST(9999999999.99, GREATEST(0::numeric, ROUND(((COUNT(*) FILTER (WHERE dp.best_serp_rank <= 3) * 100) + (COUNT(*) FILTER (WHERE dp.best_serp_rank > 3 AND dp.best_serp_rank <= 10) * 45) + (COUNT(*) FILTER (WHERE dp.best_serp_rank > 10 AND dp.best_serp_rank <= 50) * 12))::numeric, 1))) AS visibility_score,
         COALESCE(SUM(dp.saves), 0)::bigint AS total_saves,
-        ROUND(COALESCE(AVG(dp.saves) FILTER (WHERE dp.is_hydrated = TRUE AND dp.saves IS NOT NULL), 0), 1) AS avg_saves,
+        LEAST(9999999999.99, GREATEST(0::numeric, ROUND(COALESCE(AVG(dp.saves) FILTER (WHERE dp.is_hydrated = TRUE AND dp.saves IS NOT NULL), 0), 1))) AS avg_saves,
         COALESCE(SUM(dp.repins), 0)::bigint AS total_repins,
         CASE
           WHEN COUNT(*) FILTER (WHERE dp.velocity IS NOT NULL) = 0 THEN ${unmeasuredVelSql}
-          ELSE ROUND(COALESCE(SUM(dp.velocity) FILTER (WHERE dp.velocity > 0), 0), 2)
+          ELSE LEAST(99999999.99, GREATEST(0::numeric, ROUND(COALESCE(SUM(dp.velocity) FILTER (WHERE dp.velocity > 0), 0), 2)))
         END AS daily_saves_velocity,
         CASE
           WHEN COUNT(*) FILTER (WHERE dp.velocity IS NOT NULL) = 0 THEN ${unmeasuredVelSql}
-          ELSE ROUND(COALESCE(AVG(GREATEST(dp.velocity, 0)) FILTER (WHERE dp.velocity IS NOT NULL), 0)::numeric, 2)::double precision
+          ELSE LEAST(99999999.99, GREATEST(0::numeric, ROUND(COALESCE(AVG(GREATEST(dp.velocity, 0)) FILTER (WHERE dp.velocity IS NOT NULL), 0)::numeric, 2)))::double precision
         END AS avg_velocity,
         COUNT(DISTINCT dp.username) FILTER (WHERE dp.username IS NOT NULL AND dp.username <> '')::int AS accounts_count,
         COALESCE(dsa.sample_accounts, ARRAY[]::text[]) AS sample_accounts,
@@ -374,7 +374,7 @@ export function buildDomainAggregationCtes({
         END AS age_days,
         CASE
           WHEN da.is_linkless THEN NULL::numeric
-          WHEN df.domain_created_at IS NOT NULL THEN LEAST(999.99, ROUND((EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - df.domain_created_at)) / 31557600)::numeric, 2))
+          WHEN df.domain_created_at IS NOT NULL THEN LEAST(999.99, GREATEST(0::numeric, ROUND((EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - df.domain_created_at)) / 31557600)::numeric, 2)))
           ELSE df.age_years
         END AS age_years,
         CASE WHEN da.is_linkless THEN 'organic_unlinked' ELSE COALESCE(NULLIF(df.age_status, 'unchecked'), NULLIF(df.lookup_status, 'pending'), df.age_status, 'unchecked') END AS age_status,
@@ -385,7 +385,7 @@ export function buildDomainAggregationCtes({
         df.ad_switched_at,
         COALESCE(df.ad_network_history, '[]'::jsonb) AS ad_network_history,
         CASE WHEN da.is_linkless THEN 'organic_unlinked' ELSE COALESCE(df.ads_txt_status, 'pending') END AS ads_txt_status,
-        ROUND((da.displaced_pins::numeric / GREATEST(1, da.active_serp_pins + da.displaced_pins)) * 100, 1) AS decay_rate_pct${dynamicOwnerSelectSql}${officialOwnerSelectSql}
+        LEAST(100.0, GREATEST(0.0, ROUND((da.displaced_pins::numeric / GREATEST(1, da.active_serp_pins + da.displaced_pins)) * 100, 1))) AS decay_rate_pct${dynamicOwnerSelectSql}${officialOwnerSelectSql}
       FROM domain_agg da
       LEFT JOIN domain_facts df ON da.is_linkless = FALSE AND df.domain = da.domain
       ${dynamicOwnerJoinSql}

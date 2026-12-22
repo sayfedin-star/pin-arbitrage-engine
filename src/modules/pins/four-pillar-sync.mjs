@@ -7,9 +7,11 @@
  * and `keyword_serp_positions`, then returns refreshed dossier.
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { toSafePgIsoTimestamp } from '../../domain/pg-payload-guards.mjs';
 import { buildCanonicalTombstoneMetadata } from '../../lib/live-pin-sql.mjs';
 import { normalizeExactPinUrlForCount } from '../../core/pinterest/urls.mjs';
-import { checkPinterestCircuitBreaker } from '../../http/security-and-response.mjs';
+import { checkPinterestCircuitBreaker, redactSecrets } from '../../http/security-and-response.mjs';
 import { reconcileArticleUrlGlobalSaves } from '../../routes/urls-global-saves-guards.mjs';
 import { fetchUniversalPinDossier } from './dossier-reader.mjs';
 import { ingestPinsBatch } from './repository.mjs';
@@ -133,12 +135,8 @@ export async function syncPinAcrossAllFourPillars({
       resolvedDeletedStatus = resolveCanonicalDeletedStatus(scrapedPin, {
         prevStatus: existingMetaObj?.deleted_status ?? existingMetaObj?.status
       });
-      const existingDelAt = typeof existingMetaObj?.deleted_at === 'string' && existingMetaObj.deleted_at.trim()
-        ? existingMetaObj.deleted_at.trim()
-        : '';
-      const inputDelAt = typeof finalMetaToStore?.deleted_at === 'string' && finalMetaToStore.deleted_at.trim()
-        ? finalMetaToStore.deleted_at.trim()
-        : '';
+      const existingDelAt = toSafePgIsoTimestamp(existingMetaObj?.deleted_at) || '';
+      const inputDelAt = toSafePgIsoTimestamp(finalMetaToStore?.deleted_at) || '';
       resolvedDeletedAt = existingDelAt || inputDelAt || nowIso;
       finalMetaToStore = buildCanonicalTombstoneMetadata(
         { ...finalMetaToStore, deleted_at: resolvedDeletedAt },
@@ -264,8 +262,12 @@ export async function syncPinAcrossAllFourPillars({
           workspaceId: cleanWid
         });
       }
-    } catch (_) {
-      // Non-fatal: dossier refresh still succeeds even if api.pinterest.com/v1/urls/count.json is unavailable
+    } catch (err) {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn(
+        `[four-pillar-sync] Non-fatal url_global_saves reconciliation failed for pin ${cleanPinId}:`,
+        redactSecrets(err?.message || String(err))
+      );
     }
   }
 

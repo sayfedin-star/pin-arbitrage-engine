@@ -269,7 +269,8 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
     globalThis.fetch = origFetch;
   }
 
-  // GET /api/creators on WS2+ fails closed 503 on scope query error and scopes ?folder_id=42 without account_type
+  // GET /api/creators on WS2+ returns 500 on non-transient scope query errors and 503 only on transient PG drops
+  let ws2ScopeErrMode = 'non_transient';
   const failingWs2Sql = createMockSql((q) => {
     if (q.includes('FROM workspaces w')) {
       return [
@@ -278,6 +279,9 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
       ];
     }
     if (/FROM workspace_watchlist|FROM folder_competitor_items|FROM keyword_folders/i.test(q)) {
+      if (ws2ScopeErrMode === 'transient') {
+        throw Object.assign(new Error('sorry, too many clients already'), { code: '53300' });
+      }
       throw new Error('DB_SCOPE_QUERY_FAILED');
     }
     return [];
@@ -285,10 +289,18 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
   const failingWs2App = await createPooledTestApp({ sql: failingWs2Sql });
   try {
     const ws2ErrRes = await failingWs2App.inject({
-      method: 'GET', url: '/api/creators?limit=20',
+      method: 'GET', url: '/api/creators?limit=20&refresh=true&_t=1',
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
     });
-    assert.equal(ws2ErrRes.statusCode, 503);
+    assert.equal(ws2ErrRes.statusCode, 500);
+
+    ws2ScopeErrMode = 'transient';
+    const ws2TransientRes = await failingWs2App.inject({
+      method: 'GET', url: '/api/creators?limit=20&refresh=true&_t=2',
+      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
+    });
+    assert.equal(ws2TransientRes.statusCode, 503);
+    assert.equal(ws2TransientRes.json().error, 'DB_UNAVAILABLE');
   } finally {
     await failingWs2App.close();
   }

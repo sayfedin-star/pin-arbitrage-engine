@@ -11,6 +11,12 @@
 
 import { chunkArray } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
+import {
+  clampPgInt4,
+  clampPgVarchar,
+  stripPgNulAndLoneSurrogates,
+  toSafePgIsoTimestamp
+} from '../../domain/pg-payload-guards.mjs';
 
 /**
  * Deduplicates and deterministically sorts `records` by `board_id ASC`, then upserts them
@@ -34,17 +40,17 @@ export async function upsertCompetitorBoardsBatchTx(
 
   const dedupedMap = new Map();
   for (const r of records) {
-    const boardId = String(r?.board_id || '').trim().slice(0, 64);
+    const boardId = clampPgVarchar(r?.board_id, 64, { trim: true });
     if (!boardId || boardId === 'undefined') continue;
     dedupedMap.set(boardId, {
       board_id: boardId,
-      name: String(r.name ?? '').slice(0, 255),
-      url: String(r.url ?? ''),
-      pin_count: Number(r.pin_count) || 0,
-      follower_count: Number(r.follower_count) || 0,
-      section_count: Number(r.section_count) || 0,
-      last_pinned_at: r.last_pinned_at || null,
-      board_created_at: r.board_created_at || null,
+      name: clampPgVarchar(r.name ?? '', 255),
+      url: stripPgNulAndLoneSurrogates(r.url ?? ''),
+      pin_count: clampPgInt4(r.pin_count, { fallback: 0, min: 0 }),
+      follower_count: clampPgInt4(r.follower_count, { fallback: 0, min: 0 }),
+      section_count: clampPgInt4(r.section_count, { fallback: 0, min: 0 }),
+      last_pinned_at: toSafePgIsoTimestamp(r.last_pinned_at),
+      board_created_at: toSafePgIsoTimestamp(r.board_created_at),
       is_new_board: Boolean(includeIsNewBoard && r.is_new_board),
       metadata: (includeMetadata && r.metadata && typeof r.metadata === 'object' && !Array.isArray(r.metadata)) ? r.metadata : {}
     });

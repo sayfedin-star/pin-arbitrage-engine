@@ -7,7 +7,8 @@
  * Slice projectors & O(N) budget fitters live in `./ssr-bootstrap-slices.mjs`.
  */
 
-import { requestContextStorage } from '../http/security-and-response.mjs';
+import { isFatalPgSqlError } from '../db/retry.mjs';
+import { requestContextStorage, redactSecrets } from '../http/security-and-response.mjs';
 import { discoverCountsCache } from '../lib/cache-registry.mjs';
 import { getSqlInstanceTag } from '../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../lib/live-pin-sql.mjs';
@@ -15,7 +16,6 @@ import { parseStrictPositiveInt } from '../lib/validators.mjs';
 import { campaignNotDismissedPinSql } from '../modules/workspaces/campaign-scope-sql.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
-  parseWorkspaceIdFromRequest,
   resolveActiveWorkspaceId,
   listWorkspaces
 } from '../modules/workspaces/context.mjs';
@@ -50,7 +50,15 @@ const ROUTE_SLICE_POLICY = Object.freeze({
   domains: { settings: false, discoverCatalogs: false, discoverCounts: false, includeFullRules: false, folders: true, capBytes: DEFAULT_INLINE_CAP_BYTES }
 });
 
-const safeResolve = async (fn) => { try { return await fn(); } catch (_) { return null; } };
+const safeResolve = async (label, fn) => {
+  try {
+    return await fn();
+  } catch (err) {
+    const tag = isFatalPgSqlError(err) ? 'fatal_pg' : 'degraded';
+    console.warn(`[ssr-bootstrap] ${label} failed (${tag}):`, redactSecrets(err?.message || String(err)));
+    return null;
+  }
+};
 
 function resolveActiveFolderId(request, searchParams) {
   const fromParams = parseStrictPositiveInt(request?.params?.folderId);
@@ -123,32 +131,33 @@ export async function resolveAndAttachSsrBootstrap({
 
   const policy = ROUTE_SLICE_POLICY[routeKind] || ROUTE_SLICE_POLICY.radar;
   const searchParams = new URLSearchParams(qIdx === -1 ? '' : rawUrl.slice(qIdx + 1));
-  const fallbackWid = parseWorkspaceIdFromRequest(request, searchParams);
   const activeFolderId = resolveActiveFolderId(request, searchParams);
   const hasSql = Boolean(sql && typeof sql === 'function');
 
-  let activeWid = fallbackWid;
+  let activeWid = DEFAULT_WORKSPACE_ID;
   if (hasSql) {
     try {
       activeWid = await resolveActiveWorkspaceId(sql, request, searchParams);
-    } catch (_) {
-      activeWid = fallbackWid;
+    } catch (err) {
+      const tag = isFatalPgSqlError(err) ? 'fatal_pg' : 'degraded';
+      console.warn(`[ssr-bootstrap] resolveActiveWorkspaceId failed (${tag}):`, redactSecrets(err?.message || String(err)));
+      activeWid = DEFAULT_WORKSPACE_ID;
     }
   }
   if (!Number.isInteger(activeWid) || activeWid <= 0) activeWid = DEFAULT_WORKSPACE_ID;
   if (store) store.workspaceId = activeWid;
 
   const [workspacesRaw, settingsRaw, foldersRaw, activeFolderRaw, discoverCountsRaw] = await Promise.all([
-    safeResolve(() => listWorkspaces(hasSql ? sql : null)),
-    policy.settings ? safeResolve(() => getCachedWorkspaceSettingsBootstrap(hasSql ? sql : null, activeWid, { env })) : Promise.resolve(null),
-    policy.folders && hasSql ? safeResolve(() => listFolderSelectorsFn(sql, { workspaceId: activeWid })) : Promise.resolve(null),
-    policy.folders && hasSql && activeFolderId ? safeResolve(async () => {
+    safeResolve('listWorkspaces', () => listWorkspaces(hasSql ? sql : null)),
+    policy.settings ? safeResolve('workspaceSettings', () => getCachedWorkspaceSettingsBootstrap(hasSql ? sql : null, activeWid, { env })) : Promise.resolve(null),
+    policy.folders && hasSql ? safeResolve('listFolderSelectors', () => listFolderSelectorsFn(sql, { workspaceId: activeWid })) : Promise.resolve(null),
+    policy.folders && hasSql && activeFolderId ? safeResolve('getFolder', async () => {
       const detail = await getFolderFn(sql, activeFolderId, { workspaceId: activeWid });
       if (!detail || typeof detail !== 'object') return detail;
       const { items: _dropItems, ...leanDetail } = detail;
       return leanDetail;
     }) : Promise.resolve(null),
-    policy.discoverCounts && hasSql ? safeResolve(() => queryDiscoverCounts(sql, activeWid, activeFolderId)) : Promise.resolve(null)
+    policy.discoverCounts && hasSql ? safeResolve('queryDiscoverCounts', () => queryDiscoverCounts(sql, activeWid, activeFolderId)) : Promise.resolve(null)
   ]);
 
   const wsSlice = projectCompactWorkspaces(workspacesRaw, activeWid);

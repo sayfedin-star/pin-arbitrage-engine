@@ -214,11 +214,15 @@ export async function runPhase4A9StrictIdsAndFailClosedTests() {
     await app.close();
   }
 
-  // NEW-P3-10: WS1 GET /api/creators fails closed (503) when scoped DB query rejects (never leaks WS2 rows)
+  // NEW-P3-10: WS1 GET /api/creators fails closed (503 on transient PG, 500 on fatal PG) and never leaks WS2 rows
+  let ws1ErrMode = 'transient';
   const failingWs1Sql = createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
     if (/FROM competitor_profiles cp/i.test(q) && /COUNT\(\*\)::int AS total_profiles/i.test(q)) {
-      return Promise.reject(new Error('transient_pg_error'));
+      const err = ws1ErrMode === 'transient'
+        ? Object.assign(new Error('sorry, too many clients already'), { code: '53300' })
+        : Object.assign(new Error('column "bad" does not exist'), { code: '42703' });
+      return Promise.reject(err);
     }
     if (/FROM competitor_profiles cp/i.test(q)) {
       return [{ id: 999, username: 'ws2_secret_creator', display_name: 'WS2 Secret', is_active: true, monthly_reach: 1000, profile_views: 2000 }];
@@ -228,8 +232,13 @@ export async function runPhase4A9StrictIdsAndFailClosedTests() {
   const ws1App = await createPooledTestApp({ sql: failingWs1Sql });
   try {
     const r503 = await ws1App.inject({ method: 'GET', url: '/api/creators?search=ws1_fail_503&refresh=true', headers: WS_HEADERS(1) });
-    assert.equal(r503.statusCode, 503, 'WS1 GET /api/creators must fail closed with 503 when auxiliary scope queries error');
+    assert.equal(r503.statusCode, 503, 'WS1 GET /api/creators must fail closed with 503 on transient PG connection errors');
     assert.equal(r503.body.includes('ws2_secret_creator'), false, 'Failed WS1 scope query must NEVER leak WS2-exclusive creators');
+
+    ws1ErrMode = 'fatal';
+    const r500 = await ws1App.inject({ method: 'GET', url: '/api/creators?search=ws1_fail_500&refresh=true', headers: WS_HEADERS(1) });
+    assert.equal(r500.statusCode, 500, 'WS1 GET /api/creators must fail closed with 500 on non-transient/fatal PG errors');
+    assert.equal(r500.body.includes('ws2_secret_creator'), false, 'Failed WS1 fatal query must NEVER leak WS2-exclusive creators');
   } finally {
     await ws1App.close();
   }

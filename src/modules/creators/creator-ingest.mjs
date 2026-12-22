@@ -276,7 +276,7 @@ export async function syncCompetitorPins(
         SELECT
           ${numericId},
           'cb-' || substr(md5(${String(numericId)} || ':' || lower(trim(cp.board_name))), 1, 16),
-          trim(cp.board_name),
+          LEFT(trim(cp.board_name), 255),
           'https://www.pinterest.com/' || ${cleanUsername} || '/' || lower(regexp_replace(trim(cp.board_name), '[^a-zA-Z0-9]+', '-', 'g')) || '/',
           count(*)::int,
           0::int,
@@ -293,7 +293,7 @@ export async function syncCompetitorPins(
           AND NOT EXISTS (
             SELECT 1 FROM competitor_boards cb
             WHERE cb.competitor_id = ${numericId}
-              AND lower(trim(cb.name)) = lower(trim(cp.board_name))
+              AND lower(trim(cb.name)) = lower(LEFT(trim(cp.board_name), 255))
           )
         GROUP BY trim(cp.board_name)
         ON CONFLICT (competitor_id, board_id) DO NOTHING;
