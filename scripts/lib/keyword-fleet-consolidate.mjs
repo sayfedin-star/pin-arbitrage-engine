@@ -117,6 +117,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
       env,
       manifestKey,
       softWallClockHit: Boolean(manifest?.softWallClockHit),
+      transientDeferredCount: Number(manifest?.transientDeferredCount || 0),
       triggerSource: env.TRIGGER_SOURCE || '',
       workspaceId: effectiveWid,
       folderId: effectiveFid,
@@ -124,14 +125,15 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
       intakeBatchId,
       velocityKeywordIds
     });
+    const deferredTag = resumeRes.transient_deferred_count > 0 ? `, transient_deferred=${resumeRes.transient_deferred_count}` : '';
     if (resumeRes.resume_dispatched) {
-      console.log(`  ↻ Dispatched Phase-1B-only self-resume (${resumeRes.resume_count}/${resumeRes.max_resumes}, remaining=${resumeRes.remaining_due}).`);
+      console.log(`  ↻ Dispatched Phase-1B-only self-resume (${resumeRes.resume_count}/${resumeRes.max_resumes}, remaining=${resumeRes.remaining_due}${deferredTag}).`);
     } else if (resumeRes.needs_resume && resumeRes.reason === 'in_dag_resume_requested') {
-      console.log(`  ↻ Signaled in-DAG Phase-1B pass-2 resume (${resumeRes.resume_count}/${resumeRes.max_resumes}, remaining=${resumeRes.remaining_due}).`);
+      console.log(`  ↻ Signaled in-DAG Phase-1B pass-2 resume (${resumeRes.resume_count}/${resumeRes.max_resumes}, remaining=${resumeRes.remaining_due}${deferredTag}).`);
     } else if (resumeRes.capped) {
-      console.warn(`  [!] Daily Pulse self-resume cap reached (${resumeRes.resume_count}/${resumeRes.max_resumes}, remaining=${resumeRes.remaining_due}).`);
+      console.warn(`  [!] Daily Pulse self-resume cap reached (${resumeRes.resume_count}/${resumeRes.max_resumes}, remaining=${resumeRes.remaining_due}${deferredTag}).`);
     } else if (resumeRes.reason === 'no_progress') {
-      console.warn(`  [!] Daily Pulse self-resume halted (no progress: remaining=${resumeRes.remaining_due}, prev=${resumeRes.prev_remaining_due}).`);
+      console.warn(`  [!] Daily Pulse self-resume halted (no progress: remaining=${resumeRes.remaining_due}, prev=${resumeRes.prev_remaining_due}${deferredTag}).`);
     }
   } catch (resumeErr) {
     if (isFatalPgSqlError(resumeErr)) throw resumeErr;

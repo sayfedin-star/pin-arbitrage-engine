@@ -401,7 +401,7 @@ describe('20. Phase C — Hot-Endpoint SQL Collapses & Fastify v5 Schemas', () =
 });
 
 describe('20. Phase C — Pinterest Extraction & Hydration Speedups', () => {
-  it('passes full pidgetsIds concurrently, lifts PHASE2_MAX_PINS to uncapped default (<=100k explicit) & PHASE2_MAX_DEEP_FALLBACK=100, caps Stage 2 fallbacks, and tunes widgets AIMD max=8 + 25ms pacing', async () => {
+  it('passes full pidgetsIds concurrently, lifts PHASE2_MAX_PINS to uncapped default (<=100k explicit) & PHASE2_MAX_DEEP_FALLBACK=100, caps Stage 2 fallbacks, and enforces widgets AIMD max=2 + L2 pacing SSOT', async () => {
     const defCfg = parseWorkerRuntimeEnv({});
     const clampedCfg = parseWorkerRuntimeEnv({ PHASE2_MAX_PINS: '99999', PHASE2_MAX_DEEP_FALLBACK: '50' });
     const overMaxCfg = parseWorkerRuntimeEnv({ PHASE2_MAX_PINS: '250000' });
@@ -417,7 +417,7 @@ describe('20. Phase C — Pinterest Extraction & Hydration Speedups', () => {
         return new Map();
       }
     });
-    assert.deepEqual(calls, [{ len: 120, concurrency: 4, hasSignal: true }]);
+    assert.deepEqual(calls, [{ len: 120, concurrency: 2, hasSignal: true }]);
 
     const fiveTracked = Array.from({ length: 5 }, (_, i) => ({
       pin_id: String(96000000000001 + i), competitor_id: 10, save_count: 10, repin_count: 2,
@@ -440,16 +440,14 @@ describe('20. Phase C — Pinterest Extraction & Hydration Speedups', () => {
     const aimd = globalPinterestAimdController;
     aimd.reset('widgets');
     for (let i = 0; i < 100; i++) aimd.recordSuccess('widgets', 120, 200);
-    assert.equal(aimd.getLimit('widgets'), 8, 'widgets AIMD max must be 8');
-    const [fastDelays, slowDelays] = [[], []];
+    assert.equal(aimd.getLimit('widgets'), 2, 'widgets AIMD max must stay capped at 2');
+    const [defaultSleeps, explicitSleeps] = [[], []];
     const ids100 = Array.from({ length: 100 }, (_, i) => String(95000000000001 + i));
     const emptyPidgets = async () => new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
-    await withMockedGlobalFetch(emptyPidgets, () => fetchPinsBatchFromPidgets(ids100, { concurrency: 1, aimdController: aimd, sleepFn: async (ms) => { fastDelays.push(ms); } }));
-    assert.deepEqual(fastDelays, [25], 'Inter-chunk delay must be 25ms when widgets AIMD limit >= 4');
-    aimd.reset('widgets');
-    aimd.recordFailure('widgets', 429);
-    await withMockedGlobalFetch(emptyPidgets, () => fetchPinsBatchFromPidgets(ids100, { concurrency: 1, aimdController: aimd, sleepFn: async (ms) => { slowDelays.push(ms); } }));
-    assert.ok(slowDelays.length === 1 && slowDelays[0] >= 50, `Inter-chunk delay must back off >= 50ms when AIMD limit < 4, got ${slowDelays}`);
+    await withMockedGlobalFetch(emptyPidgets, () => fetchPinsBatchFromPidgets(ids100, { concurrency: 1, aimdController: aimd, sleepFn: async (ms) => { defaultSleeps.push(ms); } }));
+    assert.deepEqual(defaultSleeps, [], 'No redundant ad-hoc inter-chunk sleep when sleepMs is omitted (L2 pacing SSOT)');
+    await withMockedGlobalFetch(emptyPidgets, () => fetchPinsBatchFromPidgets(ids100, { concurrency: 1, aimdController: aimd, sleepMs: 40, randomFn: () => 0, sleepFn: async (ms) => { explicitSleeps.push(ms); } }));
+    assert.deepEqual(explicitSleeps, [40], 'Explicit options.sleepMs must still be honored');
     aimd.reset('widgets');
   });
 });

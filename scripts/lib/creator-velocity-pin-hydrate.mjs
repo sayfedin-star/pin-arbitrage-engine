@@ -59,12 +59,12 @@ export function resolveRefreshedPinTitle(fresh, existingPin, meta = {}) {
 export async function prehydrateCreatorCatalogWithPidgets(slicePins, options = {}) {
   const {
     useFreshnessGate = true, useUmpFields = false, includeAllValidPins = false,
-    batchPidgetsFn = fetchPinsBatchFromPidgets, concurrency = 4, signal = null,
+    batchPidgetsFn = fetchPinsBatchFromPidgets, concurrency = 2, signal = null,
     nowMs = Date.now(), dedupWindowMs = CREATOR_PIDGETS_DEDUP_WINDOW_MS,
     emptyAnnotationRetryEnabled = true, emptyAnnotationRetryDays = 7
   } = options;
   const forceRefresh = resolveCreatorForceRefresh(options);
-  const effectiveConcurrency = Math.max(1, Math.min(8, Number(concurrency) || 4));
+  const effectiveConcurrency = Math.max(1, Math.min(8, Number(concurrency) || 2));
   const seenIds = new Set();
   const pidgetsIds = [];
 

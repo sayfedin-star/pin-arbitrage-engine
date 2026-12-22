@@ -15,7 +15,7 @@ export { toTimestampMs, toIsoOrNull, roundTo };
 
 export const DEFAULT_FLEET_WORKER_TOTAL = 20;
 const COMPACT_MATRIX_ITEM_THRESHOLD = 40;
-export const COMPACT_MATRIX_BYTE_THRESHOLD = 220 * 1024;
+export const COMPACT_MATRIX_BYTE_THRESHOLD = 96 * 1024;
 const GITHUB_OUTPUT_MATRIX_MAX_BYTES = 256 * 1024;
 
 export function isPlainObject(val) {
@@ -88,7 +88,7 @@ export function formatSignedDelta(val) {
 /**
  * Determines whether a Stage-0 fleet dispatch should emit a compact matrix payload
  * backed by deterministic PG16 `ROW_NUMBER()` slicing in Stage-1 workers (`> 40` items
- * or `>= 220 KB` serialized JSON, regardless of whether an `intake_batch_id` is set).
+ * or `>= 96 KiB` serialized JSON, regardless of whether an `intake_batch_id` is set).
  */
 export function shouldUseCompactMatrix({
   itemCount = 0,

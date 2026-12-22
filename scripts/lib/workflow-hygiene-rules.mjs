@@ -350,6 +350,7 @@ const OVERNIGHT_CALLER_STAGES = Object.freeze([
   ['phase1b-pass2', './.github/workflows/keyword-intelligence-velocity.yml'],
   ['creator-sync', './.github/workflows/crawler-pipeline.yml'],
   ['taxonomy-harvester', './.github/workflows/taxonomy-harvester.yml'],
+  ['taxonomy-harvester-pass2', './.github/workflows/taxonomy-harvester.yml'],
   ['creator-profile-metrics', './.github/workflows/creator-profile-metrics.yml'],
   ['domain-intelligence', './.github/workflows/domain-intelligence.yml']
 ]);
@@ -359,9 +360,7 @@ export function checkOvernightOrchestratorWorkflow(jobs, fullText, errors) {
   const lines = txt.split('\n');
   const jobsIdx = lines.findIndex((l) => /^jobs:\s*(?:#.*)?$/.test(l));
   const headerLines = jobsIdx === -1 ? lines : lines.slice(0, jobsIdx);
-  if (!hasScheduleTrigger(txt) || !/cron:\s*['"]?17 1 \* \* \*['"]?/.test(txt)) {
-    errors.push("overnight-orchestrator.yml: must declare single off-peak schedule cron '17 1 * * *'.");
-  }
+  if (!hasScheduleTrigger(txt) || !/cron:\s*['"]?17 1 \* \* \*['"]?/.test(txt)) errors.push("overnight-orchestrator.yml: must declare single off-peak schedule cron '17 1 * * *'.");
   if (!hasYamlKeyInSection(headerLines, 0, 'concurrency', 'group', /^['"]?overnight-turbo-train['"]?$/) || !hasYamlKeyInSection(headerLines, 0, 'concurrency', 'cancel-in-progress', /^false$/)) {
     errors.push('overnight-orchestrator.yml: concurrency must use static group "overnight-turbo-train" with cancel-in-progress: false.');
   }
@@ -369,11 +368,9 @@ export function checkOvernightOrchestratorWorkflow(jobs, fullText, errors) {
     const jLines = jobs.get(jobId);
     if (!jLines) { errors.push(`overnight-orchestrator.yml: missing required stage job "${jobId}".`); continue; }
     if (!jLines.join('\n').includes(`uses: ${targetWf}`)) errors.push(`overnight-orchestrator.yml [job:${jobId}]: must call ${targetWf}.`);
-    if (!hasYamlKeyInSection(jLines, 4, 'with', 'trigger_source', /^['"]?overnight['"]?$/)) {
-      errors.push(`overnight-orchestrator.yml [job:${jobId}]: must pass explicit trigger_source: 'overnight'.`);
-    }
+    if (!hasYamlKeyInSection(jLines, 4, 'with', 'trigger_source', /^['"]?overnight['"]?$/)) errors.push(`overnight-orchestrator.yml [job:${jobId}]: must pass explicit trigger_source: 'overnight'.`);
   }
-  for (const jobId of ['phase1b-pass2', 'creator-sync', 'taxonomy-harvester', 'creator-profile-metrics', 'domain-intelligence', 'maintenance-retention', 'kickoff-tail']) {
+  for (const jobId of ['phase1b-pass2', 'creator-sync', 'taxonomy-harvester', 'taxonomy-harvester-pass2', 'creator-profile-metrics', 'domain-intelligence', 'maintenance-retention', 'kickoff-tail']) {
     const jLines = jobs.get(jobId);
     if (!jLines) continue;
     const { headerLines: jHead } = splitJobSteps(jLines);
@@ -385,10 +382,16 @@ export function checkOvernightOrchestratorWorkflow(jobs, fullText, errors) {
   if (p2Lines.length > 0 && (!p2Lines.join('\n').includes("needs.daily-pulse.outputs.needs_resume == 'true'") || !hasYamlKeyInSection(p2Lines, 4, 'with', 'enable_serp_harvest', /^['"]?false['"]?$/))) {
     errors.push("overnight-orchestrator.yml [job:phase1b-pass2]: must gate on needs.daily-pulse.outputs.needs_resume == 'true' and set enable_serp_harvest: 'false'.");
   }
-  const csLines = jobs.get('creator-sync') || [];
-  if (csLines.length > 0 && !hasYamlKeyInSection(csLines, 4, 'with', 'force_refresh', /^['"]?false['"]?$/)) {
-    errors.push("overnight-orchestrator.yml [job:creator-sync]: must pass explicit force_refresh: false.");
+  const tp2Txt = (jobs.get('taxonomy-harvester-pass2') || []).join('\n');
+  if (tp2Txt && (!tp2Txt.includes("needs.taxonomy-harvester.outputs.needs_resume == 'true'") || !/^\s*needs:\s*\[[^\]]*\btaxonomy-harvester\b[^\]]*\]/m.test(tp2Txt))) {
+    errors.push("overnight-orchestrator.yml [job:taxonomy-harvester-pass2]: must depend on taxonomy-harvester and gate on needs.taxonomy-harvester.outputs.needs_resume == 'true'.");
   }
+  const cpmTxt = (jobs.get('creator-profile-metrics') || []).join('\n');
+  if (cpmTxt && !/^\s*needs:\s*\[[^\]]*\btaxonomy-harvester-pass2\b[^\]]*\]/m.test(cpmTxt)) {
+    errors.push('overnight-orchestrator.yml [job:creator-profile-metrics]: must declare needs including taxonomy-harvester-pass2.');
+  }
+  const csLines = jobs.get('creator-sync') || [];
+  if (csLines.length > 0 && !hasYamlKeyInSection(csLines, 4, 'with', 'force_refresh', /^['"]?false['"]?$/)) errors.push("overnight-orchestrator.yml [job:creator-sync]: must pass explicit force_refresh: false.");
   const maintLines = jobs.get('maintenance-retention');
   if (!maintLines) errors.push('overnight-orchestrator.yml: missing Stage 6 inline job "maintenance-retention".');
   else {

@@ -1,8 +1,8 @@
 /**
  * scripts/lib/keyword-fleet-manifest.mjs
  *
- * Stage-0 Daily Pulse snapshot manifest (`trends_cache` `daily_pulse_manifest`) and
- * soft wall-clock latch helper (`<= 120 NL`, 0 SCCs).
+ * Stage-0 Daily Pulse snapshot manifest (`trends_cache` `daily_pulse_manifest`),
+ * soft wall-clock latch, and atomic transient deferral counter (`<= 160 NL`, 0 SCCs).
  * Re-exports `evaluateAndDispatchDailyPulseResume` from `./keyword-fleet-resume.mjs`.
  */
 
@@ -49,6 +49,7 @@ export async function saveDailyPulseManifestSnapshot(sql, {
     serp_keyword_ids: normalizePositiveIdList(serpKeywordIds),
     velocity_keyword_ids: normalizePositiveIdList(velocityKeywordIds),
     expansion_keyword_ids: normalizePositiveIdList(expansionKeywordIds),
+    transient_deferred_count: 0,
     created_at: new Date().toISOString()
   };
   await sql`
@@ -76,6 +77,7 @@ export async function loadDailyPulseManifestSnapshot(sql, manifestKey = '') {
   `;
   const payload = parseJsonObject(rows?.[0]?.payload, { fallback: null });
   if (!payload) return null;
+  const rawDeferred = Number(payload.transient_deferred_count);
   return {
     mode: String(payload.mode || 'keyword_sweep'),
     workspaceId: toPositiveIntOrNull(payload.workspace_id),
@@ -84,8 +86,18 @@ export async function loadDailyPulseManifestSnapshot(sql, manifestKey = '') {
     serpKeywordIds: normalizePositiveIdList(payload.serp_keyword_ids),
     velocityKeywordIds: normalizePositiveIdList(payload.velocity_keyword_ids),
     expansionKeywordIds: normalizePositiveIdList(payload.expansion_keyword_ids),
-    softWallClockHit: Boolean(payload.soft_wall_clock_hit === true)
+    softWallClockHit: Boolean(payload.soft_wall_clock_hit === true),
+    transientDeferredCount: Number.isFinite(rawDeferred) && rawDeferred > 0 ? Math.trunc(rawDeferred) : 0
   };
+}
+
+function toSafeNowIso(nowMs) {
+  if (nowMs === null || nowMs === undefined || nowMs === '' || typeof nowMs === 'boolean') {
+    return new Date().toISOString();
+  }
+  const parsed = Number(nowMs);
+  const d = Number.isFinite(parsed) ? new Date(parsed) : new Date();
+  return Number.isFinite(d.getTime()) ? d.toISOString() : new Date().toISOString();
 }
 
 export async function recordDailyPulseSoftWallClockHit(sql, {
@@ -100,13 +112,49 @@ export async function recordDailyPulseSoftWallClockHit(sql, {
     soft_wall_clock_hit: true,
     soft_wall_clock_worker: parsedWorker,
     soft_wall_clock_remaining: Math.max(0, Math.trunc(Number(remainingCount) || 0)),
-    soft_wall_clock_at: new Date(nowMs).toISOString()
+    soft_wall_clock_at: toSafeNowIso(nowMs)
   };
   await sql`
     INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
     VALUES (${DAILY_PULSE_MANIFEST_CACHE_KIND}, 'GL', ${cleanKey}, ${jsonbParam(sql, patch)}, NOW() + INTERVAL '6 hours', NOW())
     ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
       payload = (CASE WHEN jsonb_typeof(trends_cache.payload) = 'object' THEN trends_cache.payload ELSE '{}'::jsonb END) || EXCLUDED.payload,
+      updated_at = NOW();
+  `;
+  return true;
+}
+
+export async function recordDailyPulseTransientDeferrals(sql, {
+  manifestKey = '', workerIndex = null, deferredCount = 0, nowMs = Date.now()
+} = {}) {
+  const cleanKey = String(manifestKey || '').trim().slice(0, 255);
+  const safeDelta = Math.min(100_000_000, Math.max(0, Math.trunc(Number(deferredCount) || 0)));
+  if (typeof sql !== 'function' || !cleanKey || safeDelta <= 0) return false;
+  const parsedWorker = workerIndex !== null && workerIndex !== undefined && Number.isFinite(Number(workerIndex))
+    ? Math.max(0, Math.trunc(Number(workerIndex)))
+    : null;
+  const patch = {
+    transient_deferred_count: safeDelta,
+    transient_deferred_worker: parsedWorker,
+    transient_deferred_at: toSafeNowIso(nowMs)
+  };
+  await sql`
+    INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+    VALUES (${DAILY_PULSE_MANIFEST_CACHE_KIND}, 'GL', ${cleanKey}, ${jsonbParam(sql, patch)}, NOW() + INTERVAL '6 hours', NOW())
+    ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
+      payload = (
+        (CASE WHEN jsonb_typeof(trends_cache.payload) = 'object' THEN trends_cache.payload ELSE '{}'::jsonb END)
+        || EXCLUDED.payload
+        || jsonb_build_object(
+          'transient_deferred_count',
+          LEAST(
+            999999999::bigint,
+            (CASE WHEN (trends_cache.payload->>'transient_deferred_count') ~ '^[0-9]{1,9}$'
+              THEN (trends_cache.payload->>'transient_deferred_count')::bigint
+              ELSE 0::bigint END) + ${safeDelta}::bigint
+          )::int
+        )
+      ),
       updated_at = NOW();
   `;
   return true;

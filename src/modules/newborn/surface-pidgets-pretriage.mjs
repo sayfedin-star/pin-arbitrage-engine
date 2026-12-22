@@ -16,6 +16,11 @@ import {
   CircuitBreakerOpenError,
   globalPidgetsCircuitBreaker
 } from '../../core/pinterest/index.mjs';
+import {
+  extractRetryAfterHeader,
+  isPinterestRateLimitedHeader,
+  parseRetryAfterSeconds
+} from '../../core/pinterest/client-transport.mjs';
 import { isValidPinId } from '../../http/security-and-response.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
@@ -26,13 +31,13 @@ const PIDGETS_METRIC_OPTS = { preserveCeiling: true, cap: 0 };
 
 /**
  * 50x Batch Pre-Triage via `widgets.pinterest.com/v3/pidgets/pins/info/` (STRICT ZERO-COOKIE,
- * parallelized with Semaphore(6)). Extracts `repin_count`, explicit `saves`, `pinner.{follower_count, pin_count}`,
+ * parallelized with Semaphore(2)). Extracts `repin_count`, explicit `saves`, `pinner.{follower_count, pin_count}`,
  * `outlier_ratio`, and board context at zero extra requests.
  */
 export async function pretriageCandidatesWithPidgets(
   pinIds,
   router,
-  { concurrency = 6, onBatchProgress = null, signal = null } = {}
+  { concurrency = 2, onBatchProgress = null, signal = null } = {}
 ) {
   const uniqueIds = Array.from(new Set((pinIds || []).map((id) => String(id || '').trim()).filter(isValidPinId)));
   const enrichmentMap = new Map();
@@ -45,13 +50,24 @@ export async function pretriageCandidatesWithPidgets(
 
   const activePidgetsBreaker = router?.pidgetsBreaker || globalPidgetsCircuitBreaker;
   const slices = chunkArray(uniqueIds, 50);
-  const sem = new Semaphore(Math.max(1, Math.min(8, Number(concurrency) || 6)));
+  const sem = new Semaphore(Math.max(1, Math.min(8, Number(concurrency) || 2)));
   let completedBatches = 0;
   let rateLimited = false;
   let breakerOpened = false;
   let failedBatches = 0;
   let lastStatus = null;
   let lastRetryAfter = null;
+
+  const recordRetryAfterSec = (candidate) => {
+    const sec = parseRetryAfterSeconds(candidate, null);
+    if (sec !== null && (lastRetryAfter === null || sec > lastRetryAfter)) {
+      lastRetryAfter = sec;
+    }
+  };
+  const getBreakerRemainingSec = () => {
+    const remMs = Number(activePidgetsBreaker?.getRemainingCooldownMs?.() ?? 0);
+    return remMs > 0 ? Math.max(1, Math.ceil(remMs / 1000)) : null;
+  };
 
   await Promise.all(
     slices.map((slice) => sem.run(async () => {
@@ -63,6 +79,8 @@ export async function pretriageCandidatesWithPidgets(
       ) {
         breakerOpened = true;
         rateLimited = true;
+        lastStatus = 429;
+        recordRetryAfterSec(getBreakerRemainingSec());
         return;
       }
 
@@ -77,26 +95,33 @@ export async function pretriageCandidatesWithPidgets(
           rateLimited = true;
           failedBatches++;
           lastStatus = 429;
+          recordRetryAfterSec(
+            parseRetryAfterSeconds(err?.retryAfterSeconds ?? err?.remainingSeconds ?? err?.retryAfter ?? err?.retry_after, null)
+              ?? getBreakerRemainingSec()
+          );
           return;
         }
         throw err;
       }
 
       completedBatches++;
-      if (!res?.ok || !res?.data) {
+      const isRlHdr = isPinterestRateLimitedHeader(res);
+      if (!res?.ok || !res?.data || isRlHdr) {
         failedBatches++;
-        const status = Number(res?.status || 0);
-        const retryAfter = res?.retryAfter ?? res?.headers?.get?.('retry-after') ?? null;
+        const rawStatus = Number(res?.status || 0);
+        const isRateLimitedRes = rawStatus === 429 || res?.rateLimited === true || isRlHdr;
+        const status = isRateLimitedRes ? 429 : rawStatus;
+        const rawRetryAfter = res?.retryAfter ?? extractRetryAfterHeader(res);
         if (status > 0) lastStatus = status;
-        if (retryAfter !== null && retryAfter !== undefined) lastRetryAfter = retryAfter;
         if (status === 429 || status === 403 || status >= 500) {
-          if (!res?.breakerRecorded) activePidgetsBreaker?.recordFailure?.(status, null, retryAfter);
+          if (!res?.breakerRecorded) activePidgetsBreaker?.recordFailure?.(status, null, rawRetryAfter);
           if (status === 429) rateLimited = true;
           if (activePidgetsBreaker?.state === 'OPEN') {
             breakerOpened = true;
             rateLimited = true;
           }
         }
+        recordRetryAfterSec(parseRetryAfterSeconds(rawRetryAfter, null) ?? (rateLimited ? getBreakerRemainingSec() : null));
         if (typeof onBatchProgress === 'function' && (completedBatches % 5 === 0 || completedBatches === slices.length)) {
           await onBatchProgress({ completedBatches, totalBatches: slices.length, enrichedCount: enrichmentMap.size });
         }

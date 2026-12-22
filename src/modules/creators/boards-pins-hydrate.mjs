@@ -60,7 +60,7 @@ async function hydrateDiscoveredBoardPins(
   if (idsToHydrate.length === 0) return pins;
 
   const hydratedMap = new Map();
-  const pidgetsSem = new Semaphore(5);
+  const pidgetsSem = new Semaphore(2);
   await Promise.all(
     chunkArray(idsToHydrate, PIDGETS_HYDRATE_BATCH_SIZE).map((batchIds) => pidgetsSem.run(async () => {
       if (signal?.aborted) return;
@@ -258,6 +258,7 @@ export async function syncBoardPidgetsAndSectionsStage(
   let allQualifiedCount = 0;
   let rateLimited = false;
   let rateLimitedHost = null;
+  let rateLimitedRetryAfter = null;
   let stoppedReason = null;
   let truncatedByBudget = false;
   let rssDegraded = Boolean(rssState?.disabled);
@@ -296,13 +297,15 @@ export async function syncBoardPidgetsAndSectionsStage(
 
   if (pidgetsRateLimited) {
     const safePidErr = redactSecrets(pidgetsRes?.error || `HTTP ${pidgetsRes?.status || 429} in board Pidgets`);
-    await tripBreakerSafe(env, `HTTP ${pidgetsRes?.status || 429} in board Pidgets (@${cleanUsername}): ${safePidErr}`, 900, 'pidgets', 'syncBoardPidgetsAndSectionsStage');
+    const pidRetryAfter = Math.max(1, Number(pidgetsRes?.retryAfter ?? pidgetsRes?.retry_after) || 600);
+    await tripBreakerSafe(env, `HTTP ${pidgetsRes?.status || 429} in board Pidgets (@${cleanUsername}): ${safePidErr}`, pidRetryAfter, 'pidgets', 'syncBoardPidgetsAndSectionsStage');
     return {
       earlyReturn: {
         ok: false, board_id: resolvedBoardId, board_name: boardName,
         pages_crawled: 0, total_fetched: totalFetched, crawled: totalFetched,
         qualified: allQualifiedCount, inserted: allQualifiedCount,
         error: safePidErr, status: pidgetsRes?.status || 429, rate_limited: true,
+        retry_after: pidRetryAfter,
         rate_limited_host: 'pidgets', stopped_reason: 'rate_limited', truncated_by_budget: true, board_stats: null
       }
     };
@@ -364,9 +367,11 @@ export async function syncBoardPidgetsAndSectionsStage(
             rateLimitedHost = 'pidgets';
             stoppedReason = 'rate_limited';
             truncatedByBudget = true;
+            const spRetryAfter = Math.max(1, Number(spRes?.retryAfter ?? spRes?.retry_after) || 600);
+            if (rateLimitedRetryAfter === null || spRetryAfter > rateLimitedRetryAfter) rateLimitedRetryAfter = spRetryAfter;
             if (!alreadyRateLimited) {
               const safeSpErr = redactSecrets(spRes?.error || `HTTP ${spRes?.status || 429} in Section Pidgets`);
-              await tripBreakerSafe(env, `HTTP ${spRes?.status || 429} in Section Pidgets (@${cleanUsername}): ${safeSpErr}`, 900, 'pidgets', 'syncBoardPidgetsAndSectionsStage');
+              await tripBreakerSafe(env, `HTTP ${spRes?.status || 429} in Section Pidgets (@${cleanUsername}): ${safeSpErr}`, spRetryAfter, 'pidgets', 'syncBoardPidgetsAndSectionsStage');
             }
             return;
           }
@@ -393,7 +398,7 @@ export async function syncBoardPidgetsAndSectionsStage(
 
   return {
     earlyReturn: null, totalFetched, allQualifiedCount, rateLimited, rateLimitedHost,
-    stoppedReason, truncatedByBudget, rssDegraded, pubDatesMap,
+    retryAfter: rateLimitedRetryAfter, stoppedReason, truncatedByBudget, rssDegraded, pubDatesMap,
     pidgetsForbiddenSkipped, sectionsSkippedForbidden
   };
 }

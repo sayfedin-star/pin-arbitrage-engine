@@ -17,8 +17,8 @@ import {
 import {
   COOKIE_ZONES, ENDPOINT_BOUNDARY_RULES, CANONICAL_FINGERPRINT,
   formatPinterestAuthCookie, getStandardPinterestHeaders, getPinterestXhrHeaders,
-  buildBaseXhrHeaders, extractRetryAfterHeader, stripAllCookiesFromHeaders,
-  resolveUrlCookieZone, randomJitterMs, sleep,
+  buildBaseXhrHeaders, extractRetryAfterHeader, isPinterestRateLimitedHeader,
+  stripAllCookiesFromHeaders, resolveUrlCookieZone, randomJitterMs, sleep,
   parseRetryAfterSeconds, resolveEffectiveZoneForUrl, normalizeHeadersToPlainObject,
   mergeHeadersCaseInsensitive, enforceCookieZoneHeaders
 } from './client-transport.mjs';
@@ -60,6 +60,7 @@ function resolveDispatcherAndFetch(url, { dispatcher = undefined, fetchImpl = un
 async function applyAuthHooksAfterResponse(response, { url, authHooks, authState }) {
   const status = Number(response?.status || 0);
   const retryAfter = extractRetryAfterHeader(response);
+  const isRateLimitedHdr = isPinterestRateLimitedHeader(response);
   if (status === 401) {
     if (authState) { authState.degraded = true; authState.degradedReason = 'HTTP_401'; authState.consecutive412Count = 0; }
     await authHooks?.onAuthExpired?.({ status: 401, reason: 'HTTP 401 session expired', url });
@@ -77,10 +78,11 @@ async function applyAuthHooksAfterResponse(response, { url, authHooks, authState
         await authHooks?.onAuthExpired?.({ status: 412, reason: 'HTTP 412 login required (3 consecutive)', url });
       }
     }
-  } else if ((status === 429 || status === 403) && !isBreakerExemptResponse(url, status, 'AUTH_COOKIE')) {
+  } else if ((status === 429 || isRateLimitedHdr || status === 403) && (!isBreakerExemptResponse(url, status, 'AUTH_COOKIE') || isRateLimitedHdr)) {
+    const effectiveStatus = isRateLimitedHdr ? 429 : status;
     const retryAfterSec = parseRetryAfterSeconds(retryAfter, 90);
     if (typeof authHooks?.onAuthCooldown === 'function') {
-      await authHooks.onAuthCooldown({ status, retryAfterSec, retryAfter, url });
+      await authHooks.onAuthCooldown({ status: effectiveStatus, retryAfterSec, retryAfter, url });
     } else if (authState) {
       authState.cooldownUntilMs = Math.max(authState.cooldownUntilMs || 0, Date.now() + (retryAfterSec * 1000));
     }
@@ -146,6 +148,15 @@ function isDispatcherMismatchError(err) {
   );
 }
 
+function buildBreakerOpenError(breaker) {
+  const remMs = Number(breaker?.getRemainingCooldownMs?.() ?? 0);
+  const retryAfterSeconds = remMs > 0 ? Math.max(1, Math.ceil(remMs / 1000)) : null;
+  return new CircuitBreakerOpenError(undefined, {
+    host: breaker?.host ?? null,
+    ...(retryAfterSeconds !== null ? { retryAfterSeconds } : {})
+  });
+}
+
 export async function pinterestFetch(url, options = {}) {
   const {
     timeoutMs: rawTimeoutMs = 15000, signal: callerSignal, circuitBreaker = undefined,
@@ -163,13 +174,20 @@ export async function pinterestFetch(url, options = {}) {
   const hasAuthCookieHeader = Boolean(effectiveZone === 'AUTH_COOKIE' && Object.keys(outgoingHeaders).some((k) => k.toLowerCase() === 'cookie' && String(outgoingHeaders[k] || '').trim().length > 0));
   const resolvedBreaker = circuitBreaker === undefined ? resolvePinterestCircuitBreaker(url, { isAuth: hasAuthCookieHeader }) : circuitBreaker;
   const activeBreaker = (!skipCircuitBreaker && resolvedBreaker) ? resolvedBreaker : null;
-  if (activeBreaker?.isOpen?.()) throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
+  if (activeBreaker?.isOpen?.()) throw buildBreakerOpenError(activeBreaker);
   const aimdLane = aimdController?.resolveAimdLane ? aimdController.resolveAimdLane(url, hasAuthCookieHeader) : url;
 
   const execNetwork = async () => {
     if (callerSignal?.aborted) throw callerSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
-    if (aimdLane === 'www_auth' && aimdController?.paceAuthRequest) await aimdController.paceAuthRequest(aimdLane, { signal: callerSignal });
-    if (activeBreaker && !activeBreaker.canExecute()) throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
+    if (activeBreaker?.isOpen?.()) throw buildBreakerOpenError(activeBreaker);
+    if (aimdController?.paceHostRequest) {
+      await aimdController.paceHostRequest(aimdLane, { signal: callerSignal });
+    } else if (aimdLane === 'www_auth' && aimdController?.paceAuthRequest) {
+      await aimdController.paceAuthRequest(aimdLane, { signal: callerSignal });
+    }
+    if (callerSignal?.aborted) throw callerSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
+    if (activeBreaker?.isOpen?.()) throw buildBreakerOpenError(activeBreaker);
+    if (activeBreaker && !activeBreaker.canExecute()) throw buildBreakerOpenError(activeBreaker);
 
     let probeSettled = false;
     const { signal, cleanup } = buildTimeoutControl(effectiveTimeoutMs, callerSignal);
@@ -183,10 +201,12 @@ export async function pinterestFetch(url, options = {}) {
         probeSettled = true;
         const elapsedMs = Math.max(0, Date.now() - startedAt);
         const status = Number(response?.status || 0);
-        if (isBreakerExemptResponse(url, status, effectiveZone)) { activeBreaker?.releaseProbe?.(); return; }
-        if (status === 429 || status === 403 || status >= 500) {
-          activeBreaker?.recordFailure?.(status, null, extractRetryAfterHeader(response));
-          aimdController?.recordFailure?.(aimdLane, status);
+        const isRateLimitedHdr = isPinterestRateLimitedHeader(response);
+        if (isBreakerExemptResponse(url, status, effectiveZone) && !isRateLimitedHdr) { activeBreaker?.releaseProbe?.(); return; }
+        if (status === 429 || isRateLimitedHdr || status === 403 || status >= 500) {
+          const effectiveStatus = (status === 429 || isRateLimitedHdr) ? 429 : status;
+          activeBreaker?.recordFailure?.(effectiveStatus, null, extractRetryAfterHeader(response));
+          aimdController?.recordFailure?.(aimdLane, effectiveStatus);
         } else if ((status >= 200 && status < 300) || status === 404) {
           activeBreaker?.recordSuccess?.();
           if (status < 300) aimdController?.recordSuccess?.(aimdLane, elapsedMs, status);
@@ -288,9 +308,16 @@ export async function pinterestRequestJson(url, options = {}) {
       : netOpts;
     const res = await pinterestFetch(url, { ...guestNetOpts, zone: 'ZERO_COOKIE', cookie: '', headers: stripAllCookiesFromHeaders(baseHeaders) });
     const retryAfter = extractRetryAfterHeader(res);
-    if (!res.ok) {
+    const isRateLimitedHdr = isPinterestRateLimitedHeader(res);
+    if (!res.ok || isRateLimitedHdr) {
       await drain(res);
-      return fail(res.status, COOKIE_ZONES.ZERO_COOKIE, false, { ...extra, retryAfter, ...(res.status === 412 || res.status === 401 ? { authRequiredFallback: true, authRequired: true } : {}) });
+      const effectiveStatus = isRateLimitedHdr ? 429 : res.status;
+      return fail(effectiveStatus, COOKIE_ZONES.ZERO_COOKIE, false, {
+        ...extra,
+        retryAfter,
+        ...(isRateLimitedHdr ? { rateLimited: true } : {}),
+        ...(effectiveStatus === 412 || effectiveStatus === 401 ? { authRequiredFallback: true, authRequired: true } : {})
+      });
     }
     return await okResp(res, COOKIE_ZONES.ZERO_COOKIE, false, extra);
   };
@@ -325,6 +352,7 @@ export async function pinterestRequestJson(url, options = {}) {
     throw err;
   }
   const retryAfter = extractRetryAfterHeader(res);
+  const isAuthRateLimitedHdr = isPinterestRateLimitedHeader(res);
   if (res.status === 401 || res.status === 412) {
     await drain(res);
     if (effectiveAllowGuestRetry) {
@@ -334,6 +362,9 @@ export async function pinterestRequestJson(url, options = {}) {
     const degradedNow = Boolean(authState?.degraded || authHooks?.getState?.()?.degraded);
     return fail(res.status, COOKIE_ZONES.AUTH_SESSION, true, { authRequiredFallback: true, authRequired: true, breakerRecorded: false, retryAfter, error: redactSecrets(`Session cookie rejected with HTTP ${res.status}${degradedNow ? '; degraded to guest surfaces.' : ' (transient).'}`) });
   }
-  if (!res.ok) { await drain(res); return fail(res.status, COOKIE_ZONES.AUTH_SESSION, true, { retryAfter }); }
+  if (!res.ok || isAuthRateLimitedHdr) {
+    await drain(res);
+    return fail(isAuthRateLimitedHdr ? 429 : res.status, COOKIE_ZONES.AUTH_SESSION, true, { retryAfter, ...(isAuthRateLimitedHdr ? { rateLimited: true } : {}) });
+  }
   return await okResp(res, COOKIE_ZONES.AUTH_SESSION, true);
 }

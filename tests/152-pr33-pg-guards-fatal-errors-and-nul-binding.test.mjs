@@ -52,8 +52,6 @@ import {
   jsonbParam as utilsJsonbParam
 } from '../src/utils.mjs';
 import {
-  encodeHarvestManifestBounded,
-  decodeHarvestManifest,
   saveHarvestManifestSnapshot,
   loadHarvestManifestSnapshot
 } from '../scripts/lib/taxonomy-manifest-planner.mjs';
@@ -406,15 +404,6 @@ describe('PR #33 P2-29 & P2-31: utils.mjs toIsoOrNull & taxonomy-manifest-planne
     assert.equal(closure.ok, true, `Expected 0 third-party imports: ${JSON.stringify(closure)}`);
     assert.equal(closure.bareThirdPartySpecifiers.length, 0);
 
-    const enc = encodeHarvestManifestBounded([
-      { slug: 'boho\u0000-decor\uD800', term: 'Boho \u0000 Decor \uDC00' },
-      { slug: 'boho-decor', term: 'Duplicate After Clean' }
-    ], { maxBytes: 4096 });
-    assert.equal(enc.dbFallback, false);
-    assert.deepEqual(decodeHarvestManifest(enc.manifestGzB64), [
-      { slug: 'boho-decor', term: 'Boho  Decor' }
-    ]);
-
     let storedPayload = null;
     const mockSql = createMockSql((q, vals) => {
       if (q.includes('INSERT INTO trends_cache')) {
@@ -450,7 +439,11 @@ describe('PR #33 P2-29 & P2-31: utils.mjs toIsoOrNull & taxonomy-manifest-planne
     assert.equal(mockSql.calls[0].paramOids[3], 3802, 'Payload must bind via OID 3802 jsonbParam');
     assert.equal(OID_3802_SYM !== undefined, true);
 
-    const loaded = await loadHarvestManifestSnapshot(mockSql, { key: saved.key, country: 'US' });
+    const loaded = await loadHarvestManifestSnapshot(mockSql, { key: saved.key, country: 'US', required: true });
     assert.deepEqual(loaded, [{ slug: 'pr33-slug-', term: 'PR33  Term' }]);
+    await assert.rejects(
+      () => loadHarvestManifestSnapshot(mockSql, { key: '', country: 'US', required: true }),
+      /MANIFEST_KEY is required/i
+    );
   });
 });

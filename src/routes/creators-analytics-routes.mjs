@@ -328,11 +328,23 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       return jsonResponse({ success: true, workspace_id: numericWid, ...result }, 200, 0);
     } catch (err) {
       if (isTransientPgConnectionError(err)) throw err;
+      const errStatus = Number(err?.status || err?.statusCode || 0);
+      const isRateLimited = errStatus === 429 || err?.code === 'PINTEREST_RATE_LIMITED' || err?.code === 'CIRCUIT_BREAKER_OPEN';
+      if (isRateLimited) {
+        const retryAfter = Math.max(1, Number(err?.retryAfterSeconds ?? err?.remainingSeconds ?? err?.retryAfter ?? err?.retry_after) || 60);
+        return jsonResponse({
+          success: false,
+          ...(err?.code ? { code: err.code } : {}),
+          error: redactSecrets(err?.message || String(err)),
+          retry_after: retryAfter,
+          ...(err?.host ? { host: err.host } : {})
+        }, 429, 0, { 'Retry-After': String(retryAfter), 'X-Circuit-Breaker': 'OPEN' });
+      }
       return jsonResponse({
         success: false,
         ...(err?.code ? { code: err.code } : {}),
         error: redactSecrets(err?.message || String(err))
-      }, err.status || err.statusCode || 500);
+      }, errStatus || 500);
     }
   });
 

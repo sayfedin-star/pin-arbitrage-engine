@@ -160,18 +160,19 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     return;
   }
 
-  const { enrichedList, unifiedDbSynced, cachedCount, fetchedCount, deadCount, skippedSameDayCount, softWallClockHit, remainingCount } = await inspectAndFlushVelocitySlice({
+  const { enrichedList, unifiedDbSynced, cachedCount, fetchedCount, deadCount, skippedSameDayCount, transientDeferredCount = 0, softWallClockHit, remainingCount } = await inspectAndFlushVelocitySlice({
     sql, pins: allPins, context: kwRow,
     sliceLabel: `Keyword Slice ${workerIndex + 1}/${workerTotal}`,
     workspaceId: workspaceIdInput, logPrefix: '[Mode B]', defaultKeywordId: kwRow.id, signal, softWallClockMs,
     manifestKey, workerIndex
   });
-  console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins (same-day skipped: ${skippedSameDayCount}) | Flushed ${unifiedDbSynced} chunk(s) to Unified PostgreSQL${softWallClockHit ? ` [soft-wall-clock: ${remainingCount} deferred]` : ''}.`);
+  console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins (same-day skipped: ${skippedSameDayCount}) | Flushed ${unifiedDbSynced} chunk(s) to Unified PostgreSQL${softWallClockHit ? ` [soft-wall-clock: ${remainingCount} deferred]` : ''}${transientDeferredCount > 0 ? ` [pidgets-deferred: ${transientDeferredCount}]` : ''}.`);
 
   if (stepSummaryPath) {
     let md = `### 🧩 Runner Slice ${workerIndex + 1}/${workerTotal} Summary\n\n`;
     md += `- **Keyword**: \`Keyword #${kwRow.id}\`\n`;
     if (softWallClockHit) md += `- **Phase 1B Soft Wall-Clock**: ⏱️ Cleanly exited at 80m budget (**${remainingCount}** pins deferred)\n`;
+    if (transientDeferredCount > 0) md += `- **Phase 1B Transient Deferrals**: ⚠️ **${transientDeferredCount}** Pidgets pin(s) deferred to bounded resume\n`;
     md += `- **Assigned Slice Pins**: **${allPins.length}** | **Cached**: **${cachedCount}** (Same-Day UTC Skip: **${skippedSameDayCount}**) | **Live**: **${fetchedCount}** | **Dead/404**: **${deadCount}** | **Synced**: **${unifiedDbSynced > 0 || skippedSameDayCount > 0 ? 'Yes' : 'No'}**\n\n`;
     appendStepSummary(md, stepSummaryPath);
   }

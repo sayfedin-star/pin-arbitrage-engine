@@ -25,7 +25,6 @@ import {
 import { harvestTaxonomyForScope } from '../scripts/lib/taxonomy-harvester-core.mjs';
 import {
   computeDynamicShardPlan,
-  encodeHarvestManifestBounded,
   buildHarvestManifestSnapshotKey,
   saveHarvestManifestSnapshot,
   loadHarvestManifestSnapshot
@@ -345,18 +344,22 @@ describe('51C. Zero-Cookie Purity, Anti-Poisoning, Rate-Limit Early Stop & Domai
     assert.equal(rlWrites.length, 0, '429 rate limits must write 0 rows to trends_cache');
   });
 
-  it('bounds Stage-0 manifest output below 220 KB with DB fallback and scales TRIGGER_SOURCE=fanout dynamically up to 20 shards', () => {
-    const small = encodeHarvestManifestBounded([{ slug: 'pasta-bake', term: 'Pasta Bake' }], { maxBytes: 4096 });
-    assert.equal(small.dbFallback, false);
-    assert.ok(small.manifestGzB64.length > 0 && small.bytes < 4096);
-
-    const overflow = encodeHarvestManifestBounded(
-      Array.from({ length: 60 }, (_, i) => ({ slug: `term-slug-${i}-${'x'.repeat(24)}`, term: `Term ${i}` })),
-      { maxBytes: 64 }
-    );
-    assert.equal(overflow.dbFallback, true);
-    assert.equal(overflow.manifestGzB64, '');
-    assert.ok(overflow.bytes >= 64);
+  it('persists unified DB MANIFEST_KEY snapshots (fail-closed when missing) and scales TRIGGER_SOURCE=fanout dynamically', async () => {
+    let stored = null;
+    const snapSql = createMockSql((q, vals) => {
+      if (/INSERT INTO trends_cache/i.test(q)) {
+        const raw = vals[3]?.value ?? vals[3];
+        stored = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        return [];
+      }
+      if (/FROM trends_cache/i.test(q)) return stored ? [{ payload: stored }] : [];
+      return [];
+    });
+    const key = buildHarvestManifestSnapshotKey({ mode: 'scheduled_due', country: 'US' });
+    const saved = await saveHarvestManifestSnapshot(snapSql, { key, items: [{ slug: 'pasta-bake', term: 'Pasta Bake' }], country: 'US' });
+    assert.deepEqual([saved.saved, saved.count], [true, 1]);
+    assert.deepEqual(await loadHarvestManifestSnapshot(snapSql, { key, country: 'US', required: true }), [{ slug: 'pasta-bake', term: 'Pasta Bake' }]);
+    await assert.rejects(() => loadHarvestManifestSnapshot(createMockSql(() => []), { key, country: 'US', required: true }), /missing, expired, or empty/i);
 
     assert.equal(computeDynamicShardPlan(150, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 3);
     assert.equal(computeDynamicShardPlan(1000, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 6);

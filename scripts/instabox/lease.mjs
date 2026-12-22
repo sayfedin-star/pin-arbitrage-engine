@@ -71,6 +71,9 @@ async function acquireActivityLease(opts = {}) {
   }
 
   const active = Boolean(res.ok && res.status === 200);
+  const retryAfterSeconds = !active && res.status === 429
+    ? parseRetryAfterSeconds(res.retryAfterHeader, res.data, nowFn())
+    : null;
   return {
     ok: active,
     active,
@@ -79,6 +82,7 @@ async function acquireActivityLease(opts = {}) {
     leaseId: active ? leaseId : null,
     ttlSeconds,
     httpStatus: res.status,
+    ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
     error: active ? null : extractLeaseHttpError(res, [apiKey, opts.apiSecretKey ?? env.API_SECRET_KEY])
   };
 }
@@ -122,6 +126,7 @@ export async function acquireLeaseBestEffort(opts = {}) {
     leaseId: active ? res.leaseId : null,
     ttlSeconds: res.ttlSeconds,
     httpStatus: res.httpStatus,
+    ...(res.retryAfterSeconds ? { retryAfterSeconds: res.retryAfterSeconds } : {}),
     leaseAcquired: active,
     leaseError
   };

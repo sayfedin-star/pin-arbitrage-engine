@@ -1,15 +1,13 @@
 /**
  * scripts/lib/taxonomy-manifest-planner.mjs
  *
- * Provider-neutral Stage-0 taxonomy harvest manifest codec, deterministic `trends_cache`
- * snapshot manifest store (eliminating racy `dbFallback` live re-queries), dynamic 1..20
- * shard planner, and modulo shard slicer.
- * Imports ONLY built-in Node core modules + `./fleet-matrix.mjs` + `./fleet-lane-budget.mjs` (0 third-party deps).
+ * Provider-neutral Stage-0 taxonomy harvest manifest store (`trends_cache` `harvest_manifest`
+ * snapshot SSOT — zero `MANIFEST_GZ_B64` env vars, zero Linux `E2BIG` risk, zero racy live
+ * re-queries), atomic shard interruption telemetry, dynamic 1..20 shard planner, and modulo slicer.
+ * Imports ONLY built-in Node core modules + `./fleet-lane-budget.mjs` + L0/L1 pure helpers (0 third-party deps).
  */
 
 import crypto from 'node:crypto';
-import zlib from 'node:zlib';
-import { COMPACT_MATRIX_BYTE_THRESHOLD } from './fleet-matrix.mjs';
 import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
 import { clampPgVarchar, stripPgNulAndLoneSurrogates } from '../../src/domain/pg-payload-guards.mjs';
 import { jsonbParam } from '../../src/utils.mjs';
@@ -53,37 +51,7 @@ function pairsToManifestItems(pairs = []) {
 }
 
 /**
- * Encodes due taxonomy terms as a deduplicated gzip+base64 compact manifest string.
- */
-function encodeHarvestManifest(dueTerms = []) {
-  const pairs = normalizeManifestPairs(dueTerms);
-  if (pairs.length === 0) return '';
-  return zlib.gzipSync(Buffer.from(JSON.stringify(pairs), 'utf8'), { level: 9 }).toString('base64');
-}
-
-/**
- * Encodes a taxonomy manifest bounded below the GitHub Actions `$GITHUB_OUTPUT` byte ceiling.
- */
-export function encodeHarvestManifestBounded(dueTerms = [], { maxBytes = COMPACT_MATRIX_BYTE_THRESHOLD } = {}) {
-  const manifestGzB64 = encodeHarvestManifest(dueTerms);
-  const bytes = Buffer.byteLength(manifestGzB64, 'utf8');
-  return bytes >= maxBytes
-    ? { manifestGzB64: '', bytes, dbFallback: true }
-    : { manifestGzB64, bytes, dbFallback: false };
-}
-
-/**
- * Decodes a gzip+base64 taxonomy manifest back into normalized `{ slug, term }` records.
- */
-export function decodeHarvestManifest(b64 = '') {
-  const clean = String(b64 || '').trim();
-  if (!clean) return [];
-  const parsed = JSON.parse(zlib.gunzipSync(Buffer.from(clean, 'base64')).toString('utf8'));
-  return pairsToManifestItems(parsed);
-}
-
-/**
- * Builds a unique deterministic `trends_cache.filter_key` for an oversized Stage-0 manifest snapshot.
+ * Builds a unique deterministic `trends_cache.filter_key` for a Stage-0 manifest snapshot.
  */
 export function buildHarvestManifestSnapshotKey({
   mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, clusterId = null, country = 'US'
@@ -133,13 +101,62 @@ export async function saveHarvestManifestSnapshot(sql, {
   }
 }
 
+const MAX_SHARD_SIGNAL_DELTA = 100_000_000;
+
+/**
+ * Atomically records Stage-1 shard interruption telemetry (`soft_wall_clock_hit`, `rate_limited`,
+ * `aborted`, `transient_errors`, `remaining_unprocessed`) on the `harvest_manifest` snapshot row
+ * without clobbering concurrent sibling shards (explicit PG16 casts prevent `42P18` / `22P02` / `22003`).
+ */
+export async function recordHarvestManifestShardSignal(sql, {
+  key = '', country = 'US', softWallClockHit = false, rateLimited = false, aborted = false,
+  transientErrors = 0, remainingUnprocessed = 0, nowMs = Date.now()
+} = {}) {
+  const cleanKey = clampPgVarchar(key, 255, { trim: true });
+  if (typeof sql !== 'function' || !cleanKey) return false;
+  const cc = normalizeCountry(country);
+  const safeTransient = Math.min(MAX_SHARD_SIGNAL_DELTA, Math.max(0, Math.trunc(Number(transientErrors) || 0)));
+  const safeRemaining = Math.min(MAX_SHARD_SIGNAL_DELTA, Math.max(0, Math.trunc(Number(remainingUnprocessed) || 0)));
+  const safeNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const nowIso = new Date(safeNowMs).toISOString();
+  try {
+    await sql`
+      UPDATE trends_cache
+      SET payload = (CASE WHEN jsonb_typeof(payload) = 'object' THEN payload ELSE '{}'::jsonb END)
+        || jsonb_build_object(
+          'soft_wall_clock_hit', (CASE WHEN jsonb_typeof(payload->'soft_wall_clock_hit') = 'boolean' THEN (payload->>'soft_wall_clock_hit')::boolean ELSE FALSE END) OR ${Boolean(softWallClockHit)}::boolean,
+          'rate_limited', (CASE WHEN jsonb_typeof(payload->'rate_limited') = 'boolean' THEN (payload->>'rate_limited')::boolean ELSE FALSE END) OR ${Boolean(rateLimited)}::boolean,
+          'aborted', (CASE WHEN jsonb_typeof(payload->'aborted') = 'boolean' THEN (payload->>'aborted')::boolean ELSE FALSE END) OR ${Boolean(aborted)}::boolean,
+          'transient_errors', LEAST(999999999::bigint, (CASE WHEN (payload->>'transient_errors') ~ '^[0-9]{1,9}$' THEN (payload->>'transient_errors')::bigint ELSE 0::bigint END) + ${safeTransient}::bigint)::int,
+          'remaining_unprocessed', LEAST(999999999::bigint, (CASE WHEN (payload->>'remaining_unprocessed') ~ '^[0-9]{1,9}$' THEN (payload->>'remaining_unprocessed')::bigint ELSE 0::bigint END) + ${safeRemaining}::bigint)::int,
+          'last_signal_at', ${nowIso}::text
+        ),
+        updated_at = NOW()
+      WHERE cache_kind = ${MANIFEST_CACHE_KIND} AND country = ${cc} AND filter_key = ${cleanKey} AND expires_at > NOW();
+    `;
+    return true;
+  } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
+    throw err;
+  }
+}
+
 /**
  * Loads a Stage-0 manifest snapshot from `public.trends_cache` (`cache_kind = 'harvest_manifest'`).
+ * When `required: true`, fails closed with an Error if the key is missing, expired, or resolves to 0 items.
  */
-export async function loadHarvestManifestSnapshot(sql, { key = '', country = 'US' } = {}) {
+export async function loadHarvestManifestSnapshot(sql, { key = '', country = 'US', required = false, includeMeta = false } = {}) {
   const cleanKey = clampPgVarchar(key, 255, { trim: true });
-  if (typeof sql !== 'function' || !cleanKey) return [];
   const cc = normalizeCountry(country);
+  const emptySignals = { softWallClockHit: false, rateLimited: false, aborted: false, transientErrors: 0, remainingUnprocessed: 0 };
+  if (typeof sql !== 'function' || !cleanKey) {
+    if (required) {
+      throw new Error(!cleanKey
+        ? 'MANIFEST_KEY is required to load taxonomy harvest manifest snapshot.'
+        : 'SQL client is required to load taxonomy harvest manifest snapshot.');
+    }
+    return includeMeta ? { items: [], signals: emptySignals } : [];
+  }
   try {
     const rows = await sql`
       SELECT payload FROM trends_cache
@@ -147,8 +164,19 @@ export async function loadHarvestManifestSnapshot(sql, { key = '', country = 'US
       LIMIT 1;
     `;
     const payload = Array.isArray(rows) ? rows[0]?.payload : null;
-    if (!payload || typeof payload !== 'object') return [];
-    return pairsToManifestItems(payload.items);
+    const items = payload && typeof payload === 'object' ? pairsToManifestItems(payload.items) : [];
+    if (required && items.length === 0) {
+      throw new Error(`Taxonomy harvest manifest snapshot "${cleanKey}" (${cc}) is missing, expired, or empty in trends_cache.`);
+    }
+    if (!includeMeta) return items;
+    const signals = {
+      softWallClockHit: Boolean(payload?.soft_wall_clock_hit === true),
+      rateLimited: Boolean(payload?.rate_limited === true),
+      aborted: Boolean(payload?.aborted === true),
+      transientErrors: Math.max(0, Math.trunc(Number(payload?.transient_errors || 0))),
+      remainingUnprocessed: Math.max(0, Math.trunc(Number(payload?.remaining_unprocessed || 0)))
+    };
+    return { items, signals };
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     throw err;

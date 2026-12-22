@@ -8,13 +8,21 @@
 import { sleepAbortable } from '../../utils.mjs';
 
 const DEFAULT_HOST = 'www.pinterest.com';
+const WIDGETS_HOST = 'widgets.pinterest.com';
 const HEALTHY_WINDOW_SIZE = 20;
 const P95_LATENCY_CEILING_MS = 1500;
 const AUTH_WWW_JITTER_MIN_MS = 150;
 const AUTH_WWW_JITTER_MAX_MS = 350;
+const WIDGETS_PACING_NORMAL_MIN_MS = 650;
+const WIDGETS_PACING_NORMAL_MAX_MS = 720;
+const WIDGETS_PACING_DEGRADED_MIN_MS = 1050;
+const WIDGETS_PACING_DEGRADED_MAX_MS = 1200;
+const WIDGETS_LATENCY_WINDOW_SIZE = 8;
+const WIDGETS_P95_STEPDOWN_MS = 1000;
+const WIDGETS_P95_RECOVER_MS = 800;
 
 const DEFAULT_HOST_PROFILES = Object.freeze({
-  'widgets.pinterest.com': Object.freeze({ start: 4, min: 1, max: 8 }),
+  'widgets.pinterest.com': Object.freeze({ start: 2, min: 1, max: 2 }),
   'www.pinterest.com': Object.freeze({ start: 4, min: 1, max: 8 }),
   www_auth: Object.freeze({ start: 2, min: 1, max: 3 }),
   'trends.pinterest.com': Object.freeze({ start: 2, min: 1, max: 4 }),
@@ -64,8 +72,18 @@ function isTimeoutSignal(statusOrReason) {
 
 class AimdConcurrencyController {
   constructor(options = {}) {
+    const isDeterministicTest = process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
     this.healthyWindowSize = Math.max(1, Number(options.healthyWindowSize) || HEALTHY_WINDOW_SIZE);
     this.p95ThresholdMs = Math.max(1, Number(options.p95ThresholdMs) || P95_LATENCY_CEILING_MS);
+    this.widgetsLatencyWindowSize = Math.max(1, Number(options.widgetsLatencyWindowSize) || WIDGETS_LATENCY_WINDOW_SIZE);
+    this.widgetsP95StepDownMs = Math.max(1, Number(options.widgetsP95StepDownMs) || WIDGETS_P95_STEPDOWN_MS);
+    this.widgetsP95RecoverMs = Math.max(1, Number(options.widgetsP95RecoverMs) || WIDGETS_P95_RECOVER_MS);
+    this.enableHostPacing = options.enableHostPacing !== undefined
+      ? Boolean(options.enableHostPacing)
+      : !isDeterministicTest;
+    this._nowFn = typeof options.nowFn === 'function' ? options.nowFn : Date.now;
+    this._sleepFn = typeof options.sleepFn === 'function' ? options.sleepFn : null;
+    this._randomFn = typeof options.randomFn === 'function' ? options.randomFn : Math.random;
     this.profiles = { ...DEFAULT_HOST_PROFILES };
 
     if (options.profiles && typeof options.profiles === 'object') {
@@ -81,7 +99,7 @@ class AimdConcurrencyController {
     }
 
     this._states = new Map();
-    this._nextAuthSlotMs = 0;
+    this._nextSlotMs = new Map();
     for (const host of Object.keys(this.profiles)) {
       this._states.set(host, this._createHostState(host));
     }
@@ -99,6 +117,7 @@ class AimdConcurrencyController {
       queue: [],
       consecutiveHealthy: 0,
       latencies: [],
+      pacingDegraded: false,
       totalSuccess: 0,
       totalThrottles: 0,
       lastAdjustmentAt: null
@@ -171,11 +190,37 @@ class AimdConcurrencyController {
     state.consecutiveHealthy += 1;
     state.latencies.push(Number.isFinite(lat) && lat >= 0 ? lat : 0);
 
+    if (state.host === WIDGETS_HOST) {
+      if (state.latencies.length > this.widgetsLatencyWindowSize) {
+        state.latencies.shift();
+      }
+      if (state.latencies.length >= this.widgetsLatencyWindowSize) {
+        const p95 = computeP95(state.latencies);
+        if (p95 >= this.widgetsP95StepDownMs) {
+          if (state.limit > state.min || !state.pacingDegraded) {
+            state.limit = state.min;
+            state.pacingDegraded = true;
+            state.lastAdjustmentAt = Number(this._nowFn());
+          }
+          state.consecutiveHealthy = 0;
+          state.latencies = [];
+        } else if (p95 < this.widgetsP95RecoverMs && (state.limit < state.max || state.pacingDegraded)) {
+          state.limit = Math.min(state.max, state.limit + 1);
+          if (state.limit >= state.max) state.pacingDegraded = false;
+          state.lastAdjustmentAt = Number(this._nowFn());
+          state.consecutiveHealthy = 0;
+          state.latencies = [];
+          this._drain(state);
+        }
+      }
+      return state.limit;
+    }
+
     if (state.consecutiveHealthy >= this.healthyWindowSize) {
       const p95 = computeP95(state.latencies.slice(-this.healthyWindowSize));
       if (p95 < this.p95ThresholdMs && state.limit < state.max) {
         state.limit = Math.min(state.max, state.limit + 1);
-        state.lastAdjustmentAt = Date.now();
+        state.lastAdjustmentAt = Number(this._nowFn());
         this._drain(state);
       }
       state.consecutiveHealthy = 0;
@@ -206,10 +251,11 @@ class AimdConcurrencyController {
     if (!isThrottle) return state.limit;
 
     state.limit = Math.max(state.min, Math.floor(state.limit * 0.5));
+    if (state.host === WIDGETS_HOST) state.pacingDegraded = true;
     state.consecutiveHealthy = 0;
     state.latencies = [];
     state.totalThrottles += 1;
-    state.lastAdjustmentAt = Date.now();
+    state.lastAdjustmentAt = Number(this._nowFn());
     return state.limit;
   }
 
@@ -257,6 +303,8 @@ class AimdConcurrencyController {
         queued: state.queue.length,
         consecutiveHealthy: state.consecutiveHealthy,
         p95LatencyMs: computeP95(state.latencies),
+        pacingDegraded: Boolean(state.pacingDegraded),
+        nextSlotMs: this._nextSlotMs.get(host) || 0,
         totalSuccess: state.totalSuccess,
         totalThrottles: state.totalThrottles,
         lastAdjustmentAt: state.lastAdjustmentAt
@@ -270,42 +318,83 @@ class AimdConcurrencyController {
     return (isAuthCookie && host === DEFAULT_HOST) ? 'www_auth' : host;
   }
 
-  async paceAuthRequest(laneOrUrl, {
-    minMs = AUTH_WWW_JITTER_MIN_MS,
-    maxMs = AUTH_WWW_JITTER_MAX_MS,
+  getHostPacingRangeMs(urlOrHost) {
+    const host = this.resolveHost(urlOrHost);
+    if (host === 'www_auth') {
+      return { minMs: AUTH_WWW_JITTER_MIN_MS, maxMs: AUTH_WWW_JITTER_MAX_MS };
+    }
+    if (host === WIDGETS_HOST) {
+      const state = this._getState(host);
+      return (state.pacingDegraded || (state.max > state.min && state.limit <= state.min))
+        ? { minMs: WIDGETS_PACING_DEGRADED_MIN_MS, maxMs: WIDGETS_PACING_DEGRADED_MAX_MS }
+        : { minMs: WIDGETS_PACING_NORMAL_MIN_MS, maxMs: WIDGETS_PACING_NORMAL_MAX_MS };
+    }
+    return null;
+  }
+
+  async paceHostRequest(laneOrUrl, {
+    minMs = undefined,
+    maxMs = undefined,
     signal = null,
     sleepFn = null,
-    randomFn = Math.random
+    nowFn = null,
+    randomFn = null,
+    enableHostPacing = undefined
   } = {}) {
-    if (this.resolveHost(laneOrUrl) !== 'www_auth') return 0;
+    const host = this.resolveHost(laneOrUrl);
+    const range = this.getHostPacingRangeMs(host);
+    if (!range) return 0;
     if (signal?.aborted) {
       throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
     }
-    const low = Math.max(0, Math.min(minMs, maxMs));
-    const high = Math.max(low, Math.max(minMs, maxMs));
-    const jitterMs = low + Math.floor(Math.max(0, Math.min(0.999999, Number(randomFn()) || 0)) * (high - low + 1));
-    const now = Date.now();
-    const waitMs = Math.max(0, this._nextAuthSlotMs - now);
-    this._nextAuthSlotMs = Math.max(now, this._nextAuthSlotMs) + jitterMs;
+    const effMin = minMs !== undefined ? Number(minMs) : range.minMs;
+    const effMax = maxMs !== undefined ? Number(maxMs) : range.maxMs;
+    const low = Math.max(0, Math.min(effMin, effMax));
+    const high = Math.max(low, Math.max(effMin, effMax));
+    const effRandom = typeof randomFn === 'function' ? randomFn : this._randomFn;
+    const r = Number(effRandom());
+    const clampedR = Number.isFinite(r) ? Math.max(0, Math.min(0.999999, r)) : 0;
+    const intervalMs = low + Math.floor(clampedR * (high - low + 1));
+
+    const effNow = typeof nowFn === 'function' ? nowFn : this._nowFn;
+    const now = Number(effNow());
+    const prevSlot = this._nextSlotMs.get(host) || 0;
+    const waitMs = Math.max(0, prevSlot - now);
+    this._nextSlotMs.set(host, Math.max(now, prevSlot) + intervalMs);
+
     if (waitMs > 0) {
-      if (typeof sleepFn === 'function') {
-        await sleepFn(waitMs);
+      const effSleep = typeof sleepFn === 'function' ? sleepFn : this._sleepFn;
+      if (typeof effSleep === 'function') {
+        await effSleep(waitMs, signal);
       } else {
-        await sleepAbortable(waitMs, signal);
+        const allowWallClockSleep = host === 'www_auth'
+          ? true
+          : Boolean(enableHostPacing !== undefined ? enableHostPacing : this.enableHostPacing);
+        if (allowWallClockSleep) {
+          await sleepAbortable(waitMs, signal);
+        }
       }
     }
     return waitMs;
   }
 
+  async paceAuthRequest(laneOrUrl, opts = {}) {
+    if (this.resolveHost(laneOrUrl) !== 'www_auth') return 0;
+    return this.paceHostRequest('www_auth', opts);
+  }
+
   reset(urlOrHost = null) {
-    if (!urlOrHost || this.resolveHost(urlOrHost) === 'www_auth') {
-      this._nextAuthSlotMs = 0;
+    if (!urlOrHost) {
+      this._nextSlotMs.clear();
+    } else {
+      this._nextSlotMs.delete(this.resolveHost(urlOrHost));
     }
     const targets = urlOrHost ? [this._getState(urlOrHost)] : Array.from(this._states.values());
     for (const state of targets) {
       state.limit = state.start;
       state.consecutiveHealthy = 0;
       state.latencies = [];
+      state.pacingDegraded = false;
       state.totalSuccess = 0;
       state.totalThrottles = 0;
       state.lastAdjustmentAt = null;

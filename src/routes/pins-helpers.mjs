@@ -127,7 +127,10 @@ export async function resolveLivePinForSync(pinId, { mode = 'deep' } = {}) {
       const pidgetsMap = await fetchPinsBatchFromPidgets([pinId]);
       const pPin = pidgetsMap instanceof Map ? pidgetsMap.get(pinId) : null;
       if (Boolean(pPin?.rate_limited || pidgetsMap?.rateLimited || Number(pPin?.status) === 429)) {
-        return rateLimitOutcome(pPin?.retryAfter ?? pPin?.retry_after, 'Pinterest public preview rate limited (HTTP 429).');
+        return rateLimitOutcome(
+          pPin?.retryAfter ?? pPin?.retry_after ?? pidgetsMap?.retryAfter ?? pidgetsMap?.retry_after,
+          'Pinterest public preview rate limited (HTTP 429).'
+        );
       }
       if (!pPin || pPin.is_missing || pPin.is_transient_error) {
         return {
@@ -154,7 +157,7 @@ export async function resolveLivePinForSync(pinId, { mode = 'deep' } = {}) {
         ok: false,
         status: isRateLimited ? 429 : 502,
         rate_limited: isRateLimited,
-        ...(isRateLimited ? { retry_after: Math.max(1, Number(pidgetsErr?.remainingSeconds ?? pidgetsErr?.retryAfter ?? pidgetsErr?.retry_after) || 60) } : {}),
+        ...(isRateLimited ? { retry_after: Math.max(1, Number(pidgetsErr?.retryAfterSeconds ?? pidgetsErr?.remainingSeconds ?? pidgetsErr?.retryAfter ?? pidgetsErr?.retry_after) || 60) } : {}),
         error: String(pidgetsErr?.message || 'Repin sync failed.').replace(/\bPidgets\b/gi, 'public preview')
       };
     }
@@ -178,7 +181,7 @@ export async function resolveLivePinForSync(pinId, { mode = 'deep' } = {}) {
     } else {
       const resourceErr = resourceSettled.reason;
       if (Number(resourceErr?.status) === 429 || resourceErr?.code === 'CIRCUIT_BREAKER_OPEN') {
-        return rateLimitOutcome(resourceErr?.remainingSeconds ?? resourceErr?.retryAfter ?? resourceErr?.retry_after, resourceErr?.message || 'Pinterest rate limited (HTTP 429).');
+        return rateLimitOutcome(resourceErr?.retryAfterSeconds ?? resourceErr?.remainingSeconds ?? resourceErr?.retryAfter ?? resourceErr?.retry_after, resourceErr?.message || 'Pinterest rate limited (HTTP 429).');
       }
       console.warn(`[pins.sync] PinResource primary warning for pin ${pinId}:`, resourceErr?.message || resourceErr);
     }

@@ -310,12 +310,13 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   }
 
   let manifestKey = '';
-  const hasSnapshotIds = manifestPayload && (
+  const hasSnapshotIds = Boolean(manifestPayload && (
     manifestPayload.serpKeywordIds.length > 0 ||
     manifestPayload.velocityKeywordIds.length > 0 ||
     manifestPayload.expansionKeywordIds.length > 0
-  );
-  if (hasSnapshotIds && typeof sql === 'function') {
+  ));
+  const hasDispatchedTasks = phase1aMatrixTasks.length > 0 || matrixTasks.length > 0;
+  if (manifestPayload && (hasSnapshotIds || hasDispatchedTasks) && typeof sql === 'function') {
     manifestKey = buildDailyPulseManifestKey({
       mode,
       workspaceId: manifestPayload.workspaceId,

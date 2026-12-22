@@ -146,7 +146,7 @@ export async function pinsRoutesPlugin(app) {
       }, 200, 0);
     } catch (err) {
       if (err?.code === 'CIRCUIT_BREAKER_OPEN' || Number(err?.status) === 429) {
-        const retryAfter = Math.max(1, Number(err?.remainingSeconds ?? err?.retryAfter ?? err?.retry_after) || 60);
+        const retryAfter = Math.max(1, Number(err?.retryAfterSeconds ?? err?.remainingSeconds ?? err?.retryAfter ?? err?.retry_after) || 60);
         return sendRateLimitedResponse(reply, { remaining_seconds: retryAfter, host: cbHost }, {
           message: redactSecrets(err.message || `Pinterest rate-limit active. Retry after ${retryAfter}s.`),
           extra: { pin_id: pinId }

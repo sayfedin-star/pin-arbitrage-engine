@@ -16,7 +16,8 @@ import { syncCompetitorBoardsMetadata } from '../modules/creators/boards-metadat
 import {
   fetchCreatorLatestPinsPidgets,
   fetchBoardPinsPidgets,
-  fetchBoardSectionsResource
+  fetchBoardSectionsResource,
+  globalPidgetsCircuitBreaker
 } from '../core/pinterest/index.mjs';
 import { sanitizeHttpUrl, sanitizeWireMetadata } from '../domain/wire-sanitizer.mjs';
 import { admitQuickPeekCreator } from '../modules/creators/quick-peek-admission.mjs';
@@ -64,7 +65,15 @@ function normalizeBoardSort(raw) {
 function sendPidgetsFetchResult(res, { okPayload, failCode, failMessage }) {
   if (res.ok) return apiOk(okPayload, 200, 30);
   const failStatus = res?.status === 429 ? 429 : 502;
-  return apiError(failStatus === 429 ? 'PINTEREST_RATE_LIMITED' : failCode, res.error || failMessage, failStatus, okPayload);
+  const retryAfter = Number(res?.retryAfter ?? res?.retry_after);
+  const remMs = Number(globalPidgetsCircuitBreaker?.getRemainingCooldownMs?.() ?? 0);
+  const breakerRa = remMs > 0 ? Math.max(1, Math.ceil(remMs / 1000)) : null;
+  const cleanRa = failStatus === 429
+    ? ((Number.isFinite(retryAfter) && retryAfter > 0) ? Math.max(1, Math.ceil(retryAfter)) : (breakerRa ?? 600))
+    : null;
+  const extra = cleanRa !== null ? { ...okPayload, retry_after: cleanRa } : okPayload;
+  const customHeaders = cleanRa !== null ? { 'Retry-After': String(cleanRa), 'X-Circuit-Breaker': 'OPEN' } : null;
+  return apiError(failStatus === 429 ? 'PINTEREST_RATE_LIMITED' : failCode, res.error || failMessage, failStatus, extra, customHeaders);
 }
 
 export async function creatorsBoardsRoutesPlugin(app) {
@@ -274,10 +283,17 @@ export async function creatorsBoardsRoutesPlugin(app) {
       const wwwCb = await checkPinterestCircuitBreaker(env, 'www').catch(() => null);
       const res = await fetchCreatorLatestPinsPidgets(resolvedUsername, { skipRss: Boolean(wwwCb?.active) });
       if (res?.status === 429) {
-        await tripPinterestCircuitBreaker(env, `HTTP ${res.status} in /api/creators/:username/latest-pins`, 900, 'pidgets').catch(() => {});
+        await tripPinterestCircuitBreaker(env, `HTTP ${res.status} in /api/creators/:username/latest-pins`, Number(res?.retryAfter) || 600, 'pidgets').catch(() => {});
       }
       if (res?.rss_status === 429 || res?.rss_status === 403) {
         await tripPinterestCircuitBreaker(env, `HTTP ${res.rss_status} RSS in /api/creators/:username/latest-pins`, 900, 'www').catch(() => {});
+      }
+      if (res.ok === false && res?.status === 429) {
+        return sendPidgetsFetchResult(res, {
+          okPayload: { username: resolvedUsername, user: { username: resolvedUsername }, pins: [], count: 0, limit },
+          failCode: 'LATEST_PINS_FETCH_FAILED',
+          failMessage: 'Failed to fetch latest pins.'
+        });
       }
       const safeUser = res.user && typeof res.user === 'object' ? sanitizeWireMetadata(res.user, { parseJson: false }) : { username: resolvedUsername };
       const [meta, safePins] = await Promise.all([
@@ -328,7 +344,14 @@ export async function creatorsBoardsRoutesPlugin(app) {
       if (!boardOwner || !boardSlug) return apiError('BAD_REQUEST', 'Board slug could not be resolved for preview', 400);
       const res = await fetchBoardPinsPidgets(boardOwner, boardSlug);
       if (res?.status === 429) {
-        await tripPinterestCircuitBreaker(env, `HTTP ${res.status} in /api/creators/:username/boards/:boardId/latest-pins`, 900, 'pidgets').catch(() => {});
+        await tripPinterestCircuitBreaker(env, `HTTP ${res.status} in /api/creators/:username/boards/:boardId/latest-pins`, Number(res?.retryAfter) || 600, 'pidgets').catch(() => {});
+      }
+      if (res.ok === false && res?.status === 429) {
+        return sendPidgetsFetchResult(res, {
+          okPayload: { username: own.owned?.username || cleanUser, board: { board_id: String(boardRow.board_id || boardId) }, pins: [], count: 0 },
+          failCode: 'BOARD_LATEST_PINS_FETCH_FAILED',
+          failMessage: 'Failed to fetch board latest pins.'
+        });
       }
       const safePidgetsBoard = res.board && typeof res.board === 'object' ? sanitizeWireMetadata(res.board, { parseJson: false }) : {};
       const safeBoard = {

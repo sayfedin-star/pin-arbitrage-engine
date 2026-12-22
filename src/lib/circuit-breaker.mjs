@@ -11,11 +11,20 @@ const RETRY_AFTER_MAX_MS = 180_000;
 const EPOCH_MS_THRESHOLD = 1_000_000_000_000;
 
 export class CircuitBreakerOpenError extends Error {
-  constructor(message = 'Circuit breaker is OPEN: Pinterest requests temporarily paused to absorb rate limiting', { host = null } = {}) {
+  constructor(
+    message = 'Circuit breaker is OPEN: Pinterest requests temporarily paused to absorb rate limiting',
+    { host = null, retryAfterSeconds = null, remainingSeconds = null } = {}
+  ) {
     super(message);
     this.name = 'CircuitBreakerOpenError';
     this.code = 'CIRCUIT_BREAKER_OPEN';
     this.host = host;
+    const rawSec = retryAfterSeconds ?? remainingSeconds;
+    const parsedSec = Number(rawSec);
+    const cleanSec = Number.isFinite(parsedSec) && parsedSec > 0 ? Math.max(1, Math.ceil(parsedSec)) : null;
+    this.retryAfterSeconds = cleanSec;
+    this.remainingSeconds = cleanSec;
+    this.retryAfter = cleanSec;
   }
 }
 
@@ -31,6 +40,11 @@ class CircuitBreaker {
     this.maxCooldownMs = Number.isFinite(rawMax) && rawMax >= this.baseCooldownMs
       ? rawMax
       : Math.max(this.baseCooldownMs, 300_000);
+    const rawMaxRetryAfter = Number(options.maxRetryAfterMs ?? RETRY_AFTER_MAX_MS);
+    this.maxRetryAfterMs = Number.isFinite(rawMaxRetryAfter) && rawMaxRetryAfter > 0
+      ? rawMaxRetryAfter
+      : RETRY_AFTER_MAX_MS;
+    this.immediateTripOn429 = Boolean(options.immediateTripOn429 === true);
     this.probeTimeoutMs = Math.max(5_000, Number(options.probeTimeoutMs) || 30_000);
     this.jitterRatio = (options.jitterRatio !== undefined && options.jitterRatio !== null)
       ? Math.max(0, Number(options.jitterRatio) || 0)
@@ -88,12 +102,15 @@ class CircuitBreaker {
     }
 
     if (!Number.isFinite(rawMs) || rawMs <= 0) return null;
-    const capMs = Math.min(RETRY_AFTER_MAX_MS, this.maxCooldownMs);
+    const capMs = Math.min(this.maxRetryAfterMs, this.maxCooldownMs);
     const minMs = Math.min(RETRY_AFTER_MIN_MS, capMs);
     const clampedMs = Math.min(capMs, Math.max(minMs, Math.round(rawMs)));
     if (this.jitterRatio > 0) {
-      const jittered = Math.round(clampedMs * (1 + ((this.randomFn() * 2 - 1) * this.jitterRatio)));
-      return Math.min(this.maxCooldownMs, Math.max(minMs, jittered));
+      const factor = this.immediateTripOn429
+        ? (this.randomFn() * this.jitterRatio)
+        : ((this.randomFn() * 2 - 1) * this.jitterRatio);
+      const jittered = Math.round(clampedMs * (1 + factor));
+      return Math.min(this.maxCooldownMs, Math.max(this.immediateTripOn429 ? clampedMs : minMs, jittered));
     }
     return clampedMs;
   }
@@ -281,7 +298,7 @@ class CircuitBreaker {
 
     if (isCountableFailure) {
       this.consecutiveFailures += 1;
-      if (this.consecutiveFailures >= this.failureThreshold) {
+      if (this.consecutiveFailures >= this.failureThreshold || (this.immediateTripOn429 && numericStatus === 429)) {
         this.trip(tripReason, ts, effectiveRetryAfter);
       }
     }
@@ -349,7 +366,9 @@ export const globalPidgetsCircuitBreaker = new CircuitBreaker({
   host: 'pidgets',
   failureThreshold: 5,
   baseCooldownMs: 15_000,
-  maxCooldownMs: 120_000
+  maxCooldownMs: 600_000,
+  maxRetryAfterMs: 600_000,
+  immediateTripOn429: true
 });
 
 export const globalTrendsCircuitBreaker = new CircuitBreaker({
