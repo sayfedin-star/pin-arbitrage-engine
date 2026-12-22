@@ -215,6 +215,13 @@ export async function runPg16Migration007Checks(sql) {
       INSERT INTO public.keyword_serp_promoted_pins (
         workspace_id, keyword_id, ad_identity_key, pin_id, image_signature
       )
+      SELECT ${ws.id}, ${kw.id}, 'ad_007_ws_' || g::text, '9907000000002' || lpad(g::text, 5, '0'), md5('mig007-ws-' || g::text)
+      FROM generate_series(1, 250) AS g;
+    `;
+    await tx`
+      INSERT INTO public.keyword_serp_promoted_pins (
+        workspace_id, keyword_id, ad_identity_key, pin_id, image_signature
+      )
       SELECT ${wsOther.id}, ${kw.id}, 'ad_007_other_' || g::text, ${pinLive}, ${sigResolved}
       FROM generate_series(1, 200) AS g;
     `;

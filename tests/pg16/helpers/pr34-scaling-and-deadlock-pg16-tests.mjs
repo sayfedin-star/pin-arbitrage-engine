@@ -112,7 +112,7 @@ async function proveMigration005IdempotencyAndLockTimeout(sql, dbUrl) {
       to_regclass('public.idx_nrwi_workspace_id') AS nrwi_ws;
   `;
   assert.deepEqual([counts.tables, counts.matviews, counts.funcs, counts.triggers, counts.migrations], [44, 0, 4, 4, 5]);
-  assert.match(String(counts.cp_idx_def || ''), /left\([\s\S]*,\s*255\)/i, 'idx_cp_verified_website_domain must be LEFT(..., 255) bounded');
+  assert.match(String(counts.cp_idx_def || ''), /"?left"?\([\s\S]*,\s*255\)/i, 'idx_cp_verified_website_domain must be LEFT(..., 255) bounded');
   for (const col of [
     'kpph_brin', 'kpph_keyset', 'kip_ws_pin', 'kip_pin', 'kspp_pin_ws', 'ksdh_pin', 'cdp_pin',
     'wnp_last_run', 'ksp_disp', 'ksgu_disp', 'kspp_inact', 'ke_stale', 'wk_intake', 'tk_intake',
@@ -164,8 +164,9 @@ async function proveBtreeHygieneAndPinDeletePlans(sql) {
     await tx`INSERT INTO public.keyword_ignored_pins (workspace_id, keyword_id, pin_id) VALUES (${wid1}, ${kw.id}, ${targetPin}), (${wid2}, ${kw.id}, ${targetPin});`;
     await tx`
       INSERT INTO public.keyword_ignored_pins (workspace_id, keyword_id, pin_id)
-      SELECT ${wid2}, ${kw.id}, '9998349999000' || lpad(g::text, 5, '0')
-      FROM generate_series(1, 200) AS g;
+      SELECT ${wid1}::int, ${kw.id}::int, '9998349999000' || lpad(g::text, 5, '0') FROM generate_series(1, 200) AS g
+      UNION ALL
+      SELECT ${wid2}::int, ${kw.id}::int, '9998349999100' || lpad(g::text, 5, '0') FROM generate_series(1, 50) AS g;
     `;
     await tx`INSERT INTO public.keyword_serp_promoted_pins (workspace_id, keyword_id, ad_identity_key, pin_id, is_active_latest, last_seen_at) VALUES (${wid1}, ${kw.id}, 'ad_pr34_1', ${targetPin}, TRUE, NOW()), (${wid1}, ${kw.id}, 'ad_pr34_old', NULL, FALSE, NOW() - INTERVAL '120 days');`;
     await tx`INSERT INTO public.keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, auth_rank) VALUES (${wid1}, ${kw.id}, CURRENT_DATE, ${targetPin}, ${targetPin}, 1), (${wid2}, ${kw.id}, CURRENT_DATE - 30, ${targetPin}, ${targetPin}, 5);`;
@@ -229,45 +230,52 @@ async function proveRetentionTaxonomyAndFkPlans(sql) {
   await withRolledBackTx(sql, async (tx) => {
     const suffix = Date.now().toString(36);
     const wid = await createIsolatedWorkspace(tx, `pr34-ret-${suffix}`);
-    const [kwPlain] = await tx`
-      INSERT INTO public.tracked_keywords (keyword, canonical_keyword, metadata, updated_at)
-      VALUES (${`pr34 autumn porch ${suffix}`}, ${`pr34-autumn-porch-${suffix}`}, ${jsonbParam(tx, { [`intake_ws_${wid}`]: { created_at: '2025-01-01T00:00:00Z' } })}, NOW() - INTERVAL '30 days')
-      RETURNING id;
-    `;
-    const [kwAmp] = await tx`
-      INSERT INTO public.tracked_keywords (keyword, canonical_keyword)
-      VALUES (${`pr34 food &amp; drink ${suffix}`}, ${`pr34-food-amp-drink-${suffix}`})
-      RETURNING id;
-    `;
-    await tx`
-      INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, metadata, updated_at)
-      VALUES (${wid}, ${kwPlain.id}, TRUE, ${jsonbParam(tx, { intake_batch_id: 'b1', intake_batches: { b1: { created_at: '2025-01-01T00:00:00Z' } } })}, NOW() - INTERVAL '30 days');
-    `;
+    const [kwPlain] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword, metadata, updated_at) VALUES (${`pr34 autumn porch ${suffix}`}, ${`pr34-autumn-porch-${suffix}`}, ${jsonbParam(tx, { [`intake_ws_${wid}`]: { created_at: '2025-01-01T00:00:00Z' } })}, NOW() - INTERVAL '30 days') RETURNING id;`;
+    const [kwAmp] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`pr34 food &amp; drink ${suffix}`}, ${`pr34-food-amp-drink-${suffix}`}) RETURNING id;`;
+    await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, metadata, updated_at) VALUES (${wid}, ${kwPlain.id}, TRUE, ${jsonbParam(tx, { intake_batch_id: 'b1', intake_batches: { b1: { created_at: '2025-01-01T00:00:00Z' } } })}, NOW() - INTERVAL '30 days');`;
 
-    const pinDisp = '999834000000000010';
-    await tx`INSERT INTO public.universal_master_pins (pin_id, title, pin_status) VALUES (${pinDisp}, 'PR34 Ret Pin', 'live');`;
     await tx`
-      INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, last_known_rank, is_displaced, displaced_date)
-      VALUES (${wid}, ${kwPlain.id}, ${pinDisp}, 4, TRUE, NOW() - INTERVAL '120 days');
+      WITH fk AS (
+        INSERT INTO public.tracked_keywords (keyword, canonical_keyword, metadata, updated_at)
+        SELECT 'pr34 plain kw ' || ${suffix}::text || ' ' || g::text, 'pr34-plain-kw-' || ${suffix}::text || '-' || g::text, '{}'::jsonb, NOW()
+        FROM generate_series(1, 150) AS g RETURNING id
+      )
+      INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, metadata, updated_at)
+      SELECT ${wid}::int, id, TRUE, '{}'::jsonb, NOW() FROM fk;
+    `;
+    const pinDisp = '999834000000000010';
+    await tx`
+      INSERT INTO public.universal_master_pins (pin_id, title, pin_status)
+      SELECT ${pinDisp}::text, 'PR34 Ret Pin', 'live'
+      UNION ALL SELECT '9998340000010' || lpad(g::text, 5, '0'), 'PR34 Filler ' || g::text, 'live' FROM generate_series(1, 150) AS g;
+    `;
+    await tx`
+      INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, last_known_rank, is_displaced, displaced_date)
+      SELECT ${wid}::int, ${kwPlain.id}::int, ${pinDisp}::text, NULL::int, 4::int, TRUE, (NOW() - INTERVAL '120 days')::timestamptz
+      UNION ALL SELECT ${wid}::int, ${kwPlain.id}::int, '9998340000010' || lpad(g::text, 5, '0'), g::int, g::int, FALSE, NULL::timestamptz FROM generate_series(1, 150) AS g;
     `;
     const sigHex = '34343434343434343434343434343434';
     await tx`
-      INSERT INTO public.keyword_serp_guest_unresolved (workspace_id, keyword_id, image_signature, last_known_guest_rank, is_displaced, displaced_date, last_seen_at)
-      VALUES (${wid}, ${kwPlain.id}, ${sigHex}, 3, TRUE, NOW() - INTERVAL '120 days', NOW() - INTERVAL '120 days');
+      INSERT INTO public.keyword_serp_guest_unresolved (workspace_id, keyword_id, image_signature, guest_rank_position, last_known_guest_rank, is_displaced, displaced_date, last_seen_at)
+      SELECT ${wid}::int, ${kwPlain.id}::int, ${sigHex}::text, NULL::int, 3::int, TRUE, (NOW() - INTERVAL '120 days')::timestamptz, (NOW() - INTERVAL '120 days')::timestamptz
+      UNION ALL SELECT ${wid}::int, ${kwPlain.id}::int, md5('pr34-ksgu-' || g::text), g::int, g::int, FALSE, NULL::timestamptz, NOW() FROM generate_series(1, 150) AS g;
     `;
     await tx`
       INSERT INTO public.keyword_serp_promoted_pins (workspace_id, keyword_id, ad_identity_key, is_active_latest, last_seen_at)
-      VALUES (${wid}, ${kwPlain.id}, 'ad_pr34_inact', FALSE, NOW() - INTERVAL '120 days');
+      SELECT ${wid}::int, ${kwPlain.id}::int, 'ad_pr34_inact', FALSE, (NOW() - INTERVAL '120 days')::timestamptz
+      UNION ALL SELECT ${wid}::int, ${kwPlain.id}::int, 'ad_pr34_act_' || g::text, TRUE, NOW() FROM generate_series(1, 150) AS g;
     `;
     await tx`
       INSERT INTO public.keyword_popular_pins_history (keyword_id, country, recorded_date, slot_rank, image_signature, image_url)
-      VALUES (${kwPlain.id}, 'US', (CURRENT_DATE - 130), 1, ${sigHex}, 'https://i.pinimg.com/736x/34/34/test.jpg');
+      SELECT ${kwPlain.id}::int, 'US', (CURRENT_DATE - 130)::date, 1::smallint, ${sigHex}::text, 'https://i.pinimg.com/736x/34/34/test.jpg'
+      UNION ALL SELECT ${kwPlain.id}::int, 'US', (CURRENT_DATE - (1 + ((g - 1) / 25))::int)::date, (1 + ((g - 1) % 25))::smallint, md5('pr34-kpph-' || g::text), 'https://i.pinimg.com/736x/34/34/f.jpg' FROM generate_series(1, 200) AS g;
     `;
-    const [nr] = await tx`
-      INSERT INTO public.newborn_runs (workspace_id, status, started_at)
-      VALUES (${wid}, 'failed', NOW() - INTERVAL '120 days') RETURNING id;
+    const [nr] = await tx`INSERT INTO public.newborn_runs (workspace_id, status, started_at) VALUES (${wid}::int, 'failed', NOW() - INTERVAL '120 days') RETURNING id;`;
+    await tx`
+      INSERT INTO public.workspace_newborn_pins (workspace_id, pin_id, stage, last_run_id)
+      SELECT ${wid}::int, ${pinDisp}::text, 'discovered', ${nr.id}::bigint
+      UNION ALL SELECT ${wid}::int, '9998340000010' || lpad(g::text, 5, '0'), 'discovered', NULL::bigint FROM generate_series(1, 150) AS g;
     `;
-    await tx`INSERT INTO public.workspace_newborn_pins (workspace_id, pin_id, stage, last_run_id) VALUES (${wid}, ${pinDisp}, 'discovered', ${nr.id});`;
     await tx`INSERT INTO public.newborn_run_work_items (run_id, workspace_id, item_kind, item_key, shard_index, status) VALUES (${nr.id}, ${wid}, 'keyword', 'pr34-item', 0, 'pending');`;
 
     // >3,000-byte expanded_term in keyword_expansions proves LEFT(..., 255) B-Tree safety on idx_ke_interest_slug
