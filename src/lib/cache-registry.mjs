@@ -108,12 +108,12 @@ export const discoverCountsCache = reg(
 );
 export const folderForceRefreshCooldown = reg(
   'folderForceRefreshCooldown',
-  { maxEntries: 200, defaultTtlMs: FOLDER_FORCE_REFRESH_COOLDOWN_MS },
+  { maxEntries: 200, maxBytes: 512 * 1024, defaultTtlMs: FOLDER_FORCE_REFRESH_COOLDOWN_MS },
   { scope: 'folders', scopeResolver: makeFolderKeyScopeResolver([]), workspaceScoped: true, folderScoped: true }
 );
-export const trendsCache = reg('trendsCache', { maxEntries: 300, defaultTtlMs: 60 * 60 * 1000 }, { scope: 'trends', workspaceScoped: false });
-export const relatedInterestsCache = reg('relatedInterestsCache', { maxEntries: 200, defaultTtlMs: 2 * 60 * 60 * 1000 }, { scope: 'trends', workspaceScoped: false });
-export const typeaheadCache = reg('typeaheadCache', { maxEntries: 500, defaultTtlMs: 15 * 60 * 1000 }, { scope: 'typeahead', workspaceScoped: false });
+export const trendsCache = reg('trendsCache', { maxEntries: 300, maxBytes: 8 * MB, defaultTtlMs: 60 * 60 * 1000 }, { scope: 'trends', workspaceScoped: false });
+export const relatedInterestsCache = reg('relatedInterestsCache', { maxEntries: 200, maxBytes: 6 * MB, defaultTtlMs: 2 * 60 * 60 * 1000 }, { scope: 'trends', workspaceScoped: false });
+export const typeaheadCache = reg('typeaheadCache', { maxEntries: 500, maxBytes: 4 * MB, defaultTtlMs: 15 * 60 * 1000 }, { scope: 'typeahead', workspaceScoped: false });
 export const pulseMemoryCache = reg(
   'pulseMemoryCache',
   { maxEntries: 25, maxBytes: 24 * MB, defaultTtlMs: PULSE_MEMORY_TTL_MS },
@@ -121,7 +121,7 @@ export const pulseMemoryCache = reg(
 );
 export const pulseForceRefreshCooldown = reg(
   'pulseForceRefreshCooldown',
-  { maxEntries: 200, defaultTtlMs: PULSE_FORCE_REFRESH_COOLDOWN_MS },
+  { maxEntries: 200, maxBytes: 512 * 1024, defaultTtlMs: PULSE_FORCE_REFRESH_COOLDOWN_MS },
   { scope: 'pulse', epochScopes: ['pulse', 'newborn', 'domains'], scopeResolver: resolvePulseKeyEpochScopes, workspaceScoped: true, folderScoped: true }
 );
 export const pinDossierCache = reg(

@@ -86,7 +86,7 @@ export function deleteStaleKeywordExpansionsBatch(sql, { workspaceId = null, ret
       ${joinSql}
       WHERE ${filterSql}
         AND ke.routing_status IN ('suggested', 'dismissed')
-        AND COALESCE(ke.updated_at, ke.discovered_at) < NOW() - (${daysSql} * INTERVAL '1 day');
+        AND ke.updated_at < NOW() - (${daysSql} * INTERVAL '1 day');
     `;
   }
   return sql`
@@ -96,7 +96,7 @@ export function deleteStaleKeywordExpansionsBatch(sql, { workspaceId = null, ret
       ${joinSql}
       WHERE ${filterSql}
         AND ke.routing_status IN ('suggested', 'dismissed')
-        AND COALESCE(ke.updated_at, ke.discovered_at) < NOW() - (${daysSql} * INTERVAL '1 day')
+        AND ke.updated_at < NOW() - (${daysSql} * INTERVAL '1 day')
       LIMIT ${lim}
     )
     DELETE FROM keyword_expansions target
@@ -119,7 +119,10 @@ export function deleteDisplacedSerpPositionsBatch(sql, { workspaceId = null, ret
       ${joinSql}
       WHERE ${filterSql}
         AND ksp.is_displaced = TRUE
-        AND COALESCE(ksp.displaced_date, ksp.updated_at) < NOW() - (${daysSql} * INTERVAL '1 day');
+        AND (
+          ksp.displaced_date < NOW() - (${daysSql} * INTERVAL '1 day')
+          OR (ksp.displaced_date IS NULL AND ksp.updated_at < NOW() - (${daysSql} * INTERVAL '1 day'))
+        );
     `;
   }
   return sql`
@@ -129,7 +132,10 @@ export function deleteDisplacedSerpPositionsBatch(sql, { workspaceId = null, ret
       ${joinSql}
       WHERE ${filterSql}
         AND ksp.is_displaced = TRUE
-        AND COALESCE(ksp.displaced_date, ksp.updated_at) < NOW() - (${daysSql} * INTERVAL '1 day')
+        AND (
+          ksp.displaced_date < NOW() - (${daysSql} * INTERVAL '1 day')
+          OR (ksp.displaced_date IS NULL AND ksp.updated_at < NOW() - (${daysSql} * INTERVAL '1 day'))
+        )
       LIMIT ${lim}
     )
     DELETE FROM keyword_serp_positions target
@@ -153,7 +159,10 @@ export function deleteDisplacedGuestUnresolvedBatch(sql, { workspaceId = null, r
       ${joinSql}
       WHERE ${filterSql}
         AND ksgu.is_displaced = TRUE
-        AND COALESCE(ksgu.displaced_date, ksgu.last_seen_at) < NOW() - (${daysSql} * INTERVAL '1 day');
+        AND (
+          ksgu.displaced_date < NOW() - (${daysSql} * INTERVAL '1 day')
+          OR (ksgu.displaced_date IS NULL AND ksgu.last_seen_at < NOW() - (${daysSql} * INTERVAL '1 day'))
+        );
     `;
   }
   return sql`
@@ -163,7 +172,10 @@ export function deleteDisplacedGuestUnresolvedBatch(sql, { workspaceId = null, r
       ${joinSql}
       WHERE ${filterSql}
         AND ksgu.is_displaced = TRUE
-        AND COALESCE(ksgu.displaced_date, ksgu.last_seen_at) < NOW() - (${daysSql} * INTERVAL '1 day')
+        AND (
+          ksgu.displaced_date < NOW() - (${daysSql} * INTERVAL '1 day')
+          OR (ksgu.displaced_date IS NULL AND ksgu.last_seen_at < NOW() - (${daysSql} * INTERVAL '1 day'))
+        )
       LIMIT ${lim}
     )
     DELETE FROM keyword_serp_guest_unresolved target

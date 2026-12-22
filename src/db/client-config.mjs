@@ -296,6 +296,17 @@ function resolveOptionalConnParam(optVal, envVal, fallback) {
   return fallback;
 }
 
+function resolveLockTimeout(optVal, envVal, fallbackMs) {
+  const raw = (optVal !== undefined && optVal !== null && String(optVal).trim() !== '')
+    ? optVal
+    : ((envVal !== undefined && envVal !== null && String(envVal).trim() !== '') ? envVal : undefined);
+  if (raw === undefined) return fallbackMs;
+  const n = Number(raw);
+  if (Number.isFinite(n) && n >= 0) return Math.trunc(n);
+  const trimmed = String(raw).trim();
+  return /^\d+(?:ms|s|min|h|d)$/i.test(trimmed) ? trimmed : fallbackMs;
+}
+
 export function buildPostgresClientOptions(cleanDsn, options = {}) {
   const procEnv = typeof process !== 'undefined' ? (process.env || {}) : {};
   const isCi = Boolean(procEnv.GITHUB_ACTIONS);
@@ -307,6 +318,12 @@ export function buildPostgresClientOptions(cleanDsn, options = {}) {
   const maxConnections = isCi ? Math.max(1, Math.min(requestedMax, 4)) : Math.max(1, requestedMax);
   const defaultStatementTimeoutMs = isCi ? 45000 : 15000;
   const resolvedStatementTimeoutMs = Number(options.connection?.statement_timeout ?? defaultStatementTimeoutMs);
+  const defaultLockTimeoutMs = isCi ? 15000 : 8000;
+  const resolvedLockTimeout = resolveLockTimeout(
+    options.connection?.lock_timeout,
+    procEnv.PG_LOCK_TIMEOUT,
+    defaultLockTimeoutMs
+  );
   const defaultIdleInTxTimeoutMs = Math.max(isCi ? 60000 : 30000, resolvedStatementTimeoutMs);
   const resolvedApplicationName = resolveApplicationName(options);
   const isShardWorker = isCiShardWorkerConnection({
@@ -357,6 +374,7 @@ export function buildPostgresClientOptions(cleanDsn, options = {}) {
       max_parallel_workers_per_gather: resolvedMaxParallelWorkers,
       application_name: resolvedApplicationName,
       statement_timeout: resolvedStatementTimeoutMs,
+      lock_timeout: resolvedLockTimeout,
       idle_in_transaction_session_timeout: Number(
         options.connection?.idle_in_transaction_session_timeout ?? defaultIdleInTxTimeoutMs
       )

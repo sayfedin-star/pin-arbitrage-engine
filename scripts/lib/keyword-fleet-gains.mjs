@@ -223,6 +223,7 @@ export async function pruneConsumedAndExpiredIntakeMetadata(sql, {
         SELECT wk.workspace_id, wk.keyword_id, wk.metadata
         FROM workspace_keywords wk
         WHERE wk.workspace_id = ${wid}
+          AND wk.metadata ?| ARRAY['intake_batches', 'intake_batch_id']
           AND (
             wk.metadata->>'intake_batch_id' = ${cleanBatchId}
             OR (jsonb_typeof(wk.metadata->'intake_batches') = 'object' AND wk.metadata->'intake_batches' ? ${cleanBatchId})
@@ -294,6 +295,7 @@ export async function pruneConsumedAndExpiredIntakeMetadata(sql, {
         SELECT wk.workspace_id, wk.keyword_id, wk.metadata
         FROM workspace_keywords wk
         WHERE jsonb_typeof(wk.metadata) = 'object'
+          AND wk.metadata ?| ARRAY['intake_batches', 'intake_batch_id']
           AND (
             (jsonb_typeof(wk.metadata->'intake_batches') = 'object' AND wk.metadata->'intake_batches' <> '{}'::jsonb)
             OR (wk.metadata ? 'intake_batch_id' AND wk.updated_at < NOW() - (${safeTtlDays}::int * INTERVAL '1 day'))
@@ -345,6 +347,7 @@ export async function pruneConsumedAndExpiredIntakeMetadata(sql, {
         SELECT tk.id, tk.metadata
         FROM tracked_keywords tk
         WHERE jsonb_typeof(tk.metadata) = 'object'
+          AND tk.metadata <> '{}'::jsonb
           AND tk.updated_at < NOW() - (${safeTtlDays}::int * INTERVAL '1 day')
           AND EXISTS (
             SELECT 1 FROM jsonb_object_keys(tk.metadata) AS k

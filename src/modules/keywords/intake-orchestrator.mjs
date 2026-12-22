@@ -7,7 +7,7 @@
  * and `< 65 KiB` wire projection to `intake-wire.mjs`.
  */
 
-import { runInTx } from '../../db/client.mjs';
+import { runInRetryableTx } from '../../db/client.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { invalidateWorkspaceCache } from '../workspaces/context.mjs';
 import { batchRegisterKeywords } from './settings.mjs';
@@ -35,12 +35,20 @@ export async function runModularKeywordIntake(sql, options = {}) {
     intakePatch, intakeBatchMeta
   } = prep;
 
-  let { folderId, folderRow } = prep;
-  let createdNewFolder = false;
-  let stampedSourceClusterFolder = null;
+  const { folderId: preTxFolderId, folderRow: preTxFolderRow } = prep;
 
-  const registeredKeywords = await runInTx(sql, async (tx) => {
-    if (folderId === null && cleanNewFolderName) {
+  const {
+    registeredKeywords,
+    folderId,
+    folderRow,
+    createdNewFolder
+  } = await runInRetryableTx(sql, async (tx) => {
+    let txFolderId = preTxFolderId;
+    let txFolderRow = preTxFolderRow;
+    let txCreatedNewFolder = false;
+    let txStampedSourceClusterFolder = null;
+
+    if (txFolderId === null && cleanNewFolderName) {
       const folderRes = await findOrCreateCampaignFolderTx(tx, {
         ...(createFolderSpec || {}),
         workspaceId: wid,
@@ -48,24 +56,24 @@ export async function runModularKeywordIntake(sql, options = {}) {
         sourceClusterId,
         strictCreate
       });
-      folderRow = folderRes.folder;
-      folderId = Number(folderRow.id);
-      createdNewFolder = folderRes.created;
-    } else if (folderId !== null && sourceClusterId !== null && folderRow && folderRow.source_cluster_id == null) {
+      txFolderRow = folderRes.folder;
+      txFolderId = Number(txFolderRow.id);
+      txCreatedNewFolder = folderRes.created;
+    } else if (txFolderId !== null && sourceClusterId !== null && txFolderRow && txFolderRow.source_cluster_id == null) {
       const stamped = await tx`
         UPDATE keyword_folders
         SET source_cluster_id = ${sourceClusterId}, updated_at = NOW()
-        WHERE id = ${folderId} AND workspace_id = ${wid} AND source_cluster_id IS NULL
+        WHERE id = ${txFolderId} AND workspace_id = ${wid} AND source_cluster_id IS NULL
         RETURNING id;
       `;
       if (Array.isArray(stamped) && stamped.length > 0) {
-        stampedSourceClusterFolder = { folderId, sourceClusterId };
+        txStampedSourceClusterFolder = { folderId: txFolderId, sourceClusterId };
       }
-      folderRow = { ...folderRow, source_cluster_id: sourceClusterId };
+      txFolderRow = { ...txFolderRow, source_cluster_id: sourceClusterId };
     }
 
     const effectiveBatchMeta = shouldPrepareFleetBatch && intakeBatchMeta
-      ? { ...intakeBatchMeta, folder_id: folderId }
+      ? { ...intakeBatchMeta, folder_id: txFolderId }
       : null;
 
     const registered = await batchRegisterKeywords(tx, {
@@ -74,25 +82,30 @@ export async function runModularKeywordIntake(sql, options = {}) {
       country: safeCountry,
       target_pin_count: kfiOverrideSerpTopN,
       workspaceId: wid,
-      folderId,
+      folderId: txFolderId,
       intakeBatchId,
       intakeBatchMeta: effectiveBatchMeta,
       trackedIntakePatch: intakePatch,
-      verifiedFolder: folderRow,
+      verifiedFolder: txFolderRow,
       clusterId: sourceClusterId
     });
     const expLinkRes = await linkKeywordExpansionsOnIntakeTx(tx, {
       workspaceId: wid,
-      folderId,
+      folderId: txFolderId,
       clusterId: sourceClusterId,
       registeredKeywords: registered
     });
     if (registered?.batchDelta) {
-      registered.batchDelta.createdFolderId = createdNewFolder ? folderId : null;
+      registered.batchDelta.createdFolderId = txCreatedNewFolder ? txFolderId : null;
       registered.batchDelta.priorKeywordExpansions = expLinkRes?.priorExpansions || [];
-      registered.batchDelta.stampedSourceClusterFolder = stampedSourceClusterFolder;
+      registered.batchDelta.stampedSourceClusterFolder = txStampedSourceClusterFolder;
     }
-    return registered;
+    return {
+      registeredKeywords: registered,
+      folderId: txFolderId,
+      folderRow: txFolderRow,
+      createdNewFolder: txCreatedNewFolder
+    };
   });
 
   if (createdNewFolder && folderId) {

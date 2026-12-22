@@ -20,6 +20,9 @@ import {
   buildWorkspaceDailyVelocityLateralSql
 } from '../workspaces/workspace-velocity-sql.mjs';
 
+export const MIN_NUMERIC_PREFIX_DIGITS = 6;
+export const AUTOCOMPLETE_CANDIDATE_PIN_LIMIT = 500;
+
 function computeDigitPrefixUpperBound(digits) {
   for (let i = digits.length - 1; i >= 0; i -= 1) {
     const code = digits.charCodeAt(i);
@@ -264,29 +267,50 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
   `;
 }
 
-export async function queryAutocompletePins(sql, { wid, norm, lim }) {
-  const isNumericQuery = /^\d+$/.test(String(norm.raw || ''));
-  const numericUpper = isNumericQuery ? computeDigitPrefixUpperBound(String(norm.raw)) : null;
-  const numericPinBoundsSql = numericUpper !== null
-    ? sql`ump.pin_id >= ${norm.raw} AND ump.pin_id < ${numericUpper}`
-    : sql`ump.pin_id >= ${norm.raw}`;
+export async function queryAutocompletePins(sql, { wid, norm, lim, candidateLimit = AUTOCOMPLETE_CANDIDATE_PIN_LIMIT }) {
+  const rawStr = String(norm.raw || '');
+  const isNumericQuery = /^\d+$/.test(rawStr);
+  const allowNumericPrefix = isNumericQuery && rawStr.length >= MIN_NUMERIC_PREFIX_DIGITS;
+  const numericUpper = allowNumericPrefix ? computeDigitPrefixUpperBound(rawStr) : null;
+  const cap = Math.max(lim, Math.min(Number(candidateLimit) || AUTOCOMPLETE_CANDIDATE_PIN_LIMIT, AUTOCOMPLETE_CANDIDATE_PIN_LIMIT));
+  const textLim = Math.min(cap, lim);
+  const numericPinBoundsSql = allowNumericPrefix
+    ? (numericUpper !== null ? sql`ump.pin_id >= ${rawStr} AND ump.pin_id < ${numericUpper}` : sql`ump.pin_id >= ${rawStr}`)
+    : sql`FALSE`;
   const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
-    wid,
-    pinIdsCteName: 'paged_pins',
-    pinIdColumn: 'pin_id',
-    anchorCteName: 'ws_pin_anchors',
-    pinIdsAlreadyDistinct: true,
-    smallTargetSet: true
+    wid, pinIdsCteName: 'paged_pins', pinIdColumn: 'pin_id', anchorCteName: 'ws_pin_anchors',
+    pinIdsAlreadyDistinct: true, smallTargetSet: true
   });
   const velLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
-    pinIdExpr: 'pp.pin_id',
-    umpAlias: 'ump_v',
-    anchorDateCol: 'pa.anchor_date',
-    lateralAlias: 'ws_vel'
+    pinIdExpr: 'pp.pin_id', umpAlias: 'ump_v', anchorDateCol: 'pa.anchor_date', lateralAlias: 'ws_vel'
   });
+  const buildWsCorePinVisibilitySql = () => sql`
+    EXISTS (
+      SELECT 1 FROM keyword_serp_positions ksp
+      WHERE ksp.pin_id = ump.pin_id AND ksp.workspace_id = ${wid} AND ksp.keyword_id IN (SELECT keyword_id FROM active_kw)
+        AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
+    )
+    OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.pin_id = ump.pin_id AND wnp.stage <> 'discarded')
+    OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.pin_id = ump.pin_id AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE)
+    OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.entity_key = ump.pin_id)
+    OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.pin_id = ump.pin_id AND wctp.workspace_id = ${wid} AND wctp.is_active = TRUE)
+    OR EXISTS (
+      SELECT 1 FROM competitor_board_pins cbp
+      JOIN competitor_profiles cpr ON cpr.id = cbp.competitor_id
+      JOIN workspace_watchlist ww_fs
+        ON ww_fs.workspace_id = ${wid} AND ww_fs.entity_type = 'creator'
+       AND ww_fs.sweep_mode = 'full_sweep' AND ww_fs.is_paused = FALSE AND ww_fs.entity_key = cpr.username
+      WHERE cbp.pin_id = ump.pin_id
+    )
+  `;
+  const buildWsExactPinVisibilitySql = () => sql`
+    EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp WHERE ${allowNumericPrefix} = TRUE AND kspp.workspace_id = ${wid} AND kspp.pin_id = ${rawStr} AND kspp.pin_id = ump.pin_id)
+    OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE ${allowNumericPrefix} = TRUE AND cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${rawStr} AND cpgs.seed_pin_id = ump.pin_id AND cpgs.status = 'crawled')
+    OR EXISTS (SELECT 1 FROM competitor_seed_pins csp WHERE ${allowNumericPrefix} = TRUE AND csp.workspace_id = ${wid} AND csp.pin_id = ${rawStr} AND csp.pin_id = ump.pin_id)
+  `;
   const buildPinRankOrderSql = () => sql`
     CASE
-      WHEN cp.pin_id = ${norm.raw} THEN 0
+      WHEN cp.pin_id = ${rawStr} THEN 0
       WHEN cp.pin_id LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 1
       WHEN LOWER(COALESCE(cp.title, '')) LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 2
       WHEN cp.clean_domain LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 3
@@ -297,86 +321,54 @@ export async function queryAutocompletePins(sql, { wid, norm, lim }) {
   `;
 
   return await sql`
-    WITH candidate_pins AS MATERIALIZED (
-      SELECT ump.pin_id, ump.title, ump.clean_domain, ump.save_count
-      FROM universal_master_pins ump
-      WHERE (LOWER(COALESCE(ump.title, '')) || ' ' || LOWER(COALESCE(ump.clean_domain, ''))) LIKE ${norm.matchPattern} ESCAPE '\\'
-        AND (
-          LOWER(COALESCE(ump.title, '')) LIKE ${norm.matchPattern} ESCAPE '\\'
-          OR ump.clean_domain LIKE ${norm.matchPattern} ESCAPE '\\'
-        )
-      UNION
-      SELECT ump.pin_id, ump.title, ump.clean_domain, ump.save_count
-      FROM universal_master_pins ump
-      WHERE ${isNumericQuery} = TRUE
-        AND (
-          ump.pin_id = ${norm.raw}
-          OR (${numericPinBoundsSql})
-        )
-    ),
-    active_kw AS MATERIALIZED (
-      SELECT kfi.keyword_id
-      FROM keyword_folder_items kfi
+    WITH active_kw AS MATERIALIZED (
+      SELECT kfi.keyword_id FROM keyword_folder_items kfi
       JOIN keyword_folders kf ON kf.id = kfi.folder_id
       WHERE kfi.workspace_id = ${wid} AND kf.workspace_id = ${wid}
       UNION
-      SELECT wk.keyword_id
-      FROM workspace_keywords wk
+      SELECT wk.keyword_id FROM workspace_keywords wk
       WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE
     ),
+    candidate_pins AS MATERIALIZED (
+      (
+        SELECT ump.pin_id, ump.title, ump.clean_domain, ump.save_count
+        FROM universal_master_pins ump
+        WHERE (LOWER(COALESCE(ump.title, '')) || ' ' || LOWER(COALESCE(ump.clean_domain, ''))) LIKE ${norm.matchPattern} ESCAPE '\\'
+          AND (LOWER(COALESCE(ump.title, '')) LIKE ${norm.matchPattern} ESCAPE '\\' OR ump.clean_domain LIKE ${norm.matchPattern} ESCAPE '\\')
+          AND (${buildWsCorePinVisibilitySql()})
+        ORDER BY
+          CASE
+            WHEN ump.pin_id = ${rawStr} THEN 0
+            WHEN ump.pin_id LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 1
+            WHEN LOWER(COALESCE(ump.title, '')) LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 2
+            WHEN ump.clean_domain LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 3
+            ELSE 4
+          END,
+          ump.save_count DESC NULLS LAST,
+          ump.pin_id ASC
+        LIMIT ${textLim}
+      )
+      UNION
+      (
+        SELECT ump.pin_id, ump.title, ump.clean_domain, ump.save_count
+        FROM universal_master_pins ump
+        WHERE ${isNumericQuery} = TRUE AND ump.pin_id = ${rawStr}
+          AND (${buildWsCorePinVisibilitySql()} OR ${buildWsExactPinVisibilitySql()})
+        LIMIT 1
+      )
+      UNION
+      (
+        SELECT ump.pin_id, ump.title, ump.clean_domain, ump.save_count
+        FROM universal_master_pins ump
+        WHERE ${allowNumericPrefix} = TRUE AND (${numericPinBoundsSql})
+          AND (${buildWsCorePinVisibilitySql()})
+        ORDER BY ump.pin_id ASC
+        LIMIT ${cap}
+      )
+    ),
     paged_pins AS MATERIALIZED (
-      SELECT
-        cp.pin_id,
-        ROW_NUMBER() OVER (ORDER BY ${buildPinRankOrderSql()})::int AS _ord
+      SELECT cp.pin_id, ROW_NUMBER() OVER (ORDER BY ${buildPinRankOrderSql()})::int AS _ord
       FROM candidate_pins cp
-      WHERE EXISTS (
-          SELECT 1 FROM keyword_serp_positions ksp
-          WHERE ksp.pin_id = cp.pin_id AND ksp.workspace_id = ${wid}
-            AND ksp.keyword_id IN (SELECT keyword_id FROM active_kw)
-            AND NOT EXISTS (
-              SELECT 1 FROM keyword_ignored_pins kip
-              WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-            )
-        )
-        OR EXISTS (
-          SELECT 1 FROM workspace_newborn_pins wnp
-          WHERE wnp.workspace_id = ${wid} AND wnp.pin_id = cp.pin_id AND wnp.stage <> 'discarded'
-        )
-        OR EXISTS (
-          SELECT 1 FROM campaign_tracked_pins ctp
-          WHERE ctp.pin_id = cp.pin_id AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE
-        )
-        OR EXISTS (
-          SELECT 1 FROM workspace_watchlist ww
-          WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.entity_key = cp.pin_id
-        )
-        OR EXISTS (
-          SELECT 1 FROM workspace_creator_tracked_pins wctp
-          WHERE wctp.pin_id = cp.pin_id AND wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
-        )
-        OR EXISTS (
-          SELECT 1
-          FROM competitor_board_pins cbp
-          JOIN competitor_profiles cpr ON cpr.id = cbp.competitor_id
-          JOIN workspace_watchlist ww_fs
-            ON ww_fs.workspace_id = ${wid} AND ww_fs.entity_type = 'creator'
-           AND ww_fs.sweep_mode = 'full_sweep' AND ww_fs.is_paused = FALSE
-           AND ww_fs.entity_key = cpr.username
-          WHERE cbp.pin_id = cp.pin_id
-        )
-        OR EXISTS (
-          SELECT 1 FROM keyword_serp_promoted_pins kspp
-          WHERE ${isNumericQuery} = TRUE AND kspp.workspace_id = ${wid} AND kspp.pin_id = ${norm.raw} AND kspp.pin_id = cp.pin_id
-        )
-        OR EXISTS (
-          SELECT 1 FROM campaign_pin_graph_seeds cpgs
-          WHERE ${isNumericQuery} = TRUE AND cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${norm.raw}
-            AND cpgs.seed_pin_id = cp.pin_id AND cpgs.status = 'crawled'
-        )
-        OR EXISTS (
-          SELECT 1 FROM competitor_seed_pins csp
-          WHERE ${isNumericQuery} = TRUE AND csp.workspace_id = ${wid} AND csp.pin_id = ${norm.raw} AND csp.pin_id = cp.pin_id
-        )
       ORDER BY ${buildPinRankOrderSql()}
       LIMIT ${lim}
     ),

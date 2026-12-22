@@ -112,8 +112,10 @@ export class WsFrameParser {
       this.length = needed;
       return;
     }
+    const maxSoftCap = Math.max(needed, this.maxFrameBytes + 64);
     let nextCap = Math.max(4096, this.buf.length || 4096);
-    while (nextCap < needed) nextCap *= 2;
+    while (nextCap < needed && nextCap < maxSoftCap) nextCap *= 2;
+    nextCap = Math.min(nextCap, maxSoftCap);
     const grown = Buffer.allocUnsafe(nextCap);
     if (unread > 0) this.buf.copy(grown, 0, this.offset, this.length);
     chunk.copy(grown, unread);

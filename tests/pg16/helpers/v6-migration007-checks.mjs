@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import { jsonbParam, runInSavepoint } from '../../../src/db/client.mjs';
 import { getFolder, listFolders } from '../../../src/modules/keywords/folders-read.mjs';
 import { listFolderCreatorsWithDiscovery } from '../../../src/modules/keywords/folders-creators-discovery.mjs';
+import { analyzeExplainPlan } from './pg16-bench-utils.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_mig007_checks_rollback__');
 
@@ -117,11 +118,11 @@ export async function runPg16Migration007Checks(sql) {
     JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(ix.indkey)
     WHERE n.nspname = 'public'
       AND (
-        (c.relname = 'workspace_newborn_pins' AND a.attname = 'last_run_id')
+        (c.relname = 'workspace_newborn_pins' AND a.attname = 'last_run_id' AND ic.relname <> 'idx_wnp_ws_last_run')
         OR (c.relname = 'workspace_creator_tracked_pins' AND a.attname = 'source_folder_id')
       );
   `;
-  assert.equal(mutableColIndexes.length, 0, `Mutable FK columns must have 0 indexes, found: ${JSON.stringify(mutableColIndexes)}`);
+  assert.equal(mutableColIndexes.length, 0, `Unapproved mutable FK column indexes must be 0, found: ${JSON.stringify(mutableColIndexes)}`);
 
   const fkMatrix = await sql`
     SELECT c.relname AS table_name, con.conname
@@ -189,6 +190,20 @@ export async function runPg16Migration007Checks(sql) {
         ${kw.id}, 'US', CURRENT_DATE, 1, ${sigResolved}, 'https://i.pinimg.com/736x/00/7a/ab/test.jpg', ${pinLive}
       );
     `;
+    const [wsOther] = await tx`
+      INSERT INTO public.workspaces (name, slug, icon, is_default)
+      VALUES ('PG16 Mig007 Other WS', 'pg16-mig007-other-ws', 'shield', FALSE)
+      RETURNING id;
+    `;
+    await tx`
+      INSERT INTO public.keyword_popular_pins_history (
+        keyword_id, country, recorded_date, slot_rank, image_signature, image_url, resolved_pin_id
+      )
+      SELECT
+        ${kw.id}, 'US', (CURRENT_DATE - (1 + ((g - 1) / 25))::int), (1 + ((g - 1) % 25))::smallint,
+        md5('mig007-filler-' || g::text), 'https://i.pinimg.com/736x/00/7a/ab/f.jpg', ${pinLive}
+      FROM generate_series(1, 2000) AS g;
+    `;
     await tx`
       INSERT INTO public.keyword_serp_promoted_pins (
         workspace_id, keyword_id, ad_identity_key, pin_id, image_signature
@@ -196,7 +211,22 @@ export async function runPg16Migration007Checks(sql) {
         (${ws.id}, ${kw.id}, 'ad_007_linked', ${pinLive}, ${sigResolved}),
         (${ws.id}, ${kw.id}, 'ad_007_unlinked', NULL, ${sigUnlinked});
     `;
+    await tx`
+      INSERT INTO public.keyword_serp_promoted_pins (
+        workspace_id, keyword_id, ad_identity_key, pin_id, image_signature
+      )
+      SELECT ${ws.id}, ${kw.id}, 'ad_007_ws_' || g::text, '9907000000002' || lpad(g::text, 5, '0'), md5('mig007-ws-' || g::text)
+      FROM generate_series(1, 250) AS g;
+    `;
+    await tx`
+      INSERT INTO public.keyword_serp_promoted_pins (
+        workspace_id, keyword_id, ad_identity_key, pin_id, image_signature
+      )
+      SELECT ${wsOther.id}, ${kw.id}, 'ad_007_other_' || g::text, ${pinLive}, ${sigResolved}
+      FROM generate_series(1, 200) AS g;
+    `;
 
+    await tx`ANALYZE public.keyword_popular_pins_history, public.keyword_serp_promoted_pins;`;
     await tx`SET LOCAL enable_seqscan = off;`;
 
     const [ksdhExplain] = await tx`
@@ -234,7 +264,7 @@ export async function runPg16Migration007Checks(sql) {
     const ksppUnlinkedIndexes = collectIndexNames(extractPlanRoot(ksppUnlinkedExplain));
     assert.ok(ksppUnlinkedIndexes.includes('idx_kspp_sig_unlinked'), `Expected idx_kspp_sig_unlinked, got [${ksppUnlinkedIndexes.join(', ')}]`);
 
-    const [ksppWsPinExplain] = await tx`
+    const ksppWsPinExplainRows = await tx`
       EXPLAIN (ANALYZE, FORMAT JSON)
       SELECT workspace_id, keyword_id, ad_identity_key, pin_id
       FROM public.keyword_serp_promoted_pins
@@ -242,8 +272,36 @@ export async function runPg16Migration007Checks(sql) {
         AND pin_id = ${pinLive}
         AND pin_id IS NOT NULL;
     `;
-    const ksppWsPinIndexes = collectIndexNames(extractPlanRoot(ksppWsPinExplain));
-    assert.ok(ksppWsPinIndexes.includes('idx_kspp_ws_pin'), `Expected idx_kspp_ws_pin, got [${ksppWsPinIndexes.join(', ')}]`);
+    const ksppWsPinPlan = analyzeExplainPlan(ksppWsPinExplainRows);
+    assert.equal(
+      ksppWsPinPlan.seqScanRelations.includes('keyword_serp_promoted_pins'),
+      false,
+      `Expected 0 Seq Scans on keyword_serp_promoted_pins, got [${ksppWsPinPlan.seqScanRelations.join(', ')}]`
+    );
+    assert.ok(
+      ksppWsPinPlan.indexNames.some((n) => n === 'idx_kspp_ws_pin' || n === 'idx_kspp_pin_ws'),
+      `Expected idx_kspp_ws_pin or idx_kspp_pin_ws, got [${ksppWsPinPlan.indexNames.join(', ')}]`
+    );
+
+    const ksppWsOrderExplainRows = await tx`
+      EXPLAIN (ANALYZE, FORMAT JSON)
+      SELECT workspace_id, keyword_id, ad_identity_key, pin_id
+      FROM public.keyword_serp_promoted_pins
+      WHERE workspace_id = ${ws.id}
+        AND pin_id IS NOT NULL
+      ORDER BY pin_id ASC
+      LIMIT 10;
+    `;
+    const ksppWsOrderPlan = analyzeExplainPlan(ksppWsOrderExplainRows);
+    assert.equal(
+      ksppWsOrderPlan.seqScanRelations.includes('keyword_serp_promoted_pins'),
+      false,
+      `Expected 0 Seq Scans on keyword_serp_promoted_pins order probe, got [${ksppWsOrderPlan.seqScanRelations.join(', ')}]`
+    );
+    assert.ok(
+      ksppWsOrderPlan.indexNames.includes('idx_kspp_ws_pin'),
+      `Expected idx_kspp_ws_pin for leading (workspace_id, pin_id) order probe, got [${ksppWsOrderPlan.indexNames.join(', ')}]`
+    );
 
     await tx`SET LOCAL enable_seqscan = on;`;
 

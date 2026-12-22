@@ -2,28 +2,28 @@
  * src/modules/keywords/keyword-batch-registration.mjs
  *
  * Batched workspace-scoped keyword registration (`1..500` keywords in ~4 PG statements inside
- * a single `runInTx` transaction) and shared keyword projection helpers for `keyword-registration.mjs`.
+ * a single `runInRetryableTx` transaction) and shared keyword projection helpers for `keyword-registration.mjs`.
  */
 
 import { parseJsonObject } from '../../utils.mjs';
 import { clampSerpTopN } from '../../lib/validators.mjs';
 import { createHttpError } from '../../http/security-and-response.mjs';
-import { runInTx, runInSavepoint, jsonbParam } from '../../db/client.mjs';
-import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { runInRetryableTx, runInSavepoint, jsonbParam } from '../../db/client.mjs';
+import { isFatalPgSqlError, isRetryablePgLockError } from '../../db/retry.mjs';
+import { toCanonicalKeywordLockSlug } from '../../domain/keyword-slug.mjs';
 import { stripPgNulAndLoneSurrogates, clampPgVarchar, clampPgBigInt } from '../../domain/pg-payload-guards.mjs';
-import {
-  DEFAULT_WORKSPACE_ID,
-  assertFolderInWorkspace,
-  parsePositiveWorkspaceId
-} from '../workspaces/context.mjs';
+import { DEFAULT_WORKSPACE_ID, assertFolderInWorkspace, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
 import { initializeFolderKeywordNewbornScheduleTx } from '../newborn/cadence-store.mjs';
-import {
-  MAX_INTAKE_KEYWORDS,
-  MAX_INTAKE_BATCHES_PER_ROW,
-  buildPrunedIntakeBatchesMetaSql
-} from './intake-helpers.mjs';
+import { MAX_INTAKE_KEYWORDS, MAX_INTAKE_BATCHES_PER_ROW, buildPrunedIntakeBatchesMetaSql } from './intake-helpers.mjs';
 import { buildNewTrackedInsertPayloadsTx } from './keyword-knowledge-inheritance.mjs';
+
+function compareKeywordCanonicalLockOrder(a, b) {
+  const sa = toCanonicalKeywordLockSlug(a);
+  const sb = toCanonicalKeywordLockSlug(b);
+  if (sa !== sb) return sa < sb ? -1 : 1;
+  return a < b ? -1 : (a > b ? 1 : 0);
+}
 
 export function projectSafeSharedKeyword(row) {
   return {
@@ -98,7 +98,7 @@ function attachBatchRegistrationDelta(registered, {
 }
 
 /**
- * Batched workspace-scoped keyword registration (`1..500` keywords inside a single `runInTx`
+ * Batched workspace-scoped keyword registration (`1..500` keywords inside a single `runInRetryableTx`
  * transaction), stamping workspace-isolated `intake_batch_id` metadata Zero-DDL inside
  * `workspace_keywords.metadata` and optional `tracked_keywords.metadata`. Newly inserted
  * `tracked_keywords` rows are pre-filled from global knowledge and, with `clusterId`, inherit
@@ -145,7 +145,7 @@ export async function batchRegisterKeywords(sql, {
     throw createHttpError(400, 'Valid positive integer cluster_id is required.', { code: 'BAD_REQUEST' });
   }
 
-  return await runInTx(sql, async (tx) => {
+  return await runInRetryableTx(sql, async (tx) => {
     // FOR KEY SHARE serializes safely against concurrent FOR UPDATE orphan reaps while allowing
     // concurrent registrations across sibling workspaces to execute without contention.
     const existingRows = await tx`
@@ -181,7 +181,7 @@ export async function batchRegisterKeywords(sql, {
 
     const newlyInsertedTrackedSet = new Set();
     if (missingToInsert.length > 0) {
-      missingToInsert.sort((a, b) => a.keyword.localeCompare(b.keyword));
+      missingToInsert.sort((a, b) => compareKeywordCanonicalLockOrder(a.keyword, b.keyword));
       const rawPayloads = await buildNewTrackedInsertPayloadsTx(tx, { missingToInsert, workspaceId: wid, clusterId: cleanClusterId, country });
       const insertPayloads = rawPayloads.map((p) => ({
         ...p,
@@ -189,7 +189,7 @@ export async function batchRegisterKeywords(sql, {
         category: clampPgVarchar(p.category, 100, { trim: true }) || 'General',
         interest_id: p.interest_id != null ? (clampPgVarchar(p.interest_id, 64, { trim: true }) || null) : null,
         search_volume: clampPgBigInt(p.search_volume, { fallback: null, min: 0 })
-      }));
+      })).sort((a, b) => compareKeywordCanonicalLockOrder(a.keyword, b.keyword));
       const insertedRows = await tx`
         INSERT INTO tracked_keywords (keyword, canonical_keyword, category, interest_id, search_volume, seo_breadcrumbs, taxonomy_checked_at, metadata, created_at, updated_at)
         SELECT x.keyword, NULL, x.category, x.interest_id, x.search_volume,
@@ -198,7 +198,7 @@ export async function batchRegisterKeywords(sql, {
                COALESCE(CASE WHEN jsonb_typeof(x.metadata) = 'object' THEN x.metadata ELSE NULL END, '{}'::jsonb),
                NOW(), NOW()
         FROM jsonb_to_recordset(${jsonbParam(tx, insertPayloads)}) AS x(keyword text, category text, interest_id text, search_volume bigint, seo_breadcrumbs jsonb, taxonomy_checked_at timestamptz, metadata jsonb)
-        ORDER BY x.keyword ASC
+        ORDER BY hashtext('kw_canon:' || LEFT(COALESCE(NULLIF(LOWER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(x.keyword, '')), '[^a-zA-Z0-9]+', '-', 'g'), '^-+|-+$', '', 'g')), ''), 'kw'), 255)) ASC, x.keyword ASC
         ON CONFLICT (keyword) DO UPDATE SET canonical_keyword = COALESCE(NULLIF(tracked_keywords.canonical_keyword, ''), NULL), updated_at = NOW()
         RETURNING id, keyword, canonical_keyword, category, metadata, (xmax = 0) AS was_inserted;
       `;
@@ -400,7 +400,7 @@ export async function batchRegisterKeywords(sql, {
           initializeFolderKeywordNewbornScheduleTx(sp, { workspaceId: wid, folderId: targetFolderId, keywordIds })
         );
       } catch (schedErr) {
-        if (isFatalPgSqlError(schedErr)) throw schedErr;
+        if (isFatalPgSqlError(schedErr) || isRetryablePgLockError(schedErr)) throw schedErr;
         console.warn('[keyword-registration] Batch Newborn schedule init warning:', schedErr?.message || String(schedErr));
       }
     }

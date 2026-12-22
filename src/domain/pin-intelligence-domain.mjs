@@ -271,14 +271,36 @@ const KEEP_S_WORDS = new Set([
 ]);
 
 const WORD_LEMMA_CACHE = new Map();
+const WORD_LEMMA_CACHE_MAX = 25000;
+const WORD_LEMMA_CACHE_MAX_INPUT_LEN = 128;
+
+export function _resetWordLemmaCacheForTest() {
+  WORD_LEMMA_CACHE.clear();
+}
+
+export function _getWordLemmaCacheStatsForTest(probeKey = null) {
+  return {
+    size: WORD_LEMMA_CACHE.size,
+    maxEntries: WORD_LEMMA_CACHE_MAX,
+    maxInputLength: WORD_LEMMA_CACHE_MAX_INPUT_LEN,
+    hasKey: probeKey !== null ? WORD_LEMMA_CACHE.has(String(probeKey)) : false
+  };
+}
 
 /**
  * Normalizes a single lowercase English word token to its singular lemma.
  */
 export function normalizeWordLemma(word) {
   if (!word || typeof word !== 'string') return '';
-  const cached = WORD_LEMMA_CACHE.get(word);
-  if (cached !== undefined) return cached;
+  const cacheable = word.length <= WORD_LEMMA_CACHE_MAX_INPUT_LEN;
+  if (cacheable) {
+    const cached = WORD_LEMMA_CACHE.get(word);
+    if (cached !== undefined) {
+      WORD_LEMMA_CACHE.delete(word);
+      WORD_LEMMA_CACHE.set(word, cached);
+      return cached;
+    }
+  }
 
   const clean = word.toLowerCase().trim().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
   let result = clean;
@@ -307,7 +329,11 @@ export function normalizeWordLemma(word) {
     result = clean.slice(0, -1);
   }
 
-  if (WORD_LEMMA_CACHE.size < 25000) {
+  if (cacheable) {
+    if (WORD_LEMMA_CACHE.size >= WORD_LEMMA_CACHE_MAX) {
+      const oldestKey = WORD_LEMMA_CACHE.keys().next().value;
+      if (oldestKey !== undefined) WORD_LEMMA_CACHE.delete(oldestKey);
+    }
     WORD_LEMMA_CACHE.set(word, result);
   }
   return result;

@@ -34,6 +34,7 @@ import {
 } from './db-ws-tunnel-dialer.mjs';
 
 const PG_SSL_PROBE_PACKET = Buffer.from([0, 0, 0, 8, 4, 210, 22, 47]);
+const DEFAULT_MAX_OUTBOUND_BUFFER_BYTES = 4 * 1024 * 1024;
 
 /**
  * Redacts credentials, tokens, and PostgreSQL DSNs from tunnel logs and diagnostics.
@@ -127,9 +128,11 @@ export async function createDbWsTunnelServer({
   heartbeatTimeoutMs = WS_HEARTBEAT_TIMEOUT_MS,
   maxFrameBytes = WS_MAX_INBOUND_FRAME_BYTES,
   maxChunkBytes = WS_MAX_OUTBOUND_CHUNK_BYTES,
+  maxOutboundBufferBytes = DEFAULT_MAX_OUTBOUND_BUFFER_BYTES,
   rejectUnauthorized = true,
   sleepFn = waitMs,
   nowFn = Date.now,
+  dialUpstreamFn = dialUpstreamWithRetry,
   logger = null
 } = {}) {
   const cleanApiKey = String(apiSecretKey || '').trim();
@@ -138,6 +141,7 @@ export async function createDbWsTunnelServer({
   const rawHost = String(host || '127.0.0.1').trim() || '127.0.0.1';
   const bindHost = rawHost === 'localhost' ? '127.0.0.1' : rawHost;
   const bindPort = Number.isInteger(Number(port)) && Number(port) >= 0 ? Number(port) : 5432;
+  const effectiveMaxOutboundBufferBytes = Math.max(1, Math.trunc(Number(maxOutboundBufferBytes) || DEFAULT_MAX_OUTBOUND_BUFFER_BYTES));
 
   let closing = false;
   const activeClosers = new Set();
@@ -156,14 +160,17 @@ export async function createDbWsTunnelServer({
     let closeSent = false;
     let upstream = null;
     let heartbeat = null;
+    const dialAbortCtrl = new AbortController();
+    const isBufferExceeded = (s) => (Number(s?.writableLength) || 0) > effectiveMaxOutboundBufferBytes;
 
     const cleanup = (sendCloseCode = null) => {
       if (cleanedUp) return;
       cleanedUp = true;
+      if (!dialAbortCtrl.signal.aborted) dialAbortCtrl.abort();
       activeClosers.delete(closeConn);
       if (heartbeat) { heartbeat.stop(); heartbeat = null; }
       if (upstream && !upstream.destroyed) {
-        if (sendCloseCode !== null && !closeSent && upstream.writable) {
+        if (sendCloseCode !== null && !closeSent && upstream.writable && !isBufferExceeded(upstream)) {
           closeSent = true;
           try {
             upstream.end(encodeWsCloseFrame(sendCloseCode, '', { mask: true }), () => { if (!upstream.destroyed) upstream.destroy(); });
@@ -184,8 +191,8 @@ export async function createDbWsTunnelServer({
     localSocket.on('end', () => cleanup(WS_CLOSE_CODE.NORMAL));
     localSocket.on('error', () => cleanup(WS_CLOSE_CODE.NORMAL));
 
-    dialUpstreamWithRetry(
-      target, cleanApiKey, { connectTimeoutMs, maxRetries, retryBaseDelayMs, maxRetryDelayMs, rejectUnauthorized, sleepFn, nowFn },
+    dialUpstreamFn(
+      target, cleanApiKey, { connectTimeoutMs, maxRetries, retryBaseDelayMs, maxRetryDelayMs, rejectUnauthorized, sleepFn, nowFn, signal: dialAbortCtrl.signal },
       () => cleanedUp || closing || localSocket.destroyed
     ).then((res) => {
       if (cleanedUp || closing || localSocket.destroyed || (res?.upstream && (res.upstream.destroyed || res.upstream.readableEnded))) {
@@ -202,13 +209,22 @@ export async function createDbWsTunnelServer({
       upstream = res.upstream;
       upstream.on('error', () => cleanup());
       if (res.handoffErrorGuard) upstream.off('error', res.handoffErrorGuard);
+      let pausedForOutboundDrain = false;
+
       heartbeat = createWsHeartbeat({
         intervalMs: heartbeatIntervalMs,
         timeoutMs: heartbeatTimeoutMs,
         sendPing(payload) {
-          if (!cleanedUp && upstream && !upstream.destroyed && upstream.writable) {
-            upstream.write(encodeWsFrame(WS_OPCODE.PING, payload, { mask: true, fin: true }));
+          if (cleanedUp || !upstream || upstream.destroyed || !upstream.writable || isBufferExceeded(upstream)) {
+            cleanup();
+            return;
           }
+          const ok = upstream.write(encodeWsFrame(WS_OPCODE.PING, payload, { mask: true, fin: true }));
+          if (isBufferExceeded(upstream)) {
+            cleanup();
+            return;
+          }
+          if (!ok && !localSocket.destroyed) localSocket.pause();
         },
         onTimeout() {
           logger?.warn?.('[db-ws-tunnel] Dead-peer watchdog triggered; closing stale bridge socket.');
@@ -220,9 +236,19 @@ export async function createDbWsTunnelServer({
         expectMasked: false,
         maxFrameBytes,
         onData(payload) {
-          if (cleanedUp || localSocket.destroyed || !localSocket.writable) return false;
+          if (cleanedUp || localSocket.destroyed || !localSocket.writable || isBufferExceeded(localSocket)) {
+            if (upstream && !upstream.destroyed) upstream.pause();
+            cleanup();
+            return false;
+          }
           heartbeat?.markActivity();
-          if (!localSocket.write(payload)) {
+          const ok = localSocket.write(payload);
+          if (isBufferExceeded(localSocket)) {
+            if (upstream && !upstream.destroyed) upstream.pause();
+            cleanup();
+            return false;
+          }
+          if (!ok) {
             if (!upstream.destroyed) upstream.pause();
             return false;
           }
@@ -230,9 +256,20 @@ export async function createDbWsTunnelServer({
         },
         onPing(payload) {
           if (cleanedUp) return;
+          if (!upstream || upstream.destroyed || !upstream.writable || isBufferExceeded(upstream)) {
+            cleanup();
+            return;
+          }
           heartbeat?.markActivity();
-          if (!upstream.destroyed && upstream.writable) {
-            upstream.write(encodeWsFrame(WS_OPCODE.PONG, payload, { mask: true, fin: true }));
+          const ok = upstream.write(encodeWsFrame(WS_OPCODE.PONG, payload, { mask: true, fin: true }));
+          if (isBufferExceeded(upstream)) {
+            cleanup();
+            return;
+          }
+          if (!ok) {
+            pausedForOutboundDrain = true;
+            if (!upstream.destroyed) upstream.pause();
+            if (!localSocket.destroyed) localSocket.pause();
           }
         },
         onPong() { if (!cleanedUp) heartbeat?.markActivity(); },
@@ -243,14 +280,33 @@ export async function createDbWsTunnelServer({
       localSocket.on('drain', () => {
         if (cleanedUp) return;
         const canContinue = parser.resume();
-        if (canContinue && !cleanedUp && upstream && !upstream.destroyed && !localSocket.writableNeedDrain) {
+        if (canContinue && !cleanedUp && upstream && !upstream.destroyed && !localSocket.writableNeedDrain && !pausedForOutboundDrain) {
           upstream.resume();
         }
       });
-      upstream.on('drain', () => { if (!cleanedUp && !localSocket.destroyed) localSocket.resume(); });
+      upstream.on('drain', () => {
+        if (cleanedUp) return;
+        if (!localSocket.destroyed) localSocket.resume();
+        if (pausedForOutboundDrain) {
+          pausedForOutboundDrain = false;
+          if (upstream && !upstream.destroyed && !parser.paused && !localSocket.writableNeedDrain) {
+            upstream.resume();
+          }
+        }
+      });
       localSocket.on('data', (chunk) => {
-        if (cleanedUp || !upstream || upstream.destroyed || !upstream.writable) return;
-        if (!writeWsBinaryChunked(upstream, chunk, { mask: true, maxChunkBytes }) && !localSocket.destroyed) localSocket.pause();
+        if (cleanedUp || !upstream || upstream.destroyed || !upstream.writable || isBufferExceeded(upstream)) {
+          if (!localSocket.destroyed) localSocket.pause();
+          cleanup();
+          return;
+        }
+        const ok = writeWsBinaryChunked(upstream, chunk, { mask: true, maxChunkBytes });
+        if (isBufferExceeded(upstream)) {
+          if (!localSocket.destroyed) localSocket.pause();
+          cleanup();
+          return;
+        }
+        if (!ok && !localSocket.destroyed) localSocket.pause();
       });
       upstream.on('data', (chunk) => { if (!cleanedUp) parser.feed(chunk); });
       upstream.on('close', () => cleanup());
@@ -258,7 +314,7 @@ export async function createDbWsTunnelServer({
 
       if (res.trailing && res.trailing.length > 0 && !cleanedUp) parser.feed(res.trailing);
       if (!cleanedUp && (upstream.destroyed || upstream.readableEnded)) { cleanup(); return; }
-      if (!cleanedUp && !upstream.destroyed && !parser.paused && !localSocket.writableNeedDrain) upstream.resume();
+      if (!cleanedUp && !upstream.destroyed && !parser.paused && !localSocket.writableNeedDrain && !pausedForOutboundDrain) upstream.resume();
       if (!cleanedUp && !localSocket.destroyed && !upstream.writableNeedDrain) localSocket.resume();
     }).catch(() => cleanup());
   });

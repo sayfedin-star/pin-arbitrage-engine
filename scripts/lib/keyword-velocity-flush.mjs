@@ -1,7 +1,7 @@
 /**
  * scripts/lib/keyword-velocity-flush.mjs
  *
- * Streaming Chunked PostgreSQL SSOT Flush Engine (`< 310 LOC`):
+ * Streaming Chunked PostgreSQL SSOT Flush Engine (`< 420 LOC`):
  * - Processes enriched pins in independent 500-pin transactions (eliminating monolithic 65s lock/timeout rollbacks)
  * - Delegates 24h velocity/delta math strictly to `ingestPinsBatch` SQL LATERALs (0 duplicate 16-day JS SELECTs)
  *   and 5d/7d/10d/15d rolling gains to Stage 2 `refreshRollingWindowGainsBatch`
@@ -9,29 +9,21 @@
  * - Stamps `workspace_newborn_pins.last_polled_at = NOW()` for all live-scraped non-dismissed Newborn pins
  */
 
-import {
-  withDbRetry,
-  runInTx,
-  jsonbParam
-} from '../../src/db/client.mjs';
+import { withDbRetry, runInTx, jsonbParam } from '../../src/db/client.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
 import { tombstoneMasterPins } from '../../src/modules/pins/tombstone.mjs';
-import {
-  MAX_VISUAL_ANNOTATION_TAGS,
-  sanitizeVisualAnnotations
-} from '../../src/domain/pin-intelligence-titles.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence-titles.mjs';
 import { buildRichPinMetadataPayload } from '../../src/domain/pin-intelligence-meta.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { isPinConfirmedDeleted } from './keyword-velocity-guard.mjs';
 
 let defaultSqlHandle = null;
-
-export function setDefaultFlushSql(sqlHandle) {
-  defaultSqlHandle = sqlHandle || null;
-}
+export function setDefaultFlushSql(sqlHandle) { defaultSqlHandle = sqlHandle || null; }
 
 const DEFAULT_FLUSH_CHUNK_SIZE = 500;
 const CHUNK_TIMEOUT_MS = 35000;
+const DEFAULT_TX_STATEMENT_TIMEOUT_MS = 25000;
 
 function sanitizePinMeta(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
@@ -78,17 +70,10 @@ async function flushChunkToHub(activeEntries, kw, targetSql = null, workspaceId 
 
   await dbSql`
     UPDATE keyword_serp_positions ksp
-    SET
-      crawled_at = NOW(),
-      updated_at = NOW()
-    FROM jsonb_to_recordset(${jsonbParam(dbSql, pairRows)}) AS u(
-      pin_id text,
-      keyword_id int
-    )
-    WHERE ksp.pin_id = u.pin_id
-      AND ksp.keyword_id = u.keyword_id
-      AND (${cleanWid}::int IS NULL OR ksp.workspace_id = ${cleanWid});
-  `;
+    SET crawled_at = NOW(), updated_at = NOW()
+    FROM jsonb_to_recordset(${jsonbParam(dbSql, pairRows)}) AS u(pin_id text, keyword_id int)
+    WHERE ksp.pin_id = u.pin_id AND ksp.keyword_id = u.keyword_id
+      AND (${cleanWid}::int IS NULL OR ksp.workspace_id = ${cleanWid});`;
 }
 
 /**
@@ -106,14 +91,10 @@ async function stampNewbornPolledAtTx(tx, batchSlice, workspaceId = null) {
   const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
 
   const updated = await tx`
-    UPDATE workspace_newborn_pins
-    SET last_polled_at = NOW(),
-        updated_at = NOW()
-    WHERE pin_id = ANY(${livePinIds}::text[])
-      AND stage IN ('discovered', 'watchlist', 'promoted')
+    UPDATE workspace_newborn_pins SET last_polled_at = NOW(), updated_at = NOW()
+    WHERE pin_id = ANY(${livePinIds}::text[]) AND stage IN ('discovered', 'watchlist', 'promoted')
       AND (${cleanWid}::int IS NULL OR workspace_id = ${cleanWid})
-    RETURNING pin_id;
-  `;
+    RETURNING pin_id;`;
   return Array.isArray(updated) ? updated.length : 0;
 }
 
@@ -198,18 +179,11 @@ function groupEnrichedPinsForFlush(enrichedPins, kw = null) {
     const itemKwIds = extractRecordKeywordIds(sp, kw);
     const existing = byPinId.get(pid);
     if (!existing) {
-      byPinId.set(pid, {
-        pin: { ...sp, pin_id: pid },
-        isDeleted,
-        wasLive,
-        liveKeywordIds: new Set(wasLive ? itemKwIds : [])
-      });
+      byPinId.set(pid, { pin: { ...sp, pin_id: pid }, isDeleted, wasLive, liveKeywordIds: new Set(wasLive ? itemKwIds : []) });
       continue;
     }
     if (isDeleted) {
-      if (!existing.isDeleted || (!isDeleted410Entry(existing.pin) && isDeleted410Entry(sp))) {
-        existing.pin = { ...sp, pin_id: pid };
-      }
+      if (!existing.isDeleted || (!isDeleted410Entry(existing.pin) && isDeleted410Entry(sp))) existing.pin = { ...sp, pin_id: pid };
       existing.isDeleted = true;
       existing.wasLive = false;
       existing.liveKeywordIds.clear();
@@ -218,20 +192,12 @@ function groupEnrichedPinsForFlush(enrichedPins, kw = null) {
     if (existing.isDeleted) continue;
     if (wasLive) {
       for (const kid of itemKwIds) existing.liveKeywordIds.add(kid);
-      if (!existing.wasLive) {
-        existing.pin = { ...existing.pin, ...sp, pin_id: pid };
-        existing.wasLive = true;
-      }
+      if (!existing.wasLive) { existing.pin = { ...existing.pin, ...sp, pin_id: pid }; existing.wasLive = true; }
     }
     if (sp.is_newborn_inbox_pin) existing.pin.is_newborn_inbox_pin = true;
   }
   return Array.from(byPinId.values())
-    .map((e) => ({
-      pin: e.pin,
-      isDeleted: e.isDeleted,
-      wasLive: e.wasLive,
-      liveKeywordIds: Array.from(e.liveKeywordIds).sort((a, b) => a - b)
-    }))
+    .map((e) => ({ pin: e.pin, isDeleted: e.isDeleted, wasLive: e.wasLive, liveKeywordIds: Array.from(e.liveKeywordIds).sort((a, b) => a - b) }))
     .sort((a, b) => a.pin.pin_id.localeCompare(b.pin.pin_id));
 }
 
@@ -241,14 +207,42 @@ async function stampDeletedPinsTx(tx, deletedSlice) {
   return res.pinIds.length;
 }
 
-async function flushSingleChunk(activeSql, batchEntries, { kw, signal, workspaceId }) {
+function computeBoundedStatementTimeoutMs(remainingMs, requestedCapMs) {
+  if (remainingMs <= 1) return 0;
+  const headroom = Math.min(5000, Math.max(1, Math.floor(remainingMs * 0.25)));
+  const maxSafe = Math.max(1, remainingMs - headroom);
+  return Math.max(1, Math.min(requestedCapMs, maxSafe));
+}
+
+async function flushSingleChunk(activeSql, batchEntries, {
+  kw, signal, workspaceId, chunkTimeoutMs = CHUNK_TIMEOUT_MS,
+  statementTimeoutMs = DEFAULT_TX_STATEMENT_TIMEOUT_MS, onLateError = null
+}) {
+  const effectiveTimeoutMs = Math.max(20, Math.trunc(Number(chunkTimeoutMs) || CHUNK_TIMEOUT_MS));
+  const requestedStmtCapMs = Math.max(1, Math.trunc(Number(statementTimeoutMs) || DEFAULT_TX_STATEMENT_TIMEOUT_MS));
+  const deadlineMs = Date.now() + effectiveTimeoutMs;
+  const chunkAbortCtrl = new AbortController();
+  const onOuterAbort = () => {
+    if (!chunkAbortCtrl.signal.aborted) {
+      chunkAbortCtrl.abort(signal?.reason || Object.assign(new Error('Chunk flush aborted (signal aborted)'), { name: 'AbortError' }));
+    }
+  };
+  if (signal?.aborted) onOuterAbort();
+  else signal?.addEventListener?.('abort', onOuterAbort, { once: true });
+
   let timedOut = false;
-  let timerId;
+  let txRunning = false;
+  let timerId = null;
+
+  const makeTimeoutErr = () => Object.assign(new Error(`Chunk flush timeout (${effectiveTimeoutMs}ms limit)`), { code: 'FLUSH_CHUNK_TIMEOUT' });
+  const assertChunkActive = (stage) => {
+    if (signal?.aborted) throw Object.assign(new Error(`Chunk flush aborted (${stage}: signal aborted)`), { name: 'AbortError' });
+    if (timedOut || chunkAbortCtrl.signal.aborted || Date.now() >= deadlineMs) { timedOut = true; throw makeTimeoutErr(); }
+  };
 
   const chunkTask = withDbRetry(async () => {
-    if (timedOut || signal?.aborted) {
-      throw new Error(`Chunk flush aborted (${signal?.aborted ? 'signal aborted' : `${CHUNK_TIMEOUT_MS}ms timeout`})`);
-    }
+    assertChunkActive('pre-prepare');
+    if (txRunning) throw Object.assign(new Error('Overlapping chunk flush transaction rejected'), { code: 'FLUSH_TX_OVERLAP' });
 
     const deletedSlice = [];
     const activeEntries = [];
@@ -262,15 +256,11 @@ async function flushSingleChunk(activeSql, batchEntries, { kw, signal, workspace
       // 24h velocity & deltas are computed authoritatively inside `ingestPinsBatch` SQL LATERALs;
       // 5d/7d/10d/15d rolling gains are computed in Stage 2 `refreshRollingWindowGainsBatch` (0 duplicate 16d JS SELECTs).
       for (const sp of activeSlice) {
-        sp.visual_annotations = sanitizeVisualAnnotations(sp.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
-        sp.daily_save_velocity = null;
-        sp.daily_repin_velocity = null;
-        sp.delta_saves_24h = null;
-        sp.delta_repins_24h = null;
-        sp.gains_5d = null;
-        sp.gains_7d = null;
-        sp.gains_10d = null;
-        sp.gains_15d = null;
+        Object.assign(sp, {
+          visual_annotations: sanitizeVisualAnnotations(sp.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS }),
+          daily_save_velocity: null, daily_repin_velocity: null, delta_saves_24h: null, delta_repins_24h: null,
+          gains_5d: null, gains_7d: null, gains_10d: null, gains_15d: null
+        });
         if (sp.was_live_scraped !== false && sp.from_hydration_cache !== true && sp.save_count == null) {
           sp.save_count = null;
           sp.repin_count = sp.repin_count != null ? Number(sp.repin_count) : null;
@@ -281,43 +271,78 @@ async function flushSingleChunk(activeSql, batchEntries, { kw, signal, workspace
       }
     }
 
-    if (timedOut || signal?.aborted) {
-      throw new Error(`Chunk flush aborted before tx (${signal?.aborted ? 'signal aborted' : `${CHUNK_TIMEOUT_MS}ms timeout`})`);
-    }
-
-    await runInTx(activeSql, async (tx) => {
-      if (typeof activeSql.begin === 'function') {
-        await tx`SET LOCAL statement_timeout = '30000';`;
-      }
-      if (activeSlice.length > 0) {
-        await ingestPinsBatch(tx, activeSlice, { pillar: 'keyword', inTransaction: true, skipSerpUpsert: true });
-        await stampHydrationAttemptedUtcTx(tx, activeSlice);
-        if (kw) {
-          await flushChunkToHub(activeEntries, kw, tx, workspaceId);
+    assertChunkActive('before-tx');
+    txRunning = true;
+    try {
+      await runInTx(activeSql, async (tx) => {
+        assertChunkActive('tx-start');
+        if (typeof activeSql.begin === 'function') {
+          const stmtTimeoutMs = computeBoundedStatementTimeoutMs(deadlineMs - Date.now(), requestedStmtCapMs);
+          if (stmtTimeoutMs <= 0) throw makeTimeoutErr();
+          await tx`SELECT set_config('statement_timeout', ${String(stmtTimeoutMs)}, true);`;
         }
-        await stampNewbornPolledAtTx(tx, activeSlice, workspaceId);
-      }
-      if (deletedSlice.length > 0) {
-        await stampDeletedPinsTx(tx, deletedSlice);
-      }
-    });
-  }, { maxRetries: 2, baseDelayMs: 800, maxDelayMs: 3500 });
+        if (activeSlice.length > 0) {
+          assertChunkActive('ingest-pins');
+          await ingestPinsBatch(tx, activeSlice, { pillar: 'keyword', inTransaction: true, skipSerpUpsert: true });
+          assertChunkActive('stamp-hydration');
+          await stampHydrationAttemptedUtcTx(tx, activeSlice);
+          if (kw) { assertChunkActive('flush-hub'); await flushChunkToHub(activeEntries, kw, tx, workspaceId); }
+          assertChunkActive('stamp-newborn');
+          await stampNewbornPolledAtTx(tx, activeSlice, workspaceId);
+        }
+        if (deletedSlice.length > 0) { assertChunkActive('stamp-deleted'); await stampDeletedPinsTx(tx, deletedSlice); }
+        assertChunkActive('pre-commit');
+      });
+    } finally {
+      txRunning = false;
+    }
+  }, { maxRetries: 2, baseDelayMs: 800, maxDelayMs: 3500, signal: chunkAbortCtrl.signal });
 
-  const timeoutTask = new Promise((_, reject) => {
+  const settledChunkTask = chunkTask.then(() => ({ ok: true, err: null }), (err) => ({ ok: false, err }));
+
+  let onCancelAbort = null;
+  const cancelTask = new Promise((_, reject) => {
+    onCancelAbort = () => {
+      const reason = chunkAbortCtrl.signal.reason;
+      reject(reason instanceof Error ? reason : Object.assign(new Error('Chunk flush aborted (signal aborted)'), { name: 'AbortError' }));
+    };
+    if (chunkAbortCtrl.signal.aborted) { onCancelAbort(); return; }
+    chunkAbortCtrl.signal.addEventListener('abort', onCancelAbort, { once: true });
     timerId = setTimeout(() => {
       timedOut = true;
-      reject(new Error(`Chunk flush timeout (${CHUNK_TIMEOUT_MS}ms limit)`));
-    }, CHUNK_TIMEOUT_MS);
+      const timeoutErr = makeTimeoutErr();
+      if (!chunkAbortCtrl.signal.aborted) chunkAbortCtrl.abort(timeoutErr);
+    }, effectiveTimeoutMs);
+    timerId.unref?.();
   });
 
   try {
-    await Promise.race([chunkTask, timeoutTask]);
+    await Promise.race([chunkTask, cancelTask]);
     return 1;
   } catch (err) {
-    chunkTask.catch(() => {});
+    if (err?.code === 'FLUSH_CHUNK_TIMEOUT' || err?.name === 'AbortError') {
+      const graceMs = Math.min(100, Math.max(50, Math.floor(effectiveTimeoutMs / 4)));
+      let graceTimer = null;
+      const outcome = await Promise.race([
+        settledChunkTask,
+        new Promise((resolve) => { graceTimer = setTimeout(() => resolve(null), graceMs); graceTimer.unref?.(); })
+      ]);
+      if (graceTimer) clearTimeout(graceTimer);
+      if (outcome && !outcome.ok && isFatalPgSqlError(outcome.err)) throw outcome.err;
+      if (!outcome) {
+        settledChunkTask.then((late) => {
+          if (!late.ok && isFatalPgSqlError(late.err)) {
+            console.error('[DB Flush Fatal] Late fatal PG error after chunk timeout:', late.err?.code || late.err?.message || String(late.err));
+            if (typeof onLateError === 'function') onLateError(late.err);
+          }
+        });
+      }
+    }
     throw err;
   } finally {
     if (timerId) clearTimeout(timerId);
+    if (onCancelAbort) chunkAbortCtrl.signal.removeEventListener('abort', onCancelAbort);
+    signal?.removeEventListener?.('abort', onOuterAbort);
   }
 }
 
@@ -327,7 +352,6 @@ async function flushSingleChunk(activeSql, batchEntries, { kw, signal, workspace
  */
 export async function flushToUnifiedPostgres(enrichedPins, kw = null, signal = null, options = {}) {
   if (!enrichedPins || enrichedPins.length === 0) return 0;
-
   const targetSql = options?.sql || defaultSqlHandle;
   const activeSql = targetSql?.noRetry || targetSql;
   const groupedEntries = groupEnrichedPinsForFlush(enrichedPins, kw);
@@ -338,11 +362,13 @@ export async function flushToUnifiedPostgres(enrichedPins, kw = null, signal = n
   let chunksCommitted = 0;
   try {
     for (let i = 0; i < groupedEntries.length; i += chunkSize) {
-      if (signal?.aborted) {
-        throw new Error('Unified Postgres streaming flush aborted by signal');
-      }
-      const batchEntries = groupedEntries.slice(i, i + chunkSize);
-      await flushSingleChunk(activeSql, batchEntries, { kw, signal, workspaceId });
+      if (signal?.aborted) throw new Error('Unified Postgres streaming flush aborted by signal');
+      await flushSingleChunk(activeSql, groupedEntries.slice(i, i + chunkSize), {
+        kw, signal, workspaceId,
+        chunkTimeoutMs: options?.chunkTimeoutMs,
+        statementTimeoutMs: options?.statementTimeoutMs,
+        onLateError: options?.onLateError
+      });
       chunksCommitted++;
     }
     return chunksCommitted;
@@ -351,11 +377,9 @@ export async function flushToUnifiedPostgres(enrichedPins, kw = null, signal = n
       `[DB Flush Fatal] Unified Postgres write failed after ${chunksCommitted} chunk(s) (${enrichedPins.length} total pins): ${err?.message || String(err)}`,
       { cause: err }
     );
-    if (err?.code !== undefined) wrapped.code = err.code;
-    if (err?.sqlState !== undefined) wrapped.sqlState = err.sqlState;
-    if (err?.severity !== undefined) wrapped.severity = err.severity;
-    if (err?.constraint_name !== undefined) wrapped.constraint_name = err.constraint_name;
-    if (err?.constraint !== undefined) wrapped.constraint = err.constraint;
+    for (const k of ['code', 'sqlState', 'severity', 'constraint_name', 'constraint']) {
+      if (err?.[k] !== undefined) wrapped[k] = err[k];
+    }
     throw wrapped;
   }
 }

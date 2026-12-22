@@ -18,6 +18,7 @@ import { parseJsonArray as toJsonArray, parseJsonObject, toIsoOrNull, toTimestam
 import { computeClusterKeywordScore } from '../newborn/cluster-score-ssot.mjs';
 
 const DAY_MS = 86_400_000;
+const KNOWLEDGE_BATCH_SIZE = 500;
 const PREDICTED_PEAKS_CACHE_KIND = 'predicted_peaks_90d';
 const IDEA_URL_RE = /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.[a-z.]{2,8}\/ideas\//i;
 
@@ -64,9 +65,12 @@ export async function hydrateTermsFromGlobalKnowledge(sql, terms, { country = 'U
   const days = Number.isFinite(Number(refreshDays)) && Number(refreshDays) >= 0 ? Number(refreshDays) : 7;
   const termList = Array.from(pairs.keys()).sort();
   const slugList = termList.map((t) => pairs.get(t));
-  let rows;
+  const rows = [];
   try {
-    rows = await sql`
+    for (let i = 0; i < termList.length; i += KNOWLEDGE_BATCH_SIZE) {
+      const tChunk = termList.slice(i, i + KNOWLEDGE_BATCH_SIZE);
+      const sChunk = slugList.slice(i, i + KNOWLEDGE_BATCH_SIZE);
+      const chunkRows = await sql`
       SELECT i.term, i.slug,
              pit.mapped, pit.interest_id AS pit_interest_id, pit.canonical_url,
              pit.search_volume AS pit_search_volume, pit.has_explicit_volume,
@@ -74,7 +78,7 @@ export async function hydrateTermsFromGlobalKnowledge(sql, terms, { country = 'U
              tc.payload AS peak_payload, tc.updated_at AS peak_updated_at,
              tk.interest_id AS tk_interest_id, tk.search_volume AS tk_search_volume,
              tk.seo_breadcrumbs AS tk_seo_breadcrumbs, tk.taxonomy_checked_at
-      FROM UNNEST(${termList}::text[], ${slugList}::text[]) AS i(term, slug)
+      FROM UNNEST(${tChunk}::text[], ${sChunk}::text[]) AS i(term, slug)
       LEFT JOIN pinterest_interest_taxonomy pit ON pit.country = ${cc} AND pit.slug = i.slug
       LEFT JOIN trends_cache tc ON tc.cache_kind = ${PREDICTED_PEAKS_CACHE_KIND}
         AND tc.country = ${cc} AND tc.filter_key = i.term AND tc.expires_at > NOW()
@@ -85,6 +89,8 @@ export async function hydrateTermsFromGlobalKnowledge(sql, terms, { country = 'U
       ) tk ON TRUE
       WHERE pit.slug IS NOT NULL OR tc.filter_key IS NOT NULL OR tk.taxonomy_checked_at IS NOT NULL OR tk.interest_id IS NOT NULL;
     `;
+      if (Array.isArray(chunkRows) && chunkRows.length > 0) rows.push(...chunkRows);
+    }
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     console.warn(`[taxonomy-knowledge] read-through failed (${cc}):`, String(err?.message || err).slice(0, 200));
@@ -189,11 +195,12 @@ export async function persistTermKnowledgeWriteThrough(sql, entries, {
   });
   const [cc, wid, cid, fid] = [normalizeCountry(country), toPositiveInt(workspaceId), toPositiveInt(clusterId), toPositiveInt(folderId)];
   try {
-    if (taxRows.length > 0) {
+    for (let i = 0; i < taxRows.length; i += KNOWLEDGE_BATCH_SIZE) {
+      const taxChunk = taxRows.slice(i, i + KNOWLEDGE_BATCH_SIZE);
       const tkRes = await sql`
         WITH incoming AS (
           SELECT r.keyword, r.interest_id, r.search_volume, r.seo_breadcrumbs
-          FROM jsonb_to_recordset(${jsonbParam(sql, taxRows)}) AS r(keyword text, interest_id text, search_volume bigint, seo_breadcrumbs jsonb)
+          FROM jsonb_to_recordset(${jsonbParam(sql, taxChunk)}) AS r(keyword text, interest_id text, search_volume bigint, seo_breadcrumbs jsonb)
         )
         UPDATE tracked_keywords tk
         SET interest_id = COALESCE(inc.interest_id, tk.interest_id),
@@ -209,13 +216,14 @@ export async function persistTermKnowledgeWriteThrough(sql, entries, {
             OR tk.taxonomy_checked_at IS NULL OR tk.taxonomy_checked_at <= NOW() - INTERVAL '15 minutes')
         RETURNING tk.id;
       `;
-      result.trackedUpdated = Array.isArray(tkRes) ? tkRes.length : 0;
+      result.trackedUpdated += Array.isArray(tkRes) ? tkRes.length : 0;
     }
-    if (peakRows.length > 0) {
+    for (let i = 0; i < peakRows.length; i += KNOWLEDGE_BATCH_SIZE) {
+      const peakChunk = peakRows.slice(i, i + KNOWLEDGE_BATCH_SIZE);
       const pkRes = await sql`
         INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
         SELECT ${PREDICTED_PEAKS_CACHE_KIND}, ${cc}, r.filter_key, r.payload, NOW() + INTERVAL '7 days', NOW()
-        FROM jsonb_to_recordset(${jsonbParam(sql, peakRows)}) AS r(filter_key text, payload jsonb)
+        FROM jsonb_to_recordset(${jsonbParam(sql, peakChunk)}) AS r(filter_key text, payload jsonb)
         ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
           payload = CASE
             WHEN (EXCLUDED.payload->>'has_prediction') = 'false' THEN
@@ -226,89 +234,96 @@ export async function persistTermKnowledgeWriteThrough(sql, entries, {
           expires_at = EXCLUDED.expires_at, updated_at = NOW()
         RETURNING filter_key;
       `;
-      result.predictedPeaksUpdated = Array.isArray(pkRes) ? pkRes.length : 0;
+      result.predictedPeaksUpdated += Array.isArray(pkRes) ? pkRes.length : 0;
     }
     if (wid && (cid || fid)) {
-      const nckRes = await sql`
-        WITH target_cluster AS (
-          SELECT COALESCE(${cid}::bigint, (SELECT kf.source_cluster_id FROM keyword_folders kf WHERE kf.id = ${fid}::int AND kf.workspace_id = ${wid})) AS cid
-        ),
-        incoming AS (
-          SELECT r.keyword, r.slug, r.interest_id, r.idea_url, r.search_volume, r.weekly_change, r.monthly_change,
-                 r.yearly_change, r.predicted_90d_growth, NULLIF(r.predicted_peak_date, '')::date AS predicted_peak_date,
-                 r.is_predicted_peak_rising, r.has_tax, r.clear_tax, r.clear_peak, r.has_positive_peak, r.now_iso
-          FROM jsonb_to_recordset(${jsonbParam(sql, rows)}) AS r(
-            keyword text, slug text, interest_id text, idea_url text, search_volume bigint,
-            weekly_change double precision, monthly_change double precision, yearly_change double precision,
-            predicted_90d_growth double precision, predicted_peak_date text, is_predicted_peak_rising boolean,
-            has_tax boolean, clear_tax boolean, clear_peak boolean, has_positive_peak boolean, now_iso text)
-        ),
-        matched AS (
-          SELECT DISTINCT ON (nck.cluster_id, nck.normalized_keyword)
-            nck.cluster_id, nck.normalized_keyword, inc.slug, inc.interest_id, inc.idea_url, inc.search_volume,
-            inc.weekly_change, inc.monthly_change, inc.yearly_change, inc.predicted_90d_growth, inc.predicted_peak_date,
-            inc.is_predicted_peak_rising, inc.has_tax, inc.clear_tax, inc.clear_peak, inc.has_positive_peak, inc.now_iso,
-            CASE WHEN pit.mapped THEN pit.search_volume ELSE NULL END AS pit_search_volume
-          FROM newborn_cluster_keywords nck
-          JOIN target_cluster tc_id ON nck.cluster_id = tc_id.cid
-          JOIN incoming inc ON nck.normalized_keyword = inc.keyword OR (inc.slug IS NOT NULL AND nck.slug = inc.slug)
-          LEFT JOIN pinterest_interest_taxonomy pit ON pit.country = ${cc} AND pit.slug = COALESCE(inc.slug, nck.slug)
-          WHERE nck.workspace_id = ${wid}
-          ORDER BY nck.cluster_id, nck.normalized_keyword, (nck.normalized_keyword = inc.keyword) DESC, inc.keyword ASC
-        )
-        UPDATE newborn_cluster_keywords nck
-        SET interest_id = CASE WHEN m.clear_tax THEN NULL ELSE COALESCE(m.interest_id, nck.interest_id) END,
-            slug = COALESCE(m.slug, nck.slug),
-            idea_url = CASE WHEN m.clear_tax THEN NULL ELSE COALESCE(m.idea_url, nck.idea_url) END,
-            weekly_change = COALESCE(m.weekly_change, nck.weekly_change),
-            monthly_change = COALESCE(m.monthly_change, nck.monthly_change),
-            yearly_change = COALESCE(m.yearly_change, nck.yearly_change),
-            predicted_90d_growth = CASE WHEN m.clear_peak THEN NULL ELSE COALESCE(m.predicted_90d_growth, nck.predicted_90d_growth) END,
-            predicted_peak_date = CASE WHEN m.clear_peak THEN NULL ELSE COALESCE(m.predicted_peak_date, nck.predicted_peak_date) END,
-            volume_error = CASE WHEN m.has_tax THEN FALSE ELSE nck.volume_error END,
-            volume_error_reason = CASE WHEN m.has_tax THEN NULL ELSE nck.volume_error_reason END,
-            metadata = (CASE WHEN m.clear_tax THEN (COALESCE(nck.metadata, '{}'::jsonb) - 'volume') ELSE COALESCE(nck.metadata, '{}'::jsonb) END)
-              || CASE WHEN m.clear_tax THEN jsonb_build_object('has_taxonomy', FALSE, 'volume_enriched', TRUE, 'last_enriched_at', m.now_iso)
-                      WHEN m.has_tax THEN jsonb_build_object('has_taxonomy', (m.interest_id IS NOT NULL), 'volume_enriched', TRUE, 'last_enriched_at', m.now_iso)
-                        || CASE WHEN m.search_volume IS NOT NULL AND m.search_volume > 0 THEN jsonb_build_object('volume', m.search_volume) ELSE '{}'::jsonb END
-                      ELSE '{}'::jsonb END
-              || CASE WHEN m.clear_peak THEN jsonb_build_object('has_prediction', FALSE, 'is_predicted_peak_rising', FALSE, 'metrics_checked', TRUE)
-                      WHEN m.has_positive_peak THEN jsonb_build_object('has_prediction', TRUE, 'is_predicted_peak_rising', m.is_predicted_peak_rising, 'metrics_checked', TRUE)
-                      ELSE '{}'::jsonb END,
-            updated_at = NOW()
-        FROM matched m
-        WHERE nck.cluster_id = m.cluster_id AND nck.normalized_keyword = m.normalized_keyword
-        RETURNING nck.cluster_id, nck.normalized_keyword, nck.interest_id, nck.sources,
-                  nck.weekly_change, nck.monthly_change, nck.yearly_change,
-                  nck.predicted_90d_growth, nck.predicted_peak_date, nck.sort_score, nck.metadata,
-                  m.search_volume AS incoming_volume, m.pit_search_volume;`;
-      result.clusterKeywordsUpdated = Array.isArray(nckRes) ? nckRes.length : 0;
-      const scoreUpdates = [];
-      for (const updatedRow of (Array.isArray(nckRes) ? nckRes : [])) {
-        const rCid = toPositiveInt(updatedRow?.cluster_id);
-        const rNk = normalizeTerm(updatedRow?.normalized_keyword);
-        if (!rCid || !rNk) continue;
-        const meta = parseJsonObject(updatedRow.metadata, { fallback: {} });
-        const effVol = toFiniteOrNull(updatedRow.incoming_volume) ?? toFiniteOrNull(updatedRow.pit_search_volume) ?? toFiniteOrNull(meta.volume);
-        const nextScore = computeClusterKeywordScore({
-          volume: effVol, weekly_change: updatedRow.weekly_change, monthly_change: updatedRow.monthly_change,
-          yearly_change: updatedRow.yearly_change, sources: toJsonArray(updatedRow.sources),
-          interest_id: updatedRow.interest_id,
-          has_taxonomy: meta.has_taxonomy === true || Boolean(normalizePinterestInterestId(updatedRow.interest_id)),
-          has_prediction: meta.has_prediction, predicted_90d_growth: updatedRow.predicted_90d_growth,
-          predicted_peak_date: updatedRow.predicted_peak_date,
-          is_predicted_peak_rising: meta.is_predicted_peak_rising === true, metadata: meta
-        });
-        const prevScore = toFiniteOrNull(updatedRow.sort_score);
-        if (prevScore === null || Math.abs(nextScore - prevScore) >= 0.05) {
-          scoreUpdates.push({ cluster_id: rCid, normalized_keyword: rNk, sort_score: nextScore });
+      const scoreUpdateByKey = new Map();
+      for (let i = 0; i < rows.length; i += KNOWLEDGE_BATCH_SIZE) {
+        const nckChunk = rows.slice(i, i + KNOWLEDGE_BATCH_SIZE);
+        const nckRes = await sql`
+          WITH target_cluster AS (
+            SELECT COALESCE(${cid}::bigint, (SELECT kf.source_cluster_id FROM keyword_folders kf WHERE kf.id = ${fid}::int AND kf.workspace_id = ${wid})) AS cid
+          ),
+          incoming AS (
+            SELECT r.keyword, r.slug, r.interest_id, r.idea_url, r.search_volume, r.weekly_change, r.monthly_change,
+                   r.yearly_change, r.predicted_90d_growth, NULLIF(r.predicted_peak_date, '')::date AS predicted_peak_date,
+                   r.is_predicted_peak_rising, r.has_tax, r.clear_tax, r.clear_peak, r.has_positive_peak, r.now_iso
+            FROM jsonb_to_recordset(${jsonbParam(sql, nckChunk)}) AS r(
+              keyword text, slug text, interest_id text, idea_url text, search_volume bigint,
+              weekly_change double precision, monthly_change double precision, yearly_change double precision,
+              predicted_90d_growth double precision, predicted_peak_date text, is_predicted_peak_rising boolean,
+              has_tax boolean, clear_tax boolean, clear_peak boolean, has_positive_peak boolean, now_iso text)
+          ),
+          matched AS (
+            SELECT DISTINCT ON (nck.cluster_id, nck.normalized_keyword)
+              nck.cluster_id, nck.normalized_keyword, inc.slug, inc.interest_id, inc.idea_url, inc.search_volume,
+              inc.weekly_change, inc.monthly_change, inc.yearly_change, inc.predicted_90d_growth, inc.predicted_peak_date,
+              inc.is_predicted_peak_rising, inc.has_tax, inc.clear_tax, inc.clear_peak, inc.has_positive_peak, inc.now_iso,
+              CASE WHEN pit.mapped THEN pit.search_volume ELSE NULL END AS pit_search_volume
+            FROM newborn_cluster_keywords nck
+            JOIN target_cluster tc_id ON nck.cluster_id = tc_id.cid
+            JOIN incoming inc ON nck.normalized_keyword = inc.keyword OR (inc.slug IS NOT NULL AND nck.slug = inc.slug)
+            LEFT JOIN pinterest_interest_taxonomy pit ON pit.country = ${cc} AND pit.slug = COALESCE(inc.slug, nck.slug)
+            WHERE nck.workspace_id = ${wid}
+            ORDER BY nck.cluster_id, nck.normalized_keyword, (nck.normalized_keyword = inc.keyword) DESC, inc.keyword ASC
+          )
+          UPDATE newborn_cluster_keywords nck
+          SET interest_id = CASE WHEN m.clear_tax THEN NULL ELSE COALESCE(m.interest_id, nck.interest_id) END,
+              slug = COALESCE(m.slug, nck.slug),
+              idea_url = CASE WHEN m.clear_tax THEN NULL ELSE COALESCE(m.idea_url, nck.idea_url) END,
+              weekly_change = COALESCE(m.weekly_change, nck.weekly_change),
+              monthly_change = COALESCE(m.monthly_change, nck.monthly_change),
+              yearly_change = COALESCE(m.yearly_change, nck.yearly_change),
+              predicted_90d_growth = CASE WHEN m.clear_peak THEN NULL ELSE COALESCE(m.predicted_90d_growth, nck.predicted_90d_growth) END,
+              predicted_peak_date = CASE WHEN m.clear_peak THEN NULL ELSE COALESCE(m.predicted_peak_date, nck.predicted_peak_date) END,
+              volume_error = CASE WHEN m.has_tax THEN FALSE ELSE nck.volume_error END,
+              volume_error_reason = CASE WHEN m.has_tax THEN NULL ELSE nck.volume_error_reason END,
+              metadata = (CASE WHEN m.clear_tax THEN (COALESCE(nck.metadata, '{}'::jsonb) - 'volume') ELSE COALESCE(nck.metadata, '{}'::jsonb) END)
+                || CASE WHEN m.clear_tax THEN jsonb_build_object('has_taxonomy', FALSE, 'volume_enriched', TRUE, 'last_enriched_at', m.now_iso)
+                        WHEN m.has_tax THEN jsonb_build_object('has_taxonomy', (m.interest_id IS NOT NULL), 'volume_enriched', TRUE, 'last_enriched_at', m.now_iso)
+                          || CASE WHEN m.search_volume IS NOT NULL AND m.search_volume > 0 THEN jsonb_build_object('volume', m.search_volume) ELSE '{}'::jsonb END
+                        ELSE '{}'::jsonb END
+                || CASE WHEN m.clear_peak THEN jsonb_build_object('has_prediction', FALSE, 'is_predicted_peak_rising', FALSE, 'metrics_checked', TRUE)
+                        WHEN m.has_positive_peak THEN jsonb_build_object('has_prediction', TRUE, 'is_predicted_peak_rising', m.is_predicted_peak_rising, 'metrics_checked', TRUE)
+                        ELSE '{}'::jsonb END,
+              updated_at = NOW()
+          FROM matched m
+          WHERE nck.cluster_id = m.cluster_id AND nck.normalized_keyword = m.normalized_keyword
+          RETURNING nck.cluster_id, nck.normalized_keyword, nck.interest_id, nck.sources,
+                    nck.weekly_change, nck.monthly_change, nck.yearly_change,
+                    nck.predicted_90d_growth, nck.predicted_peak_date, nck.sort_score, nck.metadata,
+                    m.search_volume AS incoming_volume, m.pit_search_volume;`;
+        result.clusterKeywordsUpdated += Array.isArray(nckRes) ? nckRes.length : 0;
+        for (const updatedRow of (Array.isArray(nckRes) ? nckRes : [])) {
+          const rCid = toPositiveInt(updatedRow?.cluster_id);
+          const rNk = normalizeTerm(updatedRow?.normalized_keyword);
+          if (!rCid || !rNk) continue;
+          const meta = parseJsonObject(updatedRow.metadata, { fallback: {} });
+          const effVol = toFiniteOrNull(updatedRow.incoming_volume) ?? toFiniteOrNull(updatedRow.pit_search_volume) ?? toFiniteOrNull(meta.volume);
+          const nextScore = computeClusterKeywordScore({
+            volume: effVol, weekly_change: updatedRow.weekly_change, monthly_change: updatedRow.monthly_change,
+            yearly_change: updatedRow.yearly_change, sources: toJsonArray(updatedRow.sources),
+            interest_id: updatedRow.interest_id,
+            has_taxonomy: meta.has_taxonomy === true || Boolean(normalizePinterestInterestId(updatedRow.interest_id)),
+            has_prediction: meta.has_prediction, predicted_90d_growth: updatedRow.predicted_90d_growth,
+            predicted_peak_date: updatedRow.predicted_peak_date,
+            is_predicted_peak_rising: meta.is_predicted_peak_rising === true, metadata: meta
+          });
+          const prevScore = toFiniteOrNull(updatedRow.sort_score);
+          if (prevScore === null || Math.abs(nextScore - prevScore) >= 0.05) {
+            scoreUpdateByKey.set(`${rCid}:${rNk}`, { cluster_id: rCid, normalized_keyword: rNk, sort_score: nextScore });
+          }
         }
       }
-      if (scoreUpdates.length > 0) {
+      const scoreUpdates = Array.from(scoreUpdateByKey.values()).sort((a, b) => (
+        a.cluster_id !== b.cluster_id ? a.cluster_id - b.cluster_id : (a.normalized_keyword < b.normalized_keyword ? -1 : a.normalized_keyword > b.normalized_keyword ? 1 : 0)
+      ));
+      for (let i = 0; i < scoreUpdates.length; i += KNOWLEDGE_BATCH_SIZE) {
+        const scoreChunk = scoreUpdates.slice(i, i + KNOWLEDGE_BATCH_SIZE);
         await sql`
           WITH incoming AS (
             SELECT r.cluster_id, r.normalized_keyword, r.sort_score
-            FROM jsonb_to_recordset(${jsonbParam(sql, scoreUpdates)}) AS r(cluster_id bigint, normalized_keyword text, sort_score double precision)
+            FROM jsonb_to_recordset(${jsonbParam(sql, scoreChunk)}) AS r(cluster_id bigint, normalized_keyword text, sort_score double precision)
           )
           UPDATE newborn_cluster_keywords nck
           SET sort_score = inc.sort_score, updated_at = NOW()

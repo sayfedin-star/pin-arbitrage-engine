@@ -16,6 +16,7 @@ import { sqlFrag, execComposedSql } from '../../lib/sql-fragments.mjs';
 import { buildWhoisDueWhereFrag, buildAdsDueWhereFrag } from './enrichment-scope-sql.mjs';
 
 const ROLLUP_SELF_HEAL_COOLDOWN_MS = 60_000;
+const ROLLUP_SELF_HEAL_COOLDOWN_MAX_ENTRIES = 512;
 const DOMAIN_WORKFLOW_FILE = 'domain-intelligence.yml';
 const DEFAULT_GITHUB_REPO = 'sayfedin-star/pin-arbitrage-engine';
 
@@ -23,6 +24,14 @@ const lastDispatchByWorkspace = new Map();
 
 export function resetRollupSelfHealCooldownForTest() {
   lastDispatchByWorkspace.clear();
+}
+
+export function _getRollupSelfHealCooldownStatsForTest(probeWid = null) {
+  return {
+    size: lastDispatchByWorkspace.size,
+    maxEntries: ROLLUP_SELF_HEAL_COOLDOWN_MAX_ENTRIES,
+    hasWorkspace: probeWid !== null ? lastDispatchByWorkspace.has(probeWid) : false
+  };
 }
 
 function isAutomatedTestMode(env) {
@@ -119,11 +128,17 @@ async function probeWorkspaceDomainFactsDue(sql, workspaceId) {
   return { hasDue, reason: hasDue ? 'facts_due' : 'fresh' };
 }
 
-function pruneCooldownMap(nowMs) {
-  if (lastDispatchByWorkspace.size <= 500) return;
-  for (const [k, ts] of lastDispatchByWorkspace.entries()) {
-    if (nowMs - ts >= ROLLUP_SELF_HEAL_COOLDOWN_MS) lastDispatchByWorkspace.delete(k);
+function recordCooldownDispatch(wid, nowMs) {
+  if (lastDispatchByWorkspace.has(wid)) {
+    lastDispatchByWorkspace.delete(wid);
+  } else {
+    while (lastDispatchByWorkspace.size >= ROLLUP_SELF_HEAL_COOLDOWN_MAX_ENTRIES) {
+      const oldestKey = lastDispatchByWorkspace.keys().next().value;
+      if (oldestKey === undefined) break;
+      lastDispatchByWorkspace.delete(oldestKey);
+    }
   }
+  lastDispatchByWorkspace.set(wid, nowMs);
 }
 
 /**
@@ -158,18 +173,23 @@ export async function maybeAutoDispatchDomainEnrichment(sql, {
     return { status: 'fresh', dispatched: false, has_due: false, workspace_id: wid };
   }
 
-  pruneCooldownMap(nowMs);
   const lastTs = lastDispatchByWorkspace.get(wid);
-  if (lastTs !== undefined && (nowMs - lastTs) < ROLLUP_SELF_HEAL_COOLDOWN_MS) {
-    const remainingSec = Math.max(1, Math.ceil((ROLLUP_SELF_HEAL_COOLDOWN_MS - (nowMs - lastTs)) / 1000));
-    return {
-      status: 'cooldown',
-      dispatched: false,
-      has_due: true,
-      cooldown_active: true,
-      retry_after_seconds: remainingSec,
-      workspace_id: wid
-    };
+  if (lastTs !== undefined) {
+    const elapsedMs = nowMs - lastTs;
+    if (elapsedMs < ROLLUP_SELF_HEAL_COOLDOWN_MS) {
+      lastDispatchByWorkspace.delete(wid);
+      lastDispatchByWorkspace.set(wid, lastTs);
+      const remainingSec = Math.max(1, Math.ceil((ROLLUP_SELF_HEAL_COOLDOWN_MS - elapsedMs) / 1000));
+      return {
+        status: 'cooldown',
+        dispatched: false,
+        has_due: true,
+        cooldown_active: true,
+        retry_after_seconds: remainingSec,
+        workspace_id: wid
+      };
+    }
+    lastDispatchByWorkspace.delete(wid);
   }
 
   const auth = resolveSelfHealWorkflowAuth(env);
@@ -196,7 +216,7 @@ export async function maybeAutoDispatchDomainEnrichment(sql, {
       }
     );
     if (dispatchRes?.ok) {
-      lastDispatchByWorkspace.set(wid, nowMs);
+      recordCooldownDispatch(wid, nowMs);
       return {
         status: 'dispatched',
         dispatched: true,

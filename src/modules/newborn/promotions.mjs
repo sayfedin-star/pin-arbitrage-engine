@@ -9,7 +9,7 @@
  */
 
 import { isValidPinId } from '../../http/security-and-response.mjs';
-import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { jsonbParam, runInRetryableTx } from '../../db/client.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import {
   parseCampaignSelectionInputs,
@@ -40,7 +40,7 @@ const compareAscii = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 
 /**
  * Promotes staged Newborn candidate pins into selected SSOT destinations inside a single
- * atomic PostgreSQL transaction (`runInTx`):
+ * atomic PostgreSQL transaction (`runInRetryableTx`):
  * - `universal_master_pins` + `pins_daily_metrics`
  * - Campaign Folder tracking (`campaign_tracked_pins` with `source_type = 'newborn'`, zero fake SERP rows)
  * - Strictly zero automatic `workspace_watchlist` insertions (Personal Bookmark Vault is 100% manual)
@@ -168,19 +168,14 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     };
   }
 
-  const appliedDestinations = [];
-  let anchorsCreated = 0;
-  let campaignTrackedCreated = 0;
   const watchlistTrackedCreated = 0;
-  let creatorTrackedCount = 0;
-  const createdKeywords = [];
-  let clusterSeedsCreated = 0;
+  const preTxCreatedKeywords = [];
   let intakeResult = null;
   const promotedIds = candidateRows.map((c) => String(c.pin_id)).sort(compareAscii);
 
   // Identify candidate keywords before DB commit so untracked terms route through unified Intake SSOT
   // (pre-flight GitHub auth check + rollback + truthful 502/503; 0 GITHUB_TOKEN needed when 0 untracked terms)
-  const linkedKeywordIds = new Set();
+  const preTxLinkedKeywordIds = new Set();
   const unifiedKeywordsToLink = new Set();
 
   if (promoteKeyword) {
@@ -203,7 +198,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     }
   }
 
-  let createdNewFolder = false;
+  let preTxCreatedNewFolder = false;
   let untrackedTerms = [];
   if (unifiedKeywordsToLink.size > 0) {
     const kwPartition = await findUntrackedCandidateKeywords(sql, {
@@ -212,9 +207,9 @@ export async function promoteNewbornCandidates(sql, options = {}) {
       keywords: Array.from(unifiedKeywordsToLink)
     });
     for (const kw of kwPartition.alreadyTracked) {
-      if (!linkedKeywordIds.has(kw.id)) {
-        linkedKeywordIds.add(kw.id);
-        createdKeywords.push(kw);
+      if (!preTxLinkedKeywordIds.has(kw.id)) {
+        preTxLinkedKeywordIds.add(kw.id);
+        preTxCreatedKeywords.push(kw);
       }
     }
     untrackedTerms = kwPartition.untrackedTerms;
@@ -234,65 +229,85 @@ export async function promoteNewbornCandidates(sql, options = {}) {
       });
       if (numericFolderId === null && Number.isInteger(Number(intakeResult?.folder_id)) && Number(intakeResult.folder_id) > 0) {
         numericFolderId = Number(intakeResult.folder_id);
-        createdNewFolder = true;
+        preTxCreatedNewFolder = true;
       }
       const intakeKeywordsList = Array.isArray(intakeResult?.registeredKeywords)
         ? intakeResult.registeredKeywords
         : (Array.isArray(intakeResult?.keywords) ? intakeResult.keywords : []);
       for (const kw of intakeKeywordsList) {
         const kid = Number(kw?.id);
-        if (Number.isInteger(kid) && kid > 0 && !linkedKeywordIds.has(kid)) {
-          linkedKeywordIds.add(kid);
-          createdKeywords.push({ id: kid, keyword: kw.keyword });
+        if (Number.isInteger(kid) && kid > 0 && !preTxLinkedKeywordIds.has(kid)) {
+          preTxLinkedKeywordIds.add(kid);
+          preTxCreatedKeywords.push({ id: kid, keyword: kw.keyword });
         }
       }
       untrackedTerms = [];
     }
   }
 
-  await runInTx(sql, async (tx) => {
-    if (numericFolderId === null && cleanNewFolderName) {
+  const preTxFolderId = numericFolderId;
+  const {
+    folderId: committedFolderId,
+    createdNewFolder,
+    appliedDestinations,
+    anchorsCreated,
+    campaignTrackedCreated,
+    creatorTrackedCount,
+    createdKeywords,
+    clusterSeedsCreated
+  } = await runInRetryableTx(sql, async (tx) => {
+    let txFolderId = preTxFolderId;
+    let txCreatedNewFolder = preTxCreatedNewFolder;
+    const txAppliedDestinations = [];
+    let txAnchorsCreated = 0;
+    let txCampaignTrackedCreated = 0;
+    let txCreatorTrackedCount = 0;
+    let txClusterSeedsCreated = 0;
+    const txLinkedKeywordIds = new Set(preTxLinkedKeywordIds);
+    const txCreatedKeywords = [...preTxCreatedKeywords];
+
+    if (txFolderId === null && cleanNewFolderName) {
       const folderRes = await findOrCreateCampaignFolderTx(tx, {
         workspaceId: resolvedWorkspaceId,
         name: cleanNewFolderName,
         strictCreate
       });
-      numericFolderId = Number(folderRes.folder.id);
-      createdNewFolder = createdNewFolder || folderRes.created;
+      txFolderId = Number(folderRes.folder.id);
+      txCreatedNewFolder = txCreatedNewFolder || folderRes.created;
     }
 
     // 1. Ingest into universal_master_pins + pins_daily_metrics
-    if (promoteToDailySsot || numericFolderId !== null || promoteKeyword) {
+    if (promoteToDailySsot || txFolderId !== null || promoteKeyword) {
       const masterBatch = candidateRows.map(normalizeCandidateForMasterIngest);
       await ingestPinsBatch(tx, masterBatch, { pillar: 'newborn', inTransaction: true });
-      appliedDestinations.push('daily_ssot');
+      txAppliedDestinations.push('daily_ssot');
     }
 
     // 2A. Atomically link remaining or existing workspace keywords into keyword_folder_items
-    if (numericFolderId !== null && (untrackedTerms.length > 0 || linkedKeywordIds.size > 0)) {
+    if (txFolderId !== null && (untrackedTerms.length > 0 || txLinkedKeywordIds.size > 0)) {
       const linkedRows = await ensureFolderKeywordsLinkedTx(tx, {
-        folderId: numericFolderId,
+        folderId: txFolderId,
         workspaceId: resolvedWorkspaceId,
         keywords: untrackedTerms,
-        keywordIds: Array.from(linkedKeywordIds),
+        keywordIds: Array.from(txLinkedKeywordIds),
         category: 'Newborn Breakout',
         notes: 'Promoted from Newborn Studio'
       });
       for (const kw of linkedRows) {
-        if (!linkedKeywordIds.has(kw.id)) {
-          linkedKeywordIds.add(kw.id);
-          createdKeywords.push(kw);
+        if (!txLinkedKeywordIds.has(kw.id)) {
+          txLinkedKeywordIds.add(kw.id);
+          txCreatedKeywords.push(kw);
         }
       }
     }
-    if (createdKeywords.length > 0) appliedDestinations.push('tracked_keywords');
+    if (txCreatedKeywords.length > 0) txAppliedDestinations.push('tracked_keywords');
 
     // 2B. Campaign Folder tracking (`campaign_tracked_pins`); NEVER auto-insert into Personal Watchlist Vault
-    if (numericFolderId !== null) {
+    if (txFolderId !== null) {
       await tx`
         DELETE FROM public.campaign_dismissed_pins
         WHERE workspace_id = ${resolvedWorkspaceId}
-          AND folder_id = ${numericFolderId}
+          AND folder_id = ${txFolderId}
           AND pin_id = ANY(${promotedIds}::text[]);
       `;
       const seedQueryByPin = new Map();
@@ -300,16 +315,16 @@ export async function promoteNewbornCandidates(sql, options = {}) {
         const sq = c.metadata?.root_seed_query || c.seed_query || c.crossover_blueprint?.primary_keyword || null;
         if (sq) seedQueryByPin.set(String(c.pin_id), sq);
       }
-      campaignTrackedCreated = await enrollCampaignTrackedPinsTx(tx, {
-        folderId: numericFolderId,
+      txCampaignTrackedCreated = await enrollCampaignTrackedPinsTx(tx, {
+        folderId: txFolderId,
         workspaceId: resolvedWorkspaceId,
         pinIds: promotedIds,
         sourceType: 'newborn',
         sourceRef: (typeof source === 'string' && source.trim() ? source.trim() : 'discover_promote').slice(0, 255),
         seedQueryByPin
       });
-      anchorsCreated = campaignTrackedCreated;
-      appliedDestinations.push(`campaign_folder:${numericFolderId}`);
+      txAnchorsCreated = txCampaignTrackedCreated;
+      txAppliedDestinations.push(`campaign_folder:${txFolderId}`);
     }
 
     // 2C. Auto-enroll matching tracked creators into `workspace_creator_tracked_pins`
@@ -322,9 +337,9 @@ export async function promoteNewbornCandidates(sql, options = {}) {
         pinner_username: c.pinner_username || null
       })),
       enrollmentSource: 'auto_newborn',
-      sourceFolderId: numericFolderId
+      sourceFolderId: txFolderId
     });
-    creatorTrackedCount = Number(creatorEnrollRes?.enrolled_count || 0);
+    txCreatorTrackedCount = Number(creatorEnrollRes?.enrolled_count || 0);
 
     // 3. Optional /discovery Cluster Seeds promotion
     if (promoteClusterSeeds) {
@@ -334,8 +349,8 @@ export async function promoteNewbornCandidates(sql, options = {}) {
         is_competitor: true
       }));
       const createdSeeds = await bulkCreateClusterSeedsService(tx, seedsPayload);
-      clusterSeedsCreated = Array.isArray(createdSeeds) ? createdSeeds.length : seedsPayload.length;
-      appliedDestinations.push('cluster_seeds');
+      txClusterSeedsCreated = Array.isArray(createdSeeds) ? createdSeeds.length : seedsPayload.length;
+      txAppliedDestinations.push('cluster_seeds');
     }
 
     // 4. Mark staging rows as promoted in `workspace_newborn_pins` (sorted pin_ids for deterministic lock order)
@@ -343,14 +358,26 @@ export async function promoteNewbornCandidates(sql, options = {}) {
       UPDATE workspace_newborn_pins
       SET
         stage = 'promoted',
-        folder_id = COALESCE(folder_id, ${numericFolderId}),
+        folder_id = COALESCE(folder_id, ${txFolderId}),
         promoted_at = COALESCE(promoted_at, NOW()),
-        promoted_destinations = ${jsonbParam(tx, appliedDestinations)},
+        promoted_destinations = ${jsonbParam(tx, txAppliedDestinations)},
         updated_at = NOW()
       WHERE workspace_id = ${resolvedWorkspaceId}
         AND pin_id = ANY(${promotedIds}::text[]);
     `;
+
+    return {
+      folderId: txFolderId,
+      createdNewFolder: txCreatedNewFolder,
+      appliedDestinations: txAppliedDestinations,
+      anchorsCreated: txAnchorsCreated,
+      campaignTrackedCreated: txCampaignTrackedCreated,
+      creatorTrackedCount: txCreatorTrackedCount,
+      createdKeywords: txCreatedKeywords,
+      clusterSeedsCreated: txClusterSeedsCreated
+    };
   });
+  numericFolderId = committedFolderId;
 
   // 5. Real Cache Invalidations (single batched L3 pass)
   const scopes = ['newborn', 'pins', 'pulse', 'taxonomy'];

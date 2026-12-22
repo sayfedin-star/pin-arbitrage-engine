@@ -14,15 +14,14 @@ import {
 } from './cache-epochs.mjs';
 
 const DEFAULT_WS_ID = 1;
+const DEFAULT_REGISTERED_CACHE_MAX_BYTES = 4 * 1024 * 1024;
 const parsePositiveInt = (val) => parseStrictPositiveInt(val, { allowLeadingZeros: true });
 const getContextWorkspaceId = () => parsePositiveInt(globalThis.__requestContextStorage?.getStore?.()?.workspaceId);
 const workspaceCacheRegistry = new Map();
 const FOLDER_STATS_DIRTY_SCOPES = new Set(['folders', 'newborn', 'domains', 'keywords', 'creators', 'watchlist', 'pins', 'taxonomy', 'pulse']);
 let folderSummaryDirtyHook = null;
 
-export function setFolderSummaryDirtyHook(fn) {
-  folderSummaryDirtyHook = typeof fn === 'function' ? fn : null;
-}
+export function setFolderSummaryDirtyHook(fn) { folderSummaryDirtyHook = typeof fn === 'function' ? fn : null; }
 
 function triggerFolderSummaryDirtyHook(wid, fids, sql = null) {
   if (!folderSummaryDirtyHook) return;
@@ -72,6 +71,7 @@ export function registerWorkspaceCache(name, cacheInstance, opts = {}) {
   if (typeof cacheInstance.bindEpochScope === 'function') {
     cacheInstance.bindEpochScope({ scopes: opts.scopeResolver ? null : epochScopes, scopeResolver: opts.scopeResolver || null });
   }
+  if (typeof cacheInstance.maxBytes === 'number' && cacheInstance.maxBytes <= 0 && opts.allowUnboundedBytes !== true) cacheInstance.maxBytes = DEFAULT_REGISTERED_CACHE_MAX_BYTES;
   workspaceCacheRegistry.set(cleanName, {
     name: cleanName, nameLower, cache: cacheInstance, scope, epochScopes,
     workspaceScoped: opts.workspaceScoped !== false,
@@ -82,16 +82,14 @@ export function registerWorkspaceCache(name, cacheInstance, opts = {}) {
 
 export function getWorkspaceCacheRegistryStats() {
   const caches = {};
-  let totalEntries = 0;
-  let totalBytes = 0;
+  let [totalEntries, totalBytes, totalMaxBytes, totalOversized] = [0, 0, 0, 0];
   for (const [name, entry] of workspaceCacheRegistry.entries()) {
-    const size = Number(entry.cache?.size || 0);
-    const bytes = Number(entry.cache?.currentBytes || 0);
-    totalEntries += size;
-    totalBytes += bytes;
-    caches[name] = { scope: entry.scope, workspace_scoped: entry.workspaceScoped, entries: size, bytes };
+    const c = entry.cache;
+    const [size, bytes, maxBytes, maxEntries, oversized] = [Number(c?.size || 0), Number(c?.currentBytes || 0), Number(c?.maxBytes || 0), Number(c?.maxEntries || 0), Number(c?.oversizedRejections || 0)];
+    totalEntries += size; totalBytes += bytes; totalMaxBytes += maxBytes; totalOversized += oversized;
+    caches[name] = { scope: entry.scope, workspace_scoped: entry.workspaceScoped, entries: size, max_entries: maxEntries, bytes, max_bytes: maxBytes, oversized_rejections: oversized };
   }
-  return { registered_count: workspaceCacheRegistry.size, total_entries: totalEntries, total_bytes: totalBytes, caches };
+  return { registered_count: workspaceCacheRegistry.size, total_entries: totalEntries, total_bytes: totalBytes, total_max_bytes: totalMaxBytes, total_oversized_rejections: totalOversized, caches };
 }
 
 function normalizeScopeSet(scopes) {

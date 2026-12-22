@@ -52,10 +52,8 @@ async function resolveRelatedCrawlCookieCap(sql, { plannedMax, workspaceFilterId
     try {
       const summary = await getWorkspaceCookiePoolSummary(sql, wid);
       capped = Math.min(capped, applyCookieAwareShardCap({
-        plannedShards: base,
-        healthyPoolCount: summary?.healthy_count,
-        authMaxConcurrentShardsPerCookie: summary?.auth_max_concurrent_shards_per_cookie,
-        guestOnly: false
+        plannedShards: base, healthyPoolCount: summary?.healthy_count,
+        authMaxConcurrentShardsPerCookie: summary?.auth_max_concurrent_shards_per_cookie, guestOnly: false
       }));
     } catch (err) {
       if (isFatalPgSqlError(err)) throw err;
@@ -131,21 +129,16 @@ async function runJob2EnrichAndStage({
     failureCount += await finalizeCrawledSeedStaging(sql, {
       seed,
       crawlRes: {
-        totalCandidates: shardCandidates.length,
-        candidates: shardCandidates,
+        totalCandidates: shardCandidates.length, candidates: shardCandidates,
         workspacePinGraphRules: wsSettings?.pin_graph_rules || seed.workspace_pin_graph_rules || null,
-        aborted: Boolean(signal?.aborted),
-        authFailed: false, rateLimited: false, failed: false
+        aborted: Boolean(signal?.aborted), authFailed: false, rateLimited: false, failed: false
       },
       activeLinks: Array.isArray(seed.campaign_links) ? seed.campaign_links : [],
       workspaceFilterId, folderFilterId,
-      markCampaignPinGraphSeedStatus, recordCampaignRelatedPins, markSeedLinkFailed,
-      deferStatusMutation: true
+      markCampaignPinGraphSeedStatus, recordCampaignRelatedPins, markSeedLinkFailed, deferStatusMutation: true
     });
   }
-  if (failureCount > 0) {
-    throw new Error(`Related Pins Job-2 enrich/staging completed with ${failureCount} failure(s).`);
-  }
+  if (failureCount > 0) throw new Error(`Related Pins Job-2 enrich/staging completed with ${failureCount} failure(s).`);
 }
 
 /**
@@ -154,7 +147,8 @@ async function runJob2EnrichAndStage({
  */
 export async function runClusterIntelligenceMain({
   getSql, sql, noRetrySql, sqlWithRetry, signal = null, dispatcher = null,
-  enrichCandidatesWithPinMetrics, buildTargetPinSeeds, jobMode = parseClusterJobMode()
+  enrichCandidatesWithPinMetrics, buildTargetPinSeeds, jobMode = parseClusterJobMode(),
+  leaseRenewIntervalMs = 3 * 60 * 1000, maxConsecutiveLeaseFailures = 2, crawlSeedFn = crawlSeed
 }) {
   console.log(`=== Pinterest Algorithmic Arbitrage Engine (P2P · job=${jobMode}) ===`);
   getSql();
@@ -181,8 +175,7 @@ export async function runClusterIntelligenceMain({
 
   const resolveQueue = (overrides = {}) => resolveSeedsQueue({
     sql, sqlWithRetry, crawlMode, workspaceFilterId, folderFilterId, rawIdsAll,
-    shardIdx: null, shardTot: null, buildTargetPinSeeds,
-    applySeedSharding: false, runStartedAt, includeRecentlyCrawled: true,
+    shardIdx: null, shardTot: null, buildTargetPinSeeds, applySeedSharding: false, runStartedAt, includeRecentlyCrawled: true,
     ...overrides
   });
 
@@ -194,30 +187,18 @@ export async function runClusterIntelligenceMain({
     await writeGitHubOutput(flagKey, count > 0 ? 'true' : 'false');
     await writeGitHubOutput(countKey, String(shardCount));
     await writeGitHubOutput(shardsKey, JSON.stringify(Array.from({ length: shardCount }, (_, i) => i + 1)));
-    if (extra) {
-      for (const [k, v] of Object.entries(extra)) await writeGitHubOutput(k, String(v));
-    }
+    if (extra) for (const [k, v] of Object.entries(extra)) await writeGitHubOutput(k, String(v));
     return shardCount;
   };
 
   if (jobMode === 'plan-crawl') {
     const nowIso = new Date().toISOString();
-    const { seeds } = await resolveQueue({
-      includeRecentlyCrawled: forceRecrawl,
-      runStartedAt: forceRecrawl ? new Date(0).toISOString() : null
-    });
+    const { seeds } = await resolveQueue({ includeRecentlyCrawled: forceRecrawl, runStartedAt: forceRecrawl ? new Date(0).toISOString() : null });
     const seedCount = seeds.length;
     const maxPages = clampInt(process.env.MAX_PAGES, 60, 1, 200);
-    const manifestKey = seedCount > 0
-      ? await saveRelatedSeedManifest(sql, { crawlMode, workspaceFilterId, folderFilterId, pinIds: seeds.map((s) => s.pin_id) })
-      : '';
-    const crawlMaxShards = seedCount > 0
-      ? await resolveRelatedCrawlCookieCap(sql, { plannedMax: laneBudget.maxShards, workspaceFilterId, seeds })
-      : laneBudget.maxShards;
-    const shardCount = await emitShardPlan(
-      'has_seeds', 'shard_count', 'shards', seedCount, Math.min(crawlMaxShards, seedCount),
-      seedCount * maxPages * 25, { run_started_at: nowIso, manifest_key: manifestKey }
-    );
+    const manifestKey = seedCount > 0 ? await saveRelatedSeedManifest(sql, { crawlMode, workspaceFilterId, folderFilterId, pinIds: seeds.map((s) => s.pin_id) }) : '';
+    const crawlMaxShards = seedCount > 0 ? await resolveRelatedCrawlCookieCap(sql, { plannedMax: laneBudget.maxShards, workspaceFilterId, seeds }) : laneBudget.maxShards;
+    const shardCount = await emitShardPlan('has_seeds', 'shard_count', 'shards', seedCount, Math.min(crawlMaxShards, seedCount), seedCount * maxPages * 25, { run_started_at: nowIso, manifest_key: manifestKey });
     console.log(`[plan-crawl] lane=${laneBudget.lane} maxShards=${crawlMaxShards}/${laneBudget.maxShards} seeds=${seedCount}, shards=${shardCount}, manifest=${manifestKey || 'none'}, run_started_at=${nowIso}`);
     return { seedCount, shardCount, lane: laneBudget.lane, maxShards: crawlMaxShards, laneMaxShards: laneBudget.maxShards, manifestKey, runStartedAt: nowIso };
   }
@@ -227,8 +208,7 @@ export async function runClusterIntelligenceMain({
     const seedIds = Array.from(new Set(seeds.map((s) => String(s.pin_id || '').trim()).filter(Boolean)));
     const rows = seedIds.length > 0
       ? await sqlWithRetry(() => sql`
-          SELECT COUNT(DISTINCT cgn.candidate_pin_id)::int AS cnt
-          FROM candidate_graph_nodes cgn
+          SELECT COUNT(DISTINCT cgn.candidate_pin_id)::int AS cnt FROM candidate_graph_nodes cgn
           LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
           WHERE cgn.seed_pin_id = ANY(${seedIds}::text[]) AND ${liveMasterPinPredicateSql(sql, 'ump')};`)
       : [];
@@ -245,29 +225,18 @@ export async function runClusterIntelligenceMain({
       console.log(`[finalize] Finalized status for ${seeds.length} seed(s).`);
       return;
     }
-    if (seeds.length === 0) {
-      console.log('[enrich] No target seeds to enrich/stage. Exiting cleanly.');
-      return;
-    }
+    if (seeds.length === 0) { console.log('[enrich] No target seeds to enrich/stage. Exiting cleanly.'); return; }
     if (!isTestEnv() && shardTot > 1 && shardIdx > 0) await sleepAbortable(Math.min(15000, shardIdx * 750), signal);
     if (signal?.aborted) return;
-    await runJob2EnrichAndStage({
-      sql, signal, deadlineMs, dispatcher, targetSeeds: seeds, shardIdx, shardTot,
-      workspaceFilterId, folderFilterId, enrichCandidatesWithPinMetrics
-    });
+    await runJob2EnrichAndStage({ sql, signal, deadlineMs, dispatcher, targetSeeds: seeds, shardIdx, shardTot, workspaceFilterId, folderFilterId, enrichCandidatesWithPinMetrics });
     console.log('[+] Related Pins Job-2 enrich & staging worker finished.');
     return;
   }
 
   const { seeds: seedsToProcess, emptyForShard, effectiveShardTot } = await resolveQueue({
-    shardIdx, shardTot, applySeedSharding: true,
-    includeRecentlyCrawled: forceRecrawl,
-    runStartedAt: forceRecrawl ? new Date(0).toISOString() : null
+    shardIdx, shardTot, applySeedSharding: true, includeRecentlyCrawled: forceRecrawl, runStartedAt: forceRecrawl ? new Date(0).toISOString() : null
   });
-  if (emptyForShard) {
-    console.log(`[+] Shard ${(shardIdx ?? 0) + 1}/${effectiveShardTot}: No seeds assigned. Exiting cleanly.`);
-    return;
-  }
+  if (emptyForShard) { console.log(`[+] Shard ${(shardIdx ?? 0) + 1}/${effectiveShardTot}: No seeds assigned. Exiting cleanly.`); return; }
 
   if (seedsToProcess.length === 0) {
     console.log('[+] All cluster seeds have fresh crawl timestamps.');
@@ -347,31 +316,64 @@ export async function runClusterIntelligenceMain({
       continue;
     }
 
-    heartbeatTimer = setInterval(async () => {
-      try {
-        await sqlWithRetry(() => sql`
-          UPDATE cluster_seeds SET crawl_lease_until = NOW() + INTERVAL '15 minutes'
-          WHERE pin_id = ${seed.pin_id} AND crawl_lease_token = ${leaseToken};
-        `);
-      } catch (hbErr) {
-        console.warn(`  [Heartbeat] Lease renewal warning for seed ${seed.pin_id}:`, redactSecrets(hbErr?.message || String(hbErr)));
+    const effectiveRenewMs = Math.max(5, Math.trunc(Number(leaseRenewIntervalMs) || (3 * 60 * 1000)));
+    const effectiveMaxLeaseFails = Math.max(1, Math.trunc(Number(maxConsecutiveLeaseFailures) || 2));
+    const leaseAbortCtrl = new AbortController();
+    const onOuterAbort = () => { if (!leaseAbortCtrl.signal.aborted) leaseAbortCtrl.abort(signal?.reason); };
+    if (signal?.aborted) leaseAbortCtrl.abort(signal.reason);
+    else signal?.addEventListener?.('abort', onOuterAbort, { once: true });
+
+    let renewing = false;
+    let consecutiveLeaseFailures = 0;
+    let leaseAborted = false;
+    let crawlFinished = false;
+    const abortLease = (reasonMsg) => {
+      if (leaseAborted || crawlFinished) return;
+      leaseAborted = true;
+      if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+      console.warn(`  [Heartbeat] Aborting crawl for seed ${seed.pin_id}: ${reasonMsg}`);
+      if (!leaseAbortCtrl.signal.aborted) {
+        leaseAbortCtrl.abort(Object.assign(new Error(reasonMsg), { name: 'AbortError', code: 'LEASE_LOST' }));
       }
-    }, 3 * 60 * 1000);
-    if (typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
+    };
+
+    heartbeatTimer = setInterval(async () => {
+      if (renewing || crawlFinished || leaseAborted || leaseAbortCtrl.signal.aborted) return;
+      renewing = true;
+      try {
+        const renewRes = await sqlWithRetry(() => sql`
+          UPDATE cluster_seeds SET crawl_lease_until = NOW() + INTERVAL '15 minutes'
+          WHERE pin_id = ${seed.pin_id} AND crawl_lease_token = ${leaseToken}
+          RETURNING crawl_lease_token;`);
+        if (crawlFinished) return;
+        const leaseLost = renewRes?.renewed === false
+          || (Array.isArray(renewRes) && (renewRes.length === 0 || renewRes[0]?.renewed === false));
+        if (leaseLost) { abortLease('lease lost (token no longer owned)'); return; }
+        consecutiveLeaseFailures = 0;
+      } catch (hbErr) {
+        if (crawlFinished) return;
+        consecutiveLeaseFailures += 1;
+        console.warn(`  [Heartbeat] Lease renewal warning for seed ${seed.pin_id} (${consecutiveLeaseFailures}/${effectiveMaxLeaseFails}):`, redactSecrets(hbErr?.message || String(hbErr)));
+        if (isFatalPgSqlError(hbErr) || consecutiveLeaseFailures >= effectiveMaxLeaseFails) {
+          abortLease(`lease renewal failed ${consecutiveLeaseFailures} consecutive time(s)`);
+        }
+      } finally {
+        renewing = false;
+      }
+    }, effectiveRenewMs);
+    heartbeatTimer.unref?.();
 
     try {
-      const crawlRes = await crawlSeed(sql, { ...seed, campaign_links: activeLinks }, {
-        signal, dispatcher, sqlWithRetry, noRetrySql, authStateByWorkspace, poolSessionByWorkspace,
+      const crawlRes = await crawlSeedFn(sql, { ...seed, campaign_links: activeLinks }, {
+        signal: leaseAbortCtrl.signal, dispatcher, sqlWithRetry, noRetrySql, authStateByWorkspace, poolSessionByWorkspace,
         shardIndex: shardIdx ?? 0, skipEnrich: jobMode === 'crawl'
       });
-      if (signal?.aborted && (!crawlRes || crawlRes.totalCandidates === 0)) continue;
+      if (leaseAborted || ((signal?.aborted || leaseAbortCtrl.signal.aborted) && (!crawlRes || crawlRes.totalCandidates === 0))) continue;
       if (jobMode === 'crawl') {
         if (crawlRes?.failed || crawlRes?.authFailed || crawlRes?.rateLimited) {
           for (const link of activeLinks) await markSeedLinkFailed(sql, link);
         } else if (crawlRes?.cleanCompletion && crawlRes.totalCandidates === 0) {
-          for (const link of activeLinks) {
-            await markCampaignPinGraphSeedStatus(sql, { folderId: link.folder_id, workspaceId: link.workspace_id, seedPinId: link.pin_id, status: 'crawled' });
-          }
+          for (const link of activeLinks) await markCampaignPinGraphSeedStatus(sql, { folderId: link.folder_id, workspaceId: link.workspace_id, seedPinId: link.pin_id, status: 'crawled' });
         }
       } else {
         stagingFailureCount += await finalizeCrawledSeedStaging(sql, {
@@ -381,17 +383,18 @@ export async function runClusterIntelligenceMain({
       }
     } catch (err) {
       console.error(`[-] Error crawling seed ${seed.pin_id}: ${redactSecrets(err?.message || String(err))}`);
-      if (!signal?.aborted) {
+      if (!signal?.aborted && !leaseAbortCtrl.signal.aborted) {
         for (const link of activeLinks) await markSeedLinkFailed(sql, link);
       }
       if (isFatalPgSqlError(err)) throw err;
     } finally {
-      if (heartbeatTimer) clearInterval(heartbeatTimer);
+      crawlFinished = true;
+      if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+      signal?.removeEventListener?.('abort', onOuterAbort);
       if (leaseToken) {
         await sqlWithRetry(() => sql`
           UPDATE cluster_seeds SET crawl_lease_token = NULL, crawl_lease_until = NULL
-          WHERE pin_id = ${seed.pin_id} AND crawl_lease_token = ${leaseToken};
-        `).catch((relErr) => {
+          WHERE pin_id = ${seed.pin_id} AND crawl_lease_token = ${leaseToken};`).catch((relErr) => {
           if (isFatalPgSqlError(relErr)) throw relErr;
           console.warn('[RowLease] Release warning:', redactSecrets(relErr?.message || String(relErr)));
         });
@@ -400,15 +403,10 @@ export async function runClusterIntelligenceMain({
   }
   } finally {
     for (const session of poolSessionByWorkspace.values()) {
-      await session.flushTelemetry().catch((err) => {
-        if (isFatalPgSqlError(err) && !flushFatalErr) flushFatalErr = err;
-      });
+      await session.flushTelemetry().catch((err) => { if (isFatalPgSqlError(err) && !flushFatalErr) flushFatalErr = err; });
     }
   }
   if (flushFatalErr) throw flushFatalErr;
-
-  if (stagingFailureCount > 0) {
-    throw new Error(`Cluster intelligence completed with ${stagingFailureCount} DB/staging failure(s).`);
-  }
+  if (stagingFailureCount > 0) throw new Error(`Cluster intelligence completed with ${stagingFailureCount} DB/staging failure(s).`);
   console.log('\n[+] Cluster intelligence run finished.');
 }

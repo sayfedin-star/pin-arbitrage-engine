@@ -9,8 +9,9 @@
  */
 
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { interestSlugPgExprSql } from '../../domain/interest-slug.mjs';
-import { canonicalExternalDomainSql, normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
+import { canonicalExternalDomainSqlExpr, normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { creatorAttributionFlagsSql } from '../workspaces/entity-status-sql.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import {
@@ -277,7 +278,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
         AND dom_owner_prof.profile_status = 'active'
         AND dom_owner_prof.deleted_at IS NULL
         AND dom_owner_prof.metadata->'domain_verified' = 'true'::jsonb
-        AND ${canonicalExternalDomainSql(sql, 'dom_owner_prof.website_url')} = ph.clean_domain_lower
+        AND ${makeRawSqlFragment(sql, `LEFT(${canonicalExternalDomainSqlExpr('dom_owner_prof.website_url')}, 255)`)} = ph.clean_domain_lower
       ORDER BY
         EXISTS (
           SELECT 1 FROM folder_competitor_items fci_do

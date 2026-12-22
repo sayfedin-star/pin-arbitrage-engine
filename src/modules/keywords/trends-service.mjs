@@ -37,11 +37,12 @@ export {
 };
 
 const VELOCITY_CACHE_MAX = 500;
+const VELOCITY_CACHE_MAX_BYTES = 2 * 1024 * 1024;
 const VELOCITY_TTL_MS = 60 * 60 * 1000;
 const MAX_BATCH_VELOCITY_TERMS = 25;
 const velocityCache = registerWorkspaceCache(
   'trendsVelocityCache',
-  new TtlSingleflightCache({ maxEntries: VELOCITY_CACHE_MAX, defaultTtlMs: VELOCITY_TTL_MS }),
+  new TtlSingleflightCache({ maxEntries: VELOCITY_CACHE_MAX, maxBytes: VELOCITY_CACHE_MAX_BYTES, defaultTtlMs: VELOCITY_TTL_MS }),
   { scope: 'trends', workspaceScoped: false }
 );
 

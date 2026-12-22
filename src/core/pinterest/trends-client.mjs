@@ -20,12 +20,14 @@ import { redactKeyword, redactText } from '../../lib/ci-redaction.mjs';
 
 const ISO_COUNTRY_CODE_RE = /^[A-Z]{2}$/;
 const TERM_IMAGES_CACHE_MAX = 400;
+const TERM_IMAGES_CACHE_MAX_BYTES = 2 * 1024 * 1024;
 const TERM_IMAGES_TTL_MS = 2 * 60 * 60 * 1000;
 
 const termImagesCache = registerWorkspaceCache(
   'trendsTermImagesCache',
   new TtlSingleflightCache({
     maxEntries: TERM_IMAGES_CACHE_MAX,
+    maxBytes: TERM_IMAGES_CACHE_MAX_BYTES,
     defaultTtlMs: TERM_IMAGES_TTL_MS
   }),
   { scope: 'trends', workspaceScoped: false }

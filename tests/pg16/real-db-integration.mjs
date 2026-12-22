@@ -3,7 +3,7 @@
  *
  * Ephemeral PostgreSQL 16 Real-Database Integration Suite entrypoint (< 150 LOC).
  * Orchestrates modular PG16 suites under `tests/pg16/helpers/`:
- * - Clean empty-DB migration replay (`001_clean_schema.sql` + `002_cookie_pool_and_work_items.sql` + `003_hub_stats_retention_and_storage_hygiene.sql` + `004_settings_ssot_and_autovacuum.sql`), idempotency & `--force`
+ * - Clean empty-DB migration replay (`001_clean_schema.sql` + `002_cookie_pool_and_work_items.sql` + `003_hub_stats_retention_and_storage_hygiene.sql` + `004_settings_ssot_and_autovacuum.sql` + `005_pg16_scaling_indexes_and_btree_hygiene.sql`), idempotency & `--force`
  * - Dropped legacy objects, canonical tables/WS1 seeds, CHECK constraints & key rotation
  * - Composite FKs, ON DELETE SET NULL, WS-scoped tombstones, ingestPinsBatch & cascade delete
  * - Typed OID 3802 JSONB via `jsonbParam`, PG16 cookie error rethrows, savepoints & advisory locks
@@ -61,6 +61,7 @@ import { runBatch2ScaleAndConcurrencyPg16Tests } from './helpers/batch2-scale-an
 import { runPr28HardeningPg16Tests } from './helpers/pr28-hardening-pg16-tests.mjs';
 import { runPr29ParityAndMetaHygienePg16Tests } from './helpers/pr29-parity-and-meta-hygiene-pg16-tests.mjs';
 import { runPr33ToxicPayloadFortressPg16Tests } from './helpers/pr33-toxic-payload-fortress-pg16-tests.mjs';
+import { runPr34ScalingAndDeadlockPg16Tests } from './helpers/pr34-scaling-and-deadlock-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -69,7 +70,7 @@ if (!DATABASE_URL && REQUIRE_PG16) {
   throw new Error('PAE_REQUIRE_PG16=1 is set but DATABASE_URL is empty; refusing to skip PG16 integration suite.');
 }
 
-describe('PG16 Real-Database Integration (001+002+003+004 Canonical Schema & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
+describe('PG16 Real-Database Integration (001+002+003+004+005 Canonical Schema & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
   let sql;
 
   before(async () => {
@@ -250,5 +251,9 @@ describe('PG16 Real-Database Integration (001+002+003+004 Canonical Schema & Beh
 
   it('proves PR #33 Toxic Payload Fortress on real PG16: direct TEXT/TEXT[] NUL stripping, 4-byte emoji URL & >240 seed_query B-Tree safety, hostile ads.txt & WHOIS bounds, >300 VARCHAR clamps, colliding kw+surrogate dedup, rollup NUMERIC LEAST() clamping & manifest JSONB hygiene', async () => {
     await runPr33ToxicPayloadFortressPg16Tests(sql);
+  });
+
+  it('proves PR #34 PG16 Scaling, Deadlock & B-Tree Hygiene on real PG16: 005 idempotency, >3,000B verified website_url/expanded_term 0-54000, EXPLAIN index scans on pin delete / retention / taxonomy finalize / nrwi FK, SHOW lock_timeout & 2-session 0-40P01 keyword batch registration', async () => {
+    await runPr34ScalingAndDeadlockPg16Tests(sql, DATABASE_URL);
   });
 });

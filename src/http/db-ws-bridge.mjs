@@ -43,6 +43,7 @@ const DEFAULT_SERVER_PING_INTERVAL_MS = WS_HEARTBEAT_INTERVAL_MS;
 const DEFAULT_SERVER_WATCHDOG_MS = WS_HEARTBEAT_TIMEOUT_MS;
 const DEFAULT_PG_CONNECT_TIMEOUT_MS = 5_000;
 const SOCKET_KEEPALIVE_DELAY_MS = 15_000;
+const DEFAULT_MAX_OUTBOUND_BUFFER_BYTES = 4 * 1024 * 1024;
 
 /**
  * Attaches the raw Node HTTP `upgrade` listener synchronously to `httpServer` for `/api/internal/db-bridge`.
@@ -57,13 +58,19 @@ export function attachDbWsBridge(httpServer, {
   pgConnectTimeoutMs = undefined,
   maxFrameBytes = undefined,
   maxChunkBytes = undefined,
+  maxOutboundBufferBytes = undefined,
   pingIntervalMs = undefined,
-  watchdogTimeoutMs = undefined
+  watchdogTimeoutMs = undefined,
+  connectPgFn = net.connect
 } = {}) {
   const effectiveMaxSockets = resolvePosInt(maxSockets ?? env?.DB_BRIDGE_MAX_SOCKETS, DEFAULT_MAX_BRIDGE_SOCKETS);
   const effectiveConnectTimeoutMs = resolvePosInt(pgConnectTimeoutMs ?? env?.DB_BRIDGE_PG_CONNECT_TIMEOUT_MS, DEFAULT_PG_CONNECT_TIMEOUT_MS);
   const effectiveMaxFrameBytes = resolvePosInt(maxFrameBytes ?? env?.DB_BRIDGE_MAX_FRAME_BYTES, WS_MAX_INBOUND_FRAME_BYTES);
   const effectiveMaxChunkBytes = resolvePosInt(maxChunkBytes ?? env?.DB_BRIDGE_MAX_CHUNK_BYTES, WS_MAX_OUTBOUND_CHUNK_BYTES);
+  const effectiveMaxOutboundBufferBytes = resolvePosInt(
+    maxOutboundBufferBytes ?? env?.DB_BRIDGE_MAX_OUTBOUND_BUFFER_BYTES,
+    DEFAULT_MAX_OUTBOUND_BUFFER_BYTES
+  );
   const effectivePingIntervalMs = resolveNonNegInt(pingIntervalMs ?? env?.DB_BRIDGE_PING_INTERVAL_MS, DEFAULT_SERVER_PING_INTERVAL_MS);
   const effectiveWatchdogMs = resolveNonNegInt(watchdogTimeoutMs ?? env?.DB_BRIDGE_WATCHDOG_TIMEOUT_MS, DEFAULT_SERVER_WATCHDOG_MS);
 
@@ -143,6 +150,7 @@ export function attachDbWsBridge(httpServer, {
     let connectTimer = null;
     let pgSocket = null;
     let heartbeat = null;
+    const isBufferExceeded = (s) => (Number(s?.writableLength) || 0) > effectiveMaxOutboundBufferBytes;
 
     const cleanup = (closeCode = null, closeReason = '') => {
       if (cleanedUp) return;
@@ -157,7 +165,7 @@ export function attachDbWsBridge(httpServer, {
         try { pgSocket.destroy(); } catch (_) {}
       }
       if (!socket.destroyed) {
-        if (upgraded && closeCode !== null && !closeFrameSent && socket.writable) {
+        if (upgraded && closeCode !== null && !closeFrameSent && socket.writable && !isBufferExceeded(socket)) {
           closeFrameSent = true;
           endSocketWithGuard(socket, encodeWsCloseFrame(closeCode, closeReason, { mask: false }));
         } else {
@@ -176,7 +184,7 @@ export function attachDbWsBridge(httpServer, {
     onClientSocketError = () => cleanup();
 
     const pgTarget = resolveLocalPgTarget(env, { pgHost, pgPort });
-    pgSocket = net.connect({ host: pgTarget.host, port: pgTarget.port });
+    pgSocket = connectPgFn({ host: pgTarget.host, port: pgTarget.port });
     let onPgSocketError = () => { try { pgSocket.destroy(); } catch (_) {} };
     pgSocket.on('error', () => onPgSocketError());
 
@@ -230,12 +238,23 @@ export function attachDbWsBridge(httpServer, {
       );
       touchActivity();
 
+      let pausedForOutboundDrain = false;
+
       if (effectivePingIntervalMs > 0 || effectiveWatchdogMs > 0) {
         heartbeat = createWsHeartbeat({
           sendPing: effectivePingIntervalMs > 0
             ? (payload) => {
-              if (!cleanedUp && !socket.destroyed && socket.writable) {
-                socket.write(encodeWsFrame(WS_OPCODE.PING, payload, { mask: false, fin: true }));
+              if (cleanedUp || socket.destroyed || !socket.writable || isBufferExceeded(socket)) {
+                cleanup();
+                return;
+              }
+              const ok = socket.write(encodeWsFrame(WS_OPCODE.PING, payload, { mask: false, fin: true }));
+              if (isBufferExceeded(socket)) {
+                cleanup();
+                return;
+              }
+              if (!ok && pgSocket && !pgSocket.destroyed) {
+                pgSocket.pause();
               }
             }
             : null,
@@ -249,10 +268,20 @@ export function attachDbWsBridge(httpServer, {
         expectMasked: true,
         maxFrameBytes: effectiveMaxFrameBytes,
         onData(payload) {
-          if (cleanedUp || pgSocket.destroyed || !pgSocket.writable) return false;
+          if (cleanedUp || !pgSocket || pgSocket.destroyed || !pgSocket.writable || isBufferExceeded(pgSocket)) {
+            if (!socket.destroyed) socket.pause();
+            cleanup();
+            return false;
+          }
           touchActivity();
           heartbeat?.markActivity();
-          if (!pgSocket.write(payload)) {
+          const ok = pgSocket.write(payload);
+          if (isBufferExceeded(pgSocket)) {
+            if (!socket.destroyed) socket.pause();
+            cleanup();
+            return false;
+          }
+          if (!ok) {
             if (!socket.destroyed) socket.pause();
             return false;
           }
@@ -260,10 +289,21 @@ export function attachDbWsBridge(httpServer, {
         },
         onPing(payload) {
           if (cleanedUp) return;
+          if (socket.destroyed || !socket.writable || isBufferExceeded(socket)) {
+            cleanup();
+            return;
+          }
           touchActivity();
           heartbeat?.markActivity();
-          if (!socket.destroyed && socket.writable) {
-            socket.write(encodeWsFrame(WS_OPCODE.PONG, payload, { mask: false, fin: true }));
+          const ok = socket.write(encodeWsFrame(WS_OPCODE.PONG, payload, { mask: false, fin: true }));
+          if (isBufferExceeded(socket)) {
+            cleanup();
+            return;
+          }
+          if (!ok) {
+            pausedForOutboundDrain = true;
+            if (!socket.destroyed) socket.pause();
+            if (pgSocket && !pgSocket.destroyed) pgSocket.pause();
           }
         },
         onPong() {
@@ -278,17 +318,34 @@ export function attachDbWsBridge(httpServer, {
       pgSocket.on('drain', () => {
         if (cleanedUp) return;
         const canContinue = parser.resume();
-        if (canContinue && !cleanedUp && !socket.destroyed && !pgSocket.writableNeedDrain) {
+        if (canContinue && !cleanedUp && !socket.destroyed && !pgSocket.writableNeedDrain && !pausedForOutboundDrain) {
           socket.resume();
         }
       });
-      socket.on('drain', () => { if (!cleanedUp && !pgSocket.destroyed) pgSocket.resume(); });
+      socket.on('drain', () => {
+        if (cleanedUp) return;
+        if (pgSocket && !pgSocket.destroyed) pgSocket.resume();
+        if (pausedForOutboundDrain) {
+          pausedForOutboundDrain = false;
+          if (!socket.destroyed && !parser.paused && !pgSocket.writableNeedDrain) {
+            socket.resume();
+          }
+        }
+      });
 
       pgSocket.on('data', (chunk) => {
-        if (cleanedUp || socket.destroyed || !socket.writable) return;
+        if (cleanedUp || socket.destroyed || !socket.writable || isBufferExceeded(socket)) {
+          if (pgSocket && !pgSocket.destroyed) pgSocket.pause();
+          cleanup();
+          return;
+        }
         touchActivity();
-        heartbeat?.markActivity();
         const ok = writeWsBinaryChunked(socket, chunk, { mask: false, maxChunkBytes: effectiveMaxChunkBytes });
+        if (isBufferExceeded(socket)) {
+          if (pgSocket && !pgSocket.destroyed) pgSocket.pause();
+          cleanup();
+          return;
+        }
         if (!ok && !pgSocket.destroyed) pgSocket.pause();
       });
 
@@ -300,7 +357,7 @@ export function attachDbWsBridge(httpServer, {
 
       // Feed pipelined bytes received alongside HTTP Upgrade BEFORE resuming socket
       if (head && head.length > 0 && !cleanedUp) parser.feed(head);
-      if (!cleanedUp && !socket.destroyed && !parser.paused && !pgSocket.writableNeedDrain) socket.resume();
+      if (!cleanedUp && !socket.destroyed && !parser.paused && !pgSocket.writableNeedDrain && !pausedForOutboundDrain) socket.resume();
     });
   };
 

@@ -43,6 +43,7 @@ export function pruneWorkspaceKeywordIntakeBatches(sql, { intakeBatchDays, maxIn
       SELECT wk.workspace_id, wk.keyword_id, wk.metadata
       FROM workspace_keywords wk
       WHERE jsonb_typeof(wk.metadata) = 'object'
+        AND wk.metadata ?| ARRAY['intake_batches', 'intake_batch_id']
         AND (
           (
             jsonb_typeof(wk.metadata->'intake_batches') = 'object'
@@ -125,6 +126,7 @@ export function pruneTrackedKeywordIntakeMetaBatch(sql, { intakeBatchDays, lim =
       SELECT tk.id, tk.metadata, tk.updated_at
       FROM tracked_keywords tk
       WHERE jsonb_typeof(tk.metadata) = 'object'
+        AND tk.metadata <> '{}'::jsonb
         AND EXISTS (
           SELECT 1
           FROM jsonb_each(tk.metadata) AS e(k, v)
