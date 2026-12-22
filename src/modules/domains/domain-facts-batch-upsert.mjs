@@ -8,6 +8,8 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
+import { toSafePgIsoTimestamp } from '../../domain/pg-payload-guards.mjs';
+import { clampDomainAdsFields } from './ad-network-precedence.mjs';
 
 /**
  * Batch-upserts pre-verified ads.txt enrichment rows into shared `domain_facts (domain)`
@@ -21,16 +23,17 @@ export async function upsertDomainFactsAdsBatchSql(sql, records = [], { forceRef
   for (const r of records) {
     const dom = normalizeExternalDomain(r?.domain);
     if (!dom) continue;
+    const safe = clampDomainAdsFields(r);
     byDomain.set(dom, {
       domain: dom,
-      ad_network: r.ad_network ?? null,
-      ad_manager_domain: r.ad_manager_domain ?? null,
-      primary_pub_id: r.primary_pub_id ?? null,
-      previous_ad_network: r.previous_ad_network ?? null,
-      ad_switched_at: r.ad_switched_at ?? null,
+      ad_network: safe.ad_network,
+      ad_manager_domain: safe.ad_manager_domain,
+      primary_pub_id: safe.primary_pub_id,
+      previous_ad_network: safe.previous_ad_network,
+      ad_switched_at: toSafePgIsoTimestamp(r.ad_switched_at),
       ad_network_history: Array.isArray(r.ad_network_history) ? r.ad_network_history : [],
-      ads_txt_status: r.ads_txt_status ?? 'failed',
-      raw_header_snippet: r.raw_header_snippet ?? null
+      ads_txt_status: safe.ads_txt_status ?? 'failed',
+      raw_header_snippet: safe.raw_header_snippet
     });
   }
   const sorted = Array.from(byDomain.values()).sort((a, b) => a.domain.localeCompare(b.domain));

@@ -26,6 +26,7 @@ import {
   isOrganicLinklessDomain
 } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
+import { clampPgVarchar, stripPgNulAndLoneSurrogates } from '../../domain/pg-payload-guards.mjs';
 import { extractAuthenticPinTitle } from '../../domain/pin-title-engine.mjs';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/pin-formatter.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal, resolveCanonicalPinFormat } from '../../domain/pin-format.mjs';
@@ -132,7 +133,7 @@ function mergeDuplicateMasterRow(existing, p, ctx) {
     const resolvedCreator = incHandle || mergedOrigin || existing.creator_username || existing.pinner_username || null;
     if (resolvedCreator) existing.creator_username = resolvedCreator;
   }
-  const incColor = toSafePrimitiveString(p.dominant_color || p.dominantColor).trim();
+  const incColor = clampPgVarchar(toSafePrimitiveString(p.dominant_color || p.dominantColor), 32, { trim: true });
   if ((!existing.dominant_color || existing.dominant_color === '#888888') && incColor) existing.dominant_color = incColor;
   const incAnns = extractVisualAnnotations(p);
   if ((!Array.isArray(existing.visual_annotations) || existing.visual_annotations.length === 0) && incAnns.length > 0) {
@@ -156,7 +157,7 @@ function mergeDuplicateMasterRow(existing, p, ctx) {
     existing.upload_provenance = canon.upload_provenance;
   }
   for (const textCol of UMP_TEXT_COLS) if (!existing[textCol] && canon[textCol]) existing[textCol] = canon[textCol];
-  const rawIncomingMethod = toSafePrimitiveString(p.creation_method || p.method).trim();
+  const rawIncomingMethod = stripPgNulAndLoneSurrogates(toSafePrimitiveString(p.creation_method || p.method)).trim();
   const incIsIdea = isTrueIdeaPin({ ...p, destination_url: destUrl || existing.destination_url, domain: cleanDomain || existing.clean_domain, is_linkless: existing.is_linkless });
   const incomingMethod = rawIncomingMethod.toLowerCase() === 'idea_pin' && !incIsIdea ? 'pinterest_platform' : rawIncomingMethod;
   if ((!existing.creation_method || existing.creation_method === 'pinterest_platform' || existing.creation_method === 'unhydrated_stub')
@@ -194,7 +195,7 @@ function buildInitialMasterRow(p, { pid, destUrl, cleanDomain, cleanAccount, boa
   const rawCreatorHandle = cleanHandle(p.creator_username || p.account_username || cleanAccount);
   const creatorUsername = canon.is_repin ? (canon.origin_creator_username || null) : rawCreatorHandle;
   const resolvedPinnerUsername = canon.pinner_username || (canon.is_repin ? rawCreatorHandle : null);
-  const rawColor = toSafePrimitiveString(p.dominant_color || p.dominantColor).trim();
+  const rawColor = clampPgVarchar(toSafePrimitiveString(p.dominant_color || p.dominantColor), 32, { trim: true });
   const titleInfo = extractAuthenticPinTitle({ ...p, pin_id: pid, destination_url: destUrl || p.destination_url || p.link, metadata: richMeta });
   const formatProbe = { ...p, destination_url: destUrl, domain: cleanDomain, clean_domain: cleanDomain, is_linkless: canon.is_linkless, is_carousel: canon.is_carousel, metadata: richMeta };
   const isVideo = hasValidVideoSignal(formatProbe);
@@ -203,7 +204,7 @@ function buildInitialMasterRow(p, { pid, destUrl, cleanDomain, cleanAccount, boa
     p.creation_method || p.method || p.metadata?.creation_method || p.metadata?.method,
     { isHydrated: true }
   ) || 'pinterest_platform';
-  const resolvedCreationMethod = resolveCreationMethodForPin(rawCanonMethod, isIdea, isVideo);
+  const resolvedCreationMethod = stripPgNulAndLoneSurrogates(resolveCreationMethodForPin(rawCanonMethod, isIdea, isVideo)).trim() || 'pinterest_platform';
   const scrubbedMetaFmt = (!isIdea && toSafePrimitiveString(richMeta.format).trim().toUpperCase() === 'IDEA PIN')
     ? resolveCanonicalPinFormat({ ...formatProbe, is_video: isVideo, is_idea_pin: false })
     : null;
@@ -296,7 +297,7 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
       : (options.accountUsername || options.creator_username || null));
 
   const cleanAccount = cleanHandle(accountUsername);
-  const pillar = toSafePrimitiveString(options.pillar || (options.competitor_id ? 'creator' : 'keyword')).trim() || 'keyword';
+  const pillar = clampPgVarchar(toSafePrimitiveString(options.pillar || (options.competitor_id ? 'creator' : 'keyword')), 32, { trim: true }) || 'keyword';
 
   let filteredCount = 0;
   const masterPinDedupMap = new Map();
@@ -319,13 +320,14 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
 
     const rawDestUrl = toSafePrimitiveString(p.destination_url || p.link).trim();
     const destUrl = rawDestUrl ? (sanitizeDestinationUrl(rawDestUrl) || null) : null;
-    const cleanDomain = resolveExternalCleanDomain([p.domain, p.link_domain, p.clean_domain], destUrl);
+    const cleanDomain = clampPgVarchar(resolveExternalCleanDomain([p.domain, p.link_domain, p.clean_domain], destUrl), 256, { trim: true });
     const domainRaw = cleanDomain || null;
 
-    const boardId = toSafePrimitiveString(p.board_id || options.board_id).trim() || null;
-    const boardName = decodeHtmlEntities(toSafePrimitiveString(p.board_name || p.boardName)).trim() || null;
-    const boardSlug = toSafePrimitiveString(p.board_slug).trim()
-      || (boardName ? boardName.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') : null);
+    const boardId = clampPgVarchar(toSafePrimitiveString(p.board_id || options.board_id), 64, { trim: true }) || null;
+    const boardName = stripPgNulAndLoneSurrogates(decodeHtmlEntities(toSafePrimitiveString(p.board_name || p.boardName))).trim() || null;
+    const rawBoardSlug = toSafePrimitiveString(p.board_slug).trim()
+      || (boardName ? boardName.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') : '');
+    const boardSlug = clampPgVarchar(rawBoardSlug, 256, { trim: true }) || null;
     const competitorId = parsePosInt(p.competitor_id) ?? parsePosInt(options.competitor_id);
     const kwId = parsePosInt(p.keyword_id);
 

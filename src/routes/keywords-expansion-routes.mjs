@@ -5,6 +5,7 @@
  * Related Interests & Fleet Workflow Dispatch.
  */
 
+import { isFatalPgSqlError } from '../db/retry.mjs';
 import { assertKeywordInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
 import { fetchKeywordTypeahead } from '../modules/keywords/typeahead.mjs';
 import { listKeywordExpansions, routeKeywordExpansions } from '../modules/keywords/expansion-engine.mjs';
@@ -18,7 +19,7 @@ import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/w
 import { dispatchGitHubWorkflow, parseStrictWorkflowBoolean } from '../http/github-workflow.mjs';
 import { isBrowserSessionRequest } from '../http/auth-gate.mjs';
 import { searchMultiEntityAutocomplete, normalizeAutocompleteQuery, AUTOCOMPLETE_DEFAULT_LIMIT, AUTOCOMPLETE_MAX_LIMIT } from '../modules/search/autocomplete-service.mjs';
-import { jsonResponse, clampLimit, checkPinterestCircuitBreaker, buildCanonicalCacheKey, getCachedOrFetch, invalidateEdgeCache } from '../http/security-and-response.mjs';
+import { jsonResponse, clampLimit, checkPinterestCircuitBreaker, buildCanonicalCacheKey, getCachedOrFetch, invalidateEdgeCache, redactSecrets } from '../http/security-and-response.mjs';
 import { parsePaginationParams, primStr, rejectForbiddenClientCookie, resolveEffectiveWorkspaceId, resolveOptionalScopedId, sendRateLimitedResponse } from './route-helpers.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
 import { verifyKeywordWorkflowDispatchOwnership } from './keywords-dispatch-helpers.mjs';
@@ -203,7 +204,9 @@ export async function keywordsExpansionRoutesPlugin(app) {
         query: q, limit: lim, types: typesParam || null, projectId, workspaceId
       }), 15000, 45000);
       return jsonResponse(payload, 200, 15);
-    } catch (_) {
+    } catch (err) {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn('[search-autocomplete] Degraded empty fallback after transient error:', redactSecrets(err?.message || String(err)));
       return jsonResponse({
         success: true, source: 'empty_fallback', query: norm.raw,
         counts: { keywords: 0, creators: 0, folders: 0, domains: 0, pins: 0, total: 0 },

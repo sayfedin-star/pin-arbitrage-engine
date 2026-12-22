@@ -7,7 +7,9 @@
  */
 
 import { runInSavepoint } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { stripPgNulAndLoneSurrogates, clampPgVarchar } from '../../domain/pg-payload-guards.mjs';
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
   sanitizeVisualAnnotations
@@ -134,7 +136,7 @@ export async function enrollCampaignTrackedPinsTx(tx, {
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
   const rawSource = toSafePrimitiveString(sourceType || 'newborn').trim().toLowerCase() || 'newborn';
   const cleanSource = VALID_TRACKING_SOURCES.includes(rawSource) ? rawSource : 'newborn';
-  const cleanRef = toSafePrimitiveString(sourceRef).trim().slice(0, 255);
+  const cleanRef = clampPgVarchar(toSafePrimitiveString(sourceRef), 255, { trim: true });
   const sortedIds = Array.from(new Set(
     (Array.isArray(pinIds) ? pinIds : []).filter((id) => typeof id === 'string' || typeof id === 'number').map((id) => String(id).trim()).filter(Boolean)
   )).sort((a, b) => a.localeCompare(b));
@@ -187,7 +189,7 @@ const NON_KEYWORD_SOURCE_REFS = new Set([
  */
 export function normalizeFolderLinkKeyword(raw) {
   if (!raw || typeof raw !== 'string') return '';
-  const cleaned = raw.replace(/\s+/g, ' ').trim().toLowerCase();
+  const cleaned = stripPgNulAndLoneSurrogates(raw).replace(/\s+/g, ' ').trim().toLowerCase();
   if (cleaned.length < 2 || cleaned.length > 200) return '';
   if (NON_KEYWORD_SOURCE_REFS.has(cleaned)) return '';
   if (/^(snowball|related|creator|board|pin|seed|run|kw|url|https?):/i.test(cleaned)) return '';
@@ -276,8 +278,8 @@ export async function ensureFolderKeywordsLinkedTx(tx, {
     : (Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : NaN);
   if (Number.isNaN(fid)) return [];
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const cleanCategory = (typeof category === 'string' && category.trim()) ? category.trim().slice(0, 100) : 'Newborn Breakout';
-  const cleanNotes = String(notes || 'Auto-linked from Discover promotion').slice(0, 255);
+  const cleanCategory = clampPgVarchar(typeof category === 'string' ? category : '', 100, { trim: true }) || 'Newborn Breakout';
+  const cleanNotes = clampPgVarchar(notes || 'Auto-linked from Discover promotion', 255);
 
   const normalizedTerms = Array.from(new Set(
     (Array.isArray(keywords) ? keywords : [keywords])
@@ -387,6 +389,7 @@ export async function ensureFolderKeywordsLinkedTx(tx, {
         })
       );
     } catch (schedErr) {
+      if (isFatalPgSqlError(schedErr)) throw schedErr;
       console.warn('[campaign-enrollment] Newborn schedule init warning:', schedErr?.message || String(schedErr));
     }
   }

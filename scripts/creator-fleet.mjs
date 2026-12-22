@@ -14,6 +14,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseTargetBoardsTokens } from '../src/domain/board-matcher.mjs';
+import { isFatalPgSqlError } from '../src/db/retry.mjs';
 import { isCreatorFolderMetadataPaused } from '../src/lib/sql-guards.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-crud.mjs';
@@ -68,7 +69,8 @@ async function runDeadCreatorPruneSafe(sql, pruneFn, logPrefix) {
     }
     return res;
   } catch (err) {
-    console.warn(`[!] ${logPrefix} dead creator prune warning:`, err?.message || err);
+    if (isFatalPgSqlError(err)) throw err;
+    console.warn(`[!] ${logPrefix} dead creator prune warning:`, redactSecrets(err?.message || String(err)));
     return { deleted_count: 0 };
   }
 }
@@ -377,10 +379,10 @@ export async function runCreatorFleetConsolidate({
   }
 
   try {
-    await sql`ANALYZE competitor_profiles, competitor_boards, competitor_board_pins, competitor_history_snapshots, workspace_creator_tracked_pins, universal_master_pins;`
-      .catch((err) => console.warn('    [!] ANALYZE Creator Hub tables warning:', err.message));
+    await sql`ANALYZE competitor_profiles, competitor_boards, competitor_board_pins, competitor_history_snapshots, workspace_creator_tracked_pins, universal_master_pins;`;
   } catch (vErr) {
-    console.warn('[!] ANALYZE warning (non-fatal):', vErr.message);
+    if (isFatalPgSqlError(vErr)) throw vErr;
+    console.warn('[!] ANALYZE Creator Hub tables warning:', redactSecrets(vErr?.message || String(vErr)));
   }
 
   console.log('\n================================================================');

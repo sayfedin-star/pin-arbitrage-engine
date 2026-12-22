@@ -6,6 +6,7 @@
  * Extracted from src/modules/domains/ad-network-service.mjs.
  */
 
+import { stripPgNulAndLoneSurrogates } from '../../domain/pg-payload-guards.mjs';
 import {
   canonicalizeManagedPartnerHost,
   collectLinePartnerManagers,
@@ -13,7 +14,7 @@ import {
 } from './ad-network-precedence.mjs';
 
 const VALID_MANAGER_DOMAIN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
-const VALID_GOOGLE_PUB_ID_RE = /^pub-[a-z0-9]+$/i;
+const VALID_GOOGLE_PUB_ID_RE = /^pub-[a-z0-9]{1,64}$/i;
 const HTML_STRUCTURAL_RE = /<(?:!doctype\s+html|html|head|body|script|noscript|title|meta|div|iframe|style|link)(?=[\s/>])|<\/(?:html|head|body|script|title|div)\s*>/i;
 const WAF_CHALLENGE_TEXT_RE = /\b(?:just a moment|attention required|checking your browser|cf-browser-verification|cf_chl_opt|enable javascript and cookies|access denied|ddos-guard|sucuri website firewall|incapsula incident|datadome|perimeterx|verify you are human|bot protection|challenge-platform|ray id:)\b/i;
 const ADS_TXT_SELLER_LINE_RE = /^[a-z0-9.-]+\.[a-z]{2,63}\s*,\s*[^\s,#]+\s*,\s*(?:direct|reseller)(?:\s*,|\s*$)/im;
@@ -24,7 +25,7 @@ const ADS_TXT_SELLER_LINE_RE = /^[a-z0-9.-]+\.[a-z]{2,63}\s*,\s*[^\s,#]+\s*,\s*(
  */
 export function isWafChallengeSnippet(rawText) {
   if (!rawText || typeof rawText !== 'string') return false;
-  const sample = rawText.replace(/^\uFEFF/, '').slice(0, 16384);
+  const sample = stripPgNulAndLoneSurrogates(rawText.slice(0, 32768)).replace(/^\uFEFF/, '').slice(0, 16384);
   if (WAF_CHALLENGE_TEXT_RE.test(sample)) return true;
   const lower = sample.toLowerCase();
   if (lower.includes('cloudflare') && /\b(?:challenge|blocked|denied|captcha|firewall|ray id|error 10\d\d|security check)\b/i.test(lower)) {
@@ -39,7 +40,7 @@ export function isWafChallengeSnippet(rawText) {
  */
 export function isHtmlOrChallengeBody(rawText) {
   if (!rawText || typeof rawText !== 'string') return false;
-  const stripped = rawText.replace(/^\uFEFF/, '').trimStart();
+  const stripped = stripPgNulAndLoneSurrogates(rawText.slice(0, 32768)).replace(/^\uFEFF/, '').trimStart();
   if (!stripped) return false;
   const sample = stripped.slice(0, 16384);
   if (HTML_STRUCTURAL_RE.test(sample) || /^<\?xml\b/i.test(sample)) {
@@ -181,7 +182,8 @@ export function parseAdsTxtContent(rawText) {
     };
   }
 
-  if (isHtmlOrChallengeBody(rawText)) {
+  const cleanRaw = stripPgNulAndLoneSurrogates(rawText);
+  if (isHtmlOrChallengeBody(cleanRaw)) {
     return {
       network: KNOWN_AD_NETWORKS.PROTECTED,
       manager_domain: null,
@@ -190,7 +192,7 @@ export function parseAdsTxtContent(rawText) {
     };
   }
 
-  const lines = rawText.replace(/^\uFEFF/, '').split('\n');
+  const lines = cleanRaw.replace(/^\uFEFF/, '').split('\n');
   const cleanLines = [];
   let headerSnippet = '';
 
@@ -215,7 +217,7 @@ export function parseAdsTxtContent(rawText) {
     const mgrMatch = lower.match(/^managerdomain\s*=(.+)$/);
     if (mgrMatch) {
       const mDom = mgrMatch[1].trim().split(',')[0]?.trim().replace(/\.+$/, '');
-      if (mDom && mDom.length <= 120 && VALID_MANAGER_DOMAIN_RE.test(mDom)) {
+      if (mDom && mDom.length <= 253 && VALID_MANAGER_DOMAIN_RE.test(mDom)) {
         managerDomainsFound.add(canonicalizeManagedPartnerHost(mDom));
       }
       continue;

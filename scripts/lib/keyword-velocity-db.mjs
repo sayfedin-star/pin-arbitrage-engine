@@ -10,6 +10,7 @@ import {
   isTransientPgConnectionError,
   isStatementTimeoutError
 } from '../../src/db/client.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { crawlKeywordSERP } from '../../src/modules/keywords/serp-crawler.mjs';
 import { fetchSerpSearchPages } from '../../src/modules/keywords/serp-crawler-fetch.mjs';
 import { createShardWorkspaceContextCache } from '../../src/modules/keywords/serp-crawler-shard-ctx.mjs';
@@ -128,8 +129,7 @@ async function resolveKeywordOwnerWorkspaces(
 
 export function classifyFatalSerpSqlError(err) {
   if (isTransientPgConnectionError(err) || isStatementTimeoutError(err)) return false;
-  const sqlState = String(err?.code || '');
-  return /^(22|42|23)/.test(sqlState) || /jsonb_to_recordset|syntax error|column .* does not exist/i.test(String(err?.message || ''));
+  return isFatalPgSqlError(err);
 }
 
 const RFC4122_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -303,7 +303,8 @@ export async function runPhase1ASerpHarvestForKeyword(
           skipTopEnrich: true
         });
       }
-    } catch (_) {
+    } catch (err) {
+      if (isFatalPgSqlError(err)) throw err;
       sharedGuestFetchResult = null;
     }
   }
@@ -367,6 +368,7 @@ export async function runPhase1ASerpHarvestForKeyword(
       totalCampaigns += Number(syncRes?.campaigns || 0);
       totalSynced += Number(syncRes?.synced || 0);
     } catch (syncErr) {
+      if (isFatalPgSqlError(syncErr)) throw syncErr;
       syncWarning = syncErr?.message || String(syncErr);
       if (!firstSyncWarning) firstSyncWarning = syncWarning;
     }

@@ -22,14 +22,24 @@ import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanit
 import { extractDomainOfficialUser, normalizeDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/pin-formatter.mjs';
 import { UNHYDRATED_GRID_REPIN_RESOURCES } from '../../core/pinterest/pin-formatter-helpers.mjs';
+import {
+  stripPgNulAndLoneSurrogates,
+  clampPgVarchar,
+  clampPgSmallInt,
+  clampPgInt4,
+  clampPgBigInt,
+  toSafePgIsoTimestamp
+} from '../../domain/pg-payload-guards.mjs';
 
-export function parseStrictNonNegMetric(raw, explicitFlag) {
+export function parseStrictNonNegMetric(raw, explicitFlag, { bigint = false } = {}) {
   if (raw === null || raw === undefined || raw === '' || (typeof raw !== 'number' && typeof raw !== 'string')) return null;
   if (typeof raw === 'string' && raw.trim() === '') return null;
   const num = Number(raw);
   if (!Number.isFinite(num)) return null;
   if (explicitFlag === false && num === 0) return null;
-  return Math.max(0, Math.trunc(num));
+  return bigint
+    ? clampPgBigInt(num, { fallback: null, min: 0 })
+    : clampPgInt4(num, { fallback: null, min: 0 });
 }
 
 export function parseStrictFiniteMetric(raw, { nonNegative = false } = {}) {
@@ -45,26 +55,28 @@ export function parseStrictBigIntMetric(raw, { nonNegative = false } = {}) {
   if (typeof raw === 'string' && raw.trim() === '') return null;
   const num = Number(raw);
   if (!Number.isFinite(num)) return null;
-  const rounded = Math.round(num);
-  return nonNegative ? Math.max(0, rounded) : rounded;
+  return clampPgBigInt(Math.round(num), {
+    fallback: null,
+    min: nonNegative ? 0 : -Number.MAX_SAFE_INTEGER,
+    max: Number.MAX_SAFE_INTEGER
+  });
 }
 
 export function safeParseIsoTimestamp(val) {
-  if (!val || (typeof val !== 'string' && typeof val !== 'number' && !(val instanceof Date))) return null;
-  const dt = new Date(val);
-  return Number.isNaN(dt.getTime()) ? null : dt.toISOString();
+  if (!val) return null;
+  return toSafePgIsoTimestamp(val);
 }
 
 export function cleanHandle(raw, maxLen = 128) {
-  const s = toSafePrimitiveString(raw).replace(/^@/, '').trim().toLowerCase();
+  const s = stripPgNulAndLoneSurrogates(toSafePrimitiveString(raw)).replace(/^@+/, '').trim().toLowerCase();
   if (!s) return null;
-  return maxLen > 0 ? s.slice(0, maxLen) : s;
+  return maxLen > 0 ? (clampPgVarchar(s, maxLen) || null) : s;
 }
 
 function cleanNullableText(raw, maxLen = 0) {
-  const s = toSafePrimitiveString(raw).trim();
+  const s = stripPgNulAndLoneSurrogates(toSafePrimitiveString(raw)).trim();
   if (!s) return null;
-  return maxLen > 0 ? s.slice(0, maxLen) : s;
+  return maxLen > 0 ? (clampPgVarchar(s, maxLen) || null) : s;
 }
 
 function resolveUsernameFromObjOrStr(val) {
@@ -297,8 +309,8 @@ export function extractIncomingMetricSignals(p, richMeta) {
   if (!isPidgetsRepin && isUnhydratedRepinSrc) effRepins = false;
 
   const isDeleted = isConfirmedDeletedPin(p, richMeta);
-  const saveCount = isDeleted ? null : parseStrictNonNegMetric(p.save_count ?? p.saves, effSaves);
-  const repinCount = isDeleted ? null : parseStrictNonNegMetric(p.repin_count ?? p.repins, effRepins);
+  const saveCount = isDeleted ? null : parseStrictNonNegMetric(p.save_count ?? p.saves, effSaves, { bigint: true });
+  const repinCount = isDeleted ? null : parseStrictNonNegMetric(p.repin_count ?? p.repins, effRepins, { bigint: true });
   const hasExplicitRepins = Boolean(
     repinCount !== null && (repinCount > 0 || isPidgetsRepin || (!isUnhydratedRepinSrc && effRepins !== false))
   );
@@ -315,7 +327,10 @@ export function extractIncomingMetricSignals(p, richMeta) {
 export function mergeSerpPositionRow(serpPositionDedupMap, p, { pid, kwId, wid }) {
   const workspaceId = parseStrictPositiveInt(wid);
   if (!workspaceId) return;
-  const posRank = (v) => { const n = primNum(v); return n !== null && n >= 1 ? Math.round(n) : null; };
+  const posRank = (v) => {
+    const n = primNum(v);
+    return n !== null && n >= 1 ? clampPgSmallInt(Math.round(n), { fallback: null, min: 1 }) : null;
+  };
   const [inRank, inGuest, inLast, inLastGuest] = [
     posRank(p.rank_position), posRank(p.guest_rank_position),
     posRank(p.last_known_rank), posRank(p.last_known_guest_rank)
@@ -367,8 +382,15 @@ export function mergeSerpPositionRow(serpPositionDedupMap, p, { pid, kwId, wid }
 
 export function mergeCompetitorBoardRow(competitorBoardDedupMap, p, { pid, competitorId, boardId }) {
   if (!(competitorId && competitorId > 0)) return;
-  const cKey = `${competitorId}:${boardId || ''}:${pid}`;
+  const safeBoardId = clampPgVarchar(boardId, 64, { trim: true }) || null;
+  const cKey = `${competitorId}:${safeBoardId || ''}:${pid}`;
   if (!competitorBoardDedupMap.has(cKey)) {
-    competitorBoardDedupMap.set(cKey, { pin_id: pid, competitor_id: competitorId, board_id: boardId, rank_position: primNum(p.rank_position) });
+    const rawRank = primNum(p.rank_position);
+    competitorBoardDedupMap.set(cKey, {
+      pin_id: pid,
+      competitor_id: competitorId,
+      board_id: safeBoardId,
+      rank_position: rawRank !== null ? clampPgInt4(Math.round(rawRank), { fallback: null, min: 0 }) : null
+    });
   }
 }

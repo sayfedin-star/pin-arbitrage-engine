@@ -4,6 +4,7 @@
  * Retired: `/api/creators/status`, `/api/creators/settings`, `/api/creators/rules`, `POST /api/creators/re-evaluate`.
  */
 
+import { isTransientPgConnectionError } from '../db/client.mjs';
 import {
   getCompetitorsOverview,
   listCompetitors,
@@ -121,8 +122,11 @@ export async function creatorsCrudRoutesPlugin(app) {
 
       return jsonResponse({ success: true, ...data }, 200, bypass ? 0 : 10);
     } catch (err) {
-      console.error('[Creators Error]', err.message);
-      return sendDbUnavailableDegraded('Creators hub temporarily unavailable while database is waking up. Retry in 3 seconds.');
+      if (isTransientPgConnectionError(err)) {
+        console.error('[Creators Error]', redactSecrets(err?.message || String(err)));
+        return sendDbUnavailableDegraded('Creators hub temporarily unavailable while database is waking up. Retry in 3 seconds.');
+      }
+      throw err;
     }
   });
 

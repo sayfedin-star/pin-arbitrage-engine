@@ -10,6 +10,7 @@ import { fetchBoardDetailUnauth } from '../../core/pinterest/index.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { clampPgInt4, clampPgVarchar, toSafePgIsoTimestamp } from '../../domain/pg-payload-guards.mjs';
 import { decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { computeBoardAgeDays } from './creator-detail-helpers.mjs';
@@ -136,7 +137,9 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
   }
 
   if (scraped) {
-    const rawScrapedName = String(scraped.name || rawBoard);
+    const safeBoardId = clampPgVarchar(scraped.board_id, 64, { trim: true });
+    const rawScrapedName = clampPgVarchar(scraped.name || rawBoard, 255, { trim: true })
+      || clampPgVarchar(rawBoard, 255, { trim: true });
     const rawScrapedDesc = String(scraped.description ?? existingMeta.description ?? '');
     const rawVaseToSave = decodeWireBoardVase(scraped.board_vase || [], 0, { decodeText: false });
     const decodedName = decodeHtmlEntities(rawScrapedName);
@@ -144,7 +147,9 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
     const decodedVase = decodeWireBoardVase(rawVaseToSave);
     const safeScrapedUrl = sanitizeBoardUrl(scraped.url);
     const safeCoverUrl = sanitizeBoardCoverUrl(scraped.image_cover_url) || sanitizeBoardCoverUrl(existingMeta.image_cover_url);
-    const sectionCount = Number(scraped.section_count ?? existingBoard?.section_count ?? existingMeta.section_count ?? 0) || 0;
+    const pinCount = clampPgInt4(scraped.pin_count, { fallback: 0, min: 0 });
+    const followerCount = clampPgInt4(scraped.follower_count, { fallback: 0, min: 0 });
+    const sectionCount = clampPgInt4(scraped.section_count ?? existingBoard?.section_count ?? existingMeta.section_count ?? 0, { fallback: 0, min: 0 });
     const metaToSave = {
       ...(existingMeta || {}),
       image_cover_url: safeCoverUrl,
@@ -153,15 +158,14 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
       section_count: sectionCount
     };
 
-    const parsedCreatedAt = (scraped.board_created_at || scraped.created_at) ? new Date(scraped.board_created_at || scraped.created_at) : null;
-    const safeBoardCreatedAt = (parsedCreatedAt && Number.isFinite(parsedCreatedAt.getTime()))
-      ? parsedCreatedAt.toISOString()
-      : (existingBoard?.board_created_at || null);
+    const safeBoardCreatedAt = toSafePgIsoTimestamp(scraped.board_created_at)
+      ?? toSafePgIsoTimestamp(scraped.created_at)
+      ?? toSafePgIsoTimestamp(existingBoard?.board_created_at);
 
-    if (competitorId && scraped.board_id) {
+    if (competitorId && safeBoardId) {
       try {
         await runInTx(sql, async (tx) => {
-          if (!String(scraped.board_id).startsWith('cb-')) {
+          if (!safeBoardId.startsWith('cb-')) {
             await tx`
               DELETE FROM competitor_boards
               WHERE competitor_id = ${competitorId}
@@ -181,11 +185,11 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
               section_count, board_created_at, metadata, created_at, updated_at
             ) VALUES (
               ${competitorId},
-              ${scraped.board_id},
+              ${safeBoardId},
               ${rawScrapedName},
               ${safeScrapedUrl},
-              ${scraped.pin_count || 0},
-              ${scraped.follower_count || 0},
+              ${pinCount},
+              ${followerCount},
               ${sectionCount},
               ${safeBoardCreatedAt}::timestamptz,
               ${jsonbParam(tx, metaToSave)},
@@ -210,11 +214,11 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
     }
 
     return {
-      board_id: scraped.board_id,
+      board_id: safeBoardId || null,
       name: decodedName,
       url: safeScrapedUrl,
-      pin_count: Number(scraped.pin_count || 0),
-      follower_count: Number(scraped.follower_count || 0),
+      pin_count: pinCount,
+      follower_count: followerCount,
       section_count: sectionCount,
       total_saves: toNullableNum(existingBoard?.total_saves),
       total_repins: toNullableNum(existingBoard?.total_repins),

@@ -8,6 +8,7 @@
 
 import { parseStrictPositiveInt as parseClusterWorkspaceId } from '../../lib/validators.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { clampPgVarchar, isValidNumericPinId, stripPgNulAndLoneSurrogates } from '../../domain/pg-payload-guards.mjs';
 
 const VALID_SEED_SOURCE_TYPES = new Set(['manual', 'trigger', 'newborn', 'search']);
 const VALID_SEED_STATUSES = new Set(['queued', 'crawled', 'failed']);
@@ -40,11 +41,12 @@ export async function bulkCreateClusterSeedsService(
 
   const dedupedByPin = new Map();
   for (const seed of (Array.isArray(uniqueSeeds) ? uniqueSeeds : [])) {
-    const pinId = String(seed?.pin_id || '').trim().replace(/^seed:/i, '').trim();
-    if (!pinId) continue;
+    const pinId = stripPgNulAndLoneSurrogates(seed?.pin_id).trim().replace(/^seed:/i, '').trim();
+    if (!isValidNumericPinId(pinId)) continue;
+    const label = clampPgVarchar(seed?.label, 255, { trim: true }) || `Pin ${pinId}`;
     dedupedByPin.set(pinId, {
       pin_id: pinId,
-      label: String(seed?.label || `Pin ${pinId}`).slice(0, 255),
+      label,
       is_competitor: Boolean(seed?.is_competitor)
     });
   }

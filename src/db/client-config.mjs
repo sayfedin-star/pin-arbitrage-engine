@@ -3,6 +3,139 @@
  */
 
 import net from 'node:net';
+import { stripPgNulBytes } from '../domain/pg-payload-guards.mjs';
+
+const MOCK_OID_3802_SYM = Symbol.for('pae.mock.oid3802');
+
+function isPlainRowObject(val) {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  if (val.__isSqlFragment || val[MOCK_OID_3802_SYM] === true || typeof val.then === 'function') return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+function sanitizeBoundParam(val, depth = 0) {
+  if (typeof val === 'string') return stripPgNulBytes(val);
+  if (Array.isArray(val) && depth < 8) {
+    let copy = null;
+    for (let i = 0; i < val.length; i++) {
+      const el = val[i];
+      const cleanEl = sanitizeBoundParam(el, depth + 1);
+      if (cleanEl !== el) {
+        if (!copy) copy = val.slice();
+        copy[i] = cleanEl;
+      }
+    }
+    return copy || val;
+  }
+  return val;
+}
+
+function sanitizePlainRowObject(obj) {
+  let copy = null;
+  for (const key of Object.keys(obj)) {
+    const val = obj[key];
+    const cleanVal = sanitizeBoundParam(val, 0);
+    if (cleanVal !== val) {
+      if (!copy) copy = Object.getPrototypeOf(obj) === null ? Object.assign(Object.create(null), obj) : { ...obj };
+      copy[key] = cleanVal;
+    }
+  }
+  return copy || obj;
+}
+
+export function sanitizeSqlCallArgs(args) {
+  if (!args || args.length === 0) return args;
+  const first = args[0];
+  if (Array.isArray(first) && Object.hasOwn(first, 'raw')) {
+    let copy = null;
+    for (let i = 1; i < args.length; i++) {
+      const clean = sanitizeBoundParam(args[i], 0);
+      if (clean !== args[i]) {
+        if (!copy) copy = args.slice();
+        copy[i] = clean;
+      }
+    }
+    return copy || args;
+  }
+  if (typeof first === 'string') {
+    const cleanFirst = stripPgNulBytes(first);
+    return cleanFirst === first ? args : [cleanFirst, ...args.slice(1)];
+  }
+  if (Array.isArray(first)) {
+    let copy = null;
+    for (let i = 0; i < first.length; i++) {
+      const el = first[i];
+      const cleanEl = isPlainRowObject(el) ? sanitizePlainRowObject(el) : sanitizeBoundParam(el, 0);
+      if (cleanEl !== el) {
+        if (!copy) copy = first.slice();
+        copy[i] = cleanEl;
+      }
+    }
+    return copy ? [copy, ...args.slice(1)] : args;
+  }
+  if (isPlainRowObject(first)) {
+    const cleanFirst = sanitizePlainRowObject(first);
+    return cleanFirst === first ? args : [cleanFirst, ...args.slice(1)];
+  }
+  return args;
+}
+
+export function sanitizeUnsafeArgs(args) {
+  if (!args || args.length < 2 || !Array.isArray(args[1])) return args;
+  const cleanParams = sanitizeBoundParam(args[1], 0);
+  if (cleanParams === args[1]) return args;
+  const copy = args.slice();
+  copy[1] = cleanParams;
+  return copy;
+}
+
+export function wrapArrayHelper(origArray) {
+  return (...args) => {
+    if (args.length === 0) return origArray();
+    if (Array.isArray(args[0])) {
+      const cleanArr = sanitizeBoundParam(args[0], 0);
+      return cleanArr === args[0] ? origArray(...args) : origArray(cleanArr, ...args.slice(1));
+    }
+    return origArray(...sanitizeBoundParam(args, 0));
+  };
+}
+
+export function wrapScopedTxClient(scopedClient) {
+  if (typeof scopedClient !== 'function' || scopedClient.__paeScopedSanitized) return scopedClient;
+  const origUnsafe = typeof scopedClient.unsafe === 'function' ? scopedClient.unsafe.bind(scopedClient) : null;
+  const safeUnsafe = origUnsafe ? (...args) => origUnsafe(...sanitizeUnsafeArgs(args)) : null;
+  const safeArray = typeof scopedClient.array === 'function' ? wrapArrayHelper(scopedClient.array.bind(scopedClient)) : null;
+  const safeJson = typeof scopedClient.json === 'function' ? scopedClient.json.bind(scopedClient) : null;
+  const origSavepoint = typeof scopedClient.savepoint === 'function' ? scopedClient.savepoint.bind(scopedClient) : null;
+  const safeSavepoint = origSavepoint
+    ? (...spArgs) => {
+        if (Array.isArray(spArgs[0]) && Object.hasOwn(spArgs[0], 'raw')) {
+          return origSavepoint(...sanitizeSqlCallArgs(spArgs));
+        }
+        const cbIdx = spArgs.findLastIndex((a) => typeof a === 'function');
+        if (cbIdx === -1) return origSavepoint(...spArgs);
+        const wrappedSpArgs = spArgs.map((arg, idx) => (
+          idx !== cbIdx ? arg : async (sp, ...rest) => await arg(wrapScopedTxClient(sp), ...rest)
+        ));
+        return origSavepoint(...wrappedSpArgs);
+      }
+    : null;
+
+  return new Proxy(scopedClient, {
+    get(target, prop, receiver) {
+      if (prop === '__paeScopedSanitized') return true;
+      if (prop === 'unsafe' && safeUnsafe) return safeUnsafe;
+      if (prop === 'array' && safeArray) return safeArray;
+      if (prop === 'json' && safeJson) return safeJson;
+      if (prop === 'savepoint' && safeSavepoint) return safeSavepoint;
+      return Reflect.get(target, prop, receiver);
+    },
+    apply(target, thisArg, args) {
+      return Reflect.apply(target, thisArg, sanitizeSqlCallArgs(args));
+    }
+  });
+}
 
 function applyLifetimeJitter(baseSeconds, jitterFn = Math.random) {
   if (baseSeconds === null || baseSeconds === false) return baseSeconds;
@@ -233,6 +366,11 @@ export function buildPostgresClientOptions(cleanDsn, options = {}) {
       undefined: null
     },
     types: {
+      string: {
+        to: 25,
+        from: [25, 1043, 1042],
+        serialize: (x) => stripPgNulBytes(x)
+      },
       json: {
         to: 3802,
         from: [114, 3802],

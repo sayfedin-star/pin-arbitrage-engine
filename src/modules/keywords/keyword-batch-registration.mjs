@@ -10,6 +10,7 @@ import { clampSerpTopN } from '../../lib/validators.mjs';
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { runInTx, runInSavepoint, jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { stripPgNulAndLoneSurrogates, clampPgVarchar, clampPgBigInt } from '../../domain/pg-payload-guards.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   assertFolderInWorkspace,
@@ -42,9 +43,13 @@ function normalizeBatchRegistrationTerms(keywords) {
       { code: 'BAD_REQUEST' }
     );
   }
-  const cleanTerms = Array.from(new Set(
-    rawInputList.map((k) => String(k || '').replace(/\s+/g, ' ').trim().toLowerCase()).filter((k) => k.length >= 2)
-  )).sort((a, b) => a.localeCompare(b));
+  const normalizedTerms = rawInputList
+    .map((k) => stripPgNulAndLoneSurrogates(k).replace(/\s+/g, ' ').trim().toLowerCase())
+    .filter((k) => k.length >= 2);
+  if (normalizedTerms.some((t) => t.length > 255)) {
+    throw createHttpError(400, 'Each keyword must be 255 characters or fewer.', { code: 'BAD_REQUEST' });
+  }
+  const cleanTerms = Array.from(new Set(normalizedTerms)).sort((a, b) => a.localeCompare(b));
   if (cleanTerms.length > MAX_INTAKE_KEYWORDS) {
     throw createHttpError(
       400,
@@ -114,7 +119,9 @@ export async function batchRegisterKeywords(sql, {
   clusterId = null
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const cleanCategory = (typeof category === 'string' && category.trim()) ? category.trim() : 'General';
+  const strippedCategory = typeof category === 'string' ? stripPgNulAndLoneSurrogates(category).trim() : '';
+  if (strippedCategory.length > 100) throw createHttpError(400, 'Keyword category must be 100 characters or fewer.', { code: 'BAD_REQUEST' });
+  const cleanCategory = strippedCategory || 'General';
   const cleanTerms = normalizeBatchRegistrationTerms(keywords);
   if (cleanTerms.length === 0) return [];
 
@@ -175,7 +182,14 @@ export async function batchRegisterKeywords(sql, {
     const newlyInsertedTrackedSet = new Set();
     if (missingToInsert.length > 0) {
       missingToInsert.sort((a, b) => a.keyword.localeCompare(b.keyword));
-      const insertPayloads = await buildNewTrackedInsertPayloadsTx(tx, { missingToInsert, workspaceId: wid, clusterId: cleanClusterId, country });
+      const rawPayloads = await buildNewTrackedInsertPayloadsTx(tx, { missingToInsert, workspaceId: wid, clusterId: cleanClusterId, country });
+      const insertPayloads = rawPayloads.map((p) => ({
+        ...p,
+        keyword: clampPgVarchar(p.keyword, 255, { trim: true }),
+        category: clampPgVarchar(p.category, 100, { trim: true }) || 'General',
+        interest_id: p.interest_id != null ? (clampPgVarchar(p.interest_id, 64, { trim: true }) || null) : null,
+        search_volume: clampPgBigInt(p.search_volume, { fallback: null, min: 0 })
+      }));
       const insertedRows = await tx`
         INSERT INTO tracked_keywords (keyword, canonical_keyword, category, interest_id, search_volume, seo_breadcrumbs, taxonomy_checked_at, metadata, created_at, updated_at)
         SELECT x.keyword, NULL, x.category, x.interest_id, x.search_volume,

@@ -7,13 +7,53 @@
 
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
+import {
+  clampPgVarchar,
+  clampPgInt4,
+  toFiniteNumberOr,
+  toSafePgIsoTimestamp,
+  toSafePgDate,
+  isValidNumericPinId,
+  stripPgNulAndLoneSurrogates
+} from '../../domain/pg-payload-guards.mjs';
 import { FORBIDDEN_META_ARRAY_LITERAL } from '../pins/repository-insert-missing-sql.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 
 const CHUNK_SIZE = 300;
+const VALID_WNP_STAGES = new Set(['discovered', 'watchlist', 'promoted', 'discarded']);
 
 function extractRecordPinId(rec) {
-  return String(rec?.pin_id ?? rec?.id ?? '').trim();
+  const pid = stripPgNulAndLoneSurrogates(rec?.pin_id ?? rec?.id).trim();
+  return isValidNumericPinId(pid) ? pid : '';
+}
+
+function sanitizeWnpRecord(rec, pid) {
+  const rawStage = clampPgVarchar(rec?.stage || 'discovered', 32, { trim: true }).toLowerCase();
+  return {
+    ...rec,
+    pin_id: pid,
+    stage: VALID_WNP_STAGES.has(rawStage) ? rawStage : 'discovered',
+    first_surface: clampPgVarchar(rec?.first_surface, 64, { trim: true }) || 'pin_serp_capsules',
+    seed_query: clampPgVarchar(rec?.seed_query, 240, { trim: true }) || null,
+    snowball_parent_pin_id: clampPgVarchar(rec?.snowball_parent_pin_id, 64, { trim: true }) || null,
+    snowball_hop: clampPgInt4(rec?.snowball_hop, { fallback: 0, min: 0 }),
+    golden_score: toFiniteNumberOr(rec?.golden_score, 0),
+    outlier_ratio: toFiniteNumberOr(rec?.outlier_ratio, null),
+    consecutive_qualifying_days: clampPgInt4(rec?.consecutive_qualifying_days, { fallback: 0, min: 0 }),
+    last_qualified_date: toSafePgDate(rec?.last_qualified_date),
+    watchlist_added_at: toSafePgIsoTimestamp(rec?.watchlist_added_at),
+    promoted_at: toSafePgIsoTimestamp(rec?.promoted_at),
+    last_polled_at: toSafePgIsoTimestamp(rec?.last_polled_at)
+  };
+}
+
+function sanitizeRunCandidateRecord(rec, pid) {
+  return {
+    ...rec,
+    pin_id: pid,
+    seed_query: clampPgVarchar(rec?.seed_query, 240, { trim: true }) || null,
+    surface: clampPgVarchar(rec?.surface, 64, { trim: true }) || 'pin_serp_capsules'
+  };
 }
 
 function groupByPinId(records) {
@@ -26,7 +66,31 @@ function groupByPinId(records) {
       bucket = [];
       grouped.set(pid, bucket);
     }
-    bucket.push(rec);
+    const cleanRec = (rec?.pin_id === pid && (rec?.id === undefined || rec?.id === pid))
+      ? rec
+      : { ...rec, pin_id: pid, ...(rec?.id !== undefined ? { id: pid } : {}) };
+    bucket.push(cleanRec);
+  }
+  return grouped;
+}
+
+function groupDedupedByCompositeKey(records, keyFn, sanitizeFn) {
+  const deduped = new Map();
+  for (const rec of (Array.isArray(records) ? records : [])) {
+    const pid = extractRecordPinId(rec);
+    if (!pid) continue;
+    const compKey = keyFn(rec, pid);
+    if (!compKey) continue;
+    deduped.set(compKey, { pid, row: sanitizeFn(rec, pid) });
+  }
+  const grouped = new Map();
+  for (const { pid, row } of deduped.values()) {
+    let bucket = grouped.get(pid);
+    if (!bucket) {
+      bucket = [];
+      grouped.set(pid, bucket);
+    }
+    bucket.push(row);
   }
   return grouped;
 }
@@ -160,8 +224,22 @@ async function persistSingleCandidateChunkTx(tx, { chunkMaster, chunkWnp, chunkR
  */
 export async function persistStagedCandidatesTx(sql, { masterBatch = [], wnpRecords = [], runCandidatesRecords = [] } = {}) {
   const masterByPin = groupByPinId(masterBatch);
-  const wnpByPin = groupByPinId(wnpRecords);
-  const rcByPin = groupByPinId(runCandidatesRecords);
+  const wnpByPin = groupDedupedByCompositeKey(
+    wnpRecords,
+    (r, pid) => {
+      const wid = Number(r?.workspace_id);
+      return Number.isInteger(wid) && wid > 0 ? `${wid}:${pid}` : '';
+    },
+    sanitizeWnpRecord
+  );
+  const rcByPin = groupDedupedByCompositeKey(
+    runCandidatesRecords,
+    (r, pid) => {
+      const rid = Number(r?.run_id);
+      return Number.isSafeInteger(rid) && rid > 0 ? `${rid}:${pid}` : '';
+    },
+    sanitizeRunCandidateRecord
+  );
   const sortedPinIds = Array.from(new Set([
     ...masterByPin.keys(),
     ...wnpByPin.keys(),

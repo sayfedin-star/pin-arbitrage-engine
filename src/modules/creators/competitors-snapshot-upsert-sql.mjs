@@ -13,6 +13,7 @@
 
 import { PINTEREST_CLAMP_VALUE, PINTEREST_CEILING_VALUE } from '../../core/pinterest/pin-metrics.mjs';
 import { jsonbParam } from '../../db/client.mjs';
+import { clampPgBigInt, clampPgInt4 } from '../../domain/pg-payload-guards.mjs';
 import { assertSafeSqlColumn, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 
 /**
@@ -54,16 +55,16 @@ export async function upsertCompetitorHistorySnapshotsBatchSql(
   const byId = new Map();
   for (const r of records) {
     const cid = Number(r?.competitor_id);
-    if (!Number.isInteger(cid) || cid <= 0) continue;
+    if (!Number.isInteger(cid) || cid <= 0 || cid > 2147483647) continue;
     const rawMeta = r.snap_meta ?? r.metadata;
     const snapMeta = (rawMeta && typeof rawMeta === 'object' && !Array.isArray(rawMeta)) ? rawMeta : {};
     byId.set(cid, {
       competitor_id: cid,
-      monthly_reach: Number(r.monthly_reach || 0),
-      profile_views: Number(r.profile_views || 0),
-      follower_count: Number(r.follower_count || 0),
-      total_pins: Number(r.total_pins || 0),
-      total_boards: Number(r.total_boards || 0),
+      monthly_reach: clampPgBigInt(r.monthly_reach, { fallback: 0, min: 0 }),
+      profile_views: clampPgBigInt(r.profile_views, { fallback: 0, min: 0 }),
+      follower_count: clampPgInt4(r.follower_count, { fallback: 0, min: 0 }),
+      total_pins: clampPgInt4(r.total_pins, { fallback: 0, min: 0 }),
+      total_boards: clampPgInt4(r.total_boards, { fallback: 0, min: 0 }),
       snap_meta: snapMeta
     });
   }

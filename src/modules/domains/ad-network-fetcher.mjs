@@ -9,18 +9,29 @@
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
 import { jsonbParam } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
+import { toSafePgIsoTimestamp } from '../../domain/pg-payload-guards.mjs';
 import {
   DOMAIN_RETRY_COOLDOWN_MS,
   domainFactsEligibleCteSql
 } from './enrichment-scope-sql.mjs';
 import { isBatchPreverifiedEligible } from './enrichment-batch-runner.mjs';
+import { clampDomainAdsFields } from './ad-network-precedence.mjs';
 import {
   KNOWN_AD_NETWORKS,
   parseAdsTxtContent,
   normalizeMonetizationRecord
 } from './ad-network-parser.mjs';
 import { fetchAdsTxt } from './ad-network-http.mjs';
+
+function tagDbError(err) {
+  const wrapped = err instanceof Error
+    ? err
+    : Object.assign(new Error(String(err?.message || err)), { code: err?.code, sqlState: err?.sqlState });
+  wrapped.isDbError = true;
+  return wrapped;
+}
 
 /**
  * Fetches, detects network, tracks transitions, and caches results into Unified PostgreSQL.
@@ -62,10 +73,8 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
       `;
     } catch (dbReadErr) {
       console.error(`[ad-network-service] DB cache read failed for ${redactDomain(cleanDomain)}:`, redactSecrets(redactText(dbReadErr?.message || String(dbReadErr), { domains: [cleanDomain] })));
-      if (throwOnDbError) {
-        const wrapped = dbReadErr instanceof Error ? dbReadErr : new Error(String(dbReadErr));
-        wrapped.isDbError = true;
-        throw wrapped;
+      if (isFatalPgSqlError(dbReadErr) || throwOnDbError) {
+        throw tagDbError(dbReadErr);
       }
     }
   }
@@ -192,11 +201,21 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
     });
   }
 
-  const finalNetwork = preserveExisting ? oldNetwork : detectedNetwork;
-  const finalManagerDomain = preserveExisting ? (existing?.ad_manager_domain ?? null) : managerDomain;
-  const finalPrimaryPubId = preserveExisting ? (existing?.primary_pub_id ?? null) : primaryPubId;
-  const finalAdsTxtStatus = preserveExisting ? (existing?.ads_txt_status || adsTxtStatus) : adsTxtStatus;
-  const finalHeaderSnippet = preserveExisting ? (existing?.raw_header_snippet ?? null) : headerSnippet;
+  const safeFields = clampDomainAdsFields({
+    ad_network: preserveExisting ? oldNetwork : detectedNetwork,
+    ad_manager_domain: preserveExisting ? (existing?.ad_manager_domain ?? null) : managerDomain,
+    primary_pub_id: preserveExisting ? (existing?.primary_pub_id ?? null) : primaryPubId,
+    previous_ad_network: prevNetwork,
+    ads_txt_status: preserveExisting ? (existing?.ads_txt_status || adsTxtStatus) : adsTxtStatus,
+    raw_header_snippet: preserveExisting ? (existing?.raw_header_snippet ?? null) : headerSnippet
+  });
+  const finalNetwork = safeFields.ad_network || KNOWN_AD_NETWORKS.FAILED;
+  const finalManagerDomain = safeFields.ad_manager_domain;
+  const finalPrimaryPubId = safeFields.primary_pub_id;
+  const finalPrevNetwork = safeFields.previous_ad_network;
+  const finalSwitchedAt = toSafePgIsoTimestamp(switchedAt);
+  const finalAdsTxtStatus = safeFields.ads_txt_status || 'failed';
+  const finalHeaderSnippet = safeFields.raw_header_snippet;
 
   if (deferPersist) {
     const norm = normalizeMonetizationRecord({
@@ -204,8 +223,8 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
       current_ad_network: finalNetwork,
       ad_manager_domain: finalManagerDomain ?? existing?.ad_manager_domain ?? null,
       primary_pub_id: finalPrimaryPubId ?? existing?.primary_pub_id ?? null,
-      previous_ad_network: prevNetwork,
-      switched_at: switchedAt,
+      previous_ad_network: finalPrevNetwork,
+      switched_at: finalSwitchedAt,
       network_history: networkHistory,
       ads_txt_status: finalAdsTxtStatus,
       raw_header_snippet: finalHeaderSnippet ?? existing?.raw_header_snippet ?? null,
@@ -215,7 +234,7 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
       ...norm,
       _persistRow: {
         domain: cleanDomain, ad_network: finalNetwork, ad_manager_domain: finalManagerDomain,
-        primary_pub_id: finalPrimaryPubId, previous_ad_network: prevNetwork, ad_switched_at: switchedAt,
+        primary_pub_id: finalPrimaryPubId, previous_ad_network: finalPrevNetwork, ad_switched_at: finalSwitchedAt,
         ad_network_history: networkHistory, ads_txt_status: finalAdsTxtStatus, raw_header_snippet: finalHeaderSnippet
       }
     };
@@ -235,7 +254,7 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
       )
       SELECT
         ${cleanDomain}, ${finalNetwork}, ${finalManagerDomain}, ${finalPrimaryPubId},
-        ${prevNetwork}, ${switchedAt}, ${jsonbParam(sql, networkHistory)},
+        ${finalPrevNetwork}, ${finalSwitchedAt}, ${jsonbParam(sql, networkHistory)},
         ${finalAdsTxtStatus}, ${finalHeaderSnippet}, NOW(), NOW()
       FROM eligible
       ON CONFLICT (domain) DO UPDATE SET
@@ -335,8 +354,8 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
       current_ad_network: finalNetwork,
       ad_manager_domain: finalManagerDomain ?? existing?.ad_manager_domain ?? null,
       primary_pub_id: finalPrimaryPubId ?? existing?.primary_pub_id ?? null,
-      previous_ad_network: prevNetwork,
-      switched_at: switchedAt,
+      previous_ad_network: finalPrevNetwork,
+      switched_at: finalSwitchedAt,
       network_history: networkHistory,
       ads_txt_status: finalAdsTxtStatus,
       raw_header_snippet: finalHeaderSnippet ?? existing?.raw_header_snippet ?? null,
@@ -344,18 +363,16 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
     });
   } catch (dbWriteErr) {
     console.error(`[ad-network-service] DB persist failed for ${redactDomain(cleanDomain)}:`, redactSecrets(redactText(dbWriteErr?.message || String(dbWriteErr), { domains: [cleanDomain] })));
-    if (throwOnDbError) {
-      const wrapped = dbWriteErr instanceof Error ? dbWriteErr : new Error(String(dbWriteErr));
-      wrapped.isDbError = true;
-      throw wrapped;
+    if (isFatalPgSqlError(dbWriteErr) || throwOnDbError) {
+      throw tagDbError(dbWriteErr);
     }
     return normalizeMonetizationRecord({
       domain: cleanDomain,
       current_ad_network: finalNetwork,
       ad_manager_domain: finalManagerDomain ?? existing?.ad_manager_domain ?? null,
       primary_pub_id: finalPrimaryPubId ?? existing?.primary_pub_id ?? null,
-      previous_ad_network: prevNetwork,
-      switched_at: switchedAt,
+      previous_ad_network: finalPrevNetwork,
+      switched_at: finalSwitchedAt,
       network_history: networkHistory,
       ads_txt_status: finalAdsTxtStatus,
       raw_header_snippet: finalHeaderSnippet ?? existing?.raw_header_snippet ?? null,

@@ -4,6 +4,12 @@
 
 import { isReadOnlyQuery } from './sql-readonly.mjs';
 import { isTransientPgConnectionError, withDbRetry } from './retry.mjs';
+import {
+  sanitizeSqlCallArgs,
+  sanitizeUnsafeArgs,
+  wrapArrayHelper,
+  wrapScopedTxClient
+} from './client-config.mjs';
 
 let activeQueryCount = 0;
 let totalQueryCount = 0;
@@ -233,7 +239,11 @@ export function attachTransactionBridge(pgClient, retryOptions = {}, lifecycleHo
   let wrappedClient = null;
   const origBegin = typeof pgClient.begin === 'function' ? pgClient.begin.bind(pgClient) : null;
   const origUnsafe = typeof pgClient.unsafe === 'function' ? pgClient.unsafe.bind(pgClient) : null;
+  const origArray = typeof pgClient.array === 'function' ? pgClient.array.bind(pgClient) : null;
+  const origReserve = typeof pgClient.reserve === 'function' ? pgClient.reserve.bind(pgClient) : null;
   const origEnd = typeof pgClient.end === 'function' ? pgClient.end.bind(pgClient) : null;
+  const safeArray = origArray ? wrapArrayHelper(origArray) : null;
+  const safeReserve = origReserve ? async (...rArgs) => wrapScopedTxClient(await origReserve(...rArgs)) : null;
 
   if (origEnd) {
     pgClient.end = async (...args) => {
@@ -256,7 +266,8 @@ export function attachTransactionBridge(pgClient, retryOptions = {}, lifecycleHo
           if (idx !== cbIdx) return arg;
           return async (...cbArgs) => {
             enteredCallback = true;
-            return await arg(...cbArgs);
+            const [tx, ...rest] = cbArgs;
+            return await arg(wrapScopedTxClient(tx), ...rest);
           };
         });
 
@@ -286,21 +297,24 @@ export function attachTransactionBridge(pgClient, retryOptions = {}, lifecycleHo
     ? async (queriesOrFn) => executeAtomicTransaction(noRetryBegin, queriesOrFn)
     : undefined;
   const noRetryUnsafe = origUnsafe
-    ? (...args) => wrapPendingQueryMetricsOnly(origUnsafe(...args), metrics)
+    ? (...args) => wrapPendingQueryMetricsOnly(origUnsafe(...sanitizeUnsafeArgs(args)), metrics)
     : null;
 
   const noRetryClient = new Proxy(pgClient, {
     get(target, prop, receiver) {
       if (prop === 'begin' && noRetryBegin) return noRetryBegin;
       if (prop === 'unsafe' && noRetryUnsafe) return noRetryUnsafe;
+      if (prop === 'array' && safeArray) return safeArray;
+      if (prop === 'reserve' && safeReserve) return safeReserve;
       if (prop === 'transaction' && noRetryTransaction) return noRetryTransaction;
       if (prop === 'json' && typeof target.json === 'function') return target.json.bind(target);
       if (prop === 'noRetry') return noRetryClient;
       return Reflect.get(target, prop, receiver);
     },
     apply(target, thisArg, args) {
-      const result = Reflect.apply(target, thisArg, args);
-      const isTemplateCall = Array.isArray(args[0]) && Object.hasOwn(args[0], 'raw');
+      const cleanArgs = sanitizeSqlCallArgs(args);
+      const result = Reflect.apply(target, thisArg, cleanArgs);
+      const isTemplateCall = Array.isArray(cleanArgs[0]) && Object.hasOwn(cleanArgs[0], 'raw');
       if (isTemplateCall && result && typeof result.then === 'function') {
         return wrapPendingQueryMetricsOnly(result, metrics);
       }
@@ -317,12 +331,16 @@ export function attachTransactionBridge(pgClient, retryOptions = {}, lifecycleHo
 
   if (origUnsafe) {
     pgClient.unsafe = (...args) => {
-      const invoke = () => origUnsafe(...args);
+      const cleanArgs = sanitizeUnsafeArgs(args);
+      const invoke = () => origUnsafe(...cleanArgs);
       const pending = invoke();
-      const isReadOnly = isReadOnlyQuery(args[0]);
+      const isReadOnly = isReadOnlyQuery(cleanArgs[0]);
       return wrapPendingQueryRetry(pending, invoke, { ...retryOptions, isReadOnly }, metrics);
     };
   }
+
+  if (safeArray) pgClient.array = safeArray;
+  if (safeReserve) pgClient.reserve = safeReserve;
 
   if (typeof pgClient.transaction !== 'function' && typeof pgClient.begin === 'function') {
     pgClient.transaction = async (queriesOrFn) => {
@@ -335,16 +353,19 @@ export function attachTransactionBridge(pgClient, retryOptions = {}, lifecycleHo
 
   wrappedClient = new Proxy(pgClient, {
     get(target, prop, receiver) {
+      if (prop === 'array' && safeArray) return safeArray;
+      if (prop === 'reserve' && safeReserve) return safeReserve;
       if (prop === 'json' && typeof target.json === 'function') return target.json.bind(target);
       if (prop === 'noRetry') return noRetryClient;
       return Reflect.get(target, prop, receiver);
     },
     apply(target, thisArg, args) {
-      const invoke = () => Reflect.apply(target, thisArg, args);
+      const cleanArgs = sanitizeSqlCallArgs(args);
+      const invoke = () => Reflect.apply(target, thisArg, cleanArgs);
       const result = invoke();
-      const isTemplateCall = Array.isArray(args[0]) && Object.hasOwn(args[0], 'raw');
+      const isTemplateCall = Array.isArray(cleanArgs[0]) && Object.hasOwn(cleanArgs[0], 'raw');
       if (isTemplateCall && result && typeof result.then === 'function') {
-        const isReadOnly = isReadOnlyQuery(args[0], args.slice(1));
+        const isReadOnly = isReadOnlyQuery(cleanArgs[0], cleanArgs.slice(1));
         return wrapPendingQueryRetry(result, invoke, { ...retryOptions, isReadOnly }, metrics);
       }
       return result;

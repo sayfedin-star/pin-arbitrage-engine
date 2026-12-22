@@ -6,8 +6,15 @@
  * ZERO COOKIES, ZERO DDL, preserves non-null live velocities/deltas/gains.
  */
 
-import { toIsoOrNull } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
+import {
+  stripPgNulAndLoneSurrogates,
+  clampPgVarchar,
+  clampPgInt4,
+  clampPgBigInt,
+  toSafePgIsoTimestamp,
+  isValidNumericPinId
+} from '../../domain/pg-payload-guards.mjs';
 import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql, isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { extractImageSignature, normalizeCanonicalCreationMethod, toSafePrimitiveString } from '../../domain/normalizers.mjs';
@@ -27,13 +34,28 @@ const PLACEHOLDER_PIN_TITLE_RE = /^Pin\s+#?\d+$/i;
 const PLACEHOLDER_PIN_TITLE_SQL_RE = '^Pin[[:space:]]+#?[0-9]+$';
 const AI_VISION_SQL_PREFILTER_RE =
   '(\\m(is|are)[[:space:]]+(shown|pictured|displayed|seen|arranged|placed)\\M|^(this[[:space:]]+is[[:space:]]+)?(an?[[:space:]]+)?(close[- ]?up[[:space:]]+|overhead[[:space:]]+|top[- ]?down[[:space:]]+)?(image|photo|picture|photograph|collage|screenshot|graphic|illustration|drawing|painting|poster|flyer|infographic|banner|sign|card|quote|meme|diagram|chart)[[:space:]]+(of|with|showing|featuring|depicting|containing|that[[:space:]]+says)\\M|^(may[[:space:]]+be|might[[:space:]]+be)[[:space:]]+(an?[[:space:]]+)?image\\M|^image[[:space:]]+may[[:space:]]+contain\\M|^(someone|a[[:space:]]+person|a[[:space:]]+woman|a[[:space:]]+man|a[[:space:]]+girl|a[[:space:]]+boy|a[[:space:]]+child|a[[:space:]]+hand|hands|people)[[:space:]]+(is[[:space:]]+|are[[:space:]]+)?(holding|wearing|standing|sitting|making|pouring|cooking|baking|cutting|eating|drinking|showing|pointing|looking)\\M|^someone[[:space:]]+is\\M|^there[[:space:]]+(is|are)[[:space:]]+(a|an|some|two|three|four|five|several|many)\\M|^(an?[[:space:]]+)?(close[- ]?up|view|shot)[[:space:]]+of\\M|text[[:space:]]+that[[:space:]]+says|words[[:space:]]+that[[:space:]]+say|text[[:space:]]+reading|^(an?[[:space:]]+)?(white|black|pink|blue|green|red|yellow|brown|beige|wooden|marble)[[:space:]]+(background|plate|bowl|cup|glass|mug|jar|table|surface|counter|board)[[:space:]]+with\\M)';
-const SNOWFLAKE_RE = /^\d{10,30}$/;
 const HEX32_RE = /^[0-9a-f]{32}$/;
 
-const toNonNegInt = (raw) => (raw !== null && raw !== undefined && raw !== '' && Number.isFinite(Number(raw)) && Number(raw) >= 0 ? Math.round(Number(raw)) : null);
-const safeHexColor = (raw, fb = '#888888') => (/^#[0-9a-f]{3,8}$/i.test(toSafePrimitiveString(raw).trim()) ? toSafePrimitiveString(raw).trim() : fb);
-const cleanStr = (raw) => toSafePrimitiveString(raw || '').trim() || null;
-const cleanImageSig = (raw) => { const s = cleanStr(raw)?.toLowerCase(); return s && HEX32_RE.test(s) ? s : null; };
+const toNonNegInt4 = (raw) => {
+  if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? clampPgInt4(Math.round(n), { fallback: null, min: 0 }) : null;
+};
+const toNonNegBigInt = (raw) => {
+  if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? clampPgBigInt(Math.round(n), { fallback: null, min: 0 }) : null;
+};
+const safeHexColor = (raw, fb = '#888888') => {
+  const s = clampPgVarchar(toSafePrimitiveString(raw), 32, { trim: true });
+  return /^#[0-9a-f]{3,8}$/i.test(s) ? s : fb;
+};
+const cleanStr = (raw, maxLen = 0) => {
+  const s = stripPgNulAndLoneSurrogates(toSafePrimitiveString(raw || '')).trim();
+  if (!s) return null;
+  return maxLen > 0 ? (clampPgVarchar(s, maxLen) || null) : s;
+};
+const cleanImageSig = (raw) => { const s = cleanStr(raw, 32)?.toLowerCase(); return s && HEX32_RE.test(s) ? s : null; };
 
 function normalizeAnnotationsList(raw) {
   const out = [];
@@ -52,10 +74,10 @@ function normalizeAnnotationsList(raw) {
 
 function normalizeNamedUserPatch(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const username = cleanStr(raw.username);
+  const username = cleanStr(raw.username, 128);
   if (!username) return null;
-  const fullName = toSafePrimitiveString(raw.full_name ?? raw.fullName ?? '').trim();
-  const followerCount = toNonNegInt(raw.follower_count ?? raw.followerCount);
+  const fullName = stripPgNulAndLoneSurrogates(toSafePrimitiveString(raw.full_name ?? raw.fullName ?? '')).trim();
+  const followerCount = toNonNegInt4(raw.follower_count ?? raw.followerCount);
   const imageUrl = sanitizeHttpUrl(raw.image_url ?? raw.image_medium_url ?? raw.imageMediumUrl ?? raw.image_small_url ?? '', { allowRelative: false }) || null;
   return {
     username,
@@ -96,23 +118,28 @@ function buildAttributionMetadataPatch(source = {}, basePatch = {}) {
 export function normalizePinResourceDetails(formatted) {
   if (!formatted || typeof formatted !== 'object') return null;
   const pinId = String(formatted.pin_id || formatted.id || '').trim();
-  if (!SNOWFLAKE_RE.test(pinId)) return null;
+  if (!isValidNumericPinId(pinId)) return null;
 
-  const repins = toNonNegInt(formatted.repin_count ?? formatted.repins);
-  const saves = toNonNegInt(formatted.save_count ?? formatted.saves);
+  const repins = toNonNegBigInt(formatted.repin_count ?? formatted.repins);
+  const saves = toNonNegBigInt(formatted.save_count ?? formatted.saves);
   const reactions = (formatted.reactions && typeof formatted.reactions === 'object' && !Array.isArray(formatted.reactions))
     ? formatted.reactions
     : ((formatted.reaction_counts && typeof formatted.reaction_counts === 'object' && !Array.isArray(formatted.reaction_counts)) ? formatted.reaction_counts : {});
-  const explicitReaction = toNonNegInt(formatted.reaction_count);
+  const explicitReaction = toNonNegInt4(formatted.reaction_count);
+  const reactionSum = Object.values(reactions).reduce((acc, v) => {
+    if (typeof v === 'boolean' || v === null || v === undefined || v === '') return acc;
+    const n = Number(v);
+    return acc + (Number.isFinite(n) && n > 0 ? Math.round(n) : 0);
+  }, 0);
   const reactionCount = explicitReaction !== null
     ? explicitReaction
-    : Object.values(reactions).reduce((acc, v) => acc + (Number.isFinite(Number(v)) ? Math.max(0, Math.round(Number(v))) : 0), 0);
+    : clampPgInt4(reactionSum, { fallback: 0, min: 0 });
 
   const titleInfo = extractAuthenticPinTitle(formatted, { allowSlugFallback: true, allowTagFallback: false, decodeEntities: true });
   const destinationUrl = sanitizeDestinationUrl(formatted.destination_url || formatted.link || '') || '';
-  const cleanDomain = normalizeExternalDomain(formatted.clean_domain || formatted.domain || formatted.link_domain || '', { fallbackUrl: destinationUrl }) || '';
+  const cleanDomain = clampPgVarchar(normalizeExternalDomain(formatted.clean_domain || formatted.domain || formatted.link_domain || '', { fallbackUrl: destinationUrl }), 256, { trim: true });
   const annotations = normalizeAnnotationsList(formatted.visual_annotations ?? formatted.annotations ?? formatted.tags);
-  const createdIso = toIsoOrNull(formatted.created_at_pinterest || formatted.created_at);
+  const createdIso = toSafePgIsoTimestamp(formatted.created_at_pinterest || formatted.created_at);
   const creationMethod = normalizeCanonicalCreationMethod(formatted.creation_method || formatted.method || '', { isHydrated: true }) || 'pinterest_platform';
   const attr = buildAttributionMetadataPatch(formatted, formatted.metadata_patch);
   const imageUrl = sanitizeHttpUrl(formatted.image_url || '', { allowRelative: false }) || '';
@@ -126,15 +153,16 @@ export function normalizePinResourceDetails(formatted) {
     annotations, visual_annotations: annotations, creation_method: creationMethod,
     image_url: imageUrl,
     dominant_color: safeHexColor(formatted.dominant_color),
-    creator_username: cleanStr(formatted.creator_username), pinner_username: cleanStr(formatted.pinner_username),
-    origin_creator_username: cleanStr(formatted.origin_creator_username),
+    creator_username: cleanStr(formatted.creator_username, 128), pinner_username: cleanStr(formatted.pinner_username, 128),
+    origin_creator_username: cleanStr(formatted.origin_creator_username, 128),
     ...(attr.pinner ? { pinner: attr.pinner } : {}),
     ...(attr.nativeCreator ? { native_creator: attr.nativeCreator } : {}),
     ...(attr.originPinner ? { origin_pinner: attr.originPinner } : {}),
     domain_official_user: attr.officialUser,
     creator_is_verified_merchant: attr.verifiedMerchant,
     metadata_patch: attr.patch,
-    board_id: cleanStr(formatted.board_id), board_name: cleanStr(formatted.board_name),
+    board_id: cleanStr(formatted.board_id, 64), board_name: cleanStr(formatted.board_name),
+    board_slug: cleanStr(formatted.board_slug, 256),
     board_url: sanitizeHttpUrl(formatted.board_url || '', { allowRelative: true, pinterestBase: true }) || null,
     is_video: Boolean(formatted.is_video), is_carousel: Boolean(formatted.is_carousel),
     is_product: Boolean(formatted.is_product), is_repin: Boolean(formatted.is_repin),
@@ -144,8 +172,8 @@ export function normalizePinResourceDetails(formatted) {
     destination_url: destinationUrl, domain: cleanDomain, is_linkless: !destinationUrl && !cleanDomain,
     pin_created_at: createdIso, created_at_pinterest: createdIso,
     saves, repins,
-    comment_count: toNonNegInt(formatted.comment_count ?? formatted.comments),
-    share_count: toNonNegInt(formatted.share_count ?? formatted.shares),
+    comment_count: toNonNegInt4(formatted.comment_count ?? formatted.comments),
+    share_count: toNonNegInt4(formatted.share_count ?? formatted.shares),
     reactions, reaction_count: reactionCount,
     is_hydrated: Boolean(saves !== null || repins !== null || annotations.length > 0 || createdIso)
   };
@@ -156,7 +184,7 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
   const tombstoneById = new Map();
   for (const r of (Array.isArray(rawRows) ? rawRows : [])) {
     const pid = String(r?.pin_id || r?.id || r?.candidate_pin_id || '').trim();
-    if (!SNOWFLAKE_RE.test(pid)) continue;
+    if (!isValidNumericPinId(pid)) continue;
     const rawHttp = Number(r?.status ?? r?.http_status ?? r?.statusCode ?? r?.metadata?.http_status ?? 0);
     if (isPinTombstoned(r) || isPinTombstoned(r?.metadata_patch) || r?.confirmed_deleted === true || rawHttp === 404 || rawHttp === 410) {
       dedup.delete(pid);
@@ -165,13 +193,13 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
     }
     if (tombstoneById.has(pid)) continue;
     const destUrl = sanitizeDestinationUrl(r.destination_url || r.link || '') || null;
-    const cleanDomain = normalizeExternalDomain(r.clean_domain || r.domain || '', { fallbackUrl: destUrl || '' }) || null;
-    const rawTitle = toSafePrimitiveString(r.title || '').trim();
-    const safeTitle = rawTitle && !isAiVisionCaptionTitle(rawTitle) && !PLACEHOLDER_PIN_TITLE_RE.test(rawTitle) ? rawTitle.slice(0, 240) : null;
+    const cleanDomain = clampPgVarchar(normalizeExternalDomain(r.clean_domain || r.domain || '', { fallbackUrl: destUrl || '' }), 256, { trim: true }) || null;
+    const rawTitle = stripPgNulAndLoneSurrogates(toSafePrimitiveString(r.title || '')).trim();
+    const safeTitle = rawTitle && !isAiVisionCaptionTitle(rawTitle) && !PLACEHOLDER_PIN_TITLE_RE.test(rawTitle) ? clampPgVarchar(rawTitle, 240) : null;
     const anns = normalizeAnnotationsList(r.visual_annotations ?? r.annotations ?? r.tags);
-    const saves = toNonNegInt(r.save_count ?? r.saves);
-    const repins = toNonNegInt(r.repin_count ?? r.repins);
-    const createdIso = toIsoOrNull(r.created_at_pinterest ?? r.pin_created_at);
+    const saves = toNonNegBigInt(r.save_count ?? r.saves);
+    const repins = toNonNegBigInt(r.repin_count ?? r.repins);
+    const createdIso = toSafePgIsoTimestamp(r.created_at_pinterest ?? r.pin_created_at);
     const rawMethod = toSafePrimitiveString(r.creation_method || '').trim();
     const creationMethod = rawMethod ? (normalizeCanonicalCreationMethod(rawMethod, { isHydrated: true }) || 'pinterest_platform') : 'pinterest_platform';
     const prevRow = dedup.get(pid);
@@ -197,15 +225,16 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
       || null;
     dedup.set(pid, {
       pin_id: pid, title: safeTitle, description: cleanStr(r.description), visual_annotations: anns,
-      save_count: saves, repin_count: repins, comment_count: toNonNegInt(r.comment_count),
-      share_count: toNonNegInt(r.share_count), reaction_count: toNonNegInt(r.reaction_count),
+      save_count: saves, repin_count: repins, comment_count: toNonNegInt4(r.comment_count),
+      share_count: toNonNegInt4(r.share_count), reaction_count: toNonNegInt4(r.reaction_count),
       created_at_pinterest: createdIso, creation_method: creationMethod,
       clean_domain: cleanDomain, destination_url: destUrl, is_linkless: !destUrl && !cleanDomain,
       image_url: imageUrl,
       dominant_color: safeHexColor(r.dominant_color, null),
-      creator_username: cleanStr(r.creator_username), pinner_username: cleanStr(r.pinner_username),
-      origin_creator_username: cleanStr(r.origin_creator_username),
-      board_id: cleanStr(r.board_id), board_name: cleanStr(r.board_name),
+      creator_username: cleanStr(r.creator_username, 128), pinner_username: cleanStr(r.pinner_username, 128),
+      origin_creator_username: cleanStr(r.origin_creator_username, 128),
+      board_id: cleanStr(r.board_id, 64), board_name: cleanStr(r.board_name),
+      board_slug: cleanStr(r.board_slug, 256),
       board_url: sanitizeHttpUrl(r.board_url || '', { allowRelative: true, pinterestBase: true }) || null,
       image_signature: resolvedSig,
       is_video: Boolean(r.is_video), is_carousel: Boolean(r.is_carousel),

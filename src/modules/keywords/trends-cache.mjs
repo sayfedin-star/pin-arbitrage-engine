@@ -11,6 +11,7 @@ import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { stripPgNulAndLoneSurrogates, clampPgVarchar, clampPgBigInt } from '../../domain/pg-payload-guards.mjs';
 import {
   packCompactBreadcrumbs,
   unpackCompactBreadcrumbs,
@@ -36,8 +37,8 @@ const trendsDbMemoryCache = registerWorkspaceCache(
 
 const getTrendsSqlKey = (sql, kind, cc, fk) => `${getSqlInstanceTag(sql)}:${kind}:${cc}:${fk}`;
 export const isPgProgrammingError = isFatalPgSqlError;
-const normalizeKind = (cacheKind) => String(cacheKind || 'top_trends').trim().toLowerCase().slice(0, 32) || 'top_trends';
-const normalizeFilterKey = (filterKey) => String(filterKey || '').trim().slice(0, 255);
+const normalizeKind = (cacheKind) => clampPgVarchar(cacheKind || 'top_trends', 32, { trim: true }).toLowerCase() || 'top_trends';
+const normalizeFilterKey = (filterKey) => clampPgVarchar(filterKey || '', 255, { trim: true });
 
 function assertNotInterestTaxonomyKind(kind, callerName) {
   if (kind === INTEREST_TAXONOMY_CACHE_KIND) {
@@ -50,12 +51,14 @@ function packInterestTaxonomyRow(slug, payload) {
   const rawId = toSafePrimitiveString(p.interest_id ?? p.id ?? '').trim().replace(/^0+(?=\d)/, '');
   const interestId = NUMERIC_ID_RE.test(rawId) ? rawId : null;
   const mapped = Boolean(p.mapped && interestId);
-  const rawName = p.name != null ? toSafePrimitiveString(p.name) : (p.key != null ? toSafePrimitiveString(p.key) : '');
-  const rawUrlName = p.url_name != null ? toSafePrimitiveString(p.url_name).trim() : '';
-  const rawCanonical = p.canonical_url != null ? toSafePrimitiveString(p.canonical_url).trim() : '';
+  const rawName = stripPgNulAndLoneSurrogates(p.name != null ? toSafePrimitiveString(p.name) : (p.key != null ? toSafePrimitiveString(p.key) : ''));
+  const rawUrlName = stripPgNulAndLoneSurrogates(p.url_name != null ? toSafePrimitiveString(p.url_name) : '').trim();
+  const rawCanonical = stripPgNulAndLoneSurrogates(p.canonical_url != null ? toSafePrimitiveString(p.canonical_url) : '').trim();
   const rawVol = p.search_volume !== undefined ? p.search_volume : p.internal_search_count;
-  const parsedVol = (rawVol !== null && rawVol !== undefined && !(typeof rawVol === 'string' && rawVol.trim() === '') && Number.isFinite(Number(rawVol)) && Number(rawVol) >= 0)
-    ? Math.round(Number(rawVol)) : null;
+  const rawVolNum = (rawVol !== null && rawVol !== undefined && typeof rawVol !== 'boolean' && !(typeof rawVol === 'string' && rawVol.trim() === ''))
+    ? Number(rawVol) : NaN;
+  const parsedVol = (Number.isFinite(rawVolNum) && rawVolNum >= 0)
+    ? clampPgBigInt(Math.round(rawVolNum), { fallback: null, min: 0 }) : null;
   const hasExplicitVolume = Boolean(p.has_explicit_volume === true || (parsedVol !== null && parsedVol > 0));
   return {
     slug,
@@ -75,8 +78,10 @@ function packInterestTaxonomyRow(slug, payload) {
 function hydrateInterestTaxonomyPayload(row, { lean = false } = {}) {
   const { seo_breadcrumbs, seo_breadcrumb_links } = unpackCompactBreadcrumbs(row.breadcrumbs, [], { decode: false });
   const rawVol = row.search_volume;
-  const parsedVol = (rawVol !== null && rawVol !== undefined && rawVol !== '' && Number.isFinite(Number(rawVol)) && Number(rawVol) >= 0)
-    ? Math.round(Number(rawVol)) : null;
+  const rawVolNum = (rawVol !== null && rawVol !== undefined && typeof rawVol !== 'boolean' && !(typeof rawVol === 'string' && rawVol.trim() === ''))
+    ? Number(rawVol) : NaN;
+  const parsedVol = (Number.isFinite(rawVolNum) && rawVolNum >= 0)
+    ? clampPgBigInt(Math.round(rawVolNum), { fallback: null, min: 0 }) : null;
   const interestId = row.interest_id != null ? (String(row.interest_id).trim() || null) : null;
   const name = row.name ?? null;
   return {

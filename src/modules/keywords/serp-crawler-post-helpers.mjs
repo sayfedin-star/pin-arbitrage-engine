@@ -8,9 +8,22 @@
 import { runInRetryableTx, withDbRetry } from '../../db/client.mjs';
 import { extractImageSignature } from '../../domain/normalizers.mjs';
 import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
+import {
+  stripPgNulAndLoneSurrogates,
+  clampPgVarchar,
+  clampPgSmallInt,
+  clampPgInt4,
+  clampPgBigInt
+} from '../../domain/pg-payload-guards.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 
 const SNOWFLAKE_PIN_ID_RE = /^[0-9]{10,30}$/;
+
+function parsePositiveRank(val, clampFn) {
+  if (typeof val !== 'number' && (typeof val !== 'string' || val.trim() === '')) return null;
+  const n = Number(val);
+  return Number.isInteger(n) && n >= 1 ? clampFn(n, { fallback: null, min: 1 }) : null;
+}
 
 function resolvePinSigHelper(p) {
   const raw = String(p?.image_signature || '').trim().toLowerCase();
@@ -55,16 +68,15 @@ export function deduplicateAuthSerpPayload(hubSerpPayload = []) {
   for (const r of (Array.isArray(hubSerpPayload) ? hubSerpPayload : [])) {
     if (isPinTombstoned(r)) continue;
     const pid = String(r?.pin_id || '').trim();
-    const aRank = Number(r?.rank_position);
-    if (!pid || !Number.isInteger(aRank) || aRank < 1) continue;
+    const aRank = parsePositiveRank(r?.rank_position, clampPgSmallInt);
+    if (!pid || aRank === null) continue;
     if (seenPids.has(pid) || seenAuthRanks.has(aRank)) continue;
     seenPids.add(pid);
     seenAuthRanks.add(aRank);
-    const prevRank = r?.prev_rank_position != null ? Number(r.prev_rank_position) : null;
     dedupAuthPayload.push({
       pin_id: pid,
       rank_position: aRank,
-      prev_rank_position: Number.isInteger(prevRank) && prevRank >= 1 ? prevRank : null,
+      prev_rank_position: parsePositiveRank(r?.prev_rank_position, clampPgInt4),
       crawled_at: r?.crawled_at || null
     });
   }
@@ -89,8 +101,8 @@ export function deduplicateGuestSerpPins({ resolvedGuestPins = [], unresolvedGue
   for (const p of (Array.isArray(resolvedGuestPins) ? resolvedGuestPins : [])) {
     if (isPinTombstoned(p)) continue;
     const pid = String(p?.pin_id || '').trim();
-    const gRank = Number(p?.guest_rank_position);
-    if (!pid || !Number.isInteger(gRank) || gRank < 1) continue;
+    const gRank = parsePositiveRank(p?.guest_rank_position, clampPgSmallInt);
+    if (!pid || gRank === null) continue;
     if (seenPids.has(pid) || seenGuestRanks.has(gRank)) continue;
     seenPids.add(pid);
     seenGuestRanks.add(gRank);
@@ -101,24 +113,24 @@ export function deduplicateGuestSerpPins({ resolvedGuestPins = [], unresolvedGue
 
   for (const u of (Array.isArray(unresolvedGuestPins) ? unresolvedGuestPins : [])) {
     const rawSig = String(u?.image_signature || extractImageSignature(u) || '').trim().toLowerCase();
-    const gRank = Number(u?.guest_rank_position);
-    if (!IMAGE_SIG_RE.test(rawSig) || !Number.isInteger(gRank) || gRank < 1) continue;
+    const gRank = parsePositiveRank(u?.guest_rank_position, clampPgSmallInt);
+    if (!IMAGE_SIG_RE.test(rawSig) || gRank === null) continue;
     if (resolvedSigs.has(rawSig) || seenSigs.has(rawSig) || seenGuestRanks.has(gRank)) continue;
     seenSigs.add(rawSig);
     seenGuestRanks.add(gRank);
     dedupUnresolved.push({
       image_signature: rawSig,
       guest_rank_position: gRank,
-      title: u.title || null,
-      domain: u.domain || null,
-      clean_domain: u.clean_domain || null,
-      destination_url: u.destination_url || null,
-      image_url: u.image_url || null,
-      creator_username: u.creator_username || null,
-      board_name: u.board_name || null,
-      save_count: u.save_count ?? null,
-      repin_count: u.repin_count ?? null,
-      dominant_color: u.dominant_color || '#888888'
+      title: u.title != null ? (stripPgNulAndLoneSurrogates(u.title) || null) : null,
+      domain: u.domain != null ? (clampPgVarchar(u.domain, 256, { trim: true }) || null) : null,
+      clean_domain: u.clean_domain != null ? (clampPgVarchar(u.clean_domain, 256, { trim: true }) || null) : null,
+      destination_url: u.destination_url != null ? (stripPgNulAndLoneSurrogates(u.destination_url) || null) : null,
+      image_url: u.image_url != null ? (stripPgNulAndLoneSurrogates(u.image_url) || null) : null,
+      creator_username: u.creator_username != null ? (clampPgVarchar(u.creator_username, 128, { trim: true }) || null) : null,
+      board_name: u.board_name != null ? (stripPgNulAndLoneSurrogates(u.board_name) || null) : null,
+      save_count: clampPgBigInt(u.save_count, { fallback: null, min: 0 }),
+      repin_count: clampPgBigInt(u.repin_count, { fallback: null, min: 0 }),
+      dominant_color: clampPgVarchar(u.dominant_color, 32, { trim: true }) || '#888888'
     });
   }
 
@@ -248,8 +260,8 @@ export function buildDailyHistoryRows({
       : deduplicateAuthSerpPayload(livePreparedPins);
     for (const r of authRows) {
       const pid = String(r?.pin_id || '').trim();
-      const aRank = Number(r?.rank_position);
-      if (!pid || !Number.isInteger(aRank) || aRank < 1) continue;
+      const aRank = parsePositiveRank(r?.rank_position, clampPgSmallInt);
+      if (!pid || aRank === null) continue;
       const srcPin = preparedById.get(pid) || r;
       dailyHistoryByKey.set(pid, {
         workspace_id: effectiveWorkspaceId, keyword_id: kid, pin_id: pid,

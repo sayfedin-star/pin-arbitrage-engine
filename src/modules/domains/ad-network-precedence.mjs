@@ -5,6 +5,11 @@
  * and deterministic precedence resolution for `src/modules/domains/ad-network-parser.mjs`.
  */
 
+import {
+  clampPgVarchar,
+  stripPgNulAndLoneSurrogates
+} from '../../domain/pg-payload-guards.mjs';
+
 const MANAGED_PARTNER_ALIASES = [
   ['journeymv.com', 'journeymv.com'],
   ['mediavine.com', 'mediavine.com'],
@@ -53,8 +58,26 @@ const MANAGER_PRECEDENCE_RULES = [
   { keys: ['hbagency.it', 'hbagency.com', 'hbagency'], networkKey: 'HBAGENCY', manager: 'hbagency.it', fallbackSnippet: 'HBAgency Header Bidding' }
 ];
 
+export function clampDomainAdsFields(row = {}) {
+  const toNullable = (val, maxLen) => {
+    if (val == null) return null;
+    const clean = clampPgVarchar(val, maxLen, { trim: true });
+    return clean || null;
+  };
+  return {
+    ad_network: toNullable(row.ad_network, 64),
+    ad_manager_domain: toNullable(row.ad_manager_domain, 255),
+    primary_pub_id: toNullable(row.primary_pub_id, 128),
+    previous_ad_network: toNullable(row.previous_ad_network, 64),
+    ads_txt_status: toNullable(row.ads_txt_status, 32),
+    raw_header_snippet: row.raw_header_snippet != null
+      ? (stripPgNulAndLoneSurrogates(row.raw_header_snippet) || null)
+      : null
+  };
+}
+
 export function canonicalizeManagedPartnerHost(rawHost) {
-  const host = String(rawHost || '').trim().toLowerCase().replace(/\.+$/, '');
+  const host = clampPgVarchar(rawHost, 255, { trim: true }).toLowerCase().replace(/\.+$/, '');
   if (!host) return '';
   for (const [needle, canonical] of MANAGED_PARTNER_ALIASES) {
     if (host === needle || host.endsWith(`.${needle}`)) return canonical;
@@ -78,45 +101,53 @@ export function resolveAdsTxtNetworkOutcome({
   headerSnippet,
   knownNetworks
 }) {
-  const snippet = headerSnippet.slice(0, 255);
-  const primaryPubId = directPubIds[0] || null;
+  const snippet = clampPgVarchar(headerSnippet, 255, { trim: true });
+  const rawPubId = Array.isArray(directPubIds) && directPubIds[0]
+    ? clampPgVarchar(directPubIds[0], 128, { trim: true })
+    : '';
+  const primaryPubId = rawPubId || null;
 
   for (const rule of MANAGER_PRECEDENCE_RULES) {
     if (rule.keys.some((key) => managerDomainsFound.has(key))) {
       return {
-        network: knownNetworks[rule.networkKey],
-        manager_domain: rule.manager,
+        network: clampPgVarchar(knownNetworks[rule.networkKey], 64, { trim: true }),
+        manager_domain: clampPgVarchar(rule.manager, 255, { trim: true }) || null,
         primary_pub_id: primaryPubId,
-        raw_header_snippet: snippet || rule.fallbackSnippet
+        raw_header_snippet: clampPgVarchar(snippet || rule.fallbackSnippet, 255, { trim: true })
       };
     }
   }
 
   // 11. Generic Declared Manager Domain (IAB standard managerdomain=...)
   if (managerDomainsFound.size > 0) {
-    const declaredManager = Array.from(managerDomainsFound)[0];
+    const declaredManager = clampPgVarchar(Array.from(managerDomainsFound)[0], 255, { trim: true });
+    const derivedNetwork = clampPgVarchar(
+      declaredManager.replace(/\.[a-z]+$/, '').toLowerCase(),
+      64,
+      { trim: true }
+    ) || knownNetworks.AFFILIATE_ONLY;
     return {
-      network: declaredManager.replace(/\.[a-z]+$/, '').toLowerCase(),
-      manager_domain: declaredManager,
+      network: derivedNetwork,
+      manager_domain: declaredManager || null,
       primary_pub_id: primaryPubId,
-      raw_header_snippet: snippet || `Managed by ${declaredManager}`
+      raw_header_snippet: clampPgVarchar(snippet || `Managed by ${declaredManager}`, 255, { trim: true })
     };
   }
 
   // 12. Standalone AdSense (Has DIRECT google.com pub-id without third-party managers)
-  if (hasDirectAdSense && directPubIds.length > 0) {
+  if (hasDirectAdSense && primaryPubId) {
     return {
-      network: knownNetworks.ADSENSE,
+      network: clampPgVarchar(knownNetworks.ADSENSE, 64, { trim: true }),
       manager_domain: 'google.com',
-      primary_pub_id: directPubIds[0],
-      raw_header_snippet: snippet || 'Google AdSense'
+      primary_pub_id: primaryPubId,
+      raw_header_snippet: clampPgVarchar(snippet || 'Google AdSense', 255, { trim: true })
     };
   }
 
   // 13. Empty or zero-line ads.txt -> Affiliate / Direct Courses Only
   if (cleanLinesCount === 0) {
     return {
-      network: knownNetworks.AFFILIATE_ONLY,
+      network: clampPgVarchar(knownNetworks.AFFILIATE_ONLY, 64, { trim: true }),
       manager_domain: null,
       primary_pub_id: null,
       raw_header_snippet: 'No Ad Partners Declared (Affiliate / Course Model)'
@@ -125,9 +156,9 @@ export function resolveAdsTxtNetworkOutcome({
 
   // 14. Miscellaneous programmatic setup
   return {
-    network: knownNetworks.AFFILIATE_ONLY,
+    network: clampPgVarchar(knownNetworks.AFFILIATE_ONLY, 64, { trim: true }),
     manager_domain: null,
     primary_pub_id: primaryPubId,
-    raw_header_snippet: snippet || 'Programmatic Display'
+    raw_header_snippet: clampPgVarchar(snippet || 'Programmatic Display', 255, { trim: true })
   };
 }

@@ -9,6 +9,12 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
+import {
+  clampPgInt4,
+  clampPgVarchar,
+  toFiniteNumberOr,
+  toSafePgIsoTimestamp
+} from '../../domain/pg-payload-guards.mjs';
 import { DOMAIN_RETRY_COOLDOWN_MINUTES } from './enrichment-scope-sql.mjs';
 
 /**
@@ -41,7 +47,7 @@ export async function loadDomainFactsWhoisBatchSql(sql, domains = []) {
         ELSE age_days
       END AS age_days,
       CASE
-        WHEN domain_created_at IS NOT NULL THEN ROUND((EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - domain_created_at)) / 31557600)::numeric, 2)
+        WHEN domain_created_at IS NOT NULL THEN LEAST(999.99, GREATEST(0::numeric, ROUND((EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - domain_created_at)) / 31557600)::numeric, 2)))
         ELSE age_years
       END AS age_years,
       (
@@ -74,14 +80,15 @@ export async function upsertDomainFactsWhoisBatchSql(sql, records = [], { forceR
     const dom = normalizeExternalDomain(r?.domain);
     if (!dom) continue;
     const status = r.lookup_status === 'resolved' ? 'resolved' : 'failed';
+    const safeAgeYears = toFiniteNumberOr(r.age_years, null, { min: 0, max: 999.99 });
     byDomain.set(dom, {
       domain: dom,
-      domain_created_at: r.domain_created_at ?? null,
-      updated_at_whois: r.updated_at_whois ?? null,
-      domain_expires_at: r.domain_expires_at ?? null,
-      age_days: r.age_days != null && Number.isFinite(Number(r.age_days)) ? Math.round(Number(r.age_days)) : null,
-      age_years: r.age_years != null && Number.isFinite(Number(r.age_years)) ? Math.min(999.99, Number(r.age_years)) : null,
-      lookup_source: r.lookup_source ?? null,
+      domain_created_at: toSafePgIsoTimestamp(r.domain_created_at, { minYear: 1985, maxYear: 2100 }),
+      updated_at_whois: toSafePgIsoTimestamp(r.updated_at_whois, { minYear: 1970, maxYear: 2100 }),
+      domain_expires_at: toSafePgIsoTimestamp(r.domain_expires_at, { minYear: 1970, maxYear: 2100 }),
+      age_days: clampPgInt4(r.age_days, { fallback: null, min: 0, max: 2147483647 }),
+      age_years: safeAgeYears != null ? Number(safeAgeYears.toFixed(2)) : null,
+      lookup_source: r.lookup_source != null ? (clampPgVarchar(r.lookup_source, 32, { trim: true }) || null) : null,
       lookup_status: status,
       age_status: r.age_status === 'resolved' ? 'resolved' : status
     });
@@ -175,7 +182,7 @@ export async function upsertDomainFactsWhoisBatchSql(sql, records = [], { forceR
         ELSE age_days
       END AS age_days,
       CASE
-        WHEN domain_created_at IS NOT NULL THEN ROUND((EXTRACT(EPOCH FROM (NOW() - domain_created_at)) / 31557600)::numeric, 2)
+        WHEN domain_created_at IS NOT NULL THEN LEAST(999.99, GREATEST(0::numeric, ROUND((EXTRACT(EPOCH FROM (NOW() - domain_created_at)) / 31557600)::numeric, 2)))
         ELSE age_years
       END AS age_years;
   `;

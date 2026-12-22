@@ -6,6 +6,7 @@
  * dead-account purge in the same pass.
  */
 
+import { runInTx } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import {
@@ -117,7 +118,10 @@ export async function runPhase1ABatchPulse(
   } = {}
 ) {
   if (!Array.isArray(accounts) || accounts.length === 0 || signal?.aborted) {
-    return { accountsProcessed: 0, flushedCount: 0, deadIds: new Set(), prunedCount: 0, boardsSyncedCount: 0, skippedBoardsCount: 0 };
+    return {
+      accountsProcessed: 0, flushedCount: 0, failedBatches: 0, droppedCreators: 0,
+      deadIds: new Set(), prunedCount: 0, boardsSyncedCount: 0, skippedBoardsCount: 0
+    };
   }
   const liveBoardTargets = [];
   const shouldSyncBoardsMeta = syncBoardsMetadata !== undefined
@@ -139,6 +143,8 @@ export async function runPhase1ABatchPulse(
   const pulseBuffer = [];
   let accountsProcessed = 0;
   let flushedCount = 0;
+  let failedBatches = 0;
+  let droppedCreators = 0;
   const pulseFlushSem = new Semaphore(1);
   const deadEntries = [];
   const deadIds = new Set();
@@ -152,11 +158,15 @@ export async function runPhase1ABatchPulse(
     const sortedChunk = [...chunk].sort((a, b) => Number(a.competitor_id) - Number(b.competitor_id));
     await pulseFlushSem.run(async () => {
       try {
-        await flushProfilesFn(targetSql, sortedChunk);
-        await upsertCompetitorHistorySnapshotsBatchSql(targetSql, sortedChunk);
+        await runInTx(targetSql, async (tx) => {
+          await flushProfilesFn(tx, sortedChunk);
+          await upsertCompetitorHistorySnapshotsBatchSql(tx, sortedChunk);
+        });
         flushedCount += sortedChunk.length;
       } catch (flushErr) {
         if (isFatalPgSqlError(flushErr)) throw flushErr;
+        failedBatches += 1;
+        droppedCreators += sortedChunk.length;
         console.warn('[Phase 1A] Batch pulse upsert warning:', redactSecrets(flushErr?.message || String(flushErr)));
       }
     });
@@ -254,6 +264,6 @@ export async function runPhase1ABatchPulse(
     skippedBoardsCount = boardsPass.skippedBoardsCount;
   }
 
-  console.log(`[✓] [Phase 1A] Completed batch pulse for ${accounts.length} creators (flushed=${flushedCount}, boardsMeta=${boardsSyncedCount}, boardsSkipped=${skippedBoardsCount}, tombstoned404=${tombstonedCount}, personalChurned=${personalChurnedCount}, pruned=${prunedCount}).`);
-  return { accountsProcessed, flushedCount, deadIds, tombstonedIds, tombstonedCount, personalIds, personalChurnedCount, prunedCount, boardsSyncedCount, skippedBoardsCount };
+  console.log(`[✓] [Phase 1A] Completed batch pulse for ${accounts.length} creators (flushed=${flushedCount}, failedBatches=${failedBatches}, dropped=${droppedCreators}, boardsMeta=${boardsSyncedCount}, boardsSkipped=${skippedBoardsCount}, tombstoned404=${tombstonedCount}, personalChurned=${personalChurnedCount}, pruned=${prunedCount}).`);
+  return { accountsProcessed, flushedCount, failedBatches, droppedCreators, deadIds, tombstonedIds, tombstonedCount, personalIds, personalChurnedCount, prunedCount, boardsSyncedCount, skippedBoardsCount };
 }

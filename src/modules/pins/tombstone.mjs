@@ -15,9 +15,20 @@ import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { isPinTombstoned, buildCanonicalTombstoneMetadata } from '../../lib/live-pin-sql.mjs';
 import { FORBIDDEN_UMP_METADATA_KEYS } from '../../domain/pin-intelligence-meta.mjs';
+import { isValidNumericPinId, toSafePgIsoTimestamp } from '../../domain/pg-payload-guards.mjs';
 
-const SNOWFLAKE_RE = /^\d{10,30}$/;
 const TOMBSTONE_STATUS_SET = new Set(['archived_404', 'deleted_404', 'deleted_410']);
+const STRICT_ISO_PRESERVE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+
+function validateTombstoneTimestamp(raw) {
+  const iso = toSafePgIsoTimestamp(raw);
+  if (!iso) return null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (STRICT_ISO_PRESERVE_RE.test(trimmed)) return trimmed;
+  }
+  return iso;
+}
 
 const TOMBSTONE_STRIP_METADATA_KEYS = Object.freeze([
   'visual_annotations', 'rich_metadata', 'story_pin_data', 'carousel_data', 'embed_data',
@@ -74,7 +85,7 @@ export async function displaceTombstonedSerpPositionsTx(tx, pinIds = []) {
   const cleanIds = Array.from(new Set(
     (Array.isArray(pinIds) ? pinIds : [pinIds])
       .map((id) => String(id || '').trim())
-      .filter((id) => SNOWFLAKE_RE.test(id))
+      .filter((id) => isValidNumericPinId(id))
   )).sort((a, b) => a.localeCompare(b));
   if (cleanIds.length === 0) return 0;
   if (cleanIds.length === 1) {
@@ -121,7 +132,7 @@ export function applyLiveTombstoneOverrides(pins = [], rows = [], { isLiveSync =
     const rawHttp = Number(p.status ?? p.http_status ?? p.metadata?.http_status ?? 0);
     if (!isPinTombstoned(p) && p.confirmed_deleted !== true && rawHttp !== 404 && rawHttp !== 410) continue;
     const rawId = String(p.pin_id ?? p.id ?? '').trim();
-    if (!SNOWFLAKE_RE.test(rawId)) continue;
+    if (!isValidNumericPinId(rawId)) continue;
     const liveScraped = !(p.from_hydration_cache === true || p.scrape_failed === true || p.fromCache === true);
     const delStatus = resolveCanonicalDeletedStatus(p);
     const prev = overrides.get(rawId);
@@ -136,10 +147,10 @@ export function applyLiveTombstoneOverrides(pins = [], rows = [], { isLiveSync =
       if (ov?.wasLiveScraped || !r.is_cached_carryover) r.was_live_scraped = true;
       const effStatus = ov?.deletedStatus || resolveCanonicalDeletedStatus(r);
       r.pin_status = effStatus;
-      r.deleted_at = r.deleted_at || r.metadata?.deleted_at || new Date().toISOString();
+      r.deleted_at = validateTombstoneTimestamp(r.deleted_at) || validateTombstoneTimestamp(r.metadata?.deleted_at) || new Date().toISOString();
       if (r.metadata && typeof r.metadata === 'object') {
         r.metadata.deleted_status = effStatus;
-        r.metadata.deleted_at = r.metadata.deleted_at || r.deleted_at;
+        r.metadata.deleted_at = validateTombstoneTimestamp(r.metadata.deleted_at) || r.deleted_at;
       }
     } else if (isLiveSync && !r.is_cached_carryover) {
       r.was_live_scraped = true;
@@ -151,9 +162,7 @@ export function applyLiveTombstoneOverrides(pins = [], rows = [], { isLiveSync =
 
 function normalizeTombstoneEntries(entries, { defaultStatus = null, defaultDeletedAt = null } = {}) {
   const rawList = Array.isArray(entries) ? entries : (entries != null ? [entries] : []);
-  const fallbackIso = (typeof defaultDeletedAt === 'string' && defaultDeletedAt.trim())
-    ? defaultDeletedAt.trim()
-    : new Date().toISOString();
+  const fallbackIso = validateTombstoneTimestamp(defaultDeletedAt) || new Date().toISOString();
   const byId = new Map();
 
   for (const item of rawList) {
@@ -162,14 +171,15 @@ function normalizeTombstoneEntries(entries, { defaultStatus = null, defaultDelet
       : (item && typeof item === 'object' && !Array.isArray(item) ? item : null);
     if (!obj || isPidgetsMissingOnly(obj)) continue;
     const pid = String(obj.pin_id ?? obj.id ?? obj.candidate_pin_id ?? '').trim();
-    if (!SNOWFLAKE_RE.test(pid)) continue;
+    if (!isValidNumericPinId(pid)) continue;
     const prev = byId.get(pid);
     const prevStatus = prev?.pin_status || prev?.meta_patch?.deleted_status || defaultStatus || null;
     const deletedStatus = resolveCanonicalDeletedStatus(obj, { prevStatus });
     const rawDelAt = obj.metadata_patch?.deleted_at || obj.meta_patch?.deleted_at || obj.metadata?.deleted_at || obj.extra_meta?.deleted_at || obj.deleted_at;
-    const resolvedDelAt = (typeof rawDelAt === 'string' && rawDelAt.trim())
-      ? rawDelAt.trim()
-      : (prev?.deleted_at || prev?.meta_patch?.deleted_at || fallbackIso);
+    const resolvedDelAt = validateTombstoneTimestamp(rawDelAt)
+      || validateTombstoneTimestamp(prev?.deleted_at)
+      || validateTombstoneTimestamp(prev?.meta_patch?.deleted_at)
+      || fallbackIso;
     byId.set(pid, {
       pin_id: pid,
       pin_status: deletedStatus,

@@ -13,6 +13,7 @@ import {
   normalizeUtcTimestampIso,
   isDeadZeroOrOneCreator
 } from '../../domain/normalizers.mjs';
+import { clampPgBigInt, clampPgVarchar } from '../../domain/pg-payload-guards.mjs';
 import {
   enrollCreatorWorkspaceLink,
   sanitizeCreatorProfileWire
@@ -137,17 +138,21 @@ export async function trackCompetitor(
 
   const requestedMode = sweep_mode !== null && sweep_mode !== undefined ? sweep_mode : tracking_mode;
   const explicitDisplayName = (typeof display_name === 'string' && display_name.trim())
-    ? decodeHtmlEntities(display_name.trim())
+    ? clampPgVarchar(decodeHtmlEntities(display_name.trim()), 255, { trim: true })
     : '';
-  const insertDisplayName = explicitDisplayName || cleanUsername;
+  const insertDisplayName = explicitDisplayName || clampPgVarchar(cleanUsername, 255, { trim: true });
   const insertMetaPayload = {
     auto_archive_winning: auto_archive_winning !== false
   };
   const metaPatch = {
     ...(auto_archive_winning !== undefined ? { auto_archive_winning: Boolean(auto_archive_winning) } : {})
   };
-  const boundReach = hasSyncedTelemetry ? normalizeCeilingMetric(evaluatedReach, Number(existing?.monthly_reach || 0)) : 0;
-  const boundViews = hasSyncedTelemetry ? normalizeCeilingMetric(evaluatedViews, Number(existing?.profile_views || 0)) : 0;
+  const boundReach = hasSyncedTelemetry
+    ? clampPgBigInt(normalizeCeilingMetric(evaluatedReach, Number(existing?.monthly_reach || 0)), { fallback: 0, min: 0 })
+    : 0;
+  const boundViews = hasSyncedTelemetry
+    ? clampPgBigInt(normalizeCeilingMetric(evaluatedViews, Number(existing?.profile_views || 0)), { fallback: 0, min: 0 })
+    : 0;
 
   const forceTrackRefresh = Boolean(forceRefresh);
   const row = await upsertTrackedCompetitorProfileSql(sql, {
