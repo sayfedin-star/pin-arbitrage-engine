@@ -43,7 +43,7 @@ on:
         type: boolean
         default: true
       concurrency_scope:
-        description: 'Concurrency lane: manual (per run_id) or scheduled_rehunt (strictly 1/workspace sequential chain)'
+        description: 'Dispatch lane: manual or scheduled_rehunt (2 bounded lanes per workspace, never per run_id)'
         required: false
         type: choice
         options:
@@ -61,7 +61,7 @@ on:
         default: 'manual'
 
 concurrency:
-  group: newborn-hunter-${{ inputs.concurrency_scope == 'scheduled_rehunt' && format('rehunt-ws-{0}', inputs.workspace_id || 'all') || (inputs.run_id != '' && format('run-{0}', inputs.run_id) || format('{0}-{1}', github.event_name, github.ref)) }}
+  group: newborn-hunter-${{ github.ref }}-ws-${{ inputs.workspace_id || 'all' }}-${{ inputs.concurrency_scope == 'scheduled_rehunt' && 'rehunt' || 'manual' }}
   cancel-in-progress: false
 
 permissions:
@@ -91,9 +91,10 @@ jobs:
       workspace_id: ${{ steps.dispatcher.outputs.workspace_id }}
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: 2. Setup Node.js 22 & restore dependencies
         uses: ./.github/actions/setup-pae-node
@@ -127,15 +128,16 @@ jobs:
           NEWBORN_FORCE: ${{ github.event_name == 'workflow_dispatch' && (inputs.force == false && 'false' || 'true') || 'false' }}
           TRIGGER_SOURCE: ${{ (inputs.trigger_source != '' && inputs.trigger_source != 'manual') && inputs.trigger_source || (inputs.concurrency_scope == 'scheduled_rehunt' && 'scheduled_rehunt' || 'manual') }}
         run: |
-          NEWBORN_QUERY="$(jq -r '.inputs.query // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
+          NEWBORN_QUERY="$(jq -r '.inputs.query // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
           if [ -n "$NEWBORN_QUERY" ]; then
-            printf '::add-mask::%s\n' "$NEWBORN_QUERY"
+            _mask "$NEWBORN_QUERY"
             IFS=',' read -ra _NB_PARTS <<< "$NEWBORN_QUERY"
             for _nb in "${_NB_PARTS[@]}"; do
               _nb_trim="${_nb#"${_nb%%[![:space:]]*}"}"
               _nb_trim="${_nb_trim%"${_nb_trim##*[![:space:]]}"}"
               if [ -n "$_nb_trim" ]; then
-                printf '::add-mask::%s\n' "$_nb_trim"
+                _mask "$_nb_trim"
               fi
             done
           fi
@@ -160,9 +162,10 @@ jobs:
         include: ${{ fromJson(needs.dispatch.outputs.matrix_tasks) }}
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: 2. Setup Node.js 22 & restore dependencies
         uses: ./.github/actions/setup-pae-node
@@ -203,27 +206,34 @@ jobs:
           WORKER_INDEX: ${{ matrix.worker_index }}
           WORKER_TOTAL: ${{ matrix.worker_total }}
         run: |
+          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
           NEWBORN_QUERY=""
           if [ "${NEWBORN_SLICE_INPUTS}" = "true" ]; then
-            NEWBORN_QUERY="$(jq -r '.inputs.query // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+            NEWBORN_QUERY="$(jq -r '.inputs.query // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
           elif [ -n "${MATRIX_QUERY}" ]; then
-            NEWBORN_QUERY="${MATRIX_QUERY}"
+            NEWBORN_QUERY="$(printf '%s' "${MATRIX_QUERY}" | tr -d '\r\n')"
           elif [ "${NEWBORN_MODE}" != "db_run" ] && [ -z "${NEWBORN_BOARDS}" ] && [ -z "${NEWBORN_PIN_IDS}" ]; then
-            NEWBORN_QUERY="$(jq -r '.inputs.query // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+            NEWBORN_QUERY="$(jq -r '.inputs.query // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
           fi
           if [ -n "$NEWBORN_QUERY" ]; then
-            printf '::add-mask::%s\n' "$NEWBORN_QUERY"
+            _mask "$NEWBORN_QUERY"
             IFS=',' read -ra _NB_PARTS <<< "$NEWBORN_QUERY"
             for _nb in "${_NB_PARTS[@]}"; do
               _nb_trim="${_nb#"${_nb%%[![:space:]]*}"}"
               _nb_trim="${_nb_trim%"${_nb_trim##*[![:space:]]}"}"
               if [ -n "$_nb_trim" ]; then
-                printf '::add-mask::%s\n' "$_nb_trim"
+                _mask "$_nb_trim"
               fi
             done
           fi
           if [ -n "${NEWBORN_BOARDS}" ]; then
-            printf '::add-mask::%s\n' "${NEWBORN_BOARDS}"
+            _mask "${NEWBORN_BOARDS}"
+            IFS=',' read -ra _NBB_PARTS <<< "${NEWBORN_BOARDS}"
+            for _nbb in "${_NBB_PARTS[@]}"; do
+              _nbb_trim="${_nbb#"${_nbb%%[![:space:]]*}"}"
+              _nbb_trim="${_nbb_trim%"${_nbb_trim##*[![:space:]]}"}"
+              if [ -n "$_nbb_trim" ]; then _mask "$_nbb_trim"; fi
+            done
           fi
           export NEWBORN_QUERY
           export NEWBORN_BOARDS
@@ -241,9 +251,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: 2. Setup Node.js 22 & restore dependencies
         if: needs.dispatch.outputs.task_count != '0'

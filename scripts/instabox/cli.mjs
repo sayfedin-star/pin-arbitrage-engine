@@ -28,26 +28,56 @@ export const VALID_SUBCOMMANDS = Object.freeze([
   'verify-live'
 ]);
 
+function collectKnownCliSecrets(cfg, env) {
+  const src = env && typeof env === 'object' ? env : {};
+  return [
+    cfg?.apiKey,
+    cfg?.apiSecretKey,
+    cfg?.cookieEncryptionKey,
+    cfg?.cookieEncryptionKeyPrev,
+    src.INSTABOX_API_KEY,
+    src.IB_API_KEY,
+    src.API_SECRET_KEY,
+    src.COOKIE_ENCRYPTION_KEY,
+    src.COOKIE_ENCRYPTION_KEY_PREV,
+    src.DATABASE_URL
+  ];
+}
+
+/**
+ * Formats a redacted fatal CLI error line for the top-level main `.catch(...)` handler.
+ */
+export function formatFatalCliError(err, env = process.env) {
+  const safeMsg = redactCapsuleSecrets(
+    String(err?.message || err || 'unknown_error'),
+    collectKnownCliSecrets(null, env)
+  );
+  return `[instabox] Fatal CLI error: ${safeMsg}\n`;
+}
+
 /**
  * Executes an InstaBox capsule CLI command cleanly without terminating the host process.
  */
 export async function runInstaboxCli(argv = process.argv.slice(2), env = process.env, deps = {}) {
   const cfg = parseCliArgs(argv, env);
+  const knownSecrets = collectKnownCliSecrets(cfg, env);
   const writeOut = typeof deps.writeOut === 'function' ? deps.writeOut : (s) => process.stdout.write(s);
   const writeErr = typeof deps.writeErr === 'function' ? deps.writeErr : (s) => process.stderr.write(s);
+  const redactLine = (...a) => `${redactCapsuleSecrets(a.join(' '), knownSecrets)}\n`;
   const logger = cfg.json
-    ? { log: (...a) => writeErr(`${a.join(' ')}\n`), warn: (...a) => writeErr(`${a.join(' ')}\n`) }
-    : (deps.logger || { log: (...a) => writeOut(`${a.join(' ')}\n`), warn: (...a) => writeErr(`${a.join(' ')}\n`) });
+    ? { log: (...a) => writeErr(redactLine(...a)), warn: (...a) => writeErr(redactLine(...a)) }
+    : (deps.logger || { log: (...a) => writeOut(redactLine(...a)), warn: (...a) => writeErr(redactLine(...a)) });
 
   if (!VALID_SUBCOMMANDS.includes(cfg.subcommand)) {
+    const safeSub = redactCapsuleSecrets(cfg.subcommand || '', knownSecrets);
     const errObj = {
       ok: false,
-      subcommand: cfg.subcommand || null,
+      subcommand: safeSub || null,
       machineId: null,
       state: null,
       leaseId: null,
       ttlSeconds: null,
-      error: `Invalid or missing subcommand "${cfg.subcommand}". Expected one of: ${VALID_SUBCOMMANDS.join(', ')}.`
+      error: `Invalid or missing subcommand "${safeSub}". Expected one of: ${VALID_SUBCOMMANDS.join(', ')}.`
     };
     if (cfg.json) writeOut(`${JSON.stringify(errObj)}\n`);
     else writeErr(`[instabox] ${errObj.error}\n`);
@@ -109,19 +139,19 @@ export async function runInstaboxCli(argv = process.argv.slice(2), env = process
         `[instabox:${cfg.subcommand}] ${statusTag} ` +
         `(machine=${result.machineId || 'none'}, state=${result.state || 'n/a'}` +
         `${result.leaseId ? `, leaseId=${result.leaseId}, ttl=${result.ttlSeconds}s` : ''}` +
-        `${result.leaseError ? `, leaseError=${result.leaseError}` : ''})\n`
+        `${result.leaseError ? `, leaseError=${redactCapsuleSecrets(result.leaseError, knownSecrets)}` : ''})\n`
       );
     }
     return { exitCode: result.ok ? 0 : 1, result };
   } catch (err) {
     const safeErr = redactCapsuleSecrets(
       String(err?.message || err || 'unknown_error'),
-      [cfg.apiKey, cfg.apiSecretKey, cfg.cookieEncryptionKey, cfg.cookieEncryptionKeyPrev]
+      knownSecrets
     );
     const errObj = {
       ok: false,
       subcommand: cfg.subcommand,
-      machineId: cfg.apiKey ? cfg.machineId : null,
+      machineId: cfg.apiKey ? (cfg.machineId || null) : null,
       state: null,
       leaseId: cfg.leaseId || null,
       ttlSeconds: cfg.ttlSeconds,
@@ -142,7 +172,7 @@ if (isDirectMain) {
       process.exitCode = exitCode;
     })
     .catch((err) => {
-      process.stderr.write(`[instabox] Fatal CLI error: ${err?.message || err}\n`);
+      process.stderr.write(formatFatalCliError(err, process.env));
       process.exitCode = 1;
     });
 }

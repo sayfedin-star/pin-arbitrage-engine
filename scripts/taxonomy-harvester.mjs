@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSqlClient } from '../src/db/client.mjs';
+import { redactCredentialSecrets } from '../src/lib/ci-redaction.mjs';
 import { setDefaultDispatcher } from '../src/core/pinterest/client.mjs';
 import { clampInt, parseBoolFlag } from './lib/fleet-matrix.mjs';
 import {
@@ -316,6 +317,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('[taxonomy-harvester] Fatal error:', err?.message || String(err));
+  console.error('[taxonomy-harvester] Fatal error:', redactCredentialSecrets(err?.message || String(err)));
   process.exitCode = 1;
 });

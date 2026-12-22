@@ -49,7 +49,7 @@ on:
         default: 'manual'
 
 concurrency:
-  group: related-pins-${{ inputs.mode || 'seed_deep' }}-${{ inputs.workspace_id || 'all' }}-${{ github.ref }}
+  group: related-pins-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -75,9 +75,10 @@ jobs:
       run_started_at: ${{ steps.seed_check.outputs.run_started_at }}
       manifest_key: ${{ steps.seed_check.outputs.manifest_key }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
       - name: Setup Node.js 22 & restore dependencies
         uses: ./.github/actions/setup-pae-node
         with:
@@ -106,10 +107,11 @@ jobs:
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
           DYNAMIC_SHARD_SIZING: 'true'
         run: |
-          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          [ -n "$TARGET_PIN_ID" ] && printf '::add-mask::%s\n' "$TARGET_PIN_ID"
+          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
+          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
+          if [ -n "$TARGET_PIN_ID" ]; then _mask "$TARGET_PIN_ID"; fi
           IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID}"
-          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
+          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; if [ -n "$_p" ]; then _mask "$_p"; fi; done
           export TARGET_PIN_ID
           node scripts/cluster-intelligence.mjs --job=plan-crawl
 
@@ -130,9 +132,10 @@ jobs:
       matrix:
         shard: ${{ fromJson(needs.check-seeds.outputs.shards) }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
       - name: Setup Node.js 22 & restore dependencies
         uses: ./.github/actions/setup-pae-node
         with:
@@ -167,10 +170,11 @@ jobs:
           MANIFEST_KEY: ${{ needs.check-seeds.outputs.manifest_key }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
         run: |
-          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          [ -n "$TARGET_PIN_ID" ] && printf '::add-mask::%s\n' "$TARGET_PIN_ID"
+          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
+          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
+          if [ -n "$TARGET_PIN_ID" ]; then _mask "$TARGET_PIN_ID"; fi
           IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID}"
-          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
+          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; if [ -n "$_p" ]; then _mask "$_p"; fi; done
           export TARGET_PIN_ID
           node scripts/cluster-intelligence.mjs --job=crawl
 
@@ -188,9 +192,10 @@ jobs:
       enrich_shards: ${{ steps.enrich_plan.outputs.enrich_shards }}
       enrich_shard_count: ${{ steps.enrich_plan.outputs.enrich_shard_count }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
       - name: Setup Node.js 22 & restore dependencies
         uses: ./.github/actions/setup-pae-node
         with:
@@ -221,10 +226,11 @@ jobs:
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
           DYNAMIC_SHARD_SIZING: 'true'
         run: |
-          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          [ -n "$TARGET_PIN_ID" ] && printf '::add-mask::%s\n' "$TARGET_PIN_ID"
+          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
+          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
+          if [ -n "$TARGET_PIN_ID" ]; then _mask "$TARGET_PIN_ID"; fi
           IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID}"
-          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
+          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; if [ -n "$_p" ]; then _mask "$_p"; fi; done
           export TARGET_PIN_ID
           node scripts/cluster-intelligence.mjs --job=plan-enrich
 
@@ -245,9 +251,10 @@ jobs:
       matrix:
         shard: ${{ fromJson(needs.plan-enrich.outputs.enrich_shards) }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
       - name: Setup Node.js 22 & restore dependencies
         uses: ./.github/actions/setup-pae-node
         with:
@@ -279,10 +286,11 @@ jobs:
           MANIFEST_KEY: ${{ needs.check-seeds.outputs.manifest_key }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
         run: |
-          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          [ -n "$TARGET_PIN_ID" ] && printf '::add-mask::%s\n' "$TARGET_PIN_ID"
+          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
+          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
+          if [ -n "$TARGET_PIN_ID" ]; then _mask "$TARGET_PIN_ID"; fi
           IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID}"
-          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
+          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; if [ -n "$_p" ]; then _mask "$_p"; fi; done
           export TARGET_PIN_ID
           node scripts/cluster-intelligence.mjs --job=enrich
 
@@ -296,9 +304,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
       - name: Setup Node.js 22 & restore dependencies
         uses: ./.github/actions/setup-pae-node
         with:
@@ -327,10 +336,11 @@ jobs:
           MANIFEST_KEY: ${{ needs.check-seeds.outputs.manifest_key }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
         run: |
-          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          [ -n "$TARGET_PIN_ID" ] && printf '::add-mask::%s\n' "$TARGET_PIN_ID"
+          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
+          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
+          if [ -n "$TARGET_PIN_ID" ]; then _mask "$TARGET_PIN_ID"; fi
           IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID}"
-          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
+          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; if [ -n "$_p" ]; then _mask "$_p"; fi; done
           export TARGET_PIN_ID
           node scripts/cluster-intelligence.mjs --job=finalize
       - name: Chain-Drain Remaining Queued Campaign Pin Graph Seeds

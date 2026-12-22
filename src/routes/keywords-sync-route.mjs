@@ -46,6 +46,7 @@ import {
   resolveClampedSerpMaxPins
 } from './keywords-sync-helpers.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
+import { acquireFleetDispatchCooldown } from './fleet-dispatch-cooldown.mjs';
 
 export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches }) {
   app.post('/api/keywords/sync', async (request, reply) => {
@@ -79,7 +80,26 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
     }
 
     if (hasOwn(body, 'keyword_ids') && body.keyword_ids !== undefined) {
-      return handleBatchKeywordIdsSync({ sql, workspaceId, numericWid, env, reply, body, folderRow, execMode, invalidateKeywordMutationCaches });
+      let batchCooldown = null;
+      if (execMode !== 'direct' && Array.isArray(body.keyword_ids) && body.keyword_ids.length > 0 && body.keyword_ids.length <= 500) {
+        const parsedBatchIds = body.keyword_ids.map((id) => parseStrictPositiveInt(id));
+        if (parsedBatchIds.every((pid) => pid !== null)) {
+          const batchScope = `batch:${folderRow ? folderRow.id : 'none'}:${[...new Set(parsedBatchIds)].sort((a, b) => a - b).join(',')}`;
+          batchCooldown = acquireFleetDispatchCooldown(app, {
+            env, workspaceId: numericWid, workflow: 'keyword-intelligence-velocity.yml', route: 'keywords_sync_batch', scopeKey: batchScope
+          });
+          if (!batchCooldown.ok) return batchCooldown.send(reply);
+        }
+      }
+      try {
+        await handleBatchKeywordIdsSync({ sql, workspaceId, numericWid, env, reply, body, folderRow, execMode, invalidateKeywordMutationCaches });
+        if (reply.statusCode === 202) batchCooldown?.commit();
+        else batchCooldown?.release();
+        return reply;
+      } catch (err) {
+        batchCooldown?.release();
+        throw err;
+      }
     }
 
     const rawKeywordId = body.keyword_id !== undefined ? body.keyword_id : body.id;
@@ -129,7 +149,7 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
         return jsonResponse({ error: 'keyword_id or slug is required' }, 400);
       }
     } catch (err) {
-      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 502, 503] });
+      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 429, 502, 503] });
     }
 
     if (!folderRow && !body.force) {
@@ -163,22 +183,40 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
         const kwRows = await queryKeywordsForFleetDispatch(sql, [keywordId], numericWid);
         resolvedKw = kwRows?.[0] || null;
       }
-      const targetKw = primStr(body.target_keyword || body.keyword || resolvedKw?.keyword || slug).trim();
-      const clampedDispatchMax = resolveClampedSerpMaxPins([body.max_serp_pins, folderRow?.serp_top_n, resolvedKw?.target_pin_count]);
-      const dRes = await dispatchGitHubWorkflow(env, {
-        workflowFile: 'keyword-intelligence-velocity.yml',
-        allowPat: true,
-        timeoutMs: 10000,
-        inputs: {
-          target_keyword: targetKw,
-          intake_batch_id: '',
-          ...(folderRow ? { folder_id: String(folderRow.id) } : {}),
-          workspace_id: String(numericWid),
-          max_serp_pins: clampedDispatchMax !== null ? String(clampedDispatchMax) : '',
-          enable_serp_harvest: 'true'
-        }
+      const targetKw = primStr(resolvedKw?.keyword).trim();
+      if (!targetKw) {
+        return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Keyword not found in workspace.' }, 404);
+      }
+      const cooldown = acquireFleetDispatchCooldown(app, {
+        env, workspaceId: numericWid, workflow: 'keyword-intelligence-velocity.yml',
+        route: 'keywords_sync_single', scopeKey: `kw:${keywordId}|f:${folderRow ? folderRow.id : 'none'}`
       });
-      if (!dRes?.ok) return dispatchFailureRes(dRes);
+      if (!cooldown.ok) return cooldown.send(reply);
+      const clampedDispatchMax = resolveClampedSerpMaxPins([body.max_serp_pins, folderRow?.serp_top_n, resolvedKw?.target_pin_count]);
+      let dRes;
+      try {
+        dRes = await dispatchGitHubWorkflow(env, {
+          workflowFile: 'keyword-intelligence-velocity.yml',
+          allowPat: true,
+          timeoutMs: 10000,
+          inputs: {
+            target_keyword: targetKw,
+            intake_batch_id: '',
+            ...(folderRow ? { folder_id: String(folderRow.id) } : {}),
+            workspace_id: String(numericWid),
+            max_serp_pins: clampedDispatchMax !== null ? String(clampedDispatchMax) : '',
+            enable_serp_harvest: 'true'
+          }
+        });
+      } catch (err) {
+        cooldown.release();
+        throw err;
+      }
+      if (!dRes?.ok) {
+        cooldown.release();
+        return dispatchFailureRes(dRes);
+      }
+      cooldown.commit();
       invalidateWorkspaceMutation(numericWid, {
         keywordId,
         folderId: folderRow ? Number(folderRow.id) : null,
@@ -220,7 +258,7 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
         ctx
       });
     } catch (err) {
-      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 502, 503] });
+      return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 429, 502, 503] });
     }
 
     if (res?.success) {
@@ -239,20 +277,26 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
     }
 
     if (body.dispatch_workflow === true && verifyGitHubDispatchPreflight(env, { allowPat: true }).ok && res?.success) {
-      const targetKw = res.keyword || body.target_keyword || body.keyword || resolvedKw?.keyword || '';
-      const clampedPostMax = resolveClampedSerpMaxPins([body.max_serp_pins, folderRow?.serp_top_n, resolvedKw?.target_pin_count]);
-      safeWaitUntil(ctx, () => dispatchGitHubWorkflow(env, {
-        workflowFile: 'keyword-intelligence-velocity.yml',
-        allowPat: true,
-        timeoutMs: 10000,
-        inputs: {
-          target_keyword: targetKw,
-          intake_batch_id: '',
-          workspace_id: String(numericWid),
-          max_serp_pins: clampedPostMax !== null ? String(clampedPostMax) : '',
-          enable_serp_harvest: body.enable_serp_harvest !== undefined ? (primStr(body.enable_serp_harvest) || String(Boolean(body.enable_serp_harvest))) : 'false'
-        }
-      }), 'github_workflow_dispatch');
+      if (!resolvedKw && !res.keyword) {
+        const kwRows = await queryKeywordsForFleetDispatch(sql, [keywordId], numericWid);
+        resolvedKw = kwRows?.[0] || null;
+      }
+      const targetKw = primStr(res.keyword || resolvedKw?.keyword).trim();
+      if (targetKw) {
+        const clampedPostMax = resolveClampedSerpMaxPins([body.max_serp_pins, folderRow?.serp_top_n, resolvedKw?.target_pin_count]);
+        safeWaitUntil(ctx, () => dispatchGitHubWorkflow(env, {
+          workflowFile: 'keyword-intelligence-velocity.yml',
+          allowPat: true,
+          timeoutMs: 10000,
+          inputs: {
+            target_keyword: targetKw,
+            intake_batch_id: '',
+            workspace_id: String(numericWid),
+            max_serp_pins: clampedPostMax !== null ? String(clampedPostMax) : '',
+            enable_serp_harvest: body.enable_serp_harvest !== undefined ? (primStr(body.enable_serp_harvest) || String(Boolean(body.enable_serp_harvest))) : 'false'
+          }
+        }), 'github_workflow_dispatch');
+      }
     }
 
     const syncSucceeded = Boolean(res?.success);

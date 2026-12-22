@@ -11,44 +11,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  EXPECTED_WORKFLOWS,
-  WORKER_WORKFLOWS,
-  ALLOWED_COOKIE_SECRET_JOBS,
-  STAGE0_TIMEOUT_JOBS,
-  STAGE1_SHARD_JOBS,
-  DB_COOLDOWN_30M_JOBS,
-  HARDCODED_MACHINE_ID_RE,
-  COOKIE_SECRET_REF_RE,
-  SSH_PRIVATE_KEY_REF_RE,
-  CANONICAL_APP_URL_INLINE_RE,
-  CANONICAL_APP_URL_EXPR_RE,
-  API_SECRET_EXPR_RE,
-  DB_URL_EXPR_RE,
-  SHARD_INDEX_EXPR_RE,
-  SETUP_BRIDGE_ACTION_RE,
-  SETUP_PAE_NODE_ACTION_RE,
-  NOTIFY_FANOUT_ACTION_RE,
-  LEGACY_SETUP_ACTION_RE,
-  BUN_LOCK_REF_RE,
-  MANUAL_PID_CLEANUP_RE,
-  INLINE_CLOUDFLARED_INSTALL_RE,
-  SECRETS_INHERIT_RE,
-  GITHUB_WORKFLOW_EXPR_RE,
-  isReusableCallerJob,
-  splitWorkflowJobs,
-  splitJobSteps,
-  normalizeStepLines,
-  scanYamlSectionEntries,
-  hasYamlKeyInSection,
-  collectMultilineKeyEntries,
-  countWorkflowDispatchInputs,
-  hasScheduleTrigger,
-  checkSetupDbBridgeActionHygiene,
-  checkSetupPaeNodeActionHygiene,
-  checkNotifyFanoutActionHygiene,
-  checkCiWorkflow,
-  checkOvernightOrchestratorWorkflow
+  EXPECTED_WORKFLOWS, WORKER_WORKFLOWS, ALLOWED_COOKIE_SECRET_JOBS, STAGE0_TIMEOUT_JOBS, STAGE1_SHARD_JOBS,
+  DB_COOLDOWN_30M_JOBS, HARDCODED_MACHINE_ID_RE, COOKIE_SECRET_REF_RE, SSH_PRIVATE_KEY_REF_RE,
+  CANONICAL_APP_URL_INLINE_RE, CANONICAL_APP_URL_EXPR_RE, API_SECRET_EXPR_RE, DB_URL_EXPR_RE,
+  SHARD_INDEX_EXPR_RE, SETUP_BRIDGE_ACTION_RE, SETUP_PAE_NODE_ACTION_RE, NOTIFY_FANOUT_ACTION_RE,
+  LEGACY_SETUP_ACTION_RE, BUN_LOCK_REF_RE, MANUAL_PID_CLEANUP_RE, INLINE_CLOUDFLARED_INSTALL_RE,
+  SECRETS_INHERIT_RE, GITHUB_WORKFLOW_EXPR_RE, isReusableCallerJob, splitWorkflowJobs, splitJobSteps,
+  normalizeStepLines, scanYamlSectionEntries, hasYamlKeyInSection, collectMultilineKeyEntries,
+  countWorkflowDispatchInputs, hasScheduleTrigger, checkSetupDbBridgeActionHygiene,
+  checkSetupPaeNodeActionHygiene, checkNotifyFanoutActionHygiene, checkCiWorkflow, checkOvernightOrchestratorWorkflow
 } from './workflow-hygiene-rules.mjs';
+import {
+  checkActionManifestSecurity,
+  checkWorkflowSecurityHardening,
+  checkInstaboxHardcodedMachineId
+} from './workflow-hygiene-security.mjs';
 
 const MULTILINE_POLICY_KEYS = new Set(['DB_HOSTNAME', 'APP_PUBLIC_URL', 'app-public-url']);
 const IF_KEY_SET = new Set(['if']);
@@ -229,6 +206,7 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
     }
   }
 
+  if (strictHardening) checkWorkflowSecurityHardening(fileName, text, jobs, wfHeaderLines, errors);
   if (fileName === 'ci.yml') checkCiWorkflow(jobs, text, errors, { strictHardening });
   if (fileName === 'overnight-orchestrator.yml') checkOvernightOrchestratorWorkflow(jobs, text, errors);
   if (WORKER_WORKFLOW_SET.has(fileName) && hasScheduleTrigger(text)) {
@@ -312,7 +290,10 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
   }
 }
 
-function validateWorkflowHygieneSpecs({ workflows = {}, actionYml = '', setupPaeNodeYml = '', notifyFanoutYml = '', hasNotifyFanoutMainMjs = false, strictHardening = false } = {}) {
+function validateWorkflowHygieneSpecs({
+  workflows = {}, actionYml = '', setupPaeNodeYml = '', notifyFanoutYml = '',
+  actionManifests = {}, hasNotifyFanoutMainMjs = false, strictHardening = false
+} = {}) {
   const errors = [];
   const stats = { dbJobs: [], setupActionCount: 0 };
   const names = Object.keys(workflows).sort();
@@ -323,6 +304,9 @@ function validateWorkflowHygieneSpecs({ workflows = {}, actionYml = '', setupPae
   if (strictHardening) {
     checkSetupPaeNodeActionHygiene(setupPaeNodeYml, errors);
     checkNotifyFanoutActionHygiene(notifyFanoutYml, hasNotifyFanoutMainMjs, errors);
+    for (const [manifestRel, manifestTxt] of Object.entries(actionManifests)) {
+      checkActionManifestSecurity(manifestRel, manifestTxt, errors);
+    }
   }
   for (const name of names) checkSingleWorkflow(name, workflows[name], errors, stats, { strictHardening });
   return { ok: errors.length === 0, workflowCount: names.length, dbJobCount: stats.dbJobs.length, setupActionCount: stats.setupActionCount, dbJobs: stats.dbJobs, errors };
@@ -383,11 +367,17 @@ function loadWorkflowFiles(rootDir) {
   const actionYml = fs.existsSync(actionPath) ? fs.readFileSync(actionPath, 'utf8') : '';
   const setupPaeNodeYml = fs.existsSync(setupNodePath) ? fs.readFileSync(setupNodePath, 'utf8') : '';
   const notifyFanoutYml = fs.existsSync(notifyPath) ? fs.readFileSync(notifyPath, 'utf8') : '';
+  const actionsRoot = path.join(absRoot, '.github', 'actions');
+  const actionManifests = {};
+  if (fs.existsSync(actionsRoot)) {
+    for (const d of fs.readdirSync(actionsRoot, { withFileTypes: true })) {
+      if (!d.isDirectory() || d.name === 'setup-instabox-db') continue;
+      const p = path.join(actionsRoot, d.name, 'action.yml');
+      if (fs.existsSync(p)) actionManifests[`.github/actions/${d.name}/action.yml`] = fs.readFileSync(p, 'utf8');
+    }
+  }
   return {
-    workflows,
-    actionYml,
-    setupPaeNodeYml,
-    notifyFanoutYml,
+    workflows, actionYml, setupPaeNodeYml, notifyFanoutYml, actionManifests,
     hasMainMjs: fs.existsSync(path.join(actionDir, 'main.mjs')),
     hasPostMjs: fs.existsSync(path.join(actionDir, 'post.mjs')),
     hasNotifyFanoutMainMjs: fs.existsSync(path.join(notifyDir, 'main.mjs')),
@@ -397,14 +387,15 @@ function loadWorkflowFiles(rootDir) {
 
 export function verifyWorkflowVaultAndDualModeHygiene(rootDir = process.cwd()) {
   const {
-    workflows, actionYml, setupPaeNodeYml, notifyFanoutYml,
+    workflows, actionYml, setupPaeNodeYml, notifyFanoutYml, actionManifests,
     hasMainMjs, hasPostMjs, hasNotifyFanoutMainMjs, hasLegacyAction
   } = loadWorkflowFiles(rootDir);
   const baseResult = validateWorkflowHygieneSpecs({
-    workflows, actionYml, setupPaeNodeYml, notifyFanoutYml, hasNotifyFanoutMainMjs, strictHardening: true
+    workflows, actionYml, setupPaeNodeYml, notifyFanoutYml, actionManifests, hasNotifyFanoutMainMjs, strictHardening: true
   });
   const fleetResult = validateFleetParallelismSpecs({ workflows, actionYml });
   const errors = [...baseResult.errors, ...fleetResult.errors];
+  checkInstaboxHardcodedMachineId(rootDir, errors);
   if (!hasMainMjs) errors.push('.github/actions/setup-db-bridge/main.mjs: missing Node 24 action main entrypoint.');
   if (!hasPostMjs) errors.push('.github/actions/setup-db-bridge/post.mjs: missing Node 24 action post entrypoint.');
   if (hasLegacyAction) errors.push('.github/actions/setup-instabox-db/action.yml: legacy composite action must be deleted.');

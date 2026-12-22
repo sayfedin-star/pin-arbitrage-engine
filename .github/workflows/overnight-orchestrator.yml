@@ -176,9 +176,10 @@ jobs:
       PG_POOL_MAX: '4'
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: 2. Setup Node.js 22 & restore dependencies
         uses: ./.github/actions/setup-pae-node
@@ -214,9 +215,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: 1. Checkout notify action
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
           sparse-checkout: .github/actions/notify-fanout
 
       - name: 2. Kickoff Overnight Tail Drain (Newborn -> Related Pins)

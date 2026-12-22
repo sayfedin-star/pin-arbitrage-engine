@@ -13,6 +13,7 @@ import { sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { parseJsonArray, parseJsonObject, sanitizeForJsonb, sleepAbortable } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { cancelResponseBody } from '../../src/lib/bounded-response.mjs';
+import { assertSafeAuthenticatedUrl } from '../../src/lib/safe-callback-url.mjs';
 import { buildCanonicalTaxonomyChain } from '../../src/modules/keywords/taxonomy-service.mjs';
 import { persistTermKnowledgeWriteThrough } from '../../src/modules/keywords/taxonomy-knowledge-ssot.mjs';
 import { getInterestTaxonomyCacheEntries, setInterestTaxonomyCacheBatch, invalidateTaxonomyCache, isPgProgrammingError } from '../../src/modules/keywords/trends-cache.mjs';
@@ -370,6 +371,11 @@ export async function notifyVpsCacheInvalidate({
     return { ok: true, skipped: true, status: 0 };
   }
   const baseUrl = String(appPublicUrl || DEFAULT_APP_PUBLIC_URL).trim().replace(/\/+$/, '');
+  const targetUrl = `${baseUrl}/api/cache/invalidate`;
+  try { assertSafeAuthenticatedUrl(targetUrl, { label: 'APP_PUBLIC_URL' }); } catch (err) {
+    logger?.warn?.('[taxonomy-harvester] Refusing insecure VPS cache invalidate URL:', redactSecrets(err?.message || String(err)));
+    return { ok: false, skipped: false, status: 0, reason: 'insecure_callback_url' };
+  }
   const parsedWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   const parsedFid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
   const primaryScope = String(scope || 'taxonomy').trim() || 'taxonomy';
@@ -383,9 +389,9 @@ export async function notifyVpsCacheInvalidate({
   let lastStatus = 0;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
-      const res = await fetchImpl(`${baseUrl}/api/cache/invalidate`, {
+      const res = await fetchImpl(targetUrl, {
         method: 'POST', headers: { 'x-api-key': key, 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload), signal: AbortSignal.timeout(25_000)
+        body: JSON.stringify(payload), redirect: 'error', signal: AbortSignal.timeout(25_000)
       });
       lastStatus = Number(res?.status || 0);
       await cancelResponseBody(res);

@@ -11,7 +11,8 @@
 
 import {
   INSTABOX_DEFAULTS, waitMs, resolveNonNegMs, resolvePosInt, sanitizeAppDir,
-  sanitizeShellToken, shaMatches, buildAuthHeaders, fetchInstaBoxJson, redactCapsuleSecrets
+  sanitizeShellToken, shaMatches, buildAuthHeaders, fetchInstaBoxJson,
+  redactCapsuleSecrets, requireInstaboxMachineId
 } from './http-client.mjs';
 import { WAKE_SHIELD_PROTOCOL_REV, probeWakeShieldRevision } from './probes.mjs';
 import { ensureInstaBoxMachineReady } from './lifecycle.mjs';
@@ -36,7 +37,7 @@ export async function deployToInstaBox(opts = {}) {
     };
   }
 
-  const machineId = String(opts.machineId ?? env.INSTABOX_MACHINE_ID ?? env.IB_MACHINE_ID ?? '').trim() || INSTABOX_DEFAULTS.defaultMachineId;
+  const machineId = requireInstaboxMachineId(opts.machineId, env);
   const apiBaseUrl = String(opts.apiBaseUrl ?? env.INSTABOX_API_BASE_URL ?? INSTABOX_DEFAULTS.apiBaseUrl).replace(/\/+$/, '');
   const appDir = sanitizeAppDir(opts.appDir ?? env.INSTABOX_APP_DIR ?? INSTABOX_DEFAULTS.defaultAppDir);
   const originUrl = String(opts.originUrl ?? env.APP_BASE_URL ?? INSTABOX_DEFAULTS.defaultOriginUrl).replace(/\/+$/, '');
@@ -235,7 +236,7 @@ export async function verifyInstaBoxLiveReadOnly(opts = {}) {
     };
   }
 
-  const machineId = String(opts.machineId ?? env.INSTABOX_MACHINE_ID ?? env.IB_MACHINE_ID ?? '').trim() || INSTABOX_DEFAULTS.defaultMachineId;
+  const machineId = requireInstaboxMachineId(opts.machineId, env);
   const apiBaseUrl = String(opts.apiBaseUrl ?? env.INSTABOX_API_BASE_URL ?? INSTABOX_DEFAULTS.apiBaseUrl).replace(/\/+$/, '');
   const appDir = sanitizeAppDir(opts.appDir ?? env.INSTABOX_APP_DIR ?? INSTABOX_DEFAULTS.defaultAppDir);
   const pgContainer = sanitizeShellToken(opts.pgContainerName ?? env.INSTABOX_PG_CONTAINER, INSTABOX_DEFAULTS.pgContainerName);

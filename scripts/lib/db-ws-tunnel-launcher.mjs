@@ -12,13 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ensureCloudflaredBinary } from './db-cloudflared-binary.mjs';
-import {
-  probePgWireHandshake,
-  isLoopbackDatabaseUrl,
-  parseDatabaseTarget,
-  redactTunnelSecrets,
-  createDbWsTunnelServer
-} from './db-ws-tunnel-client.mjs';
+import { probePgWireHandshake, isLoopbackDatabaseUrl, parseDatabaseTarget, redactTunnelSecrets, createDbWsTunnelServer } from './db-ws-tunnel-client.mjs';
 
 const DEFAULT_DB_HOSTNAME = 'db.hymum.com';
 const DEFAULT_PROBE_ATTEMPTS = 20;
@@ -30,10 +24,47 @@ const INLINE_NODE_EVAL_LONG_RE = /^--(?:eval|print)(?:=|$)/;
 const INLINE_NODE_EVAL_SHORT_RE = /^-(?:e|p|pe|ep)(?:=|$)/;
 const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/**
- * Detects whether Node was invoked with inline evaluation or print runtime flags
- * (`-e`, `--eval`, `-p`, `--print`, `=` forms, or `-pe`/`-ep`) before any `--` terminator.
- */
+const BASE_CHILD_ENV_KEYS = Object.freeze([
+  'PATH', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA',
+  'SYSTEMROOT', 'COMSPEC', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'USER', 'USERNAME',
+  'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR', 'LANG', 'LC_ALL', 'TZ', 'NODE_ENV',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'
+]);
+const WS_DAEMON_ENV_KEYS = Object.freeze([
+  'PAE_WS_HEARTBEAT_INTERVAL_MS', 'PAE_WS_HEARTBEAT_TIMEOUT_MS', 'PAE_WS_MAX_RETRIES', 'PAE_WS_RETRY_DELAY_MS'
+]);
+const CAPSULE_COMMON_ENV_KEYS = Object.freeze([
+  'INSTABOX_API_BASE_URL', 'INSTABOX_LEASE_TTL_SECONDS', 'INSTABOX_LEASE_ID', 'INSTABOX_LEASE_LABEL',
+  'INSTABOX_MAX_COOLDOWN_WAIT_SEC', 'INSTABOX_PG_CONTAINER', 'INSTABOX_PG_USER', 'INSTABOX_PG_DB', 'INSTABOX_APP_DIR',
+  'GITHUB_ACTIONS', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_JOB', 'GITHUB_WORKFLOW', 'GITHUB_SHA', 'GITHUB_REF',
+  'SHARD_INDEX', 'WORKER_INDEX'
+]);
+const CAPSULE_WAKE_ENV_KEYS = Object.freeze(['APP_PUBLIC_URL', 'API_SECRET_KEY']);
+const CAPSULE_TEST_HARNESS_KEYS = Object.freeze([
+  'TEST_CAPSULE_MARKER', 'TEST_CAPSULE_VERBOSE', 'TEST_CAPSULE_FAIL', 'TEST_CAPSULE_LOG',
+  'TEST_BRIDGE_OPEN_FILE', 'PAE_TUNNEL_PID_FILE'
+]);
+
+function buildAllowlistedEnv(src, extraKeys = [], overrides = {}) {
+  const out = {};
+  if (src && typeof src === 'object') {
+    const allowedUpper = new Set([...BASE_CHILD_ENV_KEYS, ...extraKeys].map((k) => k.toUpperCase()));
+    for (const k of Object.keys(src)) {
+      if (src[k] !== undefined && allowedUpper.has(k.toUpperCase())) out[k] = src[k];
+    }
+  }
+  return Object.assign(out, overrides);
+}
+
+/** Builds a minimal explicit env allowlist for spawned InstaBox capsule CLI subcommands. */
+export function buildCapsuleChildEnv(src, { subcommand = '', apiKey, machineId, apiBaseUrl = '', includeTestHarness = false } = {}) {
+  const needsWake = subcommand === 'wake-and-lease' || subcommand === 'recover';
+  const extra = [...CAPSULE_COMMON_ENV_KEYS, ...(needsWake ? CAPSULE_WAKE_ENV_KEYS : []), ...(includeTestHarness ? CAPSULE_TEST_HARNESS_KEYS : [])];
+  const overrides = { INSTABOX_API_KEY: apiKey, INSTABOX_MACHINE_ID: machineId, ...(apiBaseUrl ? { INSTABOX_API_BASE_URL: apiBaseUrl } : {}) };
+  return buildAllowlistedEnv(src, extra, overrides);
+}
+
+/** Detects inline Node eval/print flags (`-e`, `--eval`, `-p`, `--print`) before `--`. */
 function hasInlineNodeEvalFlag(execArgv = process.execArgv) {
   if (!Array.isArray(execArgv)) return false;
   for (const rawArg of execArgv) {
@@ -44,10 +75,7 @@ function hasInlineNodeEvalFlag(execArgv = process.execArgv) {
   return false;
 }
 
-/**
- * Returns `true` ONLY when `moduleUrl` is executed directly as the main Node script
- * (never when imported from inline `-e`/`--eval`/`-p`/`--print` evaluation).
- */
+/** Returns `true` ONLY when `moduleUrl` is executed directly as the main Node script. */
 function isDirectCliExecution(moduleUrl, { argv = process.argv, execArgv = process.execArgv } = {}) {
   if (!moduleUrl || typeof moduleUrl !== 'string' || hasInlineNodeEvalFlag(execArgv)) return false;
   const entryArg = Array.isArray(argv) ? argv[1] : '';
@@ -61,10 +89,7 @@ function isDirectCliExecution(moduleUrl, { argv = process.argv, execArgv = proce
   }
 }
 
-/**
- * Computes the default optional capsule CLI path (`scripts/instabox/cli.mjs`) relative to
- * a `scripts/lib/*` module URL without introducing any static or dynamic AST import.
- */
+/** Computes default optional capsule CLI path (`scripts/instabox/cli.mjs`) with 0 AST imports. */
 export function resolveCapsuleCliPath(baseModuleUrl = import.meta.url) {
   return path.resolve(path.dirname(fileURLToPath(baseModuleUrl)), '..', 'instabox', 'cli.mjs');
 }
@@ -79,39 +104,22 @@ function resolveNonNegInt(raw, fallback) {
   const n = Math.trunc(Number(raw));
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
-function setOwnerOnlyPermissions(filePath) {
-  if (process.platform !== 'win32') { try { fs.chmodSync(filePath, 0o600); } catch (_) {} }
-}
-function removeFileSafe(filePath) {
-  if (filePath) { try { fs.rmSync(filePath, { force: true }); } catch (_) {} }
-}
-function terminatePidSafe(pid) {
-  if (Number.isInteger(pid) && pid > 0) { try { process.kill(pid, 'SIGTERM'); } catch (_) {} }
-}
+function setOwnerOnlyPermissions(filePath) { if (process.platform !== 'win32') { try { fs.chmodSync(filePath, 0o600); } catch (_) {} } }
+function removeFileSafe(filePath) { if (filePath) { try { fs.rmSync(filePath, { force: true }); } catch (_) {} } }
+function terminatePidSafe(pid) { if (Number.isInteger(pid) && pid > 0) { try { process.kill(pid, 'SIGTERM'); } catch (_) {} } }
 function prependPathDir(envObj, binDir) {
   const pathKey = Object.prototype.hasOwnProperty.call(envObj, 'Path') && !Object.prototype.hasOwnProperty.call(envObj, 'PATH') ? 'Path' : 'PATH';
-  const existing = String(envObj[pathKey] || '');
-  envObj[pathKey] = existing ? `${binDir}${path.delimiter}${existing}` : binDir;
+  envObj[pathKey] = envObj[pathKey] ? `${binDir}${path.delimiter}${envObj[pathKey]}` : binDir;
 }
 function readRedactedLogTail(logFile, maxLines = 30) {
   if (!logFile) return '';
   try {
-    if (!fs.existsSync(logFile)) return '';
-    return redactTunnelSecrets(fs.readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean).slice(-maxLines).join('\n'));
-  } catch (_) {
-    return '';
-  }
+    return fs.existsSync(logFile) ? redactTunnelSecrets(fs.readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean).slice(-maxLines).join('\n')) : '';
+  } catch (_) { return ''; }
 }
 
-/**
- * Resolves the active 3-tier PostgreSQL transport plan:
- * - Tier 1 (`cf_access`), Tier 2 (`ws_bridge`), Fail-Closed (`unconfigured_loopback`), Tier 3 (`direct`).
- */
-export function resolveTunnelTransportTier({
-  env = process.env, databaseUrl = undefined, appPublicUrl = undefined, apiSecretKey = undefined,
-  cfAccessClientId = undefined, cfAccessClientSecret = undefined, dbHostname = undefined,
-  host = undefined, port = undefined
-} = {}) {
+/** Resolves 3-tier PG transport plan (`cf_access`, `ws_bridge`, `unconfigured_loopback`, `direct`). */
+export function resolveTunnelTransportTier({ env = process.env, databaseUrl, appPublicUrl, apiSecretKey, cfAccessClientId, cfAccessClientSecret, dbHostname, host, port } = {}) {
   const srcEnv = env && typeof env === 'object' ? env : {};
   const dsn = String(databaseUrl ?? srcEnv.DATABASE_URL ?? '').trim();
   const isLoopback = isLoopbackDatabaseUrl(dsn);
@@ -146,13 +154,8 @@ function resolveRecoverTimeoutMs(explicitTimeoutMs, env) {
   return Math.max(RECOVER_TIMEOUT_HEADROOM_SEC * 1000, (maxCooldownSec + RECOVER_TIMEOUT_HEADROOM_SEC) * 1000);
 }
 
-/**
- * Optional file-existence-gated capsule `recover` subprocess (`0` AST imports into `scripts/instabox/`).
- * Spawns `node <cliPath> recover` ONLY when BOTH `fs.existsSync(cliPath)` AND API credentials exist.
- */
-async function runOptionalCapsuleRecover({
-  env = process.env, capsuleCliPath = undefined, spawnRecoverFn = spawn, timeoutMs = undefined, logger = console
-} = {}) {
+/** File-existence-gated optional capsule `recover` subprocess (`0` AST imports into `scripts/instabox/`). */
+async function runOptionalCapsuleRecover({ env = process.env, capsuleCliPath, spawnRecoverFn = spawn, timeoutMs, logger = console } = {}) {
   const srcEnv = env && typeof env === 'object' ? env : {};
   const apiKey = String(srcEnv.INSTABOX_API_KEY || srcEnv.IB_API_KEY || '').trim();
   const machineId = String(srcEnv.INSTABOX_MACHINE_ID || srcEnv.IB_MACHINE_ID || '').trim();
@@ -161,6 +164,7 @@ async function runOptionalCapsuleRecover({
   if (!fs.existsSync(cliPath)) return { attempted: false, ok: false, skipped: true, reason: 'capsule_cli_absent', exitCode: null };
   const rawShard = [srcEnv.SHARD_INDEX, srcEnv.WORKER_INDEX].map((v) => String(v ?? '').trim()).find((v) => /^\d+$/.test(v));
   const recoverArgs = rawShard !== undefined ? [cliPath, 'recover', `--shard-index=${rawShard}`] : [cliPath, 'recover'];
+  const recoverEnv = buildCapsuleChildEnv(srcEnv, { subcommand: 'recover', apiKey, machineId, includeTestHarness: Boolean(capsuleCliPath) });
   logger?.log?.('[db-tunnel] Initial PG readiness failed; running optional capsule recover subprocess...');
   return await new Promise((resolve) => {
     let settled = false;
@@ -170,7 +174,7 @@ async function runOptionalCapsuleRecover({
     let cp;
     try {
       cp = spawnRecoverFn(process.execPath, recoverArgs, {
-        env: { ...srcEnv, INSTABOX_API_KEY: apiKey, INSTABOX_MACHINE_ID: machineId }, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true
+        env: recoverEnv, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true
       });
     } catch (err) {
       const msg = redactTunnelSecrets(err?.message || String(err));
@@ -206,17 +210,15 @@ async function runOptionalCapsuleRecover({
   });
 }
 
-/**
- * Detached background daemon entrypoint (`PAE_WS_TUNNEL_DAEMON=1`).
- * Captures `API_SECRET_KEY` into a local constant and immediately scrubs `process.env.API_SECRET_KEY`.
- */
+/** Detached background WS daemon entrypoint (`PAE_WS_TUNNEL_DAEMON=1`). */
 async function runWsTunnelDaemonFromEnv({ env = process.env, logger = console } = {}) {
   const apiSecretKey = String(env.API_SECRET_KEY || '').trim();
-  if (env === process.env && Object.prototype.hasOwnProperty.call(process.env, 'API_SECRET_KEY')) {
+  const parsed = parseDatabaseTarget(env.DATABASE_URL, '127.0.0.1', 5432);
+  if (env === process.env) {
     delete process.env.API_SECRET_KEY;
+    delete process.env.DATABASE_URL;
   }
   const appPublicUrl = String(env.APP_PUBLIC_URL || '').trim();
-  const parsed = parseDatabaseTarget(env.DATABASE_URL, '127.0.0.1', 5432);
   const host = String(env.PAE_TUNNEL_LISTEN_HOST || '').trim() || parsed.host || '127.0.0.1';
   const port = resolvePosInt(env.PAE_TUNNEL_LISTEN_PORT, parsed.port || 5432);
   const heartbeatIntervalMs = resolvePosInt(env.PAE_WS_HEARTBEAT_INTERVAL_MS, 25_000);
@@ -261,11 +263,7 @@ async function pollPgWireReady(host, port, { attempts, delayMs, timeoutMs, probe
   return { ready: false, attempts, childDied: Boolean(isDeadFn?.()) };
 }
 
-/**
- * Deterministic zero-argument CLI parent launcher for CI & local operators.
- * Launches Tier 1 (`cloudflared`) or Tier 2 (Node WS bridge) daemon detached, strips runner tracking IDs,
- * and enforces an 8-byte PG SSL postcondition with optional injected or file-gated capsule recovery.
- */
+/** Deterministic zero-argument CLI parent launcher for CI & local operators. */
 export async function runTunnelCliLauncher({
   entryScriptPath, argv = [], env = process.env, ensureInstaBoxReadyFn = null, ensureReadyFn = null,
   onColdBootRecover = null, ensureBinaryFn = null, capsuleCliPath = undefined, spawnRecoverFn = spawn,
@@ -307,15 +305,9 @@ export async function runTunnelCliLauncher({
   setOwnerOnlyPermissions(logFile);
   const logFd = fs.openSync(logFile, 'a', 0o600);
 
-  const childEnv = { ...env };
-  delete childEnv.RUNNER_TRACKING_ID;
-  delete childEnv.GITHUB_RUNNER_TRACKING_ID;
-
-  let cmd;
-  let cmdArgs;
+  let childEnv, cmd, cmdArgs;
   if (plan.tier === 'cf_access') {
-    childEnv.TUNNEL_SERVICE_TOKEN_ID = plan.cfClientId;
-    childEnv.TUNNEL_SERVICE_TOKEN_SECRET = plan.cfClientSecret;
+    childEnv = buildAllowlistedEnv(env, [], { TUNNEL_SERVICE_TOKEN_ID: plan.cfClientId, TUNNEL_SERVICE_TOKEN_SECRET: plan.cfClientSecret });
     cmd = String(env.CLOUDFLARED_BIN || 'cloudflared');
     if (typeof ensureBinaryFn === 'function') {
       const ensured = await ensureBinaryFn({ env, binary: env.CLOUDFLARED_BIN, logger });
@@ -326,11 +318,10 @@ export async function runTunnelCliLauncher({
     }
     cmdArgs = ['access', 'tcp', '--hostname', plan.dbHostname, '--url', `${host}:${port}`];
   } else {
-    childEnv.PAE_WS_TUNNEL_DAEMON = '1';
-    childEnv.PAE_TUNNEL_LISTEN_HOST = host;
-    childEnv.PAE_TUNNEL_LISTEN_PORT = String(port);
-    childEnv.APP_PUBLIC_URL = plan.appPublicUrl;
-    childEnv.API_SECRET_KEY = plan.apiSecretKey;
+    childEnv = buildAllowlistedEnv(env, WS_DAEMON_ENV_KEYS, {
+      PAE_WS_TUNNEL_DAEMON: '1', PAE_TUNNEL_LISTEN_HOST: host, PAE_TUNNEL_LISTEN_PORT: String(port),
+      APP_PUBLIC_URL: plan.appPublicUrl, API_SECRET_KEY: plan.apiSecretKey
+    });
     cmd = process.execPath;
     cmdArgs = [path.resolve(entryScriptPath)];
   }

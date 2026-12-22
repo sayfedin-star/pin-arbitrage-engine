@@ -225,14 +225,24 @@ export function buildGitHubDispatchFailureError(
     dispatchRes?.error === 'GITHUB_TOKEN_MISSING'
   );
   const rawStatus = Number(dispatchRes?.status ?? dispatchRes?.statusCode);
-  const status = isMissingToken ? 503 : (rawStatus === 503 ? 503 : 502);
-  const code = isMissingToken ? 'GITHUB_TOKEN_MISSING' : 'GITHUB_DISPATCH_FAILED';
+  const isRateLimited = !isMissingToken && rawStatus === 429;
+  const rawCode = typeof dispatchRes?.code === 'string' && dispatchRes.code.trim()
+    ? dispatchRes.code.trim()
+    : (typeof dispatchRes?.error === 'string' && /^[A-Z0-9_]{3,64}$/.test(dispatchRes.error.trim())
+      ? dispatchRes.error.trim()
+      : null);
+  const status = isMissingToken ? 503 : (isRateLimited ? 429 : (rawStatus === 503 ? 503 : 502));
+  const code = isMissingToken ? 'GITHUB_TOKEN_MISSING' : (isRateLimited ? (rawCode || 'RATE_LIMITED') : 'GITHUB_DISPATCH_FAILED');
   const rawMsg = dispatchRes?.message || dispatchRes?.error || `Failed to dispatch ${workflowFile}.`;
   const cleanMsg = redactSecrets(String(rawMsg));
   const finalMsg = partialDispatch
     ? `Partial fleet dispatch (${dispatchedPipelines.join(', ') || 'prior pipeline'} already dispatched; batch preserved): ${cleanMsg}`
     : cleanMsg;
   const err = createHttpError(status, finalMsg, { code });
+  const retryAfter = Number(dispatchRes?.retryAfter ?? dispatchRes?.retry_after_seconds);
+  if (isRateLimited && Number.isInteger(retryAfter) && retryAfter > 0) err.retryAfter = retryAfter;
+  if (isRateLimited && dispatchRes?.active_runs !== undefined) err.active_runs = Number(dispatchRes.active_runs);
+  if (isRateLimited && dispatchRes?.max_active_runs !== undefined) err.max_active_runs = Number(dispatchRes.max_active_runs);
   if (partialDispatch) {
     err.partial_dispatch = true;
     err.dispatched_pipelines = dispatchedPipelines;

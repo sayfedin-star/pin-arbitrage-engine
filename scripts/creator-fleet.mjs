@@ -16,10 +16,9 @@ import { fileURLToPath } from 'node:url';
 import { parseTargetBoardsTokens } from '../src/domain/board-matcher.mjs';
 import { isFatalPgSqlError } from '../src/db/retry.mjs';
 import { isCreatorFolderMetadataPaused } from '../src/lib/sql-guards.mjs';
-import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-crud.mjs';
 import {
-  isCiRedactionEnabled, formatOpaqueShardLabel, redactCreator, redactFolder, redactText
+  isCiRedactionEnabled, formatOpaqueShardLabel, redactCredentialSecrets, redactCreator, redactFolder, redactText
 } from '../src/lib/ci-redaction.mjs';
 import { isWildcardTarget, shouldUseCompactMatrix } from './lib/fleet-matrix.mjs';
 import { resolveFleetLaneBudget } from './lib/fleet-lane-budget.mjs';
@@ -70,7 +69,7 @@ async function runDeadCreatorPruneSafe(sql, pruneFn, logPrefix) {
     return res;
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
-    console.warn(`[!] ${logPrefix} dead creator prune warning:`, redactSecrets(err?.message || String(err)));
+    console.warn(`[!] ${logPrefix} dead creator prune warning:`, redactCredentialSecrets(redactText(err?.message || String(err))));
     return { deleted_count: 0 };
   }
 }
@@ -382,7 +381,7 @@ export async function runCreatorFleetConsolidate({
     await sql`ANALYZE competitor_profiles, competitor_boards, competitor_board_pins, competitor_history_snapshots, workspace_creator_tracked_pins, universal_master_pins;`;
   } catch (vErr) {
     if (isFatalPgSqlError(vErr)) throw vErr;
-    console.warn('[!] ANALYZE Creator Hub tables warning:', redactSecrets(vErr?.message || String(vErr)));
+    console.warn('[!] ANALYZE Creator Hub tables warning:', redactCredentialSecrets(redactText(vErr?.message || String(vErr))));
   }
 
   console.log('\n================================================================');
@@ -406,7 +405,7 @@ if (isMainModule) {
     dispatchFn: runCreatorFleetDispatch,
     consolidateFn: runCreatorFleetConsolidate
   }).catch((err) => {
-    console.error('[-] Fatal Creator Fleet Error:', redactSecrets(redactText(err?.message || String(err))));
+    console.error('[-] Fatal Creator Fleet Error:', redactCredentialSecrets(redactText(err?.message || String(err))));
     process.exit(1);
   });
 }

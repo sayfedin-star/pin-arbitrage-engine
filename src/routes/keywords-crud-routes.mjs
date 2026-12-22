@@ -61,6 +61,20 @@ function handleKeywordScopedErr(err, reply = null) {
   if (status === 429 && err?.code === 'PINTEREST_RATE_LIMITED') {
     return sendPinterestCircuitBreakerResponse({ remaining_seconds: err.retryAfter, reason: err.reason }, reply);
   }
+  if (status === 429) {
+    const partial = pickPartialDispatchFields(err);
+    const ra = Number(err?.retryAfter ?? err?.retry_after_seconds);
+    const retryAfter = Number.isInteger(ra) && ra > 0 ? ra : null;
+    return jsonResponse({
+      success: false,
+      error: err?.code || 'RATE_LIMITED',
+      ...(err?.code ? { code: err.code } : {}),
+      message: redactSecrets(err?.message || 'Rate limit or active run cap reached.'),
+      ...(retryAfter ? { retry_after_seconds: retryAfter } : {}),
+      ...(partial || {}),
+      ...(err?.rollback_incomplete === true ? { rollback_incomplete: true } : {})
+    }, 429, -1, retryAfter ? { 'Retry-After': String(retryAfter) } : null, reply);
+  }
   if (status === 502 || status === 503) {
     const partial = pickPartialDispatchFields(err);
     return jsonResponse({

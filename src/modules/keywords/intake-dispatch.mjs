@@ -342,6 +342,21 @@ export async function executeIntakeNewbornDispatch(sql, {
           if (!rolledBack) err.rollback_incomplete = true;
           throw err;
         }
+        if (
+          chainAfterIntakeBatchId
+          && newbornRun
+          && newbornRun.ok === false
+          && !newbornRun.skipped
+          && newbornRun.error === 'NEWBORN_ACTIVE_RUN_CAP_REACHED'
+        ) {
+          newbornRun = {
+            skipped: true,
+            reason: 'newborn_active_run_cap_reached',
+            status: 429,
+            message: newbornRun.message || 'Newborn active run cap reached; deferred while SERP intake proceeds.',
+            ...(newbornRun.active_runs !== undefined ? { active_runs: newbornRun.active_runs, max_active_runs: newbornRun.max_active_runs } : {})
+          };
+        }
         if (newbornRun && newbornRun.ok === false && !newbornRun.skipped) {
           await handleNewbornFleetFailure(newbornRun, newbornRun.run_id ?? null);
         }

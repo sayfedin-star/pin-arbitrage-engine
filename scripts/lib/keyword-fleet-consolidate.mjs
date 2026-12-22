@@ -6,6 +6,7 @@
  */
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { redactCredentialSecrets } from '../../src/lib/ci-redaction.mjs';
 import { linkEligibleSerpCreatorsToFoldersSql } from '../../src/modules/keywords/folders-creators-discovery.mjs';
 import { refreshFolderSummaryStats } from '../../src/modules/keywords/folder-summary-stats.mjs';
 import { validateIntakeBatchId } from '../../src/modules/keywords/intake-helpers.mjs';
@@ -66,7 +67,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     }
   } catch (linkErr) {
     if (isFatalPgSqlError(linkErr)) throw linkErr;
-    console.warn('[!] SERP creator folder auto-link non-fatal warning:', linkErr?.message || String(linkErr));
+    console.warn('[!] SERP creator folder auto-link non-fatal warning:', redactCredentialSecrets(linkErr?.message || String(linkErr)));
   }
 
   const isWildcard = !intakeBatchId && isWildcardTarget(targetKeyword);
@@ -104,7 +105,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     }
   } catch (statsErr) {
     if (isFatalPgSqlError(statsErr)) throw statsErr;
-    console.warn('[!] Hub folder summary warmup non-fatal warning:', statsErr?.message || String(statsErr));
+    console.warn('[!] Hub folder summary warmup non-fatal warning:', redactCredentialSecrets(statsErr?.message || String(statsErr)));
   }
 
   let resumeRes = { resume_dispatched: false, needs_resume: false, remaining_due: 0, reason: 'skipped' };
@@ -134,7 +135,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     }
   } catch (resumeErr) {
     if (isFatalPgSqlError(resumeErr)) throw resumeErr;
-    console.warn('[!] Daily Pulse self-resume evaluation warning:', resumeErr?.message || String(resumeErr));
+    console.warn('[!] Daily Pulse self-resume evaluation warning:', redactCredentialSecrets(resumeErr?.message || String(resumeErr)));
   }
   await writeGitHubOutput('needs_resume', resumeRes.needs_resume ? 'true' : 'false', env.GITHUB_OUTPUT || null);
   await writeGitHubOutput('resume_dispatched', resumeRes.resume_dispatched ? 'true' : 'false', env.GITHUB_OUTPUT || null);
@@ -148,7 +149,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
       }
     } catch (pruneErr) {
       if (isFatalPgSqlError(pruneErr)) throw pruneErr;
-      console.warn('[!] Intake metadata prune non-fatal warning:', pruneErr?.message || String(pruneErr));
+      console.warn('[!] Intake metadata prune non-fatal warning:', redactCredentialSecrets(pruneErr?.message || String(pruneErr)));
     }
   }
 

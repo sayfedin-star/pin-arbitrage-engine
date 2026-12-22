@@ -299,7 +299,7 @@ export async function runPhase4A2GuardsTests() {
     }
 
     // Separate loopback remoteAddress buckets keep test injects under the per-IP rate-limit ceiling
-    const fleetApp = await createPooledTestApp({ sql: dualTenantSql });
+    const fleetApp = await createPooledTestApp({ sql: dualTenantSql, env: { PAE_FLEET_DISPATCH_COOLDOWN_MS: '0' } });
     try {
       const mixedRes = await fleetApp.inject({
         method: 'POST', url: '/api/creators/dispatch-crawl', headers: ws1Headers, remoteAddress: '127.0.0.4',

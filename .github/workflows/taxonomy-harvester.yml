@@ -123,7 +123,7 @@ on:
         required: false
 
 concurrency:
-  group: taxonomy-harvester-${{ github.ref }}-${{ inputs.cluster_id != '' && format('cluster-{0}', inputs.cluster_id) || (inputs.folder_id != '' && format('folder-{0}', inputs.folder_id) || (inputs.keyword_id != '' && format('kw-{0}-ws-{1}', inputs.keyword_id, inputs.workspace_id || 'all') || ((inputs.workspace_id != '' && inputs.workspace_id != 'all') && format('ws-{0}-{1}', inputs.workspace_id, inputs.mode || 'scheduled_due') || 'global-all'))) }}
+  group: taxonomy-harvester-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -155,9 +155,10 @@ jobs:
       resolved_country: ${{ steps.plan.outputs.resolved_country }}
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: 2. Setup Node.js 22 & restore dependencies
         uses: ./.github/actions/setup-pae-node
@@ -215,9 +216,10 @@ jobs:
         include: ${{ fromJson(needs.plan-fleet.outputs.shards) }}
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: 2. Setup Node.js 22 & restore dependencies
         uses: ./.github/actions/setup-pae-node
@@ -271,9 +273,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: 2. Setup Node.js 22 & restore dependencies
         uses: ./.github/actions/setup-pae-node
@@ -311,7 +314,29 @@ jobs:
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
         run: node scripts/taxonomy-harvester.mjs --finalize
 
-      - name: 5. Trigger Bounded Taxonomy Auto-Resume (Server-PAT)
+      - name: 5a. Encode Taxonomy Auto-Resume Event Query
+        id: resume_event
+        if: success() && steps.finalize.outputs.needs_resume == 'true' && inputs.trigger_source != 'overnight'
+        env:
+          RESUME_MODE: ${{ inputs.mode || 'scheduled_due' }}
+          RESUME_KW: ${{ inputs.keyword_id || '' }}
+          RESUME_CLUSTER: ${{ inputs.cluster_id || '' }}
+          RESUME_COUNTRY: ${{ needs.plan-fleet.outputs.resolved_country || inputs.country || 'US' }}
+          RESUME_TRIGGER: ${{ inputs.trigger_source || 'manual' }}
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const qs = new URLSearchParams({
+              mode: String(process.env.RESUME_MODE || "scheduled_due"),
+              kw: String(process.env.RESUME_KW || ""),
+              cluster: String(process.env.RESUME_CLUSTER || ""),
+              country: String(process.env.RESUME_COUNTRY || "US"),
+              trigger: String(process.env.RESUME_TRIGGER || "manual")
+            }).toString().replace(/[\r\n]/g, "");
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `event=${qs}\n`);
+          '
+
+      - name: 5b. Trigger Bounded Taxonomy Auto-Resume (Server-PAT)
         if: success() && steps.finalize.outputs.needs_resume == 'true' && inputs.trigger_source != 'overnight'
         uses: ./.github/actions/notify-fanout
         with:
@@ -319,7 +344,7 @@ jobs:
           api-secret-key: ${{ secrets.API_SECRET_KEY }}
           endpoint: '/api/cache/post-crawl-fanout'
           source: 'taxonomy_auto_resume'
-          event: "mode=${{ inputs.mode || 'scheduled_due' }}&kw=${{ inputs.keyword_id || '' }}&cluster=${{ inputs.cluster_id || '' }}&country=${{ needs.plan-fleet.outputs.resolved_country || inputs.country || 'US' }}&trigger=${{ inputs.trigger_source || 'manual' }}"
+          event: ${{ steps.resume_event.outputs.event }}
           workspace-id: ${{ inputs.workspace_id || 'all' }}
           folder-id: ${{ inputs.folder_id || '' }}
           timeout-seconds: '25'

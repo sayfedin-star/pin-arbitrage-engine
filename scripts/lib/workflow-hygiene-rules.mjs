@@ -89,7 +89,7 @@ function stripYamlTrailingComment(raw) {
   return str.trim();
 }
 
-function unquoteScalar(val) {
+export function unquoteScalar(val) {
   const s = stripYamlTrailingComment(val);
   if ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith('"') && s.endsWith('"'))) {
     return s.slice(1, -1).trim();
@@ -317,15 +317,19 @@ export function checkCiWorkflow(jobs, fullText, errors, { strictHardening = fals
     errors.push('ci.yml: missing Step 3 Automated Deploy block before Step 4.');
   } else {
     if (/^\s*(?:-\s*)?uses:/m.test(step3)) errors.push('ci.yml: Step 3 deploy must use built-in OpenSSH/curl only (0 third-party actions).');
-    if (!/\bVPS_SSH_HOST\b/.test(step3) || !/\bVPS_SSH_PRIVATE_KEY\b/.test(step3) || !/RUNNER_TEMP/.test(step3) || !/0600/.test(step3) || !/trap\s+(?:'[^']*\brm\b[^']*'|"[^"]*\brm\b[^"]*")\s+EXIT/.test(step3) || !/StrictHostKeyChecking=accept-new/.test(step3)) {
-      errors.push('ci.yml: Step 3 SSH deploy branch must use 0600 ephemeral key in RUNNER_TEMP with EXIT trap cleanup and StrictHostKeyChecking=accept-new fallback.');
-    }
+    const sshOk = /\bVPS_SSH_HOST\b/.test(step3) && /\bVPS_SSH_PRIVATE_KEY\b/.test(step3) && /RUNNER_TEMP/.test(step3) &&
+      /0600/.test(step3) && /trap\s+(?:'[^']*\brm\b[^']*'|"[^"]*\brm\b[^"]*")\s+EXIT/.test(step3) &&
+      /StrictHostKeyChecking=yes\b/.test(step3) && /UserKnownHostsFile=/.test(step3) &&
+      /\[\s*-z\s+["']?\$\{?VPS_SSH_KNOWN_HOSTS\}?["']?\s*\][^\n]*\n(?:[^\n]*\n){0,2}\s*exit\s+1\b/.test(step3) &&
+      !/StrictHostKeyChecking=(?:accept-new|no)\b/i.test(step3);
+    if (!sshOk) errors.push('ci.yml: Step 3 SSH deploy branch must require non-empty VPS_SSH_KNOWN_HOSTS (fail-closed exit 1), 0600 ephemeral key in RUNNER_TEMP with EXIT trap cleanup, and StrictHostKeyChecking=yes (zero accept-new/no).');
     if (!/git\b.*fetch\b/.test(step3) || !/scripts\/encrypt-workspace-cookies\.mjs/.test(step3) || !/scripts\/migrate\.mjs/.test(step3) || !/systemctl\s+restart/.test(step3)) {
       errors.push('ci.yml: Step 3 SSH deploy branch must run atomic git fetch/checkout, cookie encryption check, migrations, and service restart.');
     }
-    if (!/\bVPS_DEPLOY_HOOK_URL\b/.test(step3) || !/Authorization:\s*Bearer\s+\$\{?API_SECRET_KEY\}?/.test(step3) || !/curl\s[^\n]*--fail/.test(step3)) {
-      errors.push('ci.yml: Step 3 must support authenticated POST webhook deploy (VPS_DEPLOY_HOOK_URL + Authorization: Bearer + curl --fail).');
-    }
+    const hookOk = /\bVPS_DEPLOY_HOOK_URL\b/.test(step3) && /Authorization:\s*Bearer\s+\$\{?API_SECRET_KEY\}?/.test(step3) &&
+      /curl\s[^\n]*--fail/.test(step3) && /VPS_DEPLOY_HOOK_URL\}?["']?\s*=~\s*\^https:\/\/[^\n]*\n(?:[^\n]*\n){0,2}\s*exit\s+1\b/.test(step3) &&
+      /--proto\s+['"]?=https['"]?/.test(step3) && /--proto-redir\s+['"]?=https['"]?/.test(step3);
+    if (!hookOk) errors.push("ci.yml: Step 3 must guard VPS_DEPLOY_HOOK_URL with fail-closed ^https:// + Authorization: Bearer + curl --fail --proto '=https' --proto-redir '=https'.");
     if (!/\belse\b[\s\S]*\bexit\s+1\b/.test(step3) || /skipping optional capsule deploy \(no-op\)/i.test(step3)) {
       errors.push('ci.yml: Step 3 must fail closed (else exit 1) when no deployment provider is configured.');
     }

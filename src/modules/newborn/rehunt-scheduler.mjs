@@ -280,7 +280,14 @@ export async function triggerDueNewbornRehunts(sql, {
         dedupActiveFolderWindowHours: 6, triggerSource: effectiveTriggerSource, overnightScopeAll, nowMs, env, wsSettings, cookiePoolSummary
       });
       if (fleetRes?.skipped) {
+        if (fleetRes.reason === 'workspace_rehunt_active') activeRehuntWorkspaces.add(wid);
         skipped.push({ workspace_id: wid, folder_id: fid, reason: fleetRes.reason || 'already_queued_or_running' });
+      } else if (!fleetRes.ok && fleetRes.error === 'NEWBORN_ACTIVE_RUN_CAP_REACHED') {
+        activeRehuntWorkspaces.add(wid);
+        skipped.push({
+          workspace_id: wid, folder_id: fid, reason: 'newborn_active_run_cap_reached',
+          ...(fleetRes.active_runs !== undefined ? { active_runs: fleetRes.active_runs, max_active_runs: fleetRes.max_active_runs } : {})
+        });
       } else if (!fleetRes.ok) {
         errors.push({ workspace_id: wid, folder_id: fid, error: fleetRes.error || 'DISPATCH_FAILED', message: fleetRes.message || 'Failed to dispatch scheduled Newborn re-hunt.' });
       } else {

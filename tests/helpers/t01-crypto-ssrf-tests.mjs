@@ -169,13 +169,15 @@ export async function runWorkflowChoiceEnumGuardTests() {
     assert.equal(validateWorkflowChoiceInputs('related-pins-crawler.yml', { mode }).ok, true);
   }
 
-  // Valid choices & unknown workflows pass
+  // Valid choices pass (including overnight-orchestrator.yml); unknown workflows fail closed (400 BAD_REQUEST)
   assert.deepEqual(validateWorkflowChoiceInputs('crawler-pipeline.yml', { crawl_mode: 'sharded_boards' }), { ok: true });
   assert.deepEqual(validateWorkflowChoiceInputs('.github/workflows/keyword-intelligence-velocity.yml', { intake_batch_id: 'intake_ws_2_abc123' }), { ok: true });
   assert.deepEqual(validateWorkflowChoiceInputs('newborn-hunter.yml', { mode: 'db_run' }), { ok: true });
   assert.deepEqual(validateWorkflowChoiceInputs('related-pins-crawler.yml', { mode: 'seed_deep' }), { ok: true });
   assert.deepEqual(validateWorkflowChoiceInputs('related-pins-crawler.yml', { mode: 'watchlist_pins' }), { ok: true });
-  assert.deepEqual(validateWorkflowChoiceInputs('custom-unknown.yml', { mode: 'anything' }), { ok: true });
+  assert.deepEqual(validateWorkflowChoiceInputs('overnight-orchestrator.yml', { workspace_id: 'all' }), { ok: true });
+  const unknownWf = validateWorkflowChoiceInputs('custom-unknown.yml', { mode: 'anything' });
+  assert.deepEqual([unknownWf.ok, unknownWf.status, unknownWf.code], [false, 400, 'BAD_REQUEST']);
   assert.deepEqual(validateWorkflowChoiceInputs('crawler-pipeline.yml', {}), { ok: true });
 
   // Invalid choices across choice-guarded workflows fail with 400 BAD_REQUEST and 0 HTTP calls even without GITHUB_TOKEN

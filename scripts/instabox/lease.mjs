@@ -14,7 +14,8 @@ import {
   buildAuthHeaders,
   parseRetryAfterSeconds,
   fetchInstaBoxJson,
-  redactCapsuleSecrets
+  redactCapsuleSecrets,
+  requireInstaboxMachineId
 } from './http-client.mjs';
 import { ensureInstaBoxMachineReady } from './lifecycle.mjs';
 
@@ -36,8 +37,12 @@ function extractLeaseHttpError(res, extraSecrets = []) {
 async function acquireActivityLease(opts = {}) {
   const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
   const apiKey = String(opts.apiKey ?? env.INSTABOX_API_KEY ?? env.IB_API_KEY ?? '').trim();
-  const machineId = String(opts.machineId ?? env.INSTABOX_MACHINE_ID ?? env.IB_MACHINE_ID ?? '').trim() || INSTABOX_DEFAULTS.defaultMachineId;
   const ttlSeconds = clampLeaseTtlSeconds(opts.ttlSeconds ?? env.INSTABOX_LEASE_TTL_SECONDS);
+  if (!apiKey) {
+    return { ok: true, active: false, skipped: true, machineId: null, leaseId: null, ttlSeconds, httpStatus: 0 };
+  }
+
+  const machineId = requireInstaboxMachineId(opts.machineId, env);
   const label = String(opts.label ?? opts.reason ?? env.INSTABOX_LEASE_LABEL ?? '').trim();
   const rawLeaseId = String(opts.leaseId ?? env.INSTABOX_LEASE_ID ?? '').trim();
   const leaseId = rawLeaseId
@@ -47,10 +52,6 @@ async function acquireActivityLease(opts = {}) {
         githubRunId: opts.githubRunId ?? env.GITHUB_RUN_ID ?? '',
         pid: opts.pid ?? process.pid
       });
-
-  if (!apiKey) {
-    return { ok: true, active: false, skipped: true, machineId: null, leaseId: null, ttlSeconds, httpStatus: 0 };
-  }
 
   const apiBaseUrl = String(opts.apiBaseUrl ?? env.INSTABOX_API_BASE_URL ?? INSTABOX_DEFAULTS.apiBaseUrl).replace(/\/+$/, '');
   const fetchImpl = typeof opts.fetchImpl === 'function' ? opts.fetchImpl : globalThis.fetch;
@@ -78,7 +79,7 @@ async function acquireActivityLease(opts = {}) {
     leaseId: active ? leaseId : null,
     ttlSeconds,
     httpStatus: res.status,
-    error: active ? null : extractLeaseHttpError(res, [apiKey])
+    error: active ? null : extractLeaseHttpError(res, [apiKey, opts.apiSecretKey ?? env.API_SECRET_KEY])
   };
 }
 
@@ -133,20 +134,35 @@ export async function acquireLeaseBestEffort(opts = {}) {
 export async function releaseActivityLease(opts = {}) {
   const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
   const apiKey = String(opts.apiKey ?? env.INSTABOX_API_KEY ?? env.IB_API_KEY ?? '').trim();
-  const machineId = String(opts.machineId ?? env.INSTABOX_MACHINE_ID ?? env.IB_MACHINE_ID ?? '').trim() || INSTABOX_DEFAULTS.defaultMachineId;
   const rawLeaseId = String(opts.leaseId ?? env.INSTABOX_LEASE_ID ?? '').trim();
   const leaseId = rawLeaseId ? normalizeLeaseId(rawLeaseId) : '';
 
-  if (!apiKey || !leaseId) {
+  if (!apiKey) {
     return {
       ok: true,
       subcommand: 'release-lease',
       released: false,
       skipped: true,
-      reason: !apiKey ? 'no_api_key' : 'no_lease_id',
-      machineId: apiKey ? machineId : null,
+      reason: 'no_api_key',
+      machineId: null,
       state: null,
       leaseId: leaseId || null,
+      ttlSeconds: null,
+      httpStatus: 0
+    };
+  }
+
+  const machineId = requireInstaboxMachineId(opts.machineId, env);
+  if (!leaseId) {
+    return {
+      ok: true,
+      subcommand: 'release-lease',
+      released: false,
+      skipped: true,
+      reason: 'no_lease_id',
+      machineId,
+      state: null,
+      leaseId: null,
       ttlSeconds: null,
       httpStatus: 0
     };
@@ -177,7 +193,7 @@ export async function releaseActivityLease(opts = {}) {
     leaseId,
     ttlSeconds: null,
     httpStatus: res.status,
-    error: released ? null : extractLeaseHttpError(res, [apiKey])
+    error: released ? null : extractLeaseHttpError(res, [apiKey, opts.apiSecretKey ?? env.API_SECRET_KEY])
   };
 }
 

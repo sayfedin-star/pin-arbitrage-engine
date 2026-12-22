@@ -20,6 +20,7 @@ import {
   resolvePosInt,
   parseOptionalShardIndex,
   redactCapsuleSecrets,
+  requireInstaboxMachineId,
   buildCiWakeIdempotencyKey,
   buildAuthHeaders,
   parseRetryAfterSeconds,
@@ -54,7 +55,7 @@ export async function ensureInstaBoxMachineReady(opts = {}) {
     };
   }
 
-  const machineId = String(opts.machineId ?? env.INSTABOX_MACHINE_ID ?? env.IB_MACHINE_ID ?? '').trim() || INSTABOX_DEFAULTS.defaultMachineId;
+  const machineId = requireInstaboxMachineId(opts.machineId, env);
   const apiBaseUrl = String(opts.apiBaseUrl ?? env.INSTABOX_API_BASE_URL ?? INSTABOX_DEFAULTS.apiBaseUrl).replace(/\/+$/, '');
   const fetchImpl = typeof opts.fetchImpl === 'function' ? opts.fetchImpl : globalThis.fetch;
   const sleepFn = typeof opts.sleepFn === 'function' ? opts.sleepFn : waitMs;

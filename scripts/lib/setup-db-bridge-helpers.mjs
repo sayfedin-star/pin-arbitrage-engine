@@ -11,7 +11,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { redactTunnelSecrets } from './db-ws-tunnel-client.mjs';
-import { resolveCapsuleCliPath } from './db-ws-tunnel-launcher.mjs';
+import { buildCapsuleChildEnv, resolveCapsuleCliPath } from './db-ws-tunnel-launcher.mjs';
 
 export const BRIDGE_STATE_KEYS = Object.freeze({
   daemonPid: 'PAE_BRIDGE_DAEMON_PID',
@@ -156,8 +156,10 @@ export async function runOptionalCapsuleSubprocess({
   const cliPath = resolveEffectiveCapsuleCliPath(capsuleCliPath, env);
   if (!fs.existsSync(cliPath)) return { attempted: false, ok: true, skipped: true, reason: 'capsule_cli_absent', exitCode: 0, parsed: null };
 
-  const childEnv = { ...env, INSTABOX_API_KEY: apiKey, INSTABOX_MACHINE_ID: machineId };
-  if (apiBaseUrl) childEnv.INSTABOX_API_BASE_URL = apiBaseUrl;
+  const isCustomCliOverride = Boolean(capsuleCliPath || String(env?.PAE_CAPSULE_CLI_PATH || '').trim());
+  const childEnv = buildCapsuleChildEnv(env, {
+    subcommand, apiKey, machineId, apiBaseUrl, includeTestHarness: isCustomCliOverride
+  });
 
   const args = [cliPath, subcommand, ...extraArgs, '--json'];
   return await new Promise((resolve) => {

@@ -5,6 +5,9 @@
  * and Markdown summary formatter.
  */
 
+import { cancelResponseBody } from '../../src/lib/bounded-response.mjs';
+import { isCiRedactionEnabled, redactCredentialSecrets } from '../../src/lib/ci-redaction.mjs';
+import { assertSafeAuthenticatedUrl } from '../../src/lib/safe-callback-url.mjs';
 import { renderMarkdownTable, roundTo, toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 export const BYTE_BUDGETS = Object.freeze({
@@ -40,13 +43,14 @@ const ALLOWED_READONLY_METHODS = new Set(['GET', 'HEAD']);
 export async function fetchReadOnly(
   baseUrl,
   pathname,
-  { apiKey, workspaceId = null, method = 'GET', redirect = 'follow', timeoutMs = 20000, fetchImpl = globalThis.fetch } = {}
+  { apiKey, workspaceId = null, method = 'GET', redirect = 'error', timeoutMs = 20000, fetchImpl = globalThis.fetch } = {}
 ) {
   const verb = String(method || 'GET').trim().toUpperCase();
   if (!ALLOWED_READONLY_METHODS.has(verb)) {
     throw new Error(`Read-only verifier forbids HTTP method "${verb}" (strictly GET/HEAD only).`);
   }
-  const url = `${baseUrl.replace(/\/+$/, '')}${pathname}`;
+  const url = `${String(baseUrl || '').trim().replace(/\/+$/, '')}${pathname}`;
+  assertSafeAuthenticatedUrl(url, { label: 'APP_PUBLIC_URL' });
   const headers = {
     Accept: 'application/json, text/html;q=0.9, text/css;q=0.8, application/javascript;q=0.8',
     'User-Agent': 'PAE-ReadOnly-Verifier/2.0'
@@ -56,8 +60,14 @@ export async function fetchReadOnly(
     headers['x-workspace-id'] = String(workspaceId);
     headers.Cookie = `pae_workspace_id=${workspaceId}`;
   }
-  const res = await fetchImpl(url, { method: verb, headers, redirect, signal: AbortSignal.timeout(timeoutMs) });
-  const text = verb === 'HEAD' ? '' : await res.text();
+  const effectiveRedirect = apiKey ? (redirect === 'manual' ? 'manual' : 'error') : redirect;
+  const res = await fetchImpl(url, { method: verb, headers, redirect: effectiveRedirect, signal: AbortSignal.timeout(timeoutMs) });
+  let text = '';
+  if (verb === 'HEAD') {
+    await cancelResponseBody(res);
+  } else {
+    text = await res.text();
+  }
   const bytes = byteLengthUtf8(text);
   let json = null;
   if (verb !== 'HEAD') {
@@ -322,11 +332,22 @@ export function evaluatePgReadOnlyPayload(rawPgRo) {
   }
 }
 
-export function formatMarkdownSummary(report) {
+function sanitizeSummaryCell(val, ciRedact) {
+  let out = redactCredentialSecrets(String(val || ''));
+  if (ciRedact) {
+    out = out
+      .replace(/(\/api\/domains\/dossier\?domain=)[^\s)]+/gi, '$1<redacted>')
+      .replace(/(\/api\/pins\/)\d{10,30}\b/g, '$1<redacted>');
+  }
+  return out.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+}
+
+export function formatMarkdownSummary(report, { env = process.env } = {}) {
+  const ciRedact = isCiRedactionEnabled(env);
   const headerLines = [
     `## PAE v6 Live Read-Only Verification (${report.allPassed ? 'PASS' : 'FAIL'})`,
     '',
-    `- **Target**: \`${report.target}\``,
+    `- **Target**: \`${redactCredentialSecrets(String(report.target || ''))}\``,
     `- **Timestamp**: \`${report.timestamp}\``,
     `- **Mode**: \`READ-ONLY (ZERO MUTATIONS)\``,
     `- **Deployed Commit**: \`${report.commit || 'unknown'}\``,
@@ -338,9 +359,9 @@ export function formatMarkdownSummary(report) {
   const table = renderMarkdownTable(
     ['Check', 'Status', 'Details'],
     report.checks.map((c) => [
-      c.name,
+      sanitizeSummaryCell(c.name, ciRedact),
       c.pass ? 'PASS' : 'FAIL',
-      String(c.detail || '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')
+      sanitizeSummaryCell(c.detail, ciRedact)
     ])
   );
   return `${headerLines.join('\n')}\n${table}`;

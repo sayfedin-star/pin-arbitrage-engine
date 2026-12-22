@@ -7,6 +7,7 @@
 
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { cancelResponseBody, readBoundedResponseText } from '../../src/lib/bounded-response.mjs';
+import { assertSafeAuthenticatedUrl } from '../../src/lib/safe-callback-url.mjs';
 import { renderMarkdownTable } from './fleet-runner.mjs';
 
 const RETRYABLE_HTTP_STATUSES = new Set([0, 502, 503, 504]);
@@ -40,6 +41,13 @@ async function postServerPatJson({
   }
 
   const targetUrl = `${baseUrl}${path}`;
+  try {
+    assertSafeAuthenticatedUrl(targetUrl, { label: 'APP_PUBLIC_URL' });
+  } catch (err) {
+    const safeErr = redactSecrets(err?.message || String(err)).slice(0, 200);
+    console.warn(`[newborn-fleet-consolidate] Refusing insecure Server-PAT ${logLabel} URL: ${safeErr}`);
+    return { attempted: false, triggered: false, skipped: false, reason: 'insecure_callback_url', status: 0, error: safeErr, targetUrl: redactSecrets(targetUrl) };
+  }
   const payload = JSON.stringify(bodyObj);
   let status = 0;
   let lastError = '';
@@ -57,6 +65,7 @@ async function postServerPatJson({
           'x-workspace-id': String(workspaceId)
         },
         body: payload,
+        redirect: 'error',
         signal: AbortSignal.timeout(25_000)
       });
       status = Number(res?.status || 0);

@@ -134,7 +134,7 @@ on:
         value: ${{ jobs.consolidate.outputs.needs_resume }}
 
 concurrency:
-  group: daily-pulse-${{ github.ref }}-${{ inputs.folder_id != '' && format('folder-{0}', inputs.folder_id) || (inputs.intake_batch_id != '' && format('batch-{0}', inputs.intake_batch_id) || (inputs.target_keyword != '' && format('targeted-ws-{0}', inputs.workspace_id || 'all') || ((inputs.workspace_id != '' && inputs.workspace_id != 'all') && format('ws-{0}', inputs.workspace_id) || 'global-all'))) }}
+  group: daily-pulse-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -163,9 +163,10 @@ jobs:
       manifest_key: ${{ steps.dispatcher.outputs.manifest_key }}
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: 2. Setup Node.js 22 & restore dependencies
         uses: ./.github/actions/setup-pae-node
@@ -198,15 +199,16 @@ jobs:
           ENABLE_SERP_HARVEST: ${{ inputs.enable_serp_harvest }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
         run: |
-          TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
+          TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
           if [ -n "$TARGET_KEYWORD" ]; then
-            printf '::add-mask::%s\n' "$TARGET_KEYWORD"
+            _mask "$TARGET_KEYWORD"
             IFS=',' read -ra _KW_PARTS <<< "$TARGET_KEYWORD"
             for _kw in "${_KW_PARTS[@]}"; do
               _kw_trim="${_kw#"${_kw%%[![:space:]]*}"}"
               _kw_trim="${_kw_trim%"${_kw_trim##*[![:space:]]}"}"
               if [ -n "$_kw_trim" ]; then
-                printf '::add-mask::%s\n' "$_kw_trim"
+                _mask "$_kw_trim"
               fi
             done
           fi
@@ -232,9 +234,10 @@ jobs:
 
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: 2. Setup Node.js 22 & restore dependencies
         uses: ./.github/actions/setup-pae-node
@@ -301,17 +304,18 @@ jobs:
           SLEEP_MS_MAX: '600'
           BATCH_SIZE: '250'
         run: |
+          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
           TARGET_KEYWORD=""
           if [ "${SCOPED_KEYWORDS}" = "true" ]; then
-            TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+            TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
             if [ -n "$TARGET_KEYWORD" ]; then
-              printf '::add-mask::%s\n' "$TARGET_KEYWORD"
+              _mask "$TARGET_KEYWORD"
               IFS=',' read -ra _KW_PARTS <<< "$TARGET_KEYWORD"
               for _kw in "${_KW_PARTS[@]}"; do
                 _kw_trim="${_kw#"${_kw%%[![:space:]]*}"}"
                 _kw_trim="${_kw_trim%"${_kw_trim##*[![:space:]]}"}"
                 if [ -n "$_kw_trim" ]; then
-                  printf '::add-mask::%s\n' "$_kw_trim"
+                  _mask "$_kw_trim"
                 fi
               done
             fi
@@ -338,9 +342,10 @@ jobs:
 
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: 2. Setup Node.js 22 & restore dependencies
         uses: ./.github/actions/setup-pae-node
@@ -404,17 +409,18 @@ jobs:
           SLEEP_MS_MAX: '600'
           BATCH_SIZE: '250'
         run: |
+          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
           TARGET_KEYWORD=""
           if [ "${SCOPED_KEYWORDS}" = "true" ]; then
-            TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+            TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
             if [ -n "$TARGET_KEYWORD" ]; then
-              printf '::add-mask::%s\n' "$TARGET_KEYWORD"
+              _mask "$TARGET_KEYWORD"
               IFS=',' read -ra _KW_PARTS <<< "$TARGET_KEYWORD"
               for _kw in "${_KW_PARTS[@]}"; do
                 _kw_trim="${_kw#"${_kw%%[![:space:]]*}"}"
                 _kw_trim="${_kw_trim%"${_kw_trim##*[![:space:]]}"}"
                 if [ -n "$_kw_trim" ]; then
-                  printf '::add-mask::%s\n' "$_kw_trim"
+                  _mask "$_kw_trim"
                 fi
               done
             fi
@@ -437,9 +443,10 @@ jobs:
       remaining_due: ${{ steps.consolidate.outputs.remaining_due }}
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: 2. Setup Node.js 22 & restore dependencies
         if: needs.dispatch.outputs.task_count != '0'
@@ -479,9 +486,18 @@ jobs:
           STAGE1B_RESULT: ${{ needs.phase1b-velocity.result }}
           STAGE1_RESULT: ${{ (needs.phase1a-serp.result == 'failure' || needs.phase1b-velocity.result == 'failure') && 'failure' || ((needs.phase1a-serp.result == 'cancelled' || needs.phase1b-velocity.result == 'cancelled') && 'cancelled' || 'success') }}
         run: |
-          TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
+          TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
           if [ -n "$TARGET_KEYWORD" ]; then
-            printf '::add-mask::%s\n' "$TARGET_KEYWORD"
+            _mask "$TARGET_KEYWORD"
+            IFS=',' read -ra _KW_PARTS <<< "$TARGET_KEYWORD"
+            for _kw in "${_KW_PARTS[@]}"; do
+              _kw_trim="${_kw#"${_kw%%[![:space:]]*}"}"
+              _kw_trim="${_kw_trim%"${_kw_trim##*[![:space:]]}"}"
+              if [ -n "$_kw_trim" ]; then
+                _mask "$_kw_trim"
+              fi
+            done
           fi
           export TARGET_KEYWORD
           node scripts/keyword-fleet.mjs --stage=consolidate
@@ -504,6 +520,9 @@ jobs:
 
       - name: 7. Fail if Stage 1 Fleet Crawl Failed
         if: always() && !cancelled() && ((needs.phase1a-serp.result != 'success' && needs.phase1a-serp.result != 'skipped') || (needs.phase1b-velocity.result != 'success' && needs.phase1b-velocity.result != 'skipped'))
+        env:
+          PHASE1A_RESULT: ${{ needs.phase1a-serp.result }}
+          PHASE1B_RESULT: ${{ needs.phase1b-velocity.result }}
         run: |
-          echo "❌ Stage 1 ended with phase1a-serp=${{ needs.phase1a-serp.result }}, phase1b-velocity=${{ needs.phase1b-velocity.result }}"
+          echo "❌ Stage 1 ended with phase1a-serp=${PHASE1A_RESULT}, phase1b-velocity=${PHASE1B_RESULT}"
           exit 1

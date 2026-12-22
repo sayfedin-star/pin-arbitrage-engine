@@ -16,7 +16,8 @@ import {
   buildAuthHeaders,
   parseRetryAfterSeconds,
   fetchInstaBoxJson,
-  redactCapsuleSecrets
+  redactCapsuleSecrets,
+  requireInstaboxMachineId
 } from './http-client.mjs';
 
 const FREE_PLAN_EXTENDED_MINUTES = 480;
@@ -60,10 +61,10 @@ export function isCooldownResponse(res, nowMs) {
 export async function probeInstaBoxPostgresReady(opts = {}) {
   const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
   const apiKey = String(opts.apiKey ?? env.INSTABOX_API_KEY ?? env.IB_API_KEY ?? '').trim();
-  const machineId = String(opts.machineId ?? env.INSTABOX_MACHINE_ID ?? env.IB_MACHINE_ID ?? '').trim() || INSTABOX_DEFAULTS.defaultMachineId;
   if (!apiKey) {
     return { ready: false, skipped: true, attempts: 0, lastStatus: 0, lastExitCode: -1, vmNotRunning: false };
   }
+  const machineId = requireInstaboxMachineId(opts.machineId, env);
 
   const apiBaseUrl = String(opts.apiBaseUrl ?? env.INSTABOX_API_BASE_URL ?? INSTABOX_DEFAULTS.apiBaseUrl).replace(/\/+$/, '');
   const fetchImpl = typeof opts.fetchImpl === 'function' ? opts.fetchImpl : globalThis.fetch;
@@ -166,7 +167,7 @@ export async function touchFreePlanRuntimeIfDue(opts = {}) {
     return { touched: false, ok: true, skipped: true, reason: 'not_due', remainingMinutes, status: 0 };
   }
 
-  const machineId = String(opts.machineId ?? env.INSTABOX_MACHINE_ID ?? env.IB_MACHINE_ID ?? '').trim() || INSTABOX_DEFAULTS.defaultMachineId;
+  const machineId = requireInstaboxMachineId(opts.machineId, env);
   const apiBaseUrl = String(opts.apiBaseUrl ?? env.INSTABOX_API_BASE_URL ?? INSTABOX_DEFAULTS.apiBaseUrl).replace(/\/+$/, '');
   const touchPath = sanitizeAppDir(opts.appDir ?? env.INSTABOX_APP_DIR, INSTABOX_DEFAULTS.defaultAppDir);
   const fetchImpl = typeof opts.fetchImpl === 'function' ? opts.fetchImpl : globalThis.fetch;

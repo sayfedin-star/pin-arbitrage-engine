@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
 import { redactCredentialSecrets } from '../../src/lib/ci-redaction.mjs';
+import { assertSafeAuthenticatedUrl } from '../../src/lib/safe-callback-url.mjs';
 import { computeWebSocketAcceptKey } from '../../src/lib/ws-frame-codec.mjs';
 import { sleepAbortable } from '../../src/utils.mjs';
 
@@ -72,14 +73,8 @@ function createDerivedAbortControl(callerSignal, isAbortedFn, pollMs = 25) {
 export function resolveDbBridgeWsUrl(appPublicUrl, bridgePath = DEFAULT_BRIDGE_PATH) {
   const raw = String(appPublicUrl || '').trim();
   if (!raw) throw new Error('APP_PUBLIC_URL is required to open the WebSocket database bridge.');
-  let parsed;
-  try { parsed = new URL(raw); } catch (_) {
-    throw new Error(`Invalid APP_PUBLIC_URL for database bridge: ${redactCredentialSecrets(raw)}`);
-  }
+  const parsed = assertSafeAuthenticatedUrl(raw, { allowWs: true, label: 'APP_PUBLIC_URL for database bridge' });
   const proto = parsed.protocol.toLowerCase();
-  if (proto !== 'https:' && proto !== 'http:' && proto !== 'wss:' && proto !== 'ws:') {
-    throw new Error(`Unsupported APP_PUBLIC_URL protocol "${proto}" for database bridge.`);
-  }
   const useTls = proto === 'https:' || proto === 'wss:';
   const defaultPort = useTls ? 443 : 80;
   const port = parsed.port ? Number(parsed.port) : defaultPort;
