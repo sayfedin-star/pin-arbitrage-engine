@@ -114,8 +114,13 @@ export class Semaphore {
 }
 
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const NEEDS_JSONB_STRING_CLEAN_RE = /[\u0000\uD800-\uDFFF]|\\u0000/;
+const HAS_OWN = Object.prototype.hasOwnProperty;
+const MAX_JSONB_DEPTH = 32;
+const MAX_JSONB_NODES = 100_000;
 
 function sanitizeJsonbString(str) {
+  if (!NEEDS_JSONB_STRING_CLEAN_RE.test(str)) return str;
   return str
     .replace(/\u0000/g, '')
     .replace(/\\u0000/g, '')
@@ -128,8 +133,15 @@ function sanitizeJsonbString(str) {
  * - Safely converts BigInt to Number (or string if exceeding MAX_SAFE_INTEGER) preventing JSON.stringify TypeError.
  * - Safely converts Date instances to ISO 8601 strings.
  * - Guards against true circular/cyclic references (ancestor stack) without false-positiving shared DAG references.
+ * - Caps recursion depth at MAX_JSONB_DEPTH (32) and total visited nodes/entries at MAX_JSONB_NODES (100,000)
+ *   so deeply nested payloads and exponential shared-reference DAGs never overflow the stack or blow up JSON.stringify.
  */
-export function sanitizeForJsonb(input, seen = new WeakSet()) {
+export function sanitizeForJsonb(input, seen = new Set(), depth = 0, state = { count: 0 }) {
+  if (state.count >= MAX_JSONB_NODES) {
+    return '[MaxNodes]';
+  }
+  state.count += 1;
+
   if (input === null || input === undefined) {
     return input;
   }
@@ -151,14 +163,34 @@ export function sanitizeForJsonb(input, seen = new WeakSet()) {
     if (seen.has(input)) {
       return '[Circular]';
     }
+    if (depth >= MAX_JSONB_DEPTH) {
+      return '[MaxDepth]';
+    }
     seen.add(input);
     try {
+      const nextDepth = depth + 1;
       if (Array.isArray(input)) {
-        return input.map(item => sanitizeForJsonb(item, seen));
+        const out = [];
+        for (let i = 0; i < input.length; i++) {
+          if (state.count >= MAX_JSONB_NODES) {
+            out.push('[MaxNodes]');
+            break;
+          }
+          out.push(sanitizeForJsonb(input[i], seen, nextDepth, state));
+        }
+        return out;
       }
 
       if (input instanceof Set) {
-        return Array.from(input).map(item => sanitizeForJsonb(item, seen));
+        const out = [];
+        for (const item of input) {
+          if (state.count >= MAX_JSONB_NODES) {
+            out.push('[MaxNodes]');
+            break;
+          }
+          out.push(sanitizeForJsonb(item, seen, nextDepth, state));
+        }
+        return out;
       }
 
       if (input instanceof Map) {
@@ -166,16 +198,25 @@ export function sanitizeForJsonb(input, seen = new WeakSet()) {
         for (const [key, value] of input.entries()) {
           const sanitizedKey = typeof key === 'string' ? sanitizeJsonbString(key) : sanitizeJsonbString(String(key));
           if (sanitizedKey === '__proto__' || sanitizedKey === 'constructor' || sanitizedKey === 'prototype') continue;
-          cleaned[sanitizedKey] = sanitizeForJsonb(value, seen);
+          if (state.count >= MAX_JSONB_NODES) {
+            cleaned[sanitizedKey] = '[MaxNodes]';
+            break;
+          }
+          cleaned[sanitizedKey] = sanitizeForJsonb(value, seen, nextDepth, state);
         }
         return cleaned;
       }
 
       const cleaned = {};
-      for (const [key, value] of Object.entries(input)) {
-        const sanitizedKey = typeof key === 'string' ? sanitizeJsonbString(key) : key;
+      for (const key in input) {
+        if (!HAS_OWN.call(input, key)) continue;
+        const sanitizedKey = sanitizeJsonbString(key);
         if (sanitizedKey === '__proto__' || sanitizedKey === 'constructor' || sanitizedKey === 'prototype') continue;
-        cleaned[sanitizedKey] = sanitizeForJsonb(value, seen);
+        if (state.count >= MAX_JSONB_NODES) {
+          cleaned[sanitizedKey] = '[MaxNodes]';
+          break;
+        }
+        cleaned[sanitizedKey] = sanitizeForJsonb(input[key], seen, nextDepth, state);
       }
       return cleaned;
     } finally {

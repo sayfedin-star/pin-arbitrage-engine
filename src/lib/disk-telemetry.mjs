@@ -1,9 +1,11 @@
 /**
  * src/lib/disk-telemetry.mjs
  *
- * Layer-2 Zero-Dependency Disk & PostgreSQL Storage Telemetry Leaf (`<= 140 NL`, 0 SCCs).
- * Combines Node 22 `fs.statfsSync` filesystem capacity telemetry with PostgreSQL
- * `pg_database_size(current_database())` and top-5 `pg_total_relation_size` table stats.
+ * Layer-2 Zero-Dependency Async Disk & PostgreSQL Storage Telemetry Leaf (`<= 280 NL`, 0 SCCs).
+ * Combines async Node 22 `fs.promises.statfs` filesystem capacity telemetry with PostgreSQL
+ * `pg_database_size(current_database())` and top-5 `pg_total_relation_size` table stats behind
+ * a short TTL + singleflight coalescer so `/api/health` and `/api/workspaces/storage` never
+ * block the event loop or thrash PG catalogs.
  *
  * Alert Levels:
  * - `ok`: usage_pct < 70
@@ -17,6 +19,44 @@ import { isFatalPgSqlError } from '../db/retry.mjs';
 
 const DISK_WARNING_PCT = 70;
 const DISK_CRITICAL_PCT = 85;
+const DEFAULT_DISK_TELEMETRY_TTL_MS = 20_000;
+const MAX_DISK_CACHE_ENTRIES = 64;
+
+const OBJECT_REF_IDS = new WeakMap();
+let nextObjectRefId = 1;
+const diskTelemetryCache = new Map();
+const diskTelemetryInflight = new Map();
+
+function getRefId(ref) {
+  if (!ref || (typeof ref !== 'object' && typeof ref !== 'function')) return 0;
+  let id = OBJECT_REF_IDS.get(ref);
+  if (!id) {
+    id = nextObjectRefId++;
+    OBJECT_REF_IDS.set(ref, id);
+  }
+  return id;
+}
+
+function cloneDiskTelemetrySnapshot(snap) {
+  return {
+    ...snap,
+    thresholds: snap.thresholds ? { ...snap.thresholds } : { warning_pct: DISK_WARNING_PCT, critical_pct: DISK_CRITICAL_PCT },
+    top_tables: Array.isArray(snap.top_tables) ? snap.top_tables.map((t) => ({ ...t })) : []
+  };
+}
+
+function resolveTelemetryTtlMs(cacheTtlMs, env) {
+  if (cacheTtlMs !== undefined && cacheTtlMs !== null) {
+    const n = Number(cacheTtlMs);
+    return Number.isFinite(n) && n >= 0 ? Math.min(300_000, Math.trunc(n)) : DEFAULT_DISK_TELEMETRY_TTL_MS;
+  }
+  const raw = env?.PAE_DISK_TELEMETRY_TTL_MS;
+  if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0) return Math.min(300_000, Math.trunc(n));
+  }
+  return DEFAULT_DISK_TELEMETRY_TTL_MS;
+}
 
 function classifyDiskAlertLevel(usagePct) {
   if (typeof usagePct !== 'number' || !Number.isFinite(usagePct)) return 'unknown';
@@ -31,10 +71,22 @@ function toSafeNonNegNum(raw) {
   return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
 }
 
-function resolveCandidatePaths(
+async function pathExistsAsync(targetPath, { existsSyncFn = null, accessFn = null } = {}) {
+  try {
+    if (typeof existsSyncFn === 'function') return Boolean(await existsSyncFn(targetPath));
+    const checkAccess = typeof accessFn === 'function' ? accessFn : fs.promises?.access;
+    if (typeof checkAccess !== 'function') return false;
+    await checkAccess(targetPath);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function resolveCandidatePaths(
   statfsPath,
   env,
-  { platform = process.platform, existsSyncFn = fs.existsSync } = {}
+  { platform = process.platform, existsSyncFn = null, accessFn = null } = {}
 ) {
   const candidates = [];
   const pushUnique = (val) => {
@@ -45,12 +97,7 @@ function resolveCandidatePaths(
   pushUnique(env?.PAE_DISK_PATH);
   pushUnique(env?.PGDATA);
   if (platform !== 'win32') {
-    let hasDataMount = false;
-    try {
-      hasDataMount = typeof existsSyncFn === 'function' ? Boolean(existsSyncFn('/data')) : false;
-    } catch (_) {
-      hasDataMount = false;
-    }
+    const hasDataMount = await pathExistsAsync('/data', { existsSyncFn, accessFn });
     if (hasDataMount) pushUnique('/data');
   }
   try {
@@ -60,14 +107,18 @@ function resolveCandidatePaths(
   return candidates;
 }
 
-function readFilesystemStats({
+async function readFilesystemStats({
   statfsPath = null,
   env = process.env,
+  statfsFn = null,
   statfsSyncFn = null,
-  existsSyncFn = fs.existsSync,
+  existsSyncFn = null,
+  accessFn = null,
   platform = process.platform
 } = {}) {
-  const statFn = typeof statfsSyncFn === 'function' ? statfsSyncFn : fs.statfsSync;
+  const statFn = typeof statfsFn === 'function'
+    ? statfsFn
+    : (typeof statfsSyncFn === 'function' ? statfsSyncFn : fs.promises?.statfs);
   if (typeof statFn !== 'function') {
     return {
       available: false,
@@ -79,10 +130,10 @@ function readFilesystemStats({
       alert_level: 'unknown'
     };
   }
-  const candidates = resolveCandidatePaths(statfsPath, env, { platform, existsSyncFn });
+  const candidates = await resolveCandidatePaths(statfsPath, env, { platform, existsSyncFn, accessFn });
   for (const targetPath of candidates) {
     try {
-      const st = statFn(targetPath);
+      const st = await statFn(targetPath);
       if (!st || typeof st !== 'object') continue;
       const bsize = Number(st.bsize || st.frsize || 0);
       const blocks = Number(st.blocks || 0);
@@ -160,28 +211,93 @@ async function readPostgresStorageStats(sql) {
   }
 }
 
+function storeCachedDiskTelemetry(cacheKey, snapshot, ttlMs, nowMs) {
+  if (ttlMs <= 0) return;
+  for (const [k, entry] of diskTelemetryCache.entries()) {
+    if (entry.expiresAt <= nowMs) diskTelemetryCache.delete(k);
+  }
+  while (diskTelemetryCache.size >= MAX_DISK_CACHE_ENTRIES) {
+    const oldestKey = diskTelemetryCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    diskTelemetryCache.delete(oldestKey);
+  }
+  diskTelemetryCache.set(cacheKey, { value: snapshot, expiresAt: nowMs + ttlMs });
+}
+
 /**
- * Collects live host volume capacity + PostgreSQL database & top-5 table storage telemetry.
+ * Collects live host volume capacity + PostgreSQL database & top-5 table storage telemetry
+ * using async `fs.promises.statfs` + TTL/singleflight coalescing.
  * Propagates fatal PG SQLSTATE errors (`22*`/`23*`/`42*`) immediately via `isFatalPgSqlError`.
  */
 export async function collectDiskTelemetry({
   sql = null,
   env = process.env,
   statfsPath = null,
+  statfsFn = null,
   statfsSyncFn = null,
-  existsSyncFn = fs.existsSync,
-  platform = process.platform
+  existsSyncFn = null,
+  accessFn = null,
+  platform = process.platform,
+  forceRefresh = false,
+  cacheTtlMs = null,
+  nowFn = Date.now
 } = {}) {
-  const fsStats = readFilesystemStats({ statfsPath, env, statfsSyncFn, existsSyncFn, platform });
-  const pgStats = await readPostgresStorageStats(sql);
-  return {
-    ...fsStats,
-    thresholds: {
-      warning_pct: DISK_WARNING_PCT,
-      critical_pct: DISK_CRITICAL_PCT
-    },
-    database_size_bytes: pgStats.database_size_bytes,
-    top_tables: pgStats.top_tables,
-    collected_at: new Date().toISOString()
+  const querySql = (sql && typeof sql === 'function') ? (sql.noRetry || sql) : null;
+  const ttlMs = resolveTelemetryTtlMs(cacheTtlMs, env);
+  const clock = typeof nowFn === 'function' ? nowFn : Date.now;
+  const nowMs = clock();
+  const cacheKey = [
+    getRefId(querySql),
+    typeof statfsPath === 'string' ? statfsPath.trim() : '',
+    typeof env?.PAE_DISK_PATH === 'string' ? env.PAE_DISK_PATH.trim() : '',
+    typeof env?.PGDATA === 'string' ? env.PGDATA.trim() : '',
+    String(platform || ''),
+    getRefId(statfsFn),
+    getRefId(statfsSyncFn),
+    getRefId(existsSyncFn),
+    getRefId(accessFn)
+  ].join('|');
+
+  if (!forceRefresh && ttlMs > 0) {
+    const cached = diskTelemetryCache.get(cacheKey);
+    if (cached && cached.expiresAt > nowMs) {
+      return cloneDiskTelemetrySnapshot(cached.value);
+    }
+    if (cached) diskTelemetryCache.delete(cacheKey);
+    const pending = diskTelemetryInflight.get(cacheKey);
+    if (pending) {
+      return cloneDiskTelemetrySnapshot(await pending);
+    }
+  }
+
+  const runCollect = async () => {
+    const [fsStats, pgStats] = await Promise.all([
+      readFilesystemStats({ statfsPath, env, statfsFn, statfsSyncFn, existsSyncFn, accessFn, platform }),
+      readPostgresStorageStats(querySql)
+    ]);
+    const snapshot = {
+      ...fsStats,
+      thresholds: {
+        warning_pct: DISK_WARNING_PCT,
+        critical_pct: DISK_CRITICAL_PCT
+      },
+      database_size_bytes: pgStats.database_size_bytes,
+      top_tables: pgStats.top_tables,
+      collected_at: new Date(clock()).toISOString()
+    };
+    storeCachedDiskTelemetry(cacheKey, snapshot, ttlMs, clock());
+    return snapshot;
   };
+
+  if (forceRefresh || ttlMs <= 0) {
+    return cloneDiskTelemetrySnapshot(await runCollect());
+  }
+
+  const promise = runCollect().finally(() => {
+    if (diskTelemetryInflight.get(cacheKey) === promise) {
+      diskTelemetryInflight.delete(cacheKey);
+    }
+  });
+  diskTelemetryInflight.set(cacheKey, promise);
+  return cloneDiskTelemetrySnapshot(await promise);
 }

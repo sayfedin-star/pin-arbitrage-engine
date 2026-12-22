@@ -15,6 +15,7 @@
 import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import { getSqlClient, getActiveSqlClient, drainSqlClient } from './db/client.mjs';
+import { closeSafeExternalFetch } from './lib/net-guard.mjs';
 import { parseTrustedProxyOption, normalizeRawUrlPathForRouter, hasMalformedRequestTarget } from './lib/validators.mjs';
 import { authGatePlugin } from './plugins/auth-gate.mjs';
 import { apiRoutesPlugin } from './plugins/api-routes.mjs';
@@ -190,6 +191,11 @@ export function createFastifyApp(customEnv = {}) {
       });
     } catch (nbErr) {
       console.warn('[server.mjs onClose registered queue drain warning]:', nbErr?.message || nbErr);
+    }
+    try {
+      await closeSafeExternalFetch();
+    } catch (netErr) {
+      console.warn('[server.mjs onClose net-guard warning]:', netErr?.message || netErr);
     }
     if (env.SQL_CLIENT && typeof env.SQL_CLIENT.end === 'function') {
       try {

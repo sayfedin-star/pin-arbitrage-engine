@@ -32,6 +32,7 @@ import {
   resolveExplicitStrictId,
   sendDbUnavailableDegraded
 } from './route-helpers.mjs';
+import { boundPageParam, boundOffsetParam } from './route-bounds-helpers.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import { CREATORS_LIST_200_SCHEMA } from './schemas/creators-related-schemas.mjs';
 
@@ -69,7 +70,10 @@ export async function creatorsCrudRoutesPlugin(app) {
     ]);
     const sort = ALLOWED_SORTS.has(rawSort) ? rawSort : 'gain_24h_desc';
     const limit = clampLimit(searchParams.get('limit'), 25, 200);
-    const offset = Math.max(0, parseInt(searchParams.get('offset'), 10) || 0);
+    const rawOffset = searchParams.get('offset');
+    const hasOffset = rawOffset !== null && String(rawOffset).trim() !== '';
+    const page = boundPageParam(searchParams.get('page'));
+    const offset = hasOffset ? boundOffsetParam(rawOffset) : boundOffsetParam((page - 1) * limit);
     const numericWid = resolveEffectiveWorkspaceId(workspaceId);
     const folderCheck = await validateOptionalFolderParam(sql, null, searchParams, ['folder_id', 'folderId'], numericWid);
     if (!folderCheck.ok) return jsonResponse(folderCheck.payload, folderCheck.status);

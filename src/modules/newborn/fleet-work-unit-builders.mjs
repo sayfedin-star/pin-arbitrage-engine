@@ -10,22 +10,30 @@ import { normalizeSurfaceKey } from './settings-catalogs.mjs';
 export const MAX_FLEET_SHARDS = 20;
 
 const FORBIDDEN_CLONE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_CLONE_DEPTH = 16;
 
 export function isPlainObject(val) {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
 }
 
-export function deepClonePlain(val) {
-  if (Array.isArray(val)) return val.map(deepClonePlain);
-  if (isPlainObject(val)) {
-    const out = {};
-    for (const [k, v] of Object.entries(val)) {
-      if (FORBIDDEN_CLONE_KEYS.has(k)) continue;
-      out[k] = deepClonePlain(v);
+export function deepClonePlain(val, depth = 0, maxDepth = MAX_CLONE_DEPTH, seen = new WeakSet()) {
+  if (val === null || val === undefined || typeof val !== 'object') return val;
+  if (depth >= maxDepth || seen.has(val)) return Array.isArray(val) ? [] : {};
+  seen.add(val);
+  try {
+    if (Array.isArray(val)) return val.map((item) => deepClonePlain(item, depth + 1, maxDepth, seen));
+    if (isPlainObject(val)) {
+      const out = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (FORBIDDEN_CLONE_KEYS.has(k)) continue;
+        out[k] = deepClonePlain(v, depth + 1, maxDepth, seen);
+      }
+      return out;
     }
-    return out;
+    return val;
+  } finally {
+    seen.delete(val);
   }
-  return val;
 }
 
 /**

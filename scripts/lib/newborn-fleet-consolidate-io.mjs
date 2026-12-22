@@ -6,6 +6,7 @@
  */
 
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
+import { cancelResponseBody, readBoundedResponseText } from '../../src/lib/bounded-response.mjs';
 import { renderMarkdownTable } from './fleet-runner.mjs';
 
 const RETRYABLE_HTTP_STATUSES = new Set([0, 502, 503, 504]);
@@ -60,9 +61,10 @@ async function postServerPatJson({
       });
       status = Number(res?.status || 0);
       if (status >= 200 && status < 300) {
+        await cancelResponseBody(res);
         return { attempted: true, triggered: true, status, attempts: attempt, targetUrl };
       }
-      const txt = typeof res?.text === 'function' ? await res.text().catch(() => '') : '';
+      const txt = await readBoundedResponseText(res, 64 * 1024).catch(() => '');
       lastError = redactSecrets(txt).slice(0, 200);
     } catch (err) {
       status = 0;

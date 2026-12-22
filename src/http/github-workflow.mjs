@@ -4,6 +4,8 @@
  * REST API dispatch calls across keywords, creators, watchlist, folders, and cluster routes.
  */
 
+import { cancelResponseBody, readBoundedResponseText } from '../lib/bounded-response.mjs';
+
 const DEFAULT_GITHUB_REPOSITORY = 'sayfedin-star/pin-arbitrage-engine';
 
 const VALID_WORKFLOW_CHOICES = Object.freeze({
@@ -266,6 +268,7 @@ export async function dispatchGitHubWorkflow(envOrOptions, maybeOptions = {}) {
   }
 
   if (ghRes.ok || ghRes.status === 204) {
+    await cancelResponseBody(ghRes);
     return {
       ok: true,
       status: ghRes.status,
@@ -277,7 +280,7 @@ export async function dispatchGitHubWorkflow(envOrOptions, maybeOptions = {}) {
     };
   }
 
-  const errorText = await ghRes.text().catch(() => '');
+  const errorText = await readBoundedResponseText(ghRes, 64 * 1024).catch(() => '');
   return {
     ok: false,
     status: ghRes.status,
@@ -360,6 +363,7 @@ export async function cancelGitHubWorkflowRun(
   }
 
   if (ghRes.ok || ghRes.status === 202 || ghRes.status === 409) {
+    await cancelResponseBody(ghRes);
     return {
       ok: true,
       status: ghRes.status,
@@ -371,7 +375,7 @@ export async function cancelGitHubWorkflowRun(
     };
   }
 
-  const errorText = await ghRes.text().catch(() => '');
+  const errorText = await readBoundedResponseText(ghRes, 64 * 1024).catch(() => '');
   return {
     ok: false,
     status: ghRes.status,

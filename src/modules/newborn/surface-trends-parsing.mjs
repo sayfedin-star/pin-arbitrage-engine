@@ -16,6 +16,7 @@ export const TRENDS_API_OPTS = Object.freeze({
   referer: 'https://trends.pinterest.com/',
   extraHeaders: { 'x-new-site': 'true' }
 });
+const MAX_TREND_FILTER_TERMS = 50;
 
 export function normalizeCountryCode(country) {
   const up = String(country || '').toUpperCase();
@@ -113,8 +114,14 @@ export function normalizeGrowingTrendItem(item, { cleanTrendType, cleanInterest,
   if (!item) return null;
   const term = safeString(item.term || item.keyword || item.query || item.name || '').toLowerCase();
   if (!term) return null;
-  if (includeList.length > 0 && !includeList.some((inc) => term.includes(inc))) return null;
-  if (excludeList.length > 0 && excludeList.some((exc) => term.includes(exc))) return null;
+  const boundedInclude = Array.isArray(includeList)
+    ? (includeList.length > MAX_TREND_FILTER_TERMS ? includeList.slice(0, MAX_TREND_FILTER_TERMS) : includeList)
+    : [];
+  const boundedExclude = Array.isArray(excludeList)
+    ? (excludeList.length > MAX_TREND_FILTER_TERMS ? excludeList.slice(0, MAX_TREND_FILTER_TERMS) : excludeList)
+    : [];
+  if (boundedInclude.length > 0 && !boundedInclude.some((inc) => term.includes(inc))) return null;
+  if (boundedExclude.length > 0 && boundedExclude.some((exc) => term.includes(exc))) return null;
 
   const weeklyPct = parseTrendsGrowthPct(item.wow_change, item.weekly_change ?? item.perc_change_weekly ?? item.growth_weekly);
   const monthlyPct = parseTrendsGrowthPct(item.mom_change, item.monthly_change ?? item.perc_change_monthly ?? item.growth_monthly);

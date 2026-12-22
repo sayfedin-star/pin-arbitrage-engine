@@ -6,7 +6,7 @@
  * pagination, and Wave-1 workspace-anchored verified 24h save velocity.
  */
 
-import { parseJsonArray, parseJsonObject } from '../../utils.mjs';
+import { escapeSqlWildcards, parseJsonArray, parseJsonObject } from '../../utils.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
@@ -79,7 +79,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
   const rawLink = String(linkFilter || 'all').trim().toLowerCase();
   const cleanLinkFilter = ['linked', 'linkless'].includes(rawLink) ? rawLink : 'all';
   const cleanSearch = String(search || '').trim().slice(0, 120);
-  const likePattern = cleanSearch ? `%${cleanSearch}%` : null;
+  const likePattern = cleanSearch ? `%${escapeSqlWildcards(cleanSearch)}%` : null;
   const orderBySql = buildRelatedOrderBySql(sql, cleanSort, cleanDir);
   const sortNeedsVelocity = cleanSort === 'velocity';
   const emptyPayload = { ...buildEmptyRelatedPinsContext(cleanPinId), sort: cleanSort, dir: cleanDir };
@@ -289,11 +289,11 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           AND (${cleanMinSaves}::bigint IS NULL OR COALESCE(save_count, 0) >= ${cleanMinSaves}::bigint)
           AND (${cleanMinRepins}::bigint IS NULL OR COALESCE(repin_count, 0) >= ${cleanMinRepins}::bigint)
           AND (${likePattern}::text IS NULL
-            OR COALESCE(title, '') ILIKE ${likePattern}
-            OR COALESCE(domain, '') ILIKE ${likePattern}
-            OR COALESCE(ocr_text, '') ILIKE ${likePattern}
-            OR COALESCE(creator_username, '') ILIKE ${likePattern}
-            OR candidate_pin_id ILIKE ${likePattern})
+            OR COALESCE(title, '') ILIKE ${likePattern} ESCAPE '\\'
+            OR COALESCE(domain, '') ILIKE ${likePattern} ESCAPE '\\'
+            OR COALESCE(ocr_text, '') ILIKE ${likePattern} ESCAPE '\\'
+            OR COALESCE(creator_username, '') ILIKE ${likePattern} ESCAPE '\\'
+            OR candidate_pin_id ILIKE ${likePattern} ESCAPE '\\')
       ),
       ${pagingAndVelocityCtesSql},
       reverse_nodes AS (

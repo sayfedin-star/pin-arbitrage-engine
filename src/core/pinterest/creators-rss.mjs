@@ -12,6 +12,10 @@ import {
   pinterestFetch
 } from './client.mjs';
 import { cleanPinTitleCandidate } from '../../domain/pin-title-engine.mjs';
+import { cancelResponseBody, readBoundedResponseText } from '../../lib/bounded-response.mjs';
+import { extractXmlBlocks, extractXmlTagInner, unwrapXmlCdata } from './html-scan-helpers.mjs';
+
+const MAX_RSS_XML_BYTES = 2 * 1024 * 1024;
 
 export function normalizeBoardSlug(boardSlug, fallbackUser = '') {
   let raw = String(boardSlug || '').trim();
@@ -31,22 +35,18 @@ export function normalizeBoardSlug(boardSlug, fallbackUser = '') {
   return raw.trim().replace(/^\/+|\/+$/g, '');
 }
 
-function unwrapCdata(raw) {
-  return String(raw || '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/i, '$1').trim();
-}
-
 const RSS_PIN_ID_RE = /(?:\/(?:pin|story)\/(?:[^/\s<"']*--)?|[?&]pin_id=)(\d{10,30})(?:[/?"'<#\s&]|$)/i;
 
 function extractPinIdFromRssItem(itemXml) {
-  const guidTag = itemXml.match(/<guid\b[^>]*>([\s\S]*?)<\/guid>/i);
-  if (guidTag?.[1]) {
-    const cleanGuid = unwrapCdata(guidTag[1]);
+  const guidInner = extractXmlTagInner(itemXml, 'guid');
+  if (guidInner) {
+    const cleanGuid = unwrapXmlCdata(guidInner);
     const gm = cleanGuid.match(RSS_PIN_ID_RE);
     if (gm?.[1]) return String(gm[1]);
   }
-  const linkTag = itemXml.match(/<link\b[^>]*>([\s\S]*?)<\/link>/i);
-  if (linkTag?.[1]) {
-    const cleanLink = unwrapCdata(linkTag[1]);
+  const linkInner = extractXmlTagInner(itemXml, 'link');
+  if (linkInner) {
+    const cleanLink = unwrapXmlCdata(linkInner);
     const lm = cleanLink.match(RSS_PIN_ID_RE);
     if (lm?.[1]) return String(lm[1]);
   }
@@ -60,16 +60,13 @@ export function parseRssItemsXml(rssXml) {
   let latestPubDate = null;
   if (!rssXml || typeof rssXml !== 'string') return { pubDatesByPinId, titlesByPinId, latestPubDate };
 
-  const itemRegex = /<item\b[^>]*>[\s\S]*?<\/item>/gi;
-  let itemMatch;
-  while ((itemMatch = itemRegex.exec(rssXml)) !== null) {
-    const itemXml = itemMatch[0];
+  for (const itemXml of extractXmlBlocks(rssXml, 'item')) {
     const pinId = extractPinIdFromRssItem(itemXml);
     if (!pinId) continue;
 
-    const pubDateMatch = itemXml.match(/<pubDate\b[^>]*>([\s\S]*?)<\/pubDate>/i);
-    if (pubDateMatch?.[1]) {
-      const d = new Date(unwrapCdata(pubDateMatch[1]));
+    const pubDateInner = extractXmlTagInner(itemXml, 'pubDate');
+    if (pubDateInner) {
+      const d = new Date(unwrapXmlCdata(pubDateInner));
       const ms = d.getTime();
       if (Number.isFinite(ms)) {
         const iso = d.toISOString();
@@ -78,9 +75,9 @@ export function parseRssItemsXml(rssXml) {
       }
     }
 
-    const titleMatch = itemXml.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
-    if (titleMatch?.[1]) {
-      const rawTitle = unwrapCdata(titleMatch[1]).replace(/<[^>]+>/g, ' ').trim();
+    const titleInner = extractXmlTagInner(itemXml, 'title');
+    if (titleInner) {
+      const rawTitle = unwrapXmlCdata(titleInner).replace(/<[^<>]+>/g, ' ').trim();
       const cleanTitle = cleanPinTitleCandidate(rawTitle, { pinId, stripTrailingSitePipe: true, maxLen: 140, decodeEntities: true });
       if (cleanTitle) titlesByPinId.set(pinId, cleanTitle);
     }
@@ -111,10 +108,10 @@ export async function fetchCreatorRssXml(cleanUsername, options = {}) {
     dispatcher: options.dispatcher || getDefaultDispatcher(rssUrl)
   });
   if (!res.ok) {
-    if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+    await cancelResponseBody(res);
     return { ok: false, status: res.status, skipped: false, xml: null };
   }
-  return { ok: true, status: res.status, skipped: false, xml: await res.text() };
+  return { ok: true, status: res.status, skipped: false, xml: await readBoundedResponseText(res, MAX_RSS_XML_BYTES) };
 }
 
 export async function fetchBoardRssPubDates(username, boardSlug, options = {}) {
@@ -139,10 +136,10 @@ export async function fetchBoardRssPubDates(username, boardSlug, options = {}) {
       ...breakerOpt
     });
     if (!res.ok) {
-      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      await cancelResponseBody(res);
       return { ok: false, status: res.status, rate_limited: res.status === 429, error: `HTTP ${res.status}`, ...emptyMaps() };
     }
-    const { pubDatesByPinId, titlesByPinId, latestPubDate } = parseRssItemsXml(await res.text());
+    const { pubDatesByPinId, titlesByPinId, latestPubDate } = parseRssItemsXml(await readBoundedResponseText(res, MAX_RSS_XML_BYTES));
     return { ok: true, pubDatesByPinId, titlesByPinId, latestPubDate };
   } catch (err) {
     const isBreakerOpen = err?.code === 'CIRCUIT_BREAKER_OPEN';

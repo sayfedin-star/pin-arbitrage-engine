@@ -16,6 +16,7 @@ import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { parseJsonObject } from '../../src/utils.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
+import { cancelResponseBody, readBoundedResponseText } from '../../src/lib/bounded-response.mjs';
 import { activeVelocityCampaignFilterSql, trackedCreatorPinWatchlistGuardSql } from '../../src/lib/sql-guards.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
@@ -207,8 +208,11 @@ async function dispatchPhase1BOnlyResumeViaServer({
         body, signal: AbortSignal.timeout(25_000)
       });
       status = Number(res?.status || 0);
-      if (status >= 200 && status < 300) return { ok: true, status, attempts: attempt, targetUrl };
-      lastError = redactSecrets(typeof res?.text === 'function' ? await res.text().catch(() => '') : '').slice(0, 200);
+      if (status >= 200 && status < 300) {
+        await cancelResponseBody(res);
+        return { ok: true, status, attempts: attempt, targetUrl };
+      }
+      lastError = redactSecrets(await readBoundedResponseText(res, 64 * 1024).catch(() => '')).slice(0, 200);
     } catch (err) {
       status = 0;
       lastError = redactSecrets(err?.message || String(err)).slice(0, 200);

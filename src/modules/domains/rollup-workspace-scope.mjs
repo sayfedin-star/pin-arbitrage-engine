@@ -31,24 +31,49 @@ export function normalizeDomainType(rawValue) {
   return (clean === 'external' || clean === 'linkless') ? clean : 'all';
 }
 
+const LINKLESS_SENTINEL_TARGET = 'uploaded by user';
+
 export function sqlLikeMatchesLinkless(likePattern) {
   if (!likePattern || typeof likePattern !== 'string') return true;
-  let regexSrc = '^';
+  const target = LINKLESS_SENTINEL_TARGET;
+  const targetLen = target.length;
+  const dp = new Uint8Array(targetLen + 1);
+  dp[0] = 1;
+  let prevWasPercent = false;
+
   for (let i = 0; i < likePattern.length; i++) {
     const ch = likePattern[i];
     if (ch === '\\' && i + 1 < likePattern.length) {
       i += 1;
-      regexSrc += likePattern[i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const lit = likePattern[i].toLowerCase();
+      prevWasPercent = false;
+      for (let j = targetLen; j >= 1; j--) {
+        dp[j] = (dp[j - 1] === 1 && target[j - 1] === lit) ? 1 : 0;
+      }
+      dp[0] = 0;
     } else if (ch === '%') {
-      regexSrc += '.*';
+      if (prevWasPercent) continue;
+      prevWasPercent = true;
+      for (let j = 1; j <= targetLen; j++) {
+        if (dp[j - 1] === 1) dp[j] = 1;
+      }
     } else if (ch === '_') {
-      regexSrc += '.';
+      prevWasPercent = false;
+      for (let j = targetLen; j >= 1; j--) {
+        dp[j] = dp[j - 1];
+      }
+      dp[0] = 0;
     } else {
-      regexSrc += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const lit = ch.toLowerCase();
+      prevWasPercent = false;
+      for (let j = targetLen; j >= 1; j--) {
+        dp[j] = (dp[j - 1] === 1 && target[j - 1] === lit) ? 1 : 0;
+      }
+      dp[0] = 0;
     }
   }
-  regexSrc += '$';
-  return new RegExp(regexSrc, 'i').test('uploaded by user');
+
+  return dp[targetLen] === 1;
 }
 
 function buildFastCanonicalDomainSqlExpr(colExpr = 'd.raw_clean_domain') {

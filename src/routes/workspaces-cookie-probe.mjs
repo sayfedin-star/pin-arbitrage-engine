@@ -6,6 +6,7 @@
  */
 
 import { CANONICAL_FINGERPRINT, pinterestFetch } from '../core/pinterest/client.mjs';
+import { cancelResponseBody, readBoundedResponseJson } from '../lib/bounded-response.mjs';
 import { redactSecrets } from '../http/security-and-response.mjs';
 import { parseStrictPositiveInt } from '../lib/validators.mjs';
 import { buildPoolCookieSource, resolvePoolCookieId } from '../modules/workspaces/auth-session-sql.mjs';
@@ -52,7 +53,7 @@ async function runCookieProbeHttp(formatted, { authHooks = null, sql = null, wor
       ...(authHooks ? { authHooks } : {})
     });
     if (REDIRECT_STATUSES.has(res.status)) {
-      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      await cancelResponseBody(res);
       const location = String(res.headers?.get?.('location') || '');
       if (/\/login\b|\/auth\b/i.test(location)) {
         if (authHooks?.onAuthExpired) {
@@ -65,7 +66,7 @@ async function runCookieProbeHttp(formatted, { authHooks = null, sql = null, wor
       return { valid: false, inconclusive: true, status: res.status, error: `HTTP_${res.status}_REDIRECT` };
     }
     if (res.status === 401 || res.status === 412) {
-      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      await cancelResponseBody(res);
       const errCode = res.status === 401 ? 'HTTP_401_SESSION_EXPIRED' : 'HTTP_412_LOGIN_REQUIRED';
       if (res.status === 412 && sql && workspaceId && targetRef) {
         await persistVaultCookieExpired(sql, workspaceId, targetRef, errCode);
@@ -73,10 +74,10 @@ async function runCookieProbeHttp(formatted, { authHooks = null, sql = null, wor
       return { valid: false, inconclusive: false, status: res.status, error: errCode };
     }
     if (!res.ok) {
-      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      await cancelResponseBody(res);
       return { valid: false, inconclusive: true, status: res.status, error: `HTTP_${res.status}` };
     }
-    const json = await res.json().catch(() => null);
+    const json = await readBoundedResponseJson(res, 1024 * 1024).catch(() => null);
     if (!json || typeof json !== 'object') {
       return { valid: false, inconclusive: true, status: res.status, error: 'INVALID_PROBE_JSON' };
     }
@@ -100,7 +101,7 @@ async function runCookieProbeHttp(formatted, { authHooks = null, sql = null, wor
     }
     return { valid: true, inconclusive: false, status: res.status };
   } catch (err) {
-    if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+    await cancelResponseBody(res);
     return { valid: false, inconclusive: true, status: 0, error: redactSecrets(err?.message || 'PROBE_NETWORK_ERROR') };
   }
 }

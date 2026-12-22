@@ -5,6 +5,7 @@
  * RSS/Pidgets Streams, and Board Feed Clients (strict ZERO_COOKIE, zero inline retries).
  */
 
+import { cancelResponseBody, readBoundedResponseJson } from '../../lib/bounded-response.mjs';
 import {
   getPinterestXhrHeaders,
   randomJitterMs,
@@ -73,7 +74,7 @@ export async function fetchUserResource(username, _activeCookie = '', options = 
     });
 
     if (!res.ok) {
-      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      await cancelResponseBody(res);
       if (res.status === 429 || res.status === 403 || res.status >= 500) {
         return { ok: false, status: res.status, httpStatus: res.status, rate_limited: res.status === 429 };
       }
@@ -91,7 +92,7 @@ export async function fetchUserResource(username, _activeCookie = '', options = 
       return { ok: false, status: res.status, httpStatus: res.status };
     }
 
-    const json = await res.json();
+    const json = await readBoundedResponseJson(res, 4 * 1024 * 1024);
     const rrHttpStatus = Number(json.resource_response?.http_status ?? json.resource_response?.error?.http_status ?? json.resource_response?.code ?? 0);
     if (json.resource_response?.status === 'failure' || json.resource_response?.error) {
       const unauthRes = await fetchUserProfileUnauth(cleanUser, { dispatcher, signal: options.signal, timeoutMs, ...breakerOpt });
@@ -268,7 +269,7 @@ export async function fetchUserActivityPinsResource(username, bookmarkOrOptions 
       });
 
       if (!res.ok) {
-        if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+        await cancelResponseBody(res);
         if (pagesFetched === 0) {
           return {
             ok: false,
@@ -291,7 +292,7 @@ export async function fetchUserActivityPinsResource(username, bookmarkOrOptions 
         };
       }
 
-      const json = await res.json();
+      const json = await readBoundedResponseJson(res, 4 * 1024 * 1024);
       if (json.resource_response?.status === 'failure' || json.resource_response?.error) {
         const errMsg = json.resource_response?.error?.message || json.resource_response?.message || 'Pinterest resource failure';
         if (pagesFetched === 0) {

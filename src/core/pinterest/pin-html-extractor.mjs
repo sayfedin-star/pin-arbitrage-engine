@@ -10,102 +10,75 @@ import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../domain/pin-title-engine.mjs';
 import { parseCleanMetric } from './pin-metrics.mjs';
 import { findPinInTree, formatPin } from './pin-formatter.mjs';
+import {
+  extractMetaTags,
+  extractRelayCompletedPayloads,
+  extractScriptBlocks,
+  getTagAttributeValue,
+  toAsciiLower
+} from './html-scan-helpers.mjs';
+
+export { extractRelayCompletedPayloads };
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-/**
- * Extracts all JSON payloads from __PWS_RELAY_REGISTER_COMPLETED_REQUEST__(requestId, payload)
- * calls using quote/escape-aware balanced brace parsing.
- */
-export function extractRelayCompletedPayloads(rawHtml) {
-  if (!rawHtml || typeof rawHtml !== 'string') return [];
-  const html = rawHtml.length > 4000000 ? rawHtml.slice(0, 4000000) : rawHtml;
-  const relayPrefix = '__PWS_RELAY_REGISTER_COMPLETED_REQUEST__';
-  const results = [];
-  let searchPos = 0;
-
-  while ((searchPos = html.indexOf(relayPrefix, searchPos)) !== -1) {
-    let cursor = searchPos + relayPrefix.length;
-    while (cursor < html.length && /\s/.test(html[cursor])) cursor++;
-    if (cursor >= html.length || html[cursor] !== '(') {
-      searchPos += relayPrefix.length;
-      continue;
-    }
-
-    let argDepth = 0;
-    let argQuote = null;
-    let argEscaped = false;
-    let firstComma = -1;
-    for (let i = cursor + 1; i < html.length; i++) {
-      const ch = html[i];
-      if (argQuote) {
-        if (argEscaped) argEscaped = false;
-        else if (ch === '\\') argEscaped = true;
-        else if (ch === argQuote) argQuote = null;
-      } else if (ch === '"' || ch === "'" || ch === '`') {
-        argQuote = ch;
-      } else if (ch === '(' || ch === '{' || ch === '[') {
-        argDepth++;
-      } else if (ch === '}' || ch === ']') {
-        if (argDepth > 0) argDepth--;
-      } else if (ch === ')') {
-        if (argDepth === 0) { searchPos = i + 1; break; }
-        argDepth--;
-      } else if (ch === ',' && argDepth === 0) {
-        firstComma = i;
-        break;
-      }
-    }
-
-    if (firstComma === -1) {
-      if (searchPos <= cursor) searchPos = cursor + 1;
-      continue;
-    }
-
-    let braceStart = firstComma + 1;
-    while (braceStart < html.length && /\s/.test(html[braceStart])) braceStart++;
-    if (braceStart >= html.length || html[braceStart] !== '{') {
-      searchPos = firstComma + 1;
-      continue;
-    }
-
-    let depth = 0;
-    let inString = false;
-    let isEscaped = false;
-    let foundEnd = -1;
-    for (let i = braceStart; i < html.length; i++) {
-      const ch = html[i];
-      if (inString) {
-        if (isEscaped) isEscaped = false;
-        else if (ch === '\\') isEscaped = true;
-        else if (ch === '"') inString = false;
-      } else if (ch === '"') {
-        inString = true;
-      } else if (ch === '{') {
-        depth++;
-      } else if (ch === '}') {
-        depth--;
-        if (depth === 0) { foundEnd = i + 1; break; }
-      }
-    }
-
-    if (foundEnd === -1) { searchPos = braceStart + 1; continue; }
-    searchPos = foundEnd;
-    try {
-      const parsed = JSON.parse(html.slice(braceStart, foundEnd));
-      if (parsed && typeof parsed === 'object') results.push(parsed);
-    } catch (_) {}
-  }
-
-  return results;
+function isAsciiWs(code) {
+  return code === 32 || code === 9 || code === 10 || code === 13;
 }
 
-function extractMetaContent(html, attrName, attrValue, { decode = true } = {}) {
-  const escapedVal = attrValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const tagMatch = html.match(new RegExp(`<meta\\b[^>]*\\b${attrName}=["']${escapedVal}["'][^>]*>`, 'i'));
-  if (!tagMatch) return undefined;
-  const contentMatch = tagMatch[0].match(/\bcontent=["']([^"']*)["']/i);
-  return contentMatch ? (decode ? decodeHtmlEntities(contentMatch[1]) : contentMatch[1]) : undefined;
+function isValidUnquotedJsonChar(code) {
+  return (
+    code === 32 || code === 9 || code === 10 || code === 13 ||
+    code === 123 || code === 125 || code === 91 || code === 93 ||
+    code === 58 || code === 44 || code === 34 ||
+    code === 45 || code === 43 || code === 46 ||
+    (code >= 48 && code <= 57) ||
+    code === 116 || code === 114 || code === 117 || code === 101 ||
+    code === 102 || code === 97 || code === 108 || code === 115 ||
+    code === 110 || code === 69
+  );
+}
+
+function extractBalancedJsonLiteral(body, jsonStart) {
+  const openCode = body.charCodeAt(jsonStart);
+  const closeCode = openCode === 123 ? 125 : 93;
+  const len = body.length;
+  let depth = 0;
+  let inString = false;
+  let isEscaped = false;
+  for (let i = jsonStart; i < len; i++) {
+    const code = body.charCodeAt(i);
+    if (inString) {
+      if (isEscaped) isEscaped = false;
+      else if (code === 92) isEscaped = true;
+      else if (code === 34) inString = false;
+    } else if (code === 34) {
+      inString = true;
+    } else if (code === 123 || code === 91) {
+      depth++;
+    } else if (code === 125 || code === 93) {
+      depth--;
+      if (depth === 0) {
+        if (code === closeCode) return { literal: body.slice(jsonStart, i + 1), nextPos: i + 1 };
+        return { literal: null, nextPos: i + 1 };
+      }
+    } else if (!isValidUnquotedJsonChar(code)) {
+      return { literal: null, nextPos: i };
+    }
+  }
+  return { literal: null, nextPos: len };
+}
+
+function findMetaContent(metaTags, attrName, attrValue, { decode = true } = {}) {
+  const targetVal = String(attrValue || '').toLowerCase();
+  for (const tag of metaTags) {
+    const val = getTagAttributeValue(tag, attrName);
+    if (val !== undefined && val.toLowerCase() === targetVal) {
+      const content = getTagAttributeValue(tag, 'content');
+      if (content !== undefined) return decode ? decodeHtmlEntities(content) : content;
+    }
+  }
+  return undefined;
 }
 
 function mergePinFieldsNonDestructive(target, incoming) {
@@ -235,15 +208,20 @@ function mergeRelayV3Pin(target, v3) {
 export function extractPinFromHtml(rawHtml, pinId) {
   if (!rawHtml || typeof rawHtml !== 'string') return null;
   const html = rawHtml.length > 4000000 ? rawHtml.slice(0, 4000000) : rawHtml;
+  const htmlLower = toAsciiLower(html);
+  const scriptBlocks = extractScriptBlocks(html, htmlLower);
+  const metaTags = extractMetaTags(html, htmlLower);
 
   let mergedPin = null;
 
-  const pwsMatch = html.match(/<script[^>]*id="__PWS_DATA__"[^>]*>([\s\S]*?)<\/script>/i);
-  if (pwsMatch) {
-    try {
-      const found = findPinInTree(JSON.parse(pwsMatch[1]), pinId);
-      if (found) mergedPin = { ...found };
-    } catch (_) {}
+  for (const block of scriptBlocks) {
+    if ((getTagAttributeValue(block.openTag, 'id') || '').toLowerCase() === '__pws_data__') {
+      try {
+        const found = findPinInTree(JSON.parse(block.body), pinId);
+        if (found) mergedPin = { ...found };
+      } catch (_) {}
+      break;
+    }
   }
 
   const targetId = String(pinId || '').trim();
@@ -266,10 +244,51 @@ export function extractPinFromHtml(rawHtml, pinId) {
     } catch (_) {}
   }
 
-  const prefetchMatch = html.match(/__PWS_RELAY_PREFETCHED_QUERIES__\s*=([\s\S]*?);<\/script>/i);
-  if (prefetchMatch) {
+  const prefetchMarker = '__PWS_RELAY_PREFETCHED_QUERIES__';
+  let prefetchMatched = false;
+  for (const block of scriptBlocks) {
+    const body = block.body;
+    const len = body.length;
+    let searchPos = 0;
+    let markerIdx;
+    while ((markerIdx = body.indexOf(prefetchMarker, searchPos)) !== -1) {
+      let eqIdx = markerIdx + prefetchMarker.length;
+      while (eqIdx < len && isAsciiWs(body.charCodeAt(eqIdx))) eqIdx++;
+      if (eqIdx >= len || body.charCodeAt(eqIdx) !== 61 || body.charCodeAt(eqIdx + 1) === 61) {
+        if (eqIdx < len && body.charCodeAt(eqIdx) === 61) {
+          while (eqIdx < len && body.charCodeAt(eqIdx) === 61) eqIdx++;
+        }
+        searchPos = eqIdx;
+        continue;
+      }
+      let jsonStart = eqIdx + 1;
+      while (jsonStart < len && isAsciiWs(body.charCodeAt(jsonStart))) jsonStart++;
+      if (jsonStart >= len) break;
+      const openCode = body.charCodeAt(jsonStart);
+      if (openCode !== 123 && openCode !== 91) {
+        searchPos = jsonStart;
+        continue;
+      }
+      const { literal, nextPos } = extractBalancedJsonLiteral(body, jsonStart);
+      searchPos = nextPos;
+      if (!literal) continue;
+      try {
+        const found = findPinInTree(JSON.parse(literal), pinId);
+        if (found) {
+          if (!mergedPin) mergedPin = { ...found };
+          else mergePinFieldsNonDestructive(mergedPin, found);
+          prefetchMatched = true;
+          break;
+        }
+      } catch (_) {}
+    }
+    if (prefetchMatched) break;
+  }
+
+  for (const block of scriptBlocks) {
+    if ((getTagAttributeValue(block.openTag, 'type') || '').toLowerCase() !== 'application/json') continue;
     try {
-      const found = findPinInTree(JSON.parse(prefetchMatch[1]), pinId);
+      const found = findPinInTree(JSON.parse(block.body), pinId);
       if (found) {
         if (!mergedPin) mergedPin = { ...found };
         else mergePinFieldsNonDestructive(mergedPin, found);
@@ -277,25 +296,16 @@ export function extractPinFromHtml(rawHtml, pinId) {
     } catch (_) {}
   }
 
-  for (const block of html.matchAll(/<script[^>]*type="application\/json"[^>]*>([\s\S]*?)<\/script>/gi)) {
-    try {
-      const found = findPinInTree(JSON.parse(block[1]), pinId);
-      if (found) {
-        if (!mergedPin) mergedPin = { ...found };
-        else mergePinFieldsNonDestructive(mergedPin, found);
-      }
-    } catch (_) {}
-  }
-
-  const pinSavesMeta = extractMetaContent(html, 'name', 'pinterest:saves');
-  const pinRepinsMeta = extractMetaContent(html, 'name', 'pinterest:repins');
+  const pinSavesMeta = findMetaContent(metaTags, 'name', 'pinterest:saves');
+  const pinRepinsMeta = findMetaContent(metaTags, 'name', 'pinterest:repins');
   let ogSaves = pinSavesMeta !== undefined ? parseCleanMetric(pinSavesMeta, null, { preserveCeiling: true }) : null;
   const ogRepins = pinRepinsMeta !== undefined ? parseCleanMetric(pinRepinsMeta, null, { preserveCeiling: true }) : null;
   let ldReactionCount = null;
 
-  for (const jsonLdMatch of html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+  for (const block of scriptBlocks) {
+    if ((getTagAttributeValue(block.openTag, 'type') || '').toLowerCase() !== 'application/ld+json') continue;
     try {
-      const ld = JSON.parse(jsonLdMatch[1]);
+      const ld = JSON.parse(block.body);
       for (const ldObj of (Array.isArray(ld) ? ld : [ld])) {
         if (!ldObj || typeof ldObj !== 'object') continue;
         if (!mergedPin) mergedPin = {};
@@ -341,10 +351,10 @@ export function extractPinFromHtml(rawHtml, pinId) {
     } catch (_) {}
   }
 
-  const ogTitleRaw = extractMetaContent(html, 'property', 'og:title', { decode: false });
+  const ogTitleRaw = findMetaContent(metaTags, 'property', 'og:title', { decode: false });
   if (!mergedPin || !mergedPin.title || !mergedPin.image_url) {
-    const ogDesc = extractMetaContent(html, 'property', 'og:description', { decode: false });
-    const ogImage = extractMetaContent(html, 'property', 'og:image');
+    const ogDesc = findMetaContent(metaTags, 'property', 'og:description', { decode: false });
+    const ogImage = findMetaContent(metaTags, 'property', 'og:image');
     if (ogTitleRaw || ogImage) {
       if (!mergedPin) mergedPin = {};
       if (ogTitleRaw && !mergedPin.title) mergedPin.title = ogTitleRaw;

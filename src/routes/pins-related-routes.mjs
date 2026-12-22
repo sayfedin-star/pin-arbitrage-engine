@@ -10,7 +10,9 @@
 
 import { isFatalPgSqlError } from '../db/retry.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
+import { parseStrictPositiveInt } from '../lib/validators.mjs';
 import {
+  assertFolderInWorkspace,
   getWorkspaceSettingsBundle,
   normalizeRelatedPinEngineMode,
   resolveEffectiveExecutionMode,
@@ -42,7 +44,38 @@ import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import { PIN_RELATED_PINS_200_SCHEMA } from './schemas/creators-related-schemas.mjs';
 
 const INVALID_RELATED_PIN_MSG = 'Pin ID must be a valid numeric Snowflake identifier (10-30 digits).';
+const MAX_RELATED_PAGE = 1_000;
+const MAX_RELATED_OFFSET = 50_000;
 const badReqRes = (message) => jsonResponse({ success: false, error: 'BAD_REQUEST', message }, 400, -1);
+
+function parseBoundedRelatedPagination(searchParams, { defaultLimit = 10, maxLimit = 500 } = {}) {
+  const limit = clampLimit(searchParams.get('limit'), defaultLimit, maxLimit);
+  const rawOffset = searchParams.get('offset');
+  const rawPage = searchParams.get('page');
+  const hasOffset = rawOffset !== null && String(rawOffset).trim() !== '';
+  const hasPage = rawPage !== null && String(rawPage).trim() !== '';
+
+  let page = 1;
+  if (hasPage) {
+    const n = Number(String(rawPage).trim());
+    if (!Number.isSafeInteger(n) || n < 1 || n > MAX_RELATED_PAGE) {
+      return { ok: false, message: `page must be an integer between 1 and ${MAX_RELATED_PAGE}.` };
+    }
+    page = n;
+  }
+
+  let offset = (page - 1) * limit;
+  if (hasOffset) {
+    const n = Number(String(rawOffset).trim());
+    if (!Number.isSafeInteger(n) || n < 0 || n > MAX_RELATED_OFFSET) {
+      return { ok: false, message: `offset must be an integer between 0 and ${MAX_RELATED_OFFSET}.` };
+    }
+    offset = n;
+  } else if (offset > MAX_RELATED_OFFSET) {
+    return { ok: false, message: `Pagination offset exceeds maximum allowed (${MAX_RELATED_OFFSET}).` };
+  }
+  return { ok: true, limit, offset, page };
+}
 
 async function readRouteBody(request) {
   if (isPlainObj(request.body)) return request.body;
@@ -74,10 +107,11 @@ export function registerPinRelatedRoutes(app) {
     if (rawEngineParam && !VALID_RELATED_PIN_ENGINE_MODES.includes(rawEngineParam)) {
       return badReqRes(`Invalid engine_mode. Allowed values: ${VALID_RELATED_PIN_ENGINE_MODES.join(', ')}`);
     }
+    const pg = parseBoundedRelatedPagination(searchParams, { defaultLimit: 10, maxLimit: 500 });
+    if (!pg.ok) return badReqRes(pg.message);
     try {
       await assertPinVisibleWithAnchor(sql, pinId, effectiveWid);
-      const limit = clampLimit(searchParams.get('limit'), 10, 500);
-      const offset = Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0);
+      const { limit, offset } = pg;
       const wantPreview = searchParams.get('preview') === 'true' || searchParams.get('live') === 'true';
       if (wantPreview) {
         const cb = await checkPinterestCircuitBreaker(env, 'www');
@@ -204,6 +238,14 @@ export function registerPinRelatedRoutes(app) {
 
       if (executionMode === 'direct') {
         await assertPinVisibleWithAnchor(sql, pinId, effectiveWid);
+        const rawFolderId = body?.folder_id ?? body?.folderId ?? null;
+        let validatedFolderId = null;
+        if (rawFolderId !== null && rawFolderId !== undefined && String(rawFolderId).trim() !== '') {
+          const parsedFolderId = parseStrictPositiveInt(rawFolderId);
+          if (!parsedFolderId) return badReqRes('Valid positive integer folder_id is required.');
+          await assertFolderInWorkspace(sql, parsedFolderId, effectiveWid);
+          validatedFolderId = parsedFolderId;
+        }
         const cb = await checkPinterestCircuitBreaker(env, 'www');
         if (cb?.active) {
           return sendRateLimitedResponse(reply, { ...cb, host: cb.host || 'www' }, {
@@ -227,7 +269,7 @@ export function registerPinRelatedRoutes(app) {
         await invalidatePinMutationCaches(pinId, effectiveWid);
         schedulePostCrawlFanout({
           sql, env, ctx, workspaceId: effectiveWid,
-          folderId: body?.folder_id ?? body?.folderId ?? null,
+          folderId: validatedFolderId,
           source: 'related_pins_crawl',
           scopes: ['pins', 'folders', 'domains']
         });

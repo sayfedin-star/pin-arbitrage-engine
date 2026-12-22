@@ -19,6 +19,7 @@ export { listCreatorTrackedPins };
 const VALID_ENROLLMENT_SOURCES = new Set(['manual_filter', 'auto_serp', 'auto_newborn']);
 const PIN_ID_RE = /^[0-9]{10,30}$/;
 const SQL_BATCH_CHUNK_SIZE = 500;
+const MAX_TRACKED_PIN_IDS = 500;
 
 const resolveWorkspaceId = (raw) => parseStrictPositiveInt(raw) ?? 1;
 const resolveOptionalPositiveInt = (raw) => parseStrictPositiveInt(raw);
@@ -212,6 +213,13 @@ export async function enrollCreatorTrackedPinsByIds(
   const source = normalizeEnrollmentSource(enrollmentSource, 'manual_filter');
   const folderId = resolveOptionalPositiveInt(sourceFolderId);
 
+  if (Array.isArray(pinIds) && pinIds.length > MAX_TRACKED_PIN_IDS) {
+    const err = new Error(`At most ${MAX_TRACKED_PIN_IDS} pin_ids may be enrolled per request.`);
+    err.status = 400;
+    err.statusCode = 400;
+    throw err;
+  }
+
   const uniquePinIds = [...new Set(
     (Array.isArray(pinIds) ? pinIds : [])
       .map((id) => normalizePinId(id))
@@ -318,6 +326,13 @@ export async function removeCreatorTrackedPins(
       return deleted;
     });
     return { removed_count: Array.isArray(rows) ? rows.length : 0 };
+  }
+
+  if (Array.isArray(pinIds) && pinIds.length > MAX_TRACKED_PIN_IDS) {
+    const err = new Error(`At most ${MAX_TRACKED_PIN_IDS} pin_ids may be removed per request.`);
+    err.status = 400;
+    err.statusCode = 400;
+    throw err;
   }
 
   const cleanPinIds = [...new Set(

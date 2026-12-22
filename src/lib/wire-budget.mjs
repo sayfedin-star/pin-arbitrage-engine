@@ -10,6 +10,8 @@
 
 export const WIRE_BUDGET_BYTES = 65 * 1024;
 const CAMPAIGN_ROOM_MAX_LIMIT = 50;
+const CAMPAIGN_ROOM_MAX_PAGE = 1_000;
+const CAMPAIGN_ROOM_MAX_OFFSET = 50_000;
 
 export function measureUtf8JsonBytes(payload) {
   if (payload === null || payload === undefined) return 0;
@@ -29,6 +31,26 @@ function hasSearchParam(searchParams, key) {
   return Object.prototype.hasOwnProperty.call(searchParams, key) && searchParams[key] !== undefined;
 }
 
+function firstSearchParam(searchParams, names) {
+  for (const name of names) {
+    const v = readSearchParam(searchParams, name);
+    if (v !== null && v !== undefined && String(v).trim() !== '') return v;
+  }
+  return null;
+}
+
+function parseBoundedPaginationInt(raw, { min, max, fallback }) {
+  if (raw === null || raw === undefined) return fallback;
+  const s = String(raw).trim();
+  if (!s) return fallback;
+  const num = Number(s);
+  if (!Number.isFinite(num)) return fallback;
+  const trunc = Math.trunc(num);
+  if (!Number.isSafeInteger(trunc)) return trunc > 0 ? max : fallback;
+  if (trunc < min) return fallback;
+  return Math.min(max, trunc);
+}
+
 /**
  * Parses Campaign Room pagination with `[10, 50]` default/max bounds while
  * permitting explicit small `1..9` test limits (e.g. `?limit=2`).
@@ -41,37 +63,13 @@ export function parseCampaignRoomPagination(searchParams, {
 } = {}) {
   const safeMax = Math.max(1, Math.min(CAMPAIGN_ROOM_MAX_LIMIT, Math.trunc(Number(maxLimit) || CAMPAIGN_ROOM_MAX_LIMIT)));
   const safeDefault = Math.max(1, Math.min(safeMax, Math.trunc(Number(defaultLimit) || 25)));
-
-  let rawLimit = null;
-  for (const name of limitParamNames) {
-    const v = readSearchParam(searchParams, name);
-    if (v !== null && v !== undefined && String(v).trim() !== '') {
-      rawLimit = v;
-      break;
-    }
-  }
-  const parsedLimit = rawLimit !== null ? Number.parseInt(String(rawLimit), 10) : NaN;
-  const limit = Number.isInteger(parsedLimit) && parsedLimit >= 1
-    ? Math.min(safeMax, parsedLimit)
-    : safeDefault;
-
-  let rawPage = null;
-  for (const name of pageParamNames) {
-    const v = readSearchParam(searchParams, name);
-    if (v !== null && v !== undefined && String(v).trim() !== '') {
-      rawPage = v;
-      break;
-    }
-  }
-  const parsedPage = rawPage !== null ? Number.parseInt(String(rawPage), 10) : NaN;
-  const page = Number.isInteger(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
-
+  const limit = parseBoundedPaginationInt(firstSearchParam(searchParams, limitParamNames), { min: 1, max: safeMax, fallback: safeDefault });
+  const page = parseBoundedPaginationInt(firstSearchParam(searchParams, pageParamNames), { min: 1, max: CAMPAIGN_ROOM_MAX_PAGE, fallback: 1 });
   const hasOffset = hasSearchParam(searchParams, 'offset');
-  const rawOffset = hasOffset ? Number.parseInt(String(readSearchParam(searchParams, 'offset') || '0'), 10) : NaN;
-  const offset = hasOffset && Number.isInteger(rawOffset) && rawOffset >= 0
-    ? rawOffset
-    : (page - 1) * limit;
-
+  const parsedOffset = hasOffset
+    ? parseBoundedPaginationInt(readSearchParam(searchParams, 'offset'), { min: 0, max: CAMPAIGN_ROOM_MAX_OFFSET, fallback: null })
+    : null;
+  const offset = parsedOffset !== null ? parsedOffset : Math.min(CAMPAIGN_ROOM_MAX_OFFSET, (page - 1) * limit);
   return { page, limit, offset, maxLimit: safeMax };
 }
 

@@ -14,6 +14,10 @@ import { decodeHtmlEntities, normalizeUtcTimestampIso } from '../../domain/norma
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { parseCleanMetric } from './pin-metrics.mjs';
 import { normalizeBoardVase } from './creators-pidgets.mjs';
+import { extractScriptBlocks } from './html-scan-helpers.mjs';
+import { cancelResponseBody, readBoundedResponseText } from '../../lib/bounded-response.mjs';
+
+const MAX_CREATOR_SSR_HTML_BYTES = 5 * 1024 * 1024;
 
 export function parseSsrIsoTimestamp(rawVal) {
   if (!rawVal) return null;
@@ -57,21 +61,19 @@ export async function fetchUserProfileUnauth(username, options = {}) {
     });
 
     if (!res.ok) {
-      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      await cancelResponseBody(res);
       if (res.status === 404 || res.status === 410) {
         return { ok: false, notFound: true, status: res.status, httpStatus: res.status, error: 'user_not_found' };
       }
       return { ok: false, status: res.status, httpStatus: res.status, rate_limited: res.status === 429 };
     }
-    const html = await res.text();
+    const html = await readBoundedResponseText(res, MAX_CREATOR_SSR_HTML_BYTES);
 
     let userData = null;
     const initialBoards = [];
 
-    const scriptRegex = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
-    let match;
-    while ((match = scriptRegex.exec(html)) !== null) {
-      const scriptContent = match[1];
+    for (const block of extractScriptBlocks(html)) {
+      const scriptContent = block.body;
       if (scriptContent.includes('initialReduxState')) {
         try {
           const parsed = JSON.parse(scriptContent);
@@ -225,16 +227,14 @@ export async function fetchBoardDetailUnauth(username, boardSlugOrName, options 
     });
 
     if (!res.ok) {
-      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      await cancelResponseBody(res);
       return { ok: false, status: res.status, rate_limited: res.status === 429, error: `HTTP ${res.status}` };
     }
-    const html = await res.text();
+    const html = await readBoundedResponseText(res, MAX_CREATOR_SSR_HTML_BYTES);
 
     let targetBoard = null;
-    const scriptRegex = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
-    let match;
-    while ((match = scriptRegex.exec(html)) !== null) {
-      const content = match[1];
+    for (const block of extractScriptBlocks(html)) {
+      const content = block.body;
       if (content.includes('initialReduxState') && (content.includes('boards') || content.includes('board_vase'))) {
         try {
           const parsed = JSON.parse(content);

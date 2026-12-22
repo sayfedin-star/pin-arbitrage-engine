@@ -9,6 +9,7 @@
  */
 
 import { getStandardPinterestHeaders, pinterestFetch } from './client.mjs';
+import { cancelResponseBody, readBoundedResponseJson } from '../../lib/bounded-response.mjs';
 import { enforceCookieZoneHeaders } from './client-transport.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
@@ -234,7 +235,7 @@ export async function fetchTrendsTermImages(term, country = 'US', options = {}) 
           signal
         });
         if (!res?.ok) return [];
-        const json = await res.json();
+        const json = await readBoundedResponseJson(res, 2 * 1024 * 1024);
         const rawList = Array.isArray(json?.[cleanTerm])
           ? json[cleanTerm]
           : (Array.isArray(Object.values(json || {})[0]) ? Object.values(json)[0] : []);
@@ -249,7 +250,7 @@ export async function fetchTrendsTermImages(term, country = 'US', options = {}) 
         );
         return [];
       } finally {
-        if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+        await cancelResponseBody(res);
       }
     },
     { forceRefresh, shouldCache: (val) => Array.isArray(val) && val.length > 0 }

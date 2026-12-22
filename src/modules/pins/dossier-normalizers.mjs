@@ -107,20 +107,28 @@ export function sanitizeSeoDescriptionText(raw, maxLen = 1200) {
   return `${head.replace(/[\s,;:\-–—]+$/u, '').trimEnd()}…`;
 }
 
-export function normalizeMetadata(raw) {
-  if (!raw) return {};
+const MAX_METADATA_DEPTH = 16;
+
+export function normalizeMetadata(raw, depth = 0, seen = new WeakSet()) {
+  if (!raw || depth >= MAX_METADATA_DEPTH) return {};
   if (typeof raw === 'string') {
-    try { return normalizeMetadata(JSON.parse(raw)); } catch (_) { return {}; }
+    try { return normalizeMetadata(JSON.parse(raw), depth + 1, seen); } catch (_) { return {}; }
   }
   if (Array.isArray(raw)) {
-    let merged = {};
-    let allDecoded = raw.length > 0;
-    for (const item of raw) {
-      const next = normalizeMetadata(item);
-      if (!isWireDecoded(next)) allDecoded = false;
-      merged = { ...merged, ...next };
+    if (seen.has(raw)) return {};
+    seen.add(raw);
+    try {
+      const merged = {};
+      let allDecoded = raw.length > 0;
+      for (const item of raw) {
+        const next = normalizeMetadata(item, depth + 1, seen);
+        if (!isWireDecoded(next)) allDecoded = false;
+        Object.assign(merged, next);
+      }
+      return allDecoded ? markWireDecoded(merged) : merged;
+    } finally {
+      seen.delete(raw);
     }
-    return allDecoded ? markWireDecoded(merged) : merged;
   }
   if (typeof raw === 'object') {
     const clean = {};

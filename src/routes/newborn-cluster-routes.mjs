@@ -45,6 +45,10 @@ import {
   handleNewbornRouteError,
   validateNewbornQueryOwnership
 } from './newborn-helpers.mjs';
+import {
+  validateClusterBuildInputs,
+  createClusterBuildRateLimiter
+} from './newborn-cluster-guards.mjs';
 
 const MAX_CLUSTER_HUNT_KEYWORDS = 500;
 const MAX_DIRECT_ENRICH_KEYWORDS = 10;
@@ -63,6 +67,7 @@ async function checkClusterCircuitBreakers(env) {
 }
 
 export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
+  const clusterBuildLimiter = createClusterBuildRateLimiter();
   // 1A. GET /api/newborn/launchpad
   app.get('/api/newborn/launchpad', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
@@ -184,14 +189,23 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
         }
         capsuleMode = normCap;
       }
+      const buildInputs = validateClusterBuildInputs(body);
+      if (!buildInputs.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: buildInputs.message }, 400, -1);
       const cb = await checkClusterCircuitBreakers(env);
       if (cb?.active) return sendDirectModeCircuitBreaker(cb, reply);
+      const rl = clusterBuildLimiter.consume(workspaceId);
+      if (!rl.ok) {
+        return jsonResponse({
+          success: false, error: 'RATE_LIMITED', retry_after: rl.retryAfter,
+          message: `Cluster build rate limit exceeded (max ${rl.maxPerWindow} builds per minute per workspace). Retry in ${rl.retryAfter}s.`
+        }, 429, -1, { 'Retry-After': String(rl.retryAfter) }, reply);
+      }
       const cluster = await buildNewbornKeywordCluster(sql, {
         workspaceId, folderId: folderRow ? folderRow.id : null, verifiedFolder: folderRow, seedKeyword, country: clusterCountry,
-        l1Interest: body?.l1_interest ?? body?.interest ?? 'all',
-        includeTerms: body?.include_terms ?? body?.includeTerms ?? [],
-        excludeTerms: body?.exclude_terms ?? body?.excludeTerms ?? [],
-        enrichLimit: body?.enrich_limit ?? body?.enrichLimit ?? 20,
+        l1Interest: buildInputs.l1Interest,
+        includeTerms: buildInputs.includeTerms,
+        excludeTerms: buildInputs.excludeTerms,
+        enrichLimit: buildInputs.enrichLimit,
         ...(capsuleMode ? { capsuleMode } : {}),
         routerOptions: buildRouterOpts(env),
         env

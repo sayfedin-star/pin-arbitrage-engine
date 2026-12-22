@@ -25,6 +25,7 @@ export {
   formatPin
 } from './pin-formatter.mjs';
 
+import { cancelResponseBody, readBoundedResponseJson, readBoundedResponseText } from '../../lib/bounded-response.mjs';
 import {
   getStandardPinterestHeaders,
   getPinterestXhrHeaders,
@@ -105,7 +106,7 @@ export async function fetchPinFromPinResource(pinId, dispatcherOrOptions = null,
     });
     httpStatus = res.status;
     if (res.ok) {
-      const outcome = parsePinResourceBodyOutcome(await res.json(), httpStatus, {
+      const outcome = parsePinResourceBodyOutcome(await readBoundedResponseJson(res, 4 * 1024 * 1024), httpStatus, {
         formatPin,
         attachPinExplicitFlagsAndStructure
       });
@@ -113,7 +114,7 @@ export async function fetchPinFromPinResource(pinId, dispatcherOrOptions = null,
       httpStatus = outcome.httpStatus;
       confirmedDeleted = outcome.confirmedDeleted;
     } else {
-      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      await cancelResponseBody(res);
       if (res.status === 429) {
         retryAfter = parseRetryAfterSeconds(res.headers?.get?.('retry-after'), 15);
       }
@@ -280,7 +281,7 @@ export async function fetchPinFromPinterest(pinId, cookieOrOptions = null, maybe
     });
 
     if (!res.ok) {
-      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      await cancelResponseBody(res);
       if (res.status === 404 || res.status === 410) {
         return buildPinFailureEnvelope({ status: res.status, confirmedDeleted: true, error: `HTTP ${res.status}` });
       }
@@ -294,7 +295,7 @@ export async function fetchPinFromPinterest(pinId, cookieOrOptions = null, maybe
       });
     }
 
-    const html = await res.text();
+    const html = await readBoundedResponseText(res, 5 * 1024 * 1024);
     const parsed = attachPinExplicitFlagsAndStructure(extractPinFromHtml(html, cleanId));
     if (parsed) {
       return { ok: true, status: 200, pin: parsed, data: parsed };

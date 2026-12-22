@@ -46,6 +46,11 @@ import {
   assembleClusterSourceEntries
 } from './cluster-builder-sources.mjs';
 
+const MAX_CLUSTER_ENRICH_LIMIT = 50;
+const MAX_CLUSTER_FILTER_TERMS = 50;
+const MAX_CLUSTER_FILTER_TERM_CHARS = 64;
+const MAX_PHASE1_METRICS_TERMS = 200;
+
 export {
   listNewbornKeywordClusters,
   getNewbornKeywordClusterById,
@@ -134,21 +139,45 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
   const l1Interest = String(rawInterest || 'all').trim().toLowerCase() || 'all';
   const parseTermFilter = (rawVal, label) => {
     if (rawVal === undefined || rawVal === null || rawVal === '') return [];
-    if (typeof rawVal === 'string') return rawVal.split(',').map(normalizeClusterTerm).filter(Boolean);
-    if (!Array.isArray(rawVal) || rawVal.some((v) => v !== null && v !== undefined && typeof v !== 'string' && typeof v !== 'number')) {
+    if (typeof rawVal === 'string') {
+      const out = [];
+      const seen = new Set();
+      for (const rawPart of rawVal.split(',')) {
+        const clean = normalizeClusterTerm(rawPart).slice(0, MAX_CLUSTER_FILTER_TERM_CHARS);
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push(clean);
+        if (out.length >= MAX_CLUSTER_FILTER_TERMS) break;
+      }
+      return out;
+    }
+    if (!Array.isArray(rawVal)) {
       throw Object.assign(new Error(`${label} must be a string or array of strings.`), { status: 400, statusCode: 400 });
     }
-    return rawVal.map(normalizeClusterTerm).filter(Boolean);
+    const out = [];
+    const seen = new Set();
+    for (const v of rawVal) {
+      if (v !== null && v !== undefined && typeof v !== 'string' && typeof v !== 'number') {
+        throw Object.assign(new Error(`${label} must be a string or array of strings.`), { status: 400, statusCode: 400 });
+      }
+      const clean = normalizeClusterTerm(v).slice(0, MAX_CLUSTER_FILTER_TERM_CHARS);
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      out.push(clean);
+      if (out.length >= MAX_CLUSTER_FILTER_TERMS) break;
+    }
+    return out;
   };
   const includeTerms = parseTermFilter(options.includeTerms !== undefined ? options.includeTerms : options.include_terms, 'include_terms');
-  const effectiveIncludeTerms = Array.from(new Set([seedKeyword, ...includeTerms]));
+  const effectiveIncludeTerms = Array.from(new Set([seedKeyword, ...includeTerms])).slice(0, MAX_CLUSTER_FILTER_TERMS);
   const excludeTerms = parseTermFilter(options.excludeTerms !== undefined ? options.excludeTerms : options.exclude_terms, 'exclude_terms');
 
   const rawEnrichLimit = options.enrichLimit ?? options.enrich_limit;
   if (rawEnrichLimit !== undefined && rawEnrichLimit !== null && rawEnrichLimit !== '' && typeof rawEnrichLimit !== 'number' && typeof rawEnrichLimit !== 'string') {
     throw Object.assign(new Error('enrich_limit must be a positive number.'), { status: 400, statusCode: 400 });
   }
-  const enrichLimit = Math.max(1, Number(rawEnrichLimit ?? 20) || 20);
+  const numEnrich = Number(rawEnrichLimit ?? 20);
+  const enrichLimit = Math.min(MAX_CLUSTER_ENRICH_LIMIT, Math.max(1, (Number.isNaN(numEnrich) || numEnrich === 0) ? 20 : Math.trunc(numEnrich)));
   const trendsLimitPerTab = Math.max(5, Math.min(50, Number(options.trendsLimitPerTab ?? 25) || 25));
 
   const fetchImpl = options.routerOptions?.fetchImpl ||
@@ -247,7 +276,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
     }
   }
 
-  const toEnrichPeaks = mergedKeywords.filter((k) => !isPeakMetricsChecked(k));
+  const toEnrichPeaks = mergedKeywords.filter((k) => !isPeakMetricsChecked(k)).slice(0, MAX_PHASE1_METRICS_TERMS);
   const peaksStats = await enrichPredictedPeaksBatch(router, toEnrichPeaks, country, {
     endDate: latestDate, sql, workspaceId: wid
   });

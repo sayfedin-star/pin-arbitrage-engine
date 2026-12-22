@@ -351,7 +351,7 @@ describe('125.4 [P1-16] Campaign CSV Export (>50 up to 10,000) & Pinned Domains 
       assert.equal(expRes.statusCode, 200);
       const expData = expRes.json();
       assert.equal(expData.domains.length, 120, 'Export request must return all 120 rows without 50-row clamp');
-      assert.ok(capturedLimits.includes(10000), 'Export query must pass limit=10000 to DB');
+      assert.ok(capturedLimits.includes(2000), 'Export query must cap limit to 2000 when passing to DB');
     } finally {
       await app.close();
     }

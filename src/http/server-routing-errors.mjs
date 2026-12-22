@@ -104,7 +104,8 @@ function getGitCommitSha(forceRefresh = false, envObj = null) {
       return cachedGitCommitSha;
     }
   } catch (_) {}
-  return 'unknown';
+  cachedGitCommitSha = 'unknown';
+  return cachedGitCommitSha;
 }
 
 function formatAllowHeader(methodSet) {

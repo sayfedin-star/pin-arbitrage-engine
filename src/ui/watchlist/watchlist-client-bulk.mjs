@@ -88,9 +88,11 @@ export function getWatchlistClientBulkJs() {
         }
         const synced = Number(data.synced_count || 0);
         const dispatched = Number(data.dispatched_count || 0);
+        const deferred = Number(data?.deferred_count || 0);
         const parts = [];
         if (synced > 0) parts.push(synced + ' pulsed');
         if (dispatched > 0) parts.push(dispatched + ' full sweeps dispatched');
+        if (deferred > 0) parts.push(deferred + ' deferred (cap 10)');
         this.showToast(parts.length ? ('Bulk sync: ' + parts.join(', ')) : 'Bulk sync completed', 'success');
         await this.loadWatchlist();
       } catch (err) {

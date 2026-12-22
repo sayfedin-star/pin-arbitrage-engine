@@ -79,6 +79,9 @@ async function markNewbornRunFailed(sql, runRowId, safeErrMsg, { activeOnly = fa
 }
 
 const VALID_NEWBORN_RUN_TYPES = new Set(['discovery', 'watchlist_poll', 'snowball', 'auto_cycle', 'scheduled_rehunt']);
+const MAX_ENQUEUE_SEED_QUERIES = 500;
+const MAX_ENQUEUE_SEED_PIN_IDS = 200;
+const MAX_ENQUEUE_SEED_BOARDS = 50;
 
 /**
  * Validates input, deduplicates in-flight hunts on `(run_type, normalized_seeds, folder_id)`,
@@ -102,19 +105,31 @@ export async function enqueueNewbornRun(sql, options = {}) {
   } = options;
 
   const runType = VALID_NEWBORN_RUN_TYPES.has(String(rawRunType || '').trim()) ? String(rawRunType).trim() : 'discovery';
-  const cleanSeeds = Array.from(new Set(
-    (Array.isArray(seedQueries) ? seedQueries : [seedQueries])
-      .map((q) => String(q || '').trim().toLowerCase())
-      .filter(Boolean)
-  ));
-  const cleanPinIds = Array.from(new Set(
-    (Array.isArray(seedPinIds) ? seedPinIds : [seedPinIds])
-      .map((id) => String(id || '').trim())
-      .filter(isValidPinId)
-  ));
-  const cleanBoards = Array.isArray(seedBoards)
-    ? seedBoards.filter((b) => b && (b.board_id || b.clean_path || b.url))
-    : [];
+  const cleanSeedsSet = new Set();
+  for (const q of (Array.isArray(seedQueries) ? seedQueries : [seedQueries])) {
+    const clean = String(q || '').trim().toLowerCase();
+    if (!clean || cleanSeedsSet.has(clean)) continue;
+    cleanSeedsSet.add(clean);
+    if (cleanSeedsSet.size >= MAX_ENQUEUE_SEED_QUERIES) break;
+  }
+  const cleanSeeds = Array.from(cleanSeedsSet);
+  const cleanPinIdsSet = new Set();
+  for (const id of (Array.isArray(seedPinIds) ? seedPinIds : [seedPinIds])) {
+    const clean = String(id || '').trim();
+    if (!isValidPinId(clean) || cleanPinIdsSet.has(clean)) continue;
+    cleanPinIdsSet.add(clean);
+    if (cleanPinIdsSet.size >= MAX_ENQUEUE_SEED_PIN_IDS) break;
+  }
+  const cleanPinIds = Array.from(cleanPinIdsSet);
+  const cleanBoards = [];
+  if (Array.isArray(seedBoards)) {
+    for (const b of seedBoards) {
+      if (b && (b.board_id || b.clean_path || b.url)) {
+        cleanBoards.push(b);
+        if (cleanBoards.length >= MAX_ENQUEUE_SEED_BOARDS) break;
+      }
+    }
+  }
   const numericFolderId = folderId !== null && folderId !== undefined && Number(folderId) > 0 ? Number(folderId) : null;
   const numericClusterId = clusterId !== null && clusterId !== undefined && Number(clusterId) > 0 ? Number(clusterId) : null;
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;

@@ -78,6 +78,8 @@ function ensureVendorAssetsLoaded() {
   }
 }
 
+ensureVendorAssetsLoaded();
+
 export function getVendorAsset(fileName) {
   ensureVendorAssetsLoaded();
   const clean = String(fileName || '').trim().toLowerCase();

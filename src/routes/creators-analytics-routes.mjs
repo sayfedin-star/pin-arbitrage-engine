@@ -44,12 +44,14 @@ import {
 import {
   hasNonPrimitivePinList,
   isBypassCacheQuery,
-  parsePaginationParams,
   resolveEffectiveWorkspaceId
 } from './route-helpers.mjs';
+import { boundPageParam, boundOffsetParam } from './route-bounds-helpers.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import { CREATOR_DETAIL_200_SCHEMA } from './schemas/creator-detail-schema.mjs';
 import { CREATOR_ALL_PINS_200_SCHEMA, CREATOR_TOP_URLS_200_SCHEMA } from './schemas/creators-related-schemas.mjs';
+
+const MAX_TRACKED_PIN_IDS = 500;
 
 async function runCachedCreatorRead(searchParams, {
   cachePrefix,
@@ -187,7 +189,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       has_full_sweep: hasFullSweep,
       id: v.target,
       limit: clampLimit(searchParams.get('limit'), 10, 100),
-      page: Number(searchParams.get('page') || 1),
+      page: boundPageParam(searchParams.get('page')),
       search: searchParams.get('search') || '',
       sort: searchParams.get('sort') || 'saves_desc',
       filter_type: searchParams.get('filter_type') || 'all',
@@ -222,7 +224,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       scope: searchParams.get('scope') || '',
       include_curators: searchParams.get('include_curators') === 'true',
       limit: clampLimit(searchParams.get('limit'), 10, 100),
-      offset: Math.max(0, parseInt(searchParams.get('offset'), 10) || 0)
+      offset: boundOffsetParam(searchParams.get('offset'))
     };
     return runCachedCreatorRead(searchParams, {
       cachePrefix: 'creators:top-urls:pins',
@@ -241,7 +243,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     if (!folderCheck.ok) return jsonResponse(folderCheck.payload, folderCheck.status);
     const resTarget = resolveCreatorTarget(null, searchParams);
     if (!resTarget.ok) return jsonResponse(resTarget.payload, resTarget.status);
-    const { limit, offset } = parsePaginationParams(searchParams, { defaultLimit: 10, maxLimit: 100 });
+    const { limit, offset } = resolveAllPinsPageAndOffset(searchParams, 10, 100);
     let canonicalCompId = resTarget.competitorId || null;
     let canonicalUser = resTarget.username;
     if (resTarget.target !== '') {
@@ -281,6 +283,10 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     try {
       if (body.mode !== undefined && body.mode !== null && typeof body.mode !== 'string') {
         return jsonResponse({ error: 'mode must be "ids", "filter", or "quick_peek_pin".' }, 400);
+      }
+      const rawBulkPinIds = body.pin_ids ?? body.pinIds;
+      if (Array.isArray(rawBulkPinIds) && rawBulkPinIds.length > MAX_TRACKED_PIN_IDS) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `At most ${MAX_TRACKED_PIN_IDS} pin_ids may be supplied per request.` }, 400);
       }
       if (hasNonPrimitivePinList(body.pin_id) || hasNonPrimitivePinList(body.pin_ids) || hasNonPrimitivePinList(body.pinIds)) {
         return jsonResponse({ error: 'Valid pin_ids are required' }, 400);
@@ -337,15 +343,22 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     const resTarget = resolveCreatorTarget(body, searchParams);
     if (!resTarget.ok) return jsonResponse(resTarget.payload, resTarget.status);
     const allForCompetitor = searchParams.get('all_for_competitor') === 'true' || searchParams.get('all') === 'true' || Boolean(body.all_for_competitor || body.all);
+    const rawDeletePinIds = body.pin_ids ?? body.pinIds;
+    if (!allForCompetitor && Array.isArray(rawDeletePinIds) && rawDeletePinIds.length > MAX_TRACKED_PIN_IDS) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `At most ${MAX_TRACKED_PIN_IDS} pin_ids may be supplied per request.` }, 400);
+    }
     if (hasNonPrimitivePinList(body.pin_id) || hasNonPrimitivePinList(body.pin_ids) || hasNonPrimitivePinList(body.pinIds)) {
       return jsonResponse({ error: 'Valid pin_ids are required' }, 400);
     }
     const rawPinParam = searchParams.get('pin_id') || searchParams.get('pin_ids') || '';
-    const pinIds = Array.isArray(body.pin_ids || body.pinIds)
-      ? (body.pin_ids || body.pinIds)
+    const pinIds = Array.isArray(rawDeletePinIds)
+      ? rawDeletePinIds
       : (body.pin_id ? [body.pin_id] : rawPinParam.split(',').map((s) => s.trim()).filter(Boolean));
     if (!allForCompetitor && pinIds.length === 0) {
       return jsonResponse({ error: 'pin_ids or all_for_competitor=true is required' }, 400);
+    }
+    if (!allForCompetitor && pinIds.length > MAX_TRACKED_PIN_IDS) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `At most ${MAX_TRACKED_PIN_IDS} pin_ids may be supplied per request.` }, 400);
     }
     let canonicalCompId = resTarget.competitorId || null;
     let canonicalUser = resTarget.username;

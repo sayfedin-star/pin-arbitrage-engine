@@ -18,6 +18,7 @@ import {
 } from '../../domain/taxonomy-diet.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
+import { cancelResponseBody, readBoundedResponseJson } from '../../lib/bounded-response.mjs';
 import { registerWorkspaceCache } from '../../lib/cache-registry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
@@ -248,7 +249,9 @@ async function fetchLiveInterestOutcome(slug, cleanTerm, { timeoutMs, externalSi
     }
 
     let json;
-    try { json = await res.json(); } catch (_) { return makeTransientOutcome(res.status, 'parse_error'); }
+    try { json = await readBoundedResponseJson(res, 2 * 1024 * 1024); } catch (readErr) {
+      return makeTransientOutcome(res.status, readErr?.code === 'RESPONSE_TOO_LARGE' ? 'response_too_large' : 'parse_error');
+    }
     if (!json || typeof json !== 'object' || Array.isArray(json) || !Object.prototype.hasOwnProperty.call(json, 'resource_response')) return makeTransientOutcome(res.status, 'invalid_payload');
     const rr = json.resource_response;
     if (!rr || typeof rr !== 'object' || Array.isArray(rr)) return makeTransientOutcome(res.status, 'invalid_payload');
@@ -274,7 +277,7 @@ async function fetchLiveInterestOutcome(slug, cleanTerm, { timeoutMs, externalSi
     }
     return makeTransientOutcome(err?.status || null, err?.name || 'network_error');
   } finally {
-    if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+    await cancelResponseBody(res);
   }
 }
 

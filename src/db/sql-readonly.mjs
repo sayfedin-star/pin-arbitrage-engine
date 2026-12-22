@@ -20,6 +20,9 @@
  *    (preventing `--` or `'` inside identifiers from mis-lexing while keeping identifiers visible)
  *    and emits `literalPlaceholder` when `stripDoubleQuoted: true && stripQuotedLiterals: true`.
  */
+const DOLLAR_TAG_STICKY_RE = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y;
+const SELECT_INTO_TARGET_RE = /(?:^|[^A-Za-z0-9_$.])(AS\s+)?INTO\s+(?:TEMPORARY\s+|TEMP\s+|UNLOGGED\s+)?(?:[A-Za-z_][A-Za-z0-9_$]*|"[^"]+")/gi;
+
 export function stripSqlCommentsAndLiterals(
   sqlText,
   {
@@ -147,10 +150,10 @@ export function stripSqlCommentsAndLiterals(
       continue;
     }
 
-    // 6. Dollar-quoted string literal: $tag$...$tag$ or $$...$$ (fail-closed endIdx lookahead)
+    // 6. Dollar-quoted string literal: $tag$...$tag$ or $$...$$ (sticky regex — O(1) per $, fail-closed endIdx lookahead)
     if (ch === '$') {
-      const rest = sqlText.slice(i);
-      const tagMatch = rest.match(/^\$([A-Za-z_][A-Za-z0-9_]*)?\$/);
+      DOLLAR_TAG_STICKY_RE.lastIndex = i;
+      const tagMatch = DOLLAR_TAG_STICKY_RE.exec(sqlText);
       if (tagMatch) {
         const tag = tagMatch[0];
         const endIdx = sqlText.indexOf(tag, i + tag.length);
@@ -304,9 +307,15 @@ export function isReadOnlyQuery(queryInput, interpolatedValues = []) {
     return false;
   }
 
-  // Reject PostgreSQL SELECT ... INTO [TEMP/UNLOGGED] table_name creation (including inside CTEs)
-  if (/\bSELECT\b[\s\S]*?(?<!\bAS\s)\bINTO\b\s+(?:TEMPORARY\s+|TEMP\s+|UNLOGGED\s+)?(?:[A-Za-z_][A-Za-z0-9_$]*|"[^"]+")/i.test(cleaned)) {
-    return false;
+  // Reject PostgreSQL SELECT ... INTO [TEMP/UNLOGGED] table_name creation (including inside CTEs) without [\s\S]*? backtracking
+  const selectIdx = cleaned.search(/\bSELECT\b/i);
+  if (selectIdx !== -1) {
+    const afterSelect = cleaned.slice(selectIdx + 6);
+    SELECT_INTO_TARGET_RE.lastIndex = 0;
+    let intoMatch;
+    while ((intoMatch = SELECT_INTO_TARGET_RE.exec(afterSelect)) !== null) {
+      if (!intoMatch[1]) return false;
+    }
   }
 
   // Reject mutating DDL/DML verbs anywhere outside string literals

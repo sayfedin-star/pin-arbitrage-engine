@@ -32,6 +32,10 @@ import {
   buildCandidateOrderBySql
 } from './queries-candidates-helpers.mjs';
 
+const MAX_STAGE_PIN_IDS = 500;
+const MAX_CANDIDATES_OFFSET = 50_000;
+const compareAscii = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
+
 /**
  * Queries staged `workspace_newborn_pins JOIN universal_master_pins` with strict optional `run_id`
  * isolation (`newborn_run_candidates`), wildcard-escaped search, full filter symmetry (`min_saves`,
@@ -69,8 +73,12 @@ export async function listNewbornCandidates(sql, filters = {}) {
   const searchPattern = rawSearch ? `%${escapeSqlWildcards(rawSearch)}%` : null;
 
   const sort = String(filters.sort || 'repins').trim().toLowerCase();
-  const limit = Math.min(500, Math.max(1, Number(filters.limit) || 10));
-  const offset = Math.max(0, Number(filters.offset) || 0);
+  const rawLim = Number(filters.limit);
+  const limit = Number.isFinite(rawLim) && rawLim >= 1 ? Math.min(500, Math.trunc(rawLim)) : 10;
+  const rawOff = Number(filters.offset);
+  const offset = Number.isFinite(rawOff) && rawOff >= 0
+    ? (Number.isSafeInteger(Math.trunc(rawOff)) ? Math.min(MAX_CANDIDATES_OFFSET, Math.trunc(rawOff)) : MAX_CANDIDATES_OFFSET)
+    : 0;
 
   if (!filters.skip_ownership_check) {
     if (folderId !== null && runId !== null) {
@@ -342,12 +350,20 @@ export async function updateNewbornCandidateStage(sql, pinIds, nextStage, { work
     throw err;
   }
   const wid = parseStrictPositiveInt(workspaceId) || 1;
+  const rawPinList = Array.isArray(pinIds) ? pinIds : [pinIds];
+  if (rawPinList.length > MAX_STAGE_PIN_IDS) {
+    const err = new Error(`Maximum ${MAX_STAGE_PIN_IDS} pin_ids allowed per stage update (received ${rawPinList.length}).`);
+    err.status = 400;
+    err.statusCode = 400;
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
   const cleanIds = Array.from(new Set(
-    (Array.isArray(pinIds) ? pinIds : [pinIds])
+    rawPinList
       .filter((id) => typeof id === 'string' || typeof id === 'number')
       .map((id) => String(id).trim())
       .filter(isValidPinId)
-  )).sort((a, b) => a.localeCompare(b));
+  )).sort(compareAscii);
   if (cleanIds.length === 0) return { updated: 0, pin_ids: [] };
 
   const dismissedIso = new Date().toISOString();

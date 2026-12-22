@@ -11,6 +11,7 @@ import { resolveLatestAvailableTrendsDate } from '../../core/pinterest/trends-me
 import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { Semaphore } from '../../utils.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
+import { cancelResponseBody, readBoundedResponseJson } from '../../lib/bounded-response.mjs';
 import { trendsCache, registerWorkspaceCache } from '../../lib/cache-registry.mjs';
 import { redactKeyword, redactText } from '../../lib/ci-redaction.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
@@ -51,9 +52,9 @@ function resolveSafeTrendCountry(country, fallback = 'US') {
 async function readSettledJson(settled) {
   if (settled?.status !== 'fulfilled' || !settled.value) return null;
   if (settled.value.ok) {
-    try { return await settled.value.json(); } catch (_) { return null; }
+    try { return await readBoundedResponseJson(settled.value, 2 * 1024 * 1024); } catch (_) { return null; }
   }
-  if (settled.value.body) await settled.value.body.cancel().catch(() => {});
+  await cancelResponseBody(settled.value);
   return null;
 }
 
@@ -115,7 +116,7 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
         const url = `https://trends.pinterest.com/prefix_match/?query=${encodeURIComponent(cleanSeed)}&country=${encodedCountry}`;
         res = await pinterestFetch(url, { zone: 'ZERO_COOKIE', headers, timeoutMs: 6000 });
         if (res.ok) {
-          const data = await res.json();
+          const data = await readBoundedResponseJson(res, 2 * 1024 * 1024);
           if (Array.isArray(data)) {
             for (const item of data) {
               const t = String(item.term || '').trim().toLowerCase();
@@ -129,7 +130,7 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
         }
       } catch (_) {
       } finally {
-        if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+        await cancelResponseBody(res);
       }
     }
 
@@ -142,7 +143,7 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
           const url = `https://trends.pinterest.com/prefix_match/?query=${encodeURIComponent(mTerm)}&country=${encodedCountry}`;
           mRes = await pinterestFetch(url, { zone: 'ZERO_COOKIE', headers, timeoutMs: 3000 });
           if (mRes.ok) {
-            const data = await mRes.json();
+            const data = await readBoundedResponseJson(mRes, 2 * 1024 * 1024);
             if (Array.isArray(data) && data.length > 0) {
               const exact = data.find((x) => String(x?.term || '').trim().toLowerCase() === mTerm) || null;
               const parsed = exact ? parseItemVelocity(exact) : null;
@@ -154,7 +155,7 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
           }
         } catch (_) {
         } finally {
-          if (mRes?.body && !mRes.bodyUsed) await mRes.body.cancel().catch(() => {});
+          await cancelResponseBody(mRes);
         }
       })));
     }

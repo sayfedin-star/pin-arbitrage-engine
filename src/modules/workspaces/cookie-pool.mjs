@@ -36,14 +36,15 @@ import {
 } from './cookie-pool-sql.mjs';
 
 export { orderPoolForShard };
+export const MAX_WORKSPACE_COOKIES = 25;
+const MAX_COOKIE_BYTES = 16_384;
 
 const CRYPTO_DECRYPT_ERROR_CODES = new Set([
-  'SECRET_DECRYPT_FAILED',
-  'UNENCRYPTED_SECRET_REJECTED',
-  'COOKIE_ENCRYPTION_KEY_MISSING',
-  'INVALID_ENCRYPTION_KEY',
-  'INVALID_SECRET_CHARS'
+  'SECRET_DECRYPT_FAILED', 'UNENCRYPTED_SECRET_REJECTED',
+  'COOKIE_ENCRYPTION_KEY_MISSING', 'INVALID_ENCRYPTION_KEY', 'INVALID_SECRET_CHARS'
 ]);
+
+const createCookieValidationError = (message, code) => Object.assign(new Error(message), { status: 400, statusCode: 400, code });
 
 function createDuplicateCookieError() {
   return Object.assign(
@@ -99,11 +100,7 @@ function decryptPoolCookieRow(row, workspaceId = DEFAULT_WORKSPACE_ID, { env = n
 /**
  * Resolves the active primary cookie from pre-loaded `workspace_cookie_pool` rows.
  */
-export function resolvePrimaryCookieFromPoolRows(
-  rows,
-  workspaceId = DEFAULT_WORKSPACE_ID,
-  { env = null, shardIndex = 0, nowMs = Date.now(), silent = false } = {}
-) {
+export function resolvePrimaryCookieFromPoolRows(rows, workspaceId = DEFAULT_WORKSPACE_ID, { env = null, shardIndex = 0, nowMs = Date.now(), silent = false } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const enabledRows = (Array.isArray(rows) ? rows : []).filter((r) => r && r.is_enabled !== false);
   const ordered = orderPoolForShard(enabledRows, shardIndex);
@@ -137,11 +134,7 @@ export function resolvePrimaryCookieFromPoolRows(
 /**
  * Loads and decrypts all enabled pool cookies for `workspaceId` once at shard startup (`ORDER BY id ASC`).
  */
-export async function loadWorkspaceCookiePool(
-  sql,
-  workspaceId = DEFAULT_WORKSPACE_ID,
-  { env = null, enabledOnly = true } = {}
-) {
+export async function loadWorkspaceCookiePool(sql, workspaceId = DEFAULT_WORKSPACE_ID, { env = null, enabledOnly = true } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   if (typeof sql !== 'function') {
     return {
@@ -284,12 +277,15 @@ export async function listWorkspaceCookies(
 export async function addWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_ID, rawCookie = '', options = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   if (typeof rawCookie !== 'string') {
-    throw Object.assign(new Error('A valid Pinterest session cookie string (> 10 characters) is required.'), { status: 400, statusCode: 400 });
+    throw createCookieValidationError('A valid Pinterest session cookie string (> 10 characters) is required.', 'BAD_REQUEST');
+  }
+  if (Buffer.byteLength(rawCookie, 'utf8') > MAX_COOKIE_BYTES) {
+    throw createCookieValidationError(`Pinterest session cookie exceeds maximum size of ${MAX_COOKIE_BYTES} bytes.`, 'COOKIE_TOO_LARGE');
   }
   assertNoHeaderInjection(rawCookie);
   const cleanRaw = rawCookie.trim();
   if (cleanRaw.length <= 10) {
-    throw Object.assign(new Error('A valid Pinterest session cookie string (> 10 characters) is required.'), { status: 400, statusCode: 400 });
+    throw createCookieValidationError('A valid Pinterest session cookie string (> 10 characters) is required.', 'BAD_REQUEST');
   }
   if (typeof sql !== 'function') throw new Error('Database client (sql) is required to save workspace cookie.');
 
@@ -303,6 +299,9 @@ export async function addWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_ID
   try {
     insertedRow = await runInTx(sql, async (tx) => {
       const existing = await selectWorkspaceCookiesForUpdateSql(tx, wid);
+      if (existing.length >= MAX_WORKSPACE_COOKIES) {
+        throw createCookieValidationError(`Workspace cookie pool cannot exceed ${MAX_WORKSPACE_COOKIES} cookies.`, 'COOKIE_POOL_LIMIT_EXCEEDED');
+      }
       const claimed = new Set();
       for (const row of existing) {
         const existingFp = row?.cookie_fingerprint ? String(row.cookie_fingerprint).trim() : '';
