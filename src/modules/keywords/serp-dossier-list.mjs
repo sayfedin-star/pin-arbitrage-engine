@@ -18,10 +18,11 @@ import { resolveTombstonedStatus } from './displaced-helpers.mjs';
 import { getLeanInterestTaxonomyCacheEntries, isPgProgrammingError } from './trends-cache.mjs';
 import { sanitizePopularPinsList } from './trends-popular-pins.mjs';
 import {
+  buildKeywordsFilteredScopeCteSql,
   buildKeywordsOrderSql,
   buildKeywordsScopeSqlParts,
   buildKeywordsSetBasedPinCountsCtesSql,
-  queryKeywordsScopePinKpis
+  getCachedKeywordsScopePinKpis
 } from './serp-dossier-kpi-sql.mjs';
 
 export function sanitizeKeywordSummaryRow(kw) {
@@ -55,7 +56,7 @@ export function sanitizeKeywordSummaryRow(kw) {
 
 export async function listKeywords(sql, {
   search = '', limit = 1000, offset = 0, folderId = null, workspaceId = null,
-  status = 'ALL', sort = 'created_desc', fields = '', includeMeta = false
+  status = 'ALL', sort = 'created_desc', fields = '', includeMeta = false, bypassCache = false
 } = {}) {
   const lim = Math.max(1, Math.min(Number.isNaN(Number(limit)) ? 1000 : Number(limit), 1000));
   const off = Math.max(0, Number.isNaN(Number(offset)) ? 0 : Number(offset));
@@ -84,8 +85,7 @@ export async function listKeywords(sql, {
   const scopeParts = buildKeywordsScopeSqlParts(sql, scopeArgs);
   const {
     countActiveSql, countDispSql, kspWsFilterSql, kipWsMatchSql,
-    folderMapWsSql, cfgWsSql, wkFilterJoinSql, effActiveExprSql,
-    statusCondSql, kwSearchWhereSql
+    folderMapWsSql, statusCondSql
   } = scopeParts;
 
   const selectColsSql = hasWs
@@ -150,25 +150,10 @@ export async function listKeywords(sql, {
         FROM (SELECT sf.* FROM filtered_sf sf ORDER BY ${orderInnerSql} LIMIT ${lim} OFFSET ${off}) sf
         ${kcLateralSql}`;
   const rows = await sql`
-    WITH filtered_sf AS (
+    WITH ${buildKeywordsFilteredScopeCteSql(sql, scopeArgs, scopeParts, { includeKeywordCols: true })},
+    filtered_sf AS (
       SELECT fk.*, COUNT(*) OVER()::int AS _total_count
-      FROM (
-        SELECT tk.id, tk.keyword, tk.category, tk.interest_id, tk.search_volume, tk.seo_breadcrumbs, tk.taxonomy_checked_at,
-               tk.metadata AS tk_metadata, tk.created_at, tk.updated_at AS tk_updated_at, tk.canonical_keyword,
-               cfg_f.top_n AS cfg_top_n,
-               ${effActiveExprSql} AS eff_is_active,
-               ${hasWs ? sql`wk_f.last_crawled_at` : sql`(SELECT MAX(wk_l.last_crawled_at) FROM workspace_keywords wk_l WHERE wk_l.keyword_id = tk.id)`} AS eff_last_crawled_at,
-               SUM(CASE WHEN ${effActiveExprSql} = TRUE THEN 1 ELSE 0 END) OVER()::int AS _active_count,
-               SUM(CASE WHEN ${effActiveExprSql} = FALSE THEN 1 ELSE 0 END) OVER()::int AS _paused_count
-        FROM tracked_keywords tk
-        ${wkFilterJoinSql}
-        LEFT JOIN LATERAL (
-          SELECT MAX(COALESCE(kfi_q.serp_top_n, kf_q.serp_top_n)) AS top_n, BOOL_OR(kfi_q.is_active) AS is_active
-          FROM keyword_folder_items kfi_q JOIN keyword_folders kf_q ON kf_q.id = kfi_q.folder_id
-          WHERE kfi_q.keyword_id = tk.id ${cfgWsSql}
-        ) cfg_f ON TRUE
-        ${kwSearchWhereSql}
-      ) fk
+      FROM scoped_kw_candidates fk
       WHERE ${statusCondSql}
     ),
     ${prePagePinCountsCtesSql}
@@ -200,17 +185,11 @@ export async function listKeywords(sql, {
   let pausedCount = rawList.length > 0 && rawList[0]?._paused_count != null ? Number(rawList[0]._paused_count) : null;
   if (includeMeta && rawList.length === 0 && off > 0) {
     const [cntRow] = await sql`
+      WITH ${buildKeywordsFilteredScopeCteSql(sql, scopeArgs, scopeParts)}
       SELECT COUNT(*) FILTER (WHERE ${statusCondSql})::int AS total,
              COUNT(*) FILTER (WHERE fk.eff_is_active = TRUE)::int AS active_count,
              COUNT(*) FILTER (WHERE fk.eff_is_active = FALSE)::int AS paused_count
-      FROM (
-        SELECT ${effActiveExprSql} AS eff_is_active FROM tracked_keywords tk ${wkFilterJoinSql}
-        LEFT JOIN LATERAL (
-          SELECT BOOL_OR(kfi_q.is_active) AS is_active FROM keyword_folder_items kfi_q
-          JOIN keyword_folders kf_q ON kf_q.id = kfi_q.folder_id WHERE kfi_q.keyword_id = tk.id ${cfgWsSql}
-        ) cfg_f ON TRUE
-        ${kwSearchWhereSql}
-      ) fk;
+      FROM scoped_kw_candidates fk;
     `;
     total = Number(cntRow?.total || 0);
     if (cntRow?.active_count != null) activeCount = Number(cntRow.active_count);
@@ -232,7 +211,7 @@ export async function listKeywords(sql, {
   });
   if (!includeMeta) return cleanKeywords;
   const scopeKpis = total > 0
-    ? await queryKeywordsScopePinKpis(sql, scopeArgs, scopeParts)
+    ? await getCachedKeywordsScopePinKpis(sql, scopeArgs, scopeParts, { bypassCache })
     : { total_monitored_pins: 0, total_active_pins: 0, total_displaced_pins: 0 };
   const pageActive = cleanKeywords.reduce((s, k) => s + Number(k?.active_pins_count || 0), 0);
   const pageDisplaced = cleanKeywords.reduce((s, k) => s + Number(k?.displaced_pins_count || 0), 0);

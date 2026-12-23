@@ -327,7 +327,7 @@ export async function promoteUnresolvedGuestPinsBatch(tx, pins = [], options = {
     SELECT workspace_id, keyword_id, image_signature, TRUE AS has_work FROM locked
     UNION ALL
     SELECT NULL::int, NULL::int, NULL::text, (
-      EXISTS (SELECT 1 FROM keyword_serp_daily_history h WHERE h.entity_key = ANY(${sigEntityKeys}::text[]))
+      EXISTS (SELECT 1 FROM keyword_serp_daily_history h WHERE h.entity_key LIKE 'sig:%' AND h.entity_key = ANY(${sigEntityKeys}::text[]))
       OR EXISTS (SELECT 1 FROM keyword_serp_daily_history h WHERE h.image_signature IS NULL AND h.pin_id = ANY(${pinIds}::text[]))
       OR EXISTS (SELECT 1 FROM keyword_popular_pins_history kpph WHERE kpph.image_signature = ANY(${imageSigs}::text[]) AND (kpph.resolved_pin_id IS NULL OR NOT EXISTS (SELECT 1 FROM universal_master_pins ul WHERE ul.pin_id = kpph.resolved_pin_id AND ul.pin_status = 'live')))
       OR EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp WHERE kspp.pin_id IS NULL AND kspp.image_signature = ANY(${imageSigs}::text[]))

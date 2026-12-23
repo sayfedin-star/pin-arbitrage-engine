@@ -299,11 +299,9 @@ export async function deletePinAtomicallyInWorkspace(sql, pinId, effectiveWid) {
       WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId}
       RETURNING competitor_id;
     `;
-    await tx`DELETE FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${effectiveWid} AND kip.pin_id = ${pinId};`;
     await tx`DELETE FROM keyword_serp_positions WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
     await tx`DELETE FROM keyword_serp_daily_history WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
     await tx`DELETE FROM keyword_serp_promoted_pins WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
-    await tx`DELETE FROM campaign_dismissed_pins WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
     await tx`DELETE FROM competitor_seed_pins WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
 
     if (isSoleOwner) {
@@ -312,8 +310,6 @@ export async function deletePinAtomicallyInWorkspace(sql, pinId, effectiveWid) {
       await tx`DELETE FROM keyword_serp_positions WHERE pin_id = ${pinId};`;
       await tx`DELETE FROM keyword_serp_daily_history WHERE pin_id = ${pinId};`;
       await tx`DELETE FROM keyword_serp_promoted_pins WHERE pin_id = ${pinId};`;
-      await tx`DELETE FROM keyword_ignored_pins WHERE pin_id = ${pinId};`;
-      await tx`DELETE FROM campaign_dismissed_pins WHERE pin_id = ${pinId};`;
       await tx`DELETE FROM competitor_board_pins WHERE pin_id = ${pinId};`;
       await tx`DELETE FROM candidate_graph_nodes WHERE candidate_pin_id = ${pinId} OR seed_pin_id = ${pinId};`;
       await tx`DELETE FROM cluster_seeds WHERE pin_id = ${pinId};`;

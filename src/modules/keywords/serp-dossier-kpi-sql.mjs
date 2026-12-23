@@ -1,17 +1,26 @@
 /**
  * src/modules/keywords/serp-dossier-kpi-sql.mjs
  *
- * Layer-3 Shared Scope Predicate Builder & Server-Paginated KPI Aggregation Leaf
- * extracted from `serp-dossier-list.mjs` (`<= 120 NL`, 0 SCCs).
- * Computes true workspace/campaign `total_monitored_pins`, `total_active_pins`, and
- * `total_displaced_pins` across ALL keywords matching the active filter scope (`KW-7`).
+ * Layer-3 Shared Set-Based Scope CTE Builder & Cached Server-Paginated KPI Aggregation Leaf
+ * extracted from `serp-dossier-list.mjs` (0 SCCs).
+ * Eliminates correlated `LEFT JOIN LATERAL` on `keyword_folder_items` across all 3 queries
+ * (main `listKeywords`, empty-page `off > 0` fallback COUNT, and `queryKeywordsScopePinKpis`)
+ * and caches workspace/folder scope pin KPIs in `keywordsScopeKpisCache` (`KW-7`).
  */
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { keywordsScopeKpisCache } from '../../lib/cache-registry.mjs';
+import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
+
+const normalizeFolderId = (folderId) => (
+  folderId !== null && folderId !== undefined && folderId !== '' && !Number.isNaN(Number(folderId))
+    ? Number(folderId)
+    : null
+);
 
 /**
- * Builds the shared workspace/folder/search/status SQL predicate fragments used by both
- * `listKeywords` and `queryKeywordsScopePinKpis` so counts and rows never drift.
+ * Builds the shared workspace/folder/search/status SQL predicate fragments used by
+ * `listKeywords`, empty-page fallback COUNT, and `queryKeywordsScopePinKpis` so counts and rows never drift.
  */
 export function buildKeywordsScopeSqlParts(sql, {
   effectiveWid = null,
@@ -20,21 +29,7 @@ export function buildKeywordsScopeSqlParts(sql, {
   pattern = null,
   statusFilter = 'ALL'
 } = {}) {
-  const fId = folderId !== null && folderId !== undefined ? Number(folderId) : null;
-  const pagedWhereWsSql = hasWs
-    ? sql`AND (
-        EXISTS (
-          SELECT 1 FROM keyword_folder_items kfi_ws
-          JOIN keyword_folders kf_ws ON kf_ws.id = kfi_ws.folder_id
-          WHERE kfi_ws.keyword_id = tk.id AND kfi_ws.workspace_id = ${effectiveWid}
-            AND kf_ws.workspace_id = ${effectiveWid} AND (${fId}::int IS NULL OR kfi_ws.folder_id = ${fId}::int)
-        )
-        OR (${fId}::int IS NULL AND EXISTS (
-          SELECT 1 FROM workspace_keywords wk_ws
-          WHERE wk_ws.keyword_id = tk.id AND wk_ws.workspace_id = ${effectiveWid}
-        ))
-      )`
-    : sql``;
+  const fId = normalizeFolderId(folderId);
   const folderSearchWsSql = hasWs ? sql`AND kfi_s.workspace_id = ${effectiveWid} AND kf_s.workspace_id = ${effectiveWid}` : sql``;
   const countActiveSql = hasWs
     ? sql`COUNT(*) FILTER (WHERE ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1))::int`
@@ -45,19 +40,131 @@ export function buildKeywordsScopeSqlParts(sql, {
   const kspWsFilterSql = hasWs ? sql`ksp.workspace_id = ${effectiveWid} AND ` : sql``;
   const kipWsMatchSql = hasWs ? sql`kip.workspace_id = ${effectiveWid}` : sql`kip.workspace_id = ksp.workspace_id`;
   const folderMapWsSql = hasWs ? sql`AND kfi.workspace_id = ${effectiveWid} AND f.workspace_id = ${effectiveWid}` : sql``;
-  const cfgWsSql = hasWs ? sql`AND kfi_q.workspace_id = ${effectiveWid} AND kf_q.workspace_id = ${effectiveWid}` : sql``;
-  const wkFilterJoinSql = hasWs ? sql`LEFT JOIN workspace_keywords wk_f ON wk_f.workspace_id = ${effectiveWid} AND wk_f.keyword_id = tk.id` : sql``;
   const effActiveExprSql = hasWs ? sql`COALESCE(cfg_f.is_active, wk_f.is_active, TRUE)` : sql`COALESCE(cfg_f.is_active, TRUE)`;
   const statusCondSql = statusFilter === 'ACTIVE'
     ? sql`fk.eff_is_active = TRUE`
     : (statusFilter === 'PAUSED' ? sql`fk.eff_is_active = FALSE` : sql`TRUE`);
-  const kwSearchWhereSql = sql`WHERE (${pattern}::text IS NULL OR LOWER(tk.keyword) LIKE ${pattern} ESCAPE '\\' OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_s JOIN keyword_folders kf_s ON kf_s.id = kfi_s.folder_id WHERE kfi_s.keyword_id = tk.id ${folderSearchWsSql} AND LOWER(kf_s.name) LIKE ${pattern} ESCAPE '\\')) ${pagedWhereWsSql}`;
+  const kwSearchWhereSql = pattern !== null && pattern !== undefined
+    ? sql`WHERE (LOWER(tk.keyword) LIKE ${pattern} ESCAPE '\\' OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_s JOIN keyword_folders kf_s ON kf_s.id = kfi_s.folder_id WHERE kfi_s.keyword_id = tk.id ${folderSearchWsSql} AND LOWER(kf_s.name) LIKE ${pattern} ESCAPE '\\'))`
+    : sql``;
 
   return {
-    countActiveSql, countDispSql, kspWsFilterSql, kipWsMatchSql,
-    folderMapWsSql, cfgWsSql, wkFilterJoinSql, effActiveExprSql,
-    statusCondSql, kwSearchWhereSql
+    fId, countActiveSql, countDispSql, kspWsFilterSql, kipWsMatchSql,
+    folderMapWsSql, effActiveExprSql, statusCondSql, kwSearchWhereSql
   };
+}
+
+/**
+ * Shared set-based CTE builder emitting `scoped_kw_candidates` (pre-`statusCondSql`) without
+ * `LEFT JOIN LATERAL` on `keyword_folder_items`.
+ * - Folder-scoped (`hasWs && fId !== null`): drives `candidate_kw_ids` from `keyword_folder_items`
+ *   `(workspace_id, folder_id)` (uses `UNIQUE(folder_id, keyword_id)` / `idx_kfi_ws_folder_kw`),
+ *   then aggregates `kw_folder_cfg` across ALL folders in `workspace_id` for those candidates so
+ *   multi-folder `MAX(COALESCE(kfi_q.serp_top_n, kf_q.serp_top_n))` and `BOOL_OR(kfi_q.is_active)` stay exact.
+ * - Workspace-wide (`hasWs && fId === null`): aggregates `kw_folder_cfg` once for `workspace_id`
+ *   and `UNION`s with `workspace_keywords` for ungrouped keywords.
+ */
+export function buildKeywordsFilteredScopeCteSql(
+  sql,
+  scopeArgs = {},
+  prebuiltParts = null,
+  { includeKeywordCols = false } = {}
+) {
+  const parts = prebuiltParts || buildKeywordsScopeSqlParts(sql, scopeArgs);
+  const { effectiveWid = null, hasWs = false } = scopeArgs;
+  const fId = parts.fId !== undefined ? parts.fId : normalizeFolderId(scopeArgs.folderId);
+  const effLastCrawledSql = hasWs
+    ? sql`wk_f.last_crawled_at`
+    : sql`(SELECT MAX(wk_l.last_crawled_at) FROM workspace_keywords wk_l WHERE wk_l.keyword_id = tk.id)`;
+  const selectColsSql = includeKeywordCols
+    ? sql`tk.id, tk.keyword, tk.category, tk.interest_id, tk.search_volume, tk.seo_breadcrumbs, tk.taxonomy_checked_at,
+          tk.metadata AS tk_metadata, tk.created_at, tk.updated_at AS tk_updated_at, tk.canonical_keyword,
+          cfg_f.top_n AS cfg_top_n,
+          ${parts.effActiveExprSql} AS eff_is_active,
+          ${effLastCrawledSql} AS eff_last_crawled_at,
+          SUM(CASE WHEN ${parts.effActiveExprSql} = TRUE THEN 1 ELSE 0 END) OVER()::int AS _active_count,
+          SUM(CASE WHEN ${parts.effActiveExprSql} = FALSE THEN 1 ELSE 0 END) OVER()::int AS _paused_count`
+    : sql`tk.id, ${parts.effActiveExprSql} AS eff_is_active`;
+
+  if (hasWs && fId !== null) {
+    return sql`
+      candidate_kw_ids AS (
+        SELECT kfi_ws.keyword_id
+        FROM keyword_folder_items kfi_ws
+        JOIN keyword_folders kf_ws
+          ON kf_ws.id = kfi_ws.folder_id
+         AND kf_ws.workspace_id = ${effectiveWid}
+        WHERE kfi_ws.workspace_id = ${effectiveWid}
+          AND kfi_ws.folder_id = ${fId}::int
+      ),
+      kw_folder_cfg AS (
+        SELECT
+          kfi_q.keyword_id,
+          MAX(COALESCE(kfi_q.serp_top_n, kf_q.serp_top_n)) AS top_n,
+          BOOL_OR(kfi_q.is_active) AS is_active
+        FROM keyword_folder_items kfi_q
+        JOIN keyword_folders kf_q ON kf_q.id = kfi_q.folder_id
+        WHERE kfi_q.workspace_id = ${effectiveWid}
+          AND kf_q.workspace_id = ${effectiveWid}
+          AND kfi_q.keyword_id IN (SELECT keyword_id FROM candidate_kw_ids)
+        GROUP BY kfi_q.keyword_id
+      ),
+      scoped_kw_candidates AS (
+        SELECT ${selectColsSql}
+        FROM tracked_keywords tk
+        JOIN candidate_kw_ids cki ON cki.keyword_id = tk.id
+        LEFT JOIN workspace_keywords wk_f ON wk_f.workspace_id = ${effectiveWid} AND wk_f.keyword_id = tk.id
+        LEFT JOIN kw_folder_cfg cfg_f ON cfg_f.keyword_id = tk.id
+        ${parts.kwSearchWhereSql}
+      )`;
+  }
+
+  if (hasWs) {
+    return sql`
+      kw_folder_cfg AS (
+        SELECT
+          kfi_q.keyword_id,
+          MAX(COALESCE(kfi_q.serp_top_n, kf_q.serp_top_n)) AS top_n,
+          BOOL_OR(kfi_q.is_active) AS is_active
+        FROM keyword_folder_items kfi_q
+        JOIN keyword_folders kf_q ON kf_q.id = kfi_q.folder_id
+        WHERE kfi_q.workspace_id = ${effectiveWid}
+          AND kf_q.workspace_id = ${effectiveWid}
+        GROUP BY kfi_q.keyword_id
+      ),
+      candidate_kw_ids AS (
+        SELECT keyword_id FROM kw_folder_cfg
+        UNION
+        SELECT wk_ws.keyword_id
+        FROM workspace_keywords wk_ws
+        WHERE wk_ws.workspace_id = ${effectiveWid}
+      ),
+      scoped_kw_candidates AS (
+        SELECT ${selectColsSql}
+        FROM tracked_keywords tk
+        JOIN candidate_kw_ids cki ON cki.keyword_id = tk.id
+        LEFT JOIN workspace_keywords wk_f ON wk_f.workspace_id = ${effectiveWid} AND wk_f.keyword_id = tk.id
+        LEFT JOIN kw_folder_cfg cfg_f ON cfg_f.keyword_id = tk.id
+        ${parts.kwSearchWhereSql}
+      )`;
+  }
+
+  return sql`
+    kw_folder_cfg AS (
+      SELECT
+        kfi_q.keyword_id,
+        MAX(COALESCE(kfi_q.serp_top_n, kf_q.serp_top_n)) AS top_n,
+        BOOL_OR(kfi_q.is_active) AS is_active
+      FROM keyword_folder_items kfi_q
+      JOIN keyword_folders kf_q ON kf_q.id = kfi_q.folder_id
+      GROUP BY kfi_q.keyword_id
+    ),
+    scoped_kw_candidates AS (
+      SELECT ${selectColsSql}
+      FROM tracked_keywords tk
+      LEFT JOIN kw_folder_cfg cfg_f ON cfg_f.keyword_id = tk.id
+      ${parts.kwSearchWhereSql}
+    )`;
 }
 
 export function buildKeywordsOrderSql(sql, sortMode) {
@@ -137,30 +244,17 @@ export function buildKeywordsSetBasedPinCountsCtesSql(sql, { effectiveWid = null
     ),`;
 }
 
-/**
- * Queries true aggregate SERP pin counts (`total_monitored_pins`, `total_active_pins`,
- * `total_displaced_pins`) across the entire filtered keyword scope.
- */
-export async function queryKeywordsScopePinKpis(sql, scopeArgs = {}, prebuiltParts = null) {
+async function queryKeywordsScopePinKpis(sql, scopeArgs = {}, prebuiltParts = null) {
   const parts = prebuiltParts || buildKeywordsScopeSqlParts(sql, scopeArgs);
   const { hasWs, effectiveWid = null } = scopeArgs;
+  const scopeCteSql = buildKeywordsFilteredScopeCteSql(sql, scopeArgs, parts);
   try {
     const rows = hasWs
       ? await sql`
-          WITH scoped_keywords AS MATERIALIZED (
+          WITH ${scopeCteSql},
+          scoped_keywords AS MATERIALIZED (
             SELECT fk.id
-            FROM (
-              SELECT tk.id, ${parts.effActiveExprSql} AS eff_is_active
-              FROM tracked_keywords tk
-              ${parts.wkFilterJoinSql}
-              LEFT JOIN LATERAL (
-                SELECT BOOL_OR(kfi_q.is_active) AS is_active
-                FROM keyword_folder_items kfi_q
-                JOIN keyword_folders kf_q ON kf_q.id = kfi_q.folder_id
-                WHERE kfi_q.keyword_id = tk.id ${parts.cfgWsSql}
-              ) cfg_f ON TRUE
-              ${parts.kwSearchWhereSql}
-            ) fk
+            FROM scoped_kw_candidates fk
             WHERE ${parts.statusCondSql}
           ),
           raw_totals AS (
@@ -190,20 +284,10 @@ export async function queryKeywordsScopePinKpis(sql, scopeArgs = {}, prebuiltPar
           CROSS JOIN ignored_totals it;
         `
       : await sql`
-          WITH scoped_keywords AS (
+          WITH ${scopeCteSql},
+          scoped_keywords AS (
             SELECT fk.id
-            FROM (
-              SELECT tk.id, ${parts.effActiveExprSql} AS eff_is_active
-              FROM tracked_keywords tk
-              ${parts.wkFilterJoinSql}
-              LEFT JOIN LATERAL (
-                SELECT BOOL_OR(kfi_q.is_active) AS is_active
-                FROM keyword_folder_items kfi_q
-                JOIN keyword_folders kf_q ON kf_q.id = kfi_q.folder_id
-                WHERE kfi_q.keyword_id = tk.id ${parts.cfgWsSql}
-              ) cfg_f ON TRUE
-              ${parts.kwSearchWhereSql}
-            ) fk
+            FROM scoped_kw_candidates fk
             WHERE ${parts.statusCondSql}
           )
           SELECT
@@ -229,4 +313,43 @@ export async function queryKeywordsScopePinKpis(sql, scopeArgs = {}, prebuiltPar
     if (isFatalPgSqlError(err)) throw err;
     return null;
   }
+}
+
+function buildKeywordsScopeKpisCacheKey(sql, {
+  effectiveWid = null,
+  hasWs = false,
+  folderId = null,
+  pattern = null,
+  statusFilter = 'ALL'
+} = {}) {
+  if (!hasWs || effectiveWid === null || effectiveWid === undefined) return null;
+  const wid = Number(effectiveWid);
+  if (!Number.isSafeInteger(wid) || wid <= 0) return null;
+  const fId = normalizeFolderId(folderId);
+  const status = String(statusFilter || 'ALL').trim().toUpperCase();
+  const q = encodeURIComponent(pattern || '');
+  const sqlTag = getSqlInstanceTag(sql);
+  return fId !== null
+    ? `ws:${wid}:folder:${fId}:keywords:scope-kpis:s=${status}:q=${q}:sql=${sqlTag}`
+    : `ws:${wid}:keywords:scope-kpis:s=${status}:q=${q}:sql=${sqlTag}`;
+}
+
+/**
+ * Returns cached (`keywordsScopeKpisCache`, 60s TTL) aggregate SERP pin counts across the
+ * filtered workspace/folder keyword scope. Bypasses cache when `!hasWs` or `bypassCache: true`.
+ */
+export async function getCachedKeywordsScopePinKpis(
+  sql,
+  scopeArgs = {},
+  scopeParts = null,
+  { bypassCache = false } = {}
+) {
+  const parts = scopeParts || buildKeywordsScopeSqlParts(sql, scopeArgs);
+  const cacheKey = buildKeywordsScopeKpisCacheKey(sql, scopeArgs);
+  if (!cacheKey) return await queryKeywordsScopePinKpis(sql, scopeArgs, parts);
+  return await keywordsScopeKpisCache.getOrFetch(
+    cacheKey,
+    () => queryKeywordsScopePinKpis(sql, scopeArgs, parts),
+    { workspaceId: Number(scopeArgs.effectiveWid), forceRefresh: Boolean(bypassCache) }
+  );
 }
