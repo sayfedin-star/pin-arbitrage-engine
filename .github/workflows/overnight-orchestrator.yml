@@ -2,8 +2,9 @@ name: Overnight Turbo Train
 
 on:
   schedule:
-    # Single off-peak nightly orchestrator (01:17 UTC) running Stages 1..7 sequentially
-    - cron: '17 1 * * *'
+    # Backup off-peak nightly orchestrator (03:17 UTC) behind Cloudflare Wake-Shield's deterministic 01:17 UTC trigger;
+    # Stage 0 preflight-guard enforces same-UTC-day atomic dedup so backup runs skip cleanly if primary already ran.
+    - cron: '17 3 * * *'
   workflow_dispatch:
     inputs:
       workspace_id:
@@ -11,6 +12,20 @@ on:
         required: false
         type: string
         default: 'all'
+      trigger_origin:
+        description: 'Trigger provenance for Stage 0 same-UTC-day dedup & Stage 8 cron drift telemetry'
+        required: false
+        type: choice
+        default: 'manual'
+        options:
+          - manual
+          - wake_shield_cron
+          - github_schedule
+      scheduled_for_utc:
+        description: 'Optional ISO-8601 UTC timestamp of scheduled trigger slot (for cron drift measurement)'
+        required: false
+        type: string
+        default: ''
 
 concurrency:
   group: overnight-turbo-train
@@ -24,11 +39,65 @@ env:
 
 jobs:
   # ============================================================================
+  # STAGE 0: Deterministic Same-UTC-Day Guard & Active Heartbeat Bootstrap
+  # ============================================================================
+  preflight-guard:
+    name: Stage 0 - Preflight Guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PG_POOL_MAX: '2'
+    outputs:
+      should_run: ${{ steps.preflight.outputs.should_run }}
+      skip_reason: ${{ steps.preflight.outputs.skip_reason }}
+      utc_date: ${{ steps.preflight.outputs.utc_date }}
+      run_started_at: ${{ steps.preflight.outputs.run_started_at }}
+      trigger_origin: ${{ steps.preflight.outputs.trigger_origin }}
+      scheduled_for_utc: ${{ steps.preflight.outputs.scheduled_for_utc }}
+    steps:
+      - name: 1. Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: 2. Setup Node.js 22 & restore dependencies
+        uses: ./.github/actions/setup-pae-node
+        with:
+          omit-dev: 'true'
+
+      - name: 3. Setup Database Bridge
+        uses: ./.github/actions/setup-db-bridge
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        with:
+          instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
+          machine-id: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
+          db-hostname: ${{ vars.DB_HOSTNAME || '' }}
+          cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
+
+      - name: 4. Evaluate Same-UTC-Day Guard & Write Active Heartbeat
+        id: preflight
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
+          INPUT_TRIGGER_ORIGIN: ${{ inputs.trigger_origin || '' }}
+          INPUT_SCHEDULED_FOR_UTC: ${{ inputs.scheduled_for_utc || '' }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: node scripts/overnight-preflight.mjs
+
+  # ============================================================================
   # STAGE 1: Daily Pulse (Phase 1A Zone-A SERP -> Phase 1B 20/20 Velocity)
   # Sole caller job granted COOKIE_ENCRYPTION_KEY* secrets
   # ============================================================================
   daily-pulse:
     name: Stage 1 - Daily Pulse
+    needs: [preflight-guard]
+    if: needs.preflight-guard.outputs.should_run == 'true'
     uses: ./.github/workflows/keyword-intelligence-velocity.yml
     with:
       workspace_id: ${{ inputs.workspace_id || 'all' }}
@@ -52,8 +121,8 @@ jobs:
   # ============================================================================
   phase1b-pass2:
     name: Stage 1 (Pass 2) - Phase 1B Velocity Resume
-    needs: [daily-pulse]
-    if: always() && !cancelled() && needs.daily-pulse.outputs.needs_resume == 'true'
+    needs: [preflight-guard, daily-pulse]
+    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true' && needs.daily-pulse.outputs.needs_resume == 'true'
     uses: ./.github/workflows/keyword-intelligence-velocity.yml
     with:
       workspace_id: ${{ inputs.workspace_id || 'all' }}
@@ -75,8 +144,8 @@ jobs:
   # ============================================================================
   creator-sync:
     name: Stage 2 - Creator Sync
-    needs: [daily-pulse, phase1b-pass2]
-    if: always() && !cancelled()
+    needs: [preflight-guard, daily-pulse, phase1b-pass2]
+    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true'
     uses: ./.github/workflows/crawler-pipeline.yml
     with:
       crawl_mode: 'refresh'
@@ -98,8 +167,8 @@ jobs:
   # ============================================================================
   taxonomy-harvester:
     name: Stage 3 - Taxonomy Harvester
-    needs: [creator-sync]
-    if: always() && !cancelled()
+    needs: [preflight-guard, creator-sync]
+    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true'
     uses: ./.github/workflows/taxonomy-harvester.yml
     with:
       mode: 'scheduled_due'
@@ -121,8 +190,8 @@ jobs:
   # ============================================================================
   taxonomy-harvester-pass2:
     name: Stage 3 (Pass 2) - Taxonomy Harvester Resume
-    needs: [taxonomy-harvester]
-    if: always() && !cancelled() && needs.taxonomy-harvester.outputs.needs_resume == 'true'
+    needs: [preflight-guard, taxonomy-harvester]
+    if: always() && !cancelled() && needs.taxonomy-harvester.outputs.needs_resume == 'true' && needs.preflight-guard.outputs.should_run == 'true'
     uses: ./.github/workflows/taxonomy-harvester.yml
     with:
       mode: 'scheduled_due'
@@ -144,8 +213,8 @@ jobs:
   # ============================================================================
   creator-profile-metrics:
     name: Stage 4 - Creator Profile Metrics
-    needs: [creator-sync, taxonomy-harvester, taxonomy-harvester-pass2]
-    if: always() && !cancelled()
+    needs: [preflight-guard, creator-sync, taxonomy-harvester, taxonomy-harvester-pass2]
+    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true'
     uses: ./.github/workflows/creator-profile-metrics.yml
     with:
       mode: 'due_only'
@@ -168,8 +237,8 @@ jobs:
   # ============================================================================
   domain-intelligence:
     name: Stage 5 - Domain Intelligence
-    needs: [creator-profile-metrics]
-    if: always() && !cancelled()
+    needs: [preflight-guard, creator-profile-metrics]
+    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true'
     uses: ./.github/workflows/domain-intelligence.yml
     with:
       mode: 'full'
@@ -191,8 +260,8 @@ jobs:
   # ============================================================================
   maintenance-retention:
     name: Stage 6 - Retention Pruner & Table Maintenance
-    needs: [domain-intelligence]
-    if: always() && !cancelled()
+    needs: [preflight-guard, domain-intelligence]
+    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -226,6 +295,8 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
+          TRIGGER_SOURCE: 'overnight'
+          GITHUB_RUN_ID: ${{ github.run_id }}
         run: node scripts/maintenance-retention.mjs
 
   # ============================================================================
@@ -233,10 +304,17 @@ jobs:
   # ============================================================================
   kickoff-tail:
     name: Stage 7 - Kickoff Overnight Tail Drain
-    needs: [maintenance-retention]
-    if: always() && !cancelled()
+    needs: [preflight-guard, maintenance-retention]
+    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true'
     runs-on: ubuntu-slim
     timeout-minutes: 5
+    outputs:
+      http_status: ${{ steps.kickoff.outputs.http_status }}
+      tail_stage: ${{ steps.kickoff.outputs.tail_stage }}
+      cutoff_reached: ${{ steps.kickoff.outputs.cutoff_reached }}
+      dispatched_count: ${{ steps.kickoff.outputs.dispatched_count }}
+      error_count: ${{ steps.kickoff.outputs.error_count }}
+      outcome_ok: ${{ steps.kickoff.outputs.outcome_ok }}
     steps:
       - name: 1. Checkout notify action
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -246,6 +324,7 @@ jobs:
           sparse-checkout: .github/actions/notify-fanout
 
       - name: 2. Kickoff Overnight Tail Drain (Newborn -> Related Pins)
+        id: kickoff
         uses: ./.github/actions/notify-fanout
         with:
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
@@ -258,3 +337,72 @@ jobs:
           max-attempts: '3'
           fail-on-error: 'true'
           label: 'Overnight Tail Drain kickoff'
+
+  # ============================================================================
+  # STAGE 8: Unified Overnight Digest, Heartbeat Cleanup & Anomaly Webhook
+  # ============================================================================
+  overnight-digest:
+    name: Stage 8 - Overnight Digest & Cleanup
+    needs: [preflight-guard, daily-pulse, phase1b-pass2, creator-sync, taxonomy-harvester, taxonomy-harvester-pass2, creator-profile-metrics, domain-intelligence, maintenance-retention, kickoff-tail]
+    if: always() && (needs.preflight-guard.outputs.should_run == 'true' || needs.preflight-guard.result == 'failure' || needs.preflight-guard.result == 'cancelled')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PG_POOL_MAX: '2'
+    steps:
+      - name: 1. Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: 2. Setup Node.js 22 & restore dependencies
+        uses: ./.github/actions/setup-pae-node
+        with:
+          omit-dev: 'true'
+
+      - name: 3. Setup Database Bridge
+        uses: ./.github/actions/setup-db-bridge
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        with:
+          instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
+          machine-id: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
+          db-hostname: ${{ vars.DB_HOSTNAME || '' }}
+          cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
+
+      - name: 4. Generate Stage 8 Digest, Clear Heartbeat & Dispatch Anomaly Alert
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PREFLIGHT_UTC_DATE: ${{ needs.preflight-guard.outputs.utc_date }}
+          PREFLIGHT_RUN_STARTED_AT: ${{ needs.preflight-guard.outputs.run_started_at }}
+          PREFLIGHT_TRIGGER_ORIGIN: ${{ needs.preflight-guard.outputs.trigger_origin }}
+          PREFLIGHT_SCHEDULED_FOR_UTC: ${{ needs.preflight-guard.outputs.scheduled_for_utc }}
+          STAGE0_RESULT: ${{ needs.preflight-guard.result }}
+          STAGE1_RESULT: ${{ needs.daily-pulse.result }}
+          STAGE1_NEEDS_RESUME: ${{ needs.daily-pulse.outputs.needs_resume }}
+          STAGE1P2_RESULT: ${{ needs.phase1b-pass2.result }}
+          STAGE1P2_NEEDS_RESUME: ${{ needs.phase1b-pass2.outputs.needs_resume }}
+          STAGE2_RESULT: ${{ needs.creator-sync.result }}
+          STAGE3_RESULT: ${{ needs.taxonomy-harvester.result }}
+          STAGE3_NEEDS_RESUME: ${{ needs.taxonomy-harvester.outputs.needs_resume }}
+          STAGE3P2_RESULT: ${{ needs.taxonomy-harvester-pass2.result }}
+          STAGE4_RESULT: ${{ needs.creator-profile-metrics.result }}
+          STAGE5_RESULT: ${{ needs.domain-intelligence.result }}
+          STAGE6_RESULT: ${{ needs.maintenance-retention.result }}
+          STAGE7_RESULT: ${{ needs.kickoff-tail.result }}
+          STAGE7_HTTP_STATUS: ${{ needs.kickoff-tail.outputs.http_status }}
+          STAGE7_TAIL_STAGE: ${{ needs.kickoff-tail.outputs.tail_stage }}
+          STAGE7_CUTOFF_REACHED: ${{ needs.kickoff-tail.outputs.cutoff_reached }}
+          STAGE7_DISPATCHED_COUNT: ${{ needs.kickoff-tail.outputs.dispatched_count }}
+          STAGE7_ERROR_COUNT: ${{ needs.kickoff-tail.outputs.error_count }}
+          STAGE7_OUTCOME_OK: ${{ needs.kickoff-tail.outputs.outcome_ok }}
+          OVERNIGHT_ALERT_WEBHOOK_URL: ${{ secrets.OVERNIGHT_ALERT_WEBHOOK_URL }}
+        run: node scripts/overnight-digest.mjs

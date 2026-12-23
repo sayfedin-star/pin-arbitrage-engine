@@ -7,8 +7,16 @@ routes = [
   { pattern = "app.hymum.com/*", zone_name = "hymum.com" }
 ]
 
-[vars]
-INSTABOX_MACHINE_ID = "m_agq2t32m5xv5joj67rqoze5h4u"
+# Primary deterministic overnight trigger (01:17 UTC); GitHub Actions keeps 03:17 UTC backup cron
+[triggers]
+crons = ["17 1 * * *"]
+
+# Required Wrangler secrets (configure via `wrangler secret put <NAME>`, never commit in [vars]):
+# - SHIELD_PIN / API_SECRET_KEY : Edge access gate credentials
+# - INSTABOX_MACHINE_ID         : Dedicated InstaBox sandbox machine identifier
+# - INSTABOX_API_KEY            : InstaBox control-plane API key
+# - GITHUB_TOKEN                : Fine-grained GitHub PAT with Actions: Write for workflow_dispatch
+# Optional non-secret overrides via [vars]: GITHUB_REPOSITORY, OVERNIGHT_WORKFLOW_REF
 
 # Edge-wide PIN brute-force rate-limit storage via Durable Object (ShieldRateLimiter).
 [[durable_objects.bindings]]

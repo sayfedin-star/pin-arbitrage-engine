@@ -54,7 +54,7 @@ export async function saveDailyPulseManifestSnapshot(sql, {
   };
   await sql`
     INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
-    VALUES (${DAILY_PULSE_MANIFEST_CACHE_KIND}, 'GL', ${cleanKey}, ${jsonbParam(sql, payload)}, NOW() + INTERVAL '6 hours', NOW())
+    VALUES (${DAILY_PULSE_MANIFEST_CACHE_KIND}, 'GL', ${cleanKey}, ${jsonbParam(sql, payload)}, NOW() + INTERVAL '24 hours', NOW())
     ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
       payload = EXCLUDED.payload,
       expires_at = EXCLUDED.expires_at,
@@ -116,7 +116,7 @@ export async function recordDailyPulseSoftWallClockHit(sql, {
   };
   await sql`
     INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
-    VALUES (${DAILY_PULSE_MANIFEST_CACHE_KIND}, 'GL', ${cleanKey}, ${jsonbParam(sql, patch)}, NOW() + INTERVAL '6 hours', NOW())
+    VALUES (${DAILY_PULSE_MANIFEST_CACHE_KIND}, 'GL', ${cleanKey}, ${jsonbParam(sql, patch)}, NOW() + INTERVAL '24 hours', NOW())
     ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
       payload = (CASE WHEN jsonb_typeof(trends_cache.payload) = 'object' THEN trends_cache.payload ELSE '{}'::jsonb END) || EXCLUDED.payload,
       updated_at = NOW();
@@ -140,7 +140,7 @@ export async function recordDailyPulseTransientDeferrals(sql, {
   };
   await sql`
     INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
-    VALUES (${DAILY_PULSE_MANIFEST_CACHE_KIND}, 'GL', ${cleanKey}, ${jsonbParam(sql, patch)}, NOW() + INTERVAL '6 hours', NOW())
+    VALUES (${DAILY_PULSE_MANIFEST_CACHE_KIND}, 'GL', ${cleanKey}, ${jsonbParam(sql, patch)}, NOW() + INTERVAL '24 hours', NOW())
     ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
       payload = (
         (CASE WHEN jsonb_typeof(trends_cache.payload) = 'object' THEN trends_cache.payload ELSE '{}'::jsonb END)

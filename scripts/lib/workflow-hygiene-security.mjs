@@ -13,7 +13,7 @@
  *   7. `::add-mask::` CR/LF sanitization + `keyword-intelligence-velocity.yml` consolidate CSV masking.
  *   8. Unified worker concurrency (zero `inputs.run_id`, zero disjoint `global-all` splits) &
  *      safe `URLSearchParams` event encoding in `taxonomy-harvester.yml`.
- *   9. Zero blacklisted production InstaBox machine ID in `scripts/instabox/*.mjs`.
+ *   9. Zero blacklisted production InstaBox machine ID in `scripts/instabox/*.mjs` & `workers/wake-shield/**`.
  */
 
 import fs from 'node:fs';
@@ -376,14 +376,35 @@ export function checkWorkflowSecurityHardening(fileName, yamlText, jobs, wfHeade
   if (fileName === 'ci.yml') checkCiSecurityGates(jobs, text, errors);
 }
 
-export function checkInstaboxHardcodedMachineId(rootDir, errors) {
-  const instaboxDir = path.join(path.resolve(rootDir), 'scripts', 'instabox');
-  if (!fs.existsSync(instaboxDir)) return;
-  for (const entry of fs.readdirSync(instaboxDir, { withFileTypes: true })) {
-    if (!entry.isFile() || !/\.(?:mjs|sh)$/.test(entry.name)) continue;
-    const content = fs.readFileSync(path.join(instaboxDir, entry.name), 'utf8');
-    if (HARDCODED_MACHINE_ID_RE.test(content)) {
-      errors.push(`scripts/instabox/${entry.name}: hardcoded production machine ID is forbidden (P3-10).`);
+function walkTextFilesRecursive(dirPath, extRe, out = []) {
+  if (!fs.existsSync(dirPath)) return out;
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name !== 'node_modules' && entry.name !== '.git') walkTextFilesRecursive(full, extRe, out);
+    } else if (entry.isFile() && extRe.test(entry.name)) {
+      out.push(full);
     }
+  }
+  return out;
+}
+
+export function checkInstaboxHardcodedMachineId(rootDir, errors) {
+  const absRoot = path.resolve(rootDir);
+  const scanFile = (fullPath, tag) => {
+    if (!fs.existsSync(fullPath)) return;
+    const rel = path.relative(absRoot, fullPath).replace(/\\/g, '/');
+    if (HARDCODED_MACHINE_ID_RE.test(fs.readFileSync(fullPath, 'utf8'))) {
+      errors.push(`${rel}: hardcoded production machine ID is forbidden (${tag}).`);
+    }
+  };
+  const instaboxDir = path.join(absRoot, 'scripts', 'instabox');
+  if (fs.existsSync(instaboxDir)) {
+    for (const entry of fs.readdirSync(instaboxDir, { withFileTypes: true })) {
+      if (entry.isFile() && /\.(?:mjs|sh)$/.test(entry.name)) scanFile(path.join(instaboxDir, entry.name), 'P3-10');
+    }
+  }
+  for (const filePath of walkTextFilesRecursive(path.join(absRoot, 'workers', 'wake-shield'), /\.(?:mjs|js|ts|toml|json)$/i)) {
+    scanFile(filePath, 'PR38-P4');
   }
 }

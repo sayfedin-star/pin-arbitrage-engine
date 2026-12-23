@@ -14,6 +14,7 @@ import { redactSecrets } from '../../http/security-and-response.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { sqlFrag, execComposedSql } from '../../lib/sql-fragments.mjs';
 import { buildWhoisDueWhereFrag, buildAdsDueWhereFrag } from './enrichment-scope-sql.mjs';
+import { evaluateOvernightCollision } from '../overnight/overnight-collision-guard.mjs';
 
 const ROLLUP_SELF_HEAL_COOLDOWN_MS = 60_000;
 const ROLLUP_SELF_HEAL_COOLDOWN_MAX_ENTRIES = 512;
@@ -190,6 +191,21 @@ export async function maybeAutoDispatchDomainEnrichment(sql, {
       };
     }
     lastDispatchByWorkspace.delete(wid);
+  }
+
+  const overnightGuard = await evaluateOvernightCollision(sql, {
+    workflowFile: DOMAIN_WORKFLOW_FILE, workspaceId: wid, isFanout: true, nowMs
+  });
+  if (overnightGuard.action === 'defer') {
+    return {
+      status: 'deferred_overnight_active',
+      dispatched: false,
+      has_due: true,
+      deferred_overnight_active: true,
+      active_stage: overnightGuard.active_stage,
+      retry_after_seconds: overnightGuard.retry_after_seconds,
+      workspace_id: wid
+    };
   }
 
   const auth = resolveSelfHealWorkflowAuth(env);

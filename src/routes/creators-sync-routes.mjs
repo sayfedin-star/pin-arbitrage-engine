@@ -38,6 +38,7 @@ import {
   executeDirectCreatorCrawl
 } from './creators-sync-direct.mjs';
 import { acquireFleetDispatchCooldown } from './fleet-dispatch-cooldown.mjs';
+import { applyOvernightCollisionGuard } from '../modules/overnight/overnight-collision-guard.mjs';
 
 const CREATOR_MUTATION_SCOPES = Object.freeze(['creators', 'domains', 'folders', 'pins', 'pulse', 'search', 'watchlist']);
 const invalidateCreatorsSyncState = (wid, folderId = null) => invalidateWorkspaceMutation(wid, {
@@ -132,6 +133,12 @@ export async function creatorsSyncRoutesPlugin(app) {
     if (!ghToken) {
       return apiError('GITHUB_TOKEN_MISSING', 'GITHUB_TOKEN secret is not configured in server environment.', 503, { execution_mode: 'fleet' });
     }
+    const isScopedCreator = usernames.length > 0 && !usernames.some((u) => u.toLowerCase() === 'all');
+    const overnightGuard = await applyOvernightCollisionGuard(sql, {
+      workflowFile: 'crawler-pipeline.yml', workspaceId: numericWid,
+      isScoped: isScopedCreator, force: body.force === true || body.force === 'true'
+    }, reply);
+    if (overnightGuard.blocked) return overnightGuard.response;
     const creatorScope = `${dispatchMode}|f:${folderCheck.folderId ?? '-'}|u:${usernames.slice().sort().join(',')}|b:${targetBoardsInfo.serialized || ''}`;
     const cooldown = acquireFleetDispatchCooldown(app, {
       env, workspaceId: numericWid, workflow: 'crawler-pipeline.yml',

@@ -43,6 +43,7 @@ import {
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import { PIN_RELATED_PINS_200_SCHEMA } from './schemas/creators-related-schemas.mjs';
 import { acquireFleetDispatchCooldown } from './fleet-dispatch-cooldown.mjs';
+import { applyOvernightCollisionGuard } from '../modules/overnight/overnight-collision-guard.mjs';
 
 const INVALID_RELATED_PIN_MSG = 'Pin ID must be a valid numeric Snowflake identifier (10-30 digits).';
 const MAX_RELATED_PAGE = 1_000;
@@ -292,6 +293,10 @@ export function registerPinRelatedRoutes(app) {
         fleetFolderId = parseStrictPositiveInt(fleetFolderInput, { allowLeadingZeros: true });
         if (!fleetFolderId) return badReqRes('Valid positive integer folder_id is required.');
       }
+      const overnightGuard = await applyOvernightCollisionGuard(sql, {
+        workflowFile: 'related-pins-crawler.yml', workspaceId: effectiveWid, isScoped: true, force: body?.force === true || body?.force === 'true'
+      }, reply);
+      if (overnightGuard.blocked) return overnightGuard.response;
       const cooldown = acquireFleetDispatchCooldown(app, {
         env, workspaceId: effectiveWid, workflow: 'related-pins-crawler.yml',
         route: 'pins_related_crawl', scopeKey: `pin:${pinId}|f:${fleetFolderId ?? '-'}`

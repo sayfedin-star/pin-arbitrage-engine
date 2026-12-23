@@ -47,6 +47,7 @@ import {
   writeGitHubOutput
 } from './lib/fleet-runner.mjs';
 import { resolveFleetLaneBudget } from './lib/fleet-lane-budget.mjs';
+import { syncStage0OvernightHeartbeatOrCap } from '../src/modules/overnight/overnight-collision-guard.mjs';
 import {
   CREATOR_METRICS_SOFT_WALL_CLOCK_MS,
   buildCreatorMetricsManifestKey,
@@ -101,8 +102,19 @@ async function runPlan(sql, cfg) {
   });
   const dueCount = dueUsernames.length;
   const effEnv = cfg.env || process.env;
-  const budget = resolveFleetLaneBudget({ workflow: 'creator_metrics', triggerSource: cfg.triggerSource, env: effEnv });
-  const shardCount = computeCreatorMetricsShardCount(dueCount, { triggerSource: cfg.triggerSource, env: effEnv });
+  const baseBudget = resolveFleetLaneBudget({ workflow: 'creator_metrics', triggerSource: cfg.triggerSource, env: effEnv });
+  const shouldSyncOvernight = cfg.triggerSource === 'overnight' || dueCount > 0;
+  const overnightSync = shouldSyncOvernight
+    ? await syncStage0OvernightHeartbeatOrCap(sql, {
+        stage: 'creator_profile_metrics', workflowFile: 'creator-profile-metrics.yml',
+        triggerSource: cfg.triggerSource, workspaceScope: cfg.workspaceId ?? 'all',
+        githubRunId: effEnv.GITHUB_RUN_ID || null, baseMaxShards: baseBudget.maxShards
+      })
+    : { maxShards: baseBudget.maxShards, capped: false };
+  const budget = { ...baseBudget, maxShards: overnightSync.maxShards };
+  const shardCount = computeCreatorMetricsShardCount(dueCount, {
+    triggerSource: cfg.triggerSource, maxShards: overnightSync.capped ? overnightSync.maxShards : null, env: effEnv
+  });
   const shards = Array.from({ length: shardCount }, (_, idx) => ({
     worker_index: idx,
     worker_total: shardCount,

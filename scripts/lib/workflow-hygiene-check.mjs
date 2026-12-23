@@ -3,7 +3,7 @@
  *
  * Automated CI / Static Hygiene Lock (`<= 418 NL`, split alongside `workflow-hygiene-rules.mjs`):
  *   - Enforces 9 GitHub workflows (incl. 24/7-VPS-native `overnight-orchestrator.yml`), Node 24
- *     `setup-db-bridge`, 24 DB-connected jobs, 0 `secrets: inherit`, static concurrency slugs,
+ *     `setup-db-bridge`, 26 DB-connected jobs, 0 `secrets: inherit`, static concurrency slugs,
  *     0 worker cron schedules, PG_POOL_MAX tiers (`1` matrix / `2` single / `4` maintenance),
  *     0 hardcoded machine IDs, 0 secret leaks, and multi-line YAML anti-bypass checks.
  */

@@ -22,6 +22,7 @@ import {
   parseOptionalWorkspaceId
 } from './fleet-runner.mjs';
 import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
+import { syncStage0OvernightHeartbeatOrCap } from '../../src/modules/overnight/overnight-collision-guard.mjs';
 import { isCiRedactionEnabled } from '../../src/lib/ci-redaction.mjs';
 import {
   resolveActiveWorkspaceIds,
@@ -40,6 +41,16 @@ export {
 };
 
 const TERMINAL_RUN_STATUSES = new Set(['completed', 'partial', 'partial_rate_limited', 'cancelled', 'failed']);
+
+async function resolveNewbornPlanBudget(sql, { runType, keywordCount = 0, workspaceScope = 'all', env, nowMs }) {
+  const triggerSource = String(env?.TRIGGER_SOURCE || '').trim().toLowerCase();
+  const base = resolveFleetLaneBudget({ workflow: 'newborn', runType, triggerSource, keywordCount, env });
+  const sync = await syncStage0OvernightHeartbeatOrCap(sql, {
+    stage: 'newborn_hunter', workflowFile: 'newborn-hunter.yml', triggerSource,
+    workspaceScope, githubRunId: env?.GITHUB_RUN_ID || null, baseMaxShards: base.maxShards, nowMs
+  });
+  return { ...base, maxShards: sync.maxShards, overnightCapped: Boolean(sync.capped) };
+}
 
 async function loadWorkspaceSettingsBundleMap(sql, workspaceIds = [], env = process.env) {
   const bundlesByWid = new Map();
@@ -105,13 +116,7 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
       : (parsedArgs.seedQueries || []));
   const snapshot = isPlainObject(runRow.config_snapshot) ? runRow.config_snapshot : {};
   const runType = runRow.run_type || 'discovery';
-  const laneBudget = resolveFleetLaneBudget({
-    workflow: 'newborn',
-    runType,
-    triggerSource: env?.TRIGGER_SOURCE || '',
-    keywordCount: selectedKw.length,
-    env
-  });
+  const laneBudget = await resolveNewbornPlanBudget(sql, { runType, keywordCount: selectedKw.length, workspaceScope: wid ?? 'all', env, nowMs });
   const stage0Plan = await planAndPersistStage0WorkItems(sql, {
     runId: resolvedRunId,
     workspaceId: wid,
@@ -186,7 +191,7 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
   return { matrixTasks, skipReason: '', totalWatchlistCount, resolvedClusterId: clusterId };
 }
 
-async function dispatchScheduledWorkspaces({ sql, targetWorkspaceIds, parsedArgs, ciRedact, env }) {
+async function dispatchScheduledWorkspaces({ sql, targetWorkspaceIds, parsedArgs, ciRedact, env, nowMs }) {
   if (!Array.isArray(targetWorkspaceIds) || targetWorkspaceIds.length === 0) {
     return { matrixTasks: [], skipReason: 'no_active_workspaces', totalWatchlistCount: 0 };
   }
@@ -202,11 +207,8 @@ async function dispatchScheduledWorkspaces({ sql, targetWorkspaceIds, parsedArgs
   });
   let lastWsSkip = '';
 
-  const laneBudget = resolveFleetLaneBudget({
-    workflow: 'newborn',
-    runType: 'auto_cycle',
-    triggerSource: env?.TRIGGER_SOURCE || '',
-    env
+  const laneBudget = await resolveNewbornPlanBudget(sql, {
+    runType: 'auto_cycle', workspaceScope: targetWorkspaceIds.length === 1 ? String(targetWorkspaceIds[0]) : 'all', env, nowMs
   });
   const planned = dueWorkspaces.map((item) => {
     const built = buildWorkspaceFleetTasks({
@@ -221,10 +223,13 @@ async function dispatchScheduledWorkspaces({ sql, targetWorkspaceIds, parsedArgs
   });
   const totalDesired = planned.reduce((sum, p) => sum + p.tasks.length, 0);
   const activeWsCount = planned.filter((p) => p.tasks.length > 0).length;
-  const shardBudgetCap = Math.min(DEFAULT_FLEET_WORKER_TOTAL, Math.max(laneBudget.maxShards, activeWsCount));
+  const shardBudgetCap = laneBudget.overnightCapped
+    ? Math.min(DEFAULT_FLEET_WORKER_TOTAL, laneBudget.maxShards)
+    : Math.min(DEFAULT_FLEET_WORKER_TOTAL, Math.max(laneBudget.maxShards, activeWsCount));
 
   if (totalDesired > shardBudgetCap) {
-    const budgets = planned.map((p) => (p.tasks.length > 0 ? 1 : 0));
+    let remInit = laneBudget.overnightCapped ? shardBudgetCap : Infinity;
+    const budgets = planned.map((p) => (p.tasks.length > 0 && remInit > 0 ? (remInit -= 1, 1) : 0));
     let used = budgets.reduce((a, b) => a + b, 0);
     while (used < shardBudgetCap) {
       let progressed = false;
@@ -345,7 +350,8 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
       targetWorkspaceIds,
       parsedArgs,
       ciRedact,
-      env
+      env,
+      nowMs
     });
   }
 

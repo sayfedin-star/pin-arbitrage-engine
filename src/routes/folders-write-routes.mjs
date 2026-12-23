@@ -25,6 +25,7 @@ import {
   parseStrictClampedMaxSerpPins,
   parseStrictClampedMaxCatalogInspect
 } from './fleet-dispatch-cooldown.mjs';
+import { applyOvernightCollisionGuard } from '../modules/overnight/overnight-collision-guard.mjs';
 
 const ALLOWED_FOLDER_STATUSES = new Set(['active', 'archived', 'paused', 'completed']);
 
@@ -104,6 +105,12 @@ export function registerFolderWriteRoutes(app, {
       if (!catCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: catCheck.message }, 400);
       const metaCatCheck = parseStrictClampedMaxCatalogInspect(folderMeta.max_catalog_inspect);
       const maxCatalogInspectInput = catCheck.value ?? (metaCatCheck.ok && metaCatCheck.value !== null ? metaCatCheck.value : '0');
+
+      const overnightGuard = await applyOvernightCollisionGuard(sql, {
+        workflowFile: 'keyword-intelligence-velocity.yml', workspaceId,
+        isScoped: true, force: body.force === true || body.force === 'true'
+      }, reply);
+      if (overnightGuard.blocked) return overnightGuard.response;
 
       const cooldown = acquireFleetDispatchCooldown(app, {
         env, workspaceId, workflow: 'keyword-intelligence-velocity.yml',

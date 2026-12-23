@@ -383,6 +383,9 @@ export async function apiRoutesPlugin(app, options = {}) {
         event: typeof body?.event === 'string' ? body.event : null,
         scopes: scopesCheck.value
       });
+      if (result?.deferred_overnight_active) {
+        return jsonResponse(result, 202, -1, { 'Retry-After': String(Math.max(1, Number(result.retry_after_seconds) || 60)) });
+      }
       return jsonResponse(result, 200, -1);
     } catch (err) {
       return jsonResponse({

@@ -11,6 +11,7 @@
 
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
 import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
+import { applyOvernightCollisionGuard } from '../modules/overnight/overnight-collision-guard.mjs';
 import { normalizeTrendCountry } from '../modules/keywords/trends-service.mjs';
 import { resolveEffectiveExecutionMode } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
@@ -286,6 +287,11 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
         });
         return jsonResponse(enforceClusterWireBudget({ success: true, execution_mode: 'direct', cluster }), 200, -1);
       }
+
+      const overnightGuard = await applyOvernightCollisionGuard(sql, {
+        workflowFile: 'taxonomy-harvester.yml', workspaceId, isScoped: true, force: body?.force === true || body?.force === 'true'
+      }, reply);
+      if (overnightGuard.blocked) return overnightGuard.response;
 
       const dispatch = await dispatchGitHubWorkflow(env, {
         workflowFile: 'taxonomy-harvester.yml',

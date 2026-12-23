@@ -19,15 +19,10 @@ export const WORKER_WORKFLOWS = Object.freeze([
 ]);
 
 export const ALLOWED_COOKIE_SECRET_JOBS = Object.freeze({
-  'ci.yml': new Set(['deploy_and_verify']),
-  'crawler-pipeline.yml': new Set(),
-  'creator-profile-metrics.yml': new Set(),
-  'domain-intelligence.yml': new Set(),
-  'keyword-intelligence-velocity.yml': new Set(['phase1a-serp']),
-  'newborn-hunter.yml': new Set(['hunter-fleet']),
-  'overnight-orchestrator.yml': new Set(['daily-pulse']),
-  'related-pins-crawler.yml': new Set(['crawl-seeds']),
-  'taxonomy-harvester.yml': new Set()
+  'ci.yml': new Set(['deploy_and_verify']), 'crawler-pipeline.yml': new Set(), 'creator-profile-metrics.yml': new Set(),
+  'domain-intelligence.yml': new Set(), 'keyword-intelligence-velocity.yml': new Set(['phase1a-serp']),
+  'newborn-hunter.yml': new Set(['hunter-fleet']), 'overnight-orchestrator.yml': new Set(['daily-pulse']),
+  'related-pins-crawler.yml': new Set(['crawl-seeds']), 'taxonomy-harvester.yml': new Set()
 });
 
 export const STAGE0_TIMEOUT_JOBS = Object.freeze({
@@ -78,28 +73,19 @@ function stripYamlTrailingComment(raw) {
   let quote = null;
   for (let i = 0; i < str.length; i++) {
     const ch = str[i];
-    if (quote) {
-      if (ch === quote) quote = null;
-    } else if (ch === "'" || ch === '"') {
-      quote = ch;
-    } else if (ch === '#' && (i === 0 || /\s/.test(str[i - 1]))) {
-      return str.slice(0, i).trim();
-    }
+    if (quote) { if (ch === quote) quote = null; }
+    else if (ch === "'" || ch === '"') quote = ch;
+    else if (ch === '#' && (i === 0 || /\s/.test(str[i - 1]))) return str.slice(0, i).trim();
   }
   return str.trim();
 }
 
 export function unquoteScalar(val) {
   const s = stripYamlTrailingComment(val);
-  if ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith('"') && s.endsWith('"'))) {
-    return s.slice(1, -1).trim();
-  }
-  return s;
+  return ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith('"') && s.endsWith('"'))) ? s.slice(1, -1).trim() : s;
 }
 
-function isBlockScalarHeader(val) {
-  return /^[|>](?:[+-]?\d*|\d+[+-]?)$/.test(stripYamlTrailingComment(val));
-}
+const isBlockScalarHeader = (val) => /^[|>](?:[+-]?\d*|\d+[+-]?)$/.test(stripYamlTrailingComment(val));
 
 function collectMultilineValue(lines, startIdx, keyIndent, inlineVal) {
   const cleanedInline = stripYamlTrailingComment(inlineVal);
@@ -245,9 +231,7 @@ export function checkSetupDbBridgeActionHygiene(actionYml, errors, { strictHarde
   if (!/^\s*post-if:\s*['"]?always\(\)['"]?\s*(?:#.*)?$/m.test(txt)) errors.push("setup-db-bridge/action.yml: must declare runs.post-if: 'always()'.");
   if (!/machine-id:[\s\S]*?default:\s*''/m.test(txt)) errors.push("setup-db-bridge/action.yml: input `machine-id` must default to empty string ''.");
   if (!/db-hostname:[\s\S]*?default:\s*''/m.test(txt)) errors.push("setup-db-bridge/action.yml: input `db-hostname` must default to empty string ''.");
-  if (strictHardening && !/shard-index:[\s\S]*?default:\s*''/m.test(txt)) {
-    errors.push("setup-db-bridge/action.yml: input `shard-index` must default to empty string ''.");
-  }
+  if (strictHardening && !/shard-index:[\s\S]*?default:\s*''/m.test(txt)) errors.push("setup-db-bridge/action.yml: input `shard-index` must default to empty string ''.");
   if (HARDCODED_MACHINE_ID_RE.test(txt)) errors.push('setup-db-bridge/action.yml: must not hardcode machine ID fallback.');
 }
 
@@ -257,15 +241,10 @@ export function checkSetupPaeNodeActionHygiene(actionYml, errors) {
   if (!/^\s*using:\s*['"]?composite['"]?\s*(?:#.*)?$/m.test(txt)) errors.push("setup-pae-node/action.yml: must declare runs.using: 'composite'.");
   if (!/uses:\s*['"]?actions\/setup-node@/.test(txt)) errors.push('setup-pae-node/action.yml: must invoke actions/setup-node.');
   if (/^\s*cache:\s*['"]?npm['"]?\s*(?:#.*)?$/m.test(txt)) errors.push("setup-pae-node/action.yml: redundant cache: 'npm' on actions/setup-node is forbidden.");
-  if (!/uses:\s*['"]?actions\/cache@/.test(txt) || !/^\s*path:\s*['"]?node_modules['"]?\s*(?:#.*)?$/m.test(txt)) {
-    errors.push('setup-pae-node/action.yml: must restore node_modules via actions/cache.');
-  }
-  const hashMatch = txt.match(/hashFiles\(([^)]+)\)/);
-  const hashArgs = hashMatch ? hashMatch[1] : '';
+  if (!/uses:\s*['"]?actions\/cache@/.test(txt) || !/^\s*path:\s*['"]?node_modules['"]?\s*(?:#.*)?$/m.test(txt)) errors.push('setup-pae-node/action.yml: must restore node_modules via actions/cache.');
+  const hashArgs = txt.match(/hashFiles\(([^)]+)\)/)?.[1] || '';
   for (const reqFile of ['package.json', 'package-lock.json', 'scripts/patch-postgres.mjs']) {
-    if (!hashArgs.includes(reqFile)) {
-      errors.push(`setup-pae-node/action.yml: cache key hashFiles() must include '${reqFile}'.`);
-    }
+    if (!hashArgs.includes(reqFile)) errors.push(`setup-pae-node/action.yml: cache key hashFiles() must include '${reqFile}'.`);
   }
   if (BUN_LOCK_REF_RE.test(txt)) errors.push('setup-pae-node/action.yml: must NEVER hash missing bun.lock.');
   if (!/npm ci\b[^\n]*--omit=dev/.test(txt)) errors.push('setup-pae-node/action.yml: must support npm ci --omit=dev for fleet workflows.');
@@ -288,31 +267,21 @@ export function checkCiWorkflow(jobs, fullText, errors, { strictHardening = fals
   if (!deployJob) { errors.push('ci.yml: missing deploy_and_verify job.'); return; }
   if (/scripts\/instabox-boot-sync\.sh/.test(deployJob)) errors.push('ci.yml: references retired scripts/instabox-boot-sync.sh path.');
   if (/https:\/\/api\.instabox\.sh\/v1/.test(deployJob)) errors.push('ci.yml: inline InstaBox API deploy script must be replaced with file-gated cli.mjs calls.');
-  if (!/\[ ! -f scripts\/instabox\/cli\.mjs \]|\[ -f scripts\/instabox\/cli\.mjs \]/.test(deployJob)) {
-    errors.push('ci.yml: deploy/verify-live capsule calls must be file-existence gated (-f scripts/instabox/cli.mjs).');
-  }
+  if (!/\[ ! -f scripts\/instabox\/cli\.mjs \]|\[ -f scripts\/instabox\/cli\.mjs \]/.test(deployJob)) errors.push('ci.yml: deploy/verify-live capsule calls must be file-existence gated (-f scripts/instabox/cli.mjs).');
   if (!/node scripts\/instabox\/cli\.mjs deploy/.test(deployJob)) errors.push('ci.yml: deploy step must delegate to file-existence-gated `node scripts/instabox/cli.mjs deploy`.');
   if (!/node scripts\/instabox\/cli\.mjs verify-live/.test(deployJob)) errors.push('ci.yml: optional VM diagnostics step must delegate to file-existence-gated `node scripts/instabox/cli.mjs verify-live`.');
   if (!/node scripts\/verify-live-readonly\.mjs/.test(deployJob)) errors.push('ci.yml: Step 4 must execute host-agnostic `node scripts/verify-live-readonly.mjs`.');
   const step4Idx = deployJob.indexOf('4. Post-Deploy Live Read-Only Verification');
   const step4Plus = step4Idx !== -1 ? deployJob.slice(step4Idx) : '';
-  if (step4Idx !== -1 && COOKIE_SECRET_REF_RE.test(step4Plus)) {
-    errors.push('ci.yml: Step 4+ read-only verification must not expose COOKIE_ENCRYPTION_KEY* secrets.');
-  }
-  if (step4Idx !== -1 && SSH_PRIVATE_KEY_REF_RE.test(step4Plus)) {
-    errors.push('ci.yml: Step 4+ read-only verification must not expose VPS_SSH_PRIVATE_KEY secrets.');
-  }
+  if (step4Idx !== -1 && COOKIE_SECRET_REF_RE.test(step4Plus)) errors.push('ci.yml: Step 4+ read-only verification must not expose COOKIE_ENCRYPTION_KEY* secrets.');
+  if (step4Idx !== -1 && SSH_PRIVATE_KEY_REF_RE.test(step4Plus)) errors.push('ci.yml: Step 4+ read-only verification must not expose VPS_SSH_PRIVATE_KEY secrets.');
   if (!strictHardening) return;
-
-  if (!/\bverify_only\b/.test(fullText) || !/\bdeploy_and_verify\b/.test(fullText)) {
-    errors.push('ci.yml: workflow_dispatch must preserve both verify_only and deploy_and_verify modes.');
-  }
+  if (!/\bverify_only\b/.test(fullText) || !/\bdeploy_and_verify\b/.test(fullText)) errors.push('ci.yml: workflow_dispatch must preserve both verify_only and deploy_and_verify modes.');
   const step3Idx = deployJob.indexOf('3. Automated Deploy');
   const step5Idx = deployJob.indexOf('5. Optional Host VM Read-Only Diagnostics');
   const step3 = step3Idx !== -1 && step4Idx > step3Idx ? deployJob.slice(step3Idx, step4Idx) : '';
   const step4 = step4Idx !== -1 ? deployJob.slice(step4Idx, step5Idx > step4Idx ? step5Idx : deployJob.length) : '';
   const step5 = step5Idx !== -1 ? deployJob.slice(step5Idx) : '';
-
   if (!step3) {
     errors.push('ci.yml: missing Step 3 Automated Deploy block before Step 4.');
   } else {
@@ -330,19 +299,11 @@ export function checkCiWorkflow(jobs, fullText, errors, { strictHardening = fals
       /curl\s[^\n]*--fail/.test(step3) && /VPS_DEPLOY_HOOK_URL\}?["']?\s*=~\s*\^https:\/\/[^\n]*\n(?:[^\n]*\n){0,2}\s*exit\s+1\b/.test(step3) &&
       /--proto\s+['"]?=https['"]?/.test(step3) && /--proto-redir\s+['"]?=https['"]?/.test(step3);
     if (!hookOk) errors.push("ci.yml: Step 3 must guard VPS_DEPLOY_HOOK_URL with fail-closed ^https:// + Authorization: Bearer + curl --fail --proto '=https' --proto-redir '=https'.");
-    if (!/\belse\b[\s\S]*\bexit\s+1\b/.test(step3) || /skipping optional capsule deploy \(no-op\)/i.test(step3)) {
-      errors.push('ci.yml: Step 3 must fail closed (else exit 1) when no deployment provider is configured.');
-    }
+    if (!/\belse\b[\s\S]*\bexit\s+1\b/.test(step3) || /skipping optional capsule deploy \(no-op\)/i.test(step3)) errors.push('ci.yml: Step 3 must fail closed (else exit 1) when no deployment provider is configured.');
   }
-  if (!/EXPECTED_SHA:.*inputs\.mode\s*==\s*'deploy_and_verify'/.test(step4)) {
-    errors.push('ci.yml: Step 4 EXPECTED_SHA must bind github.sha on both push and deploy_and_verify dispatch.');
-  }
-  if (!/APP_PUBLIC_URL:.*vars\.APP_PUBLIC_URL\s*\|\|\s*secrets\.APP_PUBLIC_URL\s*\|\|\s*'https:\/\/app\.hymum\.com'/.test(step5) || !/verify-live[^\n]*--app-public-url/.test(step5)) {
-    errors.push('ci.yml: Step 5 verify-live must inject canonical APP_PUBLIC_URL for live Wake-Shield revision drift detection.');
-  }
-  if (!/EXPECTED_COMMIT_SHA:.*inputs\.mode\s*==\s*'deploy_and_verify'/.test(step5)) {
-    errors.push('ci.yml: Step 5 EXPECTED_COMMIT_SHA must bind github.sha on both push and deploy_and_verify dispatch.');
-  }
+  if (!/EXPECTED_SHA:.*inputs\.mode\s*==\s*'deploy_and_verify'/.test(step4)) errors.push('ci.yml: Step 4 EXPECTED_SHA must bind github.sha on both push and deploy_and_verify dispatch.');
+  if (!/APP_PUBLIC_URL:.*vars\.APP_PUBLIC_URL\s*\|\|\s*secrets\.APP_PUBLIC_URL\s*\|\|\s*'https:\/\/app\.hymum\.com'/.test(step5) || !/verify-live[^\n]*--app-public-url/.test(step5)) errors.push('ci.yml: Step 5 verify-live must inject canonical APP_PUBLIC_URL for live Wake-Shield revision drift detection.');
+  if (!/EXPECTED_COMMIT_SHA:.*inputs\.mode\s*==\s*'deploy_and_verify'/.test(step5)) errors.push('ci.yml: Step 5 EXPECTED_COMMIT_SHA must bind github.sha on both push and deploy_and_verify dispatch.');
 }
 
 const OVERNIGHT_CALLER_STAGES = Object.freeze([
@@ -360,9 +321,20 @@ export function checkOvernightOrchestratorWorkflow(jobs, fullText, errors) {
   const lines = txt.split('\n');
   const jobsIdx = lines.findIndex((l) => /^jobs:\s*(?:#.*)?$/.test(l));
   const headerLines = jobsIdx === -1 ? lines : lines.slice(0, jobsIdx);
-  if (!hasScheduleTrigger(txt) || !/cron:\s*['"]?17 1 \* \* \*['"]?/.test(txt)) errors.push("overnight-orchestrator.yml: must declare single off-peak schedule cron '17 1 * * *'.");
+  if (!hasScheduleTrigger(txt) || !/cron:\s*['"]?17 3 \* \* \*['"]?/.test(txt)) errors.push("overnight-orchestrator.yml: must declare backup off-peak schedule cron '17 3 * * *'.");
   if (!hasYamlKeyInSection(headerLines, 0, 'concurrency', 'group', /^['"]?overnight-turbo-train['"]?$/) || !hasYamlKeyInSection(headerLines, 0, 'concurrency', 'cancel-in-progress', /^false$/)) {
     errors.push('overnight-orchestrator.yml: concurrency must use static group "overnight-turbo-train" with cancel-in-progress: false.');
+  }
+  const preLines = jobs.get('preflight-guard');
+  if (!preLines) errors.push('overnight-orchestrator.yml: missing Stage 0 inline job "preflight-guard".');
+  else {
+    const { headerLines: pHead } = splitJobSteps(preLines);
+    const pTxt = preLines.join('\n');
+    const pTm = Number(pHead.join('\n').match(/^\s*timeout-minutes:\s*(\d+)\s*(?:#.*)?$/m)?.[1] || 0);
+    if (!hasYamlKeyInSection(pHead, 4, 'env', 'PG_POOL_MAX', /^['"]?2['"]?$/)) errors.push("overnight-orchestrator.yml [job:preflight-guard]: must set PG_POOL_MAX: '2'.");
+    if (pTm < 30) errors.push(`overnight-orchestrator.yml [job:preflight-guard]: timeout-minutes must be >= 30 (got ${pTm || 'unset'}).`);
+    if (!/node scripts\/overnight-preflight\.mjs/.test(pTxt)) errors.push('overnight-orchestrator.yml [job:preflight-guard]: must invoke node scripts/overnight-preflight.mjs.');
+    if (!hasYamlKeyInSection(pHead, 4, 'outputs', 'should_run', /steps\.preflight\.outputs\.should_run/)) errors.push('overnight-orchestrator.yml [job:preflight-guard]: must expose should_run output.');
   }
   for (const [jobId, targetWf] of OVERNIGHT_CALLER_STAGES) {
     const jLines = jobs.get(jobId);
@@ -370,12 +342,18 @@ export function checkOvernightOrchestratorWorkflow(jobs, fullText, errors) {
     if (!jLines.join('\n').includes(`uses: ${targetWf}`)) errors.push(`overnight-orchestrator.yml [job:${jobId}]: must call ${targetWf}.`);
     if (!hasYamlKeyInSection(jLines, 4, 'with', 'trigger_source', /^['"]?overnight['"]?$/)) errors.push(`overnight-orchestrator.yml [job:${jobId}]: must pass explicit trigger_source: 'overnight'.`);
   }
+  const dpLines = jobs.get('daily-pulse');
+  if (dpLines && (!/^\s*needs:\s*\[[^\]]*\bpreflight-guard\b[^\]]*\]/m.test(dpLines.join('\n')) || !dpLines.join('\n').includes("needs.preflight-guard.outputs.should_run == 'true'"))) {
+    errors.push("overnight-orchestrator.yml [job:daily-pulse]: must depend on preflight-guard and gate on needs.preflight-guard.outputs.should_run == 'true'.");
+  }
   for (const jobId of ['phase1b-pass2', 'creator-sync', 'taxonomy-harvester', 'taxonomy-harvester-pass2', 'creator-profile-metrics', 'domain-intelligence', 'maintenance-retention', 'kickoff-tail']) {
     const jLines = jobs.get(jobId);
     if (!jLines) continue;
     const { headerLines: jHead } = splitJobSteps(jLines);
-    if (!collectMultilineKeyEntries(jHead, new Set(['if'])).some((e) => /always\(\)\s*&&\s*!cancelled\(\)/.test(e.value))) {
-      errors.push(`overnight-orchestrator.yml [job:${jobId}]: downstream stage must declare if: always() && !cancelled().`);
+    const ifVals = collectMultilineKeyEntries(jHead, new Set(['if']));
+    if (!ifVals.some((e) => /always\(\)\s*&&\s*!cancelled\(\)/.test(e.value))) errors.push(`overnight-orchestrator.yml [job:${jobId}]: downstream stage must declare if: always() && !cancelled().`);
+    if (!/^\s*needs:\s*\[[^\]]*\bpreflight-guard\b[^\]]*\]/m.test(jHead.join('\n')) || !ifVals.some((e) => e.value.includes("needs.preflight-guard.outputs.should_run == 'true'"))) {
+      errors.push(`overnight-orchestrator.yml [job:${jobId}]: downstream stage must depend on preflight-guard and gate on needs.preflight-guard.outputs.should_run == 'true'.`);
     }
   }
   const p2Lines = jobs.get('phase1b-pass2') || [];
@@ -387,9 +365,7 @@ export function checkOvernightOrchestratorWorkflow(jobs, fullText, errors) {
     errors.push("overnight-orchestrator.yml [job:taxonomy-harvester-pass2]: must depend on taxonomy-harvester and gate on needs.taxonomy-harvester.outputs.needs_resume == 'true'.");
   }
   const cpmTxt = (jobs.get('creator-profile-metrics') || []).join('\n');
-  if (cpmTxt && !/^\s*needs:\s*\[[^\]]*\btaxonomy-harvester-pass2\b[^\]]*\]/m.test(cpmTxt)) {
-    errors.push('overnight-orchestrator.yml [job:creator-profile-metrics]: must declare needs including taxonomy-harvester-pass2.');
-  }
+  if (cpmTxt && !/^\s*needs:\s*\[[^\]]*\btaxonomy-harvester-pass2\b[^\]]*\]/m.test(cpmTxt)) errors.push('overnight-orchestrator.yml [job:creator-profile-metrics]: must declare needs including taxonomy-harvester-pass2.');
   const csLines = jobs.get('creator-sync') || [];
   if (csLines.length > 0 && !hasYamlKeyInSection(csLines, 4, 'with', 'force_refresh', /^['"]?false['"]?$/)) errors.push("overnight-orchestrator.yml [job:creator-sync]: must pass explicit force_refresh: false.");
   const maintLines = jobs.get('maintenance-retention');
@@ -405,10 +381,34 @@ export function checkOvernightOrchestratorWorkflow(jobs, fullText, errors) {
   if (!tailLines) errors.push('overnight-orchestrator.yml: missing Stage 7 inline job "kickoff-tail".');
   else {
     const tTxt = tailLines.join('\n');
+    const { headerLines: tHead } = splitJobSteps(tailLines);
     if (!/^\s*runs-on:\s*ubuntu-slim\s*(?:#.*)?$/m.test(tTxt)) errors.push('overnight-orchestrator.yml [job:kickoff-tail]: must use runs-on: ubuntu-slim.');
     if (SETUP_PAE_NODE_ACTION_RE.test(tTxt)) errors.push('overnight-orchestrator.yml [job:kickoff-tail]: ubuntu-slim kickoff job must not invoke setup-pae-node.');
     if (!NOTIFY_FANOUT_ACTION_RE.test(tTxt) || !tTxt.includes('/api/overnight/tail-drain/start') || !tTxt.includes('overnight_tail')) {
       errors.push("overnight-orchestrator.yml [job:kickoff-tail]: must invoke notify-fanout against /api/overnight/tail-drain/start with trigger_source/source 'overnight_tail'.");
+    }
+    for (const outKey of ['http_status', 'tail_stage', 'cutoff_reached', 'error_count']) {
+      if (!hasYamlKeyInSection(tHead, 4, 'outputs', outKey, new RegExp(`steps\\.kickoff\\.outputs\\.${outKey}`))) {
+        errors.push(`overnight-orchestrator.yml [job:kickoff-tail]: must expose ${outKey} output from kickoff step.`);
+      }
+    }
+  }
+  const digLines = jobs.get('overnight-digest');
+  if (!digLines) errors.push('overnight-orchestrator.yml: missing Stage 8 inline job "overnight-digest".');
+  else {
+    const { headerLines: dHead } = splitJobSteps(digLines);
+    const dTxt = digLines.join('\n');
+    const dIfs = collectMultilineKeyEntries(dHead, new Set(['if']));
+    if (!dIfs.some((e) => /\balways\(\)/.test(e.value)) || dIfs.some((e) => /!cancelled\(\)/.test(e.value))) {
+      errors.push('overnight-orchestrator.yml [job:overnight-digest]: must declare if: always() without !cancelled() so heartbeat cleanup runs even on cancellation.');
+    }
+    if (!dIfs.some((e) => e.value.includes("needs.preflight-guard.result == 'cancelled'"))) {
+      errors.push("overnight-orchestrator.yml [job:overnight-digest]: if: must include needs.preflight-guard.result == 'cancelled' so cancelled preflight runs still clear state.");
+    }
+    if (!hasYamlKeyInSection(dHead, 4, 'env', 'PG_POOL_MAX', /^['"]?2['"]?$/)) errors.push("overnight-orchestrator.yml [job:overnight-digest]: must set PG_POOL_MAX: '2'.");
+    if (!/node scripts\/overnight-digest\.mjs/.test(dTxt)) errors.push('overnight-orchestrator.yml [job:overnight-digest]: must invoke node scripts/overnight-digest.mjs.');
+    if (!/^\s*needs:\s*\[[^\]]*\bpreflight-guard\b[^\]]*\bkickoff-tail\b[^\]]*\]/m.test(dHead.join('\n'))) {
+      errors.push('overnight-orchestrator.yml [job:overnight-digest]: needs must include preflight-guard through kickoff-tail.');
     }
   }
 }
