@@ -5,7 +5,8 @@
  */
 
 import assert from 'node:assert/strict';
-import { resolveDynamicFleetWorkerCount, serializeFleetMatrixJson } from '../../scripts/lib/fleet-runner.mjs';
+import { resolveOptionAShardCount } from '../../scripts/lib/fleet-matrix.mjs';
+import { serializeFleetMatrixJson } from '../../scripts/lib/fleet-runner.mjs';
 import { runKeywordFleetDispatch } from '../../scripts/lib/keyword-fleet-dispatch.mjs';
 import { runKeywordFleetConsolidate } from '../../scripts/lib/keyword-fleet-consolidate.mjs';
 import { runGlobalKeywordSweepMode } from '../../scripts/lib/keyword-velocity-mode-a.mjs';
@@ -134,8 +135,8 @@ export async function runPhase4A2SingleKeywordSwitchParityTests() {
   });
   const singleRes = await runKeywordFleetDispatch({ sql: singleSerpOnlySql, env: { TARGET_KEYWORD: 'serp only kw', WORKSPACE_ID: '1', RUN_KEYWORD_EXPANSION: 'false' } });
   assert.deepEqual(
-    [singleRes.mode, singleRes.phase1aMatrixTasks[0].serp_keyword_ids, singleRes.phase1aMatrixTasks[0].keyword_ids, singleRes.matrixTasks.length, singleRes.phase1aMatrixTasks[0].velocity_keyword_ids, singleRes.phase1aMatrixTasks[0].enable_serp_harvest],
-    ['pin_partition', '301', '301', 0, '', true]
+    [singleRes.mode, singleRes.phase1aMatrixTasks[0].serp_keyword_ids, 'keyword_ids' in singleRes.phase1aMatrixTasks[0], singleRes.matrixTasks.length, singleRes.phase1aMatrixTasks[0].velocity_keyword_ids, singleRes.phase1aMatrixTasks[0].enable_serp_harvest],
+    ['pin_partition', '301', false, 0, '', true]
   );
   assert.ok(singleSerpOnlySql.calls.some((c) => /velocity_tracking_enabled/i.test(c.sql)));
 
@@ -160,14 +161,14 @@ export async function runPhase4A2SingleKeywordSwitchParityTests() {
   await runSingleKeywordPartitionMode({ sql: modeBStandaloneSql, cfg: makeModeBCfg({ targetKeyword: 'standalone kw', keywordIdInput: 43 }) });
   assert.ok(modeBStandaloneSql.calls.some((c) => /FROM keyword_serp_positions/i.test(c.sql)));
 
-  // 5. Phase 1 W1.1: Canonical 1..20 scaling, < 256 KB compact matrix & 0-SERP creator daily snapshots
+  // 5. Option A+ unified scaling, < 256 KB compact matrix & 0-SERP creator daily snapshots
   const dynEnv = { DYNAMIC_SHARD_SIZING: 'true' };
   assert.deepEqual([
-    resolveDynamicFleetWorkerCount({ itemCount: 1, effectivePinWorkload: 10, env: dynEnv }),
-    resolveDynamicFleetWorkerCount({ itemCount: 1, effectivePinWorkload: 11, env: dynEnv }),
-    resolveDynamicFleetWorkerCount({ itemCount: 20, effectivePinWorkload: 0, env: dynEnv }),
-    resolveDynamicFleetWorkerCount({ itemCount: 1, effectivePinWorkload: 101, env: dynEnv })
-  ], [1, 2, 20, 20]);
+    resolveOptionAShardCount({ workload: 999, itemsPerShard: 5000, minFloorThreshold: 1000, minShards: 2, maxShards: 20, snapToDivisorsOf20: true }),
+    resolveOptionAShardCount({ workload: 1000, itemsPerShard: 5000, minFloorThreshold: 1000, minShards: 2, maxShards: 20, snapToDivisorsOf20: true }),
+    resolveOptionAShardCount({ workload: 55000, itemsPerShard: 5000, minFloorThreshold: 1000, minShards: 2, maxShards: 20, snapToDivisorsOf20: true }),
+    resolveOptionAShardCount({ workload: 55000, itemsPerShard: 5000, minFloorThreshold: 1000, minShards: 2, maxShards: 12, snapToDivisorsOf20: true })
+  ], [1, 2, 20, 10]);
   assert.throws(() => serializeFleetMatrixJson([{ pad: 'a'.repeat(260 * 1024) }]), /exceeds GitHub Actions output limit/i);
 
   const manyKwRows = Array.from({ length: 55 }, (_, i) => ({ id: 1000 + i, keyword: `kw-${i}`, category: 'General', target_pin_count: 20, effective_serp_top_n: 20 }));
@@ -179,17 +180,17 @@ export async function runPhase4A2SingleKeywordSwitchParityTests() {
     return [];
   });
   const compactRes = await runKeywordFleetDispatch({ sql: compactModeASql, env: { WORKSPACE_ID: '2', ...dynEnv } });
-  assert.deepEqual([compactRes.taskCount, compactRes.matrixTasks[0].compact_matrix, compactRes.matrixTasks[0].serp_keyword_ids, compactRes.matrixTasks[0].velocity_keyword_ids], [12, true, '', '']);
+  assert.deepEqual([compactRes.phase1aTaskCount, compactRes.phase1bTaskCount, compactRes.matrixTasks[0].compact_matrix, compactRes.matrixTasks[0].serp_keyword_ids, compactRes.matrixTasks[0].velocity_keyword_ids], [3, 2, true, '', '']);
   assert.ok(Buffer.byteLength(JSON.stringify(compactRes.matrixTasks), 'utf8') < 256 * 1024);
 
   const zeroSerpCreatorSql = createMockSql((q) => {
     if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, default_serp_top_n: 20 }];
-    if (/FROM public\.workspace_creator_tracked_pins/i.test(q)) return [{ total: 120 }];
+    if (/FROM public\.workspace_creator_tracked_pins/i.test(q)) return [{ remaining: 120 }];
     if (/COUNT\(/i.test(q)) return [{ total: 0 }];
     return [];
   });
   const zeroSerpRes = await runKeywordFleetDispatch({ sql: zeroSerpCreatorSql, env: { WORKSPACE_ID: '2', ...dynEnv } });
-  assert.deepEqual([zeroSerpRes.mode, zeroSerpRes.taskCount, zeroSerpRes.matrixTasks[0].creator_tracked_pins_count], ['keyword_sweep', 12, 120]);
+  assert.deepEqual([zeroSerpRes.mode, zeroSerpRes.taskCount, zeroSerpRes.matrixTasks[0].due_velocity_pins_count], ['keyword_sweep', 1, 120]);
 
   // 6. Expansion-only Stage-0 dispatch when SERP & velocity disabled across Mode B & Mode C
   const expOnlyModeBSql = createMockSql((q) => {

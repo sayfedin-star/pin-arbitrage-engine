@@ -99,6 +99,11 @@ on:
         required: false
         type: boolean
         default: false
+      skip_wakeup:
+        description: 'Skip preemptive host wakeup (default: false)'
+        required: false
+        type: string
+        default: 'false'
       trigger_source:
         description: 'Dispatch origin (overnight / manual / fanout)'
         required: false
@@ -168,6 +173,7 @@ jobs:
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          skip-wakeup: ${{ inputs.skip_wakeup || 'false' }}
 
       - name: 4. Execute Fleet Orchestrator & Dispatcher
         id: dispatcher

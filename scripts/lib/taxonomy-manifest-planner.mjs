@@ -8,13 +8,14 @@
  */
 
 import crypto from 'node:crypto';
+import { resolveOptionAShardCount } from './fleet-matrix.mjs';
 import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
 import { clampPgVarchar, stripPgNulAndLoneSurrogates } from '../../src/domain/pg-payload-guards.mjs';
 import { jsonbParam } from '../../src/utils.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 
 export const MAX_TAXONOMY_SHARDS = 20;
-const TAXONOMY_TERMS_PER_SHARD = 50;
+const TAXONOMY_TERMS_PER_SHARD = 100;
 const MANIFEST_CACHE_KIND = 'harvest_manifest';
 
 const normalizeCountry = (raw) => {
@@ -232,8 +233,13 @@ export function computeDynamicShardPlan(dueCount, {
     env
   });
   const count = Math.max(0, Math.trunc(Number(dueCount) || 0));
-  if (count === 0) return { strategy: 'noop', shardCount: 0, shards: [] };
-  const shardCount = Math.min(budget.maxShards, Math.ceil(count / TAXONOMY_TERMS_PER_SHARD));
+  const shardCount = resolveOptionAShardCount({
+    workload: count,
+    itemsPerShard: TAXONOMY_TERMS_PER_SHARD,
+    minShards: 1,
+    maxShards: budget.maxShards
+  });
+  if (shardCount === 0) return { strategy: 'noop', shardCount: 0, shards: [] };
   const shards = Array.from({ length: shardCount }, (_, idx) => ({
     worker_index: idx,
     worker_total: shardCount,

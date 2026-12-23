@@ -25,7 +25,7 @@ import {
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { redactText } from '../src/lib/ci-redaction.mjs';
 import { normalizeExternalDomain } from '../src/domain/pin-intelligence-domain.mjs';
-import { clampInt, parseBoolFlag } from './lib/fleet-matrix.mjs';
+import { clampInt, parseBoolFlag, resolveOptionAShardCount } from './lib/fleet-matrix.mjs';
 import { resolveFleetLaneBudget } from './lib/fleet-lane-budget.mjs';
 import { syncStage0OvernightHeartbeatOrCap } from '../src/modules/overnight/overnight-collision-guard.mjs';
 import {
@@ -57,7 +57,7 @@ const MODE_ALIASES = Object.freeze({
   full: 'all'
 });
 
-const DOMAINS_PER_SHARD = 25;
+const DOMAINS_PER_SHARD = 75;
 
 export function computeDomainShardCount(dueCount, optionsOrMax = {}) {
   const opts = (typeof optionsOrMax === 'number' || typeof optionsOrMax === 'string')
@@ -71,7 +71,7 @@ export function computeDomainShardCount(dueCount, optionsOrMax = {}) {
   const budget = resolveFleetLaneBudget({
     workflow: 'domain_intel', lane, triggerSource, requestedMaxShards: maxShards, env
   });
-  return Math.min(budget.maxShards, Math.ceil(n / DOMAINS_PER_SHARD));
+  return resolveOptionAShardCount({ workload: n, itemsPerShard: DOMAINS_PER_SHARD, minShards: 1, maxShards: budget.maxShards });
 }
 
 /**

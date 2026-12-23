@@ -33,10 +33,13 @@ export function executeUmpInsertMissingOnlyBatchSql(tx, rows) {
   const stripToastMetaFrag = makeRawSqlFragment(tx, TOAST_BLOAT_ARRAY_LITERAL);
   const stripForbiddenMetaFrag = makeRawSqlFragment(tx, FORBIDDEN_META_ARRAY_LITERAL);
   const insertVaCapSql = buildCapVisualAnnotationsSql(tx, 'rb.visual_annotations');
+  const safeRows = Array.isArray(rows)
+    ? rows.map((r) => (r && r.was_live_scraped !== true ? { ...r, is_hydrated: false } : r))
+    : rows;
 
   return tx`
     WITH raw_batch AS (
-      SELECT * FROM jsonb_to_recordset(${jsonbParam(tx, rows)}) AS u(
+      SELECT * FROM jsonb_to_recordset(${jsonbParam(tx, safeRows)}) AS u(
         pin_id text, creator_username text, pinner_username text, origin_creator_username text,
         board_id text, board_name text, board_slug text, board_url text, board_order_modified_at text,
         title text, domain text, clean_domain text, destination_url text, is_linkless boolean,
@@ -83,7 +86,7 @@ export function executeUmpInsertMissingOnlyBatchSql(tx, rows) {
         ELSE NULL::bigint
       END,
       rb.comment_count, rb.share_count, rb.reaction_count,
-      (COALESCE(rb.is_hydrated, FALSE) OR rb.save_count IS NOT NULL),
+      COALESCE(rb.is_hydrated, FALSE),
       rb.daily_save_velocity, rb.daily_repin_velocity, rb.delta_saves_24h, rb.delta_repins_24h,
       rb.gains_5d, rb.gains_7d, rb.gains_10d, rb.gains_15d,
       COALESCE(rb.is_product, FALSE), COALESCE(rb.is_video, FALSE), COALESCE(rb.is_carousel, FALSE),

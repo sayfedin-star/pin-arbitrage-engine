@@ -22,11 +22,11 @@ import { buildHuntOverridesFromBody } from '../src/routes/newborn-helpers.mjs';
 import { buildWorkspaceExternalDomainsCteSql } from '../src/modules/domains/enrichment-scope-sql.mjs';
 import { getDatabaseEnrichmentStats } from '../src/modules/domains/whois-age-service.mjs';
 import { getDatabaseMonetizationStats } from '../src/modules/domains/ad-network-service.mjs';
-import { isWatchlistFullSweepDue, loadWatchlistCreatorContext, stampWatchlistCreatorSweep, runPhase1BWatchlistFullSweep, fetchTrackedCreatorPinsForWorker } from '../scripts/creator-velocity-crawler.mjs';
+import { isWatchlistFullSweepDue, loadWatchlistCreatorContext, stampWatchlistCreatorSweep, runPhase1BWatchlistFullSweep } from '../scripts/creator-velocity-crawler.mjs';
 import { runModeACreatorSweep } from '../scripts/lib/creator-velocity-phase1b.mjs';
 import { queryActiveCreatorsForDispatch, queryDispatchTelemetryCounts } from '../scripts/lib/creator-fleet-helpers.mjs';
 import { fetchWatchlistPinsForWorker } from '../scripts/lib/keyword-velocity-pools.mjs';
-import { fetchStandaloneVelocityCounts } from '../scripts/lib/keyword-fleet-dispatch-folder-queries.mjs';
+import { countDueVelocityPins } from '../scripts/lib/keyword-fleet-resume.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getSettingsPageHtml } from '../src/ui/settings/index.mjs';
@@ -410,8 +410,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
           return { ok: true, boards_crawled: 1, boards_found: 1, board_pins_ingested: 10, created_pins_ingested: 5, errors: [] };
         },
         stampWatchlistCreatorSweepFn: async (sqlArg, st) => stampWatchlistCreatorSweep(sqlArg, st)
-      }),
-      runPhase2TrackedPinsHydrationFn: async () => ({ sliceCount: 0, refreshedCount: 0, pidgetsHitCount: 0, syncedCount: 0 })
+      })
     });
 
     // Phase 1A Daily Metrics: ON/ON, ON/OFF, Campaign-preserved, and WS2-enabled shared creator run; OFF/ON & OFF/OFF skip!
@@ -432,9 +431,8 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     await stampWatchlistCreatorSweep(sqlSpy, { username: 'creator_on_on', workspaceId: 1 });
     await queryActiveCreatorsForDispatch(sqlSpy, { workspaceId: 1 });
     await queryDispatchTelemetryCounts(sqlSpy, { workspaceId: 1 });
-    await fetchTrackedCreatorPinsForWorker(sqlSpy, { workerIndex: 0, workerTotal: 20, workspaceId: 1 });
     await fetchWatchlistPinsForWorker(sqlSpy, { workerIndex: 0, workerTotal: 20, workspaceId: 1 });
-    await fetchStandaloneVelocityCounts(sqlSpy, 1);
+    await countDueVelocityPins(sqlSpy, { workspaceId: 1 });
 
     const allSql = sqlSpy.calls.map((c) => c.sql).join('\n---\n');
     assert.ok(allSql.includes('watchlist_daily_metrics_enabled'), 'Fleet SQL must gate on watchlist_daily_metrics_enabled');

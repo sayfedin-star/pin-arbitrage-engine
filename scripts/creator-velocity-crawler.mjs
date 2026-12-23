@@ -16,11 +16,12 @@
  *    - Phase 1B: Watchlisted `full_sweep` (Incremental 7d Fast-Sync + weekly
  *      Board totals/gains refresh, 100% zero-cookie without auth cookie gate)
  *      for unpaused due creators, stamping `last_swept_at` & `next_sweep_at`.
- *    - Phase 2: 20-worker `workspace_creator_tracked_pins` Pidgets hydration
- *      (`idx_wctp_active_mod20`, skipping paused watchlisted creators, 50-pin batches).
  *
  * 2. MODE='single_account_swarm' (Single-Account 20-Worker Swarm):
  *    - Zero-cookie profile, boards, and catalog hydration across 20 workers.
+ *
+ * 3. MODE='multi_account_batch' (Multi-Account Interactive Batch):
+ *    - Zero-cookie profile, boards, and tracked-pin catalog hydration across workers.
  */
 
 import path from 'node:path';
@@ -42,7 +43,6 @@ import {
 } from './lib/fleet-runner.mjs';
 import { redactCreator, redactText } from '../src/lib/ci-redaction.mjs';
 import {
-  PHASE2_PIDGETS_DEDUP_MINUTES,
   isWatchlistFullSweepDue,
   loadWatchlistCreatorContext,
   stampWatchlistCreatorSweep,
@@ -61,11 +61,7 @@ import {
   runPhase1BWatchlistFullSweep,
   runModeACreatorSweep
 } from './lib/creator-velocity-phase1b.mjs';
-import {
-  fetchTrackedCreatorPinsForWorker,
-  runPhase2TrackedPinsHydration,
-  runSingleAccountSwarm
-} from './lib/creator-velocity-phase2.mjs';
+import { runSingleAccountSwarm } from './lib/creator-velocity-swarm.mjs';
 import { parseTargetAccountsCsv } from './lib/creator-fleet-helpers.mjs';
 import {
   resolveAssignedAccountIds,
@@ -77,7 +73,7 @@ export {
   parseWorkerRuntimeEnv, run as runCreatorVelocityWorker, runMultiAccountBatchWorker, isWatchlistFullSweepDue, loadWatchlistCreatorContext,
   stampWatchlistCreatorSweep, updateCreatorPhase1Metadata, flushCreatorProfilesChunk,
   prehydrateCreatorCatalogWithPidgets, processCreatorCatalogPin, purgeDeadCreatorsImmediate,
-  runPhase1ABatchPulse, runPhase1BWatchlistFullSweep, fetchTrackedCreatorPinsForWorker, runPhase2TrackedPinsHydration
+  runPhase1ABatchPulse, runPhase1BWatchlistFullSweep
 };
 
 const isDirectCrawlerRun = Boolean(
@@ -175,10 +171,10 @@ async function run({ sql: dbSql, signal = null, env = process.env, runModeACreat
     return batchRes;
   }
 
-  // MODE A: Global Phased 20-Worker Creator Swarm
+  // MODE A: Global Phased 20-Worker Creator Swarm (Phase 1A + Phase 1B)
   const myAccountIds = await resolveAssignedAccountIds(dbSql, cfg);
   if (myAccountIds.length === 0) {
-    console.log(`[Phase 1] Worker #${cfg.workerIndex + 1}/${cfg.workerTotal} has 0 assigned creator accounts; proceeding directly to Phase 2 tracked pins slice.`);
+    console.log(`[Phase 1] Worker #${cfg.workerIndex + 1}/${cfg.workerTotal} has 0 assigned creator accounts.`);
   } else {
     console.log(`[Phase 1] Assigned ${myAccountIds.length} creator account(s) to Worker #${cfg.workerIndex + 1}/${cfg.workerTotal}...`);
   }
@@ -198,29 +194,23 @@ async function run({ sql: dbSql, signal = null, env = process.env, runModeACreat
     env,
     signal,
     deadlineMs,
-    pidgetsDedupMinutes: PHASE2_PIDGETS_DEDUP_MINUTES,
     loadWatchlistCreatorContextFn: loadWatchlistCreatorContext,
     runPhase1ABatchPulseFn: runPhase1ABatchPulse,
-    runPhase1BWatchlistFullSweepFn: runPhase1BWatchlistFullSweep,
-    runPhase2TrackedPinsHydrationFn: runPhase2TrackedPinsHydration
+    runPhase1BWatchlistFullSweepFn: runPhase1BWatchlistFullSweep
   });
   if (sweepRes.aborted) return;
-  const { phase1aRes, phase1bRes, phase2Res } = sweepRes;
+  const { phase1aRes, phase1bRes } = sweepRes;
 
   console.log(
     `\n✅ Swarm Worker #${cfg.workerIndex + 1}/${cfg.workerTotal} Complete: ` +
     `Phase 1A pulsed=${phase1aRes.accountsProcessed} (pruned=${phase1aRes.prunedCount}, failedBatches=${Number(phase1aRes?.failedBatches || 0)}) | ` +
-    `Phase 1B fullSweeps=${phase1bRes.sweptCount}/${phase1bRes.eligibleCount} | ` +
-    `Phase 2 trackedPins=${phase2Res.refreshedCount}/${phase2Res.sliceCount}.`
+    `Phase 1B fullSweeps=${phase1bRes.sweptCount}/${phase1bRes.eligibleCount}.`
   );
 
   if (cfg.stepSummaryPath) {
     let md = `### 🐝 Swarm Worker #${cfg.workerIndex + 1}/${cfg.workerTotal} Summary\n\n`;
     md += `- **Phase 1A Pulsed Creators**: **${phase1aRes.accountsProcessed}** (Dead 0/0 & 1/1 Pruned: **${phase1aRes.prunedCount}**, Failed Flush Batches: **${Number(phase1aRes?.failedBatches || 0)}**)\n`;
-    md += `- **Phase 1B Watchlist Full Sweeps**: **${phase1bRes.sweptCount}/${phase1bRes.eligibleCount}** (Stamped: **${phase1bRes.stampedCount}**)\n`;
-    md += `- **Phase 2 Tracked Creator Pins Slice**: **${phase2Res.sliceCount}** pins\n`;
-    md += `- **Refreshed via Pidgets / Fast-Path**: **${phase2Res.refreshedCount}** pins (Pidgets hits: **${phase2Res.pidgetsHitCount}**)\n`;
-    md += `- **Master Pins Synced to PostgreSQL**: **${phase2Res.syncedCount}**\n\n`;
+    md += `- **Phase 1B Watchlist Full Sweeps**: **${phase1bRes.sweptCount}/${phase1bRes.eligibleCount}** (Stamped: **${phase1bRes.stampedCount}**)\n\n`;
     appendStepSummary(md, cfg.stepSummaryPath);
   }
 
@@ -240,7 +230,7 @@ async function run({ sql: dbSql, signal = null, env = process.env, runModeACreat
     throw new Error(`Creator velocity sweep failed: ${failureReasons.join('; ')}`);
   }
 
-  return { phase1aRes, phase1bRes, phase2Res };
+  return { phase1aRes, phase1bRes };
 }
 
 if (isDirectCrawlerRun) {

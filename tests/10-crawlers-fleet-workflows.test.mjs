@@ -26,10 +26,7 @@ import {
   runNewbornRollingGainsPropagationTests,
   runCreatorFleetAndPhase1APurgeTests
 } from './helpers/t10-rolling-gains-and-phase1a-tests.mjs';
-import {
-  runPhase1BWatchlistFullSweepTests,
-  runPhase2TrackedPinsShardingTests
-} from './helpers/t10-phase1b-and-phase2-tests.mjs';
+import { runPhase1BWatchlistFullSweepTests } from './helpers/t10-phase1b-and-phase2-tests.mjs';
 import {
   runLiveReadOnlyEvaluatorsTests,
   runBoardMatcherAndCreatorFleetMatrixTests
@@ -80,10 +77,6 @@ describe('10. Crawler Workspace Isolation, 429 Non-Tombstoning & Cluster Pin Gra
 
   it('runs Phase 1B zero-cookie Full Sweep ONLY for eligible unpaused due watchlisted creators and stamps last_swept_at & next_sweep_at', async () => {
     await runPhase1BWatchlistFullSweepTests();
-  });
-
-  it('shards Phase 2 workspace_creator_tracked_pins via idx_wctp_active_mod20, skips paused watchlisted creators, and hydrates in 50-pin Pidgets batches', async () => {
-    await runPhase2TrackedPinsShardingTests();
   });
 });
 

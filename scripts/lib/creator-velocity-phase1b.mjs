@@ -167,9 +167,9 @@ export async function runPhase1BWatchlistFullSweep(
 }
 
 /**
- * Orchestrates Mode A (`creator_sweep`) Phases 1A -> 1B -> 2 for a worker's assigned creators.
+ * Orchestrates Mode A (`creator_sweep`) Phases 1A -> 1B for a worker's assigned creators.
  * Strictly honors `crawlMode === 'pulse_only'` by running Phase 1A profile pulse + dead-account
- * pruning while skipping Phase 1B watchlist full board sweeps and Phase 2 catalog pin hydration.
+ * pruning while skipping Phase 1B watchlist full board sweeps.
  */
 export async function runModeACreatorSweep(
   dbSql,
@@ -179,11 +179,9 @@ export async function runModeACreatorSweep(
     env = process.env,
     signal = null,
     deadlineMs = null,
-    pidgetsDedupMinutes = 360,
     loadWatchlistCreatorContextFn,
     runPhase1ABatchPulseFn,
-    runPhase1BWatchlistFullSweepFn = runPhase1BWatchlistFullSweep,
-    runPhase2TrackedPinsHydrationFn
+    runPhase1BWatchlistFullSweepFn = runPhase1BWatchlistFullSweep
   } = {}
 ) {
   const isPulseOnly = String(cfg?.crawlMode || '').trim().toLowerCase() === 'pulse_only';
@@ -206,13 +204,12 @@ export async function runModeACreatorSweep(
     return {
       aborted: true,
       phase1aRes,
-      phase1bRes: { eligibleCount: 0, attemptedCount: 0, sweptCount: 0, stampedCount: 0, skippedCount: myAccounts.length, errors: [] },
-      phase2Res: { sliceCount: 0, refreshedCount: 0, pidgetsHitCount: 0, syncedCount: 0 }
+      phase1bRes: { eligibleCount: 0, attemptedCount: 0, sweptCount: 0, stampedCount: 0, skippedCount: myAccounts.length, errors: [] }
     };
   }
 
   if (isPulseOnly) {
-    console.log('[*] [Mode A: pulse_only] Skipping Phase 1B watchlist full_sweep boards and Phase 2 tracked creator pin hydration.');
+    console.log('[*] [Mode A: pulse_only] Skipping Phase 1B watchlist full_sweep boards.');
     return {
       aborted: false,
       phase1aRes,
@@ -224,13 +221,6 @@ export async function runModeACreatorSweep(
         skippedCount: Array.isArray(myAccounts) ? myAccounts.length : 0,
         skippedReason: 'pulse_only',
         errors: []
-      },
-      phase2Res: {
-        sliceCount: 0,
-        refreshedCount: 0,
-        pidgetsHitCount: 0,
-        syncedCount: 0,
-        skippedReason: 'pulse_only'
       }
     };
   }
@@ -251,24 +241,9 @@ export async function runModeACreatorSweep(
       aborted: Boolean(signal?.aborted),
       softWallClockHit: Boolean(deadlineMs && Date.now() >= deadlineMs),
       phase1aRes,
-      phase1bRes,
-      phase2Res: { sliceCount: 0, refreshedCount: 0, pidgetsHitCount: 0, syncedCount: 0 }
+      phase1bRes
     };
   }
 
-  // PHASE 2: Streaming uncapped workspace_creator_tracked_pins Pidgets Hydration
-  const phase2Res = await runPhase2TrackedPinsHydrationFn(dbSql, {
-    workerIndex: cfg.workerIndex,
-    workerTotal: cfg.workerTotal,
-    workspaceId: cfg.workspaceIdInput,
-    folderId: cfg.folderIdInput,
-    limit: cfg.phase2MaxPins,
-    maxDeepFallback: cfg.phase2MaxDeepFallback,
-    pidgetsDedupMinutes,
-    deepFreshnessHours: cfg.phase2FreshHours,
-    deadlineMs,
-    signal
-  });
-
-  return { aborted: false, phase1aRes, phase1bRes, phase2Res };
+  return { aborted: false, phase1aRes, phase1bRes };
 }

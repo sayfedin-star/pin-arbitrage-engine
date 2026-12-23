@@ -2,8 +2,7 @@
  * scripts/lib/creator-velocity-swarm.mjs
  *
  * Extracted Mode B: Single-Account 20-Worker Swarm execution (100% Zero-Cookie profile,
- * boards & catalog hydration, `< 330 LOC`).
- * Re-exported via `scripts/lib/creator-velocity-phase2.mjs`.
+ * boards & catalog hydration). Imported directly by `scripts/creator-velocity-crawler.mjs`.
  */
 
 import fs from 'node:fs';

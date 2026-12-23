@@ -7,6 +7,8 @@
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { redactCredentialSecrets } from '../../src/lib/ci-redaction.mjs';
+import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
+import { activeNewbornCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
 import { linkEligibleSerpCreatorsToFoldersSql } from '../../src/modules/keywords/folders-creators-discovery.mjs';
 import { refreshFolderSummaryStats } from '../../src/modules/keywords/folder-summary-stats.mjs';
 import { validateIntakeBatchId } from '../../src/modules/keywords/intake-helpers.mjs';
@@ -28,6 +30,182 @@ import {
 } from './keyword-fleet-consolidate-modes.mjs';
 
 export { refreshRollingWindowGainsBatch };
+
+/**
+ * Idempotent set-based Page-1 Newborn Catch run in Stage 1 `consolidate` after Phase 1B commits
+ * on both Pass 1 and Pass 2. Excludes `keyword_ignored_pins` and folder-scoped
+ * `campaign_dismissed_pins` BEFORE deterministic multi-folder deduplication.
+ */
+async function catchPage1NewbornPinsSql(sql, {
+  workspaceId = null,
+  folderId = null,
+  keywordIds = null,
+  nowMs = Date.now(),
+  nowIso = null
+} = {}) {
+  if (typeof sql !== 'function') return { staged_count: 0 };
+  const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
+  const cleanFid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
+  const hasKwScope = Array.isArray(keywordIds);
+  const cleanKids = hasKwScope
+    ? Array.from(new Set(keywordIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))).sort((a, b) => a - b)
+    : null;
+  if (hasKwScope && cleanKids.length === 0) return { staged_count: 0 };
+
+  const parsedExplicitIsoMs = typeof nowIso === 'string' && nowIso.trim() ? Date.parse(nowIso) : Number.NaN;
+  const parsedNowMs = nowMs === null || nowMs === undefined ? Number.NaN : Number(nowMs);
+  const safeNowMs = Number.isFinite(parsedExplicitIsoMs)
+    ? parsedExplicitIsoMs
+    : (Number.isFinite(parsedNowMs) ? parsedNowMs : Date.now());
+  const effectiveNowIso = new Date(safeNowMs).toISOString();
+  const widClause = cleanWid !== null ? sql`AND ksp.workspace_id = ${cleanWid} AND kf.workspace_id = ${cleanWid}` : sql``;
+  const folderClause = cleanFid !== null ? sql`AND kf.id = ${cleanFid}` : sql``;
+  const kwClause = cleanKids !== null ? sql`AND ksp.keyword_id = ANY(${cleanKids}::int[])` : sql``;
+
+  const staged = await sql`
+    WITH ranked_candidates AS (
+      SELECT DISTINCT ON (ksp.workspace_id, ksp.pin_id)
+        ksp.workspace_id,
+        ksp.pin_id,
+        kf.id AS folder_id,
+        ksp.keyword_id AS source_keyword_id,
+        LEFT(COALESCE(tk.keyword, ''), 240) AS seed_query,
+        LEAST(COALESCE(ksp.rank_position, 9999), COALESCE(ksp.guest_rank_position, 9999)) AS best_rank,
+        ksp.rank_position,
+        ksp.guest_rank_position,
+        ump.board_name AS discovery_board_name,
+        ump.board_url AS discovery_board_url,
+        COALESCE(ump.save_count, 0)::double precision AS saves,
+        COALESCE(ump.repin_count, 0)::double precision AS repins,
+        GREATEST(0, COALESCE(ws.min_repin_count, 1500)) AS min_repins,
+        GREATEST(0.0, EXTRACT(EPOCH FROM (${effectiveNowIso}::timestamptz - ump.created_at_pinterest)) / 86400.0) AS age_days,
+        CASE
+          WHEN jsonb_typeof(ump.metadata->'pinner') = 'object'
+            AND (ump.metadata->'pinner'->>'follower_count') ~ '^[0-9]+([.][0-9]+)?$'
+          THEN GREATEST(0.0, (ump.metadata->'pinner'->>'follower_count')::double precision)
+          ELSE NULL::double precision
+        END AS follower_count,
+        CASE
+          WHEN jsonb_typeof(ump.metadata->'pinner') = 'object'
+            AND (ump.metadata->'pinner'->>'pin_count') ~ '^[0-9]+$'
+          THEN (ump.metadata->'pinner'->>'pin_count')::bigint
+          ELSE NULL::bigint
+        END AS pinner_pin_count
+      FROM keyword_serp_positions ksp
+      JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
+      JOIN tracked_keywords tk ON tk.id = ksp.keyword_id
+      JOIN keyword_folder_items kfi
+        ON kfi.workspace_id = ksp.workspace_id
+       AND kfi.keyword_id = ksp.keyword_id
+       AND kfi.is_active = TRUE
+      JOIN keyword_folders kf
+        ON kf.id = kfi.folder_id
+       AND kf.workspace_id = kfi.workspace_id
+      LEFT JOIN workspace_settings ws ON ws.workspace_id = ksp.workspace_id
+      WHERE ksp.is_displaced = FALSE
+        AND (ksp.rank_position <= 25 OR ksp.guest_rank_position <= 25)
+        AND (
+          ksp.auth_last_seen_at >= ${effectiveNowIso}::timestamptz - INTERVAL '24 hours'
+          OR ksp.guest_last_seen_at >= ${effectiveNowIso}::timestamptz - INTERVAL '24 hours'
+        )
+        AND ${liveMasterPinPredicateSql(sql, 'ump')}
+        AND ump.is_hydrated = TRUE
+        AND ump.created_at_pinterest IS NOT NULL
+        AND GREATEST(0.0, EXTRACT(EPOCH FROM (${effectiveNowIso}::timestamptz - ump.created_at_pinterest)) / 86400.0)
+            <= GREATEST(1, LEAST(3650, COALESCE(ws.max_pin_age_days, 30)))
+        AND (GREATEST(0, COALESCE(ws.min_repin_count, 1500)) <= 0 OR COALESCE(ump.repin_count, 0) >= GREATEST(0, COALESCE(ws.min_repin_count, 1500)))
+        AND (GREATEST(0, COALESCE(ws.min_save_count, 0)) <= 0 OR COALESCE(ump.save_count, 0) >= GREATEST(0, COALESCE(ws.min_save_count, 0)))
+        AND ${activeNewbornCampaignFilterSql(sql, 'kf')}
+        ${widClause}
+        ${folderClause}
+        ${kwClause}
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_ignored_pins kip
+          WHERE kip.workspace_id = ksp.workspace_id
+            AND kip.keyword_id = ksp.keyword_id
+            AND kip.pin_id = ksp.pin_id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM campaign_dismissed_pins cdp
+          WHERE cdp.workspace_id = kf.workspace_id
+            AND cdp.folder_id = kf.id
+            AND cdp.pin_id = ksp.pin_id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM workspace_newborn_pins wnp_d
+          WHERE wnp_d.workspace_id = ksp.workspace_id
+            AND wnp_d.pin_id = ksp.pin_id
+            AND wnp_d.stage = 'discarded'
+        )
+      ORDER BY ksp.workspace_id ASC, ksp.pin_id ASC, best_rank ASC, kf.id ASC, ksp.keyword_id ASC
+    ),
+    scored AS (
+      SELECT
+        rc.*,
+        LEAST(100.0, GREATEST(0.0, ROUND(((rc.saves + rc.repins * 1.5) / GREATEST(1.0, rc.age_days))::numeric, 2)::double precision)) AS golden_score,
+        CASE
+          WHEN rc.follower_count IS NOT NULL AND rc.saves > 0
+          THEN ROUND((rc.saves / GREATEST(rc.follower_count, 50.0))::numeric, 4)::double precision
+          ELSE NULL::double precision
+        END AS outlier_ratio
+      FROM ranked_candidates rc
+    )
+    INSERT INTO workspace_newborn_pins (
+      workspace_id, pin_id, stage, qualified, folder_id, source_keyword_id,
+      first_surface, discovered_surfaces, seed_query,
+      discovery_board_name, discovery_board_url,
+      golden_score, is_golden_pin, outlier_ratio,
+      first_seen_at, last_seen_at, updated_at, metadata
+    )
+    SELECT
+      d.workspace_id,
+      d.pin_id,
+      'discovered',
+      TRUE,
+      d.folder_id,
+      d.source_keyword_id,
+      'serp_dual_capture',
+      '["serp_dual_capture"]'::jsonb,
+      d.seed_query,
+      d.discovery_board_name,
+      d.discovery_board_url,
+      d.golden_score,
+      (d.golden_score >= 10.0 OR d.repins >= GREATEST(20, d.min_repins)),
+      d.outlier_ratio,
+      NOW(),
+      NOW(),
+      NOW(),
+      jsonb_build_object(
+        'captured_from', 'serp_dual_capture',
+        'rank_position', d.rank_position,
+        'guest_rank_position', d.guest_rank_position,
+        'pinner_follower_count', d.follower_count,
+        'pinner_pin_count', d.pinner_pin_count
+      )
+    FROM scored d
+    ORDER BY d.workspace_id ASC, d.pin_id ASC
+    ON CONFLICT (workspace_id, pin_id) DO UPDATE SET
+      qualified = TRUE,
+      folder_id = COALESCE(workspace_newborn_pins.folder_id, EXCLUDED.folder_id),
+      source_keyword_id = COALESCE(workspace_newborn_pins.source_keyword_id, EXCLUDED.source_keyword_id),
+      seed_query = COALESCE(NULLIF(workspace_newborn_pins.seed_query, ''), EXCLUDED.seed_query),
+      golden_score = GREATEST(workspace_newborn_pins.golden_score, EXCLUDED.golden_score),
+      is_golden_pin = workspace_newborn_pins.is_golden_pin OR EXCLUDED.is_golden_pin,
+      outlier_ratio = COALESCE(EXCLUDED.outlier_ratio, workspace_newborn_pins.outlier_ratio),
+      discovered_surfaces = CASE
+        WHEN workspace_newborn_pins.discovered_surfaces ? 'serp_dual_capture' THEN workspace_newborn_pins.discovered_surfaces
+        ELSE workspace_newborn_pins.discovered_surfaces || '["serp_dual_capture"]'::jsonb
+      END,
+      last_seen_at = NOW(),
+      updated_at = NOW()
+    WHERE workspace_newborn_pins.stage <> 'discarded'
+    RETURNING workspace_id, pin_id;
+  `;
+
+  return { staged_count: Array.isArray(staged) ? staged.length : 0 };
+}
+
+export { catchPage1NewbornPinsSql as catchPage1NewbornPinsSqlForTest };
 
 /**
  * Stage 2: Fleet Velocity & Report Consolidation Engine
@@ -74,6 +252,23 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   const isGlobalSweep = mode === 'keyword_sweep' && !folderIdInput && !intakeBatchId && isWildcard && workspaceId === null;
   const effectiveWid = outcome.workspaceId ?? workspaceId;
   const effectiveFid = outcome.folderId ?? folderIdInput;
+
+  let newbornPage1Staged = 0;
+  try {
+    const useKwFilter = mode === 'pin_partition' || Boolean(intakeBatchId) || !isWildcard;
+    const nbRes = await catchPage1NewbornPinsSql(sql, {
+      workspaceId: effectiveWid,
+      folderId: effectiveFid,
+      ...(useKwFilter && Array.isArray(outcome.keywordIds) ? { keywordIds: outcome.keywordIds } : {})
+    });
+    newbornPage1Staged = Number(nbRes?.staged_count || 0);
+    if (newbornPage1Staged > 0) {
+      console.log(`  ✓ Staged ${newbornPage1Staged} Page-1 Newborn candidate(s) via set-based consolidate catch.`);
+    }
+  } catch (nbErr) {
+    if (isFatalPgSqlError(nbErr)) throw nbErr;
+    console.warn('[!] Page-1 Newborn consolidate catch non-fatal warning:', redactCredentialSecrets(nbErr?.message || String(nbErr)));
+  }
 
   console.log('[*] Consolidating authentic rolling window gains (5d/7d/10d/15d)...');
   const updatedGainsCount = await refreshRollingWindowGainsBatch(sql, { clearStaleGlobal: isGlobalSweep });
@@ -160,6 +355,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     mode,
     skipped: false,
     linked_serp_creators: linkedSerpCreators,
+    newborn_page1_staged: newbornPage1Staged,
     folder_summary_refreshed: folderSummaryRefreshed,
     needs_resume: Boolean(resumeRes.needs_resume),
     resume_dispatched: Boolean(resumeRes.resume_dispatched),

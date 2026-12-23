@@ -35,9 +35,7 @@ import {
   fetchPinterestInterestVolume
 } from '../src/modules/keywords/trends-interest.mjs';
 import { ensureKeywordTaxonomySynced } from '../src/modules/keywords/taxonomy-service.mjs';
-import {
-  fetchKeywordExistingPinCount
-} from '../scripts/lib/keyword-fleet-dispatch-folder-queries.mjs';
+import { countDueVelocityPins } from '../scripts/lib/keyword-fleet-resume.mjs';
 import {
   TEST_API_KEY,
   createMockSql,
@@ -357,7 +355,7 @@ describe('P2-07: Keyword/Trends Helper Error Hygiene', () => {
     assert.equal(readWarns.length, 1);
     assert.equal(readWarns[0].includes('supersecret'), false, 'Warning must redact secrets');
 
-    await assert.rejects(() => fetchKeywordExistingPinCount(transientSql, { keywordId: 7, workspaceId: 1 }), /timeout connecting/);
+    await assert.rejects(() => countDueVelocityPins(transientSql, { workspaceId: 1, targetKeyword: 'kw', velocityKeywordIds: [7] }), /timeout connecting/);
 
     clearInterestVolumeCachesForTest();
     await withMockedGlobalFetch(

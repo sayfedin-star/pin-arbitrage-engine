@@ -14,6 +14,7 @@ import { toTimestampMs, toIsoOrNull, roundTo } from '../../src/utils.mjs';
 export { toTimestampMs, toIsoOrNull, roundTo };
 
 export const DEFAULT_FLEET_WORKER_TOTAL = 20;
+const DIVISORS_OF_20 = Object.freeze([1, 2, 4, 5, 10, 20]);
 const COMPACT_MATRIX_ITEM_THRESHOLD = 40;
 export const COMPACT_MATRIX_BYTE_THRESHOLD = 96 * 1024;
 const GITHUB_OUTPUT_MATRIX_MAX_BYTES = 256 * 1024;
@@ -173,53 +174,47 @@ export function resolveWorkerPartition(options = {}) {
 }
 
 /**
- * Scales Stage-0 fleet matrix worker count (`1..maxWorkers`) to actual items & Day-1
- * pin workload when dynamic shard sizing is enabled (`DYNAMIC_SHARD_SIZING=true` or
- * `GITHUB_ACTIONS=true`):
- * - Returns `1` ONLY when `forceSingleWorker === true` OR (`itemCount <= 1 && effectivePinWorkload <= 10`).
- * - Guarantees `20` (capped by `maxWorkers`) whenever `itemCount >= 20 || effectivePinWorkload > 100`.
- * - Scales proportionally `2..19` between those bounds.
- * - Preserves `workUnits` compatibility for legacy callers and `safeMax` when dynamic sizing is off.
+ * Single parameterized Option A+ dynamic shard-sizing kernel across all distributed fleets:
+ * - `workload <= 0` -> `0`
+ * - `workload < minFloorThreshold` -> `1`
+ * - Otherwise `clamp(Math.ceil(workload / itemsPerShard), minShards, maxShards)`
+ * - When `snapToDivisorsOf20 === true` (`% 20`-indexed fleets: Phase 1B Velocity & Related Pins
+ *   `plan-enrich`), snaps upward to `[1, 2, 4, 5, 10, 20]` strictly bounded by the largest
+ *   divisor of 20 `<= maxShards` (e.g. `6 -> 5`, `12 -> 10`, `16 -> 10`, `4 -> 4`, `20 -> 20`).
  */
-export function resolveDynamicFleetWorkerCount({
-  itemCount = null,
-  effectivePinWorkload = null,
-  workUnits = null,
-  minWorkers = 1,
-  maxWorkers = DEFAULT_FLEET_WORKER_TOTAL,
-  forceSingleWorker = false,
-  env = process.env
+export function resolveOptionAShardCount({
+  workload = 0,
+  itemsPerShard = 1,
+  minFloorThreshold = 0,
+  minShards = 1,
+  maxShards = DEFAULT_FLEET_WORKER_TOTAL,
+  snapToDivisorsOf20 = false
 } = {}) {
-  const safeMax = Math.max(1, Math.min(DEFAULT_FLEET_WORKER_TOTAL, Math.floor(Number(maxWorkers) || DEFAULT_FLEET_WORKER_TOTAL)));
-  const safeMin = Math.max(1, Math.min(safeMax, Math.floor(Number(minWorkers) || 1)));
-  if (forceSingleWorker) return 1;
+  const numWorkload = Number(workload);
+  if (!Number.isFinite(numWorkload) || numWorkload <= 0) return 0;
 
-  const flagRaw = String(env?.DYNAMIC_SHARD_SIZING ?? '').trim().toLowerCase();
-  const isGha = ['true', '1'].includes(String(env?.GITHUB_ACTIONS ?? '').trim().toLowerCase());
-  const enabled = flagRaw === 'true' || flagRaw === '1' || (flagRaw !== 'false' && flagRaw !== '0' && isGha);
-  if (!enabled) return safeMax;
+  const rawMax = Number(maxShards);
+  const safeMax = Number.isFinite(rawMax)
+    ? Math.max(1, Math.min(DEFAULT_FLEET_WORKER_TOTAL, Math.floor(rawMax)))
+    : DEFAULT_FLEET_WORKER_TOTAL;
+  const rawMin = Number(minShards);
+  const safeMin = Number.isFinite(rawMin)
+    ? Math.max(1, Math.min(safeMax, Math.floor(rawMin)))
+    : 1;
+  const rawItems = Number(itemsPerShard);
+  const safeItems = Number.isFinite(rawItems) && rawItems > 0 ? rawItems : 1;
+  const rawFloor = Number(minFloorThreshold);
+  const safeFloor = Number.isFinite(rawFloor) && rawFloor > 0 ? rawFloor : 0;
 
-  const hasExplicitDimensions =
-    (itemCount !== null && itemCount !== undefined) ||
-    (effectivePinWorkload !== null && effectivePinWorkload !== undefined);
-  if (hasExplicitDimensions) {
-    const items = Number.isFinite(Number(itemCount)) ? Math.max(0, Number(itemCount)) : 0;
-    const workload = Number.isFinite(Number(effectivePinWorkload)) ? Math.max(0, Number(effectivePinWorkload)) : 0;
-    if (items <= 1 && workload <= 10) {
-      return Math.max(safeMin, Math.min(safeMax, 1));
-    }
-    if (items >= DEFAULT_FLEET_WORKER_TOTAL || workload > 100) {
-      return safeMax;
-    }
-    const fromItems = items > 1 ? Math.ceil(items) : 1;
-    const fromWorkload = workload > 10 ? (Math.ceil((workload - 10) / 5) + 1) : 1;
-    const scaled = Math.max(2, Math.min(DEFAULT_FLEET_WORKER_TOTAL - 1, Math.max(fromItems, fromWorkload)));
-    return Math.max(safeMin, Math.min(safeMax, scaled));
+  if (numWorkload < safeFloor) return 1;
+
+  let count = Math.max(safeMin, Math.min(safeMax, Math.ceil(numWorkload / safeItems)));
+  if (snapToDivisorsOf20) {
+    const allowed = DIVISORS_OF_20.filter((d) => d <= safeMax);
+    const maxAllowed = allowed[allowed.length - 1] ?? 1;
+    count = allowed.find((d) => d >= count) ?? maxAllowed;
   }
-
-  const resolvedUnits = workUnits === null || workUnits === undefined ? DEFAULT_FLEET_WORKER_TOTAL : workUnits;
-  const units = Number.isFinite(Number(resolvedUnits)) ? Math.ceil(Number(resolvedUnits)) : safeMax;
-  return Math.max(safeMin, Math.min(safeMax, units));
+  return count;
 }
 
 /**

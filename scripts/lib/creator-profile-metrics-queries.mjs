@@ -34,7 +34,7 @@ import {
   buildCreatorProfileDueWhereSql,
   deleteCreatorProfileNegCacheBatch
 } from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
-import { clampInt, toPositiveIntOrNull } from './fleet-matrix.mjs';
+import { clampInt, resolveOptionAShardCount, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
 
 import { toCanonicalFleetProfileFields } from './creator-profile-metrics-record.mjs';
@@ -47,7 +47,7 @@ export { buildCreatorProfileMetricRecord } from './creator-profile-metrics-recor
 export { markExistingCreatorsPersonalChurn };
 
 export const MAX_CREATOR_METRICS_SHARDS = 20;
-const CREATOR_METRICS_PER_SHARD = 40;
+const CREATOR_METRICS_PER_SHARD = 350;
 
 export function computeCreatorMetricsShardCount(dueCount, optionsOrMax = {}) {
   const opts = (typeof optionsOrMax === 'number' || typeof optionsOrMax === 'string')
@@ -61,7 +61,7 @@ export function computeCreatorMetricsShardCount(dueCount, optionsOrMax = {}) {
   const budget = resolveFleetLaneBudget({
     workflow: 'creator_metrics', lane, triggerSource, requestedMaxShards: maxShards, env
   });
-  return Math.min(budget.maxShards, Math.ceil(n / CREATOR_METRICS_PER_SHARD));
+  return resolveOptionAShardCount({ workload: n, itemsPerShard: CREATOR_METRICS_PER_SHARD, minShards: 1, maxShards: budget.maxShards });
 }
 
 function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = null } = {}) {

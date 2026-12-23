@@ -154,13 +154,13 @@ export async function runCreatorFleetAndPhase1APurgeTests() {
     pruneDeadZeroOneCreatorsFn: mockPruneFn
   });
   assert.equal(dispatchRes.mode, 'creator_sweep');
-  assert.equal(dispatchRes.taskCount, 12);
+  assert.equal(dispatchRes.taskCount, 1);
   const schedRes = await runCreatorFleetDispatch({
     sql: fleetSql,
     env: { WORKSPACE_ID: 'all', TARGET_ACCOUNT: 'all', GITHUB_EVENT_NAME: 'schedule' },
     pruneDeadZeroOneCreatorsFn: mockPruneFn
   });
-  assert.equal(schedRes.taskCount, 20);
+  assert.equal(schedRes.taskCount, 1);
   assert.equal(dispatchRes.activeTrackedPinsCount, 42);
   assert.equal(dispatchRes.fullSweepDueCreators, 2);
   assert.equal(dispatchRes.matrixTasks[0]?.tracked_pins_total, 42);

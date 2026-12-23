@@ -45,11 +45,11 @@ const PULSE_MEMORY_TTL_MS = 120_000;
 const PULSE_FORCE_REFRESH_COOLDOWN_MS = 15_000;
 const MB = 1024 * 1024;
 
-function makeFolderKeyScopeResolver(baseScopes) {
+function makeFolderKeyScopeResolver(baseScopes, unnarrowedExtra = []) {
   return (key) => {
     const m = /^ws:\d+:folder:(\d+)(?::|$)/.exec(String(key || ''));
     if (m) return ['folders_ws', 'newborn_ws', `folder_f_${m[1]}`, ...baseScopes];
-    return ['folders', 'folders_ws', 'newborn', 'newborn_ws', ...baseScopes];
+    return ['folders', 'folders_ws', 'newborn', 'newborn_ws', ...baseScopes, ...unnarrowedExtra];
   };
 }
 
@@ -73,15 +73,15 @@ function resolveDiscoverCountsKeyEpochScopes(key) {
 function resolvePulseKeyEpochScopes(key) {
   const m = /^ws:\d+:pulse:([^:]+):/.exec(String(key || ''));
   if (m && m[1] !== 'all') {
-    return ['pulse_ws', 'newborn_ws', 'domains', `pulse_f_${m[1]}`];
+    return ['pulse_ws', 'newborn_ws', 'domains_ws', `pulse_f_${m[1]}`];
   }
-  return ['pulse', 'pulse_ws', 'newborn', 'domains', 'pulse_f_all'];
+  return ['pulse', 'pulse_ws', 'newborn', 'domains', 'domains_ws', 'pulse_f_all'];
 }
 
 function resolvePinDossierKeyEpochScopes(key) {
   const m = /^ws:\d+:pin:([^:]+)(?::|$)/.exec(String(key || ''));
-  if (m) return ['pins_ws', 'taxonomy_ws', 'watchlist_ws', 'domains', 'creators'];
-  return ['pins', 'pins_ws', 'taxonomy', 'taxonomy_ws', 'watchlist', 'watchlist_ws', 'domains', 'creators'];
+  if (m) return ['pins_ws', 'taxonomy_ws', 'watchlist_ws', 'domains_ws', 'creators'];
+  return ['pins', 'pins_ws', 'taxonomy', 'taxonomy_ws', 'watchlist', 'watchlist_ws', 'domains', 'domains_ws', 'creators'];
 }
 
 const reg = (name, cfg, opts) => registerWorkspaceCache(name, new TtlSingleflightCache(cfg), opts);
@@ -89,7 +89,7 @@ const reg = (name, cfg, opts) => registerWorkspaceCache(name, new TtlSinglefligh
 export const crossoverCache = reg(
   'crossoverCache',
   { maxEntries: 50, maxBytes: 32 * MB, defaultTtlMs: CROSSOVER_TTL_MS },
-  { scope: 'folders', epochScopes: ['folders', 'newborn', 'domains'], scopeResolver: makeFolderKeyScopeResolver(['domains']), workspaceScoped: true, folderScoped: true }
+  { scope: 'folders', epochScopes: ['folders', 'newborn', 'domains'], scopeResolver: makeFolderKeyScopeResolver(['domains_ws'], ['domains']), workspaceScoped: true, folderScoped: true }
 );
 export const scopedTaxonomyCache = reg(
   'scopedTaxonomyCache',
@@ -150,5 +150,5 @@ export const foldersListCache = reg(
 export const folderDetailCache = reg(
   'folderDetailCache',
   { maxEntries: 250, maxBytes: 24 * MB, defaultTtlMs: 20 * 1000 },
-  { scope: 'folders', epochScopes: ['folders', 'newborn', 'domains', 'keywords', 'creators', 'watchlist', 'pins', 'taxonomy'], scopeResolver: makeFolderKeyScopeResolver(['domains', 'keywords_ws', 'creators', 'watchlist', 'pins_ws', 'taxonomy_ws']), workspaceScoped: true, folderScoped: true }
+  { scope: 'folders', epochScopes: ['folders', 'newborn', 'domains', 'keywords', 'creators', 'watchlist', 'pins', 'taxonomy'], scopeResolver: makeFolderKeyScopeResolver(['domains_ws', 'keywords_ws', 'creators', 'watchlist', 'pins_ws', 'taxonomy_ws'], ['domains']), workspaceScoped: true, folderScoped: true }
 );

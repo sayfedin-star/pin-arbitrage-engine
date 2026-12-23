@@ -104,6 +104,7 @@ jobs:
       enable_serp_harvest: 'true'
       force_refresh: false
       force_deep_refresh: false
+      skip_wakeup: 'true'
       trigger_source: 'overnight'
     secrets:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -129,6 +130,7 @@ jobs:
       enable_serp_harvest: 'false'
       force_refresh: false
       force_deep_refresh: false
+      skip_wakeup: 'true'
       trigger_source: 'overnight'
     secrets:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -152,6 +154,7 @@ jobs:
       personal_boards_only: true
       workspace_id: ${{ inputs.workspace_id || 'all' }}
       force_refresh: false
+      skip_wakeup: 'true'
       trigger_source: 'overnight'
     secrets:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -174,7 +177,7 @@ jobs:
       mode: 'scheduled_due'
       workspace_id: ${{ inputs.workspace_id || 'all' }}
       force_refresh: false
-      skip_wakeup: 'false'
+      skip_wakeup: 'true'
       trigger_source: 'overnight'
     secrets:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -197,7 +200,7 @@ jobs:
       mode: 'scheduled_due'
       workspace_id: ${{ inputs.workspace_id || 'all' }}
       force_refresh: false
-      skip_wakeup: 'false'
+      skip_wakeup: 'true'
       trigger_source: 'overnight'
     secrets:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -220,7 +223,7 @@ jobs:
       mode: 'due_only'
       workspace_id: ${{ inputs.workspace_id || 'all' }}
       force_refresh: false
-      skip_wakeup: 'false'
+      skip_wakeup: 'true'
       trigger_source: 'overnight'
     secrets:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -244,7 +247,7 @@ jobs:
       mode: 'full'
       workspace_id: ${{ inputs.workspace_id || 'all' }}
       force_refresh: false
-      skip_wakeup: 'false'
+      skip_wakeup: 'true'
       trigger_source: 'overnight'
     secrets:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -290,6 +293,7 @@ jobs:
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          skip-wakeup: 'true'
 
       - name: 4. Run Telemetry Retention Pruner & ANALYZE
         env:
@@ -373,6 +377,7 @@ jobs:
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          skip-wakeup: 'true'
 
       - name: 4. Generate Stage 8 Digest, Clear Heartbeat & Dispatch Anomaly Alert
         env:

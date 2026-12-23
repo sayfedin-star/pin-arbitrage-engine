@@ -44,17 +44,17 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       assert.deepEqual(computeDynamicShardPlan(1), {
         strategy: 'sharded', shardCount: 1, shards: [{ worker_index: 0, worker_total: 1, shard_slot: 1 }], maxShards: 12, lane: 'interactive'
       });
-      const p3 = computeDynamicShardPlan(150);
+      const p3 = computeDynamicShardPlan(250);
       assert.equal(p3.strategy, 'sharded');
       assert.deepEqual(p3.shards, [
         { worker_index: 0, worker_total: 3, shard_slot: 1 },
         { worker_index: 1, worker_total: 3, shard_slot: 2 },
         { worker_index: 2, worker_total: 3, shard_slot: 3 }
       ]);
-      assert.deepEqual([50, 200, 1000, 5000].map((n) => computeDynamicShardPlan(n).shardCount), [1, 4, 12, 12]);
+      assert.deepEqual([100, 200, 1000, 5000].map((n) => computeDynamicShardPlan(n).shardCount), [1, 2, 10, 12]);
       assert.deepEqual(
         [1, 150, 500, 1000].map((n) => computeDynamicShardPlan(n, { triggerSource: 'fanout' }).shardCount),
-        [1, 3, 6, 6]
+        [1, 2, 5, 6]
       );
     });
 

@@ -36,7 +36,6 @@ import {
   loadWatchlistCreatorContext,
   stampWatchlistCreatorSweep
 } from '../../scripts/lib/creator-velocity-context.mjs';
-import { fetchTrackedCreatorPinsForWorker } from '../../scripts/lib/creator-velocity-phase2.mjs';
 import { runCreatorFleetDispatch } from '../../scripts/creator-fleet.mjs';
 import { getLoginPageHtml } from '../../src/ui/login/index.mjs';
 import { PAE_SHELL_TEXT } from '../../src/ui/shell-asset.mjs';
@@ -271,12 +270,6 @@ export async function runCommit8AuditClosureTests() {
   assert.ok(dispatchCreatorsQuery && dispatchCreatorsQuery.sql.includes('fci.folder_id ='), 'Folder-scoped dispatch must filter by fci.folder_id');
   assert.equal(dispatchCreatorsQuery.sql.includes('OR EXISTS ('), false, 'Folder-scoped dispatch must NOT sweep unrelated workspace_watchlist creators');
   assert.ok(dispatchCreatorsQuery.values.includes(7), 'Folder-scoped dispatch must bind folderId=7');
-
-  const phase2FolderSql = createMockSql(() => []);
-  await fetchTrackedCreatorPinsForWorker(phase2FolderSql, { workerIndex: 0, workerTotal: 20, workspaceId: 1, folderId: 7 });
-  const phase2FolderQuery = phase2FolderSql.calls.find((c) => c.sql.includes('FROM public.workspace_creator_tracked_pins wctp'));
-  assert.ok(phase2FolderQuery && phase2FolderQuery.sql.includes('public.folder_competitor_items fci'), 'Phase 2 with folderId must scope to folder_competitor_items');
-  assert.ok(phase2FolderQuery.values.includes(7), 'Phase 2 with folderId must bind folderId=7');
 
   // 7. P3-3: dead sendCreatorToWatchlist purged from foldersApp + POST /api/watchlist accepts notes and legacy display_label
   const foldersRig = instantiateStudioWithShell({

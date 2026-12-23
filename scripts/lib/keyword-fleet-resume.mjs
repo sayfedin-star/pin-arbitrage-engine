@@ -1,14 +1,16 @@
 /**
  * scripts/lib/keyword-fleet-resume.mjs
  *
- * Stage-2 Daily Pulse bounded Phase-1B resume evaluator & 6-pool remaining-pin counter (`<= 340 NL`, 0 SCCs).
- * Strictly preserves all PR #28 resume invariants:
+ * Stage-2 Daily Pulse bounded Phase-1B resume evaluator & unified 6-pool due-pin counter SSOT
+ * (`countDueVelocityPins`, shared by Stage 0 `dispatch` and Stage 2 `consolidate`, `<= 418 NL`, 0 SCCs).
+ * Strictly preserves all PR #28 / PR #39 resume & dismissal invariants:
  * - `phase1b_clean_no_wall_clock_hit` clean-completion suppression
  * - Per-scope `last_remaining_by_scope` monotonic-progress latch (`no_progress`)
  * - Per-scope `resume_count_by_scope` daily cap (max 2/UTC day per scope)
  * - Same-day `hydration_attempted_utc` exclusion (`notAttemptedTodaySql`) across ALL 6 pin pools:
  *   `keyword_serp_positions`, `campaign_tracked_pins`, `workspace_watchlist`,
  *   `workspace_newborn_pins`, `workspace_creator_tracked_pins`, `competitor_board_pins`
+ * - Strictly folder-scoped `campaign_dismissed_pins` exclusion on `campaign_tracked_pins` and `workspace_newborn_pins`
  * - In-DAG `needs_resume` mode for `trigger_source === 'overnight'` (zero duplicate out-of-band dispatch).
  */
 
@@ -91,18 +93,39 @@ async function clearDailyPulseScopeProgressLatch(sql, counterKey, scopeKey, nowM
   `;
 }
 
-async function countRemainingUnhydratedTodayPins(sql, { todayUtcIso, workspaceId = null, folderId = null, targetKeyword = '', intakeBatchId = '', velocityKeywordIds = [] } = {}) {
+/**
+ * Unified 6-pool due velocity pin counter SSOT shared by Stage 0 `dispatch` and Stage 2 `consolidate`.
+ * Enforces `liveMasterPinPredicateSql`, same-day UTC staleness & `hydration_attempted_utc` exclusion,
+ * `keyword_ignored_pins`, and strictly folder-scoped `campaign_dismissed_pins` exclusion.
+ */
+export async function countDueVelocityPins(sql, {
+  todayUtcIso = new Date().toISOString().slice(0, 10),
+  workspaceId = null,
+  folderId = null,
+  targetKeyword = '',
+  intakeBatchId = '',
+  velocityKeywordIds = [],
+  forceRefresh = false
+} = {}) {
   if (typeof sql !== 'function') return 0;
+  const cleanDay = /^\d{4}-\d{2}-\d{2}$/.test(String(todayUtcIso || ''))
+    ? String(todayUtcIso)
+    : new Date().toISOString().slice(0, 10);
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
-  const staleCondSql = sql`(ump.is_hydrated = FALSE OR ump.save_count IS NULL OR ump.last_scraped_at IS NULL OR (ump.last_scraped_at AT TIME ZONE 'UTC')::date < ${todayUtcIso}::date)`;
-  const notAttemptedTodaySql = sql`COALESCE(ump.metadata->>'hydration_attempted_utc', '') <> ${todayUtcIso}`;
+  const dueCondSql = forceRefresh
+    ? sql``
+    : sql`AND (ump.is_hydrated = FALSE OR ump.save_count IS NULL OR ump.last_scraped_at IS NULL OR (ump.last_scraped_at AT TIME ZONE 'UTC')::date < ${cleanDay}::date) AND COALESCE(ump.metadata->>'hydration_attempted_utc', '') <> ${cleanDay}`;
   const notIgnoredSql = sql`NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`;
+  const ctpNotDismissedSql = sql`NOT EXISTS (SELECT 1 FROM campaign_dismissed_pins cdp WHERE cdp.workspace_id = ctp.workspace_id AND cdp.folder_id = ctp.folder_id AND cdp.pin_id = ctp.pin_id)`;
+  const wnpNotDismissedSql = sql`(wnp.folder_id IS NULL OR NOT EXISTS (SELECT 1 FROM campaign_dismissed_pins cdp WHERE cdp.workspace_id = wnp.workspace_id AND cdp.folder_id = wnp.folder_id AND cdp.pin_id = wnp.pin_id))`;
   const wid = toPositiveIntOrNull(workspaceId);
   const fid = toPositiveIntOrNull(folderId);
   const kwIds = normalizePositiveIdList(velocityKeywordIds);
   const isTargetedRun = Boolean(String(intakeBatchId || '').trim() || String(targetKeyword || '').trim());
+  const readRemaining = (rows) => Math.max(0, Number(rows?.[0]?.remaining ?? rows?.[0]?.total ?? rows?.[0]?.cnt ?? 0));
 
   if (fid !== null) {
+    const folderKwFilterSql = (isTargetedRun && kwIds.length > 0) ? sql`AND ksp.keyword_id = ANY(${kwIds}::int[])` : sql``;
     const folderStandaloneSql = !isTargetedRun
       ? sql`
           UNION
@@ -110,24 +133,27 @@ async function countRemainingUnhydratedTodayPins(sql, { todayUtcIso, workspaceId
           JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ctp.workspace_id
           WHERE ctp.folder_id = ${fid} AND ctp.is_active = TRUE AND ctp.pin_id ~ '^[0-9]{10,30}$'
             AND (${wid}::int IS NULL OR ctp.workspace_id = ${wid}) AND ${activeVelocityCampaignFilterSql(sql, 'kf')}
+            AND ${ctpNotDismissedSql}
           UNION
           SELECT wnp.pin_id FROM workspace_newborn_pins wnp
           JOIN keyword_folders kf ON kf.id = wnp.folder_id AND kf.workspace_id = wnp.workspace_id
           WHERE wnp.folder_id = ${fid} AND wnp.stage IN ('discovered', 'watchlist', 'promoted') AND wnp.pin_id ~ '^[0-9]{10,30}$'
-            AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid}) AND ${activeVelocityCampaignFilterSql(sql, 'kf')}`
+            AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid}) AND ${activeVelocityCampaignFilterSql(sql, 'kf')}
+            AND ${wnpNotDismissedSql}`
       : sql``;
     const rows = await sql`
       SELECT COUNT(DISTINCT pool_pins.pin_id)::int AS remaining
       FROM (
         SELECT ksp.pin_id FROM keyword_folder_items kfi
+        JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
         JOIN keyword_serp_positions ksp ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id
         WHERE kfi.folder_id = ${fid} AND (${wid}::int IS NULL OR kfi.workspace_id = ${wid})
-          AND kfi.is_active = TRUE AND ${notIgnoredSql}
+          AND kfi.is_active = TRUE AND ${activeVelocityCampaignFilterSql(sql, 'kf')} ${folderKwFilterSql} AND ${notIgnoredSql}
         ${folderStandaloneSql}
       ) pool_pins
       JOIN universal_master_pins ump ON ump.pin_id = pool_pins.pin_id
-      WHERE ${liveUmpSql} AND ${staleCondSql} AND ${notAttemptedTodaySql};`;
-    return Math.max(0, Number(rows?.[0]?.remaining || 0));
+      WHERE ${liveUmpSql} ${dueCondSql};`;
+    return readRemaining(rows);
   }
 
   if (isTargetedRun) {
@@ -137,8 +163,8 @@ async function countRemainingUnhydratedTodayPins(sql, { todayUtcIso, workspaceId
       FROM keyword_serp_positions ksp
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE ksp.keyword_id = ANY(${kwIds}::int[]) AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
-        AND ${notIgnoredSql} AND ${liveUmpSql} AND ${staleCondSql} AND ${notAttemptedTodaySql};`;
-    return Math.max(0, Number(rows?.[0]?.remaining || 0));
+        AND ${notIgnoredSql} AND ${liveUmpSql} ${dueCondSql};`;
+    return readRemaining(rows);
   }
 
   // Global / workspace sweep: count across ALL 6 active pin pools with consistent notAttemptedTodaySql
@@ -153,6 +179,7 @@ async function countRemainingUnhydratedTodayPins(sql, { todayUtcIso, workspaceId
       JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ctp.workspace_id
       WHERE ctp.is_active = TRUE AND ctp.pin_id ~ '^[0-9]{10,30}$'
         AND (${wid}::int IS NULL OR ctp.workspace_id = ${wid}) AND ${activeVelocityCampaignFilterSql(sql, 'kf')}
+        AND ${ctpNotDismissedSql}
       UNION
       SELECT ww.entity_key AS pin_id FROM workspace_watchlist ww
       LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
@@ -164,6 +191,7 @@ async function countRemainingUnhydratedTodayPins(sql, { todayUtcIso, workspaceId
       WHERE wnp.stage IN ('discovered', 'watchlist', 'promoted') AND wnp.pin_id ~ '^[0-9]{10,30}$'
         AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
         AND (wnp.folder_id IS NULL OR ${activeVelocityCampaignFilterSql(sql, 'kf')})
+        AND ${wnpNotDismissedSql}
       UNION
       SELECT wctp.pin_id FROM public.workspace_creator_tracked_pins wctp
       INNER JOIN public.competitor_profiles cp ON cp.id = wctp.competitor_id
@@ -179,8 +207,8 @@ async function countRemainingUnhydratedTodayPins(sql, { todayUtcIso, workspaceId
         AND cbp.pin_id ~ '^[0-9]{10,30}$' AND (${wid}::int IS NULL OR ww.workspace_id = ${wid})
     ) pool_pins
     JOIN universal_master_pins ump ON ump.pin_id = pool_pins.pin_id
-    WHERE ${liveUmpSql} AND ${staleCondSql} AND ${notAttemptedTodaySql};`;
-  return Math.max(0, Number(rows?.[0]?.remaining || 0));
+    WHERE ${liveUmpSql} ${dueCondSql};`;
+  return readRemaining(rows);
 }
 
 async function dispatchPhase1BOnlyResumeViaServer({
@@ -262,7 +290,7 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
 
   let remainingDue = 0;
   try {
-    remainingDue = await countRemainingUnhydratedTodayPins(sql, {
+    remainingDue = await countDueVelocityPins(sql, {
       todayUtcIso, workspaceId, folderId, targetKeyword, intakeBatchId, velocityKeywordIds
     });
   } catch (err) {

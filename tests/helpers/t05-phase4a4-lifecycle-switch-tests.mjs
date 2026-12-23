@@ -165,7 +165,7 @@ export async function runPhase4A4CrossWorkspaceSwitchTests() {
   assert.deepEqual([stage0Blocked.taskCount, stage0Blocked.blocked, stage0Blocked.foreignBlocked, stage0Blocked.expansionSummary], [0, true, true, null]);
   assert.equal(crossSql.calls.some((c) => /UPDATE tracked_keywords/i.test(c.sql) || /INSERT INTO tracked_keywords/i.test(c.sql)), false, 'WS2 must perform 0 tracked_keywords reactivations on foreign keyword');
 
-  // Mode C emits all_serp_keyword_ids across all 20 matrix tasks
+  // Mode C emits clean serp_keyword_ids without duplicate all_serp_keyword_ids / keyword_ids
   const modeCSql = createMockSql((q) => {
     if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, default_serp_top_n: 20 }];
     if (/FROM keyword_folders kf/i.test(q)) {
@@ -181,7 +181,7 @@ export async function runPhase4A4CrossWorkspaceSwitchTests() {
     return [];
   });
   const modeCOut = await runKeywordFleetDispatch({ sql: modeCSql, env: { FOLDER_ID: '13', WORKSPACE_ID: '2', RUN_KEYWORD_EXPANSION: 'false' } });
-  assert.deepEqual([modeCOut.taskCount, modeCOut.phase1aMatrixTasks[0].all_serp_keyword_ids, modeCOut.phase1aMatrixTasks[1].all_serp_keyword_ids, modeCOut.matrixTasks.length], [12, '701,702', '701,702', 12]);
+  assert.deepEqual([modeCOut.taskCount, modeCOut.phase1aMatrixTasks[0].serp_keyword_ids, 'all_serp_keyword_ids' in modeCOut.phase1aMatrixTasks[0], modeCOut.matrixTasks.length], [1, '701,702', false, 1]);
 }
 
 export async function runPhase4A4Stage2ConsolidationTests() {
@@ -213,7 +213,7 @@ export async function runPhase4A4Stage2ConsolidationTests() {
   assert.equal(sOut.skipped, false);
   const singleKwLookup = singleSql.calls.find((c) => /FROM tracked_keywords tk/i.test(c.sql));
   assert.ok(singleKwLookup && /workspace_keywords|keyword_folder_items/i.test(singleKwLookup.sql) && singleKwLookup.values.includes(2));
-  assert.equal(singleSql.calls.filter((c) => /keyword_ignored_pins/i.test(c.sql) && c.values.includes(2)).length, 6);
+  assert.equal(singleSql.calls.filter((c) => /keyword_ignored_pins/i.test(c.sql) && c.values.includes(2)).length, 7);
 
   // 3. Folder cluster skips when folder belongs to WS1 while WORKSPACE_ID='2'
   const foreignFolderSql = createMockSql((q) => (/FROM keyword_folders WHERE id =/i.test(q) ? [{ id: 14, name: 'WS1 Folder', description: '', workspace_id: 1 }] : []));

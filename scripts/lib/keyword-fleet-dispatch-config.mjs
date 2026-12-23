@@ -7,7 +7,8 @@
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { parseJsonObject } from '../../src/utils.mjs';
-import { isPlainObject, toPositiveIntOrNull } from './fleet-matrix.mjs';
+import { clampSerpTopN } from '../../src/lib/validators.mjs';
+import { isPlainObject, resolveOptionAShardCount, toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 function resolveRowIntakeBatchEntry(row, effectiveWid = null, intakeBatchId = null) {
   if (!row || typeof row !== 'object') return null;
@@ -124,4 +125,72 @@ export async function fetchIntakeCapsuleModeByKeywordId(sql, keywordIds = [], {
     if (isFatalPgSqlError(err)) throw err;
   }
   return out;
+}
+
+function isSerpRowUncrawled(row) {
+  if (!row || typeof row !== 'object') return false;
+  if (typeof row.is_uncrawled === 'boolean') return row.is_uncrawled;
+  return row.last_crawled_at === null || row.last_crawled_at === undefined || String(row.last_crawled_at).trim() === '';
+}
+
+/**
+ * Cold-start / intake-safe Stage 0 Phase 1B workload & divisor-of-20 shard planner.
+ * - `enableSerpHarvest === false` (Pass 2, self-resume, audit-only): `expectedNewSerpPins = 0`
+ * - `enableSerpHarvest === true`: intersects `serpTargetRows ∩ velocityTargetRows` by keyword `id`,
+ *   counts uncrawled keywords (`wk.last_crawled_at IS NULL` / `MAX(wk_o.last_crawled_at) IS NULL`),
+ *   computes `expectedNewSerpPins = uncrawledSerpVelocityKeywords * avgTopN * 1.5`,
+ *   and floors `>= 1` Phase 1B shard whenever `serpVelocityRows.length > 0`.
+ */
+export function computePhase1BWorkloadPlan({
+  existingDuePinsToday = 0,
+  enableSerpHarvest = true,
+  serpTargetRows = [],
+  velocityTargetRows = [],
+  explicitEnvSerpPins = null,
+  fallbackTopN = 25,
+  maxShards = 20
+} = {}) {
+  const safeDue = Number.isFinite(Number(existingDuePinsToday)) ? Math.max(0, Math.floor(Number(existingDuePinsToday))) : 0;
+  const velocityIdSet = new Set(
+    (Array.isArray(velocityTargetRows) ? velocityTargetRows : [])
+      .map((r) => toPositiveIntOrNull(r?.id))
+      .filter((id) => id !== null)
+  );
+  const serpVelocityRows = enableSerpHarvest
+    ? (Array.isArray(serpTargetRows) ? serpTargetRows : []).filter((r) => velocityIdSet.has(toPositiveIntOrNull(r?.id)))
+    : [];
+
+  let uncrawledSerpVelocityKeywords = 0;
+  let uncrawledTopNSum = 0;
+  for (const r of serpVelocityRows) {
+    if (!isSerpRowUncrawled(r)) continue;
+    uncrawledSerpVelocityKeywords += 1;
+    uncrawledTopNSum += clampSerpTopN(explicitEnvSerpPins ?? r.effective_serp_top_n ?? r.target_pin_count, fallbackTopN);
+  }
+  const avgTopN = uncrawledSerpVelocityKeywords > 0 ? (uncrawledTopNSum / uncrawledSerpVelocityKeywords) : 0;
+  const expectedNewSerpPins = enableSerpHarvest && uncrawledSerpVelocityKeywords > 0
+    ? Math.ceil(uncrawledSerpVelocityKeywords * avgTopN * 1.5)
+    : 0;
+  const phase1bWorkload = safeDue + expectedNewSerpPins;
+
+  let shardCount = resolveOptionAShardCount({
+    workload: phase1bWorkload,
+    itemsPerShard: 5000,
+    minFloorThreshold: 1000,
+    minShards: 2,
+    maxShards,
+    snapToDivisorsOf20: true
+  });
+  if (shardCount === 0 && enableSerpHarvest && serpVelocityRows.length > 0) {
+    shardCount = 1;
+  }
+  return {
+    existingDuePinsToday: safeDue,
+    serpVelocityCount: serpVelocityRows.length,
+    uncrawledSerpVelocityKeywords,
+    avgTopN,
+    expectedNewSerpPins,
+    phase1bWorkload,
+    shardCount
+  };
 }

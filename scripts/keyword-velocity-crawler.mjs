@@ -74,11 +74,8 @@ function readWorkerRuntimeConfig() {
   );
   const { workerIndex, workerTotal } = resolveWorkerPartition();
   const compactMatrix = parseBoolFlag(process.env.COMPACT_MATRIX, false);
-  const keywordIdsInput = parseCsvPositiveInts(process.env.KEYWORD_IDS);
-  const serpKeywordIdsInput = process.env.SERP_KEYWORD_IDS !== undefined ? parseCsvPositiveInts(process.env.SERP_KEYWORD_IDS) : keywordIdsInput;
-  const allKeywordIdsInput = parseCsvPositiveInts(process.env.ALL_KEYWORD_IDS);
-  const allSerpKeywordIdsInput = parseCsvPositiveInts(process.env.ALL_SERP_KEYWORD_IDS);
-  const velocityKeywordIdsInput = process.env.VELOCITY_KEYWORD_IDS !== undefined ? parseCsvPositiveInts(process.env.VELOCITY_KEYWORD_IDS) : allKeywordIdsInput;
+  const serpKeywordIdsInput = parseCsvPositiveInts(process.env.SERP_KEYWORD_IDS);
+  const velocityKeywordIdsInput = parseCsvPositiveInts(process.env.VELOCITY_KEYWORD_IDS);
   const expansionKeywordIdsInput = parseCsvPositiveInts(process.env.EXPANSION_KEYWORD_IDS);
   const scopedKeywordIdsInput = parseCsvPositiveInts(process.env.SCOPED_KEYWORD_IDS);
   const targetKeywordIdsInput = parseCsvPositiveInts(process.env.TARGET_KEYWORD_IDS);
@@ -87,13 +84,11 @@ function readWorkerRuntimeConfig() {
 
   const hasExplicitKeywordIdsEnv = compactMatrix
     ? serpKeywordIdsInput.length > 0
-    : (process.env.SERP_KEYWORD_IDS !== undefined || process.env.KEYWORD_IDS !== undefined);
+    : (process.env.SERP_KEYWORD_IDS !== undefined);
   const hasExplicitAllKeywordIdsEnv = compactMatrix
     ? velocityKeywordIdsInput.length > 0
-    : (process.env.VELOCITY_KEYWORD_IDS !== undefined || process.env.ALL_KEYWORD_IDS !== undefined);
-  const hasExplicitAllSerpKeywordIdsEnv = compactMatrix
-    ? allSerpKeywordIdsInput.length > 0
-    : (process.env.ALL_SERP_KEYWORD_IDS !== undefined);
+    : (process.env.VELOCITY_KEYWORD_IDS !== undefined);
+  const hasExplicitAllSerpKeywordIdsEnv = false;
   const hasExplicitExpansionIdsEnv = compactMatrix
     ? expansionKeywordIdsInput.length > 0
     : (process.env.EXPANSION_KEYWORD_IDS !== undefined);
@@ -125,7 +120,7 @@ function readWorkerRuntimeConfig() {
     runExpansion, expansionKeywordIdsInput, expansionCountry,
     scopedKeywordsEnv, scopedKeywordIdsInput, targetKeywordIdsInput,
     rawTargetKeyword, targetKeyword, keywordIdInput,
-    keywordIdsInput, serpKeywordIdsInput, allKeywordIdsInput, allSerpKeywordIdsInput, velocityKeywordIdsInput,
+    serpKeywordIdsInput, allSerpKeywordIdsInput: [], velocityKeywordIdsInput,
     folderIdInput, workspaceIdInput, intakeBatchId,
     cookie: null,
     stepSummaryPath: process.env.GITHUB_STEP_SUMMARY || null,
@@ -154,7 +149,6 @@ async function run({ sql: dbSql, signal = null } = {}) {
     if (snap) {
       if (cfg.velocityKeywordIdsInput.length === 0 && snap.velocityKeywordIds.length > 0) {
         cfg.velocityKeywordIdsInput = snap.velocityKeywordIds;
-        cfg.allKeywordIdsInput = snap.velocityKeywordIds;
         cfg.hasExplicitAllKeywordIdsEnv = true;
       }
       if (cfg.enableSerpHarvest && snap.serpKeywordIds.length > 0) {
@@ -165,7 +159,6 @@ async function run({ sql: dbSql, signal = null } = {}) {
         if (cfg.serpKeywordIdsInput.length === 0) {
           const mySerpSlice = snap.serpKeywordIds.filter((_, idx) => idx % cfg.workerTotal === cfg.workerIndex);
           cfg.serpKeywordIdsInput = mySerpSlice;
-          cfg.keywordIdsInput = mySerpSlice;
           cfg.hasExplicitKeywordIdsEnv = true;
         }
       }
@@ -180,7 +173,7 @@ async function run({ sql: dbSql, signal = null } = {}) {
     cfg.intakeBatchId &&
     cfg.workspaceIdInput &&
     typeof dbSql === 'function' &&
-    (cfg.compactMatrix || cfg.allKeywordIdsInput.length === 0 || cfg.allSerpKeywordIdsInput.length === 0)
+    (cfg.compactMatrix || cfg.velocityKeywordIdsInput.length === 0 || cfg.allSerpKeywordIdsInput.length === 0)
   ) {
     const batchRes = await fetchIntakeBatchKeywordsForDispatch(dbSql, {
       workspaceId: cfg.workspaceIdInput,
@@ -192,7 +185,6 @@ async function run({ sql: dbSql, signal = null } = {}) {
     const mySerpSlice = serpIds.filter((_, idx) => idx % cfg.workerTotal === cfg.workerIndex);
     if (cfg.velocityKeywordIdsInput.length === 0 && velIds.length > 0) {
       cfg.velocityKeywordIdsInput = velIds;
-      cfg.allKeywordIdsInput = velIds;
       cfg.hasExplicitAllKeywordIdsEnv = true;
     }
     if (cfg.allSerpKeywordIdsInput.length === 0 && serpIds.length > 0) {
@@ -201,7 +193,6 @@ async function run({ sql: dbSql, signal = null } = {}) {
     }
     if (cfg.serpKeywordIdsInput.length === 0 && mySerpSlice.length > 0) {
       cfg.serpKeywordIdsInput = mySerpSlice;
-      cfg.keywordIdsInput = mySerpSlice;
       cfg.hasExplicitKeywordIdsEnv = true;
     }
     cfg.scopedKeywordsEnv = true;

@@ -32,19 +32,29 @@ import {
   buildEnrichedCandidateRecords
 } from './cluster-intel-enrichment-helpers.mjs';
 
+const DEFAULT_SEED_PINRESOURCE_FALLBACK_CAP = 80;
+
 /**
  * Automated Deep Candidate Enrichment Pipeline:
  * Stage 1: 50-pin Pidgets batch pre-pass (skips transient chunk errors to prevent fallback storms).
- * Stage 2: Selective PinResource fallback capped at `maxFallbackCalls` (default 40).
+ * Stage 2: Selective PinResource fallback capped at `maxFallbackCalls` (default 80 per seed)
+ * and bounded by optional shared shard-level `shardFallbackBudget` (`{ remaining }`).
  */
 export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, candidatesOverride = null, options = {}) {
   const dbSql = options.sql;
   const signal = options.signal || null;
   const dispatcher = options.dispatcher;
   const rawMaxFallback = options.maxFallbackCalls;
-  const maxFallbackCalls = (rawMaxFallback !== undefined && rawMaxFallback !== null && Number.isFinite(Number(rawMaxFallback)))
+  const perSeedMaxFallback = (rawMaxFallback !== undefined && rawMaxFallback !== null && Number.isFinite(Number(rawMaxFallback)))
     ? Math.max(0, Math.round(Number(rawMaxFallback)))
-    : 200;
+    : DEFAULT_SEED_PINRESOURCE_FALLBACK_CAP;
+  const shardBudget = options.shardFallbackBudget && typeof options.shardFallbackBudget === 'object'
+    ? options.shardFallbackBudget
+    : null;
+  const shardRemaining = shardBudget && Number.isFinite(Number(shardBudget.remaining))
+    ? Math.max(0, Math.floor(Number(shardBudget.remaining)))
+    : Infinity;
+  const maxFallbackCalls = Math.min(perSeedMaxFallback, shardRemaining);
   const emptyAnnotationRetryEnabled = Boolean(options.emptyAnnotationRetryEnabled ?? true);
   const safeRetryDays = Math.max(1, Math.min(365, Math.round(Number(options.emptyAnnotationRetryDays ?? 7) || 7)));
   const maxPidgetsCandidates = Math.max(50, Math.min(1000, Math.round(Number(options.maxPidgetsCandidates) || 500)));
@@ -224,6 +234,9 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
         if (signal?.aborted) return;
         try {
           fallbackCalls++;
+          if (shardBudget && Number.isFinite(Number(shardBudget.remaining))) {
+            shardBudget.remaining = Math.max(0, Math.floor(Number(shardBudget.remaining)) - 1);
+          }
           const pinData = await fallbackDetailsFn(candidate.candidate_pin_id, baseHeaders, { signal, dispatcher });
           if (isConfirmedDeletedPinResponse(pinData)) {
             recordArchived404(candidate.candidate_pin_id, pinData);

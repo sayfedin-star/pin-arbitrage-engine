@@ -24,6 +24,7 @@ import { fetchIntakeCapsuleModeByKeywordId } from './keyword-fleet-dispatch-conf
 import {
   classifyFatalSerpSqlError,
   createPhase1AShardContextCache,
+  preloadPhase1AShardData,
   releaseKeywordCrawlLease,
   runPhase1ASerpHarvestForKeyword
 } from './keyword-velocity-db.mjs';
@@ -98,6 +99,12 @@ export async function fetchCampaignTrackedPinsForWorker(targetSql, opts = {}) {
         AND ctp.pin_id ~ '^[0-9]{10,30}$'
         AND ${liveMasterPinPredicateSql(targetSql, 'ump')}
         AND ${activeVelocityCampaignFilterSql(targetSql, 'kf')}
+        AND NOT EXISTS (
+          SELECT 1 FROM campaign_dismissed_pins cdp
+          WHERE cdp.workspace_id = ctp.workspace_id
+            AND cdp.folder_id = ctp.folder_id
+            AND cdp.pin_id = ctp.pin_id
+        )
         AND ${shardModSql(targetSql, 'ctp.pin_id', wIdx, wTotal)}
         ${folderCondSql}
         ${widCondSql}
@@ -168,6 +175,15 @@ export async function fetchNewbornInboxPinsForWorker(targetSql, workerIndexOrOpt
         AND wnp.pin_id ~ '^[0-9]{10,30}$'
         AND ${liveMasterPinPredicateSql(targetSql, 'ump')}
         AND (wnp.folder_id IS NULL OR ${activeVelocityCampaignFilterSql(targetSql, 'kf')})
+        AND (
+          wnp.folder_id IS NULL
+          OR NOT EXISTS (
+            SELECT 1 FROM campaign_dismissed_pins cdp
+            WHERE cdp.workspace_id = wnp.workspace_id
+              AND cdp.folder_id = wnp.folder_id
+              AND cdp.pin_id = wnp.pin_id
+          )
+        )
         AND ${shardModSql(targetSql, 'wnp.pin_id', wIdx, wTotal)}
         ${folderCondSql}
         ${widCondSql}
@@ -247,9 +263,14 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
 } = {}) {
   const shardContextCache = createPhase1AShardContextCache(sql);
   const effectiveBatchId = intakeBatchId ?? (typeof process !== 'undefined' ? process.env?.INTAKE_BATCH_ID : null) ?? null;
-  const capsuleModeByKwId = await fetchIntakeCapsuleModeByKeywordId(sql, keywordIds, {
-    workspaceId: explicitWorkspaceId, intakeBatchId: effectiveBatchId
-  });
+  const [capsuleModeByKwId, preloadedShardData] = await Promise.all([
+    fetchIntakeCapsuleModeByKeywordId(sql, keywordIds, {
+      workspaceId: explicitWorkspaceId, intakeBatchId: effectiveBatchId
+    }),
+    preloadPhase1AShardData(sql, keywordIds, {
+      explicitFolderId, explicitWorkspaceId, explicitMaxSerpPins
+    })
+  ]);
   const sem = new Semaphore(Math.max(1, concurrency));
   let fatalSerpDbErr = null;
   let serpSuccessCount = 0;
@@ -267,10 +288,10 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
           : undefined;
         try {
           if (logStartPerKeyword) console.log(`  [*] [Phase 1A] Harvesting SERP for Keyword ID ${kid}...`);
-          const { crawlRes: res, workspaceResults = [], dynamicMaxTopN, syncRes, syncWarning } = await runPhase1ASerpHarvestForKeyword(sql, kid, {
+          const { crawlRes: res, workspaceResults = [], dynamicMaxTopN } = await runPhase1ASerpHarvestForKeyword(sql, kid, {
             cookie, explicitMaxSerpPins, leaseToken: effectiveToken,
             ...(crawlFn ? { crawlFn } : {}),
-            explicitFolderId, explicitWorkspaceId, shardContextCache, resolveWorkspaceCookie: true
+            explicitFolderId, explicitWorkspaceId, shardContextCache, preloadedShardData, resolveWorkspaceCookie: true
           });
           leaseConfirmedClear = Array.isArray(workspaceResults)
             && workspaceResults.every((wr) => wr?.crawlRes?.lease_released === true || wr?.crawlRes?.in_progress === true);
@@ -282,11 +303,7 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
             return;
           }
           serpSuccessCount++;
-          if (syncWarning) console.warn(`  [!] [Phase 1A] Keyword ID ${kid} Top-N campaign sync warning: ${syncWarning}`);
-          const topNSyncMsg = syncRes.campaigns > 0
-            ? ` | synced ${syncRes.synced} Top-N pin(s) across ${syncRes.campaigns} campaign(s)`
-            : '';
-          console.log(`  [+] [Phase 1A] Keyword ID ${kid} Dual-SERP complete (auth=${authCount}, guest=${guestCount}, promoted=${res?.promoted_count || 0}${dynamicMaxTopN !== null ? `, max_serp_top_n=${dynamicMaxTopN}` : ''}${topNSyncMsg})`);
+          console.log(`  [+] [Phase 1A] Keyword ID ${kid} Dual-SERP complete (auth=${authCount}, guest=${guestCount}, promoted=${res?.promoted_count || 0}${dynamicMaxTopN !== null ? `, max_serp_top_n=${dynamicMaxTopN}` : ''})`);
         } catch (err) {
           serpErrorCount++;
           console.error(`  [!] [Phase 1A] Keyword ID ${kid} SERP error (code=${err?.code || 'N/A'}): ${redactSecrets(redactText(err?.message || String(err), redactCtx))}`);

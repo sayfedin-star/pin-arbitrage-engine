@@ -307,16 +307,16 @@ describe('177.6 Stage 0 Heartbeat Refresh & Manual <= 4 Shard Cap (Stages 1, 2, 
   it('refreshes heartbeat on triggerSource=overnight and caps manual Stage 0 shards to <= 4 across planners', async () => {
     const nowMs = Date.now();
     const manyKeywords = Array.from({ length: 40 }, (_, i) => ({ id: i + 1, keyword: `kw-${i + 1}`, target_pin_count: 25, effective_serp_top_n: 25 }));
-    const manyCreators = Array.from({ length: 240 }, (_, i) => ({ id: i + 1, username: `creator_${i + 1}`, total_pins: 500 }));
+    const manyCreators = Array.from({ length: 1400 }, (_, i) => ({ id: i + 1, username: `creator_${i + 1}`, total_pins: 500 }));
     const manyDomains = Array.from({ length: 400 }, (_, i) => ({ domain: `site${i + 1}.example.com`, is_whois_due: true, is_ads_due: true }));
 
     const sql = createOvernightStateSql((q) => {
       if (/FROM scoped_external_domains/i.test(q)) return manyDomains;
       if (/SELECT vh\.username FROM valid_handles/i.test(q)) return manyCreators.map((c) => ({ username: c.username }));
       if (/FROM tracked_keywords|workspace_keywords/i.test(q) && /SELECT/i.test(q)) return manyKeywords;
-      if (/FROM competitor_profiles/i.test(q) && /SELECT/i.test(q)) return manyCreators;
+      if (/FROM competitor_profiles/i.test(q) && /SELECT/i.test(q)) return manyCreators.slice(0, 350);
       if (/COUNT\(DISTINCT/i.test(q)) return [{ total: 5000 }];
-      if (/AS active_tracked_pins_count/i.test(q)) return [{ active_tracked_pins_count: 2000, active_watchlist_creators: 240, paused_watchlist_creators: 0, full_sweep_due_creators: 240 }];
+      if (/AS full_sweep_due_creators/i.test(q)) return [{ active_watchlist_creators: 350, paused_watchlist_creators: 0, full_sweep_due_creators: 30 }];
       return [];
     });
 

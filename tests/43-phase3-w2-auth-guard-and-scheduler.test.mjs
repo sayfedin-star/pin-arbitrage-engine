@@ -173,18 +173,19 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
     ));
     const modeA = await runKeywordFleetDispatch({ sql: sweepSql, env: { WORKSPACE_ID: '1', DYNAMIC_SHARD_SIZING: 'true' } });
     const serpTasksA = modeA.phase1aMatrixTasks.filter((t) => String(t.serp_keyword_ids || '').length > 0);
-    assert.deepEqual([modeA.taskCount, serpTasksA.length, modeA.phase1aMatrixTasks[11].all_serp_keyword_ids.split(',').length, modeA.matrixTasks.length], [12, 12, 20, 12]);
+    assert.deepEqual([modeA.taskCount, serpTasksA.length, 'all_serp_keyword_ids' in modeA.phase1aMatrixTasks[0], modeA.matrixTasks.length], [1, 1, false, 1]);
     assert.deepEqual(serpTasksA.flatMap((t) => t.serp_keyword_ids.split(',').map(Number)).sort((a, b) => a - b), twentyKeywords.map((k) => k.id));
 
     const folderSql = createMockSql((q) => (
       /FROM workspace_settings/i.test(q) ? [{ workspace_id: 2, default_serp_top_n: 25 }]
         : /FROM keyword_folders kf/i.test(q) ? [{ id: 19, name: 'Burst', workspace_id: 2, serp_top_n: 25, serp_crawl_enabled: true, velocity_tracking_enabled: true, metadata: {}, workspace_default_serp_top_n: 25 }]
-          : /effective_serp_top_n/i.test(q) ? twentyKeywords
-            : /FROM keyword_folder_items kfi/i.test(q) ? twentyKeywords.map((k) => ({ id: k.id }))
-              : /COUNT\(/i.test(q) ? [{ total: 2000 }] : []
+          : /COUNT\(/i.test(q) ? [{ total: 2000 }]
+            : /effective_serp_top_n/i.test(q) ? twentyKeywords
+              : /FROM keyword_folder_items kfi/i.test(q) ? twentyKeywords.map((k) => ({ id: k.id }))
+                : []
     ));
     const modeC = await runKeywordFleetDispatch({ sql: folderSql, env: { FOLDER_ID: '19', WORKSPACE_ID: '2', DYNAMIC_SHARD_SIZING: 'true', RUN_KEYWORD_EXPANSION: 'false' } });
-    assert.deepEqual([modeC.taskCount, modeC.phase1aMatrixTasks.filter((t) => t.serp_keyword_ids).length, modeC.phase1aMatrixTasks[11].all_serp_keyword_ids.split(',').length], [12, 12, 20]);
+    assert.deepEqual([modeC.taskCount, modeC.phase1aMatrixTasks.filter((t) => t.serp_keyword_ids).length, modeC.phase1aMatrixTasks[0].serp_keyword_ids.split(',').length, 'all_serp_keyword_ids' in modeC.phase1aMatrixTasks[0]], [2, 1, 20, false]);
   });
 
   it('refreshes resolveSerpCookieForKeyword on 15s TTL, coordinates lease in runPhase1ASerpHarvestForKeyword, and guards cluster-intel-http', async () => {
