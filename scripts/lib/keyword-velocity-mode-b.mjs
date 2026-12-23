@@ -18,6 +18,11 @@ import {
   runStage1ExpansionSafe,
   inspectAndFlushVelocitySlice
 } from './keyword-velocity-pools.mjs';
+import {
+  resolvePhase1BForceFlags,
+  resolvePhase1BEmptyAnnotationRetryConfig,
+  phase1bDuePinPredicateSql
+} from './keyword-velocity-hydrate.mjs';
 
 export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg }) {
   const {
@@ -112,26 +117,21 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
   if (workerTotal > 1 && workerIndex > 0) await sleep(Math.min(1200, workerIndex * 60));
 
   const phase1bSqlB = sql?.noRetry || sql;
+  const { bypassSameDaySkip } = resolvePhase1BForceFlags(cfg);
+  const retryConfig = await resolvePhase1BEmptyAnnotationRetryConfig(sql, { workspaceId: workspaceIdInput, logPrefix: '[Mode B]' });
+  const duePredicateSql = phase1bDuePinPredicateSql(phase1bSqlB, { alias: 'ump', bypassSameDaySkip, ...retryConfig });
   let allPins = await withDbRetry(() => phase1bSqlB`
     SELECT DISTINCT ON (ksp.pin_id)
-      ksp.pin_id, ksp.keyword_id, ksp.rank_position, ksp.last_known_rank, ksp.guest_rank_position, ksp.last_known_guest_rank,
-      ump.creator_username, ump.board_name, ump.description, ump.alt_text, ump.dominant_color,
-      ump.comment_count, ump.share_count,
-      ump.save_count, ump.repin_count, ump.daily_save_velocity,
-      ump.created_at_pinterest, ump.creation_method,
-      ump.is_hydrated, ump.is_hydrated AS is_deep_hydrated,
-      ump.last_scraped_at, ump.visual_annotations, ump.image_signature,
-      ump.board_id, ump.board_url, ump.is_repin, ump.root_age_verified, ump.root_pin_id,
-      ump.metadata, ump.title, COALESCE(ump.clean_domain, ump.domain, '') AS domain, ump.destination_url, ump.image_url,
-      ksp.crawled_at, ksp.updated_at, ksp.is_displaced,
-      CASE WHEN ump.last_scraped_at IS NOT NULL AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN ump.save_count ELSE NULL END AS baseline_day_saves,
-      CASE WHEN ump.last_scraped_at IS NOT NULL AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN (ump.last_scraped_at AT TIME ZONE 'UTC')::date ELSE NULL END AS baseline_day_date
+      ksp.pin_id, ksp.keyword_id, ksp.rank_position, ksp.last_known_rank,
+      ksp.guest_rank_position, ksp.last_known_guest_rank,
+      ksp.crawled_at, ksp.updated_at, ksp.is_displaced
     FROM keyword_serp_positions ksp
     JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
     WHERE ksp.keyword_id = ${kwRow.id}
       AND (${workspaceIdInput}::int IS NULL OR ksp.workspace_id = ${workspaceIdInput})
       AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
       AND ${liveMasterPinPredicateSql(phase1bSqlB, 'ump')}
+      ${duePredicateSql}
       AND ${shardModSql(phase1bSqlB, 'ksp.pin_id', workerIndex, workerTotal)}
       AND NOT EXISTS (
         SELECT 1 FROM keyword_ignored_pins kip
@@ -146,6 +146,7 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     const isNumA = /^[0-9]+$/.test(a.pin_id);
     const isNumB = /^[0-9]+$/.test(b.pin_id);
     if (isNumA !== isNumB) return isNumA ? -1 : 1;
+    if (Boolean(a.is_displaced) !== Boolean(b.is_displaced)) return a.is_displaced ? 1 : -1;
     const rA = Number(a.rank_position) || Number(a.guest_rank_position) || Number(a.last_known_rank) || Number(a.last_known_guest_rank) || 9999;
     const rB = Number(b.rank_position) || Number(b.guest_rank_position) || Number(b.last_known_rank) || Number(b.last_known_guest_rank) || 9999;
     return rA !== rB ? rA - rB : String(a.pin_id).localeCompare(String(b.pin_id));
@@ -164,7 +165,8 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     sql, pins: allPins, context: kwRow,
     sliceLabel: `Keyword Slice ${workerIndex + 1}/${workerTotal}`,
     workspaceId: workspaceIdInput, logPrefix: '[Mode B]', defaultKeywordId: kwRow.id, signal, softWallClockMs,
-    manifestKey, workerIndex
+    manifestKey, workerIndex, retryConfig,
+    hydrationScope: { includeSerpKeywordIds: false }
   });
   console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins (same-day skipped: ${skippedSameDayCount}) | Flushed ${unifiedDbSynced} chunk(s) to Unified PostgreSQL${softWallClockHit ? ` [soft-wall-clock: ${remainingCount} deferred]` : ''}${transientDeferredCount > 0 ? ` [pidgets-deferred: ${transientDeferredCount}]` : ''}.`);
 
