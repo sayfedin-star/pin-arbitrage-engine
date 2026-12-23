@@ -1,7 +1,7 @@
 /**
  * src/modules/newborn/rehunt-scheduler.mjs
  *
- * Layer-4b Newborn Periodic Re-Hunt Dispatcher & Manual `Hunt Newborn Now` Launcher (`< 360 LOC`).
+ * Layer-4b Newborn Periodic Re-Hunt Dispatcher & Manual `Hunt Newborn Now` Launcher (`< 410 LOC`).
  * Re-exports `validateNewbornPreflightSurfaces` from `./preflight-surfaces.mjs`.
  *
  * Solves GitHub Actions `GITHUB_TOKEN` recursive suppression by running on the VPS server
@@ -23,7 +23,6 @@ import { planNewbornFleetShards } from './fleet-work-units.mjs';
 import { createFleetBackedNewbornRun } from './run-queue-fleet.mjs';
 import { reapStaleNewbornRuns } from './run-queue-state.mjs';
 import { enqueueNewbornRun } from './run-queue.mjs';
-import { computeNextNewbornRehuntAt } from './settings-schedule.mjs';
 
 export { validateNewbornPreflightSurfaces };
 
@@ -234,8 +233,6 @@ export async function triggerDueNewbornRehunts(sql, {
     if (dispatchedWorkspaces.has(wid)) { skipped.push({ workspace_id: wid, folder_id: fid, reason: 'workspace_chain_deferred' }); continue; }
     const dueKeywords = Array.from(new Set((Array.isArray(row.due_keywords) ? row.due_keywords : []).map((k) => String(k || '').trim().toLowerCase()).filter(Boolean)));
     if (dueKeywords.length === 0) { skipped.push({ workspace_id: wid, folder_id: fid, reason: 'no_due_keywords' }); continue; }
-    const folderCadenceDays = Number(row.newborn_cadence_days ?? row.ws_default_cadence_days ?? 10);
-    const staggeredNextHuntAt = computeNextNewbornRehuntAt({ cadenceDays: folderCadenceDays, emptyCycles: 0, fromDate: new Date(nowMs), staggerKey: fid });
     const wsBundle = await loadWsBundle(wid);
     const wsSettings = wsBundle?.wsSettings || null;
     const cookiePoolSummary = wsBundle?.cookiePoolSummary || null;
@@ -260,7 +257,7 @@ export async function triggerDueNewbornRehunts(sql, {
       dailyRehuntCountByWid.set(wid, runsToday + 1);
       dispatched.push({
         dry_run: true, workspace_id: wid, folder_id: fid, shards_planned: dryRunShards,
-        next_hunt_at: staggeredNextHuntAt, keywords_count: dueKeywords.length,
+        keywords_count: dueKeywords.length,
         runs_today: runsToday + 1, max_daily_campaigns: maxDailyCampaigns,
         stripped_surfaces: preflight.stripped_surfaces, warnings: preflight.warnings
       });
@@ -293,19 +290,10 @@ export async function triggerDueNewbornRehunts(sql, {
       } else {
         dispatchedWorkspaces.add(wid);
         dailyRehuntCountByWid.set(wid, runsToday + 1);
-        if (staggeredNextHuntAt) {
-          await sql`
-            UPDATE keyword_folders
-            SET newborn_next_hunt_at = ${staggeredNextHuntAt}::timestamptz, updated_at = NOW()
-            WHERE id = ${fid} AND workspace_id = ${wid};
-          `.catch((err) => {
-            if (isFatalPgSqlError(err)) throw err;
-            console.warn('[newborn/rehunt-scheduler] stagger next hunt DB update warning:', redactSecrets(err?.message || String(err)));
-          });
-        }
+        // SSOT: `newborn_runs` is the sole dispatch lease; `advanceNewbornCadenceAfterRun` writes cadence post-commit.
         dispatched.push({
           workspace_id: wid, folder_id: fid, run_id: fleetRes.run_id, shards_total: fleetRes.shards_total,
-          next_hunt_at: staggeredNextHuntAt, keywords_count: dueKeywords.length,
+          keywords_count: dueKeywords.length,
           runs_today: runsToday + 1, max_daily_campaigns: maxDailyCampaigns,
           stripped_surfaces: preflight.stripped_surfaces, warnings: preflight.warnings
         });

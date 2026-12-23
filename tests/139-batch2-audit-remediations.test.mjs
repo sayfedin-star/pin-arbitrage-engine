@@ -235,6 +235,7 @@ describe('139.4 [P1-3] related-pins-crawler.yml success() Chain-Drain Gate & tre
     let ghDispatches = 0;
     const sql = createMockSql((q, vals) => {
       if (/FROM workspaces/i.test(q)) return TWO_WORKSPACES_FIXTURE;
+      if (/INSERT INTO cluster_seeds/i.test(q)) return (vals.find(Array.isArray) || []).map((pin_id) => ({ pin_id }));
       if (/FROM campaign_pin_graph_seeds cpgs/i.test(q)) return [{ workspace_id: 2, pin_id: '777000111222', workspace_pin_graph_rules: { max_pages: 15 } }];
       if (/FROM trends_cache[\s\S]*cache_kind\s*=\s*\$\d+/i.test(q)) return [{ filter_key: 'related_drain_count:2:2026-12-21', payload: { drain_count: storedCount } }];
       if (/INSERT INTO trends_cache/i.test(q)) {

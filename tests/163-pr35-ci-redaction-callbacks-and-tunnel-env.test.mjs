@@ -47,12 +47,12 @@ const OWNED_FILES = Object.freeze([
 ]);
 
 function makeTrackedBodyResponse(bodyText = '{"ok":true}', status = 200) {
-  let [cancelled, sent] = [false, false];
+  let [cancelled, closed, sent] = [false, false, false];
   const res = new Response(new ReadableStream({
-    pull(ctrl) { if (!sent) { sent = true; ctrl.enqueue(new TextEncoder().encode(bodyText)); } else ctrl.close(); },
+    pull(ctrl) { if (!sent) { sent = true; ctrl.enqueue(new TextEncoder().encode(bodyText)); } else { closed = true; ctrl.close(); } },
     cancel() { cancelled = true; }
   }), { status, headers: { 'content-type': 'application/json' } });
-  return { res, wasCancelled: () => cancelled };
+  return { res, wasCancelled: () => cancelled, wasDrained: () => closed || cancelled };
 }
 
 function makeInfiniteOversizedResponse(status = 500) {
@@ -161,7 +161,7 @@ describe('163.2 [P2-08 + PR #32] Undici Body Drain, HTTPS Enforcement & redirect
       logger: { log() {} },
       fetchImpl: async (_url, init) => { seenInits.push(init); return ok200.res; }
     });
-    assert.deepEqual([rOk.ok, ok200.wasCancelled(), seenInits[0].redirect], [true, true, 'error']);
+    assert.deepEqual([rOk.ok, ok200.wasDrained(), seenInits[0].redirect], [true, true, 'error']);
 
     const [err503, okRetry] = [makeTrackedBodyResponse('upstream busy', 503), makeTrackedBodyResponse('{"ok":true}', 200)];
     let callIdx = 0;
@@ -170,7 +170,14 @@ describe('163.2 [P2-08 + PR #32] Undici Body Drain, HTTPS Enforcement & redirect
       retryBackoffMs: 0, sleepImpl: async () => {}, logger: { log() {} },
       fetchImpl: async () => (++callIdx === 1 ? err503.res : okRetry.res)
     });
-    assert.deepEqual([rRetry.ok, rRetry.attempts, okRetry.wasCancelled()], [true, 2, true]);
+    assert.deepEqual([rRetry.ok, rRetry.attempts, err503.wasDrained(), okRetry.wasDrained()], [true, 2, true, true]);
+
+    const huge200 = makeInfiniteOversizedResponse(200);
+    const rHuge200 = await runNotifyFanoutForTest({
+      env: { 'INPUT_APP-PUBLIC-URL': 'https://app.hymum.com', 'INPUT_API-SECRET-KEY': 'nf_key_1234', 'INPUT_MAX-ATTEMPTS': '1' },
+      logger: { log() {} }, fetchImpl: async () => huge200.res
+    });
+    assert.deepEqual([rHuge200.ok, rHuge200.responseTruncated, huge200.getState().cancelled, huge200.getState().pulls <= 4], [true, true, true, true]);
 
     const huge500 = makeInfiniteOversizedResponse(500);
     const rHuge = await runNotifyFanoutForTest({

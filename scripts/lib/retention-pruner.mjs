@@ -229,6 +229,7 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
   let minCutoffDays = RETENTION_DEFAULTS.defaultRetentionDays;
   let shouldRunHistoryPrune = false;
 
+  const requireOptIn = Boolean(options.requireOptIn === true);
   if (isWorkspaceScoped) {
     const rows = await loadWorkspaceRetentionPolicy(sql, targetWorkspaceId);
     const row = Array.isArray(rows) ? rows[0] : null;
@@ -238,7 +239,7 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
       : savedDays;
     minCutoffDays = effectiveRetentionDays;
     enabledWorkspaceCount = row?.retention_enabled === true ? 1 : 0;
-    shouldRunHistoryPrune = true;
+    shouldRunHistoryPrune = !requireOptIn || enabledWorkspaceCount > 0;
   } else {
     const enabledRows = await loadRetentionEnabledWorkspaces(sql);
     const enabledList = Array.isArray(enabledRows) ? enabledRows : [];
@@ -402,7 +403,7 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
 
   return {
     ...counts,
-    mode: isWorkspaceScoped ? 'workspace_manual' : 'global_sweep',
+    mode: isWorkspaceScoped ? (requireOptIn ? 'workspace_sweep' : 'workspace_manual') : 'global_sweep',
     dry_run: dryRun,
     workspace_id: targetWorkspaceId,
     retention_days: effectiveRetentionDays,

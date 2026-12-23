@@ -57,6 +57,10 @@ inputs:
     description: 'Maximum retry attempts on transient 000/502/503/504 responses (1..5, default 3)'
     required: false
     default: '3'
+  fail-on-error:
+    description: 'Exit non-zero on missing URL/secret, network/timeout error, or non-2xx/failed response (default false for non-blocking callers)'
+    required: false
+    default: 'false'
   label:
     description: 'Human-readable diagnostic label for action logs'
     required: false

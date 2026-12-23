@@ -320,13 +320,13 @@ describe('159.3 [P2-25] Abortable Dialer, Cluster HTTP 429 Sleep & Lease Heartbe
       let renewCalls = 0;
       let observedSignal = null;
       const mockSql = createMockSql(async (q) => {
-        if (/SET crawl_lease_token = gen_random_uuid/i.test(q)) return [{ crawl_lease_token: 'tok-159' }];
+        if (/SET crawl_lease_token = gen_random_uuid/i.test(q)) return [{ crawl_lease_token: '15915915-9159-4159-8159-159159159159' }];
         if (/SET crawl_lease_until = NOW\(\) \+ INTERVAL '15 minutes'/i.test(q)) {
           renewCalls += 1;
           inFlight += 1;
           if (inFlight > maxConcurrent) maxConcurrent = inFlight;
           try {
-            if (mode === 'slow_ok') { await waitMs(55); return [{ crawl_lease_token: 'tok-159' }]; }
+            if (mode === 'slow_ok') { await waitMs(55); return [{ crawl_lease_token: '15915915-9159-4159-8159-159159159159' }]; }
             if (mode === 'fail_twice') throw Object.assign(new Error('transient db blip'), { code: 'ECONNRESET' });
             if (mode === 'lease_lost') return [];
           } finally { inFlight -= 1; }

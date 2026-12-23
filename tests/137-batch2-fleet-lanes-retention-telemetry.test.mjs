@@ -154,7 +154,8 @@ describe('137.2 Widened Stagger Persistence, Sequential rehunt_chain & related_d
 
     // related_drain: SQL workspace active-lease guard + trigger_source='related_drain'
     const drainDispatches = [];
-    const drainSql = createMockSql((q) => {
+    const drainSql = createMockSql((q, vals) => {
+      if (/INSERT INTO cluster_seeds/i.test(q)) return (vals.find(Array.isArray) || []).map((pin_id) => ({ pin_id }));
       if (/FROM campaign_pin_graph_seeds cpgs/i.test(q)) {
         return [
           { workspace_id: 4, pin_id: '900000000001', workspace_pin_graph_rules: { max_pages: 15 } },
@@ -170,7 +171,8 @@ describe('137.2 Widened Stagger Persistence, Sequential rehunt_chain & related_d
       env: { GITHUB_TOKEN: 'ghp_test_tok', GITHUB_REPOSITORY: 'owner/repo' },
       source: 'daily_pulse_stage2'
     }));
-    assert.match(drainSql.calls[0].sql, /NOT EXISTS[\s\S]*active_cs\.crawl_lease_until > NOW\(\)/i, 'related_drain must guard against active workspace lease');
+    const drainCandSql = drainSql.calls.find((c) => /FROM campaign_pin_graph_seeds cpgs/i.test(c.sql))?.sql || '';
+    assert.match(drainCandSql, /NOT EXISTS[\s\S]*active_cs\.crawl_lease_until > NOW\(\)/i, 'related_drain must guard against active workspace lease');
     assert.deepEqual([drainRes.dispatched_count, drainDispatches[0].trigger_source, drainDispatches[0].mode], [1, 'related_drain', 'seed_deep']);
   });
 });

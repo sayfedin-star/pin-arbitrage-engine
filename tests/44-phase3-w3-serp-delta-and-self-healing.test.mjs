@@ -418,9 +418,10 @@ describe('44.4 Phase 3 Objective 3: Watchlist/Related 0-Candidate Stamping, Dyna
     ));
 
     const dispatchedBodies = [];
-    const drainSql = createMockSql((q) => {
+    const drainSql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) return TWO_WORKSPACES;
       if (/FROM workspace_settings[\s\S]*watchlist_pins_auto_related_enabled/i.test(q)) return [];
+      if (/INSERT INTO cluster_seeds/i.test(q)) return (vals.find(Array.isArray) || []).map((pin_id) => ({ pin_id }));
       if (/FROM campaign_pin_graph_seeds cpgs/i.test(q)) {
         return [
           { workspace_id: 2, pin_id: '100000000041', workspace_pin_graph_rules: { max_pages: 12 } },

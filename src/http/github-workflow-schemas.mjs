@@ -54,7 +54,8 @@ export const DECLARED_WORKFLOW_INPUTS = Object.freeze({
     'mode', 'query', 'shards', 'run_id', 'cluster_id', 'workspace_id', 'force', 'concurrency_scope', 'trigger_source'
   ]),
   'related-pins-crawler.yml': new Set([
-    'mode', 'seed_pin_id', 'max_pages', 'workspace_id', 'folder_id', 'force_recrawl', 'trigger_source'
+    'mode', 'seed_pin_id', 'max_pages', 'workspace_id', 'folder_id', 'force_recrawl', 'trigger_source',
+    'dispatch_lease_token', 'chain_scope_all'
   ]),
   'taxonomy-harvester.yml': new Set([
     'mode', 'workspace_id', 'folder_id', 'keyword_id', 'cluster_id', 'country', 'force_refresh', 'skip_wakeup', 'trigger_source'
@@ -73,7 +74,7 @@ export const BOOLEAN_WORKFLOW_INPUTS = Object.freeze({
   'crawler-pipeline.yml': new Set(['personal_boards_only', 'force_refresh']),
   'keyword-intelligence-velocity.yml': new Set(['enable_serp_harvest', 'force_refresh', 'force_deep_refresh']),
   'newborn-hunter.yml': new Set(['force']),
-  'related-pins-crawler.yml': new Set(['force_recrawl']),
+  'related-pins-crawler.yml': new Set(['force_recrawl', 'chain_scope_all']),
   'taxonomy-harvester.yml': new Set(['force_refresh', 'skip_wakeup']),
   'creator-profile-metrics.yml': new Set(['force_refresh', 'skip_wakeup']),
   'domain-intelligence.yml': new Set(['force_refresh', 'skip_wakeup'])

@@ -47,6 +47,16 @@ on:
           - fanout
           - overnight_tail
         default: 'manual'
+      dispatch_lease_token:
+        description: '[optional] Dispatcher pre-stamped cluster_seeds UUID lease token allowing this run to claim its own pre-leased seeds'
+        required: false
+        type: string
+        default: ''
+      chain_scope_all:
+        description: '[optional] When true, Stage 2 Chain-Drain advances across all workspaces (round-robin) rather than pinning to inputs.workspace_id'
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: related-pins-${{ github.ref }}
@@ -169,6 +179,7 @@ jobs:
           RUN_STARTED_AT: ${{ needs.check-seeds.outputs.run_started_at }}
           MANIFEST_KEY: ${{ needs.check-seeds.outputs.manifest_key }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
+          DISPATCH_LEASE_TOKEN: ${{ inputs.dispatch_lease_token || '' }}
         run: |
           _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
           TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
@@ -335,6 +346,7 @@ jobs:
           RUN_STARTED_AT: ${{ needs.check-seeds.outputs.run_started_at }}
           MANIFEST_KEY: ${{ needs.check-seeds.outputs.manifest_key }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
+          DISPATCH_LEASE_TOKEN: ${{ inputs.dispatch_lease_token || '' }}
         run: |
           _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
           TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
@@ -351,7 +363,7 @@ jobs:
           api-secret-key: ${{ secrets.API_SECRET_KEY }}
           endpoint: ${{ inputs.trigger_source == 'overnight_tail' && '/api/watchlist/pins/scheduled-related/trigger?source=overnight_tail&trigger_source=overnight_tail' || '/api/watchlist/pins/scheduled-related/trigger?source=related_drain&trigger_source=related_drain' }}
           source: ${{ inputs.trigger_source == 'overnight_tail' && 'overnight_tail' || 'related_drain' }}
-          workspace-id: ${{ inputs.workspace_id || 'all' }}
+          workspace-id: ${{ (inputs.chain_scope_all == true || inputs.chain_scope_all == 'true') && 'all' || inputs.workspace_id || 'all' }}
           workspace-id-mode: 'raw'
           timeout-seconds: '25'
           max-attempts: '3'

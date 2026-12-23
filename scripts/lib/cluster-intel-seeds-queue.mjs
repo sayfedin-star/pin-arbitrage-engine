@@ -8,7 +8,7 @@
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
-import { toPositiveIntOrNull, clampInt } from './fleet-matrix.mjs';
+import { toPositiveIntOrNull, clampInt, parseCliFlags } from './fleet-matrix.mjs';
 import {
   mergePinGraphCrawlDepth,
   fetchDueOwnedClusterSeeds,
@@ -20,6 +20,63 @@ import { fetchDueWatchlistPinSeeds } from './cluster-intel-staging.mjs';
 
 const DEFAULT_SEED_QUEUE_LIMIT = 5000;
 const MAX_SEED_QUEUE_LIMIT = 10000;
+const RFC4122_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function parseDispatchLeaseToken(explicitToken = null, argv = process.argv, env = process.env) {
+  let raw = explicitToken;
+  if (raw === undefined || raw === null || raw === '') {
+    const { flags } = parseCliFlags(Array.isArray(argv) ? argv : []);
+    raw = flags['dispatch-lease-token'] ?? flags.dispatch_lease_token ?? env?.DISPATCH_LEASE_TOKEN ?? '';
+  }
+  const clean = String(raw || '').trim().toLowerCase();
+  return RFC4122_UUID_RE.test(clean) ? clean : null;
+}
+
+export async function claimSeedCrawlLease(sql, { sqlWithRetry, pinId, callerLeaseToken = null }) {
+  const cleanCallerToken = parseDispatchLeaseToken(callerLeaseToken, [], {});
+  try {
+    const [leaseRow] = await sqlWithRetry(() => (
+      cleanCallerToken
+        ? sql`
+            UPDATE cluster_seeds
+            SET crawl_lease_token = gen_random_uuid(), crawl_lease_until = NOW() + INTERVAL '15 minutes'
+            WHERE pin_id = ${pinId}
+              AND (crawl_lease_until IS NULL OR crawl_lease_until < NOW() OR crawl_lease_token = ${cleanCallerToken}::uuid)
+            RETURNING crawl_lease_token;
+          `
+        : sql`
+            UPDATE cluster_seeds
+            SET crawl_lease_token = gen_random_uuid(), crawl_lease_until = NOW() + INTERVAL '15 minutes'
+            WHERE pin_id = ${pinId} AND (crawl_lease_until IS NULL OR crawl_lease_until < NOW())
+            RETURNING crawl_lease_token;
+          `
+    ));
+    return leaseRow?.crawl_lease_token || null;
+  } catch (lErr) {
+    console.warn(`[RowLease] Warning acquiring lease for seed ${pinId}:`, redactSecrets(lErr?.message || String(lErr)));
+    if (isFatalPgSqlError(lErr)) throw lErr;
+    return null;
+  }
+}
+
+export async function releaseSeedCrawlLeases(sql, { sqlWithRetry, pinIds, leaseToken, context = 'Release' }) {
+  const cleanIds = Array.from(new Set(
+    (Array.isArray(pinIds) ? pinIds : [pinIds])
+      .map((id) => String(id || '').trim())
+      .filter((id) => /^\d{10,30}$/.test(id))
+  ));
+  const cleanUuid = parseDispatchLeaseToken(leaseToken, [], {});
+  if (cleanIds.length === 0 || !cleanUuid) return 0;
+  const queryFn = cleanIds.length === 1
+    ? () => sql`UPDATE cluster_seeds SET crawl_lease_token = NULL, crawl_lease_until = NULL WHERE pin_id = ${cleanIds[0]} AND crawl_lease_token = ${cleanUuid}::uuid;`
+    : () => sql`UPDATE cluster_seeds SET crawl_lease_token = NULL, crawl_lease_until = NULL WHERE pin_id = ANY(${cleanIds}::text[]) AND crawl_lease_token = ${cleanUuid}::uuid;`;
+  let released = false;
+  await sqlWithRetry(queryFn).then(() => { released = true; }).catch((relErr) => {
+    if (isFatalPgSqlError(relErr)) throw relErr;
+    console.warn(`[RowLease] ${context} warning:`, redactSecrets(relErr?.message || String(relErr)));
+  });
+  return released ? cleanIds.length : 0;
+}
 
 export async function markSeedLinkFailed(dbSql, link) {
   try {
