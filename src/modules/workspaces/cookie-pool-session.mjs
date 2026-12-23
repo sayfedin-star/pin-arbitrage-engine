@@ -8,9 +8,7 @@
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import {
-  UNHEALTHY_COOKIE_STATES,
   buildPoolCookieSource,
-  clampCooldownSec,
   toAuthTsMs,
   fetchPoolHealthRowsSql,
   persistVaultCookieExpiredSql,
@@ -18,15 +16,20 @@ import {
   flushAuthTelemetryDelta,
   recordCooldownSql
 } from './auth-session-sql.mjs';
+import {
+  DEFAULT_GUARD_TTL_MS,
+  initCookieSlotState,
+  snapshotCookieSlotState,
+  evaluateCookieBeforeRequest,
+  applyCookieSuccessTransition,
+  applyCookieFailureTransition,
+  applyCookieExpiredTransition,
+  applyCookieCooldownTransition,
+  reconcileCookieSlotWithDbRow
+} from './cookie-state-machine.mjs';
 import { orderPoolForShard } from './cookie-pool.mjs';
 
-const TELEMETRY_FLUSH_EVERY_REQUESTS = 20;
-const TELEMETRY_FLUSH_EVERY_MS = 10_000;
-const CONSECUTIVE_429_COOLDOWN_THRESHOLD = 2;
-const DEFAULT_GUARD_TTL_MS = 15_000;
 const DEFAULT_MAX_COOLDOWN_WAIT_MS = 125_000;
-
-const hasExplicitRetryAfter = (raw) => raw !== undefined && raw !== null && String(raw).trim() !== '';
 
 function sleepWithSignal(ms, signal = null, sleepImpl = null) {
   const waitMs = Math.max(0, Math.floor(Number(ms) || 0));
@@ -80,22 +83,18 @@ export function createShardCookiePoolSession({
     .map((c) => {
       const cid = Number(c.id);
       const health = String(c.cookieHealth || c.cookie_health || 'untested').trim().toLowerCase();
-      return {
+      return initCookieSlotState({
         id: cid,
         label: String(c.label || ''),
         rawCookie: c.rawCookie,
         formattedCookie: c.formattedCookie || c.rawCookie,
-        source: buildPoolCookieSource(wid, cid),
+        source: buildPoolCookieSource(wid, cid)
+      }, {
+        cookieId: cid,
+        health,
         isEnabled: c.isEnabled !== false && c.is_enabled !== false,
-        expired: UNHEALTHY_COOKIE_STATES.has(health),
-        expiredReason: health === 'expired' ? 'VAULT_EXPIRED' : null,
-        expiredPersisted: health === 'expired',
-        validatedPersisted: health === 'valid',
-        consecutive412Count: 0,
-        consecutive429Count: 0,
-        cooldownUntilMs: toAuthTsMs(c.authCooldownUntilMs ?? c.auth_cooldown_until),
-        pendingRequests: 0
-      };
+        cooldownUntilMs: c.authCooldownUntilMs ?? c.auth_cooldown_until
+      });
     });
   const slotById = new Map(slots.map((s) => [s.id, s]));
   const hooksById = new Map();
@@ -126,88 +125,40 @@ export function createShardCookiePoolSession({
     }
     const dbById = new Map((rows || []).map((r) => [Number(r.id), r]));
     for (const s of slots) {
-      const r = dbById.get(s.id);
-      if (!r || r.is_enabled === false) { s.isEnabled = false; continue; }
-      s.isEnabled = true;
-      const health = String(r.cookie_health || '').trim().toLowerCase();
-      if (UNHEALTHY_COOKIE_STATES.has(health)) {
-        s.expired = true;
-        s.expiredReason = 'VAULT_EXPIRED';
-        s.expiredPersisted = true;
-      } else if (health === 'valid') {
-        s.validatedPersisted = true;
-      }
-      const dbCdMs = toAuthTsMs(r.auth_cooldown_until);
-      if (dbCdMs > s.cooldownUntilMs) s.cooldownUntilMs = dbCdMs;
+      reconcileCookieSlotWithDbRow(s, dbById.get(s.id) || null, { nowMs, missingRowDisables: true });
     }
   };
 
   const getHooksForSlot = (slot) => {
     if (hooksById.has(slot.id)) return hooksById.get(slot.id);
-    const markSlotExpired = async (reason) => {
-      slot.expired = true;
-      slot.expiredReason = reason || 'HTTP_401';
-      if (slot.expiredPersisted) return;
-      slot.expiredPersisted = true;
-      await persistVaultCookieExpiredSql(sql, wid, slot.id, reason || 'Session cookie expired');
-    };
     const hooks = {
-      getState: () => ({
-        cookieId: slot.id,
-        degraded: !slot.isEnabled || slot.expired,
-        degradedReason: slot.expiredReason,
-        consecutive412Count: slot.consecutive412Count,
-        consecutive429Count: slot.consecutive429Count,
-        expiredPersisted: slot.expiredPersisted,
-        validatedPersisted: slot.validatedPersisted,
-        cooldownUntilMs: slot.cooldownUntilMs,
-        pendingRequests: slot.pendingRequests
-      }),
-      async beforeAuthRequest() {
-        await refreshPoolHealth();
-        if (!slot.isEnabled || slot.expired) {
-          return { blocked: true, status: 412, reason: slot.expiredReason || 'AUTH_SESSION_EXPIRED_412', cookieId: slot.id };
-        }
-        if (slot.cooldownUntilMs > Date.now()) {
-          return { blocked: true, status: 429, reason: 'AUTH_COOLDOWN_ACTIVE', cookieId: slot.id };
-        }
-        return { blocked: false, cookieId: slot.id };
+      getState: () => snapshotCookieSlotState(slot),
+      async beforeAuthRequest({ nowMs = Date.now() } = {}) {
+        await refreshPoolHealth({ nowMs });
+        return evaluateCookieBeforeRequest(slot, { nowMs });
       },
       async onAuthSuccess() {
-        slot.consecutive412Count = 0;
-        slot.consecutive429Count = 0;
-        if (!slot.validatedPersisted) {
-          slot.validatedPersisted = true;
-          await persistVaultCookieValidSql(sql, wid, slot.id);
-        }
-        slot.pendingRequests += 1;
-        if (slot.pendingRequests >= TELEMETRY_FLUSH_EVERY_REQUESTS || (Date.now() - lastFlushAt) >= TELEMETRY_FLUSH_EVERY_MS) {
-          await flushTelemetry();
-        }
+        const res = applyCookieSuccessTransition(slot, { lastFlushAt, canPersistValid: true, trackTelemetry: true });
+        if (res.shouldPersistValid) await persistVaultCookieValidSql(sql, wid, slot.id);
+        if (res.shouldFlushTelemetry) await flushTelemetry();
       },
       async onAuthFailure({ status }) {
-        if (Number(status) !== 412) return { handledExpiry: false };
-        slot.consecutive412Count += 1;
-        if (slot.consecutive412Count >= 3) {
-          await markSlotExpired('HTTP 412 login required (3 consecutive)');
-          return { handledExpiry: true };
-        }
-        return { handledExpiry: false };
+        const res = applyCookieFailureTransition(slot, { status });
+        if (res.shouldPersistExpired) await persistVaultCookieExpiredSql(sql, wid, slot.id, res.reason);
+        return { handledExpiry: res.handledExpiry };
       },
       async onAuthExpired({ reason } = {}) {
-        await markSlotExpired(reason || 'HTTP 401 session expired');
+        const res = applyCookieExpiredTransition(slot, { reason: reason || 'HTTP 401 session expired' });
+        if (res.shouldPersistExpired) await persistVaultCookieExpiredSql(sql, wid, slot.id, res.reason);
       },
-      async onAuthCooldown({ status = 429, retryAfterSec, retryAfter, reason = 'auth_rate_limit' } = {}) {
-        const code = Number(status) || 429;
-        const explicit = hasExplicitRetryAfter(retryAfter);
-        if (code === 429) slot.consecutive429Count += 1;
-        const safeSec = clampCooldownSec(retryAfterSec);
-        if (!explicit && slot.consecutive429Count < CONSECUTIVE_429_COOLDOWN_THRESHOLD) {
-          return { persisted: false, triggered: false, retryAfterSec: safeSec, cookieId: slot.id };
+      async onAuthCooldown({ status = 429, retryAfterSec, retryAfter, url = '', reason = 'auth_rate_limit' } = {}) {
+        const res = applyCookieCooldownTransition(slot, { status, retryAfterSec, retryAfter, url });
+        if (!res.triggered) {
+          return { persisted: false, triggered: false, retryAfterSec: res.retryAfterSec, cookieId: slot.id };
         }
-        slot.cooldownUntilMs = Math.max(slot.cooldownUntilMs, Date.now() + safeSec * 1000);
-        const out = await recordCooldownSql(sql, wid, { cookieId: slot.id, status: code, retryAfterSec: safeSec, reason });
-        return { persisted: Boolean(out?.ok), triggered: true, retryAfterSec: safeSec, cooldownUntil: out?.cooldownUntil || null, cookieId: slot.id };
+        const out = await recordCooldownSql(sql, wid, { cookieId: slot.id, status: res.status, retryAfterSec: res.retryAfterSec, reason });
+        if (out?.cooldownUntil) slot.cooldownUntilMs = Math.max(slot.cooldownUntilMs, toAuthTsMs(out.cooldownUntil));
+        return { persisted: Boolean(out?.ok), triggered: true, retryAfterSec: res.retryAfterSec, cooldownUntil: out?.cooldownUntil || null, cookieId: slot.id };
       },
       flushTelemetry
     };
@@ -216,14 +167,16 @@ export function createShardCookiePoolSession({
   };
 
   const selectActiveCookie = async ({
-    nowMs = Date.now(),
+    nowMs = undefined,
     allowSleepWhenAllCooling = false,
     maxCooldownWaitMs = DEFAULT_MAX_COOLDOWN_WAIT_MS,
     excludeIds = null,
     signal = null
   } = {}) => {
-    await refreshPoolHealth({ nowMs });
-    const now = Date.now();
+    const hasExplicitNow = nowMs !== undefined && nowMs !== null;
+    const startNow = hasExplicitNow ? Number(nowMs) : Date.now();
+    await refreshPoolHealth({ nowMs: startNow });
+    const now = hasExplicitNow ? startNow : Date.now();
     for (const s of slots) {
       if (!s.isEnabled || s.expired) continue;
       if (excludeIds && excludeIds.has(s.id)) continue;
@@ -284,13 +237,22 @@ export function createShardCookiePoolSession({
       }
       excludeIds.add(sel.cookieId);
     }
-    return { ok: false, degradedToGuest: true, allCooling: false, reason: 'pool_failover_exhausted', status: 412, attempts: maxRounds, lastResult };
+    const nowEnd = Date.now();
+    const eligibleEnd = slots.filter((s) => s.isEnabled && !s.expired);
+    if (eligibleEnd.length === 0) {
+      return { ok: false, degradedToGuest: true, allCooling: false, reason: 'cookie_unhealthy', status: 412, attempts: maxRounds, lastResult };
+    }
+    if (eligibleEnd.every((s) => s.cooldownUntilMs > nowEnd)) {
+      return { ok: false, degradedToGuest: false, allCooling: true, reason: 'cooldown_active', status: 429, attempts: maxRounds, lastResult };
+    }
+    return { ok: false, degradedToGuest: false, allCooling: false, reason: 'pool_failover_exhausted', status: lastResult?.res?.status || lastResult?.status || 429, attempts: maxRounds, lastResult };
   };
 
   return {
     workspaceId: wid,
     shardIndex: cleanShard,
     get size() { return slots.length; },
+    hasEligibleSlot: () => slots.some((s) => s.isEnabled && !s.expired),
     getSlotById: (id) => slotById.get(Number(id)) || null,
     getPrimaryAuthHooks: () => (slots[0] ? getHooksForSlot(slots[0]) : null),
     refreshPoolHealth,

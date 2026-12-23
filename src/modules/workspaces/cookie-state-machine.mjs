@@ -1,0 +1,162 @@
+/**
+ * src/modules/workspaces/cookie-state-machine.mjs
+ *
+ * Layer-3 Pure Per-Cookie Zone-A Auth State-Machine SSOT (`<= 180 NL`, 0 SCCs, 0 SQL).
+ * Consumed by BOTH `createShardCookiePoolSession` (`cookie-pool-session.mjs`) and
+ * `createWorkspacePinterestAuthHooks` (`auth-session-guard.mjs`).
+ */
+
+import { isBreakerExemptResponse } from '../../core/pinterest/circuit-breaker-hosts.mjs';
+import { UNHEALTHY_COOKIE_STATES, clampCooldownSec, toAuthTsMs } from './auth-session-sql.mjs';
+
+export const DEFAULT_GUARD_TTL_MS = 15_000;
+const TELEMETRY_FLUSH_EVERY_REQUESTS = 20;
+const TELEMETRY_FLUSH_EVERY_MS = 10_000;
+const CONSECUTIVE_412_EXPIRY_THRESHOLD = 3;
+const CONSECUTIVE_429_COOLDOWN_THRESHOLD = 2;
+
+const hasExplicitRetryAfter = (raw) => raw !== undefined && raw !== null && String(raw).trim() !== '';
+const toNowMs = (raw) => (Number.isFinite(Number(raw)) && Number(raw) > 0 ? Number(raw) : Date.now());
+
+export function initCookieSlotState(target = {}, {
+  cookieId = null, health = null, isEnabled = undefined, cooldownUntilMs = undefined, nowMs = Date.now()
+} = {}) {
+  const state = target && typeof target === 'object' ? target : {};
+  const normHealth = typeof health === 'string' && health.trim() ? health.trim().toLowerCase() : null;
+  const resolvedEnabled = isEnabled !== undefined ? Boolean(isEnabled) : state.isEnabled !== false;
+  const resolvedExpired = normHealth !== null
+    ? UNHEALTHY_COOKIE_STATES.has(normHealth)
+    : (state.expired !== undefined ? Boolean(state.expired) : Boolean(state.degraded));
+  const resolvedReason = normHealth !== null
+    ? (normHealth === 'expired' ? 'VAULT_EXPIRED' : (normHealth === 'decrypt_failed' ? 'SECRET_DECRYPT_FAILED' : null))
+    : (state.expiredReason || state.degradedReason || null);
+  const degraded = !resolvedEnabled || resolvedExpired;
+  Object.assign(state, {
+    cookieId: cookieId ?? state.cookieId ?? state.id ?? null, isEnabled: resolvedEnabled,
+    expired: resolvedExpired, expiredReason: resolvedExpired ? resolvedReason : null,
+    degraded, degradedReason: degraded ? (resolvedReason || (!resolvedEnabled ? 'COOKIE_DISABLED' : 'VAULT_EXPIRED')) : null,
+    expiredPersisted: normHealth !== null ? normHealth === 'expired' : Boolean(state.expiredPersisted),
+    validatedPersisted: normHealth !== null ? normHealth === 'valid' : Boolean(state.validatedPersisted),
+    consecutive412Count: Math.max(0, Math.floor(Number(state.consecutive412Count) || 0)),
+    consecutive429Count: Math.max(0, Math.floor(Number(state.consecutive429Count) || 0)),
+    cooldownUntilMs: cooldownUntilMs !== undefined ? toAuthTsMs(cooldownUntilMs) : Math.max(0, Number(state.cooldownUntilMs) || 0),
+    pendingRequests: Math.max(0, Math.floor(Number(state.pendingRequests) || 0)),
+    guardCheckedAt: Math.max(0, Number(state.guardCheckedAt) || 0),
+    lastFlushAt: Number.isFinite(Number(state.lastFlushAt)) && Number(state.lastFlushAt) > 0 ? Number(state.lastFlushAt) : toNowMs(nowMs)
+  });
+  return state;
+}
+
+export function snapshotCookieSlotState(state) {
+  const isDisabled = state?.isEnabled === false;
+  const degraded = isDisabled || Boolean(state?.expired) || Boolean(state?.degraded);
+  return {
+    cookieId: state?.cookieId ?? state?.id ?? null, degraded,
+    degradedReason: degraded ? (state?.expiredReason || state?.degradedReason || (isDisabled ? 'COOKIE_DISABLED' : 'VAULT_EXPIRED')) : null,
+    consecutive412Count: Number(state?.consecutive412Count || 0), consecutive429Count: Number(state?.consecutive429Count || 0),
+    expiredPersisted: Boolean(state?.expiredPersisted), validatedPersisted: Boolean(state?.validatedPersisted),
+    cooldownUntilMs: Number(state?.cooldownUntilMs || 0), pendingRequests: Number(state?.pendingRequests || 0)
+  };
+}
+
+export function evaluateCookieBeforeRequest(state, { nowMs = Date.now() } = {}) {
+  const now = toNowMs(nowMs);
+  const cookieId = state?.cookieId ?? state?.id ?? null;
+  if (state?.isEnabled === false) return { blocked: true, status: 412, reason: state?.expiredReason || state?.degradedReason || 'COOKIE_DISABLED', cookieId };
+  if (state?.expired || state?.degraded) return { blocked: true, status: 412, reason: state?.expiredReason || state?.degradedReason || 'AUTH_SESSION_EXPIRED_412', cookieId };
+  if (Number(state?.cooldownUntilMs || 0) > now) return { blocked: true, status: 429, reason: 'AUTH_COOLDOWN_ACTIVE', cookieId };
+  return { blocked: false, cookieId };
+}
+
+export function applyCookieSuccessTransition(state, {
+  nowMs = Date.now(), lastFlushAt = null, canPersistValid = true, trackTelemetry = true
+} = {}) {
+  const now = toNowMs(nowMs);
+  state.consecutive412Count = 0;
+  state.consecutive429Count = 0;
+  const shouldPersistValid = Boolean(canPersistValid && !state.validatedPersisted);
+  if (shouldPersistValid) state.validatedPersisted = true;
+  if (trackTelemetry) state.pendingRequests = (Number(state.pendingRequests) || 0) + 1;
+  const refFlushAt = lastFlushAt !== null && lastFlushAt !== undefined ? (Number(lastFlushAt) || 0) : (Number(state.lastFlushAt) || 0);
+  const shouldFlushTelemetry = Boolean(trackTelemetry && (state.pendingRequests >= TELEMETRY_FLUSH_EVERY_REQUESTS || (now - refFlushAt) >= TELEMETRY_FLUSH_EVERY_MS));
+  return { shouldPersistValid, shouldFlushTelemetry };
+}
+
+export function applyCookieExpiredTransition(state, { reason = 'HTTP 401 session expired', degradedReason = null } = {}) {
+  const finalReason = reason || 'HTTP 401 session expired';
+  Object.assign(state, { expired: true, expiredReason: finalReason, degraded: true, degradedReason: degradedReason || finalReason, consecutive412Count: 0 });
+  const shouldPersistExpired = !state.expiredPersisted;
+  if (shouldPersistExpired) state.expiredPersisted = true;
+  return { shouldPersistExpired, reason: finalReason };
+}
+
+export function applyCookieFailureTransition(state, { status } = {}) {
+  if (Number(status) !== 412) return { handledExpiry: false, shouldPersistExpired: false, consecutive412Count: Number(state.consecutive412Count || 0) };
+  const nextCount = (Number(state.consecutive412Count) || 0) + 1;
+  state.consecutive412Count = nextCount;
+  if (nextCount >= CONSECUTIVE_412_EXPIRY_THRESHOLD) {
+    const exp = applyCookieExpiredTransition(state, { reason: 'HTTP 412 login required (3 consecutive)', degradedReason: 'HTTP_412' });
+    state.consecutive412Count = nextCount;
+    return { handledExpiry: true, shouldPersistExpired: exp.shouldPersistExpired, reason: exp.reason, consecutive412Count: nextCount };
+  }
+  return { handledExpiry: false, shouldPersistExpired: false, consecutive412Count: nextCount };
+}
+
+export function applyCookieCooldownTransition(state, { status = 429, retryAfterSec, retryAfter, url = '', nowMs = Date.now() } = {}) {
+  const now = toNowMs(nowMs);
+  const code = Number(status) || 429;
+  const safeSec = clampCooldownSec(retryAfterSec);
+  if (code === 403 && url && isBreakerExemptResponse(url, 403, 'AUTH_COOKIE')) {
+    return { triggered: false, exempt: true, status: code, retryAfterSec: safeSec, cooldownUntilMs: Number(state.cooldownUntilMs || 0) };
+  }
+  const explicit = hasExplicitRetryAfter(retryAfter);
+  if (code === 429) {
+    state.consecutive429Count = (Number(state.consecutive429Count) || 0) + 1;
+    if (!explicit && state.consecutive429Count < CONSECUTIVE_429_COOLDOWN_THRESHOLD) {
+      return { triggered: false, exempt: false, status: code, retryAfterSec: safeSec, cooldownUntilMs: Number(state.cooldownUntilMs || 0) };
+    }
+  }
+  const nextUntilMs = Math.max(Number(state.cooldownUntilMs) || 0, now + safeSec * 1000);
+  state.cooldownUntilMs = nextUntilMs;
+  return { triggered: true, exempt: false, status: code, retryAfterSec: safeSec, cooldownUntilMs: nextUntilMs };
+}
+
+function syncSlotCooldown(state, dbCdMs, now, clearIfLocalExpiredOrRecovered) {
+  if (dbCdMs > now) state.cooldownUntilMs = dbCdMs;
+  else if (clearIfLocalExpiredOrRecovered || (Number(state.cooldownUntilMs) || 0) <= now) state.cooldownUntilMs = 0;
+}
+
+export function reconcileCookieSlotWithDbRow(state, row, { nowMs = Date.now(), missingRowDisables = false } = {}) {
+  const now = toNowMs(nowMs);
+  if (!row || typeof row !== 'object') {
+    if (missingRowDisables) {
+      Object.assign(state, { isEnabled: false, degraded: true, degradedReason: state.expiredReason || 'COOKIE_DISABLED' });
+      return { changed: true, recovered: false, healthy: false };
+    }
+    return { changed: false, recovered: false, healthy: state.isEnabled !== false && !state.expired && !state.degraded };
+  }
+  if (row.is_enabled === false) {
+    Object.assign(state, { isEnabled: false, degraded: true, degradedReason: 'COOKIE_DISABLED' });
+    return { changed: true, recovered: false, healthy: false };
+  }
+  const wasUnhealthy = state.isEnabled === false || Boolean(state.expired) || Boolean(state.degraded);
+  state.isEnabled = true;
+  const health = String(row.cookie_health || '').trim().toLowerCase();
+  const dbCdMs = toAuthTsMs(row.auth_cooldown_until);
+  if (UNHEALTHY_COOKIE_STATES.has(health)) {
+    const reason = health === 'decrypt_failed' ? 'SECRET_DECRYPT_FAILED' : 'VAULT_EXPIRED';
+    Object.assign(state, { expired: true, expiredReason: reason, degraded: true, degradedReason: reason, expiredPersisted: true });
+    syncSlotCooldown(state, dbCdMs, now, false);
+    return { changed: true, recovered: false, healthy: false };
+  }
+  if (health === 'valid' || health === 'untested') {
+    Object.assign(state, {
+      expired: false, expiredReason: null, degraded: false, degradedReason: null,
+      expiredPersisted: false, consecutive412Count: 0, consecutive429Count: 0, validatedPersisted: health === 'valid'
+    });
+    syncSlotCooldown(state, dbCdMs, now, wasUnhealthy);
+    return { changed: true, recovered: wasUnhealthy, healthy: true };
+  }
+  syncSlotCooldown(state, dbCdMs, now, false);
+  return { changed: false, recovered: false, healthy: !state.expired && !state.degraded };
+}

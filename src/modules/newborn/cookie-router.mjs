@@ -53,6 +53,7 @@ export class NewbornCookieRouter {
         workspaceId: this.workspaceId,
         cookies: options.cookies,
         shardIndex: this.shardIndex,
+        ...(options.guardTtlMs !== undefined ? { guardTtlMs: options.guardTtlMs } : {}),
         ...(typeof options.sleepImpl === 'function' ? { sleepImpl: options.sleepImpl } : {})
       });
     }
@@ -104,7 +105,8 @@ export class NewbornCookieRouter {
           cookieId: this.cookieId,
           cookieSource: this.cookieSource,
           authState: this._authState,
-          checkSharedGuard: true
+          checkSharedGuard: true,
+          ...(options.guardTtlMs !== undefined ? { guardTtlMs: options.guardTtlMs } : {})
         });
     this.telemetry = {
       authZoneRequests: 0,
@@ -117,8 +119,19 @@ export class NewbornCookieRouter {
     };
   }
 
+  _syncPoolRecoveryState() {
+    if (this.poolSession && this._poolAllExpired && this.poolSession.hasEligibleSlot?.()) {
+      this._poolAllExpired = false;
+      this._authState.degraded = false;
+      this._authState.degradedReason = null;
+    }
+  }
+
   get canUseAuthSession() {
-    if (this.poolSession) return this.poolSession.size > 0 && !this._poolAllExpired;
+    if (this.poolSession) {
+      this._syncPoolRecoveryState();
+      return this.poolSession.size > 0 && !this._poolAllExpired;
+    }
     return this.hasInitialAuthCookie && !this._authState.degraded;
   }
 
@@ -176,6 +189,14 @@ export class NewbornCookieRouter {
       ? ENDPOINT_BOUNDARY_RULES.ssr_page_zero_cookie
       : resolveUrlCookieZone(u, options.endpointKey || '');
     const isZeroCookieOverride = String(options.zone || '').trim().toUpperCase() === 'ZERO_COOKIE';
+    if (!isZeroCookieOverride && rule.zone === COOKIE_ZONES.AUTH_SESSION) {
+      if (this.poolSession && this._poolAllExpired) {
+        await this.poolSession.refreshPoolHealth();
+        this._syncPoolRecoveryState();
+      } else if (!this.poolSession && this.hasInitialAuthCookie && this._authState.degraded && this._authHooks?.beforeAuthRequest) {
+        await this._authHooks.beforeAuthRequest();
+      }
+    }
     const isAuth = Boolean(!isZeroCookieOverride && rule.zone === COOKIE_ZONES.AUTH_SESSION && this.canUseAuthSession);
 
     if (isAuth && this.poolSession) {
@@ -225,7 +246,7 @@ export class NewbornCookieRouter {
           }
           return { failover: false, transient412: true, res };
         }
-        if (res.status === 429 && ((sel.slot?.cooldownUntilMs > Date.now()) || this.poolSession.size > 1)) {
+        if ((res.status === 429 || res.status === 403) && ((sel.slot?.cooldownUntilMs > Date.now()) || this.poolSession.size > 1)) {
           this.telemetry.cookieFailovers++;
           return { failover: true, res };
         }

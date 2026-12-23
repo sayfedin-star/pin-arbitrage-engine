@@ -14,7 +14,6 @@ import {
   buildPoolCookieSource,
   resolvePoolCookieId,
   isVaultSource,
-  clampCooldownSec,
   toAuthTsMs,
   aggregatePoolGuardTelemetry,
   buildZoneAGuardTelemetry,
@@ -25,14 +24,17 @@ import {
   flushAuthTelemetryDelta,
   recordCooldownSql
 } from './auth-session-sql.mjs';
+import {
+  DEFAULT_GUARD_TTL_MS,
+  initCookieSlotState,
+  evaluateCookieBeforeRequest,
+  applyCookieSuccessTransition,
+  applyCookieFailureTransition,
+  applyCookieExpiredTransition,
+  applyCookieCooldownTransition,
+  reconcileCookieSlotWithDbRow
+} from './cookie-state-machine.mjs';
 import { createShardCookiePoolSession } from './cookie-pool-session.mjs';
-
-const TELEMETRY_FLUSH_EVERY_REQUESTS = 20;
-const TELEMETRY_FLUSH_EVERY_MS = 10_000;
-const CONSECUTIVE_429_COOLDOWN_THRESHOLD = 2;
-const DEFAULT_GUARD_TTL_MS = 15_000;
-
-const hasExplicitRetryAfter = (raw) => raw !== undefined && raw !== null && String(raw).trim() !== '';
 
 export {
   buildZoneAGuardTelemetry,
@@ -102,15 +104,7 @@ export function createWorkspacePinterestAuthHooks({
   const cid = resolvePoolCookieId(cookieId, src);
   const effectiveSrc = cid && wid ? buildPoolCookieSource(wid, cid) : src;
   const isVault = Boolean(cid && wid) || isVaultSource(effectiveSrc);
-  const state = authState || {};
-  Object.assign(state, {
-    cookieId: cid || state.cookieId || null,
-    degraded: Boolean(state.degraded), degradedReason: state.degradedReason || null,
-    consecutive412Count: Number(state.consecutive412Count || 0), consecutive429Count: Number(state.consecutive429Count || 0),
-    expiredPersisted: Boolean(state.expiredPersisted), validatedPersisted: Boolean(state.validatedPersisted),
-    cooldownUntilMs: Number(state.cooldownUntilMs || 0), guardCheckedAt: Number(state.guardCheckedAt || 0),
-    pendingRequests: Number(state.pendingRequests || 0), lastFlushAt: Number(state.lastFlushAt || Date.now())
-  });
+  const state = initCookieSlotState(authState || {}, { cookieId: cid || authState?.cookieId || null });
 
   const flushTelemetry = async () => {
     const pending = state.pendingRequests;
@@ -120,74 +114,42 @@ export function createWorkspacePinterestAuthHooks({
     return flushAuthTelemetryDelta(sql, wid, { cookieId: cid, requests: pending });
   };
 
-  const markExpired = async (reason) => {
-    if (state.expiredPersisted) return;
-    state.expiredPersisted = true;
-    await persistVaultCookieExpiredSql(sql, wid, cid || effectiveSrc, reason);
-  };
-
-  const onAuthCooldown = async ({ status = 429, retryAfterSec, retryAfter, reason = 'auth_rate_limit' } = {}) => {
-    const code = Number(status) || 429;
-    const explicit = hasExplicitRetryAfter(retryAfter);
-    if (code === 429) state.consecutive429Count += 1;
-    const safeSec = clampCooldownSec(retryAfterSec);
-    if (!explicit && state.consecutive429Count < CONSECUTIVE_429_COOLDOWN_THRESHOLD) {
-      return { persisted: false, triggered: false, retryAfterSec: safeSec, cookieId: cid };
+  const onAuthCooldown = async ({ status = 429, retryAfterSec, retryAfter, url = '', reason = 'auth_rate_limit' } = {}) => {
+    const res = applyCookieCooldownTransition(state, { status, retryAfterSec, retryAfter, url });
+    if (!res.triggered) {
+      return { persisted: false, triggered: false, retryAfterSec: res.retryAfterSec, cookieId: cid };
     }
-    state.cooldownUntilMs = Math.max(state.cooldownUntilMs, Date.now() + safeSec * 1000);
-    if (!isVault || !cid) return { persisted: false, triggered: true, retryAfterSec: safeSec, cookieId: cid };
-    const out = await recordCooldownSql(sql, wid, { cookieId: cid, status: code, retryAfterSec: safeSec, reason });
-    return { persisted: Boolean(out?.ok), triggered: true, retryAfterSec: safeSec, cooldownUntil: out?.cooldownUntil || null, cookieId: cid };
+    if (!isVault || !cid) return { persisted: false, triggered: true, retryAfterSec: res.retryAfterSec, cookieId: cid };
+    const out = await recordCooldownSql(sql, wid, { cookieId: cid, status: res.status, retryAfterSec: res.retryAfterSec, reason });
+    if (out?.cooldownUntil) state.cooldownUntilMs = Math.max(state.cooldownUntilMs, toAuthTsMs(out.cooldownUntil));
+    return { persisted: Boolean(out?.ok), triggered: true, retryAfterSec: res.retryAfterSec, cooldownUntil: out?.cooldownUntil || null, cookieId: cid };
   };
 
   return {
     getState: () => state,
-    async beforeAuthRequest() {
-      const now = Date.now();
-      if (state.degraded) return { blocked: true, status: 412, reason: state.degradedReason || 'AUTH_SESSION_EXPIRED_412', cookieId: cid };
-      if (state.cooldownUntilMs > now) return { blocked: true, status: 429, reason: 'AUTH_COOLDOWN_ACTIVE', cookieId: cid };
+    async beforeAuthRequest({ nowMs = Date.now() } = {}) {
+      const now = Number.isFinite(Number(nowMs)) && Number(nowMs) > 0 ? Number(nowMs) : Date.now();
       if (checkSharedGuard && typeof sql === 'function' && wid && cid && (now - state.guardCheckedAt) >= guardTtlMs) {
         state.guardCheckedAt = now;
         let r = null;
         try { r = await fetchSingleCookieHealthSql(sql, wid, cid); } catch (err) { if (isFatalPgSqlError(err)) throw err; }
-        if (r) {
-          if (r.is_enabled === false || UNHEALTHY_COOKIE_STATES.has(String(r.cookie_health || '').trim().toLowerCase())) {
-            state.degraded = true; state.degradedReason = r.is_enabled === false ? 'COOKIE_DISABLED' : 'VAULT_EXPIRED';
-            return { blocked: true, status: 412, reason: 'AUTH_SESSION_EXPIRED_412', cookieId: cid };
-          }
-          const cdMs = toAuthTsMs(r.auth_cooldown_until);
-          if (cdMs > now) { state.cooldownUntilMs = cdMs; return { blocked: true, status: 429, reason: 'AUTH_COOLDOWN_ACTIVE', cookieId: cid }; }
-        }
+        if (r) reconcileCookieSlotWithDbRow(state, r, { nowMs: now, missingRowDisables: false });
       }
-      return { blocked: false, cookieId: cid };
+      return evaluateCookieBeforeRequest(state, { nowMs: now });
     },
     async onAuthSuccess() {
-      state.consecutive412Count = 0;
-      state.consecutive429Count = 0;
-      if (!state.validatedPersisted && cid) {
-        state.validatedPersisted = true;
-        await persistVaultCookieValidSql(sql, wid, cid);
-      }
-      if (isVault && cid) {
-        state.pendingRequests += 1;
-        if (state.pendingRequests >= TELEMETRY_FLUSH_EVERY_REQUESTS || (Date.now() - state.lastFlushAt) >= TELEMETRY_FLUSH_EVERY_MS) {
-          await flushTelemetry();
-        }
-      }
+      const res = applyCookieSuccessTransition(state, { canPersistValid: Boolean(cid), trackTelemetry: Boolean(isVault && cid) });
+      if (res.shouldPersistValid) await persistVaultCookieValidSql(sql, wid, cid);
+      if (res.shouldFlushTelemetry) await flushTelemetry();
     },
     async onAuthFailure({ status }) {
-      if (Number(status) !== 412) return { handledExpiry: false };
-      state.consecutive412Count += 1;
-      if (state.consecutive412Count >= 3) {
-        state.degraded = true; state.degradedReason = 'HTTP_412';
-        await markExpired('HTTP 412 login required (3 consecutive)');
-        return { handledExpiry: true };
-      }
-      return { handledExpiry: false };
+      const res = applyCookieFailureTransition(state, { status });
+      if (res.shouldPersistExpired) await persistVaultCookieExpiredSql(sql, wid, cid || effectiveSrc, res.reason);
+      return { handledExpiry: res.handledExpiry };
     },
     async onAuthExpired({ reason } = {}) {
-      state.degraded = true; state.degradedReason = reason || 'HTTP_401';
-      await markExpired(reason || 'HTTP 401 session expired');
+      const res = applyCookieExpiredTransition(state, { reason: reason || 'HTTP 401 session expired' });
+      if (res.shouldPersistExpired) await persistVaultCookieExpiredSql(sql, wid, cid || effectiveSrc, res.reason);
     },
     onAuthCooldown,
     flushTelemetry
@@ -225,9 +187,10 @@ export async function runWorkspaceAuthSession(sql, workspaceId, fn, {
       markValid: () => persistVaultCookieValidSql(sql, wid, cid || src)
     });
   } catch (err) {
-    if (Number(err?.httpStatus ?? err?.status ?? 0) === 429 && !err?._authCooldownRecorded) {
+    const errStatus = Number(err?.httpStatus ?? err?.status ?? 0);
+    if ((errStatus === 429 || errStatus === 403) && !err?._authCooldownRecorded) {
       if (err && typeof err === 'object') err._authCooldownRecorded = true;
-      await authHooks.onAuthCooldown({ status: 429, retryAfterSec: err?.retryAfterSec, retryAfter: err?.retryAfter, reason: 'zone_a_burst_429' });
+      await authHooks.onAuthCooldown({ status: errStatus, retryAfterSec: err?.retryAfterSec, retryAfter: err?.retryAfter, reason: errStatus === 403 ? 'zone_a_burst_403' : 'zone_a_burst_429' });
     }
     throw err;
   } finally {
