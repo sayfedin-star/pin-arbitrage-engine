@@ -183,10 +183,15 @@ export async function runDossierWorkspaceDeleteGuardsTests() {
       sharedSql.calls.some((c) => c.sql.includes('SELECT pin_id FROM universal_master_pins WHERE pin_id =') && c.sql.includes('FOR UPDATE')),
       'DELETE /api/pins/:id must acquire FOR UPDATE row lock inside transaction'
     );
-    const kipDel = sharedSql.calls.find((c) => c.sql.includes('DELETE FROM keyword_ignored_pins kip'));
-    assert.ok(
-      kipDel && kipDel.sql.includes('kip.workspace_id =') && kipDel.values.includes(1),
-      'keyword_ignored_pins delete must be scoped by kip.workspace_id ='
+    assert.equal(
+      sharedSql.calls.some((c) => /DELETE\s+FROM\s+(?:public\.)?keyword_ignored_pins\b/i.test(c.sql)),
+      false,
+      'DELETE /api/pins/:id must preserve keyword_ignored_pins tombstones (0 deletes)'
+    );
+    assert.equal(
+      sharedSql.calls.some((c) => /DELETE\s+FROM\s+(?:public\.)?campaign_dismissed_pins\b/i.test(c.sql)),
+      false,
+      'DELETE /api/pins/:id must preserve campaign_dismissed_pins tombstones (0 deletes)'
     );
     const cspDel = sharedSql.calls.find((c) => c.sql.includes('DELETE FROM competitor_seed_pins'));
     assert.ok(

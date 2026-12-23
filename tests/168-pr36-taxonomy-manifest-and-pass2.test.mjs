@@ -333,7 +333,7 @@ describe('168.3 Stage 3 Pass 2 evaluateTaxonomyAutoResume & Overnight Quota Pres
 describe('168.4 Live & Synthetic Workflow Hygiene Locks (Zero MANIFEST_GZ_B64 & Stage 3 Pass 2 DAG)', () => {
   it('verifies live workflows and rejects every MANIFEST_GZ_B64 or taxonomy-harvester-pass2 regression', async () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 26, 26, 0]);
+    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 25, 25, 0]);
 
     const taxYml = await loadWorkflowText('taxonomy-harvester.yml');
     const ovYml = await loadWorkflowText('overnight-orchestrator.yml');

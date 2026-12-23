@@ -3,7 +3,7 @@
  *
  * Automated CI / Static Hygiene Lock (`<= 418 NL`, split alongside `workflow-hygiene-rules.mjs`):
  *   - Enforces 9 GitHub workflows (incl. 24/7-VPS-native `overnight-orchestrator.yml`), Node 24
- *     `setup-db-bridge`, 26 DB-connected jobs, 0 `secrets: inherit`, static concurrency slugs,
+ *     `setup-db-bridge`, 25 DB-connected jobs, 0 `secrets: inherit`, static concurrency slugs,
  *     0 worker cron schedules, PG_POOL_MAX tiers (`1` matrix / `2` single / `4` maintenance),
  *     0 hardcoded machine IDs, 0 secret leaks, and multi-line YAML anti-bypass checks.
  */
@@ -33,6 +33,7 @@ const IF_KEY_SET = new Set(['if']);
 const CACHE_PATH_KEY_SET = new Set(['path']);
 const SECRETS_KEY_SET = new Set(['secrets']);
 const WORKER_WORKFLOW_SET = new Set(WORKER_WORKFLOWS);
+const SLIM_NOTIFY_CACHE_SCOPES = Object.freeze({ 'creator-profile-metrics.yml': ['creators', 'watchlist', 'pins', 'pulse'], 'domain-intelligence.yml': ['domains', 'pins', 'folders', 'pulse'] });
 
 function checkSetupBridgeSteps(fileName, jobId, steps, hasParentDbUrl, errors, stats, { requireShardIndex = false } = {}) {
   let setupCount = 0;
@@ -253,6 +254,11 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
       }
     }
   }
+  if (strictHardening && fileName === 'domain-intelligence.yml') {
+    if (!/\brollup_ran:[\s\S]*?\bvalue:\s*\$\{\{\s*jobs\.plan-domains\.outputs\.rollup_ran\s*\}\}/.test(wfHeaderLines.join('\n'))) {
+      errors.push('domain-intelligence.yml: workflow_call must expose rollup_ran output from jobs.plan-domains.outputs.rollup_ran for Stage 6 fallback.');
+    }
+  }
   if (strictHardening && fileName === 'crawler-pipeline.yml') {
     const fleetJob = (jobs.get('crawl-fleet') || []).join('\n');
     if (!/^\s*COMPACT_MATRIX:\s*\$\{\{\s*matrix\.compact_matrix\b/m.test(fleetJob)) {
@@ -281,22 +287,13 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
       if (!new RegExp(`scopes:\\s*['"]?\\[[^\\]]*"${scope}"`).test(text)) errors.push(`newborn-hunter.yml: post-hunt cache invalidation missing scope "${scope}".`);
     }
   }
-  if (fileName === 'domain-intelligence.yml') {
-    const rollupJob = (jobs.get('rollup-and-notify') || []).join('\n');
-    const step5 = rollupJob.slice(Math.max(0, rollupJob.indexOf('5. Invalidate VPS Domains Cache')));
-    for (const scope of ['domains', 'pins', 'folders', 'pulse']) {
-      if (!new RegExp(`\\b${scope}\\b`).test(step5)) errors.push(`domain-intelligence.yml: cache invalidation missing global scope "${scope}".`);
-    }
-    if (/body\.workspace_id|^\s*workspace-id:/m.test(step5)) errors.push('domain-intelligence.yml: shared domain_facts cache invalidation must be global (omit workspace_id).');
-  }
-  if (fileName === 'creator-profile-metrics.yml') {
+  if (SLIM_NOTIFY_CACHE_SCOPES[fileName]) {
     const notifyJob = (jobs.get('notify-cache') || []).join('\n');
-    if (!/^\s*runs-on:\s*ubuntu-slim\s*(?:#.*)?$/m.test(notifyJob)) errors.push('creator-profile-metrics.yml [job:notify-cache]: must use runs-on: ubuntu-slim.');
-    if (SETUP_PAE_NODE_ACTION_RE.test(notifyJob)) errors.push('creator-profile-metrics.yml [job:notify-cache]: ubuntu-slim notify job must not invoke setup-pae-node.');
-    if (/body\.workspace_id|^\s*workspace-id:/m.test(notifyJob)) errors.push('creator-profile-metrics.yml [job:notify-cache]: cache invalidation must be global (omit workspace_id).');
-    for (const scope of ['creators', 'watchlist', 'pins', 'pulse']) {
-      if (!new RegExp(`\\b${scope}\\b`).test(notifyJob)) errors.push(`creator-profile-metrics.yml: cache invalidation missing scope "${scope}".`);
-    }
+    if (!/^\s*runs-on:\s*ubuntu-slim\s*(?:#.*)?$/m.test(notifyJob)) errors.push(`${fileName} [job:notify-cache]: must use runs-on: ubuntu-slim.`);
+    if (SETUP_PAE_NODE_ACTION_RE.test(notifyJob)) errors.push(`${fileName} [job:notify-cache]: ubuntu-slim notify job must not invoke setup-pae-node.`);
+    if (SETUP_BRIDGE_ACTION_RE.test(notifyJob)) errors.push(`${fileName} [job:notify-cache]: zero-DB notify job must not invoke setup-db-bridge.`);
+    if (/body\.workspace_id|^\s*workspace-id:/m.test(notifyJob)) errors.push(`${fileName} [job:notify-cache]: cache invalidation must be global (omit workspace_id).`);
+    for (const scope of SLIM_NOTIFY_CACHE_SCOPES[fileName]) if (!new RegExp(`\\b${scope}\\b`).test(notifyJob)) errors.push(`${fileName}: cache invalidation missing scope "${scope}".`);
   }
 }
 

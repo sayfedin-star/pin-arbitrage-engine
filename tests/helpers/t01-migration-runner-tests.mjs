@@ -20,7 +20,7 @@ import {
   calculateChecksum
 } from '../../scripts/migrate.mjs';
 import { CANONICAL_V6_MIGRATIONS } from '../../scripts/lib/migrate-cleanup.mjs';
-import { loadMigrationBytes } from './mock-harness.mjs';
+import { EXPECTED_CANONICAL_MIGRATIONS, loadMigrationBytes } from './mock-harness.mjs';
 
 function buildQueryText(strings) {
   return Array.isArray(strings) ? strings.join('?').replace(/\s+/g, ' ').trim() : String(strings || '');
@@ -195,11 +195,11 @@ export async function runMigrationCliAndBaselineTests() {
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, "DELETE FROM public.schema_migrations WHERE version = '001';\n"), /DELETE FROM schema_migrations/i);
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, 'CREATE INDEX CONCURRENTLY idx_x ON t(c);\nUPDATE t SET c = 1;\n'), /CONCURRENTLY/);
 
-  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS (001..006)
+  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS (001..007)
   const files = getMigrationFiles();
-  assert.equal(files.length, 6, 'PAE V6 Rev 7.0+ must ship strictly 6 canonical migration files (001..006)');
+  assert.equal(files.length, EXPECTED_CANONICAL_MIGRATIONS.length, `PAE V6 Rev 7.0+ must ship strictly ${EXPECTED_CANONICAL_MIGRATIONS.length} canonical migration files (001..007)`);
   assert.equal(files.length, CANONICAL_V6_MIGRATIONS.length, `Expected strictly ${CANONICAL_V6_MIGRATIONS.length} canonical V6 migration files in scripts/migrations/`);
-  const [baseline, mig002, mig003, mig004, mig005, mig006] = files;
+  const [baseline, mig002, mig003, mig004, mig005, mig006, mig007] = files;
   assert.deepEqual(
     files.map((f) => [f.version, f.name]),
     CANONICAL_V6_MIGRATIONS.map((m) => [m.version, m.name])
@@ -241,6 +241,15 @@ export async function runMigrationCliAndBaselineTests() {
   for (const tok of ['whois_fail_count', 'ads_fail_count', 'whois_retry_after', 'ads_retry_after', 'chk_df_whois_fail_count_nonneg', 'chk_df_ads_fail_count_nonneg', 'DROP COLUMN IF EXISTS age_status']) {
     assert.ok(text006.includes(tok), `006 must define ${tok}`);
   }
+
+  const rawBytes007 = await loadMigrationBytes(mig007.filename);
+  assert.equal(rawBytes007.filter((b) => b === 13).length, 0, '007_system_settings.sql must be strictly LF-only (0 CR bytes)');
+  assert.equal(rawBytes007[0] === 0xef && rawBytes007[1] === 0xbb && rawBytes007[2] === 0xbf, false, '007 must have 0 UTF-8 BOM');
+  const text007 = rawBytes007.toString('utf8');
+  for (const tok of ['CREATE TABLE IF NOT EXISTS public.system_settings', 'overnight_stages', 'chk_system_settings_overnight_stages_obj', 'fillfactor = 80', 'INSERT INTO public.system_settings']) {
+    assert.ok(text007.includes(tok), `007 must define ${tok}`);
+  }
+  assert.equal(text007.includes('idx_dir_ws_visibility_saves'), false, '007 must NOT create idx_dir_ws_visibility_saves');
 
   const rawBytes = await loadMigrationBytes('001_clean_schema.sql');
   const crCount = rawBytes.filter((b) => b === 13).length;

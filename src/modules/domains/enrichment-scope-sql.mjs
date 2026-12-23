@@ -17,6 +17,7 @@ import {
   domainFactsEligibleBatchCteSql,
   queryEligibleDomainFactsBatch,
   buildFolderExternalDomainsCteSql,
+  buildRollupExternalDomainsCteSql,
   buildWsExternalDomainsCteSql,
   buildGlobalExternalDomainsCteSql
 } from './enrichment-due-sql.mjs';
@@ -84,11 +85,14 @@ export async function queryDomainsWithDossierSet(sql, workspaceId, candidateDoma
 /**
  * Builds a CTE named `scoped_external_domains (domain, visibility_score, total_saves)`
  * strictly isolated to `folderId` / `workspaceId` when provided, or global when `null`.
+ * When `folderId === null && useRollupSource === true`, reads directly from fresh
+ * `public.domain_intelligence_rollup` (eliminating the 6-table live pin scan in Stage 0).
  */
-export function buildWorkspaceExternalDomainsCteSql(workspaceId = null, { folderId = null } = {}) {
+export function buildWorkspaceExternalDomainsCteSql(workspaceId = null, { folderId = null, useRollupSource = false } = {}) {
   const wid = parseStrictPositiveInt(workspaceId);
   const fid = parseStrictPositiveInt(folderId);
   if (fid !== null) return buildFolderExternalDomainsCteSql(fid, wid);
+  if (useRollupSource) return buildRollupExternalDomainsCteSql(wid);
   if (wid !== null) return buildWsExternalDomainsCteSql(wid);
   return buildGlobalExternalDomainsCteSql();
 }

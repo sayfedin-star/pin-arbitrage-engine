@@ -32,6 +32,7 @@ import { probeCreatorsDue } from '../../../src/modules/fanout/fanout-due-probes.
 import { upsertWatchlistItem } from '../../../src/modules/workspaces/watchlist-service.mjs';
 import { getWorkspaceSettings, updateWorkspaceSettings } from '../../../src/modules/workspaces/settings-store.mjs';
 import {
+  EXPECTED_V6_BASE_TABLE_COUNT,
   measurePg16CpuScale,
   createExplainRecorder,
   runWarmedExplain,
@@ -71,7 +72,7 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
        JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND NOT t.tgisinternal) AS triggers,
       (SELECT COUNT(*)::int FROM public.schema_migrations) AS migrations;
   `;
-  assert.deepEqual([counts.tables, counts.matviews, counts.funcs, counts.triggers, counts.migrations], [44, 0, 4, 4, CANONICAL_V6_MIGRATIONS.length], `Sacred schema lock: 44/0/4/4/${CANONICAL_V6_MIGRATIONS.length}`);
+  assert.deepEqual([counts.tables, counts.matviews, counts.funcs, counts.triggers, counts.migrations], [EXPECTED_V6_BASE_TABLE_COUNT, 0, 4, 4, CANONICAL_V6_MIGRATIONS.length], `Sacred schema lock: ${EXPECTED_V6_BASE_TABLE_COUNT}/0/4/4/${CANONICAL_V6_MIGRATIONS.length}`);
 
   // A. Bidirectional Verified Domain Ownership (1->N) & @amazon Second-Order Guard on PG16
   await withRolledBackTx(sql, async (tx) => {

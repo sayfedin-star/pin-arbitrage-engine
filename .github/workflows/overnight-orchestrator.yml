@@ -54,6 +54,10 @@ jobs:
       run_started_at: ${{ steps.preflight.outputs.run_started_at }}
       trigger_origin: ${{ steps.preflight.outputs.trigger_origin }}
       scheduled_for_utc: ${{ steps.preflight.outputs.scheduled_for_utc }}
+      run_stage2_creator_sync: ${{ steps.preflight.outputs.run_stage2_creator_sync }}
+      run_stage3_taxonomy: ${{ steps.preflight.outputs.run_stage3_taxonomy }}
+      run_stage4_creator_metrics: ${{ steps.preflight.outputs.run_stage4_creator_metrics }}
+      run_stage5_domain_intel: ${{ steps.preflight.outputs.run_stage5_domain_intel }}
     steps:
       - name: 1. Checkout repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -147,7 +151,7 @@ jobs:
   creator-sync:
     name: Stage 2 - Creator Sync
     needs: [preflight-guard, daily-pulse, phase1b-pass2]
-    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true'
+    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true' && needs.preflight-guard.outputs.run_stage2_creator_sync == 'true'
     uses: ./.github/workflows/crawler-pipeline.yml
     with:
       crawl_mode: 'refresh'
@@ -171,7 +175,7 @@ jobs:
   taxonomy-harvester:
     name: Stage 3 - Taxonomy Harvester
     needs: [preflight-guard, creator-sync]
-    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true'
+    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true' && needs.preflight-guard.outputs.run_stage3_taxonomy == 'true'
     uses: ./.github/workflows/taxonomy-harvester.yml
     with:
       mode: 'scheduled_due'
@@ -194,7 +198,7 @@ jobs:
   taxonomy-harvester-pass2:
     name: Stage 3 (Pass 2) - Taxonomy Harvester Resume
     needs: [preflight-guard, taxonomy-harvester]
-    if: always() && !cancelled() && needs.taxonomy-harvester.outputs.needs_resume == 'true' && needs.preflight-guard.outputs.should_run == 'true'
+    if: always() && !cancelled() && needs.taxonomy-harvester.outputs.needs_resume == 'true' && needs.preflight-guard.outputs.should_run == 'true' && needs.preflight-guard.outputs.run_stage3_taxonomy == 'true'
     uses: ./.github/workflows/taxonomy-harvester.yml
     with:
       mode: 'scheduled_due'
@@ -217,7 +221,7 @@ jobs:
   creator-profile-metrics:
     name: Stage 4 - Creator Profile Metrics
     needs: [preflight-guard, creator-sync, taxonomy-harvester, taxonomy-harvester-pass2]
-    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true'
+    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true' && needs.preflight-guard.outputs.run_stage4_creator_metrics == 'true'
     uses: ./.github/workflows/creator-profile-metrics.yml
     with:
       mode: 'due_only'
@@ -241,7 +245,7 @@ jobs:
   domain-intelligence:
     name: Stage 5 - Domain Intelligence
     needs: [preflight-guard, creator-profile-metrics]
-    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true'
+    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true' && needs.preflight-guard.outputs.run_stage5_domain_intel == 'true'
     uses: ./.github/workflows/domain-intelligence.yml
     with:
       mode: 'full'
@@ -296,12 +300,29 @@ jobs:
           skip-wakeup: 'true'
 
       - name: 4. Run Telemetry Retention Pruner & ANALYZE
+        id: maint
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           TRIGGER_SOURCE: 'overnight'
           GITHUB_RUN_ID: ${{ github.run_id }}
+          STAGE5_RESULT: ${{ needs.domain-intelligence.result }}
+          STAGE5_ENABLED: ${{ needs.preflight-guard.outputs.run_stage5_domain_intel }}
+          STAGE5_ROLLUP_RAN: ${{ needs.domain-intelligence.outputs.rollup_ran }}
         run: node scripts/maintenance-retention.mjs
+
+      - name: 5. Invalidate VPS Domains Cache (Stage 6 Rollup Fallback)
+        if: success() && steps.maint.outputs.rollup_refreshed == 'true'
+        uses: ./.github/actions/notify-fanout
+        with:
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          endpoint: '/api/cache/invalidate'
+          event: 'domain_intelligence'
+          scopes: '["domains", "pins", "folders", "pulse"]'
+          timeout-seconds: '15'
+          max-attempts: '3'
+          label: 'VPS global cache invalidation [domains,pins,folders,pulse] (Stage 6 rollup fallback)'
 
   # ============================================================================
   # STAGE 7: Zero-Minute Handoff to Overnight Tail Drain (Newborn -> Related Pins)
@@ -396,11 +417,15 @@ jobs:
           STAGE1P2_RESULT: ${{ needs.phase1b-pass2.result }}
           STAGE1P2_NEEDS_RESUME: ${{ needs.phase1b-pass2.outputs.needs_resume }}
           STAGE2_RESULT: ${{ needs.creator-sync.result }}
+          STAGE2_ENABLED: ${{ needs.preflight-guard.outputs.run_stage2_creator_sync }}
           STAGE3_RESULT: ${{ needs.taxonomy-harvester.result }}
+          STAGE3_ENABLED: ${{ needs.preflight-guard.outputs.run_stage3_taxonomy }}
           STAGE3_NEEDS_RESUME: ${{ needs.taxonomy-harvester.outputs.needs_resume }}
           STAGE3P2_RESULT: ${{ needs.taxonomy-harvester-pass2.result }}
           STAGE4_RESULT: ${{ needs.creator-profile-metrics.result }}
+          STAGE4_ENABLED: ${{ needs.preflight-guard.outputs.run_stage4_creator_metrics }}
           STAGE5_RESULT: ${{ needs.domain-intelligence.result }}
+          STAGE5_ENABLED: ${{ needs.preflight-guard.outputs.run_stage5_domain_intel }}
           STAGE6_RESULT: ${{ needs.maintenance-retention.result }}
           STAGE7_RESULT: ${{ needs.kickoff-tail.result }}
           STAGE7_HTTP_STATUS: ${{ needs.kickoff-tail.outputs.http_status }}

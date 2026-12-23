@@ -28,6 +28,7 @@ import { querySinglePassBreakoutRadar } from '../../../src/modules/pulse/pulse-s
 import { getGlobal24hPulseService } from '../../../src/modules/pulse/service.mjs';
 import { TEST_API_KEY, makeTestApp } from '../../helpers/mock-harness.mjs';
 import {
+  EXPECTED_V6_BASE_TABLE_COUNT,
   measurePg16CpuScale,
   createExplainRecorder,
   runWarmedCapturedExplain,
@@ -83,7 +84,7 @@ export async function runPhase2FeaturesPg16Tests(sql) {
       );
   `;
   const [migCnt] = await sql`SELECT COUNT(*)::int AS cnt FROM public.schema_migrations;`;
-  assert.deepEqual([tblCnt.cnt, fnCnt.cnt, migCnt.cnt], [44, 4, CANONICAL_V6_MIGRATIONS.length], `Sacred Phase 2 lock: 44 tables / 4 functions / ${CANONICAL_V6_MIGRATIONS.length} migrations`);
+  assert.deepEqual([tblCnt.cnt, fnCnt.cnt, migCnt.cnt], [EXPECTED_V6_BASE_TABLE_COUNT, 4, CANONICAL_V6_MIGRATIONS.length], `Sacred Phase 2 lock: ${EXPECTED_V6_BASE_TABLE_COUNT} tables / 4 functions / ${CANONICAL_V6_MIGRATIONS.length} migrations`);
 
   // 2. Pillar 2A: Tombstones, 5-Surface Unified Taxonomy, 9-Tag Pairs & Triplets, 1:1 Inspector & Include-Related
   await withRolledBackTx(sql, async (tx) => {

@@ -72,6 +72,7 @@ function buildPinOwnershipRowsSql(sql, workspaceId = null) {
 
 export function prunePinsDailyMetricsBatch(sql, {
   minCutoffDays = 95,
+  orphanCutoffDays = 95,
   workspaceId = null,
   retentionDays = 95,
   lim = 5000,
@@ -79,7 +80,10 @@ export function prunePinsDailyMetricsBatch(sql, {
   cursorPinId = null,
   dryRun = false
 }) {
-  const cutoffDays = workspaceId !== null ? retentionDays : minCutoffDays;
+  const effOrphanCutoffDays = Math.max(95, Math.trunc(Number(orphanCutoffDays) || 95));
+  const candidateCutoffDays = workspaceId !== null
+    ? retentionDays
+    : Math.min(minCutoffDays, effOrphanCutoffDays);
   const cursorPredSql = (cursorDate && cursorPinId)
     ? sql`AND (pdm.recorded_date, pdm.pin_id) > (${cursorDate}::date, ${cursorPinId}::varchar)`
     : sql``;
@@ -92,7 +96,7 @@ export function prunePinsDailyMetricsBatch(sql, {
         SELECT pdm.pin_id, pdm.recorded_date
         FROM pins_daily_metrics pdm
         JOIN ws_target_pins tp ON tp.pin_id = pdm.pin_id
-        WHERE pdm.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - ${cutoffDays}::int)
+        WHERE pdm.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - ${candidateCutoffDays}::int)
           ${cursorPredSql}
         ORDER BY pdm.recorded_date ASC, pdm.pin_id ASC
         LIMIT ${lim}
@@ -102,7 +106,7 @@ export function prunePinsDailyMetricsBatch(sql, {
       candidate_pdm AS MATERIALIZED (
         SELECT pdm.pin_id, pdm.recorded_date
         FROM pins_daily_metrics pdm
-        WHERE pdm.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - ${cutoffDays}::int)
+        WHERE pdm.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - ${candidateCutoffDays}::int)
           ${cursorPredSql}
         ORDER BY pdm.recorded_date ASC, pdm.pin_id ASC
         LIMIT ${lim}
@@ -133,7 +137,13 @@ export function prunePinsDailyMetricsBatch(sql, {
     `;
   const eligibilitySql = workspaceId !== null
     ? sql`pp.owner_count = 1 AND pp.exclusive_to_target = TRUE AND c.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - ${retentionDays}::int)`
-    : sql`pp.owner_count > 0 AND pp.all_retention_enabled = TRUE AND c.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - pp.effective_retention_days)`;
+    : sql`(
+        (pp.pin_id IS NOT NULL AND pp.owner_count > 0 AND pp.all_retention_enabled = TRUE
+          AND c.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - pp.effective_retention_days))
+        OR
+        (pp.pin_id IS NULL
+          AND c.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - ${effOrphanCutoffDays}::int))
+      )`;
   const finalSql = dryRun
     ? sql`
       SELECT
@@ -192,7 +202,7 @@ export function prunePinsDailyMetricsBatch(sql, {
       SELECT c.pin_id, c.recorded_date
       FROM candidate_pdm c
       JOIN global_min gm ON gm.pin_id = c.pin_id
-      JOIN pin_policy pp ON pp.pin_id = c.pin_id
+      LEFT JOIN pin_policy pp ON pp.pin_id = c.pin_id
       WHERE c.recorded_date > gm.min_date
         AND ${eligibilitySql}
         AND NOT EXISTS (

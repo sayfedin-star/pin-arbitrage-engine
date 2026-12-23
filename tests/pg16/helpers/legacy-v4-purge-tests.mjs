@@ -32,6 +32,7 @@ import { loadPinMasterAndDomainSummary } from '../../../src/modules/pins/dossier
 import { loadPinRelatedPinsContext } from '../../../src/modules/pins/dossier-related.mjs';
 import { refreshDomainIntelligenceRollup } from '../../../src/modules/domains/rollup-leaderboard-service.mjs';
 import { upsertCandidateGraphEdges } from '../../../src/modules/related-pins/graph-writer.mjs';
+import { EXPECTED_V6_BASE_TABLE_COUNT } from './pg16-bench-utils.mjs';
 
 const TEST_KEY_HEX = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
@@ -153,7 +154,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   assert.equal(cookiePrePass2.total, 0);
   assert.equal(cookiePrePass2.skippedLegacySchema, true, 'Legacy V4 schema_migrations must skip cookie decryption before wipe');
 
-  // 3. Exact ci.yml Job 3 Step B: runMigrations() atomically purges 100% of V4 & rebuilds pure 44-table V6
+  // 3. Exact ci.yml Job 3 Step B: runMigrations() atomically purges 100% of V4 & rebuilds pure 45-table V6
   assert.deepEqual(
     CANONICAL_V6_MIGRATIONS.map((m) => [m.version, m.name]),
     [
@@ -162,9 +163,10 @@ export async function runPg16LegacyV4PurgeTests(sql) {
       ['003', 'hub_stats_retention_and_storage_hygiene'],
       ['004', 'settings_ssot_and_autovacuum'],
       ['005', 'pg16_scaling_indexes_and_btree_hygiene'],
-      ['006', 'domain_backoff_and_status_ssot']
+      ['006', 'domain_backoff_and_status_ssot'],
+      ['007', 'system_settings']
     ],
-    'CANONICAL_V6_MIGRATIONS must dynamically discover strictly 001..006'
+    'CANONICAL_V6_MIGRATIONS must dynamically discover strictly 001..007'
   );
   assert.deepEqual(getCanonicalV6Migrations(), CANONICAL_V6_MIGRATIONS);
   const purgePass = await runMigrations({ sqlClient: sql });
@@ -201,7 +203,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
       to_regclass('public.idx_ump_search_trgm') AS idx_ump_search_trgm,
       to_regclass('public.idx_ump_visual_annotations_tags_gin') AS idx_ump_visual_tags_gin;
   `;
-  assert.equal(Number(counts.table_count), 44, `Expected strictly 44 canonical V6 tables, got ${counts.table_count}`);
+  assert.equal(Number(counts.table_count), EXPECTED_V6_BASE_TABLE_COUNT, `Expected strictly ${EXPECTED_V6_BASE_TABLE_COUNT} canonical V6 tables, got ${counts.table_count}`);
   assert.equal(Number(counts.matview_count), 0, 'Expected 0 materialized views after V4 purge');
   assert.equal(Number(counts.view_count), 0, 'Expected 0 legacy views after V4 purge');
   assert.equal(Number(counts.ump_rows), 0, 'Expected 0 V4 carryover rows in universal_master_pins');

@@ -425,11 +425,11 @@ export async function runFourLayerCooldownCliAndIndexOnlyTests() {
 
   const planSql = createMockSql(() => [{ cnt: 0, needs_rollup: false }]);
   const planZero = await runDomainEnrichPlan(planSql, parseDomainEnrichArgs(['--plan', '--mode=all', '--workspace-id=2'], {}));
-  assert.deepEqual([planZero.hasWork, planZero.dueCount, planZero.shardCount], [false, 0, 0]);
+  assert.deepEqual([planZero.hasWork, planZero.dueCount, planZero.shardCount, planZero.rollupRan], [false, 0, 0, false]);
   assert.ok(planSql.calls.every((c) => c.values.includes(2)), 'CLI --plan must bind explicit workspaceId=2 on every query');
-  assert.match(planSql.calls[0].sql, /whois_checked_at[\s\S]*INTERVAL '24 hours'/i);
-  assert.match(planSql.calls[0].sql, /ads_checked_at[\s\S]*INTERVAL '24 hours'/i);
-  assert.match(planSql.calls[1].sql, /AS needs_rollup/i);
+  assert.match(planSql.calls[0].sql, /AS needs_rollup/i);
+  assert.match(planSql.calls[1].sql, /whois_checked_at[\s\S]*INTERVAL '24 hours'/i);
+  assert.match(planSql.calls[1].sql, /ads_checked_at[\s\S]*INTERVAL '24 hours'/i);
 
   const runnerCalls = [];
   const runnerSql = createMockSql((q) => {

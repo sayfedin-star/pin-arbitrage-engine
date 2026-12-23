@@ -175,7 +175,7 @@ export async function keywordsCrudRoutesPlugin(app) {
     try {
       const result = await getCachedOrFetch(
         cacheKey,
-        () => listKeywords(sql, { search, status, sort, fields, limit, offset, folderId: fRes.id, workspaceId, includeMeta: true }),
+        () => listKeywords(sql, { search, status, sort, fields, limit, offset, folderId: fRes.id, workspaceId, includeMeta: true, bypassCache: forceRefresh }),
         21600000,
         3600000,
         { forceRefresh }

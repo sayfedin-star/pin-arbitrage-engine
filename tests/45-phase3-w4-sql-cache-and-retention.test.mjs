@@ -42,33 +42,20 @@ import { crossoverCache, scopedTaxonomyCache, pulseMemoryCache } from '../src/li
 import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
 import { runMaintenanceRetention } from '../scripts/maintenance-retention.mjs';
 import { runKeywordFleetConsolidate } from '../scripts/lib/keyword-fleet-consolidate.mjs';
-import { createMockSql, loadMigrationBytes } from './helpers/mock-harness.mjs';
+import { EXPECTED_CANONICAL_MIGRATIONS, createMockSql, loadMigrationBytes } from './helpers/mock-harness.mjs';
 
-describe('45.1 Consolidated Clean-Slate 001..006 & CANONICAL_V6_MIGRATIONS Contract', () => {
-  it('registers dynamic canonical 001..006 migrations and enforces LF-only DDL with 0 BOM', async () => {
+describe('45.1 Consolidated Clean-Slate 001..007 & CANONICAL_V6_MIGRATIONS Contract', () => {
+  it('registers dynamic canonical 001..007 migrations and enforces LF-only DDL with 0 BOM', async () => {
     const files = getMigrationFiles();
     assert.equal(files.length, CANONICAL_V6_MIGRATIONS.length);
-    assert.equal(files.length, 6);
-    assert.deepEqual(CANONICAL_V6_MIGRATIONS, [
-      { version: '001', name: 'clean_schema' },
-      { version: '002', name: 'cookie_pool_and_work_items' },
-      { version: '003', name: 'hub_stats_retention_and_storage_hygiene' },
-      { version: '004', name: 'settings_ssot_and_autovacuum' },
-      { version: '005', name: 'pg16_scaling_indexes_and_btree_hygiene' },
-      { version: '006', name: 'domain_backoff_and_status_ssot' }
-    ]);
+    assert.equal(files.length, EXPECTED_CANONICAL_MIGRATIONS.length);
+    assert.deepEqual(CANONICAL_V6_MIGRATIONS, EXPECTED_CANONICAL_MIGRATIONS);
 
     const appliedMap = new Map(CANONICAL_V6_MIGRATIONS.map((m) => [m.version, { version: m.version, name: m.name }]));
     assert.equal(isAppliedMapCanonicalV6(appliedMap), true);
+    assert.deepEqual(files.map((f) => f.filename), EXPECTED_CANONICAL_MIGRATIONS.map((m) => `${m.version}_${m.name}.sql`));
 
-    const [mig001, mig002, mig003, mig004, mig005, mig006] = files;
-    assert.equal(mig001.filename, '001_clean_schema.sql');
-    assert.equal(mig002.filename, '002_cookie_pool_and_work_items.sql');
-    assert.equal(mig003.filename, '003_hub_stats_retention_and_storage_hygiene.sql');
-    assert.equal(mig004.filename, '004_settings_ssot_and_autovacuum.sql');
-    assert.equal(mig005.filename, '005_pg16_scaling_indexes_and_btree_hygiene.sql');
-    assert.equal(mig006.filename, '006_domain_backoff_and_status_ssot.sql');
-
+    const [mig001, ...restMigs] = files;
     const raw = await loadMigrationBytes('001_clean_schema.sql');
     assert.equal(raw.filter((b) => b === 13).length, 0, '001 must have 0 CR bytes');
     assert.equal(raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf, false, '001 must have 0 UTF-8 BOM');
@@ -77,7 +64,7 @@ describe('45.1 Consolidated Clean-Slate 001..006 & CANONICAL_V6_MIGRATIONS Contr
     assert.equal(validation.valid, true);
     assert.equal(validation.hasConcurrently, false);
 
-    for (const mig of [mig002, mig003, mig004, mig005, mig006]) {
+    for (const mig of restMigs) {
       const rawBytes = await loadMigrationBytes(mig.filename);
       assert.equal(rawBytes.filter((b) => b === 13).length, 0, `${mig.version} must have 0 CR bytes`);
       assert.equal(rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf, false, `${mig.version} must have 0 UTF-8 BOM`);

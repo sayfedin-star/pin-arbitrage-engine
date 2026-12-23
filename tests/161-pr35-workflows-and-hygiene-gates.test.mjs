@@ -63,7 +63,7 @@ async function buildBaselineRepoMap() {
 describe('161.1 PR #35 Live Workflow Supply-Chain, Deploy Lock & Concurrency Audit', () => {
   it('passes strict live hygiene across all 9 workflows, 31 pinned checkouts, and all PR #35 contracts', async () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 26, 26, 0]);
+    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 25, 25, 0]);
 
     const wfTexts = Object.fromEntries(
       await Promise.all(EXPECTED_WORKFLOWS.map(async (n) => [n, await loadWorkflowText(n)]))

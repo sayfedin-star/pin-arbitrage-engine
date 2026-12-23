@@ -185,7 +185,7 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
       SELECT DISTINCT ON (h.workspace_id, h.keyword_id, inc.image_signature)
         h.workspace_id, h.keyword_id, inc.image_signature, inc.pin_id
       FROM keyword_serp_daily_history h
-      JOIN incoming_sigs inc ON h.entity_key = ('sig:' || inc.image_signature)
+      JOIN incoming_sigs inc ON h.entity_key LIKE 'sig:%' AND h.entity_key = ('sig:' || inc.image_signature)
       LEFT JOIN keyword_serp_positions ksp_cur ON ksp_cur.workspace_id = h.workspace_id AND ksp_cur.keyword_id = h.keyword_id AND ksp_cur.pin_id = inc.pin_id
       WHERE NOT EXISTS (
           SELECT 1 FROM keyword_serp_guest_unresolved u_live
@@ -208,6 +208,7 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
         JOIN sig_history_targets sht
           ON h.workspace_id = sht.workspace_id
          AND h.keyword_id = sht.keyword_id
+         AND h.entity_key LIKE 'sig:%'
          AND h.entity_key = ('sig:' || sht.image_signature)
         ORDER BY h.workspace_id ASC, h.keyword_id ASC, h.recorded_date ASC, h.entity_key ASC
         FOR UPDATE OF h SKIP LOCKED

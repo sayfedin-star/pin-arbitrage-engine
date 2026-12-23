@@ -32,6 +32,16 @@ export const TWO_WORKSPACES_FIXTURE = Object.freeze([
   Object.freeze({ id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 1 })
 ]);
 
+export const EXPECTED_CANONICAL_MIGRATIONS = Object.freeze([
+  Object.freeze({ version: '001', name: 'clean_schema' }),
+  Object.freeze({ version: '002', name: 'cookie_pool_and_work_items' }),
+  Object.freeze({ version: '003', name: 'hub_stats_retention_and_storage_hygiene' }),
+  Object.freeze({ version: '004', name: 'settings_ssot_and_autovacuum' }),
+  Object.freeze({ version: '005', name: 'pg16_scaling_indexes_and_btree_hygiene' }),
+  Object.freeze({ version: '006', name: 'domain_backoff_and_status_ssot' }),
+  Object.freeze({ version: '007', name: 'system_settings' })
+]);
+
 export function okJson(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 }

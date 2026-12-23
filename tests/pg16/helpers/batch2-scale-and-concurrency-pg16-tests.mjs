@@ -2,7 +2,7 @@
  * tests/pg16/helpers/batch2-scale-and-concurrency-pg16-tests.mjs
  *
  * Real PostgreSQL 16 Integration Suite for Batch 2 Scale & Storage Refactoring (`<= 465 NL`, 0 `node:fs`):
- *  1. Migration 003 schema & storage hygiene lock: 44 tables, `folder_summary_stats` (`fillfactor=80`, 0 secondary indexes),
+ *  1. Migration 003 schema & storage hygiene lock: 45 tables, `folder_summary_stats` (`fillfactor=80`, 0 secondary indexes),
  *     BRIN indexes (`pages_per_range=32`), `idx_kfi_ws_folder_kw`, `fillfactor=100` on 3 append-only history tables,
  *     and `workspace_settings` new columns + `23514` CHECK constraints.
  *  2. 50 synthetic campaigns Hub global sorting (all 6 sort keys) & `[10, 25, 50]` pagination `< 250 ms` on real PG16.
@@ -33,6 +33,7 @@ import { listFolderCreatorsWithDiscovery } from '../../../src/modules/keywords/f
 import { listNewbornCandidates } from '../../../src/modules/newborn/queries-candidates.mjs';
 import { invalidateWorkspaceCaches } from '../../../src/lib/cache-registry.mjs';
 import { runTelemetryRetentionPruner } from '../../../scripts/lib/retention-pruner.mjs';
+import { EXPECTED_V6_BASE_TABLE_COUNT } from './pg16-bench-utils.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_batch2_rollback__');
 
@@ -80,7 +81,7 @@ async function verifyMigration003Hygiene(sql) {
       (SELECT reloptions FROM pg_class WHERE oid = 'public.idx_kpph_recorded_date_brin'::regclass) AS kpph_brin_opts,
       to_regclass('public.idx_kfi_ws_folder_kw') AS idx_kfi;
   `;
-  assert.equal(Number(meta.table_count), 44);
+  assert.equal(Number(meta.table_count), EXPECTED_V6_BASE_TABLE_COUNT);
   assert.ok((meta.fss_opts || []).some((o) => /fillfactor=80/i.test(String(o))));
   assert.equal(Number(meta.fss_sec_idx), 0, 'folder_summary_stats must have 0 secondary indexes for 100% HOT updates');
   for (const opts of [meta.chs_opts, meta.ksdh_opts, meta.kpph_opts]) {

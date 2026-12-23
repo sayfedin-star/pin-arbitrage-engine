@@ -35,6 +35,7 @@ import { resumePartialNewbornRun } from '../../../src/modules/newborn/run-resume
 import { listNewbornKeywordClusters } from '../../../src/modules/newborn/cluster-builder-phase2.mjs';
 import { linkKeywordExpansionsOnIntakeTx } from '../../../src/modules/keywords/intake-folder-tx.mjs';
 import { withMockedGlobalFetch } from '../../helpers/mock-harness.mjs';
+import { EXPECTED_V6_BASE_TABLE_COUNT } from './pg16-bench-utils.mjs';
 
 const TEST_KEY_HEX = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 const TEST_PREV_KEY_HEX = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
@@ -70,7 +71,7 @@ export async function runBatch1CookiePoolAndWorkItemsPg16Tests(sql, databaseUrl)
         WHERE ix.indrelid = 'public.workspace_cookie_pool'::regclass
       ) AS wcp_indexed_cols;
   `;
-  assert.equal(Number(schemaInfo.table_count), 44, 'Canonical schema must contain strictly 44 public tables');
+  assert.equal(Number(schemaInfo.table_count), EXPECTED_V6_BASE_TABLE_COUNT, `Canonical schema must contain strictly ${EXPECTED_V6_BASE_TABLE_COUNT} public tables`);
   assert.ok((schemaInfo.wcp_reloptions || []).some((o) => /fillfactor=80/i.test(String(o))), 'workspace_cookie_pool must have fillfactor=80');
   for (const mutableCol of ['cookie_health', 'auth_cooldown_until', 'auth_daily_requests', 'auth_daily_date', 'cookie_checked_at', 'updated_at']) {
     assert.equal((schemaInfo.wcp_indexed_cols || []).includes(mutableCol), false, `HOT safety violated: mutable column ${mutableCol} must NOT be indexed`);

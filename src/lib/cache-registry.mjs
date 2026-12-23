@@ -3,7 +3,7 @@
  * (`src/lib/cache-registry.mjs`)
  *
  * Pure Layer-1 leaf (imports ONLY `./ttl-cache.mjs`, `./cache-epochs.mjs`, `./cache-invalidation.mjs`; 0 cycles).
- * Centrally registers and exports ALL 18 process-local caches with strict workspace prefix
+ * Centrally registers and exports ALL 19 process-local caches with strict workspace prefix
  * isolation (`ws:${wid}:`), monotonic per-(workspace, scope) epochs, and zero cross-workspace bleed.
  */
 
@@ -151,4 +151,9 @@ export const folderDetailCache = reg(
   'folderDetailCache',
   { maxEntries: 250, maxBytes: 24 * MB, defaultTtlMs: 20 * 1000 },
   { scope: 'folders', epochScopes: ['folders', 'newborn', 'domains', 'keywords', 'creators', 'watchlist', 'pins', 'taxonomy'], scopeResolver: makeFolderKeyScopeResolver(['domains_ws', 'keywords_ws', 'creators', 'watchlist', 'pins_ws', 'taxonomy_ws'], ['domains']), workspaceScoped: true, folderScoped: true }
+);
+export const keywordsScopeKpisCache = reg(
+  'keywordsScopeKpisCache',
+  { maxEntries: 300, maxBytes: 4 * MB, defaultTtlMs: 60 * 1000 },
+  { scope: 'keywords', epochScopes: ['keywords', 'folders', 'pins'], workspaceScoped: true, folderScoped: true }
 );

@@ -186,7 +186,7 @@ export async function runWave2bClientRevalidationAndBootstrapTests() {
   assert.equal(sliceB.workspaces[0].name, 'Shared WS', 'getBootstrapSlice must return independent clones idempotently');
 
   await Promise.all([setRig.wsSwitcherApp.init(), setRig.appInstance.loadAll()]);
-  assert.deepEqual(setCalls.map((c) => c.url), ['/api/workspaces/cookies', '/api/workspaces/storage'], 'Sidebar + Settings concurrent boot must share bootstrap and fire strictly plural cookie pool + storage GETs');
+  assert.deepEqual(setCalls.map((c) => c.url), ['/api/workspaces/cookies', '/api/workspaces/storage', '/api/system/settings'], 'Sidebar + Settings concurrent boot must share bootstrap and fire strictly plural cookie pool + storage + async system settings GETs');
   assert.equal(setRig.appInstance.form.default_serp_top_n, 30);
 
   // GET keeps bootstrap intact; POST/PATCH/PUT/DELETE and notifyWorkspaceSwitch deterministically invalidate it

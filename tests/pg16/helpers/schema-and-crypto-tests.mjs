@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 
 import { encryptWorkspaceCookies } from '../../../scripts/encrypt-workspace-cookies.mjs';
 import { encryptSecret, buildWorkspaceCookieAad } from '../../../src/lib/secret-crypto.mjs';
+import { EXPECTED_V6_BASE_TABLE_COUNT } from './pg16-bench-utils.mjs';
 
 const TEST_KEY_HEX = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 const TEST_PREV_KEY_HEX = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
@@ -37,7 +38,7 @@ export async function runPg16SchemaAndCryptoTests(sql) {
         WHERE n.nspname = 'public' AND NOT t.tgisinternal
       ) AS trg_names;
   `;
-  assert.equal(Number(inventory.table_count), 44, `Expected strictly 44 public base tables, got ${inventory.table_count}`);
+  assert.equal(Number(inventory.table_count), EXPECTED_V6_BASE_TABLE_COUNT, `Expected strictly ${EXPECTED_V6_BASE_TABLE_COUNT} public base tables, got ${inventory.table_count}`);
   assert.equal(Number(inventory.matview_count), 0, `Expected 0 materialized views, got ${inventory.matview_count}`);
   const [sessionDefaults] = await sql`SELECT current_setting('TimeZone') AS tz, current_setting('jit') AS jit;`;
   assert.equal(sessionDefaults?.tz, 'UTC', 'createSqlClient session TimeZone must default to UTC');
@@ -51,9 +52,10 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       ['003', 'hub_stats_retention_and_storage_hygiene'],
       ['004', 'settings_ssot_and_autovacuum'],
       ['005', 'pg16_scaling_indexes_and_btree_hygiene'],
-      ['006', 'domain_backoff_and_status_ssot']
+      ['006', 'domain_backoff_and_status_ssot'],
+      ['007', 'system_settings']
     ],
-    'Expected strictly 6 canonical migrations (001..006)'
+    'Expected strictly 7 canonical migrations (001..007)'
   );
   assert.deepEqual(
     inventory.fn_names || [],

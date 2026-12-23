@@ -26,6 +26,7 @@ import {
   renderMarkdownTable
 } from './lib/fleet-runner.mjs';
 import { runTelemetryRetentionPruner } from './lib/retention-pruner.mjs';
+import { runDomainRollupRefresh } from './lib/domain-enrich-runners.mjs';
 import { writeOvernightStageHeartbeat } from '../src/modules/overnight/overnight-state-store.mjs';
 
 export const DEFAULT_MAINTENANCE_BUDGET_MS = 120_000;
@@ -113,7 +114,7 @@ async function analyzeHotTables(sql) {
   return { analyzedCount, warnings };
 }
 
-export async function runMaintenanceRetention({ sql, argv = [], env = process.env } = {}) {
+export async function runMaintenanceRetention({ sql, argv = [], env = process.env, runRollupRefreshFn = runDomainRollupRefresh } = {}) {
   const cfg = parseMaintenanceRetentionArgs(argv, env);
   const workspaceScope = cfg.workspaceId !== null ? `workspace:${cfg.workspaceId}` : 'all';
   const startedAt = Date.now();
@@ -137,6 +138,28 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
     dryRun: cfg.dryRun
   });
 
+  const stage5Result = String(env?.STAGE5_RESULT || '').trim().toLowerCase();
+  const stage5Enabled = String(env?.STAGE5_ENABLED || '').trim().toLowerCase();
+  const stage5RollupRan = String(env?.STAGE5_ROLLUP_RAN || '').trim().toLowerCase();
+  const shouldRefreshRollup = !cfg.dryRun && (
+    stage5Result === 'skipped'
+    || stage5Enabled === 'false'
+    || stage5RollupRan === 'false'
+    || (stage5Result === 'failure' && stage5RollupRan !== 'true')
+  );
+  let rollupRefreshed = false;
+  let rollupSkippedLock = false;
+  if (shouldRefreshRollup) {
+    const rollupRes = await runRollupRefreshFn(sql, { workspaceId: cfg.workspaceId });
+    rollupRefreshed = Boolean(
+      rollupRes?.success && (
+        (rollupRes?.completed !== false && !rollupRes?.skipped)
+        || Number(rollupRes?.workspaces_refreshed || 0) > 0
+      )
+    );
+    rollupSkippedLock = Boolean(rollupRes?.skipped || rollupRes?.completed === false);
+  }
+
   let analyzeResult = { analyzedCount: 0, warnings: [] };
   if (!cfg.skipAnalyze && !cfg.dryRun) {
     analyzeResult = await analyzeHotTables(sql);
@@ -154,10 +177,19 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
   await writeGitHubOutput('total_nullified', String(totalNullified), githubOutputPath);
   await writeGitHubOutput('budget_exhausted', budgetExhausted ? 'true' : 'false', githubOutputPath);
   await writeGitHubOutput('analyzed_tables', String(analyzeResult.analyzedCount), githubOutputPath);
+  await writeGitHubOutput('rollup_refreshed', rollupRefreshed ? 'true' : 'false', githubOutputPath);
 
   const stepSummaryPath = env?.GITHUB_STEP_SUMMARY || null;
   if (stepSummaryPath) {
     const scopeSummary = cfg.workspaceId !== null ? `Workspace #${cfg.workspaceId} (opt-in scoped)` : 'All Workspaces (global sweep)';
+    const rollupReason = stage5Enabled === 'false'
+      ? 'Stage 5 disabled'
+      : (stage5Result === 'skipped'
+          ? 'Stage 5 skipped'
+          : (stage5Result === 'failure' ? 'Stage 5 failed pre-rollup' : 'Stage 5 rollup skipped/lock'));
+    const rollupSummary = rollupRefreshed
+      ? `Refreshed (${rollupReason})`
+      : (rollupSkippedLock ? 'Skipped (lock contention)' : 'Not needed');
     const md = '## Stage 6: Standalone Maintenance & Retention\n\n' + renderMarkdownTable(
       ['Metric', 'Value'],
       [
@@ -169,6 +201,7 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
         ['Newborn Last-Run References Nullified (UPDATE)', String(totalNullified)],
         ['Opt-In Workspaces', String(pruneResult?.enabled_workspace_count || 0)],
         ['Budget Exhausted', budgetExhausted ? 'Yes' : 'No'],
+        ['Domain Rollup Fallback', rollupSummary],
         ['Hot Tables Analyzed', `${analyzeResult.analyzedCount}/${HOT_ANALYZE_TABLES.length}`],
         ['Duration', `${(durationMs / 1000).toFixed(1)}s`]
       ],
@@ -181,6 +214,7 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
     workspace_id: cfg.workspaceId,
     workspace_scope: workspaceScope,
     prune: pruneResult,
+    rollup_refreshed: rollupRefreshed,
     analyzed_tables: analyzeResult.analyzedCount,
     analyze_warnings: analyzeResult.warnings,
     total_deleted: totalDeleted,

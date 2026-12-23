@@ -54,6 +54,7 @@ import {
 } from '../../../scripts/domain-enrich.mjs';
 import { MAX_TAXONOMY_SHARDS, computeDynamicShardPlan } from '../../../scripts/lib/taxonomy-manifest-planner.mjs';
 import { collectShardedGlobalDueTerms } from '../../../scripts/lib/taxonomy-harvester-queries.mjs';
+import { EXPECTED_V6_BASE_TABLE_COUNT } from './pg16-bench-utils.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_v6_seven_track_rollback__');
 
@@ -367,7 +368,7 @@ export async function runV6SevenTrackPg16Tests(sql) {
       (SELECT COUNT(*)::int FROM pg_tables WHERE schemaname = 'public') AS table_count,
       (SELECT COUNT(*)::int FROM public.schema_migrations) AS migration_count;
   `;
-  assert.equal(Number(counts.table_count), 44, 'Batch 2 schema lock: strictly 44 public tables');
+  assert.equal(Number(counts.table_count), EXPECTED_V6_BASE_TABLE_COUNT, `Batch 2 schema lock: strictly ${EXPECTED_V6_BASE_TABLE_COUNT} public tables`);
   assert.equal(Number(counts.migration_count), CANONICAL_V6_MIGRATIONS.length, `Zero-DDL invariant: strictly ${CANONICAL_V6_MIGRATIONS.length} locked migrations`);
 
   await withRolledBackTx(sql, testTrack2DomainNumericFilters);

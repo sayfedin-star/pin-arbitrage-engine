@@ -2,7 +2,7 @@
  * tests/pg16/helpers/pr40-domain-backoff-and-age-ssot-pg16-tests.mjs
  *
  * Real PostgreSQL 16 Integration Proof Suite for PR #40 Pillar 4 (<= 490 NL, 0 node:fs):
- *  1. Migration 006 `--force` idempotency + no-op replay, 44/0/4/4/6 sacred schema counts,
+ *  1. Migration 006 `--force` idempotency + no-op replay, 45/0/4/4/7 sacred schema counts,
  *     strictly PK-only `domain_facts` (`fillfactor=80`, 0 secondary indexes), 4 backoff columns,
  *     `age_status` dropped, and `23514` CHECK proofs on `chk_df_whois_fail_count_nonneg` & `chk_df_ads_fail_count_nonneg`.
  *  2. Exponential backoff ladder (`1->24h`, `2->72h`, `3->7d`, `>=4->30d`) for WHOIS (`failed`) and
@@ -21,11 +21,8 @@ import { runInSavepoint } from '../../../src/db/client.mjs';
 import { CANONICAL_V6_MIGRATIONS } from '../../../scripts/lib/migrate-cleanup.mjs';
 import { runMigrations } from '../../../scripts/migrate.mjs';
 import { sqlFrag, execComposedSql } from '../../../src/lib/sql-fragments.mjs';
-import {
-  buildWorkspaceExternalDomainsCteSql,
-  buildWhoisDueWhereFrag,
-  buildAdsDueWhereFrag
-} from '../../../src/modules/domains/enrichment-scope-sql.mjs';
+import { buildWorkspaceExternalDomainsCteSql, buildWhoisDueWhereFrag, buildAdsDueWhereFrag } from '../../../src/modules/domains/enrichment-scope-sql.mjs';
+import { EXPECTED_V6_BASE_TABLE_COUNT } from './pg16-bench-utils.mjs';
 import { fetchAndCacheDomainAge } from '../../../src/modules/domains/whois-resolver.mjs';
 import { loadDomainFactsWhoisBatchSql, upsertDomainFactsWhoisBatchSql } from '../../../src/modules/domains/whois-batch-upsert.mjs';
 import { fetchAndCacheDomainAdNetwork } from '../../../src/modules/domains/ad-network-fetcher.mjs';
@@ -91,7 +88,7 @@ async function proveMigration006SchemaAndConstraints(sql) {
       (SELECT ARRAY_AGG(indexname ORDER BY indexname) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'domain_facts') AS df_indexes,
       (SELECT c.reloptions FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = 'domain_facts') AS df_reloptions;
   `;
-  assert.deepEqual([inv.tables, inv.matviews, inv.migrations], [44, 0, CANONICAL_V6_MIGRATIONS.length]);
+  assert.deepEqual([inv.tables, inv.matviews, inv.migrations], [EXPECTED_V6_BASE_TABLE_COUNT, 0, CANONICAL_V6_MIGRATIONS.length]);
   assert.deepEqual(inv.df_indexes, ['domain_facts_pkey'], 'domain_facts must remain strictly PK-only (0 secondary indexes)');
   assert.ok((inv.df_reloptions || []).includes('fillfactor=80'), 'domain_facts must keep fillfactor=80');
 

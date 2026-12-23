@@ -2,7 +2,7 @@
  * tests/pg16/helpers/pr34-scaling-and-deadlock-pg16-tests.mjs
  *
  * Real PostgreSQL 16 Integration Proof Suite for PR #34 (`<= 490 NL`, 0 `node:fs`):
- *  1. Migration 005 idempotency (`--force` + no-op replay), 44/0/4/4/5 sacred schema counts,
+ *  1. Migration 005 idempotency (`--force` + no-op replay), 45/0/4/4/7 sacred schema counts,
  *     and presence of all 18 new/rebuilt indexes (keeping 003 `idx_kpph_recorded_date_brin`).
  *  2. B-Tree hygiene: inserting >3,000-byte verified `website_url` into `competitor_profiles`
  *     and >3,000-byte `expanded_term` into `keyword_expansions` with 0 SQLSTATE `54000`,
@@ -31,7 +31,7 @@ import { deletePinAtomicallyInWorkspace } from '../../../src/routes/pins-helpers
 import { flushDomainSyncItems } from '../../../scripts/lib/taxonomy-harvester-sync.mjs';
 import { batchRegisterKeywords } from '../../../src/modules/keywords/keyword-batch-registration.mjs';
 import { queryAutocompletePins } from '../../../src/modules/search/autocomplete-queries.mjs';
-import { analyzeExplainPlan } from './pg16-bench-utils.mjs';
+import { EXPECTED_V6_BASE_TABLE_COUNT, analyzeExplainPlan } from './pg16-bench-utils.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_pr34_rollback__');
 
@@ -111,7 +111,7 @@ async function proveMigration005IdempotencyAndLockTimeout(sql, dbUrl) {
       to_regclass('public.idx_ke_expanded_has_amp') AS ke_amp,
       to_regclass('public.idx_nrwi_workspace_id') AS nrwi_ws;
   `;
-  assert.deepEqual([counts.tables, counts.matviews, counts.funcs, counts.triggers, counts.migrations], [44, 0, 4, 4, CANONICAL_V6_MIGRATIONS.length]);
+  assert.deepEqual([counts.tables, counts.matviews, counts.funcs, counts.triggers, counts.migrations], [EXPECTED_V6_BASE_TABLE_COUNT, 0, 4, 4, CANONICAL_V6_MIGRATIONS.length]);
   assert.match(String(counts.cp_idx_def || ''), /"?left"?\([\s\S]*,\s*255\)/i, 'idx_cp_verified_website_domain must be LEFT(..., 255) bounded');
   for (const col of [
     'kpph_brin', 'kpph_keyset', 'kip_ws_pin', 'kip_pin', 'kspp_pin_ws', 'ksdh_pin', 'cdp_pin',
@@ -213,7 +213,7 @@ async function proveBtreeHygieneAndPinDeletePlans(sql) {
     );
     await tx`SET LOCAL enable_seqscan = on;`;
 
-    // Sole-owner deletePinAtomicallyInWorkspace purges WS1 + cross-WS orphan rows cleanly
+    // Sole-owner deletePinAtomicallyInWorkspace purges UMP/KSDH while preserving WS1 & WS2 tombstones (Gap B1)
     const delRes = await deletePinAtomicallyInWorkspace(tx, targetPin, wid1);
     assert.equal(delRes.isSoleOwner, true);
     const [rem] = await tx`
@@ -222,7 +222,7 @@ async function proveBtreeHygieneAndPinDeletePlans(sql) {
         (SELECT COUNT(*)::int FROM public.keyword_serp_daily_history WHERE pin_id = ${targetPin}) AS ksdh,
         (SELECT COUNT(*)::int FROM public.campaign_dismissed_pins WHERE pin_id = ${targetPin}) AS cdp;
     `;
-    assert.deepEqual([rem.kip, rem.ksdh, rem.cdp], [0, 0, 0]);
+    assert.deepEqual([rem.kip, rem.ksdh, rem.cdp], [2, 0, 2]);
   });
 }
 

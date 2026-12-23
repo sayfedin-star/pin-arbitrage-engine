@@ -50,7 +50,7 @@ describe('04. Universal Pin Dossier, Workspace Isolation, Shared-Snapshot 409 Gu
     await runUniversalDossierSynthesisTests();
   });
 
-  it('enforces WS2=404 foreign pin delete, WS1 shared unlinked_only with FOR UPDATE tx + scoped keyword_ignored_pins delete, and 409 PIN_SNAPSHOT_SHARED across pin/creator snapshot deletes', async () => {
+  it('enforces WS2=404 foreign pin delete, WS1 shared unlinked_only with FOR UPDATE tx + tombstone preservation (0 keyword_ignored_pins/campaign_dismissed_pins deletes), and 409 PIN_SNAPSHOT_SHARED across pin/creator snapshot deletes', async () => {
     await runDossierWorkspaceDeleteGuardsTests();
   });
 

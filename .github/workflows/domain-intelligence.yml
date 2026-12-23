@@ -85,6 +85,10 @@ on:
         required: false
         type: string
         default: 'overnight'
+    outputs:
+      rollup_ran:
+        description: 'Whether Stage 0 completed a full domain_intelligence_rollup refresh without lock contention'
+        value: ${{ jobs.plan-domains.outputs.rollup_ran }}
     secrets:
       DATABASE_URL:
         required: true
@@ -126,7 +130,8 @@ jobs:
       due_count: ${{ steps.plan.outputs.due_count }}
       shard_count: ${{ steps.plan.outputs.shard_count }}
       shards: ${{ steps.plan.outputs.shards }}
-      needs_rollup: ${{ steps.plan.outputs.needs_rollup }}
+      rollup_ran: ${{ steps.plan.outputs.rollup_ran }}
+      rollup_mutated: ${{ steps.plan.outputs.rollup_mutated }}
       manifest_key: ${{ steps.plan.outputs.manifest_key }}
     steps:
       - name: 1. Checkout repository
@@ -225,48 +230,23 @@ jobs:
         run: node scripts/domain-enrich.mjs --skip-rollup --worker-index="${WORKER_INDEX}" --worker-total="${WORKER_TOTAL}"
 
   # ============================================================================
-  # STAGE 2: Consolidated Domain Intelligence Rollup + VPS Cache Invalidation
+  # STAGE 2: Notify VPS Server Cache Refresh (Domains Scope — Zero-DB ubuntu-slim)
   # ============================================================================
-  rollup-and-notify:
-    name: Stage 2 - Domain Rollup & Notify VPS Cache
+  notify-cache:
+    name: Stage 2 - Notify VPS Cache (Domains)
     needs: [plan-domains, enrich-domains]
-    if: always() && !cancelled() && needs.plan-domains.result == 'success' && (needs.plan-domains.outputs.has_work == 'true' || needs.plan-domains.outputs.needs_rollup == 'true')
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    if: always() && !cancelled() && needs.plan-domains.result == 'success' && (needs.plan-domains.outputs.has_work == 'true' || needs.plan-domains.outputs.rollup_ran == 'true' || needs.plan-domains.outputs.rollup_mutated == 'true')
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
     steps:
-      - name: 1. Checkout repository
+      - name: 1. Checkout notify action
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 1
           persist-credentials: false
+          sparse-checkout: .github/actions/notify-fanout
 
-      - name: 2. Setup Node.js 22 & restore dependencies
-        uses: ./.github/actions/setup-pae-node
-        with:
-          omit-dev: 'true'
-
-      - name: 3b. Setup Database Bridge
-        uses: ./.github/actions/setup-db-bridge
-        env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-        with:
-          instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
-          machine-id: ${{ secrets.INSTABOX_MACHINE_ID || vars.INSTABOX_MACHINE_ID }}
-          db-hostname: ${{ vars.DB_HOSTNAME || '' }}
-          cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
-          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
-          api-secret-key: ${{ secrets.API_SECRET_KEY }}
-          skip-wakeup: 'true'
-
-      - name: 4. Recompute Domain Intelligence Rollup
-        env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
-        run: node scripts/domain-enrich.mjs --mode=rollup
-
-      - name: 5. Invalidate VPS Domains Cache
-        if: success()
+      - name: 2. Invalidate VPS Domains Cache
         uses: ./.github/actions/notify-fanout
         with:
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
@@ -283,8 +263,8 @@ jobs:
   # ============================================================================
   finalize-gate:
     name: Stage 3 - Fail-Closed Terminal Gate
-    needs: [plan-domains, enrich-domains, rollup-and-notify]
-    if: always() && !cancelled() && ((needs.plan-domains.result != 'success' && needs.plan-domains.result != 'skipped') || (needs.enrich-domains.result != 'success' && needs.enrich-domains.result != 'skipped') || (needs.rollup-and-notify.result != 'success' && needs.rollup-and-notify.result != 'skipped'))
+    needs: [plan-domains, enrich-domains, notify-cache]
+    if: always() && !cancelled() && ((needs.plan-domains.result != 'success' && needs.plan-domains.result != 'skipped') || (needs.enrich-domains.result != 'success' && needs.enrich-domains.result != 'skipped') || (needs.notify-cache.result != 'success' && needs.notify-cache.result != 'skipped'))
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
@@ -292,7 +272,7 @@ jobs:
         env:
           PLAN_DOMAINS_RESULT: ${{ needs.plan-domains.result }}
           ENRICH_DOMAINS_RESULT: ${{ needs.enrich-domains.result }}
-          ROLLUP_AND_NOTIFY_RESULT: ${{ needs.rollup-and-notify.result }}
+          NOTIFY_CACHE_RESULT: ${{ needs.notify-cache.result }}
         run: |
-          echo "Domain Intelligence finalize-gate failed: plan-domains=${PLAN_DOMAINS_RESULT}, enrich-domains=${ENRICH_DOMAINS_RESULT}, rollup-and-notify=${ROLLUP_AND_NOTIFY_RESULT}"
+          echo "Domain Intelligence finalize-gate failed: plan-domains=${PLAN_DOMAINS_RESULT}, enrich-domains=${ENRICH_DOMAINS_RESULT}, notify-cache=${NOTIFY_CACHE_RESULT}"
           exit 1
