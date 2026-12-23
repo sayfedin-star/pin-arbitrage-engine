@@ -110,7 +110,15 @@ function buildUnifiedFactsPayload(ageInfo, adInfo) {
   };
 }
 
+function stripPersistRow(obj) {
+  if (!obj || !Object.prototype.hasOwnProperty.call(obj, '_persistRow')) return obj;
+  const { _persistRow: _dropped, ...rest } = obj;
+  return rest;
+}
+
 async function persistPinAuthorizedDomainFacts(sql, cleanDomain, ageInfo, adInfo, { forceRefresh = false } = {}) {
+  const whoisCached = Boolean(ageInfo?.cached);
+  const adsCached = Boolean(adInfo?.cached);
   const lookupStatus = ageInfo?.lookup_status || (ageInfo?.age_status === 'unchecked' ? 'pending' : ageInfo?.age_status) || 'failed';
   const domainCreatedAt = ageInfo?.domain_created_at || ageInfo?.registered_at || null;
   const updatedAtWhois = ageInfo?.updated_at_whois || null;
@@ -122,10 +130,15 @@ async function persistPinAuthorizedDomainFacts(sql, cleanDomain, ageInfo, adInfo
   const history = Array.isArray(adInfo?.ad_network_history)
     ? adInfo.ad_network_history
     : (Array.isArray(adInfo?.network_history) ? adInfo.network_history : []);
-  const whoisInit = buildWhoisBackoffInitSql(sql, sql`${lookupStatus}`, { forceRefresh });
-  const adsInit = buildAdsBackoffInitSql(sql, sql`${adNetwork}`, { forceRefresh });
-  const whoisConflict = buildWhoisConflictUpdateSql(sql, { forceRefresh });
-  const adsConflict = buildAdsConflictUpdateSql(sql, { forceRefresh, coalesceNullNetwork: true });
+  const whoisInit = buildWhoisBackoffInitSql(sql, sql`${lookupStatus}`, { forceRefresh: forceRefresh || whoisCached });
+  const adsInit = buildAdsBackoffInitSql(sql, sql`${adNetwork}`, { forceRefresh: forceRefresh || adsCached });
+  const whoisConflict = buildWhoisConflictUpdateSql(sql, { forceRefresh, fromCache: whoisCached });
+  const adsConflict = buildAdsConflictUpdateSql(sql, { forceRefresh, coalesceNullNetwork: true, fromCache: adsCached });
+  const conflictWhereSql = (whoisCached && adsCached)
+    ? sql`FALSE`
+    : (whoisCached
+      ? adsConflict.whereSql
+      : (adsCached ? whoisConflict.whereSql : sql`(${whoisConflict.whereSql}) OR (${adsConflict.whereSql})`));
   const [saved] = await sql`
     INSERT INTO domain_facts (
       domain, domain_created_at, updated_at_whois, domain_expires_at, age_days, age_years, lookup_source, lookup_status,
@@ -145,6 +158,7 @@ async function persistPinAuthorizedDomainFacts(sql, cleanDomain, ageInfo, adInfo
       ${whoisConflict.setSql},
       ${adsConflict.setSql},
       updated_at = NOW()
+    WHERE ${conflictWhereSql}
     RETURNING
       domain, domain_created_at, updated_at_whois, domain_expires_at, age_days, age_years, lookup_source, lookup_status,
       COALESCE(NULLIF(lookup_status, 'pending'), 'unchecked') AS age_status,
@@ -227,14 +241,28 @@ export function registerDomainEnrichmentRoutes(app) {
         }
       }
       const [ageInfo, adInfo] = await Promise.all([
-        fetchAndCacheDomainAge(sql, cleanDomain, { forceRefresh, throwOnDbError: true, workspaceId: numericWid }),
-        fetchAndCacheDomainAdNetwork(sql, cleanDomain, { forceRefresh, throwOnDbError: true, workspaceId: numericWid })
+        fetchAndCacheDomainAge(sql, cleanDomain, {
+          forceRefresh,
+          throwOnDbError: true,
+          workspaceId: numericWid,
+          deferPersist: authorizedViaPinId,
+          ...(typeof env?.RESOLVE_DOMAIN_DATES === 'function' ? { resolveDatesFn: env.RESOLVE_DOMAIN_DATES } : {})
+        }),
+        fetchAndCacheDomainAdNetwork(sql, cleanDomain, {
+          forceRefresh,
+          throwOnDbError: true,
+          workspaceId: numericWid,
+          deferPersist: authorizedViaPinId,
+          ...(typeof env?.FETCH_ADS_TXT === 'function' ? { fetchAdsTxtFn: env.FETCH_ADS_TXT } : {})
+        })
       ]);
       const persisted = authorizedViaPinId
         ? await persistPinAuthorizedDomainFacts(sql, cleanDomain, ageInfo, adInfo, { forceRefresh })
         : null;
-      const finalAge = persisted ? { ...ageInfo, ...persisted, registered_at: persisted.domain_created_at, expires_at: persisted.domain_expires_at } : ageInfo;
-      const finalAd = persisted ? { ...adInfo, ...persisted, current_ad_network: persisted.ad_network, switched_at: persisted.ad_switched_at, network_history: persisted.ad_network_history } : adInfo;
+      const cleanAge = stripPersistRow(ageInfo);
+      const cleanAd = stripPersistRow(adInfo);
+      const finalAge = persisted ? { ...cleanAge, ...persisted, registered_at: persisted.domain_created_at, expires_at: persisted.domain_expires_at } : cleanAge;
+      const finalAd = persisted ? { ...cleanAd, ...persisted, current_ad_network: persisted.ad_network, switched_at: persisted.ad_switched_at, network_history: persisted.ad_network_history } : cleanAd;
       await bustDomainCaches(numericWid);
       return jsonResponse({ success: true, domain: cleanDomain, age_info: finalAge, ad_info: finalAd, facts: buildUnifiedFactsPayload(finalAge, finalAd) }, 200, 0);
     } catch (err) {

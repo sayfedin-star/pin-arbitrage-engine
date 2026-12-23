@@ -35,6 +35,8 @@ import { listDomainsIntelligenceFast, refreshDomainIntelligenceRollup } from '..
 import { pinDomainToFolder, listFolderPinnedDomains } from '../../../src/modules/keywords/folders-pruning.mjs';
 import { loadPinMasterAndDomainSummary, buildDomainSummaryPayload } from '../../../src/modules/pins/dossier-domain-summary.mjs';
 import { probeDomainsDue } from '../../../src/modules/fanout/fanout-due-probes.mjs';
+import { _resetManualEnrichCooldownForTest } from '../../../src/routes/domains-enrichment-routes.mjs';
+import { TEST_API_KEY, makeTestApp, makeWsHeaders } from '../../helpers/mock-harness.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_pr40_rollback__');
 
@@ -337,7 +339,124 @@ async function proveExponentialLadderSacredAndForceRefresh(sql) {
   });
 }
 
+async function provePinAuthorizedEnrichBackoffInvariants(sql) {
+  await withRolledBackTx(sql, async (tx) => {
+    const suffix = Date.now().toString(36);
+    const wid = await createIsolatedWs(tx, `pin-auth-${suffix}`);
+    const [kw] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`pr40 pin ${suffix}`}, ${`pr40-pin-${suffix}`}) RETURNING id;`;
+    await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${wid}, ${kw.id}, TRUE);`;
+    const pinId = '999840000000000099';
+    const domain = 'pr40-pin-enrich-guard.com';
+    await tx`
+      INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, domain, destination_url, save_count, is_hydrated, is_linkless)
+      VALUES (${pinId}, 'PR40 Pin Enrich', ${domain}, ${domain}, ${`https://${domain}/p`}, 400, TRUE, FALSE);
+    `;
+    await tx`
+      INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced)
+      VALUES (${wid}, ${kw.id}, ${pinId}, 1, FALSE);
+    `;
+
+    let whoisCalls = 0;
+    let adsCalls = 0;
+    let whoisRes = { created: null };
+    let adsRes = { ok: false, status: 'protected', content: '' };
+    const app = makeTestApp({
+      sql: tx,
+      env: {
+        RESOLVE_DOMAIN_DATES: async () => { whoisCalls += 1; return whoisRes; },
+        FETCH_ADS_TXT: async () => { adsCalls += 1; return adsRes; }
+      }
+    });
+    const headers = makeWsHeaders(wid, { 'x-api-key': TEST_API_KEY });
+    const readRow = async () => {
+      const [r] = await tx`
+        SELECT ctid::text AS ctid, lookup_status, whois_fail_count, whois_retry_after, whois_checked_at,
+               ad_network, ads_fail_count, ads_retry_after, ads_checked_at, updated_at,
+               EXTRACT(EPOCH FROM (whois_retry_after - NOW())) / 3600.0 AS whois_h,
+               EXTRACT(EPOCH FROM (ads_retry_after - NOW())) / 3600.0 AS ads_h
+        FROM public.domain_facts WHERE domain = ${domain};
+      `;
+      return r;
+    };
+    const iso = (v) => (v ? new Date(v).toISOString() : null);
+
+    _resetManualEnrichCooldownForTest();
+    try {
+      // 1. First failure on eligible pin domain via pin_id + force:false -> exactly fail_count=1 (~24h), NOT 2 (~72h)
+      const r1 = await app.inject({ method: 'POST', url: '/api/domains/enrich', headers, payload: { domain, pin_id: pinId, force: false } });
+      assert.equal(r1.statusCode, 200);
+      assert.equal('_persistRow' in r1.json().age_info, false);
+      assert.equal('_persistRow' in r1.json().ad_info, false);
+      assert.deepEqual([whoisCalls, adsCalls], [1, 1]);
+      const snap1 = await readRow();
+      assert.deepEqual([Number(snap1.whois_fail_count), Number(snap1.ads_fail_count)], [1, 1]);
+      assertHoursBetween(Number(snap1.whois_h), 23.5, 24.5, 'pin_id first WHOIS fail');
+      assertHoursBetween(Number(snap1.ads_h), 23.5, 24.5, 'pin_id first ads fail');
+
+      // 2. 3 repeated cache-hit pin_id + force:false calls -> 0 external calls, 0 escalation, 0 ctid/timestamp churn
+      for (let i = 0; i < 3; i += 1) {
+        const rRep = await app.inject({ method: 'POST', url: '/api/domains/enrich', headers, payload: { domain, pin_id: pinId, force: false } });
+        assert.equal(rRep.statusCode, 200);
+      }
+      assert.deepEqual([whoisCalls, adsCalls], [1, 1], 'Cached pin_id enrich must not dial external providers');
+      const snapCached = await readRow();
+      assert.deepEqual(
+        [snapCached.ctid, Number(snapCached.whois_fail_count), Number(snapCached.ads_fail_count), iso(snapCached.whois_retry_after), iso(snapCached.ads_retry_after), iso(snapCached.whois_checked_at), iso(snapCached.ads_checked_at), iso(snapCached.updated_at)],
+        [snap1.ctid, 1, 1, iso(snap1.whois_retry_after), iso(snap1.ads_retry_after), iso(snap1.whois_checked_at), iso(snap1.ads_checked_at), iso(snap1.updated_at)]
+      );
+
+      // 3. Mixed cached/fresh: expire ONLY ads_retry_after -> WHOIS stays 1/unchanged, ads escalates 1->2 (~72h)
+      await tx`UPDATE public.domain_facts SET ads_retry_after = NOW() - INTERVAL '1 minute' WHERE domain = ${domain};`;
+      const rMixAds = await app.inject({ method: 'POST', url: '/api/domains/enrich', headers, payload: { domain, pin_id: pinId, force: false } });
+      assert.equal(rMixAds.statusCode, 200);
+      assert.deepEqual([whoisCalls, adsCalls], [1, 2]);
+      const snapMixAds = await readRow();
+      assert.deepEqual(
+        [Number(snapMixAds.whois_fail_count), iso(snapMixAds.whois_retry_after), iso(snapMixAds.whois_checked_at), Number(snapMixAds.ads_fail_count)],
+        [1, iso(snap1.whois_retry_after), iso(snap1.whois_checked_at), 2]
+      );
+      assertHoursBetween(Number(snapMixAds.ads_h), 71.5, 72.5, 'pin_id mixed ads fail #2');
+
+      // 4. Reverse mixed: expire ONLY whois_retry_after -> ads stays 2/unchanged, WHOIS escalates 1->2 (~72h)
+      await tx`UPDATE public.domain_facts SET whois_retry_after = NOW() - INTERVAL '1 minute' WHERE domain = ${domain};`;
+      const rMixWhois = await app.inject({ method: 'POST', url: '/api/domains/enrich', headers, payload: { domain, pin_id: pinId, force: false } });
+      assert.equal(rMixWhois.statusCode, 200);
+      assert.deepEqual([whoisCalls, adsCalls], [2, 2]);
+      const snapMixWhois = await readRow();
+      assert.deepEqual(
+        [Number(snapMixWhois.whois_fail_count), Number(snapMixWhois.ads_fail_count), iso(snapMixWhois.ads_retry_after), iso(snapMixWhois.ads_checked_at)],
+        [2, 2, iso(snapMixAds.ads_retry_after), iso(snapMixAds.ads_checked_at)]
+      );
+      assertHoursBetween(Number(snapMixWhois.whois_h), 71.5, 72.5, 'pin_id mixed WHOIS fail #2');
+
+      // 5. Manual pin_id + force:true failure is non-escalating; subsequent force:true success clears both to 0/NULL
+      const rForceFail = await app.inject({ method: 'POST', url: '/api/domains/enrich', headers, payload: { domain, pin_id: pinId, force: true } });
+      assert.equal(rForceFail.statusCode, 200);
+      assert.deepEqual([whoisCalls, adsCalls], [3, 3]);
+      const snapForceFail = await readRow();
+      assert.deepEqual(
+        [Number(snapForceFail.whois_fail_count), iso(snapForceFail.whois_retry_after), Number(snapForceFail.ads_fail_count), iso(snapForceFail.ads_retry_after)],
+        [2, iso(snapMixWhois.whois_retry_after), 2, iso(snapMixAds.ads_retry_after)]
+      );
+
+      whoisRes = { created: '2017-05-01T00:00:00.000Z', source: 'verisign' };
+      adsRes = { ok: true, status: 'resolved', content: 'managerdomain=mediavine.com\ngoogle.com, pub-1111111111111111, DIRECT\n' };
+      const rForceOk = await app.inject({ method: 'POST', url: '/api/domains/enrich', headers, payload: { domain, pin_id: pinId, force: true } });
+      assert.equal(rForceOk.statusCode, 200);
+      const snapCleared = await readRow();
+      assert.deepEqual(
+        [snapCleared.lookup_status, Number(snapCleared.whois_fail_count), snapCleared.whois_retry_after, snapCleared.ad_network, Number(snapCleared.ads_fail_count), snapCleared.ads_retry_after],
+        ['resolved', 0, null, 'mediavine', 0, null]
+      );
+    } finally {
+      _resetManualEnrichCooldownForTest();
+      await app.close();
+    }
+  });
+}
+
 export async function runPr40DomainBackoffAndAgeSsotPg16Tests(sql) {
   await proveMigration006SchemaAndConstraints(sql);
   await proveExponentialLadderSacredAndForceRefresh(sql);
+  await provePinAuthorizedEnrichBackoffInvariants(sql);
 }

@@ -147,10 +147,7 @@ describe('186.2 Exponential Backoff SSOT, Sacred Non-Overwrite & forceRefresh No
     assert.match(wBatchSql.calls[1].sql, /whois_fail_count,\s*whois_retry_after/i);
 
     const wSingleSql = createMockSql(() => []);
-    await fetchAndCacheDomainAge(wSingleSql, 'single-whois.com', {
-      preverifiedEligible: true,
-      resolveDatesFn: async () => ({ created: null })
-    });
+    await fetchAndCacheDomainAge(wSingleSql, 'single-whois.com', { preverifiedEligible: true, resolveDatesFn: async () => ({ created: null }) });
     assert.match(wSingleSql.calls[0].sql, /whois_retry_after IS NOT NULL AND whois_retry_after > NOW\(\)/i);
     assert.match(wSingleSql.calls[1].sql, /whois_fail_count,\s*whois_retry_after/i);
 
@@ -162,9 +159,8 @@ describe('186.2 Exponential Backoff SSOT, Sacred Non-Overwrite & forceRefresh No
     let adsFetchCalls = 0;
     const future7dIso = new Date(Date.now() + 7 * 86_400_000).toISOString();
     const adsBackoffSql = createMockSql(() => [{
-      domain: 'backoff-7d.com', current_ad_network: 'protected', ad_network: 'protected',
-      ads_txt_status: 'protected', ads_fail_count: 3, ads_retry_after: future7dIso,
-      ads_retry_in_future: true, ads_elapsed_secs: 48 * 3600, db_now: new Date().toISOString()
+      domain: 'backoff-7d.com', current_ad_network: 'protected', ad_network: 'protected', ads_txt_status: 'protected',
+      ads_fail_count: 3, ads_retry_after: future7dIso, ads_retry_in_future: true, ads_elapsed_secs: 48 * 3600, db_now: new Date().toISOString()
     }]);
     const adsCached = await fetchAndCacheDomainAdNetwork(adsBackoffSql, 'backoff-7d.com', {
       fetchAdsTxtFn: async () => { adsFetchCalls += 1; return { ok: true, status: 'resolved', content: '' }; }
@@ -172,44 +168,62 @@ describe('186.2 Exponential Backoff SSOT, Sacred Non-Overwrite & forceRefresh No
     assert.deepEqual([adsCached.cached, adsFetchCalls], [true, 0]);
     assert.match(adsBackoffSql.calls[0].sql, /ads_fail_count,\s*ads_retry_after/i);
 
-    // Surface 6: Pin-authorized route persistPinAuthorizedDomainFacts wires both WHOIS & ads backoff without age_status DB column
+    // Surface 6: Pin-authorized route persistPinAuthorizedDomainFacts uses deferPersist (single write, no _persistRow leak),
+    // skips conflict mutation on all-cached hits (WHERE FALSE), and preserves cached channel backoff/checked_at on mixed hits
+    let mockMode = 'fresh';
     const routeSql = createMockSql((q) => {
       if (q.includes('FROM workspaces w')) return TWO_WORKSPACES_FIXTURE;
       if (/FROM universal_master_pins WHERE pin_id =/i.test(q)) return [{ clean_domain: 'pin-backoff.com', domain: 'pin-backoff.com' }];
       if (/\bAS owned\b/i.test(q)) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00Z' }];
+      if (!/INSERT INTO domain_facts/i.test(q) && /FROM domain_facts/i.test(q)) {
+        const isAdsRead = /ads_retry_in_future/i.test(q);
+        if (mockMode === 'all-cached' || (mockMode === 'whois-cached' && !isAdsRead)) {
+          return [{
+            domain: 'pin-backoff.com', lookup_status: 'failed', age_status: 'failed', whois_fail_count: 1, whois_retry_after: future7dIso,
+            current_ad_network: 'protected', ad_network: 'protected', ads_txt_status: 'protected', ads_fail_count: 1, ads_retry_after: future7dIso, ads_retry_in_future: true, ad_network_history: []
+          }];
+        }
+        return [];
+      }
       if (/INSERT INTO domain_facts/i.test(q)) {
-        return [{
-          domain: 'pin-backoff.com', lookup_status: 'failed', age_status: 'failed',
-          whois_fail_count: 1, ad_network: 'protected', ads_txt_status: 'protected', ads_fail_count: 1, ad_network_history: []
-        }];
+        return [{ domain: 'pin-backoff.com', lookup_status: 'failed', age_status: 'failed', whois_fail_count: 1, ad_network: 'protected', ads_txt_status: 'protected', ads_fail_count: 1, ad_network_history: [] }];
       }
       return [];
     });
-    const app = makeTestApp({ sql: routeSql });
+    const app = makeTestApp({
+      sql: routeSql,
+      env: { RESOLVE_DOMAIN_DATES: async () => ({ created: null }), FETCH_ADS_TXT: async () => ({ ok: false, status: 'protected', content: '' }) }
+    });
+    const pinReq = { method: 'POST', url: '/api/domains/enrich', headers: makeWsHeaders(1, { 'x-api-key': TEST_API_KEY }), payload: { domain: 'pin-backoff.com', pin_id: '900111222444', force: false } };
     try {
-      const rPin = await app.inject({
-        method: 'POST', url: '/api/domains/enrich',
-        headers: makeWsHeaders(1, { 'x-api-key': TEST_API_KEY }),
-        payload: { domain: 'pin-backoff.com', pin_id: '900111222444', force: true }
-      });
-      assert.equal(rPin.statusCode, 200);
-      const pinInsert = routeSql.calls.find((c) => /INSERT INTO domain_facts/i.test(c.sql) && /whois_fail_count/i.test(c.sql) && /ads_fail_count/i.test(c.sql));
-      assert.ok(pinInsert, 'persistPinAuthorizedDomainFacts must write whois_fail_count/retry_after and ads_fail_count/retry_after');
-      assert.equal(/domain_facts\.age_status|EXCLUDED\.age_status/i.test(pinInsert.sql), false);
+      const rFresh = await app.inject(pinReq);
+      assert.equal(rFresh.statusCode, 200);
+      assert.deepEqual(['_persistRow' in rFresh.json().age_info, '_persistRow' in rFresh.json().ad_info], [false, false]);
+      const freshInserts = routeSql.calls.filter((c) => /INSERT INTO domain_facts/i.test(c.sql));
+      assert.equal(freshInserts.length, 1, 'pin_id enrich must deferPersist and execute exactly 1 domain_facts write');
+      assert.equal(/domain_facts\.age_status|EXCLUDED\.age_status/i.test(freshInserts[0].sql), false);
+
+      routeSql.calls.length = 0; mockMode = 'all-cached';
+      const rCached = await app.inject(pinReq);
+      assert.equal(rCached.statusCode, 200);
+      const cachedInsert = routeSql.calls.find((c) => /INSERT INTO domain_facts/i.test(c.sql));
+      assert.match(cachedInsert?.sql || '', /whois_fail_count\s*=\s*domain_facts\.whois_fail_count[\s\S]*whois_checked_at\s*=\s*domain_facts\.whois_checked_at/i);
+      assert.match(cachedInsert?.sql || '', /ads_fail_count\s*=\s*domain_facts\.ads_fail_count[\s\S]*ads_checked_at\s*=\s*domain_facts\.ads_checked_at[\s\S]*WHERE\s+FALSE\s+RETURNING/i);
+
+      routeSql.calls.length = 0; mockMode = 'whois-cached';
+      const rMixed = await app.inject(pinReq);
+      assert.equal(rMixed.statusCode, 200);
+      const mixedInsert = routeSql.calls.find((c) => /INSERT INTO domain_facts/i.test(c.sql));
+      assert.match(mixedInsert?.sql || '', /whois_fail_count\s*=\s*domain_facts\.whois_fail_count[\s\S]*whois_checked_at\s*=\s*domain_facts\.whois_checked_at/i);
+      assert.match(mixedInsert?.sql || '', /ads_fail_count\s*=\s*CASE[\s\S]*ads_checked_at\s*=\s*NOW\(\)/i);
     } finally {
       await app.close();
     }
 
     // Surface 7: domain-enrich-runners pre-load SELECT includes ads_fail_count & ads_retry_after
-    const runnerSql = createMockSql((q) => {
-      if (/SELECT sed\.domain/i.test(q)) return [];
-      return [];
-    });
+    const runnerSql = createMockSql(() => []);
     await runDomainAdsEnrich(runnerSql, {
-      workspaceId: 1,
-      candidateDomains: ['preload-check.com'],
-      sleepFn: null,
-      fetchAdNetworkFn: fetchAndCacheDomainAdNetwork
+      workspaceId: 1, candidateDomains: ['preload-check.com'], sleepFn: null, fetchAdNetworkFn: fetchAndCacheDomainAdNetwork
     });
     const preloadCall = runnerSql.calls.find((c) => /FROM domain_facts\s+WHERE domain = ANY/i.test(c.sql));
     assert.ok(preloadCall && /ads_fail_count,\s*ads_retry_after/i.test(preloadCall.sql));
@@ -218,28 +232,20 @@ describe('186.2 Exponential Backoff SSOT, Sacred Non-Overwrite & forceRefresh No
     const pastIso = new Date(Date.now() - 3600_000).toISOString();
     const oldCheckedIso = new Date(Date.now() - 48 * 3600_000).toISOString();
     const activeBackoffSql = createMockSql(() => [{
-      domain: 'dossier-backoff.com', lookup_status: 'failed', age_status: 'failed',
-      whois_checked_at: oldCheckedIso, whois_retry_after: future7dIso, whois_retry_in_future: true,
-      current_ad_network: 'protected', ad_network: 'protected', ads_txt_status: 'protected',
-      ads_checked_at: oldCheckedIso, ads_retry_after: future7dIso, ads_retry_in_future: true,
-      updated_at: oldCheckedIso
+      domain: 'dossier-backoff.com', lookup_status: 'failed', age_status: 'failed', whois_checked_at: oldCheckedIso,
+      whois_retry_after: future7dIso, whois_retry_in_future: true, current_ad_network: 'protected', ad_network: 'protected',
+      ads_txt_status: 'protected', ads_checked_at: oldCheckedIso, ads_retry_after: future7dIso, ads_retry_in_future: true, updated_at: oldCheckedIso
     }]);
     const fpActive = await fetchDomainRollupFastPath(activeBackoffSql, 'dossier-backoff.com');
-    assert.equal(fpActive.ageInfo.needs_enrichment, undefined, 'Active whois_retry_after must suppress needs_enrichment');
-    assert.equal(fpActive.adInfo.needs_enrichment, undefined, 'Active ads_retry_after must suppress needs_enrichment');
-    assert.deepEqual([fpActive.ageInfo.lookup_status, fpActive.ageInfo.age_status], ['failed', 'failed']);
+    assert.deepEqual([fpActive.ageInfo.needs_enrichment, fpActive.adInfo.needs_enrichment, fpActive.ageInfo.lookup_status, fpActive.ageInfo.age_status], [undefined, undefined, 'failed', 'failed']);
 
     const expiredBackoffSql = createMockSql(() => [{
-      domain: 'dossier-expired.com', lookup_status: 'failed', age_status: 'failed',
-      whois_checked_at: new Date().toISOString(), whois_retry_after: pastIso, whois_retry_in_future: false,
-      current_ad_network: 'protected', ad_network: 'protected', ads_txt_status: 'protected',
-      ads_checked_at: new Date().toISOString(), ads_retry_after: pastIso, ads_retry_in_future: false,
-      updated_at: new Date().toISOString()
+      domain: 'dossier-expired.com', lookup_status: 'failed', age_status: 'failed', whois_checked_at: new Date().toISOString(),
+      whois_retry_after: pastIso, whois_retry_in_future: false, current_ad_network: 'protected', ad_network: 'protected',
+      ads_txt_status: 'protected', ads_checked_at: new Date().toISOString(), ads_retry_after: pastIso, ads_retry_in_future: false, updated_at: new Date().toISOString()
     }]);
     const fpExpired = await fetchDomainRollupFastPath(expiredBackoffSql, 'dossier-expired.com');
-    assert.equal(fpExpired.ageInfo.needs_enrichment, true, 'Expired whois_retry_after must flip needs_enrichment=true');
-    assert.equal(fpExpired.adInfo.needs_enrichment, true, 'Expired ads_retry_after must flip needs_enrichment=true');
-
+    assert.deepEqual([fpExpired.ageInfo.needs_enrichment, fpExpired.adInfo.needs_enrichment], [true, true]);
     assert.deepEqual(isBackoffWindowActive(future7dIso, undefined, Date.now()), { active: true, expired: false, hasExplicit: true });
     assert.deepEqual(isBackoffWindowActive(pastIso, undefined, Date.now()), { active: false, expired: true, hasExplicit: true });
     assert.deepEqual(isBackoffWindowActive(null, undefined, Date.now()), { active: false, expired: false, hasExplicit: false });
@@ -422,29 +428,23 @@ describe('186.4 Stage 5 Two-Layer transportOutage Guard (ad-network-http, whois-
     assert.equal(abortedAds.zeroResponseDomains, 5);
 
     // F) WHOIS runner: >=5 zero-response + 0 shard responses -> THROWS; 5 zero-response + 1 redacted 404 -> PASSES
-    await assert.rejects(
-      () => runDomainWhoisEnrich(noopSql, {
-        candidateDomains: sixDomains, sleepFn: null,
-        fetchAgeFn: (db, dom, opts) => fetchAndCacheDomainAge(db, dom, {
-          ...opts, existingRow: null, deferPersist: true,
-          resolveDatesFn: (d) => resolveDomainRegistrationDates(d, {
-            fetchImpl: async () => { throw Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED' }); },
-            queryWhoisSocketFn: async () => null
-          })
+    await assert.rejects(() => runDomainWhoisEnrich(noopSql, {
+      candidateDomains: sixDomains, sleepFn: null,
+      fetchAgeFn: (db, dom, opts) => fetchAndCacheDomainAge(db, dom, {
+        ...opts, existingRow: null, deferPersist: true,
+        resolveDatesFn: (d) => resolveDomainRegistrationDates(d, {
+          fetchImpl: async () => { throw Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED' }); },
+          queryWhoisSocketFn: async () => null
         })
-      }),
-      /\[DomainWhois\] Stage 5 transport outage detected/i
-    );
+      })
+    }), /\[DomainWhois\] Stage 5 transport outage detected/i);
 
     const whoisPartial = await runDomainWhoisEnrich(noopSql, {
       candidateDomains: sixDomains, sleepFn: null,
       fetchAgeFn: (db, dom, opts) => fetchAndCacheDomainAge(db, dom, {
         ...opts, existingRow: null, deferPersist: true,
         resolveDatesFn: (d) => resolveDomainRegistrationDates(d, {
-          fetchImpl: async () => {
-            if (d === 'd6.com') return new Response('{}', { status: 404 });
-            throw Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED' });
-          },
+          fetchImpl: async () => (d === 'd6.com' ? new Response('{}', { status: 404 }) : Promise.reject(Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED' }))),
           queryWhoisSocketFn: async () => null
         })
       })
@@ -453,19 +453,15 @@ describe('186.4 Stage 5 Two-Layer transportOutage Guard (ad-network-http, whois-
 
     // G) WHOIS runner: softWallClockHit suppresses outage throw even if >=5 zero-response occurred before deadline
     const whoisSoftClock = await runDomainWhoisEnrich(noopSql, {
-      candidateDomains: ['w1.com', 'w2.com', 'w3.com', 'w4.com', 'w5.com', 'w6.com'],
-      batchSize: 5,
-      deadlineMs: Date.now() + 25,
+      candidateDomains: ['w1.com', 'w2.com', 'w3.com', 'w4.com', 'w5.com', 'w6.com'], batchSize: 5, deadlineMs: Date.now() + 25,
       sleepFn: async () => { await new Promise((r) => setTimeout(r, 40)); },
       fetchAgeFn: (db, dom, opts) => fetchAndCacheDomainAge(db, dom, {
         ...opts, existingRow: null, deferPersist: true,
         resolveDatesFn: (d) => resolveDomainRegistrationDates(d, {
-          fetchImpl: async () => { throw new DOMException('timeout', 'TimeoutError'); },
-          queryWhoisSocketFn: async () => null
+          fetchImpl: async () => { throw new DOMException('timeout', 'TimeoutError'); }, queryWhoisSocketFn: async () => null
         })
       })
     });
-    assert.equal(whoisSoftClock.softWallClockHit, true);
-    assert.equal(whoisSoftClock.zeroResponseDomains, 5);
+    assert.deepEqual([whoisSoftClock.softWallClockHit, whoisSoftClock.zeroResponseDomains], [true, 5]);
   });
 });

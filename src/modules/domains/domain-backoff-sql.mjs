@@ -38,8 +38,9 @@ export function buildAdsBackoffInitSql(sql, networkSql, { forceRefresh = false }
   };
 }
 
-export function buildWhoisConflictUpdateSql(sql, { forceRefresh = false } = {}) {
+export function buildWhoisConflictUpdateSql(sql, { forceRefresh = false, fromCache = false } = {}) {
   const isForced = Boolean(forceRefresh);
+  const isCached = Boolean(fromCache);
   const canOverwrite = (exclCol, tblCol) => sql`COALESCE(CASE WHEN EXCLUDED.lookup_status = 'resolved' AND NOT (EXCLUDED.lookup_source = 'crt_sh' AND domain_facts.domain_created_at IS NOT NULL AND COALESCE(domain_facts.lookup_source, '') NOT IN ('', 'crt_sh')) THEN ${exclCol} ELSE NULL END, ${tblCol})`;
   const isResolved = sql`EXCLUDED.lookup_status = 'resolved' OR domain_facts.lookup_status = 'resolved' OR domain_facts.domain_created_at IS NOT NULL OR domain_facts.age_days IS NOT NULL`;
   const nextStatus = sql`CASE WHEN ${isResolved} THEN 'resolved' ELSE EXCLUDED.lookup_status END`;
@@ -47,8 +48,13 @@ export function buildWhoisConflictUpdateSql(sql, { forceRefresh = false } = {}) 
   const nextAgeDays = canOverwrite(sql`EXCLUDED.age_days`, sql`domain_facts.age_days`);
   const nextAgeYears = canOverwrite(sql`EXCLUDED.age_years`, sql`domain_facts.age_years`);
   const nextSource = canOverwrite(sql`EXCLUDED.lookup_source`, sql`domain_facts.lookup_source`);
-  const nextFailCount = sql`CASE WHEN ${isResolved} THEN 0::smallint WHEN ${isForced} = FALSE AND EXCLUDED.lookup_status = 'failed' THEN LEAST(32767, COALESCE(domain_facts.whois_fail_count, 0)::int + 1)::smallint ELSE COALESCE(domain_facts.whois_fail_count, 0)::smallint END`;
-  const nextRetryAfter = sql`CASE WHEN ${isResolved} THEN NULL::timestamptz WHEN ${isForced} = FALSE AND EXCLUDED.lookup_status = 'failed' THEN ${buildBackoffLadderSql(sql, sql`domain_facts.whois_fail_count`)} ELSE domain_facts.whois_retry_after END`;
+  const nextFailCount = isCached
+    ? sql`domain_facts.whois_fail_count`
+    : sql`CASE WHEN ${isResolved} THEN 0::smallint WHEN ${isForced} = FALSE AND EXCLUDED.lookup_status = 'failed' THEN LEAST(32767, COALESCE(domain_facts.whois_fail_count, 0)::int + 1)::smallint ELSE COALESCE(domain_facts.whois_fail_count, 0)::smallint END`;
+  const nextRetryAfter = isCached
+    ? sql`domain_facts.whois_retry_after`
+    : sql`CASE WHEN ${isResolved} THEN NULL::timestamptz WHEN ${isForced} = FALSE AND EXCLUDED.lookup_status = 'failed' THEN ${buildBackoffLadderSql(sql, sql`domain_facts.whois_fail_count`)} ELSE domain_facts.whois_retry_after END`;
+  const nextCheckedAt = isCached ? sql`domain_facts.whois_checked_at` : sql`NOW()`;
 
   return {
     setSql: sql`
@@ -61,7 +67,7 @@ export function buildWhoisConflictUpdateSql(sql, { forceRefresh = false } = {}) 
       lookup_status = ${nextStatus},
       whois_fail_count = ${nextFailCount},
       whois_retry_after = ${nextRetryAfter},
-      whois_checked_at = NOW()`,
+      whois_checked_at = ${nextCheckedAt}`,
     whereSql: sql`${isForced} = TRUE
       OR domain_facts.whois_checked_at IS NULL
       OR domain_facts.whois_checked_at <= NOW() - INTERVAL '2 minutes'
@@ -77,15 +83,21 @@ export function buildWhoisConflictUpdateSql(sql, { forceRefresh = false } = {}) 
   };
 }
 
-export function buildAdsConflictUpdateSql(sql, { forceRefresh = false, coalesceNullNetwork = false } = {}) {
+export function buildAdsConflictUpdateSql(sql, { forceRefresh = false, coalesceNullNetwork = false, fromCache = false } = {}) {
   const isForced = Boolean(forceRefresh);
+  const isCached = Boolean(fromCache);
   const preserveExisting = sql`((EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')) OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked')))`;
   const preserveStatus = sql`((EXCLUDED.ads_txt_status IN ('failed', 'protected', 'pending') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')) OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked')))`;
   const isEffectiveResolved = sql`((EXCLUDED.ad_network IS NOT NULL AND EXCLUDED.ad_network NOT IN ('failed', 'protected', 'unchecked')) OR (domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')))`;
   const nextNetwork = coalesceNullNetwork ? sql`COALESCE(EXCLUDED.ad_network, domain_facts.ad_network)` : sql`EXCLUDED.ad_network`;
   const nextAdsStatus = coalesceNullNetwork ? sql`COALESCE(EXCLUDED.ads_txt_status, domain_facts.ads_txt_status)` : sql`EXCLUDED.ads_txt_status`;
-  const nextFailCount = sql`CASE WHEN ${isEffectiveResolved} THEN 0::smallint WHEN ${isForced} = FALSE AND EXCLUDED.ad_network IN ('failed', 'protected') THEN LEAST(32767, COALESCE(domain_facts.ads_fail_count, 0)::int + 1)::smallint ELSE COALESCE(domain_facts.ads_fail_count, 0)::smallint END`;
-  const nextRetryAfter = sql`CASE WHEN ${isEffectiveResolved} THEN NULL::timestamptz WHEN ${isForced} = FALSE AND EXCLUDED.ad_network IN ('failed', 'protected') THEN ${buildBackoffLadderSql(sql, sql`domain_facts.ads_fail_count`)} ELSE domain_facts.ads_retry_after END`;
+  const nextFailCount = isCached
+    ? sql`domain_facts.ads_fail_count`
+    : sql`CASE WHEN ${isEffectiveResolved} THEN 0::smallint WHEN ${isForced} = FALSE AND EXCLUDED.ad_network IN ('failed', 'protected') THEN LEAST(32767, COALESCE(domain_facts.ads_fail_count, 0)::int + 1)::smallint ELSE COALESCE(domain_facts.ads_fail_count, 0)::smallint END`;
+  const nextRetryAfter = isCached
+    ? sql`domain_facts.ads_retry_after`
+    : sql`CASE WHEN ${isEffectiveResolved} THEN NULL::timestamptz WHEN ${isForced} = FALSE AND EXCLUDED.ad_network IN ('failed', 'protected') THEN ${buildBackoffLadderSql(sql, sql`domain_facts.ads_fail_count`)} ELSE domain_facts.ads_retry_after END`;
+  const nextCheckedAt = isCached ? sql`domain_facts.ads_checked_at` : sql`NOW()`;
 
   return {
     setSql: sql`
@@ -99,7 +111,7 @@ export function buildAdsConflictUpdateSql(sql, { forceRefresh = false, coalesceN
       raw_header_snippet = CASE WHEN ${preserveExisting} THEN domain_facts.raw_header_snippet ELSE COALESCE(EXCLUDED.raw_header_snippet, domain_facts.raw_header_snippet) END,
       ads_fail_count = ${nextFailCount},
       ads_retry_after = ${nextRetryAfter},
-      ads_checked_at = NOW()`,
+      ads_checked_at = ${nextCheckedAt}`,
     whereSql: sql`${isForced} = TRUE
       OR domain_facts.ads_checked_at IS NULL
       OR domain_facts.ads_checked_at <= NOW() - INTERVAL '2 minutes'
