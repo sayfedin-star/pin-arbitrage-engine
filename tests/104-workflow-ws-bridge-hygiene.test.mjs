@@ -29,7 +29,7 @@ import {
   runNotifyFanoutForTest
 } from '../.github/actions/notify-fanout/main.mjs';
 
-const EXPECTED_24_DB_JOBS = Object.freeze([
+const EXPECTED_26_DB_JOBS = Object.freeze([
   'crawler-pipeline.yml:consolidate',
   'crawler-pipeline.yml:crawl-fleet',
   'crawler-pipeline.yml:dispatch',
@@ -46,6 +46,8 @@ const EXPECTED_24_DB_JOBS = Object.freeze([
   'newborn-hunter.yml:dispatch',
   'newborn-hunter.yml:hunter-fleet',
   'overnight-orchestrator.yml:maintenance-retention',
+  'overnight-orchestrator.yml:overnight-digest',
+  'overnight-orchestrator.yml:preflight-guard',
   'related-pins-crawler.yml:check-seeds',
   'related-pins-crawler.yml:consolidate',
   'related-pins-crawler.yml:crawl-seeds',
@@ -186,7 +188,7 @@ function makeBaseWorkflows() {
       makeGoodBridgeStep(),
       '      - run: \'{scopes: ["newborn", "pulse", "folders", "domains", "creators", "keywords", "search", "pins"]}\''
     ].join('\n') + '\n',
-    'overnight-orchestrator.yml': `on:\n  schedule:\n    - cron: '17 1 * * *'\nconcurrency:\n  group: overnight-turbo-train\n  cancel-in-progress: false\njobs:\n  daily-pulse:\n    uses: ./.github/workflows/keyword-intelligence-velocity.yml\n    with:\n      trigger_source: 'overnight'\n  maintenance-retention:\n    if: always() && !cancelled()\n    timeout-minutes: 20\n    env:\n      PG_POOL_MAX: '4'\n    steps:\n${makeGoodBridgeStep()}\n      - run: node scripts/maintenance-retention.mjs\n`,
+    'overnight-orchestrator.yml': `on:\n  schedule:\n    - cron: '17 3 * * *'\nconcurrency:\n  group: overnight-turbo-train\n  cancel-in-progress: false\njobs:\n  daily-pulse:\n    uses: ./.github/workflows/keyword-intelligence-velocity.yml\n    with:\n      trigger_source: 'overnight'\n  maintenance-retention:\n    if: always() && !cancelled()\n    timeout-minutes: 20\n    env:\n      PG_POOL_MAX: '4'\n    steps:\n${makeGoodBridgeStep()}\n      - run: node scripts/maintenance-retention.mjs\n`,
     'related-pins-crawler.yml': [
       'on:',
       '  workflow_dispatch:',
@@ -223,13 +225,13 @@ function makeBaseWorkflows() {
   };
 }
 
-describe('104. Node 24 setup-db-bridge Action, 24-Job Workflow Hygiene & Subprocess E2E', () => {
-  it('1. verifies live repository Node 24 action, all 24 DB-connected jobs & bare-Node import closure (0 capsule AST imports)', () => {
+describe('104. Node 24 setup-db-bridge Action, 26-Job Workflow Hygiene & Subprocess E2E', () => {
+  it('1. verifies live repository Node 24 action, all 26 DB-connected jobs & bare-Node import closure (0 capsule AST imports)', () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
     assert.deepEqual([live.ok, live.workflowCount, live.errors.length], [true, 9, 0]);
-    assert.equal(live.dbJobCount, 24, 'All 24 DB-connected jobs across the fleet + overnight orchestrator must be audited');
-    assert.equal(live.setupActionCount, 24, 'All 24 DB-connected jobs must invoke ./.github/actions/setup-db-bridge');
-    assert.deepEqual([...live.dbJobs].sort(), [...EXPECTED_24_DB_JOBS]);
+    assert.equal(live.dbJobCount, 26, 'All 26 DB-connected jobs across the fleet + overnight orchestrator must be audited');
+    assert.equal(live.setupActionCount, 26, 'All 26 DB-connected jobs must invoke ./.github/actions/setup-db-bridge');
+    assert.deepEqual([...live.dbJobs].sort(), [...EXPECTED_26_DB_JOBS]);
     assert.equal(live.dbJobs.includes('creator-profile-metrics.yml:notify-cache'), false);
 
     // Bare-Node closure lock for .github/actions/{setup-db-bridge,notify-fanout}/*.mjs (0 third-party deps, 0 scripts/instabox/ imports)

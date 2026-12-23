@@ -10,7 +10,7 @@
  *   3. Zero duplicate in-worker safe-GET retries on transient cold-boot 502 / 530 responses:
  *      immediately triggers idempotent InstaBox wake and returns HTTP 503 (`Retry-After: 3`) JSON.
  *   4. Fail-closed HTTP 401 JSON rejection without valid credentials (0 origin fetches, 0 wakes).
- *   5. Exact 5-module `workers/wake-shield/src/` topology & strict `< 400` LOC / 0-CRLF / acyclic DAG lock.
+ *   5. Exact 6-module `workers/wake-shield/src/` topology & strict `< 400` LOC / 0-CRLF / acyclic DAG lock.
  */
 
 import { describe, it } from 'node:test';
@@ -418,7 +418,7 @@ describe('103. Wake-Shield Edge Worker — Long-Lived WebSocket Upgrade Hardenin
     assert.equal(outboundCalls, 0, 'Unauthenticated WS upgrade must never contact origin or InstaBox wake API');
   });
 
-  it('5. preserves exact 5-module workers/wake-shield/src topology, < 400 LOC lock, 0 CRLF/BOM, and acyclic DAG', () => {
+  it('5. preserves exact 6-module workers/wake-shield/src topology, < 400 LOC lock, 0 CRLF/BOM, and acyclic DAG', () => {
     const hygiene = inspectRepositoryFileHygiene(process.cwd());
     const workerModules = Object.keys(hygiene.firstPartyLineCounts)
       .filter((rel) => rel.startsWith('workers/wake-shield/src/'))
@@ -429,6 +429,7 @@ describe('103. Wake-Shield Edge Worker — Long-Lived WebSocket Upgrade Hardenin
       'workers/wake-shield/src/index.mjs',
       'workers/wake-shield/src/origin-proxy.mjs',
       'workers/wake-shield/src/rate-limiter.mjs',
+      'workers/wake-shield/src/scheduled-cron.mjs',
       'workers/wake-shield/src/templates.mjs'
     ]);
 

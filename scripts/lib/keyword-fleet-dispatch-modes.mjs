@@ -170,11 +170,8 @@ export async function dispatchSinglePinPartitionMode(sql, ctx) {
   const existingKwPins = sw.velocityAllowed
     ? await fetchKeywordExistingPinCount(sql, { keywordId: kwRow.id, workspaceId: ctx.workspaceId })
     : 0;
-  const laneBudget = resolveFleetLaneBudget({
-    workflow: 'daily_pulse',
-    keywordCount: 1,
-    env: ctx.env
-  });
+  const rawLaneBudget = resolveFleetLaneBudget({ workflow: 'daily_pulse', keywordCount: 1, env: ctx.env });
+  const laneBudget = ctx.applyOvernightBudgetCap ? await ctx.applyOvernightBudgetCap(rawLaneBudget) : rawLaneBudget;
   const numWorkers = resolveDynamicFleetWorkerCount({
     itemCount: 1,
     effectivePinWorkload: existingKwPins + (singleSerpEnabled ? singleKeywordTargetPins * 2 : 0),

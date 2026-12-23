@@ -15,6 +15,7 @@ import { flushWorkspaceFanoutCachesSync } from '../workspaces/workspace-invalida
 import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from './fanout-due-probes.mjs';
 import { handoffChainedNewbornRunIfWaiting } from './chained-newborn-handoff.mjs';
 import { readPersistedFanoutCoalesceMs, writePersistedFanoutCoalesceMs } from './fanout-coalesce-store.mjs';
+import { evaluateOvernightCollision } from '../overnight/overnight-collision-guard.mjs';
 
 export const POST_CRAWL_FANOUT_PATH = '/api/cache/post-crawl-fanout';
 const FANOUT_COALESCE_WINDOW_MS = 120_000;
@@ -302,9 +303,17 @@ export async function executePostCrawlFanout({
     ...(cleanBatchId ? { intake_batch_id: cleanBatchId } : {}),
     ...(extra || {})
   });
+  const checkOvernightDefer = async (workflowFile, targetWid, resArgs) => {
+    if (!hasSql) return null;
+    const d = await evaluateOvernightCollision(sql, { workflowFile, workspaceId: targetWid, isFanout: true, nowMs: typeof nowFn === 'function' ? nowFn() : Date.now() });
+    if (d.action !== 'defer') return null;
+    return buildResult({ ...resArgs, skipped: 'overnight_active', dispatched: {}, extra: { deferred_overnight_active: true, code: d.code, active_stage: d.active_stage, active_workflow: d.active_workflow, retry_after_seconds: d.retry_after_seconds, message: d.message } });
+  };
 
   if (cleanSource.toLowerCase() === 'taxonomy_auto_resume') {
     const epochs = flushAffectedCachesSync({ workspaceId: explicitWid, folderId: fid, keywordId: kid, scopes: normScopes || ['taxonomy'] });
+    const deferred = await checkOvernightDefer('taxonomy-harvester.yml', explicitWid ?? 'all', { wid: explicitWid, wids: explicitWid !== null ? [explicitWid] : [], epochs });
+    if (deferred) return deferred;
     const taxInputs = parseTaxonomyAutoResumeInputs({ explicitWid, fid, kid, event });
     const taxOutcome = await runTaxonomyAutoResume({
       sql, env, taxInputs, nowFn, coalesceWindowMs: effCoalesce, dispatchWorkflowFn
@@ -340,8 +349,9 @@ export async function executePostCrawlFanout({
   if (wids.length === 1) {
     const wid = wids[0];
     const epochs = flushAffectedCachesSync({ workspaceId: wid, folderId: fid, keywordId: kid, scopes: normScopes });
+    let handoff = null;
     if (hasSql && cleanBatchId) {
-      const handoff = await handoffChainedNewbornRunIfWaiting({
+      handoff = await handoffChainedNewbornRunIfWaiting({
         sql, env, workspaceId: wid, intakeBatchId: cleanBatchId, dispatchWorkflowFn
       });
       if (handoff.deferred) {
@@ -355,20 +365,24 @@ export async function executePostCrawlFanout({
           }
         });
       }
-      const dispatched = await runProngs(wid);
-      return buildResult({
-        wid, wids: [wid], epochs, dispatched,
-        extra: handoff.matched ? { deferred_for_chained_newborn: false, chained_newborn_handoff: handoff.runs } : null
-      });
     }
+    const deferred = await checkOvernightDefer(null, wid, { wid, wids: [wid], epochs });
+    if (deferred) return deferred;
     const dispatched = hasSql ? await runProngs(wid) : {};
-    return buildResult({ wid, wids: [wid], epochs, dispatched });
+    return buildResult({
+      wid, wids: [wid], epochs, dispatched,
+      extra: handoff?.matched ? { deferred_for_chained_newborn: false, chained_newborn_handoff: handoff.runs } : null
+    });
   }
 
   const epochsByWorkspace = {};
-  const dispatchedByWorkspace = {};
   for (const wid of wids) {
     epochsByWorkspace[wid] = flushAffectedCachesSync({ workspaceId: wid, folderId: fid, keywordId: kid, scopes: normScopes });
+  }
+  const deferred = await checkOvernightDefer(null, 'all', { wids, epochs: epochsByWorkspace });
+  if (deferred) return deferred;
+  const dispatchedByWorkspace = {};
+  for (const wid of wids) {
     if (hasSql) dispatchedByWorkspace[wid] = await runProngs(wid);
   }
   return buildResult({ wids, epochs: epochsByWorkspace, dispatched: dispatchedByWorkspace });

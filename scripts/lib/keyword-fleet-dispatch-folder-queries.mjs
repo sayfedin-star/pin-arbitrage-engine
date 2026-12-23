@@ -355,7 +355,8 @@ export async function dispatchFolderPinPartitionMode(sql, ctx) {
     ? folderKeywords.reduce((sum, k) => sum + clampSerpTopN(ctx.explicitEnvSerpPins ?? k.effective_serp_top_n ?? k.target_pin_count, folderFallbackTopN) * 2, 0)
     : 0;
   const folderItemCount = Math.max(folderKeywords.length, folderVelocityKeywords.length, expansionTargetRows.length);
-  const laneBudget = resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: ctx.env?.TRIGGER_SOURCE || '', keywordCount: folderItemCount, env: ctx.env });
+  const rawLaneBudget = resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: ctx.env?.TRIGGER_SOURCE || '', keywordCount: folderItemCount, env: ctx.env });
+  const laneBudget = ctx.applyOvernightBudgetCap ? await ctx.applyOvernightBudgetCap(rawLaneBudget) : rawLaneBudget;
   const phase1aItems = Math.max(folderKeywords.length, expansionTargetRows.length);
   const rawPhase1aWorkers = phase1aItems > 0
     ? Math.min(phase1aItems, resolveDynamicFleetWorkerCount({ itemCount: phase1aItems, effectivePinWorkload: serpPinBudget + expansionTargetRows.length * 10, maxWorkers: laneBudget.maxShards, env: ctx.env }))

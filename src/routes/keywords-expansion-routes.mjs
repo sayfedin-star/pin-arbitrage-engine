@@ -24,6 +24,7 @@ import { parsePaginationParams, primStr, rejectForbiddenClientCookie, resolveEff
 import { handleRouteContractError } from './route-contract.mjs';
 import { verifyKeywordWorkflowDispatchOwnership } from './keywords-dispatch-helpers.mjs';
 import { acquireFleetDispatchCooldown, parseStrictClampedMaxSerpPins, parseStrictClampedMaxCatalogInspect } from './fleet-dispatch-cooldown.mjs';
+import { applyOvernightCollisionGuard } from '../modules/overnight/overnight-collision-guard.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import { SEARCH_AUTOCOMPLETE_200_SCHEMA } from './schemas/keywords-taxonomy-schemas.mjs';
 
@@ -383,6 +384,12 @@ export async function keywordsExpansionRoutesPlugin(app) {
         }
       }
 
+      const overnightGuard = await applyOvernightCollisionGuard(sql, {
+        workflowFile: 'keyword-intelligence-velocity.yml', workspaceId: isMachineAllScope ? 'all' : numericWid,
+        isScoped: Boolean((targetKw.trim() && !/^(?:all|cron|\*)$/i.test(targetKw.trim())) || folderIdInput || batchCheck.batchId), force: body.force === true || body.force === 'true'
+      }, reply);
+      if (overnightGuard.blocked) return overnightGuard.response;
+
       const cooldown = acquireFleetDispatchCooldown(app, {
         env, workspaceId: isMachineAllScope ? 'all' : numericWid, workflow: 'keyword-intelligence-velocity.yml',
         route: 'keywords_dispatch_workflow', scopeKey: `f:${folderIdInput || '-'}|b:${batchCheck.batchId || '-'}|k:${targetKw.trim().toLowerCase() || 'all'}`
@@ -400,7 +407,8 @@ export async function keywordsExpansionRoutesPlugin(app) {
         return jsonResponse({ success: false, error: dRes.missingToken ? 'GITHUB_TOKEN_MISSING' : dRes.error, message: dRes.error }, dRes.missingToken ? 503 : (dRes.status || 502));
       }
       cooldown.commit();
-      return jsonResponse({ success: true, message: 'Workflow dispatched successfully' });
+      const og = overnightGuard.decision;
+      return jsonResponse({ success: true, message: 'Workflow dispatched successfully', ...(og?.overnight_active ? { overnight_active: true, shard_cap: og.shard_cap, ...(og.overnight_override ? { overnight_override: true } : {}) } : {}) });
     } catch (err) {
       return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 429, 502, 503] });
     }

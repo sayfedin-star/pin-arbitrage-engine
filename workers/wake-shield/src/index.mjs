@@ -48,13 +48,13 @@ import {
   renderOriginTimeoutHtml
 } from './templates.mjs';
 import {
-  MACHINE_ID,
   resetWakeOrchestratorState,
   triggerInstaBoxWake,
   handleWakeStatusRequest,
   isWebSocketUpgradeRequest,
   forwardAuthorizedOriginRequest
 } from './origin-proxy.mjs';
+import { handleScheduledOvernightTrigger } from './scheduled-cron.mjs';
 
 export {
   ShieldRateLimiter,
@@ -156,7 +156,7 @@ async function handlePinAuthRequest({ request, env, ctx, validPins, machineId, a
     if (pinAttempt && (await timingSafeIncludes(pinAttempt, validPins))) {
       await clearPinFailures(ipKey, env);
       const token = await issueShieldCookieToken(validPins[0], nowMs, COOKIE_MAX_AGE);
-      if (apiKey) {
+      if (apiKey && machineId) {
         const wakePromise = triggerInstaBoxWake(machineId, apiKey);
         if (ctx && typeof ctx.waitUntil === 'function') {
           ctx.waitUntil(wakePromise);
@@ -185,8 +185,9 @@ async function handlePinAuthRequest({ request, env, ctx, validPins, machineId, a
 
 export default {
   async fetch(request, env, ctx) {
-    const machineId = env.INSTABOX_MACHINE_ID || MACHINE_ID;
-    const apiKey = env.INSTABOX_API_KEY;
+    const rawMachineId = env?.INSTABOX_MACHINE_ID ? String(env.INSTABOX_MACHINE_ID) : '';
+    const machineId = /[\r\n\0]/.test(rawMachineId) ? '' : rawMachineId.trim();
+    const apiKey = env?.INSTABOX_API_KEY;
     const nowMs = Date.now();
 
     // Fail-closed: require explicit SHIELD_PIN or API_SECRET_KEY in Worker environment,
@@ -306,5 +307,9 @@ export default {
       secretKeyToInject,
       ctx
     }));
+  },
+
+  async scheduled(controller, env, ctx) {
+    return await handleScheduledOvernightTrigger(controller, env, ctx);
   }
 };

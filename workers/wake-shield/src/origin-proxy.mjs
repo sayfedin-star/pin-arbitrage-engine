@@ -12,8 +12,6 @@ import {
 } from './crypto-auth.mjs';
 import { renderWakingHtml, renderOriginTimeoutHtml } from './templates.mjs';
 
-export const MACHINE_ID = 'm_agq2t32m5xv5joj67rqoze5h4u';
-
 const TUNNEL_DOWN_STATUSES = new Set([502, 503, 504, 520, 521, 522, 523, 524, 530]);
 const TRANSITIONAL_STATES = new Set(['pausing', 'suspending', 'stopping', 'resuming', 'starting']);
 const RESUME_STATES = new Set(['paused', 'suspended']);
@@ -56,10 +54,18 @@ function recordWakeResult(now, fields, backoffMs = WAKE_THROTTLE_MS) {
   return result;
 }
 
+function normalizeMachineId(machineId) {
+  if (typeof machineId !== 'string' || /[\r\n\0]/.test(machineId)) return '';
+  const trimmed = machineId.trim();
+  return (!trimmed || trimmed === '.' || trimmed === '..' || /[/\\?#\s]/.test(trimmed)) ? '' : trimmed;
+}
+
 async function fetchMachineMeta(machineId, apiKey, now) {
+  const cleanId = normalizeMachineId(machineId);
+  if (!cleanId || !apiKey) return { ok: false, status: 0 };
   let res;
   try {
-    res = await fetch(`https://api.instabox.sh/v1/machines/${machineId}`, {
+    res = await fetch(`https://api.instabox.sh/v1/machines/${encodeURIComponent(cleanId)}`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
       signal: AbortSignal.timeout(3500)
@@ -92,7 +98,7 @@ async function fetchMachineMeta(machineId, apiKey, now) {
 }
 
 async function postWakeAction(machineId, apiKey, action, idempotencyKey) {
-  const res = await fetch(`https://api.instabox.sh/v1/machines/${machineId}/${action}`, {
+  const res = await fetch(`https://api.instabox.sh/v1/machines/${encodeURIComponent(machineId)}/${action}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey, Authorization: `Bearer ${apiKey}` },
     body: JSON.stringify({}),
@@ -121,6 +127,10 @@ async function pollConflictOperation(opId, apiKey) {
 }
 
 export async function triggerInstaBoxWake(machineId, apiKey, { force = false, machineState = null } = {}) {
+  const cleanMachineId = normalizeMachineId(machineId);
+  if (!cleanMachineId) {
+    return { triggered: false, state: 'resuming', phase: 'no_machine_id', errorCode: 'missing_machine_id' };
+  }
   if (!apiKey) return { triggered: false, state: 'resuming', phase: 'no_api_key' };
 
   const now = Date.now();
@@ -128,7 +138,7 @@ export async function triggerInstaBoxWake(machineId, apiKey, { force = false, ma
 
   let resolvedState = machineState ? String(machineState).trim().toLowerCase() : '';
   if (!resolvedState) {
-    const meta = await fetchMachineMeta(machineId, apiKey, now);
+    const meta = await fetchMachineMeta(cleanMachineId, apiKey, now);
     if (meta.status === 429) {
       return recordWakeResult(now, {
         httpStatus: 429, phase: 'rate_limited', errorCode: meta.errorCode,
@@ -161,12 +171,12 @@ export async function triggerInstaBoxWake(machineId, apiKey, { force = false, ma
     return recordWakeResult(now, { state: resolvedState, phase: resolvedState, retryAfterSeconds: 3 }, 5000);
   }
 
-  const idempotencyKey = buildEdgeWakeIdempotencyKey(machineId, now);
+  const idempotencyKey = buildEdgeWakeIdempotencyKey(cleanMachineId, now);
   const preferResume = resolvedState !== 'stopped';
   try {
-    let { res, data } = await postWakeAction(machineId, apiKey, preferResume ? 'resume' : 'start', idempotencyKey);
+    let { res, data } = await postWakeAction(cleanMachineId, apiKey, preferResume ? 'resume' : 'start', idempotencyKey);
     if (preferResume && !res.ok && RESUME_FALLBACK_STATUSES.has(res.status)) {
-      ({ res, data } = await postWakeAction(machineId, apiKey, 'start', idempotencyKey));
+      ({ res, data } = await postWakeAction(cleanMachineId, apiKey, 'start', idempotencyKey));
     }
 
     if (res.ok) {
@@ -217,10 +227,14 @@ export async function triggerInstaBoxWake(machineId, apiKey, { force = false, ma
 
 async function getThrottledInstaBoxMeta(machineId, apiKey, ctx) {
   if (!apiKey) return lastWakeResult || null;
+  const cleanMachineId = normalizeMachineId(machineId);
+  if (!cleanMachineId) {
+    return lastWakeResult || { state: 'resuming', phase: 'no_machine_id', errorCode: 'missing_machine_id' };
+  }
   const now = Date.now();
   if (lastMetaState && (now - lastMetaCheckAt < 5500)) return lastMetaState;
 
-  const meta = await fetchMachineMeta(machineId, apiKey, now);
+  const meta = await fetchMachineMeta(cleanMachineId, apiKey, now);
   if (meta.status === 429) {
     lastMetaState = {
       state: 'resuming', phase: 'rate_limited', runtimeReady: false, cooldownUntil: null,
@@ -232,7 +246,7 @@ async function getThrottledInstaBoxMeta(machineId, apiKey, ctx) {
   if (meta.ok) {
     const rawState = meta.rawState || 'resuming';
     if ((RESUME_STATES.has(rawState) || rawState === 'stopped') && !meta.isInActiveCooldown) {
-      const wakePromise = triggerInstaBoxWake(machineId, apiKey, { machineState: rawState });
+      const wakePromise = triggerInstaBoxWake(cleanMachineId, apiKey, { machineState: rawState });
       if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(wakePromise);
     }
     lastMetaState = {
@@ -352,7 +366,7 @@ export async function forwardAuthorizedOriginRequest({
   let wakeInfo = lastWakeResult;
   if (apiKey) {
     const isHtmlVisit = !isApi && !isWebSocketUpgrade && !acceptHeader.includes('application/json');
-    if (isHtmlVisit) {
+    if (isHtmlVisit || !normalizeMachineId(machineId)) {
       wakeInfo = await triggerInstaBoxWake(machineId, apiKey);
     } else {
       const wakePromise = triggerInstaBoxWake(machineId, apiKey);

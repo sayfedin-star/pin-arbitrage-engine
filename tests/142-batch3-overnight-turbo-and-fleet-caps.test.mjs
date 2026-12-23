@@ -216,10 +216,10 @@ describe('142.2 [Lock #5A] overnight-orchestrator.yml Static Hygiene Locks & 2-R
   it('passes real repo 9-workflow hygiene, rejects overnight anti-patterns synthetically, and locks 2-regime lane budget', async () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
     assert.equal(live.ok, true, `Live workflow hygiene failed: ${live.errors.join(' | ')}`);
-    assert.deepEqual([live.workflowCount, live.dbJobCount, live.setupActionCount], [9, 24, 24]);
+    assert.deepEqual([live.workflowCount, live.dbJobCount, live.setupActionCount], [9, 26, 26]);
 
     const realOv = await loadWorkflowText('overnight-orchestrator.yml');
-    assert.match(realOv, /cron:\s*['"]17 1 \* \* \*['"]/);
+    assert.match(realOv, /cron:\s*['"]17 3 \* \* \*['"]/);
     assert.match(realOv, /group:\s*['"]?overnight-turbo-train['"]?/);
     assert.equal(/secrets:\s*inherit/i.test(realOv), false);
     assert.match(await loadWorkflowText('related-pins-crawler.yml'), /source=overnight_tail&trigger_source=overnight_tail/);

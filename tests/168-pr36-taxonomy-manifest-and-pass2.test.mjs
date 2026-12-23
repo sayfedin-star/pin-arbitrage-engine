@@ -333,7 +333,7 @@ describe('168.3 Stage 3 Pass 2 evaluateTaxonomyAutoResume & Overnight Quota Pres
 describe('168.4 Live & Synthetic Workflow Hygiene Locks (Zero MANIFEST_GZ_B64 & Stage 3 Pass 2 DAG)', () => {
   it('verifies live workflows and rejects every MANIFEST_GZ_B64 or taxonomy-harvester-pass2 regression', async () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 24, 24, 0]);
+    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 26, 26, 0]);
 
     const taxYml = await loadWorkflowText('taxonomy-harvester.yml');
     const ovYml = await loadWorkflowText('overnight-orchestrator.yml');
@@ -346,7 +346,7 @@ describe('168.4 Live & Synthetic Workflow Hygiene Locks (Zero MANIFEST_GZ_B64 & 
 
     assert.match(ovYml, /^\s{2}taxonomy-harvester-pass2:\s*$/m);
     assert.match(ovYml, /if:\s*always\(\) && !cancelled\(\) && needs\.taxonomy-harvester\.outputs\.needs_resume == 'true'/);
-    assert.match(ovYml, /creator-profile-metrics:[\s\S]*?needs:\s*\[creator-sync,\s*taxonomy-harvester,\s*taxonomy-harvester-pass2\]/);
+    assert.match(ovYml, /creator-profile-metrics:[\s\S]*?needs:\s*\[preflight-guard,\s*creator-sync,\s*taxonomy-harvester,\s*taxonomy-harvester-pass2\]/);
 
     const base = await buildLiveBaselineRepoMap();
     const regressions = [
@@ -372,7 +372,7 @@ describe('168.4 Live & Synthetic Workflow Hygiene Locks (Zero MANIFEST_GZ_B64 & 
       ],
       [
         'dropping taxonomy-harvester-pass2 from creator-profile-metrics.needs',
-        { '.github/workflows/overnight-orchestrator.yml': ovYml.replace('[creator-sync, taxonomy-harvester, taxonomy-harvester-pass2]', '[taxonomy-harvester]') },
+        { '.github/workflows/overnight-orchestrator.yml': ovYml.replace('[preflight-guard, creator-sync, taxonomy-harvester, taxonomy-harvester-pass2]', '[preflight-guard, taxonomy-harvester]') },
         /creator-profile-metrics.*taxonomy-harvester-pass2/i
       ],
       [

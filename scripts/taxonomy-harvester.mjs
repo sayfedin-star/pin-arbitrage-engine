@@ -47,6 +47,7 @@ import {
 import { probePgWireHandshake } from './lib/db-ws-tunnel-client.mjs';
 import { resolveTunnelTransportTier, runTunnelCliLauncher } from './lib/db-ws-tunnel-launcher.mjs';
 import { ensureCloudflaredBinary } from './lib/db-cloudflared-binary.mjs';
+import { syncStage0OvernightHeartbeatOrCap } from '../src/modules/overnight/overnight-collision-guard.mjs';
 
 const VALID_MODES = new Set(['scheduled_due', 'campaign_sync', 'keyword_sync', 'workspace_sync', 'cluster_sync']);
 const TUNNEL_LAUNCHER_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'lib/db-ws-tunnel-launcher.mjs');
@@ -148,7 +149,19 @@ async function runStage0({ mode, workspaceId, folderId, keywordId, clusterId, co
         }
         persistedCount = Number(saved.count);
       }
-      return { ...plan, effCountry, manifestKey, persistedCount };
+      const effectiveDue = Number(persistedCount || plan.globalDueCount || 0);
+      const baseShardPlan = computeDynamicShardPlan(Math.max(1, effectiveDue), {
+        triggerSource, keywordCount: Math.max(1, effectiveDue),
+        isMegaCluster: mode === 'cluster_sync' || Boolean(clusterId), env: process.env
+      });
+      const overnightSync = (triggerSource === 'overnight' || effectiveDue > 0)
+        ? await syncStage0OvernightHeartbeatOrCap(sql, {
+            stage: 'taxonomy_harvester', workflowFile: 'taxonomy-harvester.yml', triggerSource,
+            workspaceScope: workspaceId ?? 'all', githubRunId: process.env.GITHUB_RUN_ID || null,
+            baseMaxShards: baseShardPlan.maxShards || MAX_TAXONOMY_SHARDS
+          })
+        : { maxShards: baseShardPlan.maxShards || MAX_TAXONOMY_SHARDS, capped: false };
+      return { ...plan, effCountry, manifestKey, persistedCount, overnightSync };
     });
 
     const dueCount = Number(collected.persistedCount || collected.globalDueCount || 0);
@@ -156,6 +169,7 @@ async function runStage0({ mode, workspaceId, folderId, keywordId, clusterId, co
       triggerSource,
       keywordCount: dueCount,
       isMegaCluster: mode === 'cluster_sync' || Boolean(clusterId),
+      maxShards: collected.overnightSync?.capped ? collected.overnightSync.maxShards : null,
       env: process.env
     });
 

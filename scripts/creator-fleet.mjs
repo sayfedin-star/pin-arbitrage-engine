@@ -22,6 +22,7 @@ import {
 } from '../src/lib/ci-redaction.mjs';
 import { isWildcardTarget, shouldUseCompactMatrix } from './lib/fleet-matrix.mjs';
 import { resolveFleetLaneBudget } from './lib/fleet-lane-budget.mjs';
+import { syncStage0OvernightHeartbeatOrCap } from '../src/modules/overnight/overnight-collision-guard.mjs';
 import {
   appendStepSummary, resolveDynamicFleetWorkerCount, parseOptionalWorkspaceId,
   formatFleetStatusBadge, enforceBoundedFleetMatrix, emitFleetDispatchOutputs,
@@ -100,7 +101,12 @@ export async function runCreatorFleetDispatch({
   const targetBoards = String(env.TARGET_BOARDS || '').trim();
   const stepSummaryPath = env.GITHUB_STEP_SUMMARY || null;
   const githubOutputPath = env.GITHUB_OUTPUT || null;
-  const laneBudget = resolveFleetLaneBudget({ workflow: 'creator_sync', env });
+  const baseLaneBudget = resolveFleetLaneBudget({ workflow: 'creator_sync', env });
+  const overnightSync = await syncStage0OvernightHeartbeatOrCap(sql, {
+    stage: 'creator_sync', workflowFile: 'crawler-pipeline.yml', triggerSource: env.TRIGGER_SOURCE || '',
+    workspaceScope: workspaceId ?? 'all', githubRunId: env.GITHUB_RUN_ID || null, baseMaxShards: baseLaneBudget.maxShards
+  });
+  const laneBudget = { ...baseLaneBudget, maxShards: overnightSync.maxShards };
 
   let validatedMaxPages = null;
   if (rawMaxPages) {

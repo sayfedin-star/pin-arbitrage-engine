@@ -47,6 +47,7 @@ import {
 } from './keywords-sync-helpers.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
 import { acquireFleetDispatchCooldown } from './fleet-dispatch-cooldown.mjs';
+import { applyOvernightCollisionGuard } from '../modules/overnight/overnight-collision-guard.mjs';
 
 export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches }) {
   app.post('/api/keywords/sync', async (request, reply) => {
@@ -84,6 +85,11 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
       if (execMode !== 'direct' && Array.isArray(body.keyword_ids) && body.keyword_ids.length > 0 && body.keyword_ids.length <= 500) {
         const parsedBatchIds = body.keyword_ids.map((id) => parseStrictPositiveInt(id));
         if (parsedBatchIds.every((pid) => pid !== null)) {
+          const overnightGuard = await applyOvernightCollisionGuard(sql, {
+            workflowFile: 'keyword-intelligence-velocity.yml', workspaceId: numericWid,
+            isScoped: true, force: body.force === true || body.force === 'true'
+          }, reply);
+          if (overnightGuard.blocked) return overnightGuard.response;
           const batchScope = `batch:${folderRow ? folderRow.id : 'none'}:${[...new Set(parsedBatchIds)].sort((a, b) => a - b).join(',')}`;
           batchCooldown = acquireFleetDispatchCooldown(app, {
             env, workspaceId: numericWid, workflow: 'keyword-intelligence-velocity.yml', route: 'keywords_sync_batch', scopeKey: batchScope
@@ -187,6 +193,11 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
       if (!targetKw) {
         return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Keyword not found in workspace.' }, 404);
       }
+      const overnightGuard = await applyOvernightCollisionGuard(sql, {
+        workflowFile: 'keyword-intelligence-velocity.yml', workspaceId: numericWid,
+        isScoped: true, force: body.force === true || body.force === 'true'
+      }, reply);
+      if (overnightGuard.blocked) return overnightGuard.response;
       const cooldown = acquireFleetDispatchCooldown(app, {
         env, workspaceId: numericWid, workflow: 'keyword-intelligence-velocity.yml',
         route: 'keywords_sync_single', scopeKey: `kw:${keywordId}|f:${folderRow ? folderRow.id : 'none'}`

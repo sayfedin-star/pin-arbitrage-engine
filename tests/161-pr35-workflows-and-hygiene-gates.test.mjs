@@ -61,23 +61,23 @@ async function buildBaselineRepoMap() {
 }
 
 describe('161.1 PR #35 Live Workflow Supply-Chain, Deploy Lock & Concurrency Audit', () => {
-  it('passes strict live hygiene across all 9 workflows, 29 pinned checkouts, and all PR #35 contracts', async () => {
+  it('passes strict live hygiene across all 9 workflows, 31 pinned checkouts, and all PR #35 contracts', async () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 24, 24, 0]);
+    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 26, 26, 0]);
 
     const wfTexts = Object.fromEntries(
       await Promise.all(EXPECTED_WORKFLOWS.map(async (n) => [n, await loadWorkflowText(n)]))
     );
 
-    // P2-07: exact 29 pinned actions/checkout steps with persist-credentials: false across all 9 workflows
+    // P2-07: exact 31 pinned actions/checkout steps with persist-credentials: false across all 9 workflows
     let checkoutCount = 0;
     let persistFalseCount = 0;
     for (const txt of Object.values(wfTexts)) {
       checkoutCount += (txt.match(new RegExp(CHECKOUT_SHA.replace('/', '\\/'), 'g')) || []).length;
       persistFalseCount += (txt.match(/^\s*persist-credentials:\s*false\b/gm) || []).length;
     }
-    assert.equal(checkoutCount, 29, 'All 29 actions/checkout steps must pin the verified v5.1.0 SHA');
-    assert.equal(persistFalseCount, 29, 'All 29 actions/checkout steps must set persist-credentials: false');
+    assert.equal(checkoutCount, 31, 'All 31 actions/checkout steps must pin the verified v5.1.0 SHA');
+    assert.equal(persistFalseCount, 31, 'All 31 actions/checkout steps must set persist-credentials: false');
 
     // P1-01 & P2-06: ci.yml deploy lock, production environment, strict SSH, HTTPS webhook, PG16 digest
     const ci = wfTexts['ci.yml'];
@@ -383,13 +383,27 @@ describe('161.2 PR #35 Negative Synthetic Regression Locks (All 8 Static Securit
         },
         /concurrency\.group must be unified per workflow\+ref/i
       ],
-      // P3-10 blacklisted machine ID in scripts/instabox/*.mjs
+      // P3-10 / PR38-P4 blacklisted machine ID in scripts/instabox/*.mjs & workers/wake-shield/**
       [
         'hardcoded InstaBox machine ID in scripts/instabox/http-client.mjs',
         {
           'scripts/instabox/http-client.mjs': "export const BAD = 'm_agq2t32m5xv5joj67rqoze5h4u';\n"
         },
         /scripts\/instabox\/http-client\.mjs: hardcoded production machine ID is forbidden/i
+      ],
+      [
+        'hardcoded InstaBox machine ID in workers/wake-shield/wrangler.toml',
+        {
+          'workers/wake-shield/wrangler.toml': 'INSTABOX_MACHINE_ID = "m_agq2t32m5xv5joj67rqoze5h4u"\n'
+        },
+        /workers\/wake-shield\/wrangler\.toml: hardcoded production machine ID is forbidden/i
+      ],
+      [
+        'hardcoded InstaBox machine ID in workers/wake-shield/src/origin-proxy.mjs',
+        {
+          'workers/wake-shield/src/origin-proxy.mjs': "export const MACHINE_ID = 'm_agq2t32m5xv5joj67rqoze5h4u';\n"
+        },
+        /workers\/wake-shield\/src\/origin-proxy\.mjs: hardcoded production machine ID is forbidden/i
       ]
     ];
 

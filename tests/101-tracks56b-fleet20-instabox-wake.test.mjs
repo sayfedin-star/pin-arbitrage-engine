@@ -90,9 +90,9 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
     assert.equal(computeDynamicShardPlan(2000, { triggerSource: 'fanout', maxShards: 99 }).shardCount, 6);
   });
 
-  it('enforces 24-job workflow matrices, PG_POOL_MAX tiers & Node 24 bridge runtime hygiene', async () => {
+  it('enforces 26-job workflow matrices, PG_POOL_MAX tiers & Node 24 bridge runtime hygiene', async () => {
     const vault = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([vault.ok, vault.workflowCount, vault.dbJobCount, vault.setupActionCount, vault.errors.length], [true, 9, 24, 24, 0]);
+    assert.deepEqual([vault.ok, vault.workflowCount, vault.dbJobCount, vault.setupActionCount, vault.errors.length], [true, 9, 26, 26, 0]);
 
     assert.equal(MAX_CREATOR_METRICS_SHARDS, 20);
     assert.deepEqual(

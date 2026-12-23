@@ -22,6 +22,7 @@ import {
   writeGitHubOutput
 } from './fleet-runner.mjs';
 import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
+import { syncStage0OvernightHeartbeatOrCap } from '../../src/modules/overnight/overnight-collision-guard.mjs';
 import {
   buildDailyPulseManifestKey,
   saveDailyPulseManifestSnapshot
@@ -101,6 +102,21 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   console.log(`[Config] SERP Harvest Quota: ${explicitEnvSerpPins !== null ? `${explicitEnvSerpPins} pins (explicit override)` : `Per-Keyword DB target (workspace default: ${globalFallbackSerpPins} pins)`} (${enableSerpHarvest ? 'ENABLED' : 'DISABLED: AUDIT ONLY'})`);
   console.log(`[Config] Catalog Inspect:    ${maxCatalogInspect === 0 ? 'UNLIMITED / ALL PINS' : `${maxCatalogInspect} pins`}`);
 
+  const triggerSource = String(env.TRIGGER_SOURCE || '').trim().toLowerCase();
+  if (triggerSource === 'overnight') {
+    await syncStage0OvernightHeartbeatOrCap(sql, {
+      stage: 'daily_pulse', workflowFile: 'keyword-intelligence-velocity.yml',
+      triggerSource, workspaceScope: workspaceId ?? 'all', githubRunId: env.GITHUB_RUN_ID || null, baseMaxShards: 20
+    });
+  }
+  const applyOvernightBudgetCap = async (baseBudget) => {
+    if (triggerSource === 'overnight') return baseBudget;
+    const sync = await syncStage0OvernightHeartbeatOrCap(sql, {
+      stage: 'daily_pulse', workflowFile: 'keyword-intelligence-velocity.yml',
+      triggerSource, workspaceScope: workspaceId ?? 'all', githubRunId: env.GITHUB_RUN_ID || null, baseMaxShards: baseBudget.maxShards
+    });
+    return sync.capped ? { ...baseBudget, maxShards: sync.maxShards } : baseBudget;
+  };
   const explicitExpOff = ['false', '0'].includes(String(env.RUN_KEYWORD_EXPANSION || '').trim().toLowerCase());
   const runExpansionEnabled = (Boolean(intakeBatchId) || (!isSweepAll && commaKeywords.length > 0)) && !explicitExpOff;
   const emitEmptyOutputs = (outMode) => emitFleetShardPlanOutputs({
@@ -119,7 +135,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     rawFolderId, workspaceId, env, envHarvest, enableSerpHarvest, globalFallbackSerpPins,
     intakeBatchId, runExpansionEnabled, commaKeywords, maxSerpPins, explicitEnvSerpPins,
     envCatalogInspect, maxCatalogInspect, isSweepAll, ciRedact, stepSummaryPath, emitEmptyOutputs,
-    ensureKeywordRow, fetchIntakeBatchKeywordsForDispatch, buildBoundedShardedTasks
+    ensureKeywordRow, fetchIntakeBatchKeywordsForDispatch, buildBoundedShardedTasks, applyOvernightBudgetCap
   };
 
   let mode = 'keyword_sweep';
@@ -202,7 +218,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
         0
       );
       const sweepItemCount = Math.max(serpTargetRows.length, velocityTargetRows.length, expansionTargetRows.length);
-      laneBudget = resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: env.TRIGGER_SOURCE || '', keywordCount: sweepItemCount, env });
+      laneBudget = await applyOvernightBudgetCap(resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: env.TRIGGER_SOURCE || '', keywordCount: sweepItemCount, env }));
       const phase1aItems = Math.max(serpTargetRows.length, expansionTargetRows.length);
       const rawPhase1aWorkerCount = phase1aItems > 0
         ? Math.min(phase1aItems, resolveDynamicFleetWorkerCount({

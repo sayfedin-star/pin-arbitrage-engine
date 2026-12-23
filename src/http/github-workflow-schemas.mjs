@@ -34,7 +34,9 @@ export const VALID_WORKFLOW_CHOICES = Object.freeze({
     mode: Object.freeze(['full', 'whois', 'ads_txt', 'rollup']),
     trigger_source: Object.freeze(['manual', 'fanout', 'cron', 'overnight'])
   }),
-  'overnight-orchestrator.yml': Object.freeze({}),
+  'overnight-orchestrator.yml': Object.freeze({
+    trigger_origin: Object.freeze(['manual', 'wake_shield_cron', 'github_schedule'])
+  }),
   'ci.yml': Object.freeze({
     mode: Object.freeze(['verify_only', 'deploy_and_verify'])
   })
@@ -66,7 +68,7 @@ export const DECLARED_WORKFLOW_INPUTS = Object.freeze({
   'domain-intelligence.yml': new Set([
     'mode', 'workspace_id', 'folder_id', 'max_limit', 'force_refresh', 'skip_wakeup', 'trigger_source'
   ]),
-  'overnight-orchestrator.yml': new Set(['workspace_id']),
+  'overnight-orchestrator.yml': new Set(['workspace_id', 'trigger_origin', 'scheduled_for_utc']),
   'ci.yml': new Set(['mode'])
 });
 

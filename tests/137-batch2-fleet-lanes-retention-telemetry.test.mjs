@@ -61,10 +61,10 @@ describe('137.1 Free-Tier 20-Runner Lane Budgets & PG_POOL_MAX=2 Fleet Parity', 
     assert.equal(resolveFleetLaneBudget({ workflow: 'creator_sync', keywordCount: 500 }).maxShards, 12);
     assert.equal(resolveFleetLaneBudget({ workflow: 'related_pins', triggerSource: 'manual' }).maxShards, 12);
 
-    // Live workflow audit confirms 9 workflows, 24 DB jobs, and 0 violations
+    // Live workflow audit confirms 9 workflows, 26 DB jobs, and 0 violations
     const audit = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
     assert.equal(audit.ok, true, `Workflow hygiene failed: ${audit.errors.join(' | ')}`);
-    assert.deepEqual([audit.workflowCount, audit.dbJobCount], [9, 24]);
+    assert.deepEqual([audit.workflowCount, audit.dbJobCount], [9, 26]);
   });
 });
 

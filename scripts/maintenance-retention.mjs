@@ -26,6 +26,7 @@ import {
   renderMarkdownTable
 } from './lib/fleet-runner.mjs';
 import { runTelemetryRetentionPruner } from './lib/retention-pruner.mjs';
+import { writeOvernightStageHeartbeat } from '../src/modules/overnight/overnight-state-store.mjs';
 
 export const DEFAULT_MAINTENANCE_BUDGET_MS = 120_000;
 
@@ -116,6 +117,13 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
   const cfg = parseMaintenanceRetentionArgs(argv, env);
   const workspaceScope = cfg.workspaceId !== null ? `workspace:${cfg.workspaceId}` : 'all';
   const startedAt = Date.now();
+  if (String(env?.TRIGGER_SOURCE || '').trim().toLowerCase() === 'overnight') {
+    await writeOvernightStageHeartbeat(sql, {
+      stage: 'maintenance_retention', workflow: 'overnight-orchestrator.yml',
+      workspaceScope: cfg.workspaceId !== null ? String(cfg.workspaceId) : 'all',
+      githubRunId: env?.GITHUB_RUN_ID || null
+    });
+  }
   console.log('================================================================');
   console.log('   🧹 STAGE 6: STANDALONE RETENTION PRUNER & PG16 ANALYZE');
   console.log('================================================================');

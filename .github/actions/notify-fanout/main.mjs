@@ -4,12 +4,11 @@
  * .github/actions/notify-fanout/main.mjs
  *
  * Self-contained bare Node 24 action entrypoint (Node core built-ins ONLY, 0 third-party deps,
- * 0 imports outside `.github/actions/notify-fanout/` so `sparse-checkout: .github/actions/notify-fanout`
- * works on `ubuntu-slim` runners without `src/` or `node_modules`).
- * Consolidates non-fatal authenticated POST notifications for VPS post-crawl fan-out,
- * global/scoped cache invalidation, and server-authenticated scheduled triggers.
+ * 0 imports outside `.github/actions/notify-fanout/` so `sparse-checkout` works on `ubuntu-slim`).
+ * Consolidates authenticated POST notifications & emits bounded structured `$GITHUB_OUTPUT` fields.
  */
 
+import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -20,22 +19,19 @@ const RETRYABLE_JSON_ERRORS = new Set(['INSTANCE_WAKING', 'MACHINE_COOLDOWN', 'G
 const MAX_RESPONSE_BODY_BYTES = 64 * 1024;
 
 const SECRET_FIELD_NAMES = [
-  'password', 'passwd', 'pwd', 'secret', 'token',
-  'shield_pin', 'shield-pin', 'session_hmac_secret', 'session-hmac-secret',
-  'api_secret_key_prev', 'api-secret-key-prev', 'api_secret_key', 'api-secret-key',
-  'api_key', 'api-key', 'apikey', 'x-api-key', 'x_api_key',
-  'admin_key', 'admin-key', 'internal_ingest_key', 'internal-ingest-key',
-  'pae_internal_secret', 'pae-internal-secret', 'pin_arbitrage_secret', 'pin-arbitrage-secret',
+  'password', 'passwd', 'pwd', 'secret', 'token', 'shield_pin', 'shield-pin', 'session_hmac_secret',
+  'session-hmac-secret', 'api_secret_key_prev', 'api-secret-key-prev', 'api_secret_key', 'api-secret-key',
+  'api_key', 'api-key', 'apikey', 'x-api-key', 'x_api_key', 'admin_key', 'admin-key', 'internal_ingest_key',
+  'internal-ingest-key', 'pae_internal_secret', 'pae-internal-secret', 'pin_arbitrage_secret', 'pin-arbitrage-secret',
   'arbitrage_secret', 'arbitrage-secret', 'instabox_api_key', 'instabox-api-key', 'ib_api_key', 'ib-api-key',
-  'github_token', 'github-token', 'github_pat', 'github-pat', 'gh_token', 'gh-token',
-  'cookie_encryption_key_prev', 'cookie-encryption-key-prev', 'cookie_encryption_key', 'cookie-encryption-key',
-  'cf_access_client_id', 'cf-access-client-id', 'cf_access_client_secret', 'cf-access-client-secret',
-  'cf_authorization', 'cf-authorization', 'cf_access_jwt_assertion', 'cf-access-jwt-assertion',
-  'tunnel_service_token_id', 'tunnel-service-token-id', 'tunnel_service_token_secret', 'tunnel-service-token-secret',
-  'x-pae-edge-auth', 'x_pae_edge_auth', 'x-pae-csrf', 'x-csrf-token',
-  'pae_shield_auth', 'pae_session', 'pinterest_cookie_enc', 'pinterest_cookie',
-  'cookie_enc', 'cookie-enc', 'vps_ssh_private_key', 'vps-ssh-private-key',
-  'vps_deploy_hook_url', 'vps-deploy-hook-url', 'ssh_private_key', 'ssh-private-key'
+  'github_token', 'github-token', 'github_pat', 'github-pat', 'gh_token', 'gh-token', 'cookie_encryption_key_prev',
+  'cookie-encryption-key-prev', 'cookie_encryption_key', 'cookie-encryption-key', 'cf_access_client_id',
+  'cf-access-client-id', 'cf_access_client_secret', 'cf-access-client-secret', 'cf_authorization', 'cf-authorization',
+  'cf_access_jwt_assertion', 'cf-access-jwt-assertion', 'tunnel_service_token_id', 'tunnel-service-token-id',
+  'tunnel_service_token_secret', 'tunnel-service-token-secret', 'x-pae-edge-auth', 'x_pae_edge_auth', 'x-pae-csrf',
+  'x-csrf-token', 'pae_shield_auth', 'pae_session', 'pinterest_cookie_enc', 'pinterest_cookie', 'cookie_enc',
+  'cookie-enc', 'vps_ssh_private_key', 'vps-ssh-private-key', 'vps_deploy_hook_url', 'vps-deploy-hook-url',
+  'ssh_private_key', 'ssh-private-key'
 ].join('|');
 
 const BEARER_TOKEN_RE = /(Bearer\s+)(?!\[REDACTED(?:_[A-Z0-9_]+)?\]|token(?:\s+(?:or|required|missing|invalid|header|must|is)\b))[^\s,;'"<>]+/gi;
@@ -54,35 +50,25 @@ function redactPemPrivateKeys(str) {
   if (!str || !str.includes('-----')) return str;
   PEM_BEGIN_PRIVATE_KEY_RE.lastIndex = 0;
   PEM_END_PRIVATE_KEY_RE.lastIndex = 0;
-  let out = '';
-  let cursor = 0;
-  let nextEnd = null;
-  let noMoreEnds = false;
-  let match;
+  let [out, cursor, nextEnd, noMoreEnds, match] = ['', 0, null, false, null];
   while ((match = PEM_BEGIN_PRIVATE_KEY_RE.exec(str)) !== null) {
-    const beginStart = match.index;
-    const beginEnd = beginStart + match[0].length;
-    out += str.slice(cursor, beginStart);
+    const beginEnd = match.index + match[0].length;
+    out += str.slice(cursor, match.index);
     while (!noMoreEnds && (!nextEnd || nextEnd.index < beginEnd)) {
       if (PEM_END_PRIVATE_KEY_RE.lastIndex < beginEnd) PEM_END_PRIVATE_KEY_RE.lastIndex = beginEnd;
       nextEnd = PEM_END_PRIVATE_KEY_RE.exec(str);
       if (!nextEnd) noMoreEnds = true;
     }
     if (nextEnd && nextEnd.index >= beginEnd) {
-      const endEnd = nextEnd.index + nextEnd[0].length;
-      out += '[REDACTED_PRIVATE_KEY]';
-      cursor = endEnd;
-      PEM_BEGIN_PRIVATE_KEY_RE.lastIndex = endEnd;
+      cursor = nextEnd.index + nextEnd[0].length;
+      PEM_BEGIN_PRIVATE_KEY_RE.lastIndex = cursor;
       nextEnd = null;
-    } else {
-      out += '[REDACTED_PRIVATE_KEY]';
-      cursor = beginEnd;
-    }
+    } else cursor = beginEnd;
+    out += '[REDACTED_PRIVATE_KEY]';
   }
   PEM_BEGIN_PRIVATE_KEY_RE.lastIndex = 0;
   PEM_END_PRIVATE_KEY_RE.lastIndex = 0;
-  const stitched = cursor === 0 ? str : (out + str.slice(cursor));
-  return stitched.replace(PEM_END_PRIVATE_KEY_RE, '[REDACTED_PRIVATE_KEY]');
+  return (cursor === 0 ? str : out + str.slice(cursor)).replace(PEM_END_PRIVATE_KEY_RE, '[REDACTED_PRIVATE_KEY]');
 }
 
 function redactCredentialSecrets(str) {
@@ -98,35 +84,23 @@ function redactCredentialSecrets(str) {
     .replace(/(github_pat_[A-Za-z0-9_]{10,})/gi, '[REDACTED_GH_PAT]')
     .replace(/(_pinterest_sess=)(?:"[^"]*"|'[^']*'|[^;\s"']+)/gi, '$1[REDACTED_COOKIE]')
     .replace(SECRET_QUERY_PARAM_RE, '$1[REDACTED]')
-    .replace(SECRET_KV_RE, (_m, prefix, quote) => (
-      quote ? `${prefix}${quote}[REDACTED]${quote}` : `${prefix}[REDACTED]`
-    ));
+    .replace(SECRET_KV_RE, (_m, prefix, quote) => (quote ? `${prefix}${quote}[REDACTED]${quote}` : `${prefix}[REDACTED]`));
 }
 
 function isLoopbackHostname(rawHost) {
   const host = String(rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (!host) return false;
-  if (host === 'localhost' || host === '::1' || host === '127.0.0.1') return true;
-  return net.isIPv4(host) && host.startsWith('127.');
+  return Boolean(host && (host === 'localhost' || host === '::1' || host === '127.0.0.1' || (net.isIPv4(host) && host.startsWith('127.'))));
 }
 
 function assertSafeAuthenticatedUrl(rawUrl, label = 'APP_PUBLIC_URL') {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed) throw new Error(`Missing ${label}.`);
   let parsed;
-  try {
-    parsed = new URL(trimmed);
-  } catch (_) {
-    throw new Error(`Invalid ${label}: ${redactCredentialSecrets(trimmed)}`);
-  }
+  try { parsed = new URL(trimmed); } catch (_) { throw new Error(`Invalid ${label}: ${redactCredentialSecrets(trimmed)}`); }
   const proto = parsed.protocol.toLowerCase();
-  if (proto !== 'https:' && proto !== 'http:') {
-    throw new Error(`Unsupported ${label} protocol "${proto}" (requires https:).`);
-  }
+  if (proto !== 'https:' && proto !== 'http:') throw new Error(`Unsupported ${label} protocol "${proto}" (requires https:).`);
   const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
-  if (parsed.username || parsed.password) {
-    throw new Error(`Refusing ${label} with embedded URL credentials (host="${redactCredentialSecrets(hostname)}").`);
-  }
+  if (parsed.username || parsed.password) throw new Error(`Refusing ${label} with embedded URL credentials (host="${redactCredentialSecrets(hostname)}").`);
   if (proto === 'http:' && !isLoopbackHostname(hostname)) {
     throw new Error(`Refusing cleartext "${proto}" ${label} for non-loopback host "${redactCredentialSecrets(hostname)}" (https: required).`);
   }
@@ -134,11 +108,7 @@ function assertSafeAuthenticatedUrl(rawUrl, label = 'APP_PUBLIC_URL') {
 }
 
 async function cancelResponseBody(res) {
-  try {
-    if (res?.body && !res.bodyUsed && typeof res.body.cancel === 'function') {
-      await res.body.cancel();
-    }
-  } catch (_) {}
+  try { if (res?.body && !res.bodyUsed && typeof res.body.cancel === 'function') await res.body.cancel(); } catch (_) {}
 }
 
 async function readBoundedResponseText(res, maxBytes = MAX_RESPONSE_BODY_BYTES) {
@@ -158,9 +128,7 @@ async function readBoundedResponseText(res, maxBytes = MAX_RESPONSE_BODY_BYTES) 
         const { done, value } = await reader.read();
         if (done) break;
         if (!value) continue;
-        const buf = value instanceof Uint8Array
-          ? value
-          : (typeof value === 'string' ? Buffer.from(value, 'utf8') : Buffer.from(value));
+        const buf = value instanceof Uint8Array ? value : (typeof value === 'string' ? Buffer.from(value, 'utf8') : Buffer.from(value));
         totalBytes += buf.byteLength;
         if (totalBytes > limit) {
           await reader.cancel().catch(() => {});
@@ -185,9 +153,7 @@ async function readBoundedResponseText(res, maxBytes = MAX_RESPONSE_BODY_BYTES) 
 }
 
 function readActionInput(env, hyphenName, fallback = '') {
-  const upperHyphen = `INPUT_${hyphenName.toUpperCase()}`;
-  const upperUnder = `INPUT_${hyphenName.toUpperCase().replace(/-/g, '_')}`;
-  const raw = env[upperHyphen] ?? env[upperUnder];
+  const raw = env[`INPUT_${hyphenName.toUpperCase()}`] ?? env[`INPUT_${hyphenName.toUpperCase().replace(/-/g, '_')}`];
   if (raw === undefined || raw === null) return fallback;
   const trimmed = String(raw).trim();
   return trimmed === '' ? fallback : trimmed;
@@ -198,31 +164,44 @@ function parseScopesInput(rawScopes) {
   if (!str) return [];
   if (str.startsWith('[')) {
     const parsed = JSON.parse(str);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.map((s) => String(s || '').trim()).filter(Boolean);
+    return Array.isArray(parsed) ? parsed.map((s) => String(s || '').trim()).filter(Boolean) : [];
   }
   return str.split(',').map((s) => s.trim()).filter(Boolean);
 }
 
-function clampInt(raw, fallback, min, max) {
+const clampInt = (raw, fallback, min, max) => {
   const n = Number.parseInt(String(raw ?? ''), 10);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(min, Math.min(max, n));
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+};
+const redactSecret = (text, secret) => (!secret || secret.length < 4 ? String(text || '') : String(text || '').split(secret).join('***'));
+const parseFailOnError = (env) => ['true', '1', 'yes'].includes(readActionInput(env, 'fail-on-error', 'false').toLowerCase());
+const sanitizeText = (val, secret, maxLen = 200) => redactSecret(redactCredentialSecrets(String(val ?? '')), secret).slice(0, maxLen);
+const sanitizeSingleLineOutput = (val, secret, maxLen = 64) => sanitizeText(val, secret, maxLen).replace(/[\r\n\0]+/g, ' ').trim().slice(0, maxLen);
+const toNonNegInt = (val) => (Number.isFinite(Number(val)) && Number(val) > 0 ? Math.trunc(Number(val)) : 0);
+
+function buildNotifyOutputs({ status = 0, summary = null, ok = false, secret = '' } = {}) {
+  const tailStage = sanitizeSingleLineOutput(summary?.stage || '', secret, 64);
+  const cutoffReached = summary?.cutoff_reached === true || tailStage === 'cutoff_reached';
+  return {
+    http_status: String(toNonNegInt(status)),
+    tail_stage: tailStage,
+    cutoff_reached: cutoffReached ? 'true' : 'false',
+    dispatched_count: String(toNonNegInt(summary?.dispatched_count)),
+    error_count: String(Math.max(toNonNegInt(summary?.error_count), ok ? 0 : 1)),
+    outcome_ok: ok ? 'true' : 'false'
+  };
 }
 
-function redactSecret(text, secret) {
-  const s = String(text || '');
-  if (!secret || secret.length < 4) return s;
-  return s.split(secret).join('***');
-}
-
-function parseFailOnError(env) {
-  const raw = readActionInput(env, 'fail-on-error', 'false').toLowerCase();
-  return raw === 'true' || raw === '1' || raw === 'yes';
-}
-
-function sanitizeText(val, secret, maxLen = 200) {
-  return redactSecret(redactCredentialSecrets(String(val ?? '')), secret).slice(0, maxLen);
+function emitGitHubOutputs(env, outputs) {
+  const outPath = String(env?.GITHUB_OUTPUT || '').trim();
+  if (!outPath || !outputs) return false;
+  try {
+    const lines = Object.entries(outputs).map(([k, v]) => `${k}=${String(v ?? '').replace(/[\r\n\0]+/g, ' ')}`);
+    fs.appendFileSync(outPath, `${lines.join('\n')}\n`, 'utf8');
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 function projectSummaryFields(obj, secret, { includeNested = false } = {}) {
@@ -251,11 +230,8 @@ function summarizeNotifyBody(bodyText, secret) {
   if (!trimmed) return { summary: null, snippet: '' };
   const snippet = sanitizeText(trimmed, secret, 200);
   if (!trimmed.startsWith('{')) return { summary: null, snippet };
-  try {
-    return { summary: projectSummaryFields(JSON.parse(trimmed), secret, { includeNested: true }), snippet };
-  } catch (_) {
-    return { summary: null, snippet };
-  }
+  try { return { summary: projectSummaryFields(JSON.parse(trimmed), secret, { includeNested: true }), snippet }; }
+  catch (_) { return { summary: null, snippet }; }
 }
 
 export function buildNotifyPayloadForTest(env = process.env) {
@@ -268,16 +244,12 @@ export function buildNotifyPayloadForTest(env = process.env) {
   const folderId = readActionInput(env, 'folder-id', '');
   const intakeBatchId = readActionInput(env, 'intake-batch-id', '');
   const runId = readActionInput(env, 'run-id', '');
-
   if (source) payload.source = source;
   if (eventName) payload.event = eventName;
   if (scopes.length > 0) payload.scopes = scopes;
   if (workspaceId) {
-    if (workspaceIdMode === 'raw') {
-      payload.workspace_id = workspaceId;
-    } else if (POSITIVE_INT_RE.test(workspaceId)) {
-      payload.workspace_id = Number(workspaceId);
-    }
+    if (workspaceIdMode === 'raw') payload.workspace_id = workspaceId;
+    else if (POSITIVE_INT_RE.test(workspaceId)) payload.workspace_id = Number(workspaceId);
   }
   if (POSITIVE_INT_RE.test(folderId)) payload.folder_id = Number(folderId);
   if (intakeBatchId) payload.intake_batch_id = intakeBatchId;
@@ -297,13 +269,19 @@ export async function runNotifyFanoutForTest({
   const logLine = (msg) => logger.log(msg);
   const logErr = (msg) => (typeof logger.error === 'function' ? logger.error(msg) : logger.log(msg));
   const apiSecretKey = readActionInput(env, 'api-secret-key', '');
+  const finish = (result) => {
+    const outputs = buildNotifyOutputs({ status: result.status, summary: result.responseSummary || null, ok: result.ok, secret: apiSecretKey });
+    emitGitHubOutputs(env, outputs);
+    return { ...result, outputs };
+  };
+
   if (!apiSecretKey) {
     if (failOnError) {
       logErr(`❌ API_SECRET_KEY secret is not configured — failing ${label} (fail-on-error=true).`);
-      return { ok: false, skipped: true, status: 0, attempts: 0, targetUrl: '', payload: null, error: 'MISSING_API_SECRET_KEY', failOnError };
+      return finish({ ok: false, skipped: true, status: 0, attempts: 0, targetUrl: '', payload: null, error: 'MISSING_API_SECRET_KEY', failOnError });
     }
     logLine(`⚠️ API_SECRET_KEY secret is not configured — skipping ${label}.`);
-    return { ok: true, skipped: true, status: 0, attempts: 0, targetUrl: '', payload: null, failOnError };
+    return finish({ ok: true, skipped: true, status: 0, attempts: 0, targetUrl: '', payload: null, failOnError });
   }
 
   const rawBaseUrl = readActionInput(env, 'app-public-url', '');
@@ -311,13 +289,12 @@ export async function runNotifyFanoutForTest({
     (failOnError ? logErr : logLine)(
       failOnError ? `❌ APP_PUBLIC_URL is empty — failing ${label} (fail-on-error=true).` : `⚠️ APP_PUBLIC_URL is empty — skipping ${label}.`
     );
-    return { ok: false, skipped: true, status: 0, attempts: 0, targetUrl: '', payload: null, error: 'MISSING_APP_PUBLIC_URL', failOnError };
+    return finish({ ok: false, skipped: true, status: 0, attempts: 0, targetUrl: '', payload: null, error: 'MISSING_APP_PUBLIC_URL', failOnError });
   }
 
   const baseUrl = rawBaseUrl.replace(/\/+$/, '');
   const rawEndpoint = readActionInput(env, 'endpoint', '/api/cache/post-crawl-fanout');
-  const endpoint = rawEndpoint.startsWith('/') ? rawEndpoint : `/${rawEndpoint}`;
-  const targetUrl = `${baseUrl}${endpoint}`;
+  const targetUrl = `${baseUrl}${rawEndpoint.startsWith('/') ? rawEndpoint : `/${rawEndpoint}`}`;
   const authHeader = readActionInput(env, 'auth-header', 'x-api-key').toLowerCase();
   const timeoutSeconds = clampInt(readActionInput(env, 'timeout-seconds', '25'), 25, 1, 180);
   const maxAttempts = clampInt(readActionInput(env, 'max-attempts', '3'), 3, 1, 5);
@@ -328,7 +305,7 @@ export async function runNotifyFanoutForTest({
   } catch (err) {
     const msg = sanitizeText(err?.message || String(err), apiSecretKey, 300);
     (failOnError ? logErr : logLine)(`${failOnError ? '❌' : '⚠️'} Refusing insecure ${label} target: ${msg}`);
-    return { ok: false, skipped: false, status: 0, attempts: 0, targetUrl, payload, error: msg, failOnError };
+    return finish({ ok: false, skipped: false, status: 0, attempts: 0, targetUrl, payload, error: msg, failOnError });
   }
 
   const safeLogUrl = sanitizeText(targetUrl, apiSecretKey, 300);
@@ -348,11 +325,8 @@ export async function runNotifyFanoutForTest({
       });
       status = Number(res?.status || 0);
       let bodyText = '';
-      try {
-        bodyText = await readBoundedResponseText(res, MAX_RESPONSE_BODY_BYTES);
-      } catch (readErr) {
-        if (String(readErr?.message || '').includes('exceeded max limit')) lastBodyTruncated = true;
-      }
+      try { bodyText = await readBoundedResponseText(res, MAX_RESPONSE_BODY_BYTES); }
+      catch (readErr) { if (String(readErr?.message || '').includes('exceeded max limit')) lastBodyTruncated = true; }
       const inspected = summarizeNotifyBody(bodyText, apiSecretKey);
       lastSummary = inspected.summary;
       lastSnippet = inspected.snippet;
@@ -364,9 +338,7 @@ export async function runNotifyFanoutForTest({
     }
 
     logLine(`Attempt ${attempt}/${maxAttempts}: ${label} (${safeLogUrl}) returned HTTP ${status === 0 ? '000' : String(status)}.`);
-    const isTransientProxyJson = Boolean(
-      status !== 502 && lastSummary?.error && RETRYABLE_JSON_ERRORS.has(lastSummary.error.toUpperCase())
-    );
+    const isTransientProxyJson = Boolean(status !== 502 && lastSummary?.error && RETRYABLE_JSON_ERRORS.has(lastSummary.error.toUpperCase()));
     const hasAppFailurePayload = Boolean(lastSummary && (lastSummary.ok === false || lastSummary.success === false) && !isTransientProxyJson);
     if (RETRYABLE_STATUSES.has(status) && !hasAppFailurePayload && attempt < maxAttempts) {
       await sleepImpl(attempt * retryBackoffMs);
@@ -375,11 +347,8 @@ export async function runNotifyFanoutForTest({
     break;
   }
 
-  if (lastSummary) {
-    logLine(`Response summary (${label}): ${sanitizeText(JSON.stringify(lastSummary), apiSecretKey, 1024)}`);
-  } else if (lastBodyTruncated) {
-    logLine(`Response summary (${label}): [body truncated: exceeded ${MAX_RESPONSE_BODY_BYTES} byte limit]`);
-  }
+  if (lastSummary) logLine(`Response summary (${label}): ${sanitizeText(JSON.stringify(lastSummary), apiSecretKey, 1024)}`);
+  else if (lastBodyTruncated) logLine(`Response summary (${label}): [body truncated: exceeded ${MAX_RESPONSE_BODY_BYTES} byte limit]`);
 
   const httpOk = status >= 200 && status < 300;
   const payloadFailed = Boolean(lastSummary && (lastSummary.ok === false || lastSummary.success === false));
@@ -390,11 +359,11 @@ export async function runNotifyFanoutForTest({
     (failOnError ? logErr : logLine)(`${failOnError ? '❌' : '⚠️'} ${httpOk ? 'Failed payload' : 'Non-2xx response'} from ${label} (${modeTag}): ${detail}`);
   }
 
-  return {
+  return finish({
     ok, skipped: false, status, attempts, targetUrl, payload, failOnError,
     ...(lastSummary ? { responseSummary: lastSummary } : {}),
     ...(lastBodyTruncated ? { responseTruncated: true } : {})
-  };
+  });
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
@@ -404,11 +373,9 @@ if (isMain) {
   runNotifyFanoutForTest({ env: process.env })
     .then((res) => { process.exit(failOnError && !res?.ok ? 1 : 0); })
     .catch((err) => {
+      emitGitHubOutputs(process.env, buildNotifyOutputs({ status: 0, summary: null, ok: false, secret: apiSecretKey }));
       const msg = sanitizeText(err?.message || String(err), apiSecretKey, 300);
-      if (failOnError) {
-        console.error('❌ Unexpected error in notify-fanout action (fail-on-error=true):', msg);
-        process.exit(1);
-      }
+      if (failOnError) { console.error('❌ Unexpected error in notify-fanout action (fail-on-error=true):', msg); process.exit(1); }
       console.warn('⚠️ Unexpected error in notify-fanout action (non-fatal):', msg);
       process.exit(0);
     });

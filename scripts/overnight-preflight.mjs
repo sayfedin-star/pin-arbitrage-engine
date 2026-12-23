@@ -1,0 +1,189 @@
+#!/usr/bin/env node
+
+/**
+ * scripts/overnight-preflight.mjs
+ *
+ * Stage 0 Overnight Preflight Guard & Active Heartbeat Bootstrap:
+ * - Resolves trigger provenance (`wake_shield_cron` | `github_schedule` | `manual`),
+ *   canonical UTC date (`YYYY-MM-DD`), and scheduled UTC slot for Stage 8 cron drift.
+ * - Atomically claims the same-UTC-day run guard via `claimOvernightDailyRunGuard`
+ *   so GitHub's 03:17 UTC backup cron skips cleanly (`should_run=false`, 0 runner spend)
+ *   whenever Cloudflare Wake-Shield's 01:17 UTC primary run already executed.
+ * - Arms the 10-minute `overnight_active_stage` heartbeat (`stage: 'preflight'`) when running.
+ */
+
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { redactSecrets } from '../src/http/security-and-response.mjs';
+import {
+  claimOvernightDailyRunGuard,
+  writeOvernightStageHeartbeat
+} from '../src/modules/overnight/overnight-state-store.mjs';
+import { clampInt } from './lib/fleet-matrix.mjs';
+import {
+  runFleetLifecycle,
+  parseOptionalWorkspaceId,
+  writeGitHubOutput,
+  appendStepSummary,
+  renderMarkdownTable
+} from './lib/fleet-runner.mjs';
+
+export const VALID_TRIGGER_ORIGINS = Object.freeze(['manual', 'wake_shield_cron', 'github_schedule']);
+
+const CANONICAL_SCHEDULED_TIME_UTC = '01:17:00.000Z';
+const ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function sanitizeSummaryCell(val, maxLen = 80) {
+  return redactSecrets(String(val ?? ''))
+    .replace(/[\r\n\0|]+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+/**
+ * Resolves trigger origin, UTC date, run start timestamp, scheduled slot, and workspace scope.
+ */
+export function resolvePreflightTriggerContext(env = process.env, { nowMs = Date.now() } = {}) {
+  const safeNowMs = Number.isFinite(Number(nowMs)) && Number(nowMs) > 0 ? Math.floor(Number(nowMs)) : Date.now();
+  const runStartedAt = new Date(safeNowMs).toISOString();
+  const utcDate = runStartedAt.slice(0, 10);
+
+  const eventName = String(env?.GITHUB_EVENT_NAME || '').trim().toLowerCase();
+  const rawOrigin = String(env?.INPUT_TRIGGER_ORIGIN || '').trim().toLowerCase();
+  let triggerOrigin = 'manual';
+  if (eventName === 'schedule') {
+    triggerOrigin = 'github_schedule';
+  } else if (VALID_TRIGGER_ORIGINS.includes(rawOrigin)) {
+    triggerOrigin = rawOrigin;
+  }
+
+  const rawScheduled = String(env?.INPUT_SCHEDULED_FOR_UTC || '').trim();
+  let scheduledForUtc = '';
+  if (rawScheduled && ISO_DATETIME_RE.test(rawScheduled)) {
+    const parsedMs = Date.parse(rawScheduled);
+    if (Number.isFinite(parsedMs)) scheduledForUtc = new Date(parsedMs).toISOString();
+  }
+  if (!scheduledForUtc && (triggerOrigin === 'github_schedule' || triggerOrigin === 'wake_shield_cron')) {
+    scheduledForUtc = `${utcDate}T${CANONICAL_SCHEDULED_TIME_UTC}`;
+  }
+
+  const workspaceId = parseOptionalWorkspaceId(env?.WORKSPACE_ID);
+  const workspaceScope = workspaceId !== null ? String(workspaceId) : 'all';
+  const githubRunId = String(env?.GITHUB_RUN_ID || '').trim() || null;
+
+  return {
+    nowMs: safeNowMs,
+    utcDate,
+    runStartedAt,
+    triggerOrigin,
+    scheduledForUtc,
+    workspaceId,
+    workspaceScope,
+    githubRunId
+  };
+}
+
+/**
+ * Executes Stage 0 same-UTC-day claim, heartbeat bootstrap, `$GITHUB_OUTPUT` emission,
+ * and `$GITHUB_STEP_SUMMARY` reporting.
+ */
+export async function runOvernightPreflight({ sql, env = process.env, nowMs = Date.now() } = {}) {
+  const ctx = resolvePreflightTriggerContext(env, { nowMs });
+  const githubOutputPath = env?.GITHUB_OUTPUT || null;
+  const stepSummaryPath = env?.GITHUB_STEP_SUMMARY || null;
+
+  const claim = await claimOvernightDailyRunGuard(sql, {
+    utcDate: ctx.utcDate,
+    githubRunId: ctx.githubRunId,
+    triggerOrigin: ctx.triggerOrigin,
+    workspaceScope: ctx.workspaceScope,
+    nowMs: ctx.nowMs
+  });
+
+  const shouldRun = Boolean(claim?.claimed);
+  const skipReason = shouldRun ? '' : 'already_ran_today';
+
+  let heartbeat = null;
+  if (shouldRun) {
+    heartbeat = await writeOvernightStageHeartbeat(sql, {
+      stage: 'preflight',
+      workflow: 'overnight-orchestrator.yml',
+      workspaceScope: ctx.workspaceScope,
+      githubRunId: ctx.githubRunId,
+      startedAt: ctx.runStartedAt,
+      nowMs: ctx.nowMs
+    });
+  }
+
+  await writeGitHubOutput('should_run', shouldRun ? 'true' : 'false', githubOutputPath);
+  await writeGitHubOutput('skip_reason', skipReason, githubOutputPath);
+  await writeGitHubOutput('utc_date', ctx.utcDate, githubOutputPath);
+  await writeGitHubOutput('run_started_at', ctx.runStartedAt, githubOutputPath);
+  await writeGitHubOutput('trigger_origin', ctx.triggerOrigin, githubOutputPath);
+  await writeGitHubOutput('scheduled_for_utc', ctx.scheduledForUtc, githubOutputPath);
+
+  if (stepSummaryPath) {
+    const existing = claim?.existing && typeof claim.existing === 'object' ? claim.existing : null;
+    const rows = [
+      ['Decision', shouldRun ? 'Proceed (`should_run=true`)' : 'Skip (`already_ran_today`)'],
+      ['UTC Date', ctx.utcDate],
+      ['Trigger Origin', sanitizeSummaryCell(ctx.triggerOrigin)],
+      ['Scheduled Slot (UTC)', ctx.scheduledForUtc || 'n/a (manual)'],
+      ['Run Started (UTC)', ctx.runStartedAt],
+      ['Workspace Scope', ctx.workspaceScope === 'all' ? 'All Workspaces' : `Workspace #${ctx.workspaceScope}`]
+    ];
+    if (!shouldRun && existing) {
+      rows.push(['Prior Claim Origin', sanitizeSummaryCell(existing.trigger_origin || 'unknown')]);
+      rows.push(['Prior Claim Run ID', sanitizeSummaryCell(existing.github_run_id || 'n/a')]);
+      rows.push(['Prior Claimed At', sanitizeSummaryCell(existing.claimed_at || 'n/a')]);
+    }
+    const md = '## Stage 0: Overnight Preflight Guard\n\n'
+      + renderMarkdownTable(['Field', 'Value'], rows, ['left', 'left'])
+      + (shouldRun
+        ? '\nActive overnight stage heartbeat armed (`stage: preflight`).\n'
+        : '\nSame-UTC-day overnight run already executed; Stages 1–8 skipped cleanly (0 runner spend).\n');
+    appendStepSummary(md, stepSummaryPath);
+  }
+
+  if (shouldRun) {
+    console.log(
+      `[overnight-preflight] Guard claimed for ${ctx.utcDate} ` +
+      `(origin=${ctx.triggerOrigin}, scope=${ctx.workspaceScope}, scheduled=${ctx.scheduledForUtc || 'manual'}).`
+    );
+  } else {
+    console.log(
+      `[overnight-preflight] Skipping duplicate automated run for ${ctx.utcDate} ` +
+      `(origin=${ctx.triggerOrigin}, prior_run=${sanitizeSummaryCell(claim?.existing?.github_run_id || 'unknown')}).`
+    );
+  }
+
+  return {
+    should_run: shouldRun,
+    skip_reason: skipReason,
+    utc_date: ctx.utcDate,
+    run_started_at: ctx.runStartedAt,
+    trigger_origin: ctx.triggerOrigin,
+    scheduled_for_utc: ctx.scheduledForUtc,
+    workspace_scope: ctx.workspaceScope,
+    github_run_id: ctx.githubRunId,
+    claim,
+    heartbeat
+  };
+}
+
+const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMainModule) {
+  const poolMax = clampInt(process.env.PG_POOL_MAX, 2, 1, 2);
+  runFleetLifecycle(
+    'overnight-preflight',
+    async ({ sql }) => runOvernightPreflight({ sql, env: process.env }),
+    {
+      sqlOptions: { max: poolMax, connection: { statement_timeout: 30_000 } },
+      enableHttpKeepAlive: false,
+      skipStartupJitter: true
+    }
+  ).catch((err) => {
+    console.error('[-] Fatal Overnight Preflight Error:', redactSecrets(err?.message || String(err)));
+    process.exit(1);
+  });
+}

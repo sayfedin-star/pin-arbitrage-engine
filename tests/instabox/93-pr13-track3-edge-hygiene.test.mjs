@@ -2,7 +2,7 @@
  * tests/instabox/93-pr13-track3-edge-hygiene.test.mjs
  *
  * PR #13 Track 3 Behavioral & Hygiene Regression Suite (< 498 LOC, zero node:fs):
- *   1. 5-module acyclic ESM decomposition of `workers/wake-shield/src/` (each < 400 lines),
+ *   1. 6-module acyclic ESM decomposition of `workers/wake-shield/src/` (each < 400 lines),
  *      exact `ShieldRateLimiter` DO class name, and all 8 named exports + `default` preserved.
  *   2. Unconditional anti-spoofing `x-pae-edge-auth` provenance header overwrite on EVERY
  *      proxied origin request (`cookie` vs `api_key`, defeating forged client headers) while
@@ -80,10 +80,11 @@ function compileInlineScripts(html, label) {
   return count;
 }
 
-describe('93. PR #13 Track 3 — Edge Worker 5-Module Split, Provenance Stamping & Universal 498-LOC Gate', () => {
-  it('1. decomposes workers/wake-shield/src into 5 acyclic ESM modules (< 400 LOC each) preserving all 8 named exports + default', async () => {
-    // Verify exact export surface & referential identity across all 5 modules
+describe('93. PR #13 Track 3 — Edge Worker 6-Module Split, Provenance Stamping & Universal 498-LOC Gate', () => {
+  it('1. decomposes workers/wake-shield/src into 6 acyclic ESM modules (< 400 LOC each) preserving all 8 named exports + default', async () => {
+    // Verify exact export surface & referential identity across all 6 modules
     assert.equal(typeof wakeShieldDefault?.fetch, 'function');
+    assert.equal(typeof wakeShieldDefault?.scheduled, 'function');
     assert.equal(ShieldRateLimiter, DirectDoClass);
     assert.equal(ShieldRateLimiter.name, 'ShieldRateLimiter');
     assert.equal(typeof _resetWakeShieldState, 'function');
@@ -120,7 +121,7 @@ describe('93. PR #13 Track 3 — Edge Worker 5-Module Split, Provenance Stamping
     const timeoutHtml = renderOriginTimeoutHtml(12345);
     assert.ok(timeoutHtml.includes('12345ms'));
 
-    // Verify exact 5 modules under workers/wake-shield/src/, each < 400 lines, 0 SCCs, 0 CRLF/BOM
+    // Verify exact 6 modules under workers/wake-shield/src/, each < 400 lines, 0 SCCs, 0 CRLF/BOM
     const hygiene = inspectRepositoryFileHygiene(process.cwd());
     const workerModules = Object.keys(hygiene.firstPartyLineCounts)
       .filter((rel) => rel.startsWith('workers/wake-shield/src/'))
@@ -130,6 +131,7 @@ describe('93. PR #13 Track 3 — Edge Worker 5-Module Split, Provenance Stamping
       'workers/wake-shield/src/index.mjs',
       'workers/wake-shield/src/origin-proxy.mjs',
       'workers/wake-shield/src/rate-limiter.mjs',
+      'workers/wake-shield/src/scheduled-cron.mjs',
       'workers/wake-shield/src/templates.mjs'
     ]);
     for (const mod of workerModules) {

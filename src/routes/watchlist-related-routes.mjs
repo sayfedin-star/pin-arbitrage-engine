@@ -29,6 +29,7 @@ import { fetchLiveRelatedPinsPageOnePreview } from '../modules/related-pins/live
 import { extractCreatorAndLinkMeta, upsertCandidateGraphEdges } from '../modules/related-pins/graph-writer.mjs';
 import { launchWatchlistPinsRelatedFleet, drainStrandedCampaignGraphSeeds } from '../modules/related-pins/seed-deep-dispatch.mjs';
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
+import { applyOvernightCollisionGuard } from '../modules/overnight/overnight-collision-guard.mjs';
 import {
   guardMachineOnlyRoute,
   parseOptionalPositiveIntField,
@@ -168,6 +169,11 @@ export function registerWatchlistRelatedRoutes(app) {
       }
 
       if (execMode === 'fleet') {
+        const overnightGuard = await applyOvernightCollisionGuard(sql, {
+          workflowFile: 'related-pins-crawler.yml', workspaceId: wid,
+          isScoped: parsed.explicit, force: body?.force === true || body?.force === 'true'
+        }, reply);
+        if (overnightGuard.blocked) return overnightGuard.response;
         const fleetRes = await launchWatchlistPinsRelatedFleet(sql, {
           workspaceId: wid,
           pinIds: targetPinIds,
@@ -282,6 +288,14 @@ export function registerWatchlistRelatedRoutes(app) {
           errors: strandedDrain.errors,
           stranded_campaign_seeds: strandedDrain
         }, 200, -1);
+      }
+
+      if (!dryRun && triggerSource !== 'overnight' && triggerSource !== 'overnight_tail' && source !== 'overnight_tail') {
+        const overnightGuard = await applyOvernightCollisionGuard(sql, {
+          workflowFile: 'related-pins-crawler.yml', workspaceId: filterWid ?? 'all',
+          isScoped: false, force: body?.force === true || body?.force === 'true'
+        }, reply);
+        if (overnightGuard.blocked) return overnightGuard.response;
       }
 
       const wsRows = await sql`

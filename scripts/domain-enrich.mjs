@@ -27,6 +27,7 @@ import { redactText } from '../src/lib/ci-redaction.mjs';
 import { normalizeExternalDomain } from '../src/domain/pin-intelligence-domain.mjs';
 import { clampInt, parseBoolFlag } from './lib/fleet-matrix.mjs';
 import { resolveFleetLaneBudget } from './lib/fleet-lane-budget.mjs';
+import { syncStage0OvernightHeartbeatOrCap } from '../src/modules/overnight/overnight-collision-guard.mjs';
 import {
   runFleetLifecycle,
   parseCliFlags,
@@ -219,12 +220,24 @@ export async function runDomainEnrichPlan(sql, parsed) {
     ? whoisDue
     : (parsed.mode === 'ads' ? adsDue : Math.max(whoisDue, adsDue));
   const dueCount = Number.isFinite(parsed.maxTotal) ? Math.min(rawDue, parsed.maxTotal) : rawDue;
-  const budget = resolveFleetLaneBudget({
+  const effEnv = parsed.env || process.env;
+  const baseBudget = resolveFleetLaneBudget({
     workflow: 'domain_intel',
     triggerSource: parsed.triggerSource,
-    env: parsed.env || process.env
+    env: effEnv
   });
-  const shardCount = computeDomainShardCount(dueCount, { triggerSource: parsed.triggerSource, env: parsed.env || process.env });
+  const shouldSyncOvernight = parsed.triggerSource === 'overnight' || dueCount > 0;
+  const overnightSync = shouldSyncOvernight
+    ? await syncStage0OvernightHeartbeatOrCap(sql, {
+        stage: 'domain_intelligence', workflowFile: 'domain-intelligence.yml',
+        triggerSource: parsed.triggerSource, workspaceScope: parsed.workspaceId ?? 'all',
+        githubRunId: effEnv.GITHUB_RUN_ID || null, baseMaxShards: baseBudget.maxShards
+      })
+    : { maxShards: baseBudget.maxShards, capped: false };
+  const budget = { ...baseBudget, maxShards: overnightSync.maxShards };
+  const shardCount = computeDomainShardCount(dueCount, {
+    triggerSource: parsed.triggerSource, maxShards: overnightSync.capped ? overnightSync.maxShards : null, env: effEnv
+  });
   const shards = Array.from({ length: shardCount }, (_, idx) => ({
     worker_index: idx, worker_total: shardCount, shard_slot: idx + 1
   }));
