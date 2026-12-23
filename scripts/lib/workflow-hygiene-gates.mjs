@@ -196,6 +196,9 @@ function checkStage5RollupFirstContract(jobs, errors) {
     if (!hasYamlKeyInSection(headerLines, 4, 'outputs', 'rollup_ran', /steps\.plan\.outputs\.rollup_ran/)) {
       errors.push('domain-intelligence.yml [job:plan-domains]: must expose rollup_ran output from steps.plan.outputs.rollup_ran.');
     }
+    if (!hasYamlKeyInSection(headerLines, 4, 'outputs', 'rollup_mutated', /steps\.plan\.outputs\.rollup_mutated/)) {
+      errors.push('domain-intelligence.yml [job:plan-domains]: must expose rollup_mutated output from steps.plan.outputs.rollup_mutated.');
+    }
     if (hasYamlKeyInSection(headerLines, 4, 'outputs', 'needs_rollup', /.+/)) {
       errors.push('domain-intelligence.yml [job:plan-domains]: stale needs_rollup output must be replaced by rollup_ran.');
     }
@@ -206,6 +209,9 @@ function checkStage5RollupFirstContract(jobs, errors) {
     const ifVal = collectMultilineKeyEntries(headerLines, IF_KEY_SET)[0]?.value || '';
     if (!ifVal.includes("needs.plan-domains.outputs.rollup_ran == 'true'")) {
       errors.push("domain-intelligence.yml [job:notify-cache]: if: must gate on needs.plan-domains.outputs.rollup_ran == 'true'.");
+    }
+    if (!ifVal.includes("needs.plan-domains.outputs.rollup_mutated == 'true'")) {
+      errors.push("domain-intelligence.yml [job:notify-cache]: if: must gate on needs.plan-domains.outputs.rollup_mutated == 'true'.");
     }
     if (/\bneeds_rollup\b/.test(ifVal)) {
       errors.push('domain-intelligence.yml [job:notify-cache]: stale needs_rollup reference in if: must use rollup_ran.');
@@ -252,6 +258,9 @@ function checkOvernightStageTogglesAndFallback(jobs, errors) {
         }
         if (!/needs\.preflight-guard\.outputs\.run_stage5_domain_intel/.test(envEntries.get('STAGE5_ENABLED') || '')) {
           errors.push('overnight-orchestrator.yml [job:maintenance-retention]: must pass STAGE5_ENABLED from needs.preflight-guard.outputs.run_stage5_domain_intel.');
+        }
+        if (!/needs\.domain-intelligence\.outputs\.rollup_ran/.test(envEntries.get('STAGE5_ROLLUP_RAN') || '')) {
+          errors.push('overnight-orchestrator.yml [job:maintenance-retention]: must pass STAGE5_ROLLUP_RAN from needs.domain-intelligence.outputs.rollup_ran.');
         }
       }
       if (NOTIFY_FANOUT_ACTION_RE.test(stepLines.join('\n'))) {

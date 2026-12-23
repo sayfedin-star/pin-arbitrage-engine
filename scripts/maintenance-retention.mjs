@@ -140,12 +140,23 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
 
   const stage5Result = String(env?.STAGE5_RESULT || '').trim().toLowerCase();
   const stage5Enabled = String(env?.STAGE5_ENABLED || '').trim().toLowerCase();
-  const shouldRefreshRollup = !cfg.dryRun && (stage5Result === 'skipped' || stage5Enabled === 'false');
+  const stage5RollupRan = String(env?.STAGE5_ROLLUP_RAN || '').trim().toLowerCase();
+  const shouldRefreshRollup = !cfg.dryRun && (
+    stage5Result === 'skipped'
+    || stage5Enabled === 'false'
+    || stage5RollupRan === 'false'
+    || (stage5Result === 'failure' && stage5RollupRan !== 'true')
+  );
   let rollupRefreshed = false;
   let rollupSkippedLock = false;
   if (shouldRefreshRollup) {
     const rollupRes = await runRollupRefreshFn(sql, { workspaceId: cfg.workspaceId });
-    rollupRefreshed = Boolean(rollupRes?.success && rollupRes?.completed !== false && !rollupRes?.skipped);
+    rollupRefreshed = Boolean(
+      rollupRes?.success && (
+        (rollupRes?.completed !== false && !rollupRes?.skipped)
+        || Number(rollupRes?.workspaces_refreshed || 0) > 0
+      )
+    );
     rollupSkippedLock = Boolean(rollupRes?.skipped || rollupRes?.completed === false);
   }
 
@@ -171,8 +182,13 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
   const stepSummaryPath = env?.GITHUB_STEP_SUMMARY || null;
   if (stepSummaryPath) {
     const scopeSummary = cfg.workspaceId !== null ? `Workspace #${cfg.workspaceId} (opt-in scoped)` : 'All Workspaces (global sweep)';
+    const rollupReason = stage5Enabled === 'false'
+      ? 'Stage 5 disabled'
+      : (stage5Result === 'skipped'
+          ? 'Stage 5 skipped'
+          : (stage5Result === 'failure' ? 'Stage 5 failed pre-rollup' : 'Stage 5 rollup skipped/lock'));
     const rollupSummary = rollupRefreshed
-      ? 'Refreshed (Stage 5 skipped/disabled)'
+      ? `Refreshed (${rollupReason})`
       : (rollupSkippedLock ? 'Skipped (lock contention)' : 'Not needed');
     const md = '## Stage 6: Standalone Maintenance & Retention\n\n' + renderMarkdownTable(
       ['Metric', 'Value'],

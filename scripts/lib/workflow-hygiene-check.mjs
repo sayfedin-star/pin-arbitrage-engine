@@ -254,6 +254,11 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
       }
     }
   }
+  if (strictHardening && fileName === 'domain-intelligence.yml') {
+    if (!/\brollup_ran:[\s\S]*?\bvalue:\s*\$\{\{\s*jobs\.plan-domains\.outputs\.rollup_ran\s*\}\}/.test(wfHeaderLines.join('\n'))) {
+      errors.push('domain-intelligence.yml: workflow_call must expose rollup_ran output from jobs.plan-domains.outputs.rollup_ran for Stage 6 fallback.');
+    }
+  }
   if (strictHardening && fileName === 'crawler-pipeline.yml') {
     const fleetJob = (jobs.get('crawl-fleet') || []).join('\n');
     if (!/^\s*COMPACT_MATRIX:\s*\$\{\{\s*matrix\.compact_matrix\b/m.test(fleetJob)) {

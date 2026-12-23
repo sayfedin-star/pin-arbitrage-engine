@@ -153,10 +153,13 @@ async function provePillar1And5SystemSettingsPreflightAndStage6(sql) {
     await assert.rejects(() => runInSavepoint(tx, 'sp_pr41_ss_arr', (sp) => sp`UPDATE public.system_settings SET overnight_stages = '[]'::jsonb WHERE id = 1;`), (e) => String(e?.code || '') === '23514');
   });
 
-  // getSystemSettings / updateSystemSettings live round-trip (always restored to all-true in finally)
+  // getSystemSettings / updateSystemSettings live round-trip + 4-way concurrent atomic merge (0 lost updates; always restored in finally)
   assert.deepEqual((await getSystemSettings(sql)).overnight_stages, { ...DEFAULT_OVERNIGHT_STAGES });
   try {
-    const patched = await updateSystemSettings(sql, { stage3_taxonomy: false, stage5_domain_intel: false });
+    await Promise.all(OVERNIGHT_STAGE_KEYS.map((k) => updateSystemSettings(sql, { [k]: false })));
+    const allOff = await getSystemSettings(sql);
+    assert.deepEqual(allOff.overnight_stages, { stage2_creator_sync: false, stage3_taxonomy: false, stage4_creator_metrics: false, stage5_domain_intel: false }, '4-way concurrent updateSystemSettings must preserve every toggle (0 lost updates)');
+    const patched = await updateSystemSettings(sql, { stage2_creator_sync: true, stage4_creator_metrics: true });
     assert.deepEqual(patched.overnight_stages, { stage2_creator_sync: true, stage3_taxonomy: false, stage4_creator_metrics: true, stage5_domain_intel: false });
     assert.equal(typeof patched.updated_at, 'string');
     assert.deepEqual((await getSystemSettings(sql)).overnight_stages, patched.overnight_stages);
@@ -167,8 +170,8 @@ async function provePillar1And5SystemSettingsPreflightAndStage6(sql) {
   for (const k of OVERNIGHT_STAGE_KEYS) assert.equal(restored.overnight_stages[k], true);
 
   // Stage 0 runOvernightPreflight 4-flag emission & Stage 6 runMaintenanceRetention rollup fallback
-  await withTempSyntheticRepo('pae-pg16-pr41-p15-', { 'pre1.txt': '', 'pre2.txt': '', 'm1.txt': '', 'm2.txt': '' }, async (dir) => {
-    const [pre1, pre2, m1, m2] = ['pre1.txt', 'pre2.txt', 'm1.txt', 'm2.txt'].map((f) => path.join(dir, f));
+  await withTempSyntheticRepo('pae-pg16-pr41-p15-', { 'pre1.txt': '', 'pre2.txt': '', 'm1.txt': '', 'm2.txt': '', 'm3.txt': '', 'm4.txt': '' }, async (dir) => {
+    const [pre1, pre2, m1, m2, m3, m4] = ['pre1.txt', 'pre2.txt', 'm1.txt', 'm2.txt', 'm3.txt', 'm4.txt'].map((f) => path.join(dir, f));
     await withRolledBackTx(sql, async (tx) => {
       await tx`DELETE FROM public.trends_cache WHERE cache_kind = 'overnight_state' AND filter_key IN ('active_stage', 'run_guard:2026-12-23');`;
       await updateSystemSettings(tx, { stage2_creator_sync: false, stage3_taxonomy: true, stage4_creator_metrics: false, stage5_domain_intel: false });
@@ -200,10 +203,21 @@ async function provePillar1And5SystemSettingsPreflightAndStage6(sql) {
         assert.deepEqual([rRow?.domain, Number(rRow?.total_pins)], ['pr41-stage6-fallback.com', 1]);
 
         await tx`DELETE FROM public.domain_intelligence_rollup WHERE workspace_id = ${wid};`;
-        await runMaintenanceRetention({ sql: tx, argv: [`--workspace-id=${wid}`], env: { STAGE5_RESULT: 'success', STAGE5_ENABLED: 'true', GITHUB_OUTPUT: m2 } });
+        await runMaintenanceRetention({ sql: tx, argv: [`--workspace-id=${wid}`], env: { STAGE5_RESULT: 'success', STAGE5_ENABLED: 'true', STAGE5_ROLLUP_RAN: 'true', GITHUB_OUTPUT: m2 } });
         assert.equal(parseKvLines(await readTempFileText(m2)).rollup_refreshed, 'false');
         const [rAbsent] = await tx`SELECT COUNT(*)::int AS cnt FROM public.domain_intelligence_rollup WHERE workspace_id = ${wid};`;
         assert.equal(rAbsent.cnt, 0);
+
+        await runMaintenanceRetention({ sql: tx, argv: [`--workspace-id=${wid}`], env: { STAGE5_RESULT: 'success', STAGE5_ENABLED: 'true', STAGE5_ROLLUP_RAN: 'false', GITHUB_OUTPUT: m3 } });
+        assert.equal(parseKvLines(await readTempFileText(m3)).rollup_refreshed, 'true');
+        const [rLockCatchup] = await tx`SELECT COUNT(*)::int AS cnt FROM public.domain_intelligence_rollup WHERE workspace_id = ${wid};`;
+        assert.equal(rLockCatchup.cnt, 1);
+
+        await tx`DELETE FROM public.domain_intelligence_rollup WHERE workspace_id = ${wid};`;
+        await runMaintenanceRetention({ sql: tx, argv: [`--workspace-id=${wid}`], env: { STAGE5_RESULT: 'failure', STAGE5_ENABLED: 'true', STAGE5_ROLLUP_RAN: '', GITHUB_OUTPUT: m4 } });
+        assert.equal(parseKvLines(await readTempFileText(m4)).rollup_refreshed, 'true');
+        const [rFailCatchup] = await tx`SELECT COUNT(*)::int AS cnt FROM public.domain_intelligence_rollup WHERE workspace_id = ${wid};`;
+        assert.equal(rFailCatchup.cnt, 1);
       } finally {
         invalidateWorkspaceCaches(wid);
       }

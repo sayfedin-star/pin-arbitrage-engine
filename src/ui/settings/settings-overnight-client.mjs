@@ -18,11 +18,9 @@ export function getSettingsOvernightClientMembersJs() {
     systemSettingsError: '',
     _systemSettingsReqSeq: 0,
     _systemSettingsInFlight: 0,
-
     overnightEnabledCount() {
       return ${keysJson}.filter((k) => this.overnightStages && this.overnightStages[k] !== false).length;
     },
-
     formatSystemSettingsUpdatedAtUtc(iso) {
       if (!iso) return '\u2014';
       const lbl = typeof this.formatUtcDateTime === 'function' ? this.formatUtcDateTime(iso) : '';
@@ -30,13 +28,11 @@ export function getSettingsOvernightClientMembersJs() {
       const d = new Date(iso);
       return Number.isNaN(d.getTime()) ? String(iso) : (d.toISOString().slice(0, 16).replace('T', ' ') + ' UTC');
     },
-
     _applyOvernightStagesPayload(raw, fallback) {
       const next = {};
       for (const k of ${keysJson}) next[k] = typeof raw[k] === 'boolean' ? raw[k] : Boolean(fallback[k]);
       this.overnightStages = next;
     },
-
     async loadSystemSettings() {
       const seq = ++this._systemSettingsReqSeq;
       this._systemSettingsInFlight += 1;
@@ -63,8 +59,11 @@ export function getSettingsOvernightClientMembersJs() {
       }
     },
 
-    async toggleOvernightStage(stageKey, nextVal) {
-      if (!${keysJson}.includes(stageKey) || this.savingOvernightStage) return;
+    async toggleOvernightStage(stageKey, nextVal, inputEl) {
+      if (!${keysJson}.includes(stageKey) || this.savingOvernightStage) {
+        if (inputEl && typeof inputEl === 'object') inputEl.checked = Boolean(this.overnightStages?.[stageKey]);
+        return;
+      }
       const prevVal = Boolean(this.overnightStages?.[stageKey]);
       const targetVal = typeof nextVal === 'boolean' ? nextVal : !prevVal;
       this._systemSettingsReqSeq += 1;
@@ -80,6 +79,7 @@ export function getSettingsOvernightClientMembersJs() {
         this.notify('Overnight pipeline stage updated', 'success');
       } catch (err) {
         this.overnightStages = { ...this.overnightStages, [stageKey]: prevVal };
+        if (inputEl && typeof inputEl === 'object') inputEl.checked = prevVal;
         this.systemSettingsError = err?.message || 'Could not update overnight stage';
         this.notify(this.systemSettingsError, 'error');
       } finally {

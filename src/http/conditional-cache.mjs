@@ -16,6 +16,7 @@ import { appendVaryHeader, isCompressibleContentType } from './compression.mjs';
 const STRICT_NO_STORE_EXACT_PATHS = new Set([
   '/login',
   '/api/health',
+  '/api/system/settings',
   '/api/workspaces/settings',
   '/api/workspaces/storage',
   '/api/watchlist',

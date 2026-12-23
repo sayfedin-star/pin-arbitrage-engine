@@ -85,6 +85,10 @@ on:
         required: false
         type: string
         default: 'overnight'
+    outputs:
+      rollup_ran:
+        description: 'Whether Stage 0 completed a full domain_intelligence_rollup refresh without lock contention'
+        value: ${{ jobs.plan-domains.outputs.rollup_ran }}
     secrets:
       DATABASE_URL:
         required: true
@@ -127,6 +131,7 @@ jobs:
       shard_count: ${{ steps.plan.outputs.shard_count }}
       shards: ${{ steps.plan.outputs.shards }}
       rollup_ran: ${{ steps.plan.outputs.rollup_ran }}
+      rollup_mutated: ${{ steps.plan.outputs.rollup_mutated }}
       manifest_key: ${{ steps.plan.outputs.manifest_key }}
     steps:
       - name: 1. Checkout repository
@@ -230,7 +235,7 @@ jobs:
   notify-cache:
     name: Stage 2 - Notify VPS Cache (Domains)
     needs: [plan-domains, enrich-domains]
-    if: always() && !cancelled() && needs.plan-domains.result == 'success' && (needs.plan-domains.outputs.has_work == 'true' || needs.plan-domains.outputs.rollup_ran == 'true')
+    if: always() && !cancelled() && needs.plan-domains.result == 'success' && (needs.plan-domains.outputs.has_work == 'true' || needs.plan-domains.outputs.rollup_ran == 'true' || needs.plan-domains.outputs.rollup_mutated == 'true')
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:

@@ -91,19 +91,18 @@ export async function updateSystemSettings(sql, stagesPatch) {
   if (!sql || typeof sql !== 'function') {
     throw Object.assign(new Error('Database connection unavailable.'), { status: 503, statusCode: 503, code: 'DB_UNAVAILABLE' });
   }
-  const current = await getSystemSettings(sql, { throwOnTransient: true });
-  const nextStages = { ...current.overnight_stages, ...norm.stagesPatch };
+  const insertStages = { ...DEFAULT_OVERNIGHT_STAGES, ...norm.stagesPatch };
   const rows = await sql`
     INSERT INTO system_settings (id, overnight_stages, updated_at)
-    VALUES (1, ${jsonbParam(sql, nextStages)}, NOW())
+    VALUES (1, ${jsonbParam(sql, insertStages)}, NOW())
     ON CONFLICT (id) DO UPDATE SET
-      overnight_stages = EXCLUDED.overnight_stages,
+      overnight_stages = (${jsonbParam(sql, DEFAULT_OVERNIGHT_STAGES)} || COALESCE(system_settings.overnight_stages, '{}'::jsonb) || ${jsonbParam(sql, norm.stagesPatch)}),
       updated_at = NOW()
     RETURNING overnight_stages, updated_at;
   `;
   const saved = Array.isArray(rows) ? (rows[0] || null) : null;
   return {
-    overnight_stages: mergeOvernightStages(saved?.overnight_stages, nextStages),
+    overnight_stages: mergeOvernightStages(saved?.overnight_stages, insertStages),
     updated_at: toIsoOrNull(saved?.updated_at) || new Date().toISOString()
   };
 }

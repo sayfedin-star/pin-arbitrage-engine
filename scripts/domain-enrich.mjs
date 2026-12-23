@@ -205,10 +205,12 @@ async function collectDueDomainManifest(sql, { workspaceId, folderId, mode, forc
 export async function runDomainEnrichPlan(sql, parsed) {
   const isNightlyTrigger = parsed.triggerSource === 'cron' || parsed.triggerSource === 'overnight';
   let rollupRan = false;
+  let rollupMutated = false;
 
   if (parsed.mode === 'rollup') {
     const rollupRes = await runDomainRollupRefresh(sql, { workspaceId: parsed.workspaceId });
     rollupRan = Boolean(rollupRes?.success && rollupRes?.completed !== false && !rollupRes?.skipped);
+    rollupMutated = rollupRan || Boolean(rollupRes?.success && Number(rollupRes?.workspaces_refreshed || 0) > 0);
   } else if (parsed.mode === 'all') {
     const shouldRunRollup = isNightlyTrigger
       || parsed.forceRefresh
@@ -216,6 +218,7 @@ export async function runDomainEnrichPlan(sql, parsed) {
     if (shouldRunRollup) {
       const rollupRes = await runDomainRollupRefresh(sql, { workspaceId: parsed.workspaceId });
       rollupRan = Boolean(rollupRes?.success && rollupRes?.completed !== false && !rollupRes?.skipped);
+      rollupMutated = rollupRan || Boolean(rollupRes?.success && Number(rollupRes?.workspaces_refreshed || 0) > 0);
     }
   }
 
@@ -283,13 +286,14 @@ export async function runDomainEnrichPlan(sql, parsed) {
   await writeGitHubOutput('shards', JSON.stringify(shards), githubOutputPath);
   await writeGitHubOutput('manifest_key', manifestKey, githubOutputPath);
   await writeGitHubOutput('rollup_ran', rollupRan ? 'true' : 'false', githubOutputPath);
+  await writeGitHubOutput('rollup_mutated', rollupMutated ? 'true' : 'false', githubOutputPath);
 
   console.log(
     `[DomainEnrich:Plan] mode=${parsed.mode} ws=${parsed.workspaceId ?? 'all'} folder=${parsed.folderId ?? 'all'} ` +
     `trigger=${parsed.triggerSource} lane=${budget.lane} force=${parsed.forceRefresh} whoisDue=${whoisDue} adsDue=${adsDue} ` +
-    `due=${dueCount} shards=${shardCount}/${budget.maxShards} manifest=${manifestKey || 'none'} rollupRan=${rollupRan} useRollupSource=${useRollupSource}`
+    `due=${dueCount} shards=${shardCount}/${budget.maxShards} manifest=${manifestKey || 'none'} rollupRan=${rollupRan} rollupMutated=${rollupMutated} useRollupSource=${useRollupSource}`
   );
-  return { hasWork, dueCount, whoisDue, adsDue, shardCount, shards, manifestKey, lane: budget.lane, maxShards: budget.maxShards, rollupRan, useRollupSource };
+  return { hasWork, dueCount, whoisDue, adsDue, shardCount, shards, manifestKey, lane: budget.lane, maxShards: budget.maxShards, rollupRan, rollupMutated, useRollupSource };
 }
 
 async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {

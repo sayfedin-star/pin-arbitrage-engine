@@ -308,6 +308,7 @@ jobs:
           GITHUB_RUN_ID: ${{ github.run_id }}
           STAGE5_RESULT: ${{ needs.domain-intelligence.result }}
           STAGE5_ENABLED: ${{ needs.preflight-guard.outputs.run_stage5_domain_intel }}
+          STAGE5_ROLLUP_RAN: ${{ needs.domain-intelligence.outputs.rollup_ran }}
         run: node scripts/maintenance-retention.mjs
 
       - name: 5. Invalidate VPS Domains Cache (Stage 6 Rollup Fallback)

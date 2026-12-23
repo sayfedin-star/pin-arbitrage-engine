@@ -28,7 +28,7 @@ const OVERNIGHT_STAGE_ROWS = Object.freeze([
     key: 'stage4_creator_metrics',
     id: 'set-overnight-stage4',
     title: 'Stage 4 · Creator Profile Metrics',
-    desc: 'Polls daily audience reach, profile views, follower counts, and total pins for tracked creators.'
+    desc: 'Polls daily creator audience metrics, follower counts, and total pins for tracked creators.'
   },
   {
     key: 'stage5_domain_intel',
@@ -46,7 +46,7 @@ function renderStageRow(stage) {
     </div>
     <div class="flex items-center gap-2 shrink-0 pt-0.5">
       <span class="text-[10px] font-mono uppercase font-semibold px-1.5 py-0.5 rounded border" :class="overnightStages.${stage.key} ? '${TOGGLE_ON}' : '${TOGGLE_OFF}'" x-text="savingOvernightStage === '${stage.key}' ? 'Saving...' : (overnightStages.${stage.key} ? 'ON' : 'OFF')">ON</span>
-      <input id="${stage.id}" type="checkbox" :checked="Boolean(overnightStages.${stage.key})" :disabled="isLoadingSystemSettings || Boolean(savingOvernightStage)" @change="toggleOvernightStage('${stage.key}', $event.target.checked)" class="${CHK}" />
+      <input id="${stage.id}" type="checkbox" :checked="Boolean(overnightStages.${stage.key})" :disabled="isLoadingSystemSettings || Boolean(savingOvernightStage)" @change="toggleOvernightStage('${stage.key}', $event.target.checked, $event.target)" class="${CHK}" />
     </div>
   </div>`;
 }

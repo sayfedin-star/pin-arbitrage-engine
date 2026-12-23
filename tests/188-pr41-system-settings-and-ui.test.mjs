@@ -24,6 +24,7 @@ import {
   updateSystemSettings
 } from '../src/modules/system/system-settings-store.mjs';
 import { workspaceSettingsBootstrapCache } from '../src/lib/cache-registry.mjs';
+import { isStrictNoStorePath } from '../src/http/conditional-cache.mjs';
 import { SYSTEM_SETTINGS_200_SCHEMA } from '../src/routes/schemas/hot-responses.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
@@ -55,8 +56,12 @@ function makeStatefulSystemSql(initialStages = null, initialUpdatedAt = '2026-12
       return row ? [{ ...row, overnight_stages: { ...row.overnight_stages } }] : [];
     }
     if (/INSERT\s+INTO\s+(?:public\.)?system_settings/i.test(text)) {
-      const parsed = typeof values[0] === 'string' ? JSON.parse(values[0]) : values[0];
-      row = { overnight_stages: { ...parsed }, updated_at: '2026-12-23T14:30:00.000Z' };
+      const parseVal = (v) => (typeof v === 'string' ? JSON.parse(v) : v);
+      const insertObj = parseVal(values[0]);
+      const defaultsObj = values.length >= 3 ? parseVal(values[1]) : DEFAULT_OVERNIGHT_STAGES;
+      const patchObj = values.length >= 3 ? parseVal(values[2]) : insertObj;
+      const nextStages = row ? { ...defaultsObj, ...row.overnight_stages, ...patchObj } : { ...insertObj };
+      row = { overnight_stages: nextStages, updated_at: '2026-12-23T14:30:00.000Z' };
       return [{ ...row, overnight_stages: { ...row.overnight_stages } }];
     }
     return [];
@@ -154,7 +159,7 @@ describe('188.2 System Settings Store Unit Contracts', () => {
     });
     await assert.rejects(() => getSystemSettings(transientSql, { throwOnTransient: true }), (err) => err.code === '53300');
 
-    // updateSystemSettings merges over current DB row, writes via OID-3802 jsonbParam, and rejects bad patch before SQL
+    // updateSystemSettings executes 1 atomic INSERT..ON CONFLICT JSONB merge (0 prior SELECT), binds OID-3802 jsonbParam, and rejects bad patch before SQL
     const { sql, getRow } = makeStatefulSystemSql({
       stage2_creator_sync: false, stage3_taxonomy: true, stage4_creator_metrics: true, stage5_domain_intel: true
     });
@@ -164,11 +169,12 @@ describe('188.2 System Settings Store Unit Contracts', () => {
       updated_at: '2026-12-23T14:30:00.000Z'
     });
     assert.deepEqual(getRow().overnight_stages, updated.overnight_stages);
+    assert.equal(sql.calls.length, 1, 'updateSystemSettings must perform strictly 1 atomic SQL statement (0 unlocked read-modify-write SELECT)');
 
-    const insertCall = sql.calls.find((c) => /INSERT INTO system_settings/i.test(c.sql));
-    assert.ok(insertCall, 'updateSystemSettings must execute INSERT INTO system_settings ON CONFLICT');
-    assert.equal(insertCall.paramOids.includes(3802), true, 'JSONB write must bind via OID-3802 jsonbParam');
-    assert.equal(/::jsonb/i.test(insertCall.sql), false, 'Dynamic JSONB write must never use ::jsonb cast');
+    const insertCall = sql.calls[0];
+    assert.match(insertCall.sql, /INSERT INTO system_settings[\s\S]*ON CONFLICT \(id\) DO UPDATE SET[\s\S]*\|\|[\s\S]*COALESCE\(system_settings\.overnight_stages,\s*'\{\}'::jsonb\)\s*\|\|/i);
+    assert.deepEqual(insertCall.paramOids, [3802, 3802, 3802], 'All 3 dynamic JSONB params must bind via OID-3802 jsonbParam');
+    assert.equal(/\$\d+::jsonb|\?::jsonb/i.test(insertCall.sql), false, 'Dynamic JSONB write must never use dynamic ::jsonb cast');
 
     const callsBeforeBad = sql.calls.length;
     await assert.rejects(() => updateSystemSettings(sql, { stage1_daily_pulse: false }), (err) => err.status === 400);
@@ -179,6 +185,8 @@ describe('188.2 System Settings Store Unit Contracts', () => {
 
 describe('188.3 HTTP API Routes GET / PATCH /api/system/settings', () => {
   it('enforces auth/CSRF, closed schema, no-store, strict PATCH body, 405, 503, and 0 workspace cache invalidation', async () => {
+    assert.equal(isStrictNoStorePath({ url: '/api/system/settings' }), true, '/api/system/settings must be registered in STRICT_NO_STORE_EXACT_PATHS');
+    assert.equal(isStrictNoStorePath({ url: '/api/system/settings?t=1' }), true);
     assert.equal(SYSTEM_SETTINGS_200_SCHEMA.additionalProperties, false);
     assert.equal(SYSTEM_SETTINGS_200_SCHEMA.properties.overnight_stages.additionalProperties, false);
 
@@ -315,9 +323,11 @@ describe('188.4 /settings Card 8 SSR Markup & Alpine Client Behavior', () => {
       assert.equal(html.includes(banned), false, `Card 8 HTML must not contain ${banned}`);
       assert.equal(jsCode.includes(banned), false, `Settings client JS must not contain ${banned}`);
     }
+    assert.equal(/Profile Views|Monthly Reach/i.test(html), false, 'Card 8 HTML must not use legacy Profile Views / Monthly Reach copy');
 
     let failPatch = false;
     let deferredSystemGet = null;
+    let deferredSystemPatch = null;
     let systemGetResponse = {
       success: true,
       overnight_stages: { stage2_creator_sync: true, stage3_taxonomy: false, stage4_creator_metrics: true, stage5_domain_intel: true },
@@ -344,6 +354,7 @@ describe('188.4 /settings Card 8 SSR Markup & Alpine Client Behavior', () => {
           return okJson(systemGetResponse);
         }
         if (u === '/api/system/settings' && method === 'PATCH') {
+          if (deferredSystemPatch) { const p = deferredSystemPatch; deferredSystemPatch = null; return p; }
           if (failPatch) return okJson({ success: false, error: 'INTERNAL_SERVER_ERROR', message: 'DB write failed' }, 500);
           systemGetResponse = {
             success: true,
@@ -382,12 +393,32 @@ describe('188.4 /settings Card 8 SSR Markup & Alpine Client Behavior', () => {
     assert.equal(vm.formatSystemSettingsUpdatedAtUtc(vm.systemSettingsUpdatedAt), '2026-12-23 18:05 UTC');
     assert.equal(vm.form.default_serp_top_n, 42, 'Card 8 instant toggle must preserve unsaved Cards 1–4 edits');
 
-    // Error rollback on failed PATCH (reverts toggle, sets Card 8 error, leaves top-level errorMessage empty)
+    // Error rollback on failed PATCH (reverts toggle & DOM input.checked, sets Card 8 error, leaves top-level errorMessage empty)
     failPatch = true;
-    await vm.toggleOvernightStage('stage2_creator_sync', false);
+    const failInputEl = { checked: false };
+    await vm.toggleOvernightStage('stage2_creator_sync', false, failInputEl);
     assert.equal(vm.overnightStages.stage2_creator_sync, true, 'Failed PATCH must roll back toggle to previous value');
+    assert.equal(failInputEl.checked, true, 'Failed PATCH must restore inputEl.checked on rollback');
     assert.ok(vm.systemSettingsError.includes('DB write failed'));
     assert.equal(vm.errorMessage, '', 'Card 8 error must not clobber top-level errorMessage');
+
+    // Same-frame early-return guard: concurrent second toggle while PATCH is in flight resyncs inputEl.checked without firing 2nd PATCH
+    failPatch = false;
+    let resolveSlowPatch;
+    deferredSystemPatch = new Promise((r) => { resolveSlowPatch = r; });
+    const patchCountBefore = requests.filter((r) => r.url === '/api/system/settings' && r.method === 'PATCH').length;
+    const firstToggle = vm.toggleOvernightStage('stage4_creator_metrics', false, { checked: false });
+    const secondInputEl = { checked: true };
+    await vm.toggleOvernightStage('stage3_taxonomy', true, secondInputEl);
+    assert.equal(secondInputEl.checked, false, 'Early-return guard must resync DOM checkbox to overnightStages state');
+    assert.equal(requests.filter((r) => r.url === '/api/system/settings' && r.method === 'PATCH').length, patchCountBefore + 1);
+    resolveSlowPatch(okJson({
+      success: true,
+      overnight_stages: { ...systemGetResponse.overnight_stages, stage4_creator_metrics: false },
+      updated_at: '2026-12-23T18:10:00.000Z'
+    }));
+    await firstToggle;
+    assert.equal(vm.overnightStages.stage4_creator_metrics, false);
 
     // Catch-all { success: true } without overnight_stages (tests/126 & tests/140 mock compatibility)
     failPatch = false;
