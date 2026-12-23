@@ -35,11 +35,11 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
       [0, 0, 0, 0, 0, 0]
     );
     assert.deepEqual(
-      [1, 25, 26, 50, 100, 200, 450, 500, 900, 2500].map((n) => computeDomainShardCount(n)),
-      [1, 1, 2, 2, 4, 8, 12, 12, 12, 12]
+      [1, 75, 76, 150, 300, 600, 900, 1500, 2500].map((n) => computeDomainShardCount(n)),
+      [1, 1, 2, 2, 4, 8, 12, 12, 12]
     );
     assert.deepEqual(
-      [1, 50, 200, 500].map((n) => computeDomainShardCount(n, { triggerSource: 'fanout' })),
+      [1, 150, 450, 900].map((n) => computeDomainShardCount(n, { triggerSource: 'fanout' })),
       [1, 2, 6, 6]
     );
 
@@ -60,8 +60,8 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
     assert.deepEqual(plan12.shards[0], { worker_index: 0, worker_total: 12, shard_slot: 1 });
     assert.deepEqual(plan12.shards[11], { worker_index: 11, worker_total: 12, shard_slot: 12 });
 
-    const cappedPlan = await runDomainEnrichPlan(bigSql, parseDomainEnrichArgs(['--plan', '--mode=full', '--max-limit=200'], {}));
-    assert.deepEqual([cappedPlan.dueCount, cappedPlan.shardCount, cappedPlan.shards.length], [200, 8, 8]);
+    const cappedPlan = await runDomainEnrichPlan(bigSql, parseDomainEnrichArgs(['--plan', '--mode=full', '--max-limit=600'], {}));
+    assert.deepEqual([cappedPlan.dueCount, cappedPlan.shardCount, cappedPlan.shards.length], [600, 8, 8]);
 
     const subCappedPlan = await runDomainEnrichPlan(bigSql, parseDomainEnrichArgs(['--plan', '--mode=full', '--max-limit=8'], {}));
     assert.deepEqual([subCappedPlan.hasWork, subCappedPlan.dueCount, subCappedPlan.shardCount, subCappedPlan.shards.length], [true, 8, 1, 1]);
@@ -79,8 +79,8 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
       [{}, 12]
     ]) {
       assert.deepEqual(
-        [0, 1, 50, 51, 250, 1000, 2000, 5000].map((n) => computeDynamicShardPlan(n, opts).shardCount),
-        [0, 1, 1, 2, 5, expMax, expMax, expMax]
+        [0, 1, 100, 101, 500, 1200, 2000, 5000].map((n) => computeDynamicShardPlan(n, opts).shardCount),
+        [0, 1, 1, 2, 5, Math.min(12, expMax), expMax, expMax]
       );
     }
     const planFan = computeDynamicShardPlan(2000, { triggerSource: 'fanout' });
@@ -100,7 +100,7 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
       [0, 0, 0, 0, 0, 0]
     );
     assert.deepEqual(
-      [1, 40, 41, 80, 360, 800, 5000].map((n) => computeCreatorMetricsShardCount(n)),
+      [1, 350, 351, 700, 3150, 4200, 9000].map((n) => computeCreatorMetricsShardCount(n)),
       [1, 1, 2, 2, 9, 12, 12]
     );
     assert.equal(computeCreatorMetricsShardCount(5000, { triggerSource: 'fanout' }), 6);

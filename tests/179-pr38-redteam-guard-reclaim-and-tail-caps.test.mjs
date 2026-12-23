@@ -191,7 +191,7 @@ describe('179.3 [P1-5] Related Pins Stage 0 (plan-crawl & plan-enrich) <= 4 Manu
       pin_id: String(700000000000 + i), workspace_id: 1, label: `Seed ${i + 1}`, max_pages: 60, campaign_links: []
     }));
     const sql = createOvernightReclaimSql((q) => {
-      if (/COUNT\(DISTINCT cgn\.candidate_pin_id\)/i.test(q)) return [{ cnt: 2000 }];
+      if (/COUNT\(DISTINCT cgn\.candidate_pin_id\)/i.test(q)) return [{ cnt: 5000 }];
       return [];
     });
     await writeOvernightStageHeartbeat(sql, { stage: 'daily_pulse', workspaceScope: 'all', githubRunId: 'ov-dp', ttlMs: 600_000, nowMs });

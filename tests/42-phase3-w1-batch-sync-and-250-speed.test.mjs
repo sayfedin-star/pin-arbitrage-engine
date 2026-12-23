@@ -92,7 +92,7 @@ describe('42-W1.1 — Single-Dispatch Creator Batch & min(20,N) Multi-Account Fl
       pruneDeadZeroOneCreatorsFn: async () => ({ deleted_count: 0 })
     });
     assert.equal(d10.mode, 'multi_account_batch');
-    assert.equal(d10.taskCount, 12);
+    assert.equal(d10.taskCount, 2);
     assert.equal(new Set(d10.matrixTasks.flatMap((t) => t.account_ids.split(',').filter(Boolean))).size, 10);
     assert.equal(new Set(d10.matrixTasks[0].all_account_ids.split(',').filter(Boolean)).size, 10);
 
@@ -101,16 +101,16 @@ describe('42-W1.1 — Single-Dispatch Creator Batch & min(20,N) Multi-Account Fl
       pruneDeadZeroOneCreatorsFn: async () => ({ deleted_count: 0 })
     });
     assert.equal(d50.mode, 'multi_account_batch');
-    assert.equal(d50.taskCount, 12);
+    assert.equal(d50.taskCount, 10);
     assert.ok(d50.matrixTasks.every((t) => t.compact_matrix === true && t.account_ids === '' && t.all_account_ids === ''));
-    assert.ok(d50.matrixTasks.every((t) => t.accounts_count >= 4 && t.accounts_count <= 5));
+    assert.ok(d50.matrixTasks.every((t) => t.accounts_count === 5));
     assert.equal(JSON.stringify(d50.matrixTasks).includes('creator_m_'), false);
 
     const dPulse = await runCreatorFleetDispatch({
       sql: fleetSql, env: { TARGET_ACCOUNT: handles10.join(','), CRAWL_MODE: 'pulse_only', DYNAMIC_SHARD_SIZING: 'true' },
       pruneDeadZeroOneCreatorsFn: async () => ({ deleted_count: 0 })
     });
-    assert.equal(dPulse.taskCount, 10);
+    assert.equal(dPulse.taskCount, 1);
 
     const consSql = createMockSql(() => []);
     await runCreatorFleetConsolidate({

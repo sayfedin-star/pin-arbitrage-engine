@@ -245,6 +245,7 @@ function applyNarrowedEpochScopes(epochScopes, scopeSet, { fids, kids, pids }) {
     }
   }
   if (epochScopes.has('pins') && noEntityFilter) epochScopes.add('pins_ws');
+  if (epochScopes.has('domains') && noEntityFilter) epochScopes.add('domains_ws');
   if (epochScopes.has('watchlist') && !hasPids) epochScopes.add('watchlist_ws');
   if (epochScopes.has('keywords')) {
     if (hasKids) { for (const kid of kids) epochScopes.add(`kw_k_${kid}`); }

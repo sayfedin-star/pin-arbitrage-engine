@@ -20,11 +20,11 @@ import { pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-cr
 import {
   isCiRedactionEnabled, formatOpaqueShardLabel, redactCredentialSecrets, redactCreator, redactFolder, redactText
 } from '../src/lib/ci-redaction.mjs';
-import { isWildcardTarget, shouldUseCompactMatrix } from './lib/fleet-matrix.mjs';
+import { isWildcardTarget, resolveOptionAShardCount, shouldUseCompactMatrix } from './lib/fleet-matrix.mjs';
 import { resolveFleetLaneBudget } from './lib/fleet-lane-budget.mjs';
 import { syncStage0OvernightHeartbeatOrCap } from '../src/modules/overnight/overnight-collision-guard.mjs';
 import {
-  appendStepSummary, resolveDynamicFleetWorkerCount, parseOptionalWorkspaceId,
+  appendStepSummary, parseOptionalWorkspaceId,
   formatFleetStatusBadge, enforceBoundedFleetMatrix, emitFleetDispatchOutputs,
   parseFleetStageArgs, runTwoStageFleetCli
 } from './lib/fleet-runner.mjs';
@@ -39,24 +39,6 @@ import {
 } from './lib/creator-fleet-reports.mjs';
 
 export const VALID_CREATOR_FLEET_STAGES = Object.freeze(['dispatch', 'consolidate']);
-
-async function queryBatchWorkloadCount(sql, competitorIds, { workspaceId = null } = {}) {
-  if (!Array.isArray(competitorIds) || competitorIds.length === 0) return 0;
-  const [row] = await sql`
-    SELECT (
-      (SELECT COUNT(DISTINCT wctp.pin_id)::int
-       FROM public.workspace_creator_tracked_pins wctp
-       WHERE wctp.is_active = TRUE
-         AND wctp.competitor_id = ANY(${competitorIds}::int[])
-         AND (${workspaceId}::int IS NULL OR wctp.workspace_id = ${workspaceId}))
-      +
-      (SELECT COALESCE(SUM(GREATEST(COALESCE(cb.pin_count, 0), 1)), 0)::int
-       FROM public.competitor_boards cb
-       WHERE cb.competitor_id = ANY(${competitorIds}::int[]))
-    )::int AS workload_count;
-  `;
-  return Math.max(0, Number(row?.workload_count || 0));
-}
 
 async function runDeadCreatorPruneSafe(sql, pruneFn, logPrefix) {
   try {
@@ -197,8 +179,8 @@ export async function runCreatorFleetDispatch({
     const crawlMode = rawCrawlMode || 'refresh';
     const isPulseOnlyDispatch = crawlMode === 'pulse_only';
 
-    if (activeProfiles.length === 0 && (isPulseOnlyDispatch || counts.activeTrackedPinsCount === 0)) {
-      console.log('[!] Warning: Zero active creator profiles and zero tracked creator pins found. Emitting empty matrix.');
+    if (activeProfiles.length === 0 && (isPulseOnlyDispatch || counts.fullSweepDueCreators === 0)) {
+      console.log('[!] Warning: Zero active creator profiles found. Emitting empty matrix.');
       summaryDetails = {
         mode: isPulseOnlyDispatch ? 'Scheduled Pulse-Only Creator Sweep (0 Active Accounts)' : 'Scheduled Creator Sweep (0 Active Accounts)',
         accountsCount: 0,
@@ -209,8 +191,21 @@ export async function runCreatorFleetDispatch({
       };
     } else {
       const maxPages = isPulseOnlyDispatch ? 1 : (validatedMaxPages ?? 3);
-      const effectivePinWorkload = isPulseOnlyDispatch ? 0 : (counts.activeTrackedPinsCount + activeProfiles.length * (maxPages * 25));
-      const workerCount = resolveDynamicFleetWorkerCount({ itemCount: activeProfiles.length, effectivePinWorkload, maxWorkers: laneBudget.maxShards, env });
+      const activeShards = resolveOptionAShardCount({
+        workload: activeProfiles.length,
+        itemsPerShard: 80,
+        minShards: 1,
+        maxShards: laneBudget.maxShards
+      });
+      const fullSweepShards = isPulseOnlyDispatch
+        ? 0
+        : resolveOptionAShardCount({
+            workload: counts.fullSweepDueCreators,
+            itemsPerShard: 5,
+            minShards: 1,
+            maxShards: laneBudget.maxShards
+          });
+      const workerCount = Math.max(activeShards, fullSweepShards);
       const compactMatrix = shouldUseCompactMatrix({ itemCount: activeProfiles.length }) || exceedsBoardCompactThreshold;
 
       matrixTasks = Array.from({ length: workerCount }, (_, w) => {
@@ -254,13 +249,12 @@ export async function runCreatorFleetDispatch({
     const crawlMode = rawCrawlMode || 'sharded_boards';
     const isPulseOnlyDispatch = crawlMode === 'pulse_only';
     const maxPages = isPulseOnlyDispatch ? 1 : (validatedMaxPages ?? 1000);
-    const dbBatchWorkload = isPulseOnlyDispatch
-      ? 0
-      : await queryBatchWorkloadCount(sql, activeTargets.map((p) => p.id), { workspaceId });
-    const batchPinWorkload = isPulseOnlyDispatch
-      ? 0
-      : Math.max(dbBatchWorkload, activeTargets.reduce((sum, acc) => sum + Math.max(Number(acc?.total_pins || 0), maxPages * 25), 0));
-    const workerCount = resolveDynamicFleetWorkerCount({ itemCount: activeTargets.length, effectivePinWorkload: batchPinWorkload, maxWorkers: laneBudget.maxShards, env });
+    const workerCount = resolveOptionAShardCount({
+      workload: activeTargets.length,
+      itemsPerShard: isPulseOnlyDispatch ? 80 : 5,
+      minShards: 1,
+      maxShards: laneBudget.maxShards
+    });
     const compactMatrix = shouldUseCompactMatrix({ itemCount: activeTargets.length }) || exceedsBoardCompactThreshold;
     const allBatchIdsCsv = compactMatrix ? '' : activeTargets.map((p) => p.id).join(',');
 
@@ -297,8 +291,13 @@ export async function runCreatorFleetDispatch({
     const crawlMode = rawCrawlMode || 'sharded_boards';
     const isPulseOnlyDispatch = crawlMode === 'pulse_only';
     const maxPages = isPulseOnlyDispatch ? 1 : (validatedMaxPages ?? 1000);
-    const effectivePinWorkload = isPulseOnlyDispatch ? 0 : Math.max(Math.max(0, Number(accRow.total_pins) || 0), maxPages * 25);
-    const workerCount = resolveDynamicFleetWorkerCount({ itemCount: 1, effectivePinWorkload, maxWorkers: laneBudget.maxShards, env });
+    const effectivePinWorkload = isPulseOnlyDispatch ? 1 : Math.max(Math.max(0, Number(accRow.total_pins) || 0), maxPages * 25);
+    const workerCount = resolveOptionAShardCount({
+      workload: effectivePinWorkload,
+      itemsPerShard: isPulseOnlyDispatch ? 80 : 5000,
+      minShards: 1,
+      maxShards: laneBudget.maxShards
+    });
 
     matrixTasks = Array.from({ length: workerCount }, (_, idx) => {
       const displayLabel = formatOpaqueShardLabel({ slot: idx + 1, total: workerCount, entityLabel: 'Creator', entityId: accRow.id, extra: crawlMode });
@@ -381,13 +380,6 @@ export async function runCreatorFleetConsolidate({
   const mdReport = buildConsolidateStepSummaryMarkdown({ mode, fleetStatus, activeProfiles, topRisingPins, totals });
   if (appendStepSummary(mdReport, env.GITHUB_STEP_SUMMARY || null)) {
     console.log('[+] Successfully wrote Creator Consolidation Markdown to $GITHUB_STEP_SUMMARY');
-  }
-
-  try {
-    await sql`ANALYZE competitor_profiles, competitor_boards, competitor_board_pins, competitor_history_snapshots, workspace_creator_tracked_pins, universal_master_pins;`;
-  } catch (vErr) {
-    if (isFatalPgSqlError(vErr)) throw vErr;
-    console.warn('[!] ANALYZE Creator Hub tables warning:', redactCredentialSecrets(redactText(vErr?.message || String(vErr))));
   }
 
   console.log('\n================================================================');

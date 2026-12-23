@@ -19,12 +19,7 @@ import {
   isRepinHydrationJump,
   evaluateLivePinMetricAcceptance
 } from '../../lib/math-hydration.mjs';
-import {
-  MAX_VISUAL_ANNOTATION_TAGS,
-  sanitizeVisualAnnotations
-} from '../../domain/pin-intelligence-titles.mjs';
 import { enrichSerpPinsDeepDna } from './serp-crawler-deep-dna.mjs';
-import { isStage1AnnotationCheckSatisfied } from '../workspaces/settings-helpers.mjs';
 
 export function classifyVelocityTier(vel) {
   if (vel >= 50) return 'explosive';
@@ -109,15 +104,6 @@ export async function enrichSerpPinsWithPidgetsAndHybrid({
   fetchPinHybridFn = null
 }) {
   if (!Array.isArray(preparedPins) || preparedPins.length === 0) return;
-  const nowMs = Date.now();
-  const isStage1CompleteInCache = (pid) => {
-    const cached = masterCacheMap?.get?.(String(pid));
-    if (!cached || !cached.created_at_pinterest || !cached.is_hydrated) return false;
-    const hasAnns = sanitizeVisualAnnotations(cached.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS }).length > 0;
-    return isStage1AnnotationCheckSatisfied(cached, {
-      hasAnnotations: hasAnns, enabled: emptyAnnotationRetryEnabled, retryDays: emptyAnnotationRetryDays, nowMs
-    });
-  };
 
   for (const p of preparedPins) {
     if (!p?.pin_id) continue;
@@ -135,10 +121,13 @@ export async function enrichSerpPinsWithPidgetsAndHybrid({
     });
   }
 
+  // Option A Pure Phase 1A->1B Offload: zero Pidgets & zero PinResource HTTP calls during Phase 1A;
+  // cached tombstone propagation above still runs at 0 HTTP cost so dead pins never leak into topPin/daily_history.
+  if (skipTopEnrich) return;
+
   const targetPins = preparedPins.filter((p) => {
     if (!p?.pin_id || isPinTombstoned(p)) return false;
-    if (isPinTombstoned(masterCacheMap?.get?.(String(p.pin_id)))) return false;
-    return skipTopEnrich ? !isStage1CompleteInCache(p.pin_id) : true;
+    return !isPinTombstoned(masterCacheMap?.get?.(String(p.pin_id)));
   });
   if (targetPins.length === 0) return;
 

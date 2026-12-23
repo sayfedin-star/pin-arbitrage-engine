@@ -58,7 +58,7 @@ export function buildPromoPinsPayload({
 }
 
 export function hasFreshLiveMetrics(pin) {
-  return Boolean(pin?.was_live_scraped || pin?.metadata?.is_deep_hydrated || pin?.is_hydrated);
+  return Boolean(pin?.was_live_scraped);
 }
 
 export function deduplicateAuthSerpPayload(hubSerpPayload = []) {
@@ -213,7 +213,8 @@ export function buildPinsToIngestBatch({
       const neededForGuest = guestPassRan && resolvedGuestIdSet.has(pid);
       if (!authPassRan && !neededForGuest) continue;
       if (skipTopEnrich && isKnownExistingUmp(pid) && !hasFreshLiveMetrics(p)) continue;
-      pinsToIngestById.set(pid, { ...p, keyword_id: kid, is_displaced: false });
+      const stubFlags = skipTopEnrich && !hasFreshLiveMetrics(p) ? { is_hydrated: false, was_live_scraped: false } : {};
+      pinsToIngestById.set(pid, { ...p, ...stubFlags, keyword_id: kid, is_displaced: false });
     }
   }
   if (guestPassRan && liveGuestIngestPins.length > 0) {
@@ -221,7 +222,8 @@ export function buildPinsToIngestBatch({
       const pid = String(gp?.pin_id || '').trim();
       if (!pid || pinsToIngestById.has(pid)) continue;
       if (skipTopEnrich && isKnownExistingUmp(pid) && !hasFreshLiveMetrics(gp)) continue;
-      pinsToIngestById.set(pid, { ...gp, keyword_id: kid, is_displaced: false });
+      const stubFlags = skipTopEnrich && !hasFreshLiveMetrics(gp) ? { is_hydrated: false, was_live_scraped: false } : {};
+      pinsToIngestById.set(pid, { ...gp, ...stubFlags, keyword_id: kid, is_displaced: false });
     }
   }
   return Array.from(pinsToIngestById.values()).sort((a, b) => a.pin_id.localeCompare(b.pin_id));

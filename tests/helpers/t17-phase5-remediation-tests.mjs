@@ -27,7 +27,7 @@ import {
 import { runNewbornFleetDispatch } from '../../scripts/lib/newborn-fleet-dispatch.mjs';
 import { parseNewbornFleetArgs } from '../../scripts/newborn-fleet.mjs';
 import { runCreatorFleetDispatch } from '../../scripts/creator-fleet.mjs';
-import { runSingleAccountSwarm } from '../../scripts/lib/creator-velocity-phase2.mjs';
+import { runSingleAccountSwarm } from '../../scripts/lib/creator-velocity-swarm.mjs';
 import { runKeywordFleetDispatch } from '../../scripts/lib/keyword-fleet-dispatch.mjs';
 import { runGlobalKeywordSweepMode } from '../../scripts/lib/keyword-velocity-mode-a.mjs';
 import { parseOptionalWorkspaceId as parseKeywordDispatchWid } from '../../scripts/lib/keyword-fleet-dispatch-queries.mjs';

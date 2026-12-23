@@ -283,7 +283,7 @@ export async function runPhase4A1SwitchesAndEgressTests() {
   assert.ok(fleetSql.calls.some((c) => /velocity_tracking_enabled/i.test(c.sql)));
   const allSerpAssigned = fleetRes.phase1aMatrixTasks.flatMap((t) => String(t.serp_keyword_ids || '').split(',').filter(Boolean));
   assert.deepEqual(allSerpAssigned, ['101']);
-  assert.deepEqual([fleetRes.matrixTasks[0].velocity_keyword_ids, fleetRes.matrixTasks[0].all_keyword_ids], ['101,202', '101,202']);
+  assert.deepEqual([fleetRes.matrixTasks[0].velocity_keyword_ids, 'all_keyword_ids' in fleetRes.matrixTasks[0]], ['101,202', false]);
 
   // 3. keyword-velocity-mode-a queries activeSerpCampaignFilterSql & activeVelocityCampaignFilterSql independently
   const modeASql = createMockSql(() => []);

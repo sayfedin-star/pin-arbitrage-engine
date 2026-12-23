@@ -104,6 +104,11 @@ on:
         required: false
         type: string
         default: 'all'
+      skip_wakeup:
+        description: 'Skip preemptive host wakeup (default: false)'
+        required: false
+        type: string
+        default: 'false'
       trigger_source:
         description: 'Dispatch origin (overnight / manual / fanout)'
         required: false
@@ -185,6 +190,7 @@ jobs:
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          skip-wakeup: ${{ inputs.skip_wakeup || 'false' }}
 
       - name: 4. Execute Fleet Orchestrator & Dispatcher
         id: dispatcher
@@ -197,6 +203,8 @@ jobs:
           MAX_SERP_PINS: ${{ inputs.max_serp_pins || '' }}
           MAX_CATALOG_INSPECT: ${{ inputs.max_catalog_inspect }}
           ENABLE_SERP_HARVEST: ${{ inputs.enable_serp_harvest }}
+          FORCE_REFRESH: ${{ format('{0}', inputs.force_refresh) == 'true' && 'true' || 'false' }}
+          FORCE_DEEP_REFRESH: ${{ format('{0}', inputs.force_deep_refresh) == 'true' && 'true' || 'false' }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
         run: |
           _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
@@ -225,7 +233,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      PG_POOL_MAX: '1'
+      PG_POOL_MAX: '2'
     strategy:
       fail-fast: false
       max-parallel: 20
@@ -279,11 +287,8 @@ jobs:
           SCOPED_KEYWORDS: ${{ matrix.scoped_keywords && 'true' || 'false' }}
           SCOPED_KEYWORD_IDS: ${{ matrix.scoped_keyword_ids || '' }}
           KEYWORD_ID: ${{ matrix.keyword_id }}
-          KEYWORD_IDS: ${{ matrix.keyword_ids || '' }}
           SERP_KEYWORD_IDS: ${{ matrix.serp_keyword_ids || '' }}
-          ALL_KEYWORD_IDS: ${{ matrix.all_keyword_ids || '' }}
           VELOCITY_KEYWORD_IDS: ${{ matrix.velocity_keyword_ids || '' }}
-          ALL_SERP_KEYWORD_IDS: ${{ matrix.all_serp_keyword_ids || '' }}
           RUN_KEYWORD_EXPANSION: ${{ matrix.run_expansion && 'true' || 'false' }}
           EXPANSION_KEYWORD_IDS: ${{ matrix.expansion_keyword_ids || '' }}
           EXPANSION_COUNTRY: ${{ matrix.expansion_country || 'US' }}
@@ -385,11 +390,8 @@ jobs:
           SCOPED_KEYWORDS: ${{ matrix.scoped_keywords && 'true' || 'false' }}
           SCOPED_KEYWORD_IDS: ${{ matrix.scoped_keyword_ids || '' }}
           KEYWORD_ID: ${{ matrix.keyword_id }}
-          KEYWORD_IDS: ''
           SERP_KEYWORD_IDS: ''
-          ALL_KEYWORD_IDS: ${{ matrix.all_keyword_ids || '' }}
           VELOCITY_KEYWORD_IDS: ${{ matrix.velocity_keyword_ids || '' }}
-          ALL_SERP_KEYWORD_IDS: ''
           RUN_KEYWORD_EXPANSION: 'false'
           EXPANSION_KEYWORD_IDS: ''
           EXPANSION_COUNTRY: 'US'

@@ -280,7 +280,6 @@ describe('155.3 — P1-14: Boards Sections Persist Isolation, Phase 1A Atomicity
 
     const workerSql = createMockSql(() => []);
     const baseEnv = { MODE: 'creator_sweep', ACCOUNT_IDS: '' };
-    const emptyP2 = { sliceCount: 0, refreshedCount: 0, pidgetsHitCount: 0, syncedCount: 0 };
 
     await assert.rejects(
       () => runCreatorVelocityWorker({
@@ -288,8 +287,7 @@ describe('155.3 — P1-14: Boards Sections Persist Isolation, Phase 1A Atomicity
         runModeACreatorSweepFn: async () => ({
           aborted: false,
           phase1aRes: { accountsProcessed: 2, flushedCount: 0, failedBatches: 1, droppedCreators: 2, prunedCount: 0 },
-          phase1bRes: { eligibleCount: 0, attemptedCount: 0, sweptCount: 0, stampedCount: 0, errors: [] },
-          phase2Res: emptyP2
+          phase1bRes: { eligibleCount: 0, attemptedCount: 0, sweptCount: 0, stampedCount: 0, errors: [] }
         })
       }),
       /Phase 1A dropped 1 DB flush batch/i
@@ -301,8 +299,7 @@ describe('155.3 — P1-14: Boards Sections Persist Isolation, Phase 1A Atomicity
         runModeACreatorSweepFn: async () => ({
           aborted: false,
           phase1aRes: { accountsProcessed: 2, flushedCount: 2, failedBatches: 0, droppedCreators: 0, prunedCount: 0 },
-          phase1bRes: { eligibleCount: 2, attemptedCount: 2, sweptCount: 0, stampedCount: 0, errors: ['upstream 502'] },
-          phase2Res: emptyP2
+          phase1bRes: { eligibleCount: 2, attemptedCount: 2, sweptCount: 0, stampedCount: 0, errors: ['upstream 502'] }
         })
       }),
       /Phase 1B failed 100% of attempted sweeps/i
@@ -313,8 +310,7 @@ describe('155.3 — P1-14: Boards Sections Persist Isolation, Phase 1A Atomicity
       runModeACreatorSweepFn: async () => ({
         aborted: false,
         phase1aRes: { accountsProcessed: 2, flushedCount: 2, failedBatches: 0, droppedCreators: 0, prunedCount: 0 },
-        phase1bRes: { eligibleCount: 2, attemptedCount: 2, sweptCount: 1, stampedCount: 1, errors: ['1 transient'] },
-        phase2Res: emptyP2
+        phase1bRes: { eligibleCount: 2, attemptedCount: 2, sweptCount: 1, stampedCount: 1, errors: ['1 transient'] }
       })
     });
     assert.equal(partialOk.phase1bRes.sweptCount, 1);
@@ -333,8 +329,7 @@ describe('155.3 — P1-14: Boards Sections Persist Isolation, Phase 1A Atomicity
         runModeACreatorSweepFn: async () => ({
           aborted: false,
           phase1aRes: { accountsProcessed: 2, flushedCount: 2, failedBatches: 0, droppedCreators: 0, prunedCount: 0 },
-          phase1bRes: blockedP1b,
-          phase2Res: emptyP2
+          phase1bRes: blockedP1b
         })
       });
       assert.equal(okBlockedWorker.phase1bRes.errors.length, 0);
@@ -351,8 +346,7 @@ describe('155.3 — P1-14: Boards Sections Persist Isolation, Phase 1A Atomicity
         runModeACreatorSweepFn: async () => ({
           aborted: false,
           phase1aRes: { accountsProcessed: 2, flushedCount: 2, failedBatches: 0, droppedCreators: 0, prunedCount: 0 },
-          phase1bRes: nonBlockedP1b,
-          phase2Res: emptyP2
+          phase1bRes: nonBlockedP1b
         })
       }),
       /Phase 1B failed 100% of attempted sweeps/i
@@ -396,7 +390,7 @@ describe('155.4 — P2-30: Route Transient-Only 503 Gating & Fleet Fatal PG Reth
     }
   });
 
-  it('rethrows fatal PG SQLSTATE in healCreatorCeilings, creator-fleet dispatch prune, and creator-fleet consolidate ANALYZE', async () => {
+  it('rethrows fatal PG SQLSTATE in healCreatorCeilings and creator-fleet dispatch/consolidate prune while skipping duplicate Stage 2 ANALYZE', async () => {
     await assert.rejects(() => healCreatorCeilings(createMockSql(() => { throw makePgErr('42P01', 'relation "competitor_profiles" does not exist'); })), (e) => e?.code === '42P01');
     await assert.doesNotReject(() => healCreatorCeilings(createMockSql(() => { throw makePgErr('53300', 'too many clients already'); })));
 
@@ -408,20 +402,17 @@ describe('155.4 — P2-30: Route Transient-Only 503 Gating & Fleet Fatal PG Reth
       (e) => e?.code === '23503'
     );
 
-    const consolidateFatalSql = createMockSql((q) => {
-      if (/^ANALYZE /i.test(q.trim())) throw makePgErr('42P01', 'relation "competitor_boards" does not exist');
-      return [];
-    });
     await assert.rejects(
-      () => runCreatorFleetConsolidate({ sql: consolidateFatalSql, env: { MODE: 'creator_sweep' }, pruneDeadZeroOneCreatorsFn: async () => ({ deleted_count: 0 }) }),
+      () => runCreatorFleetConsolidate({
+        sql: createMockSql(() => []), env: { MODE: 'creator_sweep' },
+        pruneDeadZeroOneCreatorsFn: async () => { throw makePgErr('42P01', 'relation "competitor_boards" does not exist'); }
+      }),
       (e) => e?.code === '42P01'
     );
 
-    const consolidateTransientSql = createMockSql((q) => {
-      if (/^ANALYZE /i.test(q.trim())) throw makePgErr('53300', 'too many clients already');
-      return [];
-    });
-    const okCons = await runCreatorFleetConsolidate({ sql: consolidateTransientSql, env: { MODE: 'creator_sweep' }, pruneDeadZeroOneCreatorsFn: async () => ({ deleted_count: 0 }) });
+    const consolidateNoAnalyzeSql = createMockSql(() => []);
+    const okCons = await runCreatorFleetConsolidate({ sql: consolidateNoAnalyzeSql, env: { MODE: 'creator_sweep' }, pruneDeadZeroOneCreatorsFn: async () => ({ deleted_count: 0 }) });
     assert.equal(okCons.mode, 'creator_sweep');
+    assert.equal(consolidateNoAnalyzeSql.calls.some((c) => /^\s*ANALYZE\b/i.test(c.sql)), false, 'Target #2: Stage 2 creator-fleet consolidate must execute 0 duplicate ANALYZE statements');
   });
 });

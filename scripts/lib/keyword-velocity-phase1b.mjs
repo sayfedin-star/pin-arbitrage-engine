@@ -35,13 +35,41 @@ export async function inspectAndFlushVelocitySlice({
   streamBatchSize = null, softWallClockMs = null, deadlineMs = null,
   manifestKey = null, workerIndex = null, inspectOptions = null
 }) {
-  const wsSettings = workspaceId
-    ? await getWorkspaceSettings(sql, workspaceId).catch((err) => {
-        if (isFatalPgSqlError(err)) throw err;
-        console.warn(`${logPrefix} Workspace ${workspaceId} settings lookup warning:`, redactSecrets(err?.message || String(err)));
-        return null;
-      })
-    : null;
+  const cleanWorkspaceId = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
+  let wsSettings = null;
+  if (cleanWorkspaceId !== null) {
+    wsSettings = await getWorkspaceSettings(sql, cleanWorkspaceId).catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn(`${logPrefix} Workspace ${cleanWorkspaceId} settings lookup warning:`, redactSecrets(err?.message || String(err)));
+      return null;
+    });
+  } else if (typeof sql === 'function') {
+    wsSettings = await sql`
+      SELECT
+        BOOL_OR(COALESCE(
+          CASE
+            WHEN LOWER(COALESCE(ws.extraction_targets->>'empty_annotation_retry_enabled', '')) IN ('true', 'false')
+            THEN (ws.extraction_targets->>'empty_annotation_retry_enabled')::boolean
+            ELSE NULL
+          END,
+          TRUE
+        )) AS empty_annotation_retry_enabled,
+        MIN(COALESCE(
+          CASE
+            WHEN (ws.extraction_targets->>'empty_annotation_retry_days') ~ '^[0-9]+$'
+            THEN (ws.extraction_targets->>'empty_annotation_retry_days')::int
+            ELSE NULL
+          END,
+          7
+        ))::int AS empty_annotation_retry_days
+      FROM workspaces w
+      LEFT JOIN workspace_settings ws ON ws.workspace_id = w.id;
+    `.then((rows) => rows?.[0] || null).catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn(`${logPrefix} Global workspace settings lookup warning:`, redactSecrets(err?.message || String(err)));
+      return null;
+    });
+  }
   const emptyAnnotationRetryEnabled = normalizeEmptyAnnotationRetryEnabled(wsSettings?.empty_annotation_retry_enabled, true);
   const emptyAnnotationRetryDays = normalizeEmptyAnnotationRetryDays(wsSettings?.empty_annotation_retry_days, 7);
   const effectiveBatchSize = clampInt(

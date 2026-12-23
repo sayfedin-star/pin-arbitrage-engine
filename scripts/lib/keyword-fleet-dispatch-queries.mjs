@@ -19,12 +19,7 @@ import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 export { clampSerpTopN };
 export { parseOptionalWorkspaceId } from './fleet-runner.mjs';
-export {
-  resolveStage0ExpansionConfig,
-  fetchStandaloneVelocityCounts,
-  fetchVelocityKeywordsExistingPinCount,
-  fetchKeywordExistingPinCount
-} from './keyword-fleet-dispatch-folder-queries.mjs';
+export { resolveStage0ExpansionConfig } from './keyword-fleet-dispatch-folder-queries.mjs';
 
 /**
  * Resolves all active workspace-isolated keywords stamped with `intake_batch_id`
@@ -51,6 +46,8 @@ export async function fetchIntakeBatchKeywordsForDispatch(sql, {
       tk.category,
       tk.metadata,
       wk.is_active AS wk_is_active,
+      wk.last_crawled_at,
+      (wk.last_crawled_at IS NULL) AS is_uncrawled,
       wk.metadata AS wk_metadata,
       COALESCE(kf_agg.max_serp_top_n, ws_cur.default_serp_top_n, ${globalFallbackSerpPins})::int AS effective_serp_top_n,
       COALESCE(kf_agg.linked_folder_count, 0)::int AS linked_folder_count,
@@ -122,6 +119,7 @@ export async function ensureKeywordRow(sql, kwStr, defaultTargetPins, workspaceI
     SELECT id, keyword, category, metadata
     FROM tracked_keywords WHERE LOWER(keyword) = ${cleanKw.toLowerCase()};
   `;
+  let wasInserted = false;
   if (!row) {
     [row] = await sql`
       INSERT INTO tracked_keywords (keyword, category)
@@ -129,6 +127,7 @@ export async function ensureKeywordRow(sql, kwStr, defaultTargetPins, workspaceI
       ON CONFLICT (keyword) DO UPDATE SET updated_at = NOW()
       RETURNING id, keyword, category, metadata;
     `;
+    wasInserted = true;
   }
   const cleanWid = toPositiveIntOrNull(workspaceId);
   if (row && cleanWid !== null) {
@@ -138,7 +137,34 @@ export async function ensureKeywordRow(sql, kwStr, defaultTargetPins, workspaceI
       ON CONFLICT (workspace_id, keyword_id) DO NOTHING;
     `;
   }
-  return row ? { ...row, target_pin_count: clampSerpTopN(defaultTargetPins, 25) } : null;
+  if (!row) return null;
+  let lastCrawledAt = null;
+  let isUncrawled = true;
+  if (!wasInserted) {
+    const crawlRows = cleanWid !== null
+      ? await sql`
+          SELECT wk.last_crawled_at, (wk.last_crawled_at IS NULL) AS is_uncrawled
+          FROM workspace_keywords wk
+          WHERE wk.workspace_id = ${cleanWid} AND wk.keyword_id = ${row.id}
+          LIMIT 1;
+        `
+      : await sql`
+          SELECT MAX(wk_o.last_crawled_at) AS last_crawled_at, (MAX(wk_o.last_crawled_at) IS NULL) AS is_uncrawled
+          FROM workspace_keywords wk_o
+          WHERE wk_o.keyword_id = ${row.id};
+        `;
+    const crawlRow = Array.isArray(crawlRows) ? crawlRows[0] : null;
+    if (crawlRow) {
+      lastCrawledAt = crawlRow.last_crawled_at ?? null;
+      isUncrawled = typeof crawlRow.is_uncrawled === 'boolean' ? crawlRow.is_uncrawled : (lastCrawledAt == null);
+    }
+  }
+  return {
+    ...row,
+    target_pin_count: clampSerpTopN(defaultTargetPins, 25),
+    last_crawled_at: lastCrawledAt,
+    is_uncrawled: isUncrawled
+  };
 }
 
 export async function resolveKeywordCampaignSwitches(sql, kwLower, workspaceId = null) {
@@ -266,7 +292,9 @@ export async function fetchActiveSerpKeywords(sql, { workspaceId = null, globalF
         SELECT
           tk.id, tk.keyword, tk.category,
           q.eff_top_n AS target_pin_count,
-          q.eff_top_n AS effective_serp_top_n
+          q.eff_top_n AS effective_serp_top_n,
+          wk.last_crawled_at,
+          (wk.last_crawled_at IS NULL) AS is_uncrawled
         FROM tracked_keywords tk
         LEFT JOIN workspace_keywords wk ON wk.workspace_id = ${workspaceId} AND wk.keyword_id = tk.id
         LEFT JOIN workspace_settings ws_cur ON ws_cur.workspace_id = ${workspaceId}
@@ -289,8 +317,17 @@ export async function fetchActiveSerpKeywords(sql, { workspaceId = null, globalF
         SELECT
           tk.id, tk.keyword, tk.category,
           q.eff_top_n AS target_pin_count,
-          q.eff_top_n AS effective_serp_top_n
+          q.eff_top_n AS effective_serp_top_n,
+          crawl_state.last_crawled_at,
+          crawl_state.is_uncrawled
         FROM tracked_keywords tk
+        LEFT JOIN LATERAL (
+          SELECT
+            MAX(wk_o.last_crawled_at) AS last_crawled_at,
+            (MAX(wk_o.last_crawled_at) IS NULL) AS is_uncrawled
+          FROM workspace_keywords wk_o
+          WHERE wk_o.keyword_id = tk.id
+        ) crawl_state ON TRUE
         LEFT JOIN LATERAL (
           SELECT COALESCE((
             SELECT MAX(top_n)::int
@@ -317,7 +354,7 @@ export async function fetchActiveSerpKeywords(sql, { workspaceId = null, globalF
           ), ${globalFallbackSerpPins})::int AS eff_top_n
         ) q ON TRUE
         WHERE ${whereSql}
-        ORDER BY (SELECT MAX(wk_o.last_crawled_at) FROM workspace_keywords wk_o WHERE wk_o.keyword_id = tk.id) ASC NULLS FIRST, tk.id ASC;
+        ORDER BY crawl_state.last_crawled_at ASC NULLS FIRST, tk.id ASC;
       `;
 }
 

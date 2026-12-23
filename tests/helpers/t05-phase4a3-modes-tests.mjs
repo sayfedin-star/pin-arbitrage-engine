@@ -158,7 +158,7 @@ export async function runPhase4A3ScopedModeCTests() {
     return [];
   });
   const modeCRes = await runKeywordFleetDispatch({ sql: scopedModeCSql, env: { FOLDER_ID: '13', TARGET_KEYWORD: 'matcha cake', WORKSPACE_ID: '2', RUN_KEYWORD_EXPANSION: 'false' } });
-  assert.deepEqual([modeCRes.mode, modeCRes.taskCount, modeCRes.matrixTasks[0].target_keyword, modeCRes.matrixTasks[0].all_keyword_ids, modeCRes.matrixTasks[0].workspace_id], ['folder_pin_partition', 12, 'matcha cake', '701', '2']);
+  assert.deepEqual([modeCRes.mode, modeCRes.taskCount, modeCRes.matrixTasks[0].target_keyword, modeCRes.matrixTasks[0].velocity_keyword_ids, 'all_keyword_ids' in modeCRes.matrixTasks[0], modeCRes.matrixTasks[0].workspace_id], ['folder_pin_partition', 1, 'matcha cake', '701', false, '2']);
   assert.ok(scopedModeCSql.calls.some((c) => /LOWER\(tk\.keyword\)\s*=\s*ANY\(/i.test(c.sql)));
 
   // 2. Mode C worker enforces workspace mismatch guard AND scopes barrier + Phase 1B SQL when rawTargetKeyword is set

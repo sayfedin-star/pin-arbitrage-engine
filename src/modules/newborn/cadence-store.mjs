@@ -147,7 +147,9 @@ export async function resolveEffectiveFolderCadenceDays(db, {
 
 /**
  * Initializes `newborn_next_hunt_at` on newly linked `keyword_folder_items` (and the parent folder
- * if it does not yet have a scheduled timestamp). Respects `0 = Once` (`NULL`).
+ * if it does not yet have a scheduled timestamp). Inherits an existing folder cohort timestamp
+ * (`kf.newborn_next_hunt_at IS NOT NULL`) when `effectiveDays > 0` to prevent cohort splintering.
+ * Respects `0 = Once` (`NULL`).
  */
 export async function initializeFolderKeywordNewbornScheduleTx(db, {
   workspaceId = DEFAULT_WORKSPACE_ID,
@@ -164,12 +166,35 @@ export async function initializeFolderKeywordNewbornScheduleTx(db, {
     (Array.isArray(keywordIds) ? keywordIds : [keywordIds]).map(Number).filter((n) => Number.isInteger(n) && n > 0)
   )).sort((a, b) => a - b);
 
-  const effectiveDays = await resolveEffectiveFolderCadenceDays(db, {
-    workspaceId: wid, folderId: fid, explicitCadenceDays: cadenceDays
-  });
-  const nextHuntIso = computeNextNewbornRehuntAt({
-    cadenceDays: effectiveDays, emptyCycles: 0, fromDate: new Date(nowMs), staggerKey: fid
-  });
+  const folderRows = await db`
+    SELECT kf.newborn_cadence_days, kf.newborn_next_hunt_at, ws.default_newborn_cadence_days
+    FROM keyword_folders kf
+    LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
+    WHERE kf.id = ${fid} AND kf.workspace_id = ${wid}
+    LIMIT 1;
+  `;
+  const folderRow = folderRows?.[0] || null;
+  const effectiveDays = (cadenceDays !== undefined && cadenceDays !== null)
+    ? Number(cadenceDays)
+    : (folderRow?.newborn_cadence_days !== null && folderRow?.newborn_cadence_days !== undefined
+      ? Number(folderRow.newborn_cadence_days)
+      : (folderRow?.default_newborn_cadence_days !== null && folderRow?.default_newborn_cadence_days !== undefined
+        ? Number(folderRow.default_newborn_cadence_days)
+        : 10));
+
+  let inheritedFolderNextIso = null;
+  if (folderRow?.newborn_next_hunt_at != null) {
+    const parsed = folderRow.newborn_next_hunt_at instanceof Date
+      ? folderRow.newborn_next_hunt_at
+      : new Date(String(folderRow.newborn_next_hunt_at));
+    if (Number.isFinite(parsed.getTime())) inheritedFolderNextIso = parsed.toISOString();
+  }
+
+  const nextHuntIso = effectiveDays > 0
+    ? (inheritedFolderNextIso || computeNextNewbornRehuntAt({
+        cadenceDays: effectiveDays, emptyCycles: 0, fromDate: new Date(nowMs), staggerKey: fid
+      }))
+    : null;
 
   let updatedItems = 0;
   if (cleanKids.length > 0 && nextHuntIso !== null) {

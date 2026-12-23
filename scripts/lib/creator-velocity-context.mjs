@@ -33,18 +33,6 @@ export const PHASE2_PIDGETS_DEDUP_MINUTES = Math.max(1, Math.round(CREATOR_PIDGE
 export const INCREMENTAL_SWEEP_CUTOFF_DAYS = 7;
 
 /**
- * Returns `true` when Creator Sync is running in the overnight sequential train
- * (`TRIGGER_SOURCE=overnight` / `overnight_tail`), enabling same-UTC-day Phase-2 skip
- * so pins already hydrated today in Daily Pulse Stage 1B are not re-fetched.
- */
-export function isOvernightCreatorTrigger(options = {}, env = process.env) {
-  if (typeof options?.overnight === 'boolean') return options.overnight;
-  const raw = options?.triggerSource ?? options?.trigger_source ?? env?.TRIGGER_SOURCE ?? '';
-  const tok = String(raw || '').trim().toLowerCase();
-  return tok === 'overnight' || tok === 'overnight_tail';
-}
-
-/**
  * Pure eligibility predicate for Phase 1B watchlisted creator Full Sweep.
  */
 export function isWatchlistFullSweepDue(entry, nowMs = Date.now()) {

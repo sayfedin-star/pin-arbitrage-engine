@@ -63,7 +63,8 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
   );
 
   try {
-    const keywordRow = await loadKeywordCrawlContext(sql, { workspaceId: effectiveWorkspaceId, keywordId: kid, explicitFolderId });
+    const preloadedKw = options.preloadedKeywordRow && Number(options.preloadedKeywordRow.id) === kid ? options.preloadedKeywordRow : null;
+    const keywordRow = preloadedKw || await loadKeywordCrawlContext(sql, { workspaceId: effectiveWorkspaceId, keywordId: kid, explicitFolderId });
     if (!keywordRow) throw new Error(`Keyword ID ${kid} not found.`);
 
     const acquired = await acquireKeywordCrawlLease(sql, { workspaceId: effectiveWorkspaceId, keywordId: kid, callerLeaseToken, effectiveToken });
@@ -76,16 +77,14 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const hasExplicitCookie = explicitCookie !== undefined && explicitCookie !== null;
     const preloadedWsSettings = options.wsSettings || null;
     const preloadedResolvedCookie = options.resolvedCookie || null;
+    const preloadedIgnored = (options.preloadedIgnoredPins instanceof Set || Array.isArray(options.preloadedIgnoredPins)) ? options.preloadedIgnoredPins : null;
     const [bundle, ignoredPinRows] = await Promise.all([
       (!preloadedWsSettings && sql && typeof sql === 'function')
-        ? getWorkspaceSettingsBundle(sql, effectiveWorkspaceId, {
-            includeCookieEnc: !preloadedResolvedCookie,
-            env: options.env || null
-          })
+        ? getWorkspaceSettingsBundle(sql, effectiveWorkspaceId, { includeCookieEnc: !preloadedResolvedCookie, env: options.env || null })
         : Promise.resolve(null),
-      sql`
-        SELECT pin_id FROM keyword_ignored_pins WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid};
-      `
+      preloadedIgnored
+        ? Promise.resolve(null)
+        : sql`SELECT pin_id FROM keyword_ignored_pins WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid};`
     ]);
     const effectiveWsSettings = preloadedWsSettings || bundle?.wsSettings || null;
     const effectiveResolvedCookie = preloadedResolvedCookie
@@ -149,7 +148,9 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       resolvedCookieSource = resolvedCookieSource || resolvedCookie?.source || '';
     }
 
-    const ignoredPinSet = new Set((ignoredPinRows || []).map((r) => String(r.pin_id)));
+    const ignoredPinSet = new Set(
+      preloadedIgnored ? Array.from(preloadedIgnored, (r) => String(r?.pin_id ?? r)) : (ignoredPinRows || []).map((r) => String(r.pin_id))
+    );
     const renewLeaseHeartbeat = () => renewKeywordCrawlLease(sql, { workspaceId: effectiveWorkspaceId, keywordId: kid, callerLeaseToken, effectiveToken });
 
     const isPoolSourceTag = typeof resolvedCookieSource === 'string' && resolvedCookieSource.startsWith(poolPrefix);

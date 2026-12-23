@@ -201,7 +201,7 @@ async function executeAtomicCampaignDismiss(sql, {
     invalidateWorkspaceMutation(wid, {
       folderId: fid,
       pinIds: dismissedPinIds,
-      scopes: ['folders', 'taxonomy', 'newborn', 'pulse', 'pins']
+      scopes: ['folders', 'taxonomy', 'newborn', 'pulse', 'pins', 'domains']
     });
   }
 

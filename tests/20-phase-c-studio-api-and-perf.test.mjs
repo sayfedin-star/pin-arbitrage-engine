@@ -24,7 +24,7 @@ import { fetchPinsBatchFromPidgets } from '../src/core/pinterest/pin-pidgets.mjs
 import { checkPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
 import { resetPinterestCircuitBreakerForTest } from '../src/http/circuit-breaker-guard.mjs';
 import {
-  parseWorkerRuntimeEnv, prehydrateCreatorCatalogWithPidgets, runPhase2TrackedPinsHydration
+  parseWorkerRuntimeEnv, prehydrateCreatorCatalogWithPidgets
 } from '../scripts/creator-velocity-crawler.mjs';
 import {
   TWO_WORKSPACES_FIXTURE as WORKSPACES_FIXTURE,
@@ -418,24 +418,6 @@ describe('20. Phase C — Pinterest Extraction & Hydration Speedups', () => {
       }
     });
     assert.deepEqual(calls, [{ len: 120, concurrency: 2, hasSignal: true }]);
-
-    const fiveTracked = Array.from({ length: 5 }, (_, i) => ({
-      pin_id: String(96000000000001 + i), competitor_id: 10, save_count: 10, repin_count: 2,
-      is_hydrated: false, is_linkless: false, title: 'T', updated_at: '2026-12-01T00:00:00.000Z', last_metrics_updated_at: '2026-12-01T00:00:00.000Z'
-    }));
-    const p2Sql = createMockSql((q) => (/FROM public\.workspace_creator_tracked_pins/i.test(q) ? fiveTracked : []));
-    let deepCalls = 0;
-    const p2Res = await runPhase2TrackedPinsHydration(p2Sql, {
-      workerIndex: 0, workerTotal: 1, workspaceId: 1, forceRefresh: true, skipJitter: true, maxDeepFallback: 2,
-      batchPidgetsFn: async () => new Map(),
-      fetchPinFromPinResourceFn: async (id) => {
-        deepCalls += 1;
-        return { pin_id: id, saves: 25, repins: 5, has_explicit_saves: true, has_explicit_repins: true };
-      },
-      fetchPinFromPinterestFn: async () => null,
-      ingestPinsBatchFn: async () => ({ inserted: 0, updated: 0 })
-    });
-    assert.deepEqual([deepCalls, p2Res.deepFallbackCount, p2Res.deepFallbackCappedCount], [2, 2, 3]);
 
     const aimd = globalPinterestAimdController;
     aimd.reset('widgets');

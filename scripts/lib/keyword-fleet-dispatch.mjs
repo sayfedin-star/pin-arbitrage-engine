@@ -14,9 +14,8 @@ import {
   isCiRedactionEnabled,
   formatOpaqueShardLabel
 } from '../../src/lib/ci-redaction.mjs';
-import { isWildcardTarget, splitCsv } from './fleet-matrix.mjs';
+import { isWildcardTarget, parseBoolFlag, resolveOptionAShardCount, splitCsv } from './fleet-matrix.mjs';
 import {
-  resolveDynamicFleetWorkerCount,
   emitFleetShardPlanOutputs,
   serializeFleetMatrixJson,
   writeGitHubOutput
@@ -31,11 +30,12 @@ import {
   dispatchFolderPinPartitionMode,
   resolvePhase1ACookieAwareCap
 } from './keyword-fleet-dispatch-folder-queries.mjs';
+import { computePhase1BWorkloadPlan } from './keyword-fleet-dispatch-config.mjs';
+import { countDueVelocityPins } from './keyword-fleet-resume.mjs';
 import {
   clampSerpTopN, parseOptionalWorkspaceId, ensureKeywordRow, resolveStage0ExpansionConfig,
   resolveKeywordCampaignSwitches,
-  fetchActiveSerpKeywords, fetchActiveVelocityKeywords, fetchStandaloneVelocityCounts,
-  fetchVelocityKeywordsExistingPinCount,
+  fetchActiveSerpKeywords, fetchActiveVelocityKeywords,
   fetchIntakeBatchKeywordsForDispatch
 } from './keyword-fleet-dispatch-queries.mjs';
 import {
@@ -63,6 +63,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   const wsSettings = workspaceId !== null ? await getWorkspaceSettings(sql, workspaceId) : null;
   const envHarvest = env.ENABLE_SERP_HARVEST?.trim();
   const enableSerpHarvest = (envHarvest !== undefined && envHarvest !== '') ? (envHarvest === 'true' || envHarvest === '1') : true;
+  const forceRefresh = parseBoolFlag(env.FORCE_REFRESH, false) || parseBoolFlag(env.FORCE_DEEP_REFRESH, false);
 
   const envSerpPins = env.MAX_SERP_PINS?.trim();
   let explicitEnvSerpPins = null;
@@ -132,7 +133,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   });
 
   const sharedCtx = {
-    rawFolderId, workspaceId, env, envHarvest, enableSerpHarvest, globalFallbackSerpPins,
+    rawFolderId, workspaceId, env, envHarvest, enableSerpHarvest, forceRefresh, globalFallbackSerpPins,
     intakeBatchId, runExpansionEnabled, commaKeywords, maxSerpPins, explicitEnvSerpPins,
     envCatalogInspect, maxCatalogInspect, isSweepAll, ciRedact, stepSummaryPath, emitEmptyOutputs,
     ensureKeywordRow, fetchIntakeBatchKeywordsForDispatch, buildBoundedShardedTasks, applyOvernightBudgetCap
@@ -200,54 +201,51 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     }
     if (!enableSerpHarvest) serpTargetRows = [];
 
-    const standalone = isSweepAll
-      ? await fetchStandaloneVelocityCounts(sql, workspaceId)
-      : { campaignTrackedPinsCount: 0, watchlistPinsCount: 0, newbornInboxPinsCount: 0, creatorTrackedPinsCount: 0, fullSweepWatchlistBoardPinsCount: 0 };
-    const {
-      campaignTrackedPinsCount, watchlistPinsCount, newbornInboxPinsCount,
-      creatorTrackedPinsCount = 0, fullSweepWatchlistBoardPinsCount = 0
-    } = standalone;
-    const totalStandaloneTracked = campaignTrackedPinsCount + watchlistPinsCount + newbornInboxPinsCount + creatorTrackedPinsCount + fullSweepWatchlistBoardPinsCount;
-    const existingSerpAndVaultPins = velocityTargetRows.length > 0
-      ? await fetchVelocityKeywordsExistingPinCount(sql, { velocityKeywordIds: velocityTargetRows.map((r) => r.id), workspaceId })
+    const todayUtcIso = new Date().toISOString().slice(0, 10);
+    const shouldCountVelocityDue = isSweepAll || velocityTargetRows.length > 0;
+    const existingDuePinsToday = shouldCountVelocityDue
+      ? await countDueVelocityPins(sql, {
+          todayUtcIso,
+          workspaceId,
+          folderId: null,
+          targetKeyword: isSweepAll ? '' : commaKeywords.join(','),
+          intakeBatchId,
+          velocityKeywordIds: velocityTargetRows.map((r) => r.id),
+          forceRefresh
+        })
       : 0;
 
-    if (serpTargetRows.length > 0 || velocityTargetRows.length > 0 || totalStandaloneTracked > 0 || hasExpansionTargets) {
-      const serpDualPinBudget = serpTargetRows.reduce(
-        (sum, r) => sum + clampSerpTopN(explicitEnvSerpPins ?? r.effective_serp_top_n ?? r.target_pin_count, globalFallbackSerpPins) * 2,
-        0
-      );
+    if (serpTargetRows.length > 0 || velocityTargetRows.length > 0 || existingDuePinsToday > 0 || hasExpansionTargets) {
       const sweepItemCount = Math.max(serpTargetRows.length, velocityTargetRows.length, expansionTargetRows.length);
       laneBudget = await applyOvernightBudgetCap(resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: env.TRIGGER_SOURCE || '', keywordCount: sweepItemCount, env }));
       const phase1aItems = Math.max(serpTargetRows.length, expansionTargetRows.length);
       const rawPhase1aWorkerCount = phase1aItems > 0
-        ? Math.min(phase1aItems, resolveDynamicFleetWorkerCount({
-            itemCount: phase1aItems,
-            effectivePinWorkload: serpDualPinBudget + expansionTargetRows.length * 10,
-            maxWorkers: laneBudget.maxShards,
-            env
+        ? Math.min(phase1aItems, resolveOptionAShardCount({
+            workload: phase1aItems,
+            itemsPerShard: 25,
+            minShards: 1,
+            maxShards: laneBudget.maxShards
           }))
         : 0;
       const phase1aWorkerCount = rawPhase1aWorkerCount > 0
-        ? await resolvePhase1ACookieAwareCap(sql, {
+        ? Math.min(phase1aItems, await resolvePhase1ACookieAwareCap(sql, {
             plannedShards: rawPhase1aWorkerCount,
             workspaceId,
             serpKeywordIds: serpTargetRows.map((r) => r.id)
-          })
+          }))
         : 0;
-      const hasPhase1bWork = velocityTargetRows.length > 0 || totalStandaloneTracked > 0;
-      const phase1bWorkerCount = hasPhase1bWork
-        ? resolveDynamicFleetWorkerCount({
-            itemCount: velocityTargetRows.length,
-            effectivePinWorkload: totalStandaloneTracked + existingSerpAndVaultPins + serpDualPinBudget,
-            maxWorkers: laneBudget.maxShards,
-            env
-          })
-        : 0;
+      const phase1bPlan = computePhase1BWorkloadPlan({
+        existingDuePinsToday,
+        enableSerpHarvest,
+        serpTargetRows,
+        velocityTargetRows,
+        explicitEnvSerpPins,
+        fallbackTopN: globalFallbackSerpPins,
+        maxShards: laneBudget.maxShards
+      });
+      const phase1bWorkerCount = phase1bPlan.shardCount;
       const topNExtra = `Top ${explicitEnvSerpPins ?? globalFallbackSerpPins}`;
-      const idleLabel = velocityTargetRows.length > 0
-        ? 'Velocity'
-        : (campaignTrackedPinsCount > 0 ? 'Campaign Tracked' : (newbornInboxPinsCount > 0 ? 'Newborn Inbox' : (creatorTrackedPinsCount > 0 || fullSweepWatchlistBoardPinsCount > 0 ? 'Creator Pins' : 'Watchlist')));
+      const idleLabel = velocityTargetRows.length > 0 ? 'Velocity' : 'Standalone Velocity';
       const commonSweepArgs = {
         mode, itemCount: sweepItemCount, hasDurableDbReloadKey: isSweepAll || Boolean(intakeBatchId),
         intakeBatchId, isSweepAll, ciRedact, commaKeywords,
@@ -267,11 +265,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
           keyword: displayLabel,
           keyword_id: serpChunk[0]?.id || expChunk[0]?.id || serpTargetRows[0]?.id || velocityTargetRows[0]?.id || expansionTargetRows[0]?.id || null,
           velocity_keywords_count: velocityTargetRows.length,
-          campaign_tracked_pins_count: campaignTrackedPinsCount,
-          watchlist_pins_count: watchlistPinsCount,
-          newborn_inbox_pins_count: newbornInboxPinsCount,
-          creator_tracked_pins_count: creatorTrackedPinsCount,
-          full_sweep_watchlist_board_pins_count: fullSweepWatchlistBoardPinsCount,
+          due_velocity_pins_count: existingDuePinsToday,
           category: 'Global Pin Swarm'
         };
       };
@@ -315,8 +309,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       keywordsCount: serpTargetRows.length,
       keywordIds: serpTargetRows.map((r) => r.id),
       velocityKeywordsCount: velocityTargetRows.length,
-      campaignTrackedPinsCount, watchlistPinsCount, newbornInboxPinsCount,
-      creatorTrackedPinsCount, fullSweepWatchlistBoardPinsCount,
+      dueVelocityPinsCount: existingDuePinsToday,
       runnersAssigned: Math.max(phase1aMatrixTasks.length, matrixTasks.length)
     };
   } else {

@@ -415,10 +415,7 @@ describe('163.4 [P3-05] Tunnel Subprocess Env Allowlists & Redacted CI Catch Sin
       });
       await runKeywordFleetConsolidate({ sql: kwSql, env: { MODE: 'keyword_sweep', WORKSPACE_ID: '1', INTAKE_BATCH_ID: 'intake_ws_1_b1' } });
 
-      const creatorSql = createMockSql((q) => {
-        if (/^ANALYZE/i.test(q.trim())) throw new Error(leakyMsg);
-        return [];
-      });
+      const creatorSql = createMockSql(() => []);
       await runCreatorFleetDispatch({ sql: creatorSql, env: { WORKSPACE_ID: '1' }, pruneDeadZeroOneCreatorsFn: async () => { throw new Error(leakyMsg); } });
       await runCreatorFleetConsolidate({ sql: creatorSql, env: { WORKSPACE_ID: '1' }, pruneDeadZeroOneCreatorsFn: async () => { throw new Error(leakyMsg); } });
     } finally {

@@ -344,8 +344,9 @@ function validateFleetParallelismSpecs({ workflows = {}, actionYml = '' } = {}) 
       if (!/^\s*max-parallel:\s*20\s*(?:#.*)?$/m.test(jobText)) {
         errors.push(`${wfName} [job:${jobName}]: expected max-parallel: 20 for full 1..20 shard fleet parallelism.`);
       }
-      if (!hasYamlKeyInSection(headerLines, 4, 'env', 'PG_POOL_MAX', /^['"]?1['"]?$/)) {
-        errors.push(`${wfName} [job:${jobName}]: expected PG_POOL_MAX: '1' on 20-runner Stage-1 matrix job.`);
+      const isPhase1aSerp = wfName === 'keyword-intelligence-velocity.yml' && jobName === 'phase1a-serp';
+      if (!hasYamlKeyInSection(headerLines, 4, 'env', 'PG_POOL_MAX', isPhase1aSerp ? /^['"]?2['"]?$/ : /^['"]?1['"]?$/)) {
+        errors.push(`${wfName} [job:${jobName}]: expected PG_POOL_MAX: '${isPhase1aSerp ? 2 : 1}' on ${isPhase1aSerp ? 'Zone-A cookie-capped Phase-1A' : '20-runner Stage-1'} matrix job.`);
       }
     }
   }

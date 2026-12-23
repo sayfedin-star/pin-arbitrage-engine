@@ -378,7 +378,7 @@ describe('169.3 Standalone-Pin-Only Daily Pulse Manifest Fix (keyword-fleet-disp
       if (/FROM keyword_folders kf/i.test(q)) {
         return [{ id: 88, name: 'Tracked Only', description: '', metadata: {}, serp_top_n: 25, serp_crawl_enabled: true, velocity_tracking_enabled: true, workspace_id: 3, workspace_default_serp_top_n: 25 }];
       }
-      if (/WITH membership_union AS MATERIALIZED/i.test(q)) return [{ total: 12 }];
+      if (/COUNT\(DISTINCT pool_pins\.pin_id\)/i.test(q)) return [{ remaining: 12 }];
       if (/INSERT INTO trends_cache/i.test(q)) { cache.set(`${vals[0]}:${vals[1]}`, unwrapJsonb(vals[2])); return []; }
       return [];
     });

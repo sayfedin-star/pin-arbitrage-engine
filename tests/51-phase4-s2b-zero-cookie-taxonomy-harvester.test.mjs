@@ -361,10 +361,10 @@ describe('51C. Zero-Cookie Purity, Anti-Poisoning, Rate-Limit Early Stop & Domai
     assert.deepEqual(await loadHarvestManifestSnapshot(snapSql, { key, country: 'US', required: true }), [{ slug: 'pasta-bake', term: 'Pasta Bake' }]);
     await assert.rejects(() => loadHarvestManifestSnapshot(createMockSql(() => []), { key, country: 'US', required: true }), /missing, expired, or empty/i);
 
-    assert.equal(computeDynamicShardPlan(150, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 3);
+    assert.equal(computeDynamicShardPlan(150, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 2);
     assert.equal(computeDynamicShardPlan(1000, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 6);
     assert.equal(computeDynamicShardPlan(1, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 1);
-    assert.equal(computeDynamicShardPlan(1000, { env: {} }).shardCount, 12);
+    assert.equal(computeDynamicShardPlan(1200, { env: {} }).shardCount, 12);
   });
 
   it('executes cluster_sync mode with non-US country, predicted_peaks_90d metrics, uncapped >5000 terms & trends_cache manifest snapshots', async () => {

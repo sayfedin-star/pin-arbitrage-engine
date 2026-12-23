@@ -10,19 +10,20 @@ import {
   formatOpaqueIdList,
   redactKeyword
 } from '../../src/lib/ci-redaction.mjs';
+import { parseBoolFlag } from './fleet-matrix.mjs';
 import {
-  resolveDynamicFleetWorkerCount,
   shouldUseCompactMatrix,
   COMPACT_MATRIX_BYTE_THRESHOLD,
   renderMarkdownTable
 } from './fleet-runner.mjs';
 import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
+import { computePhase1BWorkloadPlan } from './keyword-fleet-dispatch-config.mjs';
+import { countDueVelocityPins } from './keyword-fleet-resume.mjs';
 import {
   ensureKeywordRow,
   resolveStage0ExpansionConfig,
   resolveKeywordCampaignSwitches,
-  resolveKeywordEffectiveSerpTopN,
-  fetchKeywordExistingPinCount
+  resolveKeywordEffectiveSerpTopN
 } from './keyword-fleet-dispatch-queries.mjs';
 
 export function buildDispatchStepSummary({
@@ -69,11 +70,9 @@ export function buildBoundedShardedTasks({
   expansionCountry, resolvedMaxSerpPins, resolvedMaxCatalogInspect, enableSerpHarvest,
   buildExtraFields
 }) {
-  const buildForMode = (compact, { deduplicateAllSerp = false } = {}) => {
+  const buildForMode = (compact) => {
     const omitIdLists = compact && hasDurableDbReloadKey;
     const velocityIdsCsv = omitIdLists ? '' : velocityRows.map((r) => r.id).join(',');
-    const allSerpIdsCsv = (omitIdLists || deduplicateAllSerp) ? '' : serpRows.map((r) => r.id).join(',');
-    const allKeywordIdsCsv = compact ? '' : velocityIdsCsv;
 
     return Array.from({ length: workerCount }, (_, w) => {
       const serpChunk = serpRows.filter((_, idx) => idx % workerCount === w);
@@ -98,11 +97,8 @@ export function buildBoundedShardedTasks({
         scoped_keyword_ids: scopedChunkCsv,
         workspace_id: workspaceIdStr,
         ...extra,
-        keyword_ids: serpChunkCsv,
         serp_keyword_ids: serpChunkCsv,
-        all_serp_keyword_ids: allSerpIdsCsv,
         velocity_keyword_ids: velocityIdsCsv,
-        all_keyword_ids: allKeywordIdsCsv,
         run_expansion: hasExpansionTargets && (omitIdLists || expChunk.length > 0),
         expansion_keyword_ids: expChunkCsv,
         expansion_keywords_count: expChunk.length,
@@ -123,9 +119,6 @@ export function buildBoundedShardedTasks({
   if (!compact && shouldUseCompactMatrix({ matrixTasks: tasks, maxBytes: COMPACT_MATRIX_BYTE_THRESHOLD })) {
     compact = true;
     tasks = buildForMode(true);
-  }
-  if (compact && !hasDurableDbReloadKey && shouldUseCompactMatrix({ matrixTasks: tasks, maxBytes: COMPACT_MATRIX_BYTE_THRESHOLD })) {
-    tasks = buildForMode(true, { deduplicateAllSerp: true });
   }
   return tasks;
 }
@@ -167,17 +160,32 @@ export async function dispatchSinglePinPartitionMode(sql, ctx) {
   const singleDispatchedMaxPins = ctx.explicitEnvSerpPins !== null
     ? String(ctx.explicitEnvSerpPins)
     : (ctx.workspaceId !== null ? String(singleKeywordTargetPins) : '');
-  const existingKwPins = sw.velocityAllowed
-    ? await fetchKeywordExistingPinCount(sql, { keywordId: kwRow.id, workspaceId: ctx.workspaceId })
+  const todayUtcIso = new Date().toISOString().slice(0, 10);
+  const forceRefresh = Boolean(ctx.forceRefresh ?? (parseBoolFlag(ctx.env?.FORCE_REFRESH, false) || parseBoolFlag(ctx.env?.FORCE_DEEP_REFRESH, false)));
+  const existingKwDuePins = sw.velocityAllowed
+    ? await countDueVelocityPins(sql, {
+        todayUtcIso,
+        workspaceId: ctx.workspaceId,
+        targetKeyword: singleKeyword,
+        velocityKeywordIds: [kwRow.id],
+        forceRefresh
+      })
     : 0;
   const rawLaneBudget = resolveFleetLaneBudget({ workflow: 'daily_pulse', keywordCount: 1, env: ctx.env });
   const laneBudget = ctx.applyOvernightBudgetCap ? await ctx.applyOvernightBudgetCap(rawLaneBudget) : rawLaneBudget;
-  const numWorkers = resolveDynamicFleetWorkerCount({
-    itemCount: 1,
-    effectivePinWorkload: existingKwPins + (singleSerpEnabled ? singleKeywordTargetPins * 2 : 0),
-    maxWorkers: laneBudget.maxShards,
-    env: ctx.env
-  });
+  const singleRowForPlan = { ...kwRow, effective_serp_top_n: singleKeywordTargetPins };
+  const phase1bPlan = sw.velocityAllowed
+    ? computePhase1BWorkloadPlan({
+        existingDuePinsToday: existingKwDuePins,
+        enableSerpHarvest: singleSerpEnabled,
+        serpTargetRows: singleSerpEnabled ? [singleRowForPlan] : [],
+        velocityTargetRows: [singleRowForPlan],
+        explicitEnvSerpPins: ctx.explicitEnvSerpPins,
+        fallbackTopN: singleKeywordTargetPins,
+        maxShards: laneBudget.maxShards
+      })
+    : { shardCount: 0 };
+  const numWorkers = phase1bPlan.shardCount;
   const singleSerpIdsCsv = singleSerpEnabled ? String(kwRow.id) : '';
   const singleVelocityIdsCsv = sw.velocityAllowed ? String(kwRow.id) : '';
   const workspaceIdStr = ctx.workspaceId !== null ? String(ctx.workspaceId) : 'all';
@@ -194,10 +202,8 @@ export async function dispatchSinglePinPartitionMode(sql, ctx) {
         keyword_id: kwRow.id,
         workspace_id: workspaceIdStr,
         intake_batch_id: '',
-        keyword_ids: singleSerpIdsCsv,
         serp_keyword_ids: singleSerpIdsCsv,
         velocity_keyword_ids: '',
-        all_keyword_ids: '',
         run_expansion: shouldRunExpansion,
         expansion_keyword_ids: shouldRunExpansion ? String(kwRow.id) : '',
         expansion_keywords_count: shouldRunExpansion ? 1 : 0,
@@ -211,7 +217,7 @@ export async function dispatchSinglePinPartitionMode(sql, ctx) {
       }]
     : [];
 
-  const matrixTasks = sw.velocityAllowed
+  const matrixTasks = sw.velocityAllowed && numWorkers > 0
     ? Array.from({ length: numWorkers }, (_, idx) => ({
         mode,
         compact_matrix: false,
@@ -223,10 +229,8 @@ export async function dispatchSinglePinPartitionMode(sql, ctx) {
         keyword_id: kwRow.id,
         workspace_id: workspaceIdStr,
         intake_batch_id: '',
-        keyword_ids: '',
         serp_keyword_ids: '',
         velocity_keyword_ids: singleVelocityIdsCsv,
-        all_keyword_ids: singleVelocityIdsCsv,
         run_expansion: false,
         expansion_keyword_ids: '',
         expansion_keywords_count: 0,

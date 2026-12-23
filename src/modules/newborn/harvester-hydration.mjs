@@ -18,9 +18,41 @@ import {
   preHydrateCandidatesFromDb
 } from './harvester-db.mjs';
 import { isAbortError, isRateLimitError } from './harvester-surfaces.mjs';
-import { runPinHydrationBatch } from './harvester-hydration-batch.mjs';
+import { runPinHydrationBatch as executePinHydrationBatch } from './harvester-hydration-batch.mjs';
 
-export { runPinHydrationBatch };
+const MAX_NEWBORN_SHARD_PINRESOURCE = 500;
+
+export async function runPinHydrationBatch(batchPins, ctx, opts = {}) {
+  const list = Array.isArray(batchPins) ? batchPins : [];
+  const state = ctx?.state && typeof ctx.state === 'object' ? ctx.state : null;
+  if (list.length === 0) {
+    return await executePinHydrationBatch(list, ctx, opts);
+  }
+  const usedBefore = Math.max(0, Number(state?.shardPinResourceCount || 0));
+  const remaining = Math.max(0, MAX_NEWBORN_SHARD_PINRESOURCE - usedBefore);
+  if (remaining === 0) {
+    if (state) state.shardPinResourceCeilingHit = true;
+    return {
+      unwrappedIds: new Set(),
+      hydratedDone: 0,
+      rateLimited: Boolean(state?.hydrationRateLimitedGlobal),
+      ceilingHit: true
+    };
+  }
+  const capped = list.length > remaining;
+  const bounded = capped ? list.slice(0, remaining) : list;
+  if (capped) {
+    if (state) state.shardPinResourceCeilingHit = true;
+    console.warn(`[harvester-hydration] Per-shard PinResource ceiling (${MAX_NEWBORN_SHARD_PINRESOURCE}) reached — capped batch from ${list.length} to ${remaining} pin(s).`);
+  }
+  const beforeAttempted = ctx?.attemptedHydrationPinIds instanceof Set ? ctx.attemptedHydrationPinIds.size : 0;
+  const res = await executePinHydrationBatch(bounded, ctx, opts);
+  const afterAttempted = ctx?.attemptedHydrationPinIds instanceof Set ? ctx.attemptedHydrationPinIds.size : beforeAttempted;
+  const attemptedDelta = Math.max(0, afterAttempted - beforeAttempted);
+  const consumed = attemptedDelta > 0 ? Math.min(bounded.length, attemptedDelta) : Math.max(0, Number(res?.hydratedDone || 0));
+  if (state) state.shardPinResourceCount = usedBefore + consumed;
+  return capped ? { ...res, ceilingHit: true } : res;
+}
 
 function computeKnownAgeDays(cand, nowMs) {
   if (!cand) return null;
@@ -35,7 +67,7 @@ function computeKnownAgeDays(cand, nowMs) {
 }
 
 /**
- * Runs 50x Pidgets pre-triage -> min repin/save gate -> UMP DB pre-hydration -> uncapped PinResource hydration -> scoring.
+ * Runs 50x Pidgets pre-triage -> min repin/save gate -> UMP DB pre-hydration -> bounded per-shard PinResource hydration -> scoring.
  */
 export async function enrichAndScoreCandidates(targetIds, ctx, progressLabelPrefix = '2. Verifying root ages & annotations') {
   const {

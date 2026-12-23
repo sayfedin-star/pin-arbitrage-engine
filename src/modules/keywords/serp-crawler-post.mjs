@@ -112,7 +112,9 @@ export async function persistSerpTransaction(sql, {
     immediateMap, globalSavesMap, masterCacheMap, authPassRan, guestPassRan, skipTopEnrich
   });
   const liveUpdatePins = skipTopEnrich ? pinsToIngest.filter((p) => hasFreshLiveMetrics(p)) : pinsToIngest;
-  const stubPinsToEnsure = skipTopEnrich ? pinsToIngest.filter((p) => !hasFreshLiveMetrics(p)) : [];
+  const stubPinsToEnsure = skipTopEnrich
+    ? pinsToIngest.filter((p) => !hasFreshLiveMetrics(p)).map((p) => ({ ...p, is_hydrated: false, was_live_scraped: false }))
+    : [];
   const isAlreadyInTx = Boolean(sql && typeof sql.begin !== 'function' && typeof sql.savepoint === 'function');
 
   // Step A: Pre-transaction short UMP writes so global UMP row locks are NEVER held across keyword SERP work.
@@ -333,12 +335,9 @@ export async function persistSerpTransaction(sql, {
     }));
   }
 
-  // Zero-Cost Daily Page-1 Newborn Catch (Auth + Resolved Guest Page-1 live entrants; never tombstoned pins)
-  const { newbornCandidatePool, creatorItems } = buildNewbornAndCreatorPayloads({
-    livePreparedPins,
-    liveGuestIngestPins
-  });
-  if (newbornCaptureEnabled && newbornCandidatePool.length > 0 && (canCommitAuthSerp || canCommitGuestSerp)) {
+  // Zero-Cost Daily Page-1 Newborn Catch (interactive only; Phase 1A skipTopEnrich defers to Stage 1 consolidate)
+  const { newbornCandidatePool, creatorItems } = buildNewbornAndCreatorPayloads({ livePreparedPins, liveGuestIngestPins });
+  if (!skipTopEnrich && newbornCaptureEnabled && newbornCandidatePool.length > 0 && (canCommitAuthSerp || canCommitGuestSerp)) {
     txBatch.push(async (db, state) => {
       const res = await stageSerpNewbornDualCapture(db, {
         workspaceId: effectiveWorkspaceId,

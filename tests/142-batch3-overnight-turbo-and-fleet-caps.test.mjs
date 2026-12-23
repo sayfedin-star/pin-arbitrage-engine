@@ -29,7 +29,6 @@ import {
   buildCreatorPhase2FreshnessClause,
   isWithinCreatorPidgetsDedupWindow
 } from '../scripts/lib/creator-velocity-velocity.mjs';
-import { fetchTrackedCreatorPinsForWorker } from '../scripts/lib/creator-velocity-phase2.mjs';
 import {
   DEFAULT_MAINTENANCE_BUDGET_MS,
   HOT_ANALYZE_TABLES,
@@ -59,7 +58,7 @@ const AUTH_HDR = (wid = 1) => ({
 
 describe('142.1 [Lock #4] Cookie-Aware Shard Cap on Daily Pulse & Related Pins + Pool Failover in cluster-intel-crawl', () => {
   it('caps Daily Pulse phase1a-serp and Related Pins plan-crawl to K*M while keeping Zone-B Phase 1B/plan-enrich at 20/20', async () => {
-    const kwRows45 = Array.from({ length: 45 }, (_, i) => ({
+    const kwRows500 = Array.from({ length: 500 }, (_, i) => ({
       id: i + 1, keyword: `boho decor ${i + 1}`, target_pin_count: 25, effective_serp_top_n: 25
     }));
     const makePulseSql = ({ healthyCookies, maxPerCookie, guestOnly = false }) => createMockSql((q) => {
@@ -71,8 +70,8 @@ describe('142.1 [Lock #4] Cookie-Aware Shard Cap on Daily Pulse & Related Pins +
           id: i + 1, workspace_id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null
         }));
       }
-      if (/FROM\s+(tracked|workspace)_keywords/i.test(q)) return kwRows45;
-      if (/COUNT/i.test(q)) return [{ total: 400, cnt: 400 }];
+      if (/FROM\s+(tracked|workspace)_keywords/i.test(q)) return kwRows500;
+      if (/COUNT/i.test(q)) return [{ remaining: 55000, total: 55000, cnt: 55000 }];
       return [];
     });
 
@@ -118,7 +117,7 @@ describe('142.1 [Lock #4] Cookie-Aware Shard Cap on Daily Pulse & Related Pins +
           if (/FROM\s+workspace_cookie_pool/i.test(q)) {
             return Array.from({ length: healthyCookies }, (_, i) => ({ id: i + 1, workspace_id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null }));
           }
-          if (/COUNT\(DISTINCT\s+cgn\.candidate_pin_id\)/i.test(q)) return [{ cnt: 500 }];
+          if (/COUNT\(DISTINCT\s+cgn\.candidate_pin_id\)/i.test(q)) return [{ cnt: 12000 }];
           return [];
         });
         return runClusterIntelligenceMain({
@@ -275,35 +274,26 @@ describe('142.2 [Lock #5A] overnight-orchestrator.yml Static Hygiene Locks & 2-R
   });
 });
 
-describe('142.3 [Lock #5B] Creator Sync Phase 2 Overnight Same-UTC-Day Skip', () => {
-  it('skips same-UTC-day hydrated/attempted pins on TRIGGER_SOURCE=overnight while keeping interactive force_refresh & daytime dedup intact', async () => {
-    assert.equal(resolveCreatorForceRefresh({ env: { GITHUB_EVENT_NAME: 'workflow_dispatch', TRIGGER_SOURCE: 'overnight' } }), false);
-    assert.equal(resolveCreatorForceRefresh({ env: { GITHUB_EVENT_NAME: 'workflow_dispatch', TRIGGER_SOURCE: 'overnight', FORCE_REFRESH: 'true' } }), true);
+describe('142.3 [Lock #5B] Creator Daytime Interactive Freshness & Pidgets 10m Dedup (Overnight Shim Removed)', () => {
+  it('enforces explicit FORCE_REFRESH flags, daytime 10m Pidgets dedup + 18h freshness SQL, and strict 10-minute dedup window', async () => {
+    assert.equal(resolveCreatorForceRefresh({ env: { GITHUB_EVENT_NAME: 'workflow_dispatch', FORCE_REFRESH: 'false' } }), false);
+    assert.equal(resolveCreatorForceRefresh({ env: { GITHUB_EVENT_NAME: 'workflow_dispatch', FORCE_REFRESH: 'true' } }), true);
     assert.equal(resolveCreatorForceRefresh({ env: { GITHUB_EVENT_NAME: 'workflow_dispatch', TRIGGER_SOURCE: 'manual' } }), true);
 
-    const ovSql = createMockSql(() => []);
-    await ovSql`SELECT 1 WHERE ${buildCreatorPhase2FreshnessClause(ovSql, { env: { TRIGGER_SOURCE: 'overnight' } })}`;
-    const ovText = ovSql.calls[0]?.sql || '';
-    assert.match(ovText, /hydration_attempted_utc/i);
-    assert.match(ovText, /\(p\.last_scraped_at AT TIME ZONE 'UTC'\)::date < \(NOW\(\) AT TIME ZONE 'UTC'\)::date/i);
-    assert.equal(/MAKE_INTERVAL\(mins =>/i.test(ovText), false, 'Overnight Phase 2 must use same-UTC-day skip, not 10-minute dedup');
-
-    const prevTrigger = process.env.TRIGGER_SOURCE;
-    process.env.TRIGGER_SOURCE = 'overnight';
-    try {
-      const fetchSql = createMockSql(() => []);
-      await fetchTrackedCreatorPinsForWorker(fetchSql, { workerIndex: 0, workerTotal: 20, forceRefresh: false });
-      assert.match(fetchSql.calls[0].sql, /hydration_attempted_utc/i);
-    } finally {
-      if (prevTrigger === undefined) delete process.env.TRIGGER_SOURCE; else process.env.TRIGGER_SOURCE = prevTrigger;
-    }
+    const daySql = createMockSql(() => []);
+    await daySql`SELECT 1 WHERE ${buildCreatorPhase2FreshnessClause(daySql, { forceRefresh: false })}`;
+    const dayText = daySql.calls[0]?.sql || '';
+    assert.match(dayText, /MAKE_INTERVAL\(hours =>/i);
+    assert.match(dayText, /MAKE_INTERVAL\(mins =>/i);
+    assert.equal(/hydration_attempted_utc/i.test(dayText), false, 'Overnight Phase-2 dedup shim must stay removed');
 
     const nowMs = Date.parse('2026-12-21T06:00:00.000Z');
+    const fiveMinAgo = '2026-12-21T05:55:00.000Z';
     const threeHoursAgoSameDay = '2026-12-21T03:00:00.000Z';
     const priorUtcDay = '2026-12-20T23:55:00.000Z';
-    assert.equal(isWithinCreatorPidgetsDedupWindow(threeHoursAgoSameDay, nowMs, undefined, { env: { TRIGGER_SOURCE: 'overnight' } }), true);
-    assert.equal(isWithinCreatorPidgetsDedupWindow(priorUtcDay, nowMs, undefined, { env: { TRIGGER_SOURCE: 'overnight' } }), false);
-    assert.equal(isWithinCreatorPidgetsDedupWindow(threeHoursAgoSameDay, nowMs, undefined, { env: { TRIGGER_SOURCE: 'manual' } }), false);
+    assert.equal(isWithinCreatorPidgetsDedupWindow(fiveMinAgo, nowMs), true);
+    assert.equal(isWithinCreatorPidgetsDedupWindow(threeHoursAgoSameDay, nowMs), false);
+    assert.equal(isWithinCreatorPidgetsDedupWindow(priorUtcDay, nowMs), false);
   });
 });
 

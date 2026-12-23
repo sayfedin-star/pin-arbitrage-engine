@@ -9,8 +9,6 @@
 import { parseJsonObject } from '../../src/utils.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { clampSerpTopN } from '../../src/lib/validators.mjs';
-import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
-import { buildCampaignPinMembershipUnionSql } from '../../src/modules/workspaces/campaign-scope-sql.mjs';
 import {
   applyCookieAwareShardCap,
   getWorkspaceCookiePoolSummary
@@ -18,14 +16,17 @@ import {
 import {
   activeSerpCampaignFilterSql,
   activeVelocityCampaignFilterSql,
-  isCampaignFolderMetadataPaused,
-  trackedCreatorPinWatchlistGuardSql
+  isCampaignFolderMetadataPaused
 } from '../../src/lib/sql-guards.mjs';
 import { formatOpaqueShardLabel, redactFolder } from '../../src/lib/ci-redaction.mjs';
-import { toPositiveIntOrNull } from './fleet-matrix.mjs';
-import { appendStepSummary, resolveDynamicFleetWorkerCount } from './fleet-runner.mjs';
+import { parseBoolFlag, resolveOptionAShardCount, toPositiveIntOrNull } from './fleet-matrix.mjs';
+import { appendStepSummary } from './fleet-runner.mjs';
 import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
-import { resolveStage0ExpansionConfig } from './keyword-fleet-dispatch-config.mjs';
+import {
+  resolveStage0ExpansionConfig,
+  computePhase1BWorkloadPlan
+} from './keyword-fleet-dispatch-config.mjs';
+import { countDueVelocityPins } from './keyword-fleet-resume.mjs';
 
 export { resolveStage0ExpansionConfig };
 
@@ -78,105 +79,6 @@ export async function resolvePhase1ACookieAwareCap(sql, { plannedShards = 0, wor
   }
 }
 
-export async function fetchStandaloneVelocityCounts(sql, workspaceId = null) {
-  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
-  const hasWid = workspaceId !== null;
-  const kfWidClause = hasWid ? sql`AND kf.workspace_id = ${workspaceId}` : sql``;
-  const wwWidClause = hasWid ? sql`AND ww.workspace_id = ${workspaceId}` : sql``;
-  const wnpWidClause = hasWid ? sql`AND wnp.workspace_id = ${workspaceId}` : sql``;
-  const wctpWidClause = hasWid ? sql`AND wctp.workspace_id = ${workspaceId}` : sql``;
-
-  const [trackedCntRows, watchlistCntRows, newbornCntRows, creatorTrackedCntRows, fullSweepBoardCntRows] = await Promise.all([
-    sql`
-      SELECT COUNT(DISTINCT ctp.pin_id)::int AS total
-      FROM campaign_tracked_pins ctp
-      JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ctp.workspace_id
-      JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
-      WHERE ctp.is_active = TRUE
-        ${kfWidClause}
-        AND ${liveUmpSql}
-        AND ${activeVelocityCampaignFilterSql(sql, 'kf')};
-    `,
-    sql`
-      SELECT COUNT(DISTINCT ww.entity_key)::int AS total
-      FROM workspace_watchlist ww
-      LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-      JOIN universal_master_pins ump ON ump.pin_id = ww.entity_key
-      WHERE ww.entity_type = 'pin'
-        AND ww.is_paused = FALSE
-        AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
-        AND ${liveUmpSql}
-        ${wwWidClause};
-    `,
-    sql`
-      SELECT COUNT(DISTINCT wnp.pin_id)::int AS total
-      FROM workspace_newborn_pins wnp
-      LEFT JOIN keyword_folders kf ON kf.id = wnp.folder_id AND kf.workspace_id = wnp.workspace_id
-      JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-      WHERE wnp.stage IN ('discovered', 'watchlist', 'promoted')
-        ${wnpWidClause}
-        AND ${liveUmpSql}
-        AND (wnp.folder_id IS NULL OR ${activeVelocityCampaignFilterSql(sql, 'kf')});
-    `,
-    sql`
-      SELECT COUNT(DISTINCT wctp.pin_id)::int AS total
-      FROM public.workspace_creator_tracked_pins wctp
-      INNER JOIN public.competitor_profiles cp ON cp.id = wctp.competitor_id
-      JOIN universal_master_pins ump ON ump.pin_id = wctp.pin_id
-      WHERE wctp.is_active = TRUE
-        ${wctpWidClause}
-        AND ${liveUmpSql}
-        AND ${trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias: 'wctp', cpAlias: 'cp' })};
-    `,
-    sql`
-      SELECT COUNT(DISTINCT cbp.pin_id)::int AS total
-      FROM competitor_board_pins cbp
-      JOIN competitor_profiles cp ON cp.id = cbp.competitor_id
-      JOIN workspace_watchlist ww
-        ON ww.entity_type = 'creator'
-       AND ww.entity_key = cp.username
-      LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-      JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-      WHERE ww.is_paused = FALSE
-        AND ww.sweep_mode = 'full_sweep'
-        AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
-        AND ${liveUmpSql}
-        ${wwWidClause};
-    `
-  ]);
-
-  return {
-    campaignTrackedPinsCount: Number(trackedCntRows?.[0]?.total || 0),
-    watchlistPinsCount: Number(watchlistCntRows?.[0]?.total || 0),
-    newbornInboxPinsCount: Number(newbornCntRows?.[0]?.total || 0),
-    creatorTrackedPinsCount: Number(creatorTrackedCntRows?.[0]?.total || 0),
-    fullSweepWatchlistBoardPinsCount: Number(fullSweepBoardCntRows?.[0]?.total || 0)
-  };
-}
-
-export async function fetchVelocityKeywordsExistingPinCount(sql, { velocityKeywordIds = [], workspaceId = null } = {}) {
-  if (typeof sql !== 'function' || !Array.isArray(velocityKeywordIds) || velocityKeywordIds.length === 0) return 0;
-  const cleanIds = Array.from(new Set(velocityKeywordIds.map(toPositiveIntOrNull).filter((n) => n !== null)));
-  if (cleanIds.length === 0) return 0;
-  const wid = toPositiveIntOrNull(workspaceId);
-  const kspWidSql = wid !== null ? sql`AND ksp.workspace_id = ${wid}` : sql``;
-  const rows = await sql`
-    SELECT COUNT(DISTINCT ksp.pin_id)::int AS total
-    FROM keyword_serp_positions ksp
-    JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-    WHERE ksp.keyword_id = ANY(${cleanIds}::int[])
-      ${kspWidSql}
-      AND ${liveMasterPinPredicateSql(sql, 'ump')}
-      AND NOT EXISTS (
-        SELECT 1 FROM keyword_ignored_pins kip
-        WHERE kip.workspace_id = ksp.workspace_id
-          AND kip.keyword_id = ksp.keyword_id
-          AND kip.pin_id = ksp.pin_id
-      );
-  `;
-  return Number(rows?.[0]?.total || 0);
-}
-
 async function fetchFolderRowForDispatch(sql, { folderId, workspaceId = null }) {
   const widClause = workspaceId !== null ? sql`AND kf.workspace_id = ${workspaceId}` : sql``;
   const [folderRow] = await sql`
@@ -202,6 +104,7 @@ async function fetchFolderKeywordsForDispatch(sql, { folderId, scopedTerms = nul
             tk.id, tk.keyword, tk.category,
             COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 25)::int AS target_pin_count,
             wk.last_crawled_at,
+            (wk.last_crawled_at IS NULL) AS is_uncrawled,
             COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n
           FROM keyword_folder_items kfi
           JOIN keyword_folders kf ON kf.id = kfi.folder_id
@@ -229,49 +132,6 @@ async function fetchFolderKeywordsForDispatch(sql, { folderId, scopedTerms = nul
         `
       : Promise.resolve([])
   ]);
-}
-
-async function fetchFolderExistingPinCount(sql, { folderId, workspaceId = null } = {}) {
-  if (typeof sql !== 'function' || !folderId) return 0;
-  const wid = toPositiveIntOrNull(workspaceId);
-  const fpSubquery = wid !== null
-    ? buildCampaignPinMembershipUnionSql(sql, { fid: folderId, wid, surface: 'all', includeRelated: true })
-    : sql`
-        SELECT ksp.pin_id FROM keyword_serp_positions ksp
-        JOIN keyword_folder_items kfi ON kfi.keyword_id = ksp.keyword_id
-        JOIN keyword_folders kf ON kf.id = kfi.folder_id
-        WHERE kfi.folder_id = ${folderId} AND kfi.is_active = TRUE AND ksp.workspace_id = kf.workspace_id
-        UNION
-        SELECT ctp.pin_id FROM campaign_tracked_pins ctp
-        WHERE ctp.folder_id = ${folderId} AND ctp.is_active = TRUE
-          AND NOT EXISTS (SELECT 1 FROM campaign_dismissed_pins cdp WHERE cdp.workspace_id = ctp.workspace_id AND cdp.folder_id = ctp.folder_id AND cdp.pin_id = ctp.pin_id)
-        UNION
-        SELECT wnp.pin_id FROM workspace_newborn_pins wnp
-        WHERE wnp.folder_id = ${folderId} AND wnp.stage IN ('discovered', 'watchlist', 'promoted')
-          AND NOT EXISTS (SELECT 1 FROM campaign_dismissed_pins cdp WHERE cdp.workspace_id = wnp.workspace_id AND cdp.folder_id = wnp.folder_id AND cdp.pin_id = wnp.pin_id)`;
-  const rows = await sql`
-    WITH membership_union AS MATERIALIZED (${fpSubquery})
-    SELECT COUNT(DISTINCT fp.pin_id)::int AS total
-    FROM membership_union fp
-    JOIN universal_master_pins ump ON ump.pin_id = fp.pin_id
-    WHERE ${liveMasterPinPredicateSql(sql, 'ump')};
-  `;
-  return Number(rows?.[0]?.total || 0);
-}
-
-export async function fetchKeywordExistingPinCount(sql, { keywordId, workspaceId = null } = {}) {
-  if (typeof sql !== 'function' || !keywordId) return 0;
-  const wid = toPositiveIntOrNull(workspaceId);
-  const kspWidSql = wid !== null ? sql`AND ksp.workspace_id = ${wid}` : sql``;
-  const rows = await sql`
-    SELECT COUNT(DISTINCT ksp.pin_id)::int AS total
-    FROM keyword_serp_positions ksp
-    JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-    WHERE ksp.keyword_id = ${keywordId}
-      ${kspWidSql}
-      AND ${liveMasterPinPredicateSql(sql, 'ump')};
-  `;
-  return Number(rows?.[0]?.total || 0);
 }
 
 export async function dispatchFolderPinPartitionMode(sql, ctx) {
@@ -348,26 +208,46 @@ export async function dispatchFolderPinPartitionMode(sql, ctx) {
     return { earlyResult: { mode, taskCount: 0, matrixTasks: [], expansionSummary } };
   }
 
-  const existingFolderPins = velocityEnabled
-    ? await fetchFolderExistingPinCount(sql, { folderId: fid, workspaceId: folderRow.workspace_id })
-    : 0;
-  const serpPinBudget = effectiveSerpEnabled
-    ? folderKeywords.reduce((sum, k) => sum + clampSerpTopN(ctx.explicitEnvSerpPins ?? k.effective_serp_top_n ?? k.target_pin_count, folderFallbackTopN) * 2, 0)
+  const todayUtcIso = new Date().toISOString().slice(0, 10);
+  const forceRefresh = Boolean(ctx.forceRefresh ?? (parseBoolFlag(ctx.env?.FORCE_REFRESH, false) || parseBoolFlag(ctx.env?.FORCE_DEEP_REFRESH, false)));
+  const existingDuePinsToday = velocityEnabled
+    ? await countDueVelocityPins(sql, {
+        todayUtcIso,
+        workspaceId: effectiveWid,
+        folderId: fid,
+        targetKeyword: scopedTerms ? scopedTerms.join(',') : '',
+        intakeBatchId: ctx.intakeBatchId,
+        velocityKeywordIds: folderVelocityKeywords.map((k) => k.id),
+        forceRefresh
+      })
     : 0;
   const folderItemCount = Math.max(folderKeywords.length, folderVelocityKeywords.length, expansionTargetRows.length);
   const rawLaneBudget = resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: ctx.env?.TRIGGER_SOURCE || '', keywordCount: folderItemCount, env: ctx.env });
   const laneBudget = ctx.applyOvernightBudgetCap ? await ctx.applyOvernightBudgetCap(rawLaneBudget) : rawLaneBudget;
   const phase1aItems = Math.max(folderKeywords.length, expansionTargetRows.length);
   const rawPhase1aWorkers = phase1aItems > 0
-    ? Math.min(phase1aItems, resolveDynamicFleetWorkerCount({ itemCount: phase1aItems, effectivePinWorkload: serpPinBudget + expansionTargetRows.length * 10, maxWorkers: laneBudget.maxShards, env: ctx.env }))
+    ? Math.min(phase1aItems, resolveOptionAShardCount({
+        workload: phase1aItems,
+        itemsPerShard: 25,
+        minShards: 1,
+        maxShards: laneBudget.maxShards
+      }))
     : 0;
   const phase1aWorkers = rawPhase1aWorkers > 0
-    ? await resolvePhase1ACookieAwareCap(sql, { plannedShards: rawPhase1aWorkers, workspaceId: effectiveWid, serpKeywordIds: folderKeywords.map((k) => k.id) })
+    ? Math.min(phase1aItems, await resolvePhase1ACookieAwareCap(sql, { plannedShards: rawPhase1aWorkers, workspaceId: effectiveWid, serpKeywordIds: folderKeywords.map((k) => k.id) }))
     : 0;
-  const hasPhase1bWork = velocityEnabled && (folderVelocityKeywords.length > 0 || existingFolderPins > 0 || folderKeywords.length > 0);
-  const phase1bWorkers = hasPhase1bWork
-    ? resolveDynamicFleetWorkerCount({ itemCount: Math.max(folderVelocityKeywords.length, folderKeywords.length), effectivePinWorkload: existingFolderPins + serpPinBudget, maxWorkers: laneBudget.maxShards, env: ctx.env })
-    : 0;
+  const phase1bPlan = velocityEnabled
+    ? computePhase1BWorkloadPlan({
+        existingDuePinsToday,
+        enableSerpHarvest: effectiveSerpEnabled,
+        serpTargetRows: folderKeywords,
+        velocityTargetRows: folderVelocityKeywords,
+        explicitEnvSerpPins: ctx.explicitEnvSerpPins,
+        fallbackTopN: folderFallbackTopN,
+        maxShards: laneBudget.maxShards
+      })
+    : { shardCount: 0 };
+  const phase1bWorkers = phase1bPlan.shardCount;
   const folderTopNLabel = `Top ${ctx.explicitEnvSerpPins ?? folderFallbackTopN}`;
   const commonArgs = {
     mode, itemCount: folderItemCount, hasDurableDbReloadKey: ctx.isSweepAll || Boolean(ctx.intakeBatchId),
