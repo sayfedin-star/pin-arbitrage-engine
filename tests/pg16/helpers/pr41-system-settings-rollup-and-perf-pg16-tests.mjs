@@ -228,7 +228,7 @@ async function provePillar2ListKeywordsSetBasedAndKpiCache(sql) {
 
       const pinIds = Array.from({ length: 8 }, (_, i) => `99984120000000000${i + 1}`);
       for (const pid of pinIds) await tx`INSERT INTO public.universal_master_pins (pin_id, title, pin_status) VALUES (${pid}, 'PR41 P2 Pin', 'live');`;
-      await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${wid}, ${kwMulti.id}, ${pinIds[0]}, 1, FALSE), (${wid}, ${kwMulti.id}, ${pinIds[1]}, 2, FALSE), (${wid}, ${kwMulti.id}, ${pinIds[2]}, NULL, TRUE), (${wid}, ${kwMulti.id}, ${pinIds[3]}, 4, FALSE), (${wid}, ${kwPaused.id}, ${pinIds[4]}, 1, FALSE), (${wid}, ${kwWsOnly.id}, ${pinIds[5]}, NULL, TRUE);`;
+      await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, last_known_rank, is_displaced) VALUES (${wid}, ${kwMulti.id}, ${pinIds[0]}, 1, 1, FALSE), (${wid}, ${kwMulti.id}, ${pinIds[1]}, 2, 2, FALSE), (${wid}, ${kwMulti.id}, ${pinIds[2]}, NULL, 3, TRUE), (${wid}, ${kwMulti.id}, ${pinIds[3]}, 4, 4, FALSE), (${wid}, ${kwPaused.id}, ${pinIds[4]}, 1, 1, FALSE), (${wid}, ${kwWsOnly.id}, ${pinIds[5]}, NULL, 6, TRUE);`;
       await tx`INSERT INTO public.keyword_ignored_pins (workspace_id, keyword_id, pin_id) VALUES (${wid}, ${kwMulti.id}, ${pinIds[3]});`;
       await tx`ANALYZE public.tracked_keywords, public.workspace_keywords, public.keyword_folder_items, public.keyword_folders, public.keyword_serp_positions, public.keyword_ignored_pins;`;
 
@@ -437,8 +437,10 @@ async function provePillar7SigPartialIndexPlans(sql) {
         { pin_id: pinStranded, image_signature: sigStranded, save_count: 200, is_hydrated: true },
         { pin_id: pinLive, image_signature: sigLive, save_count: 250, is_hydrated: true }
       ]);
-      const promoted = await sp`SELECT entity_key, pin_id FROM public.keyword_serp_daily_history WHERE workspace_id = ${wid} AND keyword_id = ${kw.id} AND entity_key IN (${pinStranded}, ${pinLive}) ORDER BY entity_key ASC;`;
+      const promoted = await sp`SELECT DISTINCT entity_key, pin_id FROM public.keyword_serp_daily_history WHERE workspace_id = ${wid} AND keyword_id = ${kw.id} AND entity_key IN (${pinStranded}, ${pinLive}) ORDER BY entity_key ASC;`;
       assert.deepEqual(promoted.map((r) => [r.entity_key, r.pin_id]), [[pinStranded, pinStranded], [pinLive, pinLive]]);
+      const [remSig] = await sp`SELECT COUNT(*)::int AS cnt FROM public.keyword_serp_daily_history WHERE workspace_id = ${wid} AND keyword_id = ${kw.id} AND entity_key LIKE 'sig:%';`;
+      assert.equal(remSig.cnt, 0, 'All sig:% history rows must be rewritten to numeric pin_id');
     });
 
     const preCheckEntry = captured.find((c) => /FROM keyword_serp_daily_history h[\s\S]*LIKE 'sig:%'/i.test(c.strings.join(' ')) && /UNION ALL/i.test(c.strings.join(' ')));
