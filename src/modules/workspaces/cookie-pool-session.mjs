@@ -24,6 +24,7 @@ import {
   applyCookieSuccessTransition,
   applyCookieFailureTransition,
   applyCookieExpiredTransition,
+  recordCookieExpiryPersisted,
   applyCookieCooldownTransition,
   reconcileCookieSlotWithDbRow
 } from './cookie-state-machine.mjs';
@@ -93,7 +94,8 @@ export function createShardCookiePoolSession({
         cookieId: cid,
         health,
         isEnabled: c.isEnabled !== false && c.is_enabled !== false,
-        cooldownUntilMs: c.authCooldownUntilMs ?? c.auth_cooldown_until
+        cooldownUntilMs: c.authCooldownUntilMs ?? c.auth_cooldown_until,
+        cookieCheckedAt: c.cookieCheckedAt ?? c.cookie_checked_at
       });
     });
   const slotById = new Map(slots.map((s) => [s.id, s]));
@@ -144,12 +146,12 @@ export function createShardCookiePoolSession({
       },
       async onAuthFailure({ status }) {
         const res = applyCookieFailureTransition(slot, { status });
-        if (res.shouldPersistExpired) await persistVaultCookieExpiredSql(sql, wid, slot.id, res.reason);
+        if (res.shouldPersistExpired) recordCookieExpiryPersisted(slot, await persistVaultCookieExpiredSql(sql, wid, slot.id, res.reason));
         return { handledExpiry: res.handledExpiry };
       },
       async onAuthExpired({ reason } = {}) {
         const res = applyCookieExpiredTransition(slot, { reason: reason || 'HTTP 401 session expired' });
-        if (res.shouldPersistExpired) await persistVaultCookieExpiredSql(sql, wid, slot.id, res.reason);
+        if (res.shouldPersistExpired) recordCookieExpiryPersisted(slot, await persistVaultCookieExpiredSql(sql, wid, slot.id, res.reason));
       },
       async onAuthCooldown({ status = 429, retryAfterSec, retryAfter, url = '', reason = 'auth_rate_limit' } = {}) {
         const res = applyCookieCooldownTransition(slot, { status, retryAfterSec, retryAfter, url });
@@ -199,7 +201,7 @@ export function createShardCookiePoolSession({
     if (allowSleepWhenAllCooling && waitMs > 0 && waitMs <= maxCooldownWaitMs) {
       const okSleep = await sleepWithSignal(waitMs, signal, sleepImpl);
       if (!okSleep) return { ok: false, degradedToGuest: false, allCooling: true, aborted: true, reason: 'aborted', status: 499, minCooldownUntilMs };
-      if (soonest.cooldownUntilMs <= Date.now()) soonest.cooldownUntilMs = 0;
+      if (soonest.cooldownUntilMs <= minCooldownUntilMs) soonest.cooldownUntilMs = 0;
       return { ok: true, waitedMs: waitMs, cookieId: soonest.id, cookie: soonest.rawCookie, formattedCookie: soonest.formattedCookie, cookieSource: soonest.source, authHooks: getHooksForSlot(soonest), slot: soonest };
     }
     return {

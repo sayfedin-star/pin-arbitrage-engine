@@ -50,8 +50,9 @@ export async function queryAggregatedFolderPins(sql, fid, wid, {
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   const pin3dCteSql = isWindow3d ? sql`,
     ${buildCrossoverPin3dMetricsCteSql(sql)}` : sql``;
-  const pin3dJoinSql = isWindow3d ? sql`LEFT JOIN pin_3d_metrics p3m ON p3m.pin_id = cp.pin_id` : sql``;
-  const baseFlagsSql = buildCrossoverBaseFlagsExprSql(sql, { livePinSql, minSuperOverlap, isWindow3d });
+  const pin3dColsSql = isWindow3d ? sql`p3m.fast_gains_3d, p3m.fast_repins_3d,` : sql`NULL::bigint AS fast_gains_3d, NULL::bigint AS fast_repins_3d,`;
+  const pin3dJoinSql = isWindow3d ? sql`LEFT JOIN pin_3d_metrics p3m ON p3m.pin_id = br.pin_id` : sql``;
+  const baseFlagsSql = buildCrossoverBaseFlagsExprSql(sql, { livePinSql, minSuperOverlap });
   const filterWhereSql = buildCrossoverSqlFilterWhere(sql, opts);
   const orderBySql = buildCrossoverSqlOrderBy(sql, opts.sort, opts.window);
   const summaryCtesSql = buildCampaignSummaryCtesSql(sql);
@@ -168,7 +169,7 @@ export async function queryAggregatedFolderPins(sql, fid, wid, {
         sa.newborn_seed_query, sa.creator_source_ref, sa.related_source_ref
       FROM surface_agg sa
       LEFT JOIN pin_agg pa ON pa.pin_id = sa.pin_id
-    )${pin3dCteSql},
+    ),
     base_raw AS (
       SELECT
         cp.pin_id, cp.surfaces, cp.overlap_count, cp.active_serp_slots_count, cp.min_rank, cp.kw_lower_arr,
@@ -189,17 +190,18 @@ export async function queryAggregatedFolderPins(sql, fid, wid, {
       FROM combined_pins cp
       JOIN universal_master_pins ump ON ump.pin_id = cp.pin_id
       LEFT JOIN domain_facts df ON df.domain = NULLIF(ump.clean_domain, '')
-      ${pin3dJoinSql}
-    ),
+    )${pin3dCteSql},
     base_pins AS MATERIALIZED (
       SELECT
         br.*,
+        ${pin3dColsSql}
         br.eff_has_active_rank AS has_active_rank,
         br.eff_has_vault_rank AS has_vault_rank,
         (COALESCE(br.fast_vel_24h, 0) > 0 OR COALESCE(br.fast_repins_24h, 0) > 0) AS is_surging_fast,
-        (br.dom_age_days > 0 AND br.dom_age_days <= 730 AND (COALESCE(br.fast_gains_3d, 0) >= 5 OR COALESCE(br.fast_vel_24h, 0) > 0 OR COALESCE(br.fast_repins_24h, 0) > 0)) AS is_breakout_baby_domain,
+        (br.dom_age_days > 0 AND br.dom_age_days <= 730 AND (COALESCE(br.fast_vel_24h, 0) > 0 OR COALESCE(br.fast_repins_24h, 0) > 0)) AS is_breakout_baby_domain,
         (' ' || REGEXP_REPLACE(LOWER(COALESCE(br.title, '') || ' ' || COALESCE(br.seo_title, '') || ' ' || COALESCE(br.visual_annotations::text, '')), '[^a-z0-9 ]', ' ', 'g') || ' ') AS modifier_blob
       FROM base_raw br
+      ${pin3dJoinSql}
     ),
     ${summaryCtesSql},
     filtered_pins AS (

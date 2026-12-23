@@ -27,6 +27,7 @@ import { persistSerpTransaction } from '../../../src/modules/keywords/serp-crawl
 import { promoteUnresolvedGuestPinsBatch, upsertSerpPositionsBatch } from '../../../src/modules/pins/batch-writer-joins.mjs';
 import { ingestPinsBatch } from '../../../src/modules/pins/repository.mjs';
 import { addWorkspaceCookie, loadWorkspaceCookiePool } from '../../../src/modules/workspaces/cookie-pool.mjs';
+import { persistVaultCookieValidSql } from '../../../src/modules/workspaces/auth-session-sql.mjs';
 import { createShardCookiePoolSession } from '../../../src/modules/workspaces/cookie-pool-session.mjs';
 import { queryAggregatedFolderPins } from '../../../src/modules/keywords/folders-crossover-sql.mjs';
 import { calculateFolderCrossover } from '../../../src/modules/keywords/folders-crossover.mjs';
@@ -234,19 +235,24 @@ async function provePillar2CookieSsot403AndRecovery(sql) {
     const [dbCd] = await tx`SELECT auth_cooldown_until > NOW() AS is_cooling FROM public.workspace_cookie_pool WHERE id = ${firstId};`;
     assert.equal(dbCd.is_cooling, true, 'workspace_cookie_pool.auth_cooldown_until must be persisted in PG16 after Zone-A 403');
 
-    // Sticky s.expired DB recovery reset
+    // Sticky s.expired: delayed peer-shard 200 OK must NOT overwrite 'expired', stale cookie_checked_at must NOT resurrect, strictly fresher probe DOES recover
     const slot1 = session.getSlotById(firstId);
     const hooks1 = session.getPrimaryAuthHooks();
     assert.equal(hooks1.getState().cookieId, firstId);
     await hooks1.onAuthExpired({ reason: 'HTTP 401 session expired' });
     assert.equal(slot1.expired, true);
+    await persistVaultCookieValidSql(tx, wid, firstId);
     const [dbExp] = await tx`SELECT cookie_health FROM public.workspace_cookie_pool WHERE id = ${firstId};`;
-    assert.equal(dbExp.cookie_health, 'expired');
+    assert.equal(dbExp.cookie_health, 'expired', 'Ambient peer-shard 200 OK must NEVER overwrite expired cookie back to valid');
 
-    await tx`UPDATE public.workspace_cookie_pool SET cookie_health = 'valid', auth_cooldown_until = NULL, is_enabled = TRUE WHERE id = ${firstId};`;
+    await tx`UPDATE public.workspace_cookie_pool SET cookie_health = 'valid', cookie_checked_at = NOW() - INTERVAL '5 seconds', auth_cooldown_until = NULL, is_enabled = TRUE WHERE id = ${firstId};`;
     await session.refreshPoolHealth({ force: true, nowMs: Date.now() + 2000 });
-    assert.deepEqual([slot1.expired, slot1.cooldownUntilMs, session.hasEligibleSlot()], [false, 0, true], 'DB valid recovery must clear sticky s.expired & stale cooldown');
-    const reselected = await session.selectActiveCookie({ nowMs: Date.now() + 3000 });
+    assert.equal(slot1.expired, true, 'Stale cookie_checked_at <= expiredDbCheckedAtMs must NEVER resurrect locally expired cookie');
+
+    await tx`UPDATE public.workspace_cookie_pool SET cookie_health = 'valid', cookie_checked_at = NOW() + INTERVAL '2 seconds', auth_cooldown_until = NULL, is_enabled = TRUE WHERE id = ${firstId};`;
+    await session.refreshPoolHealth({ force: true, nowMs: Date.now() + 3000 });
+    assert.deepEqual([slot1.expired, slot1.cooldownUntilMs, session.hasEligibleSlot()], [false, 0, true], 'Strictly fresher operator probe must clear sticky s.expired & stale cooldown');
+    const reselected = await session.selectActiveCookie({ nowMs: Date.now() + 4000 });
     assert.equal(reselected.ok, true);
     assert.equal(reselected.cookieId, firstId, 'Recovered primary Cookie #1 must immediately restore auth traffic');
   });
@@ -346,6 +352,14 @@ async function provePillar4ZeroDdlAndDeadMod20(sql) {
   assert.deepEqual(hyg.droppedDeadIndexes, []);
   const ddlHits = recorded.filter((q) => /\bDROP\s+INDEX\b|\bALTER\s+TABLE\b|\bCREATE\s+/i.test(q.strings.join(' ')));
   assert.equal(ddlHits.length, 0, 'Repeat runPostMigrationDataHygiene must execute 0 DDL statements');
+  // Prove active-tx fallback cleanly drops a recreated dead index inside a rolled-back transaction (non-concurrent fallback)
+  await withRolledBackTx(sql, async (tx) => {
+    await tx`CREATE INDEX idx_cpgs_queued_mod20 ON public.campaign_pin_graph_seeds (seed_pin_id);`;
+    const txHyg = await runPostMigrationDataHygiene(tx);
+    assert.deepEqual(txHyg.droppedDeadIndexes, ['public.idx_cpgs_queued_mod20']);
+    const [gone] = await tx`SELECT to_regclass('public.idx_cpgs_queued_mod20') AS idx;`;
+    assert.equal(gone.idx, null);
+  });
 }
 
 async function provePillar5Crossover3dOption4a(sql) {
@@ -361,24 +375,27 @@ async function provePillar5Crossover3dOption4a(sql) {
       const [kw] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`pr42 crossover kw ${suffix}`}, ${`pr42-crossover-kw-${suffix}`}) RETURNING id;`;
       await tx`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active, added_at) VALUES (${f1.id}, ${ws1}, ${kw.id}, TRUE, NOW() - INTERVAL '5 days'), (${f2.id}, ${ws2}, ${kw.id}, TRUE, NOW());`;
 
-      const [pShared, pTopRepin, pMid, pCeiling, pHydJump] = ['999842500000000001', '999842500000000002', '999842500000000003', '999842500000000004', '999842500000000005'];
+      const [pShared, pTopRepin, pMid, pCeiling, pHydJump, pSparse] = ['999842500000000001', '999842500000000002', '999842500000000003', '999842500000000004', '999842500000000005', '999842500000000006'];
+      await tx`INSERT INTO public.domain_facts (domain, age_days, age_years) VALUES ('pr42-baby-shop.com', 180, 0.5) ON CONFLICT (domain) DO UPDATE SET age_days = 180, age_years = 0.5;`;
       await tx`
-        INSERT INTO public.universal_master_pins (pin_id, title, save_count, repin_count, is_hydrated, created_at_pinterest, last_scraped_at, pin_status)
+        INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, save_count, repin_count, daily_save_velocity, is_hydrated, created_at_pinterest, last_scraped_at, pin_status)
         VALUES
-          (${pShared}, 'Shared Top Saves 3D', 350, 65, TRUE, NOW() - INTERVAL '40 days', NOW(), 'live'),
-          (${pTopRepin}, 'Top Repins 3D', 540, 220, TRUE, NOW() - INTERVAL '40 days', NOW(), 'live'),
-          (${pMid}, 'Page2 Mid 3D', 110, 15, TRUE, NOW() - INTERVAL '40 days', NOW(), 'live'),
-          (${pCeiling}, 'Ceiling 10M+ Pin', 10000005, 50, TRUE, NOW() - INTERVAL '40 days', NOW(), 'live'),
-          (${pHydJump}, 'Hydration Jump Pin', 5000, 10, TRUE, NOW() - INTERVAL '180 days', NOW(), 'live');
+          (${pShared}, 'Shared Top Saves 3D', 'pr42-baby-shop.com', 350, 65, 0, TRUE, NOW() - INTERVAL '40 days', NOW(), 'live'),
+          (${pTopRepin}, 'Top Repins 3D', 'pr42-baby-shop.com', 540, 220, 15, TRUE, NOW() - INTERVAL '40 days', NOW(), 'live'),
+          (${pMid}, 'Page2 Mid 3D', NULL, 110, 15, 0, TRUE, NOW() - INTERVAL '40 days', NOW(), 'live'),
+          (${pCeiling}, 'Ceiling 10M+ Pin', NULL, 10000005, 50, 0, TRUE, NOW() - INTERVAL '40 days', NOW(), 'live'),
+          (${pHydJump}, 'Hydration Jump Pin', NULL, 5000, 10, 0, TRUE, NOW() - INTERVAL '180 days', NOW(), 'live'),
+          (${pSparse}, 'Sparse 7d-Lookback Pin', NULL, 900, 40, 0, TRUE, NOW() - INTERVAL '40 days', NOW() - INTERVAL '4 days', 'live');
       `;
       await tx`
         INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced, first_seen_at, crawled_at)
         VALUES
-          (${ws1}, ${kw.id}, ${pShared}, 1, FALSE, NOW() - INTERVAL '5 days', NOW() - INTERVAL '5 days'),
-          (${ws1}, ${kw.id}, ${pTopRepin}, 2, FALSE, NOW() - INTERVAL '5 days', NOW() - INTERVAL '5 days'),
-          (${ws1}, ${kw.id}, ${pMid}, 3, FALSE, NOW() - INTERVAL '5 days', NOW() - INTERVAL '5 days'),
-          (${ws1}, ${kw.id}, ${pCeiling}, 4, FALSE, NOW() - INTERVAL '5 days', NOW() - INTERVAL '5 days'),
-          (${ws1}, ${kw.id}, ${pHydJump}, 5, FALSE, NOW() - INTERVAL '5 days', NOW() - INTERVAL '5 days'),
+          (${ws1}, ${kw.id}, ${pShared}, 1, FALSE, NOW() - INTERVAL '10 days', NOW() - INTERVAL '10 days'),
+          (${ws1}, ${kw.id}, ${pTopRepin}, 2, FALSE, NOW() - INTERVAL '10 days', NOW() - INTERVAL '10 days'),
+          (${ws1}, ${kw.id}, ${pMid}, 3, FALSE, NOW() - INTERVAL '10 days', NOW() - INTERVAL '10 days'),
+          (${ws1}, ${kw.id}, ${pCeiling}, 4, FALSE, NOW() - INTERVAL '10 days', NOW() - INTERVAL '10 days'),
+          (${ws1}, ${kw.id}, ${pHydJump}, 5, FALSE, NOW() - INTERVAL '10 days', NOW() - INTERVAL '10 days'),
+          (${ws1}, ${kw.id}, ${pSparse}, 6, FALSE, NOW() - INTERVAL '10 days', NOW() - INTERVAL '10 days'),
           (${ws2}, ${kw.id}, ${pShared}, 1, FALSE, NOW(), NOW());
       `;
       await tx`
@@ -394,17 +411,24 @@ async function provePillar5Crossover3dOption4a(sql) {
           (${pCeiling}, (NOW() AT TIME ZONE 'UTC')::date - 3, 100, 40, TRUE),
           (${pCeiling}, (NOW() AT TIME ZONE 'UTC')::date, 10000005, 40, TRUE),
           (${pHydJump}, (NOW() AT TIME ZONE 'UTC')::date - 3, 0, 10, FALSE),
-          (${pHydJump}, (NOW() AT TIME ZONE 'UTC')::date, 5000, 10, TRUE);
+          (${pHydJump}, (NOW() AT TIME ZONE 'UTC')::date, 5000, 10, TRUE),
+          (${pSparse}, (NOW() AT TIME ZONE 'UTC')::date - 7, 500, 20, TRUE),
+          (${pSparse}, (NOW() AT TIME ZONE 'UTC')::date - 4, 900, 40, TRUE);
       `;
 
       const baseOpts = { scope: 'all', page: 1, pageSize: 2, q: '', tags: [], tagMode: 'anchors', domain: '', creator: '', surging24h: false, fresh14d: false, youngDomains: false, linkless: false };
+      // Sparse pin (+400 over d-7 -> d-4) ranks #1 via 30-day lookback parity, followed by pShared (+230)
       const rowsSave3d = await queryAggregatedFolderPins(tx, f1.id, ws1, { queryOpts: { ...baseOpts, window: '3d', sort: 'velocity_desc' }, totalKeywords: 1 });
-      assert.deepEqual(rowsSave3d.map((r) => r.pin_id), [pShared, pTopRepin], '3d velocity_desc must rank pShared (+230) before pTopRepin (+40)');
+      assert.deepEqual(rowsSave3d.map((r) => r.pin_id), [pSparse, pShared], '30d lookback parity must rank pSparse (+400) before pShared (+230)');
       const sum3d = rowsSave3d[0]._sql_summary;
-      assert.deepEqual([Number(sum3d.saves_3d_total), Number(sum3d.repins_3d_total)], [280, 260], 'Campaign-wide 3d KPI must sum across all pages while suppressing 10M+ ceiling & hydration jump to 0');
+      assert.deepEqual([Number(sum3d.saves_3d_total), Number(sum3d.repins_3d_total)], [680, 280], 'Campaign-wide 3d KPI must sum across all pages (incl. sparse pin) while suppressing 10M+ & hydration jump to 0');
 
       const full3d = await calculateFolderCrossover(tx, f1.id, { workspaceId: ws1, refresh: true, window: '3d', sort: 'velocity_desc', page: 1, pageSize: 2 });
-      assert.deepEqual([full3d.summary.multi_window_gains['3d'].saves, full3d.summary.multi_window_gains['3d'].repins], [280, 260]);
+      const full24 = await calculateFolderCrossover(tx, f1.id, { workspaceId: ws1, refresh: true, window: '24h', sort: 'velocity_desc', page: 1, pageSize: 2 });
+      assert.deepEqual([full3d.summary.multi_window_gains['3d'].saves, full3d.summary.multi_window_gains['3d'].repins], [680, 280]);
+      assert.deepEqual(full24.summary.multi_window_gains['3d'], { saves: null, repins: null, saves_coverage: 0, repins_coverage: 0 }, 'Multi-page 24h must NOT leak 2-pin page sum into 3d KPI');
+      assert.equal(full24.summary.breakout_baby_domains_count, full3d.summary.breakout_baby_domains_count, 'breakout_baby_domains_count must stay strictly window-invariant across 24h & 3d');
+      assert.equal(full3d.summary.breakout_baby_domains_count, 1, 'Only pTopRepin (24h vel > 0) qualifies, matching row-level enrichment');
 
       const rowsRepin3d = await queryAggregatedFolderPins(tx, f1.id, ws1, { queryOpts: { ...baseOpts, window: '3d', sort: 'repins_24h_desc' }, totalKeywords: 1 });
       assert.deepEqual(rowsRepin3d.map((r) => r.pin_id), [pTopRepin, pShared], '3d repins_24h_desc must rank pTopRepin (+200) before pShared (+50)');

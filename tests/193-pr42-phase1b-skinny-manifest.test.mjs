@@ -429,6 +429,9 @@ describe('193.4 Pass 2 Chunked PK Hydration — Soft Wall-Clock Laziness, Lean k
     assert.equal(modeBHydrateSql.calls.length, 1);
     assert.equal(/chunk_ksp_keywords|keyword_serp_positions|\bump\.description\b/i.test(modeBHydrateSql.calls[0].sql), false);
     assert.deepEqual(modeBOut.map((p) => [p.pin_id, p.pin_status]), [['930000000001', 'live'], ['930000000002', 'archived_404']]);
+    // All-deleted skinny chunk returns [] cleanly instead of passing unhydrated skinny objects downstream
+    const allDeletedSql = createMockSql(() => []);
+    assert.deepEqual(await hydratePhase1BChunkPins(allDeletedSql, [{ pin_id: '930000000099', keyword_id: 42 }], { workspaceId: 2 }), []);
 
     // Already-hydrated direct unit-test pins & null DB handle incur 0 Pass 2 SQL calls
     const preHydratedSql = createMockSql(() => []);

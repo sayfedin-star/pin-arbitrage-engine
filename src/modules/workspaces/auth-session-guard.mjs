@@ -31,6 +31,7 @@ import {
   applyCookieSuccessTransition,
   applyCookieFailureTransition,
   applyCookieExpiredTransition,
+  recordCookieExpiryPersisted,
   applyCookieCooldownTransition,
   reconcileCookieSlotWithDbRow
 } from './cookie-state-machine.mjs';
@@ -66,6 +67,7 @@ export async function getWorkspaceAuthGuardState(sql, workspaceId, { cookieId = 
     cookieId: cid,
     rowFound: agg.rowFound,
     cookieHealth: agg.rowFound ? agg.cookieHealth : null,
+    cookieCheckedAt: agg.cookieCheckedAt,
     cooldownUntil: agg.cooldownUntil,
     cooldownActive: agg.isCoolingDown,
     cooldownRemainingSec: agg.cooldownRemainingSec,
@@ -95,6 +97,8 @@ export function createWorkspacePinterestAuthHooks({
   workspaceId = null,
   cookieId = null,
   cookieSource = '',
+  cookieHealth = null,
+  cookieCheckedAt = undefined,
   authState = null,
   checkSharedGuard = true,
   guardTtlMs = DEFAULT_GUARD_TTL_MS
@@ -104,7 +108,11 @@ export function createWorkspacePinterestAuthHooks({
   const cid = resolvePoolCookieId(cookieId, src);
   const effectiveSrc = cid && wid ? buildPoolCookieSource(wid, cid) : src;
   const isVault = Boolean(cid && wid) || isVaultSource(effectiveSrc);
-  const state = initCookieSlotState(authState || {}, { cookieId: cid || authState?.cookieId || null });
+  const state = initCookieSlotState(authState || {}, {
+    cookieId: cid || authState?.cookieId || null,
+    ...(cookieHealth != null ? { health: cookieHealth } : {}),
+    ...(cookieCheckedAt !== undefined ? { cookieCheckedAt } : {})
+  });
 
   const flushTelemetry = async () => {
     const pending = state.pendingRequests;
@@ -144,12 +152,12 @@ export function createWorkspacePinterestAuthHooks({
     },
     async onAuthFailure({ status }) {
       const res = applyCookieFailureTransition(state, { status });
-      if (res.shouldPersistExpired) await persistVaultCookieExpiredSql(sql, wid, cid || effectiveSrc, res.reason);
+      if (res.shouldPersistExpired) recordCookieExpiryPersisted(state, await persistVaultCookieExpiredSql(sql, wid, cid || effectiveSrc, res.reason));
       return { handledExpiry: res.handledExpiry };
     },
     async onAuthExpired({ reason } = {}) {
       const res = applyCookieExpiredTransition(state, { reason: reason || 'HTTP 401 session expired' });
-      if (res.shouldPersistExpired) await persistVaultCookieExpiredSql(sql, wid, cid || effectiveSrc, res.reason);
+      if (res.shouldPersistExpired) recordCookieExpiryPersisted(state, await persistVaultCookieExpiredSql(sql, wid, cid || effectiveSrc, res.reason));
     },
     onAuthCooldown,
     flushTelemetry
@@ -177,7 +185,10 @@ export async function runWorkspaceAuthSession(sql, workspaceId, fn, {
   const src = cid ? buildPoolCookieSource(wid, cid) : String(cookieSource || '').trim();
   const authHooks = (existingAuthHooks && typeof existingAuthHooks.onAuthCooldown === 'function' && typeof existingAuthHooks.flushTelemetry === 'function')
     ? existingAuthHooks
-    : createWorkspacePinterestAuthHooks({ sql, workspaceId: wid, cookieId: cid, cookieSource: src, authState });
+    : createWorkspacePinterestAuthHooks({
+        sql, workspaceId: wid, cookieId: cid, cookieSource: src,
+        cookieHealth: guard.cookieHealth, cookieCheckedAt: guard.cookieCheckedAt, authState
+      });
   try {
     return await fn({
       workspaceId: wid, cookieId: cid, cookieSource: src,

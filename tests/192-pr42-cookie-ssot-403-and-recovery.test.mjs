@@ -52,14 +52,18 @@ function createStatefulPoolSql(initialRows = []) {
     }
     if (/UPDATE workspace_cookie_pool[\s\S]*SET cookie_health = 'expired'/i.test(q)) {
       const cid = Number(vals[1]);
-      expiredWrites.push({ cookieId: cid, reason: vals[0] });
-      if (rowsById.has(cid)) rowsById.get(cid).cookie_health = 'expired';
-      return [];
+      const checkedIso = new Date().toISOString();
+      expiredWrites.push({ cookieId: cid, reason: vals[0], checkedIso });
+      if (rowsById.has(cid)) Object.assign(rowsById.get(cid), { cookie_health: 'expired', cookie_checked_at: checkedIso });
+      return [{ cookie_checked_at: checkedIso }];
     }
     if (/UPDATE workspace_cookie_pool[\s\S]*SET cookie_health = 'valid'/i.test(q)) {
       const cid = Number(vals[0]);
-      validWrites.push({ cookieId: cid });
-      if (rowsById.has(cid)) rowsById.get(cid).cookie_health = 'valid';
+      validWrites.push({ cookieId: cid, sql: q });
+      const row = rowsById.get(cid);
+      if (row && (!/AND cookie_health = 'untested'/i.test(q) || row.cookie_health === 'untested')) {
+        Object.assign(row, { cookie_health: 'valid', cookie_checked_at: new Date().toISOString() });
+      }
       return [];
     }
     if (/UPDATE workspace_cookie_pool[\s\S]*SET auth_daily_requests =/i.test(q)) {
@@ -169,16 +173,10 @@ describe('192.2 HTTP 403 Without Retry-After Immediate Cooldown & Multi-Cookie F
         }
       });
 
-      const okRes = await router.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', {
-        endpointKey: 'related_pin_feed', allowSleepWhenAllCooling: false
-      });
-      assert.equal(okRes.ok, true);
-      assert.equal(okRes.usedAuthCookie, true);
-      assert.equal(sleeps.length, 0, '403 failover to healthy sibling must not sleep');
-      assert.equal(seenCookies.length, 2);
+      const okRes = await router.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowSleepWhenAllCooling: false });
+      assert.deepEqual([okRes.ok, okRes.usedAuthCookie, sleeps.length, seenCookies.length, router.telemetry.cookieFailovers], [true, true, 0, 2, 1]);
       assert.ok(seenCookies[0].includes('pr42_nbA_10') && seenCookies[1].includes('pr42_nbB_20'));
       assert.deepEqual(db.cooldownWrites.map((w) => w.cookieId), [10]);
-      assert.equal(router.telemetry.cookieFailovers, 1);
 
       // Now cookie 20 ALSO gets 403 -> all cooling -> search_pins degrades to Guest, related_pin_feed skips auth-only
       const guestSeen = [];
@@ -188,65 +186,39 @@ describe('192.2 HTTP 403 Without Retry-After Immediate Cooldown & Multi-Cookie F
         fetchImpl: async (_url, init = {}) => {
           const ck = String(init?.headers?.Cookie || init?.headers?.cookie || '');
           guestSeen.push(ck);
-          if (ck) return new Response('Forbidden', { status: 403 });
-          return okJson({ resource_response: { data: { results: [{ id: 'e1_guest_ok' }] } } });
+          return ck ? new Response('Forbidden', { status: 403 }) : okJson({ resource_response: { data: { results: [{ id: 'e1_guest_ok' }] } } });
         }
       });
-
-      const guestRes = await all403Router.requestJson('https://www.pinterest.com/resource/BaseSearchResource/get/', {
-        endpointKey: 'search_pins', allowSleepWhenAllCooling: false
-      });
-      assert.equal(guestRes.ok, true);
-      assert.equal(guestRes.usedGuestFallback, true);
-      assert.equal(guestSeen[guestSeen.length - 1], '', 'Degraded guest fallback must send zero cookies');
-      assert.equal(all403Router._poolAllExpired, false, '403 cooldown exhaustion must NOT permanently latch _poolAllExpired');
-
-      const authOnlySkip = await all403Router.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', {
-        endpointKey: 'related_pin_feed', allowSleepWhenAllCooling: false
-      });
+      const guestRes = await all403Router.requestJson('https://www.pinterest.com/resource/BaseSearchResource/get/', { endpointKey: 'search_pins', allowSleepWhenAllCooling: false });
+      assert.deepEqual([guestRes.ok, guestRes.usedGuestFallback, guestSeen[guestSeen.length - 1], all403Router._poolAllExpired], [true, true, '', false]);
+      const authOnlySkip = await all403Router.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowSleepWhenAllCooling: false });
       assert.deepEqual([authOnlySkip.ok, authOnlySkip.skippedAuthOnly, authOnlySkip.status, authOnlySkip.authRequired], [false, true, 429, false]);
-    } finally {
-      resetAllPinterestCircuitBreakers();
-      globalPinterestAimdController.reset();
-    }
+    } finally { resetAllPinterestCircuitBreakers(); globalPinterestAimdController.reset(); }
   });
 
   it('fails over immediately on HTTP 403 in SERP (executeDualSerpPasses) and Related Pins (crawlSeed) with 0 double-writes', async () => {
-    resetAllPinterestCircuitBreakers();
-    globalPinterestAimdController.reset();
-    resetSerpAuth412CountsForTest();
+    resetAllPinterestCircuitBreakers(); globalPinterestAimdController.reset(); resetSerpAuth412CountsForTest();
     try {
-      // 1. SERP multi-cookie 403 failover
       const serpDb = createStatefulPoolSql([
         { id: 10, workspace_id: 2, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null },
         { id: 20, workspace_id: 2, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null }
       ]);
       const serpSleeps = [];
-      const serpPool = createShardCookiePoolSession({
-        sql: serpDb.sql, workspaceId: 2, shardIndex: 0,
-        cookies: [makePoolCookie(10, 'serpA'), makePoolCookie(20, 'serpB')],
-        sleepImpl: async (ms) => { serpSleeps.push(ms); }
-      });
+      const serpPool = createShardCookiePoolSession({ sql: serpDb.sql, workspaceId: 2, shardIndex: 0, cookies: [makePoolCookie(10, 'serpA'), makePoolCookie(20, 'serpB')], sleepImpl: async (ms) => { serpSleeps.push(ms); } });
       const serpCookiesSeen = [];
       const samplePin = { id: '910000000101', type: 'pin', title: 'Linen Chair', images: { '736x': { url: 'https://i.pinimg.com/736x/aa/bb/cc/11223344556677889900aabbccddeeff.jpg' } } };
       await withMockedGlobalFetch(async (_url, init = {}) => {
         const ck = String(init?.headers?.Cookie || init?.headers?.cookie || '');
         serpCookiesSeen.push(ck);
-        if (ck.includes('pr42_serpA_10')) return new Response('Forbidden', { status: 403 });
-        return okJson({ resource_response: { data: { results: [samplePin] }, bookmark: '-end-' } });
+        return ck.includes('pr42_serpA_10') ? new Response('Forbidden', { status: 403 }) : okJson({ resource_response: { data: { results: [samplePin] }, bookmark: '-end-' } });
       }, async () => {
         const out = await executeDualSerpPasses(serpDb.sql, {
-          workspaceId: 2, keywordId: 44, keywordText: 'linen chair', query: 'linen%20chair',
-          rawCookie: '', poolSession: serpPool, targetCount: 25, maxPages: 1,
-          excludePromoted: true, excludeBoardsAndSuggestions: true, excludeIgnoredPins: true,
-          ignoredPinSet: new Set(), skipGuestPass: true
+          workspaceId: 2, keywordId: 44, keywordText: 'linen chair', query: 'linen%20chair', rawCookie: '', poolSession: serpPool,
+          targetCount: 25, maxPages: 1, excludePromoted: true, excludeBoardsAndSuggestions: true, excludeIgnoredPins: true, ignoredPinSet: new Set(), skipGuestPass: true
         });
-        assert.equal(out.authPassSucceeded, true);
-        assert.equal(out.authFetchRes.cookieId, 20);
+        assert.deepEqual([out.authPassSucceeded, out.authFetchRes.cookieId], [true, 20]);
       });
-      assert.equal(serpSleeps.length, 0);
-      assert.equal(serpCookiesSeen.length, 2);
-      assert.deepEqual(serpDb.cooldownWrites.map((w) => w.cookieId), [10], 'SERP 403 must persist cooldown strictly ONCE for cookie 10');
+      assert.deepEqual([serpSleeps.length, serpCookiesSeen.length, serpDb.cooldownWrites.map((w) => w.cookieId)], [0, 2, [10]]);
 
       // 2. Related Pins (`crawlSeed`) multi-cookie 403 failover + Guest degradation when all cooling
       const env = { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX };
@@ -337,9 +309,24 @@ describe('192.3 Sticky s.expired / state.degraded / _poolAllExpired Full Recover
       Object.assign(s10, { consecutive412Count: 2, consecutive429Count: 1, cooldownUntilMs: Date.now() + 60_000 });
       Object.assign(s20, { consecutive412Count: 3, consecutive429Count: 2, cooldownUntilMs: Date.now() + 60_000 });
 
-      // Operator rotates cookie 10 ('untested') and re-validates cookie 20 ('valid') in DB
-      Object.assign(db.rowsById.get(10), { cookie_health: 'untested', auth_cooldown_until: null });
-      Object.assign(db.rowsById.get(20), { cookie_health: 'valid', auth_cooldown_until: null });
+      // Stale pre-expiry / NULL cookie_checked_at (e.g., transient DB write error or race) MUST NOT resurrect expired slots!
+      const staleIso = new Date(Date.now() - 60_000).toISOString();
+      Object.assign(db.rowsById.get(10), { cookie_health: 'untested', cookie_checked_at: null, auth_cooldown_until: null });
+      Object.assign(db.rowsById.get(20), { cookie_health: 'valid', cookie_checked_at: staleIso, auth_cooldown_until: null });
+      await router.poolSession.refreshPoolHealth({ force: true });
+      assert.deepEqual([s10.expired, s20.expired, router._poolAllExpired], [true, true, true], 'Stale/NULL cookie_checked_at must NEVER resurrect locally expired slots');
+
+      // Ambient 200 OK persistVaultCookieValidSql MUST strictly require cookie_health = 'untested' (never clobbers 'expired')
+      Object.assign(db.rowsById.get(10), { cookie_health: 'expired' });
+      const lateShardHooks = createWorkspacePinterestAuthHooks({ sql: db.sql, workspaceId: 2, cookieId: 10, cookieSource: 'workspace:2:pool:10' });
+      await lateShardHooks.onAuthSuccess();
+      assert.match(db.validWrites[db.validWrites.length - 1].sql, /AND cookie_health = 'untested'/i);
+      assert.equal(db.rowsById.get(10).cookie_health, 'expired', 'Delayed 200 OK from peer shard must NOT overwrite expired cookie back to valid');
+
+      // Genuine operator rotation ('untested') / probe ('valid') with strictly newer cookie_checked_at DOES recover cleanly
+      const freshIso = new Date(Date.now() + 5_000).toISOString();
+      Object.assign(db.rowsById.get(10), { cookie_health: 'untested', cookie_checked_at: freshIso, auth_cooldown_until: null });
+      Object.assign(db.rowsById.get(20), { cookie_health: 'valid', cookie_checked_at: freshIso, auth_cooldown_until: null });
       rejectAuth = false;
 
       await router.poolSession.refreshPoolHealth({ force: true });
@@ -350,6 +337,17 @@ describe('192.3 Sticky s.expired / state.degraded / _poolAllExpired Full Recover
       const recoveredRes = await router.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed' });
       assert.deepEqual([recoveredRes.ok, recoveredRes.usedAuthCookie], [true, true]);
       assert.ok(seenCookies[seenCookies.length - 1].includes('pr42_recA_10'));
+
+      // P2-B: 1ms early-fire cooldown sleep clears cooldownUntilMs unconditionally so immediate beforeAuthRequest() succeeds
+      const earlySess = createShardCookiePoolSession({
+        sql: db.sql, workspaceId: 2, shardIndex: 0,
+        cookies: [makePoolCookie(10, 'early', { authCooldownUntilMs: Date.now() + 30_000 })],
+        sleepImpl: async () => {} // simulates timer waking before wall-clock crosses cooldownUntilMs
+      });
+      const woke = await earlySess.selectActiveCookie({ allowSleepWhenAllCooling: true });
+      assert.equal(woke.ok, true);
+      assert.equal(woke.slot.cooldownUntilMs, 0, 'Completed cooldown sleep must clear cooldownUntilMs even on 1ms early timer wake');
+      assert.equal((await woke.authHooks.beforeAuthRequest()).blocked, false);
     } finally {
       resetAllPinterestCircuitBreakers();
       globalPinterestAimdController.reset();
@@ -371,11 +369,12 @@ describe('192.3 Sticky s.expired / state.degraded / _poolAllExpired Full Recover
         authState: state, guardTtlMs: 5000
       });
       const t0 = Date.parse('2026-12-23T15:00:00.000Z');
+      db.rowsById.get(15).cookie_checked_at = new Date(t0 - 1000).toISOString();
       const b1 = await hooks.beforeAuthRequest({ nowMs: t0 });
       assert.deepEqual([b1.blocked, b1.status, state.degraded], [true, 412, true]);
 
       // Within TTL: DB is NOT queried even if DB updated
-      db.rowsById.get(15).cookie_health = 'valid';
+      Object.assign(db.rowsById.get(15), { cookie_health: 'valid', cookie_checked_at: new Date(t0 + 1000).toISOString() });
       const queriesBefore = db.sql.calls.length;
       const b2 = await hooks.beforeAuthRequest({ nowMs: t0 + 2000 });
       assert.deepEqual([b2.blocked, db.sql.calls.length], [true, queriesBefore]);
@@ -385,7 +384,8 @@ describe('192.3 Sticky s.expired / state.degraded / _poolAllExpired Full Recover
       assert.deepEqual([b3.blocked, state.degraded, state.expired, state.expiredPersisted, state.validatedPersisted], [false, false, false, false, true]);
 
       // fetchWithRetry also honors recovery once guardCheckedAt is stale (not short-circuited by sticky state.degraded)
-      state.degraded = true; state.expired = true; state.guardCheckedAt = Date.now() - 20_000;
+      state.degraded = true; state.expired = true; state.expiredAtMs = Date.now() - 20_000; state.expiredDbCheckedAtMs = 0; state.guardCheckedAt = Date.now() - 20_000;
+      db.rowsById.get(15).cookie_checked_at = new Date(Date.now() + 1000).toISOString();
       const seenAuth = [];
       const data = await fetchWithRetry(
         'https://www.pinterest.com/resource/RelatedModulesResource/get/?p=1',

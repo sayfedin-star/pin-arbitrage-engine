@@ -268,11 +268,11 @@ describe('PR #29 — Campaign Taxonomy Parity, Newborn Metadata Hygiene & Post-M
     });
     const wnpUpdate = liveSql.calls.find((c) => /UPDATE public\.workspace_newborn_pins/i.test(c.sql));
     const fssUpdate = liveSql.calls.find((c) => /UPDATE public\.folder_summary_stats/i.test(c.sql));
-    const dropCalls = liveSql.calls.filter((c) => /DROP INDEX IF EXISTS/i.test(c.sql));
+    const dropCalls = liveSql.calls.filter((c) => /DROP INDEX CONCURRENTLY IF EXISTS/i.test(c.sql));
     assert.ok(wnpUpdate && wnpUpdate.values.some((p) => Array.isArray(p) && p.includes('root_pin_id') && p.length === FORBIDDEN_UMP_METADATA_KEYS.length));
     assert.match(fssUpdate.sql, /WHERE\s+synced_version\s*>=\s*dirty_version/i, 'Must only bump currently synced rows so repeat runs are 0-row no-ops');
     assert.equal(dropCalls.length, 3);
-    assert.ok(dropCalls.every((c) => c.inTx === true), 'Dead mod20 index drops must run transactionally');
+    assert.ok(dropCalls.every((c) => c.inTx === false), 'Top-level dead mod20 index drops must run non-blockingly via CONCURRENTLY outside any transaction');
     assert.equal(liveSql.calls.some((c) => /idx_ctp_active_mod20/i.test(c.sql)), false, 'Live idx_ctp_active_mod20 must NEVER be probed or dropped');
 
     // 3. Repeat run with dead indexes absent -> 0 DROP INDEX statements

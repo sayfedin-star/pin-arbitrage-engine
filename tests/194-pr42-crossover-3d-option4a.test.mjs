@@ -25,6 +25,7 @@ import {
   buildCrossoverPin3dMetricsCteSql
 } from '../src/modules/keywords/folders-crossover-page-sql.mjs';
 import { buildFolderCrossoverMatrix } from '../src/modules/keywords/folders-crossover-builders.mjs';
+import { applyDomainEnrichmentToPins } from '../src/modules/keywords/folders-crossover-enrichment.mjs';
 import { calculateFolderCrossover } from '../src/modules/keywords/folders-crossover.mjs';
 import {
   parseCrossoverQueryOptions,
@@ -73,7 +74,7 @@ describe('194.1 Option 4A — Zero-Overhead 24h/all vs Conditional 3d pin_3d_met
     }
   });
 
-  it('emits 6-day ws_anchor_date-gated pin_3d_metrics CTE on window=3d with full PAE parity, 3d ORDER BY & campaign_summary 3d totals', async () => {
+  it('emits 30-day ws_anchor_date-gated pin_3d_metrics CTE on window=3d (single UMP join, full parity, 3d ORDER BY & campaign_summary 3d totals)', async () => {
     const capture3d = async (sort) => {
       const sql = createMockSql(() => []);
       await queryAggregatedFolderPins(sql, 42, 2, {
@@ -87,22 +88,25 @@ describe('194.1 Option 4A — Zero-Overhead 24h/all vs Conditional 3d pin_3d_met
     const qRepins = await capture3d('repins_24h_desc');
 
     const combIdx = qSaves.indexOf('combined_pins AS');
-    const p3Idx = qSaves.indexOf('pin_3d_metrics AS');
     const baseRawIdx = qSaves.indexOf('base_raw AS');
+    const p3Idx = qSaves.indexOf('pin_3d_metrics AS');
+    const basePinsIdx = qSaves.indexOf('base_pins AS MATERIALIZED');
     const sumIdx = qSaves.indexOf('campaign_summary AS MATERIALIZED');
     const pagedIdx = qSaves.indexOf('paged_pins AS MATERIALIZED');
-    assert.ok(combIdx > 0 && p3Idx > combIdx && baseRawIdx > p3Idx && sumIdx > baseRawIdx && pagedIdx > sumIdx,
-      'pin_3d_metrics must sit strictly between combined_pins and base_raw (feeding both campaign_summary and paged_pins)');
+    assert.ok(combIdx > 0 && baseRawIdx > combIdx && p3Idx > baseRawIdx && basePinsIdx > p3Idx && sumIdx > basePinsIdx && pagedIdx > sumIdx,
+      'pin_3d_metrics must sit strictly between base_raw and base_pins (single UMP join feeding both campaign_summary and paged_pins)');
 
-    // Strict 6-day PK window + WS1===WSN per-workspace anchor isolation
-    assert.match(qSaves, /pdm\.recorded_date\s*>=\s*\(\(NOW\(\)\s+AT\s+TIME\s+ZONE\s+'UTC'\)::date\s*-\s*6\)/i);
-    assert.match(qSaves, /pdm\.recorded_date\s*>=\s*COALESCE\(cp\.ws_anchor_date,\s*DATE\s+'1970-01-01'\)/i);
+    // Strict 30-day PK window (matching queryAnchoredPinWindowMetrics) + WS1===WSN per-workspace anchor isolation
+    assert.match(qSaves, /pdm\.recorded_date\s*>=\s*GREATEST\(\(\(NOW\(\)\s+AT\s+TIME\s+ZONE\s+'UTC'\)::date\s*-\s*30\),\s*COALESCE\(br\.ws_anchor_date,\s*DATE\s+'1970-01-01'\)\)/i);
+    // Window-invariant is_breakout_baby_domain (never references window-conditional fast_gains_3d)
+    assert.equal(/fast_gains_3d[\s\S]{0,120}AS\s+is_breakout_baby_domain/i.test(qSaves), false, 'is_breakout_baby_domain must be strictly window-invariant');
 
     // Tombstone, Day-1, true >= 3d span, >= 10,000,001 ceiling & canonical hydration-jump Rules 1-5 parity
     const cteSql = createMockSql(() => []);
     await cteSql`WITH ${buildCrossoverPin3dMetricsCteSql(cteSql)} SELECT * FROM pin_3d_metrics`;
     const p3Sql = cteSql.calls[0].sql;
-    assert.match(p3Sql, /WHERE ump\.pin_status\s*=\s*'live'/i, 'Must exclude tombstoned pins via Kernel 2 LIVE_MASTER_PIN_PREDICATE_SQL');
+    assert.match(p3Sql, /WHERE NOT br\.is_deleted/i, 'Must exclude tombstoned pins via base_raw.is_deleted');
+    assert.equal(/JOIN\s+universal_master_pins/i.test(p3Sql), false, 'pin_3d_metrics must reuse base_raw with zero redundant UMP join');
     assert.match(p3Sql, /p3\.latest_saves_date\s*<=\s*p3\.ws_anchor_date/i, 'Must return NULL on Day-1 saves');
     assert.match(p3Sql, /p3\.latest_repins_date\s*<=\s*p3\.ws_anchor_date/i, 'Must return NULL on Day-1 repins');
     assert.match(p3Sql, /pa3\.s_dates\[i\]\s*<=\s*\(pa3\.s_dates\[1\]\s*-\s*3\)/i, 'Must enforce true >= 3d save span');
@@ -115,7 +119,7 @@ describe('194.1 Option 4A — Zero-Overhead 24h/all vs Conditional 3d pin_3d_met
     assert.match(p3Sql, /GREATEST\(0,\s*p3\.latest_repins\s*-\s*p3\.base_repins_3d\)::bigint\s+END\s+AS\s+fast_repins_3d/i);
 
     // Join wiring, ORDER BY wiring & campaign_summary 3d totals
-    assert.match(qSaves, /LEFT JOIN pin_3d_metrics p3m ON p3m\.pin_id = cp\.pin_id/i);
+    assert.match(qSaves, /LEFT JOIN pin_3d_metrics p3m ON p3m\.pin_id = br\.pin_id/i);
     assert.match(qSaves, /p3m\.fast_gains_3d,\s*p3m\.fast_repins_3d/i);
     assert.match(qSaves, /ORDER BY bp\.fast_gains_3d DESC NULLS LAST,\s*bp\.fast_vel_24h DESC NULLS LAST,\s*bp\.save_count DESC NULLS LAST,\s*bp\.pin_id ASC/i);
     assert.match(qRepins, /ORDER BY bp\.fast_repins_3d DESC NULLS LAST,\s*bp\.fast_repins_24h DESC NULLS LAST,\s*bp\.repin_count DESC NULLS LAST,\s*bp\.pin_id ASC/i);
@@ -217,6 +221,38 @@ describe('194.2 Campaign-Wide 3d KPIs & useSqlFullSummary Parity', () => {
       [p13Parity.summary.multi_window_gains['24h'].saves, p13Parity.summary.multi_window_gains['24h'].saves_coverage, p13Parity.summary.multi_window_gains['3d'].saves],
       [921, 2, 0]
     );
+
+    // 5. Multi-page window=24h/all (sqlSummary 3d is NULL) MUST return null/0 instead of leaking a 2-pin page sum
+    const multiPage24h = await buildFolderCrossoverMatrix({
+      sql: createMockSql(() => []),
+      folder: baseFolder, folderKeywords: baseKws, totalKeywords: 1, workspaceId: 2,
+      pinRows: [makePin(994000000041, 800, 30, 150, 25), makePin(994000000042, 700, 20, 100, 15)],
+      repinWindowRows: [
+        { pin_id: '994000000041', distinct_save_days: 5, distinct_repin_days: 5, save_span_days: 4, repin_span_days: 4, ws_gains_3d: 150, repins_3d: 25 },
+        { pin_id: '994000000042', distinct_save_days: 5, distinct_repin_days: 5, save_span_days: 4, repin_span_days: 4, ws_gains_3d: 100, repins_3d: 15 }
+      ],
+      todayUtcDate: '2026-12-10',
+      sqlFilteredTotal: 100,
+      sqlSummary: {
+        total_unique_pins: 100, unique_creative_pins_count: 95, active_pins_count: 80, vault_pins_count: 20,
+        saves_24h_total: 4200, saves_24h_cov: 90, repins_24h_total: 810, repins_24h_cov: 85,
+        saves_3d_total: null, saves_3d_cov: 0, repins_3d_total: null, repins_3d_cov: 0,
+        total_saves_all: 90000, total_repins_all: 18000
+      }
+    });
+    assert.deepEqual(
+      multiPage24h.summary.multi_window_gains['3d'],
+      { saves: null, repins: null, saves_coverage: 0, repins_coverage: 0 },
+      'Multi-page 24h/all response must NEVER fall back to summing only the current page into campaign-wide 3d KPI'
+    );
+
+    // 6. Row-level applyDomainEnrichmentToPins matches window-invariant SQL is_breakout_baby_domain (no gains_3d-only drift)
+    const domPins = [
+      { domain: 'youngshop.com', effective_velocity: 0, delta_repins_24h: 0, gains_3d: 40 },
+      { domain: 'youngshop.com', effective_velocity: 5, delta_repins_24h: 0, gains_3d: null }
+    ];
+    const domRes = applyDomainEnrichmentToPins(domPins, [{ domain: 'youngshop.com', age_days: 180, age_years: 0.5 }]);
+    assert.deepEqual([domPins[0].is_breakout_baby_domain, domPins[1].is_breakout_baby_domain, domRes.breakoutBabyDomainsCount], [false, true, 1]);
   });
 });
 

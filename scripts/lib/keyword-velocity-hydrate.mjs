@@ -166,7 +166,6 @@ export async function hydratePhase1BChunkPins(sql, chunkPins, {
     : hydrateSql`SELECT ${hydrateUmpColsSql(hydrateSql)} FROM universal_master_pins ump WHERE ump.pin_id = ANY(${skinnyPinIds}::text[]);`), retryOpts);
 
   const byPinId = new Map((Array.isArray(rows) ? rows : []).filter((r) => r?.pin_id).map((r) => [String(r.pin_id), r]));
-  if (byPinId.size === 0) return chunkPins;
   const hydrated = [];
   for (const pin of chunkPins) {
     if (!isSkinnyManifestPin(pin)) { hydrated.push(pin); continue; }

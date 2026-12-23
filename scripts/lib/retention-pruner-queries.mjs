@@ -146,6 +146,7 @@ export function deleteDisplacedSerpPositionsBatch(sql, { workspaceId = null, ret
     WHERE target.workspace_id = d.workspace_id
       AND target.keyword_id = d.keyword_id
       AND target.pin_id = d.pin_id
+      AND target.is_displaced = TRUE
     RETURNING target.pin_id;
   `;
 }
@@ -186,6 +187,7 @@ export function deleteDisplacedGuestUnresolvedBatch(sql, { workspaceId = null, r
     WHERE target.workspace_id = d.workspace_id
       AND target.keyword_id = d.keyword_id
       AND target.image_signature = d.image_signature
+      AND target.is_displaced = TRUE
     RETURNING target.image_signature;
   `;
 }
@@ -220,6 +222,7 @@ export function deleteInactivePromotedPinsBatch(sql, { workspaceId = null, reten
     WHERE target.workspace_id = d.workspace_id
       AND target.keyword_id = d.keyword_id
       AND target.ad_identity_key = d.ad_identity_key
+      AND target.is_active_latest = FALSE
     RETURNING target.ad_identity_key;
   `;
 }

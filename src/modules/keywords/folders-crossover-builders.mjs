@@ -232,12 +232,11 @@ export async function buildFolderCrossoverMatrix({
     ? (sqlSummary.repins_24h_total != null ? Number(sqlSummary.repins_24h_total) : null)
     : repins24h.total;
   const r24Cov = (useSqlFullSummary && !preferAnchoredPage24hRepins) ? Number(sqlSummary.repins_24h_cov || 0) : repins24h.coverage;
-  const hasSql3dSaves = useSqlFullSummary && sqlSummary.saves_3d_total != null;
-  const hasSql3dRepins = useSqlFullSummary && sqlSummary.repins_3d_total != null;
-  const s3Total = hasSql3dSaves ? Number(sqlSummary.saves_3d_total) : saves3d.total;
-  const s3Cov = hasSql3dSaves ? Number(sqlSummary.saves_3d_cov || 0) : saves3d.coverage;
-  const r3Total = hasSql3dRepins ? Number(sqlSummary.repins_3d_total) : repin3dTotal;
-  const r3Cov = hasSql3dRepins ? Number(sqlSummary.repins_3d_cov || 0) : repin3dCov;
+  const useSql3dSummary = useSqlFullSummary && (!allPinsCoverFullCampaign || sqlSummary.saves_3d_total != null || sqlSummary.repins_3d_total != null);
+  const s3Total = useSql3dSummary ? (sqlSummary.saves_3d_total != null ? Number(sqlSummary.saves_3d_total) : null) : saves3d.total;
+  const s3Cov = useSql3dSummary ? Number(sqlSummary.saves_3d_cov || 0) : saves3d.coverage;
+  const r3Total = useSql3dSummary ? (sqlSummary.repins_3d_total != null ? Number(sqlSummary.repins_3d_total) : null) : repin3dTotal;
+  const r3Cov = useSql3dSummary ? Number(sqlSummary.repins_3d_cov || 0) : repin3dCov;
   const allSavesOut = useSqlFullSummary ? Number(sqlSummary.total_saves_all || 0) : Math.round(totalSavesAll);
   const allRepinsOut = useSqlFullSummary ? Number(sqlSummary.total_repins_all || 0) : Math.round(totalRepinsAll);
 

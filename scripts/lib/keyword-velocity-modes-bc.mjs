@@ -210,7 +210,6 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
   for (const p of myPins) {
     const directKid = toPositiveIntOrNull(p.keyword_id);
     if (directKid !== null) folderKeywordIdSet.add(directKid);
-    if (Array.isArray(p.folder_positions)) for (const fp of p.folder_positions) { const fpKid = toPositiveIntOrNull(fp?.keyword_id); if (fpKid !== null) folderKeywordIdSet.add(fpKid); }
   }
   const folderContext = { is_synthetic_context: true, folder_id: fid, workspace_id: effectiveFolderWid, keyword: folderRow.name, all_keyword_ids: Array.from(folderKeywordIdSet), id: null };
 

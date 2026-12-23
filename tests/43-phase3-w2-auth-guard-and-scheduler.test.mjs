@@ -328,10 +328,11 @@ describe('43. Phase 3 W2 — Honest cookie_health State Machine & pae_workspace_
     }
   });
 
-  it('self-heals expired -> valid in persistVaultCookieValid and enforces 1x401 / 3x412 / 429-cooldown in serp-crawler-dual & NewbornCookieRouter', async () => {
+  it('restricts persistVaultCookieValid strictly to untested rows (zero expired clobber) and enforces 1x401 / 3x412 / 429-cooldown in serp-crawler-dual & NewbornCookieRouter', async () => {
     const healSql = createMockSql(() => []);
     await persistVaultCookieValid(healSql, 2, 'workspace:2:pool:1');
-    assert.ok(healSql.calls.some((c) => /cookie_health\s+IN\s*\(\s*'untested'\s*,\s*'expired'\s*\)/i.test(c.sql)));
+    assert.ok(healSql.calls.some((c) => /AND\s+cookie_health\s*=\s*'untested'/i.test(c.sql)));
+    assert.equal(healSql.calls.some((c) => /cookie_health\s+IN\s*\(\s*'untested'\s*,\s*'expired'\s*\)/i.test(c.sql)), false);
 
     const cdRouterSql = createMockSql((q) => (/auth_cooldown_until/i.test(q) ? [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: new Date(Date.now() + 120_000).toISOString() }] : []));
     let netCalls = 0;

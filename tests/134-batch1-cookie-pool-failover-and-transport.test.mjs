@@ -159,7 +159,7 @@ describe('134. Batch 1 — Multi-Cookie Pool, Anti-Stampede Failover & Transport
     const poolDbRows = new Map(cookies4.map((c) => [c.id, { id: c.id, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_requests: 0 }]));
     const flushWrites = [];
     const poolSql = createMockSql((q, vals) => {
-      if (/SELECT id, cookie_health, auth_cooldown_until, is_enabled/i.test(q)) {
+      if (/SELECT id, cookie_health,[\s\S]*auth_cooldown_until, is_enabled/i.test(q)) {
         return Array.from(poolDbRows.values()).map((r) => ({ ...r }));
       }
       if (/UPDATE workspace_cookie_pool[\s\S]*cookie_health = 'expired'/i.test(q)) {

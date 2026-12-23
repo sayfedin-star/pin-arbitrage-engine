@@ -10,36 +10,40 @@
  *     never serve stale pre-deploy materialized header counters and immediate repeat
  *     runs are 0-row no-ops.
  *  3. Drops ONLY the 3 verified dead `mod20` indexes (`public.idx_cgn_seed_mod20`,
- *     `public.idx_cgn_candidate_mod20`, `public.idx_cpgs_queued_mod20`) transactionally
- *     when present (0 DDL on repeat runs; strictly preserves live `public.idx_ctp_active_mod20`).
+ *     `public.idx_cgn_candidate_mod20`, `public.idx_cpgs_queued_mod20`) non-blockingly via
+ *     `DROP INDEX CONCURRENTLY IF EXISTS` (outside any transaction, `SHARE UPDATE EXCLUSIVE`)
+ *     when called on a top-level pool/connection, falling back to non-concurrent `DROP INDEX`
+ *     only inside an active transaction (`0` DDL on repeat runs; strictly preserves live
+ *     `public.idx_ctp_active_mod20`).
  */
 
 import { FORBIDDEN_UMP_METADATA_KEYS } from '../../src/domain/pin-intelligence-meta.mjs';
 
 const FORBIDDEN_KEYS_ARRAY = Object.freeze(Array.from(FORBIDDEN_UMP_METADATA_KEYS));
 const DEAD_MOD20_INDEX_DROPS = Object.freeze([
-  { col: 'has_idx_cgn_seed_mod20', name: 'public.idx_cgn_seed_mod20', drop: (db) => db`DROP INDEX IF EXISTS public.idx_cgn_seed_mod20;` },
-  { col: 'has_idx_cgn_candidate_mod20', name: 'public.idx_cgn_candidate_mod20', drop: (db) => db`DROP INDEX IF EXISTS public.idx_cgn_candidate_mod20;` },
-  { col: 'has_idx_cpgs_queued_mod20', name: 'public.idx_cpgs_queued_mod20', drop: (db) => db`DROP INDEX IF EXISTS public.idx_cpgs_queued_mod20;` }
+  {
+    col: 'has_idx_cgn_seed_mod20', name: 'public.idx_cgn_seed_mod20',
+    dropConcurrent: (db) => db`DROP INDEX CONCURRENTLY IF EXISTS public.idx_cgn_seed_mod20;`,
+    dropTx: (db) => db`DROP INDEX IF EXISTS public.idx_cgn_seed_mod20;`
+  },
+  {
+    col: 'has_idx_cgn_candidate_mod20', name: 'public.idx_cgn_candidate_mod20',
+    dropConcurrent: (db) => db`DROP INDEX CONCURRENTLY IF EXISTS public.idx_cgn_candidate_mod20;`,
+    dropTx: (db) => db`DROP INDEX IF EXISTS public.idx_cgn_candidate_mod20;`
+  },
+  {
+    col: 'has_idx_cpgs_queued_mod20', name: 'public.idx_cpgs_queued_mod20',
+    dropConcurrent: (db) => db`DROP INDEX CONCURRENTLY IF EXISTS public.idx_cpgs_queued_mod20;`,
+    dropTx: (db) => db`DROP INDEX IF EXISTS public.idx_cpgs_queued_mod20;`
+  }
 ]);
 
-async function dropDeadMod20IndexesTx(sql, drops) {
+async function dropDeadMod20Indexes(sql, drops) {
   if (drops.length === 0) return [];
-  if (typeof sql.begin === 'function') {
-    await sql.begin(async (tx) => {
-      for (const item of drops) await item.drop(tx);
-    });
-  } else if (typeof sql.release === 'function' && typeof sql.unsafe === 'function') {
-    await sql.unsafe('BEGIN');
-    try {
-      for (const item of drops) await item.drop(sql);
-      await sql.unsafe('COMMIT');
-    } catch (txErr) {
-      await sql.unsafe('ROLLBACK').catch(() => {});
-      throw txErr;
-    }
-  } else {
-    for (const item of drops) await item.drop(sql);
+  const isInsideTx = Boolean(typeof sql.savepoint === 'function' && typeof sql.begin !== 'function');
+  for (const item of drops) {
+    if (isInsideTx) await item.dropTx(sql);
+    else await item.dropConcurrent(sql);
   }
   return drops.map((item) => item.name);
 }
@@ -95,7 +99,7 @@ export async function runPostMigrationDataHygiene(sql) {
     }
   }
 
-  const droppedDeadIndexes = await dropDeadMod20IndexesTx(sql, deadDropsToRun);
+  const droppedDeadIndexes = await dropDeadMod20Indexes(sql, deadDropsToRun);
   if (droppedDeadIndexes.length > 0) {
     console.log(`  [*] Post-migration hygiene: dropped ${droppedDeadIndexes.length} dead mod20 index(es): ${droppedDeadIndexes.join(', ')}.`);
   }

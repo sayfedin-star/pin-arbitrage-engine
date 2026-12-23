@@ -23,7 +23,12 @@ import { resolveGuestCandidatesWithMultiSignal } from '../src/modules/keywords/s
 import { resolveGuestPinsFourTier } from '../src/modules/pins/guest-pin-resolver.mjs';
 import { upsertSerpPositionsBatch, promoteUnresolvedGuestPinsBatch } from '../src/modules/pins/batch-writer-joins.mjs';
 import { runPostMigrationDataHygiene } from '../scripts/lib/migrate-data-hygiene.mjs';
-import { deleteKeywordSerpDailyHistoryBatch } from '../scripts/lib/retention-pruner-queries.mjs';
+import {
+  deleteKeywordSerpDailyHistoryBatch,
+  deleteDisplacedSerpPositionsBatch,
+  deleteDisplacedGuestUnresolvedBatch,
+  deleteInactivePromotedPinsBatch
+} from '../scripts/lib/retention-pruner-queries.mjs';
 import {
   deleteExpiredTrendsCacheBatch,
   deleteExpiredUnmappedTaxonomyBatch
@@ -239,76 +244,59 @@ describe('191.3 Pure Guest Pin Resolver (Dead persistTier4Unresolved Removed)', 
   });
 });
 
-describe('191.4 Idempotent Dead mod20 Index Hygiene (Preserving Live idx_ctp_active_mod20)', () => {
-  it('drops ONLY present dead mod20 indexes transactionally across pool, reserved-conn & active-tx handles, preserves idx_ctp_active_mod20 & executes 0 DDL on repeat', async () => {
+describe('191.4 Idempotent Dead mod20 Index Hygiene (Non-Blocking CONCURRENTLY + Active-Tx Fallback)', () => {
+  it('drops ONLY present dead mod20 indexes via CONCURRENTLY outside transactions, falls back inside active tx, preserves idx_ctp_active_mod20 & no-ops on repeat', async () => {
     assert.deepEqual(await runPostMigrationDataHygiene(null), { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: [] });
 
-    // 1. Partial presence (only 1 of 3 dead indexes present) on pool client -> drops strictly that 1 index in a tx
-    const partialSql = createMockSql((q) => {
-      if (/to_regclass/i.test(q)) {
-        return [{
-          has_wnp: false,
-          has_fss: false,
-          has_idx_cgn_seed_mod20: false,
-          has_idx_cgn_candidate_mod20: false,
-          has_idx_cpgs_queued_mod20: true
-        }];
-      }
-      return [];
-    });
+    // 1. Partial presence on top-level pool -> non-blocking DROP INDEX CONCURRENTLY IF EXISTS (outside tx!)
+    const partialSql = createMockSql((q) => (/to_regclass/i.test(q)
+      ? [{ has_wnp: false, has_fss: false, has_idx_cgn_seed_mod20: false, has_idx_cgn_candidate_mod20: false, has_idx_cpgs_queued_mod20: true }]
+      : []));
     const partialOut = await runPostMigrationDataHygiene(partialSql);
-    assert.deepEqual(partialOut, {
-      strippedWnpRows: 0,
-      dirtiedFolders: 0,
-      droppedDeadIndexes: ['public.idx_cpgs_queued_mod20']
-    });
-    const partialDrops = partialSql.calls.filter((c) => /DROP INDEX IF EXISTS/i.test(c.sql));
+    assert.deepEqual(partialOut, { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: ['public.idx_cpgs_queued_mod20'] });
+    const partialDrops = partialSql.calls.filter((c) => /DROP INDEX CONCURRENTLY IF EXISTS/i.test(c.sql));
     assert.equal(partialDrops.length, 1);
-    assert.match(partialDrops[0].sql, /DROP INDEX IF EXISTS public\.idx_cpgs_queued_mod20;/i);
-    assert.equal(partialDrops[0].inTx, true);
+    assert.match(partialDrops[0].sql, /DROP INDEX CONCURRENTLY IF EXISTS public\.idx_cpgs_queued_mod20;/i);
+    assert.equal(partialDrops[0].inTx, false, 'Top-level drop must NOT wrap CONCURRENTLY in BEGIN/COMMIT');
     assert.equal(partialSql.calls.some((c) => /idx_ctp_active_mod20/i.test(c.sql)), false);
 
-    // 2. Reserved connection path (as in scripts/migrate.mjs: has .release & .unsafe, no .begin) wraps drops in BEGIN/COMMIT and ROLLBACKs on failure
+    // 2. Reserved connection path (as in scripts/migrate.mjs: has .release & .begin, no .savepoint) executes 3 independent CONCURRENTLY drops (0 BEGIN/COMMIT!)
     const reservedLog = [];
-    const makeReservedConn = ({ failSecondDrop = false } = {}) => {
-      let dropCount = 0;
-      const fn = async (strings) => {
-        const text = Array.isArray(strings) ? strings.join('') : String(strings);
-        reservedLog.push(text.trim());
-        if (/to_regclass/i.test(text)) {
-          return [{
-            has_wnp: false,
-            has_fss: false,
-            has_idx_cgn_seed_mod20: true,
-            has_idx_cgn_candidate_mod20: true,
-            has_idx_cpgs_queued_mod20: true
-          }];
-        }
-        if (/DROP INDEX IF EXISTS/i.test(text)) {
-          dropCount += 1;
-          if (failSecondDrop && dropCount === 2) throw Object.assign(new Error('lock failure'), { code: '55P03' });
-        }
-        return [];
-      };
-      fn.release = () => {};
-      fn.unsafe = async (stmt) => { reservedLog.push(String(stmt).trim()); return []; };
-      return fn;
+    const reservedConn = async (strings) => {
+      const text = Array.isArray(strings) ? strings.join('') : String(strings);
+      reservedLog.push(text.trim());
+      if (/to_regclass/i.test(text)) {
+        return [{ has_wnp: false, has_fss: false, has_idx_cgn_seed_mod20: true, has_idx_cgn_candidate_mod20: true, has_idx_cpgs_queued_mod20: true }];
+      }
+      return [];
     };
+    reservedConn.release = () => {};
+    reservedConn.begin = async () => { throw new Error('Must NOT open transaction for CONCURRENTLY'); };
+    reservedConn.unsafe = async (stmt) => { reservedLog.push(String(stmt).trim()); return []; };
 
-    const resOk = await runPostMigrationDataHygiene(makeReservedConn());
-    assert.deepEqual(resOk.droppedDeadIndexes, [
-      'public.idx_cgn_seed_mod20',
-      'public.idx_cgn_candidate_mod20',
-      'public.idx_cpgs_queued_mod20'
-    ]);
-    assert.ok(reservedLog.includes('BEGIN') && reservedLog.includes('COMMIT'));
+    const resOk = await runPostMigrationDataHygiene(reservedConn);
+    assert.deepEqual(resOk.droppedDeadIndexes, ['public.idx_cgn_seed_mod20', 'public.idx_cgn_candidate_mod20', 'public.idx_cpgs_queued_mod20']);
+    assert.equal(reservedLog.filter((s) => /DROP INDEX CONCURRENTLY IF EXISTS/i.test(s)).length, 3);
+    assert.equal(reservedLog.some((s) => /\b(BEGIN|COMMIT|ROLLBACK)\b/i.test(s)), false);
     assert.equal(reservedLog.some((s) => /idx_ctp_active_mod20/i.test(s)), false);
 
-    reservedLog.length = 0;
-    await assert.rejects(() => runPostMigrationDataHygiene(makeReservedConn({ failSecondDrop: true })), (e) => e?.code === '55P03');
-    assert.ok(reservedLog.includes('BEGIN') && reservedLog.includes('ROLLBACK') && !reservedLog.includes('COMMIT'));
+    // 3. Active transaction handle (has .savepoint, no .begin) falls back to non-concurrent DROP INDEX IF EXISTS
+    const txLog = [];
+    const activeTx = async (strings) => {
+      const text = Array.isArray(strings) ? strings.join('') : String(strings);
+      txLog.push(text.trim());
+      if (/to_regclass/i.test(text)) {
+        return [{ has_wnp: false, has_fss: false, has_idx_cgn_seed_mod20: true, has_idx_cgn_candidate_mod20: false, has_idx_cpgs_queued_mod20: false }];
+      }
+      return [];
+    };
+    activeTx.savepoint = async () => {};
+    const txOut = await runPostMigrationDataHygiene(activeTx);
+    assert.deepEqual(txOut.droppedDeadIndexes, ['public.idx_cgn_seed_mod20']);
+    assert.ok(txLog.some((s) => /^DROP INDEX IF EXISTS public\.idx_cgn_seed_mod20;$/i.test(s)));
+    assert.equal(txLog.some((s) => /CONCURRENTLY/i.test(s)), false);
 
-    // 3. Repeat run with all 3 dropped -> 0 DDL statements
+    // 4. Repeat run with all 3 dropped -> 0 DDL statements
     const cleanSql = createMockSql((q) => (/to_regclass/i.test(q)
       ? [{ has_wnp: false, has_fss: false, has_idx_cgn_seed_mod20: false, has_idx_cgn_candidate_mod20: false, has_idx_cpgs_queued_mod20: false }]
       : []));
@@ -318,8 +306,8 @@ describe('191.4 Idempotent Dead mod20 Index Hygiene (Preserving Live idx_ctp_act
   });
 });
 
-describe('191.5 Exact PK-Join Retention Deletes (Zero ctid References)', () => {
-  it('uses exact composite PK joins with zero ctid in keyword_serp_daily_history, trends_cache & pinterest_interest_taxonomy pruners', async () => {
+describe('191.5 Exact PK-Join Retention Deletes & EPQ Guards (Zero ctid References)', () => {
+  it('uses exact composite PK joins with zero ctid & re-checks mutable state predicates against READ COMMITTED EPQ resurgence', async () => {
     // 1. keyword_serp_daily_history: PK (workspace_id, keyword_id, recorded_date, entity_key)
     for (const workspaceId of [null, 4]) {
       const ksdhSql = createMockSql(() => []);
@@ -331,7 +319,18 @@ describe('191.5 Exact PK-Join Retention Deletes (Zero ctid References)', () => {
       assert.match(q, /RETURNING target\.keyword_id/i);
     }
 
-    // 2. trends_cache: PK (cache_kind, country, filter_key)
+    // 2. EPQ guards on displaced ksp, displaced ksgu & inactive kspp retention deletes
+    const kspDelSql = createMockSql(() => []);
+    await deleteDisplacedSerpPositionsBatch(kspDelSql, { workspaceId: 2, retentionDays: 95, lim: 100 });
+    assert.match(kspDelSql.calls[0].sql, /AND target\.is_displaced = TRUE/i);
+    const ksguDelSql = createMockSql(() => []);
+    await deleteDisplacedGuestUnresolvedBatch(ksguDelSql, { workspaceId: 2, retentionDays: 95, lim: 100 });
+    assert.match(ksguDelSql.calls[0].sql, /AND target\.is_displaced = TRUE/i);
+    const ksppDelSql = createMockSql(() => []);
+    await deleteInactivePromotedPinsBatch(ksppDelSql, { workspaceId: 2, retentionDays: 95, lim: 100 });
+    assert.match(ksppDelSql.calls[0].sql, /AND target\.is_active_latest = FALSE/i);
+
+    // 3. trends_cache: PK (cache_kind, country, filter_key)
     const tcSql = createMockSql(() => []);
     await deleteExpiredTrendsCacheBatch(tcSql, { lim: 500 });
     const tcQ = tcSql.calls[0]?.sql || '';
@@ -340,7 +339,7 @@ describe('191.5 Exact PK-Join Retention Deletes (Zero ctid References)', () => {
     assert.match(tcQ, /target\.cache_kind = d\.cache_kind[\s\S]*target\.country = d\.country[\s\S]*target\.filter_key = d\.filter_key[\s\S]*target\.expires_at <= NOW\(\)/i);
     assert.match(tcQ, /RETURNING target\.cache_kind/i);
 
-    // 3. pinterest_interest_taxonomy: PK (country, slug)
+    // 4. pinterest_interest_taxonomy: PK (country, slug)
     const pitSql = createMockSql(() => []);
     await deleteExpiredUnmappedTaxonomyBatch(pitSql, { lim: 500 });
     const pitQ = pitSql.calls[0]?.sql || '';

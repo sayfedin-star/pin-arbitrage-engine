@@ -9,7 +9,6 @@
 
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
-import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
 import {
   PINTEREST_METRIC_CEILING,
   buildSaveHydrationJumpPredSql,
@@ -152,7 +151,6 @@ export function buildCrossoverSqlOrderBy(sql, sort = 'velocity_desc', win = '24h
 }
 
 export function buildCrossoverPin3dMetricsCteSql(sql) {
-  const livePred = LIVE_MASTER_PIN_PREDICATE_SQL('ump');
   const saveHyd3d = buildSaveHydrationJumpPredSql({
     curSaves: 'p3.latest_saves',
     prevSaves: 'p3.base_saves_3d',
@@ -226,14 +224,13 @@ export function buildCrossoverPin3dMetricsCteSql(sql) {
           END AS mid_repin_ceil
         FROM (
           SELECT
-            cp.pin_id, cp.ws_anchor_date, ump.created_at_pinterest,
-            COALESCE(ump.save_count, 0) AS ump_save_count,
-            COALESCE(ump.repin_count, 0) AS ump_repin_count,
+            br.pin_id, br.ws_anchor_date, br.created_at_pinterest,
+            COALESCE(br.save_count, 0) AS ump_save_count,
+            COALESCE(br.repin_count, 0) AS ump_repin_count,
             agg3.s_vals, agg3.s_dates, agg3.s_repins, agg3.s_hyds,
             agg3.r_vals, agg3.r_dates, agg3.r_saves, agg3.r_hyds,
             agg3.any_save_ceil, agg3.any_repin_ceil
-          FROM combined_pins cp
-          JOIN universal_master_pins ump ON ump.pin_id = cp.pin_id
+          FROM base_raw br
           JOIN LATERAL (
             SELECT
               ARRAY_AGG(m.save_count) FILTER (WHERE m.save_count IS NOT NULL) AS s_vals,
@@ -249,16 +246,15 @@ export function buildCrossoverPin3dMetricsCteSql(sql) {
             FROM (
               SELECT pdm.recorded_date, pdm.save_count, pdm.repin_count, pdm.is_hydrated
               FROM pins_daily_metrics pdm
-              WHERE pdm.pin_id = cp.pin_id
-                AND pdm.recorded_date >= ((NOW() AT TIME ZONE 'UTC')::date - 6)
-                AND pdm.recorded_date >= COALESCE(cp.ws_anchor_date, DATE '1970-01-01')
+              WHERE pdm.pin_id = br.pin_id
+                AND pdm.recorded_date >= GREATEST(((NOW() AT TIME ZONE 'UTC')::date - 30), COALESCE(br.ws_anchor_date, DATE '1970-01-01'))
               ORDER BY pdm.recorded_date DESC
               OFFSET 0
             ) m
             HAVING COUNT(*) >= 2
           ) agg3 ON TRUE
-          WHERE ${livePred}
-            AND (cp.ws_anchor_date IS NULL OR cp.ws_anchor_date < (NOW() AT TIME ZONE 'UTC')::date)
+          WHERE NOT br.is_deleted
+            AND (br.ws_anchor_date IS NULL OR br.ws_anchor_date < (NOW() AT TIME ZONE 'UTC')::date)
         ) pa3
         LEFT JOIN LATERAL (
           SELECT
@@ -270,12 +266,7 @@ export function buildCrossoverPin3dMetricsCteSql(sql) {
     )`);
 }
 
-export function buildCrossoverBaseFlagsExprSql(sql, { livePinSql, minSuperOverlap, isWindow3d = false }) {
-  const fast3dColsSql = isWindow3d
-    ? sql`p3m.fast_gains_3d,
-      p3m.fast_repins_3d,`
-    : sql`NULL::bigint AS fast_gains_3d,
-      NULL::bigint AS fast_repins_3d,`;
+export function buildCrossoverBaseFlagsExprSql(sql, { livePinSql, minSuperOverlap }) {
   return sql`
       (NOT ${livePinSql}) AS is_deleted,
       CASE
@@ -312,7 +303,6 @@ export function buildCrossoverBaseFlagsExprSql(sql, { livePinSql, minSuperOverla
         WHEN COALESCE(ump.repin_count, 0) >= ${CEIL} THEN 0::bigint
         ELSE COALESCE(ump.delta_repins_24h, CASE WHEN ump.daily_repin_velocity IS NOT NULL THEN ROUND(ump.daily_repin_velocity::numeric)::bigint ELSE NULL END)
       END AS fast_repins_24h,
-      ${fast3dColsSql}
       (
         COALESCE(ump.image_url, '') <> ''
         AND (
