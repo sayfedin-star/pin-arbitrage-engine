@@ -84,6 +84,9 @@ export async function runPg16Migration007Checks(sql) {
       to_regclass('public.idx_ww_entity_lookup') AS drop_ww_lookup,
       to_regclass('public.idx_ww_creator_sweep_due') AS drop_ww_sweep,
       to_regclass('public.idx_ww_pin_related_due') AS drop_ww_rel,
+      to_regclass('public.idx_cgn_seed_mod20') AS drop_cgn_seed_mod20,
+      to_regclass('public.idx_cgn_candidate_mod20') AS drop_cgn_cand_mod20,
+      to_regclass('public.idx_cpgs_queued_mod20') AS drop_cpgs_queued_mod20,
       to_regclass('public.idx_kspp_sig_unlinked') AS add_kspp_sig_unlinked,
       to_regclass('public.idx_kspp_ws_pin') AS add_kspp_ws_pin,
       to_regclass('public.idx_cdp_ws_pin') AS add_cdp_ws_pin,
@@ -99,14 +102,14 @@ export async function runPg16Migration007Checks(sql) {
       to_regclass('public.idx_ke_ws_seed_kw') AS add_ke_seed_kw,
       to_regclass('public.idx_ke_ws_seed_pin') AS add_ke_seed_pin,
       to_regclass('public.idx_ksdh_pin_null_sig') AS add_ksdh_null_sig,
-      to_regclass('public.idx_cgn_candidate_mod20') AS add_cgn_cand_mod20,
+      to_regclass('public.idx_ctp_active_mod20') AS add_ctp_active_mod20,
       to_regclass('public.idx_pit_unmapped_expires') AS add_pit_unmapped;
   `;
-  for (const col of ['drop_fpd', 'drop_kfi', 'drop_wnp', 'drop_nkc', 'drop_kspp_ws_sig', 'drop_cp_lower_user', 'drop_ww_lookup', 'drop_ww_sweep', 'drop_ww_rel']) {
-    assert.equal(idxCheck[col], null, `001_clean_schema must omit dropped index (${col})`);
+  for (const col of ['drop_fpd', 'drop_kfi', 'drop_wnp', 'drop_nkc', 'drop_kspp_ws_sig', 'drop_cp_lower_user', 'drop_ww_lookup', 'drop_ww_sweep', 'drop_ww_rel', 'drop_cgn_seed_mod20', 'drop_cgn_cand_mod20', 'drop_cpgs_queued_mod20']) {
+    assert.equal(idxCheck[col], null, `post-hygiene schema must omit dropped index (${col})`);
   }
-  for (const col of ['add_kspp_sig_unlinked', 'add_kspp_ws_pin', 'add_cdp_ws_pin', 'add_ump_sig', 'add_ksp_kw', 'add_ksgu_kw', 'add_kspp_kw', 'add_ksdh_kw', 'add_ke_tkw', 'add_csp_comp', 'add_wctp_comp', 'add_wnp_first_run', 'add_ke_seed_kw', 'add_ke_seed_pin', 'add_ksdh_null_sig', 'add_cgn_cand_mod20', 'add_pit_unmapped']) {
-    assert.ok(idxCheck[col], `001_clean_schema must ensure HOT-safe/FK index (${col})`);
+  for (const col of ['add_kspp_sig_unlinked', 'add_kspp_ws_pin', 'add_cdp_ws_pin', 'add_ump_sig', 'add_ksp_kw', 'add_ksgu_kw', 'add_kspp_kw', 'add_ksdh_kw', 'add_ke_tkw', 'add_csp_comp', 'add_wctp_comp', 'add_wnp_first_run', 'add_ke_seed_kw', 'add_ke_seed_pin', 'add_ksdh_null_sig', 'add_ctp_active_mod20', 'add_pit_unmapped']) {
+    assert.ok(idxCheck[col], `001_clean_schema must ensure HOT-safe/FK/live-mod20 index (${col})`);
   }
 
   const mutableColIndexes = await sql`

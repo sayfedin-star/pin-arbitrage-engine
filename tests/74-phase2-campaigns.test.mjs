@@ -18,6 +18,7 @@ import { buildFolderCrossoverMatrix } from '../src/modules/keywords/folders-cros
 import { calculateFolderCrossover } from '../src/modules/keywords/folders-crossover.mjs';
 import { queryFoldersListWithCounts, querySingleFolderWithCounts } from '../src/modules/keywords/folders-read-sql.mjs';
 import { parseCrossoverQueryOptions, sliceFolderCrossoverResponse } from '../src/modules/keywords/folders-crossover-query.mjs';
+import { buildCrossoverSqlFilterWhere, buildCrossoverSqlOrderBy } from '../src/modules/keywords/folders-crossover-page-sql.mjs';
 import { bulkDismissCampaignTrackedPins, removeCampaignTrackedPin } from '../src/modules/workspaces/campaign-tracking-service.mjs';
 import { listCampaignPinGraphSeeds } from '../src/modules/workspaces/pin-graph-seeds-service.mjs';
 import { crossoverCache, buildFolderCacheKey, invalidateFolderCache } from '../src/lib/cache-registry.mjs';
@@ -53,9 +54,23 @@ describe('74. Pillar 2C — Server-Paginated Overview v10 (< 65 KiB), Weak ETag 
       rankings: i < 160 ? [{ keyword_id: (i % 2) + 1, keyword: i % 2 === 0 ? 'protein bowls' : 'meal prep', rank_position: (i % 40) + 1, is_displaced: i >= 100 }] : []
     }));
 
-    const sql = createMockSql((q) => {
+    const sql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
-      if (/FROM combined_pins cp/i.test(q)) { baseDbLoads += 1; return stressPins; }
+      if (/FROM combined_pins cp/i.test(q)) {
+        baseDbLoads += 1;
+        const mLimOff = q.match(/LIMIT \$(\d+) OFFSET \$(\d+)/i);
+        const lim = mLimOff ? Number(vals[Number(mLimOff[1]) - 1]) : 10;
+        const off = mLimOff ? Number(vals[Number(mLimOff[2]) - 1]) : 0;
+        const sumRow = {
+          total_unique_pins: stressPins.length, unique_creative_pins_count: stressPins.length,
+          active_pins_count: 100, vault_pins_count: 60, tracked_only_pins_count: 60, super_pins_count: 160,
+          newborn_pins_count: 30, related_pins_count: 30, tracked_pins_count: 60, monopoly_domain_count: 15,
+          monopoly_creator_count: 12, saves_24h_total: 2600, saves_24h_cov: 220, repins_24h_total: 660,
+          repins_24h_cov: 220, saves_3d_total: 7800, saves_3d_cov: 220, repins_3d_total: 1980, repins_3d_cov: 220,
+          total_saves_all: 350000, total_repins_all: 50000
+        };
+        return stressPins.slice(off, off + lim).map((r) => ({ ...r, _filtered_total: stressPins.length, _sql_summary: sumRow }));
+      }
       if (/AS pin_graph_seeds_count/i.test(q)) return [{ pin_graph_seeds_count: 7, promoted_ads_count: 3, pinned_domain_count: 2, creator_count: 5 }];
       if (/FROM keyword_folder_items i/i.test(q)) return [{ id: 1, keyword: 'protein bowls' }, { id: 2, keyword: 'meal prep' }];
       if (/FROM keyword_folders/i.test(q)) return [{ id: 74, workspace_id: 1, name: 'Protein Campaign', metadata: { taxonomy_sync_summary: { total: 88 } } }];
@@ -82,10 +97,12 @@ describe('74. Pillar 2C — Server-Paginated Overview v10 (< 65 KiB), Weak ETag 
         const res304 = await app.inject({ method: 'GET', url: '/api/folders/74/crossover', headers: { ...WS_HEADERS, 'if-none-match': etag } });
         assert.equal(res304.statusCode, 304, 'Matching Weak ETag must return 304');
 
-        // Warm window/sort/page switch must use cached base snapshot with 0 DB hits (1 warmup + best-of-5)
+        // SQL-paginated page 2 executes 1 SQL fetch for the new viewKey, then warm cache hits serve 0 DB hits (best-of-5 < 150ms)
         const warmPage2Req = { method: 'GET', url: '/api/folders/74/crossover?page=2&page_size=25&window=3d&sort=saves_desc', headers: WS_HEADERS };
         const warmRefRes = await app.inject(warmPage2Req);
-        assert.deepEqual([warmRefRes.statusCode, warmRefRes.json().crossover.pagination.page, baseDbLoads], [200, 2, 1]);
+        const p2Body = warmRefRes.json().crossover;
+        assert.deepEqual([warmRefRes.statusCode, p2Body.pagination.page, p2Body.all_pins.length, p2Body.summary.multi_window_gains['3d'].saves, p2Body.summary.multi_window_gains['3d'].repins, baseDbLoads], [200, 2, 25, 7800, 1980, 2]);
+        assert.ok(Buffer.byteLength(warmRefRes.body, 'utf8') < 65 * 1024, '25-pin page must stay strictly < 65 KiB');
         let warmMs = Infinity;
         let resPage2 = warmRefRes;
         for (let i = 0; i < 5; i++) {
@@ -96,7 +113,7 @@ describe('74. Pillar 2C — Server-Paginated Overview v10 (< 65 KiB), Weak ETag 
           assert.equal(resPage2.statusCode, 200);
           assert.equal(resPage2.body, warmRefRes.body, 'Warm cached page switch must return identical deterministic payload');
         }
-        assert.deepEqual([resPage2.json().crossover.pagination.page, baseDbLoads], [2, 1]);
+        assert.deepEqual([resPage2.json().crossover.pagination.page, baseDbLoads], [2, 2]);
         assert.ok(warmMs < 150, `Warm inject switch best-of-5 took ${warmMs.toFixed(1)}ms (ceiling < 150ms)`);
 
         for (const badWin of ['5d', '7d', '10d', '15d', '30d', 'invalid']) {
@@ -173,26 +190,36 @@ describe('74. Pillar 2C — Authentic 3d Competitor Reach, Tombstone Vault Parit
     const sc = mat.summary.scope_counts;
     assert.deepEqual([sc.active_only, sc.vault_only, sc.tracked_only, sc.super_only, sc.newborn_only, sc.related_only], [1, 1, 2, 1, 1, 1]);
 
-    const sliceMat = (opts) => sliceFolderCrossoverResponse(mat, parseCrossoverQueryOptions(opts));
-    assert.deepEqual(sliceMat({ scope: 'active_only' }).all_pins.map((p) => p.pin_id), ['100000000001']);
-    const vaultSlice = sliceMat({ scope: 'vault_only' });
-    assert.deepEqual(vaultSlice.all_pins.map((p) => p.pin_id), ['100000000002']);
-    assert.equal(vaultSlice.all_pins[0].rankings[0].is_displaced, true);
+    const wireView = sliceFolderCrossoverResponse(mat, parseCrossoverQueryOptions({ page: 1, page_size: 25 }));
+    assert.equal(wireView.all_pins.length, 4);
+    assert.equal(wireView.all_pins.find((p) => p.pin_id === '100000000002')?.rankings[0]?.is_displaced, true);
 
-    // Dynamic keyword scope must match BOTH ranked pins AND newborn pins by newborn_seed_query
-    assert.deepEqual(sliceMat({ scope: 'easy dinner' }).all_pins.map((p) => p.pin_id).sort(), ['100000000001', '100000000003']);
-
-    // Combinable signals, tag, entity & all 10 sort modes
-    assert.deepEqual(sliceMat({ tag: 'high protein' }).all_pins.map((p) => p.pin_id), ['100000000003']);
-    assert.deepEqual(sliceMat({ domain: 'youngblog.com' }).all_pins.map((p) => p.pin_id), ['100000000001']);
-    assert.deepEqual(sliceMat({ creator: 'chefalpha', linkless: 'true' }).all_pins.map((p) => p.pin_id), ['100000000003']);
-    assert.deepEqual(sliceMat({ surging_24h: 'true', fresh: 'true', young_domains: 'true' }).all_pins.map((p) => p.pin_id), ['100000000001']);
-
-    for (const sortMode of ['velocity_desc', 'repins_24h_desc', 'saves_desc', 'saves_asc', 'pin_age_asc', 'pin_age_desc', 'folder_age_desc', 'rank_asc', 'overlap_desc', 'title_asc']) {
-      assert.equal(sliceMat({ sort: sortMode }).all_pins.length, 4, `Sort mode ${sortMode} must return full 4 pins`);
+    // SQL Filter & Sort pushdown contract across 7 scopes, dynamic keyword, entity/tag/signal/search & all 11 sorts
+    const captureFilter = async (raw) => {
+      const m = createMockSql(() => []);
+      await m`SELECT 1 FROM base_pins bp WHERE ${buildCrossoverSqlFilterWhere(m, parseCrossoverQueryOptions(raw))}`;
+      return m.calls[0];
+    };
+    const captureOrder = async (sort, win = '24h') => {
+      const m = createMockSql(() => []);
+      await m`SELECT 1 FROM base_pins bp ORDER BY ${buildCrossoverSqlOrderBy(m, sort, win)}`;
+      return m.calls[0].sql;
+    };
+    assert.match((await captureFilter({ scope: 'active_only' })).sql, /bp\.has_active_rank = TRUE AND bp\.is_deleted = FALSE/i);
+    assert.match((await captureFilter({ scope: 'vault_only' })).sql, /bp\.has_active_rank = FALSE AND bp\.has_vault_rank = TRUE/i);
+    assert.match((await captureFilter({ scope: 'tracked_only' })).sql, /bp\.is_tracked_pin = TRUE/i);
+    const dynKw = await captureFilter({ scope: 'easy dinner' });
+    assert.match(dynKw.sql, /= ANY\(bp\.kw_lower_arr\) OR LOWER\(COALESCE\(bp\.newborn_seed_query/i);
+    assert.ok(dynKw.values.includes('easy dinner'));
+    const sigs = await captureFilter({ tag: 'high protein', domain: 'youngblog.com', creator: 'chefalpha', linkless: 'true', surging_24h: 'true', fresh: 'true', young_domains: 'true', q: 'keto' });
+    assert.match(sigs.sql, /jsonb_array_elements\(bp\.visual_annotations\)[\s\S]*bp\.is_surging_fast = TRUE[\s\S]*bp\.pin_age_days <= 14[\s\S]*bp\.is_breakout_baby_domain = TRUE[\s\S]*bp\.is_vacuum_pin = TRUE/i);
+    assert.match(await captureOrder('velocity_desc', '3d'), /bp\.fast_gains_3d DESC NULLS LAST,\s*bp\.fast_vel_24h DESC NULLS LAST/i);
+    assert.match(await captureOrder('repins_24h_desc', '3d'), /bp\.fast_repins_3d DESC NULLS LAST,\s*bp\.fast_repins_24h DESC NULLS LAST/i);
+    assert.match(await captureOrder('saves_asc'), /bp\.save_count ASC NULLS LAST/i);
+    assert.match(await captureOrder('title_asc'), /LOWER\(COALESCE\(bp\.title, ''\)\) ASC/i);
+    for (const sortMode of ['velocity_desc', 'repins_24h_desc', 'saves_desc', 'saves_asc', 'pin_age_asc', 'pin_age_desc', 'folder_age_desc', 'folder_age_asc', 'rank_asc', 'overlap_desc', 'title_asc']) {
+      assert.match(await captureOrder(sortMode, '24h'), /bp\.pin_id ASC/i, `Sort mode ${sortMode} must keep deterministic pin_id tiebreak`);
     }
-    assert.equal(sliceMat({ sort: 'saves_asc' }).all_pins[0].pin_id, '100000000004');
-    assert.equal(sliceMat({ sort: 'title_asc' }).all_pins[0].pin_id, '100000000001');
   });
 });
 

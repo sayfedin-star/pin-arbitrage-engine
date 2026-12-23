@@ -76,14 +76,24 @@ describe('133. Batch 1 — < 65 KiB 450-kw Crossover, Slim Keywords, Idempotency
       folder: { id: 10, workspace_id: 1, name: '450-KW Mega Campaign', pin_graph_seeds_count: 4 },
       folderKeywords,
       totalKeywords: 450,
-      pinRows,
-      workspaceId: 1
+      pinRows: pinRows.slice(0, 50),
+      workspaceId: 1,
+      sqlFilteredTotal: 60,
+      sqlSummary: {
+        total_unique_pins: 60, unique_creative_pins_count: 60, active_pins_count: 60,
+        vault_pins_count: 0, tracked_only_pins_count: 0, super_pins_count: 0,
+        monopoly_domain_count: 12, monopoly_creator_count: 8,
+        saves_24h_total: 1800, saves_24h_cov: 60, repins_24h_total: 360, repins_24h_cov: 60,
+        saves_3d_total: 7800, saves_3d_cov: 60, repins_3d_total: 1200, repins_3d_cov: 60,
+        total_saves_all: 246000, total_repins_all: 21600,
+        top_creators_json: Array.from({ length: 8 }, (_, i) => ({ username: `studio_creator_${i}`, pin_count: 7, total_saves: 28000, keywords_count: 5 }))
+      }
     });
     const page50 = sliceFolderCrossoverResponse(mat, { limit: 50, page: 1, window: '24h' });
     const bytes = Buffer.byteLength(JSON.stringify(page50), 'utf8');
 
     assert.ok(bytes < 65 * 1024, `page_50 at 450 keywords exceeded 65 KiB: ${bytes} B`);
-    assert.equal(page50.all_pins.length, 50, 'All 50/50 primary pins must be preserved without truncation');
+    assert.deepEqual([page50.all_pins.length, page50.pagination.total, page50.pagination.total_pages, page50.pagination.has_next], [50, 60, 2, true]);
     assert.equal(page50.summary.total_keywords, 450);
     assert.equal('seasonality' in page50, false, 'Retired seasonality must be absent');
     assert.equal('keyword_counts' in page50.summary, false, 'Decoupled keyword_counts must be absent from /crossover');

@@ -8,13 +8,20 @@
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
+import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
+import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
+import {
+  PINTEREST_METRIC_CEILING,
+  buildSaveHydrationJumpPredSql,
+  buildRepinHydrationJumpPredSql
+} from '../../lib/hydration-sql.mjs';
 import { expandNormalizedTagVariants, normTagText, normalizeTagLemma } from './folders-crossover-helpers.mjs';
 
 const VALID_FIXED_SCOPES = new Set([
   'all', 'active_only', 'vault_only', 'tracked_only', 'super_only', 'newborn_only', 'related_only'
 ]);
 
-const CEIL = 10000001;
+const CEIL = PINTEREST_METRIC_CEILING;
 
 function buildTagPredicatesSql(sql, tags, tagMode) {
   const list = Array.isArray(tags) ? tags.filter(Boolean) : [];
@@ -119,7 +126,7 @@ export function buildCrossoverSqlOrderBy(sql, sort = 'velocity_desc', win = '24h
       return sql`bp.fast_vel_24h DESC NULLS LAST, bp.save_count DESC NULLS LAST, bp.pin_id ASC`;
     case 'repins_24h_desc':
       if (win === 'all') return sql`bp.repin_count DESC NULLS LAST, bp.pin_id ASC`;
-      if (win === '3d') return sql`bp.fast_gains_3d DESC NULLS LAST, bp.fast_repins_24h DESC NULLS LAST, bp.repin_count DESC NULLS LAST, bp.pin_id ASC`;
+      if (win === '3d') return sql`bp.fast_repins_3d DESC NULLS LAST, bp.fast_repins_24h DESC NULLS LAST, bp.repin_count DESC NULLS LAST, bp.pin_id ASC`;
       return sql`bp.fast_repins_24h DESC NULLS LAST, bp.repin_count DESC NULLS LAST, bp.pin_id ASC`;
     case 'saves_desc':
       return sql`bp.save_count DESC NULLS LAST, bp.pin_id ASC`;
@@ -144,7 +151,131 @@ export function buildCrossoverSqlOrderBy(sql, sort = 'velocity_desc', win = '24h
   }
 }
 
-export function buildCrossoverBaseFlagsExprSql(sql, { livePinSql, minSuperOverlap }) {
+export function buildCrossoverPin3dMetricsCteSql(sql) {
+  const livePred = LIVE_MASTER_PIN_PREDICATE_SQL('ump');
+  const saveHyd3d = buildSaveHydrationJumpPredSql({
+    curSaves: 'p3.latest_saves',
+    prevSaves: 'p3.base_saves_3d',
+    curRepins: 'p3.latest_saves_repins',
+    prevRepins: 'p3.base_saves_3d_repins',
+    prevIsHydrated: 'p3.base_saves_3d_hydrated',
+    curDate: 'p3.latest_saves_date',
+    prevDate: 'p3.base_saves_3d_date',
+    createdAt: 'p3.created_at_pinterest'
+  });
+  const repinHyd3d = buildRepinHydrationJumpPredSql({
+    curRepins: 'p3.latest_repins',
+    prevRepins: 'p3.base_repins_3d',
+    curSaves: 'p3.latest_repins_saves',
+    prevSaves: 'p3.base_repins_3d_saves',
+    prevIsHydrated: 'p3.base_repins_3d_hydrated',
+    curDate: 'p3.latest_repins_date',
+    prevDate: 'p3.base_repins_3d_date',
+    createdAt: 'p3.created_at_pinterest'
+  });
+
+  return makeRawSqlFragment(sql, `pin_3d_metrics AS (
+      SELECT
+        p3.pin_id,
+        CASE
+          WHEN p3.latest_saves IS NULL
+            OR p3.base_saves_3d IS NULL
+            OR p3.base_saves_3d_date IS NULL
+            OR (p3.ws_anchor_date IS NOT NULL AND p3.latest_saves_date <= p3.ws_anchor_date)
+            OR p3.base_saves_3d_date > (p3.latest_saves_date - 3)
+            THEN NULL::bigint
+          WHEN p3.ump_save_count >= ${CEIL}
+            OR p3.latest_saves >= ${CEIL}
+            OR p3.base_saves_3d >= ${CEIL}
+            OR COALESCE(p3.mid_save_ceil, FALSE)
+            OR ${saveHyd3d}
+            THEN 0::bigint
+          ELSE GREATEST(0, p3.latest_saves - p3.base_saves_3d)::bigint
+        END AS fast_gains_3d,
+        CASE
+          WHEN p3.latest_repins IS NULL
+            OR p3.base_repins_3d IS NULL
+            OR p3.base_repins_3d_date IS NULL
+            OR (p3.ws_anchor_date IS NOT NULL AND p3.latest_repins_date <= p3.ws_anchor_date)
+            OR p3.base_repins_3d_date > (p3.latest_repins_date - 3)
+            THEN NULL::bigint
+          WHEN p3.ump_repin_count >= ${CEIL}
+            OR p3.latest_repins >= ${CEIL}
+            OR p3.base_repins_3d >= ${CEIL}
+            OR COALESCE(p3.mid_repin_ceil, FALSE)
+            OR ${repinHyd3d}
+            THEN 0::bigint
+          ELSE GREATEST(0, p3.latest_repins - p3.base_repins_3d)::bigint
+        END AS fast_repins_3d
+      FROM (
+        SELECT
+          pa3.pin_id, pa3.ws_anchor_date, pa3.created_at_pinterest, pa3.ump_save_count, pa3.ump_repin_count,
+          pa3.s_vals[1] AS latest_saves, pa3.s_dates[1] AS latest_saves_date, pa3.s_repins[1] AS latest_saves_repins,
+          pa3.s_vals[idx3.si_3] AS base_saves_3d, pa3.s_dates[idx3.si_3] AS base_saves_3d_date,
+          pa3.s_repins[idx3.si_3] AS base_saves_3d_repins, pa3.s_hyds[idx3.si_3] AS base_saves_3d_hydrated,
+          CASE
+            WHEN NOT pa3.any_save_ceil OR pa3.s_dates[1] IS NULL OR idx3.si_3 IS NULL THEN FALSE
+            ELSE EXISTS (SELECT 1 FROM generate_subscripts(pa3.s_dates, 1) AS i WHERE i <= idx3.si_3 AND pa3.s_vals[i] >= ${CEIL})
+          END AS mid_save_ceil,
+          pa3.r_vals[1] AS latest_repins, pa3.r_dates[1] AS latest_repins_date, pa3.r_saves[1] AS latest_repins_saves,
+          pa3.r_vals[idx3.ri_3] AS base_repins_3d, pa3.r_dates[idx3.ri_3] AS base_repins_3d_date,
+          pa3.r_saves[idx3.ri_3] AS base_repins_3d_saves, pa3.r_hyds[idx3.ri_3] AS base_repins_3d_hydrated,
+          CASE
+            WHEN NOT pa3.any_repin_ceil OR pa3.r_dates[1] IS NULL OR idx3.ri_3 IS NULL THEN FALSE
+            ELSE EXISTS (SELECT 1 FROM generate_subscripts(pa3.r_dates, 1) AS i WHERE i <= idx3.ri_3 AND pa3.r_vals[i] >= ${CEIL})
+          END AS mid_repin_ceil
+        FROM (
+          SELECT
+            cp.pin_id, cp.ws_anchor_date, ump.created_at_pinterest,
+            COALESCE(ump.save_count, 0) AS ump_save_count,
+            COALESCE(ump.repin_count, 0) AS ump_repin_count,
+            agg3.s_vals, agg3.s_dates, agg3.s_repins, agg3.s_hyds,
+            agg3.r_vals, agg3.r_dates, agg3.r_saves, agg3.r_hyds,
+            agg3.any_save_ceil, agg3.any_repin_ceil
+          FROM combined_pins cp
+          JOIN universal_master_pins ump ON ump.pin_id = cp.pin_id
+          JOIN LATERAL (
+            SELECT
+              ARRAY_AGG(m.save_count) FILTER (WHERE m.save_count IS NOT NULL) AS s_vals,
+              ARRAY_AGG(m.recorded_date) FILTER (WHERE m.save_count IS NOT NULL) AS s_dates,
+              ARRAY_AGG(m.repin_count) FILTER (WHERE m.save_count IS NOT NULL) AS s_repins,
+              ARRAY_AGG(m.is_hydrated) FILTER (WHERE m.save_count IS NOT NULL) AS s_hyds,
+              ARRAY_AGG(m.repin_count) FILTER (WHERE m.repin_count IS NOT NULL) AS r_vals,
+              ARRAY_AGG(m.recorded_date) FILTER (WHERE m.repin_count IS NOT NULL) AS r_dates,
+              ARRAY_AGG(m.save_count) FILTER (WHERE m.repin_count IS NOT NULL) AS r_saves,
+              ARRAY_AGG(m.is_hydrated) FILTER (WHERE m.repin_count IS NOT NULL) AS r_hyds,
+              COALESCE(BOOL_OR(m.save_count >= ${CEIL}), FALSE) AS any_save_ceil,
+              COALESCE(BOOL_OR(m.repin_count >= ${CEIL}), FALSE) AS any_repin_ceil
+            FROM (
+              SELECT pdm.recorded_date, pdm.save_count, pdm.repin_count, pdm.is_hydrated
+              FROM pins_daily_metrics pdm
+              WHERE pdm.pin_id = cp.pin_id
+                AND pdm.recorded_date >= ((NOW() AT TIME ZONE 'UTC')::date - 6)
+                AND pdm.recorded_date >= COALESCE(cp.ws_anchor_date, DATE '1970-01-01')
+              ORDER BY pdm.recorded_date DESC
+              OFFSET 0
+            ) m
+            HAVING COUNT(*) >= 2
+          ) agg3 ON TRUE
+          WHERE ${livePred}
+            AND (cp.ws_anchor_date IS NULL OR cp.ws_anchor_date < (NOW() AT TIME ZONE 'UTC')::date)
+        ) pa3
+        LEFT JOIN LATERAL (
+          SELECT
+            (SELECT MIN(i) FROM generate_subscripts(pa3.s_dates, 1) AS i WHERE pa3.s_dates[i] <= (pa3.s_dates[1] - 3)) AS si_3,
+            (SELECT MIN(i) FROM generate_subscripts(pa3.r_dates, 1) AS i WHERE pa3.r_dates[i] <= (pa3.r_dates[1] - 3)) AS ri_3
+          OFFSET 0
+        ) idx3 ON TRUE
+      ) p3
+    )`);
+}
+
+export function buildCrossoverBaseFlagsExprSql(sql, { livePinSql, minSuperOverlap, isWindow3d = false }) {
+  const fast3dColsSql = isWindow3d
+    ? sql`p3m.fast_gains_3d,
+      p3m.fast_repins_3d,`
+    : sql`NULL::bigint AS fast_gains_3d,
+      NULL::bigint AS fast_repins_3d,`;
   return sql`
       (NOT ${livePinSql}) AS is_deleted,
       CASE
@@ -181,7 +312,7 @@ export function buildCrossoverBaseFlagsExprSql(sql, { livePinSql, minSuperOverla
         WHEN COALESCE(ump.repin_count, 0) >= ${CEIL} THEN 0::bigint
         ELSE COALESCE(ump.delta_repins_24h, CASE WHEN ump.daily_repin_velocity IS NOT NULL THEN ROUND(ump.daily_repin_velocity::numeric)::bigint ELSE NULL END)
       END AS fast_repins_24h,
-      NULL::bigint AS fast_gains_3d,
+      ${fast3dColsSql}
       (
         COALESCE(ump.image_url, '') <> ''
         AND (
@@ -262,6 +393,11 @@ export function buildCampaignSummaryCtesSql(sql) {
           ELSE NULL::bigint
         END AS saves_3d_total,
         COUNT(bp.fast_gains_3d)::int AS saves_3d_cov,
+        CASE
+          WHEN COUNT(bp.fast_repins_3d) > 0 THEN SUM(GREATEST(0, bp.fast_repins_3d))::bigint
+          ELSE NULL::bigint
+        END AS repins_3d_total,
+        COUNT(bp.fast_repins_3d)::int AS repins_3d_cov,
         COALESCE((SELECT jsonb_agg(to_jsonb(tc)) FROM top_creators_agg tc), '[]'::jsonb) AS top_creators_json
       FROM base_pins bp
     )

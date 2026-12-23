@@ -12,7 +12,7 @@ import {
 } from '../../lib/cache-registry.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
-import { isPgProgrammingError } from './trends-cache.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
 import { formatFolderRow } from './folders-read.mjs';
 import {
@@ -47,7 +47,6 @@ const crossoverViewCache = registerWorkspaceCache(
 function buildEmptyCrossoverSnapshot(folderWithHeader, auxCounts) {
   return {
     _crossover_schema_v: CROSSOVER_SCHEMA_VERSION,
-    _sql_paginated: true,
     _sql_filtered_total: 0,
     folder: {
       ...folderWithHeader,
@@ -153,14 +152,9 @@ export async function calculateFolderCrossover(sql, folderId, options = {}) {
         if (meta.isEmpty) {
           return sliceFolderCrossoverResponse(meta.emptySnapshot, queryOpts);
         }
-        if (!effectiveRefresh && meta._unpaginatedBase && meta._unpaginatedBase._crossover_schema_v === CROSSOVER_SCHEMA_VERSION) {
-          return sliceFolderCrossoverResponse(meta._unpaginatedBase, queryOpts);
-        }
         const pageSnapshot = await _executeFolderCrossoverPage(sql, fid, parsedWid, meta, queryOpts);
         if (pageSnapshot?.degraded === true) {
           crossoverCache.delete(key);
-        } else if (pageSnapshot && pageSnapshot._sql_paginated !== true && pageSnapshot._crossover_schema_v === CROSSOVER_SCHEMA_VERSION) {
-          meta._unpaginatedBase = pageSnapshot;
         }
         return sliceFolderCrossoverResponse(pageSnapshot, queryOpts);
       },
@@ -215,7 +209,7 @@ async function _loadFolderCrossoverMeta(sql, fid, wid) {
       ORDER BY tk.keyword ASC;
     `,
     queryFolderOverviewAuxCounts(sql, fid, wid).catch((err) => {
-      if (isPgProgrammingError(err)) throw err;
+      if (isFatalPgSqlError(err)) throw err;
       console.warn(`[calculateFolderCrossover] Aux counts warning for folder ${fid}:`, err?.message || err);
       return { pin_graph_seeds_count: 0, promoted_ads_count: 0, pinned_domain_count: 0, creator_count: 0 };
     })
@@ -266,17 +260,17 @@ async function _executeFolderCrossoverPage(sql, fid, wid, meta, queryOpts) {
   });
   if (!Array.isArray(rawRows)) rawRows = [];
 
-  const sqlPaginated = rawRows.length > 0 && rawRows[0]?._sql_paginated === true;
-  let sqlSummary = sqlPaginated && rawRows[0]?._sql_summary && typeof rawRows[0]._sql_summary === 'object'
-    ? rawRows[0]._sql_summary
+  const firstRow = rawRows[0] || null;
+  let sqlSummary = firstRow?._sql_summary && typeof firstRow._sql_summary === 'object'
+    ? firstRow._sql_summary
     : null;
-  let sqlFilteredTotal = sqlPaginated && rawRows[0]?._filtered_total != null
-    ? Number(rawRows[0]._filtered_total)
+  let sqlFilteredTotal = firstRow?._filtered_total != null
+    ? Number(firstRow._filtered_total)
     : null;
-  let pinRows = sqlPaginated ? rawRows.filter((r) => r && r.pin_id != null) : rawRows;
+  let pinRows = rawRows.filter((r) => r && r.pin_id != null);
 
   // Clamp out-of-range explicit page back to last valid page cleanly
-  if (sqlPaginated && pinRows.length === 0 && sqlFilteredTotal > 0 && queryOpts.page > 1) {
+  if (pinRows.length === 0 && sqlFilteredTotal > 0 && queryOpts.page > 1) {
     const clampedPage = Math.max(1, Math.ceil(sqlFilteredTotal / queryOpts.pageSize));
     if (clampedPage !== queryOpts.page) {
       const retryRows = await queryAggregatedFolderPins(sql, fid, wid, {
@@ -294,7 +288,7 @@ async function _executeFolderCrossoverPage(sql, fid, wid, meta, queryOpts) {
 
   let repinWindowRows = pinRows.length > 0
     ? await queryAnchoredPinWindowMetrics(sql, fid, wid, { includeRelated: true, precomputedPins: pinRows }).catch((err) => {
-        if (isPgProgrammingError(err)) throw err;
+        if (isFatalPgSqlError(err)) throw err;
         repinWindowDegraded = true;
         console.warn(`[calculateFolderCrossover] Anchored window metrics warning for folder ${fid}:`, err?.message || err);
         return [];
@@ -313,7 +307,6 @@ async function _executeFolderCrossoverPage(sql, fid, wid, meta, queryOpts) {
     repinWindowDegraded,
     workspaceId: wid,
     pinGraphSeedsCount: auxCounts.pin_graph_seeds_count,
-    sqlPaginated,
     sqlSummary,
     sqlFilteredTotal
   });

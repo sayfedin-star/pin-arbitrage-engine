@@ -22,6 +22,7 @@ import {
   queryAggregatedFolderPins,
   queryAnchoredPinWindowMetrics
 } from '../src/modules/keywords/folders-crossover-sql.mjs';
+import { buildCrossoverSqlFilterWhere } from '../src/modules/keywords/folders-crossover-page-sql.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../src/modules/workspaces/campaign-scope-sql.mjs';
 import { resolveTaxonomyPinProvenance } from '../src/modules/keywords/campaign-taxonomy-helpers.mjs';
 import { buildPreparedSerpPins } from '../src/modules/keywords/serp-crawler-enrich.mjs';
@@ -68,24 +69,18 @@ describe('21. Phase D — Deflated v10 Overview Matrix, Clone Dedup & Server Que
       assert.throws(() => parseCrossoverQueryOptions({ window: retired }), (err) => err?.status === 400);
     }
 
-    const scalePinRows = Array.from({ length: 200 }, (_, i) => ({
-      pin_id: String(800000000000 + i),
-      title: `Casserole Idea ${i + 1}`,
-      domain: `site-${i % 10}.com`,
-      image_url: `https://i.pinimg.com/736x/aa/bb/cc/scale_${i}.jpg`,
-      save_count: 100 + i * 5,
-      daily_save_velocity: i % 40,
-      gains_3d: (i % 40) * 3,
+    const scalePinRows = Array.from({ length: 25 }, (_, i) => ({
+      pin_id: String(800000000000 + i), title: `Casserole Idea ${i + 1}`, domain: `site-${i % 10}.com`,
+      image_url: `https://i.pinimg.com/736x/aa/bb/cc/scale_${i}.jpg`, save_count: 100 + i * 5,
+      daily_save_velocity: i % 40, gains_3d: (i % 40) * 3,
       visual_annotations: Array.from({ length: 30 }, (_, t) => `Tag Annotation ${t} Topic ${i % 5}`),
-      rankings: [{ keyword_id: 1, keyword: 'casserole', rank_position: (i % 50) + 1, is_displaced: i >= 120 }]
+      rankings: [{ keyword_id: 1, keyword: 'casserole', rank_position: (i % 50) + 1, is_displaced: i >= 15 }]
     }));
     const fullSnapshot = await buildFolderCrossoverMatrix({
-      sql: createMockSql(() => []),
-      folder: { id: 1, workspace_id: 1, name: 'Casseroles', created_at: '2026-10-01T00:00:00Z' },
-      folderKeywords: [{ id: 1, keyword: 'casserole' }],
-      totalKeywords: 1,
-      pinRows: scalePinRows,
-      displacedRows: [], repinWindowRows: [], workspaceId: 1
+      sql: createMockSql(() => []), folder: { id: 1, workspace_id: 1, name: 'Casseroles', created_at: '2026-10-01T00:00:00Z' },
+      folderKeywords: [{ id: 1, keyword: 'casserole' }], totalKeywords: 1,
+      pinRows: scalePinRows, displacedRows: [], repinWindowRows: [], workspaceId: 1, sqlFilteredTotal: 200,
+      sqlSummary: { total_unique_pins: 200, unique_creative_pins_count: 200, active_pins_count: 120, vault_pins_count: 80, saves_3d_total: 11700, saves_3d_cov: 200, repins_3d_total: 1450, repins_3d_cov: 180, total_saves_all: 119500, total_repins_all: 0 }
     });
     const sliceOpts = parseCrossoverQueryOptions({ page: 1, page_size: 25, window: '3d', sort: 'velocity_desc' });
     const warmRef = sliceFolderCrossoverResponse(fullSnapshot, sliceOpts);
@@ -99,9 +94,7 @@ describe('21. Phase D — Deflated v10 Overview Matrix, Clone Dedup & Server Que
       assert.deepEqual(page1, warmRef);
     }
     const wireBytes = Buffer.byteLength(JSON.stringify({ success: true, crossover: page1 }), 'utf8');
-    assert.equal(page1.all_pins.length, 25);
-    assert.equal(page1.pagination.total, 200);
-    assert.equal(page1.pagination.total_pages, 8);
+    assert.deepEqual([page1.all_pins.length, page1.pagination.total, page1.pagination.total_pages, page1.summary.multi_window_gains['3d'].saves, page1.summary.multi_window_gains['3d'].repins], [25, 200, 8, 11700, 1450]);
     assert.ok(wireBytes < 65 * 1024, `Default 25-pin v10 slice (${wireBytes} B) must stay strictly < 65 KiB`);
     assert.ok(sliceMs < 150, `Warm slice best-of-5 must stay fast (took ${sliceMs.toFixed(2)}ms, ceiling < 150ms)`);
   });
@@ -272,7 +265,9 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
         const u = String(url);
         if (u.includes('/crossover')) {
           const qs = u.includes('?') ? new URLSearchParams(u.slice(u.indexOf('?') + 1)) : new URLSearchParams();
-          const sliced = sliceFolderCrossoverResponse(matrix, parseCrossoverQueryOptions(qs));
+          const opts = parseCrossoverQueryOptions(qs);
+          const matched = opts.tags.length > 0 ? matrix.all_pins.filter((p) => (p.visual_annotations || []).some((v) => String(v).toLowerCase() === opts.tags[0].toLowerCase())) : matrix.all_pins;
+          const sliced = sliceFolderCrossoverResponse({ ...matrix, all_pins: matched, _sql_filtered_total: matched.length }, opts);
           return new Response(JSON.stringify({ success: true, crossover: { ...sliced, cooldown_cached: qs.get('refresh') === 'true' } }), { status: 200, headers: { 'content-type': 'application/json' } });
         }
         return new Response(JSON.stringify({ success: true, folder: matrix.folder, items: [], seeds: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -287,6 +282,10 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
     // Direct pinMatchesMatrixItem & server tag chip filter verification
     assert.equal(app.pinMatchesMatrixItem({ visual_annotations: ['Garlic Potatoes', 'Chives'] }, { term: 'garlic potato' }, 'guided'), true);
     assert.equal(app.pinMatchesMatrixItem({ visual_annotations: ['Easy Crockpot Potatoes For Dinner'] }, { raw_tag: 'crockpot potato dinner' }, 'anchors'), true);
+
+    const tagWhereSql = createMockSql(() => []);
+    await tagWhereSql`SELECT 1 FROM base_pins bp WHERE ${buildCrossoverSqlFilterWhere(tagWhereSql, parseCrossoverQueryOptions({ tag: 'Easy Crockpot Potatoes For Dinner', tag_mode: 'anchors' }))}`;
+    assert.match(tagWhereSql.calls[0].sql, /jsonb_array_elements\(bp\.visual_annotations\)/i, 'Anchor tag filter must push down into SQL');
 
     app.applyMatrixFilter({ tag: 'Easy Crockpot Potatoes For Dinner', raw_tag: 'Easy Crockpot Potatoes For Dinner' }, 'anchors');
     await app.fetchCrossoverPage({ resetPage: true });

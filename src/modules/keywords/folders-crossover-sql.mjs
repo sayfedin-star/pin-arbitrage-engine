@@ -21,6 +21,7 @@ import { buildCampaignUnifiedSeedCountsCteSql } from '../workspaces/seed-ownersh
 import {
   buildCrossoverSqlFilterWhere,
   buildCrossoverSqlOrderBy,
+  buildCrossoverPin3dMetricsCteSql,
   buildCrossoverBaseFlagsExprSql,
   buildCampaignSummaryCtesSql
 } from './folders-crossover-page-sql.mjs';
@@ -45,8 +46,12 @@ export async function queryAggregatedFolderPins(sql, fid, wid, {
   const membershipUnionSql = buildCampaignPinMembershipUnionSql(sql, {
     fid, wid, surface: 'all', includeRelated
   });
+  const isWindow3d = opts.window === '3d';
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const baseFlagsSql = buildCrossoverBaseFlagsExprSql(sql, { livePinSql, minSuperOverlap });
+  const pin3dCteSql = isWindow3d ? sql`,
+    ${buildCrossoverPin3dMetricsCteSql(sql)}` : sql``;
+  const pin3dJoinSql = isWindow3d ? sql`LEFT JOIN pin_3d_metrics p3m ON p3m.pin_id = cp.pin_id` : sql``;
+  const baseFlagsSql = buildCrossoverBaseFlagsExprSql(sql, { livePinSql, minSuperOverlap, isWindow3d });
   const filterWhereSql = buildCrossoverSqlFilterWhere(sql, opts);
   const orderBySql = buildCrossoverSqlOrderBy(sql, opts.sort, opts.window);
   const summaryCtesSql = buildCampaignSummaryCtesSql(sql);
@@ -163,7 +168,7 @@ export async function queryAggregatedFolderPins(sql, fid, wid, {
         sa.newborn_seed_query, sa.creator_source_ref, sa.related_source_ref
       FROM surface_agg sa
       LEFT JOIN pin_agg pa ON pa.pin_id = sa.pin_id
-    ),
+    )${pin3dCteSql},
     base_raw AS (
       SELECT
         cp.pin_id, cp.surfaces, cp.overlap_count, cp.active_serp_slots_count, cp.min_rank, cp.kw_lower_arr,
@@ -184,6 +189,7 @@ export async function queryAggregatedFolderPins(sql, fid, wid, {
       FROM combined_pins cp
       JOIN universal_master_pins ump ON ump.pin_id = cp.pin_id
       LEFT JOIN domain_facts df ON df.domain = NULLIF(ump.clean_domain, '')
+      ${pin3dJoinSql}
     ),
     base_pins AS MATERIALIZED (
       SELECT
@@ -237,7 +243,6 @@ export async function queryAggregatedFolderPins(sql, fid, wid, {
     )
     SELECT
       pe.*,
-      TRUE AS _sql_paginated,
       fc._filtered_total,
       to_jsonb(cs) AS _sql_summary
     FROM campaign_summary cs
