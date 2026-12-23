@@ -159,7 +159,7 @@ export async function persistSerpTransaction(sql, {
       SELECT
         ${effectiveWorkspaceId}, ${kid}, u.pin_id, u.rank_position, u.prev_rank_position,
         u.rank_position, COALESCE(u.crawled_at::timestamptz, NOW()),
-        FALSE, u.rank_position, COALESCE(u.crawled_at::timestamptz, NOW()), u.crawled_at::timestamptz, NOW()
+        FALSE, u.rank_position, COALESCE(u.crawled_at::timestamptz, NOW()), COALESCE(u.crawled_at::timestamptz, NOW()), NOW()
       FROM jsonb_to_recordset(${jsonbParam(db, dedupAuthPayload)}) AS u(
         pin_id text, rank_position int, prev_rank_position int, crawled_at text
       )
