@@ -40,7 +40,8 @@ async function catchPage1NewbornPinsSql(sql, {
   workspaceId = null,
   folderId = null,
   keywordIds = null,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  nowIso = null
 } = {}) {
   if (typeof sql !== 'function') return { staged_count: 0 };
   const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
@@ -51,9 +52,12 @@ async function catchPage1NewbornPinsSql(sql, {
     : null;
   if (hasKwScope && cleanKids.length === 0) return { staged_count: 0 };
 
-  const safeNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
-  const nowIso = new Date(safeNowMs).toISOString();
-  const todayUtc = nowIso.slice(0, 10);
+  const parsedExplicitIsoMs = typeof nowIso === 'string' && nowIso.trim() ? Date.parse(nowIso) : Number.NaN;
+  const parsedNowMs = nowMs === null || nowMs === undefined ? Number.NaN : Number(nowMs);
+  const safeNowMs = Number.isFinite(parsedExplicitIsoMs)
+    ? parsedExplicitIsoMs
+    : (Number.isFinite(parsedNowMs) ? parsedNowMs : Date.now());
+  const effectiveNowIso = new Date(safeNowMs).toISOString();
   const widClause = cleanWid !== null ? sql`AND ksp.workspace_id = ${cleanWid} AND kf.workspace_id = ${cleanWid}` : sql``;
   const folderClause = cleanFid !== null ? sql`AND kf.id = ${cleanFid}` : sql``;
   const kwClause = cleanKids !== null ? sql`AND ksp.keyword_id = ANY(${cleanKids}::int[])` : sql``;
@@ -74,7 +78,7 @@ async function catchPage1NewbornPinsSql(sql, {
         COALESCE(ump.save_count, 0)::double precision AS saves,
         COALESCE(ump.repin_count, 0)::double precision AS repins,
         GREATEST(0, COALESCE(ws.min_repin_count, 1500)) AS min_repins,
-        GREATEST(0.0, EXTRACT(EPOCH FROM (${nowIso}::timestamptz - ump.created_at_pinterest)) / 86400.0) AS age_days,
+        GREATEST(0.0, EXTRACT(EPOCH FROM (${effectiveNowIso}::timestamptz - ump.created_at_pinterest)) / 86400.0) AS age_days,
         CASE
           WHEN jsonb_typeof(ump.metadata->'pinner') = 'object'
             AND (ump.metadata->'pinner'->>'follower_count') ~ '^[0-9]+([.][0-9]+)?$'
@@ -101,13 +105,13 @@ async function catchPage1NewbornPinsSql(sql, {
       WHERE ksp.is_displaced = FALSE
         AND (ksp.rank_position <= 25 OR ksp.guest_rank_position <= 25)
         AND (
-          (ksp.auth_last_seen_at AT TIME ZONE 'UTC')::date = ${todayUtc}::date
-          OR (ksp.guest_last_seen_at AT TIME ZONE 'UTC')::date = ${todayUtc}::date
+          ksp.auth_last_seen_at >= ${effectiveNowIso}::timestamptz - INTERVAL '24 hours'
+          OR ksp.guest_last_seen_at >= ${effectiveNowIso}::timestamptz - INTERVAL '24 hours'
         )
         AND ${liveMasterPinPredicateSql(sql, 'ump')}
         AND ump.is_hydrated = TRUE
         AND ump.created_at_pinterest IS NOT NULL
-        AND GREATEST(0.0, EXTRACT(EPOCH FROM (${nowIso}::timestamptz - ump.created_at_pinterest)) / 86400.0)
+        AND GREATEST(0.0, EXTRACT(EPOCH FROM (${effectiveNowIso}::timestamptz - ump.created_at_pinterest)) / 86400.0)
             <= GREATEST(1, LEAST(3650, COALESCE(ws.max_pin_age_days, 30)))
         AND (GREATEST(0, COALESCE(ws.min_repin_count, 1500)) <= 0 OR COALESCE(ump.repin_count, 0) >= GREATEST(0, COALESCE(ws.min_repin_count, 1500)))
         AND (GREATEST(0, COALESCE(ws.min_save_count, 0)) <= 0 OR COALESCE(ump.save_count, 0) >= GREATEST(0, COALESCE(ws.min_save_count, 0)))

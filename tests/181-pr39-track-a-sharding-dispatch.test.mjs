@@ -1,5 +1,5 @@
 /**
- * tests/180-pr39-track-a-sharding-dispatch.test.mjs
+ * tests/181-pr39-track-a-sharding-dispatch.test.mjs
  *
  * PR #39 Track A Behavioral Regression Suite (`<= 490 NL`, LF-only, 0 `node:fs`, 0 public IPv4):
  * 1. Unified Option A+ shard kernel (`resolveOptionAShardCount`) & divisor-of-20 snapping (`6->5`, `12->10`, `16->10`, `4->4`, `20->20`)
@@ -54,7 +54,7 @@ async function withPatchedEnv(patch, fn) {
   }
 }
 
-describe('180.1 Unified Option A+ Shard Kernel & Divisor-of-20 Snapping', () => {
+describe('181.1 Unified Option A+ Shard Kernel & Divisor-of-20 Snapping', () => {
   it('enforces workload<=0->0, minFloorThreshold->1, ceil clamping, and divisor-of-20 snapping strictly <= maxShards', () => {
     for (const bad of [0, -1, -500, Number.NaN, null, undefined]) {
       assert.equal(resolveOptionAShardCount({ workload: bad, itemsPerShard: 5000, minFloorThreshold: 1000, minShards: 2, maxShards: 20, snapToDivisorsOf20: true }), 0);
@@ -84,7 +84,7 @@ describe('180.1 Unified Option A+ Shard Kernel & Divisor-of-20 Snapping', () => 
   });
 });
 
-describe('180.2 Stage 0 Cold-Start (serp ∩ velocity, wk.last_crawled_at IS NULL) vs Pass 2 Auto-Sizing', () => {
+describe('181.2 Stage 0 Cold-Start (serp ∩ velocity, wk.last_crawled_at IS NULL) vs Pass 2 Auto-Sizing', () => {
   it('computes cold-start expectedNewSerpPins strictly on serp ∩ velocity uncrawled rows and auto-sizes Pass 2 to 1 shard', async () => {
     // 1. Cold-start 500 uncrawled serp ∩ velocity keywords (Top-N=25) -> 18,750 expected -> 4 shards
     const kws500 = Array.from({ length: 500 }, (_, i) => ({
@@ -170,7 +170,7 @@ describe('180.2 Stage 0 Cold-Start (serp ∩ velocity, wk.last_crawled_at IS NUL
   });
 });
 
-describe('180.3 Unified 6-Pool countDueVelocityPins & Folder-Scoped Dismiss Exclusion + Domains Invalidation', () => {
+describe('181.3 Unified 6-Pool countDueVelocityPins & Folder-Scoped Dismiss Exclusion + Domains Invalidation', () => {
   it('enforces strictly folder-scoped campaign_dismissed_pins exclusion across WS1/WS2/global & folder scopes', async () => {
     const assertFolderScopedDismiss = (sqlText, label) => {
       assert.match(
@@ -326,7 +326,7 @@ describe('180.3 Unified 6-Pool countDueVelocityPins & Folder-Scoped Dismiss Excl
   });
 });
 
-describe('180.4 Stage 2/3/4/5/Related Sizing, Target #2 (0 ANALYZE), Target #6 (Matrix Dedup), Target #7 (Related Ceiling)', () => {
+describe('181.4 Stage 2/3/4/5/Related Sizing, Target #2 (0 ANALYZE), Target #6 (Matrix Dedup), Target #7 (Related Ceiling)', () => {
   it('sizes Stage 2 creators strictly off activeCreators (80) & fullSweepDueCreators (5), ignores activeTrackedPinsCount, and skips Stage 2 ANALYZE', async () => {
     const makeCreatorSql = ({ activeCount, fullSweepDue, trackedPins }) => createMockSql((q) => {
       if (/FROM public\.workspace_creator_tracked_pins/i.test(q)) return [{ active_tracked_pins: trackedPins }];

@@ -1,5 +1,5 @@
 /**
- * tests/182-pr39-track-b-phase1a-preload-and-newborn.test.mjs
+ * tests/183-pr39-track-b-phase1a-preload-and-newborn.test.mjs
  *
  * PR #39 Track B Behavioral Regression Suite — Part 2 (`<= 490 NL`, 0 `node:fs`, 0 public IPv4):
  *  1. Phase 1B pool strictly folder-scoped `campaign_dismissed_pins` exclusion in
@@ -50,7 +50,7 @@ function makePgFatalErr(code = '42703', msg = 'column "missing" does not exist')
   return Object.assign(new Error(msg), { code, sqlState: code });
 }
 
-describe('182.1 Phase 1B Pool Strictly Folder-Scoped campaign_dismissed_pins Exclusion', () => {
+describe('183.1 Phase 1B Pool Strictly Folder-Scoped campaign_dismissed_pins Exclusion', () => {
   it('filters campaign_tracked_pins and folder-linked workspace_newborn_pins strictly by (workspace_id, folder_id, pin_id)', async () => {
     const sql = createMockSql(() => []);
     await fetchCampaignTrackedPinsForWorker(sql, { workerIndex: 2, workerTotal: 20, workspaceId: 3, folderId: 19 });
@@ -73,7 +73,7 @@ describe('182.1 Phase 1B Pool Strictly Folder-Scoped campaign_dismissed_pins Exc
   });
 });
 
-describe('182.2 Phase 1A Chunked RTT Batch-Preload & Target #1 Dead Plumbing Removal', () => {
+describe('183.2 Phase 1A Chunked RTT Batch-Preload & Target #1 Dead Plumbing Removal', () => {
   it('preloads ownerWorkspaces, maxSerpTopN, keywordCrawlContext & ignoredPins in chunked ANY($1::int[]) queries with 0 serial per-keyword RTTs', async () => {
     // 1. Direct chunking verification (5 keywords with chunkSize=2 => 3 chunks)
     const ownerChunks = [];
@@ -195,7 +195,7 @@ describe('182.2 Phase 1A Chunked RTT Batch-Preload & Target #1 Dead Plumbing Rem
   });
 });
 
-describe('182.3 Newborn 10-Day Cohort Fix in initializeFolderKeywordNewbornScheduleTx', () => {
+describe('183.3 Newborn 10-Day Cohort Fix in initializeFolderKeywordNewbornScheduleTx', () => {
   it('inherits existing kf.newborn_next_hunt_at when effectiveDays > 0, falls back to staggered date on NULL, and respects 0 = Once', async () => {
     const existingCohortIso = '2026-12-28T00:00:00.000Z';
     const baseMs = Date.parse('2026-12-23T12:00:00.000Z');
@@ -250,7 +250,7 @@ describe('182.3 Newborn 10-Day Cohort Fix in initializeFolderKeywordNewbornSched
   });
 });
 
-describe('182.4 Target #7 Newborn Per-Shard PinResource Ceiling (MAX_NEWBORN_SHARD_PINRESOURCE = 500)', () => {
+describe('183.4 Target #7 Newborn Per-Shard PinResource Ceiling (MAX_NEWBORN_SHARD_PINRESOURCE = 500)', () => {
   it('caps single-chunk and multi-chunk PinResource hydrations strictly at 500 highest-signal pins with zero /settings daily_cap', async () => {
     const nowMs = Date.parse('2026-12-23T06:00:00.000Z');
     const makeCtx = (candidateMap, hydratedIds, state) => ({

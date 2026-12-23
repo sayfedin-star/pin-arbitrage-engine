@@ -1,5 +1,5 @@
 /**
- * tests/pr39-track-c-workflows-and-creator-cleanup.test.mjs
+ * tests/184-pr39-track-c-workflows-and-creator-cleanup.test.mjs
  *
  * PR #39 Track C Behavioral & Workflow Hygiene Verification (`<= 490 NL`, LF-only, 0 `node:fs`):
  *  1. Live workflow contracts: `phase1a-serp` `PG_POOL_MAX: '2'` exemption, `skip_wakeup`
@@ -121,7 +121,7 @@ function findSetupBridgeStep(jobLines) {
   return found;
 }
 
-describe('PR39-C.1 Live Workflow Hygiene, skip_wakeup Wiring & Target #6 Matrix Dedup', () => {
+describe('184.1 Live Workflow Hygiene, skip_wakeup Wiring & Target #6 Matrix Dedup', () => {
   it('passes live 9-workflow hygiene and enforces PG_POOL_MAX, workflow_call-only skip_wakeup, overnight skip_wakeup & Target #6', async () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
     assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 26, 26, 0]);
@@ -219,7 +219,7 @@ describe('PR39-C.1 Live Workflow Hygiene, skip_wakeup Wiring & Target #6 Matrix 
   });
 });
 
-describe('PR39-C.2 Synthetic Hygiene Locks: phase1a-serp PG_POOL_MAX Exemption & <= 10 Dispatch Inputs', () => {
+describe('184.2 Synthetic Hygiene Locks: phase1a-serp PG_POOL_MAX Exemption & <= 10 Dispatch Inputs', () => {
   it('accepts PG_POOL_MAX=2 ONLY on phase1a-serp, rejects 2 on every other Stage-1 matrix job, and enforces <= 10 dispatch inputs', async () => {
     const base = await buildLiveBaselineRepoMap();
 
@@ -289,7 +289,7 @@ describe('PR39-C.2 Synthetic Hygiene Locks: phase1a-serp PG_POOL_MAX Exemption &
   });
 });
 
-describe('PR39-C.3 Target #3 Creator Mode-A Phase-2 Deletion & Daytime Mode B/C Continuity', () => {
+describe('184.3 Target #3 Creator Mode-A Phase-2 Deletion & Daytime Mode B/C Continuity', () => {
   it('runs Mode A Phase 1A + Phase 1B with zero Phase-2 tracked-pin queries and strips overnight dedup shim', async () => {
     const sql = createMockSql(() => []);
     const sweepRes = await runModeACreatorSweep(
