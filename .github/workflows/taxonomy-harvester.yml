@@ -355,3 +355,22 @@ jobs:
           timeout-seconds: '25'
           max-attempts: '3'
           label: 'Taxonomy bounded auto-resume'
+
+  # ============================================================================
+  # STAGE 3: Fail-Closed Terminal Gate (Preserves finalize-and-notify.outputs.needs_resume)
+  # ============================================================================
+  finalize-gate:
+    name: Stage 3 - Fail-Closed Terminal Gate
+    needs: [plan-fleet, harvest-shard, finalize-and-notify]
+    if: always() && !cancelled() && ((needs.plan-fleet.result != 'success' && needs.plan-fleet.result != 'skipped') || (needs.harvest-shard.result != 'success' && needs.harvest-shard.result != 'skipped') || (needs.finalize-and-notify.result != 'success' && needs.finalize-and-notify.result != 'skipped'))
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: 1. Fail workflow if any upstream stage failed
+        env:
+          PLAN_FLEET_RESULT: ${{ needs.plan-fleet.result }}
+          HARVEST_SHARD_RESULT: ${{ needs.harvest-shard.result }}
+          FINALIZE_AND_NOTIFY_RESULT: ${{ needs.finalize-and-notify.result }}
+        run: |
+          echo "Taxonomy Harvester finalize-gate failed: plan-fleet=${PLAN_FLEET_RESULT}, harvest-shard=${HARVEST_SHARD_RESULT}, finalize-and-notify=${FINALIZE_AND_NOTIFY_RESULT}"
+          exit 1

@@ -26,6 +26,7 @@ import {
   checkWorkflowSecurityHardening,
   checkInstaboxHardcodedMachineId
 } from './workflow-hygiene-security.mjs';
+import { checkStageFailClosedGatesAndFanoutSplit } from './workflow-hygiene-gates.mjs';
 
 const MULTILINE_POLICY_KEYS = new Set(['DB_HOSTNAME', 'APP_PUBLIC_URL', 'app-public-url']);
 const IF_KEY_SET = new Set(['if']);
@@ -207,6 +208,7 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
   }
 
   if (strictHardening) checkWorkflowSecurityHardening(fileName, text, jobs, wfHeaderLines, errors);
+  if (strictHardening) checkStageFailClosedGatesAndFanoutSplit(fileName, jobs, errors);
   if (fileName === 'ci.yml') checkCiWorkflow(jobs, text, errors, { strictHardening });
   if (fileName === 'overnight-orchestrator.yml') checkOvernightOrchestratorWorkflow(jobs, text, errors);
   if (WORKER_WORKFLOW_SET.has(fileName) && hasScheduleTrigger(text)) {

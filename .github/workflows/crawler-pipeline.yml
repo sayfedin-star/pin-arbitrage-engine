@@ -362,6 +362,7 @@ jobs:
           skip-wakeup: 'true'
 
       - name: 4. Execute Consolidation & Report Engine
+        id: consolidate
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
@@ -387,17 +388,50 @@ jobs:
           export TARGET_ACCOUNT
           node scripts/creator-fleet.mjs --stage=consolidate
 
-      - name: 5. Notify VPS Server Post-Crawl Fan-Out
-        if: success()
+      - name: 5a. Notify VPS Server Post-Crawl Fan-Out (Healthy Daytime Completion)
+        if: success() && inputs.trigger_source != 'overnight' && steps.consolidate.outcome == 'success' && (needs.crawl-fleet.result == 'success' || needs.crawl-fleet.result == 'skipped')
         uses: ./.github/actions/notify-fanout
         with:
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           api-secret-key: ${{ secrets.API_SECRET_KEY }}
-          endpoint: ${{ inputs.trigger_source == 'overnight' && '/api/cache/invalidate' || '/api/cache/post-crawl-fanout' }}
-          event: ${{ inputs.trigger_source == 'overnight' && 'crawler_pipeline_schedule' || '' }}
+          endpoint: '/api/cache/post-crawl-fanout'
           source: 'crawler_pipeline'
           workspace-id: ${{ inputs.workspace_id || 'all' }}
           folder-id: ${{ inputs.folder_id || '' }}
           timeout-seconds: '25'
           max-attempts: '3'
           label: 'VPS post-crawl fan-out'
+
+      - name: 5b. Invalidate VPS Cache (Overnight / Partial / Failure Fallback)
+        if: always() && !cancelled() && !(inputs.trigger_source != 'overnight' && steps.consolidate.outcome == 'success' && (needs.crawl-fleet.result == 'success' || needs.crawl-fleet.result == 'skipped'))
+        uses: ./.github/actions/notify-fanout
+        with:
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          endpoint: '/api/cache/invalidate'
+          event: ${{ inputs.trigger_source == 'overnight' && 'crawler_pipeline_schedule' || 'crawler_pipeline_cache_refresh' }}
+          source: 'crawler_pipeline'
+          workspace-id: ${{ inputs.workspace_id || 'all' }}
+          folder-id: ${{ inputs.folder_id || '' }}
+          timeout-seconds: '25'
+          max-attempts: '3'
+          label: 'VPS cache invalidation fallback'
+
+  # ============================================================================
+  # STAGE 3: Fail-Closed Terminal Gate
+  # ============================================================================
+  finalize-gate:
+    name: Stage 3 - Fail-Closed Terminal Gate
+    needs: [dispatch, crawl-fleet, consolidate]
+    if: always() && !cancelled() && ((needs.dispatch.result != 'success' && needs.dispatch.result != 'skipped') || (needs.crawl-fleet.result != 'success' && needs.crawl-fleet.result != 'skipped') || (needs.consolidate.result != 'success' && needs.consolidate.result != 'skipped'))
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: 1. Fail workflow if any upstream stage failed
+        env:
+          DISPATCH_RESULT: ${{ needs.dispatch.result }}
+          CRAWL_FLEET_RESULT: ${{ needs.crawl-fleet.result }}
+          CONSOLIDATE_RESULT: ${{ needs.consolidate.result }}
+        run: |
+          echo "Creator Sync finalize-gate failed: dispatch=${DISPATCH_RESULT}, crawl-fleet=${CRAWL_FLEET_RESULT}, consolidate=${CONSOLIDATE_RESULT}"
+          exit 1
