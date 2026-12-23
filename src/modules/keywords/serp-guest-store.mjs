@@ -24,6 +24,7 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
   minRequiredForEviction = 1,
   guestIncomplete = false,
   constraintsAlreadyDeferred = false,
+  ksguAlreadyLocked = false,
   skipTombstoneDisplacement = false
 } = {}) {
   if (!constraintsAlreadyDeferred) {
@@ -39,6 +40,96 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
   const canCommitGuestSerp = Boolean(!guestIncomplete && totalLiveGuestObserved >= minRequiredForEviction);
 
   if (canCommitGuestSerp) {
+    // Canonical lock hierarchy: lock & write ksgu (PK ASC) strictly BEFORE any ksp write.
+    if (!ksguAlreadyLocked) {
+      await tx`
+        SELECT image_signature FROM keyword_serp_guest_unresolved
+        WHERE workspace_id = ${workspaceId} AND keyword_id = ${keywordId}
+        ORDER BY image_signature ASC FOR UPDATE;
+      `;
+    }
+
+    const activeGuestPinIds = dedupResolved.map((r) => r.pin_id);
+    const activeUnresolvedSigs = dedupUnresolved.map((u) => u.image_signature);
+
+    if (dedupUnresolved.length > 0) {
+      await tx`
+        INSERT INTO keyword_serp_guest_unresolved (
+          workspace_id, keyword_id, image_signature,
+          guest_rank_position, prev_guest_rank_position, last_known_guest_rank,
+          guest_seen_count, is_displaced, displaced_date,
+          title, domain, clean_domain, destination_url, image_url,
+          creator_username, board_name, save_count, repin_count, dominant_color,
+          first_seen_at, last_seen_at, updated_at
+        )
+        SELECT
+          ${workspaceId}, ${keywordId}, u.image_signature,
+          u.guest_rank_position, NULL::int, u.guest_rank_position,
+          1, FALSE, NULL,
+          u.title, u.domain, u.clean_domain, u.destination_url, u.image_url,
+          u.creator_username, u.board_name, u.save_count, u.repin_count, COALESCE(NULLIF(u.dominant_color, ''), '#888888'),
+          NOW(), NOW(), NOW()
+        FROM jsonb_to_recordset(${jsonbParam(tx, dedupUnresolved)}) AS u(
+          image_signature text, guest_rank_position int, title text, domain text, clean_domain text,
+          destination_url text, image_url text, creator_username text, board_name text,
+          save_count bigint, repin_count bigint, dominant_color text
+        )
+        ORDER BY u.image_signature ASC
+        ON CONFLICT (workspace_id, keyword_id, image_signature) DO UPDATE SET
+          prev_guest_rank_position = CASE
+            WHEN keyword_serp_guest_unresolved.guest_rank_position IS NOT NULL
+              AND (keyword_serp_guest_unresolved.last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+            THEN keyword_serp_guest_unresolved.guest_rank_position
+            ELSE COALESCE(keyword_serp_guest_unresolved.prev_guest_rank_position, EXCLUDED.prev_guest_rank_position)
+          END,
+          guest_rank_position = EXCLUDED.guest_rank_position,
+          last_known_guest_rank = EXCLUDED.guest_rank_position,
+          guest_seen_count = CASE
+            WHEN (keyword_serp_guest_unresolved.last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+            THEN keyword_serp_guest_unresolved.guest_seen_count + 1
+            ELSE keyword_serp_guest_unresolved.guest_seen_count
+          END,
+          is_displaced = FALSE,
+          displaced_date = NULL,
+          title = COALESCE(NULLIF(EXCLUDED.title, ''), keyword_serp_guest_unresolved.title),
+          domain = COALESCE(NULLIF(EXCLUDED.domain, ''), keyword_serp_guest_unresolved.domain),
+          clean_domain = COALESCE(NULLIF(EXCLUDED.clean_domain, ''), keyword_serp_guest_unresolved.clean_domain),
+          destination_url = COALESCE(NULLIF(EXCLUDED.destination_url, ''), keyword_serp_guest_unresolved.destination_url),
+          image_url = COALESCE(NULLIF(EXCLUDED.image_url, ''), keyword_serp_guest_unresolved.image_url),
+          creator_username = COALESCE(NULLIF(EXCLUDED.creator_username, ''), keyword_serp_guest_unresolved.creator_username),
+          board_name = COALESCE(NULLIF(EXCLUDED.board_name, ''), keyword_serp_guest_unresolved.board_name),
+          save_count = COALESCE(EXCLUDED.save_count, keyword_serp_guest_unresolved.save_count),
+          repin_count = COALESCE(EXCLUDED.repin_count, keyword_serp_guest_unresolved.repin_count),
+          last_seen_at = NOW(),
+          updated_at = NOW();
+      `;
+    }
+
+    await tx`
+      UPDATE keyword_serp_guest_unresolved SET
+        is_displaced = TRUE,
+        last_known_guest_rank = COALESCE(guest_rank_position, last_known_guest_rank),
+        guest_rank_position = NULL,
+        displaced_date = COALESCE(displaced_date, NOW()),
+        updated_at = NOW()
+      FROM (
+        SELECT workspace_id, keyword_id, image_signature
+        FROM keyword_serp_guest_unresolved
+        WHERE workspace_id = ${workspaceId}
+          AND keyword_id = ${keywordId}
+          AND (is_displaced = FALSE OR guest_rank_position IS NOT NULL)
+          AND (
+            NOT (image_signature = ANY(${activeUnresolvedSigs}::text[]))
+            OR image_signature = ANY(${resolvedSigs}::text[])
+          )
+        ORDER BY workspace_id ASC, keyword_id ASC, image_signature ASC
+        FOR UPDATE
+      ) locked_ksgu
+      WHERE keyword_serp_guest_unresolved.workspace_id = locked_ksgu.workspace_id
+        AND keyword_serp_guest_unresolved.keyword_id = locked_ksgu.keyword_id
+        AND keyword_serp_guest_unresolved.image_signature = locked_ksgu.image_signature;
+    `;
+
     if (dedupResolved.length > 0) {
       const kspGuestPayload = dedupResolved.map(({ pin_id, guest_rank_position }) => ({ pin_id, guest_rank_position }));
       await tx`
@@ -102,62 +193,6 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
       `;
     }
 
-    if (dedupUnresolved.length > 0) {
-      await tx`
-        INSERT INTO keyword_serp_guest_unresolved (
-          workspace_id, keyword_id, image_signature,
-          guest_rank_position, prev_guest_rank_position, last_known_guest_rank,
-          guest_seen_count, is_displaced, displaced_date,
-          title, domain, clean_domain, destination_url, image_url,
-          creator_username, board_name, save_count, repin_count, dominant_color,
-          first_seen_at, last_seen_at, updated_at
-        )
-        SELECT
-          ${workspaceId}, ${keywordId}, u.image_signature,
-          u.guest_rank_position, NULL::int, u.guest_rank_position,
-          1, FALSE, NULL,
-          u.title, u.domain, u.clean_domain, u.destination_url, u.image_url,
-          u.creator_username, u.board_name, u.save_count, u.repin_count, COALESCE(NULLIF(u.dominant_color, ''), '#888888'),
-          NOW(), NOW(), NOW()
-        FROM jsonb_to_recordset(${jsonbParam(tx, dedupUnresolved)}) AS u(
-          image_signature text, guest_rank_position int, title text, domain text, clean_domain text,
-          destination_url text, image_url text, creator_username text, board_name text,
-          save_count bigint, repin_count bigint, dominant_color text
-        )
-        ORDER BY u.image_signature ASC
-        ON CONFLICT (workspace_id, keyword_id, image_signature) DO UPDATE SET
-          prev_guest_rank_position = CASE
-            WHEN keyword_serp_guest_unresolved.guest_rank_position IS NOT NULL
-              AND (keyword_serp_guest_unresolved.last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN keyword_serp_guest_unresolved.guest_rank_position
-            ELSE COALESCE(keyword_serp_guest_unresolved.prev_guest_rank_position, EXCLUDED.prev_guest_rank_position)
-          END,
-          guest_rank_position = EXCLUDED.guest_rank_position,
-          last_known_guest_rank = EXCLUDED.guest_rank_position,
-          guest_seen_count = CASE
-            WHEN (keyword_serp_guest_unresolved.last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN keyword_serp_guest_unresolved.guest_seen_count + 1
-            ELSE keyword_serp_guest_unresolved.guest_seen_count
-          END,
-          is_displaced = FALSE,
-          displaced_date = NULL,
-          title = COALESCE(NULLIF(EXCLUDED.title, ''), keyword_serp_guest_unresolved.title),
-          domain = COALESCE(NULLIF(EXCLUDED.domain, ''), keyword_serp_guest_unresolved.domain),
-          clean_domain = COALESCE(NULLIF(EXCLUDED.clean_domain, ''), keyword_serp_guest_unresolved.clean_domain),
-          destination_url = COALESCE(NULLIF(EXCLUDED.destination_url, ''), keyword_serp_guest_unresolved.destination_url),
-          image_url = COALESCE(NULLIF(EXCLUDED.image_url, ''), keyword_serp_guest_unresolved.image_url),
-          creator_username = COALESCE(NULLIF(EXCLUDED.creator_username, ''), keyword_serp_guest_unresolved.creator_username),
-          board_name = COALESCE(NULLIF(EXCLUDED.board_name, ''), keyword_serp_guest_unresolved.board_name),
-          save_count = COALESCE(EXCLUDED.save_count, keyword_serp_guest_unresolved.save_count),
-          repin_count = COALESCE(EXCLUDED.repin_count, keyword_serp_guest_unresolved.repin_count),
-          last_seen_at = NOW(),
-          updated_at = NOW();
-      `;
-    }
-
-    const activeGuestPinIds = dedupResolved.map((r) => r.pin_id);
-    const activeUnresolvedSigs = dedupUnresolved.map((u) => u.image_signature);
-
     await tx`
       WITH active_top10_stats AS (
         SELECT
@@ -193,34 +228,27 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
           ELSE keyword_serp_positions.vacuum_opportunity_score
         END,
         updated_at = NOW()
-      WHERE workspace_id = ${workspaceId}
-        AND keyword_id = ${keywordId}
-        AND guest_rank_position IS NOT NULL
-        AND (
-          NOT (pin_id = ANY(${activeGuestPinIds}::text[]))
-          OR EXISTS (
-            SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.workspace_id = ${workspaceId}
-              AND kip.keyword_id = ${keywordId}
-              AND kip.pin_id = keyword_serp_positions.pin_id
+      FROM (
+        SELECT ksp_ev.workspace_id, ksp_ev.keyword_id, ksp_ev.pin_id
+        FROM keyword_serp_positions ksp_ev
+        WHERE ksp_ev.workspace_id = ${workspaceId}
+          AND ksp_ev.keyword_id = ${keywordId}
+          AND ksp_ev.guest_rank_position IS NOT NULL
+          AND (
+            NOT (ksp_ev.pin_id = ANY(${activeGuestPinIds}::text[]))
+            OR EXISTS (
+              SELECT 1 FROM keyword_ignored_pins kip
+              WHERE kip.workspace_id = ${workspaceId}
+                AND kip.keyword_id = ${keywordId}
+                AND kip.pin_id = ksp_ev.pin_id
+            )
           )
-        );
-    `;
-
-    await tx`
-      UPDATE keyword_serp_guest_unresolved SET
-        is_displaced = TRUE,
-        last_known_guest_rank = COALESCE(guest_rank_position, last_known_guest_rank),
-        guest_rank_position = NULL,
-        displaced_date = COALESCE(displaced_date, NOW()),
-        updated_at = NOW()
-      WHERE workspace_id = ${workspaceId}
-        AND keyword_id = ${keywordId}
-        AND (is_displaced = FALSE OR guest_rank_position IS NOT NULL)
-        AND (
-          NOT (image_signature = ANY(${activeUnresolvedSigs}::text[]))
-          OR image_signature = ANY(${resolvedSigs}::text[])
-        );
+        ORDER BY ksp_ev.workspace_id ASC, ksp_ev.keyword_id ASC, ksp_ev.pin_id ASC
+        FOR UPDATE OF ksp_ev
+      ) locked_ksp
+      WHERE keyword_serp_positions.workspace_id = locked_ksp.workspace_id
+        AND keyword_serp_positions.keyword_id = locked_ksp.keyword_id
+        AND keyword_serp_positions.pin_id = locked_ksp.pin_id;
     `;
   }
 
@@ -235,14 +263,23 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
         guest_rank_position = NULL,
         displaced_date = COALESCE(ksp.displaced_date, NOW()),
         updated_at = NOW()
-      WHERE ksp.workspace_id = ${workspaceId}
-        AND ksp.keyword_id = ${keywordId}
-        AND (ksp.is_displaced = FALSE OR ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL)
-        AND EXISTS (
-          SELECT 1 FROM universal_master_pins ump_d
-          WHERE ump_d.pin_id = ksp.pin_id
-            AND NOT ${liveMasterPinPredicateSql(tx, 'ump_d')}
-        );
+      FROM (
+        SELECT ksp_t.workspace_id, ksp_t.keyword_id, ksp_t.pin_id
+        FROM keyword_serp_positions ksp_t
+        WHERE ksp_t.workspace_id = ${workspaceId}
+          AND ksp_t.keyword_id = ${keywordId}
+          AND (ksp_t.is_displaced = FALSE OR ksp_t.rank_position IS NOT NULL OR ksp_t.guest_rank_position IS NOT NULL)
+          AND EXISTS (
+            SELECT 1 FROM universal_master_pins ump_d
+            WHERE ump_d.pin_id = ksp_t.pin_id
+              AND NOT ${liveMasterPinPredicateSql(tx, 'ump_d')}
+          )
+        ORDER BY ksp_t.workspace_id ASC, ksp_t.keyword_id ASC, ksp_t.pin_id ASC
+        FOR UPDATE OF ksp_t
+      ) locked_t
+      WHERE ksp.workspace_id = locked_t.workspace_id
+        AND ksp.keyword_id = locked_t.keyword_id
+        AND ksp.pin_id = locked_t.pin_id;
     `;
   }
 }

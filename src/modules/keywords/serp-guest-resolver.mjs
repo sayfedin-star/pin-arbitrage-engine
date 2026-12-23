@@ -218,8 +218,7 @@ export async function resolveGuestCandidatesWithMultiSignal(sql, {
     ignoredPinSet,
     excludeIgnoredPins,
     maxAgeDays: 0,
-    allowPidgetsWithoutRouter: true,
-    persistTier4: false
+    allowPidgetsWithoutRouter: true
   });
 
   let directNumeric = 0;

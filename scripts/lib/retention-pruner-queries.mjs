@@ -60,7 +60,7 @@ export function deleteKeywordSerpDailyHistoryBatch(sql, { workspaceId = null, re
   }
   return sql`
     WITH doomed AS (
-      SELECT ksdh.ctid
+      SELECT ksdh.workspace_id, ksdh.keyword_id, ksdh.recorded_date, ksdh.entity_key
       FROM keyword_serp_daily_history ksdh
       ${joinSql}
       WHERE ${filterSql}
@@ -69,7 +69,10 @@ export function deleteKeywordSerpDailyHistoryBatch(sql, { workspaceId = null, re
     )
     DELETE FROM keyword_serp_daily_history target
     USING doomed d
-    WHERE target.ctid = d.ctid
+    WHERE target.workspace_id = d.workspace_id
+      AND target.keyword_id = d.keyword_id
+      AND target.recorded_date = d.recorded_date
+      AND target.entity_key = d.entity_key
     RETURNING target.keyword_id;
   `;
 }

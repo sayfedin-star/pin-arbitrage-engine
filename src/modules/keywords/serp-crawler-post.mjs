@@ -139,6 +139,15 @@ export async function persistSerpTransaction(sql, {
     }));
   }
 
+  // Global lock hierarchy: ksgu -> ksp -> ksdh -> kspp (PK ASC) prevents AB/BA 40P01 with cross-keyword promotion.
+  if (canCommitAuthSerp || canCommitGuestSerp) {
+    txBatch.push((db) => db`
+      SELECT image_signature FROM keyword_serp_guest_unresolved
+      WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid}
+      ORDER BY image_signature ASC FOR UPDATE;
+    `);
+  }
+
   if (canCommitAuthSerp) {
     const activeAuthPinIds = dedupAuthPayload.map((p) => p.pin_id);
     txBatch.push((db) => db`
@@ -197,46 +206,44 @@ export async function persistSerpTransaction(sql, {
           COUNT(*) FILTER (WHERE ump.is_linkless = TRUE OR ump.clean_domain IS NULL)::int AS domainless_top10
         FROM keyword_serp_positions ksp
         JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-        WHERE ksp.workspace_id = ${effectiveWorkspaceId}
-          AND ksp.keyword_id = ${kid}
-          AND ksp.is_displaced = FALSE
-          AND (ksp.rank_position <= 10 OR ksp.guest_rank_position <= 10)
+        WHERE ksp.workspace_id = ${effectiveWorkspaceId} AND ksp.keyword_id = ${kid}
+          AND ksp.is_displaced = FALSE AND (ksp.rank_position <= 10 OR ksp.guest_rank_position <= 10)
       )
       UPDATE keyword_serp_positions SET
         is_displaced = (keyword_serp_positions.guest_rank_position IS NULL),
         last_known_rank = COALESCE(keyword_serp_positions.rank_position, keyword_serp_positions.last_known_rank),
         rank_position = NULL,
-        displaced_date = CASE
-          WHEN keyword_serp_positions.guest_rank_position IS NULL
-          THEN COALESCE(keyword_serp_positions.displaced_date, NOW())
-          ELSE NULL
-        END,
+        displaced_date = CASE WHEN keyword_serp_positions.guest_rank_position IS NULL THEN COALESCE(keyword_serp_positions.displaced_date, NOW()) ELSE NULL END,
         vacuum_opportunity_score = CASE
           WHEN keyword_serp_positions.guest_rank_position IS NULL THEN (
-            SELECT
-              LEAST(100, GREATEST(10, ROUND(
-                (55.0 * EXP(-0.045 * GREATEST(0, COALESCE(keyword_serp_positions.rank_position, keyword_serp_positions.last_known_rank, keyword_serp_positions.last_known_guest_rank, 30) - 1)))
-                + LEAST(25, ast.domainless_top10 * 8)
-                + LEAST(20, ROUND(15.0 * (COALESCE(ump.save_count, 0)::numeric / GREATEST(100, ast.median_saves))))
-              )))::double precision
+            SELECT LEAST(100, GREATEST(10, ROUND(
+              (55.0 * EXP(-0.045 * GREATEST(0, COALESCE(keyword_serp_positions.rank_position, keyword_serp_positions.last_known_rank, keyword_serp_positions.last_known_guest_rank, 30) - 1)))
+              + LEAST(25, ast.domainless_top10 * 8)
+              + LEAST(20, ROUND(15.0 * (COALESCE(ump.save_count, 0)::numeric / GREATEST(100, ast.median_saves))))
+            )))::double precision
             FROM active_top10_stats ast
             LEFT JOIN universal_master_pins ump ON ump.pin_id = keyword_serp_positions.pin_id
           )
           ELSE keyword_serp_positions.vacuum_opportunity_score
         END,
         updated_at = NOW()
-      WHERE workspace_id = ${effectiveWorkspaceId}
-        AND keyword_id = ${kid}
-        AND rank_position IS NOT NULL
-        AND (
-          NOT (pin_id = ANY(${activeAuthPinIds}::text[]))
-          OR EXISTS (
-            SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.workspace_id = ${effectiveWorkspaceId}
-              AND kip.keyword_id = ${kid}
-              AND kip.pin_id = keyword_serp_positions.pin_id
+      FROM (
+        SELECT ksp_ev.workspace_id, ksp_ev.keyword_id, ksp_ev.pin_id
+        FROM keyword_serp_positions ksp_ev
+        WHERE ksp_ev.workspace_id = ${effectiveWorkspaceId} AND ksp_ev.keyword_id = ${kid} AND ksp_ev.rank_position IS NOT NULL
+          AND (
+            NOT (ksp_ev.pin_id = ANY(${activeAuthPinIds}::text[]))
+            OR EXISTS (
+              SELECT 1 FROM keyword_ignored_pins kip
+              WHERE kip.workspace_id = ${effectiveWorkspaceId} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp_ev.pin_id
+            )
           )
-        );
+        ORDER BY ksp_ev.workspace_id ASC, ksp_ev.keyword_id ASC, ksp_ev.pin_id ASC
+        FOR UPDATE OF ksp_ev
+      ) locked_ksp
+      WHERE keyword_serp_positions.workspace_id = locked_ksp.workspace_id
+        AND keyword_serp_positions.keyword_id = locked_ksp.keyword_id
+        AND keyword_serp_positions.pin_id = locked_ksp.pin_id;
     `);
   } else if (authPassRan && dedupAuthPayload.length > 0) {
     console.warn(`[SERP Guard] Auth crawl returned only ${dedupAuthPayload.length} pins for ${redactKeyword(keywordRow.keyword, { id: kid })} (Dynamic Threshold: ${minRequiredForEviction}, Expected: ${expectedCount}, Prior Active: ${priorActiveCount}). Auth SERP commit skipped.`);
@@ -244,55 +251,43 @@ export async function persistSerpTransaction(sql, {
 
   if (canCommitGuestSerp) {
     txBatch.push((db) => persistGuestSerpAndUnresolvedTx(db, {
-      workspaceId: effectiveWorkspaceId,
-      keywordId: kid,
-      resolvedGuestPins: liveResolvedGuestPins,
-      unresolvedGuestPins,
-      minRequiredForEviction: guestMinRequiredForEviction,
-      guestIncomplete,
-      constraintsAlreadyDeferred: true,
-      skipTombstoneDisplacement: true
+      workspaceId: effectiveWorkspaceId, keywordId: kid, resolvedGuestPins: liveResolvedGuestPins, unresolvedGuestPins,
+      minRequiredForEviction: guestMinRequiredForEviction, guestIncomplete,
+      constraintsAlreadyDeferred: true, ksguAlreadyLocked: true, skipTombstoneDisplacement: true
     }));
   }
 
-  const dailyHistoryRows = buildDailyHistoryRows({
-    effectiveWorkspaceId,
-    kid,
-    canCommitAuthSerp,
-    canCommitGuestSerp,
-    livePreparedPins,
-    dedupAuthPayload,
-    liveResolvedGuestPins,
-    unresolvedGuestPins
-  });
-  if (dailyHistoryRows.length > 0) {
-    txBatch.push((db) => upsertSerpDailyHistoryBatch(db, dailyHistoryRows));
-  }
-
-  // Always displace any tombstoned active Auth/Guest SERP rows cleanly into Displaced Vault (`Was #N`)
+  // Always displace any tombstoned active Auth/Guest SERP rows cleanly into Displaced Vault (`Was #N`) before ksdh/kspp
   if (authPassRan || guestPassRan || deletedPinIds.length > 0) {
     txBatch.push((db) => db`
       UPDATE keyword_serp_positions ksp
-      SET
-        is_displaced = TRUE,
+      SET is_displaced = TRUE,
         last_known_rank = COALESCE(ksp.rank_position, ksp.last_known_rank),
         last_known_guest_rank = COALESCE(ksp.guest_rank_position, ksp.last_known_guest_rank),
-        rank_position = NULL,
-        guest_rank_position = NULL,
-        displaced_date = COALESCE(ksp.displaced_date, NOW()),
-        updated_at = NOW()
-      WHERE ksp.workspace_id = ${effectiveWorkspaceId}
-        AND ksp.keyword_id = ${kid}
-        AND (ksp.is_displaced = FALSE OR ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL)
-        AND (
-          ksp.pin_id = ANY(${deletedPinIds}::text[])
-          OR EXISTS (
-            SELECT 1 FROM universal_master_pins ump_d
-            WHERE ump_d.pin_id = ksp.pin_id
-              AND NOT ${liveMasterPinPredicateSql(db, 'ump_d')}
+        rank_position = NULL, guest_rank_position = NULL,
+        displaced_date = COALESCE(ksp.displaced_date, NOW()), updated_at = NOW()
+      FROM (
+        SELECT ksp_t.workspace_id, ksp_t.keyword_id, ksp_t.pin_id
+        FROM keyword_serp_positions ksp_t
+        WHERE ksp_t.workspace_id = ${effectiveWorkspaceId} AND ksp_t.keyword_id = ${kid}
+          AND (ksp_t.is_displaced = FALSE OR ksp_t.rank_position IS NOT NULL OR ksp_t.guest_rank_position IS NOT NULL)
+          AND (
+            ksp_t.pin_id = ANY(${deletedPinIds}::text[])
+            OR EXISTS (SELECT 1 FROM universal_master_pins ump_d WHERE ump_d.pin_id = ksp_t.pin_id AND NOT ${liveMasterPinPredicateSql(db, 'ump_d')})
           )
-        );
+        ORDER BY ksp_t.workspace_id ASC, ksp_t.keyword_id ASC, ksp_t.pin_id ASC
+        FOR UPDATE OF ksp_t
+      ) locked_t
+      WHERE ksp.workspace_id = locked_t.workspace_id AND ksp.keyword_id = locked_t.keyword_id AND ksp.pin_id = locked_t.pin_id;
     `);
+  }
+
+  const dailyHistoryRows = buildDailyHistoryRows({
+    effectiveWorkspaceId, kid, canCommitAuthSerp, canCommitGuestSerp,
+    livePreparedPins, dedupAuthPayload, liveResolvedGuestPins, unresolvedGuestPins
+  });
+  if (dailyHistoryRows.length > 0) {
+    txBatch.push((db) => upsertSerpDailyHistoryBatch(db, dailyHistoryRows));
   }
 
   const mergedSignatureToPinId = buildMergedSignatureToPinId({

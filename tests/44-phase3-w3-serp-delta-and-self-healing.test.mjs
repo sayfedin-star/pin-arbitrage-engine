@@ -103,7 +103,7 @@ describe('44.1 Phase 3 Objective 3: 24h UTC-Day SERP Rank Delta Guard (All 4 ON 
     assert.match(site4.sql, /guest_last_seen_at\s*=\s*CASE\s+WHEN\s+EXCLUDED\.guest_rank_position IS NOT NULL THEN COALESCE\(EXCLUDED\.crawled_at,\s*NOW\(\)\)/i);
   });
 
-  it('keeps Tier-4 prev_guest_rank_position NULL without #1 fabrication and emits displaced_unresolved_total on initial SERP load', async () => {
+  it('keeps resolveGuestPinsFourTier pure (0 Tier-4 writes), keeps persistGuestSerpAndUnresolvedTx Day-1 prev_guest_rank_position NULL without #1 fabrication & emits displaced_unresolved_total', async () => {
     const t4Sql = createMockSql(() => []);
     const sigValid = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
     const sigNoRank = 'f0e1d2c3b4a5968778695a4b3c2d1e0f';
@@ -111,9 +111,19 @@ describe('44.1 Phase 3 Objective 3: 24h UTC-Day SERP Rank Delta Guard (All 4 ON 
       { rawPin: { id: 'e1_ok', image_signature: sigValid }, guest_rank_position: 9 },
       { rawPin: { id: 'e1_norank', image_signature: sigNoRank } }
     ], { sql: t4Sql, workspaceId: 2, keywordId: 11, persistTier4: true });
-    assert.equal(t4Res.stats.tier4_unresolved_persisted, 1, 'Unresolved item without positive guest_rank_position must NOT fabricate rank #1');
-    const ksguIns = t4Sql.calls.find((c) => /INSERT INTO keyword_serp_guest_unresolved/i.test(c.sql));
-    assert.ok(ksguIns);
+    assert.equal(t4Res.unresolvedPins.length, 2, 'Pure resolver must return all unresolved entries for transactional persistence');
+    assert.equal(t4Sql.calls.some((c) => /INSERT INTO keyword_serp_(guest_unresolved|daily_history)/i.test(c.sql)), false, 'resolveGuestPinsFourTier must perform 0 un-transactional Tier-4 DB writes');
+
+    const txSql = createMockSql(() => []);
+    await persistGuestSerpAndUnresolvedTx(txSql, {
+      workspaceId: 2,
+      keywordId: 11,
+      unresolvedGuestPins: t4Res.unresolvedPins.map((u) => ({ image_signature: u.imageSignature, guest_rank_position: u.guest_rank_position }))
+    });
+    const ksguIns = txSql.calls.find((c) => /INSERT INTO keyword_serp_guest_unresolved/i.test(c.sql));
+    assert.ok(ksguIns, 'Tier-4 persistence must live solely in persistGuestSerpAndUnresolvedTx');
+    const boundRows = JSON.parse(ksguIns.values[2]);
+    assert.deepEqual(boundRows.map((r) => [r.image_signature, r.guest_rank_position]), [[sigValid, 9]], 'Unresolved item without positive guest_rank_position must NOT fabricate rank #1');
     assert.match(ksguIns.sql, /u\.image_signature,\s*u\.guest_rank_position,\s*NULL::int,\s*u\.guest_rank_position/i);
 
     const buildSerpSql = (activePin) => createMockSql((q) => {

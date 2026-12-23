@@ -24,6 +24,7 @@ import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { fetchLiveRelatedPinsPageOnePreview } from '../src/modules/related-pins/live-preview.mjs';
 import { resolveGuestPinsFourTier } from '../src/modules/pins/guest-pin-resolver.mjs';
+import { persistGuestSerpAndUnresolvedTx } from '../src/modules/keywords/serp-guest-store.mjs';
 import { promoteUnresolvedGuestPinsBatch } from '../src/modules/pins/batch-writer-joins.mjs';
 import { prepareBatchIngestionPayload } from '../src/modules/pins/ingest-normalizer.mjs';
 import { normalizePinResourceDetails, upsertMasterCatalogNonDestructiveTx } from '../src/modules/pins/catalog-hydration.mjs';
@@ -296,7 +297,7 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
     resetAllPinterestCircuitBreakers();
     const isolatedPidgetsBreaker = getPinterestCircuitBreaker('pidgets');
     const res = await resolveGuestPinsFourTier(entries, {
-      sql: mockSql, workspaceId: 1, keywordId: 42, persistTier4: true,
+      sql: mockSql, workspaceId: 1, keywordId: 42,
       rawAuthResults: [{ id: '100000000001', type: 'pin', image_signature: sigT0, images: { '736x': { url: `https://i.pinimg.com/736x/10/10/10/${sigT0}.jpg` } } }],
       router: {
         pidgetsBreaker: isolatedPidgetsBreaker,
@@ -336,8 +337,15 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
     assert.equal(pidgetsResolved.length, 2);
     assert.ok(pidgetsResolved.every((p) => p._repin_source === 'pidgets'));
 
-    const histTier4Sql = mockSql.calls.find((c) => /INSERT INTO keyword_serp_daily_history/i.test(c.sql));
-    assert.ok(histTier4Sql && /'sig:' \|\| u\.image_signature/i.test(histTier4Sql.sql));
+    assert.equal(mockSql.calls.some((c) => /INSERT INTO keyword_serp_(guest_unresolved|daily_history)/i.test(c.sql)), false, 'resolveGuestPinsFourTier must remain a pure resolver with 0 Tier-4 DB writes');
+    assert.ok(res.unresolvedPins.some((u) => u.imageSignature === sigT4), 'Tier-4 unresolved entry must be returned for atomic transactional persistence');
+    const tier4TxSql = createMockSql(() => []);
+    await persistGuestSerpAndUnresolvedTx(tier4TxSql, {
+      workspaceId: 1, keywordId: 42,
+      unresolvedGuestPins: res.unresolvedPins.map((u) => ({ image_signature: u.imageSignature, guest_rank_position: u.guest_rank_position }))
+    });
+    const ksguTier4Sql = tier4TxSql.calls.find((c) => /INSERT INTO keyword_serp_guest_unresolved/i.test(c.sql));
+    assert.ok(ksguTier4Sql && ksguTier4Sql.values[2].includes(sigT4), 'Tier-4 unresolved persistence must execute solely inside persistGuestSerpAndUnresolvedTx');
 
     // Verify Atomic Same-Day Promotion CTE SQL structure
     const promoSql = createMockSql((text) => (
