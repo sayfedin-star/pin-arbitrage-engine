@@ -1,16 +1,18 @@
 /**
  * src/ui/settings/settings-vault-and-profiles.mjs
  *
- * Calm Slate Monochrome SSR fragments for Settings Cards 4–7:
+ * Calm Slate Monochrome SSR fragments for Settings Cards 4–8:
  * - Card 4: Interest Taxonomy Harvester (Zero-Cookie cadence, cooldowns, Active Discovery scope, reactive empty retry)
  * - Card 5: Write-Only Multi-Cookie Pool Vault (instant-save shard cap + live pool manager)
  * - Card 6: Storage Telemetry & Opt-In History Retention (instant-save policy + safe manual prune)
  * - Card 7: Workspace Switcher & CRUD (/api/workspaces)
+ * - Card 8: Global Overnight Pipeline Stages (Stages 2–5 instant-save switches)
  */
 
 import { renderIcon } from '../shared/pae-icon.mjs';
 import { getSettingsCookieVaultCardHtml } from './settings-cookie-pool.mjs';
 import { getSettingsStorageCardHtml } from './settings-storage-card.mjs';
+import { getSettingsOvernightCardHtml } from './settings-overnight-card.mjs';
 
 const CHIP_BASE = 'pae-btn px-2 py-1.5 rounded-lg text-[11px] pae-num font-semibold';
 const CHIP_ON = 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900';
@@ -182,5 +184,7 @@ ${getSettingsStorageCardHtml()}
           </template>
         </div>
       </section>
+
+${getSettingsOvernightCardHtml()}
   `;
 }

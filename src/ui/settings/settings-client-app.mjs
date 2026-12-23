@@ -3,7 +3,7 @@
  *
  * Alpine.js client controller for Centralized Workspace Settings (`/settings`),
  * implementing Option C1 pure per-card UX: Cards 1–4 Workspace Defaults form with
- * dirty-state diff + sticky save bar, and Cards 5–7 instant-save operational managers.
+ * dirty-state diff + sticky save bar, and Cards 5–8 instant-save operational managers.
  */
 
 import {
@@ -12,6 +12,7 @@ import {
 } from './settings-client-helpers.mjs';
 import { getSettingsCookiePoolClientMembersJs } from './settings-cookie-pool.mjs';
 import { getSettingsStorageClientMembersJs } from './settings-storage-client.mjs';
+import { getSettingsOvernightClientMembersJs } from './settings-overnight-client.mjs';
 
 export function getSettingsClientAppJs() {
   return `
@@ -77,6 +78,7 @@ ${getSettingsClientConstantsAndDefaultsJs()}
 ${getSettingsClientFormHelpersJs()},
 ${getSettingsCookiePoolClientMembersJs()},
 ${getSettingsStorageClientMembersJs()},
+${getSettingsOvernightClientMembersJs()},
 
     async init() {
       const shell = typeof window !== 'undefined' && window.PAE && typeof window.PAE.readStudioShellState === 'function'
@@ -160,7 +162,8 @@ ${getSettingsStorageClientMembersJs()},
           settingsPromise,
           this._loadWorkspacesSlice(forceRefresh),
           this.loadCookiePool(),
-          this.loadStorageTelemetry()
+          this.loadStorageTelemetry(),
+          this.loadSystemSettings()
         ]);
 
         if (!settingsRes.ok) throw new Error(settingsRes.error || 'Failed to load workspace settings');

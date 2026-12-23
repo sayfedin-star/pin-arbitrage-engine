@@ -20,6 +20,7 @@ import {
 import { normalizeWorkspaceSettingsPatchBody, buildEnrichedWorkspaceSettingsResponse } from './workspaces-settings-payload.mjs';
 import { registerWorkspaceCookieRoutes } from './workspaces-cookie-routes.mjs';
 import { registerWorkspaceRetentionRoutes } from './workspaces-retention-routes.mjs';
+import { registerSystemSettingsRoutes } from './system-settings-routes.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   parsePositiveWorkspaceId,
@@ -137,6 +138,9 @@ export async function workspacesRoutesPlugin(app) {
 
   // 4B. Storage Telemetry & Manual Workspace Retention Prune Routes (`/api/workspaces/storage`, `/api/workspaces/retention/prune`)
   registerWorkspaceRetentionRoutes(app);
+
+  // 4C. Global System Settings Singleton Routes (`/api/system/settings`)
+  registerSystemSettingsRoutes(app);
 
   // 5. GET / PATCH / DELETE /api/workspaces/:id
   app.get('/api/workspaces/:id', async (request) => {

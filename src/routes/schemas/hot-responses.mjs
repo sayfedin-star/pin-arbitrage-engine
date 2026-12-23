@@ -25,6 +25,7 @@ import {
   closedObject,
   openArrayOf
 } from './shared-primitives.mjs';
+import { OVERNIGHT_STAGE_KEYS } from '../../modules/system/system-settings-store.mjs';
 
 const DISK_TOP_TABLE_SCHEMA = openObject({
   table_name: STR,
@@ -201,6 +202,12 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = closedObject({
     ...propsOf(NULLABLE_INT, ['pool_size', 'enabled_count', 'healthy_count', 'cooling_count', 'expired_count'])
   }, { nullable: true }),
   zone_a_guard: ZONE_A_GUARD_SCHEMA
+});
+
+export const SYSTEM_SETTINGS_200_SCHEMA = closedObject({
+  success: BOOL,
+  overnight_stages: closedObject(propsOf(BOOL, OVERNIGHT_STAGE_KEYS)),
+  updated_at: NULLABLE_STR
 });
 
 export const WATCHLIST_GET_200_SCHEMA = openObject({
