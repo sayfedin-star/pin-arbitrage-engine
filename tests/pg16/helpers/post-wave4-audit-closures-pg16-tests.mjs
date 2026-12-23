@@ -41,6 +41,7 @@ import { saveWorkspaceCookie, clearWorkspaceCookie } from '../../../src/modules/
 import { flushAuthTelemetryDelta } from '../../../src/modules/workspaces/auth-session-guard.mjs';
 import { getWorkspaceSettings } from '../../../src/modules/workspaces/settings-store.mjs';
 import { fetchDueWatchlistPinSeeds } from '../../../scripts/lib/cluster-intel-staging.mjs';
+import { EXPECTED_V6_BASE_TABLE_COUNT } from './pg16-bench-utils.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_post_wave4_rollback__');
 const TEST_COOKIE_KEY_HEX = 'a'.repeat(64);
@@ -346,9 +347,9 @@ async function proveTrackCDAndEClosures(tx) {
   const remainingLinks = await tx`SELECT id FROM public.folder_competitor_items WHERE competitor_id IN (${cpApp.id}, ${cpFleet.id});`;
   assert.equal(remainingLinks.length, 0, 'Personal churn must unlink folder_competitor_items on both app & fleet paths');
 
-  // (E1) 44-table lock, zero auth_lease_* columns, parallel >1200 telemetry & Cookie Pool cooldown hygiene
+  // (E1) 45-table lock, zero auth_lease_* columns, parallel >1200 telemetry & Cookie Pool cooldown hygiene
   const [tblCnt] = await tx`SELECT COUNT(*)::int AS cnt FROM pg_tables WHERE schemaname = 'public';`;
-  assert.equal(Number(tblCnt.cnt), 44, 'Expected strictly 44 public base tables');
+  assert.equal(Number(tblCnt.cnt), EXPECTED_V6_BASE_TABLE_COUNT, `Expected strictly ${EXPECTED_V6_BASE_TABLE_COUNT} public base tables`);
   const leaseCols = await tx`
     SELECT column_name FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'workspace_settings' AND column_name LIKE 'auth_lease_%';
