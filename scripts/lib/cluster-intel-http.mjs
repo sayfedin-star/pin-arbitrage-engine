@@ -72,38 +72,47 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
     }
     await sleepAbortable(ms, signal, 'Fetch aborted by caller signal');
   };
-  const ownsEphemeralAuthState = !options.authState && typeof options.sql === 'function';
-  const authState = options.authState || (ownsEphemeralAuthState
-    ? createZoneASeedAuthState({
-        sql: options.sql,
-        workspaceId: options.workspaceId,
-        cookieId: options.cookieId ?? null,
-        cookieSource: options.cookieSource || '',
-        checkGuardOnStart: true
-      })
-    : null);
+  const hasExternalAuthHooks = Boolean(options.authHooks && typeof options.authHooks.onAuthCooldown === 'function');
+  const ownsEphemeralAuthState = !hasExternalAuthHooks && !options.authState && typeof options.sql === 'function';
+  const authState = hasExternalAuthHooks
+    ? null
+    : (options.authState || (ownsEphemeralAuthState
+        ? createZoneASeedAuthState({
+            sql: options.sql,
+            workspaceId: options.workspaceId,
+            cookieId: options.cookieId ?? null,
+            cookieSource: options.cookieSource || '',
+            checkGuardOnStart: true
+          })
+        : null));
   const isStrictAuth = /RelatedPinFeedResource\/+get/i.test(String(url || ''));
   const allowGuest = isStrictAuth ? false : (options.allowGuestFallback !== false);
-  const authHooks = authState
-    ? createWorkspacePinterestAuthHooks({
-        sql: authState.sql,
-        workspaceId: authState.workspaceId,
-        cookieId: authState.cookieId ?? null,
-        cookieSource: authState.cookieSource,
-        authState,
-        checkSharedGuard: true,
-        guardTtlMs: authState.guardTtlMs
-      })
-    : null;
-  let activeHeaders = authState?.degraded ? stripAllCookiesFromHeaders(headers) : { ...(headers || {}) };
-  let attemptedGuest = Boolean(authState?.degraded) || !allowGuest;
-  if (Boolean(activeHeaders.Cookie || activeHeaders.cookie) && authHooks) {
+  const authHooks = hasExternalAuthHooks
+    ? options.authHooks
+    : (authState
+        ? createWorkspacePinterestAuthHooks({
+            sql: authState.sql,
+            workspaceId: authState.workspaceId,
+            cookieId: authState.cookieId ?? null,
+            cookieSource: authState.cookieSource,
+            authState,
+            checkSharedGuard: true,
+            guardTtlMs: authState.guardTtlMs
+          })
+        : null);
+  const hasIncomingCookie = Boolean(headers?.Cookie || headers?.cookie);
+  let activeHeaders = { ...(headers || {}) };
+  let attemptedGuest = !allowGuest;
+  if (hasIncomingCookie && authHooks) {
     const pre = await authHooks.beforeAuthRequest();
     if (pre?.blocked) {
       if (!allowGuest) throw termErr(pre.status === 429 ? 'HTTP error 429: Zone-A auth cooldown' : 'HTTP error 412: Zone-A auth expired', { httpStatus: pre.status, authRequired: pre.status !== 429, rateLimited: pre.status === 429 });
       activeHeaders = stripAllCookiesFromHeaders(activeHeaders);
       attemptedGuest = true;
     }
+  } else if (authState?.degraded) {
+    activeHeaders = stripAllCookiesFromHeaders(activeHeaders);
+    attemptedGuest = true;
   }
   if (!allowGuest && !(activeHeaders.Cookie || activeHeaders.cookie)) throw termErr('HTTP error 412: Zone-A auth cookie required', { httpStatus: 412, authRequired: true });
   try {
@@ -123,7 +132,12 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
         if (res.ok) return res.data;
         if (res.status === 404 || res.status === 410) throw termErr(`HTTP error ${res.status}: Not Found`);
         if (res.status === 401 || res.status === 412) throw termErr(`HTTP error ${res.status}: Login required`, { httpStatus: res.status, authRequired: true });
-        if (attempt === maxRetries) throw termErr(`HTTP error ${res.status}: ${res.error || 'Failed'}`);
+        if (res.status === 403 && ck && Number(authHooks?.getState?.()?.cooldownUntilMs || 0) > Date.now()) {
+          throw termErr(`HTTP error 403: ${res.error || 'Forbidden'}`, { httpStatus: 403, rateLimited: true });
+        }
+        if (attempt === maxRetries) {
+          throw termErr(`HTTP error ${res.status}: ${res.error || 'Failed'}`, { httpStatus: res.status, rateLimited: res.status === 429 || res.status === 403 });
+        }
         await waitBackoff(res.status === 429 ? Math.min(60000, 15000 * attempt) : 3000 * attempt);
       } catch (err) {
         if (err instanceof CircuitBreakerOpenError || err?.code === 'CIRCUIT_BREAKER_OPEN' || signal?.aborted || err?.noRetry || attempt === maxRetries) throw err;

@@ -64,6 +64,7 @@ import { runPr33ToxicPayloadFortressPg16Tests } from './helpers/pr33-toxic-paylo
 import { runPr34ScalingAndDeadlockPg16Tests } from './helpers/pr34-scaling-and-deadlock-pg16-tests.mjs';
 import { runPr40DomainBackoffAndAgeSsotPg16Tests } from './helpers/pr40-domain-backoff-and-age-ssot-pg16-tests.mjs';
 import { runPr41SystemSettingsRollupAndPerfPg16Tests } from './helpers/pr41-system-settings-rollup-and-perf-pg16-tests.mjs';
+import { runPr42HardeningAndCrossover3dPg16Tests } from './helpers/pr42-hardening-and-crossover3d-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -265,5 +266,9 @@ describe('PG16 Real-Database Integration (001..007 Canonical Schema & Behavioral
 
   it('proves PR #41 Migration 007 System Settings, Rollup-First Stage 5, Stage 6 Rollup Fallback, Set-Based listKeywords + KPI Cache, Global PDM Orphan Pruning, Tombstone Preservation & sig Partial Index on real PG16', async () => {
     await runPr41SystemSettingsRollupAndPerfPg16Tests(sql);
+  });
+
+  it('proves PR #42 2-Session AB/BA Deadlock SSOT & PK Retention Deletes, Cookie SSOT HTTP 403 Failover & s.expired Recovery, Phase 1B Skinny Manifest & Pass 2 Hydration, 0-DDL Dead mod20 Index Drops & Campaign Crossover 3d Option 4A WS1===WSN Isolation on real PG16', async () => {
+    await runPr42HardeningAndCrossover3dPg16Tests(sql, DATABASE_URL);
   });
 });

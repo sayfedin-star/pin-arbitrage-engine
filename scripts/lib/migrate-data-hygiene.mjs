@@ -2,32 +2,71 @@
  * scripts/lib/migrate-data-hygiene.mjs
  *
  * Idempotent post-migration data-hygiene pass executed inside `scripts/migrate.mjs`
- * under `MIGRATION_ADVISORY_LOCK_ID` for canonical V6 databases (`< 70 LOC`, 0 SCCs):
+ * under `MIGRATION_ADVISORY_LOCK_ID` for canonical V6 databases (`< 120 LOC`, 0 SCCs):
  *  1. Strips all 25 `FORBIDDEN_UMP_METADATA_KEYS` (including legacy `root_pin_id`)
  *     from `public.workspace_newborn_pins.metadata` (strictly 0-row no-op once clean).
  *  2. Bumps `dirty_version` on synced `public.folder_summary_stats` rows
  *     (`WHERE synced_version >= dirty_version`, 100% PG16 HOT PK update) so deploys
  *     never serve stale pre-deploy materialized header counters and immediate repeat
  *     runs are 0-row no-ops.
+ *  3. Drops ONLY the 3 verified dead `mod20` indexes (`public.idx_cgn_seed_mod20`,
+ *     `public.idx_cgn_candidate_mod20`, `public.idx_cpgs_queued_mod20`) non-blockingly via
+ *     `DROP INDEX CONCURRENTLY IF EXISTS` (outside any transaction, `SHARE UPDATE EXCLUSIVE`)
+ *     when called on a top-level pool/connection, falling back to non-concurrent `DROP INDEX`
+ *     only inside an active transaction (`0` DDL on repeat runs; strictly preserves live
+ *     `public.idx_ctp_active_mod20`).
  */
 
 import { FORBIDDEN_UMP_METADATA_KEYS } from '../../src/domain/pin-intelligence-meta.mjs';
 
 const FORBIDDEN_KEYS_ARRAY = Object.freeze(Array.from(FORBIDDEN_UMP_METADATA_KEYS));
+const DEAD_MOD20_INDEX_DROPS = Object.freeze([
+  {
+    col: 'has_idx_cgn_seed_mod20', name: 'public.idx_cgn_seed_mod20',
+    dropConcurrent: (db) => db`DROP INDEX CONCURRENTLY IF EXISTS public.idx_cgn_seed_mod20;`,
+    dropTx: (db) => db`DROP INDEX IF EXISTS public.idx_cgn_seed_mod20;`
+  },
+  {
+    col: 'has_idx_cgn_candidate_mod20', name: 'public.idx_cgn_candidate_mod20',
+    dropConcurrent: (db) => db`DROP INDEX CONCURRENTLY IF EXISTS public.idx_cgn_candidate_mod20;`,
+    dropTx: (db) => db`DROP INDEX IF EXISTS public.idx_cgn_candidate_mod20;`
+  },
+  {
+    col: 'has_idx_cpgs_queued_mod20', name: 'public.idx_cpgs_queued_mod20',
+    dropConcurrent: (db) => db`DROP INDEX CONCURRENTLY IF EXISTS public.idx_cpgs_queued_mod20;`,
+    dropTx: (db) => db`DROP INDEX IF EXISTS public.idx_cpgs_queued_mod20;`
+  }
+]);
+
+async function dropDeadMod20Indexes(sql, drops) {
+  if (drops.length === 0) return [];
+  const isInsideTx = Boolean(typeof sql.savepoint === 'function' && typeof sql.begin !== 'function');
+  for (const item of drops) {
+    if (isInsideTx) await item.dropTx(sql);
+    else await item.dropConcurrent(sql);
+  }
+  return drops.map((item) => item.name);
+}
 
 export async function runPostMigrationDataHygiene(sql) {
   if (typeof sql !== 'function') {
-    return { strippedWnpRows: 0, dirtiedFolders: 0 };
+    return { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: [] };
   }
 
   const probeRows = await sql`
     SELECT
       to_regclass('public.workspace_newborn_pins') IS NOT NULL AS has_wnp,
-      to_regclass('public.folder_summary_stats') IS NOT NULL AS has_fss;
+      to_regclass('public.folder_summary_stats') IS NOT NULL AS has_fss,
+      to_regclass('public.idx_cgn_seed_mod20') IS NOT NULL AS has_idx_cgn_seed_mod20,
+      to_regclass('public.idx_cgn_candidate_mod20') IS NOT NULL AS has_idx_cgn_candidate_mod20,
+      to_regclass('public.idx_cpgs_queued_mod20') IS NOT NULL AS has_idx_cpgs_queued_mod20;
   `;
   const probe = Array.isArray(probeRows) ? probeRows[0] : null;
-  if (!probe || (!probe.has_wnp && !probe.has_fss)) {
-    return { strippedWnpRows: 0, dirtiedFolders: 0 };
+  const deadDropsToRun = probe
+    ? DEAD_MOD20_INDEX_DROPS.filter(({ col }) => Boolean(probe[col]))
+    : [];
+  if (!probe || (!probe.has_wnp && !probe.has_fss && deadDropsToRun.length === 0)) {
+    return { strippedWnpRows: 0, dirtiedFolders: 0, droppedDeadIndexes: [] };
   }
 
   let strippedWnpRows = 0;
@@ -60,5 +99,10 @@ export async function runPostMigrationDataHygiene(sql) {
     }
   }
 
-  return { strippedWnpRows, dirtiedFolders };
+  const droppedDeadIndexes = await dropDeadMod20Indexes(sql, deadDropsToRun);
+  if (droppedDeadIndexes.length > 0) {
+    console.log(`  [*] Post-migration hygiene: dropped ${droppedDeadIndexes.length} dead mod20 index(es): ${droppedDeadIndexes.join(', ')}.`);
+  }
+
+  return { strippedWnpRows, dirtiedFolders, droppedDeadIndexes };
 }

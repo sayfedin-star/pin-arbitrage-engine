@@ -79,6 +79,8 @@ export async function crawlSeedRelatedPages({
   guestHeaders,
   usedAuthCookie = false,
   seedAuthState,
+  authHooks = null,
+  deferGuestFallback = false,
   signal = null,
   dispatcher = null,
   fetchImpl = undefined,
@@ -87,8 +89,11 @@ export async function crawlSeedRelatedPages({
 }) {
   const cleanPinId = String(pinId || '').trim();
   const cleanEngineMode = normalizeRelatedPinEngineMode(engineMode, 'seo_pure');
-  const cooldownActiveOnStart = Boolean(seedAuthState?.cooldownUntilMs > Date.now());
-  const hasValidAuth = Boolean(usedAuthCookie && !seedAuthState?.degraded && !cooldownActiveOnStart);
+  const getSlotState = () => authHooks?.getState?.() || seedAuthState || null;
+  const isSlotDegraded = () => Boolean(getSlotState()?.degraded || getSlotState()?.expired);
+  const isSlotCooling = () => Number(getSlotState()?.cooldownUntilMs || 0) > Date.now();
+  const cooldownActiveOnStart = isSlotCooling();
+  const hasValidAuth = Boolean(usedAuthCookie && !isSlotDegraded() && !cooldownActiveOnStart);
   const engineSequence = hasValidAuth
     ? resolveRelatedEngineSequence(cleanEngineMode)
     : [RELATED_ENGINE_KEYS.PERSONALIZED];
@@ -117,7 +122,7 @@ export async function crawlSeedRelatedPages({
   }
 
   const cooldownAwareSleep = async (ms) => {
-    if (seedAuthState?.cooldownUntilMs > Date.now()) {
+    if (isSlotCooling()) {
       throw Object.assign(new Error('HTTP error 429: Zone-A auth cooldown'), {
         httpStatus: 429, rateLimited: true, noRetry: true, skipCircuitBreaker: true
       });
@@ -126,7 +131,9 @@ export async function crawlSeedRelatedPages({
   };
   const fetchPageGuarded = async (targetUrl, useAuthHeaders, isSeoPure) => {
     const baseOpts = {
-      signal, authState: seedAuthState, allowGuestFallback: !isSeoPure,
+      signal,
+      ...(authHooks ? { authHooks } : { authState: seedAuthState }),
+      allowGuestFallback: !isSeoPure && !(deferGuestFallback && useAuthHeaders),
       sleepImpl: cooldownAwareSleep,
       ...(typeof fetchImpl === 'function' ? { fetchImpl } : {}),
       ...(dispatcher ? { dispatcher } : {})
@@ -141,7 +148,7 @@ export async function crawlSeedRelatedPages({
     const isSeoPure = engineKey === RELATED_ENGINE_KEYS.SEO_PURE;
     const engineMaxPages = Math.max(1, Number(pageBudgets[engineKey]) || 1);
 
-    if (isSeoPure && (!usedAuthCookie || seedAuthState?.degraded)) {
+    if (isSeoPure && (!usedAuthCookie || isSlotDegraded())) {
       console.log(`[*] Skipping RelatedPinFeedResource (${cleanEngineMode}) for seed ${pinId}: valid Zone-A auth cookie required.`);
       continue;
     }
@@ -168,13 +175,13 @@ export async function crawlSeedRelatedPages({
 
       let responseData;
       try {
-        const useAuthHeaders = isSeoPure || (!forceGuestFallback && usedAuthCookie && !seedAuthState?.degraded && !(seedAuthState?.cooldownUntilMs > Date.now()) && hasValidAuth);
+        const useAuthHeaders = isSeoPure || (!forceGuestFallback && usedAuthCookie && !isSlotDegraded() && !isSlotCooling() && hasValidAuth);
         responseData = await fetchPageGuarded(targetUrl, useAuthHeaders, isSeoPure);
       } catch (err) {
-        if (err?.rateLimited || err?.httpStatus === 429 || seedAuthState?.cooldownUntilMs > Date.now()) {
+        if (err?.rateLimited || err?.httpStatus === 429 || err?.httpStatus === 403 || isSlotCooling()) {
           forceGuestFallback = true;
           if (isSeoPure) seoAuthFailed = true;
-        } else if (isSeoPure && err?.authRequired) {
+        } else if (isSeoPure && (err?.authRequired || isSlotDegraded())) {
           seoAuthFailed = true;
         }
         console.error(`[-] Failed to fetch ${engineLabel} page ${page} for seed ${cleanPinId}: ${redactSecrets(err?.message || String(err))}`);
@@ -245,7 +252,9 @@ export async function crawlSeedRelatedPages({
     }
 
     if (enginePages > 0) enginesUsed.push(engineKey);
+    if (deferGuestFallback && isSeoPure && seoAuthFailed && totalPagesFetched === 0) break;
     if (
+      !deferGuestFallback &&
       isSeoPure &&
       seoAuthFailed &&
       candidatesMap.size === 0 &&
@@ -258,7 +267,7 @@ export async function crawlSeedRelatedPages({
     }
   }
   } finally {
-    if (seedAuthState && seedAuthState.pendingRequests > 0 && typeof sql === 'function' && workspaceId) {
+    if (!authHooks && seedAuthState && seedAuthState.pendingRequests > 0 && typeof sql === 'function' && workspaceId) {
       const pending = seedAuthState.pendingRequests;
       seedAuthState.pendingRequests = 0;
       await flushAuthTelemetryDelta(sql, workspaceId, {

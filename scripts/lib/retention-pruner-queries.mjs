@@ -60,7 +60,7 @@ export function deleteKeywordSerpDailyHistoryBatch(sql, { workspaceId = null, re
   }
   return sql`
     WITH doomed AS (
-      SELECT ksdh.ctid
+      SELECT ksdh.workspace_id, ksdh.keyword_id, ksdh.recorded_date, ksdh.entity_key
       FROM keyword_serp_daily_history ksdh
       ${joinSql}
       WHERE ${filterSql}
@@ -69,7 +69,10 @@ export function deleteKeywordSerpDailyHistoryBatch(sql, { workspaceId = null, re
     )
     DELETE FROM keyword_serp_daily_history target
     USING doomed d
-    WHERE target.ctid = d.ctid
+    WHERE target.workspace_id = d.workspace_id
+      AND target.keyword_id = d.keyword_id
+      AND target.recorded_date = d.recorded_date
+      AND target.entity_key = d.entity_key
     RETURNING target.keyword_id;
   `;
 }
@@ -143,6 +146,7 @@ export function deleteDisplacedSerpPositionsBatch(sql, { workspaceId = null, ret
     WHERE target.workspace_id = d.workspace_id
       AND target.keyword_id = d.keyword_id
       AND target.pin_id = d.pin_id
+      AND target.is_displaced = TRUE
     RETURNING target.pin_id;
   `;
 }
@@ -183,6 +187,7 @@ export function deleteDisplacedGuestUnresolvedBatch(sql, { workspaceId = null, r
     WHERE target.workspace_id = d.workspace_id
       AND target.keyword_id = d.keyword_id
       AND target.image_signature = d.image_signature
+      AND target.is_displaced = TRUE
     RETURNING target.image_signature;
   `;
 }
@@ -217,6 +222,7 @@ export function deleteInactivePromotedPinsBatch(sql, { workspaceId = null, reten
     WHERE target.workspace_id = d.workspace_id
       AND target.keyword_id = d.keyword_id
       AND target.ad_identity_key = d.ad_identity_key
+      AND target.is_active_latest = FALSE
     RETURNING target.ad_identity_key;
   `;
 }

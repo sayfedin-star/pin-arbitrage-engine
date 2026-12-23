@@ -112,19 +112,6 @@ function resolveEffectiveShardIndex(explicitIndex, env = process.env) {
   return 0;
 }
 
-function getOrCreateCookieAuthState({ sql, workspaceId, cookieId = null, cookieSource = '', authState = null, authStateByWorkspace = null }) {
-  if (authState) return authState;
-  const cacheKey = cookieId !== null ? `${workspaceId}:${cookieId}` : workspaceId;
-  if (authStateByWorkspace instanceof Map) {
-    const existing = authStateByWorkspace.get(cacheKey);
-    if (existing) return existing;
-    const created = createZoneASeedAuthState({ sql, workspaceId, cookieId, cookieSource });
-    authStateByWorkspace.set(cacheKey, created);
-    return created;
-  }
-  return createZoneASeedAuthState({ sql, workspaceId, cookieId, cookieSource });
-}
-
 /**
  * Crawl seed pin candidates graph across up to configured paginated bookmarks
  * using shard-distributed multi-cookie pool failover (`createShardCookiePoolSession`).
@@ -135,10 +122,11 @@ export async function crawlSeed(sql, seed, {
   sqlWithRetry,
   noRetrySql,
   authState = null,
-  authStateByWorkspace = null,
   poolSessionByWorkspace = null,
   shardIndex = null,
   fetchImpl = undefined,
+  sleepImpl = null,
+  allowSleepWhenAllCooling = true,
   skipDelay = false,
   skipEnrich = false,
   leaseMode = 'fleet',
@@ -176,7 +164,8 @@ export async function crawlSeed(sql, seed, {
       sql,
       workspaceId: seedWorkspaceId,
       cookies: pool.cookies,
-      shardIndex: effectiveShardIndex
+      shardIndex: effectiveShardIndex,
+      ...(typeof sleepImpl === 'function' ? { sleepImpl } : {})
     });
     if (poolSessionByWorkspace instanceof Map) {
       poolSessionByWorkspace.set(seedWorkspaceId, poolSession);
@@ -189,78 +178,55 @@ export async function crawlSeed(sql, seed, {
   let finalSeedAuthState = null;
   let guestHeaders = buildZoneARelatedModulesHeaders({ pinId, rawCookie: '' }).guestHeaders;
 
-  const runPagesWithCookie = async ({ rawCookie = '', cookieId = null, cookieSource = '' }) => {
-    const slotAuthState = getOrCreateCookieAuthState({
-      sql, workspaceId: seedWorkspaceId, cookieId, cookieSource, authState, authStateByWorkspace
-    });
-    const headerBundle = buildZoneARelatedModulesHeaders({
-      pinId,
-      rawCookie: slotAuthState.degraded ? '' : rawCookie
-    });
+  const runPagesWithCookie = async ({ rawCookie = '', cookieId = null, cookieSource = '', slotAuthHooks = null, slotRef = null, deferGuestFallback = false }) => {
+    const slotAuthState = slotAuthHooks
+      ? slotRef
+      : (authState || createZoneASeedAuthState({ sql, workspaceId: seedWorkspaceId, cookieId, cookieSource }));
+    const isDegradedNow = Boolean(slotAuthHooks ? slotAuthHooks.getState?.()?.degraded : slotAuthState?.degraded);
+    const headerBundle = buildZoneARelatedModulesHeaders({ pinId, rawCookie: isDegradedNow ? '' : rawCookie });
     guestHeaders = headerBundle.guestHeaders;
     console.log(`[*] Related Pins Engine Routing (ws=${seedWorkspaceId}, shard=${effectiveShardIndex}, cookie=${cookieId ?? 'guest'}, mode=${engineMode}): ${headerBundle.usedAuthCookie ? 'Zone-A Authenticated (_auth=1)' : 'Guest Fallback (Zero-Cookie)'}`);
     const res = await crawlSeedRelatedPages({
-      sql,
-      workspaceId: seedWorkspaceId,
-      cookieId,
-      cookieSource,
-      leaseMode,
-      leaseOptions,
-      pinId,
-      engineMode,
-      maxPages,
-      baseHeaders: headerBundle.headers,
-      guestHeaders: headerBundle.guestHeaders,
-      usedAuthCookie: headerBundle.usedAuthCookie,
-      seedAuthState: slotAuthState,
-      signal,
-      dispatcher,
-      fetchImpl,
-      skipDelay,
-      env
+      sql, workspaceId: seedWorkspaceId, cookieId, cookieSource, leaseMode, leaseOptions, pinId, engineMode, maxPages,
+      baseHeaders: headerBundle.headers, guestHeaders: headerBundle.guestHeaders, usedAuthCookie: headerBundle.usedAuthCookie,
+      seedAuthState: slotAuthState, authHooks: slotAuthHooks, deferGuestFallback, signal, dispatcher, fetchImpl, skipDelay, env
     });
-    return { res, slotAuthState };
+    return { res, slotState: slotAuthHooks ? slotAuthHooks.getState() : slotAuthState };
   };
 
   try {
     if (poolSession.size > 0 && !authState?.degraded) {
       const failoverOut = await poolSession.runWithCookieFailover(async (sel) => {
-        const { res, slotAuthState } = await runPagesWithCookie({
+        const { res, slotState } = await runPagesWithCookie({
           rawCookie: sel.cookie,
           cookieId: sel.cookieId,
-          cookieSource: sel.cookieSource
+          cookieSource: sel.cookieSource,
+          slotAuthHooks: authState ? null : sel.authHooks,
+          slotRef: authState || sel.slot,
+          deferGuestFallback: true
         });
-        if (sel.slot) {
-          if (slotAuthState.degraded) {
-            sel.slot.expired = true;
-            sel.slot.expiredReason = slotAuthState.degradedReason || 'AUTH_EXPIRED';
-          }
-          if (slotAuthState.cooldownUntilMs > sel.slot.cooldownUntilMs) {
-            sel.slot.cooldownUntilMs = slotAuthState.cooldownUntilMs;
-          }
-        }
-        const slotBlocked = Boolean(slotAuthState.degraded || slotAuthState.cooldownUntilMs > Date.now());
+        const slotBlocked = Boolean(slotState?.degraded || (slotState?.cooldownUntilMs || 0) > Date.now());
         const missedSeoAuth = (engineMode === 'seo_pure' || engineMode === 'both')
           && slotBlocked
           && poolSession.size > 1
           && !(Array.isArray(res.enginesUsed) && res.enginesUsed.includes('related_pin_feed'));
         const shouldFailover = !signal?.aborted && slotBlocked && (res.totalPagesFetched === 0 || missedSeoAuth);
-        return { failover: shouldFailover, res, slotAuthState };
-      }, { allowSleepWhenAllCooling: true, signal });
+        return { failover: shouldFailover, res, slotState };
+      }, { allowSleepWhenAllCooling, signal });
 
       if (failoverOut.ok && failoverOut.result?.res) {
         crawlPagesResult = failoverOut.result.res;
-        finalSeedAuthState = failoverOut.result.slotAuthState;
+        finalSeedAuthState = failoverOut.result.slotState;
       } else if (failoverOut.lastResult?.res?.totalPagesFetched > 0) {
         crawlPagesResult = failoverOut.lastResult.res;
-        finalSeedAuthState = failoverOut.lastResult.slotAuthState;
+        finalSeedAuthState = failoverOut.lastResult.slotState;
       }
     }
 
     if (!crawlPagesResult && !signal?.aborted) {
       const guestRun = await runPagesWithCookie({ rawCookie: '', cookieId: null, cookieSource: '' });
       crawlPagesResult = guestRun.res;
-      finalSeedAuthState = guestRun.slotAuthState;
+      finalSeedAuthState = guestRun.slotState;
     }
   } finally {
     if (ownsLocalPoolSession && poolSession) {

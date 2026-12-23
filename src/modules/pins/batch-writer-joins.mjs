@@ -103,25 +103,28 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
     claimed_guest AS (
       SELECT workspace_id, keyword_id, eff_guest_rank AS slot_rank FROM prepared WHERE eff_guest_rank IS NOT NULL
     ),
+    displaced_ksgu_occupants AS (
+      UPDATE keyword_serp_guest_unresolved ksgu_occ
+      SET is_displaced = TRUE, last_known_guest_rank = COALESCE(ksgu_occ.guest_rank_position, ksgu_occ.last_known_guest_rank),
+        guest_rank_position = NULL, displaced_date = COALESCE(ksgu_occ.displaced_date, NOW()), updated_at = NOW()
+      FROM (
+        SELECT ksgu_occ.workspace_id, ksgu_occ.keyword_id, ksgu_occ.image_signature
+        FROM keyword_serp_guest_unresolved ksgu_occ
+        WHERE ksgu_occ.guest_rank_position IS NOT NULL
+          AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = ksgu_occ.workspace_id AND cg.keyword_id = ksgu_occ.keyword_id AND cg.slot_rank = ksgu_occ.guest_rank_position)
+        ORDER BY ksgu_occ.workspace_id ASC, ksgu_occ.keyword_id ASC, ksgu_occ.image_signature ASC
+        FOR UPDATE OF ksgu_occ
+      ) locked_ksgu
+      WHERE ksgu_occ.workspace_id = locked_ksgu.workspace_id AND ksgu_occ.keyword_id = locked_ksgu.keyword_id AND ksgu_occ.image_signature = locked_ksgu.image_signature
+      RETURNING 1
+    ),
     displaced_ksp_occupants AS (
       UPDATE keyword_serp_positions ksp_occ
       SET
-        last_known_rank = CASE
-          WHEN ksp_occ.rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_auth ca WHERE ca.workspace_id = ksp_occ.workspace_id AND ca.keyword_id = ksp_occ.keyword_id AND ca.slot_rank = ksp_occ.rank_position)
-          THEN COALESCE(ksp_occ.rank_position, ksp_occ.last_known_rank) ELSE ksp_occ.last_known_rank
-        END,
-        rank_position = CASE
-          WHEN ksp_occ.rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_auth ca WHERE ca.workspace_id = ksp_occ.workspace_id AND ca.keyword_id = ksp_occ.keyword_id AND ca.slot_rank = ksp_occ.rank_position)
-          THEN NULL ELSE ksp_occ.rank_position
-        END,
-        last_known_guest_rank = CASE
-          WHEN ksp_occ.guest_rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = ksp_occ.workspace_id AND cg.keyword_id = ksp_occ.keyword_id AND cg.slot_rank = ksp_occ.guest_rank_position)
-          THEN COALESCE(ksp_occ.guest_rank_position, ksp_occ.last_known_guest_rank) ELSE ksp_occ.last_known_guest_rank
-        END,
-        guest_rank_position = CASE
-          WHEN ksp_occ.guest_rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = ksp_occ.workspace_id AND cg.keyword_id = ksp_occ.keyword_id AND cg.slot_rank = ksp_occ.guest_rank_position)
-          THEN NULL ELSE ksp_occ.guest_rank_position
-        END,
+        last_known_rank = CASE WHEN ksp_occ.rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_auth ca WHERE ca.workspace_id = ksp_occ.workspace_id AND ca.keyword_id = ksp_occ.keyword_id AND ca.slot_rank = ksp_occ.rank_position) THEN COALESCE(ksp_occ.rank_position, ksp_occ.last_known_rank) ELSE ksp_occ.last_known_rank END,
+        rank_position = CASE WHEN ksp_occ.rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_auth ca WHERE ca.workspace_id = ksp_occ.workspace_id AND ca.keyword_id = ksp_occ.keyword_id AND ca.slot_rank = ksp_occ.rank_position) THEN NULL ELSE ksp_occ.rank_position END,
+        last_known_guest_rank = CASE WHEN ksp_occ.guest_rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = ksp_occ.workspace_id AND cg.keyword_id = ksp_occ.keyword_id AND cg.slot_rank = ksp_occ.guest_rank_position) THEN COALESCE(ksp_occ.guest_rank_position, ksp_occ.last_known_guest_rank) ELSE ksp_occ.last_known_guest_rank END,
+        guest_rank_position = CASE WHEN ksp_occ.guest_rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = ksp_occ.workspace_id AND cg.keyword_id = ksp_occ.keyword_id AND cg.slot_rank = ksp_occ.guest_rank_position) THEN NULL ELSE ksp_occ.guest_rank_position END,
         is_displaced = (
           (CASE WHEN ksp_occ.rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_auth ca WHERE ca.workspace_id = ksp_occ.workspace_id AND ca.keyword_id = ksp_occ.keyword_id AND ca.slot_rank = ksp_occ.rank_position) THEN NULL ELSE ksp_occ.rank_position END) IS NULL
           AND (CASE WHEN ksp_occ.guest_rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = ksp_occ.workspace_id AND cg.keyword_id = ksp_occ.keyword_id AND cg.slot_rank = ksp_occ.guest_rank_position) THEN NULL ELSE ksp_occ.guest_rank_position END) IS NULL
@@ -132,25 +135,20 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
           THEN COALESCE(ksp_occ.displaced_date, NOW()) ELSE NULL
         END,
         updated_at = NOW()
-      WHERE NOT EXISTS (
-        SELECT 1 FROM prepared p_in
-        WHERE p_in.workspace_id = ksp_occ.workspace_id AND p_in.keyword_id = ksp_occ.keyword_id AND p_in.pin_id = ksp_occ.pin_id
-      )
-      AND (
-        (ksp_occ.rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_auth ca WHERE ca.workspace_id = ksp_occ.workspace_id AND ca.keyword_id = ksp_occ.keyword_id AND ca.slot_rank = ksp_occ.rank_position))
-        OR (ksp_occ.guest_rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = ksp_occ.workspace_id AND cg.keyword_id = ksp_occ.keyword_id AND cg.slot_rank = ksp_occ.guest_rank_position))
-      )
-    ),
-    displaced_ksgu_occupants AS (
-      UPDATE keyword_serp_guest_unresolved ksgu_occ
-      SET
-        is_displaced = TRUE,
-        last_known_guest_rank = COALESCE(ksgu_occ.guest_rank_position, ksgu_occ.last_known_guest_rank),
-        guest_rank_position = NULL,
-        displaced_date = COALESCE(ksgu_occ.displaced_date, NOW()),
-        updated_at = NOW()
-      WHERE ksgu_occ.guest_rank_position IS NOT NULL
-        AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = ksgu_occ.workspace_id AND cg.keyword_id = ksgu_occ.keyword_id AND cg.slot_rank = ksgu_occ.guest_rank_position)
+      FROM (
+        SELECT ksp_occ.workspace_id, ksp_occ.keyword_id, ksp_occ.pin_id
+        FROM keyword_serp_positions ksp_occ
+        WHERE (SELECT COUNT(*) FROM displaced_ksgu_occupants) >= 0
+          AND NOT EXISTS (SELECT 1 FROM prepared p_in WHERE p_in.workspace_id = ksp_occ.workspace_id AND p_in.keyword_id = ksp_occ.keyword_id AND p_in.pin_id = ksp_occ.pin_id)
+          AND (
+            (ksp_occ.rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_auth ca WHERE ca.workspace_id = ksp_occ.workspace_id AND ca.keyword_id = ksp_occ.keyword_id AND ca.slot_rank = ksp_occ.rank_position))
+            OR (ksp_occ.guest_rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = ksp_occ.workspace_id AND cg.keyword_id = ksp_occ.keyword_id AND cg.slot_rank = ksp_occ.guest_rank_position))
+          )
+        ORDER BY ksp_occ.workspace_id ASC, ksp_occ.keyword_id ASC, ksp_occ.pin_id ASC
+        FOR UPDATE OF ksp_occ
+      ) locked_ksp
+      WHERE ksp_occ.workspace_id = locked_ksp.workspace_id AND ksp_occ.keyword_id = locked_ksp.keyword_id AND ksp_occ.pin_id = locked_ksp.pin_id
+      RETURNING 1
     )
     INSERT INTO keyword_serp_positions (
       workspace_id, keyword_id, pin_id, rank_position, guest_rank_position,
@@ -171,7 +169,8 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
       CASE WHEN p.eff_guest_rank IS NOT NULL THEN p.eff_crawled_at ELSE NULL END,
       p.eff_crawled_at, NOW()
     FROM prepared p
-    WHERE p.eff_rank >= 1 OR p.eff_guest_rank >= 1 OR p.eff_last_known_rank >= 1 OR p.eff_last_known_guest_rank >= 1
+    WHERE (SELECT COUNT(*) FROM displaced_ksp_occupants) >= 0
+      AND (p.eff_rank >= 1 OR p.eff_guest_rank >= 1 OR p.eff_last_known_rank >= 1 OR p.eff_last_known_guest_rank >= 1)
     ORDER BY p.workspace_id ASC, p.keyword_id ASC, p.pin_id ASC
     ON CONFLICT (workspace_id, keyword_id, pin_id) DO UPDATE SET
       prev_rank_position = CASE

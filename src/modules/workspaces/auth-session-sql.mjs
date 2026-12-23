@@ -216,7 +216,7 @@ export function buildZoneAGuardTelemetry(rowsOrRow = null, { nowMs = Date.now() 
  */
 export async function fetchPoolHealthRowsSql(sql, wid) {
   const rows = await sql`
-    SELECT id, cookie_health, auth_cooldown_until, is_enabled
+    SELECT id, cookie_health, cookie_checked_at, auth_cooldown_until, is_enabled
     FROM workspace_cookie_pool
     WHERE workspace_id = ${wid}
     ORDER BY id ASC;
@@ -228,7 +228,7 @@ export async function fetchSingleCookieHealthSql(sql, wid, cookieId) {
   const cid = parseStrictPositiveInt(cookieId);
   if (!cid) return null;
   const rows = await sql`
-    SELECT id, cookie_health, auth_cooldown_until, is_enabled
+    SELECT id, cookie_health, cookie_checked_at, auth_cooldown_until, is_enabled
     FROM workspace_cookie_pool
     WHERE id = ${cid} AND workspace_id = ${wid}
     LIMIT 1;
@@ -261,20 +261,24 @@ export async function persistVaultCookieExpiredSql(sql, workspaceId, cookieIdOrS
   const cid = typeof cookieIdOrSource === 'number'
     ? parseStrictPositiveInt(cookieIdOrSource)
     : resolvePoolCookieId(null, cookieIdOrSource);
-  if (typeof sql !== 'function' || !wid || !cid) return;
+  if (typeof sql !== 'function' || !wid || !cid) return { ok: false, skipped: true, cookieCheckedAt: null };
   const safeErr = redactSecrets(String(errMsg || 'Session cookie expired')).slice(0, 128);
   try {
-    await sql`
+    const rows = await sql`
       UPDATE workspace_cookie_pool
       SET cookie_health = 'expired',
           cookie_checked_at = NOW(),
           cookie_last_error = ${safeErr},
           updated_at = NOW()
-      WHERE id = ${cid} AND workspace_id = ${wid};
+      WHERE id = ${cid} AND workspace_id = ${wid}
+      RETURNING cookie_checked_at;
     `;
+    const row = Array.isArray(rows) && rows[0] ? rows[0] : null;
+    return { ok: true, cookieCheckedAt: toAuthIsoOrNull(row?.cookie_checked_at) };
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     console.warn(`[auth-session-guard] Failed to persist expired cookie_health for ws=${wid} cookie=${cid}:`, redactSecrets(err?.message || String(err)));
+    return { ok: false, transient: true, cookieCheckedAt: null };
   }
 }
 
@@ -291,7 +295,7 @@ export async function persistVaultCookieValidSql(sql, workspaceId, cookieIdOrSou
           cookie_checked_at = NOW(),
           cookie_last_error = NULL,
           updated_at = NOW()
-      WHERE id = ${cid} AND workspace_id = ${wid} AND cookie_health IN ('untested', 'expired');
+      WHERE id = ${cid} AND workspace_id = ${wid} AND cookie_health = 'untested';
     `;
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;

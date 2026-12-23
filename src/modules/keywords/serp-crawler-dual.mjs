@@ -8,7 +8,6 @@
 import { parseJsonObject } from '../../utils.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import { recordWorkspaceAuthCooldown } from '../workspaces/auth-session-guard.mjs';
 import { isPgProgrammingError } from './trends-cache.mjs';
 import { fetchSerpSearchPages } from './serp-crawler-fetch.mjs';
 import { executeZoneASerpAuthBurst } from './serp-crawler-shard-ctx.mjs';
@@ -246,7 +245,7 @@ export async function executeDualSerpPasses(sql, {
         return { failover: true };
       }
       if (authFetchRes.authRateLimited) {
-        if (authHooks?.onAuthCooldown) {
+        if (!authFetchRes.authHooksHandled && authHooks?.onAuthCooldown) {
           await authHooks.onAuthCooldown({
             status: authFetchRes.authRateLimitStatus || 429,
             retryAfterSec: authFetchRes.authRetryAfterSec || 90,
@@ -260,12 +259,14 @@ export async function executeDualSerpPasses(sql, {
       return { failover: false };
     } catch (authErr) {
       if (isFatalPgSqlError(authErr)) throw authErr;
-      if (authErr?.httpStatus === 429 && authErr?.retryAfter) {
-        await recordWorkspaceAuthCooldown(sql, workspaceId, {
-          cookieId: activeCookieId, cookieSource: activeCookieSource,
-          status: 429, retryAfterSec: authErr.retryAfterSec || 90, reason: 'serp_auth_rate_limit'
+      const errStatus = Number(authErr?.httpStatus ?? authErr?.status ?? 0);
+      if ((errStatus === 429 || errStatus === 403) && !authErr?._authCooldownRecorded && authHooks?.onAuthCooldown) {
+        if (authErr && typeof authErr === 'object') authErr._authCooldownRecorded = true;
+        const cd = await authHooks.onAuthCooldown({
+          status: errStatus, retryAfterSec: authErr.retryAfterSec || 90,
+          retryAfter: authErr.retryAfter, reason: 'serp_auth_rate_limit'
         });
-        return { failover: true };
+        if (cd?.triggered) return { failover: true };
       }
       console.warn(`[crawlKeywordSERP] Auth pass warning for keyword ${keywordId} (degrading to Guest pass):`, authErr?.message || authErr);
       return { failover: false };
@@ -313,43 +314,18 @@ export async function executeDualSerpPasses(sql, {
 
   const guestResolution = guestCandidates.length > 0
     ? await resolveGuestCandidatesWithMultiSignal(sql, {
-        workspaceId,
-        keywordId,
-        guestCandidates,
-        authSignatureDict,
-        ignoredPinSet,
-        excludeIgnoredPins
+        workspaceId, keywordId, guestCandidates, authSignatureDict, ignoredPinSet, excludeIgnoredPins
       })
     : {
-        resolvedGuestPins: [],
-        unresolvedGuestPins: [],
-        signatureToPinId: new Map(),
-        stats: {
-          total_guest_organic: 0,
-          direct_numeric: 0,
-          tier1_auth_sig_resolved: 0,
-          tier2_db_sig_resolved: 0,
-          resolved_count: 0,
-          unresolved_count: 0
-        }
+        resolvedGuestPins: [], unresolvedGuestPins: [], signatureToPinId: new Map(),
+        stats: { total_guest_organic: 0, direct_numeric: 0, tier1_auth_sig_resolved: 0, tier2_db_sig_resolved: 0, resolved_count: 0, unresolved_count: 0 }
       };
 
-  if (guestResolution.resolvedGuestPins.length > 0 || guestResolution.unresolvedGuestPins.length > 0) {
-    guestPassSucceeded = true;
-  }
+  if (guestResolution.resolvedGuestPins.length > 0 || guestResolution.unresolvedGuestPins.length > 0) guestPassSucceeded = true;
 
   return {
-    authFetchRes,
-    authPassAttempted,
-    authPassSucceeded,
-    authBusyDegraded,
-    authLeaseReason,
-    authSignatureDict,
-    guestFetchRes,
-    guestPassSucceeded,
-    guestE1Count,
-    guestResolution,
-    prefetchResults
+    authFetchRes, authPassAttempted, authPassSucceeded, authBusyDegraded, authLeaseReason,
+    authSignatureDict, guestFetchRes, guestPassSucceeded, guestE1Count, guestResolution, prefetchResults
   };
 }
 

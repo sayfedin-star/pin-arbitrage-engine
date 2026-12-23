@@ -127,9 +127,10 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       to_regclass('public.idx_ctp_pin_ws') AS idx_ctp_pin_ws,
       to_regclass('public.idx_wctp_pin_ws') AS idx_wctp_pin_ws,
       to_regclass('public.idx_cpgs_seed_ws') AS idx_cpgs_seed_ws,
-      to_regclass('public.idx_cgn_seed_mod20') AS idx_cgn_mod20,
-      to_regclass('public.idx_cgn_candidate_mod20') AS idx_cgn_cand_mod20,
-      to_regclass('public.idx_cpgs_queued_mod20') AS idx_cpgs_mod20,
+      to_regclass('public.idx_cgn_seed_mod20') AS dropped_idx_cgn_mod20,
+      to_regclass('public.idx_cgn_candidate_mod20') AS dropped_idx_cgn_cand_mod20,
+      to_regclass('public.idx_cpgs_queued_mod20') AS dropped_idx_cpgs_mod20,
+      to_regclass('public.idx_ctp_active_mod20') AS idx_ctp_active_mod20,
       to_regclass('public.idx_ww_pin_active_mod20') AS idx_ww_pin_mod20,
       to_regclass('public.idx_wnp_ws_source_kw_seen') AS idx_wnp_src_kw,
       to_regclass('public.idx_wnp_ws_seed_query_lower_seen') AS idx_wnp_seed_q,
@@ -170,9 +171,10 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.ok(created.idx_ctp_pin_ws, 'idx_ctp_pin_ws must exist');
   assert.ok(created.idx_wctp_pin_ws, 'idx_wctp_pin_ws must exist');
   assert.ok(created.idx_cpgs_seed_ws, 'idx_cpgs_seed_ws must exist');
-  assert.ok(created.idx_cgn_mod20, 'idx_cgn_seed_mod20 must exist');
-  assert.ok(created.idx_cgn_cand_mod20, 'idx_cgn_candidate_mod20 must exist');
-  assert.ok(created.idx_cpgs_mod20, 'idx_cpgs_queued_mod20 must exist');
+  assert.equal(created.dropped_idx_cgn_mod20, null, 'dead idx_cgn_seed_mod20 must be dropped');
+  assert.equal(created.dropped_idx_cgn_cand_mod20, null, 'dead idx_cgn_candidate_mod20 must be dropped');
+  assert.equal(created.dropped_idx_cpgs_mod20, null, 'dead idx_cpgs_queued_mod20 must be dropped');
+  assert.ok(created.idx_ctp_active_mod20, 'live idx_ctp_active_mod20 must exist');
   assert.ok(created.idx_ww_pin_mod20, 'idx_ww_pin_active_mod20 must exist');
   assert.ok(created.idx_wnp_src_kw, '004 idx_wnp_ws_source_kw_seen must exist');
   assert.ok(created.idx_wnp_seed_q, '004 idx_wnp_ws_seed_query_lower_seen must exist');

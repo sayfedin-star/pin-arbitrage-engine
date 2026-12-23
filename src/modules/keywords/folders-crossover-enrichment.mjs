@@ -193,8 +193,7 @@ export function applyDomainEnrichmentToPins(allPins, domainRows) {
     const effectiveAgeDays = p.domain_age_days != null
       ? p.domain_age_days
       : (p.domain_age_years != null ? p.domain_age_years * 365 : 0);
-    const hasYoungDomainTraction = (p.gains_3d != null && Number(p.gains_3d) >= 5)
-      || (p.effective_velocity != null && Number(p.effective_velocity) > 0)
+    const hasYoungDomainTraction = (p.effective_velocity != null && Number(p.effective_velocity) > 0)
       || (p.delta_repins_24h != null && Number(p.delta_repins_24h) > 0);
     p.is_breakout_baby_domain = effectiveAgeDays > 0 && effectiveAgeDays <= 730 && hasYoungDomainTraction;
     if (p.is_breakout_baby_domain) breakoutBabyDomainsCount++;

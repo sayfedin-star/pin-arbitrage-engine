@@ -6,7 +6,7 @@
  *   - Tier 1: `extractTier1NestedPinId` (strictly rejecting `videos.id`, `board.id`, `pinner.id`)
  *   - Tier 2: Batched PG16 `image_signature` lookup across Guest SERP, Newborn, and Popular Pins (`/736x/`)
  *   - Tier 3: Deduplicated per-`creator_username` Pidgets (`maxPidgetsCreators = 50`, `Semaphore(4)`, `_repin_source: 'pidgets'`)
- *   - Tier 4: Persist unresolved items in `keyword_serp_guest_unresolved` & `'sig:' || image_signature` in `keyword_serp_daily_history`
+ *   - Tier 4: Returns unresolved items (`unresolvedPins`) for atomic persistence via `persistGuestSerpAndUnresolvedTx`
  */
 
 import { Semaphore } from '../../utils.mjs';
@@ -160,72 +160,17 @@ async function lookupTier2Signatures(sql, pendingEntries, { workspaceId = null, 
   return map;
 }
 
-async function persistTier4Unresolved(txOrSql, { workspaceId, keywordId, unresolvedPins = [] }) {
-  const wid = parseStrictPositiveInt(workspaceId);
-  const kid = parseStrictPositiveInt(keywordId);
-  if (typeof txOrSql !== 'function' || !wid || !kid || unresolvedPins.length === 0) return 0;
-  const dedup = [];
-  const seen = new Set();
-  for (const u of unresolvedPins) {
-    const sig = String(u?.image_signature || u?.imageSignature || '').trim().toLowerCase();
-    const rawGRank = u?.guest_rank_position ?? u?.guestRank;
-    const gRank = rawGRank != null ? Number(rawGRank) : NaN;
-    if (!IMAGE_SIG_RE.test(sig) || !Number.isInteger(gRank) || gRank < 1 || seen.has(sig)) continue;
-    seen.add(sig);
-    dedup.push({
-      image_signature: sig, guest_rank_position: gRank, title: u.title || null, domain: u.domain || null,
-      clean_domain: u.clean_domain || u.cleanDomain || null, destination_url: u.destination_url || u.destinationUrl || null,
-      image_url: u.image_url || u.imageUrl || null, creator_username: u.creator_username || u.creatorUsername || null,
-      board_name: u.board_name || null, save_count: u.save_count ?? null, repin_count: u.repin_count ?? null, dominant_color: u.dominant_color || '#888888'
-    });
-  }
-  if (dedup.length === 0) return 0;
-  dedup.sort((a, b) => a.image_signature.localeCompare(b.image_signature));
-
-  for (let offset = 0; offset < dedup.length; offset += SQL_BATCH_CHUNK_SIZE) {
-    const batchDedup = dedup.slice(offset, offset + SQL_BATCH_CHUNK_SIZE);
-    await txOrSql`
-      INSERT INTO keyword_serp_guest_unresolved (
-        workspace_id, keyword_id, image_signature, guest_rank_position, prev_guest_rank_position, last_known_guest_rank,
-        guest_seen_count, is_displaced, displaced_date, title, domain, clean_domain, destination_url, image_url,
-        creator_username, board_name, save_count, repin_count, dominant_color, first_seen_at, last_seen_at, updated_at
-      )
-      SELECT ${wid}, ${kid}, u.image_signature, u.guest_rank_position, NULL::int, u.guest_rank_position,
-        1, FALSE, NULL, u.title, u.domain, u.clean_domain, u.destination_url, u.image_url,
-        u.creator_username, u.board_name, u.save_count, u.repin_count, COALESCE(NULLIF(u.dominant_color, ''), '#888888'), NOW(), NOW(), NOW()
-      FROM jsonb_to_recordset(${jsonbParam(txOrSql, batchDedup)}) AS u(
-        image_signature text, guest_rank_position int, title text, domain text, clean_domain text, destination_url text,
-        image_url text, creator_username text, board_name text, save_count bigint, repin_count bigint, dominant_color text
-      ) ORDER BY u.image_signature ASC
-      ON CONFLICT (workspace_id, keyword_id, image_signature) DO UPDATE SET
-        prev_guest_rank_position = CASE WHEN keyword_serp_guest_unresolved.guest_rank_position IS NOT NULL AND (keyword_serp_guest_unresolved.last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN keyword_serp_guest_unresolved.guest_rank_position ELSE COALESCE(keyword_serp_guest_unresolved.prev_guest_rank_position, EXCLUDED.prev_guest_rank_position) END,
-        guest_rank_position = EXCLUDED.guest_rank_position, last_known_guest_rank = EXCLUDED.guest_rank_position,
-        guest_seen_count = CASE WHEN (keyword_serp_guest_unresolved.last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN keyword_serp_guest_unresolved.guest_seen_count + 1 ELSE keyword_serp_guest_unresolved.guest_seen_count END,
-        is_displaced = FALSE, displaced_date = NULL, last_seen_at = NOW(), updated_at = NOW();
-    `;
-    await txOrSql`
-      INSERT INTO keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, image_signature, auth_rank, guest_rank, recorded_at)
-      SELECT ${wid}, ${kid}, (NOW() AT TIME ZONE 'UTC')::date, 'sig:' || u.image_signature, NULL, u.image_signature, NULL, u.guest_rank_position, NOW()
-      FROM jsonb_to_recordset(${jsonbParam(txOrSql, batchDedup)}) AS u(image_signature text, guest_rank_position int)
-      WHERE u.image_signature ~ '^[0-9a-f]{32}$' AND u.guest_rank_position >= 1 ORDER BY u.image_signature ASC
-      ON CONFLICT (workspace_id, keyword_id, recorded_date, entity_key) DO UPDATE SET
-        guest_rank = LEAST(COALESCE(keyword_serp_daily_history.guest_rank, EXCLUDED.guest_rank), EXCLUDED.guest_rank), recorded_at = NOW();
-    `;
-  }
-  return dedup.length;
-}
-
 export async function resolveGuestPinsFourTier(rawEntries = [], options = {}) {
   const {
     sql = null, router = null, fetchImpl = undefined, workspaceId = null, keywordId = null,
     authSignatureDict = null, rawAuthResults = null, ignoredPinSet = new Set(), excludeIgnoredPins = true,
     maxAgeDays = 30, maxPidgetsCreators = MAX_GUEST_PIDGETS_CREATORS, nowMs = Date.now(), signal = null,
-    normalizeItemFn = null, persistTier4 = false, allowPidgetsWithoutRouter = false
+    normalizeItemFn = null, allowPidgetsWithoutRouter = false
   } = options;
   const stats = {
     input_count: Array.isArray(rawEntries) ? rawEntries.length : 0, stale_skipped: 0,
     tier0_auth_dict_resolved: 0, tier1_nested_resolved: 0, tier2_ump_sig_resolved: 0,
-    tier3_pidgets_resolved: 0, tier4_unresolved_persisted: 0, pidgets_creators_queried: 0, unresolved_dropped: 0
+    tier3_pidgets_resolved: 0, pidgets_creators_queried: 0, unresolved_dropped: 0
   };
   if (!Array.isArray(rawEntries) || rawEntries.length === 0) return { resolvedPins: [], unresolvedPins: [], signatureToPinId: new Map(), stats };
 
@@ -342,8 +287,5 @@ export async function resolveGuestPinsFourTier(rawEntries = [], options = {}) {
     })));
   }
 
-  if (persistTier4 && unresolvedPins.length > 0 && typeof sql === 'function') {
-    stats.tier4_unresolved_persisted = await persistTier4Unresolved(sql, { workspaceId, keywordId, unresolvedPins });
-  }
   return { resolvedPins: Array.from(resolvedMap.values()), unresolvedPins, signatureToPinId, stats };
 }

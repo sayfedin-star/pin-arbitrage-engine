@@ -13,12 +13,14 @@ import {
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import { loadWorkspaceCookiePool } from '../workspaces/cookie-pool.mjs';
+import { resolvePoolCookieId } from '../workspaces/auth-session-sql.mjs';
 import {
   runWorkspaceAuthSession,
   createWorkspacePinterestAuthHooks,
   createShardCookiePoolSession,
   recordWorkspaceAuthCooldown
 } from '../workspaces/auth-session-guard.mjs';
+import { readStandaloneSerp412Count, writeStandaloneSerp412Count } from './serp-crawler-fetch.mjs';
 
 const AUTH_GUARD_TTL_MS = 15_000;
 
@@ -214,10 +216,11 @@ export async function executeZoneASerpAuthBurst(sql, {
         });
       } catch (authErr) {
         if (isFatalPgSqlError(authErr)) throw authErr;
-        if (authErr?.httpStatus === 429 && !authErr?._authCooldownRecorded) {
+        const errStatus = Number(authErr?.httpStatus ?? authErr?.status ?? 0);
+        if ((errStatus === 429 || errStatus === 403) && !authErr?._authCooldownRecorded) {
           if (authErr && typeof authErr === 'object') authErr._authCooldownRecorded = true;
           const cd = await sel.authHooks.onAuthCooldown({
-            status: 429,
+            status: errStatus,
             retryAfterSec: authErr.retryAfterSec || 90,
             retryAfter: authErr.retryAfter,
             reason: 'serp_auth_rate_limit'
@@ -254,10 +257,11 @@ export async function executeZoneASerpAuthBurst(sql, {
       });
     } catch (authErr) {
       if (isFatalPgSqlError(authErr)) throw authErr;
-      if (authErr?.httpStatus === 429 && !authErr?._authCooldownRecorded) {
+      const errStatus = Number(authErr?.httpStatus ?? authErr?.status ?? 0);
+      if ((errStatus === 429 || errStatus === 403) && !authErr?._authCooldownRecorded) {
         if (authErr && typeof authErr === 'object') authErr._authCooldownRecorded = true;
         await hoistedAuthHooks.onAuthCooldown({
-          status: 429,
+          status: errStatus,
           retryAfterSec: authErr.retryAfterSec || 90,
           retryAfter: authErr.retryAfter,
           reason: 'serp_auth_rate_limit'
@@ -287,23 +291,32 @@ export async function executeZoneASerpAuthBurst(sql, {
         }
       }
     }
-    const sessionOut = await runWorkspaceAuthSession(
-      sql,
-      workspaceId,
-      async ({ authHooks, markExpired, cookieId: cid, cookieSource: csrc }) => runBurstFn({
-        rawCookie,
-        cookieId: cid ?? cookieId,
-        cookieSource: csrc || cookieSource,
-        authHooks,
-        markExpired
-      }),
-      { cookieId, cookieSource }
-    );
+    const standaloneKey = resolvePoolCookieId(cookieId, cookieSource) ?? (workspaceId ? `ws:${workspaceId}` : null);
+    const standaloneState = { consecutive412Count: readStandaloneSerp412Count(standaloneKey) };
+    let sessionOut;
+    try {
+      sessionOut = await runWorkspaceAuthSession(
+        sql,
+        workspaceId,
+        async ({ authHooks, markExpired, cookieId: cid, cookieSource: csrc }) => runBurstFn({
+          rawCookie,
+          cookieId: cid ?? cookieId,
+          cookieSource: csrc || cookieSource,
+          authHooks,
+          markExpired
+        }),
+        { cookieId, cookieSource, authState: standaloneState }
+      );
+    } finally {
+      writeStandaloneSerp412Count(standaloneKey, standaloneState.degraded ? 0 : standaloneState.consecutive412Count);
+    }
     if (sessionOut && sessionOut.blocked) authLeaseReason = sessionOut.reason || 'auth_blocked';
     return { authLeaseReason };
   }
 
-  const authHooks = createWorkspacePinterestAuthHooks({ sql, workspaceId, cookieId, cookieSource });
+  const standaloneKey = resolvePoolCookieId(cookieId, cookieSource) ?? (workspaceId ? `ws:${workspaceId}` : null);
+  const standaloneState = { consecutive412Count: readStandaloneSerp412Count(standaloneKey) };
+  const authHooks = createWorkspacePinterestAuthHooks({ sql, workspaceId, cookieId, cookieSource, authState: standaloneState });
   try {
     await runBurstFn({
       rawCookie,
@@ -314,17 +327,19 @@ export async function executeZoneASerpAuthBurst(sql, {
     });
   } catch (authErr) {
     if (isFatalPgSqlError(authErr)) throw authErr;
-    if (authErr?.httpStatus === 429 && authErr?.retryAfter) {
+    const errStatus = Number(authErr?.httpStatus ?? authErr?.status ?? 0);
+    if ((errStatus === 429 && authErr?.retryAfter) || errStatus === 403) {
       await recordWorkspaceAuthCooldown(sql, workspaceId, {
         cookieId,
         cookieSource,
-        status: 429,
+        status: errStatus,
         retryAfterSec: authErr.retryAfterSec || 90,
         reason: 'serp_auth_rate_limit'
       });
     }
     console.warn(`[crawlKeywordSERP] Auth pass warning for keyword ${keywordId} (degrading to Guest pass):`, authErr?.message || authErr);
   } finally {
+    writeStandaloneSerp412Count(standaloneKey, standaloneState.degraded ? 0 : standaloneState.consecutive412Count);
     await authHooks.flushTelemetry();
   }
   return { authLeaseReason };

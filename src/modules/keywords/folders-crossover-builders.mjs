@@ -37,7 +37,6 @@ export async function buildFolderCrossoverMatrix({
   todayUtcDate = null,
   workspaceId = null,
   pinGraphSeedsCount = null,
-  sqlPaginated = false,
   sqlSummary = null,
   sqlFilteredTotal = null
 }) {
@@ -189,20 +188,11 @@ export async function buildFolderCrossoverMatrix({
   const repin3dTotal = r3 ? r3.total : ((legR3 != null && Number.isFinite(Number(legR3))) ? Math.round(Number(legR3)) : null);
   const repin3dCov = r3 ? r3.coverage : (repin3dTotal != null ? allPins.length : 0);
 
-  const cmpVelDesc = (a, b) => {
-    const aRaw = a.effective_velocity ?? a.daily_save_velocity;
-    const bRaw = b.effective_velocity ?? b.daily_save_velocity;
-    const aNum = aRaw != null && Number.isFinite(Number(aRaw)) ? Number(aRaw) : -Infinity;
-    const bNum = bRaw != null && Number.isFinite(Number(bRaw)) ? Number(bRaw) : -Infinity;
-    if (bNum !== aNum) return bNum - aNum;
-    return ((b.overlap_count || 0) - (a.overlap_count || 0)) || ((b.save_count || 0) - (a.save_count || 0));
-  };
-
   const resolvedSeedsCount = Number(pinGraphSeedsCount ?? folder?.pin_graph_seeds_count ?? 0);
-  const useSqlFullSummary = Boolean(
-    sqlPaginated && sqlSummary && typeof sqlSummary === 'object'
-    && Number(sqlSummary.total_unique_pins || 0) > allPins.length
-  );
+  const useSqlFullSummary = Boolean(sqlSummary && typeof sqlSummary === 'object');
+  const allPinsCoverFullCampaign = useSqlFullSummary
+    && Number(sqlSummary.total_unique_pins || 0) > 0
+    && allPins.length === Number(sqlSummary.total_unique_pins || 0);
 
   let topCreatorsOut = creatorMonopoly;
   if (useSqlFullSummary && Array.isArray(sqlSummary.top_creators_json) && sqlSummary.top_creators_json.length > 0) {
@@ -232,24 +222,27 @@ export async function buildFolderCrossoverMatrix({
   const effDomainCount = useSqlFullSummary ? Number(sqlSummary.monopoly_domain_count || 0) : commercialDomainsSet.size;
   const effCreatorCount = useSqlFullSummary ? Number(sqlSummary.monopoly_creator_count || 0) : creatorMap.size;
 
-  const s24Total = useSqlFullSummary
+  const preferAnchoredPage24hSaves = allPinsCoverFullCampaign && saves24h.coverage > Number(sqlSummary.saves_24h_cov || 0);
+  const preferAnchoredPage24hRepins = allPinsCoverFullCampaign && repins24h.coverage > Number(sqlSummary.repins_24h_cov || 0);
+  const s24Total = (useSqlFullSummary && !preferAnchoredPage24hSaves)
     ? (sqlSummary.saves_24h_total != null ? Number(sqlSummary.saves_24h_total) : null)
     : saves24h.total;
-  const s24Cov = useSqlFullSummary ? Number(sqlSummary.saves_24h_cov || 0) : saves24h.coverage;
-  const r24Total = useSqlFullSummary
+  const s24Cov = (useSqlFullSummary && !preferAnchoredPage24hSaves) ? Number(sqlSummary.saves_24h_cov || 0) : saves24h.coverage;
+  const r24Total = (useSqlFullSummary && !preferAnchoredPage24hRepins)
     ? (sqlSummary.repins_24h_total != null ? Number(sqlSummary.repins_24h_total) : null)
     : repins24h.total;
-  const r24Cov = useSqlFullSummary ? Number(sqlSummary.repins_24h_cov || 0) : repins24h.coverage;
-  const s3Total = useSqlFullSummary
-    ? (sqlSummary.saves_3d_total != null ? Number(sqlSummary.saves_3d_total) : saves3d.total)
-    : saves3d.total;
-  const s3Cov = useSqlFullSummary ? Math.max(Number(sqlSummary.saves_3d_cov || 0), saves3d.coverage) : saves3d.coverage;
+  const r24Cov = (useSqlFullSummary && !preferAnchoredPage24hRepins) ? Number(sqlSummary.repins_24h_cov || 0) : repins24h.coverage;
+  const useSql3dSummary = useSqlFullSummary && (!allPinsCoverFullCampaign || sqlSummary.saves_3d_total != null || sqlSummary.repins_3d_total != null);
+  const s3Total = useSql3dSummary ? (sqlSummary.saves_3d_total != null ? Number(sqlSummary.saves_3d_total) : null) : saves3d.total;
+  const s3Cov = useSql3dSummary ? Number(sqlSummary.saves_3d_cov || 0) : saves3d.coverage;
+  const r3Total = useSql3dSummary ? (sqlSummary.repins_3d_total != null ? Number(sqlSummary.repins_3d_total) : null) : repin3dTotal;
+  const r3Cov = useSql3dSummary ? Number(sqlSummary.repins_3d_cov || 0) : repin3dCov;
   const allSavesOut = useSqlFullSummary ? Number(sqlSummary.total_saves_all || 0) : Math.round(totalSavesAll);
   const allRepinsOut = useSqlFullSummary ? Number(sqlSummary.total_repins_all || 0) : Math.round(totalRepinsAll);
 
   return {
     _crossover_schema_v: CROSSOVER_SCHEMA_VERSION,
-    ...(sqlPaginated ? { _sql_paginated: true, _sql_filtered_total: Number(sqlFilteredTotal ?? totalUniquePins) } : {}),
+    _sql_filtered_total: Number(sqlFilteredTotal ?? totalUniquePins),
     ...(degraded ? { degraded: true } : {}),
     folder: {
       ...folder,
@@ -280,7 +273,7 @@ export async function buildFolderCrossoverMatrix({
       monopoly_domain_count: effDomainCount,
       monopoly_creator_count: effCreatorCount,
       pin_graph_seeds_count: resolvedSeedsCount,
-      avg_daily_velocity: useSqlFullSummary
+      avg_daily_velocity: (useSqlFullSummary && !preferAnchoredPage24hSaves)
         ? (sqlSummary.avg_daily_velocity != null ? Number(sqlSummary.avg_daily_velocity) : null)
         : avgDailyVelocity,
       scope_counts: {
@@ -301,11 +294,11 @@ export async function buildFolderCrossoverMatrix({
       },
       multi_window_gains: {
         '24h': { saves: s24Total, repins: r24Total, saves_coverage: s24Cov, repins_coverage: r24Cov },
-        '3d': { saves: s3Total, repins: repin3dTotal, saves_coverage: s3Cov, repins_coverage: repin3dCov },
+        '3d': { saves: s3Total, repins: r3Total, saves_coverage: s3Cov, repins_coverage: r3Cov },
         'all': { saves: allSavesOut, repins: allRepinsOut, saves_coverage: totalUniquePins, repins_coverage: totalUniquePins }
       }
     },
-    all_pins: sqlPaginated ? allPins : allPins.slice().sort(cmpVelDesc),
+    all_pins: allPins,
     super_pins: superPins,
     has_super_pins: effSuperPins > 0,
     top_creators: topCreatorsOut

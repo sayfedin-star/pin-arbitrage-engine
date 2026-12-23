@@ -8,14 +8,17 @@
 export function deleteExpiredTrendsCacheBatch(sql, { lim = 5000 }) {
   return sql`
     WITH doomed AS (
-      SELECT tc.ctid
+      SELECT tc.cache_kind, tc.country, tc.filter_key
       FROM trends_cache tc
       WHERE tc.expires_at <= NOW()
       LIMIT ${lim}
     )
     DELETE FROM trends_cache target
     USING doomed d
-    WHERE target.ctid = d.ctid
+    WHERE target.cache_kind = d.cache_kind
+      AND target.country = d.country
+      AND target.filter_key = d.filter_key
+      AND target.expires_at <= NOW()
     RETURNING target.cache_kind;
   `;
 }
@@ -23,7 +26,7 @@ export function deleteExpiredTrendsCacheBatch(sql, { lim = 5000 }) {
 export function deleteExpiredUnmappedTaxonomyBatch(sql, { lim = 5000 }) {
   return sql`
     WITH doomed AS (
-      SELECT pit.ctid
+      SELECT pit.country, pit.slug
       FROM pinterest_interest_taxonomy pit
       WHERE pit.mapped = FALSE
         AND pit.expires_at <= NOW()
@@ -31,8 +34,10 @@ export function deleteExpiredUnmappedTaxonomyBatch(sql, { lim = 5000 }) {
     )
     DELETE FROM pinterest_interest_taxonomy target
     USING doomed d
-    WHERE target.ctid = d.ctid
+    WHERE target.country = d.country
+      AND target.slug = d.slug
       AND target.mapped = FALSE
+      AND target.expires_at <= NOW()
     RETURNING target.slug;
   `;
 }
