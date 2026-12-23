@@ -111,7 +111,7 @@ async function proveMigration005IdempotencyAndLockTimeout(sql, dbUrl) {
       to_regclass('public.idx_ke_expanded_has_amp') AS ke_amp,
       to_regclass('public.idx_nrwi_workspace_id') AS nrwi_ws;
   `;
-  assert.deepEqual([counts.tables, counts.matviews, counts.funcs, counts.triggers, counts.migrations], [44, 0, 4, 4, 5]);
+  assert.deepEqual([counts.tables, counts.matviews, counts.funcs, counts.triggers, counts.migrations], [44, 0, 4, 4, CANONICAL_V6_MIGRATIONS.length]);
   assert.match(String(counts.cp_idx_def || ''), /"?left"?\([\s\S]*,\s*255\)/i, 'idx_cp_verified_website_domain must be LEFT(..., 255) bounded');
   for (const col of [
     'kpph_brin', 'kpph_keyset', 'kip_ws_pin', 'kip_pin', 'kspp_pin_ws', 'ksdh_pin', 'cdp_pin',

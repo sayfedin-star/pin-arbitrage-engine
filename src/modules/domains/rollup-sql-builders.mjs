@@ -377,7 +377,7 @@ export function buildDomainAggregationCtes({
           WHEN df.domain_created_at IS NOT NULL THEN LEAST(999.99, GREATEST(0::numeric, ROUND((EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - df.domain_created_at)) / 31557600)::numeric, 2)))
           ELSE df.age_years
         END AS age_years,
-        CASE WHEN da.is_linkless THEN 'organic_unlinked' ELSE COALESCE(NULLIF(df.age_status, 'unchecked'), NULLIF(df.lookup_status, 'pending'), df.age_status, 'unchecked') END AS age_status,
+        CASE WHEN da.is_linkless THEN 'organic_unlinked' ELSE COALESCE(NULLIF(df.lookup_status, 'pending'), 'unchecked') END AS age_status,
         CASE WHEN da.is_linkless THEN 'organic_unlinked' ELSE COALESCE(df.ad_network, 'unchecked') END AS ad_network,
         df.ad_manager_domain,
         df.primary_pub_id,

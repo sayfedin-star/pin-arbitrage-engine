@@ -211,7 +211,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
       df.domain AS df_domain,
       df.age_days AS df_age_days,
       df.age_years AS df_age_years,
-      df.age_status AS df_age_status,
+      CASE WHEN df.domain IS NULL THEN NULL ELSE COALESCE(NULLIF(df.lookup_status, 'pending'), 'unchecked') END AS df_age_status,
       df.domain_created_at AS df_domain_created_at,
       df.domain_expires_at AS df_domain_expires_at,
       df.lookup_source AS df_lookup_source,

@@ -95,7 +95,9 @@ function createPinnedSafeFetch({
     };
 
     if (store && store.host === cleanHost && Array.isArray(store.records) && store.records.length > 0) {
-      return deliver(store.records);
+      // Defer asynchronously so tls.connect() finishes attaching error listeners before connect() runs.
+      process.nextTick(() => deliver(store.records));
+      return;
     }
 
     // Defense-in-depth fallback if socket pool dials outside immediate hop store

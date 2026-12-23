@@ -195,11 +195,11 @@ export async function runMigrationCliAndBaselineTests() {
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, "DELETE FROM public.schema_migrations WHERE version = '001';\n"), /DELETE FROM schema_migrations/i);
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, 'CREATE INDEX CONCURRENTLY idx_x ON t(c);\nUPDATE t SET c = 1;\n'), /CONCURRENTLY/);
 
-  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS (001 + 002 + 003 + 004 + 005)
+  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS (001..006)
   const files = getMigrationFiles();
-  assert.equal(files.length, 5, 'PAE V6 Rev 7.0+ must ship strictly 5 canonical migration files (001 + 002 + 003 + 004 + 005)');
+  assert.equal(files.length, 6, 'PAE V6 Rev 7.0+ must ship strictly 6 canonical migration files (001..006)');
   assert.equal(files.length, CANONICAL_V6_MIGRATIONS.length, `Expected strictly ${CANONICAL_V6_MIGRATIONS.length} canonical V6 migration files in scripts/migrations/`);
-  const [baseline, mig002, mig003, mig004, mig005] = files;
+  const [baseline, mig002, mig003, mig004, mig005, mig006] = files;
   assert.deepEqual(
     files.map((f) => [f.version, f.name]),
     CANONICAL_V6_MIGRATIONS.map((m) => [m.version, m.name])
@@ -232,6 +232,14 @@ export async function runMigrationCliAndBaselineTests() {
   const text005 = rawBytes005.toString('utf8');
   for (const tok of ['idx_cp_verified_website_domain', 'idx_kip_ws_pin', 'idx_kspp_pin_ws', 'idx_kpph_recorded_date_keyset', 'idx_wnp_ws_last_run', 'idx_tk_interest_slug', 'idx_ke_interest_slug', 'idx_nrwi_workspace_id']) {
     assert.ok(text005.includes(tok), `005 must define ${tok}`);
+  }
+
+  const rawBytes006 = await loadMigrationBytes(mig006.filename);
+  assert.equal(rawBytes006.filter((b) => b === 13).length, 0, '006_domain_backoff_and_status_ssot.sql must be strictly LF-only (0 CR bytes)');
+  assert.equal(rawBytes006[0] === 0xef && rawBytes006[1] === 0xbb && rawBytes006[2] === 0xbf, false, '006 must have 0 UTF-8 BOM');
+  const text006 = rawBytes006.toString('utf8');
+  for (const tok of ['whois_fail_count', 'ads_fail_count', 'whois_retry_after', 'ads_retry_after', 'chk_df_whois_fail_count_nonneg', 'chk_df_ads_fail_count_nonneg', 'DROP COLUMN IF EXISTS age_status']) {
+    assert.ok(text006.includes(tok), `006 must define ${tok}`);
   }
 
   const rawBytes = await loadMigrationBytes('001_clean_schema.sql');

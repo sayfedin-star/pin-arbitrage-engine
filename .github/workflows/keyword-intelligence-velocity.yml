@@ -504,14 +504,13 @@ jobs:
           export TARGET_KEYWORD
           node scripts/keyword-fleet.mjs --stage=consolidate
 
-      - name: 6. Notify VPS Server Post-Crawl Fan-Out
-        if: always() && !cancelled()
+      - name: 6a. Notify VPS Server Post-Crawl Fan-Out (Healthy Daytime Completion)
+        if: success() && inputs.trigger_source != 'overnight' && (steps.consolidate.outcome == 'success' || (steps.consolidate.outcome == 'skipped' && needs.dispatch.outputs.task_count == '0' && inputs.intake_batch_id != '')) && (needs.phase1a-serp.result == 'success' || needs.phase1a-serp.result == 'skipped') && (needs.phase1b-velocity.result == 'success' || needs.phase1b-velocity.result == 'skipped') && steps.consolidate.outputs.resume_dispatched != 'true'
         uses: ./.github/actions/notify-fanout
         with:
           app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           api-secret-key: ${{ secrets.API_SECRET_KEY }}
-          endpoint: ${{ inputs.trigger_source == 'overnight' && '/api/cache/invalidate' || '/api/cache/post-crawl-fanout' }}
-          event: ${{ inputs.trigger_source == 'overnight' && 'daily_pulse_schedule' || '' }}
+          endpoint: '/api/cache/post-crawl-fanout'
           source: 'keyword_intelligence_velocity'
           workspace-id: ${{ inputs.workspace_id || 'all' }}
           folder-id: ${{ inputs.folder_id || '' }}
@@ -520,11 +519,38 @@ jobs:
           max-attempts: '3'
           label: 'VPS post-crawl fan-out'
 
-      - name: 7. Fail if Stage 1 Fleet Crawl Failed
-        if: always() && !cancelled() && ((needs.phase1a-serp.result != 'success' && needs.phase1a-serp.result != 'skipped') || (needs.phase1b-velocity.result != 'success' && needs.phase1b-velocity.result != 'skipped'))
+      - name: 6b. Invalidate VPS Cache (Overnight / Partial / Resume Fallback)
+        if: always() && !cancelled() && !(inputs.trigger_source != 'overnight' && (steps.consolidate.outcome == 'success' || (steps.consolidate.outcome == 'skipped' && needs.dispatch.outputs.task_count == '0' && inputs.intake_batch_id != '')) && (needs.phase1a-serp.result == 'success' || needs.phase1a-serp.result == 'skipped') && (needs.phase1b-velocity.result == 'success' || needs.phase1b-velocity.result == 'skipped') && steps.consolidate.outputs.resume_dispatched != 'true')
+        uses: ./.github/actions/notify-fanout
+        with:
+          app-public-url: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          api-secret-key: ${{ secrets.API_SECRET_KEY }}
+          endpoint: '/api/cache/invalidate'
+          event: ${{ inputs.trigger_source == 'overnight' && 'daily_pulse_schedule' || 'daily_pulse_cache_refresh' }}
+          source: 'keyword_intelligence_velocity'
+          workspace-id: ${{ inputs.workspace_id || 'all' }}
+          folder-id: ${{ inputs.folder_id || '' }}
+          intake-batch-id: ${{ inputs.intake_batch_id || '' }}
+          timeout-seconds: '25'
+          max-attempts: '3'
+          label: 'VPS cache invalidation fallback'
+
+  # ============================================================================
+  # STAGE 3: Fail-Closed Terminal Gate (Preserves consolidate.outputs.needs_resume)
+  # ============================================================================
+  finalize-gate:
+    name: Stage 3 - Fail-Closed Terminal Gate
+    needs: [dispatch, phase1a-serp, phase1b-velocity, consolidate]
+    if: always() && !cancelled() && ((needs.dispatch.result != 'success' && needs.dispatch.result != 'skipped') || (needs.phase1a-serp.result != 'success' && needs.phase1a-serp.result != 'skipped') || (needs.phase1b-velocity.result != 'success' && needs.phase1b-velocity.result != 'skipped') || (needs.consolidate.result != 'success' && needs.consolidate.result != 'skipped'))
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: 1. Fail workflow if any upstream stage failed
         env:
+          DISPATCH_RESULT: ${{ needs.dispatch.result }}
           PHASE1A_RESULT: ${{ needs.phase1a-serp.result }}
           PHASE1B_RESULT: ${{ needs.phase1b-velocity.result }}
+          CONSOLIDATE_RESULT: ${{ needs.consolidate.result }}
         run: |
-          echo "❌ Stage 1 ended with phase1a-serp=${PHASE1A_RESULT}, phase1b-velocity=${PHASE1B_RESULT}"
+          echo "Daily Pulse finalize-gate failed: dispatch=${DISPATCH_RESULT}, phase1a-serp=${PHASE1A_RESULT}, phase1b-velocity=${PHASE1B_RESULT}, consolidate=${CONSOLIDATE_RESULT}"
           exit 1

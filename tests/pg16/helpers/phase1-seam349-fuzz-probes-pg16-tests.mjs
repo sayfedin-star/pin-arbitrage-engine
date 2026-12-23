@@ -205,7 +205,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     `;
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) SELECT ${ws.id}, ${kwMain.id}, ('99620000000' || LPAD(g::text, 7, '0')), g, FALSE FROM generate_series(1, 2800) AS g;`;
     await tx`INSERT INTO public.competitor_profiles (username, monthly_reach, profile_views, last_synced_at) SELECT 'skew_fresh_cr_' || g, 10000, 20000, NOW() FROM generate_series(1, 300) AS g;`;
-    await tx`INSERT INTO public.domain_facts (domain, ad_network, ads_txt_status, lookup_status, age_status, age_days, domain_created_at, whois_checked_at, ads_checked_at) SELECT 'skew-fresh-' || g || '.com', 'mediavine', 'verified', 'resolved', 'resolved', 800, NOW() - INTERVAL '800 days', NOW(), NOW() FROM generate_series(1, 300) AS g;`;
+    await tx`INSERT INTO public.domain_facts (domain, ad_network, ads_txt_status, lookup_status, age_days, domain_created_at, whois_checked_at, ads_checked_at) SELECT 'skew-fresh-' || g || '.com', 'mediavine', 'verified', 'resolved', 800, NOW() - INTERVAL '800 days', NOW(), NOW() FROM generate_series(1, 300) AS g;`;
     await tx`INSERT INTO public.domain_intelligence_rollup (workspace_id, domain, refreshed_at) SELECT ${ws.id}, 'skew-fresh-' || g || '.com', NOW() FROM generate_series(1, 300) AS g;`;
     await tx`INSERT INTO public.keyword_expansions (workspace_id, folder_id, seed_keyword_id, seed_term, expanded_term, source_type) SELECT ${ws.id}, ${fMain.id}, ${kwMain.id}, 'skew main kw', REPLACE(s, '-', ' '), 'seo_related_interest' FROM UNNEST(${freshJitterSlugs}::text[]) AS s;`;
     await tx`INSERT INTO public.keyword_expansions (workspace_id, folder_id, seed_keyword_id, seed_term, expanded_term, source_type) VALUES (${ws.id}, ${fMain.id}, ${kwMain.id}, 'skew main kw', 'skew uncached tail kw', 'seo_related_interest');`;
@@ -298,7 +298,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
 
     const mockWhoisUpsert = async (db, dom) => {
       const elig = domainFactsEligibleCteSql(db, dom, { workspaceId: ws.id });
-      const [row] = await db`${elig} INSERT INTO public.domain_facts (domain, lookup_status, age_status, age_days, domain_created_at, whois_checked_at, updated_at) SELECT ${dom}, 'resolved', 'resolved', 900, NOW() - INTERVAL '900 days', NOW(), NOW() FROM eligible ON CONFLICT (domain) DO UPDATE SET lookup_status = 'resolved', age_status = 'resolved', age_days = 900, whois_checked_at = NOW(), updated_at = NOW() RETURNING domain;`;
+      const [row] = await db`${elig} INSERT INTO public.domain_facts (domain, lookup_status, age_days, domain_created_at, whois_checked_at, updated_at) SELECT ${dom}, 'resolved', 900, NOW() - INTERVAL '900 days', NOW(), NOW() FROM eligible ON CONFLICT (domain) DO UPDATE SET lookup_status = 'resolved', age_days = 900, whois_checked_at = NOW(), updated_at = NOW() RETURNING domain;`;
       assert.equal(row?.domain, dom, `domainFactsEligibleCteSql must accept canonicalized ${dom}`);
       return { domain: dom, lookup_status: 'resolved', cached: true };
     };

@@ -86,22 +86,22 @@ function flattenFrag(frag) {
   return { sqlText: parts.join(''), flatVals: vals };
 }
 
-describe('109A. Wave 1 Dynamic Migrations, Consolidated 001..005 Schema & UTC/JIT Defaults', () => {
-  it('discovers strictly 5 canonical 001..005 migrations, discovers custom dirs dynamically, and defaults TimeZone=UTC + jit=off', async () => {
+describe('109A. Wave 1 Dynamic Migrations, Consolidated 001..006 Schema & UTC/JIT Defaults', () => {
+  it('discovers strictly 6 canonical 001..006 migrations, discovers custom dirs dynamically, and defaults TimeZone=UTC + jit=off', async () => {
     assert.deepEqual(CANONICAL_V6_MIGRATIONS, [
       { version: '001', name: 'clean_schema' }, { version: '002', name: 'cookie_pool_and_work_items' },
       { version: '003', name: 'hub_stats_retention_and_storage_hygiene' }, { version: '004', name: 'settings_ssot_and_autovacuum' },
-      { version: '005', name: 'pg16_scaling_indexes_and_btree_hygiene' }
+      { version: '005', name: 'pg16_scaling_indexes_and_btree_hygiene' }, { version: '006', name: 'domain_backoff_and_status_ssot' }
     ]);
     const onDisk = getMigrationFiles();
-    assert.equal(onDisk.length, 5);
+    assert.equal(onDisk.length, 6);
     assert.deepEqual(onDisk.map((f) => f.filename), [
       '001_clean_schema.sql', '002_cookie_pool_and_work_items.sql',
       '003_hub_stats_retention_and_storage_hygiene.sql', '004_settings_ssot_and_autovacuum.sql',
-      '005_pg16_scaling_indexes_and_btree_hygiene.sql'
+      '005_pg16_scaling_indexes_and_btree_hygiene.sql', '006_domain_backoff_and_status_ssot.sql'
     ]);
-    for (const retired of ['005_v6_phase3_scale_and_rate_guard.sql', '006_', '007_']) {
-      assert.equal(onDisk.some((f) => f.filename.startsWith(retired)), false, `Retired ${retired} must be deleted`);
+    for (const retired of ['005_v6_phase3_scale_and_rate_guard.sql', '006_v6_campaign_kernels_and_serp_history.sql', '006_pin_qualification_rules.sql', '006_wave6e_cluster_and_direct_age.sql', '007_']) {
+      assert.equal(onDisk.some((f) => f.filename === retired || (retired.endsWith('_') && f.filename.startsWith(retired))), false, `Retired ${retired} must be deleted`);
     }
 
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'pae-109-mig-'));

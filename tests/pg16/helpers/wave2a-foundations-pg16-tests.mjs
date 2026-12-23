@@ -182,7 +182,7 @@ export async function runWave2aFoundationsPg16Tests(sql) {
     await tx`
       UPDATE public.domain_facts
       SET domain_created_at = NULL, age_days = NULL, age_years = NULL, lookup_source = NULL,
-          lookup_status = 'failed', age_status = 'failed', whois_checked_at = NOW() - INTERVAL '31 days',
+          lookup_status = 'failed', whois_checked_at = NOW() - INTERVAL '31 days',
           ad_network = 'protected', ads_txt_status = 'protected', ads_checked_at = NOW() - INTERVAL '15 days', updated_at = NOW() - INTERVAL '31 days'
       WHERE domain = ${domain};
     `;

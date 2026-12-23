@@ -14,6 +14,7 @@ import { upsertDomainFactsAdsBatchSql } from '../../src/modules/domains/domain-f
 import { Semaphore } from '../../src/utils.mjs';
 import { normalizeExternalDomain } from '../../src/domain/pin-intelligence-domain.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { SsrfBlockedError } from '../../src/lib/net-guard.mjs';
 import {
   sqlFrag,
   execComposedSql
@@ -30,6 +31,26 @@ import { redactDomain, redactText } from '../../src/lib/ci-redaction.mjs';
 import { checkPinBackedRollupDue } from './domain-enrich-manifest.mjs';
 
 export { checkPinBackedRollupDue };
+
+const STAGE5_TRANSPORT_OUTAGE_MIN_ZERO_DOMAINS = 5;
+
+function isExcludedStage5OutageError(err) {
+  if (!err) return true;
+  if (err instanceof SsrfBlockedError || err?.code === 'SSRF_BLOCKED' || err?.name === 'SsrfBlockedError') return true;
+  const code = String(err.code || err.cause?.code || '').toUpperCase();
+  if (code === 'ENETUNREACH' || code === 'ENOTFOUND' || code === 'EAI_NONAME' || code === 'ENODATA') return true;
+  if (err.name === 'AbortError' && code !== 'ETIMEDOUT') return true;
+  return false;
+}
+
+function assertStage5NoTransportOutage(tag, { zeroResponseDomains, shardTotalResponses, aborted, softWallClockHit }) {
+  if (aborted || softWallClockHit) return;
+  if (zeroResponseDomains >= STAGE5_TRANSPORT_OUTAGE_MIN_ZERO_DOMAINS && shardTotalResponses === 0) {
+    throw new Error(
+      `[${tag}] Stage 5 transport outage detected: ${zeroResponseDomains} domains failed with zero responses and 0 shard responses.`
+    );
+  }
+}
 
 /**
  * Mode `whois`: Multi-tier RDAP / Port-43 WHOIS / CT Log domain age verification
@@ -49,7 +70,8 @@ export async function runDomainWhoisEnrich(sql, {
   sleepFn = sleep,
   skipStats = undefined,
   enrichBatchFn = null,
-  getStatsFn = null
+  getStatsFn = null,
+  fetchAgeFn = null
 } = {}) {
   const safeWorkerTotal = Math.max(1, Math.floor(Number(workerTotal) || 1));
   const maxWhoisConcurrency = safeWorkerTotal >= 16 ? 3 : Math.max(1, Math.min(5, Math.floor(60 / safeWorkerTotal)));
@@ -77,12 +99,22 @@ export async function runDomainWhoisEnrich(sql, {
     sleepFn,
     ...(typeof enrichBatchFn === 'function' ? { enrichBatchFn } : {}),
     ...(typeof getStatsFn === 'function' ? { getStatsFn } : {}),
+    ...(typeof fetchAgeFn === 'function' ? { fetchAgeFn } : {}),
     onProgress: ({ processed, resolved, failed, stats }) => {
       const elapsedSec = Math.max(1, (Date.now() - startTime) / 1000);
       const rate = (processed / elapsedSec).toFixed(1);
       const prefix = stats ? `${renderProgressBar(stats.checked_domains, stats.total_domains)} | ` : '';
       process.stdout.write(`\r${prefix}WHOIS +${processed} (ok=${resolved}, shielded=${failed}) | ${rate} dom/s`);
     }
+  });
+
+  const zeroResponseDomains = Number(loopRes.zeroResponseDomains || 0);
+  const shardTotalResponses = Number(loopRes.shardTotalResponses || 0);
+  assertStage5NoTransportOutage('DomainWhois', {
+    zeroResponseDomains,
+    shardTotalResponses,
+    aborted: Boolean(signal?.aborted),
+    softWallClockHit: Boolean(loopRes.softWallClockHit)
   });
 
   const totalElapsed = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -94,6 +126,8 @@ export async function runDomainWhoisEnrich(sql, {
     processed: loopRes.processed,
     resolved: loopRes.resolved,
     failed: loopRes.failed,
+    zeroResponseDomains,
+    shardTotalResponses,
     softWallClockHit: Boolean(loopRes.softWallClockHit)
   };
 }
@@ -134,6 +168,8 @@ export async function runDomainAdsEnrich(sql, {
   let processedCount = 0;
   let batchCount = 0;
   let manifestCursor = 0;
+  let zeroResponseDomains = 0;
+  let shardTotalResponses = 0;
   let softWallClockHit = false;
   const detectedCounts = {
     raptive: 0, mediavine: 0, journey: 0, ezoic: 0,
@@ -205,7 +241,9 @@ export async function runDomainAdsEnrich(sql, {
           domain, COALESCE(ad_network, 'unchecked') AS current_ad_network, ad_network,
           ad_manager_domain, primary_pub_id, previous_ad_network, ad_switched_at AS switched_at,
           ad_switched_at, ad_network_history AS network_history, ad_network_history,
-          ads_txt_status, raw_header_snippet, ads_checked_at AS checked_at, ads_checked_at,
+          ads_txt_status, raw_header_snippet, ads_fail_count, ads_retry_after,
+          (ads_retry_after IS NOT NULL AND ads_retry_after > NOW()) AS ads_retry_in_future,
+          ads_checked_at AS checked_at, ads_checked_at,
           updated_at, NOW() AS db_now,
           EXTRACT(EPOCH FROM (NOW() - COALESCE(ads_checked_at, CASE WHEN COALESCE(ad_network, 'unchecked') IN ('failed', 'protected') THEN updated_at ELSE NULL END)))::double precision AS ads_elapsed_secs
         FROM domain_facts
@@ -236,7 +274,12 @@ export async function runDomainAdsEnrich(sql, {
             `  [!] Ad network check failed for ${redactDomain(domain)}: ` +
             `${redactSecrets(redactText(err?.message || String(err), { domains: [domain] }))}`
           );
-          return { domain, current_ad_network: 'failed' };
+          const fallbackOut = { domain, current_ad_network: 'failed' };
+          Object.defineProperty(fallbackOut, '_transport', {
+            value: { gotResponse: false, zeroResponseTransportError: !isExcludedStage5OutageError(err) },
+            enumerable: false
+          });
+          return fallbackOut;
         }
       }))
     );
@@ -252,6 +295,13 @@ export async function runDomainAdsEnrich(sql, {
       if (!r) continue;
       processedCount += 1;
       const net = r.current_ad_network;
+      if (r._transport?.zeroResponseTransportError === true) zeroResponseDomains += 1;
+      if (
+        r._transport?.gotResponse === true ||
+        (!r._transport && !r.cached && net && net !== 'failed' && net !== 'unchecked')
+      ) {
+        shardTotalResponses += 1;
+      }
       if (detectedCounts[net] !== undefined) detectedCounts[net] += 1;
       else detectedCounts.other += 1;
       if (r.previous_ad_network) detectedCounts.switches += 1;
@@ -268,12 +318,19 @@ export async function runDomainAdsEnrich(sql, {
     }
   }
 
+  assertStage5NoTransportOutage('DomainAds', {
+    zeroResponseDomains,
+    shardTotalResponses,
+    aborted: Boolean(signal?.aborted),
+    softWallClockHit
+  });
+
   const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
   console.log(
     `[✓] [DomainAds] Done in ${elapsedSec}s: processed=${processedCount}, batches=${batchCount}, ` +
     `switches=${detectedCounts.switches}${softWallClockHit ? ' [soft-wall-clock]' : ''}`
   );
-  return { processed: processedCount, batches: batchCount, detectedCounts, softWallClockHit };
+  return { processed: processedCount, batches: batchCount, detectedCounts, zeroResponseDomains, shardTotalResponses, softWallClockHit };
 }
 
 /**

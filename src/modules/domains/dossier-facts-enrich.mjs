@@ -8,6 +8,7 @@
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { DOMAIN_RETRY_COOLDOWN_MS } from './enrichment-scope-sql.mjs';
+import { isBackoffWindowActive } from './domain-backoff-sql.mjs';
 import { normalizeMonetizationRecord } from './ad-network-service.mjs';
 import { sanitizeAuthenticAdSwitch } from './domain-velocity-sentinel.mjs';
 
@@ -63,8 +64,11 @@ export async function fetchDomainRollupFastPath(sql, cleanDomain) {
         updated_at_whois,
         domain_expires_at AS expires_at,
         lookup_source,
-        COALESCE(NULLIF(lookup_status, 'pending'), NULLIF(age_status, 'unchecked'), lookup_status) AS lookup_status,
-        age_status,
+        COALESCE(lookup_status, 'pending') AS lookup_status,
+        COALESCE(NULLIF(lookup_status, 'pending'), 'unchecked') AS age_status,
+        whois_fail_count,
+        whois_retry_after,
+        (whois_retry_after IS NOT NULL AND whois_retry_after > NOW()) AS whois_retry_in_future,
         whois_checked_at,
         updated_at,
         CASE
@@ -86,6 +90,9 @@ export async function fetchDomainRollupFastPath(sql, cleanDomain) {
         ad_network_history,
         ads_txt_status,
         raw_header_snippet,
+        ads_fail_count,
+        ads_retry_after,
+        (ads_retry_after IS NOT NULL AND ads_retry_after > NOW()) AS ads_retry_in_future,
         ads_checked_at AS checked_at,
         ads_checked_at
       FROM domain_facts
@@ -97,12 +104,16 @@ export async function fetchDomainRollupFastPath(sql, cleanDomain) {
       return { ageInfo: buildPendingAge(), adInfo: buildPendingAd(null) };
     }
 
-    const whoisCheckedTs = row.whois_checked_at || (
-      (row.lookup_status === 'failed' || row.age_status === 'failed') ? row.updated_at : null
-    );
+    const rawLookupStatus = row.lookup_status || (row.age_status === 'unchecked' ? 'pending' : row.age_status) || null;
+    const wireAgeStatus = (row.age_status && row.age_status !== 'pending')
+      ? row.age_status
+      : (rawLookupStatus && rawLookupStatus !== 'pending' ? rawLookupStatus : 'unchecked');
+    const whoisBackoff = isBackoffWindowActive(row.whois_retry_after, row.whois_retry_in_future);
+    const whoisCheckedTs = row.whois_checked_at || (rawLookupStatus === 'failed' ? row.updated_at : null);
     const whoisCheckedMs = whoisCheckedTs ? new Date(whoisCheckedTs).getTime() : NaN;
-    const isWhoisInCooldown = Number.isFinite(whoisCheckedMs) && (Date.now() - whoisCheckedMs) < DOMAIN_RETRY_COOLDOWN_MS;
-    const hasResolvedAge = row.lookup_status === 'resolved' || row.age_status === 'resolved' || isWhoisInCooldown;
+    const isWhoisInCooldown = whoisBackoff.active
+      || (!whoisBackoff.expired && Number.isFinite(whoisCheckedMs) && (Date.now() - whoisCheckedMs) < DOMAIN_RETRY_COOLDOWN_MS);
+    const hasResolvedAge = rawLookupStatus === 'resolved' || isWhoisInCooldown;
 
     const ageInfo = hasResolvedAge
       ? {
@@ -113,8 +124,8 @@ export async function fetchDomainRollupFastPath(sql, cleanDomain) {
           domain_expires_at: row.expires_at || null,
           expires_at: row.expires_at || null,
           lookup_source: row.lookup_source || null,
-          lookup_status: row.lookup_status || row.age_status || 'resolved',
-          age_status: row.age_status || row.lookup_status || 'resolved',
+          lookup_status: rawLookupStatus || 'resolved',
+          age_status: wireAgeStatus || 'resolved',
           checked_at: row.whois_checked_at || null,
           age_days: row.age_days != null ? Number(row.age_days) : null,
           age_years: row.age_years != null ? Number(row.age_years) : null
@@ -122,17 +133,20 @@ export async function fetchDomainRollupFastPath(sql, cleanDomain) {
       : buildPendingAge();
 
     const currentAdNet = row.current_ad_network || row.ad_network || 'unchecked';
+    const adsBackoff = isBackoffWindowActive(row.ads_retry_after, row.ads_retry_in_future);
     const adsCheckedAt = row.ads_checked_at || row.checked_at || (
       (currentAdNet === 'failed' || currentAdNet === 'protected') ? row.updated_at : null
     );
     const adsCheckedMs = adsCheckedAt ? new Date(adsCheckedAt).getTime() : NaN;
     const adsElapsedMs = Number.isFinite(adsCheckedMs) ? (Date.now() - adsCheckedMs) : Infinity;
-    const isAdFresh = adsElapsedMs < DOMAIN_RETRY_COOLDOWN_MS || (
-      currentAdNet !== 'unchecked' &&
-      currentAdNet !== 'failed' &&
-      currentAdNet !== 'protected' &&
-      adsElapsedMs < (14 * 86400000)
-    );
+    const isAdFresh = adsBackoff.active
+      || (!adsBackoff.expired && adsElapsedMs < DOMAIN_RETRY_COOLDOWN_MS)
+      || (
+        currentAdNet !== 'unchecked' &&
+        currentAdNet !== 'failed' &&
+        currentAdNet !== 'protected' &&
+        adsElapsedMs < (14 * 86400000)
+      );
 
     const adSwitch = sanitizeAuthenticAdSwitch(
       row.ad_network || currentAdNet,

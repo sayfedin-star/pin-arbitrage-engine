@@ -182,7 +182,8 @@ function createDnsLookupFailedError(host, err) {
 }
 
 function validateResolvedRecords(host, records) {
-  const validated = [];
+  const ipv4 = [];
+  const ipv6 = [];
   for (const rec of records) {
     const address = String(rec?.address || '').trim();
     const family = rec?.family === 6 || net.isIP(address) === 6 ? 6 : 4;
@@ -193,9 +194,10 @@ function validateResolvedRecords(host, records) {
         reason: 'RESOLVED_TO_BLOCKED_IP'
       });
     }
-    validated.push({ address, family });
+    if (family === 4) ipv4.push({ address, family });
+    else ipv6.push({ address, family });
   }
-  return validated;
+  return [...ipv4, ...ipv6];
 }
 
 /**

@@ -198,30 +198,49 @@ async function run({ sql: dbSql, signal = null, env = process.env, runModeACreat
     runPhase1ABatchPulseFn: runPhase1ABatchPulse,
     runPhase1BWatchlistFullSweepFn: runPhase1BWatchlistFullSweep
   });
-  if (sweepRes.aborted) return;
+  if (sweepRes.aborted || signal?.aborted) return;
   const { phase1aRes, phase1bRes } = sweepRes;
 
+  const phase1aHttpErrors = Number(phase1aRes?.httpErrorCount || 0);
   console.log(
     `\n✅ Swarm Worker #${cfg.workerIndex + 1}/${cfg.workerTotal} Complete: ` +
-    `Phase 1A pulsed=${phase1aRes.accountsProcessed} (pruned=${phase1aRes.prunedCount}, failedBatches=${Number(phase1aRes?.failedBatches || 0)}) | ` +
+    `Phase 1A pulsed=${phase1aRes.accountsProcessed} (pruned=${phase1aRes.prunedCount}, failedBatches=${Number(phase1aRes?.failedBatches || 0)}, httpErrors=${phase1aHttpErrors}) | ` +
     `Phase 1B fullSweeps=${phase1bRes.sweptCount}/${phase1bRes.eligibleCount}.`
   );
 
   if (cfg.stepSummaryPath) {
     let md = `### 🐝 Swarm Worker #${cfg.workerIndex + 1}/${cfg.workerTotal} Summary\n\n`;
-    md += `- **Phase 1A Pulsed Creators**: **${phase1aRes.accountsProcessed}** (Dead 0/0 & 1/1 Pruned: **${phase1aRes.prunedCount}**, Failed Flush Batches: **${Number(phase1aRes?.failedBatches || 0)}**)\n`;
+    md += `- **Phase 1A Pulsed Creators**: **${phase1aRes.accountsProcessed}** (Dead 0/0 & 1/1 Pruned: **${phase1aRes.prunedCount}**, Failed Flush Batches: **${Number(phase1aRes?.failedBatches || 0)}**, HTTP Errors: **${phase1aHttpErrors}**)\n`;
     md += `- **Phase 1B Watchlist Full Sweeps**: **${phase1bRes.sweptCount}/${phase1bRes.eligibleCount}** (Stamped: **${phase1bRes.stampedCount}**)\n\n`;
     appendStepSummary(md, cfg.stepSummaryPath);
   }
 
+  const countCollection = (col) => (col instanceof Set ? col.size : (Array.isArray(col) ? col.length : Number(col?.size || 0)));
   const phase1aFailedBatches = Number(phase1aRes?.failedBatches || 0);
   const phase1aDroppedCreators = Number(phase1aRes?.droppedCreators || 0);
+  const phase1aFlushed = Number(phase1aRes?.flushedCount || 0);
+  const phase1aTombstoned = Number(phase1aRes?.tombstonedCount || 0);
+  const phase1aTombstonedIdsSize = countCollection(phase1aRes?.tombstonedIds);
+  const phase1aPersonalChurned = Number(phase1aRes?.personalChurnedCount || 0);
+  const phase1aPersonalIdsSize = countCollection(phase1aRes?.personalIds);
+  const phase1aDeadIdsSize = countCollection(phase1aRes?.deadIds);
   const phase1bAttempted = Number(phase1bRes?.attemptedCount ?? phase1bRes?.eligibleCount ?? 0);
   const phase1bSwept = Number(phase1bRes?.sweptCount || 0);
   const phase1bErrors = Array.isArray(phase1bRes?.errors) ? phase1bRes.errors : [];
   const failureReasons = [];
   if (phase1aFailedBatches > 0 || phase1aDroppedCreators > 0) {
     failureReasons.push(`Phase 1A dropped ${phase1aFailedBatches} DB flush batch(es) (${phase1aDroppedCreators} creator(s))`);
+  }
+  if (
+    phase1aHttpErrors > 0 &&
+    phase1aFlushed === 0 &&
+    phase1aTombstoned === 0 &&
+    phase1aTombstonedIdsSize === 0 &&
+    phase1aPersonalChurned === 0 &&
+    phase1aPersonalIdsSize === 0 &&
+    phase1aDeadIdsSize === 0
+  ) {
+    failureReasons.push(`Phase 1A failed 100% of creator pulses (0 flushed, httpErrors=${phase1aHttpErrors})`);
   }
   if (phase1bAttempted > 0 && phase1bSwept === 0 && phase1bErrors.length > 0) {
     failureReasons.push(`Phase 1B failed 100% of attempted sweeps (0/${phase1bAttempted}, errors=${phase1bErrors.length})`);

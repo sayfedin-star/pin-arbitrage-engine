@@ -34,37 +34,36 @@ function withDomainShardMod(dueFrag, workerIndex = 0, workerTotal = 1) {
 }
 
 /**
- * Shared WHOIS due-eligibility WHERE fragment enforcing a unified 24-hour retry cooldown
- * on unchecked, failed, or privacy-shielded lookups (bypassed only when `forceRefresh` with 5m anti-abuse guard).
+ * Shared WHOIS due-eligibility WHERE fragment enforcing exponential backoff via `whois_retry_after`
+ * with a unified 24-hour fallback on unchecked/failed rows (bypassed only when `forceRefresh` with 5m guard).
  */
 export function buildWhoisDueWhereFrag({ forceRefresh = false, workerIndex = 0, workerTotal = 1 } = {}) {
   return withDomainShardMod(sqlFrag`(
     (${Boolean(forceRefresh)} = TRUE AND (df.whois_checked_at IS NULL OR df.whois_checked_at <= NOW() - INTERVAL '5 minutes'))
     OR df.domain IS NULL
     OR (COALESCE(df.lookup_status, 'pending') NOT IN ('resolved', 'failed')
-      AND COALESCE(df.age_status, 'unchecked') NOT IN ('resolved', 'failed')
       AND df.age_days IS NULL AND df.domain_created_at IS NULL
+      AND (df.whois_retry_after IS NULL OR df.whois_retry_after <= NOW())
       AND (df.whois_checked_at IS NULL OR df.whois_checked_at <= NOW() - INTERVAL '24 hours'))
-    OR ((df.lookup_status = 'failed' OR df.age_status = 'failed')
+    OR (df.lookup_status = 'failed'
       AND df.age_days IS NULL AND df.domain_created_at IS NULL
-      AND COALESCE(df.whois_checked_at, df.updated_at) <= NOW() - INTERVAL '24 hours'
-      AND (df.whois_checked_at IS NULL OR df.whois_checked_at <= NOW() - INTERVAL '24 hours'))
+      AND COALESCE(df.whois_retry_after, COALESCE(df.whois_checked_at, df.updated_at) + INTERVAL '24 hours') <= NOW())
   )`, workerIndex, workerTotal);
 }
 
 /**
- * Shared ads.txt due-eligibility WHERE fragment enforcing a unified 24-hour retry cooldown
- * on unchecked, failed, or WAF/HTML-shielded lookups and a 14-day refresh cycle on resolved domains.
+ * Shared ads.txt due-eligibility WHERE fragment enforcing exponential backoff via `ads_retry_after`
+ * with a unified 24-hour fallback on unchecked/failed/protected rows and a 14-day refresh cycle on resolved domains.
  */
 export function buildAdsDueWhereFrag({ forceRefresh = false, workerIndex = 0, workerTotal = 1 } = {}) {
   return withDomainShardMod(sqlFrag`(
     (${Boolean(forceRefresh)} = TRUE AND (df.ads_checked_at IS NULL OR df.ads_checked_at <= NOW() - INTERVAL '5 minutes'))
     OR df.domain IS NULL
     OR ((df.ad_network IS NULL OR df.ad_network = 'unchecked')
+      AND (df.ads_retry_after IS NULL OR df.ads_retry_after <= NOW())
       AND (df.ads_checked_at IS NULL OR df.ads_checked_at <= NOW() - INTERVAL '24 hours'))
     OR (df.ad_network IN ('failed', 'protected')
-      AND COALESCE(df.ads_checked_at, df.updated_at) <= NOW() - INTERVAL '24 hours'
-      AND (df.ads_checked_at IS NULL OR df.ads_checked_at <= NOW() - INTERVAL '24 hours'))
+      AND COALESCE(df.ads_retry_after, COALESCE(df.ads_checked_at, df.updated_at) + INTERVAL '24 hours') <= NOW())
     OR (df.ad_network IS NOT NULL AND df.ad_network NOT IN ('unchecked', 'failed', 'protected')
       AND df.ads_checked_at IS NOT NULL AND df.ads_checked_at <= NOW() - INTERVAL '14 days')
   )`, workerIndex, workerTotal);

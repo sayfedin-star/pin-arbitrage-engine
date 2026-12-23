@@ -110,14 +110,40 @@ function buildAlternateAdsHost(rawHost) {
   return `www.${host}`;
 }
 
+function isExcludedSsrfOrDnsError(err, depth = 0) {
+  if (!err || depth > 4) return false;
+  if (err instanceof SsrfBlockedError || err?.code === 'SSRF_BLOCKED' || err?.name === 'SsrfBlockedError') return true;
+  const code = String(err.code || '').toUpperCase();
+  if (code === 'ENOTFOUND' || code === 'EAI_NONAME' || code === 'ENODATA' || code === 'DNS_LOOKUP_FAILED') return true;
+  return Boolean(err.cause && isExcludedSsrfOrDnsError(err.cause, depth + 1));
+}
+
+function isIpv6EnetsUnreachableError(err, depth = 0) {
+  if (!err || depth > 4) return false;
+  if (String(err.code || '').toUpperCase() === 'ENETUNREACH') return true;
+  if (err.cause && isIpv6EnetsUnreachableError(err.cause, depth + 1)) return true;
+  if (Array.isArray(err.errors) && err.errors.length > 0) {
+    return err.errors.every((inner) => isIpv6EnetsUnreachableError(inner, depth + 1));
+  }
+  return false;
+}
+
+function isAbortOnlyError(err, depth = 0) {
+  if (!err || depth > 4) return false;
+  if (err.name === 'AbortError' && String(err.code || '').toUpperCase() !== 'ETIMEDOUT') return true;
+  return Boolean(err.cause && isAbortOnlyError(err.cause, depth + 1));
+}
+
 async function fetchAdsTxtAttempt(host, fetchImpl, headers) {
   const targetUrl = `https://${host}/ads.txt`;
+  let receivedHttpStatus = 0;
   try {
     const res = await fetchImpl(targetUrl, {
       headers,
       timeoutMs: 6000,
       maxRedirects: 5
     });
+    receivedHttpStatus = Number(res?.status) || 0;
 
     if (hasWafMitigationHeaders(res.headers) || SHIELDED_HTTP_STATUSES.has(res.status)) {
       await cancelBodyQuietly(res);
@@ -149,20 +175,33 @@ async function fetchAdsTxtAttempt(host, fetchImpl, headers) {
 
     return { ok: true, status: 'resolved', content: chunks, httpStatus: res.status };
   } catch (err) {
-    if (err instanceof SsrfBlockedError || err?.code === 'SSRF_BLOCKED') {
-      return { ok: false, status: 'failed', content: '', error: `Blocked unsafe target: ${err.message}`, _ssrfBlocked: true };
+    if (receivedHttpStatus > 0) {
+      return { ok: false, status: 'failed', content: '', httpStatus: receivedHttpStatus, error: err?.message || 'Body read error', _networkError: true };
     }
+    if (err instanceof SsrfBlockedError || err?.code === 'SSRF_BLOCKED' || err?.name === 'SsrfBlockedError') {
+      return { ok: false, status: 'failed', content: '', error: `Blocked unsafe target: ${err.message}`, _ssrfBlocked: true, _transportOutageCandidate: false };
+    }
+    const excluded = isExcludedSsrfOrDnsError(err) || isIpv6EnetsUnreachableError(err) || isAbortOnlyError(err);
     if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
-      return { ok: false, status: 'failed', content: '', error: 'Timeout after 6000ms', _networkError: true };
+      return { ok: false, status: 'failed', content: '', error: 'Timeout after 6000ms', _networkError: true, _transportOutageCandidate: !excluded };
     }
-    return { ok: false, status: 'failed', content: '', error: err?.message || 'Network error', _networkError: true };
+    return { ok: false, status: 'failed', content: '', error: err?.message || 'Network error', _networkError: true, _transportOutageCandidate: !excluded };
   }
 }
 
-function stripInternalFlags(result) {
-  const { _ssrfBlocked, _networkError, ...clean } = result;
+function finalizeAdsResult(result, primary, fallback = null) {
+  const { _ssrfBlocked, _networkError, _transportOutageCandidate, ...clean } = result;
   void _ssrfBlocked;
   void _networkError;
+  void _transportOutageCandidate;
+  const gotResponse = (Number(primary?.httpStatus) > 0) || (Number(fallback?.httpStatus) > 0);
+  const zeroResponseTransportError = !gotResponse && Boolean(
+    primary?._transportOutageCandidate === true || fallback?._transportOutageCandidate === true
+  );
+  Object.defineProperty(clean, '_transport', {
+    value: { gotResponse, zeroResponseTransportError },
+    enumerable: false
+  });
   return clean;
 }
 
@@ -189,20 +228,20 @@ export async function fetchAdsTxt(cleanDomain, { fetchImpl = safeExternalFetch }
     (primary.status === 'not_found' && primary.httpStatus === 404) ||
     (primary.status === 'failed' && primary._networkError === true)
   );
-  if (!shouldFallback) return stripInternalFlags(primary);
+  if (!shouldFallback) return finalizeAdsResult(primary, primary);
 
   const altHost = buildAlternateAdsHost(cleanDomain);
-  if (!altHost) return stripInternalFlags(primary);
+  if (!altHost) return finalizeAdsResult(primary, primary);
 
   const fallback = await fetchAdsTxtAttempt(altHost, fetchImpl, headers);
   if (fallback.status === 'resolved' || fallback.status === 'protected') {
-    return stripInternalFlags(fallback);
+    return finalizeAdsResult(fallback, primary, fallback);
   }
   if (primary.status === 'not_found') {
-    return stripInternalFlags(primary);
+    return finalizeAdsResult(primary, primary, fallback);
   }
   if (fallback.status === 'not_found') {
-    return stripInternalFlags(fallback);
+    return finalizeAdsResult(fallback, primary, fallback);
   }
-  return stripInternalFlags(fallback);
+  return finalizeAdsResult(fallback, primary, fallback);
 }

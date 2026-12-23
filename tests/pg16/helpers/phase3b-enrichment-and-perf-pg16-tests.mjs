@@ -135,10 +135,10 @@ export async function runPhase3bEnrichmentAndPerfPg16Tests(sql) {
       throwOnDbError: true,
       resolveDatesFn: async () => ({ created: null, updated: null, expires: null, source: null })
     });
-    const [afterNullFail] = await tx`SELECT domain_created_at, age_days, lookup_source, lookup_status, age_status FROM public.domain_facts WHERE domain = 'p3b4-whois-lock.com';`;
+    const [afterNullFail] = await tx`SELECT domain_created_at, age_days, lookup_source, lookup_status FROM public.domain_facts WHERE domain = 'p3b4-whois-lock.com';`;
     assert.equal(new Date(afterNullFail.domain_created_at).toISOString(), '2017-03-15T00:00:00.000Z', 'WHOIS failure must never NULL-wipe domain_created_at');
     assert.ok(Number(afterNullFail.age_days) > 1000, 'WHOIS failure must never NULL-wipe age_days');
-    assert.deepEqual([afterNullFail.lookup_source, afterNullFail.lookup_status, afterNullFail.age_status], ['verisign', 'resolved', 'resolved']);
+    assert.deepEqual([afterNullFail.lookup_source, afterNullFail.lookup_status], ['verisign', 'resolved']);
 
     // Force-refresh Tier-4 crt_sh must NOT degrade authoritative verisign date/source
     await fetchAndCacheDomainAge(tx, 'p3b4-whois-lock.com', {
@@ -220,7 +220,6 @@ export async function runPhase3bEnrichmentAndPerfPg16Tests(sql) {
         age_days = COALESCE(age_days, 500),
         age_years = COALESCE(age_years, 1.37),
         lookup_status = 'resolved',
-        age_status = 'resolved',
         ad_network = CASE WHEN domain = 'p3b4-html-shield.com' THEN 'protected' ELSE COALESCE(NULLIF(ad_network, 'unchecked'), 'mediavine') END,
         ads_txt_status = CASE WHEN domain = 'p3b4-html-shield.com' THEN 'protected' ELSE 'resolved' END,
         whois_checked_at = NOW() - INTERVAL '1 hour',
@@ -229,12 +228,12 @@ export async function runPhase3bEnrichmentAndPerfPg16Tests(sql) {
       WHERE domain IN ('p3b4-whois-lock.com', 'p3b4-ads-lock.com', 'p3b4-html-shield.com');
     `;
     await tx`
-      INSERT INTO public.domain_facts (domain, lookup_status, age_status, ad_network, ads_txt_status, whois_checked_at, ads_checked_at, updated_at)
+      INSERT INTO public.domain_facts (domain, lookup_status, ad_network, ads_txt_status, whois_checked_at, ads_checked_at, updated_at)
       VALUES
-        ('p3b4-cooldown-w.com', 'failed', 'failed', 'mediavine', 'resolved', NOW() - INTERVAL '23 hours', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '23 hours'),
-        ('p3b4-cooldown-a.com', 'resolved', 'resolved', 'protected', 'protected', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '23 hours', NOW() - INTERVAL '23 hours')
+        ('p3b4-cooldown-w.com', 'failed', 'mediavine', 'resolved', NOW() - INTERVAL '23 hours', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '23 hours'),
+        ('p3b4-cooldown-a.com', 'resolved', 'protected', 'protected', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '23 hours', NOW() - INTERVAL '23 hours')
       ON CONFLICT (domain) DO UPDATE SET
-        lookup_status = EXCLUDED.lookup_status, age_status = EXCLUDED.age_status,
+        lookup_status = EXCLUDED.lookup_status,
         ad_network = EXCLUDED.ad_network, ads_txt_status = EXCLUDED.ads_txt_status,
         whois_checked_at = EXCLUDED.whois_checked_at, ads_checked_at = EXCLUDED.ads_checked_at, updated_at = EXCLUDED.updated_at;
     `;
@@ -289,8 +288,8 @@ export async function runPhase3bEnrichmentAndPerfPg16Tests(sql) {
       SELECT ${wsPerf2.id}::int, d, 5, 3, 1200, 120, 15, 15, NOW() FROM UNNEST(${ws2PerfDomains}::text[]) AS t(d);
     `;
     await sql`
-      INSERT INTO public.domain_facts (domain, lookup_status, age_status, age_days, domain_created_at, ad_network, ads_txt_status, whois_checked_at, ads_checked_at)
-      SELECT d, 'resolved', 'resolved', 900, NOW() - INTERVAL '900 days', 'mediavine', 'resolved', NOW(), NOW()
+      INSERT INTO public.domain_facts (domain, lookup_status, age_days, domain_created_at, ad_network, ads_txt_status, whois_checked_at, ads_checked_at)
+      SELECT d, 'resolved', 900, NOW() - INTERVAL '900 days', 'mediavine', 'resolved', NOW(), NOW()
       FROM UNNEST(${perfDomains}::text[]) AS t(d)
       ON CONFLICT (domain) DO NOTHING;
     `;

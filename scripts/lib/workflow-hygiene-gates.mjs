@@ -1,0 +1,179 @@
+/**
+ * scripts/lib/workflow-hygiene-gates.mjs
+ *
+ * PR #40 Pillar 2 static CI workflow hygiene locks (`<= 180 NL`, 0 SCCs):
+ *  1. Fail-closed zero-checkout `ubuntu-slim` `finalize-gate` across Stages 1-5.
+ *  2. Zero inline `exit 1` in Stage 1 `consolidate` (preserves `outputs.needs_resume`).
+ *  3. Stage 1 & 2 Cache-vs-Fan-Out split with cheap `/api/cache/invalidate` fallback.
+ */
+
+import {
+  SETUP_BRIDGE_ACTION_RE, SETUP_PAE_NODE_ACTION_RE, NOTIFY_FANOUT_ACTION_RE,
+  splitJobSteps, normalizeStepLines, scanYamlSectionEntries, collectMultilineKeyEntries, unquoteScalar
+} from './workflow-hygiene-rules.mjs';
+
+const STAGE_FINALIZE_GATE_SPECS = Object.freeze({
+  'keyword-intelligence-velocity.yml': ['dispatch', 'phase1a-serp', 'phase1b-velocity', 'consolidate'],
+  'crawler-pipeline.yml': ['dispatch', 'crawl-fleet', 'consolidate'],
+  'taxonomy-harvester.yml': ['plan-fleet', 'harvest-shard', 'finalize-and-notify'],
+  'creator-profile-metrics.yml': ['plan-metrics', 'sync-metrics', 'notify-cache'],
+  'domain-intelligence.yml': ['plan-domains', 'enrich-domains', 'rollup-and-notify']
+});
+const FANOUT_SPLIT_SPECS = Object.freeze({
+  'keyword-intelligence-velocity.yml': {
+    upstreamJobs: ['phase1a-serp', 'phase1b-velocity'], requireNoResume: true,
+    allowZeroTaskIntakeSkip: true, marker: 'scripts/keyword-fleet.mjs --stage=consolidate'
+  },
+  'crawler-pipeline.yml': {
+    upstreamJobs: ['crawl-fleet'], requireNoResume: false,
+    allowZeroTaskIntakeSkip: false, marker: 'scripts/creator-fleet.mjs --stage=consolidate'
+  }
+});
+const IF_KEY_SET = new Set(['if']);
+const GATE_BANS = Object.freeze([
+  [/^\s*(?:-\s*)?uses:\s*['"]?actions\/checkout@/m, 'zero-checkout gate must not invoke actions/checkout.'],
+  [SETUP_BRIDGE_ACTION_RE, 'zero-DB gate must not invoke setup-db-bridge.'],
+  [SETUP_PAE_NODE_ACTION_RE, 'ubuntu-slim gate must not invoke setup-pae-node.'],
+  [NOTIFY_FANOUT_ACTION_RE, 'zero-secret gate must not invoke notify-fanout.'],
+  [/\bsecrets\s*(?:\.|\[)/, 'zero-secret gate must not reference secrets.*.']
+]);
+const NONZERO_EXIT_RE = /\bexit\s+[1-9]\d*\b/;
+const normExpr = (raw) => String(raw || '').replace(/\s+/g, ' ').trim();
+const isEqStr = (c, l, r) => c === `${l} == '${r}'` || c === `${l} == "${r}"`;
+const isNeqStr = (c, l, r) => c === `${l} != '${r}'` || c === `${l} != "${r}"`;
+
+function unwrapParens(raw) {
+  let s = normExpr(raw);
+  if (s.startsWith('${{') && s.endsWith('}}')) s = normExpr(s.slice(3, -2));
+  while (s.startsWith('(') && s.endsWith(')')) {
+    let depth = 0, quote = null, wrapsAll = true;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (quote) { if (ch === quote) quote = null; } else if (ch === "'" || ch === '"') quote = ch;
+      else if (ch === '(') depth++;
+      else if (ch === ')') { depth--; if (depth === 0 && i < s.length - 1) { wrapsAll = false; break; } }
+    }
+    if (!wrapsAll || depth !== 0) break;
+    s = normExpr(s.slice(1, -1));
+  }
+  return s;
+}
+
+function splitTopLevelOp(expr, opChar) {
+  const s = unwrapParens(expr), parts = [];
+  let depth = 0, quote = null, start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) { if (ch === quote) quote = null; } else if (ch === "'" || ch === '"') quote = ch;
+    else if (ch === '(') depth++;
+    else if (ch === ')' && depth > 0) depth--;
+    else if (depth === 0 && ch === opChar && s[i + 1] === opChar) { parts.push(unwrapParens(s.slice(start, i))); start = i + 2; i++; }
+  }
+  parts.push(unwrapParens(s.slice(start)));
+  return parts.filter(Boolean);
+}
+
+function extractNeedsSet(headerLines) {
+  const out = new Set();
+  for (let i = 0; i < headerLines.length; i++) {
+    const m = headerLines[i].match(/^    needs:(.*)$/);
+    if (!m) continue;
+    const inline = m[1].replace(/\s+#.*$/, '').trim();
+    if (inline.startsWith('[') && inline.endsWith(']')) {
+      for (const tok of inline.slice(1, -1).split(',')) { const c = unquoteScalar(tok); if (c) out.add(c); }
+    } else if (inline) { const c = unquoteScalar(inline); if (c) out.add(c); }
+    else for (let j = i + 1; j < headerLines.length; j++) {
+      if (!headerLines[j].trim() || /^\s*#/.test(headerLines[j])) continue;
+      const item = headerLines[j].match(/^ {6,}-\s+(\S.*)$/);
+      if (!item) break;
+      const c = unquoteScalar(item[1]); if (c) out.add(c);
+    }
+  }
+  return out;
+}
+
+function extractStepRunBody(stepLines) {
+  const norm = normalizeStepLines(stepLines);
+  for (let i = 0; i < norm.length; i++) {
+    const m = norm[i].match(/^( +)run:(.*)$/);
+    if (!m) continue;
+    const indent = m[1].length, inline = m[2].replace(/\s+#.*$/, '').trim();
+    if (inline && !/^[|>](?:[+-]?\d*|\d+[+-]?)$/.test(inline)) return inline;
+    const body = [];
+    for (let j = i + 1; j < norm.length; j++) {
+      if (!norm[j].trim()) { body.push(''); continue; }
+      if ((norm[j].match(/^( *)/)?.[1]?.length ?? 0) <= indent) break;
+      body.push(norm[j]);
+    }
+    return body.join('\n');
+  }
+  return null;
+}
+
+function checkFinalizeGateJob(fileName, reqNeeds, jobs, errors) {
+  const gateLines = jobs.get('finalize-gate');
+  if (!gateLines) { errors.push(`${fileName}: missing fail-closed terminal job "finalize-gate".`); return; }
+  const gateText = gateLines.join('\n'), { headerLines, steps } = splitJobSteps(gateLines), headText = headerLines.join('\n');
+  if (!/^\s*runs-on:\s*['"]?ubuntu-slim['"]?\s*(?:#.*)?$/m.test(headText)) errors.push(`${fileName} [job:finalize-gate]: must use runs-on: ubuntu-slim.`);
+  const tmVal = Number(headText.match(/^\s*timeout-minutes:\s*(\d+)\s*(?:#.*)?$/m)?.[1] || 0);
+  if (tmVal < 1 || tmVal > 5) errors.push(`${fileName} [job:finalize-gate]: timeout-minutes must be 1..5 (got ${tmVal || 'unset'}).`);
+  for (const [re, msg] of GATE_BANS) if (re.test(gateText)) errors.push(`${fileName} [job:finalize-gate]: ${msg}`);
+  const actualNeeds = extractNeedsSet(headerLines);
+  for (const dep of reqNeeds) if (!actualNeeds.has(dep)) errors.push(`${fileName} [job:finalize-gate]: needs must include "${dep}".`);
+  const andClauses = splitTopLevelOp(collectMultilineKeyEntries(headerLines, IF_KEY_SET)[0]?.value || '', '&');
+  if (!andClauses.includes('always()') || !andClauses.includes('!cancelled()')) errors.push(`${fileName} [job:finalize-gate]: if: must gate on always() && !cancelled().`);
+  const orBranches = splitTopLevelOp(andClauses.find((c) => c !== 'always()' && c !== '!cancelled()') || '', '|');
+  for (const dep of reqNeeds) {
+    const lhs = `needs.${dep}.result`;
+    if (!orBranches.some((br) => { const p = splitTopLevelOp(br, '&'); return p.length === 2 && p.some((c) => isNeqStr(c, lhs, 'success')) && p.some((c) => isNeqStr(c, lhs, 'skipped')); })) errors.push(`${fileName} [job:finalize-gate]: if: must fail-closed on "${dep}" while allowing 'success' and 'skipped'.`);
+  }
+  const runBodies = steps.map(extractStepRunBody).filter((b) => b !== null);
+  if (!runBodies.some((b) => /\bexit\s+1\b/.test(b))) errors.push(`${fileName} [job:finalize-gate]: must execute exit 1 in a run: step.`);
+  if (runBodies.some((b) => b.includes('${{') && b.includes('}}'))) errors.push(`${fileName} [job:finalize-gate]: forbidden \${{ ... }} interpolation inside run: block.`);
+}
+
+function isConsolidateOutcomeClause(clause, allowZeroTaskIntakeSkip) {
+  if (isEqStr(clause, 'steps.consolidate.outcome', 'success')) return true;
+  if (!allowZeroTaskIntakeSkip) return false;
+  const orParts = splitTopLevelOp(clause, '|');
+  if (orParts.length !== 2 || !orParts.some((p) => isEqStr(p, 'steps.consolidate.outcome', 'success'))) return false;
+  const skipAnd = splitTopLevelOp(orParts.find((p) => !isEqStr(p, 'steps.consolidate.outcome', 'success')) || '', '&');
+  return skipAnd.some((c) => isEqStr(c, 'steps.consolidate.outcome', 'skipped')) && skipAnd.some((c) => isEqStr(c, 'needs.dispatch.outputs.task_count', '0')) && skipAnd.some((c) => isNeqStr(c, 'inputs.intake_batch_id', ''));
+}
+
+function checkStageFanoutSplit(fileName, spec, jobs, errors) {
+  const consLines = jobs.get('consolidate');
+  if (!consLines) return;
+  let hasConsolidateId = false;
+  const [fanoutSteps, invalidateSteps] = [[], []];
+  for (const stepLines of splitJobSteps(consLines).steps) {
+    const norm = normalizeStepLines(stepLines), runBody = extractStepRunBody(stepLines);
+    if (fileName === 'keyword-intelligence-velocity.yml' && runBody && NONZERO_EXIT_RE.test(runBody)) errors.push('keyword-intelligence-velocity.yml [job:consolidate]: inline exit 1 is forbidden (breaks outputs.needs_resume — use finalize-gate).');
+    if (runBody?.includes(spec.marker) && norm.some((l) => /^\s*id:\s*['"]?consolidate['"]?\s*(?:#.*)?$/.test(l))) hasConsolidateId = true;
+    if (!NOTIFY_FANOUT_ACTION_RE.test(stepLines.join('\n'))) continue;
+    const secIndent = (stepLines[0].match(/^(\s*)-\s/)?.[1]?.length ?? 6) + 2;
+    const endpoint = scanYamlSectionEntries(norm, secIndent, 'with').find(([k]) => k === 'endpoint')?.[1] || '';
+    const ifVal = collectMultilineKeyEntries(norm, IF_KEY_SET)[0]?.value || '';
+    const [hasF, hasI] = [endpoint.includes('/api/cache/post-crawl-fanout'), endpoint.includes('/api/cache/invalidate')];
+    if (hasF && hasI) errors.push(`${fileName} [job:consolidate]: must split /api/cache/post-crawl-fanout and /api/cache/invalidate into separate notify-fanout steps.`);
+    else if (hasF) fanoutSteps.push(ifVal); else if (hasI) invalidateSteps.push(ifVal);
+  }
+  if (!hasConsolidateId) errors.push(`${fileName} [job:consolidate]: consolidation run step must declare id: consolidate.`);
+  if (fanoutSteps.length === 0) errors.push(`${fileName} [job:consolidate]: missing gated /api/cache/post-crawl-fanout notify-fanout step.`);
+  for (const ifVal of fanoutSteps) {
+    const andClauses = splitTopLevelOp(ifVal, '&');
+    if (!andClauses.some((c) => isNeqStr(c, 'inputs.trigger_source', 'overnight'))) errors.push(`${fileName} [job:consolidate]: /api/cache/post-crawl-fanout must require inputs.trigger_source != 'overnight'.`);
+    if (!andClauses.some((c) => isConsolidateOutcomeClause(c, spec.allowZeroTaskIntakeSkip))) errors.push(`${fileName} [job:consolidate]: /api/cache/post-crawl-fanout must require steps.consolidate.outcome == 'success'.`);
+    for (const up of spec.upstreamJobs) {
+      const lhs = `needs.${up}.result`;
+      if (!andClauses.some((c) => { const p = splitTopLevelOp(c, '|'); return p.length === 2 && p.some((x) => isEqStr(x, lhs, 'success')) && p.some((x) => isEqStr(x, lhs, 'skipped')); })) errors.push(`${fileName} [job:consolidate]: /api/cache/post-crawl-fanout must gate on ${up} success/skipped.`);
+    }
+    if (spec.requireNoResume && !andClauses.some((c) => isNeqStr(c, 'steps.consolidate.outputs.resume_dispatched', 'true'))) errors.push(`${fileName} [job:consolidate]: /api/cache/post-crawl-fanout must require steps.consolidate.outputs.resume_dispatched != 'true'.`);
+  }
+  if (!invalidateSteps.some((v) => { const a = splitTopLevelOp(v, '&'); return a.includes('always()') && a.includes('!cancelled()') && a.some((c) => (c.startsWith('!(') && (c.includes('trigger_source') || c.includes('consolidate.outcome'))) || /\.outcome\s*==\s*['"]skipped['"]/.test(c)); })) errors.push(`${fileName} [job:consolidate]: missing cheap /api/cache/invalidate fallback gated on always() && !cancelled() when fan-out did not run.`);
+}
+
+export function checkStageFailClosedGatesAndFanoutSplit(fileName, jobs, errors) {
+  if (STAGE_FINALIZE_GATE_SPECS[fileName]) checkFinalizeGateJob(fileName, STAGE_FINALIZE_GATE_SPECS[fileName], jobs, errors);
+  if (FANOUT_SPLIT_SPECS[fileName]) checkStageFanoutSplit(fileName, FANOUT_SPLIT_SPECS[fileName], jobs, errors);
+}

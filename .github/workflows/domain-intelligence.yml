@@ -277,3 +277,22 @@ jobs:
           timeout-seconds: '15'
           max-attempts: '3'
           label: 'VPS global cache invalidation [domains,pins,folders,pulse]'
+
+  # ============================================================================
+  # STAGE 3: Fail-Closed Terminal Gate
+  # ============================================================================
+  finalize-gate:
+    name: Stage 3 - Fail-Closed Terminal Gate
+    needs: [plan-domains, enrich-domains, rollup-and-notify]
+    if: always() && !cancelled() && ((needs.plan-domains.result != 'success' && needs.plan-domains.result != 'skipped') || (needs.enrich-domains.result != 'success' && needs.enrich-domains.result != 'skipped') || (needs.rollup-and-notify.result != 'success' && needs.rollup-and-notify.result != 'skipped'))
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: 1. Fail workflow if any upstream stage failed
+        env:
+          PLAN_DOMAINS_RESULT: ${{ needs.plan-domains.result }}
+          ENRICH_DOMAINS_RESULT: ${{ needs.enrich-domains.result }}
+          ROLLUP_AND_NOTIFY_RESULT: ${{ needs.rollup-and-notify.result }}
+        run: |
+          echo "Domain Intelligence finalize-gate failed: plan-domains=${PLAN_DOMAINS_RESULT}, enrich-domains=${ENRICH_DOMAINS_RESULT}, rollup-and-notify=${ROLLUP_AND_NOTIFY_RESULT}"
+          exit 1

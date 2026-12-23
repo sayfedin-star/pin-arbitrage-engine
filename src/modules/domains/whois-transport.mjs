@@ -30,6 +30,23 @@ export function escapeSqlLike(str) {
   return escapeSqlWildcards(str.trim().toLowerCase());
 }
 
+function isAbortOnlyError(err, depth = 0) {
+  if (!err || depth > 4) return false;
+  if (err.name === 'AbortError' && String(err.code || '').toUpperCase() !== 'ETIMEDOUT') return true;
+  if (err.cause && isAbortOnlyError(err.cause, depth + 1)) return true;
+  return false;
+}
+
+function isIpv6EnetsUnreachableError(err, depth = 0) {
+  if (!err || depth > 4) return false;
+  if (String(err.code || '').toUpperCase() === 'ENETUNREACH') return true;
+  if (err.cause && isIpv6EnetsUnreachableError(err.cause, depth + 1)) return true;
+  if (Array.isArray(err.errors) && err.errors.length > 0) {
+    return err.errors.every((inner) => isIpv6EnetsUnreachableError(inner, depth + 1));
+  }
+  return false;
+}
+
 /**
  * Multi-tier registration date resolver:
  * Tier 1: SSRF-guarded HTTPS RDAP primary (authoritative registry RDAP -> rdap.org HTTPS RDAP)
@@ -52,13 +69,30 @@ export async function resolveDomainRegistrationDates(
   let ageDays = null;
   let ageYears = null;
   let source = null;
+  let receivedAnyResponse = false;
+  let transportFailureCount = 0;
+  let nonOutageAbortCount = 0;
+
+  const trackedFetchImpl = async (url, init) => {
+    try {
+      const res = await fetchImpl(url, init);
+      if (res && (Number(res.status) > 0 || res.ok === true)) {
+        receivedAnyResponse = true;
+      }
+      return res;
+    } catch (err) {
+      if (isAbortOnlyError(err)) nonOutageAbortCount += 1;
+      else if (!isIpv6EnetsUnreachableError(err)) transportFailureCount += 1;
+      throw err;
+    }
+  };
 
   // Tier 1a: Direct Authoritative Registry HTTPS RDAP (sub-second latency, zero Cloudflare blocking)
   const directRdap = resolveDirectRdapEndpoint(cleanDomain);
 
   if (directRdap) {
     try {
-      const rdapRes = await fetchImpl(directRdap.url, {
+      const rdapRes = await trackedFetchImpl(directRdap.url, {
         headers: {
           'Accept': 'application/rdap+json, application/json',
           'User-Agent': 'Mozilla/5.0 (compatible; PinArbitrageEngine/1.0)'
@@ -85,7 +119,7 @@ export async function resolveDomainRegistrationDates(
   // Tier 1b: SSRF-guarded HTTPS RDAP Primary Bootstrap (rdap.org) for ccTLDs / unmapped registries / direct fallback
   if (!created) {
     try {
-      const rdap = await queryWhoisHttpsRdap(cleanDomain, { fetchImpl });
+      const rdap = await queryWhoisHttpsRdap(cleanDomain, { fetchImpl: trackedFetchImpl });
       const validCreated = parseValidRegDateIso(rdap?.createdAt);
       if (validCreated) {
         created = validCreated;
@@ -100,7 +134,8 @@ export async function resolveDomainRegistrationDates(
   if (!created && !skipSocketWhois) {
     try {
       const whoisRaw = await queryWhoisSocketFn(cleanDomain);
-      if (whoisRaw) {
+      if (typeof whoisRaw === 'string' && whoisRaw.trim().length > 0) {
+        receivedAnyResponse = true;
         const regMatch = whoisRaw.match(/(?:^|\n)\s*(?:Creation Date|Created On|Registration Time|Registered on|Domain Registration Date|registered|created):\s*([^\r\n]+)/i);
         const updMatch = whoisRaw.match(/(?:^|\n)\s*(?:Updated Date|Last Updated On|Last Modified|Last Updated|Changed):\s*([^\r\n]+)/i);
         const expMatch = whoisRaw.match(/(?:^|\n)\s*(?:Registry Expiry Date|Registrar Registration Expiration Date|Expiration Date|Expiry Date|Expires on|Renewal Date|paid-till):\s*([^\r\n]+)/i);
@@ -112,14 +147,17 @@ export async function resolveDomainRegistrationDates(
           source = 'whois_socket';
         }
       }
-    } catch (_) {}
+    } catch (sockErr) {
+      if (isAbortOnlyError(sockErr)) nonOutageAbortCount += 1;
+      else if (!isIpv6EnetsUnreachableError(sockErr)) transportFailureCount += 1;
+    }
   }
 
   // Tier 3: Fallback Multi-TLD Resolver Gateway (api.domainee.dev)
   if (!created) {
     try {
       const apiUrl = `https://api.domainee.dev/v1/tools/domain-age-checker?domain=${encodeURIComponent(`http://${cleanDomain}/`)}`;
-      const res = await fetchImpl(apiUrl, {
+      const res = await trackedFetchImpl(apiUrl, {
         headers: {
           'Accept': 'application/json',
           'User-Agent': 'Mozilla/5.0 (compatible; PinArbitrageEngine/1.0)'
@@ -152,7 +190,7 @@ export async function resolveDomainRegistrationDates(
     let crtRes;
     try {
       const crtUrl = `https://crt.sh/?q=${encodeURIComponent(cleanDomain)}&output=json`;
-      crtRes = await fetchImpl(crtUrl, {
+      crtRes = await trackedFetchImpl(crtUrl, {
         headers: {
           'Accept': 'application/json',
           'User-Agent': 'Mozilla/5.0 (compatible; PinArbitrageEngine/1.0)'
@@ -189,5 +227,13 @@ export async function resolveDomainRegistrationDates(
     }
   }
 
-  return { created, updated, expires, ageDays, ageYears, source };
+  const out = { created, updated, expires, ageDays, ageYears, source };
+  Object.defineProperty(out, '_transport', {
+    value: {
+      gotResponse: receivedAnyResponse,
+      zeroResponseTransportError: !receivedAnyResponse && transportFailureCount > 0 && nonOutageAbortCount === 0
+    },
+    enumerable: false
+  });
+  return out;
 }

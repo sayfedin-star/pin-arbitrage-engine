@@ -137,7 +137,7 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
     await tx`INSERT INTO public.universal_master_pins (pin_id, title, creator_username, clean_domain, save_count, is_hydrated, visual_annotations) VALUES (${pinSla}, 'SLA Pin', 'sla_creator_fresh', 'sla-fresh-domain.com', 400, TRUE, ${jsonbParam(tx, ['SLA Fresh Tag'])});`;
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws.id}, ${kw.id}, ${pinSla}, 1, FALSE);`;
     await tx`INSERT INTO public.competitor_profiles (username, monthly_reach, profile_views, last_synced_at) VALUES ('sla_creator_fresh', 25000, 40000, NOW());`;
-    await tx`INSERT INTO public.domain_facts (domain, ad_network, ads_txt_status, lookup_status, age_status, age_days, domain_created_at, whois_checked_at, ads_checked_at) VALUES ('sla-fresh-domain.com', 'mediavine', 'verified', 'resolved', 'resolved', 900, NOW() - INTERVAL '900 days', NOW(), NOW());`;
+    await tx`INSERT INTO public.domain_facts (domain, ad_network, ads_txt_status, lookup_status, age_days, domain_created_at, whois_checked_at, ads_checked_at) VALUES ('sla-fresh-domain.com', 'mediavine', 'verified', 'resolved', 900, NOW() - INTERVAL '900 days', NOW(), NOW());`;
     await tx`INSERT INTO public.domain_intelligence_rollup (workspace_id, domain, refreshed_at) VALUES (${ws.id}, 'sla-fresh-domain.com', NOW());`;
     await tx`
       INSERT INTO public.pinterest_interest_taxonomy (country, slug, mapped, interest_id, expires_at, updated_at)
@@ -245,11 +245,11 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
       await tx`INSERT INTO public.domain_intelligence_rollup (workspace_id, domain, refreshed_at) VALUES (${ws.id}, ${dom}, NOW());`;
     }
     await tx`
-      INSERT INTO public.domain_facts (domain, ad_network, ads_txt_status, lookup_status, age_status, age_days, domain_created_at, whois_checked_at, ads_checked_at, updated_at)
+      INSERT INTO public.domain_facts (domain, ad_network, ads_txt_status, lookup_status, age_days, domain_created_at, whois_checked_at, ads_checked_at, updated_at)
       VALUES
-        ('p2-whois-failed.com', 'mediavine', 'verified', 'failed', 'failed', NULL, NULL, NOW() - INTERVAL '12 hours', NOW() - INTERVAL '12 hours', NOW()),
-        ('p2-whois-shielded.com', 'protected', 'protected', 'pending', 'unchecked', NULL, NULL, NOW() - INTERVAL '18 hours', NOW() - INTERVAL '18 hours', NOW()),
-        ('p2-ads-failed.com', 'failed', 'failed', 'resolved', 'resolved', 800, NOW() - INTERVAL '800 days', NOW() - INTERVAL '12 hours', NOW() - INTERVAL '12 hours', NOW());
+        ('p2-whois-failed.com', 'mediavine', 'verified', 'failed', NULL, NULL, NOW() - INTERVAL '12 hours', NOW() - INTERVAL '12 hours', NOW()),
+        ('p2-whois-shielded.com', 'protected', 'protected', 'pending', NULL, NULL, NOW() - INTERVAL '18 hours', NOW() - INTERVAL '18 hours', NOW()),
+        ('p2-ads-failed.com', 'failed', 'failed', 'resolved', 800, NOW() - INTERVAL '800 days', NOW() - INTERVAL '12 hours', NOW() - INTERVAL '12 hours', NOW());
     `;
 
     assert.deepEqual(await probeDomainsDue(tx, { workspaceId: ws.id }), { due: 0, has_due: false, reason: 'fresh' });

@@ -50,9 +50,10 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       ['002', 'cookie_pool_and_work_items'],
       ['003', 'hub_stats_retention_and_storage_hygiene'],
       ['004', 'settings_ssot_and_autovacuum'],
-      ['005', 'pg16_scaling_indexes_and_btree_hygiene']
+      ['005', 'pg16_scaling_indexes_and_btree_hygiene'],
+      ['006', 'domain_backoff_and_status_ssot']
     ],
-    'Expected strictly 5 canonical migrations (001 + 002 + 003 + 004 + 005)'
+    'Expected strictly 6 canonical migrations (001..006)'
   );
   assert.deepEqual(
     inventory.fn_names || [],
@@ -198,6 +199,7 @@ export async function runPg16SchemaAndCryptoTests(sql) {
         OR (table_name = 'candidate_graph_nodes' AND column_name IN ('metadata', 'is_recgpt_candidate', 'visual_entropy_score', 'ingestion_method'))
         OR (table_name = 'keyword_folder_items' AND column_name IN ('metadata', 'category', 'newborn_cadence_override_days'))
         OR (table_name = 'domain_intelligence_rollup' AND column_name = 'updated_at')
+        OR (table_name = 'domain_facts' AND column_name = 'age_status')
         OR (table_name = 'cluster_arbitrage_metrics' AND column_name = 'utility_snapshot')
         OR (table_name = 'campaign_pin_graph_seeds' AND column_name IN ('label', 'is_competitor'))
       );

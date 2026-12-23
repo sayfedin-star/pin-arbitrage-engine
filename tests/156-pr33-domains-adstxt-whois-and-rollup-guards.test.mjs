@@ -416,8 +416,7 @@ describe('156.5 [P2-28 & P2-29] WHOIS Numeric Clamping & RDAP ISO Year Bounds', 
       age_days: 0,
       age_years: 0,
       lookup_source: 'source_'.repeat(10).slice(0, 32),
-      lookup_status: 'resolved',
-      age_status: 'resolved'
+      lookup_status: 'resolved'
     });
     assert.deepEqual(byDom.get('over-age.com'), {
       domain: 'over-age.com',
@@ -427,8 +426,7 @@ describe('156.5 [P2-28 & P2-29] WHOIS Numeric Clamping & RDAP ISO Year Bounds', 
       age_days: 2147483647,
       age_years: 999.99,
       lookup_source: 'verisign',
-      lookup_status: 'resolved',
-      age_status: 'resolved'
+      lookup_status: 'resolved'
     });
     assert.deepEqual(byDom.get('nan-age.com'), {
       domain: 'nan-age.com',
@@ -438,8 +436,7 @@ describe('156.5 [P2-28 & P2-29] WHOIS Numeric Clamping & RDAP ISO Year Bounds', 
       age_days: null,
       age_years: null,
       lookup_source: null,
-      lookup_status: 'failed',
-      age_status: 'failed'
+      lookup_status: 'failed'
     });
   });
 });

@@ -2,7 +2,7 @@
  * src/modules/domains/ad-network-fetcher.mjs
  *
  * Resilient streaming ads.txt fetcher (128KB cap, 6000ms timeout, SSRF-guarded)
- * and PostgreSQL cache/transition persistence for individual domains.
+ * and PostgreSQL cache/transition/backoff persistence for individual domains.
  * Extracted from src/modules/domains/ad-network-service.mjs.
  */
 
@@ -10,12 +10,18 @@ import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { SsrfBlockedError } from '../../lib/net-guard.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { toSafePgIsoTimestamp } from '../../domain/pg-payload-guards.mjs';
 import {
   DOMAIN_RETRY_COOLDOWN_MS,
   domainFactsEligibleCteSql
 } from './enrichment-scope-sql.mjs';
+import {
+  buildAdsBackoffInitSql,
+  buildAdsConflictUpdateSql,
+  isBackoffWindowActive
+} from './domain-backoff-sql.mjs';
 import { isBatchPreverifiedEligible } from './enrichment-batch-runner.mjs';
 import { clampDomainAdsFields } from './ad-network-precedence.mjs';
 import {
@@ -31,6 +37,22 @@ function tagDbError(err) {
     : Object.assign(new Error(String(err?.message || err)), { code: err?.code, sqlState: err?.sqlState });
   wrapped.isDbError = true;
   return wrapped;
+}
+
+function attachTransport(obj, transport) {
+  if (obj && transport) {
+    Object.defineProperty(obj, '_transport', { value: transport, enumerable: false, configurable: true });
+  }
+  return obj;
+}
+
+function isNonOutageAdsError(err) {
+  if (!err) return true;
+  if (err instanceof SsrfBlockedError || err?.code === 'SSRF_BLOCKED' || err?.name === 'SsrfBlockedError') return true;
+  const code = String(err.code || err.cause?.code || '').toUpperCase();
+  if (code === 'ENETUNREACH' || code === 'ENOTFOUND' || code === 'EAI_NONAME' || code === 'ENODATA') return true;
+  if (err.name === 'AbortError' && code !== 'ETIMEDOUT') return true;
+  return false;
 }
 
 /**
@@ -58,6 +80,9 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
           ad_network_history,
           ads_txt_status,
           raw_header_snippet,
+          ads_fail_count,
+          ads_retry_after,
+          (ads_retry_after IS NOT NULL AND ads_retry_after > NOW()) AS ads_retry_in_future,
           ads_checked_at AS checked_at,
           ads_checked_at,
           updated_at,
@@ -79,7 +104,7 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
     }
   }
 
-  // Return cached result if fresh and not forced (unified 24h retry cooldown on unchecked/failed/protected, 14d refresh cycle on resolved; anchored to PostgreSQL NOW())
+  // Return cached result if fresh and not forced (exponential backoff retry_after + 24h fallback on failed/protected, 14d refresh on resolved)
   if (!forceRefresh && existing) {
     const net = existing.current_ad_network || 'unchecked';
     const checkedTs = existing.ads_checked_at || existing.checked_at || (
@@ -94,7 +119,8 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
     const elapsedMs = Number.isFinite(pgElapsedSecs)
       ? (pgElapsedSecs * 1000)
       : (Number.isFinite(checkedMs) ? (refNowMs - checkedMs) : Infinity);
-    const inRecentCooldown = elapsedMs < DOMAIN_RETRY_COOLDOWN_MS;
+    const backoff = isBackoffWindowActive(existing.ads_retry_after, existing.ads_retry_in_future, refNowMs);
+    const inRecentCooldown = backoff.active || (!backoff.expired && elapsedMs < DOMAIN_RETRY_COOLDOWN_MS);
     const isResolvedFresh = net !== 'unchecked' && net !== 'failed' && net !== 'protected' && elapsedMs < (14 * 86400000);
     if (inRecentCooldown || isResolvedFresh) {
       return {
@@ -123,6 +149,7 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
 
   // 2. Fetch ads.txt (always fall through to stamp ads_checked_at even on unexpected errors)
   let fetchRes;
+  let fetchThrewOutageErr = false;
   try {
     fetchRes = (await fetchAdsTxtFn(cleanDomain)) || { ok: false, status: 'failed', content: '' };
   } catch (fetchErr) {
@@ -130,8 +157,14 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
       `[ad-network-service] ads.txt fetch threw for ${redactDomain(cleanDomain)}:`,
       redactSecrets(redactText(fetchErr?.message || String(fetchErr), { domains: [cleanDomain] }))
     );
+    fetchThrewOutageErr = !isNonOutageAdsError(fetchErr);
     fetchRes = { ok: false, status: 'failed', content: '' };
   }
+
+  const transport = fetchRes?._transport || {
+    gotResponse: Number(fetchRes?.httpStatus) > 0 || ['resolved', 'protected', 'not_found'].includes(fetchRes?.status),
+    zeroResponseTransportError: fetchThrewOutageErr
+  };
 
   let detectedNetwork = KNOWN_AD_NETWORKS.FAILED;
   let managerDomain = null;
@@ -230,19 +263,34 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
       raw_header_snippet: finalHeaderSnippet ?? existing?.raw_header_snippet ?? null,
       checked_at: new Date().toISOString()
     });
-    return {
+    return attachTransport({
       ...norm,
       _persistRow: {
         domain: cleanDomain, ad_network: finalNetwork, ad_manager_domain: finalManagerDomain,
         primary_pub_id: finalPrimaryPubId, previous_ad_network: finalPrevNetwork, ad_switched_at: finalSwitchedAt,
         ad_network_history: networkHistory, ads_txt_status: finalAdsTxtStatus, raw_header_snippet: finalHeaderSnippet
       }
-    };
+    }, transport);
   }
 
   const eligibleCte = (Boolean(preverifiedEligible) || isBatchPreverifiedEligible(cleanDomain, workspaceId))
     ? sql`WITH eligible AS (SELECT 1 AS ok)`
     : domainFactsEligibleCteSql(sql, cleanDomain, { workspaceId });
+  const initBackoff = buildAdsBackoffInitSql(sql, sql`${finalNetwork}`, { forceRefresh });
+  const conflictSql = buildAdsConflictUpdateSql(sql, { forceRefresh });
+
+  const buildFallbackRecord = () => normalizeMonetizationRecord({
+    domain: cleanDomain,
+    current_ad_network: finalNetwork,
+    ad_manager_domain: finalManagerDomain ?? existing?.ad_manager_domain ?? null,
+    primary_pub_id: finalPrimaryPubId ?? existing?.primary_pub_id ?? null,
+    previous_ad_network: finalPrevNetwork,
+    switched_at: finalSwitchedAt,
+    network_history: networkHistory,
+    ads_txt_status: finalAdsTxtStatus,
+    raw_header_snippet: finalHeaderSnippet ?? existing?.raw_header_snippet ?? null,
+    checked_at: existing?.ads_checked_at || new Date().toISOString()
+  });
 
   try {
     const [saved] = await sql`
@@ -250,84 +298,19 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
       INSERT INTO domain_facts (
         domain, ad_network, ad_manager_domain, primary_pub_id,
         previous_ad_network, ad_switched_at, ad_network_history,
-        ads_txt_status, raw_header_snippet, ads_checked_at, updated_at
+        ads_txt_status, raw_header_snippet, ads_fail_count, ads_retry_after,
+        ads_checked_at, updated_at
       )
       SELECT
         ${cleanDomain}, ${finalNetwork}, ${finalManagerDomain}, ${finalPrimaryPubId},
         ${finalPrevNetwork}, ${finalSwitchedAt}, ${jsonbParam(sql, networkHistory)},
-        ${finalAdsTxtStatus}, ${finalHeaderSnippet}, NOW(), NOW()
+        ${finalAdsTxtStatus}, ${finalHeaderSnippet},
+        ${initBackoff.failCountSql}, ${initBackoff.retryAfterSql}, NOW(), NOW()
       FROM eligible
       ON CONFLICT (domain) DO UPDATE SET
-        ad_network = CASE
-          WHEN (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
-            OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
-            THEN domain_facts.ad_network
-          ELSE EXCLUDED.ad_network
-        END,
-        ad_manager_domain = CASE
-          WHEN (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
-            OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
-            THEN domain_facts.ad_manager_domain
-          ELSE COALESCE(EXCLUDED.ad_manager_domain, domain_facts.ad_manager_domain)
-        END,
-        primary_pub_id = CASE
-          WHEN (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
-            OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
-            THEN domain_facts.primary_pub_id
-          ELSE COALESCE(EXCLUDED.primary_pub_id, domain_facts.primary_pub_id)
-        END,
-        previous_ad_network = CASE
-          WHEN (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
-            OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
-            THEN domain_facts.previous_ad_network
-          ELSE COALESCE(EXCLUDED.previous_ad_network, domain_facts.previous_ad_network)
-        END,
-        ad_switched_at = CASE
-          WHEN (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
-            OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
-            THEN domain_facts.ad_switched_at
-          ELSE COALESCE(EXCLUDED.ad_switched_at, domain_facts.ad_switched_at)
-        END,
-        ad_network_history = CASE
-          WHEN EXCLUDED.ad_network IS NULL
-            OR (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
-            OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
-            THEN domain_facts.ad_network_history
-          ELSE EXCLUDED.ad_network_history
-        END,
-        ads_txt_status = CASE
-          WHEN (EXCLUDED.ads_txt_status IN ('failed', 'protected', 'pending') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
-            OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
-            THEN COALESCE(domain_facts.ads_txt_status, EXCLUDED.ads_txt_status)
-          ELSE EXCLUDED.ads_txt_status
-        END,
-        raw_header_snippet = CASE
-          WHEN (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
-            OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
-            THEN domain_facts.raw_header_snippet
-          ELSE COALESCE(EXCLUDED.raw_header_snippet, domain_facts.raw_header_snippet)
-        END,
-        ads_checked_at = NOW(),
+        ${conflictSql.setSql},
         updated_at = NOW()
-      WHERE ${Boolean(forceRefresh)} = TRUE
-        OR domain_facts.ads_checked_at IS NULL
-        OR domain_facts.ads_checked_at <= NOW() - INTERVAL '2 minutes'
-        OR (
-          NOT (
-            (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
-            OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
-          )
-          AND (
-            EXCLUDED.ad_network IS DISTINCT FROM domain_facts.ad_network
-            OR COALESCE(EXCLUDED.ad_manager_domain, domain_facts.ad_manager_domain) IS DISTINCT FROM domain_facts.ad_manager_domain
-            OR COALESCE(EXCLUDED.primary_pub_id, domain_facts.primary_pub_id) IS DISTINCT FROM domain_facts.primary_pub_id
-            OR COALESCE(EXCLUDED.previous_ad_network, domain_facts.previous_ad_network) IS DISTINCT FROM domain_facts.previous_ad_network
-            OR COALESCE(EXCLUDED.ad_switched_at, domain_facts.ad_switched_at) IS DISTINCT FROM domain_facts.ad_switched_at
-            OR EXCLUDED.ad_network_history IS DISTINCT FROM domain_facts.ad_network_history
-            OR EXCLUDED.ads_txt_status IS DISTINCT FROM domain_facts.ads_txt_status
-            OR COALESCE(EXCLUDED.raw_header_snippet, domain_facts.raw_header_snippet) IS DISTINCT FROM domain_facts.raw_header_snippet
-          )
-        )
+      WHERE ${conflictSql.whereSql}
       RETURNING
         domain,
         ad_network AS current_ad_network,
@@ -341,42 +324,17 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
         ad_network_history,
         ads_txt_status,
         raw_header_snippet,
+        ads_fail_count,
+        ads_retry_after,
         ads_checked_at AS checked_at,
         ads_checked_at;
     `;
-
-    if (saved) {
-      return normalizeMonetizationRecord(saved);
-    }
-
-    return normalizeMonetizationRecord({
-      domain: cleanDomain,
-      current_ad_network: finalNetwork,
-      ad_manager_domain: finalManagerDomain ?? existing?.ad_manager_domain ?? null,
-      primary_pub_id: finalPrimaryPubId ?? existing?.primary_pub_id ?? null,
-      previous_ad_network: finalPrevNetwork,
-      switched_at: finalSwitchedAt,
-      network_history: networkHistory,
-      ads_txt_status: finalAdsTxtStatus,
-      raw_header_snippet: finalHeaderSnippet ?? existing?.raw_header_snippet ?? null,
-      checked_at: existing?.ads_checked_at || new Date().toISOString()
-    });
+    return attachTransport(saved ? normalizeMonetizationRecord(saved) : buildFallbackRecord(), transport);
   } catch (dbWriteErr) {
     console.error(`[ad-network-service] DB persist failed for ${redactDomain(cleanDomain)}:`, redactSecrets(redactText(dbWriteErr?.message || String(dbWriteErr), { domains: [cleanDomain] })));
     if (isFatalPgSqlError(dbWriteErr) || throwOnDbError) {
       throw tagDbError(dbWriteErr);
     }
-    return normalizeMonetizationRecord({
-      domain: cleanDomain,
-      current_ad_network: finalNetwork,
-      ad_manager_domain: finalManagerDomain ?? existing?.ad_manager_domain ?? null,
-      primary_pub_id: finalPrimaryPubId ?? existing?.primary_pub_id ?? null,
-      previous_ad_network: finalPrevNetwork,
-      switched_at: finalSwitchedAt,
-      network_history: networkHistory,
-      ads_txt_status: finalAdsTxtStatus,
-      raw_header_snippet: finalHeaderSnippet ?? existing?.raw_header_snippet ?? null,
-      checked_at: existing?.ads_checked_at || new Date().toISOString()
-    });
+    return attachTransport(buildFallbackRecord(), transport);
   }
 }

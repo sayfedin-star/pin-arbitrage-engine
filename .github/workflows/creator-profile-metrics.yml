@@ -239,3 +239,22 @@ jobs:
           timeout-seconds: '15'
           max-attempts: '3'
           label: 'VPS global cache invalidation [creators,watchlist,pins,pulse]'
+
+  # ============================================================================
+  # STAGE 3: Fail-Closed Terminal Gate
+  # ============================================================================
+  finalize-gate:
+    name: Stage 3 - Fail-Closed Terminal Gate
+    needs: [plan-metrics, sync-metrics, notify-cache]
+    if: always() && !cancelled() && ((needs.plan-metrics.result != 'success' && needs.plan-metrics.result != 'skipped') || (needs.sync-metrics.result != 'success' && needs.sync-metrics.result != 'skipped') || (needs.notify-cache.result != 'success' && needs.notify-cache.result != 'skipped'))
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: 1. Fail workflow if any upstream stage failed
+        env:
+          PLAN_METRICS_RESULT: ${{ needs.plan-metrics.result }}
+          SYNC_METRICS_RESULT: ${{ needs.sync-metrics.result }}
+          NOTIFY_CACHE_RESULT: ${{ needs.notify-cache.result }}
+        run: |
+          echo "Creator Profile Metrics finalize-gate failed: plan-metrics=${PLAN_METRICS_RESULT}, sync-metrics=${SYNC_METRICS_RESULT}, notify-cache=${NOTIFY_CACHE_RESULT}"
+          exit 1

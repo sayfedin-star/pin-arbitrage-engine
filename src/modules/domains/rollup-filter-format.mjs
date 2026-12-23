@@ -337,7 +337,7 @@ export function formatDomainsLeaderboardResponse(rows, {
         domain_expires_at: isLinkless ? null : (r.domain_expires_at || null),
         age_days: isLinkless ? null : (r.age_days != null ? Number(r.age_days) : null),
         age_years: isLinkless ? null : (r.age_years != null ? Number(r.age_years) : null),
-        age_status: isLinkless ? 'organic_unlinked' : (r.age_status || 'unchecked'),
+        age_status: isLinkless ? 'organic_unlinked' : ((r.age_status && r.age_status !== 'pending') ? r.age_status : 'unchecked'),
         ad_network: effectiveAdNetwork,
         ad_manager_domain: isLinkless ? null : (r.ad_manager_domain || null),
         primary_pub_id: isLinkless ? null : (r.primary_pub_id || null),
@@ -349,7 +349,7 @@ export function formatDomainsLeaderboardResponse(rows, {
       };
     }),
     missing_age_domains: dataRows
-      .filter((r) => !isLinklessRow(r) && (!r.age_status || r.age_status === 'unchecked') && r.domain)
+      .filter((r) => !isLinklessRow(r) && (!r.age_status || r.age_status === 'unchecked' || r.age_status === 'pending') && r.domain)
       .map((r) => r.domain)
       .slice(0, 8),
     missing_ad_domains: dataRows
