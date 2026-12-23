@@ -207,28 +207,35 @@ async function runStage0({ mode, workspaceId, folderId, keywordId, clusterId, co
   }, { requireDb: false, dbUrl: null, setDefaultDispatcher, worker: { defaultTotal: 1 }, skipStartupJitter: true });
 }
 
-async function runFromManifest({ manifestKey, concurrency, partition, mode, workspaceId, folderId, clusterId, country }) {
+async function runFromManifest({
+  manifestKey, concurrency, partition, mode, workspaceId, folderId, clusterId, country,
+  withShortManagedSqlFn = withShortManagedSql,
+  loadManifestFn = loadHarvestManifestSnapshot,
+  harvestFn = harvestTermsFromManifest,
+  recordSignalFn = recordHarvestManifestShardSignal,
+  appendSummaryFn = appendMetricSummary
+}) {
   if (!manifestKey) {
     throw new Error('MANIFEST_KEY (or --manifest-key) is required in --from-manifest mode.');
   }
   const effCountry = normalizeHarvestCountry(country);
-  await runFleetLifecycle('taxonomy-harvester-shard', async ({ signal, workerIndex, workerTotal, workerSlot }) => {
-    const manifestItems = await withShortManagedSql(`pae-taxonomy-snap-s${workerSlot}of${workerTotal}`, (sql) => (
-      loadHarvestManifestSnapshot(sql, { key: manifestKey, country: effCountry, required: true })
+  return await runFleetLifecycle('taxonomy-harvester-shard', async ({ signal, workerIndex, workerTotal, workerSlot }) => {
+    const manifestItems = await withShortManagedSqlFn(`pae-taxonomy-snap-s${workerSlot}of${workerTotal}`, (sql) => (
+      loadManifestFn(sql, { key: manifestKey, country: effCountry, required: true })
     ));
     const softWallClockMs = clampInt(
       process.env.TAXONOMY_SOFT_WALL_CLOCK_MS ?? process.env.SOFT_WALL_CLOCK_MS,
       TAXONOMY_SOFT_WALL_CLOCK_MS, 1000, 120 * 60 * 1000
     );
-    const summary = await harvestTermsFromManifest(manifestItems, {
+    const summary = await harvestFn(manifestItems, {
       workerIndex, workerTotal, concurrency, mode, workspaceId, folderId, clusterId, country: effCountry,
       softWallClockMs, signal,
-      withWriteSqlFn: async (writeCb) => withShortManagedSql(`pae-taxonomy-s${workerSlot}of${workerTotal}`, writeCb)
+      withWriteSqlFn: async (writeCb) => withShortManagedSqlFn(`pae-taxonomy-s${workerSlot}of${workerTotal}`, writeCb)
     });
     if (summary.soft_wall_clock_hit || summary.rate_limited || summary.aborted || summary.remaining_unprocessed > 0 || summary.transient_errors > 0) {
       try {
-        await withShortManagedSql(`pae-taxonomy-sig-s${workerSlot}of${workerTotal}`, (sql) => (
-          recordHarvestManifestShardSignal(sql, {
+        await withShortManagedSqlFn(`pae-taxonomy-sig-s${workerSlot}of${workerTotal}`, (sql) => (
+          recordSignalFn(sql, {
             key: manifestKey, country: effCountry, softWallClockHit: summary.soft_wall_clock_hit,
             rateLimited: summary.rate_limited, aborted: summary.aborted,
             transientErrors: summary.transient_errors, remainingUnprocessed: summary.remaining_unprocessed
@@ -240,13 +247,26 @@ async function runFromManifest({ manifestKey, concurrency, partition, mode, work
       }
     }
     console.log(`[taxonomy-harvester:shard ${workerSlot}/${workerTotal}] Completed:`, JSON.stringify(summary));
-    appendMetricSummary(`Zero-Cookie Taxonomy Shard ${workerSlot}/${workerTotal}`, [
+    appendSummaryFn(`Zero-Cookie Taxonomy Shard ${workerSlot}/${workerTotal}`, [
       ['Shard Share', `${summary.shard_due_count} / ${summary.manifest_total} (deterministic snapshot)`],
       ['Harvested', `${summary.processed} (mapped: ${summary.mapped}, unmapped: ${summary.unmapped}, transient: ${summary.transient_errors})`],
       ['Cache Upserted', `${summary.cache_written} (flushed_batches: ${summary.flushed_batches || 0}, predicted_peaks: ${summary.predicted_peaks_written})`],
       ['Wall-Clock / Limit', summary.soft_wall_clock_hit ? `Soft exit (${summary.remaining_unprocessed} remaining for Pass 2/resume)` : (summary.rate_limited ? 'Rate-limited (stopped early safely)' : 'Completed')],
       ['Duration', `${(summary.duration_ms / 1000).toFixed(1)}s`]
     ]);
+    if (
+      summary.shard_due_count > 0 &&
+      summary.mapped === 0 &&
+      summary.unmapped === 0 &&
+      summary.transient_errors > 0 &&
+      !summary.aborted
+    ) {
+      throw new Error(
+        `Taxonomy harvester shard ${workerSlot}/${workerTotal} failed 100% of due terms ` +
+        `(0/${summary.shard_due_count} resolved, transient_errors=${summary.transient_errors})`
+      );
+    }
+    return summary;
   }, {
     requireDb: false, dbUrl: null, setDefaultDispatcher,
     worker: { workerIndex: partition.workerIndex, workerTotal: partition.workerTotal, defaultTotal: 1 }
@@ -361,7 +381,18 @@ async function main() {
   }, { setDefaultDispatcher, worker: { workerIndex: partition.workerIndex, workerTotal: partition.workerTotal, defaultTotal: 1 } });
 }
 
-main().catch((err) => {
-  console.error('[taxonomy-harvester] Fatal error:', redactCredentialSecrets(err?.message || String(err)));
-  process.exitCode = 1;
-});
+export { runFromManifest as runFromManifestForTest };
+
+const isDirectRun = Boolean(
+  process.argv[1] && (
+    fileURLToPath(import.meta.url) === path.resolve(process.argv[1]) ||
+    process.argv[1].endsWith('taxonomy-harvester.mjs')
+  )
+);
+
+if (isDirectRun) {
+  main().catch((err) => {
+    console.error('[taxonomy-harvester] Fatal error:', redactCredentialSecrets(err?.message || String(err)));
+    process.exitCode = 1;
+  });
+}

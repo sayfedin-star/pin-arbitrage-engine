@@ -119,8 +119,9 @@ export async function runPhase1ABatchPulse(
 ) {
   if (!Array.isArray(accounts) || accounts.length === 0 || signal?.aborted) {
     return {
-      accountsProcessed: 0, flushedCount: 0, failedBatches: 0, droppedCreators: 0,
-      deadIds: new Set(), prunedCount: 0, boardsSyncedCount: 0, skippedBoardsCount: 0
+      accountsProcessed: 0, flushedCount: 0, failedBatches: 0, droppedCreators: 0, httpErrorCount: 0,
+      deadIds: new Set(), tombstonedIds: new Set(), tombstonedCount: 0, personalIds: new Set(), personalChurnedCount: 0,
+      prunedCount: 0, boardsSyncedCount: 0, skippedBoardsCount: 0
     };
   }
   const liveBoardTargets = [];
@@ -145,6 +146,7 @@ export async function runPhase1ABatchPulse(
   let flushedCount = 0;
   let failedBatches = 0;
   let droppedCreators = 0;
+  let httpErrorCount = 0;
   const pulseFlushSem = new Semaphore(1);
   const deadEntries = [];
   const deadIds = new Set();
@@ -184,6 +186,8 @@ export async function runPhase1ABatchPulse(
         if (res?.notFound === true || rawStatus === 404 || rawStatus === 410) {
           tombstone404Entries.push({ id: Number(acc.id), username: cleanUser, httpStatus: rawStatus === 410 ? 410 : 404 });
           tombstonedIds.add(Number(acc.id));
+        } else {
+          httpErrorCount += 1;
         }
         return;
       }
@@ -210,6 +214,7 @@ export async function runPhase1ABatchPulse(
       if (pulseBuffer.length >= batchSize) await flushPulseBatch(pulseBuffer.splice(0, batchSize));
     } catch (pErr) {
       if (isFatalPgSqlError(pErr)) throw pErr;
+      httpErrorCount += 1;
       console.warn(`[!] [Phase 1A] Pulse sync warning for ${redactCreator(cleanUser, { id: acc.id })}:`, redactSecrets(pErr?.message || String(pErr)));
     } finally {
       accountsProcessed++;
@@ -264,6 +269,6 @@ export async function runPhase1ABatchPulse(
     skippedBoardsCount = boardsPass.skippedBoardsCount;
   }
 
-  console.log(`[✓] [Phase 1A] Completed batch pulse for ${accounts.length} creators (flushed=${flushedCount}, failedBatches=${failedBatches}, dropped=${droppedCreators}, boardsMeta=${boardsSyncedCount}, boardsSkipped=${skippedBoardsCount}, tombstoned404=${tombstonedCount}, personalChurned=${personalChurnedCount}, pruned=${prunedCount}).`);
-  return { accountsProcessed, flushedCount, failedBatches, droppedCreators, deadIds, tombstonedIds, tombstonedCount, personalIds, personalChurnedCount, prunedCount, boardsSyncedCount, skippedBoardsCount };
+  console.log(`[✓] [Phase 1A] Completed batch pulse for ${accounts.length} creators (flushed=${flushedCount}, failedBatches=${failedBatches}, dropped=${droppedCreators}, httpErrors=${httpErrorCount}, boardsMeta=${boardsSyncedCount}, boardsSkipped=${skippedBoardsCount}, tombstoned404=${tombstonedCount}, personalChurned=${personalChurnedCount}, pruned=${prunedCount}).`);
+  return { accountsProcessed, flushedCount, failedBatches, droppedCreators, httpErrorCount, deadIds, tombstonedIds, tombstonedCount, personalIds, personalChurnedCount, prunedCount, boardsSyncedCount, skippedBoardsCount };
 }

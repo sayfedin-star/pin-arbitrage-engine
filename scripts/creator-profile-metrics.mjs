@@ -196,7 +196,7 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, sk
     `[CreatorProfileMetrics] Shard ${cfg.workerIndex + 1}/${cfg.workerTotal} ` +
     `(mode=${cfg.mode}, ws=${cfg.workspaceId ?? 'all'}, folder=${cfg.folderId ?? 'all'}, targets=${targets.length}, conc=${cfg.concurrency}, manifest=${cfg.manifestKey ? 'snapshot' : 'live'})`
   );
-  if (targets.length === 0) return { hydrated: 0, batchesFlushed: 0, softWallClockHit: false };
+  if (targets.length === 0) return { hydrated: 0, batchesFlushed: 0, softWallClockHit: false, errors: 0, watchlistProtected: 0 };
 
   const existingIds = targets.map((t) => toPositiveIntOrNull(t.id)).filter((id) => id !== null);
   const historyMap = await loadCreatorHistoryBaselinesBatch(sql, existingIds);
@@ -333,7 +333,26 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, sk
     `watchlistProtected=${watchlistProtected}, personalChurned=${personalChurned}, personalUnlinked=${personalUnlinked}, deadNewSkipped=${deadNewSkipped}, ` +
     `nonBizCached=${nonBizCached}, negCached=${negCached}, attemptedStamped=${attemptedStamped}, errors=${errors}, batches=${batchesFlushed}${softWallClockHit ? ' [soft-wall-clock]' : ''}`
   );
-  return { hydrated, batchesFlushed, softWallClockHit, negCached, nonBizCached, personalChurned, tombstoned404, deadPruned };
+  if (
+    errors > 0 &&
+    hydrated === 0 &&
+    tombstoned404 === 0 &&
+    deadPruned === 0 &&
+    watchlistProtected === 0 &&
+    personalChurned === 0 &&
+    deadNewSkipped === 0 &&
+    nonBizCached === 0 &&
+    !signal?.aborted
+  ) {
+    throw new Error(
+      `Creator profile metrics shard ${cfg.workerIndex + 1}/${cfg.workerTotal} failed 100% of targets ` +
+      `(0 hydrated, errors=${errors}, targets=${targets.length})`
+    );
+  }
+  return {
+    hydrated, batchesFlushed, softWallClockHit, negCached, nonBizCached,
+    personalChurned, tombstoned404, deadPruned, watchlistProtected, deadNewSkipped, errors
+  };
 }
 
 export {
