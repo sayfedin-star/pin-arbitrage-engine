@@ -113,8 +113,10 @@ describe('186.2 Exponential Backoff SSOT, Sacred Non-Overwrite & forceRefresh No
       return s`${c.setSql} WHERE ${c.whereSql}`;
     });
     for (const pat of [
+      /AND NOT \(COALESCE\(domain_facts\.whois_fail_count, 0\) > 0[\s\S]*domain_facts\.whois_retry_after > NOW\(\)[\s\S]*domain_facts\.whois_checked_at > NOW\(\) - INTERVAL '2 minutes'\)/i,
       /LEAST\(32767,\s*COALESCE\(domain_facts\.whois_fail_count,\s*0\)::int \+ 1\)::smallint/i,
       /INTERVAL '24 hours'[\s\S]*INTERVAL '72 hours'[\s\S]*INTERVAL '7 days'[\s\S]*INTERVAL '30 days'/i,
+      /whois_checked_at\s*=\s*CASE[\s\S]*domain_facts\.whois_checked_at[\s\S]*ELSE NOW\(\) END/i,
       /domain_facts\.whois_retry_after IS NOT NULL AND domain_facts\.whois_retry_after <= NOW\(\)/i,
       /domain_facts\.whois_fail_count <> 0 OR domain_facts\.whois_retry_after IS NOT NULL/i
     ]) {
@@ -125,11 +127,30 @@ describe('186.2 Exponential Backoff SSOT, Sacred Non-Overwrite & forceRefresh No
       const c = buildAdsConflictUpdateSql(s, { forceRefresh: true });
       return s`${c.setSql} WHERE ${c.whereSql}`;
     });
-    assert.match(aConflict.sql, /EXCLUDED\.ad_network IN \('failed', 'protected'\)/i);
-    assert.match(aConflict.sql, /LEAST\(32767,\s*COALESCE\(domain_facts\.ads_fail_count,\s*0\)::int \+ 1\)::smallint/i);
-    assert.match(aConflict.sql, /INTERVAL '24 hours'[\s\S]*INTERVAL '72 hours'[\s\S]*INTERVAL '7 days'[\s\S]*INTERVAL '30 days'/i);
-    assert.match(aConflict.sql, /domain_facts\.ads_retry_after IS NOT NULL AND domain_facts\.ads_retry_after <= NOW\(\)/i);
+    for (const pat of [
+      /EXCLUDED\.ad_network IN \('failed', 'protected'\)\s*AND NOT \(COALESCE\(domain_facts\.ads_fail_count, 0\) > 0[\s\S]*domain_facts\.ads_retry_after > NOW\(\)[\s\S]*domain_facts\.ads_checked_at > NOW\(\) - INTERVAL '2 minutes'\)/i,
+      /LEAST\(32767,\s*COALESCE\(domain_facts\.ads_fail_count,\s*0\)::int \+ 1\)::smallint/i,
+      /INTERVAL '24 hours'[\s\S]*INTERVAL '72 hours'[\s\S]*INTERVAL '7 days'[\s\S]*INTERVAL '30 days'/i,
+      /ads_checked_at\s*=\s*CASE[\s\S]*domain_facts\.ads_checked_at[\s\S]*ELSE NOW\(\) END/i,
+      /domain_facts\.ads_retry_after IS NOT NULL AND domain_facts\.ads_retry_after <= NOW\(\)/i
+    ]) {
+      assert.match(aConflict.sql, pat);
+    }
     assert.ok(aConflict.values.includes(true), 'forceRefresh=true must bind TRUE for non-escalating conflict branch');
+
+    // P2 #1: fromCache=true freezes EVERY column of the cached pillar (bound TRUE freeze guards + direct freezes + WHERE FALSE)
+    const wCached = await renderTagged((s) => { const c = buildWhoisConflictUpdateSql(s, { fromCache: true }); return s`${c.setSql} WHERE ${c.whereSql}`; });
+    assert.deepEqual(wCached.values, Array(5).fill(true), 'fromCache WHOIS SQL must bind TRUE on all 5 CASE-guarded columns');
+    assert.match(wCached.sql, /WHERE\s+FALSE\s*$/i);
+    for (const pat of [/domain_created_at\s*=\s*COALESCE\(CASE WHEN \$\d+ = FALSE/i, /updated_at_whois\s*=\s*domain_facts\.updated_at_whois/i, /domain_expires_at\s*=\s*domain_facts\.domain_expires_at/i, /age_days\s*=\s*COALESCE\(CASE WHEN \$\d+ = FALSE/i, /age_years\s*=\s*COALESCE\(CASE WHEN \$\d+ = FALSE/i, /lookup_source\s*=\s*COALESCE\(CASE WHEN \$\d+ = FALSE/i, /lookup_status\s*=\s*CASE WHEN \$\d+ THEN domain_facts\.lookup_status/i, /whois_fail_count\s*=\s*domain_facts\.whois_fail_count/i, /whois_retry_after\s*=\s*domain_facts\.whois_retry_after/i, /whois_checked_at\s*=\s*domain_facts\.whois_checked_at/i]) {
+      assert.match(wCached.sql, pat);
+    }
+    const aCached = await renderTagged((s) => { const c = buildAdsConflictUpdateSql(s, { fromCache: true }); return s`${c.setSql} WHERE ${c.whereSql}`; });
+    assert.deepEqual(aCached.values, Array(7).fill(true), 'fromCache ads SQL must bind TRUE on all 7 CASE-guarded columns');
+    assert.match(aCached.sql, /WHERE\s+FALSE\s*$/i);
+    for (const pat of [/ad_network\s*=\s*CASE WHEN \(\$\d+ = TRUE OR/i, /ad_manager_domain\s*=\s*CASE WHEN \(\$\d+ = TRUE OR/i, /primary_pub_id\s*=\s*CASE WHEN \(\$\d+ = TRUE OR/i, /previous_ad_network\s*=\s*CASE WHEN \(\$\d+ = TRUE OR/i, /ad_switched_at\s*=\s*CASE WHEN \(\$\d+ = TRUE OR/i, /ad_network_history\s*=\s*CASE WHEN EXCLUDED\.ad_network IS NULL OR \(\$\d+ = TRUE OR/i, /ads_txt_status\s*=\s*domain_facts\.ads_txt_status/i, /raw_header_snippet\s*=\s*CASE WHEN \(\$\d+ = TRUE OR/i, /ads_fail_count\s*=\s*domain_facts\.ads_fail_count/i, /ads_retry_after\s*=\s*domain_facts\.ads_retry_after/i, /ads_checked_at\s*=\s*domain_facts\.ads_checked_at/i]) {
+      assert.match(aCached.sql, pat);
+    }
 
     // Surface 1: Due queries (whois & ads) use COALESCE(*_retry_after, COALESCE(*_checked_at, updated_at) + INTERVAL '24 hours') <= NOW()
     const wDue = renderFrag(buildWhoisDueWhereFrag({ forceRefresh: false })).sqlText;
@@ -214,8 +235,8 @@ describe('186.2 Exponential Backoff SSOT, Sacred Non-Overwrite & forceRefresh No
       const rMixed = await app.inject(pinReq);
       assert.equal(rMixed.statusCode, 200);
       const mixedInsert = routeSql.calls.find((c) => /INSERT INTO domain_facts/i.test(c.sql));
-      assert.match(mixedInsert?.sql || '', /whois_fail_count\s*=\s*domain_facts\.whois_fail_count[\s\S]*whois_checked_at\s*=\s*domain_facts\.whois_checked_at/i);
-      assert.match(mixedInsert?.sql || '', /ads_fail_count\s*=\s*CASE[\s\S]*ads_checked_at\s*=\s*NOW\(\)/i);
+      assert.match(mixedInsert?.sql || '', /domain_created_at\s*=\s*COALESCE\(CASE WHEN \$\d+ = FALSE[\s\S]*lookup_status\s*=\s*CASE WHEN \$\d+ THEN domain_facts\.lookup_status[\s\S]*whois_fail_count\s*=\s*domain_facts\.whois_fail_count[\s\S]*whois_checked_at\s*=\s*domain_facts\.whois_checked_at/i);
+      assert.match(mixedInsert?.sql || '', /ads_fail_count\s*=\s*CASE[\s\S]*ads_checked_at\s*=\s*CASE[\s\S]*domain_facts\.ads_checked_at[\s\S]*ELSE NOW\(\) END/i);
     } finally {
       await app.close();
     }

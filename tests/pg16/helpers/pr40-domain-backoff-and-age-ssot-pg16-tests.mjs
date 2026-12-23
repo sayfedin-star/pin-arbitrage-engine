@@ -154,27 +154,11 @@ async function proveExponentialLadderSacredAndForceRefresh(sql) {
     }
 
     // 1. WHOIS exponential backoff ladder: 1->24h, 2->72h, 3->7d (168h), 4->30d (720h), 5->30d (720h)
-    const whoisSteps = [
-      [1, 23.5, 24.5],
-      [2, 71.5, 72.5],
-      [3, 167.5, 168.5],
-      [4, 719.5, 720.5],
-      [5, 719.5, 720.5]
-    ];
+    const whoisSteps = [[1, 23.5, 24.5], [2, 71.5, 72.5], [3, 167.5, 168.5], [4, 719.5, 720.5], [5, 719.5, 720.5]];
     for (const [expectedCount, minH, maxH] of whoisSteps) {
-      if (expectedCount > 1) {
-        await tx`UPDATE public.domain_facts SET whois_retry_after = NOW() - INTERVAL '1 minute' WHERE domain = 'pr40-whois-ladder.com';`;
-      }
-      await fetchAndCacheDomainAge(tx, 'pr40-whois-ladder.com', {
-        workspaceId: wid,
-        throwOnDbError: true,
-        resolveDatesFn: async () => ({ created: null })
-      });
-      const [row] = await tx`
-        SELECT lookup_status, whois_fail_count,
-               EXTRACT(EPOCH FROM (whois_retry_after - NOW())) / 3600.0 AS retry_hours
-        FROM public.domain_facts WHERE domain = 'pr40-whois-ladder.com';
-      `;
+      if (expectedCount > 1) await tx`UPDATE public.domain_facts SET whois_retry_after = NOW() - INTERVAL '1 minute' WHERE domain = 'pr40-whois-ladder.com';`;
+      await fetchAndCacheDomainAge(tx, 'pr40-whois-ladder.com', { workspaceId: wid, throwOnDbError: true, resolveDatesFn: async () => ({ created: null }) });
+      const [row] = await tx`SELECT lookup_status, whois_fail_count, EXTRACT(EPOCH FROM (whois_retry_after - NOW())) / 3600.0 AS retry_hours FROM public.domain_facts WHERE domain = 'pr40-whois-ladder.com';`;
       assert.equal(row.lookup_status, 'failed');
       assert.equal(Number(row.whois_fail_count), expectedCount);
       assertHoursBetween(Number(row.retry_hours), minH, maxH, `WHOIS fail #${expectedCount}`);
@@ -182,12 +166,7 @@ async function proveExponentialLadderSacredAndForceRefresh(sql) {
 
     // Manual forceRefresh: true failure on existing row preserves fail_count=5 & original retry_after
     const [beforeForceW] = await tx`SELECT whois_fail_count, whois_retry_after FROM public.domain_facts WHERE domain = 'pr40-whois-ladder.com';`;
-    await fetchAndCacheDomainAge(tx, 'pr40-whois-ladder.com', {
-      workspaceId: wid,
-      forceRefresh: true,
-      throwOnDbError: true,
-      resolveDatesFn: async () => ({ created: null })
-    });
+    await fetchAndCacheDomainAge(tx, 'pr40-whois-ladder.com', { workspaceId: wid, forceRefresh: true, throwOnDbError: true, resolveDatesFn: async () => ({ created: null }) });
     const [afterForceW] = await tx`SELECT whois_fail_count, whois_retry_after FROM public.domain_facts WHERE domain = 'pr40-whois-ladder.com';`;
     assert.equal(Number(afterForceW.whois_fail_count), Number(beforeForceW.whois_fail_count));
     assert.equal(new Date(afterForceW.whois_retry_after).toISOString(), new Date(beforeForceW.whois_retry_after).toISOString());
@@ -198,36 +177,16 @@ async function proveExponentialLadderSacredAndForceRefresh(sql) {
     assert.equal(Number(batchMap.get('pr40-whois-ladder.com')?.whois_fail_count), 5);
 
     // Manual forceRefresh: true SUCCESS within 2 minutes immediately clears whois_fail_count=0 & whois_retry_after=NULL
-    await fetchAndCacheDomainAge(tx, 'pr40-whois-ladder.com', {
-      workspaceId: wid,
-      forceRefresh: true,
-      throwOnDbError: true,
-      resolveDatesFn: async () => ({ created: '2018-04-01T00:00:00.000Z', source: 'verisign' })
-    });
+    await fetchAndCacheDomainAge(tx, 'pr40-whois-ladder.com', { workspaceId: wid, forceRefresh: true, throwOnDbError: true, resolveDatesFn: async () => ({ created: '2018-04-01T00:00:00.000Z', source: 'verisign' }) });
     const [clearedW] = await tx`SELECT lookup_status, whois_fail_count, whois_retry_after FROM public.domain_facts WHERE domain = 'pr40-whois-ladder.com';`;
     assert.deepEqual([clearedW.lookup_status, Number(clearedW.whois_fail_count), clearedW.whois_retry_after], ['resolved', 0, null]);
 
     // 2. ads.txt exponential backoff ladder alternating failed & protected: 1->24h, 2->72h, 3->7d, 4->30d
-    const adsSteps = [
-      [1, 'failed', 23.5, 24.5],
-      [2, 'protected', 71.5, 72.5],
-      [3, 'failed', 167.5, 168.5],
-      [4, 'protected', 719.5, 720.5]
-    ];
+    const adsSteps = [[1, 'failed', 23.5, 24.5], [2, 'protected', 71.5, 72.5], [3, 'failed', 167.5, 168.5], [4, 'protected', 719.5, 720.5]];
     for (const [expectedCount, outcomeStatus, minH, maxH] of adsSteps) {
-      if (expectedCount > 1) {
-        await tx`UPDATE public.domain_facts SET ads_retry_after = NOW() - INTERVAL '1 minute' WHERE domain = 'pr40-ads-ladder.com';`;
-      }
-      await fetchAndCacheDomainAdNetwork(tx, 'pr40-ads-ladder.com', {
-        workspaceId: wid,
-        throwOnDbError: true,
-        fetchAdsTxtFn: async () => ({ ok: false, status: outcomeStatus, content: '' })
-      });
-      const [row] = await tx`
-        SELECT ad_network, ads_fail_count,
-               EXTRACT(EPOCH FROM (ads_retry_after - NOW())) / 3600.0 AS retry_hours
-        FROM public.domain_facts WHERE domain = 'pr40-ads-ladder.com';
-      `;
+      if (expectedCount > 1) await tx`UPDATE public.domain_facts SET ads_retry_after = NOW() - INTERVAL '1 minute' WHERE domain = 'pr40-ads-ladder.com';`;
+      await fetchAndCacheDomainAdNetwork(tx, 'pr40-ads-ladder.com', { workspaceId: wid, throwOnDbError: true, fetchAdsTxtFn: async () => ({ ok: false, status: outcomeStatus, content: '' }) });
+      const [row] = await tx`SELECT ad_network, ads_fail_count, EXTRACT(EPOCH FROM (ads_retry_after - NOW())) / 3600.0 AS retry_hours FROM public.domain_facts WHERE domain = 'pr40-ads-ladder.com';`;
       assert.equal(row.ad_network, outcomeStatus);
       assert.equal(Number(row.ads_fail_count), expectedCount);
       assertHoursBetween(Number(row.retry_hours), minH, maxH, `ads ${outcomeStatus} #${expectedCount}`);
@@ -240,23 +199,13 @@ async function proveExponentialLadderSacredAndForceRefresh(sql) {
 
     // Manual forceRefresh: true protected failure preserves ads_fail_count=4 & retry_after
     const [beforeForceA] = await tx`SELECT ads_fail_count, ads_retry_after FROM public.domain_facts WHERE domain = 'pr40-ads-ladder.com';`;
-    await fetchAndCacheDomainAdNetwork(tx, 'pr40-ads-ladder.com', {
-      workspaceId: wid,
-      forceRefresh: true,
-      throwOnDbError: true,
-      fetchAdsTxtFn: async () => ({ ok: false, status: 'protected', content: '' })
-    });
+    await fetchAndCacheDomainAdNetwork(tx, 'pr40-ads-ladder.com', { workspaceId: wid, forceRefresh: true, throwOnDbError: true, fetchAdsTxtFn: async () => ({ ok: false, status: 'protected', content: '' }) });
     const [afterForceA] = await tx`SELECT ads_fail_count, ads_retry_after FROM public.domain_facts WHERE domain = 'pr40-ads-ladder.com';`;
     assert.equal(Number(afterForceA.ads_fail_count), Number(beforeForceA.ads_fail_count));
     assert.equal(new Date(afterForceA.ads_retry_after).toISOString(), new Date(beforeForceA.ads_retry_after).toISOString());
 
     // Manual forceRefresh: true not_found (affiliate_only) within 2 minutes resets ads_fail_count=0, ads_retry_after=NULL
-    await fetchAndCacheDomainAdNetwork(tx, 'pr40-ads-ladder.com', {
-      workspaceId: wid,
-      forceRefresh: true,
-      throwOnDbError: true,
-      fetchAdsTxtFn: async () => ({ ok: true, status: 'not_found', httpStatus: 404, content: '' })
-    });
+    await fetchAndCacheDomainAdNetwork(tx, 'pr40-ads-ladder.com', { workspaceId: wid, forceRefresh: true, throwOnDbError: true, fetchAdsTxtFn: async () => ({ ok: true, status: 'not_found', httpStatus: 404, content: '' }) });
     const [clearedA] = await tx`SELECT ad_network, ads_fail_count, ads_retry_after FROM public.domain_facts WHERE domain = 'pr40-ads-ladder.com';`;
     assert.deepEqual([clearedA.ad_network, Number(clearedA.ads_fail_count), clearedA.ads_retry_after], ['affiliate_only', 0, null]);
 
@@ -310,30 +259,10 @@ async function proveExponentialLadderSacredAndForceRefresh(sql) {
     assert.deepEqual([fpPend.ageInfo.lookup_status, fpPend.ageInfo.age_status], ['pending', 'unchecked']);
 
     // Verify due queries respect backoff window (mark all remaining domains resolved/backed-off and assert 0 due)
-    await tx`
-      UPDATE public.domain_facts
-      SET whois_retry_after = CASE WHEN lookup_status = 'failed' THEN NOW() + INTERVAL '72 hours' ELSE NULL END,
-          ads_retry_after = CASE WHEN ad_network IN ('failed', 'protected') THEN NOW() + INTERVAL '72 hours' ELSE NULL END,
-          whois_checked_at = NOW(),
-          ads_checked_at = NOW()
-      WHERE domain = ANY(${doms}::text[]);
-    `;
-    await tx`
-      UPDATE public.domain_facts
-      SET lookup_status = 'failed', whois_fail_count = 2, whois_retry_after = NOW() + INTERVAL '72 hours',
-          whois_checked_at = NOW() - INTERVAL '48 hours'
-      WHERE domain = 'pr40-pending-wire.com';
-    `;
-    await tx`
-      UPDATE public.domain_facts
-      SET ad_network = 'mediavine', ads_txt_status = 'resolved', ads_checked_at = NOW()
-      WHERE domain IN ('pr40-whois-ladder.com', 'pr40-sacred-whois.com');
-    `;
-    await tx`
-      UPDATE public.domain_facts
-      SET lookup_status = 'resolved', age_days = 500, domain_created_at = NOW() - INTERVAL '500 days', whois_checked_at = NOW()
-      WHERE domain IN ('pr40-ads-ladder.com', 'pr40-sacred-ads.com');
-    `;
+    await tx`UPDATE public.domain_facts SET whois_retry_after = CASE WHEN lookup_status = 'failed' THEN NOW() + INTERVAL '72 hours' ELSE NULL END, ads_retry_after = CASE WHEN ad_network IN ('failed', 'protected') THEN NOW() + INTERVAL '72 hours' ELSE NULL END, whois_checked_at = NOW(), ads_checked_at = NOW() WHERE domain = ANY(${doms}::text[]);`;
+    await tx`UPDATE public.domain_facts SET lookup_status = 'failed', whois_fail_count = 2, whois_retry_after = NOW() + INTERVAL '72 hours', whois_checked_at = NOW() - INTERVAL '48 hours' WHERE domain = 'pr40-pending-wire.com';`;
+    await tx`UPDATE public.domain_facts SET ad_network = 'mediavine', ads_txt_status = 'resolved', ads_checked_at = NOW() WHERE domain IN ('pr40-whois-ladder.com', 'pr40-sacred-whois.com');`;
+    await tx`UPDATE public.domain_facts SET lookup_status = 'resolved', age_days = 500, domain_created_at = NOW() - INTERVAL '500 days', whois_checked_at = NOW() WHERE domain IN ('pr40-ads-ladder.com', 'pr40-sacred-ads.com');`;
     assert.deepEqual(await countDue(tx, wid), { whoisDue: 0, adsDue: 0 }, '72h backoff must hold due=0 past 48h checked_at');
     assert.equal((await probeDomainsDue(tx, { workspaceId: wid })).has_due, false);
   });
@@ -455,8 +384,104 @@ async function provePinAuthorizedEnrichBackoffInvariants(sql) {
   });
 }
 
+async function proveP2FromCacheFreezeAndHotConcurrencyGuard(sql) {
+  await withRolledBackTx(sql, async (tx) => {
+    const suffix = Date.now().toString(36);
+    const wid = await createIsolatedWs(tx, `p2-conc-${suffix}`);
+    const [kw] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`pr40 p2 ${suffix}`}, ${`pr40-p2-${suffix}`}) RETURNING id;`;
+    await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${wid}, ${kw.id}, TRUE);`;
+    const specs = [
+      ['999840000000000101', 'pr40-p2-freeze-w.com'],
+      ['999840000000000102', 'pr40-p2-freeze-a.com'],
+      ['999840000000000103', 'pr40-p2-hot-wres.com'],
+      ['999840000000000104', 'pr40-p2-hot-ares.com']
+    ];
+    for (let i = 0; i < specs.length; i += 1) {
+      const [pid, dom] = specs[i];
+      await tx`INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, domain, destination_url, save_count, is_hydrated, is_linkless) VALUES (${pid}, 'PR40 P2 Pin', ${dom}, ${dom}, ${`https://${dom}/p`}, 350, TRUE, FALSE);`;
+      await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${wid}, ${kw.id}, ${pid}, ${i + 1}, FALSE);`;
+    }
+    const iso = (v) => (v ? new Date(v).toISOString() : null);
+    let resolveHook = async () => ({ created: null });
+    let adsHook = async () => ({ ok: false, status: 'protected', content: '' });
+    const app = makeTestApp({ sql: tx, env: { RESOLVE_DOMAIN_DATES: (...a) => resolveHook(...a), FETCH_ADS_TXT: (...a) => adsHook(...a) } });
+    const headers = makeWsHeaders(wid, { 'x-api-key': TEST_API_KEY });
+    _resetManualEnrichCooldownForTest();
+    try {
+      // P2 #1a: Mixed cached WHOIS + uncached ads.txt must NOT overwrite concurrent DB update on ANY WHOIS column
+      const [pidW, domW] = specs[0];
+      await tx`INSERT INTO public.domain_facts (domain, domain_created_at, updated_at_whois, domain_expires_at, age_days, age_years, lookup_source, lookup_status, whois_fail_count, whois_retry_after, whois_checked_at, ad_network, ads_txt_status, ads_fail_count, ads_retry_after, ads_checked_at) VALUES (${domW}, '2020-01-01T00:00:00Z', '2024-01-01T00:00:00Z', '2028-01-01T00:00:00Z', 2000, 5.48, 'rdap', 'resolved', 0, NULL, NOW(), 'failed', 'failed', 1, NOW() - INTERVAL '1 minute', NOW() - INTERVAL '25 hours');`;
+      let concW = null;
+      adsHook = async () => {
+        [concW] = await tx`UPDATE public.domain_facts SET domain_created_at = '2012-06-15T00:00:00Z', updated_at_whois = '2026-06-01T00:00:00Z', domain_expires_at = '2032-06-15T00:00:00Z', age_days = 5200, age_years = 14.24, lookup_source = 'verisign', lookup_status = 'resolved', whois_fail_count = 0, whois_retry_after = NULL, whois_checked_at = NOW() + INTERVAL '5 seconds' WHERE domain = ${domW} RETURNING domain_created_at, updated_at_whois, domain_expires_at, age_days, age_years, lookup_source, lookup_status, whois_fail_count, whois_retry_after, whois_checked_at;`;
+        return { ok: true, status: 'resolved', content: 'managerdomain=mediavine.com\ngoogle.com, pub-1111111111111111, DIRECT\n' };
+      };
+      const rFreezeW = await app.inject({ method: 'POST', url: '/api/domains/enrich', headers, payload: { domain: domW, pin_id: pidW, force: false } });
+      assert.equal(rFreezeW.statusCode, 200);
+      const [afterW] = await tx`SELECT * FROM public.domain_facts WHERE domain = ${domW};`;
+      assert.deepEqual(
+        [iso(afterW.domain_created_at), iso(afterW.updated_at_whois), iso(afterW.domain_expires_at), Number(afterW.age_days), Number(afterW.age_years), afterW.lookup_source, afterW.lookup_status, Number(afterW.whois_fail_count), afterW.whois_retry_after, iso(afterW.whois_checked_at), afterW.ad_network],
+        [iso(concW.domain_created_at), iso(concW.updated_at_whois), iso(concW.domain_expires_at), 5200, 14.24, 'verisign', 'resolved', 0, null, iso(concW.whois_checked_at), 'mediavine']
+      );
+
+      // P2 #1b: Mixed cached ads.txt + uncached WHOIS must NOT overwrite concurrent DB update on ANY ads column
+      const [pidA, domA] = specs[1];
+      await tx`INSERT INTO public.domain_facts (domain, lookup_status, whois_fail_count, whois_retry_after, whois_checked_at, ad_network, ad_manager_domain, primary_pub_id, ads_txt_status, raw_header_snippet, ads_fail_count, ads_retry_after, ads_checked_at) VALUES (${domA}, 'failed', 1, NOW() - INTERVAL '1 minute', NOW() - INTERVAL '25 hours', 'mediavine', 'mediavine.com', 'pub-1111', 'resolved', 'old-mv', 0, NULL, NOW());`;
+      let concA = null;
+      resolveHook = async () => {
+        [concA] = await tx`UPDATE public.domain_facts SET ad_network = 'raptive', ad_manager_domain = 'cafemedia.com', primary_pub_id = 'pub-9999', previous_ad_network = 'mediavine', ad_switched_at = '2026-11-01T00:00:00Z', ad_network_history = '[{"from_network":"mediavine","to_network":"raptive"}]'::jsonb, ads_txt_status = 'resolved', raw_header_snippet = 'raptive-live', ads_fail_count = 0, ads_retry_after = NULL, ads_checked_at = NOW() + INTERVAL '5 seconds' WHERE domain = ${domA} RETURNING ad_network, ad_manager_domain, primary_pub_id, previous_ad_network, ad_switched_at, ad_network_history, ads_txt_status, raw_header_snippet, ads_fail_count, ads_retry_after, ads_checked_at;`;
+        return { created: '2015-03-01T00:00:00.000Z', source: 'verisign' };
+      };
+      const rFreezeA = await app.inject({ method: 'POST', url: '/api/domains/enrich', headers, payload: { domain: domA, pin_id: pidA, force: false } });
+      assert.equal(rFreezeA.statusCode, 200);
+      const [afterA] = await tx`SELECT * FROM public.domain_facts WHERE domain = ${domA};`;
+      assert.deepEqual(
+        [afterA.ad_network, afterA.ad_manager_domain, afterA.primary_pub_id, afterA.previous_ad_network, iso(afterA.ad_switched_at), afterA.ad_network_history, afterA.ads_txt_status, afterA.raw_header_snippet, Number(afterA.ads_fail_count), afterA.ads_retry_after, iso(afterA.ads_checked_at), afterA.lookup_status],
+        ['raptive', 'cafemedia.com', 'pub-9999', 'mediavine', iso(concA.ad_switched_at), concA.ad_network_history, 'resolved', 'raptive-live', 0, null, iso(concA.ads_checked_at), 'resolved']
+      );
+
+      // P2 #2a: Asymmetric concurrent 2m HOT guard — Req A failed both (fail=1), Req B resolves WHOIS & fails ads -> ads stays fail=1 (~24h)
+      const [pidHw, domHw] = specs[2];
+      let reqA1 = null;
+      resolveHook = async () => {
+        [reqA1] = await tx`INSERT INTO public.domain_facts (domain, lookup_status, whois_fail_count, whois_retry_after, whois_checked_at, ad_network, ads_txt_status, ads_fail_count, ads_retry_after, ads_checked_at) VALUES (${domHw}, 'failed', 1, NOW() + INTERVAL '24 hours', NOW(), 'protected', 'protected', 1, NOW() + INTERVAL '24 hours', NOW()) RETURNING ads_retry_after, ads_checked_at;`;
+        return { created: '2018-04-01T00:00:00.000Z', source: 'verisign' };
+      };
+      adsHook = async () => ({ ok: false, status: 'protected', content: '' });
+      const rHotW = await app.inject({ method: 'POST', url: '/api/domains/enrich', headers, payload: { domain: domHw, pin_id: pidHw, force: false } });
+      assert.equal(rHotW.statusCode, 200);
+      const [afterHw] = await tx`SELECT lookup_status, whois_fail_count, whois_retry_after, ads_fail_count, ads_retry_after, ads_checked_at, EXTRACT(EPOCH FROM (ads_retry_after - NOW())) / 3600.0 AS ads_h FROM public.domain_facts WHERE domain = ${domHw};`;
+      assert.deepEqual([afterHw.lookup_status, Number(afterHw.whois_fail_count), afterHw.whois_retry_after, Number(afterHw.ads_fail_count), iso(afterHw.ads_retry_after), iso(afterHw.ads_checked_at)], ['resolved', 0, null, 1, iso(reqA1.ads_retry_after), iso(reqA1.ads_checked_at)]);
+      assertHoursBetween(Number(afterHw.ads_h), 23.5, 24.5, 'P2 #2a concurrent ads stays ~24h');
+
+      // P2 #2c: Single-pillar column diff inside 2m HOT window ('protected'->'failed') ALSO keeps ads_fail_count=1 (~24h)
+      await upsertDomainFactsAdsBatchSql(tx, [{ domain: domHw, ad_network: 'failed', ads_txt_status: 'failed' }], { forceRefresh: false });
+      const [afterDiff] = await tx`SELECT ad_network, ads_fail_count, ads_retry_after, ads_checked_at FROM public.domain_facts WHERE domain = ${domHw};`;
+      assert.deepEqual([afterDiff.ad_network, Number(afterDiff.ads_fail_count), iso(afterDiff.ads_retry_after), iso(afterDiff.ads_checked_at)], ['failed', 1, iso(reqA1.ads_retry_after), iso(reqA1.ads_checked_at)]);
+
+      // P2 #2b: Reverse asymmetric 2m HOT guard — Req A failed both (fail=1), Req B resolves ads & fails WHOIS -> WHOIS stays fail=1 (~24h)
+      const [pidHa, domHa] = specs[3];
+      let reqA2 = null;
+      resolveHook = async () => ({ created: null });
+      adsHook = async () => {
+        [reqA2] = await tx`INSERT INTO public.domain_facts (domain, lookup_status, whois_fail_count, whois_retry_after, whois_checked_at, ad_network, ads_txt_status, ads_fail_count, ads_retry_after, ads_checked_at) VALUES (${domHa}, 'failed', 1, NOW() + INTERVAL '24 hours', NOW(), 'failed', 'failed', 1, NOW() + INTERVAL '24 hours', NOW()) RETURNING whois_retry_after, whois_checked_at;`;
+        return { ok: true, status: 'resolved', content: 'managerdomain=mediavine.com\ngoogle.com, pub-1111111111111111, DIRECT\n' };
+      };
+      const rHotA = await app.inject({ method: 'POST', url: '/api/domains/enrich', headers, payload: { domain: domHa, pin_id: pidHa, force: false } });
+      assert.equal(rHotA.statusCode, 200);
+      const [afterHa] = await tx`SELECT ad_network, ads_fail_count, ads_retry_after, whois_fail_count, whois_retry_after, whois_checked_at, EXTRACT(EPOCH FROM (whois_retry_after - NOW())) / 3600.0 AS whois_h FROM public.domain_facts WHERE domain = ${domHa};`;
+      assert.deepEqual([afterHa.ad_network, Number(afterHa.ads_fail_count), afterHa.ads_retry_after, Number(afterHa.whois_fail_count), iso(afterHa.whois_retry_after), iso(afterHa.whois_checked_at)], ['mediavine', 0, null, 1, iso(reqA2.whois_retry_after), iso(reqA2.whois_checked_at)]);
+      assertHoursBetween(Number(afterHa.whois_h), 23.5, 24.5, 'P2 #2b concurrent WHOIS stays ~24h');
+    } finally {
+      _resetManualEnrichCooldownForTest();
+      await app.close();
+    }
+  });
+}
+
 export async function runPr40DomainBackoffAndAgeSsotPg16Tests(sql) {
   await proveMigration006SchemaAndConstraints(sql);
   await proveExponentialLadderSacredAndForceRefresh(sql);
   await provePinAuthorizedEnrichBackoffInvariants(sql);
+  await proveP2FromCacheFreezeAndHotConcurrencyGuard(sql);
 }
