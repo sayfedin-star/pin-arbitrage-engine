@@ -3,7 +3,7 @@
  *
  * Ephemeral PostgreSQL 16 Real-Database Integration Suite entrypoint (< 150 LOC).
  * Orchestrates modular PG16 suites under `tests/pg16/helpers/`:
- * - Clean empty-DB migration replay (`001_clean_schema.sql` + `002_cookie_pool_and_work_items.sql` + `003_hub_stats_retention_and_storage_hygiene.sql` + `004_settings_ssot_and_autovacuum.sql` + `005_pg16_scaling_indexes_and_btree_hygiene.sql`), idempotency & `--force`
+ * - Clean empty-DB migration replay (`001_clean_schema.sql` .. `006_domain_backoff_and_status_ssot.sql`), idempotency & `--force`
  * - Dropped legacy objects, canonical tables/WS1 seeds, CHECK constraints & key rotation
  * - Composite FKs, ON DELETE SET NULL, WS-scoped tombstones, ingestPinsBatch & cascade delete
  * - Typed OID 3802 JSONB via `jsonbParam`, PG16 cookie error rethrows, savepoints & advisory locks
@@ -62,6 +62,7 @@ import { runPr28HardeningPg16Tests } from './helpers/pr28-hardening-pg16-tests.m
 import { runPr29ParityAndMetaHygienePg16Tests } from './helpers/pr29-parity-and-meta-hygiene-pg16-tests.mjs';
 import { runPr33ToxicPayloadFortressPg16Tests } from './helpers/pr33-toxic-payload-fortress-pg16-tests.mjs';
 import { runPr34ScalingAndDeadlockPg16Tests } from './helpers/pr34-scaling-and-deadlock-pg16-tests.mjs';
+import { runPr40DomainBackoffAndAgeSsotPg16Tests } from './helpers/pr40-domain-backoff-and-age-ssot-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -70,7 +71,7 @@ if (!DATABASE_URL && REQUIRE_PG16) {
   throw new Error('PAE_REQUIRE_PG16=1 is set but DATABASE_URL is empty; refusing to skip PG16 integration suite.');
 }
 
-describe('PG16 Real-Database Integration (001+002+003+004+005 Canonical Schema & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
+describe('PG16 Real-Database Integration (001..006 Canonical Schema & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
   let sql;
 
   before(async () => {
@@ -255,5 +256,9 @@ describe('PG16 Real-Database Integration (001+002+003+004+005 Canonical Schema &
 
   it('proves PR #34 PG16 Scaling, Deadlock & B-Tree Hygiene on real PG16: 005 idempotency, >3,000B verified website_url/expanded_term 0-54000, EXPLAIN index scans on pin delete / retention / taxonomy finalize / nrwi FK, SHOW lock_timeout & 2-session 0-40P01 keyword batch registration', async () => {
     await runPr34ScalingAndDeadlockPg16Tests(sql, DATABASE_URL);
+  });
+
+  it('proves PR #40 Migration 006 Domain Backoff SSOT & age_status Drop on real PG16: 006 --force idempotency, PK-only domain_facts (fillfactor=80, 0 secondary indexes), 4 backoff cols + 23514 CHECKs, age_status dropped with wire parity, exponential ladder (24h/72h/7d/30d), Sacred Non-Overwrite & forceRefresh non-escalation', async () => {
+    await runPr40DomainBackoffAndAgeSsotPg16Tests(sql);
   });
 });

@@ -21,6 +21,12 @@ import {
   getDatabaseEnrichmentStats
 } from '../modules/domains/whois-age-service.mjs';
 import { queryAllowedDomainsInWorkspace } from '../modules/domains/enrichment-scope-sql.mjs';
+import {
+  buildWhoisBackoffInitSql,
+  buildWhoisConflictUpdateSql,
+  buildAdsBackoffInitSql,
+  buildAdsConflictUpdateSql
+} from '../modules/domains/domain-backoff-sql.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
 import { jsonResponse, isValidPinId, redactSecrets } from '../http/security-and-response.mjs';
 import { isOrganicVaultName, queryIsDomainAllowedInWorkspace, bustDomainCaches } from './domains-helpers.mjs';
@@ -84,10 +90,13 @@ function checkManualForceAntiAbuseBatch(workspaceId, domains, nowMs = Date.now()
 }
 
 function buildUnifiedFactsPayload(ageInfo, adInfo) {
+  const rawAgeStatus = ageInfo?.age_status && ageInfo.age_status !== 'pending'
+    ? ageInfo.age_status
+    : (ageInfo?.lookup_status === 'pending' ? 'unchecked' : (ageInfo?.lookup_status || null));
   return {
     age_days: ageInfo?.age_days ?? null,
     age_years: ageInfo?.age_years ?? null,
-    age_status: ageInfo?.age_status || ageInfo?.lookup_status || null,
+    age_status: rawAgeStatus,
     domain_created_at: ageInfo?.domain_created_at || ageInfo?.registered_at || null,
     domain_expires_at: ageInfo?.domain_expires_at || ageInfo?.expires_at || null,
     lookup_source: ageInfo?.lookup_source || null,
@@ -101,8 +110,8 @@ function buildUnifiedFactsPayload(ageInfo, adInfo) {
   };
 }
 
-async function persistPinAuthorizedDomainFacts(sql, cleanDomain, ageInfo, adInfo) {
-  const ageStatus = ageInfo?.age_status || ageInfo?.lookup_status || 'failed';
+async function persistPinAuthorizedDomainFacts(sql, cleanDomain, ageInfo, adInfo, { forceRefresh = false } = {}) {
+  const lookupStatus = ageInfo?.lookup_status || (ageInfo?.age_status === 'unchecked' ? 'pending' : ageInfo?.age_status) || 'failed';
   const domainCreatedAt = ageInfo?.domain_created_at || ageInfo?.registered_at || null;
   const updatedAtWhois = ageInfo?.updated_at_whois || null;
   const domainExpiresAt = ageInfo?.domain_expires_at || ageInfo?.expires_at || null;
@@ -113,99 +122,35 @@ async function persistPinAuthorizedDomainFacts(sql, cleanDomain, ageInfo, adInfo
   const history = Array.isArray(adInfo?.ad_network_history)
     ? adInfo.ad_network_history
     : (Array.isArray(adInfo?.network_history) ? adInfo.network_history : []);
+  const whoisInit = buildWhoisBackoffInitSql(sql, sql`${lookupStatus}`, { forceRefresh });
+  const adsInit = buildAdsBackoffInitSql(sql, sql`${adNetwork}`, { forceRefresh });
+  const whoisConflict = buildWhoisConflictUpdateSql(sql, { forceRefresh });
+  const adsConflict = buildAdsConflictUpdateSql(sql, { forceRefresh, coalesceNullNetwork: true });
   const [saved] = await sql`
     INSERT INTO domain_facts (
-      domain, domain_created_at, updated_at_whois, domain_expires_at, age_days, age_years, lookup_source, lookup_status, age_status,
-      whois_checked_at, ad_network, ad_manager_domain, primary_pub_id, previous_ad_network, ad_switched_at, ad_network_history,
-      ads_txt_status, raw_header_snippet, ads_checked_at, updated_at
+      domain, domain_created_at, updated_at_whois, domain_expires_at, age_days, age_years, lookup_source, lookup_status,
+      whois_fail_count, whois_retry_after, whois_checked_at,
+      ad_network, ad_manager_domain, primary_pub_id, previous_ad_network, ad_switched_at, ad_network_history,
+      ads_txt_status, raw_header_snippet, ads_fail_count, ads_retry_after, ads_checked_at, updated_at
     ) VALUES (
       ${cleanDomain}, ${domainCreatedAt}, ${updatedAtWhois}, ${domainExpiresAt},
-      ${ageInfo?.age_days ?? null}, ${ageInfo?.age_years ?? null}, ${ageInfo?.lookup_source || null}, ${ageStatus}, ${ageStatus},
-      NOW(), ${adNetwork}, ${adInfo?.ad_manager_domain || null}, ${adInfo?.primary_pub_id || null},
+      ${ageInfo?.age_days ?? null}, ${ageInfo?.age_years ?? null}, ${ageInfo?.lookup_source || null}, ${lookupStatus},
+      ${whoisInit.failCountSql}, ${whoisInit.retryAfterSql}, NOW(),
+      ${adNetwork}, ${adInfo?.ad_manager_domain || null}, ${adInfo?.primary_pub_id || null},
       ${prevNetwork}, ${switchedAt}, ${jsonbParam(sql, history)},
-      ${adInfo?.ads_txt_status || null}, ${rawHeaderSnippet}, NOW(), NOW()
+      ${adInfo?.ads_txt_status || null}, ${rawHeaderSnippet},
+      ${adsInit.failCountSql}, ${adsInit.retryAfterSql}, NOW(), NOW()
     )
     ON CONFLICT (domain) DO UPDATE SET
-      domain_created_at = COALESCE(
-        CASE WHEN EXCLUDED.lookup_status = 'resolved' AND NOT (EXCLUDED.lookup_source = 'crt_sh' AND domain_facts.domain_created_at IS NOT NULL AND COALESCE(domain_facts.lookup_source, '') NOT IN ('', 'crt_sh')) THEN EXCLUDED.domain_created_at ELSE NULL END,
-        domain_facts.domain_created_at
-      ),
-      updated_at_whois = COALESCE(EXCLUDED.updated_at_whois, domain_facts.updated_at_whois),
-      domain_expires_at = COALESCE(EXCLUDED.domain_expires_at, domain_facts.domain_expires_at),
-      age_days = COALESCE(
-        CASE WHEN EXCLUDED.lookup_status = 'resolved' AND NOT (EXCLUDED.lookup_source = 'crt_sh' AND domain_facts.domain_created_at IS NOT NULL AND COALESCE(domain_facts.lookup_source, '') NOT IN ('', 'crt_sh')) THEN EXCLUDED.age_days ELSE NULL END,
-        domain_facts.age_days
-      ),
-      age_years = COALESCE(
-        CASE WHEN EXCLUDED.lookup_status = 'resolved' AND NOT (EXCLUDED.lookup_source = 'crt_sh' AND domain_facts.domain_created_at IS NOT NULL AND COALESCE(domain_facts.lookup_source, '') NOT IN ('', 'crt_sh')) THEN EXCLUDED.age_years ELSE NULL END,
-        domain_facts.age_years
-      ),
-      lookup_source = COALESCE(
-        CASE WHEN EXCLUDED.lookup_status = 'resolved' AND NOT (EXCLUDED.lookup_source = 'crt_sh' AND domain_facts.domain_created_at IS NOT NULL AND COALESCE(domain_facts.lookup_source, '') NOT IN ('', 'crt_sh')) THEN EXCLUDED.lookup_source ELSE NULL END,
-        domain_facts.lookup_source
-      ),
-      lookup_status = CASE
-        WHEN EXCLUDED.lookup_status = 'resolved' OR domain_facts.lookup_status = 'resolved' OR domain_facts.age_status = 'resolved' OR domain_facts.domain_created_at IS NOT NULL OR domain_facts.age_days IS NOT NULL THEN 'resolved'
-        ELSE EXCLUDED.lookup_status
-      END,
-      age_status = CASE
-        WHEN EXCLUDED.age_status = 'resolved' OR domain_facts.age_status = 'resolved' OR domain_facts.lookup_status = 'resolved' OR domain_facts.domain_created_at IS NOT NULL OR domain_facts.age_days IS NOT NULL THEN 'resolved'
-        ELSE EXCLUDED.age_status
-      END,
-      whois_checked_at = NOW(),
-      ad_network = CASE
-        WHEN (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
-          OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
-          THEN domain_facts.ad_network
-        ELSE COALESCE(EXCLUDED.ad_network, domain_facts.ad_network)
-      END,
-      ad_manager_domain = CASE
-        WHEN (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
-          OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
-          THEN domain_facts.ad_manager_domain
-        ELSE COALESCE(EXCLUDED.ad_manager_domain, domain_facts.ad_manager_domain)
-      END,
-      primary_pub_id = CASE
-        WHEN (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
-          OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
-          THEN domain_facts.primary_pub_id
-        ELSE COALESCE(EXCLUDED.primary_pub_id, domain_facts.primary_pub_id)
-      END,
-      previous_ad_network = CASE
-        WHEN (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
-          OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
-          THEN domain_facts.previous_ad_network
-        ELSE COALESCE(EXCLUDED.previous_ad_network, domain_facts.previous_ad_network)
-      END,
-      ad_switched_at = CASE
-        WHEN (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
-          OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
-          THEN domain_facts.ad_switched_at
-        ELSE COALESCE(EXCLUDED.ad_switched_at, domain_facts.ad_switched_at)
-      END,
-      ad_network_history = CASE
-        WHEN EXCLUDED.ad_network IS NULL
-          OR (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
-          OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
-          THEN domain_facts.ad_network_history
-        ELSE EXCLUDED.ad_network_history
-      END,
-      ads_txt_status = CASE
-        WHEN (EXCLUDED.ads_txt_status IN ('failed', 'protected', 'pending') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
-          OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
-          THEN COALESCE(domain_facts.ads_txt_status, EXCLUDED.ads_txt_status)
-        ELSE COALESCE(EXCLUDED.ads_txt_status, domain_facts.ads_txt_status)
-      END,
-      raw_header_snippet = CASE
-        WHEN (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
-          OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
-          THEN domain_facts.raw_header_snippet
-        ELSE COALESCE(EXCLUDED.raw_header_snippet, domain_facts.raw_header_snippet)
-      END,
-      ads_checked_at = NOW(), updated_at = NOW()
+      ${whoisConflict.setSql},
+      ${adsConflict.setSql},
+      updated_at = NOW()
     RETURNING
-      domain, domain_created_at, updated_at_whois, domain_expires_at, age_days, age_years, lookup_source, lookup_status, age_status,
-      ad_network, ad_manager_domain, primary_pub_id, previous_ad_network, ad_switched_at, ad_network_history, ads_txt_status, raw_header_snippet;
+      domain, domain_created_at, updated_at_whois, domain_expires_at, age_days, age_years, lookup_source, lookup_status,
+      COALESCE(NULLIF(lookup_status, 'pending'), 'unchecked') AS age_status,
+      whois_fail_count, whois_retry_after,
+      ad_network, ad_manager_domain, primary_pub_id, previous_ad_network, ad_switched_at, ad_network_history,
+      ads_txt_status, raw_header_snippet, ads_fail_count, ads_retry_after;
   `;
   return saved || null;
 }
@@ -285,7 +230,9 @@ export function registerDomainEnrichmentRoutes(app) {
         fetchAndCacheDomainAge(sql, cleanDomain, { forceRefresh, throwOnDbError: true, workspaceId: numericWid }),
         fetchAndCacheDomainAdNetwork(sql, cleanDomain, { forceRefresh, throwOnDbError: true, workspaceId: numericWid })
       ]);
-      const persisted = authorizedViaPinId ? await persistPinAuthorizedDomainFacts(sql, cleanDomain, ageInfo, adInfo) : null;
+      const persisted = authorizedViaPinId
+        ? await persistPinAuthorizedDomainFacts(sql, cleanDomain, ageInfo, adInfo, { forceRefresh })
+        : null;
       const finalAge = persisted ? { ...ageInfo, ...persisted, registered_at: persisted.domain_created_at, expires_at: persisted.domain_expires_at } : ageInfo;
       const finalAd = persisted ? { ...adInfo, ...persisted, current_ad_network: persisted.ad_network, switched_at: persisted.ad_switched_at, network_history: persisted.ad_network_history } : adInfo;
       await bustDomainCaches(numericWid);

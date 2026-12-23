@@ -216,11 +216,11 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
     await tx`INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, is_repin, save_count, is_hydrated) VALUES (${pinDom}, 'Dom Pin', 'steady-rollup-site.com', FALSE, 250, TRUE);`;
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws.id}, ${kw.id}, ${pinDom}, 1, FALSE);`;
     await tx`
-      INSERT INTO public.domain_facts (domain, ad_network, ads_txt_status, lookup_status, age_status, age_days, domain_created_at, whois_checked_at, ads_checked_at)
+      INSERT INTO public.domain_facts (domain, ad_network, ads_txt_status, lookup_status, age_days, domain_created_at, whois_checked_at, ads_checked_at)
       VALUES
-        ('steady-rollup-site.com', 'mediavine', 'verified', 'resolved', 'resolved', 800, NOW() - INTERVAL '800 days', NOW(), NOW()),
-        ('pinned-pinless.com', 'raptive', 'verified', 'resolved', 'resolved', 900, NOW() - INTERVAL '900 days', NOW(), NOW()),
-        ('watchlist-pinless.com', 'ezoic', 'verified', 'resolved', 'resolved', 700, NOW() - INTERVAL '700 days', NOW(), NOW());
+        ('steady-rollup-site.com', 'mediavine', 'verified', 'resolved', 800, NOW() - INTERVAL '800 days', NOW(), NOW()),
+        ('pinned-pinless.com', 'raptive', 'verified', 'resolved', 900, NOW() - INTERVAL '900 days', NOW(), NOW()),
+        ('watchlist-pinless.com', 'ezoic', 'verified', 'resolved', 700, NOW() - INTERVAL '700 days', NOW(), NOW());
     `;
     await refreshDomainIntelligenceRollup(tx, { workspaceId: ws.id });
     await tx`UPDATE public.domain_intelligence_rollup SET refreshed_at = NOW() - INTERVAL '65 minutes' WHERE workspace_id = ${ws.id} AND domain = 'steady-rollup-site.com';`;

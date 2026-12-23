@@ -296,7 +296,7 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
             END AS age_years,
             CASE
               WHEN r.is_linkless THEN 'organic_unlinked'
-              ELSE COALESCE(NULLIF(df.age_status, 'unchecked'), NULLIF(df.lookup_status, 'pending'), df.age_status, 'unchecked')
+              ELSE COALESCE(NULLIF(df.lookup_status, 'pending'), 'unchecked')
             END AS age_status,
             CASE
               WHEN r.is_linkless THEN 'organic_unlinked'

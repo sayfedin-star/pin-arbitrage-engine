@@ -130,7 +130,8 @@ export async function listFolderPinnedDomains(sql, folderId, { workspaceId = nul
       fpd.id, fpd.folder_id, fpd.domain, fpd.notes, fpd.pinned_at,
       r.total_pins, r.total_saves,
       CASE WHEN r.avg_velocity < 0 THEN NULL::numeric ELSE r.avg_velocity END AS avg_velocity,
-      df.ad_network, df.age_years, df.age_status
+      df.ad_network, df.age_years,
+      CASE WHEN df.domain IS NULL THEN NULL ELSE COALESCE(NULLIF(df.lookup_status, 'pending'), 'unchecked') END AS age_status
     FROM folder_pinned_domains fpd
     LEFT JOIN domain_intelligence_rollup r
       ON r.workspace_id = fpd.workspace_id AND r.domain = fpd.domain

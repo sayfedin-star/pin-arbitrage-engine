@@ -20,6 +20,10 @@ import {
   DOMAIN_RETRY_COOLDOWN_MINUTES,
   domainFactsEligibleCteSql
 } from './enrichment-scope-sql.mjs';
+import {
+  buildWhoisBackoffInitSql,
+  buildWhoisConflictUpdateSql
+} from './domain-backoff-sql.mjs';
 import { isBatchPreverifiedEligible } from './enrichment-batch-runner.mjs';
 import { resolveDomainRegistrationDates } from './whois-transport.mjs';
 
@@ -31,13 +35,28 @@ function tagDatabaseError(err) {
   return wrapped;
 }
 
+function attachTransport(obj, transport) {
+  if (obj && transport) {
+    Object.defineProperty(obj, '_transport', { value: transport, enumerable: false, configurable: true });
+  }
+  return obj;
+}
+
+function isNonOutageResolveErr(err) {
+  if (!err) return true;
+  if (err.name === 'AbortError' && String(err.code || '').toUpperCase() !== 'ETIMEDOUT') return true;
+  if (String(err.code || '').toUpperCase() === 'ENETUNREACH') return true;
+  if (String(err.cause?.code || '').toUpperCase() === 'ENETUNREACH') return true;
+  return false;
+}
+
 /**
  * Fetch-Once Domain Age & WHOIS Registration Resolver
  * Tier 1: SSRF-guarded HTTPS RDAP primary (authoritative registry RDAP -> rdap.org)
  * Tier 2: SSRF-guarded port-43 TLD Socket WHOIS fallback
  * Tier 3: Fallback gateway (api.domainee.dev)
  * Tier 4: Bounded 2 MiB Certificate Transparency (crt.sh) lower-bound fallback ONLY when unavailable/redacted
- * Enforces 24-hour retry cooldown on failed lookups and strict NULL-wipe immunity on resolved dates/ages.
+ * Enforces exponential backoff (`whois_retry_after`, 24h fallback) and strict NULL-wipe immunity on resolved dates/ages.
  */
 export async function fetchAndCacheDomainAge(sql, rawDomain, {
   forceRefresh = false,
@@ -55,8 +74,14 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
   const formatCachedRow = (cached) => {
     const createdAt = cached.domain_created_at ?? cached.registered_at ?? null;
     const expiresAt = cached.domain_expires_at ?? cached.expires_at ?? null;
+    const lookupStatus = cached.lookup_status || 'pending';
+    const ageStatus = (cached.age_status && cached.age_status !== 'pending')
+      ? cached.age_status
+      : (lookupStatus === 'pending' ? 'unchecked' : lookupStatus);
     return {
       ...cached,
+      lookup_status: lookupStatus,
+      age_status: ageStatus,
       domain_created_at: createdAt,
       registered_at: createdAt,
       domain_expires_at: expiresAt,
@@ -84,8 +109,10 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
             domain_expires_at,
             domain_expires_at AS expires_at,
             lookup_source,
-            COALESCE(NULLIF(lookup_status, 'pending'), NULLIF(age_status, 'unchecked'), lookup_status) AS lookup_status,
-            age_status,
+            COALESCE(lookup_status, 'pending') AS lookup_status,
+            COALESCE(NULLIF(lookup_status, 'pending'), 'unchecked') AS age_status,
+            whois_fail_count,
+            whois_retry_after,
             whois_checked_at AS checked_at,
             CASE
               WHEN domain_created_at IS NOT NULL THEN GREATEST(1, FLOOR(EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - domain_created_at)) / 86400))::int
@@ -99,10 +126,10 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
           WHERE domain = ${cleanDomain}
             AND (
               lookup_status = 'resolved'
-              OR age_status = 'resolved'
               OR domain_created_at IS NOT NULL
-              OR (whois_checked_at IS NOT NULL AND whois_checked_at > NOW() - make_interval(mins => ${DOMAIN_RETRY_COOLDOWN_MINUTES}))
-              OR ((lookup_status = 'failed' OR age_status = 'failed') AND COALESCE(whois_checked_at, updated_at) > NOW() - make_interval(mins => ${DOMAIN_RETRY_COOLDOWN_MINUTES}))
+              OR (whois_retry_after IS NOT NULL AND whois_retry_after > NOW())
+              OR (whois_retry_after IS NULL AND whois_checked_at IS NOT NULL AND whois_checked_at > NOW() - make_interval(mins => ${DOMAIN_RETRY_COOLDOWN_MINUTES}))
+              OR (lookup_status = 'failed' AND whois_retry_after IS NULL AND COALESCE(whois_checked_at, updated_at) > NOW() - make_interval(mins => ${DOMAIN_RETRY_COOLDOWN_MINUTES}))
             )
           LIMIT 1;
         `;
@@ -137,6 +164,7 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
   }
 
   let resolvedDates;
+  let resolveThrewOutageErr = false;
   try {
     resolvedDates = (await resolveDatesFn(cleanDomain)) || {};
   } catch (resolveErr) {
@@ -144,6 +172,7 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
       `[whois-age-service] External resolution failed for ${redactDomain(cleanDomain)}:`,
       redactSecrets(redactText(resolveErr?.message || String(resolveErr), { domains: [cleanDomain] }))
     );
+    resolveThrewOutageErr = !isNonOutageResolveErr(resolveErr);
     resolvedDates = { created: null, updated: null, expires: null, source: null, ageDays: null, ageYears: null };
   }
   const { created = null, updated = null, expires = null, source = null } = resolvedDates;
@@ -174,6 +203,11 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
     ageYears = null;
   }
 
+  const transport = resolvedDates?._transport || {
+    gotResponse: isValidCreated,
+    zeroResponseTransportError: !isValidCreated && resolveThrewOutageErr
+  };
+
   const status = isValidCreated ? 'resolved' : 'failed';
   const createdIso = isValidCreated ? safeCreatedIso : null;
   const cappedAgeYears = toFiniteNumberOr(ageYears, null, { min: 0, max: 999.99 });
@@ -188,29 +222,31 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
       age_days: ageDays,
       age_years: cappedAgeYears,
       lookup_source: safeSource,
-      lookup_status: status,
-      age_status: status
+      lookup_status: status
     };
-    return {
+    return attachTransport({
       ...persistRow,
+      age_status: status,
       registered_at: createdIso,
       expires_at: parsedExpires,
       cached: false,
       _persistRow: persistRow
-    };
+    }, transport);
   }
 
   const eligibleCte = (Boolean(preverifiedEligible) || isBatchPreverifiedEligible(cleanDomain, workspaceId))
     ? sql`WITH eligible AS (SELECT 1 AS ok)`
     : domainFactsEligibleCteSql(sql, cleanDomain, { workspaceId });
+  const initBackoff = buildWhoisBackoffInitSql(sql, sql`${status}`, { forceRefresh });
+  const conflictSql = buildWhoisConflictUpdateSql(sql, { forceRefresh });
 
   try {
     const [saved] = await sql`
       ${eligibleCte}
       INSERT INTO domain_facts (
         domain, domain_created_at, updated_at_whois, domain_expires_at,
-        age_days, age_years, lookup_source, lookup_status, age_status,
-        whois_checked_at, updated_at
+        age_days, age_years, lookup_source, lookup_status,
+        whois_fail_count, whois_retry_after, whois_checked_at, updated_at
       )
       SELECT
         ${cleanDomain},
@@ -221,144 +257,15 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
         ${cappedAgeYears},
         ${safeSource},
         ${status},
-        ${status},
+        ${initBackoff.failCountSql},
+        ${initBackoff.retryAfterSql},
         NOW(),
         NOW()
       FROM eligible
       ON CONFLICT (domain) DO UPDATE SET
-        domain_created_at = COALESCE(
-          CASE
-            WHEN EXCLUDED.lookup_status = 'resolved'
-              AND NOT (
-                EXCLUDED.lookup_source = 'crt_sh'
-                AND domain_facts.domain_created_at IS NOT NULL
-                AND COALESCE(domain_facts.lookup_source, '') NOT IN ('', 'crt_sh')
-              )
-              THEN EXCLUDED.domain_created_at
-            ELSE NULL
-          END,
-          domain_facts.domain_created_at
-        ),
-        updated_at_whois = COALESCE(EXCLUDED.updated_at_whois, domain_facts.updated_at_whois),
-        domain_expires_at = COALESCE(EXCLUDED.domain_expires_at, domain_facts.domain_expires_at),
-        age_days = COALESCE(
-          CASE
-            WHEN EXCLUDED.lookup_status = 'resolved'
-              AND NOT (
-                EXCLUDED.lookup_source = 'crt_sh'
-                AND domain_facts.domain_created_at IS NOT NULL
-                AND COALESCE(domain_facts.lookup_source, '') NOT IN ('', 'crt_sh')
-              )
-              THEN EXCLUDED.age_days
-            ELSE NULL
-          END,
-          domain_facts.age_days
-        ),
-        age_years = COALESCE(
-          CASE
-            WHEN EXCLUDED.lookup_status = 'resolved'
-              AND NOT (
-                EXCLUDED.lookup_source = 'crt_sh'
-                AND domain_facts.domain_created_at IS NOT NULL
-                AND COALESCE(domain_facts.lookup_source, '') NOT IN ('', 'crt_sh')
-              )
-              THEN EXCLUDED.age_years
-            ELSE NULL
-          END,
-          domain_facts.age_years
-        ),
-        lookup_source = COALESCE(
-          CASE
-            WHEN EXCLUDED.lookup_status = 'resolved'
-              AND NOT (
-                EXCLUDED.lookup_source = 'crt_sh'
-                AND domain_facts.domain_created_at IS NOT NULL
-                AND COALESCE(domain_facts.lookup_source, '') NOT IN ('', 'crt_sh')
-              )
-              THEN EXCLUDED.lookup_source
-            ELSE NULL
-          END,
-          domain_facts.lookup_source
-        ),
-        lookup_status = CASE
-          WHEN EXCLUDED.lookup_status = 'resolved' THEN 'resolved'
-          WHEN domain_facts.lookup_status = 'resolved' OR domain_facts.age_status = 'resolved' OR domain_facts.domain_created_at IS NOT NULL OR domain_facts.age_days IS NOT NULL THEN 'resolved'
-          ELSE EXCLUDED.lookup_status
-        END,
-        age_status = CASE
-          WHEN EXCLUDED.age_status = 'resolved' THEN 'resolved'
-          WHEN domain_facts.age_status = 'resolved' OR domain_facts.lookup_status = 'resolved' OR domain_facts.domain_created_at IS NOT NULL OR domain_facts.age_days IS NOT NULL THEN 'resolved'
-          ELSE EXCLUDED.age_status
-        END,
-        whois_checked_at = NOW(),
+        ${conflictSql.setSql},
         updated_at = NOW()
-      WHERE ${Boolean(forceRefresh)} = TRUE
-        OR domain_facts.whois_checked_at IS NULL
-        OR domain_facts.whois_checked_at <= NOW() - INTERVAL '2 minutes'
-        OR COALESCE(
-          CASE
-            WHEN EXCLUDED.lookup_status = 'resolved'
-              AND NOT (
-                EXCLUDED.lookup_source = 'crt_sh'
-                AND domain_facts.domain_created_at IS NOT NULL
-                AND COALESCE(domain_facts.lookup_source, '') NOT IN ('', 'crt_sh')
-              )
-              THEN EXCLUDED.domain_created_at
-            ELSE NULL
-          END,
-          domain_facts.domain_created_at
-        ) IS DISTINCT FROM domain_facts.domain_created_at
-        OR COALESCE(EXCLUDED.updated_at_whois, domain_facts.updated_at_whois) IS DISTINCT FROM domain_facts.updated_at_whois
-        OR COALESCE(EXCLUDED.domain_expires_at, domain_facts.domain_expires_at) IS DISTINCT FROM domain_facts.domain_expires_at
-        OR COALESCE(
-          CASE
-            WHEN EXCLUDED.lookup_status = 'resolved'
-              AND NOT (
-                EXCLUDED.lookup_source = 'crt_sh'
-                AND domain_facts.domain_created_at IS NOT NULL
-                AND COALESCE(domain_facts.lookup_source, '') NOT IN ('', 'crt_sh')
-              )
-              THEN EXCLUDED.age_days
-            ELSE NULL
-          END,
-          domain_facts.age_days
-        ) IS DISTINCT FROM domain_facts.age_days
-        OR COALESCE(
-          CASE
-            WHEN EXCLUDED.lookup_status = 'resolved'
-              AND NOT (
-                EXCLUDED.lookup_source = 'crt_sh'
-                AND domain_facts.domain_created_at IS NOT NULL
-                AND COALESCE(domain_facts.lookup_source, '') NOT IN ('', 'crt_sh')
-              )
-              THEN EXCLUDED.age_years
-            ELSE NULL
-          END,
-          domain_facts.age_years
-        ) IS DISTINCT FROM domain_facts.age_years
-        OR COALESCE(
-          CASE
-            WHEN EXCLUDED.lookup_status = 'resolved'
-              AND NOT (
-                EXCLUDED.lookup_source = 'crt_sh'
-                AND domain_facts.domain_created_at IS NOT NULL
-                AND COALESCE(domain_facts.lookup_source, '') NOT IN ('', 'crt_sh')
-              )
-              THEN EXCLUDED.lookup_source
-            ELSE NULL
-          END,
-          domain_facts.lookup_source
-        ) IS DISTINCT FROM domain_facts.lookup_source
-        OR (CASE
-          WHEN EXCLUDED.lookup_status = 'resolved' THEN 'resolved'
-          WHEN domain_facts.lookup_status = 'resolved' OR domain_facts.age_status = 'resolved' OR domain_facts.domain_created_at IS NOT NULL OR domain_facts.age_days IS NOT NULL THEN 'resolved'
-          ELSE EXCLUDED.lookup_status
-        END) IS DISTINCT FROM domain_facts.lookup_status
-        OR (CASE
-          WHEN EXCLUDED.age_status = 'resolved' THEN 'resolved'
-          WHEN domain_facts.age_status = 'resolved' OR domain_facts.lookup_status = 'resolved' OR domain_facts.domain_created_at IS NOT NULL OR domain_facts.age_days IS NOT NULL THEN 'resolved'
-          ELSE EXCLUDED.age_status
-        END) IS DISTINCT FROM domain_facts.age_status
+      WHERE ${conflictSql.whereSql}
       RETURNING
         domain,
         domain_created_at,
@@ -368,7 +275,9 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
         domain_expires_at AS expires_at,
         lookup_source,
         lookup_status,
-        age_status,
+        COALESCE(NULLIF(lookup_status, 'pending'), 'unchecked') AS age_status,
+        whois_fail_count,
+        whois_retry_after,
         whois_checked_at AS checked_at,
         CASE
           WHEN domain_created_at IS NOT NULL THEN GREATEST(1, FLOOR(EXTRACT(EPOCH FROM (NOW() - domain_created_at)) / 86400))::int
@@ -383,18 +292,23 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
     if (saved) {
       const createdAt = saved.domain_created_at ?? saved.registered_at ?? null;
       const expiresAt = saved.domain_expires_at ?? saved.expires_at ?? null;
-      return {
+      const savedLookup = saved.lookup_status || status;
+      return attachTransport({
         ...saved,
+        lookup_status: savedLookup,
+        age_status: (saved.age_status && saved.age_status !== 'pending')
+          ? saved.age_status
+          : (savedLookup === 'pending' ? 'unchecked' : savedLookup),
         domain_created_at: createdAt,
         registered_at: createdAt,
         domain_expires_at: expiresAt,
         expires_at: expiresAt,
         age_days: saved.age_days != null ? Number(saved.age_days) : null,
         age_years: saved.age_years != null ? Number(saved.age_years) : null
-      };
+      }, transport);
     }
 
-    return {
+    return attachTransport({
       domain: cleanDomain,
       domain_created_at: createdIso,
       registered_at: createdIso,
@@ -406,7 +320,7 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
       lookup_source: safeSource,
       lookup_status: status,
       age_status: status
-    };
+    }, transport);
   } catch (dbWriteErr) {
     console.error(`[whois-age-service] DB persist failed for ${redactDomain(cleanDomain)}:`, redactSecrets(redactText(dbWriteErr?.message || String(dbWriteErr), { domains: [cleanDomain] })));
     throw tagDatabaseError(dbWriteErr);

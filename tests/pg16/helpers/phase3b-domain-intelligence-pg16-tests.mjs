@@ -75,8 +75,8 @@ export async function runPhase3bDomainIntelligencePg16Tests(sql) {
     ];
     for (const d of extDomains) {
       await tx`
-        INSERT INTO public.domain_facts (domain, domain_created_at, age_days, age_years, age_status, lookup_status, ad_network, ads_txt_status, whois_checked_at, ads_checked_at)
-        VALUES (${d.dom}, NOW() - (${Math.round(d.ageY * 365)} || ' days')::interval, ${Math.round(d.ageY * 365)}, ${d.ageY}, 'resolved', 'resolved', 'mediavine', 'resolved', NOW(), NOW());
+        INSERT INTO public.domain_facts (domain, domain_created_at, age_days, age_years, lookup_status, ad_network, ads_txt_status, whois_checked_at, ads_checked_at)
+        VALUES (${d.dom}, NOW() - (${Math.round(d.ageY * 365)} || ' days')::interval, ${Math.round(d.ageY * 365)}, ${d.ageY}, 'resolved', 'mediavine', 'resolved', NOW(), NOW());
       `;
       for (const p of d.pins) {
         await tx`
