@@ -65,11 +65,14 @@ function sanitizeMdCell(val, maxLen = 120) {
     .slice(0, maxLen);
 }
 
-function formatStageBadge(result, optionalPass2 = false) {
+function formatStageBadge(result, optionalPass2 = false, disabledBySetting = false) {
   if (result === 'success') return '✅ success';
   if (result === 'failure') return '❌ failure';
   if (result === 'cancelled') return '🛑 cancelled';
-  if (result === 'skipped') return optionalPass2 ? '⏭️ skipped (not needed)' : '⏭️ skipped';
+  if (result === 'skipped') {
+    if (disabledBySetting === true) return '⏸️ skipped (disabled in /settings)';
+    return optionalPass2 ? '⏭️ skipped (not needed)' : '⏭️ skipped';
+  }
   return '⚪ unknown';
 }
 
@@ -276,7 +279,7 @@ export function renderOvernightDigestMarkdown(digest) {
 
   const stageRows = (Array.isArray(digest?.stages) ? digest.stages : []).map((s) => [
     sanitizeMdCell(s.label),
-    formatStageBadge(s.result, s.optional_pass2)
+    formatStageBadge(s.result, s.optional_pass2, s.disabled_by_setting)
   ]);
   parts.push('### 1. Pipeline Stage Outcomes\n' + renderMarkdownTable(['Stage', 'Outcome'], stageRows, ['left', 'left']));
 

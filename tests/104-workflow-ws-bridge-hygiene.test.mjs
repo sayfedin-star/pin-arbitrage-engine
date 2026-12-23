@@ -29,7 +29,7 @@ import {
   runNotifyFanoutForTest
 } from '../.github/actions/notify-fanout/main.mjs';
 
-const EXPECTED_26_DB_JOBS = Object.freeze([
+const EXPECTED_25_DB_JOBS = Object.freeze([
   'crawler-pipeline.yml:consolidate',
   'crawler-pipeline.yml:crawl-fleet',
   'crawler-pipeline.yml:dispatch',
@@ -37,7 +37,6 @@ const EXPECTED_26_DB_JOBS = Object.freeze([
   'creator-profile-metrics.yml:sync-metrics',
   'domain-intelligence.yml:enrich-domains',
   'domain-intelligence.yml:plan-domains',
-  'domain-intelligence.yml:rollup-and-notify',
   'keyword-intelligence-velocity.yml:consolidate',
   'keyword-intelligence-velocity.yml:dispatch',
   'keyword-intelligence-velocity.yml:phase1a-serp',
@@ -144,11 +143,10 @@ function makeBaseWorkflows() {
       '    timeout-minutes: 30',
       '    steps:',
       makeGoodBridgeStep(),
-      '  rollup-and-notify:',
+      '  notify-cache:',
+      '    runs-on: ubuntu-slim',
       '    steps:',
-      makeGoodBridgeStep(),
-      '      - name: 5. Invalidate VPS Domains Cache',
-      '        run: for SCOPE in domains pins folders pulse; do echo $SCOPE; done'
+      '      - run: for SCOPE in domains pins folders pulse; do echo $SCOPE; done'
     ].join('\n') + '\n',
     'keyword-intelligence-velocity.yml': [
       'jobs:',
@@ -225,14 +223,15 @@ function makeBaseWorkflows() {
   };
 }
 
-describe('104. Node 24 setup-db-bridge Action, 26-Job Workflow Hygiene & Subprocess E2E', () => {
-  it('1. verifies live repository Node 24 action, all 26 DB-connected jobs & bare-Node import closure (0 capsule AST imports)', () => {
+describe('104. Node 24 setup-db-bridge Action, 25-Job Workflow Hygiene & Subprocess E2E', () => {
+  it('1. verifies live repository Node 24 action, all 25 DB-connected jobs & bare-Node import closure (0 capsule AST imports)', () => {
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
     assert.deepEqual([live.ok, live.workflowCount, live.errors.length], [true, 9, 0]);
-    assert.equal(live.dbJobCount, 26, 'All 26 DB-connected jobs across the fleet + overnight orchestrator must be audited');
-    assert.equal(live.setupActionCount, 26, 'All 26 DB-connected jobs must invoke ./.github/actions/setup-db-bridge');
-    assert.deepEqual([...live.dbJobs].sort(), [...EXPECTED_26_DB_JOBS]);
+    assert.equal(live.dbJobCount, 25, 'All 25 DB-connected jobs across the fleet + overnight orchestrator must be audited');
+    assert.equal(live.setupActionCount, 25, 'All 25 DB-connected jobs must invoke ./.github/actions/setup-db-bridge');
+    assert.deepEqual([...live.dbJobs].sort(), [...EXPECTED_25_DB_JOBS]);
     assert.equal(live.dbJobs.includes('creator-profile-metrics.yml:notify-cache'), false);
+    assert.equal(live.dbJobs.includes('domain-intelligence.yml:notify-cache'), false);
 
     // Bare-Node closure lock for .github/actions/{setup-db-bridge,notify-fanout}/*.mjs (0 third-party deps, 0 scripts/instabox/ imports)
     for (const entry of [
@@ -290,11 +289,11 @@ describe('104. Node 24 setup-db-bridge Action, 26-Job Workflow Hygiene & Subproc
     assert.ok((await captureErr(noAppUrl, goodAct)).includes('app-public-url'));
 
     const noDbUrl = makeBaseWorkflows();
-    noDbUrl['domain-intelligence.yml'] = ['jobs:', '  plan-domains:', '    timeout-minutes: 30', '    steps:', makeGoodBridgeStep({ includeStepDbUrl: false }), '  rollup-and-notify:', '    steps:', makeGoodBridgeStep(), '      - name: 5. Invalidate VPS Domains Cache', '        run: for SCOPE in domains pins folders pulse; do echo $SCOPE; done'].join('\n') + '\n';
+    noDbUrl['domain-intelligence.yml'] = ['jobs:', '  plan-domains:', '    timeout-minutes: 30', '    steps:', makeGoodBridgeStep({ includeStepDbUrl: false }), '  notify-cache:', '    runs-on: ubuntu-slim', '    steps:', '      - run: for SCOPE in domains pins folders pulse; do echo $SCOPE; done'].join('\n') + '\n';
     assert.ok((await captureErr(noDbUrl, goodAct)).includes('DATABASE_URL'));
 
     const jobEnvDbUrl = makeBaseWorkflows();
-    jobEnvDbUrl['domain-intelligence.yml'] = ['jobs:', '  plan-domains:', '    timeout-minutes: 30', '    env:', '      DATABASE_URL: ${{ secrets.DATABASE_URL }}', '    steps:', makeGoodBridgeStep({ includeStepDbUrl: false }), '  rollup-and-notify:', '    steps:', makeGoodBridgeStep(), '      - name: 5. Invalidate VPS Domains Cache', '        run: for SCOPE in domains pins folders pulse; do echo $SCOPE; done'].join('\n') + '\n';
+    jobEnvDbUrl['domain-intelligence.yml'] = ['jobs:', '  plan-domains:', '    timeout-minutes: 30', '    env:', '      DATABASE_URL: ${{ secrets.DATABASE_URL }}', '    steps:', makeGoodBridgeStep({ includeStepDbUrl: false }), '  notify-cache:', '    runs-on: ubuntu-slim', '    steps:', '      - run: for SCOPE in domains pins folders pulse; do echo $SCOPE; done'].join('\n') + '\n';
     assert.equal((await captureErr(jobEnvDbUrl, goodAct)).includes('DATABASE_URL'), false);
 
     // (c) Manual PID cleanup, crawler INSTABOX_* env, hardcoded machine ID, redundant cache:'npm', non-ubuntu-slim, Stage 0 < 30m, schedule on manual workflow, un-gated ci.yml
@@ -353,7 +352,7 @@ describe('104. Node 24 setup-db-bridge Action, 26-Job Workflow Hygiene & Subproc
     }
 
     const parMsg = await captureErr({
-      'domain-intelligence.yml': "env:\n  PG_POOL_MAX: '2'\njobs:\n  enrich-domains:\n    strategy:\n      max-parallel: 5\n  rollup-and-notify:\n    steps:\n      - name: 5. Invalidate VPS Domains Cache\n        uses: ./.github/actions/notify-fanout\n        with:\n          app-public-url: https://bad.example\n          workspace-id: '2'\n",
+      'domain-intelligence.yml': "env:\n  PG_POOL_MAX: '2'\njobs:\n  enrich-domains:\n    strategy:\n      max-parallel: 5\n  notify-cache:\n    runs-on: ubuntu-slim\n    steps:\n      - name: 2. Invalidate VPS Domains Cache\n        uses: ./.github/actions/notify-fanout\n        with:\n          app-public-url: https://bad.example\n          workspace-id: '2'\n",
       'creator-profile-metrics.yml': "env:\n  PG_POOL_MAX: '4'\njobs:\n  sync-metrics:\n    strategy:\n      max-parallel: 20\n  notify-cache:\n    runs-on: ubuntu-slim\n    steps:\n      - uses: ./.github/actions/setup-pae-node\n",
       'crawler-pipeline.yml': "jobs:\n  crawl-fleet:\n    strategy:\n      max-parallel: 20\n    steps:\n      - run: echo bun.lock\n",
       'related-pins-crawler.yml': "on:\n  workflow_dispatch:\njobs:\n  crawl-seeds:\n    strategy:\n      max-parallel: 20\n    steps:\n      - env:\n          MAX_PAGES: ${{ inputs.max_pages || '60' }}\n        run: node scripts/cluster-intelligence.mjs --job=crawl\n"

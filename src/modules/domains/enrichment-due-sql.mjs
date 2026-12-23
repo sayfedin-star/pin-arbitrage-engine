@@ -222,6 +222,31 @@ export function buildFolderExternalDomainsCteSql(fid, wid) {
     )`;
 }
 
+export function buildRollupExternalDomainsCteSql(wid = null) {
+  if (wid !== null) {
+    return sqlFrag`
+      WITH scoped_external_domains AS MATERIALIZED (
+        SELECT
+          domain,
+          COALESCE(visibility_score, 0)::bigint AS visibility_score,
+          COALESCE(total_saves, 0)::bigint AS total_saves
+        FROM public.domain_intelligence_rollup
+        WHERE workspace_id = ${wid}
+          AND ${ELIGIBLE_DOMAIN_FRAG}
+      )`;
+  }
+  return sqlFrag`
+    WITH scoped_external_domains AS MATERIALIZED (
+      SELECT
+        domain,
+        COALESCE(SUM(visibility_score), 0)::bigint AS visibility_score,
+        COALESCE(SUM(total_saves), 0)::bigint AS total_saves
+      FROM public.domain_intelligence_rollup
+      WHERE ${ELIGIBLE_DOMAIN_FRAG}
+      GROUP BY domain
+    )`;
+}
+
 export function buildWsExternalDomainsCteSql(wid) {
   const notPersonalFrag = creatorNotPersonalStatusSql(fragSqlAdapter, 'cp');
   const notRemovedFrag = creatorNotRemoved404StatusSql(fragSqlAdapter, 'cp');

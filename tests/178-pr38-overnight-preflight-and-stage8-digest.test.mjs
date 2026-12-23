@@ -178,7 +178,7 @@ describe('178.1 Workflow Schemas, 17 3 * * * Backup Cron, Stage 0/8 Hygiene & Wa
     });
 
     const live = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 26, 26, 0]);
+    assert.deepEqual([live.ok, live.workflowCount, live.dbJobCount, live.setupActionCount, live.errors.length], [true, 9, 25, 25, 0]);
 
     const ov = await loadWorkflowText('overnight-orchestrator.yml');
     assert.match(ov, /cron:\s*'17 3 \* \* \*'/);
@@ -297,7 +297,9 @@ describe('178.3 Stage 0 overnight-preflight.mjs Atomic Same-UTC-Day Guard & Hear
       assert.deepEqual([res1.should_run, res1.skip_reason, res1.trigger_origin, res1.utc_date], [true, '', 'wake_shield_cron', '2026-12-23']);
       assert.deepEqual(parseKvLines(await readTempFileText(o1)), {
         should_run: 'true', skip_reason: '', utc_date: '2026-12-23',
-        run_started_at: '2026-12-23T01:17:04.000Z', trigger_origin: 'wake_shield_cron', scheduled_for_utc: '2026-12-23T01:17:00.000Z'
+        run_started_at: '2026-12-23T01:17:04.000Z', trigger_origin: 'wake_shield_cron', scheduled_for_utc: '2026-12-23T01:17:00.000Z',
+        run_stage2_creator_sync: 'true', run_stage3_taxonomy: 'true',
+        run_stage4_creator_metrics: 'true', run_stage5_domain_intel: 'true'
       });
       const hb1 = await readOvernightStageHeartbeat(db.sql, { nowMs: tPrimary + 1000 });
       assert.deepEqual([hb1?.active, hb1?.stage, hb1?.github_run_id], [true, 'preflight', 'run_primary_1']);

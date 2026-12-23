@@ -160,7 +160,8 @@ export function parseDomainEnrichArgs(argv = process.argv.slice(2), env = proces
   };
 }
 
-async function collectDueDomainManifest(sql, scopeCte, { mode, forceRefresh }) {
+async function collectDueDomainManifest(sql, { workspaceId, folderId, mode, forceRefresh, useRollupSource = false }) {
+  const scopeCte = buildWorkspaceExternalDomainsCteSql(workspaceId, { folderId, useRollupSource });
   const wantWhois = mode === 'whois' || mode === 'all';
   const wantAds = mode === 'ads' || mode === 'all';
   const whoisWhere = wantWhois ? buildWhoisDueWhereFrag({ forceRefresh }) : sqlFrag`FALSE`;
@@ -195,21 +196,43 @@ async function collectDueDomainManifest(sql, scopeCte, { mode, forceRefresh }) {
 }
 
 /**
- * Stage 0 Planner (`--plan`): collects due WHOIS & ads.txt domains in 1 single CTE scan,
- * saves a deterministic `trends_cache` snapshot manifest, enforces 2-regime lane budgets
- * (`20` overnight/cron, `12` interactive/manual, `6` fanout), and emits `manifest_key` + `0..20` shards.
+ * Stage 0 Rollup-First Planner (`--plan`): refreshes `domain_intelligence_rollup` first when
+ * due/forced/nightly so the manifest scan reads directly from the fresh rollup (`useRollupSource: true`
+ * when `folderId === null`), saves a deterministic `trends_cache` snapshot manifest, enforces
+ * 2-regime lane budgets (`20` overnight/cron, `12` interactive/manual, `6` fanout), and emits
+ * `manifest_key`, `rollup_ran`, and `0..20` shards.
  */
 export async function runDomainEnrichPlan(sql, parsed) {
+  const isNightlyTrigger = parsed.triggerSource === 'cron' || parsed.triggerSource === 'overnight';
+  let rollupRan = false;
+
+  if (parsed.mode === 'rollup') {
+    const rollupRes = await runDomainRollupRefresh(sql, { workspaceId: parsed.workspaceId });
+    rollupRan = Boolean(rollupRes?.success && rollupRes?.completed !== false && !rollupRes?.skipped);
+  } else if (parsed.mode === 'all') {
+    const shouldRunRollup = isNightlyTrigger
+      || parsed.forceRefresh
+      || await checkPinBackedRollupDue(sql, { workspaceId: parsed.workspaceId, folderId: parsed.folderId });
+    if (shouldRunRollup) {
+      const rollupRes = await runDomainRollupRefresh(sql, { workspaceId: parsed.workspaceId });
+      rollupRan = Boolean(rollupRes?.success && rollupRes?.completed !== false && !rollupRes?.skipped);
+    }
+  }
+
   let whoisDue = 0;
   let adsDue = 0;
   let whoisDomains = [];
   let adsDomains = [];
-  const scopeCte = parsed.mode !== 'rollup'
-    ? buildWorkspaceExternalDomainsCteSql(parsed.workspaceId, { folderId: parsed.folderId })
-    : null;
+  const useRollupSource = Boolean(rollupRan && parsed.folderId === null);
 
-  if (scopeCte) {
-    const collected = await collectDueDomainManifest(sql, scopeCte, { mode: parsed.mode, forceRefresh: parsed.forceRefresh });
+  if (parsed.mode !== 'rollup') {
+    const collected = await collectDueDomainManifest(sql, {
+      workspaceId: parsed.workspaceId,
+      folderId: parsed.folderId,
+      mode: parsed.mode,
+      forceRefresh: parsed.forceRefresh,
+      useRollupSource
+    });
     whoisDue = collected.whoisDue;
     adsDue = collected.adsDue;
     whoisDomains = Number.isFinite(parsed.maxTotal) ? collected.whoisDomains.slice(0, parsed.maxTotal) : collected.whoisDomains;
@@ -250,27 +273,23 @@ export async function runDomainEnrichPlan(sql, parsed) {
       whoisDomains, adsDomains
     });
   }
-  const isNightlyTrigger = parsed.triggerSource === 'cron' || parsed.triggerSource === 'overnight';
-  const rollupDue = (scopeCte && parsed.mode === 'all' && !hasWork && !isNightlyTrigger)
-    ? await checkPinBackedRollupDue(sql, { workspaceId: parsed.workspaceId, folderId: parsed.folderId })
-    : false;
-  const needsRollup = parsed.mode === 'rollup' || hasWork || rollupDue || (parsed.mode === 'all' && isNightlyTrigger);
 
-  await writeGitHubOutput('has_work', hasWork ? 'true' : 'false');
-  await writeGitHubOutput('due_count', String(dueCount));
-  await writeGitHubOutput('whois_due', String(whoisDue));
-  await writeGitHubOutput('ads_due', String(adsDue));
-  await writeGitHubOutput('shard_count', String(shardCount));
-  await writeGitHubOutput('shards', JSON.stringify(shards));
-  await writeGitHubOutput('manifest_key', manifestKey);
-  await writeGitHubOutput('needs_rollup', needsRollup ? 'true' : 'false');
+  const githubOutputPath = effEnv?.GITHUB_OUTPUT || null;
+  await writeGitHubOutput('has_work', hasWork ? 'true' : 'false', githubOutputPath);
+  await writeGitHubOutput('due_count', String(dueCount), githubOutputPath);
+  await writeGitHubOutput('whois_due', String(whoisDue), githubOutputPath);
+  await writeGitHubOutput('ads_due', String(adsDue), githubOutputPath);
+  await writeGitHubOutput('shard_count', String(shardCount), githubOutputPath);
+  await writeGitHubOutput('shards', JSON.stringify(shards), githubOutputPath);
+  await writeGitHubOutput('manifest_key', manifestKey, githubOutputPath);
+  await writeGitHubOutput('rollup_ran', rollupRan ? 'true' : 'false', githubOutputPath);
 
   console.log(
     `[DomainEnrich:Plan] mode=${parsed.mode} ws=${parsed.workspaceId ?? 'all'} folder=${parsed.folderId ?? 'all'} ` +
     `trigger=${parsed.triggerSource} lane=${budget.lane} force=${parsed.forceRefresh} whoisDue=${whoisDue} adsDue=${adsDue} ` +
-    `due=${dueCount} shards=${shardCount}/${budget.maxShards} manifest=${manifestKey || 'none'} needsRollup=${needsRollup}`
+    `due=${dueCount} shards=${shardCount}/${budget.maxShards} manifest=${manifestKey || 'none'} rollupRan=${rollupRan} useRollupSource=${useRollupSource}`
   );
-  return { hasWork, dueCount, whoisDue, adsDue, shardCount, shards, manifestKey, lane: budget.lane, maxShards: budget.maxShards, needsRollup };
+  return { hasWork, dueCount, whoisDue, adsDue, shardCount, shards, manifestKey, lane: budget.lane, maxShards: budget.maxShards, rollupRan, useRollupSource };
 }
 
 async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {

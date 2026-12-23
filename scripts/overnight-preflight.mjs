@@ -19,6 +19,7 @@ import {
   claimOvernightDailyRunGuard,
   writeOvernightStageHeartbeat
 } from '../src/modules/overnight/overnight-state-store.mjs';
+import { getSystemSettings } from '../src/modules/system/system-settings-store.mjs';
 import { clampInt } from './lib/fleet-matrix.mjs';
 import {
   runFleetLifecycle,
@@ -87,7 +88,7 @@ export function resolvePreflightTriggerContext(env = process.env, { nowMs = Date
  * Executes Stage 0 same-UTC-day claim, heartbeat bootstrap, `$GITHUB_OUTPUT` emission,
  * and `$GITHUB_STEP_SUMMARY` reporting.
  */
-export async function runOvernightPreflight({ sql, env = process.env, nowMs = Date.now() } = {}) {
+export async function runOvernightPreflight({ sql, env = process.env, nowMs = Date.now(), getSystemSettingsFn = getSystemSettings } = {}) {
   const ctx = resolvePreflightTriggerContext(env, { nowMs });
   const githubOutputPath = env?.GITHUB_OUTPUT || null;
   const stepSummaryPath = env?.GITHUB_STEP_SUMMARY || null;
@@ -99,6 +100,17 @@ export async function runOvernightPreflight({ sql, env = process.env, nowMs = Da
     workspaceScope: ctx.workspaceScope,
     nowMs: ctx.nowMs
   });
+
+  const sysSettings = await getSystemSettingsFn(sql);
+  const rawStages = (sysSettings?.overnight_stages && typeof sysSettings.overnight_stages === 'object')
+    ? sysSettings.overnight_stages
+    : {};
+  const overnightStages = {
+    stage2_creator_sync: rawStages.stage2_creator_sync !== false,
+    stage3_taxonomy: rawStages.stage3_taxonomy !== false,
+    stage4_creator_metrics: rawStages.stage4_creator_metrics !== false,
+    stage5_domain_intel: rawStages.stage5_domain_intel !== false
+  };
 
   const shouldRun = Boolean(claim?.claimed);
   const skipReason = shouldRun ? '' : 'already_ran_today';
@@ -121,16 +133,27 @@ export async function runOvernightPreflight({ sql, env = process.env, nowMs = Da
   await writeGitHubOutput('run_started_at', ctx.runStartedAt, githubOutputPath);
   await writeGitHubOutput('trigger_origin', ctx.triggerOrigin, githubOutputPath);
   await writeGitHubOutput('scheduled_for_utc', ctx.scheduledForUtc, githubOutputPath);
+  await writeGitHubOutput('run_stage2_creator_sync', overnightStages.stage2_creator_sync ? 'true' : 'false', githubOutputPath);
+  await writeGitHubOutput('run_stage3_taxonomy', overnightStages.stage3_taxonomy ? 'true' : 'false', githubOutputPath);
+  await writeGitHubOutput('run_stage4_creator_metrics', overnightStages.stage4_creator_metrics ? 'true' : 'false', githubOutputPath);
+  await writeGitHubOutput('run_stage5_domain_intel', overnightStages.stage5_domain_intel ? 'true' : 'false', githubOutputPath);
 
   if (stepSummaryPath) {
     const existing = claim?.existing && typeof claim.existing === 'object' ? claim.existing : null;
+    const stagesSummary = [
+      `S2:${overnightStages.stage2_creator_sync ? 'ON' : 'OFF'}`,
+      `S3:${overnightStages.stage3_taxonomy ? 'ON' : 'OFF'}`,
+      `S4:${overnightStages.stage4_creator_metrics ? 'ON' : 'OFF'}`,
+      `S5:${overnightStages.stage5_domain_intel ? 'ON' : 'OFF'}`
+    ].join(' | ');
     const rows = [
       ['Decision', shouldRun ? 'Proceed (`should_run=true`)' : 'Skip (`already_ran_today`)'],
       ['UTC Date', ctx.utcDate],
       ['Trigger Origin', sanitizeSummaryCell(ctx.triggerOrigin)],
       ['Scheduled Slot (UTC)', ctx.scheduledForUtc || 'n/a (manual)'],
       ['Run Started (UTC)', ctx.runStartedAt],
-      ['Workspace Scope', ctx.workspaceScope === 'all' ? 'All Workspaces' : `Workspace #${ctx.workspaceScope}`]
+      ['Workspace Scope', ctx.workspaceScope === 'all' ? 'All Workspaces' : `Workspace #${ctx.workspaceScope}`],
+      ['Overnight Stages', stagesSummary]
     ];
     if (!shouldRun && existing) {
       rows.push(['Prior Claim Origin', sanitizeSummaryCell(existing.trigger_origin || 'unknown')]);
@@ -166,6 +189,7 @@ export async function runOvernightPreflight({ sql, env = process.env, nowMs = Da
     scheduled_for_utc: ctx.scheduledForUtc,
     workspace_scope: ctx.workspaceScope,
     github_run_id: ctx.githubRunId,
+    overnight_stages: overnightStages,
     claim,
     heartbeat
   };

@@ -9,7 +9,7 @@
 
 import {
   SETUP_BRIDGE_ACTION_RE, SETUP_PAE_NODE_ACTION_RE, NOTIFY_FANOUT_ACTION_RE,
-  splitJobSteps, normalizeStepLines, scanYamlSectionEntries, collectMultilineKeyEntries, unquoteScalar
+  splitJobSteps, normalizeStepLines, scanYamlSectionEntries, hasYamlKeyInSection, collectMultilineKeyEntries, unquoteScalar
 } from './workflow-hygiene-rules.mjs';
 
 const STAGE_FINALIZE_GATE_SPECS = Object.freeze({
@@ -17,8 +17,24 @@ const STAGE_FINALIZE_GATE_SPECS = Object.freeze({
   'crawler-pipeline.yml': ['dispatch', 'crawl-fleet', 'consolidate'],
   'taxonomy-harvester.yml': ['plan-fleet', 'harvest-shard', 'finalize-and-notify'],
   'creator-profile-metrics.yml': ['plan-metrics', 'sync-metrics', 'notify-cache'],
-  'domain-intelligence.yml': ['plan-domains', 'enrich-domains', 'rollup-and-notify']
+  'domain-intelligence.yml': ['plan-domains', 'enrich-domains', 'notify-cache']
 });
+const OVERNIGHT_TOGGLE_OUTPUTS = Object.freeze([
+  'run_stage2_creator_sync', 'run_stage3_taxonomy', 'run_stage4_creator_metrics', 'run_stage5_domain_intel'
+]);
+const OVERNIGHT_STAGE_TOGGLE_GATES = Object.freeze([
+  ['creator-sync', 'run_stage2_creator_sync'],
+  ['taxonomy-harvester', 'run_stage3_taxonomy'],
+  ['taxonomy-harvester-pass2', 'run_stage3_taxonomy'],
+  ['creator-profile-metrics', 'run_stage4_creator_metrics'],
+  ['domain-intelligence', 'run_stage5_domain_intel']
+]);
+const OVERNIGHT_DIGEST_ENABLED_ENVS = Object.freeze([
+  ['STAGE2_ENABLED', 'run_stage2_creator_sync'],
+  ['STAGE3_ENABLED', 'run_stage3_taxonomy'],
+  ['STAGE4_ENABLED', 'run_stage4_creator_metrics'],
+  ['STAGE5_ENABLED', 'run_stage5_domain_intel']
+]);
 const FANOUT_SPLIT_SPECS = Object.freeze({
   'keyword-intelligence-velocity.yml': {
     upstreamJobs: ['phase1a-serp', 'phase1b-velocity'], requireNoResume: true,
@@ -173,7 +189,112 @@ function checkStageFanoutSplit(fileName, spec, jobs, errors) {
   if (!invalidateSteps.some((v) => { const a = splitTopLevelOp(v, '&'); return a.includes('always()') && a.includes('!cancelled()') && a.some((c) => (c.startsWith('!(') && (c.includes('trigger_source') || c.includes('consolidate.outcome'))) || /\.outcome\s*==\s*['"]skipped['"]/.test(c)); })) errors.push(`${fileName} [job:consolidate]: missing cheap /api/cache/invalidate fallback gated on always() && !cancelled() when fan-out did not run.`);
 }
 
+function checkStage5RollupFirstContract(jobs, errors) {
+  const planLines = jobs.get('plan-domains');
+  if (planLines) {
+    const { headerLines } = splitJobSteps(planLines);
+    if (!hasYamlKeyInSection(headerLines, 4, 'outputs', 'rollup_ran', /steps\.plan\.outputs\.rollup_ran/)) {
+      errors.push('domain-intelligence.yml [job:plan-domains]: must expose rollup_ran output from steps.plan.outputs.rollup_ran.');
+    }
+    if (hasYamlKeyInSection(headerLines, 4, 'outputs', 'needs_rollup', /.+/)) {
+      errors.push('domain-intelligence.yml [job:plan-domains]: stale needs_rollup output must be replaced by rollup_ran.');
+    }
+  }
+  const notifyLines = jobs.get('notify-cache');
+  if (notifyLines) {
+    const { headerLines } = splitJobSteps(notifyLines);
+    const ifVal = collectMultilineKeyEntries(headerLines, IF_KEY_SET)[0]?.value || '';
+    if (!ifVal.includes("needs.plan-domains.outputs.rollup_ran == 'true'")) {
+      errors.push("domain-intelligence.yml [job:notify-cache]: if: must gate on needs.plan-domains.outputs.rollup_ran == 'true'.");
+    }
+    if (/\bneeds_rollup\b/.test(ifVal)) {
+      errors.push('domain-intelligence.yml [job:notify-cache]: stale needs_rollup reference in if: must use rollup_ran.');
+    }
+  }
+}
+
+function checkOvernightStageTogglesAndFallback(jobs, errors) {
+  const preLines = jobs.get('preflight-guard');
+  if (preLines) {
+    const { headerLines } = splitJobSteps(preLines);
+    for (const outKey of OVERNIGHT_TOGGLE_OUTPUTS) {
+      if (!hasYamlKeyInSection(headerLines, 4, 'outputs', outKey, new RegExp(`steps\\.preflight\\.outputs\\.${outKey}`))) {
+        errors.push(`overnight-orchestrator.yml [job:preflight-guard]: must expose ${outKey} output.`);
+      }
+    }
+  }
+  for (const [jobId, outKey] of OVERNIGHT_STAGE_TOGGLE_GATES) {
+    const jLines = jobs.get(jobId);
+    if (!jLines) continue;
+    const { headerLines } = splitJobSteps(jLines);
+    const ifVal = collectMultilineKeyEntries(headerLines, IF_KEY_SET)[0]?.value || '';
+    const andClauses = splitTopLevelOp(ifVal, '&');
+    if (!andClauses.some((c) => isEqStr(c, `needs.preflight-guard.outputs.${outKey}`, 'true'))) {
+      errors.push(`overnight-orchestrator.yml [job:${jobId}]: if: must gate on needs.preflight-guard.outputs.${outKey} == 'true'.`);
+    }
+  }
+  const maintLines = jobs.get('maintenance-retention');
+  if (maintLines) {
+    let hasMaintStep = false;
+    let hasFallbackNotify = false;
+    for (const stepLines of splitJobSteps(maintLines).steps) {
+      const norm = normalizeStepLines(stepLines);
+      const secIndent = (stepLines[0].match(/^(\s*)-\s/)?.[1]?.length ?? 6) + 2;
+      const runBody = extractStepRunBody(stepLines);
+      if (runBody?.includes('scripts/maintenance-retention.mjs')) {
+        hasMaintStep = true;
+        if (!norm.some((l) => /^\s*id:\s*['"]?maint['"]?\s*(?:#.*)?$/.test(l))) {
+          errors.push('overnight-orchestrator.yml [job:maintenance-retention]: maintenance-retention step must declare id: maint.');
+        }
+        const envEntries = new Map(scanYamlSectionEntries(norm, secIndent, 'env'));
+        if (!/needs\.domain-intelligence\.result/.test(envEntries.get('STAGE5_RESULT') || '')) {
+          errors.push('overnight-orchestrator.yml [job:maintenance-retention]: must pass STAGE5_RESULT from needs.domain-intelligence.result.');
+        }
+        if (!/needs\.preflight-guard\.outputs\.run_stage5_domain_intel/.test(envEntries.get('STAGE5_ENABLED') || '')) {
+          errors.push('overnight-orchestrator.yml [job:maintenance-retention]: must pass STAGE5_ENABLED from needs.preflight-guard.outputs.run_stage5_domain_intel.');
+        }
+      }
+      if (NOTIFY_FANOUT_ACTION_RE.test(stepLines.join('\n'))) {
+        const ifVal = collectMultilineKeyEntries(norm, IF_KEY_SET)[0]?.value || '';
+        const andClauses = splitTopLevelOp(ifVal, '&');
+        const withMap = new Map(scanYamlSectionEntries(norm, secIndent, 'with'));
+        const ep = withMap.get('endpoint') || '';
+        const scopes = withMap.get('scopes') || '';
+        const hasAllScopes = ['domains', 'pins', 'folders', 'pulse'].every((s) => new RegExp(`\\b${s}\\b`).test(scopes));
+        if (
+          andClauses.includes('success()') &&
+          andClauses.some((c) => isEqStr(c, 'steps.maint.outputs.rollup_refreshed', 'true')) &&
+          ep.includes('/api/cache/invalidate') &&
+          !withMap.has('workspace-id') &&
+          hasAllScopes
+        ) {
+          hasFallbackNotify = true;
+        }
+      }
+    }
+    if (hasMaintStep && !hasFallbackNotify) {
+      errors.push("overnight-orchestrator.yml [job:maintenance-retention]: missing Step 5 global /api/cache/invalidate fallback gated on success() && steps.maint.outputs.rollup_refreshed == 'true'.");
+    }
+  }
+  const digLines = jobs.get('overnight-digest');
+  if (digLines) {
+    const digStep = splitJobSteps(digLines).steps.find((st) => extractStepRunBody(st)?.includes('scripts/overnight-digest.mjs'));
+    if (digStep) {
+      const norm = normalizeStepLines(digStep);
+      const secIndent = (digStep[0].match(/^(\s*)-\s/)?.[1]?.length ?? 6) + 2;
+      const envEntries = new Map(scanYamlSectionEntries(norm, secIndent, 'env'));
+      for (const [envKey, outKey] of OVERNIGHT_DIGEST_ENABLED_ENVS) {
+        if (!new RegExp(`needs\\.preflight-guard\\.outputs\\.${outKey}`).test(envEntries.get(envKey) || '')) {
+          errors.push(`overnight-orchestrator.yml [job:overnight-digest]: must pass ${envKey} from needs.preflight-guard.outputs.${outKey}.`);
+        }
+      }
+    }
+  }
+}
+
 export function checkStageFailClosedGatesAndFanoutSplit(fileName, jobs, errors) {
   if (STAGE_FINALIZE_GATE_SPECS[fileName]) checkFinalizeGateJob(fileName, STAGE_FINALIZE_GATE_SPECS[fileName], jobs, errors);
   if (FANOUT_SPLIT_SPECS[fileName]) checkStageFanoutSplit(fileName, FANOUT_SPLIT_SPECS[fileName], jobs, errors);
+  if (fileName === 'domain-intelligence.yml') checkStage5RollupFirstContract(jobs, errors);
+  if (fileName === 'overnight-orchestrator.yml') checkOvernightStageTogglesAndFallback(jobs, errors);
 }

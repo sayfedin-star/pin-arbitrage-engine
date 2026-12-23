@@ -20,11 +20,11 @@ export const STAGE_DEFINITIONS = Object.freeze([
   Object.freeze({ id: 'preflight-guard', label: 'Stage 0 - Preflight Guard', envKey: 'STAGE0_RESULT', optionalPass2: false }),
   Object.freeze({ id: 'daily-pulse', label: 'Stage 1 - Daily Pulse', envKey: 'STAGE1_RESULT', optionalPass2: false }),
   Object.freeze({ id: 'phase1b-pass2', label: 'Stage 1 (Pass 2) - Phase 1B Resume', envKey: 'STAGE1P2_RESULT', optionalPass2: true }),
-  Object.freeze({ id: 'creator-sync', label: 'Stage 2 - Creator Sync', envKey: 'STAGE2_RESULT', optionalPass2: false }),
-  Object.freeze({ id: 'taxonomy-harvester', label: 'Stage 3 - Taxonomy Harvester', envKey: 'STAGE3_RESULT', optionalPass2: false }),
-  Object.freeze({ id: 'taxonomy-harvester-pass2', label: 'Stage 3 (Pass 2) - Taxonomy Resume', envKey: 'STAGE3P2_RESULT', optionalPass2: true }),
-  Object.freeze({ id: 'creator-profile-metrics', label: 'Stage 4 - Creator Profile Metrics', envKey: 'STAGE4_RESULT', optionalPass2: false }),
-  Object.freeze({ id: 'domain-intelligence', label: 'Stage 5 - Domain Intelligence', envKey: 'STAGE5_RESULT', optionalPass2: false }),
+  Object.freeze({ id: 'creator-sync', label: 'Stage 2 - Creator Sync', envKey: 'STAGE2_RESULT', enabledEnvKey: 'STAGE2_ENABLED', optionalPass2: false }),
+  Object.freeze({ id: 'taxonomy-harvester', label: 'Stage 3 - Taxonomy Harvester', envKey: 'STAGE3_RESULT', enabledEnvKey: 'STAGE3_ENABLED', optionalPass2: false }),
+  Object.freeze({ id: 'taxonomy-harvester-pass2', label: 'Stage 3 (Pass 2) - Taxonomy Resume', envKey: 'STAGE3P2_RESULT', enabledEnvKey: 'STAGE3_ENABLED', optionalPass2: true }),
+  Object.freeze({ id: 'creator-profile-metrics', label: 'Stage 4 - Creator Profile Metrics', envKey: 'STAGE4_RESULT', enabledEnvKey: 'STAGE4_ENABLED', optionalPass2: false }),
+  Object.freeze({ id: 'domain-intelligence', label: 'Stage 5 - Domain Intelligence', envKey: 'STAGE5_RESULT', enabledEnvKey: 'STAGE5_ENABLED', optionalPass2: false }),
   Object.freeze({ id: 'maintenance-retention', label: 'Stage 6 - Maintenance & Retention', envKey: 'STAGE6_RESULT', optionalPass2: false }),
   Object.freeze({ id: 'kickoff-tail', label: 'Stage 7 - Kickoff Overnight Tail', envKey: 'STAGE7_RESULT', optionalPass2: false })
 ]);
@@ -67,7 +67,8 @@ function collectStageOutcomes(env) {
     id: def.id,
     label: def.label,
     result: normalizeStageResult(env?.[def.envKey]),
-    optional_pass2: def.optionalPass2
+    optional_pass2: def.optionalPass2,
+    disabled_by_setting: Boolean(def.enabledEnvKey && env?.[def.enabledEnvKey] === 'false')
   }));
 }
 

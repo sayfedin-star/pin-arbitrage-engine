@@ -40,7 +40,7 @@ export const STAGE1_SHARD_JOBS = Object.freeze({
 });
 
 export const DB_COOLDOWN_30M_JOBS = Object.freeze({
-  'crawler-pipeline.yml': new Set(['consolidate']), 'domain-intelligence.yml': new Set(['rollup-and-notify']),
+  'crawler-pipeline.yml': new Set(['consolidate']),
   'keyword-intelligence-velocity.yml': new Set(['consolidate']), 'newborn-hunter.yml': new Set(['consolidate']),
   'related-pins-crawler.yml': new Set(['plan-enrich', 'consolidate']), 'taxonomy-harvester.yml': new Set(['finalize-and-notify'])
 });

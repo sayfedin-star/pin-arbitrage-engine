@@ -56,7 +56,7 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
 
     const bigSql = createMockSql(() => [{ cnt: 950, needs_rollup: false }]);
     const plan12 = await runDomainEnrichPlan(bigSql, parseDomainEnrichArgs(['--plan', '--mode=full', '--workspace-id=1'], {}));
-    assert.deepEqual([plan12.hasWork, plan12.dueCount, plan12.shardCount, plan12.shards.length, plan12.needsRollup], [true, 950, 12, 12, true]);
+    assert.deepEqual([plan12.hasWork, plan12.dueCount, plan12.shardCount, plan12.shards.length, plan12.rollupRan], [true, 950, 12, 12, false]);
     assert.deepEqual(plan12.shards[0], { worker_index: 0, worker_total: 12, shard_slot: 1 });
     assert.deepEqual(plan12.shards[11], { worker_index: 11, worker_total: 12, shard_slot: 12 });
 
@@ -90,9 +90,9 @@ describe('101A. Track 5 — Full 1..20 Dynamic Shard Parallelism (Domains, Creat
     assert.equal(computeDynamicShardPlan(2000, { triggerSource: 'fanout', maxShards: 99 }).shardCount, 6);
   });
 
-  it('enforces 26-job workflow matrices, PG_POOL_MAX tiers & Node 24 bridge runtime hygiene', async () => {
+  it('enforces 25-job workflow matrices, PG_POOL_MAX tiers & Node 24 bridge runtime hygiene', async () => {
     const vault = verifyWorkflowVaultAndDualModeHygiene(process.cwd());
-    assert.deepEqual([vault.ok, vault.workflowCount, vault.dbJobCount, vault.setupActionCount, vault.errors.length], [true, 9, 26, 26, 0]);
+    assert.deepEqual([vault.ok, vault.workflowCount, vault.dbJobCount, vault.setupActionCount, vault.errors.length], [true, 9, 25, 25, 0]);
 
     assert.equal(MAX_CREATOR_METRICS_SHARDS, 20);
     assert.deepEqual(
