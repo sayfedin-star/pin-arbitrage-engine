@@ -370,6 +370,7 @@ describe('142.4 [Lock #5C] Newborn Partial/Failed Chain-Advance, 08:00 UTC Morni
 
       // 3c. P1-2 WS1 empty & 0 global Newborn active, WS2 has queued Related Pins -> globalHandoff drains WS2; single-WS does NOT
       const ws2SeedSql = createMockSql((q, params) => {
+        if (/INSERT INTO cluster_seeds/i.test(q)) return (params.find(Array.isArray) || []).map((pin_id) => ({ pin_id }));
         if (/FROM campaign_pin_graph_seeds cpgs/i.test(q)) {
           return params.includes(1) ? [] : [{ workspace_id: 2, pin_id: '777777777777', workspace_pin_graph_rules: { max_pages: 10 } }];
         }

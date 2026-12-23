@@ -385,7 +385,7 @@ describe('36. P2-07 Auxiliary SQL Error Hygiene (harvester-finalize, enrichment,
           folder_name: 'Autumn', folder_pin_graph_rules: { max_pages: 1, min_saves: 0, min_repins: 10, max_pin_age_days: 30 }, workspace_pin_graph_rules: {}
         }];
       }
-      if (/UPDATE cluster_seeds/i.test(q) && /RETURNING crawl_lease_token/i.test(q)) return [{ crawl_lease_token: 'lease-uuid-1' }];
+      if (/UPDATE cluster_seeds/i.test(q) && /RETURNING crawl_lease_token/i.test(q)) return [{ crawl_lease_token: '11111111-1111-4111-8111-111111111111' }];
       if (failTarget === 'staging' && /INSERT INTO workspace_newborn_pins/i.test(q)) throw makePgErr('57014', 'staging transient error');
       if (failTarget === 'tracking' && /INSERT INTO campaign_tracked_pins/i.test(q)) throw makePgErr('57014', 'tracking transient error');
       if (failTarget === 'crawl' && /INSERT INTO cluster_arbitrage_metrics/i.test(q)) throw makePgErr('57014', 'crawl metrics transient error');

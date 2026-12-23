@@ -225,6 +225,7 @@ jobs:
       - name: 4. Run Telemetry Retention Pruner & ANALYZE
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
         run: node scripts/maintenance-retention.mjs
 
   # ============================================================================
@@ -255,4 +256,5 @@ jobs:
           workspace-id-mode: 'raw'
           timeout-seconds: '25'
           max-attempts: '3'
+          fail-on-error: 'true'
           label: 'Overnight Tail Drain kickoff'

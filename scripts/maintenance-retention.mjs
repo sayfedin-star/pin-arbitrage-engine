@@ -4,10 +4,12 @@
  * scripts/maintenance-retention.mjs
  *
  * Stage 6 Standalone Overnight Maintenance & Retention CLI Runner:
- * - Executes `runTelemetryRetentionPruner` (global all-workspace 3-class sweep, 120s default budget)
+ * - Executes `runTelemetryRetentionPruner` (global all-workspace 3-class sweep or optional
+ *   single-workspace opt-in scoped sweep via `--workspace-id` / `WORKSPACE_ID`, 120s default budget)
  * - Runs `ANALYZE` across all hot PG16 catalog, SERP, creator, newborn, domain, graph, & cache tables
- * - Emits structured GitHub outputs (`total_deleted`, `total_nullified`, `budget_exhausted`, `analyzed_tables`)
- *   and Markdown Step Summary without coupling maintenance onto Daily Pulse Stage-2 consolidation.
+ * - Emits structured GitHub outputs (`workspace_scope`, `total_deleted`, `total_nullified`,
+ *   `budget_exhausted`, `analyzed_tables`) and Markdown Step Summary without coupling maintenance
+ *   onto Daily Pulse Stage-2 consolidation.
  */
 
 import path from 'node:path';
@@ -18,6 +20,7 @@ import { clampInt, parseBoolFlag } from './lib/fleet-matrix.mjs';
 import {
   runFleetLifecycle,
   parseCliFlags,
+  parseOptionalWorkspaceId,
   writeGitHubOutput,
   appendStepSummary,
   renderMarkdownTable
@@ -50,7 +53,12 @@ export const HOT_ANALYZE_TABLES = Object.freeze(HOT_ANALYZE_TABLE_GROUPS.flat())
 
 export function parseMaintenanceRetentionArgs(argv = process.argv.slice(2), env = process.env) {
   const { flags } = parseCliFlags(argv, { booleanFlags: ['dry-run', 'skip-analyze'] });
+  const rawWorkspaceId = flags['workspace-id'] !== undefined
+    ? flags['workspace-id']
+    : (flags.workspace_id !== undefined ? flags.workspace_id : env?.WORKSPACE_ID);
+  const workspaceId = parseOptionalWorkspaceId(rawWorkspaceId);
   return {
+    workspaceId,
     timeBudgetMs: clampInt(
       flags['time-budget-ms'] ?? flags.time_budget_ms ?? env?.RETENTION_TIME_BUDGET_MS,
       DEFAULT_MAINTENANCE_BUDGET_MS, 1000, 300_000
@@ -106,14 +114,16 @@ async function analyzeHotTables(sql) {
 
 export async function runMaintenanceRetention({ sql, argv = [], env = process.env } = {}) {
   const cfg = parseMaintenanceRetentionArgs(argv, env);
+  const workspaceScope = cfg.workspaceId !== null ? `workspace:${cfg.workspaceId}` : 'all';
   const startedAt = Date.now();
   console.log('================================================================');
   console.log('   🧹 STAGE 6: STANDALONE RETENTION PRUNER & PG16 ANALYZE');
   console.log('================================================================');
-  console.log(`[Config] Budget: ${cfg.timeBudgetMs}ms | Batch: ${cfg.batchSize} | Dry-Run: ${cfg.dryRun} | Skip ANALYZE: ${cfg.skipAnalyze}`);
+  console.log(`[Config] Scope: ${workspaceScope} | Budget: ${cfg.timeBudgetMs}ms | Batch: ${cfg.batchSize} | Dry-Run: ${cfg.dryRun} | Skip ANALYZE: ${cfg.skipAnalyze}`);
 
   const pruneResult = await runTelemetryRetentionPruner(sql, {
-    workspaceId: null,
+    workspaceId: cfg.workspaceId,
+    requireOptIn: true,
     timeBudgetMs: cfg.timeBudgetMs,
     batchSize: cfg.batchSize,
     dryRun: cfg.dryRun
@@ -131,6 +141,7 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
   const durationMs = Date.now() - startedAt;
 
   const githubOutputPath = env?.GITHUB_OUTPUT || null;
+  await writeGitHubOutput('workspace_scope', workspaceScope, githubOutputPath);
   await writeGitHubOutput('total_deleted', String(totalDeleted), githubOutputPath);
   await writeGitHubOutput('total_nullified', String(totalNullified), githubOutputPath);
   await writeGitHubOutput('budget_exhausted', budgetExhausted ? 'true' : 'false', githubOutputPath);
@@ -138,9 +149,11 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
 
   const stepSummaryPath = env?.GITHUB_STEP_SUMMARY || null;
   if (stepSummaryPath) {
+    const scopeSummary = cfg.workspaceId !== null ? `Workspace #${cfg.workspaceId} (opt-in scoped)` : 'All Workspaces (global sweep)';
     const md = '## Stage 6: Standalone Maintenance & Retention\n\n' + renderMarkdownTable(
       ['Metric', 'Value'],
       [
+        ['Workspace Scope', scopeSummary],
         ['Class A Deleted (Caches/Intake)', String(pruneResult?.totals?.class_a || 0)],
         ['Class B Deleted (Workspace History)', String(pruneResult?.totals?.class_b || 0)],
         ['Class C Deleted (Shared History)', String(pruneResult?.totals?.class_c || 0)],
@@ -157,6 +170,8 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
   }
 
   return {
+    workspace_id: cfg.workspaceId,
+    workspace_scope: workspaceScope,
     prune: pruneResult,
     analyzed_tables: analyzeResult.analyzedCount,
     analyze_warnings: analyzeResult.warnings,
@@ -170,7 +185,13 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
 const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMainModule) {
   const argv = process.argv.slice(2);
-  const cfg = parseMaintenanceRetentionArgs(argv, process.env);
+  let cfg;
+  try {
+    cfg = parseMaintenanceRetentionArgs(argv, process.env);
+  } catch (err) {
+    console.error('[-] Fatal Maintenance Retention Error:', redactSecrets(err?.message || String(err)));
+    process.exit(1);
+  }
   runFleetLifecycle(
     'maintenance-retention',
     async ({ sql }) => runMaintenanceRetention({ sql, argv, env: process.env }),

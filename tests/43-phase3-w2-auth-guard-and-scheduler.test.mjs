@@ -424,11 +424,11 @@ describe('43. Phase 3 W2 — Newborn Cadence UTC-Midnight Flooring, Staggering &
       const res = await triggerDueNewbornRehunts(rehuntSql, { env: { GITHUB_PAT: 'pat_test', GITHUB_REPOSITORY: 'owner/repo' }, nowMs });
       assert.deepEqual([res.reaped_stale_runs, queryOrder[0], queryOrder[1], res.dispatched_count], [1, 'reap', 'due_query', 2]);
       assert.deepEqual([res.dispatched[0].folder_id, res.dispatched[0].keywords_count], [10, 75]);
-      assert.ok(res.dispatched[0].next_hunt_at.endsWith('T00:00:00.000Z'));
+      assert.equal(Object.hasOwn(res.dispatched[0], 'next_hunt_at'), false);
       assert.ok(res.skipped.some((s) => s.folder_id === 11 && s.reason === 'workspace_chain_deferred'));
       assert.deepEqual(ghDispatches.map((d) => Number(d.body.inputs.shards)), [20, 7]);
       assert.deepEqual(ghDispatches.map((d) => d.body.inputs.concurrency_scope), ['scheduled_rehunt', 'scheduled_rehunt']);
-      assert.ok(rehuntSql.calls.some((c) => /UPDATE keyword_folders[\s\S]*newborn_next_hunt_at/i.test(c.sql)));
+      assert.equal(rehuntSql.calls.some((c) => /UPDATE keyword_folders[\s\S]*newborn_next_hunt_at/i.test(c.sql)), false);
     });
 
     const manualSql = createMockSql((q) => (

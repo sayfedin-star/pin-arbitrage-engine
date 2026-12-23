@@ -16,7 +16,8 @@ import { pathToFileURL } from 'node:url';
 
 const POSITIVE_INT_RE = /^[1-9][0-9]*$/;
 const RETRYABLE_STATUSES = new Set([0, 502, 503, 504]);
-const MAX_ERROR_BODY_BYTES = 64 * 1024;
+const RETRYABLE_JSON_ERRORS = new Set(['INSTANCE_WAKING', 'MACHINE_COOLDOWN', 'GATEWAY_TIMEOUT', 'DB_UNAVAILABLE']);
+const MAX_RESPONSE_BODY_BYTES = 64 * 1024;
 
 const SECRET_FIELD_NAMES = [
   'password', 'passwd', 'pwd', 'secret', 'token',
@@ -140,9 +141,9 @@ async function cancelResponseBody(res) {
   } catch (_) {}
 }
 
-async function readBoundedResponseText(res, maxBytes = MAX_ERROR_BODY_BYTES) {
+async function readBoundedResponseText(res, maxBytes = MAX_RESPONSE_BODY_BYTES) {
   if (!res) return '';
-  const limit = Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0 ? Math.trunc(Number(maxBytes)) : MAX_ERROR_BODY_BYTES;
+  const limit = Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0 ? Math.trunc(Number(maxBytes)) : MAX_RESPONSE_BODY_BYTES;
   const rawLen = typeof res?.headers?.get === 'function' ? res.headers.get('content-length') : null;
   if (rawLen !== null && rawLen !== '' && Number.isFinite(Number(rawLen)) && Number(rawLen) > limit) {
     await cancelResponseBody(res);
@@ -215,6 +216,48 @@ function redactSecret(text, secret) {
   return s.split(secret).join('***');
 }
 
+function parseFailOnError(env) {
+  const raw = readActionInput(env, 'fail-on-error', 'false').toLowerCase();
+  return raw === 'true' || raw === '1' || raw === 'yes';
+}
+
+function sanitizeText(val, secret, maxLen = 200) {
+  return redactSecret(redactCredentialSecrets(String(val ?? '')), secret).slice(0, maxLen);
+}
+
+function projectSummaryFields(obj, secret, { includeNested = false } = {}) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  const out = {};
+  for (const k of ['ok', 'success', 'cutoff_reached', 'handoff_to_related_pins', 'global_handoff', 'dry_run', 'deferred']) {
+    if (typeof obj[k] === 'boolean') out[k] = obj[k];
+  }
+  for (const k of ['stage', 'reason', 'error', 'cutoff_utc', 'current_utc', 'source', 'trigger_source']) {
+    if (typeof obj[k] === 'string' && obj[k].trim()) out[k] = sanitizeText(obj[k].trim(), secret, 120);
+  }
+  for (const k of ['dispatched_count', 'skipped_count', 'error_count', 'due_folders_found', 'scanned_workspaces', 'reaped_stale_runs']) {
+    if (typeof obj[k] === 'number' && Number.isFinite(obj[k])) out[k] = obj[k];
+  }
+  if (includeNested) {
+    for (const k of ['newborn', 'related_pins']) {
+      const sub = projectSummaryFields(obj[k], secret, { includeNested: false });
+      if (sub && Object.keys(sub).length > 0) out[k] = sub;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function summarizeNotifyBody(bodyText, secret) {
+  const trimmed = String(bodyText || '').trim();
+  if (!trimmed) return { summary: null, snippet: '' };
+  const snippet = sanitizeText(trimmed, secret, 200);
+  if (!trimmed.startsWith('{')) return { summary: null, snippet };
+  try {
+    return { summary: projectSummaryFields(JSON.parse(trimmed), secret, { includeNested: true }), snippet };
+  } catch (_) {
+    return { summary: null, snippet };
+  }
+}
+
 export function buildNotifyPayloadForTest(env = process.env) {
   const payload = {};
   const source = readActionInput(env, 'source', '');
@@ -250,16 +293,25 @@ export async function runNotifyFanoutForTest({
   retryBackoffMs = 5000
 } = {}) {
   const label = readActionInput(env, 'label', 'VPS post-crawl fan-out');
+  const failOnError = parseFailOnError(env);
+  const logLine = (msg) => logger.log(msg);
+  const logErr = (msg) => (typeof logger.error === 'function' ? logger.error(msg) : logger.log(msg));
   const apiSecretKey = readActionInput(env, 'api-secret-key', '');
   if (!apiSecretKey) {
-    logger.log(`⚠️ API_SECRET_KEY secret is not configured — skipping ${label}.`);
-    return { ok: true, skipped: true, status: 0, attempts: 0, targetUrl: '', payload: null };
+    if (failOnError) {
+      logErr(`❌ API_SECRET_KEY secret is not configured — failing ${label} (fail-on-error=true).`);
+      return { ok: false, skipped: true, status: 0, attempts: 0, targetUrl: '', payload: null, error: 'MISSING_API_SECRET_KEY', failOnError };
+    }
+    logLine(`⚠️ API_SECRET_KEY secret is not configured — skipping ${label}.`);
+    return { ok: true, skipped: true, status: 0, attempts: 0, targetUrl: '', payload: null, failOnError };
   }
 
   const rawBaseUrl = readActionInput(env, 'app-public-url', '');
   if (!rawBaseUrl) {
-    logger.log(`⚠️ APP_PUBLIC_URL is empty — skipping ${label}.`);
-    return { ok: false, skipped: true, status: 0, attempts: 0, targetUrl: '', payload: null };
+    (failOnError ? logErr : logLine)(
+      failOnError ? `❌ APP_PUBLIC_URL is empty — failing ${label} (fail-on-error=true).` : `⚠️ APP_PUBLIC_URL is empty — skipping ${label}.`
+    );
+    return { ok: false, skipped: true, status: 0, attempts: 0, targetUrl: '', payload: null, error: 'MISSING_APP_PUBLIC_URL', failOnError };
   }
 
   const baseUrl = rawBaseUrl.replace(/\/+$/, '');
@@ -274,80 +326,90 @@ export async function runNotifyFanoutForTest({
   try {
     assertSafeAuthenticatedUrl(targetUrl, 'APP_PUBLIC_URL');
   } catch (err) {
-    const msg = redactSecret(redactCredentialSecrets(err?.message || String(err)), apiSecretKey);
-    logger.log(`⚠️ Refusing insecure ${label} target: ${msg}`);
-    return { ok: false, skipped: false, status: 0, attempts: 0, targetUrl, payload, error: msg };
+    const msg = sanitizeText(err?.message || String(err), apiSecretKey, 300);
+    (failOnError ? logErr : logLine)(`${failOnError ? '❌' : '⚠️'} Refusing insecure ${label} target: ${msg}`);
+    return { ok: false, skipped: false, status: 0, attempts: 0, targetUrl, payload, error: msg, failOnError };
   }
 
-  const safeLogUrl = redactSecret(redactCredentialSecrets(targetUrl), apiSecretKey);
+  const safeLogUrl = sanitizeText(targetUrl, apiSecretKey, 300);
   const headers = { 'Content-Type': 'application/json' };
-  if (authHeader === 'authorization') {
-    headers.Authorization = `Bearer ${apiSecretKey}`;
-  } else {
-    headers['x-api-key'] = apiSecretKey;
-  }
+  if (authHeader === 'authorization') headers.Authorization = `Bearer ${apiSecretKey}`;
+  else headers['x-api-key'] = apiSecretKey;
 
-  let status = 0;
-  let lastSnippet = '';
-  let attempts = 0;
+  let [status, attempts, lastSnippet, lastSummary, lastBodyTruncated] = [0, 0, '', null, false];
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    attempts = attempt;
-    status = 0;
-    lastSnippet = '';
+    [attempts, status, lastSnippet, lastSummary, lastBodyTruncated] = [attempt, 0, '', null, false];
     let res = null;
     try {
       res = await fetchImpl(targetUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        redirect: 'error',
+        method: 'POST', headers, body: JSON.stringify(payload), redirect: 'error',
         signal: AbortSignal.timeout(timeoutSeconds * 1000)
       });
       status = Number(res?.status || 0);
-      if (status < 200 || status >= 300) {
-        const bodyText = await readBoundedResponseText(res, MAX_ERROR_BODY_BYTES).catch(() => '');
-        lastSnippet = redactSecret(redactCredentialSecrets(bodyText), apiSecretKey).slice(0, 200);
+      let bodyText = '';
+      try {
+        bodyText = await readBoundedResponseText(res, MAX_RESPONSE_BODY_BYTES);
+      } catch (readErr) {
+        if (String(readErr?.message || '').includes('exceeded max limit')) lastBodyTruncated = true;
       }
+      const inspected = summarizeNotifyBody(bodyText, apiSecretKey);
+      lastSummary = inspected.summary;
+      lastSnippet = inspected.snippet;
     } catch (err) {
       status = 0;
-      lastSnippet = redactSecret(redactCredentialSecrets(err?.message || String(err)), apiSecretKey).slice(0, 200);
+      lastSnippet = sanitizeText(err?.message || String(err), apiSecretKey, 200);
     } finally {
       await cancelResponseBody(res);
     }
 
-    const codeStr = status === 0 ? '000' : String(status);
-    logger.log(`Attempt ${attempt}/${maxAttempts}: ${label} (${safeLogUrl}) returned HTTP ${codeStr}.`);
-
-    if (RETRYABLE_STATUSES.has(status) && attempt < maxAttempts) {
+    logLine(`Attempt ${attempt}/${maxAttempts}: ${label} (${safeLogUrl}) returned HTTP ${status === 0 ? '000' : String(status)}.`);
+    const isTransientProxyJson = Boolean(
+      status !== 502 && lastSummary?.error && RETRYABLE_JSON_ERRORS.has(lastSummary.error.toUpperCase())
+    );
+    const hasAppFailurePayload = Boolean(lastSummary && (lastSummary.ok === false || lastSummary.success === false) && !isTransientProxyJson);
+    if (RETRYABLE_STATUSES.has(status) && !hasAppFailurePayload && attempt < maxAttempts) {
       await sleepImpl(attempt * retryBackoffMs);
       continue;
     }
     break;
   }
 
-  if (status < 200 || status >= 300) {
-    logger.log(`⚠️ Non-2xx response from ${label} (non-fatal): ${lastSnippet}`);
+  if (lastSummary) {
+    logLine(`Response summary (${label}): ${sanitizeText(JSON.stringify(lastSummary), apiSecretKey, 1024)}`);
+  } else if (lastBodyTruncated) {
+    logLine(`Response summary (${label}): [body truncated: exceeded ${MAX_RESPONSE_BODY_BYTES} byte limit]`);
+  }
+
+  const httpOk = status >= 200 && status < 300;
+  const payloadFailed = Boolean(lastSummary && (lastSummary.ok === false || lastSummary.success === false));
+  const ok = httpOk && !payloadFailed;
+  if (!ok) {
+    const detail = lastSnippet || (lastSummary ? sanitizeText(JSON.stringify(lastSummary), apiSecretKey, 200) : '');
+    const modeTag = failOnError ? 'fail-on-error=true' : 'non-fatal';
+    (failOnError ? logErr : logLine)(`${failOnError ? '❌' : '⚠️'} ${httpOk ? 'Failed payload' : 'Non-2xx response'} from ${label} (${modeTag}): ${detail}`);
   }
 
   return {
-    ok: status >= 200 && status < 300,
-    skipped: false,
-    status,
-    attempts,
-    targetUrl,
-    payload
+    ok, skipped: false, status, attempts, targetUrl, payload, failOnError,
+    ...(lastSummary ? { responseSummary: lastSummary } : {}),
+    ...(lastBodyTruncated ? { responseTruncated: true } : {})
   };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (isMain) {
+  const failOnError = parseFailOnError(process.env);
+  const apiSecretKey = readActionInput(process.env, 'api-secret-key', '');
   runNotifyFanoutForTest({ env: process.env })
-    .then(() => {
-      process.exit(0);
-    })
+    .then((res) => { process.exit(failOnError && !res?.ok ? 1 : 0); })
     .catch((err) => {
-      console.warn('⚠️ Unexpected error in notify-fanout action (non-fatal):', redactCredentialSecrets(err?.message || String(err)));
+      const msg = sanitizeText(err?.message || String(err), apiSecretKey, 300);
+      if (failOnError) {
+        console.error('❌ Unexpected error in notify-fanout action (fail-on-error=true):', msg);
+        process.exit(1);
+      }
+      console.warn('⚠️ Unexpected error in notify-fanout action (non-fatal):', msg);
       process.exit(0);
     });
 }
