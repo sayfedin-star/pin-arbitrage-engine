@@ -1,5 +1,7 @@
 /**
- * Campaign Folders Client Mixin — 3-Switch Room 5 Settings (< 400 LOC)
+ * Campaign Folders Client Mixin — Pure 3-Switch Room 5 Settings (< 220 LOC)
+ * Preserves Taxonomy Studio inline SSOT (`campTaxCadenceMode`, `formatTaxonomyRefreshLabel`,
+ * `workspaceSettingsDefaults.taxonomy_refresh_days`).
  */
 import { getFoldersClientPruneMembers } from './folders-client-prune.mjs';
 
@@ -9,58 +11,15 @@ export function getFoldersClientSettingsMembers() {
         workspaceSettingsDefaults: {
           default_serp_top_n: 25,
           default_newborn_cadence_days: 10,
-          taxonomy_refresh_days: 7,
-          taxonomy_scope_include_related: true,
-          auto_track_serp_creators: true,
-          pin_graph_rules: {
-            min_saves: 100, min_repins: 1500, max_pin_age_days: 30,
-            match_mode: 'all', linkless_only: false, max_pages: 20, seed_dedup_days: 14, engine_mode: 'seo_pure'
-          }
+          taxonomy_refresh_days: 7
         },
         folderSettings: {
           name: '', description: '', color: '#475569',
           serp_crawl_enabled: true, newborn_crawl_enabled: true, velocity_tracking_enabled: true,
-          serp_top_n: 25, newborn_cadence_mode: '', taxonomy_refresh_mode: '',
-          taxonomy_scope_include_related_mode: 'inherit',
-          auto_track_serp_creators_mode: 'inherit',
-          pin_graph_rules: {
-            min_saves: 100, min_repins: 1500, max_pin_age_days: 30,
-            match_mode: 'all', linkless_only: false, max_pages: 20, seed_dedup_days: 14, engine_mode: 'seo_pure'
-          }
+          serp_top_n: 25, newborn_cadence_mode: ''
         },
         serpTopNInherited: true,
-        pinGraphInherited: true,
         _savedSettingsSnapshot: '',
-
-        _normalizePinGraphRules(raw, fallback) {
-          const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
-          const fb = (fallback && typeof fallback === 'object') ? fallback : {};
-          const numOr = (v, f, min, max) => {
-            const n = Number(v);
-            if (v === '' || v === null || v === undefined || !Number.isFinite(n)) return f;
-            return Math.min(max, Math.max(min, Math.round(n)));
-          };
-          const mm = String(src.match_mode || fb.match_mode || 'all').toLowerCase();
-          const rawEngine = String(src.engine_mode || fb.engine_mode || 'seo_pure').trim().toLowerCase();
-          const engineMode = ['seo_pure', 'personalized', 'both'].includes(rawEngine) ? rawEngine : 'seo_pure';
-          return {
-            min_saves: numOr(src.min_saves, Number(fb.min_saves ?? 100), 0, 10000000),
-            min_repins: numOr(src.min_repins, Number(fb.min_repins ?? 1500), 0, 10000000),
-            max_pin_age_days: numOr(src.max_pin_age_days, Number(fb.max_pin_age_days ?? 30), 1, 3650),
-            match_mode: mm === 'any' ? 'any' : 'all',
-            linkless_only: src.linkless_only !== undefined ? Boolean(src.linkless_only) : Boolean(fb.linkless_only),
-            max_pages: numOr(src.max_pages, Number(fb.max_pages ?? 20), 1, 200),
-            seed_dedup_days: numOr(src.seed_dedup_days, Number(fb.seed_dedup_days ?? 14), 1, 365),
-            engine_mode: engineMode
-          };
-        },
-
-        formatRelatedEngineLabel(mode) {
-          const m = String(mode || 'seo_pure').trim().toLowerCase();
-          if (m === 'personalized') return 'Personalized';
-          if (m === 'both') return 'Dual Merge';
-          return 'SEO Pure';
-        },
 
         _applyWorkspaceSettingsDefaults(ws) {
           if (!ws || typeof ws !== 'object') return;
@@ -73,19 +32,10 @@ export function getFoldersClientSettingsMembers() {
           const rawTaxDays = ws.taxonomy_refresh_days ?? ws.extraction_targets?.taxonomy_refresh_days;
           const parsedTaxDays = (rawTaxDays !== null && rawTaxDays !== undefined && rawTaxDays !== '') ? Number(rawTaxDays) : 7;
           const wsTaxRefreshDays = validTaxDays.includes(parsedTaxDays) ? parsedTaxDays : 7;
-          const wsAutoTrack = (ws.auto_track_serp_creators === undefined || ws.auto_track_serp_creators === null)
-            ? true
-            : Boolean(ws.auto_track_serp_creators);
-          const wsPgr = (ws.pin_graph_rules && typeof ws.pin_graph_rules === 'object') ? ws.pin_graph_rules : {};
-          const rawScopeRelated = ws.taxonomy_scope_include_related ?? ws.extraction_targets?.taxonomy_scope_include_related;
-          const wsScopeRelated = rawScopeRelated === undefined || rawScopeRelated === null ? true : Boolean(rawScopeRelated);
           this.workspaceSettingsDefaults = {
             default_serp_top_n: wsTopN,
             default_newborn_cadence_days: wsCadenceDays,
-            taxonomy_refresh_days: wsTaxRefreshDays,
-            taxonomy_scope_include_related: wsScopeRelated,
-            auto_track_serp_creators: wsAutoTrack,
-            pin_graph_rules: this._normalizePinGraphRules(wsPgr, this.workspaceSettingsDefaults.pin_graph_rules)
+            taxonomy_refresh_days: wsTaxRefreshDays
           };
           this._workspaceDefaultsLoaded = true;
         },
@@ -95,7 +45,7 @@ export function getFoldersClientSettingsMembers() {
             let data = (!forceRefresh && typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
               ? window.PAE.getBootstrapSlice('workspace_settings')
               : null;
-            if (!data || data.success === false || !data.settings?.pin_graph_rules || !data.settings?.extraction_targets) {
+            if (!data || data.success === false || !data.settings || data.settings.default_serp_top_n === undefined) {
               const res = await (window.PAE?.apiFetch || window.apiFetch)('/api/workspaces/settings');
               if (!res.ok) return;
               data = await res.json().catch(() => ({}));
@@ -156,85 +106,11 @@ export function getFoldersClientSettingsMembers() {
           this.folderSettings.newborn_cadence_mode = '';
         },
 
-        isTaxonomyRefreshInherited() {
-          const mode = this.folderSettings?.taxonomy_refresh_mode;
-          return mode === '' || mode === null || mode === undefined;
-        },
-
-        getEffectiveTaxonomyRefreshDays() {
-          const valid = [0, 7, 14, 30];
-          if (!this.isTaxonomyRefreshInherited()) {
-            const explicit = Number(this.folderSettings.taxonomy_refresh_mode);
-            if (valid.includes(explicit)) return explicit;
-          }
-          const wsDef = this.workspaceSettingsDefaults?.taxonomy_refresh_days;
-          if (wsDef !== null && wsDef !== undefined && valid.includes(Number(wsDef))) return Number(wsDef);
-          const folderEff = this.activeFolder?.effective_taxonomy_refresh_days;
-          if (folderEff !== null && folderEff !== undefined && valid.includes(Number(folderEff))) return Number(folderEff);
-          return 7;
-        },
-
         formatTaxonomyRefreshLabel(days) {
           if (days === null || days === undefined || days === '') return 'Every 7d';
           const n = Number(days);
           if (n === 0) return 'Manual';
           return 'Every ' + (Number.isFinite(n) && n > 0 ? n : 7) + 'd';
-        },
-
-        resetTaxonomyRefreshToWorkspace() {
-          this.folderSettings.taxonomy_refresh_mode = '';
-        },
-
-        setAutoTrackSerpCreatorsMode(mode) {
-          this.folderSettings.auto_track_serp_creators_mode = (mode === 'on' || mode === 'off') ? mode : 'inherit';
-        },
-
-        isAutoTrackSerpCreatorsInherited() {
-          return (this.folderSettings?.auto_track_serp_creators_mode || 'inherit') === 'inherit';
-        },
-
-        getEffectiveAutoTrackSerpCreators() {
-          const mode = this.folderSettings?.auto_track_serp_creators_mode || 'inherit';
-          if (mode === 'on') return true;
-          if (mode === 'off') return false;
-          return this.workspaceSettingsDefaults?.auto_track_serp_creators !== false;
-        },
-
-        getAutoTrackSerpCreatorsPayloadValue() {
-          const mode = this.folderSettings?.auto_track_serp_creators_mode || 'inherit';
-          if (mode === 'on') return true;
-          if (mode === 'off') return false;
-          return null;
-        },
-
-        setTaxonomyScopeIncludeRelatedMode(mode) {
-          this.folderSettings.taxonomy_scope_include_related_mode = (mode === 'on' || mode === 'off') ? mode : 'inherit';
-        },
-
-        isTaxonomyScopeIncludeRelatedInherited() {
-          return (this.folderSettings?.taxonomy_scope_include_related_mode || 'inherit') === 'inherit';
-        },
-
-        getEffectiveTaxonomyScopeIncludeRelated() {
-          const mode = this.folderSettings?.taxonomy_scope_include_related_mode || 'inherit';
-          if (mode === 'on') return true;
-          if (mode === 'off') return false;
-          return this.workspaceSettingsDefaults?.taxonomy_scope_include_related !== false;
-        },
-
-        getTaxonomyScopeIncludeRelatedPayloadValue() {
-          const mode = this.folderSettings?.taxonomy_scope_include_related_mode || 'inherit';
-          return mode === 'on' ? true : (mode === 'off' ? false : null);
-        },
-
-        isPinGraphInherited() {
-          return Boolean(this.pinGraphInherited);
-        },
-
-        resetPinGraphToWorkspace() {
-          const ws = this.workspaceSettingsDefaults?.pin_graph_rules || {};
-          this.folderSettings.pin_graph_rules = this._normalizePinGraphRules(ws, ws);
-          this.pinGraphInherited = true;
         },
 
         _computeSettingsSnapshot() {
@@ -247,12 +123,7 @@ export function getFoldersClientSettingsMembers() {
             velocity_tracking_enabled: Boolean(this.folderSettings?.velocity_tracking_enabled),
             serp_top_n: Number(this.folderSettings?.serp_top_n || 25),
             serpTopNInherited: Boolean(this.serpTopNInherited),
-            newborn_cadence_mode: String(this.folderSettings?.newborn_cadence_mode ?? ''),
-            taxonomy_refresh_mode: String(this.folderSettings?.taxonomy_refresh_mode ?? ''),
-            taxonomy_scope_include_related_mode: String(this.folderSettings?.taxonomy_scope_include_related_mode || 'inherit'),
-            auto_track_serp_creators_mode: String(this.folderSettings?.auto_track_serp_creators_mode || 'inherit'),
-            pinGraphInherited: Boolean(this.pinGraphInherited),
-            pin_graph_engine_mode: String(this.folderSettings?.pin_graph_rules?.engine_mode || 'seo_pure')
+            newborn_cadence_mode: String(this.folderSettings?.newborn_cadence_mode ?? '')
           });
         },
 
@@ -264,19 +135,12 @@ export function getFoldersClientSettingsMembers() {
         syncFolderSettingsFromActive() {
           if (!this.activeFolder) return;
           const wsTopN = Number(this.workspaceSettingsDefaults?.default_serp_top_n || 25);
-          const wsPgr = this.workspaceSettingsDefaults?.pin_graph_rules || {};
-          const rawPgr = this.activeFolder.pin_graph_rules;
-          const pgr = (rawPgr && typeof rawPgr === 'object' && !Array.isArray(rawPgr)) ? rawPgr : {};
           const hasExplicitTopN = this.activeFolder.serp_top_n !== null && this.activeFolder.serp_top_n !== undefined && this.activeFolder.serp_top_n !== '';
           const effectiveTopN = Math.min(50, Math.max(5, Number(hasExplicitTopN ? this.activeFolder.serp_top_n : (this.activeFolder.effective_serp_top_n ?? wsTopN))));
           const rawCadence = this.activeFolder.newborn_cadence_days;
           const hasExplicitCadence = rawCadence !== null && rawCadence !== undefined && rawCadence !== '' && [0, 7, 10, 14, 30].includes(Number(rawCadence));
           const rawTaxRefresh = this.activeFolder.taxonomy_refresh_days;
           const hasExplicitTaxRefresh = rawTaxRefresh !== null && rawTaxRefresh !== undefined && rawTaxRefresh !== '' && [0, 7, 14, 30].includes(Number(rawTaxRefresh));
-          const rawAutoTrack = this.activeFolder.auto_track_serp_creators;
-          const autoTrackMode = rawAutoTrack === true ? 'on' : (rawAutoTrack === false ? 'off' : 'inherit');
-          const rawScopeRelated = this.activeFolder.taxonomy_scope_include_related;
-          const scopeRelatedMode = rawScopeRelated === true ? 'on' : (rawScopeRelated === false ? 'off' : 'inherit');
 
           this.folderSettings = {
             name: this.activeFolder.name || '',
@@ -286,31 +150,12 @@ export function getFoldersClientSettingsMembers() {
             newborn_crawl_enabled: this.activeFolder.newborn_crawl_enabled !== false,
             velocity_tracking_enabled: this.activeFolder.velocity_tracking_enabled !== false,
             serp_top_n: effectiveTopN,
-            newborn_cadence_mode: hasExplicitCadence ? String(Number(rawCadence)) : '',
-            taxonomy_refresh_mode: hasExplicitTaxRefresh ? String(Number(rawTaxRefresh)) : '',
-            taxonomy_scope_include_related_mode: scopeRelatedMode,
-            auto_track_serp_creators_mode: autoTrackMode,
-            pin_graph_rules: this._normalizePinGraphRules(pgr, wsPgr)
+            newborn_cadence_mode: hasExplicitCadence ? String(Number(rawCadence)) : ''
           };
 
           this.serpTopNInherited = !hasExplicitTopN;
-          this.pinGraphInherited = Object.keys(pgr).length === 0;
           this.campTaxCadenceMode = hasExplicitTaxRefresh ? String(Number(rawTaxRefresh)) : '';
           this._savedSettingsSnapshot = this._computeSettingsSnapshot();
-        },
-
-        _buildPinGraphRulesPatch() {
-          const existing = (this.activeFolder && this.activeFolder.pin_graph_rules && typeof this.activeFolder.pin_graph_rules === 'object' && !Array.isArray(this.activeFolder.pin_graph_rules))
-            ? this.activeFolder.pin_graph_rules
-            : {};
-          const patch = {};
-          for (const k of Object.keys(existing)) {
-            if (Object.prototype.hasOwnProperty.call(this.folderSettings.pin_graph_rules, k)) {
-              patch[k] = this.folderSettings.pin_graph_rules[k];
-            }
-          }
-          patch.engine_mode = this.folderSettings.pin_graph_rules.engine_mode || 'seo_pure';
-          return patch;
         },
 
         async saveFolderSettings(andLaunchAudit = false) {
@@ -319,9 +164,6 @@ export function getFoldersClientSettingsMembers() {
           try {
             const topNInherited = this.isSerpTopNInherited();
             const cadenceInherited = this.isNewbornCadenceInherited();
-            const taxRefreshInherited = this.isTaxonomyRefreshInherited();
-            const pgrInherited = this.isPinGraphInherited();
-            const taxRelatedVal = this.getTaxonomyScopeIncludeRelatedPayloadValue();
             const payload = {
               name: (this.folderSettings.name || '').trim() || (this.activeFolder?.name || ''),
               description: (this.folderSettings.description || '').trim(),
@@ -332,13 +174,7 @@ export function getFoldersClientSettingsMembers() {
               serp_top_n: topNInherited ? null : Math.min(50, Math.max(5, Number(this.folderSettings.serp_top_n || 25))),
               reset_serp_top_n: topNInherited,
               newborn_cadence_days: cadenceInherited ? null : Number(this.folderSettings.newborn_cadence_mode),
-              reset_newborn_cadence_days: cadenceInherited,
-              taxonomy_refresh_days: taxRefreshInherited ? null : Number(this.folderSettings.taxonomy_refresh_mode),
-              reset_taxonomy_refresh_days: taxRefreshInherited,
-              taxonomy_scope_include_related: taxRelatedVal,
-              reset_taxonomy_scope_include_related: taxRelatedVal === null,
-              auto_track_serp_creators: this.getAutoTrackSerpCreatorsPayloadValue(),
-              ...(pgrInherited ? { reset_pin_graph_rules: true } : { pin_graph_rules: this._buildPinGraphRulesPatch() })
+              reset_newborn_cadence_days: cadenceInherited
             };
 
             const res = await (window.PAE?.apiFetch || window.apiFetch)('/api/folders/' + this.activeFolderId, {

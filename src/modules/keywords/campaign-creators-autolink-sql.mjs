@@ -13,7 +13,7 @@ import { jsonbParam } from '../../db/client.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
-import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
+import { activeCreatorFolderFilterSql, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/settings-helpers.mjs';
 import {
   creatorIsNonBusinessCachedSql,
@@ -50,11 +50,7 @@ function buildEligibleFoldersCteSql(sql, { workspaceId = null, folderId = null, 
     WHERE (${cleanWid}::int IS NULL OR kf.workspace_id = ${cleanWid})
       AND (${cleanFid}::int IS NULL OR kf.id = ${cleanFid})
       AND COALESCE(kf.auto_track_serp_creators, ws.auto_track_serp_creators, TRUE) = TRUE
-      AND COALESCE(kf.metadata->>'auto_discover_creators', 'true') <> 'false'
-      AND COALESCE(kf.metadata->>'pause_competitors', 'false') <> 'true'
-      AND COALESCE(kf.metadata->>'block_fleet', 'false') <> 'true'
-      AND COALESCE(kf.metadata->>'block_gha_fleet', 'false') <> 'true'
-      AND LOWER(COALESCE(kf.metadata->>'status', 'active')) NOT IN ('paused', 'archived')
+      AND ${activeCreatorFolderFilterSql(sql, 'kf')}
       ${kwFolderPredSql}
   `;
 }

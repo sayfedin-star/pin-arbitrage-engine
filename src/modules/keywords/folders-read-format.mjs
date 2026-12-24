@@ -12,7 +12,10 @@ import {
   VALID_TAXONOMY_REFRESH_DAYS,
   normalizeTaxonomyRefreshDays
 } from '../workspaces/context.mjs';
-import { normalizePinGraphRulesObject } from './folders-crud-helpers.mjs';
+import {
+  normalizePinGraphRulesObject,
+  stripGhostFolderMetadataKeys
+} from './folders-crud-helpers.mjs';
 
 function resolveFolderTaxonomyFields(r, meta) {
   const rawFolderTax = meta?.taxonomy_refresh_days;
@@ -95,7 +98,7 @@ export function formatFolderRow(r, wid) {
       ? { ...k, keyword: k.keyword != null ? decodeHtmlEntities(String(k.keyword)) : k.keyword }
       : k))
     : undefined;
-  const meta = normalizeFolderMetadata(rest.metadata);
+  const meta = stripGhostFolderMetadataKeys(normalizeFolderMetadata(rest.metadata));
   const taxFields = resolveFolderTaxonomyFields(r, meta);
   return {
     ...rest,

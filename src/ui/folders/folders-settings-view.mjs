@@ -1,11 +1,12 @@
 /**
- * Campaign Room 5: Simplified 3-Switch Campaign Settings & Smart Bulk Pin Pruning
+ * Campaign Room 5: Pure 3-Switch Campaign Settings & Smart Bulk Pin Pruning
  *
  * Strictly exposes the 3 independent campaign switches:
  * 1. serp_crawl_enabled (+ nullable serp_top_n inheriting workspace default_serp_top_n)
- * 2. newborn_crawl_enabled
+ * 2. newborn_crawl_enabled (+ nullable newborn_cadence_days inheriting workspace default)
  * 3. velocity_tracking_enabled
- * + Campaign Identity, optional Pin Graph Rules status/reset link to /settings, and Smart Bulk Pin Pruning.
+ * + Campaign Identity and [G1] 4-Control Smart Bulk Pin Pruning.
+ * Taxonomy controls remain inline SSOT inside Taxonomy Studio.
  */
 
 import { renderIcon } from '../shared/pae-icon.mjs';
@@ -64,7 +65,7 @@ export function getFoldersSettingsViewHtml() {
           </div>
 
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-6">
-            <!-- Left Column: The 3 Independent Campaign Switches + Pin Graph Inheritance -->
+            <!-- Left Column: The 3 Independent Campaign Switches -->
             <div class="space-y-4">
               <h4 class="text-xs font-bold uppercase tracking-wider pae-muted font-mono">Campaign Automation Switches</h4>
 
@@ -92,23 +93,6 @@ export function getFoldersSettingsViewHtml() {
                     <span>Top 5</span>
                     <span x-text="'Workspace Default: Top ' + (workspaceSettingsDefaults.default_serp_top_n || 25)"></span>
                     <span>Top 50</span>
-                  </div>
-                </div>
-
-                <div class="pt-3 border-t pae-border space-y-2">
-                  <div class="flex items-center justify-between flex-wrap gap-2">
-                    <div class="flex items-center gap-2 flex-wrap">
-                      <span id="room5-auto-track-label" class="text-xs font-medium text-slate-700 dark:text-slate-300">Auto-Track SERP Creators</span>
-                      <span class="${INHERIT_BADGE}" x-text="isAutoTrackSerpCreatorsInherited() ? 'Inherited from /settings' : 'Custom Override'"></span>
-                      <button type="button" x-show="!isAutoTrackSerpCreatorsInherited()" @click="setAutoTrackSerpCreatorsMode('inherit')" class="text-[10px] font-semibold pae-text underline cursor-pointer">Reset</button>
-                    </div>
-                    <span class="px-2 py-0.5 rounded text-[10px] pae-num font-semibold border" :class="getEffectiveAutoTrackSerpCreators() ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800' : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'" x-text="getEffectiveAutoTrackSerpCreators() ? 'Effective: ON' : 'Effective: OFF'"></span>
-                  </div>
-                  <p class="text-[11px] pae-muted">Auto-link active SERP creators into Campaign Creators for daily metrics-only tracking without adding them to your Watchlist. Dead (0, 0) and (1, 1) accounts are pruned automatically.</p>
-                  <div role="radiogroup" aria-labelledby="room5-auto-track-label" class="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border pae-border">
-                    <button type="button" role="radio" :aria-checked="folderSettings.auto_track_serp_creators_mode === 'inherit' ? 'true' : 'false'" @click="setAutoTrackSerpCreatorsMode('inherit')" class="px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" :class="radioBtnCls(folderSettings.auto_track_serp_creators_mode === 'inherit')" x-text="'Inherit (' + (workspaceSettingsDefaults.auto_track_serp_creators !== false ? 'ON' : 'OFF') + ')'"></button>
-                    <button type="button" role="radio" :aria-checked="folderSettings.auto_track_serp_creators_mode === 'on' ? 'true' : 'false'" @click="setAutoTrackSerpCreatorsMode('on')" class="px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" :class="radioBtnCls(folderSettings.auto_track_serp_creators_mode === 'on')">Force ON</button>
-                    <button type="button" role="radio" :aria-checked="folderSettings.auto_track_serp_creators_mode === 'off' ? 'true' : 'false'" @click="setAutoTrackSerpCreatorsMode('off')" class="px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" :class="radioBtnCls(folderSettings.auto_track_serp_creators_mode === 'off')">Force OFF</button>
                   </div>
                 </div>
               </div>
@@ -155,70 +139,6 @@ export function getFoldersSettingsViewHtml() {
                   <p class="text-[11px] pae-muted">Refresh daily save &amp; repin deltas on tracked campaign pins.</p>
                 </div>
                 ${renderPeerToggle('room5-switch-velocity', 'Enable Daily Velocity Tracking', 'folderSettings.velocity_tracking_enabled')}
-              </div>
-
-              <!-- Optional Pin Graph Rules Inheritance Status -->
-              <div class="p-4 pae-panel space-y-2.5">
-                <div class="flex items-center justify-between flex-wrap gap-2">
-                  <span class="text-xs font-semibold pae-text flex items-center gap-1.5">
-                    ${renderIcon('git-branch', 'w-3.5 h-3.5 text-slate-500')}
-                    <span>Related Pins Rules</span>
-                  </span>
-                  <div class="flex items-center gap-2 text-[11px]">
-                    <span class="${INHERIT_BADGE}" x-text="isPinGraphInherited() ? 'Inherited from /settings' : 'Custom Override'"></span>
-                    <button type="button" x-show="!isPinGraphInherited()" @click="resetPinGraphToWorkspace()" class="font-semibold pae-text underline cursor-pointer">Reset</button>
-                    <a href="/settings" class="font-mono pae-muted hover:text-slate-900 dark:hover:text-slate-100 underline">Workspace Defaults</a>
-                  </div>
-                </div>
-                <p class="text-[11px] pae-muted pae-num" x-text="'Engine: ' + formatRelatedEngineLabel(folderSettings.pin_graph_rules.engine_mode) + ' · Min Repins: ' + (folderSettings.pin_graph_rules.min_repins ?? 1500) + ' · Max Pages: ' + (folderSettings.pin_graph_rules.max_pages ?? 20)"></p>
-                <div class="pt-1">
-                  <label for="room5-pg-engine-mode" class="block text-[10px] font-mono uppercase pae-muted mb-1">Related Pins Engine Override</label>
-                  <select id="room5-pg-engine-mode" x-model="folderSettings.pin_graph_rules.engine_mode" @change="pinGraphInherited = false" class="pae-input w-full px-2.5 py-1.5 rounded-lg cursor-pointer">
-                    <option value="seo_pure">SEO Pure Match (RelatedPinFeed)</option>
-                    <option value="personalized">Personalized Graph (RelatedModules)</option>
-                    <option value="both">Dual Merge (SEO + Personalized)</option>
-                  </select>
-                </div>
-              </div>
-
-              <!-- Taxonomy Refresh Cadence Override -->
-              <div class="p-4 pae-panel space-y-2.5">
-                <div class="flex items-center justify-between flex-wrap gap-2">
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <label for="room5-taxonomy-cadence" class="text-xs font-semibold pae-text flex items-center gap-1.5">
-                      ${renderIcon('network', 'w-3.5 h-3.5 text-slate-500')}
-                      <span>Taxonomy Refresh Cadence</span>
-                    </label>
-                    <span class="${INHERIT_BADGE}" x-text="isTaxonomyRefreshInherited() ? 'Inherited from /settings' : 'Custom Override'"></span>
-                    <button type="button" x-show="!isTaxonomyRefreshInherited()" @click="resetTaxonomyRefreshToWorkspace()" class="text-[10px] font-semibold pae-text underline cursor-pointer">Reset</button>
-                  </div>
-                  <span class="text-xs pae-num font-bold pae-text" x-text="formatTaxonomyRefreshLabel(getEffectiveTaxonomyRefreshDays())"></span>
-                </div>
-                <select id="room5-taxonomy-cadence" x-model="folderSettings.taxonomy_refresh_mode" class="pae-input w-full px-2.5 py-1.5 rounded-lg font-mono cursor-pointer">
-                  <option value="" x-text="'Inherit Workspace Default (' + formatTaxonomyRefreshLabel(workspaceSettingsDefaults.taxonomy_refresh_days) + ')'"></option>
-                  <option value="0">Manual only (0d)</option>
-                  <option value="7">Every 7 days (7d)</option>
-                  <option value="14">Every 14 days (14d)</option>
-                  <option value="30">Every 30 days (30d)</option>
-                </select>
-                <div class="text-[10px] pae-num pae-muted" x-text="'Last taxonomy sync: ' + formatScheduleTimestamp(activeFolder?.taxonomy_last_synced_at, 'Not synced yet')"></div>
-
-                <div class="pt-3 border-t pae-border space-y-2">
-                  <div class="flex items-center justify-between flex-wrap gap-2">
-                    <div class="flex items-center gap-2 flex-wrap">
-                      <span id="room5-scope-related-label" class="text-xs font-medium text-slate-700 dark:text-slate-300">Include Related Pins in Scope</span>
-                      <span class="${INHERIT_BADGE}" x-text="isTaxonomyScopeIncludeRelatedInherited() ? 'Inherited from /settings' : 'Custom Override'"></span>
-                      <button type="button" x-show="!isTaxonomyScopeIncludeRelatedInherited()" @click="setTaxonomyScopeIncludeRelatedMode('inherit')" class="text-[10px] font-semibold pae-text underline cursor-pointer">Reset</button>
-                    </div>
-                    <span class="px-2 py-0.5 rounded text-[10px] pae-num font-semibold border" :class="getEffectiveTaxonomyScopeIncludeRelated() ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800' : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'" x-text="getEffectiveTaxonomyScopeIncludeRelated() ? 'Effective: ON' : 'Effective: OFF'"></span>
-                  </div>
-                  <p class="text-[11px] pae-muted">Governs Visual Taxonomy coverage ONLY (Category Capsules, Hierarchy Tree, Top Interests, and Pairs &amp; Triplets). Does not alter Campaign Overview pin membership.</p>
-                  <div role="radiogroup" aria-labelledby="room5-scope-related-label" class="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border pae-border">
-                    <button type="button" role="radio" :aria-checked="folderSettings.taxonomy_scope_include_related_mode === 'inherit' ? 'true' : 'false'" @click="setTaxonomyScopeIncludeRelatedMode('inherit')" class="px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" :class="radioBtnCls(folderSettings.taxonomy_scope_include_related_mode === 'inherit')" x-text="'Inherit (' + (workspaceSettingsDefaults.taxonomy_scope_include_related !== false ? 'ON' : 'OFF') + ')'"></button>
-                    <button type="button" role="radio" :aria-checked="folderSettings.taxonomy_scope_include_related_mode === 'on' ? 'true' : 'false'" @click="setTaxonomyScopeIncludeRelatedMode('on')" class="px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" :class="radioBtnCls(folderSettings.taxonomy_scope_include_related_mode === 'on')">Force ON</button>
-                    <button type="button" role="radio" :aria-checked="folderSettings.taxonomy_scope_include_related_mode === 'off' ? 'true' : 'false'" @click="setTaxonomyScopeIncludeRelatedMode('off')" class="px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" :class="radioBtnCls(folderSettings.taxonomy_scope_include_related_mode === 'off')">Force OFF</button>
-                  </div>
-                </div>
               </div>
             </div>
 

@@ -190,7 +190,7 @@ export function getDashboardClientCreatorsMembers() {
               this.folderCreatorMap[fid] = existing;
               this.scopedFolderCreatorIds = existing;
               this.folderCompetitorTotalsData = data.totals || null;
-              this.folderAutoDiscoverCreators = data.auto_discover_creators !== false;
+              this.folderAutoDiscoverCreators = data.auto_track_serp_creators !== false;
               this.competitorPage = Math.min(targetPage, totalPages);
               this.competitorTotal = safeTotal;
               this.competitorTotalPages = totalPages;

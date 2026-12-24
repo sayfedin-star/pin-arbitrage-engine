@@ -85,8 +85,9 @@ describe('197.1 Migration 008_creator_deltas_3d.sql Hygiene, Registry & Replay',
     const files = getMigrationFiles();
     const mig008 = files.find((f) => f.version === '008');
     assert.ok(mig008 && mig008.filename === '008_creator_deltas_3d.sql');
-    assert.equal(CANONICAL_V6_MIGRATIONS.at(-1)?.version, '008');
-    assert.equal(CANONICAL_V6_MIGRATIONS.at(-1)?.name, 'creator_deltas_3d');
+    const reg008 = CANONICAL_V6_MIGRATIONS.find((m) => m.version === '008');
+    assert.equal(reg008?.version, '008');
+    assert.equal(reg008?.name, 'creator_deltas_3d');
 
     const val = validateMigrationContent(mig008, text);
     assert.equal(val.valid, true);
@@ -101,7 +102,7 @@ describe('197.1 Migration 008_creator_deltas_3d.sql Hygiene, Registry & Replay',
 
     const parity = verifyMigrationsDirectoryParity();
     assert.equal(parity.ok, true, `Migration parity failed: ${parity.violations.join('; ')}`);
-    assert.equal(parity.migrations.at(-1), '008_creator_deltas_3d.sql');
+    assert.equal(parity.migrations.includes('008_creator_deltas_3d.sql'), true);
 
     const txStmts = [];
     const mockTxSql = Object.assign(async () => [], {

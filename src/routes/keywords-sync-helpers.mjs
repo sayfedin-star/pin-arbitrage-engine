@@ -11,7 +11,6 @@ import {
   rollbackIntakeBatchMetadata,
   stampWorkspaceKeywordsIntakeBatch
 } from '../modules/keywords/intake-rollback.mjs';
-import { isCampaignFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import { clampSerpTopN } from '../lib/validators.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
@@ -71,9 +70,6 @@ export function folderPauseErrorRes(folder, force) {
   if (folder.serp_crawl_enabled === false) {
     return jsonResponse({ success: false, error: 'CAMPAIGN_SERP_CRAWL_DISABLED', message: 'SERP crawling is disabled for this campaign folder.' }, 409);
   }
-  if (isCampaignFolderMetadataPaused(folder.metadata)) {
-    return jsonResponse({ success: false, error: 'FOLDER_CRAWLING_PAUSED', message: 'Crawling is paused or fleet ingestion is blocked for this campaign folder.' }, 409);
-  }
   return null;
 }
 
@@ -114,7 +110,7 @@ export async function handleBatchKeywordIdsSync({
   let skippedCount = 0;
   if (!folderRow && !body.force) {
     const linkedRows = await sql`
-      SELECT kfi.keyword_id, kf.id AS folder_id, kf.serp_crawl_enabled, kf.metadata
+      SELECT kfi.keyword_id, kf.id AS folder_id, kf.serp_crawl_enabled
       FROM keyword_folder_items kfi
       JOIN keyword_folders kf ON kf.id = kfi.folder_id
       WHERE kfi.keyword_id = ANY(${uniqueIds}::int[])
@@ -129,23 +125,19 @@ export async function handleBatchKeywordIdsSync({
       byKw.get(kid).push(r);
     }
     runnableIds = [];
-    let allSkippedDisabled = true;
     for (const kid of uniqueIds) {
       const folders = byKw.get(kid);
-      if (!folders || folders.length === 0 || folders.some((f) => f && f.serp_crawl_enabled !== false && !isCampaignFolderMetadataPaused(f.metadata))) {
+      if (!folders || folders.length === 0 || folders.some((f) => f && f.serp_crawl_enabled !== false)) {
         runnableIds.push(kid);
       } else {
         skippedCount++;
-        if (!folders.every((f) => f && f.serp_crawl_enabled === false)) allSkippedDisabled = false;
       }
     }
     if (runnableIds.length === 0) {
       return jsonResponse({
         success: false,
-        error: allSkippedDisabled ? 'CAMPAIGN_SERP_CRAWL_DISABLED' : 'FOLDER_CRAWLING_PAUSED',
-        message: allSkippedDisabled
-          ? 'SERP crawling is disabled for all campaign folders linked to these keywords.'
-          : 'Crawling is paused or fleet ingestion is blocked for all campaign folders linked to these keywords.'
+        error: 'CAMPAIGN_SERP_CRAWL_DISABLED',
+        message: 'SERP crawling is disabled for all campaign folders linked to these keywords.'
       }, 409);
     }
   }

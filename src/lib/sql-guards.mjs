@@ -1,9 +1,9 @@
 /**
- * Canonical SQL Pause-Guard & Shard Pushdown Helpers (SSOT)
+ * Canonical SQL Campaign-Switch & Shard Pushdown Helpers (SSOT)
  *
- * Replaces duplicated inline `CASE WHEN jsonb_typeof(kf.metadata)...` pause filters
- * and 3-way `wTotal === 20 / > 1 / === 1` hashtext shard blocks across crawlers,
- * fleet dispatchers, and GitHub workflows.
+ * Evaluates campaign/creator/SERP/newborn/velocity eligibility purely over the 3 typed
+ * boolean switches (`serp_crawl_enabled`, `newborn_crawl_enabled`, `velocity_tracking_enabled`)
+ * with zero legacy `kf.metadata` JSONB checks, alongside index-friendly `% 20` shard helpers.
  *
  * Supports both live `postgres.js` clients (returning lazy `Query` fragments spliced
  * verbatim by `postgres.js` `fragment()`) and test mock SQL functions (returning
@@ -66,106 +66,43 @@ export function assertSafeSqlColumn(colExpr) {
   return raw;
 }
 
-function jsonbMetadataFieldExpr(alias, key) {
-  return `CASE
-    WHEN jsonb_typeof(${alias}.metadata) = 'object' THEN ${alias}.metadata->>'${key}'
-    ELSE NULL
-  END`;
-}
-
 /**
- * Pure SQL predicate string checking all 6 campaign folder pause/block flags:
- * `status` NOT IN ('paused', 'archived'), `pause_crawlers`, `is_crawler_paused`,
- * `crawler_paused`, `block_fleet`, `block_gha_fleet`.
+ * Pure SQL predicate string over the 3 typed campaign automation switches:
+ * active iff at least one of `serp_crawl_enabled`, `newborn_crawl_enabled`, or
+ * `velocity_tracking_enabled` is enabled (each defaults TRUE when NULL).
  */
 export function ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL(alias = 'kf') {
   const a = assertSafeTableAlias(alias);
-  return `(
-    LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'status')}, 'active')) NOT IN ('paused', 'archived')
-    AND LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'pause_crawlers')}, 'false')) <> 'true'
-    AND LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'is_crawler_paused')}, 'false')) <> 'true'
-    AND LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'crawler_paused')}, 'false')) <> 'true'
-    AND LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'block_fleet')}, 'false')) <> 'true'
-    AND LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'block_gha_fleet')}, 'false')) <> 'true'
-  )`;
+  return `(COALESCE(${a}.serp_crawl_enabled, TRUE) = TRUE OR COALESCE(${a}.newborn_crawl_enabled, TRUE) = TRUE OR COALESCE(${a}.velocity_tracking_enabled, TRUE) = TRUE)`;
 }
 
 /**
- * Pure SQL predicate string checking creator folder pause/block flags:
- * `status` NOT IN ('paused', 'archived'), `pause_competitors`, `block_fleet`, `block_gha_fleet`.
+ * Pure SQL predicate string gating creator folder eligibility over the 3 typed
+ * campaign automation switches (`serp_crawl_enabled`, `newborn_crawl_enabled`,
+ * `velocity_tracking_enabled`).
  */
 function ACTIVE_CREATOR_FOLDER_FILTER_SQL(alias = 'kf') {
-  const a = assertSafeTableAlias(alias);
-  return `(
-    LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'status')}, 'active')) NOT IN ('paused', 'archived')
-    AND LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'pause_competitors')}, 'false')) <> 'true'
-    AND LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'block_fleet')}, 'false')) <> 'true'
-    AND LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'block_gha_fleet')}, 'false')) <> 'true'
-  )`;
+  return ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL(alias);
 }
 
 function ACTIVE_SERP_CAMPAIGN_FILTER_SQL(alias = 'kf') {
   const a = assertSafeTableAlias(alias);
-  return `(${ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL(a)} AND COALESCE(${a}.serp_crawl_enabled, TRUE) = TRUE)`;
+  return `(COALESCE(${a}.serp_crawl_enabled, TRUE) = TRUE)`;
 }
 
 function ACTIVE_NEWBORN_CAMPAIGN_FILTER_SQL(alias = 'kf') {
   const a = assertSafeTableAlias(alias);
-  return `(${ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL(a)} AND COALESCE(${a}.newborn_crawl_enabled, TRUE) = TRUE AND LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'pause_newborn')}, 'false')) <> 'true')`;
-}
-
-export function isCampaignFolderMetadataPaused(metadata) {
-  let m = metadata;
-  if (typeof m === 'string') {
-    try { m = JSON.parse(m); } catch (_) { m = {}; }
-  }
-  if (!m || typeof m !== 'object' || Array.isArray(m)) return false;
-  const isTrue = (v) => v === true || String(v || '').trim().toLowerCase() === 'true';
-  const status = String(m.status || 'active').trim().toLowerCase();
-  return (
-    status === 'paused' ||
-    status === 'archived' ||
-    isTrue(m.pause_crawlers) ||
-    isTrue(m.is_crawler_paused) ||
-    isTrue(m.crawler_paused) ||
-    isTrue(m.block_fleet) ||
-    isTrue(m.block_gha_fleet)
-  );
-}
-
-export function isCreatorFolderMetadataPaused(metadata, { includeCampaignPauseFlags = false } = {}) {
-  let m = metadata;
-  if (typeof m === 'string') {
-    try { m = JSON.parse(m); } catch (_) { m = {}; }
-    if (typeof m === 'string') {
-      try { m = JSON.parse(m); } catch (_) { m = {}; }
-    }
-  }
-  if (!m || typeof m !== 'object' || Array.isArray(m)) return false;
-  const isTrue = (v) => v === true || String(v || '').trim().toLowerCase() === 'true';
-  const status = String(m.status || 'active').trim().toLowerCase();
-  if (status === 'paused' || status === 'archived' || isTrue(m.pause_competitors) || isTrue(m.block_fleet) || isTrue(m.block_gha_fleet)) {
-    return true;
-  }
-  return includeCampaignPauseFlags ? isCampaignFolderMetadataPaused(m) : false;
+  return `(COALESCE(${a}.newborn_crawl_enabled, TRUE) = TRUE)`;
 }
 
 export function isNewbornFolderPaused(folderRow) {
   if (!folderRow || typeof folderRow !== 'object') return false;
-  if (folderRow.newborn_crawl_enabled === false) return true;
-  let m = folderRow.metadata;
-  if (typeof m === 'string') {
-    try { m = JSON.parse(m); } catch (_) { m = {}; }
-  }
-  const pauseNewborn = Boolean(
-    m && typeof m === 'object' && (m.pause_newborn === true || String(m.pause_newborn || '').trim().toLowerCase() === 'true')
-  );
-  return pauseNewborn || isCampaignFolderMetadataPaused(m);
+  return folderRow.newborn_crawl_enabled === false;
 }
 
 function ACTIVE_VELOCITY_CAMPAIGN_FILTER_SQL(alias = 'kf') {
   const a = assertSafeTableAlias(alias);
-  return `(${ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL(a)} AND COALESCE(${a}.velocity_tracking_enabled, TRUE) = TRUE)`;
+  return `(COALESCE(${a}.velocity_tracking_enabled, TRUE) = TRUE)`;
 }
 
 export function activeCampaignFolderFilterSql(sql, alias = 'kf') {
