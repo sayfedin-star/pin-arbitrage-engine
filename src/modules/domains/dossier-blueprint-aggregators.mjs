@@ -130,8 +130,11 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         first_discovered_at: row.first_discovered_at || null,
         first_seen_at: row.first_seen_at || null,
         best_rank: null,
+        best_grace_rank: null,
         best_vault_rank: null,
         best_vault_guest_rank: null,
+        serp_presence: null,
+        is_grace: false,
         displaced_origin: null,
         is_displaced: false,
         is_vulnerable: false,
@@ -210,6 +213,12 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
       const prevRank = bestPositiveRank(row.prev_rank_position, row.prev_guest_rank_position);
       const lastKnownAuth = posRank(row.last_known_rank);
       const lastKnownGuest = posRank(row.last_known_guest_rank);
+      const rawPresence = typeof row.serp_presence === 'string' ? row.serp_presence.trim().toLowerCase() : '';
+      const isGrace = !effectiveDisplaced && activeRank === null && (rawPresence === 'grace' || lastKnownAuth !== null || lastKnownGuest !== null);
+      const effectivePresence = effectiveDisplaced
+        ? (rawPresence === 'guest_unresolved' ? 'guest_unresolved' : 'displaced')
+        : (isGrace ? 'grace' : (rawPresence && rawPresence !== 'displaced' && rawPresence !== 'grace'
+          ? rawPresence : (authRank !== null && guestRank !== null ? 'dual' : (authRank !== null ? 'auth_only' : (guestRank !== null ? 'guest_only' : null)))));
       const displacedOrigin = effectiveDisplaced
         ? deriveDisplacedOrigin({ ...row, rank_position: null, guest_rank_position: null, last_known_rank: lastKnownAuth, last_known_guest_rank: lastKnownGuest, is_displaced: true })
         : null;
@@ -227,11 +236,26 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
       if (activeRank !== null) {
         if (pEntry.best_rank === null || activeRank < pEntry.best_rank) pEntry.best_rank = activeRank;
         pEntry.is_displaced = false;
+        pEntry.is_grace = false;
+        pEntry.serp_presence = effectivePresence;
+      } else if (isGrace) {
+        const graceRank = bestPositiveRank(lastKnownAuth, lastKnownGuest);
+        if (graceRank !== null && (pEntry.best_grace_rank === null || graceRank < pEntry.best_grace_rank)) pEntry.best_grace_rank = graceRank;
+        if (pEntry.best_rank === null) {
+          pEntry.is_grace = true;
+          pEntry.serp_presence = 'grace';
+        }
+        pEntry.is_displaced = false;
       }
-      if (lastKnownAuth !== null && (pEntry.best_vault_rank === null || lastKnownAuth < pEntry.best_vault_rank)) pEntry.best_vault_rank = lastKnownAuth;
-      if (lastKnownGuest !== null && (pEntry.best_vault_guest_rank === null || lastKnownGuest < pEntry.best_vault_guest_rank)) pEntry.best_vault_guest_rank = lastKnownGuest;
-      if (displacedOrigin) pEntry.displaced_origin = mergeDisplacedOrigin(pEntry.displaced_origin, displacedOrigin);
-      if (effectiveDisplaced && pEntry.best_rank === null) pEntry.is_displaced = true;
+      if (effectiveDisplaced) {
+        if (lastKnownAuth !== null && (pEntry.best_vault_rank === null || lastKnownAuth < pEntry.best_vault_rank)) pEntry.best_vault_rank = lastKnownAuth;
+        if (lastKnownGuest !== null && (pEntry.best_vault_guest_rank === null || lastKnownGuest < pEntry.best_vault_guest_rank)) pEntry.best_vault_guest_rank = lastKnownGuest;
+        if (displacedOrigin) pEntry.displaced_origin = mergeDisplacedOrigin(pEntry.displaced_origin, displacedOrigin);
+        if (pEntry.best_rank === null && !pEntry.is_grace) {
+          pEntry.is_displaced = true;
+          if (!pEntry.serp_presence) pEntry.serp_presence = 'displaced';
+        }
+      }
       if (row.first_seen_at && (!pEntry.first_seen_at || new Date(row.first_seen_at).getTime() < new Date(pEntry.first_seen_at).getTime())) {
         pEntry.first_seen_at = row.first_seen_at;
       }
@@ -257,7 +281,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         rank_position: activeRank,
         auth_rank_position: authRank,
         guest_rank_position: guestRank,
-        serp_presence: row.serp_presence || null,
+        serp_presence: effectivePresence,
         prev_rank_position: prevRank,
         rank_delta: rankDelta,
         last_known_rank: lastKnownAuth,
@@ -276,11 +300,14 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
           keyword_name: decodedKwName,
           keyword_slug: kwSlug,
           active_slots: 0,
+          grace_slots: 0,
           displaced_slots: 0,
           best_rank: null,
+          best_grace_rank: null,
           best_vault_rank: null,
           best_vault_guest_rank: null,
           ranks: [],
+          grace_ranks: [],
           vault_ranks: [],
           vault_guest_ranks: [],
           total_saves: 0,
@@ -314,7 +341,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         rank_position: activeRank,
         guest_rank_position: guestRank,
         is_displaced: effectiveDisplaced,
-        serp_presence: row.serp_presence || null,
+        serp_presence: effectivePresence,
         last_known_rank: lastKnownAuth,
         last_known_guest_rank: lastKnownGuest,
         displaced_origin: displacedOrigin
@@ -325,7 +352,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         kwEntry.active_slots++;
         kwEntry.ranks.push(activeRank);
         if (kwEntry.best_rank === null || activeRank < kwEntry.best_rank) kwEntry.best_rank = activeRank;
-      } else {
+      } else if (effectiveDisplaced) {
         kwEntry.displaced_slots++;
         if (lastKnownAuth !== null) {
           kwEntry.vault_ranks.push(lastKnownAuth);
@@ -334,6 +361,13 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         if (lastKnownGuest !== null) {
           kwEntry.vault_guest_ranks.push(lastKnownGuest);
           if (kwEntry.best_vault_guest_rank === null || lastKnownGuest < kwEntry.best_vault_guest_rank) kwEntry.best_vault_guest_rank = lastKnownGuest;
+        }
+      } else if (isGrace) {
+        kwEntry.grace_slots++;
+        const graceRank = bestPositiveRank(lastKnownAuth, lastKnownGuest);
+        if (graceRank !== null) {
+          kwEntry.grace_ranks.push(graceRank);
+          if (kwEntry.best_grace_rank === null || graceRank < kwEntry.best_grace_rank) kwEntry.best_grace_rank = graceRank;
         }
       }
     }

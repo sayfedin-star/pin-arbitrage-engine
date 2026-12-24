@@ -61,6 +61,12 @@ function buildRankingEntry(r, fallback = {}) {
   const activeGuest = isDisplaced ? null : parsePosRankVal(r.guest_rank_position);
   const lastAuth = parsePosRankVal(r.last_known_rank ?? (isDisplaced ? r.rank_position : null));
   const lastGuest = parsePosRankVal(r.last_known_guest_rank ?? (isDisplaced ? r.guest_rank_position : null));
+  const rawPres = typeof r.serp_presence === 'string' ? r.serp_presence.trim().toLowerCase() : '';
+  const isGrace = !isDisplaced && activeAuth == null && activeGuest == null && (rawPres === 'grace' || lastAuth != null || lastGuest != null);
+  const serpPresence = isDisplaced
+    ? (rawPres === 'guest_unresolved' ? 'guest_unresolved' : 'displaced')
+    : (isGrace ? 'grace' : (rawPres && rawPres !== 'displaced' && rawPres !== 'grace'
+      ? rawPres : (activeAuth != null && activeGuest != null ? 'dual' : (activeAuth != null ? 'auth_only' : (activeGuest != null ? 'guest_only' : null)))));
   const entry = {
     keyword_id: Number(r.keyword_id ?? fallback.keyword_id),
     keyword: r.keyword || r.keyword_text || fallback.keyword || '',
@@ -68,6 +74,7 @@ function buildRankingEntry(r, fallback = {}) {
     guest_rank_position: activeGuest,
     last_known_rank: lastAuth,
     last_known_guest_rank: lastGuest,
+    serp_presence: serpPresence,
     is_displaced: isDisplaced,
     displaced_origin: null,
     _auth_last_seen_at: r.auth_last_seen_at ?? null,
@@ -85,25 +92,26 @@ function demoteRankingToDisplaced(rk) {
   rk.last_known_guest_rank = parsePosRankVal(rk.last_known_guest_rank ?? rk.guest_rank_position);
   rk.rank_position = null;
   rk.guest_rank_position = null;
+  rk.serp_presence = 'displaced';
   rk.is_displaced = true;
   rk.displaced_origin = computeRankingDisplacedOrigin(rk);
 }
 
 function effectiveRankingSortPos(r) {
-  const a = r.is_displaced ? r.last_known_rank : r.rank_position;
-  const g = r.is_displaced ? r.last_known_guest_rank : r.guest_rank_position;
-  return minPosRank(a, g);
+  if (r.is_displaced) return minPosRank(r.last_known_rank, r.last_known_guest_rank);
+  return minPosRank(r.rank_position, r.guest_rank_position) ?? minPosRank(r.last_known_rank, r.last_known_guest_rank);
+}
+
+function isRetainedRanking(r) {
+  return Boolean(r.is_displaced || r.rank_position != null || r.guest_rank_position != null || r.serp_presence === 'grace' || r.last_known_rank != null || r.last_known_guest_rank != null);
 }
 
 function parseRowRankings(row) {
   if (Array.isArray(row.rankings) && row.rankings.length > 0) {
-    return row.rankings
-      .map((r) => buildRankingEntry(r))
-      .filter((r) => r.is_displaced || r.rank_position != null || r.guest_rank_position != null);
+    return row.rankings.map((r) => buildRankingEntry(r)).filter(isRetainedRanking);
   }
   const entry = buildRankingEntry(row, { keyword_id: row.keyword_id, keyword: row.keyword_text });
-  if (!entry.is_displaced && entry.rank_position == null && entry.guest_rank_position == null) return [];
-  return [entry];
+  return isRetainedRanking(entry) ? [entry] : [];
 }
 
 export function buildNormalizedCatalogPins({
@@ -299,6 +307,11 @@ export function buildNormalizedCatalogPins({
         existingRk.guest_rank_position = minPosRank(existingRk.guest_rank_position, rk.guest_rank_position);
         existingRk.last_known_rank = minPosRank(existingRk.last_known_rank, rk.last_known_rank);
         existingRk.last_known_guest_rank = minPosRank(existingRk.last_known_guest_rank, rk.last_known_guest_rank);
+        if (!existingRk.is_displaced) {
+          if (existingRk.rank_position != null || existingRk.guest_rank_position != null) {
+            existingRk.serp_presence = (existingRk.rank_position != null && existingRk.guest_rank_position != null) ? 'dual' : (existingRk.rank_position != null ? 'auth_only' : 'guest_only');
+          } else if (rk.serp_presence === 'grace') existingRk.serp_presence = 'grace';
+        }
         if (!existingRk._auth_last_seen_at && rk._auth_last_seen_at) existingRk._auth_last_seen_at = rk._auth_last_seen_at;
         if (!existingRk._guest_last_seen_at && rk._guest_last_seen_at) existingRk._guest_last_seen_at = rk._guest_last_seen_at;
         if (existingRk.is_displaced) existingRk.displaced_origin = computeRankingDisplacedOrigin(existingRk);
@@ -345,10 +358,8 @@ export function buildNormalizedCatalogPins({
     const numericRanks = p.rankings.map(effectiveRankingSortPos).filter((r) => r != null && Number.isFinite(r) && r >= 1);
     p.min_rank = numericRanks.length > 0 ? Math.min(...numericRanks) : null;
     p.avg_rank = numericRanks.length > 0 ? Number((numericRanks.reduce((sum, r) => sum + r, 0) / numericRanks.length).toFixed(1)) : null;
-    p.rankings.sort((a, b) => {
-      if (Boolean(a.is_displaced) !== Boolean(b.is_displaced)) return a.is_displaced ? 1 : -1;
-      return (effectiveRankingSortPos(a) ?? Number.MAX_SAFE_INTEGER) - (effectiveRankingSortPos(b) ?? Number.MAX_SAFE_INTEGER);
-    });
+    const rankTier = (r) => (r.is_displaced ? 2 : (r.rank_position != null || r.guest_rank_position != null ? 0 : 1));
+    p.rankings.sort((a, b) => (rankTier(a) - rankTier(b)) || ((effectiveRankingSortPos(a) ?? Number.MAX_SAFE_INTEGER) - (effectiveRankingSortPos(b) ?? Number.MAX_SAFE_INTEGER)));
 
     if (p.pin_age_days == null && p.created_at_pinterest) {
       const pinCreatedMs = new Date(p.created_at_pinterest).getTime();

@@ -144,16 +144,18 @@ export const DOMAIN_DOSSIER_200_SCHEMA = openObject({
       'title', 'description', 'alt_text', 'destination_url', 'clean_slug', 'image_url',
       'creator_username', 'creator_display_name', 'board_name', 'dominant_color', 'aspect_ratio',
       'creation_method', 'created_at_pinterest', 'first_discovered_at', 'first_seen_at',
-      'primary_keyword', 'primary_keyword_slug', 'detected_angle', 'intent_tag', 'badge_color'
+      'primary_keyword', 'primary_keyword_slug', 'detected_angle', 'intent_tag', 'badge_color',
+      'serp_presence', 'displaced_origin'
     ]),
     ...propsOf(NULLABLE_INT, [
       'saves', 'raw_saves', 'repins', 'comments', 'shares', 'reactions', 'url_global_saves',
       'delta_saves_24h', 'delta_repins_24h', 'gains_7d', 'pin_age_days',
-      'best_rank', 'best_vault_rank', 'last_known_rank', 'keywords_count', 'vulnerability_score'
+      'best_rank', 'best_grace_rank', 'best_vault_rank', 'best_vault_guest_rank',
+      'last_known_rank', 'last_known_guest_rank', 'keywords_count', 'vulnerability_score'
     ]),
     ...propsOf(NULLABLE_NUM, ['velocity', 'repin_velocity']),
     ...propsOf(NULLABLE_BOOL, [
-      'is_hydrated', 'is_video', 'has_alt_text', 'is_displaced', 'is_vulnerable',
+      'is_hydrated', 'is_video', 'has_alt_text', 'is_displaced', 'is_grace', 'is_vulnerable',
       'creator_is_tracked_in_workspace', 'creator_is_personal_account'
     ]),
     domain_official_user: FLEX_OBJ,
@@ -162,20 +164,21 @@ export const DOMAIN_DOSSIER_200_SCHEMA = openObject({
     serp_appearances: openArrayOf({
       ...propsOf(NULLABLE_INT, [
         'keyword_id', 'rank_position', 'auth_rank_position', 'guest_rank_position',
-        'prev_rank_position', 'rank_delta', 'last_known_rank'
+        'prev_rank_position', 'rank_delta', 'last_known_rank', 'last_known_guest_rank'
       ]),
-      ...propsOf(NULLABLE_STR, ['keyword_name', 'keyword_slug', 'serp_presence', 'first_seen_at', 'displaced_date']),
+      ...propsOf(NULLABLE_STR, ['keyword_name', 'keyword_slug', 'serp_presence', 'displaced_origin', 'first_seen_at', 'displaced_date']),
       is_displaced: NULLABLE_BOOL,
       vacuum_opportunity_score: NULLABLE_NUM
     }, { nullable: true })
   }, { nullable: true }),
   catalog_pins: FLEX_OBJ_ARRAY,
   money_urls: openArrayOf({
-    ...propsOf(NULLABLE_STR, ['clean_slug', 'board_name', 'sample_url', 'created_at_pinterest', 'newest_pin_date', 'oldest_pin_date']),
+    ...propsOf(NULLABLE_STR, ['clean_slug', 'board_name', 'sample_url', 'displaced_origin', 'created_at_pinterest', 'newest_pin_date', 'oldest_pin_date']),
     ...propsOf(NULLABLE_INT, [
       'pins_count', 'active_pins_count', 'vault_pins_count', 'total_saves', 'total_repins',
       'total_comments', 'total_shares', 'total_reactions', 'url_global_saves',
-      'delta_saves_24h', 'delta_repins_24h', 'gains_7d', 'best_rank', 'best_vault_rank',
+      'delta_saves_24h', 'delta_repins_24h', 'gains_7d', 'best_rank', 'best_grace_rank',
+      'best_vault_rank', 'best_vault_guest_rank',
       'min_pin_age_days', 'max_pin_age_days', 'angle_multiplier'
     ]),
     daily_velocity: NULLABLE_NUM,
@@ -186,7 +189,8 @@ export const DOMAIN_DOSSIER_200_SCHEMA = openObject({
   }, { nullable: true }),
   keyword_monopoly: openArrayOf({
     ...propsOf(NULLABLE_INT, [
-      'keyword_id', 'active_slots', 'displaced_slots', 'best_rank', 'best_vault_rank',
+      'keyword_id', 'active_slots', 'grace_slots', 'displaced_slots', 'best_rank', 'best_grace_rank',
+      'best_vault_rank', 'best_vault_guest_rank',
       'total_saves', 'active_total_saves', 'delta_saves_24h', 'gains_7d',
       'min_pin_age_days', 'max_pin_age_days', 'unique_urls_count', 'top_slot_share_pct'
     ]),
@@ -197,13 +201,14 @@ export const DOMAIN_DOSSIER_200_SCHEMA = openObject({
     ]),
     is_decaying_monopoly: NULLABLE_BOOL,
     ranks: NULLABLE_INT_ARRAY,
+    grace_ranks: NULLABLE_INT_ARRAY,
     vault_ranks: NULLABLE_INT_ARRAY,
+    vault_guest_ranks: NULLABLE_INT_ARRAY,
     slot_refs: openArrayOf({
       pin_id: STR,
-      rank_position: NULLABLE_INT,
-      guest_rank_position: NULLABLE_INT,
+      ...propsOf(NULLABLE_INT, ['rank_position', 'guest_rank_position', 'last_known_rank', 'last_known_guest_rank']),
       is_displaced: NULLABLE_BOOL,
-      serp_presence: NULLABLE_STR
+      ...propsOf(NULLABLE_STR, ['serp_presence', 'displaced_origin'])
     }, { nullable: true })
   }, { nullable: true }),
   accounts: openArrayOf({

@@ -4,12 +4,15 @@
  */
 import { renderStudioTh, renderPaginationBar } from '../shared/ssr-primitives.mjs';
 import { renderIcon } from '../shared/pae-icon.mjs';
+import { gracePredExpr, graceLabelExpr, vaultLabelExpr } from '../shared/serp-grace-expr.mjs';
 
 function kwRankBadgeExpr(v) {
   const actAuth = `(!${v}.is_displaced && ${v}.rank_position != null)`;
   const actGuest = `(!${v}.is_displaced && ${v}.guest_rank_position != null)`;
-  const vault = `(${v}.last_known_rank != null && ${v}.last_known_guest_rank != null ? ('Was Auth #' + ${v}.last_known_rank + ' · Guest #' + ${v}.last_known_guest_rank) : (${v}.last_known_rank != null ? ('Was Auth #' + ${v}.last_known_rank) : (${v}.last_known_guest_rank != null ? ('Was Guest #' + ${v}.last_known_guest_rank) : (${v}.displaced_origin === 'dual' ? 'Vault · Dual' : (${v}.displaced_origin === 'auth_only' ? 'Vault · Auth' : (${v}.displaced_origin === 'guest_only' ? 'Vault · Guest' : (${v}.is_displaced ? 'Vault' : '')))))))`;
-  return `(${actAuth} && ${actGuest} ? ('Auth #' + ${v}.rank_position + ' · Guest #' + ${v}.guest_rank_position) : (${actAuth} ? ('Auth #' + ${v}.rank_position) : (${actGuest} ? ('Guest #' + ${v}.guest_rank_position) : ${vault})))`;
+  const grace = gracePredExpr(v);
+  const graceLbl = graceLabelExpr(v);
+  const vault = vaultLabelExpr(`${v}.last_known_rank`, `${v}.last_known_guest_rank`, `${v}.displaced_origin`, `(${v}.is_displaced ? 'Vault' : '')`);
+  return `(${actAuth} && ${actGuest} ? ('Auth #' + ${v}.rank_position + ' · Guest #' + ${v}.guest_rank_position) : (${actAuth} ? ('Auth #' + ${v}.rank_position) : (${actGuest} ? ('Guest #' + ${v}.guest_rank_position) : (${grace} ? ${graceLbl} : ${vault}))))`;
 }
 
 export function renderCreatorsProfileUrls() {

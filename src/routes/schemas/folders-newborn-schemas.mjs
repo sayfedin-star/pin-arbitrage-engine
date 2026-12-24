@@ -138,7 +138,7 @@ export const FOLDER_CROSSOVER_200_SCHEMA = openObject({
       visual_annotations: FLEX_MIXED_ARRAY,
       rankings: openArrayOf({
         keyword_id: NULLABLE_INT,
-        ...propsOf(NULLABLE_STR, ['keyword', 'displaced_origin']),
+        ...propsOf(NULLABLE_STR, ['keyword', 'displaced_origin', 'serp_presence']),
         ...propsOf(NULLABLE_INT, ['rank_position', 'guest_rank_position', 'last_known_rank', 'last_known_guest_rank']),
         is_displaced: NULLABLE_BOOL
       }, { nullable: true })

@@ -5,13 +5,18 @@
 
 import { renderPinRowTemplate } from '../pin-row.mjs';
 import { renderIcon } from '../shared/pae-icon.mjs';
+import { gracePredExpr, graceLabelExpr, vaultLabelExpr } from '../shared/serp-grace-expr.mjs';
 
 const CHIP_PEEK = 'px-1.5 py-0.2 rounded text-[9.5px] font-sans font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500';
 const CHIP_TRACK = 'px-1.5 py-0.2 rounded text-[9.5px] font-sans font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 hover:opacity-90 transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500';
 
 function slotRankExpr(v) {
-  const vault = `(${v}.last_known_rank != null && ${v}.last_known_guest_rank != null ? ('Was Auth #' + ${v}.last_known_rank + ' · Guest #' + ${v}.last_known_guest_rank) : (${v}.last_known_rank != null ? ('Was Auth #' + ${v}.last_known_rank) : (${v}.last_known_guest_rank != null ? ('Was Guest #' + ${v}.last_known_guest_rank) : (${v}.displaced_origin === 'dual' ? 'Vault · Dual' : (${v}.displaced_origin === 'auth_only' ? 'Vault · Auth' : (${v}.displaced_origin === 'guest_only' ? 'Vault · Guest' : 'Vault'))))))`;
-  return `(!${v}.is_displaced && (${v}.rank_position ?? ${v}.guest_rank_position) != null) ? ((${v}.auth_rank_position == null && ${v}.guest_rank_position != null && (${v}.rank_position == null || ${v}.rank_position === ${v}.guest_rank_position)) ? ('Guest #' + ${v}.guest_rank_position) : ('#' + (${v}.rank_position ?? ${v}.guest_rank_position))) : ${vault}`;
+  const active = `(!${v}.is_displaced && (${v}.rank_position ?? ${v}.guest_rank_position) != null)`;
+  const activeLbl = `((${v}.auth_rank_position == null && ${v}.guest_rank_position != null && (${v}.rank_position == null || ${v}.rank_position === ${v}.guest_rank_position)) ? ('Guest #' + ${v}.guest_rank_position) : ('#' + (${v}.rank_position ?? ${v}.guest_rank_position)))`;
+  const grace = gracePredExpr(v);
+  const graceLbl = graceLabelExpr(v);
+  const vault = vaultLabelExpr(`${v}.last_known_rank`, `${v}.last_known_guest_rank`, `${v}.displaced_origin`);
+  return `(${active} ? ${activeLbl} : (${grace} ? ${graceLbl} : ${vault}))`;
 }
 
 function renderPinCreatorCell(rowVar, maxW, fallbackHtml) {
@@ -149,6 +154,12 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
                                 <template x-for="(r, rIdx) in (kw.ranks || [])" :key="'act-' + rIdx">
                                   <span class="text-[10px] font-bold px-1.5 py-0.5 rounded border" :class="r <= 3 ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'" x-text="'#' + r"></span>
                                 </template>
+                                <template x-for="(gr, gIdx) in ((kw.grace_ranks || []).slice(0, 4))" :key="'gr-' + gIdx">
+                                  <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800" title="Temporarily absent from latest scan; holding in active SERP before vaulting" x-text="'Holding · Last #' + gr"></span>
+                                </template>
+                                <template x-if="(kw.grace_slots || 0) > (kw.grace_ranks || []).length">
+                                  <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800">Holding</span>
+                                </template>
                                 <template x-for="(vr, vIdx) in ((kw.vault_ranks || []).slice(0, 4))" :key="'v-' + vIdx">
                                   <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-50 dark:bg-slate-950 pae-muted border pae-border" x-text="'Was Auth #' + vr"></span>
                                 </template>
@@ -156,12 +167,12 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
                                   <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-50 dark:bg-slate-950 pae-muted border pae-border" x-text="'Was Guest #' + vgr"></span>
                                 </template>
                                 <template x-if="((kw.vault_ranks || []).length + (kw.vault_guest_ranks || []).length) > 4"><button type="button" @click="toggleKeywordExpand(kw.keyword_id)" class="pae-badge text-[10px] font-bold hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer" x-text="'+' + ((kw.vault_ranks || []).length + (kw.vault_guest_ranks || []).length - 4)"></button></template>
-                                <template x-if="!(kw.ranks || []).length && !(kw.vault_ranks || []).length && !(kw.vault_guest_ranks || []).length"><span class="text-[10px] text-slate-400">Displaced</span></template>
+                                <template x-if="!(kw.ranks || []).length && !(kw.grace_ranks || []).length && !(kw.grace_slots || 0) && !(kw.vault_ranks || []).length && !(kw.vault_guest_ranks || []).length"><span class="text-[10px] text-slate-400">Displaced</span></template>
                               </div>
 
                               <div class="py-2.5 px-3 text-right pae-num">
                                 <div class="font-bold pae-text" x-text="kw.active_slots + 'A (' + formatNon100Pct(kw.serp_share_pct) + ')'"></div>
-                                <div class="text-[10px] pae-muted" x-text="(kw.displaced_slots || 0) + ' Vault'"></div>
+                                <div class="text-[10px] pae-muted" x-text="((kw.grace_slots || 0) > 0 ? (kw.grace_slots + ' Hold · ') : '') + (kw.displaced_slots || 0) + ' Vault'"></div>
                               </div>
 
                               <div class="py-2.5 px-3 text-right pae-num">
