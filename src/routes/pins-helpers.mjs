@@ -309,7 +309,6 @@ export async function deletePinAtomicallyInWorkspace(sql, pinId, effectiveWid) {
       await tx`DELETE FROM pins_daily_metrics WHERE pin_id = ${pinId};`;
       await tx`DELETE FROM keyword_serp_positions WHERE pin_id = ${pinId};`;
       await tx`DELETE FROM keyword_serp_daily_history WHERE pin_id = ${pinId};`;
-      await tx`DELETE FROM keyword_serp_promoted_pins WHERE pin_id = ${pinId};`;
       await tx`DELETE FROM competitor_board_pins WHERE pin_id = ${pinId};`;
       await tx`DELETE FROM candidate_graph_nodes WHERE candidate_pin_id = ${pinId} OR seed_pin_id = ${pinId};`;
       await tx`DELETE FROM cluster_seeds WHERE pin_id = ${pinId};`;

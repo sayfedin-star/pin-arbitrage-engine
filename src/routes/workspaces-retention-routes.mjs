@@ -295,22 +295,31 @@ export function registerWorkspaceRetentionRoutes(app) {
         if (batches >= CLEAR_PROMOTED_MAX_BATCHES) budgetExhausted = true;
       }
 
-      const fssRows = await sql`
-        UPDATE folder_summary_stats
-        SET promoted_ads_count = 0,
-            dirty_version = dirty_version + 1,
-            refreshed_at = NOW()
-        WHERE workspace_id = ${numericWid}
-        RETURNING folder_id;
-      `;
-      folderStatsReset = Array.isArray(fssRows) ? fssRows.length : 0;
+      if (budgetExhausted) {
+        await sql`
+          UPDATE folder_summary_stats
+          SET dirty_version = dirty_version + 1,
+              refreshed_at = NOW()
+          WHERE workspace_id = ${numericWid};
+        `;
+      } else {
+        const fssRows = await sql`
+          UPDATE folder_summary_stats
+          SET promoted_ads_count = 0,
+              dirty_version = dirty_version + 1,
+              refreshed_at = NOW()
+          WHERE workspace_id = ${numericWid}
+          RETURNING folder_id;
+        `;
+        folderStatsReset = Array.isArray(fssRows) ? fssRows.length : 0;
 
-      if (cooldownMs > 0) {
-        if (lastCompletedAt.size >= MAX_COOLDOWN_TRACKED_KEYS) {
-          const oldestKey = lastCompletedAt.keys().next().value;
-          if (oldestKey !== undefined) lastCompletedAt.delete(oldestKey);
+        if (cooldownMs > 0) {
+          if (lastCompletedAt.size >= MAX_COOLDOWN_TRACKED_KEYS) {
+            const oldestKey = lastCompletedAt.keys().next().value;
+            if (oldestKey !== undefined) lastCompletedAt.delete(oldestKey);
+          }
+          lastCompletedAt.set(cooldownKey, Date.now());
         }
-        lastCompletedAt.set(cooldownKey, Date.now());
       }
     } finally {
       clearPromotedInFlight.delete(numericWid);
