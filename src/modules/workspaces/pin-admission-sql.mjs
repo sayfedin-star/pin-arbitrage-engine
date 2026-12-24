@@ -58,8 +58,6 @@ export async function assertPinSoleOwnerForDestructiveOp(tx, pinId, workspaceId)
           OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ksp.workspace_id AND kf.workspace_id = ksp.workspace_id)
         )
       UNION
-      SELECT kspp.workspace_id FROM keyword_serp_promoted_pins kspp WHERE kspp.pin_id = ${cleanPinId} AND kspp.workspace_id <> ${wid}
-      UNION
       SELECT ww_o.workspace_id FROM competitor_board_pins cbp_o
       JOIN competitor_profiles cp_o ON cp_o.id = cbp_o.competitor_id
       JOIN workspace_watchlist ww_o

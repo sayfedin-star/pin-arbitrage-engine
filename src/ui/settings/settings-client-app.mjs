@@ -148,7 +148,8 @@ ${getSettingsOvernightClientMembersJs()},
             'taxonomy_refresh_days',
             'taxonomy_scope_include_related',
             'retention_enabled',
-            'retention_days'
+            'retention_days',
+            'capture_promoted_ads'
           ].every((k) => bs[k] !== undefined)
         );
         const settingsPromise = hasBootSettings ? Promise.resolve({ ok: true, data: bootSettings }) : reqJson('/api/workspaces/settings');

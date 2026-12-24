@@ -17,8 +17,6 @@ function buildKeywordOwnershipRowsSql(sql, workspaceId = null) {
       UNION ALL
       SELECT ksgu.keyword_id FROM keyword_serp_guest_unresolved ksgu WHERE ksgu.workspace_id = ${workspaceId}
       UNION ALL
-      SELECT kspp.keyword_id FROM keyword_serp_promoted_pins kspp WHERE kspp.workspace_id = ${workspaceId}
-      UNION ALL
       SELECT wnp.source_keyword_id AS keyword_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${workspaceId} AND wnp.source_keyword_id IS NOT NULL
       UNION ALL
       SELECT ke.tracked_keyword_id AS keyword_id FROM keyword_expansions ke WHERE ke.workspace_id = ${workspaceId} AND ke.tracked_keyword_id IS NOT NULL
@@ -34,8 +32,6 @@ function buildKeywordOwnershipRowsSql(sql, workspaceId = null) {
     SELECT ksp.workspace_id, ksp.first_seen_at AS adm_ts, ksp.keyword_id FROM keyword_serp_positions ksp WHERE ksp.keyword_id IN (SELECT keyword_id FROM candidate_keywords)
     UNION ALL
     SELECT ksgu.workspace_id, ksgu.first_seen_at AS adm_ts, ksgu.keyword_id FROM keyword_serp_guest_unresolved ksgu WHERE ksgu.keyword_id IN (SELECT keyword_id FROM candidate_keywords)
-    UNION ALL
-    SELECT kspp.workspace_id, kspp.first_seen_at AS adm_ts, kspp.keyword_id FROM keyword_serp_promoted_pins kspp WHERE kspp.keyword_id IN (SELECT keyword_id FROM candidate_keywords)
     UNION ALL
     SELECT wnp.workspace_id, wnp.first_seen_at AS adm_ts, wnp.source_keyword_id AS keyword_id FROM workspace_newborn_pins wnp WHERE wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id IN (SELECT keyword_id FROM candidate_keywords)
     UNION ALL

@@ -60,7 +60,7 @@ export async function queryAutocompleteKeywords(sql, { wid, norm, lim }) {
         SELECT COUNT(*)::int
         FROM keyword_serp_positions ksp
         WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = mk.id
-          AND ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
+          AND ksp.is_displaced = FALSE
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
             WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
@@ -137,7 +137,7 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
       ) AS ready
     ),
     ws_owned_pins AS (
-      SELECT DISTINCT ksp.pin_id, (ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) AS is_active_serp
+      SELECT DISTINCT ksp.pin_id, (ksp.is_displaced = FALSE) AS is_active_serp
       FROM keyword_serp_positions ksp
       WHERE NOT (SELECT ready FROM rollup_ready)
         AND ksp.workspace_id = ${wid}
@@ -304,8 +304,7 @@ export async function queryAutocompletePins(sql, { wid, norm, lim, candidateLimi
     )
   `;
   const buildWsExactPinVisibilitySql = () => sql`
-    EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp WHERE ${allowNumericPrefix} = TRUE AND kspp.workspace_id = ${wid} AND kspp.pin_id = ${rawStr} AND kspp.pin_id = ump.pin_id)
-    OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE ${allowNumericPrefix} = TRUE AND cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${rawStr} AND cpgs.seed_pin_id = ump.pin_id AND cpgs.status = 'crawled')
+    EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE ${allowNumericPrefix} = TRUE AND cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${rawStr} AND cpgs.seed_pin_id = ump.pin_id AND cpgs.status = 'crawled')
     OR EXISTS (SELECT 1 FROM competitor_seed_pins csp WHERE ${allowNumericPrefix} = TRUE AND csp.workspace_id = ${wid} AND csp.pin_id = ${rawStr} AND csp.pin_id = ump.pin_id)
   `;
   const buildPinRankOrderSql = () => sql`

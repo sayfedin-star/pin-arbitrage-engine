@@ -125,9 +125,18 @@ export function getFoldersPromotedViewHtml() {
                       </div>
                     </td>
                     <td class="p-3 font-sans">
-                      <div class="flex items-center gap-1 flex-wrap max-w-[240px]">
-                        <template x-for="kw in getPromotedMatchedKeywords(ad)" :key="kw">
+                      <div x-data="{ expanded: false }" class="flex items-center gap-1 flex-wrap max-w-[240px]">
+                        <template x-for="kw in (expanded ? getPromotedMatchedKeywords(ad) : getPromotedMatchedKeywords(ad).slice(0, 4))" :key="kw">
                           <a :href="keywordHref(kw)" class="pae-badge px-2 text-[11px] font-medium hover:underline max-w-[180px] truncate" x-text="decodeText(kw)"></a>
+                        </template>
+                        <template x-if="!expanded && Math.max(getPromotedMatchedKeywords(ad).length, Number(ad.matched_keywords_count || 0)) > 4">
+                          <button type="button" @click="expanded = true" class="pae-badge px-2 text-[11px] font-semibold cursor-pointer hover:underline" :title="getPromotedMatchedKeywords(ad).join(', ')" x-text="'+' + (Math.max(getPromotedMatchedKeywords(ad).length, Number(ad.matched_keywords_count || 0)) - 4) + ' more'"></button>
+                        </template>
+                        <template x-if="expanded && Math.max(getPromotedMatchedKeywords(ad).length, Number(ad.matched_keywords_count || 0)) > getPromotedMatchedKeywords(ad).length">
+                          <span class="pae-badge px-2 text-[11px] pae-muted" x-text="'+' + (Math.max(getPromotedMatchedKeywords(ad).length, Number(ad.matched_keywords_count || 0)) - getPromotedMatchedKeywords(ad).length) + ' more'"></span>
+                        </template>
+                        <template x-if="expanded && Math.max(getPromotedMatchedKeywords(ad).length, Number(ad.matched_keywords_count || 0)) > 4">
+                          <button type="button" @click="expanded = false" class="pae-badge px-2 text-[11px] font-semibold cursor-pointer hover:underline">Less</button>
                         </template>
                         <template x-if="getPromotedMatchedKeywords(ad).length === 0">
                           <span class="pae-muted text-[11px]">&mdash;</span>

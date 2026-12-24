@@ -66,7 +66,8 @@ export function projectSettingsSlice(enriched, { includeDiscoverCatalogs = false
     watchlist_pins_auto_related_enabled: Boolean(src.watchlist_pins_auto_related_enabled),
     auth_max_concurrent_shards_per_cookie: Number(src.auth_max_concurrent_shards_per_cookie ?? 4),
     retention_enabled: Boolean(src.retention_enabled === true),
-    retention_days: Number(src.retention_days ?? 95)
+    retention_days: Number(src.retention_days ?? 95),
+    capture_promoted_ads: Boolean(src.capture_promoted_ads === true)
   };
   if (includeDiscoverCatalogs || includeFullRules) {
     if (isPlainObj(src.pin_graph_rules)) {

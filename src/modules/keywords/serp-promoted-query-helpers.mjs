@@ -15,10 +15,10 @@ import {
   decodeWireTextOnce,
   escapeRawHtmlTags,
   hasDangerousExecutableUriScheme,
-  sanitizeDestinationUrl,
   sanitizeHttpUrl,
   sanitizeWireMetadata
 } from '../../domain/wire-sanitizer.mjs';
+import { cleanPromotedDestinationUrl } from './displaced-helpers.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
@@ -86,7 +86,6 @@ function buildPromotedHasDossierSql(sql, wid) {
         WHERE ksp_p.workspace_id = ${wid} AND ksp_p.pin_id = ump.pin_id
           AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_p WHERE kip_p.workspace_id = ${wid} AND kip_p.keyword_id = ksp_p.keyword_id AND kip_p.pin_id = ksp_p.pin_id)
       )
-      OR EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp_p WHERE kspp_p.workspace_id = ${wid} AND kspp_p.pin_id = ump.pin_id)
       OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs_p WHERE cpgs_p.workspace_id = ${wid} AND cpgs_p.seed_pin_id = ump.pin_id AND cpgs_p.status = 'crawled')
       OR EXISTS (SELECT 1 FROM competitor_seed_pins csp_p WHERE csp_p.workspace_id = ${wid} AND csp_p.pin_id = ump.pin_id)
     )
@@ -154,7 +153,7 @@ export function sanitizePromotedRow(r) {
   const rawCandidatePinId = row.pin_id || row.sig_matched_pin_id || null;
   const cleanPinId = rawCandidatePinId && /^\d{10,30}$/.test(String(rawCandidatePinId).trim()) ? String(rawCandidatePinId).trim() : null;
   const hasDossier = Boolean(cleanPinId && (row.has_dossier === true || (row.has_dossier === undefined && Boolean(row.ump_pin_id))));
-  const safeDest = row.destination_url ? (sanitizeDestinationUrl(toSafePrimitiveString(row.destination_url)) || '') : '';
+  const safeDest = row.destination_url ? (cleanPromotedDestinationUrl(row.destination_url) || '') : '';
   const externalHref = cleanPinId ? `https://www.pinterest.com/pin/${cleanPinId}/` : (safeDest || null);
   const safeCreativeKey = sanitizePromotedKey(row.creative_key);
   const safeCleanDomain = normalizeExternalDomain(row.clean_domain) || normalizeExternalDomain(row.domain) || '';
@@ -173,6 +172,9 @@ export function sanitizePromotedRow(r) {
     ...(safeCreativeKey ? { creative_key: safeCreativeKey } : {}),
     ad_identity_key: sanitizePromotedKey(row.ad_identity_key),
     ...(Array.isArray(row.matched_keywords) || row.keyword ? { matched_keywords: matchedKeywords } : {}),
+    matched_keywords_count: row.matched_keywords_count != null
+      ? Math.max(matchedKeywords.length, Number(row.matched_keywords_count) || 0)
+      : matchedKeywords.length,
     pin_id: cleanPinId,
     image_signature: IMAGE_SIG_HEX_RE.test(rawSig) ? rawSig.toLowerCase() : null,
     ad_match_reason_raw: row.ad_match_reason != null ? sanitizePromotedText(row.ad_match_reason) : null,
@@ -192,6 +194,7 @@ export function sanitizePromotedRow(r) {
     first_seen_at: serializeTimestamp(row.first_seen_at),
     last_seen_at: serializeTimestamp(row.last_seen_at),
     ad_seen_count: Number(row.ad_seen_count || 1),
+    ...(row.total_ad_sightings != null ? { total_ad_sightings: Number(row.total_ad_sightings) } : {}),
     last_auth_slot: row.last_auth_slot != null ? Number(row.last_auth_slot) : null,
     last_guest_slot: row.last_guest_slot != null ? Number(row.last_guest_slot) : null,
     best_slot: row.best_slot != null ? Number(row.best_slot) : null,
@@ -256,7 +259,8 @@ export function buildResolvedPromotedSelectBodySql(sql, { wid, fid = null, inclu
     SELECT ${pageOrdSql} kspp.workspace_id, kspp.keyword_id, ${kwSelectSql} kspp.creative_key,
       kspp.ad_identity_key, kspp.resolved_pin_id AS pin_id,
       COALESCE(NULLIF(kspp.image_signature, ''), ump.image_signature, kspp.sig_matched_image_signature) AS image_signature,
-      kspp.last_auth_slot, kspp.last_guest_slot, kspp.best_slot, kspp.ad_seen_count, kspp.is_active_latest,
+      kspp.last_auth_slot, kspp.last_guest_slot, kspp.best_slot, kspp.ad_seen_count, kspp.total_ad_sightings,
+      kspp.matched_keywords_count, kspp.is_active_latest,
       kspp.advertiser_name, kspp.promoter_username, kspp.ad_match_reason,
       kspp.title, kspp.domain, kspp.clean_domain, kspp.destination_url, kspp.image_url, kspp.dominant_color,
       kspp.metadata, kspp.first_seen_at, kspp.last_seen_at,
@@ -296,7 +300,10 @@ export function buildGroupedCreativeAggColsSql(sql, { includeKeywordCols = false
     (ARRAY_AGG(sr.pin_id) FILTER (WHERE NULLIF(BTRIM(sr.pin_id), '') IS NOT NULL))[1] AS pin_id,
     (ARRAY_AGG(sr.image_signature) FILTER (WHERE NULLIF(BTRIM(sr.image_signature), '') IS NOT NULL))[1] AS image_signature,
     MIN(sr.last_auth_slot) AS last_auth_slot, MIN(sr.last_guest_slot) AS last_guest_slot, MIN(sr.best_slot) AS best_slot,
-    SUM(COALESCE(sr.ad_seen_count, 1))::int AS ad_seen_count, BOOL_OR(sr.is_active_latest) AS is_active_latest,
+    MAX(COALESCE(sr.ad_seen_count, 1))::int AS ad_seen_count,
+    SUM(COALESCE(sr.ad_seen_count, 1))::int AS total_ad_sightings,
+    COUNT(DISTINCT sr.keyword_id)::int AS matched_keywords_count,
+    BOOL_OR(sr.is_active_latest) AS is_active_latest,
     (ARRAY_AGG(sr.advertiser_name) FILTER (WHERE NULLIF(BTRIM(sr.advertiser_name), '') IS NOT NULL))[1] AS advertiser_name,
     (ARRAY_AGG(sr.promoter_username) FILTER (WHERE NULLIF(BTRIM(sr.promoter_username), '') IS NOT NULL))[1] AS promoter_username,
     (ARRAY_AGG(sr.ad_match_reason ${rankExpr}))[1] AS ad_match_reason,

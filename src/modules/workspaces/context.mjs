@@ -312,7 +312,7 @@ export async function createWorkspace(sql, { name, icon = 'briefcase', ownerUser
           watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
           watchlist_pins_auto_related_enabled, watchlist_pins_related_limit,
           auth_max_concurrent_shards_per_cookie, newborn_max_daily_campaigns,
-          retention_enabled, retention_days,
+          retention_enabled, retention_days, capture_promoted_ads,
           extraction_targets, pin_graph_rules, updated_at
         ) VALUES (
           ${row.id}, ${DEFAULT_WORKSPACE_SETTINGS.max_pin_age_days}, ${DEFAULT_WORKSPACE_SETTINGS.min_repin_count},
@@ -323,7 +323,7 @@ export async function createWorkspace(sql, { name, icon = 'briefcase', ownerUser
           ${DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days},
           ${DEFAULT_WORKSPACE_SETTINGS.watchlist_pins_auto_related_enabled}, ${WORKSPACE_OPERATIONAL_DEFAULTS.watchlist_pins_related_limit},
           ${DEFAULT_WORKSPACE_SETTINGS.auth_max_concurrent_shards_per_cookie}, ${WORKSPACE_OPERATIONAL_DEFAULTS.newborn_max_daily_campaigns},
-          ${DEFAULT_WORKSPACE_SETTINGS.retention_enabled}, ${DEFAULT_WORKSPACE_SETTINGS.retention_days},
+          ${DEFAULT_WORKSPACE_SETTINGS.retention_enabled}, ${DEFAULT_WORKSPACE_SETTINGS.retention_days}, ${DEFAULT_WORKSPACE_SETTINGS.capture_promoted_ads},
           ${jsonbParam(tx, defaultExtractionTargets)}, ${jsonbParam(tx, defaultPinGraphRules)}, NOW()
         )
         ON CONFLICT (workspace_id) DO NOTHING;

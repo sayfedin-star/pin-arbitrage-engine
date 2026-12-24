@@ -31,6 +31,12 @@ export function getSettingsStorageClientMembersJs() {
     isPruningRetention: false,
     retentionPruneAction: '',
     retentionPruneResult: null,
+    capturePromotedAds: false,
+    savedCapturePromotedAds: false,
+    isSavingCapturePromotedAds: false,
+    capturePromotedError: '',
+    isClearingPromotedAds: false,
+    clearPromotedResult: null,
 
     formatBytes(bytes) {
       const n = Number(bytes);
@@ -263,6 +269,58 @@ export function getSettingsStorageClientMembersJs() {
       } finally {
         this.isPruningRetention = false;
         this.retentionPruneAction = '';
+      }
+    },
+
+    async toggleCapturePromotedAds() {
+      if (this.isSavingCapturePromotedAds) return;
+      const nextVal = Boolean(this.capturePromotedAds);
+      const prevVal = Boolean(this.savedCapturePromotedAds);
+      this.isSavingCapturePromotedAds = true;
+      this.capturePromotedError = '';
+      try {
+        const res = await reqJson('/api/workspaces/settings', { method: 'PATCH', json: { capture_promoted_ads: nextVal } });
+        if (!res.ok) throw new Error(res.error || 'Failed to update promoted ads capture setting');
+        invalidateBoot('workspace_settings');
+        const saved = res.data?.settings || {};
+        const resolved = typeof saved.capture_promoted_ads === 'boolean' ? saved.capture_promoted_ads : nextVal;
+        this.savedCapturePromotedAds = resolved;
+        this.capturePromotedAds = resolved;
+        this.notify(resolved ? 'Capture Promoted Ads enabled' : 'Capture Promoted Ads disabled', 'success');
+      } catch (err) {
+        this.capturePromotedAds = prevVal;
+        this.capturePromotedError = err.message || 'Could not update promoted ads capture setting';
+        this.notify(this.capturePromotedError, 'error');
+      } finally {
+        this.isSavingCapturePromotedAds = false;
+      }
+    },
+
+    async clearWorkspacePromotedAds() {
+      if (this.isClearingPromotedAds || this.isSavingCapturePromotedAds) return;
+      const confirmed = await this.confirmAction({
+        title: 'Clear Promoted Ads',
+        message: 'Permanently delete all captured promoted ads for this workspace and reset campaign promoted ad counters? Organic SERP pins and other workspaces are unaffected.',
+        confirmLabel: 'Clear Promoted Ads',
+        cancelLabel: 'Cancel',
+        destructive: true
+      });
+      if (!confirmed) return;
+      this.isClearingPromotedAds = true;
+      this.capturePromotedError = '';
+      try {
+        const res = await reqJson('/api/workspaces/retention/clear-promoted', { method: 'POST', json: {} });
+        if (!res.ok) throw new Error(res.error || 'Failed to clear promoted ads');
+        invalidateBoot('folders');
+        this.clearPromotedResult = res.data || null;
+        const deleted = Number(res.data?.deleted_count || 0);
+        this.notify('Cleared ' + this.formatNumberSafe(deleted) + ' promoted ad row' + (deleted === 1 ? '' : 's') + ' for this workspace.', 'success');
+        await this.loadStorageTelemetry();
+      } catch (err) {
+        this.capturePromotedError = err.message || 'Failed to clear promoted ads';
+        this.notify(this.capturePromotedError, 'error');
+      } finally {
+        this.isClearingPromotedAds = false;
       }
     }
   `;

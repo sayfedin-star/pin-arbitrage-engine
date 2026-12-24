@@ -101,6 +101,7 @@ export async function buildEnrichedWorkspaceSettingsResponse(sql, workspaceId, {
     auth_max_concurrent_shards_per_cookie: authMaxConcurrentShardsPerCookie,
     retention_enabled: pickBool('retention_enabled', false),
     retention_days: Number(src.retention_days ?? DEFAULT_WORKSPACE_SETTINGS.retention_days),
+    capture_promoted_ads: pickBool('capture_promoted_ads', false),
     ...(src.updated_at !== undefined ? { updated_at: src.updated_at } : {})
   };
   const zoneAGuard = bundle.zoneAGuard || buildZoneAGuardTelemetry([]);
