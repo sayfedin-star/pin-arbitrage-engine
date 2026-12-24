@@ -32,11 +32,11 @@ import { flushDomainSyncItems, finalizeTaxonomyHarvest } from '../scripts/lib/ta
 import {
   deleteStaleKeywordExpansionsBatch,
   deleteDisplacedSerpPositionsBatch,
-  deleteDisplacedGuestUnresolvedBatch,
-  deleteInactivePromotedPinsBatch,
   nullifyPrunableNewbornPinLastRunBatch
 } from '../scripts/lib/retention-pruner-queries.mjs';
 import {
+  deleteDisplacedGuestUnresolvedBatch,
+  deleteInactivePromotedPinsBatch,
   pruneWorkspaceKeywordIntakeBatches,
   pruneTrackedKeywordIntakeMetaBatch
 } from '../scripts/lib/retention-pruner-class-a-queries.mjs';
@@ -152,9 +152,9 @@ describe('157.2 P1-07 SARGable Retention Queries & Class A Partial Index Predica
     for (const dryRun of [true, false]) {
       const sql = createMockSql(() => []);
       await deleteDisplacedSerpPositionsBatch(sql, { workspaceId: 1, retentionDays: 95, lim: 500, dryRun });
-      await deleteDisplacedGuestUnresolvedBatch(sql, { workspaceId: 1, retentionDays: 95, lim: 500, dryRun });
+      await deleteDisplacedGuestUnresolvedBatch(sql, { ttlDays: 30, lim: 500, dryRun });
       await deleteStaleKeywordExpansionsBatch(sql, { workspaceId: 1, retentionDays: 95, lim: 500, dryRun });
-      await deleteInactivePromotedPinsBatch(sql, { workspaceId: 1, retentionDays: 95, lim: 500, dryRun });
+      await deleteInactivePromotedPinsBatch(sql, { ttlDays: 30, lim: 500, dryRun });
       await nullifyPrunableNewbornPinLastRunBatch(sql, { workspaceId: 1, retentionDays: 95, lim: 500, dryRun });
 
       const kspQ = sql.calls[0].sql;
@@ -163,7 +163,7 @@ describe('157.2 P1-07 SARGable Retention Queries & Class A Partial Index Predica
 
       const ksguQ = sql.calls[1].sql;
       assert.equal(/COALESCE\(ksgu\.displaced_date/i.test(ksguQ), false, 'ksgu retention must not wrap displaced_date in COALESCE');
-      assert.match(ksguQ, /ksgu\.is_displaced = TRUE[\s\S]*ksgu\.displaced_date <[\s\S]*ksgu\.displaced_date IS NULL AND ksgu\.last_seen_at </i);
+      assert.match(ksguQ, /ksgu\.is_displaced = TRUE[\s\S]*ksgu\.displaced_date <[\s\S]*ksgu\.displaced_date IS NULL[\s\S]*AND ksgu\.last_seen_at </i);
 
       const keQ = sql.calls[2].sql;
       assert.equal(/COALESCE\(ke\.updated_at/i.test(keQ), false, 'ke retention must not wrap NOT NULL updated_at in COALESCE');

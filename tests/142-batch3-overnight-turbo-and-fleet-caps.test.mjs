@@ -458,9 +458,9 @@ describe('142.4 [Lock #5C] Newborn Partial/Failed Chain-Advance, 08:00 UTC Morni
 });
 
 describe('142.5 [Lock #5D] Standalone Stage 6 maintenance-retention.mjs', () => {
-  it('defaults to 120s budget, clamps PG_POOL_MAX to 1..4, analyzes all 33 hot tables, and keeps total_deleted distinct from total_nullified', async () => {
+  it('defaults to 120s budget, clamps PG_POOL_MAX to 1..4, analyzes all 34 hot tables, and keeps total_deleted distinct from total_nullified', async () => {
     assert.equal(DEFAULT_MAINTENANCE_BUDGET_MS, 120_000);
-    assert.equal(HOT_ANALYZE_TABLES.length, 33);
+    assert.equal(HOT_ANALYZE_TABLES.length, 34);
     assert.deepEqual(parseMaintenanceRetentionArgs([], {}).timeBudgetMs, 120_000);
     assert.deepEqual([parseMaintenanceRetentionArgs([], { PG_POOL_MAX: '4' }).poolMax, parseMaintenanceRetentionArgs([], { PG_POOL_MAX: '99' }).poolMax], [4, 4]);
 
@@ -471,7 +471,7 @@ describe('142.5 [Lock #5D] Standalone Stage 6 maintenance-retention.mjs', () => 
       return [];
     });
     const out = await runMaintenanceRetention({ sql: maintSql, argv: [], env: {} });
-    assert.deepEqual([out.analyzed_tables, out.total_deleted, out.total_nullified], [33, 5, 11]);
+    assert.deepEqual([out.analyzed_tables, out.total_deleted, out.total_nullified], [34, 5, 11]);
     assert.equal(maintSql.calls.filter((c) => /^\s*ANALYZE\b/i.test(c.sql)).length, 3, 'Must execute all 3 batched ANALYZE statements');
   });
 });

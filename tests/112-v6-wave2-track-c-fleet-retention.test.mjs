@@ -454,7 +454,9 @@ describe('112.5 R2-5 & Batch 2 Opt-In 3-Class Retention Pruner Hardening', () =>
     assert.match(pdmCall.sql, /BOOL_AND\(COALESCE\(ws\.retention_enabled,\s*FALSE\)\)/i);
     assert.match(pdmCall.sql, /GROUP BY ws_adm\.workspace_id/i);
     const ksguCall = okSql.calls.find((c) => /DELETE FROM keyword_serp_guest_unresolved/i.test(c.sql));
-    assert.match(ksguCall.sql, /ws\.retention_enabled\s*=\s*TRUE/i);
+    assert.match(ksguCall.sql, /FROM \(SELECT id FROM workspaces ORDER BY id ASC\) w/i);
+    assert.equal(/ws\.retention_enabled\s*=\s*TRUE/i.test(ksguCall.sql), false, 'ksgu 30d pruning is unconditional Class A');
+    assert.equal(okSql.calls.filter((c) => /DELETE FROM keyword_serp_guest_unresolved/i.test(c.sql)).length, 1, 'ksgu must NOT double-delete in Class B');
     const nrCall = okSql.calls.find((c) => /DELETE FROM newborn_runs/i.test(c.sql));
     assert.match(nrCall.sql, /'partial'[\s\S]*'partial_rate_limited'/i);
     assert.ok(okSql.calls.some((c) => /DELETE FROM keyword_serp_daily_history/i.test(c.sql)));

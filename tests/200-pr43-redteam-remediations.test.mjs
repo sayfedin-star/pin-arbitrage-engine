@@ -112,19 +112,16 @@ function bootStudioVm({ studio, factoryExpr, pathname = '/', search = '', ssrBoo
   return { win, app };
 }
 
-describe('200.1 — P1-1 (3-Distinct-Handles UI SQL Parity) & P1-2 (Numeric-Safe OWASP CSV)', () => {
-  it('P1-1: emits 3rd creator_h UNION ALL branch in BOTH Campaign Creators and Global Creators surface-role CTEs', () => {
+describe('200.1 — P1-1 (4-Distinct-Handles Unified UI SQL Parity) & P1-2 (Numeric-Safe OWASP CSV)', () => {
+  it('P1-1: emits canonical 4-col role-aware LATERAL in BOTH Campaign Creators and Global Creators surface-role CTEs', () => {
     const spy = createMockSql(() => []);
     const campSql = buildFolderPinVelocityAndAggCtesSql(spy, 12, 2, { surface: 'active_serp', includeVelocity: false }).text;
     const globalSql = buildCompetitorSurfaceRoleCtesSql(spy, { wid: 2, fid: null, surface: 'active_serp', role: 'all' }).cteSql.text;
 
     for (const [label, q] of [['campaign', campSql], ['global', globalSql]]) {
-      assert.match(q, /COALESCE\(ump\.creator_username,\s*''\)[\s\S]*AS\s+creator_h/i, `${label}: must extract creator_h`);
-      assert.match(
-        q,
-        /UNION\s+ALL[\s\S]*SELECT\s+ch\.creator_h\s+AS\s+clean_username,\s*\(ch\.origin_h\s+IS\s+NULL\s+AND\s+NOT\s+COALESCE\(ump\.is_repin,\s*FALSE\)\)\s+AS\s+is_orig,\s*TRUE\s+AS\s+is_saved\s+WHERE\s+ch\.creator_h\s+IS\s+NOT\s+NULL\s+AND\s+ch\.creator_h\s*<>\s*COALESCE\(ch\.saved_h,\s*''\)\s+AND\s+ch\.creator_h\s*<>\s*COALESCE\(ch\.origin_h,\s*''\)/i,
-        `${label}: must emit deduplicated 3rd creator_h branch`
-      );
+      assert.match(q, /ump\.creator_username[\s\S]*ump\.origin_creator_username[\s\S]*ump\.pinner_username[\s\S]*domain_official_user/i, `${label}: must project all 4 pin creator attributions`);
+      assert.match(q, /AS\s+h\(raw_username,\s*is_origin_creator,\s*is_saved_by_pinner,\s*is_domain_owner\)/i, `${label}: must emit canonical 4-col role-aware LATERAL`);
+      assert.match(q, /BOOL_OR\((?:afp|h)\.is_origin_creator\)\s+AS\s+is_origin_creator[\s\S]*BOOL_OR\((?:afp|h)\.is_saved_by_pinner\)\s+AS\s+is_saved_by_pinner[\s\S]*BOOL_OR\((?:afp|h)\.is_domain_owner\)\s+AS\s+is_domain_owner/i, `${label}: must aggregate all 3 orthogonal role flags`);
     }
   });
 

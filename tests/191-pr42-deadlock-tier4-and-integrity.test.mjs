@@ -25,13 +25,13 @@ import { upsertSerpPositionsBatch, promoteUnresolvedGuestPinsBatch } from '../sr
 import { runPostMigrationDataHygiene } from '../scripts/lib/migrate-data-hygiene.mjs';
 import {
   deleteKeywordSerpDailyHistoryBatch,
-  deleteDisplacedSerpPositionsBatch,
-  deleteDisplacedGuestUnresolvedBatch,
-  deleteInactivePromotedPinsBatch
+  deleteDisplacedSerpPositionsBatch
 } from '../scripts/lib/retention-pruner-queries.mjs';
 import {
   deleteExpiredTrendsCacheBatch,
-  deleteExpiredUnmappedTaxonomyBatch
+  deleteExpiredUnmappedTaxonomyBatch,
+  deleteDisplacedGuestUnresolvedBatch,
+  deleteInactivePromotedPinsBatch
 } from '../scripts/lib/retention-pruner-class-a-queries.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';
 
@@ -324,10 +324,10 @@ describe('191.5 Exact PK-Join Retention Deletes & EPQ Guards (Zero ctid Referenc
     await deleteDisplacedSerpPositionsBatch(kspDelSql, { workspaceId: 2, retentionDays: 95, lim: 100 });
     assert.match(kspDelSql.calls[0].sql, /AND target\.is_displaced = TRUE/i);
     const ksguDelSql = createMockSql(() => []);
-    await deleteDisplacedGuestUnresolvedBatch(ksguDelSql, { workspaceId: 2, retentionDays: 95, lim: 100 });
+    await deleteDisplacedGuestUnresolvedBatch(ksguDelSql, { ttlDays: 30, lim: 100 });
     assert.match(ksguDelSql.calls[0].sql, /AND target\.is_displaced = TRUE/i);
     const ksppDelSql = createMockSql(() => []);
-    await deleteInactivePromotedPinsBatch(ksppDelSql, { workspaceId: 2, retentionDays: 95, lim: 100 });
+    await deleteInactivePromotedPinsBatch(ksppDelSql, { ttlDays: 30, lim: 100 });
     assert.match(ksppDelSql.calls[0].sql, /AND target\.is_active_latest = FALSE/i);
 
     // 3. trends_cache: PK (cache_kind, country, filter_key)

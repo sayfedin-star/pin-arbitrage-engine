@@ -421,7 +421,7 @@ describe('175.3 [Item 4] Stage 6 maintenance-retention.mjs WORKSPACE_ID Parsing,
       });
       assert.deepEqual(
         [res.workspace_id, res.workspace_scope, res.prune.mode, res.prune.workspace_id, res.prune.enabled_workspace_count, res.total_deleted, res.analyzed_tables],
-        [7, 'workspace:7', 'workspace_sweep', 7, 0, 0, 33]
+        [7, 'workspace:7', 'workspace_sweep', 7, 0, 0, 34]
       );
       assert.equal(optOutSql.calls.some((c) => /^\s*(?:WITH[\s\S]*)?DELETE FROM\b/i.test(c.sql)), false, 'Opt-out workspace must execute 0 DELETE queries');
       assert.equal(optOutSql.calls.some((c) => /WHERE retention_enabled = TRUE/i.test(c.sql)), false, 'Scoped run must NOT query all-workspace retention list');

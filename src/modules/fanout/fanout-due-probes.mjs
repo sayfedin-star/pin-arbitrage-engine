@@ -84,7 +84,8 @@ export async function probeCreatorsDue(sql, { workspaceId, folderId = null } = {
     folderId: fid,
     includeWatchlistPins: true,
     activeKeywordsOnly: true,
-    ignoredCteAlias: 'ws_ignored'
+    ignoredCteAlias: 'ws_ignored',
+    distinct: false
   });
   const rows = await sql`
     SELECT EXISTS (

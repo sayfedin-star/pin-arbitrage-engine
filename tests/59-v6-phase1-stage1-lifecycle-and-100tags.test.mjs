@@ -399,7 +399,7 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
         assert.equal(badRes.statusCode, 400, `Expected 400 for ${JSON.stringify(badPayload)}, got ${badRes.statusCode}: ${badRes.body}`);
       }
 
-      // 1b) Valid-boundary PATCH /api/workspaces/settings -> updates bounds WITHOUT clobbering taxonomy DB fields or pin_graph_rules
+      // 1b) Valid-boundary PATCH /api/workspaces/settings -> updates bounds, keeps live taxonomy keys, strips retired dismissed_creator_handles
       dbRow.extraction_targets.dismissed_creator_handles = ['spam_handle'];
       const rWs = await app.inject({
         method: 'PATCH', url: '/api/workspaces/settings', headers: AUTH_HDR,
@@ -408,7 +408,7 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
       assert.equal(rWs.statusCode, 200, rWs.body);
       assertNoSecretLeak(rWs.body);
       assert.deepEqual([dbRow.max_pin_age_days, dbRow.min_repin_count, dbRow.min_save_count], [3650, 10_000_000, 0]);
-      assert.deepEqual([dbRow.extraction_targets.taxonomy_refresh_days, dbRow.extraction_targets.dismissed_creator_handles], [14, ['spam_handle']]);
+      assert.deepEqual([dbRow.extraction_targets.taxonomy_refresh_days, 'dismissed_creator_handles' in dbRow.extraction_targets], [14, false]);
       assert.deepEqual([dbRow.pin_graph_rules.min_saves, dbRow.pin_graph_rules.min_repins, dbRow.pin_graph_rules.linkless_only], [500, 2500, true]);
       assert.deepEqual(Object.keys(dbRow.pin_graph_rules).sort(), ['engine_mode', 'linkless_only', 'max_pin_age_days', 'min_repins', 'min_saves']);
 
@@ -420,7 +420,7 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
       assert.equal(rAlias.statusCode, 200, rAlias.body);
       assertNoSecretLeak(rAlias.body);
       assert.deepEqual([dbRow.max_pin_age_days, dbRow.pin_graph_rules.engine_mode], [180, 'both']);
-      assert.deepEqual([dbRow.extraction_targets.taxonomy_refresh_days, dbRow.extraction_targets.dismissed_creator_handles], [14, ['spam_handle']]);
+      assert.deepEqual([dbRow.extraction_targets.taxonomy_refresh_days, 'dismissed_creator_handles' in dbRow.extraction_targets], [14, false]);
       assert.deepEqual([dbRow.pin_graph_rules.min_saves, dbRow.pin_graph_rules.min_repins, dbRow.pin_graph_rules.linkless_only, 'auto_trigger_enabled' in dbRow.pin_graph_rules], [500, 2500, true, false]);
 
       // 3) Canonical lean GET /api/workspaces/settings returns strictly 5 envelope keys, kept settings, cookie_status & zero secrets

@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { jsonbParam } from '../../../src/db/client.mjs';
 import { TEST_API_KEY, makeTestApp } from '../../helpers/mock-harness.mjs';
 import {
-  RESERVED_PINTEREST_HANDLES, SQL_BLOCKED_CREATOR_HANDLES, isValidCreatorHandle
+  RESERVED_PINTEREST_HANDLES, isValidCreatorHandle
 } from '../../../src/domain/normalizers.mjs';
 import { slugifyInterestTerm, interestSlugPgExprSql } from '../../../src/domain/interest-slug.mjs';
 import { buildValidCreatorHandleWhereSql } from '../../../src/modules/fanout/creator-metrics-due-sql.mjs';
@@ -193,7 +193,7 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
 
   // 3. P1-10: Real PG16 + JS 1-to-1 parity across all 85 RESERVED_PINTEREST_HANDLES + preview_/__system_
   await withRolledBackTx(sql, async (tx) => {
-    assert.deepEqual([RESERVED_PINTEREST_HANDLES.size, SQL_BLOCKED_CREATOR_HANDLES.length], [85, 66]);
+    assert.equal(RESERVED_PINTEREST_HANDLES.size, 85);
     const candidates = [...RESERVED_PINTEREST_HANDLES, 'preview_bot', '__system_worker', 'studio.decor-1', 'ab', 'craft_maker_99'];
     const validPred = buildValidCreatorHandleWhereSql(tx);
     const pgRows = await tx`

@@ -104,14 +104,15 @@ async function proveFiveByThreeSsotAndZeroUmpSeqScan(sql) {
     await tx`INSERT INTO public.cluster_seeds (pin_id) VALUES ('994320000000000001') ON CONFLICT (pin_id) DO NOTHING;`;
     await tx`INSERT INTO public.candidate_graph_nodes (seed_pin_id, candidate_pin_id) VALUES ('994320000000000001', '994320000000000006') ON CONFLICT DO NOTHING;`;
 
-    const expected15 = [
+    const expected16 = [
+      'pr43_dom_off_only',
       'pr43_s1_creator', 'pr43_s1_origin', 'pr43_s1_pinner',
       'pr43_s2_disp_cr', 'pr43_s2_disp_or', 'pr43_s2_disp_pn',
       'pr43_s3_nb_cr', 'pr43_s3_nb_or', 'pr43_s3_nb_pn',
       'pr43_s4_trk_cr', 'pr43_s4_trk_or', 'pr43_s4_trk_pn',
       'pr43_s5_rel_cr', 'pr43_s5_rel_or', 'pr43_s5_rel_pn'
     ].sort();
-    const allSeedHandles = [...expected15, 'pr43_dom_off_only', 'pr43_cgn_raw_only', 'pr43_orphan_reap_me'];
+    const allSeedHandles = [...expected16, 'pr43_cgn_raw_only', 'pr43_orphan_reap_me'];
     const cpRows = await tx`
       INSERT INTO public.competitor_profiles (username, display_name, profile_status)
       SELECT u, u, 'active' FROM unnest(${allSeedHandles}::text[]) AS t(u)
@@ -122,53 +123,53 @@ async function proveFiveByThreeSsotAndZeroUmpSeqScan(sql) {
     await tx`ANALYZE public.universal_master_pins, public.keyword_serp_positions, public.workspace_newborn_pins, public.campaign_tracked_pins, public.competitor_profiles, public.folder_competitor_items;`;
     await tx`SET LOCAL jit = off;`;
 
-    // 1. Capture & EXPLAIN 5x3 Auto-Link (dryRun SELECT uses identical CTEs)
+    // 1. Capture & EXPLAIN 5x4 Auto-Link (dryRun SELECT uses identical CTEs)
     const linkCap = [];
     const dryRes = await linkEligibleCampaignCreatorsToFoldersSql(createExplainRecorder(tx, linkCap), { workspaceId: wid, folderId: fid, dryRun: true });
-    assert.equal(dryRes.candidates, 15, '5x3 dryRun must find all 15 promoted creators and exclude domain_official_user + raw CGN');
+    assert.equal(dryRes.candidates, 16, '5x4 dryRun must find all 16 promoted creators (incl. domain_official_user) and exclude raw CGN');
     const expLink = await runWarmedCapturedExplain(tx, linkCap[0]);
-    const aLink = assertExplainPerfLock(expLink, { label: 'PR43 5x3 auto-link', forbidSeqScanTables: ['universal_master_pins'] });
-    console.log(`[PR43-PG16-EXPLAIN] autolink_5x3: minMs=${expLink.minMs.toFixed(3)}ms bufs=${aLink.totalSharedBlocks} idx=[${aLink.indexNames.join(',')}] seq=[${aLink.seqScanRelations.join(',')}]`);
+    const aLink = assertExplainPerfLock(expLink, { label: 'PR43 5x4 auto-link', forbidSeqScanTables: ['universal_master_pins'] });
+    console.log(`[PR43-PG16-EXPLAIN] autolink_5x4: minMs=${expLink.minMs.toFixed(3)}ms bufs=${aLink.totalSharedBlocks} idx=[${aLink.indexNames.join(',')}] seq=[${aLink.seqScanRelations.join(',')}]`);
 
-    // Execute real linkEligibleSerpCreatorsToFoldersSql (Seam 2 delegate) and verify exact 15 linked handles
+    // Execute real linkEligibleSerpCreatorsToFoldersSql (Seam 2 delegate) and verify exact 16 linked handles
     const applyRes = await linkEligibleSerpCreatorsToFoldersSql(tx, { workspaceId: wid, folderId: fid });
-    assert.equal(applyRes.linked, 15);
+    assert.equal(applyRes.linked, 16);
     const linkedUsers = (await tx`
       SELECT cp.username FROM public.folder_competitor_items fci
       JOIN public.competitor_profiles cp ON cp.id = fci.competitor_id
       WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE
       ORDER BY cp.username ASC;
     `).map((r) => r.username);
-    assert.deepEqual(linkedUsers, expected15, 'All 5 surfaces x 3 cols must link while excluding domain_official_user & candidate_graph_nodes');
+    assert.deepEqual(linkedUsers, expected16, 'All 5 surfaces x 4 cols (incl. domain_official_user) must link while strictly excluding candidate_graph_nodes');
 
-    // 2. Capture & EXPLAIN 5x3 Folder Discovery (`buildFolderFiveSurfaceCreatorHandlesSql`)
+    // 2. Capture & EXPLAIN 5x4 Folder Discovery (`buildFolderFiveSurfaceCreatorHandlesSql`)
     const discCap = [];
     const recDisc = createExplainRecorder(tx, discCap);
     const discRows = await recDisc`${buildFolderFiveSurfaceCreatorHandlesSql(recDisc, { workspaceId: wid, folderId: fid, excludedHandles: [] })} ORDER BY username ASC;`;
-    assert.deepEqual(discRows.map((r) => r.username), expected15);
+    assert.deepEqual(discRows.map((r) => r.username), expected16);
     const expDisc = await runWarmedCapturedExplain(tx, discCap[0]);
-    const aDisc = assertExplainPerfLock(expDisc, { label: 'PR43 5x3 discovery', forbidSeqScanTables: ['universal_master_pins'] });
-    console.log(`[PR43-PG16-EXPLAIN] discovery_5x3: minMs=${expDisc.minMs.toFixed(3)}ms bufs=${aDisc.totalSharedBlocks} idx=[${aDisc.indexNames.join(',')}] seq=[${aDisc.seqScanRelations.join(',')}]`);
+    const aDisc = assertExplainPerfLock(expDisc, { label: 'PR43 5x4 discovery', forbidSeqScanTables: ['universal_master_pins'] });
+    console.log(`[PR43-PG16-EXPLAIN] discovery_5x4: minMs=${expDisc.minMs.toFixed(3)}ms bufs=${aDisc.totalSharedBlocks} idx=[${aDisc.indexNames.join(',')}] seq=[${aDisc.seqScanRelations.join(',')}]`);
 
     // 3. Capture & EXPLAIN Prong 1 Due-Probe (`probeCreatorsDue`)
     const probeCap = [];
     const probeOut = await probeCreatorsDue(createExplainRecorder(tx, probeCap), { workspaceId: wid, folderId: fid });
     assert.equal(probeOut.has_due, true);
-    const probeQuery = probeCap.find((c) => /universal_master_pins/i.test(c.strings.join(' ')));
-    assert.ok(probeQuery, 'Expected probeCreatorsDue query touching universal_master_pins');
+    assert.equal(probeCap.length, 1, 'Expected probeCreatorsDue to execute 1 unified query');
+    const probeQuery = probeCap[0];
     const expProbe = await runWarmedCapturedExplain(tx, probeQuery);
     const aProbe = assertExplainPerfLock(expProbe, { label: 'PR43 probeCreatorsDue', forbidSeqScanTables: ['universal_master_pins'] });
-    console.log(`[PR43-PG16-EXPLAIN] due_probe_5x3: minMs=${expProbe.minMs.toFixed(3)}ms bufs=${aProbe.totalSharedBlocks} idx=[${aProbe.indexNames.join(',')}] seq=[${aProbe.seqScanRelations.join(',')}]`);
+    console.log(`[PR43-PG16-EXPLAIN] due_probe_5x4: minMs=${expProbe.minMs.toFixed(3)}ms bufs=${aProbe.totalSharedBlocks} idx=[${aProbe.indexNames.join(',')}] seq=[${aProbe.seqScanRelations.join(',')}]`);
 
     // 4. Capture & EXPLAIN Symmetric Orphan Reap (`reapOrphanedCreatorsAfterUnlink`)
     const reapCap = [];
     const reaped = await reapOrphanedCreatorsAfterUnlink(createExplainRecorder(tx, reapCap), [cpByUser.pr43_orphan_reap_me, cpByUser.pr43_s1_creator], wid);
-    assert.deepEqual(reaped, [cpByUser.pr43_orphan_reap_me], 'Orphan reap must reap unreferenced creator and keep 5x3 active creator');
-    const reapQuery = reapCap.find((c) => /active_surface_pins/i.test(c.strings.join(' ')));
-    assert.ok(reapQuery, 'Expected reapOrphanedCreatorsAfterUnlink active_surface_pins query');
+    assert.deepEqual(reaped, [cpByUser.pr43_orphan_reap_me], 'Orphan reap must reap unreferenced creator and keep 5x4 active creator');
+    const reapQuery = reapCap.find((c) => /active_surface_handles/i.test(c.strings.join(' ')));
+    assert.ok(reapQuery, 'Expected reapOrphanedCreatorsAfterUnlink active_surface_handles query');
     const expReap = await runWarmedCapturedExplain(tx, reapQuery);
     const aReap = assertExplainPerfLock(expReap, { label: 'PR43 orphan reap', forbidSeqScanTables: ['universal_master_pins'] });
-    console.log(`[PR43-PG16-EXPLAIN] orphan_reap_5x3: minMs=${expReap.minMs.toFixed(3)}ms bufs=${aReap.totalSharedBlocks} idx=[${aReap.indexNames.join(',')}] seq=[${aReap.seqScanRelations.join(',')}]`);
+    console.log(`[PR43-PG16-EXPLAIN] orphan_reap_5x4: minMs=${expReap.minMs.toFixed(3)}ms bufs=${aReap.totalSharedBlocks} idx=[${aReap.indexNames.join(',')}] seq=[${aReap.seqScanRelations.join(',')}]`);
   });
 }
 
@@ -179,7 +180,7 @@ async function proveBackfillAndGhostCleanupIdempotency(sql) {
     const [f1] = await tx`INSERT INTO public.keyword_folders (workspace_id, name, project_id, auto_track_serp_creators) VALUES (${wid1}, 'PR43 BF WS1', 'default', TRUE) RETURNING id;`;
     const [f2] = await tx`INSERT INTO public.keyword_folders (workspace_id, name, project_id, auto_track_serp_creators) VALUES (${wid2}, 'PR43 BF WS2', 'default', TRUE) RETURNING id;`;
 
-    const handles = ['pr43_bf_new', 'pr43_bf_ghost_solo', 'pr43_bf_ghost_shared', 'pr43_bf_manual', 'pr43_bf_full', 'pr43_bf_wl'];
+    const handles = ['pr43_bf_new', 'pr43_bf_dom_owner', 'pr43_bf_ghost_solo', 'pr43_bf_ghost_shared', 'pr43_bf_manual', 'pr43_bf_full', 'pr43_bf_wl'];
     const cps = await tx`
       INSERT INTO public.competitor_profiles (username, display_name, profile_status)
       SELECT u, u, 'active' FROM unnest(${handles}::text[]) AS t(u)
@@ -187,17 +188,19 @@ async function proveBackfillAndGhostCleanupIdempotency(sql) {
     `;
     const idOf = Object.fromEntries(cps.map((r) => [r.username, Number(r.id)]));
 
-    // Pin in WS1 newborn owned by pr43_bf_new (to be backfilled) with domain_official_user = pr43_bf_ghost_solo
+    // Pin in WS1 newborn owned by pr43_bf_new with domain_official_user = pr43_bf_dom_owner (BOTH valid under 5x4 SSOT);
+    // pr43_bf_ghost_solo & pr43_bf_ghost_shared are true 0-pin stale serp_auto ghosts.
     await tx`
       INSERT INTO public.universal_master_pins (pin_id, title, origin_creator_username, pin_status, is_hydrated, metadata)
-      VALUES ('994330000000000001', 'BF Pin', 'pr43_bf_new', 'live', TRUE, ${jsonbParam(tx, { domain_official_user: { username: 'pr43_bf_ghost_solo' } })});
+      VALUES ('994330000000000001', 'BF Pin', 'pr43_bf_new', 'live', TRUE, ${jsonbParam(tx, { domain_official_user: { username: 'pr43_bf_dom_owner' } })});
     `;
     await tx`INSERT INTO public.workspace_newborn_pins (workspace_id, folder_id, pin_id, stage, qualified) VALUES (${wid1}, ${f1.id}, '994330000000000001', 'discovered', TRUE);`;
 
-    // Seed ghost links + protected links in WS1, and shared link in WS2
+    // Seed valid domain_official_user link + 2 true 0-pin ghosts + protected links in WS1, and shared link in WS2
     await tx`
       INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, is_active, source)
       VALUES
+        (${f1.id}, ${wid1}, ${idOf.pr43_bf_dom_owner}, 'metrics_only', TRUE, 'serp_auto'),
         (${f1.id}, ${wid1}, ${idOf.pr43_bf_ghost_solo}, 'metrics_only', TRUE, 'serp_auto'),
         (${f1.id}, ${wid1}, ${idOf.pr43_bf_ghost_shared}, 'metrics_only', TRUE, 'serp_auto'),
         (${f2.id}, ${wid2}, ${idOf.pr43_bf_ghost_shared}, 'metrics_only', TRUE, 'manual'),
@@ -207,12 +210,12 @@ async function proveBackfillAndGhostCleanupIdempotency(sql) {
     `;
     await tx`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (${wid1}, 'creator', 'pr43_bf_wl');`;
 
-    // 1. Dry-run previews 1 backfill candidate & 2 ghost candidates with 0 writes
+    // 1. Dry-run previews 1 backfill candidate & 2 true 0-pin ghost candidates with 0 writes (preserving pr43_bf_dom_owner!)
     const dry = await runCampaignCreatorsBackfillAndCleanup(tx, { workspaceId: wid1, folderId: f1.id, dryRun: true, inspectFolder: true });
     assert.deepEqual([dry.dry_run, dry.backfill.candidates, dry.backfill.linked, dry.cleanup.candidates, dry.cleanup.deleted], [true, 1, 0, 2, 0]);
-    assert.equal(dry.inspected_handles_count, 1);
+    assert.equal(dry.inspected_handles_count, 2);
 
-    // 2. Apply: links pr43_bf_new, deletes 2 ghosts in WS1, reaps pr43_bf_ghost_solo ONLY (preserving WS2 shared + manual + full_sweep + Watchlisted)
+    // 2. Apply: links pr43_bf_new, preserves pr43_bf_dom_owner, deletes 2 ghosts in WS1, reaps pr43_bf_ghost_solo ONLY
     const run1 = await runCampaignCreatorsBackfillAndCleanup(tx, { workspaceId: wid1, folderId: f1.id, dryRun: false });
     assert.deepEqual([run1.backfill.linked, run1.cleanup.deleted, run1.cleanup.orphans_reaped], [1, 2, 1]);
     assert.deepEqual(run1.cleanup.reaped_competitor_ids, [idOf.pr43_bf_ghost_solo]);
@@ -223,7 +226,7 @@ async function proveBackfillAndGhostCleanupIdempotency(sql) {
       WHERE fci.folder_id = ${f1.id} AND fci.workspace_id = ${wid1} AND fci.is_active = TRUE
       ORDER BY cp.username ASC;
     `).map((r) => r.username);
-    assert.deepEqual(ws1Remaining, ['pr43_bf_full', 'pr43_bf_manual', 'pr43_bf_new', 'pr43_bf_wl']);
+    assert.deepEqual(ws1Remaining, ['pr43_bf_dom_owner', 'pr43_bf_full', 'pr43_bf_manual', 'pr43_bf_new', 'pr43_bf_wl']);
 
     const [sharedStillAlive] = await tx`SELECT COUNT(*)::int AS cnt FROM public.competitor_profiles WHERE id = ${idOf.pr43_bf_ghost_shared};`;
     assert.equal(sharedStillAlive.cnt, 1, 'Shared ghost creator still manually owned by WS2 must NOT be reaped');

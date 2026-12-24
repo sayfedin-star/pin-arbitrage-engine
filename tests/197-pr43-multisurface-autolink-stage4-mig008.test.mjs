@@ -115,15 +115,12 @@ describe('197.1 Migration 008_creator_deltas_3d.sql Hygiene, Registry & Replay',
   });
 });
 
-describe('197.2 Unified 5-Surface x 3-Col Creators SSOT Across All 4 Consumers', () => {
-  it('extracts 3 pin creator cols across all 5 promoted surfaces with 0 UMP seq scan, 0 CGN & 0 domain_official_user auto-link', async () => {
+describe('197.2 Unified 5-Surface x 4-Col Creators SSOT Across All 4 Consumers', () => {
+  it('extracts all 4 pin creator cols across all 5 promoted surfaces with 0 UMP seq scan, 0 CGN & relational dismissal anti-join', async () => {
     const spy = createMockSql(() => []);
-    const latDefault = buildPinCreatorHandlesLateralSql(spy);
-    assert.match(latDefault.text, /ump\.creator_username[\s\S]*ump\.origin_creator_username[\s\S]*ump\.pinner_username/i);
-    assert.equal(/domain_official_user/i.test(latDefault.text), false);
-
-    const latWithDom = buildPinCreatorHandlesLateralSql(spy, { includeDomainOfficialUser: true });
-    assert.match(latWithDom.text, /ump\.origin_creator_username[\s\S]*ump\.pinner_username[\s\S]*domain_official_user/i);
+    const latCanonical = buildPinCreatorHandlesLateralSql(spy);
+    assert.match(latCanonical.text, /ump\.creator_username[\s\S]*ump\.origin_creator_username[\s\S]*ump\.pinner_username[\s\S]*domain_official_user/i);
+    assert.match(latCanonical.text, /AS h\(raw_username, is_origin_creator, is_saved_by_pinner, is_domain_owner\)/i);
 
     const surfFrag = buildCampaignFiveSurfacePinsSql(spy, { foldersCteAlias: 'eligible_folders' });
     assert.match(surfFrag.text, /ksp\.is_displaced IS FALSE[\s\S]*ksp\.rank_position >= 1 OR ksp\.guest_rank_position >= 1/i);
@@ -137,16 +134,18 @@ describe('197.2 Unified 5-Surface x 3-Col Creators SSOT Across All 4 Consumers',
       workspaceId: 2, folderId: 14, keywordId: 33, excludedHandles: ['@BlockedUser'], excludeExistingProfiles: true
     });
     assert.match(folderHandlesFrag.text, /distinct_surface_pins AS MATERIALIZED[\s\S]*JOIN universal_master_pins ump ON ump\.pin_id = dsp\.pin_id/i);
-    assert.match(folderHandlesFrag.text, /ump\.origin_creator_username[\s\S]*ump\.pinner_username/i);
+    assert.match(folderHandlesFrag.text, /ump\.origin_creator_username[\s\S]*ump\.pinner_username[\s\S]*domain_official_user/i);
+    assert.match(folderHandlesFrag.text, /NOT EXISTS \(SELECT 1 FROM workspace_dismissed_creators wdc/i);
     assert.match(folderHandlesFrag.text, /NOT EXISTS \(SELECT 1 FROM competitor_profiles cp_ex/i);
-    assert.equal(/domain_official_user|candidate_graph_nodes/i.test(folderHandlesFrag.text), false);
+    assert.equal(/candidate_graph_nodes/i.test(folderHandlesFrag.text), false);
 
     // linkEligibleCampaignCreatorsToFoldersSql: dry-run (0 INSERT) + apply (cache invalidation)
     const drySql = createMockSql(() => [{ folder_id: 14, workspace_id: 2, competitor_id: 91 }]);
     const dryRes = await linkEligibleCampaignCreatorsToFoldersSql(drySql, { workspaceId: 2, folderId: 14, dryRun: true });
     assert.deepEqual(dryRes, { linked: 0, candidates: 1, folder_ids: [14], dry_run: true });
     assert.equal(/INSERT INTO folder_competitor_items/i.test(drySql.calls[0].sql), false);
-    assert.equal(/domain_official_user|candidate_graph_nodes/i.test(drySql.calls[0].sql), false);
+    assert.match(drySql.calls[0].sql, /domain_official_user/i);
+    assert.equal(/candidate_graph_nodes/i.test(drySql.calls[0].sql), false);
 
     folderDetailCache.set('ws:2:folder:14', { cached: true });
     const applySql = createMockSql(() => [{ folder_id: 14, workspace_id: 2, competitor_id: 91 }]);
@@ -157,32 +156,34 @@ describe('197.2 Unified 5-Surface x 3-Col Creators SSOT Across All 4 Consumers',
     assert.match(applyQ, /distinct_surface_pins AS MATERIALIZED[\s\S]*JOIN universal_master_pins ump ON ump\.pin_id = dsp\.pin_id/i);
     assert.match(applyQ, /JOIN competitor_profiles cp ON cp\.username = ph\.username/i);
     assert.match(applyQ, /ORDER BY cl\.folder_id ASC, cl\.competitor_id ASC[\s\S]*ON CONFLICT \(folder_id, competitor_id\) DO NOTHING/i);
-    assert.equal(/domain_official_user|candidate_graph_nodes/i.test(applyQ), false);
+    assert.match(applyQ, /domain_official_user/i);
+    assert.equal(/candidate_graph_nodes/i.test(applyQ), false);
 
-    // Stage 4 autoLinkSerpCreatorsToFoldersBatch delegates to linkSpecificCreatorsToEligibleFoldersSql (zero UMP seq scan, zero domain_official_user)
+    // Stage 4 autoLinkSerpCreatorsToFoldersBatch delegates to linkSpecificCreatorsToEligibleFoldersSql (unified 5x4 SSOT, 0 CGN)
     const s4LinkSql = createMockSql(() => [{ id: 1 }]);
     const s4Count = await autoLinkSerpCreatorsToFoldersBatch(s4LinkSql, [{ competitor_id: 77, username: '@Origin_Chef' }]);
     assert.equal(s4Count, 1);
     const s4Q = s4LinkSql.calls[0].sql;
     assert.match(s4Q, /WITH incoming AS MATERIALIZED[\s\S]*distinct_surface_pins AS MATERIALIZED[\s\S]*JOIN universal_master_pins ump ON ump\.pin_id = dsp\.pin_id/i);
-    assert.match(s4Q, /ump\.creator_username[\s\S]*ump\.origin_creator_username[\s\S]*ump\.pinner_username/i);
+    assert.match(s4Q, /ump\.creator_username[\s\S]*ump\.origin_creator_username[\s\S]*ump\.pinner_username[\s\S]*domain_official_user/i);
     assert.match(s4Q, /ksp\.is_displaced = TRUE/i);
     assert.match(s4Q, /workspace_newborn_pins wnp/i);
     assert.match(s4Q, /campaign_tracked_pins ctp/i);
-    assert.equal(/domain_official_user|candidate_graph_nodes/i.test(s4Q), false);
+    assert.equal(/candidate_graph_nodes/i.test(s4Q), false);
     assert.deepEqual(unwrapJsonb(s4LinkSql.calls[0].values[0]), [{ competitor_id: 77, username: 'origin_chef' }]);
     assert.equal(await linkSpecificCreatorsToEligibleFoldersSql(s4LinkSql, []), 0);
   });
 
-  it('wires 5x3 SSOT into Stage 4 discovery, probeCreatorsDue, orphan retention & Stage 1 consolidate ordering', async () => {
+  it('wires unified 5x4 SSOT into Stage 4 discovery, probeCreatorsDue, orphan retention & Stage 1 consolidate ordering', async () => {
     // 1. Stage 4 discovery
     const dueSql = createMockSql(() => [{ username: 'pinner_two' }]);
     await collectDueCreatorMetricsUsernames(dueSql, { workspaceId: 2, folderId: 14 });
     await loadDueCreatorMetricsTargets(dueSql, { workspaceId: 2 });
     for (const c of dueSql.calls) {
       assert.match(c.sql, /^[\s]*WITH\s+raw_handles/i);
-      assert.match(c.sql, /disc_pins[\s\S]*JOIN universal_master_pins ump ON ump\.pin_id = disc_pins\.pin_id/i);
-      assert.match(c.sql, /ump\.origin_creator_username[\s\S]*ump\.pinner_username/i);
+      assert.match(c.sql, /JOIN universal_master_pins ump ON ump\.pin_id = dp\.pin_id/i);
+      assert.match(c.sql, /ump\.origin_creator_username[\s\S]*ump\.pinner_username[\s\S]*domain_official_user/i);
+      assert.match(c.sql, /workspace_dismissed_creators/i);
       assert.equal(/candidate_graph_nodes/i.test(c.sql), false);
     }
 
@@ -191,10 +192,11 @@ describe('197.2 Unified 5-Surface x 3-Col Creators SSOT Across All 4 Consumers',
     const pRes = await probeCreatorsDue(probeSql, { workspaceId: 2, folderId: 14 });
     assert.equal(pRes.has_due, true);
     const pq = probeSql.calls[0].sql;
-    assert.match(pq, /surface_pins AS MATERIALIZED[\s\S]*JOIN universal_master_pins ump ON ump\.pin_id = sp\.pin_id/i);
-    assert.match(pq, /ump\.origin_creator_username[\s\S]*ump\.pinner_username/i);
+    assert.match(pq, /JOIN universal_master_pins ump ON ump\.pin_id = dp\.pin_id/i);
+    assert.match(pq, /ump\.origin_creator_username[\s\S]*ump\.pinner_username[\s\S]*domain_official_user/i);
     assert.match(pq, /campaign_tracked_pins ctp[\s\S]*'related'/i);
-    assert.equal(/candidate_graph_nodes|domain_official_user/i.test(pq), false);
+    assert.match(pq, /workspace_dismissed_creators/i);
+    assert.equal(/candidate_graph_nodes/i.test(pq), false);
 
     // 3. Symmetric orphan retention (fast pre-check -> forward CTE, zero correlated UMP seq scan, WS1 === WSN)
     const reapSql = createMockSql((q) => (
@@ -203,14 +205,15 @@ describe('197.2 Unified 5-Surface x 3-Col Creators SSOT Across All 4 Consumers',
         : []
     ));
     await reapOrphanedCreatorsAfterUnlink(reapSql, [55, 12], 2);
-    const lockIdx = reapSql.calls.findIndex((c) => /FOR UPDATE/i.test(c.sql));
+    const lockIdx = reapSql.calls.findIndex((c) => /ORDER BY cp\.username ASC[\s\S]*FOR UPDATE/i.test(c.sql));
     const checkIdx = reapSql.calls.findIndex((c) => /active_surface_handles AS MATERIALIZED/i.test(c.sql));
-    assert.ok(lockIdx >= 0 && checkIdx > lockIdx, 'Must lock FOR UPDATE before forward 5x3 retention check');
+    assert.ok(lockIdx >= 0 && checkIdx > lockIdx, 'Must lock ORDER BY cp.username ASC FOR UPDATE before forward 5x4 retention check');
     const rq = reapSql.calls[checkIdx].sql;
-    assert.match(rq, /active_surface_pins AS MATERIALIZED[\s\S]*JOIN universal_master_pins ump ON ump\.pin_id = sp\.pin_id/i);
-    assert.match(rq, /ump\.creator_username[\s\S]*ump\.origin_creator_username[\s\S]*ump\.pinner_username/i);
+    assert.match(rq, /JOIN universal_master_pins ump ON ump\.pin_id = dp\.pin_id/i);
+    assert.match(rq, /ump\.creator_username[\s\S]*ump\.origin_creator_username[\s\S]*ump\.pinner_username[\s\S]*domain_official_user/i);
+    assert.match(rq, /workspace_dismissed_creators/i);
     assert.match(rq, /NOT EXISTS \(SELECT 1 FROM active_surface_handles ash WHERE ash\.username = cp\.username\)/i);
-    assert.equal(/candidate_graph_nodes|domain_official_user/i.test(rq), false);
+    assert.equal(/candidate_graph_nodes/i.test(rq), false);
 
     // 4. Stage 1 consolidate executes Page-1 Newborn catch BEFORE creator auto-linking
     const consSql = createMockSql((q) => {
@@ -271,7 +274,8 @@ describe('197.4 Safe, Idempotent Zero-Crawl Backfill & Ghost-Cleanup CLI', () =>
     assert.match(ghostQ, /fci\.tracking_mode = 'metrics_only'/i, 'Must preserve full_sweep links');
     assert.match(ghostQ, /NOT EXISTS\s*\(\s*SELECT 1 FROM workspace_watchlist ww/i, 'Must preserve Watchlisted creators');
     assert.match(ghostQ, /NOT EXISTS\s*\(\s*SELECT 1 FROM folder_active_handles fah/i);
-    assert.equal(/domain_official_user|candidate_graph_nodes/i.test(ghostQ), false);
+    assert.match(ghostQ, /domain_official_user/i, 'Ghost cleanup must preserve valid domain_official_user links under unified 5x4 SSOT');
+    assert.equal(/candidate_graph_nodes/i.test(ghostQ), false);
 
     // 2. Apply inside single transaction: Backfill FIRST -> Ghost DELETE SECOND -> Symmetric Orphan Reap THIRD (WS1 & WS2)
     folderDetailCache.set('ws:1:folder:5', { v: 1 });
@@ -284,10 +288,10 @@ describe('197.4 Safe, Idempotent Zero-Crawl Backfill & Ghost-Cleanup CLI', () =>
           { fci_id: 89, folder_id: 14, workspace_id: 2, competitor_id: 603 }
         ];
       }
-      if (/SELECT cp\.id FROM competitor_profiles cp/i.test(q) && /NOT EXISTS/i.test(q) && !/active_surface_handles/i.test(q)) {
+      if (/SELECT cp\.id[\s\S]*FROM competitor_profiles cp/i.test(q) && /NOT EXISTS/i.test(q) && !/active_surface_handles/i.test(q)) {
         return [{ id: 602 }, { id: 603 }];
       }
-      if (/SELECT cp\.id FROM competitor_profiles cp[\s\S]*active_surface_handles/i.test(q)) {
+      if (/active_surface_handles/i.test(q) && /FROM competitor_profiles cp/i.test(q)) {
         return [{ id: 602 }];
       }
       return [];

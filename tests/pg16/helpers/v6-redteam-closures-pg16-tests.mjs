@@ -198,7 +198,7 @@ export async function runV6RedteamClosuresPg16Tests(sql) {
   const linkedIds = fciLinks.map((r) => Number(r.competitor_id));
   assert.ok(linkedIds.includes(Number(cpAct.id)), 'Active-SERP creator must be linked into folder_competitor_items');
   assert.ok(linkedIds.includes(Number(cpDisp.id)), 'PR #43: Displaced-vault promoted campaign creator must be auto-linked');
-  assert.equal(linkedIds.includes(Number(cpDomOff.id)), false, 'PR #43: domain_official_user-only handle must NEVER be auto-linked into folder_competitor_items');
+  assert.ok(linkedIds.includes(Number(cpDomOff.id)), 'PR-1 Unified 5x4 SSOT: domain_official_user business creator must be auto-linked into folder_competitor_items');
 
   // 6. Non-US (GB) Global Knowledge Inheritance with US Fallback on Real PG16
   await sql`

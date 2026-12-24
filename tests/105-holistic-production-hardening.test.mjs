@@ -437,7 +437,7 @@ describe('105E. Track B SERP Fleet Hygiene, Set-Based Creator Linking & Live Tax
     assert.deepEqual(linkRes, { linked: 1, folder_ids: [14] });
     assert.equal(folderDetailCache.get('ws:2:folder:14'), undefined, 'Linked folder cache must invalidate');
     const linkQ = linkSql.calls[0].sql;
-    assert.match(linkQ, /auto_track_serp_creators[\s\S]*dismissed_creators[\s\S]*dismissed_creator_handles/i);
+    assert.match(linkQ, /auto_track_serp_creators[\s\S]*workspace_dismissed_creators/i);
     assert.match(linkQ, /keyword_ignored_pins[\s\S]*ORDER BY cl\.folder_id ASC, cl\.competitor_id ASC[\s\S]*ON CONFLICT \(folder_id, competitor_id\) DO NOTHING/i);
 
     const consSql = createMockSql((q) => {

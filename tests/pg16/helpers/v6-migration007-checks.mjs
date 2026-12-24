@@ -360,8 +360,14 @@ export async function runPg16Migration007Checks(sql) {
 async function testCampaignCreatorHeaderRoomParity(tx, wsId) {
   const [folder] = await tx`
     INSERT INTO public.keyword_folders (workspace_id, name, project_id, metadata)
-    VALUES (${wsId}, 'Creator Parity Lab', 'default', ${jsonbParam(tx, { dismissed_creators: ['dismissed_unlinked_biz', 'dismissed_linked_biz'] })})
+    VALUES (${wsId}, 'Creator Parity Lab', 'default', '{}'::jsonb)
     RETURNING id;
+  `;
+  await tx`
+    INSERT INTO public.workspace_dismissed_creators (workspace_id, folder_id, username)
+    VALUES
+      (${wsId}, ${folder.id}, 'dismissed_unlinked_biz'),
+      (${wsId}, ${folder.id}, 'dismissed_linked_biz');
   `;
   const [kw] = await tx`
     INSERT INTO public.tracked_keywords (keyword, canonical_keyword)

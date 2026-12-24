@@ -246,8 +246,8 @@ describe('199.1 PR #43 Wave 2 Seam 1 — folderCreatorsCache in GET /api/folders
   });
 });
 
-describe('199.2 PR #43 Wave 2 Seam 2 — 5x3 SSOT Delegation & Stage 4 Workflow Hygiene Lock', () => {
-  it('wires autoDiscoverFolderCreatorsForKeyword & linkEligibleSerpCreatorsToFoldersSql onto 5x3 SSOT (0 domain_official_user, 0 CGN)', async () => {
+describe('199.2 PR #43 Wave 2 Seam 2 — Unified 5x4 SSOT Delegation & Stage 4 Workflow Hygiene Lock', () => {
+  it('wires autoDiscoverFolderCreatorsForKeyword & linkEligibleSerpCreatorsToFoldersSql onto unified 5x4 SSOT (incl. domain_official_user, 0 CGN)', async () => {
     const autoSql = createMockSql((q) => {
       if (/FROM keyword_folder_items kfi/i.test(q) && /JOIN keyword_folders f/i.test(q)) {
         return [{ id: 14, name: 'Camp 14', metadata: {}, workspace_id: 2, auto_track_serp_creators: true }];
@@ -258,19 +258,19 @@ describe('199.2 PR #43 Wave 2 Seam 2 — 5x3 SSOT Delegation & Stage 4 Workflow 
     const autoRes = await autoDiscoverFolderCreatorsForKeyword(autoSql, 33, { workspaceId: 2, probeNewCreators: false });
     assert.equal(autoRes.discovered, 1);
     const autoInsert = autoSql.calls.find((c) => /INSERT INTO folder_competitor_items/i.test(c.sql))?.sql || '';
-    for (const surfaceTok of ['keyword_serp_positions', 'workspace_newborn_pins', 'campaign_tracked_pins', 'origin_creator_username', 'pinner_username']) {
-      assert.ok(autoInsert.includes(surfaceTok), `autoDiscoverFolderCreatorsForKeyword must include 5x3 SSOT token ${surfaceTok}`);
+    for (const surfaceTok of ['keyword_serp_positions', 'workspace_newborn_pins', 'campaign_tracked_pins', 'origin_creator_username', 'pinner_username', 'domain_official_user']) {
+      assert.ok(autoInsert.includes(surfaceTok), `autoDiscoverFolderCreatorsForKeyword must include 5x4 SSOT token ${surfaceTok}`);
     }
-    assert.equal(/domain_official_user|candidate_graph_nodes/i.test(autoInsert), false, 'autoDiscover must exclude domain_official_user and candidate_graph_nodes');
+    assert.equal(/candidate_graph_nodes/i.test(autoInsert), false, 'autoDiscover must strictly exclude candidate_graph_nodes');
 
     const drySql = createMockSql((q) => (/FROM candidate_links cl/i.test(q) ? [{ folder_id: 14, workspace_id: 2, competitor_id: 91 }] : []));
     const dryRes = await linkEligibleSerpCreatorsToFoldersSql(drySql, { workspaceId: 2, folderId: 14, keywordIds: [33], dryRun: true });
     assert.deepEqual(dryRes, { linked: 0, candidates: 1, folder_ids: [14], dry_run: true });
     const dryQ = drySql.calls[0].sql;
-    for (const surfaceTok of ['keyword_serp_positions', 'workspace_newborn_pins', 'campaign_tracked_pins', 'origin_creator_username', 'pinner_username']) {
-      assert.ok(dryQ.includes(surfaceTok), `linkEligibleSerpCreatorsToFoldersSql must include 5x3 SSOT token ${surfaceTok}`);
+    for (const surfaceTok of ['keyword_serp_positions', 'workspace_newborn_pins', 'campaign_tracked_pins', 'origin_creator_username', 'pinner_username', 'domain_official_user']) {
+      assert.ok(dryQ.includes(surfaceTok), `linkEligibleSerpCreatorsToFoldersSql must include 5x4 SSOT token ${surfaceTok}`);
     }
-    assert.equal(/domain_official_user|candidate_graph_nodes/i.test(dryQ), false, 'linkEligibleSerpCreatorsToFoldersSql must exclude domain_official_user and candidate_graph_nodes');
+    assert.equal(/candidate_graph_nodes/i.test(dryQ), false, 'linkEligibleSerpCreatorsToFoldersSql must strictly exclude candidate_graph_nodes');
   });
 
   it('rejects synthetic creator-profile-metrics.yml missing "folders" cache invalidation scope', async () => {

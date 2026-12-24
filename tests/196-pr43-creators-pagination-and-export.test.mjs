@@ -82,17 +82,17 @@ describe('196.1 — Campaign Creators SQL Filter Parity & OR cc.is_linked Surfac
       { username: 'unwatched_zero_delta', campaign_pins_count: 2, pin_count: 2, is_linked: false, is_origin_creator: true, is_saved_by_pinner: false, monthly_reach: 50000, delta_reach_24h: 0, is_watchlisted: false }
     ];
 
-    const onNewborn = filterRawDiscoveredCreatorRows(rawMixed, { dismissedHandles: new Set(), effSurface: 'newborn', effRole: 'all', effFilter: 'all' });
+    const onNewborn = filterRawDiscoveredCreatorRows(rawMixed, { effSurface: 'newborn', effRole: 'all', effFilter: 'all' });
     assert.equal(onNewborn.some((r) => r.username === 'linked_zero_newborn'), false, 'Non-all surface MUST exclude linked creators with 0 pins on that surface');
     assert.equal(onNewborn.some((r) => r.username === 'linked_has_newborn'), true);
 
-    const onAll = filterRawDiscoveredCreatorRows(rawMixed, { dismissedHandles: new Set(), effSurface: 'all', effRole: 'all', effFilter: 'all' });
+    const onAll = filterRawDiscoveredCreatorRows(rawMixed, { effSurface: 'all', effRole: 'all', effFilter: 'all' });
     assert.equal(onAll.some((r) => r.username === 'linked_zero_newborn'), true, 'surface=all preserves linked creators with 0 pins');
 
-    const surgesOnly = filterRawDiscoveredCreatorRows(rawMixed, { dismissedHandles: new Set(), effSurface: 'newborn', effRole: 'all', effFilter: 'surges' });
+    const surgesOnly = filterRawDiscoveredCreatorRows(rawMixed, { effSurface: 'newborn', effRole: 'all', effFilter: 'surges' });
     assert.deepEqual(surgesOnly.map((r) => r.username), ['linked_has_newborn'], 'filter=surges must suppress 10M+ clamp sentinel and require delta_reach_24h > 0');
 
-    const watchedOnly = filterRawDiscoveredCreatorRows(rawMixed, { dismissedHandles: new Set(), effSurface: 'newborn', effRole: 'all', effFilter: 'watchlisted' });
+    const watchedOnly = filterRawDiscoveredCreatorRows(rawMixed, { effSurface: 'newborn', effRole: 'all', effFilter: 'watchlisted' });
     assert.deepEqual(watchedOnly.map((r) => r.username), ['linked_has_newborn']);
 
     const sql = createMockSql((q) => (/FROM keyword_folders/i.test(q) ? [{ id: 10, workspace_id: 2, name: 'Camp 10', metadata: {} }] : []));

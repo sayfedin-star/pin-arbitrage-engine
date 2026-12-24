@@ -373,10 +373,17 @@ describe('141.3 [Lock #3 Server] Disabled-Cookie Decrypt Isolation, Option A1/B2
     }
     assert.equal(/ALTER TABLE\s+public\.newborn_runs/i.test(stmts004), false, '004 must preserve newborn_runs.execution_mode audit column');
 
-    // extractExtraExtractionTargetKeys strips BOTH retired keys while preserving custom extras
+    // extractExtraExtractionTargetKeys enforces strict LIVE_EXTRACTION_TARGET_KEYS allowlist (drops retired & unknown keys)
     assert.deepEqual(
-      extractExtraExtractionTargetKeys({ default_taxonomy_refresh_days: 14, related_pins: { target_pins: 300 }, custom_flag: true }),
-      { custom_flag: true }
+      extractExtraExtractionTargetKeys({
+        default_taxonomy_refresh_days: 14,
+        related_pins: { target_pins: 300 },
+        dismissed_creator_handles: ['spam_user'],
+        custom_flag: true,
+        taxonomy_refresh_days: 14,
+        taxonomy_scope_include_related: false
+      }),
+      { taxonomy_refresh_days: 14, taxonomy_scope_include_related: false }
     );
   });
 });

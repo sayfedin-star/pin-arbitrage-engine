@@ -83,9 +83,9 @@ describe('203.1 Migration 009_purge_ghost_metadata_and_dead_gains.sql Hygiene & 
 
     const text = raw.toString('utf8');
     const files = getMigrationFiles();
-    assert.equal(files.length, 9);
-    assert.equal(CANONICAL_V6_MIGRATIONS.length, 9);
-    assert.deepEqual(CANONICAL_V6_MIGRATIONS.at(-1), { version: '009', name: 'purge_ghost_metadata_and_dead_gains' });
+    assert.equal(files.length, 10);
+    assert.equal(CANONICAL_V6_MIGRATIONS.length, 10);
+    assert.deepEqual(CANONICAL_V6_MIGRATIONS.find((m) => m.version === '009'), { version: '009', name: 'purge_ghost_metadata_and_dead_gains' });
 
     const mig009 = files.find((f) => f.version === '009');
     assert.ok(mig009 && mig009.filename === '009_purge_ghost_metadata_and_dead_gains.sql');
@@ -117,8 +117,8 @@ describe('203.1 Migration 009_purge_ghost_metadata_and_dead_gains.sql Hygiene & 
 
     const parity = verifyMigrationsDirectoryParity();
     assert.equal(parity.ok, true, `Migration parity failed: ${parity.violations.join('; ')}`);
-    assert.equal(parity.migrations.length, 9);
-    assert.equal(parity.migrations.at(-1), '009_purge_ghost_metadata_and_dead_gains.sql');
+    assert.equal(parity.migrations.length, 10);
+    assert.equal(parity.migrations.includes('009_purge_ghost_metadata_and_dead_gains.sql'), true);
 
     const txStmts = [];
     const mockTxSql = Object.assign(async () => [], {

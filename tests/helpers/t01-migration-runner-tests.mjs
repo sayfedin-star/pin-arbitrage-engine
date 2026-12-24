@@ -195,11 +195,11 @@ export async function runMigrationCliAndBaselineTests() {
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, "DELETE FROM public.schema_migrations WHERE version = '001';\n"), /DELETE FROM schema_migrations/i);
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, 'CREATE INDEX CONCURRENTLY idx_x ON t(c);\nUPDATE t SET c = 1;\n'), /CONCURRENTLY/);
 
-  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS (001..009)
+  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS (001..010)
   const files = getMigrationFiles();
-  assert.equal(files.length, 9, 'PAE V6 Rev 7.0+ must ship strictly 9 canonical migration files (001..009)');
+  assert.equal(files.length, 10, 'PAE V6 Rev 7.0+ must ship strictly 10 canonical migration files (001..010)');
   assert.equal(files.length, CANONICAL_V6_MIGRATIONS.length, `Expected strictly ${CANONICAL_V6_MIGRATIONS.length} canonical V6 migration files in scripts/migrations/`);
-  const [baseline, mig002, mig003, mig004, mig005, mig006, mig007, mig008, mig009] = files;
+  const [baseline, mig002, mig003, mig004, mig005, mig006, mig007, mig008, mig009, mig010] = files;
   assert.deepEqual(
     files.map((f) => [f.version, f.name]),
     CANONICAL_V6_MIGRATIONS.map((m) => [m.version, m.name])
@@ -267,6 +267,14 @@ export async function runMigrationCliAndBaselineTests() {
     assert.ok(text009.includes(tok), `009 must define ${tok}`);
   }
   assert.equal(text009.includes('DROP COLUMN IF EXISTS gains_7d'), false, '009 must preserve gains_7d');
+
+  const rawBytes010 = await loadMigrationBytes(mig010.filename);
+  assert.equal(rawBytes010.filter((b) => b === 13).length, 0, '010_workspace_dismissed_creators.sql must be strictly LF-only (0 CR bytes)');
+  assert.equal(rawBytes010[0] === 0xef && rawBytes010[1] === 0xbb && rawBytes010[2] === 0xbf, false, '010 must have 0 UTF-8 BOM');
+  const text010 = rawBytes010.toString('utf8');
+  for (const tok of ['CREATE TABLE IF NOT EXISTS public.workspace_dismissed_creators', 'UNIQUE NULLS NOT DISTINCT (workspace_id, folder_id, username)', 'fk_wdc_folder_workspace', 'chk_wdc_username_canon', 'idx_wdc_username_workspace']) {
+    assert.ok(text010.includes(tok), `010 must define ${tok}`);
+  }
 
   const rawBytes = await loadMigrationBytes('001_clean_schema.sql');
   const crCount = rawBytes.filter((b) => b === 13).length;

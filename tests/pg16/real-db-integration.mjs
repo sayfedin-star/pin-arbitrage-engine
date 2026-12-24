@@ -70,6 +70,7 @@ import { runPr43SsotBackfillAndStage2Pg16Tests } from './helpers/pr43-ssot-backf
 import { runPr43RedteamRemediationsPg16Tests } from './helpers/pr43-redteam-remediations-pg16-tests.mjs';
 import { runPr44OverviewSpeedMig009AndSettingsPg16Tests } from './helpers/pr44-overview-speed-mig009-and-settings-pg16-tests.mjs';
 import { runPr44P0P1HardeningPg16Tests } from './helpers/pr44-p0-p1-hardening-pg16-tests.mjs';
+import { runPr1UnifiedCreatorSsotDismissalsAndStage6Pg16Tests } from './helpers/pr1-unified-creator-ssot-dismissals-and-stage6-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -78,7 +79,7 @@ if (!DATABASE_URL && REQUIRE_PG16) {
   throw new Error('PAE_REQUIRE_PG16=1 is set but DATABASE_URL is empty; refusing to skip PG16 integration suite.');
 }
 
-describe('PG16 Real-Database Integration (001..009 Canonical Schema & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
+describe('PG16 Real-Database Integration (001..010 Canonical Schema & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
   let sql;
 
   before(async () => {
@@ -105,7 +106,7 @@ describe('PG16 Real-Database Integration (001..009 Canonical Schema & Behavioral
     await runPg16LegacyV4PurgeTests(sql);
   });
 
-  it('omits dropped legacy & transitional objects, creates all 45 canonical tables + WS1 seeds, enforces constraints, and rotates keys', async () => {
+  it('omits dropped legacy & transitional objects, creates all 46 canonical tables + WS1 seeds, enforces constraints, and rotates keys', async () => {
     await runPg16SchemaAndCryptoTests(sql);
   });
 
@@ -295,5 +296,9 @@ describe('PG16 Real-Database Integration (001..009 Canonical Schema & Behavioral
 
   it('proves PR #44 Red-Team Closures on real PG16: P0-1 true nullable 3d creator deltas (DROP DEFAULT, un-baselined NULL reset, 0 earliest fallback across 4 writers & Overview), P1-1..P1-3 split-cache/degraded-refresh hardening & P2-1 pinId folders_ws bump', async () => {
     await runPr44P0P1HardeningPg16Tests(sql);
+  });
+
+  it('proves PR-1 Unified 5x4 Creators SSOT, Relational Dismissals (Migration 010 & WS1===WSN), Stage 6 Periodic Orphan Sweep & Class A 30d Ephemeral Pruning (with real PG16 EXPLAIN) on real PG16', async () => {
+    await runPr1UnifiedCreatorSsotDismissalsAndStage6Pg16Tests(sql);
   });
 });

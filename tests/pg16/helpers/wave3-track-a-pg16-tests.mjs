@@ -353,7 +353,8 @@ export async function runWave3TrackAPg16Tests(sql) {
   await withRolledBackTx(sql, async (tx) => {
     const [ws] = await tx`INSERT INTO public.workspaces (name, slug, icon, is_default) VALUES ('PG16 W3A K1 WS', 'pg16-w3a-k1', 'layers', FALSE) RETURNING id;`;
     await tx`INSERT INTO public.workspace_settings (workspace_id) VALUES (${ws.id});`;
-    const [f] = await tx`INSERT INTO public.keyword_folders (name, workspace_id, project_id, metadata) VALUES ('W3A K1 Camp', ${ws.id}, 'default', '{"dismissed_creators":["dism_cr"]}'::jsonb) RETURNING id;`;
+    const [f] = await tx`INSERT INTO public.keyword_folders (name, workspace_id, project_id, metadata) VALUES ('W3A K1 Camp', ${ws.id}, 'default', '{}'::jsonb) RETURNING id;`;
+    await tx`INSERT INTO public.workspace_dismissed_creators (workspace_id, folder_id, username) VALUES (${ws.id}, ${f.id}, 'dism_cr');`;
     const [kw] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES ('w3a k1 kw', 'w3a-k1-kw') ON CONFLICT (keyword) DO UPDATE SET updated_at = NOW() RETURNING id;`;
     await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${ws.id}, ${kw.id}, TRUE);`;
     await tx`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) VALUES (${f.id}, ${ws.id}, ${kw.id}, TRUE);`;

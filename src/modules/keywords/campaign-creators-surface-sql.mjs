@@ -294,7 +294,8 @@ export function buildActiveNonDismissedDiscoveryHandlesSql(sql, {
   folderId = null,
   includeWatchlistPins = true,
   activeKeywordsOnly = true,
-  ignoredCteAlias = null
+  ignoredCteAlias = null,
+  distinct = true
 } = {}) {
   const pinTuplesSql = buildWorkspaceActiveDiscoveryPinTuplesSql(sql, {
     workspaceId,
@@ -311,6 +312,23 @@ export function buildActiveNonDismissedDiscoveryHandlesSql(sql, {
     usernameExpr: 'h_norm.username',
     alias: 'wdc'
   });
+
+  if (distinct === false) {
+    return sql`
+      SELECT h_norm.username
+      FROM (${pinTuplesSql}) dp
+      JOIN universal_master_pins ump ON ump.pin_id = dp.pin_id
+      ${pinHandlesSql}
+      CROSS JOIN LATERAL (
+        SELECT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(h.raw_username, ''), '@', ''))) AS username
+      ) h_norm
+      WHERE dp.pin_id IS NOT NULL
+        AND ${livePinSql}
+        AND h.raw_username IS NOT NULL AND BTRIM(h.raw_username) <> ''
+        AND h_norm.username <> ''
+        AND ${notDismissedSql}
+    `;
+  }
 
   return sql`
     SELECT DISTINCT h_norm.username

@@ -399,7 +399,7 @@ describe('122.3 Cross-Studio Entity Graph & Tenant Isolation', () => {
     const autoLinkCall = upsertSql.calls.find((c) => /INSERT INTO folder_competitor_items/i.test(c.sql));
     assert.ok(autoLinkCall, 'Active upserted creators must trigger set-based folder_competitor_items auto-link');
     assert.match(autoLinkCall.sql, /COALESCE\(kf\.auto_track_serp_creators,\s*ws\.auto_track_serp_creators,\s*TRUE\)\s*=\s*TRUE/i);
-    assert.match(autoLinkCall.sql, /NOT COALESCE\([\s\S]*dismissed_creators/i);
+    assert.match(autoLinkCall.sql, /NOT EXISTS \(SELECT 1 FROM workspace_dismissed_creators wdc/i);
     assert.match(autoLinkCall.sql, /ON CONFLICT \(folder_id, competitor_id\) DO NOTHING/i);
     const rawLinked = autoLinkCall.values[0]?.value ?? autoLinkCall.values[0];
     const linkedPayload = typeof rawLinked === 'string' ? JSON.parse(rawLinked) : rawLinked;
