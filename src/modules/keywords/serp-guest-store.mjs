@@ -45,7 +45,8 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
     resolvedSigs,
     totalLiveGuestObserved
   } = deduplicateGuestSerpPins({ resolvedGuestPins, unresolvedGuestPins });
-  const canCommitGuestSerp = Boolean(!guestIncomplete && totalLiveGuestObserved >= minRequiredForEviction);
+  const effectiveMinRequired = cutoffTruncated ? Math.min(minRequiredForEviction, 5) : minRequiredForEviction;
+  const canCommitGuestSerp = Boolean(!guestIncomplete && totalLiveGuestObserved >= effectiveMinRequired);
 
   if (canCommitGuestSerp) {
     // Canonical lock hierarchy: lock & write ksgu (PK ASC) strictly BEFORE any ksp write.

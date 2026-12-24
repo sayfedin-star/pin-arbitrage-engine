@@ -16,8 +16,8 @@ import { loadSerpBaselines } from './serp-crawler-fetch.mjs';
 import { buildPreparedSerpPins, enrichSerpPinsWithPidgetsAndHybrid } from './serp-crawler-enrich.mjs';
 import {
   parseCrawlSerpArgs, loadKeywordCrawlContext, acquireKeywordCrawlLease, renewKeywordCrawlLease,
-  releaseKeywordCrawlLease, computeDualSerpEvictionThresholds, mergeSearchGuides,
-  executeDualSerpPasses, buildDualSerpMetadataAndStatus
+  releaseKeywordCrawlLease, computeDualSerpEvictionThresholds, evaluateSerpSideCompletion,
+  mergeSearchGuides, executeDualSerpPasses, buildDualSerpMetadataAndStatus
 } from './serp-crawler-dual.mjs';
 import { resolveEffectiveCapsuleMode } from './serp-crawler-shard-ctx.mjs';
 import { persistSerpTransaction } from './serp-crawler-post.mjs';
@@ -280,27 +280,28 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       emptyAnnotationRetryDays: WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_days
     });
 
-    const ksguCountRow = Array.isArray(prefetchResults?.[0]) ? prefetchResults[0][0] : null;
-    const priorActiveKsguCount = Number(ksguCountRow?.cnt || 0);
     const priorActiveCount = immediateSnapshots.length;
-    const priorGuestCount = guestImmediateSnapshots.length + priorActiveKsguCount;
+    const priorGuestCount = guestImmediateSnapshots.length + Number((Array.isArray(prefetchResults?.[0]) ? prefetchResults[0][0] : null)?.cnt || 0);
     const effectiveTarget = targetCount || Number(keywordRow.target_pin_count) || Number(appSettings?.default_serp_top_n || 25);
-    const { expectedCount, minRequiredForEviction, guestMinRequiredForEviction } = computeDualSerpEvictionThresholds({
+    const { expectedCount, minRequiredForEviction, expectedGuestCount, guestMinRequiredForEviction } = computeDualSerpEvictionThresholds({
       effectiveTarget, priorActiveCount, priorGuestCount
     });
-    const isSuspectedIncompleteCrawl = authPassSucceeded
-      ? (preparedPins.length < minRequiredForEviction || Boolean(authFetchRes?.paginationAbortedByHttp))
-      : false;
-    const guestIncomplete = guestPassSucceeded
-      ? (totalGuestObserved < guestMinRequiredForEviction || Boolean(guestFetchRes?.paginationAbortedByHttp))
-      : true;
-    const authMaxObservedRank = Number(authFetchRes?.maxObservedOrganicRank ?? preparedPins.length);
-    const authCutoffTruncated = Boolean(authPassSucceeded && authFetchRes?.hasMore && authMaxObservedRank < effectiveTarget);
-    const guestMaxObservedRank = Number(guestFetchRes?.maxObservedOrganicRank ?? totalGuestObserved);
-    const guestCutoffTruncated = Boolean(guestPassSucceeded && guestFetchRes?.hasMore && guestMaxObservedRank < effectiveTarget);
-    const capturePromotedAds = keywordRow?.capture_promoted_ads != null
-      ? Boolean(keywordRow.capture_promoted_ads)
-      : (appSettings?.capture_promoted_ads === true);
+    const authEval = evaluateSerpSideCompletion({
+      passSucceeded: authPassSucceeded, organicCount: preparedPins.length, maxObservedRank: authFetchRes?.maxObservedOrganicRank ?? preparedPins.length,
+      effectiveTarget, priorCount: priorActiveCount, expectedCount, minRequiredForEviction,
+      hasMore: authFetchRes?.hasMore, paginationAbortedByHttp: authFetchRes?.paginationAbortedByHttp,
+      promotedObservedCount: authFetchRes?.promotedPins?.length || 0
+    });
+    const guestEval = evaluateSerpSideCompletion({
+      passSucceeded: guestPassSucceeded, organicCount: totalGuestObserved, maxObservedRank: guestFetchRes?.maxObservedOrganicRank ?? totalGuestObserved,
+      effectiveTarget, priorCount: priorGuestCount, expectedCount: expectedGuestCount, minRequiredForEviction: guestMinRequiredForEviction,
+      hasMore: guestFetchRes?.hasMore, paginationAbortedByHttp: guestFetchRes?.paginationAbortedByHttp,
+      promotedObservedCount: guestFetchRes?.promotedPins?.length || 0
+    });
+    const { isSuspectedIncomplete: isSuspectedIncompleteCrawl, maxObservedRank: authMaxObservedRank, cutoffTruncated: authCutoffTruncated } = authEval;
+    const guestIncomplete = guestPassSucceeded ? guestEval.isSuspectedIncomplete : true;
+    const { maxObservedRank: guestMaxObservedRank, cutoffTruncated: guestCutoffTruncated } = guestEval;
+    const capturePromotedAds = keywordRow?.capture_promoted_ads != null ? Boolean(keywordRow.capture_promoted_ads) : (appSettings?.capture_promoted_ads === true);
 
     const droppedOutList = [];
     if (authPassSucceeded && !isSuspectedIncompleteCrawl) {
@@ -318,7 +319,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const mergedGuides = mergeSearchGuides(authFetchRes?.preparedGuides || [], guestFetchRes?.preparedGuides || []);
     const { updatedMetadata, lastCrawledAtVal, lastAuthCrawledAtVal, lastGuestCrawledAtVal, crawlStatus } = buildDualSerpMetadataAndStatus({
       keywordRow, authPassAttempted, authPassSucceeded, guestPassSucceeded, runGuestPass, authFetchRes,
-      crawledCount, guestResolution, totalGuestObserved, totalPromotedObserved,
+      crawledCount, guestResolution, totalGuestObserved, totalPromotedObserved, capturePromotedAds,
       isSuspectedIncompleteCrawl, guestIncomplete, climbedCount, droppedCount, stableCount, newEntryCount, droppedOutList
     });
 
@@ -337,8 +338,8 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       preparedGuides: mergedGuides,
       capsuleMode: resolveEffectiveCapsuleMode(options.capsule_mode),
       hubSerpPayload,
-      immediateMap, globalSavesMap, masterCacheMap, isSuspectedIncompleteCrawl, minRequiredForEviction, expectedCount, priorActiveCount,
-      authPassRan: authPassSucceeded, guestPassRan: guestPassSucceeded, guestIncomplete, guestMinRequiredForEviction,
+      immediateMap, globalSavesMap, masterCacheMap, isSuspectedIncompleteCrawl, minRequiredForEviction: authEval.effectiveMinRequired, expectedCount, priorActiveCount,
+      authPassRan: authPassSucceeded, guestPassRan: guestPassSucceeded, guestIncomplete, guestMinRequiredForEviction: guestEval.effectiveMinRequired,
       authMaxObservedRank, authCutoffTruncated, guestMaxObservedRank, guestCutoffTruncated, capturePromotedAds,
       resolvedGuestPins: guestResolution.resolvedGuestPins, unresolvedGuestPins: guestResolution.unresolvedGuestPins,
       guestIngestPins, authPromoted: authFetchRes?.promotedPins || [], guestPromoted: guestFetchRes?.promotedPins || [],
