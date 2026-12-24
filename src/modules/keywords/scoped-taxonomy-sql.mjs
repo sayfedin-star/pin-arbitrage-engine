@@ -143,9 +143,9 @@ export async function queryScopedKeywordsAndPivots(sql, { scope = 'campaign', fi
     ? sql`ke.seed_keyword_id = ${kid}`
     : sql`(ke.folder_id = ${fid} OR ke.seed_keyword_id IN (SELECT kfi.keyword_id FROM keyword_folder_items kfi WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}))`;
   const expPromise = sql`
-    SELECT ke.id, ke.seed_keyword_id, ke.seed_term, ke.expanded_term AS term, ke.expanded_term,
+    SELECT ke.seed_term, ke.expanded_term AS term, ke.expanded_term,
            NULLIF(BTRIM(ke.display_label), '') AS display_label,
-           ke.source_type, ke.search_volume, ke.interest_id, ke.idea_url, ke.has_taxonomy, ke.expansion_score, ke.routing_status,
+           ke.source_type, ke.search_volume, ke.interest_id, ke.idea_url, ke.routing_status,
            ${expSlugSql} AS slug, ${leanPayloadSql} AS taxonomy_payload, pit.updated_at AS taxonomy_updated_at
     FROM keyword_expansions ke
     LEFT JOIN pinterest_interest_taxonomy pit ON pit.country = 'US' AND pit.slug = ${expSlugSql}

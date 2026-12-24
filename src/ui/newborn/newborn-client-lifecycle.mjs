@@ -34,14 +34,43 @@ export function getNewbornClientLifecycleJs() {
             } catch (_) {}
           }
 
-          await Promise.all([
-            this.loadSettingsAndCatalogs(),
-            this.loadFoldersList(),
-            this.loadOverviewAndRuns(),
-            this.loadCandidates(true)
-          ]);
+          const readSlice = (k) => (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+            ? window.PAE.getBootstrapSlice(k)
+            : (typeof window !== 'undefined' ? (window.__PAE_SSR_BOOTSTRAP__?.slices?.[k] ?? null) : null);
+          if (!this.overview) {
+            const dc = readSlice('discover_counts');
+            if (dc && typeof dc === 'object') {
+              this.overview = { counts: { golden_pins_count: dc.golden_pins_count ?? null, linkless_vacuum_count: dc.linkless_vacuum_count ?? null } };
+            }
+          }
+          const bootFolders = readSlice('folders');
+          if (bootFolders && Array.isArray(bootFolders.folders)) {
+            if (!this.foldersList || this.foldersList.length === 0) {
+              this.foldersList = bootFolders.folders;
+              this._foldersListPartial = Boolean(bootFolders.partial);
+            }
+            if (this.scopedFolderId && !this.activeFolder) {
+              const m = bootFolders.folders.find((f) => String(f?.id) === String(this.scopedFolderId)) || null;
+              if (m) this.activeFolder = { ...m };
+            }
+            if (!this.targetCampaignFolderId && this.foldersList.length > 0) {
+              this.targetCampaignFolderId = this.scopedFolderId ? String(this.scopedFolderId) : String(this.foldersList[0].id);
+            }
+          }
 
-          if (this.activeView === 'cluster') await this.loadRecentClusters();
+          const bootTasks = [];
+          if (!this.workspaceSettingsLoaded) bootTasks.push(this.loadSettingsAndCatalogs());
+          const hasScopedBootFolder = Boolean(this.scopedFolderId && this.activeFolder && String(this.activeFolder.id) === String(this.scopedFolderId));
+          const hasCompleteFolders = Boolean(this.foldersList.length > 0 && !this._foldersListPartial);
+          if (!hasScopedBootFolder && !hasCompleteFolders) bootTasks.push(this.loadFoldersList());
+          if (this.overview && this.overview.counts && this.activeView !== 'history') {
+            bootTasks.push(this.loadRunsPage(false));
+          } else {
+            bootTasks.push(this.loadOverviewAndRuns());
+          }
+          if (this.activeView === 'results') bootTasks.push(this.loadCandidates(true));
+          else if (this.activeView === 'cluster') bootTasks.push(this.loadRecentClusters());
+          await Promise.all(bootTasks);
 
           const running = (this.runs || []).find((r) => this.isRunActiveStatus(r.status));
           if (running) {
@@ -49,6 +78,11 @@ export function getNewbornClientLifecycleJs() {
             this.activeRun = running;
             this.startPollingRun(this.activeRunId);
           }
+        },
+
+        ensureFoldersListLoaded() {
+          if (this.foldersList && this.foldersList.length > 0 && !this._foldersListPartial) return;
+          this.loadFoldersList().catch(() => {});
         },
 
         destroy() {
@@ -139,7 +173,7 @@ export function getNewbornClientLifecycleJs() {
           const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
             ? window.PAE.getBootstrapSlice('workspace_settings')
             : null;
-          if (boot && typeof boot === 'object' && boot.settings?.pin_graph_rules && boot.settings?.extraction_targets) {
+          if (boot && typeof boot === 'object' && boot.settings && typeof boot.settings === 'object') {
             applySettingsPayload(boot);
             return;
           }

@@ -263,3 +263,51 @@ export async function queryFoldersHubSnapshot(sql, {
     wsTotalKeywords: m?._ws_total_keywords != null ? Number(m._ws_total_keywords || 0) : 0
   };
 }
+
+/**
+ * Single-folder `< 1 ms` read-only PK snapshot against `folder_summary_stats`
+ * (`GET /api/folders/:id` <-> `/campaigns` Hub 100% parity without sync writes or JSONB unnests).
+ */
+export async function querySingleFolderSummarySnapshot(sql, { fid, wid }) {
+  const rows = await sql`
+    SELECT
+      f.id, f.name, f.description, f.color, f.icon, f.project_id, f.workspace_id, f.source_cluster_id,
+      f.serp_top_n, ws.extraction_targets AS ws_extraction_targets,
+      COALESCE(f.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
+      COALESCE(f.serp_crawl_enabled, TRUE) AS serp_crawl_enabled,
+      COALESCE(f.newborn_crawl_enabled, TRUE) AS newborn_crawl_enabled, f.newborn_cadence_days,
+      COALESCE(f.newborn_cadence_days, ws.default_newborn_cadence_days, 10)::int AS effective_newborn_cadence_days,
+      f.newborn_last_hunted_at, f.newborn_next_hunt_at, f.auto_track_serp_creators,
+      COALESCE(f.velocity_tracking_enabled, TRUE) AS velocity_tracking_enabled,
+      f.pin_graph_rules, f.metadata, f.created_at, f.updated_at,
+      COALESCE(fss.keyword_count, 0)::int AS keyword_count,
+      COALESCE(fss.creator_count, 0)::int AS creator_count,
+      COALESCE(fss.pinned_domain_count, 0)::int AS pinned_domain_count,
+      COALESCE(fss.unique_pins_count, 0)::int AS unique_pins_count,
+      COALESCE(fss.unique_pins_count, 0)::int AS pin_count,
+      COALESCE(fss.unique_pins_count, 0)::int AS total_unique_pins,
+      COALESCE(fss.active_pins_count, 0)::int AS active_pins_count,
+      COALESCE(fss.vault_pins_count, 0)::int AS vault_pins_count,
+      COALESCE(fss.newborn_inbox_count, 0)::int AS newborn_inbox_count,
+      COALESCE(fss.domain_count, 0)::int AS domain_count,
+      COALESCE(fss.discovered_creator_count, 0)::int AS discovered_creator_count,
+      COALESCE(fss.taxonomy_terms_count, 0)::int AS taxonomy_terms_count,
+      COALESCE(fss.promoted_ads_count, 0)::int AS promoted_ads_count,
+      COALESCE(fss.pin_graph_seeds_count, 0)::int AS pin_graph_seeds_count,
+      COALESCE(fss.keywords_preview, '[]'::jsonb) AS keywords_preview,
+      (fss.folder_id IS NOT NULL) AS _fss_present,
+      (fss.folder_id IS NULL OR fss.synced_version < fss.dirty_version) AS _fss_dirty
+    FROM keyword_folders f
+    LEFT JOIN workspace_settings ws ON ws.workspace_id = f.workspace_id
+    LEFT JOIN folder_summary_stats fss
+      ON fss.workspace_id = f.workspace_id AND fss.folder_id = f.id
+    WHERE f.id = ${fid}
+      AND f.workspace_id = ${wid}
+    LIMIT 1;
+  `;
+  const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+  if (!row) return null;
+  const hasSummaryRow = row._fss_present !== false;
+  const isDirty = row._fss_dirty === true || !hasSummaryRow;
+  return { row, hasSummaryRow, isDirty };
+}

@@ -22,7 +22,7 @@ import {
 } from '../../domain/taxonomy-diet.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
-import { registerWorkspaceCache, invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
+import { registerWorkspaceCache, invalidateWorkspaceCaches, leanTaxonomyDictCache } from '../../lib/cache-registry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { normalizeCountryCode as normalizeCountry } from './expansion-mappers.mjs';
 
@@ -36,6 +36,7 @@ const trendsDbMemoryCache = registerWorkspaceCache(
 );
 
 const getTrendsSqlKey = (sql, kind, cc, fk) => `${getSqlInstanceTag(sql)}:${kind}:${cc}:${fk}`;
+const getLeanTaxDictKey = (sql, cc, slug) => `${getSqlInstanceTag(sql)}:${cc}:${slug}`;
 export const isPgProgrammingError = isFatalPgSqlError;
 const normalizeKind = (cacheKind) => clampPgVarchar(cacheKind || 'top_trends', 32, { trim: true }).toLowerCase() || 'top_trends';
 const normalizeFilterKey = (filterKey) => clampPgVarchar(filterKey || '', 255, { trim: true });
@@ -267,29 +268,49 @@ async function readInterestTaxonomyBatch(sql, slugs, { country = 'US', lean = fa
   const cleanSlugs = Array.from(new Set(slugs.map((s) => slugifyInterestTerm(s).slice(0, 255)).filter(Boolean)));
   if (cleanSlugs.length === 0) return results;
   const cc = normalizeCountry(country || 'US');
+  let querySlugs = cleanSlugs;
+  let dictEpochSnap = null;
+
+  if (lean) {
+    querySlugs = [];
+    for (const s of cleanSlugs) {
+      const cached = leanTaxonomyDictCache.get(getLeanTaxDictKey(sql, cc, s));
+      if (cached) results.set(s, cached);
+      else querySlugs.push(s);
+    }
+    if (querySlugs.length === 0) return results;
+    dictEpochSnap = leanTaxonomyDictCache.captureEpochSnapshot(getLeanTaxDictKey(sql, cc, querySlugs[0]));
+  }
 
   try {
     const rows = lean
       ? await sql`
-          SELECT pit.slug, pit.mapped, pit.interest_id, pit.name, pit.url_name, pit.canonical_url,
-                 pit.search_volume, pit.has_explicit_volume, pit.breadcrumbs, pit.updated_at, pit.expires_at
+          SELECT pit.slug, pit.mapped, pit.interest_id, pit.name, pit.canonical_url,
+                 pit.search_volume, pit.has_explicit_volume, pit.breadcrumbs, pit.updated_at
           FROM pinterest_interest_taxonomy pit
-          WHERE pit.country = ${cc} AND pit.slug = ANY(${cleanSlugs}::text[]);
+          WHERE pit.country = ${cc} AND pit.slug = ANY(${querySlugs}::text[]);
         `
       : await sql`
           SELECT pit.slug, pit.mapped, pit.interest_id, pit.name, pit.url_name, pit.canonical_url,
                  pit.search_volume, pit.has_explicit_volume, pit.breadcrumbs,
                  pit.related_interests, pit.ideas_pivots, pit.updated_at, pit.expires_at
           FROM pinterest_interest_taxonomy pit
-          WHERE pit.country = ${cc} AND pit.slug = ANY(${cleanSlugs}::text[]);
+          WHERE pit.country = ${cc} AND pit.slug = ANY(${querySlugs}::text[]);
         `;
     for (const row of (Array.isArray(rows) ? rows : [])) {
       const slugKey = String(row?.slug || '').trim();
       if (!slugKey) continue;
-      results.set(slugKey, {
+      const entry = {
         hit: true, slug: slugKey, payload: hydrateInterestTaxonomyPayload(row, { lean }),
-        updated_at: row.updated_at || null, expires_at: row.expires_at || null
-      });
+        updated_at: row.updated_at || null, expires_at: lean ? null : (row.expires_at || null)
+      };
+      results.set(slugKey, entry);
+      if (lean) {
+        const dk = getLeanTaxDictKey(sql, cc, slugKey);
+        if (leanTaxonomyDictCache.isEpochSnapshotValid(dk, dictEpochSnap)) {
+          leanTaxonomyDictCache.set(dk, entry, { epochSnapshot: dictEpochSnap });
+        }
+      }
     }
     return results;
   } catch (err) {
@@ -326,6 +347,7 @@ export async function setInterestTaxonomyCacheEntry(sql, slug, payload = {}, { c
       )
       ${buildTaxonomyHotUpsertConflictSql(sql)};
     `;
+    leanTaxonomyDictCache.delete(getLeanTaxDictKey(sql, cc, fk));
     return true;
   } catch (err) {
     if (isPgProgrammingError(err)) throw err;
@@ -364,6 +386,7 @@ export async function setInterestTaxonomyCacheBatch(sql, entries = [], { country
       WHERE r.slug IS NOT NULL AND r.slug <> ''
       ${buildTaxonomyHotUpsertConflictSql(sql)};
     `;
+    for (const row of rows) leanTaxonomyDictCache.delete(getLeanTaxDictKey(sql, cc, row.slug));
     return rows.length;
   } catch (err) {
     if (isPgProgrammingError(err)) throw err;

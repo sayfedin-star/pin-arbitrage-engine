@@ -5,6 +5,7 @@
  * powering BOTH Campaign Taxonomy and Single-Keyword Taxonomy.
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { STANDALONE_TREE_KEY, matchesTaxonomyBranch, resolveRowTaxonomyBranch } from '../../domain/taxonomy-tree.mjs';
@@ -13,7 +14,7 @@ import {
   scopedTaxonomyCache,
   scopedTaxonomyPinsCache
 } from '../../lib/cache-registry.mjs';
-import { createHttpError } from '../../http/security-and-response.mjs';
+import { createHttpError, safeWaitUntil } from '../../http/security-and-response.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId, resolveVerifiedFolder } from '../workspaces/context.mjs';
 import { assertKeywordInWorkspace } from './displaced-and-tombstones.mjs';
 import {
@@ -37,8 +38,10 @@ import {
 
 const VALID_PINS_SORTS = new Set(['velocity', 'saves', 'age']);
 const VALID_PINS_MODES = new Set(['all', 'tags', 'any', 'modifier', 'zero_annotations', 'unmapped']);
-const CAMPAIGN_TAXONOMY_TTL_MS = 5 * 60 * 1000;
-const KEYWORD_TAXONOMY_TTL_MS = 3 * 60 * 1000;
+const CAMPAIGN_TAXONOMY_TTL_MS = 10 * 60 * 1000;
+const CAMPAIGN_TAXONOMY_STALE_MS = 30 * 60 * 1000;
+const KEYWORD_TAXONOMY_TTL_MS = 5 * 60 * 1000;
+const KEYWORD_TAXONOMY_STALE_MS = 15 * 60 * 1000;
 
 function resolveValidatedIncludeRelatedParam(raw) {
   const parsed = parseOptionalTaxonomyBool(raw);
@@ -56,8 +59,42 @@ function assertValidSurfaceParam(surface) {
   return norm.surface;
 }
 
-function getScopeCacheTtlMs(scope) {
-  return scope === 'keyword' ? KEYWORD_TAXONOMY_TTL_MS : CAMPAIGN_TAXONOMY_TTL_MS;
+function getScopeCacheTiming(scope) {
+  return scope === 'keyword'
+    ? { ttlMs: KEYWORD_TAXONOMY_TTL_MS, staleMs: KEYWORD_TAXONOMY_STALE_MS }
+    : { ttlMs: CAMPAIGN_TAXONOMY_TTL_MS, staleMs: CAMPAIGN_TAXONOMY_STALE_MS };
+}
+
+function buildTaxonomySwrOptions({ scope, forceRefresh = false, label = 'taxonomy' }) {
+  const { ttlMs, staleMs } = getScopeCacheTiming(scope);
+  const storeCtx = globalThis.__requestContextStorage?.getStore?.()?.ctx || null;
+  return {
+    forceRefresh: Boolean(forceRefresh),
+    ttlMs,
+    staleMs,
+    onBackgroundPromise: (p) => safeWaitUntil(storeCtx, () => p, `scopedTaxonomySwr:${label}`),
+    onSwrError: (err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn(`[scoped-taxonomy] SWR refresh warning (${label}):`, err?.message || err);
+    }
+  };
+}
+
+function scheduleTaxonomyBaseWarmup(sql, { cacheKey, scope, label, loader }) {
+  if (!sql || typeof sql !== 'function') return;
+  if (typeof sql.savepoint === 'function' && typeof sql.begin !== 'function') return;
+  const storeCtx = globalThis.__requestContextStorage?.getStore?.()?.ctx || null;
+  if (!storeCtx || typeof storeCtx.waitUntil !== 'function') return;
+  if (scopedTaxonomyCache.has(cacheKey) || scopedTaxonomyCache.inflight.has(cacheKey)) return;
+  const { ttlMs, staleMs } = getScopeCacheTiming(scope);
+  safeWaitUntil(storeCtx, async () => {
+    try {
+      await scopedTaxonomyCache.getOrFetch(cacheKey, loader, { ttlMs, staleMs });
+    } catch (err) {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn(`[scoped-taxonomy] Warm-up warning (${label}):`, err?.message || err);
+    }
+  }, `scopedTaxonomyWarmup:${label}`);
 }
 
 async function resolveScopeTarget(sql, { scope, folderId, keywordId, workspaceId, verifiedFolder }) {
@@ -167,7 +204,6 @@ export async function getScopedTaxonomyIntelligence(sql, {
   const cleanSurface = assertValidSurfaceParam(surface);
   const explicitRel = resolveValidatedIncludeRelatedParam(includeRelated);
   const scopeCfg = await resolveScopedTaxonomyConfig(sql, { wid, folderRow, explicitIncludeRelated: explicitRel });
-  const ttlMs = getScopeCacheTtlMs(scope);
   const cacheKey = buildScopedBaseCacheKey({ scope, wid, fid, kid, cleanSurface, includeRelated: scopeCfg.includeRelated });
 
   const baseState = await scopedTaxonomyCache.getOrFetch(
@@ -175,8 +211,20 @@ export async function getScopedTaxonomyIntelligence(sql, {
     async () => await computeScopedTaxonomyBaseState(sql, {
       scope, fid, kid, wid, cleanSurface, includeRelated: scopeCfg.includeRelated, folderRow, scopeCfg
     }),
-    { forceRefresh: Boolean(refresh), ttlMs }
+    buildTaxonomySwrOptions({ scope, forceRefresh: refresh, label: `${scope}:${fid ?? kid}:${cleanSurface}` })
   );
+
+  if (cleanSurface !== 'all' && !refresh) {
+    const allCacheKey = buildScopedBaseCacheKey({ scope, wid, fid, kid, cleanSurface: 'all', includeRelated: scopeCfg.includeRelated });
+    scheduleTaxonomyBaseWarmup(sql, {
+      cacheKey: allCacheKey,
+      scope,
+      label: `${scope}:${fid ?? kid}:all`,
+      loader: async () => await computeScopedTaxonomyBaseState(sql, {
+        scope, fid, kid, wid, cleanSurface: 'all', includeRelated: scopeCfg.includeRelated, folderRow, scopeCfg
+      })
+    });
+  }
 
   const tabs = sliceMasterDetailTaxonomyStudioTabs(baseState.studioFull, {
     tree, q, tab, tabPage, tabLimit, tabSort, pairsMode
@@ -250,7 +298,6 @@ export async function getScopedTaxonomyPins(sql, {
     : (isUnmappedMode ? 'unmapped'
       : (rawCleanTags.length > 0 ? `tags:${cleanMode}:${[...tagSlugs].sort().join(',')}`
         : (rawCleanTerm ? `term:${cleanMode}:${termSlug}` : (isTreeMode ? `tree:${cleanTree.toLowerCase()}` : 'all'))));
-  const ttlMs = getScopeCacheTtlMs(scope);
   const baseCacheKey = buildScopedBaseCacheKey({ scope, wid, fid, kid, cleanSurface, includeRelated: effRel });
   const pinsCacheKey = isCamp
     ? `ws:${wid}:folder:${fid}:taxpins:${cleanSurface}:rel:${effRel ? 1 : 0}:${filterKey}:s:${cleanSort}:p:${safePage}:l:${safeLimit}`
@@ -268,7 +315,7 @@ export async function getScopedTaxonomyPins(sql, {
         async () => await computeScopedTaxonomyBaseState(sql, {
           scope, fid, kid, wid, cleanSurface, includeRelated: effRel, folderRow, scopeCfg
         }),
-        { forceRefresh: Boolean(refresh), ttlMs }
+        buildTaxonomySwrOptions({ scope, forceRefresh: refresh, label: `${scope}:${fid ?? kid}:${cleanSurface}:base` })
       );
     }
 
@@ -314,6 +361,16 @@ export async function getScopedTaxonomyPins(sql, {
     const pins = dedupedRows.map((r) => formatScopedTaxonomyPinCard(r, { fid, matchSlugSet, mode: queryMode }));
     const rawTotal = Array.isArray(rows) && rows.length > 0 ? toNullableNumber(rows[0]?.total_matching) : 0;
     const total = rawTotal !== null ? Math.max(pins.length, Math.trunc(rawTotal)) : pins.length;
+    if (!refresh) {
+      scheduleTaxonomyBaseWarmup(sql, {
+        cacheKey: baseCacheKey,
+        scope,
+        label: `${scope}:${fid ?? kid}:${cleanSurface}:pins-cold`,
+        loader: async () => await computeScopedTaxonomyBaseState(sql, {
+          scope, fid, kid, wid, cleanSurface, includeRelated: effRel, folderRow, scopeCfg
+        })
+      });
+    }
     return wrapResult(pins, total, outMode);
-  }, { forceRefresh: Boolean(refresh), ttlMs });
+  }, buildTaxonomySwrOptions({ scope, forceRefresh: refresh, label: `${scope}:${fid ?? kid}:${cleanSurface}:pins` }));
 }

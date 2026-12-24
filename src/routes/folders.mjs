@@ -23,6 +23,7 @@ import {
 } from '../modules/keywords/displaced-and-tombstones.mjs';
 import { calculateFolderCrossover } from '../modules/keywords/folders-crossover.mjs';
 import { assertFolderInWorkspace, invalidateWorkspaceCache } from '../modules/workspaces/context.mjs';
+import { folderCreatorsCache } from '../lib/cache-registry.mjs';
 import { invalidateWorkspaceMutation } from '../modules/workspaces/workspace-invalidation.mjs';
 import { markFolderSummaryDirty } from '../modules/keywords/folder-summary-stats.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
@@ -227,7 +228,11 @@ export async function foldersRoutesPlugin(app) {
   });
 
   // 3. Entity sub-routes & write/dispatch routes
-  registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches, parseNumericFolderId: parseStrictPositiveInt });
+  registerFolderEntitySubroutes(app, {
+    invalidateFolderCrossCaches,
+    parseNumericFolderId: parseStrictPositiveInt,
+    folderCreatorsCache
+  });
   registerFolderWriteRoutes(app, {
     handleFolderErr,
     invalidateFolderCrossCaches,

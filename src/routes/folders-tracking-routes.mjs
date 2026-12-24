@@ -217,6 +217,7 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     const pg = parseCampaignRoomPagination(searchParams, { defaultLimit: 10, maxLimit: 50, limitParamNames: ['page_size', 'limit'] });
+    const bypassCache = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
     try {
       const result = await listFolderPromotedPins(sql, own.folderId, {
         workspaceId,
@@ -227,9 +228,10 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
         domain: searchParams.get('domain') || '',
         keyword: searchParams.get('keyword') || '',
         sort: searchParams.get('sort') || 'active',
-        verifiedFolder: own.folderRow
+        verifiedFolder: own.folderRow,
+        bypassCache
       });
-      return jsonResponse(enforcePromotedAdsWireBudget({ success: true, workspace_id: workspaceId, ...result }), 200, 15);
+      return jsonResponse(enforcePromotedAdsWireBudget({ success: true, workspace_id: workspaceId, ...result }), 200, bypassCache ? 0 : 15);
     } catch (err) {
       return await handleRouteContractError(err, { env, reply });
     }

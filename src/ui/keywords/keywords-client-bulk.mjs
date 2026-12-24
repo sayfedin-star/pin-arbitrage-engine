@@ -129,6 +129,7 @@ export function getKeywordsClientBulkMembers() {
 
         openBulkFolderModal() {
           if (!this.selectedKeywordIds.length) return;
+          if (this._foldersListPartial && typeof this.ensureFoldersListLoaded === 'function') this.ensureFoldersListLoaded();
           this.bulkTargetFolderId = this.folders?.[0]?.id || '';
           this.isBulkFolderModalOpen = true;
         },
@@ -189,6 +190,11 @@ export function getKeywordsClientBulkMembers() {
           }
         },
 
+        ensureFoldersListLoaded() {
+          if ((this.folders && this.folders.length > 0 && !this._foldersListPartial) || this._foldersLoading) return;
+          this.fetchFolders().catch(() => {});
+        },
+
         async fetchFolders() {
           const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
             ? window.PAE.getBootstrapSlice('folders')
@@ -196,22 +202,27 @@ export function getKeywordsClientBulkMembers() {
           const bootFolders = Array.isArray(boot?.folders) ? boot.folders : (Array.isArray(boot) ? boot : null);
           if (bootFolders !== null) {
             this.folders = this._freezeRows(bootFolders);
+            this._foldersListPartial = Boolean(boot?.partial);
             if (this.intakeForm && !this.intakeForm.folder_id && this.folders.length > 0) {
               this.intakeForm.folder_id = this.activeFolderId ? String(this.activeFolderId) : String(this.folders[0].id);
             }
             if (!boot?.partial) return;
           }
+          this._foldersLoading = true;
           try {
             const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/folders?lite=true'));
             if (res.ok) {
               const data = await res.json();
               this.folders = this._freezeRows(Array.isArray(data) ? data : (data.folders || []));
+              this._foldersListPartial = false;
               if (this.intakeForm && !this.intakeForm.folder_id && this.folders.length > 0) {
                 this.intakeForm.folder_id = this.activeFolderId ? String(this.activeFolderId) : String(this.folders[0].id);
               }
             }
           } catch (err) {
             console.error('fetchFolders error:', err);
+          } finally {
+            this._foldersLoading = false;
           }
         },
 
