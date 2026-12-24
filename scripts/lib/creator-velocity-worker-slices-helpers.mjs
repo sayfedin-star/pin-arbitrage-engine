@@ -13,15 +13,13 @@ import { creatorNotRemoved404Sql } from '../../src/modules/fanout/creator-metric
 import { creatorNotPersonalStatusSql } from '../../src/modules/workspaces/entity-status-sql.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
-import {
-  shardModSql,
-  trackedCreatorPinWatchlistGuardSql
-} from '../../src/lib/sql-guards.mjs';
+import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { redactText } from '../../src/lib/ci-redaction.mjs';
 import { runSettledFatalSafe } from './fleet-runner.mjs';
 import {
   PHASE2_PIDGETS_DEDUP_MINUTES,
-  syncPinsToMasterCatalog
+  syncPinsToMasterCatalog,
+  stage2TrackedPinEligibilitySql
 } from './creator-velocity-context.mjs';
 import { buildCreatorPhase2FreshnessClause } from './creator-velocity-velocity.mjs';
 import {
@@ -78,7 +76,7 @@ export async function runMultiAccountBatchPhase2Slice(dbSql, batchIds, cfg, { si
           AND ${creatorNotPersonalStatusSql(dbSql, 'cp')}
           AND ${shardModSql(dbSql, 'wctp.pin_id', workerIndex, workerTotal)}
           AND (${cleanWid}::int IS NULL OR wctp.workspace_id = ${cleanWid})
-          AND ${trackedCreatorPinWatchlistGuardSql(dbSql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
+          AND ${stage2TrackedPinEligibilitySql(dbSql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
           AND ${freshnessClause}
           ${excludeClause}
         ORDER BY wctp.pin_id ASC, wctp.enrolled_at DESC
