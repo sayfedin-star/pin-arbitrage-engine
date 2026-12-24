@@ -2,10 +2,32 @@
  * scripts/lib/retention-pruner-class-a-queries.mjs
  *
  * Layer-6a Pure-SQL Class A (Ephemeral TTL Caches, Intake Tokens & 30d SERP Ephemerals) Retention Helpers.
- * Called exclusively by `scripts/lib/retention-pruner.mjs` on every global sweep regardless of `retention_enabled`.
+ * Global caches run on global sweeps; workspace-scoped 30d SERP ephemerals (`kspp`/`ksgu`) run on both
+ * global and workspace-scoped sweeps regardless of `retention_enabled`.
  */
 
+import { parseStrictPositiveInt } from '../../src/lib/validators.mjs';
+
 export const EPHEMERAL_SERP_RETENTION_DAYS = 30;
+
+function resolveOptionalWorkspaceId(workspaceId) {
+  if (workspaceId === null || workspaceId === undefined) return null;
+  const wid = parseStrictPositiveInt(workspaceId);
+  if (!wid) {
+    throw Object.assign(new Error('Invalid workspaceId for Class A ephemeral retention query.'), {
+      status: 400,
+      statusCode: 400,
+      code: 'BAD_REQUEST'
+    });
+  }
+  return wid;
+}
+
+function workspaceDriverSubquerySql(sql, wid) {
+  return wid !== null
+    ? sql`(SELECT ${wid}::int AS id)`
+    : sql`(SELECT id FROM workspaces ORDER BY id ASC)`;
+}
 
 export function deleteExpiredTrendsCacheBatch(sql, { lim = 5000 }) {
   return sql`
@@ -188,13 +210,15 @@ export function pruneTrackedKeywordIntakeMetaBatch(sql, { intakeBatchDays, lim =
  */
 export function deleteDisplacedGuestUnresolvedBatch(
   sql,
-  { ttlDays = EPHEMERAL_SERP_RETENTION_DAYS, lim = 5000, dryRun = false } = {}
+  { workspaceId = null, ttlDays = EPHEMERAL_SERP_RETENTION_DAYS, lim = 5000, dryRun = false } = {}
 ) {
+  const wid = resolveOptionalWorkspaceId(workspaceId);
+  const wsDriverSql = workspaceDriverSubquerySql(sql, wid);
   const days = Math.max(1, Math.trunc(Number(ttlDays) || EPHEMERAL_SERP_RETENTION_DAYS));
   if (dryRun) {
     return sql`
       SELECT COALESCE(SUM(d.cnt), 0)::int AS cnt
-      FROM (SELECT id FROM workspaces ORDER BY id ASC) w
+      FROM ${wsDriverSql} w
       JOIN LATERAL (
         SELECT (
           (
@@ -220,7 +244,7 @@ export function deleteDisplacedGuestUnresolvedBatch(
   return sql`
     WITH doomed AS (
       SELECT d.workspace_id, d.keyword_id, d.image_signature
-      FROM (SELECT id FROM workspaces ORDER BY id ASC) w
+      FROM ${wsDriverSql} w
       JOIN LATERAL (
         (
           SELECT ksgu.workspace_id, ksgu.keyword_id, ksgu.image_signature
@@ -268,13 +292,15 @@ export function deleteDisplacedGuestUnresolvedBatch(
  */
 export function deleteInactivePromotedPinsBatch(
   sql,
-  { ttlDays = EPHEMERAL_SERP_RETENTION_DAYS, lim = 5000, dryRun = false } = {}
+  { workspaceId = null, ttlDays = EPHEMERAL_SERP_RETENTION_DAYS, lim = 5000, dryRun = false } = {}
 ) {
+  const wid = resolveOptionalWorkspaceId(workspaceId);
+  const wsDriverSql = workspaceDriverSubquerySql(sql, wid);
   const days = Math.max(1, Math.trunc(Number(ttlDays) || EPHEMERAL_SERP_RETENTION_DAYS));
   if (dryRun) {
     return sql`
       SELECT COALESCE(SUM(d.cnt), 0)::int AS cnt
-      FROM (SELECT id FROM workspaces ORDER BY id ASC) w
+      FROM ${wsDriverSql} w
       JOIN LATERAL (
         SELECT COUNT(*)::int AS cnt
         FROM keyword_serp_promoted_pins kspp
@@ -287,7 +313,7 @@ export function deleteInactivePromotedPinsBatch(
   return sql`
     WITH doomed AS (
       SELECT d.workspace_id, d.keyword_id, d.ad_identity_key
-      FROM (SELECT id FROM workspaces ORDER BY id ASC) w
+      FROM ${wsDriverSql} w
       JOIN LATERAL (
         SELECT kspp.workspace_id, kspp.keyword_id, kspp.ad_identity_key
         FROM keyword_serp_promoted_pins kspp

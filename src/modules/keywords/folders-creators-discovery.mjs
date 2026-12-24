@@ -7,6 +7,7 @@
  * and Contract 12 zero-wrapper wire.
  */
 
+import { runInTx } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { isValidCreatorHandle } from '../../domain/normalizers.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
@@ -16,9 +17,13 @@ import { escapeSqlWildcards, Semaphore } from '../../utils.mjs';
 import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { DEFAULT_WORKSPACE_ID, resolveVerifiedFolder, getWorkspaceSettings, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
-import { buildFolderNotDismissedCreatorSql } from '../workspaces/creator-dismissals-sql.mjs';
+import {
+  buildFolderNotDismissedCreatorSql,
+  lockCreatorDismissalTx
+} from '../workspaces/creator-dismissals-sql.mjs';
 import {
   creatorAttributionFlagsSql,
+  creatorIsPersonalProfileHandleSql,
   creatorIsPersonalSql,
   creatorNotRemoved404StatusSql
 } from '../workspaces/entity-status-sql.mjs';
@@ -88,6 +93,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
     COALESCE(cp.views_delta_7d, 0)::bigint AS views_delta_7d, COALESCE(cp.delta_pins_24h, 0)::int AS delta_pins_24h, COALESCE(cp.delta_boards_24h, 0)::int AS delta_boards_24h,
     COALESCE(cp.pins_delta_7d, 0)::int AS pins_delta_7d, COALESCE(cp.boards_delta_7d, 0)::int AS boards_delta_7d`;
   const isPersonalSerpSql = creatorIsPersonalSql(sql, { cpAlias: 'cp', handleExpr: 'fcs.clean_username' });
+  const isPersonalProfileSerpSql = creatorIsPersonalProfileHandleSql(sql, { handleExpr: 'fcs.clean_username' });
   const isPersonalLinkedSql = creatorIsPersonalSql(sql, { cpAlias: 'cp' });
   const fcsAttrSql = creatorAttributionFlagsSql(sql, { workspaceId: wid, folderId: fid, cpAlias: 'cp', usernameExpr: 'fcs.clean_username' });
   const cpAttrSql = creatorAttributionFlagsSql(sql, { workspaceId: wid, folderId: fid, cpAlias: 'cp', usernameExpr: 'cp.username' });
@@ -122,6 +128,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
         ${profileMetricColsSql},
         ${fcsAttrSql} AS creator_attribution,
         COALESCE(fci.source, CASE WHEN ww.id IS NOT NULL THEN 'watchlist' ELSE 'discovered' END) AS discovery_source,
+        fci.source AS link_source,
         (fci.id IS NOT NULL) AS is_linked, (fci.id IS NOT NULL) AS is_tracked, (fci.id IS NULL) AS auto_discovered,
         0::int AS _row_src
       FROM folder_creators_serp fcs
@@ -129,6 +136,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
       LEFT JOIN folder_competitor_items fci ON fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.competitor_id = cp.id AND fci.is_active = TRUE
       LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = fcs.clean_username
       WHERE NOT COALESCE(${isPersonalSerpSql}, FALSE)
+        AND NOT ${isPersonalProfileSerpSql}
     ),
     linked_only_rows AS (
       SELECT cp.id::text AS id, cp.id AS competitor_id, cp.username AS username,
@@ -141,6 +149,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
         ${profileMetricColsSql},
         ${cpAttrSql} AS creator_attribution,
         COALESCE(fci.source, 'manual') AS discovery_source,
+        fci.source AS link_source,
         TRUE AS is_linked, TRUE AS is_tracked, FALSE AS auto_discovered,
         1::int AS _row_src
       FROM folder_competitor_items fci JOIN competitor_profiles cp ON cp.id = fci.competitor_id
@@ -158,7 +167,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
     filtered_creators AS MATERIALIZED (
       SELECT cc.*
       FROM combined_creators cc
-      WHERE (cc.is_linked OR ${notDismissedSql})
+      WHERE ((cc.is_linked AND COALESCE(cc.link_source, '') <> 'serp_auto') OR ${notDismissedSql})
         AND (${effSurface === 'all'} = TRUE OR COALESCE(cc.campaign_pins_count, cc.pin_count, 0) > 0)
         AND (${effRole} = 'all' OR (${effRole} = 'origin' AND cc.is_origin_creator) OR (${effRole} = 'saved_by' AND cc.is_saved_by_pinner))
         ${filterWhereSql}
@@ -302,38 +311,65 @@ export async function autoDiscoverFolderCreatorsForKeyword(
     }
 
     const customLabel = `SERP Auto • ${folder.name || 'Folder ' + fid}`;
-    const notRemoved404Sql = creatorNotRemoved404StatusSql(sql, 'cp');
-    const isPersonalCpSql = creatorIsPersonalSql(sql, { cpAlias: 'cp' });
-    const linked = await sql`
-      WITH ranked_creators AS (${buildFolderFiveSurfaceCreatorHandlesSql(sql, {
+    const linked = await runInTx(sql, async (tx) => {
+      const candidateRows = await tx`${buildFolderFiveSurfaceCreatorHandlesSql(tx, {
         workspaceId: folderWid,
         folderId: fid,
         keywordId: kid,
         excludedHandles: probeBlockedHandles
-      })}),
-      ensured_profiles AS (
-        INSERT INTO competitor_profiles (username, display_name, profile_status, created_at, updated_at)
-        SELECT rc.username, rc.username, 'active', NOW(), NOW()
-        FROM ranked_creators rc
-        WHERE NOT EXISTS (SELECT 1 FROM competitor_profiles cp_ex WHERE cp_ex.username = rc.username)
-        ORDER BY rc.username ASC
-        ON CONFLICT DO NOTHING
-        RETURNING id, username
-      ),
-      alive_target_profiles AS (
-        SELECT ep.id, ep.username FROM ensured_profiles ep
-        UNION
-        SELECT cp.id, cp.username FROM competitor_profiles cp
-        JOIN ranked_creators rc ON cp.username = rc.username
-        WHERE ${notRemoved404Sql} AND NOT COALESCE(${isPersonalCpSql}, FALSE)
-      )
-      INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, custom_label, is_active, source, added_at)
-      SELECT ${fid}, ${folderWid}, atp.id, 'metrics_only', ${customLabel}, TRUE, 'serp_auto', NOW()
-      FROM alive_target_profiles atp
-      ORDER BY atp.id ASC
-      ON CONFLICT (folder_id, competitor_id) DO NOTHING
-      RETURNING id;
-    `;
+      })} ORDER BY username ASC;`;
+      const candidateUsernames = (Array.isArray(candidateRows) ? candidateRows : [])
+        .map((r) => String(r?.username || '').trim().toLowerCase())
+        .filter(Boolean);
+      if (candidateUsernames.length > 0) {
+        await lockCreatorDismissalTx(tx, folderWid, candidateUsernames);
+      }
+
+      const notRemoved404Sql = creatorNotRemoved404StatusSql(tx, 'cp');
+      const isPersonalCpSql = creatorIsPersonalSql(tx, { cpAlias: 'cp' });
+      const notDismissedAtpSql = buildFolderNotDismissedCreatorSql(tx, {
+        workspaceId: folderWid,
+        folderId: fid,
+        usernameExpr: 'atp.username',
+        alias: 'wdc_atp'
+      });
+      return await tx`
+        WITH raw_ranked_creators AS (${buildFolderFiveSurfaceCreatorHandlesSql(tx, {
+          workspaceId: folderWid,
+          folderId: fid,
+          keywordId: kid,
+          excludedHandles: probeBlockedHandles
+        })}),
+        ranked_creators AS (
+          SELECT rrc.username
+          FROM raw_ranked_creators rrc
+          WHERE rrc.username = ANY(${candidateUsernames}::text[])
+        ),
+        ensured_profiles AS (
+          INSERT INTO competitor_profiles (username, display_name, profile_status, created_at, updated_at)
+          SELECT rc.username, rc.username, 'active', NOW(), NOW()
+          FROM ranked_creators rc
+          WHERE NOT EXISTS (SELECT 1 FROM competitor_profiles cp_ex WHERE cp_ex.username = rc.username)
+          ORDER BY rc.username ASC
+          ON CONFLICT DO NOTHING
+          RETURNING id, username
+        ),
+        alive_target_profiles AS (
+          SELECT ep.id, ep.username FROM ensured_profiles ep
+          UNION
+          SELECT cp.id, cp.username FROM competitor_profiles cp
+          JOIN ranked_creators rc ON cp.username = rc.username
+          WHERE ${notRemoved404Sql} AND NOT COALESCE(${isPersonalCpSql}, FALSE)
+        )
+        INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, custom_label, is_active, source, added_at)
+        SELECT ${fid}, ${folderWid}, atp.id, 'metrics_only', ${customLabel}, TRUE, 'serp_auto', NOW()
+        FROM alive_target_profiles atp
+        WHERE ${notDismissedAtpSql}
+        ORDER BY atp.username ASC
+        ON CONFLICT (folder_id, competitor_id) DO NOTHING
+        RETURNING id;
+      `;
+    });
     if (Array.isArray(linked) && linked.length > 0) invalidateFolderCache(fid, folderWid);
     totalDiscovered += (linked ? linked.length : 0);
   }

@@ -1,10 +1,9 @@
 /**
  * src/modules/workspaces/entity-status-sql.mjs
  *
- * Kernel 2 — Entity Lifecycle & Creator Attribution SQL Builders (`Layer 3`, `< 420 LOC`).
+ * Kernel 2 — Entity Lifecycle & Creator Attribution SQL Builders (`Layer 3`, `< 200 NL`).
  * Resolves `{ has_creator_studio, is_campaign_tracked, is_watchlisted, account_kind, profile_status }`
- * across `Saved By`, `Origin Creator`, and `Official Domain Owner` using
- * `competitor_profiles.profile_status` (`'active' | 'personal' | 'removed_404'`).
+ * across `Saved By`, `Origin Creator`, and `Official Domain Owner` using `competitor_profiles.profile_status`.
  */
 
 import { assertSafeSqlColumn, assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
@@ -26,64 +25,60 @@ function trendsCachePersonalExistsSqlExpr(cleanHandleExpr) {
       AND tc_np.filter_key = (${cleanHandleExpr})
       AND tc_np.expires_at > NOW()
       AND jsonb_typeof(tc_np.payload) = 'object'
-      AND (
-        tc_np.payload->>'classification' = 'personal'
-        OR (CASE
-          WHEN jsonb_typeof(tc_np.payload->'is_personal_account') = 'boolean'
-            THEN (tc_np.payload->>'is_personal_account')::boolean
-          ELSE LOWER(COALESCE(tc_np.payload->>'is_personal_account', '')) = 'true'
-        END) IS TRUE
-      )
+      AND (tc_np.payload->>'classification' = 'personal' OR (CASE
+        WHEN jsonb_typeof(tc_np.payload->'is_personal_account') = 'boolean' THEN (tc_np.payload->>'is_personal_account')::boolean
+        ELSE LOWER(COALESCE(tc_np.payload->>'is_personal_account', '')) = 'true'
+      END) IS TRUE)
   )`;
 }
 
 function resolveEffectiveProfileStatusExpr(cp, isPersonalHintSql = 'FALSE', cleanHandleExpr = null) {
   const cachePersonalPred = cleanHandleExpr ? trendsCachePersonalExistsSqlExpr(cleanHandleExpr) : 'FALSE';
   return `CASE
-    WHEN ${cp}.profile_status = 'removed_404' OR ${cp}.deleted_at IS NOT NULL
-      THEN 'removed_404'
-    WHEN (${cp}.profile_status = 'personal') IS TRUE
-      OR (${isPersonalHintSql}) IS TRUE
-      OR (${cachePersonalPred})
-      THEN 'personal'
+    WHEN ${cp}.profile_status = 'removed_404' OR ${cp}.deleted_at IS NOT NULL THEN 'removed_404'
+    WHEN (${cp}.profile_status = 'personal') IS TRUE OR (${isPersonalHintSql}) IS TRUE OR (${cachePersonalPred}) THEN 'personal'
     ELSE COALESCE(NULLIF(${cp}.profile_status, ''), 'active')
   END`;
 }
 
 /**
- * Contract 10 — Kernel 2 Unified SARGable Personal Creator Gate.
- * Evaluates TRUE iff `competitor_profiles.profile_status = 'personal'`
- * OR a non-expired `trends_cache` (`creator_non_business` / `'GL'`) entry for bare `cleanHandle`
- * explicitly classifies the handle as `'personal'` (never misclassifying `dead_shell`/`not_found`).
+ * Contract 10 — Kernel 2 Unified SARGable Personal Creator Gate (`competitor_profiles.profile_status = 'personal'`
+ * OR live `'GL'` `creator_non_business` `trends_cache` entry classified as `'personal'`).
  */
 export function creatorIsPersonalSql(sql, { cpAlias = 'cp', handleExpr = null } = {}) {
   const cp = cpAlias ? assertSafeTableAlias(cpAlias) : null;
   const hExpr = handleExpr ? assertSafeSqlColumn(handleExpr) : null;
-  if (!cp && !hExpr) {
-    throw new TypeError('creatorIsPersonalSql requires cpAlias or handleExpr');
-  }
+  if (!cp && !hExpr) throw new TypeError('creatorIsPersonalSql requires cpAlias or handleExpr');
   const rawHandleExpr = hExpr
     ? (cp ? `COALESCE(${cleanHandleSqlExpr(hExpr)}, ${cleanHandleSqlExpr(`${cp}.username`)})` : cleanHandleSqlExpr(hExpr))
     : cleanHandleSqlExpr(`${cp}.username`);
 
   return buildSqlOrFrag(sql, (t, raw) => {
     const cacheExists = raw(trendsCachePersonalExistsSqlExpr(rawHandleExpr));
-    if (cp) {
-      return t`((${raw(`${cp}.profile_status`)} = 'personal') IS TRUE OR ${cacheExists})`;
-    }
-    return t`${cacheExists}`;
+    return cp ? t`((${raw(`${cp}.profile_status`)} = 'personal') IS TRUE OR ${cacheExists})` : t`${cacheExists}`;
   });
 }
 
 /**
- * Unified SARGable Non-Business Cache Gate (`personal | dead_shell | not_found`)
- * over `trends_cache` (`cache_kind = 'creator_non_business'`, `country = 'GL'`, bare handle, `expires_at > NOW()`).
+ * O(1) index-backed (`competitor_profiles_username_key`) personal-tombstone check over a
+ * normalized lowercase handle expression, independent of `workspaceOwnsCreatorSql` and 30d `trends_cache` expiry.
+ */
+export function creatorIsPersonalProfileHandleSql(sql, { handleExpr = null, alias = 'cp_pers' } = {}) {
+  const hExpr = handleExpr ? assertSafeSqlColumn(handleExpr) : null;
+  if (!hExpr) throw new TypeError('creatorIsPersonalProfileHandleSql requires handleExpr');
+  const a = assertSafeTableAlias(alias);
+  return makeRawSqlFragment(
+    sql,
+    `EXISTS (SELECT 1 FROM competitor_profiles ${a} WHERE ${a}.username = ${hExpr} AND ${a}.profile_status = 'personal')`
+  );
+}
+
+/**
+ * Unified SARGable Non-Business Cache Gate (`personal | dead_shell | not_found`) over live `'GL'` `trends_cache`.
  */
 export function creatorIsNonBusinessCachedSql(sql, { handleExpr = null } = {}) {
   const hExpr = handleExpr ? assertSafeSqlColumn(handleExpr) : null;
-  if (!hExpr) {
-    throw new TypeError('creatorIsNonBusinessCachedSql requires handleExpr');
-  }
+  if (!hExpr) throw new TypeError('creatorIsNonBusinessCachedSql requires handleExpr');
   const rawHandleExpr = cleanHandleSqlExpr(hExpr);
   return buildSqlOrFrag(sql, (t, raw) => t`EXISTS (
     SELECT 1 FROM trends_cache tc_nb
@@ -94,19 +89,13 @@ export function creatorIsNonBusinessCachedSql(sql, { handleExpr = null } = {}) {
   )`);
 }
 
-/**
- * Excludes `competitor_profiles` marked `'personal'` while preserving both `'active'`
- * and `'removed_404'` business creators.
- */
+/** Excludes `competitor_profiles` marked `'personal'` while preserving `'active'` and `'removed_404'`. */
 export function creatorNotPersonalStatusSql(sql, cpAlias = 'cp') {
   const a = assertSafeTableAlias(cpAlias);
   return makeRawSqlFragment(sql, `(COALESCE(${a}.profile_status, 'active') <> 'personal')`);
 }
 
-/**
- * Excludes `'removed_404'` creator tombstones using `competitor_profiles.profile_status`
- * and `competitor_profiles.deleted_at`.
- */
+/** Excludes `'removed_404'` creator tombstones via `profile_status` and `deleted_at`. */
 export function creatorNotRemoved404StatusSql(sql, cpAlias = 'cp') {
   const a = assertSafeTableAlias(cpAlias);
   return makeRawSqlFragment(
@@ -116,13 +105,8 @@ export function creatorNotRemoved404StatusSql(sql, cpAlias = 'cp') {
 }
 
 /**
- * Resolves canonical creator attribution flags JSONB object:
- * `{ has_creator_studio, is_campaign_tracked, is_watchlisted, account_kind, profile_status }`
- * across `Saved By`, `Origin Creator`, and `Official Domain Owner` using
- * `competitor_profiles.profile_status` (`'active' | 'personal' | 'removed_404'`).
- *
- * Works both with a joined `competitor_profiles` alias (`cpAlias = 'cp'`) and
- * standalone handle expression (`cpAlias = null, usernameExpr = 'ump.pinner_username'`).
+ * Resolves canonical creator attribution flags JSONB object (`{ has_creator_studio, is_campaign_tracked,
+ * is_watchlisted, account_kind, profile_status }`) from either a joined `cpAlias` or standalone `usernameExpr`.
  */
 export function creatorAttributionFlagsSql(sql, {
   workspaceId = DEFAULT_WORKSPACE_ID,
@@ -136,51 +120,34 @@ export function creatorAttributionFlagsSql(sql, {
   const hasFolderScope = Number.isInteger(fid) && fid > 0;
   const cp = cpAlias ? assertSafeTableAlias(cpAlias) : null;
   const uExpr = usernameExpr ? assertSafeSqlColumn(usernameExpr) : null;
-  if (!cp && !uExpr) {
-    throw new TypeError('creatorAttributionFlagsSql requires cpAlias or usernameExpr');
-  }
+  if (!cp && !uExpr) throw new TypeError('creatorAttributionFlagsSql requires cpAlias or usernameExpr');
   const personalHintRaw = isPersonalHintExpr ? assertSafeSqlColumn(isPersonalHintExpr) : 'FALSE';
 
   return buildSqlOrFrag(sql, (t, raw) => {
     const handleExprRaw = uExpr
-      ? (cp
-        ? `COALESCE(${cleanHandleSqlExpr(uExpr)}, ${cleanHandleSqlExpr(`${cp}.username`)})`
-        : cleanHandleSqlExpr(uExpr))
+      ? (cp ? `COALESCE(${cleanHandleSqlExpr(uExpr)}, ${cleanHandleSqlExpr(`${cp}.username`)})` : cleanHandleSqlExpr(uExpr))
       : cleanHandleSqlExpr(`${cp}.username`);
 
-    const folderTrackPred = (compIdRaw) => (hasFolderScope
-      ? t`EXISTS (
-          SELECT 1 FROM folder_competitor_items fci_af
-          JOIN keyword_folders kf_af ON kf_af.id = fci_af.folder_id AND kf_af.workspace_id = ${wid}
-          WHERE fci_af.workspace_id = ${wid}
-            AND fci_af.folder_id = ${fid}
-            AND fci_af.competitor_id = ${raw(compIdRaw)}
-            AND fci_af.is_active = TRUE
-        )`
-      : t`EXISTS (
-          SELECT 1 FROM folder_competitor_items fci_af
-          JOIN keyword_folders kf_af ON kf_af.id = fci_af.folder_id AND kf_af.workspace_id = ${wid}
-          WHERE fci_af.workspace_id = ${wid}
-            AND fci_af.competitor_id = ${raw(compIdRaw)}
-            AND fci_af.is_active = TRUE
-        )`);
+    const folderTrackPred = (compIdRaw) => t`EXISTS (
+      SELECT 1 FROM folder_competitor_items fci_af
+      JOIN keyword_folders kf_af ON kf_af.id = fci_af.folder_id AND kf_af.workspace_id = ${wid}
+      WHERE fci_af.workspace_id = ${wid}
+        ${hasFolderScope ? t`AND fci_af.folder_id = ${fid}` : t``}
+        AND fci_af.competitor_id = ${raw(compIdRaw)}
+        AND fci_af.is_active = TRUE
+    )`;
 
     const watchlistPred = (hRaw) => t`EXISTS (
       SELECT 1 FROM workspace_watchlist ww_af
-      WHERE ww_af.workspace_id = ${wid}
-        AND ww_af.entity_type = 'creator'
-        AND ww_af.entity_key = ${raw(hRaw)}
+      WHERE ww_af.workspace_id = ${wid} AND ww_af.entity_type = 'creator' AND ww_af.entity_key = ${raw(hRaw)}
     )`;
 
     const trackedAnywherePred = (compIdRaw, isWatchPred) => t`(
       EXISTS (
         SELECT 1 FROM folder_competitor_items fci_st
         JOIN keyword_folders kf_st ON kf_st.id = fci_st.folder_id AND kf_st.workspace_id = ${wid}
-        WHERE fci_st.workspace_id = ${wid}
-          AND fci_st.competitor_id = ${raw(compIdRaw)}
-          AND fci_st.is_active = TRUE
-      )
-      OR ${isWatchPred}
+        WHERE fci_st.workspace_id = ${wid} AND fci_st.competitor_id = ${raw(compIdRaw)} AND fci_st.is_active = TRUE
+      ) OR ${isWatchPred}
     )`;
 
     if (cp) {
