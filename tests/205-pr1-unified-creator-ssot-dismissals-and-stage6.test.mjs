@@ -249,15 +249,15 @@ describe('205.3 Pillar B — Relational Dismissals, Tx Ordering & Re-Tracking Cl
     assert.equal(wdcKeepCalls.length, 1);
     assert.deepEqual(wdcKeepCalls[0].values, [2, 10, 'solo_brand']);
 
-    // Folder-scoped delete with 0 remaining active folders writes BOTH (ws, fid, handle) AND (ws, NULL, handle) BEFORE reaping
+    // P0-1: Folder-scoped delete with 0 remaining active folders writes strictly (ws, fid, handle) (0 NULL global row) BEFORE reaping
     const folderLastSql = makeDelSql(false);
     await deleteCompetitor(folderLastSql, 88, { workspaceId: 2, folderId: 10 });
     const wdcLastCalls = folderLastSql.calls.filter((c) => /INSERT INTO workspace_dismissed_creators/i.test(c.sql));
-    assert.equal(wdcLastCalls.length, 2);
-    assert.deepEqual(wdcLastCalls.map((c) => c.values), [[2, 10, 'solo_brand'], [2, 'solo_brand']]);
+    assert.equal(wdcLastCalls.length, 1);
+    assert.deepEqual(wdcLastCalls.map((c) => c.values), [[2, 10, 'solo_brand']]);
     const lastDismissIdx = folderLastSql.calls.findLastIndex((c) => /INSERT INTO workspace_dismissed_creators/i.test(c.sql));
     const lastReapIdx = folderLastSql.calls.findIndex((c) => /ORDER BY cp\.username ASC[\s\S]*FOR UPDATE/i.test(c.sql));
-    assert.ok(lastReapIdx > lastDismissIdx, 'Folder delete must persist both folder & global dismissals BEFORE reaping');
+    assert.ok(lastReapIdx > lastDismissIdx, 'Folder delete must persist folder dismissal BEFORE reaping');
 
     // Explicit re-tracking clears matching dismissal rows inside tx across all 3 enrollment entrypoints
     const linkSql = createMockSql((q) => {
@@ -333,7 +333,8 @@ describe('205.3 Pillar B — Relational Dismissals, Tx Ordering & Re-Tracking Cl
       return [];
     });
     await unlinkCreatorFromFolder(unlMock, 10, 88, { workspaceId: 2 });
-    assert.equal(unlMock.calls.filter((c) => /INSERT INTO workspace_dismissed_creators/i.test(c.sql)).length, 2);
+    const unlWdc = unlMock.calls.filter((c) => /INSERT INTO workspace_dismissed_creators/i.test(c.sql));
+    assert.deepEqual(unlWdc.map((c) => c.values), [[2, 10, 'solo_brand']], 'P0-1: unlinkCreatorFromFolder writes strictly folder dismissal (0 NULL global row)');
   });
 });
 
@@ -345,20 +346,27 @@ describe('205.4 Pillar C — Deadlock-Free Lock Ordering, Stage 6 Orphan Sweep &
 
     const churnSql = createMockSql(() => [{ churned_count: 1, unlinked_count: 0, deactivated_pins_count: 0, paused_watchlist_count: 0 }]);
     await markExistingCreatorsPersonalChurn(churnSql, [50, 10]);
-    assert.match(churnSql.calls[0].sql, /ORDER BY username ASC[\s\S]*FOR UPDATE/i);
+    assert.match(churnSql.calls[0].sql, /ORDER BY username ASC[\s\S]*FOR NO KEY UPDATE/i);
 
-    const s4LinkSql = createMockSql(() => []);
+    const s4LinkSql = createMockSql((q) => (/SELECT DISTINCT ef\.workspace_id/i.test(q) ? [{ workspace_id: 2 }] : []));
     await linkSpecificCreatorsToEligibleFoldersSql(s4LinkSql, [{ competitor_id: 10, username: 'alpha' }]);
-    assert.match(s4LinkSql.calls[0].sql, /ORDER BY cl\.folder_id ASC, cl\.competitor_id ASC/i);
+    const s4Ins = s4LinkSql.calls.find((c) => /INSERT INTO folder_competitor_items/i.test(c.sql));
+    assert.ok(s4Ins, 'Expected set-based folder_competitor_items insert');
+    assert.match(s4Ins.sql, /ORDER BY cl\.username ASC, cl\.folder_id ASC/i);
 
-    // P1-C1: All 4 remaining multi-row competitor_profiles writers lock uniformly via ORDER BY username ASC FOR UPDATE
-    const p1Sql = createMockSql(() => []);
-    await markCompetitorRemoved404(p1Sql, { competitorIds: [50, 10], httpStatus: 404 });
-    await stampCreatorProfileAttemptedBatch(p1Sql, [50, 10]);
-    await flushCreatorProfilesChunk(p1Sql, [{ competitor_id: 50, monthly_reach: 1000 }, { competitor_id: 10, monthly_reach: 2000 }]);
-    await pruneDeadZeroOneCreators(p1Sql, { competitorIds: [50, 10], includeUnsynced: true, deadReason: 'inactive' });
-    await pruneDeadZeroOneCreators(p1Sql, { includeUnsynced: true, deadReason: 'inactive' });
-    for (const c of p1Sql.calls) {
+    // P1-1: Non-delete update writers lock ORDER BY username ASC FOR NO KEY UPDATE; delete writers keep FOR UPDATE
+    const noKeySql = createMockSql(() => []);
+    await markCompetitorRemoved404(noKeySql, { competitorIds: [50, 10], httpStatus: 404 });
+    await stampCreatorProfileAttemptedBatch(noKeySql, [50, 10]);
+    await flushCreatorProfilesChunk(noKeySql, [{ competitor_id: 50, monthly_reach: 1000 }, { competitor_id: 10, monthly_reach: 2000 }]);
+    for (const c of noKeySql.calls) {
+      assert.match(c.sql, /ORDER BY (?:cp\.)?username ASC[\s\S]*FOR NO KEY UPDATE/i, `Expected username ASC FOR NO KEY UPDATE lock in: ${c.sql.slice(0, 120)}`);
+      assert.equal(/ORDER BY (?:cp\.)?id ASC/i.test(c.sql), false, 'Must never lock competitor_profiles by id ASC');
+    }
+    const delLockSql = createMockSql(() => []);
+    await pruneDeadZeroOneCreators(delLockSql, { competitorIds: [50, 10], includeUnsynced: true, deadReason: 'inactive' });
+    await pruneDeadZeroOneCreators(delLockSql, { includeUnsynced: true, deadReason: 'inactive' });
+    for (const c of delLockSql.calls) {
       assert.match(c.sql, /ORDER BY (?:cp\.)?username ASC[\s\S]*FOR UPDATE/i, `Expected username ASC FOR UPDATE lock in: ${c.sql.slice(0, 120)}`);
       assert.equal(/ORDER BY (?:cp\.)?id ASC/i.test(c.sql), false, 'Must never lock competitor_profiles by id ASC');
     }

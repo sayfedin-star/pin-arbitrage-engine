@@ -175,10 +175,10 @@ describe('203.3 Zero Ghost Metadata Across CRUD, Discovery, Autolink, Intake, Ro
     const patched = sanitizeFolderMetadataPatch(dirtyMeta);
     const formatted = formatFolderRow({ id: 7, workspace_id: 2, name: 'Clean', metadata: dirtyMeta }, 2);
     for (const obj of [stripped, patched, formatted.metadata]) {
-      for (const ghost of GHOST_KEYS) assert.equal(ghost in obj, false, `Must strip ghost key '${ghost}'`);
+      for (const ghost of [...GHOST_KEYS, 'dismissed_creators']) assert.equal(ghost in obj, false, `Must strip ghost/legacy key '${ghost}'`);
       assert.deepEqual(
-        [obj.taxonomy_refresh_days, obj.taxonomy_scope_include_related, obj.taxonomy_last_synced_at, obj.taxonomy_sync_summary, obj.dismissed_creators],
-        [14, false, LIVE_TAXONOMY_META.taxonomy_last_synced_at, LIVE_TAXONOMY_META.taxonomy_sync_summary, LIVE_TAXONOMY_META.dismissed_creators]
+        [obj.taxonomy_refresh_days, obj.taxonomy_scope_include_related, obj.taxonomy_last_synced_at, obj.taxonomy_sync_summary],
+        [14, false, LIVE_TAXONOMY_META.taxonomy_last_synced_at, LIVE_TAXONOMY_META.taxonomy_sync_summary]
       );
     }
 

@@ -286,11 +286,11 @@ async function provePillarBRelationalDismissalsAndWsSymmetryOnPg16(sql) {
     assert.equal((await probeCreatorsDue(tx, { workspaceId: ws1, folderId: f1.id })).has_due, false);
     assert.equal((await probeCreatorsDue(tx, { workspaceId: ws1, folderId: f2.id })).has_due, true);
 
-    // Unlink from last remaining Camp #2 -> writes (ws1, f2) + (ws1, NULL) AND reaps immediately!
+    // Unlink from last remaining Camp #2 -> writes strictly (ws1, f2) (0 NULL global row) AND reaps immediately when 0 non-dismissed surfaces remain!
     const splitDel2 = await deleteCompetitor(tx, cpSplit.id, { workspaceId: ws1, folderId: f2.id });
-    assert.equal(splitDel2.purged, true, 'Folder delete leaving 0 active folders must write global dismissal and reap immediately');
+    assert.equal(splitDel2.purged, true, 'Folder delete leaving 0 non-dismissed surfaces must still reap immediately');
     const wdcSplit2 = await tx`SELECT folder_id FROM public.workspace_dismissed_creators WHERE workspace_id = ${ws1} AND username = 'pr1_pb_split' ORDER BY folder_id NULLS FIRST;`;
-    assert.deepEqual(wdcSplit2.map((r) => (r.folder_id === null ? null : Number(r.folder_id))), [null, Number(f1.id), Number(f2.id)]);
+    assert.deepEqual(wdcSplit2.map((r) => (r.folder_id === null ? null : Number(r.folder_id))), [Number(f1.id), Number(f2.id)], 'P0-1: folder-scoped unlink must write strictly folder dismissals (0 workspace-wide NULL row)');
 
     // 4. Explicit re-tracking atomically clears matching dismissals (linkCreatorToFolder, enrollCreatorWorkspaceLink, upsertWatchlistItem)
     await linkCreatorToFolder(tx, f1.id, cpShared.id, { workspaceId: ws1 });

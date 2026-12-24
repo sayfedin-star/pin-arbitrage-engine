@@ -387,11 +387,11 @@ describe('122.3 Cross-Studio Entity Graph & Tenant Isolation', () => {
     assert.match(dueSql.calls[0].sql, /^[\s]*WITH\s+raw_handles/i);
     assert.match(dueSql.calls[0].sql, /domain_official_user'->>'username'/i);
 
-    const upsertSql = createMockSql((q) => (
-      /INSERT INTO competitor_profiles/i.test(q)
-        ? [{ id: 81, username: 'live_brand', profile_status: 'active' }, { id: 82, username: 'dead_brand', profile_status: 'removed_404' }]
-        : []
-    ));
+    const upsertSql = createMockSql((q) => {
+      if (/INSERT INTO competitor_profiles/i.test(q)) return [{ id: 81, username: 'live_brand', profile_status: 'active' }, { id: 82, username: 'dead_brand', profile_status: 'removed_404' }];
+      if (/SELECT DISTINCT ef\.workspace_id/i.test(q)) return [{ workspace_id: 2 }];
+      return [];
+    });
     await upsertCreatorProfileMetricsBatch(upsertSql, [
       { username: 'live_brand', profile_status: 'active', monthly_reach: 12000, profile_views: 25000 },
       { username: 'dead_brand', profile_status: 'removed_404', monthly_reach: 0, profile_views: 0 }

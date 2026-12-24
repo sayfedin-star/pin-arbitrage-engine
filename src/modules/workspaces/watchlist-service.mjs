@@ -153,13 +153,8 @@ export async function upsertWatchlistItem(sql, {
     `;
 
     if (cleanType === 'creator') {
-      await tx`
-        INSERT INTO competitor_profiles (username, display_name, updated_at)
-        VALUES (${cleanKey}, ${cleanKey}, NOW())
-        ON CONFLICT (username) DO NOTHING;
-      `;
       const lockedCp = await tx`
-        SELECT id FROM competitor_profiles WHERE username = ${cleanKey} FOR KEY SHARE;
+        SELECT id FROM competitor_profiles WHERE username = ${cleanKey} LIMIT 1 FOR KEY SHARE;
       `;
       if (!Array.isArray(lockedCp) || lockedCp.length === 0) {
         await tx`
@@ -168,7 +163,7 @@ export async function upsertWatchlistItem(sql, {
           ON CONFLICT (username) DO NOTHING;
         `;
         await tx`
-          SELECT id FROM competitor_profiles WHERE username = ${cleanKey} FOR KEY SHARE;
+          SELECT id FROM competitor_profiles WHERE username = ${cleanKey} LIMIT 1 FOR KEY SHARE;
         `;
       }
       await clearCreatorDismissal(tx, wid, cleanKey);

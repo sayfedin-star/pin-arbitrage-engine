@@ -422,7 +422,7 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
 
     await updateWorkspaceSettings(tx, wsA.id, { min_repin_count: 2500 });
     const wdcRowsA = await tx`SELECT folder_id, username FROM public.workspace_dismissed_creators WHERE workspace_id = ${wsA.id} AND username = 'p3a_shared_multi' ORDER BY folder_id NULLS FIRST;`;
-    assert.deepEqual(wdcRowsA.map((r) => [r.folder_id === null ? null : Number(r.folder_id), r.username]), [[null, 'p3a_shared_multi'], [Number(fA.id), 'p3a_shared_multi']]);
+    assert.deepEqual(wdcRowsA.map((r) => [r.folder_id === null ? null : Number(r.folder_id), r.username]), [[Number(fA.id), 'p3a_shared_multi']], 'P0-1: folder unlink writes strictly folder-scoped dismissal (0 NULL row)');
     assert.equal((await getWorkspaceSettings(tx, wsA.id)).min_repin_count, 2500);
     assert.equal((await listCompetitors(tx, { workspaceId: wsA.id })).some((c) => c.username === 'p3a_shared_multi'), false);
     assert.equal((await getCompetitorsOverview(tx, { workspaceId: wsA.id })).tracked_profiles, 1);

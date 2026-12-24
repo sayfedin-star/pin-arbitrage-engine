@@ -42,6 +42,27 @@ export function buildPinCreatorProjectedColsSql(sql, umpAlias = 'ump') {
 }
 
 /**
+ * Lightweight 4-col raw-handle-only UNNEST LATERAL (`(raw_username)`) for set/count consumers
+ * (e.g. `discovered_creator_counts`) that do not need the 3 role booleans.
+ */
+export function buildPinCreatorRawHandlesLateralSql(sql, {
+  umpAlias = 'ump',
+  lateralAlias = 'h',
+  projectedOfficialCol = null
+} = {}) {
+  const u = assertSafeTableAlias(umpAlias);
+  const h = assertSafeTableAlias(lateralAlias);
+  const officialCol = projectedOfficialCol ? assertSafeTableAlias(projectedOfficialCol) : null;
+  const domainOwnerExpr = officialCol
+    ? `${u}.${officialCol}`
+    : `CASE WHEN jsonb_typeof(${u}.metadata->'domain_official_user') = 'object' THEN ${u}.metadata->'domain_official_user'->>'username' ELSE NULL END`;
+  return makeRawSqlFragment(
+    sql,
+    `CROSS JOIN LATERAL UNNEST(ARRAY[${u}.creator_username, ${u}.origin_creator_username, ${u}.pinner_username, ${domainOwnerExpr}]) AS ${h}(raw_username)`
+  );
+}
+
+/**
  * Canonical 4-col role-aware pin-attribution LATERAL `(raw_username, is_origin_creator, is_saved_by_pinner, is_domain_owner)`.
  * Pass `projectedOfficialCol` when reading from a CTE projected via `buildPinCreatorProjectedColsSql`.
  */

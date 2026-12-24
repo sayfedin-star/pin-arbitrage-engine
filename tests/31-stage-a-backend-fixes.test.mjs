@@ -50,9 +50,9 @@ function assertWorkspaceScopedK2CreatorCte(entry, wid, label) {
   assert.match(sql, /cp_[a-z]+\.profile_status\s*=\s*'personal'/i, `${label}: must exclude personal profiles via K2 profile_status`);
   assert.match(sql, /tc_np\.cache_kind\s*=\s*'creator_non_business'/i, `${label}: must check K2 trends_cache creator_non_business`);
 
-  // Both canonical workspaceOwnsCreatorSql ownership branches (fci_own + ww_own) must be bound to wid
-  assertParamBoundTo(sql, values, /fci_own\.competitor_id\s*=\s*cp_[a-z]+\.id\s+AND\s+kf_own\.workspace_id\s*=\s*\$(\d+)/i, wid, `${label} fci_own`);
-  assertParamBoundTo(sql, values, /ww_own\.workspace_id\s*=\s*\$(\d+)\s+AND\s+ww_own\.entity_type\s*=\s*'creator'/i, wid, `${label} ww_own`);
+  // P1-4: Personal tombstones are enforced independently of workspaceOwnsCreatorSql while dismissal/folder branches stay strictly bound to wid
+  assertParamBoundTo(sql, values, /FROM\s+workspace_dismissed_creators\s+wdc\s+WHERE\s+wdc\.workspace_id\s*=\s*\$(\d+)/i, wid, `${label} wdc.workspace_id`);
+  assertParamBoundTo(sql, values, /FROM\s+workspace_dismissed_creators\s+wdc_fci\s+WHERE\s+wdc_fci\.workspace_id\s*=\s*\$(\d+)/i, wid, `${label} wdc_fci.workspace_id`);
   assert.doesNotMatch(sql, /\bwctp_own\b/i, `${label}: tautological wctp_own ownership branch must remain simplified away`);
 }
 

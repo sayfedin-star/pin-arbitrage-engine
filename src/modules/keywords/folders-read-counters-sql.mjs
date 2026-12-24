@@ -19,11 +19,10 @@ import {
   creatorIsPersonalProfileHandleSql,
   creatorIsPersonalSql
 } from '../workspaces/entity-status-sql.mjs';
-import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { buildValidCreatorHandleWhereSql } from '../fanout/creator-metrics-due-sql.mjs';
 import {
-  buildPinCreatorHandlesLateralSql,
-  buildPinCreatorProjectedColsSql
+  buildPinCreatorProjectedColsSql,
+  buildPinCreatorRawHandlesLateralSql
 } from './campaign-creators-surface-sql.mjs';
 
 export function buildFolderScopedHeaderCtesSql(sql, { wid, isSingle, fid, folderIds = null, projectId }) {
@@ -97,11 +96,11 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
   const canonicalFpDomainSql = canonicalExternalDomainSql(sql, 'fp_d.clean_domain');
   const canonicalPinnedDomainSql = canonicalExternalDomainSql(sql, 'fpd.domain');
   const eligibleDomainSql = eligibleExternalDomainSql(sql, 'd.domain');
-  const isPersonalHandleSql = creatorIsPersonalSql(sql, { cpAlias: 'cp_p', handleExpr: 'comb.clean_username' });
+  const isPersonalCacheHandleSql = creatorIsPersonalSql(sql, { cpAlias: null, handleExpr: 'comb.clean_username' });
   const isPersonalFciSql = creatorIsPersonalSql(sql, { cpAlias: 'cp_fci', handleExpr: 'cp_fci.username' });
   const isPersonalProfilePinSql = creatorIsPersonalProfileHandleSql(sql, { handleExpr: 'pin_agg.clean_username' });
   const pinCreatorColsSql = buildPinCreatorProjectedColsSql(sql, 'ump');
-  const pinHandlesSql = buildPinCreatorHandlesLateralSql(sql, {
+  const pinHandlesSql = buildPinCreatorRawHandlesLateralSql(sql, {
     umpAlias: 'fp',
     lateralAlias: 'h',
     projectedOfficialCol: 'domain_official_username'
@@ -259,23 +258,20 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
         FROM (
           SELECT
             fp.folder_id,
-            ch.clean_username,
+            LOWER(TRIM(BOTH FROM REPLACE(h.raw_username, '@', ''))) AS clean_username,
             COUNT(DISTINCT fp.pin_id)::int AS pin_count,
             BOOL_OR(fp.has_non_vault_surface) AS has_active_pins,
             MAX(fp.save_count)::bigint AS top_pin_saves,
             MIN(fp.min_pin_rank)::int AS min_rank
           FROM folder_pins fp
           ${pinHandlesSql}
-          CROSS JOIN LATERAL (
-            SELECT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(h.raw_username, ''), '@', ''))) AS clean_username
-          ) ch
           WHERE fp.is_live_pin = TRUE
-            AND h.raw_username IS NOT NULL AND BTRIM(h.raw_username) <> ''
-            AND ch.clean_username <> ''
-          GROUP BY fp.folder_id, ch.clean_username
+            AND h.raw_username IS NOT NULL AND h.raw_username <> ''
+          GROUP BY 1, 2
           OFFSET 0
         ) pin_agg
-        WHERE (pin_agg.has_active_pins = TRUE OR pin_agg.pin_count >= 2 OR pin_agg.top_pin_saves >= 5 OR pin_agg.min_rank <= 50)
+        WHERE pin_agg.clean_username <> ''
+          AND (pin_agg.has_active_pins = TRUE OR pin_agg.pin_count >= 2 OR pin_agg.top_pin_saves >= 5 OR pin_agg.min_rank <= 50)
           AND ${validPinHandleSql}
           AND ${notDismissedFolderSql}
           AND NOT ${isPersonalProfilePinSql}
@@ -291,11 +287,8 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
           AND cp_fci.username IS NOT NULL
           AND ${validFciHandleSql}
       ) comb
-      LEFT JOIN competitor_profiles cp_p
-        ON cp_p.username = comb.clean_username
-       AND ${workspaceOwnsCreatorSql(sql, wid, 'cp_p')}
       WHERE comb.clean_username IS NOT NULL
-        AND NOT COALESCE(${isPersonalHandleSql}, FALSE)
+        AND NOT COALESCE(${isPersonalCacheHandleSql}, FALSE)
       GROUP BY comb.folder_id
     ),
     taxonomy_term_counts AS (

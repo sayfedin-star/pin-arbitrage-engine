@@ -327,7 +327,7 @@ describe('78.4 Multi-Workspace Soft-Unlink, Dismissal Memory, Zero SSR Bloat & A
       if (/UPDATE folder_competitor_items[\s\S]*SET is_active = FALSE/i.test(q)) {
         const wid = /FROM keyword_folders/i.test(q) ? Number(vals[0]) : Number(vals[1]);
         const updated = [];
-        for (const x of state.fci) if (x.workspace_id === wid && x.competitor_id === 90 && x.is_active) { x.is_active = false; updated.push({ id: x.id, competitor_id: 90 }); }
+        for (const x of state.fci) if (x.workspace_id === wid && x.competitor_id === 90 && x.is_active) { x.is_active = false; updated.push({ id: x.id, folder_id: x.folder_id, competitor_id: 90 }); }
         return updated;
       }
       if (/INSERT INTO folder_competitor_items/i.test(q)) {

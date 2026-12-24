@@ -199,11 +199,18 @@ export async function runPhase4A7OutboundWireSweepTests() {
 
   const folderRow = formatFolderRow({
     id: 10, workspace_id: 1,
-    metadata: { bad_url: 'javascript:alert(1)', has_link: true, updated_at: new Date('2026-05-01T00:00:00Z') }
+    metadata: {
+      bad_url: 'javascript:alert(1)',
+      dismissed_creators: ['legacy_bad'],
+      taxonomy_sync_summary: { bad_url: 'javascript:alert(1)', has_link: true },
+      taxonomy_last_synced_at: new Date('2026-05-01T00:00:00Z')
+    }
   }, 1);
   assert.equal(folderRow.metadata.bad_url, undefined);
-  assert.equal(folderRow.metadata.has_link, true);
-  assert.equal(folderRow.metadata.updated_at, '2026-05-01T00:00:00.000Z');
+  assert.equal(folderRow.metadata.dismissed_creators, undefined);
+  assert.equal(folderRow.metadata.taxonomy_sync_summary.bad_url, undefined);
+  assert.equal(folderRow.metadata.taxonomy_sync_summary.has_link, true);
+  assert.equal(folderRow.metadata.taxonomy_last_synced_at, '2026-05-01T00:00:00.000Z');
 }
 
 export function runPhase4A7BoardMatcherTests() {

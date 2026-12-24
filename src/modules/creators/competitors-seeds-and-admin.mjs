@@ -334,13 +334,8 @@ export async function enrollCreatorWorkspaceLink(sql, {
             added_from_folder_id = COALESCE(workspace_watchlist.added_from_folder_id, EXCLUDED.added_from_folder_id),
             updated_at = NOW();
         `;
-        await tx`
-          INSERT INTO competitor_profiles (username, display_name, updated_at)
-          VALUES (${cleanUsername}, ${cleanUsername}, NOW())
-          ON CONFLICT (username) DO NOTHING;
-        `;
         const lockedCp = await tx`
-          SELECT id FROM competitor_profiles WHERE username = ${cleanUsername} FOR KEY SHARE;
+          SELECT id FROM competitor_profiles WHERE username = ${cleanUsername} LIMIT 1 FOR KEY SHARE;
         `;
         if (!Array.isArray(lockedCp) || lockedCp.length === 0) {
           await tx`
@@ -349,7 +344,7 @@ export async function enrollCreatorWorkspaceLink(sql, {
             ON CONFLICT (username) DO NOTHING;
           `;
           await tx`
-            SELECT id FROM competitor_profiles WHERE username = ${cleanUsername} FOR KEY SHARE;
+            SELECT id FROM competitor_profiles WHERE username = ${cleanUsername} LIMIT 1 FOR KEY SHARE;
           `;
         }
         linkedWatchlist = true;

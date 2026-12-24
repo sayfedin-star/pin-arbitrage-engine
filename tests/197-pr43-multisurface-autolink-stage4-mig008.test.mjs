@@ -148,29 +148,39 @@ describe('197.2 Unified 5-Surface x 4-Col Creators SSOT Across All 4 Consumers',
     assert.equal(/candidate_graph_nodes/i.test(drySql.calls[0].sql), false);
 
     folderDetailCache.set('ws:2:folder:14', { cached: true });
-    const applySql = createMockSql(() => [{ folder_id: 14, workspace_id: 2, competitor_id: 91 }]);
+    const applySql = createMockSql((q) => {
+      if (/SELECT DISTINCT cl\.workspace_id, cl\.username/i.test(q)) return [{ workspace_id: 2, username: 'origin_chef' }];
+      if (/INSERT INTO folder_competitor_items/i.test(q)) return [{ folder_id: 14, workspace_id: 2, competitor_id: 91 }];
+      return [];
+    });
     const applyRes = await linkEligibleCampaignCreatorsToFoldersSql(applySql, { workspaceId: 2, folderId: 14, keywordIds: [33] });
     assert.deepEqual(applyRes, { linked: 1, folder_ids: [14] });
     assert.equal(folderDetailCache.get('ws:2:folder:14'), undefined);
-    const applyQ = applySql.calls[0].sql;
+    const applyQ = applySql.calls.find((c) => /INSERT INTO folder_competitor_items/i.test(c.sql))?.sql || '';
     assert.match(applyQ, /distinct_surface_pins AS MATERIALIZED[\s\S]*JOIN universal_master_pins ump ON ump\.pin_id = dsp\.pin_id/i);
     assert.match(applyQ, /JOIN competitor_profiles cp ON cp\.username = ph\.username/i);
-    assert.match(applyQ, /ORDER BY cl\.folder_id ASC, cl\.competitor_id ASC[\s\S]*ON CONFLICT \(folder_id, competitor_id\) DO NOTHING/i);
+    assert.match(applyQ, /ORDER BY cl\.username ASC, cl\.folder_id ASC[\s\S]*ON CONFLICT \(folder_id, competitor_id\) DO NOTHING/i);
     assert.match(applyQ, /domain_official_user/i);
     assert.equal(/candidate_graph_nodes/i.test(applyQ), false);
 
     // Stage 4 autoLinkSerpCreatorsToFoldersBatch delegates to linkSpecificCreatorsToEligibleFoldersSql (unified 5x4 SSOT, 0 CGN)
-    const s4LinkSql = createMockSql(() => [{ id: 1 }]);
+    const s4LinkSql = createMockSql((q) => {
+      if (/SELECT DISTINCT ef\.workspace_id/i.test(q)) return [{ workspace_id: 2 }];
+      if (/INSERT INTO folder_competitor_items/i.test(q)) return [{ id: 1 }];
+      return [];
+    });
     const s4Count = await autoLinkSerpCreatorsToFoldersBatch(s4LinkSql, [{ competitor_id: 77, username: '@Origin_Chef' }]);
     assert.equal(s4Count, 1);
-    const s4Q = s4LinkSql.calls[0].sql;
+    const s4Call = s4LinkSql.calls.find((c) => /INSERT INTO folder_competitor_items/i.test(c.sql));
+    const s4Q = s4Call?.sql || '';
     assert.match(s4Q, /WITH incoming AS MATERIALIZED[\s\S]*distinct_surface_pins AS MATERIALIZED[\s\S]*JOIN universal_master_pins ump ON ump\.pin_id = dsp\.pin_id/i);
     assert.match(s4Q, /ump\.creator_username[\s\S]*ump\.origin_creator_username[\s\S]*ump\.pinner_username[\s\S]*domain_official_user/i);
     assert.match(s4Q, /ksp\.is_displaced = TRUE/i);
     assert.match(s4Q, /workspace_newborn_pins wnp/i);
     assert.match(s4Q, /campaign_tracked_pins ctp/i);
+    assert.match(s4Q, /ORDER BY cl\.username ASC, cl\.folder_id ASC/i);
     assert.equal(/candidate_graph_nodes/i.test(s4Q), false);
-    assert.deepEqual(unwrapJsonb(s4LinkSql.calls[0].values[0]), [{ competitor_id: 77, username: 'origin_chef' }]);
+    assert.deepEqual(unwrapJsonb(s4Call.values[0]), [{ competitor_id: 77, username: 'origin_chef' }]);
     assert.equal(await linkSpecificCreatorsToEligibleFoldersSql(s4LinkSql, []), 0);
   });
 
@@ -220,6 +230,7 @@ describe('197.2 Unified 5-Surface x 4-Col Creators SSOT Across All 4 Consumers',
       if (/SELECT id, name, description/i.test(q)) return [{ id: 14, name: 'Camp 14', description: '', workspace_id: 2 }];
       if (/COUNT\(DISTINCT ksp\.pin_id\)::int as pin_count/i.test(q)) return [{ id: 33, keyword: 'linen', category: 'Home', pin_count: 5 }];
       if (/AS total_unique_pins/i.test(q)) return [{ total_unique_pins: 5, active_pins: 5, displaced_vault: 0, tracked_only_pins: 0, dead_pins: 0, total_catalog_saves: 100 }];
+      if (/SELECT DISTINCT cl\.workspace_id, cl\.username/i.test(q)) return [{ workspace_id: 2, username: 'linen_brand' }];
       return [];
     });
     await runKeywordFleetConsolidate({ sql: consSql, env: { MODE: 'folder_pin_partition', FOLDER_ID: '14', WORKSPACE_ID: '2' } });
@@ -281,6 +292,7 @@ describe('197.4 Safe, Idempotent Zero-Crawl Backfill & Ghost-Cleanup CLI', () =>
     folderDetailCache.set('ws:1:folder:5', { v: 1 });
     folderDetailCache.set('ws:2:folder:14', { v: 2 });
     const applySql = createMockSql((q) => {
+      if (/SELECT DISTINCT cl\.workspace_id, cl\.username/i.test(q)) return [{ workspace_id: 1, username: 'backfill_alpha' }];
       if (/INSERT INTO folder_competitor_items/i.test(q)) return [{ folder_id: 5, workspace_id: 1, competitor_id: 501 }];
       if (/DELETE FROM folder_competitor_items fci/i.test(q)) {
         return [

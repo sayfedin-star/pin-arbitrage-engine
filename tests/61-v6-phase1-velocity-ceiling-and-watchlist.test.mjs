@@ -184,7 +184,7 @@ describe('61. V6 Phase 1E — Two-Tier Velocity SSOT, 10M+ Ceiling Suppression &
     const healSql = createMockSql(() => []);
     await healCreatorCeilings(healSql, { includeSnapshots: true });
     assert.equal(healSql.calls.length, 3);
-    assert.match(healSql.calls[0].sql, /monthly_reach IN \(\$5, \$6\)[\s\S]*\(monthly_reach - delta_reach_24h\) IN \(\$7, \$8\)[\s\S]*\(monthly_reach - reach_delta_7d\) IN \(\$11, \$12\)[\s\S]*\(profile_views - delta_views_24h\) IN \(\$15, \$16\)[\s\S]*\(profile_views - views_delta_7d\) IN \(\$19, \$20\)/i);
+    assert.match(healSql.calls[0].sql, /WITH locked AS[\s\S]*monthly_reach IN \(\$\d+, \$\d+\)[\s\S]*\(monthly_reach - delta_reach_24h\) IN \(\$\d+, \$\d+\)[\s\S]*\(monthly_reach - reach_delta_7d\) IN \(\$\d+, \$\d+\)[\s\S]*\(profile_views - delta_views_24h\) IN \(\$\d+, \$\d+\)[\s\S]*\(profile_views - views_delta_7d\) IN \(\$\d+, \$\d+\)[\s\S]*ORDER BY username ASC[\s\S]*FOR NO KEY UPDATE/i);
     assert.ok(healSql.calls[0].values.every((v) => v === 10_000_000 || v === 10_000_001), 'Exact {10000000, 10000001} clamp healing preserves authentic >10M deltas');
     assert.match(healSql.calls[1].sql, /chs\.monthly_reach IN \(\$1, \$2\)[\s\S]*cp\.monthly_reach > \$3[\s\S]*NOT EXISTS/i);
 

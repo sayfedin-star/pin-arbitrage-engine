@@ -423,7 +423,9 @@ describe('175.3 [Item 4] Stage 6 maintenance-retention.mjs WORKSPACE_ID Parsing,
         [res.workspace_id, res.workspace_scope, res.prune.mode, res.prune.workspace_id, res.prune.enabled_workspace_count, res.total_deleted, res.analyzed_tables],
         [7, 'workspace:7', 'workspace_sweep', 7, 0, 0, 34]
       );
-      assert.equal(optOutSql.calls.some((c) => /^\s*(?:WITH[\s\S]*)?DELETE FROM\b/i.test(c.sql)), false, 'Opt-out workspace must execute 0 DELETE queries');
+      const optOutDeletes = optOutSql.calls.filter((c) => /^\s*(?:WITH[\s\S]*)?DELETE FROM\b/i.test(c.sql));
+      assert.equal(optOutDeletes.some((c) => !/DELETE FROM keyword_serp_(?:promoted_pins|guest_unresolved)\b/i.test(c.sql)), false, 'Opt-out workspace must execute 0 Class B/C history or global Class A DELETE queries');
+      assert.ok(optOutDeletes.length === 2 && optOutDeletes.every((c) => c.values.includes(7)), 'P2-5: Opt-out workspace-scoped sweep runs strictly workspace-scoped (ws=7) Class A 30d kspp/ksgu ephemeral prunes');
       assert.equal(optOutSql.calls.some((c) => /WHERE retention_enabled = TRUE/i.test(c.sql)), false, 'Scoped run must NOT query all-workspace retention list');
       const ghOut = await readTempFileText(outPath);
       const ghSum = await readTempFileText(sumPath);
