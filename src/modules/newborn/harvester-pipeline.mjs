@@ -10,7 +10,7 @@ import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
-import { normalizeEmptyAnnotationRetryEnabled, normalizeEmptyAnnotationRetryDays } from '../workspaces/settings-helpers.mjs';
+import { WORKSPACE_OPERATIONAL_DEFAULTS } from '../workspaces/settings-helpers.mjs';
 import { NewbornCookieRouter } from './cookie-router.mjs';
 import { resolveEffectiveNewbornSettings, resolveNewbornRawCookie } from './settings.mjs';
 import { getWorkspaceSettingsBundle, resolveVerifiedFolder } from '../workspaces/context.mjs';
@@ -256,8 +256,8 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   const discoveredTrends = [];
   const freshBoardsDiscovered = [];
   const surfaceDiagnostics = {};
-  const emptyAnnotationRetryEnabled = normalizeEmptyAnnotationRetryEnabled(wsSettings?.empty_annotation_retry_enabled, true);
-  const emptyAnnotationRetryDays = normalizeEmptyAnnotationRetryDays(wsSettings?.empty_annotation_retry_days, 7);
+  const emptyAnnotationRetryEnabled = WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_enabled;
+  const emptyAnnotationRetryDays = WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_days;
   const hasExplicitIntent = hasExplicitSeeds || Boolean(surfacesCfg.home_feed?.enabled);
   const chunkSize = resolveChunkSize(options, effectiveEnv);
   const maxWallClockMs = resolveWorkerWallClockBudgetMs(options, effectiveEnv);
@@ -268,7 +268,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     : (maxWallClockMs !== null ? (wallClockNow() + maxWallClockMs) : null);
   const maxAge = Number(settings.qualification?.max_age_days ?? 30);
   const minRepinsGate = Math.max(0, Number(settings.qualification?.min_repin_count ?? 0));
-  const minSavesGate = Math.max(0, Number(settings.qualification?.min_save_count ?? 0));
+  const minSavesGate = Math.max(0, Number(settings.qualification?.min_save_count ?? WORKSPACE_OPERATIONAL_DEFAULTS.min_save_count));
 
   try {
     await reportProgress('harvesting', '1. Scrolling enabled Pinterest extraction paths…', 8);

@@ -252,10 +252,10 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
                   ${renderPinTargetField('Pins / Board', 'huntPaths.boards.target_pins_per_board', 'Pins per board target', 10, 400, 10)}
                   ${renderPinTargetField('Home Feed Pins', 'huntPaths.home_feed.target_pins', 'Home Feed target pins', 10, 2000, 10)}
                 </div>
-                <div class="pt-2 border-t pae-border flex items-center justify-end">
-                  <button type="button" @click="savePinTargetsToWorkspaceSettings()" :disabled="isSavingPinTargets"
-                          class="pae-btn-pri px-2.5 py-1 rounded-lg disabled:opacity-50 text-[11px]"
-                          x-text="isSavingPinTargets ? 'Saving...' : 'Save Defaults'"></button>
+                <div class="pt-2 border-t pae-border flex items-center justify-between gap-2">
+                  <span class="text-[10px] pae-muted">Applies to this hunt only</span>
+                  <button type="button" @click="resetPinTargetsToDefaults()"
+                          class="pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold">Reset</button>
                 </div>
               </div>
             </template>

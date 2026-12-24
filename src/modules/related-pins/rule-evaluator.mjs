@@ -18,6 +18,8 @@ import { isPinTombstoned, liveMasterPinPredicateSql } from '../../lib/live-pin-s
 import {
   DEFAULT_WORKSPACE_ID,
   DEFAULT_WORKSPACE_SETTINGS,
+  WORKSPACE_OPERATIONAL_DEFAULTS,
+  normalizeWorkspacePinGraphRules,
   normalizePinGraphRules,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
@@ -85,14 +87,18 @@ export function resolvePinVerifiedAgeDays(pin, nowMs = Date.now()) {
 }
 
 /**
- * Merges workspace defaults, campaign folder overrides, and per-request overrides
- * into a canonical `pin_graph_rules` object using `normalizePinGraphRules`.
+ * Merges workspace defaults (5 user-configurable keys + internalized operational constants),
+ * campaign folder overrides, and per-request overrides into a canonical `pin_graph_rules` object.
  */
 export function mergeCampaignPinGraphRules(workspaceRules = {}, folderRules = {}, overrideRules = {}) {
-  const base = normalizePinGraphRules(
+  const cleanWs = normalizeWorkspacePinGraphRules(
     isPlainObject(workspaceRules) ? workspaceRules : {},
     DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules
   );
+  const base = {
+    ...cleanWs,
+    ...WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules
+  };
   const withFolder = isPlainObject(folderRules) && Object.keys(folderRules).length > 0
     ? normalizePinGraphRules(folderRules, base)
     : base;
@@ -161,8 +167,11 @@ export async function planSeedDedupAndReuse(sql, {
 } = {}) {
   const wid = workspaceId === undefined ? DEFAULT_WORKSPACE_ID : parsePositiveWorkspaceId(workspaceId);
   const fid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
-  const mergedRules = normalizePinGraphRules(rules, DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules);
-  const dedupDays = Math.max(1, Math.min(365, Number(mergedRules.seed_dedup_days) || 14));
+  const mergedRules = normalizePinGraphRules(rules, {
+    ...DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules,
+    ...WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules
+  });
+  const dedupDays = Math.max(1, Math.min(365, Number(mergedRules.seed_dedup_days) || WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules.seed_dedup_days));
 
   const normalizedSeeds = new Map();
   for (const item of (Array.isArray(seedPins) ? seedPins : [])) {

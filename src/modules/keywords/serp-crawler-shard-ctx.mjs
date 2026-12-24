@@ -9,6 +9,7 @@
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import {
+  WORKSPACE_OPERATIONAL_DEFAULTS,
   getWorkspaceSettingsBundle,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
@@ -58,13 +59,13 @@ function resolveShardIndex(explicitIndex) {
 }
 
 /**
- * Resolves effective capsule mode honoring `workspace_settings.default_capsule_mode`.
+ * Resolves effective capsule mode honoring explicit per-run override, else internalized SSOT default.
  */
-export function resolveEffectiveCapsuleMode(explicitMode, wsSettings = null) {
+export function resolveEffectiveCapsuleMode(explicitMode) {
   const rawExplicit = typeof explicitMode === 'string' ? explicitMode.trim().toLowerCase() : '';
   if (rawExplicit === 'raw_capsule') return 'raw_capsule';
   if (rawExplicit === 'smart_compound') return 'smart_compound';
-  return wsSettings?.default_capsule_mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
+  return WORKSPACE_OPERATIONAL_DEFAULTS.default_capsule_mode;
 }
 
 /**

@@ -47,20 +47,28 @@ export function runLiveReadOnlyEvaluatorsTests() {
   assert.equal(evaluateWorkspaceSettingsPayload({
     success: true,
     workspace_id: 2,
-    settings: { min_repin_count: 20, default_serp_top_n: 25, extraction_targets: { boards: { max_boards_per_keyword: 5 } } }
+    settings: { min_repin_count: 1500, default_serp_top_n: 25, pin_graph_rules: { linkless_only: false, engine_mode: 'seo_pure', min_saves: 100, min_repins: 1500, max_pin_age_days: 30 } }
   }).pass, true);
   assert.equal(evaluateWorkspaceSettingsPayload({
     success: true, workspace_id: 2,
-    settings: { min_repin_count: 20, default_serp_top_n: 100, extraction_targets: { boards: { max_boards_per_keyword: 5 } } }
+    settings: { min_repin_count: 20, default_serp_top_n: 100 }
   }).pass, false, 'default_serp_top_n > 50 must fail');
   assert.equal(evaluateWorkspaceSettingsPayload({
     success: true, workspace_id: 2,
-    settings: { min_repin_count: 20, default_serp_top_n: 4, extraction_targets: { boards: { max_boards_per_keyword: 5 } } }
+    settings: { min_repin_count: 20, default_serp_top_n: 4 }
   }).pass, false, 'default_serp_top_n < 5 must fail');
   assert.equal(evaluateWorkspaceSettingsPayload({
     success: true, workspace_id: 2,
-    settings: { min_repin_count: 20, extraction_targets: { boards: { max_boards_per_keyword: 5 } } }
+    settings: { min_repin_count: 20 }
   }).pass, false, 'missing default_serp_top_n must fail');
+  assert.equal(evaluateWorkspaceSettingsPayload({
+    success: true, workspace_id: 2,
+    settings: { min_repin_count: 1500, default_serp_top_n: 25, extraction_targets: { boards: { max_boards_per_keyword: 5 } } }
+  }).pass, false, 'retired extraction_targets must fail');
+  assert.equal(evaluateWorkspaceSettingsPayload({
+    success: true, workspace_id: 2,
+    settings: { min_repin_count: 1500, default_serp_top_n: 25, pin_graph_rules: { max_pages: 20 } }
+  }).pass, false, 'retired pin_graph_rules.max_pages must fail');
 
   assert.equal(evaluateCookieWriteOnlyPayload({
     success: true,

@@ -9,11 +9,12 @@
  */
 
 import { withDbRetry } from '../../src/db/client.mjs';
-import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { activeVelocityCampaignFilterSql, assertSafeTableAlias, makeRawSqlFragment } from '../../src/lib/sql-guards.mjs';
-import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
-import { normalizeEmptyAnnotationRetryEnabled, normalizeEmptyAnnotationRetryDays } from '../../src/modules/workspaces/settings-helpers.mjs';
-import { redactSecrets } from '../../src/http/security-and-response.mjs';
+import {
+  WORKSPACE_OPERATIONAL_DEFAULTS,
+  normalizeEmptyAnnotationRetryEnabled,
+  normalizeEmptyAnnotationRetryDays
+} from '../../src/modules/workspaces/settings-helpers.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 const ISO_TS_PG_REGEX = '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:[.][0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})$';
@@ -31,35 +32,10 @@ export function resolvePhase1BForceFlags(options = {}) {
   return { force, forceDeep, bypassSameDaySkip: Boolean(force || forceDeep || options?.skipSameDayUtc === false) };
 }
 
-export async function resolvePhase1BEmptyAnnotationRetryConfig(sql, { workspaceId = null, logPrefix = '[Velocity]' } = {}) {
-  const cleanWorkspaceId = toPositiveIntOrNull(workspaceId);
-  let wsSettings = null;
-  if (cleanWorkspaceId !== null) {
-    wsSettings = await getWorkspaceSettings(sql, cleanWorkspaceId).catch((err) => {
-      if (isFatalPgSqlError(err)) throw err;
-      console.warn(`${logPrefix} Workspace ${cleanWorkspaceId} settings lookup warning:`, redactSecrets(err?.message || String(err)));
-      return null;
-    });
-  } else if (typeof sql === 'function') {
-    wsSettings = await sql`
-      WITH ws_retry AS (
-        SELECT
-          COALESCE(CASE WHEN LOWER(COALESCE(ws.extraction_targets->>'empty_annotation_retry_enabled', '')) IN ('true', 'false') THEN (ws.extraction_targets->>'empty_annotation_retry_enabled')::boolean ELSE NULL END, TRUE) AS retry_enabled,
-          COALESCE(CASE WHEN (ws.extraction_targets->>'empty_annotation_retry_days') ~ '^[0-9]+$' THEN (ws.extraction_targets->>'empty_annotation_retry_days')::int ELSE NULL END, 7) AS retry_days
-        FROM workspaces w LEFT JOIN workspace_settings ws ON ws.workspace_id = w.id
-      )
-      SELECT COALESCE(BOOL_OR(retry_enabled), FALSE) AS empty_annotation_retry_enabled,
-        (MIN(retry_days) FILTER (WHERE retry_enabled = TRUE))::int AS empty_annotation_retry_days
-      FROM ws_retry;
-    `.then((rows) => rows?.[0] || null).catch((err) => {
-      if (isFatalPgSqlError(err)) throw err;
-      console.warn(`${logPrefix} Global workspace settings lookup warning:`, redactSecrets(err?.message || String(err)));
-      return null;
-    });
-  }
+export async function resolvePhase1BEmptyAnnotationRetryConfig() {
   return {
-    emptyAnnotationRetryEnabled: normalizeEmptyAnnotationRetryEnabled(wsSettings?.empty_annotation_retry_enabled, true),
-    emptyAnnotationRetryDays: normalizeEmptyAnnotationRetryDays(wsSettings?.empty_annotation_retry_days, 7)
+    emptyAnnotationRetryEnabled: WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_enabled,
+    emptyAnnotationRetryDays: WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_days
   };
 }
 

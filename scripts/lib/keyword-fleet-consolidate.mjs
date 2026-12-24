@@ -114,7 +114,6 @@ async function catchPage1NewbornPinsSql(sql, {
         AND GREATEST(0.0, EXTRACT(EPOCH FROM (${effectiveNowIso}::timestamptz - ump.created_at_pinterest)) / 86400.0)
             <= GREATEST(1, LEAST(3650, COALESCE(ws.max_pin_age_days, 30)))
         AND (GREATEST(0, COALESCE(ws.min_repin_count, 1500)) <= 0 OR COALESCE(ump.repin_count, 0) >= GREATEST(0, COALESCE(ws.min_repin_count, 1500)))
-        AND (GREATEST(0, COALESCE(ws.min_save_count, 0)) <= 0 OR COALESCE(ump.save_count, 0) >= GREATEST(0, COALESCE(ws.min_save_count, 0)))
         AND ${activeNewbornCampaignFilterSql(sql, 'kf')}
         ${widClause}
         ${folderClause}

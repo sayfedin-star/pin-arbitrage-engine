@@ -2,9 +2,9 @@
  * src/ui/settings/settings-cards.mjs
  *
  * Calm Slate Monochrome SSR fragments for Settings Cards 1–3:
- * 1. Global Discovery & SERP Defaults (including Default Capsule Mode & Extraction Targets)
- * 2. Watchlist Full-Sweep Cadence (Every 7 / 14 / 21 / 30 days)
- * 3. Related Pins Graph Rules (All 8 canonical keys)
+ * 1. Global Discovery & SERP Defaults (6 user-configurable controls)
+ * 2. Watchlist Automation & Full-Sweep Cadence (4 user-configurable controls)
+ * 3. Related Pins Graph Rules (5 user-configurable keys)
  */
 
 import { renderIcon } from '../shared/pae-icon.mjs';
@@ -13,7 +13,6 @@ const LBL = 'block text-[11px] font-mono uppercase pae-muted mb-1';
 const NUM_INPUT = 'pae-input pae-num w-full px-3 py-2 bg-slate-50 dark:bg-slate-950';
 const SEL_INPUT = 'pae-input w-full px-3 py-2 bg-slate-50 dark:bg-slate-950';
 const CHK = 'rounded border-slate-300 dark:border-slate-700 text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer';
-const EXT_NUM = 'pae-input pae-num w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900';
 const TOGGLE_ON = 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800';
 const TOGGLE_OFF = 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700';
 
@@ -32,26 +31,7 @@ function renderToggleCard({ id, title, desc, model, defaultOn = false, pad = 'p-
   </div>`;
 }
 
-function renderExtractionTargetCard({ id, label, checkLabel, checkModel, numModel, min, max, hint, hintExpr = '', numAria = '' }) {
-  const header = checkModel
-    ? `<div class="flex items-center justify-between gap-1"><label for="${id}" class="text-[11px] font-semibold text-slate-700 dark:text-slate-300">${label}</label><input type="checkbox" aria-label="${checkLabel}" x-model="${checkModel}" class="${CHK}" /></div>`
-    : `<label for="${id}" class="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">${label}</label>`;
-  return `<div class="p-3 pae-panel space-y-1.5">
-    ${header}
-    <input id="${id}" type="number" min="${min}" max="${max}" aria-describedby="${id}-hint" x-model.number="${numModel}"${numAria ? ` aria-label="${numAria}"` : ''} class="${EXT_NUM}" />
-    <p id="${id}-hint" class="text-[10px] pae-num leading-snug pae-muted"${hintExpr ? ` x-text="${hintExpr}"` : ''}>${hint}</p>
-  </div>`;
-}
-
 export function getSettingsCoreCardsHtml() {
-  const extractionCards = [
-    renderExtractionTargetCard({ id: 'ext-search', label: 'Search', checkLabel: 'Enable Search extraction', checkModel: 'form.extraction_targets.search.enabled', numModel: 'form.extraction_targets.search.target_pins', min: 10, max: 1000, hint: 'Auth ~820/query · Guest 2 pages + creator lookup' }),
-    renderExtractionTargetCard({ id: 'ext-boards', label: 'Boards / Keyword', checkLabel: 'Enable Boards extraction', checkModel: 'form.extraction_targets.boards.enabled', numModel: 'form.extraction_targets.boards.max_boards_per_keyword', min: 1, max: 50, numAria: 'Max boards per keyword', hint: 'Default 5 · ~820 fresh · Zero-cookie (cap 50)' }),
-    renderExtractionTargetCard({ id: 'ext-board-pins', label: 'Pins / Board', numModel: 'form.extraction_targets.boards.target_pins_per_board', min: 10, max: 400, hint: 'Auth ~360 · Zero-cookie 250/pg', hintExpr: "'Auth ~360 · Zero-cookie 250/pg · ' + boardPagesHint()" }),
-    renderExtractionTargetCard({ id: 'ext-ideas', label: 'Idea Page', checkLabel: 'Enable Idea Page extraction', checkModel: 'form.extraction_targets.idea_page.enabled', numModel: 'form.extraction_targets.idea_page.target_pins', min: 10, max: 1000, hint: 'Auth ~560/topic · Auto-pivots when Search ON' }),
-    renderExtractionTargetCard({ id: 'ext-home', label: 'Home Feed', checkLabel: 'Enable Home Feed extraction', checkModel: 'form.extraction_targets.home_feed.enabled', numModel: 'form.extraction_targets.home_feed.target_pins', min: 10, max: 2000, hint: 'Auth 1,900+ scroll · Cookie required' })
-  ].join('');
-
   return `
       <!-- Card 1: Global Discovery & SERP Defaults -->
       <section aria-labelledby="settings-card-discovery-title" class="pae-card p-5 space-y-5">
@@ -61,11 +41,11 @@ export function getSettingsCoreCardsHtml() {
           </div>
           <div>
             <h2 id="settings-card-discovery-title" class="text-sm font-semibold pae-text">Global Discovery &amp; SERP Defaults</h2>
-            <p class="text-xs pae-muted">Default qualification thresholds, SERP depth, capsule mode, and surface extraction targets.</p>
+            <p class="text-xs pae-muted">Default qualification thresholds, SERP depth, guest discovery mode, and Newborn re-hunt cadence.</p>
           </div>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label for="set-max-age" class="${LBL}">Max Pin Age (days)</label>
             <input id="set-max-age" type="number" min="1" max="3650" x-model.number="form.max_pin_age_days" class="${NUM_INPUT}" />
@@ -74,13 +54,9 @@ export function getSettingsCoreCardsHtml() {
             <label for="set-min-repins" class="${LBL}">Min Re-pins</label>
             <input id="set-min-repins" type="number" min="0" max="10000000" x-model.number="form.min_repin_count" class="${NUM_INPUT}" />
           </div>
-          <div>
-            <label for="set-min-saves" class="${LBL}">Min Saves (0 = ignored)</label>
-            <input id="set-min-saves" type="number" min="0" max="10000000" x-model.number="form.min_save_count" class="${NUM_INPUT}" />
-          </div>
         </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-slate-100 dark:border-slate-800">
+        <div class="pt-3 border-t border-slate-100 dark:border-slate-800">
           <div>
             <label for="set-top-n" class="${LBL} mb-1.5">Default SERP Top N (5–50)</label>
             <div class="flex items-center gap-1.5 mb-2 flex-wrap">
@@ -95,29 +71,6 @@ export function getSettingsCoreCardsHtml() {
               </template>
             </div>
             <input id="set-top-n" type="number" min="5" max="50" x-model.number="form.default_serp_top_n" class="${NUM_INPUT}" />
-          </div>
-
-          <div>
-            <span class="${LBL} mb-1.5">Default Capsule Mode</span>
-            <div class="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border pae-border w-full" role="group" aria-label="Default capsule mode">
-              <button
-                type="button"
-                @click="form.default_capsule_mode = 'smart_compound'"
-                :aria-pressed="form.default_capsule_mode === 'smart_compound' ? 'true' : 'false'"
-                class="flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
-                :class="form.default_capsule_mode === 'smart_compound' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'">
-                Smart Compound
-              </button>
-              <button
-                type="button"
-                @click="form.default_capsule_mode = 'raw_capsule'"
-                :aria-pressed="form.default_capsule_mode === 'raw_capsule' ? 'true' : 'false'"
-                class="flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
-                :class="form.default_capsule_mode === 'raw_capsule' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'">
-                Raw Capsule
-              </button>
-            </div>
-            <p class="text-[11px] pae-muted mt-1.5">Saved per workspace in database settings for Discovery Studio &amp; Campaign intake.</p>
           </div>
         </div>
 
@@ -156,27 +109,7 @@ export function getSettingsCoreCardsHtml() {
               </template>
             </div>
             <p class="text-[11px] pae-muted">Default re-hunt schedule inherited by campaigns unless overridden.</p>
-            <div class="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-              <label for="set-newborn-max-daily-campaigns" class="text-[11px] font-semibold pae-text">Daily Re-Hunt Cap (1–50)</label>
-              <input
-                id="set-newborn-max-daily-campaigns"
-                type="number"
-                min="1"
-                max="50"
-                x-model.number="form.newborn_max_daily_campaigns"
-                aria-label="Max daily automated Newborn re-hunt campaigns (1 to 50)"
-                class="pae-input pae-num w-20 px-2 py-1 rounded-lg bg-white dark:bg-slate-900" />
-            </div>
           </div>
-        </div>
-
-        <!-- Default Extraction Targets -->
-        <div class="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-          <div class="flex items-center justify-between">
-            <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">Default Extraction Targets</h3>
-            <span class="text-[11px] font-mono pae-muted">Applied across Discovery launches</span>
-          </div>
-          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">${extractionCards}</div>
         </div>
       </section>
 
@@ -239,22 +172,10 @@ export function getSettingsCoreCardsHtml() {
               model: 'form.watchlist_pins_auto_related_enabled',
               defaultOn: false
             })}
-            <div class="flex items-center justify-between gap-3 transition-opacity" :class="form.watchlist_pins_auto_related_enabled ? '' : 'opacity-50'">
-              <label for="set-wl-pins-related-limit" class="text-xs font-semibold text-slate-700 dark:text-slate-300">Watchlist Seed Pins / Run (10–50)</label>
-              <input
-                id="set-wl-pins-related-limit"
-                type="number"
-                min="10"
-                max="50"
-                :disabled="!form.watchlist_pins_auto_related_enabled"
-                x-model.number="form.watchlist_pins_related_limit"
-                aria-label="Watchlist Seed Pins per Run (10 to 50)"
-                class="pae-input pae-num w-24 px-2.5 py-1.5 bg-slate-50 dark:bg-slate-950 disabled:cursor-not-allowed" />
-            </div>
           </div>
         </section>
 
-        <!-- Card 3: Related Pins Graph Rules (All 8 Keys) -->
+        <!-- Card 3: Related Pins Graph Rules (5 User-Configurable Keys) -->
         <section aria-labelledby="settings-card-graph-title" class="lg:col-span-7 pae-card p-5 space-y-4">
           <div class="flex items-center gap-2.5 border-b pae-border pb-3">
             <div class="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
@@ -283,7 +204,7 @@ export function getSettingsCoreCardsHtml() {
             <p id="pg-engine-mode-hint" class="text-[11px] pae-muted mt-1">SEO Pure Match prioritizes higher external-link density and cleaner topical overlap across Related Pins and Deep Graph crawls.</p>
           </div>
 
-          <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label for="pg-min-saves" class="${LBL}">Min Saves</label>
               <input id="pg-min-saves" type="number" min="0" max="10000000" x-model.number="form.pin_graph_rules.min_saves" class="${NUM_INPUT}" />
@@ -295,22 +216,6 @@ export function getSettingsCoreCardsHtml() {
             <div>
               <label for="pg-max-age" class="${LBL}">Max Pin Age (days)</label>
               <input id="pg-max-age" type="number" min="1" max="3650" x-model.number="form.pin_graph_rules.max_pin_age_days" class="${NUM_INPUT}" />
-            </div>
-            <div>
-              <label for="pg-match-mode" class="${LBL}">Match Mode</label>
-              <select id="pg-match-mode" aria-describedby="pg-match-mode-hint" x-model="form.pin_graph_rules.match_mode" class="${SEL_INPUT}">
-                <option value="all">All Thresholds (AND)</option>
-                <option value="any">Any Threshold (OR)</option>
-              </select>
-              <p id="pg-match-mode-hint" class="text-[10px] pae-muted mt-1" x-text="form.pin_graph_rules.match_mode === 'any' ? 'Requires EITHER Min Saves OR Min Re-pins (Max Pin Age &amp; Linkless gates always apply).' : 'Requires BOTH Min Saves AND Min Re-pins (within Max Pin Age &amp; Linkless gates).'">Requires BOTH Min Saves AND Min Re-pins (within Max Pin Age &amp; Linkless gates).</p>
-            </div>
-            <div>
-              <label for="pg-max-pages" class="${LBL}">Max Graph Pages</label>
-              <input id="pg-max-pages" type="number" min="1" max="200" x-model.number="form.pin_graph_rules.max_pages" class="${NUM_INPUT}" />
-            </div>
-            <div>
-              <label for="pg-dedup-days" class="${LBL}">Seed Dedup (days)</label>
-              <input id="pg-dedup-days" type="number" min="1" max="365" x-model.number="form.pin_graph_rules.seed_dedup_days" class="${NUM_INPUT}" />
             </div>
           </div>
         </section>

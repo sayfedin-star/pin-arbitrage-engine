@@ -51,24 +51,14 @@ export function getKeywordsClientLifecycleMembers() {
             this.intakeForm.serp_top_n_override = false;
             this.intakeForm.guest_only_discovery = Boolean(s.guest_only_discovery);
             if (s.default_country) this.intakeForm.country = String(s.default_country).toUpperCase();
-            if (s.default_capsule_mode === 'raw_capsule' || s.default_capsule_mode === 'smart_compound') this.intakeForm.capsule_mode = s.default_capsule_mode;
-            if (s.extraction_targets && typeof s.extraction_targets === 'object') {
-              const et = s.extraction_targets;
-              this.intakeForm.surfaces = {
-                search: et.search?.enabled !== false,
-                idea_page: et.idea_page?.enabled !== false,
-                boards: et.boards?.enabled !== false,
-                home_feed: Boolean(et.home_feed?.enabled)
-              };
-            }
             this.fleetDispatchMaxPins = Math.min(50, Math.max(5, this.appSettings.default_serp_top_n || 25));
-            if (s.pin_graph_rules && s.extraction_targets) this._fullSettingsLoaded = true;
+            if (s.pin_graph_rules) this._fullSettingsLoaded = true;
           };
           const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
             ? window.PAE.getBootstrapSlice('workspace_settings')
             : null;
           const hasBootScalars = Boolean(boot && typeof boot === 'object' && boot.settings && typeof boot.settings === 'object');
-          const hasBootFull = Boolean(hasBootScalars && boot.settings.pin_graph_rules && boot.settings.extraction_targets);
+          const hasBootFull = Boolean(hasBootScalars && boot.settings.pin_graph_rules);
           if (hasBootFull || (!requireFull && hasBootScalars)) {
             applySettings(boot);
             this._fullSettingsLoaded = hasBootFull;

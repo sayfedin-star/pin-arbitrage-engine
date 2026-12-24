@@ -19,7 +19,7 @@ import {
   slimVisualObjects, slimAnnotationsWithLinks, slimSeoRelatedInterests
 } from '../src/domain/pin-intelligence-slim.mjs';
 import {
-  DEFAULT_PIN_GRAPH_RULES, normalizePinGraphRules, isStage1AnnotationCheckSatisfied,
+  WORKSPACE_OPERATIONAL_DEFAULTS, normalizePinGraphRules, isStage1AnnotationCheckSatisfied,
   buildStage1DeepDnaMetaPatch
 } from '../src/modules/workspaces/settings-stage1-helpers.mjs';
 import {
@@ -108,8 +108,8 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
     const sharded = await loadShardedCandidatesForSeed(reloadSql, { pinId: '999000000001', workerIndex: 1, workerTotal: 20 });
     assert.deepEqual([sharded[0].clean_domain, sharded[0].is_linkless], ['shop-example.com', false]);
 
-    // Backend + UI campaign pin-graph default match_mode === 'all'
-    assert.deepEqual([DEFAULT_PIN_GRAPH_RULES.match_mode, normalizePinGraphRules({}).match_mode, mergeCampaignPinGraphRules({}, {}, {}).match_mode], ['all', 'all', 'all']);
+    // Backend operational SSOT & campaign pin-graph default match_mode === 'all'; /settings form holds 5 user-configurable keys
+    assert.deepEqual([WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules.match_mode, normalizePinGraphRules({}).match_mode, mergeCampaignPinGraphRules({}, {}, {}).match_mode], ['all', 'all', 'all']);
     const folderUi = vm.runInNewContext(`({ ${getFoldersClientSettingsMembers()} })`, {});
     assert.deepEqual([
       folderUi.workspaceSettingsDefaults.pin_graph_rules.match_mode,
@@ -117,7 +117,7 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
       folderUi._normalizePinGraphRules({}, {}).match_mode
     ], ['all', 'all', 'all']);
     const settingsForm = vm.runInNewContext(`${getSettingsClientConstantsAndDefaultsJs()}; buildDefaultForm();`, {});
-    assert.equal(settingsForm.pin_graph_rules.match_mode, 'all');
+    assert.deepEqual(Object.keys(settingsForm.pin_graph_rules).sort(), ['engine_mode', 'linkless_only', 'max_pin_age_days', 'min_repins', 'min_saves']);
   });
 
   it('2. marks confirmed 404/410 pins archived_404 (0 carry-forward metrics) and blocks Day-1 NULL save stubs', async () => {
@@ -384,55 +384,58 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
         assert.equal(rawBody.includes('"newborn_settings"'), false, 'raw newborn_settings column must never leak');
       };
 
-      // 1a) Strict uniform HTTP 400 on ANY out-of-bounds / off-enum PATCH (zero silent clamping)
+      // 1a) Strict uniform HTTP 400 on ANY out-of-bounds / off-enum / retired micro-knob PATCH (zero silent clamping)
       for (const badPayload of [
         { max_pin_age_days: 9999 },
         { min_repin_count: 12_000_000 },
-        { min_save_count: -1 },
+        { min_save_count: 0 },
         { default_serp_top_n: 51 },
-        { watchlist_pins_related_limit: 9 },
+        { watchlist_pins_related_limit: 30 },
         { default_newborn_cadence_days: 99 },
         { watchlist_sweep_interval_days: 15 },
-        { extraction_targets: { search: { enabled: true, target_pins: 9999 } } },
-        { pin_graph_rules: { max_pages: 999 } },
+        { extraction_targets: { search: { enabled: true, target_pins: 500 } } },
+        { pin_graph_rules: { max_pages: 20 } },
+        { pin_graph_rules: { match_mode: 'all' } },
+        { pin_graph_rules: { seed_dedup_days: 14 } },
         { max_pin_age_days: 0 }
       ]) {
         const badRes = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: AUTH_HDR, payload: badPayload });
         assert.equal(badRes.statusCode, 400, `Expected 400 for ${JSON.stringify(badPayload)}, got ${badRes.statusCode}: ${badRes.body}`);
       }
-      const stripLegacyRel = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: AUTH_HDR, payload: { extraction_targets: { related_pins: { enabled: true, target_pins: 300 } } } });
-      assert.equal(stripLegacyRel.statusCode, 200);
-      assert.equal('related_pins' in stripLegacyRel.json().settings.extraction_targets, false);
 
-      // 1b) Valid-boundary PATCH /api/workspaces/settings -> updates bounds & search target WITHOUT clobbering extra extraction_targets or pin_graph_rules
+      // 1b) Valid-boundary PATCH /api/workspaces/settings -> updates bounds WITHOUT clobbering taxonomy DB fields or pin_graph_rules
+      dbRow.extraction_targets.dismissed_creator_handles = ['spam_handle'];
       const rWs = await app.inject({
         method: 'PATCH', url: '/api/workspaces/settings', headers: AUTH_HDR,
-        payload: { max_pin_age_days: 3650, min_repin_count: 10_000_000, min_save_count: 8_500_000, extraction_targets: { search: { enabled: true, target_pins: 600 } } }
+        payload: { max_pin_age_days: 3650, min_repin_count: 10_000_000 }
       });
       assert.equal(rWs.statusCode, 200, rWs.body);
       assertNoSecretLeak(rWs.body);
-      assert.deepEqual([dbRow.max_pin_age_days, dbRow.min_repin_count, dbRow.min_save_count], [3650, 10_000_000, 8_500_000]);
-      assert.deepEqual([dbRow.extraction_targets.taxonomy_refresh_days, dbRow.extraction_targets.empty_annotation_retry_days, dbRow.extraction_targets.default_capsule_mode, dbRow.extraction_targets.search.target_pins, dbRow.extraction_targets.boards.max_boards_per_keyword], [14, 10, 'raw_capsule', 600, 8]);
-      assert.deepEqual([dbRow.pin_graph_rules.min_saves, dbRow.pin_graph_rules.min_repins, dbRow.pin_graph_rules.linkless_only, dbRow.pin_graph_rules.max_pages, dbRow.pin_graph_rules.match_mode], [500, 2500, true, 45, 'all']);
+      assert.deepEqual([dbRow.max_pin_age_days, dbRow.min_repin_count, dbRow.min_save_count], [3650, 10_000_000, 0]);
+      assert.deepEqual([dbRow.extraction_targets.taxonomy_refresh_days, dbRow.extraction_targets.dismissed_creator_handles], [14, ['spam_handle']]);
+      assert.deepEqual([dbRow.pin_graph_rules.min_saves, dbRow.pin_graph_rules.min_repins, dbRow.pin_graph_rules.linkless_only], [500, 2500, true]);
+      assert.deepEqual(Object.keys(dbRow.pin_graph_rules).sort(), ['engine_mode', 'linkless_only', 'max_pin_age_days', 'min_repins', 'min_saves']);
 
       // 2) Partial PATCH /api/workspaces/settings with canonical keys -> updates without clobbering sibling nested objects
       const rAlias = await app.inject({
         method: 'PATCH', url: '/api/workspaces/settings', headers: AUTH_HDR,
-        payload: { max_pin_age_days: 180, min_save_count: 9_250_000, pin_graph_rules: { engine_mode: 'both' } }
+        payload: { max_pin_age_days: 180, pin_graph_rules: { engine_mode: 'both' } }
       });
       assert.equal(rAlias.statusCode, 200, rAlias.body);
       assertNoSecretLeak(rAlias.body);
-      assert.deepEqual([dbRow.max_pin_age_days, dbRow.min_save_count, dbRow.pin_graph_rules.engine_mode], [180, 9_250_000, 'both']);
-      assert.deepEqual([dbRow.extraction_targets.taxonomy_refresh_days, dbRow.extraction_targets.empty_annotation_retry_days, dbRow.extraction_targets.default_capsule_mode], [14, 10, 'raw_capsule']);
-      assert.deepEqual([dbRow.pin_graph_rules.min_saves, dbRow.pin_graph_rules.min_repins, dbRow.pin_graph_rules.linkless_only, 'auto_trigger_enabled' in dbRow.pin_graph_rules, dbRow.pin_graph_rules.max_pages, dbRow.pin_graph_rules.seed_dedup_days], [500, 2500, true, false, 45, 21]);
+      assert.deepEqual([dbRow.max_pin_age_days, dbRow.pin_graph_rules.engine_mode], [180, 'both']);
+      assert.deepEqual([dbRow.extraction_targets.taxonomy_refresh_days, dbRow.extraction_targets.dismissed_creator_handles], [14, ['spam_handle']]);
+      assert.deepEqual([dbRow.pin_graph_rules.min_saves, dbRow.pin_graph_rules.min_repins, dbRow.pin_graph_rules.linkless_only, 'auto_trigger_enabled' in dbRow.pin_graph_rules], [500, 2500, true, false]);
 
-      // 3) Canonical lean GET /api/workspaces/settings returns strictly 5 keys, cookie_status & zero secrets
+      // 3) Canonical lean GET /api/workspaces/settings returns strictly 5 envelope keys, kept settings, cookie_status & zero secrets
       const rGet = await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: AUTH_HDR });
       assert.equal(rGet.statusCode, 200, rGet.body);
       assertNoSecretLeak(rGet.body);
       const body = rGet.json();
       assert.deepEqual(Object.keys(body).sort(), ['cookie_status', 'settings', 'success', 'workspace_id', 'zone_a_guard']);
-      assert.deepEqual([body.settings.max_pin_age_days, body.settings.min_save_count, body.settings.pin_graph_rules.engine_mode, body.settings.pin_graph_rules.min_saves], [180, 9_250_000, 'both', 500]);
+      assert.deepEqual([body.settings.max_pin_age_days, body.settings.pin_graph_rules.engine_mode, body.settings.pin_graph_rules.min_saves], [180, 'both', 500]);
+      assert.equal('min_save_count' in body.settings, false);
+      assert.equal('extraction_targets' in body.settings, false);
       assert.equal('schedule' in body, false);
       assert.deepEqual([body.cookie_status.has_cookie, body.cookie_status.preview, body.cookie_status.cookie_health], [true, '[CONFIGURED]', 'valid']);
       for (const dropped of ['surfaces_catalog', 'valid_upload_provenance', 'l1_interests_catalog', 'supported_trend_types', 'supported_countries']) {

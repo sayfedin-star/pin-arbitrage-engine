@@ -17,7 +17,7 @@ import { fetchKeywordTypeahead } from '../keywords/typeahead.mjs';
 import { listKeywordExpansions } from '../keywords/expansion-engine.mjs';
 import { hydrateTermsFromGlobalKnowledge } from '../keywords/taxonomy-knowledge-ssot.mjs';
 import { resolveTrendsLatestAvailableDate, harvestGrowingTrendsSurface, resolveIdeaPageIntelligence } from './surface-trends.mjs';
-import { resolveVerifiedFolder, getWorkspaceSettings } from '../workspaces/context.mjs';
+import { WORKSPACE_OPERATIONAL_DEFAULTS, resolveVerifiedFolder, getWorkspaceSettings } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
 import { upsertClusterKeywords } from './cluster-keywords-repo.mjs';
 import {
@@ -199,7 +199,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
   const rawCapsuleMode = options.capsuleMode ?? options.capsule_mode ?? null;
   const cleanCapsuleMode = typeof rawCapsuleMode === 'string' ? rawCapsuleMode.trim().toLowerCase() : '';
   const explicitCapsuleMode = cleanCapsuleMode === 'raw_capsule' ? 'raw_capsule' : (cleanCapsuleMode === 'smart_compound' ? 'smart_compound' : null);
-  const defaultCapsuleMode = explicitCapsuleMode || (wsSettings?.default_capsule_mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound');
+  const defaultCapsuleMode = explicitCapsuleMode || WORKSPACE_OPERATIONAL_DEFAULTS.default_capsule_mode;
 
   const typeaheadQueries = buildTypeaheadExpansionQueries(seedKeyword, l1Interest);
   const typeaheadSem = new Semaphore(4);

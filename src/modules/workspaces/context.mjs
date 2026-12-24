@@ -23,10 +23,11 @@ import {
 import {
   DEFAULT_WORKSPACE_ID,
   DEFAULT_WORKSPACE_SETTINGS,
+  WORKSPACE_OPERATIONAL_DEFAULTS,
   WORKSPACE_COOKIE_NAME,
   parsePositiveWorkspaceId,
   buildDefaultExtractionTargetsForDb,
-  normalizePinGraphRules
+  normalizeWorkspacePinGraphRules
 } from './settings-helpers.mjs';
 
 export {
@@ -34,12 +35,11 @@ export {
   VALID_WATCHLIST_SWEEP_MODES, VALID_CREATOR_TRACKING_MODES,
   VALID_TAXONOMY_REFRESH_DAYS, VALID_RELATED_PIN_ENGINE_MODES,
   VALID_DEFAULT_CAPSULE_MODES, EXTRACTION_TARGET_BOUNDS,
-  DEFAULT_WORKSPACE_SETTINGS, DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC,
+  DEFAULT_WORKSPACE_SETTINGS, WORKSPACE_OPERATIONAL_DEFAULTS, DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC,
   parsePositiveWorkspaceId, normalizeWatchlistSweepMode,
   normalizeNewbornCadenceDays, normalizeTaxonomyRefreshDays, normalizeTaxonomyAnnotationCooldownDays,
-  normalizeTaxonomyUnmappedRetryDays, normalizeTaxonomyMinAnnotationPins, normalizeTaxonomyScopeIncludeRelated,
-  normalizeEmptyAnnotationRetryEnabled, normalizeEmptyAnnotationRetryDays, normalizeDefaultCapsuleMode,
-  normalizeExtractionTargets, normalizeRelatedPinEngineMode, normalizePinGraphRules,
+  normalizeTaxonomyScopeIncludeRelated,
+  normalizeRelatedPinEngineMode, normalizeWorkspacePinGraphRules, normalizePinGraphRules,
   resolveEffectiveExecutionMode, evaluateOvernightTailCutoff, computeWorkspaceZoneRoutingMode
 } from './settings-helpers.mjs';
 
@@ -295,7 +295,7 @@ export async function createWorkspace(sql, { name, icon = 'briefcase', ownerUser
   const baseSlug = slugifyWorkspaceName(cleanName);
   const uniqueSlug = `${baseSlug}-${Date.now().toString(36).slice(-4)}${randomBytes(2).toString('hex')}`;
   const defaultExtractionTargets = buildDefaultExtractionTargetsForDb();
-  const defaultPinGraphRules = normalizePinGraphRules();
+  const defaultPinGraphRules = normalizeWorkspacePinGraphRules();
 
   const created = await runInTx(sql, async (tx) => {
     const [row] = await tx`
@@ -316,13 +316,13 @@ export async function createWorkspace(sql, { name, icon = 'briefcase', ownerUser
           extraction_targets, pin_graph_rules, updated_at
         ) VALUES (
           ${row.id}, ${DEFAULT_WORKSPACE_SETTINGS.max_pin_age_days}, ${DEFAULT_WORKSPACE_SETTINGS.min_repin_count},
-          ${DEFAULT_WORKSPACE_SETTINGS.min_save_count}, ${DEFAULT_WORKSPACE_SETTINGS.default_serp_top_n},
+          ${WORKSPACE_OPERATIONAL_DEFAULTS.min_save_count}, ${DEFAULT_WORKSPACE_SETTINGS.default_serp_top_n},
           ${DEFAULT_WORKSPACE_SETTINGS.auto_track_serp_creators}, ${DEFAULT_WORKSPACE_SETTINGS.guest_only_discovery},
           ${DEFAULT_WORKSPACE_SETTINGS.default_newborn_cadence_days},
           ${DEFAULT_WORKSPACE_SETTINGS.watchlist_daily_metrics_enabled}, ${DEFAULT_WORKSPACE_SETTINGS.watchlist_full_sweep_enabled},
           ${DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days},
-          ${DEFAULT_WORKSPACE_SETTINGS.watchlist_pins_auto_related_enabled}, ${DEFAULT_WORKSPACE_SETTINGS.watchlist_pins_related_limit},
-          ${DEFAULT_WORKSPACE_SETTINGS.auth_max_concurrent_shards_per_cookie}, ${DEFAULT_WORKSPACE_SETTINGS.newborn_max_daily_campaigns},
+          ${DEFAULT_WORKSPACE_SETTINGS.watchlist_pins_auto_related_enabled}, ${WORKSPACE_OPERATIONAL_DEFAULTS.watchlist_pins_related_limit},
+          ${DEFAULT_WORKSPACE_SETTINGS.auth_max_concurrent_shards_per_cookie}, ${WORKSPACE_OPERATIONAL_DEFAULTS.newborn_max_daily_campaigns},
           ${DEFAULT_WORKSPACE_SETTINGS.retention_enabled}, ${DEFAULT_WORKSPACE_SETTINGS.retention_days},
           ${jsonbParam(tx, defaultExtractionTargets)}, ${jsonbParam(tx, defaultPinGraphRules)}, NOW()
         )

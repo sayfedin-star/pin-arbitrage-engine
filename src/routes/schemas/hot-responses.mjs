@@ -93,44 +93,24 @@ export const WORKSPACES_LIST_200_SCHEMA = openObject({
 
 const SHARED_PIN_GRAPH_RULE_PROPS = {
   linkless_only: BOOL,
-  ...propsOf(INT, ['min_saves', 'min_repins', 'max_pin_age_days', 'max_pages', 'seed_dedup_days']),
-  ...propsOf(STR, ['match_mode', 'engine_mode'])
+  ...propsOf(INT, ['min_saves', 'min_repins', 'max_pin_age_days']),
+  engine_mode: STR
 };
 
 const PIN_GRAPH_RULES_SCHEMA = closedObject(SHARED_PIN_GRAPH_RULE_PROPS, { nullable: true });
 
-const EXTRACTION_SURFACE_TARGET_SCHEMA = closedObject({
-  enabled: BOOL,
-  target_pins: INT
-}, { nullable: true });
-
 const WORKSPACE_SETTING_OBJECT_PROPS = {
   ...WORKSPACE_ID_INT_PROP,
   ...propsOf(NULLABLE_INT, [
-    'max_pin_age_days', 'min_repin_count', 'min_save_count', 'default_serp_top_n', 'default_newborn_cadence_days',
-    'taxonomy_refresh_days', 'taxonomy_annotation_cooldown_days',
-    'taxonomy_unmapped_retry_days', 'taxonomy_min_annotation_pins',
-    'empty_annotation_retry_days', 'watchlist_sweep_interval_days',
-    'watchlist_pins_related_limit', 'auth_max_concurrent_shards_per_cookie',
-    'newborn_max_daily_campaigns', 'retention_days'
+    'max_pin_age_days', 'min_repin_count', 'default_serp_top_n', 'default_newborn_cadence_days',
+    'taxonomy_refresh_days', 'watchlist_sweep_interval_days',
+    'auth_max_concurrent_shards_per_cookie', 'retention_days'
   ]),
   ...propsOf(NULLABLE_BOOL, [
     'auto_track_serp_creators', 'guest_only_discovery', 'taxonomy_scope_include_related',
-    'empty_annotation_retry_enabled', 'watchlist_daily_metrics_enabled',
-    'watchlist_full_sweep_enabled', 'watchlist_pins_auto_related_enabled',
-    'retention_enabled'
+    'watchlist_daily_metrics_enabled', 'watchlist_full_sweep_enabled',
+    'watchlist_pins_auto_related_enabled', 'retention_enabled'
   ]),
-  default_capsule_mode: NULLABLE_STR,
-  extraction_targets: closedObject({
-    search: EXTRACTION_SURFACE_TARGET_SCHEMA,
-    boards: closedObject({
-      enabled: BOOL,
-      max_boards_per_keyword: INT,
-      target_pins_per_board: INT
-    }, { nullable: true }),
-    idea_page: EXTRACTION_SURFACE_TARGET_SCHEMA,
-    home_feed: EXTRACTION_SURFACE_TARGET_SCHEMA
-  }, { nullable: true }),
   pin_graph_rules: PIN_GRAPH_RULES_SCHEMA,
   updated_at: NULLABLE_STR
 };

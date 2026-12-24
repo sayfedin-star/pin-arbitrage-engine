@@ -13,8 +13,9 @@ import { activeNewbornCampaignFilterSql, isNewbornFolderPaused } from '../../lib
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
-  DEFAULT_WORKSPACE_ID, resolveVerifiedFolder, getWorkspaceSettingsBundle,
-  normalizeExtractionTargets, parsePositiveWorkspaceId,
+  DEFAULT_WORKSPACE_ID, WORKSPACE_OPERATIONAL_DEFAULTS,
+  resolveVerifiedFolder, getWorkspaceSettingsBundle,
+  parsePositiveWorkspaceId,
   resolveEffectiveExecutionMode, evaluateOvernightTailCutoff
 } from '../workspaces/context.mjs';
 import { resolveFleetLaneBudget } from '../../../scripts/lib/fleet-lane-budget.mjs';
@@ -30,8 +31,8 @@ export { validateNewbornPreflightSurfaces };
 const inflightRehuntFolderClaims = new Set();
 const MAX_DAILY_FAILED_REHUNTS_PER_WORKSPACE = 3;
 
-function buildScheduledRehuntOverrides(wsSettings = null) {
-  const ext = normalizeExtractionTargets(wsSettings?.extraction_targets);
+function buildScheduledRehuntOverrides() {
+  const ext = WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets;
   return {
     discovery: {
       surfaces: {
@@ -137,6 +138,7 @@ export async function triggerDueNewbornRehunts(sql, {
     )
   `;
 
+  const maxDailyCampaigns = WORKSPACE_OPERATIONAL_DEFAULTS.newborn_max_daily_campaigns;
   const dueFolderRows = await sql`
     WITH ws_daily_rehunt AS (
       SELECT
@@ -155,7 +157,6 @@ export async function triggerDueNewbornRehunts(sql, {
         kf.id AS folder_id, kf.workspace_id, kf.name AS folder_name, kf.newborn_crawl_enabled,
         kf.newborn_cadence_days, kf.newborn_last_hunted_at, kf.newborn_next_hunt_at, kf.metadata,
         COALESCE(ws.default_newborn_cadence_days, 10)::int AS ws_default_cadence_days,
-        COALESCE(ws.newborn_max_daily_campaigns, 5)::int AS ws_max_daily_campaigns,
         ARRAY_AGG(DISTINCT LOWER(tk.keyword) ORDER BY LOWER(tk.keyword)) FILTER (WHERE ${dueItemFilterSql}) AS due_keywords,
         MIN(COALESCE(kfi.newborn_next_hunt_at, kf.newborn_next_hunt_at, kf.created_at)) AS earliest_due
       FROM keyword_folders kf
@@ -167,7 +168,7 @@ export async function triggerDueNewbornRehunts(sql, {
       WHERE kf.newborn_crawl_enabled = TRUE
         AND ${activeNewbornCampaignFilterSql(sql, 'kf')}
         AND (${targetWid}::int IS NULL OR kf.workspace_id = ${targetWid})
-        AND COALESCE(wdr.ws_runs_today, 0) < LEAST(50, GREATEST(1, COALESCE(ws.newborn_max_daily_campaigns, 5)))
+        AND COALESCE(wdr.ws_runs_today, 0) < ${maxDailyCampaigns}
         AND COALESCE(wdr.ws_failed_today, 0) < ${MAX_DAILY_FAILED_REHUNTS_PER_WORKSPACE}
         AND NOT EXISTS (
           SELECT 1 FROM newborn_runs nr_ws
@@ -185,7 +186,7 @@ export async function triggerDueNewbornRehunts(sql, {
         )
       GROUP BY kf.id, kf.workspace_id, kf.name, kf.newborn_crawl_enabled, kf.newborn_cadence_days,
                kf.newborn_last_hunted_at, kf.newborn_next_hunt_at, kf.metadata,
-               ws.default_newborn_cadence_days, ws.newborn_max_daily_campaigns
+               ws.default_newborn_cadence_days
       HAVING COUNT(kfi.id) FILTER (WHERE ${dueItemFilterSql}) > 0
     ),
     ranked_due AS (
@@ -195,7 +196,7 @@ export async function triggerDueNewbornRehunts(sql, {
     SELECT
       folder_id, workspace_id, folder_name, newborn_crawl_enabled,
       newborn_cadence_days, newborn_last_hunted_at, newborn_next_hunt_at, metadata,
-      ws_default_cadence_days, ws_max_daily_campaigns, due_keywords
+      ws_default_cadence_days, due_keywords
     FROM ranked_due
     WHERE (${targetWid}::int IS NOT NULL OR ws_rank = 1)
     ORDER BY earliest_due ASC, folder_id ASC
@@ -224,7 +225,6 @@ export async function triggerDueNewbornRehunts(sql, {
       skipped.push({ workspace_id: wid, folder_id: fid, reason: 'workspace_daily_failure_cap_reached', failed_today: failedToday, max_daily_failed: MAX_DAILY_FAILED_REHUNTS_PER_WORKSPACE });
       continue;
     }
-    const maxDailyCampaigns = Math.max(1, Math.min(50, Math.floor(Number(row.ws_max_daily_campaigns ?? 5) || 5)));
     const runsToday = dailyRehuntCountByWid.get(wid) || 0;
     if (runsToday >= maxDailyCampaigns) {
       skipped.push({ workspace_id: wid, folder_id: fid, reason: 'workspace_daily_quota_reached', runs_today: runsToday, max_daily_campaigns: maxDailyCampaigns });
@@ -236,7 +236,7 @@ export async function triggerDueNewbornRehunts(sql, {
     const wsBundle = await loadWsBundle(wid);
     const wsSettings = wsBundle?.wsSettings || null;
     const cookiePoolSummary = wsBundle?.cookiePoolSummary || null;
-    const scheduledOverrides = buildScheduledRehuntOverrides(wsSettings);
+    const scheduledOverrides = buildScheduledRehuntOverrides();
     const runPreflight = () => validateNewbornPreflightSurfaces(sql, {
       workspaceId: wid, env, settingsOverrides: scheduledOverrides,
       wsSettings, resolvedCookie: wsBundle?.resolvedCookie || null, cookiePoolSummary, preloadedRow: wsBundle?.newbornSettings

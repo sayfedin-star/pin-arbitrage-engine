@@ -143,15 +143,10 @@ ${getSettingsOvernightClientMembersJs()},
           : null;
         const bs = bootSettings && bootSettings.success !== false ? bootSettings.settings : null;
         const hasBootSettings = Boolean(
-          bs && typeof bs === 'object' && bs.pin_graph_rules && bs.extraction_targets &&
+          bs && typeof bs === 'object' && bs.pin_graph_rules &&
           [
             'taxonomy_refresh_days',
-            'taxonomy_annotation_cooldown_days',
-            'taxonomy_unmapped_retry_days',
-            'taxonomy_min_annotation_pins',
-            'empty_annotation_retry_enabled',
-            'empty_annotation_retry_days',
-            'newborn_max_daily_campaigns',
+            'taxonomy_scope_include_related',
             'retention_enabled',
             'retention_days'
           ].every((k) => bs[k] !== undefined)

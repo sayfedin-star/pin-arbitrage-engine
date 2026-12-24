@@ -7,7 +7,7 @@
  * of `O(N^2)` JSON re-serialization on 15-35+ campaign / multi-workspace accounts.
  */
 
-import { DEFAULT_WORKSPACE_ID } from '../modules/workspaces/context.mjs';
+import { DEFAULT_WORKSPACE_ID, normalizeWorkspacePinGraphRules } from '../modules/workspaces/context.mjs';
 import { serializeSafeJsonForInlineScript } from '../ui/client-assets.mjs';
 import { isPlainObj } from './route-helpers.mjs';
 
@@ -43,10 +43,8 @@ export function projectCompactWorkspaces(rawList, activeWid) {
 
 /**
  * Projects `workspace_settings` for inline SSR bootstrap.
- * The 5 taxonomy/retry scalar settings (`taxonomy_annotation_cooldown_days`,
- * `taxonomy_unmapped_retry_days`, `taxonomy_min_annotation_pins`, `empty_annotation_retry_enabled`,
- * `empty_annotation_retry_days`), `extraction_targets`, `pin_graph_rules`, and `cookie_status`
- * are strictly gated behind `includeDiscoverCatalogs || includeFullRules` so tight campaign routes
+ * `pin_graph_rules`, `cookie_status`, and `zone_a_guard` are strictly gated behind
+ * `includeDiscoverCatalogs || includeFullRules` so tight campaign routes
  * (`campaign_detail`, `campaign_keywords`) remain comfortably within `3,584 B`.
  */
 export function projectSettingsSlice(enriched, { includeDiscoverCatalogs = false, includeFullRules = false } = {}) {
@@ -56,32 +54,24 @@ export function projectSettingsSlice(enriched, { includeDiscoverCatalogs = false
     workspace_id: Number(src.workspace_id || enriched.workspace_id || DEFAULT_WORKSPACE_ID),
     max_pin_age_days: Number(src.max_pin_age_days ?? 30),
     min_repin_count: Number(src.min_repin_count ?? 1500),
-    min_save_count: Number(src.min_save_count ?? 0),
     default_serp_top_n: Number(src.default_serp_top_n ?? 25),
     auto_track_serp_creators: src.auto_track_serp_creators !== false,
     guest_only_discovery: Boolean(src.guest_only_discovery),
     default_newborn_cadence_days: Number(src.default_newborn_cadence_days ?? 10),
     taxonomy_refresh_days: Number(src.taxonomy_refresh_days ?? 7),
     taxonomy_scope_include_related: src.taxonomy_scope_include_related !== false,
-    default_capsule_mode: String(src.default_capsule_mode || 'smart_compound'),
     watchlist_daily_metrics_enabled: src.watchlist_daily_metrics_enabled !== false,
     watchlist_full_sweep_enabled: src.watchlist_full_sweep_enabled !== false,
     watchlist_sweep_interval_days: Number(src.watchlist_sweep_interval_days ?? 7),
     watchlist_pins_auto_related_enabled: Boolean(src.watchlist_pins_auto_related_enabled),
-    watchlist_pins_related_limit: Number(src.watchlist_pins_related_limit ?? 30),
     auth_max_concurrent_shards_per_cookie: Number(src.auth_max_concurrent_shards_per_cookie ?? 4),
-    newborn_max_daily_campaigns: Number(src.newborn_max_daily_campaigns ?? 5),
     retention_enabled: Boolean(src.retention_enabled === true),
     retention_days: Number(src.retention_days ?? 95)
   };
   if (includeDiscoverCatalogs || includeFullRules) {
-    scalarSettings.taxonomy_annotation_cooldown_days = Number(src.taxonomy_annotation_cooldown_days ?? 60);
-    scalarSettings.taxonomy_unmapped_retry_days = Number(src.taxonomy_unmapped_retry_days ?? 30);
-    scalarSettings.taxonomy_min_annotation_pins = Number(src.taxonomy_min_annotation_pins ?? 1);
-    scalarSettings.empty_annotation_retry_enabled = src.empty_annotation_retry_enabled !== false;
-    scalarSettings.empty_annotation_retry_days = Number(src.empty_annotation_retry_days ?? 7);
-    if (isPlainObj(src.extraction_targets)) scalarSettings.extraction_targets = src.extraction_targets;
-    if (isPlainObj(src.pin_graph_rules)) scalarSettings.pin_graph_rules = src.pin_graph_rules;
+    if (isPlainObj(src.pin_graph_rules)) {
+      scalarSettings.pin_graph_rules = normalizeWorkspacePinGraphRules(src.pin_graph_rules);
+    }
   }
 
   const slice = {
