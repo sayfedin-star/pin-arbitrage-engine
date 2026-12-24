@@ -195,11 +195,11 @@ export async function runMigrationCliAndBaselineTests() {
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, "DELETE FROM public.schema_migrations WHERE version = '001';\n"), /DELETE FROM schema_migrations/i);
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, 'CREATE INDEX CONCURRENTLY idx_x ON t(c);\nUPDATE t SET c = 1;\n'), /CONCURRENTLY/);
 
-  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS (001..007)
+  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS (001..008)
   const files = getMigrationFiles();
-  assert.equal(files.length, EXPECTED_CANONICAL_MIGRATIONS.length, `PAE V6 Rev 7.0+ must ship strictly ${EXPECTED_CANONICAL_MIGRATIONS.length} canonical migration files (001..007)`);
+  assert.equal(files.length, EXPECTED_CANONICAL_MIGRATIONS.length, `PAE V6 Rev 7.0+ must ship strictly ${EXPECTED_CANONICAL_MIGRATIONS.length} canonical migration files (001..008)`);
   assert.equal(files.length, CANONICAL_V6_MIGRATIONS.length, `Expected strictly ${CANONICAL_V6_MIGRATIONS.length} canonical V6 migration files in scripts/migrations/`);
-  const [baseline, mig002, mig003, mig004, mig005, mig006, mig007] = files;
+  const [baseline, mig002, mig003, mig004, mig005, mig006, mig007, mig008] = files;
   assert.deepEqual(
     files.map((f) => [f.version, f.name]),
     CANONICAL_V6_MIGRATIONS.map((m) => [m.version, m.name])
@@ -250,6 +250,14 @@ export async function runMigrationCliAndBaselineTests() {
     assert.ok(text007.includes(tok), `007 must define ${tok}`);
   }
   assert.equal(text007.includes('idx_dir_ws_visibility_saves'), false, '007 must NOT create idx_dir_ws_visibility_saves');
+
+  const rawBytes008 = await loadMigrationBytes(mig008.filename);
+  assert.equal(rawBytes008.filter((b) => b === 13).length, 0, '008_creator_deltas_3d.sql must be strictly LF-only (0 CR bytes)');
+  assert.equal(rawBytes008[0] === 0xef && rawBytes008[1] === 0xbb && rawBytes008[2] === 0xbf, false, '008 must have 0 UTF-8 BOM');
+  const text008 = rawBytes008.toString('utf8');
+  for (const tok of ['ALTER TABLE public.competitor_profiles', 'ADD COLUMN IF NOT EXISTS delta_reach_3d BIGINT DEFAULT 0', 'ADD COLUMN IF NOT EXISTS delta_views_3d BIGINT DEFAULT 0']) {
+    assert.ok(text008.includes(tok), `008 must define ${tok}`);
+  }
 
   const rawBytes = await loadMigrationBytes('001_clean_schema.sql');
   const crCount = rawBytes.filter((b) => b === 13).length;

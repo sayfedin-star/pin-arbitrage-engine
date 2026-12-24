@@ -231,23 +231,6 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
 
   if (outcome.skipped) return { mode, skipped: true };
 
-  let linkedSerpCreators = 0;
-  try {
-    const linkScope = {
-      workspaceId: outcome.workspaceId ?? workspaceId,
-      folderId: outcome.folderId ?? folderIdInput,
-      ...(Array.isArray(outcome.keywordIds) ? { keywordIds: outcome.keywordIds } : {})
-    };
-    const linkRes = await linkEligibleSerpCreatorsToFoldersSql(sql, linkScope);
-    linkedSerpCreators = Number(linkRes?.linked || 0);
-    if (linkedSerpCreators > 0) {
-      console.log(`  ✓ Linked ${linkedSerpCreators} eligible SERP creator(s) across ${linkRes.folder_ids.length} campaign folder(s).`);
-    }
-  } catch (linkErr) {
-    if (isFatalPgSqlError(linkErr)) throw linkErr;
-    console.warn('[!] SERP creator folder auto-link non-fatal warning:', redactCredentialSecrets(linkErr?.message || String(linkErr)));
-  }
-
   const isWildcard = !intakeBatchId && isWildcardTarget(targetKeyword);
   const isGlobalSweep = mode === 'keyword_sweep' && !folderIdInput && !intakeBatchId && isWildcard && workspaceId === null;
   const effectiveWid = outcome.workspaceId ?? workspaceId;
@@ -268,6 +251,25 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   } catch (nbErr) {
     if (isFatalPgSqlError(nbErr)) throw nbErr;
     console.warn('[!] Page-1 Newborn consolidate catch non-fatal warning:', redactCredentialSecrets(nbErr?.message || String(nbErr)));
+  }
+
+  // Run campaign creator auto-linking AFTER Page-1 Newborn catch so newly staged newborn pins
+  // participate in the unified 5-surface x 3-col creator auto-linker in the same pass.
+  let linkedSerpCreators = 0;
+  try {
+    const linkScope = {
+      workspaceId: effectiveWid,
+      folderId: effectiveFid,
+      ...(Array.isArray(outcome.keywordIds) ? { keywordIds: outcome.keywordIds } : {})
+    };
+    const linkRes = await linkEligibleSerpCreatorsToFoldersSql(sql, linkScope);
+    linkedSerpCreators = Number(linkRes?.linked || 0);
+    if (linkedSerpCreators > 0) {
+      console.log(`  ✓ Linked ${linkedSerpCreators} eligible campaign creator(s) across ${linkRes.folder_ids.length} campaign folder(s).`);
+    }
+  } catch (linkErr) {
+    if (isFatalPgSqlError(linkErr)) throw linkErr;
+    console.warn('[!] Campaign creator folder auto-link non-fatal warning:', redactCredentialSecrets(linkErr?.message || String(linkErr)));
   }
 
   console.log('[*] Consolidating authentic rolling window gains (5d/7d/10d/15d)...');
