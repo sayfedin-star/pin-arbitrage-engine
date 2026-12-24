@@ -15,7 +15,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseTargetBoardsTokens } from '../src/domain/board-matcher.mjs';
 import { isFatalPgSqlError } from '../src/db/retry.mjs';
-import { isCreatorFolderMetadataPaused } from '../src/lib/sql-guards.mjs';
 import { pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-crud.mjs';
 import {
   isCiRedactionEnabled, formatOpaqueShardLabel, redactCredentialSecrets, redactCreator, redactFolder, redactText
@@ -146,10 +145,15 @@ export async function runCreatorFleetDispatch({
     folderId = fid;
     console.log(`[Config] Folder Scope:      ID ${fid}`);
     const [folderRow] = workspaceId !== null
-      ? await sql`SELECT id, name, metadata FROM keyword_folders WHERE id = ${fid} AND workspace_id = ${workspaceId} LIMIT 1;`
-      : await sql`SELECT id, name, metadata FROM keyword_folders WHERE id = ${fid} LIMIT 1;`;
-    if (folderRow && isCreatorFolderMetadataPaused(folderRow.metadata)) {
-      console.log(`\n  [!] GUARD: ${redactFolder(folderRow.name, { id: fid, env })} competitor tracking is paused.`);
+      ? await sql`SELECT id, name, serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled FROM keyword_folders WHERE id = ${fid} AND workspace_id = ${workspaceId} LIMIT 1;`
+      : await sql`SELECT id, name, serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled FROM keyword_folders WHERE id = ${fid} LIMIT 1;`;
+    if (
+      folderRow
+      && folderRow.serp_crawl_enabled === false
+      && folderRow.newborn_crawl_enabled === false
+      && folderRow.velocity_tracking_enabled === false
+    ) {
+      console.log(`\n  [!] GUARD: ${redactFolder(folderRow.name, { id: fid, env })} has all campaign switches disabled.`);
       return emitPausedEmpty(mode);
     }
   }

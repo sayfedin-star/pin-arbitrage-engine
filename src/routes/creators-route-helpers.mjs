@@ -12,7 +12,6 @@ import {
   CREATORS_CSV_MAX_ROWS,
   createCreatorsCsvReadable
 } from '../modules/creators/competitors-crud-helpers.mjs';
-import { isCreatorFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import {
@@ -305,8 +304,11 @@ function safeDecodeQueryStr(raw) {
   return dec.ok ? dec.value : raw;
 }
 
-export function isFolderPausedForCreators(meta = {}) {
-  return isCreatorFolderMetadataPaused(meta, { includeCampaignPauseFlags: true });
+export function isFolderPausedForCreators(folderOrMeta = {}) {
+  return Boolean(
+    folderOrMeta && typeof folderOrMeta === 'object' &&
+    folderOrMeta.serp_crawl_enabled === false && folderOrMeta.newborn_crawl_enabled === false && folderOrMeta.velocity_tracking_enabled === false
+  );
 }
 
 export function parseCreatorAllPinsQueryParams(searchParams, { workspaceId, idOrUser, username, folderId = null }) {

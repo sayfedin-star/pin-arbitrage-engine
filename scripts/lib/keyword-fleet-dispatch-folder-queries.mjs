@@ -6,7 +6,6 @@
  * Re-exported via `scripts/lib/keyword-fleet-dispatch-queries.mjs`.
  */
 
-import { parseJsonObject } from '../../src/utils.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { clampSerpTopN } from '../../src/lib/validators.mjs';
 import {
@@ -15,8 +14,7 @@ import {
 } from '../../src/modules/workspaces/cookie-pool.mjs';
 import {
   activeSerpCampaignFilterSql,
-  activeVelocityCampaignFilterSql,
-  isCampaignFolderMetadataPaused
+  activeVelocityCampaignFilterSql
 } from '../../src/lib/sql-guards.mjs';
 import { formatOpaqueShardLabel, redactFolder } from '../../src/lib/ci-redaction.mjs';
 import { parseBoolFlag, resolveOptionAShardCount, toPositiveIntOrNull } from './fleet-matrix.mjs';
@@ -83,8 +81,8 @@ async function fetchFolderRowForDispatch(sql, { folderId, workspaceId = null }) 
   const widClause = workspaceId !== null ? sql`AND kf.workspace_id = ${workspaceId}` : sql``;
   const [folderRow] = await sql`
     SELECT
-      kf.id, kf.name, kf.description, kf.metadata,
-      kf.serp_top_n, kf.serp_crawl_enabled, kf.velocity_tracking_enabled,
+      kf.id, kf.name, kf.description,
+      kf.serp_top_n, kf.serp_crawl_enabled, kf.newborn_crawl_enabled, kf.velocity_tracking_enabled,
       kf.workspace_id::int AS workspace_id,
       COALESCE(ws.default_serp_top_n, 25)::int AS workspace_default_serp_top_n
     FROM keyword_folders kf
@@ -143,13 +141,10 @@ export async function dispatchFolderPinPartitionMode(sql, ctx) {
   const folderRow = await fetchFolderRowForDispatch(sql, { folderId: fid, workspaceId: ctx.workspaceId });
   if (!folderRow) throw new Error(`FATAL: Folder ID ${fid} not found in database.`);
 
-  const folderMeta = parseJsonObject(folderRow.metadata, { fallback: {}, unwrapDoubleEncoded: true });
   const serpEnabled = folderRow.serp_crawl_enabled !== false;
+  const newbornEnabled = folderRow.newborn_crawl_enabled !== false;
   const velocityEnabled = folderRow.velocity_tracking_enabled !== false;
-  const localEnableSerpHarvest = ((ctx.envHarvest === undefined || ctx.envHarvest === '') && folderMeta.enable_serp_harvest !== undefined)
-    ? Boolean(folderMeta.enable_serp_harvest)
-    : ctx.enableSerpHarvest;
-  const effectiveSerpEnabled = serpEnabled && localEnableSerpHarvest;
+  const effectiveSerpEnabled = serpEnabled && ctx.enableSerpHarvest;
   const folderFallbackTopN = clampSerpTopN(folderRow.serp_top_n ?? folderRow.workspace_default_serp_top_n, ctx.globalFallbackSerpPins);
   const effectiveWid = ctx.workspaceId ?? toPositiveIntOrNull(folderRow.workspace_id);
 
@@ -157,7 +152,7 @@ export async function dispatchFolderPinPartitionMode(sql, ctx) {
     ? await ctx.fetchIntakeBatchKeywordsForDispatch(sql, { workspaceId: effectiveWid, intakeBatchId: ctx.intakeBatchId, folderId: fid, globalFallbackSerpPins: folderFallbackTopN })
     : null;
 
-  const folderPaused = isCampaignFolderMetadataPaused(folderMeta);
+  const folderPaused = !serpEnabled && !newbornEnabled && !velocityEnabled;
   let expansionTargetRows = [];
   let expansionCountry = 'US';
   let expansionSummary = null;
@@ -190,9 +185,7 @@ export async function dispatchFolderPinPartitionMode(sql, ctx) {
   }
 
   const resolvedMaxSerpPins = ctx.explicitEnvSerpPins !== null ? String(ctx.explicitEnvSerpPins) : '';
-  const resolvedMaxCatalogInspect = (!ctx.envCatalogInspect && folderMeta.max_catalog_inspect !== undefined)
-    ? Math.max(0, parseInt(folderMeta.max_catalog_inspect, 10))
-    : ctx.maxCatalogInspect;
+  const resolvedMaxCatalogInspect = ctx.maxCatalogInspect;
   const scopedTerms = !ctx.intakeBatchId && !ctx.isSweepAll && ctx.commaKeywords.length > 0 ? ctx.commaKeywords : null;
   const [folderKeywords, folderVelocityKeywords] = batchFolderInfo
     ? [effectiveSerpEnabled ? batchFolderInfo.serpTargetRows : [], velocityEnabled ? batchFolderInfo.velocityTargetRows : []]

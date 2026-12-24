@@ -13,7 +13,6 @@ import {
   deleteFolder
 } from '../modules/keywords/folders-crud.mjs';
 import { decodeHtmlEntities } from '../domain/normalizers.mjs';
-import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
 import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
 import { clampSerpTopN } from '../lib/validators.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
@@ -26,8 +25,6 @@ import {
   parseStrictClampedMaxCatalogInspect
 } from './fleet-dispatch-cooldown.mjs';
 import { applyOvernightCollisionGuard } from '../modules/overnight/overnight-collision-guard.mjs';
-
-const ALLOWED_FOLDER_STATUSES = new Set(['active', 'archived', 'paused', 'completed']);
 
 /**
  * Registers Campaign Folder write & audit-dispatch routes onto the Fastify instance.
@@ -48,18 +45,13 @@ export function registerFolderWriteRoutes(app, {
     try {
       const folderRow = await assertFolderInWorkspace(sql, folderId, workspaceId);
       const body = await request.json().catch(() => ({}));
-      const folderMeta = normalizeFolderMetadata(folderRow?.metadata);
-      const rawRequestedHarvest = body.enable_serp_harvest ?? folderMeta.enable_serp_harvest;
+      const rawRequestedHarvest = body.enable_serp_harvest;
       const requestedSerpHarvest = (rawRequestedHarvest === undefined || rawRequestedHarvest === null || rawRequestedHarvest === '')
         ? true
         : !(rawRequestedHarvest === false || rawRequestedHarvest === 0 || ['false', '0'].includes(primStr(rawRequestedHarvest).trim().toLowerCase()));
       const effectiveSerpEnabled = folderRow?.serp_crawl_enabled !== false && requestedSerpHarvest;
       const velocityEnabled = folderRow?.velocity_tracking_enabled !== false;
-      const isCrawlingPaused = Boolean(
-        (!effectiveSerpEnabled && !velocityEnabled)
-        || folderMeta.block_fleet || folderMeta.block_gha_fleet || folderMeta.pause_crawlers
-        || folderMeta.is_crawler_paused || ['paused', 'archived'].includes(primStr(folderMeta.status).toLowerCase())
-      );
+      const isCrawlingPaused = Boolean(!effectiveSerpEnabled && !velocityEnabled);
       if (isCrawlingPaused) {
         return jsonResponse({
           success: false,
@@ -98,13 +90,12 @@ export function registerFolderWriteRoutes(app, {
 
       const serpCheck = parseStrictClampedMaxSerpPins(body.max_serp_pins);
       if (!serpCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: serpCheck.message }, 400);
-      const fallbackSerp = clampSerpTopN(folderRow?.serp_top_n ?? folderMeta.max_serp_pins, null, { allowNull: true });
+      const fallbackSerp = clampSerpTopN(folderRow?.serp_top_n, null, { allowNull: true });
       const maxSerpPinsInput = serpCheck.value || (fallbackSerp !== null ? String(fallbackSerp) : '');
 
       const catCheck = parseStrictClampedMaxCatalogInspect(body.max_catalog_inspect);
       if (!catCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: catCheck.message }, 400);
-      const metaCatCheck = parseStrictClampedMaxCatalogInspect(folderMeta.max_catalog_inspect);
-      const maxCatalogInspectInput = catCheck.value ?? (metaCatCheck.ok && metaCatCheck.value !== null ? metaCatCheck.value : '0');
+      const maxCatalogInspectInput = catCheck.value ?? '0';
 
       const overnightGuard = await applyOvernightCollisionGuard(sql, {
         workflowFile: 'keyword-intelligence-velocity.yml', workspaceId,
@@ -159,9 +150,6 @@ export function registerFolderWriteRoutes(app, {
   app.post('/api/folders', async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
     const body = await request.json().catch(() => ({}));
-    if (body.status && (typeof body.status !== 'string' || !ALLOWED_FOLDER_STATUSES.has(body.status.toLowerCase()))) {
-      return jsonResponse({ success: false, error: 'Invalid folder status. Allowed values: active, archived, paused, completed' }, 400);
-    }
     const normalizeNullable = (v) => (v === undefined || v === null || v === '' ? null : v);
     try {
       const created = await createFolder(sql, {
@@ -192,10 +180,6 @@ export function registerFolderWriteRoutes(app, {
       const updatePatch = { ...body, workspaceId };
       if (body.reset_serp_top_n === true || body.serp_top_n === null) {
         updatePatch.serp_top_n = null;
-        updatePatch.metadata = { ...normalizeFolderMetadata(body.metadata), serp_top_n_inherited: true };
-      } else if (body.serp_top_n !== undefined && body.serp_top_n !== '') {
-        const baseMeta = normalizeFolderMetadata(body.metadata);
-        if (baseMeta.serp_top_n_inherited === undefined) updatePatch.metadata = { ...baseMeta, serp_top_n_inherited: false };
       }
       if (body.reset_newborn_cadence_days === true || body.newborn_cadence_days === null || body.newborn_cadence_days === '') {
         updatePatch.newborn_cadence_days = null;

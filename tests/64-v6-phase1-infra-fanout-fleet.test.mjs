@@ -364,7 +364,8 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
       await runStage1ExpansionSlice(expSql, opts);
       assert.equal(expSql.calls.length, 1);
       assert.match(expSql.calls[0].sql, /wk\.is_active\s*=\s*TRUE/i);
-      assert.match(expSql.calls[0].sql, /pause_crawlers|block_fleet|block_gha_fleet/i);
+      assert.match(expSql.calls[0].sql, /serp_crawl_enabled[\s\S]*newborn_crawl_enabled[\s\S]*velocity_tracking_enabled/i);
+      assert.equal(/pause_crawlers|block_fleet|block_gha_fleet/i.test(expSql.calls[0].sql), false);
     }
   });
 

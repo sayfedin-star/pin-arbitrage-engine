@@ -167,8 +167,32 @@ export function parseNullableTaxonomyIncludeRelated(raw) {
   throw createHttpError(400, 'taxonomy_scope_include_related must be a boolean or null.');
 }
 
-export function sanitizeFolderMetadataPatch(rawMeta) {
+const GHOST_FOLDER_METADATA_KEYS = Object.freeze([
+  'status',
+  'auto_discover_creators',
+  'pause_competitors',
+  'pause_crawlers',
+  'is_crawler_paused',
+  'crawler_paused',
+  'block_fleet',
+  'block_gha_fleet',
+  'pause_newborn',
+  'serp_top_n_inherited',
+  'enable_serp_harvest',
+  'max_serp_pins',
+  'max_catalog_inspect'
+]);
+
+export function stripGhostFolderMetadataKeys(rawMeta) {
   const clean = { ...normalizeFolderMetadata(rawMeta) };
+  for (const ghostKey of GHOST_FOLDER_METADATA_KEYS) {
+    delete clean[ghostKey];
+  }
+  return clean;
+}
+
+export function sanitizeFolderMetadataPatch(rawMeta) {
+  const clean = stripGhostFolderMetadataKeys(rawMeta);
   if (Object.prototype.hasOwnProperty.call(clean, 'taxonomy_refresh_days')) {
     const parsedTax = parseNullableTaxonomyRefreshDays(clean.taxonomy_refresh_days);
     clean.taxonomy_refresh_days = parsedTax.value;
@@ -176,26 +200,6 @@ export function sanitizeFolderMetadataPatch(rawMeta) {
   if (Object.prototype.hasOwnProperty.call(clean, 'taxonomy_scope_include_related')) {
     const parsedIncRel = parseNullableTaxonomyIncludeRelated(clean.taxonomy_scope_include_related);
     clean.taxonomy_scope_include_related = parsedIncRel.value;
-  }
-  if (clean.status !== undefined && clean.status !== null && String(clean.status).trim() !== '') {
-    const normalizedStatus = String(clean.status).trim().toLowerCase();
-    if (!['active', 'archived', 'paused', 'completed'].includes(normalizedStatus)) {
-      throw createHttpError(400, 'Invalid folder status. Allowed values: active, archived, paused, completed');
-    }
-    clean.status = normalizedStatus;
-  }
-  if (clean.max_serp_pins !== undefined && clean.max_serp_pins !== null && String(clean.max_serp_pins).trim() !== '') {
-    const n = Number(clean.max_serp_pins);
-    if (!Number.isFinite(n)) throw createHttpError(400, 'metadata.max_serp_pins must be a finite number.');
-    clean.max_serp_pins = Math.min(50, Math.max(5, Math.round(n)));
-  }
-  for (const boolKey of [
-    'pause_competitors', 'pause_crawlers', 'block_fleet',
-    'auto_discover_creators', 'enable_serp_harvest', 'serp_top_n_inherited'
-  ]) {
-    if (clean[boolKey] !== undefined) {
-      clean[boolKey] = parseOptionalBoolean(clean[boolKey], boolKey === 'auto_discover_creators' || boolKey === 'enable_serp_harvest');
-    }
   }
   return clean;
 }

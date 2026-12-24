@@ -30,8 +30,6 @@ export { listFoldersLite, listFolders, getFolder };
 export { linkCreatorToFolder, unlinkCreatorFromFolder, listFolderCreators, listFolderCreatorsWithDiscovery, toggleFolderCreatorTracking, autoDiscoverFolderCreatorsForKeyword } from './folders-creators.mjs';
 export { pinDomainToFolder, unpinDomainFromFolder, listFolderPinnedDomains, pruneFolderPins, getFoldersForKeyword } from './folders-pruning.mjs';
 
-const VALID_FOLDER_STATUSES = ['active', 'archived', 'paused', 'completed'];
-
 function cleanOptionalString(val, fieldName, maxLen = null) {
   if (val === undefined || val === null) return null;
   if (typeof val !== 'string') throw createHttpError(400, `${fieldName} must be a string.`);
@@ -104,7 +102,7 @@ export async function createFolder(sql, {
   serp_crawl_enabled = true, newborn_crawl_enabled = true, velocity_tracking_enabled = true,
   newborn_cadence_days = null, taxonomy_refresh_days = undefined, taxonomy_scope_include_related = undefined,
   auto_track_serp_creators = undefined,
-  pin_graph_rules = {}, status = 'active', metadata = {}
+  pin_graph_rules = {}, metadata = {}
 }) {
   const cleanName = typeof name === 'string' ? stripPgNulAndLoneSurrogates(name).trim() : '';
   if (!cleanName) throw createHttpError(400, 'Folder name is required.');
@@ -112,9 +110,6 @@ export async function createFolder(sql, {
   const cleanDescription = cleanOptionalString(description, 'description') ?? '';
   const cleanIcon = cleanOptionalString(icon, 'icon', 64) || 'folder';
   const cleanProjectId = cleanOptionalString(projectId !== undefined ? projectId : (project_id !== undefined ? project_id : 'default'), 'project_id', 64) || 'default';
-  if (status !== null && status !== undefined && typeof status !== 'string') {
-    throw createHttpError(400, 'Invalid folder status. Allowed values: active, archived, paused, completed');
-  }
 
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const cleanSerpTopN = parseOptionalSerpTopN(serp_top_n);
@@ -126,10 +121,8 @@ export async function createFolder(sql, {
   const cleanAutoTrackCreators = parseAutoTrackSerpCreators(auto_track_serp_creators);
   const cleanColor = sanitizeHexColor(color, '#ec4899');
   const cleanPinGraphRules = sanitizeFolderPinGraphRules(pin_graph_rules);
-  const statusStr = String(status ?? 'active').trim().toLowerCase();
-  const cleanStatus = VALID_FOLDER_STATUSES.includes(statusStr) ? statusStr : 'active';
 
-  let cleanMetadata = { ...sanitizeFolderMetadataPatch(metadata), status: cleanStatus };
+  let cleanMetadata = sanitizeFolderMetadataPatch(metadata);
   cleanMetadata = applyTaxonomyMetadataOverride(cleanMetadata, 'taxonomy_refresh_days', parseNullableTaxonomyRefreshDays(taxonomy_refresh_days)).meta;
   cleanMetadata = applyTaxonomyMetadataOverride(cleanMetadata, 'taxonomy_scope_include_related', parseNullableTaxonomyIncludeRelated(taxonomy_scope_include_related)).meta;
 
@@ -172,7 +165,7 @@ export async function createFolder(sql, {
 }
 
 export async function updateFolder(sql, folderId, {
-  name, description, color, icon, status, serp_top_n,
+  name, description, color, icon, serp_top_n,
   serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled,
   newborn_cadence_days, taxonomy_refresh_days, reset_taxonomy_refresh_days = false,
   taxonomy_scope_include_related, reset_taxonomy_scope_include_related = false,
@@ -206,17 +199,10 @@ export async function updateFolder(sql, folderId, {
   const baseMeta = metadata !== undefined ? sanitizeFolderMetadataPatch(metadata) : null;
   const taxRefState = applyTaxonomyMetadataOverride(baseMeta, 'taxonomy_refresh_days', parseNullableTaxonomyRefreshDays(taxonomy_refresh_days), reset_taxonomy_refresh_days);
   const taxIncState = applyTaxonomyMetadataOverride(taxRefState.meta, 'taxonomy_scope_include_related', parseNullableTaxonomyIncludeRelated(taxonomy_scope_include_related), reset_taxonomy_scope_include_related);
-  let cleanMetadata = taxIncState.meta;
+  const cleanMetadata = taxIncState.meta;
   const stripTaxonomyRefreshKey = taxRefState.strip;
   const stripTaxonomyIncRelKey = taxIncState.strip;
 
-  if (status !== undefined) {
-    const normalizedStatus = typeof status === 'string' ? status.trim().toLowerCase() : '';
-    if (!VALID_FOLDER_STATUSES.includes(normalizedStatus)) {
-      throw createHttpError(400, 'Invalid folder status. Allowed values: active, archived, paused, completed');
-    }
-    cleanMetadata = { ...(cleanMetadata || {}), status: normalizedStatus };
-  }
   const hasMetadataMutation = cleanMetadata !== null || stripTaxonomyRefreshKey || stripTaxonomyIncRelKey;
 
   const updated = await runInTx(sql, async (tx) => {

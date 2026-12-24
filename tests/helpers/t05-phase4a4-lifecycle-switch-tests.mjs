@@ -300,11 +300,11 @@ export async function runPhase4A4FleetIntakeFidelityTests() {
   );
   assert.ok(seenTrendsUrls.some((u) => /country=GB/i.test(u)), `Stage 1 Trends must forward GB country from intake_ws_2, got: ${seenTrendsUrls.join(', ')}`);
 
-  // 3. Metadata-paused folder skips fleet dispatch cleanly across expansion, SERP & Newborn (0 GHA calls)
+  // 3. All-switches-disabled folder skips fleet dispatch cleanly across expansion, SERP & Newborn (0 GHA calls)
   let pausedDispatches = 0;
   const pausedIntakeSql = createMockSql((q) => {
     if (/FROM keyword_folders/i.test(q)) {
-      return [{ id: 203, name: 'WS2 Paused', workspace_id: 2, serp_top_n: 20, serp_crawl_enabled: true, newborn_crawl_enabled: true, velocity_tracking_enabled: true, pin_graph_rules: {}, metadata: { pause_crawlers: true } }];
+      return [{ id: 203, name: 'WS2 Paused', workspace_id: 2, serp_top_n: 20, serp_crawl_enabled: false, newborn_crawl_enabled: false, velocity_tracking_enabled: false, pin_graph_rules: {}, metadata: {} }];
     }
     if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, default_serp_top_n: 20, execution_mode: 'fleet', pin_graph_rules: {} }];
     if (/INSERT INTO tracked_keywords/i.test(q)) return [{ id: 852, keyword: 'paused matcha', category: 'General', target_pin_count: 20 }];
@@ -315,9 +315,9 @@ export async function runPhase4A4FleetIntakeFidelityTests() {
     async () => { pausedDispatches += 1; return new Response(null, { status: 204 }); },
     () => runModularKeywordIntake(pausedIntakeSql, { workspaceId: 2, folderId: 203, keywords: ['paused matcha'], run_expansion: true, run_serp: true, run_newborn: true, env: GH_ENV })
   );
-  assert.equal(pausedDispatches, 0, 'Metadata-paused folder must emit 0 GHA dispatches');
+  assert.equal(pausedDispatches, 0, 'All-switches-disabled folder must emit 0 GHA dispatches');
   assert.deepEqual(
     [pausedOut.expansions_summary.dispatched, pausedOut.expansions_summary.skipped, pausedOut.expansions_summary.reason, pausedOut.serp_results[0]?.skipped, pausedOut.serp_results[0]?.reason, pausedOut.newborn_run?.skipped, pausedOut.newborn_run?.reason],
-    [false, true, 'FOLDER_CRAWLING_PAUSED', true, 'FOLDER_CRAWLING_PAUSED', true, 'FOLDER_CRAWLING_PAUSED']
+    [false, true, 'FOLDER_CRAWLING_PAUSED', true, 'CAMPAIGN_SERP_CRAWL_DISABLED', true, 'CAMPAIGN_NEWBORN_CRAWL_DISABLED']
   );
 }

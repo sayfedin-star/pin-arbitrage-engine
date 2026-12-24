@@ -5,7 +5,7 @@
  * extracted from `intake-orchestrator.mjs`.
  */
 
-import { isCampaignFolderMetadataPaused, isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
+import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { invalidateWorkspaceMutation } from '../workspaces/workspace-invalidation.mjs';
@@ -104,16 +104,19 @@ export async function executeIntakeSerpAndFleetDispatch(sql, {
   expansionSummary,
   stagedNewbornRunId = null
 }) {
-  const folderMetaPaused = folderRow ? isCampaignFolderMetadataPaused(folderRow.metadata) : false;
-  const serpDisabledReason = (folderMetaPaused && folderRow?.serp_crawl_enabled !== false)
-    ? 'FOLDER_CRAWLING_PAUSED'
-    : 'CAMPAIGN_SERP_CRAWL_DISABLED';
+  const allSwitchesDisabled = Boolean(
+    folderRow
+    && folderRow.serp_crawl_enabled === false
+    && folderRow.newborn_crawl_enabled === false
+    && folderRow.velocity_tracking_enabled === false
+  );
+  const serpDisabledReason = 'CAMPAIGN_SERP_CRAWL_DISABLED';
 
   const serpResults = [];
   if (useFleetDispatch) {
     if ((runExpansion || runSerp) && registeredKeywords.length > 0) {
-      const serpDisabled = Boolean(runSerp && folderRow && (folderRow.serp_crawl_enabled === false || folderMetaPaused) && !options.force);
-      const expansionPaused = Boolean(runExpansion && folderMetaPaused && !options.force);
+      const serpDisabled = Boolean(runSerp && folderRow && folderRow.serp_crawl_enabled === false && !options.force);
+      const expansionPaused = Boolean(runExpansion && allSwitchesDisabled && !options.force);
       if (serpDisabled) {
         serpResults.push({ skipped: true, reason: serpDisabledReason, folder_id: folderId });
       }
@@ -176,7 +179,7 @@ export async function executeIntakeSerpAndFleetDispatch(sql, {
       }
     }
   } else if (runSerp && registeredKeywords.length > 0) {
-    if (folderRow && (folderRow.serp_crawl_enabled === false || folderMetaPaused) && !options.force) {
+    if (folderRow && folderRow.serp_crawl_enabled === false && !options.force) {
       serpResults.push({ skipped: true, reason: serpDisabledReason, folder_id: folderId });
     } else {
       const overrideCookie = options.cookie ? String(options.cookie).trim() : '';
@@ -277,8 +280,7 @@ export async function executeIntakeNewbornDispatch(sql, {
   }
   if (runNewborn && registeredKeywords.length > 0) {
     if (folderRow && isNewbornFolderPaused(folderRow) && !options.force) {
-      const nbReason = folderRow.newborn_crawl_enabled === false ? 'CAMPAIGN_NEWBORN_CRAWL_DISABLED' : 'FOLDER_CRAWLING_PAUSED';
-      newbornRun = { skipped: true, reason: nbReason, folder_id: folderId };
+      newbornRun = { skipped: true, reason: 'CAMPAIGN_NEWBORN_CRAWL_DISABLED', folder_id: folderId };
     } else {
       const preflight = precomputedPreflight || await validateNewbornPreflightSurfaces(sql, {
         workspaceId: wid,

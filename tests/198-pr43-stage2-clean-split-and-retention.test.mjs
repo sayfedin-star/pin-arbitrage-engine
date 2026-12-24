@@ -45,7 +45,7 @@ function assertStage2TrackedPinGuardSql(sqlText, { wctpAlias = 'wctp', cpAlias =
     `ON\\s+kf_w\\.id\\s*=\\s*fci_w\\.folder_id\\s+AND\\s+kf_w\\.workspace_id\\s*=\\s*fci_w\\.workspace_id\\s+` +
     `WHERE\\s+fci_w\\.workspace_id\\s*=\\s*${wctpAlias}\\.workspace_id\\s+` +
     `AND\\s+fci_w\\.competitor_id\\s*=\\s*${cpAlias}\\.id\\s+AND\\s+fci_w\\.is_active\\s*=\\s*TRUE\\s+` +
-    `AND\\s*\\([\\s\\S]*?pause_competitors[\\s\\S]*?\\)\\s+` +
+    `AND\\s*\\(COALESCE\\(kf_w\\.serp_crawl_enabled,\\s*TRUE\\)\\s*=\\s*TRUE[\\s\\S]*?velocity_tracking_enabled[\\s\\S]*?\\)\\s+` +
     `AND\\s*\\(${wctpAlias}\\.enrollment_source\\s*=\\s*'manual_filter'\\s+OR\\s+fci_w\\.tracking_mode\\s*=\\s*'full_sweep'\\)`,
     'i'
   );

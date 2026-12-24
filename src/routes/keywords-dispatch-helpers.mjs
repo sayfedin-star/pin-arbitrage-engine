@@ -5,8 +5,6 @@
  * `POST /api/keywords/dispatch-workflow` (`<= 200 NL`, 0 SCCs).
  */
 
-import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
-import { isCampaignFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { jsonResponse } from '../http/security-and-response.mjs';
@@ -62,12 +60,9 @@ async function verifyFolderScopedDispatch(sql, { folderIdInput, targetKwList, ex
   } catch (err) {
     return { ok: false, response: await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409] }) };
   }
-  const folderMeta = normalizeFolderMetadata(folderRow?.metadata);
-  const requestedSerpHarvest = explicitSerpHarvest !== null
-    ? explicitSerpHarvest
-    : (folderMeta.enable_serp_harvest !== undefined ? Boolean(folderMeta.enable_serp_harvest) : true);
+  const requestedSerpHarvest = explicitSerpHarvest !== null ? explicitSerpHarvest : true;
   const effectiveSerpEnabled = folderRow?.serp_crawl_enabled !== false && requestedSerpHarvest;
-  if (isCampaignFolderMetadataPaused(folderMeta) || (!effectiveSerpEnabled && folderRow?.velocity_tracking_enabled === false)) {
+  if (!effectiveSerpEnabled && folderRow?.velocity_tracking_enabled === false) {
     return {
       ok: false,
       response: jsonResponse({
@@ -158,7 +153,7 @@ async function verifyTargetKeywordsInWorkspace(sql, { targetKwList, explicitSerp
   const requestedSerpHarvest = explicitSerpHarvest !== null ? explicitSerpHarvest : true;
   const [linkedRows, wsKwRows] = await Promise.all([
     sql`
-      SELECT LOWER(tk.keyword) AS kw, kf.metadata, COALESCE(kfi.is_active, TRUE) AS item_active,
+      SELECT LOWER(tk.keyword) AS kw, COALESCE(kfi.is_active, TRUE) AS item_active,
         COALESCE(kf.serp_crawl_enabled, TRUE) AS serp_crawl_enabled,
         COALESCE(kf.velocity_tracking_enabled, TRUE) AS velocity_tracking_enabled
       FROM tracked_keywords tk
@@ -177,7 +172,7 @@ async function verifyTargetKeywordsInWorkspace(sql, { targetKwList, explicitSerp
     const key = String(row?.kw || '').trim().toLowerCase();
     if (!key) continue;
     if (!callerByKw.has(key)) callerByKw.set(key, []);
-    const paused = isCampaignFolderMetadataPaused(normalizeFolderMetadata(row.metadata)) || row.item_active === false;
+    const paused = row.item_active === false;
     callerByKw.get(key).push({
       serpCrawlEnabled: !paused && row.serp_crawl_enabled !== false && requestedSerpHarvest,
       velocityTrackingEnabled: !paused && row.velocity_tracking_enabled !== false
@@ -220,7 +215,7 @@ async function verifyWorkspaceGlobalDispatch(sql, { explicitSerpHarvest, numeric
   const requestedSerpHarvest = explicitSerpHarvest !== null ? explicitSerpHarvest : true;
   const [linkedRows, wsKwRows] = await Promise.all([
     sql`
-      SELECT kfi.keyword_id, kf.metadata, COALESCE(kfi.is_active, TRUE) AS item_active,
+      SELECT kfi.keyword_id, COALESCE(kfi.is_active, TRUE) AS item_active,
         COALESCE(kf.serp_crawl_enabled, TRUE) AS serp_crawl_enabled,
         COALESCE(kf.velocity_tracking_enabled, TRUE) AS velocity_tracking_enabled
       FROM keyword_folder_items kfi
@@ -238,7 +233,7 @@ async function verifyWorkspaceGlobalDispatch(sql, { explicitSerpHarvest, numeric
     const kid = Number(row?.keyword_id);
     if (!Number.isInteger(kid) || kid <= 0) continue;
     if (!linkedByKwId.has(kid)) linkedByKwId.set(kid, []);
-    const paused = isCampaignFolderMetadataPaused(normalizeFolderMetadata(row.metadata)) || row.item_active === false;
+    const paused = row.item_active === false;
     linkedByKwId.get(kid).push({
       serpCrawlEnabled: !paused && row.serp_crawl_enabled !== false && requestedSerpHarvest,
       velocityTrackingEnabled: !paused && row.velocity_tracking_enabled !== false

@@ -10,10 +10,7 @@
 import assert from 'node:assert/strict';
 
 import { runNewbornFleetDispatch } from '../../scripts/lib/newborn-fleet-dispatch.mjs';
-import {
-  isCampaignFolderMetadataPaused,
-  isNewbornFolderPaused
-} from '../../src/lib/sql-guards.mjs';
+import { isNewbornFolderPaused } from '../../src/lib/sql-guards.mjs';
 import {
   enqueueNewbornRun,
   createFleetBackedNewbornRun
@@ -175,40 +172,38 @@ export async function runNewbornPhase4A3FolderGateTests() {
 }
 
 export async function runNewbornMetadataPausedFolderTests() {
-  assert.equal(isCampaignFolderMetadataPaused({ status: 'active' }), false);
-  assert.equal(isCampaignFolderMetadataPaused('{"pause_crawlers":true}'), true);
-  assert.equal(isCampaignFolderMetadataPaused({ pause_newborn: true }), false);
-  assert.equal(isNewbornFolderPaused({ newborn_crawl_enabled: true, metadata: '{"pause_newborn":true}' }), true);
-  assert.equal(isNewbornFolderPaused({ newborn_crawl_enabled: true, metadata: { status: 'active' } }), false);
+  assert.equal(isNewbornFolderPaused({ newborn_crawl_enabled: true, metadata: {} }), false);
   assert.equal(isNewbornFolderPaused({ newborn_crawl_enabled: false, metadata: {} }), true);
-
+  // Ghost metadata flags are strictly ignored when typed newborn_crawl_enabled is true
   for (const meta of [{ status: 'paused' }, { status: 'archived' }, { pause_crawlers: true }, { block_fleet: true }, { pause_newborn: true }]) {
-    assert.equal(isCampaignFolderMetadataPaused(meta), !meta.pause_newborn);
-    assert.equal(isNewbornFolderPaused({ newborn_crawl_enabled: true, metadata: meta }), true);
-    const pausedSql = createMockSql((q) => (/FROM keyword_folders/i.test(q) ? [makeFolder(61, 'Paused Meta Folder', { newborn: true, metadata: meta })] : []));
-    await assert.rejects(() => enqueueNewbornRun(pausedSql, { workspaceId: 2, folderId: 61, seedQueries: ['boho lamp'] }), (e) => e?.status === 409 && e?.code === 'FOLDER_CRAWLING_PAUSED');
-
-    let dials = 0;
-    await withMockedGlobalFetch(
-      async () => { dials++; return new Response(null, { status: 204 }); },
-      async () => {
-        await assert.rejects(
-          () => createFleetBackedNewbornRun(pausedSql, { workspaceId: 2, folderId: 61, seedQueries: ['boho lamp'], env: GH_ENV }),
-          (e) => e?.status === 409 && e?.code === 'FOLDER_CRAWLING_PAUSED'
-        );
-      }
-    );
-    assert.equal(dials, 0);
-    assert.equal(pausedSql.calls.some((c) => /INSERT INTO newborn_runs/i.test(c.sql)), false);
+    assert.equal(isNewbornFolderPaused({ newborn_crawl_enabled: true, metadata: meta }), false);
   }
 
-  // Route-level 409 verification across Newborn HTTP endpoints for metadata pause_newborn: true
+  // Typed newborn_crawl_enabled=false blocks enqueue, fleet creation & HTTP routes with 409 CAMPAIGN_NEWBORN_CRAWL_DISABLED
+  const disabledSql = createMockSql((q) => (/FROM keyword_folders/i.test(q) ? [makeFolder(61, 'Disabled Newborn', { newborn: false, metadata: {} })] : []));
+  await assert.rejects(
+    () => enqueueNewbornRun(disabledSql, { workspaceId: 2, folderId: 61, seedQueries: ['boho lamp'] }),
+    (e) => e?.status === 409 && e?.code === 'CAMPAIGN_NEWBORN_CRAWL_DISABLED'
+  );
+  let dials = 0;
+  await withMockedGlobalFetch(
+    async () => { dials++; return new Response(null, { status: 204 }); },
+    async () => {
+      await assert.rejects(
+        () => createFleetBackedNewbornRun(disabledSql, { workspaceId: 2, folderId: 61, seedQueries: ['boho lamp'], env: GH_ENV }),
+        (e) => e?.status === 409 && e?.code === 'CAMPAIGN_NEWBORN_CRAWL_DISABLED'
+      );
+    }
+  );
+  assert.equal(dials, 0);
+  assert.equal(disabledSql.calls.some((c) => /INSERT INTO newborn_runs/i.test(c.sql)), false);
+
   const routeSql = createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) return TWO_WS;
     if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, execution_mode: 'fleet', newborn_settings: {}, pin_graph_rules: {} }];
     if (/FROM newborn_keyword_clusters/i.test(q)) return [{ id: 88, workspace_id: 2, folder_id: 61, seed_keyword: 'boho lamp' }];
     if (/FROM newborn_cluster_keywords/i.test(q)) return [{ keyword: 'boho lamp' }];
-    if (/FROM keyword_folders/i.test(q)) return [makeFolder(61, 'Paused Newborn', { newborn: true, metadata: { pause_newborn: true } })];
+    if (/FROM keyword_folders/i.test(q)) return [makeFolder(61, 'Disabled Newborn', { newborn: false, metadata: {} })];
     return [];
   });
   let routeDials = 0;
@@ -220,7 +215,8 @@ export async function runNewbornMetadataPausedFolderTests() {
           ['/api/newborn/discover', { folder_id: 61, seed_queries: ['boho lamp'] }],
           ['/api/newborn/cluster/hunt', { cluster_id: 88 }]
         ]) {
-          assert.equal((await app.inject({ method: 'POST', url, headers: wsHeaders(2), payload: JSON.stringify(body) })).statusCode, 409);
+          const r = await app.inject({ method: 'POST', url, headers: wsHeaders(2), payload: JSON.stringify(body) });
+          assert.deepEqual([r.statusCode, r.json().error], [409, 'CAMPAIGN_NEWBORN_CRAWL_DISABLED']);
         }
         for (const retiredUrl of ['/api/newborn/snowball', '/api/newborn/auto-run', '/api/newborn/fleet-dispatch']) {
           assert.equal((await app.inject({ method: 'POST', url: retiredUrl, headers: wsHeaders(2), payload: JSON.stringify({ folder_id: 61, mode: 'discovery' }) })).statusCode, 404);

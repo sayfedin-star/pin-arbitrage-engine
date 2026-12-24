@@ -13,7 +13,6 @@ import { crawlKeywordSERP } from '../modules/keywords/serp-crawler.mjs';
 import { resolveEffectiveCapsuleMode } from '../modules/keywords/serp-crawler-shard-ctx.mjs';
 import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
 import { buildUnknownSlugSyncPayload } from '../modules/keywords/intake-rollback.mjs';
-import { isCampaignFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import {
   assertFolderInWorkspace,
   getWorkspaceSettingsBundle,
@@ -160,7 +159,7 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
 
     if (!folderRow && !body.force) {
       const linkedFolders = await sql`
-        SELECT kf.id, kf.serp_crawl_enabled, kf.metadata
+        SELECT kf.id, kf.serp_crawl_enabled
         FROM keyword_folder_items kfi
         JOIN keyword_folders kf ON kf.id = kfi.folder_id
         WHERE kfi.keyword_id = ${keywordId}
@@ -168,15 +167,12 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches 
           AND kf.workspace_id = ${numericWid};
       `;
       if (Array.isArray(linkedFolders) && linkedFolders.length > 0) {
-        const hasRunnable = linkedFolders.some((f) => f && f.serp_crawl_enabled !== false && !isCampaignFolderMetadataPaused(f.metadata));
+        const hasRunnable = linkedFolders.some((f) => f && f.serp_crawl_enabled !== false);
         if (!hasRunnable) {
-          const allDisabled = linkedFolders.every((f) => f && f.serp_crawl_enabled === false);
           return jsonResponse({
             success: false,
-            error: allDisabled ? 'CAMPAIGN_SERP_CRAWL_DISABLED' : 'FOLDER_CRAWLING_PAUSED',
-            message: allDisabled
-              ? 'SERP crawling is disabled for all campaign folders linked to this keyword.'
-              : 'Crawling is paused or fleet ingestion is blocked for all campaign folders linked to this keyword.'
+            error: 'CAMPAIGN_SERP_CRAWL_DISABLED',
+            message: 'SERP crawling is disabled for all campaign folders linked to this keyword.'
           }, 409);
         }
       }

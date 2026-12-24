@@ -110,7 +110,7 @@ export async function runPhase4CDashboardBehavioralTests() {
       }
       if (u.startsWith('/api/folders/10/creators') && method === 'GET') {
         return makeJsonRes({
-          success: true, folder_id: 10, auto_discover_creators: false, vault_scope: 'high_signal',
+          success: true, folder_id: 10, auto_track_serp_creators: false, vault_scope: 'high_signal',
           creators: [
             { id: 'serp_auto_pin', competitor_id: null, username: 'auto_pin', campaign_pins_count: 4, is_origin_creator: true, is_saved_by_pinner: false, is_linked: false, auto_discovered: true, total_pins: null, total_boards: null }
           ],
