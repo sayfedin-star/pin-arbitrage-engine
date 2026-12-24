@@ -24,7 +24,7 @@ export function getFoldersClientCoreMembers() {
           const matched = activeFolderId ? list.find((f) => String(f?.id) === String(activeFolderId)) : null;
           return { foldersList: list, _foldersListPartial: Boolean(bf?.partial), activeFolder: matched ? { ...matched } : null };
         })(),
-        foldersLoading: false, crossoverData: null, crossoverLoading: false, _folderReqSeq: 0,
+        foldersLoading: false, crossoverData: null, crossoverLoading: Boolean(activeFolderId && normalizedRoom === 'crossover'), _folderReqSeq: 0,
         _foldersListAbortController: null, _activeFolderAbortController: null, _workspaceDefaultsLoaded: false,
         auditDispatching: false, newbornHuntDispatching: false, openNewFolderModal: false,
         newFolderName: '', newFolderDesc: '', newFolderColor: '#475569', deleteModalFolderId: null, folderHubSearch: '',
