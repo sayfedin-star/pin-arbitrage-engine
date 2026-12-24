@@ -33,16 +33,32 @@ export function getDashboardClientStateMembers() {
         currentTab: 'creators_archive',
         scopedFolderId: _initFolderId,
         activeFolderId: _initFolderId,
-        activeFolder: null,
         folderFilter: _initFolderId,
-        foldersList: [],
+        ...(() => {
+          const bootSlice = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+            ? window.PAE.getBootstrapSlice('folders')
+            : null;
+          const bootList = (bootSlice && Array.isArray(bootSlice.folders)) ? bootSlice.folders : [];
+          const matchedFolder = _initFolderId
+            ? (bootList.find((f) => f && String(f.id) === String(_initFolderId)) || null)
+            : null;
+          return {
+            foldersList: bootList,
+            _foldersListLoaded: bootList.length > 0 && !bootSlice?.partial,
+            _foldersListPartial: Boolean(bootSlice?.partial),
+            activeFolder: matchedFolder ? { ...matchedFolder } : null
+          };
+        })(),
         folderCreatorMap: {},
         scopedFolderCreatorIds: null,
         folderCompetitorTotalsData: null,
         folderAutoDiscoverCreators: true,
 
-        // Radar & Campaign Creators Ledger State (Default sort: 24h Audience Gain Desc)
+        // Radar & Campaign Creators Ledger State (Server-side SQL pagination, default 10/page)
         competitors: [],
+        competitorTotal: 0,
+        competitorTotalPages: 1,
+        competitorHasMore: false,
         competitorFilter: 'all',
         creatorRoleFilter: 'all',
         creatorSurfaceFilter: 'all',
@@ -50,6 +66,7 @@ export function getDashboardClientStateMembers() {
         competitorPage: 1,
         competitorPageSize: 10,
         competitorSort: 'gain_24h_desc',
+        isExportingCreatorsCsv: false,
 
         // Watchlist Lookup Maps (lowercase key -> item)
         watchlistedCreators: {},

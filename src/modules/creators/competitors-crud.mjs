@@ -2,14 +2,24 @@
  * src/modules/creators/competitors-crud.mjs
  *
  * Layer 1 Facade for Competitors Overview, Listing, Profile Sync, Purge & Seeds (`< 360 LOC`).
- * Enforces `>= 10,000,001` (`10M+`) ceiling suppression on reach/views deltas (`S8-8`).
+ * Enforces `>= 10,000,001` (`10M+`) ceiling suppression on reach/views deltas (`S8-8`) and
+ * full SQL filter/sort/surface/role parity (`q`, `sort`, `filter`, `surface`, `role`).
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
-import { enrichAndFormatCompetitorRows } from './competitors-crud-helpers.mjs';
+import {
+  buildAliveCreatorPredSql,
+  buildCeilingSafeOrderBySql,
+  buildCompetitorFilterWhereSql,
+  buildCompetitorSurfaceRoleCtesSql,
+  enrichAndFormatCompetitorRows,
+  normalizeCreatorFilter,
+  normalizeCreatorRoleFilter,
+  normalizeCreatorSurfaceFilter
+} from './competitors-crud-helpers.mjs';
 
 export { sanitizeStoredCeilingDelta };
 export {
@@ -25,62 +35,6 @@ export {
   trackCompetitor,
   syncCompetitorProfile
 } from './competitors-profile-sync.mjs';
-
-function buildAliveCreatorPredSql(sql, alias = 'cp') {
-  const p = alias ? `${alias}.` : '';
-  return makeRawFrag(sql, `(
-    COALESCE(${p}profile_status, 'active') <> 'personal'
-    AND (
-      ${p}last_synced_at IS NULL
-      OR COALESCE(${p}profile_status, '') = 'removed_404'
-      OR (
-        (COALESCE(${p}monthly_reach, 0) > 0 OR COALESCE(${p}profile_views, 0) > 0)
-        AND NOT (COALESCE(${p}monthly_reach, 0) = 1 AND COALESCE(${p}profile_views, 0) = 1)
-      )
-    )
-  )`);
-}
-
-function buildCeilingSafeOrderBySql(sql, alias = 'cp', sort = 'gain_24h_desc') {
-  const p = alias ? `${alias}.` : '';
-  const safeReachDelta = `CASE
-      WHEN ${p}monthly_reach = 10000001
-        OR ${p}monthly_reach = 10000000
-        OR (COALESCE(${p}monthly_reach, 0) - COALESCE(${p}delta_reach_24h, 0)) IN (10000000, 10000001)
-      THEN 0
-      ELSE COALESCE(${p}delta_reach_24h, 0)
-    END`;
-  const safeViewsDelta = `CASE
-      WHEN ${p}profile_views = 10000001
-        OR ${p}profile_views = 10000000
-        OR (COALESCE(${p}profile_views, 0) - COALESCE(${p}delta_views_24h, 0)) IN (10000000, 10000001)
-      THEN 0
-      ELSE COALESCE(${p}delta_views_24h, 0)
-    END`;
-  const normSort = String(sort || 'gain_24h_desc').trim().toLowerCase();
-  if (normSort === 'boards_desc' || normSort === 'total_boards_desc') {
-    return makeRawFrag(sql, `ORDER BY total_boards DESC NULLS LAST, ${p}monthly_reach DESC NULLS LAST, ${p}total_pins DESC NULLS LAST`);
-  }
-  if (normSort === 'pins_desc' || normSort === 'total_pins_desc') {
-    return makeRawFrag(sql, `ORDER BY ${p}total_pins DESC NULLS LAST, ${p}monthly_reach DESC NULLS LAST`);
-  }
-  if (normSort === 'audience_desc' || normSort === 'reach_desc') {
-    return makeRawFrag(sql, `ORDER BY ${p}monthly_reach DESC NULLS LAST, ${p}total_pins DESC NULLS LAST`);
-  }
-  if (normSort === 'impressions_desc' || normSort === 'views_desc') {
-    return makeRawFrag(sql, `ORDER BY ${p}profile_views DESC NULLS LAST, ${p}monthly_reach DESC NULLS LAST`);
-  }
-  if (normSort === 'impressions_24h_desc' || normSort === 'delta_views_desc') {
-    return makeRawFrag(sql, `ORDER BY ${safeViewsDelta} DESC NULLS LAST, ${p}profile_views DESC NULLS LAST`);
-  }
-  if (normSort === 'last_pin_desc') {
-    return makeRawFrag(sql, `ORDER BY ${p}last_pin_at DESC NULLS LAST, ${p}monthly_reach DESC NULLS LAST`);
-  }
-  return makeRawFrag(sql, `ORDER BY
-    ${safeReachDelta} DESC NULLS LAST,
-    ${safeViewsDelta} DESC NULLS LAST,
-    ${p}monthly_reach DESC NULLS LAST`);
-}
 
 /**
  * Format large numbers with commas or abbreviation (e.g. 10.5M, 42.8K)
@@ -208,16 +162,21 @@ export async function getCompetitorsOverview(sql, options = {}) {
  * List tracked profiles with reach/view deltas and board stats (decoded display names & URLs)
  */
 export async function listCompetitors(sql, {
-  search = '', sort = 'gain_24h_desc', limit = 25, offset = 0,
-  workspaceId = null, workspace_id = null, folderId = null, folder_id = null, includeMeta = false
+  search = '', q = '', sort = 'gain_24h_desc', filter = 'all', surface = 'all', role = 'all',
+  limit = 25, offset = 0, workspaceId = null, workspace_id = null,
+  folderId = null, folder_id = null, includeMeta = false
 } = {}) {
   try {
     const lim = Math.max(1, Math.min(isNaN(Number(limit)) ? 25 : Math.trunc(Number(limit)), 200));
     const off = Math.max(0, isNaN(Number(offset)) ? 0 : Math.trunc(Number(offset)));
-    const cleanSearch = (search && typeof search === 'string' && search.trim())
-      ? escapeSqlWildcards(search.toLowerCase().replace('@', '').trim())
+    const rawSearch = (typeof search === 'string' && search.trim()) ? search : (typeof q === 'string' ? q : '');
+    const cleanSearch = rawSearch.trim()
+      ? escapeSqlWildcards(rawSearch.toLowerCase().replace(/^@+/, '').trim())
       : null;
     const searchPattern = cleanSearch ? `%${cleanSearch}%` : null;
+    const effFilter = normalizeCreatorFilter(filter);
+    const effSurface = normalizeCreatorSurfaceFilter(surface);
+    const effRole = normalizeCreatorRoleFilter(role);
     const rawWid = workspaceId ?? workspace_id ?? null;
     const wid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
     const rawFid = folderId ?? folder_id ?? null;
@@ -226,15 +185,20 @@ export async function listCompetitors(sql, {
     const aliveBareSql = buildAliveCreatorPredSql(sql, '');
     const orderByCpSql = buildCeilingSafeOrderBySql(sql, 'cp', sort);
     const orderByBareSql = buildCeilingSafeOrderBySql(sql, '', sort);
+    const filterCpWhereSql = buildCompetitorFilterWhereSql(sql, { alias: 'cp', filter: effFilter, hasWatchlistJoin: true });
+    const filterBareWhereSql = buildCompetitorFilterWhereSql(sql, { alias: '', filter: effFilter, hasWatchlistJoin: false });
+    const surfaceRoleCte = buildCompetitorSurfaceRoleCtesSql(sql, { wid, fid, surface: effSurface, role: effRole });
 
     const cpMetricsHeadSql = makeRawFrag(sql, 'cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d, cp.profile_views, cp.delta_views_24h, cp.views_delta_7d, cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d');
     const cpMetricsTailSql = makeRawFrag(sql, 'cp.delta_boards_24h, cp.boards_delta_7d, cp.follower_count, cp.profile_status, cp.deleted_at, cp.last_pin_at, cp.last_synced_at, cp.updated_at, cp.created_at');
     const nonGroupBoardPredSql = makeRawFrag(sql, "COALESCE(LOWER(cb.metadata->>'is_group_board'), 'false') <> 'true' AND COALESCE(LOWER(cb.metadata->>'is_collaborative'), 'false') <> 'true'");
-    const cpSearchWhereSql = sql`(${searchPattern}::text IS NULL OR cp.username LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')`;
+    const cpSearchWhereSql = sql`(${searchPattern}::text IS NULL OR cp.username LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.website_url, '')) LIKE ${searchPattern} ESCAPE '\\')`;
+    const bareSearchWhereSql = sql`(${searchPattern}::text IS NULL OR username LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(display_name, '')) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(website_url, '')) LIKE ${searchPattern} ESCAPE '\\')`;
 
     const query = wid !== null && fid !== null
       ? await sql`
-          WITH creator_board_counts AS (
+          WITH ${surfaceRoleCte.cteSql}
+          creator_board_counts AS (
             SELECT cb.competitor_id, COUNT(DISTINCT LOWER(TRIM(cb.name)))::int AS board_count
             FROM competitor_boards cb
             WHERE cb.competitor_id IN (
@@ -267,13 +231,15 @@ export async function listCompetitors(sql, {
           JOIN competitor_profiles cp ON cp.id = fci.competitor_id
           LEFT JOIN creator_board_counts cbc ON cbc.competitor_id = cp.id
           LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = cp.username
-          WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE AND ${aliveCpSql} AND ${cpSearchWhereSql}
+          WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE
+            AND ${aliveCpSql} AND ${cpSearchWhereSql} ${filterCpWhereSql} ${surfaceRoleCte.whereSql}
           ${orderByCpSql}
           LIMIT ${lim} OFFSET ${off};
         `
       : wid !== null
         ? await sql`
-            WITH ws_owned_creator_ids AS (
+            WITH ${surfaceRoleCte.cteSql}
+            ws_owned_creator_ids AS (
               SELECT fci_bc.competitor_id FROM folder_competitor_items fci_bc
               JOIN keyword_folders kf_bc ON kf_bc.id = fci_bc.folder_id
               WHERE kf_bc.workspace_id = ${wid} AND fci_bc.is_active = TRUE
@@ -324,7 +290,8 @@ export async function listCompetitors(sql, {
               WHERE fci.workspace_id = ${wid} AND fci.is_active = TRUE
               GROUP BY fci.competitor_id
             ) fci_agg ON fci_agg.competitor_id = cp.id
-            WHERE ${cpSearchWhereSql} AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')} AND ${aliveCpSql}
+            WHERE ${cpSearchWhereSql} AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
+              AND ${aliveCpSql} ${filterCpWhereSql} ${surfaceRoleCte.whereSql}
             ${orderByCpSql}
             LIMIT ${lim} OFFSET ${off};
           `
@@ -340,8 +307,7 @@ export async function listCompetitors(sql, {
               follower_count, profile_status, deleted_at, last_pin_at, last_synced_at, updated_at, created_at,
               COUNT(*) OVER()::int AS _total_count
             FROM competitor_profiles
-            WHERE (${searchPattern}::text IS NULL OR username LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
-              AND ${aliveBareSql}
+            WHERE ${bareSearchWhereSql} AND ${aliveBareSql} ${filterBareWhereSql}
             ${orderByBareSql}
             LIMIT ${lim} OFFSET ${off};
           `;
@@ -349,25 +315,51 @@ export async function listCompetitors(sql, {
     if (!Array.isArray(query) || query.length === 0) {
       if (!includeMeta) return [];
       if (off === 0) return { competitors: [], total: 0 };
-      if (searchPattern === null) return { competitors: [], total: null };
+      const hasActiveFilter = Boolean(searchPattern !== null || effFilter !== 'all' || effSurface !== 'all' || effRole !== 'all');
+      if (!hasActiveFilter) return { competitors: [], total: null };
+      const hasSurfaceRole = wid !== null && (effSurface !== 'all' || effRole !== 'all');
       const cntRows = wid !== null && fid !== null
-        ? await sql`
-            SELECT COUNT(*)::int AS total
-            FROM folder_competitor_items fci
-            JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-            WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE AND ${aliveCpSql} AND ${cpSearchWhereSql};
-          `
-        : wid !== null
+        ? (hasSurfaceRole
           ? await sql`
+              WITH ${surfaceRoleCte.cteSql}
+              _cnt_guard AS (SELECT 1)
               SELECT COUNT(*)::int AS total
-              FROM competitor_profiles cp
-              WHERE ${cpSearchWhereSql} AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')} AND ${aliveCpSql};
+              FROM folder_competitor_items fci
+              JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+              LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = cp.username
+              WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE
+                AND ${aliveCpSql} AND ${cpSearchWhereSql} ${filterCpWhereSql} ${surfaceRoleCte.whereSql};
             `
           : await sql`
               SELECT COUNT(*)::int AS total
+              FROM folder_competitor_items fci
+              JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+              LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = cp.username
+              WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE
+                AND ${aliveCpSql} AND ${cpSearchWhereSql} ${filterCpWhereSql};
+            `)
+        : wid !== null
+          ? (hasSurfaceRole
+            ? await sql`
+                WITH ${surfaceRoleCte.cteSql}
+                _cnt_guard AS (SELECT 1)
+                SELECT COUNT(*)::int AS total
+                FROM competitor_profiles cp
+                LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = cp.username
+                WHERE ${cpSearchWhereSql} AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
+                  AND ${aliveCpSql} ${filterCpWhereSql} ${surfaceRoleCte.whereSql};
+              `
+            : await sql`
+                SELECT COUNT(*)::int AS total
+                FROM competitor_profiles cp
+                LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = cp.username
+                WHERE ${cpSearchWhereSql} AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
+                  AND ${aliveCpSql} ${filterCpWhereSql};
+              `)
+          : await sql`
+              SELECT COUNT(*)::int AS total
               FROM competitor_profiles
-              WHERE (${searchPattern}::text IS NULL OR username LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
-                AND ${aliveBareSql};
+              WHERE ${bareSearchWhereSql} AND ${aliveBareSql} ${filterBareWhereSql};
             `;
       return { competitors: [], total: Math.max(0, Number(cntRows?.[0]?.total || 0)) };
     }

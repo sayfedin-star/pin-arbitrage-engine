@@ -26,7 +26,7 @@ function renderLedgerMetricTd({ valueExpr, capExpr, deltaExpr, primaryTone = 'pa
 
 export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
   const filterBtn = (key, label) =>
-    `<button type="button" @click="competitorFilter = '${key}'; competitorPage = 1" class="px-3 py-1.5 rounded-lg transition cursor-pointer" :class="competitorFilter === '${key}' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">${label}</button>`;
+    `<button type="button" @click="setCompetitorFilter('${key}')" class="px-3 py-1.5 rounded-lg transition cursor-pointer" :class="competitorFilter === '${key}' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">${label}</button>`;
   const creatorIdentityInner = (external = false) => `<template x-if="safeImg(c.avatar_url)">
                             <img :src="safeImg(c.avatar_url)" alt="" loading="lazy" class="w-8 h-8 rounded-full object-cover border pae-border shrink-0" />
                           </template>
@@ -70,7 +70,7 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <a href="/watchlist" class="pae-btn px-3 py-2 font-semibold">${renderIcon('bookmark', 'w-3.5 h-3.5')}<span>Watchlist</span></a>
-                <button type="button" @click="exportCompetitorsCsv()" class="pae-btn px-3 py-2 font-semibold">${renderIcon('download', 'w-3.5 h-3.5')}<span>Export CSV</span></button>
+                <button type="button" @click="exportCompetitorsCsv()" :disabled="isExportingCreatorsCsv" class="pae-btn px-3 py-2 font-semibold disabled:opacity-50">${renderIcon('download', 'w-3.5 h-3.5')}<span>Export CSV</span></button>
                 <button type="button" @click="openAddCompetitorModal()" class="pae-btn-pri px-3.5 py-2">${renderIcon('user-plus', 'w-3.5 h-3.5')}<span>Track Creator</span></button>
               </div>
             </div>
@@ -83,7 +83,7 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                 <div>
                   <div class="flex items-center gap-2 flex-wrap">
                     <h2 class="text-sm font-semibold pae-text">Campaign Creators</h2>
-                    <span class="pae-badge pae-num rounded-md font-semibold" x-text="(filteredCompetitors ? filteredCompetitors.length : 0) + ' creators'"></span>
+                    <span class="pae-badge pae-num rounded-md font-semibold" x-text="formatNumber(competitorTotalCount) + ' creators'"></span>
                     <template x-if="folderAutoDiscoverCreators === false">
                       <span class="pae-badge rounded-md text-[10px] font-semibold">Auto-Discovery Off</span>
                     </template>
@@ -91,6 +91,7 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                   <p class="text-xs pae-muted mt-0.5">Creators linked manually or discovered from campaign SERPs.</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
+                  <button type="button" @click="exportCompetitorsCsv()" :disabled="isExportingCreatorsCsv" class="pae-btn px-3 py-1.5 font-semibold disabled:opacity-50">${renderIcon('download', 'w-3.5 h-3.5')}<span>Export CSV</span></button>
                   <button type="button" @click="openAssignExistingCreatorModal()" class="pae-btn px-3 py-1.5 font-semibold">${renderIcon('user-check', 'w-3.5 h-3.5')}<span>Assign Existing</span></button>
                   <button type="button" @click="openAddCompetitorModal()" class="pae-btn-pri px-3 py-1.5">${renderIcon('user-plus', 'w-3.5 h-3.5')}<span>Track Creator</span></button>
                 </div>
@@ -100,7 +101,7 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
               <div class="pae-card grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 pae-num folderCompetitorTotals">
                 <div class="flex flex-col gap-0.5">
                   <span class="text-[10px] font-sans uppercase tracking-wider pae-muted font-semibold">Combined Audience</span>
-                  <span class="text-base font-bold pae-text" x-text="formatNumber(folderCompetitorTotals?.combined_audience || totalAudienceSum || 0)">0</span>
+                  <span class="text-base font-bold pae-text" x-text="formatNumber(folderCompetitorTotals?.combined_audience || 0)">0</span>
                   <span class="text-[11px] font-semibold"
                         :class="Number(folderCompetitorTotals?.delta_24h || 0) > 0 ? 'text-emerald-700 dark:text-emerald-400' : (Number(folderCompetitorTotals?.delta_24h || 0) < 0 ? 'text-rose-600 dark:text-rose-400' : 'pae-muted')"
                         x-text="Number(folderCompetitorTotals?.delta_24h || 0) === 0 ? '—' : formatDelta(folderCompetitorTotals?.delta_24h)">—</span>
@@ -142,7 +143,7 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                     </template>
                   </select>
                 </template>
-                <select x-model="competitorSort" @change="competitorPage = 1" aria-label="Sort creators" class="pae-input h-9 px-3 cursor-pointer">
+                <select x-model="competitorSort" @change="setCompetitorSort(competitorSort)" aria-label="Sort creators" class="pae-input h-9 px-3 cursor-pointer">
                   <option value="gain_24h_desc">24h Audience Gain ↓</option>
                   <option value="audience_desc">Total Audience ↓</option>
                   <option value="impressions_24h_desc">24h Impressions Delta ↓</option>
@@ -153,9 +154,9 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                 </select>
                 <div class="relative w-full sm:w-56">
                   ${renderIcon('search', 'w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2')}
-                  <input type="text" x-model.debounce.150ms="competitorSearch" @input="competitorPage = 1" aria-label="Search creators" placeholder="Search handle, name, domain..." class="pae-input w-full h-9 pl-8 pr-3" />
+                  <input type="text" x-model="competitorSearch" @input.debounce.200ms="onCompetitorSearchInput()" aria-label="Search creators" placeholder="Search handle, name, domain..." class="pae-input w-full h-9 pl-8 pr-3" />
                 </div>
-                <span class="pae-badge pae-num px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap" x-text="formatNumber(filteredCompetitors.length) + ' creators'"></span>
+                <span class="pae-badge pae-num px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap" x-text="formatNumber(competitorTotalCount) + ' creators'"></span>
               </div>
             </div>
 
@@ -275,7 +276,7 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
               </table>
             </div>
 
-            <template x-if="!isLoading && filteredCompetitors.length === 0">
+            <template x-if="!isLoading && competitors.length === 0">
               <div class="py-14 px-6 text-center space-y-2">
                 <p class="text-sm font-semibold pae-text">No creators match this filter</p>
                 <p class="text-xs pae-muted">Adjust your search or filter, or add a creator handle to start monitoring.</p>
@@ -284,14 +285,14 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
             </template>
 
             ${renderPaginationBar({
-              showExpr: 'filteredCompetitors.length > 0',
-              summaryExpr: "'Showing ' + (((competitorPage - 1) * competitorPageSize) + 1) + '–' + Math.min(competitorPage * competitorPageSize, filteredCompetitors.length) + ' of ' + formatNumber(filteredCompetitors.length)",
+              showExpr: 'competitorTotalCount > 0',
+              summaryExpr: "'Showing ' + (((competitorPage - 1) * competitorPageSize) + 1) + '–' + Math.min(((competitorPage - 1) * competitorPageSize) + competitors.length, competitorTotalCount) + ' of ' + formatNumber(competitorTotalCount)",
               pageExpr: 'competitorPage',
               totalPagesExpr: 'totalCompetitorPages',
-              prevClick: 'competitorPage = Math.max(1, competitorPage - 1)',
-              nextClick: 'competitorPage = Math.min(totalCompetitorPages, competitorPage + 1)',
+              prevClick: 'setCompetitorPage(competitorPage - 1)',
+              nextClick: 'setCompetitorPage(competitorPage + 1)',
               limitModel: 'competitorPageSize',
-              limitChange: 'competitorPage = 1',
+              limitChange: 'setCompetitorPageSize(competitorPageSize)',
               limitAriaLabel: 'Creators per page',
               className: 'px-4 py-3 border-t pae-border bg-slate-50 dark:bg-slate-950/60'
             })}

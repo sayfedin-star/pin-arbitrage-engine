@@ -62,108 +62,34 @@ export function getDashboardClientComputedMembers() {
           return 'Profile total';
         },
 
-        get filteredCompetitors() {
-          let list = this.competitors || [];
-          if (this.competitorFilter === 'surges') {
-            list = list.filter(c => Number(c.delta_reach_24h ?? c.delta_24h ?? 0) > 0);
-          } else if (this.competitorFilter === 'watchlisted') {
-            list = list.filter(c => this.isCreatorWatchlisted(c.username));
-          }
-
-          if (this.competitorSearch) {
-            const q = this.competitorSearch.toLowerCase().replace(/^@+/, '').trim();
-            if (q) {
-              list = list.filter(c => {
-                const u = String(c.username || '').toLowerCase();
-                const d = String(c.display_name || '').toLowerCase();
-                const dom = this.extractCreatorDomain(c).toLowerCase();
-                return u.includes(q) || d.includes(q) || dom.includes(q);
-              });
-            }
-          }
-
-          const sortMode = this.competitorSort || 'gain_24h_desc';
-          const tieBreak = (a, b) => {
-            const rDiff = (Number(b.monthly_reach) || 0) - (Number(a.monthly_reach) || 0);
-            if (rDiff !== 0) return rDiff;
-            return (Number(b.total_pins) || 0) - (Number(a.total_pins) || 0);
-          };
-
-          return [...list].sort((a, b) => {
-            if (sortMode === 'gain_24h_desc') {
-              const dA = Number(a.delta_reach_24h ?? a.delta_24h ?? 0);
-              const dB = Number(b.delta_reach_24h ?? b.delta_24h ?? 0);
-              return dB !== dA ? dB - dA : tieBreak(a, b);
-            }
-            if (sortMode === 'impressions_24h_desc') {
-              const vA = Number(a.delta_views_24h ?? 0);
-              const vB = Number(b.delta_views_24h ?? 0);
-              return vB !== vA ? vB - vA : ((Number(b.profile_views) || 0) - (Number(a.profile_views) || 0));
-            }
-            if (sortMode === 'impressions_desc') {
-              const vDiff = (Number(b.profile_views) || 0) - (Number(a.profile_views) || 0);
-              return vDiff !== 0 ? vDiff : tieBreak(a, b);
-            }
-            if (sortMode === 'pins_desc') {
-              return (Number(b.total_pins) || 0) - (Number(a.total_pins) || 0);
-            }
-            if (sortMode === 'boards_desc') {
-              const bDiff = (Number(b.total_boards) || 0) - (Number(a.total_boards) || 0);
-              return bDiff !== 0 ? bDiff : tieBreak(a, b);
-            }
-            if (sortMode === 'last_pin_desc') {
-              const tA = a.last_pin_at ? Date.parse(a.last_pin_at) : NaN;
-              const tB = b.last_pin_at ? Date.parse(b.last_pin_at) : NaN;
-              const vA = Number.isFinite(tA) ? tA : -Infinity;
-              const vB = Number.isFinite(tB) ? tB : -Infinity;
-              return vB !== vA ? vB - vA : tieBreak(a, b);
-            }
-            return tieBreak(a, b);
-          });
+        get competitorTotalCount() {
+          const raw = Number(this.competitorTotal || 0);
+          const loaded = Array.isArray(this.competitors) ? this.competitors.length : 0;
+          return Number.isFinite(raw) && raw > 0 ? Math.max(Math.trunc(raw), loaded) : loaded;
         },
 
         get totalCompetitorPages() {
-          const list = this.filteredCompetitors || [];
-          const size = this.competitorPageSize || 10;
-          return Math.max(1, Math.ceil(list.length / size));
+          const serverPages = Number(this.competitorTotalPages || 0);
+          if (Number.isFinite(serverPages) && serverPages >= 1) {
+            const size = Math.max(1, Number(this.competitorPageSize) || 10);
+            return Math.max(Math.trunc(serverPages), Math.ceil(this.competitorTotalCount / size));
+          }
+          const size = Math.max(1, Number(this.competitorPageSize) || 10);
+          return Math.max(1, Math.ceil(this.competitorTotalCount / size));
         },
 
         get paginatedCompetitors() {
-          const list = this.filteredCompetitors || [];
-          const size = this.competitorPageSize || 10;
-          const page = Math.min(Math.max(1, this.competitorPage || 1), this.totalCompetitorPages);
-          const start = (page - 1) * size;
-          return list.slice(start, start + size);
-        },
-
-        get totalAudienceSum() {
-          return (this.filteredCompetitors || []).reduce((acc, c) => acc + (Number(c.monthly_reach) || 0), 0);
+          return Array.isArray(this.competitors) ? this.competitors : [];
         },
 
         get folderCompetitorTotals() {
-          const isUnfiltered = !this.competitorSearch?.trim() && (!this.competitorFilter || this.competitorFilter === 'all');
-          if (isUnfiltered && this.folderCompetitorTotalsData) {
-            return this.folderCompetitorTotalsData;
-          }
-          const list = this.filteredCompetitors || [];
-          if (!list.length) {
-            return { combined_audience: 0, combined_impressions: 0, combined_pins: 0, total_creators: 0, delta_24h: 0, avg_pinning_cadence: 0 };
-          }
-          const combinedAudience = list.reduce((sum, c) => sum + (Number(c.monthly_reach) || 0), 0);
-          const combinedImpressions = list.reduce((sum, c) => sum + (Number(c.profile_views) || 0), 0);
-          const combinedPins = list.reduce((sum, c) => sum + (Number(c.total_pins) || 0), 0);
-          const delta24h = list.reduce((sum, c) => sum + Number(c.delta_reach_24h ?? c.delta_24h ?? 0), 0);
-          const cadenceRows = list.filter(c => Number(c.total_pins || 0) < 1000000 && (Number(c.pins_per_day || 0) > 0 || Number(c.pins_delta_7d || 0) > 0 || Number(c.delta_pins_24h || 0) > 0));
-          const avgCadence = cadenceRows.length > 0
-            ? Number((cadenceRows.reduce((sum, c) => sum + (c.pins_per_day != null ? Number(c.pins_per_day) : (Number(c.pins_delta_7d || 0) > 0 ? Number(c.pins_delta_7d) / 7 : Number(c.delta_pins_24h || 0))), 0) / cadenceRows.length).toFixed(1))
-            : 0;
-          return {
-            combined_audience: combinedAudience,
-            combined_impressions: combinedImpressions,
-            combined_pins: combinedPins,
-            total_creators: list.length,
-            delta_24h: delta24h,
-            avg_pinning_cadence: avgCadence
+          return this.folderCompetitorTotalsData || {
+            combined_audience: 0,
+            combined_impressions: 0,
+            combined_pins: 0,
+            total_creators: 0,
+            delta_24h: 0,
+            avg_pinning_cadence: 0
           };
         },
 

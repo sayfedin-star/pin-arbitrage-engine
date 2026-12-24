@@ -8,7 +8,7 @@
 
 import { normalizePinterestUsername } from '../domain/normalizers.mjs';
 import { assertKeywordsInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
-import { assertCompetitorInWorkspace } from '../modules/creators/competitors-crud.mjs';
+import { assertCompetitorInWorkspace, sanitizeStoredCeilingDelta } from '../modules/creators/competitors-crud.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
 import { jsonResponse } from '../http/security-and-response.mjs';
 import {
@@ -146,8 +146,18 @@ export function isFolderCreatorIdsOnlyQuery(searchParams) {
     || mode === 'all_ids';
 }
 
-export function filterAndSortFolderCreators(items, { q = '', sort = '' } = {}) {
+export function filterAndSortFolderCreators(items, { q = '', sort = '', filter = 'all' } = {}) {
   let list = Array.isArray(items) ? items : [];
+  const effFilter = String(filter || 'all').trim().toLowerCase();
+  if (effFilter === 'surges') {
+    list = list.filter((c) => {
+      if (!c || typeof c !== 'object') return false;
+      const safeDelta = sanitizeStoredCeilingDelta(Number(c.monthly_reach || 0), c.delta_reach_24h ?? c.delta_24h ?? 0);
+      return safeDelta > 0;
+    });
+  } else if (effFilter === 'watchlisted') {
+    list = list.filter((c) => Boolean(c && typeof c === 'object' && c.is_watchlisted));
+  }
   const cleanQ = String(q || '').trim().toLowerCase().replace(/^@+/, '');
   if (cleanQ) {
     list = list.filter((c) => {

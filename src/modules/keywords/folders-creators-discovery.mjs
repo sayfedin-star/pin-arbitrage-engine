@@ -29,6 +29,7 @@ import {
   BLOCKED_CREATOR_HANDLES,
   normalizeCreatorSurfaceFilter,
   normalizeCreatorRoleFilter,
+  normalizeCreatorFilter,
   getFolderDismissedCreatorHandles,
   buildFolderPinVelocityAndAggCtesSql,
   buildPagedCreatorVelocitiesCteSql,
@@ -36,6 +37,7 @@ import {
 } from './folders-creators-sql.mjs';
 import {
   EMPTY_CREATOR_TOTALS,
+  buildFolderCreatorsFilterWhereSql,
   buildFolderCreatorsOrderBySql,
   buildFolderCreatorsTotalsAggCteSql,
   filterRawDiscoveredCreatorRows,
@@ -48,6 +50,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
   vaultScope = 'high_signal',
   surface = 'all',
   role = 'all',
+  filter = 'all',
   q = '',
   sort = '',
   workspaceId = null,
@@ -59,6 +62,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
   const fid = Number(folderId);
   const effSurface = normalizeCreatorSurfaceFilter(surface);
   const effRole = normalizeCreatorRoleFilter(role);
+  const effFilter = normalizeCreatorFilter(filter);
   const hasExplicitLimit = limit !== null && limit !== undefined && Number(limit) > 0;
   const safeLimit = hasExplicitLimit ? Math.max(1, Math.min(200, Math.trunc(Number(limit)))) : null;
   const safePage = Math.max(1, Math.trunc(Number(page) || 1));
@@ -97,6 +101,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
   const searchWhereSql = qPattern
     ? sql`AND (LOWER(cc.username) LIKE ${qPattern} ESCAPE '\\' OR LOWER(COALESCE(cc.display_name, '')) LIKE ${qPattern} ESCAPE '\\' OR LOWER(COALESCE(cc.website_url, '')) LIKE ${qPattern} ESCAPE '\\')`
     : sql``;
+  const filterWhereSql = buildFolderCreatorsFilterWhereSql(sql, effFilter);
   const orderBySql = buildFolderCreatorsOrderBySql(sql, sort);
   const pageLimitSql = safeLimit ? sql`LIMIT ${safeLimit} OFFSET ${safeOffset}` : sql``;
 
@@ -151,8 +156,9 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
       SELECT cc.*
       FROM combined_creators cc
       WHERE (cc.is_linked OR NOT (LOWER(cc.username) = ANY(${dismissedArr}::text[])))
-        AND (${effSurface === 'all'} = TRUE OR COALESCE(cc.campaign_pins_count, cc.pin_count, 0) > 0 OR cc.is_linked)
+        AND (${effSurface === 'all'} = TRUE OR COALESCE(cc.campaign_pins_count, cc.pin_count, 0) > 0)
         AND (${effRole} = 'all' OR (${effRole} = 'origin' AND cc.is_origin_creator) OR (${effRole} = 'saved_by' AND cc.is_saved_by_pinner))
+        ${filterWhereSql}
         ${searchWhereSql}
     ),
     ${buildFolderCreatorsTotalsAggCteSql(sql)},
@@ -190,7 +196,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
     ? normalizeSqlCreatorsTotals(rawList[0]._sql_totals)
     : null;
 
-  const filteredRows = filterRawDiscoveredCreatorRows(rawList, { dismissedHandles, effSurface, effRole });
+  const filteredRows = filterRawDiscoveredCreatorRows(rawList, { dismissedHandles, effSurface, effRole, effFilter });
 
   const candidateDomains = Array.from(new Set(
     filteredRows.map((r) => normalizeExternalDomain(sanitizeDestinationUrl(r.website_url) || '')).filter(Boolean)

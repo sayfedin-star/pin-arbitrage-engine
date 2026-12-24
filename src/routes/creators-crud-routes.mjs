@@ -13,16 +13,24 @@ import {
   deleteCompetitor
 } from '../modules/creators/competitors-crud.mjs';
 import {
+  buildCreatorsCsvFilename,
+  normalizeCreatorFilter,
+  normalizeCreatorRoleFilter,
+  normalizeCreatorSurfaceFilter
+} from '../modules/creators/competitors-crud-helpers.mjs';
+import {
   enrollCreatorWorkspaceLink,
   sanitizeCreatorProfileWire
 } from '../modules/creators/competitors-seeds-and-admin.mjs';
 import { isValidCreatorHandle, normalizePinterestUsername } from '../domain/normalizers.mjs';
 import { jsonResponse, clampLimit, buildCanonicalCacheKey, redactSecrets } from '../http/security-and-response.mjs';
+import { enforceArrayWireBudget } from '../lib/wire-budget.mjs';
 import {
   checkCreatorOwnership,
   getCreatorCachedOrFetch,
   invalidateCreatorsCache,
   resolveCreatorTarget,
+  streamCreatorsCsvResponse,
   validateOptionalFolderParam
 } from './creators-route-helpers.mjs';
 import {
@@ -62,14 +70,20 @@ export async function creatorsCrudRoutesPlugin(app) {
   });
 
   // 4. GET /api/creators (100% Symmetric WS1 === WSN via 3 Canonical V6 Ownership Tables)
-  app.get('/api/creators', buildOkResponseSchema(CREATORS_LIST_200_SCHEMA), async (request) => {
+  app.get('/api/creators', buildOkResponseSchema(CREATORS_LIST_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
-    const search = searchParams.get('search') || '';
+    const rawFormat = String(searchParams.get('format') || '').trim().toLowerCase();
+    const isCsvExport = rawFormat === 'csv' || String(searchParams.get('export') || '').trim().toLowerCase() === 'csv';
+    const rawQ = searchParams.get('q');
+    const search = (rawQ !== null && rawQ !== '') ? rawQ : (searchParams.get('search') || '');
     const rawSort = String(searchParams.get('sort') || 'gain_24h_desc').trim().toLowerCase();
     const ALLOWED_SORTS = new Set([
       'gain_24h_desc', 'audience_desc', 'impressions_24h_desc', 'impressions_desc', 'pins_desc', 'boards_desc', 'last_pin_desc'
     ]);
     const sort = ALLOWED_SORTS.has(rawSort) ? rawSort : 'gain_24h_desc';
+    const filter = normalizeCreatorFilter(searchParams.get('filter') || 'all');
+    const surface = normalizeCreatorSurfaceFilter(searchParams.get('surface') || 'all');
+    const role = normalizeCreatorRoleFilter(searchParams.get('role') || 'all');
     const limit = clampLimit(searchParams.get('limit'), 25, 200);
     const rawOffset = searchParams.get('offset');
     const hasOffset = rawOffset !== null && String(rawOffset).trim() !== '';
@@ -79,48 +93,95 @@ export async function creatorsCrudRoutesPlugin(app) {
     const folderCheck = await validateOptionalFolderParam(sql, null, searchParams, ['folder_id', 'folderId'], numericWid);
     if (!folderCheck.ok) return jsonResponse(folderCheck.payload, folderCheck.status);
 
-    const cacheKey = buildCanonicalCacheKey('creators', {
-      workspaceId: numericWid,
-      workspace_scope: 1,
-      folder_id: folderCheck.folderId || 0,
-      search,
-      ...(sort !== 'gain_24h_desc' ? { sort } : {}),
-      limit,
-      offset
-    });
     try {
+      if (isCsvExport) {
+        return await streamCreatorsCsvResponse(request, reply, {
+          filename: buildCreatorsCsvFilename({ folderId: folderCheck.folderId }),
+          fetchChunk: async (chunkOffset, chunkLimit) => {
+            const listRes = await listCompetitors(sql, {
+              search, sort, filter, surface, role,
+              limit: chunkLimit, offset: chunkOffset,
+              workspaceId: numericWid, folderId: folderCheck.folderId, includeMeta: true
+            });
+            const rows = Array.isArray(listRes?.competitors) ? listRes.competitors : (Array.isArray(listRes) ? listRes : []);
+            const hasSqlTotal = listRes && typeof listRes === 'object' && listRes.total !== null && listRes.total !== undefined && Number.isFinite(Number(listRes.total));
+            const hasMore = rows.length >= chunkLimit && (!hasSqlTotal || (chunkOffset + rows.length) < Number(listRes.total));
+            return { rows, hasMore };
+          }
+        });
+      }
+
+      const cacheKey = buildCanonicalCacheKey('creators', {
+        workspaceId: numericWid,
+        workspace_scope: 1,
+        folder_id: folderCheck.folderId || 0,
+        search,
+        ...(sort !== 'gain_24h_desc' ? { sort } : {}),
+        ...(filter !== 'all' ? { filter } : {}),
+        ...(surface !== 'all' ? { surface } : {}),
+        ...(role !== 'all' ? { role } : {}),
+        limit,
+        offset
+      });
       const bypass = isBypassCacheQuery(searchParams, { includeTimestamp: true });
       const data = await getCreatorCachedOrFetch(cacheKey, async () => {
         const [overview, listRes] = await Promise.all([
           getCompetitorsOverview(sql, { workspaceId: numericWid, folderId: folderCheck.folderId }),
-          listCompetitors(sql, { search, sort, limit, offset, workspaceId: numericWid, folderId: folderCheck.folderId, includeMeta: true })
+          listCompetitors(sql, { search, sort, filter, surface, role, limit, offset, workspaceId: numericWid, folderId: folderCheck.folderId, includeMeta: true })
         ]);
         const safeCompetitors = Array.isArray(listRes?.competitors)
           ? listRes.competitors
           : (Array.isArray(listRes) ? listRes : []);
         const hasSqlTotal = listRes && typeof listRes === 'object' && listRes.total !== null && listRes.total !== undefined && Number.isFinite(Number(listRes.total));
-        const hasSearch = Boolean(String(search || '').trim());
+        const hasFilteredScope = Boolean(String(search || '').trim() || filter !== 'all' || surface !== 'all' || role !== 'all');
         const total = hasSqlTotal
           ? Math.max(safeCompetitors.length, Number(listRes.total))
-          : hasSearch
+          : hasFilteredScope
             ? (offset + safeCompetitors.length)
             : Math.max(
                 safeCompetitors.length,
                 Number(overview?.total_scoped_creators ?? overview?.tracked_profiles ?? safeCompetitors.length)
               );
+        const totalPages = Math.max(1, Math.ceil(total / limit));
+        const effPage = Math.min(totalPages, Math.floor(offset / limit) + 1);
+        const hasMore = (offset + safeCompetitors.length) < total;
         return {
           overview,
           competitors: safeCompetitors,
           total,
           limit,
           offset,
-          has_more: (offset + safeCompetitors.length) < total,
+          page: effPage,
+          total_pages: totalPages,
+          has_more: hasMore,
+          pagination: { page: effPage, limit, offset, total, total_pages: totalPages, has_more: hasMore },
           workspace_id: numericWid,
           workspace_scoped: true
         };
       }, { ttlMs: 8000, staleMs: 30000, forceRefresh: isAuthenticatedRequest(request) && bypass });
 
-      return jsonResponse({ success: true, ...data }, 200, bypass ? 0 : 10);
+      let wirePayload = { success: true, ...data };
+      if (limit <= 50) {
+        wirePayload = enforceArrayWireBudget(wirePayload, {
+          listPaths: ['competitors'],
+          compactSteps: [(p, { truncateText }) => {
+            if (Array.isArray(p?.competitors)) {
+              p.competitors = p.competitors.map((c) => (c && typeof c === 'object'
+                ? { ...c, display_name: truncateText(c.display_name, 80), custom_label: truncateText(c.custom_label, 60), campaigns: Array.isArray(c.campaigns) ? c.campaigns.slice(0, 3) : c.campaigns }
+                : c));
+            }
+          }]
+        });
+        if (Array.isArray(wirePayload?.competitors)) {
+          const hasMoreBudgeted = (Number(wirePayload.offset || 0) + wirePayload.competitors.length) < Number(wirePayload.total || 0);
+          wirePayload.has_more = hasMoreBudgeted;
+          if (wirePayload.pagination && typeof wirePayload.pagination === 'object') {
+            wirePayload.pagination.has_more = hasMoreBudgeted;
+          }
+        }
+      }
+
+      return jsonResponse(wirePayload, 200, bypass ? 0 : 10);
     } catch (err) {
       if (isTransientPgConnectionError(err)) {
         console.error('[Creators Error]', redactSecrets(err?.message || String(err)));
