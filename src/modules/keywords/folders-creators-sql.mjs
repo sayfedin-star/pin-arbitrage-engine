@@ -16,7 +16,6 @@ import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
-import { creatorIsNonBusinessCachedSql } from '../workspaces/entity-status-sql.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
@@ -249,23 +248,4 @@ export function buildPagedCreatorVelocitiesCteSql(sql, wid) {
       WHERE afp.clean_username IN (SELECT username FROM page_creators)
       GROUP BY afp.clean_username
     )`;
-}
-
-export function buildActiveSerpCreatorHandlesSql(sql, folderWid, kid, excludedHandles, { excludeExistingProfiles = false } = {}) {
-  const notExistingSql = excludeExistingProfiles
-    ? sql`AND NOT EXISTS (SELECT 1 FROM competitor_profiles cp_ex WHERE cp_ex.username = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))))`
-    : sql``;
-  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
-  const nonBusinessCachedSql = creatorIsNonBusinessCachedSql(sql, { handleExpr: 'ump.creator_username' });
-  return sql`
-    SELECT DISTINCT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS username
-    FROM keyword_serp_positions ksp
-    JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-    WHERE ksp.workspace_id = ${folderWid} AND ksp.keyword_id = ${kid} AND ksp.is_displaced IS FALSE
-      AND ${liveUmpSql}
-      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${folderWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
-      AND ${validUmpCreatorHandlePredSql(sql, 'ump.creator_username', excludedHandles)}
-      ${notExistingSql}
-      AND NOT COALESCE(${nonBusinessCachedSql}, FALSE)
-  `;
 }

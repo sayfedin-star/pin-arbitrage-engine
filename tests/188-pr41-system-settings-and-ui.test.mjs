@@ -95,7 +95,7 @@ describe('188.1 Migration 007_system_settings.sql Hygiene & Parity', () => {
     const parity = verifyMigrationsDirectoryParity();
     assert.equal(parity.ok, true, `Migration parity failed: ${parity.violations.join('; ')}`);
     assert.equal(parity.migrations.length, EXPECTED_CANONICAL_MIGRATIONS.length);
-    assert.equal(parity.migrations.at(-1), '007_system_settings.sql');
+    assert.equal(parity.migrations.includes('007_system_settings.sql'), true);
   });
 });
 

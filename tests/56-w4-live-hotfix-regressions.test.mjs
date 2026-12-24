@@ -259,20 +259,35 @@ describe('56B. P1 10M+ (10,000,001) Ceiling Spike Delta Suppression & SQL Sort G
       );
     }
 
-    // 3. Creators Radar UI VM default 24h sort ranks genuine gainer #1 above 10M+ ceiling profile
+    // 3. Server-side SQL surges filter guards 10M+ ceiling & Creators Radar UI delegates filter/sort to server SQL
+    compSql.calls.length = 0;
+    await listCompetitors(compSql, { workspaceId: 1, filter: 'surges' });
+    const surgesQ = compSql.calls.find((c) => /ORDER BY/i.test(c.sql));
+    assert.ok(surgesQ && /10000001/i.test(surgesQ.sql) && /delta_reach_24h/i.test(surgesQ.sql), 'SQL filter=surges must exclude 10M+ ceiling accounts');
+    const dashReqs = [];
     const dashRig = instantiateStudioWithShell({
       shellCode: PAE_SHELL_TEXT,
       cmdCode: getClientJsAsset('command-palette').code,
       studioCode: getClientJsAsset('dashboard').code,
       factoryExpr: 'dashboardApp()',
-      pathname: '/creators'
+      pathname: '/creators',
+      fetchImpl: async (url) => {
+        const u = String(url);
+        dashReqs.push(u);
+        const isSurges = u.includes('filter=surges');
+        const rows = isSurges ? [realGainerRow] : [realGainerRow, ceilingCreatorRow];
+        return new Response(JSON.stringify({ success: true, competitors: rows, total: rows.length, page: 1, limit: 10, total_pages: 1 }), {
+          status: 200, headers: { 'content-type': 'application/json' }
+        });
+      }
     });
     const dvm = dashRig.appInstance;
-    const formattedList = await listCompetitors(compSql, { workspaceId: 1 });
-    dvm.competitors = formattedList;
-    assert.equal(dvm.filteredCompetitors[0].username, 'genuine_gainer', 'Genuine 24h gainer must sort #1 above 10M+ ceiling account');
-    dvm.competitorFilter = 'surges';
-    assert.deepEqual(Array.from(dvm.filteredCompetitors, (c) => c.username), ['genuine_gainer'], '10M+ ceiling account must not appear under 24h Surges');
+    assert.equal('filteredCompetitors' in dvm, false, 'PR #43: client-side filteredCompetitors must be removed');
+    await dvm.fetchCompetitors(false);
+    assert.equal(dvm.competitors[0].username, 'genuine_gainer', 'Genuine 24h gainer must sort #1 above 10M+ ceiling account');
+    await dvm.setCompetitorFilter('surges');
+    assert.ok(dashReqs.some((u) => u.includes('/api/creators?') && u.includes('filter=surges') && u.includes('sort=gain_24h_desc')));
+    assert.deepEqual(Array.from(dvm.competitors, (c) => c.username), ['genuine_gainer'], '10M+ ceiling account must not appear under 24h Surges');
 
     // 4. Account Studio detail service + monotonic snapshot deltas
     const detailSql = createMockSql((q) => {

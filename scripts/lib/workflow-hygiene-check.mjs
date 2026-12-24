@@ -33,7 +33,7 @@ const IF_KEY_SET = new Set(['if']);
 const CACHE_PATH_KEY_SET = new Set(['path']);
 const SECRETS_KEY_SET = new Set(['secrets']);
 const WORKER_WORKFLOW_SET = new Set(WORKER_WORKFLOWS);
-const SLIM_NOTIFY_CACHE_SCOPES = Object.freeze({ 'creator-profile-metrics.yml': ['creators', 'watchlist', 'pins', 'pulse'], 'domain-intelligence.yml': ['domains', 'pins', 'folders', 'pulse'] });
+const SLIM_NOTIFY_CACHE_SCOPES = Object.freeze({ 'creator-profile-metrics.yml': ['creators', 'watchlist', 'pins', 'folders', 'pulse'], 'domain-intelligence.yml': ['domains', 'pins', 'folders', 'pulse'] });
 
 function checkSetupBridgeSteps(fileName, jobId, steps, hasParentDbUrl, errors, stats, { requireShardIndex = false } = {}) {
   let setupCount = 0;

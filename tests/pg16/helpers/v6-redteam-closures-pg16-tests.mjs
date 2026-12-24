@@ -168,17 +168,18 @@ export async function runV6RedteamClosuresPg16Tests(sql) {
   const undPage = await queryClusterKeywordsPage(sql, { clusterId: cid, workspaceId: wid, country: 'GB', q: 'wood_grain' });
   assert.deepEqual(undPage.keywords.map((k) => k.keyword), ['wood_grain_table']);
 
-  // 5. autoLinkSerpCreatorsToFoldersBatch Excludes Displaced/Vault SERP Rows on Real PG16
+  // 5. PR #43 Unified 5-Surface x 3-Col autoLinkSerpCreatorsToFoldersBatch Links Active + Displaced Vault While Excluding domain_official_user
   const [tkAct] = await sql`INSERT INTO tracked_keywords (keyword, category) VALUES ('rt active serp link kw', 'General') ON CONFLICT (keyword) DO UPDATE SET category = EXCLUDED.category RETURNING id;`;
   await sql`INSERT INTO workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${wid}, ${tkAct.id}, TRUE) ON CONFLICT (workspace_id, keyword_id) DO NOTHING;`;
   await sql`INSERT INTO keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) VALUES (${existingFid}, ${wid}, ${tkAct.id}, TRUE) ON CONFLICT (folder_id, keyword_id) DO NOTHING;`;
   const [cpAct] = await sql`INSERT INTO competitor_profiles (username, profile_status) VALUES ('rt_serp_active_cr', 'active') ON CONFLICT (username) DO UPDATE SET profile_status = 'active' RETURNING id;`;
   const [cpDisp] = await sql`INSERT INTO competitor_profiles (username, profile_status) VALUES ('rt_serp_disp_cr', 'active') ON CONFLICT (username) DO UPDATE SET profile_status = 'active' RETURNING id;`;
+  const [cpDomOff] = await sql`INSERT INTO competitor_profiles (username, profile_status) VALUES ('rt_dom_official_cr', 'active') ON CONFLICT (username) DO UPDATE SET profile_status = 'active' RETURNING id;`;
   await sql`
-    INSERT INTO universal_master_pins (pin_id, title, creator_username, pin_status, first_discovered_pillar)
+    INSERT INTO universal_master_pins (pin_id, title, creator_username, pin_status, first_discovered_pillar, metadata)
     VALUES
-      ('998877665544332221', 'Active SERP Pin', 'rt_serp_active_cr', 'live', 'keyword'),
-      ('998877665544332222', 'Displaced SERP Pin', 'rt_serp_disp_cr', 'live', 'keyword')
+      ('998877665544332221', 'Active SERP Pin', 'rt_serp_active_cr', 'live', 'keyword', '{"domain_official_user":{"username":"rt_dom_official_cr"}}'::jsonb),
+      ('998877665544332222', 'Displaced SERP Pin', 'rt_serp_disp_cr', 'live', 'keyword', '{}'::jsonb)
     ON CONFLICT (pin_id) DO NOTHING;
   `;
   await sql`
@@ -190,12 +191,14 @@ export async function runV6RedteamClosuresPg16Tests(sql) {
   `;
   await autoLinkSerpCreatorsToFoldersBatch(sql, [
     { competitor_id: cpAct.id, username: 'rt_serp_active_cr' },
-    { competitor_id: cpDisp.id, username: 'rt_serp_disp_cr' }
+    { competitor_id: cpDisp.id, username: 'rt_serp_disp_cr' },
+    { competitor_id: cpDomOff.id, username: 'rt_dom_official_cr' }
   ]);
   const fciLinks = await sql`SELECT competitor_id FROM folder_competitor_items WHERE folder_id = ${existingFid} AND workspace_id = ${wid};`;
   const linkedIds = fciLinks.map((r) => Number(r.competitor_id));
   assert.ok(linkedIds.includes(Number(cpAct.id)), 'Active-SERP creator must be linked into folder_competitor_items');
-  assert.equal(linkedIds.includes(Number(cpDisp.id)), false, 'Displaced/vault-only SERP creator must NOT be auto-linked');
+  assert.ok(linkedIds.includes(Number(cpDisp.id)), 'PR #43: Displaced-vault promoted campaign creator must be auto-linked');
+  assert.equal(linkedIds.includes(Number(cpDomOff.id)), false, 'PR #43: domain_official_user-only handle must NEVER be auto-linked into folder_competitor_items');
 
   // 6. Non-US (GB) Global Knowledge Inheritance with US Fallback on Real PG16
   await sql`

@@ -23,7 +23,7 @@ import {
   creatorAttributionFlagsSql
 } from '../src/modules/workspaces/entity-status-sql.mjs';
 import { listWatchlist } from '../src/modules/workspaces/watchlist-queries.mjs';
-import { buildActiveSerpCreatorHandlesSql } from '../src/modules/keywords/folders-creators-sql.mjs';
+import { buildFolderFiveSurfaceCreatorHandlesSql } from '../src/modules/keywords/campaign-creators-surface-sql.mjs';
 import { buildFolderPinsAndEntityCtesSql } from '../src/modules/keywords/folders-read-counters-sql.mjs';
 import { listNewbornCandidates } from '../src/modules/newborn/queries-candidates.mjs';
 import { enrichCandidateRow } from '../src/modules/newborn/queries-candidates-helpers.mjs';
@@ -101,8 +101,8 @@ describe('113. Wave 2 Track D — Unified Creator Directory Status (F-01, F-04, 
     assert.equal(/workspace_creator_tracked_pins/i.test(attrSql), false, 'Must not regress Pulse radar forbidden table lock');
   });
 
-  it('delegates folders-creators-sql, watchlist-queries, and newborn queries-candidates to unified active creator status', async () => {
-    const serpCreatorsSql = await renderSqlFragment((sql) => buildActiveSerpCreatorHandlesSql(sql, 3, 11, ['pinterest']));
+  it('delegates campaign-creators-surface-sql, watchlist-queries, and newborn queries-candidates to unified active creator status', async () => {
+    const serpCreatorsSql = await renderSqlFragment((sql) => buildFolderFiveSurfaceCreatorHandlesSql(sql, { workspaceId: 3, folderId: 9, keywordId: 11, excludedHandles: ['pinterest'] }));
     assert.match(serpCreatorsSql, /tc_nb\.cache_kind\s*=\s*'creator_non_business'/i);
     assert.match(serpCreatorsSql, /tc_nb\.expires_at\s*>\s*NOW\(\)/i);
     assert.equal(/'creator:'\s*\|\||36500\s*days/i.test(serpCreatorsSql), false);

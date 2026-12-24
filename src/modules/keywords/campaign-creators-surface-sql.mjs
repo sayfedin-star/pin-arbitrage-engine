@@ -75,7 +75,7 @@ export function buildCampaignFiveSurfacePinsSql(sql, {
      AND ksp.is_displaced IS FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
     WHERE NOT EXISTS (
         SELECT 1 FROM keyword_ignored_pins kip
-        WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+        WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
       ) ${kwFilterSql}
     UNION ALL
     SELECT ${efRef}.folder_id, ${efRef}.workspace_id, ksp.pin_id
@@ -86,7 +86,7 @@ export function buildCampaignFiveSurfacePinsSql(sql, {
       ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id AND ksp.is_displaced = TRUE
     WHERE NOT EXISTS (
         SELECT 1 FROM keyword_ignored_pins kip
-        WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+        WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
       )
       AND NOT EXISTS (
         SELECT 1 FROM campaign_dismissed_pins cdp

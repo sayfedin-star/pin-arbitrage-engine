@@ -48,7 +48,9 @@ import { FOLDER_CREATORS_200_SCHEMA, FOLDER_PINNED_DOMAINS_200_SCHEMA } from './
 import { SCOPED_TAXONOMY_200_SCHEMA, SCOPED_TAXONOMY_PINS_200_SCHEMA } from './schemas/keywords-taxonomy-schemas.mjs';
 import {
   applyFolderCreatorsWireBudget,
+  buildFolderCreatorsCacheKey,
   buildFolderCreatorsIdsPayload,
+  buildFolderCreatorsSwrCacheOptions,
   buildFolderPinnedDomainsPayload,
   filterAndSortFolderCreators,
   isFolderCreatorIdsOnlyQuery,
@@ -59,7 +61,7 @@ import {
   validateOwnedPruneKeywordIds
 } from './folders-subroutes-helpers.mjs';
 
-export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches, parseNumericFolderId }) {
+export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches, parseNumericFolderId, folderCreatorsCache = null }) {
   async function requireOwnedFolder(sql, rawId, workspaceId) {
     const folderId = parseNumericFolderId(rawId);
     if (!folderId) return { ok: false, response: jsonResponse({ success: false, error: 'Valid folder ID is required' }, 400) };
@@ -104,7 +106,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
 
   // 7. Folder creators: /api/folders/:id/creators/*
   app.get('/api/folders/:id/creators', buildOkResponseSchema(FOLDER_CREATORS_200_SCHEMA), async (request, reply) => {
-    const { sql, workspaceId, env, searchParams } = request.paeApi;
+    const { sql, workspaceId, env, ctx, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     const rawFormat = String(searchParams.get('format') || '').trim().toLowerCase();
@@ -147,7 +149,6 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
         return jsonResponse(buildFolderCreatorsIdsPayload(own.folderId, linked), 200, refresh ? 0 : 15);
       }
 
-      // Wave 2 cache seam: wrap `loadFolderCreatorsJsonPayload` with `folderCreatorsCache` (bypass when `refresh === true`).
       const loadFolderCreatorsJsonPayload = async () => {
         let payload;
         if (withDiscovery) {
@@ -205,7 +206,28 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
         return applyFolderCreatorsWireBudget(payload);
       };
 
-      const budgetedPayload = await loadFolderCreatorsJsonPayload();
+      const cacheKey = buildFolderCreatorsCacheKey(sql, {
+        workspaceId,
+        folderId: own.folderId,
+        withDiscovery,
+        vaultScope,
+        surface,
+        role,
+        filter,
+        q,
+        sort,
+        page: pg.page,
+        limit: pg.limit,
+        offset: pg.offset
+      });
+      if (folderCreatorsCache && refresh) folderCreatorsCache.delete(cacheKey);
+      const budgetedPayload = (!folderCreatorsCache || refresh)
+        ? await loadFolderCreatorsJsonPayload()
+        : await folderCreatorsCache.getOrFetch(
+            cacheKey,
+            loadFolderCreatorsJsonPayload,
+            buildFolderCreatorsSwrCacheOptions({ wid: workspaceId, folderId: own.folderId, ctx })
+          );
       return jsonResponse(budgetedPayload, 200, refresh ? 0 : 30);
     } catch (err) {
       return await handleRouteContractError(err, { env, reply });

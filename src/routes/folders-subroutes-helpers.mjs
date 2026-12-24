@@ -6,11 +6,18 @@
  * `src/routes/folders-subroutes.mjs`.
  */
 
+import { isFatalPgSqlError } from '../db/retry.mjs';
 import { normalizePinterestUsername } from '../domain/normalizers.mjs';
 import { assertKeywordsInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
 import { assertCompetitorInWorkspace, sanitizeStoredCeilingDelta } from '../modules/creators/competitors-crud.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
-import { jsonResponse } from '../http/security-and-response.mjs';
+import {
+  buildCanonicalCacheKey,
+  jsonResponse,
+  redactSecrets,
+  safeWaitUntil
+} from '../http/security-and-response.mjs';
+import { getSqlInstanceTag } from '../lib/sql-guards.mjs';
 import {
   enforceArrayWireBudget,
   parseCampaignRoomPagination
@@ -268,6 +275,48 @@ export function applyFolderCreatorsWireBudget(payload) {
     }
   }
   return budgeted;
+}
+
+export function buildFolderCreatorsCacheKey(sql, {
+  workspaceId,
+  folderId,
+  withDiscovery = true,
+  vaultScope = 'high_signal',
+  surface = 'all',
+  role = 'all',
+  filter = 'all',
+  q = '',
+  sort = '',
+  page = 1,
+  limit = 25,
+  offset = 0
+} = {}) {
+  const sqlTag = getSqlInstanceTag(sql);
+  return buildCanonicalCacheKey(`ws:${workspaceId}:folder:${folderId}:creators:sql:${sqlTag}`, {
+    discovery: withDiscovery ? 1 : 0,
+    vault_scope: String(vaultScope || 'high_signal').trim().toLowerCase(),
+    surface: String(surface || 'all').trim().toLowerCase(),
+    role: String(role || 'all').trim().toLowerCase(),
+    filter: String(filter || 'all').trim().toLowerCase(),
+    q: String(q || '').trim().toLowerCase(),
+    sort: String(sort || '').trim().toLowerCase(),
+    page: Math.max(1, Math.trunc(Number(page) || 1)),
+    limit: Math.max(1, Math.trunc(Number(limit) || 25)),
+    offset: Math.max(0, Math.trunc(Number(offset) || 0))
+  });
+}
+
+export function buildFolderCreatorsSwrCacheOptions({ wid, folderId, ctx = null, forceRefresh = false } = {}) {
+  const storeCtx = ctx || globalThis.__requestContextStorage?.getStore?.()?.ctx || null;
+  return {
+    forceRefresh: Boolean(forceRefresh),
+    shouldCache: (val) => Boolean(val && val.success === true && Array.isArray(val.creators)),
+    onBackgroundPromise: (p) => safeWaitUntil(storeCtx, () => p, `folderCreatorsSwr:ws${wid}:f${folderId}`),
+    onSwrError: (err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn(`[folders-subroutes] Creators SWR refresh warning (ws=${wid}, fid=${folderId}):`, redactSecrets(err?.message || String(err)));
+    }
+  };
 }
 
 export function buildFolderPinnedDomainsPayload(folderId, allDomains, pg) {

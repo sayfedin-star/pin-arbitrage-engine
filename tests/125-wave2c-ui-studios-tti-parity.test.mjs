@@ -138,16 +138,19 @@ describe('125.6 Creators Dashboard UI ([P1-13], [P1-15], [#14], S9)', () => {
         }
         if (url.includes('/api/folders/5/creators')) {
           const u = new URL(url, 'http://localhost:3000');
-          const offset = Number(u.searchParams.get('offset') || 0);
-          const batch = offset === 0 ? makePage(101, 50) : makePage(151, 10);
+          const limit = Number(u.searchParams.get('limit') || 10);
+          const page = Number(u.searchParams.get('page') || 1);
+          const offset = (page - 1) * limit;
+          const batch = makePage(101 + offset, Math.min(limit, Math.max(0, 60 - offset)));
           return jsonRes({
             success: true,
             folder_id: 5,
             creators: batch,
             total: 60,
-            limit: 50,
+            limit,
             offset,
-            has_more: offset === 0
+            has_more: (offset + batch.length) < 60,
+            pagination: { page, limit, offset, total: 60, total_pages: Math.ceil(60 / limit), has_more: (offset + batch.length) < 60 }
           });
         }
         return jsonRes({ success: true, competitors: [], items: [] });
@@ -156,9 +159,9 @@ describe('125.6 Creators Dashboard UI ([P1-13], [P1-15], [#14], S9)', () => {
     const app = ctx.dashboardApp();
     app.scopedFolderId = 5;
     await app.loadFolderCreators(5);
-    assert.equal(app.folderCreatorMap[5].size, 60, 'loadFolderCreators must paginate across all 60 creators');
-    assert.equal(app.folderCreatorMap[5].has(142), true, 'Creator #42 must be in folderCreatorMap');
-    assert.equal(app.folderCreatorMap[5].has(160), true, 'Creator #60 must be in folderCreatorMap');
+    assert.equal(requests.filter((r) => r.url.includes('/api/folders/5/creators')).length, 1, 'PR #43: loadFolderCreators must make strictly 1 paginated request');
+    assert.deepEqual([app.competitors.length, app.competitorTotal, app.totalCompetitorPages], [10, 60, 6]);
+    assert.equal(app.folderCreatorMap[5].size, 10, 'Page-1 load records linked IDs from active page without serial 20-page waterfall');
 
     // Reset map and verify Assign Existing modal hydrates all 60 linked IDs via linked_ids=true
     app.folderCreatorMap = {};
