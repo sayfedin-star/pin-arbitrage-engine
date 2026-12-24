@@ -6,9 +6,9 @@
  * workspace-scoped manual prunes (`POST /api/workspaces/retention/prune`, `dryRun: true|false`).
  *
  * 3-Class Policy (`WS1 === WSN`, 100% History Preservation Default):
- * - Class A (unconditional in global sweeps regardless of `retention_enabled`): TTL caches,
- *   expired unmapped taxonomy, intake tokens, 30d ephemeral SERP rows (`keyword_serp_promoted_pins`
- *   inactive & `keyword_serp_guest_unresolved` displaced), and bounded `SKIP LOCKED` orphan-creator sweep.
+ * - Class A (unconditional regardless of `retention_enabled`): 30d ephemeral SERP rows
+ *   (`keyword_serp_promoted_pins` inactive & `keyword_serp_guest_unresolved` displaced) run for both
+ *   global and workspace-scoped sweeps; global TTL caches, intake tokens & `SKIP LOCKED` orphan-creator sweep run globally.
  * - Class B (workspace-scoped history): pruned strictly for workspaces with `retention_enabled = TRUE`
  *   using each workspace's own `retention_days` (0 rows deleted for `retention_enabled = FALSE`).
  * - Class C (shared global history: `pins_daily_metrics`, `keyword_popular_pins_history`,
@@ -228,19 +228,19 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
     counts[key] = (await runBatchedDelete(fn, bOpts(key, overrideDryRun))).affected;
   };
 
-  // Class A: Ephemeral TTL caches, intake tokens, 30d SERP ephemerals & bounded orphan-creator sweep.
+  // Class A: 30d SERP ephemerals (global + workspace-scoped) + global TTL caches, intake tokens & orphan sweep.
+  const ttlDays = RETENTION_DEFAULTS.ephemeralSerpTtlDays;
+  const classALanes = [
+    batchLane('keyword_serp_promoted_pins', (lim) => deleteInactivePromotedPinsBatch(sql, { workspaceId: targetWorkspaceId, ttlDays, lim, dryRun })),
+    batchLane('keyword_serp_guest_unresolved', (lim) => deleteDisplacedGuestUnresolvedBatch(sql, { workspaceId: targetWorkspaceId, ttlDays, lim, dryRun }))
+  ];
   if (!isWorkspaceScoped) {
-    const ttlDays = RETENTION_DEFAULTS.ephemeralSerpTtlDays;
-    const classALanes = [
-      batchLane('keyword_serp_promoted_pins', (lim) => deleteInactivePromotedPinsBatch(sql, { ttlDays, lim, dryRun })),
-      batchLane('keyword_serp_guest_unresolved', (lim) => deleteDisplacedGuestUnresolvedBatch(sql, { ttlDays, lim, dryRun })),
-      async () => {
-        orphanSweep = await runOrphanedCreatorsSweep(sql, {
-          limit: orphanBatchSize, maxBatches: orphanMaxBatches, deadlineMs, dryRun, markExhausted
-        });
-        counts.orphaned_creators = dryRun ? orphanSweep.candidates : orphanSweep.deleted;
-      }
-    ];
+    classALanes.push(async () => {
+      orphanSweep = await runOrphanedCreatorsSweep(sql, {
+        limit: orphanBatchSize, maxBatches: orphanMaxBatches, deadlineMs, dryRun, markExhausted
+      });
+      counts.orphaned_creators = dryRun ? orphanSweep.candidates : orphanSweep.deleted;
+    });
     if (!dryRun) {
       classALanes.unshift(
         async () => {
@@ -267,8 +267,8 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
         }
       );
     }
-    await executeLanes(classALanes, concurrency);
   }
+  await executeLanes(classALanes, concurrency);
 
   // Determine opt-in eligibility & effective retention window for Class B + Class C.
   let enabledWorkspaceCount = 0;

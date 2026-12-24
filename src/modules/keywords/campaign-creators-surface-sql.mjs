@@ -1,13 +1,10 @@
 /**
  * src/modules/keywords/campaign-creators-surface-sql.mjs
  *
- * Layer-3 Acyclic Unified 5-Surface x 4-Column Campaign Creators Surface SQL Builders (`<= 380 NL`, 0 SCCs).
- * - Covers ALL 5 promoted campaign surfaces (`active_serp`, `displaced_vault`, `newborn`,
- *   `tracked`, promoted `related` via `campaign_tracked_pins`) x ALL 4 pin creator attributions
- *   (`creator_username`, `origin_creator_username`, `pinner_username`, `metadata->'domain_official_user'`).
- * - Strictly EXCLUDES raw unpromoted `candidate_graph_nodes` and enforces relational per-workspace /
- *   per-folder `workspace_dismissed_creators` anti-joins (`WS1 === WSN` symmetry).
- * - Guarantees forward index-driven plans with ZERO sequential scans on `universal_master_pins`.
+ * Layer-3 Acyclic Unified 5-Surface x 4-Column Campaign Creators Surface SQL Builders (`< 418 NL`, 0 SCCs).
+ * Covers all 5 promoted campaign surfaces x all 4 pin creator attributions (`creator_username`,
+ * `origin_creator_username`, `pinner_username`, `metadata->'domain_official_user'`), strictly excluding
+ * raw `candidate_graph_nodes` and enforcing `workspace_dismissed_creators` anti-joins (`WS1 === WSN`).
  */
 
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
@@ -18,7 +15,10 @@ import {
   buildTupleNotDismissedCreatorSql
 } from '../workspaces/creator-dismissals-sql.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/settings-helpers.mjs';
-import { creatorIsNonBusinessCachedSql } from '../workspaces/entity-status-sql.mjs';
+import {
+  creatorIsNonBusinessCachedSql,
+  creatorIsPersonalProfileHandleSql
+} from '../workspaces/entity-status-sql.mjs';
 import { buildValidCreatorHandleWhereSql } from '../fanout/creator-metrics-due-sql.mjs';
 
 export function parseOptionalPositiveIntId(val) {
@@ -32,21 +32,34 @@ export function normalizePositiveIntIdArray(raw) {
   return Array.from(new Set(raw.map(parseOptionalPositiveIntId).filter((n) => n !== null))).sort((a, b) => a - b);
 }
 
+/** Projects the 4 pin creator handle cols + `is_repin` once from `umpAlias` for reuse in pre-projected CTEs. */
+export function buildPinCreatorProjectedColsSql(sql, umpAlias = 'ump') {
+  const u = assertSafeTableAlias(umpAlias);
+  const raw = `${u}.creator_username, ${u}.origin_creator_username, ${u}.pinner_username, ${u}.is_repin, `
+    + `CASE WHEN jsonb_typeof(${u}.metadata->'domain_official_user') = 'object' `
+    + `THEN ${u}.metadata->'domain_official_user'->>'username' ELSE NULL END AS domain_official_username`;
+  return makeRawSqlFragment(sql, raw);
+}
+
 /**
- * Emits ONE canonical 4-column role-aware pin-attribution LATERAL projecting
- * `(raw_username, is_origin_creator, is_saved_by_pinner, is_domain_owner)` across ALL 4 pin
- * attributions (`creator_username`, `origin_creator_username`, `pinner_username`, and
- * `metadata->'domain_official_user'->>'username'`). Preserves exact `Origin` / `Saved By`
- * semantics while guaranteeing a `domain_official_user`-only handle yields `(FALSE, FALSE, TRUE)`.
+ * Canonical 4-col role-aware pin-attribution LATERAL `(raw_username, is_origin_creator, is_saved_by_pinner, is_domain_owner)`.
+ * Pass `projectedOfficialCol` when reading from a CTE projected via `buildPinCreatorProjectedColsSql`.
  */
-export function buildPinCreatorHandlesLateralSql(sql, { umpAlias = 'ump', lateralAlias = 'h' } = {}) {
+export function buildPinCreatorHandlesLateralSql(sql, {
+  umpAlias = 'ump',
+  lateralAlias = 'h',
+  projectedOfficialCol = null
+} = {}) {
   const u = assertSafeTableAlias(umpAlias);
   const h = assertSafeTableAlias(lateralAlias);
+  const officialCol = projectedOfficialCol ? assertSafeTableAlias(projectedOfficialCol) : null;
   const originBlank = `NULLIF(BTRIM(COALESCE(${u}.origin_creator_username, '')), '') IS NULL`;
   const pinnerBlank = `NULLIF(BTRIM(COALESCE(${u}.pinner_username, '')), '') IS NULL`;
   const nonRepinFallbackOrigin = `(${originBlank} AND NOT COALESCE(${u}.is_repin, FALSE))`;
   const creatorNotOrigin = `LOWER(TRIM(BOTH FROM REPLACE(COALESCE(${u}.creator_username, ''), '@', ''))) <> LOWER(TRIM(BOTH FROM REPLACE(COALESCE(${u}.origin_creator_username, ''), '@', '')))`;
-  const domainOwnerExpr = `CASE WHEN jsonb_typeof(${u}.metadata->'domain_official_user') = 'object' THEN ${u}.metadata->'domain_official_user'->>'username' ELSE NULL END`;
+  const domainOwnerExpr = officialCol
+    ? `${u}.${officialCol}`
+    : `CASE WHEN jsonb_typeof(${u}.metadata->'domain_official_user') = 'object' THEN ${u}.metadata->'domain_official_user'->>'username' ELSE NULL END`;
   const raw = `CROSS JOIN LATERAL (VALUES `
     + `(${u}.creator_username, ${nonRepinFallbackOrigin}, (${pinnerBlank} OR ${creatorNotOrigin}), FALSE), `
     + `(${u}.origin_creator_username, TRUE, FALSE, FALSE), `
@@ -74,15 +87,8 @@ function notDismissedCampaignPinSql(sql, wsExpr, fidExpr, pinExpr) {
   return sql`NOT EXISTS (SELECT 1 FROM campaign_dismissed_pins cdp WHERE cdp.workspace_id = ${ws} AND cdp.folder_id = ${fid} AND cdp.pin_id = ${pin})`;
 }
 
-/**
- * Emits a forward index-driven 5-surface `(folder_id, workspace_id, pin_id)` UNION ALL over a
- * folder CTE (`foldersCteAlias`, projecting `folder_id, workspace_id`) across all 5 promoted
- * campaign surfaces with zero `candidate_graph_nodes` scans.
- */
-export function buildCampaignFiveSurfacePinsSql(sql, {
-  foldersCteAlias = 'eligible_folders',
-  keywordIds = null
-} = {}) {
+/** Forward index-driven 5-surface `(folder_id, workspace_id, pin_id)` UNION ALL (0 `candidate_graph_nodes`). */
+export function buildCampaignFiveSurfacePinsSql(sql, { foldersCteAlias = 'eligible_folders', keywordIds = null } = {}) {
   const ef = assertSafeTableAlias(foldersCteAlias);
   const efRef = makeRawSqlFragment(sql, ef);
   const cleanKwIds = normalizePositiveIntIdArray(keywordIds);
@@ -177,17 +183,9 @@ export function buildCampaignFiveSurfacePinsSql(sql, {
   `;
 }
 
-/**
- * Internal provenance-preserving 5-surface discovery pin-tuple union projecting
- * `(workspace_id, folder_id, pin_id)` so per-folder creator dismissals never leak
- * through duplicate `workspace_keywords` or unfoldered `workspace_newborn_pins` rows.
- */
+/** Provenance-preserving 5-surface `(workspace_id, folder_id, pin_id)` union preventing per-folder dismissal bleed. */
 function buildWorkspaceActiveDiscoveryPinTuplesSql(sql, {
-  workspaceId = null,
-  folderId = null,
-  includeWatchlistPins = true,
-  activeKeywordsOnly = true,
-  ignoredCteAlias = null
+  workspaceId = null, folderId = null, includeWatchlistPins = true, activeKeywordsOnly = true, ignoredCteAlias = null
 } = {}) {
   const wid = parseOptionalPositiveIntId(workspaceId);
   const fid = parseOptionalPositiveIntId(folderId);
@@ -283,34 +281,18 @@ function buildWorkspaceActiveDiscoveryPinTuplesSql(sql, {
   return sql`${folderedSerpSql} ${unfolderedSerpSql} UNION ALL ${trackedSql} UNION ALL ${directNewbornSql} UNION ALL ${matchedUnfolderedNewbornSql} ${unmatchedUnfolderedNewbornSql} ${watchlistSql}`;
 }
 
-/**
- * Unified 5-surface x 4-column discovery handle query (`SELECT DISTINCT username`) shared 1:1
- * across Stage 4 (`creator-profile-metrics-queries.mjs`), Prong 1 (`fanout-due-probes.mjs`),
- * and symmetric orphan retention (`creator-orphan-reaper.mjs`). Evaluates per-workspace/per-folder
- * `workspace_dismissed_creators` anti-joins BEFORE deduplicating handles across workspaces.
- */
+/** Unified 5x4 discovery handle query (`SELECT DISTINCT username`) shared by Stage 4, Prong 1, and orphan reaper. */
 export function buildActiveNonDismissedDiscoveryHandlesSql(sql, {
-  workspaceId = null,
-  folderId = null,
-  includeWatchlistPins = true,
-  activeKeywordsOnly = true,
-  ignoredCteAlias = null,
-  distinct = true
+  workspaceId = null, folderId = null, includeWatchlistPins = true, activeKeywordsOnly = true,
+  ignoredCteAlias = null, distinct = true
 } = {}) {
   const pinTuplesSql = buildWorkspaceActiveDiscoveryPinTuplesSql(sql, {
-    workspaceId,
-    folderId,
-    includeWatchlistPins,
-    activeKeywordsOnly,
-    ignoredCteAlias
+    workspaceId, folderId, includeWatchlistPins, activeKeywordsOnly, ignoredCteAlias
   });
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   const pinHandlesSql = buildPinCreatorHandlesLateralSql(sql, { umpAlias: 'ump', lateralAlias: 'h' });
   const notDismissedSql = buildTupleNotDismissedCreatorSql(sql, {
-    workspaceIdExpr: 'dp.workspace_id',
-    folderIdExpr: 'dp.folder_id',
-    usernameExpr: 'h_norm.username',
-    alias: 'wdc'
+    workspaceIdExpr: 'dp.workspace_id', folderIdExpr: 'dp.folder_id', usernameExpr: 'h_norm.username', alias: 'wdc'
   });
 
   if (distinct === false) {
@@ -349,11 +331,7 @@ export function buildActiveNonDismissedDiscoveryHandlesSql(sql, {
   `;
 }
 
-/**
- * Forward index-driven 5-surface x 4-col candidate handle query for a single campaign folder
- * (with optional `keywordId` filter), enforcing relational `workspace_dismissed_creators`
- * anti-join alongside optional transient-probe `excludedHandles`.
- */
+/** Forward 5-surface x 4-col candidate handles for one folder (enforcing dismissals + personal exclusion). */
 export function buildFolderFiveSurfaceCreatorHandlesSql(sql, {
   workspaceId,
   folderId,
@@ -374,11 +352,9 @@ export function buildFolderFiveSurfaceCreatorHandlesSql(sql, {
   const surfacePinsSql = buildCampaignFiveSurfacePinsSql(sql, { foldersCteAlias: 'target_folder', keywordIds: kid ? [kid] : null });
   const validHandleSql = buildValidCreatorHandleWhereSql(sql, 'ch.username');
   const nonBusinessSql = creatorIsNonBusinessCachedSql(sql, { handleExpr: 'ch.username' });
+  const personalProfileSql = creatorIsPersonalProfileHandleSql(sql, { handleExpr: 'ch.username' });
   const notDismissedSql = buildFolderNotDismissedCreatorSql(sql, {
-    workspaceId: wid,
-    folderId: fid,
-    usernameExpr: 'ch.username',
-    alias: 'wdc'
+    workspaceId: wid, folderId: fid, usernameExpr: 'ch.username', alias: 'wdc'
   });
   const notExistingSql = excludeExistingProfiles
     ? sql`AND NOT EXISTS (SELECT 1 FROM competitor_profiles cp_ex WHERE cp_ex.username = ch.username)`
@@ -410,5 +386,6 @@ export function buildFolderFiveSurfaceCreatorHandlesSql(sql, {
       ${excludedPredSql}
       ${notExistingSql}
       AND NOT COALESCE(${nonBusinessSql}, FALSE)
+      AND NOT ${personalProfileSql}
   `;
 }
