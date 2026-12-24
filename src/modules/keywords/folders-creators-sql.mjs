@@ -27,6 +27,7 @@ export const BLOCKED_CREATOR_HANDLES = Object.freeze(
   Array.from(new Set([...SQL_BLOCKED_CREATOR_HANDLES, ...RESERVED_PINTEREST_HANDLES]))
 );
 const VALID_CREATOR_SURFACES = new Set(['all', 'active_serp', 'displaced_vault', 'newborn', 'related', 'tracked']);
+const VALID_CREATOR_FILTERS = new Set(['all', 'surges', 'watchlisted']);
 
 export function normalizeCreatorSurfaceFilter(rawSurface) {
   const s = String(rawSurface || 'all').trim().toLowerCase();
@@ -37,6 +38,11 @@ export function normalizeCreatorRoleFilter(rawRole) {
   const r = String(rawRole || 'all').trim().toLowerCase();
   if (r === 'origin' || r === 'saved_by') return r;
   return 'all';
+}
+
+export function normalizeCreatorFilter(rawFilter) {
+  const f = String(rawFilter || 'all').trim().toLowerCase();
+  return VALID_CREATOR_FILTERS.has(f) ? f : 'all';
 }
 
 export function getFolderDismissedCreatorHandles(folderOrMeta) {

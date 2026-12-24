@@ -7,6 +7,11 @@
  */
 
 import { assertCompetitorInWorkspace, assertCompetitorsInWorkspace } from '../modules/creators/competitors-crud.mjs';
+import {
+  CREATORS_CSV_CHUNK_SIZE,
+  CREATORS_CSV_MAX_ROWS,
+  createCreatorsCsvReadable
+} from '../modules/creators/competitors-crud-helpers.mjs';
 import { isCreatorFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
@@ -376,4 +381,36 @@ export function paginateBoardsList(allBoards, page = 1, limit = 10) {
   const total = list.length;
   const start = (safePage - 1) * limit;
   return { boards: list.slice(start, start + limit), total, page: safePage, limit, total_pages: Math.max(1, Math.ceil(total / limit)) };
+}
+
+export async function streamCreatorsCsvResponse(request, reply, {
+  filename = 'creators_radar.csv',
+  fetchChunk,
+  chunkSize = CREATORS_CSV_CHUNK_SIZE,
+  maxRows = CREATORS_CSV_MAX_ROWS
+} = {}) {
+  const safeChunk = Math.max(1, Math.min(CREATORS_CSV_CHUNK_SIZE, Math.trunc(Number(chunkSize) || CREATORS_CSV_CHUNK_SIZE)));
+  const safeMax = Math.max(1, Math.min(CREATORS_CSV_MAX_ROWS, Math.trunc(Number(maxRows) || CREATORS_CSV_MAX_ROWS)));
+  const firstLim = Math.min(safeChunk, safeMax);
+  const firstBatch = await fetchChunk(0, firstLim);
+  const firstRows = Array.isArray(firstBatch?.rows) ? firstBatch.rows.slice(0, firstLim) : [];
+  const safeName = String(filename || 'creators_radar.csv').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const stream = createCreatorsCsvReadable({
+    firstRows,
+    firstHasMore: Boolean(firstBatch?.hasMore),
+    fetchChunk,
+    chunkSize: safeChunk,
+    maxRows: safeMax,
+    isAborted: () => Boolean(request?.raw?.destroyed || request?.raw?.aborted || reply?.raw?.destroyed)
+  });
+  reply.code(200)
+    .header('Content-Type', 'text/csv; charset=utf-8')
+    .header('Content-Disposition', `attachment; filename="${safeName}"`)
+    .header('Cache-Control', 'private, no-store, no-cache, must-revalidate')
+    .header('Pragma', 'no-cache')
+    .header('X-Content-Type-Options', 'nosniff')
+    .header('X-Frame-Options', 'DENY')
+    .header('Referrer-Policy', 'strict-origin-when-cross-origin')
+    .header('Vary', 'Cookie');
+  return reply.send(stream);
 }

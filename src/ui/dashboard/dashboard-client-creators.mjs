@@ -1,90 +1,115 @@
 /**
  * src/ui/dashboard/dashboard-client-creators.mjs
  *
- * Creators Radar & Campaign Creators fetching (full server pagination across >25 creators +
- * complete `linked_ids` hydration for Assign Existing modal), Role/Surface filters,
- * folder assignment, and dismissal (`dismissed_creators`). Strictly < 418 NL.
+ * Creators Radar & Campaign Creators single-request server-side SQL pagination
+ * (`[10, 25, 50]` page sizes, default `10/page`), complete `linked_ids` hydration
+ * for Assign Existing modal, Role/Surface/Filter controls, folder assignment, and
+ * dismissal (`dismissed_creators`). Strictly <= 418 NL.
  */
 import { getDashboardClientCreatorActionsMembers } from './dashboard-client-creator-actions.mjs';
 
 export function getDashboardClientCreatorsMembers() {
-  return `        async fetchCompetitors(bypassCache = false, opts = {}) {
+  return `        _resolveCreatorsPageLimit(rawLimit, maxLimit = 50) {
+          const parsed = Math.trunc(Number(rawLimit || this.competitorPageSize) || 10);
+          return Math.max(1, Math.min(maxLimit, parsed));
+        },
+
+        async fetchCompetitors(bypassCache = false, opts = {}) {
           if (bypassCache) {
             this._clientCache?.creators?.clear();
             this._clientCache?.boards?.clear();
           }
           if (this.scopedFolderId || this.folderFilter) {
-            return this.loadFolderCreators(this.scopedFolderId || this.folderFilter);
+            return this.loadFolderCreators(this.scopedFolderId || this.folderFilter, {
+              ...(opts && typeof opts === 'object' ? opts : {}),
+              bypassCache: Boolean(bypassCache || (opts && opts.bypassCache))
+            });
           }
           const req = this._nextGate('competitors');
-          const requestedTotal = Number(opts && opts.limit) > 0 ? Math.trunc(Number(opts.limit)) : 5000;
-          const pageLimit = Math.max(1, Math.min(200, requestedTotal));
-          const maxPages = Math.max(1, Math.min(25, Math.ceil(requestedTotal / pageLimit)));
-          const cacheBust = bypassCache ? ('&_t=' + Date.now() + '&refresh=true') : '';
+          const pageLimit = this._resolveCreatorsPageLimit(opts && opts.limit, 200);
+          const targetPage = Math.max(1, Math.trunc(Number((opts && opts.page) || this.competitorPage) || 1));
+          const offset = (targetPage - 1) * pageLimit;
+          const qs = new URLSearchParams({
+            limit: String(pageLimit),
+            page: String(targetPage),
+            offset: String(offset)
+          });
+          const sort = String((opts && opts.sort) || this.competitorSort || 'gain_24h_desc').trim();
+          if (sort) qs.set('sort', sort);
+          const filter = String((opts && opts.filter) || this.competitorFilter || 'all').trim().toLowerCase();
+          if (filter && filter !== 'all') qs.set('filter', filter);
+          const q = String(opts && opts.q !== undefined ? opts.q : (this.competitorSearch || '')).trim();
+          if (q) qs.set('q', q);
+          if (bypassCache) {
+            qs.set('refresh', 'true');
+            qs.set('_t', String(Date.now()));
+          }
+          const fetchOpts = bypassCache ? { cache: 'no-store' } : {};
+          if (req.signal) fetchOpts.signal = req.signal;
+          this.isLoading = true;
           try {
-            const allList = [];
-            const seenKeys = new Set();
-            let offset = 0;
-            let loadedAny = false;
-            for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
-              const endpoint = '/api/creators?limit=' + pageLimit + (offset > 0 ? ('&offset=' + offset) : '') + cacheBust;
-              const fetchOpts = bypassCache ? { cache: 'no-store' } : {};
-              if (req.signal) fetchOpts.signal = req.signal;
-              const res = await this.paeApiJson(endpoint, fetchOpts);
-              if (res.aborted || !req.isCurrent()) return;
-              if (!res.ok) {
-                if (!loadedAny) this.competitors = [];
-                break;
-              }
-              loadedAny = true;
-              const data = res.data || {};
-              const batch = Array.isArray(data.competitors) ? data.competitors : [];
-              for (const c of batch) {
-                const key = this.getCreatorSelectionKey(c) || String(c?.id || c?.username || '').toLowerCase();
-                if (key && seenKeys.has(key)) continue;
-                if (key) seenKeys.add(key);
-                allList.push(c);
-                if (allList.length >= requestedTotal) break;
-              }
-              const reportedTotal = Number(data.total ?? 0);
-              const hasMore = data.has_more === true || (reportedTotal > offset + batch.length && batch.length > 0);
-              offset += batch.length;
-              if (!hasMore || batch.length === 0 || allList.length >= requestedTotal) break;
+            const res = await this.paeApiJson('/api/creators?' + qs.toString(), fetchOpts);
+            if (res.aborted || !req.isCurrent()) return;
+            if (!res.ok) {
+              this.competitors = [];
+              this.competitorTotal = 0;
+              this.competitorTotalPages = 1;
+              this.competitorHasMore = false;
+              return;
             }
-            if (!req.isCurrent()) return;
-            if (loadedAny) {
-              this.competitors = this.freezeRows(allList);
-              this._competitorsLoaded = true;
-              if (typeof this.loadWatchlistStatus === 'function') this.loadWatchlistStatus();
+            const data = res.data || {};
+            const batch = Array.isArray(data.competitors) ? data.competitors : [];
+            const rawTotal = Number(data.total ?? data.pagination?.total ?? batch.length);
+            const safeTotal = Number.isFinite(rawTotal) && rawTotal >= 0 ? Math.trunc(rawTotal) : batch.length;
+            const totalPages = Math.max(1, Number(data.total_pages ?? data.pagination?.total_pages ?? Math.ceil(safeTotal / pageLimit)));
+            if (batch.length === 0 && safeTotal > 0 && targetPage > totalPages && !(opts && opts._steppedBack)) {
+              this.competitorPage = totalPages;
+              return this.fetchCompetitors(bypassCache, { ...opts, page: totalPages, _steppedBack: true });
             }
+            this.competitorPage = Math.min(targetPage, totalPages);
+            this.competitorTotal = safeTotal;
+            this.competitorTotalPages = totalPages;
+            this.competitorHasMore = data.has_more === true || (offset + batch.length) < safeTotal;
+            this.competitors = this.freezeRows(batch);
+            this._competitorsLoaded = true;
+            if (typeof this.loadWatchlistStatus === 'function') this.loadWatchlistStatus();
           } finally {
-            if (req.isCurrent() && typeof this._refreshIcons === 'function') {
-              this._refreshIcons();
+            if (req.isCurrent()) {
+              this.isLoading = false;
+              if (typeof this._refreshIcons === 'function') this._refreshIcons();
             }
           }
         },
 
         async loadFolders(forceRefresh = false) {
           try {
-            const applyFolders = (list) => {
+            const applyFolders = (list, partial = false) => {
               this.foldersList = list || [];
+              this._foldersListPartial = Boolean(partial);
+              this._foldersListLoaded = !partial;
               if (this.scopedFolderId) {
                 const matched = this.foldersList.find(f => String(f.id) === String(this.scopedFolderId)) || null;
                 if (matched) this.activeFolder = this.activeFolder ? { ...matched, ...this.activeFolder } : { ...matched };
                 this.folderFilter = String(this.scopedFolderId);
               }
             };
-            let data = (!forceRefresh && typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+            const data = (!forceRefresh && typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
               ? window.PAE.getBootstrapSlice('folders')
               : null;
             if (data && Array.isArray(data.folders)) {
-              applyFolders(data.folders);
+              applyFolders(data.folders, Boolean(data.partial));
               if (!data.partial) return;
+              if (this.scopedFolderId && this.activeFolder) return;
             }
             const res = await this.paeApiJson('/api/folders?lite=true');
             if (!res.ok) return;
-            applyFolders(res.data?.folders || []);
+            applyFolders(res.data?.folders || [], false);
           } catch (_) {}
+        },
+
+        ensureFoldersListLoaded() {
+          if (this._foldersListLoaded && !this._foldersListPartial) return Promise.resolve();
+          return this.loadFolders(true);
         },
 
         async fetchFolderLinkedCreatorIds(folderId) {
@@ -104,68 +129,75 @@ export function getDashboardClientCreatorsMembers() {
           const fid = String(folderId);
           const effSurface = String((opts && opts.surface) || this.creatorSurfaceFilter || 'all').trim().toLowerCase() || 'all';
           const effRole = String((opts && opts.role) || this.creatorRoleFilter || 'all').trim().toLowerCase() || 'all';
-          const reqKey = fid + ':' + effSurface + ':' + effRole;
-          if (this._loadingFolderCreatorsKey === reqKey && this._loadingFolderCreatorsPromise) {
+          const effFilter = String((opts && opts.filter) || this.competitorFilter || 'all').trim().toLowerCase() || 'all';
+          const effSort = String((opts && opts.sort) || this.competitorSort || 'gain_24h_desc').trim() || 'gain_24h_desc';
+          const effQ = String(opts && opts.q !== undefined ? opts.q : (this.competitorSearch || '')).trim();
+          const pageLimit = this._resolveCreatorsPageLimit(opts && opts.limit, 50);
+          const targetPage = Math.max(1, Math.trunc(Number((opts && opts.page) || this.competitorPage) || 1));
+          const bypassCache = Boolean(opts && (opts.bypassCache || opts.refresh));
+          const reqKey = [fid, effSurface, effRole, effFilter, effSort, effQ, targetPage, pageLimit, bypassCache ? '1' : '0'].join(':');
+          if (!bypassCache && this._loadingFolderCreatorsKey === reqKey && this._loadingFolderCreatorsPromise) {
             return this._loadingFolderCreatorsPromise;
           }
           this._loadingFolderCreatorsKey = reqKey;
           const req = this._nextGate('competitors');
-          const explicitPage = opts && opts.page ? Number(opts.page) : null;
-          const pageLimit = Math.max(1, Math.min(50, Number(opts && opts.limit) || 50));
+          const qs = new URLSearchParams({
+            discovery: 'true',
+            page: String(targetPage),
+            limit: String(pageLimit),
+            sort: effSort
+          });
+          if (effSurface && effSurface !== 'all') qs.set('surface', effSurface);
+          if (effRole && effRole !== 'all') qs.set('role', effRole);
+          if (effFilter && effFilter !== 'all') qs.set('filter', effFilter);
+          if (effQ) qs.set('q', effQ);
+          if (bypassCache) qs.set('refresh', 'true');
+          this.isLoading = true;
           this._loadingFolderCreatorsPromise = (async () => {
             try {
-              const allList = [];
-              const seenKeys = new Set();
-              let offset = explicitPage ? (Math.max(1, explicitPage) - 1) * pageLimit : 0;
-              let latestData = null;
-              const maxPages = explicitPage ? 1 : 20;
-              for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
-                const qs = new URLSearchParams({ discovery: 'true', limit: String(pageLimit) });
-                if (effSurface && effSurface !== 'all') qs.set('surface', effSurface);
-                if (effRole && effRole !== 'all') qs.set('role', effRole);
-                if (explicitPage) qs.set('page', String(explicitPage));
-                else qs.set('offset', String(offset));
-                const res = await this.paeApiJson(
-                  '/api/folders/' + encodeURIComponent(fid) + '/creators?' + qs.toString(),
-                  req.signal ? { signal: req.signal } : {}
-                );
-                if (res.aborted || !req.isCurrent()) return;
-                if (!res.ok) break;
-                const data = res.data || {};
-                latestData = data;
-                const batch = Array.isArray(data.creators) ? data.creators : [];
-                for (const c of batch) {
-                  const key = this.getCreatorSelectionKey(c) || String(c?.username || '').toLowerCase();
-                  if (key && seenKeys.has(key)) continue;
-                  if (key) seenKeys.add(key);
-                  allList.push(c);
-                }
-                const reportedTotal = Number(data.total ?? data.pagination?.total ?? 0);
-                const hasMore = data.has_more === true
-                  || data.pagination?.has_more === true
-                  || (reportedTotal > offset + batch.length && batch.length > 0);
-                offset += batch.length;
-                if (!hasMore || batch.length === 0) break;
-              }
-              if (!req.isCurrent() || !latestData) return;
-              const linkedIds = new Set(
-                allList
-                  .filter(c => c && (c.is_linked || c.is_tracked))
-                  .map(c => Number(c.competitor_id || c.id))
-                  .filter(Boolean)
+              const fetchOpts = bypassCache ? { cache: 'no-store' } : {};
+              if (req.signal) fetchOpts.signal = req.signal;
+              const res = await this.paeApiJson(
+                '/api/folders/' + encodeURIComponent(fid) + '/creators?' + qs.toString(),
+                fetchOpts
               );
-              if (effSurface === 'all' && effRole === 'all') {
-                this.folderCreatorMap[fid] = linkedIds;
-                this.scopedFolderCreatorIds = linkedIds;
-              } else {
-                const existing = this.folderCreatorMap[fid] instanceof Set ? new Set(this.folderCreatorMap[fid]) : new Set();
-                for (const id of linkedIds) existing.add(id);
-                this.folderCreatorMap[fid] = existing;
-                this.scopedFolderCreatorIds = existing;
+              if (res.aborted || !req.isCurrent()) return;
+              if (!res.ok) {
+                this.competitors = [];
+                this.competitorTotal = 0;
+                this.competitorTotalPages = 1;
+                this.competitorHasMore = false;
+                return;
               }
-              this.folderCompetitorTotalsData = latestData.totals || null;
-              this.folderAutoDiscoverCreators = latestData.auto_discover_creators !== false;
-              this.competitors = this.freezeRows(allList);
+              const data = res.data || {};
+              const batch = Array.isArray(data.creators) ? data.creators : [];
+              const rawTotal = Number(data.total ?? data.pagination?.total ?? data.totals?.total_creators ?? batch.length);
+              const safeTotal = Number.isFinite(rawTotal) && rawTotal >= 0 ? Math.trunc(rawTotal) : batch.length;
+              const totalPages = Math.max(1, Number(data.pagination?.total_pages ?? Math.ceil(safeTotal / pageLimit)));
+              if (batch.length === 0 && safeTotal > 0 && targetPage > totalPages && !(opts && opts._steppedBack)) {
+                this.competitorPage = totalPages;
+                this._loadingFolderCreatorsKey = null;
+                this._loadingFolderCreatorsPromise = null;
+                return this.loadFolderCreators(fid, { ...opts, page: totalPages, _steppedBack: true });
+              }
+              const existing = this.folderCreatorMap[fid] instanceof Set ? new Set(this.folderCreatorMap[fid]) : new Set();
+              for (const c of batch) {
+                if (c && (c.is_linked || c.is_tracked)) {
+                  const cid = Number(c.competitor_id || c.id);
+                  if (Number.isInteger(cid) && cid > 0) existing.add(cid);
+                }
+              }
+              this.folderCreatorMap[fid] = existing;
+              this.scopedFolderCreatorIds = existing;
+              this.folderCompetitorTotalsData = data.totals || null;
+              this.folderAutoDiscoverCreators = data.auto_discover_creators !== false;
+              this.competitorPage = Math.min(targetPage, totalPages);
+              this.competitorTotal = safeTotal;
+              this.competitorTotalPages = totalPages;
+              this.competitorHasMore = data.has_more === true
+                || data.pagination?.has_more === true
+                || (((this.competitorPage - 1) * pageLimit) + batch.length) < safeTotal;
+              this.competitors = this.freezeRows(batch);
               this._competitorsLoaded = true;
               if (typeof this.loadWatchlistStatus === 'function') this.loadWatchlistStatus();
             } catch (_) {
@@ -174,8 +206,9 @@ export function getDashboardClientCreatorsMembers() {
                 this._loadingFolderCreatorsKey = null;
                 this._loadingFolderCreatorsPromise = null;
               }
-              if (req.isCurrent() && typeof this._refreshIcons === 'function') {
-                this._refreshIcons();
+              if (req.isCurrent()) {
+                this.isLoading = false;
+                if (typeof this._refreshIcons === 'function') this._refreshIcons();
               }
             }
           })();
@@ -236,6 +269,17 @@ export function getDashboardClientCreatorsMembers() {
           return this.folderCreatorMap[fid].has(Number(competitorId)) || this.folderCreatorMap[fid].has(String(competitorId));
         },
 
+        _emitUnfilteredCampaignCreatorsCount(fid) {
+          const isUnfiltered = this.creatorRoleFilter === 'all'
+            && this.creatorSurfaceFilter === 'all'
+            && this.competitorFilter === 'all'
+            && !String(this.competitorSearch || '').trim();
+          const unfilteredCount = (isUnfiltered && String(this.scopedFolderId || this.folderFilter) === String(fid))
+            ? (this.folderCompetitorTotalsData?.total_creators ?? this.competitorTotal ?? null)
+            : null;
+          this._emitCampaignCounts(fid, unfilteredCount);
+        },
+
         async assignCreatorToFolder(competitorId, folderId) {
           if (!competitorId || !folderId) return;
           const fid = String(folderId);
@@ -263,12 +307,9 @@ export function getDashboardClientCreatorsMembers() {
               this.showToast('Creator linked to campaign.', 'success');
             }
             if ((this.scopedFolderId && String(this.scopedFolderId) === fid) || (this.folderFilter && String(this.folderFilter) === fid)) {
-              await this.loadFolderCreators(fid);
+              await this.loadFolderCreators(fid, { bypassCache: true });
             }
-            const unfilteredCount = (this.creatorRoleFilter === 'all' && this.creatorSurfaceFilter === 'all' && String(this.scopedFolderId || this.folderFilter) === fid)
-              ? (this.folderCompetitorTotalsData?.total_creators ?? this.competitors?.length ?? null)
-              : null;
-            this._emitCampaignCounts(fid, unfilteredCount);
+            this._emitUnfilteredCampaignCreatorsCount(fid);
           } else if (!res.aborted) {
             this.showToast('Network error: ' + (res.error || 'Request failed'), 'error');
           }
@@ -313,11 +354,8 @@ export function getDashboardClientCreatorsMembers() {
               if (this.folderCreatorMap[String(activeFolderId)] && numericId) {
                 this.folderCreatorMap[String(activeFolderId)].delete(numericId);
               }
-              await this.loadFolderCreators(activeFolderId);
-              const unfilteredCount = (this.creatorRoleFilter === 'all' && this.creatorSurfaceFilter === 'all')
-                ? (this.folderCompetitorTotalsData?.total_creators ?? this.competitors?.length ?? null)
-                : null;
-              this._emitCampaignCounts(activeFolderId, unfilteredCount);
+              await this.loadFolderCreators(activeFolderId, { bypassCache: true });
+              this._emitUnfilteredCampaignCreatorsCount(activeFolderId);
               this.showToast((isLinked ? 'Removed @' : 'Dismissed @') + (cleanUsername || numericId) + ' from campaign.', 'success');
             } else {
               this.competitors = prev;
