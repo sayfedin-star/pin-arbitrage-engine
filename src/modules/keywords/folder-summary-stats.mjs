@@ -14,7 +14,7 @@ import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { safeWaitUntil } from '../../http/security-and-response.mjs';
 import { setFolderSummaryDirtyHook } from '../../lib/cache-invalidation.mjs';
-import { foldersListCache } from '../../lib/cache-registry.mjs';
+import { foldersListCache, folderDetailCache } from '../../lib/cache-registry.mjs';
 import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
@@ -352,15 +352,23 @@ export function scheduleBackgroundFolderSummaryRefresh(sql, wid, dirtyFolderIds 
 
   const runRefresh = async () => {
     try {
-      await refreshFolderSummaryStats(sql, cleanWid, initialIds && initialIds.length > 0 ? initialIds : null, {
+      const refreshedSet = new Set();
+      const firstRes = await refreshFolderSummaryStats(sql, cleanWid, initialIds && initialIds.length > 0 ? initialIds : null, {
         chunkSize,
         onlyDirty: !(initialIds && initialIds.length > 0)
       });
+      for (const fid of (firstRes?.folder_ids || [])) refreshedSet.add(fid);
       if (state.rerunPending) {
         state.rerunPending = false;
-        await refreshFolderSummaryStats(sql, cleanWid, null, { chunkSize, onlyDirty: true });
+        const secondRes = await refreshFolderSummaryStats(sql, cleanWid, null, { chunkSize, onlyDirty: true });
+        for (const fid of (secondRes?.folder_ids || [])) refreshedSet.add(fid);
       }
       foldersListCache.invalidateWorkspace?.(cleanWid, '');
+      for (const fid of refreshedSet) {
+        const prefix = `ws:${cleanWid}:folder:${fid}`;
+        folderDetailCache.delete?.(prefix);
+        folderDetailCache.invalidate?.(`${prefix}:`);
+      }
     } catch (err) {
       if (isFatalPgSqlError(err)) throw err;
       console.warn(`[folder-summary-stats] Background refresh warning (ws=${cleanWid}):`, err?.message || err);

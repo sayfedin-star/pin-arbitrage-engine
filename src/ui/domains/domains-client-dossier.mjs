@@ -57,11 +57,18 @@ export function getDomainsClientDossierMembers() {
             const activeFid = this.scopedFolderId || this.selectedFolderId || '';
             const folderParam = activeFid ? '&folder_id=' + encodeURIComponent(activeFid) : '';
             const apiUrl = '/api/domains/dossier?domain=' + encodeURIComponent(domain) + folderParam + (forceRefresh ? '&refresh=true' : '');
-            const res = await this.paeApiJson(apiUrl, {
-              timeout: 28000,
-              ...(forceRefresh ? { cache: 'no-store' } : {}),
-              ...(signal ? { signal } : {})
-            });
+            let res = null;
+            if (!forceRefresh && typeof window !== 'undefined' && typeof window.__PAE_CONSUME_PRELOAD__ === 'function') {
+              const preP = window.__PAE_CONSUME_PRELOAD__(apiUrl);
+              if (preP) res = await preP.catch(() => null);
+            }
+            if (!res) {
+              res = await this.paeApiJson(apiUrl, {
+                timeout: 28000,
+                ...(forceRefresh ? { cache: 'no-store' } : {}),
+                ...(signal ? { signal } : {})
+              });
+            }
             if (res.aborted || reqSeq !== this._dossierReqSeq || (signal && signal.aborted)) return;
             const data = res.data;
             if (!res.ok || !data || data.success === false) {

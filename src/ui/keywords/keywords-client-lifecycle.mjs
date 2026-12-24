@@ -33,7 +33,7 @@ export function getKeywordsClientLifecycleMembers() {
           return '';
         },
 
-        async fetchSettings() {
+        async fetchSettings({ requireFull = false } = {}) {
           const applySettings = (data) => {
             const s = data?.settings || (data && typeof data === 'object' && !Array.isArray(data) ? data : null);
             if (!data || data.success === false || !s) return;
@@ -62,17 +62,24 @@ export function getKeywordsClientLifecycleMembers() {
               };
             }
             this.fleetDispatchMaxPins = Math.min(50, Math.max(5, this.appSettings.default_serp_top_n || 25));
+            if (s.pin_graph_rules && s.extraction_targets) this._fullSettingsLoaded = true;
           };
           const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
             ? window.PAE.getBootstrapSlice('workspace_settings')
             : null;
-          if (boot && typeof boot === 'object' && boot.settings?.pin_graph_rules && boot.settings?.extraction_targets) {
+          const hasBootScalars = Boolean(boot && typeof boot === 'object' && boot.settings && typeof boot.settings === 'object');
+          const hasBootFull = Boolean(hasBootScalars && boot.settings.pin_graph_rules && boot.settings.extraction_targets);
+          if (hasBootFull || (!requireFull && hasBootScalars)) {
             applySettings(boot);
+            this._fullSettingsLoaded = hasBootFull;
             return;
           }
           try {
             const res = await (window.PAE?.apiFetch || window.apiFetch)(this.getApiUrl('/api/workspaces/settings'));
-            if (res.ok) applySettings(await res.json());
+            if (res.ok) {
+              applySettings(await res.json());
+              this._fullSettingsLoaded = true;
+            }
           } catch (e) {
             console.error('Failed to fetch settings:', e);
           }
@@ -119,8 +126,18 @@ export function getKeywordsClientLifecycleMembers() {
             }
           } catch (_) {}
 
+          const bootFolders = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+            ? window.PAE.getBootstrapSlice('folders')
+            : null;
+          if (bootFolders && Array.isArray(bootFolders.folders) && (!this.folders || this.folders.length === 0)) {
+            this.folders = this._freezeRows(bootFolders.folders);
+            this._foldersListPartial = Boolean(bootFolders.partial);
+          }
+
           this.fetchSettings();
-          this.fetchFolders();
+          if (!(this.activeFolderId && this.activeFolder && String(this.activeFolder.id) === String(this.activeFolderId))) {
+            this.fetchFolders();
+          }
           this.fetchKeywords(false);
 
           const initialSlug = (window.__INITIAL_KEYWORD_SLUG__ && String(window.__INITIAL_KEYWORD_SLUG__).trim())

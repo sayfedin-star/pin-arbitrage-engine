@@ -18,33 +18,34 @@ export function getFoldersClientCoreMembers() {
           : { isDark: false, isSidebarCollapsed: false, isMobileMenuOpen: false }),
         activeFolderId,
         currentRoom: normalizedRoom,
-        foldersList: [],
-        foldersLoading: false,
-        activeFolder: null,
-        crossoverData: null,
-        crossoverLoading: false,
-        _folderReqSeq: 0,
-        _foldersListAbortController: null,
-        _activeFolderAbortController: null,
-        _workspaceDefaultsLoaded: false,
-        auditDispatching: false,
-        newbornHuntDispatching: false,
-        openNewFolderModal: false,
-        newFolderName: '',
-        newFolderDesc: '',
-        newFolderColor: '#475569',
-        deleteModalFolderId: null,
-        folderHubSearch: '',
+        ...(() => {
+          const bf = typeof window !== 'undefined' ? (window.PAE?.getBootstrapSlice?.('folders') ?? window.__PAE_SSR_BOOTSTRAP__?.slices?.folders ?? null) : null;
+          const list = Array.isArray(bf?.folders) ? bf.folders : [];
+          const matched = activeFolderId ? list.find((f) => String(f?.id) === String(activeFolderId)) : null;
+          return { foldersList: list, _foldersListPartial: Boolean(bf?.partial), activeFolder: matched ? { ...matched } : null };
+        })(),
+        foldersLoading: false, crossoverData: null, crossoverLoading: false, _folderReqSeq: 0,
+        _foldersListAbortController: null, _activeFolderAbortController: null, _workspaceDefaultsLoaded: false,
+        auditDispatching: false, newbornHuntDispatching: false, openNewFolderModal: false,
+        newFolderName: '', newFolderDesc: '', newFolderColor: '#475569', deleteModalFolderId: null, folderHubSearch: '',
         colorOptions: ['#0f172a', '#334155', '#475569', '#64748b', '#94a3b8', '#cbd5e1'],
 ${getFoldersHubControlMembers()},
 
+        async _consumePreload(url) {
+          const p = typeof window !== 'undefined' && typeof window.__PAE_CONSUME_PRELOAD__ === 'function' ? window.__PAE_CONSUME_PRELOAD__(url) : null;
+          const res = p ? await p.catch(() => null) : null;
+          return (res && res.ok && res.data) ? res : null;
+        },
+
         async _apiJson(url, opts = {}) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.apiJson === 'function') {
-            return window.PAE.apiJson(url, opts);
+          const method = String(opts.method || 'GET').toUpperCase();
+          if (method === 'GET' && !opts.json && opts.cache !== 'no-store') {
+            const pre = await this._consumePreload(url);
+            if (pre) return { ok: true, status: pre.status || 200, data: pre.data, error: '' };
           }
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.apiJson === 'function') return window.PAE.apiJson(url, opts);
           const headers = Object.assign({ Accept: 'application/json' }, opts.headers || {});
-          const reqOpts = { method: opts.method || 'GET', headers };
-          if (opts.signal) reqOpts.signal = opts.signal;
+          const reqOpts = { method, headers, ...(opts.signal ? { signal: opts.signal } : {}) };
           if (opts.json !== undefined) { headers['Content-Type'] = 'application/json'; reqOpts.body = JSON.stringify(opts.json); }
           const res = await (window.PAE?.apiFetch || window.apiFetch)(url, reqOpts);
           const data = await res.json().catch(() => ({}));
@@ -53,9 +54,7 @@ ${getFoldersHubControlMembers()},
         },
 
         _buildUrl(base, params) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.buildQueryUrl === 'function') {
-            return window.PAE.buildQueryUrl(base, params);
-          }
+          if (typeof window !== 'undefined' && window.PAE?.buildQueryUrl) return window.PAE.buildQueryUrl(base, params);
           const sp = new URLSearchParams();
           for (const [k, v] of Object.entries(params || {})) { if (v !== '' && v != null) sp.set(k, String(v)); }
           const qs = sp.toString();
@@ -63,10 +62,8 @@ ${getFoldersHubControlMembers()},
         },
 
         get totalKeywordsCount() {
-          if (this.activeFolderId) {
-            return Number(this.activeFolder?.header_counts?.keyword_count ?? this.activeFolder?.keyword_count ?? this.crossoverData?.summary?.total_keywords ?? 0);
-          }
-          if (this.folderHubTotalKeywords !== null && this.folderHubTotalKeywords !== undefined) return Number(this.folderHubTotalKeywords);
+          if (this.activeFolderId) return Number(this.activeFolder?.header_counts?.keyword_count ?? this.activeFolder?.keyword_count ?? this.crossoverData?.summary?.total_keywords ?? 0);
+          if (this.folderHubTotalKeywords != null) return Number(this.folderHubTotalKeywords);
           return (this.foldersList || []).reduce((acc, f) => acc + (Number(f.keyword_count) || 0), 0);
         },
 
@@ -93,20 +90,12 @@ ${getFoldersHubControlMembers()},
 
         promotedAdAdvertiserHref(ad) {
           const user = String(ad?.promoter_username || '').replace(/^@+/, '').trim();
-          if (!user) return '';
-          return this.creatorHref({
-            username: user,
-            has_creator_studio: ad?.has_creator_studio === true,
-            profile_status: ad?.creator_attribution?.profile_status || ad?.profile_status || null,
-            creator_attribution: ad?.creator_attribution || null
-          });
+          return user ? this.creatorHref({ username: user, has_creator_studio: ad?.has_creator_studio === true, profile_status: ad?.creator_attribution?.profile_status || ad?.profile_status || null, creator_attribution: ad?.creator_attribution || null }) : '';
         },
 
         promotedAdDomainHref(ad) {
-          if (ad?.has_domain_dossier !== true) return '';
-          const dom = String(ad?.clean_domain || ad?.domain || '').trim();
-          if (!dom || this.isLinklessVacuumDomain(dom)) return '';
-          return this.domainHref(ad);
+          const dom = ad?.has_domain_dossier === true ? String(ad?.clean_domain || ad?.domain || '').trim() : '';
+          return (dom && !this.isLinklessVacuumDomain(dom)) ? this.domainHref(ad) : '';
         },
 
         onHeaderTabClick(ev, room) {
@@ -115,28 +104,18 @@ ${getFoldersHubControlMembers()},
           this.switchRoom(room);
         },
 
-        headerTabCls(room) {
-          return this.currentRoom === room
-            ? 'border-slate-900 dark:border-slate-100 text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-900 font-semibold'
-            : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700';
-        },
+        headerTabCls(room) { return this.currentRoom === room ? 'border-slate-900 dark:border-slate-100 text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-900 font-semibold' : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700'; },
         headerIconCls(room) { return this.currentRoom === room ? 'text-slate-900 dark:text-slate-100' : 'text-slate-400 dark:text-slate-500'; },
-        headerBadgeCls(room) {
-          return this.currentRoom === room
-            ? 'font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
-            : 'font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700';
-        },
+        headerBadgeCls(room) { return this.currentRoom === room ? 'font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700'; },
 
         _resolveUrlScopeFilter() {
           if (typeof window === 'undefined' || !window.location) return '';
-          const fallbackLoc = String(window.location.href || window.location.pathname || '');
-          const qIdx = fallbackLoc.indexOf('?');
-          const rawSearch = window.location.search || (qIdx >= 0 ? fallbackLoc.slice(qIdx) : '');
+          const loc = String(window.location.href || window.location.pathname || '');
+          const rawSearch = window.location.search || (loc.includes('?') ? loc.slice(loc.indexOf('?')) : '');
           if (!rawSearch) return '';
           try {
-            const raw = String(new URLSearchParams(rawSearch).get('scope') || '').trim().toLowerCase();
             const map = { all: 'all', newborn: 'newborn_only', newborn_only: 'newborn_only', related: 'related_only', related_only: 'related_only', active: 'active_only', active_only: 'active_only', vault: 'vault_only', vault_only: 'vault_only', super: 'super_only', super_only: 'super_only', tracked: 'tracked_only', tracked_only: 'tracked_only' };
-            return map[raw] || '';
+            return map[String(new URLSearchParams(rawSearch).get('scope') || '').trim().toLowerCase()] || '';
           } catch (_) { return ''; }
         },
 
@@ -201,6 +180,38 @@ ${getFoldersHubControlMembers()},
           this._refreshIcons();
         },
 
+        _applyPreloadedCrossover(cdata) {
+          const raw = cdata?.crossover || cdata;
+          if (!raw || typeof raw !== 'object') return false;
+          const _fr = (a) => (typeof window !== 'undefined' && window.PAE?.freezeRows ? window.PAE.freezeRows(a) : a);
+          if (Array.isArray(raw.all_pins)) raw.all_pins = _fr(raw.all_pins);
+          if (Array.isArray(raw.super_pins)) raw.super_pins = _fr(raw.super_pins);
+          if (raw.folder) this._applyActiveFolderMetadata(raw.folder);
+          if (this.activeFolder && raw.summary) {
+            const nc = { ...(this.activeFolder.header_counts || {}), ...(raw.folder?.header_counts || {}), ...(raw.summary.total_unique_pins != null ? { unique_pins_count: Number(raw.summary.total_unique_pins) } : {}), ...(raw.summary.total_keywords != null ? { keyword_count: Number(raw.summary.total_keywords) } : {}), ...(raw.summary.pin_graph_seeds_count != null ? { pin_graph_seeds_count: Number(raw.summary.pin_graph_seeds_count) } : {}) };
+            this.activeFolder = { ...this.activeFolder, ...(nc.unique_pins_count != null ? { unique_pins_count: nc.unique_pins_count } : {}), ...(nc.keyword_count != null ? { keyword_count: nc.keyword_count } : {}), header_counts: nc };
+          }
+          if (raw.summary?.pin_graph_seeds_count != null && !this.pinGraphSeedsLoaded) this.pinGraphSeedsCount = Number(raw.summary.pin_graph_seeds_count);
+          if (raw.pagination && typeof raw.pagination === 'object') { this._crossoverServerPaginated = true; this.crossoverPagination = { ...raw.pagination }; this.currentPage = Math.max(1, Number(raw.pagination.page || 1)); }
+          this.crossoverData = raw; this._crossoverBooted = true; this._pinsCacheKey = ''; this.crossoverLoading = false;
+          return true;
+        },
+
+        async _bootTaxonomyWithPreload() {
+          if (typeof this._taxStudioApplyUrlTabOnce === 'function') this._taxStudioApplyUrlTabOnce();
+          const base = '/api/folders/' + encodeURIComponent(this.activeFolderId) + '/taxonomy';
+          const tab = String(this.taxStudioActiveTab || 'pairs'), pMode = this.taxStudioPairsMode === 'triplets' ? 'triplets' : 'pairs';
+          const tLim = Math.max(1, Math.min(40, Number(this.taxStudioTabLimit || 25))), tSort = tab === 'pairs' ? (this.taxStudioPairsSort || 'velocity') : String(this.taxStudioTabSort || '');
+          const qs = new URLSearchParams({ surface: this.taxStudioSurface || 'all', tab, pairs_mode: pMode, tab_page: '1', tab_limit: String(tLim) });
+          if (tSort) qs.set('tab_sort', tSort);
+          const pre = await this._consumePreload(base + '?' + qs.toString());
+          if (pre) {
+            this._taxStudioCache?.()?.payloads?.set?.([base, this.taxStudioSurface || 'all', 'rel:auto', '', '', '', tab, pMode, 1, tLim, tSort].join('|'), pre.data);
+            this.taxStudioApplyPayload(pre.data); return;
+          }
+          await this.taxStudioLoad(this.taxStudioSurface || 'all', { refresh: false });
+        },
+
         async init() {
           if (typeof window !== 'undefined') {
             const urlScope = this._resolveUrlScopeFilter();
@@ -238,13 +249,18 @@ ${getFoldersHubControlMembers()},
           this._hydrateFromBootstrapSync();
 
           if (this.activeFolderId) {
+            const hasBootHeader = Boolean(this.activeFolder && this.activeFolder.header_counts && String(this.activeFolder.id) === String(this.activeFolderId));
             if (this.currentRoom === 'crossover') {
-              await this.loadActiveFolder(false);
+              const preUrl = '/api/folders/' + encodeURIComponent(this.activeFolderId) + '/crossover?' + this.buildCrossoverQueryString({ refresh: false });
+              const pre = await this._consumePreload(preUrl);
+              if (!(pre && this._applyPreloadedCrossover(pre.data))) await this.loadActiveFolder(false);
             } else {
-              const bootTasks = [this.loadActiveFolder(false)];
+              const bootTasks = [];
+              if (this.currentRoom === 'settings' || !hasBootHeader) bootTasks.push(this.loadActiveFolder(false));
+              else this._applyActiveFolderMetadata(this.activeFolder);
               if (this.currentRoom === 'settings') bootTasks.push(this.fetchWorkspaceSettingsDefaults(), this.loadPruneKeywords(false));
               else if (this.currentRoom === 'promoted') bootTasks.push(this.loadPromotedAds(true));
-              else if (this.currentRoom === 'taxonomy') bootTasks.push(this.taxStudioLoad(this.taxStudioSurface || 'all', { refresh: false }));
+              else if (this.currentRoom === 'taxonomy') bootTasks.push(this._bootTaxonomyWithPreload());
               await Promise.all(bootTasks);
               this.syncFolderSettingsFromActive();
             }
@@ -356,52 +372,33 @@ ${getFoldersHubControlMembers()},
           this.auditDispatching = true;
           this.showToast('Dispatching background campaign fleet audit...', 'info');
           try {
-            const topN = String(this.getEffectiveSerpTopN());
             const res = await this._apiJson('/api/folders/' + this.activeFolderId + '/dispatch-audit', {
-              method: 'POST',
-              json: { max_serp_pins: topN, enable_serp_harvest: this.folderSettings?.serp_crawl_enabled !== false ? 'true' : 'false' }
+              method: 'POST', json: { max_serp_pins: String(this.getEffectiveSerpTopN()), enable_serp_harvest: this.folderSettings?.serp_crawl_enabled !== false ? 'true' : 'false' }
             });
             if (res.ok && res.data.success) this.showToast('Campaign fleet audit dispatched', 'success');
             else if (res.status === 503 || res.data?.error === 'GITHUB_TOKEN_MISSING') this.showToast('Background fleet audit is unavailable because GitHub automation credentials are not configured on the server.', 'error');
             else this.showToast(res.error || 'Failed to dispatch fleet audit', 'error');
-          } catch (err) {
-            this.showToast('Error triggering fleet audit: ' + err.message, 'error');
-          } finally {
-            this.auditDispatching = false;
-          }
+          } catch (err) { this.showToast('Error triggering fleet audit: ' + err.message, 'error'); }
+          finally { this.auditDispatching = false; }
         },
 
         async triggerNewbornHuntNow() {
           if (!this.activeFolderId || this.newbornHuntDispatching) return;
-          if (this.isCampaignNewbornDisabled(this.activeFolderId)) {
-            this.showToast('Newborn discovery crawl is disabled for this campaign. Enable it in Campaign Settings to run a hunt.', 'warning');
-            return;
-          }
+          if (this.isCampaignNewbornDisabled(this.activeFolderId)) { this.showToast('Newborn discovery crawl is disabled for this campaign. Enable it in Campaign Settings to run a hunt.', 'warning'); return; }
           this.newbornHuntDispatching = true;
           this.showToast('Launching campaign Newborn hunt...', 'info');
           try {
             const idemKey = window.PAE?.generateIdempotencyKey ? window.PAE.generateIdempotencyKey('nbhunt') : ('nbhunt_' + Date.now());
-            const res = await this._apiJson('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/newborn-hunt', {
-              method: 'POST', timeout: 45000, headers: { 'Idempotency-Key': idemKey }, json: {}
-            });
+            const res = await this._apiJson('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/newborn-hunt', { method: 'POST', timeout: 45000, headers: { 'Idempotency-Key': idemKey }, json: {} });
             const data = res.data || {};
             if (res.ok) {
-              const kwCount = Number(data.keywords_count ?? 0);
-              const runLabel = data.run_id ? (' (Run #' + data.run_id + ')') : '';
+              const kwCount = Number(data.keywords_count ?? 0), runLabel = data.run_id ? (' (Run #' + data.run_id + ')') : '';
               this.showToast(kwCount > 0 ? ('Newborn hunt queued for ' + kwCount + ' keyword(s)' + runLabel) : ('Newborn hunt queued' + runLabel), 'success');
               this.loadActiveFolder(false).catch(() => {});
-            } else if (res.status === 409) {
-              this.showToast(data.message || 'Newborn hunt blocked: campaign is paused or Newborn discovery crawl is disabled in Settings.', 'error');
-            } else if (res.status === 503 || data.error === 'GITHUB_TOKEN_MISSING') {
-              this.showToast('Newborn fleet hunt is unavailable because GitHub automation credentials are not configured on the server.', 'error');
-            } else {
-              this.showToast(res.error || ('Failed to launch Newborn hunt (HTTP ' + res.status + ')'), 'error');
-            }
-          } catch (err) {
-            this.showToast('Error triggering Newborn hunt: ' + err.message, 'error');
-          } finally {
-            this.newbornHuntDispatching = false;
-            this._refreshIcons();
-          }
+            } else if (res.status === 409) this.showToast(data.message || 'Newborn hunt blocked: campaign is paused or Newborn discovery crawl is disabled in Settings.', 'error');
+            else if (res.status === 503 || data.error === 'GITHUB_TOKEN_MISSING') this.showToast('Newborn fleet hunt is unavailable because GitHub automation credentials are not configured on the server.', 'error');
+            else this.showToast(res.error || ('Failed to launch Newborn hunt (HTTP ' + res.status + ')'), 'error');
+          } catch (err) { this.showToast('Error triggering Newborn hunt: ' + err.message, 'error'); }
+          finally { this.newbornHuntDispatching = false; this._refreshIcons(); }
         }`;
 }

@@ -22,8 +22,6 @@ import {
   apiError,
   jsonResponse,
   clampLimit,
-  buildCanonicalCacheKey,
-  invalidateWorkspaceEdgeCache,
   redactSecrets
 } from '../http/security-and-response.mjs';
 import {
@@ -39,7 +37,11 @@ import {
   queryPinnedDomainSet,
   buildEmptyDomainsResponse,
   bustDomainCaches,
-  bustDomainDossierCache
+  bustDomainDossierCache,
+  buildDomainsLeaderboardCacheKey,
+  buildDomainDossierCacheKey,
+  invalidateDomainsLeaderboardScope,
+  buildDomainsSwrCacheOptions
 } from './domains-helpers.mjs';
 import { registerDomainEnrichmentRoutes } from './domains-enrichment-routes.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
@@ -196,8 +198,7 @@ export async function domainsRoutesPlugin(app) {
       }
 
       if (isForceRefresh && canMutateInBackground) {
-        domainIntelligenceCache.invalidateWorkspace(numericWid, 'domains:leaderboard');
-        await invalidateWorkspaceEdgeCache(numericWid, 'domains:leaderboard');
+        await invalidateDomainsLeaderboardScope(numericWid, validatedFolderId);
       }
 
       const rawMinPins = Number(searchParams.get('min_pins') || 1);
@@ -231,7 +232,7 @@ export async function domainsRoutesPlugin(app) {
         workspaceId: numericWid,
         allowBackgroundRefresh: false
       };
-      const cacheKey = buildCanonicalCacheKey('domains:leaderboard', cacheParams);
+      const cacheKey = buildDomainsLeaderboardCacheKey(numericWid, validatedFolderId, cacheParams);
 
       const fetchDomains = async () => {
         const pinnedDomainSet = pinnedOnly ? await queryPinnedDomainSet(sql, numericWid, validatedFolderId) : null;
@@ -254,12 +255,13 @@ export async function domainsRoutesPlugin(app) {
       const bypassCacheForLargeExport = isExport || cacheParams.limit > DOMAIN_NON_EXPORT_MAX_LIMIT;
       const data = (isForceRefresh || bypassCacheForLargeExport)
         ? await fetchDomains()
-        : await domainIntelligenceCache.getOrFetch(cacheKey, fetchDomains, {
-            ttlMs: 21_600_000,
-            staleMs: 3_600_000,
+        : await domainIntelligenceCache.getOrFetch(cacheKey, fetchDomains, buildDomainsSwrCacheOptions({
+            wid: numericWid,
+            folderId: validatedFolderId,
+            label: 'leaderboard',
             forceRefresh: isForceRefresh,
             shouldCache: (val) => Boolean(val && val.success !== false && !val.degraded)
-          });
+          }));
 
       const wirePayload = (validatedFolderId && !isExport)
         ? enforceCampaignDomainsWireBudget({ success: true, ...data })
@@ -309,7 +311,7 @@ export async function domainsRoutesPlugin(app) {
       }
       const folderId = parsedFolderId ? String(parsedFolderId) : null;
       const keywordId = parsedKeywordId ? String(parsedKeywordId) : null;
-      const cacheKey = buildCanonicalCacheKey('domains:dossier', { workspaceId: numericWid, domain: cleanDomain, folderId, keywordId });
+      const cacheKey = buildDomainDossierCacheKey(numericWid, parsedFolderId, { workspaceId: numericWid, domain: cleanDomain, folderId, keywordId });
 
       if (!isForceRefresh) {
         const warmDossier = domainIntelligenceCache.get(cacheKey);
@@ -339,15 +341,16 @@ export async function domainsRoutesPlugin(app) {
       const dossier = await domainIntelligenceCache.getOrFetch(
         cacheKey,
         () => getDomainDeepDossier(sql, cleanDomain, { folderId, keywordId, workspaceId: numericWid, env, fastPath: true }),
-        {
-          ttlMs: 60_000,
-          staleMs: 900_000,
+        buildDomainsSwrCacheOptions({
+          wid: numericWid,
+          folderId: parsedFolderId,
+          label: 'dossier',
           forceRefresh: isForceRefresh,
           shouldCache: (val) => Boolean(
             val && val.success !== false && !val.degraded
             && (!requiresNonEmptyPins || Number(val?.summary?.total_pins || 0) > 0)
           )
-        }
+        })
       );
       if ((isOrganicVault || validatedFolderId || validatedKeywordId) && Number(dossier?.summary?.total_pins || 0) === 0) {
         const isPinnedInFolder = Boolean(

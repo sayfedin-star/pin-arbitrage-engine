@@ -50,6 +50,8 @@ import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import { NEWBORN_CANDIDATES_200_SCHEMA } from './schemas/folders-newborn-schemas.mjs';
 
 const MAX_BULK_PIN_IDS = 500;
+const NEWBORN_READ_CACHE_TTL_MS = 60_000;
+const NEWBORN_READ_CACHE_STALE_MS = 180_000;
 
 export async function newbornCandidatesRoutesPlugin(app) {
   const guardOwnership = async (sql, searchParams, workspaceId) => {
@@ -88,11 +90,11 @@ export async function newbornCandidatesRoutesPlugin(app) {
       const payload = await getCachedOrFetch(
         cacheKey,
         () => getNewbornOverview(sql, env, { workspaceId, folderId, skipOwnershipCheck: true }),
-        10_000,
-        30_000,
+        NEWBORN_READ_CACHE_TTL_MS,
+        NEWBORN_READ_CACHE_STALE_MS,
         { forceRefresh }
       );
-      return jsonResponse(payload, 200, forceRefresh ? 0 : 10);
+      return jsonResponse(payload, 200, forceRefresh ? 0 : 15);
     } catch (err) {
       return await handleRouteContractError(err, { env, reply, cacheSeconds: -1 });
     }
@@ -143,11 +145,11 @@ export async function newbornCandidatesRoutesPlugin(app) {
       const data = await getCachedOrFetch(
         cacheKey,
         () => listNewbornCandidates(sql, filters),
-        10_000,
-        30_000,
+        NEWBORN_READ_CACHE_TTL_MS,
+        NEWBORN_READ_CACHE_STALE_MS,
         { forceRefresh }
       );
-      return jsonResponse(enforceCandidatesWireBudget({ success: true, ...data }), 200, forceRefresh ? 0 : 10);
+      return jsonResponse(enforceCandidatesWireBudget({ success: true, ...data }), 200, forceRefresh ? 0 : 15);
     } catch (err) {
       return await handleRouteContractError(err, { env, reply, cacheSeconds: -1 });
     }
@@ -292,12 +294,25 @@ export async function newbornCandidatesRoutesPlugin(app) {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const errRes = await guardOwnership(sql, searchParams, workspaceId);
     if (errRes) return errRes;
-    const clusters = await listNewbornKeywordClusters(sql, {
-      limit: clampLimit(searchParams.get('limit'), 20, 100),
-      workspaceId,
-      folderId: searchParams.get('folder_id') || null
+    const limit = clampLimit(searchParams.get('limit'), 20, 100);
+    const folderId = searchParams.get('folder_id') || null;
+    const forceRefresh = hasForceRefreshQuery(request);
+    const cacheKey = buildCanonicalCacheKey(`ws:${workspaceId}:newborn:clusters`, {
+      folder_id: folderId || '',
+      limit,
+      sql_tag: getSqlInstanceTag(sql)
     });
-    return jsonResponse({ success: true, clusters }, 200, 15);
+    const payload = await getCachedOrFetch(
+      cacheKey,
+      async () => {
+        const clusters = await listNewbornKeywordClusters(sql, { limit, workspaceId, folderId });
+        return { success: true, clusters };
+      },
+      NEWBORN_READ_CACHE_TTL_MS,
+      NEWBORN_READ_CACHE_STALE_MS,
+      { forceRefresh }
+    );
+    return jsonResponse(payload, 200, forceRefresh ? 0 : 15);
   });
 
   // 5B. GET /api/newborn/clusters/:id (first page of keywords + total count + pagination, strictly < 65 KiB)

@@ -7,6 +7,7 @@
  * overview KPI recomputation, and cache invalidation helpers for `src/routes/domains.mjs`.
  */
 
+import { isFatalPgSqlError } from '../db/retry.mjs';
 import { safeDecodeUriParam } from '../domain/keyword-slug.mjs';
 import { domainIntelligenceCache, invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { liveMasterPinPredicateSql } from '../lib/live-pin-sql.mjs';
@@ -14,8 +15,16 @@ import { queryEligibleDomainFactsBatch } from '../modules/domains/enrichment-due
 import { creatorNotPersonalStatusSql, creatorNotRemoved404StatusSql } from '../modules/workspaces/entity-status-sql.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { assertKeywordInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
-import { invalidateWorkspaceEdgeCache, redactSecrets } from '../http/security-and-response.mjs';
+import {
+  buildCanonicalCacheKey,
+  invalidateWorkspaceEdgeCache,
+  redactSecrets,
+  safeWaitUntil
+} from '../http/security-and-response.mjs';
 import { classifyRouteError } from './route-contract.mjs';
+
+const DOMAINS_CACHE_TTL_MS = 5 * 60 * 1000;
+const DOMAINS_CACHE_STALE_MS = 15 * 60 * 1000;
 
 export function isOrganicVaultName(rawValue) {
   const dec = safeDecodeUriParam(rawValue);
@@ -167,4 +176,43 @@ export async function bustDomainDossierCache(workspaceId, { cacheKey = null } = 
   if (workspaceId !== null && workspaceId !== undefined) {
     await invalidateWorkspaceEdgeCache(workspaceId, 'domains:dossier');
   }
+}
+
+export function buildDomainsLeaderboardCacheKey(numericWid, validatedFolderId, cacheParams) {
+  const prefix = validatedFolderId
+    ? `ws:${numericWid}:folder:${validatedFolderId}:domains:leaderboard`
+    : 'domains:leaderboard';
+  return buildCanonicalCacheKey(prefix, cacheParams);
+}
+
+export function buildDomainDossierCacheKey(numericWid, parsedFolderId, params) {
+  const prefix = parsedFolderId
+    ? `ws:${numericWid}:folder:${parsedFolderId}:domains:dossier`
+    : 'domains:dossier';
+  return buildCanonicalCacheKey(prefix, params);
+}
+
+export async function invalidateDomainsLeaderboardScope(numericWid, validatedFolderId = null) {
+  if (validatedFolderId) {
+    domainIntelligenceCache.invalidate(`ws:${numericWid}:folder:${validatedFolderId}:domains:leaderboard`);
+  } else {
+    domainIntelligenceCache.invalidateWorkspace(numericWid, 'domains:leaderboard');
+  }
+  await invalidateWorkspaceEdgeCache(numericWid, 'domains:leaderboard');
+}
+
+export function buildDomainsSwrCacheOptions({ wid, folderId = null, label = 'domains', forceRefresh = false, shouldCache }) {
+  const storeCtx = globalThis.__requestContextStorage?.getStore?.()?.ctx || null;
+  const scopeTag = folderId ? `ws${wid}:f${folderId}` : `ws${wid}`;
+  return {
+    ttlMs: DOMAINS_CACHE_TTL_MS,
+    staleMs: DOMAINS_CACHE_STALE_MS,
+    forceRefresh: Boolean(forceRefresh),
+    shouldCache,
+    onBackgroundPromise: (p) => safeWaitUntil(storeCtx, () => p, `domainsSwr:${label}:${scopeTag}`),
+    onSwrError: (err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn(`[domains-route] SWR refresh warning (${label}, ${scopeTag}):`, redactSecrets(err?.message || String(err)));
+    }
+  };
 }

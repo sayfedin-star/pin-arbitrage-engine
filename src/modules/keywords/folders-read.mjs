@@ -7,6 +7,7 @@
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { safeWaitUntil } from '../../http/security-and-response.mjs';
 import { foldersListCache, folderDetailCache } from '../../lib/cache-registry.mjs';
 import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
@@ -16,7 +17,11 @@ import {
 } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
 import { querySingleFolderWithCounts } from './folders-read-sql.mjs';
-import { parseFoldersHubQueryOptions, queryFoldersHubSnapshot } from './folders-read-hub-sql.mjs';
+import {
+  parseFoldersHubQueryOptions,
+  queryFoldersHubSnapshot,
+  querySingleFolderSummarySnapshot
+} from './folders-read-hub-sql.mjs';
 import {
   formatFolderRow,
   projectSlimFolderSelector,
@@ -31,6 +36,9 @@ import {
 export { formatFolderRow };
 
 const INLINE_SELF_HEAL_MAX_DIRTY = 5;
+const FOLDER_DETAIL_TTL_MS = 5 * 60 * 1000;
+const FOLDER_DETAIL_STALE_MS = 15 * 60 * 1000;
+const inFlightFolderDetailRefreshes = new Map();
 
 export async function listFoldersLite(sql, { projectId = 'default', workspaceId = DEFAULT_WORKSPACE_ID, bypassCache = false } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
@@ -281,28 +289,96 @@ export async function listFolderKeywordsSlim(sql, folderId, {
   };
 }
 
+function formatFolderDetailObject(row, wid) {
+  const resolvedCount = Number(row.keyword_count ?? row.item_count ?? 0);
+  return {
+    ...mapHubFolderRow(row, wid, { keyword_count: resolvedCount }),
+    item_count: resolvedCount
+  };
+}
+
+function scheduleBackgroundFolderDetailRefresh(sql, wid, fid, cacheKey) {
+  if (!sql || typeof sql !== 'function') return false;
+  if (typeof sql.savepoint === 'function' && typeof sql.begin !== 'function') return false;
+  const flightKey = `${getSqlInstanceTag(sql)}:${wid}:f:${fid}`;
+  const existing = inFlightFolderDetailRefreshes.get(flightKey);
+  if (existing) {
+    existing.rerunPending = true;
+    return false;
+  }
+
+  const state = { rerunPending: false };
+  inFlightFolderDetailRefreshes.set(flightKey, state);
+
+  const runRefresh = async () => {
+    try {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const epochSnapshot = folderDetailCache.captureEpochSnapshot(cacheKey);
+        const folder = await querySingleFolderWithCounts(sql, { fid, wid });
+        if (!folder) {
+          folderDetailCache.delete(cacheKey);
+          break;
+        }
+        await upsertFolderSummaryStatsRow(sql, wid, folder, folder._snap_dirty_version ?? 1);
+        const formatted = formatFolderDetailObject(folder, wid);
+        if (folderDetailCache.isEpochSnapshotValid(cacheKey, epochSnapshot)) {
+          folderDetailCache.set(cacheKey, formatted, {
+            ttlMs: FOLDER_DETAIL_TTL_MS,
+            staleMs: FOLDER_DETAIL_STALE_MS,
+            epochSnapshot
+          });
+        } else {
+          folderDetailCache.delete(cacheKey);
+        }
+        foldersListCache.invalidateWorkspace?.(wid, '');
+        if (!state.rerunPending) break;
+        state.rerunPending = false;
+      }
+    } catch (err) {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn(`[folders-read] Background folder detail SWR warning (ws=${wid}, fid=${fid}):`, err?.message || err);
+    } finally {
+      if (inFlightFolderDetailRefreshes.get(flightKey) === state) {
+        inFlightFolderDetailRefreshes.delete(flightKey);
+      }
+    }
+  };
+
+  const storeCtx = globalThis.__requestContextStorage?.getStore?.()?.ctx || null;
+  safeWaitUntil(storeCtx, runRefresh, `folderDetailSwr:ws${wid}:f${fid}`);
+  return true;
+}
+
 export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE_ID, bypassCache = false } = {}) {
   const fid = parseStrictPositiveInt(folderId);
   if (!fid) return null;
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const cacheKey = `ws:${wid}:folder:${fid}:sql:${getSqlInstanceTag(sql)}`;
+  const storeCtx = globalThis.__requestContextStorage?.getStore?.()?.ctx || null;
 
   const cached = await folderDetailCache.getOrFetch(cacheKey, async () => {
-    const folder = await querySingleFolderWithCounts(sql, { fid, wid });
-    if (!folder) return null;
-
-    await upsertFolderSummaryStatsRow(sql, wid, folder, folder._snap_dirty_version ?? 1).catch((err) => {
+    const snap = await querySingleFolderSummarySnapshot(sql, { fid, wid });
+    if (!snap) return null;
+    const formatted = formatFolderDetailObject(snap.row, wid);
+    if (snap.isDirty || !snap.hasSummaryRow) {
+      scheduleBackgroundFolderDetailRefresh(sql, wid, fid, cacheKey);
+      return { ...formatted, _staleSnapshot: true };
+    }
+    return formatted;
+  }, {
+    ttlMs: FOLDER_DETAIL_TTL_MS,
+    staleMs: FOLDER_DETAIL_STALE_MS,
+    forceRefresh: bypassCache,
+    shouldCache: (val) => Boolean(val && val._staleSnapshot !== true),
+    onBackgroundPromise: (p) => safeWaitUntil(storeCtx, () => p, `folderDetailCacheSwr:ws${wid}:f${fid}`),
+    onSwrError: (err) => {
       if (isFatalPgSqlError(err)) throw err;
-      console.warn(`[folders-read] Write-through folder_summary_stats warning (ws=${wid}, fid=${fid}):`, err?.message || err);
-    });
-
-    const resolvedCount = Number(folder.keyword_count ?? folder.item_count ?? 0);
-    return {
-      ...mapHubFolderRow(folder, wid, { keyword_count: resolvedCount }),
-      item_count: resolvedCount
-    };
-  }, { ttlMs: 20_000, forceRefresh: bypassCache, shouldCache: (val) => Boolean(val) });
+      console.warn(`[folders-read] folderDetailCache SWR warning (ws=${wid}, fid=${fid}):`, err?.message || err);
+    }
+  });
 
   if (!cached) return null;
-  return { ...cached };
+  const cleanFolder = { ...cached };
+  delete cleanFolder._staleSnapshot;
+  return cleanFolder;
 }

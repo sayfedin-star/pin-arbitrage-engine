@@ -31,8 +31,9 @@ export function getNewbornClientResultsJs() {
           this.isLoading = true;
           const signal = this._nextAbortSignal('candidates');
           try {
-            const params = this._buildCandidatesQuery();
-            const { data } = await this.apiJson('/api/newborn/candidates?' + params.toString(), { signal });
+            const url = '/api/newborn/candidates?' + this._buildCandidatesQuery().toString();
+            const pre = (typeof window !== 'undefined' && typeof window.__PAE_CONSUME_PRELOAD__ === 'function') ? await (window.__PAE_CONSUME_PRELOAD__(url) || Promise.resolve(null)).catch(() => null) : null;
+            const { data } = (pre && pre.ok && pre.data) ? pre : await this.apiJson(url, { signal });
             const rawCandidates = Array.isArray(data?.candidates) ? data.candidates : [];
             const total = Number(data?.total ?? rawCandidates.length);
             const step = !_steppedBack && typeof this.paeStepBackIfEmptyPage === 'function'
@@ -212,6 +213,7 @@ export function getNewbornClientResultsJs() {
         openPromoteModal(pinIds) {
           const ids = Array.from(new Set((Array.isArray(pinIds) ? pinIds : [pinIds]).filter(Boolean)));
           if (ids.length === 0) return;
+          if (this._foldersListPartial && typeof this.ensureFoldersListLoaded === 'function') this.ensureFoldersListLoaded();
           this.promotePinIds = ids;
           this.promoteForm.newFolderName = '';
           this.promoteCampaignConflict = null;
@@ -292,27 +294,24 @@ export function getNewbornClientResultsJs() {
         },
 
         async loadFoldersList() {
-          const applyFolders = (list) => {
+          const applyFolders = (list, isPartial = false) => {
             this.foldersList = Array.isArray(list) ? list : [];
+            this._foldersListPartial = Boolean(isPartial);
             if (this.scopedFolderId) {
               const matched = this.foldersList.find((f) => String(f.id) === String(this.scopedFolderId)) || null;
               if (matched) this.activeFolder = this.activeFolder ? { ...matched, ...this.activeFolder } : matched;
             }
-            if (!this.targetCampaignFolderId && this.foldersList.length > 0) {
-              this.targetCampaignFolderId = String(this.foldersList[0].id);
-            }
+            if (!this.targetCampaignFolderId && this.foldersList.length > 0) this.targetCampaignFolderId = String(this.foldersList[0].id);
           };
-          const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
-            ? window.PAE.getBootstrapSlice('folders')
-            : null;
+          const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function') ? window.PAE.getBootstrapSlice('folders') : null;
           const bootFolders = Array.isArray(boot?.folders) ? boot.folders : (Array.isArray(boot) ? boot : null);
           if (bootFolders !== null) {
-            applyFolders(bootFolders);
+            applyFolders(bootFolders, Boolean(boot?.partial));
             if (!boot?.partial) return;
           }
           try {
             const { data } = await this.apiJson('/api/folders?lite=true');
-            applyFolders(Array.isArray(data?.folders) ? data.folders : []);
+            applyFolders(Array.isArray(data?.folders) ? data.folders : [], false);
           } catch (_) {}
         },
 
