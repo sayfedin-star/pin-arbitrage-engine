@@ -12,7 +12,8 @@
  *   - Distinct UTC Day #2+: increments `missed_*_days >= 2`, promotes to `is_displaced = TRUE`,
  *     `displaced_date = COALESCE(displaced_date, NOW())`, and computes `vacuum_opportunity_score`
  *     ONLY when opposite side is also absent/not holding (`opposite_rank IS NULL AND
- *     ((opposite_last_seen_at IS NULL AND opposite_last_miss_date IS NULL) OR missed_opposite_days >= 2)`).
+ *     (opposite_last_seen_at IS NULL OR missed_opposite_days >= 2 OR
+ *     (opposite_last_seen_at AT TIME ZONE 'UTC')::date <= (today_utc - 2))`).
  *   - Cutoff-aware non-eviction when max pages are exhausted (`cutoffTruncated && maxObservedRank > 0`).
  *   - Instant bypass for `keyword_ignored_pins` and confirmed 404/410 tombstones (`tombstoneDisplacedPinsTx`).
  * - Identical 2-distinct-UTC-day hysteresis for `keyword_serp_guest_unresolved` (`evictAbsentGuestUnresolvedTx`).
@@ -128,8 +129,9 @@ export async function evictAbsentSerpSideTx(tx, {
   const oppositeCleared = sqlFrag`(
     ${rawFrag(`keyword_serp_positions.${c.oppRank}`)} IS NULL
     AND (
-      (${rawFrag(`keyword_serp_positions.${c.oppLastSeen}`)} IS NULL AND ${rawFrag(`keyword_serp_positions.${c.oppLastMiss}`)} IS NULL)
+      ${rawFrag(`keyword_serp_positions.${c.oppLastSeen}`)} IS NULL
       OR ${rawFrag(`keyword_serp_positions.${c.oppMissed}`)} >= 2
+      OR (${rawFrag(`keyword_serp_positions.${c.oppLastSeen}`)} AT TIME ZONE 'UTC')::date <= (${todayDateFrag} - 2)
     )
   )`;
   const willDisplace = sqlFrag`(locked_ksp.is_ignored OR (${nextMissed} >= 2 AND ${oppositeCleared}))`;

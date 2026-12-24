@@ -112,8 +112,10 @@ export async function persistSerpTransaction(sql, {
 
   const dedupAuthPayload = deduplicateAuthSerpPayload(liveHubSerpPayload);
   const { totalLiveGuestObserved } = deduplicateGuestSerpPins({ resolvedGuestPins: liveResolvedGuestPins, unresolvedGuestPins });
-  const canCommitAuthSerp = Boolean(authPassRan && !isSuspectedIncompleteCrawl && dedupAuthPayload.length >= minRequiredForEviction);
-  const canCommitGuestSerp = Boolean(guestPassRan && !guestIncomplete && totalLiveGuestObserved >= guestMinRequiredForEviction);
+  const effectiveAuthMin = authCutoffTruncated ? Math.min(minRequiredForEviction, 5) : minRequiredForEviction;
+  const effectiveGuestMin = guestCutoffTruncated ? Math.min(guestMinRequiredForEviction, 5) : guestMinRequiredForEviction;
+  const canCommitAuthSerp = Boolean(authPassRan && !isSuspectedIncompleteCrawl && dedupAuthPayload.length >= effectiveAuthMin);
+  const canCommitGuestSerp = Boolean(guestPassRan && !guestIncomplete && totalLiveGuestObserved >= effectiveGuestMin);
 
   const pinsToIngest = buildPinsToIngestBatch({
     kid, livePreparedPins, liveGuestIngestPins, liveResolvedGuestPins,
@@ -225,7 +227,7 @@ export async function persistSerpTransaction(sql, {
   if (canCommitGuestSerp) {
     txBatch.push((db) => persistGuestSerpAndUnresolvedTx(db, {
       workspaceId: effectiveWorkspaceId, keywordId: kid, resolvedGuestPins: liveResolvedGuestPins, unresolvedGuestPins,
-      minRequiredForEviction: guestMinRequiredForEviction, guestIncomplete,
+      minRequiredForEviction: effectiveGuestMin, guestIncomplete,
       maxObservedRank: guestMaxObservedRank, cutoffTruncated: guestCutoffTruncated,
       constraintsAlreadyDeferred: true, ksguAlreadyLocked: true, skipTombstoneDisplacement: true
     }));

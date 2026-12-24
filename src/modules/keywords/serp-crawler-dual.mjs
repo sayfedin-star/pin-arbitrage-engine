@@ -163,6 +163,37 @@ export function computeDualSerpEvictionThresholds({
   };
 }
 
+export function evaluateSerpSideCompletion({
+  passSucceeded = false, organicCount = 0, maxObservedRank = null, effectiveTarget = 25,
+  priorCount = 0, expectedCount = 25, minRequiredForEviction = 5,
+  hasMore = false, paginationAbortedByHttp = false, promotedObservedCount = 0
+} = {}) {
+  const safeTarget = Math.max(1, Math.round(Number(effectiveTarget) || 25));
+  const safePrior = Math.max(0, Math.round(Number(priorCount) || 0));
+  const safeExpected = Math.max(1, Math.round(Number(expectedCount) || safeTarget));
+  const coldFloor = Math.min(5, safeTarget);
+  const safeMinRequired = Math.max(1, Math.round(Number(minRequiredForEviction) || coldFloor));
+  const safeOrganic = Math.max(0, Math.round(Number(organicCount) || 0));
+  const safePromoted = Math.max(0, Math.round(Number(promotedObservedCount) || 0));
+  const rawMaxRank = maxObservedRank == null ? safeOrganic : Number(maxObservedRank);
+  const safeMaxObservedRank = Math.min(safeTarget, Number.isFinite(rawMaxRank) && rawMaxRank >= 0 ? Math.round(rawMaxRank) : safeOrganic);
+  const moreAvailable = Boolean(hasMore);
+  const cutoffTruncated = Boolean(passSucceeded && moreAvailable && safeMaxObservedRank < safeTarget);
+  const out = (isSuspectedIncomplete, canCommit, cutoff, effMin) => (
+    { isSuspectedIncomplete, canCommit, cutoffTruncated: cutoff, maxObservedRank: safeMaxObservedRank, effectiveMinRequired: effMin }
+  );
+
+  if (!passSucceeded) return out(false, false, false, safeMinRequired);
+  if (paginationAbortedByHttp) return out(true, false, cutoffTruncated, safeMinRequired);
+  if (safeOrganic >= safeMinRequired) return out(false, true, cutoffTruncated, safeMinRequired);
+  if (cutoffTruncated && safePromoted > 0 && safeOrganic >= coldFloor) return out(false, true, true, coldFloor);
+  const endOfFeedMin = safePrior === 0 ? coldFloor : Math.min(safeMinRequired, Math.max(coldFloor, Math.floor(safeExpected * 0.40)));
+  if (!moreAvailable && (safeOrganic >= endOfFeedMin || (safePromoted > 0 && safeOrganic >= coldFloor))) {
+    return out(false, true, false, safePromoted > 0 ? Math.min(coldFloor, endOfFeedMin) : endOfFeedMin);
+  }
+  return out(true, false, cutoffTruncated, safeMinRequired);
+}
+
 export function mergeSearchGuides(authGuides = [], guestGuides = []) {
   const byTerm = new Map();
   for (const g of [...(Array.isArray(authGuides) ? authGuides : []), ...(Array.isArray(guestGuides) ? guestGuides : [])]) {
@@ -308,23 +339,9 @@ export async function executeDualSerpPasses(sql, {
 }
 
 export function buildDualSerpMetadataAndStatus({
-  keywordRow,
-  authPassAttempted,
-  authPassSucceeded,
-  guestPassSucceeded,
-  runGuestPass,
-  authFetchRes,
-  crawledCount,
-  guestResolution,
-  totalGuestObserved,
-  totalPromotedObserved,
-  isSuspectedIncompleteCrawl,
-  guestIncomplete,
-  climbedCount,
-  droppedCount,
-  stableCount,
-  newEntryCount,
-  droppedOutList
+  keywordRow, authPassAttempted, authPassSucceeded, guestPassSucceeded, runGuestPass, authFetchRes,
+  crawledCount, guestResolution, totalGuestObserved, totalPromotedObserved, capturePromotedAds = false,
+  isSuspectedIncompleteCrawl, guestIncomplete, climbedCount, droppedCount, stableCount, newEntryCount, droppedOutList
 }) {
   const baseMetadata = parseJsonObject(keywordRow.metadata, { fallback: {}, unwrapDoubleEncoded: true });
   const updatedMetadata = {
@@ -335,7 +352,7 @@ export function buildDualSerpMetadataAndStatus({
       auth_count: crawledCount,
       guest_resolved_count: guestResolution.resolvedGuestPins.length,
       guest_unresolved_count: guestResolution.unresolvedGuestPins.length,
-      promoted_count: totalPromotedObserved,
+      promoted_count: capturePromotedAds ? Number(totalPromotedObserved || 0) : 0,
       auth_expired: Boolean(authFetchRes?.authExpired),
       climbed: isSuspectedIncompleteCrawl ? (baseMetadata.last_crawl_summary?.climbed || 0) : climbedCount,
       dropped: isSuspectedIncompleteCrawl ? (baseMetadata.last_crawl_summary?.dropped || 0) : droppedCount,
