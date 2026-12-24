@@ -195,7 +195,7 @@ export function getKeywordsClientSerpMembers() {
                 this.displacedPins = fr(dropped.map(p => this._normalizePinRecord(p, { is_displaced: true })));
                 this.displacedOffset = this.displacedPins.length;
               }
-              this.totalDisplacedCountServer = Number(data?.total_displaced_count ?? data?.displaced_count ?? this.displacedPins.length);
+              this.totalDisplacedCountServer = Number(data?.scope_counts?.displaced ?? data?.total_displaced_count ?? data?.displaced_count ?? this.displacedPins.length);
               this.displacedResolvedTotal = this.totalDisplacedCountServer;
               this.displacedUnresolvedTotal = Number(data?.displaced_unresolved_total ?? 0);
               this.displacedAllTotal = this.displacedResolvedTotal + this.displacedUnresolvedTotal;

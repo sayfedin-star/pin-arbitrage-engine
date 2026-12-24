@@ -42,10 +42,13 @@ export function renderSerpStudioMatrixCards() {
                           <template x-if="pin.is_related || pin.surface === 'related' || pin.source === 'related'">
                             <span class="px-2 py-0.5 rounded-lg bg-slate-900/90 text-slate-100 kw-n font-bold text-[10px]">RELATED</span>
                           </template>
-                          <template x-if="pin.rank_position != null">
+                          <template x-if="isPinInGrace(pin)">
+                            <span class="px-2 py-0.5 rounded-lg kw-amb kw-n font-bold text-[10px]" x-text="getGraceLabel(pin)"></span>
+                          </template>
+                          <template x-if="!isPinInGrace(pin) && pin.rank_position != null">
                             <span class="px-2 py-0.5 rounded-lg bg-slate-950/85 text-white kw-n font-bold text-[10px]" x-text="'Auth #' + pin.rank_position"></span>
                           </template>
-                          <template x-if="pin.guest_rank_position != null">
+                          <template x-if="!isPinInGrace(pin) && pin.guest_rank_position != null">
                             <span class="px-2 py-0.5 rounded-lg bg-sky-900/90 text-sky-100 kw-n font-bold text-[10px]" x-text="'Guest #' + pin.guest_rank_position"></span>
                           </template>
                         </div>

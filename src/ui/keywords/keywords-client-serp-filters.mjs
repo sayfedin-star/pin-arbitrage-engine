@@ -150,10 +150,22 @@ export function getKeywordsClientSerpFilterMembers() {
         get displacedVaultPins() { return this.organicCombinedPins.filter(p => p.is_displaced); },
         get newbornScopedPins() { return this._cachedNewbornScopedPins || []; },
         get totalDisplacedCount() { return Math.max(Number(this.totalDisplacedCountServer || 0), this.displacedVaultPins.length); },
+        get displacedScopeCount() {
+          const srv = this.selectedKeywordDetails?.scope_counts;
+          if (srv && srv.displaced != null && Number.isFinite(Number(srv.displaced))) return Number(srv.displaced);
+          return this.totalDisplacedCount;
+        },
+        get activeSerpCount() {
+          const srv = this.selectedKeywordDetails?.scope_counts;
+          if (srv && srv.active != null && Number.isFinite(Number(srv.active))) return Number(srv.active);
+          return this.organicCombinedPins.filter(p => !p.is_displaced).length;
+        },
         get totalCatalogCount() {
+          const srv = this.selectedKeywordDetails?.scope_counts;
+          if (srv && srv.all != null && Number.isFinite(Number(srv.all))) return Number(srv.all);
           const newbornOnlyCount = (this._cachedNewbornScopedPins || []).filter(p => p.is_newborn_only).length;
           const unresolvedCount = this.organicCombinedPins.filter(p => p.is_unresolved_guest).length;
-          return (this.selectedKeywordDetails?.current_pins || []).length + unresolvedCount + this.totalDisplacedCount + newbornOnlyCount;
+          return (this.selectedKeywordDetails?.current_pins || []).length + unresolvedCount + this.displacedScopeCount + newbornOnlyCount;
         },
 
         get filteredPins() {
