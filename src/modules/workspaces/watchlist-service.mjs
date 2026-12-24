@@ -21,6 +21,7 @@ import {
   parsePositiveWorkspaceId,
   normalizeWatchlistSweepMode
 } from './context.mjs';
+import { clearCreatorDismissal } from './creator-dismissals-sql.mjs';
 import {
   assertPinAdmissibleInWorkspace,
   assertDomainAdmissibleInWorkspace
@@ -157,6 +158,7 @@ export async function upsertWatchlistItem(sql, {
         VALUES (${cleanKey}, ${cleanKey}, NOW())
         ON CONFLICT (username) DO NOTHING;
       `;
+      await clearCreatorDismissal(tx, wid, cleanKey);
     }
 
     return { existing: prev, item: upserted };

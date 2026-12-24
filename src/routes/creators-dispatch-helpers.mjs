@@ -10,6 +10,7 @@ import { runInTx } from '../db/client.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../domain/normalizers.mjs';
 import { parseStrictPositiveInt } from '../lib/validators.mjs';
 import { jsonResponse } from '../http/security-and-response.mjs';
+import { clearCreatorDismissal } from '../modules/workspaces/creator-dismissals-sql.mjs';
 
 export const FULL_SWEEP_REQUIRED_PAYLOAD = Object.freeze({
   success: false,
@@ -257,6 +258,10 @@ export async function assertFullSweepOrUpgrade(sql, {
   const sortedCampIds = Array.from(new Set(campaignTargetIds)).sort((a, b) => a - b);
   const sortedCampUsers = Array.from(new Set(campaignTargetUsersWithoutId)).sort((a, b) => a.localeCompare(b));
   const sortedWatchlistUsers = Array.from(new Set(watchlistUpgradeUsers)).sort((a, b) => a.localeCompare(b));
+  const sortedFolderClearUsers = fid !== null
+    ? Array.from(new Set(needsUpgrade.map((t) => normalizePinterestUsername(t?.username || '')).filter(Boolean))).sort((a, b) => a.localeCompare(b))
+    : [];
+  const folderClearSet = new Set(sortedFolderClearUsers);
 
   if (typeof sql === 'function' && Number.isInteger(wid) && wid > 0) {
     const hasCampaignOps = sortedCampIds.length > 0 || sortedCampUsers.length > 0;
@@ -316,6 +321,15 @@ export async function assertFullSweepOrUpgrade(sql, {
               is_paused = FALSE,
               updated_at = NOW();
           `;
+        }
+
+        for (const uname of sortedFolderClearUsers) {
+          await clearCreatorDismissal(tx, wid, uname, { folderId: fid });
+        }
+        for (const uname of sortedWatchlistUsers) {
+          if (!folderClearSet.has(uname)) {
+            await clearCreatorDismissal(tx, wid, uname);
+          }
         }
       });
     }
