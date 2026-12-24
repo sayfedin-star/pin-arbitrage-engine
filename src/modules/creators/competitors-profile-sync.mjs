@@ -295,11 +295,11 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     });
   }
 
-  const { prior24h, baseline7d } = await loadCompetitorHistoryBaselines(sql, existingProfile?.id || null);
+  const { prior24h, baseline3d, baseline7d } = await loadCompetitorHistoryBaselines(sql, existingProfile?.id || null);
   const {
     avatarUrl, displayName, decodedBio, decodedWebsite,
     monthlyReach, profileViews, totalPins, totalBoards, followers, following,
-    deltaReach24h, deltaViews24h, deltaPins24h, deltaBoards24h,
+    deltaReach24h, deltaViews24h, deltaReach3d, deltaViews3d, deltaPins24h, deltaBoards24h,
     reachDelta7d, viewsDelta7d, pinsDelta7d, boardsDelta7d,
     lastPinAt, metaUpdate
   } = computeCompetitorProfileMetrics({
@@ -309,6 +309,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     existingProfile,
     cleanUsername,
     prior24h,
+    baseline3d,
     baseline7d
   });
 
@@ -321,9 +322,11 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     decodedWebsite,
     monthlyReach,
     deltaReach24h,
+    deltaReach3d,
     reachDelta7d,
     profileViews,
     deltaViews24h,
+    deltaViews3d,
     viewsDelta7d,
     totalPins,
     deltaPins24h,
@@ -351,8 +354,10 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
       totalBoards,
       deltas: {
         deltaReach24h,
+        deltaReach3d,
         reachDelta7d,
         deltaViews24h,
+        deltaViews3d,
         viewsDelta7d,
         deltaPins24h,
         pinsDelta7d,

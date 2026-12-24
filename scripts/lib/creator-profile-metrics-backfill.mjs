@@ -1,0 +1,232 @@
+/**
+ * scripts/lib/creator-profile-metrics-backfill.mjs
+ *
+ * Idempotent Zero-Crawl 5-Surface x 3-Column Campaign Creators Backfill & Ghost-Cleanup Helpers
+ * (`<= 240 NL`, 0 SCCs, full `WS1 === WSN` symmetry):
+ *   1. Forward-links already-synced active `competitor_profiles` across all 5 promoted surfaces
+ *      x all 3 pin creator columns (`creator_username`, `origin_creator_username`, `pinner_username`)
+ *      for eligible `auto_track_serp_creators` campaigns without re-fetching Pinterest.
+ *   2. Safely cleans up legacy `domain_official_user`-only `0 in campaign` auto-linked rows
+ *      (`is_active = TRUE`, `source = 'serp_auto'`, `tracking_mode = 'metrics_only'`, zero pins
+ *      across the 5 surfaces x 3 creator columns) while STRICTLY PRESERVING manually linked rows,
+ *      `full_sweep` rows, and Watchlisted creators, and running symmetric orphan reaping when
+ *      unreferenced elsewhere across all workspaces.
+ */
+
+import { runInTx } from '../../src/db/client.mjs';
+import { invalidateFolderCache } from '../../src/lib/cache-registry.mjs';
+import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
+import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../../src/modules/workspaces/settings-helpers.mjs';
+import { reapOrphanedCreatorsAfterUnlink } from '../../src/modules/workspaces/entity-lifecycle.mjs';
+import {
+  parseOptionalPositiveIntId,
+  buildPinCreatorHandlesLateralSql,
+  buildCampaignFiveSurfacePinsSql,
+  buildFolderFiveSurfaceCreatorHandlesSql
+} from '../../src/modules/keywords/campaign-creators-surface-sql.mjs';
+import { linkEligibleCampaignCreatorsToFoldersSql } from '../../src/modules/keywords/campaign-creators-autolink-sql.mjs';
+
+/**
+ * Diagnostic zero-crawl inspection of distinct valid 5-surface x 3-col handles for one folder.
+ */
+async function inspectFolderFiveSurfaceHandles(sql, {
+  workspaceId,
+  folderId,
+  keywordId = null,
+  excludeExistingProfiles = false
+} = {}) {
+  const wid = parseOptionalPositiveIntId(workspaceId);
+  const fid = parseOptionalPositiveIntId(folderId);
+  if (typeof sql !== 'function' || !wid || !fid) return [];
+  const rows = await sql`
+    ${buildFolderFiveSurfaceCreatorHandlesSql(sql, { workspaceId: wid, folderId: fid, keywordId, excludeExistingProfiles })}
+    ORDER BY username ASC;
+  `;
+  return (Array.isArray(rows) ? rows : []).map((r) => String(r?.username || '').trim()).filter(Boolean);
+}
+
+/**
+ * Safely previews (`dryRun: true`) or deletes (`dryRun: false`) legacy `domain_official_user`-only
+ * `0 in campaign` auto-linked rows (`is_active = TRUE`, `source = 'serp_auto'`, `tracking_mode = 'metrics_only'`,
+ * zero live pins across the 5 surfaces x 3 creator columns), strictly preserving manual links,
+ * `full_sweep` links, and Watchlisted creators, followed by symmetric orphan reaping across all workspaces.
+ */
+async function cleanupGhostAutoLinkedCreatorsSql(sql, {
+  workspaceId = null,
+  folderId = null,
+  dryRun = true
+} = {}) {
+  const isDry = dryRun !== false;
+  if (typeof sql !== 'function') {
+    return { dry_run: isDry, candidates: 0, deleted: 0, orphans_reaped: 0, reaped_competitor_ids: [], folder_ids: [], sample_usernames: [] };
+  }
+  const cleanWid = parseOptionalPositiveIntId(workspaceId);
+  const cleanFid = parseOptionalPositiveIntId(folderId);
+  const surfacePinsSql = buildCampaignFiveSurfacePinsSql(sql, { foldersCteAlias: 'target_folders' });
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
+  const pinHandlesSql = buildPinCreatorHandlesLateralSql(sql, { umpAlias: 'ump', lateralAlias: 'h', includeDomainOfficialUser: false });
+
+  const ghostCtesSql = sql`
+    WITH candidate_fci AS MATERIALIZED (
+      SELECT fci.id AS fci_id, fci.folder_id, fci.workspace_id, fci.competitor_id, cp.username
+      FROM folder_competitor_items fci
+      JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+      WHERE fci.is_active = TRUE
+        AND fci.source = 'serp_auto'
+        AND fci.tracking_mode = 'metrics_only'
+        AND (${cleanWid}::int IS NULL OR fci.workspace_id = ${cleanWid})
+        AND (${cleanFid}::int IS NULL OR fci.folder_id = ${cleanFid})
+        AND NOT EXISTS (
+          SELECT 1 FROM workspace_watchlist ww
+          WHERE ww.workspace_id = fci.workspace_id
+            AND ww.entity_type = 'creator'
+            AND ww.entity_key = cp.username
+        )
+    ),
+    target_folders AS MATERIALIZED (
+      SELECT DISTINCT cf.folder_id, cf.workspace_id FROM candidate_fci cf
+    ),
+    surface_folder_pins AS MATERIALIZED (${surfacePinsSql}),
+    distinct_surface_pins AS MATERIALIZED (
+      SELECT DISTINCT sp.pin_id FROM surface_folder_pins sp
+    ),
+    pin_handles AS MATERIALIZED (
+      SELECT DISTINCT dsp.pin_id, LOWER(TRIM(BOTH FROM REPLACE(COALESCE(h.raw_username, ''), '@', ''))) AS username
+      FROM distinct_surface_pins dsp
+      JOIN universal_master_pins ump ON ump.pin_id = dsp.pin_id
+      ${pinHandlesSql}
+      WHERE ${livePinSql}
+        AND h.raw_username IS NOT NULL AND BTRIM(h.raw_username) <> ''
+    ),
+    folder_active_handles AS MATERIALIZED (
+      SELECT DISTINCT sfp.folder_id, sfp.workspace_id, ph.username
+      FROM surface_folder_pins sfp
+      JOIN pin_handles ph ON ph.pin_id = sfp.pin_id
+      WHERE ph.username <> ''
+    ),
+    ghost_rows AS (
+      SELECT cf.fci_id, cf.folder_id, cf.workspace_id, cf.competitor_id, cf.username
+      FROM candidate_fci cf
+      WHERE NOT EXISTS (
+        SELECT 1 FROM folder_active_handles fah
+        WHERE fah.folder_id = cf.folder_id
+          AND fah.workspace_id = cf.workspace_id
+          AND fah.username = cf.username
+      )
+    )
+  `;
+
+  if (isDry) {
+    const preview = await sql`
+      ${ghostCtesSql}
+      SELECT g.fci_id, g.folder_id, g.workspace_id, g.competitor_id, g.username
+      FROM ghost_rows g
+      ORDER BY g.folder_id ASC, g.competitor_id ASC;
+    `;
+    const list = Array.isArray(preview) ? preview : [];
+    const folderIds = Array.from(new Set(list.map((r) => Number(r?.folder_id)).filter((n) => Number.isInteger(n) && n > 0))).sort((a, b) => a - b);
+    const sampleUsernames = Array.from(new Set(list.map((r) => String(r?.username || '').trim()).filter(Boolean))).slice(0, 25);
+    return {
+      dry_run: true,
+      candidates: list.length,
+      deleted: 0,
+      orphans_reaped: 0,
+      reaped_competitor_ids: [],
+      folder_ids: folderIds,
+      sample_usernames: sampleUsernames
+    };
+  }
+
+  const deletedRows = await sql`
+    ${ghostCtesSql}
+    DELETE FROM folder_competitor_items fci
+    USING (SELECT g.fci_id FROM ghost_rows g ORDER BY g.fci_id ASC) target
+    WHERE fci.id = target.fci_id
+    RETURNING fci.id AS fci_id, fci.folder_id, fci.workspace_id, fci.competitor_id;
+  `;
+
+  const delList = Array.isArray(deletedRows) ? deletedRows : [];
+  const compIdsByWs = new Map();
+  const seenFolders = new Map();
+  for (const r of delList) {
+    const fid = Number(r?.folder_id);
+    const wid = parsePositiveWorkspaceId(r?.workspace_id) || DEFAULT_WORKSPACE_ID;
+    const cid = parseOptionalPositiveIntId(r?.competitor_id);
+    if (Number.isInteger(fid) && fid > 0 && !seenFolders.has(fid)) seenFolders.set(fid, wid);
+    if (cid !== null) {
+      if (!compIdsByWs.has(wid)) compIdsByWs.set(wid, new Set());
+      compIdsByWs.get(wid).add(cid);
+    }
+  }
+
+  const reapedSet = new Set();
+  for (const wid of [...compIdsByWs.keys()].sort((a, b) => a - b)) {
+    const reapedIds = await reapOrphanedCreatorsAfterUnlink(sql, [...compIdsByWs.get(wid)], wid);
+    for (const id of (Array.isArray(reapedIds) ? reapedIds : [])) {
+      const n = parseOptionalPositiveIntId(id);
+      if (n !== null) reapedSet.add(n);
+    }
+  }
+
+  for (const [fid, wid] of seenFolders.entries()) invalidateFolderCache(fid, wid);
+
+  const reapedCompetitorIds = [...reapedSet].sort((a, b) => a - b);
+  return {
+    dry_run: false,
+    candidates: delList.length,
+    deleted: delList.length,
+    orphans_reaped: reapedCompetitorIds.length,
+    reaped_competitor_ids: reapedCompetitorIds,
+    folder_ids: [...seenFolders.keys()].sort((a, b) => a - b),
+    sample_usernames: []
+  };
+}
+
+/**
+ * Orchestrates zero-crawl 5-surface x 3-col forward creator backfill followed by safe
+ * ghost auto-link cleanup + symmetric orphan reaping. Running backfill BEFORE cleanup
+ * guarantees creators genuinely present in another campaign are linked before reaping runs.
+ */
+export async function runCampaignCreatorsBackfillAndCleanup(sql, {
+  workspaceId = null,
+  folderId = null,
+  dryRun = true,
+  skipBackfill = false,
+  skipCleanup = false,
+  inspectFolder = false
+} = {}) {
+  const isDry = dryRun !== false;
+  const cleanWid = parseOptionalPositiveIntId(workspaceId);
+  const cleanFid = parseOptionalPositiveIntId(folderId);
+
+  const inspectedHandles = (inspectFolder && cleanWid && cleanFid)
+    ? await inspectFolderFiveSurfaceHandles(sql, { workspaceId: cleanWid, folderId: cleanFid })
+    : null;
+
+  const execBody = async (db) => {
+    const backfill = skipBackfill
+      ? { linked: 0, candidates: 0, folder_ids: [], dry_run: isDry, skipped: true }
+      : await linkEligibleCampaignCreatorsToFoldersSql(db, { workspaceId: cleanWid, folderId: cleanFid, dryRun: isDry });
+    const cleanup = skipCleanup
+      ? { dry_run: isDry, candidates: 0, deleted: 0, orphans_reaped: 0, reaped_competitor_ids: [], folder_ids: [], sample_usernames: [], skipped: true }
+      : await cleanupGhostAutoLinkedCreatorsSql(db, { workspaceId: cleanWid, folderId: cleanFid, dryRun: isDry });
+    return {
+      dry_run: isDry,
+      workspace_id: cleanWid,
+      folder_id: cleanFid,
+      backfill,
+      cleanup,
+      ...(inspectedHandles !== null ? { inspected_handles_count: inspectedHandles.length } : {})
+    };
+  };
+
+  if (!isDry && typeof sql?.begin === 'function') {
+    return await runInTx(sql, (tx) => execBody(tx));
+  }
+  return await execBody(sql);
+}
+
+export {
+  inspectFolderFiveSurfaceHandles as inspectFolderFiveSurfaceHandlesForTest,
+  cleanupGhostAutoLinkedCreatorsSql as cleanupGhostAutoLinkedCreatorsSqlForTest
+};

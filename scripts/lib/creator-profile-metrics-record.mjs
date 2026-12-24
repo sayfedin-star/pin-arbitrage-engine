@@ -1,7 +1,7 @@
 /**
  * scripts/lib/creator-profile-metrics-record.mjs
  *
- * Extracted shared profile-metric, 10M+ ceiling guard, 24h/7d delta,
+ * Extracted shared profile-metric, 10M+ ceiling guard, 24h/3d/7d delta,
  * and 404 self-healing record builder for `creator-profile-metrics-queries.mjs`.
  */
 
@@ -43,7 +43,7 @@ export function toCanonicalFleetProfileFields(rec) {
 const PG_INT4_MIN = -2147483648;
 const PG_BIGINT_MIN = -Number.MAX_SAFE_INTEGER;
 
-/** Shared profile-metric, 10M+ ceiling guard, 24h/7d delta, and 404 self-healing record builder. */
+/** Shared profile-metric, 10M+ ceiling guard, 24h/3d/7d delta, and 404 self-healing record builder. */
 export function buildCreatorProfileMetricRecord(acc, res, hist = {}, { mode = 'metrics' } = {}) {
   const isPulse = mode === 'pulse';
   const cleanUser = normalizePinterestUsername(acc.username);
@@ -64,15 +64,18 @@ export function buildCreatorProfileMetricRecord(acc, res, hist = {}, { mode = 'm
     clampPgInt4(acc.following_count, { fallback: 0, min: 0 })
   ];
   const prior24h = hist.prior24h || null;
+  const baseline3d = hist.baseline3d || null;
   const baseline7d = hist.baseline7d || null;
-  const [priorReach, priorViews, baseReach, baseViews] = [
+  const [priorReach, priorViews, base3dReach, base3dViews, baseReach, baseViews] = [
     clampPgBigInt(prior24h?.monthly_reach, { fallback: 0, min: 0 }),
     clampPgBigInt(prior24h?.profile_views, { fallback: 0, min: 0 }),
+    clampPgBigInt(baseline3d?.monthly_reach, { fallback: 0, min: 0 }),
+    clampPgBigInt(baseline3d?.profile_views, { fallback: 0, min: 0 }),
     clampPgBigInt(baseline7d?.monthly_reach, { fallback: 0, min: 0 }),
     clampPgBigInt(baseline7d?.profile_views, { fallback: 0, min: 0 })
   ];
-  const monthlyReach = clampPgBigInt(normalizeCeilingMetric(rawReach, prevReach, priorReach, baseReach), { fallback: 0, min: 0 });
-  const profileViews = clampPgBigInt(normalizeCeilingMetric(rawViews, prevViews, priorViews, baseViews), { fallback: 0, min: 0 });
+  const monthlyReach = clampPgBigInt(normalizeCeilingMetric(rawReach, prevReach, priorReach, base3dReach, baseReach), { fallback: 0, min: 0 });
+  const profileViews = clampPgBigInt(normalizeCeilingMetric(rawViews, prevViews, priorViews, base3dViews, baseViews), { fallback: 0, min: 0 });
   if (isDeadZeroOrOneCreator({ monthly_reach: monthlyReach, profile_views: profileViews, is_synced: true })) return { dead: true, deadReason: 'inactive' };
 
   const totalPins = rawPins !== null ? (isPulse ? Math.max(rawPins, prevPins) : (rawPins > 0 ? rawPins : prevPins)) : prevPins;
@@ -81,6 +84,8 @@ export function buildCreatorProfileMetricRecord(acc, res, hist = {}, { mode = 'm
   const following = rawFollowing > 0 ? (isPulse ? Math.max(rawFollowing, prevFollowing) : rawFollowing) : prevFollowing;
   const deltaReach24h = prior24h ? clampPgBigInt(sanitizeCeilingDelta(monthlyReach, priorReach, rawReach), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
   const deltaViews24h = prior24h ? clampPgBigInt(sanitizeCeilingDelta(profileViews, priorViews, rawViews), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
+  const deltaReach3d = baseline3d ? clampPgBigInt(sanitizeCeilingDelta(monthlyReach, base3dReach, rawReach), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
+  const deltaViews3d = baseline3d ? clampPgBigInt(sanitizeCeilingDelta(profileViews, base3dViews, rawViews), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
   const deltaPins24h = (prior24h && (isPulse || totalPins > 0)) ? clampPgInt4(totalPins - clampPgInt4(prior24h.total_pins, { fallback: 0, min: 0 }), { fallback: 0, min: PG_INT4_MIN }) : 0;
   const deltaBoards24h = (prior24h && (isPulse || totalBoards > 0)) ? clampPgInt4(totalBoards - clampPgInt4(prior24h.total_boards, { fallback: 0, min: 0 }), { fallback: 0, min: PG_INT4_MIN }) : 0;
   const reachDelta7d = baseline7d ? clampPgBigInt(sanitizeCeilingDelta(monthlyReach, baseReach, rawReach), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
@@ -106,7 +111,8 @@ export function buildCreatorProfileMetricRecord(acc, res, hist = {}, { mode = 'm
     Object.assign(metaUpdate, { http_status: 200, restored_at: new Date().toISOString() });
   }
   const snapMeta = {
-    delta_reach_24h: deltaReach24h, reach_delta_7d: reachDelta7d, delta_views_24h: deltaViews24h, views_delta_7d: viewsDelta7d,
+    delta_reach_24h: deltaReach24h, delta_reach_3d: deltaReach3d, reach_delta_7d: reachDelta7d,
+    delta_views_24h: deltaViews24h, delta_views_3d: deltaViews3d, views_delta_7d: viewsDelta7d,
     delta_pins_24h: deltaPins24h, pins_delta_7d: pinsDelta7d, delta_boards_24h: deltaBoards24h, boards_delta_7d: boardsDelta7d
   };
   return {

@@ -28,7 +28,10 @@ import {
   buildCreatorCeilingDeltaExprSql,
   upsertCompetitorHistorySnapshotsBatchSql
 } from '../../src/modules/creators/competitors-snapshot-upsert-sql.mjs';
-import { buildNotDismissedInFolderSql } from '../../src/modules/newborn/provenance-sql-helpers.mjs';
+import {
+  buildPinCreatorHandlesLateralSql,
+  buildWorkspaceActiveDiscoveryPinIdsSql
+} from '../../src/modules/keywords/campaign-creators-surface-sql.mjs';
 import {
   buildValidCreatorHandleWhereSql,
   buildCreatorProfileDueWhereSql,
@@ -68,46 +71,23 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
   const wid = toPositiveIntOrNull(workspaceId);
   const fid = toPositiveIntOrNull(folderId);
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const pinHandlesJoinSql = sql`CROSS JOIN LATERAL (VALUES (ump.creator_username), (CASE WHEN jsonb_typeof(ump.metadata->'domain_official_user') = 'object' THEN ump.metadata->'domain_official_user'->>'username' ELSE NULL END)) AS h(raw_username)`;
+  // Stage 4 hydrates all 3 pin creator columns across all 5 promoted surfaces (plus domain_official_user
+  // strictly for Domain Dossier/Leaderboard telemetry — NEVER auto-linked into folder_competitor_items).
+  const pinHandlesJoinSql = buildPinCreatorHandlesLateralSql(sql, {
+    umpAlias: 'ump',
+    lateralAlias: 'h',
+    includeDomainOfficialUser: true
+  });
+  const surfacePinsSql = buildWorkspaceActiveDiscoveryPinIdsSql(sql, {
+    workspaceId: wid,
+    folderId: fid,
+    includeWatchlistPins: true,
+    activeKeywordsOnly: true
+  });
 
   const fciFolder = fid !== null ? sql`AND fci.folder_id = ${fid}` : sql``;
   const wctpFolder = fid !== null ? sql`AND wctp.source_folder_id = ${fid}` : sql``;
   const wwFolder = fid !== null ? sql`AND ww.added_from_folder_id = ${fid}` : sql``;
-  const ctpFolder = fid !== null ? sql`AND ctp.folder_id = ${fid}` : sql``;
-  const wnpFolder = fid !== null ? sql`AND wnp.folder_id = ${fid} AND ${buildNotDismissedInFolderSql(sql, fid, 'wnp')}` : sql``;
-  const serpBranch = fid !== null
-    ? sql`
-        SELECT h.raw_username
-        FROM keyword_folder_items kfi
-        JOIN keyword_folders kf ON kf.id = kfi.folder_id
-        JOIN keyword_serp_positions ksp ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id
-        JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-        ${pinHandlesJoinSql}
-        WHERE kfi.folder_id = ${fid} AND kfi.is_active = TRUE AND ${livePinSql}
-          AND (${wid}::int IS NULL OR (kfi.workspace_id = ${wid} AND kf.workspace_id = ${wid}))
-          AND NOT EXISTS (
-            SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-          )
-      `
-    : sql`
-        SELECT h.raw_username
-        FROM keyword_serp_positions ksp
-        JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-        ${pinHandlesJoinSql}
-        WHERE (${wid}::int IS NULL OR ksp.workspace_id = ${wid}) AND ${livePinSql}
-          AND NOT EXISTS (
-            SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-          )
-          AND (
-            EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ksp.workspace_id AND wk.keyword_id = ksp.keyword_id AND wk.is_active = TRUE)
-            OR EXISTS (
-              SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id
-              WHERE kfi.workspace_id = ksp.workspace_id AND kfi.keyword_id = ksp.keyword_id AND kfi.is_active = TRUE AND kf.workspace_id = ksp.workspace_id
-            )
-          )
-      `;
 
   return sql`
     raw_handles(raw_username) AS (
@@ -131,26 +111,15 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
       WHERE ww.entity_type = 'creator' ${wwFolder} AND (${wid}::int IS NULL OR ww.workspace_id = ${wid})
         AND COALESCE(ww.is_paused, FALSE) = FALSE
       UNION
-      ${serpBranch}
-      UNION
       SELECT h.raw_username
-      FROM campaign_tracked_pins ctp
-      JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
+      FROM (
+        SELECT DISTINCT sp.pin_id
+        FROM (${surfacePinsSql}) sp
+      ) disc_pins
+      JOIN universal_master_pins ump ON ump.pin_id = disc_pins.pin_id
       ${pinHandlesJoinSql}
-      WHERE ctp.is_active = TRUE ${ctpFolder} AND ${livePinSql} AND (${wid}::int IS NULL OR ctp.workspace_id = ${wid})
-      UNION
-      SELECT h.raw_username
-      FROM workspace_newborn_pins wnp
-      JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-      ${pinHandlesJoinSql}
-      WHERE wnp.stage <> 'discarded' ${wnpFolder} AND ${livePinSql} AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
-      UNION
-      SELECT h.raw_username
-      FROM workspace_watchlist ww
-      JOIN universal_master_pins ump ON ww.entity_type = 'pin' AND ww.entity_key = ump.pin_id
-      ${pinHandlesJoinSql}
-      WHERE (${wid}::int IS NULL OR ww.workspace_id = ${wid}) ${wwFolder}
-        AND COALESCE(ww.is_paused, FALSE) = FALSE AND ${livePinSql}
+      WHERE ${livePinSql}
+        AND h.raw_username IS NOT NULL AND BTRIM(h.raw_username) <> ''
     )
   `;
 }
@@ -226,12 +195,14 @@ export async function loadCreatorHistoryBaselinesBatch(sql, competitorIds = []) 
   const rows = await sql`
     WITH bounds AS (
       SELECT (NOW() AT TIME ZONE 'UTC')::date AS d_today,
+             ((NOW() AT TIME ZONE 'UTC')::date - 3) AS d_3d,
              ((NOW() AT TIME ZONE 'UTC')::date - 6) AS d_7d
     ),
     ranked AS (
       SELECT
         chs.competitor_id, chs.monthly_reach, chs.profile_views, chs.total_pins, chs.total_boards,
         (ROW_NUMBER() OVER w_desc = 1) AS is_p24,
+        (chs.recorded_date <= b.d_3d AND COALESCE(LAG(chs.recorded_date) OVER w_desc > b.d_3d, TRUE)) AS is_b3d,
         (chs.recorded_date <= b.d_7d AND COALESCE(LAG(chs.recorded_date) OVER w_desc > b.d_7d, TRUE)) AS is_b7d,
         (LEAD(chs.recorded_date) OVER w_desc IS NULL) AS is_earliest
       FROM competitor_history_snapshots chs
@@ -242,7 +213,7 @@ export async function loadCreatorHistoryBaselinesBatch(sql, competitorIds = []) 
     ),
     picked AS (
       SELECT
-        r.competitor_id, r.is_p24, r.is_b7d, r.is_earliest,
+        r.competitor_id, r.is_p24, r.is_b3d, r.is_b7d, r.is_earliest,
         json_build_object(
           'competitor_id', r.competitor_id,
           'monthly_reach', r.monthly_reach,
@@ -251,12 +222,16 @@ export async function loadCreatorHistoryBaselinesBatch(sql, competitorIds = []) 
           'total_boards', r.total_boards
         ) AS snap_json
       FROM ranked r
-      WHERE r.is_p24 OR r.is_b7d OR r.is_earliest
+      WHERE r.is_p24 OR r.is_b3d OR r.is_b7d OR r.is_earliest
     ),
     per_comp AS (
       SELECT
         p.competitor_id,
         (ARRAY_AGG(p.snap_json) FILTER (WHERE p.is_p24))[1] AS prior_24h,
+        COALESCE(
+          (ARRAY_AGG(p.snap_json) FILTER (WHERE p.is_b3d))[1],
+          (ARRAY_AGG(p.snap_json) FILTER (WHERE p.is_earliest))[1]
+        ) AS baseline_3d,
         COALESCE(
           (ARRAY_AGG(p.snap_json) FILTER (WHERE p.is_b7d))[1],
           (ARRAY_AGG(p.snap_json) FILTER (WHERE p.is_earliest))[1]
@@ -264,12 +239,16 @@ export async function loadCreatorHistoryBaselinesBatch(sql, competitorIds = []) 
       FROM picked p
       GROUP BY p.competitor_id
     )
-    SELECT u.cid AS competitor_id, pc.prior_24h, pc.baseline_7d
+    SELECT u.cid AS competitor_id, pc.prior_24h, pc.baseline_3d, pc.baseline_7d
     FROM unnest(${cleanIds}::int[]) AS u(cid)
     LEFT JOIN per_comp pc ON pc.competitor_id = u.cid;
   `;
   for (const r of (Array.isArray(rows) ? rows : [])) {
-    historyMap.set(Number(r.competitor_id), { prior24h: r.prior_24h || null, baseline7d: r.baseline_7d || null });
+    historyMap.set(Number(r.competitor_id), {
+      prior24h: r.prior_24h || null,
+      ...(r.baseline_3d !== undefined ? { baseline3d: r.baseline_3d || null } : {}),
+      baseline7d: r.baseline_7d || null
+    });
   }
   return historyMap;
 }
@@ -279,7 +258,15 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
   const byUser = new Map();
   for (const r of records) {
     const username = normalizePinterestUsername(r?.username);
-    if (username) byUser.set(username, { ...r, username, ...toCanonicalFleetProfileFields(r) });
+    if (username) {
+      byUser.set(username, {
+        ...r,
+        username,
+        delta_reach_3d: Number.isFinite(Number(r?.delta_reach_3d)) ? Math.trunc(Number(r.delta_reach_3d)) : 0,
+        delta_views_3d: Number.isFinite(Number(r?.delta_views_3d)) ? Math.trunc(Number(r.delta_views_3d)) : 0,
+        ...toCanonicalFleetProfileFields(r)
+      });
+    }
   }
   const sorted = [...byUser.values()].sort((a, b) => a.username.localeCompare(b.username));
   if (sorted.length === 0) return 0;
@@ -288,8 +275,10 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
   const cpReachExpr = () => buildCreatorCeilingExprSql(sql, { incomingCol: 'EXCLUDED.monthly_reach', existingCol: 'competitor_profiles.monthly_reach' });
   const cpViewsExpr = () => buildCreatorCeilingExprSql(sql, { incomingCol: 'EXCLUDED.profile_views', existingCol: 'competitor_profiles.profile_views' });
   const cpDeltaReach24hExpr = () => buildCreatorCeilingDeltaExprSql(sql, { incomingMetricCol: 'EXCLUDED.monthly_reach', incomingDeltaCol: 'EXCLUDED.delta_reach_24h' });
+  const cpDeltaReach3dExpr = () => buildCreatorCeilingDeltaExprSql(sql, { incomingMetricCol: 'EXCLUDED.monthly_reach', incomingDeltaCol: 'EXCLUDED.delta_reach_3d' });
   const cpDeltaReach7dExpr = () => buildCreatorCeilingDeltaExprSql(sql, { incomingMetricCol: 'EXCLUDED.monthly_reach', incomingDeltaCol: 'EXCLUDED.reach_delta_7d' });
   const cpDeltaViews24hExpr = () => buildCreatorCeilingDeltaExprSql(sql, { incomingMetricCol: 'EXCLUDED.profile_views', incomingDeltaCol: 'EXCLUDED.delta_views_24h' });
+  const cpDeltaViews3dExpr = () => buildCreatorCeilingDeltaExprSql(sql, { incomingMetricCol: 'EXCLUDED.profile_views', incomingDeltaCol: 'EXCLUDED.delta_views_3d' });
   const cpDeltaViews7dExpr = () => buildCreatorCeilingDeltaExprSql(sql, { incomingMetricCol: 'EXCLUDED.profile_views', incomingDeltaCol: 'EXCLUDED.views_delta_7d' });
   const cpMetaExpr = () => sql`((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_metrics_attempted_at') || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END)`;
   const cpDeletedAtExpr = () => sql`CASE WHEN EXCLUDED.profile_status = 'removed_404' THEN COALESCE(competitor_profiles.deleted_at, NOW()) ELSE NULL END`;
@@ -300,8 +289,8 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
       SELECT *
       FROM jsonb_to_recordset(${jsonbParam(sql, sorted)}) AS u(
         username text, display_name text, avatar_url text, bio text, website_url text,
-        monthly_reach bigint, delta_reach_24h bigint, reach_delta_7d bigint,
-        profile_views bigint, delta_views_24h bigint, views_delta_7d bigint,
+        monthly_reach bigint, delta_reach_24h bigint, delta_reach_3d bigint, reach_delta_7d bigint,
+        profile_views bigint, delta_views_24h bigint, delta_views_3d bigint, views_delta_7d bigint,
         total_pins int, delta_pins_24h int, pins_delta_7d int,
         total_boards int, delta_boards_24h int, boards_delta_7d int,
         follower_count int, following_count int, profile_status text, last_pin_at timestamptz, meta_update jsonb
@@ -310,7 +299,7 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
     upserted AS (
       INSERT INTO competitor_profiles (
         username, display_name, avatar_url, bio, website_url,
-        monthly_reach, delta_reach_24h, reach_delta_7d, profile_views, delta_views_24h, views_delta_7d,
+        monthly_reach, delta_reach_24h, delta_reach_3d, reach_delta_7d, profile_views, delta_views_24h, delta_views_3d, views_delta_7d,
         total_pins, delta_pins_24h, pins_delta_7d, total_boards, delta_boards_24h, boards_delta_7d,
         follower_count, following_count, profile_status, deleted_at, last_pin_at, last_synced_at, metadata, created_at, updated_at
       )
@@ -318,9 +307,11 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
         u.username, u.display_name, u.avatar_url, u.bio, u.website_url,
         CASE WHEN u.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} ELSE u.monthly_reach END,
         CASE WHEN u.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE u.delta_reach_24h END,
+        CASE WHEN u.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE COALESCE(u.delta_reach_3d, 0) END,
         CASE WHEN u.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE u.reach_delta_7d END,
         CASE WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} ELSE u.profile_views END,
         CASE WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE u.delta_views_24h END,
+        CASE WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE COALESCE(u.delta_views_3d, 0) END,
         CASE WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE u.views_delta_7d END,
         u.total_pins, u.delta_pins_24h, u.pins_delta_7d, u.total_boards, u.delta_boards_24h, u.boards_delta_7d,
         u.follower_count, u.following_count, u.profile_status, CASE WHEN u.profile_status = 'removed_404' THEN NOW() ELSE NULL END,
@@ -333,9 +324,9 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
         bio = COALESCE(NULLIF(EXCLUDED.bio, ''), competitor_profiles.bio),
         website_url = COALESCE(NULLIF(EXCLUDED.website_url, ''), competitor_profiles.website_url),
         monthly_reach = ${cpReachExpr()},
-        delta_reach_24h = ${cpDeltaReach24hExpr()}, reach_delta_7d = ${cpDeltaReach7dExpr()},
+        delta_reach_24h = ${cpDeltaReach24hExpr()}, delta_reach_3d = ${cpDeltaReach3dExpr()}, reach_delta_7d = ${cpDeltaReach7dExpr()},
         profile_views = ${cpViewsExpr()},
-        delta_views_24h = ${cpDeltaViews24hExpr()}, views_delta_7d = ${cpDeltaViews7dExpr()},
+        delta_views_24h = ${cpDeltaViews24hExpr()}, delta_views_3d = ${cpDeltaViews3dExpr()}, views_delta_7d = ${cpDeltaViews7dExpr()},
         total_pins = CASE WHEN EXCLUDED.total_pins > 0 THEN EXCLUDED.total_pins ELSE competitor_profiles.total_pins END,
         delta_pins_24h = EXCLUDED.delta_pins_24h, pins_delta_7d = EXCLUDED.pins_delta_7d,
         total_boards = CASE WHEN EXCLUDED.total_boards > 0 THEN EXCLUDED.total_boards ELSE competitor_profiles.total_boards END,
@@ -356,9 +347,11 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
         OR COALESCE(NULLIF(EXCLUDED.website_url, ''), competitor_profiles.website_url) IS DISTINCT FROM competitor_profiles.website_url
         OR (${cpReachExpr()}) IS DISTINCT FROM competitor_profiles.monthly_reach
         OR (${cpDeltaReach24hExpr()}) IS DISTINCT FROM competitor_profiles.delta_reach_24h
+        OR (${cpDeltaReach3dExpr()}) IS DISTINCT FROM competitor_profiles.delta_reach_3d
         OR (${cpDeltaReach7dExpr()}) IS DISTINCT FROM competitor_profiles.reach_delta_7d
         OR (${cpViewsExpr()}) IS DISTINCT FROM competitor_profiles.profile_views
         OR (${cpDeltaViews24hExpr()}) IS DISTINCT FROM competitor_profiles.delta_views_24h
+        OR (${cpDeltaViews3dExpr()}) IS DISTINCT FROM competitor_profiles.delta_views_3d
         OR (${cpDeltaViews7dExpr()}) IS DISTINCT FROM competitor_profiles.views_delta_7d
         OR (CASE WHEN EXCLUDED.total_pins > 0 THEN EXCLUDED.total_pins ELSE competitor_profiles.total_pins END) IS DISTINCT FROM competitor_profiles.total_pins
         OR EXCLUDED.delta_pins_24h IS DISTINCT FROM competitor_profiles.delta_pins_24h

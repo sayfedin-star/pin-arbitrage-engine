@@ -22,15 +22,25 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
   const byId = new Map();
   for (const r of (Array.isArray(sortedChunk) ? sortedChunk : [])) {
     const competitorId = toPositiveIntOrNull(r?.competitor_id);
-    if (competitorId !== null) byId.set(competitorId, { ...r, competitor_id: competitorId, ...toCanonicalFleetProfileFields(r) });
+    if (competitorId !== null) {
+      byId.set(competitorId, {
+        ...r,
+        competitor_id: competitorId,
+        delta_reach_3d: Number.isFinite(Number(r?.delta_reach_3d)) ? Math.trunc(Number(r.delta_reach_3d)) : 0,
+        delta_views_3d: Number.isFinite(Number(r?.delta_views_3d)) ? Math.trunc(Number(r.delta_views_3d)) : 0,
+        ...toCanonicalFleetProfileFields(r)
+      });
+    }
   }
   const rows = [...byId.values()].sort((a, b) => a.competitor_id - b.competitor_id);
   if (rows.length === 0) return [];
   const reachExpr = () => buildCreatorCeilingExprSql(targetSql, { incomingCol: 'u.monthly_reach', existingCol: 'cp.monthly_reach' });
   const viewsExpr = () => buildCreatorCeilingExprSql(targetSql, { incomingCol: 'u.profile_views', existingCol: 'cp.profile_views' });
   const dReach24 = () => buildCreatorCeilingDeltaExprSql(targetSql, { incomingMetricCol: 'u.monthly_reach', incomingDeltaCol: 'u.delta_reach_24h' });
+  const dReach3 = () => buildCreatorCeilingDeltaExprSql(targetSql, { incomingMetricCol: 'u.monthly_reach', incomingDeltaCol: 'u.delta_reach_3d' });
   const dReach7 = () => buildCreatorCeilingDeltaExprSql(targetSql, { incomingMetricCol: 'u.monthly_reach', incomingDeltaCol: 'u.reach_delta_7d' });
   const dViews24 = () => buildCreatorCeilingDeltaExprSql(targetSql, { incomingMetricCol: 'u.profile_views', incomingDeltaCol: 'u.delta_views_24h' });
+  const dViews3 = () => buildCreatorCeilingDeltaExprSql(targetSql, { incomingMetricCol: 'u.profile_views', incomingDeltaCol: 'u.delta_views_3d' });
   const dViews7 = () => buildCreatorCeilingDeltaExprSql(targetSql, { incomingMetricCol: 'u.profile_views', incomingDeltaCol: 'u.views_delta_7d' });
   const deletedAtExpr = () => targetSql`CASE WHEN u.profile_status = 'removed_404' THEN COALESCE(cp.deleted_at, NOW()) ELSE NULL END`;
   const lastPinExpr = () => targetSql`GREATEST(cp.last_pin_at, NULLIF(u.last_pin_at, '')::timestamptz)`;
@@ -45,8 +55,8 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
       avatar_url = COALESCE(NULLIF(u.avatar_url, ''), cp.avatar_url),
       bio = COALESCE(NULLIF(u.bio, ''), cp.bio),
       website_url = COALESCE(NULLIF(u.website_url, ''), cp.website_url),
-      monthly_reach = ${reachExpr()}, delta_reach_24h = ${dReach24()}, reach_delta_7d = ${dReach7()},
-      profile_views = ${viewsExpr()}, delta_views_24h = ${dViews24()}, views_delta_7d = ${dViews7()},
+      monthly_reach = ${reachExpr()}, delta_reach_24h = ${dReach24()}, delta_reach_3d = ${dReach3()}, reach_delta_7d = ${dReach7()},
+      profile_views = ${viewsExpr()}, delta_views_24h = ${dViews24()}, delta_views_3d = ${dViews3()}, views_delta_7d = ${dViews7()},
       total_pins = ${pinsExpr()}, delta_pins_24h = u.delta_pins_24h, pins_delta_7d = u.pins_delta_7d,
       total_boards = ${boardsExpr()}, delta_boards_24h = u.delta_boards_24h, boards_delta_7d = u.boards_delta_7d,
       follower_count = CASE WHEN u.follower_count > 0 THEN u.follower_count ELSE cp.follower_count END,
@@ -58,8 +68,8 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
       last_synced_at = NOW(), updated_at = NOW()
     FROM jsonb_to_recordset(${jsonbParam(targetSql, rows)}) AS u(
       competitor_id int, display_name text, avatar_url text, bio text, website_url text,
-      monthly_reach bigint, delta_reach_24h bigint, reach_delta_7d bigint,
-      profile_views bigint, delta_views_24h bigint, views_delta_7d bigint,
+      monthly_reach bigint, delta_reach_24h bigint, delta_reach_3d bigint, reach_delta_7d bigint,
+      profile_views bigint, delta_views_24h bigint, delta_views_3d bigint, views_delta_7d bigint,
       total_pins int, delta_pins_24h int, pins_delta_7d int,
       total_boards int, delta_boards_24h int, boards_delta_7d int,
       follower_count int, following_count int, profile_status text, last_pin_at text, meta_update jsonb
@@ -70,14 +80,14 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
         OR (
           COALESCE(NULLIF(u.display_name, ''), cp.display_name), COALESCE(NULLIF(u.avatar_url, ''), cp.avatar_url),
           COALESCE(NULLIF(u.bio, ''), cp.bio), COALESCE(NULLIF(u.website_url, ''), cp.website_url),
-          ${reachExpr()}, ${dReach24()}, ${dReach7()}, ${viewsExpr()}, ${dViews24()}, ${dViews7()},
+          ${reachExpr()}, ${dReach24()}, ${dReach3()}, ${dReach7()}, ${viewsExpr()}, ${dViews24()}, ${dViews3()}, ${dViews7()},
           ${pinsExpr()}, u.delta_pins_24h, u.pins_delta_7d,
           ${boardsExpr()}, u.delta_boards_24h, u.boards_delta_7d,
           CASE WHEN u.follower_count > 0 THEN u.follower_count ELSE cp.follower_count END, ${followingExpr()},
           u.profile_status, ${deletedAtExpr()}, ${lastPinExpr()}, ${metaExpr()}
         ) IS DISTINCT FROM (
           cp.display_name, cp.avatar_url, cp.bio, cp.website_url,
-          cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d, cp.profile_views, cp.delta_views_24h, cp.views_delta_7d,
+          cp.monthly_reach, cp.delta_reach_24h, cp.delta_reach_3d, cp.reach_delta_7d, cp.profile_views, cp.delta_views_24h, cp.delta_views_3d, cp.views_delta_7d,
           cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d, cp.total_boards, cp.delta_boards_24h, cp.boards_delta_7d,
           cp.follower_count, cp.following_count, cp.profile_status::text, cp.deleted_at, cp.last_pin_at, cp.metadata
         )
