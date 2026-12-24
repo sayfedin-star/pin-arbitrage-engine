@@ -10,7 +10,10 @@ import { escapeSqlWildcards } from '../../utils.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { pruneOrphanCandidateGraphNodes } from '../related-pins/graph-writer.mjs';
 import {
-  addWorkspaceDismissedCreatorHandle,
+  dismissCreatorInFolder,
+  dismissCreatorInWorkspace
+} from '../workspaces/creator-dismissals-sql.mjs';
+import {
   parseStrictPositiveInt,
   reapOrphanedCreatorsAfterUnlink
 } from '../workspaces/entity-lifecycle.mjs';
@@ -162,9 +165,10 @@ export async function deleteCompetitorWithGuard(sql, idOrUsername, options = {},
           `;
           removedFromWatchlist = Array.isArray(wlDel) && wlDel.length > 0;
         }
+        if (targetUsername) await dismissCreatorInFolder(tx, wid, fid, targetUsername);
         const rem = await checkRemainingWorkspaceMembershipTx(tx, { wid, targetId, targetUsername: targetUsername || '' });
         if (!rem.hasActiveFolder) {
-          if (targetUsername) await addWorkspaceDismissedCreatorHandle(tx, wid, targetUsername);
+          if (targetUsername) await dismissCreatorInWorkspace(tx, wid, targetUsername);
           if (!rem.hasWatchlist) {
             await tx`
               UPDATE workspace_creator_tracked_pins
@@ -175,6 +179,8 @@ export async function deleteCompetitorWithGuard(sql, idOrUsername, options = {},
         }
         const reaped = await reapOrphanedCreatorsAfterUnlink(tx, [targetId], wid);
         purged = reaped.includes(targetId);
+      } else if (targetUsername) {
+        await dismissCreatorInFolder(tx, wid, fid, targetUsername);
       }
       return;
     }
@@ -183,7 +189,7 @@ export async function deleteCompetitorWithGuard(sql, idOrUsername, options = {},
     removedFromWatchlist = Boolean(removeFromWatchlist && unlinkRes?.removedWatchlist);
 
     if (wid !== null) {
-      if (targetUsername) await addWorkspaceDismissedCreatorHandle(tx, wid, targetUsername);
+      if (targetUsername) await dismissCreatorInWorkspace(tx, wid, targetUsername);
       if (targetId) {
         const reaped = await reapOrphanedCreatorsAfterUnlink(tx, [targetId], wid);
         purged = reaped.includes(targetId);

@@ -12,28 +12,21 @@
  */
 
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
-import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
-import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
-import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { runInTx } from '../../db/client.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
-  MAX_DISMISSED_CREATOR_HANDLES,
-  normalizeDismissedCreatorHandles,
   parsePositiveWorkspaceId
 } from './settings-helpers.mjs';
 import { clusterSeedHasAnyOwnerSql } from './seed-ownership-sql.mjs';
 import { buildWorkspaceDiscoveryPinsSql } from './workspace-discovery-pins-sql.mjs';
-import {
-  buildPinCreatorHandlesLateralSql,
-  buildWorkspaceActiveDiscoveryPinIdsSql
-} from '../keywords/campaign-creators-surface-sql.mjs';
+import { reapOrphanedCreatorsAfterUnlink } from './creator-orphan-reaper.mjs';
 import {
   lockTrackedKeywordsForUpdateTx,
   findUnreferencedTrackedKeywordIdsTx,
   reapUnreferencedTrackedKeywordsTx
 } from './tracked-keyword-reaper.mjs';
 
-export { parseStrictPositiveInt };
+export { parseStrictPositiveInt, reapOrphanedCreatorsAfterUnlink };
 
 /**
  * Fail-closed ownership guard verifying that `folderId` belongs to `workspaceId`.
@@ -159,141 +152,6 @@ export async function reapOrphanedKeywordsAfterUnlink(tx, actuallyUnlinkedKeywor
   await tx`UPDATE keyword_expansions SET seed_keyword_id = NULL WHERE seed_keyword_id = ANY(${orphanIds}::int[]) AND workspace_id <> ${wid};`;
   const deletedIds = await reapUnreferencedTrackedKeywordsTx(tx, orphanIds, { alreadyLocked: true, useUnaliasedDelete: true });
   return deletedIds.length > 0 ? deletedIds : orphanIds;
-}
-
-/**
- * Symmetrically reaps any affected `competitor_profiles` rows left with 0 remaining links across
- * ALL 3 canonical V6 workspace ownership tables (`folder_competitor_items`, `workspace_watchlist`,
- * `workspace_creator_tracked_pins`) across ALL workspaces (`WS1 === WSN`).
- */
-export async function reapOrphanedCreatorsAfterUnlink(tx, actuallyUnlinkedCompetitorIds, workspaceId) {
-  const wid = parseStrictPositiveInt(workspaceId);
-  if (!wid || !tx || typeof tx !== 'function') return [];
-  const cleanIds = normalizePositiveIdArray(actuallyUnlinkedCompetitorIds);
-  if (cleanIds.length === 0) return [];
-
-  // Lock candidate competitor_profiles rows in ascending PK order before checking polymorphic
-  // workspace_watchlist / folder_competitor_items / workspace_creator_tracked_pins links (P1-1.1d)
-  await tx`SELECT cp.id FROM competitor_profiles cp WHERE cp.id = ANY(${cleanIds}::int[]) ORDER BY cp.id ASC FOR UPDATE;`;
-
-  // Fast index-only pre-check: short-circuit before scanning any discovery pin surfaces when
-  // all candidates remain actively referenced in any workspace ownership table (WS1 === WSN).
-  const unlinkedRows = await tx`
-    SELECT cp.id FROM competitor_profiles cp
-    WHERE cp.id = ANY(${cleanIds}::int[])
-      AND NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id AND fci.is_active = TRUE)
-      AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND ww.entity_key = cp.username)
-      AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = cp.id AND wctp.is_active = TRUE)
-    ORDER BY cp.id ASC;
-  `;
-  const unlinkedIds = normalizePositiveIdArray((unlinkedRows || []).map((r) => r?.id));
-  if (unlinkedIds.length === 0) return [];
-
-  // Forward index-driven 5-surface x 3-col retention check strictly for genuinely unlinked IDs
-  // (zero universal_master_pins seq scans, zero candidate_graph_nodes, zero domain_official_user).
-  const activeSurfacePinsSql = buildWorkspaceActiveDiscoveryPinIdsSql(tx, {
-    workspaceId: null,
-    folderId: null,
-    includeWatchlistPins: true,
-    activeKeywordsOnly: false
-  });
-  const pinHandlesSql = buildPinCreatorHandlesLateralSql(tx, {
-    umpAlias: 'ump',
-    lateralAlias: 'h',
-    includeDomainOfficialUser: false
-  });
-  const livePinSql = liveMasterPinPredicateSql(tx, 'ump');
-
-  const orphanRows = await tx`
-    WITH active_surface_pins AS MATERIALIZED (
-      SELECT DISTINCT sp.pin_id FROM (${activeSurfacePinsSql}) sp
-    ),
-    active_surface_handles AS MATERIALIZED (
-      SELECT DISTINCT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(h.raw_username, ''), '@', ''))) AS username
-      FROM active_surface_pins sp
-      JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
-      ${pinHandlesSql}
-      WHERE ${livePinSql}
-        AND h.raw_username IS NOT NULL AND BTRIM(h.raw_username) <> ''
-    )
-    SELECT cp.id FROM competitor_profiles cp
-    WHERE cp.id = ANY(${unlinkedIds}::int[])
-      AND NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id AND fci.is_active = TRUE)
-      AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND ww.entity_key = cp.username)
-      AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = cp.id AND wctp.is_active = TRUE)
-      AND NOT EXISTS (SELECT 1 FROM active_surface_handles ash WHERE ash.username = cp.username)
-    ORDER BY cp.id ASC;
-  `;
-  const orphanIds = normalizePositiveIdArray((orphanRows || []).map((r) => r?.id));
-  if (orphanIds.length === 0) return [];
-
-  await tx`DELETE FROM folder_competitor_items WHERE competitor_id = ANY(${orphanIds}::int[]) AND is_active = FALSE;`;
-  await tx`DELETE FROM workspace_creator_tracked_pins WHERE competitor_id = ANY(${orphanIds}::int[]) AND is_active = FALSE;`;
-  await tx`DELETE FROM competitor_board_pins WHERE competitor_id = ANY(${orphanIds}::int[]);`;
-  await tx`DELETE FROM competitor_boards WHERE competitor_id = ANY(${orphanIds}::int[]);`;
-  await tx`DELETE FROM competitor_history_snapshots WHERE competitor_id = ANY(${orphanIds}::int[]);`;
-  await tx`DELETE FROM competitor_seed_pins WHERE competitor_id = ANY(${orphanIds}::int[]);`;
-  await tx`DELETE FROM competitor_profiles WHERE id = ANY(${orphanIds}::int[]);`;
-  return orphanIds;
-}
-
-/**
- * Reads per-workspace `extraction_targets.dismissed_creator_handles` (normalized lowercase, <= 2000).
- */
-export async function getWorkspaceDismissedCreatorHandles(sql, workspaceId) {
-  const wid = parseStrictPositiveInt(workspaceId);
-  if (!wid || typeof sql !== 'function') return [];
-  const rows = await sql`
-    SELECT extraction_targets->'dismissed_creator_handles' AS dismissed_creator_handles
-    FROM workspace_settings
-    WHERE workspace_id = ${wid}
-    LIMIT 1;
-  `;
-  return normalizeDismissedCreatorHandles(Array.isArray(rows) ? rows[0]?.dismissed_creator_handles : null, MAX_DISMISSED_CREATOR_HANDLES);
-}
-
-/**
- * Persists a dismissed creator handle into `workspace_settings.extraction_targets.dismissed_creator_handles`
- * (normalized lowercase, deduplicated, capped at 2000, zero SSR bootstrap bloat).
- */
-export async function addWorkspaceDismissedCreatorHandle(sql, workspaceId, username) {
-  const wid = parseStrictPositiveInt(workspaceId);
-  const clean = normalizePinterestUsername(username);
-  if (!wid || !clean || typeof sql !== 'function') return [];
-  const existing = await getWorkspaceDismissedCreatorHandles(sql, wid);
-  const next = normalizeDismissedCreatorHandles([...existing.filter((h) => h !== clean), clean], MAX_DISMISSED_CREATOR_HANDLES);
-  const patch = { dismissed_creator_handles: next };
-  await sql`
-    INSERT INTO workspace_settings (workspace_id, extraction_targets, updated_at)
-    VALUES (${wid}, ${jsonbParam(sql, patch)}, NOW())
-    ON CONFLICT (workspace_id) DO UPDATE SET
-      extraction_targets = (CASE WHEN jsonb_typeof(workspace_settings.extraction_targets) = 'object' THEN workspace_settings.extraction_targets ELSE '{}'::jsonb END)
-        || ${jsonbParam(sql, patch)},
-      updated_at = NOW();
-  `;
-  return next;
-}
-
-/**
- * Removes a creator handle from `workspace_settings.extraction_targets.dismissed_creator_handles`
- * when an operator explicitly re-tracks the creator in `workspaceId`.
- */
-export async function removeWorkspaceDismissedCreatorHandle(sql, workspaceId, username) {
-  const wid = parseStrictPositiveInt(workspaceId);
-  const clean = normalizePinterestUsername(username);
-  if (!wid || !clean || typeof sql !== 'function') return [];
-  const existing = await getWorkspaceDismissedCreatorHandles(sql, wid);
-  if (!existing.includes(clean)) return existing;
-  const next = existing.filter((h) => h !== clean);
-  const patch = { dismissed_creator_handles: next };
-  await sql`
-    UPDATE workspace_settings
-    SET extraction_targets = (CASE WHEN jsonb_typeof(extraction_targets) = 'object' THEN extraction_targets ELSE '{}'::jsonb END)
-          || ${jsonbParam(sql, patch)},
-        updated_at = NOW()
-    WHERE workspace_id = ${wid};
-  `;
-  return next;
 }
 
 /**

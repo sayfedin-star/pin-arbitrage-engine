@@ -6,34 +6,9 @@
  */
 
 import { parseStrictFiniteNumber } from '../../lib/validators.mjs';
-import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 
 export const VALID_RELATED_PIN_ENGINE_MODES = Object.freeze(['seo_pure', 'personalized', 'both']);
 const VALID_EMPTY_ANNOTATION_RETRY_DAYS = Object.freeze([3, 7, 10, 14]);
-export const MAX_DISMISSED_CREATOR_HANDLES = 2000;
-
-/**
- * Normalizes a workspace's `extraction_targets.dismissed_creator_handles` array:
- * lowercase valid Pinterest handles, deduplicated preserving recency, capped at `maxItems` (2000).
- */
-export function normalizeDismissedCreatorHandles(raw, maxItems = MAX_DISMISSED_CREATOR_HANDLES) {
-  let list = raw;
-  if (typeof list === 'string' && list.trim()) {
-    try { list = JSON.parse(list); } catch (_) { list = []; }
-  }
-  if (!Array.isArray(list)) return [];
-  const cap = Number.isInteger(Number(maxItems)) && Number(maxItems) > 0 ? Number(maxItems) : MAX_DISMISSED_CREATOR_HANDLES;
-  const deduped = [];
-  const seen = new Set();
-  for (let i = list.length - 1; i >= 0; i -= 1) {
-    const clean = normalizePinterestUsername(list[i]);
-    if (!clean || seen.has(clean)) continue;
-    seen.add(clean);
-    deduped.push(clean);
-    if (deduped.length >= cap) break;
-  }
-  return deduped.reverse();
-}
 
 export const WORKSPACE_OPERATIONAL_DEFAULTS = Object.freeze({
   min_save_count: 0,
@@ -243,16 +218,9 @@ function assertPlainSettingsObject(val, fieldName) {
   }
 }
 
-const KNOWN_EXT_SURFACE_KEYS = new Set(['search', 'boards', 'idea_page', 'home_feed']);
-const RETIRED_EXT_SURFACE_KEYS = new Set([
-  'related_pins',
-  'default_taxonomy_refresh_days',
-  'default_capsule_mode',
-  'taxonomy_annotation_cooldown_days',
-  'taxonomy_unmapped_retry_days',
-  'taxonomy_min_annotation_pins',
-  'empty_annotation_retry_enabled',
-  'empty_annotation_retry_days'
+const LIVE_EXTRACTION_TARGET_KEYS = new Set([
+  'taxonomy_refresh_days',
+  'taxonomy_scope_include_related'
 ]);
 
 export function assertWorkspaceSettingsPatchObjects(patch = {}) {
@@ -262,9 +230,8 @@ export function assertWorkspaceSettingsPatchObjects(patch = {}) {
 export function extractExtraExtractionTargetKeys(rawExistingExt = {}) {
   const extra = {};
   for (const [k, v] of Object.entries(rawExistingExt || {})) {
-    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-    if (!KNOWN_EXT_SURFACE_KEYS.has(k) && !RETIRED_EXT_SURFACE_KEYS.has(k)) {
-      extra[k] = k === 'dismissed_creator_handles' ? normalizeDismissedCreatorHandles(v) : v;
+    if (LIVE_EXTRACTION_TARGET_KEYS.has(k)) {
+      extra[k] = v;
     }
   }
   return extra;

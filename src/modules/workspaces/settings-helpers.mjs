@@ -8,7 +8,6 @@
 import { parseStrictFiniteNumber } from '../../lib/validators.mjs';
 import {
   VALID_RELATED_PIN_ENGINE_MODES,
-  MAX_DISMISSED_CREATOR_HANDLES,
   WORKSPACE_OPERATIONAL_DEFAULTS,
   DEFAULT_WORKSPACE_PIN_GRAPH_RULES,
   normalizeDiscreteInt,
@@ -20,7 +19,6 @@ import {
   normalizeRelatedPinEngineMode,
   normalizeWorkspacePinGraphRules,
   normalizePinGraphRules,
-  normalizeDismissedCreatorHandles,
   DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC,
   resolveEffectiveExecutionMode,
   evaluateOvernightTailCutoff
@@ -29,7 +27,6 @@ import {
 export { parseStrictPositiveInt as parsePositiveWorkspaceId } from '../../lib/validators.mjs';
 export {
   VALID_RELATED_PIN_ENGINE_MODES,
-  MAX_DISMISSED_CREATOR_HANDLES,
   WORKSPACE_OPERATIONAL_DEFAULTS,
   normalizeEmptyAnnotationRetryEnabled,
   normalizeEmptyAnnotationRetryDays,
@@ -38,7 +35,6 @@ export {
   normalizeRelatedPinEngineMode,
   normalizeWorkspacePinGraphRules,
   normalizePinGraphRules,
-  normalizeDismissedCreatorHandles,
   DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC,
   resolveEffectiveExecutionMode,
   evaluateOvernightTailCutoff

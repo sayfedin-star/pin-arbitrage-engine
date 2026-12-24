@@ -23,16 +23,15 @@ import {
   creatorIsPersonalSql
 } from '../workspaces/entity-status-sql.mjs';
 import {
-  addWorkspaceDismissedCreatorHandle,
+  clearCreatorDismissal,
+  dismissCreatorInFolder,
+  dismissCreatorInWorkspace
+} from '../workspaces/creator-dismissals-sql.mjs';
+import {
   parseStrictPositiveInt,
-  reapOrphanedCreatorsAfterUnlink,
-  removeWorkspaceDismissedCreatorHandle
+  reapOrphanedCreatorsAfterUnlink
 } from '../workspaces/entity-lifecycle.mjs';
 import { lookupCreatorNonBusinessCacheBatch } from '../fanout/creator-metrics-due-sql.mjs';
-import {
-  addFolderDismissedCreatorHandle,
-  removeFolderDismissedCreatorHandle
-} from './folders-creators-sql.mjs';
 
 export {
   listFolderCreatorsWithDiscovery,
@@ -46,19 +45,21 @@ export async function linkCreatorToFolder(sql, folderId, competitorId, { workspa
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
 
-  const [item] = await sql`
-    INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, is_active, added_at)
-    VALUES (${fid}, ${wid}, ${cid}, 'metrics_only', TRUE, NOW())
-    ON CONFLICT (folder_id, competitor_id) DO UPDATE SET
-      is_active = TRUE
-    RETURNING *;
-  `;
-  const [profRow] = await sql`SELECT username FROM competitor_profiles WHERE id = ${cid} LIMIT 1;`;
-  if (profRow?.username) {
-    await removeWorkspaceDismissedCreatorHandle(sql, wid, profRow.username);
-    await removeFolderDismissedCreatorHandle(sql, fid, profRow.username, { workspaceId: wid });
-  }
-  await sql`UPDATE keyword_folders SET updated_at = NOW() WHERE id = ${fid} AND workspace_id = ${wid};`;
+  const item = await runInTx(sql, async (tx) => {
+    const [row] = await tx`
+      INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, is_active, added_at)
+      VALUES (${fid}, ${wid}, ${cid}, 'metrics_only', TRUE, NOW())
+      ON CONFLICT (folder_id, competitor_id) DO UPDATE SET
+        is_active = TRUE
+      RETURNING *;
+    `;
+    const [profRow] = await tx`SELECT username FROM competitor_profiles WHERE id = ${cid} LIMIT 1;`;
+    if (profRow?.username) {
+      await clearCreatorDismissal(tx, wid, profRow.username, { folderId: fid });
+    }
+    await tx`UPDATE keyword_folders SET updated_at = NOW() WHERE id = ${fid} AND workspace_id = ${wid};`;
+    return row || null;
+  });
   invalidateFolderCache(fid, wid);
   return item || { folder_id: fid, competitor_id: cid, already_linked: true };
 }
@@ -83,7 +84,7 @@ export async function unlinkCreatorFromFolder(sql, folderId, competitorId, { wor
       const [prof] = await tx`SELECT username FROM competitor_profiles WHERE id = ${numericComp} LIMIT 1;`;
       const cleanUser = normalizePinterestUsername(prof?.username || '');
       if (cleanUser) {
-        await addFolderDismissedCreatorHandle(tx, numericFolder, cleanUser, { workspaceId: wid });
+        await dismissCreatorInFolder(tx, wid, numericFolder, cleanUser);
       }
       const [rem] = await tx`
         SELECT
@@ -98,7 +99,7 @@ export async function unlinkCreatorFromFolder(sql, folderId, competitorId, { wor
           ) AS has_watchlist;
       `;
       if (!rem?.has_active_folder) {
-        if (cleanUser) await addWorkspaceDismissedCreatorHandle(tx, wid, cleanUser);
+        if (cleanUser) await dismissCreatorInWorkspace(tx, wid, cleanUser);
         if (!rem?.has_watchlist) {
           await tx`
             UPDATE workspace_creator_tracked_pins
@@ -208,7 +209,7 @@ export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrU
       }
       competitorId = existing.id;
     } else if (tracked === false) {
-      await addFolderDismissedCreatorHandle(sql, fid, cleanUser, { workspaceId: wid });
+      await dismissCreatorInFolder(sql, wid, fid, cleanUser);
       invalidateFolderCache(fid, wid);
       return { success: true, is_tracked: false, auto_discovered: true, folder_id: fid, competitor_id: null };
     } else {
@@ -252,8 +253,11 @@ export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrU
     return { success: true, is_tracked: false, auto_discovered: true, folder_id: fid, competitor_id: competitorId };
   }
   if (tracked === false) {
-    const [profRow] = await sql`SELECT username FROM competitor_profiles WHERE id = ${competitorId} LIMIT 1;`;
-    if (profRow?.username) await addFolderDismissedCreatorHandle(sql, fid, profRow.username, { workspaceId: wid });
+    await runInTx(sql, async (tx) => {
+      const [profRow] = await tx`SELECT username FROM competitor_profiles WHERE id = ${competitorId} LIMIT 1;`;
+      if (profRow?.username) await dismissCreatorInFolder(tx, wid, fid, profRow.username);
+      await reapOrphanedCreatorsAfterUnlink(tx, [competitorId], wid);
+    });
     invalidateFolderCache(fid, wid);
     return { success: true, is_tracked: false, auto_discovered: true, folder_id: fid, competitor_id: null };
   }
