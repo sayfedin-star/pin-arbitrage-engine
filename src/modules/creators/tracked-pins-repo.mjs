@@ -47,7 +47,7 @@ function compareTextAsc(a, b) {
  * (or an explicit `competitor_id` is supplied).
  *
  * Deduplicates `(workspaceId, competitorId, pinId)` and sorts deterministically
- * `ORDER BY competitor_id ASC, pin_id ASC` to avoid PostgreSQL `21000` / `40P01`.
+ * `ORDER BY cp.username ASC, r.pin_id ASC` to align FK `FOR KEY SHARE` locks and avoid `21000` / `40P01`.
  */
 export async function autoEnrollCreatorTrackedPinsBatch(
   sqlOrTx,
@@ -171,7 +171,7 @@ export async function autoEnrollCreatorTrackedPinsBatch(
         JOIN public.competitor_profiles cp ON cp.id = r.competitor_id
         JOIN public.universal_master_pins ump ON ump.pin_id = r.pin_id
         WHERE ${workspaceOwnsCreatorSql(tx, wid, 'cp')}
-        ORDER BY r.competitor_id ASC, r.pin_id ASC
+        ORDER BY cp.username ASC, r.pin_id ASC
         ON CONFLICT (workspace_id, competitor_id, pin_id) DO UPDATE SET
           is_active = TRUE,
           enrollment_source = CASE

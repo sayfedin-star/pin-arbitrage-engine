@@ -65,7 +65,7 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
       FROM competitor_profiles cp
       JOIN incoming i ON i.competitor_id = cp.id
       ORDER BY cp.username ASC
-      FOR UPDATE
+      FOR NO KEY UPDATE
     )
     UPDATE competitor_profiles AS cp
     SET

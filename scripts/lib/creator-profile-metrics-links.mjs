@@ -24,7 +24,7 @@ export async function markExistingCreatorsPersonalChurn(sql, competitorIds = [])
       SELECT id FROM competitor_profiles
       WHERE id = ANY(${ids}::int[])
       ORDER BY username ASC
-      FOR UPDATE
+      FOR NO KEY UPDATE
     ), churned AS (
       UPDATE competitor_profiles cp
       SET profile_status = 'personal', deleted_at = NULL, last_synced_at = NOW(), updated_at = NOW()

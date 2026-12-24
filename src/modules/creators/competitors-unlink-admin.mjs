@@ -11,7 +11,8 @@ import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { pruneOrphanCandidateGraphNodes } from '../related-pins/graph-writer.mjs';
 import {
   dismissCreatorInFolder,
-  dismissCreatorInWorkspace
+  dismissCreatorInWorkspace,
+  lockCreatorDismissalTx
 } from '../workspaces/creator-dismissals-sql.mjs';
 import {
   parseStrictPositiveInt,
@@ -70,16 +71,25 @@ async function unlinkCompetitorLinksTx(tx, { targetId, targetUsername, wid, remo
     removedWatchlist = Array.isArray(wlDeleted) ? wlDeleted.length > 0 : true;
   }
 
+  let deactivatedFolderIds = [];
+  let remainingWatchlist = false;
   if (targetId) {
     if (wid !== null) {
-      await tx`
+      const deactivatedRows = await tx`
         UPDATE folder_competitor_items fci
         SET is_active = FALSE
         FROM keyword_folders kf
         WHERE fci.folder_id = kf.id AND kf.workspace_id = ${wid} AND fci.competitor_id = ${targetId}
-          AND fci.is_active = TRUE;
+          AND fci.is_active = TRUE
+        RETURNING fci.folder_id;
       `;
+      deactivatedFolderIds = Array.from(new Set(
+        (Array.isArray(deactivatedRows) ? deactivatedRows : [])
+          .map((r) => parseStrictPositiveInt(r?.folder_id))
+          .filter((id) => id !== null)
+      )).sort((a, b) => a - b);
       const rem = await checkRemainingWorkspaceMembershipTx(tx, { wid, targetId, targetUsername: targetUsername || '' });
+      remainingWatchlist = rem.hasWatchlist;
       if (!rem.hasWatchlist) {
         await tx`
           UPDATE workspace_creator_tracked_pins
@@ -103,8 +113,16 @@ async function unlinkCompetitorLinksTx(tx, { targetId, targetUsername, wid, remo
     if (Array.isArray(deletedSeeds) && deletedSeeds.length > 0) {
       await pruneOrphanCandidateGraphNodes(tx, deletedSeeds.map((r) => r.pin_id));
     }
+  } else if (wid !== null && !removeFromWatchlist && targetUsername) {
+    const [wlCheck] = await tx`
+      SELECT EXISTS (
+        SELECT 1 FROM workspace_watchlist ww
+        WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = ${targetUsername}
+      ) AS has_watchlist;
+    `;
+    remainingWatchlist = Boolean(wlCheck?.has_watchlist);
   }
-  return { removedWatchlist };
+  return { removedWatchlist, deactivatedFolderIds, remainingWatchlist };
 }
 
 /**
@@ -148,6 +166,10 @@ export async function deleteCompetitorWithGuard(sql, idOrUsername, options = {},
     targetId = targetProfile?.id ? Number(targetProfile.id) : targetId;
     targetUsername = cleanUser || (targetProfile?.username ? normalizePinterestUsername(targetProfile.username) : targetUsername);
 
+    if (wid !== null && targetUsername) {
+      await lockCreatorDismissalTx(tx, wid, targetUsername);
+    }
+
     if (wid !== null && fid !== null) {
       if (targetId) {
         await tx`
@@ -168,7 +190,6 @@ export async function deleteCompetitorWithGuard(sql, idOrUsername, options = {},
         if (targetUsername) await dismissCreatorInFolder(tx, wid, fid, targetUsername);
         const rem = await checkRemainingWorkspaceMembershipTx(tx, { wid, targetId, targetUsername: targetUsername || '' });
         if (!rem.hasActiveFolder && !rem.hasWatchlist) {
-          if (targetUsername) await dismissCreatorInWorkspace(tx, wid, targetUsername);
           await tx`
             UPDATE workspace_creator_tracked_pins
             SET is_active = FALSE, updated_at = NOW()
@@ -187,7 +208,15 @@ export async function deleteCompetitorWithGuard(sql, idOrUsername, options = {},
     removedFromWatchlist = Boolean(removeFromWatchlist && unlinkRes?.removedWatchlist);
 
     if (wid !== null) {
-      if (targetUsername) await dismissCreatorInWorkspace(tx, wid, targetUsername);
+      if (targetUsername) {
+        if (!removeFromWatchlist && unlinkRes?.remainingWatchlist) {
+          for (const deactivatedFid of (unlinkRes.deactivatedFolderIds || [])) {
+            await dismissCreatorInFolder(tx, wid, deactivatedFid, targetUsername);
+          }
+        } else {
+          await dismissCreatorInWorkspace(tx, wid, targetUsername);
+        }
+      }
       if (targetId) {
         const reaped = await reapOrphanedCreatorsAfterUnlink(tx, [targetId], wid);
         purged = reaped.includes(targetId);

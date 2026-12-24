@@ -2,7 +2,7 @@
  * Canonical Relational Creator Dismissals SQL Builders & Atomic Write Helpers
  * (`src/modules/workspaces/creator-dismissals-sql.mjs`)
  *
- * Layer-3 pure leaf (`< 200 NL`, 0 SCCs) backed by `public.workspace_dismissed_creators`
+ * Layer-3 pure leaf (`< 230 NL`, 0 SCCs) backed by `public.workspace_dismissed_creators`
  * (`UNIQUE NULLS NOT DISTINCT (workspace_id, folder_id, username)`).
  * Imports ONLY `../../domain/normalizers.mjs`, `../../lib/validators.mjs`,
  * `../../lib/sql-guards.mjs`, and `./settings-helpers.mjs`.
@@ -125,6 +125,35 @@ export function buildTupleNotDismissedCreatorSql(sql, {
     sql,
     `NOT EXISTS (SELECT 1 FROM workspace_dismissed_creators ${a} WHERE ${a}.workspace_id = ${wsCol} AND ${a}.username = ${userCol} AND (${a}.folder_id IS NULL OR (${fidCol} IS NOT NULL AND ${a}.folder_id = ${fidCol})))`
   );
+}
+
+/**
+ * Acquires transaction-scoped PostgreSQL advisory locks (`pg_advisory_xact_lock`) for
+ * `(workspaceId, username)` pairs in deterministic ascending order to serialize concurrent
+ * creator dismissals against in-flight campaign auto-linking (`P2-3`).
+ *
+ * Accepts a single username string or an array of username strings; normalizes via
+ * `normalizePinterestUsername`, deduplicates, and sorts ASC.
+ */
+export async function lockCreatorDismissalTx(tx, workspaceId, usernames) {
+  const wid = parsePositiveWorkspaceId(workspaceId);
+  if (!wid || typeof tx !== 'function') return [];
+  const rawList = Array.isArray(usernames) ? usernames : [usernames];
+  const sorted = Array.from(new Set(
+    rawList
+      .map((u) => normalizePinterestUsername(u))
+      .filter((u) => u && u.length <= 128)
+  )).sort((a, b) => (a < b ? -1 : (a > b ? 1 : 0)));
+  if (sorted.length === 0) return [];
+  await tx`
+    SELECT pg_advisory_xact_lock(2147000101, hashtext(${wid}::text || ':' || ordered.u))
+    FROM (
+      SELECT u, ord
+      FROM UNNEST(${sorted}::text[]) WITH ORDINALITY AS t(u, ord)
+      ORDER BY ord ASC
+    ) ordered;
+  `;
+  return sorted;
 }
 
 /**

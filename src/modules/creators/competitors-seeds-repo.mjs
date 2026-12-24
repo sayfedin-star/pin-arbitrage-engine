@@ -61,7 +61,7 @@ export async function markCompetitorRemoved404(sql, {
         FROM competitor_profiles
         WHERE id = ANY(${sortedIds}::int[])
         ORDER BY username ASC
-        FOR UPDATE
+        FOR NO KEY UPDATE
       )
       UPDATE competitor_profiles AS cp
       SET

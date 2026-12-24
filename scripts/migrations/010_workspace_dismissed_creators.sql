@@ -49,21 +49,24 @@ SELECT DISTINCT
   NULL::integer AS folder_id,
   norm.username
 FROM public.workspace_settings ws
-CROSS JOIN LATERAL jsonb_array_elements_text(
+CROSS JOIN LATERAL jsonb_array_elements(
   CASE
     WHEN jsonb_typeof(ws.extraction_targets) = 'object'
       AND jsonb_typeof(ws.extraction_targets->'dismissed_creator_handles') = 'array'
     THEN ws.extraction_targets->'dismissed_creator_handles'
     ELSE '[]'::jsonb
   END
-) AS raw(handle)
+) AS raw(elem)
 CROSS JOIN LATERAL (
-  SELECT LOWER(BTRIM(REPLACE(COALESCE(raw.handle, ''), '@', ''), E' \t\r\n')) AS username
+  SELECT LOWER(BTRIM(REPLACE(COALESCE(raw.elem #>> '{}', ''), '@', ''), E' \t\r\n')) AS username
 ) AS norm
 WHERE jsonb_typeof(ws.extraction_targets) = 'object'
   AND jsonb_typeof(ws.extraction_targets->'dismissed_creator_handles') = 'array'
+  AND jsonb_typeof(raw.elem) = 'string'
   AND norm.username <> ''
-  AND CHAR_LENGTH(norm.username) <= 128
+  AND CHAR_LENGTH(norm.username) <= 50
+  AND norm.username ~ '^[a-z0-9][a-z0-9._-]{1,49}$'
+  AND norm.username !~ '^(preview_|__system_)'
   AND norm.username = LOWER(BTRIM(norm.username))
   AND POSITION('@' IN norm.username) = 0
 ON CONFLICT (workspace_id, folder_id, username) DO NOTHING;
@@ -75,21 +78,24 @@ SELECT DISTINCT
   kf.id AS folder_id,
   norm.username
 FROM public.keyword_folders kf
-CROSS JOIN LATERAL jsonb_array_elements_text(
+CROSS JOIN LATERAL jsonb_array_elements(
   CASE
     WHEN jsonb_typeof(kf.metadata) = 'object'
       AND jsonb_typeof(kf.metadata->'dismissed_creators') = 'array'
     THEN kf.metadata->'dismissed_creators'
     ELSE '[]'::jsonb
   END
-) AS raw(handle)
+) AS raw(elem)
 CROSS JOIN LATERAL (
-  SELECT LOWER(BTRIM(REPLACE(COALESCE(raw.handle, ''), '@', ''), E' \t\r\n')) AS username
+  SELECT LOWER(BTRIM(REPLACE(COALESCE(raw.elem #>> '{}', ''), '@', ''), E' \t\r\n')) AS username
 ) AS norm
 WHERE jsonb_typeof(kf.metadata) = 'object'
   AND jsonb_typeof(kf.metadata->'dismissed_creators') = 'array'
+  AND jsonb_typeof(raw.elem) = 'string'
   AND norm.username <> ''
-  AND CHAR_LENGTH(norm.username) <= 128
+  AND CHAR_LENGTH(norm.username) <= 50
+  AND norm.username ~ '^[a-z0-9][a-z0-9._-]{1,49}$'
+  AND norm.username !~ '^(preview_|__system_)'
   AND norm.username = LOWER(BTRIM(norm.username))
   AND POSITION('@' IN norm.username) = 0
 ON CONFLICT (workspace_id, folder_id, username) DO NOTHING;
