@@ -92,6 +92,8 @@ export async function runWave2BPinDossierAndRelatedTests() {
     assert.ok(tombUpdSql.includes(`'${bloatKey}'`), `tombstoneMasterPins must strip ${bloatKey} from metadata`);
   }
   assert.equal(tombUpdSql.includes('annotations_with_links'), false, 'tombstoneMasterPins must NEVER strip annotations_with_links');
+  assert.match(tombUpdSql, /\bgains_7d\s*=\s*NULL/i, 'tombstoneMasterPins must null live gains_7d');
+  assert.doesNotMatch(tombUpdSql, /\bgains_(?:5|10|15)d\b/i, 'tombstoneMasterPins must omit retired gains_5d/10d/15d');
 
   // Upstream failure must NOT stamp deep_dna_checked_at or mutate universal_master_pins
   const failSql = createMockSql(() => []);

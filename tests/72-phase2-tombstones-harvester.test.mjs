@@ -50,9 +50,8 @@ import {
 } from '../scripts/lib/taxonomy-harvester-queries.mjs';
 
 const CANONICAL_TAXONOMY_SURFACES = ['all', 'active_serp', 'displaced_vault', 'newborn', 'related'];
-const ALL_EIGHT_VELOCITY_COLS = [
-  'daily_save_velocity', 'daily_repin_velocity', 'delta_saves_24h', 'delta_repins_24h',
-  'gains_5d', 'gains_7d', 'gains_10d', 'gains_15d'
+const ALL_LIVE_VELOCITY_COLS = [
+  'daily_save_velocity', 'daily_repin_velocity', 'delta_saves_24h', 'delta_repins_24h', 'gains_7d'
 ];
 const FORBIDDEN_TAXONOMY_TABLES = [
   ['workspace_watchlist', /\bworkspace_watchlist\b/i],
@@ -67,10 +66,11 @@ function unwrapJsonParam(v) {
   const raw = (v && typeof v === 'object' && 'value' in v) ? v.value : v;
   return typeof raw === 'string' ? JSON.parse(raw) : raw;
 }
-function assertAllEightVelocitiesNulled(sqlText, label) {
-  for (const col of ALL_EIGHT_VELOCITY_COLS) {
+function assertAllLiveVelocitiesNulled(sqlText, label) {
+  for (const col of ALL_LIVE_VELOCITY_COLS) {
     assert.match(sqlText, new RegExp(`${col}\\s*=\\s*NULL`, 'i'), `${label} must null ${col}`);
   }
+  assert.doesNotMatch(sqlText, /\bgains_(?:5|10|15)d\b/i, `${label} must omit retired gains_5d/10d/15d`);
 }
 function assertPureTopicSql(sqlText, label) {
   for (const [name, re] of FORBIDDEN_TAXONOMY_TABLES) {
@@ -110,7 +110,7 @@ describe('72A. Unified HTTP 404/410 Pin Tombstone Persistence Law across All Ser
     const sync410Row = unwrapJsonParam(sync410Upsert.values[0])[0];
     assert.deepEqual([sync410Row.save_count, sync410Row.was_live_scraped, sync410Row.metadata.is_deleted, sync410Row.metadata.deleted_status], [null, true, true, 'deleted_410']);
     const sync410Update = sync410Sql.calls.find((c) => /UPDATE\s+universal_master_pins/i.test(c.sql))?.sql || '';
-    assertAllEightVelocitiesNulled(sync410Update, 'four-pillar-sync 410 UPDATE');
+    assertAllLiveVelocitiesNulled(sync410Update, 'four-pillar-sync 410 UPDATE');
     assert.match(sync410Update, /last_scraped_at\s*=\s*NOW\(\)/i);
     assert.match(sync410Update, /NULLIF\(BTRIM\(metadata->>'deleted_at'\),\s*''\)/i);
     const sync410Disp = sync410Sql.calls.find((c) => /UPDATE\s+keyword_serp_positions/i.test(c.sql))?.sql || '';
@@ -161,7 +161,7 @@ describe('72A. Unified HTTP 404/410 Pin Tombstone Persistence Law across All Ser
     assert.deepEqual([r410.ok, r410.status, r410.confirmed_deleted, r410.is_deleted, r410.deleted_status], [false, 410, true, true, 'deleted_410']);
     assert.deepEqual(txEvents, ['begin', 'commit']);
     const recUpd = baseRecheckSql.calls.find((c) => /UPDATE\s+universal_master_pins/i.test(c.sql))?.sql || '';
-    assertAllEightVelocitiesNulled(recUpd, 'annotations-recheck 410');
+    assertAllLiveVelocitiesNulled(recUpd, 'annotations-recheck 410');
     assert.match(recUpd, /last_scraped_at\s*=\s*NOW\(\)/i);
     assert.match(recUpd, /NULLIF\(BTRIM\(metadata->>'deleted_at'\),\s*''\)/i);
     assert.ok(baseRecheckSql.calls.some((c) => /UPDATE\s+keyword_serp_positions[\s\S]*is_displaced\s*=\s*TRUE/i.test(c.sql)));
@@ -176,7 +176,7 @@ describe('72A. Unified HTTP 404/410 Pin Tombstone Persistence Law across All Ser
     ]);
     assert.equal(upsertedCount, 2);
     const catTombUpd = catSql.calls.find((c) => /UPDATE\s+universal_master_pins\s+ump/i.test(c.sql));
-    assertAllEightVelocitiesNulled(catTombUpd.sql, 'catalog-hydration tombstone UPDATE');
+    assertAllLiveVelocitiesNulled(catTombUpd.sql, 'catalog-hydration tombstone UPDATE');
     assert.match(catTombUpd.sql, /last_scraped_at\s*=\s*NOW\(\)/i);
     const catTombPayload = unwrapJsonParam(catTombUpd.values[0]);
     assert.deepEqual(
@@ -207,7 +207,7 @@ describe('72A. Unified HTTP 404/410 Pin Tombstone Persistence Law across All Ser
     assert.equal(flushSql.calls.some((c) => /INSERT\s+INTO\s+pins_daily_metrics/i.test(c.sql)), false);
     const flushTombCall = flushSql.calls.find((c) => /UPDATE\s+universal_master_pins\s+ump/i.test(c.sql));
     const flushTombUpd = flushTombCall?.sql || '';
-    assertAllEightVelocitiesNulled(flushTombUpd, 'keyword-velocity-flush stampDeletedPinsTx');
+    assertAllLiveVelocitiesNulled(flushTombUpd, 'keyword-velocity-flush stampDeletedPinsTx');
     assert.match(flushTombUpd, /last_scraped_at\s*=\s*NOW\(\)/i);
     assert.equal(unwrapJsonParam(flushTombCall.values[0])[0].meta_patch.deleted_status, 'deleted_410');
     assert.ok(flushSql.calls.some((c) => /UPDATE\s+keyword_serp_positions[\s\S]*is_displaced\s*=\s*TRUE/i.test(c.sql)));
@@ -224,7 +224,7 @@ describe('72A. Unified HTTP 404/410 Pin Tombstone Persistence Law across All Ser
     });
     assert.equal(enrichRes.archived404, 1);
     const enrichUpdCall = enrichSql.calls.find((c) => /UPDATE\s+universal_master_pins\s+ump/i.test(c.sql));
-    assertAllEightVelocitiesNulled(enrichUpdCall.sql, 'cluster-intel-enrichment 410');
+    assertAllLiveVelocitiesNulled(enrichUpdCall.sql, 'cluster-intel-enrichment 410');
     assert.match(enrichUpdCall.sql, /last_scraped_at\s*=\s*NOW\(\)/i);
     assert.equal(unwrapJsonParam(enrichUpdCall.values[0])[0].meta_patch.deleted_status, 'deleted_410');
     assert.ok(enrichSql.calls.some((c) => /UPDATE\s+keyword_serp_positions[\s\S]*is_displaced\s*=\s*TRUE/i.test(c.sql)));
@@ -259,9 +259,10 @@ describe('72A. Unified HTTP 404/410 Pin Tombstone Persistence Law across All Ser
     assert.equal(collectors.masterPinsToSync.length, 1);
     const syncedRec = collectors.masterPinsToSync[0];
     assert.deepEqual(
-      [syncedRec.was_live_scraped, syncedRec.is_deleted, syncedRec.deleted_status, syncedRec.metadata.deleted_at, syncedRec.daily_save_velocity, syncedRec.gains_15d],
+      [syncedRec.was_live_scraped, syncedRec.is_deleted, syncedRec.deleted_status, syncedRec.metadata.deleted_at, syncedRec.daily_save_velocity, syncedRec.gains_7d],
       [true, true, 'deleted_410', '2026-11-12T00:00:00.000Z', null, null]
     );
+    assert.deepEqual(['gains_5d' in syncedRec, 'gains_10d' in syncedRec, 'gains_15d' in syncedRec], [false, false, false]);
     assert.deepEqual(syncedRec.visual_annotations, ['Floral Centerpiece']);
 
     // D. Manual user-ignored search pin removal is strictly distinct from HTTP 404/410 tombstones
@@ -276,13 +277,13 @@ describe('72A. Unified HTTP 404/410 Pin Tombstone Persistence Law across All Ser
     assert.ok(ignSql.calls.some((c) => /DELETE\s+FROM\s+keyword_serp_positions/i.test(c.sql)));
     assert.equal(ignSql.calls.some((c) => /universal_master_pins/i.test(c.sql)), false);
 
-    // E. getKeywordDisplacedPins selects last_scraped_at & formatDisplacedPinRow nulls all 8 velocity/gain fields
+    // E. getKeywordDisplacedPins selects last_scraped_at & formatDisplacedPinRow nulls all 5 live velocity/gain fields
     const dispListSql = createMockSql((q) => (/COUNT\(\*\)::int AS total/i.test(q)
       ? [{ total: 1 }]
       : [{
           pin_id: '720000000015', keyword_id: 14, title: 'Removed Pin With Annotations', save_count: 9100, repin_count: 420,
           last_scraped_at: '2026-11-12T03:00:00.000Z', daily_save_velocity: 33, daily_repin_velocity: 5,
-          delta_saves_24h: 33, delta_repins_24h: 5, gains_5d: 100, gains_7d: 150, gains_10d: 200, gains_15d: 250,
+          delta_saves_24h: 33, delta_repins_24h: 5, gains_7d: 150,
           visual_annotations: ['Craft Room'], metadata: { is_deleted: true, deleted_status: 'deleted_410', deleted_at: '2026-11-10T00:00:00.000Z' }
         }]));
     const dispList = await getKeywordDisplacedPins(dispListSql, 14, { workspaceId: 1 });
@@ -292,10 +293,11 @@ describe('72A. Unified HTTP 404/410 Pin Tombstone Persistence Law across All Ser
       [
         fmtRow.is_deleted, fmtRow.deleted_status, fmtRow.save_count, fmtRow.last_scraped_at,
         fmtRow.daily_save_velocity, fmtRow.daily_repin_velocity, fmtRow.delta_saves_24h, fmtRow.delta_repins_24h,
-        fmtRow.gains_5d, fmtRow.gains_7d, fmtRow.gains_10d, fmtRow.gains_15d
+        fmtRow.gains_7d
       ],
-      [true, 'deleted_410', 9100, '2026-11-12T03:00:00.000Z', null, null, null, null, null, null, null, null]
+      [true, 'deleted_410', 9100, '2026-11-12T03:00:00.000Z', null, null, null, null, null]
     );
+    assert.deepEqual(['gains_5d' in fmtRow, 'gains_10d' in fmtRow, 'gains_15d' in fmtRow], [false, false, false]);
   });
 });
 

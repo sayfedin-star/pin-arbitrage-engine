@@ -74,7 +74,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
           comment_count int, share_count int, reaction_count int,
           is_hydrated boolean, daily_save_velocity double precision, daily_repin_velocity double precision,
           delta_saves_24h bigint, delta_repins_24h bigint,
-          gains_5d bigint, gains_7d bigint, gains_10d bigint, gains_15d bigint,
+          gains_7d bigint,
           is_product boolean, is_video boolean, is_carousel boolean, has_ai_disclosure boolean, is_repin boolean,
           has_explicit_repin_flag boolean,
           creation_method text, upload_provenance text, image_signature text, seo_noindex_reason text,
@@ -94,7 +94,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
           rb.comment_count, rb.share_count, rb.reaction_count,
           rb.is_hydrated, rb.daily_save_velocity, rb.daily_repin_velocity,
           rb.delta_saves_24h, rb.delta_repins_24h,
-          rb.gains_5d, rb.gains_7d, rb.gains_10d, rb.gains_15d,
+          rb.gains_7d,
           rb.is_product, rb.is_video, rb.is_carousel, rb.has_ai_disclosure, rb.is_repin,
           rb.has_explicit_repin_flag AS raw_has_explicit_repin_flag,
           rb.creation_method, rb.upload_provenance, rb.image_signature, rb.seo_noindex_reason,
@@ -207,10 +207,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
             WHEN eb.is_zero_save_drop_anomaly = TRUE THEN COALESCE(eb.prev_ump_is_hydrated, eb.is_hydrated, FALSE)
             ELSE (eb.is_hydrated OR eb.save_count IS NOT NULL)
           END AS effective_is_hydrated,
-          CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::bigint ELSE eb.gains_5d END AS effective_gains_5d,
           CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::bigint ELSE eb.gains_7d END AS effective_gains_7d,
-          CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::bigint ELSE eb.gains_10d END AS effective_gains_10d,
-          CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::bigint ELSE eb.gains_15d END AS effective_gains_15d,
           CASE
             WHEN eb.is_confirmed_deleted = TRUE THEN
               (CASE WHEN jsonb_typeof(eb.metadata) = 'object' THEN eb.metadata ELSE '{}'::jsonb END)

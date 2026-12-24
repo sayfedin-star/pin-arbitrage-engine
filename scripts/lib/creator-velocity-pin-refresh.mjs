@@ -245,7 +245,7 @@ export async function processCreatorCatalogPin(p, options, collectors) {
       created_at_pinterest: p.created_at_pinterest || null,
       saves: null, repins: null, comments: prevComments, share_count: Number(p.ump_shares ?? p.share_count ?? 0),
       velocity: null, daily_save_velocity: null, delta_saves_24h: null, daily_repin_velocity: null, delta_repins_24h: null,
-      gains_5d: null, gains_7d: null, gains_10d: null, gains_15d: null,
+      gains_7d: null,
       is_hydrated: false, is_deleted: true, deleted_status: tombstoneMeta.deleted_status,
       from_hydration_cache: false, was_live_scraped: true,
       metadata: tombstoneMeta

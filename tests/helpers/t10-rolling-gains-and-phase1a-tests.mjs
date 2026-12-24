@@ -23,7 +23,7 @@ import { createMockSql } from './mock-harness.mjs';
 export async function runNewbornRollingGainsPropagationTests() {
   const newbornCreatedAt = '2026-11-14T00:00:00Z';
 
-  // 1. refreshRollingWindowGainsBatch: 48h PDM-driven keyset + created_at_pinterest from UMP -> persists gains_5d === 35, plus clearStaleGlobal decay sweep
+  // 1. refreshRollingWindowGainsBatch: 48h PDM-driven keyset + created_at_pinterest from UMP -> persists gains_7d === 35, plus clearStaleGlobal decay sweep
   const fleetSql = createMockSql((q, vals) => {
     if (/WITH recent_pins AS/i.test(q)) {
       if (vals[1] === '') {
@@ -31,10 +31,7 @@ export async function runNewbornRollingGainsPropagationTests() {
           pin_id: '97000000000001',
           is_hydrated: true,
           created_at_pinterest: newbornCreatedAt,
-          gains_5d: null,
           gains_7d: null,
-          gains_10d: null,
-          gains_15d: null,
           delta_repins_24h: null,
           daily_repin_velocity: 0
         }];
@@ -61,11 +58,15 @@ export async function runNewbornRollingGainsPropagationTests() {
   assert.ok(fleetSql.calls.some((c) => /WITH stale AS[\s\S]*INTERVAL '15 days'/i.test(c.sql)), 'clearStaleGlobal must clear >15d stale gains');
   const fleetUpdateCall = fleetSql.calls.find((c) => /UPDATE universal_master_pins ump[\s\S]*jsonb_to_recordset/i.test(c.sql));
   assert.ok(fleetUpdateCall, 'refreshRollingWindowGainsBatch must persist updated rolling gains to universal_master_pins');
+  for (const call of fleetSql.calls) {
+    assert.doesNotMatch(call.sql, /\bgains_(?:5|10|15)d\b/i, 'refreshRollingWindowGainsBatch SQL must omit retired gains_5d/10d/15d');
+  }
   const fleetChunk = JSON.parse(String(fleetUpdateCall.values[0]));
   assert.equal(fleetChunk[0]?.pin_id, '97000000000001');
-  assert.equal(fleetChunk[0]?.gains_5d, 35, 'refreshRollingWindowGainsBatch must persist gains_5d === 35 for newborn 0->35->35');
+  assert.equal(fleetChunk[0]?.gains_7d, 35, 'refreshRollingWindowGainsBatch must persist gains_7d === 35 for newborn 0->35->35');
+  assert.deepEqual(['gains_5d' in fleetChunk[0], 'gains_10d' in fleetChunk[0], 'gains_15d' in fleetChunk[0]], [false, false, false]);
 
-  // 2. flushToUnifiedPostgres: passes gains_5d === 35 into ingestPinsBatch when created_at_pinterest is only on currentSnap
+  // 2. flushToUnifiedPostgres: delegates rolling gains strictly to Stage 2 refreshRollingWindowGainsBatch
   const flushSql = createMockSql((q) => {
     if (/FROM pins_daily_metrics/i.test(q)) {
       return [
@@ -104,7 +105,8 @@ export async function runNewbornRollingGainsPropagationTests() {
   assert.equal(flushSql.calls.some((c) => /^\s*SELECT[\s\S]*FROM pins_daily_metrics/i.test(c.sql)), false, 'flushToUnifiedPostgres must execute 0 standalone 16d JS PDM SELECTs');
   const flushRows = JSON.parse(String(flushIngestCall.values[0]));
   assert.equal(flushRows[0]?.pin_id, '97000000000002');
-  assert.equal(flushRows[0]?.gains_5d, null, 'flushToUnifiedPostgres delegates rolling gains strictly to Stage 2 refreshRollingWindowGainsBatch');
+  assert.equal(flushRows[0]?.gains_7d, null, 'flushToUnifiedPostgres delegates rolling gains strictly to Stage 2 refreshRollingWindowGainsBatch');
+  assert.deepEqual(['gains_5d' in flushRows[0], 'gains_10d' in flushRows[0], 'gains_15d' in flushRows[0]], [false, false, false]);
 }
 
 export async function runCreatorFleetAndPhase1APurgeTests() {

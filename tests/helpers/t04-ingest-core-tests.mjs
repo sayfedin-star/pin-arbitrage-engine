@@ -60,7 +60,8 @@ export async function runIngestBatchSnowflakeDedupeTests() {
   for (const col of ['comment_count', 'share_count', 'reaction_count']) {
     assert.match(umpQuery.sql, new RegExp(`${col}\\s*=\\s*GREATEST\\(`, 'i'));
   }
-  assert.equal(/\bfirst_saved_at\b|\blast_resaved_at\b/i.test(umpQuery.sql), false, 'ingestPinsBatch must omit dropped first_saved_at and last_resaved_at columns');
+  assert.equal(/\bfirst_saved_at\b|\blast_resaved_at\b|\bgains_(?:5|10|15)d\b/i.test(umpQuery.sql), false, 'ingestPinsBatch must omit dropped first_saved_at, last_resaved_at, and retired gains_5d/10d/15d columns');
+  assert.match(umpQuery.sql, /\bgains_7d\b/i, 'ingestPinsBatch must preserve live gains_7d column');
   assert.equal(/prev\.save_count\s*<\s*100\s+AND\s+rb\.save_count\s*>=\s*500/i.test(umpQuery.sql), false, 'Removed legacy <100 & >=500 SQL divergence must stay absent');
   assert.ok(
     umpQuery.sql.includes("ARRAY['rich_metadata','story_pin_data','carousel_data','embed_data','native_pin_stats','pin_join_annotations','shopping_data','videos','images','raw_pin']::text[]"),

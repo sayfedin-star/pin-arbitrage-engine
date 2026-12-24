@@ -289,10 +289,7 @@ export function postProcessSanitizedDossier(sanitized, range) {
       sanitized.creative.daily_repin_velocity = null;
       sanitized.creative.delta_saves_24h = null;
       sanitized.creative.delta_repins_24h = null;
-      sanitized.creative.gains_5d = null;
       sanitized.creative.gains_7d = null;
-      sanitized.creative.gains_10d = null;
-      sanitized.creative.gains_15d = null;
     } else if (!sanitized.trajectory?.is_day1_baseline && headRow) {
       if (headRow.is_hydration_jump) {
         sanitized.creative.daily_save_velocity = 0;

@@ -136,7 +136,7 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
         image_url, description, alt_text, dominant_color, visual_annotations, created_at_pinterest,
         save_count, repin_count, comment_count, share_count, reaction_count, is_hydrated,
         daily_save_velocity, daily_repin_velocity, delta_saves_24h, delta_repins_24h,
-        gains_5d, gains_7d, gains_10d, gains_15d,
+        gains_7d,
         is_product, is_video, is_carousel, has_ai_disclosure, is_repin,
         creation_method, upload_provenance, image_signature, seo_noindex_reason,
         canonical_pin_id, root_pin_id, root_age_verified,
@@ -153,7 +153,7 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
         cb.effective_save_count, cb.effective_repin_count, cb.effective_comment_count, cb.effective_share_count, cb.effective_reaction_count,
         cb.effective_is_hydrated,
         cb.effective_save_velocity, cb.effective_repin_velocity, cb.true_delta_saves_24h, cb.true_delta_repins_24h,
-        cb.effective_gains_5d, cb.effective_gains_7d, cb.effective_gains_10d, cb.effective_gains_15d,
+        cb.effective_gains_7d,
         COALESCE(cb.is_product, FALSE), COALESCE(cb.is_video, FALSE), COALESCE(cb.is_carousel, FALSE),
         COALESCE(cb.has_ai_disclosure, FALSE), COALESCE(cb.is_repin, FALSE),
         cb.creation_method, COALESCE(NULLIF(TRIM(cb.upload_provenance), ''), 'UNKNOWN'),
@@ -262,10 +262,7 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
         daily_repin_velocity = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::double precision ELSE COALESCE(EXCLUDED.daily_repin_velocity, universal_master_pins.daily_repin_velocity) END,
         delta_saves_24h = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::bigint ELSE COALESCE(EXCLUDED.delta_saves_24h, universal_master_pins.delta_saves_24h) END,
         delta_repins_24h = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::bigint ELSE COALESCE(EXCLUDED.delta_repins_24h, universal_master_pins.delta_repins_24h) END,
-        gains_5d = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::bigint ELSE COALESCE(EXCLUDED.gains_5d, universal_master_pins.gains_5d) END,
         gains_7d = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::bigint ELSE COALESCE(EXCLUDED.gains_7d, universal_master_pins.gains_7d) END,
-        gains_10d = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::bigint ELSE COALESCE(EXCLUDED.gains_10d, universal_master_pins.gains_10d) END,
-        gains_15d = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::bigint ELSE COALESCE(EXCLUDED.gains_15d, universal_master_pins.gains_15d) END,
         is_product = (universal_master_pins.is_product OR COALESCE(EXCLUDED.is_product, FALSE)),
         is_video = (universal_master_pins.is_video OR COALESCE(EXCLUDED.is_video, FALSE)),
         is_carousel = (universal_master_pins.is_carousel OR COALESCE(EXCLUDED.is_carousel, FALSE)),
@@ -308,8 +305,7 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
           ${livePredSql}
           OR universal_master_pins.daily_save_velocity IS NOT NULL OR universal_master_pins.daily_repin_velocity IS NOT NULL
           OR universal_master_pins.delta_saves_24h IS NOT NULL OR universal_master_pins.delta_repins_24h IS NOT NULL
-          OR universal_master_pins.gains_5d IS NOT NULL OR universal_master_pins.gains_7d IS NOT NULL
-          OR universal_master_pins.gains_10d IS NOT NULL OR universal_master_pins.gains_15d IS NOT NULL
+          OR universal_master_pins.gains_7d IS NOT NULL
           OR COALESCE(universal_master_pins.metadata->>'is_deleted', 'false') <> 'true'
           OR COALESCE(universal_master_pins.metadata->>'deleted_status', '') IS DISTINCT FROM COALESCE(EXCLUDED.metadata->>'deleted_status', 'archived_404')
           OR NULLIF(BTRIM(COALESCE(universal_master_pins.metadata->>'deleted_at', '')), '') IS NULL
@@ -360,10 +356,7 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
           OR (EXCLUDED.daily_repin_velocity IS NOT NULL AND EXCLUDED.daily_repin_velocity IS DISTINCT FROM universal_master_pins.daily_repin_velocity)
           OR (EXCLUDED.delta_saves_24h IS NOT NULL AND EXCLUDED.delta_saves_24h IS DISTINCT FROM universal_master_pins.delta_saves_24h)
           OR (EXCLUDED.delta_repins_24h IS NOT NULL AND EXCLUDED.delta_repins_24h IS DISTINCT FROM universal_master_pins.delta_repins_24h)
-          OR (EXCLUDED.gains_5d IS NOT NULL AND EXCLUDED.gains_5d IS DISTINCT FROM universal_master_pins.gains_5d)
           OR (EXCLUDED.gains_7d IS NOT NULL AND EXCLUDED.gains_7d IS DISTINCT FROM universal_master_pins.gains_7d)
-          OR (EXCLUDED.gains_10d IS NOT NULL AND EXCLUDED.gains_10d IS DISTINCT FROM universal_master_pins.gains_10d)
-          OR (EXCLUDED.gains_15d IS NOT NULL AND EXCLUDED.gains_15d IS DISTINCT FROM universal_master_pins.gains_15d)
           OR (EXCLUDED.is_hydrated = TRUE AND universal_master_pins.is_hydrated = FALSE)
           OR (jsonb_array_length(CASE WHEN jsonb_typeof(universal_master_pins.visual_annotations) = 'array' THEN universal_master_pins.visual_annotations ELSE '[]'::jsonb END) = 0 AND jsonb_typeof(EXCLUDED.visual_annotations) = 'array' AND jsonb_array_length(EXCLUDED.visual_annotations) > 0)
           OR (EXCLUDED.created_at_pinterest IS NOT NULL AND EXCLUDED.created_at_pinterest IS DISTINCT FROM universal_master_pins.created_at_pinterest)

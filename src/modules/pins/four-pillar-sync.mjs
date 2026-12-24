@@ -214,10 +214,7 @@ export async function syncPinAcrossAllFourPillars({
       ...(typeof scrapedPin.has_explicit_repin_flag === 'boolean' ? { has_explicit_repin_flag: scrapedPin.has_explicit_repin_flag } : {}),
       ...(isConfirmedDeleted
         ? {
-            gains_5d: null,
             gains_7d: null,
-            gains_10d: null,
-            gains_15d: null,
             is_deleted: true,
             deleted_status: resolvedDeletedStatus,
             deleted_at: resolvedDeletedAt

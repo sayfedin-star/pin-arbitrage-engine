@@ -7,14 +7,14 @@ import { PINTEREST_METRIC_CEILING, PINTEREST_SAVE_CEILING_CAP } from './hydratio
 import { calculateDailyRepinVelocity } from './math-scoring.mjs';
 
 /**
- * Computes authentic rolling save gains (5d, 7d, 10d, 15d) and daily velocity from snapshot history.
- * Enforces strict time-span gates so short-lived pins NEVER clone 1-2 day deltas into 7d/10d/15d windows:
- * - `actualSpanDays >= Math.ceil(windowDays * 0.6)` (>= 3d for 5d, >= 5d for 7d, >= 6d for 10d, >= 9d for 15d)
+ * Computes authentic rolling 7d save gains (`gains_7d`) and daily velocity from snapshot history.
+ * Enforces strict time-span gates so short-lived pins NEVER clone 1-2 day deltas into the 7d window:
+ * - `actualSpanDays >= Math.ceil(windowDays * 0.6)` (>= 5d for 7d)
  * - `Math.abs(snapDaysAgo - windowDays) <= Math.ceil(windowDays * 0.4)`
  *
  * @param {Array<object>} snapshots - Ordered or unordered snapshot array (`recorded_date` or `snapshot_date`)
  * @param {Date|string|null} [refDate=null] - Optional reference date (defaults to latest snapshot date)
- * @returns {object} { daily_save_velocity, delta_saves_24h, daily_repin_velocity, delta_repins_24h, gains_5d, gains_7d, gains_10d, gains_15d }
+ * @returns {object} { daily_save_velocity, delta_saves_24h, daily_repin_velocity, delta_repins_24h, gains_7d }
  */
 export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
   if (!Array.isArray(snapshots) || snapshots.length === 0) {
@@ -23,10 +23,7 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
       delta_saves_24h: null,
       daily_repin_velocity: null,
       delta_repins_24h: null,
-      gains_5d: null,
-      gains_7d: null,
-      gains_10d: null,
-      gains_15d: null
+      gains_7d: null
     };
   }
 
@@ -81,10 +78,7 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
       delta_saves_24h: null,
       daily_repin_velocity: null,
       delta_repins_24h: null,
-      gains_5d: null,
-      gains_7d: null,
-      gains_10d: null,
-      gains_15d: null
+      gains_7d: null
     };
   }
 
@@ -95,10 +89,7 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
       delta_saves_24h: null,
       daily_repin_velocity: null,
       delta_repins_24h: null,
-      gains_5d: null,
-      gains_7d: null,
-      gains_10d: null,
-      gains_15d: null
+      gains_7d: null
     };
   }
 
@@ -262,9 +253,6 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
     delta_saves_24h,
     daily_repin_velocity,
     delta_repins_24h,
-    gains_5d: getGainsForWindow(5),
-    gains_7d: getGainsForWindow(7),
-    gains_10d: getGainsForWindow(10),
-    gains_15d: getGainsForWindow(15)
+    gains_7d: getGainsForWindow(7)
   };
 }

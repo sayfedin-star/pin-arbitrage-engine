@@ -293,7 +293,7 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
         daily_repin_velocity: 12,
         delta_saves_24h: 99,
         delta_repins_24h: 12,
-        gains_5d: 400,
+        gains_7d: 400,
         is_hydrated: true
       },
       trajectoryRows: [
@@ -307,11 +307,12 @@ describe('88. Phase 4 Pillar 4-2 — Pin Dossier Backend Intelligence, Dual Attr
         day1Dossier.creative.delta_saves_24h,
         day1Dossier.creative.daily_repin_velocity,
         day1Dossier.creative.delta_repins_24h,
-        day1Dossier.creative.gains_5d,
+        day1Dossier.creative.gains_7d,
         day1Dossier.trajectory.daily_rows[0].daily_save_velocity
       ],
       [true, null, null, null, null, null, null]
     );
+    assert.deepEqual(['gains_5d' in day1Dossier.creative, 'gains_10d' in day1Dossier.creative, 'gains_15d' in day1Dossier.creative], [false, false, false]);
 
     const relSql = createMockSql(() => []);
     await loadPinRelatedPinsContext(relSql, '880000000501', { workspaceId: 1, search: 'sallysbaking', sort: 'velocity', limit: 25, offset: 0 });

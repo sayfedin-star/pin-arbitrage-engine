@@ -68,10 +68,7 @@ export async function enrichSerpPinsDeepDna({
       p.daily_repin_velocity = null;
       p.delta_saves_24h = null;
       p.delta_repins_24h = null;
-      p.gains_5d = null;
       p.gains_7d = null;
-      p.gains_10d = null;
-      p.gains_15d = null;
       p.metadata = buildCanonicalTombstoneMetadata(p.metadata, deletedAt);
       return false;
     }
@@ -140,10 +137,7 @@ export async function enrichSerpPinsDeepDna({
         p.daily_repin_velocity = null;
         p.delta_saves_24h = null;
         p.delta_repins_24h = null;
-        p.gains_5d = null;
         p.gains_7d = null;
-        p.gains_10d = null;
-        p.gains_15d = null;
         p.has_explicit_saves = false;
         p.metadata = buildCanonicalTombstoneMetadata(p.metadata, deletedAt);
         return;

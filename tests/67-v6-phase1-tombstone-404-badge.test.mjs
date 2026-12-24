@@ -83,8 +83,8 @@ describe('Phase 1 Track 4: Tombstone Preservation, 404 Badge, Queue Quarantine &
       'NULL prev.save_count must NOT flag repin delta as hydration jump'
     );
     const gains = calculateRollingGainsFromSnapshots(snaps, { refDate: '2026-11-10' });
-    assert.equal(gains.gains_5d, 400, 'gains_5d must skip mid-window NULL save_count snapshot');
     assert.equal(gains.gains_7d, 400, 'gains_7d must skip mid-window NULL save_count snapshot');
+    assert.deepEqual(['gains_5d' in gains, 'gains_10d' in gains, 'gains_15d' in gains], [false, false, false]);
     assert.equal(gains.daily_repin_velocity, 4, 'daily_repin_velocity must compute (50-30)/5 = 4');
 
     const { rows: deadRecs, serpRows: deadSerp } = prepareBatchIngestionPayload([{
@@ -96,10 +96,7 @@ describe('Phase 1 Track 4: Tombstone Preservation, 404 Badge, Queue Quarantine &
       daily_repin_velocity: 11,
       delta_saves_24h: 42,
       delta_repins_24h: 11,
-      gains_5d: 100,
       gains_7d: 200,
-      gains_10d: 300,
-      gains_15d: 400,
       is_displaced: false
     }], { workspaceId: 1 });
     const deadNorm = deadRecs[0];
@@ -108,10 +105,11 @@ describe('Phase 1 Track 4: Tombstone Preservation, 404 Badge, Queue Quarantine &
         deadNorm.metadata.is_deleted, deadSerp[0].is_displaced, deadNorm.is_hydrated,
         deadNorm.daily_save_velocity, deadNorm.daily_repin_velocity,
         deadNorm.delta_saves_24h, deadNorm.delta_repins_24h,
-        deadNorm.gains_5d, deadNorm.gains_7d, deadNorm.gains_10d, deadNorm.gains_15d
+        deadNorm.gains_7d
       ],
-      [true, true, false, null, null, null, null, null, null, null, null]
+      [true, true, false, null, null, null, null, null]
     );
+    assert.deepEqual(['gains_5d' in deadNorm, 'gains_10d' in deadNorm, 'gains_15d' in deadNorm], [false, false, false]);
     assert.equal(deadNorm.metadata.is_deleted, true);
     assert.equal(deadNorm.metadata.deleted_status, 'archived_404');
   });
@@ -193,7 +191,7 @@ describe('Phase 1 Track 4: Tombstone Preservation, 404 Badge, Queue Quarantine &
     assert.deepEqual([r503.ok, r503.status, r503.is_deleted ?? false], [false, 503, false]);
     assert.equal(recheck503Sql.calls.length, 0, 'Transient 503 must perform 0 tombstone writes');
 
-    // Newborn harvester-hydration 404 tombstone must clear all 8 velocities/gains and preserve prior deleted_at
+    // Newborn harvester-hydration 404 tombstone must clear all 5 live velocities/gains and preserve prior deleted_at
     const harvSql = createMockSql(() => []);
     const harvCandMap = new Map([['710000000023', { pin_id: '710000000023', daily_save_velocity: 12.5, metadata: { deleted_at: '2026-10-01T00:00:00Z' } }]]);
     await runPinHydrationBatch(
@@ -214,9 +212,10 @@ describe('Phase 1 Track 4: Tombstone Preservation, 404 Badge, Queue Quarantine &
       }
     );
     const harvUpdateSql = harvSql.calls.find((c) => /UPDATE\s+universal_master_pins/i.test(c.sql))?.sql || '';
-    for (const col of ['daily_save_velocity', 'daily_repin_velocity', 'delta_saves_24h', 'delta_repins_24h', 'gains_5d', 'gains_7d', 'gains_10d', 'gains_15d']) {
+    for (const col of ['daily_save_velocity', 'daily_repin_velocity', 'delta_saves_24h', 'delta_repins_24h', 'gains_7d']) {
       assert.match(harvUpdateSql, new RegExp(`${col}\\s*=\\s*NULL`, 'i'), `harvester-hydration 404 must clear ${col} = NULL`);
     }
+    assert.doesNotMatch(harvUpdateSql, /\bgains_(?:5|10|15)d\b/i, 'harvester-hydration 404 must omit retired gains_5d/10d/15d');
     assert.match(harvUpdateSql, /NULLIF\(BTRIM\((?:ump\.)?metadata->>'deleted_at'\),\s*''\)\s+IS\s+NOT\s+NULL/i, 'harvester-hydration 404 must preserve existing deleted_at');
     assert.deepEqual([harvCandMap.get('710000000023')?.daily_save_velocity, harvCandMap.get('710000000023')?.metadata?.deleted_at], [null, '2026-10-01T00:00:00Z']);
   });
@@ -358,12 +357,12 @@ describe('Phase 1 Track 4: Tombstone Preservation, 404 Badge, Queue Quarantine &
         save_count: 10000,
         repin_count: 840,
         daily_save_velocity: 99,
-        gains_5d: 500,
+        gains_7d: 500,
         metadata: { deleted_status: 'deleted_410', deleted_at: '2026-11-01T00:00:00Z' }
       }
     });
     assert.deepEqual(
-      [synth.is_deleted, synth.deleted_status, synth.save_count, synth.repin_count, synth.daily_save_velocity, synth.gains_5d, synth.metadata.is_deleted],
+      [synth.is_deleted, synth.deleted_status, synth.save_count, synth.repin_count, synth.daily_save_velocity, synth.gains_7d, synth.metadata.is_deleted],
       [true, 'archived_404', 10000, 840, null, null, true]
     );
     assert.ok(PIN_DOSSIER_200_SCHEMA.properties.creative.properties.is_deleted);

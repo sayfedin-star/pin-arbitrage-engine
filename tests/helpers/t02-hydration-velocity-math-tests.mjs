@@ -228,6 +228,7 @@ export function runHydrationVelocityConvictionMathTests() {
     { recorded_date: '2026-01-08', save_count: 400, repin_count: 110 }
   ]);
   assert.ok(rolling.gains_7d >= 150);
+  assert.deepEqual(['gains_5d' in rolling, 'gains_10d' in rolling, 'gains_15d' in rolling], [false, false, false]);
 
   const withJump = calculateRollingGainsFromSnapshots([
     { recorded_date: '2026-11-20', save_count: 520, repin_count: 120 },
@@ -253,7 +254,7 @@ export function runHydrationVelocityConvictionMathTests() {
   ], '2026-11-20');
   assert.equal(rgState1Null.daily_save_velocity, 0);
   assert.equal(rgState1Null.delta_saves_24h, null);
-  assert.equal(rgState1Null.gains_5d, null);
+  assert.equal(rgState1Null.gains_7d, null);
 
   const rgState1ZeroUnhyd = calculateRollingGainsFromSnapshots([
     { recorded_date: '2026-11-15', save_count: 0, is_hydrated: false, repin_count: 0 },
@@ -262,7 +263,7 @@ export function runHydrationVelocityConvictionMathTests() {
   ], '2026-11-20');
   assert.equal(rgState1ZeroUnhyd.daily_save_velocity, 0);
   assert.equal(rgState1ZeroUnhyd.delta_saves_24h, null);
-  assert.equal(rgState1ZeroUnhyd.gains_5d, null);
+  assert.equal(rgState1ZeroUnhyd.gains_7d, null);
 
   const rgState1ZeroOmitted = calculateRollingGainsFromSnapshots([
     { recorded_date: '2026-11-15', save_count: 0, repin_count: 0 },
@@ -271,7 +272,7 @@ export function runHydrationVelocityConvictionMathTests() {
   ], '2026-11-20');
   assert.equal(rgState1ZeroOmitted.daily_save_velocity, 0);
   assert.equal(rgState1ZeroOmitted.delta_saves_24h, null);
-  assert.equal(rgState1ZeroOmitted.gains_5d, null);
+  assert.equal(rgState1ZeroOmitted.gains_7d, null);
 
   // State 2: multi-day organic growth from hydrated 0 (0->2->5->7->10->12 and 0->12->24->36->48->60)
   const rgOrganic12 = calculateRollingGainsFromSnapshots([
@@ -282,7 +283,7 @@ export function runHydrationVelocityConvictionMathTests() {
     { recorded_date: '2026-11-19', save_count: 10, is_hydrated: true, repin_count: 4 },
     { recorded_date: '2026-11-20', save_count: 12, is_hydrated: true, repin_count: 5 }
   ], '2026-11-20');
-  assert.equal(rgOrganic12.gains_5d, 12, 'Multi-day organic growth 0->12 from hydrated 0 must yield gains_5d === 12');
+  assert.equal(rgOrganic12.gains_7d, 12, 'Multi-day organic growth 0->12 from hydrated 0 must yield gains_7d === 12');
 
   const rgOrganic60 = calculateRollingGainsFromSnapshots([
     { recorded_date: '2026-11-15', save_count: 0, is_hydrated: true, repin_count: 0 },
@@ -292,15 +293,15 @@ export function runHydrationVelocityConvictionMathTests() {
     { recorded_date: '2026-11-19', save_count: 48, is_hydrated: true, repin_count: 12 },
     { recorded_date: '2026-11-20', save_count: 60, is_hydrated: true, repin_count: 15 }
   ], '2026-11-20');
-  assert.equal(rgOrganic60.gains_5d, 60, 'Multi-day organic growth 0->60 from hydrated 0 must yield gains_5d === 60');
+  assert.equal(rgOrganic60.gains_7d, 60, 'Multi-day organic growth 0->60 from hydrated 0 must yield gains_7d === 60');
 
-  // State 3: single-step spike (0->50 in 1 day with is_hydrated: true over 5-day window) => gains_5d === 0
+  // State 3: single-step spike (0->50 in 1 day with is_hydrated: true over 5-day span) => gains_7d === 0
   const rgSpike50 = calculateRollingGainsFromSnapshots([
     { recorded_date: '2026-11-15', save_count: 0, is_hydrated: true, repin_count: 0 },
     { recorded_date: '2026-11-19', save_count: 0, is_hydrated: true, repin_count: 0 },
     { recorded_date: '2026-11-20', save_count: 50, is_hydrated: true, repin_count: 5 }
   ], '2026-11-20');
-  assert.equal(rgSpike50.gains_5d, 0, 'Single-step 0->50 spike over 5-day window must suppress gains_5d to 0');
+  assert.equal(rgSpike50.gains_7d, 0, 'Single-step 0->50 spike over rolling 7d window must suppress gains_7d to 0');
   assert.equal(rgSpike50.daily_save_velocity, 0);
 
   // 3+ snapshot newborn rolling-gains with created_at_pinterest ONLY on latest snapshot (snaps[0]), same-day dedup & >14d age gate
@@ -310,9 +311,9 @@ export function runHydrationVelocityConvictionMathTests() {
     { recorded_date: '2026-11-15', save_count: 0, repin_count: 0, is_hydrated: true }
   ], '2026-11-20');
   assert.equal(
-    rgNewborn35.gains_5d,
+    rgNewborn35.gains_7d,
     35,
-    '3-snapshot newborn (<=14d) 0->35->35 with created_at_pinterest only on snaps[0] must yield gains_5d === 35'
+    '3-snapshot newborn (<=14d) 0->35->35 with created_at_pinterest only on snaps[0] must yield gains_7d === 35'
   );
 
   // Same-day byDayMap dedup: second 2026-11-20 entry with created_at_pinterest: null & is_hydrated: undefined must preserve both
@@ -323,9 +324,9 @@ export function runHydrationVelocityConvictionMathTests() {
     { recorded_date: '2026-11-15', save_count: 0, repin_count: 0, is_hydrated: true }
   ], '2026-11-20');
   assert.equal(
-    rgNewbornDedup.gains_5d,
+    rgNewbornDedup.gains_7d,
     35,
-    'Same-day dedup with trailing null created_at_pinterest and undefined is_hydrated must preserve gains_5d === 35'
+    'Same-day dedup with trailing null created_at_pinterest and undefined is_hydrated must preserve gains_7d === 35'
   );
 
   // Same-day byDayMap dedup: when both same-day Day-0 entries omit is_hydrated, must NOT fabricate is_hydrated=true
@@ -336,21 +337,21 @@ export function runHydrationVelocityConvictionMathTests() {
     { recorded_date: '2026-11-15', save_count: 0, repin_count: 0 }
   ], '2026-11-20');
   assert.equal(
-    rgOmittedDay0Dedup.gains_5d,
+    rgOmittedDay0Dedup.gains_7d,
     null,
-    'Same-day Day-0 dedup omitting is_hydrated must never fabricate is_hydrated=true (gains_5d === null)'
+    'Same-day Day-0 dedup omitting is_hydrated must never fabricate is_hydrated=true (gains_7d === null)'
   );
 
-  // Age > 14d on identical 0 -> 35 -> 35 history must suppress as State 3 spike (gains_5d === 0)
+  // Age > 14d on identical 0 -> 35 -> 35 history must suppress as State 3 spike (gains_7d === 0)
   const rgOldPin35 = calculateRollingGainsFromSnapshots([
     { recorded_date: '2026-11-20', save_count: 35, repin_count: 8, is_hydrated: true, created_at_pinterest: '2026-01-01T00:00:00Z' },
     { recorded_date: '2026-11-16', save_count: 35, repin_count: 6, is_hydrated: true },
     { recorded_date: '2026-11-15', save_count: 0, repin_count: 0, is_hydrated: true }
   ], '2026-11-20');
   assert.equal(
-    rgOldPin35.gains_5d,
+    rgOldPin35.gains_7d,
     0,
-    'Age > 14d pin on 0->35->35 history must suppress State 3 spike (gains_5d === 0)'
+    'Age > 14d pin on 0->35->35 history must suppress State 3 spike (gains_7d === 0)'
   );
 
   assert.equal(normalizeCeilingMetric(PINTEREST_CEILING_VALUE), PINTEREST_CEILING_VALUE);
