@@ -218,17 +218,9 @@ function assertPlainSettingsObject(val, fieldName) {
   }
 }
 
-const KNOWN_EXT_SURFACE_KEYS = new Set(['search', 'boards', 'idea_page', 'home_feed']);
-const RETIRED_EXT_SURFACE_KEYS = new Set([
-  'related_pins',
-  'default_taxonomy_refresh_days',
-  'default_capsule_mode',
-  'taxonomy_annotation_cooldown_days',
-  'taxonomy_unmapped_retry_days',
-  'taxonomy_min_annotation_pins',
-  'empty_annotation_retry_enabled',
-  'empty_annotation_retry_days',
-  'dismissed_creator_handles'
+const LIVE_EXTRACTION_TARGET_KEYS = new Set([
+  'taxonomy_refresh_days',
+  'taxonomy_scope_include_related'
 ]);
 
 export function assertWorkspaceSettingsPatchObjects(patch = {}) {
@@ -238,8 +230,7 @@ export function assertWorkspaceSettingsPatchObjects(patch = {}) {
 export function extractExtraExtractionTargetKeys(rawExistingExt = {}) {
   const extra = {};
   for (const [k, v] of Object.entries(rawExistingExt || {})) {
-    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-    if (!KNOWN_EXT_SURFACE_KEYS.has(k) && !RETIRED_EXT_SURFACE_KEYS.has(k)) {
+    if (LIVE_EXTRACTION_TARGET_KEYS.has(k)) {
       extra[k] = v;
     }
   }
