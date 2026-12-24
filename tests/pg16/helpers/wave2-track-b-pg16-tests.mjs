@@ -186,7 +186,7 @@ async function proveDualSerpCollisionImmunityAndPromotion(sql) {
     });
 
     const promoCheck = await sql`
-      SELECT pin_id, rank_position, guest_rank_position, last_known_guest_rank, is_displaced
+      SELECT pin_id, rank_position, guest_rank_position, last_known_guest_rank, is_displaced, serp_presence
       FROM public.keyword_serp_positions
       WHERE workspace_id = ${ws.id} AND keyword_id = ${kw.id}
         AND pin_id = ANY(${[pOccDual, pOccGuest, pPromo1, pPromo2]}::text[])
@@ -196,7 +196,7 @@ async function proveDualSerpCollisionImmunityAndPromotion(sql) {
     assert.deepEqual([byPid.get(pPromo1).guest_rank_position, byPid.get(pPromo1).is_displaced], [2, false]);
     assert.deepEqual([byPid.get(pPromo2).guest_rank_position, byPid.get(pPromo2).is_displaced], [5, false]);
     assert.deepEqual([byPid.get(pOccDual).rank_position, byPid.get(pOccDual).guest_rank_position, byPid.get(pOccDual).last_known_guest_rank, byPid.get(pOccDual).is_displaced], [4, null, 2, false], 'Dual occupant keeps Auth slot');
-    assert.deepEqual([byPid.get(pOccGuest).rank_position, byPid.get(pOccGuest).guest_rank_position, byPid.get(pOccGuest).last_known_guest_rank, byPid.get(pOccGuest).is_displaced], [null, null, 5, true], 'Guest-only occupant displaces to Vault');
+    assert.deepEqual([byPid.get(pOccGuest).rank_position, byPid.get(pOccGuest).guest_rank_position, byPid.get(pOccGuest).last_known_guest_rank, byPid.get(pOccGuest).is_displaced, byPid.get(pOccGuest).serp_presence], [null, null, 5, false, 'grace'], 'Guest-only occupant vacates slot into 2-day grace');
 
     // 1D. upsertSerpPositionsBatch displaces non-batch ksp Auth occupant + ksgu Guest occupant & deduplicates intra-batch tie
     await sql`
@@ -212,11 +212,11 @@ async function proveDualSerpCollisionImmunityAndPromotion(sql) {
       ]);
     });
     const [ksguVacated] = await sql`
-      SELECT guest_rank_position, last_known_guest_rank, is_displaced
+      SELECT guest_rank_position, last_known_guest_rank, is_displaced, guest_last_miss_date
       FROM public.keyword_serp_guest_unresolved
       WHERE workspace_id = ${ws.id} AND keyword_id = ${kw.id} AND image_signature = ${SIG_2};
     `;
-    assert.deepEqual([ksguVacated.guest_rank_position, ksguVacated.last_known_guest_rank, ksguVacated.is_displaced], [null, 7, true]);
+    assert.deepEqual([ksguVacated.guest_rank_position, ksguVacated.last_known_guest_rank, ksguVacated.is_displaced, Boolean(ksguVacated.guest_last_miss_date)], [null, 7, false, true]);
     const batchCheck = await sql`
       SELECT pin_id, rank_position, guest_rank_position, is_displaced
       FROM public.keyword_serp_positions
@@ -352,14 +352,14 @@ async function proveF12PromotedAndDailyHistoryHotNoOps(sql) {
     assert.equal(row4.ctid, row3.ctid);
     assert.equal(Number(row4.xact_upd), Number(row3.xact_upd));
 
-    // Backdating last_seen_at > 1h triggers throttle refresh
+    // Wave 1 Option A: same-UTC-day re-sighting never churns; prior-UTC-day rollover increments ad_seen_count
     await tx`
       UPDATE public.keyword_serp_promoted_pins
-      SET last_seen_at = NOW() - INTERVAL '2 hours'
+      SET last_seen_at = NOW() - INTERVAL '25 hours'
       WHERE workspace_id = ${ws.id} AND keyword_id = ${kw.id} AND ad_identity_key = ${adPin};
     `;
-    const [beforeThrottle] = await tx`
-      SELECT ctid::text AS ctid, last_seen_at
+    const [beforeRollover] = await tx`
+      SELECT ctid::text AS ctid, last_seen_at, ad_seen_count
       FROM public.keyword_serp_promoted_pins
       WHERE workspace_id = ${ws.id} AND keyword_id = ${kw.id} AND ad_identity_key = ${adPin};
     `;
@@ -367,13 +367,14 @@ async function proveF12PromotedAndDailyHistoryHotNoOps(sql) {
       workspaceId: ws.id, keywordId: kw.id,
       authPromoted: [{ pin_id: adPin, slot: 2, advertiser_name: 'Linen Co', title: 'Organic Apron' }]
     });
-    const [afterThrottle] = await tx`
-      SELECT ctid::text AS ctid, last_seen_at
+    const [afterRollover] = await tx`
+      SELECT ctid::text AS ctid, last_seen_at, ad_seen_count
       FROM public.keyword_serp_promoted_pins
       WHERE workspace_id = ${ws.id} AND keyword_id = ${kw.id} AND ad_identity_key = ${adPin};
     `;
-    assert.notEqual(afterThrottle.ctid, beforeThrottle.ctid, 'Expired >1h throttle must refresh last_seen_at');
-    assert.ok(new Date(afterThrottle.last_seen_at).getTime() > new Date(beforeThrottle.last_seen_at).getTime());
+    assert.notEqual(afterRollover.ctid, beforeRollover.ctid, 'Prior UTC day sighting must roll over ad_seen_count');
+    assert.equal(Number(afterRollover.ad_seen_count), Number(beforeRollover.ad_seen_count) + 1);
+    assert.ok(new Date(afterRollover.last_seen_at).getTime() > new Date(beforeRollover.last_seen_at).getTime());
 
     // 4. keyword_serp_daily_history HOT no-op on identical re-upsert
     const todayUtc = new Date().toISOString().slice(0, 10);

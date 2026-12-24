@@ -132,15 +132,29 @@ describe('112.1 P0-3 Uniform [5, 50] serp_top_n Ceiling & <= 2 Pages', () => {
       async () => okJson(mkSerpPage(++calls25 * 100, 25, `bm_${calls25}`)),
       () => fetchSerpSearchPages({ query: 'minimalist lamp', targetCount: 25, maxPages: 8, mode: 'guest', rawCookie: '' })
     );
-    assert.equal(calls25, 1, 'targetCount <= 25 must fetch at most 1 page');
+    assert.equal(calls25, 1, 'targetCount <= 25 with 25 organic pins must stop after 1 page');
     assert.equal(res25.organicPinsCollected, 25);
+
+    let callsAdStarved = 0;
+    const resAdStarved = await withMockedGlobalFetch(
+      async () => {
+        const p = ++callsAdStarved;
+        const results = [
+          ...Array.from({ length: 10 }, (_, i) => ({ type: 'pin', id: String(200000000000 + p * 100 + i), title: `O${p}-${i}` })),
+          ...Array.from({ length: 15 }, (_, i) => ({ type: 'pin', id: String(300000000000 + p * 100 + i), is_promoted: true, title: `A${p}-${i}` }))
+        ];
+        return okJson({ resource_response: { bookmark: `bm_ad_${p}`, data: { results } } });
+      },
+      () => fetchSerpSearchPages({ query: 'minimalist lamp', targetCount: 25, mode: 'guest', rawCookie: '', skipTopEnrich: true })
+    );
+    assert.deepEqual([callsAdStarved, resAdStarved.organicPinsCollected >= 25], [3, true], 'ad-starved Page 1 must top up across 3 pages');
 
     let calls200 = 0;
     const res200 = await withMockedGlobalFetch(
       async () => okJson(mkSerpPage(++calls200 * 100, 25, `bm_${calls200}`)),
       () => fetchSerpSearchPages({ query: 'minimalist lamp', targetCount: 200, maxPages: 12, mode: 'guest', rawCookie: '' })
     );
-    assert.equal(calls200, 2, 'targetCount > 25 must cap at <= 2 pages');
+    assert.equal(calls200, 2, 'targetCount > 25 with 25 organic/page stops at 2 pages (50 organic cap)');
     assert.equal(res200.organicPinsCollected, 50, 'pins harvested must cap at 50');
 
     const dispatched = [];
@@ -463,12 +477,8 @@ describe('112.5 R2-5 & Batch 2 Opt-In 3-Class Retention Pruner Hardening', () =>
     assert.ok(okSql.calls.some((c) => /DELETE FROM keyword_popular_pins_history/i.test(c.sql) && /MIN\(k2\.recorded_date\)[\s\S]*MAX\(k2\.recorded_date\)/i.test(c.sql)));
     assert.ok(okSql.calls.some((c) => /DELETE FROM keyword_expansions/i.test(c.sql) && /'suggested',\s*'dismissed'/i.test(c.sql)));
 
-    const fatalTrendsSql = createMockSql((q) => {
-      if (/DELETE FROM trends_cache/i.test(q)) throw makePgFatalErr('42P01', 'trends missing');
-      return [];
-    });
+    const fatalTrendsSql = createMockSql((q) => { if (/DELETE FROM trends_cache/i.test(q)) throw makePgFatalErr('42P01', 'trends missing'); return []; });
     await assert.rejects(() => runTelemetryRetentionPruner(fatalTrendsSql), (e) => e?.code === '42P01');
-
     const fatalBatchSql = createMockSql((q) => {
       if (/FROM workspace_settings[\s\S]*retention_enabled\s*=\s*TRUE/i.test(q)) return [{ workspace_id: 1, retention_days: 95 }];
       if (/DELETE FROM pins_daily_metrics/i.test(q)) throw makePgFatalErr('22P02', 'invalid date');

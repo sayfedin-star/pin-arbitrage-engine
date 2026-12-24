@@ -391,7 +391,7 @@ describe('126.4 — Watchlist Sync, Settings Boot TTI ([#14]) & Cmd+K / Switcher
         success: true, workspace_id: 2,
         settings: {
           max_pin_age_days: 30, min_repin_count: 1500, default_serp_top_n: 25,
-          retention_enabled: false, retention_days: 95,
+          retention_enabled: false, retention_days: 95, capture_promoted_ads: false,
           pin_graph_rules: { min_repins: 100 },
           taxonomy_refresh_days: 7, taxonomy_scope_include_related: true
         },

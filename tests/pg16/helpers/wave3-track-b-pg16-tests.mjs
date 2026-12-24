@@ -98,7 +98,8 @@ async function testSinglePassPromotedAdsAndXss(tx) {
   assert.equal(page1.promoted_pins.length, 1);
   const first = page1.promoted_pins[0];
   assert.equal(first.pin_id, pinId);
-  assert.equal(first.has_dossier, true);
+  assert.equal(first.has_dossier, false, 'Wave 1 decouples promoted-only pins from organic dossier links (0 404s)');
+  assert.equal(first.internal_pin_href, null);
   assert.equal(first.destination_url, '');
   assert.equal(first.dominant_color, null);
   assert.ok(!first.title.includes('<script>'));

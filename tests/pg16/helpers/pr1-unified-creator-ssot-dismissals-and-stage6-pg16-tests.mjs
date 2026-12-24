@@ -99,7 +99,7 @@ async function proveMigration010ContractsOnPg16(sql) {
     const f1 = await runMigrations({ sqlClient: sql, force: true });
     const f2 = await runMigrations({ sqlClient: sql, force: true });
     const noop = await runMigrations({ sqlClient: sql });
-    assert.deepEqual([f1.applied, f2.applied, noop.applied, noop.skipped], [10, 10, 0, 10]);
+    assert.deepEqual([f1.applied, f2.applied, noop.applied, noop.skipped], [11, 11, 0, 11]);
 
     const wdcRows = await sql`
       SELECT folder_id, username FROM public.workspace_dismissed_creators

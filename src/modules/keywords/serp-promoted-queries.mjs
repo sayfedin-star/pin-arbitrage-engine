@@ -167,7 +167,7 @@ export async function listFolderPromotedPins(sql, folderId, {
       ),
       promoted_page AS MATERIALIZED (
         SELECT kspp.workspace_id, kspp.keyword_id, kspp.keyword,
-          COALESCE(kspp.matched_keywords, ARRAY[]::text[])[1:12] AS matched_keywords,
+          (COALESCE(kspp.matched_keywords, ARRAY[]::text[]))[1:12] AS matched_keywords,
           kspp.matched_keywords_count, kspp.total_ad_sightings, kspp.creative_key,
           kspp.ad_identity_key, kspp.pin_id, kspp.image_signature, kspp.last_auth_slot, kspp.last_guest_slot, kspp.best_slot,
           kspp.ad_seen_count, kspp.is_active_latest, kspp.advertiser_name, kspp.promoter_username, kspp.ad_match_reason,

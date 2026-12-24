@@ -226,6 +226,7 @@ export function registerPhase4S2bTaxonomyFleetTests() {
             }
           ];
         }
+        if (/UPDATE tracked_keywords/i.test(q) && /tk_slugs/i.test(q)) return [];
         if (/UPDATE tracked_keywords/i.test(q)) return [{ id: 1 }, { id: 2 }];
         if (/UPDATE keyword_expansions/i.test(q)) return [{ id: 10 }, { id: 11 }, { id: 12 }];
         if (/FROM keyword_folders kf/i.test(q) && /WHERE kf\.id =/i.test(q)) {
@@ -260,7 +261,8 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       assert.equal(stampedMeta?.taxonomy_sync_summary?.unmapped, 98);
       assert.equal(stampedMeta?.taxonomy_sync_summary?.pending, 12);
       assert.equal(stampedMeta?.taxonomy_sync_summary?.total, 420);
-      assert.equal(queries.filter((q) => /UPDATE tracked_keywords/i.test(q)).length, 1, 'Consolidated single batch UPDATE on tracked_keywords');
+      assert.equal(queries.filter((q) => /UPDATE tracked_keywords/i.test(q) && !/tk_slugs/i.test(q)).length, 1, 'Consolidated single batch UPDATE on tracked_keywords');
+      assert.equal(queries.filter((q) => /UPDATE tracked_keywords/i.test(q) && /tk_slugs/i.test(q)).length, 1, 'Unconditional taxonomy reconciliation pass on tracked_keywords');
       assert.equal(queries.filter((q) => /UPDATE keyword_expansions/i.test(q)).length, 1, 'Consolidated single batch UPDATE on keyword_expansions');
 
       // P1-2 + P3-1: multi-folder finalize scopes per-folder processed & drops unverified legacy 0 search_volume
@@ -270,7 +272,7 @@ export function registerPhase4S2bTaxonomyFleetTests() {
         if (/FROM pinterest_interest_taxonomy/i.test(q)) {
           return [{ slug: 'legacy-zero', mapped: true, interest_id: '98009', name: 'Legacy Zero', search_volume: 0, has_explicit_volume: false, breadcrumbs: [], updated_at: new Date().toISOString() }];
         }
-        if (/UPDATE tracked_keywords/i.test(q)) {
+        if (/UPDATE tracked_keywords/i.test(q) && !/tk_slugs/i.test(q)) {
           syncedKwVol = vals[0];
           return [{ id: 9 }];
         }

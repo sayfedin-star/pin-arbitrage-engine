@@ -123,16 +123,16 @@ async function proveFourTablePromotionAndSkipLocked(sql, databaseUrl) {
     assert.equal(promoted.length, 1, 'Expected 1 ksgu row deleted & promoted for SIG_A');
     assert.equal(promoted[0].image_signature, SIG_A);
 
-    // Verify (1a) occupant pOcc cleanly displaced & pA holds guest slot 2
+    // Verify (1a) occupant pOcc cleanly vacates slot into 2-day grace & pA holds guest slot 2
     const kspRows = await sql`
-      SELECT pin_id, guest_rank_position, last_known_guest_rank, is_displaced
+      SELECT pin_id, guest_rank_position, last_known_guest_rank, is_displaced, serp_presence
       FROM public.keyword_serp_positions
       WHERE workspace_id = ${wsId} AND keyword_id = ${kw1.id}
       ORDER BY pin_id ASC;
     `;
     const occAfter = kspRows.find((r) => r.pin_id === pOcc);
     const pAAfter = kspRows.find((r) => r.pin_id === pA);
-    assert.deepEqual([occAfter.guest_rank_position, occAfter.last_known_guest_rank, occAfter.is_displaced], [null, 2, true]);
+    assert.deepEqual([occAfter.guest_rank_position, occAfter.last_known_guest_rank, occAfter.is_displaced, occAfter.serp_presence], [null, 2, false, 'grace']);
     assert.deepEqual([pAAfter.guest_rank_position, pAAfter.is_displaced], [2, false]);
 
     // Verify (1b) ksgu cleared for SIG_A

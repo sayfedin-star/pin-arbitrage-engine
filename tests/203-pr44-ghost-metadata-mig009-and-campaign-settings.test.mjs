@@ -83,8 +83,8 @@ describe('203.1 Migration 009_purge_ghost_metadata_and_dead_gains.sql Hygiene & 
 
     const text = raw.toString('utf8');
     const files = getMigrationFiles();
-    assert.equal(files.length, 10);
-    assert.equal(CANONICAL_V6_MIGRATIONS.length, 10);
+    assert.equal(files.length, 11);
+    assert.equal(CANONICAL_V6_MIGRATIONS.length, 11);
     assert.deepEqual(CANONICAL_V6_MIGRATIONS.find((m) => m.version === '009'), { version: '009', name: 'purge_ghost_metadata_and_dead_gains' });
 
     const mig009 = files.find((f) => f.version === '009');
@@ -117,7 +117,7 @@ describe('203.1 Migration 009_purge_ghost_metadata_and_dead_gains.sql Hygiene & 
 
     const parity = verifyMigrationsDirectoryParity();
     assert.equal(parity.ok, true, `Migration parity failed: ${parity.violations.join('; ')}`);
-    assert.equal(parity.migrations.length, 10);
+    assert.equal(parity.migrations.length, 11);
     assert.equal(parity.migrations.includes('009_purge_ghost_metadata_and_dead_gains.sql'), true);
 
     const txStmts = [];

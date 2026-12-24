@@ -150,8 +150,8 @@ async function provePillar1DeadlockAndPkRetention(sql, databaseUrl) {
     await runInRetryableTx(sql, (tx) => upsertSerpPositionsBatch(tx, [{
       workspace_id: wsId, keyword_id: kw.id, pin_id: pSlotNew, rank_position: 1, guest_rank_position: 5, is_displaced: false
     }]));
-    const [dispKsgu] = await sql`SELECT guest_rank_position, is_displaced FROM public.keyword_serp_guest_unresolved WHERE workspace_id = ${wsId} AND keyword_id = ${kw.id} AND image_signature = ${SIG_DISP};`;
-    assert.deepEqual([dispKsgu.guest_rank_position, dispKsgu.is_displaced], [null, true], 'upsertSerpPositionsBatch must displace colliding ksgu slot before ksp upsert');
+    const [dispKsgu] = await sql`SELECT guest_rank_position, is_displaced, guest_last_miss_date FROM public.keyword_serp_guest_unresolved WHERE workspace_id = ${wsId} AND keyword_id = ${kw.id} AND image_signature = ${SIG_DISP};`;
+    assert.deepEqual([dispKsgu.guest_rank_position, dispKsgu.is_displaced, Boolean(dispKsgu.guest_last_miss_date)], [null, false, true], 'upsertSerpPositionsBatch must vacate colliding ksgu slot into grace before ksp upsert');
   } finally {
     await s1.end({ timeout: 5 });
     await s2.end({ timeout: 5 });
