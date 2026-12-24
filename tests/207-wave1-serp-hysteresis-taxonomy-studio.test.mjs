@@ -36,6 +36,8 @@ import {
 } from '../src/modules/keywords/serp-eviction-ssot.mjs';
 import { deriveDisplacedOrigin } from '../src/domain/dual-serp-origin.mjs';
 import { effectiveSerpTopNSql } from '../src/lib/sql-guards.mjs';
+import { fetchCreatorPinsFacetsAndTotals } from '../src/modules/creators/creator-pins-list-facets.mjs';
+import { syncPinAcrossAllFourPillars } from '../src/modules/pins/four-pillar-sync.mjs';
 import { getKeywordSERPComparison, listKeywords } from '../src/modules/keywords/serp-dossier-service.mjs';
 import { reconcileTrackedKeywordsFromTaxonomy } from '../src/modules/keywords/taxonomy-service.mjs';
 import { finalizeTaxonomyHarvest } from '../scripts/lib/taxonomy-harvester-sync.mjs';
@@ -389,5 +391,41 @@ describe('207.4 Taxonomy SSOT & SERP Studio SSOT (auth_movement, scope_counts, t
     assert.equal(vm.getGraceLabel(gracePin), 'Holding · Last #7');
     assert.equal(vm.getPrimaryRankLabel(gracePin), 'Holding · Last #7');
     assert.equal(vm.getPinRankMovement(gracePin), 0);
+
+    // 5. Forensic audit regression checks: ksgu 'grace' UI + creator facets + four-pillar-sync 'grace' parity
+    const unresGracePin = {
+      pin_id: '', image_signature: 'b'.repeat(32), is_unresolved_guest: true, is_displaced: false,
+      serp_presence: 'guest_unresolved', rank_position: null, guest_rank_position: null, last_known_guest_rank: 6
+    };
+    const unresActivePin = {
+      pin_id: '', image_signature: 'd'.repeat(32), is_unresolved_guest: true, is_displaced: false,
+      serp_presence: 'guest_unresolved', rank_position: null, guest_rank_position: 4, last_known_guest_rank: 4
+    };
+    assert.deepEqual(
+      [vm.getPinPresence(unresGracePin), vm.isPinInGrace(unresGracePin), vm.getPrimaryRankLabel(unresGracePin), vm.getEffectiveSortRank(unresGracePin), vm.getPinRankMovement(unresGracePin)],
+      ['guest_unresolved', true, 'Holding · Last #6', 5006, 0]
+    );
+    assert.deepEqual(
+      [vm.getPinPresence(unresActivePin), vm.isPinInGrace(unresActivePin), vm.getPrimaryRankLabel(unresActivePin)],
+      ['guest_unresolved', false, 'Guest #4']
+    );
+
+    const facetSql = createMockSql(() => [{ catalog_total: 1, active_serp_total: 1, vault_serp_total: 0, boards_json: '[]' }]);
+    await fetchCreatorPinsFacetsAndTotals(facetSql, { numericId: 7, normCreatorUser: 'hyst_creator', wid: 2 });
+    assert.match(facetSql.calls[0].sql, /BOOL_OR\(ksp_sub\.is_displaced = FALSE\) AS has_active_serp/i);
+
+    const fpSql = createMockSql((q) => {
+      if (/FROM keyword_serp_positions ksp[\s\S]*ksp\.is_displaced = FALSE/i.test(q)) {
+        return [{ keyword_id: 50, rank_position: null, is_displaced: false, last_known_rank: 7, save_count: 500, is_hydrated: true, ump_metadata: {} }];
+      }
+      return [];
+    });
+    await syncPinAcrossAllFourPillars({
+      sql: fpSql, pinId: '100000000006', workspaceId: 2,
+      scrapedPin: { id: '100000000006', title: 'Grace Pin', save_count: 520, is_hydrated: true },
+      fetchUniversalPinDossier: async () => ({ success: true })
+    });
+    const targetQ = fpSql.calls.find((c) => /FROM keyword_serp_positions ksp[\s\S]*ksp\.is_displaced = FALSE/i.test(c.sql))?.sql || '';
+    assert.ok(targetQ.length > 0 && !/ksp\.rank_position IS NOT NULL OR ksp\.guest_rank_position IS NOT NULL/i.test(targetQ));
   });
 });

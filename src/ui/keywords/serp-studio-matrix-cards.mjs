@@ -65,7 +65,10 @@ export function renderSerpStudioMatrixCards() {
                       </template>
                       <template x-if="!pin.is_displaced">
                         <div class="absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1">
-                          <template x-if="pin.guest_rank_position != null">
+                          <template x-if="isPinInGrace(pin)">
+                            <span class="px-2 py-0.5 rounded-lg kw-amb kw-n font-bold text-[10px]" x-text="getGraceLabel(pin)"></span>
+                          </template>
+                          <template x-if="!isPinInGrace(pin) && pin.guest_rank_position != null">
                             <span class="px-2 py-0.5 rounded-lg bg-sky-900/90 text-sky-100 kw-n font-bold text-[10px]" x-text="'Guest #' + pin.guest_rank_position"></span>
                           </template>
                         </div>

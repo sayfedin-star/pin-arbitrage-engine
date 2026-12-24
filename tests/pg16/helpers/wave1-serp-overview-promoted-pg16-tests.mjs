@@ -29,6 +29,8 @@ import { buildCampaignPinMembershipUnionSql } from '../../../src/modules/workspa
 import { queryWorkspaceAnchoredActiveSerpPins } from '../../../src/modules/keywords/serp-dossier-queries.mjs';
 import { consolidateFolderCluster } from '../../../scripts/lib/keyword-fleet-consolidate-modes.mjs';
 import { removeCampaignTrackedPin } from '../../../src/modules/workspaces/campaign-tracking-dismiss.mjs';
+import { fetchCreatorPinsFacetsAndTotals } from '../../../src/modules/creators/creator-pins-list-facets.mjs';
+import { syncPinAcrossAllFourPillars } from '../../../src/modules/pins/four-pillar-sync.mjs';
 import { queryAutocompletePins } from '../../../src/modules/search/autocomplete-queries.mjs';
 import { normalizeAutocompleteQuery } from '../../../src/modules/search/autocomplete-service.mjs';
 import { fetchActiveSerpKeywords } from '../../../scripts/lib/keyword-fleet-dispatch-queries.mjs';
@@ -162,13 +164,13 @@ async function proveDualSerpHysteresisAndZeroLimboParity(sql) {
     ];
     const [sigPromo, sigKsgu] = ['e'.repeat(32), 'd'.repeat(32)];
     await tx`
-      INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, save_count, daily_save_velocity, is_hydrated, pin_status, deleted_at, image_signature) VALUES
-        (${pAuth}, 'Hyst Auth Pin', 'hyst.example', 500, 12, TRUE, 'live', NULL, ${'1'.repeat(32)}),
-        (${pSwap}, 'Hyst Swap Pin', 'hyst.example', 400, 10, TRUE, 'live', NULL, ${'2'.repeat(32)}),
-        (${pDual}, 'Hyst Dual Pin', 'hyst.example', 450, 11, TRUE, 'live', NULL, ${'3'.repeat(32)}),
-        (${pTomb}, 'Hyst Tomb Pin', 'hyst.example', 300, 5, TRUE, 'archived_404', NOW(), ${'4'.repeat(32)}),
-        (${pIgn}, 'Hyst Ign Pin', 'hyst.example', 300, 5, TRUE, 'live', NULL, ${'5'.repeat(32)}),
-        (${pPromo}, 'Hyst Promo Pin', 'hyst.example', 600, 15, TRUE, 'live', NULL, ${sigPromo});
+      INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, creator_username, save_count, daily_save_velocity, is_hydrated, pin_status, deleted_at, image_signature) VALUES
+        (${pAuth}, 'Hyst Auth Pin', 'hyst.example', 'hyst_creator', 500, 12, TRUE, 'live', NULL, ${'1'.repeat(32)}),
+        (${pSwap}, 'Hyst Swap Pin', 'hyst.example', NULL, 400, 10, TRUE, 'live', NULL, ${'2'.repeat(32)}),
+        (${pDual}, 'Hyst Dual Pin', 'hyst.example', NULL, 450, 11, TRUE, 'live', NULL, ${'3'.repeat(32)}),
+        (${pTomb}, 'Hyst Tomb Pin', 'hyst.example', NULL, 300, 5, TRUE, 'archived_404', NOW(), ${'4'.repeat(32)}),
+        (${pIgn}, 'Hyst Ign Pin', 'hyst.example', NULL, 300, 5, TRUE, 'live', NULL, ${'5'.repeat(32)}),
+        (${pPromo}, 'Hyst Promo Pin', 'hyst.example', NULL, 600, 15, TRUE, 'live', NULL, ${sigPromo});
     `;
     const day0 = (await tx`SELECT (NOW() AT TIME ZONE 'UTC')::date::text AS d;`)[0].d;
     const [day1, day2] = [addUtcDays(day0, 1), addUtcDays(day0, 2)];
@@ -218,6 +220,14 @@ async function proveDualSerpHysteresisAndZeroLimboParity(sql) {
     assert.equal(dismRes.removed, 0, 'Grace pin must not be prematurely dismissed');
     const acPins = await queryAutocompletePins(tx, { wid, norm: normalizeAutocompleteQuery('Hyst Auth'), lim: 5 });
     assert.equal(acPins.some((r) => r.pin_id === pAuth), true);
+
+    // Creator Studio facets & four-pillar-sync 'grace' parity (active_serp_total=1, vault_serp_total=0)
+    const [hystCp] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES ('hyst_creator', 'Hyst Creator', 'active') RETURNING id;`;
+    await tx`INSERT INTO public.workspace_creator_tracked_pins (workspace_id, competitor_id, pin_id, is_active) VALUES (${wid}, ${hystCp.id}, ${pAuth}, TRUE);`;
+    const facets = await fetchCreatorPinsFacetsAndTotals(tx, { numericId: hystCp.id, normCreatorUser: 'hyst_creator', wid });
+    assert.deepEqual([facets.unfilteredRow.active_serp_total, facets.unfilteredRow.vault_serp_total], [1, 0]);
+    const syncRes = await syncPinAcrossAllFourPillars({ sql: tx, pinId: pAuth, workspaceId: wid, scrapedPin: { id: pAuth, title: 'Hyst Auth Pin', save_count: 540, is_hydrated: true }, fetchUniversalPinDossier: async () => ({ success: true }) });
+    assert.equal(syncRes?.success, true);
 
     // Promote a 'grace' ksgu row into ksp without 23514 crash
     await tx`

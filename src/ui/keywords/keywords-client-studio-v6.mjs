@@ -243,7 +243,9 @@ export function getKeywordsClientStudioV6Members() {
         },
 
         isPinInGrace(pin) {
-          return Boolean(pin && !pin.is_displaced && !pin.is_newborn_only && this.getPinPresence(pin) === 'grace');
+          if (!pin || pin.is_displaced || pin.is_newborn_only) return false;
+          if (this.getPinPresence(pin) === 'grace') return true;
+          return Boolean(pin.is_unresolved_guest && (pin.guest_rank_position === null || pin.guest_rank_position === undefined || pin.guest_rank_position === ''));
         },
 
         getGraceLabel(pin) {

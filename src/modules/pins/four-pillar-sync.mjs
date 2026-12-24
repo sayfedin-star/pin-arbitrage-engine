@@ -80,8 +80,7 @@ export async function syncPinAcrossAllFourPillars({
       LEFT JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE ksp.pin_id = ${cleanPinId}
         AND (${cleanWid}::int IS NULL OR ksp.workspace_id = ${cleanWid})
-        AND ksp.is_displaced = FALSE
-        AND (ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL);
+        AND ksp.is_displaced = FALSE;
     `;
 
     const displacedRows = await tx`
