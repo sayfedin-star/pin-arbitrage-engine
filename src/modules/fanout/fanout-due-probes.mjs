@@ -17,10 +17,7 @@ import {
   TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL,
   trackedCreatorPinWatchlistGuardSql
 } from '../../lib/sql-guards.mjs';
-import {
-  LIVE_MASTER_PIN_PREDICATE_SQL,
-  liveMasterPinPredicateSql
-} from '../../lib/live-pin-sql.mjs';
+import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
 import { interestSlugPgExprSql } from '../../domain/interest-slug.mjs';
 import {
   canonicalExternalDomainSqlExpr,
@@ -32,10 +29,7 @@ import {
   fragSqlAdapter
 } from '../../lib/sql-fragments.mjs';
 import { campaignNotDismissedPinSql } from '../workspaces/campaign-scope-sql.mjs';
-import {
-  buildPinCreatorHandlesLateralSql,
-  buildWorkspaceActiveDiscoveryPinIdsSql
-} from '../keywords/campaign-creators-surface-sql.mjs';
+import { buildActiveNonDismissedDiscoveryHandlesSql } from '../keywords/campaign-creators-surface-sql.mjs';
 import { buildWhoisDueWhereFrag, buildAdsDueWhereFrag } from '../domains/enrichment-scope-sql.mjs';
 import {
   buildValidCreatorHandleWhereSql,
@@ -85,13 +79,7 @@ export async function probeCreatorsDue(sql, { workspaceId, folderId = null } = {
 
   const validPred = buildValidCreatorHandleWhereSql(sql);
   const duePred = buildCreatorProfileDueWhereSql(sql, { forceRefresh: false });
-  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const pinHandlesSql = buildPinCreatorHandlesLateralSql(sql, {
-    umpAlias: 'ump',
-    lateralAlias: 'h',
-    includeDomainOfficialUser: false
-  });
-  const surfacePinsSql = buildWorkspaceActiveDiscoveryPinIdsSql(sql, {
+  const activeDiscoveryHandlesSql = buildActiveNonDismissedDiscoveryHandlesSql(sql, {
     workspaceId: wid,
     folderId: fid,
     includeWatchlistPins: true,
@@ -134,19 +122,11 @@ export async function probeCreatorsDue(sql, { workspaceId, folderId = null } = {
         SELECT 1 WHERE EXISTS (
           WITH ws_ignored AS MATERIALIZED (
             SELECT kip.keyword_id, kip.pin_id FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid}
-          ),
-          surface_pins AS MATERIALIZED (
-            SELECT DISTINCT sp.pin_id FROM (${surfacePinsSql}) sp
           )
           SELECT 1
-          FROM surface_pins sp
-          JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
-          ${pinHandlesSql}
-          CROSS JOIN LATERAL (SELECT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(h.raw_username, ''), '@', ''))) AS username) vh
+          FROM (${activeDiscoveryHandlesSql}) vh
           LEFT JOIN competitor_profiles cp ON cp.username = vh.username
-          WHERE ${livePinSql}
-            AND h.raw_username IS NOT NULL AND BTRIM(h.raw_username) <> ''
-            AND CASE WHEN ${duePred} THEN (vh.username <> '' AND ${validPred}) ELSE FALSE END
+          WHERE CASE WHEN ${duePred} THEN (vh.username <> '' AND ${validPred}) ELSE FALSE END
         )
       ) valid_handles
     ) AS has_due;`;

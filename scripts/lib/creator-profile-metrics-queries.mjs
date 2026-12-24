@@ -13,7 +13,6 @@
  */
 
 import { jsonbParam } from '../../src/db/client.mjs';
-import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { trackedCreatorPinWatchlistGuardSql } from '../../src/lib/sql-guards.mjs';
 import {
   isValidCreatorHandle,
@@ -28,10 +27,7 @@ import {
   buildCreatorCeilingDeltaExprSql,
   upsertCompetitorHistorySnapshotsBatchSql
 } from '../../src/modules/creators/competitors-snapshot-upsert-sql.mjs';
-import {
-  buildPinCreatorHandlesLateralSql,
-  buildWorkspaceActiveDiscoveryPinIdsSql
-} from '../../src/modules/keywords/campaign-creators-surface-sql.mjs';
+import { buildActiveNonDismissedDiscoveryHandlesSql } from '../../src/modules/keywords/campaign-creators-surface-sql.mjs';
 import {
   buildValidCreatorHandleWhereSql,
   buildCreatorProfileDueWhereSql,
@@ -70,15 +66,9 @@ export function computeCreatorMetricsShardCount(dueCount, optionsOrMax = {}) {
 function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = null } = {}) {
   const wid = toPositiveIntOrNull(workspaceId);
   const fid = toPositiveIntOrNull(folderId);
-  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  // Stage 4 hydrates all 3 pin creator columns across all 5 promoted surfaces (plus domain_official_user
-  // strictly for Domain Dossier/Leaderboard telemetry — NEVER auto-linked into folder_competitor_items).
-  const pinHandlesJoinSql = buildPinCreatorHandlesLateralSql(sql, {
-    umpAlias: 'ump',
-    lateralAlias: 'h',
-    includeDomainOfficialUser: true
-  });
-  const surfacePinsSql = buildWorkspaceActiveDiscoveryPinIdsSql(sql, {
+  // Stage 4 hydrates all 4 pin creator attributions across all 5 promoted surfaces while
+  // enforcing relational per-workspace / per-folder `workspace_dismissed_creators` anti-joins.
+  const discoveryHandlesSql = buildActiveNonDismissedDiscoveryHandlesSql(sql, {
     workspaceId: wid,
     folderId: fid,
     includeWatchlistPins: true,
@@ -111,15 +101,8 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
       WHERE ww.entity_type = 'creator' ${wwFolder} AND (${wid}::int IS NULL OR ww.workspace_id = ${wid})
         AND COALESCE(ww.is_paused, FALSE) = FALSE
       UNION
-      SELECT h.raw_username
-      FROM (
-        SELECT DISTINCT sp.pin_id
-        FROM (${surfacePinsSql}) sp
-      ) disc_pins
-      JOIN universal_master_pins ump ON ump.pin_id = disc_pins.pin_id
-      ${pinHandlesJoinSql}
-      WHERE ${livePinSql}
-        AND h.raw_username IS NOT NULL AND BTRIM(h.raw_username) <> ''
+      SELECT adh.username
+      FROM (${discoveryHandlesSql}) adh
     )
   `;
 }

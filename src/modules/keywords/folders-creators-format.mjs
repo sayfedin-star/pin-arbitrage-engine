@@ -21,10 +21,11 @@ export const EMPTY_CREATOR_TOTALS = Object.freeze({
   avg_pinning_cadence: 0
 });
 
-function resolveCreatorRole(isOrigin, isSaved) {
+function resolveCreatorRole(isOrigin, isSaved, isDomainOwner = false) {
   if (isOrigin && isSaved) return 'both';
   if (isOrigin) return 'origin';
   if (isSaved) return 'saved_by';
+  if (isDomainOwner) return 'domain_owner';
   return 'linked';
 }
 
@@ -97,6 +98,7 @@ export function formatDiscoveredCreatorRow(r, dossierDomainSet) {
   const totalBoards = (isHydratedProfile && rest.total_boards !== null && rest.total_boards !== undefined) ? Number(rest.total_boards) : null;
   const isOriginCreator = Boolean(rest.is_origin_creator);
   const isSavedByPinner = Boolean(rest.is_saved_by_pinner);
+  const isDomainOwner = Boolean(rest.is_domain_owner);
   const campaignPinsCount = Number(rest.campaign_pins_count ?? rest.pin_count ?? 0);
   return {
     ...rest,
@@ -117,7 +119,8 @@ export function formatDiscoveredCreatorRow(r, dossierDomainSet) {
     campaign_pins_count: campaignPinsCount,
     is_origin_creator: isOriginCreator,
     is_saved_by_pinner: isSavedByPinner,
-    creator_role: resolveCreatorRole(isOriginCreator, isSavedByPinner),
+    is_domain_owner: isDomainOwner,
+    creator_role: resolveCreatorRole(isOriginCreator, isSavedByPinner, isDomainOwner),
     active_pin_count: Number(rest.active_pin_count || 0),
     vault_pin_count: Number(rest.vault_pin_count || 0),
     has_active_pins: Boolean(rest.has_active_pins),
@@ -204,13 +207,12 @@ export function buildFolderCreatorsTotalsAggCteSql(sql) {
     )`;
 }
 
-export function filterRawDiscoveredCreatorRows(rawList, { dismissedHandles, effSurface, effRole, effFilter = 'all' }) {
+export function filterRawDiscoveredCreatorRows(rawList, { effSurface, effRole, effFilter = 'all' }) {
   const seenUsernames = new Set();
   return rawList.filter((r) => {
     const uname = String(r?.username || '').trim().toLowerCase();
     if (!uname || !isValidCreatorHandle(uname) || seenUsernames.has(uname)) return false;
     seenUsernames.add(uname);
-    if (dismissedHandles.has(uname) && !r.is_linked) return false;
     const pStatus = String(r?.creator_attribution?.profile_status || r?.profile_status || '').toLowerCase();
     if (pStatus === 'personal') return false;
     if (effSurface !== 'all' && Number(r.campaign_pins_count ?? r.pin_count ?? 0) === 0) return false;

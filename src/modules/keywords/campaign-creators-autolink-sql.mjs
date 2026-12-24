@@ -1,19 +1,21 @@
 /**
  * src/modules/keywords/campaign-creators-autolink-sql.mjs
  *
- * Layer-3 Acyclic Set-Based Forward 5-Surface x 3-Column Campaign Creator Auto-Linkers (`<= 240 NL`, 0 SCCs).
+ * Layer-3 Acyclic Set-Based Forward 5-Surface x 4-Column Campaign Creator Auto-Linkers (`<= 240 NL`, 0 SCCs).
  * - Consumes `campaign-creators-surface-sql.mjs` to link alive, non-personal, non-404, non-dismissed
- *   creators across all 5 promoted campaign surfaces x all 3 pin creator columns (`creator_username`,
- *   `origin_creator_username`, `pinner_username`) into eligible `auto_track_serp_creators` folders.
- * - Zero `universal_master_pins` sequential scans, zero `domain_official_user` auto-linking,
- *   zero `candidate_graph_nodes` scans, and full `WS1 === WSN` symmetry.
+ *   creators across all 5 promoted campaign surfaces x all 4 pin creator attributions (`creator_username`,
+ *   `origin_creator_username`, `pinner_username`, `metadata->'domain_official_user'`) into eligible
+ *   `auto_track_serp_creators` folders using relational `workspace_dismissed_creators` anti-joins.
+ * - Zero `universal_master_pins` sequential scans, zero `candidate_graph_nodes` scans,
+ *   and full `WS1 === WSN` symmetry.
  */
 
 import { jsonbParam } from '../../db/client.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
-import { activeCreatorFolderFilterSql, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
+import { activeCreatorFolderFilterSql } from '../../lib/sql-guards.mjs';
+import { buildFolderNotDismissedCreatorSql } from '../workspaces/creator-dismissals-sql.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/settings-helpers.mjs';
 import {
   creatorIsNonBusinessCachedSql,
@@ -42,9 +44,7 @@ function buildEligibleFoldersCteSql(sql, { workspaceId = null, folderId = null, 
       )`
     : sql``;
   return sql`
-    SELECT kf.id AS folder_id, kf.workspace_id, kf.name AS folder_name,
-           COALESCE(kf.metadata, '{}'::jsonb) AS folder_meta,
-           COALESCE(ws.extraction_targets, '{}'::jsonb) AS ws_targets
+    SELECT kf.id AS folder_id, kf.workspace_id, kf.name AS folder_name
     FROM keyword_folders kf
     LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
     WHERE (${cleanWid}::int IS NULL OR kf.workspace_id = ${cleanWid})
@@ -55,36 +55,10 @@ function buildEligibleFoldersCteSql(sql, { workspaceId = null, folderId = null, 
   `;
 }
 
-function buildNotDismissedCreatorPredSql(sql, { folderMetaExpr = 'ef.folder_meta', wsTargetsExpr = 'ef.ws_targets', usernameExpr = 'mpc.username' } = {}) {
-  const fm = makeRawSqlFragment(sql, folderMetaExpr);
-  const wt = makeRawSqlFragment(sql, wsTargetsExpr);
-  const u = makeRawSqlFragment(sql, usernameExpr);
-  return sql`
-    NOT COALESCE(
-      jsonb_typeof(${fm}->'dismissed_creators') = 'array'
-      AND EXISTS (
-        SELECT 1 FROM jsonb_array_elements_text(${fm}->'dismissed_creators') AS fd(handle)
-        WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(fd.handle, ''), '@', ''))) = ${u}
-      ),
-      FALSE
-    )
-    AND NOT COALESCE(
-      jsonb_typeof(${wt}->'dismissed_creator_handles') = 'array'
-      AND EXISTS (
-        SELECT 1 FROM jsonb_array_elements_text(${wt}->'dismissed_creator_handles') AS wd(handle)
-        WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(wd.handle, ''), '@', ''))) = ${u}
-      ),
-      FALSE
-    )
-  `;
-}
-
 /**
- * Set-based forward index-driven 5-surface x 3-col campaign creator auto-linker.
+ * Set-based forward index-driven 5-surface x 4-col campaign creator auto-linker.
  * Links existing alive, non-personal, non-404, non-dismissed `competitor_profiles` into eligible
- * `auto_track_serp_creators` folders (`metrics_only`, `source = 'serp_auto'`). Ready for Wave 2
- * delegation in `folders-creators-discovery.mjs#linkEligibleSerpCreatorsToFoldersSql` and
- * consumed directly by the zero-crawl backfill CLI.
+ * `auto_track_serp_creators` folders (`metrics_only`, `source = 'serp_auto'`).
  */
 export async function linkEligibleCampaignCreatorsToFoldersSql(sql, {
   workspaceId = null,
@@ -105,12 +79,17 @@ export async function linkEligibleCampaignCreatorsToFoldersSql(sql, {
   const eligibleFoldersSql = buildEligibleFoldersCteSql(sql, { workspaceId, folderId, keywordIds: cleanKwIds });
   const surfacePinsSql = buildCampaignFiveSurfacePinsSql(sql, { foldersCteAlias: 'eligible_folders', keywordIds: cleanKwIds });
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const pinHandlesSql = buildPinCreatorHandlesLateralSql(sql, { umpAlias: 'ump', lateralAlias: 'h', includeDomainOfficialUser: false });
+  const pinHandlesSql = buildPinCreatorHandlesLateralSql(sql, { umpAlias: 'ump', lateralAlias: 'h' });
   const validHandleSql = buildValidCreatorHandleWhereSql(sql, 'ph.username');
   const notRemoved404Sql = creatorNotRemoved404StatusSql(sql, 'cp');
   const isPersonalCpSql = creatorIsPersonalSql(sql, { cpAlias: 'cp' });
   const nonBusinessCachedSql = creatorIsNonBusinessCachedSql(sql, { handleExpr: 'cp.username' });
-  const notDismissedSql = buildNotDismissedCreatorPredSql(sql);
+  const notDismissedSql = buildFolderNotDismissedCreatorSql(sql, {
+    workspaceIdExpr: 'sfp.workspace_id',
+    folderIdExpr: 'sfp.folder_id',
+    usernameExpr: 'mpc.username',
+    alias: 'wdc'
+  });
 
   const ctesSql = sql`
     WITH eligible_folders AS MATERIALIZED (${eligibleFoldersSql}),
@@ -191,9 +170,9 @@ export async function linkEligibleCampaignCreatorsToFoldersSql(sql, {
 }
 
 /**
- * Forward index-driven 5-surface x 3-col batch auto-linker for Stage 4 newly hydrated active
+ * Forward index-driven 5-surface x 4-col batch auto-linker for Stage 4 newly hydrated active
  * creators (`[{ competitor_id, username }]`). Zero `universal_master_pins` seq scans, zero
- * `domain_official_user`, zero `candidate_graph_nodes`, full `WS1 === WSN` symmetry.
+ * `candidate_graph_nodes`, relational `workspace_dismissed_creators` anti-join, full `WS1 === WSN` symmetry.
  */
 export async function linkSpecificCreatorsToEligibleFoldersSql(sql, activeRows = [], {
   workspaceId = null,
@@ -209,13 +188,18 @@ export async function linkSpecificCreatorsToEligibleFoldersSql(sql, activeRows =
     cleanRows.push({ competitor_id: cid, username });
   }
   if (!sql || typeof sql !== 'function' || cleanRows.length === 0) return 0;
-  cleanRows.sort((a, b) => a.competitor_id - b.competitor_id);
+  cleanRows.sort((a, b) => a.username.localeCompare(b.username));
 
   const eligibleFoldersSql = buildEligibleFoldersCteSql(sql, { workspaceId, folderId });
   const surfacePinsSql = buildCampaignFiveSurfacePinsSql(sql, { foldersCteAlias: 'eligible_folders' });
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const pinHandlesSql = buildPinCreatorHandlesLateralSql(sql, { umpAlias: 'ump', lateralAlias: 'h', includeDomainOfficialUser: false });
-  const notDismissedSql = buildNotDismissedCreatorPredSql(sql);
+  const pinHandlesSql = buildPinCreatorHandlesLateralSql(sql, { umpAlias: 'ump', lateralAlias: 'h' });
+  const notDismissedSql = buildFolderNotDismissedCreatorSql(sql, {
+    workspaceIdExpr: 'sfp.workspace_id',
+    folderIdExpr: 'sfp.folder_id',
+    usernameExpr: 'mpc.username',
+    alias: 'wdc'
+  });
 
   const linked = await sql`
     WITH incoming AS MATERIALIZED (

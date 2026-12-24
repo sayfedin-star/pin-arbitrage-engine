@@ -1,9 +1,10 @@
 /**
  * src/modules/keywords/folders-creators-discovery.mjs
  *
- * Extracted Campaign Folder Creator Discovery & Post-SERP Auto-Discovery (`< 270 LOC`).
- * Enforces K1 5-surface + K2 `creatorIsPersonalSql` parity, Origin vs Saved By roles,
- * `keyword_folders.metadata.dismissed_creators` filtering, and Contract 12 zero-wrapper wire.
+ * Extracted Campaign Folder Creator Discovery & Post-SERP Auto-Discovery (`< 360 LOC`).
+ * Enforces K1 5-surface x 4-col + K2 `creatorIsPersonalSql` parity, orthogonal Origin /
+ * Saved By / Site Owner roles, relational `workspace_dismissed_creators` anti-join,
+ * and Contract 12 zero-wrapper wire.
  */
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
@@ -13,10 +14,9 @@ import { sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
 import { fetchUserResource } from '../../core/pinterest/creators.mjs';
 import { escapeSqlWildcards, Semaphore } from '../../utils.mjs';
 import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
-import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { DEFAULT_WORKSPACE_ID, resolveVerifiedFolder, getWorkspaceSettings, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
-import { getWorkspaceDismissedCreatorHandles } from '../workspaces/entity-lifecycle.mjs';
+import { buildFolderNotDismissedCreatorSql } from '../workspaces/creator-dismissals-sql.mjs';
 import {
   creatorAttributionFlagsSql,
   creatorIsPersonalSql,
@@ -27,11 +27,9 @@ import { classifyFetchedCreatorProfile, upsertCreatorNonBusinessCacheBatch } fro
 import { buildFolderFiveSurfaceCreatorHandlesSql } from './campaign-creators-surface-sql.mjs';
 import { linkEligibleCampaignCreatorsToFoldersSql } from './campaign-creators-autolink-sql.mjs';
 import {
-  BLOCKED_CREATOR_HANDLES,
   normalizeCreatorSurfaceFilter,
   normalizeCreatorRoleFilter,
   normalizeCreatorFilter,
-  getFolderDismissedCreatorHandles,
   buildFolderPinVelocityAndAggCtesSql,
   buildPagedCreatorVelocitiesCteSql
 } from './folders-creators-sql.mjs';
@@ -81,7 +79,6 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
   }
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const verifiedFolder = await resolveVerifiedFolder(sql, fid, wid, preVerifiedFolder);
-  const dismissedHandles = getFolderDismissedCreatorHandles(verifiedFolder);
 
   const profileMetricColsSql = sql`cp.display_name, cp.avatar_url, cp.website_url, COALESCE(cp.monthly_reach, 0)::bigint AS monthly_reach, COALESCE(cp.profile_views, 0)::bigint AS profile_views,
     cp.total_pins, cp.total_boards, cp.follower_count, cp.profile_status, cp.deleted_at, cp.last_synced_at, cp.last_pin_at,
@@ -94,8 +91,13 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
   const isPersonalLinkedSql = creatorIsPersonalSql(sql, { cpAlias: 'cp' });
   const fcsAttrSql = creatorAttributionFlagsSql(sql, { workspaceId: wid, folderId: fid, cpAlias: 'cp', usernameExpr: 'fcs.clean_username' });
   const cpAttrSql = creatorAttributionFlagsSql(sql, { workspaceId: wid, folderId: fid, cpAlias: 'cp', usernameExpr: 'cp.username' });
+  const notDismissedSql = buildFolderNotDismissedCreatorSql(sql, {
+    workspaceId: wid,
+    folderId: fid,
+    usernameExpr: 'cc.username',
+    alias: 'wdc'
+  });
 
-  const dismissedArr = Array.from(dismissedHandles);
   const cleanQ = String(q || '').trim().toLowerCase().replace(/^@+/, '');
   const qPattern = cleanQ ? `%${escapeSqlWildcards(cleanQ)}%` : null;
   const searchWhereSql = qPattern
@@ -115,7 +117,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
     serp_rows AS MATERIALIZED (
       SELECT COALESCE(cp.id::text, 'serp_' || fcs.clean_username) AS id, cp.id AS competitor_id, fcs.clean_username AS username,
         fcs.pin_count, fcs.campaign_pins_count, fcs.active_pin_count, fcs.vault_pin_count,
-        fcs.has_active_pins, fcs.has_vault_pins, fcs.is_origin_creator, fcs.is_saved_by_pinner,
+        fcs.has_active_pins, fcs.has_vault_pins, fcs.is_origin_creator, fcs.is_saved_by_pinner, fcs.is_domain_owner,
         fcs.top_pin_saves, fcs.max_velocity,
         ${profileMetricColsSql},
         ${fcsAttrSql} AS creator_attribution,
@@ -134,6 +136,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
         COALESCE(ac.active_pin_count, 0)::int AS active_pin_count, COALESCE(ac.vault_pin_count, 0)::int AS vault_pin_count,
         COALESCE(ac.has_active_pins, FALSE) AS has_active_pins, COALESCE(ac.has_vault_pins, FALSE) AS has_vault_pins,
         COALESCE(ac.is_origin_creator, FALSE) AS is_origin_creator, COALESCE(ac.is_saved_by_pinner, FALSE) AS is_saved_by_pinner,
+        COALESCE(ac.is_domain_owner, FALSE) AS is_domain_owner,
         COALESCE(ac.top_pin_saves, 0)::bigint AS top_pin_saves, COALESCE(ac.max_velocity, 0)::numeric AS max_velocity,
         ${profileMetricColsSql},
         ${cpAttrSql} AS creator_attribution,
@@ -155,7 +158,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
     filtered_creators AS MATERIALIZED (
       SELECT cc.*
       FROM combined_creators cc
-      WHERE (cc.is_linked OR NOT (LOWER(cc.username) = ANY(${dismissedArr}::text[])))
+      WHERE (cc.is_linked OR ${notDismissedSql})
         AND (${effSurface === 'all'} = TRUE OR COALESCE(cc.campaign_pins_count, cc.pin_count, 0) > 0)
         AND (${effRole} = 'all' OR (${effRole} = 'origin' AND cc.is_origin_creator) OR (${effRole} = 'saved_by' AND cc.is_saved_by_pinner))
         ${filterWhereSql}
@@ -173,7 +176,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
     ${buildPagedCreatorVelocitiesCteSql(sql, wid)}
     SELECT cc.id, cc.competitor_id, cc.username,
       cc.pin_count, cc.campaign_pins_count, cc.active_pin_count, cc.vault_pin_count,
-      cc.has_active_pins, cc.has_vault_pins, cc.is_origin_creator, cc.is_saved_by_pinner,
+      cc.has_active_pins, cc.has_vault_pins, cc.is_origin_creator, cc.is_saved_by_pinner, cc.is_domain_owner,
       cc.top_pin_saves, COALESCE(pcv.max_velocity, cc.max_velocity, 0)::numeric AS max_velocity,
       cc.display_name, cc.avatar_url, cc.website_url, cc.monthly_reach, cc.profile_views,
       cc.total_pins, cc.total_boards, cc.follower_count, cc.profile_status, cc.deleted_at, cc.last_synced_at, cc.last_pin_at,
@@ -196,7 +199,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
     ? normalizeSqlCreatorsTotals(rawList[0]._sql_totals)
     : null;
 
-  const filteredRows = filterRawDiscoveredCreatorRows(rawList, { dismissedHandles, effSurface, effRole, effFilter });
+  const filteredRows = filterRawDiscoveredCreatorRows(rawList, { effSurface, effRole, effFilter });
 
   const candidateDomains = Array.from(new Set(
     filteredRows.map((r) => normalizeExternalDomain(sanitizeDestinationUrl(r.website_url) || '')).filter(Boolean)
@@ -248,7 +251,7 @@ export async function autoDiscoverFolderCreatorsForKeyword(
   if (!kid) return { discovered: 0 };
   const cleanWid = parsePositiveWorkspaceId(workspaceId);
   const folders = await sql`
-    SELECT f.id, f.name, f.metadata, f.workspace_id, f.auto_track_serp_creators,
+    SELECT f.id, f.name, f.workspace_id, f.auto_track_serp_creators,
            f.serp_crawl_enabled, f.newborn_crawl_enabled, f.velocity_tracking_enabled
     FROM keyword_folder_items kfi
     JOIN keyword_folders f ON f.id = kfi.folder_id AND f.workspace_id = kfi.workspace_id
@@ -257,11 +260,9 @@ export async function autoDiscoverFolderCreatorsForKeyword(
   `;
   if (!folders || folders.length === 0) return { discovered: 0 };
   const wsSettingsCache = new Map();
-  const wsDismissedCache = new Map();
   const probedOutcomeByHandle = new Map();
   let totalDiscovered = 0;
   for (const folder of folders) {
-    const meta = normalizeFolderMetadata(folder.metadata);
     const fid = folder.id;
     const folderWid = parsePositiveWorkspaceId(folder.workspace_id) || DEFAULT_WORKSPACE_ID;
     if (!wsSettingsCache.has(folderWid)) wsSettingsCache.set(folderWid, await getWorkspaceSettings(sql, folderWid));
@@ -271,9 +272,6 @@ export async function autoDiscoverFolderCreatorsForKeyword(
       && folder.velocity_tracking_enabled === false;
     if (!autoTrackEnabled || allSwitchesDisabled) continue;
 
-    if (!wsDismissedCache.has(folderWid)) wsDismissedCache.set(folderWid, await getWorkspaceDismissedCreatorHandles(sql, folderWid));
-    const folderDismissed = getFolderDismissedCreatorHandles(meta);
-    const baseExcluded = Array.from(new Set([...BLOCKED_CREATOR_HANDLES, ...(wsDismissedCache.get(folderWid) || []), ...folderDismissed]));
     const probeBlockedHandles = [];
 
     if (probeNewCreators && typeof fetchUserResourceFn === 'function') {
@@ -281,7 +279,6 @@ export async function autoDiscoverFolderCreatorsForKeyword(
         workspaceId: folderWid,
         folderId: fid,
         keywordId: kid,
-        excludedHandles: baseExcluded,
         excludeExistingProfiles: true
       })} ORDER BY username ASC;`;
       const newHandles = (Array.isArray(candidateRows) ? candidateRows : [])
@@ -304,7 +301,6 @@ export async function autoDiscoverFolderCreatorsForKeyword(
       if (cacheToWrite.length > 0) await upsertCreatorNonBusinessCacheBatch(sql, cacheToWrite);
     }
 
-    const excludedHandles = Array.from(new Set([...baseExcluded, ...probeBlockedHandles]));
     const customLabel = `SERP Auto • ${folder.name || 'Folder ' + fid}`;
     const notRemoved404Sql = creatorNotRemoved404StatusSql(sql, 'cp');
     const isPersonalCpSql = creatorIsPersonalSql(sql, { cpAlias: 'cp' });
@@ -313,7 +309,7 @@ export async function autoDiscoverFolderCreatorsForKeyword(
         workspaceId: folderWid,
         folderId: fid,
         keywordId: kid,
-        excludedHandles
+        excludedHandles: probeBlockedHandles
       })}),
       ensured_profiles AS (
         INSERT INTO competitor_profiles (username, display_name, profile_status, created_at, updated_at)
@@ -345,7 +341,7 @@ export async function autoDiscoverFolderCreatorsForKeyword(
 }
 
 /**
- * Set-based Stage 2 Consolidate creator auto-linker delegating 1:1 to the unified 5-surface x 3-col
+ * Set-based Stage 2 Consolidate creator auto-linker delegating 1:1 to the unified 5-surface x 4-col
  * forward SSOT (`linkEligibleCampaignCreatorsToFoldersSql`).
  */
 export async function linkEligibleSerpCreatorsToFoldersSql(sql, { workspaceId = null, folderId = null, keywordIds = null, dryRun = false } = {}) {

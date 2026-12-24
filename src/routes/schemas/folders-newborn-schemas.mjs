@@ -163,7 +163,7 @@ export const FOLDER_CREATORS_200_SCHEMA = openObject({
     competitor_id: NULLABLE_INT,
     ...propsOf(NULLABLE_STR, [
       'username', 'display_name', 'avatar_url', 'website_url', 'custom_label',
-      'profile_status', 'last_pin_at', 'last_synced_at', 'source', 'role'
+      'profile_status', 'last_pin_at', 'last_synced_at', 'source', 'role', 'creator_role'
     ]),
     ...propsOf(NULLABLE_NUM, [
       'monthly_reach', 'profile_views', 'delta_reach_24h', 'delta_24h',
@@ -171,11 +171,12 @@ export const FOLDER_CREATORS_200_SCHEMA = openObject({
     ]),
     ...propsOf(NULLABLE_INT, [
       'follower_count', 'total_pins', 'total_boards',
-      'folder_pins_count', 'serp_pins_count', 'pin_count'
+      'folder_pins_count', 'serp_pins_count', 'pin_count', 'campaign_pins_count'
     ]),
     ...propsOf(NULLABLE_BOOL, [
       'is_tracked', 'is_linked', 'is_watchlisted', 'is_personal_account',
-      'has_creator_studio', 'is_removed_404', 'verified_domain'
+      'has_creator_studio', 'is_removed_404', 'verified_domain',
+      'is_origin_creator', 'is_saved_by_pinner', 'is_domain_owner'
     ])
   }, { nullable: true })
 });

@@ -3,7 +3,7 @@
  *
  * Atomic personal-churn cleanup (unlinking `folder_competitor_items`, deactivating
  * `workspace_creator_tracked_pins`, and pausing `workspace_watchlist`) and set-based
- * 5-surface x 3-col `folder_competitor_items` auto-linking for active creators (`< 80 LOC`, 0 SCCs).
+ * unified 5-surface x 4-col `folder_competitor_items` auto-linking for active creators (`< 80 LOC`, 0 SCCs).
  */
 
 import { linkSpecificCreatorsToEligibleFoldersSql } from '../../src/modules/keywords/campaign-creators-autolink-sql.mjs';
@@ -20,11 +20,17 @@ export async function markExistingCreatorsPersonalChurn(sql, competitorIds = [])
   )).sort((a, b) => a - b);
   if (ids.length === 0) return { churned_count: 0, unlinked_count: 0 };
   const [row] = await sql`
-    WITH churned AS (
-      UPDATE competitor_profiles
-      SET profile_status = 'personal', deleted_at = NULL, last_synced_at = NOW(), updated_at = NOW()
+    WITH locked AS (
+      SELECT id FROM competitor_profiles
       WHERE id = ANY(${ids}::int[])
-      RETURNING id, username
+      ORDER BY username ASC
+      FOR UPDATE
+    ), churned AS (
+      UPDATE competitor_profiles cp
+      SET profile_status = 'personal', deleted_at = NULL, last_synced_at = NOW(), updated_at = NOW()
+      FROM locked l
+      WHERE cp.id = l.id
+      RETURNING cp.id, cp.username
     ), unlinked AS (
       DELETE FROM folder_competitor_items WHERE competitor_id = ANY(${ids}::int[]) RETURNING id
     ), deactivated_pins AS (
@@ -55,8 +61,9 @@ export async function markExistingCreatorsPersonalChurn(sql, competitorIds = [])
 /**
  * Set-based forward index-driven auto-linker attaching active upserted creators
  * (`profile_status = 'active'`) to every eligible campaign folder where their pins appear across
- * all 5 promoted surfaces x all 3 pin creator columns (`creator_username`, `origin_creator_username`,
- * `pinner_username`), with zero `domain_official_user` links and zero `universal_master_pins` seq scans.
+ * all 5 promoted surfaces x all 4 pin creator attributions (`creator_username`, `origin_creator_username`,
+ * `pinner_username`, `metadata->'domain_official_user'`), honoring relational dismissals with zero
+ * `universal_master_pins` seq scans.
  */
 export async function autoLinkSerpCreatorsToFoldersBatch(sql, activeRows = [], { workspaceId = null, folderId = null } = {}) {
   return await linkSpecificCreatorsToEligibleFoldersSql(sql, activeRows, { workspaceId, folderId });
