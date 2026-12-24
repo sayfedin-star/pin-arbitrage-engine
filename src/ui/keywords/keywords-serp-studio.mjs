@@ -92,7 +92,7 @@ function renderSerpStudioHeader() {
                 </ol>
               </template>
               <template x-if="taxonomyBreadcrumbs.length === 0">
-                <span class="text-[11px] kw-n kw-m">Taxonomy pending sync</span>
+                <span class="text-[11px] kw-n kw-m" x-text="taxonomyEmptyStateLabel">Taxonomy pending sync</span>
               </template>
             </nav>
           </div>
@@ -146,10 +146,10 @@ function renderSerpStudioHeader() {
           <span class="px-2 py-0.5 rounded-lg kw-pri kw-n font-bold" x-text="serpMovementRatioLabel">0/25</span>
           <span class="text-[11px] kw-n kw-m">Auth</span>
           <span class="h-3.5 w-px bg-slate-200 dark:bg-slate-800 hidden sm:inline-block"></span>
-          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md kw-em kw-n text-[11px] font-semibold" title="Climbed">${renderIcon('arrow-up', 'w-3 h-3')}<span x-text="selectedKeywordDetails?.stats?.climbed || 0"></span></span>
-          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md kw-p kw-n text-[11px] font-semibold" title="Dropped">${renderIcon('arrow-down', 'w-3 h-3')}<span x-text="selectedKeywordDetails?.stats?.dropped || 0"></span></span>
-          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md kw-p kw-n text-[11px] font-semibold" title="Stable">${renderIcon('minus', 'w-3 h-3')}<span x-text="selectedKeywordDetails?.stats?.stable || 0"></span></span>
-          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md kw-p kw-n text-[11px] font-semibold" title="New Entrants">${renderIcon('plus', 'w-3 h-3')}<span x-text="selectedKeywordDetails?.stats?.new_entries || 0"></span></span>
+          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md kw-em kw-n text-[11px] font-semibold" title="Climbed">${renderIcon('arrow-up', 'w-3 h-3')}<span x-text="authMovementStats.climbed"></span></span>
+          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md kw-p kw-n text-[11px] font-semibold" title="Dropped">${renderIcon('arrow-down', 'w-3 h-3')}<span x-text="authMovementStats.dropped"></span></span>
+          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md kw-p kw-n text-[11px] font-semibold" title="Stable">${renderIcon('minus', 'w-3 h-3')}<span x-text="authMovementStats.stable"></span></span>
+          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md kw-p kw-n text-[11px] font-semibold" title="New Entrants">${renderIcon('plus', 'w-3 h-3')}<span x-text="authMovementStats.new_entries"></span></span>
         </div>
 
         <div class="flex flex-wrap items-center gap-1.5 kw-n text-[11px]">

@@ -202,23 +202,26 @@ export function renderSerpStudioMatrixTab() {
                       <template x-if="!pin.is_newborn_only && !pin.is_displaced">
                         <div class="flex flex-col gap-1">
                           <div class="flex flex-wrap items-center gap-1">
-                            <template x-if="pin.rank_position != null">
+                            <template x-if="isPinInGrace(pin)">
+                              <span class="px-1.5 py-0.5 rounded-md text-[10px] kw-amb font-semibold" title="Temporarily absent from latest scan; holding in active SERP before vaulting" x-text="getGraceLabel(pin)"></span>
+                            </template>
+                            <template x-if="!isPinInGrace(pin) && pin.rank_position != null">
                               <span class="px-1.5 py-0.5 rounded-md text-[10px] border" :class="pinAuthRankBadgeClass(pin.rank_position)" x-text="'Auth #' + pin.rank_position"></span>
                             </template>
-                            <template x-if="pin.guest_rank_position != null">
+                            <template x-if="!isPinInGrace(pin) && pin.guest_rank_position != null">
                               <span class="px-1.5 py-0.5 rounded-md text-[10px] kw-sky" :title="pin.guest_seen_count ? ('Guest seen ' + pin.guest_seen_count + 'd') : 'Guest SERP rank'" x-text="'Guest #' + pin.guest_rank_position"></span>
                             </template>
-                            <template x-if="pin.rank_position == null && pin.guest_rank_position == null">
+                            <template x-if="!isPinInGrace(pin) && pin.rank_position == null && pin.guest_rank_position == null">
                               <span class="px-1.5 py-0.5 rounded-md text-[10px] kw-p" x-text="getPrimaryRankLabel(pin)"></span>
                             </template>
                           </div>
                           <div class="flex flex-wrap items-center gap-1 text-[9px]">
-                            <template x-if="pin.rank_position == null && pin.guest_rank_position != null"><span class="px-1 py-0.2 rounded kw-sky">Guest Gem</span></template>
-                            <template x-if="pin.prev_rank_position == null && pin.prev_guest_rank_position == null && (pin.rank_position != null || pin.guest_rank_position != null)"><span class="px-1 py-0.2 rounded kw-p">NEW</span></template>
-                            <template x-if="(pin.prev_rank_position != null || pin.prev_guest_rank_position != null) && getPinRankMovement(pin) > 0"><span class="text-emerald-700 dark:text-emerald-400 font-semibold" x-text="'+' + getPinRankMovement(pin)"></span></template>
-                            <template x-if="(pin.prev_rank_position != null || pin.prev_guest_rank_position != null) && getPinRankMovement(pin) < 0"><span class="kw-m" x-text="String(getPinRankMovement(pin))"></span></template>
-                            <template x-if="pin.guest_seen_count > 0 && pin.guest_rank_position != null"><span class="kw-m" x-text="pin.guest_seen_count + 'd'"></span></template>
-                            <template x-if="pin.guest_rank_position == null && pin.last_known_guest_rank != null"><span class="kw-m" x-text="'Prev G#' + pin.last_known_guest_rank"></span></template>
+                            <template x-if="!isPinInGrace(pin) && pin.rank_position == null && pin.guest_rank_position != null"><span class="px-1 py-0.2 rounded kw-sky">Guest Gem</span></template>
+                            <template x-if="!isPinInGrace(pin) && pin.prev_rank_position == null && pin.prev_guest_rank_position == null && (pin.rank_position != null || pin.guest_rank_position != null)"><span class="px-1 py-0.2 rounded kw-p">NEW</span></template>
+                            <template x-if="!isPinInGrace(pin) && (pin.prev_rank_position != null || pin.prev_guest_rank_position != null) && getPinRankMovement(pin) > 0"><span class="text-emerald-700 dark:text-emerald-400 font-semibold" x-text="'+' + getPinRankMovement(pin)"></span></template>
+                            <template x-if="!isPinInGrace(pin) && (pin.prev_rank_position != null || pin.prev_guest_rank_position != null) && getPinRankMovement(pin) < 0"><span class="kw-m" x-text="String(getPinRankMovement(pin))"></span></template>
+                            <template x-if="!isPinInGrace(pin) && pin.guest_seen_count > 0 && pin.guest_rank_position != null"><span class="kw-m" x-text="pin.guest_seen_count + 'd'"></span></template>
+                            <template x-if="!isPinInGrace(pin) && pin.guest_rank_position == null && pin.last_known_guest_rank != null"><span class="kw-m" x-text="'Prev G#' + pin.last_known_guest_rank"></span></template>
                           </div>
                         </div>
                       </template>

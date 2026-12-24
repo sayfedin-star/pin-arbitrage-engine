@@ -33,7 +33,7 @@ export function getKeywordsClientNewbornMembers() {
             return Math.max(Number(this.newbornTotal || 0), scopedLen);
           }
           return Math.max(
-            Number(this.selectedKeywordDetails?.newborn_count ?? this.selectedKeyword?.newborn_count ?? this.newbornTotal ?? 0),
+            Number(this.selectedKeywordDetails?.scope_counts?.newborn ?? this.selectedKeywordDetails?.newborn_count ?? this.selectedKeyword?.newborn_count ?? this.newbornTotal ?? 0),
             scopedLen
           );
         },
@@ -223,6 +223,14 @@ export function getKeywordsClientNewbornMembers() {
             if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
             this.newbornPins = this._freezeRows((this.newbornPins || []).filter(p => String(p.pin_id) !== pid));
             this.newbornTotal = Math.max(0, Number(this.newbornTotal || 0) - 1);
+            if (this.selectedKeywordDetails?.scope_counts && typeof this.selectedKeywordDetails.scope_counts === 'object') {
+              const sc = this.selectedKeywordDetails.scope_counts;
+              this.selectedKeywordDetails.scope_counts = {
+                ...sc,
+                newborn: Math.max(0, Number(sc.newborn ?? 0) - 1),
+                all: pin.is_newborn_only ? Math.max(0, Number(sc.all ?? 0) - 1) : Number(sc.all ?? 0)
+              };
+            }
             this._recomputePinScopes();
             if (this.activeFolderId) {
               window.PAE?.invalidateBootstrap?.('folders');
