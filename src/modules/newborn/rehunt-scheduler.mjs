@@ -155,7 +155,7 @@ export async function triggerDueNewbornRehunts(sql, {
     due_candidates AS (
       SELECT
         kf.id AS folder_id, kf.workspace_id, kf.name AS folder_name, kf.newborn_crawl_enabled,
-        kf.newborn_cadence_days, kf.newborn_last_hunted_at, kf.newborn_next_hunt_at, kf.metadata,
+        kf.newborn_cadence_days, kf.newborn_last_hunted_at, kf.newborn_next_hunt_at,
         COALESCE(ws.default_newborn_cadence_days, 10)::int AS ws_default_cadence_days,
         ARRAY_AGG(DISTINCT LOWER(tk.keyword) ORDER BY LOWER(tk.keyword)) FILTER (WHERE ${dueItemFilterSql}) AS due_keywords,
         MIN(COALESCE(kfi.newborn_next_hunt_at, kf.newborn_next_hunt_at, kf.created_at)) AS earliest_due
@@ -185,7 +185,7 @@ export async function triggerDueNewbornRehunts(sql, {
             )
         )
       GROUP BY kf.id, kf.workspace_id, kf.name, kf.newborn_crawl_enabled, kf.newborn_cadence_days,
-               kf.newborn_last_hunted_at, kf.newborn_next_hunt_at, kf.metadata,
+               kf.newborn_last_hunted_at, kf.newborn_next_hunt_at,
                ws.default_newborn_cadence_days
       HAVING COUNT(kfi.id) FILTER (WHERE ${dueItemFilterSql}) > 0
     ),
@@ -195,7 +195,7 @@ export async function triggerDueNewbornRehunts(sql, {
     )
     SELECT
       folder_id, workspace_id, folder_name, newborn_crawl_enabled,
-      newborn_cadence_days, newborn_last_hunted_at, newborn_next_hunt_at, metadata,
+      newborn_cadence_days, newborn_last_hunted_at, newborn_next_hunt_at,
       ws_default_cadence_days, due_keywords
     FROM ranked_due
     WHERE (${targetWid}::int IS NOT NULL OR ws_rank = 1)

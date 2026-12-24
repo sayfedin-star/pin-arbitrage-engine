@@ -97,7 +97,7 @@ export const FOLDER_CROSSOVER_200_SCHEMA = openObject({
         'total_keywords', 'total_unique_pins', 'unique_creative_pins_count',
         'active_pins_count', 'active_serp_slots_count', 'vault_pins_count',
         'newborn_pins_count', 'related_pins_count', 'tracked_pins_count',
-        'universal_tags_count', 'monopoly_domain_count', 'monopoly_creator_count',
+        'monopoly_domain_count', 'monopoly_creator_count',
         'pin_graph_seeds_count'
       ]),
       avg_daily_velocity: NULLABLE_NUM,

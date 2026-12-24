@@ -317,6 +317,7 @@ describe('201.4 Conditional modifier_blob & Split Summary/Rollup Cache with Symm
       // Cold page 1 (24h): executes campaign_summary + top_creators_agg + competitor_profiles
       const p1 = await calculateFolderCrossover(sql, 201, { workspaceId: 1, window: '24h', page: 1, page_size: 10 });
       assert.equal(p1.summary.total_unique_pins, 25);
+      assert.equal('universal_tags_count' in p1.summary, false, 'Dead page-derived universal_tags_count must be retired from summary');
       assert.equal(p1.summary.competitor_audience_gains['3d'], 2100);
       assert.equal(p1.top_creators[0].username, 'chef_a');
       assert.ok(executed.some((q) => /campaign_summary AS MATERIALIZED/i.test(q)));

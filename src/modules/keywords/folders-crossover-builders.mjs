@@ -10,7 +10,7 @@
  */
 
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
-import { cleanExternalDomain, STOPWORDS } from './folders-crossover-helpers.mjs';
+import { cleanExternalDomain } from './folders-crossover-helpers.mjs';
 import { buildNormalizedCatalogPins } from './folders-crossover-pins.mjs';
 import {
   fetchCreatorEnrichment,
@@ -95,32 +95,6 @@ export async function buildFolderCrossoverMatrix({
       all_pins: allPins,
       top_creators: Array.isArray(cachedSummary.top_creators) ? cachedSummary.top_creators : []
     };
-  }
-
-  const distinctClusterTerms = new Set(
-    (folderKeywords || []).map((k) => String(k?.keyword || '').trim().toLowerCase()).filter(Boolean)
-  );
-  const tagMap = new Map();
-  for (const pin of uniqueCreativePins) {
-    for (const r of (pin.rankings || [])) {
-      if (r?.keyword) distinctClusterTerms.add(String(r.keyword).trim().toLowerCase());
-    }
-    if (pin.newborn_seed_query) distinctClusterTerms.add(String(pin.newborn_seed_query).trim().toLowerCase());
-    for (const t of (pin._canonical_tags || [])) {
-      if (!t || t.length < 3 || STOPWORDS.has(t.toLowerCase())) continue;
-      let rec = tagMap.get(t);
-      if (!rec) { rec = { pin_count: 0, keywords_set: new Set() }; tagMap.set(t, rec); }
-      rec.pin_count += 1;
-      for (const r of (pin.rankings || [])) { if (r?.keyword) rec.keywords_set.add(r.keyword); }
-      if (pin.newborn_seed_query) rec.keywords_set.add(pin.newborn_seed_query);
-    }
-  }
-  const effectiveTotalTerms = Math.max(Number(totalKeywords) || 0, distinctClusterTerms.size, 1);
-  const isSingleTerm = effectiveTotalTerms <= 1;
-  let universalTagsCount = 0;
-  for (const rec of tagMap.values()) {
-    const isUniv = isSingleTerm ? rec.pin_count >= 2 : Math.round((rec.keywords_set.size / effectiveTotalTerms) * 100) >= 50;
-    if (isUniv) universalTagsCount++;
   }
 
   const commercialDomainsSet = new Set();
@@ -222,7 +196,7 @@ export async function buildFolderCrossoverMatrix({
     && allPins.length === Number(sqlSummary.total_unique_pins || 0);
 
   let topCreatorsOut = creatorMonopoly;
-  if (useSqlFullSummary && Array.isArray(sqlSummary.top_creators_json) && sqlSummary.top_creators_json.length > 0) {
+  if (useSqlFullSummary && Array.isArray(sqlSummary.top_creators_json)) {
     const sqlCreatorMap = new Map();
     for (const tc of sqlSummary.top_creators_json) {
       const uname = String(tc?.username || '').trim().toLowerCase();
@@ -288,7 +262,6 @@ export async function buildFolderCrossoverMatrix({
       newborn_pins_count: effNewbornPins,
       related_pins_count: effRelatedPins,
       tracked_pins_count: effTrackedPins,
-      universal_tags_count: universalTagsCount,
       monopoly_domain_count: effDomainCount,
       monopoly_creator_count: effCreatorCount,
       pin_graph_seeds_count: resolvedSeedsCount,

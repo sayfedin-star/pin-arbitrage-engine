@@ -402,12 +402,37 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
     assert.equal(wlSeedSql.calls[0].sql.includes('seed_dedup_days'), false);
     assert.ok(wlSeedSql.calls[0].values.includes(30) && wlSeedSql.calls[0].values.includes(14));
 
-    // rehunt-scheduler binds internalized newborn_max_daily_campaigns=5 in SQL
+    // rehunt-scheduler binds internalized newborn_max_daily_campaigns=5 and omits kf.metadata in SQL
     const rehuntSql = createMockSql(() => []);
     const rehuntRes = await triggerDueNewbornRehunts(rehuntSql, { dryRun: true, workspaceId: 1 });
     assert.equal(rehuntRes.ok, true);
     const dueSql = rehuntSql.calls.find((c) => c.sql.includes('due_candidates'));
-    assert.ok(dueSql && !dueSql.sql.includes('ws.newborn_max_daily_campaigns') && dueSql.values.includes(5));
+    assert.ok(dueSql && !dueSql.sql.includes('ws.newborn_max_daily_campaigns') && !dueSql.sql.includes('kf.metadata') && dueSql.values.includes(5));
+
+    // POST /api/watchlist/pins/scheduled-related/trigger ignores stale raw DB overrides & uses WORKSPACE_OPERATIONAL_DEFAULTS (30/14/20)
+    const schedSql = createMockSql((q) => {
+      if (/FROM workspace_settings\b/i.test(q)) {
+        return [{ workspace_id: 1, watchlist_pins_auto_related_enabled: true, watchlist_pins_related_limit: 10, pin_graph_rules: { seed_dedup_days: 99, max_pages: 99 } }];
+      }
+      if (/FROM workspace_watchlist\b/i.test(q)) return [{ entity_key: '123456789012' }];
+      return [];
+    });
+    const schedApp = await createPooledTestApp({ sql: schedSql });
+    try {
+      const sRes = await schedApp.inject({
+        method: 'POST',
+        url: '/api/watchlist/pins/scheduled-related/trigger',
+        headers: { 'x-api-key': TEST_API_KEY },
+        payload: { workspace_id: 1, dry_run: true }
+      });
+      assert.equal(sRes.statusCode, 200);
+      const wsSel = schedSql.calls.find((c) => /FROM workspace_settings\b/i.test(c.sql));
+      assert.ok(wsSel && !wsSel.sql.includes('watchlist_pins_related_limit') && !wsSel.sql.includes('pin_graph_rules'));
+      const wlSel = schedSql.calls.find((c) => /FROM workspace_watchlist\b/i.test(c.sql));
+      assert.ok(wlSel && wlSel.values.includes(14) && wlSel.values.includes(30), 'scheduled trigger must bind internalized dedupDays=14 and pinLimit=30');
+    } finally {
+      await schedApp.close();
+    }
   });
 
   it('5. lockstep live verifier passes clean PR #44 payload and rejects EVERY retired micro-knob', () => {

@@ -22,9 +22,9 @@ import { extractCanonicalNumericPinId } from '../core/pinterest/index.mjs';
 import {
   getWorkspaceSettingsBundle,
   normalizeRelatedPinEngineMode,
-  resolveEffectiveExecutionMode
+  resolveEffectiveExecutionMode,
+  WORKSPACE_OPERATIONAL_DEFAULTS
 } from '../modules/workspaces/context.mjs';
-import { normalizeWatchlistPinsRelatedLimit } from '../modules/workspaces/settings-helpers.mjs';
 import { fetchLiveRelatedPinsPageOnePreview } from '../modules/related-pins/live-preview.mjs';
 import { extractCreatorAndLinkMeta, upsertCandidateGraphEdges } from '../modules/related-pins/graph-writer.mjs';
 import { launchWatchlistPinsRelatedFleet, drainStrandedCampaignGraphSeeds } from '../modules/related-pins/seed-deep-dispatch.mjs';
@@ -144,7 +144,7 @@ export function registerWatchlistRelatedRoutes(app) {
       const wantDirectHint = execMode === 'direct';
       const bundle = await getWorkspaceSettingsBundle(sql, wid, { includeCookieEnc: wantDirectHint, env });
       const wsSettings = bundle?.wsSettings || {};
-      const pinLimit = Math.max(1, Math.min(50, Math.round(Number(body?.limit) || normalizeWatchlistPinsRelatedLimit(wsSettings.watchlist_pins_related_limit, 30))));
+      const pinLimit = Math.max(1, Math.min(50, Math.round(Number(body?.limit) || WORKSPACE_OPERATIONAL_DEFAULTS.watchlist_pins_related_limit)));
 
       let targetPinIds = [];
       if (parsed.explicit) {
@@ -177,7 +177,7 @@ export function registerWatchlistRelatedRoutes(app) {
         const fleetRes = await launchWatchlistPinsRelatedFleet(sql, {
           workspaceId: wid,
           pinIds: targetPinIds,
-          maxPages: body?.max_pages ?? body?.maxPages ?? wsSettings?.pin_graph_rules?.max_pages ?? 20,
+          maxPages: body?.max_pages ?? body?.maxPages ?? WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules.max_pages,
           forceRecrawl: Boolean(body?.force_recrawl ?? body?.forceRecrawl ?? body?.force),
           env
         });
@@ -299,7 +299,7 @@ export function registerWatchlistRelatedRoutes(app) {
       }
 
       const wsRows = await sql`
-        SELECT workspace_id, watchlist_pins_auto_related_enabled, watchlist_pins_related_limit, pin_graph_rules
+        SELECT workspace_id, watchlist_pins_auto_related_enabled
         FROM workspace_settings
         WHERE watchlist_pins_auto_related_enabled = TRUE AND (${filterWid}::int IS NULL OR workspace_id = ${filterWid})
         ORDER BY workspace_id ASC;
@@ -310,10 +310,9 @@ export function registerWatchlistRelatedRoutes(app) {
 
       for (const ws of (Array.isArray(wsRows) ? wsRows : [])) {
         const wsWid = Number(ws.workspace_id);
-        const pinLimit = normalizeWatchlistPinsRelatedLimit(ws.watchlist_pins_related_limit, 30);
-        const rules = ws.pin_graph_rules && typeof ws.pin_graph_rules === 'object' ? ws.pin_graph_rules : {};
-        const dedupDays = Math.max(1, Math.min(365, Math.round(Number(rules.seed_dedup_days) || 14)));
-        const maxPages = Math.max(1, Math.min(200, Math.round(Number(rules.max_pages) || 20)));
+        const pinLimit = WORKSPACE_OPERATIONAL_DEFAULTS.watchlist_pins_related_limit;
+        const dedupDays = WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules.seed_dedup_days;
+        const maxPages = WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules.max_pages;
 
         const dueRows = await sql`
           SELECT entity_key FROM workspace_watchlist

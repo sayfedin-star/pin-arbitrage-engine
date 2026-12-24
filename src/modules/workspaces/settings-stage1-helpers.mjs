@@ -71,7 +71,7 @@ const DEFAULT_PIN_GRAPH_RULES = Object.freeze({
   ...WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules
 });
 
-export function clampSettingsInt(value, fallback, min, max) {
+function clampSettingsInt(value, fallback, min, max) {
   const parsed = parseStrictFiniteNumber(value);
   if (parsed === null) return fallback;
   const n = Math.round(parsed);

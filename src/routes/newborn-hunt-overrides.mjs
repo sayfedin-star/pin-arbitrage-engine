@@ -14,7 +14,8 @@ import { createHttpError } from '../http/security-and-response.mjs';
 import {
   EXTRACTION_TARGET_BOUNDS,
   VALID_DEFAULT_CAPSULE_MODES,
-  VALID_RELATED_PIN_ENGINE_MODES
+  VALID_RELATED_PIN_ENGINE_MODES,
+  WORKSPACE_OPERATIONAL_DEFAULTS
 } from '../modules/workspaces/context.mjs';
 import { hasOwn, isPlainObj, safeNum } from './route-helpers.mjs';
 
@@ -139,12 +140,11 @@ export function buildHuntOverridesFromBody(body = {}) {
   return explicit ? deepMergePlain(patch, explicit) : patch;
 }
 
-export function computeEstimatedPinBudget(body = {}, keywordsCount = 1, workspaceSettings = null) {
+export function computeEstimatedPinBudget(body = {}, keywordsCount = 1) {
   const kwCount = Math.max(1, safeNum(keywordsCount, 1) || 1);
   const p = (body?.paths && typeof body.paths === 'object')
     ? body.paths
-    : (workspaceSettings?.extraction_targets && typeof workspaceSettings.extraction_targets === 'object' ? workspaceSettings.extraction_targets : null);
-  if (!p) return kwCount * 1250;
+    : WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets;
 
   let perKeyword = 0;
   if (p.search !== undefined && toSurfaceObj(p.search).enabled !== false) {

@@ -16,7 +16,8 @@ import {
   getWorkspaceSettingsBundle,
   normalizeRelatedPinEngineMode,
   resolveEffectiveExecutionMode,
-  VALID_RELATED_PIN_ENGINE_MODES
+  VALID_RELATED_PIN_ENGINE_MODES,
+  WORKSPACE_OPERATIONAL_DEFAULTS
 } from '../modules/workspaces/context.mjs';
 import { fetchLiveRelatedPinsPageOnePreview } from '../modules/related-pins/live-preview.mjs';
 import { loadPinRelatedPinsContext } from '../modules/pins/dossier-related.mjs';
@@ -236,7 +237,7 @@ export function registerPinRelatedRoutes(app) {
         return null;
       });
       const executionMode = resolveEffectiveExecutionMode({ requestedMode: body?.execution_mode ?? null, env });
-      const defaultMaxPages = bundle?.wsSettings?.pin_graph_rules?.max_pages ?? 20;
+      const defaultMaxPages = WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules.max_pages;
 
       if (executionMode === 'direct') {
         await assertPinVisibleWithAnchor(sql, pinId, effectiveWid);

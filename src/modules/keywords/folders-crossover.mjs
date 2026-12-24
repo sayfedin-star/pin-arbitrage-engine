@@ -38,7 +38,9 @@ const crossoverViewCache = registerWorkspaceCache(
     epochScopes: ['folders', 'newborn', 'domains'],
     scopeResolver: (key) => {
       const m = /^ws:\d+:folder:(\d+)(?::|$)/.exec(String(key || ''));
-      return m ? ['folders_ws', 'newborn_ws', `folder_f_${m[1]}`, 'domains'] : ['folders', 'folders_ws', 'newborn', 'newborn_ws', 'domains'];
+      return m
+        ? ['folders_ws', 'newborn_ws', `folder_f_${m[1]}`, 'domains_ws']
+        : ['folders', 'folders_ws', 'newborn', 'newborn_ws', 'domains', 'domains_ws'];
     },
     workspaceScoped: true,
     folderScoped: true
@@ -67,7 +69,6 @@ function buildEmptyCrossoverSnapshot(folderWithHeader, auxCounts) {
       newborn_pins_count: 0,
       related_pins_count: 0,
       tracked_pins_count: 0,
-      universal_tags_count: 0,
       monopoly_domain_count: 0,
       monopoly_creator_count: 0,
       pin_graph_seeds_count: auxCounts.pin_graph_seeds_count,

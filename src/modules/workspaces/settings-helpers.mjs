@@ -11,7 +11,6 @@ import {
   MAX_DISMISSED_CREATOR_HANDLES,
   WORKSPACE_OPERATIONAL_DEFAULTS,
   DEFAULT_WORKSPACE_PIN_GRAPH_RULES,
-  clampSettingsInt as clampInt,
   normalizeDiscreteInt,
   normalizeStrictBool,
   normalizeEmptyAnnotationRetryEnabled,
@@ -125,14 +124,6 @@ export function normalizeWatchlistSweepInterval(raw, fallback = 7) {
     : 7;
   const parsed = parseStrictFiniteNumber(raw);
   return parsed === null ? safeFallback : snapToNearestCandidate(Math.round(parsed), VALID_WATCHLIST_SWEEP_INTERVALS);
-}
-
-/**
- * Clamps `watchlist_pins_related_limit` strictly to `[10, 50]` (default `30`), matching migration 004 CHECK.
- */
-export function normalizeWatchlistPinsRelatedLimit(raw, fallback = 30) {
-  const safeFallback = clampInt(fallback, 30, 10, 50);
-  return clampInt(raw, safeFallback, 10, 50);
 }
 
 /**
