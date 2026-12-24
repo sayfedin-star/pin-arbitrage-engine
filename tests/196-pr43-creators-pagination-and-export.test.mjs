@@ -195,7 +195,7 @@ describe('196.3 — Full Matching-Set Streaming CSV Export (?format=csv) & OWASP
     const [hdr, evilLine, tabLine] = evilCsv.trim().split('\n');
     assert.equal(hdr, EXPECTED_CSV_HEADER);
     assert.ok(evilLine.startsWith('"\'@=CMD|calc"'), `Leading @/= must be neutralized: ${evilLine}`);
-    assert.ok(evilLine.includes('"\'-450"') && evilLine.includes('"\'+999"') && evilLine.includes('"\u2014"') && evilLine.includes('"2026-12-21 14:05 UTC"'));
+    assert.ok(evilLine.includes('"-450"') && evilLine.includes('"\'+999"') && evilLine.includes('"\u2014"') && evilLine.includes('"2026-12-21 14:05 UTC"'));
     assert.ok(tabLine.includes('"\'  =SUM(A1)"') && tabLine.includes('"\'\t@EVIL()"'), 'Leading space+= and tab+@ must be neutralized');
     assert.equal(evilCsv.includes('\r'), false, 'CSV output must contain 0 CR bytes');
 

@@ -112,6 +112,14 @@ export function getKeywordsClientLifecycleMembers() {
             }
           } catch (_) {}
 
+          const bootFolders = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+            ? window.PAE.getBootstrapSlice('folders')
+            : null;
+          if (bootFolders && Array.isArray(bootFolders.folders) && (!this.folders || this.folders.length === 0)) {
+            this.folders = this._freezeRows(bootFolders.folders);
+            this._foldersListPartial = Boolean(bootFolders.partial);
+          }
+
           let initialTabParam = '';
           let initialScopeParam = '';
           try {
@@ -121,18 +129,17 @@ export function getKeywordsClientLifecycleMembers() {
               if (qSearch) {
                 this.dashboardSearch = qSearch;
               }
+              const qFolderId = (qp.get('folder_id') || '').trim();
+              if (!this.activeFolderId && /^[1-9]\\d*$/.test(qFolderId)) {
+                const hasCompleteFolders = Array.isArray(this.folders) && this.folders.length > 0 && !this._foldersListPartial;
+                if (!hasCompleteFolders || this.folders.some((f) => String(f?.id) === qFolderId)) {
+                  this.dashboardFolderFilter = qFolderId;
+                }
+              }
               initialTabParam = (qp.get('tab') || qp.get('studioTab') || '').trim();
               initialScopeParam = (qp.get('scope') || '').trim();
             }
           } catch (_) {}
-
-          const bootFolders = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
-            ? window.PAE.getBootstrapSlice('folders')
-            : null;
-          if (bootFolders && Array.isArray(bootFolders.folders) && (!this.folders || this.folders.length === 0)) {
-            this.folders = this._freezeRows(bootFolders.folders);
-            this._foldersListPartial = Boolean(bootFolders.partial);
-          }
 
           this.fetchSettings();
           if (!(this.activeFolderId && this.activeFolder && String(this.activeFolder.id) === String(this.activeFolderId))) {

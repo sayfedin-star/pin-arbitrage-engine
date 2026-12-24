@@ -138,7 +138,7 @@ export function compactHtmlFragment(html) {
   return compacted.replace(/<!--PAE_KEEP_(\d+)-->/g, (_, i) => preserved[Number(i)]);
 }
 
-const SAFE_PRELOAD_API_URL_RE = /^\/api\/[a-z0-9/_?&=%.-]+$/i;
+const SAFE_PRELOAD_API_URL_RE = /^\/api\/[a-z0-9/_?&=%+.-]+$/i;
 
 function buildParallelPreloadScript(preloadUrl) {
   if (typeof preloadUrl !== 'string' || !SAFE_PRELOAD_API_URL_RE.test(preloadUrl)) return '';

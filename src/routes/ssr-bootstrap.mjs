@@ -74,7 +74,7 @@ function resolveActiveFolderId(request, searchParams) {
   return parseStrictPositiveInt(searchParams?.get?.('folder_id'));
 }
 
-const VALID_PRELOAD_API_URL_RE = /^\/api\/[a-z0-9/_?&=%.-]+$/i;
+const VALID_PRELOAD_API_URL_RE = /^\/api\/[a-z0-9/_?&=%+.-]+$/i;
 const VALID_HUB_SORTS = new Set(['updated_at', 'unique_pins_count', 'domain_count', 'taxonomy_terms_count', 'keyword_count', 'name']);
 const CROSSOVER_SCOPE_MAP = Object.freeze({
   all: 'all', newborn: 'newborn_only', newborn_only: 'newborn_only',
@@ -93,7 +93,7 @@ const LEGACY_VEL_MAP = Object.freeze({
   vel_50: '50', ge_50: '50', vel_100: '100', ge_100: '100'
 });
 
-function resolveSsrPreloadUrl({ routeKind, pathOnly, searchParams, activeFolderId, activeFolderRaw, settingsSlice }) {
+function resolveSsrPreloadUrl({ routeKind, pathOnly, searchParams, activeFolderId, activeFolderRaw, settingsSlice, foldersSlice }) {
   const qs = (base, params) => {
     const s = params.toString();
     const out = s ? `${base}?${s}` : base;
@@ -108,10 +108,16 @@ function resolveSsrPreloadUrl({ routeKind, pathOnly, searchParams, activeFolderI
     const limit = [10, 25, 50].includes(limN) ? limN : 50;
     const pgN = Number.parseInt(String(searchParams.get('page') || ''), 10);
     const page = Number.isInteger(pgN) && pgN >= 1 ? pgN : 1;
-    const sp = new URLSearchParams({ sort, sort_dir: sortDir, limit: String(limit), page: String(page) });
+    const parts = [
+      `sort=${encodeURIComponent(sort)}`,
+      `sort_dir=${encodeURIComponent(sortDir)}`,
+      `limit=${encodeURIComponent(String(limit))}`,
+      `page=${encodeURIComponent(String(page))}`
+    ];
     const qVal = (searchParams.get('search') || searchParams.get('q') || '').trim();
-    if (qVal) sp.set('q', qVal);
-    return qs('/api/folders', sp);
+    if (qVal) parts.push(`q=${encodeURIComponent(qVal)}`);
+    const out = `/api/folders?${parts.join('&')}`;
+    return VALID_PRELOAD_API_URL_RE.test(out) ? out : null;
   }
   if (routeKind === 'campaign_detail' && activeFolderId) {
     const segs = pathOnly.split('/').filter(Boolean);
@@ -164,7 +170,11 @@ function resolveSsrPreloadUrl({ routeKind, pathOnly, searchParams, activeFolderI
   }
   if (routeKind === 'keywords' || routeKind === 'campaign_keywords') {
     const sp = new URLSearchParams({ limit: '10', offset: '0', fields: 'slim' });
-    if (activeFolderId) sp.set('folder_id', String(activeFolderId));
+    const hasCompleteFolders = Boolean(foldersSlice && !foldersSlice.partial && Array.isArray(foldersSlice.folders) && foldersSlice.folders.length > 0);
+    const folderAllowed = routeKind === 'campaign_keywords'
+      || !hasCompleteFolders
+      || foldersSlice.folders.some((f) => Number(f?.id) === Number(activeFolderId));
+    if (activeFolderId && folderAllowed) sp.set('folder_id', String(activeFolderId));
     const qSearch = (searchParams.get('search') || '').trim();
     if (qSearch) sp.set('q', qSearch);
     sp.set('sort', 'total_pins');
@@ -320,7 +330,8 @@ export async function resolveAndAttachSsrBootstrap({
       searchParams,
       activeFolderId,
       activeFolderRaw,
-      settingsSlice
+      settingsSlice,
+      foldersSlice: payload.slices.folders || foldersSlice
     });
   }
   if (Object.keys(payload.slices).length === 0) return null;

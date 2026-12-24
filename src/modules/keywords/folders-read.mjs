@@ -7,7 +7,7 @@
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { safeWaitUntil } from '../../http/security-and-response.mjs';
+import { buildCanonicalCacheKey, safeWaitUntil } from '../../http/security-and-response.mjs';
 import { foldersListCache, folderDetailCache } from '../../lib/cache-registry.mjs';
 import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
@@ -43,7 +43,10 @@ const inFlightFolderDetailRefreshes = new Map();
 export async function listFoldersLite(sql, { projectId = 'default', workspaceId = DEFAULT_WORKSPACE_ID, bypassCache = false } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const cleanProject = String(projectId || 'default');
-  const cacheKey = `ws:${wid}:sql:${getSqlInstanceTag(sql)}:list:lite:${cleanProject}`;
+  const cacheKey = buildCanonicalCacheKey(`ws:${wid}:list:lite`, {
+    sql: getSqlInstanceTag(sql),
+    project: cleanProject
+  });
   const list = await foldersListCache.getOrFetch(cacheKey, async () => {
     const rows = await sql`
       WITH scoped_folders AS (
@@ -108,7 +111,10 @@ export async function listFoldersLite(sql, { projectId = 'default', workspaceId 
 export async function listFolderSelectors(sql, { projectId = 'default', workspaceId = DEFAULT_WORKSPACE_ID, bypassCache = false } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const cleanProject = String(projectId || 'default');
-  const cacheKey = `ws:${wid}:sql:${getSqlInstanceTag(sql)}:list:selector:${cleanProject}`;
+  const cacheKey = buildCanonicalCacheKey(`ws:${wid}:list:selector`, {
+    sql: getSqlInstanceTag(sql),
+    project: cleanProject
+  });
   const list = await foldersListCache.getOrFetch(cacheKey, async () => {
     const lite = await listFoldersLite(sql, { projectId: cleanProject, workspaceId: wid, bypassCache });
     return lite.map(projectSlimFolderSelector).filter(Boolean);
@@ -136,7 +142,15 @@ export async function listFolders(sql, {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const cleanProject = String(projectId || 'default');
   const opts = parseFoldersHubQueryOptions({ q, search, sort, sortDir, sort_dir, dir, limit, page, offset });
-  const cacheKey = `ws:${wid}:sql:${getSqlInstanceTag(sql)}:list:hub:${cleanProject}:s=${opts.sort}:d=${opts.sortDir}:l=${opts.limit}:o=${opts.offset}:q=${opts.q.toLowerCase()}`;
+  const cacheKey = buildCanonicalCacheKey(`ws:${wid}:list:hub`, {
+    sql: getSqlInstanceTag(sql),
+    project: cleanProject,
+    sort: opts.sort,
+    dir: opts.sortDir,
+    limit: opts.limit,
+    offset: opts.offset,
+    q: opts.q.toLowerCase()
+  });
 
   const result = await foldersListCache.getOrFetch(cacheKey, async () => {
     let snap = await queryFoldersHubSnapshot(sql, {

@@ -12,8 +12,7 @@ import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import {
   activeCreatorFolderFilterSql,
   isCreatorFolderMetadataPaused,
-  watchlistCreatorActivePredicateSql,
-  trackedCreatorPinWatchlistGuardSql
+  watchlistCreatorActivePredicateSql
 } from '../../src/lib/sql-guards.mjs';
 import { creatorNotRemoved404Sql, lookupCreatorNonBusinessCacheBatch } from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
 import { creatorNotPersonalStatusSql } from '../../src/modules/workspaces/entity-status-sql.mjs';
@@ -37,46 +36,24 @@ export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}
     await sql`
       UPDATE competitor_profiles
       SET
-        monthly_reach = CASE
-          WHEN monthly_reach = ${PINTEREST_CLAMP_VALUE} THEN ${PINTEREST_CEILING_VALUE}
-          ELSE monthly_reach
-        END,
-        profile_views = CASE
-          WHEN profile_views = ${PINTEREST_CLAMP_VALUE} THEN ${PINTEREST_CEILING_VALUE}
-          ELSE profile_views
-        END,
-        delta_reach_24h = CASE
-          WHEN (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND delta_reach_24h <> 0)
-            OR (monthly_reach - delta_reach_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
-          THEN 0
-          ELSE delta_reach_24h
-        END,
-        reach_delta_7d = CASE
-          WHEN (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND reach_delta_7d <> 0)
-            OR (monthly_reach - reach_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
-          THEN 0
-          ELSE reach_delta_7d
-        END,
-        delta_views_24h = CASE
-          WHEN (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND delta_views_24h <> 0)
-            OR (profile_views - delta_views_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
-          THEN 0
-          ELSE delta_views_24h
-        END,
-        views_delta_7d = CASE
-          WHEN (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND views_delta_7d <> 0)
-            OR (profile_views - views_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
-          THEN 0
-          ELSE views_delta_7d
-        END
+        monthly_reach = CASE WHEN monthly_reach = ${PINTEREST_CLAMP_VALUE} THEN ${PINTEREST_CEILING_VALUE} ELSE monthly_reach END,
+        profile_views = CASE WHEN profile_views = ${PINTEREST_CLAMP_VALUE} THEN ${PINTEREST_CEILING_VALUE} ELSE profile_views END,
+        delta_reach_24h = CASE WHEN (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND delta_reach_24h <> 0) OR (monthly_reach - delta_reach_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE delta_reach_24h END,
+        reach_delta_7d = CASE WHEN (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND reach_delta_7d <> 0) OR (monthly_reach - reach_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE reach_delta_7d END,
+        delta_views_24h = CASE WHEN (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND delta_views_24h <> 0) OR (profile_views - delta_views_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE delta_views_24h END,
+        views_delta_7d = CASE WHEN (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND views_delta_7d <> 0) OR (profile_views - views_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE views_delta_7d END,
+        delta_reach_3d = CASE WHEN (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND delta_reach_3d <> 0) OR (monthly_reach - delta_reach_3d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE delta_reach_3d END,
+        delta_views_3d = CASE WHEN (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND delta_views_3d <> 0) OR (profile_views - delta_views_3d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE delta_views_3d END
       WHERE
         monthly_reach = ${PINTEREST_CLAMP_VALUE}
         OR profile_views = ${PINTEREST_CLAMP_VALUE}
-        OR (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND (delta_reach_24h <> 0 OR reach_delta_7d <> 0))
+        OR (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND (delta_reach_24h <> 0 OR delta_reach_3d <> 0 OR reach_delta_7d <> 0))
         OR (monthly_reach - delta_reach_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
+        OR (monthly_reach - delta_reach_3d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
         OR (monthly_reach - reach_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
-        OR (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND (delta_views_24h <> 0 OR views_delta_7d <> 0))
+        OR (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND (delta_views_24h <> 0 OR delta_views_3d <> 0 OR views_delta_7d <> 0))
         OR (profile_views - delta_views_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
+        OR (profile_views - delta_views_3d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
         OR (profile_views - views_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE});
     `;
 
@@ -140,8 +117,10 @@ export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}
           cp.total_pins, cp.total_boards, (NOW() AT TIME ZONE 'UTC')::date,
           jsonb_build_object(
             'delta_reach_24h', COALESCE(cp.delta_reach_24h, 0),
+            'delta_reach_3d', COALESCE(cp.delta_reach_3d, 0),
             'reach_delta_7d', COALESCE(cp.reach_delta_7d, 0),
             'delta_views_24h', COALESCE(cp.delta_views_24h, 0),
+            'delta_views_3d', COALESCE(cp.delta_views_3d, 0),
             'views_delta_7d', COALESCE(cp.views_delta_7d, 0),
             'delta_pins_24h', COALESCE(cp.delta_pins_24h, 0),
             'pins_delta_7d', COALESCE(cp.pins_delta_7d, 0),
@@ -280,7 +259,7 @@ export async function queryDispatchTelemetryCounts(sql, { workspaceId = null, fo
             AND fci.is_active = TRUE
         )
       )
-      AND ${trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias: 'wctp', cpAlias: 'cp' })};
+      AND ${stage2TrackedPinEligibilitySql(sql, { wctpAlias: 'wctp', cpAlias: 'cp' })};
   `;
 
   const [wlRow] = await sql`

@@ -11,7 +11,7 @@
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
-import { safeWaitUntil } from '../../http/security-and-response.mjs';
+import { buildCanonicalCacheKey, safeWaitUntil } from '../../http/security-and-response.mjs';
 import { folderPromotedAdsCache } from '../../lib/cache-registry.mjs';
 import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
 import { DEFAULT_WORKSPACE_ID, resolveVerifiedFolder, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
@@ -31,6 +31,7 @@ export { formatAdMatchReasonLabel };
 
 const PROMOTED_ADS_TTL_MS = 5 * 60 * 1000;
 const PROMOTED_ADS_STALE_MS = 15 * 60 * 1000;
+const VALID_PROMOTED_SORTS = new Set(['active', 'seen', 'slot', 'recent']);
 
 export async function listKeywordPromotedPins(sql, keywordId, {
   workspaceId = null, folderId = null, activeOnly = false, limit = 100, skipOwnershipCheck = false
@@ -89,11 +90,21 @@ export async function listFolderPromotedPins(sql, folderId, {
   const qLike = cleanQ ? `%${escapeSqlWildcards(cleanQ)}%` : '';
   const cleanDomainFilter = String(domain || '').trim().toLowerCase();
   const cleanKeywordFilter = String(keyword || '').trim().toLowerCase();
-  const cleanSort = String(sort || 'active').trim().toLowerCase() || 'active';
+  const rawSort = String(sort || 'active').trim().toLowerCase();
+  const cleanSort = VALID_PROMOTED_SORTS.has(rawSort) ? rawSort : 'active';
   const activeFlag = activeOnly ? 1 : 0;
   const sqlTag = getSqlInstanceTag(sql);
-  const metaKey = `ws:${wid}:folder:${fid}:promoted:meta:sql:${sqlTag}:a:${activeFlag}`;
-  const pageKey = `ws:${wid}:folder:${fid}:promoted:page:sql:${sqlTag}:a:${activeFlag}:p:${safePage}:s:${safeSize}:sort:${cleanSort}:q:${cleanQ}:d:${cleanDomainFilter}:k:${cleanKeywordFilter}`;
+  const metaKey = buildCanonicalCacheKey(`ws:${wid}:folder:${fid}:promoted:meta`, { sql: sqlTag, a: activeFlag });
+  const pageKey = buildCanonicalCacheKey(`ws:${wid}:folder:${fid}:promoted:page`, {
+    sql: sqlTag,
+    a: activeFlag,
+    p: safePage,
+    s: safeSize,
+    sort: cleanSort,
+    q: cleanQ,
+    d: cleanDomainFilter,
+    k: cleanKeywordFilter
+  });
   const storeCtx = globalThis.__requestContextStorage?.getStore?.()?.ctx || null;
 
   const fetchPromotedPage = async () => {

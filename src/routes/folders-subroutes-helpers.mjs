@@ -9,6 +9,11 @@
 import { isFatalPgSqlError } from '../db/retry.mjs';
 import { normalizePinterestUsername } from '../domain/normalizers.mjs';
 import { assertKeywordsInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
+import {
+  normalizeCreatorFilter,
+  normalizeCreatorRoleFilter,
+  normalizeCreatorSurfaceFilter
+} from '../modules/keywords/folders-creators-sql.mjs';
 import { assertCompetitorInWorkspace, sanitizeStoredCeilingDelta } from '../modules/creators/competitors-crud.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
 import {
@@ -277,6 +282,17 @@ export function applyFolderCreatorsWireBudget(payload) {
   return budgeted;
 }
 
+const VALID_FOLDER_CREATOR_SORTS = new Set([
+  'gain_24h_desc',
+  'impressions_24h_desc',
+  'impressions_desc',
+  'pins_desc',
+  'boards_desc',
+  'last_pin_desc',
+  'audience_desc',
+  'reach_desc'
+]);
+
 export function buildFolderCreatorsCacheKey(sql, {
   workspaceId,
   folderId,
@@ -289,20 +305,27 @@ export function buildFolderCreatorsCacheKey(sql, {
   sort = '',
   page = 1,
   limit = 25,
-  offset = 0
+  offset = null
 } = {}) {
   const sqlTag = getSqlInstanceTag(sql);
+  const rawSort = String(sort || '').trim().toLowerCase();
+  const canonicalSort = rawSort === 'reach_desc' ? 'audience_desc' : (VALID_FOLDER_CREATOR_SORTS.has(rawSort) ? rawSort : '');
+  const effLimit = Math.max(1, Math.min(50, Math.trunc(Number(limit) || 25)));
+  const hasExplicitOffset = offset !== undefined && offset !== null && String(offset).trim() !== '' && Number.isFinite(Number(offset));
+  const rawPage = Math.max(1, Math.trunc(Number(page) || 1));
+  const effOffset = hasExplicitOffset ? Math.max(0, Math.trunc(Number(offset))) : (rawPage - 1) * effLimit;
+  const effPage = Math.floor(effOffset / effLimit) + 1;
   return buildCanonicalCacheKey(`ws:${workspaceId}:folder:${folderId}:creators:sql:${sqlTag}`, {
     discovery: withDiscovery ? 1 : 0,
-    vault_scope: String(vaultScope || 'high_signal').trim().toLowerCase(),
-    surface: String(surface || 'all').trim().toLowerCase(),
-    role: String(role || 'all').trim().toLowerCase(),
-    filter: String(filter || 'all').trim().toLowerCase(),
-    q: String(q || '').trim().toLowerCase(),
-    sort: String(sort || '').trim().toLowerCase(),
-    page: Math.max(1, Math.trunc(Number(page) || 1)),
-    limit: Math.max(1, Math.trunc(Number(limit) || 25)),
-    offset: Math.max(0, Math.trunc(Number(offset) || 0))
+    vault_scope: String(vaultScope || 'high_signal').trim().toLowerCase() === 'all' ? 'all' : 'high_signal',
+    surface: normalizeCreatorSurfaceFilter(surface),
+    role: normalizeCreatorRoleFilter(role),
+    filter: normalizeCreatorFilter(filter),
+    q: String(q || '').trim().toLowerCase().replace(/^@+/, ''),
+    sort: canonicalSort,
+    page: effPage,
+    limit: effLimit,
+    offset: effOffset
   });
 }
 

@@ -195,9 +195,14 @@ export function buildDomainDossierCacheKey(numericWid, parsedFolderId, params) {
 export async function invalidateDomainsLeaderboardScope(numericWid, validatedFolderId = null) {
   if (validatedFolderId) {
     domainIntelligenceCache.invalidate(`ws:${numericWid}:folder:${validatedFolderId}:domains:leaderboard`);
-  } else {
-    domainIntelligenceCache.invalidateWorkspace(numericWid, 'domains:leaderboard');
+    invalidateWorkspaceCaches(numericWid, {
+      folderId: validatedFolderId,
+      scopes: ['domains'],
+      skipFolderDirty: true
+    });
+    return;
   }
+  domainIntelligenceCache.invalidateWorkspace(numericWid, 'domains:leaderboard');
   await invalidateWorkspaceEdgeCache(numericWid, 'domains:leaderboard');
 }
 

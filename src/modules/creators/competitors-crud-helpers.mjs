@@ -20,6 +20,7 @@ import { sanitizeCreatorProfileWire } from './competitors-seeds-and-admin.mjs';
 
 const VALID_CREATOR_FILTERS = new Set(['all', 'surges', 'watchlisted']);
 const VALID_CREATOR_SURFACES = new Set(['all', 'active_serp', 'displaced_vault', 'newborn', 'related', 'tracked']);
+const CSV_PURE_NUMERIC_RE = /^-?\d+(?:\.\d+)?$/;
 const CSV_FORMULA_PREFIX_RE = /^(?:[=+\-@\t\r\n]|[ \t\r\n]+[=+\-@])/;
 const CREATORS_CSV_HEADERS = Object.freeze([
   'Creator', 'Total audience', '24h Gain', 'Impressions', '24h Delta',
@@ -145,7 +146,8 @@ export function buildCompetitorSurfaceRoleCtesSql(sql, { wid, fid = null, surfac
       CROSS JOIN LATERAL (
         SELECT
           NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(NULLIF(BTRIM(ump.pinner_username), ''), NULLIF(BTRIM(ump.creator_username), ''), ''), '@', ''))), '') AS saved_h,
-          NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.origin_creator_username, ''), '@', ''))), '') AS origin_h
+          NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.origin_creator_username, ''), '@', ''))), '') AS origin_h,
+          NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))), '') AS creator_h
       ) ch
       CROSS JOIN LATERAL (
         SELECT
@@ -162,6 +164,13 @@ export function buildCompetitorSurfaceRoleCtesSql(sql, { wid, fid = null, surfac
                  TRUE AS is_orig,
                  (ch.origin_h = ch.saved_h) AS is_saved
           WHERE ch.origin_h IS NOT NULL AND ch.origin_h <> COALESCE(ch.saved_h, '')
+          UNION ALL
+          SELECT ch.creator_h AS clean_username,
+                 (ch.origin_h IS NULL AND NOT COALESCE(ump.is_repin, FALSE)) AS is_orig,
+                 TRUE AS is_saved
+          WHERE ch.creator_h IS NOT NULL
+            AND ch.creator_h <> COALESCE(ch.saved_h, '')
+            AND ch.creator_h <> COALESCE(ch.origin_h, '')
         ) role_row
         GROUP BY role_row.clean_username
       ) cr_role
@@ -183,7 +192,13 @@ export function buildCompetitorSurfaceRoleCtesSql(sql, { wid, fid = null, surfac
 }
 
 function sanitizeCreatorCsvCell(val) {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? `"${String(val)}"` : '""';
+  }
   let str = String(val == null ? '' : val).replace(/[\r\n]+/g, ' ');
+  if (CSV_PURE_NUMERIC_RE.test(str)) {
+    return `"${str}"`;
+  }
   if (CSV_FORMULA_PREFIX_RE.test(str)) {
     str = `'${str}`;
   }

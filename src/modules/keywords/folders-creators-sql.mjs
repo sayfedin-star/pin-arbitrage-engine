@@ -171,7 +171,8 @@ export function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, {
       CROSS JOIN LATERAL (
         SELECT
           NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(NULLIF(BTRIM(ump.pinner_username), ''), NULLIF(BTRIM(ump.creator_username), ''), ''), '@', ''))), '') AS saved_h,
-          NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.origin_creator_username, ''), '@', ''))), '') AS origin_h
+          NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.origin_creator_username, ''), '@', ''))), '') AS origin_h,
+          NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))), '') AS creator_h
       ) ch
       CROSS JOIN LATERAL (
         SELECT
@@ -188,6 +189,13 @@ export function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, {
                  TRUE AS is_orig,
                  (ch.origin_h = ch.saved_h) AS is_saved
           WHERE ch.origin_h IS NOT NULL AND ch.origin_h <> COALESCE(ch.saved_h, '')
+          UNION ALL
+          SELECT ch.creator_h AS clean_username,
+                 (ch.origin_h IS NULL AND NOT COALESCE(ump.is_repin, FALSE)) AS is_orig,
+                 TRUE AS is_saved
+          WHERE ch.creator_h IS NOT NULL
+            AND ch.creator_h <> COALESCE(ch.saved_h, '')
+            AND ch.creator_h <> COALESCE(ch.origin_h, '')
         ) role_row
         GROUP BY role_row.clean_username
       ) cr_role

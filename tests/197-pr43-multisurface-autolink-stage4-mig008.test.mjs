@@ -195,8 +195,12 @@ describe('197.2 Unified 5-Surface x 3-Col Creators SSOT Across All 4 Consumers',
     assert.match(pq, /campaign_tracked_pins ctp[\s\S]*'related'/i);
     assert.equal(/candidate_graph_nodes|domain_official_user/i.test(pq), false);
 
-    // 3. Symmetric orphan retention (forward CTE, zero correlated UMP seq scan, WS1 === WSN)
-    const reapSql = createMockSql(() => []);
+    // 3. Symmetric orphan retention (fast pre-check -> forward CTE, zero correlated UMP seq scan, WS1 === WSN)
+    const reapSql = createMockSql((q) => (
+      /FROM competitor_profiles cp/i.test(q) && /NOT EXISTS/i.test(q) && !/active_surface_handles/i.test(q)
+        ? [{ id: 12 }, { id: 55 }]
+        : []
+    ));
     await reapOrphanedCreatorsAfterUnlink(reapSql, [55, 12], 2);
     const lockIdx = reapSql.calls.findIndex((c) => /FOR UPDATE/i.test(c.sql));
     const checkIdx = reapSql.calls.findIndex((c) => /active_surface_handles AS MATERIALIZED/i.test(c.sql));
@@ -279,8 +283,11 @@ describe('197.4 Safe, Idempotent Zero-Crawl Backfill & Ghost-Cleanup CLI', () =>
           { fci_id: 89, folder_id: 14, workspace_id: 2, competitor_id: 603 }
         ];
       }
+      if (/SELECT cp\.id FROM competitor_profiles cp/i.test(q) && /NOT EXISTS/i.test(q) && !/active_surface_handles/i.test(q)) {
+        return [{ id: 602 }, { id: 603 }];
+      }
       if (/SELECT cp\.id FROM competitor_profiles cp[\s\S]*active_surface_handles/i.test(q)) {
-        return q.includes('$1') ? [{ id: 602 }] : [];
+        return [{ id: 602 }];
       }
       return [];
     });

@@ -67,6 +67,7 @@ import { runPr41SystemSettingsRollupAndPerfPg16Tests } from './helpers/pr41-syst
 import { runPr42HardeningAndCrossover3dPg16Tests } from './helpers/pr42-hardening-and-crossover3d-pg16-tests.mjs';
 import { runPr43Mig008FolderAndCreatorsPg16Tests } from './helpers/pr43-mig008-folder-and-creators-pg16-tests.mjs';
 import { runPr43SsotBackfillAndStage2Pg16Tests } from './helpers/pr43-ssot-backfill-and-stage2-pg16-tests.mjs';
+import { runPr43RedteamRemediationsPg16Tests } from './helpers/pr43-redteam-remediations-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -280,5 +281,9 @@ describe('PG16 Real-Database Integration (001..008 Canonical Schema & Behavioral
 
   it('proves PR #43 Part 2 on real PG16: Unified 5x3 Creators SSOT with warmed EXPLAIN 0 UMP Seq Scans across auto-link/discovery/due-probe/orphan-reap, idempotent zero-crawl backfill & ghost cleanup, and Stage 2 clean split + PDM retention full_sweep guard', async () => {
     await runPr43SsotBackfillAndStage2Pg16Tests(sql);
+  });
+
+  it('proves PR #43 Red-Team Audit Remediations on real PG16: P1-1 3-distinct-handle UI SQL parity, P1-2 numeric-safe OWASP CSV, P1-3 orphan-reap short-circuit + 0 UMP seq scan, P2-4 >200 discovery=false CSV, P2-5 single-kw 5x3 scoping, P2-6 manual_filter wctp protection + dirty bump, P2-7 3d ceiling heal & P2-8 telemetry parity', async () => {
+    await runPr43RedteamRemediationsPg16Tests(sql);
   });
 });

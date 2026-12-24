@@ -62,8 +62,55 @@ export function buildCampaignFiveSurfacePinsSql(sql, {
   const ef = assertSafeTableAlias(foldersCteAlias);
   const efRef = makeRawSqlFragment(sql, ef);
   const cleanKwIds = normalizePositiveIntIdArray(keywordIds);
-  const kwFilterSql = cleanKwIds && cleanKwIds.length > 0 ? sql`AND kfi.keyword_id = ANY(${cleanKwIds}::int[])` : sql``;
-  const nbKwFilterSql = cleanKwIds && cleanKwIds.length > 0 ? sql`AND kfi_nb.keyword_id = ANY(${cleanKwIds}::int[])` : sql``;
+  const hasKwNarrow = Boolean(cleanKwIds && cleanKwIds.length > 0);
+  const kwFilterSql = hasKwNarrow ? sql`AND kfi.keyword_id = ANY(${cleanKwIds}::int[])` : sql``;
+  const nbKwFilterSql = hasKwNarrow ? sql`AND kfi_nb.keyword_id = ANY(${cleanKwIds}::int[])` : sql``;
+  const directNbKwFilterSql = hasKwNarrow
+    ? sql`AND (
+        wnp.source_keyword_id = ANY(${cleanKwIds}::int[])
+        OR (
+          wnp.source_keyword_id IS NULL
+          AND EXISTS (
+            SELECT 1
+            FROM keyword_folder_items kfi_nb3
+            JOIN tracked_keywords tk_nb3 ON tk_nb3.id = kfi_nb3.keyword_id
+            WHERE kfi_nb3.folder_id = ${efRef}.folder_id
+              AND kfi_nb3.workspace_id = ${efRef}.workspace_id
+              AND kfi_nb3.is_active = TRUE
+              AND kfi_nb3.keyword_id = ANY(${cleanKwIds}::int[])
+              AND (
+                (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = LOWER(tk_nb3.keyword))
+                OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = LOWER(tk_nb3.keyword))
+                OR (wnp.crossover_blueprint ? 'primary_keyword' AND LOWER(BTRIM(COALESCE(wnp.crossover_blueprint->>'primary_keyword', ''))) = LOWER(tk_nb3.keyword))
+              )
+          )
+        )
+      )`
+    : sql``;
+  const ctpKwFilterSql = hasKwNarrow
+    ? sql`AND (
+        EXISTS (
+          SELECT 1
+          FROM keyword_folder_items kfi_ctp
+          JOIN tracked_keywords tk_ctp ON tk_ctp.id = kfi_ctp.keyword_id
+          WHERE kfi_ctp.folder_id = ${efRef}.folder_id
+            AND kfi_ctp.workspace_id = ${efRef}.workspace_id
+            AND kfi_ctp.is_active = TRUE
+            AND kfi_ctp.keyword_id = ANY(${cleanKwIds}::int[])
+            AND (
+              (ctp.seed_query IS NOT NULL AND LOWER(BTRIM(ctp.seed_query)) = LOWER(tk_ctp.keyword))
+              OR (NULLIF(BTRIM(ctp.source_ref), '') IS NOT NULL AND LOWER(BTRIM(ctp.source_ref)) = LOWER(tk_ctp.keyword))
+            )
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM keyword_serp_positions ksp_ctp
+          WHERE ksp_ctp.workspace_id = ${efRef}.workspace_id
+            AND ksp_ctp.keyword_id = ANY(${cleanKwIds}::int[])
+            AND (ksp_ctp.pin_id = ctp.pin_id OR (NULLIF(BTRIM(ctp.source_ref), '') IS NOT NULL AND ksp_ctp.pin_id = ctp.source_ref))
+        )
+      )`
+    : sql``;
 
   return sql`
     SELECT ${efRef}.folder_id, ${efRef}.workspace_id, ksp.pin_id
@@ -100,7 +147,7 @@ export function buildCampaignFiveSurfacePinsSql(sql, {
     WHERE NOT EXISTS (
       SELECT 1 FROM campaign_dismissed_pins cdp
       WHERE cdp.workspace_id = ${efRef}.workspace_id AND cdp.folder_id = ${efRef}.folder_id AND cdp.pin_id = wnp.pin_id
-    )
+    ) ${directNbKwFilterSql}
     UNION ALL
     SELECT ${efRef}.folder_id, ${efRef}.workspace_id, wnp.pin_id
     FROM ${efRef}
@@ -132,7 +179,7 @@ export function buildCampaignFiveSurfacePinsSql(sql, {
     WHERE NOT EXISTS (
       SELECT 1 FROM campaign_dismissed_pins cdp
       WHERE cdp.workspace_id = ${efRef}.workspace_id AND cdp.folder_id = ${efRef}.folder_id AND cdp.pin_id = ctp.pin_id
-    )
+    ) ${ctpKwFilterSql}
   `;
 }
 

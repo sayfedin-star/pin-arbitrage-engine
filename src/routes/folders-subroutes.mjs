@@ -122,6 +122,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     const pg = resolveFolderListPagination(searchParams, { defaultLimit: 25, maxLimit: 50 });
     try {
       if (isCsvExport) {
+        let cachedLinkedProcessed = null;
         return await streamCreatorsCsvResponse(request, reply, {
           filename: buildCreatorsCsvFilename({ folderId: own.folderId }),
           fetchChunk: async (chunkOffset, chunkLimit) => {
@@ -138,9 +139,15 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
               const total = Number(res.pagination?.total ?? res.totals?.total_creators ?? rows.length);
               return { rows, hasMore: res._sql_paged === true && (chunkOffset + chunkLimit) < total && rows.length > 0 };
             }
-            if (chunkOffset > 0) return { rows: [], hasMore: false };
-            const allLinked = await listFolderCreators(sql, own.folderId, { workspaceId, verifiedFolder: own.folderRow });
-            return { rows: filterAndSortFolderCreators(allLinked, { q, sort, filter }), hasMore: false };
+            if (cachedLinkedProcessed === null) {
+              const allLinked = await listFolderCreators(sql, own.folderId, { workspaceId, verifiedFolder: own.folderRow });
+              cachedLinkedProcessed = filterAndSortFolderCreators(allLinked, { q, sort, filter });
+            }
+            const slice = cachedLinkedProcessed.slice(chunkOffset, chunkOffset + chunkLimit);
+            return {
+              rows: slice,
+              hasMore: (chunkOffset + slice.length) < cachedLinkedProcessed.length && slice.length > 0
+            };
           }
         });
       }

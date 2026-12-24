@@ -175,8 +175,21 @@ export async function reapOrphanedCreatorsAfterUnlink(tx, actuallyUnlinkedCompet
   // workspace_watchlist / folder_competitor_items / workspace_creator_tracked_pins links (P1-1.1d)
   await tx`SELECT cp.id FROM competitor_profiles cp WHERE cp.id = ANY(${cleanIds}::int[]) ORDER BY cp.id ASC FOR UPDATE;`;
 
-  // Forward index-driven 5-surface x 3-col retention check (zero universal_master_pins seq scans,
-  // zero candidate_graph_nodes, zero domain_official_user, 100% symmetric across WS1 === WSN).
+  // Fast index-only pre-check: short-circuit before scanning any discovery pin surfaces when
+  // all candidates remain actively referenced in any workspace ownership table (WS1 === WSN).
+  const unlinkedRows = await tx`
+    SELECT cp.id FROM competitor_profiles cp
+    WHERE cp.id = ANY(${cleanIds}::int[])
+      AND NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id AND fci.is_active = TRUE)
+      AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND ww.entity_key = cp.username)
+      AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = cp.id AND wctp.is_active = TRUE)
+    ORDER BY cp.id ASC;
+  `;
+  const unlinkedIds = normalizePositiveIdArray((unlinkedRows || []).map((r) => r?.id));
+  if (unlinkedIds.length === 0) return [];
+
+  // Forward index-driven 5-surface x 3-col retention check strictly for genuinely unlinked IDs
+  // (zero universal_master_pins seq scans, zero candidate_graph_nodes, zero domain_official_user).
   const activeSurfacePinsSql = buildWorkspaceActiveDiscoveryPinIdsSql(tx, {
     workspaceId: null,
     folderId: null,
@@ -203,7 +216,7 @@ export async function reapOrphanedCreatorsAfterUnlink(tx, actuallyUnlinkedCompet
         AND h.raw_username IS NOT NULL AND BTRIM(h.raw_username) <> ''
     )
     SELECT cp.id FROM competitor_profiles cp
-    WHERE cp.id = ANY(${cleanIds}::int[])
+    WHERE cp.id = ANY(${unlinkedIds}::int[])
       AND NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id AND fci.is_active = TRUE)
       AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND ww.entity_key = cp.username)
       AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = cp.id AND wctp.is_active = TRUE)

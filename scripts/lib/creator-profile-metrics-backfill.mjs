@@ -25,6 +25,7 @@ import {
   buildFolderFiveSurfaceCreatorHandlesSql
 } from '../../src/modules/keywords/campaign-creators-surface-sql.mjs';
 import { linkEligibleCampaignCreatorsToFoldersSql } from '../../src/modules/keywords/campaign-creators-autolink-sql.mjs';
+import { markFolderSummaryDirty } from '../../src/modules/keywords/folder-summary-stats.mjs';
 
 /**
  * Diagnostic zero-crawl inspection of distinct valid 5-surface x 3-col handles for one folder.
@@ -54,7 +55,9 @@ async function inspectFolderFiveSurfaceHandles(sql, {
 async function cleanupGhostAutoLinkedCreatorsSql(sql, {
   workspaceId = null,
   folderId = null,
-  dryRun = true
+  dryRun = true,
+  markDirty = true,
+  affectedFoldersByWs = null
 } = {}) {
   const isDry = dryRun !== false;
   if (typeof sql !== 'function') {
@@ -81,6 +84,13 @@ async function cleanupGhostAutoLinkedCreatorsSql(sql, {
           WHERE ww.workspace_id = fci.workspace_id
             AND ww.entity_type = 'creator'
             AND ww.entity_key = cp.username
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM workspace_creator_tracked_pins wctp
+          WHERE wctp.workspace_id = fci.workspace_id
+            AND wctp.competitor_id = fci.competitor_id
+            AND wctp.is_active = TRUE
+            AND wctp.enrollment_source = 'manual_filter'
         )
     ),
     target_folders AS MATERIALIZED (
@@ -146,25 +156,36 @@ async function cleanupGhostAutoLinkedCreatorsSql(sql, {
   `;
 
   const delList = Array.isArray(deletedRows) ? deletedRows : [];
-  const compIdsByWs = new Map();
+  const allDeletedCompIds = new Set();
+  const affectedWids = new Set();
   const seenFolders = new Map();
+  const foldersByWs = affectedFoldersByWs instanceof Map ? affectedFoldersByWs : new Map();
   for (const r of delList) {
     const fid = Number(r?.folder_id);
     const wid = parsePositiveWorkspaceId(r?.workspace_id) || DEFAULT_WORKSPACE_ID;
     const cid = parseOptionalPositiveIntId(r?.competitor_id);
-    if (Number.isInteger(fid) && fid > 0 && !seenFolders.has(fid)) seenFolders.set(fid, wid);
-    if (cid !== null) {
-      if (!compIdsByWs.has(wid)) compIdsByWs.set(wid, new Set());
-      compIdsByWs.get(wid).add(cid);
+    affectedWids.add(wid);
+    if (Number.isInteger(fid) && fid > 0) {
+      if (!seenFolders.has(fid)) seenFolders.set(fid, wid);
+      if (!foldersByWs.has(wid)) foldersByWs.set(wid, new Set());
+      foldersByWs.get(wid).add(fid);
     }
+    if (cid !== null) allDeletedCompIds.add(cid);
   }
 
   const reapedSet = new Set();
-  for (const wid of [...compIdsByWs.keys()].sort((a, b) => a - b)) {
-    const reapedIds = await reapOrphanedCreatorsAfterUnlink(sql, [...compIdsByWs.get(wid)], wid);
+  if (allDeletedCompIds.size > 0) {
+    const primaryWid = cleanWid || (affectedWids.size > 0 ? Math.min(...affectedWids) : DEFAULT_WORKSPACE_ID);
+    const reapedIds = await reapOrphanedCreatorsAfterUnlink(sql, [...allDeletedCompIds].sort((a, b) => a - b), primaryWid);
     for (const id of (Array.isArray(reapedIds) ? reapedIds : [])) {
       const n = parseOptionalPositiveIntId(id);
       if (n !== null) reapedSet.add(n);
+    }
+  }
+
+  if (markDirty && foldersByWs.size > 0) {
+    for (const wid of [...foldersByWs.keys()].sort((a, b) => a - b)) {
+      await markFolderSummaryDirty(sql, wid, [...foldersByWs.get(wid)].sort((a, b) => a - b));
     }
   }
 
@@ -204,12 +225,50 @@ export async function runCampaignCreatorsBackfillAndCleanup(sql, {
     : null;
 
   const execBody = async (db) => {
+    const affectedFoldersByWs = new Map();
+    const recordFolderWs = (wid, fid) => {
+      const w = parsePositiveWorkspaceId(wid);
+      const f = parseOptionalPositiveIntId(fid);
+      if (!w || !f) return;
+      if (!affectedFoldersByWs.has(w)) affectedFoldersByWs.set(w, new Set());
+      affectedFoldersByWs.get(w).add(f);
+    };
     const backfill = skipBackfill
       ? { linked: 0, candidates: 0, folder_ids: [], dry_run: isDry, skipped: true }
       : await linkEligibleCampaignCreatorsToFoldersSql(db, { workspaceId: cleanWid, folderId: cleanFid, dryRun: isDry });
     const cleanup = skipCleanup
       ? { dry_run: isDry, candidates: 0, deleted: 0, orphans_reaped: 0, reaped_competitor_ids: [], folder_ids: [], sample_usernames: [], skipped: true }
-      : await cleanupGhostAutoLinkedCreatorsSql(db, { workspaceId: cleanWid, folderId: cleanFid, dryRun: isDry });
+      : await cleanupGhostAutoLinkedCreatorsSql(db, {
+          workspaceId: cleanWid,
+          folderId: cleanFid,
+          dryRun: isDry,
+          markDirty: false,
+          affectedFoldersByWs
+        });
+    if (!isDry) {
+      const backfillFids = Array.isArray(backfill?.folder_ids) ? backfill.folder_ids.map(parseOptionalPositiveIntId).filter(Boolean) : [];
+      if (backfillFids.length > 0) {
+        if (cleanWid !== null) {
+          for (const fid of backfillFids) recordFolderWs(cleanWid, fid);
+        } else {
+          const knownFids = new Set();
+          for (const s of affectedFoldersByWs.values()) for (const f of s) knownFids.add(f);
+          const missingFids = backfillFids.filter((f) => !knownFids.has(f));
+          if (missingFids.length > 0) {
+            const wsRows = await db`
+              SELECT id::int AS folder_id, workspace_id::int AS workspace_id
+              FROM keyword_folders
+              WHERE id = ANY(${missingFids}::int[])
+              ORDER BY workspace_id ASC, id ASC;
+            `;
+            for (const r of (Array.isArray(wsRows) ? wsRows : [])) recordFolderWs(r?.workspace_id, r?.folder_id);
+          }
+        }
+      }
+      for (const wid of [...affectedFoldersByWs.keys()].sort((a, b) => a - b)) {
+        await markFolderSummaryDirty(db, wid, [...affectedFoldersByWs.get(wid)].sort((a, b) => a - b));
+      }
+    }
     return {
       dry_run: isDry,
       workspace_id: cleanWid,
