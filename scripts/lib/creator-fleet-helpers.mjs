@@ -116,10 +116,10 @@ export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}
           cp.total_pins, cp.total_boards, (NOW() AT TIME ZONE 'UTC')::date,
           jsonb_build_object(
             'delta_reach_24h', COALESCE(cp.delta_reach_24h, 0),
-            'delta_reach_3d', COALESCE(cp.delta_reach_3d, 0),
+            'delta_reach_3d', cp.delta_reach_3d,
             'reach_delta_7d', COALESCE(cp.reach_delta_7d, 0),
             'delta_views_24h', COALESCE(cp.delta_views_24h, 0),
-            'delta_views_3d', COALESCE(cp.delta_views_3d, 0),
+            'delta_views_3d', cp.delta_views_3d,
             'views_delta_7d', COALESCE(cp.views_delta_7d, 0),
             'delta_pins_24h', COALESCE(cp.delta_pins_24h, 0),
             'pins_delta_7d', COALESCE(cp.pins_delta_7d, 0),

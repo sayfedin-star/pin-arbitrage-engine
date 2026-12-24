@@ -54,7 +54,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     });
 
     const defaults = WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets;
-    assert.equal(defaults.search.target_pins, 500);
+    assert.equal(defaults.search.target_pins, 800);
     assert.equal(defaults.boards.max_boards_per_keyword, 5);
     assert.equal(defaults.boards.target_pins_per_board, 100);
     assert.equal(defaults.idea_page.target_pins, 250);

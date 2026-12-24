@@ -93,7 +93,7 @@ describe('203.1 Migration 009_purge_ghost_metadata_and_dead_gains.sql Hygiene & 
     assert.deepEqual([val.valid, val.hasConcurrently], [true, false]);
 
     const stmts = splitSqlStatements(text.replace(/^\s*--.*$/gm, ''));
-    assert.equal(stmts.length, 2, '009 must execute strictly 2 idempotent statements');
+    assert.equal(stmts.length, 4, '009 must execute strictly 4 idempotent statements');
     assert.match(stmts[0], /UPDATE public\.keyword_folders/i);
     assert.match(stmts[0], /SET metadata = metadata - ARRAY\[/i);
     assert.match(stmts[0], /WHERE jsonb_typeof\(metadata\) = 'object'[\s\S]*metadata \?\| ARRAY\[/i);
@@ -108,6 +108,8 @@ describe('203.1 Migration 009_purge_ghost_metadata_and_dead_gains.sql Hygiene & 
     for (const col of ['gains_5d', 'gains_10d', 'gains_15d']) {
       assert.match(stmts[1], new RegExp(`DROP COLUMN IF EXISTS ${col}`, 'i'));
     }
+    assert.match(stmts[2], /ALTER TABLE public\.competitor_profiles[\s\S]*ALTER COLUMN delta_reach_3d DROP DEFAULT[\s\S]*ALTER COLUMN delta_views_3d DROP DEFAULT/i);
+    assert.match(stmts[3], /UPDATE public\.competitor_profiles[\s\S]*delta_reach_3d[\s\S]*NOT EXISTS[\s\S]*competitor_history_snapshots/i);
     const sqlBody = stmts.join('\n');
     assert.equal(/DROP COLUMN IF EXISTS gains_7d/i.test(stmts[1]), false, '009 must strictly preserve gains_7d');
     assert.equal(/universal_master_pins[\s\S]*metadata/i.test(sqlBody), false, '009 must never touch universal_master_pins.metadata');
@@ -125,7 +127,7 @@ describe('203.1 Migration 009_purge_ghost_metadata_and_dead_gains.sql Hygiene & 
     });
     assert.equal((await applyMigration(mockTxSql, mig009)).success, true);
     assert.equal((await applyMigration(mockTxSql, mig009)).success, true);
-    assert.equal(txStmts.length, 4, '--force replay executes both idempotent statements twice');
+    assert.equal(txStmts.length, 8, '--force replay executes all 4 idempotent statements twice');
   });
 });
 

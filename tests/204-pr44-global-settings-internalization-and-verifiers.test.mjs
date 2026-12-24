@@ -34,6 +34,7 @@ import { resolvePhase1BEmptyAnnotationRetryConfig } from '../scripts/lib/keyword
 import { resolveSeedCrawlMaxPages } from '../scripts/lib/cluster-intel-campaign.mjs';
 import { fetchDueWatchlistPinSeeds } from '../scripts/lib/cluster-intel-staging.mjs';
 import { evaluateWorkspaceSettingsPayload } from '../scripts/lib/verify-live-evaluators.mjs';
+import { evaluateBannedLegacyDomTokens } from '../scripts/lib/verify-live-v6-parity.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getSettingsPageHtml } from '../src/ui/settings/index.mjs';
@@ -73,7 +74,7 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
       default_capsule_mode: 'smart_compound',
       newborn_max_daily_campaigns: 5,
       extraction_targets: {
-        search: { enabled: true, target_pins: 500 },
+        search: { enabled: true, target_pins: 800 },
         boards: { enabled: true, max_boards_per_keyword: 5, target_pins_per_board: 100 },
         idea_page: { enabled: true, target_pins: 250 },
         home_feed: { enabled: false, target_pins: 250 }
@@ -328,7 +329,7 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
     nbVm.huntPaths.search.target_pins = 900;
     nbVm.huntPaths.home_feed.enabled = true;
     nbVm.resetPinTargetsToDefaults();
-    assert.deepEqual([nbVm.huntPaths.search.target_pins, nbVm.huntPaths.home_feed.enabled, nbVm.huntPaths.boards.max_boards_per_keyword], [500, false, 5]);
+    assert.deepEqual([nbVm.huntPaths.search.target_pins, nbVm.huntPaths.home_feed.enabled, nbVm.huntPaths.boards.max_boards_per_keyword], [800, false, 5]);
 
     // Keywords Studio: accepts pruned SSR bootstrap without extraction_targets
     const kwFetches = [];
@@ -384,7 +385,7 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
     const kwSettings = await getAppSettings(createMockSql(() => []), { workspaceId: 1, wsSettings: { min_repin_count: 2000, min_save_count: 999 } });
     assert.equal(kwSettings.min_save_count, 0);
     const nbSettings = await getNewbornSettings(createMockSql(() => [{ max_pin_age_days: 20, min_repin_count: 1800, min_save_count: 999, guest_only_discovery: true, pin_graph_rules: { engine_mode: 'both' } }]), { workspaceId: 1 });
-    assert.deepEqual([nbSettings.qualification.min_save_count, nbSettings.discovery.surfaces.pin_serp_capsules.target_pins, nbSettings.discovery.surfaces.fresh_boards.max_boards_per_keyword], [0, 500, 5]);
+    assert.deepEqual([nbSettings.qualification.min_save_count, nbSettings.discovery.surfaces.pin_serp_capsules.target_pins, nbSettings.discovery.surfaces.fresh_boards.max_boards_per_keyword], [0, 800, 5]);
 
     // serp-newborn-capture ignores retired appSettings.min_save_count
     const capSql = createMockSql(() => [{ pin_id: '123456789012' }]);
@@ -461,6 +462,10 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
         settings: { ...cleanPayload.settings, pin_graph_rules: { ...cleanPayload.settings.pin_graph_rules, [retiredPgKey]: 'x' } }
       });
       assert.deepEqual([bad.pass, bad.hasRetiredKeys], [false, true], `Verifier must reject retired pin_graph_rules.${retiredPgKey}`);
+    }
+    for (const tok of ['surging_24h_count', 'breakout_baby_domains_count', 'vacuum_pins_count', 'super_pins_count', 'filteredPinsList', 'pinMatchesMatrixItem']) {
+      const scan = evaluateBannedLegacyDomTokens(`<div>${tok}</div>`);
+      assert.deepEqual([scan.pass, scan.foundTokens.includes(tok)], [false, true], `P2-2: BANNED_LEGACY_DOM_TOKENS must flag '${tok}'`);
     }
   });
 });

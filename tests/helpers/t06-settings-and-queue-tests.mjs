@@ -174,7 +174,7 @@ export async function runNewbornSettingsAndScoringTests() {
       related_pins: { target_pins: 240 }
     }
   });
-  assert.equal(withTargets.discovery.surfaces.pin_serp_capsules.target_pins, 500);
+  assert.equal(withTargets.discovery.surfaces.pin_serp_capsules.target_pins, 800);
   assert.equal(withTargets.discovery.surfaces.fresh_boards.max_boards_per_keyword, 5);
   assert.equal('related_pin_snowball' in withTargets.discovery.surfaces, false);
   assert.equal('snowball' in withTargets.discovery, false);

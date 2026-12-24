@@ -328,6 +328,7 @@ describe('197.5 Stage 4 & Profile Sync delta_reach_3d / delta_views_3d SSOT', ()
     const histMap = await loadCreatorHistoryBaselinesBatch(histSql, [21]);
     assert.equal((histSql.calls[0].sql.match(/FROM\s+competitor_history_snapshots\b/gi) || []).length, 1);
     assert.match(histSql.calls[0].sql, /\(NOW\(\) AT TIME ZONE 'UTC'\)::date - 3/i);
+    assert.equal(/FILTER\s*\(WHERE\s+p\.is_b3d\)\)\[1\]\s*AS\s+baseline_3d/i.test(histSql.calls[0].sql), true, 'baseline_3d must NOT fall back to earliest <3d snapshot');
     assert.deepEqual(histMap.get(21).baseline3d, { monthly_reach: 100_000, profile_views: 210_000 });
 
     // 2. Record builder & profile-sync helper: normal, uncapped >10M, 10M+ ceiling sentinel, and null baseline
@@ -361,7 +362,14 @@ describe('197.5 Stage 4 & Profile Sync delta_reach_3d / delta_views_3d SSOT', ()
     assert.deepEqual([uncappedMetrics.deltaReach3d, uncappedMetrics.deltaViews3d, uncappedMetrics.reachDelta7d], [1_800_000, 1_900_000, 0]);
 
     const noBaseBuilt = buildCreatorProfileMetricRecord(baseAcc, normalRes, {}, { mode: 'metrics' });
-    assert.deepEqual([noBaseBuilt.record.delta_reach_3d, noBaseBuilt.record.delta_views_3d], [0, 0]);
+    assert.deepEqual([noBaseBuilt.record.delta_reach_3d, noBaseBuilt.record.delta_views_3d], [null, null], 'Un-baselined <3d creator must emit null (not 0)');
+    assert.deepEqual([noBaseBuilt.record.snap_meta.delta_reach_3d, noBaseBuilt.record.snap_meta.delta_views_3d], [null, null]);
+
+    const noBaseSyncMetrics = computeCompetitorProfileMetrics({
+      res: normalRes, rawReach: 150_000, rawViews: 300_000, existingProfile: baseAcc,
+      cleanUsername: 'chef_new', prior24h: null, baseline3d: null, baseline7d: null
+    });
+    assert.deepEqual([noBaseSyncMetrics.deltaReach3d, noBaseSyncMetrics.deltaViews3d], [null, null]);
 
     // 3. Stage 4 batch upsert & Phase 1A flush persist delta_reach_3d & delta_views_3d with HOT guard
     const upsertSql = createMockSql((q) => (/INSERT INTO competitor_profiles/i.test(q) ? [{ id: 21, username: 'chef_three_day', monthly_reach: 150_000, profile_views: 300_000, profile_status: 'active' }] : []));
@@ -380,6 +388,7 @@ describe('197.5 Stage 4 & Profile Sync delta_reach_3d / delta_views_3d SSOT', ()
     const singleHistSql = createMockSql(() => [{ prior_24h: { monthly_reach: 120_000, profile_views: 240_000 }, baseline_3d: { monthly_reach: 100_000, profile_views: 210_000 }, baseline_7d: { monthly_reach: 80_000, profile_views: 190_000 } }]);
     const singleHist = await loadCompetitorHistoryBaselines(singleHistSql, 21);
     assert.match(singleHistSql.calls[0].sql, /INTERVAL '3 days'/i);
+    assert.equal(/COALESCE\s*\(\s*\(SELECT\s+row_to_json\(b3d\)/i.test(singleHistSql.calls[0].sql), false, 'single baseline_3d must NOT fall back to earliest <3d snapshot');
     assert.deepEqual(singleHist.baseline3d, { monthly_reach: 100_000, profile_views: 210_000 });
 
     const trackUpsertSql = createMockSql(() => [{ id: 21, username: 'chef_three_day' }]);

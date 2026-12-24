@@ -190,7 +190,7 @@ function applyNarrowedEpochScopes(epochScopes, scopeSet, { fids, kids, pids }) {
   if (epochScopes.has('folders') || epochScopes.has('newborn')) {
     if (hasFids) { for (const fid of fids) epochScopes.add(`folder_f_${fid}`); }
     else {
-      if (epochScopes.has('folders') && (noEntityFilter || scopeSet?.has('folders'))) epochScopes.add('folders_ws');
+      if (epochScopes.has('folders') && (noEntityFilter || scopeSet?.has('folders') || hasPids)) epochScopes.add('folders_ws');
       if (epochScopes.has('newborn') && (noEntityFilter || scopeSet?.has('newborn'))) epochScopes.add('newborn_ws');
     }
   }

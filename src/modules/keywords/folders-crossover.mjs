@@ -149,6 +149,8 @@ export async function calculateFolderCrossover(sql, folderId, options = {}) {
         const pageSnapshot = await _executeFolderCrossoverPage(sql, fid, parsedWid, meta, queryOpts, { effectiveRefresh });
         if (pageSnapshot?.degraded === true) {
           crossoverCache.delete(key);
+          crossoverViewCache.delete(viewKey);
+          if (effectiveRefresh) folderForceRefreshCooldown.delete(key);
         }
         return sliceFolderCrossoverResponse(pageSnapshot, queryOpts);
       },
@@ -248,11 +250,15 @@ async function _executeFolderCrossoverPage(sql, fid, wid, meta, queryOpts, { eff
   const { folderWithHeader, safeKeywords, totalKeywords, auxCounts } = meta;
   const folderKey = buildFolderCacheKey(fid, wid);
   const summaryKey = `${folderKey}:summary:${queryOpts.window}`;
+  if (effectiveRefresh) {
+    crossoverSummaryCache.invalidate(`${folderKey}:summary:`);
+  }
   const rawCachedSummary = effectiveRefresh ? null : crossoverSummaryCache.get(summaryKey);
   const cachedSummary = (rawCachedSummary && rawCachedSummary._summary_schema_v === CROSSOVER_SCHEMA_VERSION)
     ? rawCachedSummary
     : null;
   const skipSummary = Boolean(cachedSummary);
+  const summaryEpochSnap = skipSummary ? null : crossoverSummaryCache.captureEpochSnapshot(summaryKey);
 
   let repinWindowDegraded = false;
   let rawRows = await queryAggregatedFolderPins(sql, fid, wid, {
@@ -320,7 +326,6 @@ async function _executeFolderCrossoverPage(sql, fid, wid, meta, queryOpts, { eff
   if (matrix?.degraded === true) {
     crossoverSummaryCache.delete(summaryKey);
   } else if (!cachedSummary && matrix?.summary) {
-    if (effectiveRefresh) crossoverSummaryCache.invalidate(`${folderKey}:summary:`);
     crossoverSummaryCache.set(
       summaryKey,
       {
@@ -328,7 +333,7 @@ async function _executeFolderCrossoverPage(sql, fid, wid, meta, queryOpts, { eff
         summary: matrix.summary,
         top_creators: matrix.top_creators
       },
-      CROSSOVER_TTL_MS
+      { ttlMs: CROSSOVER_TTL_MS, epochSnapshot: summaryEpochSnap }
     );
   }
   return matrix;

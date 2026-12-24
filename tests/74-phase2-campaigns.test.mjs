@@ -131,13 +131,13 @@ describe('74. Pillar 2C — O(1) 3d Competitor Reach, Tombstone Vault Parity, 5 
   it('computes authentic O(1) 3d competitor audience delta without lifetime/7d fallback, routes tombstones to Vault, and filters/sorts across full universe', async () => {
     const sqlNo3d = createMockSql((q) => {
       if (/FROM competitor_profiles cp/i.test(q)) {
-        return [{ id: 10, username: 'chefalpha', monthly_reach: 500000, delta_reach_24h: 1200, delta_reach_3d: 0, has_3d_reach_baseline: false, created_at: new Date().toISOString(), last_synced_at: '2026-12-10T00:00:00Z' }];
+        return [{ id: 10, username: 'chefalpha', monthly_reach: 500000, delta_reach_24h: 1200, delta_reach_3d: null, created_at: new Date().toISOString(), last_synced_at: '2026-12-10T00:00:00Z' }];
       }
       return [];
     });
     const sqlWith3d = createMockSql((q) => {
       if (/FROM competitor_profiles cp/i.test(q)) {
-        return [{ id: 10, username: 'chefalpha', monthly_reach: 500000, delta_reach_24h: 1200, delta_reach_3d: 8000, has_3d_reach_baseline: true, created_at: '2026-10-01T00:00:00Z', last_synced_at: '2026-12-10T00:00:00Z' }];
+        return [{ id: 10, username: 'chefalpha', monthly_reach: 500000, delta_reach_24h: 1200, delta_reach_3d: 8000, created_at: '2026-10-01T00:00:00Z', last_synced_at: '2026-12-10T00:00:00Z' }];
       }
       return [];
     });

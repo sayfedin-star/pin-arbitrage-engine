@@ -40,7 +40,7 @@ export const WORKSPACE_OPERATIONAL_DEFAULTS = Object.freeze({
   default_capsule_mode: 'smart_compound',
   newborn_max_daily_campaigns: 5,
   extraction_targets: Object.freeze({
-    search: Object.freeze({ enabled: true, target_pins: 500 }),
+    search: Object.freeze({ enabled: true, target_pins: 800 }),
     boards: Object.freeze({ enabled: true, max_boards_per_keyword: 5, target_pins_per_board: 100 }),
     idea_page: Object.freeze({ enabled: true, target_pins: 250 }),
     home_feed: Object.freeze({ enabled: false, target_pins: 250 })

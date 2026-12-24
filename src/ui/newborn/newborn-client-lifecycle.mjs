@@ -183,7 +183,7 @@ export function getNewbornClientLifecycleJs() {
 
         resetPinTargetsToDefaults() {
           this.huntPaths = {
-            search: { enabled: true, target_pins: 500 },
+            search: { enabled: true, target_pins: 800 },
             boards: { enabled: true, max_boards_per_keyword: 5, target_pins_per_board: 100 },
             idea_page: { enabled: true, target_pins: 250 },
             home_feed: { enabled: false, target_pins: 250 }

@@ -107,7 +107,7 @@ export function buildHuntOverridesFromBody(body = {}) {
     const surfaces = {};
     if (p.search !== undefined) {
       const sObj = toSurfaceObj(p.search);
-      const targetPins = clampRound(sObj.target_pins ?? sObj.limit, 500, EXTRACTION_TARGET_BOUNDS.search.min, EXTRACTION_TARGET_BOUNDS.search.max);
+      const targetPins = clampRound(sObj.target_pins ?? sObj.limit, 800, EXTRACTION_TARGET_BOUNDS.search.min, EXTRACTION_TARGET_BOUNDS.search.max);
       surfaces.pin_serp_capsules = { enabled: sObj.enabled !== false, target_pins: targetPins, max_pages: Math.max(1, Math.min(50, Math.ceil(targetPins / 25))) };
     }
     if (p.boards !== undefined) {
@@ -148,7 +148,7 @@ export function computeEstimatedPinBudget(body = {}, keywordsCount = 1) {
 
   let perKeyword = 0;
   if (p.search !== undefined && toSurfaceObj(p.search).enabled !== false) {
-    perKeyword += clampVal(toSurfaceObj(p.search).target_pins ?? toSurfaceObj(p.search).limit, 500, EXTRACTION_TARGET_BOUNDS.search.min, EXTRACTION_TARGET_BOUNDS.search.max);
+    perKeyword += clampVal(toSurfaceObj(p.search).target_pins ?? toSurfaceObj(p.search).limit, 800, EXTRACTION_TARGET_BOUNDS.search.min, EXTRACTION_TARGET_BOUNDS.search.max);
   }
   if (p.boards !== undefined && toSurfaceObj(p.boards).enabled !== false) {
     const b = toSurfaceObj(p.boards);

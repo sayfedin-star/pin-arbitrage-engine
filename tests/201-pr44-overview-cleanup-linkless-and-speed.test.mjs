@@ -41,6 +41,7 @@ import {
 } from '../src/modules/keywords/folders-crossover-query.mjs';
 import {
   crossoverSummaryCache,
+  folderForceRefreshCooldown,
   buildFolderCacheKey,
   getWorkspaceCacheRegistryStats,
   invalidateFolderCache,
@@ -209,8 +210,8 @@ describe('201.2 First-Class Linkless Filtering (domain=__linkless__) & Sorting (
   });
 });
 
-describe('201.3 O(1) 3d Creator Audience Gains (Zero competitor_history_snapshots Join)', () => {
-  it('reads cp.delta_reach_3d & cp.delta_views_3d directly with authentic <3d null semantics, 10M+ suppression, and fatal PG rethrow', async () => {
+describe('201.3 O(1) 3d Creator Audience Gains (True Nullable SSOT, Zero competitor_history_snapshots Join)', () => {
+  it('reads cp.delta_reach_3d & cp.delta_views_3d directly with pure null checks (no created_at heuristic), 10M+ suppression & fatal PG rethrow', async () => {
     const sql = createMockSql(() => []);
     await crossoverEnrichment.fetchCreatorEnrichment(sql, {
       creatorHandles: ['chef_new'],
@@ -222,36 +223,38 @@ describe('201.3 O(1) 3d Creator Audience Gains (Zero competitor_history_snapshot
     assert.ok(cpCall, 'Expected direct competitor_profiles query');
     assert.equal(/competitor_history_snapshots|LATERAL|domain_facts/i.test(cpCall.sql), false, 'Must omit competitor_history_snapshots LATERAL and domain_facts');
     assert.match(cpCall.sql, /cp\.delta_reach_3d[\s\S]*cp\.delta_views_3d/i);
-    assert.match(cpCall.sql, /COALESCE\(cp\.delta_reach_3d,\s*0\)\s*<>\s*0\s+OR\s+cp\.created_at\s*<=\s*NOW\(\)\s*-\s*INTERVAL\s*'3 days'/i);
-    assert.match(cpCall.sql, /COALESCE\(cp\.delta_views_3d,\s*0\)\s*<>\s*0\s+OR\s+cp\.created_at\s*<=\s*NOW\(\)\s*-\s*INTERVAL\s*'3 days'/i);
+    assert.equal(/has_3d_reach_baseline|created_at\s*<=\s*NOW\(\)/i.test(cpCall.sql), false, 'P0-1: must NOT use created_at <= NOW()-3d heuristic');
 
     const creatorMap = new Map([
-      ['new_creator', { username: 'new_creator', display_name: 'New', keywords_set: new Set(['k1']), pin_count: 2, total_saves: 100 }],
-      ['mature_zero', { username: 'mature_zero', display_name: 'Mature0', keywords_set: new Set(['k1']), pin_count: 1, total_saves: 50 }],
+      ['aged_unsynced', { username: 'aged_unsynced', display_name: 'AgedNull', keywords_set: new Set(['k1']), pin_count: 2, total_saves: 100 }],
+      ['baselined_zero', { username: 'baselined_zero', display_name: 'Flat0', keywords_set: new Set(['k1']), pin_count: 1, total_saves: 50 }],
       ['growing_creator', { username: 'growing_creator', display_name: 'Grow', keywords_set: new Set(['k1']), pin_count: 3, total_saves: 500 }],
       ['ceiling_creator', { username: 'ceiling_creator', display_name: 'Ceil', keywords_set: new Set(['k1']), pin_count: 1, total_saves: 900 }]
     ]);
 
-    // 1. Strictly < 3d creator (default 0, created 1 day ago) => null (never falls back to monthly_reach)
-    const onlyNew = crossoverEnrichment.buildCreatorMonopolyAndAudienceGains(
-      [{ username: 'new_creator', monthly_reach: 450000, profile_views: 120000, delta_reach_24h: 300, delta_reach_3d: 0, delta_views_3d: 0, created_at: new Date(Date.now() - 86_400_000).toISOString() }],
+    // 1. Aged unsynced/un-baselined creator (created 10d ago, delta_reach_3d: null) => strictly null (never coerced to 0)
+    const onlyUnbaselined = crossoverEnrichment.buildCreatorMonopolyAndAudienceGains(
+      [{ username: 'aged_unsynced', monthly_reach: 450000, profile_views: 120000, delta_reach_24h: 300, delta_reach_3d: null, delta_views_3d: null, last_synced_at: null, created_at: new Date(Date.now() - 10 * 86_400_000).toISOString() }],
       creatorMap,
       { totalKeywords: 1, safeTotalKeywords: 1 }
     );
-    assert.equal(onlyNew.matched3dCreatorsCount, 0);
-    assert.equal(onlyNew.creatorMonopoly.find((c) => c.username === 'new_creator').reach_delta_3d, null);
-    assert.equal(onlyNew.creatorMonopoly.find((c) => c.username === 'new_creator').views_delta_3d, null);
+    assert.equal(onlyUnbaselined.matched3dCreatorsCount, 0);
+    assert.equal(onlyUnbaselined.creatorMonopoly.find((c) => c.username === 'aged_unsynced').reach_delta_3d, null);
+    assert.equal(onlyUnbaselined.creatorMonopoly.find((c) => c.username === 'aged_unsynced').views_delta_3d, null);
 
-    // 2. Mixed: <3d default-0 -> null, >=3d flat-0 -> 0, growing -> +4500/+12000, 10M+ ceiling -> 0
+    // 2. Mixed: un-baselined null -> excluded, baselined flat-0 -> 0 (counted), growing -> +4500/+12000, 10M+ ceiling -> 0
     const mixed = crossoverEnrichment.buildCreatorMonopolyAndAudienceGains([
-      { username: 'new_creator', monthly_reach: 450000, profile_views: 120000, delta_reach_24h: 300, delta_reach_3d: 0, delta_views_3d: 0, has_3d_reach_baseline: false, has_3d_views_baseline: false },
-      { username: 'mature_zero', monthly_reach: 80000, profile_views: 20000, delta_reach_24h: 0, delta_reach_3d: 0, delta_views_3d: 0, created_at: new Date(Date.now() - 5 * 86_400_000).toISOString() },
-      { username: 'growing_creator', monthly_reach: 250000, profile_views: 90000, delta_reach_24h: 1500, delta_reach_3d: 4500, delta_views_3d: 12000, has_3d_reach_baseline: true, has_3d_views_baseline: true },
-      { username: 'ceiling_creator', monthly_reach: 10000001, profile_views: 10000000, delta_reach_24h: 9999, delta_reach_3d: 50000, delta_views_3d: 75000, has_3d_reach_baseline: true, has_3d_views_baseline: true }
+      { username: 'aged_unsynced', monthly_reach: 450000, profile_views: 120000, delta_reach_24h: 300, delta_reach_3d: null, delta_views_3d: null, last_synced_at: null, created_at: new Date(Date.now() - 10 * 86_400_000).toISOString() },
+      { username: 'baselined_zero', monthly_reach: 80000, profile_views: 20000, delta_reach_24h: 0, delta_reach_3d: 0, delta_views_3d: 0 },
+      { username: 'growing_creator', monthly_reach: 250000, profile_views: 90000, delta_reach_24h: 1500, delta_reach_3d: 4500, delta_views_3d: 12000 },
+      { username: 'ceiling_creator', monthly_reach: 10000001, profile_views: 10000000, delta_reach_24h: 9999, delta_reach_3d: 50000, delta_views_3d: 75000 }
     ], creatorMap, { totalKeywords: 1, safeTotalKeywords: 1 });
     assert.deepEqual([mixed.matchedCreatorsCount, mixed.matched3dCreatorsCount, mixed.clusterReach3d], [4, 3, 4500]);
     const byUser = Object.fromEntries(mixed.creatorMonopoly.map((c) => [c.username, c]));
-    assert.deepEqual([byUser.new_creator.reach_delta_3d, byUser.mature_zero.reach_delta_3d, byUser.growing_creator.reach_delta_3d, byUser.growing_creator.views_delta_3d, byUser.ceiling_creator.reach_delta_3d, byUser.ceiling_creator.views_delta_3d], [null, 0, 4500, 12000, 0, 0]);
+    assert.deepEqual(
+      [byUser.aged_unsynced.reach_delta_3d, byUser.baselined_zero.reach_delta_3d, byUser.growing_creator.reach_delta_3d, byUser.growing_creator.views_delta_3d, byUser.ceiling_creator.reach_delta_3d, byUser.ceiling_creator.views_delta_3d],
+      [null, 0, 4500, 12000, 0, 0]
+    );
 
     // 3. Fatal PG 42703 rethrow
     const fatalSql = createMockSql(() => { throw Object.assign(new Error('column does not exist'), { code: '42703' }); });
@@ -350,6 +353,81 @@ describe('201.4 Conditional modifier_blob & Split Summary/Rollup Cache with Symm
       invalidateFolderCache(null, 2);
       assert.equal(crossoverSummaryCache.get(`${buildFolderCacheKey(201, 2)}:summary:24h`), undefined, 'WS2 workspace eviction must clear WS2 summary');
       assert.ok(crossoverSummaryCache.get(`${buildFolderCacheKey(2010, 1)}:summary:24h`), 'WS2 workspace eviction must preserve WS1 summary');
+    } finally {
+      invalidateWorkspaceCaches(null);
+    }
+  });
+
+  it('hardens P1-1 delimiter collisions, P1-2 concurrent summary invalidation race, P1-3 degraded refresh eviction & P2-1 pinId-only folders_ws bump', async () => {
+    // P1-1: Zero delimiter collisions across | and , boundaries
+    const collisionPairs = [
+      [{ domain: '__linkless__|c=alice', creator: 'bob' }, { domain: '__linkless__', creator: 'alice|c=bob' }],
+      [{ tag: ['a,b', 'c'] }, { tag: 'a,b,c' }],
+      [{ q: 'pizza|t=vegan', tag: ['keto'] }, { q: 'pizza', tag: ['vegan|t=keto'] }],
+      [{ tag_mode: 'anchors|d=etsy.com', domain: '' }, { tag_mode: 'anchors', domain: 'etsy.com|d=' }]
+    ];
+    for (const [a, b] of collisionPairs) {
+      assert.notEqual(parseCrossoverQueryOptions(a).cacheSuffix, parseCrossoverQueryOptions(b).cacheSuffix);
+    }
+
+    // P1-2, P1-3 & P2-1 behavioral concurrency/degraded/pin-scope cache locks
+    invalidateWorkspaceCaches(null);
+    try {
+      let currentTotal = 10;
+      let pauseOnce = true;
+      let degradePdm = false;
+      let resumeReqA = null;
+      let enteredReqA = null;
+      const enteredPromise = new Promise((r) => { enteredReqA = r; });
+      const releasePromise = new Promise((r) => { resumeReqA = r; });
+      const sql = createMockSql(async (q, vals) => {
+        if (/FROM keyword_folders kf/i.test(q)) return [{ id: Number(vals[0] || 7), workspace_id: Number(vals[1] || 1), name: 'Race Camp', metadata: {} }];
+        if (/FROM keyword_folder_items i/i.test(q)) return [{ id: 1, keyword: 'race kw' }];
+        if (/AS pin_graph_seeds_count/i.test(q)) return [{ pin_graph_seeds_count: 0, promoted_ads_count: 0, pinned_domain_count: 0, creator_count: 0 }];
+        if (/FROM pins_daily_metrics m/i.test(q)) {
+          if (degradePdm) throw new Error('simulated pdm timeout');
+          return [];
+        }
+        if (/FROM combined_pins cp/i.test(q)) {
+          const snapTotal = currentTotal;
+          if (pauseOnce) { pauseOnce = false; enteredReqA(); await releasePromise; }
+          const hasSum = /campaign_summary AS MATERIALIZED/i.test(q);
+          return [{
+            pin_id: '701000000001', title: 'Race Pin', domain: 'x.com', save_count: 100, repin_count: 5,
+            rankings: [{ keyword_id: 1, keyword: 'race kw', rank_position: 1, is_displaced: false }],
+            _filtered_total: snapTotal,
+            ...(hasSum ? { _sql_summary: { total_unique_pins: snapTotal, unique_creative_pins_count: snapTotal, active_pins_count: snapTotal, total_saves_all: 100, total_repins_all: 5, top_creators_json: [] } } : {})
+          }];
+        }
+        return [];
+      });
+
+      // P1-2: Concurrent invalidation mid-SQL rejects stale summary write (no split-brain)
+      const pA = calculateFolderCrossover(sql, 7, { workspaceId: 1, window: '24h', page: 1, pageSize: 10 });
+      await enteredPromise;
+      currentTotal = 99;
+      invalidateFolderCache(7, 1);
+      resumeReqA();
+      assert.equal((await pA).summary.total_unique_pins, 10);
+      assert.equal(crossoverSummaryCache.get(`${buildFolderCacheKey(7, 1)}:summary:24h`), undefined, 'P1-2: stale reqA summary must not be cached');
+      const pB = await calculateFolderCrossover(sql, 7, { workspaceId: 1, window: '24h', page: 1, pageSize: 10 });
+      assert.equal(pB.summary.total_unique_pins, 99, 'P1-2: post-invalidation reqB must return fresh 99');
+
+      // P1-3: Degraded refresh=true evicts pre-existing stale view (99) & clears cooldown so next read gets fresh 123
+      currentTotal = 123;
+      degradePdm = true;
+      const pDeg = await calculateFolderCrossover(sql, 7, { workspaceId: 1, window: '24h', page: 1, pageSize: 10, refresh: true });
+      assert.equal(pDeg.degraded, true);
+      assert.equal(folderForceRefreshCooldown.has(buildFolderCacheKey(7, 1)), false, 'P1-3: degraded refresh must release cooldown');
+      degradePdm = false;
+      const pFresh = await calculateFolderCrossover(sql, 7, { workspaceId: 1, window: '24h', page: 1, pageSize: 10, refresh: false });
+      assert.equal(pFresh.summary.total_unique_pins, 123, 'P1-3: stale 99 view must be evicted on degraded refresh');
+
+      // P2-1: pinId-only invalidation (scopes: ['pins']) bumps folders_ws and evicts WS1 Overview caches without touching WS2
+      await calculateFolderCrossover(sql, 7, { workspaceId: 2, window: '24h', page: 1, pageSize: 10 });
+      invalidateWorkspaceCaches(1, { pinId: '701000000001', scopes: ['pins'] });
+      assert.equal(crossoverSummaryCache.get(`${buildFolderCacheKey(7, 1)}:summary:24h`), undefined, 'P2-1: pinId-only invalidation must evict WS1 summary');
+      assert.ok(crossoverSummaryCache.get(`${buildFolderCacheKey(7, 2)}:summary:24h`), 'P2-1: WS2 summary must remain warm');
     } finally {
       invalidateWorkspaceCaches(null);
     }

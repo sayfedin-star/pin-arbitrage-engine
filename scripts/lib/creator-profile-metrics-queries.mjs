@@ -228,10 +228,7 @@ export async function loadCreatorHistoryBaselinesBatch(sql, competitorIds = []) 
       SELECT
         p.competitor_id,
         (ARRAY_AGG(p.snap_json) FILTER (WHERE p.is_p24))[1] AS prior_24h,
-        COALESCE(
-          (ARRAY_AGG(p.snap_json) FILTER (WHERE p.is_b3d))[1],
-          (ARRAY_AGG(p.snap_json) FILTER (WHERE p.is_earliest))[1]
-        ) AS baseline_3d,
+        (ARRAY_AGG(p.snap_json) FILTER (WHERE p.is_b3d))[1] AS baseline_3d,
         COALESCE(
           (ARRAY_AGG(p.snap_json) FILTER (WHERE p.is_b7d))[1],
           (ARRAY_AGG(p.snap_json) FILTER (WHERE p.is_earliest))[1]
@@ -262,8 +259,8 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
       byUser.set(username, {
         ...r,
         username,
-        delta_reach_3d: Number.isFinite(Number(r?.delta_reach_3d)) ? Math.trunc(Number(r.delta_reach_3d)) : 0,
-        delta_views_3d: Number.isFinite(Number(r?.delta_views_3d)) ? Math.trunc(Number(r.delta_views_3d)) : 0,
+        delta_reach_3d: (r?.delta_reach_3d !== null && r?.delta_reach_3d !== undefined && r?.delta_reach_3d !== '' && Number.isFinite(Number(r.delta_reach_3d))) ? Math.trunc(Number(r.delta_reach_3d)) : null,
+        delta_views_3d: (r?.delta_views_3d !== null && r?.delta_views_3d !== undefined && r?.delta_views_3d !== '' && Number.isFinite(Number(r.delta_views_3d))) ? Math.trunc(Number(r.delta_views_3d)) : null,
         ...toCanonicalFleetProfileFields(r)
       });
     }
@@ -307,11 +304,11 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = [], { forc
         u.username, u.display_name, u.avatar_url, u.bio, u.website_url,
         CASE WHEN u.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} ELSE u.monthly_reach END,
         CASE WHEN u.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE u.delta_reach_24h END,
-        CASE WHEN u.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE COALESCE(u.delta_reach_3d, 0) END,
+        CASE WHEN u.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND u.delta_reach_3d IS NOT NULL THEN 0 ELSE u.delta_reach_3d END,
         CASE WHEN u.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE u.reach_delta_7d END,
         CASE WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} ELSE u.profile_views END,
         CASE WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE u.delta_views_24h END,
-        CASE WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE COALESCE(u.delta_views_3d, 0) END,
+        CASE WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND u.delta_views_3d IS NOT NULL THEN 0 ELSE u.delta_views_3d END,
         CASE WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE u.views_delta_7d END,
         u.total_pins, u.delta_pins_24h, u.pins_delta_7d, u.total_boards, u.delta_boards_24h, u.boards_delta_7d,
         u.follower_count, u.following_count, u.profile_status, CASE WHEN u.profile_status = 'removed_404' THEN NOW() ELSE NULL END,

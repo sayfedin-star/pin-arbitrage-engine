@@ -226,7 +226,7 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
       <div class="pae-panel flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 px-3 py-2 text-xs">
         <div class="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Discovery surface selection">
           <span class="text-[11px] font-mono uppercase pae-muted mr-0.5">Surfaces:</span>
-          ${renderSurfaceToggle('search', "'Search ' + (huntPaths.search.target_pins || 500)")}
+          ${renderSurfaceToggle('search', "'Search ' + (huntPaths.search.target_pins || 800)")}
           ${renderSurfaceToggle('idea_page', "'Idea Page ' + (huntPaths.idea_page.target_pins || 250)")}
           ${renderSurfaceToggle('boards', "'Boards ' + (huntPaths.boards.max_boards_per_keyword || 5) + '×' + (huntPaths.boards.target_pins_per_board || 100)")}
           ${renderSurfaceToggle('home_feed', "'Home Feed ' + (huntPaths.home_feed.target_pins || 250)")}

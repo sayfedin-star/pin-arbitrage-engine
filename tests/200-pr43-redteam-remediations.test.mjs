@@ -441,7 +441,7 @@ describe('200.4 — P2-1..P2-5, P2-7, P2-8 & P2-9(b) Cache, Export, Scoping & Fl
     const fleetSql = createMockSql(() => []);
     await healCreatorCeilings(fleetSql, { includeSnapshots: true });
     assert.match(fleetSql.calls[0].sql, /delta_reach_3d\s*=\s*CASE[\s\S]*delta_views_3d\s*=\s*CASE[\s\S]*delta_reach_3d\s*<>\s*0[\s\S]*delta_views_3d\s*<>\s*0/i);
-    assert.match(fleetSql.calls[2].sql, /'delta_reach_3d',\s*COALESCE\(cp\.delta_reach_3d,\s*0\)[\s\S]*'delta_views_3d',\s*COALESCE\(cp\.delta_views_3d,\s*0\)/i);
+    assert.match(fleetSql.calls[2].sql, /'delta_reach_3d',\s*cp\.delta_reach_3d[\s\S]*'delta_views_3d',\s*cp\.delta_views_3d/i);
 
     fleetSql.calls.length = 0;
     await queryDispatchTelemetryCounts(fleetSql, { workspaceId: 2 });

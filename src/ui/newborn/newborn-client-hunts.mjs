@@ -20,7 +20,7 @@ export function getNewbornClientHuntsJs() {
             ...(includeGuestOnly ? { guest_only_discovery: Boolean(this.guestOnlyDiscovery) } : {}),
             capsule_mode: this.capsuleMode || 'smart_compound',
             paths: {
-              search: { enabled: Boolean(this.huntPaths.search.enabled), target_pins: Number(this.huntPaths.search.target_pins || 500) },
+              search: { enabled: Boolean(this.huntPaths.search.enabled), target_pins: Number(this.huntPaths.search.target_pins || 800) },
               boards: {
                 enabled: Boolean(this.huntPaths.boards.enabled),
                 max_boards_per_keyword: Number(this.huntPaths.boards.max_boards_per_keyword || 5),

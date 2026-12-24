@@ -84,8 +84,8 @@ export function buildCreatorProfileMetricRecord(acc, res, hist = {}, { mode = 'm
   const following = rawFollowing > 0 ? (isPulse ? Math.max(rawFollowing, prevFollowing) : rawFollowing) : prevFollowing;
   const deltaReach24h = prior24h ? clampPgBigInt(sanitizeCeilingDelta(monthlyReach, priorReach, rawReach), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
   const deltaViews24h = prior24h ? clampPgBigInt(sanitizeCeilingDelta(profileViews, priorViews, rawViews), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
-  const deltaReach3d = baseline3d ? clampPgBigInt(sanitizeCeilingDelta(monthlyReach, base3dReach, rawReach), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
-  const deltaViews3d = baseline3d ? clampPgBigInt(sanitizeCeilingDelta(profileViews, base3dViews, rawViews), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
+  const deltaReach3d = baseline3d ? clampPgBigInt(sanitizeCeilingDelta(monthlyReach, base3dReach, rawReach), { fallback: 0, min: PG_BIGINT_MIN }) : null;
+  const deltaViews3d = baseline3d ? clampPgBigInt(sanitizeCeilingDelta(profileViews, base3dViews, rawViews), { fallback: 0, min: PG_BIGINT_MIN }) : null;
   const deltaPins24h = (prior24h && (isPulse || totalPins > 0)) ? clampPgInt4(totalPins - clampPgInt4(prior24h.total_pins, { fallback: 0, min: 0 }), { fallback: 0, min: PG_INT4_MIN }) : 0;
   const deltaBoards24h = (prior24h && (isPulse || totalBoards > 0)) ? clampPgInt4(totalBoards - clampPgInt4(prior24h.total_boards, { fallback: 0, min: 0 }), { fallback: 0, min: PG_INT4_MIN }) : 0;
   const reachDelta7d = baseline7d ? clampPgBigInt(sanitizeCeilingDelta(monthlyReach, baseReach, rawReach), { fallback: 0, min: PG_BIGINT_MIN }) : 0;

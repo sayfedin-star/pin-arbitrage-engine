@@ -254,7 +254,7 @@ async function proveOverviewLinklessExplainAndSplitCache(sql) {
 
       // Seed 3 campaign creators for O(1) 3d audience gains (zero competitor_history_snapshots join!):
       //  - cGainer: delta_reach_3d = +18000, delta_views_3d = +45000 (counted!)
-      //  - cYoungZero: created_at = NOW(), delta_reach_3d = 0 (authentic <3d -> excluded/null!)
+      //  - cYoungUnbaselined: created_at = NOW(), delta_reach_3d = NULL (authentic <3d -> excluded/null!)
       //  - cCeil: monthly_reach = 10,000,001, delta_reach_3d = 999999 (ceiling-suppressed -> 0!)
       const [cGainer, cYoungZero, cCeil] = await tx`
         INSERT INTO public.competitor_profiles (
@@ -262,7 +262,7 @@ async function proveOverviewLinklessExplainAndSplitCache(sql) {
           delta_reach_24h, delta_views_24h, delta_reach_3d, delta_views_3d, created_at, profile_status
         ) VALUES
           ('pr44_cr_gainer', 'Gainer', 200000, 400000, 5000, 10000, 18000, 45000, NOW() - INTERVAL '10 days', 'active'),
-          ('pr44_cr_young', 'Young', 95000, 150000, 0, 0, 0, 0, NOW(), 'active'),
+          ('pr44_cr_young', 'Young', 95000, 150000, 0, 0, NULL, NULL, NOW(), 'active'),
           ('pr44_cr_ceil', 'Ceil 10M', ${PINTEREST_CEILING_VALUE}, ${PINTEREST_CEILING_VALUE}, 80000, 90000, 999999, 999999, NOW() - INTERVAL '20 days', 'active')
         RETURNING id;
       `;

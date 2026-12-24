@@ -69,6 +69,7 @@ import { runPr43Mig008FolderAndCreatorsPg16Tests } from './helpers/pr43-mig008-f
 import { runPr43SsotBackfillAndStage2Pg16Tests } from './helpers/pr43-ssot-backfill-and-stage2-pg16-tests.mjs';
 import { runPr43RedteamRemediationsPg16Tests } from './helpers/pr43-redteam-remediations-pg16-tests.mjs';
 import { runPr44OverviewSpeedMig009AndSettingsPg16Tests } from './helpers/pr44-overview-speed-mig009-and-settings-pg16-tests.mjs';
+import { runPr44P0P1HardeningPg16Tests } from './helpers/pr44-p0-p1-hardening-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -290,5 +291,9 @@ describe('PG16 Real-Database Integration (001..009 Canonical Schema & Behavioral
 
   it('proves PR #44 on real PG16: Migration 009 ghost metadata scrub & gains_5d/10d/15d drop (keeping gains_7d), Overview <100-save linkless + linkless_first + 0 domain_facts/chs EXPLAIN + split summary/page cache WS1===WSN, and lean global /settings SSOT + Card 8 intact', async () => {
     await runPr44OverviewSpeedMig009AndSettingsPg16Tests(sql);
+  });
+
+  it('proves PR #44 Red-Team Closures on real PG16: P0-1 true nullable 3d creator deltas (DROP DEFAULT, un-baselined NULL reset, 0 earliest fallback across 4 writers & Overview), P1-1..P1-3 split-cache/degraded-refresh hardening & P2-1 pinId folders_ws bump', async () => {
+    await runPr44P0P1HardeningPg16Tests(sql);
   });
 });

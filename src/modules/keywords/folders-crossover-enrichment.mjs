@@ -11,8 +11,6 @@ import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { creatorAttributionFlagsSql } from '../workspaces/entity-status-sql.mjs';
 import { isLinklessVacuumDomain } from './folders-crossover-helpers.mjs';
 
-const THREE_DAYS_MS = 3 * 86_400_000;
-
 function normalizeCreatorHandle(raw) {
   const clean = String(raw || '').replace(/^@+/, '').trim().toLowerCase();
   return clean && !isLinklessVacuumDomain(clean) ? clean : '';
@@ -35,18 +33,9 @@ function parseFiniteOrNull(val) {
   return val != null && val !== '' && Number.isFinite(Number(val)) ? Number(val) : null;
 }
 
-function computeAuthentic3dCreatorDelta(cp, totalVal, delta3dField, hasBaselineField) {
-  const raw = parseFiniteOrNull(cp?.[delta3dField]);
+function computeAuthentic3dCreatorDelta(totalVal, rawDelta3d) {
+  const raw = parseFiniteOrNull(rawDelta3d);
   if (raw === null) return null;
-  let hasBaseline;
-  if (typeof cp?.[hasBaselineField] === 'boolean') {
-    hasBaseline = cp[hasBaselineField];
-  } else {
-    const createdMs = cp?.created_at ? Date.parse(cp.created_at) : NaN;
-    const isOldEnough = Number.isFinite(createdMs) && createdMs <= (Date.now() - THREE_DAYS_MS);
-    hasBaseline = (raw !== 0) || isOldEnough;
-  }
-  if (!hasBaseline) return null;
   return sanitizeStoredCeilingDelta(totalVal, raw);
 }
 
@@ -73,9 +62,6 @@ export async function fetchCreatorEnrichment(sql, {
             cp.delta_views_24h,
             cp.delta_reach_3d,
             cp.delta_views_3d,
-            cp.created_at,
-            (COALESCE(cp.delta_reach_3d, 0) <> 0 OR cp.created_at <= NOW() - INTERVAL '3 days') AS has_3d_reach_baseline,
-            (COALESCE(cp.delta_views_3d, 0) <> 0 OR cp.created_at <= NOW() - INTERVAL '3 days') AS has_3d_views_baseline,
             cp.delta_pins_24h,
             cp.delta_boards_24h
           FROM competitor_profiles cp
@@ -161,8 +147,8 @@ export function buildCreatorMonopolyAndAudienceGains(creatorRows, creatorMap, { 
     const totalViews = parseFiniteOrNull(cp.profile_views) ?? 0;
     const safeD24 = parseFiniteOrNull(cp.delta_reach_24h) !== null ? sanitizeStoredCeilingDelta(totalReach, cp.delta_reach_24h) : null;
     const safeV24 = parseFiniteOrNull(cp.delta_views_24h) !== null ? sanitizeStoredCeilingDelta(totalViews, cp.delta_views_24h) : null;
-    const safeD3 = computeAuthentic3dCreatorDelta(cp, totalReach, 'delta_reach_3d', 'has_3d_reach_baseline');
-    const safeV3 = computeAuthentic3dCreatorDelta(cp, totalViews, 'delta_views_3d', 'has_3d_views_baseline');
+    const safeD3 = computeAuthentic3dCreatorDelta(totalReach, cp.delta_reach_3d);
+    const safeV3 = computeAuthentic3dCreatorDelta(totalViews, cp.delta_views_3d);
 
     creatorProfilesMap.set(cp.username.toLowerCase(), {
       ...cp, delta_reach_24h: safeD24, reach_delta_3d: safeD3, delta_views_24h: safeV24, views_delta_3d: safeV3

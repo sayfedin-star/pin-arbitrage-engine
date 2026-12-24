@@ -92,12 +92,12 @@ async function proveMigration008(sql) {
     ORDER BY column_name ASC;
   `;
   assert.deepEqual(
-    cols.map((c) => [c.column_name, c.data_type, c.is_nullable, String(c.column_default)]),
+    cols.map((c) => [c.column_name, c.data_type, c.is_nullable, c.column_default]),
     [
-      ['delta_reach_3d', 'bigint', 'YES', '0'],
-      ['delta_views_3d', 'bigint', 'YES', '0']
+      ['delta_reach_3d', 'bigint', 'YES', null],
+      ['delta_views_3d', 'bigint', 'YES', null]
     ],
-    'Migration 008 must define BIGINT DEFAULT 0 delta_reach_3d & delta_views_3d (metadata-only DDL)'
+    'Migrations 008+009 must define nullable BIGINT delta_reach_3d & delta_views_3d with no default (true NULL for un-baselined creators)'
   );
 }
 

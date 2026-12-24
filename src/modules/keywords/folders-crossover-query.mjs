@@ -83,11 +83,18 @@ export function parseCrossoverQueryOptions(rawParams = {}) {
   const domain = String(getParam(rawParams, 'domain') ?? (entityType === 'domain' ? entityValue : '')).trim().toLowerCase();
   const creator = String(getParam(rawParams, 'creator') ?? (entityType === 'creator' ? entityValue : '')).replace(/^@+/, '').trim().toLowerCase();
 
-  const cacheSuffix = [
-    `w=${winStr}`, `sc=${scope.toLowerCase()}`, `so=${sort}`, `p=${page}`, `ps=${pageSize}`,
-    `q=${q.toLowerCase()}`, `t=${tags.map((x) => x.toLowerCase()).sort().join(',')}`,
-    `tm=${tagMode}`, `d=${domain}`, `c=${creator}`
-  ].join('|');
+  const cacheSuffix = JSON.stringify([
+    winStr,
+    scope.toLowerCase(),
+    sort,
+    page,
+    pageSize,
+    q.toLowerCase(),
+    tags.map((x) => x.toLowerCase()).sort(),
+    tagMode,
+    domain,
+    creator
+  ]);
 
   return {
     window: winStr, scope, sort, page, pageSize, q, tags, tagMode,

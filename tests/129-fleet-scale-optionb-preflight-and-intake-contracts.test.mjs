@@ -49,7 +49,7 @@ describe('129.1 — Option B Retirement, P0-3 Mode 3 Shards & P1-5 Board More Id
     assert.equal('snowball' in DEFAULT_NEWBORN_SETTINGS.discovery, false);
     assert.equal('extraction_targets' in DEFAULT_WORKSPACE_SETTINGS, false);
     assert.equal('related_pins' in WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets, false);
-    assert.equal(WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets.search.target_pins, 500);
+    assert.equal(WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets.search.target_pins, 800);
 
     const p1 = planNewbornFleetShards({ keywords: ['ceramic mug'] });
     const p3 = planNewbornFleetShards({ keywords: ['ceramic mug', 'oak shelf', 'linen curtain'] });

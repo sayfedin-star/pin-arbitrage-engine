@@ -52,7 +52,7 @@ function buildSyncedDeltaUpsertExpr(sql, metricCol, deltaCol) {
     return sql`CASE WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE EXCLUDED.delta_reach_24h END`;
   }
   if (metricCol === 'monthly_reach' && deltaCol === 'delta_reach_3d') {
-    return sql`CASE WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE EXCLUDED.delta_reach_3d END`;
+    return sql`CASE WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND EXCLUDED.delta_reach_3d IS NOT NULL THEN 0 ELSE EXCLUDED.delta_reach_3d END`;
   }
   if (metricCol === 'monthly_reach' && deltaCol === 'reach_delta_7d') {
     return sql`CASE WHEN EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE EXCLUDED.reach_delta_7d END`;
@@ -61,7 +61,7 @@ function buildSyncedDeltaUpsertExpr(sql, metricCol, deltaCol) {
     return sql`CASE WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE EXCLUDED.delta_views_24h END`;
   }
   if (metricCol === 'profile_views' && deltaCol === 'delta_views_3d') {
-    return sql`CASE WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE EXCLUDED.delta_views_3d END`;
+    return sql`CASE WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND EXCLUDED.delta_views_3d IS NOT NULL THEN 0 ELSE EXCLUDED.delta_views_3d END`;
   }
   return sql`CASE WHEN EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE EXCLUDED.views_delta_7d END`;
 }
@@ -81,9 +81,9 @@ export async function upsertTrackedCompetitorProfileSql(sql, {
   const reachExpr = () => buildTrackedMetricUpsertExpr(sql, 'monthly_reach', hasSyncedTelemetry);
   const viewsExpr = () => buildTrackedMetricUpsertExpr(sql, 'profile_views', hasSyncedTelemetry);
   const deltaReach24hExpr = () => sql`CASE WHEN ${hasSyncedTelemetry} AND EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE competitor_profiles.delta_reach_24h END`;
-  const deltaReach3dExpr = () => sql`CASE WHEN ${hasSyncedTelemetry} AND EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE competitor_profiles.delta_reach_3d END`;
+  const deltaReach3dExpr = () => sql`CASE WHEN ${hasSyncedTelemetry} AND EXCLUDED.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND competitor_profiles.delta_reach_3d IS NOT NULL THEN 0 ELSE competitor_profiles.delta_reach_3d END`;
   const deltaViews24hExpr = () => sql`CASE WHEN ${hasSyncedTelemetry} AND EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE competitor_profiles.delta_views_24h END`;
-  const deltaViews3dExpr = () => sql`CASE WHEN ${hasSyncedTelemetry} AND EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE competitor_profiles.delta_views_3d END`;
+  const deltaViews3dExpr = () => sql`CASE WHEN ${hasSyncedTelemetry} AND EXCLUDED.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND competitor_profiles.delta_views_3d IS NOT NULL THEN 0 ELSE competitor_profiles.delta_views_3d END`;
   const metaExpr = () => sql`((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_pulse_only') || ${jsonbParam(sql, metaPatch)}`;
 
   const [row] = await sql`
@@ -155,11 +155,11 @@ export async function upsertSyncedCompetitorProfileSql(sql, {
   decodedWebsite,
   monthlyReach,
   deltaReach24h,
-  deltaReach3d = 0,
+  deltaReach3d = null,
   reachDelta7d,
   profileViews,
   deltaViews24h,
-  deltaViews3d = 0,
+  deltaViews3d = null,
   viewsDelta7d,
   totalPins,
   deltaPins24h,
