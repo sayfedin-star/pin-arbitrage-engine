@@ -33,27 +33,35 @@ export { parseTargetAccountsCsv, queryConsolidateCreatorMatrix, queryConsolidate
 export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}) {
   try {
     await sql`
-      UPDATE competitor_profiles
+      WITH locked AS (
+        SELECT id
+        FROM competitor_profiles
+        WHERE
+          monthly_reach = ${PINTEREST_CLAMP_VALUE}
+          OR profile_views = ${PINTEREST_CLAMP_VALUE}
+          OR (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND (delta_reach_24h <> 0 OR delta_reach_3d <> 0 OR reach_delta_7d <> 0))
+          OR (monthly_reach - delta_reach_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
+          OR (monthly_reach - delta_reach_3d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
+          OR (monthly_reach - reach_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
+          OR (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND (delta_views_24h <> 0 OR delta_views_3d <> 0 OR views_delta_7d <> 0))
+          OR (profile_views - delta_views_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
+          OR (profile_views - delta_views_3d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
+          OR (profile_views - views_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
+        ORDER BY username ASC
+        FOR NO KEY UPDATE
+      )
+      UPDATE competitor_profiles AS cp
       SET
-        monthly_reach = CASE WHEN monthly_reach = ${PINTEREST_CLAMP_VALUE} THEN ${PINTEREST_CEILING_VALUE} ELSE monthly_reach END,
-        profile_views = CASE WHEN profile_views = ${PINTEREST_CLAMP_VALUE} THEN ${PINTEREST_CEILING_VALUE} ELSE profile_views END,
-        delta_reach_24h = CASE WHEN (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND delta_reach_24h <> 0) OR (monthly_reach - delta_reach_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE delta_reach_24h END,
-        reach_delta_7d = CASE WHEN (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND reach_delta_7d <> 0) OR (monthly_reach - reach_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE reach_delta_7d END,
-        delta_views_24h = CASE WHEN (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND delta_views_24h <> 0) OR (profile_views - delta_views_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE delta_views_24h END,
-        views_delta_7d = CASE WHEN (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND views_delta_7d <> 0) OR (profile_views - views_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE views_delta_7d END,
-        delta_reach_3d = CASE WHEN (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND delta_reach_3d <> 0) OR (monthly_reach - delta_reach_3d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE delta_reach_3d END,
-        delta_views_3d = CASE WHEN (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND delta_views_3d <> 0) OR (profile_views - delta_views_3d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE delta_views_3d END
-      WHERE
-        monthly_reach = ${PINTEREST_CLAMP_VALUE}
-        OR profile_views = ${PINTEREST_CLAMP_VALUE}
-        OR (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND (delta_reach_24h <> 0 OR delta_reach_3d <> 0 OR reach_delta_7d <> 0))
-        OR (monthly_reach - delta_reach_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
-        OR (monthly_reach - delta_reach_3d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
-        OR (monthly_reach - reach_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
-        OR (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND (delta_views_24h <> 0 OR delta_views_3d <> 0 OR views_delta_7d <> 0))
-        OR (profile_views - delta_views_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
-        OR (profile_views - delta_views_3d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
-        OR (profile_views - views_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE});
+        monthly_reach = CASE WHEN cp.monthly_reach = ${PINTEREST_CLAMP_VALUE} THEN ${PINTEREST_CEILING_VALUE} ELSE cp.monthly_reach END,
+        profile_views = CASE WHEN cp.profile_views = ${PINTEREST_CLAMP_VALUE} THEN ${PINTEREST_CEILING_VALUE} ELSE cp.profile_views END,
+        delta_reach_24h = CASE WHEN (cp.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND cp.delta_reach_24h <> 0) OR (cp.monthly_reach - cp.delta_reach_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE cp.delta_reach_24h END,
+        reach_delta_7d = CASE WHEN (cp.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND cp.reach_delta_7d <> 0) OR (cp.monthly_reach - cp.reach_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE cp.reach_delta_7d END,
+        delta_views_24h = CASE WHEN (cp.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND cp.delta_views_24h <> 0) OR (cp.profile_views - cp.delta_views_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE cp.delta_views_24h END,
+        views_delta_7d = CASE WHEN (cp.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND cp.views_delta_7d <> 0) OR (cp.profile_views - cp.views_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE cp.views_delta_7d END,
+        delta_reach_3d = CASE WHEN (cp.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND cp.delta_reach_3d <> 0) OR (cp.monthly_reach - cp.delta_reach_3d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE cp.delta_reach_3d END,
+        delta_views_3d = CASE WHEN (cp.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND cp.delta_views_3d <> 0) OR (cp.profile_views - cp.delta_views_3d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE cp.delta_views_3d END
+      FROM locked l
+      WHERE cp.id = l.id;
     `;
 
     if (includeSnapshots) {
@@ -132,6 +140,7 @@ export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}
             SELECT 1 FROM competitor_history_snapshots chs
             WHERE chs.competitor_id = cp.id AND chs.recorded_date = (NOW() AT TIME ZONE 'UTC')::date
           )
+        ORDER BY cp.username ASC
         ON CONFLICT (competitor_id, recorded_date) DO NOTHING;
       `;
     }

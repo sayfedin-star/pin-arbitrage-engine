@@ -191,7 +191,7 @@ export async function stampCreatorProfileAttemptedBatch(sql, competitorIds = [],
       FROM competitor_profiles
       WHERE id = ANY(${cleanIds}::int[])
       ORDER BY username ASC
-      FOR UPDATE
+      FOR NO KEY UPDATE
     )
     UPDATE competitor_profiles AS cp
     SET metadata = (CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END)

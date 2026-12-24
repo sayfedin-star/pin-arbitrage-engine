@@ -275,11 +275,12 @@ export async function upsertCompetitorBoardPinsBatch(tx, competitorRows) {
   if (safeRows.length === 0) return;
   await tx`
     INSERT INTO competitor_board_pins (competitor_id, board_id, pin_id, discovered_at)
-    SELECT DISTINCT ON (u.competitor_id, COALESCE(u.board_id, ''), u.pin_id)
-      u.competitor_id, LEFT(COALESCE(u.board_id, ''), 64), u.pin_id, NOW()
+    SELECT DISTINCT ON (cp.username, COALESCE(u.board_id, ''), u.pin_id)
+      cp.id, LEFT(COALESCE(u.board_id, ''), 64), u.pin_id, NOW()
     FROM jsonb_to_recordset(${jsonbParam(tx, safeRows)}) AS u(pin_id text, competitor_id int, board_id text)
+    JOIN competitor_profiles cp ON cp.id = u.competitor_id
     WHERE u.competitor_id IS NOT NULL AND u.competitor_id > 0 AND EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.pin_id = u.pin_id)
-    ORDER BY u.competitor_id ASC, COALESCE(u.board_id, '') ASC, u.pin_id ASC
+    ORDER BY cp.username ASC, COALESCE(u.board_id, '') ASC, u.pin_id ASC
     ON CONFLICT (competitor_id, board_id, pin_id) DO NOTHING;
   `;
 }

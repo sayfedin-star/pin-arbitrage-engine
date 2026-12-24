@@ -10,7 +10,10 @@ import { runInTx } from '../db/client.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../domain/normalizers.mjs';
 import { parseStrictPositiveInt } from '../lib/validators.mjs';
 import { jsonResponse } from '../http/security-and-response.mjs';
-import { clearCreatorDismissal } from '../modules/workspaces/creator-dismissals-sql.mjs';
+import {
+  clearCreatorDismissal,
+  lockCreatorDismissalTx
+} from '../modules/workspaces/creator-dismissals-sql.mjs';
 
 export const FULL_SWEEP_REQUIRED_PAYLOAD = Object.freeze({
   success: false,
@@ -267,17 +270,21 @@ export async function assertFullSweepOrUpgrade(sql, {
     const hasWatchlistOps = sortedWatchlistUsers.length > 0;
     if (hasCampaignOps || hasWatchlistOps) {
       await runInTx(sql, async (tx) => {
+        if (sortedAllUpgradedUsers.length > 0) {
+          await lockCreatorDismissalTx(tx, wid, sortedAllUpgradedUsers);
+        }
         if (fid !== null && sortedCampIds.length > 0) {
           await tx`
             INSERT INTO folder_competitor_items (
               folder_id, workspace_id, competitor_id, tracking_mode, is_active, source, added_at
             )
-            SELECT kf.id, ${wid}, c.cid, 'full_sweep', TRUE, 'manual', NOW()
+            SELECT kf.id, ${wid}, cp.id, 'full_sweep', TRUE, 'manual', NOW()
             FROM keyword_folders kf
             CROSS JOIN UNNEST(${sortedCampIds}::int[]) AS c(cid)
+            JOIN competitor_profiles cp ON cp.id = c.cid
             WHERE kf.id = ${fid}
               AND kf.workspace_id = ${wid}
-            ORDER BY c.cid ASC
+            ORDER BY cp.username ASC
             ON CONFLICT (folder_id, competitor_id) DO UPDATE SET
               tracking_mode = 'full_sweep',
               is_active = TRUE
