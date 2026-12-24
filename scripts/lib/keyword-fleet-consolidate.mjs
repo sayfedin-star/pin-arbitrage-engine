@@ -253,7 +253,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   }
 
   // Run campaign creator auto-linking AFTER Page-1 Newborn catch so newly staged newborn pins
-  // participate in the unified 5-surface x 3-col creator auto-linker in the same pass.
+  // participate in the unified 5-surface x 4-col creator auto-linker in the same pass.
   let linkedSerpCreators = 0;
   try {
     const linkScope = {

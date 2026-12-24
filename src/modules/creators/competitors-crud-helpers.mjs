@@ -15,6 +15,7 @@ import { isPinterestClampSentinel, sanitizeStoredCeilingDelta } from '../../core
 import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
+import { buildPinCreatorHandlesLateralSql } from '../keywords/campaign-creators-surface-sql.mjs';
 import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
 import { sanitizeCreatorProfileWire } from './competitors-seeds-and-admin.mjs';
 
@@ -120,9 +121,10 @@ export function buildCompetitorSurfaceRoleCtesSql(sql, { wid, fid = null, surfac
   const effSurface = normalizeCreatorSurfaceFilter(surface);
   const effRole = normalizeCreatorRoleFilter(role);
   if (wid === null || (effSurface === 'all' && effRole === 'all')) {
-    return { cteSql: sql``, whereSql: sql`` };
+    return { cteSql: sql``, joinSql: sql``, selectSql: sql``, whereSql: sql`` };
   }
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
+  const pinHandlesSql = buildPinCreatorHandlesLateralSql(sql, { umpAlias: 'ump', lateralAlias: 'h' });
   const folderScopeCteSql = fid === null
     ? sql`ws_surface_folders AS (SELECT id FROM keyword_folders WHERE workspace_id = ${wid}),`
     : sql``;
@@ -137,56 +139,30 @@ export function buildCompetitorSurfaceRoleCtesSql(sql, { wid, fid = null, surfac
     ${folderScopeCteSql}
     surface_role_pins AS MATERIALIZED (
       WITH membership_union AS MATERIALIZED (${membershipUnionSql})
-      SELECT DISTINCT
-        cr_role.clean_username,
-        cr_role.is_orig AS is_origin_creator,
-        cr_role.is_saved AS is_saved_by_pinner
+      SELECT
+        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(h.raw_username, ''), '@', ''))) AS clean_username,
+        BOOL_OR(h.is_origin_creator) AS is_origin_creator,
+        BOOL_OR(h.is_saved_by_pinner) AS is_saved_by_pinner,
+        BOOL_OR(h.is_domain_owner) AS is_domain_owner
       FROM membership_union mu
       JOIN universal_master_pins ump ON ump.pin_id = mu.pin_id
-      CROSS JOIN LATERAL (
-        SELECT
-          NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(NULLIF(BTRIM(ump.pinner_username), ''), NULLIF(BTRIM(ump.creator_username), ''), ''), '@', ''))), '') AS saved_h,
-          NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.origin_creator_username, ''), '@', ''))), '') AS origin_h,
-          NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))), '') AS creator_h
-      ) ch
-      CROSS JOIN LATERAL (
-        SELECT
-          role_row.clean_username,
-          BOOL_OR(role_row.is_orig) AS is_orig,
-          BOOL_OR(role_row.is_saved) AS is_saved
-        FROM (
-          SELECT ch.saved_h AS clean_username,
-                 (ch.origin_h = ch.saved_h OR (ch.origin_h IS NULL AND NOT COALESCE(ump.is_repin, FALSE))) AS is_orig,
-                 TRUE AS is_saved
-          WHERE ch.saved_h IS NOT NULL
-          UNION ALL
-          SELECT ch.origin_h AS clean_username,
-                 TRUE AS is_orig,
-                 (ch.origin_h = ch.saved_h) AS is_saved
-          WHERE ch.origin_h IS NOT NULL AND ch.origin_h <> COALESCE(ch.saved_h, '')
-          UNION ALL
-          SELECT ch.creator_h AS clean_username,
-                 (ch.origin_h IS NULL AND NOT COALESCE(ump.is_repin, FALSE)) AS is_orig,
-                 TRUE AS is_saved
-          WHERE ch.creator_h IS NOT NULL
-            AND ch.creator_h <> COALESCE(ch.saved_h, '')
-            AND ch.creator_h <> COALESCE(ch.origin_h, '')
-        ) role_row
-        GROUP BY role_row.clean_username
-      ) cr_role
+      ${pinHandlesSql}
       WHERE ${liveUmpSql}
-        AND cr_role.clean_username IS NOT NULL AND cr_role.clean_username <> ''
+        AND h.raw_username IS NOT NULL AND BTRIM(h.raw_username) <> ''
+      GROUP BY 1
     ),
     surface_role_creators AS MATERIALIZED (
-      SELECT clean_username
+      SELECT clean_username, is_origin_creator, is_saved_by_pinner, is_domain_owner
       FROM surface_role_pins
-      GROUP BY clean_username
-      HAVING (${effRole} = 'all'
-        OR (${effRole} = 'origin' AND BOOL_OR(is_origin_creator))
-        OR (${effRole} = 'saved_by' AND BOOL_OR(is_saved_by_pinner)))
+      WHERE clean_username <> ''
+        AND (${effRole} = 'all'
+          OR (${effRole} = 'origin' AND is_origin_creator)
+          OR (${effRole} = 'saved_by' AND is_saved_by_pinner))
     ),`;
   return {
     cteSql,
+    joinSql: sql`LEFT JOIN surface_role_creators src ON src.clean_username = cp.username`,
+    selectSql: sql`, COALESCE(src.is_origin_creator, FALSE) AS is_origin_creator, COALESCE(src.is_saved_by_pinner, FALSE) AS is_saved_by_pinner, COALESCE(src.is_domain_owner, FALSE) AS is_domain_owner`,
     whereSql: sql`AND cp.username IN (SELECT clean_username FROM surface_role_creators)`
   };
 }
@@ -304,15 +280,17 @@ export async function enrichAndFormatCompetitorRows(sql, rows, wid) {
     const clean = sanitizeCreatorProfileWire(p);
     const meta = (clean.metadata && typeof clean.metadata === 'object' && !Array.isArray(clean.metadata)) ? clean.metadata : {};
     const unameLower = String(p.username || '').trim().toLowerCase();
+    const pinClaimedDomains = Array.isArray(wsByCreatorDomains[unameLower]) ? wsByCreatorDomains[unameLower] : [];
     const vd = resolveCreatorVerifiedDomains({
       username: unameLower,
       websiteUrl: clean.website_url || '',
       domainVerified: meta.domain_verified === true,
       isVerifiedMerchant: meta.is_verified_merchant === true,
-      pinClaimedDomains: Array.isArray(wsByCreatorDomains[unameLower]) ? wsByCreatorDomains[unameLower] : []
+      pinClaimedDomains
     });
     const normDom = vd.primaryVerifiedDomain || vd.bioDomain || normalizeExternalDomain(clean.website_url || '') || null;
-    return { p, clean, vd, normDom };
+    const isDomainOwner = p.is_domain_owner !== undefined ? Boolean(p.is_domain_owner) : pinClaimedDomains.length > 0;
+    return { p, clean, vd, normDom, isDomainOwner };
   });
 
   const candidateDomains = wid !== null
@@ -322,7 +300,7 @@ export async function enrichAndFormatCompetitorRows(sql, rows, wid) {
     ? await queryDomainsWithDossierSet(sql, wid, candidateDomains)
     : new Set();
 
-  return cleanedRows.map(({ p, clean, vd, normDom }) => {
+  return cleanedRows.map(({ p, clean, vd, normDom, isDomainOwner }) => {
     const mReach = Number(p.monthly_reach || 0);
     const pViews = Number(p.profile_views || 0);
     const isWatchlisted = Boolean(p.is_watchlisted);
@@ -350,6 +328,9 @@ export async function enrichAndFormatCompetitorRows(sql, rows, wid) {
       is_bio_domain_verified: vd.isBioDomainVerified,
       is_bio_shared_host: vd.isBioSharedHost,
       is_verified_merchant: vd.isVerifiedMerchant,
+      is_domain_owner: isDomainOwner,
+      ...(p.is_origin_creator !== undefined ? { is_origin_creator: Boolean(p.is_origin_creator) } : {}),
+      ...(p.is_saved_by_pinner !== undefined ? { is_saved_by_pinner: Boolean(p.is_saved_by_pinner) } : {}),
       has_domain_dossier: Boolean(normDom && dossierDomainSet.has(normDom)),
       profile_status: isRemoved404 ? 'removed_404' : (profStatus === 'personal' ? 'personal' : 'active'),
       is_personal_account: profStatus === 'personal',

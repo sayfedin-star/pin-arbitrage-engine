@@ -1,16 +1,17 @@
 /**
  * scripts/lib/creator-profile-metrics-backfill.mjs
  *
- * Idempotent Zero-Crawl 5-Surface x 3-Column Campaign Creators Backfill & Ghost-Cleanup Helpers
- * (`<= 240 NL`, 0 SCCs, full `WS1 === WSN` symmetry):
+ * Idempotent Zero-Crawl Unified 5-Surface x 4-Column Campaign Creators Backfill & Ghost-Cleanup Helpers
+ * (`<= 290 NL`, 0 SCCs, full `WS1 === WSN` symmetry):
  *   1. Forward-links already-synced active `competitor_profiles` across all 5 promoted surfaces
- *      x all 3 pin creator columns (`creator_username`, `origin_creator_username`, `pinner_username`)
- *      for eligible `auto_track_serp_creators` campaigns without re-fetching Pinterest.
- *   2. Safely cleans up legacy `domain_official_user`-only `0 in campaign` auto-linked rows
- *      (`is_active = TRUE`, `source = 'serp_auto'`, `tracking_mode = 'metrics_only'`, zero pins
- *      across the 5 surfaces x 3 creator columns) while STRICTLY PRESERVING manually linked rows,
- *      `full_sweep` rows, and Watchlisted creators, and running symmetric orphan reaping when
- *      unreferenced elsewhere across all workspaces.
+ *      x all 4 pin creator attributions (`creator_username`, `origin_creator_username`,
+ *      `pinner_username`, `metadata->'domain_official_user'`) for eligible `auto_track_serp_creators`
+ *      campaigns without re-fetching Pinterest.
+ *   2. Safely cleans up genuine zero-pin stale `serp_auto` links (`is_active = TRUE`,
+ *      `source = 'serp_auto'`, `tracking_mode = 'metrics_only'`, zero live pins across the unified
+ *      5-surface x 4-column SSOT — NEVER deleting valid `domain_official_user` publishers) while
+ *      STRICTLY PRESERVING manually linked rows, `full_sweep` rows, and Watchlisted creators, and
+ *      running symmetric orphan reaping when unreferenced elsewhere across all workspaces.
  */
 
 import { runInTx } from '../../src/db/client.mjs';
@@ -28,7 +29,7 @@ import { linkEligibleCampaignCreatorsToFoldersSql } from '../../src/modules/keyw
 import { markFolderSummaryDirty } from '../../src/modules/keywords/folder-summary-stats.mjs';
 
 /**
- * Diagnostic zero-crawl inspection of distinct valid 5-surface x 3-col handles for one folder.
+ * Diagnostic zero-crawl inspection of distinct valid 5-surface x 4-col handles for one folder.
  */
 async function inspectFolderFiveSurfaceHandles(sql, {
   workspaceId,
@@ -47,10 +48,11 @@ async function inspectFolderFiveSurfaceHandles(sql, {
 }
 
 /**
- * Safely previews (`dryRun: true`) or deletes (`dryRun: false`) legacy `domain_official_user`-only
- * `0 in campaign` auto-linked rows (`is_active = TRUE`, `source = 'serp_auto'`, `tracking_mode = 'metrics_only'`,
- * zero live pins across the 5 surfaces x 3 creator columns), strictly preserving manual links,
- * `full_sweep` links, and Watchlisted creators, followed by symmetric orphan reaping across all workspaces.
+ * Safely previews (`dryRun: true`) or deletes (`dryRun: false`) genuine zero-pin stale `serp_auto`
+ * rows (`is_active = TRUE`, `source = 'serp_auto'`, `tracking_mode = 'metrics_only'`, zero live pins
+ * across the unified 5-surface x 4-column SSOT), strictly preserving valid `domain_official_user`
+ * publishers, manual links, `full_sweep` links, and Watchlisted creators, followed by symmetric
+ * orphan reaping across all workspaces.
  */
 async function cleanupGhostAutoLinkedCreatorsSql(sql, {
   workspaceId = null,
@@ -67,7 +69,7 @@ async function cleanupGhostAutoLinkedCreatorsSql(sql, {
   const cleanFid = parseOptionalPositiveIntId(folderId);
   const surfacePinsSql = buildCampaignFiveSurfacePinsSql(sql, { foldersCteAlias: 'target_folders' });
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const pinHandlesSql = buildPinCreatorHandlesLateralSql(sql, { umpAlias: 'ump', lateralAlias: 'h', includeDomainOfficialUser: false });
+  const pinHandlesSql = buildPinCreatorHandlesLateralSql(sql, { umpAlias: 'ump', lateralAlias: 'h' });
 
   const ghostCtesSql = sql`
     WITH candidate_fci AS MATERIALIZED (
@@ -204,7 +206,7 @@ async function cleanupGhostAutoLinkedCreatorsSql(sql, {
 }
 
 /**
- * Orchestrates zero-crawl 5-surface x 3-col forward creator backfill followed by safe
+ * Orchestrates zero-crawl unified 5-surface x 4-col forward creator backfill followed by safe
  * ghost auto-link cleanup + symmetric orphan reaping. Running backfill BEFORE cleanup
  * guarantees creators genuinely present in another campaign are linked before reaping runs.
  */
