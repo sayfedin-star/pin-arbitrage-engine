@@ -255,13 +255,6 @@ async function step5CheckIndexedCreatorVisibility(sql, wid, cleanHandle) {
           AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(gu.creator_username, ''), '@', ''))) = ${cleanHandle}
         LIMIT 1
       )
-      OR EXISTS (
-        SELECT 1
-        FROM keyword_serp_promoted_pins pp
-        WHERE pp.workspace_id = ${wid}
-          AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(pp.promoter_username, ''), '@', ''))) = ${cleanHandle}
-        LIMIT 1
-      )
     ) AS visible;
   `;
   return rows?.[0]?.visible === true ? { admitted: true, admission_source: 'workspace_indexed_creator' } : null;
@@ -334,7 +327,7 @@ export async function admitQuickPeekCreator(sql, {
     };
   }
 
-  // 5. Indexed idx_ump_creator_clean + guest_unresolved + promoted_pins
+  // 5. Indexed idx_ump_creator_clean + guest_unresolved
   const s5 = await step5CheckIndexedCreatorVisibility(sql, wid, cleanHandle);
   if (s5) {
     return {

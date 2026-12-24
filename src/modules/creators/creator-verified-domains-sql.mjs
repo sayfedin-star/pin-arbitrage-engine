@@ -250,8 +250,6 @@ export function buildWsNonBoardVisiblePinIdsSubquerySql(sql, wid) {
     SELECT ww_v.entity_key AS pin_id FROM workspace_watchlist ww_v WHERE ww_v.workspace_id = ${wid} AND ww_v.entity_type = 'pin'
     UNION
     SELECT wctp_v.pin_id FROM workspace_creator_tracked_pins wctp_v WHERE wctp_v.workspace_id = ${wid} AND wctp_v.is_active = TRUE
-    UNION
-    SELECT kspp_v.pin_id FROM keyword_serp_promoted_pins kspp_v WHERE kspp_v.workspace_id = ${wid} AND kspp_v.is_active_latest = TRUE AND kspp_v.pin_id IS NOT NULL
   `;
 }
 

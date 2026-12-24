@@ -3,15 +3,13 @@
  * (`src/modules/workspaces/workspace-velocity-sql.mjs`)
  *
  * Layer-3 pure leaf inside `src/modules/workspaces/` (`< 240 LOC`, 0 SCCs).
- * Anchors workspace velocity across all studios strictly to the 6 active daily-tracked surfaces:
+ * Anchors workspace velocity across all studios strictly to the active daily-tracked organic surfaces:
  *   1. Active SERP + Displaced Vault `keyword_serp_positions` (excluding `keyword_ignored_pins`,
  *      scoped to active `workspace_keywords` or active `keyword_folder_items`)
  *   2. Non-discarded `workspace_newborn_pins` (`COALESCE(stage, '') <> 'discarded'`)
  *   3. Active `campaign_tracked_pins` (`is_active = TRUE`)
  *   4. Personal Watchlist pins (`workspace_watchlist`), active `workspace_creator_tracked_pins`,
  *      and active non-paused `workspace_watchlist` `full_sweep` creator `competitor_board_pins`
- *   5. Active Promoted Ads (`keyword_serp_promoted_pins`, `is_active_latest = TRUE`, scoped to
- *      active `workspace_keywords` or active `keyword_folder_items`)
  *
  * Opt-in flags:
  * - `includeCampaignFullSweepCreators` (default `false`): STRICTLY for Creator-scoped views and
@@ -319,14 +317,6 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
       FROM (
         ${coreSurfacesSql}
         ${watchlistFullSweepBranchSql}
-        UNION ALL
-        SELECT kspp_va.pin_id, kspp_va.first_seen_at AS anchor_ts
-        FROM keyword_serp_promoted_pins kspp_va
-        WHERE kspp_va.workspace_id = ${safeWid}
-          AND kspp_va.is_active_latest = TRUE
-          AND kspp_va.pin_id IS NOT NULL
-          AND kspp_va.pin_id IN (SELECT pin_id FROM _tp)
-          AND kspp_va.keyword_id IN (SELECT keyword_id FROM _active_kw)
         ${campaignFullSweepBranchSql}
         ${crawledSeedBranchSql}
         ${passiveFallbackBranchSql}

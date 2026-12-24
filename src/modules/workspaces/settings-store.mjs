@@ -102,6 +102,7 @@ function projectWorkspaceSettingsRow(row, wid, fallback = null) {
     auth_max_concurrent_shards_per_cookie: clampInt(row.auth_max_concurrent_shards_per_cookie, fb.auth_max_concurrent_shards_per_cookie ?? 4, 0, 20),
     retention_enabled: pickBool('retention_enabled', false),
     retention_days: clampInt(row.retention_days, fb.retention_days ?? 95, 30, 3650),
+    capture_promoted_ads: pickBool('capture_promoted_ads', false),
     pin_graph_rules: pinGraphRules,
     ...(row.updated_at !== undefined ? { updated_at: row.updated_at } : {})
   };
@@ -114,7 +115,7 @@ async function selectWorkspaceSettingsRow(sql, wid) {
       auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
       watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
       watchlist_pins_auto_related_enabled,
-      auth_max_concurrent_shards_per_cookie, retention_enabled, retention_days,
+      auth_max_concurrent_shards_per_cookie, retention_enabled, retention_days, capture_promoted_ads,
       extraction_targets, pin_graph_rules, updated_at
     FROM workspace_settings
     WHERE workspace_id = ${wid}
@@ -217,6 +218,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
   const authMaxConcurrentShardsPerCookie = pick(patch.auth_max_concurrent_shards_per_cookie, current.auth_max_concurrent_shards_per_cookie ?? 4);
   const retentionEnabled = parseOptionalBoolean(patch, 'retention_enabled', current.retention_enabled ?? false);
   const retentionDays = pick(patch.retention_days, current.retention_days ?? 95);
+  const capturePromotedAds = parseOptionalBoolean(patch, 'capture_promoted_ads', current.capture_promoted_ads ?? false);
   const extFields = resolveExtTargetFields((s) => patch[s.key], current, { strict: true });
   const extractionTargetsForDb = {
     ...extractExtraExtractionTargetKeys(rawExistingExt),
@@ -231,14 +233,14 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
       extraction_targets, pin_graph_rules, guest_only_discovery,
       watchlist_pins_auto_related_enabled, watchlist_pins_related_limit,
-      auth_max_concurrent_shards_per_cookie, newborn_max_daily_campaigns, retention_enabled, retention_days, updated_at
+      auth_max_concurrent_shards_per_cookie, newborn_max_daily_campaigns, retention_enabled, retention_days, capture_promoted_ads, updated_at
     ) VALUES (
       ${wid}, ${maxPinAgeDays}, ${minRepinCount}, ${WORKSPACE_OPERATIONAL_DEFAULTS.min_save_count}, ${defaultSerpTopN},
       ${autoTrackSerpCreators}, ${defaultNewbornCadenceDays}, ${watchlistDailyMetricsEnabled},
       ${watchlistFullSweepEnabled}, ${watchlistSweepIntervalDays},
       ${jsonbParam(sql, extractionTargetsForDb)}, ${jsonbParam(sql, pinGraphRules)}, ${guestOnlyDiscovery},
       ${watchlistPinsAutoRelatedEnabled}, ${WORKSPACE_OPERATIONAL_DEFAULTS.watchlist_pins_related_limit},
-      ${authMaxConcurrentShardsPerCookie}, ${WORKSPACE_OPERATIONAL_DEFAULTS.newborn_max_daily_campaigns}, ${retentionEnabled}, ${retentionDays}, NOW()
+      ${authMaxConcurrentShardsPerCookie}, ${WORKSPACE_OPERATIONAL_DEFAULTS.newborn_max_daily_campaigns}, ${retentionEnabled}, ${retentionDays}, ${capturePromotedAds}, NOW()
     )
     ON CONFLICT (workspace_id) DO UPDATE SET
       max_pin_age_days = EXCLUDED.max_pin_age_days,
@@ -259,13 +261,14 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       newborn_max_daily_campaigns = EXCLUDED.newborn_max_daily_campaigns,
       retention_enabled = EXCLUDED.retention_enabled,
       retention_days = EXCLUDED.retention_days,
+      capture_promoted_ads = EXCLUDED.capture_promoted_ads,
       updated_at = NOW()
     RETURNING
       workspace_id, max_pin_age_days, min_repin_count, default_serp_top_n,
       auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
       watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
       watchlist_pins_auto_related_enabled,
-      auth_max_concurrent_shards_per_cookie, retention_enabled, retention_days,
+      auth_max_concurrent_shards_per_cookie, retention_enabled, retention_days, capture_promoted_ads,
       extraction_targets, pin_graph_rules, updated_at;
   `;
 
@@ -282,6 +285,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     auth_max_concurrent_shards_per_cookie: authMaxConcurrentShardsPerCookie,
     retention_enabled: retentionEnabled,
     retention_days: retentionDays,
+    capture_promoted_ads: capturePromotedAds,
     pin_graph_rules: pinGraphRules
   });
 }

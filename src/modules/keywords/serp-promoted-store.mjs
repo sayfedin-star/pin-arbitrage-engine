@@ -217,8 +217,7 @@ export async function persistSerpPromotedPinsTx(tx, {
                   OR COALESCE(EXCLUDED.metadata->>'seen_in_guest', 'false') = 'true')
               )
             ) IS DISTINCT FROM keyword_serp_promoted_pins.metadata
-         OR (keyword_serp_promoted_pins.last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-         OR keyword_serp_promoted_pins.last_seen_at <= NOW() - INTERVAL '1 hour';
+         OR (keyword_serp_promoted_pins.last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date;
     `;
   }
 

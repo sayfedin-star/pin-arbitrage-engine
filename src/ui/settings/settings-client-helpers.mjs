@@ -219,6 +219,8 @@ export function getSettingsClientFormHelpersJs() {
       const rDays = parseStrictSettingInt(s.retention_days, 30, 3650, 'Retention Window');
       if (rDays.ok) { this.savedRetentionDays = rDays.value; this.retentionDaysInput = rDays.value; }
       this.retentionPolicyError = '';
+      if (typeof s.capture_promoted_ads === 'boolean') { this.savedCapturePromotedAds = s.capture_promoted_ads; this.capturePromotedAds = s.capture_promoted_ads; }
+      this.capturePromotedError = '';
     },
 
     _hydrateSettingsForm(s) {
