@@ -347,22 +347,21 @@ describe('139.6 [P2-1] Search-Filtered GET /api/creators Pagination & Multi-Page
 
     const uiMembers = new Function(`return ({\n${getDashboardClientCreatorsMembers()}\n});`)();
     const requestedUrls = [];
-    const pages = [
-      { ok: true, data: { competitors: Array.from({ length: 200 }, (_, i) => ({ id: i + 1, username: `cr_${i + 1}` })), total: 450, has_more: true } },
-      { ok: true, data: { competitors: Array.from({ length: 200 }, (_, i) => ({ id: 201 + i, username: `cr_${201 + i}` })), total: 450, has_more: true } },
-      { ok: true, data: { competitors: [{ id: 1, username: 'cr_1' }, ...Array.from({ length: 49 }, (_, i) => ({ id: 401 + i, username: `cr_${401 + i}` }))], total: 450, has_more: false } }
-    ];
-    let idx = 0;
     const ctx = Object.assign(Object.create(null), uiMembers, {
       scopedFolderId: null, folderFilter: '', competitors: [], _competitorsLoaded: false,
+      competitorPage: 1, competitorPageSize: 10, competitorSort: 'gain_24h_desc', competitorFilter: 'all', competitorSearch: '',
+      competitorTotal: 0, competitorTotalPages: 1, competitorHasMore: false, isLoading: false,
       _nextGate: () => ({ signal: null, isCurrent: () => true }),
       getCreatorSelectionKey: (c) => String(c?.username || '').toLowerCase(),
       freezeRows: (rows) => rows, loadWatchlistStatus: () => {}, _refreshIcons: () => {},
-      paeApiJson: async (url) => { requestedUrls.push(url); return pages[idx++]; }
+      paeApiJson: async (url) => {
+        requestedUrls.push(url);
+        return { ok: true, data: { competitors: Array.from({ length: 10 }, (_, i) => ({ id: i + 1, username: `cr_${i + 1}` })), total: 450, page: 1, limit: 10, total_pages: 45, has_more: true } };
+      }
     });
     await ctx.fetchCompetitors(false);
-    assert.deepEqual(requestedUrls, ['/api/creators?limit=200', '/api/creators?limit=200&offset=200', '/api/creators?limit=200&offset=400']);
-    assert.deepEqual([ctx.competitors.length, ctx._competitorsLoaded], [449, true]);
+    assert.deepEqual(requestedUrls, ['/api/creators?limit=10&page=1&offset=0&sort=gain_24h_desc']);
+    assert.deepEqual([ctx.competitors.length, ctx.competitorTotal, ctx.competitorTotalPages, ctx.competitorHasMore, ctx._competitorsLoaded], [10, 450, 45, true, true]);
   });
 });
 

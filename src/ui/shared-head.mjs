@@ -138,6 +138,14 @@ export function compactHtmlFragment(html) {
   return compacted.replace(/<!--PAE_KEEP_(\d+)-->/g, (_, i) => preserved[Number(i)]);
 }
 
+const SAFE_PRELOAD_API_URL_RE = /^\/api\/[a-z0-9/_?&=%+.-]+$/i;
+
+function buildParallelPreloadScript(preloadUrl) {
+  if (typeof preloadUrl !== 'string' || !SAFE_PRELOAD_API_URL_RE.test(preloadUrl)) return '';
+  const safeUrlJson = serializeSafeJsonForInlineScript(preloadUrl);
+  return `\n  <script>(function(){try{var u=${safeUrlJson},w=Number(window.__PAE_ACTIVE_WORKSPACE_ID__||1);if(typeof fetch!=='function')return;var p=fetch(u,{method:'GET',credentials:'same-origin',headers:{Accept:'application/json','x-workspace-id':String(w)}}).then(function(r){if(!r||!r.ok)return null;return r.json().then(function(d){return{ok:Boolean(d&&d.success!==false),status:r.status,data:d};}).catch(function(){return null;});}).catch(function(){return null;});window.__PAE_PRELOAD__={url:u,wid:w,at:Date.now(),p:p};window.__PAE_CONSUME_PRELOAD__=function(t){var c=window.__PAE_PRELOAD__;if(!c)return null;var cw=Number(window.__PAE_ACTIVE_WORKSPACE_ID__||1);if(c.wid!==cw||(Date.now()-c.at)>15000){window.__PAE_PRELOAD__=null;return null;}if(String(t||'')!==c.url)return null;window.__PAE_PRELOAD__=null;return c.p;};}catch(_){}})();</script>`;
+}
+
 export function renderSharedDocumentHead({
   title = 'Pinterest Arbitrage Engine',
   referrerPolicy = '',
@@ -163,6 +171,7 @@ export function renderSharedDocumentHead({
   const bootstrapScript = bootstrapPayload
     ? `\n  <script>window.__PAE_SSR_BOOTSTRAP__=${serializeSafeJsonForInlineScript(bootstrapPayload)};</script>`
     : '';
+  const preloadScript = includeBootstrap !== false ? buildParallelPreloadScript(store?.ssrPreloadUrl) : '';
   const referrerMeta = referrerPolicy
     ? `\n  <meta name="referrer" content="${referrerPolicy}">`
     : '';
@@ -213,7 +222,7 @@ export function renderSharedDocumentHead({
   <link href="${fontsHref}" rel="stylesheet">${themeScript}${sharedStyles}
   <link rel="stylesheet" href="${getVendorAssetUrl('tailwind.css')}">
   <script>window.__PAE_ACTIVE_WORKSPACE_ID__=${activeWid};</script>
-  <script>window.__PAE_ICONS_URL__=${JSON.stringify(getVendorAssetUrl('pae-icons.svg'))};</script>${bootstrapScript}
+  <script>window.__PAE_ICONS_URL__=${JSON.stringify(getVendorAssetUrl('pae-icons.svg'))};</script>${bootstrapScript}${preloadScript}
   <script src="/pae-shell.js?v=${PAE_SHELL_VERSION}"></script>${extraHeadHtml ? `\n${extraHeadHtml}` : ''}
   <script defer src="${getVendorAssetUrl('alpine.min.js')}"></script>`;
 }

@@ -12,10 +12,9 @@
  */
 
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
-import { assertSafeTableAlias } from '../../lib/sql-guards.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
-import { buildSqlOrFrag } from '../../lib/sql-fragments.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   MAX_DISMISSED_CREATOR_HANDLES,
@@ -25,63 +24,16 @@ import {
 import { clusterSeedHasAnyOwnerSql } from './seed-ownership-sql.mjs';
 import { buildWorkspaceDiscoveryPinsSql } from './workspace-discovery-pins-sql.mjs';
 import {
+  buildPinCreatorHandlesLateralSql,
+  buildWorkspaceActiveDiscoveryPinIdsSql
+} from '../keywords/campaign-creators-surface-sql.mjs';
+import {
   lockTrackedKeywordsForUpdateTx,
   findUnreferencedTrackedKeywordIdsTx,
   reapUnreferencedTrackedKeywordsTx
 } from './tracked-keyword-reaper.mjs';
 
 export { parseStrictPositiveInt };
-
-/**
- * Canonical 1-to-1 active discovery-surface creator retention predicate shared by
- * Prong 1 (`creator-profile-metrics.mjs`) and `reapOrphanedCreatorsAfterUnlink`.
- * Preserves creators referenced by Active SERP & Displaced Vault (`keyword_serp_positions`
- * for owned keywords minus ignored pins), active `campaign_tracked_pins`, non-discarded
- * `workspace_newborn_pins`, and watchlisted pins, while STRICTLY EXCLUDING raw unpromoted `candidate_graph_nodes`.
- */
-function creatorReferencedByActiveDiscoverySurfaceSql(tx, cpAlias = 'cp') {
-  const a = assertSafeTableAlias(cpAlias);
-  const cleanUmpUserExpr = `LOWER(TRIM(REPLACE(COALESCE(ump_act.creator_username, ''), '@', '')))`;
-  return buildSqlOrFrag(tx, (t, raw) => {
-    const userCol = raw(`${a}.username`);
-    const umpExpr = raw(cleanUmpUserExpr);
-    return t`(
-      EXISTS (
-        SELECT 1 FROM universal_master_pins ump_act
-        JOIN keyword_serp_positions ksp_act ON ksp_act.pin_id = ump_act.pin_id
-        WHERE ${umpExpr} = ${userCol}
-          AND NOT EXISTS (
-            SELECT 1 FROM keyword_ignored_pins kip_act
-            WHERE kip_act.workspace_id = ksp_act.workspace_id
-              AND kip_act.keyword_id = ksp_act.keyword_id AND kip_act.pin_id = ksp_act.pin_id
-          )
-          AND (
-            EXISTS (SELECT 1 FROM workspace_keywords wk_act WHERE wk_act.workspace_id = ksp_act.workspace_id AND wk_act.keyword_id = ksp_act.keyword_id)
-            OR EXISTS (
-              SELECT 1 FROM keyword_folder_items kfi_act
-              JOIN keyword_folders kf_act ON kf_act.id = kfi_act.folder_id
-              WHERE kfi_act.workspace_id = ksp_act.workspace_id AND kfi_act.keyword_id = ksp_act.keyword_id AND kf_act.workspace_id = ksp_act.workspace_id
-            )
-          )
-      )
-      OR EXISTS (
-        SELECT 1 FROM universal_master_pins ump_act
-        JOIN campaign_tracked_pins ctp_act ON ctp_act.pin_id = ump_act.pin_id
-        WHERE ${umpExpr} = ${userCol} AND ctp_act.is_active = TRUE
-      )
-      OR EXISTS (
-        SELECT 1 FROM universal_master_pins ump_act
-        JOIN workspace_newborn_pins wnp_act ON wnp_act.pin_id = ump_act.pin_id
-        WHERE ${umpExpr} = ${userCol} AND wnp_act.stage <> 'discarded'
-      )
-      OR EXISTS (
-        SELECT 1 FROM universal_master_pins ump_act
-        JOIN workspace_watchlist ww_pin_act ON ww_pin_act.entity_type = 'pin' AND ww_pin_act.entity_key = ump_act.pin_id
-        WHERE ${umpExpr} = ${userCol}
-      )
-    )`;
-  });
-}
 
 /**
  * Fail-closed ownership guard verifying that `folderId` belongs to `workspaceId`.
@@ -223,13 +175,52 @@ export async function reapOrphanedCreatorsAfterUnlink(tx, actuallyUnlinkedCompet
   // workspace_watchlist / folder_competitor_items / workspace_creator_tracked_pins links (P1-1.1d)
   await tx`SELECT cp.id FROM competitor_profiles cp WHERE cp.id = ANY(${cleanIds}::int[]) ORDER BY cp.id ASC FOR UPDATE;`;
 
-  const orphanRows = await tx`
+  // Fast index-only pre-check: short-circuit before scanning any discovery pin surfaces when
+  // all candidates remain actively referenced in any workspace ownership table (WS1 === WSN).
+  const unlinkedRows = await tx`
     SELECT cp.id FROM competitor_profiles cp
     WHERE cp.id = ANY(${cleanIds}::int[])
       AND NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id AND fci.is_active = TRUE)
       AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND ww.entity_key = cp.username)
       AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = cp.id AND wctp.is_active = TRUE)
-      AND NOT ${creatorReferencedByActiveDiscoverySurfaceSql(tx, 'cp')}
+    ORDER BY cp.id ASC;
+  `;
+  const unlinkedIds = normalizePositiveIdArray((unlinkedRows || []).map((r) => r?.id));
+  if (unlinkedIds.length === 0) return [];
+
+  // Forward index-driven 5-surface x 3-col retention check strictly for genuinely unlinked IDs
+  // (zero universal_master_pins seq scans, zero candidate_graph_nodes, zero domain_official_user).
+  const activeSurfacePinsSql = buildWorkspaceActiveDiscoveryPinIdsSql(tx, {
+    workspaceId: null,
+    folderId: null,
+    includeWatchlistPins: true,
+    activeKeywordsOnly: false
+  });
+  const pinHandlesSql = buildPinCreatorHandlesLateralSql(tx, {
+    umpAlias: 'ump',
+    lateralAlias: 'h',
+    includeDomainOfficialUser: false
+  });
+  const livePinSql = liveMasterPinPredicateSql(tx, 'ump');
+
+  const orphanRows = await tx`
+    WITH active_surface_pins AS MATERIALIZED (
+      SELECT DISTINCT sp.pin_id FROM (${activeSurfacePinsSql}) sp
+    ),
+    active_surface_handles AS MATERIALIZED (
+      SELECT DISTINCT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(h.raw_username, ''), '@', ''))) AS username
+      FROM active_surface_pins sp
+      JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
+      ${pinHandlesSql}
+      WHERE ${livePinSql}
+        AND h.raw_username IS NOT NULL AND BTRIM(h.raw_username) <> ''
+    )
+    SELECT cp.id FROM competitor_profiles cp
+    WHERE cp.id = ANY(${unlinkedIds}::int[])
+      AND NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id AND fci.is_active = TRUE)
+      AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND ww.entity_key = cp.username)
+      AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = cp.id AND wctp.is_active = TRUE)
+      AND NOT EXISTS (SELECT 1 FROM active_surface_handles ash WHERE ash.username = cp.username)
     ORDER BY cp.id ASC;
   `;
   const orphanIds = normalizePositiveIdArray((orphanRows || []).map((r) => r?.id));

@@ -105,10 +105,10 @@ describe('78.2 Pre-Insertion Personal Account & Dead-Shell Gate + 30-Day trends_
     const cacheWrites = [];
     let finalExcludedHandles = [];
     const discSql = createMockSql((q, vals) => {
-      if (/INSERT INTO folder_competitor_items/i.test(q)) { finalExcludedHandles = vals.find((v) => Array.isArray(v)) || []; return [{ id: 501 }]; }
+      if (/INSERT INTO folder_competitor_items/i.test(q)) { finalExcludedHandles = vals.filter((v) => Array.isArray(v) && v.every((x) => typeof x === 'string')).flat(); return [{ id: 501 }]; }
       if (/FROM keyword_folder_items kfi/i.test(q) && /JOIN keyword_folders f/i.test(q)) return [{ id: 10, name: 'Recipes', metadata: {}, workspace_id: 1, auto_track_serp_creators: true }];
       if (/SELECT extraction_targets->'dismissed_creator_handles'/i.test(q)) return [{ dismissed_creator_handles: ['dismissed_brand'] }];
-      if (/FROM keyword_serp_positions ksp/i.test(q) && /NOT EXISTS \(\s*SELECT 1 FROM competitor_profiles cp_ex/i.test(q)) {
+      if (/JOIN keyword_serp_positions ksp/i.test(q) && /NOT EXISTS \(\s*SELECT 1 FROM competitor_profiles cp_ex/i.test(q)) {
         assert.ok(vals.some((v) => Array.isArray(v) && v.includes('dismissed_brand')), 'Dismissed handle must be excluded before probing');
         return [{ username: 'personal_pinner' }, { username: 'dead_shell_00' }, { username: 'gone_410_handle' }, { username: 'transient_429' }, { username: 'healthy_brand' }];
       }

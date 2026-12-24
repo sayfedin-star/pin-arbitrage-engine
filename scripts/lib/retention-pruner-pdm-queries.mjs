@@ -34,7 +34,7 @@ function buildPinOwnershipRowsSql(sql, workspaceId = null) {
       UNION ALL
       SELECT cbp_f.pin_id::text AS pin_id
       FROM competitor_board_pins cbp_f JOIN folder_competitor_items fci ON fci.competitor_id = cbp_f.competitor_id
-      WHERE fci.workspace_id = ${workspaceId}
+      WHERE fci.workspace_id = ${workspaceId} AND fci.is_active = TRUE AND fci.tracking_mode = 'full_sweep'
       UNION ALL
       SELECT cbp_w.pin_id::text AS pin_id
       FROM competitor_board_pins cbp_w JOIN competitor_profiles cp_w ON cp_w.id = cbp_w.competitor_id
@@ -61,7 +61,7 @@ function buildPinOwnershipRowsSql(sql, workspaceId = null) {
     UNION ALL
     SELECT fci.workspace_id, GREATEST(fci.added_at, COALESCE(cbp_f.discovered_at, fci.added_at)) AS adm_ts, cbp_f.pin_id::text AS pin_id
     FROM competitor_board_pins cbp_f JOIN folder_competitor_items fci ON fci.competitor_id = cbp_f.competitor_id
-    WHERE cbp_f.pin_id IN (SELECT pin_id FROM candidate_pins)
+    WHERE cbp_f.pin_id IN (SELECT pin_id FROM candidate_pins) AND fci.is_active = TRUE AND fci.tracking_mode = 'full_sweep'
     UNION ALL
     SELECT ww_c.workspace_id, GREATEST(ww_c.created_at, COALESCE(cbp_w.discovered_at, ww_c.created_at)) AS adm_ts, cbp_w.pin_id::text AS pin_id
     FROM competitor_board_pins cbp_w JOIN competitor_profiles cp_w ON cp_w.id = cbp_w.competitor_id

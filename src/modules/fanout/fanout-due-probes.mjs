@@ -32,6 +32,10 @@ import {
   fragSqlAdapter
 } from '../../lib/sql-fragments.mjs';
 import { campaignNotDismissedPinSql } from '../workspaces/campaign-scope-sql.mjs';
+import {
+  buildPinCreatorHandlesLateralSql,
+  buildWorkspaceActiveDiscoveryPinIdsSql
+} from '../keywords/campaign-creators-surface-sql.mjs';
 import { buildWhoisDueWhereFrag, buildAdsDueWhereFrag } from '../domains/enrichment-scope-sql.mjs';
 import {
   buildValidCreatorHandleWhereSql,
@@ -56,28 +60,6 @@ const FAST_UMP_DOMAIN_FRAG = fastDomainFrag('ump.clean_domain', sqlFrag([canonic
 const FAST_FPD_DOMAIN_FRAG = fastDomainFrag('fpd.domain', sqlFrag([canonicalExternalDomainSqlExpr('fpd.domain')]));
 const FAST_WW_DOMAIN_FRAG = fastDomainFrag('ww.entity_key', sqlFrag([canonicalExternalDomainSqlExpr('ww.entity_key')]));
 const parsePosInt = (val) => parseStrictPositiveInt(val, { allowLeadingZeros: true });
-
-function serpOwnershipPredSql(sql, wid, fid) {
-  if (fid !== null) {
-    return sql`EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = ${fid} AND kfi.keyword_id = ksp.keyword_id AND kfi.is_active = TRUE)`;
-  }
-  return sql`ksp.keyword_id IN (
-    SELECT wk.keyword_id FROM workspace_keywords wk WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE
-    UNION
-    SELECT kfi.keyword_id FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.is_active = TRUE
-  )`;
-}
-
-function buildCreatorSurfacePinsSql(sql, wid, fid) {
-  const serpOwn = serpOwnershipPredSql(sql, wid, fid);
-  const wnpDismissedGuard = fid !== null ? sql` AND ${campaignNotDismissedPinSql(sql, wid, fid, 'wnp.pin_id')}` : sql``;
-  return sql`
-    SELECT ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ${serpOwn}
-      AND NOT EXISTS (SELECT 1 FROM ws_ignored kip WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
-    UNION ALL SELECT ctp.pin_id FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND (${fid}::int IS NULL OR ctp.folder_id = ${fid})
-    UNION ALL SELECT wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND (${fid}::int IS NULL OR wnp.folder_id = ${fid})${wnpDismissedGuard}
-    UNION ALL SELECT ww.entity_key AS pin_id FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND COALESCE(ww.is_paused, FALSE) = FALSE AND (${fid}::int IS NULL OR ww.added_from_folder_id = ${fid})`;
-}
 
 function buildDomainSurfacePinsFrag(wid, fid) {
   const serpOwn = fid !== null
@@ -104,7 +86,18 @@ export async function probeCreatorsDue(sql, { workspaceId, folderId = null } = {
   const validPred = buildValidCreatorHandleWhereSql(sql);
   const duePred = buildCreatorProfileDueWhereSql(sql, { forceRefresh: false });
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const surfacePinsSql = buildCreatorSurfacePinsSql(sql, wid, fid);
+  const pinHandlesSql = buildPinCreatorHandlesLateralSql(sql, {
+    umpAlias: 'ump',
+    lateralAlias: 'h',
+    includeDomainOfficialUser: false
+  });
+  const surfacePinsSql = buildWorkspaceActiveDiscoveryPinIdsSql(sql, {
+    workspaceId: wid,
+    folderId: fid,
+    includeWatchlistPins: true,
+    activeKeywordsOnly: true,
+    ignoredCteAlias: 'ws_ignored'
+  });
   const rows = await sql`
     SELECT EXISTS (
       SELECT 1 FROM (
@@ -143,15 +136,16 @@ export async function probeCreatorsDue(sql, { workspaceId, folderId = null } = {
             SELECT kip.keyword_id, kip.pin_id FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid}
           ),
           surface_pins AS MATERIALIZED (
-            SELECT sp.pin_id FROM (${surfacePinsSql}) sp
+            SELECT DISTINCT sp.pin_id FROM (${surfacePinsSql}) sp
           )
           SELECT 1
           FROM surface_pins sp
           JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
-          CROSS JOIN LATERAL (SELECT LOWER(TRIM(REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS username) vh
+          ${pinHandlesSql}
+          CROSS JOIN LATERAL (SELECT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(h.raw_username, ''), '@', ''))) AS username) vh
           LEFT JOIN competitor_profiles cp ON cp.username = vh.username
           WHERE ${livePinSql}
-            AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''
+            AND h.raw_username IS NOT NULL AND BTRIM(h.raw_username) <> ''
             AND CASE WHEN ${duePred} THEN (vh.username <> '' AND ${validPred}) ELSE FALSE END
         )
       ) valid_handles

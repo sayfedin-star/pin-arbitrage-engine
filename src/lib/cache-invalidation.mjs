@@ -2,7 +2,7 @@
  * Central Workspace Cache Registry Core & Deterministic Invalidation Engine
  * (`src/lib/cache-invalidation.mjs`)
  *
- * Pure Layer-1 leaf (imports ONLY `./validators.mjs`, `./cache-epochs.mjs`; 0 cycles).
+ * Pure Layer-1 leaf (imports ONLY `./validators.mjs`, `./cache-epochs.mjs`, `./cache-invalidation-helpers.mjs`; 0 cycles).
  * Holds the process-local registry map, registration/stats helpers, and workspace/entity
  * eviction logic re-exported by `src/lib/cache-registry.mjs`.
  */
@@ -12,6 +12,15 @@ import {
   CANONICAL_CACHE_SCOPES, isDynamicEntityScope, getEdgePrefixesForScope,
   expandCanonicalDependentScopes, bumpWorkspaceScopeEpoch
 } from './cache-epochs.mjs';
+import {
+  FOLDER_EXACT_CACHES,
+  evictMatchingKeys,
+  evictScopedSegmentKeys,
+  evictFolderOrKeywordCache,
+  evictDomainIntelligenceForFolders,
+  evictDomainIntelligenceForFolderGlobal,
+  evictPinScopedCache
+} from './cache-invalidation-helpers.mjs';
 
 const DEFAULT_WS_ID = 1;
 const DEFAULT_REGISTERED_CACHE_MAX_BYTES = 4 * 1024 * 1024;
@@ -38,13 +47,10 @@ function hasEvictionMethod(inst) {
 
 const CANONICAL_SCOPE_SET = new Set(CANONICAL_CACHE_SCOPES);
 const TAXONOMY_CACHE_NAMES = new Set(['scopedtaxonomycache', 'scopedtaxonomypinscache', 'pindossiercache']);
-const WATCHLIST_CACHE_NAMES = new Set(['creatorintelligencecache', 'pindossiercache']);
+const WATCHLIST_CACHE_NAMES = new Set(['creatorintelligencecache', 'foldercreatorscache', 'pindossiercache']);
 const NEWBORN_CACHE_NAMES = new Set([
   'pulsememorycache', 'pulseforcerefreshcooldown', 'crossovercache', 'crossoverviewcache',
   'scopedtaxonomycache', 'scopedtaxonomypinscache', 'discovercountscache', 'folderforcerefreshcooldown'
-]);
-const FOLDER_EXACT_CACHES = new Set([
-  'crossoverCache', 'crossoverViewCache', 'folderForceRefreshCooldown', 'scopedTaxonomyCache', 'scopedTaxonomyPinsCache', 'folderDetailCache'
 ]);
 
 function deriveEpochScopesForCache(nameLower, scope, explicitScopes) {
@@ -126,65 +132,6 @@ function evictWorkspacePrefix(cache, wid) {
   }
 }
 
-function evictMatchingKeys(cache, predicate) {
-  if (!cache) return;
-  if (typeof cache.deleteKeysMatching === 'function') cache.deleteKeysMatching(predicate);
-  else if (typeof cache.keys === 'function' && typeof cache.delete === 'function') {
-    for (const k of Array.from(cache.keys())) { if (predicate(k)) cache.delete(k); }
-  }
-}
-
-function keySegmentAfterPrefix(key, prefix) {
-  if (typeof key !== 'string' || !key.startsWith(prefix)) return null;
-  const rest = key.slice(prefix.length);
-  const colonIdx = rest.indexOf(':');
-  return colonIdx === -1 ? rest : rest.slice(0, colonIdx);
-}
-
-function evictScopedSegmentKeys(cache, basePfx, ids, extraSeg = null) {
-  const targets = new Set(extraSeg !== null ? [extraSeg] : []);
-  for (const id of ids) targets.add(String(id));
-  evictMatchingKeys(cache, (k) => { const seg = keySegmentAfterPrefix(k, basePfx); return seg !== null && targets.has(seg); });
-}
-
-function evictFolderOrKeywordCache(cache, wid, fids, kids, includeFolders, includeKeywords) {
-  if (includeFolders && !includeKeywords && fids.size === 1) {
-    const [fid] = fids;
-    const exactKey = `ws:${wid}:folder:${fid}`;
-    cache.delete?.(exactKey);
-    cache.invalidate?.(`${exactKey}:`);
-    return;
-  }
-  const [folderPfx, kwPfx, keywordPfx] = [`ws:${wid}:folder:`, `ws:${wid}:kw:`, `ws:${wid}:keyword:`];
-  const fidTargets = includeFolders && fids.size > 0 ? new Set(Array.from(fids, String)) : null;
-  const kidTargets = includeKeywords && kids.size > 0 ? new Set(Array.from(kids, String)) : null;
-  evictMatchingKeys(cache, (k) => {
-    if (fidTargets) { const fSeg = keySegmentAfterPrefix(k, folderPfx); if (fSeg !== null) return fidTargets.has(fSeg); }
-    if (kidTargets) {
-      const k1 = keySegmentAfterPrefix(k, kwPfx);
-      if (k1 !== null) return kidTargets.has(k1);
-      const k2 = keySegmentAfterPrefix(k, keywordPfx);
-      if (k2 !== null) return kidTargets.has(k2);
-    }
-    return false;
-  });
-}
-
-function evictPinScopedCache(cache, wid, pids) {
-  const wsPrefix = `ws:${wid}:`;
-  const pinPfx = `${wsPrefix}pin:`;
-  let hasColonPid = false;
-  for (const pid of pids) { if (pid.includes(':')) { hasColonPid = true; break; } }
-  evictMatchingKeys(cache, (k) => {
-    if (typeof k !== 'string' || !k.startsWith(wsPrefix)) return false;
-    const pinSeg = keySegmentAfterPrefix(k, pinPfx);
-    if (pinSeg !== null) { if (pids.has(pinSeg)) return true; if (!hasColonPid) return false; }
-    if (!hasColonPid) return k.slice(wsPrefix.length).split(':').some((part) => pids.has(part));
-    for (const pid of pids) { if (k.endsWith(`:${pid}`) || k.includes(`:${pid}:`)) return true; }
-    return false;
-  });
-}
-
 function evictWorkspaceEntry(entry, { wid, fids, kids, pids }) {
   const { cache, name, scope } = entry;
   const [hasFids, hasKids, hasPids] = [fids.size > 0, kids.size > 0, pids.size > 0];
@@ -193,6 +140,9 @@ function evictWorkspaceEntry(entry, { wid, fids, kids, pids }) {
       evictFolderOrKeywordCache(cache, wid, fids, kids, hasFids, Boolean(entry.keywordScoped && hasKids));
       return;
     }
+  } else if (name === 'domainIntelligenceCache' && hasFids) {
+    evictDomainIntelligenceForFolders(cache, wid, fids);
+    return;
   } else if (name === 'discoverCountsCache' && hasFids) { evictScopedSegmentKeys(cache, `ws:${wid}:discover-counts:`, fids, '0'); return; }
   else if (scope === 'pulse' && hasFids) { evictScopedSegmentKeys(cache, `ws:${wid}:pulse:`, fids, 'all'); return; }
   if (hasKids && entry.keywordScoped) { evictFolderOrKeywordCache(cache, wid, fids, kids, false, true); return; }
@@ -246,7 +196,8 @@ function applyNarrowedEpochScopes(epochScopes, scopeSet, { fids, kids, pids }) {
   }
   if (epochScopes.has('pins') && noEntityFilter) epochScopes.add('pins_ws');
   if (epochScopes.has('domains') && noEntityFilter) epochScopes.add('domains_ws');
-  if (epochScopes.has('watchlist') && !hasPids) epochScopes.add('watchlist_ws');
+  if (epochScopes.has('creators') && noEntityFilter) epochScopes.add('creators_ws');
+  if (epochScopes.has('watchlist') && noEntityFilter) epochScopes.add('watchlist_ws');
   if (epochScopes.has('keywords')) {
     if (hasKids) { for (const kid of kids) epochScopes.add(`kw_k_${kid}`); }
     else if (noEntityFilter) epochScopes.add('keywords_ws');
@@ -346,35 +297,40 @@ export function invalidateWorkspaceSettingsBootstrapCache(workspaceId = null) {
   return invalidateWorkspaceCaches(workspaceId, { scopes: ['workspace_settings'] });
 }
 
-function evictScopedFolderCaches(folderExactCaches, discoverCache, fid, wid) {
+function evictScopedFolderCaches(folderExactCaches, discoverCache, domainCache, fid, wid) {
   const scopedKey = buildFolderCacheKey(fid, wid);
   for (const c of folderExactCaches) { c.delete?.(scopedKey); c.invalidate?.(`${scopedKey}:`); }
   if (discoverCache) evictScopedSegmentKeys(discoverCache, `ws:${wid}:discover-counts:`, [fid], '0');
+  if (domainCache) evictDomainIntelligenceForFolders(domainCache, wid, new Set([fid]));
 }
 
 export function invalidateFolderCache(folderId = null, workspaceId = null) {
   const parsedWs = parsePositiveInt(workspaceId);
   const getCache = (name) => workspaceCacheRegistry.get(name)?.cache;
   const folderExactCaches = Array.from(FOLDER_EXACT_CACHES).map(getCache).filter(Boolean);
-  const [discoverCache, foldersList, searchCache] = [getCache('discoverCountsCache'), getCache('foldersListCache'), getCache('searchAutocompleteCache')];
+  const [discoverCache, domainCache, foldersList, searchCache] = [
+    getCache('discoverCountsCache'), getCache('domainIntelligenceCache'), getCache('foldersListCache'), getCache('searchAutocompleteCache')
+  ];
 
   if (folderId) {
     const fid = Number(folderId);
     if (parsedWs !== null) {
-      evictScopedFolderCaches(folderExactCaches, discoverCache, fid, parsedWs);
+      evictScopedFolderCaches(folderExactCaches, discoverCache, domainCache, fid, parsedWs);
       evictWorkspacePrefix(foldersList, parsedWs);
       evictWorkspacePrefix(searchCache, parsedWs);
       bumpWorkspaceScopeEpoch(parsedWs, ['folders', `folder_f_${fid}`, 'search']);
     } else {
       const storeWs = getContextWorkspaceId();
-      if (storeWs !== null) evictScopedFolderCaches(folderExactCaches, discoverCache, fid, storeWs);
+      if (storeWs !== null) evictScopedFolderCaches(folderExactCaches, discoverCache, domainCache, fid, storeWs);
       const [suffix, taxMid] = [`:folder:${fid}`, `:folder:${fid}:`];
       const matchesFolder = (k) => k === String(fid) || (typeof k === 'string' && (k.endsWith(suffix) || k.includes(taxMid)));
       const matchesTaxFolder = (k) => typeof k === 'string' && k.includes(taxMid);
-      getCache('crossoverCache')?.deleteKeysMatching?.(matchesFolder);
-      getCache('folderForceRefreshCooldown')?.deleteKeysMatching?.(matchesFolder);
-      for (const name of ['crossoverViewCache', 'scopedTaxonomyCache', 'scopedTaxonomyPinsCache', 'folderDetailCache']) getCache(name)?.deleteKeysMatching?.(matchesTaxFolder);
+      for (const name of ['crossoverCache', 'folderForceRefreshCooldown', 'folderDetailCache', 'folderCreatorsCache', 'folderPromotedAdsCache']) {
+        getCache(name)?.deleteKeysMatching?.(matchesFolder);
+      }
+      for (const name of ['crossoverViewCache', 'scopedTaxonomyCache', 'scopedTaxonomyPinsCache']) getCache(name)?.deleteKeysMatching?.(matchesTaxFolder);
       if (discoverCache) evictMatchingKeys(discoverCache, (k) => typeof k === 'string' && (k.includes(`:discover-counts:${fid}:`) || k.includes(':discover-counts:0:')));
+      if (domainCache) evictDomainIntelligenceForFolderGlobal(domainCache, fid);
       if (storeWs !== null) { evictWorkspacePrefix(foldersList, storeWs); evictWorkspacePrefix(searchCache, storeWs); }
       else { foldersList?.invalidate?.(); searchCache?.invalidate?.(); }
       bumpWorkspaceScopeEpoch(null, ['folders', `folder_f_${fid}`, 'search']);
@@ -382,11 +338,12 @@ export function invalidateFolderCache(folderId = null, workspaceId = null) {
   } else if (parsedWs !== null) {
     for (const c of folderExactCaches) c.invalidate?.(`ws:${parsedWs}:folder:`);
     discoverCache?.invalidate?.(`ws:${parsedWs}:discover-counts:`);
+    evictWorkspacePrefix(domainCache, parsedWs);
     evictWorkspacePrefix(foldersList, parsedWs);
     evictWorkspacePrefix(searchCache, parsedWs);
     bumpWorkspaceScopeEpoch(parsedWs, ['folders', 'folders_ws', 'search']);
   } else {
-    for (const c of [...folderExactCaches, discoverCache, foldersList, searchCache]) c?.invalidate?.();
+    for (const c of [...folderExactCaches, discoverCache, domainCache, foldersList, searchCache]) c?.invalidate?.();
     bumpWorkspaceScopeEpoch(null, ['folders', 'folders_ws', 'search']);
   }
   const dirtyFidSet = folderId ? new Set([Number(folderId)]) : null;

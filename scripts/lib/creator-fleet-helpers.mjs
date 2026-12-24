@@ -12,12 +12,17 @@ import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import {
   activeCreatorFolderFilterSql,
   isCreatorFolderMetadataPaused,
-  watchlistCreatorActivePredicateSql,
-  trackedCreatorPinWatchlistGuardSql
+  watchlistCreatorActivePredicateSql
 } from '../../src/lib/sql-guards.mjs';
 import { creatorNotRemoved404Sql, lookupCreatorNonBusinessCacheBatch } from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
+import { creatorNotPersonalStatusSql } from '../../src/modules/workspaces/entity-status-sql.mjs';
 import { redactCreator } from '../../src/lib/ci-redaction.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
+import {
+  stage2TrackedPinEligibilitySql,
+  stage2FolderEligibilityJoinsSql,
+  stage2FolderEligibilityWhereSql
+} from './creator-velocity-context.mjs';
 import {
   parseTargetAccountsCsv,
   queryConsolidateCreatorMatrix,
@@ -31,46 +36,24 @@ export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}
     await sql`
       UPDATE competitor_profiles
       SET
-        monthly_reach = CASE
-          WHEN monthly_reach = ${PINTEREST_CLAMP_VALUE} THEN ${PINTEREST_CEILING_VALUE}
-          ELSE monthly_reach
-        END,
-        profile_views = CASE
-          WHEN profile_views = ${PINTEREST_CLAMP_VALUE} THEN ${PINTEREST_CEILING_VALUE}
-          ELSE profile_views
-        END,
-        delta_reach_24h = CASE
-          WHEN (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND delta_reach_24h <> 0)
-            OR (monthly_reach - delta_reach_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
-          THEN 0
-          ELSE delta_reach_24h
-        END,
-        reach_delta_7d = CASE
-          WHEN (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND reach_delta_7d <> 0)
-            OR (monthly_reach - reach_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
-          THEN 0
-          ELSE reach_delta_7d
-        END,
-        delta_views_24h = CASE
-          WHEN (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND delta_views_24h <> 0)
-            OR (profile_views - delta_views_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
-          THEN 0
-          ELSE delta_views_24h
-        END,
-        views_delta_7d = CASE
-          WHEN (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND views_delta_7d <> 0)
-            OR (profile_views - views_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
-          THEN 0
-          ELSE views_delta_7d
-        END
+        monthly_reach = CASE WHEN monthly_reach = ${PINTEREST_CLAMP_VALUE} THEN ${PINTEREST_CEILING_VALUE} ELSE monthly_reach END,
+        profile_views = CASE WHEN profile_views = ${PINTEREST_CLAMP_VALUE} THEN ${PINTEREST_CEILING_VALUE} ELSE profile_views END,
+        delta_reach_24h = CASE WHEN (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND delta_reach_24h <> 0) OR (monthly_reach - delta_reach_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE delta_reach_24h END,
+        reach_delta_7d = CASE WHEN (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND reach_delta_7d <> 0) OR (monthly_reach - reach_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE reach_delta_7d END,
+        delta_views_24h = CASE WHEN (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND delta_views_24h <> 0) OR (profile_views - delta_views_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE delta_views_24h END,
+        views_delta_7d = CASE WHEN (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND views_delta_7d <> 0) OR (profile_views - views_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE views_delta_7d END,
+        delta_reach_3d = CASE WHEN (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND delta_reach_3d <> 0) OR (monthly_reach - delta_reach_3d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE delta_reach_3d END,
+        delta_views_3d = CASE WHEN (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND delta_views_3d <> 0) OR (profile_views - delta_views_3d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN 0 ELSE delta_views_3d END
       WHERE
         monthly_reach = ${PINTEREST_CLAMP_VALUE}
         OR profile_views = ${PINTEREST_CLAMP_VALUE}
-        OR (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND (delta_reach_24h <> 0 OR reach_delta_7d <> 0))
+        OR (monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND (delta_reach_24h <> 0 OR delta_reach_3d <> 0 OR reach_delta_7d <> 0))
         OR (monthly_reach - delta_reach_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
+        OR (monthly_reach - delta_reach_3d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
         OR (monthly_reach - reach_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
-        OR (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND (delta_views_24h <> 0 OR views_delta_7d <> 0))
+        OR (profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) AND (delta_views_24h <> 0 OR delta_views_3d <> 0 OR views_delta_7d <> 0))
         OR (profile_views - delta_views_24h) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
+        OR (profile_views - delta_views_3d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE})
         OR (profile_views - views_delta_7d) IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE});
     `;
 
@@ -134,8 +117,10 @@ export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}
           cp.total_pins, cp.total_boards, (NOW() AT TIME ZONE 'UTC')::date,
           jsonb_build_object(
             'delta_reach_24h', COALESCE(cp.delta_reach_24h, 0),
+            'delta_reach_3d', COALESCE(cp.delta_reach_3d, 0),
             'reach_delta_7d', COALESCE(cp.reach_delta_7d, 0),
             'delta_views_24h', COALESCE(cp.delta_views_24h, 0),
+            'delta_views_3d', COALESCE(cp.delta_views_3d, 0),
             'views_delta_7d', COALESCE(cp.views_delta_7d, 0),
             'delta_pins_24h', COALESCE(cp.delta_pins_24h, 0),
             'pins_delta_7d', COALESCE(cp.pins_delta_7d, 0),
@@ -194,16 +179,19 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
   const cleanFid = toPositiveIntOrNull(folderId);
   const fullSweepDueSql = buildFullSweepDuePredicateSql(sql, { workspaceId, folderId: cleanFid });
   const notRemoved404Sql = creatorNotRemoved404Sql(sql, 'cp');
+  const notPersonalSql = creatorNotPersonalStatusSql(sql, 'cp');
   const folderScopeSql = cleanFid !== null
     ? sql`EXISTS (
         SELECT 1
         FROM folder_competitor_items fci
         JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
+        ${stage2FolderEligibilityJoinsSql(sql, { fciAlias: 'fci', cpAlias: 'cp' })}
         WHERE fci.competitor_id = cp.id
           AND fci.folder_id = ${cleanFid}
           AND fci.is_active = TRUE
           AND (${workspaceId}::int IS NULL OR kf.workspace_id = ${workspaceId})
           AND ${activeCreatorFolderFilterSql(sql, 'kf')}
+          AND ${stage2FolderEligibilityWhereSql(sql, { fciAlias: 'fci' })}
       )`
     : sql`(
         EXISTS (
@@ -221,6 +209,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
           JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
           WHERE fci.competitor_id = cp.id
             AND fci.is_active = TRUE
+            AND fci.tracking_mode = 'full_sweep'
             AND (${workspaceId}::int IS NULL OR kf.workspace_id = ${workspaceId})
             AND ${activeCreatorFolderFilterSql(sql, 'kf')}
         )
@@ -229,11 +218,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
           WHERE (${workspaceId}::int IS NULL OR wctp.workspace_id = ${workspaceId})
             AND wctp.competitor_id = cp.id
             AND wctp.is_active = TRUE
-            AND (
-              EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = wctp.workspace_id AND fci_w.competitor_id = cp.id AND fci_w.is_active = TRUE)
-              OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND ww_w.entity_key = cp.username)
-            )
-            AND ${trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
+            AND ${stage2TrackedPinEligibilitySql(sql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
         )
       )`;
 
@@ -245,6 +230,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
       cp.last_synced_at
     FROM competitor_profiles cp
     WHERE ${notRemoved404Sql}
+      AND ${notPersonalSql}
       AND ${folderScopeSql}
     ORDER BY
       (CASE WHEN ${fullSweepDueSql} THEN 0 ELSE 1 END) ASC,
@@ -273,7 +259,7 @@ export async function queryDispatchTelemetryCounts(sql, { workspaceId = null, fo
             AND fci.is_active = TRUE
         )
       )
-      AND ${trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias: 'wctp', cpAlias: 'cp' })};
+      AND ${stage2TrackedPinEligibilitySql(sql, { wctpAlias: 'wctp', cpAlias: 'cp' })};
   `;
 
   const [wlRow] = await sql`

@@ -224,7 +224,7 @@ export async function runPhase4A6BulkAndAutoDiscoverTests() {
   for (const forbidden of ['source_folder_id', 'preserved_ws1', 'enrolled_watchlist', 'INSERT INTO workspace_watchlist']) {
     assert.equal(autoInsertCall.sql.includes(forbidden), false, `autoDiscover must never include ${forbidden}`);
   }
-  assert.ok(autoInsertCall.sql.includes("'serp_auto'") && autoInsertCall.sql.includes('preview_'));
+  assert.ok(autoInsertCall.sql.includes("'serp_auto'") && (autoInsertCall.sql.includes('preview_') || autoInsertCall.values.some((v) => typeof v === 'string' && v.includes('preview_'))));
   assert.ok(autoInsertCall.values.some((v) => Array.isArray(v) && v.includes('pinterest') && v.includes('anonymous') && v.includes('community_curator')));
 
   const listedCreators = await listFolderCreators(folderCreatorsSql, 22, { workspaceId: 2 });

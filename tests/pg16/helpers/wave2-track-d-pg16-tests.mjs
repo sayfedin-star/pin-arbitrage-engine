@@ -33,7 +33,7 @@ import {
 } from '../../../src/modules/newborn/harvester-prehydrate.mjs';
 import { upsertStagedCandidatesBatch } from '../../../src/modules/newborn/harvester-db.mjs';
 import { pruneFolderPins } from '../../../src/modules/keywords/folders-pruning.mjs';
-import { buildActiveSerpCreatorHandlesSql } from '../../../src/modules/keywords/folders-creators-sql.mjs';
+import { buildFolderFiveSurfaceCreatorHandlesSql } from '../../../src/modules/keywords/campaign-creators-surface-sql.mjs';
 import { listFolderCreatorsWithDiscovery } from '../../../src/modules/keywords/folders-creators-discovery.mjs';
 import {
   queryDomainSerpPins,
@@ -178,7 +178,7 @@ export async function runWave2TrackDPg16Tests(sql) {
     assert.equal(wlByKey.w2td_tc_dead_shell?.has_creator_studio, true);
     assert.equal(wlByKey.w2td_tc_expired_pers?.has_creator_studio, true);
 
-    const serpHandleRows = await tx`WITH rc AS (${buildActiveSerpCreatorHandlesSql(tx, wsA.id, kwA.id, [])}) SELECT username FROM rc;`;
+    const serpHandleRows = await tx`WITH rc AS (${buildFolderFiveSurfaceCreatorHandlesSql(tx, { workspaceId: wsA.id, folderId: fA.id, keywordId: kwA.id, excludedHandles: [] })}) SELECT username FROM rc;`;
     const serpHandles = new Set(serpHandleRows.map((r) => r.username));
     assert.equal(serpHandles.has('w2td_tc_personal'), false, 'Active trends_cache personal excluded by creatorIsNonBusinessCachedSql');
     assert.equal(serpHandles.has('w2td_tc_dead_shell'), false, 'Active trends_cache dead_shell excluded by creatorIsNonBusinessCachedSql');

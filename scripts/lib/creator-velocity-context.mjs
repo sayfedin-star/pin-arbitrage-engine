@@ -7,30 +7,70 @@
  */
 
 import { withDbRetry, jsonbParam } from '../../src/db/client.mjs';
+import { isPinTombstoned, buildCanonicalTombstoneMetadata } from '../../src/lib/live-pin-sql.mjs';
 import {
-  isPinTombstoned,
-  buildCanonicalTombstoneMetadata
-} from '../../src/lib/live-pin-sql.mjs';
-import { activeCreatorFolderFilterSql } from '../../src/lib/sql-guards.mjs';
+  activeCreatorFolderFilterSql, assertSafeTableAlias, makeRawSqlFragment,
+  trackedCreatorPinWatchlistGuardSql, watchlistCreatorActivePredicateSql
+} from '../../src/lib/sql-guards.mjs';
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
-import {
-  MAX_VISUAL_ANNOTATION_TAGS,
-  sanitizeVisualAnnotations
-} from '../../src/domain/pin-intelligence-titles.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence-titles.mjs';
 import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
-import {
-  clampInt,
-  isPlainObject,
-  toIsoOrNull,
-  toPositiveIntOrNull,
-  toTimestampMs
-} from './fleet-matrix.mjs';
+import { clampInt, isPlainObject, toIsoOrNull, toPositiveIntOrNull, toTimestampMs } from './fleet-matrix.mjs';
 
 export { flushCreatorProfilesChunk } from './creator-velocity-profile-flush.mjs';
 
 export const CREATOR_PIDGETS_DEDUP_WINDOW_MS = 10 * 60 * 1000;
 export const PHASE2_PIDGETS_DEDUP_MINUTES = Math.max(1, Math.round(CREATOR_PIDGETS_DEDUP_WINDOW_MS / 60000));
 export const INCREMENTAL_SWEEP_CUTOFF_DAYS = 7;
+
+/**
+ * Stage-2 `workspace_creator_tracked_pins` eligibility SSOT: allows `manual_filter` pins on
+ * active non-paused campaigns, or any active tracked pin whose creator is an active `full_sweep`
+ * campaign creator or active unpaused Watchlist creator (closing `auto_serp`/`auto_newborn` leakage).
+ */
+export function stage2TrackedPinEligibilitySql(sql, { wctpAlias = 'wctp', cpAlias = 'cp' } = {}) {
+  const [wctp, cp] = [assertSafeTableAlias(wctpAlias), assertSafeTableAlias(cpAlias)];
+  const col = (a, c) => makeRawSqlFragment(sql, `${a}.${c}`);
+  return sql`(
+    (
+      EXISTS (
+        SELECT 1 FROM folder_competitor_items fci_w
+        JOIN keyword_folders kf_w ON kf_w.id = fci_w.folder_id AND kf_w.workspace_id = fci_w.workspace_id
+        WHERE fci_w.workspace_id = ${col(wctp, 'workspace_id')} AND fci_w.competitor_id = ${col(cp, 'id')} AND fci_w.is_active = TRUE
+          AND ${activeCreatorFolderFilterSql(sql, 'kf_w')}
+          AND (${col(wctp, 'enrollment_source')} = 'manual_filter' OR fci_w.tracking_mode = 'full_sweep')
+      )
+      OR EXISTS (
+        SELECT 1 FROM workspace_watchlist ww_w
+        LEFT JOIN workspace_settings ws_w ON ws_w.workspace_id = ww_w.workspace_id
+        WHERE ww_w.workspace_id = ${col(wctp, 'workspace_id')} AND ww_w.entity_type = 'creator' AND ww_w.entity_key = ${col(cp, 'username')}
+          AND ww_w.is_paused = FALSE
+          AND ${watchlistCreatorActivePredicateSql(sql, { wwAlias: 'ww_w', wsAlias: 'ws_w' })}
+      )
+    )
+    AND ${trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias: wctp, cpAlias: cp })}
+  )`;
+}
+
+export function stage2FolderEligibilityJoinsSql(sql, { fciAlias = 'fci', cpAlias = 'cp' } = {}) {
+  const [fci, cp] = [assertSafeTableAlias(fciAlias), assertSafeTableAlias(cpAlias)];
+  const col = (a, c) => makeRawSqlFragment(sql, `${a}.${c}`);
+  return sql`
+    LEFT JOIN workspace_watchlist ww_f ON ww_f.workspace_id = ${col(fci, 'workspace_id')} AND ww_f.entity_type = 'creator' AND ww_f.entity_key = ${col(cp, 'username')} AND ww_f.is_paused = FALSE
+    LEFT JOIN workspace_settings ws_f ON ws_f.workspace_id = ww_f.workspace_id
+    LEFT JOIN LATERAL (
+      SELECT 1 AS ok FROM workspace_creator_tracked_pins wctp
+      WHERE COALESCE(${col(fci, 'tracking_mode')}, '') <> 'full_sweep' AND wctp.workspace_id = ${col(fci, 'workspace_id')}
+        AND wctp.competitor_id = ${col(cp, 'id')} AND wctp.is_active = TRUE AND wctp.enrollment_source = 'manual_filter'
+        AND ${trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias: 'wctp', cpAlias: cp })}
+      LIMIT 1
+    ) wctp_m ON TRUE`;
+}
+
+export function stage2FolderEligibilityWhereSql(sql, { fciAlias = 'fci' } = {}) {
+  const fciModeCol = makeRawSqlFragment(sql, `${assertSafeTableAlias(fciAlias)}.tracking_mode`);
+  return sql`(${fciModeCol} = 'full_sweep' OR (ww_f.id IS NOT NULL AND ${watchlistCreatorActivePredicateSql(sql, { wwAlias: 'ww_f', wsAlias: 'ws_f' })}) OR wctp_m.ok IS NOT NULL)`;
+}
 
 /**
  * Pure eligibility predicate for Phase 1B watchlisted creator Full Sweep.

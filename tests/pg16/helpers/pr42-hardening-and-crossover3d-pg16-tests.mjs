@@ -326,7 +326,8 @@ async function provePillar3Phase1BSkinnyAndHydrate(sql) {
 async function provePillar4ZeroDdlAndDeadMod20(sql) {
   const forcePass = await runMigrations({ sqlClient: sql, force: true });
   const noopPass = await runMigrations({ sqlClient: sql });
-  assert.deepEqual([forcePass.applied, noopPass.applied, CANONICAL_V6_MIGRATIONS.length], [7, 0, 7]);
+  const expectedMigCount = CANONICAL_V6_MIGRATIONS.length;
+  assert.deepEqual([forcePass.applied, noopPass.applied, expectedMigCount], [expectedMigCount, 0, expectedMigCount]);
 
   const [inv] = await sql`
     SELECT
@@ -342,7 +343,7 @@ async function provePillar4ZeroDdlAndDeadMod20(sql) {
       to_regclass('public.idx_cpgs_queued_mod20') AS dead_cpgs,
       to_regclass('public.idx_ctp_active_mod20') AS live_ctp;
   `;
-  assert.deepEqual([inv.tables, inv.matviews, inv.funcs, inv.triggers, inv.migrations], [EXPECTED_V6_BASE_TABLE_COUNT, 0, 4, 4, 7]);
+  assert.deepEqual([inv.tables, inv.matviews, inv.funcs, inv.triggers, inv.migrations], [EXPECTED_V6_BASE_TABLE_COUNT, 0, 4, 4, expectedMigCount]);
   assert.deepEqual([inv.dead_seed, inv.dead_cand, inv.dead_cpgs], [null, null, null], 'All 3 dead mod20 indexes must be dropped');
   assert.ok(inv.live_ctp, 'Live idx_ctp_active_mod20 MUST be preserved');
 

@@ -6,10 +6,16 @@
 import { getDomainsClientLeaderboardActionsMembers } from './domains-client-actions.mjs';
 
 export function getDomainsClientLeaderboardMembers() {
-  return `        async fetchFolders() {
-          const applyFolders = (list) => {
+  return `        ensureFoldersListLoaded() {
+          if (this._foldersLoadedOnce && !this._foldersListPartial) return;
+          this.fetchFolders().catch(() => {});
+        },
+
+        async fetchFolders() {
+          const applyFolders = (list, isPartial = false) => {
             this.folders = Array.isArray(list) ? list : [];
-            this._foldersLoadedOnce = true;
+            this._foldersListPartial = Boolean(isPartial);
+            this._foldersLoadedOnce = !isPartial;
             if (this.scopedFolderId) {
               this.selectedFolderId = String(this.scopedFolderId);
               const matched = this.folders.find(f => String(f.id) === String(this.scopedFolderId));
@@ -21,13 +27,13 @@ export function getDomainsClientLeaderboardMembers() {
             : null;
           const bootFolders = Array.isArray(boot?.folders) ? boot.folders : (Array.isArray(boot) ? boot : null);
           if (bootFolders !== null) {
-            applyFolders(bootFolders);
+            applyFolders(bootFolders, Boolean(boot?.partial));
             if (!boot?.partial) return;
           }
           const res = await this.paeApiJson('/api/folders?lite=true');
           if (res.ok) {
             const data = res.data;
-            applyFolders(Array.isArray(data?.folders) ? data.folders : (Array.isArray(data) ? data : []));
+            applyFolders(Array.isArray(data?.folders) ? data.folders : (Array.isArray(data) ? data : []), false);
           }
         },
 
@@ -142,13 +148,21 @@ export function getDomainsClientLeaderboardMembers() {
             window.PAE.invalidateBootstrap();
           }
           const params = this.buildDomainQueryParams({ page: this.currentPage, limit: this.limit, forceRefresh });
+          const reqUrl = '/api/domains?' + params.toString();
 
           try {
-            const res = await this.paeApiJson('/api/domains?' + params.toString(), {
-              signal,
-              timeout: 18000,
-              cache: forceRefresh ? 'no-store' : 'default'
-            });
+            let res = null;
+            if (!forceRefresh && typeof window !== 'undefined' && typeof window.__PAE_CONSUME_PRELOAD__ === 'function') {
+              const preP = window.__PAE_CONSUME_PRELOAD__(reqUrl);
+              if (preP) res = await preP.catch(() => null);
+            }
+            if (!res) {
+              res = await this.paeApiJson(reqUrl, {
+                signal,
+                timeout: 18000,
+                cache: forceRefresh ? 'no-store' : 'default'
+              });
+            }
             if (res.aborted || reqSeq !== this._loadReqSeq) return;
             if (!res.ok) throw new Error(res.data?.error || res.error || ('HTTP ' + res.status));
             const data = res.data || {};

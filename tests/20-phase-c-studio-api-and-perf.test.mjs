@@ -17,6 +17,7 @@ import { listCompetitorAccountPins } from '../src/modules/creators/creator-pins-
 import { getTrackedPinsForCreator } from '../src/modules/creators/tracked-pins-service.mjs';
 import { refreshDomainIntelligenceRollup } from '../src/modules/domains/rollup-leaderboard-service.mjs';
 import { getFolder } from '../src/modules/keywords/folders-read.mjs';
+import { querySingleFolderWithCounts } from '../src/modules/keywords/folders-read-sql.mjs';
 import { listNewbornCandidates } from '../src/modules/newborn/queries-candidates.mjs';
 import { globalPinterestAimdController } from '../src/core/pinterest/index.mjs';
 import { fetchCreatorLatestPinsPidgets } from '../src/core/pinterest/creators-pidgets.mjs';
@@ -382,13 +383,17 @@ describe('20. Phase C — Hot-Endpoint SQL Collapses & Fastify v5 Schemas', () =
       await pulseApp.close();
     }
 
-    // getFolder single SQL query (Decision 2A omits queryFolderItems) + V6 K2 creatorIsPersonalSql & eligibleExternalDomainSql
+    // PR #43 read-only getFolder snapshot (1 PK lookup, 0 writes) + K2 querySingleFolderWithCounts SQL lock
     const folderSql = createMockSql(() => []);
     assert.equal(await getFolder(folderSql, 99, { workspaceId: 2 }), null);
-    assert.equal(folderSql.calls.length, 1, 'getFolder must execute querySingleFolderWithCounts only (Decision 2A omits folder.items)');
-    const folderQuery = folderSql.calls.find((c) => /discovered_creator_counts/i.test(c.sql));
+    assert.equal(folderSql.calls.length, 1, 'getFolder must execute 1 read-only folder_summary_stats lookup');
+    assert.match(folderSql.calls[0].sql, /LEFT JOIN folder_summary_stats fss/i);
+    assert.equal(/INSERT INTO folder_summary_stats/i.test(folderSql.calls[0].sql), false, 'getFolder must execute 0 inline writes');
+    const countSql = createMockSql(() => []);
+    assert.equal(await querySingleFolderWithCounts(countSql, { fid: 99, wid: 2 }), null);
+    const folderQuery = countSql.calls.find((c) => /discovered_creator_counts/i.test(c.sql));
     assert.ok(folderQuery && /creator_non_business/i.test(folderQuery.sql), 'discovered_creator_counts must exclude personal accounts via K2 creatorIsPersonalSql');
-    assert.equal(/dead_owned_creator_handles|inbox_counts\s+AS/i.test(folderQuery.sql), false, 'getFolder must eliminate legacy dead_owned_creator_handles and standalone inbox_counts CTEs');
+    assert.equal(/dead_owned_creator_handles|inbox_counts\s+AS/i.test(folderQuery.sql), false, 'querySingleFolderWithCounts must eliminate legacy dead_owned_creator_handles and standalone inbox_counts CTEs');
 
     // listNewbornCandidates bounded Wave-1 workspace-velocity-sql One-Time Filter LATERAL
     const nbSql = createMockSql(() => []);

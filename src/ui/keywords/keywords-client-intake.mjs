@@ -66,6 +66,12 @@ export function getKeywordsClientIntakeMembers() {
           this.intakeForm.guest_only_discovery = defaults.guest_only_discovery;
           this.intakeForm.surfaces = { ...defaults.surfaces };
           this.isIntakeModalOpen = true;
+          if (!this._fullSettingsLoaded && typeof this.fetchSettings === 'function') {
+            this.fetchSettings({ requireFull: true }).catch(() => {});
+          }
+          if (this._foldersListPartial && typeof this.ensureFoldersListLoaded === 'function') {
+            this.ensureFoldersListLoaded();
+          }
         },
 
         closeIntakeModal() {

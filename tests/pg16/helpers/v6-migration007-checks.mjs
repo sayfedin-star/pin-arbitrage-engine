@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 
 import { jsonbParam, runInSavepoint } from '../../../src/db/client.mjs';
 import { getFolder, listFolders } from '../../../src/modules/keywords/folders-read.mjs';
+import { refreshFolderSummaryStats } from '../../../src/modules/keywords/folder-summary-stats.mjs';
 import { listFolderCreatorsWithDiscovery } from '../../../src/modules/keywords/folders-creators-discovery.mjs';
 import { analyzeExplainPlan } from './pg16-bench-utils.mjs';
 
@@ -422,6 +423,7 @@ async function testCampaignCreatorHeaderRoomParity(tx, wsId) {
   await tx`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (1, 'creator', 'ws1_personal_other_biz') ON CONFLICT DO NOTHING;`;
   assert.ok(cpPersonalStatus.id && cpPersonalMeta.id && cpWs1Only.id);
 
+  await refreshFolderSummaryStats(tx, wsId, [folder.id]);
   const [singleFolder, listedFolders, room] = await Promise.all([
     getFolder(tx, folder.id, { workspaceId: wsId, bypassCache: true }),
     listFolders(tx, { workspaceId: wsId, bypassCache: true }),

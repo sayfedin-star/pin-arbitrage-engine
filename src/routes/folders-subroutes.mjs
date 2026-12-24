@@ -20,6 +20,9 @@ import {
   pruneFolderPins,
   toggleFolderCreatorTracking
 } from '../modules/keywords/folders-crud.mjs';
+import { normalizeCreatorFilter } from '../modules/keywords/folders-creators-sql.mjs';
+import { computeFolderCreatorsTotalsFromRows } from '../modules/keywords/folders-creators-format.mjs';
+import { buildCreatorsCsvFilename } from '../modules/creators/competitors-crud-helpers.mjs';
 import {
   getScopedTaxonomyIntelligence,
   getScopedTaxonomyPins
@@ -34,6 +37,7 @@ import {
   parseCampaignRoomPagination
 } from '../lib/wire-budget.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
+import { streamCreatorsCsvResponse } from './creators-route-helpers.mjs';
 import {
   executeTaxonomySyncRoute,
   parseOptionalStrictBoolQuery
@@ -44,7 +48,9 @@ import { FOLDER_CREATORS_200_SCHEMA, FOLDER_PINNED_DOMAINS_200_SCHEMA } from './
 import { SCOPED_TAXONOMY_200_SCHEMA, SCOPED_TAXONOMY_PINS_200_SCHEMA } from './schemas/keywords-taxonomy-schemas.mjs';
 import {
   applyFolderCreatorsWireBudget,
+  buildFolderCreatorsCacheKey,
   buildFolderCreatorsIdsPayload,
+  buildFolderCreatorsSwrCacheOptions,
   buildFolderPinnedDomainsPayload,
   filterAndSortFolderCreators,
   isFolderCreatorIdsOnlyQuery,
@@ -55,7 +61,7 @@ import {
   validateOwnedPruneKeywordIds
 } from './folders-subroutes-helpers.mjs';
 
-export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches, parseNumericFolderId }) {
+export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches, parseNumericFolderId, folderCreatorsCache = null }) {
   async function requireOwnedFolder(sql, rawId, workspaceId) {
     const folderId = parseNumericFolderId(rawId);
     if (!folderId) return { ok: false, response: jsonResponse({ success: false, error: 'Valid folder ID is required' }, 400) };
@@ -100,75 +106,136 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
 
   // 7. Folder creators: /api/folders/:id/creators/*
   app.get('/api/folders/:id/creators', buildOkResponseSchema(FOLDER_CREATORS_200_SCHEMA), async (request, reply) => {
-    const { sql, workspaceId, env, searchParams } = request.paeApi;
+    const { sql, workspaceId, env, ctx, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
+    const rawFormat = String(searchParams.get('format') || '').trim().toLowerCase();
+    const isCsvExport = rawFormat === 'csv' || String(searchParams.get('export') || '').trim().toLowerCase() === 'csv';
     const withDiscovery = searchParams.get('discovery') !== 'false';
     const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
     const vaultScope = searchParams.get('vault_scope') || 'high_signal';
     const surface = searchParams.get('surface') || 'all';
     const role = searchParams.get('role') || 'all';
+    const filter = normalizeCreatorFilter(searchParams.get('filter') || 'all');
     const q = searchParams.get('q') || searchParams.get('search') || '';
     const sort = searchParams.get('sort') || '';
     const pg = resolveFolderListPagination(searchParams, { defaultLimit: 25, maxLimit: 50 });
     try {
+      if (isCsvExport) {
+        let cachedLinkedProcessed = null;
+        return await streamCreatorsCsvResponse(request, reply, {
+          filename: buildCreatorsCsvFilename({ folderId: own.folderId }),
+          fetchChunk: async (chunkOffset, chunkLimit) => {
+            if (withDiscovery) {
+              const res = await listFolderCreatorsWithDiscovery(sql, own.folderId, {
+                vaultScope, surface, role, filter, q, sort,
+                limit: chunkLimit, offset: chunkOffset,
+                workspaceId, verifiedFolder: own.folderRow
+              });
+              if (res._sql_paged !== true && chunkOffset > 0) return { rows: [], hasMore: false };
+              const rows = res._sql_paged === true
+                ? (res.creators || [])
+                : filterAndSortFolderCreators(res.creators || [], { q, sort, filter });
+              const total = Number(res.pagination?.total ?? res.totals?.total_creators ?? rows.length);
+              return { rows, hasMore: res._sql_paged === true && (chunkOffset + chunkLimit) < total && rows.length > 0 };
+            }
+            if (cachedLinkedProcessed === null) {
+              const allLinked = await listFolderCreators(sql, own.folderId, { workspaceId, verifiedFolder: own.folderRow });
+              cachedLinkedProcessed = filterAndSortFolderCreators(allLinked, { q, sort, filter });
+            }
+            const slice = cachedLinkedProcessed.slice(chunkOffset, chunkOffset + chunkLimit);
+            return {
+              rows: slice,
+              hasMore: (chunkOffset + slice.length) < cachedLinkedProcessed.length && slice.length > 0
+            };
+          }
+        });
+      }
       if (isFolderCreatorIdsOnlyQuery(searchParams)) {
         const linked = await listFolderCreators(sql, own.folderId, { workspaceId, verifiedFolder: own.folderRow });
         return jsonResponse(buildFolderCreatorsIdsPayload(own.folderId, linked), 200, refresh ? 0 : 15);
       }
-      let payload;
-      if (withDiscovery) {
-        const discoveryData = await listFolderCreatorsWithDiscovery(sql, own.folderId, {
-          vaultScope, surface, role, q, sort,
-          page: pg.page,
-          limit: pg.limit,
-          offset: pg.offset,
-          workspaceId, verifiedFolder: own.folderRow
-        });
-        const needsFallbackPostProcess = discoveryData._sql_paged !== true && Boolean(q.trim() || sort.trim() || !pg.isPageAligned || pg.hasExplicitOffset);
-        if (needsFallbackPostProcess) {
-          const processed = filterAndSortFolderCreators(discoveryData.creators || [], { q, sort });
+
+      const loadFolderCreatorsJsonPayload = async () => {
+        let payload;
+        if (withDiscovery) {
+          const discoveryData = await listFolderCreatorsWithDiscovery(sql, own.folderId, {
+            vaultScope, surface, role, filter, q, sort,
+            page: pg.page,
+            limit: pg.limit,
+            offset: pg.offset,
+            workspaceId, verifiedFolder: own.folderRow
+          });
+          const needsFallbackPostProcess = discoveryData._sql_paged !== true
+            && Boolean(q.trim() || sort.trim() || filter !== 'all' || !pg.isPageAligned || pg.hasExplicitOffset);
+          if (needsFallbackPostProcess) {
+            const processed = filterAndSortFolderCreators(discoveryData.creators || [], { q, sort, filter });
+            const sliced = sliceCollectionWithOffset(processed, pg);
+            payload = {
+              success: true, folder_id: own.folderId, creators: sliced.items,
+              total: sliced.total, limit: sliced.limit, offset: sliced.offset, has_more: sliced.has_more,
+              pagination: {
+                page: sliced.page, limit: sliced.limit, offset: sliced.offset,
+                total: sliced.total, total_pages: sliced.total_pages, has_more: sliced.has_more
+              },
+              auto_discover_creators: discoveryData.auto_discover_creators,
+              vault_scope: vaultScope, totals: computeFolderCreatorsTotalsFromRows(processed)
+            };
+          } else {
+            const total = Number(discoveryData.pagination?.total ?? discoveryData.totals?.total_creators ?? discoveryData.creators?.length ?? 0);
+            const effLimit = Number(discoveryData.pagination?.limit ?? pg.limit);
+            const effOffset = Number(discoveryData.pagination?.offset ?? pg.offset);
+            const effPage = Number(discoveryData.pagination?.page ?? pg.page);
+            const hasMore = (effOffset + (discoveryData.creators?.length || 0)) < total;
+            payload = {
+              success: true, folder_id: own.folderId, creators: discoveryData.creators,
+              total, limit: effLimit, offset: effOffset, has_more: hasMore,
+              pagination: { ...(discoveryData.pagination || { page: effPage, limit: effLimit, total, total_pages: Math.max(1, Math.ceil(total / effLimit)) }), offset: effOffset, has_more: hasMore },
+              auto_discover_creators: discoveryData.auto_discover_creators,
+              vault_scope: vaultScope, totals: discoveryData.totals
+            };
+          }
+        } else {
+          const allCreators = await listFolderCreators(sql, own.folderId, { workspaceId, verifiedFolder: own.folderRow });
+          const processed = filterAndSortFolderCreators(allCreators, { q, sort, filter });
           const sliced = sliceCollectionWithOffset(processed, pg);
           payload = {
-            success: true, folder_id: own.folderId, creators: sliced.items,
-            total: sliced.total, limit: sliced.limit, offset: sliced.offset, has_more: sliced.has_more,
+            success: true, creators: sliced.items, total: sliced.total,
+            limit: sliced.limit, offset: sliced.offset, has_more: sliced.has_more,
+            totals: computeFolderCreatorsTotalsFromRows(processed),
             pagination: {
               page: sliced.page, limit: sliced.limit, offset: sliced.offset,
               total: sliced.total, total_pages: sliced.total_pages, has_more: sliced.has_more
             },
-            auto_discover_creators: discoveryData.auto_discover_creators,
-            vault_scope: vaultScope, totals: discoveryData.totals
-          };
-        } else {
-          const total = Number(discoveryData.pagination?.total ?? discoveryData.totals?.total_creators ?? discoveryData.creators?.length ?? 0);
-          const effLimit = Number(discoveryData.pagination?.limit ?? pg.limit);
-          const effOffset = Number(discoveryData.pagination?.offset ?? pg.offset);
-          const effPage = Number(discoveryData.pagination?.page ?? pg.page);
-          const hasMore = (effOffset + (discoveryData.creators?.length || 0)) < total;
-          payload = {
-            success: true, folder_id: own.folderId, creators: discoveryData.creators,
-            total, limit: effLimit, offset: effOffset, has_more: hasMore,
-            pagination: { ...(discoveryData.pagination || { page: effPage, limit: effLimit, total, total_pages: Math.max(1, Math.ceil(total / effLimit)) }), offset: effOffset, has_more: hasMore },
-            auto_discover_creators: discoveryData.auto_discover_creators,
-            vault_scope: vaultScope, totals: discoveryData.totals
+            folder_id: own.folderId, vault_scope: vaultScope
           };
         }
-      } else {
-        const allCreators = await listFolderCreators(sql, own.folderId, { workspaceId, verifiedFolder: own.folderRow });
-        const processed = filterAndSortFolderCreators(allCreators, { q, sort });
-        const sliced = sliceCollectionWithOffset(processed, pg);
-        payload = {
-          success: true, creators: sliced.items, total: sliced.total,
-          limit: sliced.limit, offset: sliced.offset, has_more: sliced.has_more,
-          totals: { total_creators: sliced.total },
-          pagination: {
-            page: sliced.page, limit: sliced.limit, offset: sliced.offset,
-            total: sliced.total, total_pages: sliced.total_pages, has_more: sliced.has_more
-          },
-          folder_id: own.folderId, vault_scope: vaultScope
-        };
-      }
-      return jsonResponse(applyFolderCreatorsWireBudget(payload), 200, refresh ? 0 : 30);
+        return applyFolderCreatorsWireBudget(payload);
+      };
+
+      const cacheKey = buildFolderCreatorsCacheKey(sql, {
+        workspaceId,
+        folderId: own.folderId,
+        withDiscovery,
+        vaultScope,
+        surface,
+        role,
+        filter,
+        q,
+        sort,
+        page: pg.page,
+        limit: pg.limit,
+        offset: pg.offset
+      });
+      if (folderCreatorsCache && refresh) folderCreatorsCache.delete(cacheKey);
+      const budgetedPayload = (!folderCreatorsCache || refresh)
+        ? await loadFolderCreatorsJsonPayload()
+        : await folderCreatorsCache.getOrFetch(
+            cacheKey,
+            loadFolderCreatorsJsonPayload,
+            buildFolderCreatorsSwrCacheOptions({ wid: workspaceId, folderId: own.folderId, ctx })
+          );
+      return jsonResponse(budgetedPayload, 200, refresh ? 0 : 30);
     } catch (err) {
       return await handleRouteContractError(err, { env, reply });
     }

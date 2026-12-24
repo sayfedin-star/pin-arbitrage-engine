@@ -102,6 +102,12 @@ export async function runPhase4CDashboardBehavioralTests() {
       if (u === '/api/creators/dispatch-crawl' && method === 'POST') {
         return makeJsonRes({ success: true, accepted: true, queued: true }, 202);
       }
+      if (u.startsWith('/api/folders/10/creators') && method === 'GET' && u.includes('format=csv')) {
+        return new Response('Creator,Total audience,24h Gain,Impressions,24h Delta,Total Pins,Total Boards,Last Pin (UTC),Domain\n@auto_pin,0,0,0,0,—,—,—,\n', {
+          status: 200,
+          headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="campaign_10_creators_2026-12-24.csv"' }
+        });
+      }
       if (u.startsWith('/api/folders/10/creators') && method === 'GET') {
         return makeJsonRes({
           success: true, folder_id: 10, auto_discover_creators: false, vault_scope: 'high_signal',
@@ -153,22 +159,16 @@ export async function runPhase4CDashboardBehavioralTests() {
     label: 'dashboard-ui (folder-scoped phase4c)'
   });
 
-  app.competitorSort = 'gain_24h_desc';
-  app.competitorFilter = 'all';
-  app.competitorSearch = '';
-  app.competitors = [
-    { id: 1, username: 'steady_chef', monthly_reach: 500000, delta_reach_24h: 0, total_pins: 100 },
-    { id: 2, username: 'rocket_baker', monthly_reach: 80000, delta_reach_24h: 24000, total_pins: 40 },
-    { id: 3, username: 'cooling_cook', monthly_reach: 200000, delta_reach_24h: -500, total_pins: 70 }
-  ];
-  app.watchlistedCreators = { steady_chef: { id: 11, sweep_mode: 'metrics_only', is_paused: false } };
-
-  assert.deepEqual(Array.from(app.filteredCompetitors, (c) => c.username), ['rocket_baker', 'steady_chef', 'cooling_cook']);
-  app.competitorFilter = 'surges';
-  assert.deepEqual(Array.from(app.filteredCompetitors, (c) => c.username), ['rocket_baker']);
-  app.competitorFilter = 'watchlisted';
-  assert.deepEqual(Array.from(app.filteredCompetitors, (c) => c.username), ['steady_chef']);
-  app.competitorFilter = 'all';
+  assert.equal('filteredCompetitors' in app, false, 'PR #43: client-side filteredCompetitors must be replaced by server SQL pagination');
+  requests.length = 0;
+  await app.setCompetitorSort('gain_24h_desc');
+  await app.setCompetitorFilter('surges');
+  await app.setCompetitorFilter('watchlisted');
+  await app.setCompetitorFilter('all');
+  const creatorReqs = requests.filter((r) => r.url.startsWith('/api/creators?'));
+  assert.ok(creatorReqs.some((r) => r.url.includes('sort=gain_24h_desc')), 'setCompetitorSort must query /api/creators with sort=gain_24h_desc');
+  assert.ok(creatorReqs.some((r) => r.url.includes('filter=surges')), 'setCompetitorFilter(surges) must forward filter=surges to /api/creators');
+  assert.ok(creatorReqs.some((r) => r.url.includes('filter=watchlisted')), 'setCompetitorFilter(watchlisted) must forward filter=watchlisted to /api/creators');
 
   // 4. Honest NULL velocity, fractional-zero rounding, whitespace & safeImg checks
   assert.equal(app.formatVelocity(null), '—', 'NULL velocity must render em-dash');
@@ -210,10 +210,10 @@ export async function runPhase4CDashboardBehavioralTests() {
   await app.setCampaignCreatorFilter('surface', 'newborn');
   assert.ok(requests.some((r) => r.url.includes('/api/folders/10/creators?') && r.url.includes('role=origin') && r.url.includes('surface=newborn')));
   assert.equal(app.folderAutoDiscoverCreators, false);
-  let csvSnap = null;
-  app.paeExportCsv = (_f, rows) => { csvSnap = rows; };
-  app.exportCompetitorsCsv();
-  assert.deepEqual([csvSnap[0][5], csvSnap[0][6]], ['—', '—'], 'CSV must render null total_pins and total_boards as em-dash');
+  const exportedOk = await app.exportCompetitorsCsv();
+  assert.equal(exportedOk, true, 'Campaign CSV export must stream from server endpoint');
+  assert.ok(requests.some((r) => r.url.includes('/api/folders/10/creators?') && r.url.includes('format=csv') && r.url.includes('role=origin') && r.url.includes('surface=newborn')),
+    'Campaign CSV export must pass active role/surface filters to server ?format=csv');
   await app.deleteCompetitor(app.competitors[0]);
   assert.ok(requests.some((r) => r.url === '/api/folders/10/creators' && r.method === 'POST' && r.body?.username === 'auto_pin' && r.body?.tracked === false));
   assert.ok(busEvents.some((e) => String(e.folder_id) === '10'), 'Campaign creator dismissal must emit pae:campaign-counts-updated');

@@ -128,7 +128,8 @@ async function provePillar1And5SystemSettingsPreflightAndStage6(sql) {
   const force1 = await runMigrations({ sqlClient: sql, force: true });
   const force2 = await runMigrations({ sqlClient: sql, force: true });
   const noop = await runMigrations({ sqlClient: sql });
-  assert.deepEqual([force1.applied, force2.applied, noop.applied, CANONICAL_V6_MIGRATIONS.length], [7, 7, 0, 7], '007_system_settings.sql must replay idempotently across x2 --force + no-op');
+  const expectedMigCount = CANONICAL_V6_MIGRATIONS.length;
+  assert.deepEqual([force1.applied, force2.applied, noop.applied, expectedMigCount], [expectedMigCount, expectedMigCount, 0, expectedMigCount], '007_system_settings.sql must replay idempotently across x2 --force + no-op');
 
   const [inv] = await sql`
     SELECT
@@ -143,7 +144,7 @@ async function provePillar1And5SystemSettingsPreflightAndStage6(sql) {
       (SELECT c.reloptions FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = 'system_settings') AS ss_opts,
       (SELECT ARRAY_AGG(indexname ORDER BY indexname) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'domain_intelligence_rollup') AS dir_indexes;
   `;
-  assert.deepEqual([inv.tables, inv.matviews, inv.funcs, inv.triggers, inv.migrations, inv.mig007], [EXPECTED_V6_BASE_TABLE_COUNT, 0, 4, 4, 7, 'system_settings']);
+  assert.deepEqual([inv.tables, inv.matviews, inv.funcs, inv.triggers, inv.migrations, inv.mig007], [EXPECTED_V6_BASE_TABLE_COUNT, 0, 4, 4, expectedMigCount, 'system_settings']);
   assert.ok((inv.ss_opts || []).includes('fillfactor=80'), 'system_settings must keep fillfactor=80');
   assert.deepEqual(inv.dir_indexes, ['domain_intelligence_rollup_pkey'], 'domain_intelligence_rollup must stay strictly PK-only (0 secondary indexes)');
 

@@ -235,10 +235,10 @@ jobs:
           api-secret-key: ${{ secrets.API_SECRET_KEY }}
           endpoint: '/api/cache/invalidate'
           event: 'creator_profile_metrics'
-          scopes: '["creators", "watchlist", "pins", "pulse"]'
+          scopes: '["creators", "watchlist", "pins", "folders", "pulse"]'
           timeout-seconds: '15'
           max-attempts: '3'
-          label: 'VPS global cache invalidation [creators,watchlist,pins,pulse]'
+          label: 'VPS global cache invalidation [creators,watchlist,pins,folders,pulse]'
 
   # ============================================================================
   # STAGE 3: Fail-Closed Terminal Gate

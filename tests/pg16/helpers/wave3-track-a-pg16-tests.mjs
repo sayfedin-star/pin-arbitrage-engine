@@ -433,8 +433,9 @@ export async function runWave3TrackAPg16Tests(sql) {
     assert.equal(Number(histMap.get(cA.id)?.prior24h?.monthly_reach), 22000);
     assert.equal(Number(histMap.get(cA.id)?.baseline7d?.monthly_reach), 15000);
     assert.equal(Number(histMap.get(cB.id)?.prior24h?.monthly_reach), 9500);
+    assert.equal(Number(histMap.get(cB.id)?.baseline3d?.monthly_reach), 8000);
     assert.equal(Number(histMap.get(cB.id)?.baseline7d?.monthly_reach), 8000);
-    assert.deepEqual(histMap.get(cC.id), { prior24h: null, baseline7d: null });
+    assert.deepEqual(histMap.get(cC.id), { prior24h: null, baseline3d: null, baseline7d: null });
 
     // 3. Sorted batched UNNEST cluster_seeds inserts
     await resolveSeedsQueue({

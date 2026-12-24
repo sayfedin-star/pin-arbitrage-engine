@@ -28,7 +28,30 @@ export function getKeywordsClientStateMembers() {
         _keywordsSearchTimer: null,
         syncClockTick: Date.now(),
         _syncClockTimerId: null,
-        folders: [],
+        ...(() => {
+          const _bf = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+            ? window.PAE.getBootstrapSlice('folders')
+            : (typeof window !== 'undefined' ? (window.__PAE_SSR_BOOTSTRAP__?.slices?.folders ?? null) : null);
+          const _bs = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+            ? window.PAE.getBootstrapSlice('workspace_settings')
+            : (typeof window !== 'undefined' ? (window.__PAE_SSR_BOOTSTRAP__?.slices?.workspace_settings ?? null) : null);
+          const _s = _bs?.settings && typeof _bs.settings === 'object' ? _bs.settings : null;
+          const _topN = _s ? Math.min(50, Math.max(5, Number(_s.default_serp_top_n || 25) || 25)) : 25;
+          const _list = Array.isArray(_bf?.folders) ? _bf.folders : [];
+          return {
+            folders: _list,
+            _foldersListPartial: Boolean(_bf?.partial),
+            _fullSettingsLoaded: Boolean(_s && _s.pin_graph_rules && _s.extraction_targets),
+            fleetDispatchMaxPins: _topN,
+            appSettings: {
+              default_serp_top_n: _topN,
+              default_country: _s?.default_country ? String(_s.default_country).toUpperCase() : 'US',
+              guest_only_discovery: Boolean(_s?.guest_only_discovery),
+              ...(_s || {}),
+              pin_graph_rules: { min_repins: 1500, max_pages: 20, ...(_s?.pin_graph_rules || {}) }
+            }
+          };
+        })(),
         currentKeywordFolders: [],
         isKeywordsLoading: false,
         dashboardSearch: '',
@@ -80,18 +103,6 @@ export function getKeywordsClientStateMembers() {
         isFleetDispatchModalOpen: false,
         fleetDispatchTargetKeyword: '',
         fleetDispatchHarvestSerp: true,
-        fleetDispatchMaxPins: 25,
-
-        // Workspace Settings snapshot
-        appSettings: {
-          default_serp_top_n: 25,
-          default_country: 'US',
-          guest_only_discovery: false,
-          pin_graph_rules: {
-            min_repins: 1500,
-            max_pages: 20
-          }
-        },
 
         // Dashboard Table Columns (aligned 1:1 with keywords-dashboard-table.mjs)
         columnDefinitions: [

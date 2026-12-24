@@ -6,11 +6,23 @@
  * `src/routes/folders-subroutes.mjs`.
  */
 
+import { isFatalPgSqlError } from '../db/retry.mjs';
 import { normalizePinterestUsername } from '../domain/normalizers.mjs';
 import { assertKeywordsInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
-import { assertCompetitorInWorkspace } from '../modules/creators/competitors-crud.mjs';
+import {
+  normalizeCreatorFilter,
+  normalizeCreatorRoleFilter,
+  normalizeCreatorSurfaceFilter
+} from '../modules/keywords/folders-creators-sql.mjs';
+import { assertCompetitorInWorkspace, sanitizeStoredCeilingDelta } from '../modules/creators/competitors-crud.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
-import { jsonResponse } from '../http/security-and-response.mjs';
+import {
+  buildCanonicalCacheKey,
+  jsonResponse,
+  redactSecrets,
+  safeWaitUntil
+} from '../http/security-and-response.mjs';
+import { getSqlInstanceTag } from '../lib/sql-guards.mjs';
 import {
   enforceArrayWireBudget,
   parseCampaignRoomPagination
@@ -146,8 +158,18 @@ export function isFolderCreatorIdsOnlyQuery(searchParams) {
     || mode === 'all_ids';
 }
 
-export function filterAndSortFolderCreators(items, { q = '', sort = '' } = {}) {
+export function filterAndSortFolderCreators(items, { q = '', sort = '', filter = 'all' } = {}) {
   let list = Array.isArray(items) ? items : [];
+  const effFilter = String(filter || 'all').trim().toLowerCase();
+  if (effFilter === 'surges') {
+    list = list.filter((c) => {
+      if (!c || typeof c !== 'object') return false;
+      const safeDelta = sanitizeStoredCeilingDelta(Number(c.monthly_reach || 0), c.delta_reach_24h ?? c.delta_24h ?? 0);
+      return safeDelta > 0;
+    });
+  } else if (effFilter === 'watchlisted') {
+    list = list.filter((c) => Boolean(c && typeof c === 'object' && c.is_watchlisted));
+  }
   const cleanQ = String(q || '').trim().toLowerCase().replace(/^@+/, '');
   if (cleanQ) {
     list = list.filter((c) => {
@@ -258,6 +280,66 @@ export function applyFolderCreatorsWireBudget(payload) {
     }
   }
   return budgeted;
+}
+
+const VALID_FOLDER_CREATOR_SORTS = new Set([
+  'gain_24h_desc',
+  'impressions_24h_desc',
+  'impressions_desc',
+  'pins_desc',
+  'boards_desc',
+  'last_pin_desc',
+  'audience_desc',
+  'reach_desc'
+]);
+
+export function buildFolderCreatorsCacheKey(sql, {
+  workspaceId,
+  folderId,
+  withDiscovery = true,
+  vaultScope = 'high_signal',
+  surface = 'all',
+  role = 'all',
+  filter = 'all',
+  q = '',
+  sort = '',
+  page = 1,
+  limit = 25,
+  offset = null
+} = {}) {
+  const sqlTag = getSqlInstanceTag(sql);
+  const rawSort = String(sort || '').trim().toLowerCase();
+  const canonicalSort = rawSort === 'reach_desc' ? 'audience_desc' : (VALID_FOLDER_CREATOR_SORTS.has(rawSort) ? rawSort : '');
+  const effLimit = Math.max(1, Math.min(50, Math.trunc(Number(limit) || 25)));
+  const hasExplicitOffset = offset !== undefined && offset !== null && String(offset).trim() !== '' && Number.isFinite(Number(offset));
+  const rawPage = Math.max(1, Math.trunc(Number(page) || 1));
+  const effOffset = hasExplicitOffset ? Math.max(0, Math.trunc(Number(offset))) : (rawPage - 1) * effLimit;
+  const effPage = Math.floor(effOffset / effLimit) + 1;
+  return buildCanonicalCacheKey(`ws:${workspaceId}:folder:${folderId}:creators:sql:${sqlTag}`, {
+    discovery: withDiscovery ? 1 : 0,
+    vault_scope: String(vaultScope || 'high_signal').trim().toLowerCase() === 'all' ? 'all' : 'high_signal',
+    surface: normalizeCreatorSurfaceFilter(surface),
+    role: normalizeCreatorRoleFilter(role),
+    filter: normalizeCreatorFilter(filter),
+    q: String(q || '').trim().toLowerCase().replace(/^@+/, ''),
+    sort: canonicalSort,
+    page: effPage,
+    limit: effLimit,
+    offset: effOffset
+  });
+}
+
+export function buildFolderCreatorsSwrCacheOptions({ wid, folderId, ctx = null, forceRefresh = false } = {}) {
+  const storeCtx = ctx || globalThis.__requestContextStorage?.getStore?.()?.ctx || null;
+  return {
+    forceRefresh: Boolean(forceRefresh),
+    shouldCache: (val) => Boolean(val && val.success === true && Array.isArray(val.creators)),
+    onBackgroundPromise: (p) => safeWaitUntil(storeCtx, () => p, `folderCreatorsSwr:ws${wid}:f${folderId}`),
+    onSwrError: (err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn(`[folders-subroutes] Creators SWR refresh warning (ws=${wid}, fid=${folderId}):`, redactSecrets(err?.message || String(err)));
+    }
+  };
 }
 
 export function buildFolderPinnedDomainsPayload(folderId, allDomains, pg) {

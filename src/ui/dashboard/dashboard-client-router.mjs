@@ -11,6 +11,23 @@ export function getDashboardClientRouterMembers() {
           return this.initDashboard();
         },
 
+        _hydrateFromBootstrapSync() {
+          if (typeof window === 'undefined' || !window.PAE || typeof window.PAE.getBootstrapSlice !== 'function') return false;
+          const bootFolders = window.PAE.getBootstrapSlice('folders');
+          if (!bootFolders || !Array.isArray(bootFolders.folders)) return false;
+          this.foldersList = bootFolders.folders;
+          this._foldersListPartial = Boolean(bootFolders.partial);
+          this._foldersListLoaded = !bootFolders.partial;
+          if (this.scopedFolderId) {
+            const matched = bootFolders.folders.find((f) => f && String(f.id) === String(this.scopedFolderId)) || null;
+            if (matched) {
+              this.activeFolder = this.activeFolder ? { ...matched, ...this.activeFolder } : { ...matched };
+            }
+            this.folderFilter = String(this.scopedFolderId);
+          }
+          return true;
+        },
+
         async initDashboard() {
           if (this._hasInitialized) return;
           this._hasInitialized = true;
@@ -24,15 +41,13 @@ export function getDashboardClientRouterMembers() {
             }
           } catch (_) {}
 
-          this.$watch('competitorFilter', () => { this.competitorPage = 1; });
-          this.$watch('competitorSearch', () => { this.competitorPage = 1; });
-          this.$watch('competitorPageSize', () => { this.competitorPage = 1; });
-          this.$watch('competitorSort', () => {
-            this.competitorPage = 1;
-            this._refreshIcons();
-          });
-
-          this.loadFolders();
+          this._hydrateFromBootstrapSync();
+          const needsMountFolders = this.scopedFolderId
+            ? !this.activeFolder
+            : !this._foldersListLoaded;
+          if (needsMountFolders) {
+            this.loadFolders();
+          }
 
           let isDirectDetail = false;
           if (typeof window !== 'undefined') {
@@ -185,13 +200,12 @@ export function getDashboardClientRouterMembers() {
           this.isLoading = true;
           try {
             if (this.scopedFolderId) {
-              await this.loadFolderCreators(this.scopedFolderId);
+              await this.loadFolderCreators(this.scopedFolderId, { bypassCache: forceRefresh === true });
             } else if (this.folderFilter) {
-              await this.loadFolderCreators(this.folderFilter);
+              await this.loadFolderCreators(this.folderFilter, { bypassCache: forceRefresh === true });
             } else {
               await this.fetchCompetitors(forceRefresh === true);
             }
-            await this.loadWatchlistStatus();
           } finally {
             this.isLoading = false;
             this._refreshIcons();

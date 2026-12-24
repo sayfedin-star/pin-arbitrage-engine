@@ -121,13 +121,19 @@ export async function pruneOrReportDeadCreator(
 
 export async function loadCompetitorHistoryBaselines(sql, competitorId) {
   if (!competitorId) {
-    return { prior24h: null, baseline7d: null };
+    return { prior24h: null, baseline3d: null, baseline7d: null };
   }
   const [historyRow] = await sql`
     WITH p24 AS (
       SELECT monthly_reach, profile_views, total_pins, total_boards, recorded_date
       FROM competitor_history_snapshots
       WHERE competitor_id = ${competitorId} AND recorded_date < (NOW() AT TIME ZONE 'UTC')::date
+      ORDER BY recorded_date DESC LIMIT 1
+    ),
+    b3d AS (
+      SELECT monthly_reach, profile_views, total_pins, total_boards, recorded_date
+      FROM competitor_history_snapshots
+      WHERE competitor_id = ${competitorId} AND recorded_date <= ((NOW() AT TIME ZONE 'UTC')::date - INTERVAL '3 days')::date
       ORDER BY recorded_date DESC LIMIT 1
     ),
     b7d AS (
@@ -143,10 +149,12 @@ export async function loadCompetitorHistoryBaselines(sql, competitorId) {
       ORDER BY recorded_date ASC LIMIT 1
     )
     SELECT (SELECT row_to_json(p24) FROM p24) AS prior_24h,
+           COALESCE((SELECT row_to_json(b3d) FROM b3d), (SELECT row_to_json(earliest) FROM earliest)) AS baseline_3d,
            COALESCE((SELECT row_to_json(b7d) FROM b7d), (SELECT row_to_json(earliest) FROM earliest)) AS baseline_7d;
   `;
   return {
     prior24h: historyRow?.prior_24h || null,
+    baseline3d: historyRow?.baseline_3d || null,
     baseline7d: historyRow?.baseline_7d || null
   };
 }
@@ -186,6 +194,7 @@ export function computeCompetitorProfileMetrics({
   existingProfile,
   cleanUsername,
   prior24h,
+  baseline3d = null,
   baseline7d
 }) {
   const rawPins = clampPgInt4(res.total_pins ?? res.pin_count, { fallback: 0, min: 0 });
@@ -212,14 +221,16 @@ export function computeCompetitorProfileMetrics({
 
   const priorReach = clampPgBigInt(prior24h?.monthly_reach, { fallback: 0, min: 0 });
   const priorViews = clampPgBigInt(prior24h?.profile_views, { fallback: 0, min: 0 });
+  const base3dReach = clampPgBigInt(baseline3d?.monthly_reach, { fallback: 0, min: 0 });
+  const base3dViews = clampPgBigInt(baseline3d?.profile_views, { fallback: 0, min: 0 });
   const baselineReach = clampPgBigInt(baseline7d?.monthly_reach, { fallback: 0, min: 0 });
   const baselineViews = clampPgBigInt(baseline7d?.profile_views, { fallback: 0, min: 0 });
   const monthlyReach = clampPgBigInt(
-    normalizeCeilingMetric(rawReach, prevExistingReach, priorReach, baselineReach),
+    normalizeCeilingMetric(rawReach, prevExistingReach, priorReach, base3dReach, baselineReach),
     { fallback: 0, min: 0 }
   );
   const profileViews = clampPgBigInt(
-    normalizeCeilingMetric(rawViews, prevExistingViews, priorViews, baselineViews),
+    normalizeCeilingMetric(rawViews, prevExistingViews, priorViews, base3dViews, baselineViews),
     { fallback: 0, min: 0 }
   );
   const totalPins = rawPins > 0 ? rawPins : prevExistingPins;
@@ -229,6 +240,8 @@ export function computeCompetitorProfileMetrics({
 
   const deltaReach24h = prior24h ? clampPgBigInt(sanitizeCeilingDelta(monthlyReach, priorReach, rawReach), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
   const deltaViews24h = prior24h ? clampPgBigInt(sanitizeCeilingDelta(profileViews, priorViews, rawViews), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
+  const deltaReach3d = baseline3d ? clampPgBigInt(sanitizeCeilingDelta(monthlyReach, base3dReach, rawReach), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
+  const deltaViews3d = baseline3d ? clampPgBigInt(sanitizeCeilingDelta(profileViews, base3dViews, rawViews), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
   const deltaPins24h = (prior24h && totalPins > 0) ? clampPgInt4(totalPins - clampPgInt4(prior24h.total_pins, { fallback: 0, min: 0 }), { fallback: 0, min: PG_INT4_MIN }) : 0;
   const deltaBoards24h = (prior24h && totalBoards > 0) ? clampPgInt4(totalBoards - clampPgInt4(prior24h.total_boards, { fallback: 0, min: 0 }), { fallback: 0, min: PG_INT4_MIN }) : 0;
   const reachDelta7d = baseline7d ? clampPgBigInt(sanitizeCeilingDelta(monthlyReach, baselineReach, rawReach), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
@@ -252,7 +265,7 @@ export function computeCompetitorProfileMetrics({
   return {
     avatarUrl, displayName, decodedBio, decodedWebsite,
     monthlyReach, profileViews, totalPins, totalBoards, followers, following,
-    deltaReach24h, deltaViews24h, deltaPins24h, deltaBoards24h,
+    deltaReach24h, deltaViews24h, deltaReach3d, deltaViews3d, deltaPins24h, deltaBoards24h,
     reachDelta7d, viewsDelta7d, pinsDelta7d, boardsDelta7d,
     lastPinAt: normalizeUtcTimestampIso(res.last_pin_save_time),
     metaUpdate

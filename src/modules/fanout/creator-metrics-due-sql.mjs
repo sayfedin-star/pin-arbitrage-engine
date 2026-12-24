@@ -8,7 +8,7 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { parseJsonObject } from '../../utils.mjs';
-import { assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
+import { assertSafeSqlColumn, assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import {
   RESERVED_PINTEREST_HANDLES,
   INVALID_CREATOR_HANDLE_PREFIXES,
@@ -67,14 +67,16 @@ export function creatorNotRemoved404Sql(sql, cpAlias = 'cp') {
 }
 
 /**
- * Canonical valid-handle filter over CTE alias `vh.username`
- * (must be normalized lowercase without leading `@`).
+ * Canonical valid-handle filter over normalized lowercase handle column `handleExpr`
+ * (defaults to CTE alias `vh.username`, without leading `@`).
  */
-export function buildValidCreatorHandleWhereSql(sql) {
+export function buildValidCreatorHandleWhereSql(sql, handleExpr = 'vh.username') {
+  const safeCol = assertSafeSqlColumn(handleExpr);
+  const colFrag = makeRawSqlFragment(sql, safeCol);
   return sql`(
-    vh.username !~ ${BLOCKED_CREATOR_PREFIX_RE}
-    AND vh.username ~ ${CREATOR_HANDLE_PG_RE}
-    AND NOT (vh.username = ANY(${BLOCKED_HANDLE_ARRAY}::text[]))
+    ${colFrag} !~ ${BLOCKED_CREATOR_PREFIX_RE}
+    AND ${colFrag} ~ ${CREATOR_HANDLE_PG_RE}
+    AND NOT (${colFrag} = ANY(${BLOCKED_HANDLE_ARRAY}::text[]))
   )`;
 }
 

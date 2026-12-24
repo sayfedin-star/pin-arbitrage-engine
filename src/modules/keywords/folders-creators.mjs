@@ -11,6 +11,7 @@ import { normalizePinterestUsername, decodeHtmlEntities, isValidCreatorHandle } 
 import { toNullableNumber } from '../../lib/validators.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { sanitizeHttpUrl, sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
+import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
@@ -128,10 +129,13 @@ export async function listFolderCreators(sql, folderId, { workspaceId = null, ve
     SELECT
       fci.id AS folder_item_id, fci.folder_id, fci.competitor_id, fci.added_at,
       cp.username, cp.display_name, cp.avatar_url, cp.website_url, cp.monthly_reach, cp.profile_views,
+      COALESCE(cp.delta_reach_24h, 0)::bigint AS delta_reach_24h, COALESCE(cp.delta_views_24h, 0)::bigint AS delta_views_24h,
+      (ww.id IS NOT NULL) AS is_watchlisted, ww.id AS watchlist_id, ww.sweep_mode AS watchlist_sweep_mode, COALESCE(ww.is_paused, FALSE) AS watchlist_is_paused,
       cp.total_pins, cp.total_boards, cp.follower_count, cp.profile_status, cp.deleted_at, cp.last_synced_at, cp.last_pin_at,
       ${attributionSql} AS creator_attribution
     FROM folder_competitor_items fci
     JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+    LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = cp.username
     WHERE fci.folder_id = ${fid}
       AND fci.workspace_id = ${wid}
       AND fci.is_active = TRUE
@@ -158,6 +162,12 @@ export async function listFolderCreators(sql, folderId, { workspaceId = null, ve
       ...r,
       monthly_reach: toNullableNumber(r.monthly_reach),
       profile_views: toNullableNumber(r.profile_views),
+      delta_reach_24h: sanitizeStoredCeilingDelta(Number(r.monthly_reach || 0), r.delta_reach_24h),
+      delta_views_24h: sanitizeStoredCeilingDelta(Number(r.profile_views || 0), r.delta_views_24h),
+      is_watchlisted: Boolean(r.is_watchlisted),
+      watchlist_id: r.watchlist_id != null ? Number(r.watchlist_id) : null,
+      watchlist_sweep_mode: r.watchlist_sweep_mode || null,
+      watchlist_is_paused: Boolean(r.watchlist_is_paused),
       follower_count: toNullableNumber(r.follower_count),
       total_pins: isHydrated && r.total_pins != null ? Number(r.total_pins) : null,
       total_boards: isHydrated && r.total_boards != null ? Number(r.total_boards) : null,

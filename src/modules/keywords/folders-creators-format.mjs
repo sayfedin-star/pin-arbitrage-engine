@@ -28,12 +28,25 @@ function resolveCreatorRole(isOrigin, isSaved) {
   return 'linked';
 }
 
-export function buildFolderCreatorsOrderBySql(sql, sort = '') {
-  const s = String(sort || '').trim().toLowerCase();
-  const safeReachDelta = `CASE
+const SAFE_REACH_DELTA_CC_SQL = `CASE
     WHEN cc.monthly_reach IN (10000000, 10000001) OR (COALESCE(cc.monthly_reach, 0) - COALESCE(cc.delta_reach_24h, 0)) IN (10000000, 10000001) THEN 0
     ELSE COALESCE(cc.delta_reach_24h, 0)
   END`;
+
+export function buildFolderCreatorsFilterWhereSql(sql, filter = 'all') {
+  const f = String(filter || 'all').trim().toLowerCase();
+  if (f === 'surges') {
+    return makeRawFrag(sql, `AND (${SAFE_REACH_DELTA_CC_SQL}) > 0`);
+  }
+  if (f === 'watchlisted') {
+    return makeRawFrag(sql, 'AND cc.is_watchlisted = TRUE');
+  }
+  return sql``;
+}
+
+export function buildFolderCreatorsOrderBySql(sql, sort = '') {
+  const s = String(sort || '').trim().toLowerCase();
+  const safeReachDelta = SAFE_REACH_DELTA_CC_SQL;
   const safeViewsDelta = `CASE
     WHEN cc.profile_views IN (10000000, 10000001) OR (COALESCE(cc.profile_views, 0) - COALESCE(cc.delta_views_24h, 0)) IN (10000000, 10000001) THEN 0
     ELSE COALESCE(cc.delta_views_24h, 0)
@@ -191,7 +204,7 @@ export function buildFolderCreatorsTotalsAggCteSql(sql) {
     )`;
 }
 
-export function filterRawDiscoveredCreatorRows(rawList, { dismissedHandles, effSurface, effRole }) {
+export function filterRawDiscoveredCreatorRows(rawList, { dismissedHandles, effSurface, effRole, effFilter = 'all' }) {
   const seenUsernames = new Set();
   return rawList.filter((r) => {
     const uname = String(r?.username || '').trim().toLowerCase();
@@ -200,9 +213,14 @@ export function filterRawDiscoveredCreatorRows(rawList, { dismissedHandles, effS
     if (dismissedHandles.has(uname) && !r.is_linked) return false;
     const pStatus = String(r?.creator_attribution?.profile_status || r?.profile_status || '').toLowerCase();
     if (pStatus === 'personal') return false;
-    if (effSurface !== 'all' && Number(r.campaign_pins_count ?? r.pin_count ?? 0) === 0 && !r.is_linked) return false;
+    if (effSurface !== 'all' && Number(r.campaign_pins_count ?? r.pin_count ?? 0) === 0) return false;
     if (effRole === 'origin' && !r.is_origin_creator) return false;
     if (effRole === 'saved_by' && !r.is_saved_by_pinner) return false;
+    if (effFilter === 'surges') {
+      const safeDelta = sanitizeStoredCeilingDelta(Number(r.monthly_reach || 0), r.delta_reach_24h ?? r.delta_24h ?? 0);
+      if (!(safeDelta > 0)) return false;
+    }
+    if (effFilter === 'watchlisted' && !r.is_watchlisted) return false;
     return true;
   });
 }

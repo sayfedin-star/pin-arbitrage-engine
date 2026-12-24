@@ -21,6 +21,7 @@ import assert from 'node:assert/strict';
 import { jsonbParam } from '../../../src/db/client.mjs';
 import { invalidateWorkspaceCaches } from '../../../src/lib/cache-registry.mjs';
 import { getFolder } from '../../../src/modules/keywords/folders-read.mjs';
+import { refreshFolderSummaryStats } from '../../../src/modules/keywords/folder-summary-stats.mjs';
 import { getScopedTaxonomyIntelligence } from '../../../src/modules/keywords/scoped-taxonomy-engine.mjs';
 import { routeKeywordExpansions } from '../../../src/modules/keywords/expansion-engine.mjs';
 import { upsertStagedCandidatesBatch } from '../../../src/modules/newborn/harvester-db.mjs';
@@ -150,6 +151,7 @@ async function proveCampaignTaxonomyHeaderRoomParity(sql) {
     `;
     const directExpId = Number(insertedExps.find((e) => e.expanded_term === 'direct folder pivot').id);
 
+    await refreshFolderSummaryStats(tx, wid, [fid, fidNoRel]);
     const folderDetail = await getFolder(tx, fid, { workspaceId: wid, bypassCache: true });
     const taxPayload = await getScopedTaxonomyIntelligence(tx, { scope: 'campaign', folderId: fid, workspaceId: wid, surface: 'all', refresh: true });
     assert.equal(folderDetail.header_counts.taxonomy_terms_count, 8, 'Header count must match exact 3-source union (8)');
@@ -178,6 +180,7 @@ async function proveCampaignTaxonomyHeaderRoomParity(sql) {
     });
     assert.equal(dismissRes.updated_count, 1);
 
+    await refreshFolderSummaryStats(tx, wid, [fid]);
     const folderAfter = await getFolder(tx, fid, { workspaceId: wid, bypassCache: true });
     const taxAfter = await getScopedTaxonomyIntelligence(tx, { scope: 'campaign', folderId: fid, workspaceId: wid, surface: 'all', refresh: true });
     assert.equal(folderAfter.header_counts.taxonomy_terms_count, 7, 'Header count must drop to 7 after expansion dismissal');

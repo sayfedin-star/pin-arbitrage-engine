@@ -281,12 +281,23 @@ export function getKeywordsClientDashboardMembers() {
             if (this.dashboardSort) qs.set('sort', String(this.dashboardSort));
             if (isForce) qs.set('refresh', 'true');
             const url = this.getApiUrl('/api/keywords?' + qs.toString());
-            const fetchOpts = { ...(isForce ? { cache: 'no-store' } : {}), ...(req.signal ? { signal: req.signal } : {}) };
-            const res = await (window.PAE?.apiFetch || window.apiFetch)(url, Object.keys(fetchOpts).length ? fetchOpts : undefined);
-            if (!req.isCurrent()) return;
-            if (!res.ok) throw new Error('HTTP ' + res.status);
-            const data = await res.json();
-            if (!req.isCurrent()) return;
+            let data = null;
+            if (!isForce && typeof window !== 'undefined' && typeof window.__PAE_CONSUME_PRELOAD__ === 'function') {
+              const preP = window.__PAE_CONSUME_PRELOAD__(url);
+              if (preP) {
+                const pre = await preP.catch(() => null);
+                if (!req.isCurrent()) return;
+                if (pre && pre.ok && pre.data) data = pre.data;
+              }
+            }
+            if (!data) {
+              const fetchOpts = { ...(isForce ? { cache: 'no-store' } : {}), ...(req.signal ? { signal: req.signal } : {}) };
+              const res = await (window.PAE?.apiFetch || window.apiFetch)(url, Object.keys(fetchOpts).length ? fetchOpts : undefined);
+              if (!req.isCurrent()) return;
+              if (!res.ok) throw new Error('HTTP ' + res.status);
+              data = await res.json();
+              if (!req.isCurrent()) return;
+            }
             const rows = Array.isArray(data) ? data : (data.keywords || data.data || []);
             if (data && typeof data === 'object' && !Array.isArray(data) && data.total !== undefined && data.total !== null) {
               const total = Math.max(0, Number(data.total));

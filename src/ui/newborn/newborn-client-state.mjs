@@ -18,7 +18,34 @@ export function getNewbornClientStateJs() {
           ? window.PAE.createVisualFeedMixin({ toastMethodName: 'toast' })
           : {}),
         scopedFolderId: scopedFolderId || '',
-        activeFolder: null,
+        ...(() => {
+          const _readSlice = (k) => (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+            ? window.PAE.getBootstrapSlice(k)
+            : (typeof window !== 'undefined' ? (window.__PAE_SSR_BOOTSTRAP__?.slices?.[k] ?? null) : null);
+          const _bf = _readSlice('folders');
+          const _fList = Array.isArray(_bf?.folders) ? _bf.folders : [];
+          const _matched = scopedFolderId ? (_fList.find((f) => String(f?.id) === String(scopedFolderId)) || null) : null;
+          const _bs = _readSlice('workspace_settings');
+          const _ws = _bs?.settings && typeof _bs.settings === 'object' ? _bs.settings : null;
+          const _et = _ws?.extraction_targets && typeof _ws.extraction_targets === 'object' ? _ws.extraction_targets : {};
+          return {
+            foldersList: _fList,
+            _foldersListPartial: Boolean(_bf?.partial),
+            activeFolder: _matched ? { ..._matched } : null,
+            targetCampaignFolderId: scopedFolderId ? String(scopedFolderId) : (_fList[0]?.id ? String(_fList[0].id) : ''),
+            workspaceSettings: _ws,
+            workspaceSettingsLoaded: Boolean(_ws),
+            cookieStatus: _bs?.cookie_status || { has_cookie: true },
+            guestOnlyDiscovery: Boolean(_ws?.guest_only_discovery),
+            capsuleMode: _ws?.default_capsule_mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound',
+            huntPaths: {
+              search: { enabled: _et.search?.enabled !== false, target_pins: Number(_et.search?.target_pins ?? 500) },
+              boards: { enabled: _et.boards?.enabled !== false, max_boards_per_keyword: Number(_et.boards?.max_boards_per_keyword ?? 5), target_pins_per_board: Number(_et.boards?.target_pins_per_board ?? 100) },
+              idea_page: { enabled: _et.idea_page?.enabled !== false, target_pins: Number(_et.idea_page?.target_pins ?? 250) },
+              home_feed: { enabled: Boolean(_et.home_feed?.enabled), target_pins: Number(_et.home_feed?.target_pins ?? 250) }
+            }
+          };
+        })(),
         isSidebarCollapsed: false,
         isMobileMenuOpen: false,
         isDark: false,
@@ -50,18 +77,7 @@ export function getNewbornClientStateJs() {
         basketTrayOpen: false,
         isLookingUpIdeaPage: false,
         _ideaLookupSeq: 0,
-        workspaceSettings: null,
-        workspaceSettingsLoaded: false,
-        cookieStatus: { has_cookie: true },
-        guestOnlyDiscovery: false,
         guestOnlyOverrideTouched: false,
-        capsuleMode: 'smart_compound',
-        huntPaths: {
-          search: { enabled: true, target_pins: 500 },
-          boards: { enabled: true, max_boards_per_keyword: 5, target_pins_per_board: 100 },
-          idea_page: { enabled: true, target_pins: 250 },
-          home_feed: { enabled: false, target_pins: 250 }
-        },
 
         // Tab 1: Trends Explorer
         trendsQuery: '',
@@ -174,8 +190,6 @@ export function getNewbornClientStateJs() {
         promotePinIds: [],
         isPromoting: false,
         promoteForm: { promoteToDailySsot: true, promoteKeyword: false, folderId: '', newFolderName: '' },
-        foldersList: [],
-        targetCampaignFolderId: '',
         isSendingToCampaign: false,
         quickCampaignModalOpen: false,
         quickCampaignConflict: null,

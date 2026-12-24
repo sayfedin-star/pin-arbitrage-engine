@@ -135,7 +135,7 @@ function makeBaseWorkflows() {
       '  notify-cache:',
       '    runs-on: ubuntu-slim',
       '    steps:',
-      '      - run: for SCOPE in creators watchlist pins pulse; do echo $SCOPE; done'
+      '      - run: for SCOPE in creators watchlist pins folders pulse; do echo $SCOPE; done'
     ].join('\n') + '\n',
     'domain-intelligence.yml': [
       'jobs:',

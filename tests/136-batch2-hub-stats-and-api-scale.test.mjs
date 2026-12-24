@@ -29,6 +29,7 @@ import { listFolderCreatorsWithDiscovery } from '../src/modules/keywords/folders
 import { listNewbornCandidates } from '../src/modules/newborn/queries-candidates.mjs';
 import { invalidateWorkspaceCaches, foldersListCache } from '../src/lib/cache-registry.mjs';
 import { execComposedSql } from '../src/lib/sql-fragments.mjs';
+import { requestContextStorage } from '../src/http/security-and-response.mjs';
 import { TWO_WORKSPACES_FIXTURE, createMockSql, makeTestApp, makeWsHeaders } from './helpers/mock-harness.mjs';
 
 function make50CampaignRows(wid = 2) {
@@ -278,25 +279,40 @@ describe('136.2 (dirty_version, synced_version) Race, Inline <=5 vs Background >
     await new Promise((r) => setTimeout(r, 20));
     assert.ok(bgStarted >= 1);
 
-    // Case C: GET /api/folders/:id write-through Header <-> Hub parity
+    // Case C: PR #43 read-only GET /api/folders/:id snapshot + async background SWR upsert via ctx.waitUntil
     const wtSql = createMockSql((q) => {
-      if (/AS keywords_preview[\s\S]*FROM keyword_folders/i.test(q)) {
+      if (/discovered_creator_counts/i.test(q)) {
         return [{
           id: 77, workspace_id: 2, name: 'Header Parity', description: '', color: '#6366f1', icon: 'folder',
           keyword_count: 4, creator_count: 2, pinned_domain_count: 1, unique_pins_count: 88,
           active_pins_count: 70, vault_pins_count: 18, newborn_inbox_count: 6, domain_count: 14,
           discovered_creator_count: 9, taxonomy_terms_count: 33, promoted_ads_count: 2, pin_graph_seeds_count: 3,
-          keywords_preview: [{ id: 1, keyword: 'oak shelf' }], metadata: {}
+          keywords_preview: [{ id: 1, keyword: 'oak shelf' }], metadata: {}, _snap_dirty_version: 5
         }];
       }
-      if (/SELECT fss\.dirty_version::bigint/i.test(q)) return [{ dirty_version: 5 }];
+      if (/FROM keyword_folders f[\s\S]*LEFT JOIN folder_summary_stats fss/i.test(q)) {
+        return [{
+          id: 77, workspace_id: 2, name: 'Header Parity', description: '', color: '#6366f1', icon: 'folder',
+          keyword_count: 4, creator_count: 2, pinned_domain_count: 1, unique_pins_count: 72,
+          active_pins_count: 60, vault_pins_count: 12, newborn_inbox_count: 4, domain_count: 10,
+          discovered_creator_count: 7, taxonomy_terms_count: 25, promoted_ads_count: 1, pin_graph_seeds_count: 2,
+          keywords_preview: [{ id: 1, keyword: 'oak shelf' }], metadata: {},
+          _fss_present: true, _fss_dirty: true
+        }];
+      }
       return [];
     });
-    const folderDetail = await getFolder(wtSql, 77, { workspaceId: 2, bypassCache: true });
-    assert.equal(folderDetail.unique_pins_count, 88);
+    const bgTasks = [];
+    const folderDetail = await requestContextStorage.run({ sql: wtSql, ctx: { waitUntil: (p) => bgTasks.push(p) } }, () => (
+      getFolder(wtSql, 77, { workspaceId: 2, bypassCache: true })
+    ));
+    assert.equal(folderDetail.unique_pins_count, 72, 'GET /api/folders/:id must return instant folder_summary_stats snapshot without blocking');
+    assert.equal(wtSql.calls.filter((c) => /INSERT INTO folder_summary_stats/i.test(c.sql)).length, 0, 'GET /api/folders/:id must execute 0 synchronous writes');
+    assert.equal(bgTasks.length, 1, 'Dirty folder snapshot must schedule 1 background SWR refresh via ctx.waitUntil');
+    await Promise.all(bgTasks);
     const wtCall = wtSql.calls.find((c) => /INSERT INTO folder_summary_stats/i.test(c.sql));
-    assert.ok(wtCall, 'getFolder must execute write-through upsert into folder_summary_stats');
-    assert.ok(wtCall.values.includes(88) && wtCall.values.includes(14) && wtCall.values.includes(33), 'Write-through must persist Header KPIs identically to Hub');
+    assert.ok(wtCall, 'Background SWR refresh must persist updated KPIs into folder_summary_stats');
+    assert.ok(wtCall.values.includes(88) && wtCall.values.includes(14) && wtCall.values.includes(33), 'Background SWR must persist Header KPIs identically to Hub');
   });
 });
 

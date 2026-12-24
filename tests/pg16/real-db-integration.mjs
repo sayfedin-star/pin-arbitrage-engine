@@ -65,6 +65,9 @@ import { runPr34ScalingAndDeadlockPg16Tests } from './helpers/pr34-scaling-and-d
 import { runPr40DomainBackoffAndAgeSsotPg16Tests } from './helpers/pr40-domain-backoff-and-age-ssot-pg16-tests.mjs';
 import { runPr41SystemSettingsRollupAndPerfPg16Tests } from './helpers/pr41-system-settings-rollup-and-perf-pg16-tests.mjs';
 import { runPr42HardeningAndCrossover3dPg16Tests } from './helpers/pr42-hardening-and-crossover3d-pg16-tests.mjs';
+import { runPr43Mig008FolderAndCreatorsPg16Tests } from './helpers/pr43-mig008-folder-and-creators-pg16-tests.mjs';
+import { runPr43SsotBackfillAndStage2Pg16Tests } from './helpers/pr43-ssot-backfill-and-stage2-pg16-tests.mjs';
+import { runPr43RedteamRemediationsPg16Tests } from './helpers/pr43-redteam-remediations-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -73,7 +76,7 @@ if (!DATABASE_URL && REQUIRE_PG16) {
   throw new Error('PAE_REQUIRE_PG16=1 is set but DATABASE_URL is empty; refusing to skip PG16 integration suite.');
 }
 
-describe('PG16 Real-Database Integration (001..007 Canonical Schema & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
+describe('PG16 Real-Database Integration (001..008 Canonical Schema & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
   let sql;
 
   before(async () => {
@@ -270,5 +273,17 @@ describe('PG16 Real-Database Integration (001..007 Canonical Schema & Behavioral
 
   it('proves PR #42 2-Session AB/BA Deadlock SSOT & PK Retention Deletes, Cookie SSOT HTTP 403 Failover & s.expired Recovery, Phase 1B Skinny Manifest & Pass 2 Hydration, 0-DDL Dead mod20 Index Drops & Campaign Crossover 3d Option 4A WS1===WSN Isolation on real PG16', async () => {
     await runPr42HardeningAndCrossover3dPg16Tests(sql, DATABASE_URL);
+  });
+
+  it('proves PR #43 Part 1 on real PG16: Migration 008 (delta_reach_3d/delta_views_3d), read-only getFolder() PK EXPLAIN + SWR refresh, 1-request SQL pagination + multi-chunk CSV + OR cc.is_linked fix + folderCreatorsCache + Stage 4 3d delta & 10M+ ceiling persistence', async () => {
+    await runPr43Mig008FolderAndCreatorsPg16Tests(sql);
+  });
+
+  it('proves PR #43 Part 2 on real PG16: Unified 5x3 Creators SSOT with warmed EXPLAIN 0 UMP Seq Scans across auto-link/discovery/due-probe/orphan-reap, idempotent zero-crawl backfill & ghost cleanup, and Stage 2 clean split + PDM retention full_sweep guard', async () => {
+    await runPr43SsotBackfillAndStage2Pg16Tests(sql);
+  });
+
+  it('proves PR #43 Red-Team Audit Remediations on real PG16: P1-1 3-distinct-handle UI SQL parity, P1-2 numeric-safe OWASP CSV, P1-3 orphan-reap short-circuit + 0 UMP seq scan, P2-4 >200 discovery=false CSV, P2-5 single-kw 5x3 scoping, P2-6 manual_filter wctp protection + dirty bump, P2-7 3d ceiling heal & P2-8 telemetry parity', async () => {
+    await runPr43RedteamRemediationsPg16Tests(sql);
   });
 });

@@ -14,7 +14,8 @@ import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { safeWaitUntil } from '../../http/security-and-response.mjs';
 import { setFolderSummaryDirtyHook } from '../../lib/cache-invalidation.mjs';
-import { foldersListCache } from '../../lib/cache-registry.mjs';
+import { bumpWorkspaceScopeEpoch } from '../../lib/cache-epochs.mjs';
+import { foldersListCache, folderDetailCache } from '../../lib/cache-registry.mjs';
 import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
@@ -22,6 +23,29 @@ import { queryFoldersListWithCounts } from './folders-read-sql.mjs';
 
 const DEFAULT_CHUNK_SIZE = 10;
 const MAX_CHUNK_SIZE = 50;
+function evictFolderSummaryMemoryCaches(wid, folderIds, { bumpEpoch = false } = {}) {
+  const cleanWid = wid === null || wid === undefined ? null : parsePositiveWorkspaceId(wid);
+  const cleanFids = normalizeFolderIdList(folderIds);
+  if (cleanWid !== null) {
+    if (cleanFids && cleanFids.length > 0) {
+      for (const fid of cleanFids) {
+        const pfx = `ws:${cleanWid}:folder:${fid}`;
+        folderDetailCache.delete?.(pfx);
+        folderDetailCache.invalidate?.(`${pfx}:`);
+      }
+      if (bumpEpoch) bumpWorkspaceScopeEpoch(cleanWid, cleanFids.map((fid) => `folder_f_${fid}`));
+    } else {
+      folderDetailCache.invalidate?.(`ws:${cleanWid}:folder:`);
+      if (bumpEpoch) bumpWorkspaceScopeEpoch(cleanWid, ['folders_ws']);
+    }
+    foldersListCache.invalidateWorkspace?.(cleanWid, '');
+  } else {
+    folderDetailCache.invalidate?.('');
+    foldersListCache.invalidate?.('');
+    if (bumpEpoch) bumpWorkspaceScopeEpoch(null, ['folders', 'folders_ws']);
+  }
+}
+
 const inFlightWorkspaceRefreshes = new Map();
 
 function normalizeFolderIdList(folderIds) {
@@ -164,18 +188,12 @@ export async function upsertFolderSummaryStatsRow(sql, wid, row, snapVer = null)
     WHERE kf.workspace_id = ${cleanWid}
       AND kf.id = ${rec.folder_id}
     ON CONFLICT (workspace_id, folder_id) DO UPDATE SET
-      keyword_count = EXCLUDED.keyword_count,
-      creator_count = EXCLUDED.creator_count,
-      pinned_domain_count = EXCLUDED.pinned_domain_count,
-      unique_pins_count = EXCLUDED.unique_pins_count,
-      active_pins_count = EXCLUDED.active_pins_count,
-      vault_pins_count = EXCLUDED.vault_pins_count,
-      newborn_inbox_count = EXCLUDED.newborn_inbox_count,
-      domain_count = EXCLUDED.domain_count,
-      discovered_creator_count = EXCLUDED.discovered_creator_count,
-      taxonomy_terms_count = EXCLUDED.taxonomy_terms_count,
-      promoted_ads_count = EXCLUDED.promoted_ads_count,
-      pin_graph_seeds_count = EXCLUDED.pin_graph_seeds_count,
+      keyword_count = EXCLUDED.keyword_count, creator_count = EXCLUDED.creator_count,
+      pinned_domain_count = EXCLUDED.pinned_domain_count, unique_pins_count = EXCLUDED.unique_pins_count,
+      active_pins_count = EXCLUDED.active_pins_count, vault_pins_count = EXCLUDED.vault_pins_count,
+      newborn_inbox_count = EXCLUDED.newborn_inbox_count, domain_count = EXCLUDED.domain_count,
+      discovered_creator_count = EXCLUDED.discovered_creator_count, taxonomy_terms_count = EXCLUDED.taxonomy_terms_count,
+      promoted_ads_count = EXCLUDED.promoted_ads_count, pin_graph_seeds_count = EXCLUDED.pin_graph_seeds_count,
       keywords_preview = EXCLUDED.keywords_preview,
       synced_version = GREATEST(folder_summary_stats.synced_version, EXCLUDED.synced_version),
       refreshed_at = NOW()
@@ -191,21 +209,10 @@ async function upsertFolderSummaryStatsBatch(sql, cleanWid, records) {
     WITH incoming AS (
       SELECT *
       FROM jsonb_to_recordset(${jsonbParam(sql, sorted)}) AS r(
-        folder_id int,
-        keyword_count int,
-        creator_count int,
-        pinned_domain_count int,
-        unique_pins_count int,
-        active_pins_count int,
-        vault_pins_count int,
-        newborn_inbox_count int,
-        domain_count int,
-        discovered_creator_count int,
-        taxonomy_terms_count int,
-        promoted_ads_count int,
-        pin_graph_seeds_count int,
-        keywords_preview jsonb,
-        snap_ver bigint
+        folder_id int, keyword_count int, creator_count int, pinned_domain_count int,
+        unique_pins_count int, active_pins_count int, vault_pins_count int, newborn_inbox_count int,
+        domain_count int, discovered_creator_count int, taxonomy_terms_count int,
+        promoted_ads_count int, pin_graph_seeds_count int, keywords_preview jsonb, snap_ver bigint
       )
     )
     INSERT INTO folder_summary_stats (
@@ -230,18 +237,12 @@ async function upsertFolderSummaryStatsBatch(sql, cleanWid, records) {
      AND kf.id = inc.folder_id
     ORDER BY kf.id ASC
     ON CONFLICT (workspace_id, folder_id) DO UPDATE SET
-      keyword_count = EXCLUDED.keyword_count,
-      creator_count = EXCLUDED.creator_count,
-      pinned_domain_count = EXCLUDED.pinned_domain_count,
-      unique_pins_count = EXCLUDED.unique_pins_count,
-      active_pins_count = EXCLUDED.active_pins_count,
-      vault_pins_count = EXCLUDED.vault_pins_count,
-      newborn_inbox_count = EXCLUDED.newborn_inbox_count,
-      domain_count = EXCLUDED.domain_count,
-      discovered_creator_count = EXCLUDED.discovered_creator_count,
-      taxonomy_terms_count = EXCLUDED.taxonomy_terms_count,
-      promoted_ads_count = EXCLUDED.promoted_ads_count,
-      pin_graph_seeds_count = EXCLUDED.pin_graph_seeds_count,
+      keyword_count = EXCLUDED.keyword_count, creator_count = EXCLUDED.creator_count,
+      pinned_domain_count = EXCLUDED.pinned_domain_count, unique_pins_count = EXCLUDED.unique_pins_count,
+      active_pins_count = EXCLUDED.active_pins_count, vault_pins_count = EXCLUDED.vault_pins_count,
+      newborn_inbox_count = EXCLUDED.newborn_inbox_count, domain_count = EXCLUDED.domain_count,
+      discovered_creator_count = EXCLUDED.discovered_creator_count, taxonomy_terms_count = EXCLUDED.taxonomy_terms_count,
+      promoted_ads_count = EXCLUDED.promoted_ads_count, pin_graph_seeds_count = EXCLUDED.pin_graph_seeds_count,
       keywords_preview = EXCLUDED.keywords_preview,
       synced_version = GREATEST(folder_summary_stats.synced_version, EXCLUDED.synced_version),
       refreshed_at = NOW()
@@ -352,15 +353,19 @@ export function scheduleBackgroundFolderSummaryRefresh(sql, wid, dirtyFolderIds 
 
   const runRefresh = async () => {
     try {
-      await refreshFolderSummaryStats(sql, cleanWid, initialIds && initialIds.length > 0 ? initialIds : null, {
+      const refreshedSet = new Set();
+      const firstRes = await refreshFolderSummaryStats(sql, cleanWid, initialIds && initialIds.length > 0 ? initialIds : null, {
         chunkSize,
         onlyDirty: !(initialIds && initialIds.length > 0)
       });
+      for (const fid of (firstRes?.folder_ids || [])) refreshedSet.add(fid);
       if (state.rerunPending) {
         state.rerunPending = false;
-        await refreshFolderSummaryStats(sql, cleanWid, null, { chunkSize, onlyDirty: true });
+        const secondRes = await refreshFolderSummaryStats(sql, cleanWid, null, { chunkSize, onlyDirty: true });
+        for (const fid of (secondRes?.folder_ids || [])) refreshedSet.add(fid);
       }
-      foldersListCache.invalidateWorkspace?.(cleanWid, '');
+      if (refreshedSet.size > 0) evictFolderSummaryMemoryCaches(cleanWid, refreshedSet);
+      else foldersListCache.invalidateWorkspace?.(cleanWid, '');
     } catch (err) {
       if (isFatalPgSqlError(err)) throw err;
       console.warn(`[folder-summary-stats] Background refresh warning (ws=${cleanWid}):`, err?.message || err);
@@ -386,6 +391,7 @@ setFolderSummaryDirtyHook(({ workspaceId, folderIds, sql: explicitSql }) => {
   const runDirty = async () => {
     try {
       await markFolderSummaryDirty(dbSql, workspaceId ?? null, folderIds ?? null);
+      evictFolderSummaryMemoryCaches(workspaceId ?? null, folderIds ?? null, { bumpEpoch: true });
     } catch (err) {
       if (isFatalPgSqlError(err)) throw err;
       console.warn('[folder-summary-stats] Cache-invalidation dirty hook warning:', err?.message || err);

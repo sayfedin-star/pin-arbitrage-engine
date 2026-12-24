@@ -15,7 +15,19 @@ export function getDomainsClientStateMembers() {
         ..._vfMixin,
         _sharedMultiTenantHosts: new Set(${SHARED_HOSTS_JSON}),
         scopedFolderId: _scopedFolderId || '',
-        activeFolder: null,
+        ...(() => {
+          const bf = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+            ? window.PAE.getBootstrapSlice('folders')
+            : (typeof window !== 'undefined' ? (window.__PAE_SSR_BOOTSTRAP__?.slices?.folders ?? null) : null);
+          const list = Array.isArray(bf?.folders) ? bf.folders : [];
+          const matched = _scopedFolderId ? list.find((f) => String(f?.id) === String(_scopedFolderId)) : null;
+          return {
+            folders: list,
+            _foldersListPartial: Boolean(bf?.partial),
+            _foldersLoadedOnce: Boolean(list.length > 0 && !bf?.partial),
+            activeFolder: matched ? { ...matched } : null
+          };
+        })(),
         pinnedDomains: new Set(),
         watchlistDomains: new Set(),
         watchlistCreators: new Set(),
@@ -34,8 +46,6 @@ export function getDomainsClientStateMembers() {
           avg_pins_per_url: null
         },
         linklessSummary: null,
-        folders: [],
-        _foldersLoadedOnce: false,
         _leaderboardLoadedOnce: false,
         totalDomains: 0,
         currentPage: 1,
@@ -161,17 +171,37 @@ export function getDomainsClientStateMembers() {
               }
             } catch (_) {}
           }
+          const bootFolders = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+            ? window.PAE.getBootstrapSlice('folders')
+            : (typeof window !== 'undefined' ? (window.__PAE_SSR_BOOTSTRAP__?.slices?.folders ?? null) : null);
+          if (bootFolders && Array.isArray(bootFolders.folders)) {
+            this.folders = bootFolders.folders;
+            this._foldersListPartial = Boolean(bootFolders.partial);
+            if (!bootFolders.partial) this._foldersLoadedOnce = true;
+            if (this.scopedFolderId) {
+              const matched = bootFolders.folders.find((f) => String(f?.id) === String(this.scopedFolderId));
+              if (matched) this.activeFolder = this.activeFolder ? { ...matched, ...this.activeFolder } : { ...matched };
+            }
+          }
+          const hasBootHeader = Boolean(
+            this.scopedFolderId && this.activeFolder && this.activeFolder.header_counts
+            && String(this.activeFolder.id) === String(this.scopedFolderId)
+          );
           if (this.scopedFolderId) {
             this.selectedFolderId = String(this.scopedFolderId);
-            this.fetchPinnedDomains();
-            (async () => {
-              const res = await this.paeApiJson('/api/folders/' + encodeURIComponent(this.scopedFolderId));
-              if (res.ok) {
-                const data = res.data;
-                if (data && data.folder) this.activeFolder = data.folder;
-                else if (data && data.id) this.activeFolder = data;
-              }
-            })();
+            if (!(hasBootHeader && Number(this.activeFolder.header_counts.pinned_domain_count) === 0)) {
+              this.fetchPinnedDomains();
+            }
+            if (!hasBootHeader) {
+              (async () => {
+                const res = await this.paeApiJson('/api/folders/' + encodeURIComponent(this.scopedFolderId));
+                if (res.ok) {
+                  const data = res.data;
+                  if (data && data.folder) this.activeFolder = data.folder;
+                  else if (data && data.id) this.activeFolder = data;
+                }
+              })();
+            }
           }
           if (!this.scopedFolderId && this.selectedFolderId) { this.fetchPinnedDomains(); }
           this.$watch('selectedFolderId', (val) => { if (!this.scopedFolderId) this.fetchPinnedDomains(val); });
@@ -198,7 +228,9 @@ export function getDomainsClientStateMembers() {
             }
           }
 
-          this.fetchFolders();
+          if (!this.scopedFolderId || !this.activeFolder) {
+            this.fetchFolders();
+          }
           if (initialDossierDomain) {
             this.openDossier(initialDossierDomain, false);
           } else {

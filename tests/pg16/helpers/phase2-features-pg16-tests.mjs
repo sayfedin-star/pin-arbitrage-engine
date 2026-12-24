@@ -21,6 +21,7 @@ import { recheckPinAnnotationsZeroCookie } from '../../../src/modules/pins/annot
 import { getScopedTaxonomyIntelligence, getScopedTaxonomyPins } from '../../../src/modules/keywords/scoped-taxonomy-engine.mjs';
 import { updateFolder, getFolder } from '../../../src/modules/keywords/folders-crud.mjs';
 import { listFolderSelectors } from '../../../src/modules/keywords/folders-read.mjs';
+import { refreshFolderSummaryStats } from '../../../src/modules/keywords/folder-summary-stats.mjs';
 import { calculateFolderCrossover } from '../../../src/modules/keywords/folders-crossover.mjs';
 import { removeCampaignTrackedPin, bulkDismissCampaignTrackedPins } from '../../../src/modules/workspaces/campaign-tracking-service.mjs';
 import { listCampaignPinGraphSeeds } from '../../../src/modules/workspaces/pin-graph-seeds-service.mjs';
@@ -395,6 +396,7 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     assert.equal(seeds.find((s) => s.seed_pin_id === pActive1)?.status, 'crawled', 'Crawled manual seed must auto-upgrade status to crawled');
     const autoSeed = seeds.find((s) => s.seed_pin_id === pSeedAuto);
     assert.deepEqual([autoSeed?.is_manual, autoSeed?.can_remove, autoSeed?.status], [false, false, 'crawled']);
+    await refreshFolderSummaryStats(tx, ws.id, [fMain.id]);
     const folderDet = await getFolder(tx, fMain.id, { workspaceId: ws.id, bypassCache: true });
     assert.equal('tracked_only_pins_count' in folderDet, false);
     assert.ok(folderDet.header_counts && typeof folderDet.header_counts.taxonomy_terms_count === 'number');
@@ -423,6 +425,7 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     const [wlStill] = await tx`SELECT COUNT(*)::int AS cnt FROM public.workspace_watchlist WHERE workspace_id = ${ws.id} AND entity_key = ${pNbDismiss};`;
     const [sibStill] = await tx`SELECT is_active FROM public.campaign_tracked_pins WHERE folder_id = ${fSib.id} AND workspace_id = ${ws.id} AND pin_id = ${pRelDismiss};`;
     assert.deepEqual([wlStill.cnt, sibStill.is_active], [1, true], 'Campaign dismiss must leave workspace_watchlist and sibling campaigns untouched');
+    await refreshFolderSummaryStats(tx, ws.id, [fMain.id]);
     const folderAfter = await getFolder(tx, fMain.id, { workspaceId: ws.id, bypassCache: true });
     const overviewAfter = await calculateFolderCrossover(tx, fMain.id, { workspaceId: ws.id, refresh: true, window: '3d', page: 1, limit: 25 });
     const seedsAfter = await listCampaignPinGraphSeeds(tx, { folderId: fMain.id, workspaceId: ws.id });

@@ -26,6 +26,7 @@ import { computeCompetitorProfileMetrics } from '../src/modules/creators/competi
 import { trackCompetitor, syncCompetitorProfile } from '../src/modules/creators/competitors-profile-sync.mjs';
 import { persistCompetitorSyncArtifacts } from '../src/modules/creators/competitors-sync-persist.mjs';
 import { listCompetitors } from '../src/modules/creators/competitors-crud.mjs';
+import { createCreatorsCsvReadable } from '../src/modules/creators/competitors-crud-helpers.mjs';
 import { buildCreatorDetailResponse } from '../src/modules/creators/creator-detail-helpers.mjs';
 import {
   MAX_CREATOR_METRICS_SHARDS,
@@ -347,9 +348,9 @@ describe('100.3 Track 7 — Shared Formatters, 8-Column Creators Radar UI, Profi
     assert.ok(dashHtml.includes('hover:bg-rose-50') && dashHtml.includes('dark:hover:bg-rose-950/60'), 'Trash action button must carry explicit light & dark rose hover utilities');
     assert.ok(dashHtml.includes('text-rose-600 dark:text-rose-400'), 'Negative deltas must use rose red styling instead of muted gray');
 
-    // 5. Live VM verification: formatters, boards_desc sort, CSV export, Watchlist toggle, snapshot net-change, Alpine bindings
-    let exportedCsv = null;
+    // 5. Live VM verification: formatters, server boards_desc/last_pin_desc sort, streaming CSV export, Watchlist toggle, snapshot net-change, Alpine bindings
     const wlRequests = [];
+    const reqUrls = [];
     const rig = instantiateStudioWithShell({
       shellCode: PAE_SHELL_TEXT,
       cmdCode: getClientJsAsset('command-palette').code,
@@ -357,8 +358,21 @@ describe('100.3 Track 7 — Shared Formatters, 8-Column Creators Radar UI, Profi
       factoryExpr: 'dashboardApp()',
       pathname: '/creators',
       fetchImpl: async (url, opts = {}) => {
-        wlRequests.push({ url: String(url), method: String(opts.method || 'GET').toUpperCase(), body: opts.body ? JSON.parse(opts.body) : null });
-        return new Response(JSON.stringify({ success: true, item: { id: 71, entity_key: 'giant_60m', sweep_mode: 'metrics_only', is_paused: false } }), {
+        const u = String(url);
+        const method = String(opts.method || 'GET').toUpperCase();
+        reqUrls.push(u);
+        if (u.startsWith('/api/watchlist')) {
+          wlRequests.push({ url: u, method, body: opts.body ? JSON.parse(opts.body) : null });
+          return new Response(JSON.stringify({ success: true, item: { id: 71, entity_key: 'giant_60m', sweep_mode: 'metrics_only', is_paused: false } }), {
+            status: 200, headers: { 'content-type': 'application/json' }
+          });
+        }
+        if (u.includes('format=csv')) {
+          return new Response('Creator,Total audience,24h Gain,Impressions,24h Delta,Total Pins,Total Boards,Last Pin (UTC),Domain\n@giant_60m,60154441,532571,33057918,-101205,1800,88,—,giant.example.com\n', {
+            status: 200, headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="creators_radar_2026-12-24.csv"' }
+          });
+        }
+        return new Response(JSON.stringify({ success: true, competitors: [], total: 0, page: 1, limit: 10, total_pages: 1 }), {
           status: 200, headers: { 'content-type': 'application/json' }
         });
       }
@@ -405,21 +419,28 @@ describe('100.3 Track 7 — Shared Formatters, 8-Column Creators Radar UI, Profi
     assert.equal(F.formatScheduleTimestamp(utcBoundary), 'Jan 1, 2026');
     assert.ok(F.formatShortTimestamp(utcBoundary).startsWith('Jan 1') && F.formatShortTimestamp(utcBoundary).endsWith('UTC'));
     assert.ok(F.formatCookieCheckedAt(utcBoundary).includes('Jan 1, 2026') && F.formatCookieCheckedAt(utcBoundary).endsWith('UTC'));
-    app.competitors = [
-      { id: 1, username: 'small_boards', monthly_reach: 500_000, delta_reach_24h: 1000, profile_views: 900_000, delta_views_24h: -500, total_pins: 200, total_boards: 6, last_pin_at: '2026-12-19T14:05:00.000Z', website_url: 'https://small.example.com' },
-      { id: 2, username: 'giant_60m', monthly_reach: 60_154_441, delta_reach_24h: 532_571, profile_views: 33_057_918, delta_views_24h: -101_205, total_pins: 1800, total_boards: 88, last_pin_at: null, website_url: 'https://giant.example.com' }
+    const sampleCreators = [
+      { id: 2, username: 'giant_60m', monthly_reach: 60_154_441, delta_reach_24h: 532_571, profile_views: 33_057_918, delta_views_24h: -101_205, total_pins: 1800, total_boards: 88, last_pin_at: null, website_url: 'https://giant.example.com' },
+      { id: 1, username: 'small_boards', monthly_reach: 500_000, delta_reach_24h: 1000, profile_views: 900_000, delta_views_24h: -500, total_pins: 200, total_boards: 6, last_pin_at: '2026-12-19T14:05:00.000Z', website_url: 'https://small.example.com' }
     ];
-    app.competitorSort = 'last_pin_desc';
-    assert.deepEqual(Array.from(app.filteredCompetitors, (c) => c.username), ['small_boards', 'giant_60m']);
-    app.competitorSort = 'boards_desc';
-    assert.deepEqual(Array.from(app.filteredCompetitors, (c) => c.username), ['giant_60m', 'small_boards']);
-    app.paeExportCsv = (fname, rows, opts) => { exportedCsv = { fname, rows, headers: opts.headers }; };
-    app.exportCompetitorsCsv();
-    assert.deepEqual(Array.from(exportedCsv.headers), ['Creator', 'Total audience', '24h Gain', 'Impressions', '24h Delta', 'Total Pins', 'Total Boards', 'Last Pin (UTC)', 'Domain']);
-    assert.deepEqual([exportedCsv.rows[0][6], exportedCsv.rows[0][7], exportedCsv.rows[1][7]], [88, '—', '2026-12-19 14:05 UTC']);
+    assert.equal('filteredCompetitors' in app, false, 'PR #43: client-side filteredCompetitors must be removed');
+    await app.setCompetitorSort('last_pin_desc');
+    await app.setCompetitorSort('boards_desc');
+    assert.ok(reqUrls.some((u) => u.startsWith('/api/creators?') && u.includes('sort=last_pin_desc')), 'setCompetitorSort(last_pin_desc) must query server SQL sort');
+    assert.ok(reqUrls.some((u) => u.startsWith('/api/creators?') && u.includes('sort=boards_desc')), 'setCompetitorSort(boards_desc) must query server SQL sort');
+    assert.equal(await app.exportCompetitorsCsv(), true);
+    assert.ok(reqUrls.some((u) => u.startsWith('/api/creators?') && u.includes('format=csv') && u.includes('sort=boards_desc')));
+    const csvChunks = [];
+    for await (const chunk of createCreatorsCsvReadable({ firstRows: sampleCreators, firstHasMore: false, fetchChunk: async () => ({ rows: [], hasMore: false }) })) {
+      csvChunks.push(String(chunk));
+    }
+    const csvLines = csvChunks.join('').trim().split('\n');
+    assert.equal(csvLines[0], '"Creator","Total audience","24h Gain","Impressions","24h Delta","Total Pins","Total Boards","Last Pin (UTC)","Domain"');
+    assert.ok(csvLines[1].includes('"88","—","giant.example.com"') && csvLines[2].includes('"6","2026-12-19 14:05 UTC","small.example.com"'));
 
     // One-click Bookmark toggle defaults to metrics_only
-    await app.toggleCreatorWatchlist(app.competitors[1]);
+    app.competitors = sampleCreators;
+    await app.toggleCreatorWatchlist(sampleCreators[0]);
     assert.deepEqual(wlRequests[0].body, { entity_type: 'creator', entity_key: 'giant_60m', sweep_mode: 'metrics_only' });
     assert.equal(app.isCreatorWatchlisted('giant_60m'), true);
 

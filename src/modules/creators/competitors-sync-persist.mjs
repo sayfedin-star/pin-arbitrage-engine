@@ -23,8 +23,8 @@ export async function persistCompetitorSyncArtifacts(sql, {
   if (!updated) return;
 
   const pinAgg = {
-    delta_reach_24h: deltas.deltaReach24h ?? 0, reach_delta_7d: deltas.reachDelta7d ?? 0,
-    delta_views_24h: deltas.deltaViews24h ?? 0, views_delta_7d: deltas.viewsDelta7d ?? 0,
+    delta_reach_24h: deltas.deltaReach24h ?? 0, delta_reach_3d: deltas.deltaReach3d ?? 0, reach_delta_7d: deltas.reachDelta7d ?? 0,
+    delta_views_24h: deltas.deltaViews24h ?? 0, delta_views_3d: deltas.deltaViews3d ?? 0, views_delta_7d: deltas.viewsDelta7d ?? 0,
     delta_pins_24h: deltas.deltaPins24h ?? 0, pins_delta_7d: deltas.pinsDelta7d ?? 0,
     delta_boards_24h: deltas.deltaBoards24h ?? 0, boards_delta_7d: deltas.boardsDelta7d ?? 0
   };

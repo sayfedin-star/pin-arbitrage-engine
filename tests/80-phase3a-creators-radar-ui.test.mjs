@@ -446,13 +446,17 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
       fetchImpl: async (url, method) => (url.startsWith('/api/folders/15/creators') && method === 'GET'
         ? makeJsonRes({
           success: true, folder_id: 15, auto_discover_creators: true, vault_scope: 'high_signal',
-          creators: Array.from({ length: 12 }, (_, i) => ({
+          creators: Array.from({ length: 10 }, (_, i) => ({
             id: i === 0 ? 'serp_auto_0' : String(100 + i), competitor_id: i === 0 ? null : (100 + i),
             username: i === 0 ? 'auto_0' : `linked_${i}`, campaign_pins_count: 5 + i,
             is_origin_creator: i % 2 === 0, is_saved_by_pinner: i % 2 === 1,
             is_linked: i !== 0, auto_discovered: i === 0, total_pins: i === 0 ? null : 20, total_boards: i === 0 ? null : 3
           })),
-          pagination: { page: 1, limit: 12, total: 12, total_pages: 1 },
+          total: 12,
+          limit: 10,
+          offset: 0,
+          has_more: true,
+          pagination: { page: 1, limit: 10, offset: 0, total: 12, total_pages: 2, has_more: true },
           totals: { total_creators: 12, combined_audience: 0, combined_impressions: 0, combined_pins: 220, avg_pinning_cadence: 0 }
         })
         : makeJsonRes({ success: true }))
@@ -462,6 +466,7 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
     app.confirmAction = async () => true;
     await app.loadFolderCreators('15');
     assert.deepEqual([app.competitorPageSize, app.paginatedCompetitors.length, app.totalCompetitorPages], [10, 10, 2]);
+    assert.ok(requests.some((r) => r.url.startsWith('/api/folders/15/creators?') && r.url.includes('limit=10') && r.url.includes('page=1')));
     assert.deepEqual([app.formatNumber(app.competitors[0].total_pins), app.formatNumber(app.competitors[0].total_boards)], ['—', '—']);
     app.activeCreator = { username: 'no_lp', last_pin_at: null };
     app.activeCreatorDetail = { last_pin_at: null, profile: { last_pin_at: null, last_pin_date: 'Apr 1, 2026' } };
