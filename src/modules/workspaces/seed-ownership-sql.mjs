@@ -291,13 +291,62 @@ export function buildCampaignUnifiedSeedsCteSql(
 /**
  * Emits a SQL CTE `(folder_id, pin_graph_seeds_count)` computing the exact deduplicated count
  * matching `buildCampaignUnifiedSeedsCteSql` 1:1.
+ *
+ * When `folderPinsCteName` is provided, emits a lean 3-branch `COUNT(DISTINCT seed_pin_id)`
+ * union reusing `folderPinsCteName` (`WHERE fp.has_non_related = TRUE`) joined directly to
+ * `cluster_seeds` (`last_crawled_at IS NOT NULL`), avoiding a second `keyword_serp_positions`
+ * scan and avoiding `_crawled_cs AS MATERIALIZED` overhead. Optional `cpgsWhereSql` (alias `s`)
+ * and `ctpWhereSql` (alias `ct`) let callers hit `(workspace_id, folder_id)` indexes directly.
  */
 export function buildCampaignUnifiedSeedCountsCteSql(
   sql,
   workspaceId,
-  { foldersCteName = 'scoped_folders', cteName = 'pin_graph_seed_counts' } = {}
+  {
+    foldersCteName = 'scoped_folders',
+    cteName = 'pin_graph_seed_counts',
+    folderPinsCteName = null,
+    cpgsWhereSql = null,
+    ctpWhereSql = null
+  } = {}
 ) {
   const outCte = assertSafeTableAlias(cteName);
+
+  if (folderPinsCteName !== null && folderPinsCteName !== undefined) {
+    const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+    const fCteRef = rawSqlRef(sql, assertSafeTableAlias(foldersCteName));
+    const fpCteRef = rawSqlRef(sql, assertSafeTableAlias(folderPinsCteName));
+    const effCpgsWhereSql = cpgsWhereSql || sql`s.workspace_id = ${wid}`;
+    const effCtpWhereSql = ctpWhereSql || sql`ct.workspace_id = ${wid}`;
+
+    return sql`
+      ${rawSqlRef(sql, outCte)} AS (
+        SELECT u.folder_id, COUNT(DISTINCT u.seed_pin_id)::int AS pin_graph_seeds_count
+        FROM (
+          SELECT s.folder_id, s.seed_pin_id
+          FROM campaign_pin_graph_seeds s
+          JOIN ${fCteRef} sf ON sf.id = s.folder_id
+          WHERE ${effCpgsWhereSql}
+            AND s.seed_pin_id <> ''
+          UNION ALL
+          SELECT fp.folder_id, fp.pin_id AS seed_pin_id
+          FROM ${fpCteRef} fp
+          JOIN cluster_seeds cs ON cs.pin_id = fp.pin_id AND cs.last_crawled_at IS NOT NULL
+          WHERE fp.has_non_related = TRUE
+            AND fp.pin_id <> ''
+          UNION ALL
+          SELECT ct.folder_id, ct.pin_id AS seed_pin_id
+          FROM campaign_tracked_pins ct
+          JOIN ${fCteRef} sf ON sf.id = ct.folder_id
+          JOIN cluster_seeds cs ON cs.pin_id = ct.pin_id AND cs.last_crawled_at IS NOT NULL
+          WHERE ${effCtpWhereSql}
+            AND ct.is_active = TRUE
+            AND ct.pin_id <> ''
+        ) u
+        GROUP BY u.folder_id
+      )
+    `;
+  }
+
   const rawEntriesCte = `${outCte}_entries`;
   const entriesSql = buildCampaignUnifiedSeedsCteSql(sql, workspaceId, {
     foldersCteName,

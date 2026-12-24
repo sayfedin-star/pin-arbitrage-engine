@@ -1,10 +1,10 @@
 /**
  * src/lib/hydration-sql.mjs
  *
- * Layer L1 Shared PostgreSQL Anti-Hydration Jump Predicate SSOT (`<= 160 NL`, 0 upward imports).
+ * Layer L1 Shared PostgreSQL Anti-Hydration, Day-1 Anchor & Fast Velocity SQL SSOT (`<= 240 NL`, 0 upward imports).
  * Achieves 1:1 parity with `evaluateCanonicalHydrationRules` & `isRepinHydrationJump`
  * in `src/lib/math-hydration.mjs` across BOTH read paths (`allowNullPrev: true`) and
- * write paths (`allowNullPrev: false`).
+ * write paths (`allowNullPrev: false`), plus shared O(1) `ump` Day-1 & ceiling-clamped velocity SQL.
  */
 
 export const PINTEREST_SAVE_CEILING_CAP = 25000;
@@ -137,4 +137,95 @@ export function buildRepinHydrationJumpPredSql({
           ${saveDelegationSql ? `OR (${prevSaves} IS NOT NULL AND ${curSaves} IS NOT NULL AND ${saveDelegationSql})` : ''}
           OR ${repinGrowthRulesSql}
         ))`;
+}
+
+/**
+ * Canonical PostgreSQL boolean predicate for Day-1 / single-day anchor velocity blocking.
+ *
+ * - Default (`blockNullAnchor = true`, `blockTodayAnchor = false`): Two-Tier lateral callers
+ *   (`workspace-velocity-lateral-sql.mjs`) that escalate NULL `last_scraped_at` or shared-earlier
+ *   pins to `pins_daily_metrics`.
+ * - Opt-in `blockTodayAnchor = true` (with `blockNullAnchor = false` or `true`): O(1) `ump`
+ *   callers (`folders-crossover-page-sql.mjs`) where `last_scraped_at` may be NULL so an anchor
+ *   date of today (UTC) must immediately block `fast_vel_24h` / `fast_repins_24h`.
+ */
+export function buildDay1AnchorBlockedSql({
+  anchorDateExpr,
+  lastScrapedAtExpr,
+  firstDiscoveredAtExpr = null,
+  blockNullAnchor = true,
+  blockTodayAnchor = false
+}) {
+  const anchorDate = `(${anchorDateExpr})::date`;
+  const clauses = [];
+  if (blockNullAnchor) {
+    clauses.push(`${anchorDate} IS NULL`);
+  }
+  if (blockTodayAnchor) {
+    clauses.push(`(${anchorDate} IS NOT NULL AND ${anchorDate} >= (NOW() AT TIME ZONE 'UTC')::date)`);
+  }
+  clauses.push(
+    blockNullAnchor
+      ? `(${lastScrapedAtExpr} IS NOT NULL AND (${lastScrapedAtExpr} AT TIME ZONE 'UTC')::date <= ${anchorDate})`
+      : `(${lastScrapedAtExpr} IS NOT NULL AND ${anchorDate} IS NOT NULL AND (${lastScrapedAtExpr} AT TIME ZONE 'UTC')::date <= ${anchorDate})`
+  );
+  if (firstDiscoveredAtExpr) {
+    clauses.push(
+      `(${firstDiscoveredAtExpr} IS NOT NULL AND ${lastScrapedAtExpr} IS NOT NULL AND (${lastScrapedAtExpr} AT TIME ZONE 'UTC')::date <= (${firstDiscoveredAtExpr} AT TIME ZONE 'UTC')::date)`
+    );
+  }
+  return `(\n            ${clauses.join('\n            OR ')}\n          )`;
+}
+
+/**
+ * Canonical O(1) `ump` ceiling-clamped velocity projection applying `PINTEREST_METRIC_CEILING`
+ * both-endpoint suppression (`latest >= 10,000,001` OR `latest - delta >= 10,000,001` -> `0`)
+ * and `LEAST(DAILY_VELOCITY_CAP, GREATEST(0, ...))` clamping for `double precision` or `bigint`.
+ */
+export function buildFastUmpVelocityExprSql({
+  countExpr,
+  velExpr = null,
+  deltaExpr = null,
+  blockedExpr = null,
+  outputType = 'double precision'
+}) {
+  const isBigint = outputType === 'bigint';
+  const castType = isBigint ? 'bigint' : 'double precision';
+  const cap = DAILY_VELOCITY_CAP;
+  const ceil = PINTEREST_METRIC_CEILING;
+  const blockedBranch = blockedExpr ? `\n            WHEN ${blockedExpr} THEN NULL::${castType}` : '';
+
+  if (isBigint) {
+    const rawValExpr = (deltaExpr && velExpr)
+      ? `COALESCE(${deltaExpr}, CASE WHEN ${velExpr} IS NOT NULL THEN ROUND((${velExpr})::numeric)::bigint ELSE NULL::bigint END)`
+      : (deltaExpr
+        ? `(${deltaExpr})::bigint`
+        : `CASE WHEN ${velExpr} IS NOT NULL THEN ROUND((${velExpr})::numeric)::bigint ELSE NULL::bigint END`);
+    const baselineDeltaExpr = (deltaExpr && velExpr)
+      ? `COALESCE(${deltaExpr}, ROUND((${velExpr})::numeric)::bigint, 0)`
+      : (deltaExpr
+        ? `COALESCE((${deltaExpr})::bigint, 0)`
+        : `COALESCE(ROUND((${velExpr})::numeric)::bigint, 0)`);
+    return `CASE${blockedBranch}
+            WHEN ${rawValExpr} IS NULL THEN NULL::bigint
+            WHEN ${countExpr} >= ${ceil}
+              OR (${countExpr} IS NOT NULL
+                AND (${countExpr} - ${baselineDeltaExpr}) >= ${ceil})
+              THEN 0::bigint
+            ELSE LEAST(${cap}::bigint, GREATEST(0::bigint, ${rawValExpr}))
+          END`;
+  }
+
+  const effVelExpr = velExpr || deltaExpr;
+  const baselineDeltaExpr = deltaExpr
+    ? `COALESCE(${deltaExpr}, ROUND((${effVelExpr})::numeric)::bigint, 0)`
+    : `COALESCE(ROUND((${effVelExpr})::numeric)::bigint, 0)`;
+  return `CASE${blockedBranch}
+            WHEN ${effVelExpr} IS NULL THEN NULL::double precision
+            WHEN ${countExpr} >= ${ceil}
+              OR (${countExpr} IS NOT NULL
+                AND (${countExpr} - ${baselineDeltaExpr}) >= ${ceil})
+              THEN 0::double precision
+            ELSE LEAST(${cap}::double precision, GREATEST(0::double precision, ${effVelExpr}))
+          END`;
 }
