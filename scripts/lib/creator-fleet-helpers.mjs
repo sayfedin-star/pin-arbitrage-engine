@@ -16,8 +16,14 @@ import {
   trackedCreatorPinWatchlistGuardSql
 } from '../../src/lib/sql-guards.mjs';
 import { creatorNotRemoved404Sql, lookupCreatorNonBusinessCacheBatch } from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
+import { creatorNotPersonalStatusSql } from '../../src/modules/workspaces/entity-status-sql.mjs';
 import { redactCreator } from '../../src/lib/ci-redaction.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
+import {
+  stage2TrackedPinEligibilitySql,
+  stage2FolderEligibilityJoinsSql,
+  stage2FolderEligibilityWhereSql
+} from './creator-velocity-context.mjs';
 import {
   parseTargetAccountsCsv,
   queryConsolidateCreatorMatrix,
@@ -194,16 +200,19 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
   const cleanFid = toPositiveIntOrNull(folderId);
   const fullSweepDueSql = buildFullSweepDuePredicateSql(sql, { workspaceId, folderId: cleanFid });
   const notRemoved404Sql = creatorNotRemoved404Sql(sql, 'cp');
+  const notPersonalSql = creatorNotPersonalStatusSql(sql, 'cp');
   const folderScopeSql = cleanFid !== null
     ? sql`EXISTS (
         SELECT 1
         FROM folder_competitor_items fci
         JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
+        ${stage2FolderEligibilityJoinsSql(sql, { fciAlias: 'fci', cpAlias: 'cp' })}
         WHERE fci.competitor_id = cp.id
           AND fci.folder_id = ${cleanFid}
           AND fci.is_active = TRUE
           AND (${workspaceId}::int IS NULL OR kf.workspace_id = ${workspaceId})
           AND ${activeCreatorFolderFilterSql(sql, 'kf')}
+          AND ${stage2FolderEligibilityWhereSql(sql, { fciAlias: 'fci' })}
       )`
     : sql`(
         EXISTS (
@@ -221,6 +230,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
           JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
           WHERE fci.competitor_id = cp.id
             AND fci.is_active = TRUE
+            AND fci.tracking_mode = 'full_sweep'
             AND (${workspaceId}::int IS NULL OR kf.workspace_id = ${workspaceId})
             AND ${activeCreatorFolderFilterSql(sql, 'kf')}
         )
@@ -229,11 +239,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
           WHERE (${workspaceId}::int IS NULL OR wctp.workspace_id = ${workspaceId})
             AND wctp.competitor_id = cp.id
             AND wctp.is_active = TRUE
-            AND (
-              EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = wctp.workspace_id AND fci_w.competitor_id = cp.id AND fci_w.is_active = TRUE)
-              OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND ww_w.entity_key = cp.username)
-            )
-            AND ${trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
+            AND ${stage2TrackedPinEligibilitySql(sql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
         )
       )`;
 
@@ -245,6 +251,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
       cp.last_synced_at
     FROM competitor_profiles cp
     WHERE ${notRemoved404Sql}
+      AND ${notPersonalSql}
       AND ${folderScopeSql}
     ORDER BY
       (CASE WHEN ${fullSweepDueSql} THEN 0 ELSE 1 END) ASC,

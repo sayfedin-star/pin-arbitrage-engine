@@ -17,13 +17,15 @@ import { creatorNotPersonalStatusSql } from '../../src/modules/workspaces/entity
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import {
   activeCreatorFolderFilterSql,
-  watchlistCreatorActivePredicateSql,
-  trackedCreatorPinWatchlistGuardSql
+  watchlistCreatorActivePredicateSql
 } from '../../src/lib/sql-guards.mjs';
 import { redactCreator, redactText } from '../../src/lib/ci-redaction.mjs';
 import {
   resolveCreatorSyncBounds,
-  stampWatchlistCreatorSweep
+  stampWatchlistCreatorSweep,
+  stage2TrackedPinEligibilitySql,
+  stage2FolderEligibilityJoinsSql,
+  stage2FolderEligibilityWhereSql
 } from './creator-velocity-context.mjs';
 import { runPhase1ABatchPulse } from './creator-velocity-phase1a.mjs';
 import {
@@ -75,11 +77,13 @@ export async function resolveAssignedAccountIds(dbSql, cfg) {
         FROM folder_competitor_items fci
         JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
         JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+        ${stage2FolderEligibilityJoinsSql(dbSql, { fciAlias: 'fci', cpAlias: 'cp' })}
         WHERE fci.folder_id = ${cfg.folderIdInput}
           AND fci.is_active = TRUE
           ${fciWidSql}
           ${kfWidSql}
           AND ${activeCreatorFolderFilterSql(dbSql, 'kf')}
+          AND ${stage2FolderEligibilityWhereSql(dbSql, { fciAlias: 'fci' })}
           AND ${creatorNotRemoved404Sql(dbSql, 'cp')}
           AND ${creatorNotPersonalStatusSql(dbSql, 'cp')}
       )
@@ -104,6 +108,7 @@ export async function resolveAssignedAccountIds(dbSql, cfg) {
       FROM folder_competitor_items fci
       JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
       WHERE fci.is_active = TRUE
+        AND fci.tracking_mode = 'full_sweep'
         ${fciWidSql}
         ${kfWidSql}
         AND ${activeCreatorFolderFilterSql(dbSql, 'kf')}
@@ -113,11 +118,7 @@ export async function resolveAssignedAccountIds(dbSql, cfg) {
       JOIN competitor_profiles cp_t ON cp_t.id = wctp.competitor_id
       WHERE wctp.is_active = TRUE
         ${wctpWidSql}
-        AND (
-          EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = wctp.workspace_id AND fci_w.competitor_id = wctp.competitor_id AND fci_w.is_active = TRUE)
-          OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND ww_w.entity_key = cp_t.username AND ww_w.is_paused = FALSE)
-        )
-        AND ${trackedCreatorPinWatchlistGuardSql(dbSql, { wctpAlias: 'wctp', cpAlias: 'cp_t' })}
+        AND ${stage2TrackedPinEligibilitySql(dbSql, { wctpAlias: 'wctp', cpAlias: 'cp_t' })}
     ),
     ordered_creators AS (
       SELECT cp.id, (ROW_NUMBER() OVER (ORDER BY cp.id ASC) - 1) AS row_idx
