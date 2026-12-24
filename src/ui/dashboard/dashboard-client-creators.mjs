@@ -4,7 +4,7 @@
  * Creators Radar & Campaign Creators single-request server-side SQL pagination
  * (`[10, 25, 50]` page sizes, default `10/page`), complete `linked_ids` hydration
  * for Assign Existing modal, Role/Surface/Filter controls, folder assignment, and
- * dismissal (`dismissed_creators`). Strictly <= 418 NL.
+ * relational creator dismissal (`workspace_dismissed_creators`). Strictly <= 418 NL.
  */
 import { getDashboardClientCreatorActionsMembers } from './dashboard-client-creator-actions.mjs';
 

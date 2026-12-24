@@ -40,8 +40,9 @@ export function buildCreatorCeilingDeltaExprSql(sql, { incomingMetricCol, incomi
 }
 
 /**
- * Deduplicates and sorts `records` by `competitor_id ASC`, then batch-upserts daily
- * `competitor_history_snapshots` rows with canonical `10M+` ceiling retention and HOT guard.
+ * Deduplicates `records` by `competitor_id`, then batch-upserts daily `competitor_history_snapshots`
+ * rows in `cp.username ASC` order (aligning FK `FOR KEY SHARE` locks with `DELETE` `FOR UPDATE`
+ * locks) with canonical `10M+` ceiling retention and HOT guard.
  */
 export async function upsertCompetitorHistorySnapshotsBatchSql(
   sql,
@@ -93,7 +94,7 @@ export async function upsertCompetitorHistorySnapshotsBatchSql(
       total_pins, total_boards, recorded_date, metadata
     )
     SELECT
-      u.competitor_id,
+      cp.id,
       CASE WHEN u.monthly_reach IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} ELSE u.monthly_reach END,
       CASE WHEN u.profile_views IN (${PINTEREST_CLAMP_VALUE}, ${PINTEREST_CEILING_VALUE}) THEN ${PINTEREST_CEILING_VALUE} ELSE u.profile_views END,
       u.follower_count,
@@ -105,7 +106,8 @@ export async function upsertCompetitorHistorySnapshotsBatchSql(
       competitor_id int, monthly_reach bigint, profile_views bigint,
       follower_count int, total_pins int, total_boards int, snap_meta jsonb
     )
-    ORDER BY u.competitor_id ASC
+    JOIN competitor_profiles cp ON cp.id = u.competitor_id
+    ORDER BY cp.username ASC, cp.id ASC
     ON CONFLICT (competitor_id, recorded_date) DO UPDATE SET
       monthly_reach = ${reachExpr()},
       profile_views = ${viewsExpr()},

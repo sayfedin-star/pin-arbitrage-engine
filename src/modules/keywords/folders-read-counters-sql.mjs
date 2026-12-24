@@ -8,17 +8,22 @@
  */
 
 import { interestSlugPgExprSql } from '../../domain/interest-slug.mjs';
-import { RESERVED_PINTEREST_HANDLES } from '../../domain/normalizers.mjs';
 import {
   canonicalExternalDomainSql,
   eligibleExternalDomainSql
 } from '../../domain/pin-intelligence-domain.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
-import { creatorIsPersonalSql } from '../workspaces/entity-status-sql.mjs';
-import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
-
-const ALL_RESERVED_CREATOR_HANDLES = Object.freeze(Array.from(RESERVED_PINTEREST_HANDLES));
+import { buildFolderNotDismissedCreatorSql } from '../workspaces/creator-dismissals-sql.mjs';
+import {
+  creatorIsPersonalProfileHandleSql,
+  creatorIsPersonalSql
+} from '../workspaces/entity-status-sql.mjs';
+import { buildValidCreatorHandleWhereSql } from '../fanout/creator-metrics-due-sql.mjs';
+import {
+  buildPinCreatorProjectedColsSql,
+  buildPinCreatorRawHandlesLateralSql
+} from './campaign-creators-surface-sql.mjs';
 
 export function buildFolderScopedHeaderCtesSql(sql, { wid, isSingle, fid, folderIds = null, projectId }) {
   const hasFolderIds = !isSingle && Array.isArray(folderIds) && folderIds.length > 0;
@@ -48,19 +53,7 @@ export function buildFolderScopedHeaderCtesSql(sql, { wid, isSingle, fid, folder
           CASE WHEN jsonb_typeof(ws_sf.extraction_targets) = 'object' AND jsonb_typeof(ws_sf.extraction_targets->'taxonomy_scope_include_related') = 'boolean'
             THEN (ws_sf.extraction_targets->>'taxonomy_scope_include_related')::boolean ELSE NULL END,
           TRUE
-        ) AS include_related,
-        CASE
-          WHEN jsonb_typeof(f_sf.metadata) = 'object' AND jsonb_typeof(f_sf.metadata->'dismissed_creators') = 'array'
-            THEN COALESCE((
-              SELECT ARRAY_AGG(DISTINCT norm_dc)
-              FROM (
-                SELECT NULLIF(LOWER(TRIM(BOTH FROM REPLACE(elem_dc, '@', ''))), '') AS norm_dc
-                FROM jsonb_array_elements_text(f_sf.metadata->'dismissed_creators') AS elem_dc
-              ) dc_rows
-              WHERE norm_dc IS NOT NULL
-            ), ARRAY[]::text[])
-          ELSE ARRAY[]::text[]
-        END AS dismissed_creators
+        ) AS include_related
       FROM keyword_folders f_sf
       LEFT JOIN workspace_settings ws_sf ON ws_sf.workspace_id = f_sf.workspace_id
       WHERE ${scopedWhereSql}
@@ -103,8 +96,29 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
   const canonicalFpDomainSql = canonicalExternalDomainSql(sql, 'fp_d.clean_domain');
   const canonicalPinnedDomainSql = canonicalExternalDomainSql(sql, 'fpd.domain');
   const eligibleDomainSql = eligibleExternalDomainSql(sql, 'd.domain');
-  const isPersonalHandleSql = creatorIsPersonalSql(sql, { cpAlias: 'cp_p', handleExpr: 'comb.clean_username' });
+  const isPersonalCacheHandleSql = creatorIsPersonalSql(sql, { cpAlias: null, handleExpr: 'comb.clean_username' });
   const isPersonalFciSql = creatorIsPersonalSql(sql, { cpAlias: 'cp_fci', handleExpr: 'cp_fci.username' });
+  const isPersonalProfilePinSql = creatorIsPersonalProfileHandleSql(sql, { handleExpr: 'pin_agg.clean_username' });
+  const pinCreatorColsSql = buildPinCreatorProjectedColsSql(sql, 'ump');
+  const pinHandlesSql = buildPinCreatorRawHandlesLateralSql(sql, {
+    umpAlias: 'fp',
+    lateralAlias: 'h',
+    projectedOfficialCol: 'domain_official_username'
+  });
+  const validPinHandleSql = buildValidCreatorHandleWhereSql(sql, 'pin_agg.clean_username');
+  const validFciHandleSql = buildValidCreatorHandleWhereSql(sql, 'cp_fci.username');
+  const notDismissedFolderSql = buildFolderNotDismissedCreatorSql(sql, {
+    workspaceId: wid,
+    folderIdExpr: 'pin_agg.folder_id',
+    usernameExpr: 'pin_agg.clean_username',
+    alias: 'wdc'
+  });
+  const notDismissedFciSql = buildFolderNotDismissedCreatorSql(sql, {
+    workspaceId: wid,
+    folderIdExpr: 'fci.folder_id',
+    usernameExpr: 'cp_fci.username',
+    alias: 'wdc_fci'
+  });
   const annSlugSql = interestSlugPgExprSql(sql, 'ann_terms.raw_tag');
   const kpSlugSql = interestSlugPgExprSql(sql, 'kp_terms.raw_term');
   const kfiScopeSql = isSingle
@@ -166,9 +180,8 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
           ELSE NULL::text
         END AS raw_clean_domain,
         ump.save_count,
-        NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(NULLIF(BTRIM(ump.pinner_username), ''), NULLIF(BTRIM(ump.creator_username), ''), ''), '@', ''))), '') AS saved_creator_key,
-        NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.origin_creator_username, ''), '@', ''))), '') AS origin_creator_key,
-        ump.visual_annotations
+        ump.visual_annotations,
+        ${pinCreatorColsSql}
       FROM dedup_folder_pins dfp
       JOIN scoped_folders sf ON sf.id = dfp.folder_id
       JOIN universal_master_pins ump ON ump.pin_id = dfp.pin_id
@@ -245,29 +258,23 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
         FROM (
           SELECT
             fp.folder_id,
-            ch.clean_username,
+            LOWER(TRIM(BOTH FROM REPLACE(h.raw_username, '@', ''))) AS clean_username,
             COUNT(DISTINCT fp.pin_id)::int AS pin_count,
             BOOL_OR(fp.has_non_vault_surface) AS has_active_pins,
             MAX(fp.save_count)::bigint AS top_pin_saves,
             MIN(fp.min_pin_rank)::int AS min_rank
           FROM folder_pins fp
-          CROSS JOIN LATERAL (
-            SELECT fp.saved_creator_key AS clean_username
-            WHERE fp.saved_creator_key IS NOT NULL
-            UNION ALL
-            SELECT fp.origin_creator_key AS clean_username
-            WHERE fp.origin_creator_key IS NOT NULL
-              AND fp.origin_creator_key <> COALESCE(fp.saved_creator_key, '')
-          ) ch
+          ${pinHandlesSql}
           WHERE fp.is_live_pin = TRUE
-            AND ch.clean_username !~ '^(preview_|__system_)'
-            AND ch.clean_username ~ '^[a-z0-9][a-z0-9._-]{1,49}$'
-            AND NOT (ch.clean_username = ANY(${ALL_RESERVED_CREATOR_HANDLES}::text[]))
-          GROUP BY fp.folder_id, ch.clean_username
+            AND h.raw_username IS NOT NULL AND h.raw_username <> ''
+          GROUP BY 1, 2
+          OFFSET 0
         ) pin_agg
-        JOIN scoped_folders sf_dc ON sf_dc.id = pin_agg.folder_id
-        WHERE (pin_agg.has_active_pins = TRUE OR pin_agg.pin_count >= 2 OR pin_agg.top_pin_saves >= 5 OR pin_agg.min_rank <= 50)
-          AND NOT (pin_agg.clean_username = ANY(sf_dc.dismissed_creators))
+        WHERE pin_agg.clean_username <> ''
+          AND (pin_agg.has_active_pins = TRUE OR pin_agg.pin_count >= 2 OR pin_agg.top_pin_saves >= 5 OR pin_agg.min_rank <= 50)
+          AND ${validPinHandleSql}
+          AND ${notDismissedFolderSql}
+          AND NOT ${isPersonalProfilePinSql}
         UNION
         SELECT fci.folder_id, cp_fci.username AS clean_username
         FROM folder_competitor_items fci
@@ -275,17 +282,13 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
         JOIN competitor_profiles cp_fci ON cp_fci.id = fci.competitor_id
         WHERE ${fciScopeSql}
           AND fci.is_active = TRUE
+          AND (COALESCE(fci.source, '') <> 'serp_auto' OR ${notDismissedFciSql})
           AND NOT COALESCE(${isPersonalFciSql}, FALSE)
           AND cp_fci.username IS NOT NULL
-          AND cp_fci.username !~ '^(preview_|__system_)'
-          AND cp_fci.username ~ '^[a-z0-9][a-z0-9._-]{1,49}$'
-          AND NOT (cp_fci.username = ANY(${ALL_RESERVED_CREATOR_HANDLES}::text[]))
+          AND ${validFciHandleSql}
       ) comb
-      LEFT JOIN competitor_profiles cp_p
-        ON cp_p.username = comb.clean_username
-       AND ${workspaceOwnsCreatorSql(sql, wid, 'cp_p')}
       WHERE comb.clean_username IS NOT NULL
-        AND NOT COALESCE(${isPersonalHandleSql}, FALSE)
+        AND NOT COALESCE(${isPersonalCacheHandleSql}, FALSE)
       GROUP BY comb.folder_id
     ),
     taxonomy_term_counts AS (

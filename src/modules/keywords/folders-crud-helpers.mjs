@@ -167,26 +167,20 @@ export function parseNullableTaxonomyIncludeRelated(raw) {
   throw createHttpError(400, 'taxonomy_scope_include_related must be a boolean or null.');
 }
 
-const GHOST_FOLDER_METADATA_KEYS = Object.freeze([
-  'status',
-  'auto_discover_creators',
-  'pause_competitors',
-  'pause_crawlers',
-  'is_crawler_paused',
-  'crawler_paused',
-  'block_fleet',
-  'block_gha_fleet',
-  'pause_newborn',
-  'serp_top_n_inherited',
-  'enable_serp_harvest',
-  'max_serp_pins',
-  'max_catalog_inspect'
+const LIVE_FOLDER_METADATA_KEYS = Object.freeze([
+  'taxonomy_refresh_days',
+  'taxonomy_scope_include_related',
+  'taxonomy_last_synced_at',
+  'taxonomy_sync_summary'
 ]);
 
 export function stripGhostFolderMetadataKeys(rawMeta) {
-  const clean = { ...normalizeFolderMetadata(rawMeta) };
-  for (const ghostKey of GHOST_FOLDER_METADATA_KEYS) {
-    delete clean[ghostKey];
+  const normalized = normalizeFolderMetadata(rawMeta);
+  const clean = {};
+  for (const liveKey of LIVE_FOLDER_METADATA_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(normalized, liveKey) && normalized[liveKey] !== undefined) {
+      clean[liveKey] = normalized[liveKey];
+    }
   }
   return clean;
 }

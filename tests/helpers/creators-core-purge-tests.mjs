@@ -68,7 +68,7 @@ export async function runDeadCreatorPurgeTests() {
   // 1b. Confirmed 404/410 on enrolled business creators is strictly non-destructive (Removed · 404 tombstone, 0 DELETEs)
   const tombSql = createMockSql((q, vals) => {
     if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) {
-      return (Array.isArray(vals[2]) ? vals[2] : []).map((id) => ({ id, username: `c_${id}`, removed_at: '2026-12-13T00:00:00.000Z' }));
+      return (Array.isArray(vals[0]) ? vals[0] : []).map((id) => ({ id, username: `c_${id}`, removed_at: '2026-12-13T00:00:00.000Z' }));
     }
     return [];
   });

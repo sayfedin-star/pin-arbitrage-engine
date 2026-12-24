@@ -214,7 +214,7 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
         assert.equal(res.statusCode, 400, `Retired PATCH ${JSON.stringify(bad)} must return HTTP 400`);
       }
 
-      // Valid PATCH preserves dismissed_creator_handles + taxonomy fields in DB JSONB, scrubs stale micro-knobs, binds internalized column defaults
+      // Valid PATCH preserves live taxonomy fields in DB JSONB, scrubs retired dismissed_creator_handles & stale micro-knobs, binds internalized column defaults
       const pRes = await app.inject({
         method: 'PATCH',
         url: '/api/workspaces/settings',
@@ -225,7 +225,6 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
       assert.ok(lastInsertVals);
       assert.deepEqual([dbRow.min_save_count, dbRow.watchlist_pins_related_limit, dbRow.newborn_max_daily_campaigns], [0, 30, 5]);
       assert.deepEqual(dbRow.extraction_targets, {
-        dismissed_creator_handles: ['spam_account_1', 'spam_account_2'],
         taxonomy_refresh_days: 30,
         taxonomy_scope_include_related: false
       });

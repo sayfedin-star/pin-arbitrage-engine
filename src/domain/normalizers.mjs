@@ -228,7 +228,7 @@ export const RESERVED_PINTEREST_PATHS = new Set([
 export const INVALID_CREATOR_HANDLE_PREFIXES = Object.freeze(['preview_', '__system_']);
 
 // Exact 1:1 parity with migration 004 chk_cp_valid_creator_handle / chk_ww_valid_creator_handle.
-export const SQL_BLOCKED_CREATOR_HANDLES = Object.freeze([
+const SQL_BLOCKED_CREATOR_HANDLES = Object.freeze([
   'pin', 'pins', 'ideas', 'idea', 'search', 'today', 'explore', 'business', 'settings',
   'login', 'signup', 'logout', 'about', 'help', 'topics', 'categories', 'blog', 'shop',
   'shopping', 'watch', 'videos', 'create', 'convert', 'source', 'redirect', 'offsite',

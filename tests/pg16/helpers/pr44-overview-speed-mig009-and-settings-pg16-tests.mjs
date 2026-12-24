@@ -100,11 +100,9 @@ function collectPlanRelationNames(planRows) {
 }
 
 async function proveMigration009GhostScrubAndDeadGainsDrop(sql) {
-  assert.equal(CANONICAL_V6_MIGRATIONS.length, 9, 'PR #44 must register strictly 9 canonical migrations (001..009)');
-  assert.deepEqual(
-    [CANONICAL_V6_MIGRATIONS.at(-1)?.version, CANONICAL_V6_MIGRATIONS.at(-1)?.name],
-    ['009', 'purge_ghost_metadata_and_dead_gains']
-  );
+  assert.equal(CANONICAL_V6_MIGRATIONS.length, 10, 'PR-1 must register strictly 10 canonical migrations (001..010)');
+  const reg009 = CANONICAL_V6_MIGRATIONS.find((m) => m.version === '009');
+  assert.deepEqual([reg009?.version, reg009?.name], ['009', 'purge_ghost_metadata_and_dead_gains']);
 
   // Seed a temporary workspace + folder carrying all 13 legacy ghost keys AND all 4 live Taxonomy Studio keys,
   // plus a UMP row with metadata->>'status' (must NEVER be touched by Migration 009).
@@ -142,13 +140,13 @@ async function proveMigration009GhostScrubAndDeadGainsDrop(sql) {
       VALUES (${tempPinId}, 'PR44 Tombstone Status Guard', 'archived_404', NOW(), ${jsonbParam(sql, { status: 'archived_404', is_deleted: true })});
     `;
 
-    // Replay all 9 migrations via --force (x2) + idempotent no-op pass
+    // Replay all 10 migrations via --force (x2) + idempotent no-op pass
     const force1 = await runMigrations({ sqlClient: sql, force: true });
     const force2 = await runMigrations({ sqlClient: sql, force: true });
     const noop = await runMigrations({ sqlClient: sql });
-    assert.deepEqual([force1.applied, force2.applied, noop.applied, noop.skipped], [9, 9, 0, 9]);
+    assert.deepEqual([force1.applied, force2.applied, noop.applied, noop.skipped], [10, 10, 0, 10]);
 
-    // Verify all 13 ghost keys scrubbed while all 4 live Taxonomy Studio keys + dismissed_creators survived
+    // Verify all 13 ghost keys scrubbed by 009, 4 live Taxonomy Studio keys survived, and 010 backfilled & stripped dismissed_creators
     const [scrubbed] = await sql`SELECT metadata FROM public.keyword_folders WHERE id = ${folder.id};`;
     for (const ghostKey of GHOST_FOLDER_META_KEYS) {
       assert.equal(Object.prototype.hasOwnProperty.call(scrubbed.metadata || {}, ghostKey), false, `Migration 009 must scrub ghost key '${ghostKey}'`);
@@ -159,11 +157,13 @@ async function proveMigration009GhostScrubAndDeadGainsDrop(sql) {
         scrubbed.metadata.taxonomy_scope_include_related,
         scrubbed.metadata.taxonomy_last_synced_at,
         scrubbed.metadata.taxonomy_sync_summary,
-        scrubbed.metadata.dismissed_creators
+        Object.prototype.hasOwnProperty.call(scrubbed.metadata || {}, 'dismissed_creators')
       ],
-      [14, false, '2026-12-20T00:00:00.000Z', { mapped: 12, unmapped: 2 }, ['ignored_user']],
-      'Migration 009 must strictly preserve live Taxonomy Studio metadata keys and dismissed_creators'
+      [14, false, '2026-12-20T00:00:00.000Z', { mapped: 12, unmapped: 2 }, false],
+      'Migration 009 preserves live Taxonomy Studio keys while 010 migrates & strips dismissed_creators'
     );
+    const wdcMig = await sql`SELECT folder_id, username FROM public.workspace_dismissed_creators WHERE workspace_id = ${tempWid};`;
+    assert.deepEqual(wdcMig.map((r) => [Number(r.folder_id), r.username]), [[Number(folder.id), 'ignored_user']]);
 
     // Verify universal_master_pins.metadata->>'status' is 100% untouched
     const [pinCheck] = await sql`SELECT metadata->>'status' AS st FROM public.universal_master_pins WHERE pin_id = ${tempPinId};`;
@@ -186,7 +186,7 @@ async function proveMigration009GhostScrubAndDeadGainsDrop(sql) {
         (SELECT COUNT(*)::int FROM public.schema_migrations) AS migrations,
         (SELECT name FROM public.schema_migrations WHERE version = '009') AS mig009;
     `;
-    assert.deepEqual([inv.tables, inv.matviews, inv.migrations, inv.mig009], [EXPECTED_V6_BASE_TABLE_COUNT, 0, 9, 'purge_ghost_metadata_and_dead_gains']);
+    assert.deepEqual([inv.tables, inv.matviews, inv.migrations, inv.mig009], [EXPECTED_V6_BASE_TABLE_COUNT, 0, 10, 'purge_ghost_metadata_and_dead_gains']);
   } finally {
     await sql`DELETE FROM public.universal_master_pins WHERE pin_id = ${tempPinId};`.catch(() => {});
     await sql`DELETE FROM public.workspaces WHERE id = ${tempWid};`.catch(() => {});
@@ -435,9 +435,9 @@ async function proveGlobalSettingsSsotSymmetryAndCard8Intact(sql) {
         assert.deepEqual(s.pin_graph_rules, { linkless_only: true, engine_mode: 'both', min_saves: 250, min_repins: 500, max_pin_age_days: 21 });
       }
 
-      // DB extraction_targets JSONB preserves dismissed_creator_handles + taxonomy keys after PATCH
+      // DB extraction_targets JSONB preserves live taxonomy keys and strips retired dismissed_creator_handles after PATCH
       const [dbExt] = await tx`SELECT extraction_targets FROM public.workspace_settings WHERE workspace_id = ${ws2};`;
-      assert.deepEqual(dbExt.extraction_targets.dismissed_creator_handles, ['kept_dismissed_handle']);
+      assert.equal('dismissed_creator_handles' in (dbExt.extraction_targets || {}), false);
       assert.deepEqual([dbExt.extraction_targets.taxonomy_refresh_days, dbExt.extraction_targets.taxonomy_scope_include_related], [14, false]);
 
       // PR #41 Card 8 (/api/system/settings) 100% intact

@@ -28,7 +28,7 @@ import { extractCanonicalAnnotations, resolveCanonicalPinTitle } from '../src/do
 import { calculateKeywordIntelligenceSummary } from '../src/modules/keywords/analytics.mjs';
 import { buildNormalizedCatalogPins } from '../src/modules/keywords/folders-crossover-pins.mjs';
 import {
-  RESERVED_PINTEREST_HANDLES, SQL_BLOCKED_CREATOR_HANDLES, INVALID_CREATOR_HANDLE_PREFIXES, isValidCreatorHandle
+  RESERVED_PINTEREST_HANDLES, INVALID_CREATOR_HANDLE_PREFIXES, isValidCreatorHandle
 } from '../src/domain/normalizers.mjs';
 import { buildValidCreatorHandleWhereSql } from '../src/modules/fanout/creator-metrics-due-sql.mjs';
 import { calculateDailyVelocity } from '../src/lib/math-scoring.mjs';
@@ -357,8 +357,8 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
   });
 
   it('6. locks P1-10 85-handle parity and P2-12/P2-13/P1-14 >= 10,000,001 both-endpoint ceiling suppression', async () => {
-    // P1-10: 85 RESERVED_PINTEREST_HANDLES bound into SQL while SQL_BLOCKED_CREATOR_HANDLES stays 66
-    assert.deepEqual([RESERVED_PINTEREST_HANDLES.size, SQL_BLOCKED_CREATOR_HANDLES.length], [85, 66]);
+    // P1-10: all 85 RESERVED_PINTEREST_HANDLES bound into SQL
+    assert.equal(RESERVED_PINTEREST_HANDLES.size, 85);
     const frag = buildValidCreatorHandleWhereSql(createMockSql());
     const boundArr = frag.values.find(Array.isArray);
     assert.equal(boundArr.length, 85);

@@ -81,7 +81,7 @@ describe('66A. Non-Starving Probes, Precedence & Live-Pin Quarantine (S4-1/2/5/6
     const taxJoined = taxQueries.join('\n');
 
     assert.equal(/LIMIT\s+250/i.test(creatorQ), false, 'probeCreatorsDue must remove LIMIT 250 starvation');
-    assert.match(creatorQ, /surface_pins AS MATERIALIZED/i);
+    assert.match(creatorQ, /workspace_dismissed_creators/i, 'probeCreatorsDue must apply relational dismissal anti-join');
     assert.match(creatorQ, /ump\.pin_status\s*=\s*'live'/i, 'probeCreatorsDue must enforce live-pin quarantine');
     assert.match(creatorQ, /fci\.is_active = TRUE/i);
     assert.match(creatorQ, /COALESCE\(ww\.is_paused, FALSE\) = FALSE/i);

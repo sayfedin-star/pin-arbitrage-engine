@@ -432,18 +432,23 @@ describe('105E. Track B SERP Fleet Hygiene, Set-Based Creator Linking & Live Tax
 
     // 2. Shared set-based linkEligibleSerpCreatorsToFoldersSql + Stage 2 Consolidate invocation
     folderDetailCache.set('ws:2:folder:14', { stale: true });
-    const linkSql = createMockSql((q) => (/INSERT INTO folder_competitor_items/i.test(q) ? [{ folder_id: 14, workspace_id: 2, competitor_id: 91 }] : []));
+    const linkSql = createMockSql((q) => {
+      if (/SELECT DISTINCT cl\.workspace_id, cl\.username/i.test(q)) return [{ workspace_id: 2, username: 'lampmaker' }];
+      if (/INSERT INTO folder_competitor_items/i.test(q)) return [{ folder_id: 14, workspace_id: 2, competitor_id: 91 }];
+      return [];
+    });
     const linkRes = await linkEligibleSerpCreatorsToFoldersSql(linkSql, { workspaceId: 2, folderId: 14, keywordIds: [33] });
     assert.deepEqual(linkRes, { linked: 1, folder_ids: [14] });
     assert.equal(folderDetailCache.get('ws:2:folder:14'), undefined, 'Linked folder cache must invalidate');
-    const linkQ = linkSql.calls[0].sql;
-    assert.match(linkQ, /auto_track_serp_creators[\s\S]*dismissed_creators[\s\S]*dismissed_creator_handles/i);
-    assert.match(linkQ, /keyword_ignored_pins[\s\S]*ORDER BY cl\.folder_id ASC, cl\.competitor_id ASC[\s\S]*ON CONFLICT \(folder_id, competitor_id\) DO NOTHING/i);
+    const linkQ = linkSql.calls.find((c) => /INSERT INTO folder_competitor_items/i.test(c.sql))?.sql || '';
+    assert.match(linkQ, /auto_track_serp_creators[\s\S]*workspace_dismissed_creators/i);
+    assert.match(linkQ, /keyword_ignored_pins[\s\S]*ORDER BY cl\.username ASC, cl\.folder_id ASC[\s\S]*ON CONFLICT \(folder_id, competitor_id\) DO NOTHING/i);
 
     const consSql = createMockSql((q) => {
       if (/SELECT id, name, description/i.test(q)) return [{ id: 14, name: 'Camp 14', description: '', workspace_id: 2 }];
       if (/COUNT\(DISTINCT ksp\.pin_id\)::int as pin_count/i.test(q)) return [{ id: 33, keyword: 'rattan lamp', category: 'Decor', pin_count: 5 }];
       if (/AS total_unique_pins/i.test(q)) return [{ total_unique_pins: 5, active_pins: 5, displaced_vault: 0, tracked_only_pins: 0, dead_pins: 0, total_catalog_saves: 100 }];
+      if (/SELECT DISTINCT cl\.workspace_id, cl\.username/i.test(q)) return [{ workspace_id: 2, username: 'lampmaker' }];
       if (/INSERT INTO folder_competitor_items/i.test(q)) return [{ folder_id: 14, workspace_id: 2, competitor_id: 91 }];
       return [];
     });

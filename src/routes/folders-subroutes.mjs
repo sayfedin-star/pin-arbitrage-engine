@@ -251,7 +251,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     try {
       if (resolved.mode === 'id') {
         if (body.tracked === false) {
-          await unlinkCreatorFromFolder(sql, own.folderId, resolved.competitorId, { workspaceId, verifiedFolder: own.folderRow });
+          await toggleFolderCreatorTracking(sql, own.folderId, resolved.competitorId, { tracked: false, workspaceId, verifiedFolder: own.folderRow });
           await invalidateFolderCrossCaches(workspaceId, own.folderId, { includeCreators: true });
           return jsonResponse({ success: true, linked: false, tracked: false, is_tracked: false, folder_id: own.folderId, competitor_id: resolved.competitorId });
         }

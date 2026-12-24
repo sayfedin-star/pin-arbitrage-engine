@@ -410,7 +410,7 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
     const [healed] = await tx`SELECT profile_status, deleted_at, monthly_reach FROM public.competitor_profiles WHERE id = ${tombComp.id};`;
     assert.deepEqual([healed.profile_status, healed.deleted_at, Number(healed.monthly_reach)], ['active', null, 185000]);
 
-    // E3. Multi-Workspace Soft-Unlink, dismissed_creator_handles persistence across updateWorkspaceSettings & manual reactivation
+    // E3. Multi-Workspace Soft-Unlink, relational workspace_dismissed_creators persistence across updateWorkspaceSettings & manual reactivation
     const [sharedComp] = await tx`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, last_synced_at) VALUES ('p3a_shared_multi', 'Shared Multi', 220000, 410000, NOW() - INTERVAL '25 hours') RETURNING id;`;
     await tx`INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, is_active) VALUES (${fA.id}, ${wsA.id}, ${sharedComp.id}, TRUE), (${fB.id}, ${wsB.id}, ${sharedComp.id}, TRUE);`;
     await tx`UPDATE public.competitor_profiles SET last_synced_at = NOW() WHERE id = ${tombComp.id};`;
@@ -421,8 +421,8 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
     assert.deepEqual([fciA?.is_active, fciB?.is_active], [false, true]);
 
     await updateWorkspaceSettings(tx, wsA.id, { min_repin_count: 2500 });
-    const [rawWsA] = await tx`SELECT extraction_targets->'dismissed_creator_handles' AS d FROM public.workspace_settings WHERE workspace_id = ${wsA.id};`;
-    assert.ok(Array.isArray(rawWsA?.d) && rawWsA.d.includes('p3a_shared_multi'));
+    const wdcRowsA = await tx`SELECT folder_id, username FROM public.workspace_dismissed_creators WHERE workspace_id = ${wsA.id} AND username = 'p3a_shared_multi' ORDER BY folder_id NULLS FIRST;`;
+    assert.deepEqual(wdcRowsA.map((r) => [r.folder_id === null ? null : Number(r.folder_id), r.username]), [[Number(fA.id), 'p3a_shared_multi']], 'P0-1: folder unlink writes strictly folder-scoped dismissal (0 NULL row)');
     assert.equal((await getWorkspaceSettings(tx, wsA.id)).min_repin_count, 2500);
     assert.equal((await listCompetitors(tx, { workspaceId: wsA.id })).some((c) => c.username === 'p3a_shared_multi'), false);
     assert.equal((await getCompetitorsOverview(tx, { workspaceId: wsA.id })).tracked_profiles, 1);
@@ -432,8 +432,8 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
 
     await linkCreatorToFolder(tx, fA.id, sharedComp.id, { workspaceId: wsA.id });
     const [fciARe] = await tx`SELECT is_active FROM public.folder_competitor_items WHERE folder_id = ${fA.id} AND competitor_id = ${sharedComp.id};`;
-    const [rawWsARe] = await tx`SELECT extraction_targets->'dismissed_creator_handles' AS d FROM public.workspace_settings WHERE workspace_id = ${wsA.id};`;
-    assert.deepEqual([fciARe?.is_active, Array.isArray(rawWsARe?.d) && rawWsARe.d.includes('p3a_shared_multi'), (await listCompetitors(tx, { workspaceId: wsA.id })).some((c) => c.username === 'p3a_shared_multi')], [true, false, true]);
+    const wdcRowsARe = await tx`SELECT folder_id FROM public.workspace_dismissed_creators WHERE workspace_id = ${wsA.id} AND username = 'p3a_shared_multi';`;
+    assert.deepEqual([fciARe?.is_active, wdcRowsARe.length, (await listCompetitors(tx, { workspaceId: wsA.id })).some((c) => c.username === 'p3a_shared_multi')], [true, 0, true]);
   });
 
   return slaMetrics;

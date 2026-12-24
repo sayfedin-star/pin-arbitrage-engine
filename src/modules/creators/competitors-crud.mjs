@@ -224,13 +224,14 @@ export async function listCompetitors(sql, {
             )) AS campaigns,
             ${cpMetricsHeadSql},
             CASE WHEN ww.sweep_mode = 'full_sweep' OR fci.tracking_mode = 'full_sweep' THEN COALESCE(NULLIF(cbc.board_count, 0), cp.total_boards, 0) ELSE COALESCE(cp.total_boards, 0) END::int AS total_boards,
-            ${cpMetricsTailSql},
+            ${cpMetricsTailSql}${surfaceRoleCte.selectSql},
             COUNT(*) OVER()::int AS _total_count
           FROM folder_competitor_items fci
           JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
           JOIN competitor_profiles cp ON cp.id = fci.competitor_id
           LEFT JOIN creator_board_counts cbc ON cbc.competitor_id = cp.id
           LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = cp.username
+          ${surfaceRoleCte.joinSql}
           WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE
             AND ${aliveCpSql} AND ${cpSearchWhereSql} ${filterCpWhereSql} ${surfaceRoleCte.whereSql}
           ${orderByCpSql}
@@ -267,11 +268,12 @@ export async function listCompetitors(sql, {
               COALESCE(fci_agg.campaigns, '[]'::json) AS campaigns,
               ${cpMetricsHeadSql},
               CASE WHEN ww.sweep_mode = 'full_sweep' OR COALESCE(fci_agg.any_campaign_full_sweep, FALSE) THEN COALESCE(NULLIF(cbc.board_count, 0), cp.total_boards, 0) ELSE COALESCE(cp.total_boards, 0) END::int AS total_boards,
-              ${cpMetricsTailSql},
+              ${cpMetricsTailSql}${surfaceRoleCte.selectSql},
               COUNT(*) OVER()::int AS _total_count
             FROM competitor_profiles cp
             LEFT JOIN creator_board_counts cbc ON cbc.competitor_id = cp.id
             LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ww.entity_key = cp.username
+            ${surfaceRoleCte.joinSql}
             LEFT JOIN (
               SELECT
                 fci.competitor_id,

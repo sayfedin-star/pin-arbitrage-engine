@@ -15,7 +15,6 @@ import vm from 'node:vm';
 import { createMockSql, loadMigrationBytes } from './helpers/mock-harness.mjs';
 import {
   INVALID_CREATOR_HANDLE_PREFIXES,
-  SQL_BLOCKED_CREATOR_HANDLES,
   RESERVED_PINTEREST_PATHS,
   RESERVED_PINTEREST_HANDLES,
   LINKLESS_DOMAIN_SENTINEL,
@@ -45,16 +44,21 @@ import { getWorkspaceSettings, updateWorkspaceSettings } from '../src/modules/wo
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 
 describe('35. V6 Foundation — L0 Creator Handle Hygiene & 001 Schema Parity', () => {
-  it('matches SQL_BLOCKED_CREATOR_HANDLES 1:1 with 001 chk_cp_valid_creator_handle and blocks bad handles', async () => {
+  it('keeps 1:1 parity between 001 chk_cp_valid_creator_handle + RESERVED_PINTEREST_PATHS and 85-handle RESERVED_PINTEREST_HANDLES', async () => {
     assert.deepEqual([...INVALID_CREATOR_HANDLE_PREFIXES], ['preview_', '__system_']);
     const mig001Sql = (await loadMigrationBytes('001_clean_schema.sql')).toString('utf8');
     const chkMatch = mig001Sql.match(/CONSTRAINT chk_cp_valid_creator_handle CHECK[\s\S]*?NOT IN \(([\s\S]*?)\)\s*\)/);
     assert.ok(chkMatch, '001 must define chk_cp_valid_creator_handle NOT IN list');
     const sqlList = [...chkMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
-    assert.deepEqual([...SQL_BLOCKED_CREATOR_HANDLES], sqlList, 'SQL_BLOCKED_CREATOR_HANDLES must match 001 1:1');
-
-    for (const h of SQL_BLOCKED_CREATOR_HANDLES) assert.equal(RESERVED_PINTEREST_HANDLES.has(h), true);
-    for (const p of RESERVED_PINTEREST_PATHS) assert.equal(RESERVED_PINTEREST_HANDLES.has(p), true);
+    assert.equal(sqlList.length, 66, '001 chk_cp_valid_creator_handle must list 66 blocked handles');
+    assert.equal(RESERVED_PINTEREST_HANDLES.size, 85, 'RESERVED_PINTEREST_HANDLES must contain 85 handles');
+    for (const h of sqlList) assert.equal(RESERVED_PINTEREST_HANDLES.has(h), true, `Missing 001 blocked handle: ${h}`);
+    for (const p of RESERVED_PINTEREST_PATHS) assert.equal(RESERVED_PINTEREST_HANDLES.has(p), true, `Missing reserved path: ${p}`);
+    assert.deepEqual(
+      [...RESERVED_PINTEREST_HANDLES].sort(),
+      [...new Set([...sqlList, ...RESERVED_PINTEREST_PATHS])].sort(),
+      'RESERVED_PINTEREST_HANDLES must equal exact union of 001 chk_cp_valid_creator_handle and RESERVED_PINTEREST_PATHS'
+    );
 
     assert.equal(isValidCreatorHandle('@athleticlift'), true);
     assert.equal(isValidCreatorHandle('  MakeOurRecipe '), true);

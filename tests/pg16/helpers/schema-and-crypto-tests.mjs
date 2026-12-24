@@ -55,9 +55,10 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       ['006', 'domain_backoff_and_status_ssot'],
       ['007', 'system_settings'],
       ['008', 'creator_deltas_3d'],
-      ['009', 'purge_ghost_metadata_and_dead_gains']
+      ['009', 'purge_ghost_metadata_and_dead_gains'],
+      ['010', 'workspace_dismissed_creators']
     ],
-    'Expected strictly 9 canonical migrations (001..009)'
+    'Expected strictly 10 canonical migrations (001..010)'
   );
   assert.deepEqual(
     inventory.fn_names || [],
@@ -110,6 +111,8 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       to_regclass('public.workspace_cookie_pool') AS wcp,
       to_regclass('public.newborn_run_work_items') AS nrwi,
       to_regclass('public.folder_summary_stats') AS fss,
+      to_regclass('public.workspace_dismissed_creators') AS wdc,
+      to_regclass('public.idx_wdc_username_workspace') AS idx_wdc_user_ws,
       to_regclass('public.idx_ksdh_recorded_date_brin') AS idx_ksdh_brin,
       to_regclass('public.idx_kpph_recorded_date_brin') AS idx_kpph_brin,
       to_regclass('public.idx_kfi_ws_folder_kw') AS idx_kfi_ws_folder_kw,
@@ -154,6 +157,8 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.ok(created.wcp, '002 workspace_cookie_pool must exist');
   assert.ok(created.nrwi, '002 newborn_run_work_items must exist');
   assert.ok(created.fss, '003 folder_summary_stats must exist');
+  assert.ok(created.wdc, '010 workspace_dismissed_creators must exist');
+  assert.ok(created.idx_wdc_user_ws, '010 idx_wdc_username_workspace must exist');
   assert.ok(created.idx_ksdh_brin, '003 idx_ksdh_recorded_date_brin must exist');
   assert.ok(created.idx_kpph_brin, '003 idx_kpph_recorded_date_brin must exist');
   assert.ok(created.idx_kfi_ws_folder_kw, '003 idx_kfi_ws_folder_kw must exist');

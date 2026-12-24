@@ -16,10 +16,8 @@ import {
   sanitizeHttpUrl,
   sanitizeWireMetadata
 } from '../../domain/wire-sanitizer.mjs';
-import {
-  parseStrictPositiveInt,
-  removeWorkspaceDismissedCreatorHandle
-} from '../workspaces/entity-lifecycle.mjs';
+import { clearCreatorDismissal } from '../workspaces/creator-dismissals-sql.mjs';
+import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { creatorHasFullSweepModeSql } from './creator-velocity-anchor-sql.mjs';
 import { deleteCompetitorWithGuard } from './competitors-unlink-admin.mjs';
@@ -324,30 +322,47 @@ export async function enrollCreatorWorkspaceLink(sql, {
   const shouldWriteWatchlist = addToWatchlist === true || add_to_watchlist === true;
 
   let linkedWatchlist = false;
-  if (shouldWriteWatchlist) {
-    await sql`
-      INSERT INTO workspace_watchlist (workspace_id, entity_type, entity_key, sweep_mode, is_paused, added_from_folder_id, created_at, updated_at)
-      VALUES (${wid}, 'creator', ${cleanUsername}, ${resolvedSweepMode}, FALSE, ${fid}, NOW(), NOW())
-      ON CONFLICT (workspace_id, entity_type, entity_key) DO UPDATE SET
-        sweep_mode = CASE WHEN ${isExplicitFull} THEN 'full_sweep' ELSE workspace_watchlist.sweep_mode END,
-        added_from_folder_id = COALESCE(workspace_watchlist.added_from_folder_id, EXCLUDED.added_from_folder_id),
-        updated_at = NOW();
-    `;
-    linkedWatchlist = true;
-  }
   let linkedFolder = false;
-  if (fid !== null && cid !== null) {
-    await sql`
-      INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, is_active, source, added_at)
-      VALUES (${fid}, ${wid}, ${cid}, ${resolvedSweepMode}, TRUE, 'manual', NOW())
-      ON CONFLICT (folder_id, competitor_id) DO UPDATE SET
-        tracking_mode = CASE WHEN ${isExplicitFull} THEN 'full_sweep' ELSE folder_competitor_items.tracking_mode END,
-        is_active = TRUE;
-    `;
-    linkedFolder = true;
-  }
-  if (linkedWatchlist || linkedFolder) {
-    await removeWorkspaceDismissedCreatorHandle(sql, wid, cleanUsername);
+  if (shouldWriteWatchlist || (fid !== null && cid !== null)) {
+    await runInTx(sql, async (tx) => {
+      if (shouldWriteWatchlist) {
+        await tx`
+          INSERT INTO workspace_watchlist (workspace_id, entity_type, entity_key, sweep_mode, is_paused, added_from_folder_id, created_at, updated_at)
+          VALUES (${wid}, 'creator', ${cleanUsername}, ${resolvedSweepMode}, FALSE, ${fid}, NOW(), NOW())
+          ON CONFLICT (workspace_id, entity_type, entity_key) DO UPDATE SET
+            sweep_mode = CASE WHEN ${isExplicitFull} THEN 'full_sweep' ELSE workspace_watchlist.sweep_mode END,
+            added_from_folder_id = COALESCE(workspace_watchlist.added_from_folder_id, EXCLUDED.added_from_folder_id),
+            updated_at = NOW();
+        `;
+        const lockedCp = await tx`
+          SELECT id FROM competitor_profiles WHERE username = ${cleanUsername} LIMIT 1 FOR KEY SHARE;
+        `;
+        if (!Array.isArray(lockedCp) || lockedCp.length === 0) {
+          await tx`
+            INSERT INTO competitor_profiles (username, display_name, updated_at)
+            VALUES (${cleanUsername}, ${cleanUsername}, NOW())
+            ON CONFLICT (username) DO NOTHING;
+          `;
+          await tx`
+            SELECT id FROM competitor_profiles WHERE username = ${cleanUsername} LIMIT 1 FOR KEY SHARE;
+          `;
+        }
+        linkedWatchlist = true;
+      }
+      if (fid !== null && cid !== null) {
+        await tx`
+          INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, is_active, source, added_at)
+          VALUES (${fid}, ${wid}, ${cid}, ${resolvedSweepMode}, TRUE, 'manual', NOW())
+          ON CONFLICT (folder_id, competitor_id) DO UPDATE SET
+            tracking_mode = CASE WHEN ${isExplicitFull} THEN 'full_sweep' ELSE folder_competitor_items.tracking_mode END,
+            is_active = TRUE;
+        `;
+        linkedFolder = true;
+      }
+      if (linkedWatchlist || linkedFolder) {
+        await clearCreatorDismissal(tx, wid, cleanUsername, { folderId: linkedFolder ? fid : null });
+      }
+    });
   }
   return { linkedWatchlist, linkedFolder, sweepMode: resolvedSweepMode };
 }

@@ -360,8 +360,14 @@ export async function runPg16Migration007Checks(sql) {
 async function testCampaignCreatorHeaderRoomParity(tx, wsId) {
   const [folder] = await tx`
     INSERT INTO public.keyword_folders (workspace_id, name, project_id, metadata)
-    VALUES (${wsId}, 'Creator Parity Lab', 'default', ${jsonbParam(tx, { dismissed_creators: ['dismissed_unlinked_biz', 'dismissed_linked_biz'] })})
+    VALUES (${wsId}, 'Creator Parity Lab', 'default', '{}'::jsonb)
     RETURNING id;
+  `;
+  await tx`
+    INSERT INTO public.workspace_dismissed_creators (workspace_id, folder_id, username)
+    VALUES
+      (${wsId}, ${folder.id}, 'dismissed_unlinked_biz'),
+      (${wsId}, ${folder.id}, 'dismissed_linked_biz');
   `;
   const [kw] = await tx`
     INSERT INTO public.tracked_keywords (keyword, canonical_keyword)
@@ -418,7 +424,7 @@ async function testCampaignCreatorHeaderRoomParity(tx, wsId) {
     ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = NOW();
   `;
 
-  // WS1 personal account must not bleed into wsId
+  // P1-4: Personal account tombstone in competitor_profiles (even when owned by another WS and with 0 trends_cache) is globally excluded
   const [cpWs1Only] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES ('ws1_personal_other_biz', 'WS1 Personal', 'personal') RETURNING id;`;
   await tx`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (1, 'creator', 'ws1_personal_other_biz') ON CONFLICT DO NOTHING;`;
   assert.ok(cpPersonalStatus.id && cpPersonalMeta.id && cpWs1Only.id);
@@ -435,8 +441,7 @@ async function testCampaignCreatorHeaderRoomParity(tx, wsId) {
     'fallback_creator_biz',
     'high_signal_vault_biz',
     'origin_chef_biz',
-    'saver_curator_biz',
-    'ws1_personal_other_biz'
+    'saver_curator_biz'
   ];
   assert.deepEqual(room.creators.map((c) => c.username).sort(), expectedCreators);
   assert.equal(singleFolder.header_counts.discovered_creator_count, expectedCreators.length);

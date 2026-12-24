@@ -83,9 +83,9 @@ describe('203.1 Migration 009_purge_ghost_metadata_and_dead_gains.sql Hygiene & 
 
     const text = raw.toString('utf8');
     const files = getMigrationFiles();
-    assert.equal(files.length, 9);
-    assert.equal(CANONICAL_V6_MIGRATIONS.length, 9);
-    assert.deepEqual(CANONICAL_V6_MIGRATIONS.at(-1), { version: '009', name: 'purge_ghost_metadata_and_dead_gains' });
+    assert.equal(files.length, 10);
+    assert.equal(CANONICAL_V6_MIGRATIONS.length, 10);
+    assert.deepEqual(CANONICAL_V6_MIGRATIONS.find((m) => m.version === '009'), { version: '009', name: 'purge_ghost_metadata_and_dead_gains' });
 
     const mig009 = files.find((f) => f.version === '009');
     assert.ok(mig009 && mig009.filename === '009_purge_ghost_metadata_and_dead_gains.sql');
@@ -117,8 +117,8 @@ describe('203.1 Migration 009_purge_ghost_metadata_and_dead_gains.sql Hygiene & 
 
     const parity = verifyMigrationsDirectoryParity();
     assert.equal(parity.ok, true, `Migration parity failed: ${parity.violations.join('; ')}`);
-    assert.equal(parity.migrations.length, 9);
-    assert.equal(parity.migrations.at(-1), '009_purge_ghost_metadata_and_dead_gains.sql');
+    assert.equal(parity.migrations.length, 10);
+    assert.equal(parity.migrations.includes('009_purge_ghost_metadata_and_dead_gains.sql'), true);
 
     const txStmts = [];
     const mockTxSql = Object.assign(async () => [], {
@@ -175,10 +175,10 @@ describe('203.3 Zero Ghost Metadata Across CRUD, Discovery, Autolink, Intake, Ro
     const patched = sanitizeFolderMetadataPatch(dirtyMeta);
     const formatted = formatFolderRow({ id: 7, workspace_id: 2, name: 'Clean', metadata: dirtyMeta }, 2);
     for (const obj of [stripped, patched, formatted.metadata]) {
-      for (const ghost of GHOST_KEYS) assert.equal(ghost in obj, false, `Must strip ghost key '${ghost}'`);
+      for (const ghost of [...GHOST_KEYS, 'dismissed_creators']) assert.equal(ghost in obj, false, `Must strip ghost/legacy key '${ghost}'`);
       assert.deepEqual(
-        [obj.taxonomy_refresh_days, obj.taxonomy_scope_include_related, obj.taxonomy_last_synced_at, obj.taxonomy_sync_summary, obj.dismissed_creators],
-        [14, false, LIVE_TAXONOMY_META.taxonomy_last_synced_at, LIVE_TAXONOMY_META.taxonomy_sync_summary, LIVE_TAXONOMY_META.dismissed_creators]
+        [obj.taxonomy_refresh_days, obj.taxonomy_scope_include_related, obj.taxonomy_last_synced_at, obj.taxonomy_sync_summary],
+        [14, false, LIVE_TAXONOMY_META.taxonomy_last_synced_at, LIVE_TAXONOMY_META.taxonomy_sync_summary]
       );
     }
 

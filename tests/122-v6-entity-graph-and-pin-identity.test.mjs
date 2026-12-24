@@ -387,11 +387,11 @@ describe('122.3 Cross-Studio Entity Graph & Tenant Isolation', () => {
     assert.match(dueSql.calls[0].sql, /^[\s]*WITH\s+raw_handles/i);
     assert.match(dueSql.calls[0].sql, /domain_official_user'->>'username'/i);
 
-    const upsertSql = createMockSql((q) => (
-      /INSERT INTO competitor_profiles/i.test(q)
-        ? [{ id: 81, username: 'live_brand', profile_status: 'active' }, { id: 82, username: 'dead_brand', profile_status: 'removed_404' }]
-        : []
-    ));
+    const upsertSql = createMockSql((q) => {
+      if (/INSERT INTO competitor_profiles/i.test(q)) return [{ id: 81, username: 'live_brand', profile_status: 'active' }, { id: 82, username: 'dead_brand', profile_status: 'removed_404' }];
+      if (/SELECT DISTINCT ef\.workspace_id/i.test(q)) return [{ workspace_id: 2 }];
+      return [];
+    });
     await upsertCreatorProfileMetricsBatch(upsertSql, [
       { username: 'live_brand', profile_status: 'active', monthly_reach: 12000, profile_views: 25000 },
       { username: 'dead_brand', profile_status: 'removed_404', monthly_reach: 0, profile_views: 0 }
@@ -399,7 +399,7 @@ describe('122.3 Cross-Studio Entity Graph & Tenant Isolation', () => {
     const autoLinkCall = upsertSql.calls.find((c) => /INSERT INTO folder_competitor_items/i.test(c.sql));
     assert.ok(autoLinkCall, 'Active upserted creators must trigger set-based folder_competitor_items auto-link');
     assert.match(autoLinkCall.sql, /COALESCE\(kf\.auto_track_serp_creators,\s*ws\.auto_track_serp_creators,\s*TRUE\)\s*=\s*TRUE/i);
-    assert.match(autoLinkCall.sql, /NOT COALESCE\([\s\S]*dismissed_creators/i);
+    assert.match(autoLinkCall.sql, /NOT EXISTS \(SELECT 1 FROM workspace_dismissed_creators wdc/i);
     assert.match(autoLinkCall.sql, /ON CONFLICT \(folder_id, competitor_id\) DO NOTHING/i);
     const rawLinked = autoLinkCall.values[0]?.value ?? autoLinkCall.values[0];
     const linkedPayload = typeof rawLinked === 'string' ? JSON.parse(rawLinked) : rawLinked;

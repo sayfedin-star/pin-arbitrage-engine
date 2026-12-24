@@ -181,14 +181,14 @@ async function proveP1OrphanShortCircuitAndP2ScopingBackfillFleet(sql) {
     const shortCap = [];
     const shortRes = await reapOrphanedCreatorsAfterUnlink(createExplainRecorder(tx, shortCap), [cid.pr43_rt_still_linked], wid);
     assert.deepEqual(shortRes, []);
-    assert.equal(shortCap.some((c) => /active_surface_pins|universal_master_pins/i.test(c.strings.join(' '))), false,
-      'P1-3: linked creator must short-circuit with 0 active_surface_pins / universal_master_pins scan');
+    assert.equal(shortCap.some((c) => /active_surface_handles|universal_master_pins/i.test(c.strings.join(' '))), false,
+      'P1-3: linked creator must short-circuit with 0 active_surface_handles / universal_master_pins scan');
 
     const reapCap = [];
     const reapRes = await reapOrphanedCreatorsAfterUnlink(createExplainRecorder(tx, reapCap), [cid.pr43_rt_still_linked, cid.pr43_rt_true_orphan], wid);
     assert.deepEqual(reapRes, [cid.pr43_rt_true_orphan]);
-    const surfQ = reapCap.find((c) => /active_surface_pins/i.test(c.strings.join(' ')));
-    assert.ok(surfQ, 'Expected active_surface_pins query for unlinked orphan');
+    const surfQ = reapCap.find((c) => /active_surface_handles/i.test(c.strings.join(' ')));
+    assert.ok(surfQ, 'Expected active_surface_handles query for unlinked orphan');
     const expReap = await runWarmedCapturedExplain(tx, surfQ);
     const aReap = assertExplainPerfLock(expReap, { label: 'PR43 RT P1-3 orphan reap', forbidSeqScanTables: ['universal_master_pins'] });
     console.log(`[PR43-RT-PG16-EXPLAIN] p1_3_orphan_reap: minMs=${expReap.minMs.toFixed(3)}ms bufs=${aReap.totalSharedBlocks} idx=[${aReap.indexNames.join(',')}] seq=[${aReap.seqScanRelations.join(',')}]`);

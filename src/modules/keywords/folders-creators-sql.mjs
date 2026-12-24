@@ -1,30 +1,20 @@
 /**
  * src/modules/keywords/folders-creators-sql.mjs
  *
- * K1 5-surface & K2 Creator Status SQL Builders + Folder Dismissed-Creator Helper (`< 160 LOC`, 0 SCCs).
- * Extracted from `folders-creators-discovery.mjs` for 1:1 K1/K2 parity, Origin vs Saved By role flags,
- * and `keyword_folders.metadata.dismissed_creators` management.
+ * K1 5-surface x 4-column & K2 Creator Status SQL Builders (`< 160 LOC`, 0 SCCs).
+ * Extracted from `folders-creators-discovery.mjs` for 1:1 K1/K2 parity and canonical
+ * `is_origin_creator`, `is_saved_by_pinner`, and `is_domain_owner` attribution flags.
  */
 
-import {
-  normalizePinterestUsername,
-  RESERVED_PINTEREST_HANDLES,
-  SQL_BLOCKED_CREATOR_HANDLES
-} from '../../domain/normalizers.mjs';
-import { jsonbParam } from '../../db/client.mjs';
-import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
-import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
 } from '../workspaces/workspace-velocity-sql.mjs';
-import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
+import { buildValidCreatorHandleWhereSql } from '../fanout/creator-metrics-due-sql.mjs';
+import { buildPinCreatorHandlesLateralSql } from './campaign-creators-surface-sql.mjs';
 
-export const BLOCKED_CREATOR_HANDLES = Object.freeze(
-  Array.from(new Set([...SQL_BLOCKED_CREATOR_HANDLES, ...RESERVED_PINTEREST_HANDLES]))
-);
 const VALID_CREATOR_SURFACES = new Set(['all', 'active_serp', 'displaced_vault', 'newborn', 'related', 'tracked']);
 const VALID_CREATOR_FILTERS = new Set(['all', 'surges', 'watchlisted']);
 
@@ -44,66 +34,6 @@ export function normalizeCreatorFilter(rawFilter) {
   return VALID_CREATOR_FILTERS.has(f) ? f : 'all';
 }
 
-export function getFolderDismissedCreatorHandles(folderOrMeta) {
-  const rawMeta = (folderOrMeta && typeof folderOrMeta === 'object' && 'metadata' in folderOrMeta)
-    ? folderOrMeta.metadata
-    : folderOrMeta;
-  const meta = normalizeFolderMetadata(rawMeta);
-  const rawList = Array.isArray(meta.dismissed_creators) ? meta.dismissed_creators : [];
-  const out = new Set();
-  for (const item of rawList) {
-    const h = normalizePinterestUsername(item);
-    if (h) out.add(h);
-  }
-  return out;
-}
-
-export async function addFolderDismissedCreatorHandle(sql, folderId, username, { workspaceId = DEFAULT_WORKSPACE_ID } = {}) {
-  const fid = parseStrictPositiveInt(folderId);
-  const cleanUser = normalizePinterestUsername(username);
-  if (!fid || !cleanUser) return [];
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const rows = await sql`SELECT metadata FROM keyword_folders WHERE id = ${fid} AND workspace_id = ${wid} LIMIT 1;`;
-  const existing = Array.from(getFolderDismissedCreatorHandles(rows?.[0]));
-  if (existing.includes(cleanUser)) return existing;
-  const next = [...existing, cleanUser];
-  await sql`
-    UPDATE keyword_folders
-    SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{dismissed_creators}', ${jsonbParam(sql, next)}, TRUE),
-        updated_at = NOW()
-    WHERE id = ${fid} AND workspace_id = ${wid};
-  `;
-  return next;
-}
-
-export async function removeFolderDismissedCreatorHandle(sql, folderId, username, { workspaceId = DEFAULT_WORKSPACE_ID } = {}) {
-  const fid = parseStrictPositiveInt(folderId);
-  const cleanUser = normalizePinterestUsername(username);
-  if (!fid || !cleanUser) return [];
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const rows = await sql`SELECT metadata FROM keyword_folders WHERE id = ${fid} AND workspace_id = ${wid} LIMIT 1;`;
-  const existing = Array.from(getFolderDismissedCreatorHandles(rows?.[0]));
-  if (!existing.includes(cleanUser)) return existing;
-  const next = existing.filter((h) => h !== cleanUser);
-  await sql`
-    UPDATE keyword_folders
-    SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{dismissed_creators}', ${jsonbParam(sql, next)}, TRUE),
-        updated_at = NOW()
-    WHERE id = ${fid} AND workspace_id = ${wid};
-  `;
-  return next;
-}
-
-function validUmpCreatorHandlePredSql(sql, colExpr = 'ump.creator_username', excludedHandles = BLOCKED_CREATOR_HANDLES) {
-  const normHandleSql = colExpr === 'cr_role.clean_username'
-    ? sql`cr_role.clean_username`
-    : sql`LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))`;
-  return sql`${normHandleSql} IS NOT NULL AND ${normHandleSql} <> ''
-    AND ${normHandleSql} !~ '^(preview_|__system_)'
-    AND ${normHandleSql} ~ '^[a-z0-9][a-z0-9._-]{1,49}$'
-    AND NOT (${normHandleSql} = ANY(${excludedHandles}::text[]))`;
-}
-
 export function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, {
   filterValidHandles = false,
   surface = 'all',
@@ -116,10 +46,11 @@ export function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, {
     surface: effSurface,
     includeRelated: true
   });
-  const validHandleExprSql = validUmpCreatorHandlePredSql(sql, 'cr_role.clean_username');
+  const pinHandlesSql = buildPinCreatorHandlesLateralSql(sql, { umpAlias: 'ump', lateralAlias: 'h' });
+  const validHandleExprSql = buildValidCreatorHandleWhereSql(sql, 'ch.clean_username');
   const handleFilterSql = filterValidHandles
-    ? validHandleExprSql
-    : sql`cr_role.clean_username IS NOT NULL AND cr_role.clean_username <> ''`;
+    ? sql`ch.clean_username <> '' AND ${validHandleExprSql}`
+    : sql`ch.clean_username <> ''`;
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
 
   const velocityCtesSql = includeVelocity
@@ -159,47 +90,22 @@ export function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, {
         ${fid}::int AS folder_id,
         mu.kw_id AS keyword_id,
         mu.pin_id,
-        cr_role.clean_username,
+        ch.clean_username,
         (${validHandleExprSql}) AS is_valid_handle,
-        cr_role.is_orig AS is_origin_creator,
-        cr_role.is_saved AS is_saved_by_pinner,
+        h.is_origin_creator,
+        h.is_saved_by_pinner,
+        h.is_domain_owner,
         ump.save_count,
         COALESCE(mu.active_rank_position, mu.active_guest_rank_position, mu.displaced_rank) AS current_rank,
         (mu.surface_name = 'displaced_vault') AS is_displaced
       FROM membership_union mu
       JOIN universal_master_pins ump ON ump.pin_id = mu.pin_id
+      ${pinHandlesSql}
       CROSS JOIN LATERAL (
-        SELECT
-          NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(NULLIF(BTRIM(ump.pinner_username), ''), NULLIF(BTRIM(ump.creator_username), ''), ''), '@', ''))), '') AS saved_h,
-          NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.origin_creator_username, ''), '@', ''))), '') AS origin_h,
-          NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))), '') AS creator_h
+        SELECT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(h.raw_username, ''), '@', ''))) AS clean_username
       ) ch
-      CROSS JOIN LATERAL (
-        SELECT
-          role_row.clean_username,
-          BOOL_OR(role_row.is_orig) AS is_orig,
-          BOOL_OR(role_row.is_saved) AS is_saved
-        FROM (
-          SELECT ch.saved_h AS clean_username,
-                 (ch.origin_h = ch.saved_h OR (ch.origin_h IS NULL AND NOT COALESCE(ump.is_repin, FALSE))) AS is_orig,
-                 TRUE AS is_saved
-          WHERE ch.saved_h IS NOT NULL
-          UNION ALL
-          SELECT ch.origin_h AS clean_username,
-                 TRUE AS is_orig,
-                 (ch.origin_h = ch.saved_h) AS is_saved
-          WHERE ch.origin_h IS NOT NULL AND ch.origin_h <> COALESCE(ch.saved_h, '')
-          UNION ALL
-          SELECT ch.creator_h AS clean_username,
-                 (ch.origin_h IS NULL AND NOT COALESCE(ump.is_repin, FALSE)) AS is_orig,
-                 TRUE AS is_saved
-          WHERE ch.creator_h IS NOT NULL
-            AND ch.creator_h <> COALESCE(ch.saved_h, '')
-            AND ch.creator_h <> COALESCE(ch.origin_h, '')
-        ) role_row
-        GROUP BY role_row.clean_username
-      ) cr_role
       WHERE ${liveUmpSql}
+        AND h.raw_username IS NOT NULL AND BTRIM(h.raw_username) <> ''
         AND ${handleFilterSql}
     ),
     ${velocityCtesSql}
@@ -212,6 +118,7 @@ export function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, {
         COUNT(DISTINCT afp.pin_id) FILTER (WHERE afp.is_displaced)::int AS vault_pin_count,
         BOOL_OR(afp.is_origin_creator) AS is_origin_creator,
         BOOL_OR(afp.is_saved_by_pinner) AS is_saved_by_pinner,
+        BOOL_OR(afp.is_domain_owner) AS is_domain_owner,
         MAX(afp.save_count)::bigint AS top_pin_saves,
         ${maxVelExprSql},
         MIN(afp.current_rank)::int AS min_rank,

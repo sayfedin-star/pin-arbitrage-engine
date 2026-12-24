@@ -4,12 +4,12 @@
  * scripts/maintenance-retention.mjs
  *
  * Stage 6 Standalone Overnight Maintenance & Retention CLI Runner:
- * - Executes `runTelemetryRetentionPruner` (global all-workspace 3-class sweep or optional
- *   single-workspace opt-in scoped sweep via `--workspace-id` / `WORKSPACE_ID`, 120s default budget)
- * - Runs `ANALYZE` across all hot PG16 catalog, SERP, creator, newborn, domain, graph, & cache tables
+ * - Executes `runTelemetryRetentionPruner` (global all-workspace 3-class sweep including Class A
+ *   30-day SERP ephemerals & bounded `SKIP LOCKED` orphan-creator sweep, or optional single-workspace
+ *   opt-in scoped sweep via `--workspace-id` / `WORKSPACE_ID`, 120s default budget)
+ * - Runs `ANALYZE` across all 34 hot PG16 catalog, SERP, creator, dismissal, newborn, domain, graph, & cache tables
  * - Emits structured GitHub outputs (`workspace_scope`, `total_deleted`, `total_nullified`,
- *   `budget_exhausted`, `analyzed_tables`) and Markdown Step Summary without coupling maintenance
- *   onto Daily Pulse Stage-2 consolidation.
+ *   `orphaned_creators`, `budget_exhausted`, `analyzed_tables`, `rollup_refreshed`) and Markdown Step Summary.
  */
 
 import path from 'node:path';
@@ -42,7 +42,8 @@ export const HOT_ANALYZE_TABLE_GROUPS = Object.freeze([
   Object.freeze([
     'competitor_profiles', 'competitor_boards', 'competitor_board_pins',
     'competitor_history_snapshots', 'workspace_creator_tracked_pins', 'workspace_watchlist',
-    'workspace_newborn_pins', 'newborn_runs', 'newborn_run_candidates', 'newborn_run_work_items'
+    'workspace_dismissed_creators', 'workspace_newborn_pins', 'newborn_runs',
+    'newborn_run_candidates', 'newborn_run_work_items'
   ]),
   Object.freeze([
     'domain_facts', 'domain_intelligence_rollup', 'workspace_linkless_rollup',
@@ -91,7 +92,8 @@ async function analyzeHotTables(sql) {
       ANALYZE
         competitor_profiles, competitor_boards, competitor_board_pins,
         competitor_history_snapshots, workspace_creator_tracked_pins, workspace_watchlist,
-        workspace_newborn_pins, newborn_runs, newborn_run_candidates, newborn_run_work_items;
+        workspace_dismissed_creators, workspace_newborn_pins, newborn_runs,
+        newborn_run_candidates, newborn_run_work_items;
     `,
     () => sql`
       ANALYZE
@@ -168,13 +170,27 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
 
   const totalDeleted = Number(pruneResult?.totals?.total || 0);
   const totalNullified = Number(pruneResult?.totals?.nullified || 0);
+  const classACounts = pruneResult?.classes?.class_a || {};
+  const orphanSweep = pruneResult?.orphan_creators_sweep || {};
+  const orphanedCreators = Number(classACounts.orphaned_creators || 0);
+  const promotedPinsCount = Number(classACounts.keyword_serp_promoted_pins || 0);
+  const guestUnresolvedCount = Number(classACounts.keyword_serp_guest_unresolved || 0);
   const budgetExhausted = Boolean(pruneResult?.budget_exhausted);
   const durationMs = Date.now() - startedAt;
+
+  console.log(
+    `  ✓ Retention (${cfg.dryRun ? 'dry-run' : 'apply'}): total=${totalDeleted} ` +
+    `(classA=${Number(pruneResult?.totals?.class_a || 0)} [kspp=${promotedPinsCount}, ` +
+    `ksgu=${guestUnresolvedCount}, orphans=${orphanedCreators}/${Number(orphanSweep.scanned || 0)} scanned], ` +
+    `classB=${Number(pruneResult?.totals?.class_b || 0)}, classC=${Number(pruneResult?.totals?.class_c || 0)}, ` +
+    `nullified=${totalNullified})`
+  );
 
   const githubOutputPath = env?.GITHUB_OUTPUT || null;
   await writeGitHubOutput('workspace_scope', workspaceScope, githubOutputPath);
   await writeGitHubOutput('total_deleted', String(totalDeleted), githubOutputPath);
   await writeGitHubOutput('total_nullified', String(totalNullified), githubOutputPath);
+  await writeGitHubOutput('orphaned_creators', String(orphanedCreators), githubOutputPath);
   await writeGitHubOutput('budget_exhausted', budgetExhausted ? 'true' : 'false', githubOutputPath);
   await writeGitHubOutput('analyzed_tables', String(analyzeResult.analyzedCount), githubOutputPath);
   await writeGitHubOutput('rollup_refreshed', rollupRefreshed ? 'true' : 'false', githubOutputPath);
@@ -182,6 +198,8 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
   const stepSummaryPath = env?.GITHUB_STEP_SUMMARY || null;
   if (stepSummaryPath) {
     const scopeSummary = cfg.workspaceId !== null ? `Workspace #${cfg.workspaceId} (opt-in scoped)` : 'All Workspaces (global sweep)';
+    const actionLabel = cfg.dryRun ? 'Dry-Run Eligible' : 'Deleted';
+    const orphanSummary = `${orphanedCreators} (scanned=${Number(orphanSweep.scanned || 0)}, batches=${Number(orphanSweep.batches || 0)}${orphanSweep.has_more ? ', has_more=true' : ''})`;
     const rollupReason = stage5Enabled === 'false'
       ? 'Stage 5 disabled'
       : (stage5Result === 'skipped'
@@ -194,10 +212,14 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
       ['Metric', 'Value'],
       [
         ['Workspace Scope', scopeSummary],
-        ['Class A Deleted (Caches/Intake)', String(pruneResult?.totals?.class_a || 0)],
-        ['Class B Deleted (Workspace History)', String(pruneResult?.totals?.class_b || 0)],
-        ['Class C Deleted (Shared History)', String(pruneResult?.totals?.class_c || 0)],
-        ['Total Rows Deleted', `**${totalDeleted}**`],
+        ['Mode', cfg.dryRun ? 'Dry-Run (0 writes)' : 'Live Apply'],
+        [`Class A ${actionLabel} (Caches/Intake/Ephemeral/Orphans)`, String(pruneResult?.totals?.class_a || 0)],
+        [`Class A Promoted Ads (30d TTL ${actionLabel})`, String(promotedPinsCount)],
+        [`Class A Displaced Guest Unresolved (30d TTL ${actionLabel})`, String(guestUnresolvedCount)],
+        [`Class A Orphaned Creators (${actionLabel})`, orphanSummary],
+        [`Class B ${actionLabel} (Workspace History)`, String(pruneResult?.totals?.class_b || 0)],
+        [`Class C ${actionLabel} (Shared History)`, String(pruneResult?.totals?.class_c || 0)],
+        [`Total Rows ${actionLabel}`, `**${totalDeleted}**`],
         ['Newborn Last-Run References Nullified (UPDATE)', String(totalNullified)],
         ['Opt-In Workspaces', String(pruneResult?.enabled_workspace_count || 0)],
         ['Budget Exhausted', budgetExhausted ? 'Yes' : 'No'],
@@ -213,12 +235,14 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
   return {
     workspace_id: cfg.workspaceId,
     workspace_scope: workspaceScope,
+    dry_run: cfg.dryRun,
     prune: pruneResult,
     rollup_refreshed: rollupRefreshed,
     analyzed_tables: analyzeResult.analyzedCount,
     analyze_warnings: analyzeResult.warnings,
     total_deleted: totalDeleted,
     total_nullified: totalNullified,
+    orphaned_creators: orphanedCreators,
     budget_exhausted: budgetExhausted,
     duration_ms: durationMs
   };

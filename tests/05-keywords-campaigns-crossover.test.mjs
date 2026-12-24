@@ -18,10 +18,10 @@ import {
   toggleFolderCreatorTracking
 } from '../src/modules/keywords/folders-creators.mjs';
 import {
-  getFolderDismissedCreatorHandles,
-  addFolderDismissedCreatorHandle,
-  removeFolderDismissedCreatorHandle
-} from '../src/modules/keywords/folders-creators-sql.mjs';
+  dismissCreatorInFolder,
+  dismissCreatorInWorkspace,
+  clearCreatorDismissal
+} from '../src/modules/workspaces/creator-dismissals-sql.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 
 import {
@@ -261,52 +261,89 @@ describe('05. V6 [G1] 4-Control Pruning & Campaign Dismissed Creators', () => {
     assert.ok(baseSql.calls.some((c) => /INSERT INTO public\.campaign_dismissed_pins/i.test(c.sql)));
   });
 
-  it('filters handles in keyword_folders.metadata.dismissed_creators and updates dismissal metadata via helpers', async () => {
-    const dismissedSet = getFolderDismissedCreatorHandles({ metadata: { dismissed_creators: ['@Blocked_One', 'blocked_two'] } });
-    assert.deepEqual([...dismissedSet].sort(), ['blocked_one', 'blocked_two']);
-
-    let storedMeta = { dismissed_creators: ['blocked_one'] };
+  it('persists/clears relational workspace_dismissed_creators rows and anti-joins dismissed handles in listFolderCreatorsWithDiscovery SQL', async () => {
+    const dismissed = [{ workspace_id: 2, folder_id: 10, username: 'blocked_one' }];
     const sql = createMockSql((q, vals) => {
-      if (/SELECT metadata FROM keyword_folders/i.test(q)) return [{ metadata: storedMeta }];
-      if (/UPDATE keyword_folders/i.test(q)) {
-        const arr = typeof vals[0] === 'string' ? JSON.parse(vals[0]) : vals[0];
-        storedMeta = { ...storedMeta, dismissed_creators: arr };
+      if (/INSERT INTO workspace_dismissed_creators/i.test(q)) {
+        const isWsGlobal = /VALUES\s*\(\s*\$1\s*,\s*NULL\s*,\s*\$2\s*\)/i.test(q);
+        const row = isWsGlobal
+          ? { workspace_id: Number(vals[0]), folder_id: null, username: String(vals[1]) }
+          : { workspace_id: Number(vals[0]), folder_id: Number(vals[1]), username: String(vals[2]) };
+        if (!dismissed.some((d) => d.workspace_id === row.workspace_id && d.folder_id === row.folder_id && d.username === row.username)) {
+          dismissed.push(row);
+        }
         return [];
       }
-      if (/FROM keyword_folders/i.test(q)) return [{ id: 10, workspace_id: 2, name: 'Creators', auto_track_serp_creators: false, metadata: storedMeta }];
+      if (/DELETE FROM workspace_dismissed_creators/i.test(q)) {
+        const wid = Number(vals[0]);
+        const uname = String(vals[1]);
+        const fid = vals.length >= 3 ? Number(vals[2]) : null;
+        for (let i = dismissed.length - 1; i >= 0; i -= 1) {
+          const d = dismissed[i];
+          if (d.workspace_id === wid && d.username === uname && (d.folder_id === null || (fid !== null && d.folder_id === fid))) {
+            dismissed.splice(i, 1);
+          }
+        }
+        return [];
+      }
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 10, workspace_id: 2, name: 'Creators', auto_track_serp_creators: false, metadata: {} }];
       if (/FROM folder_creators_serp fcs/i.test(q)) {
-        return [
-          { id: 'serp_blocked_one', competitor_id: null, username: 'blocked_one', pin_count: 4, is_linked: false, is_origin_creator: true, is_saved_by_pinner: true },
-          { id: 'serp_keep_me', competitor_id: null, username: 'keep_me', pin_count: 4, is_linked: false, is_origin_creator: true, is_saved_by_pinner: false }
+        assert.match(q, /NOT EXISTS \(SELECT 1 FROM workspace_dismissed_creators wdc WHERE wdc\.workspace_id =/i);
+        assert.match(q, /wdc\.folder_id IS NULL OR wdc\.folder_id =/i);
+        const rows = [
+          { id: 'serp_blocked_one', competitor_id: null, username: 'blocked_one', pin_count: 4, is_linked: false, is_origin_creator: true, is_saved_by_pinner: true, is_domain_owner: false },
+          { id: 'serp_keep_me', competitor_id: null, username: 'keep_me', pin_count: 4, is_linked: false, is_origin_creator: true, is_saved_by_pinner: false, is_domain_owner: false }
         ];
+        return rows.filter((r) => !dismissed.some((d) => d.workspace_id === 2 && d.username === r.username && (d.folder_id === null || d.folder_id === 10)));
       }
       return [];
     });
 
-    const added = await addFolderDismissedCreatorHandle(sql, 10, '@New_Skip', { workspaceId: 2 });
-    assert.deepEqual(added, ['blocked_one', 'new_skip']);
-    const removed = await removeFolderDismissedCreatorHandle(sql, 10, 'new_skip', { workspaceId: 2 });
-    assert.deepEqual(removed, ['blocked_one']);
+    assert.equal(await dismissCreatorInFolder(sql, 2, 10, '@New_Skip'), true);
+    assert.equal(await dismissCreatorInWorkspace(sql, 2, '@Global_Skip'), true);
+    assert.deepEqual(dismissed.map((d) => [d.folder_id, d.username]), [[10, 'blocked_one'], [10, 'new_skip'], [null, 'global_skip']]);
+
+    assert.equal(await clearCreatorDismissal(sql, 2, 'new_skip', { folderId: 10 }), true);
+    assert.deepEqual(dismissed.map((d) => [d.folder_id, d.username]), [[10, 'blocked_one'], [null, 'global_skip']]);
 
     const fc = await listFolderCreatorsWithDiscovery(sql, 10, { workspaceId: 2 });
     assert.deepEqual(fc.creators.map((c) => c.username), ['keep_me']);
     assert.deepEqual([fc.creators[0].campaign_pins_count, fc.creators[0].creator_role, fc.creators[0].total_pins], [4, 'origin', null]);
   });
 
-  it('persists dismissed_creators on unlinkCreatorFromFolder & tracked:false, and emits auto_track_serp_creators + role/surface forwarding on GET /api/folders/:id/creators', async () => {
-    let storedMeta = { dismissed_creators: [] };
+  it('persists relational workspace_dismissed_creators on unlinkCreatorFromFolder & tracked:false, and emits auto_track_serp_creators + role/surface forwarding on GET /api/folders/:id/creators', async () => {
+    const dismissed = [];
     let linkedActive = true;
+    const isDismissed = (wid, fid, uname) => dismissed.some(
+      (d) => d.workspace_id === wid && d.username === uname && (d.folder_id === null || d.folder_id === fid)
+    );
     const sql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) {
         return [{ id: 1, name: 'Default', slug: 'default', is_default: true }, { id: 2, name: 'WS2', slug: 'ws-2', is_default: false }];
       }
-      if (/SELECT metadata FROM keyword_folders/i.test(q)) return [{ metadata: storedMeta }];
-      if (/UPDATE keyword_folders[\s\S]*SET metadata = jsonb_set/i.test(q)) {
-        const arr = typeof vals[0] === 'string' ? JSON.parse(vals[0]) : vals[0];
-        storedMeta = { ...storedMeta, dismissed_creators: arr };
+      if (/INSERT INTO workspace_dismissed_creators/i.test(q)) {
+        const isWsGlobal = /VALUES\s*\(\s*\$1\s*,\s*NULL\s*,\s*\$2\s*\)/i.test(q);
+        const row = isWsGlobal
+          ? { workspace_id: Number(vals[0]), folder_id: null, username: String(vals[1]) }
+          : { workspace_id: Number(vals[0]), folder_id: Number(vals[1]), username: String(vals[2]) };
+        if (!dismissed.some((d) => d.workspace_id === row.workspace_id && d.folder_id === row.folder_id && d.username === row.username)) {
+          dismissed.push(row);
+        }
         return [];
       }
-      if (/FROM keyword_folders/i.test(q)) return [{ id: 10, workspace_id: 2, name: 'Creators', auto_track_serp_creators: false, metadata: storedMeta }];
+      if (/DELETE FROM workspace_dismissed_creators/i.test(q)) {
+        const wid = Number(vals[0]);
+        const uname = String(vals[1]);
+        const fid = vals.length >= 3 ? Number(vals[2]) : null;
+        for (let i = dismissed.length - 1; i >= 0; i -= 1) {
+          const d = dismissed[i];
+          if (d.workspace_id === wid && d.username === uname && (d.folder_id === null || (fid !== null && d.folder_id === fid))) {
+            dismissed.splice(i, 1);
+          }
+        }
+        return [];
+      }
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 10, workspace_id: 2, name: 'Creators', auto_track_serp_creators: false, metadata: {} }];
       if (/UPDATE folder_competitor_items[\s\S]*SET is_active = FALSE/i.test(q)) {
         linkedActive = false;
         return [{ id: 91, competitor_id: 501 }];
@@ -319,10 +356,11 @@ describe('05. V6 [G1] 4-Control Pruning & Campaign Dismissed Creators', () => {
       if (/SELECT id, profile_status FROM competitor_profiles/i.test(q)) return [];
       if (/AS has_active_folder[\s\S]*AS has_watchlist/i.test(q)) return [{ has_active_folder: true, has_watchlist: false }];
       if (/FROM folder_creators_serp fcs/i.test(q)) {
-        return [
-          { id: 'serp_baker_one', competitor_id: null, username: 'baker_one', pin_count: 3, campaign_pins_count: 3, is_linked: false, is_origin_creator: true, is_saved_by_pinner: false },
-          { id: 'serp_saver_two', competitor_id: null, username: 'saver_two', pin_count: 2, campaign_pins_count: 2, is_linked: false, is_origin_creator: false, is_saved_by_pinner: true }
+        const rows = [
+          { id: 'serp_baker_one', competitor_id: null, username: 'baker_one', pin_count: 3, campaign_pins_count: 3, is_linked: false, is_origin_creator: true, is_saved_by_pinner: false, is_domain_owner: false },
+          { id: 'serp_saver_two', competitor_id: null, username: 'saver_two', pin_count: 2, campaign_pins_count: 2, is_linked: false, is_origin_creator: false, is_saved_by_pinner: true, is_domain_owner: false }
         ];
+        return rows.filter((r) => !isDismissed(2, 10, r.username));
       }
       if (/FROM folder_competitor_items fci/i.test(q)) return [];
       return [];
@@ -330,16 +368,16 @@ describe('05. V6 [G1] 4-Control Pruning & Campaign Dismissed Creators', () => {
 
     await unlinkCreatorFromFolder(sql, 10, 501, { workspaceId: 2 });
     assert.equal(linkedActive, false);
-    assert.deepEqual(storedMeta.dismissed_creators, ['baker_one'], 'unlinkCreatorFromFolder must persist dismissed_creators in tx');
+    assert.deepEqual(dismissed, [{ workspace_id: 2, folder_id: 10, username: 'baker_one' }], 'unlinkCreatorFromFolder must persist folder dismissal in workspace_dismissed_creators');
 
     const afterUnlink = await listFolderCreatorsWithDiscovery(sql, 10, { workspaceId: 2 });
     assert.deepEqual(afterUnlink.creators.map((c) => c.username), ['saver_two'], 'Dismissed creator must not resurface via auto-discovery');
 
     await linkCreatorToFolder(sql, 10, 501, { workspaceId: 2 });
-    assert.deepEqual(storedMeta.dismissed_creators, [], 'linkCreatorToFolder must un-dismiss creator');
+    assert.deepEqual(dismissed, [], 'linkCreatorToFolder must clear relational dismissal');
 
     await toggleFolderCreatorTracking(sql, 10, 'auto_skip_user', { tracked: false, workspaceId: 2 });
-    assert.deepEqual(storedMeta.dismissed_creators, ['auto_skip_user'], 'tracked:false must persist folder dismissed_creators');
+    assert.deepEqual(dismissed, [{ workspace_id: 2, folder_id: 10, username: 'auto_skip_user' }], 'tracked:false must persist folder dismissal in workspace_dismissed_creators');
 
     const app = makeTestApp({ sql });
     try {

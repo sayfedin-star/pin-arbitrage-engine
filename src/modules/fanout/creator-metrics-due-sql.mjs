@@ -186,11 +186,19 @@ export async function stampCreatorProfileAttemptedBatch(sql, competitorIds = [],
   if (cleanIds.length === 0) return 0;
   const patch = { profile_metrics_attempted_at: String(attemptedAt || new Date().toISOString()) };
   await sql`
-    UPDATE competitor_profiles
-    SET metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
+    WITH locked AS (
+      SELECT id
+      FROM competitor_profiles
+      WHERE id = ANY(${cleanIds}::int[])
+      ORDER BY username ASC
+      FOR NO KEY UPDATE
+    )
+    UPDATE competitor_profiles AS cp
+    SET metadata = (CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END)
           || ${jsonbParam(sql, patch)},
         updated_at = NOW()
-    WHERE id = ANY(${cleanIds}::int[]);
+    FROM locked l
+    WHERE cp.id = l.id;
   `;
   return cleanIds.length;
 }

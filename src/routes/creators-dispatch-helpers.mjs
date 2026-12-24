@@ -10,6 +10,10 @@ import { runInTx } from '../db/client.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../domain/normalizers.mjs';
 import { parseStrictPositiveInt } from '../lib/validators.mjs';
 import { jsonResponse } from '../http/security-and-response.mjs';
+import {
+  clearCreatorDismissal,
+  lockCreatorDismissalTx
+} from '../modules/workspaces/creator-dismissals-sql.mjs';
 
 export const FULL_SWEEP_REQUIRED_PAYLOAD = Object.freeze({
   success: false,
@@ -257,23 +261,30 @@ export async function assertFullSweepOrUpgrade(sql, {
   const sortedCampIds = Array.from(new Set(campaignTargetIds)).sort((a, b) => a - b);
   const sortedCampUsers = Array.from(new Set(campaignTargetUsersWithoutId)).sort((a, b) => a.localeCompare(b));
   const sortedWatchlistUsers = Array.from(new Set(watchlistUpgradeUsers)).sort((a, b) => a.localeCompare(b));
+  const sortedAllUpgradedUsers = Array.from(
+    new Set(needsUpgrade.map((t) => normalizePinterestUsername(t?.username || '')).filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b));
 
   if (typeof sql === 'function' && Number.isInteger(wid) && wid > 0) {
     const hasCampaignOps = sortedCampIds.length > 0 || sortedCampUsers.length > 0;
     const hasWatchlistOps = sortedWatchlistUsers.length > 0;
     if (hasCampaignOps || hasWatchlistOps) {
       await runInTx(sql, async (tx) => {
+        if (sortedAllUpgradedUsers.length > 0) {
+          await lockCreatorDismissalTx(tx, wid, sortedAllUpgradedUsers);
+        }
         if (fid !== null && sortedCampIds.length > 0) {
           await tx`
             INSERT INTO folder_competitor_items (
               folder_id, workspace_id, competitor_id, tracking_mode, is_active, source, added_at
             )
-            SELECT kf.id, ${wid}, c.cid, 'full_sweep', TRUE, 'manual', NOW()
+            SELECT kf.id, ${wid}, cp.id, 'full_sweep', TRUE, 'manual', NOW()
             FROM keyword_folders kf
             CROSS JOIN UNNEST(${sortedCampIds}::int[]) AS c(cid)
+            JOIN competitor_profiles cp ON cp.id = c.cid
             WHERE kf.id = ${fid}
               AND kf.workspace_id = ${wid}
-            ORDER BY c.cid ASC
+            ORDER BY cp.username ASC
             ON CONFLICT (folder_id, competitor_id) DO UPDATE SET
               tracking_mode = 'full_sweep',
               is_active = TRUE
@@ -316,6 +327,10 @@ export async function assertFullSweepOrUpgrade(sql, {
               is_paused = FALSE,
               updated_at = NOW();
           `;
+        }
+
+        for (const uname of sortedAllUpgradedUsers) {
+          await clearCreatorDismissal(tx, wid, uname, fid !== null ? { folderId: fid } : {});
         }
       });
     }

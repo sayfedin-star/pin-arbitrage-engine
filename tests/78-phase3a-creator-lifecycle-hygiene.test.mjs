@@ -105,11 +105,14 @@ describe('78.2 Pre-Insertion Personal Account & Dead-Shell Gate + 30-Day trends_
     const cacheWrites = [];
     let finalExcludedHandles = [];
     const discSql = createMockSql((q, vals) => {
-      if (/INSERT INTO folder_competitor_items/i.test(q)) { finalExcludedHandles = vals.filter((v) => Array.isArray(v) && v.every((x) => typeof x === 'string')).flat(); return [{ id: 501 }]; }
+      if (/INSERT INTO folder_competitor_items/i.test(q)) {
+        assert.match(q, /NOT EXISTS \(SELECT 1 FROM workspace_dismissed_creators wdc/i, 'Auto-discovery insert must enforce relational dismissal anti-join');
+        finalExcludedHandles = vals.filter((v) => Array.isArray(v) && v.every((x) => typeof x === 'string')).flat();
+        return [{ id: 501 }];
+      }
       if (/FROM keyword_folder_items kfi/i.test(q) && /JOIN keyword_folders f/i.test(q)) return [{ id: 10, name: 'Recipes', metadata: {}, workspace_id: 1, auto_track_serp_creators: true }];
-      if (/SELECT extraction_targets->'dismissed_creator_handles'/i.test(q)) return [{ dismissed_creator_handles: ['dismissed_brand'] }];
       if (/JOIN keyword_serp_positions ksp/i.test(q) && /NOT EXISTS \(\s*SELECT 1 FROM competitor_profiles cp_ex/i.test(q)) {
-        assert.ok(vals.some((v) => Array.isArray(v) && v.includes('dismissed_brand')), 'Dismissed handle must be excluded before probing');
+        assert.match(q, /NOT EXISTS \(SELECT 1 FROM workspace_dismissed_creators wdc/i, 'Candidate probe must filter dismissed handles relationally before probing');
         return [{ username: 'personal_pinner' }, { username: 'dead_shell_00' }, { username: 'gone_410_handle' }, { username: 'transient_429' }, { username: 'healthy_brand' }];
       }
       if (/INSERT INTO trends_cache/i.test(q)) {
@@ -126,14 +129,7 @@ describe('78.2 Pre-Insertion Personal Account & Dead-Shell Gate + 30-Day trends_
       workspaceId: 1,
       fetchUserResourceFn: async (handle) => {
         probedHandles.push(handle);
-        if (handle === 'personal_pinner') {
-          return {
-            ok: true, account_type: 'personal', display_name: 'Personal Pinner',
-            avatar_url: 'https://i.pinimg.com/avatars/p1.jpg', website_url: 'https://pinner.example.com',
-            domain_verified: false, is_verified_merchant: false,
-            follower_count: 95, total_pins: 180, total_boards: 6, monthly_reach: 0, profile_views: 0
-          };
-        }
+        if (handle === 'personal_pinner') return { ok: true, account_type: 'personal', display_name: 'Personal Pinner', avatar_url: 'https://i.pinimg.com/avatars/p1.jpg', website_url: 'https://pinner.example.com', domain_verified: false, is_verified_merchant: false, follower_count: 95, total_pins: 180, total_boards: 6, monthly_reach: 0, profile_views: 0 };
         if (handle === 'dead_shell_00') return { ok: true, monthly_reach: 0, profile_views: 0, total_pins: 0, total_boards: 0 };
         if (handle === 'gone_410_handle') return { ok: false, notFound: true, status: 410, httpStatus: 410 };
         if (handle === 'transient_429') return { ok: false, status: 429, rate_limited: true };
@@ -150,7 +146,7 @@ describe('78.2 Pre-Insertion Personal Account & Dead-Shell Gate + 30-Day trends_
     const personalEntry = cacheWrites.find((w) => w.key === 'personal_pinner').payload;
     assert.deepEqual([personalEntry.is_personal_account, personalEntry.display_name, personalEntry.avatar_url, personalEntry.website_url, personalEntry.total_pins], [true, 'Personal Pinner', 'https://i.pinimg.com/avatars/p1.jpg', 'https://pinner.example.com', 180]);
     assert.equal(cacheWrites.some((w) => w.key === 'transient_429'), false, 'Transient 429 must NEVER be cached 30d');
-    for (const blocked of ['dismissed_brand', 'personal_pinner', 'dead_shell_00', 'gone_410_handle', 'transient_429']) {
+    for (const blocked of ['personal_pinner', 'dead_shell_00', 'gone_410_handle', 'transient_429']) {
       assert.equal(finalExcludedHandles.includes(blocked), true, `${blocked} must be blocked from DB insert`);
     }
     assert.equal(finalExcludedHandles.includes('healthy_brand'), false);
@@ -193,7 +189,7 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
     const sync410Sql = createMockSql((q, vals) => {
       if (/FROM competitor_profiles/i.test(q) && /LIMIT 1/i.test(q)) return [{ id: 70, username: 'vanished_brand', monthly_reach: 80000, profile_views: 150000, metadata: {} }];
       if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) {
-        tombstoneCalls.push({ q, stampIso: vals[0], base: unwrapJsonb(vals[1]), ids: vals[2] });
+        tombstoneCalls.push({ q, ids: vals[0], stampIso: vals[1], base: unwrapJsonb(vals[2]) });
         return [{ id: 70, username: 'vanished_brand', removed_at: '2025-12-13T08:00:00.000Z' }];
       }
       return [];
@@ -210,7 +206,7 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
     // syncCompetitorPins tombstones on 404 activity pins without deleting
     const pin404Sql = createMockSql((q, vals) => {
       if (/FROM competitor_profiles/i.test(q)) return [{ id: 71, username: 'pin_gone_brand', monthly_reach: 40000, profile_views: 90000, profile_status: 'active', metadata: {} }];
-      if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) return [{ id: 71, username: 'pin_gone_brand', removed_at: vals[0] }];
+      if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) return [{ id: 71, username: 'pin_gone_brand', removed_at: vals[1] }];
       return [];
     });
     const pinRes = await creatorIngestMod.syncCompetitorPins(pin404Sql, 71, 'pin_gone_brand', { fetchActivityPinsFn: async () => ({ ok: false, status: 404, notFound: true, pins: [] }) });
@@ -220,8 +216,8 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
     const [phase1aTombIds, phase1aPruneIds] = [[], []];
     const phase1aSql = createMockSql((q, vals) => {
       if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) {
-        phase1aTombIds.push(...vals[2]);
-        return vals[2].map((id) => ({ id, username: `c_${id}`, removed_at: '2025-12-13T08:00:00.000Z' }));
+        phase1aTombIds.push(...vals[0]);
+        return vals[0].map((id) => ({ id, username: `c_${id}`, removed_at: '2025-12-13T08:00:00.000Z' }));
       }
       return [];
     });
@@ -274,7 +270,7 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
     await queryActiveCreatorsForDispatch(dispatchSql, { workspaceId: 1 });
     assert.ok(dispatchSql.calls.some((c) => /removed_404/i.test(c.sql) && /fci\.is_active = TRUE/i.test(c.sql)));
 
-    const goneSql = createMockSql((q, vals) => (/UPDATE competitor_profiles AS cp/i.test(q) ? [{ id: 80, username: 'gone80', removed_at: unwrapJsonb(vals[1]).removed_at }] : []));
+    const goneSql = createMockSql((q, vals) => (/UPDATE competitor_profiles AS cp/i.test(q) ? [{ id: 80, username: 'gone80', removed_at: unwrapJsonb(vals[2]).removed_at }] : []));
     assert.equal((await markCompetitorRemoved404(goneSql, { competitorIds: [80], httpStatus: 410 })).tombstoned_count, 1);
     const pGone = await pruneDeadZeroOneCreators(goneSql, { competitorIds: [80], deadReason: 'gone' });
     assert.deepEqual([pGone.deleted_count, pGone.removed_404], [0, true]);
@@ -282,18 +278,18 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
 });
 
 describe('78.4 Multi-Workspace Soft-Unlink, Dismissal Memory, Zero SSR Bloat & Active Membership', () => {
-  it('preserves dismissed_creator_handles across updateWorkspaceSettings while keeping 0 bytes in GET /api/workspaces/settings', async () => {
-    const extra = extractExtraExtractionTargetKeys({ dismissed_creator_handles: [' @Brand_One ', 'brand_one', 'Brand_Two', 'bad handle!'] });
-    assert.deepEqual(extra.dismissed_creator_handles, ['brand_one', 'brand_two']);
+  it('strips retired dismissed_creator_handles on updateWorkspaceSettings while keeping live taxonomy keys & 0 bytes in GET /api/workspaces/settings', async () => {
+    const extra = extractExtraExtractionTargetKeys({ dismissed_creator_handles: [' @Brand_One ', 'brand_two'], taxonomy_refresh_days: 14, taxonomy_scope_include_related: false });
+    assert.deepEqual(extra, { taxonomy_refresh_days: 14, taxonomy_scope_include_related: false });
 
-    let storedTargets = { dismissed_creator_handles: ['brand_one', 'brand_two'] };
+    let storedTargets = { dismissed_creator_handles: ['brand_one', 'brand_two'], taxonomy_refresh_days: 14 };
     const settingsSql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES;
       if (/SELECT[\s\S]*FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, max_pin_age_days: 30, min_repin_count: 1500, min_save_count: 0, default_serp_top_n: 25, extraction_targets: storedTargets, pin_graph_rules: {} }];
       if (/INSERT INTO workspace_settings/i.test(q)) {
-        const extParam = vals.map(unwrapJsonb).find((v) => v && typeof v === 'object' && 'dismissed_creator_handles' in v);
-        assert.deepEqual(extParam?.dismissed_creator_handles, ['brand_one', 'brand_two']);
-        storedTargets = extParam;
+        const extParam = vals.map(unwrapJsonb).find((v) => v && typeof v === 'object' && 'taxonomy_refresh_days' in v);
+        assert.equal('dismissed_creator_handles' in (extParam || {}), false, 'Retired dismissed_creator_handles must be stripped from extraction_targets JSONB');
+        storedTargets = extParam || {};
         return [{ workspace_id: 1, max_pin_age_days: 45, min_repin_count: 1500, min_save_count: 0, default_serp_top_n: 25, extraction_targets: storedTargets, pin_graph_rules: {} }];
       }
       return [];
@@ -331,7 +327,7 @@ describe('78.4 Multi-Workspace Soft-Unlink, Dismissal Memory, Zero SSR Bloat & A
       if (/UPDATE folder_competitor_items[\s\S]*SET is_active = FALSE/i.test(q)) {
         const wid = /FROM keyword_folders/i.test(q) ? Number(vals[0]) : Number(vals[1]);
         const updated = [];
-        for (const x of state.fci) if (x.workspace_id === wid && x.competitor_id === 90 && x.is_active) { x.is_active = false; updated.push({ id: x.id, competitor_id: 90 }); }
+        for (const x of state.fci) if (x.workspace_id === wid && x.competitor_id === 90 && x.is_active) { x.is_active = false; updated.push({ id: x.id, folder_id: x.folder_id, competitor_id: 90 }); }
         return updated;
       }
       if (/INSERT INTO folder_competitor_items/i.test(q)) {
@@ -355,11 +351,14 @@ describe('78.4 Multi-Workspace Soft-Unlink, Dismissal Memory, Zero SSR Bloat & A
         for (const t of state.wctp) if (t.workspace_id === Number(vals[0]) && t.competitor_id === 90) t.is_active = false;
         return [];
       }
-      if (/SELECT extraction_targets->'dismissed_creator_handles'/i.test(q)) return [{ dismissed_creator_handles: state.dismissed[Number(vals[0])] || [] }];
-      if (/(?:INSERT INTO|UPDATE) workspace_settings/i.test(q)) {
-        const wid = /INSERT INTO/i.test(q) ? Number(vals[0]) : Number(vals[vals.length - 1]);
-        const patch = vals.map(unwrapJsonb).find((v) => v && typeof v === 'object' && Array.isArray(v.dismissed_creator_handles));
-        if (patch) state.dismissed[wid] = patch.dismissed_creator_handles;
+      if (/INSERT INTO workspace_dismissed_creators/i.test(q)) {
+        const wid = Number(vals[0]);
+        const uname = String(/VALUES\s*\(\s*\$1\s*,\s*NULL\s*,\s*\$2\s*\)/i.test(q) ? vals[1] : vals[2]);
+        if (!state.dismissed[wid].includes(uname)) state.dismissed[wid].push(uname);
+        return [];
+      }
+      if (/DELETE FROM workspace_dismissed_creators/i.test(q)) {
+        state.dismissed[Number(vals[0])] = state.dismissed[Number(vals[0])].filter((u) => u !== String(vals[1]));
         return [];
       }
       if (/SELECT cp\.id[\s\S]*FROM competitor_profiles cp[\s\S]*NOT EXISTS/i.test(q)) {

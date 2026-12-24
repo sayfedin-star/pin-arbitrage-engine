@@ -52,6 +52,9 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                               <template x-if="(scopedFolderId || folderFilter) && c.is_saved_by_pinner">
                                 <span class="pae-badge rounded px-1.5 py-0.5 text-[10px] font-sans font-semibold shrink-0">Saved By</span>
                               </template>
+                              <template x-if="(scopedFolderId || folderFilter) && c.is_domain_owner">
+                                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60 shrink-0">Site Owner</span>
+                              </template>
                             </div>
                           </div>`;
   const verifiedChip = `<template x-if="c.verified_domain === true"><span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60 shrink-0">${INLINE_VERIFIED_CHECK_SVG}<span>Verified</span></span></template>`;

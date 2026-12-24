@@ -2,7 +2,7 @@
 /**
  * scripts/backfill-campaign-creators.mjs
  *
- * Safe, Idempotent, Zero-Crawl 5-Surface x 3-Column Campaign Creators Backfill & Ghost-Cleanup CLI.
+ * Safe, Idempotent, Zero-Crawl Unified 5-Surface x 4-Column Campaign Creators Backfill & Ghost-Cleanup CLI.
  * - Zero Pinterest HTTP fetches, zero cookies, symmetric `WS1 === WSN`.
  * - Defaults strictly to `--dry-run` (0 DB writes) unless `--apply` is explicitly supplied
  *   (and `--dry-run` wins fail-safe if both flags are passed).
