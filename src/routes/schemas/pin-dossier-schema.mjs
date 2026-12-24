@@ -68,7 +68,7 @@ export const PIN_DOSSIER_200_SCHEMA = openObject({
     ...propsOf(NULLABLE_NUM, [
       'save_count', 'repin_count', 'url_global_saves', 'daily_save_velocity',
       'daily_repin_velocity', 'delta_saves_24h', 'delta_repins_24h',
-      'gains_5d', 'gains_7d', 'gains_10d', 'gains_15d'
+      'gains_7d'
     ])
   }),
   seo: openObject({

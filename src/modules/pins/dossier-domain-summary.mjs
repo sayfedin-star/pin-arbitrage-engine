@@ -47,7 +47,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
         last_scraped_at, updated_at, url_global_saves,
         save_count, repin_count, comment_count, share_count, reaction_count, is_hydrated,
         daily_save_velocity, daily_repin_velocity, delta_saves_24h, delta_repins_24h,
-        gains_5d, gains_7d, gains_10d, gains_15d,
+        gains_7d,
         is_product, is_video, is_carousel, has_ai_disclosure, creation_method, upload_provenance,
         image_signature, seo_noindex_reason, is_repin, canonical_pin_id, root_pin_id, root_age_verified,
         pin_status, deleted_at,

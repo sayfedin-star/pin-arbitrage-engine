@@ -319,7 +319,7 @@ export function synthesizeCanonicalMasterRecord({ pin = null, newbornContextRow 
     ...(mergedLinkedAnnotations.length > 0 ? { annotations_with_links: mergedLinkedAnnotations } : {})
   });
   const nullDeletedVelocity = isDeleted
-    ? { daily_save_velocity: null, daily_repin_velocity: null, delta_saves_24h: null, delta_repins_24h: null, gains_5d: null, gains_7d: null, gains_10d: null, gains_15d: null }
+    ? { daily_save_velocity: null, daily_repin_velocity: null, delta_saves_24h: null, delta_repins_24h: null, gains_7d: null }
     : {};
 
   if (pin) {

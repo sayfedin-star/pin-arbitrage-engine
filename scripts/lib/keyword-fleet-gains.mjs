@@ -1,7 +1,7 @@
 /**
  * scripts/lib/keyword-fleet-gains.mjs
  *
- * Keyset-paginated rolling window save/repin gains batch refresher (5d/7d/10d/15d)
+ * Keyset-paginated rolling 7d window save/repin gains batch refresher (`gains_7d`)
  * and consumed/expired intake metadata pruner for `scripts/keyword-fleet.mjs`.
  */
 
@@ -11,7 +11,7 @@ import { toNullableNumber } from '../../src/lib/validators.mjs';
 import { clampInt, toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 /**
- * Recomputes rolling save gains (5d, 7d, 10d, 15d) from recent `pins_daily_metrics`
+ * Recomputes rolling 7d save gains (`gains_7d`) from recent `pins_daily_metrics`
  * (Index-Only Scan over `idx_pdm_recorded_date (recorded_date, pin_id)` within `recentHours`)
  * joined to `universal_master_pins` instead of scanning 100% of UMP on every run.
  * When `clearStaleGlobal === true` (global nightly sweep), also clears stale non-null gains
@@ -42,7 +42,7 @@ export async function refreshRollingWindowGainsBatch(
         ORDER BY pdm.pin_id ASC
         LIMIT ${safePageSize}
       )
-      SELECT ump.pin_id, ump.is_hydrated, ump.created_at_pinterest, ump.gains_5d, ump.gains_7d, ump.gains_10d, ump.gains_15d, ump.delta_repins_24h, ump.daily_repin_velocity
+      SELECT ump.pin_id, ump.is_hydrated, ump.created_at_pinterest, ump.gains_7d, ump.delta_repins_24h, ump.daily_repin_velocity
       FROM recent_pins rp
       JOIN universal_master_pins ump ON ump.pin_id = rp.pin_id
       ORDER BY ump.pin_id ASC;
@@ -55,10 +55,7 @@ export async function refreshRollingWindowGainsBatch(
 
     const eligiblePins = pinRows.filter((p) => (
       p.is_hydrated !== false
-      || p.gains_5d != null
       || p.gains_7d != null
-      || p.gains_10d != null
-      || p.gains_15d != null
     ));
     const eligiblePinIds = eligiblePins.map((p) => String(p.pin_id || '')).filter(Boolean);
 
@@ -94,10 +91,7 @@ export async function refreshRollingWindowGainsBatch(
         ? [{ ...rawSnaps[0], created_at_pinterest: pin.created_at_pinterest || null }, ...rawSnaps.slice(1)]
         : rawSnaps;
       const computed = calculateRollingGainsFromSnapshots(snaps, nowUtc);
-      const next5 = normalizeIntGain(computed.gains_5d);
       const next7 = normalizeIntGain(computed.gains_7d);
-      const next10 = normalizeIntGain(computed.gains_10d);
-      const next15 = normalizeIntGain(computed.gains_15d);
       const distinctSnapDates = new Set(snaps.map((s) => String(s.recorded_date || '').slice(0, 10)).filter(Boolean));
       const hasMultiDaySnaps = distinctSnapDates.size >= 2;
       const nextDeltaRepins24h = hasMultiDaySnaps ? normalizeIntGain(computed.delta_repins_24h) : null;
@@ -106,19 +100,13 @@ export async function refreshRollingWindowGainsBatch(
         : null;
 
       if (
-        normalizeIntGain(pin.gains_5d) !== next5 ||
         normalizeIntGain(pin.gains_7d) !== next7 ||
-        normalizeIntGain(pin.gains_10d) !== next10 ||
-        normalizeIntGain(pin.gains_15d) !== next15 ||
         normalizeIntGain(pin.delta_repins_24h) !== nextDeltaRepins24h ||
         toNullableNumber(pin.daily_repin_velocity) !== nextDailyRepinVel
       ) {
         changed.push({
           pin_id: pid,
-          gains_5d: next5,
           gains_7d: next7,
-          gains_10d: next10,
-          gains_15d: next15,
           delta_repins_24h: nextDeltaRepins24h,
           daily_repin_velocity: nextDailyRepinVel
         });
@@ -132,27 +120,18 @@ export async function refreshRollingWindowGainsBatch(
       await sql`
         UPDATE universal_master_pins ump
         SET
-          gains_5d = u.gains_5d,
           gains_7d = u.gains_7d,
-          gains_10d = u.gains_10d,
-          gains_15d = u.gains_15d,
           delta_repins_24h = u.delta_repins_24h,
           daily_repin_velocity = u.daily_repin_velocity
         FROM jsonb_to_recordset(${jsonbParam(sql, chunk)}) AS u(
           pin_id text,
-          gains_5d bigint,
           gains_7d bigint,
-          gains_10d bigint,
-          gains_15d bigint,
           delta_repins_24h bigint,
           daily_repin_velocity numeric
         )
         WHERE ump.pin_id = u.pin_id
           AND (
-            ump.gains_5d IS DISTINCT FROM u.gains_5d
-            OR ump.gains_7d IS DISTINCT FROM u.gains_7d
-            OR ump.gains_10d IS DISTINCT FROM u.gains_10d
-            OR ump.gains_15d IS DISTINCT FROM u.gains_15d
+            ump.gains_7d IS DISTINCT FROM u.gains_7d
             OR ump.delta_repins_24h IS DISTINCT FROM u.delta_repins_24h
             OR ump.daily_repin_velocity IS DISTINCT FROM u.daily_repin_velocity
           );
@@ -174,17 +153,12 @@ export async function refreshRollingWindowGainsBatch(
           FROM universal_master_pins ump
           WHERE ump.pin_id > ${staleLastPinId}
             AND ump.last_scraped_at < NOW() - INTERVAL '15 days'
-            AND (
-              ump.gains_5d IS NOT NULL
-              OR ump.gains_7d IS NOT NULL
-              OR ump.gains_10d IS NOT NULL
-              OR ump.gains_15d IS NOT NULL
-            )
+            AND ump.gains_7d IS NOT NULL
           ORDER BY ump.pin_id ASC
           LIMIT ${safePageSize}
         )
         UPDATE universal_master_pins ump
-        SET gains_5d = NULL, gains_7d = NULL, gains_10d = NULL, gains_15d = NULL
+        SET gains_7d = NULL
         FROM stale s
         WHERE ump.pin_id = s.pin_id
         RETURNING ump.pin_id;

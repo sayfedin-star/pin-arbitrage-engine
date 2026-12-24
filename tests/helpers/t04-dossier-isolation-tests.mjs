@@ -99,10 +99,11 @@ export async function runUniversalDossierSynthesisTests() {
   assert.equal(dossier.newborn_context.stage, 'watchlist');
   assert.equal(dossier.newborn_context.is_golden_pin, true);
   assert.equal(
-    sqlOwned.calls.some((c) => /\bnewborn_candidates\b|\baccount_type\b/i.test(c.sql)),
+    sqlOwned.calls.some((c) => /\bnewborn_candidates\b|\baccount_type\b|\bgains_(?:5|10|15)d\b/i.test(c.sql)),
     false,
-    'dossier-reader SQL must NEVER reference newborn_candidates or account_type'
+    'dossier-reader SQL must NEVER reference newborn_candidates, account_type, or retired gains_5d/10d/15d'
   );
+  assert.deepEqual(['gains_5d' in dossier.creative, 'gains_10d' in dossier.creative, 'gains_15d' in dossier.creative, 'gains_7d' in dossier.creative], [false, false, false, true]);
 
   // Encoded javascript: destination_url is rejected after decodeHtmlEntities inside fetchUniversalPinDossier
   const unsafeSql = createMockSql((q) => {
