@@ -264,7 +264,7 @@ export function getFoldersCrossoverTableHtml() {
               <tr x-show="crossoverLoading">
                 <td colspan="8" class="p-10 text-center pae-muted font-sans"><div class="flex items-center justify-center gap-2">${renderIcon('loader-2', 'w-4 h-4 animate-spin pae-muted')}<span>Loading campaign snapshots and crossover matrix...</span></div></td>
               </tr>
-              <tr x-show="!crossoverLoading && !paginatedPins().length">
+              <tr x-show="!crossoverLoading && _crossoverBooted && !paginatedPins().length">
                 <td colspan="8" class="p-8 text-center pae-muted font-sans">No pins match your current filter settings.</td>
               </tr>
             </tbody>

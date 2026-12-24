@@ -244,6 +244,7 @@ export function getFoldersClientPinsMembers() {
             return null;
           } finally {
             if (reqSeq === this._crossoverReqSeq && (!signal || !signal.aborted)) {
+              this._crossoverBooted = true;
               this.crossoverLoading = false;
               this._refreshIcons();
             }

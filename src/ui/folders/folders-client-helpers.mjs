@@ -304,6 +304,13 @@ export function getFoldersClientHelperMembers() {
         vaLabel(va) { return (typeof va === 'object' && va !== null) ? String(va.name || va.tag || va.label || va.term || '') : String(va || ''); },
 
         scopePinCount(key) {
+          if (!this._crossoverBooted && !this.crossoverData) {
+            if (key === 'all') {
+              const bootCount = this.activeFolder?.header_counts?.unique_pins_count ?? this.activeFolder?.unique_pins_count;
+              if (bootCount !== undefined && bootCount !== null) return this.formatNumber(bootCount);
+            }
+            return '—';
+          }
           const s = this.crossoverData?.summary || {};
           const sc = s.scope_counts || {};
           if (sc[key] !== undefined && sc[key] !== null) return this.formatNumber(sc[key]);
