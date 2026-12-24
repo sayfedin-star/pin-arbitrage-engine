@@ -128,7 +128,9 @@
   function formatReach(val) { return fmtNum(val); }
   function formatCreatorMetric(val) { return formatCeilingMetric(val); }
   function formatKeywordSearchVolume(kwOrVal) {
-    var raw = (kwOrVal && typeof kwOrVal === 'object') ? kwOrVal.search_volume : kwOrVal;
+    var raw = (kwOrVal && typeof kwOrVal === 'object')
+      ? (kwOrVal.search_volume != null ? kwOrVal.search_volume : (kwOrVal.leaf_search_volume != null ? kwOrVal.leaf_search_volume : kwOrVal.monthly_volume))
+      : kwOrVal;
     var n = parseNonNegInt(raw);
     return (n !== null && n > 0) ? formatNumber(n) : EM_DASH;
   }

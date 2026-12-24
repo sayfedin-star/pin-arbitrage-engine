@@ -4,22 +4,7 @@
  */
 
 export function getKeywordsClientSerpFilterMembers() {
-  return `        formatPinCreationMethod(pin) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatPinCreationMethod === 'function') {
-            return window.PAE.formatPinCreationMethod(pin);
-          }
-          if (!pin || typeof pin !== 'object') return 'Pinterest Platform';
-          const raw = String(pin.creation_method || pin.raw_creation_method || pin.method || pin.metadata?.creation_method || pin.metadata?.method || pin.upload_provenance || pin.metadata?.upload_provenance || '').trim();
-          const low = raw.toLowerCase();
-          if (!low || /^(unknown|unhydrated_stub|pinterest_platform|pinner_web|uploaded|uploaded_by_user|direct_upload|organic_pin|idea_pin|story_pin|video|video_pin|carousel|product|product_pin|standard|standard_image)$/.test(low)) return 'Pinterest Platform';
-          const known = [['tailwind', 'Tailwind'], ['canva', 'Canva'], ['metricool', 'Metricool'], ['later', 'Later'], ['buffer', 'Buffer'], ['publer', 'Publer'], ['hootsuite', 'Hootsuite'], ['shopify', 'Shopify'], ['schedule', 'Scheduled'], ['api', 'API'], ['ios', 'iOS Share'], ['android', 'Android Share']];
-          for (let i = 0; i < known.length; i++) if (low.includes(known[i][0])) return known[i][1];
-          if (/bookmark|scraped|browser|extension/.test(low)) return 'Web Saved';
-          if (/rss|catalog|feed/.test(low)) return 'Feed Import';
-          return raw.replace(/[_-]+/g, ' ').replace(/\\b\\w/g, (c) => c.toUpperCase());
-        },
-
-        getPinVisualTags(pin) {
+  return `        getPinVisualTags(pin) {
           if (!pin) return [];
           if (Array.isArray(pin._cachedVisualTags)) return pin._cachedVisualTags;
           const raw = pin.visual_annotations || pin.metadata?.visual_annotations || pin.annotations || pin.metadata?.annotations || [];

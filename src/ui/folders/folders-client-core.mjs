@@ -191,7 +191,7 @@ ${getFoldersHubControlMembers()},
             this.activeFolder = { ...this.activeFolder, ...(nc.unique_pins_count != null ? { unique_pins_count: nc.unique_pins_count } : {}), ...(nc.keyword_count != null ? { keyword_count: nc.keyword_count } : {}), header_counts: nc };
           }
           if (raw.summary?.pin_graph_seeds_count != null && !this.pinGraphSeedsLoaded) this.pinGraphSeedsCount = Number(raw.summary.pin_graph_seeds_count);
-          if (raw.pagination && typeof raw.pagination === 'object') { this._crossoverServerPaginated = true; this.crossoverPagination = { ...raw.pagination }; this.currentPage = Math.max(1, Number(raw.pagination.page || 1)); }
+          if (raw.pagination && typeof raw.pagination === 'object') { this.crossoverPagination = { ...raw.pagination }; this.currentPage = Math.max(1, Number(raw.pagination.page || 1)); }
           this.crossoverData = raw; this._crossoverBooted = true; this.crossoverLoading = false;
           return true;
         },

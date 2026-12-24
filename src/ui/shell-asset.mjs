@@ -14,6 +14,7 @@ import { precompressStaticBuffer } from '../http/compression.mjs';
 export const SHELL_MODULE_FILENAMES = Object.freeze([
   'shell/pae-sanitize.js',
   'shell/pae-formatters.js',
+  'shell/pae-serp-badges.js',
   'shell/pae-dates.js',
   'pae-shell.js',
   'shell/pae-dialog.js',

@@ -18,7 +18,6 @@ export function getFoldersClientPinsMembers() {
         currentPage: 1,
         pageSize: 10,
         crossoverPagination: { page: 1, page_size: 10, total: 0, total_filtered: 0, total_pages: 1, has_prev: false, has_next: false },
-        _crossoverServerPaginated: false,
         _crossoverBooted: false,
         _crossoverReqSeq: 0,
         _crossoverAbortController: null,
@@ -71,70 +70,39 @@ export function getFoldersClientPinsMembers() {
           return Boolean(sp.is_tracked_pin || sp.is_newborn_tracked || (Array.isArray(sp.tracked_sources) && sp.tracked_sources.length > 0));
         },
 
-        _computeClusterWindowSum(metricKey, covKey, pinGetter) {
+        _computeClusterWindowSum(metricKey, covKey) {
           const win = this.selectedTimeWindow;
           const summaryWin = this.crossoverData?.summary?.multi_window_gains?.[win];
-          if (summaryWin && summaryWin[metricKey] !== undefined && summaryWin[metricKey] !== null && Number.isFinite(Number(summaryWin[metricKey]))) {
-            if (win !== '24h' && win !== 'all' && summaryWin[covKey] === 0) return null;
-            const rounded = Math.round(Number(summaryWin[metricKey]));
-            return win === 'all' ? Math.max(0, rounded) : rounded;
-          }
-          const pins = this.crossoverData?.all_pins || [];
-          if (!pins.length) return null;
-          let sum = 0; let covered = 0;
-          for (const p of pins) {
-            const v = pinGetter.call(this, p);
-            if (v !== null) { sum += v; covered++; }
-          }
-          return covered === 0 ? null : sum;
+          if (!summaryWin || summaryWin[metricKey] === undefined || summaryWin[metricKey] === null || !Number.isFinite(Number(summaryWin[metricKey]))) return null;
+          if (win !== '24h' && win !== 'all' && summaryWin[covKey] === 0) return null;
+          const rounded = Math.round(Number(summaryWin[metricKey]));
+          return win === 'all' ? Math.max(0, rounded) : rounded;
         },
 
         get clusterWindowSavesGains() {
-          return this._computeClusterWindowSum('saves', 'saves_coverage', this.getPinWindowGain);
+          return this._computeClusterWindowSum('saves', 'saves_coverage');
         },
 
         get clusterWindowRepinsGains() {
-          return this._computeClusterWindowSum('repins', 'repins_coverage', this.getPinWindowRepins);
+          return this._computeClusterWindowSum('repins', 'repins_coverage');
         },
 
         get clusterAvgVelocity() {
           const summaryAvg = this.crossoverData?.summary?.avg_daily_velocity;
-          if (summaryAvg !== undefined && summaryAvg !== null && summaryAvg !== '' && Number.isFinite(Number(summaryAvg))) {
-            return Number(summaryAvg).toFixed(1);
-          }
-          const pins = this.crossoverData?.all_pins || [];
-          const valid = pins.filter((p) => p.daily_save_velocity !== null && p.daily_save_velocity !== undefined && p.daily_save_velocity !== '' && Number.isFinite(Number(p.daily_save_velocity)));
-          if (!valid.length) return null;
-          const totalVel = valid.reduce((sum, p) => sum + Number(p.daily_save_velocity), 0);
-          return (totalVel / valid.length).toFixed(1);
+          return (summaryAvg !== undefined && summaryAvg !== null && summaryAvg !== '' && Number.isFinite(Number(summaryAvg)))
+            ? Number(summaryAvg).toFixed(1)
+            : null;
         },
 
         get clusterCompetitorAudienceGains() {
           const win = this.selectedTimeWindow;
           if (win !== '24h' && win !== '3d' && win !== 'all') return null;
           const fullRollup = this.crossoverData?.summary?.competitor_audience_gains;
-          if (fullRollup && Object.prototype.hasOwnProperty.call(fullRollup, win)) {
-            const rawVal = fullRollup[win];
-            if (rawVal === null || rawVal === undefined) return null;
-            const num = Number(rawVal);
-            return Number.isFinite(num) ? Math.max(0, Math.round(num)) : null;
-          }
-          const creators = this.crossoverData?.top_creators || [];
-          if (!creators.length) return null;
-          if (win === '3d') {
-            let sum3d = 0; let has3d = false;
-            for (const c of creators) {
-              if (c.reach_delta_3d !== null && c.reach_delta_3d !== undefined && Number.isFinite(Number(c.reach_delta_3d))) {
-                sum3d += Math.max(0, Number(c.reach_delta_3d));
-                has3d = true;
-              }
-            }
-            return has3d ? Math.round(sum3d) : null;
-          }
-          return creators.reduce((sum, c) => {
-            const val = win === '24h' ? Number(c.delta_reach_24h ?? c.delta_monthly_reach ?? 0) : Number(c.monthly_reach ?? 0);
-            return sum + Math.max(0, Number.isFinite(val) ? val : 0);
-          }, 0);
+          if (!fullRollup || !Object.prototype.hasOwnProperty.call(fullRollup, win)) return null;
+          const rawVal = fullRollup[win];
+          if (rawVal === null || rawVal === undefined) return null;
+          const num = Number(rawVal);
+          return Number.isFinite(num) ? Math.max(0, Math.round(num)) : null;
         },
 
         buildCrossoverQueryString({ refresh = false, pageOverride = null } = {}) {
@@ -211,10 +179,9 @@ export function getFoldersClientPinsMembers() {
                 this.pinGraphSeedsCount = Number(rawCross.summary.pin_graph_seeds_count);
               }
               if (rawCross.pagination && typeof rawCross.pagination === 'object') {
-                this._crossoverServerPaginated = true;
                 this.crossoverPagination = { ...rawCross.pagination };
                 this.currentPage = Math.max(1, Number(rawCross.pagination.page || this.currentPage || 1));
-                const filteredTotal = Number(rawCross.pagination.total_filtered ?? rawCross.pagination.total ?? 0);
+                const filteredTotal = Number(rawCross.pagination.total_filtered ?? rawCross.pagination.total ?? rawCross.pagination.total_items ?? 0);
                 const pageSize = Math.max(1, Number(rawCross.pagination.page_size || this.pageSize || 10));
                 const step = !_steppedBack && typeof this.paeStepBackIfEmptyPage === 'function'
                   ? this.paeStepBackIfEmptyPage({ itemsLength: (rawCross.all_pins || []).length, total: filteredTotal, page: this.currentPage, pageSize })
@@ -223,11 +190,6 @@ export function getFoldersClientPinsMembers() {
                   this.currentPage = step?.shouldRetry ? step.nextPage : Math.max(1, Math.min(this.currentPage - 1, Number(rawCross.pagination.total_pages || 1)));
                   return await this.fetchCrossoverPage({ refresh: false, resetPage: false, autoStepBack: false, notifyRefresh, _steppedBack: true });
                 }
-              } else {
-                this._crossoverServerPaginated = false;
-                const len = (rawCross.all_pins || []).length;
-                const ps = Math.max(1, Number(this.pageSize || 10));
-                this.crossoverPagination = { page: this.currentPage, page_size: ps, total: len, total_filtered: len, total_pages: Math.max(1, Math.ceil(len / ps)), has_prev: this.currentPage > 1, has_next: false };
               }
             }
             this.crossoverData = rawCross;
@@ -313,26 +275,17 @@ export function getFoldersClientPinsMembers() {
         goToPage(nextPage) {
           const maxP = this.totalPages();
           const target = Math.min(maxP, Math.max(1, parseInt(nextPage, 10) || 1));
-          if (target === this.currentPage && this._crossoverServerPaginated) return;
+          if (target === this.currentPage) return;
           this.currentPage = target;
           this._triggerServerFilterReload(false);
         },
 
         totalFilteredPins() {
-          if (this._crossoverServerPaginated) {
-            return Math.max(0, Number(this.crossoverPagination?.total_filtered ?? this.crossoverPagination?.total ?? 0));
-          }
-          const pgTotal = Number(this.crossoverPagination?.total_filtered ?? this.crossoverPagination?.total ?? 0);
-          if (pgTotal > 0) return pgTotal;
-          return Array.isArray(this.crossoverData?.all_pins) ? this.crossoverData.all_pins.length : 0;
+          return Math.max(0, Number(this.crossoverPagination?.total_filtered ?? this.crossoverPagination?.total ?? this.crossoverPagination?.total_items ?? 0));
         },
 
         totalPages() {
-          if (this._crossoverServerPaginated) return Math.max(1, Number(this.crossoverPagination?.total_pages || 1));
-          const pgTotal = Number(this.crossoverPagination?.total_filtered ?? this.crossoverPagination?.total ?? 0);
-          const ps = Math.max(1, parseInt(this.pageSize, 10) || 10);
-          if (pgTotal > 0) return Math.max(1, Number(this.crossoverPagination?.total_pages || Math.ceil(pgTotal / ps)));
-          return Math.max(1, Math.ceil(this.totalFilteredPins() / ps));
+          return Math.max(1, Number(this.crossoverPagination?.total_pages || 1));
         },
 
         paginatedPins() {
