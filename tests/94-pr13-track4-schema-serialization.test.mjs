@@ -313,13 +313,20 @@ describe('94. PR #13 Track 4 — CREATOR_DETAIL_200_SCHEMA Domain Breakdown Null
   });
 });
 
-describe('94. PR #13 Track 4 — WORKSPACE_SETTINGS_200_SCHEMA Extraction Surface Target Nullability', () => {
-  it('declares nullable [object, null] unions on all extraction surface target sub-schemas and preserves schema additionalProperties contracts', () => {
-    const extProps = WORKSPACE_SETTINGS_200_SCHEMA.properties.settings.properties.extraction_targets.properties;
-    for (const surface of ['search', 'boards', 'idea_page', 'home_feed']) {
-      assert.deepStrictEqual(extProps[surface].type, ['object', 'null'], `extraction_targets.${surface} must be nullable object`);
+describe('94. PR #13 Track 4 — WORKSPACE_SETTINGS_200_SCHEMA Lean SSOT & Secret-Stripping Parity', () => {
+  it('declares lean 5-key pin_graph_rules, omits retired extraction_targets/micro-knobs, and preserves schema additionalProperties contracts', () => {
+    const settingsProps = WORKSPACE_SETTINGS_200_SCHEMA.properties.settings.properties;
+    assert.equal('extraction_targets' in settingsProps, false, 'retired extraction_targets must be absent from WORKSPACE_SETTINGS_200_SCHEMA');
+    for (const retiredKey of [
+      'min_save_count', 'default_capsule_mode', 'newborn_max_daily_campaigns', 'watchlist_pins_related_limit',
+      'taxonomy_annotation_cooldown_days', 'taxonomy_unmapped_retry_days', 'taxonomy_min_annotation_pins',
+      'empty_annotation_retry_enabled', 'empty_annotation_retry_days'
+    ]) {
+      assert.equal(retiredKey in settingsProps, false, `retired ${retiredKey} must be absent from schema`);
     }
-    assert.equal('related_pins' in extProps, false, 'retired extraction_targets.related_pins must be absent from schema');
+    assert.deepStrictEqual(Object.keys(settingsProps.pin_graph_rules.properties).sort(), [
+      'engine_mode', 'linkless_only', 'max_pin_age_days', 'min_repins', 'min_saves'
+    ]);
     assert.equal(WORKSPACE_SETTINGS_200_SCHEMA.additionalProperties, false);
     assert.equal(HEALTH_RESPONSE_200_SCHEMA.additionalProperties, true);
     assert.equal(WORKSPACES_LIST_200_SCHEMA.additionalProperties, true);
@@ -327,37 +334,18 @@ describe('94. PR #13 Track 4 — WORKSPACE_SETTINGS_200_SCHEMA Extraction Surfac
     assert.equal(FOLDER_DETAIL_200_SCHEMA.additionalProperties, true);
   });
 
-  it('serializes null and populated extraction surface targets with strict hook-to-wire parity and intact secret-stripping allowlist', async () => {
-    const allNullTargets = {
-      success: true,
-      workspace_id: 1,
-      settings: {
-        workspace_id: 1,
-        extraction_targets: { search: null, boards: null, idea_page: null, home_feed: null }
-      }
-    };
-    const mixedTargets = {
-      success: true,
-      workspace_id: 2,
-      settings: {
-        workspace_id: 2,
-        extraction_targets: {
-          search: { enabled: true, target_pins: 500 }, boards: null, idea_page: null,
-          home_feed: { enabled: false, target_pins: 250 }
-        }
-      }
-    };
-    const populatedTargets = {
+  it('serializes lean workspace settings with strict hook-to-wire parity and strips secrets + retired micro-knobs', async () => {
+    const populatedSettings = {
       success: true,
       workspace_id: 3,
       settings: {
         workspace_id: 3,
-        extraction_targets: {
-          search: { enabled: true, target_pins: 500 },
-          boards: { enabled: true, max_boards_per_keyword: 12, target_pins_per_board: 150 },
-          idea_page: { enabled: true, target_pins: 250 },
-          home_feed: { enabled: false, target_pins: 200 }
-        }
+        max_pin_age_days: 30,
+        min_repin_count: 1500,
+        default_serp_top_n: 25,
+        taxonomy_refresh_days: 7,
+        taxonomy_scope_include_related: true,
+        pin_graph_rules: { linkless_only: false, engine_mode: 'seo_pure', min_saves: 0, min_repins: 100, max_pin_age_days: 30 }
       }
     };
     const enrichedDefault = await buildEnrichedWorkspaceSettingsResponse(null, 1, { env: {} });
@@ -370,43 +358,24 @@ describe('94. PR #13 Track 4 — WORKSPACE_SETTINGS_200_SCHEMA Extraction Surfac
         pinterest_cookie_enc: 'enc:v1:MUST_BE_STRIPPED',
         rawCookie: '_pinterest_sess=MUST_BE_STRIPPED',
         newborn_settings: { internal: true },
-        extraction_targets: {
-          search: { enabled: true, target_pins: 400 }, boards: null, idea_page: null, home_feed: null,
-          related_pins: { enabled: false, target_pins: 300 }, dismissed_creator_handles: ['hidden_handle']
-        }
+        min_save_count: 0,
+        default_capsule_mode: 'smart_compound',
+        extraction_targets: { search: { enabled: true, target_pins: 400 }, dismissed_creator_handles: ['hidden_handle'] },
+        pin_graph_rules: { linkless_only: false, engine_mode: 'seo_pure', min_saves: 0, min_repins: 100, max_pin_age_days: 30, match_mode: 'all', max_pages: 20, seed_dedup_days: 14 }
       }
     };
 
     const { app, injectParity } = createParityApp([
-      { url: '/ws-all-null', schema: WORKSPACE_SETTINGS_200_SCHEMA, handler: async () => allNullTargets },
-      { url: '/ws-mixed', schema: WORKSPACE_SETTINGS_200_SCHEMA, handler: async () => mixedTargets },
-      { url: '/ws-populated', schema: WORKSPACE_SETTINGS_200_SCHEMA, handler: async () => populatedTargets },
+      { url: '/ws-populated', schema: WORKSPACE_SETTINGS_200_SCHEMA, handler: async () => populatedSettings },
       { url: '/ws-enriched', schema: WORKSPACE_SETTINGS_200_SCHEMA, handler: async () => enrichedDefault },
       { url: '/ws-secret-guard', schema: WORKSPACE_SETTINGS_200_SCHEMA, handler: async () => withSecretLeakAttempt }
     ]);
 
     try {
-      const allNull = await injectParity('/ws-all-null');
-      assert.equal(allNull.statusCode, 200);
-      assert.deepStrictEqual(allNull.wire, allNull.preSerialized);
-      for (const surface of ['search', 'boards', 'idea_page', 'home_feed']) {
-        assert.strictEqual(allNull.wire.settings.extraction_targets[surface], null, `${surface} must stay null (never {})`);
-      }
-
-      const mixed = await injectParity('/ws-mixed');
-      assert.equal(mixed.statusCode, 200);
-      assert.deepStrictEqual(mixed.wire, mixed.preSerialized);
-      assert.deepStrictEqual(mixed.wire.settings.extraction_targets.search, { enabled: true, target_pins: 500 });
-      assert.strictEqual(mixed.wire.settings.extraction_targets.boards, null);
-      assert.strictEqual(mixed.wire.settings.extraction_targets.idea_page, null);
-      assert.deepStrictEqual(mixed.wire.settings.extraction_targets.home_feed, { enabled: false, target_pins: 250 });
-
       const populated = await injectParity('/ws-populated');
       assert.equal(populated.statusCode, 200);
       assert.deepStrictEqual(populated.wire, populated.preSerialized);
-      assert.deepStrictEqual(populated.wire.settings.extraction_targets.boards, {
-        enabled: true, max_boards_per_keyword: 12, target_pins_per_board: 150
-      });
+      assert.deepStrictEqual(populated.wire.settings.pin_graph_rules, populatedSettings.settings.pin_graph_rules);
 
       const enriched = await injectParity('/ws-enriched');
       assert.equal(enriched.statusCode, 200);
@@ -421,12 +390,12 @@ describe('94. PR #13 Track 4 — WORKSPACE_SETTINGS_200_SCHEMA Extraction Surfac
       assert.equal('pinterest_cookie_enc' in guarded.wire.settings, false);
       assert.equal('rawCookie' in guarded.wire.settings, false);
       assert.equal('newborn_settings' in guarded.wire.settings, false);
-      assert.equal('dismissed_creator_handles' in guarded.wire.settings.extraction_targets, false);
-      assert.deepStrictEqual(guarded.wire.settings.extraction_targets.search, { enabled: true, target_pins: 400 });
-      assert.strictEqual(guarded.wire.settings.extraction_targets.boards, null);
-      assert.strictEqual(guarded.wire.settings.extraction_targets.idea_page, null);
-      assert.strictEqual(guarded.wire.settings.extraction_targets.home_feed, null);
-      assert.equal('related_pins' in guarded.wire.settings.extraction_targets, false);
+      assert.equal('extraction_targets' in guarded.wire.settings, false);
+      assert.equal('min_save_count' in guarded.wire.settings, false);
+      assert.equal('default_capsule_mode' in guarded.wire.settings, false);
+      assert.deepStrictEqual(Object.keys(guarded.wire.settings.pin_graph_rules).sort(), [
+        'engine_mode', 'linkless_only', 'max_pin_age_days', 'min_repins', 'min_saves'
+      ]);
     } finally {
       await app.close();
     }

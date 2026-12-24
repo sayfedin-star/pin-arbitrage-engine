@@ -196,7 +196,7 @@ export const DEFAULT_NEWBORN_SETTINGS = Object.freeze({
     surfaces: {
       growing_trends: { enabled: true, max_pages: 1, limit: 50 },
       zero_query_popular: { enabled: true, max_pages: 1 },
-      pin_serp_capsules: { enabled: true, max_pages: 20, page_size: 25, target_pins: 500 },
+      pin_serp_capsules: { enabled: true, max_pages: 32, page_size: 25, target_pins: 800 },
       fresh_boards: { enabled: true, max_pages: 2, max_boards_per_keyword: 5, target_pins_per_board: 100 },
       board_feed: { enabled: false, max_pages: 2, page_size: 250, target_pins_per_board: 100 },
       board_more_ideas: { enabled: true, max_pages: 6, page_size: 25, target_pins_per_board: 100 },

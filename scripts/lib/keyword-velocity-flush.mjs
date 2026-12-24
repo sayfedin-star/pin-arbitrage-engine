@@ -4,7 +4,7 @@
  * Streaming Chunked PostgreSQL SSOT Flush Engine (`< 420 LOC`):
  * - Processes enriched pins in independent 500-pin transactions (eliminating monolithic 65s lock/timeout rollbacks)
  * - Delegates 24h velocity/delta math strictly to `ingestPinsBatch` SQL LATERALs (0 duplicate 16-day JS SELECTs)
- *   and 5d/7d/10d/15d rolling gains to Stage 2 `refreshRollingWindowGainsBatch`
+ *   and 7d rolling gains to Stage 2 `refreshRollingWindowGainsBatch`
  * - Preserves continuous `vacuum_opportunity_score` (never clobbering with crude tier constants)
  * - Stamps `workspace_newborn_pins.last_polled_at = NOW()` for all live-scraped non-dismissed Newborn pins
  */
@@ -254,12 +254,12 @@ async function flushSingleChunk(activeSql, batchEntries, {
 
     if (activeSlice.length > 0) {
       // 24h velocity & deltas are computed authoritatively inside `ingestPinsBatch` SQL LATERALs;
-      // 5d/7d/10d/15d rolling gains are computed in Stage 2 `refreshRollingWindowGainsBatch` (0 duplicate 16d JS SELECTs).
+      // 7d rolling gains are computed in Stage 2 `refreshRollingWindowGainsBatch` (0 duplicate 16d JS SELECTs).
       for (const sp of activeSlice) {
         Object.assign(sp, {
           visual_annotations: sanitizeVisualAnnotations(sp.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS }),
           daily_save_velocity: null, daily_repin_velocity: null, delta_saves_24h: null, delta_repins_24h: null,
-          gains_5d: null, gains_7d: null, gains_10d: null, gains_15d: null
+          gains_7d: null
         });
         if (sp.was_live_scraped !== false && sp.from_hydration_cache !== true && sp.save_count == null) {
           sp.save_count = null;

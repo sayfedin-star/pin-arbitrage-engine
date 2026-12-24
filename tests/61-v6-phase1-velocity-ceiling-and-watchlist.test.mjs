@@ -128,18 +128,19 @@ describe('61. V6 Phase 1E — Two-Tier Velocity SSOT, 10M+ Ceiling Suppression &
   it('2. suppresses 10,000,001 (10M+) ceiling spikes on BOTH latest & baseline endpoints across all 6 sites while preserving authentic >10M creator deltas', async () => {
     assert.equal(PINTEREST_CEILING_VALUE, 10_000_001);
 
-    // Site 1: math-rolling-gains.mjs (saves, repins, rolling 5d window, mid-window ceiling)
+    // Site 1: math-rolling-gains.mjs (saves, repins, rolling 7d window, mid-window ceiling)
     const rgLatest = calculateRollingGainsFromSnapshots([
       { recorded_date: '2026-03-01', save_count: 500, repin_count: 20, is_hydrated: true },
       { recorded_date: '2026-03-06', save_count: 10_000_001, repin_count: 10_000_001, is_hydrated: true }
     ]);
-    assert.deepEqual([rgLatest.daily_save_velocity, rgLatest.delta_saves_24h, rgLatest.daily_repin_velocity, rgLatest.gains_5d], [0, 0, 0, 0]);
+    assert.deepEqual([rgLatest.daily_save_velocity, rgLatest.delta_saves_24h, rgLatest.daily_repin_velocity, rgLatest.gains_7d], [0, 0, 0, 0]);
+    assert.deepEqual(['gains_5d' in rgLatest, 'gains_10d' in rgLatest, 'gains_15d' in rgLatest], [false, false, false]);
 
     const rgBase = calculateRollingGainsFromSnapshots([
       { recorded_date: '2026-03-01', save_count: 10_000_001, repin_count: 10_000_001, is_hydrated: true },
       { recorded_date: '2026-03-06', save_count: 10_500_000, repin_count: 10_500_000, is_hydrated: true }
     ]);
-    assert.deepEqual([rgBase.daily_save_velocity, rgBase.delta_saves_24h, rgBase.daily_repin_velocity, rgBase.gains_5d], [0, 0, 0, 0]);
+    assert.deepEqual([rgBase.daily_save_velocity, rgBase.delta_saves_24h, rgBase.daily_repin_velocity, rgBase.gains_7d], [0, 0, 0, 0]);
 
     // Site 2: math-scoring.mjs
     assert.equal(calculateDailyVelocity({ currentSaves: 10_000_001, baselineSaves: 500, currentDate: '2026-03-02', baselineDate: '2026-03-01', prevIsHydrated: true }), 0);

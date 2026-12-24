@@ -377,24 +377,23 @@ async function proveTrackCDAndEClosures(tx) {
   const [afterClear] = await tx`SELECT COUNT(*)::int AS cnt FROM public.workspace_cookie_pool WHERE workspace_id = ${ws.id};`;
   assert.equal(Number(afterClear.cnt), 0);
 
-  // (E2) WS1 === WSN symmetry: match_mode='all', boards.max_boards_per_keyword=5, retired keys absent
+  // (E2) WS1 === WSN symmetry: 5-key pin_graph_rules, retired micro-knobs absent
   const ws1Settings = await getWorkspaceSettings(tx, 1);
   const freshSettings = await getWorkspaceSettings(tx, ws.id);
   for (const s of [ws1Settings, freshSettings]) {
-    assert.equal(s.pin_graph_rules.match_mode, 'all');
-    assert.equal('related_pins' in (s.extraction_targets || {}), false);
-    assert.equal(s.extraction_targets?.boards?.max_boards_per_keyword, 5);
-    assert.equal('max_boards' in (s.extraction_targets?.boards || {}), false);
+    assert.deepEqual(Object.keys(s.pin_graph_rules).sort(), ['engine_mode', 'linkless_only', 'max_pin_age_days', 'min_repins', 'min_saves']);
+    assert.equal('extraction_targets' in s, false);
+    assert.equal('min_save_count' in s || 'default_capsule_mode' in s || 'watchlist_pins_related_limit' in s, false);
     assert.equal('taxonomy_daily_harvest_limit' in s || 'taxonomy_interactive_sync_limit' in s, false);
   }
 
-  // (E3) Scheduled watchlist_pins_related_limit enforcement (limit=10 across 14 due pins & multi-shard sweep)
+  // (E3) Scheduled internalized watchlist_pins_related_limit enforcement (30 across 34 due pins & multi-shard sweep)
   await tx`
     UPDATE public.workspace_settings
-    SET watchlist_pins_auto_related_enabled = TRUE, watchlist_pins_related_limit = 10
+    SET watchlist_pins_auto_related_enabled = TRUE
     WHERE workspace_id = ${ws.id};
   `;
-  for (let i = 1; i <= 14; i++) {
+  for (let i = 1; i <= 34; i++) {
     const pid = String(992000000000 + i);
     await tx`
       INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, is_linkless, pin_status)
@@ -406,7 +405,7 @@ async function proveTrackCDAndEClosures(tx) {
     `;
   }
   const directDue = await fetchDueWatchlistPinSeeds(tx, { workspaceId: ws.id, limit: 100 });
-  assert.equal(directDue.length, 10, 'fetchDueWatchlistPinSeeds must cap workspace at watchlist_pins_related_limit (10)');
+  assert.equal(directDue.length, 30, 'fetchDueWatchlistPinSeeds must cap workspace at internalized watchlist_pins_related_limit (30)');
   const shardedPins = new Set();
   for (let shardIdx = 0; shardIdx < 3; shardIdx++) {
     const shardRows = await fetchDueWatchlistPinSeeds(tx, { workspaceId: null, shardIdx, shardTotal: 3, limit: 100 });
@@ -414,7 +413,7 @@ async function proveTrackCDAndEClosures(tx) {
       if (Number(r.workspace_id) === Number(ws.id)) shardedPins.add(r.pin_id);
     }
   }
-  assert.equal(shardedPins.size, 10, 'Multi-shard scheduled sweep must honor per-workspace watchlist_pins_related_limit (10)');
+  assert.equal(shardedPins.size, 30, 'Multi-shard scheduled sweep must honor internalized per-workspace watchlist_pins_related_limit (30)');
 }
 
 export async function runPostWave4AuditClosuresPg16Tests(sql) {

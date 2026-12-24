@@ -355,7 +355,11 @@ describe('183.4 Target #7 Newborn Per-Shard PinResource Ceiling (MAX_NEWBORN_SHA
       evaluateWorkspaceSettingsPayload({
         success: true,
         workspace_id: 1,
-        settings: { min_repin_count: 1500, default_serp_top_n: 25, extraction_targets: { boards: { max_boards_per_keyword: 5 } } },
+        settings: {
+          min_repin_count: 1500, default_serp_top_n: 25, max_pin_age_days: 30,
+          default_newborn_cadence_days: 10, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true,
+          pin_graph_rules: { linkless_only: false, engine_mode: 'seo_pure', min_saves: 0, min_repins: 100, max_pin_age_days: 30 }
+        },
         zone_a_guard: { parallel_mode: true }
       }).pass,
       true

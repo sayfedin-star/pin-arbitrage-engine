@@ -447,8 +447,8 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
     const campFanout = await collectShardedGlobalDueTerms(activeSql, { mode: 'campaign_sync', workspaceId: 1, folderId: 11, triggerSource: 'fanout' });
     const kwFanout = await collectShardedGlobalDueTerms(activeSql, { mode: 'keyword_sync', workspaceId: 1, keywordId: 42, triggerSource: 'fanout' });
     const wsManual = await collectShardedGlobalDueTerms(activeSql, { mode: 'workspace_sync', workspaceId: 1, triggerSource: 'manual' });
-    assert.deepEqual([probeWs.has_due, wsFanout.globalDueCount, campFanout.globalDueCount, kwFanout.globalDueCount], [true, 1, 1, 1]);
-    assert.deepEqual(wsFanout.shardDue.map((x) => x.slug), ['autumn-porch-probe-1'], 'fanout must apply jitter and enforce minAnnotationPins=2');
+    assert.deepEqual([probeWs.has_due, wsFanout.globalDueCount, campFanout.globalDueCount, kwFanout.globalDueCount], [true, 2, 2, 2]);
+    assert.deepEqual(wsFanout.shardDue.map((x) => x.slug), ['autumn-porch-probe-1', 'one-pin-tag'], 'fanout applies jitter and uses internalized minAnnotationPins=1');
     assert.deepEqual([wsManual.globalDueCount, wsManual.freshSkipped, wsManual.shardDue.map((x) => x.slug)], [1, 1, ['one-pin-tag']], 'manual sync keeps applyJitter=false and minAnnotationPins=1');
 
     const manualPolicySql = makeParitySql({ taxonomy_refresh_days: 0 });

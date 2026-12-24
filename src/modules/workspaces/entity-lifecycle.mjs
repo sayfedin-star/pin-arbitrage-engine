@@ -46,7 +46,7 @@ export async function assertFolderInWorkspace(sql, folderId, workspaceId) {
   if (!sql || typeof sql !== 'function') { const err = new Error(`Folder ${fid} not found in workspace ${wid}.`); err.status = 404; throw err; }
 
   const rows = await sql`
-    SELECT id, name, workspace_id, serp_top_n, serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled, pin_graph_rules, metadata
+    SELECT id, name, workspace_id, serp_top_n, serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled, auto_track_serp_creators, pin_graph_rules, metadata
     FROM keyword_folders
     WHERE id = ${fid} AND workspace_id = ${wid}
     LIMIT 1;
@@ -63,6 +63,7 @@ export async function assertFolderInWorkspace(sql, folderId, workspaceId) {
     serp_crawl_enabled: row.serp_crawl_enabled ?? true,
     newborn_crawl_enabled: row.newborn_crawl_enabled ?? true,
     velocity_tracking_enabled: row.velocity_tracking_enabled ?? true,
+    auto_track_serp_creators: row.auto_track_serp_creators ?? null,
     pin_graph_rules: row.pin_graph_rules && typeof row.pin_graph_rules === 'object' ? row.pin_graph_rules : {},
     metadata: row.metadata && typeof row.metadata === 'object' ? row.metadata : {}
   };

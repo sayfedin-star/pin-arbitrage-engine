@@ -19,9 +19,8 @@ export function getWatchlistClientPinActionsJs() {
         }
         const s = data.settings;
         const enabled = Boolean(s.watchlist_pins_auto_related_enabled);
-        const rawLimit = Number(s.watchlist_pins_related_limit ?? 30);
         this.watchlistPinsAutoRelatedEnabled = enabled;
-        this.watchlistPinsRelatedLimit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(10, Math.round(rawLimit))) : 30;
+        this.watchlistPinsRelatedLimit = 30;
       } catch (_) {}
     },
 

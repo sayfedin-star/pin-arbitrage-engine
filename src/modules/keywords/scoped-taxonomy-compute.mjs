@@ -12,8 +12,8 @@ import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { toNullableNumber } from '../../lib/validators.mjs';
 import { scopedTaxonomyCache } from '../../lib/cache-registry.mjs';
 import {
+  WORKSPACE_OPERATIONAL_DEFAULTS,
   normalizeTaxonomyRefreshDays,
-  normalizeTaxonomyUnmappedRetryDays,
   resolveEffectiveExecutionMode
 } from '../workspaces/context.mjs';
 import { getLeanInterestTaxonomyCacheEntries, isInterestTaxonomyFresh, isPgProgrammingError } from './trends-cache.mjs';
@@ -134,7 +134,7 @@ export async function resolveScopedTaxonomyConfig(sql, { wid, folderRow = null, 
 
   const executionMode = resolveEffectiveExecutionMode({ requestedMode: null, env });
   const refreshDays = normalizeTaxonomyRefreshDays(targets.taxonomy_refresh_days, 7);
-  const unmappedRetryDays = normalizeTaxonomyUnmappedRetryDays(targets.taxonomy_unmapped_retry_days, 30);
+  const unmappedRetryDays = WORKSPACE_OPERATIONAL_DEFAULTS.taxonomy_unmapped_retry_days;
   return { rawTargets, targets, includeRelated, includeRelatedSource, executionMode, refreshDays, unmappedRetryDays };
 }
 

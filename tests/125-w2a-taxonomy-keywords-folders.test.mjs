@@ -122,11 +122,10 @@ describe('125.1 — Shared Taxonomy Studio ([P1-1] VPS UI sync & [P2-4] Unmapped
     rig.win.PAE.invalidateBootstrap = (slice) => invalidated.push(slice || 'all');
     fApp.activeFolder = { id: 14, name: 'Living', taxonomy_scope_include_related: true };
     fApp.syncFolderSettingsFromActive();
-    assert.equal(fApp.folderSettings.taxonomy_scope_include_related_mode, 'on');
+    assert.equal('taxonomy_scope_include_related_mode' in fApp.folderSettings, false);
 
     await fApp.taxStudioToggleIncludeRelated();
     assert.equal(fApp.activeFolder.taxonomy_scope_include_related, false);
-    assert.equal(fApp.folderSettings.taxonomy_scope_include_related_mode, 'off');
     assert.ok(invalidated.includes('folders'));
   });
 });
@@ -182,11 +181,11 @@ describe('125.2 — Keywords Studio ([P1-9], [P1-10], [P1-S2], [P1-S3], [P2-7])'
     assert.equal(kw.folders.some((f) => Number(f.id) === 88), true);
     assert.equal(kw.intakeForm.folder_id, '88');
 
-    // [P1-S2] openIntakeModal resets capsule_mode from workspace default_capsule_mode
+    // [P1-S2] openIntakeModal resets capsule_mode to internalized 'smart_compound' SSOT
     kw.appSettings = { ...kw.appSettings, default_capsule_mode: 'raw_capsule', execution_mode: 'direct' };
-    kw.intakeForm.capsule_mode = 'smart_compound';
+    kw.intakeForm.capsule_mode = 'raw_capsule';
     kw.openIntakeModal('linen sofa');
-    assert.equal(kw.intakeForm.capsule_mode, 'raw_capsule');
+    assert.equal(kw.intakeForm.capsule_mode, 'smart_compound');
 
     // [P1-S3] bulkSyncKeywords omits retired execution_mode (Option B2 server default fleet)
     kw.selectedKeywordIds = [77];
@@ -436,10 +435,9 @@ describe('125.5 — Campaigns/Folders Studio ([#14] TTI waterfall, [P1-S6] Reset
     fApp.workspaceSettingsDefaults = { ...fApp.workspaceSettingsDefaults, default_serp_top_n: 20, taxonomy_refresh_days: 14 };
     fApp.activeFolder = { id: 42, name: 'Camp 42', serp_top_n: 45, effective_serp_top_n: 45, taxonomy_refresh_days: 30, effective_taxonomy_refresh_days: 30, header_counts: { unique_pins_count: 10, keyword_count: 2 } };
     fApp.syncFolderSettingsFromActive();
-    assert.deepEqual([fApp.getEffectiveSerpTopN(), fApp.getEffectiveTaxonomyRefreshDays()], [45, 30]);
+    assert.deepEqual([fApp.getEffectiveSerpTopN(), fApp.campTaxCadenceMode], [45, '30']);
     fApp.resetSerpTopNToWorkspace();
-    fApp.resetTaxonomyRefreshToWorkspace();
-    assert.deepEqual([fApp.getEffectiveSerpTopN(), fApp.getEffectiveTaxonomyRefreshDays()], [20, 14]);
+    assert.equal(fApp.getEffectiveSerpTopN(), 20);
 
     // [P2-1] fetchCrossoverPage updates activeFolder.header_counts
     await fApp.fetchCrossoverPage({ refresh: true });

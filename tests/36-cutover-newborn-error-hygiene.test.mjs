@@ -72,7 +72,7 @@ function makeSurfacePathsCtx(sql, router, settings) {
 describe('36. P2-05 Strict BaseSearchResource/get page_size: 25 Compliance (§4.1)', () => {
   it('defaults pin_serp_capsules to page_size: 25 and clamps legacy/override page_size > 25 back to 25', () => {
     assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.pin_serp_capsules.page_size, 25);
-    assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.pin_serp_capsules.max_pages, 20);
+    assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.pin_serp_capsules.max_pages, 32);
     const fromPatch = normalizeNewbornSettings({ discovery: { surfaces: { pin_serp_capsules: { page_size: 50, target_pins: 100 } } } });
     assert.equal(fromPatch.discovery.surfaces.pin_serp_capsules.page_size, 25);
     assert.equal(fromPatch.discovery.surfaces.pin_serp_capsules.target_pins, 100);

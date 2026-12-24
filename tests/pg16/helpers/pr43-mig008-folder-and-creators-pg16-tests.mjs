@@ -66,13 +66,14 @@ async function createWs(db, slug) {
 }
 
 async function proveMigration008(sql) {
-  assert.equal(CANONICAL_V6_MIGRATIONS.length, 8, 'PR #43 must register strictly 8 canonical migrations (001..008)');
-  assert.deepEqual([CANONICAL_V6_MIGRATIONS.at(-1)?.version, CANONICAL_V6_MIGRATIONS.at(-1)?.name], ['008', 'creator_deltas_3d']);
+  const expectedCount = CANONICAL_V6_MIGRATIONS.length;
+  assert.ok(expectedCount >= 8, 'Canonical migrations must include 008_creator_deltas_3d');
+  assert.ok(CANONICAL_V6_MIGRATIONS.some((m) => m.version === '008' && m.name === 'creator_deltas_3d'));
 
   const force1 = await runMigrations({ sqlClient: sql, force: true });
   const force2 = await runMigrations({ sqlClient: sql, force: true });
   const noop = await runMigrations({ sqlClient: sql });
-  assert.deepEqual([force1.applied, force2.applied, noop.applied, noop.skipped], [8, 8, 0, 8]);
+  assert.deepEqual([force1.applied, force2.applied, noop.applied, noop.skipped], [expectedCount, expectedCount, 0, expectedCount]);
 
   const [inv] = await sql`
     SELECT
@@ -81,7 +82,7 @@ async function proveMigration008(sql) {
       (SELECT COUNT(*)::int FROM public.schema_migrations) AS migrations,
       (SELECT name FROM public.schema_migrations WHERE version = '008') AS mig008;
   `;
-  assert.deepEqual([inv.tables, inv.matviews, inv.migrations, inv.mig008], [EXPECTED_V6_BASE_TABLE_COUNT, 0, 8, 'creator_deltas_3d']);
+  assert.deepEqual([inv.tables, inv.matviews, inv.migrations, inv.mig008], [EXPECTED_V6_BASE_TABLE_COUNT, 0, expectedCount, 'creator_deltas_3d']);
 
   const cols = await sql`
     SELECT column_name, data_type, is_nullable, column_default
@@ -91,12 +92,12 @@ async function proveMigration008(sql) {
     ORDER BY column_name ASC;
   `;
   assert.deepEqual(
-    cols.map((c) => [c.column_name, c.data_type, c.is_nullable, String(c.column_default)]),
+    cols.map((c) => [c.column_name, c.data_type, c.is_nullable, c.column_default]),
     [
-      ['delta_reach_3d', 'bigint', 'YES', '0'],
-      ['delta_views_3d', 'bigint', 'YES', '0']
+      ['delta_reach_3d', 'bigint', 'YES', null],
+      ['delta_views_3d', 'bigint', 'YES', null]
     ],
-    'Migration 008 must define BIGINT DEFAULT 0 delta_reach_3d & delta_views_3d (metadata-only DDL)'
+    'Migrations 008+009 must define nullable BIGINT delta_reach_3d & delta_views_3d with no default (true NULL for un-baselined creators)'
   );
 }
 

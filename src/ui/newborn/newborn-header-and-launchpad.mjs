@@ -226,7 +226,7 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
       <div class="pae-panel flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 px-3 py-2 text-xs">
         <div class="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Discovery surface selection">
           <span class="text-[11px] font-mono uppercase pae-muted mr-0.5">Surfaces:</span>
-          ${renderSurfaceToggle('search', "'Search ' + (huntPaths.search.target_pins || 500)")}
+          ${renderSurfaceToggle('search', "'Search ' + (huntPaths.search.target_pins || 800)")}
           ${renderSurfaceToggle('idea_page', "'Idea Page ' + (huntPaths.idea_page.target_pins || 250)")}
           ${renderSurfaceToggle('boards', "'Boards ' + (huntPaths.boards.max_boards_per_keyword || 5) + '×' + (huntPaths.boards.target_pins_per_board || 100)")}
           ${renderSurfaceToggle('home_feed', "'Home Feed ' + (huntPaths.home_feed.target_pins || 250)")}
@@ -252,10 +252,10 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
                   ${renderPinTargetField('Pins / Board', 'huntPaths.boards.target_pins_per_board', 'Pins per board target', 10, 400, 10)}
                   ${renderPinTargetField('Home Feed Pins', 'huntPaths.home_feed.target_pins', 'Home Feed target pins', 10, 2000, 10)}
                 </div>
-                <div class="pt-2 border-t pae-border flex items-center justify-end">
-                  <button type="button" @click="savePinTargetsToWorkspaceSettings()" :disabled="isSavingPinTargets"
-                          class="pae-btn-pri px-2.5 py-1 rounded-lg disabled:opacity-50 text-[11px]"
-                          x-text="isSavingPinTargets ? 'Saving...' : 'Save Defaults'"></button>
+                <div class="pt-2 border-t pae-border flex items-center justify-between gap-2">
+                  <span class="text-[10px] pae-muted">Applies to this hunt only</span>
+                  <button type="button" @click="resetPinTargetsToDefaults()"
+                          class="pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold">Reset</button>
                 </div>
               </div>
             </template>

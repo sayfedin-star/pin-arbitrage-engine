@@ -71,7 +71,7 @@ export async function runPhase4A11NewP21All24RoutesTests() {
         ['POST', '/api/folders/20/newborn-inbox/discard', { mode: 'filter', filters: { q: coerceObj, min_saves: coerceObj, stage: coerceObj } }, 404],
         ['POST', '/api/folders', { name: coerceObj }, 400],
         ['POST', '/api/folders', { name: plainObj }, 400],
-        ['PATCH', '/api/folders/20', { status: coerceObj }, 400],
+        ['PATCH', '/api/folders/20', { description: coerceObj }, 400],
         ['PATCH', '/api/folders/20', { name: coerceObj }, 400],
         ['PATCH', '/api/folders/20', { name: plainObj }, 400],
         ['POST', '/api/newborn/discover', { query: coerceObj }, 400],

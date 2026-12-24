@@ -45,16 +45,11 @@ const STATIC_WORKSPACE_SUBPATH_ALLOW = {
   storage: 'GET',
   retention: 'POST'
 };
-const WORKSPACE_TAXONOMY_SETTING_KEYS = [
-  'taxonomy_scope_include_related', 'taxonomy_refresh_days',
-  'taxonomy_annotation_cooldown_days', 'taxonomy_unmapped_retry_days', 'taxonomy_min_annotation_pins',
-  'empty_annotation_retry_enabled', 'empty_annotation_retry_days'
-];
+const WORKSPACE_TAXONOMY_SETTING_KEYS = ['taxonomy_scope_include_related', 'taxonomy_refresh_days'];
 
 function hasWorkspaceTaxonomySettingMutation(patch) {
   if (!isPlainObj(patch)) return false;
-  const targets = isPlainObj(patch.extraction_targets) ? patch.extraction_targets : null;
-  return WORKSPACE_TAXONOMY_SETTING_KEYS.some((k) => hasOwn(patch, k) || (targets && hasOwn(targets, k)));
+  return WORKSPACE_TAXONOMY_SETTING_KEYS.some((k) => hasOwn(patch, k));
 }
 
 function isSecureWorkspaceCookieRequest(request, env) {

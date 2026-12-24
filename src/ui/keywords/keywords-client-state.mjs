@@ -41,14 +41,14 @@ export function getKeywordsClientStateMembers() {
           return {
             folders: _list,
             _foldersListPartial: Boolean(_bf?.partial),
-            _fullSettingsLoaded: Boolean(_s && _s.pin_graph_rules && _s.extraction_targets),
+            _fullSettingsLoaded: Boolean(_s && _s.pin_graph_rules),
             fleetDispatchMaxPins: _topN,
             appSettings: {
               default_serp_top_n: _topN,
               default_country: _s?.default_country ? String(_s.default_country).toUpperCase() : 'US',
               guest_only_discovery: Boolean(_s?.guest_only_discovery),
               ...(_s || {}),
-              pin_graph_rules: { min_repins: 1500, max_pages: 20, ...(_s?.pin_graph_rules || {}) }
+              pin_graph_rules: { linkless_only: false, engine_mode: 'seo_pure', min_saves: 100, min_repins: 1500, max_pin_age_days: 30, ...(_s?.pin_graph_rules || {}) }
             }
           };
         })(),

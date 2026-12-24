@@ -147,7 +147,8 @@ export async function runPhase4A1XssUrlRejectionTests() {
     ],
     displacedRows: [], capsuleRows: [], repinWindowRows: [], workspaceId: 1
   });
-  const superPin = matrix.super_pins.find((p) => p.pin_id === '920000000010');
+  assert.equal('super_pins' in matrix, false);
+  const superPin = matrix.all_pins.find((p) => p.pin_id === '920000000010');
   assert.ok(superPin);
   assert.equal(superPin.destination_url, '', 'Crossover pin builder must reject entity-encoded XSS URL in both initial and merge branches');
 }

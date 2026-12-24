@@ -14,7 +14,8 @@ import { createHttpError } from '../http/security-and-response.mjs';
 import {
   EXTRACTION_TARGET_BOUNDS,
   VALID_DEFAULT_CAPSULE_MODES,
-  VALID_RELATED_PIN_ENGINE_MODES
+  VALID_RELATED_PIN_ENGINE_MODES,
+  WORKSPACE_OPERATIONAL_DEFAULTS
 } from '../modules/workspaces/context.mjs';
 import { hasOwn, isPlainObj, safeNum } from './route-helpers.mjs';
 
@@ -106,7 +107,7 @@ export function buildHuntOverridesFromBody(body = {}) {
     const surfaces = {};
     if (p.search !== undefined) {
       const sObj = toSurfaceObj(p.search);
-      const targetPins = clampRound(sObj.target_pins ?? sObj.limit, 500, EXTRACTION_TARGET_BOUNDS.search.min, EXTRACTION_TARGET_BOUNDS.search.max);
+      const targetPins = clampRound(sObj.target_pins ?? sObj.limit, 800, EXTRACTION_TARGET_BOUNDS.search.min, EXTRACTION_TARGET_BOUNDS.search.max);
       surfaces.pin_serp_capsules = { enabled: sObj.enabled !== false, target_pins: targetPins, max_pages: Math.max(1, Math.min(50, Math.ceil(targetPins / 25))) };
     }
     if (p.boards !== undefined) {
@@ -139,16 +140,15 @@ export function buildHuntOverridesFromBody(body = {}) {
   return explicit ? deepMergePlain(patch, explicit) : patch;
 }
 
-export function computeEstimatedPinBudget(body = {}, keywordsCount = 1, workspaceSettings = null) {
+export function computeEstimatedPinBudget(body = {}, keywordsCount = 1) {
   const kwCount = Math.max(1, safeNum(keywordsCount, 1) || 1);
   const p = (body?.paths && typeof body.paths === 'object')
     ? body.paths
-    : (workspaceSettings?.extraction_targets && typeof workspaceSettings.extraction_targets === 'object' ? workspaceSettings.extraction_targets : null);
-  if (!p) return kwCount * 1250;
+    : WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets;
 
   let perKeyword = 0;
   if (p.search !== undefined && toSurfaceObj(p.search).enabled !== false) {
-    perKeyword += clampVal(toSurfaceObj(p.search).target_pins ?? toSurfaceObj(p.search).limit, 500, EXTRACTION_TARGET_BOUNDS.search.min, EXTRACTION_TARGET_BOUNDS.search.max);
+    perKeyword += clampVal(toSurfaceObj(p.search).target_pins ?? toSurfaceObj(p.search).limit, 800, EXTRACTION_TARGET_BOUNDS.search.min, EXTRACTION_TARGET_BOUNDS.search.max);
   }
   if (p.boards !== undefined && toSurfaceObj(p.boards).enabled !== false) {
     const b = toSurfaceObj(p.boards);

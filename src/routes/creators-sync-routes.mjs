@@ -5,7 +5,6 @@
  * - POST /api/creators/dispatch-crawl (all 4 crawl scopes: full_sweep/all_pins, single_board, multi_board/selected_boards, metrics_only/pulse_only, plus discovery & refresh)
  */
 
-import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
 import { resolveEffectiveExecutionMode } from '../modules/workspaces/context.mjs';
 import { invalidateWorkspaceMutation } from '../modules/workspaces/workspace-invalidation.mjs';
@@ -60,7 +59,7 @@ export async function creatorsSyncRoutesPlugin(app) {
 
     const folderCheck = await validateOptionalFolderParam(sql, body, searchParams, ['folder_id', 'folderId'], workspaceId);
     if (!folderCheck.ok) return jsonResponse(folderCheck.payload, folderCheck.status);
-    if (folderCheck.folderRow && isFolderPausedForCreators(normalizeFolderMetadata(folderCheck.folderRow?.metadata))) {
+    if (folderCheck.folderRow && isFolderPausedForCreators(folderCheck.folderRow)) {
       return apiError('FOLDER_COMPETITORS_PAUSED', 'Competitor crawling is paused or fleet ingestion is blocked for this campaign.', 409);
     }
 

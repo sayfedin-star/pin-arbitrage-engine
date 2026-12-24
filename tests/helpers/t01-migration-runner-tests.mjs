@@ -20,7 +20,7 @@ import {
   calculateChecksum
 } from '../../scripts/migrate.mjs';
 import { CANONICAL_V6_MIGRATIONS } from '../../scripts/lib/migrate-cleanup.mjs';
-import { EXPECTED_CANONICAL_MIGRATIONS, loadMigrationBytes } from './mock-harness.mjs';
+import { loadMigrationBytes } from './mock-harness.mjs';
 
 function buildQueryText(strings) {
   return Array.isArray(strings) ? strings.join('?').replace(/\s+/g, ' ').trim() : String(strings || '');
@@ -195,11 +195,11 @@ export async function runMigrationCliAndBaselineTests() {
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, "DELETE FROM public.schema_migrations WHERE version = '001';\n"), /DELETE FROM schema_migrations/i);
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, 'CREATE INDEX CONCURRENTLY idx_x ON t(c);\nUPDATE t SET c = 1;\n'), /CONCURRENTLY/);
 
-  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS (001..008)
+  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS (001..009)
   const files = getMigrationFiles();
-  assert.equal(files.length, EXPECTED_CANONICAL_MIGRATIONS.length, `PAE V6 Rev 7.0+ must ship strictly ${EXPECTED_CANONICAL_MIGRATIONS.length} canonical migration files (001..008)`);
+  assert.equal(files.length, 9, 'PAE V6 Rev 7.0+ must ship strictly 9 canonical migration files (001..009)');
   assert.equal(files.length, CANONICAL_V6_MIGRATIONS.length, `Expected strictly ${CANONICAL_V6_MIGRATIONS.length} canonical V6 migration files in scripts/migrations/`);
-  const [baseline, mig002, mig003, mig004, mig005, mig006, mig007, mig008] = files;
+  const [baseline, mig002, mig003, mig004, mig005, mig006, mig007, mig008, mig009] = files;
   assert.deepEqual(
     files.map((f) => [f.version, f.name]),
     CANONICAL_V6_MIGRATIONS.map((m) => [m.version, m.name])
@@ -258,6 +258,15 @@ export async function runMigrationCliAndBaselineTests() {
   for (const tok of ['ALTER TABLE public.competitor_profiles', 'ADD COLUMN IF NOT EXISTS delta_reach_3d BIGINT DEFAULT 0', 'ADD COLUMN IF NOT EXISTS delta_views_3d BIGINT DEFAULT 0']) {
     assert.ok(text008.includes(tok), `008 must define ${tok}`);
   }
+
+  const rawBytes009 = await loadMigrationBytes(mig009.filename);
+  assert.equal(rawBytes009.filter((b) => b === 13).length, 0, '009_purge_ghost_metadata_and_dead_gains.sql must be strictly LF-only (0 CR bytes)');
+  assert.equal(rawBytes009[0] === 0xef && rawBytes009[1] === 0xbb && rawBytes009[2] === 0xbf, false, '009 must have 0 UTF-8 BOM');
+  const text009 = rawBytes009.toString('utf8');
+  for (const tok of ['UPDATE public.keyword_folders', 'ALTER TABLE public.universal_master_pins', 'DROP COLUMN IF EXISTS gains_5d', 'DROP COLUMN IF EXISTS gains_10d', 'DROP COLUMN IF EXISTS gains_15d']) {
+    assert.ok(text009.includes(tok), `009 must define ${tok}`);
+  }
+  assert.equal(text009.includes('DROP COLUMN IF EXISTS gains_7d'), false, '009 must preserve gains_7d');
 
   const rawBytes = await loadMigrationBytes('001_clean_schema.sql');
   const crCount = rawBytes.filter((b) => b === 13).length;

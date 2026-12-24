@@ -18,7 +18,7 @@ import { mergeCampaignPinGraphRules } from '../related-pins/rule-evaluator.mjs';
 import { clampSerpTopN } from './settings.mjs';
 import { normalizeTrendCountry } from './trends-service.mjs';
 import { assertGitHubDispatchPreflight } from '../../http/github-workflow-preflight.mjs';
-import { isCampaignFolderMetadataPaused, isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
+import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
 import { checkPinterestCircuitBreaker, createHttpError } from '../../http/security-and-response.mjs';
 import { assertClusterInWorkspace } from '../newborn/run-queue-state.mjs';
 import { validateNewbornPreflightSurfaces } from '../newborn/rehunt-scheduler.mjs';
@@ -209,16 +209,20 @@ export async function prepareModularKeywordIntake(sql, options = {}) {
     options.pin_graph_rules || {}
   );
 
-  const wsDefaultCapsuleMode = workspaceSettings?.default_capsule_mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
   const rawCapsuleMode = typeof options.capsule_mode === 'string' ? options.capsule_mode.trim().toLowerCase() : '';
   const hasExplicitCapsuleMode = rawCapsuleMode === 'raw_capsule' || rawCapsuleMode === 'smart_compound';
-  const capsuleMode = hasExplicitCapsuleMode ? rawCapsuleMode : wsDefaultCapsuleMode;
+  const capsuleMode = hasExplicitCapsuleMode ? rawCapsuleMode : 'smart_compound';
 
   const useFleetDispatch = effectiveExecMode !== 'direct';
 
-  const folderMetaPaused = folderRow ? isCampaignFolderMetadataPaused(folderRow.metadata) : false;
-  const serpBlockedByFolder = Boolean(runSerp && folderRow && (folderRow.serp_crawl_enabled === false || folderMetaPaused) && !options.force);
-  const expansionBlockedByFolder = Boolean(runExpansion && folderMetaPaused && !options.force);
+  const allSwitchesDisabled = Boolean(
+    folderRow
+    && folderRow.serp_crawl_enabled === false
+    && folderRow.newborn_crawl_enabled === false
+    && folderRow.velocity_tracking_enabled === false
+  );
+  const serpBlockedByFolder = Boolean(runSerp && folderRow && folderRow.serp_crawl_enabled === false && !options.force);
+  const expansionBlockedByFolder = Boolean(runExpansion && allSwitchesDisabled && !options.force);
   const newbornBlockedByFolder = Boolean(runNewborn && folderRow && isNewbornFolderPaused(folderRow) && !options.force);
 
   const intakeSurfaces = buildIntakeSurfaceOverrides(options.surfaces || options.paths);

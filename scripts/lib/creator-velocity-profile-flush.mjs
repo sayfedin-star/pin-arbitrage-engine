@@ -26,8 +26,8 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
       byId.set(competitorId, {
         ...r,
         competitor_id: competitorId,
-        delta_reach_3d: Number.isFinite(Number(r?.delta_reach_3d)) ? Math.trunc(Number(r.delta_reach_3d)) : 0,
-        delta_views_3d: Number.isFinite(Number(r?.delta_views_3d)) ? Math.trunc(Number(r.delta_views_3d)) : 0,
+        delta_reach_3d: (r?.delta_reach_3d !== null && r?.delta_reach_3d !== undefined && r?.delta_reach_3d !== '' && Number.isFinite(Number(r.delta_reach_3d))) ? Math.trunc(Number(r.delta_reach_3d)) : null,
+        delta_views_3d: (r?.delta_views_3d !== null && r?.delta_views_3d !== undefined && r?.delta_views_3d !== '' && Number.isFinite(Number(r.delta_views_3d))) ? Math.trunc(Number(r.delta_views_3d)) : null,
         ...toCanonicalFleetProfileFields(r)
       });
     }

@@ -39,11 +39,11 @@ export function getSettingsSecondaryCardsHtml() {
           'settings-card-taxonomy-title',
           'tags',
           'Interest Taxonomy Harvester',
-          'Zero-Cookie Pinterest Ideas taxonomy cadence, annotation &amp; unmapped cooldowns, Active Discovery scope, and empty-annotation retry.',
+          'Zero-Cookie Pinterest Ideas taxonomy refresh cadence and Active Discovery pin scope.',
           '<span class="pae-panel self-start sm:self-auto px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300">Zero-Cookie · Permanent Taxonomy Store</span>'
         )}
 
-        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div class="pae-panel p-3.5 space-y-2">
             <div class="flex items-center justify-between gap-2 text-xs">
               <span class="font-semibold pae-text">Default Taxonomy Refresh Cadence</span>
@@ -57,42 +57,6 @@ export function getSettingsSecondaryCardsHtml() {
             <p class="text-[11px] pae-muted">Refresh cadence for active tracked keywords and pivots. Manual retains cached nodes until forced.</p>
           </div>
 
-          <div class="pae-panel p-3.5 space-y-2">
-            <label for="set-tax-annotation-cooldown" class="block text-xs font-semibold pae-text">Pin Annotation Cooldown</label>
-            <select id="set-tax-annotation-cooldown" aria-describedby="set-tax-annotation-cooldown-hint" x-model.number="form.taxonomy_annotation_cooldown_days" class="pae-input w-full px-3 py-2">
-              <option value="14">14 Days</option><option value="30">30 Days</option><option value="60">60 Days (Recommended)</option><option value="90">90 Days</option>
-            </select>
-            <p id="set-tax-annotation-cooldown-hint" class="text-[11px] pae-muted" x-text="'Cached term volume cooldown (' + form.taxonomy_annotation_cooldown_days + 'd) before re-querying InterestResource for already-cached tags. Distinct from the ' + form.empty_annotation_retry_days + '-Day Empty-Annotation Retry for 0-tag pins below.'">Cached term volume cooldown before re-querying InterestResource for already-cached tags.</p>
-          </div>
-
-          <div class="pae-panel p-3.5 space-y-2">
-            <div class="flex items-center justify-between gap-2 text-xs">
-              <span class="font-semibold pae-text">Unmapped Retry Cooldown</span>
-              <span class="pae-num font-semibold pae-text" x-text="formatTaxonomyUnmappedRetry(form.taxonomy_unmapped_retry_days)">Every 30d</span>
-            </div>
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5" role="group" aria-label="Unmapped Retry Cooldown">
-              <template x-for="days in [14, 30, 60, 90]" :key="days">
-                <button type="button" @click="form.taxonomy_unmapped_retry_days = days" :aria-pressed="Number(form.taxonomy_unmapped_retry_days) === days ? 'true' : 'false'" class="${CHIP_BASE}" :class="Number(form.taxonomy_unmapped_retry_days) === days ? '${CHIP_ON}' : ''" x-text="days + 'd'"></button>
-              </template>
-            </div>
-            <p class="text-[11px] pae-muted">Minimum wait before re-checking definitively unmapped terms so daily runs stay focused on live ideas.</p>
-          </div>
-
-          <div class="pae-panel p-3.5 space-y-2">
-            <div class="flex items-center justify-between gap-2 text-xs">
-              <span class="font-semibold pae-text">Scheduled Min Pin Support</span>
-              <span class="pae-num font-semibold pae-text" x-text="Number(form.taxonomy_min_annotation_pins) === 1 ? '1+ pin' : (form.taxonomy_min_annotation_pins + '+ pins')">1+ pin</span>
-            </div>
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5" role="group" aria-label="Scheduled Min Pin Support">
-              <template x-for="cnt in [1, 2, 3, 5]" :key="cnt">
-                <button type="button" @click="form.taxonomy_min_annotation_pins = cnt" :aria-pressed="Number(form.taxonomy_min_annotation_pins) === cnt ? 'true' : 'false'" class="${CHIP_BASE}" :class="Number(form.taxonomy_min_annotation_pins) === cnt ? '${CHIP_ON}' : ''" x-text="cnt + '+'"></button>
-              </template>
-            </div>
-            <p class="text-[11px] pae-muted">Minimum distinct pins for scheduled annotation harvesting. Interactive campaign and keyword syncs always resolve 1-pin tags.</p>
-          </div>
-        </div>
-
-        <div class="grid grid-cols-1 gap-4 pt-3 border-t pae-border">
           <div class="pae-panel p-3.5 flex items-start justify-between gap-3">
             <div class="space-y-1 min-w-0">
               <label for="set-tax-scope-related" class="block text-xs font-semibold pae-text cursor-pointer">Include Related Pins in Scope</label>
@@ -101,26 +65,6 @@ export function getSettingsSecondaryCardsHtml() {
             <div class="flex items-center gap-2 shrink-0 pt-0.5">
               <span class="text-[10px] font-mono uppercase font-semibold px-1.5 py-0.5 rounded border" :class="form.taxonomy_scope_include_related ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800' : 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'" x-text="form.taxonomy_scope_include_related ? 'ON' : 'OFF'">ON</span>
               <input id="set-tax-scope-related" type="checkbox" x-model="form.taxonomy_scope_include_related" class="${chkCls}" />
-            </div>
-          </div>
-        </div>
-
-        <div class="pt-3 border-t pae-border">
-          <div class="pae-panel p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div class="flex items-start gap-3 min-w-0">
-              <div class="flex items-center gap-2 shrink-0 pt-0.5">
-                <input id="set-empty-ann-retry-enabled" type="checkbox" x-model="form.empty_annotation_retry_enabled" aria-describedby="set-empty-ann-retry-hint" class="${chkCls}" />
-                <span class="text-[10px] font-mono uppercase font-semibold px-1.5 py-0.5 rounded border" :class="form.empty_annotation_retry_enabled ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800' : 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'" x-text="form.empty_annotation_retry_enabled ? 'ON' : 'OFF'">ON</span>
-              </div>
-              <div class="space-y-0.5 min-w-0">
-                <label for="set-empty-ann-retry-enabled" class="block text-xs font-semibold pae-text cursor-pointer" x-text="form.empty_annotation_retry_days + '-Day Empty-Annotation Retry (Stage-1 Zero-Cookie PinResource)'">Empty-Annotation Retry (Stage-1 Zero-Cookie PinResource)</label>
-                <p id="set-empty-ann-retry-hint" class="text-[11px] pae-muted leading-relaxed" x-text="'Pins with 0 visual annotations retry Stage-1 PinResource ONCE after ' + form.empty_annotation_retry_days + 'd to catch newly indexed Pinterest Vision Tags — separate from the ' + form.taxonomy_annotation_cooldown_days + '-Day cached term volume cooldown above.'">Pins with 0 visual annotations retry Stage-1 PinResource ONCE after the selected window to catch newly indexed Pinterest Vision Tags.</p>
-              </div>
-            </div>
-            <div class="flex items-center gap-1.5 shrink-0 transition-opacity" :class="form.empty_annotation_retry_enabled ? '' : 'opacity-50'" role="group" aria-label="Empty-Annotation Retry Interval">
-              <template x-for="days in [3, 7, 10, 14]" :key="'ear-' + days">
-                <button type="button" :disabled="!form.empty_annotation_retry_enabled" @click="if (form.empty_annotation_retry_enabled) form.empty_annotation_retry_days = days" :aria-pressed="Number(form.empty_annotation_retry_days) === days ? 'true' : 'false'" class="${CHIP_BASE} px-2.5 disabled:cursor-not-allowed" :class="Number(form.empty_annotation_retry_days) === days ? '${CHIP_ON}' : ''" x-text="days + 'd'"></button>
-              </template>
             </div>
           </div>
         </div>

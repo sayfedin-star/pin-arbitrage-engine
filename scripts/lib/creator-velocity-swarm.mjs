@@ -22,11 +22,7 @@ import { withDbRetry } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
-import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
-import {
-  normalizeEmptyAnnotationRetryEnabled,
-  normalizeEmptyAnnotationRetryDays
-} from '../../src/modules/workspaces/settings-helpers.mjs';
+import { WORKSPACE_OPERATIONAL_DEFAULTS } from '../../src/modules/workspaces/settings-helpers.mjs';
 import {
   loadWatchlistCreatorContext,
   resolveCreatorSyncBounds,
@@ -344,15 +340,8 @@ export async function runSingleAccountSwarm(
   const masterPinsToSync = [];
 
   if (myCatalogSlice.length > 0 && !signal?.aborted) {
-    const wsSettings = resolvedWid
-      ? await getWorkspaceSettings(targetSql, resolvedWid).catch((err) => {
-          if (isFatalPgSqlError(err)) throw err;
-          console.warn(`[Phase 2] Workspace ${resolvedWid} settings lookup warning:`, redactSecrets(err?.message || String(err)));
-          return null;
-        })
-      : null;
-    const emptyAnnotationRetryEnabled = normalizeEmptyAnnotationRetryEnabled(wsSettings?.empty_annotation_retry_enabled, true);
-    const emptyAnnotationRetryDays = normalizeEmptyAnnotationRetryDays(wsSettings?.empty_annotation_retry_days, 7);
+    const emptyAnnotationRetryEnabled = WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_enabled;
+    const emptyAnnotationRetryDays = WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_days;
     const pidgetsMap = await prehydrateCreatorCatalogWithPidgets(myCatalogSlice, {
       useFreshnessGate: true,
       useUmpFields: true,

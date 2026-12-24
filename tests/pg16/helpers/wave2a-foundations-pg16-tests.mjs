@@ -240,18 +240,23 @@ export async function runWave2aFoundationsPg16Tests(sql) {
       assert.equal(g1.statusCode, 200, g1.body);
       assertCleanWire(g1.body, g1.json());
 
+      const pRetired = await app.inject({
+        method: 'PATCH', url: '/api/workspaces/settings', headers: hdr,
+        payload: { extraction_targets: { search: { enabled: true, target_pins: 650 } } }
+      });
+      assert.equal(pRetired.statusCode, 400);
+
       const p1 = await app.inject({
         method: 'PATCH', url: '/api/workspaces/settings', headers: hdr,
-        payload: { extraction_targets: { search: { enabled: true, target_pins: 650 } }, pin_graph_rules: { min_saves: 750 } }
+        payload: { taxonomy_refresh_days: 14, pin_graph_rules: { min_saves: 750 } }
       });
       assert.equal(p1.statusCode, 200, p1.body);
       const p1Json = p1.json();
       assertCleanWire(p1.body, p1Json);
       assert.deepEqual([
-        p1Json.settings.extraction_targets.search.target_pins, p1Json.settings.extraction_targets.boards.max_boards_per_keyword,
         p1Json.settings.taxonomy_refresh_days, p1Json.settings.pin_graph_rules.min_saves,
-        p1Json.settings.pin_graph_rules.max_pages, p1Json.settings.pin_graph_rules.seed_dedup_days
-      ], [650, 9, 14, 750, 40, 21]);
+        'extraction_targets' in p1Json.settings, 'max_pages' in p1Json.settings.pin_graph_rules, 'seed_dedup_days' in p1Json.settings.pin_graph_rules
+      ], [14, 750, false, false, false]);
 
       for (const method of ['GET', 'PATCH']) {
         const ret = await app.inject({ method, url: '/api/newborn/settings', headers: hdr, ...(method === 'PATCH' ? { payload: {} } : {}) });
@@ -385,8 +390,8 @@ export async function runWave2aFoundationsPg16Tests(sql) {
       await tx`
         INSERT INTO public.universal_master_pins (
           pin_id, title, save_count, repin_count, is_hydrated, daily_save_velocity, daily_repin_velocity,
-          delta_saves_24h, delta_repins_24h, gains_5d, gains_7d, gains_10d, gains_15d, last_scraped_at, metadata
-        ) VALUES (${pid}, 'Pre-404 Pin', 500, 80, TRUE, 42, 9, 42, 9, 100, 140, 200, 300, NOW() - INTERVAL '3 days', ${jsonbParam(tx, { deleted_at: firstDeletedAt })});
+          delta_saves_24h, delta_repins_24h, gains_7d, last_scraped_at, metadata
+        ) VALUES (${pid}, 'Pre-404 Pin', 500, 80, TRUE, 42, 9, 42, 9, 140, NOW() - INTERVAL '3 days', ${jsonbParam(tx, { deleted_at: firstDeletedAt })});
       `;
     }
     await syncPinAcrossAllFourPillars({
@@ -399,13 +404,13 @@ export async function runWave2aFoundationsPg16Tests(sql) {
 
     const verifiedTombs = await tx`
       SELECT pin_id, (last_scraped_at = NOW()) AS scraped_now, metadata->>'deleted_at' AS del_at, metadata->>'is_deleted' AS is_del,
-             daily_save_velocity, daily_repin_velocity, delta_saves_24h, delta_repins_24h, gains_5d, gains_7d, gains_10d, gains_15d
+             daily_save_velocity, daily_repin_velocity, delta_saves_24h, delta_repins_24h, gains_7d
       FROM public.universal_master_pins WHERE pin_id = ANY(${tombPins}::text[]) ORDER BY pin_id ASC;
     `;
     assert.equal(verifiedTombs.length, 3);
     for (const r of verifiedTombs) {
       assert.deepEqual([r.scraped_now, r.del_at, r.is_del], [true, firstDeletedAt, 'true']);
-      assert.deepEqual([r.daily_save_velocity, r.daily_repin_velocity, r.delta_saves_24h, r.delta_repins_24h, r.gains_5d, r.gains_7d, r.gains_10d, r.gains_15d], [null, null, null, null, null, null, null, null]);
+      assert.deepEqual([r.daily_save_velocity, r.daily_repin_velocity, r.delta_saves_24h, r.delta_repins_24h, r.gains_7d], [null, null, null, null, null]);
     }
 
     const dismPin = '998499900000000021';

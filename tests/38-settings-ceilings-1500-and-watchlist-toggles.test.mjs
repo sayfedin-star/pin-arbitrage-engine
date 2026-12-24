@@ -13,8 +13,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { DEFAULT_WORKSPACE_SETTINGS, EXTRACTION_TARGET_BOUNDS, normalizePinGraphRules, getWorkspaceSettings } from '../src/modules/workspaces/context.mjs';
-import { normalizeExtractionTargets } from '../src/modules/workspaces/settings-helpers.mjs';
+import { DEFAULT_WORKSPACE_SETTINGS, WORKSPACE_OPERATIONAL_DEFAULTS, EXTRACTION_TARGET_BOUNDS, normalizePinGraphRules, getWorkspaceSettings } from '../src/modules/workspaces/context.mjs';
 import { getAppSettings } from '../src/modules/keywords/settings.mjs';
 import { DEFAULT_NEWBORN_SETTINGS, normalizeNewbornSettings } from '../src/modules/newborn/settings-defaults.mjs';
 import { applyWorkspaceExtractionTargetsToSettings } from '../src/modules/newborn/harvester-db.mjs';
@@ -36,25 +35,14 @@ import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './help
 const okJson = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Toggles', () => {
-  it('renders 6 empirical ceiling hints & aligned max caps on /settings and clamps fantasy backend targets', () => {
+  it('prunes retired extraction-targets matrix from /settings while preserving empirical bounds on per-run Newborn overrides', () => {
     const html = getSettingsPageHtml();
     assert.ok(Buffer.byteLength(html, 'utf8') < 120 * 1024, '/settings HTML must stay < 120 KiB');
     assert.ok(html.includes('Default SERP Top N (5–50)') && html.includes('min="5" max="50"') && !/\smax="100"/.test(html));
 
-    // Verify all 5 empirical ceiling helper sub-labels & aligned HTML max attributes (ext-related retired per Option A)
-    for (const [id, expectedMax, snippet] of [
-      ['ext-search-hint', 'max="1000"', 'Auth ~820/query'],
-      ['ext-boards-hint', 'max="50"', 'Zero-cookie (cap 50)'],
-      ['ext-board-pins-hint', 'max="400"', 'Auth ~360'],
-      ['ext-ideas-hint', 'max="1000"', 'Auth ~560/topic'],
-      ['ext-home-hint', 'max="2000"', 'Auth 1,900+ scroll']
-    ]) {
-      assert.ok(html.includes(`id="${id}"`), `Missing empirical hint element #${id}`);
-      assert.ok(html.includes(`aria-describedby="${id}"`), `Missing aria-describedby="${id}"`);
-      assert.ok(html.includes(expectedMax), `Missing aligned ${expectedMax} cap in /settings`);
-      assert.ok(html.includes(snippet), `Missing empirical ceiling copy "${snippet}"`);
+    for (const retiredId of ['ext-search-hint', 'ext-boards-hint', 'ext-board-pins-hint', 'ext-ideas-hint', 'ext-home-hint', 'ext-related-hint', 'set-min-saves', 'set-newborn-max-daily-campaigns', 'set-wl-pins-related-limit']) {
+      assert.equal(html.includes(`id="${retiredId}"`), false, `Retired /settings control #${retiredId} must be absent`);
     }
-    assert.equal(html.includes('id="ext-related-hint"'), false, 'Retired Card 1 ext-related-hint must be absent');
     assert.equal(html.includes('Enable Related Pins extraction'), false, 'Retired extraction_targets.related_pins.enabled checkbox must be absent');
 
     assert.deepEqual(EXTRACTION_TARGET_BOUNDS, {
@@ -65,30 +53,16 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
       home_feed: { min: 10, max: 2000 }
     });
 
-    // Fantasy values clamp strictly to empirical bounds; legacy related_pins is silently stripped
-    const clamped = normalizeExtractionTargets({
-      search: { target_pins: 99999 },
-      boards: { max_boards_per_keyword: 5000, target_pins_per_board: 9000 },
-      idea_page: { target_pins: 12000 },
-      related_pins: { target_pins: 50000 },
-      home_feed: { enabled: true, target_pins: 50000 }
-    });
-    assert.equal(clamped.search.target_pins, 1000);
-    assert.equal(clamped.boards.max_boards_per_keyword, 50);
-    assert.equal(clamped.boards.target_pins_per_board, 400);
-    assert.equal(clamped.idea_page.target_pins, 1000);
-    assert.equal('related_pins' in clamped, false);
-    assert.equal(clamped.home_feed.target_pins, 2000);
-
-    const defaults = normalizeExtractionTargets({});
-    assert.equal(defaults.search.target_pins, 500);
+    const defaults = WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets;
+    assert.equal(defaults.search.target_pins, 800);
     assert.equal(defaults.boards.max_boards_per_keyword, 5);
     assert.equal(defaults.boards.target_pins_per_board, 100);
     assert.equal(defaults.idea_page.target_pins, 250);
     assert.equal('related_pins' in defaults, false);
+    assert.equal(defaults.home_feed.enabled, false);
     assert.equal(defaults.home_feed.target_pins, 250);
 
-    // Newborn normalizer + workspace extraction projection + direct hunt overrides respect identical caps
+    // Newborn normalizer + direct per-run hunt overrides respect identical caps
     const nbNorm = normalizeNewbornSettings({
       discovery: {
         surfaces: {
@@ -111,14 +85,15 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     assert.equal('related_pin_snowball' in nbNorm.discovery.surfaces, false);
     assert.equal(nbNorm.discovery.surfaces.home_feed.target_pins, 2000);
 
+    // Workspace qualification/discovery sync honors kept fields while ignoring retired extraction_targets
     const projected = applyWorkspaceExtractionTargetsToSettings(
       structuredClone(DEFAULT_NEWBORN_SETTINGS),
-      { extraction_targets: clamped }
+      { max_pin_age_days: 45, min_repin_count: 2500, guest_only_discovery: true, extraction_targets: { search: { target_pins: 999 } } }
     );
-    assert.equal(projected.discovery.surfaces.pin_serp_capsules.target_pins, 1000);
-    assert.equal(projected.discovery.surfaces.fresh_boards.max_boards_per_keyword, 50);
-    assert.equal(projected.discovery.surfaces.board_more_ideas.target_pins_per_board, 400);
-    assert.equal(projected.discovery.surfaces.ideas_feeds.target_pins, 1000);
+    assert.equal(projected.qualification.max_age_days, 45);
+    assert.equal(projected.qualification.min_repin_count, 2500);
+    assert.equal(projected.discovery.guest_only_discovery, true);
+    assert.equal(projected.discovery.surfaces.pin_serp_capsules.target_pins, DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.pin_serp_capsules.target_pins);
 
     const huntOv = buildHuntOverridesFromBody({
       paths: {

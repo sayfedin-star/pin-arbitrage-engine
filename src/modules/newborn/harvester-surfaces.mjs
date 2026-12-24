@@ -7,6 +7,7 @@
  */
 
 import { CircuitBreakerOpenError } from '../../core/pinterest/client.mjs';
+import { WORKSPACE_OPERATIONAL_DEFAULTS } from '../workspaces/context.mjs';
 import {
   persistSearchRankedGuides,
   persistInterestExpansions,
@@ -65,7 +66,7 @@ function mergeGuestE1Stats(surfaceDiagnostics, stats) {
  * Executes Idea Page lookup, unseeded Trends/Zero-Query, and parallel Search/Boards/Ideas/Home paths.
  */
 export async function runDiscoverySurfacePaths({
-  sql, router, settings, wsSettings = null, settingsOverrides, options, wid, runRowId = null, numericFolderId, numericClusterId,
+  sql, router, settings, wsSettings: _wsSettings = null, settingsOverrides, options, wid, runRowId = null, numericFolderId, numericClusterId,
   leaseMode = 'fleet', leaseOptions = {}, cookieSource = '',
   cleanSeeds, cleanSeedBoards, hasExplicitIntent, isShardMode, numericShardIndex, nowMs, signal,
   chunkIndex = 0, chunkPivots = null, keywordPayloads = null, workItemsManaged = false, workItemTracker = null,
@@ -267,8 +268,7 @@ export async function runDiscoverySurfacePaths({
               const rawCapsuleMode = String(
                 settingsOverrides?.discovery?.capsule_mode ||
                 settings?.discovery?.capsule_mode ||
-                wsSettings?.default_capsule_mode ||
-                'smart_compound'
+                WORKSPACE_OPERATIONAL_DEFAULTS.default_capsule_mode
               ).trim().toLowerCase();
               const capsuleMode = rawCapsuleMode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
               await persistSearchRankedGuides(sql, {

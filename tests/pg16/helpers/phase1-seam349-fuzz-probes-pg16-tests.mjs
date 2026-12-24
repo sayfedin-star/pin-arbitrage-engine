@@ -392,10 +392,10 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     const s82KwUni = await queryScopedTaxonomyUniverse(tx, { scope: 'keyword', kid: kw.id, wid: ws1.id, surface: 'all' });
     assert.equal(s82KwUni.pinRows.find((r) => r.pin_id === pCgn)?.ws_vel ?? null, null);
 
-    // S8-5 & S8-14: paused keyword retains +40/d, Day-1 NULL, post-anchor gains_5d=160 (no WS1 leak), 10M+ ceiling=0, campaign_dismissed_pins excluded
+    // S8-5 & S8-14: paused keyword retains +40/d, Day-1 NULL, 10M+ ceiling=0, campaign_dismissed_pins excluded
     const [pShared, pDay1, pCeil, pDism] = ['996400000000000005', '996400000000000006', '996400000000000007', '996400000000000008'];
     await tx`
-      INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, is_repin, save_count, is_hydrated, daily_save_velocity, gains_5d, first_discovered_at, last_scraped_at)
+      INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, is_repin, save_count, is_hydrated, daily_save_velocity, gains_7d, first_discovered_at, last_scraped_at)
       VALUES (${pShared}, 'Shared Pin', 'paused-vel-site.com', FALSE, 1500, TRUE, 100, 1000, NOW() - INTERVAL '15 days', NOW()),
              (${pDay1}, 'Day1 Pin', 'day1-null-site.com', FALSE, 800, TRUE, 500, 500, NOW() - INTERVAL '15 days', NOW()),
              (${pCeil}, 'Ceil Pin', 'ceil-10m-site.com', FALSE, 10000001, TRUE, 900, 900, NOW() - INTERVAL '15 days', NOW()),

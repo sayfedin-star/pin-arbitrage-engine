@@ -331,8 +331,8 @@ describe('45D. Default Taxonomy Refresh Cadence (Zero-DDL), Schema Locks & /sett
   it('persists taxonomy_refresh_days in extraction_targets JSONB while locking wire keys & validating 400s', async () => {
     assert.deepEqual([...VALID_TAXONOMY_REFRESH_DAYS], [0, 7, 14, 30]);
     assert.equal(DEFAULT_WORKSPACE_SETTINGS.taxonomy_refresh_days, 7);
-    assert.equal(Object.keys(DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules).length, 8);
-    assert.deepEqual(Object.keys(DEFAULT_WORKSPACE_SETTINGS.extraction_targets).sort(), ['boards', 'home_feed', 'idea_page', 'search']);
+    assert.equal(Object.keys(DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules).length, 5);
+    assert.equal('extraction_targets' in DEFAULT_WORKSPACE_SETTINGS, false);
     assert.equal(normalizeTaxonomyRefreshDays(0), 0);
     assert.equal(normalizeTaxonomyRefreshDays(14), 14);
     assert.throws(() => normalizeTaxonomyRefreshDays(5, 7, { strict: true }), (e) => e.status === 400);
@@ -341,7 +341,7 @@ describe('45D. Default Taxonomy Refresh Cadence (Zero-DDL), Schema Locks & /sett
     assert.deepEqual(wlProps.has_dossier, { type: ['boolean', 'null'] });
     assert.deepEqual(wlProps.has_domain_dossier, { type: ['boolean', 'null'] });
 
-    let storedExt = { ...DEFAULT_WORKSPACE_SETTINGS.extraction_targets };
+    let storedExt = { taxonomy_refresh_days: 7, taxonomy_scope_include_related: true };
     const sql = createMockSql((q, vals) => {
       if (q.includes('FROM workspaces w')) return [{ id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 }];
       if (q.includes('INSERT INTO workspace_settings')) {
@@ -361,15 +361,14 @@ describe('45D. Default Taxonomy Refresh Cadence (Zero-DDL), Schema Locks & /sett
       assert.deepEqual(Object.keys(g0).sort(), ['cookie_status', 'settings', 'success', 'workspace_id', 'zone_a_guard']);
       assert.equal(g0.settings.taxonomy_refresh_days, 7);
       assert.equal('valid_taxonomy_refresh_days' in g0, false);
-      assert.equal('taxonomy_refresh_days' in g0.settings.extraction_targets, false);
-      assert.equal(Object.keys(g0.settings.extraction_targets).length, 4);
+      assert.equal('extraction_targets' in g0.settings, false);
 
       for (const days of [0, 14, 30]) {
         const p = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' }, payload: { taxonomy_refresh_days: days } });
         assert.equal(p.statusCode, 200);
         assert.equal(p.json().settings.taxonomy_refresh_days, days);
         assert.equal(storedExt.taxonomy_refresh_days, days);
-        assert.equal('taxonomy_refresh_days' in p.json().settings.extraction_targets, false);
+        assert.equal('extraction_targets' in p.json().settings, false);
       }
 
       const partial = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' }, payload: { default_serp_top_n: 30 } });
@@ -386,12 +385,13 @@ describe('45D. Default Taxonomy Refresh Cadence (Zero-DDL), Schema Locks & /sett
     }
   });
 
-  it('audits /settings UI: taxonomy selector, Zero-cookie 250/pg hint, boardPagesHint (/250), Graph Rules copy, aligned min/max & resetDefaults', async () => {
+  it('audits /settings UI: taxonomy selector, Graph Rules copy, aligned min/max, pruned micro-knobs & resetDefaults', async () => {
     const html = getSettingsPageHtml();
     assert.ok(html.includes('Default Taxonomy Refresh Cadence') && html.includes('form.taxonomy_refresh_days'));
-    assert.ok(html.includes('Zero-cookie 250/pg') && !html.includes('Guest 50 (Pidgets)'));
+    assert.equal(html.includes('Guest 50 (Pidgets)'), false);
+    assert.equal(html.includes('id="set-min-saves"'), false);
     assert.ok(html.includes('Qualification thresholds for on-demand Related Pins extraction') && html.includes('Campaign seeding') && html.includes('Watchlist Pin sweeps'));
-    for (const id of ['set-min-repins', 'set-min-saves', 'pg-min-saves', 'pg-min-repins']) {
+    for (const id of ['set-min-repins', 'pg-min-saves', 'pg-min-repins']) {
       assert.match(html, new RegExp(`id="${id}"[^>]*min="0"[^>]*max="10000000"`));
     }
 
@@ -416,10 +416,7 @@ describe('45D. Default Taxonomy Refresh Cadence (Zero-DDL), Schema Locks & /sett
     assert.equal(vm.form.taxonomy_refresh_days, 7);
     assert.equal(vm.formatTaxonomyRefresh(0), 'Manual');
     assert.equal(vm.formatTaxonomyRefresh(14), 'Every 14d');
-    vm.form.extraction_targets.boards.target_pins_per_board = 250;
-    assert.equal(vm.boardPagesHint(), '~1 pg');
-    vm.form.extraction_targets.boards.target_pins_per_board = 251;
-    assert.equal(vm.boardPagesHint(), '~2 pgs');
+    assert.equal(vm.boardPagesHint, undefined);
 
     await vm.loadAll();
     assert.equal(vm.form.taxonomy_refresh_days, 0);

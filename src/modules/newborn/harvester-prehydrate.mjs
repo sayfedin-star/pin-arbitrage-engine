@@ -11,7 +11,6 @@ import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs'
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
-  EXTRACTION_TARGET_BOUNDS,
   normalizeRelatedPinEngineMode
 } from '../workspaces/context.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../workspaces/settings-helpers.mjs';
@@ -288,8 +287,9 @@ export function resolveCandidateOutlierRatio(c) {
 }
 
 /**
- * Maps `workspace_settings.extraction_targets` onto normalized Newborn `settings.discovery.surfaces`
- * across the active 4-surface discovery model (Option B retires `related_pin_snowball`).
+ * Syncs live workspace qualification/discovery settings (`max_pin_age_days`, `min_repin_count`,
+ * `guest_only_discovery`, `pin_graph_rules.engine_mode`) onto normalized Newborn `settings`
+ * without overriding explicit per-run `explicitOverrides`.
  */
 export function applyWorkspaceExtractionTargetsToSettings(
   settings,
@@ -309,10 +309,8 @@ export function applyWorkspaceExtractionTargetsToSettings(
   if (qual && typeof qual === 'object' && !hasCustomProfile) {
     const maxAge = ovQual.max_age_days === undefined && ovQual.max_pin_age_days === undefined ? clamp(workspaceSettings.max_pin_age_days, 1, 3650) : null;
     const minRp = ovQual.min_repin_count === undefined ? clamp(workspaceSettings.min_repin_count, 0, 10_000_000) : null;
-    const minSv = ovQual.min_save_count === undefined ? clamp(workspaceSettings.min_save_count, 0, 10_000_000) : null;
     if (maxAge !== null) qual.max_age_days = maxAge;
     if (minRp !== null) qual.min_repin_count = minRp;
-    if (minSv !== null) qual.min_save_count = minSv;
   }
 
   if (settings.discovery && typeof settings.discovery === 'object' && !hasCustomProfile) {
@@ -321,55 +319,6 @@ export function applyWorkspaceExtractionTargetsToSettings(
     }
     if (explicitOverrides?.discovery?.related_engine_mode === undefined && explicitOverrides?.discovery?.engine_mode === undefined && workspaceSettings.pin_graph_rules?.engine_mode) {
       settings.discovery.related_engine_mode = normalizeRelatedPinEngineMode(workspaceSettings.pin_graph_rules.engine_mode);
-    }
-  }
-
-  const targets = workspaceSettings?.extraction_targets;
-  const surfaces = settings?.discovery?.surfaces;
-  if (!targets || typeof targets !== 'object' || !surfaces || typeof surfaces !== 'object' || hasCustomProfile) return settings;
-
-  const ovSurfaces = explicitOverrides?.discovery?.surfaces || {};
-  const ovEnabledList = Array.isArray(explicitOverrides?.discovery?.enabled_surfaces) ? new Set(explicitOverrides.discovery.enabled_surfaces) : null;
-  const asOvObj = (v) => (typeof v === 'boolean' ? { enabled: v } : (v && typeof v === 'object' ? v : null));
-  const hasExplicitBool = (c, a) => typeof c?.enabled === 'boolean' || typeof a?.enabled === 'boolean';
-  const hasExplicitProp = (c, a, prop) => c?.[prop] !== undefined || a?.[prop] !== undefined;
-
-  const syncSimple = (surfaceKey, targetKey, aliasKey, bounds) => {
-    const t = targets[targetKey];
-    const s = surfaces[surfaceKey];
-    if (!t || typeof t !== 'object' || !s) return;
-    const cOv = asOvObj(ovSurfaces[surfaceKey]);
-    const aOv = aliasKey ? asOvObj(ovSurfaces[aliasKey]) : null;
-    if (typeof t.enabled === 'boolean' && !ovEnabledList && !hasExplicitBool(cOv, aOv)) s.enabled = t.enabled;
-    const tp = clamp(t.target_pins, bounds.min, bounds.max);
-    if (tp !== null && !hasExplicitProp(cOv, aOv, 'target_pins')) s.target_pins = tp;
-  };
-
-  syncSimple('pin_serp_capsules', 'search', 'search', EXTRACTION_TARGET_BOUNDS.search);
-  syncSimple('ideas_feeds', 'idea_page', 'idea_page', EXTRACTION_TARGET_BOUNDS.idea_page);
-  syncSimple('home_feed', 'home_feed', null, EXTRACTION_TARGET_BOUNDS.home_feed);
-
-  if (targets.boards && typeof targets.boards === 'object') {
-    const maxB = clamp(targets.boards.max_boards_per_keyword, EXTRACTION_TARGET_BOUNDS.boards_max_boards_per_keyword.min, EXTRACTION_TARGET_BOUNDS.boards_max_boards_per_keyword.max);
-    const perB = clamp(targets.boards.target_pins_per_board, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.min, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.max);
-    const boardsAliasOv = asOvObj(ovSurfaces.boards);
-    for (const key of ['fresh_boards', 'board_more_ideas']) {
-      if (!surfaces[key]) continue;
-      const cOv = asOvObj(ovSurfaces[key]);
-      if (typeof targets.boards.enabled === 'boolean' && !ovEnabledList && !hasExplicitBool(cOv, boardsAliasOv)) surfaces[key].enabled = targets.boards.enabled;
-      if (perB !== null && !hasExplicitProp(cOv, boardsAliasOv, 'target_pins_per_board')) {
-        surfaces[key].target_pins_per_board = perB;
-        if (key === 'board_more_ideas' && !hasExplicitProp(cOv, boardsAliasOv, 'max_pages')) {
-          surfaces[key].max_pages = Math.max(1, Math.min(40, Math.ceil(perB / 25) + 2));
-        }
-      }
-      if (key === 'fresh_boards' && maxB !== null && !hasExplicitProp(cOv, boardsAliasOv, 'max_boards_per_keyword')) {
-        surfaces[key].max_boards_per_keyword = maxB;
-      }
-    }
-    const bfOv = asOvObj(ovSurfaces.board_feed);
-    if (surfaces.board_feed && perB !== null && !hasExplicitProp(bfOv, boardsAliasOv, 'target_pins_per_board')) {
-      surfaces.board_feed.target_pins_per_board = perB;
     }
   }
 

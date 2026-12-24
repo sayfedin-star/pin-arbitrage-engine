@@ -15,22 +15,19 @@ export function getKeywordsClientIntakeMembers() {
         },
 
         _buildDefaultIntakeSettings({ alwaysIncludeHomeFeed = false } = {}) {
-          const et = this.appSettings?.extraction_targets || {};
           const surfaces = {
-            search: et.search?.enabled !== false,
-            idea_page: et.idea_page?.enabled !== false,
-            boards: et.boards?.enabled !== false,
-            ...(alwaysIncludeHomeFeed || et.home_feed !== undefined ? { home_feed: Boolean(et.home_feed?.enabled) } : {})
+            search: true,
+            idea_page: true,
+            boards: true,
+            ...(alwaysIncludeHomeFeed ? { home_feed: false } : {})
           };
           const firstFolderId = Array.isArray(this.folders) && this.folders.length > 0 && this.folders[0]?.id ? String(this.folders[0].id) : '';
           const folderId = this.activeFolderId ? String(this.activeFolderId) : firstFolderId;
-          const rawCapsuleMode = String(this.appSettings?.default_capsule_mode || '').trim();
-          const capsuleMode = rawCapsuleMode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
           return {
             folder_id: folderId,
             serp_top_n: this.getInheritedIntakeSerpTopN(folderId),
             serp_top_n_override: false,
-            capsule_mode: capsuleMode,
+            capsule_mode: 'smart_compound',
             trackingMode: 'newborn_and_serp',
             run_expansion: true,
             extract_newborn_pins: true,

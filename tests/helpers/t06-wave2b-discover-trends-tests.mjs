@@ -317,14 +317,14 @@ export async function runWave2BDiscoverTrendsAndClusterTests() {
   assert.ok(html.includes('buildKeywordHref(') && clientJs.includes('window.PAE.keywordHref'));
   assert.equal(getNewbornClientStateJs().includes('pae_default_capsule_mode'), false);
 
-  // 4B. Cluster builder honors DB-backed workspace_settings.default_capsule_mode ('raw_capsule')
+  // 4B. Cluster builder honors explicit per-run capsuleMode ('raw_capsule') while defaulting to internalized 'smart_compound'
   const rawCapsuleSql = createMockSql((q) => {
-    if (q.includes('FROM workspace_settings')) return [{ workspace_id: 1, extraction_targets: { default_capsule_mode: 'raw_capsule' }, updated_at: '2026-12-01T00:00:00.000Z' }];
+    if (q.includes('FROM workspace_settings')) return [{ workspace_id: 1, extraction_targets: {}, updated_at: '2026-12-01T00:00:00.000Z' }];
     if (q.includes('INSERT INTO newborn_keyword_clusters')) return [{ id: 77, created_at: '2026-12-01T00:00:00.000Z', updated_at: '2026-12-01T00:00:00.000Z' }];
     return [];
   });
   const rawCluster = await buildNewbornKeywordCluster(rawCapsuleSql, {
-    workspaceId: 1, seedKeyword: 'autumn decor', country: 'US',
+    workspaceId: 1, seedKeyword: 'autumn decor', country: 'US', capsuleMode: 'raw_capsule',
     router: { async requestJson(url) { return String(url).includes('BaseSearchResource') ? { ok: true, data: { resource_response: { data: { guides: [{ term: 'cozy', display: 'Cozy' }] } } } } : { ok: false, data: null }; } },
     routerOptions: { fetchImpl: async () => new Response('{}', { status: 200 }) }
   });

@@ -8,7 +8,7 @@
  * - P2-1: `serp-crawler` / `buildPreparedSerpPins` never dilutes velocity with `Number(null) === 0`
  * - P2-2: Multi-day unhydrated dossier preserves `delta_saves_24h: null`, and `pinDetailApp` renders
  *         `'Hydrated baseline'` + `'—'` on hydration jumps (never `'0 24h'`/`'0/d'`)
- * - P2-3: `foldersApp.filteredPinsList()` ranks `null` strictly AFTER negative deltas (`+10, 0, -5, null`)
+ * - P2-3: `buildCrossoverSqlOrderBy` ranks `NULLS LAST` and `foldersApp` drops dead `filteredPinsList()`
  * - P2-4: `resolveLocalCompetitorId` redacts `@handle` & domains on CI warn logs
  * - P2-5: `runNewbornAutoCycle` forwards `seedBoards` & `seedPinIds` into `runDiscovery`
  */
@@ -21,6 +21,7 @@ import { execComposedSql } from '../../src/lib/sql-fragments.mjs';
 import { refreshDomainIntelligenceRollup } from '../../src/modules/domains/rollup-leaderboard-service.mjs';
 import { getTopDestinationUrls } from '../../src/modules/creators/creator-top-urls.mjs';
 import { buildUnifiedDossier } from '../../src/modules/pins/dossier-builder.mjs';
+import { buildCrossoverSqlOrderBy } from '../../src/modules/keywords/folders-crossover-page-sql.mjs';
 import { resolveLocalCompetitorId } from '../../src/modules/creators/competitors-seeds-repo.mjs';
 import * as newbornHarvester from '../../src/modules/newborn/harvester.mjs';
 import { getClientJsAsset } from '../../src/ui/client-assets.mjs';
@@ -140,22 +141,25 @@ export async function runStage2Round2RegressionTests() {
   assert.equal(pApp.format24hSaveDelta(), 'Hydrated baseline', 'Hydration jump hero delta must match ledger');
   assert.equal(pApp.formatLive24hVelocity(), '—', 'Hydration jump hero velocity must render —, not 0/d');
 
-  // P2-3: foldersApp.filteredPinsList() ranks null strictly AFTER negative deltas
+  // P2-3: SQL ORDER BY enforces DESC NULLS LAST and foldersApp removes dead filteredPinsList() fallback
   const foldCtx = makeMinimalDomSandbox();
   vm.runInContext(getClientJsAsset('folders').code, foldCtx);
   const fApp = foldCtx.window.foldersApp('42', 'crossover');
+  assert.equal(fApp.filteredPinsList, undefined);
   fApp.crossoverData = {
     all_pins: [
-      { pin_id: 'p_neg5', title: 'Neg', save_count: 100, daily_save_velocity: -5, delta_repins_24h: -3 },
-      { pin_id: 'p_null', title: 'Null', save_count: 500, daily_save_velocity: null, delta_repins_24h: null },
       { pin_id: 'p_pos10', title: 'Pos', save_count: 10, daily_save_velocity: 10, delta_repins_24h: 4 },
-      { pin_id: 'p_zero', title: 'Zero', save_count: 20, daily_save_velocity: 0, delta_repins_24h: 0 }
+      { pin_id: 'p_zero', title: 'Zero', save_count: 20, daily_save_velocity: 0, delta_repins_24h: 0 },
+      { pin_id: 'p_neg5', title: 'Neg', save_count: 100, daily_save_velocity: -5, delta_repins_24h: -3 },
+      { pin_id: 'p_null', title: 'Null', save_count: 500, daily_save_velocity: null, delta_repins_24h: null }
     ]
   };
-  fApp.sortBy = 'velocity_desc';
-  assert.deepEqual(fApp.filteredPinsList().map((p) => p.pin_id), ['p_pos10', 'p_zero', 'p_neg5', 'p_null']);
-  fApp.sortBy = 'repins_24h_desc';
-  assert.deepEqual(fApp.filteredPinsList().map((p) => p.pin_id), ['p_pos10', 'p_zero', 'p_neg5', 'p_null']);
+  assert.deepEqual(fApp.paginatedPins().map((p) => p.pin_id), ['p_pos10', 'p_zero', 'p_neg5', 'p_null']);
+  const ordSql = createMockSql(() => []);
+  await ordSql`SELECT 1 FROM base_pins bp ORDER BY ${buildCrossoverSqlOrderBy(ordSql, 'velocity_desc', '24h')}`;
+  await ordSql`SELECT 1 FROM base_pins bp ORDER BY ${buildCrossoverSqlOrderBy(ordSql, 'repins_24h_desc', '24h')}`;
+  assert.match(ordSql.calls[0].sql, /bp\.fast_vel_24h DESC NULLS LAST/i);
+  assert.match(ordSql.calls[1].sql, /bp\.fast_repins_24h DESC NULLS LAST/i);
 
   // P2-4: resolveLocalCompetitorId redacts @handle & domains in CI warn logs
   const prevGha = process.env.GITHUB_ACTIONS;

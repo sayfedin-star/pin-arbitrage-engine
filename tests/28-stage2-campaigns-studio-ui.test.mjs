@@ -83,13 +83,13 @@ describe('28. Stage 2 Campaign Studio — SSR Budget, Route Alias, Hygiene & Alp
     assert.ok(promotedHtml.includes('getPromotedMatchedKeywords(ad)'), 'Promoted Ads must render all ad.matched_keywords chips');
     assert.equal(promotedHtml.includes('Periodic Re-Hunt Cadence'), false, 'Kernel 3 separates Settings room from Overview/Promoted');
     assert.ok(settingsPageHtml.includes('Periodic Re-Hunt Cadence'));
-    assert.ok(settingsPageHtml.includes('Auto-Track SERP Creators'));
+    assert.equal(settingsPageHtml.includes('Auto-Track SERP Creators'), false, 'Pure 3-switch Campaign Settings removes duplicate Auto-Track SERP Creators override');
     assert.ok(promotedHtml.includes('Hunt Newborn Now'));
     assert.ok(settingsPageHtml.includes('Run Fleet Audit'));
     const settingsHtml = getFoldersSettingsViewHtml();
     assert.ok(settingsHtml.includes('max="50"') && settingsHtml.includes('Top 50'), 'Settings SERP Top-N slider must cap at 50');
     assert.equal(settingsHtml.includes('max="100"') || settingsHtml.includes('Top 100'), false, 'Settings must remove legacy Top 100 ceiling');
-    assert.ok(settingsHtml.includes('Visual Taxonomy coverage ONLY'), '[G2] taxonomy_scope_include_related copy must state Visual Taxonomy coverage ONLY');
+    assert.equal(settingsHtml.includes('Visual Taxonomy coverage ONLY'), false, 'Pure 3-switch Campaign Settings removes duplicate Taxonomy controls');
     assert.equal(overviewHtml.includes('tracked_only_pins_count') || promotedHtml.includes('tracked_only_pins_count') || settingsPageHtml.includes('tracked_only_pins_count'), false, '0 tracked_only_pins_count strings allowed in Campaign SSR');
     assert.equal(getClientJsAsset('folders').code.includes('tracked_only_pins_count'), false, '0 tracked_only_pins_count strings allowed in folders client bundle');
     assert.equal((promotedHtml.match(/triggerNewbornHuntNow\(/g) || []).length, 1, 'Duplicate Hunt Newborn Now button inside Settings must be removed');
@@ -331,8 +331,8 @@ describe('28. Stage 2 Campaign Studio — 10d Cadence Selector, Default 25 Top-N
     const app = rig.appInstance;
     app.$watch = () => {};
 
-    assert.deepEqual([app.workspaceSettingsDefaults.default_serp_top_n, app.folderSettings.serp_top_n, app.workspaceSettingsDefaults.default_newborn_cadence_days, app.workspaceSettingsDefaults.auto_track_serp_creators], [25, 25, 10, true]);
-    assert.deepEqual([app.trackedPinsSummary, app.trackedPinsSourceFilter, app.trackedPinsLoading, app.openTaxonomyPairsTab, app.sendCreatorToWatchlist], [undefined, undefined, undefined, undefined, undefined]);
+    assert.deepEqual([app.workspaceSettingsDefaults.default_serp_top_n, app.folderSettings.serp_top_n, app.workspaceSettingsDefaults.default_newborn_cadence_days], [25, 25, 10]);
+    assert.deepEqual([app.trackedPinsSummary, app.trackedPinsSourceFilter, app.trackedPinsLoading, app.openTaxonomyPairsTab, app.sendCreatorToWatchlist, app.setAutoTrackSerpCreatorsMode], [undefined, undefined, undefined, undefined, undefined, undefined]);
 
     await app.init();
     assert.deepEqual(Array.from(app.pruneKeywords, (k) => ({ id: k.id, keyword: k.keyword, pin_count: k.pin_count })), [{ id: 101, keyword: 'keto dinner', pin_count: 18 }, { id: 102, keyword: 'protein bowls', pin_count: 9 }]);
@@ -340,37 +340,30 @@ describe('28. Stage 2 Campaign Studio — 10d Cadence Selector, Default 25 Top-N
     assert.equal(app.isNewbornCadenceInherited(), true);
     assert.equal(app.getEffectiveNewbornCadenceDays(), 10);
     assert.equal(app.formatCadenceLabel(10), 'Every 10d');
-    assert.equal(app.isAutoTrackSerpCreatorsInherited(), true);
-    assert.equal(app.getEffectiveAutoTrackSerpCreators(), false, 'Inherit mode must mirror workspace setting (false)');
     assert.equal(app.hasUnsavedSettingsChanges(), false);
     assert.notEqual(app.formatScheduleTimestamp(app.activeFolder.newborn_last_hunted_at), 'Never');
 
     app.folderSettings.newborn_cadence_mode = '0';
-    app.setAutoTrackSerpCreatorsMode('on');
     assert.equal(app.isNewbornCadenceInherited(), false, 'Explicit 0 (Once) must not be treated as inherited');
     assert.equal(app.getEffectiveNewbornCadenceDays(), 0);
     assert.equal(app.formatCadenceLabel(0), 'Once only');
-    assert.equal(app.getEffectiveAutoTrackSerpCreators(), true);
     assert.equal(app.hasUnsavedSettingsChanges(), true);
 
     await app.saveFolderSettings(false);
     assert.equal(patches[0].newborn_cadence_days, 0);
     assert.equal(patches[0].reset_newborn_cadence_days, false);
-    assert.equal(patches[0].auto_track_serp_creators, true);
+    assert.equal('auto_track_serp_creators' in patches[0], false);
     assert.equal(app.folderSettings.newborn_cadence_mode, '0', 'Re-sync after PATCH must preserve explicit 0');
 
     app.folderSettings.newborn_cadence_mode = '14';
-    app.setAutoTrackSerpCreatorsMode('off');
     await app.saveFolderSettings(false);
     assert.equal(patches[1].newborn_cadence_days, 14);
     assert.equal(patches[1].reset_newborn_cadence_days, false);
-    assert.equal(patches[1].auto_track_serp_creators, false);
 
     app.resetNewbornCadenceToWorkspace();
-    app.setAutoTrackSerpCreatorsMode('inherit');
-    assert.deepEqual([app.isNewbornCadenceInherited(), app.isAutoTrackSerpCreatorsInherited()], [true, true]);
+    assert.equal(app.isNewbornCadenceInherited(), true);
     await app.saveFolderSettings(false);
-    assert.deepEqual([patches[2].newborn_cadence_days, patches[2].reset_newborn_cadence_days, patches[2].auto_track_serp_creators], [null, true, null]);
+    assert.deepEqual([patches[2].newborn_cadence_days, patches[2].reset_newborn_cadence_days], [null, true]);
 
     app.serpTopNInherited = false;
     app.folderSettings.serp_top_n = 100;
@@ -465,7 +458,7 @@ describe('28. Stage 2 Campaign Studio — Atomic Tracked/Newborn Dismiss & Vault
         { pin_id: '101', has_active_rank: false, has_vault_rank: true, is_tracked_pin: true, is_newborn_tracked: true, tracked_sources: ['newborn'], provenance_sources: ['vault', 'newborn'], can_remove_tracked: true, overlap_count: 1 },
         { pin_id: '102', has_active_rank: false, has_vault_rank: false, is_tracked_pin: true, is_newborn_tracked: false, tracked_sources: ['related'], provenance_sources: ['related'], can_remove_tracked: true, overlap_count: 0 }
       ],
-      super_pins: [], summary: { total_unique_pins: 2, active_pins_count: 0, vault_pins_count: 1, newborn_pins_count: 1, related_pins_count: 1, super_pins_count: 0 }
+      summary: { total_unique_pins: 2, active_pins_count: 0, vault_pins_count: 1, newborn_pins_count: 1, related_pins_count: 1 }
     };
     await app.removeTrackedPin('101');
     assert.equal(app.crossoverData.all_pins.length, 2, 'Displaced vault pin must stay visible after clearing tracked flags');

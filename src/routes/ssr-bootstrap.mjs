@@ -80,9 +80,7 @@ const CROSSOVER_SCOPE_MAP = Object.freeze({
   all: 'all', newborn: 'newborn_only', newborn_only: 'newborn_only',
   related: 'related_only', related_only: 'related_only',
   active: 'active_only', active_only: 'active_only',
-  vault: 'vault_only', vault_only: 'vault_only',
-  super: 'super_only', super_only: 'super_only',
-  tracked: 'tracked_only', tracked_only: 'tracked_only'
+  vault: 'vault_only', vault_only: 'vault_only'
 });
 const LEGACY_SAVES_MAP = Object.freeze({
   ge_500: '500', ge_1k: '1000', ge_5k: '5000', ge_10k: '10000',

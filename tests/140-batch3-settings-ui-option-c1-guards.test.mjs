@@ -162,8 +162,9 @@ describe('140. Batch 3 — /settings Option C1 Per-Card UX & Client Safety Guard
       () => { vm.form.min_repin_count = ''; },
       () => { vm.form.max_pin_age_days = ''; },
       () => { vm.form.default_serp_top_n = ''; },
-      () => { vm.form.newborn_max_daily_campaigns = ''; },
-      () => { vm.form.pin_graph_rules.min_saves = ''; }
+      () => { vm.form.pin_graph_rules.min_saves = ''; },
+      () => { vm.form.pin_graph_rules.min_repins = ''; },
+      () => { vm.form.pin_graph_rules.max_pin_age_days = ''; }
     ]) {
       vm.discardChanges();
       mutate();

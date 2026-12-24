@@ -94,9 +94,9 @@ describe('40. Phase 1.5 Part 2 — Pure Guest Discovery, Vault Preservation & Ze
     assert.ok(settingsHtml.includes('id="set-guest-only-discovery"'));
     assert.ok(settingsHtml.includes('id="pg-engine-mode"'));
     assert.ok(settingsHtml.includes('SEO Pure Match (RelatedPinFeed)'));
-    assert.ok(settingsHtml.includes('Auto-pivots when Search ON'));
+    assert.equal(settingsHtml.includes('Auto-pivots when Search ON'), false, 'Retired extraction_targets matrix copy must be absent from /settings');
     assert.ok(getNewbornPageHtml().includes('guestOnlyDiscovery'));
-    assert.ok(getCampaignSettingsPageHtml('1').includes('id="room5-pg-engine-mode"'));
+    assert.equal(getCampaignSettingsPageHtml('1').includes('id="room5-pg-engine-mode"'), false, 'Pure 3-switch Campaign Settings removes duplicate Related Pins engine_mode override');
 
     // Fastify hot-responses wire schema + 400 validation + Vault cookie preservation
     let storedGuestOnly = false;

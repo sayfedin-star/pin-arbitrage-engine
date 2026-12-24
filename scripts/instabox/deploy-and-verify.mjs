@@ -271,7 +271,6 @@ export async function verifyInstaBoxLiveReadOnly(opts = {}) {
     'SELECT json_build_object(',
     "  'workspace_ids', (SELECT COALESCE(json_agg(id ORDER BY id), '[]'::json) FROM workspaces),",
     "  'ws1_min_repin_count', (SELECT COALESCE(min_repin_count, -1) FROM workspace_settings WHERE workspace_id = 1 LIMIT 1),",
-    "  'ws1_max_boards_per_keyword', (SELECT COALESCE((extraction_targets->'boards'->>'max_boards_per_keyword')::int, -1) FROM workspace_settings WHERE workspace_id = 1 LIMIT 1),",
     "  'unencrypted_cookies', (SELECT COUNT(*)::int FROM workspace_cookie_pool WHERE cookie_enc IS NOT NULL AND BTRIM(cookie_enc) <> '' AND cookie_enc NOT LIKE 'enc:v1:%'),",
     "  'anchors_dropped', (to_regclass('public.newborn_daily_anchors') IS NULL),",
     "  'rule_profiles_dropped', (to_regclass('public.newborn_rule_profiles') IS NULL),",

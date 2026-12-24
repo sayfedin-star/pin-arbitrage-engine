@@ -104,6 +104,7 @@ export async function runFolderCrossoverAccountingParityTests() {
   const safeNum = (v, fb = 0) => (Number.isFinite(Number(v)) ? Number(v) : fb);
   const gains = extractAuthenticRowGains({ delta_saves_24h: 35, gains_3d: 95, gains_5d: 140, gains_7d: 210, gains_10d: 260, gains_15d: 320 }, safeNum);
   assert.deepEqual([gains.gains_24h, gains.gains_3d, gains.gains_7d], [35, 95, 210]);
+  assert.deepEqual(['gains_5d' in gains, 'gains_10d' in gains, 'gains_15d' in gains], [false, false, false]);
 
   const emptySql = createMockSql(() => []);
   const pinRows = [
@@ -126,9 +127,10 @@ export async function runFolderCrossoverAccountingParityTests() {
   });
   const s = matrix.summary;
   assert.deepEqual([matrix._crossover_schema_v, matrix.tag_pairs, matrix.tag_triplets, matrix.domain_monopoly], [10, undefined, undefined, undefined]);
-  assert.deepEqual([s.active_pins_count, s.vault_pins_count, s.tracked_only_pins_count, s.scope_counts.active_only, s.scope_counts.tracked_only, s.competitor_audience_gains['3d']], [20, 0, 23, 20, 23, null]);
+  assert.deepEqual([s.active_pins_count, s.vault_pins_count, s.newborn_pins_count, s.scope_counts.active_only, s.scope_counts.newborn_only, s.competitor_audience_gains['3d']], [20, 0, 23, 20, 23, null]);
+  assert.equal('tracked_only_pins_count' in s || 'tracked_only' in s.scope_counts, false);
   assert.ok(s.multi_window_gains['3d']);
-  assert.equal(s.active_pins_count + s.vault_pins_count + s.tracked_only_pins_count, s.total_unique_pins);
+  assert.equal(s.active_pins_count + s.vault_pins_count + s.newborn_pins_count, s.total_unique_pins);
   await assert.rejects(() => calculateFolderCrossover(emptySql, 13, {}), (err) => err?.status === 400);
 
   let ws1Fetches = 0; let ws2Fetches = 0;

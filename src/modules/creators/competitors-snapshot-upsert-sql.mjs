@@ -36,7 +36,7 @@ export function buildCreatorCeilingDeltaExprSql(sql, { incomingMetricCol, incomi
   const del = makeRawSqlFragment(sql, assertSafeSqlColumn(incomingDeltaCol));
   const cl = PINTEREST_CLAMP_VALUE;
   const ce = PINTEREST_CEILING_VALUE;
-  return sql`CASE WHEN ${met} IN (${cl}, ${ce}) THEN 0 ELSE ${del} END`;
+  return sql`CASE WHEN ${met} IN (${cl}, ${ce}) AND ${del} IS NOT NULL THEN 0 ELSE ${del} END`;
 }
 
 /**

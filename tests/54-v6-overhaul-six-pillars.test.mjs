@@ -29,7 +29,7 @@ import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.m
 import { workspaceOwnsCrawledGraphSeedSql } from '../src/modules/workspaces/seed-ownership-sql.mjs';
 import { assemblePulsePayload, buildBreakoutAndSurgeFeeds } from '../src/modules/pulse/pulse-payload-builder.mjs';
 import { collectShardedGlobalDueTerms } from '../scripts/lib/taxonomy-harvester-queries.mjs';
-import { DEFAULT_WORKSPACE_SETTINGS } from '../src/modules/workspaces/settings-helpers.mjs';
+import { DEFAULT_WORKSPACE_SETTINGS, WORKSPACE_OPERATIONAL_DEFAULTS } from '../src/modules/workspaces/settings-helpers.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
@@ -112,16 +112,16 @@ describe('54.1 — Pillar 1: Non-Reactive Unified Taxonomy Studio Engine, Honest
     assert.ok(bestCycleMs < 150, `Expected < 150ms per taxonomy filter cycle on 2,500 rows (best-of-5 got ${bestCycleMs.toFixed(2)}ms)`);
     assert.equal(taxHttpCount(), afterFirstSliceCount, 'Repeated branch toggles must hit client cache with 0 extra HTTP requests');
 
-    // Retired taxonomy_*_limit keys absent, boards.max_boards_per_keyword defaults to 5, and keyword_sync >500-term capacity
+    // Retired taxonomy_*_limit & extraction_targets keys absent from wire settings; boards.max_boards_per_keyword internalized to 5
     assert.equal('taxonomy_interactive_sync_limit' in DEFAULT_WORKSPACE_SETTINGS, false);
     assert.equal('taxonomy_daily_harvest_limit' in DEFAULT_WORKSPACE_SETTINGS, false);
-    assert.equal(DEFAULT_WORKSPACE_SETTINGS.extraction_targets.boards.max_boards_per_keyword, 5);
+    assert.equal('extraction_targets' in DEFAULT_WORKSPACE_SETTINGS, false);
+    assert.equal(WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets.boards.max_boards_per_keyword, 5);
 
     const setRig = makeRig('settings', 'window.settingsApp()', '/settings');
-    setRig.appInstance.form.extraction_targets.boards.max_boards_per_keyword = 18;
-    setRig.appInstance.resetDefaults();
-    assert.equal(setRig.appInstance.form.extraction_targets.boards.max_boards_per_keyword, 5);
+    assert.equal('extraction_targets' in setRig.appInstance.form, false);
     assert.equal(getSettingsPageHtml().includes('set-tax-interactive-limit'), false);
+    assert.equal(getSettingsPageHtml().includes('ext-boards'), false);
 
     const mockTerms = Array.from({ length: 720 }, (_, i) => ({ slug: `kw-term-${i}`, term: `kw term ${i}`, pin_count: 2, velocity_sum: 20, max_saves: 1000 - i }));
     const qSql = createMockSql((q) => (/FROM tracked_keywords tk/i.test(q) ? [{ keyword_id: 42, keyword: 'kw term', workspace_id: 1, ws_targets: {}, folder_meta: null }] : (/FROM grouped_tags/i.test(q) ? mockTerms : [])));

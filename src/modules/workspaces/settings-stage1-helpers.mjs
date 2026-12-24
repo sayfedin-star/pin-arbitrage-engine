@@ -35,18 +35,43 @@ export function normalizeDismissedCreatorHandles(raw, maxItems = MAX_DISMISSED_C
   return deduped.reverse();
 }
 
-export const DEFAULT_PIN_GRAPH_RULES = Object.freeze({
-  min_saves: 100,
-  min_repins: 1500,
-  max_pin_age_days: 30,
-  match_mode: 'all',
-  linkless_only: false,
-  max_pages: 20,
-  seed_dedup_days: 14,
-  engine_mode: 'seo_pure'
+export const WORKSPACE_OPERATIONAL_DEFAULTS = Object.freeze({
+  min_save_count: 0,
+  default_capsule_mode: 'smart_compound',
+  newborn_max_daily_campaigns: 5,
+  extraction_targets: Object.freeze({
+    search: Object.freeze({ enabled: true, target_pins: 800 }),
+    boards: Object.freeze({ enabled: true, max_boards_per_keyword: 5, target_pins_per_board: 100 }),
+    idea_page: Object.freeze({ enabled: true, target_pins: 250 }),
+    home_feed: Object.freeze({ enabled: false, target_pins: 250 })
+  }),
+  watchlist_pins_related_limit: 30,
+  pin_graph_rules: Object.freeze({
+    match_mode: 'all',
+    max_pages: 20,
+    seed_dedup_days: 14
+  }),
+  taxonomy_annotation_cooldown_days: 60,
+  taxonomy_unmapped_retry_days: 30,
+  taxonomy_min_annotation_pins: 1,
+  empty_annotation_retry_enabled: true,
+  empty_annotation_retry_days: 7
 });
 
-export function clampSettingsInt(value, fallback, min, max) {
+export const DEFAULT_WORKSPACE_PIN_GRAPH_RULES = Object.freeze({
+  linkless_only: false,
+  engine_mode: 'seo_pure',
+  min_saves: 100,
+  min_repins: 1500,
+  max_pin_age_days: 30
+});
+
+const DEFAULT_PIN_GRAPH_RULES = Object.freeze({
+  ...DEFAULT_WORKSPACE_PIN_GRAPH_RULES,
+  ...WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules
+});
+
+function clampSettingsInt(value, fallback, min, max) {
   const parsed = parseStrictFiniteNumber(value);
   if (parsed === null) return fallback;
   const n = Math.round(parsed);
@@ -180,25 +205,34 @@ export function normalizeRelatedPinEngineMode(raw, fallback = 'seo_pure') {
   return VALID_RELATED_PIN_ENGINE_MODES.includes(clean) ? clean : safeFallback;
 }
 
-export function normalizePinGraphRules(raw = {}, base = DEFAULT_PIN_GRAPH_RULES) {
+export function normalizeWorkspacePinGraphRules(raw = {}, base = DEFAULT_WORKSPACE_PIN_GRAPH_RULES) {
   const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
-  const fallback = (base && typeof base === 'object') ? base : DEFAULT_PIN_GRAPH_RULES;
+  const fallback = (base && typeof base === 'object') ? base : DEFAULT_WORKSPACE_PIN_GRAPH_RULES;
   const linklessOnly = typeof src.linkless_only === 'boolean'
     ? src.linkless_only
     : (typeof fallback.linkless_only === 'boolean' ? fallback.linkless_only : false);
-  const rawMatchMode = String(src.match_mode ?? fallback.match_mode ?? 'all').trim().toLowerCase();
-  const matchMode = rawMatchMode === 'any' ? 'any' : 'all';
   const engineMode = normalizeRelatedPinEngineMode(src.engine_mode, fallback.engine_mode ?? 'seo_pure');
-
   return {
+    linkless_only: linklessOnly,
+    engine_mode: engineMode,
     min_saves: clampSettingsInt(src.min_saves, fallback.min_saves ?? 100, 0, 10_000_000),
     min_repins: clampSettingsInt(src.min_repins, fallback.min_repins ?? 1500, 0, 10_000_000),
-    max_pin_age_days: clampSettingsInt(src.max_pin_age_days, fallback.max_pin_age_days ?? 30, 1, 3650),
+    max_pin_age_days: clampSettingsInt(src.max_pin_age_days, fallback.max_pin_age_days ?? 30, 1, 3650)
+  };
+}
+
+export function normalizePinGraphRules(raw = {}, base = DEFAULT_PIN_GRAPH_RULES) {
+  const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const fallback = (base && typeof base === 'object') ? base : DEFAULT_PIN_GRAPH_RULES;
+  const baseWs = normalizeWorkspacePinGraphRules(src, fallback);
+  const rawMatchMode = String(src.match_mode ?? fallback.match_mode ?? 'all').trim().toLowerCase();
+  const matchMode = rawMatchMode === 'any' ? 'any' : 'all';
+
+  return {
+    ...baseWs,
     match_mode: matchMode,
-    linkless_only: linklessOnly,
     max_pages: clampSettingsInt(src.max_pages, fallback.max_pages ?? 20, 1, 200),
-    seed_dedup_days: clampSettingsInt(src.seed_dedup_days, fallback.seed_dedup_days ?? 14, 1, 365),
-    engine_mode: engineMode
+    seed_dedup_days: clampSettingsInt(src.seed_dedup_days, fallback.seed_dedup_days ?? 14, 1, 365)
   };
 }
 
@@ -210,18 +244,19 @@ function assertPlainSettingsObject(val, fieldName) {
 }
 
 const KNOWN_EXT_SURFACE_KEYS = new Set(['search', 'boards', 'idea_page', 'home_feed']);
-const RETIRED_EXT_SURFACE_KEYS = new Set(['related_pins', 'default_taxonomy_refresh_days']);
+const RETIRED_EXT_SURFACE_KEYS = new Set([
+  'related_pins',
+  'default_taxonomy_refresh_days',
+  'default_capsule_mode',
+  'taxonomy_annotation_cooldown_days',
+  'taxonomy_unmapped_retry_days',
+  'taxonomy_min_annotation_pins',
+  'empty_annotation_retry_enabled',
+  'empty_annotation_retry_days'
+]);
 
 export function assertWorkspaceSettingsPatchObjects(patch = {}) {
-  assertPlainSettingsObject(patch.extraction_targets, 'extraction_targets');
   assertPlainSettingsObject(patch.pin_graph_rules, 'pin_graph_rules');
-  if (patch.extraction_targets) {
-    for (const k of KNOWN_EXT_SURFACE_KEYS) {
-      if (patch.extraction_targets[k] !== undefined) {
-        assertPlainSettingsObject(patch.extraction_targets[k], `extraction_targets.${k}`);
-      }
-    }
-  }
 }
 
 export function extractExtraExtractionTargetKeys(rawExistingExt = {}) {

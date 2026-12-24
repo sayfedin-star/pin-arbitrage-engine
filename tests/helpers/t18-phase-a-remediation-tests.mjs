@@ -4,7 +4,7 @@
  * Pure behavioral regression tests closing all 4 Phase A forensic audit defects:
  * 1. W1 dead-account gate in `syncCompetitorPins` (workspace-scoped unlink + multi-strike global protection)
  * 2. Cross-tenant `ump.creator_username` visibility enforcement even when `hasFullSweep === true` + `ksp` ownership parity
- * 3. Sparse post-anchor `gains_5d..15d` span gating (`MAX - MIN >= W`) + crossover `repinWindowRows` newborn anchor alignment
+ * 3. Sparse post-anchor `gains_7d` span gating (`MAX - MIN >= W`) + crossover `repinWindowRows` newborn anchor alignment
  * 4. `keyword_serp_promoted_pins` unlink & sole-owner purge in `deletePinAtomicallyInWorkspace`
  */
 
@@ -130,38 +130,52 @@ export async function runPhaseARemediationCreatorVisibilityTests() {
 }
 
 export async function runPhaseARemediationSparseGainsAndDeleteTests() {
-  // 3A. Sparse post-anchor dossier-builder check: WS2 anchored Dec 1, scrapes Nov 25 (pre-anchor), Dec 3 & Dec 6 -> span = 3d (< 5d) => gains_5d MUST be null!
+  // 3A. Sparse post-anchor dossier-builder check: WS2 anchored Dec 1, scrapes Nov 25 (pre-anchor), Dec 3 & Dec 6 -> span = 3d (< 7d) => gains_7d MUST be null!
   const sparseDossier = buildUnifiedDossier({
     cleanPinId: '900000000777',
     workspaceId: 2,
     wsAnchorDate: '2026-12-01',
     serpRows: [],
     creatorProfile: null,
-    pin: { pin_id: '900000000777', title: 'Sparse Shared Pin', save_count: 10010, repin_count: 500, gains_5d: 9910, gains_7d: 9950, gains_10d: 9980, gains_15d: 9990, metadata: {} },
+    pin: { pin_id: '900000000777', title: 'Sparse Shared Pin', save_count: 10010, repin_count: 500, gains_7d: 9950, metadata: {} },
     trajectoryRows: [
       { pin_id: '900000000777', snapshot_date: '2026-11-25', save_count: 100, repin_count: 10 },
       { pin_id: '900000000777', snapshot_date: '2026-12-03', save_count: 10005, repin_count: 495 },
       { pin_id: '900000000777', snapshot_date: '2026-12-06', save_count: 10010, repin_count: 500 }
     ]
   });
-  assert.equal(sparseDossier.creative.gains_5d, null, 'Sparse 3-day post-anchor span (Dec 3..Dec 6) must NOT leak pre-anchor Nov 25 gains_5d');
-  assert.equal(sparseDossier.creative.gains_7d, null);
+  assert.equal(sparseDossier.creative.gains_7d, null, 'Sparse 3-day post-anchor span (Dec 3..Dec 6) must NOT leak pre-anchor Nov 25 gains_7d');
+  assert.deepEqual(['gains_5d' in sparseDossier.creative, 'gains_10d' in sparseDossier.creative, 'gains_15d' in sparseDossier.creative], [false, false, false]);
 
-  // Full post-anchor span >= 5d (Dec 1..Dec 6) admits BIGINT gains_5d = 150 while still nulling gains_7d
+  // 5-day post-anchor span (Dec 1..Dec 6) still nulls gains_7d, while 7-day span (Dec 1..Dec 8) exposes BIGINT gains_7d = 210
+  const shortSpanDossier = buildUnifiedDossier({
+    cleanPinId: '900000000777',
+    workspaceId: 2,
+    wsAnchorDate: '2026-12-01',
+    serpRows: [],
+    creatorProfile: null,
+    pin: { pin_id: '900000000777', title: 'Five Day Span Pin', save_count: 650, repin_count: 100, gains_7d: 210, metadata: {} },
+    trajectoryRows: [
+      { pin_id: '900000000777', snapshot_date: '2026-12-01', save_count: 500, repin_count: 80 },
+      { pin_id: '900000000777', snapshot_date: '2026-12-06', save_count: 650, repin_count: 100 }
+    ]
+  });
+  assert.equal(shortSpanDossier.creative.gains_7d, null, '5-day post-anchor span must still null gains_7d');
+
   const fullSpanDossier = buildUnifiedDossier({
     cleanPinId: '900000000777',
     workspaceId: 2,
     wsAnchorDate: '2026-12-01',
     serpRows: [],
     creatorProfile: null,
-    pin: { pin_id: '900000000777', title: 'Full Span Pin', save_count: 650, repin_count: 100, gains_5d: 150, gains_7d: 210, gains_10d: 300, gains_15d: 400, metadata: {} },
+    pin: { pin_id: '900000000777', title: 'Seven Day Span Pin', save_count: 710, repin_count: 110, gains_7d: 210, metadata: {} },
     trajectoryRows: [
       { pin_id: '900000000777', snapshot_date: '2026-12-01', save_count: 500, repin_count: 80 },
-      { pin_id: '900000000777', snapshot_date: '2026-12-06', save_count: 650, repin_count: 100 }
+      { pin_id: '900000000777', snapshot_date: '2026-12-08', save_count: 710, repin_count: 110 }
     ]
   });
-  assert.equal(fullSpanDossier.creative.gains_5d, 150, '5-day post-anchor span must expose BIGINT gains_5d');
-  assert.equal(fullSpanDossier.creative.gains_7d, null, '5-day post-anchor span must still null gains_7d');
+  assert.equal(fullSpanDossier.creative.gains_7d, 210, '7-day post-anchor span must expose BIGINT gains_7d');
+  assert.deepEqual(['gains_5d' in fullSpanDossier.creative, 'gains_10d' in fullSpanDossier.creative, 'gains_15d' in fullSpanDossier.creative], [false, false, false]);
 
   // 3B. Verify SQL post-anchor span MAX(recorded_date) - MIN(recorded_date) in campaign-tracking, creator-tracked, and folders-crossover (+ single 5-surface union & standalone newborn anchor alignment)
   const spanQueries = [];

@@ -135,16 +135,16 @@ export async function runPhase1Seam8VelocityPg16Tests(sql) {
     await tx`
       INSERT INTO public.universal_master_pins (
         pin_id, title, clean_domain, save_count, repin_count, is_hydrated, is_repin,
-        daily_save_velocity, delta_saves_24h, gains_5d, gains_7d, first_discovered_at, last_scraped_at, pin_status, deleted_at, metadata
+        daily_save_velocity, delta_saves_24h, gains_7d, first_discovered_at, last_scraped_at, pin_status, deleted_at, metadata
       ) VALUES
-        (${p.repin}, 'Third Party Repin', 'repin.example', 500, 50, TRUE, TRUE, 30, 30, 100, 140, NOW() - INTERVAL '10 days', NOW(), 'live', NULL, '{}'::jsonb),
-        (${p.bp}, 'Blueprint Match Pin', 'bp.example', 400, 30, TRUE, FALSE, 20, 20, 80, 100, NOW() - INTERVAL '10 days', NOW(), 'live', NULL, '{}'::jsonb),
-        (${p.dismissed}, 'Dismissed Newborn', 'dis.example', 400, 30, TRUE, FALSE, 20, 20, 80, 100, NOW() - INTERVAL '10 days', NOW(), 'live', NULL, '{}'::jsonb),
-        (${p.nullLat}, 'Null Latest Row', 'null-lat.example', 250, 45, TRUE, FALSE, 50, 50, 100, 100, NOW() - INTERVAL '10 days', NOW(), 'live', NULL, '{}'::jsonb),
-        (${p.singleSnap}, 'Single Snapshot Pin', 'snap1.example', 100, 20, TRUE, FALSE, NULL, NULL, NULL, NULL, NOW() - INTERVAL '10 days', NOW(), 'live', NULL, '{}'::jsonb),
-        (${p.hydJump}, 'Hydration Jump Shared', 'hyd.example', 50000, 405, TRUE, FALSE, 0, 0, 0, 0, NOW() - INTERVAL '15 days', NOW(), 'live', NULL, '{}'::jsonb),
-        (${p.baseCeil}, 'Baseline 10M Drop', 'ceil.example', 9995000, 500, TRUE, FALSE, 15, 15, 100, 200, NOW() - INTERVAL '10 days', NOW(), 'live', NULL, '{}'::jsonb),
-        (${p.dead404}, 'Archived Historical Sofa', 'dead.example', 1400, 85, TRUE, FALSE, 40, 40, 180, 220, NOW() - INTERVAL '10 days', NOW(), 'archived_404', NOW(), ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});
+        (${p.repin}, 'Third Party Repin', 'repin.example', 500, 50, TRUE, TRUE, 30, 30, 140, NOW() - INTERVAL '10 days', NOW(), 'live', NULL, '{}'::jsonb),
+        (${p.bp}, 'Blueprint Match Pin', 'bp.example', 400, 30, TRUE, FALSE, 20, 20, 100, NOW() - INTERVAL '10 days', NOW(), 'live', NULL, '{}'::jsonb),
+        (${p.dismissed}, 'Dismissed Newborn', 'dis.example', 400, 30, TRUE, FALSE, 20, 20, 100, NOW() - INTERVAL '10 days', NOW(), 'live', NULL, '{}'::jsonb),
+        (${p.nullLat}, 'Null Latest Row', 'null-lat.example', 250, 45, TRUE, FALSE, 50, 50, 100, NOW() - INTERVAL '10 days', NOW(), 'live', NULL, '{}'::jsonb),
+        (${p.singleSnap}, 'Single Snapshot Pin', 'snap1.example', 100, 20, TRUE, FALSE, NULL, NULL, NULL, NOW() - INTERVAL '10 days', NOW(), 'live', NULL, '{}'::jsonb),
+        (${p.hydJump}, 'Hydration Jump Shared', 'hyd.example', 50000, 405, TRUE, FALSE, 0, 0, 0, NOW() - INTERVAL '15 days', NOW(), 'live', NULL, '{}'::jsonb),
+        (${p.baseCeil}, 'Baseline 10M Drop', 'ceil.example', 9995000, 500, TRUE, FALSE, 15, 15, 200, NOW() - INTERVAL '10 days', NOW(), 'live', NULL, '{}'::jsonb),
+        (${p.dead404}, 'Archived Historical Sofa', 'dead.example', 1400, 85, TRUE, FALSE, 40, 40, 220, NOW() - INTERVAL '10 days', NOW(), 'archived_404', NOW(), ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});
     `;
     await tx`
       INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced, first_seen_at) VALUES
@@ -200,11 +200,11 @@ export async function runPhase1Seam8VelocityPg16Tests(sql) {
     await tx`
       INSERT INTO public.universal_master_pins (
         pin_id, title, save_count, repin_count, is_hydrated, daily_save_velocity, delta_saves_24h,
-        daily_repin_velocity, delta_repins_24h, gains_5d, gains_7d, first_discovered_at, last_scraped_at, pin_status, deleted_at, metadata
+        daily_repin_velocity, delta_repins_24h, gains_7d, first_discovered_at, last_scraped_at, pin_status, deleted_at, metadata
       ) VALUES
-        (${pCeil}, 'Dossier 10M Pin', 10000001, 500, TRUE, 450, 450, 10, 10, 5000, 7000, NOW() - INTERVAL '20 days', NOW(), 'live', NULL, '{}'::jsonb),
-        (${pShared}, 'Dossier Shared Pin', 560, 90, TRUE, 80, 80, 20, 20, 400, 450, NOW() - INTERVAL '15 days', NOW(), 'live', NULL, '{}'::jsonb),
-        (${pDead}, 'Dossier 404 Pin', 1200, 80, TRUE, 45, 45, 5, 5, 225, 300, NOW() - INTERVAL '12 days', NOW(), 'archived_404', NOW(), ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});
+        (${pCeil}, 'Dossier 10M Pin', 10000001, 500, TRUE, 450, 450, 10, 10, 7000, NOW() - INTERVAL '20 days', NOW(), 'live', NULL, '{}'::jsonb),
+        (${pShared}, 'Dossier Shared Pin', 560, 90, TRUE, 80, 80, 20, 20, 450, NOW() - INTERVAL '15 days', NOW(), 'live', NULL, '{}'::jsonb),
+        (${pDead}, 'Dossier 404 Pin', 1200, 80, TRUE, 45, 45, 5, 5, 300, NOW() - INTERVAL '12 days', NOW(), 'archived_404', NOW(), ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});
     `;
     await tx`
       INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced, first_seen_at) VALUES
@@ -222,11 +222,11 @@ export async function runPhase1Seam8VelocityPg16Tests(sql) {
     `;
 
     const dCeil = await fetchUniversalPinDossier({ sql: tx, pinId: pCeil, workspaceId: ws2.id, bypassCache: true });
-    assert.deepEqual([dCeil.creative.daily_save_velocity, dCeil.creative.delta_saves_24h, dCeil.creative.gains_5d, dCeil.creative.gains_7d], [0, 0, 0, 0]);
+    assert.deepEqual([dCeil.creative.daily_save_velocity, dCeil.creative.delta_saves_24h, dCeil.creative.gains_7d, dCeil.creative.gains_5d], [0, 0, 0, undefined]);
     const dShared = await fetchUniversalPinDossier({ sql: tx, pinId: pShared, workspaceId: ws2.id, bypassCache: true });
-    assert.deepEqual([dShared.creative.daily_save_velocity, dShared.creative.delta_saves_24h, dShared.creative.delta_repins_24h, dShared.creative.gains_5d], [30, 30, 10, null]);
+    assert.deepEqual([dShared.creative.daily_save_velocity, dShared.creative.delta_saves_24h, dShared.creative.delta_repins_24h, dShared.creative.gains_7d, dShared.creative.gains_5d], [30, 30, 10, null, undefined]);
     const dDead = await fetchUniversalPinDossier({ sql: tx, pinId: pDead, workspaceId: ws2.id, bypassCache: true });
-    assert.deepEqual([dDead.creative.is_deleted, dDead.creative.deleted_status, dDead.creative.save_count, dDead.creative.daily_save_velocity, dDead.creative.gains_5d, dDead.trajectory.daily_rows.length], [true, 'archived_404', 1200, null, null, 3]);
+    assert.deepEqual([dDead.creative.is_deleted, dDead.creative.deleted_status, dDead.creative.save_count, dDead.creative.daily_save_velocity, dDead.creative.gains_7d, dDead.trajectory.daily_rows.length], [true, 'archived_404', 1200, null, null, 3]);
   });
 
   // 4. S8-4 + Rule B + < 5 ms EXPLAIN (ANALYZE, BUFFERS) on an 11,100-pin Creator
@@ -377,14 +377,14 @@ export async function runPhase1Seam8VelocityPg16Tests(sql) {
     await tx`
       INSERT INTO public.universal_master_pins (
         pin_id, title, clean_domain, save_count, repin_count, is_hydrated, is_repin,
-        daily_save_velocity, delta_saves_24h, gains_5d, gains_7d, first_discovered_at, last_scraped_at, pin_status, deleted_at, metadata
+        daily_save_velocity, delta_saves_24h, gains_7d, first_discovered_at, last_scraped_at, pin_status, deleted_at, metadata
       ) VALUES
-        (${p.shared}, 'Tail Shared Tracked', 'tail.example', 600, 40, TRUE, FALSE, 250, 250, 500, 550, NOW() - INTERVAL '20 days', NOW(), 'live', NULL, '{}'::jsonb),
-        (${p.repin}, 'Tail Repin Excluded', 'tail.example', 400, 20, TRUE, TRUE, 30, 30, 100, 120, NOW() - INTERVAL '10 days', NOW(), 'live', NULL, '{}'::jsonb),
-        (${p.dead}, 'Tail Archived 404 Velvet', 'tail.example', 720, 35, TRUE, FALSE, 45, 45, 180, 200, NOW() - INTERVAL '10 days', NOW(), 'archived_404', NOW(), ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })}),
-        (${p.day1}, 'Tail Day1 Shared Velvet', 'tail.example', 900, 50, TRUE, FALSE, 500, 500, 800, 850, NOW() - INTERVAL '10 days', NOW(), 'live', NULL, '{}'::jsonb),
-        (${p.hyd3d}, 'Tail 3d Hydration Jump', 'tail.example', 50000, 10, TRUE, FALSE, 0, 0, 0, 0, NOW() - INTERVAL '10 days', NOW(), 'live', NULL, '{}'::jsonb),
-        (${p.nbGain}, 'Tail Newborn Gainer', 'tail.example', 350, 20, TRUE, FALSE, 50, 50, 150, 200, NOW() - INTERVAL '5 days', NOW(), 'live', NULL, '{}'::jsonb);
+        (${p.shared}, 'Tail Shared Tracked', 'tail.example', 600, 40, TRUE, FALSE, 250, 250, 550, NOW() - INTERVAL '20 days', NOW(), 'live', NULL, '{}'::jsonb),
+        (${p.repin}, 'Tail Repin Excluded', 'tail.example', 400, 20, TRUE, TRUE, 30, 30, 120, NOW() - INTERVAL '10 days', NOW(), 'live', NULL, '{}'::jsonb),
+        (${p.dead}, 'Tail Archived 404 Velvet', 'tail.example', 720, 35, TRUE, FALSE, 45, 45, 200, NOW() - INTERVAL '10 days', NOW(), 'archived_404', NOW(), ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })}),
+        (${p.day1}, 'Tail Day1 Shared Velvet', 'tail.example', 900, 50, TRUE, FALSE, 500, 500, 850, NOW() - INTERVAL '10 days', NOW(), 'live', NULL, '{}'::jsonb),
+        (${p.hyd3d}, 'Tail 3d Hydration Jump', 'tail.example', 50000, 10, TRUE, FALSE, 0, 0, 0, NOW() - INTERVAL '10 days', NOW(), 'live', NULL, '{}'::jsonb),
+        (${p.nbGain}, 'Tail Newborn Gainer', 'tail.example', 350, 20, TRUE, FALSE, 50, 50, 200, NOW() - INTERVAL '5 days', NOW(), 'live', NULL, '{}'::jsonb);
     `;
     await tx`
       INSERT INTO public.campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, is_active, added_at) VALUES

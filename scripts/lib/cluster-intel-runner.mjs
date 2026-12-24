@@ -13,6 +13,7 @@ import { CANONICAL_FINGERPRINT } from '../../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
+import { WORKSPACE_OPERATIONAL_DEFAULTS } from '../../src/modules/workspaces/context.mjs';
 import { applyCookieAwareShardCap, getWorkspaceCookiePoolSummary } from '../../src/modules/workspaces/cookie-pool.mjs';
 import { clampInt, parseBoolFlag, resolveOptionAShardCount, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
@@ -113,8 +114,8 @@ async function runJob2EnrichAndStage({
     await enrichCandidatesWithPinMetrics(seed.pin_id, DEFAULT_GUEST_HEADERS, null, {
       sql, signal, dispatcher, workerIndex, workerTotal,
       maxFallbackCalls: RELATED_SEED_PINRESOURCE_DEFAULT, shardFallbackBudget,
-      emptyAnnotationRetryEnabled: wsSettings?.empty_annotation_retry_enabled ?? true,
-      emptyAnnotationRetryDays: wsSettings?.empty_annotation_retry_days ?? 7
+      emptyAnnotationRetryEnabled: WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_enabled,
+      emptyAnnotationRetryDays: WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_days
     });
 
     const shardCandidates = await loadShardedCandidatesForSeed(sql, { pinId: seed.pin_id, workerIndex, workerTotal });
@@ -261,16 +262,13 @@ export async function runClusterIntelligenceMain({
           WHERE (cgn.repins IS NULL OR cgn.saves IS NULL) AND ${liveMasterPinPredicateSql(sql, 'ump')}
             AND (${shardIdx}::int IS NULL OR ${shardModSql(sql, 'cgn.seed_pin_id', shardIdx ?? 0, effectiveShardTot)})
           GROUP BY cgn.seed_pin_id ORDER BY COUNT(*) DESC, cgn.seed_pin_id ASC;`);
-        const wsSettingsCache = new Map();
         const shardFallbackBudget = { remaining: RELATED_SHARD_PINRESOURCE_CEILING };
         for (const row of (seedsNeedingEnrichment || [])) {
           if (signal?.aborted) break;
-          const wid = workspaceFilterId ?? toPositiveIntOrNull(row.workspace_id);
-          const wsSettings = await loadCachedWorkspaceSettings(sql, wid, wsSettingsCache);
           await enrichCandidatesWithPinMetrics(row.seed_pin_id, DEFAULT_GUEST_HEADERS, null, {
             sql, signal, dispatcher, maxFallbackCalls: RELATED_SEED_PINRESOURCE_DEFAULT, shardFallbackBudget,
-            emptyAnnotationRetryEnabled: wsSettings?.empty_annotation_retry_enabled ?? true,
-            emptyAnnotationRetryDays: wsSettings?.empty_annotation_retry_days ?? 7
+            emptyAnnotationRetryEnabled: WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_enabled,
+            emptyAnnotationRetryDays: WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_days
           });
         }
       } catch (e) {

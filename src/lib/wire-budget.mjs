@@ -214,8 +214,8 @@ export function buildClampedRoomSearchParams(searchParams, {
  * Shared compactors for Campaign Room wire-budget enforcement (keeps route files lean).
  */
 const SPARSE_PIN_FALSE_FLAGS = [
-  'is_linkless', 'is_deleted', 'is_day1_blocked', 'is_breakout_baby_domain', 'is_vacuum_pin',
-  'has_active_rank', 'has_vault_rank', 'is_super_pin', 'is_tracked_pin', 'is_newborn_tracked',
+  'is_linkless', 'is_deleted', 'is_day1_blocked',
+  'has_active_rank', 'has_vault_rank', 'is_tracked_pin', 'is_newborn_tracked',
   'can_remove_tracked', 'is_repin'
 ];
 

@@ -91,6 +91,7 @@ export async function runRemainingStudiosVmTests(_shellWin) {
   const fldApp = fldCtx.foldersApp('13', 'overview');
   assert.equal(fldApp.safeColor('invalid'), '#475569');
   assert.equal(fldApp.darkMode, undefined, 'C-09.3: folders must expose single isDark boolean');
+  assert.equal(fldApp.filteredPinsList, undefined);
   fldApp.crossoverData = {
     all_pins: [
       { pin_id: '1001', has_active_rank: true, has_vault_rank: false, is_tracked_pin: true, save_count: 500, repin_count: 100 },
@@ -98,8 +99,11 @@ export async function runRemainingStudiosVmTests(_shellWin) {
       { pin_id: '1003', has_active_rank: false, has_vault_rank: false, is_tracked_pin: true, save_count: 800, repin_count: 240 }
     ]
   };
-  fldApp.scopeFilter = 'tracked_only';
-  assert.deepEqual(fldApp.filteredPinsList().map((p) => p.pin_id), ['1003']);
+  assert.deepEqual(fldApp.paginatedPins().map((p) => p.pin_id), ['1001', '1002', '1003']);
+  assert.equal(fldApp.totalFilteredPins(), 3);
+  fldApp.setEntityFilter('domain', '__linkless__');
+  assert.equal(fldApp.formatEntityFilterLabel(), 'Uploaded by user (Linkless)');
+  assert.match(fldApp.buildCrossoverQueryString(), /domain=__linkless__/);
 
   // 7. newborn
   const nbWin = { localStorage: { getItem: () => 'secret-admin-key-from-storage' } };

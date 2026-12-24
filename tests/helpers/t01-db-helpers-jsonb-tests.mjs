@@ -83,10 +83,12 @@ export async function runDbHelpersGuardsCacheTests() {
   assert.throws(() => assertSafeTableAlias('kf; DROP TABLE x'), TypeError);
   assert.equal(assertSafeSqlColumn('p.pin_id'), 'p.pin_id');
   assert.throws(() => assertSafeSqlColumn('pin_id; --'), TypeError);
-  assert.match(ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL('kf'), /pause_crawlers/);
-  assert.equal(ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL('kf').includes("#>> '{}'"), false);
-  assert.match(String(activeCreatorFolderFilterSql(null, 'kf')), /pause_competitors/);
-  assert.equal(String(activeCreatorFolderFilterSql(null, 'kf')).includes("#>> '{}'"), false);
+  assert.match(ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL('kf'), /COALESCE\(kf\.serp_crawl_enabled, TRUE\) = TRUE/);
+  assert.match(ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL('kf'), /COALESCE\(kf\.newborn_crawl_enabled, TRUE\) = TRUE/);
+  assert.match(ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL('kf'), /COALESCE\(kf\.velocity_tracking_enabled, TRUE\) = TRUE/);
+  assert.equal(ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL('kf').includes('metadata'), false);
+  assert.match(String(activeCreatorFolderFilterSql(null, 'kf')), /COALESCE\(kf\.serp_crawl_enabled, TRUE\) = TRUE/);
+  assert.equal(String(activeCreatorFolderFilterSql(null, 'kf')).includes('metadata'), false);
   assert.throws(() => activeSerpCampaignFilterSql(mockSql, 'kf; DROP TABLE x'), TypeError);
   assert.throws(() => activeNewbornCampaignFilterSql(mockSql, 'kf; DROP TABLE x'), TypeError);
   assert.throws(() => activeVelocityCampaignFilterSql(mockSql, 'kf; DROP TABLE x'), TypeError);

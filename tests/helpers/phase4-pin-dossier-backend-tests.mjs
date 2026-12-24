@@ -113,6 +113,8 @@ export async function runPhase4Untruncated100TagsTests() {
     assert.equal(body.seo.related_interests.length, 12);
     assert.equal(body.seo.visual_objects.length, 12);
     assert.equal(body.domain_summary.clean_domain, 'craftstudio.com');
+    assert.deepEqual(['gains_5d' in body.creative, 'gains_10d' in body.creative, 'gains_15d' in body.creative], [false, false, false]);
+    assert.equal('gains_7d' in body.creative, true);
 
     const nonWsCalls = sql.calls.filter((c) => !/FROM workspaces w/i.test(c.sql));
     assert.equal(nonWsCalls.length, 6, `GET /api/pins/:pin_id must preserve exact 6 DB queries, got ${nonWsCalls.length}`);

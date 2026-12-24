@@ -22,10 +22,7 @@ import {
   resolveCanonicalMediaFormat,
   applyFailClosedPinAnchoring
 } from './folders-crossover-helpers.mjs';
-import {
-  comparePinsByVel,
-  deduplicateCreativeClusterPins
-} from './folders-crossover-pin-dedupe.mjs';
+import { deduplicateCreativeClusterPins } from './folders-crossover-pin-dedupe.mjs';
 
 function safeNum(v, fallback = 0) {
   if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return fallback;
@@ -185,8 +182,7 @@ export function buildNormalizedCatalogPins({
         image_url: safeImageUrl,
         domain: resolvedDomain, is_linkless: rowIsLinkless || isLinklessVacuumDomain(resolvedDomain),
         destination_url: sanitizeHttpUrl(String(row.destination_url || meta.destination_url || '')),
-        domain_age_days: null, domain_age_years: null, save_count: rowSaves,
-        is_vacuum_pin: Boolean(safeImageUrl) && (rowIsLinkless || isLinklessVacuumDomain(resolvedDomain)) && rowSaves >= 100,
+        save_count: rowSaves,
         board_name: decodeHtmlEntities(row.board_name || meta.board_name || ''),
         visual_annotations: rowVisualAnnotations, dominant_color: row.dominant_color || meta.dominant_color || null,
         created_at_pinterest: row.created_at_pinterest || meta.created_at_pinterest || null,
@@ -312,8 +308,6 @@ export function buildNormalizedCatalogPins({
 
   const allPins = Array.from(pinMap.values());
   const primaryKeyword = folderKeywords[0]?.keyword || folder.name || 'Topic Cluster';
-  const minSuperOverlap = totalKeywords > 1 ? 2 : 1;
-  let vacuumPinsCount = 0;
 
   const hasPerPinRepins = Array.isArray(repinWindowRows) && repinWindowRows.some((r) => r && r.pin_id != null);
   const repinByPinMap = new Map();
@@ -348,7 +342,6 @@ export function buildNormalizedCatalogPins({
     p.can_remove_tracked = Boolean(!p.has_active_rank && (p.has_vault_rank || p.is_tracked_pin || p.is_newborn_tracked || (p.tracked_sources && p.tracked_sources.length > 0) || p.surfaces.some((s) => s !== 'active_serp')));
     p.overlap_count = p.rankings.length;
     p.overlap_percentage = totalKeywords > 0 ? Math.round((p.overlap_count / safeTotalKeywords) * 100) : 0;
-    p.is_super_pin = p.overlap_count >= minSuperOverlap && p.overlap_count >= 1 && p.rankings.every((r) => r.is_displaced || r.rank_position != null || r.guest_rank_position != null);
     const numericRanks = p.rankings.map(effectiveRankingSortPos).filter((r) => r != null && Number.isFinite(r) && r >= 1);
     p.min_rank = numericRanks.length > 0 ? Math.min(...numericRanks) : null;
     p.avg_rank = numericRanks.length > 0 ? Number((numericRanks.reduce((sum, r) => sum + r, 0) / numericRanks.length).toFixed(1)) : null;
@@ -382,19 +375,14 @@ export function buildNormalizedCatalogPins({
       delete rk._best_guest_rank;
       delete rk._guest_seen_count;
     }
-    for (const w of [5, 7, 10, 15]) {
-      delete p[`gains_${w}d`];
-      delete p[`repins_gains_${w}d`];
-    }
+    delete p.gains_7d;
+    delete p.repins_gains_7d;
     if (!p.aspect_ratio) p.aspect_ratio = '2:3';
     if (!p.title || isSyntheticPinTitle(p.title)) {
       const pinKw = p.rankings[0]?.keyword || primaryKeyword;
       p.title = derivePinTitle(p._raw_title || '', p.destination_url || p.domain || '', pinKw, p.board_name || '', p.visual_annotations || [], p.description || '', p.alt_text || '', p.seo_title || '');
     }
     delete p._raw_title;
-
-    p.is_vacuum_pin = Boolean(p.image_url) && (p.is_linkless || isLinklessVacuumDomain(p.domain)) && safeNum(p.save_count) >= 100;
-    if (p.is_vacuum_pin) vacuumPinsCount++;
 
     const rawTags = new Set();
     const canonicalTags = extractCanonicalAnnotations(p.visual_annotations, { lemmatizeDedupe: true, titleCase: false, limit: MAX_VISUAL_ANNOTATION_TAGS });
@@ -407,9 +395,6 @@ export function buildNormalizedCatalogPins({
     p._canonical_tags = Array.from(rawTags);
   }
 
-  const superPins = allPins.filter((p) => p.is_super_pin).sort((a, b) => comparePinsByVel(a, b, true));
-  const topRankedPins = superPins.length > 0 ? [] : allPins.slice().sort((a, b) => comparePinsByVel(a, b, false)).slice(0, 30);
-
   const uniqueCreativePins = deduplicateCreativeClusterPins(allPins);
-  return { allPins, superPins, topRankedPins, uniqueCreativePins, vacuumPinsCount, hasPerPinRepins };
+  return { allPins, uniqueCreativePins, hasPerPinRepins };
 }

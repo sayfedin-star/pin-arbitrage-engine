@@ -248,9 +248,9 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
       });
     } finally { await appBatchSync.close(); }
 
-    // P2-02: Metadata-paused folder blocks 4-source expansion in direct intake (0 outbound fetch calls)
+    // P2-02: Typed-switch paused folder (all 3 switches FALSE) blocks 4-source expansion in direct intake (0 outbound fetch calls)
     const pausedFolderSql = createMockSql((q, vals) => {
-      if (/FROM\s+keyword_folders\b/i.test(q)) return [{ id: 7, workspace_id: 1, name: 'Paused Camp', serp_crawl_enabled: true, velocity_tracking_enabled: true, newborn_crawl_enabled: true, serp_top_n: 25, pin_graph_rules: {}, metadata: { pause_crawlers: true } }];
+      if (/FROM\s+keyword_folders\b/i.test(q)) return [{ id: 7, workspace_id: 1, name: 'Paused Camp', serp_crawl_enabled: false, velocity_tracking_enabled: false, newborn_crawl_enabled: false, serp_top_n: 25, pin_graph_rules: {}, metadata: {} }];
       if (/FROM\s+workspace_settings\b/i.test(q)) return [{ workspace_id: 1, default_serp_top_n: 25, execution_mode: 'direct', pin_graph_rules: {}, extraction_targets: {} }];
       if (/INSERT\s+INTO\s+tracked_keywords/i.test(q)) { const a = JSON.parse(vals.find((v) => typeof v === 'string' && v.startsWith('[')) || '[]'); return a.map((x) => ({ id: 301, keyword: x.keyword, canonical_keyword: 'velvet-sofa', category: 'General', was_inserted: true })); }
       return [];
@@ -401,10 +401,10 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
       assert.deepEqual([vel.syncRepinVelocity, vel.syncRepinsDelta], [0, 0], `P2-13 must suppress repins ${baseR}->${newR}`);
     }
 
-    // P1-14: folders-crossover-helpers defense-in-depth suppresses >= 10,000,001 while preserving Day-1 null
+    // P1-14: folders-crossover-helpers defense-in-depth suppresses >= 10,000,001 while preserving Day-1 null (gains_5d/10d/15d retired)
     const safeNum = (v, fb = 0) => (v == null ? fb : Number(v));
-    const gCeil = extractAuthenticRowGains({ save_count: 10_500_000, gains_5d: 120, gains_7d: 5000, gains_10d: 8000, gains_15d: 9000, delta_saves_24h: 400 }, safeNum);
-    assert.deepEqual([gCeil.gains_5d, gCeil.gains_7d, gCeil.gains_10d, gCeil.gains_15d, gCeil.gains_24h], [0, 0, 0, 0, 0]);
+    const gCeil = extractAuthenticRowGains({ save_count: 10_500_000, gains_3d: 90, gains_7d: 5000, delta_saves_24h: 400 }, safeNum);
+    assert.deepEqual([gCeil.gains_3d, gCeil.gains_7d, gCeil.gains_24h, gCeil.gains_5d, gCeil.gains_10d, gCeil.gains_15d], [0, 0, 0, undefined, undefined, undefined]);
     const day1Pin = { _ws_anchor_date: '2026-12-11', save_count: 10_500_000, repin_count: 10_500_000, daily_save_velocity: 900, delta_saves_24h: 900, gains_7d: 5000 };
     applyFailClosedPinAnchoring(day1Pin, { rr: null, repinWindowDegraded: false, todayStr: '2026-12-11', safeNum });
     assert.deepEqual([day1Pin.daily_save_velocity, day1Pin.gains_7d], [null, null], 'Day-1 null must stay null even on 10M+ pin');

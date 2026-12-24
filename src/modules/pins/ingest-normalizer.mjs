@@ -54,7 +54,7 @@ const maxMetric = (cur, inc) => (cur != null ? Math.max(Number(cur), inc) : inc)
 const parsePosInt = (v) => parseStrictPositiveInt(v);
 
 const NON_NEG_GAINS = new Set(['delta_saves_24h', 'delta_repins_24h']);
-const GAIN_COLS = ['delta_saves_24h', 'delta_repins_24h', 'gains_5d', 'gains_7d', 'gains_10d', 'gains_15d'];
+const GAIN_COLS = ['delta_saves_24h', 'delta_repins_24h', 'gains_7d'];
 const UMP_TEXT_COLS = ['seo_noindex_reason', 'board_url', 'board_order_modified_at', 'pinner_username', 'origin_creator_username'];
 
 function mergeDuplicateMasterRow(existing, p, ctx) {
@@ -231,7 +231,7 @@ function buildInitialMasterRow(p, { pid, destUrl, cleanDomain, cleanAccount, boa
 
   const imageUrl = toSafePrimitiveString(p.image_url || p.imageUrl).trim();
   const explicitSaveVel = parseStrictFiniteMetric(p.daily_save_velocity);
-  const nullGains = { delta_saves_24h: null, delta_repins_24h: null, gains_5d: null, gains_7d: null, gains_10d: null, gains_15d: null };
+  const nullGains = { delta_saves_24h: null, delta_repins_24h: null, gains_7d: null };
   const parsedGains = sig.isDeleted
     ? nullGains
     : Object.fromEntries(GAIN_COLS.map((k) => [k, parseStrictBigIntMetric(p[k], { nonNegative: NON_NEG_GAINS.has(k) })]));

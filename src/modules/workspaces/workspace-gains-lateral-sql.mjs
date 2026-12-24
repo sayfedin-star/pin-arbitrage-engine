@@ -3,7 +3,7 @@
  * (`src/modules/workspaces/workspace-gains-lateral-sql.mjs`)
  *
  * Pure Layer-3 leaf (`<= 120 NL`, 0 SCCs) computing workspace-anchored `gains_7d` ONLY
- * (zero retired `gains_5d`/`10d`/`15d` SQL, zero per-column `ARRAY_AGG` sorts) using
+ * (zero retired multi-window rolling SQL, zero per-column `ARRAY_AGG` sorts) using
  * single-pass `ROW_NUMBER()` pivots over `pins_daily_metrics`, canonical anti-hydration
  * jump rules, and `>= 10,000,001` ceiling suppression.
  */

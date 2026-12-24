@@ -7,7 +7,7 @@
  * 2. S8-1, S8-12, S8-13, S8-14 + Rule B: Crossover parity, per-metric [1]/[2] indexing,
  *    baseline dates, hydration Rules 1-5, fail-closed null discovery, unconditional 10M+ ceilings,
  *    and historical 404 visibility (`is_deleted: true`, `vel/gains: null`)
- * 3. S8-3 + Rule B: Pin Dossier post-anchor gains_5d..15d & 24h deltas, 10M+ ceiling -> 0,
+ * 3. S8-3 + Rule B: Pin Dossier post-anchor gains_7d & 24h deltas, 10M+ ceiling -> 0,
  *    and tombstoned live-metric nulling with 100% preserved trajectory
  * 4. S8-4 + Rule B: Creator Studio post-LIMIT velocity gate, Two-Tier fast-path + repin-only
  *    escalation, `is_qualified`/`is_winning` ceiling & tombstone guards, 404 visibility
@@ -124,13 +124,13 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
       daily_save_velocity: 90,
       effective_velocity: 90,
       delta_saves_24h: 90,
-      gains_5d: 350,
+      gains_3d: 350,
       _ws_anchor_date: '2026-04-01',
       _first_discovered_at: null
     };
     applyFailClosedPinAnchoring(missingDiscPin, { rr: null, repinWindowDegraded: false, todayStr: '2026-04-10', safeNum });
     assert.equal(missingDiscPin.daily_save_velocity, null, 'S8-1d: null _first_discovered_at without rr must fail CLOSED');
-    assert.equal(missingDiscPin.gains_5d, null, 'S8-1d: null _first_discovered_at must zero/null unverified rolling gains');
+    assert.equal(missingDiscPin.gains_3d, null, 'S8-1d: null _first_discovered_at must zero/null unverified rolling gains');
 
     // S8-12: baseline-only 10,000,001 drop suppresses gains_3d EVEN when isSharedEarlier === false
     const baselineCeilPin = {
@@ -161,7 +161,7 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
       pinRows: [{
         pin_id: '10000000000003', title: 'Archived Viral Sofa', domain: 'decor.example',
         save_count: 1450, repin_count: 110, daily_save_velocity: 45, delta_saves_24h: 45,
-        gains_5d: 200, is_deleted: true, deleted_status: 'archived_404',
+        gains_3d: 200, is_deleted: true, deleted_status: 'archived_404',
         pin_first_seen_at: '2026-03-01T00:00:00Z', first_discovered_at: '2026-03-01T00:00:00Z',
         rankings: [{ keyword_id: 1, keyword: 'velvet sofa', rank_position: 3, is_displaced: false }]
       }],
@@ -183,17 +183,17 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
     assert.equal(built.allPins[0].gains_3d, null);
   });
 
-  it('3. S8-3 + Rule B: Pin Dossier anchors 24h deltas & gains_5d..15d, suppresses 10M+ ceilings to 0, and preserves 404 trajectory', () => {
+  it('3. S8-3 + Rule B: Pin Dossier anchors 24h deltas & gains_7d, suppresses 10M+ ceilings to 0, and preserves 404 trajectory', () => {
     const today = new Date().toISOString().slice(0, 10);
     const shiftDay = (d) => new Date(Date.now() - (d * 86_400_000)).toISOString().slice(0, 10);
 
-    // Ceiling pin: save_count=10,000,001 must suppress gains_5d..15d & 24h deltas to 0
+    // Ceiling pin: save_count=10,000,001 must suppress gains_7d & 24h deltas to 0
     const ceilDossier = buildUnifiedDossier({
       cleanPinId: '200000000001',
       wsAnchorDate: shiftDay(10),
       pin: {
         pin_id: '200000000001', title: 'Mega Pin', save_count: 10000001, repin_count: 500,
-        daily_save_velocity: 450, delta_saves_24h: 450, gains_5d: 5000, gains_7d: 7000,
+        daily_save_velocity: 450, delta_saves_24h: 450, gains_7d: 7000,
         is_hydrated: true, first_discovered_at: `${shiftDay(20)}T00:00:00Z`, metadata: {}
       },
       trajectoryRows: [
@@ -205,8 +205,8 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
     });
     assert.equal(ceilDossier.creative.daily_save_velocity, 0);
     assert.equal(ceilDossier.creative.delta_saves_24h, 0);
-    assert.equal(ceilDossier.creative.gains_5d, 0, 'S8-3: 10M+ ceiling must suppress gains_5d to 0');
     assert.equal(ceilDossier.creative.gains_7d, 0, 'S8-3: 10M+ ceiling must suppress gains_7d to 0');
+    assert.deepEqual(['gains_5d' in ceilDossier.creative, 'gains_10d' in ceilDossier.creative, 'gains_15d' in ceilDossier.creative], [false, false, false]);
 
     // Shared WS1->WS2 pin: must compute +30/+10 strictly from post-anchor rows (NOT global 80/20)
     const sharedDossier = buildUnifiedDossier({
@@ -215,7 +215,7 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
       pin: {
         pin_id: '200000000003', title: 'Shared Multi-Day Pin', save_count: 560, repin_count: 90,
         daily_save_velocity: 80, delta_saves_24h: 80, daily_repin_velocity: 20, delta_repins_24h: 20,
-        gains_5d: 400, is_hydrated: true, first_discovered_at: `${shiftDay(15)}T00:00:00Z`, metadata: {}
+        gains_7d: 400, is_hydrated: true, first_discovered_at: `${shiftDay(15)}T00:00:00Z`, metadata: {}
       },
       trajectoryRows: [
         { snapshot_date: shiftDay(6), save_count: 160, repin_count: 20, is_hydrated: true },
@@ -227,7 +227,7 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
     assert.equal(sharedDossier.creative.daily_save_velocity, 30);
     assert.equal(sharedDossier.creative.delta_saves_24h, 30, 'S8-3: delta_saves_24h must reflect WS2 +30, not WS1 global 80');
     assert.equal(sharedDossier.creative.delta_repins_24h, 10, 'S8-3: delta_repins_24h must reflect WS2 +10, not WS1 global 20');
-    assert.equal(sharedDossier.creative.gains_5d, null, 'S8-3: WS2 elapsed 2d must emit null gains_5d, not pre-anchor 400');
+    assert.equal(sharedDossier.creative.gains_7d, null, 'S8-3: WS2 elapsed 2d must emit null gains_7d, not pre-anchor 400');
 
     // Rule B: Tombstoned 404 pin clears all live metrics to null while preserving 100% trajectory
     const deadDossier = buildUnifiedDossier({
@@ -236,7 +236,7 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
       pin: {
         pin_id: '200000000004', title: 'Deleted Pin', save_count: 1200, repin_count: 80,
         daily_save_velocity: 45, delta_saves_24h: 45, daily_repin_velocity: 5, delta_repins_24h: 5,
-        gains_5d: 225, gains_7d: 300, is_hydrated: true, first_discovered_at: `${shiftDay(12)}T00:00:00Z`,
+        gains_7d: 300, is_hydrated: true, first_discovered_at: `${shiftDay(12)}T00:00:00Z`,
         metadata: { is_deleted: true, deleted_status: 'archived_404' }
       },
       trajectoryRows: [
@@ -248,9 +248,10 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
     assert.equal(deadDossier.creative.is_deleted, true);
     assert.equal(deadDossier.creative.deleted_status, 'archived_404');
     assert.equal(deadDossier.creative.save_count, 1200);
-    for (const k of ['daily_save_velocity', 'daily_repin_velocity', 'delta_saves_24h', 'delta_repins_24h', 'gains_5d', 'gains_7d', 'gains_10d', 'gains_15d']) {
+    for (const k of ['daily_save_velocity', 'daily_repin_velocity', 'delta_saves_24h', 'delta_repins_24h', 'gains_7d']) {
       assert.equal(deadDossier.creative[k], null, `Rule B: tombstoned dossier must null ${k}`);
     }
+    assert.deepEqual(['gains_5d' in deadDossier.creative, 'gains_10d' in deadDossier.creative, 'gains_15d' in deadDossier.creative], [false, false, false]);
     assert.equal(deadDossier.trajectory.daily_rows.length, 3, 'Rule B: 100% of historical trajectory rows must remain intact');
   });
 
@@ -306,7 +307,7 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
       if (/FROM campaign_tracked_pins ctp/i.test(q)) {
         return [{
           pin_id: '400000000001', title: 'Archived Tracked Pin', save_count: 500,
-          daily_save_velocity: null, gains_5d: null, gains_7d: null, is_deleted: true, deleted_status: 'archived_404'
+          daily_save_velocity: null, gains_7d: null, is_deleted: true, deleted_status: 'archived_404'
         }];
       }
       return [];

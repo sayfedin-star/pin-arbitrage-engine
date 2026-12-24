@@ -427,21 +427,21 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
     assert.equal(tombSql.calls.length, 0);
   });
 
-  it('6. Settings Studio UI renders parallel Zone-A Guard (UTC), boards.max_boards_per_keyword & zero legacy caps/aliases', () => {
+  it('6. Settings Studio UI renders parallel Zone-A Guard (UTC) & zero legacy caps/aliases/micro-knobs', () => {
     const html = getSettingsPageHtml();
     const jsCode = getClientJsAsset('settings').code;
     for (const reqSnippet of [
       'Zone-A Guard', 'Pool Requests Today (UTC):', 'Lock-Free Parallel Pool',
       'formatZoneACooldownStatus()', 'formatZoneADailyDate(zoneAGuard.daily_date)',
-      'formatCookieCheckedAtUtc(cookieCheckedAt)', 'Boards / Keyword',
-      'form.extraction_targets.boards.max_boards_per_keyword', 'min="1" max="50"'
+      'formatCookieCheckedAtUtc(cookieCheckedAt)'
     ]) {
       assert.ok(html.includes(reqSnippet), `Settings HTML missing "${reqSnippet}"`);
     }
     for (const banned of [
       '/ 1,200', '1,200', 'daily_cap', 'lease_active', 'Lease Busy', 'auth_lease_',
       'taxonomy_daily_harvest_limit', 'taxonomy_interactive_sync_limit', 'worker batch caps',
-      'toLocaleDateString', 'toLocaleTimeString', 'toLocaleString'
+      'toLocaleDateString', 'toLocaleTimeString', 'toLocaleString',
+      'form.extraction_targets'
     ]) {
       assert.equal(html.includes(banned), false, `Settings HTML must not contain "${banned}"`);
       assert.equal(jsCode.includes(banned), false, `Settings client JS must not contain "${banned}"`);
@@ -454,8 +454,7 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
     });
     const vm = rig.appInstance;
     assertAlpineTemplateBindings({ html, appInstance: vm, win: rig.win, doc: rig.doc, storage: rig.storage, extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp], label: 'settings-zone-a-utc' });
-    assert.equal(vm.form.extraction_targets.boards.max_boards_per_keyword, 5);
-    assert.equal('max_boards' in vm.form.extraction_targets.boards, false);
+    assert.equal('extraction_targets' in vm.form, false);
     assert.equal('taxonomy_daily_harvest_limit' in vm.form || 'taxonomy_interactive_sync_limit' in vm.form, false);
 
     vm._applyZoneAGuard({ daily_requests: 1540, daily_date: '2026-12-19', cooldown_until: new Date(Date.now() + 90_000).toISOString(), is_cooling_down: true, parallel_mode: true });

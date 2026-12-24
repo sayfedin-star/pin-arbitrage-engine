@@ -40,7 +40,8 @@ export const EXPECTED_CANONICAL_MIGRATIONS = Object.freeze([
   Object.freeze({ version: '005', name: 'pg16_scaling_indexes_and_btree_hygiene' }),
   Object.freeze({ version: '006', name: 'domain_backoff_and_status_ssot' }),
   Object.freeze({ version: '007', name: 'system_settings' }),
-  Object.freeze({ version: '008', name: 'creator_deltas_3d' })
+  Object.freeze({ version: '008', name: 'creator_deltas_3d' }),
+  Object.freeze({ version: '009', name: 'purge_ghost_metadata_and_dead_gains' })
 ]);
 
 export function okJson(body, status = 200) {

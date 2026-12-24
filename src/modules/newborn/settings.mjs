@@ -9,9 +9,9 @@
 import { parseJsonObject } from '../../utils.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
+  WORKSPACE_OPERATIONAL_DEFAULTS,
   computeWorkspaceZoneRoutingMode,
   getWorkspaceCookieStatus,
-  normalizeExtractionTargets,
   normalizeRelatedPinEngineMode,
   resolveActivePinterestCookie
 } from '../workspaces/context.mjs';
@@ -34,11 +34,8 @@ export {
   normalizeNewbornSettings
 };
 
-function buildSurfacePatchFromWorkspaceExtractionTargets(rawExtTargets) {
-  if (!rawExtTargets || typeof rawExtTargets !== 'object' || Array.isArray(rawExtTargets) || Object.keys(rawExtTargets).length === 0) {
-    return null;
-  }
-  const ext = normalizeExtractionTargets(rawExtTargets);
+function buildDefaultSurfacePatch() {
+  const ext = WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets;
   const searchPins = ext.search.target_pins;
   const maxBoards = ext.boards.max_boards_per_keyword;
   const pinsPerBoard = ext.boards.target_pins_per_board;
@@ -56,7 +53,7 @@ function buildSurfacePatchFromWorkspaceExtractionTargets(rawExtTargets) {
 
 async function selectRawWorkspaceSettingsRow(sql, wid) {
   const rows = await sql`
-    SELECT max_pin_age_days, min_repin_count, min_save_count, guest_only_discovery, extraction_targets, pin_graph_rules, updated_at
+    SELECT max_pin_age_days, min_repin_count, guest_only_discovery, pin_graph_rules, updated_at
     FROM workspace_settings
     WHERE workspace_id = ${wid}
     LIMIT 1;
@@ -65,21 +62,19 @@ async function selectRawWorkspaceSettingsRow(sql, wid) {
 }
 
 function deriveNewbornSettingsFromRow(row) {
-  if (!row) return normalizeNewbornSettings({});
-  const rawExt = parseJsonObject(row.extraction_targets, { fallback: {} });
+  if (!row) return normalizeNewbornSettings({ discovery: { surfaces: buildDefaultSurfacePatch() } }, DEFAULT_NEWBORN_SETTINGS);
   const rawPg = parseJsonObject(row.pin_graph_rules, { fallback: {} });
-  const wsSurfacesPatch = buildSurfacePatchFromWorkspaceExtractionTargets(rawExt);
   const wsQualPatch = {
     ...(row.max_pin_age_days != null ? { max_age_days: Number(row.max_pin_age_days) } : {}),
     ...(row.min_repin_count != null ? { min_repin_count: Number(row.min_repin_count) } : {}),
-    ...(row.min_save_count != null ? { min_save_count: Number(row.min_save_count) } : {})
+    min_save_count: WORKSPACE_OPERATIONAL_DEFAULTS.min_save_count
   };
   const ssotOverlay = {
-    ...(Object.keys(wsQualPatch).length > 0 ? { qualification: wsQualPatch } : {}),
+    qualification: wsQualPatch,
     discovery: {
       ...(typeof row.guest_only_discovery === 'boolean' ? { guest_only_discovery: row.guest_only_discovery } : {}),
       ...(rawPg.engine_mode ? { related_engine_mode: normalizeRelatedPinEngineMode(rawPg.engine_mode, 'seo_pure') } : {}),
-      ...(wsSurfacesPatch ? { surfaces: wsSurfacesPatch } : {})
+      surfaces: buildDefaultSurfacePatch()
     }
   };
   return {

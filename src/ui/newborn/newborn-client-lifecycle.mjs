@@ -147,23 +147,7 @@ export function getNewbornClientLifecycleJs() {
               if (!this.guestOnlyOverrideTouched) this.guestOnlyDiscovery = Boolean(ws.guest_only_discovery);
               const rawTopN = Number(ws.default_serp_top_n ?? 25);
               this.basketCampaignForm.serpTopN = Number.isFinite(rawTopN) ? Math.min(50, Math.max(5, Math.round(rawTopN))) : 25;
-              if (ws.default_capsule_mode === 'raw_capsule' || ws.default_capsule_mode === 'smart_compound') {
-                this.capsuleMode = ws.default_capsule_mode;
-              }
-              const et = ws.extraction_targets || {};
-              this.huntPaths = {
-                search: { enabled: et.search?.enabled !== false, target_pins: Number(et.search?.target_pins ?? 500) },
-                boards: { enabled: et.boards?.enabled !== false, max_boards_per_keyword: Number(et.boards?.max_boards_per_keyword ?? 5), target_pins_per_board: Number(et.boards?.target_pins_per_board ?? 100) },
-                idea_page: { enabled: et.idea_page?.enabled !== false, target_pins: Number(et.idea_page?.target_pins ?? 250) },
-                home_feed: { enabled: Boolean(et.home_feed?.enabled), target_pins: Number(et.home_feed?.target_pins ?? 250) }
-              };
               this.basketCampaignForm.guestOnlyDiscovery = Boolean(this.guestOnlyDiscovery);
-              this.basketCampaignForm.surfaces = {
-                search: et.search?.enabled !== false,
-                idea_page: et.idea_page?.enabled !== false,
-                boards: et.boards?.enabled !== false,
-                home_feed: Boolean(et.home_feed?.enabled)
-              };
             }
             const staticCat = typeof window !== 'undefined' ? window.PAE_DISCOVER_CATALOGS : null;
             if (wsData?.cookie_status) this.cookieStatus = wsData.cookie_status;
@@ -191,44 +175,20 @@ export function getNewbornClientLifecycleJs() {
           const ws = this.workspaceSettings || {};
           const age = ws.max_pin_age_days ?? 30;
           const repins = ws.min_repin_count ?? 1500;
-          const saves = ws.min_save_count ?? 0;
           const rawTopN = Number(ws.default_serp_top_n ?? 25);
           const topN = Number.isFinite(rawTopN) ? Math.min(50, Math.max(5, Math.round(rawTopN))) : 25;
           const guestSuffix = ws.guest_only_discovery === true ? ' · GUEST' : '';
-          return 'Age <= ' + age + 'd · Min Re-pins ' + repins + ' · Min Saves ' + saves + ' · Top ' + topN + guestSuffix;
+          return 'Age <= ' + age + 'd · Min Re-pins ' + repins + ' · Top ' + topN + guestSuffix;
         },
 
-        async saveSettings(patch = {}) {
-          const { data } = await this.apiJson('/api/workspaces/settings', {
-            method: 'PATCH',
-            body: JSON.stringify(patch || {})
-          });
-          if (data?.settings) this.workspaceSettings = data.settings;
-          if (data?.cookie_status) this.cookieStatus = data.cookie_status;
-          return data;
-        },
-
-        async savePinTargetsToWorkspaceSettings() {
-          if (this.isSavingPinTargets) return;
-          this.isSavingPinTargets = true;
-          try {
-            const p = this.huntPaths || {};
-            const extraction_targets = {
-              search: { enabled: Boolean(p.search?.enabled), target_pins: Math.max(10, Math.min(1000, Math.round(Number(p.search?.target_pins)) || 500)) },
-              idea_page: { enabled: Boolean(p.idea_page?.enabled), target_pins: Math.max(10, Math.min(1000, Math.round(Number(p.idea_page?.target_pins)) || 250)) },
-              boards: { enabled: Boolean(p.boards?.enabled), max_boards_per_keyword: Math.max(1, Math.min(50, Math.round(Number(p.boards?.max_boards_per_keyword)) || 5)), target_pins_per_board: Math.max(10, Math.min(400, Math.round(Number(p.boards?.target_pins_per_board)) || 100)) },
-              home_feed: { enabled: Boolean(p.home_feed?.enabled), target_pins: Math.max(10, Math.min(2000, Math.round(Number(p.home_feed?.target_pins)) || 250)) }
-            };
-            await this.saveSettings({ extraction_targets });
-            this.pinTargetsPopoverOpen = false;
-            this.toast('Saved surface pin targets to Workspace Settings', 'success');
-          } catch (err) {
-            if (!(err?.name === 'AbortError' || err?.aborted)) {
-              this.toast('Failed to save pin targets: ' + err.message, 'error');
-            }
-          } finally {
-            this.isSavingPinTargets = false;
-          }
+        resetPinTargetsToDefaults() {
+          this.huntPaths = {
+            search: { enabled: true, target_pins: 800 },
+            boards: { enabled: true, max_boards_per_keyword: 5, target_pins_per_board: 100 },
+            idea_page: { enabled: true, target_pins: 250 },
+            home_feed: { enabled: false, target_pins: 250 }
+          };
+          this.toast('Reset surface pin targets to defaults for this hunt', 'info');
         },
 
         onCountryChanged() {

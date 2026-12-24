@@ -26,13 +26,7 @@ export function getFoldersClientPinsMembers() {
         entityFilter: { type: null, value: null },
         activeMatrixFilter: null,
         expandedPinRanks: {},
-        onlyBreakoutBabyDomains: false,
-        onlyVacuumPins: false,
-        onlyFreshRockets: false,
-        onlySurging24h: false,
         pinTagsPopover: { open: false, pinId: null, tags: [], x: 0, y: 0, mode: 'crossover' },
-        _pinsCacheKey: '',
-        _cachedFilteredPins: null,
 
         _toSignedInt(v) {
           if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return null;
@@ -85,7 +79,7 @@ export function getFoldersClientPinsMembers() {
             const rounded = Math.round(Number(summaryWin[metricKey]));
             return win === 'all' ? Math.max(0, rounded) : rounded;
           }
-          const pins = this.crossoverData?.all_pins || this.crossoverData?.super_pins || [];
+          const pins = this.crossoverData?.all_pins || [];
           if (!pins.length) return null;
           let sum = 0; let covered = 0;
           for (const p of pins) {
@@ -108,7 +102,7 @@ export function getFoldersClientPinsMembers() {
           if (summaryAvg !== undefined && summaryAvg !== null && summaryAvg !== '' && Number.isFinite(Number(summaryAvg))) {
             return Number(summaryAvg).toFixed(1);
           }
-          const pins = this.crossoverData?.all_pins || this.crossoverData?.super_pins || [];
+          const pins = this.crossoverData?.all_pins || [];
           const valid = pins.filter((p) => p.daily_save_velocity !== null && p.daily_save_velocity !== undefined && p.daily_save_velocity !== '' && Number.isFinite(Number(p.daily_save_velocity)));
           if (!valid.length) return null;
           const totalVel = valid.reduce((sum, p) => sum + Number(p.daily_save_velocity), 0);
@@ -160,11 +154,10 @@ export function getFoldersClientPinsMembers() {
             if (tags.length > 1) params.set('tags', tags.join(','));
             else if (tags.length === 1) params.set('tag', String(tags[0]));
             else if (this.activeMatrixFilter.label) params.set('tag', String(this.activeMatrixFilter.label));
+            if (this.activeMatrixFilter.type === 'modifiers' || this.activeMatrixFilter.type === 'guided') {
+              params.set('tag_mode', String(this.activeMatrixFilter.type));
+            }
           }
-          if (this.onlySurging24h) params.set('surging_24h', 'true');
-          if (this.onlyFreshRockets) params.set('fresh', 'true');
-          if (this.onlyBreakoutBabyDomains) params.set('young_domains', 'true');
-          if (this.onlyVacuumPins) params.set('linkless', 'true');
           const cleanQ = String(this.searchQuery || '').trim();
           if (cleanQ) params.set('q', cleanQ);
           if (refresh === true) params.set('refresh', 'true');
@@ -198,7 +191,6 @@ export function getFoldersClientPinsMembers() {
             if (rawCross && typeof rawCross === 'object') {
               const _fr = (arr) => (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') ? window.PAE.freezeRows(arr) : arr;
               if (Array.isArray(rawCross.all_pins)) rawCross.all_pins = _fr(rawCross.all_pins);
-              if (Array.isArray(rawCross.super_pins)) rawCross.super_pins = _fr(rawCross.super_pins);
               if (rawCross.folder) this._applyActiveFolderMetadata(rawCross.folder);
               if (this.activeFolder && rawCross.summary && typeof rawCross.summary === 'object') {
                 const nextCounts = {
@@ -240,7 +232,6 @@ export function getFoldersClientPinsMembers() {
             }
             this.crossoverData = rawCross;
             this._crossoverBooted = true;
-            this._pinsCacheKey = '';
             if (notifyRefresh) {
               const isCooldown = Boolean(cdata.crossover?.cooldown_cached || cdata.cooldown_cached);
               this.showToast(isCooldown ? 'Using recent snapshot (refresh cooldown active)' : 'Workspace refreshed', 'success');
@@ -261,7 +252,6 @@ export function getFoldersClientPinsMembers() {
 
         _triggerServerFilterReload(resetPage = true) {
           if (resetPage) this.currentPage = 1;
-          this._pinsCacheKey = '';
           if (this.activeFolderId && this.currentRoom === 'crossover' && this._crossoverBooted) {
             this.fetchCrossoverPage({ resetPage }).catch(() => {});
           }
@@ -279,15 +269,6 @@ export function getFoldersClientPinsMembers() {
           this._triggerServerFilterReload(true);
         },
 
-        toggleSignalFilter(key, forceVal = null) {
-          const apply = (cur) => (typeof forceVal === 'boolean' ? forceVal : !cur);
-          if (key === 'surging_24h') this.onlySurging24h = apply(this.onlySurging24h);
-          else if (key === 'fresh') this.onlyFreshRockets = apply(this.onlyFreshRockets);
-          else if (key === 'young_domains') this.onlyBreakoutBabyDomains = apply(this.onlyBreakoutBabyDomains);
-          else if (key === 'linkless' || key === 'vacuum') this.onlyVacuumPins = apply(this.onlyVacuumPins);
-          this._triggerServerFilterReload(true);
-        },
-
         setSortBy(nextSort) {
           this.sortBy = String(nextSort || 'velocity_desc');
           this._triggerServerFilterReload(true);
@@ -301,10 +282,18 @@ export function getFoldersClientPinsMembers() {
           this.setSortBy(this.sortBy);
         },
 
+        formatEntityFilterLabel(filter = this.entityFilter) {
+          const val = String(filter?.value || '');
+          if (filter?.type === 'domain' && val.toLowerCase() === '__linkless__') {
+            return 'Uploaded by user (Linkless)';
+          }
+          return val;
+        },
+
         setEntityFilter(type, value) {
           if (!value) return;
           this.entityFilter = { type, value };
-          this.showToast('Filtered pins by ' + type + ': ' + value, 'info');
+          this.showToast('Filtered pins by ' + type + ': ' + this.formatEntityFilterLabel(this.entityFilter), 'info');
           this.scrollToSection('pins-table-section');
           this._triggerServerFilterReload(true);
         },
@@ -329,74 +318,23 @@ export function getFoldersClientPinsMembers() {
         },
 
         totalFilteredPins() {
-          if (this._crossoverServerPaginated) return Math.max(0, Number(this.crossoverPagination?.total_filtered ?? 0));
-          return this.filteredPinsList().length;
-        },
-
-        filteredPinsList() {
-          if (this._crossoverServerPaginated) return Array.isArray(this.crossoverData?.all_pins) ? this.crossoverData.all_pins : [];
-          const allCount = (this.crossoverData?.all_pins?.length || 0);
-          const superCount = (this.crossoverData?.super_pins?.length || 0);
-          const matrixKey = this.activeMatrixFilter ? (this.activeMatrixFilter.type + ':' + this.activeMatrixFilter.label) : '';
-          const currentKey = this.scopeFilter + '|' + this.sortBy + '|' + this.selectedTimeWindow + '|' + this.searchQuery + '|' + matrixKey + '|' + (this.entityFilter.type || '') + ':' + (this.entityFilter.value || '') + '|' + (this.onlyBreakoutBabyDomains ? '1' : '0') + '|' + (this.onlyVacuumPins ? '1' : '0') + '|' + (this.onlyFreshRockets ? '1' : '0') + '|' + (this.onlySurging24h ? '1' : '0') + '|' + allCount + ':' + superCount;
-          if (this._pinsCacheKey === currentKey && this._cachedFilteredPins) return this._cachedFilteredPins;
-
-          const source = (this.crossoverData?.all_pins && this.crossoverData.all_pins.length > 0) ? this.crossoverData.all_pins : (this.crossoverData?.super_pins || []);
-          let list = source;
-          if (this.scopeFilter === 'super_only') list = source.filter((p) => p.is_super_pin || (p.overlap_count || 0) >= 2);
-          else if (this.scopeFilter === 'active_only') list = source.filter((p) => p.has_active_rank && !p.is_deleted);
-          else if (this.scopeFilter === 'vault_only') list = source.filter((p) => !p.has_active_rank && p.has_vault_rank);
-          else if (this.scopeFilter === 'tracked_only') list = source.filter((p) => !p.has_active_rank && !p.has_vault_rank && Boolean(p.is_tracked_pin));
-          else if (this.scopeFilter === 'newborn_only') list = source.filter((p) => Boolean(p.is_newborn_tracked));
-          else if (this.scopeFilter === 'related_only') list = source.filter((p) => Array.isArray(p.tracked_sources) && p.tracked_sources.includes('related'));
-          else if (this.scopeFilter !== 'all') {
-            const kw = this.scopeFilter.toLowerCase().trim();
-            list = source.filter((p) => (p.rankings || []).some((r) => (r.keyword || '').toLowerCase().trim() === kw) || (p.newborn_seed_query || '').toLowerCase().trim() === kw);
+          if (this._crossoverServerPaginated) {
+            return Math.max(0, Number(this.crossoverPagination?.total_filtered ?? this.crossoverPagination?.total ?? 0));
           }
-          if (this.entityFilter.type === 'domain') list = list.filter((p) => (p.domain || '').toLowerCase().includes((this.entityFilter.value || '').toLowerCase().trim()));
-          else if (this.entityFilter.type === 'creator') list = list.filter((p) => (p.creator_username || 'anonymous').toLowerCase() === (this.entityFilter.value || '').toLowerCase().trim());
-          if (this.activeMatrixFilter && this.activeMatrixFilter.item) list = list.filter((p) => this.pinMatchesMatrixItem(p, this.activeMatrixFilter.item, this.activeMatrixFilter.type));
-          if (this.searchQuery.trim()) {
-            const q = this.searchQuery.toLowerCase().trim();
-            list = list.filter((p) => String(p.pin_id || '').toLowerCase().includes(q) || (p.title || '').toLowerCase().includes(q) || (p.domain || '').toLowerCase().includes(q) || (p.creator_username || '').toLowerCase().includes(q) || (p.visual_annotations || []).some((va) => String(typeof va === 'object' && va !== null ? (va.name || va.tag || '') : (va || '')).toLowerCase().includes(q)));
-          }
-          if (this.onlyBreakoutBabyDomains) list = list.filter((p) => typeof p.is_breakout_baby_domain === 'boolean' ? p.is_breakout_baby_domain : (Number(p.domain_age_days || 0) > 0 && Number(p.domain_age_days) <= 730 && ((p.gains_3d != null && Number(p.gains_3d) >= 5) || Number(p.effective_velocity ?? p.daily_save_velocity ?? 0) > 0)));
-          if (this.onlyVacuumPins) list = list.filter((p) => typeof p.is_vacuum_pin === 'boolean' ? p.is_vacuum_pin : Boolean(p.image_url && this.isLinklessVacuumDomain(p.domain) && Number(p.save_count || 0) >= 100));
-          if (this.onlyFreshRockets) list = list.filter((p) => p.pin_age_days != null && Number(p.pin_age_days) <= 14 && (Number(p.effective_velocity ?? p.daily_save_velocity ?? 0) > 0 || Number(p.delta_repins_24h || 0) > 0));
-          if (this.onlySurging24h) list = list.filter((p) => Number(p.effective_velocity ?? p.daily_save_velocity ?? 0) > 0 || Number(p.delta_repins_24h || 0) > 0);
-
-          const cmpDescNullable = (aVal, bVal) => { const aN = aVal === null || aVal === undefined; const bN = bVal === null || bVal === undefined; if (aN && bN) return 0; if (aN) return 1; if (bN) return -1; return bVal - aVal; };
-          if (this.sortBy === 'velocity_desc') list = list.slice().sort((a, b) => cmpDescNullable(this.getPinWindowGain(a), this.getPinWindowGain(b)) || (b.save_count || 0) - (a.save_count || 0));
-          else if (this.sortBy === 'repins_24h_desc') list = list.slice().sort((a, b) => cmpDescNullable(this.getPinWindowRepins(a), this.getPinWindowRepins(b)));
-          else if (this.sortBy === 'saves_desc') list = list.slice().sort((a, b) => (b.save_count || 0) - (a.save_count || 0));
-          else if (this.sortBy === 'saves_asc') list = list.slice().sort((a, b) => (a.save_count || 0) - (b.save_count || 0));
-          else if (this.sortBy === 'pin_age_asc') list = list.slice().sort((a, b) => (a.pin_age_days != null ? Number(a.pin_age_days) : Infinity) - (b.pin_age_days != null ? Number(b.pin_age_days) : Infinity));
-          else if (this.sortBy === 'pin_age_desc') list = list.slice().sort((a, b) => (b.pin_age_days != null ? Number(b.pin_age_days) : -Infinity) - (a.pin_age_days != null ? Number(a.pin_age_days) : -Infinity));
-          else if (this.sortBy === 'folder_age_desc') list = list.slice().sort((a, b) => (b.folder_age_days ?? -1) - (a.folder_age_days ?? -1));
-          else if (this.sortBy === 'rank_asc') list = list.slice().sort((a, b) => (a.min_rank || 999) - (b.min_rank || 999));
-          else if (this.sortBy === 'overlap_desc') list = list.slice().sort((a, b) => (b.overlap_count || 0) - (a.overlap_count || 0));
-          else if (this.sortBy === 'title_asc') list = list.slice().sort((a, b) => (a.title || '').localeCompare(b.title || ''));
-
-          this._pinsCacheKey = currentKey;
-          this._cachedFilteredPins = list;
-          return list;
+          const pgTotal = Number(this.crossoverPagination?.total_filtered ?? this.crossoverPagination?.total ?? 0);
+          if (pgTotal > 0) return pgTotal;
+          return Array.isArray(this.crossoverData?.all_pins) ? this.crossoverData.all_pins.length : 0;
         },
 
         totalPages() {
           if (this._crossoverServerPaginated) return Math.max(1, Number(this.crossoverPagination?.total_pages || 1));
-          const total = this.filteredPinsList().length;
+          const pgTotal = Number(this.crossoverPagination?.total_filtered ?? this.crossoverPagination?.total ?? 0);
           const ps = Math.max(1, parseInt(this.pageSize, 10) || 10);
-          return Math.max(1, Math.ceil(total / ps));
+          if (pgTotal > 0) return Math.max(1, Number(this.crossoverPagination?.total_pages || Math.ceil(pgTotal / ps)));
+          return Math.max(1, Math.ceil(this.totalFilteredPins() / ps));
         },
 
         paginatedPins() {
-          if (this._crossoverServerPaginated) return Array.isArray(this.crossoverData?.all_pins) ? this.crossoverData.all_pins : [];
-          const list = this.filteredPinsList();
-          const ps = Math.max(1, parseInt(this.pageSize, 10) || 10);
-          const maxPage = Math.max(1, Math.ceil(list.length / ps));
-          let page = parseInt(this.currentPage, 10);
-          if (!page || isNaN(page) || page < 1) page = 1;
-          if (page > maxPage) page = maxPage;
-          return list.slice((page - 1) * ps, page * ps);
+          return Array.isArray(this.crossoverData?.all_pins) ? this.crossoverData.all_pins : [];
         }`;
 }

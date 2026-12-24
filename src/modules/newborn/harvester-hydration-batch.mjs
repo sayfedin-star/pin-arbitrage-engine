@@ -93,10 +93,7 @@ export async function runPinHydrationBatch(
           daily_repin_velocity: null,
           delta_saves_24h: null,
           delta_repins_24h: null,
-          gains_5d: null,
           gains_7d: null,
-          gains_10d: null,
-          gains_15d: null,
           was_live_scraped: false,
           qualified: false,
           metadata: {

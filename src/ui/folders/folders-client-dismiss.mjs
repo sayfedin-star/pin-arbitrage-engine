@@ -12,7 +12,7 @@ export function getFoldersClientDismissMembers() {
         },
 
         isFixedScope(scopeVal) {
-          return ['all', 'active_only', 'vault_only', 'tracked_only', 'super_only', 'newborn_only', 'related_only'].includes(String(scopeVal || 'all'));
+          return ['all', 'active_only', 'vault_only', 'newborn_only', 'related_only'].includes(String(scopeVal || 'all'));
         },
 
         hasCampaignKeywordFilter() {
@@ -146,8 +146,7 @@ export function getFoldersClientDismissMembers() {
                   active_pins_count: nextPins.filter((p) => p.has_active_rank).length,
                   vault_pins_count: nextPins.filter((p) => !p.has_active_rank && p.has_vault_rank).length,
                   newborn_pins_count: nextPins.filter((p) => p.is_newborn_tracked).length,
-                  related_pins_count: nextPins.filter((p) => (p.tracked_sources || []).includes('related')).length,
-                  super_pins_count: nextPins.filter((p) => p.is_super_pin || (p.overlap_count || 0) >= 2).length
+                  related_pins_count: nextPins.filter((p) => (p.tracked_sources || []).includes('related')).length
                 };
               }
               this._pinsCacheKey = '';

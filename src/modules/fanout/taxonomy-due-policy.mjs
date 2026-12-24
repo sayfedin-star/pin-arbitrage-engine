@@ -15,10 +15,8 @@ import { parseJsonObject } from '../../utils.mjs';
 import { activeCampaignFolderFilterSql } from '../../lib/sql-guards.mjs';
 import {
   VALID_TAXONOMY_REFRESH_DAYS,
+  WORKSPACE_OPERATIONAL_DEFAULTS,
   normalizeTaxonomyRefreshDays,
-  normalizeTaxonomyAnnotationCooldownDays,
-  normalizeTaxonomyUnmappedRetryDays,
-  normalizeTaxonomyMinAnnotationPins,
   normalizeTaxonomyScopeIncludeRelated
 } from '../workspaces/settings-helpers.mjs';
 import { isInterestTaxonomyFresh } from '../keywords/trends-cache.mjs';
@@ -42,8 +40,8 @@ export function resolveTaxonomyScopePolicy(folderMetaRaw, wsTargetsRaw, { explic
   if (ov !== null && ov !== undefined && ov !== '' && typeof ov !== 'boolean' && Number.isInteger(Number(ov)) && VALID_TAXONOMY_REFRESH_DAYS.includes(Number(ov))) {
     refreshDays = Number(ov);
   }
-  const annotationCooldownDays = normalizeTaxonomyAnnotationCooldownDays(ws.taxonomy_annotation_cooldown_days, 60);
-  const unmappedRetryDays = normalizeTaxonomyUnmappedRetryDays(ws.taxonomy_unmapped_retry_days, 30);
+  const annotationCooldownDays = WORKSPACE_OPERATIONAL_DEFAULTS.taxonomy_annotation_cooldown_days;
+  const unmappedRetryDays = WORKSPACE_OPERATIONAL_DEFAULTS.taxonomy_unmapped_retry_days;
   const annMappedDays = refreshDays === 0 ? 0 : Math.max(refreshDays > 0 ? refreshDays : 7, annotationCooldownDays);
   const includeRelated = typeof explicitIncludeRelated === 'boolean'
     ? explicitIncludeRelated
@@ -52,7 +50,7 @@ export function resolveTaxonomyScopePolicy(folderMetaRaw, wsTargetsRaw, { explic
       : normalizeTaxonomyScopeIncludeRelated(ws.taxonomy_scope_include_related, true));
   return {
     refreshDays, annotationCooldownDays, annMappedDays, unmappedRetryDays,
-    minAnnotationPins: normalizeTaxonomyMinAnnotationPins(ws.taxonomy_min_annotation_pins, 1),
+    minAnnotationPins: WORKSPACE_OPERATIONAL_DEFAULTS.taxonomy_min_annotation_pins,
     includeRelated
   };
 }

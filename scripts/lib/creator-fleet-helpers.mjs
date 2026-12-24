@@ -11,7 +11,6 @@ import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import {
   activeCreatorFolderFilterSql,
-  isCreatorFolderMetadataPaused,
   watchlistCreatorActivePredicateSql
 } from '../../src/lib/sql-guards.mjs';
 import { creatorNotRemoved404Sql, lookupCreatorNonBusinessCacheBatch } from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
@@ -117,10 +116,10 @@ export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}
           cp.total_pins, cp.total_boards, (NOW() AT TIME ZONE 'UTC')::date,
           jsonb_build_object(
             'delta_reach_24h', COALESCE(cp.delta_reach_24h, 0),
-            'delta_reach_3d', COALESCE(cp.delta_reach_3d, 0),
+            'delta_reach_3d', cp.delta_reach_3d,
             'reach_delta_7d', COALESCE(cp.reach_delta_7d, 0),
             'delta_views_24h', COALESCE(cp.delta_views_24h, 0),
-            'delta_views_3d', COALESCE(cp.delta_views_3d, 0),
+            'delta_views_3d', cp.delta_views_3d,
             'views_delta_7d', COALESCE(cp.views_delta_7d, 0),
             'delta_pins_24h', COALESCE(cp.delta_pins_24h, 0),
             'pins_delta_7d', COALESCE(cp.pins_delta_7d, 0),
@@ -350,7 +349,7 @@ export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { 
 
     if (!hasActiveWatchlist) {
       const linkedFolders = await sql`
-        SELECT kf.metadata
+        SELECT kf.serp_crawl_enabled, kf.newborn_crawl_enabled, kf.velocity_tracking_enabled
         FROM folder_competitor_items fci
         JOIN keyword_folders kf ON kf.id = fci.folder_id
         WHERE fci.competitor_id = ${accRow.id}
@@ -358,7 +357,9 @@ export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { 
           AND (${workspaceId}::int IS NULL OR kf.workspace_id = ${workspaceId});
       `;
       const hasLinkedFolders = Array.isArray(linkedFolders) && linkedFolders.length > 0;
-      const allLinkedPaused = hasLinkedFolders && linkedFolders.every((row) => isCreatorFolderMetadataPaused(row?.metadata));
+      const allLinkedPaused = hasLinkedFolders && linkedFolders.every(
+        (row) => row?.serp_crawl_enabled === false && row?.newborn_crawl_enabled === false && row?.velocity_tracking_enabled === false
+      );
       if ((hasLinkedFolders && allLinkedPaused) || (!hasLinkedFolders && hasPausedWatchlistOnly)) {
         return { paused: true, accRow };
       }

@@ -3,7 +3,7 @@
  *
  * Unified Transactional Master-Pin Tombstone & Displaced Vault Helper (`< 220 LOC`).
  * Single persistence authority for HTTP 404/410 confirmed master-pin tombstones:
- * - Atomically nulls all 8 live velocity & rolling gain columns on `universal_master_pins`
+ * - Atomically nulls all 5 live velocity & rolling gain columns on `universal_master_pins`
  * - Strips heavy dead bloat keys from `metadata` (including duplicated flat `visual_annotations`)
  *   while strictly preserving `annotations_with_links` (clickable idea links up to 9 tags)
  * - Monotonically preserves any existing first-deletion `metadata->>'deleted_at'` timestamp
@@ -259,10 +259,7 @@ export async function tombstoneMasterPins(sql, entries, options = {}) {
             daily_repin_velocity = NULL,
             delta_saves_24h = NULL,
             delta_repins_24h = NULL,
-            gains_5d = NULL,
             gains_7d = NULL,
-            gains_10d = NULL,
-            gains_15d = NULL,
             visual_annotations = CASE
               WHEN jsonb_typeof(visual_annotations) = 'array' AND jsonb_array_length(visual_annotations) > 9
                 THEN COALESCE((
@@ -329,10 +326,7 @@ export async function tombstoneMasterPins(sql, entries, options = {}) {
             daily_repin_velocity = NULL,
             delta_saves_24h = NULL,
             delta_repins_24h = NULL,
-            gains_5d = NULL,
             gains_7d = NULL,
-            gains_10d = NULL,
-            gains_15d = NULL,
             visual_annotations = CASE
               WHEN jsonb_typeof(ump.visual_annotations) = 'array' AND jsonb_array_length(ump.visual_annotations) > 9
                 THEN COALESCE((

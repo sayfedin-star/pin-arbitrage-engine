@@ -18,7 +18,7 @@ function extractVaDedupeKey(va) {
   return String((typeof va === 'object' && va !== null) ? (va.name || va.tag || va.label || va.term || '') : (va || '')).trim().toLowerCase();
 }
 
-export function comparePinsByVel(a, b, overlapFirst = false) {
+function comparePinsByVel(a, b, overlapFirst = false) {
   const diff = nullableVelRank(b) - nullableVelRank(a);
   if (diff !== 0) return diff;
   if (overlapFirst && (b.overlap_count || 0) !== (a.overlap_count || 0)) {

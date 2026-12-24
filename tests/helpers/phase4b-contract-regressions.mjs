@@ -202,6 +202,7 @@ export async function runPhase4BContractRegressions() {
 
   assert.equal(fld.inboxFilters, undefined, 'V6 Campaign Pins Studio retires standalone inboxFilters');
   assert.equal(typeof fld.getVisibleInboxItems, 'undefined', 'V6 Campaign Pins Studio retires standalone getVisibleInboxItems');
+  assert.equal(fld.filteredPinsList, undefined, 'Dead browser fallback filteredPinsList must be deleted');
   fld.crossoverData = {
     all_pins: [
       { pin_id: '1', is_newborn_tracked: true, tracked_sources: ['newborn'], is_tracked_pin: true },
@@ -209,28 +210,25 @@ export async function runPhase4BContractRegressions() {
       { pin_id: '3', has_active_rank: true, tracked_sources: [] }
     ]
   };
-  fld.scopeFilter = 'newborn_only';
-  assert.deepEqual(fld.filteredPinsList().map((x) => x.pin_id), ['1']);
-  fld.scopeFilter = 'related_only';
-  assert.deepEqual(fld.filteredPinsList().map((x) => x.pin_id), ['2']);
-  fld.scopeFilter = 'all';
+  fld.setScopeFilter('newborn_only');
+  assert.match(fld.buildCrossoverQueryString(), /scope=newborn_only/);
+  fld.setScopeFilter('related_only');
+  assert.match(fld.buildCrossoverQueryString(), /scope=related_only/);
+  fld.setScopeFilter('all');
+  assert.deepEqual(fld.paginatedPins().map((x) => x.pin_id), ['1', '2', '3']);
 
   fld.activeFolder = {
     id: 42,
     name: 'Test',
-    pin_graph_rules: {
-      min_saves: 75, min_repins: 220, max_pin_age_days: 14,
-      match_mode: 'all', linkless_only: true, max_pages: 10, seed_dedup_days: 7
-    }
+    serp_crawl_enabled: true,
+    newborn_crawl_enabled: false,
+    velocity_tracking_enabled: true
   };
   fld.syncFolderSettingsFromActive();
   await fld.saveFolderSettings(false);
   const patchFld = fldCalls.find((c) => c.url === '/api/folders/42' && c.method === 'PATCH');
-  assert.equal(Object.keys(patchFld.body.pin_graph_rules).length, 8);
-  assert.equal(patchFld.body.pin_graph_rules.min_saves, 75);
-  assert.equal(patchFld.body.pin_graph_rules.match_mode, 'all');
-  assert.equal(patchFld.body.pin_graph_rules.seed_dedup_days, 7);
-  assert.equal(patchFld.body.pin_graph_rules.engine_mode, 'seo_pure');
+  assert.equal('pin_graph_rules' in patchFld.body, false, 'Pure 3-switch Campaign Settings saveFolderSettings must omit retired pin_graph_rules');
+  assert.deepEqual([patchFld.body.serp_crawl_enabled, patchFld.body.newborn_crawl_enabled, patchFld.body.velocity_tracking_enabled], [true, false, true]);
 
   assert.equal(fld.formatVelocityPill(null), '—');
   assert.equal(fld.formatVelocityPill(''), '—');

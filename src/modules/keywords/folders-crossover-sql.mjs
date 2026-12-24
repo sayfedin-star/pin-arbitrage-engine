@@ -31,31 +31,50 @@ export { queryAnchoredPinWindowMetrics } from './folders-crossover-window-sql.mj
 export async function queryAggregatedFolderPins(sql, fid, wid, {
   includeRelated = true,
   queryOpts = null,
-  totalKeywords = 0
+  skipSummary = false
 } = {}) {
   const opts = queryOpts || {
     window: '24h', scope: 'all', sort: 'velocity_desc', page: 1, pageSize: 50,
-    q: '', tags: [], tagMode: 'anchors', domain: '', creator: '',
-    surging24h: false, fresh14d: false, youngDomains: false, linkless: false
+    q: '', tags: [], tagMode: 'anchors', domain: '', creator: ''
   };
   const pageSize = Math.max(1, Math.min(100, Number(opts.pageSize) || 25));
   const page = Math.max(1, Number(opts.page) || 1);
   const offset = (page - 1) * pageSize;
-  const minSuperOverlap = Number(totalKeywords) > 1 ? 2 : 1;
 
   const membershipUnionSql = buildCampaignPinMembershipUnionSql(sql, {
     fid, wid, surface: 'all', includeRelated
   });
   const isWindow3d = opts.window === '3d';
+  const needPin3dCte = isWindow3d && (!skipSummary || opts.sort === 'velocity_desc' || opts.sort === 'repins_24h_desc' || opts.sort === 'linkless_first');
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const pin3dCteSql = isWindow3d ? sql`,
+  const pin3dCteSql = needPin3dCte ? sql`,
     ${buildCrossoverPin3dMetricsCteSql(sql)}` : sql``;
-  const pin3dColsSql = isWindow3d ? sql`p3m.fast_gains_3d, p3m.fast_repins_3d,` : sql`NULL::bigint AS fast_gains_3d, NULL::bigint AS fast_repins_3d,`;
-  const pin3dJoinSql = isWindow3d ? sql`LEFT JOIN pin_3d_metrics p3m ON p3m.pin_id = br.pin_id` : sql``;
-  const baseFlagsSql = buildCrossoverBaseFlagsExprSql(sql, { livePinSql, minSuperOverlap });
+  const pin3dColsSql = needPin3dCte ? sql`p3m.fast_gains_3d, p3m.fast_repins_3d,` : sql`NULL::bigint AS fast_gains_3d, NULL::bigint AS fast_repins_3d,`;
+  const pin3dJoinSql = needPin3dCte ? sql`LEFT JOIN pin_3d_metrics p3m ON p3m.pin_id = br.pin_id` : sql``;
+  const needsModifierBlob = Array.isArray(opts.tags) && opts.tags.length > 0
+    && (opts.tagMode === 'modifiers' || opts.tagMode === 'guided');
+  const modifierBlobSql = needsModifierBlob
+    ? sql`(' ' || REGEXP_REPLACE(LOWER(COALESCE(br.title, '') || ' ' || COALESCE(br.seo_title, '') || ' ' || COALESCE(br.visual_annotations::text, '')), '[^a-z0-9 ]', ' ', 'g') || ' ') AS modifier_blob`
+    : sql`NULL::text AS modifier_blob`;
+  const baseFlagsSql = buildCrossoverBaseFlagsExprSql(sql, { livePinSql });
   const filterWhereSql = buildCrossoverSqlFilterWhere(sql, opts);
   const orderBySql = buildCrossoverSqlOrderBy(sql, opts.sort, opts.window);
-  const summaryCtesSql = buildCampaignSummaryCtesSql(sql);
+  const summaryCtesSql = skipSummary ? sql`` : sql`${buildCampaignSummaryCtesSql(sql)},`;
+  const finalSelectSql = skipSummary
+    ? sql`SELECT
+      pe.*,
+      fc._filtered_total
+    FROM filtered_count fc
+    LEFT JOIN paged_enriched pe ON TRUE
+    ORDER BY pe._page_ord ASC NULLS LAST;`
+    : sql`SELECT
+      pe.*,
+      fc._filtered_total,
+      to_jsonb(cs) AS _sql_summary
+    FROM campaign_summary cs
+    CROSS JOIN filtered_count fc
+    LEFT JOIN paged_enriched pe ON TRUE
+    ORDER BY pe._page_ord ASC NULLS LAST;`;
   const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
     wid,
     pinIdsCteName: 'paged_pins',
@@ -189,7 +208,6 @@ export async function queryAggregatedFolderPins(sql, fid, wid, {
         ${baseFlagsSql}
       FROM combined_pins cp
       JOIN universal_master_pins ump ON ump.pin_id = cp.pin_id
-      LEFT JOIN domain_facts df ON df.domain = NULLIF(ump.clean_domain, '')
     )${pin3dCteSql},
     base_pins AS MATERIALIZED (
       SELECT
@@ -197,13 +215,11 @@ export async function queryAggregatedFolderPins(sql, fid, wid, {
         ${pin3dColsSql}
         br.eff_has_active_rank AS has_active_rank,
         br.eff_has_vault_rank AS has_vault_rank,
-        (COALESCE(br.fast_vel_24h, 0) > 0 OR COALESCE(br.fast_repins_24h, 0) > 0) AS is_surging_fast,
-        (br.dom_age_days > 0 AND br.dom_age_days <= 730 AND (COALESCE(br.fast_vel_24h, 0) > 0 OR COALESCE(br.fast_repins_24h, 0) > 0)) AS is_breakout_baby_domain,
-        (' ' || REGEXP_REPLACE(LOWER(COALESCE(br.title, '') || ' ' || COALESCE(br.seo_title, '') || ' ' || COALESCE(br.visual_annotations::text, '')), '[^a-z0-9 ]', ' ', 'g') || ' ') AS modifier_blob
+        ${modifierBlobSql}
       FROM base_raw br
       ${pin3dJoinSql}
     ),
-    ${summaryCtesSql},
+    ${summaryCtesSql}
     filtered_pins AS (
       SELECT bp.*
       FROM base_pins bp
@@ -243,14 +259,7 @@ export async function queryAggregatedFolderPins(sql, fid, wid, {
       LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, pp.ws_anchor_date) AS anchor_date) resolved_anchor ON TRUE
       ${velLateralSql}
     )
-    SELECT
-      pe.*,
-      fc._filtered_total,
-      to_jsonb(cs) AS _sql_summary
-    FROM campaign_summary cs
-    CROSS JOIN filtered_count fc
-    LEFT JOIN paged_enriched pe ON TRUE
-    ORDER BY pe._page_ord ASC NULLS LAST;
+    ${finalSelectSql}
   `;
 }
 

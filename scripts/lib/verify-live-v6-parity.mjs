@@ -17,7 +17,13 @@ const BANNED_LEGACY_DOM_TOKENS = Object.freeze([
   'min_folder_age_days',
   'max_daily_velocity',
   'skip_rising_velocity',
-  'tracked_only_pins_count'
+  'tracked_only_pins_count',
+  'surging_24h_count',
+  'breakout_baby_domains_count',
+  'vacuum_pins_count',
+  'super_pins_count',
+  'filteredPinsList',
+  'pinMatchesMatrixItem'
 ]);
 
 const BANNED_LEGACY_SHORTHAND_RE = /\b_isSh\b/;

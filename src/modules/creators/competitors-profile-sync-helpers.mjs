@@ -149,7 +149,7 @@ export async function loadCompetitorHistoryBaselines(sql, competitorId) {
       ORDER BY recorded_date ASC LIMIT 1
     )
     SELECT (SELECT row_to_json(p24) FROM p24) AS prior_24h,
-           COALESCE((SELECT row_to_json(b3d) FROM b3d), (SELECT row_to_json(earliest) FROM earliest)) AS baseline_3d,
+           (SELECT row_to_json(b3d) FROM b3d) AS baseline_3d,
            COALESCE((SELECT row_to_json(b7d) FROM b7d), (SELECT row_to_json(earliest) FROM earliest)) AS baseline_7d;
   `;
   return {
@@ -240,8 +240,8 @@ export function computeCompetitorProfileMetrics({
 
   const deltaReach24h = prior24h ? clampPgBigInt(sanitizeCeilingDelta(monthlyReach, priorReach, rawReach), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
   const deltaViews24h = prior24h ? clampPgBigInt(sanitizeCeilingDelta(profileViews, priorViews, rawViews), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
-  const deltaReach3d = baseline3d ? clampPgBigInt(sanitizeCeilingDelta(monthlyReach, base3dReach, rawReach), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
-  const deltaViews3d = baseline3d ? clampPgBigInt(sanitizeCeilingDelta(profileViews, base3dViews, rawViews), { fallback: 0, min: PG_BIGINT_MIN }) : 0;
+  const deltaReach3d = baseline3d ? clampPgBigInt(sanitizeCeilingDelta(monthlyReach, base3dReach, rawReach), { fallback: 0, min: PG_BIGINT_MIN }) : null;
+  const deltaViews3d = baseline3d ? clampPgBigInt(sanitizeCeilingDelta(profileViews, base3dViews, rawViews), { fallback: 0, min: PG_BIGINT_MIN }) : null;
   const deltaPins24h = (prior24h && totalPins > 0) ? clampPgInt4(totalPins - clampPgInt4(prior24h.total_pins, { fallback: 0, min: 0 }), { fallback: 0, min: PG_INT4_MIN }) : 0;
   const deltaBoards24h = (prior24h && totalBoards > 0) ? clampPgInt4(totalBoards - clampPgInt4(prior24h.total_boards, { fallback: 0, min: 0 }), { fallback: 0, min: PG_INT4_MIN }) : 0;
   const reachDelta7d = baseline7d ? clampPgBigInt(sanitizeCeilingDelta(monthlyReach, baselineReach, rawReach), { fallback: 0, min: PG_BIGINT_MIN }) : 0;

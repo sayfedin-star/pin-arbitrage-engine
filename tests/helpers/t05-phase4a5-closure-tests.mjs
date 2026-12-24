@@ -242,14 +242,15 @@ export async function runPhase4A5SyncPauseParityTests() {
         for (const execution_mode of ['fleet', 'direct']) {
           const rDisabled = await app.inject({ method: 'POST', url: '/api/keywords/sync', headers: wsHeaders(1), payload: JSON.stringify({ keyword_id: 801, folder_id: 31, execution_mode }) });
           assert.deepEqual([rDisabled.statusCode, rDisabled.json().error], [409, 'CAMPAIGN_SERP_CRAWL_DISABLED']);
-
-          const rMetaPaused = await app.inject({ method: 'POST', url: '/api/keywords/sync', headers: wsHeaders(1), payload: JSON.stringify({ keyword_id: 801, folder_id: 32, execution_mode }) });
-          assert.deepEqual([rMetaPaused.statusCode, rMetaPaused.json().error], [409, 'FOLDER_CRAWLING_PAUSED']);
         }
-        assert.equal(outboundCalls, 0, 'Paused syncs must perform 0 outbound calls');
+        assert.equal(outboundCalls, 0, 'Typed serp_crawl_enabled=false syncs must perform 0 outbound calls');
 
-        const rForced = await app.inject({ method: 'POST', url: '/api/keywords/sync', headers: wsHeaders(1), payload: JSON.stringify({ keyword_id: 801, folder_id: 32, execution_mode: 'fleet', force: true }) });
-        assert.deepEqual([rForced.statusCode, outboundCalls], [202, 1]);
+        // Legacy ghost metadata.status='paused' is ignored; typed serp_crawl_enabled=true allows fleet dispatch
+        const rLegacyMetaIgnored = await app.inject({ method: 'POST', url: '/api/keywords/sync', headers: wsHeaders(1), payload: JSON.stringify({ keyword_id: 801, folder_id: 32, execution_mode: 'fleet' }) });
+        assert.deepEqual([rLegacyMetaIgnored.statusCode, outboundCalls], [202, 1]);
+
+        const rForced = await app.inject({ method: 'POST', url: '/api/keywords/sync', headers: wsHeaders(1), payload: JSON.stringify({ keyword_id: 801, folder_id: 31, execution_mode: 'fleet', force: true }) });
+        assert.deepEqual([rForced.statusCode, outboundCalls], [202, 2]);
       }
     );
   });

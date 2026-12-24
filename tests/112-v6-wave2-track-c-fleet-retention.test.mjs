@@ -101,8 +101,8 @@ describe('112.1 P0-3 Uniform [5, 50] serp_top_n Ceiling & <= 2 Pages', () => {
     assert.deepEqual([clampSerpQuota(200), clampSerpQuota(1), clampSerpQuota(35)], [50, 5, 35]);
     assert.equal(resolveEffectiveSerpQuota({ explicitMaxPins: 500 }), 50);
     assert.equal(resolveEffectiveSerpQuota({ keywordPagesLimit: 10 }), 50);
-    assert.deepEqual(sanitizeFolderMetadataPatch({ max_serp_pins: 250 }), { max_serp_pins: 50 });
-    assert.deepEqual(sanitizeFolderMetadataPatch({ max_serp_pins: 2 }), { max_serp_pins: 5 });
+    assert.deepEqual(sanitizeFolderMetadataPatch({ max_serp_pins: 250 }), {});
+    assert.deepEqual(sanitizeFolderMetadataPatch({ max_serp_pins: 2 }), {});
     assert.deepEqual([resolveClampedDirectCrawlPages(40), resolveClampedDirectCrawlPages(1), resolveClampedDirectCrawlPages(undefined)], [2, 1, undefined]);
     assert.deepEqual([resolveClampedSerpMaxPins([null, 300]), resolveClampedSerpMaxPins([2]), resolveClampedSerpMaxPins([null, ''])], [50, 5, null]);
 

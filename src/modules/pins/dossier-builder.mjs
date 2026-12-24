@@ -371,10 +371,7 @@ export function buildUnifiedDossier({
       daily_repin_velocity: resolvedDailyRepinVelocity,
       delta_saves_24h: resolvedDeltaSaves24h,
       delta_repins_24h: resolvedDeltaRepins24h,
-      gains_5d: computeWindowGain(5),
       gains_7d: computeWindowGain(7),
-      gains_10d: computeWindowGain(10),
-      gains_15d: computeWindowGain(15),
       is_day1_baseline: isDay1Baseline,
       _trajectoryStale24h: isTrajectoryStale24h
     },

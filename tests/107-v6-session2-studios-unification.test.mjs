@@ -221,7 +221,8 @@ describe('107C. Settings Workspace Guards, zone_a_guard (0 Cookie Bytes) & Copy 
     } finally { await app.close(); }
 
     const settingsHtml = getSettingsPageHtml();
-    assert.ok(settingsHtml.includes('Zone-A Guard') && settingsHtml.includes('id="pg-match-mode-hint"') && settingsHtml.includes('1 campaign'));
+    assert.ok(settingsHtml.includes('Zone-A Guard') && settingsHtml.includes('1 campaign'));
+    assert.equal(settingsHtml.includes('id="pg-match-mode-hint"'), false, 'Retired match_mode micro-knob must be absent from /settings UI');
     assert.ok(settingsHtml.includes('formatWorkspaceCreatedAt(ws.created_at)'));
     assert.equal(/Visual Lens/i.test(settingsHtml), false, 'Settings must have 0 Visual Lens mentions');
 
@@ -243,7 +244,6 @@ describe('107C. Settings Workspace Guards, zone_a_guard (0 Cookie Bytes) & Copy 
     assert.equal(vm.workspaceDeleteTooltip(vm.workspaces[0]), 'Default Workspace #1 cannot be deleted');
     assert.equal(vm.workspaceDeleteTooltip(vm.workspaces[1]), 'Switch to another workspace before deleting the active workspace');
     assert.ok(vm.formatWorkspaceCreatedAt('2026-01-01T00:00:00.000Z').startsWith('Created '));
-    assert.match(settingsHtml, /Requires EITHER Min Saves OR Min Re-pins[\s\S]*Requires BOTH Min Saves AND Min Re-pins/);
     assert.equal(vm.setDefaultCapsuleMode, undefined, 'Dead setDefaultCapsuleMode method must be retired');
     assert.equal(vm.defaultCapsuleMode, undefined, 'Dead defaultCapsuleMode state must be retired');
     rig.storage.setItem('pae_default_capsule_mode', 'raw_capsule');

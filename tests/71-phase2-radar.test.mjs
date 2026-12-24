@@ -164,7 +164,7 @@ describe('71.2 — Uncapped Single-Pass SQL Isolation, Active Keyword Provenance
       assert.match(sqlText, /'auth_last_seen_at',\s*ksp\.auth_last_seen_at/i);
       assert.match(sqlText, /'guest_last_seen_at',\s*ksp\.guest_last_seen_at/i);
       assert.equal(/LEAST\(NULLIF\(ksp\.last_known_rank,\s*0\),\s*NULLIF\(ksp\.last_known_guest_rank,\s*0\)\)/i.test(sqlText), false, `${win}: must never bleed Guest rank into Auth last_known_rank`);
-      assert.equal(/ump\.daily_save_velocity\s*>\s*0|ump\.gains_5d\s*>\s*0/i.test(sqlText), false);
+      assert.equal(/ump\.daily_save_velocity\s*>\s*0|ump\.gains_(?:5|10|15)d\s*>\s*0/i.test(sqlText), false);
       if (win === '3d') {
         assert.equal(/\bpa_recent_pdm_3d\b|\bpa_3d_map\b/i.test(sqlText), false, '3d: eliminates pa_recent_pdm_3d and pa_3d_map');
         assert.match(sqlText, /CROSS JOIN LATERAL[\s\S]*FROM pins_daily_metrics r3[\s\S]*r3\.pin_id = lu\.pin_id/i);

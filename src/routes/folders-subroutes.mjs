@@ -178,7 +178,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
                 page: sliced.page, limit: sliced.limit, offset: sliced.offset,
                 total: sliced.total, total_pages: sliced.total_pages, has_more: sliced.has_more
               },
-              auto_discover_creators: discoveryData.auto_discover_creators,
+              auto_track_serp_creators: discoveryData.auto_track_serp_creators,
               vault_scope: vaultScope, totals: computeFolderCreatorsTotalsFromRows(processed)
             };
           } else {
@@ -191,7 +191,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
               success: true, folder_id: own.folderId, creators: discoveryData.creators,
               total, limit: effLimit, offset: effOffset, has_more: hasMore,
               pagination: { ...(discoveryData.pagination || { page: effPage, limit: effLimit, total, total_pages: Math.max(1, Math.ceil(total / effLimit)) }), offset: effOffset, has_more: hasMore },
-              auto_discover_creators: discoveryData.auto_discover_creators,
+              auto_track_serp_creators: discoveryData.auto_track_serp_creators,
               vault_scope: vaultScope, totals: discoveryData.totals
             };
           }

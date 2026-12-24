@@ -9,21 +9,15 @@
 
 import { createHttpError } from '../http/security-and-response.mjs';
 import { workspaceSettingsBootstrapCache } from '../lib/cache-registry.mjs';
-import {
-  assertWorkspaceSettingsPatchBounds,
-  normalizeWatchlistPinsRelatedLimit
-} from '../modules/workspaces/settings-helpers.mjs';
+import { assertWorkspaceSettingsPatchBounds } from '../modules/workspaces/settings-helpers.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
+  DEFAULT_WORKSPACE_SETTINGS,
   parsePositiveWorkspaceId,
+  normalizeNewbornCadenceDays,
   normalizeTaxonomyRefreshDays,
-  normalizeTaxonomyAnnotationCooldownDays,
-  normalizeTaxonomyUnmappedRetryDays,
-  normalizeTaxonomyMinAnnotationPins,
   normalizeTaxonomyScopeIncludeRelated,
-  normalizeEmptyAnnotationRetryEnabled,
-  normalizeEmptyAnnotationRetryDays,
-  normalizeDefaultCapsuleMode,
+  normalizeWorkspacePinGraphRules,
   getWorkspaceSettingsBundle,
   buildZoneAGuardTelemetry
 } from '../modules/workspaces/context.mjs';
@@ -88,31 +82,26 @@ export async function buildEnrichedWorkspaceSettingsResponse(sql, workspaceId, {
   const pickBool = (k, d) => (typeof rawSettings?.[k] === 'boolean' ? rawSettings[k] : d);
   const rawMaxShards = Number(rawSettings?.auth_max_concurrent_shards_per_cookie);
   const authMaxConcurrentShardsPerCookie = Number.isInteger(rawMaxShards) && rawMaxShards >= 0 && rawMaxShards <= 20 ? rawMaxShards : 4;
-  const {
-    cookie_enc: _ce, cookie_fingerprint: _cf, rawCookie: _r, cookie: _c,
-    has_cookie: _hc, cookie_health: _ch, cookie_checked_at: _cca, cookie_last_error: _cle,
-    pool_size: _ps, enabled_count: _ec, healthy_count: _hlc, cooling_count: _cc, expired_count: _exc,
-    execution_mode: _em, related_pins_status: _rps, default_taxonomy_refresh_days: _dtrd,
-    ...safeRaw
-  } = isPlainObj(rawSettings) ? rawSettings : {};
+  const src = isPlainObj(rawSettings) ? rawSettings : {};
   const settings = {
-    ...safeRaw,
-    workspace_id: parsePositiveWorkspaceId(safeRaw.workspace_id) || numericWid,
+    workspace_id: parsePositiveWorkspaceId(src.workspace_id) || numericWid,
+    max_pin_age_days: Number(src.max_pin_age_days ?? DEFAULT_WORKSPACE_SETTINGS.max_pin_age_days),
+    min_repin_count: Number(src.min_repin_count ?? DEFAULT_WORKSPACE_SETTINGS.min_repin_count),
+    default_serp_top_n: Number(src.default_serp_top_n ?? DEFAULT_WORKSPACE_SETTINGS.default_serp_top_n),
+    auto_track_serp_creators: pickBool('auto_track_serp_creators', true),
     guest_only_discovery: pickBool('guest_only_discovery', false),
-    taxonomy_refresh_days: normalizeTaxonomyRefreshDays(rawSettings?.taxonomy_refresh_days, 7),
-    taxonomy_annotation_cooldown_days: normalizeTaxonomyAnnotationCooldownDays(rawSettings?.taxonomy_annotation_cooldown_days, 60),
-    taxonomy_unmapped_retry_days: normalizeTaxonomyUnmappedRetryDays(rawSettings?.taxonomy_unmapped_retry_days, 30),
-    taxonomy_min_annotation_pins: normalizeTaxonomyMinAnnotationPins(rawSettings?.taxonomy_min_annotation_pins, 1),
-    taxonomy_scope_include_related: normalizeTaxonomyScopeIncludeRelated(rawSettings?.taxonomy_scope_include_related, true),
-    empty_annotation_retry_enabled: normalizeEmptyAnnotationRetryEnabled(rawSettings?.empty_annotation_retry_enabled, true),
-    empty_annotation_retry_days: normalizeEmptyAnnotationRetryDays(rawSettings?.empty_annotation_retry_days, 7),
-    default_capsule_mode: normalizeDefaultCapsuleMode(rawSettings?.default_capsule_mode, 'smart_compound'),
+    default_newborn_cadence_days: normalizeNewbornCadenceDays(src.default_newborn_cadence_days, DEFAULT_WORKSPACE_SETTINGS.default_newborn_cadence_days),
+    taxonomy_refresh_days: normalizeTaxonomyRefreshDays(src.taxonomy_refresh_days, DEFAULT_WORKSPACE_SETTINGS.taxonomy_refresh_days),
+    taxonomy_scope_include_related: normalizeTaxonomyScopeIncludeRelated(src.taxonomy_scope_include_related, true),
     watchlist_daily_metrics_enabled: pickBool('watchlist_daily_metrics_enabled', true),
     watchlist_full_sweep_enabled: pickBool('watchlist_full_sweep_enabled', true),
-    watchlist_sweep_interval_days: Number(rawSettings?.watchlist_sweep_interval_days ?? 7),
+    watchlist_sweep_interval_days: Number(src.watchlist_sweep_interval_days ?? DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days),
     watchlist_pins_auto_related_enabled: pickBool('watchlist_pins_auto_related_enabled', false),
-    watchlist_pins_related_limit: normalizeWatchlistPinsRelatedLimit(rawSettings?.watchlist_pins_related_limit, 30),
-    auth_max_concurrent_shards_per_cookie: authMaxConcurrentShardsPerCookie
+    pin_graph_rules: normalizeWorkspacePinGraphRules(src.pin_graph_rules),
+    auth_max_concurrent_shards_per_cookie: authMaxConcurrentShardsPerCookie,
+    retention_enabled: pickBool('retention_enabled', false),
+    retention_days: Number(src.retention_days ?? DEFAULT_WORKSPACE_SETTINGS.retention_days),
+    ...(src.updated_at !== undefined ? { updated_at: src.updated_at } : {})
   };
   const zoneAGuard = bundle.zoneAGuard || buildZoneAGuardTelemetry([]);
   return {

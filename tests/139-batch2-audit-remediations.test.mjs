@@ -198,7 +198,8 @@ describe('139.3 [P1-2] Multi-Workspace Zero-Starvation in Global triggerDueNewbo
         const limitIdx = q.lastIndexOf('LIMIT');
         assert.ok(rnIdx > 0 && wsRankIdx > rnIdx && limitIdx > wsRankIdx, 'ROW_NUMBER() PARTITION BY workspace_id + ws_rank = 1 must execute strictly before LIMIT');
         assert.match(q, /NOT EXISTS\s*\(\s*SELECT 1 FROM newborn_runs nr_ws/i, 'Active rehunt workspaces must be excluded in SQL');
-        assert.match(q, /COALESCE\(wdr\.ws_runs_today,\s*0\)\s*<\s*LEAST\(50/i, 'Quota-exhausted workspaces must be excluded in SQL');
+        assert.match(q, /COALESCE\(wdr\.ws_runs_today,\s*0\)\s*<\s*\$\d+/i, 'Quota-exhausted workspaces must be excluded in SQL via internalized daily cap');
+        assert.equal(vals.includes(5), true, 'Internalized newborn_max_daily_campaigns=5 must be bound into SQL');
         const allCandidates = [...ws1Due, ...ws2Due].sort((a, b) => a.earliest_due.localeCompare(b.earliest_due));
         const seenWs = new Set();
         return allCandidates.filter((r) => {

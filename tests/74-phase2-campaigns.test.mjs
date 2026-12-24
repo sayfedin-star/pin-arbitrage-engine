@@ -63,7 +63,7 @@ describe('74. Pillar 2C — Server-Paginated Overview v10 (< 65 KiB), Weak ETag 
         const off = mLimOff ? Number(vals[Number(mLimOff[2]) - 1]) : 0;
         const sumRow = {
           total_unique_pins: stressPins.length, unique_creative_pins_count: stressPins.length,
-          active_pins_count: 100, vault_pins_count: 60, tracked_only_pins_count: 60, super_pins_count: 160,
+          active_pins_count: 100, vault_pins_count: 60,
           newborn_pins_count: 30, related_pins_count: 30, tracked_pins_count: 60, monopoly_domain_count: 15,
           monopoly_creator_count: 12, saves_24h_total: 2600, saves_24h_cov: 220, repins_24h_total: 660,
           repins_24h_cov: 220, saves_3d_total: 7800, saves_3d_cov: 220, repins_3d_total: 1980, repins_3d_cov: 220,
@@ -127,20 +127,17 @@ describe('74. Pillar 2C — Server-Paginated Overview v10 (< 65 KiB), Weak ETag 
   });
 });
 
-describe('74. Pillar 2C — Authentic 3d Competitor Reach, Tombstone Vault Parity, 7 Scopes + Keyword + 10 Sorts', () => {
-  it('computes authentic 3d competitor audience delta without lifetime/7d fallback, routes tombstones to Vault, and filters/sorts across full universe', async () => {
+describe('74. Pillar 2C — O(1) 3d Competitor Reach, Tombstone Vault Parity, 5 Scopes + Keyword + Linkless & 12 Sorts', () => {
+  it('computes authentic O(1) 3d competitor audience delta without lifetime/7d fallback, routes tombstones to Vault, and filters/sorts across full universe', async () => {
     const sqlNo3d = createMockSql((q) => {
       if (/FROM competitor_profiles cp/i.test(q)) {
-        return [{ id: 10, username: 'chefalpha', monthly_reach: 500000, delta_reach_24h: 1200, chs_latest_reach: 500000, chs_base_reach_3d: null, chs_has_3d_baseline: false, last_synced_at: '2026-12-10T00:00:00Z' }];
+        return [{ id: 10, username: 'chefalpha', monthly_reach: 500000, delta_reach_24h: 1200, delta_reach_3d: null, created_at: new Date().toISOString(), last_synced_at: '2026-12-10T00:00:00Z' }];
       }
       return [];
     });
     const sqlWith3d = createMockSql((q) => {
       if (/FROM competitor_profiles cp/i.test(q)) {
-        return [{ id: 10, username: 'chefalpha', monthly_reach: 500000, delta_reach_24h: 1200, chs_latest_reach: 500000, chs_base_reach_3d: 492000, chs_has_3d_baseline: true, last_synced_at: '2026-12-10T00:00:00Z' }];
-      }
-      if (/FROM domain_facts/i.test(q)) {
-        return [{ domain: 'youngblog.com', age_days: 180 }];
+        return [{ id: 10, username: 'chefalpha', monthly_reach: 500000, delta_reach_24h: 1200, delta_reach_3d: 8000, created_at: '2026-10-01T00:00:00Z', last_synced_at: '2026-12-10T00:00:00Z' }];
       }
       return [];
     });
@@ -188,13 +185,14 @@ describe('74. Pillar 2C — Authentic 3d Competitor Reach, Tombstone Vault Parit
     const mat = await buildFolderCrossoverMatrix({ sql: sqlWith3d, ...baseMatArgs });
     assert.deepEqual([mat.summary.competitor_audience_gains['3d'], mat.summary.competitor_audience_gains['24h']], [8000, 1200]);
     const sc = mat.summary.scope_counts;
-    assert.deepEqual([sc.active_only, sc.vault_only, sc.tracked_only, sc.super_only, sc.newborn_only, sc.related_only], [1, 1, 2, 1, 1, 1]);
+    assert.deepEqual([sc.active_only, sc.vault_only, sc.newborn_only, sc.related_only], [1, 1, 1, 1]);
+    assert.equal('tracked_only' in sc || 'super_only' in sc, false);
 
     const wireView = sliceFolderCrossoverResponse(mat, parseCrossoverQueryOptions({ page: 1, page_size: 25 }));
     assert.equal(wireView.all_pins.length, 4);
     assert.equal(wireView.all_pins.find((p) => p.pin_id === '100000000002')?.rankings[0]?.is_displaced, true);
 
-    // SQL Filter & Sort pushdown contract across 7 scopes, dynamic keyword, entity/tag/signal/search & all 11 sorts
+    // SQL Filter & Sort pushdown contract across 5 scopes, dynamic keyword, entity/tag/linkless/search & all 12 sorts
     const captureFilter = async (raw) => {
       const m = createMockSql(() => []);
       await m`SELECT 1 FROM base_pins bp WHERE ${buildCrossoverSqlFilterWhere(m, parseCrossoverQueryOptions(raw))}`;
@@ -207,17 +205,19 @@ describe('74. Pillar 2C — Authentic 3d Competitor Reach, Tombstone Vault Parit
     };
     assert.match((await captureFilter({ scope: 'active_only' })).sql, /bp\.has_active_rank = TRUE AND bp\.is_deleted = FALSE/i);
     assert.match((await captureFilter({ scope: 'vault_only' })).sql, /bp\.has_active_rank = FALSE AND bp\.has_vault_rank = TRUE/i);
-    assert.match((await captureFilter({ scope: 'tracked_only' })).sql, /bp\.is_tracked_pin = TRUE/i);
+    assert.match((await captureFilter({ scope: 'newborn_only' })).sql, /bp\.is_newborn_tracked = TRUE/i);
+    assert.match((await captureFilter({ scope: 'related_only' })).sql, /'related' = ANY\(bp\.tracked_sources\)/i);
     const dynKw = await captureFilter({ scope: 'easy dinner' });
     assert.match(dynKw.sql, /= ANY\(bp\.kw_lower_arr\) OR LOWER\(COALESCE\(bp\.newborn_seed_query/i);
     assert.ok(dynKw.values.includes('easy dinner'));
-    const sigs = await captureFilter({ tag: 'high protein', domain: 'youngblog.com', creator: 'chefalpha', linkless: 'true', surging_24h: 'true', fresh: 'true', young_domains: 'true', q: 'keto' });
-    assert.match(sigs.sql, /jsonb_array_elements\(bp\.visual_annotations\)[\s\S]*bp\.is_surging_fast = TRUE[\s\S]*bp\.pin_age_days <= 14[\s\S]*bp\.is_breakout_baby_domain = TRUE[\s\S]*bp\.is_vacuum_pin = TRUE/i);
+    const filt = await captureFilter({ tag: 'high protein', domain: '__linkless__', creator: 'chefalpha', q: 'keto' });
+    assert.match(filt.sql, /bp\.is_linkless = TRUE OR LOWER\(BTRIM\(COALESCE\(bp\.domain, ''\)\)\) IN \('', 'uploaded by user', 'uploaded-by-user', 'organic'\)[\s\S]*jsonb_array_elements\(bp\.visual_annotations\)/i);
     assert.match(await captureOrder('velocity_desc', '3d'), /bp\.fast_gains_3d DESC NULLS LAST,\s*bp\.fast_vel_24h DESC NULLS LAST/i);
     assert.match(await captureOrder('repins_24h_desc', '3d'), /bp\.fast_repins_3d DESC NULLS LAST,\s*bp\.fast_repins_24h DESC NULLS LAST/i);
+    assert.match(await captureOrder('linkless_first', '24h'), /CASE WHEN \(bp\.is_linkless = TRUE[\s\S]*THEN 0 ELSE 1 END ASC,\s*bp\.fast_vel_24h DESC NULLS LAST/i);
     assert.match(await captureOrder('saves_asc'), /bp\.save_count ASC NULLS LAST/i);
     assert.match(await captureOrder('title_asc'), /LOWER\(COALESCE\(bp\.title, ''\)\) ASC/i);
-    for (const sortMode of ['velocity_desc', 'repins_24h_desc', 'saves_desc', 'saves_asc', 'pin_age_asc', 'pin_age_desc', 'folder_age_desc', 'folder_age_asc', 'rank_asc', 'overlap_desc', 'title_asc']) {
+    for (const sortMode of ['velocity_desc', 'repins_24h_desc', 'saves_desc', 'saves_asc', 'linkless_first', 'pin_age_asc', 'pin_age_desc', 'folder_age_desc', 'folder_age_asc', 'rank_asc', 'overlap_desc', 'title_asc']) {
       assert.match(await captureOrder(sortMode, '24h'), /bp\.pin_id ASC/i, `Sort mode ${sortMode} must keep deterministic pin_id tiebreak`);
     }
   });
@@ -387,7 +387,7 @@ describe('74. Pillar 2C — Unified Hydrated Pin Graph Seeds, Header First-Paint
     }
     assert.match(readSql.calls[0].sql, /LIMIT\s+3[\s\S]*AS\s+keywords_preview/i, 'keywords_preview SQL must cap to LIMIT 3');
     const pgErr = Object.assign(new Error('column does not exist'), { code: '42703' });
-    for (const failRe of [/FROM pins_daily_metrics m/i, /FROM domain_facts/i, /FROM competitor_profiles cp/i]) {
+    for (const failRe of [/FROM pins_daily_metrics m/i, /FROM competitor_profiles cp/i, /creator_attribution/i]) {
       invalidateFolderCache(89, 1);
       const badSql = createMockSql((q) => {
         if (failRe.test(q)) throw pgErr;

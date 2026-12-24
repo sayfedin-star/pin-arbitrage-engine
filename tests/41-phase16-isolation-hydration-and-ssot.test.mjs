@@ -277,24 +277,26 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
     }
   });
 
-  it('P1-3: Multi-dimensional Fleet sharding honors workspace_settings.extraction_targets and surface alias overrides', async () => {
+  it('P1-3: Multi-dimensional Fleet sharding honors live workspace settings (guest_only_discovery, engine_mode) and per-run surface alias overrides', async () => {
     const wsSettings = {
-      extraction_targets: { search: { enabled: false, max_pages: 5 }, idea_page: { enabled: true, max_pages: 3 }, boards: { enabled: true, max_pages: 2 } }
+      guest_only_discovery: true,
+      pin_graph_rules: { engine_mode: 'both' }
     };
 
     const folded = foldWorkspaceTargetsIntoFleetOverrides({}, wsSettings);
-    assert.equal(folded.discovery.surfaces.pin_serp_capsules.enabled, false);
-    assert.equal(folded.discovery.surfaces.ideas_feeds.enabled, true);
+    assert.equal(folded.discovery.guest_only_discovery, true);
+    assert.equal(folded.discovery.related_engine_mode, 'both');
 
-    const plan = planNewbornFleetShards({ keywords: ['cozy kitchen', 'modern bathroom'], requestedShards: 8, settingsOverrides: null, workspaceSettings: wsSettings });
+    const perRunOv = { discovery: { surfaces: { search: { enabled: false }, idea_page: { enabled: true }, boards: { enabled: true } } } };
+    const plan = planNewbornFleetShards({ keywords: ['cozy kitchen', 'modern bathroom'], requestedShards: 8, settingsOverrides: perRunOv, workspaceSettings: wsSettings });
     assert.equal(plan.strategy, 'multi_dimensional');
     assert.equal(plan.units.filter((u) => u.type === 'pin_serp_capsules').length, 0);
-    assert.equal(plan.settingsOverrides?.discovery?.surfaces?.pin_serp_capsules?.enabled, false);
+    assert.equal(plan.settingsOverrides?.discovery?.guest_only_discovery, true);
 
     const aliasPlan = planNewbornFleetShards({
       keywords: ['cozy kitchen'], requestedShards: 6,
       settingsOverrides: { discovery: { enabled_surfaces: ['boards'] } },
-      workspaceSettings: { extraction_targets: { search: { enabled: true }, idea_page: { enabled: true }, boards: { enabled: true } } }
+      workspaceSettings: wsSettings
     });
     assert.deepEqual([aliasPlan.units.some((u) => u.type === 'pin_serp_capsules'), aliasPlan.units.some((u) => u.type === 'ideas_feeds'), aliasPlan.units.some((u) => u.type === 'query_boards_slice')], [false, false, true]);
 
@@ -308,29 +310,30 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
       return [];
     });
     await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
-      await createFleetBackedNewbornRun(fleetSql, { workspaceId: 1, seedQueries: ['cozy kitchen'], env: { GITHUB_TOKEN: 'ghp_test_token', GITHUB_REPOSITORY: 'owner/repo' } });
+      await createFleetBackedNewbornRun(fleetSql, { workspaceId: 1, seedQueries: ['cozy kitchen'], settingsOverrides: perRunOv, env: { GITHUB_TOKEN: 'ghp_test_token', GITHUB_REPOSITORY: 'owner/repo' } });
     });
-    assert.equal(persistedConfig?.discovery?.surfaces?.pin_serp_capsules?.enabled, false);
+    assert.equal(persistedConfig?.discovery?.guest_only_discovery, true);
+    assert.equal(persistedConfig?.discovery?.surfaces?.search?.enabled, false);
   });
 
-  it('P1-4: Standalone seed_deep staging & standalone dedup reuse strictly honor workspace_settings.pin_graph_rules', async () => {
-    const customWsRules = { min_repins: 5000, min_saves: 0, max_pin_age_days: 60, seed_dedup_days: 30, engine_mode: 'seo_pure' };
+  it('P1-4: Standalone seed_deep staging & standalone dedup reuse honor workspace pin_graph_rules + internalized 14d dedup', async () => {
+    const customWsRules = { min_repins: 5000, min_saves: 0, max_pin_age_days: 60, engine_mode: 'seo_pure' };
     const stagedPinIds = [];
     let observedDedupDays = null;
     const sql = createMockSql((q, vals) => {
       if (q.includes('FROM workspace_settings')) return [{ workspace_id: 1, pin_graph_rules: customWsRules }];
-      if (q.includes('WITH seed_history')) { observedDedupDays = vals.find((v) => Number(v) === 30) ?? null; return [{ pin_id: '100000000001', last_crawled_at: '2026-11-20T00:00:00.000Z' }]; }
+      if (q.includes('WITH seed_history')) { observedDedupDays = vals.find((v) => Number(v) === 14) ?? null; return [{ pin_id: '100000000001', last_crawled_at: '2026-11-28T00:00:00.000Z' }]; }
       if (q.includes('FROM candidate_graph_nodes')) {
         return [
-          { seed_pin_id: '100000000001', candidate_pin_id: '710000000001', repins: 2000, saves: 3000, pin_created_at: '2026-12-01T00:00:00.000Z', extracted_at: '2026-11-20T00:00:00.000Z' },
-          { seed_pin_id: '100000000001', candidate_pin_id: '710000000002', repins: 6200, saves: 9000, pin_created_at: '2026-12-01T00:00:00.000Z', extracted_at: '2026-11-20T00:00:00.000Z' }
+          { seed_pin_id: '100000000001', candidate_pin_id: '710000000001', repins: 2000, saves: 3000, pin_created_at: '2026-12-01T00:00:00.000Z', extracted_at: '2026-11-28T00:00:00.000Z' },
+          { seed_pin_id: '100000000001', candidate_pin_id: '710000000002', repins: 6200, saves: 9000, pin_created_at: '2026-12-01T00:00:00.000Z', extracted_at: '2026-11-28T00:00:00.000Z' }
         ];
       }
       if (q.includes('INSERT INTO universal_master_pins') && q.includes('jsonb_to_recordset')) { for (const r of (vals.map(unwrapJsonbVal).find((v) => Array.isArray(v)) || [])) stagedPinIds.push(r.pin_id); }
       return [];
     });
     const dedup = await evaluateStandaloneSeedDedup(sql, { pin_id: '100000000001', workspace_id: 1, label: 'Standalone Seed' }, { nowMs: Date.parse('2026-12-08T00:00:00Z') });
-    assert.deepEqual([dedup.skipHttpCrawl, Number(observedDedupDays), stagedPinIds], [true, 30, ['710000000002']]);
+    assert.deepEqual([dedup.skipHttpCrawl, Number(observedDedupDays), stagedPinIds], [true, 14, ['710000000002']]);
 
     stagedPinIds.length = 0;
     await finalizeCrawledSeedStaging(sql, {
@@ -407,7 +410,7 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
     assert.deepEqual([normalizePinGraphRules({ seed_dedup_days: 0 }).seed_dedup_days, normalizePinGraphRules({ seed_dedup_days: 999 }).seed_dedup_days], [1, 365]);
     assert.throws(() => sanitizeFolderPinGraphRules({ seed_dedup_days: 0 }), /positive finite number/i);
     assert.deepEqual([sanitizeFolderPinGraphRules({ seed_dedup_days: 1 }).seed_dedup_days, sanitizeFolderPinGraphRules({ seed_dedup_days: 999 }).seed_dedup_days], [1, 365]);
-    assert.deepEqual([mergeCampaignPinGraphRules({ seed_dedup_days: 0 }, {}).seed_dedup_days, mergeCampaignPinGraphRules({ seed_dedup_days: 999 }, {}).seed_dedup_days], [1, 365]);
+    assert.deepEqual([mergeCampaignPinGraphRules({ seed_dedup_days: 0 }, {}).seed_dedup_days, mergeCampaignPinGraphRules({}, { seed_dedup_days: 0 }).seed_dedup_days, mergeCampaignPinGraphRules({}, { seed_dedup_days: 999 }).seed_dedup_days], [14, 1, 365]);
   });
 
   it('P1-1A, P1-3A & P2-4A: UMP NULL-repin hydration, Fleet shard enabled_surfaces/alias isolation & clearZoneACookie SSOT', runPhase16VerifierEdgeCaseTests);

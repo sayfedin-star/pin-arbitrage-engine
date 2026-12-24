@@ -322,20 +322,22 @@ describe('44.3 Phase 3 Objective 3: Bounded Lifecycle Handle & Bounded PG Pool',
 });
 
 describe('44.4 Phase 3 Objective 3: Watchlist/Related 0-Candidate Stamping, Dynamic Dedup Days, Rollback & Drain', () => {
-  it('uses dynamic seed_dedup_days SQL in fetchDueWatchlistPinSeeds & fetchDueOwnedClusterSeeds and stamps clean 0-candidate completions only', async () => {
+  it('uses internalized 14d seed_dedup_days SQL in fetchDueWatchlistPinSeeds & fetchDueOwnedClusterSeeds and stamps clean 0-candidate completions only', async () => {
     const wlSql = createMockSql(() => []);
     await fetchDueWatchlistPinSeeds(wlSql, { workspaceId: 2, shardIdx: 0, shardTotal: 3 });
-    const wlQuery = wlSql.calls.find((c) => /FROM workspace_watchlist w/i.test(c.sql))?.sql || '';
-    assert.match(wlQuery, /MAKE_INTERVAL\(/i);
-    assert.match(wlQuery, /seed_dedup_days/i);
+    const wlCall = wlSql.calls.find((c) => /FROM workspace_watchlist w/i.test(c.sql));
+    const wlQuery = wlCall?.sql || '';
+    assert.match(wlQuery, /MAKE_INTERVAL\(days\s*=>\s*\$\d+::int\)/i);
+    assert.equal(wlCall?.values.includes(14), true);
     assert.equal(/INTERVAL\s+'14 DAYS'/i.test(wlQuery), false);
 
     const ownedSql = createMockSql(() => []);
     await fetchDueOwnedClusterSeeds(ownedSql, { shardIdx: 0, shardTotal: 3 });
-    const ownedQuery = ownedSql.calls.find((c) => /FROM cluster_seeds cs/i.test(c.sql))?.sql || '';
+    const ownedCall = ownedSql.calls.find((c) => /FROM cluster_seeds cs/i.test(c.sql));
+    const ownedQuery = ownedCall?.sql || '';
     assert.match(ownedQuery, /LEFT JOIN workspace_settings ws/i);
-    assert.match(ownedQuery, /MAKE_INTERVAL\(/i);
-    assert.match(ownedQuery, /seed_dedup_days/i);
+    assert.match(ownedQuery, /MAKE_INTERVAL\(days\s*=>\s*\$\d+::int\)/i);
+    assert.equal(ownedCall?.values[0], 14);
     assert.equal(/INTERVAL\s+'14 DAYS'/i.test(ownedQuery), false);
 
     const cleanSql = createMockSql((q) => (/FROM workspace_settings/i.test(q) ? [{ workspace_id: 2, pin_graph_rules: { engine_mode: 'personalized' } }] : []));
@@ -461,7 +463,7 @@ describe('44.4 Phase 3 Objective 3: Watchlist/Related 0-Candidate Stamping, Dyna
       assert.equal(dispatchedBodies.length, 1);
       assert.equal(dispatchedBodies[0].body.inputs.mode, 'seed_deep');
       assert.equal(dispatchedBodies[0].body.inputs.seed_pin_id, '100000000041,100000000042');
-      assert.equal(dispatchedBodies[0].body.inputs.max_pages, '12');
+      assert.equal(dispatchedBodies[0].body.inputs.max_pages, '20');
     } finally {
       await triggerApp.close();
     }

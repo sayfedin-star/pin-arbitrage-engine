@@ -14,7 +14,7 @@ import {
 } from './cluster-intel-staging-batch.mjs';
 import { isValidPinId, redactSecrets } from '../../src/http/security-and-response.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
-import { getWorkspaceSettings, parsePositiveWorkspaceId } from '../../src/modules/workspaces/context.mjs';
+import { WORKSPACE_OPERATIONAL_DEFAULTS, getWorkspaceSettings, parsePositiveWorkspaceId } from '../../src/modules/workspaces/context.mjs';
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
 import {
   mergeCampaignPinGraphRules,
@@ -73,13 +73,14 @@ export async function fetchDueWatchlistPinSeeds(dbSql, {
   const wid = parsePositiveWorkspaceId(workspaceId);
   const effShardTot = Number.isInteger(Number(shardTotal)) && Number(shardTotal) > 0 ? Number(shardTotal) : 20;
   const lim = Math.max(1, Math.min(10000, Number(limit) || 5000));
+  const pinLimitPerWs = WORKSPACE_OPERATIONAL_DEFAULTS.watchlist_pins_related_limit;
+  const dedupDays = WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules.seed_dedup_days;
   const rows = await dbSql`
     WITH ranked_due AS (
       SELECT
         w.workspace_id, w.entity_key AS pin_id,
         COALESCE(NULLIF(BTRIM(ump.title), ''), 'Watchlist Pin ' || w.entity_key) AS label,
         cs.last_crawled_at, ws.pin_graph_rules, w.last_swept_at, w.created_at,
-        COALESCE(ws.watchlist_pins_related_limit, 30) AS ws_pin_limit,
         ROW_NUMBER() OVER (
           PARTITION BY w.workspace_id
           ORDER BY w.last_swept_at ASC NULLS FIRST, w.created_at ASC, w.entity_key ASC
@@ -91,16 +92,12 @@ export async function fetchDueWatchlistPinSeeds(dbSql, {
       WHERE w.entity_type = 'pin' AND w.is_paused = FALSE
         AND ((${wid}::int IS NOT NULL AND w.workspace_id = ${wid}::int)
           OR (${wid}::int IS NULL AND COALESCE(ws.watchlist_pins_auto_related_enabled, FALSE) = TRUE))
-        AND (w.last_swept_at IS NULL OR w.last_swept_at < NOW() - MAKE_INTERVAL(
-          days => CASE WHEN (ws.pin_graph_rules->>'seed_dedup_days') ~ '^[0-9]+$'
-            THEN GREATEST(1, LEAST(365, COALESCE(NULLIF((ws.pin_graph_rules->>'seed_dedup_days')::int, 0), 14)))
-            ELSE 14 END
-        ))
+        AND (w.last_swept_at IS NULL OR w.last_swept_at < NOW() - MAKE_INTERVAL(days => ${dedupDays}::int))
         AND (cs.crawl_lease_until IS NULL OR cs.crawl_lease_until < NOW())
     )
     SELECT r.workspace_id, r.pin_id, r.label, r.last_crawled_at, r.pin_graph_rules
     FROM ranked_due r
-    WHERE r.ws_rn <= r.ws_pin_limit
+    WHERE r.ws_rn <= ${pinLimitPerWs}
       AND (${shardIdx}::int IS NULL OR ${shardModSql(dbSql, 'r.pin_id', shardIdx ?? 0, effShardTot)})
     ORDER BY r.last_swept_at ASC NULLS FIRST, r.created_at ASC, r.pin_id ASC
     LIMIT ${lim};

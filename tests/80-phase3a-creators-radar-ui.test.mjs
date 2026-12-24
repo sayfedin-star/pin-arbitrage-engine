@@ -445,7 +445,7 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
       pathname: '/campaigns/15/creators',
       fetchImpl: async (url, method) => (url.startsWith('/api/folders/15/creators') && method === 'GET'
         ? makeJsonRes({
-          success: true, folder_id: 15, auto_discover_creators: true, vault_scope: 'high_signal',
+          success: true, folder_id: 15, auto_track_serp_creators: true, vault_scope: 'high_signal',
           creators: Array.from({ length: 10 }, (_, i) => ({
             id: i === 0 ? 'serp_auto_0' : String(100 + i), competitor_id: i === 0 ? null : (100 + i),
             username: i === 0 ? 'auto_0' : `linked_${i}`, campaign_pins_count: 5 + i,

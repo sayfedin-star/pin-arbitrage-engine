@@ -209,10 +209,7 @@ export function formatDisplacedPinRow(pin, { domainlessTop10Count = 0, medianTop
     pin.daily_repin_velocity = null;
     pin.delta_saves_24h = null;
     pin.delta_repins_24h = null;
-    if ('gains_5d' in pin) pin.gains_5d = null;
     if ('gains_7d' in pin) pin.gains_7d = null;
-    if ('gains_10d' in pin) pin.gains_10d = null;
-    if ('gains_15d' in pin) pin.gains_15d = null;
   } else {
     const rawVel = pin.daily_save_velocity !== undefined ? pin.daily_save_velocity : pin.calculated_velocity;
     pin.daily_save_velocity = toNullableNumber(rawVel);

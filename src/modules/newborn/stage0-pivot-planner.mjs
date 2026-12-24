@@ -15,6 +15,7 @@ import {
   toRelativeIdeaSourceUrl,
   selectDistinctPivotQueries
 } from './surface-ideas-metadata.mjs';
+import { WORKSPACE_OPERATIONAL_DEFAULTS } from '../workspaces/context.mjs';
 import { applyCookieAwareShardCap, getWorkspaceCookiePoolSummary } from '../workspaces/cookie-pool.mjs';
 import {
   planNewbornFleetShards,
@@ -114,9 +115,8 @@ export async function planAndPersistStage0WorkItems(sql, {
     NATURAL_IPSF_PAGE_SIZE,
     Math.min(1000, Math.round(Number(
       settingsOverrides?.discovery?.surfaces?.ideas_feeds?.target_pins
-      ?? workspaceSettings?.extraction_targets?.idea_page?.target_pins
-      ?? 250
-    ) || 250))
+      ?? WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets.idea_page.target_pins
+    ) || WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets.idea_page.target_pins))
   );
   const maxPivotsPerSeed = Math.min(MAX_IDEA_AUTO_PIVOTS, Math.max(1, Math.floor(ideaPinTarget / NATURAL_IPSF_PAGE_SIZE)));
 

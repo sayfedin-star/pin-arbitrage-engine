@@ -9,8 +9,8 @@ import { parseStrictFiniteNumber } from '../../lib/validators.mjs';
 import {
   VALID_RELATED_PIN_ENGINE_MODES,
   MAX_DISMISSED_CREATOR_HANDLES,
-  DEFAULT_PIN_GRAPH_RULES,
-  clampSettingsInt as clampInt,
+  WORKSPACE_OPERATIONAL_DEFAULTS,
+  DEFAULT_WORKSPACE_PIN_GRAPH_RULES,
   normalizeDiscreteInt,
   normalizeStrictBool,
   normalizeEmptyAnnotationRetryEnabled,
@@ -18,6 +18,7 @@ import {
   isStage1AnnotationCheckSatisfied,
   buildStage1DeepDnaMetaPatch,
   normalizeRelatedPinEngineMode,
+  normalizeWorkspacePinGraphRules,
   normalizePinGraphRules,
   normalizeDismissedCreatorHandles,
   DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC,
@@ -29,11 +30,13 @@ export { parseStrictPositiveInt as parsePositiveWorkspaceId } from '../../lib/va
 export {
   VALID_RELATED_PIN_ENGINE_MODES,
   MAX_DISMISSED_CREATOR_HANDLES,
+  WORKSPACE_OPERATIONAL_DEFAULTS,
   normalizeEmptyAnnotationRetryEnabled,
   normalizeEmptyAnnotationRetryDays,
   isStage1AnnotationCheckSatisfied,
   buildStage1DeepDnaMetaPatch,
   normalizeRelatedPinEngineMode,
+  normalizeWorkspacePinGraphRules,
   normalizePinGraphRules,
   normalizeDismissedCreatorHandles,
   DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC,
@@ -51,8 +54,6 @@ const VALID_WATCHLIST_SWEEP_INTERVALS = Object.freeze([7, 14, 21, 30]);
 const VALID_NEWBORN_CADENCE_DAYS = Object.freeze([0, 7, 10, 14, 30]);
 export const VALID_TAXONOMY_REFRESH_DAYS = Object.freeze([0, 7, 14, 30]);
 const VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS = Object.freeze([14, 30, 60, 90]);
-const VALID_TAXONOMY_UNMAPPED_RETRY_DAYS = Object.freeze([14, 30, 60, 90]);
-const VALID_TAXONOMY_MIN_ANNOTATION_PINS = Object.freeze([1, 2, 3, 5]);
 export const VALID_DEFAULT_CAPSULE_MODES = Object.freeze(['smart_compound', 'raw_capsule']);
 
 export const EXTRACTION_TARGET_BOUNDS = Object.freeze({
@@ -67,33 +68,18 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   workspace_id: DEFAULT_WORKSPACE_ID,
   max_pin_age_days: 30,
   min_repin_count: 1500,
-  min_save_count: 0,
   default_serp_top_n: 25,
   auto_track_serp_creators: true,
   guest_only_discovery: false,
   default_newborn_cadence_days: 10,
   taxonomy_refresh_days: 7,
-  taxonomy_annotation_cooldown_days: 60,
-  taxonomy_unmapped_retry_days: 30,
-  taxonomy_min_annotation_pins: 1,
   taxonomy_scope_include_related: true,
-  empty_annotation_retry_enabled: true,
-  empty_annotation_retry_days: 7,
   watchlist_daily_metrics_enabled: true,
   watchlist_full_sweep_enabled: true,
   watchlist_sweep_interval_days: 7,
   watchlist_pins_auto_related_enabled: false,
-  watchlist_pins_related_limit: 30,
-  default_capsule_mode: 'smart_compound',
-  extraction_targets: {
-    search: { enabled: true, target_pins: 500 },
-    boards: { enabled: true, max_boards_per_keyword: 5, target_pins_per_board: 100 },
-    idea_page: { enabled: true, target_pins: 250 },
-    home_feed: { enabled: false, target_pins: 250 }
-  },
-  pin_graph_rules: { ...DEFAULT_PIN_GRAPH_RULES },
+  pin_graph_rules: DEFAULT_WORKSPACE_PIN_GRAPH_RULES,
   auth_max_concurrent_shards_per_cookie: 4,
-  newborn_max_daily_campaigns: 5,
   retention_enabled: false,
   retention_days: 95
 });
@@ -141,14 +127,6 @@ export function normalizeWatchlistSweepInterval(raw, fallback = 7) {
 }
 
 /**
- * Clamps `watchlist_pins_related_limit` strictly to `[10, 50]` (default `30`), matching migration 004 CHECK.
- */
-export function normalizeWatchlistPinsRelatedLimit(raw, fallback = 30) {
-  const safeFallback = clampInt(fallback, 30, 10, 50);
-  return clampInt(raw, safeFallback, 10, 50);
-}
-
-/**
  * Validates/snaps periodic Newborn re-hunt cadence against `[0, 7, 10, 14, 30]` days
  * (`0` = Once Only, default `10`). When `allowNull = true`, preserves `null` (inherit).
  */
@@ -174,88 +152,37 @@ export function normalizeTaxonomyAnnotationCooldownDays(raw, fallback = 60, opts
   return normalizeDiscreteInt(raw, fallback, VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS, 'taxonomy_annotation_cooldown_days', opts);
 }
 
-export function normalizeTaxonomyUnmappedRetryDays(raw, fallback = 30, opts = {}) {
-  return normalizeDiscreteInt(raw, fallback, VALID_TAXONOMY_UNMAPPED_RETRY_DAYS, 'taxonomy_unmapped_retry_days', opts);
-}
-
-export function normalizeTaxonomyMinAnnotationPins(raw, fallback = 1, opts = {}) {
-  return normalizeDiscreteInt(raw, fallback, VALID_TAXONOMY_MIN_ANNOTATION_PINS, 'taxonomy_min_annotation_pins', opts);
-}
-
 export function normalizeTaxonomyScopeIncludeRelated(raw, fallback = true, opts = {}) {
   return normalizeStrictBool(raw, fallback, 'taxonomy_scope_include_related', opts);
 }
 
-export function normalizeDefaultCapsuleMode(raw, fallback = 'smart_compound', { strict = false } = {}) {
-  const safeFb = VALID_DEFAULT_CAPSULE_MODES.includes(String(fallback || '').trim().toLowerCase()) ? String(fallback).trim().toLowerCase() : 'smart_compound';
-  if (raw === undefined) return safeFb;
-  const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  if (!clean || !VALID_DEFAULT_CAPSULE_MODES.includes(clean)) {
-    if (strict) {
-      throw Object.assign(new Error(`Invalid default_capsule_mode. Allowed values: ${VALID_DEFAULT_CAPSULE_MODES.join(', ')}`), { status: 400, statusCode: 400 });
-    }
-    return safeFb;
-  }
-  return clean;
-}
-
-export function normalizeExtractionTargets(raw = {}, base = DEFAULT_WORKSPACE_SETTINGS.extraction_targets) {
-  const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
-  const fallback = (base && typeof base === 'object') ? base : DEFAULT_WORKSPACE_SETTINGS.extraction_targets;
-  const normBool = (v, fb) => (typeof v === 'boolean' ? v : fb);
-
-  const mkTarget = (key, defaultObj, minPins, maxPins, { withEnabled = true } = {}) => {
-    const baseSub = (fallback[key] && typeof fallback[key] === 'object') ? fallback[key] : defaultObj;
-    const patchSub = (src[key] && typeof src[key] === 'object') ? src[key] : {};
-    const targetPins = clampInt(patchSub.target_pins, baseSub.target_pins ?? defaultObj.target_pins, minPins, maxPins);
-    return withEnabled
-      ? { enabled: normBool(patchSub.enabled, normBool(baseSub.enabled, defaultObj.enabled)), target_pins: targetPins }
-      : { target_pins: targetPins };
-  };
-
-  const baseBoards = (fallback.boards && typeof fallback.boards === 'object')
-    ? fallback.boards
-    : DEFAULT_WORKSPACE_SETTINGS.extraction_targets.boards;
-  const patchBoards = (src.boards && typeof src.boards === 'object') ? src.boards : {};
-
-  return {
-    search: mkTarget('search', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.search, EXTRACTION_TARGET_BOUNDS.search.min, EXTRACTION_TARGET_BOUNDS.search.max),
-    boards: {
-      enabled: normBool(patchBoards.enabled, normBool(baseBoards.enabled, true)),
-      max_boards_per_keyword: clampInt(patchBoards.max_boards_per_keyword, baseBoards.max_boards_per_keyword ?? 5, EXTRACTION_TARGET_BOUNDS.boards_max_boards_per_keyword.min, EXTRACTION_TARGET_BOUNDS.boards_max_boards_per_keyword.max),
-      target_pins_per_board: clampInt(patchBoards.target_pins_per_board, baseBoards.target_pins_per_board ?? 100, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.min, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.max)
-    },
-    idea_page: mkTarget('idea_page', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.idea_page, EXTRACTION_TARGET_BOUNDS.idea_page.min, EXTRACTION_TARGET_BOUNDS.idea_page.max),
-    home_feed: mkTarget('home_feed', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.home_feed, EXTRACTION_TARGET_BOUNDS.home_feed.min, EXTRACTION_TARGET_BOUNDS.home_feed.max)
-  };
-}
-
+const RETIRED_WORKSPACE_SETTING_KEYS = Object.freeze([
+  'min_save_count',
+  'default_capsule_mode',
+  'newborn_max_daily_campaigns',
+  'extraction_targets',
+  'watchlist_pins_related_limit',
+  'taxonomy_annotation_cooldown_days',
+  'taxonomy_unmapped_retry_days',
+  'taxonomy_min_annotation_pins',
+  'empty_annotation_retry_enabled',
+  'empty_annotation_retry_days'
+]);
+const RETIRED_PIN_GRAPH_RULE_KEYS = Object.freeze(['match_mode', 'max_pages', 'seed_dedup_days']);
 const WORKSPACE_SETTINGS_INT_BOUNDS = Object.freeze({
   default_serp_top_n: Object.freeze([5, 50]),
-  watchlist_pins_related_limit: Object.freeze([10, 50]),
   max_pin_age_days: Object.freeze([1, 3650]),
   min_repin_count: Object.freeze([0, 10_000_000]),
-  min_save_count: Object.freeze([0, 10_000_000]),
   auth_max_concurrent_shards_per_cookie: Object.freeze([0, 20]),
-  newborn_max_daily_campaigns: Object.freeze([1, 50]),
   retention_days: Object.freeze([30, 3650])
 });
 const PIN_GRAPH_INT_BOUNDS = Object.freeze({
-  min_saves: [0, 10_000_000], min_repins: [0, 10_000_000], max_pin_age_days: [1, 3650], max_pages: [1, 200], seed_dedup_days: [1, 365]
+  min_saves: [0, 10_000_000], min_repins: [0, 10_000_000], max_pin_age_days: [1, 3650]
 });
-const EXT_SURFACE_BOUNDS = Object.freeze({
-  search: { target_pins: EXTRACTION_TARGET_BOUNDS.search },
-  boards: { max_boards_per_keyword: EXTRACTION_TARGET_BOUNDS.boards_max_boards_per_keyword, target_pins_per_board: EXTRACTION_TARGET_BOUNDS.boards_pins_per_board },
-  idea_page: { target_pins: EXTRACTION_TARGET_BOUNDS.idea_page },
-  home_feed: { target_pins: EXTRACTION_TARGET_BOUNDS.home_feed }
-});
-const VALID_MATCH_MODES = Object.freeze(['all', 'any']);
 const STRICT = { strict: true };
 const EXT_TAXONOMY_VALIDATORS = Object.freeze([
-  ['taxonomy_refresh_days', normalizeTaxonomyRefreshDays], ['taxonomy_annotation_cooldown_days', normalizeTaxonomyAnnotationCooldownDays],
-  ['taxonomy_unmapped_retry_days', normalizeTaxonomyUnmappedRetryDays], ['taxonomy_min_annotation_pins', normalizeTaxonomyMinAnnotationPins],
-  ['taxonomy_scope_include_related', normalizeTaxonomyScopeIncludeRelated], ['empty_annotation_retry_enabled', normalizeEmptyAnnotationRetryEnabled],
-  ['empty_annotation_retry_days', normalizeEmptyAnnotationRetryDays], ['default_capsule_mode', normalizeDefaultCapsuleMode]
+  ['taxonomy_refresh_days', normalizeTaxonomyRefreshDays],
+  ['taxonomy_scope_include_related', normalizeTaxonomyScopeIncludeRelated]
 ]);
 
 function settingsBadRequest(message) {
@@ -289,53 +216,45 @@ function assertSettingObject(raw, field) {
 
 /**
  * Canonical strict bounds validator for every `workspace_settings` PATCH (HTTP payload + store).
- * Rejects ANY out-of-range / off-enum / mistyped setting with HTTP 400 `BAD_REQUEST` (zero silent clamping).
- * `undefined`/`null` mean "keep current"; empty strings are rejected.
+ * Rejects retired operational micro-knobs AND any out-of-range / off-enum / mistyped setting
+ * with HTTP 400 `BAD_REQUEST` (zero silent clamping).
  */
 export function assertWorkspaceSettingsPatchBounds(patch = {}) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw settingsBadRequest('Settings patch must be a JSON object.');
+  for (const retiredKey of RETIRED_WORKSPACE_SETTING_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(patch, retiredKey) && patch[retiredKey] !== undefined) {
+      throw settingsBadRequest(`Setting '${retiredKey}' has been retired and internalized.`);
+    }
+  }
   for (const [field, bounds] of Object.entries(WORKSPACE_SETTINGS_INT_BOUNDS)) assertBoundedSettingInt(patch[field], bounds, field);
   assertSettingEnum(patch.default_newborn_cadence_days, VALID_NEWBORN_CADENCE_DAYS, 'default_newborn_cadence_days');
   assertSettingEnum(patch.watchlist_sweep_interval_days, VALID_WATCHLIST_SWEEP_INTERVALS, 'watchlist_sweep_interval_days');
   for (const k of ['auto_track_serp_creators', 'guest_only_discovery', 'watchlist_daily_metrics_enabled', 'watchlist_full_sweep_enabled', 'watchlist_pins_auto_related_enabled', 'retention_enabled']) {
     assertSettingBool(patch[k], k);
   }
-  assertSettingObject(patch.extraction_targets, 'extraction_targets');
-  const ext = patch.extraction_targets || {};
-  for (const [surface, numBounds] of Object.entries(EXT_SURFACE_BOUNDS)) {
-    if (ext[surface] === undefined) continue;
-    assertSettingObject(ext[surface], `extraction_targets.${surface}`);
-    assertSettingBool(ext[surface].enabled, `extraction_targets.${surface}.enabled`);
-    for (const [k, b] of Object.entries(numBounds)) assertBoundedSettingInt(ext[surface][k], [b.min, b.max], `extraction_targets.${surface}.${k}`);
-  }
   for (const [extKey, norm] of EXT_TAXONOMY_VALIDATORS) {
-    for (const v of [ext[extKey], patch[extKey]]) {
-      if (v !== undefined) norm(v, undefined, STRICT);
-    }
+    if (patch[extKey] !== undefined) norm(patch[extKey], undefined, STRICT);
   }
   assertSettingObject(patch.pin_graph_rules, 'pin_graph_rules');
   const pg = patch.pin_graph_rules || {};
+  for (const retiredPgKey of RETIRED_PIN_GRAPH_RULE_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(pg, retiredPgKey) && pg[retiredPgKey] !== undefined) {
+      throw settingsBadRequest(`Setting 'pin_graph_rules.${retiredPgKey}' has been retired and internalized.`);
+    }
+  }
   for (const [k, b] of Object.entries(PIN_GRAPH_INT_BOUNDS)) assertBoundedSettingInt(pg[k], b, `pin_graph_rules.${k}`);
   assertSettingBool(pg.linkless_only, 'pin_graph_rules.linkless_only');
-  assertSettingEnum(pg.match_mode, VALID_MATCH_MODES, 'pin_graph_rules.match_mode');
   if (pg.engine_mode !== '') assertSettingEnum(pg.engine_mode, VALID_RELATED_PIN_ENGINE_MODES, 'pin_graph_rules.engine_mode');
 }
 
 /**
  * Builds the canonical `workspace_settings.extraction_targets` JSON object for fresh workspace
- * initialization and settings persistence so direct SQL readers immediately observe every default.
+ * initialization (storing live taxonomy workspace settings while keeping DB JSONB schema intact).
  */
 export function buildDefaultExtractionTargetsForDb() {
   return {
-    ...normalizeExtractionTargets(),
-    default_capsule_mode: DEFAULT_WORKSPACE_SETTINGS.default_capsule_mode,
     taxonomy_refresh_days: DEFAULT_WORKSPACE_SETTINGS.taxonomy_refresh_days,
-    taxonomy_annotation_cooldown_days: DEFAULT_WORKSPACE_SETTINGS.taxonomy_annotation_cooldown_days,
-    taxonomy_unmapped_retry_days: DEFAULT_WORKSPACE_SETTINGS.taxonomy_unmapped_retry_days,
-    taxonomy_min_annotation_pins: DEFAULT_WORKSPACE_SETTINGS.taxonomy_min_annotation_pins,
-    taxonomy_scope_include_related: DEFAULT_WORKSPACE_SETTINGS.taxonomy_scope_include_related,
-    empty_annotation_retry_enabled: DEFAULT_WORKSPACE_SETTINGS.empty_annotation_retry_enabled,
-    empty_annotation_retry_days: DEFAULT_WORKSPACE_SETTINGS.empty_annotation_retry_days
+    taxonomy_scope_include_related: DEFAULT_WORKSPACE_SETTINGS.taxonomy_scope_include_related
   };
 }
 

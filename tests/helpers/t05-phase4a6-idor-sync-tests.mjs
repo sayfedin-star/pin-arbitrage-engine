@@ -89,13 +89,13 @@ export async function runPhase4A6Ws1AdoptionSlugTests() {
 }
 
 export async function runPhase4A6ImplicitSyncAndExpansionTests() {
-  let linkedFoldersResponse = [{ id: 31, serp_crawl_enabled: false, metadata: {} }];
+  let linkedFoldersResponse = [{ id: 31, serp_crawl_enabled: false }];
   const syncImplicitSql = createMockSql((q, vals) => {
     if (/FROM workspaces w/i.test(q)) return TWO_WS;
     if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
       return Number(vals[0]) === 801 ? [{ owned: true, other_workspace_count: 0 }] : [{ owned: false, other_workspace_count: 1 }];
     }
-    if (/SELECT kf\.id, kf\.serp_crawl_enabled, kf\.metadata/i.test(q)) return linkedFoldersResponse;
+    if (/SELECT kf\.id, kf\.serp_crawl_enabled/i.test(q)) return linkedFoldersResponse;
     if (/popular_pins/i.test(q)) {
       return [{
         popular_pins: [{
@@ -127,11 +127,10 @@ export async function runPhase4A6ImplicitSyncAndExpansionTests() {
           const r = await post1('/api/keywords/sync', { keyword_id: 801, execution_mode });
           assert.deepEqual([r.statusCode, r.json().error], [409, 'CAMPAIGN_SERP_CRAWL_DISABLED']);
         }
-        // Implicit folder with metadata pause -> 409 FOLDER_CRAWLING_PAUSED; force: true -> 202
+        assert.equal(outbound, 0);
+        // Enabled typed switch ignores legacy ghost metadata pause flags (202 without force)
         linkedFoldersResponse = [{ id: 32, serp_crawl_enabled: true, metadata: { pause_crawlers: true } }];
-        const rMeta = await post1('/api/keywords/sync', { keyword_id: 801, execution_mode: 'fleet' });
-        assert.deepEqual([rMeta.statusCode, rMeta.json().error, outbound], [409, 'FOLDER_CRAWLING_PAUSED', 0]);
-        assert.equal((await post1('/api/keywords/sync', { keyword_id: 801, execution_mode: 'fleet', force: true })).statusCode, 202);
+        assert.equal((await post1('/api/keywords/sync', { keyword_id: 801, execution_mode: 'fleet' })).statusCode, 202);
         assert.equal(outbound, 1);
 
         // POST /api/keywords/expansions/route rejects foreign tracked_keyword_id (404) and invalid (400)

@@ -166,7 +166,7 @@ export async function runNewbornSettingsAndScoringTests() {
   assert.equal(normalized.qualification.max_age_days, 14);
   assert.equal(normalizeNewbornSettings({ qualification: { max_pin_age_days: 14 } }).qualification.max_age_days, 14);
 
-  // 7. Extraction targets + outlier_ratio = saves / GREATEST(follower_count, 50)
+  // 7. Internalized extraction targets SSOT + outlier_ratio = saves / GREATEST(follower_count, 50)
   const withTargets = applyWorkspaceExtractionTargetsToSettings(normalized, {
     extraction_targets: {
       search: { enabled: true, target_pins: 600 },
@@ -174,8 +174,8 @@ export async function runNewbornSettingsAndScoringTests() {
       related_pins: { target_pins: 240 }
     }
   });
-  assert.equal(withTargets.discovery.surfaces.pin_serp_capsules.target_pins, 600);
-  assert.equal(withTargets.discovery.surfaces.fresh_boards.max_boards_per_keyword, 8);
+  assert.equal(withTargets.discovery.surfaces.pin_serp_capsules.target_pins, 800);
+  assert.equal(withTargets.discovery.surfaces.fresh_boards.max_boards_per_keyword, 5);
   assert.equal('related_pin_snowball' in withTargets.discovery.surfaces, false);
   assert.equal('snowball' in withTargets.discovery, false);
 

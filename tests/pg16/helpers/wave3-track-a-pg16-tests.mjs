@@ -393,7 +393,7 @@ export async function runWave3TrackAPg16Tests(sql) {
     const [ws] = await tx`INSERT INTO public.workspaces (name, slug, icon, is_default) VALUES ('PG16 W3A Fleet WS', 'pg16-w3a-fleet', 'cpu', FALSE) RETURNING id;`;
     await tx`INSERT INTO public.workspace_settings (workspace_id, default_serp_top_n) VALUES (${ws.id}, 20);`;
     const [fAct] = await tx`INSERT INTO public.keyword_folders (name, workspace_id, project_id, serp_top_n, serp_crawl_enabled, velocity_tracking_enabled) VALUES ('F Act', ${ws.id}, 'default', 35, TRUE, FALSE) RETURNING id;`;
-    const [fPau] = await tx`INSERT INTO public.keyword_folders (name, workspace_id, project_id, serp_top_n, serp_crawl_enabled, velocity_tracking_enabled, metadata) VALUES ('F Pau', ${ws.id}, 'default', 40, FALSE, TRUE, '{"status":"paused"}'::jsonb) RETURNING id;`;
+    const [fPau] = await tx`INSERT INTO public.keyword_folders (name, workspace_id, project_id, serp_top_n, serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled) VALUES ('F Pau', ${ws.id}, 'default', 40, FALSE, FALSE, FALSE) RETURNING id;`;
     const [kw] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES ('w3a intake kw', 'w3a-intake-kw') ON CONFLICT (keyword) DO UPDATE SET updated_at = NOW() RETURNING id;`;
     await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active, metadata) VALUES (${ws.id}, ${kw.id}, TRUE, '{"intake_batch_id":"intake_w3a_01"}'::jsonb);`;
     await tx`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) VALUES (${fAct.id}, ${ws.id}, ${kw.id}, TRUE), (${fPau.id}, ${ws.id}, ${kw.id}, TRUE);`;

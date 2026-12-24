@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import {
   DEFAULT_WORKSPACE_SETTINGS,
+  WORKSPACE_OPERATIONAL_DEFAULTS,
   VALID_TRACKING_SOURCES,
   VALID_WATCHLIST_TYPES,
   VALID_WATCHLIST_SWEEP_MODES,
@@ -33,20 +34,24 @@ export async function runPhase4AConstantsAndNormalizationTests() {
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.watchlist_full_sweep_enabled, true);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days, 7);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.min_repin_count, 1500);
-  assert.equal(DEFAULT_WORKSPACE_SETTINGS.min_save_count, 0);
-  assert.equal('related_pins' in DEFAULT_WORKSPACE_SETTINGS.extraction_targets, false);
-  assert.equal(DEFAULT_WORKSPACE_SETTINGS.extraction_targets.home_feed.enabled, false);
-  assert.equal(DEFAULT_WORKSPACE_SETTINGS.empty_annotation_retry_enabled, true);
-  assert.equal(DEFAULT_WORKSPACE_SETTINGS.empty_annotation_retry_days, 7);
+  assert.equal('min_save_count' in DEFAULT_WORKSPACE_SETTINGS, false);
+  assert.equal('extraction_targets' in DEFAULT_WORKSPACE_SETTINGS, false);
+  assert.equal(WORKSPACE_OPERATIONAL_DEFAULTS.min_save_count, 0);
+  assert.equal('related_pins' in WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets, false);
+  assert.equal(WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets.home_feed.enabled, false);
+  assert.equal(WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_enabled, true);
+  assert.equal(WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_days, 7);
   assert.deepEqual(DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules, {
     min_saves: 100,
     min_repins: 1500,
     max_pin_age_days: 30,
-    match_mode: 'all',
     linkless_only: false,
-    max_pages: 20,
-    seed_dedup_days: 14,
     engine_mode: 'seo_pure'
+  });
+  assert.deepEqual(WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules, {
+    match_mode: 'all',
+    max_pages: 20,
+    seed_dedup_days: 14
   });
 
   assert.equal(normalizeWatchlistSweepMode(undefined), 'metrics_only');
@@ -99,6 +104,7 @@ export async function runPhase4AConstantsAndNormalizationTests() {
     serp_crawl_enabled: true,
     newborn_crawl_enabled: false,
     velocity_tracking_enabled: true,
+    auto_track_serp_creators: null,
     pin_graph_rules: { min_repins: 200 },
     metadata: { status: 'active' }
   });
@@ -213,20 +219,29 @@ export async function runWorkspaceSettingsPersistenceTests() {
     });
     assert.equal(badRes.statusCode, 400, 'Out-of-enum watchlist_sweep_interval_days=15 must return 400');
 
+    const retiredPgRes = await app.inject({
+      method: 'PATCH',
+      url: '/api/workspaces/settings',
+      headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+      payload: { pin_graph_rules: { match_mode: 'all' } }
+    });
+    assert.equal(retiredPgRes.statusCode, 400, 'Retired pin_graph_rules.match_mode must return 400');
+
     const patchRes = await app.inject({
       method: 'PATCH',
       url: '/api/workspaces/settings',
       headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
       payload: {
         watchlist_sweep_interval_days: 14,
-        pin_graph_rules: { min_saves: 150, match_mode: 'all' }
+        pin_graph_rules: { min_saves: 150, engine_mode: 'both' }
       }
     });
     assert.equal(patchRes.statusCode, 200);
     const patchBody = patchRes.json();
     assert.deepEqual(Object.keys(patchBody).sort(), ['cookie_status', 'settings', 'success', 'workspace_id', 'zone_a_guard']);
     assert.equal(patchBody.settings.watchlist_sweep_interval_days, 14);
-    assert.equal(patchBody.settings.pin_graph_rules.match_mode, 'all');
+    assert.equal(patchBody.settings.pin_graph_rules.engine_mode, 'both');
+    assert.equal('match_mode' in patchBody.settings.pin_graph_rules, false);
     assert.equal('related_pins_status' in patchBody, false);
 
     const getRes = await app.inject({

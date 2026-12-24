@@ -25,8 +25,8 @@ import {
 } from '../../src/modules/workspaces/watchlist-service.mjs';
 import {
   DEFAULT_WORKSPACE_SETTINGS,
-  normalizeEmptyAnnotationRetryDays,
-  normalizeDefaultCapsuleMode
+  WORKSPACE_OPERATIONAL_DEFAULTS,
+  normalizeEmptyAnnotationRetryDays
 } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { resolveEffectiveNewbornSettings } from '../../src/modules/newborn/settings.mjs';
 import { NewbornCookieRouter } from '../../src/modules/newborn/cookie-router.mjs';
@@ -173,14 +173,14 @@ export async function runWave2BWatchlistAndSettingsTests() {
     await syncApp.close();
   }
 
-  // 4. Settings SSOT defaults, fresh workspace (updated_at: NULL), DB-backed default_capsule_mode, 7d retry vs 60d cooldown
-  assert.equal(DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules.match_mode, 'all', 'Pin Graph default must be All Thresholds (AND)');
-  assert.equal(DEFAULT_WORKSPACE_SETTINGS.empty_annotation_retry_enabled, true);
-  assert.equal(DEFAULT_WORKSPACE_SETTINGS.empty_annotation_retry_days, 7);
+  // 4. Settings SSOT defaults + internalized operational constants + fresh workspace (updated_at: NULL)
+  assert.equal(WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules.match_mode, 'all', 'Pin Graph default must be All Thresholds (AND)');
+  assert.equal(WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_enabled, true);
+  assert.equal(WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_days, 7);
+  assert.equal(WORKSPACE_OPERATIONAL_DEFAULTS.default_capsule_mode, 'smart_compound');
+  assert.equal('match_mode' in DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules, false);
   assert.equal(normalizeEmptyAnnotationRetryDays(10), 10);
   assert.equal(normalizeEmptyAnnotationRetryDays(99), 7, 'invalid retry interval must fall back to default 7d');
-  assert.equal(normalizeDefaultCapsuleMode('raw_capsule'), 'raw_capsule');
-  assert.equal(normalizeDefaultCapsuleMode('smart_compound'), 'smart_compound');
 
   // Newborn settings SSOT reads cleanly from fresh workspace row (updated_at: null)
   const freshNbSql = createMockSql((q) => {
@@ -188,11 +188,9 @@ export async function runWave2BWatchlistAndSettingsTests() {
       return [{
         workspace_id: 3,
         max_pin_age_days: 21,
-        min_save_count: 40,
         min_repin_count: 10,
-        extraction_targets: { max_pages: 4, max_pins_per_board: 65, default_capsule_mode: 'pins_all' },
-        last_discovery_run_at: null,
-        last_watchlist_poll_at: null,
+        guest_only_discovery: false,
+        pin_graph_rules: { engine_mode: 'seo_pure' },
         updated_at: null
       }];
     }
@@ -200,15 +198,15 @@ export async function runWave2BWatchlistAndSettingsTests() {
   });
   const effNb = await resolveEffectiveNewbornSettings(freshNbSql, { workspaceId: 3 });
   assert.equal(effNb.settings.qualification.max_age_days, 21);
+  assert.equal(effNb.settings.qualification.min_save_count, 0);
 
-  // SSR /settings markup verification (Option C1 reactive labels + Permanent Taxonomy Store)
+  // SSR /settings markup verification (Option C1 Permanent Taxonomy Store + pruned micro-knobs absent)
   const settingsHtml = getSettingsPageHtml();
-  assert.ok(settingsHtml.includes('Watchlist Seed Pins / Run'), 'Settings must display accurate Watchlist Seed Pins / Run label');
-  assert.ok(settingsHtml.includes("form.empty_annotation_retry_days + '-Day Empty-Annotation Retry"), 'Settings must bind reactive Empty-Annotation Retry label');
-  assert.ok(settingsHtml.includes("form.taxonomy_annotation_cooldown_days + '-Day cached term volume cooldown"), 'Settings must bind reactive cached term volume cooldown label');
   assert.ok(settingsHtml.includes('Zero-Cookie · Permanent Taxonomy Store'));
+  assert.equal(settingsHtml.includes('Watchlist Seed Pins / Run'), false, 'Pruned Watchlist Seed Pins / Run micro-knob must be absent');
+  assert.equal(settingsHtml.includes('Empty-Annotation Retry'), false, 'Pruned Empty-Annotation Retry micro-knob must be absent');
+  assert.equal(settingsHtml.includes('Pin Annotation Cooldown'), false, 'Pruned Pin Annotation Cooldown micro-knob must be absent');
   assert.equal(settingsHtml.includes('Execution Mode'), false, 'Retired Execution Mode control must be absent from /settings HTML');
-  assert.ok(settingsHtml.includes('[3, 7, 10, 14]'), 'Settings must offer [3d, 7d, 10d, 14d] retry interval selector');
 
   // 5. NewbornCookieRouter forwards method + body on POST requests (e.g. /term_images/)
   const captured = [];

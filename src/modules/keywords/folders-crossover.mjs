@@ -6,6 +6,7 @@
 import {
   CROSSOVER_TTL_MS,
   crossoverCache,
+  crossoverSummaryCache,
   folderForceRefreshCooldown,
   buildFolderCacheKey,
   registerWorkspaceCache
@@ -37,7 +38,9 @@ const crossoverViewCache = registerWorkspaceCache(
     epochScopes: ['folders', 'newborn', 'domains'],
     scopeResolver: (key) => {
       const m = /^ws:\d+:folder:(\d+)(?::|$)/.exec(String(key || ''));
-      return m ? ['folders_ws', 'newborn_ws', `folder_f_${m[1]}`, 'domains'] : ['folders', 'folders_ws', 'newborn', 'newborn_ws', 'domains'];
+      return m
+        ? ['folders_ws', 'newborn_ws', `folder_f_${m[1]}`, 'domains_ws']
+        : ['folders', 'folders_ws', 'newborn', 'newborn_ws', 'domains', 'domains_ws'];
     },
     workspaceScoped: true,
     folderScoped: true
@@ -63,23 +66,15 @@ function buildEmptyCrossoverSnapshot(folderWithHeader, auxCounts) {
       active_pins_count: 0,
       active_serp_slots_count: 0,
       vault_pins_count: 0,
-      tracked_only_pins_count: 0,
-      super_pins_count: 0,
       newborn_pins_count: 0,
       related_pins_count: 0,
       tracked_pins_count: 0,
-      vacuum_pins_count: 0,
-      breakout_baby_domains_count: 0,
-      rockets_count: 0,
-      surging_24h_count: 0,
-      universal_tags_count: 0,
       monopoly_domain_count: 0,
       monopoly_creator_count: 0,
       pin_graph_seeds_count: auxCounts.pin_graph_seeds_count,
       avg_daily_velocity: null,
       scope_counts: {
-        all: 0, active_only: 0, vault_only: 0, tracked_only: 0,
-        super_only: 0, newborn_only: 0, related_only: 0
+        all: 0, active_only: 0, vault_only: 0, newborn_only: 0, related_only: 0
       },
       competitor_audience_gains: { '24h': 0, '3d': null, 'all': 0, matched_creators_count: 0, matched_3d_creators_count: 0 },
       multi_window_gains: {
@@ -89,7 +84,6 @@ function buildEmptyCrossoverSnapshot(folderWithHeader, auxCounts) {
       }
     },
     all_pins: [],
-    has_super_pins: false,
     top_creators: []
   };
 }
@@ -152,9 +146,11 @@ export async function calculateFolderCrossover(sql, folderId, options = {}) {
         if (meta.isEmpty) {
           return sliceFolderCrossoverResponse(meta.emptySnapshot, queryOpts);
         }
-        const pageSnapshot = await _executeFolderCrossoverPage(sql, fid, parsedWid, meta, queryOpts);
+        const pageSnapshot = await _executeFolderCrossoverPage(sql, fid, parsedWid, meta, queryOpts, { effectiveRefresh });
         if (pageSnapshot?.degraded === true) {
           crossoverCache.delete(key);
+          crossoverViewCache.delete(viewKey);
+          if (effectiveRefresh) folderForceRefreshCooldown.delete(key);
         }
         return sliceFolderCrossoverResponse(pageSnapshot, queryOpts);
       },
@@ -250,18 +246,30 @@ async function _loadFolderCrossoverMeta(sql, fid, wid) {
   };
 }
 
-async function _executeFolderCrossoverPage(sql, fid, wid, meta, queryOpts) {
+async function _executeFolderCrossoverPage(sql, fid, wid, meta, queryOpts, { effectiveRefresh = false } = {}) {
   const { folderWithHeader, safeKeywords, totalKeywords, auxCounts } = meta;
+  const folderKey = buildFolderCacheKey(fid, wid);
+  const summaryKey = `${folderKey}:summary:${queryOpts.window}`;
+  if (effectiveRefresh) {
+    crossoverSummaryCache.invalidate(`${folderKey}:summary:`);
+  }
+  const rawCachedSummary = effectiveRefresh ? null : crossoverSummaryCache.get(summaryKey);
+  const cachedSummary = (rawCachedSummary && rawCachedSummary._summary_schema_v === CROSSOVER_SCHEMA_VERSION)
+    ? rawCachedSummary
+    : null;
+  const skipSummary = Boolean(cachedSummary);
+  const summaryEpochSnap = skipSummary ? null : crossoverSummaryCache.captureEpochSnapshot(summaryKey);
+
   let repinWindowDegraded = false;
   let rawRows = await queryAggregatedFolderPins(sql, fid, wid, {
     includeRelated: true,
     queryOpts,
-    totalKeywords
+    skipSummary
   });
   if (!Array.isArray(rawRows)) rawRows = [];
 
   const firstRow = rawRows[0] || null;
-  let sqlSummary = firstRow?._sql_summary && typeof firstRow._sql_summary === 'object'
+  let sqlSummary = !skipSummary && firstRow?._sql_summary && typeof firstRow._sql_summary === 'object'
     ? firstRow._sql_summary
     : null;
   let sqlFilteredTotal = firstRow?._filtered_total != null
@@ -273,13 +281,14 @@ async function _executeFolderCrossoverPage(sql, fid, wid, meta, queryOpts) {
   if (pinRows.length === 0 && sqlFilteredTotal > 0 && queryOpts.page > 1) {
     const clampedPage = Math.max(1, Math.ceil(sqlFilteredTotal / queryOpts.pageSize));
     if (clampedPage !== queryOpts.page) {
+      const retrySkipSummary = Boolean(skipSummary || sqlSummary);
       const retryRows = await queryAggregatedFolderPins(sql, fid, wid, {
         includeRelated: true,
         queryOpts: { ...queryOpts, page: clampedPage },
-        totalKeywords
+        skipSummary: retrySkipSummary
       });
       if (Array.isArray(retryRows) && retryRows.length > 0) {
-        sqlSummary = retryRows[0]?._sql_summary || sqlSummary;
+        if (!retrySkipSummary && retryRows[0]?._sql_summary) sqlSummary = retryRows[0]._sql_summary;
         sqlFilteredTotal = retryRows[0]?._filtered_total != null ? Number(retryRows[0]._filtered_total) : sqlFilteredTotal;
         pinRows = retryRows.filter((r) => r && r.pin_id != null);
       }
@@ -308,10 +317,24 @@ async function _executeFolderCrossoverPage(sql, fid, wid, meta, queryOpts) {
     workspaceId: wid,
     pinGraphSeedsCount: auxCounts.pin_graph_seeds_count,
     sqlSummary,
-    sqlFilteredTotal
+    sqlFilteredTotal,
+    cachedSummary
   });
   if (repinWindowDegraded && matrix && typeof matrix === 'object') {
     matrix.degraded = true;
+  }
+  if (matrix?.degraded === true) {
+    crossoverSummaryCache.delete(summaryKey);
+  } else if (!cachedSummary && matrix?.summary) {
+    crossoverSummaryCache.set(
+      summaryKey,
+      {
+        _summary_schema_v: CROSSOVER_SCHEMA_VERSION,
+        summary: matrix.summary,
+        top_creators: matrix.top_creators
+      },
+      { ttlMs: CROSSOVER_TTL_MS, epochSnapshot: summaryEpochSnap }
+    );
   }
   return matrix;
 }

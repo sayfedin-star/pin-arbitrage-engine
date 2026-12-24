@@ -6,6 +6,7 @@
  * `keyword_folders.metadata.dismissed_creators` filtering, and Contract 12 zero-wrapper wire.
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { isValidCreatorHandle } from '../../domain/normalizers.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
@@ -73,7 +74,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
   if (!fid) {
     return {
       creators: [],
-      auto_discover_creators: true, vault_scope: vaultScope,
+      auto_track_serp_creators: true, vault_scope: vaultScope,
       pagination: { page: effPage, limit: safeLimit || 25, offset: safeOffset, total: 0, total_pages: 1, has_more: false },
       totals: { ...EMPTY_CREATOR_TOTALS }
     };
@@ -213,10 +214,18 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, {
     ? formattedRows
     : (safeLimit ? formattedRows.slice(safeOffset, safeOffset + safeLimit) : formattedRows);
 
+  const wsSettings = typeof verifiedFolder?.auto_track_serp_creators === 'boolean'
+    ? null
+    : await getWorkspaceSettings(sql, wid).catch((err) => {
+        if (isFatalPgSqlError(err)) throw err;
+        return null;
+      });
+  const effectiveAutoTrack = resolveEffectiveAutoTrackSerpCreators(verifiedFolder, wsSettings);
+
   return {
     creators,
     _sql_paged: isSqlPaged,
-    auto_discover_creators: normalizeFolderMetadata(verifiedFolder?.metadata).auto_discover_creators !== false,
+    auto_track_serp_creators: effectiveAutoTrack,
     vault_scope: vaultScope,
     pagination: {
       page: clampedPage,
@@ -239,7 +248,8 @@ export async function autoDiscoverFolderCreatorsForKeyword(
   if (!kid) return { discovered: 0 };
   const cleanWid = parsePositiveWorkspaceId(workspaceId);
   const folders = await sql`
-    SELECT f.id, f.name, f.metadata, f.workspace_id, f.auto_track_serp_creators
+    SELECT f.id, f.name, f.metadata, f.workspace_id, f.auto_track_serp_creators,
+           f.serp_crawl_enabled, f.newborn_crawl_enabled, f.velocity_tracking_enabled
     FROM keyword_folder_items kfi
     JOIN keyword_folders f ON f.id = kfi.folder_id AND f.workspace_id = kfi.workspace_id
     WHERE kfi.keyword_id = ${kid} AND kfi.is_active = TRUE
@@ -256,7 +266,10 @@ export async function autoDiscoverFolderCreatorsForKeyword(
     const folderWid = parsePositiveWorkspaceId(folder.workspace_id) || DEFAULT_WORKSPACE_ID;
     if (!wsSettingsCache.has(folderWid)) wsSettingsCache.set(folderWid, await getWorkspaceSettings(sql, folderWid));
     const autoTrackEnabled = resolveEffectiveAutoTrackSerpCreators(folder, wsSettingsCache.get(folderWid));
-    if (!autoTrackEnabled || meta.auto_discover_creators === false || meta.pause_competitors === true || meta.block_fleet === true || meta.block_gha_fleet === true || ['paused', 'archived'].includes(String(meta.status || '').toLowerCase())) continue;
+    const allSwitchesDisabled = folder.serp_crawl_enabled === false
+      && folder.newborn_crawl_enabled === false
+      && folder.velocity_tracking_enabled === false;
+    if (!autoTrackEnabled || allSwitchesDisabled) continue;
 
     if (!wsDismissedCache.has(folderWid)) wsDismissedCache.set(folderWid, await getWorkspaceDismissedCreatorHandles(sql, folderWid));
     const folderDismissed = getFolderDismissedCreatorHandles(meta);
