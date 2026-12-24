@@ -8,6 +8,7 @@
 
 export const FOLDER_EXACT_CACHES = new Set([
   'crossoverCache',
+  'crossoverSummaryCache',
   'crossoverViewCache',
   'folderForceRefreshCooldown',
   'scopedTaxonomyCache',

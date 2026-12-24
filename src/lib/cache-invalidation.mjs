@@ -49,7 +49,7 @@ const CANONICAL_SCOPE_SET = new Set(CANONICAL_CACHE_SCOPES);
 const TAXONOMY_CACHE_NAMES = new Set(['scopedtaxonomycache', 'scopedtaxonomypinscache', 'pindossiercache']);
 const WATCHLIST_CACHE_NAMES = new Set(['creatorintelligencecache', 'foldercreatorscache', 'pindossiercache']);
 const NEWBORN_CACHE_NAMES = new Set([
-  'pulsememorycache', 'pulseforcerefreshcooldown', 'crossovercache', 'crossoverviewcache',
+  'pulsememorycache', 'pulseforcerefreshcooldown', 'crossovercache', 'crossoversummarycache', 'crossoverviewcache',
   'scopedtaxonomycache', 'scopedtaxonomypinscache', 'discovercountscache', 'folderforcerefreshcooldown'
 ]);
 
@@ -328,7 +328,7 @@ export function invalidateFolderCache(folderId = null, workspaceId = null) {
       for (const name of ['crossoverCache', 'folderForceRefreshCooldown', 'folderDetailCache', 'folderCreatorsCache', 'folderPromotedAdsCache']) {
         getCache(name)?.deleteKeysMatching?.(matchesFolder);
       }
-      for (const name of ['crossoverViewCache', 'scopedTaxonomyCache', 'scopedTaxonomyPinsCache']) getCache(name)?.deleteKeysMatching?.(matchesTaxFolder);
+      for (const name of ['crossoverSummaryCache', 'crossoverViewCache', 'scopedTaxonomyCache', 'scopedTaxonomyPinsCache']) getCache(name)?.deleteKeysMatching?.(matchesTaxFolder);
       if (discoverCache) evictMatchingKeys(discoverCache, (k) => typeof k === 'string' && (k.includes(`:discover-counts:${fid}:`) || k.includes(':discover-counts:0:')));
       if (domainCache) evictDomainIntelligenceForFolderGlobal(domainCache, fid);
       if (storeWs !== null) { evictWorkspacePrefix(foldersList, storeWs); evictWorkspacePrefix(searchCache, storeWs); }

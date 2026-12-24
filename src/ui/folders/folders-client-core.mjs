@@ -114,7 +114,7 @@ ${getFoldersHubControlMembers()},
           const rawSearch = window.location.search || (loc.includes('?') ? loc.slice(loc.indexOf('?')) : '');
           if (!rawSearch) return '';
           try {
-            const map = { all: 'all', newborn: 'newborn_only', newborn_only: 'newborn_only', related: 'related_only', related_only: 'related_only', active: 'active_only', active_only: 'active_only', vault: 'vault_only', vault_only: 'vault_only', super: 'super_only', super_only: 'super_only', tracked: 'tracked_only', tracked_only: 'tracked_only' };
+            const map = { all: 'all', newborn: 'newborn_only', newborn_only: 'newborn_only', related: 'related_only', related_only: 'related_only', active: 'active_only', active_only: 'active_only', vault: 'vault_only', vault_only: 'vault_only' };
             return map[String(new URLSearchParams(rawSearch).get('scope') || '').trim().toLowerCase()] || '';
           } catch (_) { return ''; }
         },
@@ -185,7 +185,6 @@ ${getFoldersHubControlMembers()},
           if (!raw || typeof raw !== 'object') return false;
           const _fr = (a) => (typeof window !== 'undefined' && window.PAE?.freezeRows ? window.PAE.freezeRows(a) : a);
           if (Array.isArray(raw.all_pins)) raw.all_pins = _fr(raw.all_pins);
-          if (Array.isArray(raw.super_pins)) raw.super_pins = _fr(raw.super_pins);
           if (raw.folder) this._applyActiveFolderMetadata(raw.folder);
           if (this.activeFolder && raw.summary) {
             const nc = { ...(this.activeFolder.header_counts || {}), ...(raw.folder?.header_counts || {}), ...(raw.summary.total_unique_pins != null ? { unique_pins_count: Number(raw.summary.total_unique_pins) } : {}), ...(raw.summary.total_keywords != null ? { keyword_count: Number(raw.summary.total_keywords) } : {}), ...(raw.summary.pin_graph_seeds_count != null ? { pin_graph_seeds_count: Number(raw.summary.pin_graph_seeds_count) } : {}) };
@@ -193,7 +192,7 @@ ${getFoldersHubControlMembers()},
           }
           if (raw.summary?.pin_graph_seeds_count != null && !this.pinGraphSeedsLoaded) this.pinGraphSeedsCount = Number(raw.summary.pin_graph_seeds_count);
           if (raw.pagination && typeof raw.pagination === 'object') { this._crossoverServerPaginated = true; this.crossoverPagination = { ...raw.pagination }; this.currentPage = Math.max(1, Number(raw.pagination.page || 1)); }
-          this.crossoverData = raw; this._crossoverBooted = true; this._pinsCacheKey = ''; this.crossoverLoading = false;
+          this.crossoverData = raw; this._crossoverBooted = true; this.crossoverLoading = false;
           return true;
         },
 

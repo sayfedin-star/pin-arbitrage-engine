@@ -422,7 +422,10 @@ describe('26. Stage 1 — P2-1.3a..e UX & Crossover Matrix Polish', () => {
     const fApp = makeStudioRig('folders', "foldersApp('55', 'crossover')", '/campaigns/55').appInstance;
     fApp.crossoverData = matrix;
     assert.equal(matrix.dominant_colors, undefined, 'dominant_colors must remain purged from crossover matrix');
+    assert.equal(fApp.filteredPinsList, undefined, 'Dead browser fallback filteredPinsList must be deleted');
+    assert.equal(fApp.pinMatchesMatrixItem, undefined, 'Dead browser fallback pinMatchesMatrixItem must be deleted');
     fApp.applyMatrixFilter({ tags: ['garlic', 'parmesan'], label: 'Garlic + Parmesan' }, 'pairs');
-    assert.equal(fApp.filteredPinsList().length, 3, 'Filter Table must return all 3 clone-propagated matching rows');
+    assert.equal(fApp.paginatedPins().length, 3, 'Server-paginated paginatedPins() must return all 3 clone-propagated matching rows');
+    assert.match(fApp.buildCrossoverQueryString(), /tags=garlic%2Cparmesan/i);
   });
 });

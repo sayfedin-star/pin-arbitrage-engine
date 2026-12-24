@@ -465,7 +465,7 @@ describe('28. Stage 2 Campaign Studio — Atomic Tracked/Newborn Dismiss & Vault
         { pin_id: '101', has_active_rank: false, has_vault_rank: true, is_tracked_pin: true, is_newborn_tracked: true, tracked_sources: ['newborn'], provenance_sources: ['vault', 'newborn'], can_remove_tracked: true, overlap_count: 1 },
         { pin_id: '102', has_active_rank: false, has_vault_rank: false, is_tracked_pin: true, is_newborn_tracked: false, tracked_sources: ['related'], provenance_sources: ['related'], can_remove_tracked: true, overlap_count: 0 }
       ],
-      super_pins: [], summary: { total_unique_pins: 2, active_pins_count: 0, vault_pins_count: 1, newborn_pins_count: 1, related_pins_count: 1, super_pins_count: 0 }
+      summary: { total_unique_pins: 2, active_pins_count: 0, vault_pins_count: 1, newborn_pins_count: 1, related_pins_count: 1 }
     };
     await app.removeTrackedPin('101');
     assert.equal(app.crossoverData.all_pins.length, 2, 'Displaced vault pin must stay visible after clearing tracked flags');

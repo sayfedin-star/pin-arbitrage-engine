@@ -12,15 +12,13 @@ const VALID_CROSSOVER_WINDOWS = Object.freeze(['24h', '3d', 'all']);
 const VALID_CROSSOVER_SORTS = Object.freeze([
   'velocity_desc', 'repins_24h_desc', 'saves_desc', 'saves_asc',
   'pin_age_asc', 'pin_age_desc', 'folder_age_desc', 'folder_age_asc',
-  'rank_asc', 'overlap_desc', 'title_asc'
+  'rank_asc', 'overlap_desc', 'title_asc', 'linkless_first'
 ]);
 
 const SCOPE_ALIASES = Object.freeze({
   all: 'all',
   active: 'active_only', active_only: 'active_only',
   vault: 'vault_only', vault_only: 'vault_only', displaced: 'vault_only', displaced_vault: 'vault_only',
-  tracked: 'tracked_only', tracked_only: 'tracked_only',
-  super: 'super_only', super_only: 'super_only',
   newborn: 'newborn_only', newborn_only: 'newborn_only',
   related: 'related_only', related_only: 'related_only'
 });
@@ -38,15 +36,6 @@ function getParam(src, key) {
     return v === null ? undefined : v;
   }
   return src[key];
-}
-
-function parseBoolParam(raw) {
-  if (raw === true || raw === 1) return true;
-  if (typeof raw === 'string') {
-    const s = raw.trim().toLowerCase();
-    return s === 'true' || s === '1' || s === 'yes';
-  }
-  return false;
 }
 
 function parsePositiveIntOrDefault(raw, fallback, { min = 1, max = 100000 } = {}) {
@@ -94,21 +83,15 @@ export function parseCrossoverQueryOptions(rawParams = {}) {
   const domain = String(getParam(rawParams, 'domain') ?? (entityType === 'domain' ? entityValue : '')).trim().toLowerCase();
   const creator = String(getParam(rawParams, 'creator') ?? (entityType === 'creator' ? entityValue : '')).replace(/^@+/, '').trim().toLowerCase();
 
-  const surging24h = parseBoolParam(getParam(rawParams, 'surging_24h') ?? getParam(rawParams, 'only_surging_24h'));
-  const fresh14d = parseBoolParam(getParam(rawParams, 'fresh_14d') ?? getParam(rawParams, 'fresh') ?? getParam(rawParams, 'only_fresh_rockets'));
-  const youngDomains = parseBoolParam(getParam(rawParams, 'young_domains') ?? getParam(rawParams, 'baby_domains') ?? getParam(rawParams, 'only_breakout_baby_domains'));
-  const linkless = parseBoolParam(getParam(rawParams, 'linkless') ?? getParam(rawParams, 'vacuum') ?? getParam(rawParams, 'only_vacuum_pins'));
-
   const cacheSuffix = [
     `w=${winStr}`, `sc=${scope.toLowerCase()}`, `so=${sort}`, `p=${page}`, `ps=${pageSize}`,
     `q=${q.toLowerCase()}`, `t=${tags.map((x) => x.toLowerCase()).sort().join(',')}`,
-    `tm=${tagMode}`, `d=${domain}`, `c=${creator}`,
-    `f=${surging24h ? 1 : 0}${fresh14d ? 1 : 0}${youngDomains ? 1 : 0}${linkless ? 1 : 0}`
+    `tm=${tagMode}`, `d=${domain}`, `c=${creator}`
   ].join('|');
 
   return {
     window: winStr, scope, sort, page, pageSize, q, tags, tagMode,
-    domain, creator, surging24h, fresh14d, youngDomains, linkless, cacheSuffix
+    domain, creator, cacheSuffix
   };
 }
 
@@ -174,11 +157,8 @@ function projectLeanOverviewPin(pin, maxWireRankings = MAX_WIRE_RANKINGS) {
     ...(pin.creator_username ? { creator_username: pin.creator_username } : {}),
     ...(hasNotableAttr ? { creator_attribution: { has_creator_studio: Boolean(attr.has_creator_studio), ...(attr.profile_status && attr.profile_status !== 'active' ? { profile_status: attr.profile_status } : {}) } } : {}),
     ...(pin.creation_method ? { creation_method: pin.creation_method } : {}),
-    ...(pin.is_breakout_baby_domain ? { is_breakout_baby_domain: true } : {}),
-    ...(pin.is_vacuum_pin ? { is_vacuum_pin: true } : {}),
     ...(pin.has_active_rank ? { has_active_rank: true } : {}),
     ...(pin.has_vault_rank ? { has_vault_rank: true } : {}),
-    ...(pin.is_super_pin ? { is_super_pin: true } : {}),
     ...(pin.is_tracked_pin ? { is_tracked_pin: true } : {}),
     ...(pin.is_newborn_tracked ? { is_newborn_tracked: true } : {}),
     ...(pin.can_remove_tracked ? { can_remove_tracked: true } : {}),
@@ -200,7 +180,7 @@ function projectLeanWireFolder(folder) {
   const { metadata: rawMeta, items: _dropItems, ...rest } = folder;
   const meta = (rawMeta && typeof rawMeta === 'object' && !Array.isArray(rawMeta)) ? rawMeta : {};
   const leanMeta = {};
-  for (const k of ['status', 'taxonomy_refresh_days', 'taxonomy_last_synced_at', 'taxonomy_scope_include_related', 'serp_top_n_inherited', 'pause_crawlers', 'block_fleet']) {
+  for (const k of ['taxonomy_refresh_days', 'taxonomy_last_synced_at', 'taxonomy_scope_include_related']) {
     if (meta[k] !== undefined) leanMeta[k] = meta[k];
   }
   return {
@@ -236,8 +216,7 @@ export function sliceFolderCrossoverResponse(baseSnapshot, rawQueryOpts = {}) {
     window: opts.window,
     filters: {
       scope: opts.scope, sort: opts.sort, q: opts.q, tags: opts.tags, tag_mode: opts.tagMode,
-      domain: opts.domain, creator: opts.creator, surging_24h: opts.surging24h,
-      fresh_14d: opts.fresh14d, young_domains: opts.youngDomains, linkless: opts.linkless
+      domain: opts.domain, creator: opts.creator
     },
     pagination: {
       page: effectivePage, page_size: opts.pageSize, total: totalFiltered,
@@ -245,7 +224,6 @@ export function sliceFolderCrossoverResponse(baseSnapshot, rawQueryOpts = {}) {
       has_prev: effectivePage > 1, has_next: effectivePage < totalPages
     },
     all_pins: pagePins,
-    has_super_pins: Boolean(baseSnapshot?.has_super_pins),
     top_creators: Array.isArray(baseSnapshot?.top_creators) ? baseSnapshot.top_creators : []
   };
 }

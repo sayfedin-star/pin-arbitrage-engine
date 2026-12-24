@@ -17,10 +17,14 @@ import {
 import { expandNormalizedTagVariants, normTagText, normalizeTagLemma } from './folders-crossover-helpers.mjs';
 
 const VALID_FIXED_SCOPES = new Set([
-  'all', 'active_only', 'vault_only', 'tracked_only', 'super_only', 'newborn_only', 'related_only'
+  'all', 'active_only', 'vault_only', 'newborn_only', 'related_only'
 ]);
 
 const CEIL = PINTEREST_METRIC_CEILING;
+
+function buildLinklessPinPredicateSql(sql) {
+  return sql`(bp.is_linkless = TRUE OR LOWER(BTRIM(COALESCE(bp.domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))`;
+}
 
 function buildTagPredicatesSql(sql, tags, tagMode) {
   const list = Array.isArray(tags) ? tags.filter(Boolean) : [];
@@ -65,10 +69,6 @@ export function buildCrossoverSqlFilterWhere(sql, opts = {}) {
     scopeSql = sql`(bp.has_active_rank = TRUE AND bp.is_deleted = FALSE)`;
   } else if (scope === 'vault_only') {
     scopeSql = sql`(bp.has_active_rank = FALSE AND bp.has_vault_rank = TRUE)`;
-  } else if (scope === 'tracked_only') {
-    scopeSql = sql`(bp.has_active_rank = FALSE AND bp.has_vault_rank = FALSE AND bp.is_tracked_pin = TRUE)`;
-  } else if (scope === 'super_only') {
-    scopeSql = sql`(bp.is_super_pin = TRUE OR bp.overlap_count >= 2)`;
   } else if (scope === 'newborn_only') {
     scopeSql = sql`(bp.is_newborn_tracked = TRUE)`;
   } else if (scope === 'related_only') {
@@ -79,9 +79,11 @@ export function buildCrossoverSqlFilterWhere(sql, opts = {}) {
   }
 
   const domain = String(opts.domain || '').trim().toLowerCase();
-  const domainSql = domain
-    ? sql`LOWER(COALESCE(bp.domain, '')) LIKE ${`%${escapeSqlWildcards(domain)}%`} ESCAPE '\\'`
-    : sql`TRUE`;
+  const domainSql = !domain
+    ? sql`TRUE`
+    : (domain === '__linkless__'
+      ? buildLinklessPinPredicateSql(sql)
+      : sql`LOWER(COALESCE(bp.domain, '')) LIKE ${`%${escapeSqlWildcards(domain)}%`} ESCAPE '\\'`);
 
   const creator = String(opts.creator || '').trim().toLowerCase();
   const creatorSql = creator
@@ -89,10 +91,6 @@ export function buildCrossoverSqlFilterWhere(sql, opts = {}) {
     : sql`TRUE`;
 
   const tagsSql = buildTagPredicatesSql(sql, opts.tags, opts.tagMode);
-  const surgingSql = opts.surging24h ? sql`bp.is_surging_fast = TRUE` : sql`TRUE`;
-  const freshSql = opts.fresh14d ? sql`(bp.pin_age_days IS NOT NULL AND bp.pin_age_days <= 14 AND bp.is_surging_fast = TRUE)` : sql`TRUE`;
-  const youngDomSql = opts.youngDomains ? sql`bp.is_breakout_baby_domain = TRUE` : sql`TRUE`;
-  const linklessSql = opts.linkless ? sql`bp.is_vacuum_pin = TRUE` : sql`TRUE`;
 
   const q = String(opts.q || '').trim().toLowerCase();
   let searchSql = sql`TRUE`;
@@ -114,7 +112,7 @@ export function buildCrossoverSqlFilterWhere(sql, opts = {}) {
     )`;
   }
 
-  return sql`${scopeSql} AND ${domainSql} AND ${creatorSql} AND ${tagsSql} AND ${surgingSql} AND ${freshSql} AND ${youngDomSql} AND ${linklessSql} AND ${searchSql}`;
+  return sql`${scopeSql} AND ${domainSql} AND ${creatorSql} AND ${tagsSql} AND ${searchSql}`;
 }
 
 export function buildCrossoverSqlOrderBy(sql, sort = 'velocity_desc', win = '24h') {
@@ -127,6 +125,12 @@ export function buildCrossoverSqlOrderBy(sql, sort = 'velocity_desc', win = '24h
       if (win === 'all') return sql`bp.repin_count DESC NULLS LAST, bp.pin_id ASC`;
       if (win === '3d') return sql`bp.fast_repins_3d DESC NULLS LAST, bp.fast_repins_24h DESC NULLS LAST, bp.repin_count DESC NULLS LAST, bp.pin_id ASC`;
       return sql`bp.fast_repins_24h DESC NULLS LAST, bp.repin_count DESC NULLS LAST, bp.pin_id ASC`;
+    case 'linkless_first': {
+      const linklessRank = sql`CASE WHEN ${buildLinklessPinPredicateSql(sql)} THEN 0 ELSE 1 END ASC`;
+      if (win === 'all') return sql`${linklessRank}, bp.save_count DESC NULLS LAST, bp.pin_id ASC`;
+      if (win === '3d') return sql`${linklessRank}, bp.fast_gains_3d DESC NULLS LAST, bp.fast_vel_24h DESC NULLS LAST, bp.save_count DESC NULLS LAST, bp.pin_id ASC`;
+      return sql`${linklessRank}, bp.fast_vel_24h DESC NULLS LAST, bp.save_count DESC NULLS LAST, bp.pin_id ASC`;
+    }
     case 'saves_desc':
       return sql`bp.save_count DESC NULLS LAST, bp.pin_id ASC`;
     case 'saves_asc':
@@ -266,7 +270,7 @@ export function buildCrossoverPin3dMetricsCteSql(sql) {
     )`);
 }
 
-export function buildCrossoverBaseFlagsExprSql(sql, { livePinSql, minSuperOverlap }) {
+export function buildCrossoverBaseFlagsExprSql(sql, { livePinSql }) {
   return sql`
       (NOT ${livePinSql}) AS is_deleted,
       CASE
@@ -276,7 +280,6 @@ export function buildCrossoverBaseFlagsExprSql(sql, { livePinSql, minSuperOverla
       END AS deleted_status,
       (cp.has_active_rank AND ${livePinSql}) AS eff_has_active_rank,
       (cp.has_vault_rank OR ((NOT ${livePinSql}) AND cp.overlap_count > 0)) AS eff_has_vault_rank,
-      (cp.overlap_count >= ${minSuperOverlap} AND cp.overlap_count >= 1) AS is_super_pin,
       CASE
         WHEN ump.created_at_pinterest IS NOT NULL
           THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - ump.created_at_pinterest)) / 86400.0))::int
@@ -303,15 +306,6 @@ export function buildCrossoverBaseFlagsExprSql(sql, { livePinSql, minSuperOverla
         WHEN COALESCE(ump.repin_count, 0) >= ${CEIL} THEN 0::bigint
         ELSE COALESCE(ump.delta_repins_24h, CASE WHEN ump.daily_repin_velocity IS NOT NULL THEN ROUND(ump.daily_repin_velocity::numeric)::bigint ELSE NULL END)
       END AS fast_repins_24h,
-      (
-        COALESCE(ump.image_url, '') <> ''
-        AND (
-          ump.is_linkless = TRUE
-          OR LOWER(BTRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic')
-        )
-        AND COALESCE(ump.save_count, 0) >= 100
-      ) AS is_vacuum_pin,
-      COALESCE(df.age_days, CASE WHEN df.age_years IS NOT NULL THEN ROUND(df.age_years * 365)::int ELSE 0 END, 0)::int AS dom_age_days,
       NULLIF(LOWER(BTRIM(COALESCE(ump.clean_domain, ''))), '') AS clean_dom_low,
       NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))), '') AS clean_creator_low,
       COALESCE(NULLIF(BTRIM(ump.image_signature), ''), cp.pin_id) AS creative_dedupe_key
@@ -346,16 +340,10 @@ export function buildCampaignSummaryCtesSql(sql) {
         COUNT(DISTINCT bp.creative_dedupe_key)::int AS unique_creative_pins_count,
         COUNT(*) FILTER (WHERE bp.has_active_rank)::int AS active_pins_count,
         COUNT(*) FILTER (WHERE NOT bp.has_active_rank AND bp.has_vault_rank)::int AS vault_pins_count,
-        COUNT(*) FILTER (WHERE NOT bp.has_active_rank AND NOT bp.has_vault_rank AND bp.is_tracked_pin)::int AS tracked_only_pins_count,
-        COUNT(*) FILTER (WHERE bp.is_super_pin)::int AS super_pins_count,
         COUNT(*) FILTER (WHERE bp.is_newborn_tracked)::int AS newborn_pins_count,
         COUNT(*) FILTER (WHERE 'related' = ANY(bp.tracked_sources))::int AS related_pins_count,
         COUNT(*) FILTER (WHERE bp.is_tracked_pin)::int AS tracked_pins_count,
-        COUNT(*) FILTER (WHERE bp.is_vacuum_pin)::int AS vacuum_pins_count,
-        COUNT(*) FILTER (WHERE bp.is_breakout_baby_domain)::int AS breakout_baby_domains_count,
         COALESCE(SUM(CASE WHEN NOT bp.is_deleted THEN bp.active_serp_slots_count ELSE 0 END), 0)::int AS active_serp_slots_count,
-        COUNT(*) FILTER (WHERE bp.is_surging_fast)::int AS surging_24h_count,
-        COUNT(*) FILTER (WHERE bp.is_surging_fast AND bp.pin_age_days IS NOT NULL AND bp.pin_age_days <= 14)::int AS rockets_count,
         COUNT(DISTINCT bp.clean_dom_low) FILTER (
           WHERE bp.clean_dom_low IS NOT NULL
             AND bp.clean_dom_low NOT IN ('uploaded by user', 'uploaded-by-user', 'organic', 'pinterest.com', 'pin.it')

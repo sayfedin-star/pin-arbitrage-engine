@@ -107,6 +107,11 @@ export const crossoverCache = reg(
   { maxEntries: 50, maxBytes: 32 * MB, defaultTtlMs: CROSSOVER_TTL_MS },
   { scope: 'folders', epochScopes: ['folders', 'newborn', 'domains'], scopeResolver: makeFolderKeyScopeResolver(['domains_ws'], ['domains']), workspaceScoped: true, folderScoped: true }
 );
+export const crossoverSummaryCache = reg(
+  'crossoverSummaryCache',
+  { maxEntries: 150, maxBytes: 8 * MB, defaultTtlMs: CROSSOVER_TTL_MS },
+  { scope: 'folders', epochScopes: ['folders', 'newborn', 'domains'], scopeResolver: makeFolderKeyScopeResolver(['domains_ws'], ['domains']), workspaceScoped: true, folderScoped: true }
+);
 export const scopedTaxonomyCache = reg(
   'scopedTaxonomyCache',
   { maxEntries: 120, maxBytes: 32 * MB, defaultTtlMs: SCOPED_TAXONOMY_TTL_MS, defaultStaleMs: SCOPED_TAXONOMY_STALE_MS },

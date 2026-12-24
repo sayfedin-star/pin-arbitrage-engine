@@ -25,7 +25,6 @@ import {
   buildCrossoverPin3dMetricsCteSql
 } from '../src/modules/keywords/folders-crossover-page-sql.mjs';
 import { buildFolderCrossoverMatrix } from '../src/modules/keywords/folders-crossover-builders.mjs';
-import { applyDomainEnrichmentToPins } from '../src/modules/keywords/folders-crossover-enrichment.mjs';
 import { calculateFolderCrossover } from '../src/modules/keywords/folders-crossover.mjs';
 import {
   parseCrossoverQueryOptions,
@@ -42,7 +41,6 @@ function makeQueryOpts(overrides = {}) {
   return {
     window: '24h', scope: 'all', sort: 'velocity_desc', page: 1, pageSize: 25,
     q: '', tags: [], tagMode: 'anchors', domain: '', creator: '',
-    surging24h: false, fresh14d: false, youngDomains: false, linkless: false,
     ...overrides
   };
 }
@@ -98,8 +96,8 @@ describe('194.1 Option 4A — Zero-Overhead 24h/all vs Conditional 3d pin_3d_met
 
     // Strict 30-day PK window (matching queryAnchoredPinWindowMetrics) + WS1===WSN per-workspace anchor isolation
     assert.match(qSaves, /pdm\.recorded_date\s*>=\s*GREATEST\(\(\(NOW\(\)\s+AT\s+TIME\s+ZONE\s+'UTC'\)::date\s*-\s*30\),\s*COALESCE\(br\.ws_anchor_date,\s*DATE\s+'1970-01-01'\)\)/i);
-    // Window-invariant is_breakout_baby_domain (never references window-conditional fast_gains_3d)
-    assert.equal(/fast_gains_3d[\s\S]{0,120}AS\s+is_breakout_baby_domain/i.test(qSaves), false, 'is_breakout_baby_domain must be strictly window-invariant');
+    // PR #44: dead domain_facts join and retired signal columns must be completely absent
+    assert.equal(/domain_facts|is_breakout_baby_domain/i.test(qSaves), false, 'Dead domain_facts join & is_breakout_baby_domain must be removed');
 
     // Tombstone, Day-1, true >= 3d span, >= 10,000,001 ceiling & canonical hydration-jump Rules 1-5 parity
     const cteSql = createMockSql(() => []);
@@ -245,14 +243,6 @@ describe('194.2 Campaign-Wide 3d KPIs & useSqlFullSummary Parity', () => {
       { saves: null, repins: null, saves_coverage: 0, repins_coverage: 0 },
       'Multi-page 24h/all response must NEVER fall back to summing only the current page into campaign-wide 3d KPI'
     );
-
-    // 6. Row-level applyDomainEnrichmentToPins matches window-invariant SQL is_breakout_baby_domain (no gains_3d-only drift)
-    const domPins = [
-      { domain: 'youngshop.com', effective_velocity: 0, delta_repins_24h: 0, gains_3d: 40 },
-      { domain: 'youngshop.com', effective_velocity: 5, delta_repins_24h: 0, gains_3d: null }
-    ];
-    const domRes = applyDomainEnrichmentToPins(domPins, [{ domain: 'youngshop.com', age_days: 180, age_years: 0.5 }]);
-    assert.deepEqual([domPins[0].is_breakout_baby_domain, domPins[1].is_breakout_baby_domain, domRes.breakoutBabyDomainsCount], [false, true, 1]);
   });
 });
 
@@ -261,9 +251,8 @@ describe('194.3 Clean-Slate Zero-Shim — Zero !_sql_paginated / _unpaginatedBas
     const rawSnapshot = {
       _crossover_schema_v: 10,
       _sql_filtered_total: 40,
-      folder: { id: 194, name: 'Zero Shim', metadata: { status: 'active', secret_blob: 'drop_me' }, items: [{ id: 1 }] },
+      folder: { id: 194, name: 'Zero Shim', metadata: { status: 'active', taxonomy_refresh_days: 7, secret_blob: 'drop_me' }, items: [{ id: 1 }] },
       summary: { total_unique_pins: 40 },
-      has_super_pins: false,
       top_creators: [],
       all_pins: [
         { pin_id: '200000000002', title: 'Lower Saves First (SQL 3d order)', save_count: 100, gains_3d: 900, has_active_rank: false, has_vault_rank: true, rankings: [], visual_annotations: ['Autumn'] },
@@ -278,7 +267,7 @@ describe('194.3 Clean-Slate Zero-Shim — Zero !_sql_paginated / _unpaginatedBas
     assert.deepEqual(projected.all_pins.map((p) => p.pin_id), ['200000000002', '200000000001'], 'Must preserve SQL row order without JS re-sorting or filtering');
     assert.deepEqual(projected.pagination, { page: 2, page_size: 10, total: 40, total_filtered: 40, total_pages: 4, has_prev: true, has_next: true });
     assert.equal('items' in projected.folder, false);
-    assert.equal('secret_blob' in projected.folder.metadata, false);
+    assert.deepEqual(projected.folder.metadata, { taxonomy_refresh_days: 7 });
   });
 
   it('calculateFolderCrossover never stores _unpaginatedBase, queries SQL per distinct viewKey, caches repeat hits, and rethrows fatal PG SQL errors', async () => {
@@ -336,9 +325,9 @@ describe('194.3 Clean-Slate Zero-Shim — Zero !_sql_paginated / _unpaginatedBas
 
   it('locks buildCrossoverSqlOrderBy + buildCrossoverSqlFilterWhere for all 3d and modifier-tag edge cases', async () => {
     const m = createMockSql(() => []);
-    await m`SELECT 1 FROM base_pins bp WHERE ${buildCrossoverSqlFilterWhere(m, parseCrossoverQueryOptions({ scope: 'super_only', tag: 'ceramic vases', tag_mode: 'modifiers', q: 'https://www.pinterest.com/pin/123456789012/' }))} ORDER BY ${buildCrossoverSqlOrderBy(m, 'repins_24h_desc', '3d')}`;
+    await m`SELECT 1 FROM base_pins bp WHERE ${buildCrossoverSqlFilterWhere(m, parseCrossoverQueryOptions({ scope: 'newborn_only', tag: 'ceramic vases', tag_mode: 'modifiers', q: 'https://www.pinterest.com/pin/123456789012/' }))} ORDER BY ${buildCrossoverSqlOrderBy(m, 'repins_24h_desc', '3d')}`;
     const q = m.calls[0].sql;
-    assert.match(q, /bp\.is_super_pin = TRUE OR bp\.overlap_count >= 2/i);
+    assert.match(q, /bp\.is_newborn_tracked = TRUE/i);
     assert.match(q, /bp\.modifier_blob LIKE/i);
     assert.match(q, /OR bp\.pin_id =/i);
     assert.ok(m.calls[0].values.includes('123456789012'));

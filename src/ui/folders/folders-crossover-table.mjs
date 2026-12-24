@@ -7,15 +7,10 @@ import { renderStudioTh } from '../shared/ssr-primitives.mjs';
 import { renderIcon } from '../shared/pae-icon.mjs';
 
 const SCOPE_PILL = 'px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer border';
-const SIGNAL_PILL = 'px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors flex items-center gap-1.5 cursor-pointer';
 
 function renderScopeBtn(key, label, title = '', setBefore = false) {
   const click = setBefore ? `scopeFilter = '${key}'; setScopeFilter('${key}')` : `setScopeFilter('${key}')`;
   return `<button type="button" @click="${click}"${title ? ` title="${title}"` : ''} class="${SCOPE_PILL}" :class="campTaxPillCls(scopeFilter === '${key}')">${label} (<span class="pae-num" x-text="scopePinCount('${key}')"></span>)</button>`;
-}
-
-function renderSignalBtn(key, label, stateExpr, countExpr) {
-  return `<button type="button" @click="toggleSignalFilter('${key}')" :aria-pressed="${stateExpr} ? 'true' : 'false'" :class="campTaxPillCls(${stateExpr})" class="${SIGNAL_PILL}"><span>${label}</span><span class="pae-num text-[10px] opacity-80" x-text="formatNumber(${countExpr})"></span></button>`;
 }
 
 export function getFoldersCrossoverTableHtml() {
@@ -28,7 +23,7 @@ export function getFoldersCrossoverTableHtml() {
           ${renderIcon('filter', 'w-3.5 h-3.5 text-slate-500 shrink-0')}
           <span class="font-semibold">Drill-Down Filter:</span>
           <span class="pae-num uppercase text-[10px] px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border pae-border text-slate-700 dark:text-slate-300" x-text="entityFilter.type"></span>
-          <span class="pae-num font-semibold pae-text" x-text="entityFilter.value"></span>
+          <span class="pae-num font-semibold pae-text" x-text="formatEntityFilterLabel(entityFilter)"></span>
         </div>
         <button type="button" @click="clearEntityFilter()" class="pae-btn px-2.5 py-1 rounded-lg">Clear Filter</button>
       </div>
@@ -86,7 +81,7 @@ export function getFoldersCrossoverTableHtml() {
           <div class="flex items-center gap-2 min-w-0">
             ${renderIcon('layers', 'w-4 h-4 text-slate-500 shrink-0')}
             <h3 class="text-sm font-semibold pae-text tracking-tight truncate"
-                x-text="scopeFilter === 'super_only' ? 'Multi-Keyword Super-Pins' : (scopeFilter === 'newborn_only' ? 'Newborn Radar Pins' : (scopeFilter === 'related_only' ? 'Related Pins' : (scopeFilter === 'active_only' ? 'Active Search Pins' : (scopeFilter === 'vault_only' ? 'Displaced Vault Pins' : (scopeFilter === 'tracked_only' ? 'Tracked-Only Campaign Pins' : (scopeFilter === 'all' ? 'All Campaign Pins' : 'Keyword: ' + decodeText(scopeFilter)))))))"></h3>
+                x-text="scopeFilter === 'newborn_only' ? 'Newborn Radar Pins' : (scopeFilter === 'related_only' ? 'Related Pins' : (scopeFilter === 'active_only' ? 'Active Search Pins' : (scopeFilter === 'vault_only' ? 'Displaced Vault Pins' : (scopeFilter === 'all' ? 'All Campaign Pins' : 'Keyword: ' + decodeText(scopeFilter)))))"></h3>
           </div>
           <div class="flex items-center gap-2 flex-wrap shrink-0">
             <button type="button" @click="togglePinGraphSeedsDrawer()" class="px-2.5 py-1 rounded-lg text-xs font-medium border transition cursor-pointer inline-flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" :class="pinGraphExpanded ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'" title="Manage Related Pins Graph Seeds for this Campaign">
@@ -156,55 +151,42 @@ export function getFoldersCrossoverTableHtml() {
         </template>
 
         <!-- Integrated Calm Slate Toolbar -->
-        <div class="p-3.5 bg-slate-50 dark:bg-slate-950 border-b pae-border flex flex-col gap-2.5">
-          <div class="flex items-center justify-between flex-wrap gap-2">
-            <div class="flex items-center gap-1.5 flex-wrap">
-              <span class="text-[11px] font-medium pae-muted mr-0.5">Scope:</span>
-              ${renderScopeBtn('all', 'All', 'All tracked and ranked campaign pins')}
-              ${renderScopeBtn('active_only', 'Active Search', 'Live non-tombstoned pins currently ranking in campaign search')}
-              ${renderScopeBtn('vault_only', 'Displaced Vault', 'Displaced and confirmed removed (404/410) search pins')}
-              ${renderScopeBtn('tracked_only', 'Tracked Only')}
-              ${renderScopeBtn('super_only', 'Super-Pins')}
-              ${renderScopeBtn('newborn_only', 'Newborn Radar', 'Active Newborn Radar pins discovered for this campaign', true)}
-              ${renderScopeBtn('related_only', 'Related Pins', 'Related Pins tracked in this campaign', true)}
-              <template x-if="hasCampaignKeywordFilter()">
-                <select :value="isFixedScope(scopeFilter) ? 'all' : scopeFilter" @focus="ensureCampaignKeywordOptionsLoaded()" @mousedown="ensureCampaignKeywordOptionsLoaded()" @change="setScopeFilter($event.target.value)" aria-label="Filter by campaign keyword" class="pae-input rounded-lg text-[11px] py-1 px-2 pae-num cursor-pointer">
-                  <option value="all" x-text="pruneKeywordsLoading && getCampaignKeywordOptions().length === 0 ? 'Loading keywords...' : 'Keyword: All'"></option>
-                  <template x-for="item in getCampaignKeywordOptions()" :key="item.keyword">
-                    <option :value="item.keyword" x-text="decodeText(item.keyword) + (item.pin_count != null ? (' (' + formatNumber(item.pin_count) + ')') : '')"></option>
-                  </template>
-                </select>
-              </template>
-            </div>
+        <div class="p-3.5 bg-slate-50 dark:bg-slate-950 border-b pae-border flex items-center justify-between flex-wrap gap-2.5">
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <span class="text-[11px] font-medium pae-muted mr-0.5">Scope:</span>
+            ${renderScopeBtn('all', 'All', 'All tracked and ranked campaign pins')}
+            ${renderScopeBtn('active_only', 'Active Search', 'Live non-tombstoned pins currently ranking in campaign search')}
+            ${renderScopeBtn('vault_only', 'Displaced Vault', 'Displaced and confirmed removed (404/410) search pins')}
+            ${renderScopeBtn('newborn_only', 'Newborn Radar', 'Active Newborn Radar pins discovered for this campaign', true)}
+            ${renderScopeBtn('related_only', 'Related Pins', 'Related Pins tracked in this campaign', true)}
+            <template x-if="hasCampaignKeywordFilter()">
+              <select :value="isFixedScope(scopeFilter) ? 'all' : scopeFilter" @focus="ensureCampaignKeywordOptionsLoaded()" @mousedown="ensureCampaignKeywordOptionsLoaded()" @change="setScopeFilter($event.target.value)" aria-label="Filter by campaign keyword" class="pae-input rounded-lg text-[11px] py-1 px-2 pae-num cursor-pointer">
+                <option value="all" x-text="pruneKeywordsLoading && getCampaignKeywordOptions().length === 0 ? 'Loading keywords...' : 'Keyword: All'"></option>
+                <template x-for="item in getCampaignKeywordOptions()" :key="item.keyword">
+                  <option :value="item.keyword" x-text="decodeText(item.keyword) + (item.pin_count != null ? (' (' + formatNumber(item.pin_count) + ')') : '')"></option>
+                </template>
+              </select>
+            </template>
           </div>
 
-          <div class="flex items-center justify-between flex-wrap gap-2.5 pt-2 border-t pae-border">
-            <div class="flex items-center gap-1.5 flex-wrap">
-              <span class="text-[11px] font-medium pae-muted mr-0.5">Signals:</span>
-              ${renderSignalBtn('surging_24h', '24h Surges', 'onlySurging24h', 'crossoverData?.summary?.surging_24h_count || 0')}
-              ${renderSignalBtn('fresh', 'Fresh (&le;14d)', 'onlyFreshRockets', 'crossoverData?.summary?.rockets_count || 0')}
-              ${renderSignalBtn('young_domains', 'Young Domains (&lt;2y)', 'onlyBreakoutBabyDomains', 'crossoverData?.summary?.breakout_baby_domains_count || 0')}
-              ${renderSignalBtn('linkless', 'Linkless', 'onlyVacuumPins', 'crossoverData?.summary?.vacuum_pins_count || 0')}
-            </div>
+          <div class="flex items-center gap-2.5 flex-wrap">
+            <select x-model="sortBy" @change="setSortBy(sortBy)" aria-label="Sort pins" class="pae-input rounded-lg py-1.5 px-2.5 pae-num cursor-pointer">
+              <option value="velocity_desc">Sort: Daily Velocity</option>
+              <option value="repins_24h_desc">Sort: 24h Repins / Window Gain</option>
+              <option value="saves_desc">Sort: Saves (High-Low)</option>
+              <option value="saves_asc">Sort: Saves (Low-High)</option>
+              <option value="linkless_first">Sort: Linkless First</option>
+              <option value="pin_age_asc">Sort: Pin Age (Youngest)</option>
+              <option value="pin_age_desc">Sort: Pin Age (Oldest)</option>
+              <option value="folder_age_desc">Sort: Days Tracked</option>
+              <option value="rank_asc">Sort: Best Rank</option>
+              <option value="overlap_desc">Sort: Keyword Overlap</option>
+              <option value="title_asc">Sort: Title (A-Z)</option>
+            </select>
 
-            <div class="flex items-center gap-2.5 flex-wrap">
-              <select x-model="sortBy" @change="setSortBy(sortBy)" aria-label="Sort pins" class="pae-input rounded-lg py-1.5 px-2.5 pae-num cursor-pointer">
-                <option value="velocity_desc">Sort: Daily Velocity</option>
-                <option value="repins_24h_desc">Sort: 24h Repins / Window Gain</option>
-                <option value="saves_desc">Sort: Saves (High-Low)</option>
-                <option value="saves_asc">Sort: Saves (Low-High)</option>
-                <option value="pin_age_asc">Sort: Pin Age (Youngest)</option>
-                <option value="pin_age_desc">Sort: Pin Age (Oldest)</option>
-                <option value="folder_age_desc">Sort: Days Tracked</option>
-                <option value="rank_asc">Sort: Best Rank</option>
-                <option value="overlap_desc">Sort: Keyword Overlap</option>
-                <option value="title_asc">Sort: Title (A-Z)</option>
-              </select>
-
-              <div class="relative">
-                <input type="text" x-model.debounce.150ms="searchQuery" aria-label="Search campaign pins" placeholder="Filter pins, ID, URL, domain, tag..." class="pae-input w-60 pl-8 pr-3 py-1.5 rounded-lg font-sans">
-                ${renderIcon('search', 'w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2 pointer-events-none')}
-              </div>
+            <div class="relative">
+              <input type="text" x-model.debounce.150ms="searchQuery" aria-label="Search campaign pins" placeholder="Filter pins, ID, URL, domain, tag..." class="pae-input w-60 pl-8 pr-3 py-1.5 rounded-lg font-sans">
+              ${renderIcon('search', 'w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2 pointer-events-none')}
             </div>
           </div>
         </div>
@@ -271,7 +253,7 @@ export function getFoldersCrossoverTableHtml() {
                   rankHtml: `<td class="p-3.5 text-center pae-num pae-muted text-[11px]"><div class="inline-flex items-center justify-center gap-1.5"><input type="checkbox" :checked="selectedStudioPinIds.includes(String(sp.pin_id))" @change="toggleSelectStudioPin(sp.pin_id)" :aria-label="'Select pin ' + sp.pin_id" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-400 cursor-pointer" /><span x-text="(currentPage - 1) * pageSize + idx + 1"></span></div></td>`,
                   titleHtml: `<td class="p-3.5"><div class="flex items-center gap-3"><a :href="pinHref(sp)" :aria-label="'Open Pin ' + sp.pin_id" class="w-10 h-14 rounded bg-slate-100 dark:bg-slate-800 border pae-border overflow-hidden shrink-0 block"><template x-if="safeImg(sp.image_url)"><img :src="resolvePinImageUrl(sp.image_url, '236x')" alt="" class="w-full h-full object-cover" loading="lazy" onerror="window.handlePinImgError&&window.handlePinImgError(this)"></template><template x-if="!safeImg(sp.image_url)"><div class="w-full h-full flex items-center justify-center">${imgFallback}</div></template></a><div class="flex flex-col gap-1 max-w-xs font-sans"><a :href="pinHref(sp)" class="font-semibold pae-text hover:underline truncate block" x-text="decodeText(sp.title || ('Pin #' + sp.pin_id))"></a><div class="flex items-center gap-1.5 flex-wrap pae-num text-[9px] pae-muted"><a :href="pinHref(sp.pin_id, { mode: 'badge' })" target="_blank" rel="noopener noreferrer" class="hover:text-slate-900 dark:hover:text-slate-100 hover:underline" x-text="'#' + sp.pin_id" title="Open on Pinterest"></a><span class="pae-badge py-0.25 text-[9px]" x-text="formatPinCreationMethod(sp)"></span><template x-if="sp.creator_username && !isLinklessVacuumDomain(sp.creator_username)"><a :href="creatorHref(sp)" :target="isExternalHref(creatorHref(sp)) ? '_blank' : null" :rel="isExternalHref(creatorHref(sp)) ? 'noopener noreferrer' : null" :title="isExternalHref(creatorHref(sp)) ? 'Open creator on Pinterest' : 'Open Creator Studio'" class="hover:text-slate-900 dark:hover:text-slate-100 hover:underline truncate max-w-[120px]" x-text="'@' + cleanHandle(sp.creator_username)"></a></template><template x-if="sp.is_deleted"><span class="px-1.5 py-0.25 rounded bg-slate-200 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 font-semibold">Removed &middot; 404</span></template></div><div class="flex items-center gap-1 flex-wrap pt-0.5" x-show="getPinCleanTags(sp).length > 0"><button type="button" @click="applyMatrixFilter({ tag: getPinCleanTags(sp)[0] || '', raw_tag: getPinCleanTags(sp)[0] || '' }, 'anchors')" class="pae-badge text-[9px] pae-num hover:bg-slate-200 dark:hover:bg-slate-700 truncate max-w-[140px] cursor-pointer" x-text="decodeText(getPinCleanTags(sp)[0] || '')"></button><template x-if="getPinCleanTags(sp).length > 1"><button type="button" @click.stop="openPinTagsPopover(sp, $event, 'crossover')" aria-haspopup="dialog" :aria-expanded="pinTagsPopover.open && pinTagsPopover.pinId === String(sp.pin_id)" class="pae-badge text-[9px] pae-num font-semibold hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer" :title="'Show ' + (getPinCleanTags(sp).length - 1) + ' more annotations'" x-text="'+' + (getPinCleanTags(sp).length - 1)"></button></template></div></div></div></td>`,
                   extraCellsAfterTitle: `<td class="p-3.5"><div class="flex flex-col gap-1.5"><div class="flex items-center gap-1.5 flex-wrap"><template x-for="sb in getPinSurfaceBadges(sp)" :key="sb.key"><span class="px-1.5 py-0.5 rounded text-[10px] font-mono border" :class="sb.cls" x-text="sb.label"></span></template><template x-for="rk in (expandedPinRanks[sp.pin_id] ? getSortedPinRankings(sp) : getSortedPinRankings(sp).slice(0, 4))" :key="rk.keyword_id || rk.keyword"><span class="px-1.5 py-0.5 rounded text-[10px] pae-num border bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 pae-border inline-flex items-center gap-1"><a :href="keywordHref(rk)" class="hover:underline" x-text="decodeText(rk.keyword)"></a><span x-show="!rk.is_displaced && (rk.rank_position != null || rk.guest_rank_position != null)" class="font-semibold pae-text" x-text="rk.rank_position != null && rk.guest_rank_position != null && rk.rank_position !== rk.guest_rank_position ? ('#' + rk.rank_position + ' · G#' + rk.guest_rank_position) : (rk.rank_position != null ? ('#' + rk.rank_position) : ('Guest #' + rk.guest_rank_position))"></span><span x-show="rk.is_displaced" class="text-[9px] pae-muted" x-text="rk.last_known_rank != null && rk.last_known_guest_rank != null ? ('Was Auth #' + rk.last_known_rank + ' · Guest #' + rk.last_known_guest_rank) : (rk.last_known_rank != null ? ('Was Auth #' + rk.last_known_rank) : (rk.last_known_guest_rank != null ? ('Was Guest #' + rk.last_known_guest_rank) : (rk.displaced_origin === 'dual' ? 'Vault · Dual' : (rk.displaced_origin === 'auth_only' ? 'Vault · Auth' : (rk.displaced_origin === 'guest_only' ? 'Vault · Guest' : 'Vault')))))"></span></span></template><template x-if="(sp.rankings || []).length > 4"><button type="button" @click="expandedPinRanks[sp.pin_id] = !expandedPinRanks[sp.pin_id]" class="pae-badge text-[10px] pae-num cursor-pointer" x-text="expandedPinRanks[sp.pin_id] ? 'Less' : ('+' + ((sp.rankings || []).length - 4) + ' more')"></button></template></div><span class="text-[10px] pae-muted" x-text="(sp.overlap_count > 0) ? (sp.overlap_count + ' keywords · ' + sp.overlap_percentage + '% coverage') : (sp.is_newborn_tracked ? 'Campaign Newborn' : (sp.is_tracked_pin ? 'Campaign Tracked' : '0 keywords'))"></span></div></td>`,
-                  domainHtml: `<td class="p-3.5 font-sans"><div class="flex items-center gap-1.5"><template x-if="isLinklessVacuumDomain(sp.domain) || sp.is_linkless"><button type="button" @click="toggleSignalFilter('linkless', true)" class="text-xs pae-num font-medium pae-muted hover:text-slate-900 dark:hover:text-slate-100 text-left truncate max-w-[140px] cursor-pointer" title="Organic linkless pin — filter linkless">Uploaded by user</button></template><template x-if="!isLinklessVacuumDomain(sp.domain) && !sp.is_linkless && sp.domain"><div class="flex items-center gap-1.5 min-w-0"><button type="button" @click="setEntityFilter('domain', sp.domain)" class="text-xs pae-num font-medium pae-text hover:underline text-left truncate max-w-[140px] cursor-pointer" x-text="sp.domain"></button><a :href="domainHref(sp)" aria-label="Open domain dossier" title="Open domain dossier" class="pae-muted hover:text-slate-900 dark:hover:text-slate-100 shrink-0">${renderIcon('arrow-up-right', 'w-3 h-3')}</a><template x-if="extractCleanDomain(sp.domain)"><a :href="safeUrl('https://' + extractCleanDomain(sp.domain))" target="_blank" rel="noopener noreferrer" aria-label="Open external domain" title="Open external domain" class="pae-muted hover:text-slate-900 dark:hover:text-slate-100 shrink-0">${renderIcon('external-link', 'w-3 h-3')}</a></template></div></template></div></td>`,
+                  domainHtml: `<td class="p-3.5 font-sans"><div class="flex items-center gap-1.5"><template x-if="isLinklessVacuumDomain(sp.domain) || sp.is_linkless"><button type="button" @click="setEntityFilter('domain', '__linkless__')" class="text-xs pae-num font-medium pae-muted hover:text-slate-900 dark:hover:text-slate-100 text-left truncate max-w-[140px] cursor-pointer" title="Organic linkless pin — filter linkless">Uploaded by user</button></template><template x-if="!isLinklessVacuumDomain(sp.domain) && !sp.is_linkless && sp.domain"><div class="flex items-center gap-1.5 min-w-0"><button type="button" @click="setEntityFilter('domain', sp.domain)" class="text-xs pae-num font-medium pae-text hover:underline text-left truncate max-w-[140px] cursor-pointer" x-text="sp.domain"></button><a :href="domainHref(sp)" aria-label="Open domain dossier" title="Open domain dossier" class="pae-muted hover:text-slate-900 dark:hover:text-slate-100 shrink-0">${renderIcon('arrow-up-right', 'w-3 h-3')}</a><template x-if="extractCleanDomain(sp.domain)"><a :href="safeUrl('https://' + extractCleanDomain(sp.domain))" target="_blank" rel="noopener noreferrer" aria-label="Open external domain" title="Open external domain" class="pae-muted hover:text-slate-900 dark:hover:text-slate-100 shrink-0">${renderIcon('external-link', 'w-3 h-3')}</a></template></div></template></div></td>`,
                   ageHtml: `<td class="p-3.5 pae-num"><span class="pae-badge text-[10px]" x-text="formatUniversalAge(sp.pin_age_days ?? sp.age_days ?? sp.created_at_pinterest)"></span></td>`,
                   savesHtml: `<td class="p-3.5 font-semibold pae-num pae-text" x-text="sp.save_count == null ? '—' : formatNumber(sp.save_count)"></td>`,
                   velocityHtml: `<td class="p-3.5 pae-num"><div class="flex flex-col gap-0.5"><span class="font-semibold" :class="windowDeltaCls(getPinWindowGain(sp))" x-text="formatPinWindowPrimary(sp)"></span><template x-if="(getPinWindowRepins(sp) || 0) > 0"><span class="text-[10px] text-emerald-700 dark:text-emerald-400" x-text="(selectedTimeWindow === 'all' ? '' : '+') + formatNumber(getPinWindowRepins(sp)) + ' repins'"></span></template></div></td>`,

@@ -184,10 +184,7 @@ export function extractAuthenticRowGains(row, safeNum) {
   const curSaves = parseNullableNum(row?.save_count ?? row?.metadata?.raw_saves);
   return {
     gains_3d: suppressCeilingMetric(safeNum(row.gains_3d, null), curSaves),
-    gains_5d: suppressCeilingMetric(safeNum(row.gains_5d, null), curSaves),
     gains_7d: suppressCeilingMetric(safeNum(row.gains_7d, null), curSaves),
-    gains_10d: suppressCeilingMetric(safeNum(row.gains_10d, null), curSaves),
-    gains_15d: suppressCeilingMetric(safeNum(row.gains_15d, null), curSaves),
     gains_24h: suppressCeilingMetric((raw24h != null && Number.isFinite(Number(raw24h))) ? Number(raw24h) : null, curSaves)
   };
 }
@@ -245,7 +242,7 @@ export function applyFailClosedPinAnchoring(p, { rr, repinWindowDegraded, todayS
     nullRepins24h();
   };
   const nullAllRolling = () => {
-    for (const w of [3, 5, 7, 10, 15]) {
+    for (const w of [3, 7]) {
       p[`gains_${w}d`] = null;
       p[`repins_gains_${w}d`] = null;
     }
@@ -279,7 +276,7 @@ export function applyFailClosedPinAnchoring(p, { rr, repinWindowDegraded, todayS
       p[`gains_${w}d`] = saveElig ? safeNum(rr[`ws_gains_${w}d`], null) : null;
       p[`repins_gains_${w}d`] = repinElig ? safeNum(rr[`repins_${w}d`], null) : null;
     }
-    for (const w of [5, 7, 10, 15]) {
+    for (const w of [7]) {
       p[`gains_${w}d`] = null;
       p[`repins_gains_${w}d`] = null;
     }
@@ -324,7 +321,7 @@ export function applyFailClosedPinAnchoring(p, { rr, repinWindowDegraded, todayS
   p.delta_saves_24h = suppressCeilingMetric(p.delta_saves_24h, curSaves);
   p.daily_repin_velocity = suppressCeilingMetric(p.daily_repin_velocity, curRepins);
   p.delta_repins_24h = suppressCeilingMetric(p.delta_repins_24h, curRepins);
-  for (const w of [3, 5, 7, 10, 15]) {
+  for (const w of [3, 7]) {
     if (p[`gains_${w}d`] !== undefined) p[`gains_${w}d`] = suppressCeilingMetric(p[`gains_${w}d`], curSaves);
     if (p[`repins_gains_${w}d`] !== undefined) p[`repins_gains_${w}d`] = suppressCeilingMetric(p[`repins_gains_${w}d`], curRepins);
   }

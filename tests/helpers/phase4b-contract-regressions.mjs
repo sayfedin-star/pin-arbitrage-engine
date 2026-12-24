@@ -202,6 +202,7 @@ export async function runPhase4BContractRegressions() {
 
   assert.equal(fld.inboxFilters, undefined, 'V6 Campaign Pins Studio retires standalone inboxFilters');
   assert.equal(typeof fld.getVisibleInboxItems, 'undefined', 'V6 Campaign Pins Studio retires standalone getVisibleInboxItems');
+  assert.equal(fld.filteredPinsList, undefined, 'Dead browser fallback filteredPinsList must be deleted');
   fld.crossoverData = {
     all_pins: [
       { pin_id: '1', is_newborn_tracked: true, tracked_sources: ['newborn'], is_tracked_pin: true },
@@ -209,11 +210,12 @@ export async function runPhase4BContractRegressions() {
       { pin_id: '3', has_active_rank: true, tracked_sources: [] }
     ]
   };
-  fld.scopeFilter = 'newborn_only';
-  assert.deepEqual(fld.filteredPinsList().map((x) => x.pin_id), ['1']);
-  fld.scopeFilter = 'related_only';
-  assert.deepEqual(fld.filteredPinsList().map((x) => x.pin_id), ['2']);
-  fld.scopeFilter = 'all';
+  fld.setScopeFilter('newborn_only');
+  assert.match(fld.buildCrossoverQueryString(), /scope=newborn_only/);
+  fld.setScopeFilter('related_only');
+  assert.match(fld.buildCrossoverQueryString(), /scope=related_only/);
+  fld.setScopeFilter('all');
+  assert.deepEqual(fld.paginatedPins().map((x) => x.pin_id), ['1', '2', '3']);
 
   fld.activeFolder = {
     id: 42,
