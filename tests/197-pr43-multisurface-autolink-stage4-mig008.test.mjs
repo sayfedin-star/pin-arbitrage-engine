@@ -123,7 +123,7 @@ describe('197.2 Unified 5-Surface x 4-Col Creators SSOT Across All 4 Consumers',
     assert.match(latCanonical.text, /AS h\(raw_username, is_origin_creator, is_saved_by_pinner, is_domain_owner\)/i);
 
     const surfFrag = buildCampaignFiveSurfacePinsSql(spy, { foldersCteAlias: 'eligible_folders' });
-    assert.match(surfFrag.text, /ksp\.is_displaced IS FALSE[\s\S]*ksp\.rank_position >= 1 OR ksp\.guest_rank_position >= 1/i);
+    assert.match(surfFrag.text, /ksp\.is_displaced IS FALSE/i);
     assert.match(surfFrag.text, /ksp\.is_displaced = TRUE/i);
     assert.match(surfFrag.text, /workspace_newborn_pins wnp[\s\S]*wnp\.folder_id = eligible_folders\.folder_id/i);
     assert.match(surfFrag.text, /wnp\.folder_id IS NULL/i);

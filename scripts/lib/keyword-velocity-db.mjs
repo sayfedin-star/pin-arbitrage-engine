@@ -12,7 +12,7 @@ import { fetchSerpSearchPages } from '../../src/modules/keywords/serp-crawler-fe
 import { createShardWorkspaceContextCache } from '../../src/modules/keywords/serp-crawler-shard-ctx.mjs';
 import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
 import { getWorkspaceAuthGuardState } from '../../src/modules/workspaces/auth-session-guard.mjs';
-import { activeSerpCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
+import { activeSerpCampaignFilterSql, effectiveSerpTopNSql } from '../../src/lib/sql-guards.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 const AUTH_STATE_CACHE_TTL_MS = 15_000;
@@ -49,15 +49,17 @@ export async function resolveKeywordMaxSerpTopN(targetSql, keywordId, { min = 5,
   const lo = Math.max(1, Number(min) || 5);
   const hi = Math.min(50, Math.max(lo, Number(max) || 50));
   const cleanWid = toPositiveIntOrNull(workspaceId);
+  const topNSql = effectiveSerpTopNSql(targetSql, { kfiAlias: 'kfi', kfAlias: 'kf', wsAlias: 'ws' });
+  const wsTopNSql = effectiveSerpTopNSql(targetSql, { wsAlias: 'ws_u' });
   const rows = await targetSql`
     SELECT MAX(top_n)::int AS max_top_n FROM (
-      SELECT COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 25)::int AS top_n
+      SELECT ${topNSql}::int AS top_n
       FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id
       LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
       WHERE kfi.keyword_id = ${kid} AND kfi.is_active = TRUE
         AND (${cleanWid}::int IS NULL OR kf.workspace_id = ${cleanWid}) AND ${activeSerpCampaignFilterSql(targetSql, 'kf')}
       UNION ALL
-      SELECT COALESCE(ws_u.default_serp_top_n, 25)::int AS top_n
+      SELECT ${wsTopNSql}::int AS top_n
       FROM workspace_keywords wk_u LEFT JOIN workspace_settings ws_u ON ws_u.workspace_id = wk_u.workspace_id
       WHERE wk_u.keyword_id = ${kid} AND wk_u.is_active = TRUE AND (${cleanWid}::int IS NULL OR wk_u.workspace_id = ${cleanWid})
         AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_u JOIN keyword_folders kf_u ON kf_u.id = kfi_u.folder_id WHERE kfi_u.keyword_id = wk_u.keyword_id AND kf_u.workspace_id = wk_u.workspace_id)
@@ -162,14 +164,16 @@ export async function preloadPhase1AShardData(targetSql, keywordIds, {
 
   const preloadMaxTopN = async () => {
     if (explicitMaxSerpPins !== null) return;
+    const topNSql = effectiveSerpTopNSql(targetSql, { kfiAlias: 'kfi', kfAlias: 'kf', wsAlias: 'ws' });
+    const wsTopNSql = effectiveSerpTopNSql(targetSql, { wsAlias: 'ws_u' });
     const ok = await runChunkedFatalSafe(kidChunks, async (chunk) => {
       const rows = await targetSql`
         SELECT keyword_id::int AS keyword_id, workspace_id::int AS workspace_id, MAX(top_n)::int AS max_top_n FROM (
-          SELECT kfi.keyword_id, kf.workspace_id, COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 25)::int AS top_n
+          SELECT kfi.keyword_id, kf.workspace_id, ${topNSql}::int AS top_n
           FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
           WHERE kfi.keyword_id = ANY(${chunk}::int[]) AND kfi.is_active = TRUE AND (${widExplicit}::int IS NULL OR kf.workspace_id = ${widExplicit}) AND ${activeSerpCampaignFilterSql(targetSql, 'kf')}
           UNION ALL
-          SELECT wk_u.keyword_id, wk_u.workspace_id, COALESCE(ws_u.default_serp_top_n, 25)::int AS top_n
+          SELECT wk_u.keyword_id, wk_u.workspace_id, ${wsTopNSql}::int AS top_n
           FROM workspace_keywords wk_u LEFT JOIN workspace_settings ws_u ON ws_u.workspace_id = wk_u.workspace_id
           WHERE wk_u.keyword_id = ANY(${chunk}::int[]) AND wk_u.is_active = TRUE AND (${widExplicit}::int IS NULL OR wk_u.workspace_id = ${widExplicit})
             AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_u JOIN keyword_folders kf_u ON kf_u.id = kfi_u.folder_id WHERE kfi_u.keyword_id = wk_u.keyword_id AND kf_u.workspace_id = wk_u.workspace_id)
@@ -186,11 +190,13 @@ export async function preloadPhase1AShardData(targetSql, keywordIds, {
   };
 
   const preloadCrawlContexts = async () => {
+    const folderTopNSql = effectiveSerpTopNSql(targetSql, { kfiAlias: 'kfi', kfAlias: 'kf', fallback: null });
     for (const [wid, wsKids] of kidsByWorkspace.entries()) {
       await runChunkedFatalSafe(chunkIntArray(wsKids, safeChunk), async (chunk) => {
         const rows = await targetSql`
           SELECT tk.id, tk.keyword, tk.category, tk.interest_id, tk.taxonomy_checked_at,
-            COALESCE((SELECT MAX(COALESCE(kfi.serp_top_n, kf.serp_top_n)) FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${wid}), ws.default_serp_top_n, 25)::int AS target_pin_count,
+            COALESCE((SELECT MAX(${folderTopNSql}) FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${wid}), ws.default_serp_top_n, 25)::int AS target_pin_count,
+            COALESCE(ws.capture_promoted_ads, FALSE) AS capture_promoted_ads,
             (SELECT kfi_n.folder_id FROM keyword_folder_items kfi_n JOIN keyword_folders kf_n ON kf_n.id = kfi_n.folder_id AND kf_n.workspace_id = kfi_n.workspace_id
              WHERE kfi_n.keyword_id = tk.id AND kfi_n.workspace_id = ${wid} AND kfi_n.is_active = TRUE AND kf_n.newborn_crawl_enabled = TRUE
                AND (${fid}::int IS NULL OR kfi_n.folder_id = ${fid}::int) ORDER BY kfi_n.folder_id ASC LIMIT 1) AS newborn_enabled_folder_id,
@@ -346,7 +352,7 @@ export async function runPhase1ASerpHarvestForKeyword(targetSql, keywordId, {
       if (kwText) {
         sharedGuestFetchResult = await fetchSerpSearchPages({
           query: encodeURIComponent(kwText), rawCookie: '', mode: 'guest',
-          targetCount: explicitMaxSerpPins || 25, maxPages: 1, skipTopEnrich: true
+          targetCount: explicitMaxSerpPins || 25, skipTopEnrich: true
         });
       }
     } catch (err) {

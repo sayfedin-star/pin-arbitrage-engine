@@ -16,8 +16,8 @@ import { loadSerpBaselines } from './serp-crawler-fetch.mjs';
 import { buildPreparedSerpPins, enrichSerpPinsWithPidgetsAndHybrid } from './serp-crawler-enrich.mjs';
 import {
   parseCrawlSerpArgs, loadKeywordCrawlContext, acquireKeywordCrawlLease, renewKeywordCrawlLease,
-  releaseKeywordCrawlLease, computeDualSerpEvictionThresholds, mergeSearchGuides,
-  executeDualSerpPasses, buildDualSerpMetadataAndStatus
+  releaseKeywordCrawlLease, computeDualSerpEvictionThresholds, evaluateSerpSideCompletion,
+  mergeSearchGuides, executeDualSerpPasses, buildDualSerpMetadataAndStatus
 } from './serp-crawler-dual.mjs';
 import { resolveEffectiveCapsuleMode } from './serp-crawler-shard-ctx.mjs';
 import { persistSerpTransaction } from './serp-crawler-post.mjs';
@@ -106,16 +106,12 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     }
 
     const targetCount = resolveEffectiveSerpQuota({
-      explicitMaxPins: options.max_serp_pins,
-      keywordTargetPins: keywordRow.target_pin_count,
-      folderMaxPins: options.folder_serp_top_n ?? null,
-      appSettings
+      explicitMaxPins: options.max_serp_pins, keywordTargetPins: keywordRow.target_pin_count,
+      folderMaxPins: options.folder_serp_top_n ?? null, appSettings
     });
-    const requiredPages = targetCount <= 25 ? 1 : Math.min(40, Math.ceil(targetCount / 25));
+    const defaultMaxPages = Math.min(4, Math.ceil(targetCount / 25) + 2);
     const explicitPages = Number(options.crawl_pages || options.max_pages || 0);
-    const maxPages = targetCount <= 25
-      ? 1
-      : Math.min(40, Math.max(requiredPages, Number.isFinite(explicitPages) && explicitPages > 0 ? Math.floor(explicitPages) : requiredPages));
+    const maxPages = Number.isFinite(explicitPages) && explicitPages > 0 ? Math.min(4, Math.max(1, Math.floor(explicitPages))) : defaultMaxPages;
     const excludePromoted = options.exclude_promoted ?? appSettings.exclude_promoted ?? true;
     const excludeBoardsAndSuggestions = options.exclude_boards_and_suggestions ?? appSettings.exclude_boards_and_suggestions ?? true;
     const excludeIgnoredPins = options.exclude_ignored_pins ?? appSettings.exclude_ignored_pins ?? true;
@@ -284,32 +280,35 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       emptyAnnotationRetryDays: WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_days
     });
 
-    const ksguCountRow = Array.isArray(prefetchResults?.[0]) ? prefetchResults[0][0] : null;
-    const priorActiveKsguCount = Number(ksguCountRow?.cnt || 0);
     const priorActiveCount = immediateSnapshots.length;
-    const priorGuestCount = guestImmediateSnapshots.length + priorActiveKsguCount;
+    const priorGuestCount = guestImmediateSnapshots.length + Number((Array.isArray(prefetchResults?.[0]) ? prefetchResults[0][0] : null)?.cnt || 0);
     const effectiveTarget = targetCount || Number(keywordRow.target_pin_count) || Number(appSettings?.default_serp_top_n || 25);
-    const { expectedCount, minRequiredForEviction, guestMinRequiredForEviction } = computeDualSerpEvictionThresholds({
-      effectiveTarget, priorActiveCount, priorGuestCount,
-      authOrganicCount: preparedPins.length,
-      authPromotedCount: authFetchRes?.promotedPins?.length || 0,
-      authPaginationAborted: Boolean(authFetchRes?.paginationAbortedByHttp),
-      guestOrganicCount: totalGuestObserved,
-      guestPromotedCount: guestFetchRes?.promotedPins?.length || 0,
-      guestPaginationAborted: Boolean(guestFetchRes?.paginationAbortedByHttp)
+    const { expectedCount, minRequiredForEviction, expectedGuestCount, guestMinRequiredForEviction } = computeDualSerpEvictionThresholds({
+      effectiveTarget, priorActiveCount, priorGuestCount
     });
-    const isSuspectedIncompleteCrawl = authPassSucceeded
-      ? (preparedPins.length < minRequiredForEviction || Boolean(authFetchRes?.paginationAbortedByHttp))
-      : false;
-    const guestIncomplete = guestPassSucceeded
-      ? (totalGuestObserved < guestMinRequiredForEviction || Boolean(guestFetchRes?.paginationAbortedByHttp))
-      : true;
+    const authEval = evaluateSerpSideCompletion({
+      passSucceeded: authPassSucceeded, organicCount: preparedPins.length, maxObservedRank: authFetchRes?.maxObservedOrganicRank ?? preparedPins.length,
+      effectiveTarget, priorCount: priorActiveCount, expectedCount, minRequiredForEviction,
+      hasMore: authFetchRes?.hasMore, paginationAbortedByHttp: authFetchRes?.paginationAbortedByHttp,
+      promotedObservedCount: authFetchRes?.promotedPins?.length || 0
+    });
+    const guestEval = evaluateSerpSideCompletion({
+      passSucceeded: guestPassSucceeded, organicCount: totalGuestObserved, maxObservedRank: guestFetchRes?.maxObservedOrganicRank ?? totalGuestObserved,
+      effectiveTarget, priorCount: priorGuestCount, expectedCount: expectedGuestCount, minRequiredForEviction: guestMinRequiredForEviction,
+      hasMore: guestFetchRes?.hasMore, paginationAbortedByHttp: guestFetchRes?.paginationAbortedByHttp,
+      promotedObservedCount: guestFetchRes?.promotedPins?.length || 0
+    });
+    const { isSuspectedIncomplete: isSuspectedIncompleteCrawl, maxObservedRank: authMaxObservedRank, cutoffTruncated: authCutoffTruncated } = authEval;
+    const guestIncomplete = guestPassSucceeded ? guestEval.isSuspectedIncomplete : true;
+    const { maxObservedRank: guestMaxObservedRank, cutoffTruncated: guestCutoffTruncated } = guestEval;
+    const capturePromotedAds = keywordRow?.capture_promoted_ads != null ? Boolean(keywordRow.capture_promoted_ads) : (appSettings?.capture_promoted_ads === true);
 
     const droppedOutList = [];
     if (authPassSucceeded && !isSuspectedIncompleteCrawl) {
       for (const s of immediateSnapshots) {
         const pid = String(s.pin_id);
         const dropRank = Number(s.rank_position);
+        if (authCutoffTruncated && Number.isInteger(dropRank) && dropRank > authMaxObservedRank) continue;
         if (!seenPinIds.has(pid) && !ignoredPinSet.has(pid)) {
           droppedOutList.push({ pin_id: pid, rank_position: Number.isInteger(dropRank) && dropRank >= 1 ? dropRank : null });
         }
@@ -320,7 +319,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const mergedGuides = mergeSearchGuides(authFetchRes?.preparedGuides || [], guestFetchRes?.preparedGuides || []);
     const { updatedMetadata, lastCrawledAtVal, lastAuthCrawledAtVal, lastGuestCrawledAtVal, crawlStatus } = buildDualSerpMetadataAndStatus({
       keywordRow, authPassAttempted, authPassSucceeded, guestPassSucceeded, runGuestPass, authFetchRes,
-      crawledCount, guestResolution, totalGuestObserved, totalPromotedObserved,
+      crawledCount, guestResolution, totalGuestObserved, totalPromotedObserved, capturePromotedAds,
       isSuspectedIncompleteCrawl, guestIncomplete, climbedCount, droppedCount, stableCount, newEntryCount, droppedOutList
     });
 
@@ -339,8 +338,9 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       preparedGuides: mergedGuides,
       capsuleMode: resolveEffectiveCapsuleMode(options.capsule_mode),
       hubSerpPayload,
-      immediateMap, globalSavesMap, masterCacheMap, isSuspectedIncompleteCrawl, minRequiredForEviction, expectedCount, priorActiveCount,
-      authPassRan: authPassSucceeded, guestPassRan: guestPassSucceeded, guestIncomplete, guestMinRequiredForEviction,
+      immediateMap, globalSavesMap, masterCacheMap, isSuspectedIncompleteCrawl, minRequiredForEviction: authEval.effectiveMinRequired, expectedCount, priorActiveCount,
+      authPassRan: authPassSucceeded, guestPassRan: guestPassSucceeded, guestIncomplete, guestMinRequiredForEviction: guestEval.effectiveMinRequired,
+      authMaxObservedRank, authCutoffTruncated, guestMaxObservedRank, guestCutoffTruncated, capturePromotedAds,
       resolvedGuestPins: guestResolution.resolvedGuestPins, unresolvedGuestPins: guestResolution.unresolvedGuestPins,
       guestIngestPins, authPromoted: authFetchRes?.promotedPins || [], guestPromoted: guestFetchRes?.promotedPins || [],
       signatureToPinId: guestResolution.signatureToPinId, authSignatureDict, newbornCaptureEnabled, newbornFolderId, topPin,

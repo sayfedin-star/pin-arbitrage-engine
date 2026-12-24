@@ -72,7 +72,8 @@ describe('61. V6 Phase 1E — Two-Tier Velocity SSOT, 10M+ Ceiling Suppression &
   it('1. enforces 6-surface Two-Tier Velocity SSOT, campaign full_sweep isolation, and /pin/:id <=6-query lock with passive candidate fallback', async () => {
     const sql = createMockSql();
     const defaultCte = buildWorkspacePinAdmissionAnchorsCteSql(sql, { wid: 3 }).text;
-    assert.match(defaultCte, /keyword_serp_positions[\s\S]*workspace_newborn_pins[\s\S]*campaign_tracked_pins[\s\S]*workspace_watchlist[\s\S]*workspace_creator_tracked_pins[\s\S]*keyword_serp_promoted_pins/i);
+    assert.match(defaultCte, /keyword_serp_positions[\s\S]*workspace_newborn_pins[\s\S]*campaign_tracked_pins[\s\S]*workspace_watchlist[\s\S]*workspace_creator_tracked_pins/i);
+    assert.equal(defaultCte.includes('keyword_serp_promoted_pins'), false, 'Promoted ads must be decoupled from organic pin velocity anchors');
     assert.equal(defaultCte.includes('folder_competitor_items'), false, 'Default unscoped studios must exclude campaign full_sweep creator boards');
     assert.equal(defaultCte.includes('candidate_graph_nodes'), false, 'Default studios must exclude passive candidate_graph_nodes');
 

@@ -30,6 +30,54 @@ export { isCommercialOrAdPin };
 
 const SPECIFIC_TOMBSTONE_STATUSES = new Set(['deleted_410', 'deleted_404', 'archived_404']);
 const NUMERIC_SNOWFLAKE_ID_RE = /^\d{10,30}$/;
+const PINTEREST_CT_HOST_RE = /^(?:[a-z0-9-]+\.)*pinterest\.(?:com|net|org|(?:co|com)\.[a-z]{2}|[a-z]{2})$/i;
+const PINTEREST_CT_PATH_RE = /^\/ct(?:\/|$)/i;
+const CT_REDIRECT_PARAM_KEYS = Object.freeze(['url', 'dest', 'destination', 'redirect', 'redirect_url', 'target', 'u']);
+const PROMOTED_TRACKING_PARAM_RE = /^(?:utm_.*|epik|gclid|fbclid)$/i;
+
+const isPinterestCtHost = (hostname) => PINTEREST_CT_HOST_RE.test(
+  String(hostname || '').toLowerCase().replace(/\.+$/, '')
+);
+
+/**
+ * Unwraps Pinterest `/ct/` click-tracking redirects to a clean merchant HTTP(S) URL
+ * (or drops unresolvable `/ct/` redirects to `null`) and strips ad tracking query params
+ * (`utm_*`, `epik`, `gclid`, `fbclid`, case-insensitive) while preserving merchant params.
+ */
+export function cleanPromotedDestinationUrl(rawUrl, depth = 0) {
+  const safe = sanitizeDestinationUrl(toSafePrimitiveString(rawUrl).trim());
+  if (!safe) return null;
+  let parsed;
+  try {
+    parsed = new URL(safe);
+  } catch (_) {
+    return null;
+  }
+  if (isPinterestCtHost(parsed.hostname) && PINTEREST_CT_PATH_RE.test(parsed.pathname)) {
+    if (depth >= 2) return null;
+    const lowerParams = new Map();
+    for (const [k, v] of parsed.searchParams.entries()) {
+      const low = k.toLowerCase();
+      if (!lowerParams.has(low) && v) lowerParams.set(low, v);
+    }
+    for (const key of CT_REDIRECT_PARAM_KEYS) {
+      const candidate = lowerParams.get(key);
+      if (!candidate) continue;
+      const unwrapped = cleanPromotedDestinationUrl(candidate, depth + 1);
+      if (unwrapped) {
+        try {
+          const uParsed = new URL(unwrapped);
+          if (!isPinterestCtHost(uParsed.hostname)) return unwrapped;
+        } catch (_) {}
+      }
+    }
+    return null;
+  }
+  for (const key of Array.from(parsed.searchParams.keys())) {
+    if (PROMOTED_TRACKING_PARAM_RE.test(key)) parsed.searchParams.delete(key);
+  }
+  return sanitizeDestinationUrl(parsed.toString()) || null;
+}
 
 export function normalizeHostFromUrlOrDomain(rawDomain, destUrl, { maxLen = 0 } = {}) {
   for (const raw of [rawDomain, destUrl]) {
@@ -74,8 +122,16 @@ export function extractPromotedPinRecord(it, { slot = null, mode = 'auth' } = {}
     || (imageSignature ? `sig:${imageSignature}` : (slotNum ? `slot:${normalizedMode}:${slotNum}` : null));
   if (!adIdentityKey) return null;
 
-  const rawDest = toSafePrimitiveString(it.ad_destination_url || it.link || it.destination_url || '').trim();
-  const destinationUrl = rawDest ? (sanitizeDestinationUrl(rawDest) || null) : null;
+  let destinationUrl = null;
+  for (const rawCand of [it.ad_destination_url, it.link, it.destination_url]) {
+    const trimmed = toSafePrimitiveString(rawCand).trim();
+    if (!trimmed) continue;
+    const cleaned = cleanPromotedDestinationUrl(trimmed);
+    if (cleaned) {
+      destinationUrl = cleaned;
+      break;
+    }
+  }
   const rawDomain = toSafePrimitiveString(it.domain || '').trim() || null;
   const cleanDomain = normalizeHostFromUrlOrDomain(rawDomain, destinationUrl);
   const effectiveDomain = cleanDomain || (rawDomain && !isOrganicLinklessDomain(rawDomain) ? rawDomain : null);

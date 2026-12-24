@@ -118,7 +118,7 @@ describe('79.2 Sub-3ms Quick Peek 50 Admission Gate & Role-Aware Preview Metadat
     assert.equal((await admitQuickPeekCreator(domCtxSql, { workspaceId: 1, username: 'indie_brand', domain: 'indieblog.com' })).admission_source, 'domain_owners_cache');
     assert.equal((await admitQuickPeekCreator(domCtxSql, { workspaceId: 1, username: 'indie_brand' })).admission_source, 'ws_domain_owners');
 
-    const idxSql = createMockSql((q) => (q.includes('keyword_serp_guest_unresolved') && q.includes('keyword_serp_promoted_pins') ? [{ visible: true }] : []));
+    const idxSql = createMockSql((q) => (q.includes('keyword_serp_guest_unresolved') && !q.includes('keyword_serp_promoted_pins') ? [{ visible: true }] : []));
     assert.equal((await admitQuickPeekCreator(idxSql, { workspaceId: 1, username: 'guest_handle' })).admission_source, 'workspace_indexed_creator');
 
     const denied = await admitQuickPeekCreator(createMockSql(() => []), { workspaceId: 2, username: 'foreign_creator' });

@@ -311,9 +311,8 @@ describe('W1.3 Cross-Track W1->W3 Contract (masterCacheMap forwarding)', () => {
   });
 });
 
-describe('W1.4 Finding #8 High-Ad Page-1 Fullness Calibration in [SERP Guard]', () => {
-  it('calibrates Auth & Guest eviction floors on legitimate ad-dense Page-1 SERPs while keeping strict guard on soft-blocks', () => {
-    // 1. Backwards-compatible defaults (omitted optional args)
+describe('W1.4 Ad-Compensating Top-Up Pagination & Strict Fail-Closed 70% [SERP Guard]', () => {
+  it('enforces strict 70% warm / 5 cold eviction floors in computeDualSerpEvictionThresholds (calibrateAdDenseEvictionFloor removed)', () => {
     assert.deepEqual(
       computeDualSerpEvictionThresholds({ effectiveTarget: 25, priorActiveCount: 25, priorGuestCount: 20 }),
       { expectedCount: 25, minRequiredForEviction: 17, expectedGuestCount: 20, guestMinRequiredForEviction: 14 }
@@ -322,96 +321,21 @@ describe('W1.4 Finding #8 High-Ad Page-1 Fullness Calibration in [SERP Guard]', 
       computeDualSerpEvictionThresholds({ effectiveTarget: 25, priorActiveCount: 0, priorGuestCount: 0 }),
       { expectedCount: 25, minRequiredForEviction: 5, expectedGuestCount: 25, guestMinRequiredForEviction: 5 }
     );
-
-    // 2. High-Ad Auth + Guest Page-1 (7 organic + 16 promoted = 23 >= 15, available=9 -> warm floor=floor(9*0.70)=6; 4 org + 19 ads -> avail=6 -> floor=4)
+    // Strict fail-closed: passing legacy ad-dense params must NEVER lower warm 70% floor
     assert.deepEqual(
       computeDualSerpEvictionThresholds({
         effectiveTarget: 25, priorActiveCount: 20, priorGuestCount: 20,
-        authOrganicCount: 7, authPromotedCount: 16, authPaginationAborted: false,
-        guestOrganicCount: 4, guestPromotedCount: 19, guestPaginationAborted: false
+        authOrganicCount: 7, authPromotedCount: 16, guestOrganicCount: 4, guestPromotedCount: 19
       }),
-      { expectedCount: 20, minRequiredForEviction: 6, expectedGuestCount: 20, guestMinRequiredForEviction: 4 }
+      { expectedCount: 20, minRequiredForEviction: 14, expectedGuestCount: 20, guestMinRequiredForEviction: 14 }
     );
-    // Cold-start High-Ad (prior=0, baseMin=5, 4 org + 16 ads -> avail=9 -> floor(9*0.50)=4)
-    assert.equal(
-      computeDualSerpEvictionThresholds({
-        effectiveTarget: 25, priorActiveCount: 0, authOrganicCount: 4, authPromotedCount: 16
-      }).minRequiredForEviction,
-      4
-    );
-
-    // 2b. P1-1 Non-tautological guard: degraded 50%-loss (org=10, promo=5, target=25/50) MUST NOT collapse floor to org!
-    assert.equal(
-      computeDualSerpEvictionThresholds({
-        effectiveTarget: 25, priorActiveCount: 25, authOrganicCount: 10, authPromotedCount: 5
-      }).minRequiredForEviction,
-      14,
-      'org=10 + promo=5 (avail=20, prior=25) must compute floor=14 (> 10) and block false eviction'
-    );
-    assert.equal(
-      computeDualSerpEvictionThresholds({
-        effectiveTarget: 50, priorActiveCount: 45, authOrganicCount: 10, authPromotedCount: 5
-      }).minRequiredForEviction,
-      31,
-      'Multi-page target=50 with org=10 + promo=5 (15 < fullnessMin=30) must keep strict baseMin=31'
-    );
-    assert.equal(
-      computeDualSerpEvictionThresholds({
-        effectiveTarget: 50, priorActiveCount: 45, authOrganicCount: 20, authPromotedCount: 10
-      }).minRequiredForEviction,
-      28,
-      'Multi-page target=50 with org=20 + promo=10 (avail=40) must compute floor=28 (> 20) and block false eviction'
-    );
-
-    // 3. Extreme-Ad edge case (25 ads + 2 organic -> safeTarget - promo = 0 -> floor clamps cleanly to 1 so org=2 passes)
     assert.deepEqual(
-      computeDualSerpEvictionThresholds({
-        effectiveTarget: 25, priorActiveCount: 25, priorGuestCount: 25,
-        authOrganicCount: 2, authPromotedCount: 25, authPaginationAborted: false,
-        guestOrganicCount: 1, guestPromotedCount: 26, guestPaginationAborted: false
-      }),
-      { expectedCount: 25, minRequiredForEviction: 1, expectedGuestCount: 25, guestMinRequiredForEviction: 1 }
-    );
-
-    // 4. True soft-block / low-ad truncation MUST stay strictly at baseMin (14 warm / 5 cold)
-    assert.equal(
-      computeDualSerpEvictionThresholds({
-        effectiveTarget: 25, priorActiveCount: 20, authOrganicCount: 3, authPromotedCount: 0
-      }).minRequiredForEviction,
-      14,
-      '3 organic + 0 promoted must keep strict baseMinAuth=14'
-    );
-    assert.equal(
-      computeDualSerpEvictionThresholds({
-        effectiveTarget: 25, priorActiveCount: 0, authOrganicCount: 3, authPromotedCount: 4
-      }).minRequiredForEviction,
-      5,
-      'authPromotedCount < 5 must keep strict baseMinAuth=5'
-    );
-    assert.equal(
-      computeDualSerpEvictionThresholds({
-        effectiveTarget: 25, priorActiveCount: 20, authOrganicCount: 3, authPromotedCount: 10
-      }).minRequiredForEviction,
-      14,
-      'organic + promoted = 13 < 15 must keep strict baseMinAuth=14'
-    );
-    assert.equal(
-      computeDualSerpEvictionThresholds({
-        effectiveTarget: 25, priorActiveCount: 20, authOrganicCount: 4, authPromotedCount: 16, authPaginationAborted: true
-      }).minRequiredForEviction,
-      14,
-      'authPaginationAborted=true must keep strict baseMinAuth=14'
-    );
-    assert.equal(
-      computeDualSerpEvictionThresholds({
-        effectiveTarget: 25, priorActiveCount: 20, authOrganicCount: 0, authPromotedCount: 20
-      }).minRequiredForEviction,
-      14,
-      'authOrganicCount=0 must never pass ad-dense calibration'
+      computeDualSerpEvictionThresholds({ effectiveTarget: 50, priorActiveCount: 45, priorGuestCount: 40 }),
+      { expectedCount: 45, minRequiredForEviction: 31, expectedGuestCount: 40, guestMinRequiredForEviction: 28 }
     );
   });
 
-  it('commits ad-dense Page-1 Auth+Guest SERPs in crawlKeywordSERP while still blocking soft-block truncations', async () => {
+  it('tops up ad-starved Page 1 across 3 pages in crawlKeywordSERP to commit cleanly while blocking soft-block truncations', async () => {
     const priorSnapshots = Array.from({ length: 20 }, (_, i) => ({
       pin_id: String(960000000001 + i),
       rank_position: i + 1,
@@ -419,36 +343,45 @@ describe('W1.4 Finding #8 High-Ad Page-1 Fullness Calibration in [SERP Guard]', 
       save_count: 100,
       repin_count: 10
     }));
-    const adDenseResults = [
-      ...Array.from({ length: 7 }, (_, i) => makeOrganicPin(i, 971000000001)),
-      ...Array.from({ length: 16 }, (_, i) => makePromotedPin(i, 981000000001))
-    ];
 
-    // A. Ad-dense Page 1 (7 organic + 16 promoted = 23) against 20 prior active -> commits Auth & Guest SERP cleanly!
+    // A. Ad-starved Page 1 (9 organic + 16 promoted) -> tops up Page 2 (9 organic) + Page 3 (9 organic) => 25 organic -> commits cleanly!
     const adDenseSql = makeSerpBatchMockSql({ priorActiveSnapshots: priorSnapshots });
+    const pageCounters = { auth: 0, guest: 0 };
     await withMockedGlobalFetch(
-      async () => okJson({ resource_response: { bookmark: '-end-', data: { results: adDenseResults, guides: [] } } }),
+      async (_url, init) => {
+        const isAuth = String(init?.headers?.Cookie || init?.headers?.cookie || '').includes('_auth=1');
+        const lane = isAuth ? 'auth' : 'guest';
+        const p = ++pageCounters[lane];
+        const baseOrg = 971000000001 + (p - 1) * 100;
+        const baseAd = 981000000001 + (p - 1) * 100;
+        const results = [
+          ...Array.from({ length: 9 }, (_, i) => makeOrganicPin(i, baseOrg)),
+          ...Array.from({ length: 16 }, (_, i) => makePromotedPin(i, baseAd))
+        ];
+        return okJson({ resource_response: { bookmark: p < 3 ? `bm_${lane}_${p}` : '-end-', data: { results, guides: [] } } });
+      },
       async () => {
         const res = await crawlKeywordSERP(adDenseSql, 501, {
           workspaceId: 1, force: true, cookie: '_pinterest_sess=valid_ad_dense_test; _auth=1',
           skip_top_enrich: true, enable_newborn_capture: false
         });
         assert.equal(res.success, true);
-        assert.notEqual(res.incomplete, true, 'Ad-dense Page 1 (7 organic + 16 ads) must not be marked incomplete');
-        assert.equal(res.crawled_pins, 7);
-        assert.equal(res.guest_pins_count, 7);
+        assert.notEqual(res.incomplete, true, 'Ad-compensated 3-page SERP top-up must commit cleanly');
+        assert.equal(res.crawled_pins, 25);
+        assert.equal(res.guest_pins_count, 25);
+        assert.deepEqual([pageCounters.auth, pageCounters.guest], [3, 3]);
       }
     );
     assert.ok(
       adDenseSql.calls.some((c) => /INSERT INTO keyword_serp_positions[\s\S]*best_auth_rank/i.test(c.sql) && !/WITH locked_unresolved AS/i.test(c.sql)),
-      'Ad-dense Auth SERP must commit to keyword_serp_positions'
+      'Ad-compensated Auth SERP must commit to keyword_serp_positions'
     );
     assert.ok(
       adDenseSql.calls.some((c) => /INSERT INTO keyword_serp_positions[\s\S]*guest_rank_position/i.test(c.sql) && !/WITH locked_unresolved AS/i.test(c.sql)),
-      'Ad-dense Guest SERP must commit to keyword_serp_positions'
+      'Ad-compensated Guest SERP must commit to keyword_serp_positions'
     );
 
-    // B. Soft-block truncation (3 organic + 0 promoted) against 20 prior active -> blocked by [SERP Guard]!
+    // B. Soft-block truncation (3 organic + 0 promoted, -end-) against 20 prior active -> blocked by strict 70% [SERP Guard]!
     const truncatedResults = Array.from({ length: 3 }, (_, i) => makeOrganicPin(i, 972000000001));
     const truncSql = makeSerpBatchMockSql({ priorActiveSnapshots: priorSnapshots });
     await withMockedGlobalFetch(

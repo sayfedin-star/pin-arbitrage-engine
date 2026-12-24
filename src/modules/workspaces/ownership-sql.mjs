@@ -97,9 +97,6 @@ function buildPinVisibleUnionSql(sql, wid, { mode = 'single', cleanPinId = '', c
         OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ${wid} AND kf.workspace_id = ${wid})
       )
     ${uOp}
-    SELECT ${sel('kspp.first_seen_at', 'kspp.pin_id')} FROM keyword_serp_promoted_pins kspp
-    WHERE kspp.workspace_id = ${wid} AND ${eqPin('kspp.pin_id')}
-    ${uOp}
     SELECT ${sel('GREATEST(ww_c.created_at, COALESCE(cbp_w.discovered_at, ww_c.created_at))', 'cbp_w.pin_id')}
     FROM competitor_board_pins cbp_w
     JOIN competitor_profiles cp_w ON cp_w.id = cbp_w.competitor_id

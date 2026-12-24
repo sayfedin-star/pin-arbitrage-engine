@@ -7,7 +7,7 @@
 
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { toNullableNumber } from '../../lib/validators.mjs';
-import { normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { interestSlugPgExprSql, normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { decodeWireTextOnce, isWireDecoded, markWireDecoded, sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
@@ -88,10 +88,34 @@ export async function listKeywords(sql, {
     folderMapWsSql, statusCondSql
   } = scopeParts;
 
+  const pkSlugSql = interestSlugPgExprSql(sql, 'pk.keyword');
+  const pitMappedIdSql = sql`CASE WHEN pit.mapped = TRUE AND pit.interest_id ~ '^[1-9][0-9]*$' THEN pit.interest_id ELSE NULL END`;
+  const pitMappedVolSql = sql`CASE WHEN pit.mapped = TRUE AND pit.search_volume IS NOT NULL AND (pit.search_volume > 0 OR pit.has_explicit_volume = TRUE) THEN pit.search_volume ELSE NULL END`;
+  const pitMappedCrumbsSql = isSlim
+    ? sql`'[]'::jsonb`
+    : sql`CASE
+        WHEN jsonb_typeof(pk.seo_breadcrumbs) = 'array' AND jsonb_array_length(pk.seo_breadcrumbs) > 0 THEN pk.seo_breadcrumbs
+        WHEN pit.mapped = TRUE AND jsonb_typeof(pit.breadcrumbs) = 'array' AND jsonb_array_length(pit.breadcrumbs) > 0 THEN pit.breadcrumbs
+        ELSE COALESCE(pk.seo_breadcrumbs, '[]'::jsonb)
+      END`;
+  const taxColsSql = sql`
+        COALESCE(${pitMappedIdSql}, pk.interest_id) AS interest_id,
+        COALESCE(${pitMappedVolSql}, pk.search_volume) AS search_volume,
+        ${pitMappedCrumbsSql} AS seo_breadcrumbs,
+        GREATEST(pk.taxonomy_checked_at, pit.updated_at) AS taxonomy_checked_at,
+        CASE
+          WHEN (${pitMappedIdSql}) IS NOT NULL OR pk.interest_id IS NOT NULL
+            OR (${pitMappedVolSql}) IS NOT NULL OR pk.search_volume IS NOT NULL
+            OR (jsonb_typeof(pk.seo_breadcrumbs) = 'array' AND jsonb_array_length(pk.seo_breadcrumbs) > 0)
+            THEN 'mapped'
+          WHEN pit.mapped = FALSE OR pk.taxonomy_checked_at IS NOT NULL THEN 'unmapped'
+          ELSE 'pending'
+        END AS taxonomy_status`;
+
   const selectColsSql = hasWs
     ? sql`
         pk.id, pk.keyword, pk.category,
-        pk.interest_id, pk.search_volume, ${isSlim ? sql`'[]'::jsonb AS seo_breadcrumbs` : sql`pk.seo_breadcrumbs`}, pk.taxonomy_checked_at,
+        ${taxColsSql},
         COALESCE(pk.cfg_top_n, ws.default_serp_top_n, 25)::int AS target_pin_count,
         pk.eff_last_crawled_at AS last_crawled_at, wk.last_auth_crawled_at, wk.last_guest_crawled_at, wk.last_crawl_status,
         wk.top_pin_id, wk.top_pin_title, wk.top_pin_image,
@@ -102,6 +126,7 @@ export async function listKeywords(sql, {
         COALESCE(wk.updated_at, pk.tk_updated_at) AS updated_at`
     : sql`
         pk.id, pk.keyword, pk.category,
+        ${taxColsSql},
         COALESCE(pk.cfg_top_n, 25)::int AS target_pin_count,
         pk.eff_last_crawled_at AS last_crawled_at, wk_agg.top_pin_id, wk_agg.top_pin_title, wk_agg.top_pin_image,
         pk.eff_is_active AS is_active,
@@ -176,6 +201,7 @@ export async function listKeywords(sql, {
       pk._total_count, pk._active_count, pk._paused_count
     FROM paged_keywords pk
     ${wkJoinSql}
+    LEFT JOIN pinterest_interest_taxonomy pit ON pit.country = 'US' AND pit.slug = ${pkSlugSql}
     LEFT JOIN folder_map fm ON fm.keyword_id = pk.id
     ORDER BY ${orderOuterSql};
   `;
@@ -201,6 +227,14 @@ export async function listKeywords(sql, {
       delete row._total_count;
       delete row._active_count;
       delete row._paused_count;
+      if (!row.taxonomy_status) {
+        const hasMapped = Boolean(
+          row.interest_id
+          || (Array.isArray(row.seo_breadcrumbs) && row.seo_breadcrumbs.length > 0)
+          || (row.search_volume != null && Number.isFinite(Number(row.search_volume)) && Number(row.search_volume) >= 0)
+        );
+        row.taxonomy_status = hasMapped ? 'mapped' : (row.taxonomy_checked_at != null ? 'unmapped' : 'pending');
+      }
       if (isSlim) {
         if (typeof row.top_pin_title === 'string' && row.top_pin_title.length > 90) row.top_pin_title = row.top_pin_title.slice(0, 89) + '…';
         row.metadata = {};
@@ -265,7 +299,8 @@ export function sanitizeSerpReadRow(p, { slimMetadata = false } = {}) {
   p.serp_presence = p.serp_presence || (
     p.rank_position != null && p.guest_rank_position != null ? 'dual'
       : (p.rank_position != null ? 'auth_only'
-        : (p.guest_rank_position != null ? 'guest_only' : 'displaced'))
+        : (p.guest_rank_position != null ? 'guest_only'
+          : (p.is_displaced === false ? 'grace' : 'displaced')))
   );
 
   if (slimMetadata) {

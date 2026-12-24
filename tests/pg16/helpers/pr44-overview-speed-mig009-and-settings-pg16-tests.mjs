@@ -100,7 +100,7 @@ function collectPlanRelationNames(planRows) {
 }
 
 async function proveMigration009GhostScrubAndDeadGainsDrop(sql) {
-  assert.equal(CANONICAL_V6_MIGRATIONS.length, 10, 'PR-1 must register strictly 10 canonical migrations (001..010)');
+  assert.equal(CANONICAL_V6_MIGRATIONS.length, 11, 'Wave 1 must register strictly 11 canonical migrations (001..011)');
   const reg009 = CANONICAL_V6_MIGRATIONS.find((m) => m.version === '009');
   assert.deepEqual([reg009?.version, reg009?.name], ['009', 'purge_ghost_metadata_and_dead_gains']);
 
@@ -140,11 +140,11 @@ async function proveMigration009GhostScrubAndDeadGainsDrop(sql) {
       VALUES (${tempPinId}, 'PR44 Tombstone Status Guard', 'archived_404', NOW(), ${jsonbParam(sql, { status: 'archived_404', is_deleted: true })});
     `;
 
-    // Replay all 10 migrations via --force (x2) + idempotent no-op pass
+    // Replay all 11 migrations via --force (x2) + idempotent no-op pass
     const force1 = await runMigrations({ sqlClient: sql, force: true });
     const force2 = await runMigrations({ sqlClient: sql, force: true });
     const noop = await runMigrations({ sqlClient: sql });
-    assert.deepEqual([force1.applied, force2.applied, noop.applied, noop.skipped], [10, 10, 0, 10]);
+    assert.deepEqual([force1.applied, force2.applied, noop.applied, noop.skipped], [11, 11, 0, 11]);
 
     // Verify all 13 ghost keys scrubbed by 009, 4 live Taxonomy Studio keys survived, and 010 backfilled & stripped dismissed_creators
     const [scrubbed] = await sql`SELECT metadata FROM public.keyword_folders WHERE id = ${folder.id};`;
@@ -186,7 +186,7 @@ async function proveMigration009GhostScrubAndDeadGainsDrop(sql) {
         (SELECT COUNT(*)::int FROM public.schema_migrations) AS migrations,
         (SELECT name FROM public.schema_migrations WHERE version = '009') AS mig009;
     `;
-    assert.deepEqual([inv.tables, inv.matviews, inv.migrations, inv.mig009], [EXPECTED_V6_BASE_TABLE_COUNT, 0, 10, 'purge_ghost_metadata_and_dead_gains']);
+    assert.deepEqual([inv.tables, inv.matviews, inv.migrations, inv.mig009], [EXPECTED_V6_BASE_TABLE_COUNT, 0, 11, 'purge_ghost_metadata_and_dead_gains']);
   } finally {
     await sql`DELETE FROM public.universal_master_pins WHERE pin_id = ${tempPinId};`.catch(() => {});
     await sql`DELETE FROM public.workspaces WHERE id = ${tempWid};`.catch(() => {});

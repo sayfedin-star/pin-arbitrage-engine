@@ -106,7 +106,7 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
     ${velocityGateCtesSql}
     ksp_scoped AS MATERIALIZED (
       SELECT ksp_sub.pin_id, TRUE AS has_any_serp,
-        BOOL_OR(ksp_sub.is_displaced = FALSE AND (ksp_sub.rank_position IS NOT NULL OR ksp_sub.guest_rank_position IS NOT NULL)) AS has_active_serp
+        BOOL_OR(ksp_sub.is_displaced = FALSE) AS has_active_serp
       FROM keyword_serp_positions ksp_sub
       WHERE ksp_sub.workspace_id = ${wid}
         AND ksp_sub.pin_id IN (SELECT pin_id FROM all_pin_ids)

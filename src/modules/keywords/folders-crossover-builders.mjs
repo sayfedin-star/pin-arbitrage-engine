@@ -38,7 +38,8 @@ export async function buildFolderCrossoverMatrix({
   pinGraphSeedsCount = null,
   sqlSummary = null,
   sqlFilteredTotal = null,
-  cachedSummary = null
+  cachedSummary = null,
+  preloadedCreatorEnrichment = null
 }) {
   const effectiveWorkspaceId = parsePositiveWorkspaceId(workspaceId ?? folder?.workspace_id);
   if (effectiveWorkspaceId === null) {
@@ -62,7 +63,7 @@ export async function buildFolderCrossoverMatrix({
     const pageCreatorHandles = Array.from(new Set(
       allPins.map((p) => String(p.creator_username || '').replace(/^@+/, '').trim().toLowerCase()).filter(Boolean)
     ));
-    const { creatorAttributionRows, degraded: enrichmentDegraded } = await fetchCreatorEnrichment(sql, {
+    const { creatorAttributionRows, degraded: enrichmentDegraded } = preloadedCreatorEnrichment || await fetchCreatorEnrichment(sql, {
       creatorHandles: pageCreatorHandles,
       effectiveFolderId,
       effectiveWorkspaceId,
@@ -125,7 +126,7 @@ export async function buildFolderCrossoverMatrix({
 
   const creatorHandles = Array.from(creatorMap.keys()).map((u) => u.replace(/^@+/, '').trim()).filter(Boolean);
 
-  const { creatorRows, creatorAttributionRows, degraded: enrichmentDegraded } = await fetchCreatorEnrichment(sql, {
+  const { creatorRows, creatorAttributionRows, degraded: enrichmentDegraded } = preloadedCreatorEnrichment || await fetchCreatorEnrichment(sql, {
     creatorHandles, effectiveFolderId, effectiveWorkspaceId, skipCreatorRollup: false
   });
   const degraded = Boolean(repinWindowDegraded || enrichmentDegraded);

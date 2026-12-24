@@ -166,6 +166,7 @@ export async function runWave2bClientRevalidationAndBootstrapTests() {
           default_newborn_cadence_days: 14,
           retention_enabled: false,
           retention_days: 95,
+          capture_promoted_ads: false,
           taxonomy_refresh_days: 7,
           taxonomy_scope_include_related: true,
           pin_graph_rules: {}

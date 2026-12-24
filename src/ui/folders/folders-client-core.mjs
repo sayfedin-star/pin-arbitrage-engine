@@ -24,7 +24,7 @@ export function getFoldersClientCoreMembers() {
           const matched = activeFolderId ? list.find((f) => String(f?.id) === String(activeFolderId)) : null;
           return { foldersList: list, _foldersListPartial: Boolean(bf?.partial), activeFolder: matched ? { ...matched } : null };
         })(),
-        foldersLoading: false, crossoverData: null, crossoverLoading: false, _folderReqSeq: 0,
+        foldersLoading: false, crossoverData: null, crossoverLoading: Boolean(activeFolderId && normalizedRoom === 'crossover'), _folderReqSeq: 0,
         _foldersListAbortController: null, _activeFolderAbortController: null, _workspaceDefaultsLoaded: false,
         auditDispatching: false, newbornHuntDispatching: false, openNewFolderModal: false,
         newFolderName: '', newFolderDesc: '', newFolderColor: '#475569', deleteModalFolderId: null, folderHubSearch: '',
@@ -219,21 +219,29 @@ ${getFoldersHubControlMembers()},
               try {
                 const segs = (window.location.pathname || '').split('/').filter(Boolean);
                 if ((segs[0] === 'folders' || segs[0] === 'campaigns') && segs[1]) {
-                  if (String(segs[1]) !== String(this.activeFolderId || '')) {
+                  const folderChanged = String(segs[1]) !== String(this.activeFolderId || '');
+                  if (folderChanged) {
+                    if (this._crossoverAbortController) { try { this._crossoverAbortController.abort(); } catch (_) {} }
+                    this._crossoverReqSeq = (this._crossoverReqSeq || 0) + 1;
+                    this.crossoverLoading = false; this.crossoverData = null;
                     this.activeFolderId = segs[1];
+                    const matched = (this.foldersList || []).find((f) => String(f?.id) === String(segs[1]));
+                    this.activeFolder = matched ? { ...matched } : null;
                     if (typeof this._resetTaxStudioState === 'function') this._resetTaxStudioState();
+                    this.promotedAdsLoaded = false;
                     this.pinGraphSeeds = []; this.pinGraphSeedsLoaded = false; this.pinGraphSeedsCount = null; this.selectedStudioPinIds = [];
                     this.pruneKeywords = []; this.pruneKeywordsLoaded = false; this._pruneKeywordsFolderId = null;
                   }
                   const sub = (segs[2] || '').toLowerCase();
-                  if (sub === 'settings') { this.currentRoom = 'settings'; if (!this._workspaceDefaultsLoaded) this.fetchWorkspaceSettingsDefaults().catch(() => {}); this.loadPruneKeywords(false).catch(() => {}); }
-                  else if (sub === 'promoted-ads' || sub === 'promoted') { this.currentRoom = 'promoted'; if (this.activeFolderId && !this.promotedAdsLoading) this.loadPromotedAds(false).catch(() => {}); }
-                  else if (sub === 'taxonomy') { this.currentRoom = 'taxonomy'; if (this.activeFolderId && !this.campTaxLoading) this.taxStudioLoad(this.taxStudioSurface || 'all', { refresh: false }).catch(() => {}); }
+                  if (sub === 'settings') { this.currentRoom = 'settings'; if (!this._workspaceDefaultsLoaded) this.fetchWorkspaceSettingsDefaults().catch(() => {}); if (folderChanged) this.loadActiveFolder(false).catch(() => {}); this.loadPruneKeywords(false).catch(() => {}); }
+                  else if (sub === 'promoted-ads' || sub === 'promoted') { this.currentRoom = 'promoted'; if (this.activeFolderId && (folderChanged || !this.promotedAdsLoading)) this.loadPromotedAds(folderChanged).catch(() => {}); }
+                  else if (sub === 'taxonomy') { this.currentRoom = 'taxonomy'; if (this.activeFolderId && (folderChanged || !this.campTaxLoading)) this.taxStudioLoad(this.taxStudioSurface || 'all', { refresh: false }).catch(() => {}); }
                   else if (sub === 'crossover' || !sub) {
                     this.currentRoom = 'crossover';
                     const nextScope = this._resolveUrlScopeFilter();
-                    if (nextScope) { this.scopeFilter = nextScope; this.currentPage = 1; }
-                    if (this.activeFolderId && !this.crossoverLoading) this.fetchCrossoverPage({ refresh: false }).catch(() => {});
+                    if (folderChanged) { this.scopeFilter = nextScope || 'all'; this.currentPage = 1; }
+                    else if (nextScope) { this.scopeFilter = nextScope; this.currentPage = 1; }
+                    if (this.activeFolderId) this.fetchCrossoverPage({ refresh: false }).catch(() => {});
                   } else if (sub === 'keywords' || sub === 'creators' || sub === 'domains') this.currentRoom = sub;
                   this._refreshIcons();
                 }

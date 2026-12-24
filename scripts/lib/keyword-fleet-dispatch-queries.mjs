@@ -13,7 +13,8 @@ import {
   activeCampaignFolderFilterSql,
   activeSerpCampaignFilterSql,
   activeVelocityCampaignFilterSql,
-  activeScopedKeywordWhereSql
+  activeScopedKeywordWhereSql,
+  effectiveSerpTopNSql
 } from '../../src/lib/sql-guards.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
@@ -39,6 +40,7 @@ export async function fetchIntakeBatchKeywordsForDispatch(sql, {
     return { batchRows: [], serpTargetRows: [], velocityTargetRows: [] };
   }
   const kfiFolderCondSql = fid !== null ? sql`AND kfi2.folder_id = ${fid}` : sql``;
+  const topNSql = effectiveSerpTopNSql(sql, { kfiAlias: 'kfi2', kfAlias: 'kf2', wsAlias: 'ws_cur' });
   const rows = await sql`
     SELECT
       tk.id,
@@ -59,7 +61,7 @@ export async function fetchIntakeBatchKeywordsForDispatch(sql, {
     LEFT JOIN workspace_settings ws_cur ON ws_cur.workspace_id = wk.workspace_id
     LEFT JOIN LATERAL (
       SELECT
-        MAX(COALESCE(kfi2.serp_top_n, kf2.serp_top_n, ws_cur.default_serp_top_n, 25))
+        MAX(${topNSql})
           FILTER (WHERE kfi2.is_active = TRUE AND ${activeSerpCampaignFilterSql(sql, 'kf2')})::int AS max_serp_top_n,
         COUNT(*)::int AS linked_folder_count,
         COALESCE(BOOL_OR(${activeSerpCampaignFilterSql(sql, 'kf2')} AND kfi2.is_active = TRUE), FALSE) AS has_active_serp_folder,
@@ -233,11 +235,13 @@ export async function resolveKeywordCampaignSwitches(sql, kwLower, workspaceId =
 export async function resolveKeywordEffectiveSerpTopN(sql, keywordId, fallback = 25, { workspaceId = null } = {}) {
   const safeFallback = clampSerpTopN(fallback, 25);
   const cleanWid = toPositiveIntOrNull(workspaceId);
+  const topNSql = effectiveSerpTopNSql(sql, { kfiAlias: 'kfi', kfAlias: 'kf', wsAlias: 'ws' });
+  const wsTopNSql = effectiveSerpTopNSql(sql, { wsAlias: 'ws_u' });
   const rows = cleanWid !== null
     ? await sql`
         SELECT COALESCE(
           (
-            SELECT MAX(COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 25))::int
+            SELECT MAX(${topNSql})::int
             FROM keyword_folder_items kfi
             JOIN keyword_folders kf ON kf.id = kfi.folder_id
             LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
@@ -257,7 +261,7 @@ export async function resolveKeywordEffectiveSerpTopN(sql, keywordId, fallback =
     : await sql`
         SELECT MAX(top_n)::int AS effective_serp_top_n
         FROM (
-          SELECT COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 25)::int AS top_n
+          SELECT ${topNSql}::int AS top_n
           FROM keyword_folder_items kfi
           JOIN keyword_folders kf ON kf.id = kfi.folder_id
           LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
@@ -265,7 +269,7 @@ export async function resolveKeywordEffectiveSerpTopN(sql, keywordId, fallback =
             AND kfi.is_active = TRUE
             AND ${activeSerpCampaignFilterSql(sql, 'kf')}
           UNION ALL
-          SELECT COALESCE(ws_u.default_serp_top_n, 25)::int AS top_n
+          SELECT ${wsTopNSql}::int AS top_n
           FROM workspace_keywords wk_u
           LEFT JOIN workspace_settings ws_u ON ws_u.workspace_id = wk_u.workspace_id
           WHERE wk_u.keyword_id = ${keywordId}
@@ -282,11 +286,32 @@ export async function resolveKeywordEffectiveSerpTopN(sql, keywordId, fallback =
   return raw !== null && raw !== undefined ? clampSerpTopN(raw, safeFallback) : safeFallback;
 }
 
-export async function fetchActiveSerpKeywords(sql, { workspaceId = null, globalFallbackSerpPins = 25 } = {}) {
+export async function fetchActiveSerpKeywords(sql, { workspaceId = null, globalFallbackSerpPins = 25, forceRefresh = false } = {}) {
   const whereSql = activeScopedKeywordWhereSql(sql, {
     workspaceId,
     filterSqlFn: activeSerpCampaignFilterSql
   });
+  const wsFreshnessSql = forceRefresh
+    ? sql``
+    : sql`AND (wk.last_crawled_at IS NULL OR (wk.last_crawled_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date OR COALESCE(wk.last_crawl_status, 'pending') <> 'ok')`;
+  const globalFreshnessSql = forceRefresh
+    ? sql``
+    : sql`AND EXISTS (
+        SELECT 1 FROM (
+          SELECT kf_f.workspace_id FROM keyword_folder_items kfi_f JOIN keyword_folders kf_f ON kf_f.id = kfi_f.folder_id
+          WHERE kfi_f.keyword_id = tk.id AND kfi_f.is_active = TRUE AND ${activeSerpCampaignFilterSql(sql, 'kf_f')}
+          UNION
+          SELECT wk_u.workspace_id FROM workspace_keywords wk_u
+          WHERE wk_u.keyword_id = tk.id AND wk_u.is_active = TRUE
+            AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_u JOIN keyword_folders kf_u ON kf_u.id = kfi_u.folder_id WHERE kfi_u.keyword_id = tk.id AND kf_u.workspace_id = wk_u.workspace_id)
+        ) due_ws
+        LEFT JOIN workspace_keywords wk_due ON wk_due.workspace_id = due_ws.workspace_id AND wk_due.keyword_id = tk.id
+        WHERE wk_due.last_crawled_at IS NULL OR (wk_due.last_crawled_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date OR COALESCE(wk_due.last_crawl_status, 'pending') <> 'ok'
+      )`;
+  const wsTopNSql = effectiveSerpTopNSql(sql, { kfiAlias: 'kfi2', kfAlias: 'kf2', wsAlias: 'ws_cur' });
+  const allTopNSql = effectiveSerpTopNSql(sql, { kfiAlias: 'kfi2', kfAlias: 'kf2', wsAlias: 'ws2' });
+  const ungroupedTopNSql = effectiveSerpTopNSql(sql, { wsAlias: 'ws_u2' });
+
   return workspaceId !== null
     ? await sql`
         SELECT
@@ -300,7 +325,7 @@ export async function fetchActiveSerpKeywords(sql, { workspaceId = null, globalF
         LEFT JOIN workspace_settings ws_cur ON ws_cur.workspace_id = ${workspaceId}
         LEFT JOIN LATERAL (
           SELECT COALESCE((
-            SELECT MAX(COALESCE(kfi2.serp_top_n, kf2.serp_top_n, ws_cur.default_serp_top_n, 25))::int
+            SELECT MAX(${wsTopNSql})::int
             FROM keyword_folder_items kfi2
             JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
             WHERE kfi2.workspace_id = ${workspaceId}
@@ -310,7 +335,7 @@ export async function fetchActiveSerpKeywords(sql, { workspaceId = null, globalF
               AND ${activeSerpCampaignFilterSql(sql, 'kf2')}
           ), ws_cur.default_serp_top_n, ${globalFallbackSerpPins})::int AS eff_top_n
         ) q ON TRUE
-        WHERE ${whereSql}
+        WHERE ${whereSql} ${wsFreshnessSql}
         ORDER BY wk.last_crawled_at ASC NULLS FIRST, tk.id ASC;
       `
     : await sql`
@@ -332,7 +357,7 @@ export async function fetchActiveSerpKeywords(sql, { workspaceId = null, globalF
           SELECT COALESCE((
             SELECT MAX(top_n)::int
             FROM (
-              SELECT COALESCE(kfi2.serp_top_n, kf2.serp_top_n, ws2.default_serp_top_n, 25)::int AS top_n
+              SELECT ${allTopNSql}::int AS top_n
               FROM keyword_folder_items kfi2
               JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
               LEFT JOIN workspace_settings ws2 ON ws2.workspace_id = kf2.workspace_id
@@ -340,7 +365,7 @@ export async function fetchActiveSerpKeywords(sql, { workspaceId = null, globalF
                 AND kfi2.is_active = TRUE
                 AND ${activeSerpCampaignFilterSql(sql, 'kf2')}
               UNION ALL
-              SELECT COALESCE(ws_u2.default_serp_top_n, 25)::int AS top_n
+              SELECT ${ungroupedTopNSql}::int AS top_n
               FROM workspace_keywords wk_u2
               LEFT JOIN workspace_settings ws_u2 ON ws_u2.workspace_id = wk_u2.workspace_id
               WHERE wk_u2.keyword_id = tk.id
@@ -353,7 +378,7 @@ export async function fetchActiveSerpKeywords(sql, { workspaceId = null, globalF
             ) kw_quotas
           ), ${globalFallbackSerpPins})::int AS eff_top_n
         ) q ON TRUE
-        WHERE ${whereSql}
+        WHERE ${whereSql} ${globalFreshnessSql}
         ORDER BY crawl_state.last_crawled_at ASC NULLS FIRST, tk.id ASC;
       `;
 }
@@ -367,12 +392,13 @@ export async function fetchActiveVelocityKeywords(sql, { workspaceId = null } = 
   const kfWidClause = hasWid ? sql`AND kfi2.workspace_id = ${workspaceId} AND kf2.workspace_id = ${workspaceId}` : sql``;
   const wsJoin = hasWid ? sql`LEFT JOIN workspace_settings ws_cur ON ws_cur.workspace_id = ${workspaceId}` : sql``;
   const wsFallback = hasWid ? sql`ws_cur.default_serp_top_n, 25` : sql`25`;
+  const velTopNSql = effectiveSerpTopNSql(sql, { kfiAlias: 'kfi2', kfAlias: 'kf2', wsAlias: 'ws2' });
 
   return await sql`
     SELECT
       tk.id, tk.keyword, tk.category,
       COALESCE((
-        SELECT MAX(COALESCE(kfi2.serp_top_n, kf2.serp_top_n, ws2.default_serp_top_n, 25))::int
+        SELECT MAX(${velTopNSql})::int
         FROM keyword_folder_items kfi2
         JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
         LEFT JOIN workspace_settings ws2 ON ws2.workspace_id = kf2.workspace_id

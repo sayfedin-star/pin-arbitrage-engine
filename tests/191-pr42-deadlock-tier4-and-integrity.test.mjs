@@ -75,6 +75,7 @@ describe('191.1 Global Lock Hierarchy (ksgu -> ksp -> ksdh -> kspp, PK ASC) in S
         keywordRow: { id: 42, keyword: 'ceramic lamp', top_pin_id: null },
         authPassRan: true,
         guestPassRan: true,
+        capturePromotedAds: true,
         skipTopEnrich: true,
         masterCacheMap: new Map([
           ['900000000001', { is_hydrated: true }],

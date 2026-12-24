@@ -4,13 +4,13 @@
  */
 
 import { renderIcon } from '../shared/pae-icon.mjs';
+import { gracePredExpr, graceLabelExpr, vaultLabelExpr } from '../shared/serp-grace-expr.mjs';
 
 const CHIP_PEEK = 'px-1.5 py-0.2 rounded text-[9.5px] font-sans font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500';
 const CHIP_TRACK = 'px-1.5 py-0.2 rounded text-[9.5px] font-sans font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 hover:opacity-90 transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500';
 
-function vaultRankExpr(authExpr, guestExpr, originExpr, fallback = "'Vault'") {
-  return `(${authExpr} != null && ${guestExpr} != null ? ('Was Auth #' + ${authExpr} + ' · Guest #' + ${guestExpr}) : (${authExpr} != null ? ('Was Auth #' + ${authExpr}) : (${guestExpr} != null ? ('Was Guest #' + ${guestExpr}) : (${originExpr} === 'dual' ? 'Vault · Dual' : (${originExpr} === 'auth_only' ? 'Vault · Auth' : (${originExpr} === 'guest_only' ? 'Vault · Guest' : ${fallback}))))))`;
-}
+const ART_GRACE_COND = `(art.best_grace_rank != null || (Array.isArray(art.pins) && art.pins.some(p => !p.is_displaced && (p.serp_presence === 'grace' || p.is_grace || (p.best_rank == null && (p.last_known_rank != null || p.last_known_guest_rank != null))))))`;
+const PIN_GRACE_COND = `(!p.is_displaced && (p.serp_presence === 'grace' || p.is_grace || p.best_grace_rank != null || (p.best_rank == null && (p.last_known_rank != null || p.last_known_guest_rank != null))))`;
 
 export function getDomainsStudioHubArticlesHtml() {
   return `              <!-- Active Keyword Filter Pill -->
@@ -84,8 +84,9 @@ export function getDomainsStudioHubArticlesHtml() {
 
                               <div class="py-2 px-3 text-right pae-num">
                                 <template x-if="art.best_rank"><span class="pae-badge px-2 text-xs font-bold pae-text" x-text="'#' + art.best_rank"></span></template>
-                                <template x-if="!art.best_rank && (art.best_vault_rank != null || art.best_vault_guest_rank != null || art.displaced_origin)"><span class="px-2 py-0.5 rounded-md text-xs font-semibold bg-slate-50 dark:bg-slate-950 pae-muted border pae-border" x-text="${vaultRankExpr('art.best_vault_rank', 'art.best_vault_guest_rank', 'art.displaced_origin')}"></span></template>
-                                <template x-if="!art.best_rank && art.best_vault_rank == null && art.best_vault_guest_rank == null && !art.displaced_origin"><span class="text-slate-400">&mdash;</span></template>
+                                <template x-if="!art.best_rank && ${ART_GRACE_COND}"><span class="px-2 py-0.5 rounded-md text-xs font-semibold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800" x-text="art.best_grace_rank != null ? ('Holding · Last #' + art.best_grace_rank) : 'Holding'"></span></template>
+                                <template x-if="!art.best_rank && !${ART_GRACE_COND} && (art.best_vault_rank != null || art.best_vault_guest_rank != null || art.displaced_origin)"><span class="px-2 py-0.5 rounded-md text-xs font-semibold bg-slate-50 dark:bg-slate-950 pae-muted border pae-border" x-text="${vaultLabelExpr('art.best_vault_rank', 'art.best_vault_guest_rank', 'art.displaced_origin')}"></span></template>
+                                <template x-if="!art.best_rank && !${ART_GRACE_COND} && art.best_vault_rank == null && art.best_vault_guest_rank == null && !art.displaced_origin"><span class="text-slate-400">&mdash;</span></template>
                               </div>
 
                               <div class="py-2 px-3 text-right pae-num" :title="'Newest: ' + (art.newest_pin_date ? art.newest_pin_date.slice(0, 10) : '—') + ' | Oldest: ' + (art.oldest_pin_date ? art.oldest_pin_date.slice(0, 10) : '—')">
@@ -144,7 +145,7 @@ export function getDomainsStudioHubArticlesHtml() {
                                             </div>
                                             <div class="flex items-center gap-1 flex-wrap mt-1.5">
                                               <template x-for="sa in (dossierExpandedPinKws[art.clean_slug + ':' + p.pin_id] ? (p.serp_appearances || []) : (p.serp_appearances || []).slice(0, 4))" :key="sa.keyword_id">
-                                                <a :href="getKeywordHref(sa.keyword_slug || sa.keyword_name)" class="pae-badge text-[10px] pae-num font-normal hover:bg-slate-200 dark:hover:bg-slate-700 hover:underline"><span class="font-bold" x-text="(!sa.is_displaced && (sa.rank_position ?? sa.guest_rank_position) != null) ? ((sa.auth_rank_position == null && sa.guest_rank_position != null) ? ('Guest #' + sa.guest_rank_position) : ('#' + (sa.rank_position ?? sa.guest_rank_position))) : ${vaultRankExpr('sa.last_known_rank', 'sa.last_known_guest_rank', 'sa.displaced_origin')}"></span><span class="truncate max-w-[140px]" x-text="sa.keyword_name"></span></a>
+                                                <a :href="getKeywordHref(sa.keyword_slug || sa.keyword_name)" class="pae-badge text-[10px] pae-num font-normal hover:bg-slate-200 dark:hover:bg-slate-700 hover:underline"><span class="font-bold" x-text="(!sa.is_displaced && (sa.rank_position ?? sa.guest_rank_position) != null) ? ((sa.auth_rank_position == null && sa.guest_rank_position != null) ? ('Guest #' + sa.guest_rank_position) : ('#' + (sa.rank_position ?? sa.guest_rank_position))) : (${gracePredExpr('sa')} ? ${graceLabelExpr('sa')} : ${vaultLabelExpr('sa.last_known_rank', 'sa.last_known_guest_rank', 'sa.displaced_origin')})"></span><span class="truncate max-w-[140px]" x-text="sa.keyword_name"></span></a>
                                               </template>
                                               <template x-if="(p.serp_appearances || []).length > 4">
                                                 <button type="button" @click="togglePinKeywordsExpand(art.clean_slug + ':' + p.pin_id)" class="pae-badge text-[10px] pae-num font-bold hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer" x-text="dossierExpandedPinKws[art.clean_slug + ':' + p.pin_id] ? 'Show less' : '+' + ((p.serp_appearances || []).length - 4) + ' more'"></button>
@@ -178,7 +179,7 @@ export function getDomainsStudioHubArticlesHtml() {
                                             <div class="text-[9.5px] text-slate-400" x-text="formatNumber(p.shares || 0) + ' sh · ' + formatNumber(p.comments || 0) + ' cm · ' + formatNumber(p.reactions || 0) + ' rx'"></div>
                                           </td>
                                           <td class="py-2.5 px-3 text-right pae-num">
-                                            <span class="font-bold pae-text" x-text="p.best_rank != null ? '#' + p.best_rank : ${vaultRankExpr('(p.last_known_rank ?? p.best_vault_rank)', '(p.last_known_guest_rank ?? p.best_vault_guest_rank)', 'p.displaced_origin')}"></span>
+                                            <span class="font-bold pae-text" x-text="p.best_rank != null ? '#' + p.best_rank : (${PIN_GRACE_COND} ? ${graceLabelExpr('p', { extraLastExpr: 'p.best_grace_rank' })} : ${vaultLabelExpr('(p.last_known_rank ?? p.best_vault_rank)', '(p.last_known_guest_rank ?? p.best_vault_guest_rank)', 'p.displaced_origin')})"></span>
                                           </td>
                                           <td class="py-2.5 px-3 text-right pae-num">
                                             <template x-if="getPinAgeBadgeFromDays(p.pin_age_days, p.created_at_pinterest)">

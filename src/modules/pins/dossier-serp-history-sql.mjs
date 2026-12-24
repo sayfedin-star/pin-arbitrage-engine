@@ -78,7 +78,7 @@ export function buildPinSerpCampaignsAndNewbornSql(sql, cleanPinId, cleanWid) {
       FROM ws_serp ws
       JOIN keyword_folder_items kfi ON kfi.workspace_id = ws.workspace_id AND kfi.keyword_id = ws.keyword_id
       JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
-      WHERE (ws.is_displaced = FALSE AND (ws.rank_position >= 1 OR ws.guest_rank_position >= 1)) OR ws.is_displaced = TRUE
+      WHERE ws.is_displaced IN (FALSE, TRUE)
       GROUP BY kf.id
     ),
     k1_campaigns AS (

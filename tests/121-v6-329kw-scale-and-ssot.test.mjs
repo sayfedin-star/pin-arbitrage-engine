@@ -401,7 +401,7 @@ describe('121.4 Pillar 4 — < 65,536 B Wire Budgets at 500 kw & Strict UTC Acor
     }));
     const sql500 = createMockSql((q) => {
       if (/FROM workspaces\b/i.test(q)) return [{ id: 1, name: 'WS1', slug: 'ws1', is_default: true }];
-      if (/WITH membership_union AS MATERIALIZED/i.test(q) && /pin_agg AS/i.test(q)) return pins50;
+      if (/WITH membership_union AS MATERIALIZED/i.test(q) && /paged_enriched AS/i.test(q)) return pins50;
       if (/FROM keyword_folder_items i/i.test(q) && /pin_count/i.test(q)) {
         return terms500.map((keyword, idx) => ({ id: idx + 1, keyword, pin_count: idx < 50 ? 2 : 0 }));
       }

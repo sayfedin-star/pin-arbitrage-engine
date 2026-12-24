@@ -58,14 +58,14 @@ function buildFlatSerpKwBranchSql(sql, { scopeKeySql, wid, keywordIds, condSql, 
 export function buildSerpSurfaceConditionSql(sql, surface, { dueForScrapeOnly = false } = {}) {
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump_s');
   if (surface === 'active_serp') {
-    return sql`ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1) AND EXISTS (SELECT 1 FROM universal_master_pins ump_s WHERE ump_s.pin_id = ksp.pin_id AND ${liveUmpSql})`;
+    return sql`ksp.is_displaced = FALSE AND EXISTS (SELECT 1 FROM universal_master_pins ump_s WHERE ump_s.pin_id = ksp.pin_id AND ${liveUmpSql})`;
   }
   if (surface === 'displaced_vault') {
     return dueForScrapeOnly
       ? sql`ksp.is_displaced = TRUE AND EXISTS (SELECT 1 FROM universal_master_pins ump_s WHERE ump_s.pin_id = ksp.pin_id AND ${liveUmpSql})`
       : sql`(ksp.is_displaced = TRUE OR EXISTS (SELECT 1 FROM universal_master_pins ump_s WHERE ump_s.pin_id = ksp.pin_id AND NOT ${liveUmpSql}))`;
   }
-  return sql`(ksp.is_displaced = TRUE OR ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)`;
+  return sql`ksp.is_displaced IN (FALSE, TRUE)`;
 }
 
 function buildK1CampaignScopeSql(sql, {

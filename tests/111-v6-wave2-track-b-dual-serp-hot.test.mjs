@@ -179,13 +179,14 @@ describe('111.1 R2X-P1-GUEST-COLLISION: Thresholds, Atomic Lane Booleans & Share
     assert.deepEqual(unwrapJsonParam(authIns.values[2]).map((r) => [r.pin_id, r.rank_position]), [['222000000001', 1]], 'First Auth pin at rank 1 wins');
     const authEvict = commitSql.calls.find((c) => /UPDATE keyword_serp_positions SET[\s\S]*rank_position = NULL[\s\S]*keyword_ignored_pins/i.test(c.sql));
     assert.ok(authEvict, 'Auth eviction must vacate rank_position on ignored pins');
-    assert.match(authEvict.sql, /OR EXISTS \(\s*SELECT 1 FROM keyword_ignored_pins kip/i);
+    assert.match(authEvict.sql, /EXISTS \(\s*SELECT 1 FROM keyword_ignored_pins kip/i);
+    assert.match(authEvict.sql, /missed_auth_days[\s\S]*auth_last_miss_date/i);
 
     const guestEvictKsp = commitSql.calls.find((c) => /UPDATE keyword_serp_positions SET[\s\S]*guest_rank_position = NULL[\s\S]*keyword_ignored_pins/i.test(c.sql));
     assert.ok(guestEvictKsp, 'Guest ksp eviction must vacate ignored pins');
     const guestEvictKsgu = commitSql.calls.find((c) => /UPDATE keyword_serp_guest_unresolved SET/i.test(c.sql));
-    assert.ok(guestEvictKsgu && /OR image_signature = ANY\(/i.test(guestEvictKsgu.sql), 'Guest ksgu eviction must vacate resolvedSigs');
-    assert.deepEqual(guestEvictKsgu.values[3], [SIG_A]);
+    assert.ok(guestEvictKsgu && /image_signature = ANY\(/i.test(guestEvictKsgu.sql), 'Guest ksgu eviction must vacate resolvedSigs');
+    assert.ok(guestEvictKsgu.values.some((v) => Array.isArray(v) && v.length === 1 && v[0] === SIG_A), 'Guest ksgu eviction must pass resolvedSigs');
   });
 
   it('enforces resolved-beats-unresolved Guest deduplication identically in persistGuestSerpAndUnresolvedTx and buildDailyHistoryRows', async () => {
@@ -456,6 +457,6 @@ describe('111.4 F-12: Promoted Ads Monotonic seen_in_auth/seen_in_guest & 1h HOT
     assert.equal(/::boolean\b/i.test(insCall.sql), false, 'Must NEVER use raw ::boolean cast on JSONB metadata');
     assert.match(insCall.sql, /IS DISTINCT FROM keyword_serp_promoted_pins\.metadata/i);
     assert.match(insCall.sql, /\(keyword_serp_promoted_pins\.last_seen_at AT TIME ZONE 'UTC'\)::date < \(NOW\(\) AT TIME ZONE 'UTC'\)::date/i);
-    assert.match(insCall.sql, /keyword_serp_promoted_pins\.last_seen_at <= NOW\(\) - INTERVAL '1 hour'/i);
+    assert.equal(/INTERVAL '1 hour'/i.test(insCall.sql), false, 'Option A hygiene: must NOT trigger hourly write churn on unchanged same-day ads');
   });
 });

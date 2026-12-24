@@ -77,7 +77,8 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   pin_graph_rules: DEFAULT_WORKSPACE_PIN_GRAPH_RULES,
   auth_max_concurrent_shards_per_cookie: 4,
   retention_enabled: false,
-  retention_days: 95
+  retention_days: 95,
+  capture_promoted_ads: false
 });
 
 /**
@@ -225,7 +226,7 @@ export function assertWorkspaceSettingsPatchBounds(patch = {}) {
   for (const [field, bounds] of Object.entries(WORKSPACE_SETTINGS_INT_BOUNDS)) assertBoundedSettingInt(patch[field], bounds, field);
   assertSettingEnum(patch.default_newborn_cadence_days, VALID_NEWBORN_CADENCE_DAYS, 'default_newborn_cadence_days');
   assertSettingEnum(patch.watchlist_sweep_interval_days, VALID_WATCHLIST_SWEEP_INTERVALS, 'watchlist_sweep_interval_days');
-  for (const k of ['auto_track_serp_creators', 'guest_only_discovery', 'watchlist_daily_metrics_enabled', 'watchlist_full_sweep_enabled', 'watchlist_pins_auto_related_enabled', 'retention_enabled']) {
+  for (const k of ['auto_track_serp_creators', 'guest_only_discovery', 'watchlist_daily_metrics_enabled', 'watchlist_full_sweep_enabled', 'watchlist_pins_auto_related_enabled', 'retention_enabled', 'capture_promoted_ads']) {
     assertSettingBool(patch[k], k);
   }
   for (const [extKey, norm] of EXT_TAXONOMY_VALIDATORS) {

@@ -96,7 +96,7 @@ function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, windowPa
       FROM active_keywords ak
       JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${safeWid} AND ksp.keyword_id = ak.keyword_id
       WHERE (
-        (ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1))
+        ksp.is_displaced = FALSE
         OR (ksp.is_displaced = TRUE AND ${displacedDismissGuardSql})
       )
         AND NOT EXISTS (

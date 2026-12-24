@@ -186,6 +186,7 @@ describe('122.1 Pin Identity Unification', () => {
       hubSerpPayload: [{ pin_id: '600000000001', rank_position: 1, crawled_at: '2026-12-19T12:00:00Z' }],
       authPassRan: true,
       guestPassRan: true,
+      capturePromotedAds: true,
       authSignatureDict: new Map([[SIG_B, '600000000002']]),
       guestPromoted: [{ image_signature: SIG_B, image_url: IMG_B, title: 'Promoted Ad', rank_position: 2 }],
       newbornCaptureEnabled: false,

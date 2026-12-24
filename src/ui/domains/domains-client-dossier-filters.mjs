@@ -27,8 +27,14 @@ export function getDomainsClientDossierFilterMembers() {
 
         filteredDossierPins() {
           const ranked = Array.isArray(this.dossierData?.ranked_pins) ? this.dossierData.ranked_pins : [];
+          const isActiveOrGracePin = (p) => !p.is_displaced && (
+            p.best_rank !== null || p.guest_rank_position != null
+            || p.serp_presence === 'grace' || p.is_grace === true || p.best_grace_rank != null
+            || p.last_known_rank != null || p.last_known_guest_rank != null
+            || (Array.isArray(p.serp_appearances) && p.serp_appearances.some(a => a && !a.is_displaced && ((a.rank_position ?? a.guest_rank_position) != null || a.serp_presence === 'grace' || a.last_known_rank != null || a.last_known_guest_rank != null)))
+          );
           let list = this.dossierStatusFilter === 'active'
-            ? ranked.filter(p => !p.is_displaced && (p.best_rank !== null || p.guest_rank_position != null || (Array.isArray(p.serp_appearances) && p.serp_appearances.some(a => a && !a.is_displaced && (a.rank_position ?? a.guest_rank_position) != null))))
+            ? ranked.filter(isActiveOrGracePin)
             : (this.dossierStatusFilter === 'displaced' ? ranked.filter(p => Boolean(p.is_displaced)) : [...ranked]);
 
           const selectedKw = (this.dossierSelectedKeyword || '').toLowerCase().trim();
@@ -49,7 +55,10 @@ export function getDomainsClientDossierFilterMembers() {
           else if (sort === 'gains_7d') list.sort((a, b) => (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || this.compareVelocityDesc(a.velocity, b.velocity));
           else if (sort === 'age_asc' || sort === 'age_desc') this._sortByEdgeTime(list, sort, (p) => { const t = p?.created_at_pinterest ? new Date(p.created_at_pinterest).getTime() : NaN; return isFinite(t) ? t : null; });
           else if (sort === 'multiplier') list.sort((a, b) => ((b.serp_appearances?.length) || 0) - ((a.serp_appearances?.length) || 0));
-          else if (sort === 'rank') list.sort((a, b) => (Number(a.best_rank) || 999) - (Number(b.best_rank) || 999));
+          else if (sort === 'rank') {
+            const pRankKey = (p) => (Number(p.best_rank) || (Number(p.best_grace_rank) ? 500 + Number(p.best_grace_rank) : 999));
+            list.sort((a, b) => pRankKey(a) - pRankKey(b));
+          }
           return list;
         },
 
@@ -125,7 +134,10 @@ export function getDomainsClientDossierFilterMembers() {
           else if (sort === 'velocity') list.sort((a, b) => this.compareVelocityDesc(getArtVel(a), getArtVel(b)) || getArtG7(b) - getArtG7(a) || (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0));
           else if (sort === 'gains_7d') list.sort((a, b) => getArtG7(b) - getArtG7(a) || this.compareVelocityDesc(getArtVel(a), getArtVel(b)));
           else if (sort === 'multiplier') list.sort((a, b) => (Number(b.pins_count) || 0) - (Number(a.pins_count) || 0));
-          else if (sort === 'rank') list.sort((a, b) => (Number(a.best_rank) || 999) - (Number(b.best_rank) || 999));
+          else if (sort === 'rank') {
+            const pRankKey = (p) => (Number(p.best_rank) || (Number(p.best_grace_rank) ? 500 + Number(p.best_grace_rank) : 999));
+            list.sort((a, b) => pRankKey(a) - pRankKey(b));
+          }
           else if (sort === 'age_asc' || sort === 'age_desc') this._sortByEdgeTime(list, sort, (art) => getEdgeTime(art, sort === 'age_asc'));
           return list;
         },
@@ -162,7 +174,7 @@ export function getDomainsClientDossierFilterMembers() {
 
         filteredDossierKeywords() {
           let list = Array.isArray(this.dossierData?.keyword_monopoly) ? [...this.dossierData.keyword_monopoly] : [];
-          if (this.dossierStatusFilter === 'active') list = list.filter(kw => (Number(kw.active_slots) || 0) > 0);
+          if (this.dossierStatusFilter === 'active') list = list.filter(kw => (Number(kw.active_slots) || 0) > 0 || (Number(kw.grace_slots) || 0) > 0 || (Array.isArray(kw.slots) && kw.slots.some(s => s && !s.is_displaced && (s.serp_presence === 'grace' || (s.last_known_rank ?? s.last_known_guest_rank) != null))));
           else if (this.dossierStatusFilter === 'displaced') list = list.filter(kw => (Number(kw.displaced_slots) || 0) > 0);
           const selectedKw = (this.dossierSelectedKeyword || '').toLowerCase().trim();
           if (selectedKw) list = list.filter(kw => kw.keyword_name && kw.keyword_name.toLowerCase().trim() === selectedKw);
@@ -188,7 +200,7 @@ export function getDomainsClientDossierFilterMembers() {
           else if (sort === 'gains_7d') list.sort((a, b) => (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || this.compareVelocityDesc(a.daily_velocity, b.daily_velocity));
           else if (sort === 'multiplier') list.sort((a, b) => (Number(b.active_slots) || 0) - (Number(a.active_slots) || 0) || (Number(b.displaced_slots) || 0) - (Number(a.displaced_slots) || 0));
           else if (sort === 'rank') {
-            const rankKey = (kw) => (kw.best_rank != null && Number(kw.best_rank) > 0) ? Number(kw.best_rank) : ((kw.best_vault_rank != null && Number(kw.best_vault_rank) > 0) ? 1000 + Number(kw.best_vault_rank) : 9999);
+            const rankKey = (kw) => (kw.best_rank != null && Number(kw.best_rank) > 0) ? Number(kw.best_rank) : ((kw.best_grace_rank != null && Number(kw.best_grace_rank) > 0) ? 500 + Number(kw.best_grace_rank) : ((kw.best_vault_rank != null && Number(kw.best_vault_rank) > 0) ? 1000 + Number(kw.best_vault_rank) : 9999));
             list.sort((a, b) => rankKey(a) - rankKey(b));
           } else if (sort === 'age_asc' || sort === 'age_desc') this._sortByEdgeTime(list, sort, (kw) => getKwEdge(kw, sort === 'age_asc'));
           return list;

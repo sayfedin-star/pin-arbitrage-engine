@@ -150,9 +150,14 @@ export async function runPg16Phase1VelocityStage1WatchlistTests(sql) {
     `;
     const byPin = new Map(velRows.map((r) => [r.pin_id, r]));
 
-    for (const [id, expVel] of [[p.serp, 25], [p.newborn, 20], [p.tracked, 22], [p.wlPin, 30], [p.wctpPin, 35], [p.promoted, 28]]) {
+    for (const [id, expVel] of [[p.serp, 25], [p.newborn, 20], [p.tracked, 22], [p.wlPin, 30], [p.wctpPin, 35]]) {
       assert.deepEqual([Number(byPin.get(id)?.daily_save_velocity), byPin.get(id)?.needs_ws_escalation], [expVel, false]);
     }
+    assert.deepEqual(
+      [byPin.get(p.promoted)?.anchor_date, byPin.get(p.promoted)?.is_day1_blocked, byPin.get(p.promoted)?.daily_save_velocity],
+      [null, true, null],
+      'Wave 1 decouples promoted-only pins from organic workspace velocity anchors'
+    );
     for (const cid of [p.t1CeilCur, p.t1CeilBase, p.t2CeilCur, p.t2CeilBase]) {
       assert.deepEqual([Number(byPin.get(cid)?.daily_save_velocity), Number(byPin.get(cid)?.daily_repin_velocity)], [0, 0], `Ceiling pin ${cid} must suppress save & repin velocity to 0`);
     }

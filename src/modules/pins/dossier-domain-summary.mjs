@@ -193,7 +193,6 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
           WHERE ump_can.pin_id = NULLIF(BTRIM(COALESCE(pr.root_pin_id, pr.canonical_pin_id, pr.metadata->>'canonical_pin_id', '')), '')
             AND (
               ${workspaceOwnsVisiblePinSql(sql, effectiveWatchlistWid, 'ump_can')}
-              OR EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp_c WHERE kspp_c.workspace_id = ${effectiveWatchlistWid} AND kspp_c.pin_id = ump_can.pin_id)
               OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs_c WHERE cpgs_c.workspace_id = ${effectiveWatchlistWid} AND cpgs_c.seed_pin_id = ump_can.pin_id AND cpgs_c.status = 'crawled')
               OR EXISTS (SELECT 1 FROM competitor_seed_pins csp_c WHERE csp_c.workspace_id = ${effectiveWatchlistWid} AND csp_c.pin_id = ump_can.pin_id)
             )

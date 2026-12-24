@@ -22,13 +22,16 @@ export function getKeywordDrawersAndModalsHtml() {
   const pinInspectorHeaderHtml = renderPinDossierHeader({
     wrapperClass: 'p-4 sm:p-5 border-b kw-b flex flex-col sm:flex-row sm:items-center justify-between gap-3 kw-w shrink-0',
     closeClass: 'p-1.5 rounded-lg kw-ico shrink-0 kw-rf',
-    badgesHtml: `<template x-if="_p()?.is_displaced||(!_p()?.rank_position&&!_p()?.guest_rank_position&&getVaultLabel(_p()))">
+    badgesHtml: `<template x-if="isPinInGrace(_p())">
+              <span class="px-2 py-0.5 rounded-lg kw-amb kw-n font-semibold text-xs" title="Temporarily absent from latest scan; holding in active SERP before vaulting" x-text="getGraceLabel(_p())"></span>
+            </template>
+            <template x-if="!isPinInGrace(_p())&&(_p()?.is_displaced||(!_p()?.rank_position&&!_p()?.guest_rank_position&&getVaultLabel(_p())))">
               <div class="flex items-center gap-1.5">
                 <span class="px-2 py-0.5 rounded-lg kw-p kw-n font-semibold text-xs" x-text="getVaultLabel(_p(),'origin')"></span>
                 <template x-if="getVaultLabel(_p())"><span class="px-2 py-0.5 rounded-lg kw-w kw-m kw-n text-xs" x-text="getVaultLabel(_p())"></span></template>
               </div>
             </template>
-            <template x-if="!_p()?.is_displaced&&(_p()?.is_newborn_only||_p()?.rank_position||_p()?.guest_rank_position)">
+            <template x-if="!isPinInGrace(_p())&&!_p()?.is_displaced&&(_p()?.is_newborn_only||_p()?.rank_position||_p()?.guest_rank_position)">
               <span class="px-2 py-0.5 rounded-lg kw-pri kw-n font-semibold text-xs" x-text="getPrimaryRankLabel(_p())"></span>
             </template>
             <h3 class="text-sm font-semibold kw-i uppercase tracking-wider kw-n">Pin Deep Dossier</h3>

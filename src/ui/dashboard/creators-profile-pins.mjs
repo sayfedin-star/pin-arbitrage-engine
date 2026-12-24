@@ -5,13 +5,16 @@
  */
 import { renderStudioTh, renderPaginationBar } from '../shared/ssr-primitives.mjs';
 import { renderIcon } from '../shared/pae-icon.mjs';
+import { gracePredExpr, graceLabelExpr, vaultLabelExpr } from '../shared/serp-grace-expr.mjs';
 
 function pinSerpBadgeExpr(v) {
-  const actAuth = `(!${v}.is_displaced && !${v}.is_vault_serp && (${v}.rank_position ?? ${v}.active_serp_rank) != null)`;
-  const actGuest = `(!${v}.is_displaced && !${v}.is_vault_serp && ${v}.guest_rank_position != null)`;
   const authVal = `(${v}.rank_position ?? ${v}.active_serp_rank)`;
-  const vault = `(${v}.last_known_rank != null && ${v}.last_known_guest_rank != null ? ('Was Auth #' + ${v}.last_known_rank + ' · Guest #' + ${v}.last_known_guest_rank) : (${v}.last_known_rank != null ? ('Was Auth #' + ${v}.last_known_rank) : (${v}.last_known_guest_rank != null ? ('Was Guest #' + ${v}.last_known_guest_rank) : (${v}.displaced_origin === 'dual' ? 'Vault · Dual' : (${v}.displaced_origin === 'auth_only' ? 'Vault · Auth' : (${v}.displaced_origin === 'guest_only' ? 'Vault · Guest' : ((${v}.is_displaced || ${v}.is_vault_serp) ? 'Vault' : '')))))))`;
-  return `(${actAuth} && ${actGuest} ? ('Auth #' + ${authVal} + ' · Guest #' + ${v}.guest_rank_position) : (${actAuth} ? ('Auth #' + ${authVal}) : (${actGuest} ? ('Guest #' + ${v}.guest_rank_position) : ${vault})))`;
+  const actAuth = `(!${v}.is_displaced && !${v}.is_vault_serp && ${authVal} != null)`;
+  const actGuest = `(!${v}.is_displaced && !${v}.is_vault_serp && ${v}.guest_rank_position != null)`;
+  const grace = gracePredExpr(v, { notVault: true, rankExpr: authVal, extraGraceCond: `${v}.is_active_serp === true` });
+  const graceLbl = graceLabelExpr(v);
+  const vault = vaultLabelExpr(`${v}.last_known_rank`, `${v}.last_known_guest_rank`, `${v}.displaced_origin`, `((${v}.is_displaced || ${v}.is_vault_serp) ? 'Vault' : '')`);
+  return `(${actAuth} && ${actGuest} ? ('Auth #' + ${authVal} + ' · Guest #' + ${v}.guest_rank_position) : (${actAuth} ? ('Auth #' + ${authVal}) : (${actGuest} ? ('Guest #' + ${v}.guest_rank_position) : (${grace} ? ${graceLbl} : ${vault}))))`;
 }
 
 function renderNumericFilterInput({ label, model, ariaLabel, inputHandler, step = '' }) {

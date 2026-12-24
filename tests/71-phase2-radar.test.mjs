@@ -418,10 +418,10 @@ describe('71.5 — Sibling Surfaces Zero Auth/Guest Bleed (Pulse, Domain Dossier
     assert.deepEqual([pin801.last_known_rank, pin801.last_known_guest_rank, pin801.displaced_origin, pin801.best_vault_rank, pin801.best_vault_guest_rank], [null, 7, 'guest_only', null, 7]);
     assert.deepEqual([pin801.serp_appearances[0].last_known_rank, pin801.serp_appearances[0].last_known_guest_rank, pin801.serp_appearances[0].displaced_origin], [null, 7, 'guest_only']);
     const activeKw = kwMatrix.find((k) => k.keyword_id === 11);
-    assert.deepEqual(activeKw.slot_refs[0], { pin_id: '803', rank_position: 2, guest_rank_position: null, is_displaced: false, serp_presence: null, last_known_rank: null, last_known_guest_rank: null, displaced_origin: null });
+    assert.deepEqual(activeKw.slot_refs[0], { pin_id: '803', rank_position: 2, guest_rank_position: null, is_displaced: false, serp_presence: 'auth_only', last_known_rank: null, last_known_guest_rank: null, displaced_origin: null });
     const vaultKw = kwMatrix.find((k) => k.keyword_id === 10);
-    assert.deepEqual(vaultKw.slot_refs.find((r) => r.pin_id === '801'), { pin_id: '801', rank_position: null, guest_rank_position: null, is_displaced: true, serp_presence: null, last_known_rank: null, last_known_guest_rank: 7, displaced_origin: 'guest_only' });
-    assert.deepEqual(vaultKw.slot_refs.find((r) => r.pin_id === '802'), { pin_id: '802', rank_position: null, guest_rank_position: null, is_displaced: true, serp_presence: null, last_known_rank: 4, last_known_guest_rank: 9, displaced_origin: 'dual' });
+    assert.deepEqual(vaultKw.slot_refs.find((r) => r.pin_id === '801'), { pin_id: '801', rank_position: null, guest_rank_position: null, is_displaced: true, serp_presence: 'displaced', last_known_rank: null, last_known_guest_rank: 7, displaced_origin: 'guest_only' });
+    assert.deepEqual(vaultKw.slot_refs.find((r) => r.pin_id === '802'), { pin_id: '802', rank_position: null, guest_rank_position: null, is_displaced: true, serp_presence: 'displaced', last_known_rank: 4, last_known_guest_rank: 9, displaced_origin: 'dual' });
     assert.deepEqual([vaultKw.vault_ranks, vaultKw.vault_guest_ranks], [[4], [7, 9]]);
     const dossierPayload = enforceDossierWireBudget({ success: true, domain: 'dom.example', ranked_pins: allPins, money_urls: moneyUrls, keyword_monopoly: kwMatrix });
     assert.ok(Buffer.byteLength(JSON.stringify(dossierPayload), 'utf8') < 65 * 1024);

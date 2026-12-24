@@ -204,6 +204,50 @@ export function getSettingsStorageCardHtml() {
             </div>
           </template>
         </div>
+
+        <!-- Promoted Ads Capture Toggle (Default OFF) & Workspace Reclamation -->
+        <div class="pt-3 border-t pae-border space-y-3">
+          <div class="pae-panel p-3.5 flex items-start justify-between gap-3">
+            <div class="space-y-0.5 min-w-0">
+              <label for="set-capture-promoted-ads" class="block text-xs font-semibold pae-text cursor-pointer">Capture Promoted Ads</label>
+              <p class="text-[11px] pae-muted leading-relaxed">Default is OFF to keep SERP crawls lean and prevent paid ad storage bloat. Enable only if this workspace needs the Promoted Ads archive.</p>
+            </div>
+            <div class="flex items-center gap-2 shrink-0 pt-0.5">
+              <span class="text-[10px] font-mono uppercase font-semibold px-1.5 py-0.5 rounded border"
+                    :class="capturePromotedAds ? '${TOGGLE_ON}' : '${TOGGLE_OFF}'"
+                    x-text="capturePromotedAds ? 'ON · Capturing' : 'OFF · Disabled'">OFF · Disabled</span>
+              <input id="set-capture-promoted-ads" type="checkbox" x-model="capturePromotedAds" @change="toggleCapturePromotedAds()" :disabled="isSavingCapturePromotedAds" class="${CHK}" />
+            </div>
+          </div>
+
+          <div class="pae-panel p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="space-y-0.5 min-w-0">
+              <span class="block text-xs font-semibold pae-text">Workspace Promoted Ads Reclamation</span>
+              <p class="text-[11px] pae-muted">Permanently removes captured promoted ads for the active workspace, resets campaign promoted ad counts, and triggers storage reclamation.</p>
+            </div>
+            <button type="button" @click="clearWorkspacePromotedAds()" :disabled="isClearingPromotedAds || isSavingCapturePromotedAds" class="pae-btn px-3 py-1.5 font-semibold shrink-0 disabled:opacity-50">
+              ${renderIcon('trash-2', 'w-3.5 h-3.5')}
+              <span x-text="isClearingPromotedAds ? 'Clearing...' : 'Clear Promoted Ads'">Clear Promoted Ads</span>
+            </button>
+          </div>
+
+          <template x-if="capturePromotedError">
+            <div role="alert" class="text-[11px] font-mono text-rose-700 dark:text-rose-300" x-text="capturePromotedError"></div>
+          </template>
+
+          <template x-if="clearPromotedResult">
+            <div class="pae-panel p-3.5 space-y-1.5 text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="font-semibold pae-text">Promoted Ads Cleared</span>
+                <span class="pae-badge pae-num font-semibold" x-text="formatNumberSafe(clearPromotedResult.deleted_count || 0) + ' rows deleted'"></span>
+              </div>
+              <p class="text-[11px] font-mono pae-muted" x-text="'Batches: ' + formatNumberSafe(clearPromotedResult.batches || 0) + ' · Campaign stats reset: ' + formatNumberSafe(clearPromotedResult.folder_stats_reset || 0) + ' · Vacuum: ' + (clearPromotedResult.vacuum_status || 'skipped')"></p>
+              <template x-if="clearPromotedResult.budget_exhausted">
+                <p class="text-[11px] text-amber-700 dark:text-amber-300">Batch budget reached for this request — click Clear Promoted Ads again to remove remaining rows.</p>
+              </template>
+            </div>
+          </template>
+        </div>
       </section>
   `;
 }

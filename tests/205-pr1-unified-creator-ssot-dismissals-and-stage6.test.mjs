@@ -94,9 +94,9 @@ describe('205.1 Migration 010_workspace_dismissed_creators.sql Hygiene, Parity &
 
     const text = raw.toString('utf8');
     const files = getMigrationFiles();
-    assert.equal(files.length, 10);
-    assert.equal(CANONICAL_V6_MIGRATIONS.length, 10);
-    assert.deepEqual(CANONICAL_V6_MIGRATIONS.at(-1), { version: '010', name: 'workspace_dismissed_creators' });
+    assert.equal(files.length, 11);
+    assert.equal(CANONICAL_V6_MIGRATIONS.length, 11);
+    assert.deepEqual(CANONICAL_V6_MIGRATIONS.find((m) => m.version === '010'), { version: '010', name: 'workspace_dismissed_creators' });
 
     const mig010 = files.find((f) => f.version === '010');
     assert.ok(mig010 && mig010.filename === '010_workspace_dismissed_creators.sql');
@@ -125,8 +125,8 @@ describe('205.1 Migration 010_workspace_dismissed_creators.sql Hygiene, Parity &
 
     const parity = verifyMigrationsDirectoryParity();
     assert.equal(parity.ok, true, `Migration parity failed: ${parity.violations.join('; ')}`);
-    assert.equal(parity.migrations.length, 10);
-    assert.equal(parity.migrations.at(-1), '010_workspace_dismissed_creators.sql');
+    assert.equal(parity.migrations.length, 11);
+    assert.equal(parity.migrations.includes('010_workspace_dismissed_creators.sql'), true);
 
     const txStmts = [];
     const mockTxSql = Object.assign(async () => [], {

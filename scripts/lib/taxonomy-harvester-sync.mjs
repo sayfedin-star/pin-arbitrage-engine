@@ -14,7 +14,7 @@ import { parseJsonArray, parseJsonObject, sanitizeForJsonb, sleepAbortable } fro
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { cancelResponseBody } from '../../src/lib/bounded-response.mjs';
 import { assertSafeAuthenticatedUrl } from '../../src/lib/safe-callback-url.mjs';
-import { buildCanonicalTaxonomyChain } from '../../src/modules/keywords/taxonomy-service.mjs';
+import { buildCanonicalTaxonomyChain, reconcileTrackedKeywordsFromTaxonomy } from '../../src/modules/keywords/taxonomy-service.mjs';
 import { persistTermKnowledgeWriteThrough } from '../../src/modules/keywords/taxonomy-knowledge-ssot.mjs';
 import { getInterestTaxonomyCacheEntries, setInterestTaxonomyCacheBatch, invalidateTaxonomyCache, isPgProgrammingError } from '../../src/modules/keywords/trends-cache.mjs';
 import { computeClusterKeywordScore } from '../../src/modules/newborn/cluster-score-ssot.mjs';
@@ -302,7 +302,7 @@ export async function finalizeTaxonomyHarvest(sql, {
       expansionsSynced = synced.expansionsSynced;
     }
   }
-
+  keywordsSynced += await reconcileTrackedKeywordsFromTaxonomy(sql, { country: effCountry });
   for (const cs of clusterScopes) {
     try {
       const cRes = await finalizeClusterSyncScope(sql, {

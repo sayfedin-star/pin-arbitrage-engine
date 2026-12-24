@@ -26,8 +26,6 @@ function buildPinOwnershipRowsSql(sql, workspaceId = null) {
       UNION ALL
       SELECT wctp.pin_id::text AS pin_id FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${workspaceId}
       UNION ALL
-      SELECT kspp.pin_id::text AS pin_id FROM keyword_serp_promoted_pins kspp WHERE kspp.workspace_id = ${workspaceId} AND kspp.pin_id IS NOT NULL
-      UNION ALL
       SELECT cpgs.seed_pin_id::text AS pin_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.workspace_id = ${workspaceId}
       UNION ALL
       SELECT csp.pin_id::text AS pin_id FROM competitor_seed_pins csp WHERE csp.workspace_id = ${workspaceId}
@@ -52,8 +50,6 @@ function buildPinOwnershipRowsSql(sql, workspaceId = null) {
     SELECT ww.workspace_id, ww.created_at AS adm_ts, ww.entity_key::text AS pin_id FROM workspace_watchlist ww WHERE ww.entity_type = 'pin' AND ww.entity_key IN (SELECT pin_id FROM candidate_pins)
     UNION ALL
     SELECT wctp.workspace_id, wctp.enrolled_at AS adm_ts, wctp.pin_id::text AS pin_id FROM workspace_creator_tracked_pins wctp WHERE wctp.pin_id IN (SELECT pin_id FROM candidate_pins)
-    UNION ALL
-    SELECT kspp.workspace_id, kspp.first_seen_at AS adm_ts, kspp.pin_id::text AS pin_id FROM keyword_serp_promoted_pins kspp WHERE kspp.pin_id IS NOT NULL AND kspp.pin_id IN (SELECT pin_id FROM candidate_pins)
     UNION ALL
     SELECT cpgs.workspace_id, cpgs.created_at AS adm_ts, cpgs.seed_pin_id::text AS pin_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id IN (SELECT pin_id FROM candidate_pins)
     UNION ALL

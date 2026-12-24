@@ -16,7 +16,7 @@ import {
 } from '../../lib/hydration-sql.mjs';
 import { expandNormalizedTagVariants, normTagText, normalizeTagLemma } from './folders-crossover-helpers.mjs';
 
-const VALID_FIXED_SCOPES = new Set([
+export const VALID_FIXED_SCOPES = new Set([
   'all', 'active_only', 'vault_only', 'newborn_only', 'related_only'
 ]);
 
@@ -273,11 +273,6 @@ export function buildCrossoverPin3dMetricsCteSql(sql) {
 export function buildCrossoverBaseFlagsExprSql(sql, { livePinSql }) {
   return sql`
       (NOT ${livePinSql}) AS is_deleted,
-      CASE
-        WHEN ump.pin_status IS NOT NULL AND ump.pin_status <> 'live' THEN ump.pin_status
-        WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata->>'deleted_status'
-        ELSE NULL
-      END AS deleted_status,
       (cp.has_active_rank AND ${livePinSql}) AS eff_has_active_rank,
       (cp.has_vault_rank OR ((NOT ${livePinSql}) AND cp.overlap_count > 0)) AS eff_has_vault_rank,
       CASE
@@ -314,24 +309,45 @@ export function buildCrossoverBaseFlagsExprSql(sql, { livePinSql }) {
 
 export function buildCampaignSummaryCtesSql(sql) {
   return sql`
+    creator_kw_counts AS (
+      SELECT
+        creator_low,
+        COUNT(DISTINCT kw)::int AS keywords_count
+      FROM (
+        SELECT bp.clean_creator_low AS creator_low, fkm.kw_low AS kw
+        FROM base_pins bp
+        JOIN membership_union mu
+          ON mu.pin_id = bp.pin_id
+         AND mu.surface_name IN ('active_serp', 'displaced_vault')
+         AND mu.kw_id IS NOT NULL
+        JOIN folder_kw_meta fkm ON fkm.keyword_id = mu.kw_id
+        WHERE bp.clean_creator_low IS NOT NULL
+          AND fkm.kw_low IS NOT NULL
+        UNION ALL
+        SELECT bp.clean_creator_low AS creator_low, LOWER(BTRIM(bp.newborn_seed_query)) AS kw
+        FROM base_pins bp
+        WHERE bp.clean_creator_low IS NOT NULL
+          AND NULLIF(BTRIM(COALESCE(bp.newborn_seed_query, '')), '') IS NOT NULL
+      ) ck
+      GROUP BY creator_low
+    ),
     top_creators_agg AS (
       SELECT
-        bp.clean_creator_low AS username,
-        COUNT(*)::int AS pin_count,
-        COALESCE(SUM(GREATEST(0, COALESCE(bp.save_count, 0))), 0)::bigint AS total_saves,
-        (
-          SELECT COUNT(DISTINCT kw)::int
-          FROM (
-            SELECT UNNEST(bp2.kw_lower_arr) AS kw FROM base_pins bp2 WHERE bp2.clean_creator_low = bp.clean_creator_low
-            UNION
-            SELECT LOWER(BTRIM(bp2.newborn_seed_query)) AS kw FROM base_pins bp2
-            WHERE bp2.clean_creator_low = bp.clean_creator_low AND NULLIF(BTRIM(COALESCE(bp2.newborn_seed_query, '')), '') IS NOT NULL
-          ) u
-        ) AS keywords_count
-      FROM base_pins bp
-      WHERE bp.clean_creator_low IS NOT NULL
-      GROUP BY bp.clean_creator_low
-      ORDER BY keywords_count DESC, pin_count DESC, total_saves DESC
+        cs_c.username,
+        cs_c.pin_count,
+        cs_c.total_saves,
+        COALESCE(ckc.keywords_count, 0)::int AS keywords_count
+      FROM (
+        SELECT
+          bp.clean_creator_low AS username,
+          COUNT(*)::int AS pin_count,
+          COALESCE(SUM(GREATEST(0, COALESCE(bp.save_count, 0))), 0)::bigint AS total_saves
+        FROM base_pins bp
+        WHERE bp.clean_creator_low IS NOT NULL
+        GROUP BY bp.clean_creator_low
+      ) cs_c
+      LEFT JOIN creator_kw_counts ckc ON ckc.creator_low = cs_c.username
+      ORDER BY keywords_count DESC, cs_c.pin_count DESC, cs_c.total_saves DESC
       LIMIT 12
     ),
     campaign_summary AS MATERIALIZED (

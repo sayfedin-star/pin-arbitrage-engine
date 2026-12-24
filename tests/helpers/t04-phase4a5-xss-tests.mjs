@@ -350,9 +350,10 @@ export async function runPhase4A5PinXssSanitizationTests() {
   });
   await assertPinVisibleWithAnchor(ws1DossierSql, '777888999000444', 1);
   const pinWsCte = ws1DossierSql.calls.find((c) => c.sql.includes('WITH visible_links'))?.sql || '';
-  for (const pat of [/FROM keyword_serp_positions ksp/i, /FROM keyword_serp_promoted_pins kspp/i, /workspace_watchlist ww_c/i, /FROM candidate_graph_nodes cgn/i]) {
+  for (const pat of [/FROM keyword_serp_positions ksp/i, /workspace_watchlist ww_c/i, /FROM candidate_graph_nodes cgn/i]) {
     assert.match(pinWsCte, pat);
   }
+  assert.equal(/keyword_serp_promoted_pins/i.test(pinWsCte), false, 'Promoted ads must be decoupled from pin dossier ownership');
 
   await fetchUniversalPinDossier({ sql: ws1DossierSql, pinId: '777888999000444', workspaceId: 1 });
   const serpQuery = ws1DossierSql.calls.find((c) => c.sql.includes('FROM keyword_serp_positions ksp') && c.sql.includes('vacuum_opportunity_score'))?.sql || '';

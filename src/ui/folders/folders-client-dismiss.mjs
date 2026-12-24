@@ -65,7 +65,9 @@ export function getFoldersClientDismissMembers() {
 
         getSortedPinRankings(sp) {
           const list = Array.isArray(sp?.rankings) ? sp.rankings.slice() : [];
-          return list.sort((a, b) => ((a.is_displaced ? 1 : 0) - (b.is_displaced ? 1 : 0)) || ((Number(a.rank_position) || 999) - (Number(b.rank_position) || 999)));
+          const tier = (r) => (r.is_displaced ? 2 : ((r.rank_position ?? r.guest_rank_position) != null ? 0 : 1));
+          const pos = (r) => Number(r.rank_position ?? r.guest_rank_position ?? r.last_known_rank ?? r.last_known_guest_rank) || 999;
+          return list.sort((a, b) => (tier(a) - tier(b)) || (pos(a) - pos(b)));
         },
 
         toggleSelectStudioPin(pinId) {

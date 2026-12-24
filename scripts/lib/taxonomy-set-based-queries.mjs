@@ -75,7 +75,7 @@ function buildSetBasedScopedPinsSql(sql, { hasCampaign, hasStandalone, hasKeywor
       JOIN keyword_folder_items kfi ON ss.kind = 'campaign' AND kfi.folder_id = ss.folder_id AND kfi.workspace_id = ss.workspace_id
       JOIN keyword_serp_positions ksp ON ksp.workspace_id = ss.workspace_id AND ksp.keyword_id = kfi.keyword_id
       WHERE (
-          (ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1))
+          ksp.is_displaced = FALSE
           OR (ksp.is_displaced = TRUE AND NOT EXISTS (
             SELECT 1 FROM campaign_dismissed_pins cdp
             WHERE cdp.workspace_id = ss.workspace_id AND cdp.folder_id = ss.folder_id AND cdp.pin_id = ksp.pin_id

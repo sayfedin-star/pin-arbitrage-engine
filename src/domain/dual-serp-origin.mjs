@@ -47,6 +47,7 @@ export function deriveDisplacedOrigin(row) {
   const hasActiveGuest = hasPositiveRank(row.guest_rank_position);
   const explicitlyDisplaced = row.is_displaced === true || presence === 'displaced';
 
+  if (presence === 'grace' || (row.is_displaced === false && presence !== 'displaced')) return null;
   if (!explicitlyDisplaced && (hasActiveAuth || hasActiveGuest)) return null;
   if (isUnresolvedGuest) return 'guest_only';
 

@@ -14,7 +14,7 @@ export function renderSerpStudioToolbar() {
         <div class="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="SERP Studio sections">
           <button type="button" role="tab" :aria-selected="activeTab === 'serp'" @click="setStudioTab('serp')" class="${TAB_BTN}" :class="serpTabBtnClass('serp')">
             ${renderIcon('list-ordered', 'w-4 h-4')}<span>SERP &amp; Newborn Matrix</span>
-            <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n font-semibold" :class="serpTabBadgeClass('serp')" x-text="filteredPins.length || 0"></span>
+            <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n font-semibold" :class="serpTabBadgeClass('serp')" x-text="totalCatalogCount || 0"></span>
           </button>
           <button type="button" role="tab" :aria-selected="activeTab === 'promoted'" @click="setStudioTab('promoted')" class="${TAB_BTN}" :class="serpTabBtnClass('promoted')">
             ${renderIcon('megaphone', 'w-4 h-4')}<span>Promoted Ads</span>
@@ -68,7 +68,7 @@ export function renderSerpStudioToolbar() {
           </button>
           <button type="button" @click="setSerpScope('active')" class="${SCOPE_BTN}" :class="serpScopeBtnClass('active')">
             <span>Active SERP</span>
-            <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n" :class="serpScopeBadgeClass('active')" x-text="(selectedKeywordDetails?.current_pins || []).length"></span>
+            <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n" :class="serpScopeBadgeClass('active')" x-text="activeSerpCount"></span>
           </button>
           <button type="button" @click="setSerpScope('guest_only')" class="${SCOPE_BTN}" :class="serpScopeBtnClass('guest_only', 'sky')" title="Guest-only SERP pins and unresolved Guest image signatures">
             <span>Guest Gems</span>
@@ -80,7 +80,7 @@ export function renderSerpStudioToolbar() {
           </button>
           <button type="button" @click="setSerpScope('displaced')" class="${SCOPE_BTN}" :class="serpScopeBtnClass('displaced')">
             <span>Displaced Vault</span>
-            <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n" :class="serpScopeBadgeClass('displaced')" x-text="totalDisplacedCount > displacedVaultPins.length ? (displacedVaultPins.length + ' / ' + totalDisplacedCount) : totalDisplacedCount"></span>
+            <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n" :class="serpScopeBadgeClass('displaced')" x-text="displacedScopeCount > displacedVaultPins.length ? (displacedVaultPins.length + ' / ' + displacedScopeCount) : displacedScopeCount"></span>
           </button>
 
           <template x-if="activeVisualTagFilter">

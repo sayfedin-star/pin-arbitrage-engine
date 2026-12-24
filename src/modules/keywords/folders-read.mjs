@@ -9,7 +9,7 @@ import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { buildCanonicalCacheKey, safeWaitUntil } from '../../http/security-and-response.mjs';
 import { foldersListCache, folderDetailCache } from '../../lib/cache-registry.mjs';
-import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
+import { getSqlInstanceTag, effectiveSerpTopNSql } from '../../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -73,7 +73,7 @@ export async function listFoldersLite(sql, { projectId = 'default', workspaceId 
         f.id, f.name, f.description, f.color, f.icon, f.project_id, f.workspace_id, f.source_cluster_id,
         f.serp_top_n,
         ws.extraction_targets AS ws_extraction_targets,
-        COALESCE(f.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
+        ${effectiveSerpTopNSql(sql, { kfAlias: 'f', wsAlias: 'ws' })}::int AS effective_serp_top_n,
         COALESCE(f.serp_crawl_enabled, TRUE) AS serp_crawl_enabled,
         COALESCE(f.newborn_crawl_enabled, TRUE) AS newborn_crawl_enabled,
         f.newborn_cadence_days,
@@ -256,7 +256,7 @@ export async function listFolderKeywordsSlim(sql, folderId, {
       FROM keyword_serp_positions ksp
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE ksp.workspace_id = ${wid} AND ksp.is_displaced = FALSE
-        AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1) AND ${livePinSql}
+        AND ${livePinSql}
         AND ksp.keyword_id IN (
           SELECT kfi.keyword_id FROM keyword_folder_items kfi
           WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}

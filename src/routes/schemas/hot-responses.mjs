@@ -78,6 +78,16 @@ export const WORKSPACE_RETENTION_PRUNE_200_SCHEMA = openObject({
   }, { nullable: true })
 });
 
+export const WORKSPACE_RETENTION_CLEAR_PROMOTED_200_SCHEMA = openObject({
+  success: BOOL,
+  ...WORKSPACE_ID_INT_PROP,
+  deleted_count: INT,
+  batches: INT,
+  budget_exhausted: BOOL,
+  folder_stats_reset: INT,
+  vacuum_status: STR
+});
+
 export const WORKSPACES_LIST_200_SCHEMA = openObject({
   success: BOOL,
   active_workspace_id: INT,
@@ -109,7 +119,7 @@ const WORKSPACE_SETTING_OBJECT_PROPS = {
   ...propsOf(NULLABLE_BOOL, [
     'auto_track_serp_creators', 'guest_only_discovery', 'taxonomy_scope_include_related',
     'watchlist_daily_metrics_enabled', 'watchlist_full_sweep_enabled',
-    'watchlist_pins_auto_related_enabled', 'retention_enabled'
+    'watchlist_pins_auto_related_enabled', 'retention_enabled', 'capture_promoted_ads'
   ]),
   pin_graph_rules: PIN_GRAPH_RULES_SCHEMA,
   updated_at: NULLABLE_STR

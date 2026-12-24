@@ -72,6 +72,7 @@ export async function getAppSettings(
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   let defaultSerpTopN = DEFAULT_SERP_QUOTA;
   let autoTrackSerpCreators = true;
+  let capturePromotedAds = false;
   let defaultNewbornCadenceDays = 10;
   let maxPinAgeDays = 30;
   let minRepinCount = 1500;
@@ -86,6 +87,7 @@ export async function getAppSettings(
   if (row) {
     if (row.default_serp_top_n != null) defaultSerpTopN = clampSerpTopN(row.default_serp_top_n, DEFAULT_SERP_QUOTA);
     if (typeof row.auto_track_serp_creators === 'boolean') autoTrackSerpCreators = row.auto_track_serp_creators;
+    if (typeof row.capture_promoted_ads === 'boolean') capturePromotedAds = row.capture_promoted_ads;
     if (row.default_newborn_cadence_days != null) {
       defaultNewbornCadenceDays = normalizeNewbornCadenceDays(row.default_newborn_cadence_days, 10);
     }
@@ -110,6 +112,7 @@ export async function getAppSettings(
     enable_serp_harvest: true,
     default_serp_top_n: defaultSerpTopN,
     auto_track_serp_creators: autoTrackSerpCreators,
+    capture_promoted_ads: capturePromotedAds,
     default_newborn_cadence_days: defaultNewbornCadenceDays,
     max_serp_pins: defaultSerpTopN,
     max_catalog_inspect: 0,

@@ -13,6 +13,7 @@ import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { unpackCompactIdeasPivots, unpackCompactRelatedInterests } from '../../domain/taxonomy-diet.mjs';
 import { setInterestTaxonomyCacheBatch } from '../keywords/trends-cache.mjs';
+import { reconcileTrackedKeywordsFromTaxonomy } from '../keywords/taxonomy-service.mjs';
 import { NewbornCookieRouter } from './cookie-router.mjs';
 import { IDEAS_HANDLER, buildIdeaResourceUrl } from './surface-ideas-metadata.mjs';
 
@@ -199,6 +200,16 @@ export async function hydrateStage0TaxonomyBatch(sql, keywords = [], {
     if (typeof sql === 'function' && toPersist.length > 0) {
       persistedCount = await setInterestTaxonomyCacheBatch(sql, toPersist, { country: cc });
     }
+  }
+
+  if (typeof sql === 'function' && taxonomyBySlug.size > 0) {
+    await reconcileTrackedKeywordsFromTaxonomy(sql, {
+      country: cc,
+      slugs: Array.from(taxonomyBySlug.keys())
+    }).catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      return 0;
+    });
   }
 
   return { taxonomyBySlug, dbHitCount, liveFetchedCount, persistedCount, missingCount: missingSlugs.length };

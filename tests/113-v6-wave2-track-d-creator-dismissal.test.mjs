@@ -410,7 +410,7 @@ describe('113. Wave 2 Track D — [G1] Smart Pruning & R2-S1-P1-01 Domain Dossie
       guardQueryTimeout: (err) => { throw err; }
     });
     const serpQuery = serpSql.calls[0].sql;
-    assert.match(serpQuery, /ksp\.is_displaced = FALSE AND \(ksp\.rank_position >= 1 OR ksp\.guest_rank_position >= 1\)/i);
+    assert.match(serpQuery, /ksp\.is_displaced = FALSE/i);
     assert.match(serpQuery, /NOT EXISTS\s*\(\s*SELECT 1 FROM campaign_dismissed_pins cdp/i);
     assert.match(serpQuery, /cdp\.workspace_id = ksp\.workspace_id[\s\S]*cdp\.folder_id = \$\d+[\s\S]*cdp\.pin_id = ksp\.pin_id/i);
 
@@ -420,7 +420,7 @@ describe('113. Wave 2 Track D — [G1] Smart Pruning & R2-S1-P1-01 Domain Dossie
       guardQueryTimeout: (err) => { throw err; }
     });
     const crossQuery = crossSql.calls[0].sql;
-    assert.match(crossQuery, /ksp\.is_displaced = FALSE AND \(ksp\.rank_position >= 1 OR ksp\.guest_rank_position >= 1\)/i);
+    assert.match(crossQuery, /ksp\.is_displaced = FALSE/i);
     assert.match(crossQuery, /NOT EXISTS\s*\(\s*SELECT 1 FROM campaign_dismissed_pins cdp/i);
     assert.match(crossQuery, /cdp\.workspace_id = ksp\.workspace_id[\s\S]*cdp\.folder_id = \$\d+[\s\S]*cdp\.pin_id = ksp\.pin_id/i);
   });

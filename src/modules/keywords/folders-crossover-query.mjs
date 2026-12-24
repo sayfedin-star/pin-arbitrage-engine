@@ -123,11 +123,20 @@ function projectLeanOverviewPin(pin, maxWireRankings = MAX_WIRE_RANKINGS) {
   const rawRankings = Array.isArray(pin.rankings) ? pin.rankings : [];
   const leanRankings = rawRankings.slice(0, maxWireRankings).map((r) => {
     const disp = Boolean(r.is_displaced);
+    const isGrace = !disp && (
+      r.serp_presence === 'grace'
+      || (r.rank_position == null && r.guest_rank_position == null && (r.last_known_rank != null || r.last_known_guest_rank != null))
+    );
     return {
       ...(r.keyword_id != null ? { keyword_id: r.keyword_id } : {}),
       keyword: r.keyword || '',
       ...(!disp && r.rank_position != null ? { rank_position: r.rank_position } : {}),
       ...(!disp && r.guest_rank_position != null ? { guest_rank_position: r.guest_rank_position } : {}),
+      ...(isGrace ? {
+        serp_presence: 'grace',
+        ...(r.last_known_rank != null ? { last_known_rank: r.last_known_rank } : {}),
+        ...(r.last_known_guest_rank != null ? { last_known_guest_rank: r.last_known_guest_rank } : {})
+      } : {}),
       ...(disp ? {
         is_displaced: true,
         ...(r.last_known_rank != null ? { last_known_rank: r.last_known_rank } : {}),

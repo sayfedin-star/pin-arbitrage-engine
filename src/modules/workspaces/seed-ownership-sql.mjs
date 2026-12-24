@@ -244,7 +244,7 @@ export function buildCampaignUnifiedSeedsCteSql(
           JOIN ${fCteRef} sf ON sf.id = kfi.folder_id
           JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id
           WHERE kfi.workspace_id = ${wid}
-            AND ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
+            AND ksp.is_displaced IN (FALSE, TRUE)
             AND NOT EXISTS (
               SELECT 1 FROM keyword_ignored_pins kip
               WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id

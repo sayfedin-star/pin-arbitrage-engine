@@ -65,7 +65,7 @@ export async function queryWatchlistCampaignMaps(sql, wid, rawRows = []) {
             SELECT
               ksp.pin_id, kf.id AS folder_id, kf.name AS folder_name, kf.color AS folder_color,
               CASE
-                WHEN BOOL_OR(ksp.is_displaced = FALSE AND ((ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position >= 1)))
+                WHEN BOOL_OR(ksp.is_displaced = FALSE)
                   THEN 'serp'
                 ELSE 'vault'
               END AS source_type,
@@ -75,7 +75,7 @@ export async function queryWatchlistCampaignMaps(sql, wid, rawRows = []) {
             JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
             WHERE ksp.workspace_id = ${wid}
               AND ksp.pin_id = ANY(${uniqPins}::text[])
-              AND ((ksp.is_displaced = FALSE AND ((ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position >= 1))) OR ksp.is_displaced = TRUE)
+              AND ksp.is_displaced IN (FALSE, TRUE)
               AND NOT EXISTS (
                 SELECT 1 FROM keyword_ignored_pins kip
                 WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
@@ -125,7 +125,7 @@ export async function queryWatchlistCampaignMaps(sql, wid, rawRows = []) {
               kf.name AS folder_name,
               kf.color AS folder_color,
               CASE
-                WHEN BOOL_OR(ksp.is_displaced = FALSE AND ((ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position >= 1)))
+                WHEN BOOL_OR(ksp.is_displaced = FALSE)
                   THEN 'serp'
                 ELSE 'vault'
               END AS source_type,
@@ -138,7 +138,7 @@ export async function queryWatchlistCampaignMaps(sql, wid, rawRows = []) {
               AND ${liveMasterPinPredicateSql(sql, 'ump')}
               AND COALESCE(ump.is_linkless, FALSE) = FALSE
               AND ump.clean_domain = ANY(${uniqDomains}::text[])
-              AND ((ksp.is_displaced = FALSE AND ((ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position >= 1))) OR ksp.is_displaced = TRUE)
+              AND ksp.is_displaced IN (FALSE, TRUE)
               AND NOT EXISTS (
                 SELECT 1 FROM keyword_ignored_pins kip
                 WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id

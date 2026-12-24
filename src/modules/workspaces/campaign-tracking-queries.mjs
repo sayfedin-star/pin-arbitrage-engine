@@ -65,7 +65,6 @@ function buildActiveCampaignTrackedFromWhereFrag({ fid, wid }) {
           WHERE kfi_as.folder_id = ${fid}
             AND kfi_as.workspace_id = ${wid}
             AND ksp_as.is_displaced = FALSE
-            AND (ksp_as.rank_position >= 1 OR ksp_as.guest_rank_position >= 1)
             AND NOT EXISTS (
               SELECT 1 FROM keyword_ignored_pins kip_as
               WHERE kip_as.workspace_id = ${wid} AND kip_as.keyword_id = ksp_as.keyword_id AND kip_as.pin_id = ksp_as.pin_id
