@@ -103,8 +103,8 @@ export async function runFleetRunnerAndCliParsersTests() {
     executedPages.push({ q, values });
     if (/WITH recent_pins AS/i.test(q)) {
       const cursor = values[1];
-      if (cursor === '') return [{ pin_id: '1001', gains_5d: 10 }, { pin_id: '1002', gains_5d: 10 }];
-      if (cursor === '1002') return [{ pin_id: '1003', gains_5d: 10 }];
+      if (cursor === '') return [{ pin_id: '1001', gains_7d: 10 }, { pin_id: '1002', gains_7d: 10 }];
+      if (cursor === '1002') return [{ pin_id: '1003', gains_7d: 10 }];
       return [];
     }
     return [];

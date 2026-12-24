@@ -173,14 +173,14 @@ describe('21. Phase D — Fail-Closed Anchoring, Isolation & Cache Registry Scop
       (err) => err?.status === 400
     );
 
-    // Tracked-only (0 keywords) marks degraded on domain_facts error (never cached)
+    // Tracked-only (0 keywords) marks degraded on competitor_profiles enrichment error (never cached) and runs 0 domain_facts queries
     const calls = [];
     const trackedOnlySql = createMockSql((q) => {
       calls.push(q);
       if (/FROM combined_pins cp/i.test(q)) {
         return [{ pin_id: '6001', title: 'Tracked Pin', domain: 'freshblog.com', save_count: 50, is_tracked_pin: true, tracked_sources: ['newborn'], is_newborn_tracked: true, rankings: [] }];
       }
-      if (/FROM domain_facts/i.test(q)) return Promise.reject(new Error('domain_facts_down'));
+      if (/FROM competitor_profiles/i.test(q)) return Promise.reject(new Error('competitor_profiles_down'));
       if (/FROM keyword_folders/i.test(q)) return [{ id: 33, workspace_id: 2, name: 'Tracked Only', metadata: {} }];
       if (/SELECT COUNT\(\*\)::int AS cnt/i.test(q)) return [{ cnt: 1 }];
       return [];
@@ -190,6 +190,7 @@ describe('21. Phase D — Fail-Closed Anchoring, Isolation & Cache Registry Scop
     assert.equal(trackedRes._crossover_schema_v, 10);
     assert.equal(trackedRes.degraded, true, 'DB enrichment error must mark payload degraded=true');
     assert.equal(crossoverCache.get(buildFolderCacheKey(33, 2)), undefined, 'Degraded payload must NEVER be cached');
+    assert.equal(calls.some((q) => /FROM domain_facts/i.test(q)), false, 'Must omit dead domain_facts SQL query');
     assert.equal(calls.some((q) => /FROM keyword_expansions ke/i.test(q)), false, 'Must omit dead queryFolderCapsules SQL query');
     assert.ok(calls.some((q) => /ump\.is_video,\s*ump\.is_carousel,\s*ump\.is_product,\s*ump\.is_linkless/i.test(q)));
 
@@ -279,9 +280,9 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
     await app.loadActiveFolder(true);
     assert.ok(toasts.some((t) => /cooldown/i.test(t.msg)), 'loadActiveFolder(true) must detect cdata.crossover.cooldown_cached');
 
-    // Direct pinMatchesMatrixItem & server tag chip filter verification
-    assert.equal(app.pinMatchesMatrixItem({ visual_annotations: ['Garlic Potatoes', 'Chives'] }, { term: 'garlic potato' }, 'guided'), true);
-    assert.equal(app.pinMatchesMatrixItem({ visual_annotations: ['Easy Crockpot Potatoes For Dinner'] }, { raw_tag: 'crockpot potato dinner' }, 'anchors'), true);
+    // Dead client-side pinMatchesMatrixItem fallback is retired; server tag chip filter pushes down into SQL
+    assert.equal(app.pinMatchesMatrixItem, undefined, 'Dead client-side pinMatchesMatrixItem fallback must be deleted');
+    assert.equal(app.filteredPinsList, undefined, 'Dead client-side filteredPinsList fallback must be deleted');
 
     const tagWhereSql = createMockSql(() => []);
     await tagWhereSql`SELECT 1 FROM base_pins bp WHERE ${buildCrossoverSqlFilterWhere(tagWhereSql, parseCrossoverQueryOptions({ tag: 'Easy Crockpot Potatoes For Dinner', tag_mode: 'anchors' }))}`;

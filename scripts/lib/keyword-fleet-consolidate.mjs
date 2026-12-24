@@ -271,7 +271,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     console.warn('[!] Campaign creator folder auto-link non-fatal warning:', redactCredentialSecrets(linkErr?.message || String(linkErr)));
   }
 
-  console.log('[*] Consolidating authentic rolling window gains (5d/7d/10d/15d)...');
+  console.log('[*] Consolidating authentic rolling window gains (7d)...');
   const updatedGainsCount = await refreshRollingWindowGainsBatch(sql, { clearStaleGlobal: isGlobalSweep });
   console.log(`  ✓ Rolling Window Gains Consolidated: ${updatedGainsCount} pins updated.`);
 

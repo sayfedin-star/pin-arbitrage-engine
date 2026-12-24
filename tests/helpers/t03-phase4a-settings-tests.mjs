@@ -104,6 +104,7 @@ export async function runPhase4AConstantsAndNormalizationTests() {
     serp_crawl_enabled: true,
     newborn_crawl_enabled: false,
     velocity_tracking_enabled: true,
+    auto_track_serp_creators: null,
     pin_graph_rules: { min_repins: 200 },
     metadata: { status: 'active' }
   });

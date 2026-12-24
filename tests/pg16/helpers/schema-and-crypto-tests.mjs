@@ -54,9 +54,10 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       ['005', 'pg16_scaling_indexes_and_btree_hygiene'],
       ['006', 'domain_backoff_and_status_ssot'],
       ['007', 'system_settings'],
-      ['008', 'creator_deltas_3d']
+      ['008', 'creator_deltas_3d'],
+      ['009', 'purge_ghost_metadata_and_dead_gains']
     ],
-    'Expected strictly 8 canonical migrations (001..008)'
+    'Expected strictly 9 canonical migrations (001..009)'
   );
   assert.deepEqual(
     inventory.fn_names || [],

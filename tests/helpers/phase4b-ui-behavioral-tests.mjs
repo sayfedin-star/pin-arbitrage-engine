@@ -401,10 +401,7 @@ export async function runPhase4BBehavioralAndAlpineAudits() {
     min_saves: 150,
     min_repins: 250,
     max_pin_age_days: 21,
-    match_mode: 'all',
     linkless_only: true,
-    max_pages: 15,
-    seed_dedup_days: 7,
     engine_mode: 'seo_pure'
   });
 
@@ -418,11 +415,8 @@ export async function runPhase4BBehavioralAndAlpineAudits() {
   assert.deepEqual(Object.keys(patchSettingsReq.body.pin_graph_rules).sort(), [
     'engine_mode',
     'linkless_only',
-    'match_mode',
-    'max_pages',
     'max_pin_age_days',
     'min_repins',
-    'min_saves',
-    'seed_dedup_days'
+    'min_saves'
   ]);
 }

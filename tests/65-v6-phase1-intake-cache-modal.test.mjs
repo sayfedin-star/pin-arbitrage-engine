@@ -399,11 +399,11 @@ describe('65. V6 Phase 1 Track 2 — Seam 1 Intake Rollback, Seam 7 35/35 Cache 
     ctx.isCreateFolderModalOpen = false;
     ctx.closeIntakeModal(); assert.equal(ctx.isIntakeModalOpen, false);
 
-    // S6-1b & S6-4: openIntakeModal resets candidates/tab & applies workspace settings
+    // S6-1b & S6-4: openIntakeModal resets candidates/tab, applies workspace default_serp_top_n & internalized surface defaults
     ctx.openIntakeModal('first');
     assert.deepEqual([ctx.intakeExpansionCandidates.length, ctx.intakeExpansionSourceTab], [0, 'all']);
     const modalSnap = { serp_top_n: ctx.intakeForm.serp_top_n, surfaces: { ...ctx.intakeForm.surfaces } };
-    assert.deepEqual(modalSnap, { serp_top_n: 40, surfaces: { search: false, idea_page: true, boards: true, home_feed: true } });
+    assert.deepEqual(modalSnap, { serp_top_n: 40, surfaces: { search: true, idea_page: true, boards: true, home_feed: false } });
 
     // S6-3a: 404 untracked trend click preserves activeKeywordQuery & defers gate aborts
     ctx.activeKeywordQuery = 'oak table'; ctx.isIntakeModalOpen = false;

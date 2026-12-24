@@ -164,16 +164,10 @@ export async function runWave2bClientRevalidationAndBootstrapTests() {
         settings: {
           default_serp_top_n: 30,
           default_newborn_cadence_days: 14,
-          newborn_max_daily_campaigns: 5,
           retention_enabled: false,
           retention_days: 95,
           taxonomy_refresh_days: 7,
-          taxonomy_annotation_cooldown_days: 14,
-          taxonomy_unmapped_retry_days: 7,
-          taxonomy_min_annotation_pins: 10,
-          empty_annotation_retry_enabled: true,
-          empty_annotation_retry_days: 14,
-          extraction_targets: {},
+          taxonomy_scope_include_related: true,
           pin_graph_rules: {}
         }
       }

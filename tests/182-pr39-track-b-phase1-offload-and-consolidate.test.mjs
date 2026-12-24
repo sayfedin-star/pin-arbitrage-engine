@@ -302,12 +302,13 @@ describe('182.3 Idempotent Dual-Pass Set-Based Page-1 Newborn Catch in Stage 1 c
     assert.match(q, /ump\.is_hydrated\s*=\s*TRUE/i);
     assert.match(q, /ump\.created_at_pinterest\s+IS\s+NOT\s+NULL/i);
     assert.equal(/root_age_verified\s*=\s*TRUE/i.test(q), false, 'Must match resolvePinVerifiedAgeDays without unconditionally requiring root_age_verified=TRUE');
-    assert.match(q, /ws\.max_pin_age_days[\s\S]*ws\.min_repin_count[\s\S]*ws\.min_save_count/i);
+    assert.match(q, /ws\.max_pin_age_days[\s\S]*ws\.min_repin_count/i);
+    assert.equal(/ws\.min_save_count/i.test(q), false, 'Retired ws.min_save_count must be absent from Page-1 Newborn SQL');
 
-    // Active Newborn campaign folder filter + active folder item
+    // Active Newborn campaign folder filter + active folder item (typed columns only, 0 ghost metadata)
     assert.match(q, /kfi\.is_active\s*=\s*TRUE/i);
     assert.match(q, /COALESCE\(kf\.newborn_crawl_enabled,\s*TRUE\)\s*=\s*TRUE/i);
-    assert.match(q, /pause_newborn/i);
+    assert.equal(/pause_newborn/i.test(q), false, 'Retired ghost pause_newborn metadata check must be absent');
 
     // keyword_ignored_pins AND folder-scoped campaign_dismissed_pins appear BEFORE deterministic multi-folder DISTINCT ON ORDER BY
     const ignoredIdx = q.search(/FROM\s+keyword_ignored_pins\s+kip/i);
@@ -352,104 +353,41 @@ describe('182.3 Idempotent Dual-Pass Set-Based Page-1 Newborn Catch in Stage 1 c
   });
 });
 
-describe('182.4 Global empty_annotation_retry Aggregation Hardening (COALESCE(BOOL_OR) & FILTER) under workspace_id=all', () => {
-  it('handles 0 workspaces (false), transient DB fallback (true), mixed WS1 OFF(3d)+WS2 ON(14d)->14d, all-OFF & fatal PG rethrow', async () => {
+describe('182.4 Internalized empty_annotation_retry Policy (0-SQL Constant SSOT: enabled=true, days=7)', () => {
+  it('returns canonical internalized retry policy with 0 SQL queries and retries >=7d empty-annotation pins while keeping <7d pins on Pidgets fast lane', async () => {
     const nowMs = Date.parse('2026-12-23T06:00:00.000Z');
     const makeEmptyPin = (pinId, checkedIso) => ({
       pin_id: pinId, keyword_id: 11, rank_position: 1, is_hydrated: true, save_count: 500, repin_count: 40,
       created_at_pinterest: '2026-10-01T00:00:00.000Z', creation_method: 'pin_resource', visual_annotations: [],
       last_scraped_at: '2026-12-21T01:00:00.000Z', metadata: { deep_dna_checked_at: checkedIso }
     });
-    const old22dPin = makeEmptyPin('940000000001', '2026-12-01T00:00:00.000Z');
+    const age3dPin = makeEmptyPin('940000000001', '2026-12-20T06:00:00.000Z');
     const age10dPin = makeEmptyPin('940000000002', '2026-12-13T06:00:00.000Z');
-    const age15dPin = makeEmptyPin('940000000003', '2026-12-08T06:00:00.000Z');
 
-    const assertHardenedGlobalSql = (q) => {
-      assert.match(q, /COALESCE\(\s*BOOL_OR\([^)]+\),\s*FALSE\s*\)\s+AS\s+empty_annotation_retry_enabled/i);
-      assert.match(q, /MIN\([^)]+\)\s+FILTER\s*\(\s*WHERE\s+[\w.]+\s*=\s*TRUE\s*\)/i);
-      assert.match(q, /empty_annotation_retry_enabled'[\s\S]*::boolean/i);
-      assert.match(q, /empty_annotation_retry_days'[\s\S]*::int/i);
-    };
-    const simulateGlobalRetryQuery = (workspaces) => createMockSql((q) => {
-      if (!/BOOL_OR\(/i.test(q) || !/empty_annotation_retry_enabled/i.test(q)) return [];
-      assertHardenedGlobalSql(q);
-      const enabledRows = workspaces.filter((w) => w.enabled === true);
-      return [{
-        empty_annotation_retry_enabled: enabledRows.length > 0,
-        empty_annotation_retry_days: enabledRows.length > 0 ? Math.min(...enabledRows.map((w) => w.days)) : null
-      }];
-    });
+    const probeSql = createMockSql(() => []);
+    const cfgAll = await resolvePhase1BEmptyAnnotationRetryConfigForTest(probeSql, { workspaceId: null });
+    const cfgWs = await resolvePhase1BEmptyAnnotationRetryConfigForTest(probeSql, { workspaceId: 2 });
+    assert.deepEqual(cfgAll, { emptyAnnotationRetryEnabled: true, emptyAnnotationRetryDays: 7 });
+    assert.deepEqual(cfgWs, { emptyAnnotationRetryEnabled: true, emptyAnnotationRetryDays: 7 });
+    assert.equal(probeSql.calls.length, 0, 'Internalized retry policy must execute 0 SQL queries');
 
-    // Case A: 0 active workspaces -> COALESCE(BOOL_OR(...), FALSE) returns { enabled: false, days: null } -> enabled: false
-    const zeroWsSql = simulateGlobalRetryQuery([]);
-    const zeroCfg = await resolvePhase1BEmptyAnnotationRetryConfigForTest(zeroWsSql, { workspaceId: null });
-    assert.deepEqual(zeroCfg, { emptyAnnotationRetryEnabled: false, emptyAnnotationRetryDays: 7 });
-    let zeroHybridCalls = 0;
-    let zeroPidgetsCalls = 0;
-    const zeroRes = await inspectAndFlushVelocitySlice({
-      sql: zeroWsSql, pins: [old22dPin], context: { id: 11 }, sliceLabel: 'ZeroWs', workspaceId: null,
-      inspectOptions: {
-        nowMs, skipJitter: true,
-        batchPidgetsFn: async () => { zeroPidgetsCalls += 1; return new Map([['940000000001', { pin_id: '940000000001', saves: 520, save_count: 520, repins: 42, repin_count: 42, has_explicit_saves: true, has_explicit_repins: true }]]); },
-        fetchPinHybridFn: async () => { zeroHybridCalls += 1; return { ok: true, pinResourceChecked: true, pin: { pin_id: '940000000001', saves: 520, has_explicit_saves: true } }; }
-      }
-    });
-    assert.deepEqual([zeroPidgetsCalls, zeroHybridCalls, zeroRes.enrichedCount], [1, 0, 1],
-      '0 active workspaces must resolve enabled=false and keep pin on Pidgets fast lane');
-
-    // Case B: Transient DB error -> preserves fail-open fallback enabled: true
-    const transientSql = createMockSql((q) => {
-      if (/BOOL_OR\(/i.test(q)) throw new Error('ECONNRESET transient timeout');
-      return [];
-    });
-    const origWarn = console.warn;
-    console.warn = () => {};
-    let transientCfg;
-    let transientHybridCalls = 0;
-    try {
-      transientCfg = await resolvePhase1BEmptyAnnotationRetryConfigForTest(transientSql, { workspaceId: null });
-      await inspectAndFlushVelocitySlice({
-        sql: transientSql, pins: [old22dPin], context: { id: 11 }, sliceLabel: 'TransientDb', workspaceId: null,
-        inspectOptions: {
-          nowMs, skipJitter: true,
-          batchPidgetsFn: async () => new Map([['940000000001', { pin_id: '940000000001', saves: 520, save_count: 520, repins: 42, repin_count: 42, has_explicit_saves: true, has_explicit_repins: true }]]),
-          fetchPinHybridFn: async () => { transientHybridCalls += 1; return { ok: true, pinResourceChecked: true, pin: { pin_id: '940000000001', saves: 520, has_explicit_saves: true, created_at_pinterest: '2026-10-01T00:00:00.000Z', visual_annotations: [] } }; }
-        }
-      });
-    } finally {
-      console.warn = origWarn;
-    }
-    assert.deepEqual(transientCfg, { emptyAnnotationRetryEnabled: true, emptyAnnotationRetryDays: 7 });
-    assert.equal(transientHybridCalls, 1, 'Transient DB failure must preserve fail-open retry fallback enabled=true');
-
-    // Case C: Mixed WS1 OFF (days=3) + WS2 ON (days=14) -> FILTER (WHERE ... = TRUE) preserves days=14 (not dragged to 3)
-    const mixedSql = simulateGlobalRetryQuery([{ enabled: false, days: 3 }, { enabled: true, days: 14 }]);
-    const mixedCfg = await resolvePhase1BEmptyAnnotationRetryConfigForTest(mixedSql, { workspaceId: null });
-    assert.deepEqual(mixedCfg, { emptyAnnotationRetryEnabled: true, emptyAnnotationRetryDays: 14 });
-    const mixedRetriedPins = [];
+    const retriedPins = [];
+    const pidgetsBatches = [];
     await inspectAndFlushVelocitySlice({
-      sql: mixedSql, pins: [age10dPin, age15dPin], context: { id: 11 }, sliceLabel: 'MixedWs', workspaceId: null,
+      sql: probeSql, pins: [age3dPin, age10dPin], context: { id: 11 }, sliceLabel: 'InternalizedRetry', workspaceId: null,
       inspectOptions: {
         nowMs, skipJitter: true,
-        batchPidgetsFn: async (ids) => new Map(ids.map((id) => [id, { pin_id: id, saves: 520, save_count: 520, repins: 42, repin_count: 42, has_explicit_saves: true, has_explicit_repins: true }])),
+        batchPidgetsFn: async (ids) => {
+          pidgetsBatches.push([...ids]);
+          return new Map(ids.map((id) => [id, { pin_id: id, saves: 520, save_count: 520, repins: 42, repin_count: 42, has_explicit_saves: true, has_explicit_repins: true }]));
+        },
         fetchPinHybridFn: async (pinId) => {
-          mixedRetriedPins.push(pinId);
+          retriedPins.push(pinId);
           return { ok: true, pinResourceChecked: true, pin: { pin_id: pinId, saves: 520, has_explicit_saves: true, repins: 42, has_explicit_repins: true, created_at_pinterest: '2026-10-01T00:00:00.000Z', visual_annotations: [] } };
         }
       }
     });
-    assert.deepEqual(mixedRetriedPins, ['940000000003'], 'WS1 disabled (3d) must NOT drag WS2 (14d) down: 10d pin skips retry, 15d pin retries');
-
-    // Case D: All workspaces OFF -> enabled=false; fatal PG error (42703) rethrows cleanly
-    const allOffSql = simulateGlobalRetryQuery([{ enabled: false, days: 3 }, { enabled: false, days: 14 }]);
-    assert.equal((await resolvePhase1BEmptyAnnotationRetryConfigForTest(allOffSql, { workspaceId: null })).emptyAnnotationRetryEnabled, false);
-    const fatalSql = createMockSql((q) => {
-      if (/BOOL_OR\(/i.test(q)) throw makePgFatalErr('42703');
-      return [];
-    });
-    await assert.rejects(
-      () => inspectAndFlushVelocitySlice({ sql: fatalSql, pins: [old22dPin], context: { id: 11 }, sliceLabel: 'FatalGlobal', workspaceId: null }),
-      (err) => err?.code === '42703'
-    );
+    assert.deepEqual(retriedPins, ['940000000002'], 'Only >=7d empty-annotation pin retries hybrid PinResource; 3d pin stays on Pidgets fast lane');
+    assert.equal(pidgetsBatches.flat().includes('940000000001'), true);
   });
 });

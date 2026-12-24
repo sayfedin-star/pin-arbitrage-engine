@@ -382,7 +382,7 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
     await assert.rejects(() => createFolder(pg42Sql, { name: 'New Camp', workspaceId: 1, newborn_crawl_enabled: false }), { code: '42P01' });
 
     const vm = makeFoldersRig(async () => okJson({ settings: { taxonomy_refresh_days: 14 } })).appInstance;
-    assert.deepEqual([vm.workspaceSettingsDefaults.taxonomy_refresh_days, vm.getEffectiveTaxonomyRefreshDays(), vm.formatTaxonomyRefreshLabel(null), vm.formatTaxonomyRefreshLabel(0)], [7, 7, 'Every 7d', 'Manual']);
+    assert.deepEqual([vm.workspaceSettingsDefaults.taxonomy_refresh_days, vm.formatTaxonomyRefreshLabel(null), vm.formatTaxonomyRefreshLabel(0)], [7, 'Every 7d', 'Manual']);
     await vm.fetchWorkspaceSettingsDefaults();
     assert.equal(vm.workspaceSettingsDefaults.taxonomy_refresh_days, 14);
 

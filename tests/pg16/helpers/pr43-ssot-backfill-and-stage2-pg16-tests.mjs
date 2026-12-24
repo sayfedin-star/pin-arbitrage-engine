@@ -241,7 +241,7 @@ async function proveStage2CleanSplitAndRetentionGuard(sql) {
     const wid1 = await createWs(tx, `pr43-s2-ws1-${Date.now().toString(36)}`, { retentionEnabled: true, retentionDays: 30 });
     const wid2 = await createWs(tx, `pr43-s2-ws2-${Date.now().toString(36)}`, { retentionEnabled: true, retentionDays: 30 });
     const [f1Act] = await tx`INSERT INTO public.keyword_folders (workspace_id, name, project_id) VALUES (${wid1}, 'PR43 S2 Active', 'default') RETURNING id;`;
-    const [f1Paused] = await tx`INSERT INTO public.keyword_folders (workspace_id, name, project_id, metadata) VALUES (${wid1}, 'PR43 S2 Paused', 'default', ${jsonbParam(tx, { pause_competitors: true })}) RETURNING id;`;
+    const [f1Paused] = await tx`INSERT INTO public.keyword_folders (workspace_id, name, project_id, serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled) VALUES (${wid1}, 'PR43 S2 Paused', 'default', FALSE, FALSE, FALSE) RETURNING id;`;
     const [f2Act] = await tx`INSERT INTO public.keyword_folders (workspace_id, name, project_id) VALUES (${wid2}, 'PR43 S2 WS2', 'default') RETURNING id;`;
 
     const names = [

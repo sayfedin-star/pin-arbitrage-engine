@@ -110,15 +110,15 @@ export async function runPhase2FeaturesPg16Tests(sql) {
       INSERT INTO public.universal_master_pins (
         pin_id, title, clean_domain, is_repin, save_count, repin_count, is_hydrated,
         daily_save_velocity, daily_repin_velocity, delta_saves_24h, delta_repins_24h,
-        gains_5d, gains_7d, gains_10d, gains_15d, first_discovered_at, last_scraped_at, visual_annotations
+        gains_7d, first_discovered_at, last_scraped_at, visual_annotations
       ) VALUES
-        (${pLive1}, 'Live Stoneware 1', 'pottery.example', FALSE, 1200, 90, TRUE, 30, 5, 30, 5, 100, 120, 150, 200, NOW() - INTERVAL '10 days', NOW(), ${jsonbParam(tx, nineTags)}),
-        (${pLive2}, 'Live Stoneware 2', 'clay.example', FALSE, 900, 60, TRUE, 20, 4, 20, 4, 80, 90, 110, 140, NOW() - INTERVAL '10 days', NOW(), ${jsonbParam(tx, nineTags)}),
-        (${pDead404}, 'Annotated 404 Mug', 'archive.example', FALSE, 1850, 110, TRUE, 45, 9, 45, 9, 120, 160, 200, 250, NOW() - INTERVAL '10 days', NOW() - INTERVAL '2 days', ${jsonbParam(tx, ['Handcrafted Stoneware', 'Wabi Sabi Mug', 'Minimalist Ceramic'])}),
-        (${pRelated}, 'Related Kiln Bowl', 'kiln.example', FALSE, 640, 40, TRUE, 14, 2, 14, 2, 40, 55, 70, 90, NOW() - INTERVAL '10 days', NOW(), ${jsonbParam(tx, ['Related Kiln Glaze'])}),
-        (${pWlNoise}, 'Watchlist Noise', 'wl.example', FALSE, 5000, 200, TRUE, 99, 10, 99, 10, 300, 400, 500, 600, NOW() - INTERVAL '10 days', NOW(), ${jsonbParam(tx, ['Watchlist Bleed Tag'])}),
-        (${pCrNoise}, 'Creator Board Noise', 'cr.example', FALSE, 4000, 150, TRUE, 88, 10, 88, 10, 250, 300, 350, 400, NOW() - INTERVAL '10 days', NOW(), ${jsonbParam(tx, ['Creator Bleed Tag'])}),
-        (${pAdNoise}, 'Promoted Ad Noise', 'ad.example', FALSE, 3000, 100, TRUE, 77, 10, 77, 10, 200, 250, 300, 350, NOW() - INTERVAL '10 days', NOW(), ${jsonbParam(tx, ['Promoted Ad Bleed Tag'])});
+        (${pLive1}, 'Live Stoneware 1', 'pottery.example', FALSE, 1200, 90, TRUE, 30, 5, 30, 5, 120, NOW() - INTERVAL '10 days', NOW(), ${jsonbParam(tx, nineTags)}),
+        (${pLive2}, 'Live Stoneware 2', 'clay.example', FALSE, 900, 60, TRUE, 20, 4, 20, 4, 90, NOW() - INTERVAL '10 days', NOW(), ${jsonbParam(tx, nineTags)}),
+        (${pDead404}, 'Annotated 404 Mug', 'archive.example', FALSE, 1850, 110, TRUE, 45, 9, 45, 9, 160, NOW() - INTERVAL '10 days', NOW() - INTERVAL '2 days', ${jsonbParam(tx, ['Handcrafted Stoneware', 'Wabi Sabi Mug', 'Minimalist Ceramic'])}),
+        (${pRelated}, 'Related Kiln Bowl', 'kiln.example', FALSE, 640, 40, TRUE, 14, 2, 14, 2, 55, NOW() - INTERVAL '10 days', NOW(), ${jsonbParam(tx, ['Related Kiln Glaze'])}),
+        (${pWlNoise}, 'Watchlist Noise', 'wl.example', FALSE, 5000, 200, TRUE, 99, 10, 99, 10, 400, NOW() - INTERVAL '10 days', NOW(), ${jsonbParam(tx, ['Watchlist Bleed Tag'])}),
+        (${pCrNoise}, 'Creator Board Noise', 'cr.example', FALSE, 4000, 150, TRUE, 88, 10, 88, 10, 300, NOW() - INTERVAL '10 days', NOW(), ${jsonbParam(tx, ['Creator Bleed Tag'])}),
+        (${pAdNoise}, 'Promoted Ad Noise', 'ad.example', FALSE, 3000, 100, TRUE, 77, 10, 77, 10, 250, NOW() - INTERVAL '10 days', NOW(), ${jsonbParam(tx, ['Promoted Ad Bleed Tag'])});
     `;
     await tx`
       INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, last_known_rank, is_displaced, first_seen_at)
@@ -158,15 +158,15 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     );
     const [tombUmp] = await tx`
       SELECT save_count, title, clean_domain, visual_annotations, daily_save_velocity, daily_repin_velocity,
-             delta_saves_24h, delta_repins_24h, gains_5d, gains_7d, gains_10d, gains_15d, metadata
+             delta_saves_24h, delta_repins_24h, gains_7d, metadata
       FROM public.universal_master_pins WHERE pin_id = ${pDead404};
     `;
     assert.equal(Number(tombUmp.save_count), 1850, '404 tombstone must preserve historical saves');
     assert.equal(tombUmp.visual_annotations.length, 3, '404 tombstone must preserve visual_annotations');
     assert.deepEqual(
-      [tombUmp.daily_save_velocity, tombUmp.daily_repin_velocity, tombUmp.delta_saves_24h, tombUmp.delta_repins_24h, tombUmp.gains_5d, tombUmp.gains_7d, tombUmp.gains_10d, tombUmp.gains_15d],
-      [null, null, null, null, null, null, null, null],
-      '404 tombstone must null all 8 velocity & gain columns'
+      [tombUmp.daily_save_velocity, tombUmp.daily_repin_velocity, tombUmp.delta_saves_24h, tombUmp.delta_repins_24h, tombUmp.gains_7d],
+      [null, null, null, null, null],
+      '404 tombstone must null all 5 active velocity & 7d gain columns'
     );
     assert.equal(tombUmp.metadata?.is_deleted, true);
     assert.ok(tombUmp.metadata?.deleted_at, '404 tombstone must stamp deleted_at');
@@ -354,9 +354,9 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     `;
     await tx`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (${ws.id}, 'pin', ${pNbDismiss});`;
 
-    // Authentic 3d Competitor Audience Gains (creator A has 3d snapshot = +24,000; creator B has only 7d-old snapshot -> excluded from 3d)
-    const [compA] = await tx`INSERT INTO public.competitor_profiles (username, monthly_reach, delta_reach_24h, reach_delta_7d) VALUES ('p2c_comp_3d', 124000, 8000, 50000) RETURNING id;`;
-    const [compB] = await tx`INSERT INTO public.competitor_profiles (username, monthly_reach, delta_reach_24h, reach_delta_7d) VALUES ('p2c_comp_7d_only', 500000, 1000, 90000) RETURNING id;`;
+    // Authentic O(1) 3d Competitor Audience Gains (creator A has delta_reach_3d = +24,000; creator B < 3d old with 0 -> excluded from 3d)
+    const [compA] = await tx`INSERT INTO public.competitor_profiles (username, monthly_reach, delta_reach_24h, delta_reach_3d, reach_delta_7d) VALUES ('p2c_comp_3d', 124000, 8000, 24000, 50000) RETURNING id;`;
+    const [compB] = await tx`INSERT INTO public.competitor_profiles (username, monthly_reach, delta_reach_24h, delta_reach_3d, reach_delta_7d) VALUES ('p2c_comp_7d_only', 500000, 1000, 0, 90000) RETURNING id;`;
     await tx`INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, is_active) VALUES (${fMain.id}, ${ws.id}, ${compA.id}, TRUE), (${fMain.id}, ${ws.id}, ${compB.id}, TRUE);`;
     await tx`
       INSERT INTO public.competitor_history_snapshots (competitor_id, monthly_reach, recorded_date)

@@ -80,33 +80,33 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
         payload: { max_pin_age_days: 9999, min_repin_count: 12_000_000 }
       });
       assert.equal(rBad.statusCode, 400);
+      const rRetired = await app.inject({
+        method: 'PATCH', url: '/api/workspaces/settings', headers: hdr,
+        payload: { min_save_count: 8_500_000, extraction_targets: { search: { enabled: true, target_pins: 600 } } }
+      });
+      assert.equal(rRetired.statusCode, 400);
       const rWs = await app.inject({
         method: 'PATCH', url: '/api/workspaces/settings', headers: hdr,
-        payload: { max_pin_age_days: 3650, min_repin_count: 10_000_000, min_save_count: 8_500_000, extraction_targets: { search: { enabled: true, target_pins: 600 } } }
+        payload: { max_pin_age_days: 3650, min_repin_count: 10_000_000, taxonomy_refresh_days: 14 }
       });
       assert.equal(rWs.statusCode, 200);
       const rSecond = await app.inject({
         method: 'PATCH', url: '/api/workspaces/settings', headers: hdr,
-        payload: { max_pin_age_days: 180, min_save_count: 9_250_000, pin_graph_rules: { engine_mode: 'both' } }
+        payload: { max_pin_age_days: 180, pin_graph_rules: { engine_mode: 'both' } }
       });
       assert.equal(rSecond.statusCode, 200);
       const [dbWs] = await tx`SELECT extraction_targets, pin_graph_rules FROM public.workspace_settings WHERE workspace_id = ${ws.id};`;
       const wsGet = (await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: hdr })).json();
       const s = wsGet.settings;
-      assert.deepEqual([s.max_pin_age_days, s.min_repin_count, s.min_save_count], [180, 10_000_000, 9_250_000]);
-      assert.deepEqual([
-        dbWs.extraction_targets.taxonomy_refresh_days, dbWs.extraction_targets.empty_annotation_retry_days,
-        dbWs.extraction_targets.default_capsule_mode, dbWs.extraction_targets.boards.max_boards_per_keyword, dbWs.extraction_targets.search.target_pins
-      ], [14, 10, 'raw_capsule', 8, 600]);
-      assert.deepEqual([
-        s.taxonomy_refresh_days, s.empty_annotation_retry_days, s.default_capsule_mode,
-        s.extraction_targets.boards.max_boards_per_keyword, s.extraction_targets.search.target_pins
-      ], [14, 10, 'raw_capsule', 8, 600]);
+      assert.deepEqual([s.max_pin_age_days, s.min_repin_count, s.taxonomy_refresh_days], [180, 10_000_000, 14]);
+      assert.equal('min_save_count' in s || 'extraction_targets' in s || 'default_capsule_mode' in s, false);
+      assert.equal(dbWs.extraction_targets.taxonomy_refresh_days, 14);
       assert.deepEqual([
         dbWs.pin_graph_rules.min_saves, dbWs.pin_graph_rules.min_repins, dbWs.pin_graph_rules.linkless_only,
-        dbWs.pin_graph_rules.max_pages, dbWs.pin_graph_rules.seed_dedup_days, dbWs.pin_graph_rules.engine_mode
-      ], [500, 2500, true, 45, 21, 'both']);
+        dbWs.pin_graph_rules.engine_mode
+      ], [500, 2500, true, 'both']);
       assert.deepEqual([s.pin_graph_rules.min_saves, s.pin_graph_rules.engine_mode], [500, 'both']);
+      assert.deepEqual(Object.keys(s.pin_graph_rules).sort(), ['engine_mode', 'linkless_only', 'max_pin_age_days', 'min_repins', 'min_saves']);
       assert.equal((await app.inject({ method: 'GET', url: '/api/newborn/settings', headers: hdr })).statusCode, 404);
       assert.equal((await app.inject({ method: 'PATCH', url: '/api/newborn/settings', headers: hdr, payload: {} })).statusCode, 404);
     } finally { await app.close(); }

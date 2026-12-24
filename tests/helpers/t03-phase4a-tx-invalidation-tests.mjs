@@ -140,25 +140,25 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
   assert.equal(searchStubOp.vals[0], 'keyword');
   assert.deepEqual(searchStubOp.vals[1], ['2000000002']);
 
-  // 3. updateWorkspaceSettings validates canonical fields strictly and drops retired execution_mode
+  // 3. updateWorkspaceSettings validates canonical fields strictly and rejects retired micro-knobs / execution_mode
   let capturedMaxAge = null;
-  let capturedCapsuleMode = null;
+  let capturedCadenceDays = null;
   const settingsSql = createMockSql((q, vals) => {
     if (q.includes('FROM workspaces w')) {
       return [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 }];
     }
     if (q.includes('INSERT INTO workspace_settings')) {
       capturedMaxAge = Number(vals[1]);
-      const extObj = typeof vals[10] === 'string' ? JSON.parse(vals[10]) : (vals[10]?.value ?? vals[10]);
-      capturedCapsuleMode = String(extObj?.default_capsule_mode || '');
+      capturedCadenceDays = Number(vals[6]);
+      const extObj = typeof vals[9] === 'string' ? JSON.parse(vals[9]) : (vals[9]?.value ?? vals[9]);
       return [{
         workspace_id: 1,
         max_pin_age_days: capturedMaxAge,
         min_repin_count: 1500,
-        min_save_count: 0,
         default_serp_top_n: 20,
-        watchlist_daily_metrics_enabled: Boolean(vals[7]),
-        watchlist_full_sweep_enabled: Boolean(vals[8]),
+        default_newborn_cadence_days: capturedCadenceDays,
+        watchlist_daily_metrics_enabled: Boolean(vals[6]),
+        watchlist_full_sweep_enabled: Boolean(vals[7]),
         watchlist_sweep_interval_days: 7,
         extraction_targets: extObj,
         pin_graph_rules: DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules,
@@ -170,12 +170,12 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
         workspace_id: 1,
         max_pin_age_days: 30,
         min_repin_count: 1500,
-        min_save_count: 0,
         default_serp_top_n: 20,
+        default_newborn_cadence_days: 10,
         watchlist_daily_metrics_enabled: true,
         watchlist_full_sweep_enabled: true,
         watchlist_sweep_interval_days: 7,
-        extraction_targets: DEFAULT_WORKSPACE_SETTINGS.extraction_targets,
+        extraction_targets: {},
         pin_graph_rules: DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules,
         updated_at: '2026-12-02T00:00:00.000Z'
       }];
@@ -184,24 +184,24 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
   });
   const settingsApp = await createPooledTestApp({ sql: settingsSql });
   try {
-    const badCapsule = await settingsApp.inject({
-      method: 'PATCH',
-      url: '/api/workspaces/settings',
-      headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
-      payload: { max_pin_age_days: 45, default_capsule_mode: 'invalid_mode' }
-    });
-    assert.equal(badCapsule.statusCode, 400, 'Invalid default_capsule_mode must return 400');
-
-    const canonicalPatch = await settingsApp.inject({
+    const retiredCapsule = await settingsApp.inject({
       method: 'PATCH',
       url: '/api/workspaces/settings',
       headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
       payload: { max_pin_age_days: 45, default_capsule_mode: 'raw_capsule' }
     });
+    assert.equal(retiredCapsule.statusCode, 400, 'Retired default_capsule_mode must return 400');
+
+    const canonicalPatch = await settingsApp.inject({
+      method: 'PATCH',
+      url: '/api/workspaces/settings',
+      headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+      payload: { max_pin_age_days: 45, default_newborn_cadence_days: 14 }
+    });
     assert.equal(canonicalPatch.statusCode, 200);
     assert.equal(capturedMaxAge, 45);
-    assert.equal(capturedCapsuleMode, 'raw_capsule');
-    assert.equal(canonicalPatch.json().settings.default_capsule_mode, 'raw_capsule');
+    assert.equal(canonicalPatch.json().settings.max_pin_age_days, 45);
+    assert.equal('default_capsule_mode' in canonicalPatch.json().settings, false);
     assert.equal('execution_mode' in canonicalPatch.json().settings, false);
   } finally {
     await settingsApp.close();

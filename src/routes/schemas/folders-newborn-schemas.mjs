@@ -89,16 +89,14 @@ export const FOLDER_CROSSOVER_200_SCHEMA = openObject({
   success: BOOL,
   crossover: openObject({
     _crossover_schema_v: NULLABLE_INT,
-    ...propsOf(NULLABLE_BOOL, ['degraded', 'cooldown_cached', 'has_super_pins']),
+    ...propsOf(NULLABLE_BOOL, ['degraded', 'cooldown_cached']),
     window: NULLABLE_STR,
     folder: FOLDER_ITEM_SCHEMA,
     summary: openObject({
       ...propsOf(NULLABLE_INT, [
         'total_keywords', 'total_unique_pins', 'unique_creative_pins_count',
         'active_pins_count', 'active_serp_slots_count', 'vault_pins_count',
-        'tracked_only_pins_count', 'super_pins_count', 'newborn_pins_count',
-        'related_pins_count', 'tracked_pins_count', 'vacuum_pins_count',
-        'breakout_baby_domains_count', 'rockets_count', 'surging_24h_count',
+        'newborn_pins_count', 'related_pins_count', 'tracked_pins_count',
         'universal_tags_count', 'monopoly_domain_count', 'monopoly_creator_count',
         'pin_graph_seeds_count'
       ]),
@@ -107,8 +105,7 @@ export const FOLDER_CROSSOVER_200_SCHEMA = openObject({
     }, { nullable: true }),
     filters: openObject({
       ...propsOf(NULLABLE_STR, ['scope', 'sort', 'q', 'tag_mode', 'domain', 'creator']),
-      tags: NULLABLE_STR_ARRAY,
-      ...propsOf(NULLABLE_BOOL, ['surging_24h', 'fresh_14d', 'young_domains', 'linkless'])
+      tags: NULLABLE_STR_ARRAY
     }, { nullable: true }),
     pagination: openObject({
       ...propsOf(NULLABLE_INT, ['page', 'page_size', 'total', 'total_filtered', 'total_pages']),
@@ -120,8 +117,8 @@ export const FOLDER_CROSSOVER_200_SCHEMA = openObject({
         'creator_username', 'creation_method', 'format', 'newborn_seed_query'
       ]),
       ...propsOf(NULLABLE_BOOL, [
-        'is_linkless', 'is_deleted', 'is_day1_blocked', 'is_breakout_baby_domain',
-        'is_vacuum_pin', 'has_active_rank', 'has_vault_rank', 'is_super_pin',
+        'is_linkless', 'is_deleted', 'is_day1_blocked',
+        'has_active_rank', 'has_vault_rank',
         'is_tracked_pin', 'is_newborn_tracked', 'can_remove_tracked', 'is_repin'
       ]),
       ...propsOf(NULLABLE_NUM, [
@@ -154,7 +151,7 @@ export const FOLDER_CREATORS_200_SCHEMA = openObject({
   success: BOOL,
   folder_id: NULLABLE_INT,
   ...propsOf(NULLABLE_STR, ['mode', 'vault_scope']),
-  auto_discover_creators: NULLABLE_BOOL,
+  auto_track_serp_creators: NULLABLE_BOOL,
   ...propsOf(NULLABLE_INT, ['total', 'limit', 'offset']),
   has_more: NULLABLE_BOOL,
   pagination: FOLDER_PAGINATION_SCHEMA,

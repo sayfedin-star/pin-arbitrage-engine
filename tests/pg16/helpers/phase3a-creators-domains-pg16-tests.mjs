@@ -420,10 +420,10 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
     const [fciB] = await tx`SELECT is_active FROM public.folder_competitor_items WHERE folder_id = ${fB.id} AND competitor_id = ${sharedComp.id};`;
     assert.deepEqual([fciA?.is_active, fciB?.is_active], [false, true]);
 
-    await updateWorkspaceSettings(tx, wsA.id, { min_save_count: 250 });
+    await updateWorkspaceSettings(tx, wsA.id, { min_repin_count: 2500 });
     const [rawWsA] = await tx`SELECT extraction_targets->'dismissed_creator_handles' AS d FROM public.workspace_settings WHERE workspace_id = ${wsA.id};`;
     assert.ok(Array.isArray(rawWsA?.d) && rawWsA.d.includes('p3a_shared_multi'));
-    assert.equal((await getWorkspaceSettings(tx, wsA.id)).min_save_count, 250);
+    assert.equal((await getWorkspaceSettings(tx, wsA.id)).min_repin_count, 2500);
     assert.equal((await listCompetitors(tx, { workspaceId: wsA.id })).some((c) => c.username === 'p3a_shared_multi'), false);
     assert.equal((await getCompetitorsOverview(tx, { workspaceId: wsA.id })).tracked_profiles, 1);
     assert.equal((await probeCreatorsDue(tx, { workspaceId: wsA.id, folderId: fA.id })).has_due, false);

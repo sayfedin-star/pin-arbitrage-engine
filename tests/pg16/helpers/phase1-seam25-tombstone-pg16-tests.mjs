@@ -64,10 +64,10 @@ export async function runPhase1Seam25TombstonePg16Tests(sql) {
     const uncat404 = '880100000003';
     await tx`
       INSERT INTO public.universal_master_pins (
-        pin_id, title, save_count, repin_count, daily_save_velocity, gains_5d, gains_7d, is_hydrated, metadata
+        pin_id, title, save_count, repin_count, daily_save_velocity, gains_7d, is_hydrated, metadata
       ) VALUES
-        (${seed}, 'Seed Pin', 1500, 120, 10, 50, 70, TRUE, '{}'::jsonb),
-        (${cat404}, 'Cataloged Historical Pin', 10000, 900, 42.5, 250, 380, TRUE, '{}'::jsonb);
+        (${seed}, 'Seed Pin', 1500, 120, 10, 70, TRUE, '{}'::jsonb),
+        (${cat404}, 'Cataloged Historical Pin', 10000, 900, 42.5, 380, TRUE, '{}'::jsonb);
     `;
     await tx`
       INSERT INTO public.cluster_seeds (pin_id, label, is_competitor, velocity, last_crawled_at)
@@ -104,12 +104,12 @@ export async function runPhase1Seam25TombstonePg16Tests(sql) {
     assert.equal(deadEdges.length, 0, 'S2-1: all confirmed 404 edges pruned from candidate_graph_nodes');
 
     const [catRow] = await tx`
-      SELECT save_count, repin_count, title, daily_save_velocity, gains_5d, gains_7d, metadata
+      SELECT save_count, repin_count, title, daily_save_velocity, gains_7d, metadata
       FROM public.universal_master_pins WHERE pin_id = ${cat404};
     `;
     assert.deepEqual(
-      [Number(catRow.save_count), Number(catRow.repin_count), catRow.title, catRow.daily_save_velocity, catRow.gains_5d, catRow.gains_7d, catRow.metadata.is_deleted, catRow.metadata.deleted_status],
-      [10000, 900, 'Cataloged Historical Pin', null, null, null, true, 'archived_404']
+      [Number(catRow.save_count), Number(catRow.repin_count), catRow.title, catRow.daily_save_velocity, catRow.gains_7d, catRow.metadata.is_deleted, catRow.metadata.deleted_status],
+      [10000, 900, 'Cataloged Historical Pin', null, null, true, 'archived_404']
     );
   });
 
@@ -143,16 +143,16 @@ export async function runPhase1Seam25TombstonePg16Tests(sql) {
         pin_id, title, domain, clean_domain, destination_url, is_linkless, image_url, image_signature,
         visual_annotations, save_count, repin_count, comment_count, share_count, reaction_count,
         daily_save_velocity, daily_repin_velocity, delta_saves_24h, delta_repins_24h,
-        gains_5d, gains_7d, gains_10d, gains_15d, is_hydrated, last_scraped_at, metadata
+        gains_7d, is_hydrated, last_scraped_at, metadata
       ) VALUES (
         ${pinHist}, 'Viral Autumn Wreath', 'craft.example.com', 'craft.example.com', 'https://craft.example.com/wreath',
         FALSE, 'https://i.pinimg.com/originals/de/ad/be/deadbeef00112233445566778899aabb.jpg', ${sigDead},
         ${jsonbParam(tx, ['autumn wreath', 'front door'])}, 10000, 850, 44, 19, 120,
-        55.5, 12.2, 55, 12, 240, 390, 510, 720, TRUE, NOW() - INTERVAL '2 days', '{}'::jsonb
+        55.5, 12.2, 55, 12, 390, TRUE, NOW() - INTERVAL '2 days', '{}'::jsonb
       ), (
         ${pinLive}, 'Live Wreath', 'craft.example.com', 'craft.example.com', 'https://craft.example.com/live',
         FALSE, 'https://i.pinimg.com/originals/aa/bb/cc/aabbccdd001122334455667788990011.jpg', 'aabbccdd001122334455667788990011',
-        ${jsonbParam(tx, ['wreath'])}, 500, 40, 2, 1, 5, 5, 1, 5, 1, 20, 30, 40, 50, TRUE, NOW() - INTERVAL '1 day', '{}'::jsonb
+        ${jsonbParam(tx, ['wreath'])}, 500, 40, 2, 1, 5, 5, 1, 5, 1, 30, TRUE, NOW() - INTERVAL '1 day', '{}'::jsonb
       );
     `;
     await tx`
@@ -201,7 +201,7 @@ export async function runPhase1Seam25TombstonePg16Tests(sql) {
     const [histUmp] = await tx`
       SELECT title, clean_domain, destination_url, is_linkless, save_count, repin_count, comment_count, share_count,
              reaction_count, daily_save_velocity, daily_repin_velocity, delta_saves_24h, delta_repins_24h,
-             gains_5d, gains_7d, gains_10d, gains_15d, metadata
+             gains_7d, metadata
       FROM public.universal_master_pins WHERE pin_id = ${pinHist};
     `;
     assert.deepEqual(
@@ -210,13 +210,13 @@ export async function runPhase1Seam25TombstonePg16Tests(sql) {
         Number(histUmp.save_count), Number(histUmp.repin_count), Number(histUmp.comment_count),
         Number(histUmp.share_count), Number(histUmp.reaction_count),
         histUmp.daily_save_velocity, histUmp.daily_repin_velocity, histUmp.delta_saves_24h, histUmp.delta_repins_24h,
-        histUmp.gains_5d, histUmp.gains_7d, histUmp.gains_10d, histUmp.gains_15d,
+        histUmp.gains_7d,
         histUmp.metadata.is_deleted, histUmp.metadata.deleted_status
       ],
       [
         'Viral Autumn Wreath', 'craft.example.com', false,
         10000, 850, 44, 19, 120,
-        null, null, null, null, null, null, null, null,
+        null, null, null, null, null,
         true, 'archived_404'
       ]
     );
@@ -344,7 +344,7 @@ export async function runPhase1Seam25TombstonePg16Tests(sql) {
     const [kw] = await tx`INSERT INTO public.tracked_keywords (keyword) VALUES ('pg16 s27 kw') RETURNING id;`;
     await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${ws1.id}, ${kw.id}, TRUE);`;
     await tx`
-      INSERT INTO public.universal_master_pins (pin_id, title, save_count, daily_save_velocity, gains_5d, is_hydrated, last_scraped_at, metadata)
+      INSERT INTO public.universal_master_pins (pin_id, title, save_count, daily_save_velocity, gains_7d, is_hydrated, last_scraped_at, metadata)
       VALUES (${sharedPin}, 'Shared Creator Pin', 2500, 18.5, 95, TRUE, NOW() - INTERVAL '3 days', '{}'::jsonb);
     `;
     const [beforeRec] = await tx`SELECT last_scraped_at FROM public.universal_master_pins WHERE pin_id = ${sharedPin};`;
@@ -370,8 +370,8 @@ export async function runPhase1Seam25TombstonePg16Tests(sql) {
       fetchPinResourceFn: async () => ({ ok: false, status: 410, confirmed_deleted: true, error: 'Gone' })
     });
     assert.deepEqual([rec404.ok, rec404.status, rec404.is_deleted, rec404.deleted_status], [false, 410, true, 'deleted_410']);
-    const [afterRec] = await tx`SELECT save_count, daily_save_velocity, gains_5d, last_scraped_at, metadata FROM public.universal_master_pins WHERE pin_id = ${sharedPin};`;
-    assert.deepEqual([Number(afterRec.save_count), afterRec.daily_save_velocity, afterRec.gains_5d, afterRec.metadata.is_deleted, afterRec.metadata.deleted_status, afterRec.metadata.deleted_at], [2500, null, null, true, 'deleted_410', firstDeletedAt]);
+    const [afterRec] = await tx`SELECT save_count, daily_save_velocity, gains_7d, last_scraped_at, metadata FROM public.universal_master_pins WHERE pin_id = ${sharedPin};`;
+    assert.deepEqual([Number(afterRec.save_count), afterRec.daily_save_velocity, afterRec.gains_7d, afterRec.metadata.is_deleted, afterRec.metadata.deleted_status, afterRec.metadata.deleted_at], [2500, null, null, true, 'deleted_410', firstDeletedAt]);
     assert.ok(new Date(afterRec.last_scraped_at).getTime() > new Date(beforeRec.last_scraped_at).getTime(), 'Confirmed 404/410 must advance last_scraped_at');
     const [afterKsp] = await tx`SELECT is_displaced, rank_position, last_known_rank FROM public.keyword_serp_positions WHERE workspace_id = ${ws1.id} AND keyword_id = ${kw.id} AND pin_id = ${sharedPin};`;
     assert.deepEqual([afterKsp.is_displaced, afterKsp.rank_position, afterKsp.last_known_rank], [true, null, 5]);

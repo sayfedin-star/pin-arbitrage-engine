@@ -176,11 +176,11 @@ export async function runPg16Gate11InvariantsAndColdBenchTests(sql) {
       INSERT INTO public.universal_master_pins (
         pin_id, title, clean_domain, save_count, repin_count, is_hydrated,
         daily_save_velocity, daily_repin_velocity, delta_saves_24h, delta_repins_24h,
-        gains_5d, gains_7d, gains_10d, gains_15d, metadata, first_discovered_at, last_scraped_at
+        gains_7d, metadata, first_discovered_at, last_scraped_at
       )
       VALUES (
         ${pinTomb}, 'Tombstone Reconcile Pin', 'ceramic.example', 620, 45, TRUE,
-        40, 5, 40, 5, 120, 160, 200, 250, ${jsonbParam(tx, richMeta)}, NOW() - INTERVAL '6 days', NOW()
+        40, 5, 40, 5, 160, ${jsonbParam(tx, richMeta)}, NOW() - INTERVAL '6 days', NOW()
       );
     `;
     await tx`
@@ -195,17 +195,17 @@ export async function runPg16Gate11InvariantsAndColdBenchTests(sql) {
 
     const [afterRow] = await tx`
       SELECT daily_save_velocity, daily_repin_velocity, delta_saves_24h, delta_repins_24h,
-             gains_5d, gains_7d, gains_10d, gains_15d, metadata
+             gains_7d, metadata
       FROM public.universal_master_pins WHERE pin_id = ${pinTomb};
     `;
     assert.deepEqual(
       [
         afterRow.daily_save_velocity, afterRow.daily_repin_velocity,
         afterRow.delta_saves_24h, afterRow.delta_repins_24h,
-        afterRow.gains_5d, afterRow.gains_7d, afterRow.gains_10d, afterRow.gains_15d
+        afterRow.gains_7d
       ],
-      [null, null, null, null, null, null, null, null],
-      'Gate 11a: tombstoned snapshot reconciliation must keep all 8 velocity & rolling gain columns strictly NULL'
+      [null, null, null, null, null],
+      'Gate 11a: tombstoned snapshot reconciliation must keep all 5 active velocity & 7d gain columns strictly NULL'
     );
     assert.equal(afterRow.metadata?.is_deleted, true);
     assert.equal(afterRow.metadata?.visual_annotations, undefined, 'Gate 11a: bloat visual_annotations key must stay stripped');

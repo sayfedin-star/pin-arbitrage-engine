@@ -220,19 +220,15 @@ export async function runPhase4BContractRegressions() {
   fld.activeFolder = {
     id: 42,
     name: 'Test',
-    pin_graph_rules: {
-      min_saves: 75, min_repins: 220, max_pin_age_days: 14,
-      match_mode: 'all', linkless_only: true, max_pages: 10, seed_dedup_days: 7
-    }
+    serp_crawl_enabled: true,
+    newborn_crawl_enabled: false,
+    velocity_tracking_enabled: true
   };
   fld.syncFolderSettingsFromActive();
   await fld.saveFolderSettings(false);
   const patchFld = fldCalls.find((c) => c.url === '/api/folders/42' && c.method === 'PATCH');
-  assert.equal(Object.keys(patchFld.body.pin_graph_rules).length, 8);
-  assert.equal(patchFld.body.pin_graph_rules.min_saves, 75);
-  assert.equal(patchFld.body.pin_graph_rules.match_mode, 'all');
-  assert.equal(patchFld.body.pin_graph_rules.seed_dedup_days, 7);
-  assert.equal(patchFld.body.pin_graph_rules.engine_mode, 'seo_pure');
+  assert.equal('pin_graph_rules' in patchFld.body, false, 'Pure 3-switch Campaign Settings saveFolderSettings must omit retired pin_graph_rules');
+  assert.deepEqual([patchFld.body.serp_crawl_enabled, patchFld.body.newborn_crawl_enabled, patchFld.body.velocity_tracking_enabled], [true, false, true]);
 
   assert.equal(fld.formatVelocityPill(null), '—');
   assert.equal(fld.formatVelocityPill(''), '—');

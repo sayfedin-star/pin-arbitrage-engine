@@ -417,7 +417,7 @@ async function provePillar5Crossover3dOption4a(sql) {
           (${pSparse}, (NOW() AT TIME ZONE 'UTC')::date - 4, 900, 40, TRUE);
       `;
 
-      const baseOpts = { scope: 'all', page: 1, pageSize: 2, q: '', tags: [], tagMode: 'anchors', domain: '', creator: '', surging24h: false, fresh14d: false, youngDomains: false, linkless: false };
+      const baseOpts = { scope: 'all', page: 1, pageSize: 2, q: '', tags: [], tagMode: 'anchors', domain: '', creator: '' };
       // Sparse pin (+400 over d-7 -> d-4) ranks #1 via 30-day lookback parity, followed by pShared (+230)
       const rowsSave3d = await queryAggregatedFolderPins(tx, f1.id, ws1, { queryOpts: { ...baseOpts, window: '3d', sort: 'velocity_desc' }, totalKeywords: 1 });
       assert.deepEqual(rowsSave3d.map((r) => r.pin_id), [pSparse, pShared], '30d lookback parity must rank pSparse (+400) before pShared (+230)');
@@ -428,8 +428,8 @@ async function provePillar5Crossover3dOption4a(sql) {
       const full24 = await calculateFolderCrossover(tx, f1.id, { workspaceId: ws1, refresh: true, window: '24h', sort: 'velocity_desc', page: 1, pageSize: 2 });
       assert.deepEqual([full3d.summary.multi_window_gains['3d'].saves, full3d.summary.multi_window_gains['3d'].repins], [680, 280]);
       assert.deepEqual(full24.summary.multi_window_gains['3d'], { saves: null, repins: null, saves_coverage: 0, repins_coverage: 0 }, 'Multi-page 24h must NOT leak 2-pin page sum into 3d KPI');
-      assert.equal(full24.summary.breakout_baby_domains_count, full3d.summary.breakout_baby_domains_count, 'breakout_baby_domains_count must stay strictly window-invariant across 24h & 3d');
-      assert.equal(full3d.summary.breakout_baby_domains_count, 1, 'Only pTopRepin (24h vel > 0) qualifies, matching row-level enrichment');
+      assert.equal('breakout_baby_domains_count' in full3d.summary, false, 'Retired breakout_baby_domains_count must be absent from crossover summary');
+      assert.equal('breakout_baby_domains_count' in full24.summary, false, 'Retired breakout_baby_domains_count must be absent from crossover summary');
 
       const rowsRepin3d = await queryAggregatedFolderPins(tx, f1.id, ws1, { queryOpts: { ...baseOpts, window: '3d', sort: 'repins_24h_desc' }, totalKeywords: 1 });
       assert.deepEqual(rowsRepin3d.map((r) => r.pin_id), [pTopRepin, pShared], '3d repins_24h_desc must rank pTopRepin (+200) before pShared (+50)');

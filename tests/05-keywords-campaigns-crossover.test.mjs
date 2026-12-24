@@ -273,7 +273,7 @@ describe('05. V6 [G1] 4-Control Pruning & Campaign Dismissed Creators', () => {
         storedMeta = { ...storedMeta, dismissed_creators: arr };
         return [];
       }
-      if (/FROM keyword_folders/i.test(q)) return [{ id: 10, workspace_id: 2, name: 'Creators', metadata: storedMeta }];
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 10, workspace_id: 2, name: 'Creators', auto_track_serp_creators: false, metadata: storedMeta }];
       if (/FROM folder_creators_serp fcs/i.test(q)) {
         return [
           { id: 'serp_blocked_one', competitor_id: null, username: 'blocked_one', pin_count: 4, is_linked: false, is_origin_creator: true, is_saved_by_pinner: true },
@@ -293,8 +293,8 @@ describe('05. V6 [G1] 4-Control Pruning & Campaign Dismissed Creators', () => {
     assert.deepEqual([fc.creators[0].campaign_pins_count, fc.creators[0].creator_role, fc.creators[0].total_pins], [4, 'origin', null]);
   });
 
-  it('persists dismissed_creators on unlinkCreatorFromFolder & tracked:false, and emits auto_discover_creators + role/surface forwarding on GET /api/folders/:id/creators', async () => {
-    let storedMeta = { auto_discover_creators: false, dismissed_creators: [] };
+  it('persists dismissed_creators on unlinkCreatorFromFolder & tracked:false, and emits auto_track_serp_creators + role/surface forwarding on GET /api/folders/:id/creators', async () => {
+    let storedMeta = { dismissed_creators: [] };
     let linkedActive = true;
     const sql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) {
@@ -306,7 +306,7 @@ describe('05. V6 [G1] 4-Control Pruning & Campaign Dismissed Creators', () => {
         storedMeta = { ...storedMeta, dismissed_creators: arr };
         return [];
       }
-      if (/FROM keyword_folders/i.test(q)) return [{ id: 10, workspace_id: 2, name: 'Creators', metadata: storedMeta }];
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 10, workspace_id: 2, name: 'Creators', auto_track_serp_creators: false, metadata: storedMeta }];
       if (/UPDATE folder_competitor_items[\s\S]*SET is_active = FALSE/i.test(q)) {
         linkedActive = false;
         return [{ id: 91, competitor_id: 501 }];
@@ -351,7 +351,8 @@ describe('05. V6 [G1] 4-Control Pruning & Campaign Dismissed Creators', () => {
       assert.equal(res.statusCode, 200);
       const body = res.json();
       assert.equal('all_creators' in body, false);
-      assert.equal(body.auto_discover_creators, false, 'GET /api/folders/:id/creators must emit auto_discover_creators');
+      assert.equal('auto_discover_creators' in body, false);
+      assert.equal(body.auto_track_serp_creators, false, 'GET /api/folders/:id/creators must emit typed auto_track_serp_creators');
       assert.deepEqual(body.creators.map((c) => c.username), ['saver_two']);
       const aggCall = sql.calls.find((c) => /FROM folder_creators_serp fcs/i.test(c.sql) && /FROM workspace_newborn_pins\b/i.test(c.sql));
       assert.ok(aggCall, 'GET /api/folders/:id/creators must forward surface=newborn filter to SQL');

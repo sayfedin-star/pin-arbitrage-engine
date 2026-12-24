@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 
 import { SURFACES_CATALOG } from '../src/modules/newborn/settings-catalogs.mjs';
 import { DEFAULT_NEWBORN_SETTINGS, normalizeNewbornSettings } from '../src/modules/newborn/settings-defaults.mjs';
-import { DEFAULT_WORKSPACE_SETTINGS, normalizeExtractionTargets } from '../src/modules/workspaces/settings-helpers.mjs';
+import { DEFAULT_WORKSPACE_SETTINGS, WORKSPACE_OPERATIONAL_DEFAULTS } from '../src/modules/workspaces/settings-helpers.mjs';
 import { buildHuntOverridesFromBody } from '../src/routes/newborn-hunt-overrides.mjs';
 import { planNewbornFleetShards } from '../src/modules/newborn/fleet-work-units.mjs';
 import { foldWorkspaceTargetsIntoFleetOverrides } from '../src/modules/newborn/fleet-work-unit-builders.mjs';
@@ -47,9 +47,9 @@ describe('129.1 — Option B Retirement, P0-3 Mode 3 Shards & P1-5 Board More Id
     assert.equal(SURFACES_CATALOG.some((s) => s.id === 'related_pin_snowball'), false);
     assert.equal('related_pin_snowball' in DEFAULT_NEWBORN_SETTINGS.discovery.surfaces, false);
     assert.equal('snowball' in DEFAULT_NEWBORN_SETTINGS.discovery, false);
-    assert.equal('related_pins' in DEFAULT_WORKSPACE_SETTINGS.extraction_targets, false);
-    const stripped = normalizeExtractionTargets({ related_pins: { enabled: true, target_pins: 500 }, search: { enabled: true, target_pins: 400 } });
-    assert.deepEqual(['related_pins' in stripped, stripped.search.target_pins], [false, 400]);
+    assert.equal('extraction_targets' in DEFAULT_WORKSPACE_SETTINGS, false);
+    assert.equal('related_pins' in WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets, false);
+    assert.equal(WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets.search.target_pins, 500);
 
     const p1 = planNewbornFleetShards({ keywords: ['ceramic mug'] });
     const p3 = planNewbornFleetShards({ keywords: ['ceramic mug', 'oak shelf', 'linen curtain'] });

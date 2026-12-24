@@ -53,8 +53,8 @@ import { executeUmpUpsertBatchSql } from '../src/modules/pins/repository-upsert-
 import { upsertMasterCatalogNonDestructiveTx } from '../src/modules/pins/catalog-hydration.mjs';
 import { finalizeHarvestPipeline } from '../src/modules/newborn/harvester-finalize.mjs';
 import { enqueueNewbornRun } from '../src/modules/newborn/run-queue.mjs';
-import { buildDefaultExtractionTargetsForDb } from '../src/modules/workspaces/settings-helpers.mjs';
-import { DEFAULT_PIN_GRAPH_RULES } from '../src/modules/workspaces/settings-stage1-helpers.mjs';
+import { DEFAULT_WORKSPACE_SETTINGS, WORKSPACE_OPERATIONAL_DEFAULTS } from '../src/modules/workspaces/settings-helpers.mjs';
+import { DEFAULT_WORKSPACE_PIN_GRAPH_RULES } from '../src/modules/workspaces/settings-stage1-helpers.mjs';
 import {
   creatorIsPersonalSql,
   creatorNotPersonalStatusSql,
@@ -177,22 +177,22 @@ describe('109A. Wave 1 Dynamic Migrations, Consolidated 001..007 Schema & UTC/JI
     assert.ok(pgrMatch, '001_clean_schema.sql must define pin_graph_rules JSONB default');
     const sqlPgrDefault = JSON.parse(pgrMatch[1]);
     assert.equal('auto_trigger_enabled' in sqlPgrDefault, false, '001_clean_schema.sql pin_graph_rules default must omit auto_trigger_enabled');
-    assert.equal('auto_trigger_enabled' in DEFAULT_PIN_GRAPH_RULES, false, 'DEFAULT_PIN_GRAPH_RULES must omit retired auto_trigger_enabled');
-    assert.deepEqual(sqlPgrDefault, { ...DEFAULT_PIN_GRAPH_RULES, match_mode: 'all' });
+    assert.equal('auto_trigger_enabled' in DEFAULT_WORKSPACE_PIN_GRAPH_RULES, false, 'DEFAULT_WORKSPACE_PIN_GRAPH_RULES must omit retired auto_trigger_enabled');
+    assert.deepEqual(sqlPgrDefault, { ...DEFAULT_WORKSPACE_PIN_GRAPH_RULES, ...WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules });
 
     const extMatch = sql001.match(/extraction_targets\s+JSONB\s+NOT\s+NULL\s+DEFAULT\s+'([^']+)'::jsonb/i);
     assert.ok(extMatch, '001_clean_schema.sql must define extraction_targets JSONB default');
     const extDefault = JSON.parse(extMatch[1]);
-    const expectedExt = buildDefaultExtractionTargetsForDb();
     assert.deepEqual(extDefault.related_pins, { target_pins: 300 });
     assert.equal('enabled' in extDefault.related_pins, false, 'Retired related_pins.enabled must be absent from SQL default');
+    assert.equal(extDefault.taxonomy_refresh_days, DEFAULT_WORKSPACE_SETTINGS.taxonomy_refresh_days);
+    assert.equal(extDefault.taxonomy_scope_include_related, DEFAULT_WORKSPACE_SETTINGS.taxonomy_scope_include_related);
+    assert.equal(extDefault.default_capsule_mode, WORKSPACE_OPERATIONAL_DEFAULTS.default_capsule_mode);
     for (const k of [
-      'default_capsule_mode', 'taxonomy_refresh_days', 'taxonomy_annotation_cooldown_days',
-      'taxonomy_unmapped_retry_days',
-      'taxonomy_min_annotation_pins', 'taxonomy_scope_include_related', 'empty_annotation_retry_enabled',
-      'empty_annotation_retry_days'
+      'taxonomy_annotation_cooldown_days', 'taxonomy_unmapped_retry_days',
+      'taxonomy_min_annotation_pins', 'empty_annotation_retry_enabled', 'empty_annotation_retry_days'
     ]) {
-      assert.equal(extDefault[k], expectedExt[k], `extraction_targets SQL default mismatch for ${k}`);
+      assert.equal(extDefault[k], WORKSPACE_OPERATIONAL_DEFAULTS[k], `extraction_targets SQL default mismatch for ${k}`);
     }
     assert.equal('taxonomy_daily_harvest_limit' in extDefault, false);
     assert.equal('taxonomy_interactive_sync_limit' in extDefault, false);

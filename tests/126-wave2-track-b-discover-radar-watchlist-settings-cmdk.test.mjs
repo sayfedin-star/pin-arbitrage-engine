@@ -390,11 +390,10 @@ describe('126.4 — Watchlist Sync, Settings Boot TTI ([#14]) & Cmd+K / Switcher
       workspace_settings: {
         success: true, workspace_id: 2,
         settings: {
-          max_pin_age_days: 30, min_repin_count: 1500, min_save_count: 0, default_serp_top_n: 25,
-          newborn_max_daily_campaigns: 5, retention_enabled: false, retention_days: 95,
-          pin_graph_rules: { min_repins: 100 }, extraction_targets: { search: { enabled: true } },
-          taxonomy_refresh_days: 7, taxonomy_annotation_cooldown_days: 60, taxonomy_unmapped_retry_days: 30,
-          taxonomy_min_annotation_pins: 1, empty_annotation_retry_enabled: true, empty_annotation_retry_days: 7
+          max_pin_age_days: 30, min_repin_count: 1500, default_serp_top_n: 25,
+          retention_enabled: false, retention_days: 95,
+          pin_graph_rules: { min_repins: 100 },
+          taxonomy_refresh_days: 7, taxonomy_scope_include_related: true
         },
         cookie_status: { has_cookie: true, cookie_health: 'valid', zone_routing_mode: 'two_zone_auth_plus_zero_cookie' }
       },

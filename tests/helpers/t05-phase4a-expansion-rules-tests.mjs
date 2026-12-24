@@ -163,10 +163,12 @@ export async function runSmartRelatedPinsRulesTests() {
   assert.ok(resolvePinVerifiedAgeDays({ created_at_pinterest: recentIso }) <= 6);
 
   const rules = mergeCampaignPinGraphRules(
-    { min_saves: 100, min_repins: 200, max_pin_age_days: 30, match_mode: 'any', linkless_only: false, seed_dedup_days: 14 },
-    { min_saves: 150 }
+    { min_saves: 100, min_repins: 200, max_pin_age_days: 30, linkless_only: false },
+    { min_saves: 150, match_mode: 'any' }
   );
   assert.equal(rules.min_saves, 150);
+  assert.equal(rules.match_mode, 'any');
+  assert.equal(mergeCampaignPinGraphRules({ min_saves: 100, min_repins: 200, max_pin_age_days: 30, linkless_only: false }, {}).match_mode, 'all');
   assert.equal(evaluatePinGraphCandidateRules({ pin_id: '555000111222', save_count: 160, repin_count: 10, created_at_pinterest: recentIso }, rules), true);
   assert.equal(evaluatePinGraphCandidateRules({ pin_id: '555000111223', save_count: 160, repin_count: 10, created_at_pinterest: oldIso }, rules), false);
   assert.equal(evaluatePinGraphCandidateRules({ pin_id: '555000111224', save_count: 160, repin_count: 10, created_at_pinterest: recentIso }, { ...rules, match_mode: 'all' }), false);

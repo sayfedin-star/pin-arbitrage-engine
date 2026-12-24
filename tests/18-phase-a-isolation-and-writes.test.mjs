@@ -422,10 +422,10 @@ describe('18. Phase A All 5 Shared-Pin (P_shared) Leak Closures', () => {
     assert.equal(anchorSnap?.daily_save_velocity, null, 'Anchor day save velocity must be nulled');
     assert.equal(anchorSnap?.daily_repin_velocity, null, 'Anchor day repin velocity must be nulled');
     assert.ok(dossier.trajectory.daily_rows.some((s) => s.snapshot_date === '2026-12-06'), 'Post-anchor intraday checkpoint must survive in trajectory.daily_rows');
-    assert.equal(dossier.creative.gains_5d, null, 'gains_5d must be null when elapsed days (2) < 5');
+    assert.equal(dossier.creative.gains_5d, undefined, 'retired gains_5d must be absent from pin dossier creative');
     assert.equal(dossier.creative.gains_7d, null, 'gains_7d must be null when elapsed days (2) < 7');
-    assert.equal(dossier.creative.gains_10d, null, 'gains_10d must be null when elapsed days (2) < 10');
-    assert.equal(dossier.creative.gains_15d, null, 'gains_15d must be null when elapsed days (2) < 15');
+    assert.equal(dossier.creative.gains_10d, undefined, 'retired gains_10d must be absent from pin dossier creative');
+    assert.equal(dossier.creative.gains_15d, undefined, 'retired gains_15d must be absent from pin dossier creative');
 
     // 4. queries-candidates: Day-1 newborn candidate velocity remains null (never synthetic count / age_days)
     queries.length = 0;

@@ -108,14 +108,10 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
     const sharded = await loadShardedCandidatesForSeed(reloadSql, { pinId: '999000000001', workerIndex: 1, workerTotal: 20 });
     assert.deepEqual([sharded[0].clean_domain, sharded[0].is_linkless], ['shop-example.com', false]);
 
-    // Backend operational SSOT & campaign pin-graph default match_mode === 'all'; /settings form holds 5 user-configurable keys
+    // Backend operational SSOT & campaign pin-graph default match_mode === 'all'; Room 5 omits pin_graph_rules override; /settings form holds 5 user-configurable keys
     assert.deepEqual([WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules.match_mode, normalizePinGraphRules({}).match_mode, mergeCampaignPinGraphRules({}, {}, {}).match_mode], ['all', 'all', 'all']);
     const folderUi = vm.runInNewContext(`({ ${getFoldersClientSettingsMembers()} })`, {});
-    assert.deepEqual([
-      folderUi.workspaceSettingsDefaults.pin_graph_rules.match_mode,
-      folderUi.folderSettings.pin_graph_rules.match_mode,
-      folderUi._normalizePinGraphRules({}, {}).match_mode
-    ], ['all', 'all', 'all']);
+    assert.equal('pin_graph_rules' in folderUi.folderSettings, false, 'Pure 3-switch Room 5 Campaign Settings omits pin_graph_rules override');
     const settingsForm = vm.runInNewContext(`${getSettingsClientConstantsAndDefaultsJs()}; buildDefaultForm();`, {});
     assert.deepEqual(Object.keys(settingsForm.pin_graph_rules).sort(), ['engine_mode', 'linkless_only', 'max_pin_age_days', 'min_repins', 'min_saves']);
   });

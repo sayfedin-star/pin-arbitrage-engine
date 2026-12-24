@@ -321,7 +321,7 @@ describe('193.3 Priority + Active-Before-Displaced-Vault Sort Preservation', () 
       }
     });
     const serpPass1 = modeASql.calls.find((c) => /WITH\s+active_velocity_ws_keywords/i.test(c.sql));
-    assert.match(serpPass1.sql, /INTERVAL\s+'14 days'/i, 'Workspace empty_annotation_retry_days=14 must propagate into Pass 1 SQL');
+    assert.match(serpPass1.sql, /INTERVAL\s+'7 days'/i, 'Internalized empty_annotation_retry_days=7 must propagate into Pass 1 SQL');
     assert.equal(hydratedBatches.length, 1);
     assert.deepEqual(
       hydratedBatches[0],

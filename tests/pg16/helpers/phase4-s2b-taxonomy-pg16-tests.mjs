@@ -392,16 +392,17 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   assert.equal(new Date(hotAfter.expires_at).getTime(), new Date(hotBefore.expires_at).getTime(), 'PG16 HOT update must leave expires_at unchanged');
   assert.equal(Number(hotAfter.search_volume), 2500);
 
-  // 9. Real PG16 Workspace Settings Round-Trip for all new Taxonomy & Watchlist Auto-Related keys
+  // 9. Real PG16 Workspace Settings Round-Trip for active Taxonomy & Watchlist Auto-Related keys (retired micro-knobs rejected)
   const wsPatch = {
-    taxonomy_refresh_days: 14, taxonomy_unmapped_retry_days: 60,
-    taxonomy_min_annotation_pins: 2, taxonomy_scope_include_related: false,
-    watchlist_pins_auto_related_enabled: true, watchlist_pins_related_limit: 40
+    taxonomy_refresh_days: 14,
+    taxonomy_scope_include_related: false,
+    watchlist_pins_auto_related_enabled: true
   };
   await updateWorkspaceSettings(sql, ws2.id, wsPatch);
   const wsRead = await getWorkspaceSettings(sql, ws2.id);
   for (const [k, v] of Object.entries(wsPatch)) assert.equal(wsRead[k], v, `PG16 workspace_settings.${k} must round-trip`);
-  assert.deepEqual(Object.keys(wsRead.extraction_targets).sort(), ['boards', 'home_feed', 'idea_page', 'search']);
+  assert.equal('extraction_targets' in wsRead, false);
+  await assert.rejects(() => updateWorkspaceSettings(sql, ws2.id, { watchlist_pins_related_limit: 40 }), (err) => err?.status === 400);
 
   // 10. Real PG16 Option 5B `newborn_cluster_keywords`, Global Knowledge SSOT & `cluster_sync` Harvester (non-US 'GB')
   const [cRow] = await sql`

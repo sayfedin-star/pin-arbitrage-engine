@@ -17,7 +17,6 @@ import {
 import { parseNullableNewbornCadenceDays } from '../newborn/settings-schedule.mjs';
 
 const MAX_CAMPAIGN_NAME_LENGTH = 255;
-const VALID_FOLDER_STATUSES = new Set(['active', 'archived', 'paused', 'completed']);
 
 function assertOptionalStr(val, field) {
   if (val !== undefined && val !== null && typeof val !== 'string') {
@@ -56,9 +55,6 @@ export function parseCreateFolderSpec(raw) {
   assertOptionalStr(raw.icon, 'create_folder.icon');
   const rawProjectId = raw.project_id ?? raw.projectId;
   assertOptionalStr(rawProjectId, 'create_folder.project_id');
-  if (raw.status !== undefined && raw.status !== null && typeof raw.status !== 'string') {
-    throw createHttpError(400, 'Invalid folder status. Allowed values: active, archived, paused, completed', { code: 'BAD_REQUEST' });
-  }
 
   const serpTopN = parseOptionalCreateTopN(raw.serp_top_n);
   const serpCrawl = parseNullableCampaignSwitch(raw.serp_crawl_enabled, 'create_folder.serp_crawl_enabled');
@@ -70,9 +66,7 @@ export function parseCreateFolderSpec(raw) {
   const cadenceParsed = parseNullableNewbornCadenceDays(raw.newborn_cadence_days, 'create_folder.newborn_cadence_days');
   const color = sanitizeHexColor(raw.color, '#ec4899');
   const pinGraphRules = sanitizeFolderPinGraphRules(raw.pin_graph_rules);
-  const statusStr = String(raw.status ?? 'active').trim().toLowerCase();
-  const status = VALID_FOLDER_STATUSES.has(statusStr) ? statusStr : 'active';
-  const metadata = { ...sanitizeFolderMetadataPatch(raw.metadata), status };
+  const metadata = sanitizeFolderMetadataPatch(raw.metadata);
 
   const rawCluster = raw.source_cluster_id ?? raw.sourceClusterId ?? raw.cluster_id ?? raw.clusterId ?? null;
   let sourceClusterId = null;
@@ -96,7 +90,6 @@ export function parseCreateFolderSpec(raw) {
     newborn_cadence_days: cadenceParsed.provided ? cadenceParsed.value : null,
     auto_track_serp_creators: autoTrackCreators,
     pin_graph_rules: pinGraphRules,
-    status,
     metadata,
     source_cluster_id: sourceClusterId
   };

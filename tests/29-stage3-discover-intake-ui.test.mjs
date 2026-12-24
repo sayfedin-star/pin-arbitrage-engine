@@ -335,12 +335,12 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
     assert.equal('related_pins' in basketIntake2.body.surfaces, false);
 
     wsTargetsPayload = { search: { enabled: true }, idea_page: { enabled: false }, boards: { enabled: true }, related_pins: { target_pins: 300 }, home_feed: { enabled: true } };
-    wsPinGraphRules = { min_repins: 200, max_pages: 20 };
+    wsPinGraphRules = { min_repins: 200 };
     wsTopN = 100;
     await nb.loadSettingsAndCatalogs();
     assert.equal('related' in nb.huntPaths, false);
-    assert.equal(nb.huntPaths.home_feed.enabled, true);
-    assert.equal(nb.huntPaths.idea_page.enabled, false);
+    assert.equal(nb.huntPaths.home_feed.enabled, false, 'huntPaths defaults come from internalized operational SSOT (not retired workspace extraction_targets)');
+    assert.equal(nb.huntPaths.idea_page.enabled, true);
     assert.equal(nb.basketCampaignForm.serpTopN, 50, 'hydrated serpTopN must clamp to 50');
     assert.ok(nb.settingsDefaultsReadout().includes('Top 50'), 'settingsDefaultsReadout must clamp Top N to 50');
 
