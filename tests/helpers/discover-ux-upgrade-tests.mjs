@@ -99,6 +99,8 @@ export async function runDiscoverUxUpgradeTests() {
 
     assert.ok(ssrRes.body.includes('Surfaces:'), 'Top Omnibar must render Surfaces: bar');
     assert.ok(ssrRes.body.includes('Pin Targets'), 'Top Omnibar must render Pin Targets popover');
+    assert.ok(ssrRes.body.includes('Applies to this hunt only'), 'Pin Targets popover must communicate per-run scope');
+    assert.equal(ssrRes.body.includes('savePinTargetsToWorkspaceSettings'), false, 'Dead Save Defaults PATCH button must be retired from Pin Targets popover');
     assert.ok(ssrRes.body.includes('Active Surfaces:'), 'Tab bar must render Active Surfaces counter');
     assert.ok(ssrRes.body.includes('Include keyword'), 'SSR HTML must include Include keyword control');
     assert.ok(ssrRes.body.includes('Exclude keyword'), 'SSR HTML must include Exclude keyword control');

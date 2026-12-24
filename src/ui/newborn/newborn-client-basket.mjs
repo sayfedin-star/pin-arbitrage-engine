@@ -219,7 +219,6 @@ export function getNewbornClientBasketJs() {
         },
 
         syncBasketCampaignDefaults() {
-          const et = this.workspaceSettings?.extraction_targets || {};
           const hp = this.huntPaths || {};
           this.basketCampaignForm.serpTopN = this._wsDefaultSerpTopN();
           this.basketCampaignForm.trackTopNDaily = true;
@@ -227,10 +226,10 @@ export function getNewbornClientBasketJs() {
           this.basketCampaignForm.guestOnlyDiscovery = Boolean(this.guestOnlyDiscovery);
           this.basketCampaignConflict = null;
           this.basketCampaignForm.surfaces = {
-            search: hp.search ? Boolean(hp.search.enabled) : (et.search?.enabled !== false),
-            idea_page: hp.idea_page ? Boolean(hp.idea_page.enabled) : (et.idea_page?.enabled !== false),
-            boards: hp.boards ? Boolean(hp.boards.enabled) : (et.boards?.enabled !== false),
-            home_feed: hp.home_feed ? Boolean(hp.home_feed.enabled) : Boolean(et.home_feed?.enabled)
+            search: hp.search ? Boolean(hp.search.enabled) : true,
+            idea_page: hp.idea_page ? Boolean(hp.idea_page.enabled) : true,
+            boards: hp.boards ? Boolean(hp.boards.enabled) : true,
+            home_feed: hp.home_feed ? Boolean(hp.home_feed.enabled) : false
           };
         },
 

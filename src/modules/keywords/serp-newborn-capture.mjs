@@ -7,6 +7,7 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { isPinTombstoned, liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import { WORKSPACE_OPERATIONAL_DEFAULTS } from '../workspaces/context.mjs';
 import { resolvePinVerifiedAgeDays } from '../related-pins/rule-evaluator.mjs';
 
 /**
@@ -28,7 +29,7 @@ export async function stageSerpNewbornDualCapture(db, {
 
   const maxAgeDays = Math.max(1, Math.min(3650, Number(appSettings?.max_pin_age_days ?? 30) || 30));
   const minRepins = Math.max(0, Number(appSettings?.min_repin_count ?? 1500) || 0);
-  const minSaves = Math.max(0, Number(appSettings?.min_save_count ?? 0) || 0);
+  const minSaves = WORKSPACE_OPERATIONAL_DEFAULTS.min_save_count;
   const nowMs = Date.now();
 
   const stagedById = new Map();

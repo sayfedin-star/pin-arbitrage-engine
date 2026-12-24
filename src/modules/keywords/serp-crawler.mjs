@@ -6,7 +6,7 @@
  * (`./serp-crawler-post.mjs`), and `tracked_keywords` taxonomy/volume sync (`./taxonomy-service.mjs`).
  */
 
-import { DEFAULT_WORKSPACE_ID, getWorkspaceSettingsBundle, resolveActivePinterestCookie } from '../workspaces/context.mjs';
+import { DEFAULT_WORKSPACE_ID, WORKSPACE_OPERATIONAL_DEFAULTS, getWorkspaceSettingsBundle, resolveActivePinterestCookie } from '../workspaces/context.mjs';
 import { runPostSerpCreatorAutoDiscovery } from './serp-crawler-creator-gate.mjs';
 import { invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
 import { safeWaitUntil, redactSecrets } from '../../http/security-and-response.mjs';
@@ -280,8 +280,8 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       baselineSnapshotDate,
       masterCacheMap,
       skipTopEnrich: Boolean(options.skip_top_enrich),
-      emptyAnnotationRetryEnabled: effectiveWsSettings?.empty_annotation_retry_enabled ?? true,
-      emptyAnnotationRetryDays: effectiveWsSettings?.empty_annotation_retry_days ?? 7
+      emptyAnnotationRetryEnabled: WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_enabled,
+      emptyAnnotationRetryDays: WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_days
     });
 
     const ksguCountRow = Array.isArray(prefetchResults?.[0]) ? prefetchResults[0][0] : null;
@@ -337,7 +337,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const { newbornStagedCount, autoEnrolledCreatorPinsCount, promotedPersistedCount } = await persistSerpTransaction(sql, {
       kid, effectiveWorkspaceId, folderId: explicitFolderId, keywordRow, preparedPins, droppedOutList,
       preparedGuides: mergedGuides,
-      capsuleMode: resolveEffectiveCapsuleMode(options.capsule_mode, effectiveWsSettings),
+      capsuleMode: resolveEffectiveCapsuleMode(options.capsule_mode),
       hubSerpPayload,
       immediateMap, globalSavesMap, masterCacheMap, isSuspectedIncompleteCrawl, minRequiredForEviction, expectedCount, priorActiveCount,
       authPassRan: authPassSucceeded, guestPassRan: guestPassSucceeded, guestIncomplete, guestMinRequiredForEviction,

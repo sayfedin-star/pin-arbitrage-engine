@@ -385,33 +385,34 @@ describe('52C. /settings Overhaul Round-Trip, Strict 400 Validation, Locked 5-Ke
       const g0 = await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: H(1) });
       assert.equal(g0.statusCode, 200);
       assert.deepEqual(Object.keys(g0.json()).sort(), ['cookie_status', 'settings', 'success', 'workspace_id', 'zone_a_guard']);
-      assert.equal(g0.json().settings.taxonomy_annotation_cooldown_days, 60);
+      assert.equal(g0.json().settings.taxonomy_refresh_days, 7);
+      assert.equal(g0.json().settings.taxonomy_scope_include_related, true);
+      assert.equal('taxonomy_annotation_cooldown_days' in g0.json().settings, false);
+      assert.equal('extraction_targets' in g0.json().settings, false);
       assert.equal('valid_taxonomy_annotation_cooldown_days' in g0.json(), false);
-      assert.deepEqual(Object.keys(g0.json().settings.extraction_targets).sort(), ['boards', 'home_feed', 'idea_page', 'search']);
 
       const patchBody = {
-        taxonomy_refresh_days: 14, taxonomy_annotation_cooldown_days: 90, taxonomy_unmapped_retry_days: 60,
-        taxonomy_min_annotation_pins: 3, taxonomy_scope_include_related: false,
-        watchlist_pins_auto_related_enabled: true, watchlist_pins_related_limit: 42
+        taxonomy_refresh_days: 14, taxonomy_scope_include_related: false,
+        watchlist_pins_auto_related_enabled: true
       };
       const p1 = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: H(1), payload: JSON.stringify(patchBody) });
       assert.equal(p1.statusCode, 200, p1.body);
-      assert.equal(p1.json().settings.taxonomy_annotation_cooldown_days, 90);
+      assert.equal(p1.json().settings.taxonomy_refresh_days, 14);
       const g1 = await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: H(1) });
       assert.equal(g1.statusCode, 200);
       for (const [k, v] of Object.entries(patchBody)) {
         assert.equal(g1.json().settings[k], v, `settings.${k} must round-trip`);
       }
-      assert.deepEqual(Object.keys(g1.json().settings.extraction_targets).sort(), ['boards', 'home_feed', 'idea_page', 'search']);
-      assert.equal(storedRow.extraction_targets.taxonomy_annotation_cooldown_days, 90, 'Zero-DDL DB storage inside extraction_targets');
-      assert.equal(g1.json().settings.extraction_targets.search.target_pins, 500, 'Saving taxonomy settings must preserve all 4 surface keys');
+      assert.equal('extraction_targets' in g1.json().settings, false);
+      assert.equal(storedRow.extraction_targets.taxonomy_refresh_days, 14, 'Zero-DDL DB storage inside extraction_targets');
+      assert.equal(storedRow.extraction_targets.taxonomy_scope_include_related, false);
 
       const badPayloads = [
         { taxonomy_refresh_days: 5 }, { taxonomy_refresh_days: true },
-        { taxonomy_annotation_cooldown_days: 7 }, { taxonomy_annotation_cooldown_days: 45 }, { taxonomy_annotation_cooldown_days: true },
-        { taxonomy_unmapped_retry_days: 7 }, { taxonomy_unmapped_retry_days: false },
-        { taxonomy_min_annotation_pins: 4 }, { taxonomy_scope_include_related: 'yes' },
-        { watchlist_pins_auto_related_enabled: 'true' }, { watchlist_pins_related_limit: true }, { watchlist_pins_related_limit: 0 }
+        { taxonomy_annotation_cooldown_days: 60 }, { taxonomy_unmapped_retry_days: 30 },
+        { taxonomy_min_annotation_pins: 1 }, { taxonomy_scope_include_related: 'yes' },
+        { empty_annotation_retry_enabled: true }, { empty_annotation_retry_days: 7 },
+        { watchlist_pins_auto_related_enabled: 'true' }, { watchlist_pins_related_limit: 30 }
       ];
       for (const bad of badPayloads) {
         const rb = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: H(1), payload: JSON.stringify(bad) });
@@ -430,9 +431,9 @@ describe('52C. /settings Overhaul Round-Trip, Strict 400 Validation, Locked 5-Ke
     const makeRig = (studio, factoryExpr, pathname) => instantiateStudioWithShell({ shellCode: PAE_SHELL_TEXT, cmdCode: getClientJsAsset('command-palette').code, studioCode: getClientJsAsset(studio).code, factoryExpr, pathname });
     const setRig = makeRig('settings', 'window.settingsApp()', '/settings');
     const sv = setRig.appInstance;
-    Object.assign(sv.form, { taxonomy_refresh_days: 30, taxonomy_annotation_cooldown_days: 90, taxonomy_unmapped_retry_days: 90, taxonomy_min_annotation_pins: 5, taxonomy_scope_include_related: false, watchlist_pins_auto_related_enabled: true, watchlist_pins_related_limit: 45 });
+    Object.assign(sv.form, { taxonomy_refresh_days: 30, taxonomy_scope_include_related: false, watchlist_pins_auto_related_enabled: true });
     sv.resetDefaults();
-    assert.deepEqual([sv.form.taxonomy_refresh_days, sv.form.taxonomy_annotation_cooldown_days, sv.form.taxonomy_unmapped_retry_days, sv.form.taxonomy_min_annotation_pins, sv.form.taxonomy_scope_include_related, sv.form.watchlist_pins_auto_related_enabled, sv.form.watchlist_pins_related_limit], [7, 60, 30, 1, true, false, 30]);
+    assert.deepEqual([sv.form.taxonomy_refresh_days, sv.form.taxonomy_scope_include_related, sv.form.watchlist_pins_auto_related_enabled], [7, true, false]);
     assertAlpineTemplateBindings({ html: getSettingsPageHtml(), appInstance: sv, win: setRig.win, doc: setRig.doc, storage: setRig.storage, extraScopes: [setRig.wsSwitcherApp, setRig.cmdPaletteApp], label: 'settings-v6' });
 
     const fRig = makeRig('folders', "foldersApp('2', 'taxonomy')", '/campaigns/2/taxonomy');

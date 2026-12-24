@@ -8,7 +8,7 @@
 import { parseStrictPositiveInt as parsePositiveWorkspaceId } from '../../src/lib/validators.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { buildZoneARelatedModulesHeaders } from '../../src/core/pinterest/client-transport.mjs';
-import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
+import { WORKSPACE_OPERATIONAL_DEFAULTS, getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
 import { loadWorkspaceCookiePool } from '../../src/modules/workspaces/cookie-pool.mjs';
 import { createShardCookiePoolSession } from '../../src/modules/workspaces/auth-session-guard.mjs';
 import { upsertCandidateGraphEdges } from '../../src/modules/related-pins/graph-writer.mjs';
@@ -289,8 +289,8 @@ export async function crawlSeed(sql, seed, {
         sql,
         signal,
         dispatcher,
-        emptyAnnotationRetryEnabled: wsBundle?.wsSettings?.empty_annotation_retry_enabled ?? true,
-        emptyAnnotationRetryDays: wsBundle?.wsSettings?.empty_annotation_retry_days ?? 7
+        emptyAnnotationRetryEnabled: WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_enabled,
+        emptyAnnotationRetryDays: WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_days
       });
       applyEnrichedRowsToCandidates(allCandidates, enrichRes?.enrichedRows);
       if (Array.isArray(enrichRes?.archived404PinIds) && enrichRes.archived404PinIds.length > 0) {

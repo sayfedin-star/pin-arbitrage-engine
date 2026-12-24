@@ -11,7 +11,7 @@ import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { isValidPinId, redactSecrets } from '../../http/security-and-response.mjs';
 import { activeCampaignFolderFilterSql } from '../../lib/sql-guards.mjs';
-import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { WORKSPACE_OPERATIONAL_DEFAULTS, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 
 const RELATED_DRAIN_CACHE_KIND = 'related_drain_count';
 const RELATED_DRAIN_RR_CURSOR_KEY = 'related_drain_rr_cursor';
@@ -80,10 +80,8 @@ async function fetchFairStrandedCampaignSeedRows(tx, { filterWid, safeStaleMin, 
     )
     SELECT
       r.workspace_id,
-      r.pin_id,
-      ws.pin_graph_rules AS workspace_pin_graph_rules
+      r.pin_id
     FROM ranked_ws_seeds r
-    LEFT JOIN workspace_settings ws ON ws.workspace_id = r.workspace_id
     WHERE r.ws_seed_rank <= ${safeLimit}
     ORDER BY r.ws_seed_rank ASC, r.workspace_id ASC;
   `;
@@ -92,19 +90,17 @@ async function fetchFairStrandedCampaignSeedRows(tx, { filterWid, safeStaleMin, 
 
 function groupStrandedSeedRowsByWorkspace(rows, safeLimit) {
   const byWorkspace = new Map();
+  const defaultMaxPages = WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules.max_pages;
   for (const row of (Array.isArray(rows) ? rows : [])) {
     const wid = parsePositiveWorkspaceId(row?.workspace_id);
     const pid = String(row?.pin_id || '').trim();
     if (!wid || !isValidPinId(pid)) continue;
     let bucket = byWorkspace.get(wid);
     if (!bucket) {
-      const rules = row?.workspace_pin_graph_rules && typeof row.workspace_pin_graph_rules === 'object'
-        ? row.workspace_pin_graph_rules
-        : {};
       bucket = {
         pinIds: [],
         seen: new Set(),
-        maxPages: Math.max(1, Math.min(200, Math.round(Number(rules.max_pages) || 20)))
+        maxPages: defaultMaxPages
       };
       byWorkspace.set(wid, bucket);
     }

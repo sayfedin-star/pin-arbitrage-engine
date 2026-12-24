@@ -164,29 +164,29 @@ export function evaluateDomainsPayload(payload) {
   };
 }
 
+const RETIRED_SETTINGS_WIRE_KEYS = Object.freeze([
+  'taxonomy_daily_harvest_limit', 'taxonomy_interactive_sync_limit', 'execution_mode',
+  'default_taxonomy_refresh_days', 'related_pins_status', 'has_cookie', 'cookie_health', 'pool_size',
+  'min_save_count', 'default_capsule_mode', 'newborn_max_daily_campaigns', 'extraction_targets',
+  'watchlist_pins_related_limit', 'taxonomy_annotation_cooldown_days', 'taxonomy_unmapped_retry_days',
+  'taxonomy_min_annotation_pins', 'empty_annotation_retry_enabled', 'empty_annotation_retry_days'
+]);
+const RETIRED_PIN_GRAPH_WIRE_KEYS = Object.freeze(['match_mode', 'max_pages', 'seed_dedup_days']);
+const RETIRED_SETTINGS_ENVELOPE_KEYS = Object.freeze([
+  'schedule', 'related_pins_status', 'valid_newborn_cadence_days',
+  'guest_only_discovery', 'default_taxonomy_refresh_days'
+]);
+
 export function evaluateWorkspaceSettingsPayload(payload) {
   const settings = payload?.settings || {};
   const minRepins = Number(settings?.min_repin_count ?? settings?.pin_graph_rules?.min_repins ?? NaN);
-  const maxBoardsPerKeyword = Number(settings?.extraction_targets?.boards?.max_boards_per_keyword ?? settings?.boards?.max_boards_per_keyword ?? NaN);
   const defaultSerpTopN = Number(settings?.default_serp_top_n ?? NaN);
   const serpTopNValid = Number.isInteger(defaultSerpTopN) && defaultSerpTopN >= 5 && defaultSerpTopN <= 50;
   const hasOwn = (obj, k) => Boolean(obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, k));
   const hasRetiredKeys =
-    hasOwn(settings, 'taxonomy_daily_harvest_limit')
-    || hasOwn(settings, 'taxonomy_interactive_sync_limit')
-    || hasOwn(settings, 'execution_mode')
-    || hasOwn(settings, 'default_taxonomy_refresh_days')
-    || hasOwn(settings, 'related_pins_status')
-    || hasOwn(settings, 'has_cookie')
-    || hasOwn(settings, 'cookie_health')
-    || hasOwn(settings, 'pool_size')
-    || hasOwn(payload, 'schedule')
-    || hasOwn(payload, 'related_pins_status')
-    || hasOwn(payload, 'valid_newborn_cadence_days')
-    || hasOwn(payload, 'guest_only_discovery')
-    || hasOwn(payload, 'default_taxonomy_refresh_days')
-    || Boolean(settings?.extraction_targets && hasOwn(settings.extraction_targets, 'related_pins'))
-    || Boolean(settings?.extraction_targets?.boards && hasOwn(settings.extraction_targets.boards, 'max_boards'));
+    RETIRED_SETTINGS_WIRE_KEYS.some((k) => hasOwn(settings, k))
+    || RETIRED_PIN_GRAPH_WIRE_KEYS.some((k) => hasOwn(settings?.pin_graph_rules, k))
+    || RETIRED_SETTINGS_ENVELOPE_KEYS.some((k) => hasOwn(payload, k));
   const guard = payload?.zone_a_guard && typeof payload.zone_a_guard === 'object' ? payload.zone_a_guard : null;
   const guardValid = !guard || (
     guard.parallel_mode === true
@@ -196,13 +196,12 @@ export function evaluateWorkspaceSettingsPayload(payload) {
   return {
     workspaceId: Number(payload?.workspace_id || 1),
     minRepins,
-    maxBoardsPerKeyword,
     defaultSerpTopN,
     serpTopNValid,
     parallelMode: guard ? guard.parallel_mode === true : null,
     hasRetiredKeys,
     guardValid,
-    pass: Boolean(payload?.success) && Number.isFinite(minRepins) && Number.isFinite(maxBoardsPerKeyword) && serpTopNValid && !hasRetiredKeys && guardValid
+    pass: Boolean(payload?.success) && Number.isFinite(minRepins) && serpTopNValid && !hasRetiredKeys && guardValid
   };
 }
 

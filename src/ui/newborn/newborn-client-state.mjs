@@ -27,7 +27,6 @@ export function getNewbornClientStateJs() {
           const _matched = scopedFolderId ? (_fList.find((f) => String(f?.id) === String(scopedFolderId)) || null) : null;
           const _bs = _readSlice('workspace_settings');
           const _ws = _bs?.settings && typeof _bs.settings === 'object' ? _bs.settings : null;
-          const _et = _ws?.extraction_targets && typeof _ws.extraction_targets === 'object' ? _ws.extraction_targets : {};
           return {
             foldersList: _fList,
             _foldersListPartial: Boolean(_bf?.partial),
@@ -37,12 +36,12 @@ export function getNewbornClientStateJs() {
             workspaceSettingsLoaded: Boolean(_ws),
             cookieStatus: _bs?.cookie_status || { has_cookie: true },
             guestOnlyDiscovery: Boolean(_ws?.guest_only_discovery),
-            capsuleMode: _ws?.default_capsule_mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound',
+            capsuleMode: 'smart_compound',
             huntPaths: {
-              search: { enabled: _et.search?.enabled !== false, target_pins: Number(_et.search?.target_pins ?? 500) },
-              boards: { enabled: _et.boards?.enabled !== false, max_boards_per_keyword: Number(_et.boards?.max_boards_per_keyword ?? 5), target_pins_per_board: Number(_et.boards?.target_pins_per_board ?? 100) },
-              idea_page: { enabled: _et.idea_page?.enabled !== false, target_pins: Number(_et.idea_page?.target_pins ?? 250) },
-              home_feed: { enabled: Boolean(_et.home_feed?.enabled), target_pins: Number(_et.home_feed?.target_pins ?? 250) }
+              search: { enabled: true, target_pins: 500 },
+              boards: { enabled: true, max_boards_per_keyword: 5, target_pins_per_board: 100 },
+              idea_page: { enabled: true, target_pins: 250 },
+              home_feed: { enabled: false, target_pins: 250 }
             }
           };
         })(),
@@ -73,7 +72,6 @@ export function getNewbornClientStateJs() {
         ideaPageCompact: true,
         ideaPageShowAllRelated: false,
         pinTargetsPopoverOpen: false,
-        isSavingPinTargets: false,
         basketTrayOpen: false,
         isLookingUpIdeaPage: false,
         _ideaLookupSeq: 0,

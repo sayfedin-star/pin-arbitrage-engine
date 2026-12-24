@@ -5,6 +5,7 @@
  * and surface work-unit builders for `src/modules/newborn/fleet-work-units.mjs`.
  */
 
+import { WORKSPACE_OPERATIONAL_DEFAULTS } from '../workspaces/context.mjs';
 import { normalizeSurfaceKey } from './settings-catalogs.mjs';
 
 export const MAX_FLEET_SHARDS = 20;
@@ -85,9 +86,8 @@ function pushSlicedUnits(units, total, baseUnit, idxKey, totKey, { alwaysSlice =
 }
 
 /**
- * Pure SSOT helper that folds `workspace_settings.extraction_targets` (plus `guest_only_discovery = true`
- * safety ceiling and `pin_graph_rules.engine_mode`) into `settingsOverrides` for any surface/option not
- * explicitly overridden by the caller or `enabled_surfaces` list.
+ * Pure SSOT helper that folds live workspace settings (`guest_only_discovery = true` safety
+ * ceiling and `pin_graph_rules.engine_mode`) into `settingsOverrides` when not explicitly overridden.
  * Never freezes implicit `guest_only_discovery = false` into `config_snapshot` so toggling Workspace
  * Pure Guest ON protects queued `waiting_for_serp` runs from leaking Auth cookies.
  */
@@ -97,60 +97,18 @@ export function foldWorkspaceTargetsIntoFleetOverrides(settingsOverrides = null,
     return Object.keys(base).length > 0 ? base : null;
   }
 
-  const targets = isPlainObject(workspaceSettings.extraction_targets) ? workspaceSettings.extraction_targets : null;
   const wsGuestEnabled = workspaceSettings.guest_only_discovery === true;
   const wsEngineMode = workspaceSettings.pin_graph_rules?.engine_mode;
-  if (!targets && !wsGuestEnabled && !wsEngineMode) {
+  if (!wsGuestEnabled && !wsEngineMode) {
     return Object.keys(base).length > 0 ? base : null;
   }
 
   base.discovery = isPlainObject(base.discovery) ? base.discovery : {};
-  base.discovery.surfaces = isPlainObject(base.discovery.surfaces) ? base.discovery.surfaces : {};
-  const surf = base.discovery.surfaces;
-  const ovEnabledList = buildNormalizedEnabledSurfaceSet(base.discovery.enabled_surfaces);
-
   if (wsGuestEnabled && base.discovery.guest_only_discovery === undefined) {
     base.discovery.guest_only_discovery = true;
   }
   if (wsEngineMode && base.discovery.related_engine_mode === undefined && base.discovery.engine_mode === undefined) {
     base.discovery.related_engine_mode = String(wsEngineMode).trim().toLowerCase();
-  }
-
-  if (targets) {
-    const asExisting = (k) => (typeof surf[k] === 'boolean' ? { enabled: surf[k] } : (isPlainObject(surf[k]) ? surf[k] : {}));
-    const foldSimple = (surfaceKey, targetKey, aliasKey = null) => {
-      const t = isPlainObject(targets[targetKey]) ? targets[targetKey] : null;
-      if (!t || typeof t.enabled !== 'boolean') return;
-      const mergedOv = mergeSurfaceOverrideProps(surf, surfaceKey, aliasKey);
-      if (!ovEnabledList && typeof mergedOv?.enabled !== 'boolean') {
-        surf[surfaceKey] = { ...asExisting(surfaceKey), enabled: t.enabled };
-      }
-    };
-
-    foldSimple('pin_serp_capsules', 'search', 'search');
-    foldSimple('ideas_feeds', 'idea_page', 'idea_page');
-    foldSimple('home_feed', 'home_feed', null);
-
-    const tBoards = isPlainObject(targets.boards) ? targets.boards : null;
-    if (tBoards) {
-      for (const bKey of ['fresh_boards', 'board_more_ideas']) {
-        const mergedBoard = mergeSurfaceOverrideProps(surf, bKey, 'boards');
-        const nextObj = { ...asExisting(bKey) };
-        let mutated = false;
-        if (typeof tBoards.enabled === 'boolean' && !ovEnabledList && typeof mergedBoard?.enabled !== 'boolean') {
-          nextObj.enabled = tBoards.enabled;
-          mutated = true;
-        }
-        if (bKey === 'fresh_boards' && mergedBoard?.max_boards_per_keyword === undefined) {
-          const mb = Number(tBoards.max_boards_per_keyword);
-          if (Number.isFinite(mb) && mb > 0) {
-            nextObj.max_boards_per_keyword = Math.max(1, Math.min(50, Math.round(mb)));
-            mutated = true;
-          }
-        }
-        if (mutated) surf[bKey] = nextObj;
-      }
-    }
   }
 
   return base;
@@ -162,6 +120,7 @@ export function resolveSurfaceActivity(settingsOverrides = null, workspaceSettin
     ? effectiveOverrides.discovery.surfaces
     : {};
   const enabledList = buildNormalizedEnabledSurfaceSet(effectiveOverrides?.discovery?.enabled_surfaces);
+  const defExt = WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets;
 
   const isEnabledFlag = (primaryKey, aliasKey, defaultVal) => {
     const mergedOv = mergeSurfaceOverrideProps(surfaces, primaryKey, aliasKey);
@@ -172,19 +131,19 @@ export function resolveSurfaceActivity(settingsOverrides = null, workspaceSettin
     return defaultVal;
   };
 
-  // Defaults match SURFACES_CATALOG in src/modules/newborn/settings.mjs
-  const searchEnabled = isEnabledFlag('pin_serp_capsules', 'search', true);
-  const ideasEnabled = isEnabledFlag('ideas_feeds', 'idea_page', true);
-  const freshBoardsEnabled = isEnabledFlag('fresh_boards', 'boards', true);
-  const boardMoreIdeasEnabled = isEnabledFlag('board_more_ideas', 'boards', true);
+  // Defaults match WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets
+  const searchEnabled = isEnabledFlag('pin_serp_capsules', 'search', defExt.search.enabled);
+  const ideasEnabled = isEnabledFlag('ideas_feeds', 'idea_page', defExt.idea_page.enabled);
+  const freshBoardsEnabled = isEnabledFlag('fresh_boards', 'boards', defExt.boards.enabled);
+  const boardMoreIdeasEnabled = isEnabledFlag('board_more_ideas', 'boards', defExt.boards.enabled);
   const boardFeedEnabled = isEnabledFlag('board_feed', null, false);
   const boardsEnabled = freshBoardsEnabled && (boardMoreIdeasEnabled || boardFeedEnabled);
-  const homeFeedEnabled = isEnabledFlag('home_feed', null, false);
+  const homeFeedEnabled = isEnabledFlag('home_feed', null, defExt.home_feed.enabled);
 
-  const rawMaxBoards = Number(mergeSurfaceOverrideProps(surfaces, 'fresh_boards', 'boards')?.max_boards_per_keyword ?? 5);
+  const rawMaxBoards = Number(mergeSurfaceOverrideProps(surfaces, 'fresh_boards', 'boards')?.max_boards_per_keyword ?? defExt.boards.max_boards_per_keyword);
   const maxBoards = Number.isFinite(rawMaxBoards) && rawMaxBoards > 0
     ? Math.max(1, Math.min(50, Math.round(rawMaxBoards)))
-    : 5;
+    : defExt.boards.max_boards_per_keyword;
 
   return {
     searchEnabled, ideasEnabled, freshBoardsEnabled, boardMoreIdeasEnabled,
@@ -204,10 +163,9 @@ export function estimateNewbornPinWorkload({
   cleanKeywords,
   cleanBoards,
   activity,
-  workspaceSettings,
   settingsOverrides = null
 }) {
-  const targets = isPlainObject(workspaceSettings?.extraction_targets) ? workspaceSettings.extraction_targets : {};
+  const defExt = WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets;
   const surfaces = isPlainObject(settingsOverrides?.discovery?.surfaces) ? settingsOverrides.discovery.surfaces : {};
   const posNum = (...vals) => {
     for (const v of vals) {
@@ -223,11 +181,11 @@ export function estimateNewbornPinWorkload({
   const ovMoreIdeas = mergeSurfaceOverrideProps(surfaces, 'board_more_ideas', 'boards');
   const ovHome = mergeSurfaceOverrideProps(surfaces, 'home_feed', null);
 
-  const searchPins = activity.searchEnabled ? posNum(ovSearch?.target_pins, targets.search?.target_pins, 150) : 0;
-  const ideaPins = activity.ideasEnabled ? posNum(ovIdeas?.target_pins, targets.idea_page?.target_pins, 150) : 0;
-  const perBoardPins = posNum(ovBoards?.target_pins_per_board, ovMoreIdeas?.target_pins_per_board, targets.boards?.target_pins_per_board, 50);
+  const searchPins = activity.searchEnabled ? posNum(ovSearch?.target_pins, defExt.search.target_pins) : 0;
+  const ideaPins = activity.ideasEnabled ? posNum(ovIdeas?.target_pins, defExt.idea_page.target_pins) : 0;
+  const perBoardPins = posNum(ovBoards?.target_pins_per_board, ovMoreIdeas?.target_pins_per_board, defExt.boards.target_pins_per_board);
   const boardsPins = activity.boardsEnabled ? (activity.maxBoards * perBoardPins) : 0;
-  const homePins = activity.homeFeedEnabled ? posNum(ovHome?.target_pins, targets.home_feed?.target_pins, 150) : 0;
+  const homePins = activity.homeFeedEnabled ? posNum(ovHome?.target_pins, defExt.home_feed.target_pins) : 0;
   const perKeywordPins = searchPins + ideaPins + boardsPins;
   return (cleanKeywords.length * perKeywordPins) + (cleanBoards.length * perBoardPins) + homePins;
 }

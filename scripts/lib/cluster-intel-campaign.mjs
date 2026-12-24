@@ -21,7 +21,11 @@ import {
   planSeedDedupAndReuse,
   buildMasterRecordFromRelatedCandidate
 } from '../../src/modules/related-pins/rule-evaluator.mjs';
-import { normalizeRelatedPinEngineMode } from '../../src/modules/workspaces/settings-helpers.mjs';
+import {
+  WORKSPACE_OPERATIONAL_DEFAULTS,
+  normalizeRelatedPinEngineMode,
+  normalizeWorkspacePinGraphRules
+} from '../../src/modules/workspaces/settings-helpers.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { clampInt, toIsoOrNull, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import {
@@ -63,17 +67,14 @@ export function parseTargetPinIdsInput(argv = process.argv, env = process.env) {
   )];
 }
 
-export function resolveSeedCrawlMaxPages(seed, rawEnvMaxPages = process.env.MAX_PAGES, workspacePinGraphRules = null) {
+export function resolveSeedCrawlMaxPages(seed, rawEnvMaxPages = process.env.MAX_PAGES) {
+  const defaultMaxPages = WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules.max_pages;
   const seedRuleMaxPages = Number(seed?.pin_graph_rules?.max_pages);
   if (Number.isFinite(seedRuleMaxPages) && seedRuleMaxPages > 0) {
-    return clampInt(Math.round(seedRuleMaxPages), 20, 1, 200);
-  }
-  const wsRuleMaxPages = Number(workspacePinGraphRules?.max_pages ?? seed?.workspace_pin_graph_rules?.max_pages);
-  if (Number.isFinite(wsRuleMaxPages) && wsRuleMaxPages > 0) {
-    return clampInt(Math.round(wsRuleMaxPages), 20, 1, 200);
+    return clampInt(Math.round(seedRuleMaxPages), defaultMaxPages, 1, 200);
   }
   const rawMaxPages = parseInt(rawEnvMaxPages, 10);
-  return (!Number.isNaN(rawMaxPages) && rawMaxPages > 0) ? clampInt(rawMaxPages, 20, 1, 200) : 20;
+  return (!Number.isNaN(rawMaxPages) && rawMaxPages > 0) ? clampInt(rawMaxPages, defaultMaxPages, 1, 200) : defaultMaxPages;
 }
 
 export function mergePinGraphCrawlDepth(existingRules, incomingRules) {
@@ -125,6 +126,7 @@ export async function fetchDueOwnedClusterSeeds(dbSql, { shardIdx = null, shardT
   if (!dbSql || typeof dbSql !== 'function') return [];
   const effectiveShardTot = Math.max(1, Number(shardTotal) || 20);
   const safeLimit = clampInt(limit, 5000, 1, 10000);
+  const dedupDays = WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules.seed_dedup_days;
   const rows = await dbSql`
     SELECT cs.pin_id, cs.label, cs.is_competitor, cs.velocity, cs.last_crawled_at,
            owner_ws.workspace_id::int AS workspace_id,
@@ -164,7 +166,7 @@ export async function fetchDueOwnedClusterSeeds(dbSql, { shardIdx = null, shardT
       LIMIT 1
     ) owner_ws ON TRUE
     LEFT JOIN workspace_settings ws ON ws.workspace_id = owner_ws.workspace_id
-    WHERE (cs.last_crawled_at IS NULL OR cs.last_crawled_at < NOW() - MAKE_INTERVAL(days => CASE WHEN (ws.pin_graph_rules->>'seed_dedup_days') ~ '^[0-9]+$' THEN GREATEST(1, LEAST(365, COALESCE(NULLIF((ws.pin_graph_rules->>'seed_dedup_days')::int, 0), 14))) ELSE 14 END))
+    WHERE (cs.last_crawled_at IS NULL OR cs.last_crawled_at < NOW() - MAKE_INTERVAL(days => ${dedupDays}::int))
       AND (cs.crawl_lease_until IS NULL OR cs.crawl_lease_until < NOW())
       AND (${shardIdx}::int IS NULL OR ${shardModSql(dbSql, 'cs.pin_id', shardIdx ?? 0, effectiveShardTot)})
     ORDER BY cs.last_crawled_at ASC NULLS FIRST, cs.pin_id ASC
@@ -172,7 +174,9 @@ export async function fetchDueOwnedClusterSeeds(dbSql, { shardIdx = null, shardT
   `;
   return (Array.isArray(rows) ? rows : [])
     .map((r) => {
-      const wsRules = r?.workspace_pin_graph_rules && typeof r.workspace_pin_graph_rules === 'object' ? r.workspace_pin_graph_rules : {};
+      const wsRules = r?.workspace_pin_graph_rules && typeof r.workspace_pin_graph_rules === 'object'
+        ? normalizeWorkspacePinGraphRules(r.workspace_pin_graph_rules)
+        : {};
       return {
         ...r,
         workspace_id: parsePositiveWorkspaceId(r?.workspace_id),
