@@ -85,6 +85,10 @@ function buildPromotedHasDossierSql(sql, wid) {
         SELECT 1 FROM keyword_serp_positions ksp_p
         WHERE ksp_p.workspace_id = ${wid} AND ksp_p.pin_id = ump.pin_id
           AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_p WHERE kip_p.workspace_id = ${wid} AND kip_p.keyword_id = ksp_p.keyword_id AND kip_p.pin_id = ksp_p.pin_id)
+          AND (
+            EXISTS (SELECT 1 FROM workspace_keywords wk_p WHERE wk_p.workspace_id = ${wid} AND wk_p.keyword_id = ksp_p.keyword_id)
+            OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_p JOIN keyword_folders kf_p ON kf_p.id = kfi_p.folder_id WHERE kfi_p.keyword_id = ksp_p.keyword_id AND kfi_p.workspace_id = ${wid} AND kf_p.workspace_id = ${wid})
+          )
       )
       OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs_p WHERE cpgs_p.workspace_id = ${wid} AND cpgs_p.seed_pin_id = ump.pin_id AND cpgs_p.status = 'crawled')
       OR EXISTS (SELECT 1 FROM competitor_seed_pins csp_p WHERE csp_p.workspace_id = ${wid} AND csp_p.pin_id = ump.pin_id)

@@ -35,6 +35,10 @@ const PINTEREST_CT_PATH_RE = /^\/ct(?:\/|$)/i;
 const CT_REDIRECT_PARAM_KEYS = Object.freeze(['url', 'dest', 'destination', 'redirect', 'redirect_url', 'target', 'u']);
 const PROMOTED_TRACKING_PARAM_RE = /^(?:utm_.*|epik|gclid|fbclid)$/i;
 
+const isPinterestCtHost = (hostname) => PINTEREST_CT_HOST_RE.test(
+  String(hostname || '').toLowerCase().replace(/\.+$/, '')
+);
+
 /**
  * Unwraps Pinterest `/ct/` click-tracking redirects to a clean merchant HTTP(S) URL
  * (or drops unresolvable `/ct/` redirects to `null`) and strips ad tracking query params
@@ -49,7 +53,7 @@ export function cleanPromotedDestinationUrl(rawUrl, depth = 0) {
   } catch (_) {
     return null;
   }
-  if (PINTEREST_CT_HOST_RE.test(parsed.hostname) && PINTEREST_CT_PATH_RE.test(parsed.pathname)) {
+  if (isPinterestCtHost(parsed.hostname) && PINTEREST_CT_PATH_RE.test(parsed.pathname)) {
     if (depth >= 2) return null;
     const lowerParams = new Map();
     for (const [k, v] of parsed.searchParams.entries()) {
@@ -63,7 +67,7 @@ export function cleanPromotedDestinationUrl(rawUrl, depth = 0) {
       if (unwrapped) {
         try {
           const uParsed = new URL(unwrapped);
-          if (!PINTEREST_CT_HOST_RE.test(uParsed.hostname)) return unwrapped;
+          if (!isPinterestCtHost(uParsed.hostname)) return unwrapped;
         } catch (_) {}
       }
     }
@@ -118,8 +122,16 @@ export function extractPromotedPinRecord(it, { slot = null, mode = 'auth' } = {}
     || (imageSignature ? `sig:${imageSignature}` : (slotNum ? `slot:${normalizedMode}:${slotNum}` : null));
   if (!adIdentityKey) return null;
 
-  const rawDest = toSafePrimitiveString(it.ad_destination_url || it.link || it.destination_url || '').trim();
-  const destinationUrl = rawDest ? cleanPromotedDestinationUrl(rawDest) : null;
+  let destinationUrl = null;
+  for (const rawCand of [it.ad_destination_url, it.link, it.destination_url]) {
+    const trimmed = toSafePrimitiveString(rawCand).trim();
+    if (!trimmed) continue;
+    const cleaned = cleanPromotedDestinationUrl(trimmed);
+    if (cleaned) {
+      destinationUrl = cleaned;
+      break;
+    }
+  }
   const rawDomain = toSafePrimitiveString(it.domain || '').trim() || null;
   const cleanDomain = normalizeHostFromUrlOrDomain(rawDomain, destinationUrl);
   const effectiveDomain = cleanDomain || (rawDomain && !isOrganicLinklessDomain(rawDomain) ? rawDomain : null);
