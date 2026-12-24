@@ -158,7 +158,7 @@ export async function runWave2CDomainsBehavioralTests() {
   assert.equal(kw2Entry.slots_detail, undefined, 'Retired slots_detail must be removed in favor of compact slot_refs');
   const day1SlotRef = kw2Entry.slot_refs.find((s) => s.pin_id === '702');
   assert.deepEqual(day1SlotRef, {
-    pin_id: '702', rank_position: 2, guest_rank_position: null, is_displaced: false, serp_presence: null,
+    pin_id: '702', rank_position: 2, guest_rank_position: null, is_displaced: false, serp_presence: 'auth_only',
     last_known_rank: null, last_known_guest_rank: null, displaced_origin: null
   });
 

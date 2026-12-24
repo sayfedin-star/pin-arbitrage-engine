@@ -202,7 +202,7 @@ export async function runPhaseARemediationSparseGainsAndDeleteTests() {
   const precompWinQuery = spanQueries.find((q) => /WITH anchored_folder_pins AS MATERIALIZED/i.test(q) && /pin_baselines AS/i.test(q));
   assert.ok(precompWinQuery, 'folders-crossover repinWindowRows must feed precomputedPins directly into anchored_folder_pins');
 
-  // 4. deletePinAtomicallyInWorkspace deletes keyword_serp_promoted_pins (workspace-scoped when shared, global when sole owner)
+  // 4. deletePinAtomicallyInWorkspace deletes keyword_serp_promoted_pins strictly workspace-scoped (never globally, preserving sibling WS promoted archives)
   const runDeleteProbe = async (otherWsCount) => {
     const log = [];
     const delSql = createMockSql((q) => {
@@ -222,5 +222,5 @@ export async function runPhaseARemediationSparseGainsAndDeleteTests() {
   const soleDel = await runDeleteProbe(0);
   assert.equal(soleDel.res.isSoleOwner, true);
   assert.ok(soleDel.log.some((q) => /DELETE FROM keyword_serp_promoted_pins WHERE workspace_id = \$1 AND pin_id = \$2/i.test(q)));
-  assert.ok(soleDel.log.some((q) => /DELETE FROM keyword_serp_promoted_pins WHERE pin_id = \$1/i.test(q)));
+  assert.equal(soleDel.log.some((q) => /DELETE FROM keyword_serp_promoted_pins WHERE pin_id = \$1/i.test(q)), false);
 }

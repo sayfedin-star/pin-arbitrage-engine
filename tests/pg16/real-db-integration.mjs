@@ -73,6 +73,7 @@ import { runPr44P0P1HardeningPg16Tests } from './helpers/pr44-p0-p1-hardening-pg
 import { runPr1UnifiedCreatorSsotDismissalsAndStage6Pg16Tests } from './helpers/pr1-unified-creator-ssot-dismissals-and-stage6-pg16-tests.mjs';
 import { runPr1RedteamRemediationPg16Tests } from './helpers/pr1-redteam-remediation-pg16-tests.mjs';
 import { runWave1SerpOverviewPromotedPg16Tests } from './helpers/wave1-serp-overview-promoted-pg16-tests.mjs';
+import { runWave1RedteamRemediationsPg16Tests } from './helpers/wave1-redteam-remediations-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -310,5 +311,9 @@ describe('PG16 Real-Database Integration (001..011 Canonical Schema & Behavioral
 
   it('proves Wave 1 on real PG16: Migration 011, 2-UTC-day Dual-SERP hysteresis & Zero-Limbo parity, Stage-0 freshness guard, Taxonomy SSOT, Plan C Overview warmed EXPLAIN & Promoted Ads toggle/clear/Option A', async () => {
     await runWave1SerpOverviewPromotedPg16Tests(sql);
+  });
+
+  it('proves Wave 1 Red-Team Audit Remediations on real PG16: Overview grace parity + can_remove_tracked=false, WS2 promoted pin delete isolation, Domain Dossier grace parity, dual-track grace stall prevention & has_dossier workspace membership parity', async () => {
+    await runWave1RedteamRemediationsPg16Tests(sql);
   });
 });
