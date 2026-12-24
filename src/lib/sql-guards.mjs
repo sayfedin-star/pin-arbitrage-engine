@@ -126,6 +126,28 @@ export function activeVelocityCampaignFilterSql(sql, alias = 'kf') {
 }
 
 /**
+ * Canonical SERP Top-N inheritance SQL fragment SSOT (`kfi.serp_top_n -> kf.serp_top_n -> ws.default_serp_top_n -> fallback`).
+ */
+export function effectiveSerpTopNSql(sql, {
+  kfiAlias = null,
+  kfAlias = null,
+  wsAlias = null,
+  fallback = 25
+} = {}) {
+  const parts = [];
+  if (kfiAlias) parts.push(`${assertSafeTableAlias(kfiAlias)}.serp_top_n`);
+  if (kfAlias) parts.push(`${assertSafeTableAlias(kfAlias)}.serp_top_n`);
+  if (wsAlias) parts.push(`${assertSafeTableAlias(wsAlias)}.default_serp_top_n`);
+  if (fallback !== null && fallback !== undefined) {
+    const safeFb = Math.max(5, Math.min(50, Math.round(Number(fallback) || 25)));
+    parts.push(String(safeFb));
+  }
+  if (parts.length === 0) return makeRawSqlFragment(sql, '25');
+  if (parts.length === 1) return makeRawSqlFragment(sql, parts[0]);
+  return makeRawSqlFragment(sql, `COALESCE(${parts.join(', ')})`);
+}
+
+/**
  * Pure SQL predicate fragment gating Watchlist creator dispatch/polling across the
  * two independent workspace toggles (`watchlist_daily_metrics_enabled` vs `watchlist_full_sweep_enabled`).
  * Keeps `ww.is_paused = FALSE` bare in caller WHERE clauses for partial-index parity.

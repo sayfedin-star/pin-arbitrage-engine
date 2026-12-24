@@ -144,13 +144,20 @@ export function buildPreparedSerpPins({
     if (!topPin && imageUrl) topPin = { pinId, title, imageUrl };
 
     const immediateData = immediateMap.get(pinId);
+    const immDateStr = toUtcDateStr(immediateData?.authLastSeenAt || immediateData?.snapshotDate) || '';
+    const isPriorDayImmediate = Boolean(immediateData && immDateStr && immDateStr < todayDateStr);
     let rankDelta = 0; let prevRank = null; let isNew = false;
     if (immediateData) {
-      prevRank = immediateData.rank;
-      rankDelta = prevRank - rank;
-      if (rankDelta > 0) climbedCount++;
-      else if (rankDelta < 0) droppedCount++;
-      else stableCount++;
+      if (isPriorDayImmediate) {
+        prevRank = immediateData.rank;
+        rankDelta = prevRank - rank;
+        if (rankDelta > 0) climbedCount++;
+        else if (rankDelta < 0) droppedCount++;
+        else stableCount++;
+      } else {
+        prevRank = immediateData.prevRank ?? null;
+        rankDelta = prevRank !== null ? (prevRank - rank) : 0;
+      }
     } else {
       isNew = true;
       newEntryCount++;
@@ -179,8 +186,8 @@ export function buildPreparedSerpPins({
     if (confirmedSaves !== null) {
       const createdAtForVel = item.created_at_pinterest || item.created_at || null;
       const useBaseline = baselineMap.has(pinId) && baseSavesForPin !== null;
-      const immDateStr = toUtcDateStr(immediateData?.snapshotDate) || '';
-      const useImmediate = !useBaseline && immediateData && immediateData.saves != null && immDateStr && immDateStr < todayDateStr;
+      const immSnapDateStr = toUtcDateStr(immediateData?.snapshotDate) || '';
+      const useImmediate = !useBaseline && immediateData && immediateData.saves != null && immSnapDateStr && immSnapDateStr < todayDateStr;
       if (useBaseline || useImmediate) {
         velocity = calculateDailyVelocity({
           currentSaves: confirmedSaves,

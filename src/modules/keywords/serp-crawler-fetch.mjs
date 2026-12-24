@@ -2,7 +2,8 @@
  * src/modules/keywords/serp-crawler-fetch.mjs
  *
  * Dual-SERP `BaseSearchResource/get` fetcher (strict natural `page_size: 25` Auth + Guest Zero-Cookie `_auth=0`
- * retaining `e1_*` signatures and Promoted Ads; zero hidden `page_size: 50` over-fetching) & baseline loader (`< 365 LOC`).
+ * with bounded ad-compensating pagination `Math.min(4, Math.ceil(safeTargetCount / 25) + 2)`, retaining `e1_*`
+ * signatures and always stripping Promoted Ads from organic ranks) & baseline loader (`< 418 NL`).
  */
 
 import {
@@ -76,15 +77,15 @@ export async function fetchSerpSearchPages({
         : readStandaloneSerp412Count(countKey));
   let paginationAbortedByHttp = false, authExpired = false, authExpiredReason = null;
   let authRateLimited = false, authRateLimitStatus = null, authRetryAfterSec = null, authRetryAfterHeader = null;
-  let authPagesSucceeded = 0, lastHttpStatus = null, lastHeartbeatTime = Date.now();
+  let authPagesSucceeded = 0, lastHttpStatus = null, lastHeartbeatTime = Date.now(), hasMore = false;
 
-  // Strict 1-Page (25-item) natural browser fingerprint discipline (`serp_top_n` in [5, 50], max 2 pages).
+  // Natural `page_size: 25` with bounded ad-compensating top-up (`3` pages for <=25, `4` for <=50).
   const NATURAL_SERP_PAGE_SIZE = 25;
   const safeTargetCount = Math.min(50, Math.max(5, Math.round(Number(targetCount) || NATURAL_SERP_PAGE_SIZE)));
   const pageSize = NATURAL_SERP_PAGE_SIZE;
-  const requiredPages = Math.ceil(safeTargetCount / NATURAL_SERP_PAGE_SIZE);
-  const requestedPages = Number.isFinite(Number(maxPages)) && Number(maxPages) > 0 ? Math.round(Number(maxPages)) : requiredPages;
-  const effectiveMaxPages = safeTargetCount <= NATURAL_SERP_PAGE_SIZE ? 1 : Math.min(2, Math.max(1, requestedPages));
+  const defaultMaxPages = Math.min(4, Math.ceil(safeTargetCount / NATURAL_SERP_PAGE_SIZE) + 2);
+  const requestedPages = Number.isFinite(Number(maxPages)) && Number(maxPages) > 0 ? Math.round(Number(maxPages)) : defaultMaxPages;
+  const effectiveMaxPages = Math.min(4, Math.max(1, requestedPages));
 
   while (organicPinsCollected < safeTargetCount && page <= effectiveMaxPages) {
     const optionsObj = { query: decodeURIComponent(query), scope: 'pins', page_size: pageSize };
@@ -168,7 +169,7 @@ export async function fetchSerpSearchPages({
       const pageItems = rr?.data?.results || [];
 
       if (page === 1) preparedGuides = extractRankedGuidesFromSearchResponse(rr);
-      if (pageItems.length === 0) break;
+      if (pageItems.length === 0) { hasMore = false; break; }
       rawResults.push(...pageItems);
 
       for (const it of pageItems) {
@@ -219,9 +220,11 @@ export async function fetchSerpSearchPages({
         }
       }
 
-      // Page-1 Dual-SERP fast stop: for Guest mode, stop after 1 page once targetCount is reached
+      // Bounded ad-compensating top-up stop: stop immediately once organic target or end-of-feed is reached
       const nextBookmark = rr.bookmark || (Array.isArray(rr.bookmarks) ? rr.bookmarks[0] : null) || rr.data?.bookmark || null;
-      if (!nextBookmark || nextBookmark === '-end-' || nextBookmark === bookmark) break;
+      const canContinue = Boolean(nextBookmark && nextBookmark !== '-end-' && nextBookmark !== bookmark);
+      hasMore = canContinue;
+      if (!canContinue) break;
       bookmark = nextBookmark;
       page++;
 
@@ -247,7 +250,8 @@ export async function fetchSerpSearchPages({
     modeUsed: effectiveMode, cookieId: cookieKey, authExpired, authExpiredReason, consecutive412,
     authRateLimited, authRateLimitStatus, authRetryAfterSec, authRetryAfterHeader, authPagesSucceeded,
     authHooksHandled: Boolean(useAuthZone && authHooks), lastHttpStatus, rawResults, promotedPins,
-    preparedGuides, seenPagingIds, organicPinsCollected, e1TokenCount, paginationAbortedByHttp
+    preparedGuides, seenPagingIds, organicPinsCollected, maxObservedOrganicRank: organicPinsCollected,
+    hasMore, e1TokenCount, paginationAbortedByHttp
   };
 }
 
@@ -257,7 +261,7 @@ export async function loadSerpBaselines(sql, { kid, workspaceId = 1, seenPagingI
     SELECT
       ksp.pin_id, ksp.rank_position, ksp.prev_rank_position,
       ksp.guest_rank_position, ksp.prev_guest_rank_position, ksp.guest_seen_count,
-      ksp.first_seen_at,
+      ksp.auth_last_seen_at, ksp.first_seen_at,
       ump.save_count, ump.repin_count, ump.comment_count, ksp.crawled_at,
       ump.created_at_pinterest, ump.creation_method, ump.is_hydrated AS is_deep_hydrated,
       ump.title, ump.image_url, COALESCE(ump.clean_domain, '') AS domain,
@@ -298,11 +302,13 @@ export async function loadSerpBaselines(sql, { kid, workspaceId = 1, seenPagingI
       immediateSnapshots.push(s);
       immediateMap.set(pid, {
         snapshotId: null, rank: Number(s.rank_position),
+        prevRank: s.prev_rank_position != null ? Number(s.prev_rank_position) : null,
         saves: s.save_count != null ? Number(s.save_count) : null,
         repins: s.repin_count != null ? Number(s.repin_count) : null,
         comments: Number(s.comment_count || 0), title: s.title || '', imageUrl: s.image_url || null,
         domain: s.domain || '', destinationUrl: s.destination_url || '', creatorUsername: s.creator_username || '',
-        visualAnnotations: s.visual_annotations || [], snapshotDate: s.crawled_at, createdAt: s.crawled_at,
+        visualAnnotations: s.visual_annotations || [], snapshotDate: s.crawled_at,
+        authLastSeenAt: s.auth_last_seen_at || s.crawled_at, createdAt: s.crawled_at,
         created_at_pinterest: s.created_at_pinterest, creation_method: s.creation_method, is_deep_hydrated: Boolean(s.is_deep_hydrated)
       });
       const snapDateStr = s.crawled_at instanceof Date

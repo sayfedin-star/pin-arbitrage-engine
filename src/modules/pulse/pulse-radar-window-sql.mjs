@@ -155,7 +155,7 @@ export function buildPulseWinningCtesSql({ safeWid, safeFid }) {
       JOIN active_kw_meta akm ON akm.keyword_id = ksp.keyword_id
       LEFT JOIN kw_folders kwf ON kwf.keyword_id = ksp.keyword_id
       LEFT JOIN ws_ignored_pins wip ON wip.keyword_id = ksp.keyword_id AND wip.pin_id = ksp.pin_id
-      WHERE ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
+      WHERE ksp.is_displaced IN (FALSE, TRUE)
         AND wip.pin_id IS NULL
       GROUP BY ksp.pin_id
     ),

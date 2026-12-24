@@ -9,12 +9,17 @@
 import { jsonbParam } from '../../db/client.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { deduplicateGuestSerpPins } from './serp-crawler-post-helpers.mjs';
+import {
+  evictAbsentGuestUnresolvedTx,
+  evictAbsentSerpSideTx,
+  tombstoneDisplacedPinsTx
+} from './serp-eviction-ssot.mjs';
 
 /**
  * Persists Guest Page-1 active slots into `keyword_serp_positions` (once-per-UTC-day `guest_seen_count`),
  * holds unresolved 32-hex signatures in `keyword_serp_guest_unresolved`, and enforces Dual-SERP
- * Displaced Vault invariants (`is_displaced = TRUE` ONLY when BOTH Auth & Guest slots are NULL).
- * Couples rank upserts and full eviction across BOTH `ksp` and `ksgu` strictly under `canCommitGuestSerp`.
+ * 2-consecutive-UTC-day hysteresis via `serp-eviction-ssot.mjs`.
+ * Couples rank upserts and hysteresis eviction across BOTH `ksp` and `ksgu` strictly under `canCommitGuestSerp`.
  */
 export async function persistGuestSerpAndUnresolvedTx(tx, {
   workspaceId = 1,
@@ -23,6 +28,9 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
   unresolvedGuestPins = [],
   minRequiredForEviction = 1,
   guestIncomplete = false,
+  maxObservedRank = null,
+  cutoffTruncated = false,
+  todayUtcIso = null,
   constraintsAlreadyDeferred = false,
   ksguAlreadyLocked = false,
   skipTombstoneDisplacement = false
@@ -80,7 +88,7 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
             WHEN keyword_serp_guest_unresolved.guest_rank_position IS NOT NULL
               AND (keyword_serp_guest_unresolved.last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
             THEN keyword_serp_guest_unresolved.guest_rank_position
-            ELSE COALESCE(keyword_serp_guest_unresolved.prev_guest_rank_position, EXCLUDED.prev_guest_rank_position)
+            ELSE keyword_serp_guest_unresolved.prev_guest_rank_position
           END,
           guest_rank_position = EXCLUDED.guest_rank_position,
           last_known_guest_rank = EXCLUDED.guest_rank_position,
@@ -89,6 +97,8 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
             THEN keyword_serp_guest_unresolved.guest_seen_count + 1
             ELSE keyword_serp_guest_unresolved.guest_seen_count
           END,
+          missed_guest_days = 0,
+          guest_last_miss_date = NULL,
           is_displaced = FALSE,
           displaced_date = NULL,
           title = COALESCE(NULLIF(EXCLUDED.title, ''), keyword_serp_guest_unresolved.title),
@@ -105,30 +115,15 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
       `;
     }
 
-    await tx`
-      UPDATE keyword_serp_guest_unresolved SET
-        is_displaced = TRUE,
-        last_known_guest_rank = COALESCE(guest_rank_position, last_known_guest_rank),
-        guest_rank_position = NULL,
-        displaced_date = COALESCE(displaced_date, NOW()),
-        updated_at = NOW()
-      FROM (
-        SELECT workspace_id, keyword_id, image_signature
-        FROM keyword_serp_guest_unresolved
-        WHERE workspace_id = ${workspaceId}
-          AND keyword_id = ${keywordId}
-          AND (is_displaced = FALSE OR guest_rank_position IS NOT NULL)
-          AND (
-            NOT (image_signature = ANY(${activeUnresolvedSigs}::text[]))
-            OR image_signature = ANY(${resolvedSigs}::text[])
-          )
-        ORDER BY workspace_id ASC, keyword_id ASC, image_signature ASC
-        FOR UPDATE
-      ) locked_ksgu
-      WHERE keyword_serp_guest_unresolved.workspace_id = locked_ksgu.workspace_id
-        AND keyword_serp_guest_unresolved.keyword_id = locked_ksgu.keyword_id
-        AND keyword_serp_guest_unresolved.image_signature = locked_ksgu.image_signature;
-    `;
+    await evictAbsentGuestUnresolvedTx(tx, {
+      workspaceId,
+      keywordId,
+      activeUnresolvedSigs,
+      resolvedSigs,
+      maxObservedRank,
+      cutoffTruncated,
+      todayUtcIso
+    });
 
     if (dedupResolved.length > 0) {
       const kspGuestPayload = dedupResolved.map(({ pin_id, guest_rank_position }) => ({ pin_id, guest_rank_position }));
@@ -165,7 +160,7 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
                 OR (keyword_serp_positions.guest_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
               )
             THEN keyword_serp_positions.guest_rank_position
-            ELSE COALESCE(keyword_serp_positions.prev_guest_rank_position, EXCLUDED.prev_guest_rank_position)
+            ELSE keyword_serp_positions.prev_guest_rank_position
           END,
           guest_rank_position = EXCLUDED.guest_rank_position,
           last_known_guest_rank = EXCLUDED.guest_rank_position,
@@ -186,6 +181,8 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
           END,
           guest_first_seen_at = COALESCE(keyword_serp_positions.guest_first_seen_at, NOW()),
           guest_last_seen_at = NOW(),
+          missed_guest_days = 0,
+          guest_last_miss_date = NULL,
           is_displaced = FALSE,
           displaced_date = NULL,
           crawled_at = NOW(),
@@ -193,93 +190,18 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
       `;
     }
 
-    await tx`
-      WITH active_top10_stats AS (
-        SELECT
-          COALESCE(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ump.save_count), 500)::numeric AS median_saves,
-          COUNT(*) FILTER (WHERE ump.is_linkless = TRUE OR ump.clean_domain IS NULL)::int AS domainless_top10
-        FROM keyword_serp_positions ksp
-        JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-        WHERE ksp.workspace_id = ${workspaceId}
-          AND ksp.keyword_id = ${keywordId}
-          AND ksp.is_displaced = FALSE
-          AND (ksp.rank_position <= 10 OR ksp.guest_rank_position <= 10)
-      )
-      UPDATE keyword_serp_positions SET
-        is_displaced = (keyword_serp_positions.rank_position IS NULL),
-        last_known_guest_rank = COALESCE(keyword_serp_positions.guest_rank_position, keyword_serp_positions.last_known_guest_rank),
-        guest_rank_position = NULL,
-        displaced_date = CASE
-          WHEN keyword_serp_positions.rank_position IS NULL
-          THEN COALESCE(keyword_serp_positions.displaced_date, NOW())
-          ELSE NULL
-        END,
-        vacuum_opportunity_score = CASE
-          WHEN keyword_serp_positions.rank_position IS NULL THEN (
-            SELECT
-              LEAST(100, GREATEST(10, ROUND(
-                (55.0 * EXP(-0.045 * GREATEST(0, COALESCE(keyword_serp_positions.last_known_rank, keyword_serp_positions.guest_rank_position, keyword_serp_positions.last_known_guest_rank, 30) - 1)))
-                + LEAST(25, ast.domainless_top10 * 8)
-                + LEAST(20, ROUND(15.0 * (COALESCE(ump.save_count, 0)::numeric / GREATEST(100, ast.median_saves))))
-              )))::double precision
-            FROM active_top10_stats ast
-            LEFT JOIN universal_master_pins ump ON ump.pin_id = keyword_serp_positions.pin_id
-          )
-          ELSE keyword_serp_positions.vacuum_opportunity_score
-        END,
-        updated_at = NOW()
-      FROM (
-        SELECT ksp_ev.workspace_id, ksp_ev.keyword_id, ksp_ev.pin_id
-        FROM keyword_serp_positions ksp_ev
-        WHERE ksp_ev.workspace_id = ${workspaceId}
-          AND ksp_ev.keyword_id = ${keywordId}
-          AND ksp_ev.guest_rank_position IS NOT NULL
-          AND (
-            NOT (ksp_ev.pin_id = ANY(${activeGuestPinIds}::text[]))
-            OR EXISTS (
-              SELECT 1 FROM keyword_ignored_pins kip
-              WHERE kip.workspace_id = ${workspaceId}
-                AND kip.keyword_id = ${keywordId}
-                AND kip.pin_id = ksp_ev.pin_id
-            )
-          )
-        ORDER BY ksp_ev.workspace_id ASC, ksp_ev.keyword_id ASC, ksp_ev.pin_id ASC
-        FOR UPDATE OF ksp_ev
-      ) locked_ksp
-      WHERE keyword_serp_positions.workspace_id = locked_ksp.workspace_id
-        AND keyword_serp_positions.keyword_id = locked_ksp.keyword_id
-        AND keyword_serp_positions.pin_id = locked_ksp.pin_id;
-    `;
+    await evictAbsentSerpSideTx(tx, {
+      side: 'guest',
+      workspaceId,
+      keywordId,
+      activePinIds: activeGuestPinIds,
+      maxObservedRank,
+      cutoffTruncated,
+      todayUtcIso
+    });
   }
 
   if (!skipTombstoneDisplacement) {
-    await tx`
-      UPDATE keyword_serp_positions ksp
-      SET
-        is_displaced = TRUE,
-        last_known_rank = COALESCE(ksp.rank_position, ksp.last_known_rank),
-        last_known_guest_rank = COALESCE(ksp.guest_rank_position, ksp.last_known_guest_rank),
-        rank_position = NULL,
-        guest_rank_position = NULL,
-        displaced_date = COALESCE(ksp.displaced_date, NOW()),
-        updated_at = NOW()
-      FROM (
-        SELECT ksp_t.workspace_id, ksp_t.keyword_id, ksp_t.pin_id
-        FROM keyword_serp_positions ksp_t
-        WHERE ksp_t.workspace_id = ${workspaceId}
-          AND ksp_t.keyword_id = ${keywordId}
-          AND (ksp_t.is_displaced = FALSE OR ksp_t.rank_position IS NOT NULL OR ksp_t.guest_rank_position IS NOT NULL)
-          AND EXISTS (
-            SELECT 1 FROM universal_master_pins ump_d
-            WHERE ump_d.pin_id = ksp_t.pin_id
-              AND NOT ${liveMasterPinPredicateSql(tx, 'ump_d')}
-          )
-        ORDER BY ksp_t.workspace_id ASC, ksp_t.keyword_id ASC, ksp_t.pin_id ASC
-        FOR UPDATE OF ksp_t
-      ) locked_t
-      WHERE ksp.workspace_id = locked_t.workspace_id
-        AND ksp.keyword_id = locked_t.keyword_id
-        AND ksp.pin_id = locked_t.pin_id;
-    `;
+    await tombstoneDisplacedPinsTx(tx, { workspaceId, keywordId });
   }
 }

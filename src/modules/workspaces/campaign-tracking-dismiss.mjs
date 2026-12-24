@@ -56,10 +56,6 @@ async function queryActiveSearchCampaignPinIdsTx(tx, { fid, wid, sortedPinIds })
       AND ksp.workspace_id = ${wid}
       AND ksp.pin_id = ANY(${sortedPinIds}::text[])
       AND ksp.is_displaced = FALSE
-      AND (
-        (ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1)
-        OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position >= 1)
-      )
       AND ${livePinSql}
       AND NOT EXISTS (
         SELECT 1 FROM keyword_ignored_pins kip

@@ -190,7 +190,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       }
     } else {
       [serpTargetRows, velocityTargetRows] = await Promise.all([
-        fetchActiveSerpKeywords(sql, { workspaceId, globalFallbackSerpPins }),
+        fetchActiveSerpKeywords(sql, { workspaceId, globalFallbackSerpPins, forceRefresh }),
         fetchActiveVelocityKeywords(sql, { workspaceId })
       ]);
     }

@@ -14,7 +14,8 @@ import {
 } from '../../src/modules/workspaces/cookie-pool.mjs';
 import {
   activeSerpCampaignFilterSql,
-  activeVelocityCampaignFilterSql
+  activeVelocityCampaignFilterSql,
+  effectiveSerpTopNSql
 } from '../../src/lib/sql-guards.mjs';
 import { formatOpaqueShardLabel, redactFolder } from '../../src/lib/ci-redaction.mjs';
 import { parseBoolFlag, resolveOptionAShardCount, toPositiveIntOrNull } from './fleet-matrix.mjs';
@@ -93,17 +94,23 @@ async function fetchFolderRowForDispatch(sql, { folderId, workspaceId = null }) 
   return folderRow || null;
 }
 
-async function fetchFolderKeywordsForDispatch(sql, { folderId, scopedTerms = null, effectiveSerpEnabled = true, velocityEnabled = true }) {
+async function fetchFolderKeywordsForDispatch(sql, {
+  folderId, scopedTerms = null, effectiveSerpEnabled = true, velocityEnabled = true, forceRefresh = false
+}) {
   const scopedClause = scopedTerms ? sql`AND LOWER(tk.keyword) = ANY(${scopedTerms})` : sql``;
+  const freshnessClause = forceRefresh
+    ? sql``
+    : sql`AND (wk.last_crawled_at IS NULL OR (wk.last_crawled_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date OR COALESCE(wk.last_crawl_status, 'pending') <> 'ok')`;
+  const topNSql = effectiveSerpTopNSql(sql, { kfiAlias: 'kfi', kfAlias: 'kf', wsAlias: 'ws' });
   return Promise.all([
     effectiveSerpEnabled
       ? sql`
           SELECT
             tk.id, tk.keyword, tk.category,
-            COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 25)::int AS target_pin_count,
+            ${topNSql}::int AS target_pin_count,
             wk.last_crawled_at,
             (wk.last_crawled_at IS NULL) AS is_uncrawled,
-            COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n
+            ${topNSql}::int AS effective_serp_top_n
           FROM keyword_folder_items kfi
           JOIN keyword_folders kf ON kf.id = kfi.folder_id
           LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
@@ -113,6 +120,7 @@ async function fetchFolderKeywordsForDispatch(sql, { folderId, scopedTerms = nul
             AND kfi.is_active = TRUE
             ${scopedClause}
             AND ${activeSerpCampaignFilterSql(sql, 'kf')}
+            ${freshnessClause}
           ORDER BY wk.last_crawled_at ASC NULLS FIRST, kfi.added_at ASC;
         `
       : Promise.resolve([]),
@@ -184,12 +192,13 @@ export async function dispatchFolderPinPartitionMode(sql, ctx) {
     return { earlyResult: { mode, taskCount: 0, matrixTasks: [], paused: true, expansionSummary } };
   }
 
+  const forceRefresh = Boolean(ctx.forceRefresh ?? (parseBoolFlag(ctx.env?.FORCE_REFRESH, false) || parseBoolFlag(ctx.env?.FORCE_DEEP_REFRESH, false)));
   const resolvedMaxSerpPins = ctx.explicitEnvSerpPins !== null ? String(ctx.explicitEnvSerpPins) : '';
   const resolvedMaxCatalogInspect = ctx.maxCatalogInspect;
   const scopedTerms = !ctx.intakeBatchId && !ctx.isSweepAll && ctx.commaKeywords.length > 0 ? ctx.commaKeywords : null;
   const [folderKeywords, folderVelocityKeywords] = batchFolderInfo
     ? [effectiveSerpEnabled ? batchFolderInfo.serpTargetRows : [], velocityEnabled ? batchFolderInfo.velocityTargetRows : []]
-    : await fetchFolderKeywordsForDispatch(sql, { folderId: fid, scopedTerms, effectiveSerpEnabled, velocityEnabled });
+    : await fetchFolderKeywordsForDispatch(sql, { folderId: fid, scopedTerms, effectiveSerpEnabled, velocityEnabled, forceRefresh });
   console.log(`  [+] Target Folder: ${redactFolder(folderRow.name, { id: folderRow.id, env: ctx.env })} | ${folderKeywords.length} SERP-active / ${folderVelocityKeywords.length} velocity-active / ${expansionTargetRows.length} expansion keyword(s) | Default Top-N=${folderFallbackTopN}`);
 
   if (
@@ -202,7 +211,6 @@ export async function dispatchFolderPinPartitionMode(sql, ctx) {
   }
 
   const todayUtcIso = new Date().toISOString().slice(0, 10);
-  const forceRefresh = Boolean(ctx.forceRefresh ?? (parseBoolFlag(ctx.env?.FORCE_REFRESH, false) || parseBoolFlag(ctx.env?.FORCE_DEEP_REFRESH, false)));
   const existingDuePinsToday = velocityEnabled
     ? await countDueVelocityPins(sql, {
         todayUtcIso,

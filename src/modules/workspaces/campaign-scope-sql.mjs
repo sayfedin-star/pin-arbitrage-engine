@@ -20,7 +20,7 @@ export { buildPinCampaignMembershipsSql };
 
 const VALID_CAMPAIGN_SURFACES = new Set(['all', 'active_serp', 'displaced_vault', 'newborn', 'related', 'tracked']);
 
-const NULL_RANK_COLS_SQL = (t) => t`NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank, NULL::int AS displaced_guest_rank, NULL::timestamptz AS auth_last_seen_at, NULL::timestamptz AS guest_last_seen_at`;
+const NULL_RANK_COLS_SQL = (t) => t`NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank, NULL::int AS displaced_guest_rank, NULL::timestamptz AS auth_last_seen_at, NULL::timestamptz AS guest_last_seen_at, NULL::text AS serp_presence`;
 const NULL_TRACK_META_SQL = (t) => t`NULL::text AS source_type, NULL::text AS source_ref, NULL::text AS seed_query`;
 
 const PROMOTED_CREATIVE_KEY_SQL =
@@ -143,24 +143,24 @@ export function buildCampaignPinMembershipUnionSql(sql, {
 
     const baseParts = [];
 
-    // 1. Active SERP (NEVER filtered by campaign_dismissed_pins -> auto-resurrects on Active Top-N SERP)
+    // 1. Active SERP (incl. `'grace'`, NEVER filtered by campaign_dismissed_pins -> auto-resurrects on Active Top-N SERP)
     if (eff === 'all' || eff === 'active_serp') {
       baseParts.push(t`
         SELECT kfi.folder_id, ksp.pin_id, 'active_serp'::text AS surface_name, ksp.first_seen_at AS anchor_ts,
                ${omitKw ? t`NULL::int` : t`kfi.keyword_id`} AS kw_id,
                NULLIF(ksp.rank_position, 0) AS active_rank_position,
                NULLIF(ksp.guest_rank_position, 0) AS active_guest_rank_position,
-               NULL::int AS displaced_rank,
-               NULL::int AS displaced_guest_rank,
+               NULLIF(ksp.last_known_rank, 0) AS displaced_rank,
+               NULLIF(ksp.last_known_guest_rank, 0) AS displaced_guest_rank,
                ksp.auth_last_seen_at,
                ksp.guest_last_seen_at,
+               ksp.serp_presence::text AS serp_presence,
                'search'::text AS source_type, NULL::text AS source_ref, NULL::text AS seed_query
         FROM keyword_folder_items kfi
         ${sfJoinKfi}
         JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${cleanWid} AND ksp.keyword_id = kfi.keyword_id
         WHERE ${kfiFolderCond}
-          AND ksp.is_displaced = FALSE
-          AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)${notIgnoredInline(raw('ksp.keyword_id'), raw('ksp.pin_id'))}
+          AND ksp.is_displaced = FALSE${notIgnoredInline(raw('ksp.keyword_id'), raw('ksp.pin_id'))}
       `);
     }
 
@@ -174,6 +174,7 @@ export function buildCampaignPinMembershipUnionSql(sql, {
                NULLIF(ksp.last_known_guest_rank, 0) AS displaced_guest_rank,
                ksp.auth_last_seen_at,
                ksp.guest_last_seen_at,
+               ksp.serp_presence::text AS serp_presence,
                'vault'::text AS source_type, NULL::text AS source_ref, NULL::text AS seed_query
         FROM keyword_folder_items kfi
         ${sfJoinKfi}

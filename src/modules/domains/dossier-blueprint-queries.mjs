@@ -78,7 +78,7 @@ export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fI
             AND (${wid}::int IS NULL OR workspace_id = ${wid})
         ))
         AND (${fId}::int IS NULL
-          OR (ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1))
+          OR ksp.is_displaced = FALSE
           OR NOT EXISTS (
             SELECT 1 FROM campaign_dismissed_pins cdp
             WHERE cdp.workspace_id = ksp.workspace_id
@@ -329,7 +329,7 @@ export async function queryDomainCrossFootprint(sql, { cleanUsernames, cleanDoma
             AND (${wid}::int IS NULL OR workspace_id = ${wid})
         ))
         AND (${fId}::int IS NULL
-          OR (ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1))
+          OR ksp.is_displaced = FALSE
           OR NOT EXISTS (
             SELECT 1 FROM campaign_dismissed_pins cdp
             WHERE cdp.workspace_id = ksp.workspace_id

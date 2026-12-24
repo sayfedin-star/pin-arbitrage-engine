@@ -22,7 +22,7 @@ export const buildProductHeuristicSql = (alias) =>
   `(COALESCE(${alias}.is_product, false) OR COALESCE(${alias}.clean_domain ILIKE '%etsy%' OR ${alias}.clean_domain ILIKE '%shopify%' OR ${alias}.clean_domain ILIKE '%amazon%' OR ${alias}.destination_url ILIKE '%/listing/%' OR ${alias}.destination_url ILIKE '%/product/%' OR ${alias}.destination_url ILIKE '%/item/%' OR ${alias}.destination_url ILIKE '%gumroad.com%', false))`;
 
 export const SERP_SUMMARY_COLS_SQL = `(ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AS is_ranked,
-      ((ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL) AND ksp.is_displaced = FALSE) AS is_active_serp,
+      (ksp.is_displaced = FALSE) AS is_active_serp,
       ((ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AND ksp.is_displaced = TRUE) AS is_vault_serp,
       CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.rank_position, 0) ELSE NULL END AS rank_position,
       CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.guest_rank_position, 0) ELSE NULL END AS guest_rank_position,
@@ -31,7 +31,7 @@ export const SERP_SUMMARY_COLS_SQL = `(ksp.rank_position IS NOT NULL OR ksp.gues
       NULLIF(ksp.last_known_guest_rank, 0) AS last_known_guest_rank,
       COALESCE(ksp.is_displaced, FALSE) AS is_displaced,
       CASE
-        WHEN ksp.is_displaced IS NOT TRUE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1) THEN NULL
+        WHEN ksp.is_displaced IS NOT TRUE THEN NULL
         WHEN (ksp.rank_position >= 1 OR ksp.last_known_rank >= 1 OR ksp.prev_rank_position >= 1 OR ksp.auth_last_seen_at IS NOT NULL)
          AND (ksp.guest_rank_position >= 1 OR ksp.last_known_guest_rank >= 1 OR ksp.prev_guest_rank_position >= 1 OR ksp.guest_last_seen_at IS NOT NULL) THEN 'dual'
         WHEN (ksp.rank_position >= 1 OR ksp.last_known_rank >= 1 OR ksp.prev_rank_position >= 1 OR ksp.auth_last_seen_at IS NOT NULL) THEN 'auth_only'

@@ -7,6 +7,7 @@
  */
 
 import { winsorize } from '../../src/modules/keywords/analytics.mjs';
+import { effectiveSerpTopNSql } from '../../src/lib/sql-guards.mjs';
 import { campaignNotDismissedPinSql } from '../../src/modules/workspaces/campaign-scope-sql.mjs';
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
@@ -85,7 +86,7 @@ export async function consolidateFolderCluster(sql, folderIdInput, env, workspac
     FROM keyword_folder_items kfi
     LEFT JOIN keyword_serp_positions ksp
       ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id
-     AND ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
+     AND ksp.is_displaced = FALSE
      AND NOT EXISTS (
        SELECT 1 FROM keyword_ignored_pins kip
        WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
@@ -105,7 +106,7 @@ export async function consolidateFolderCluster(sql, folderIdInput, env, workspac
     LEFT JOIN workspace_keywords wk ON wk.workspace_id = kfi.workspace_id AND wk.keyword_id = tk.id
     LEFT JOIN keyword_serp_positions ksp
       ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = tk.id
-     AND ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
+     AND ksp.is_displaced = FALSE
      AND NOT EXISTS (
        SELECT 1 FROM keyword_ignored_pins kip
        WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
@@ -120,14 +121,14 @@ export async function consolidateFolderCluster(sql, folderIdInput, env, workspac
       SELECT
         ksp.pin_id,
         CASE
-          WHEN ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1) THEN 'active'
+          WHEN ksp.is_displaced = FALSE THEN 'active'
           WHEN ksp.is_displaced = TRUE THEN 'vault'
           ELSE 'other'
         END AS item_source
       FROM keyword_folder_items kfi
       JOIN keyword_serp_positions ksp ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id
       WHERE kfi.folder_id = ${folder.id}
-        AND ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
+        AND ksp.is_displaced IN (FALSE, TRUE)
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
@@ -163,7 +164,7 @@ export async function consolidateFolderCluster(sql, folderIdInput, env, workspac
       FROM keyword_folder_items kfi
       JOIN keyword_serp_positions ksp ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id
       WHERE kfi.folder_id = ${folder.id}
-        AND ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
+        AND ksp.is_displaced = FALSE
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
@@ -315,11 +316,12 @@ export async function consolidateGlobalBroadcast(sql, env, workspaceId = null, t
   const hasTargets = commaTargets.length > 0;
   const hasBatch = Boolean(intakeBatchId);
 
+  const folderTopNSql = effectiveSerpTopNSql(sql, { kfiAlias: 'kfi_t', kfAlias: 'kf_t', fallback: null });
   const keywords = await sql`
     SELECT
       tk.id, tk.keyword, tk.category,
       COALESCE(
-        (SELECT MAX(COALESCE(kfi_t.serp_top_n, kf_t.serp_top_n))
+        (SELECT MAX(${folderTopNSql})
          FROM keyword_folder_items kfi_t JOIN keyword_folders kf_t ON kf_t.id = kfi_t.folder_id
          WHERE kfi_t.keyword_id = tk.id AND (${workspaceId}::int IS NULL OR kf_t.workspace_id = ${workspaceId})),
         (SELECT MAX(ws.default_serp_top_n) FROM workspace_settings ws WHERE (${workspaceId}::int IS NULL OR ws.workspace_id = ${workspaceId})),

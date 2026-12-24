@@ -8,6 +8,7 @@
  */
 
 import { jsonbParam, runInRetryableTx, runInSavepoint, isRetryablePgLockError } from '../../db/client.mjs';
+import { fragSqlAdapter } from '../../lib/sql-fragments.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactKeyword } from '../../lib/ci-redaction.mjs';
@@ -20,6 +21,11 @@ import { promoteUnresolvedGuestPinsBatch, upsertSerpDailyHistoryBatch } from '..
 import { tombstoneMasterPins } from '../pins/tombstone.mjs';
 import { autoEnrollCreatorTrackedPinsBatch } from '../creators/tracked-pins-repo.mjs';
 import { persistSearchRankedGuides } from './expansion-engine.mjs';
+import {
+  buildVacuumScoreExprSql,
+  evictAbsentSerpSideTx,
+  tombstoneDisplacedPinsTx
+} from './serp-eviction-ssot.mjs';
 import { persistGuestSerpAndUnresolvedTx } from './serp-guest-store.mjs';
 import { persistSerpPromotedPinsTx } from './serp-promoted-store.mjs';
 import { stageSerpNewbornDualCapture } from './serp-newborn-capture.mjs';
@@ -90,6 +96,8 @@ export async function persistSerpTransaction(sql, {
   immediateMap = new Map(), globalSavesMap = new Map(), masterCacheMap = new Map(),
   isSuspectedIncompleteCrawl = false, minRequiredForEviction = 1, expectedCount = 25, priorActiveCount = 0,
   authPassRan = false, guestPassRan = false, guestIncomplete = false, guestMinRequiredForEviction = 1,
+  authMaxObservedRank = null, authCutoffTruncated = false, guestMaxObservedRank = null, guestCutoffTruncated = false,
+  capturePromotedAds = undefined,
   resolvedGuestPins = [], unresolvedGuestPins = [], guestIngestPins = [],
   authPromoted = [], guestPromoted = [], signatureToPinId = null, authSignatureDict = null,
   newbornCaptureEnabled = true, newbornFolderId = null, topPin = null,
@@ -179,7 +187,7 @@ export async function persistSerpTransaction(sql, {
               OR (keyword_serp_positions.auth_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
             )
           THEN keyword_serp_positions.rank_position
-          ELSE COALESCE(keyword_serp_positions.prev_rank_position, EXCLUDED.prev_rank_position)
+          ELSE keyword_serp_positions.prev_rank_position
         END,
         rank_position = EXCLUDED.rank_position,
         best_auth_rank = CASE
@@ -191,6 +199,8 @@ export async function persistSerpTransaction(sql, {
           THEN COALESCE(EXCLUDED.crawled_at, NOW())
           ELSE keyword_serp_positions.best_auth_rank_at
         END,
+        missed_auth_days = 0,
+        auth_last_miss_date = NULL,
         is_displaced = FALSE,
         displaced_date = NULL,
         last_known_rank = EXCLUDED.rank_position,
@@ -199,52 +209,15 @@ export async function persistSerpTransaction(sql, {
         updated_at = NOW();
     `);
 
-    txBatch.push((db) => db`
-      WITH active_top10_stats AS (
-        SELECT
-          COALESCE(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ump.save_count), 500)::numeric AS median_saves,
-          COUNT(*) FILTER (WHERE ump.is_linkless = TRUE OR ump.clean_domain IS NULL)::int AS domainless_top10
-        FROM keyword_serp_positions ksp
-        JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-        WHERE ksp.workspace_id = ${effectiveWorkspaceId} AND ksp.keyword_id = ${kid}
-          AND ksp.is_displaced = FALSE AND (ksp.rank_position <= 10 OR ksp.guest_rank_position <= 10)
-      )
-      UPDATE keyword_serp_positions SET
-        is_displaced = (keyword_serp_positions.guest_rank_position IS NULL),
-        last_known_rank = COALESCE(keyword_serp_positions.rank_position, keyword_serp_positions.last_known_rank),
-        rank_position = NULL,
-        displaced_date = CASE WHEN keyword_serp_positions.guest_rank_position IS NULL THEN COALESCE(keyword_serp_positions.displaced_date, NOW()) ELSE NULL END,
-        vacuum_opportunity_score = CASE
-          WHEN keyword_serp_positions.guest_rank_position IS NULL THEN (
-            SELECT LEAST(100, GREATEST(10, ROUND(
-              (55.0 * EXP(-0.045 * GREATEST(0, COALESCE(keyword_serp_positions.rank_position, keyword_serp_positions.last_known_rank, keyword_serp_positions.last_known_guest_rank, 30) - 1)))
-              + LEAST(25, ast.domainless_top10 * 8)
-              + LEAST(20, ROUND(15.0 * (COALESCE(ump.save_count, 0)::numeric / GREATEST(100, ast.median_saves))))
-            )))::double precision
-            FROM active_top10_stats ast
-            LEFT JOIN universal_master_pins ump ON ump.pin_id = keyword_serp_positions.pin_id
-          )
-          ELSE keyword_serp_positions.vacuum_opportunity_score
-        END,
-        updated_at = NOW()
-      FROM (
-        SELECT ksp_ev.workspace_id, ksp_ev.keyword_id, ksp_ev.pin_id
-        FROM keyword_serp_positions ksp_ev
-        WHERE ksp_ev.workspace_id = ${effectiveWorkspaceId} AND ksp_ev.keyword_id = ${kid} AND ksp_ev.rank_position IS NOT NULL
-          AND (
-            NOT (ksp_ev.pin_id = ANY(${activeAuthPinIds}::text[]))
-            OR EXISTS (
-              SELECT 1 FROM keyword_ignored_pins kip
-              WHERE kip.workspace_id = ${effectiveWorkspaceId} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp_ev.pin_id
-            )
-          )
-        ORDER BY ksp_ev.workspace_id ASC, ksp_ev.keyword_id ASC, ksp_ev.pin_id ASC
-        FOR UPDATE OF ksp_ev
-      ) locked_ksp
-      WHERE keyword_serp_positions.workspace_id = locked_ksp.workspace_id
-        AND keyword_serp_positions.keyword_id = locked_ksp.keyword_id
-        AND keyword_serp_positions.pin_id = locked_ksp.pin_id;
-    `);
+    txBatch.push((db) => evictAbsentSerpSideTx(db, {
+      side: 'auth',
+      workspaceId: effectiveWorkspaceId,
+      keywordId: kid,
+      activePinIds: activeAuthPinIds,
+      maxObservedRank: authMaxObservedRank,
+      cutoffTruncated: authCutoffTruncated,
+      vacuumScoreExprSql: buildVacuumScoreExprSql(fragSqlAdapter, { side: 'auth' })
+    }));
   } else if (authPassRan && dedupAuthPayload.length > 0) {
     console.warn(`[SERP Guard] Auth crawl returned only ${dedupAuthPayload.length} pins for ${redactKeyword(keywordRow.keyword, { id: kid })} (Dynamic Threshold: ${minRequiredForEviction}, Expected: ${expectedCount}, Prior Active: ${priorActiveCount}). Auth SERP commit skipped.`);
   }
@@ -253,33 +226,18 @@ export async function persistSerpTransaction(sql, {
     txBatch.push((db) => persistGuestSerpAndUnresolvedTx(db, {
       workspaceId: effectiveWorkspaceId, keywordId: kid, resolvedGuestPins: liveResolvedGuestPins, unresolvedGuestPins,
       minRequiredForEviction: guestMinRequiredForEviction, guestIncomplete,
+      maxObservedRank: guestMaxObservedRank, cutoffTruncated: guestCutoffTruncated,
       constraintsAlreadyDeferred: true, ksguAlreadyLocked: true, skipTombstoneDisplacement: true
     }));
   }
 
-  // Always displace any tombstoned active Auth/Guest SERP rows cleanly into Displaced Vault (`Was #N`) before ksdh/kspp
+  // Always displace any tombstoned active/grace Auth/Guest SERP rows immediately into Displaced Vault (`Was #N`) before ksdh/kspp
   if (authPassRan || guestPassRan || deletedPinIds.length > 0) {
-    txBatch.push((db) => db`
-      UPDATE keyword_serp_positions ksp
-      SET is_displaced = TRUE,
-        last_known_rank = COALESCE(ksp.rank_position, ksp.last_known_rank),
-        last_known_guest_rank = COALESCE(ksp.guest_rank_position, ksp.last_known_guest_rank),
-        rank_position = NULL, guest_rank_position = NULL,
-        displaced_date = COALESCE(ksp.displaced_date, NOW()), updated_at = NOW()
-      FROM (
-        SELECT ksp_t.workspace_id, ksp_t.keyword_id, ksp_t.pin_id
-        FROM keyword_serp_positions ksp_t
-        WHERE ksp_t.workspace_id = ${effectiveWorkspaceId} AND ksp_t.keyword_id = ${kid}
-          AND (ksp_t.is_displaced = FALSE OR ksp_t.rank_position IS NOT NULL OR ksp_t.guest_rank_position IS NOT NULL)
-          AND (
-            ksp_t.pin_id = ANY(${deletedPinIds}::text[])
-            OR EXISTS (SELECT 1 FROM universal_master_pins ump_d WHERE ump_d.pin_id = ksp_t.pin_id AND NOT ${liveMasterPinPredicateSql(db, 'ump_d')})
-          )
-        ORDER BY ksp_t.workspace_id ASC, ksp_t.keyword_id ASC, ksp_t.pin_id ASC
-        FOR UPDATE OF ksp_t
-      ) locked_t
-      WHERE ksp.workspace_id = locked_t.workspace_id AND ksp.keyword_id = locked_t.keyword_id AND ksp.pin_id = locked_t.pin_id;
-    `);
+    txBatch.push((db) => tombstoneDisplacedPinsTx(db, {
+      workspaceId: effectiveWorkspaceId,
+      keywordId: kid,
+      deletedPinIds
+    }));
   }
 
   const dailyHistoryRows = buildDailyHistoryRows({
@@ -296,7 +254,13 @@ export async function persistSerpTransaction(sql, {
     pinGroups: [livePreparedPins, liveGuestIngestPins, liveResolvedGuestPins]
   });
 
-  if (authPassRan || guestPassRan) {
+  const shouldCapturePromotedAds = capturePromotedAds !== undefined
+    ? Boolean(capturePromotedAds)
+    : (keywordRow?.capture_promoted_ads != null
+      ? Boolean(keywordRow.capture_promoted_ads)
+      : (appSettings?.capture_promoted_ads === true));
+
+  if (shouldCapturePromotedAds && (authPassRan || guestPassRan)) {
     txBatch.push(async (db, state) => {
       const adRes = await persistSerpPromotedPinsTx(db, {
         workspaceId: effectiveWorkspaceId,

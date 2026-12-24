@@ -10,7 +10,7 @@
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { keywordsScopeKpisCache } from '../../lib/cache-registry.mjs';
-import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
+import { getSqlInstanceTag, effectiveSerpTopNSql } from '../../lib/sql-guards.mjs';
 
 const normalizeFolderId = (folderId) => (
   folderId !== null && folderId !== undefined && folderId !== '' && !Number.isNaN(Number(folderId))
@@ -32,8 +32,8 @@ export function buildKeywordsScopeSqlParts(sql, {
   const fId = normalizeFolderId(folderId);
   const folderSearchWsSql = hasWs ? sql`AND kfi_s.workspace_id = ${effectiveWid} AND kf_s.workspace_id = ${effectiveWid}` : sql``;
   const countActiveSql = hasWs
-    ? sql`COUNT(*) FILTER (WHERE ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1))::int`
-    : sql`COUNT(DISTINCT ksp.pin_id) FILTER (WHERE ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1))::int`;
+    ? sql`COUNT(*) FILTER (WHERE ksp.is_displaced = FALSE)::int`
+    : sql`COUNT(DISTINCT ksp.pin_id) FILTER (WHERE ksp.is_displaced = FALSE)::int`;
   const countDispSql = hasWs
     ? sql`COUNT(*) FILTER (WHERE ksp.is_displaced = TRUE)::int`
     : sql`COUNT(DISTINCT ksp.pin_id) FILTER (WHERE ksp.is_displaced = TRUE)::int`;
@@ -86,6 +86,7 @@ export function buildKeywordsFilteredScopeCteSql(
           SUM(CASE WHEN ${parts.effActiveExprSql} = FALSE THEN 1 ELSE 0 END) OVER()::int AS _paused_count`
     : sql`tk.id, ${parts.effActiveExprSql} AS eff_is_active`;
 
+  const folderTopNSql = effectiveSerpTopNSql(sql, { kfiAlias: 'kfi_q', kfAlias: 'kf_q', fallback: null });
   if (hasWs && fId !== null) {
     return sql`
       candidate_kw_ids AS (
@@ -100,7 +101,7 @@ export function buildKeywordsFilteredScopeCteSql(
       kw_folder_cfg AS (
         SELECT
           kfi_q.keyword_id,
-          MAX(COALESCE(kfi_q.serp_top_n, kf_q.serp_top_n)) AS top_n,
+          MAX(${folderTopNSql}) AS top_n,
           BOOL_OR(kfi_q.is_active) AS is_active
         FROM keyword_folder_items kfi_q
         JOIN keyword_folders kf_q ON kf_q.id = kfi_q.folder_id
@@ -124,7 +125,7 @@ export function buildKeywordsFilteredScopeCteSql(
       kw_folder_cfg AS (
         SELECT
           kfi_q.keyword_id,
-          MAX(COALESCE(kfi_q.serp_top_n, kf_q.serp_top_n)) AS top_n,
+          MAX(${folderTopNSql}) AS top_n,
           BOOL_OR(kfi_q.is_active) AS is_active
         FROM keyword_folder_items kfi_q
         JOIN keyword_folders kf_q ON kf_q.id = kfi_q.folder_id
@@ -153,7 +154,7 @@ export function buildKeywordsFilteredScopeCteSql(
     kw_folder_cfg AS (
       SELECT
         kfi_q.keyword_id,
-        MAX(COALESCE(kfi_q.serp_top_n, kf_q.serp_top_n)) AS top_n,
+        MAX(${folderTopNSql}) AS top_n,
         BOOL_OR(kfi_q.is_active) AS is_active
       FROM keyword_folder_items kfi_q
       JOIN keyword_folders kf_q ON kf_q.id = kfi_q.folder_id
@@ -232,7 +233,7 @@ export function buildKeywordsSetBasedPinCountsCtesSql(sql, { effectiveWid = null
   return sql`kw_pin_counts AS (
       SELECT
         ksp.keyword_id,
-        COUNT(DISTINCT ksp.pin_id) FILTER (WHERE ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1))::int AS active_cnt,
+        COUNT(DISTINCT ksp.pin_id) FILTER (WHERE ksp.is_displaced = FALSE)::int AS active_cnt,
         COUNT(DISTINCT ksp.pin_id) FILTER (WHERE ksp.is_displaced = TRUE)::int AS displaced_cnt
       FROM keyword_serp_positions ksp
       WHERE ksp.keyword_id IN (SELECT id FROM filtered_sf)
@@ -291,7 +292,7 @@ async function queryKeywordsScopePinKpis(sql, scopeArgs = {}, prebuiltParts = nu
             WHERE ${parts.statusCondSql}
           )
           SELECT
-            COALESCE(COUNT(DISTINCT (ksp.keyword_id, ksp.pin_id)) FILTER (WHERE ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)), 0)::int AS total_active_pins,
+            COALESCE(COUNT(DISTINCT (ksp.keyword_id, ksp.pin_id)) FILTER (WHERE ksp.is_displaced = FALSE), 0)::int AS total_active_pins,
             COALESCE(COUNT(DISTINCT (ksp.keyword_id, ksp.pin_id)) FILTER (WHERE ksp.is_displaced = TRUE), 0)::int AS total_displaced_pins
           FROM keyword_serp_positions ksp
           JOIN scoped_keywords sk ON sk.id = ksp.keyword_id

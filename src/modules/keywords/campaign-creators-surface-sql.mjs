@@ -167,7 +167,7 @@ export function buildCampaignFiveSurfacePinsSql(sql, { foldersCteAlias = 'eligib
       ON kfi.folder_id = ${efRef}.folder_id AND kfi.workspace_id = ${efRef}.workspace_id AND kfi.is_active = TRUE
     JOIN keyword_serp_positions ksp
       ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id
-     AND ksp.is_displaced IS FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
+     AND ksp.is_displaced IS FALSE
     WHERE ${notIgnoredKspSql} ${kwFilterSql}
     UNION ALL
     SELECT ${efRef}.folder_id, ${efRef}.workspace_id, ksp.pin_id
@@ -233,7 +233,7 @@ function buildWorkspaceActiveDiscoveryPinTuplesSql(sql, {
     JOIN keyword_serp_positions ksp ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id
     WHERE ${notIgnoredSql} ${kfiActiveSql} ${widCond('kfi.workspace_id')} ${fidCond('kfi.folder_id')}
       AND (
-        (ksp.is_displaced IS FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1))
+        ksp.is_displaced IS FALSE
         OR (ksp.is_displaced = TRUE AND ${notDismissedCampaignPinSql(sql, 'kfi.workspace_id', 'kfi.folder_id', 'ksp.pin_id')})
       )`;
 
@@ -244,7 +244,7 @@ function buildWorkspaceActiveDiscoveryPinTuplesSql(sql, {
         FROM workspace_keywords wk
         JOIN keyword_serp_positions ksp ON ksp.workspace_id = wk.workspace_id AND ksp.keyword_id = wk.keyword_id
         WHERE ${notIgnoredSql} ${wkActiveSql} ${widCond('wk.workspace_id')}
-          AND ((ksp.is_displaced IS FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
+          AND ksp.is_displaced IN (FALSE, TRUE)
           AND NOT EXISTS (
             SELECT 1 FROM keyword_folder_items kfi_u
             JOIN keyword_folders kf_u ON kf_u.id = kfi_u.folder_id AND kf_u.workspace_id = kfi_u.workspace_id

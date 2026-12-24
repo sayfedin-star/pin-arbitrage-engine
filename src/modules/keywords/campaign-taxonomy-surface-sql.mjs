@@ -18,20 +18,20 @@ const NULL_RANK_COLS_SQL = (sql) => sql`NULL::int AS active_rank_position, NULL:
 
 function buildSerpSurfaceSelectSql(sql, { eff, kwIdExprSql, fromWhereSql }) {
   const serpCondSql = eff === 'active_serp'
-    ? sql`(ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1))`
-    : sql`(ksp.is_displaced = TRUE OR ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)`;
+    ? sql`(ksp.is_displaced = FALSE)`
+    : sql`(ksp.is_displaced IN (FALSE, TRUE))`;
   return sql`
     SELECT ksp.pin_id,
            CASE
-             WHEN ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1) THEN 'active_serp'::text
+             WHEN ksp.is_displaced = FALSE THEN 'active_serp'::text
              ELSE 'displaced_vault'::text
            END AS surface_name,
            ksp.first_seen_at AS anchor_ts,
            ${kwIdExprSql} AS kw_id,
            CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.rank_position, 0) ELSE NULL::int END AS active_rank_position,
            CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.guest_rank_position, 0) ELSE NULL::int END AS active_guest_rank_position,
-           CASE WHEN ksp.is_displaced = TRUE THEN NULLIF(ksp.last_known_rank, 0) ELSE NULL::int END AS displaced_rank,
-           CASE WHEN ksp.is_displaced = TRUE THEN NULLIF(ksp.last_known_guest_rank, 0) ELSE NULL::int END AS displaced_guest_rank,
+           NULLIF(ksp.last_known_rank, 0) AS displaced_rank,
+           NULLIF(ksp.last_known_guest_rank, 0) AS displaced_guest_rank,
            ksp.auth_last_seen_at,
            ksp.guest_last_seen_at
     ${fromWhereSql}

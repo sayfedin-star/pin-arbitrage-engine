@@ -8,6 +8,7 @@
 import { parseJsonObject } from '../../utils.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
+import { effectiveSerpTopNSql } from '../../lib/sql-guards.mjs';
 import { isPgProgrammingError } from './trends-cache.mjs';
 import { fetchSerpSearchPages } from './serp-crawler-fetch.mjs';
 import { executeZoneASerpAuthBurst } from './serp-crawler-shard-ctx.mjs';
@@ -36,18 +37,20 @@ export function parseCrawlSerpArgs(optionsOrCookie = {}, maybeOptions = {}) {
 }
 
 export async function loadKeywordCrawlContext(sql, { workspaceId, keywordId, explicitFolderId }) {
+  const folderTopNSql = effectiveSerpTopNSql(sql, { kfiAlias: 'kfi', kfAlias: 'kf', fallback: null });
   const [keywordRow] = await sql`
     SELECT
       tk.id, tk.keyword, tk.category,
       tk.interest_id, tk.taxonomy_checked_at,
       COALESCE(
-        (SELECT MAX(COALESCE(kfi.serp_top_n, kf.serp_top_n))
+        (SELECT MAX(${folderTopNSql})
          FROM keyword_folder_items kfi
          JOIN keyword_folders kf ON kf.id = kfi.folder_id
          WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${workspaceId}),
         ws.default_serp_top_n,
         25
       )::int AS target_pin_count,
+      COALESCE(ws.capture_promoted_ads, FALSE) AS capture_promoted_ads,
       (SELECT kfi_n.folder_id
        FROM keyword_folder_items kfi_n
        JOIN keyword_folders kf_n ON kf_n.id = kfi_n.folder_id AND kf_n.workspace_id = kfi_n.workspace_id
@@ -133,52 +136,24 @@ export async function releaseKeywordCrawlLease(sql, { workspaceId, keywordId, ef
   }
 }
 
-function calibrateAdDenseEvictionFloor(baseMin, organicCount, promotedCount, paginationAborted, safeTarget, safePrior = 0) {
-  if (paginationAborted || organicCount === null || organicCount === undefined) return baseMin;
-  const rawOrg = Number(organicCount);
-  const rawPromo = Number(promotedCount);
-  if (!Number.isFinite(rawOrg) || !Number.isFinite(rawPromo)) return baseMin;
-  const org = Math.max(0, Math.round(rawOrg));
-  const promo = Math.max(0, Math.round(rawPromo));
-  const fullnessMin = Math.min(safeTarget, Math.max(15, Math.ceil(safeTarget * 0.60)));
-  if (org >= 1 && promo >= 5 && (org + promo) >= fullnessMin) {
-    const availableSlots = Math.max(1, safeTarget - promo);
-    const ratio = safePrior === 0 ? 0.50 : 0.70;
-    return Math.min(baseMin, Math.max(1, Math.floor(availableSlots * ratio)));
-  }
-  return baseMin;
-}
-
 export function computeDualSerpEvictionThresholds({
   effectiveTarget = 25,
   priorActiveCount = 0,
-  priorGuestCount = 0,
-  authOrganicCount = null,
-  authPromotedCount = 0,
-  guestOrganicCount = null,
-  guestPromotedCount = 0,
-  authPaginationAborted = false,
-  guestPaginationAborted = false
+  priorGuestCount = 0
 } = {}) {
   const safeTarget = Math.max(1, Math.round(Number(effectiveTarget) || 25));
   const safePriorAuth = Math.max(0, Math.round(Number(priorActiveCount) || 0));
   const safePriorGuest = Math.max(0, Math.round(Number(priorGuestCount) || 0));
 
   const expectedCount = safePriorAuth > 0 ? Math.min(safeTarget, safePriorAuth) : safeTarget;
-  const baseMinAuth = safePriorAuth === 0
+  const minRequiredForEviction = safePriorAuth === 0
     ? Math.min(5, safeTarget)
     : Math.min(Math.max(5, Math.floor(expectedCount * 0.70)), Math.max(5, expectedCount));
-  const minRequiredForEviction = calibrateAdDenseEvictionFloor(
-    baseMinAuth, authOrganicCount, authPromotedCount, Boolean(authPaginationAborted), safeTarget, safePriorAuth
-  );
 
   const expectedGuestCount = safePriorGuest > 0 ? Math.min(safeTarget, safePriorGuest) : safeTarget;
-  const baseMinGuest = safePriorGuest === 0
+  const guestMinRequiredForEviction = safePriorGuest === 0
     ? Math.min(5, safeTarget)
     : Math.min(Math.max(5, Math.floor(expectedGuestCount * 0.70)), Math.max(5, expectedGuestCount));
-  const guestMinRequiredForEviction = calibrateAdDenseEvictionFloor(
-    baseMinGuest, guestOrganicCount, guestPromotedCount, Boolean(guestPaginationAborted), safeTarget, safePriorGuest
-  );
 
   return {
     expectedCount,
@@ -199,8 +174,8 @@ export function mergeSearchGuides(authGuides = [], guestGuides = []) {
 }
 
 /**
- * Executes strict 1-Page (`page_size: 25`) Auth + Zero-Cookie Guest (`_auth=0`) Dual-SERP passes
- * (paginating beyond Page 1 only when `targetCount > 25`) and resolves Guest `e1_*` items deterministically.
+ * Executes natural `page_size: 25` Auth + Zero-Cookie Guest (`_auth=0`) Dual-SERP passes with bounded
+ * ad-compensating pagination (`Math.min(4, Math.ceil(targetCount / 25) + 2)`) and resolves Guest `e1_*` items deterministically.
  */
 export async function executeDualSerpPasses(sql, {
   workspaceId, keywordId, keywordText, query, rawCookie,
@@ -212,14 +187,17 @@ export async function executeDualSerpPasses(sql, {
 }) {
   let authFetchRes = null, authPassAttempted = false, authPassSucceeded = false, authLeaseReason = null;
   const authBusyDegraded = false;
-  const strictMaxPages = targetCount <= 25 ? 1 : Math.max(1, Math.min(40, Number(maxPages) || Math.ceil(targetCount / 25)));
+  const defaultMaxPages = Math.min(4, Math.ceil(Math.max(1, Number(targetCount) || 25) / 25) + 2);
+  const strictMaxPages = Number.isFinite(Number(maxPages)) && Number(maxPages) > 0
+    ? Math.min(4, Math.max(1, Math.round(Number(maxPages))))
+    : defaultMaxPages;
   const effectiveCookieSource = cookieSource !== undefined ? String(cookieSource || '').trim() : '';
 
   let guestFetchRes = sharedGuestFetchResult || null, guestPassSucceeded = false, guestFetchErr = null;
   const guestTask = (!skipGuestPass && !guestFetchRes)
     ? fetchSerpSearchPages({
         query, rawCookie: '', mode: 'guest', targetCount,
-        maxPages: targetCount <= 25 ? 1 : Math.min(40, Math.ceil(targetCount / 25)),
+        maxPages: defaultMaxPages,
         excludePromoted, excludeBoardsAndSuggestions, excludeIgnoredPins, ignoredPinSet, skipTopEnrich, onHeartbeat
       }).then((res) => { guestFetchRes = res; }).catch((guestErr) => {
         if (isFatalPgSqlError(guestErr)) throw guestErr;

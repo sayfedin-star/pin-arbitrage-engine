@@ -67,14 +67,21 @@ export function buildRankingKeywordsFromSerp(hubSerpRows = [], kwMap = new Map()
       const authPos = pickFirstPositiveRank(sc.rank_position);
       const guestPos = pickFirstPositiveRank(sc.guest_rank_position);
       const activePos = authPos ?? guestPos;
-      const effDisplaced = isDisplaced || activePos === null;
+      const isGrace = !isDisplaced && activePos === null && (
+        sc.serp_presence === 'grace'
+        || sc.auth_last_miss_date != null
+        || sc.guest_last_miss_date != null
+      );
+      const effDisplaced = isDisplaced || (activePos === null && !isGrace);
       const lastKnownAuth = pickFirstPositiveRank(sc.last_known_rank);
       const lastKnownGuest = pickFirstPositiveRank(sc.last_known_guest_rank);
       const serpPresence = effDisplaced
         ? (sc.serp_presence === 'guest_unresolved' ? 'guest_unresolved' : 'displaced')
-        : (sc.serp_presence && sc.serp_presence !== 'displaced'
-          ? sc.serp_presence
-          : (authPos !== null && guestPos !== null ? 'dual' : (authPos !== null ? 'auth_only' : 'guest_only')));
+        : (isGrace
+          ? 'grace'
+          : (sc.serp_presence && sc.serp_presence !== 'displaced'
+            ? sc.serp_presence
+            : (authPos !== null && guestPos !== null ? 'dual' : (authPos !== null ? 'auth_only' : 'guest_only'))));
 
       return {
         keyword_id: kwId,

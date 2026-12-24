@@ -261,7 +261,7 @@ export function buildPinCampaignMembershipsSql(sql, { wid, pinId } = {}) {
           COALESCE(ksp.crawled_at, ksp.updated_at, ksp.first_seen_at) AS added_at,
           FALSE AS can_remove,
           4 AS priority,
-          COALESCE(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0), 999999) AS rank_sort
+          COALESCE(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0), NULLIF(ksp.last_known_rank, 0), NULLIF(ksp.last_known_guest_rank, 0), 999999) AS rank_sort
         FROM keyword_serp_positions ksp
         JOIN keyword_folder_items kfi ON kfi.workspace_id = ${cleanWid} AND kfi.keyword_id = ksp.keyword_id
         JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = ${cleanWid}
@@ -269,7 +269,6 @@ export function buildPinCampaignMembershipsSql(sql, { wid, pinId } = {}) {
         WHERE ksp.workspace_id = ${cleanWid}
           AND ksp.pin_id = ${cleanPinId}
           AND ksp.is_displaced = FALSE
-          AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
             WHERE kip.workspace_id = ${cleanWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ${cleanPinId}

@@ -105,8 +105,11 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
     ),
     displaced_ksgu_occupants AS (
       UPDATE keyword_serp_guest_unresolved ksgu_occ
-      SET is_displaced = TRUE, last_known_guest_rank = COALESCE(ksgu_occ.guest_rank_position, ksgu_occ.last_known_guest_rank),
-        guest_rank_position = NULL, displaced_date = COALESCE(ksgu_occ.displaced_date, NOW()), updated_at = NOW()
+      SET is_displaced = FALSE,
+        last_known_guest_rank = COALESCE(ksgu_occ.guest_rank_position, ksgu_occ.last_known_guest_rank),
+        guest_rank_position = NULL,
+        guest_last_miss_date = COALESCE(GREATEST(ksgu_occ.guest_last_miss_date, (NOW() AT TIME ZONE 'UTC')::date), (NOW() AT TIME ZONE 'UTC')::date),
+        displaced_date = NULL, updated_at = NOW()
       FROM (
         SELECT ksgu_occ.workspace_id, ksgu_occ.keyword_id, ksgu_occ.image_signature
         FROM keyword_serp_guest_unresolved ksgu_occ
@@ -121,22 +124,20 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
     displaced_ksp_occupants AS (
       UPDATE keyword_serp_positions ksp_occ
       SET
-        last_known_rank = CASE WHEN ksp_occ.rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_auth ca WHERE ca.workspace_id = ksp_occ.workspace_id AND ca.keyword_id = ksp_occ.keyword_id AND ca.slot_rank = ksp_occ.rank_position) THEN COALESCE(ksp_occ.rank_position, ksp_occ.last_known_rank) ELSE ksp_occ.last_known_rank END,
-        rank_position = CASE WHEN ksp_occ.rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_auth ca WHERE ca.workspace_id = ksp_occ.workspace_id AND ca.keyword_id = ksp_occ.keyword_id AND ca.slot_rank = ksp_occ.rank_position) THEN NULL ELSE ksp_occ.rank_position END,
-        last_known_guest_rank = CASE WHEN ksp_occ.guest_rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = ksp_occ.workspace_id AND cg.keyword_id = ksp_occ.keyword_id AND cg.slot_rank = ksp_occ.guest_rank_position) THEN COALESCE(ksp_occ.guest_rank_position, ksp_occ.last_known_guest_rank) ELSE ksp_occ.last_known_guest_rank END,
-        guest_rank_position = CASE WHEN ksp_occ.guest_rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = ksp_occ.workspace_id AND cg.keyword_id = ksp_occ.keyword_id AND cg.slot_rank = ksp_occ.guest_rank_position) THEN NULL ELSE ksp_occ.guest_rank_position END,
-        is_displaced = (
-          (CASE WHEN ksp_occ.rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_auth ca WHERE ca.workspace_id = ksp_occ.workspace_id AND ca.keyword_id = ksp_occ.keyword_id AND ca.slot_rank = ksp_occ.rank_position) THEN NULL ELSE ksp_occ.rank_position END) IS NULL
-          AND (CASE WHEN ksp_occ.guest_rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = ksp_occ.workspace_id AND cg.keyword_id = ksp_occ.keyword_id AND cg.slot_rank = ksp_occ.guest_rank_position) THEN NULL ELSE ksp_occ.guest_rank_position END) IS NULL
-        ),
-        displaced_date = CASE
-          WHEN (CASE WHEN ksp_occ.rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_auth ca WHERE ca.workspace_id = ksp_occ.workspace_id AND ca.keyword_id = ksp_occ.keyword_id AND ca.slot_rank = ksp_occ.rank_position) THEN NULL ELSE ksp_occ.rank_position END) IS NULL
-           AND (CASE WHEN ksp_occ.guest_rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = ksp_occ.workspace_id AND cg.keyword_id = ksp_occ.keyword_id AND cg.slot_rank = ksp_occ.guest_rank_position) THEN NULL ELSE ksp_occ.guest_rank_position END) IS NULL
-          THEN COALESCE(ksp_occ.displaced_date, NOW()) ELSE NULL
-        END,
+        last_known_rank = CASE WHEN locked_ksp.auth_collided THEN COALESCE(ksp_occ.rank_position, ksp_occ.last_known_rank) ELSE ksp_occ.last_known_rank END,
+        rank_position = CASE WHEN locked_ksp.auth_collided THEN NULL ELSE ksp_occ.rank_position END,
+        auth_last_miss_date = CASE WHEN locked_ksp.auth_collided THEN COALESCE(GREATEST(ksp_occ.auth_last_miss_date, (NOW() AT TIME ZONE 'UTC')::date), (NOW() AT TIME ZONE 'UTC')::date) ELSE ksp_occ.auth_last_miss_date END,
+        last_known_guest_rank = CASE WHEN locked_ksp.guest_collided THEN COALESCE(ksp_occ.guest_rank_position, ksp_occ.last_known_guest_rank) ELSE ksp_occ.last_known_guest_rank END,
+        guest_rank_position = CASE WHEN locked_ksp.guest_collided THEN NULL ELSE ksp_occ.guest_rank_position END,
+        guest_last_miss_date = CASE WHEN locked_ksp.guest_collided THEN COALESCE(GREATEST(ksp_occ.guest_last_miss_date, (NOW() AT TIME ZONE 'UTC')::date), (NOW() AT TIME ZONE 'UTC')::date) ELSE ksp_occ.guest_last_miss_date END,
+        is_displaced = FALSE,
+        displaced_date = NULL,
         updated_at = NOW()
       FROM (
-        SELECT ksp_occ.workspace_id, ksp_occ.keyword_id, ksp_occ.pin_id
+        SELECT
+          ksp_occ.workspace_id, ksp_occ.keyword_id, ksp_occ.pin_id,
+          (ksp_occ.rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_auth ca WHERE ca.workspace_id = ksp_occ.workspace_id AND ca.keyword_id = ksp_occ.keyword_id AND ca.slot_rank = ksp_occ.rank_position)) AS auth_collided,
+          (ksp_occ.guest_rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = ksp_occ.workspace_id AND cg.keyword_id = ksp_occ.keyword_id AND cg.slot_rank = ksp_occ.guest_rank_position)) AS guest_collided
         FROM keyword_serp_positions ksp_occ
         WHERE (SELECT COUNT(*) FROM displaced_ksgu_occupants) >= 0
           AND NOT EXISTS (SELECT 1 FROM prepared p_in WHERE p_in.workspace_id = ksp_occ.workspace_id AND p_in.keyword_id = ksp_occ.keyword_id AND p_in.pin_id = ksp_occ.pin_id)
@@ -221,6 +222,10 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
         THEN COALESCE(EXCLUDED.best_guest_rank_at, NOW()) ELSE keyword_serp_positions.best_guest_rank_at
       END,
       vacuum_opportunity_score = COALESCE(EXCLUDED.vacuum_opportunity_score, keyword_serp_positions.vacuum_opportunity_score),
+      missed_auth_days = CASE WHEN EXCLUDED.rank_position IS NOT NULL THEN 0::smallint ELSE keyword_serp_positions.missed_auth_days END,
+      auth_last_miss_date = CASE WHEN EXCLUDED.rank_position IS NOT NULL THEN NULL ELSE keyword_serp_positions.auth_last_miss_date END,
+      missed_guest_days = CASE WHEN EXCLUDED.guest_rank_position IS NOT NULL THEN 0::smallint ELSE keyword_serp_positions.missed_guest_days END,
+      guest_last_miss_date = CASE WHEN EXCLUDED.guest_rank_position IS NOT NULL THEN NULL ELSE keyword_serp_positions.guest_last_miss_date END,
       auth_last_seen_at = CASE WHEN EXCLUDED.rank_position IS NOT NULL THEN COALESCE(EXCLUDED.crawled_at, NOW()) ELSE keyword_serp_positions.auth_last_seen_at END,
       guest_last_seen_at = CASE WHEN EXCLUDED.guest_rank_position IS NOT NULL THEN COALESCE(EXCLUDED.crawled_at, NOW()) ELSE keyword_serp_positions.guest_last_seen_at END,
       crawled_at = COALESCE(EXCLUDED.crawled_at, keyword_serp_positions.crawled_at),
@@ -255,8 +260,8 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
       OR COALESCE(EXCLUDED.vacuum_opportunity_score, keyword_serp_positions.vacuum_opportunity_score) IS DISTINCT FROM keyword_serp_positions.vacuum_opportunity_score
       OR (CASE WHEN EXCLUDED.rank_position IS NOT NULL AND keyword_serp_positions.rank_position IS NOT NULL AND (keyword_serp_positions.auth_last_seen_at IS NULL OR (keyword_serp_positions.auth_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date) THEN keyword_serp_positions.rank_position ELSE keyword_serp_positions.prev_rank_position END) IS DISTINCT FROM keyword_serp_positions.prev_rank_position
       OR (CASE WHEN EXCLUDED.guest_rank_position IS NOT NULL AND keyword_serp_positions.guest_rank_position IS NOT NULL AND (keyword_serp_positions.guest_last_seen_at IS NULL OR (keyword_serp_positions.guest_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date) THEN keyword_serp_positions.guest_rank_position ELSE keyword_serp_positions.prev_guest_rank_position END) IS DISTINCT FROM keyword_serp_positions.prev_guest_rank_position
-      OR (EXCLUDED.rank_position IS NOT NULL AND keyword_serp_positions.auth_last_seen_at IS NULL)
-      OR (EXCLUDED.guest_rank_position IS NOT NULL AND keyword_serp_positions.guest_last_seen_at IS NULL)
+      OR (EXCLUDED.rank_position IS NOT NULL AND (keyword_serp_positions.auth_last_seen_at IS NULL OR keyword_serp_positions.missed_auth_days <> 0 OR keyword_serp_positions.auth_last_miss_date IS NOT NULL))
+      OR (EXCLUDED.guest_rank_position IS NOT NULL AND (keyword_serp_positions.guest_last_seen_at IS NULL OR keyword_serp_positions.missed_guest_days <> 0 OR keyword_serp_positions.guest_last_miss_date IS NOT NULL))
       OR (EXCLUDED.best_auth_rank IS NOT NULL AND (keyword_serp_positions.best_auth_rank IS NULL OR EXCLUDED.best_auth_rank < keyword_serp_positions.best_auth_rank))
       OR (EXCLUDED.best_guest_rank IS NOT NULL AND (keyword_serp_positions.best_guest_rank IS NULL OR EXCLUDED.best_guest_rank < keyword_serp_positions.best_guest_rank))
       OR (EXCLUDED.crawled_at IS DISTINCT FROM keyword_serp_positions.crawled_at AND (keyword_serp_positions.crawled_at IS NULL OR keyword_serp_positions.crawled_at <= NOW() - INTERVAL '15 minutes'));

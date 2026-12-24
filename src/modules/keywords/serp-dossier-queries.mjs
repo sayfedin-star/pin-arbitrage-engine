@@ -55,13 +55,14 @@ export async function queryWorkspaceAnchoredActiveSerpPins(sql, { wid, kid }) {
         ksp.guest_rank_position, ksp.prev_guest_rank_position, ksp.last_known_guest_rank,
         ksp.best_guest_rank, ksp.best_guest_rank_at,
         ksp.guest_seen_count, ksp.guest_first_seen_at, ksp.guest_last_seen_at,
+        ksp.missed_auth_days, ksp.auth_last_miss_date,
+        ksp.missed_guest_days, ksp.guest_last_miss_date,
         ksp.serp_presence, ksp.first_seen_at, ksp.crawled_at, ksp.updated_at,
         ksp.is_displaced, ksp.vacuum_opportunity_score
       FROM keyword_serp_positions ksp
       WHERE ksp.workspace_id = ${wid}
         AND ksp.keyword_id = ${kid}
         AND ksp.is_displaced = FALSE
-        AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
@@ -75,6 +76,8 @@ export async function queryWorkspaceAnchoredActiveSerpPins(sql, { wid, kid }) {
       ksp.guest_rank_position, ksp.prev_guest_rank_position, ksp.last_known_guest_rank,
       ksp.best_guest_rank, ksp.best_guest_rank_at,
       ksp.guest_seen_count, ksp.guest_first_seen_at, ksp.guest_last_seen_at,
+      ksp.missed_auth_days, ksp.auth_last_miss_date,
+      ksp.missed_guest_days, ksp.guest_last_miss_date,
       ksp.serp_presence, ksp.first_seen_at,
       ump.title, COALESCE(ump.clean_domain, '') AS domain, ump.destination_url, ump.image_url,
       ump.pin_status, ump.deleted_at,
@@ -92,7 +95,7 @@ export async function queryWorkspaceAnchoredActiveSerpPins(sql, { wid, kid }) {
     LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, (ksp.first_seen_at AT TIME ZONE 'UTC')::date) AS anchor_date) resolved_anchor ON TRUE
     ${velLateralSql}
     WHERE ${liveMasterPinPredicateSql(sql, 'ump')}
-    ORDER BY COALESCE(ksp.rank_position, ksp.guest_rank_position + 1000) ASC, ksp.guest_rank_position ASC NULLS LAST;
+    ORDER BY COALESCE(ksp.rank_position, ksp.guest_rank_position + 1000, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank, 999) + 2000) ASC, ksp.guest_rank_position ASC NULLS LAST;
   `;
 }
 
@@ -120,7 +123,7 @@ export async function getKeywordUnresolvedGuestPins(sql, { wid, kid }) {
     SELECT
       workspace_id, keyword_id, image_signature,
       guest_rank_position, prev_guest_rank_position, last_known_guest_rank,
-      guest_seen_count, is_displaced, displaced_date,
+      guest_seen_count, missed_guest_days, guest_last_miss_date, is_displaced, displaced_date,
       title, domain, clean_domain, destination_url, image_url,
       creator_username, board_name, save_count, repin_count, dominant_color,
       first_seen_at, last_seen_at
@@ -128,7 +131,7 @@ export async function getKeywordUnresolvedGuestPins(sql, { wid, kid }) {
     WHERE workspace_id = ${wid}
       AND keyword_id = ${kid}
       AND is_displaced = FALSE
-    ORDER BY guest_rank_position ASC NULLS LAST, last_seen_at DESC
+    ORDER BY guest_rank_position ASC NULLS LAST, last_known_guest_rank ASC NULLS LAST, last_seen_at DESC
     LIMIT 100;
   `;
   return (Array.isArray(rows) ? rows : []).map((r) => ({

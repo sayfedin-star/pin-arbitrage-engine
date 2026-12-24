@@ -106,16 +106,12 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     }
 
     const targetCount = resolveEffectiveSerpQuota({
-      explicitMaxPins: options.max_serp_pins,
-      keywordTargetPins: keywordRow.target_pin_count,
-      folderMaxPins: options.folder_serp_top_n ?? null,
-      appSettings
+      explicitMaxPins: options.max_serp_pins, keywordTargetPins: keywordRow.target_pin_count,
+      folderMaxPins: options.folder_serp_top_n ?? null, appSettings
     });
-    const requiredPages = targetCount <= 25 ? 1 : Math.min(40, Math.ceil(targetCount / 25));
+    const defaultMaxPages = Math.min(4, Math.ceil(targetCount / 25) + 2);
     const explicitPages = Number(options.crawl_pages || options.max_pages || 0);
-    const maxPages = targetCount <= 25
-      ? 1
-      : Math.min(40, Math.max(requiredPages, Number.isFinite(explicitPages) && explicitPages > 0 ? Math.floor(explicitPages) : requiredPages));
+    const maxPages = Number.isFinite(explicitPages) && explicitPages > 0 ? Math.min(4, Math.max(1, Math.floor(explicitPages))) : defaultMaxPages;
     const excludePromoted = options.exclude_promoted ?? appSettings.exclude_promoted ?? true;
     const excludeBoardsAndSuggestions = options.exclude_boards_and_suggestions ?? appSettings.exclude_boards_and_suggestions ?? true;
     const excludeIgnoredPins = options.exclude_ignored_pins ?? appSettings.exclude_ignored_pins ?? true;
@@ -290,13 +286,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const priorGuestCount = guestImmediateSnapshots.length + priorActiveKsguCount;
     const effectiveTarget = targetCount || Number(keywordRow.target_pin_count) || Number(appSettings?.default_serp_top_n || 25);
     const { expectedCount, minRequiredForEviction, guestMinRequiredForEviction } = computeDualSerpEvictionThresholds({
-      effectiveTarget, priorActiveCount, priorGuestCount,
-      authOrganicCount: preparedPins.length,
-      authPromotedCount: authFetchRes?.promotedPins?.length || 0,
-      authPaginationAborted: Boolean(authFetchRes?.paginationAbortedByHttp),
-      guestOrganicCount: totalGuestObserved,
-      guestPromotedCount: guestFetchRes?.promotedPins?.length || 0,
-      guestPaginationAborted: Boolean(guestFetchRes?.paginationAbortedByHttp)
+      effectiveTarget, priorActiveCount, priorGuestCount
     });
     const isSuspectedIncompleteCrawl = authPassSucceeded
       ? (preparedPins.length < minRequiredForEviction || Boolean(authFetchRes?.paginationAbortedByHttp))
@@ -304,12 +294,20 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const guestIncomplete = guestPassSucceeded
       ? (totalGuestObserved < guestMinRequiredForEviction || Boolean(guestFetchRes?.paginationAbortedByHttp))
       : true;
+    const authMaxObservedRank = Number(authFetchRes?.maxObservedOrganicRank ?? preparedPins.length);
+    const authCutoffTruncated = Boolean(authPassSucceeded && authFetchRes?.hasMore && authMaxObservedRank < effectiveTarget);
+    const guestMaxObservedRank = Number(guestFetchRes?.maxObservedOrganicRank ?? totalGuestObserved);
+    const guestCutoffTruncated = Boolean(guestPassSucceeded && guestFetchRes?.hasMore && guestMaxObservedRank < effectiveTarget);
+    const capturePromotedAds = keywordRow?.capture_promoted_ads != null
+      ? Boolean(keywordRow.capture_promoted_ads)
+      : (appSettings?.capture_promoted_ads === true);
 
     const droppedOutList = [];
     if (authPassSucceeded && !isSuspectedIncompleteCrawl) {
       for (const s of immediateSnapshots) {
         const pid = String(s.pin_id);
         const dropRank = Number(s.rank_position);
+        if (authCutoffTruncated && Number.isInteger(dropRank) && dropRank > authMaxObservedRank) continue;
         if (!seenPinIds.has(pid) && !ignoredPinSet.has(pid)) {
           droppedOutList.push({ pin_id: pid, rank_position: Number.isInteger(dropRank) && dropRank >= 1 ? dropRank : null });
         }
@@ -341,6 +339,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       hubSerpPayload,
       immediateMap, globalSavesMap, masterCacheMap, isSuspectedIncompleteCrawl, minRequiredForEviction, expectedCount, priorActiveCount,
       authPassRan: authPassSucceeded, guestPassRan: guestPassSucceeded, guestIncomplete, guestMinRequiredForEviction,
+      authMaxObservedRank, authCutoffTruncated, guestMaxObservedRank, guestCutoffTruncated, capturePromotedAds,
       resolvedGuestPins: guestResolution.resolvedGuestPins, unresolvedGuestPins: guestResolution.unresolvedGuestPins,
       guestIngestPins, authPromoted: authFetchRes?.promotedPins || [], guestPromoted: guestFetchRes?.promotedPins || [],
       signatureToPinId: guestResolution.signatureToPinId, authSignatureDict, newbornCaptureEnabled, newbornFolderId, topPin,
