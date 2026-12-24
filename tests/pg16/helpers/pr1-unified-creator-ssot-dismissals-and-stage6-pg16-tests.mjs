@@ -28,12 +28,16 @@ import { refreshFolderSummaryStats } from '../../../src/modules/keywords/folder-
 import { getFolder } from '../../../src/modules/keywords/folders-read.mjs';
 import {
   listFolderCreatorsWithDiscovery,
-  linkCreatorToFolder
+  linkCreatorToFolder,
+  toggleFolderCreatorTracking
 } from '../../../src/modules/keywords/folders-creators.mjs';
 import {
   deleteCompetitor,
   enrollCreatorWorkspaceLink
 } from '../../../src/modules/creators/competitors-seeds-and-admin.mjs';
+import { markCompetitorRemoved404, pruneDeadZeroOneCreators } from '../../../src/modules/creators/competitors-seeds-repo.mjs';
+import { stampCreatorProfileAttemptedBatch } from '../../../src/modules/fanout/creator-metrics-due-sql.mjs';
+import { flushCreatorProfilesChunk } from '../../../scripts/lib/creator-velocity-profile-flush.mjs';
 import { upsertWatchlistItem } from '../../../src/modules/workspaces/watchlist-service.mjs';
 import { sweepOrphanedCreatorsBatch } from '../../../src/modules/workspaces/creator-orphan-reaper.mjs';
 import { probeCreatorsDue } from '../../../src/modules/fanout/fanout-due-probes.mjs';
@@ -87,22 +91,8 @@ async function proveMigration010ContractsOnPg16(sql) {
   const tempWid = await createWs(sql, `mig010-${suffix}`);
   let fid = null;
   try {
-    await sql`
-      UPDATE public.workspace_settings
-      SET extraction_targets = ${jsonbParam(sql, {
-        dismissed_creator_handles: ['@Legacy_WS_One', 'legacy_ws_one', '  @Legacy_WS_Two  ', ''],
-        taxonomy_refresh_days: 14
-      })}
-      WHERE workspace_id = ${tempWid};
-    `;
-    const [folder] = await sql`
-      INSERT INTO public.keyword_folders (workspace_id, name, project_id, metadata)
-      VALUES (${tempWid}, 'PR1 Mig010 Camp', 'default', ${jsonbParam(sql, {
-        dismissed_creators: ['@Legacy_Camp_One', 'legacy_camp_one'],
-        taxonomy_refresh_days: 7
-      })})
-      RETURNING id;
-    `;
+    await sql`UPDATE public.workspace_settings SET extraction_targets = ${jsonbParam(sql, { dismissed_creator_handles: ['@Legacy_WS_One', 'legacy_ws_one', '  @Legacy_WS_Two  ', ''], taxonomy_refresh_days: 14 })} WHERE workspace_id = ${tempWid};`;
+    const [folder] = await sql`INSERT INTO public.keyword_folders (workspace_id, name, project_id, metadata) VALUES (${tempWid}, 'PR1 Mig010 Camp', 'default', ${jsonbParam(sql, { dismissed_creators: ['@Legacy_Camp_One', 'legacy_camp_one'], taxonomy_refresh_days: 7 })}) RETURNING id;`;
     fid = Number(folder.id);
 
     // Double --force replay + idempotent no-op
@@ -316,6 +306,15 @@ async function provePillarBRelationalDismissalsAndWsSymmetryOnPg16(sql) {
     await upsertWatchlistItem(tx, { workspaceId: ws1, entityType: 'creator', entityKey: 'pr1_pb_shared' });
     const wdcWlRem = await tx`SELECT folder_id FROM public.workspace_dismissed_creators WHERE workspace_id = ${ws1} AND username = 'pr1_pb_shared' AND folder_id IS NULL;`;
     assert.equal(wdcWlRem.length, 0, 'upsertWatchlistItem must clear workspace-wide creator dismissal');
+
+    // P2-B1 & P2-B2: Watchlisted creator unlinked from sole folder gets folder dismissal ONLY (0 global NULL row); id+tracked:false when unlinked also dismisses
+    await deleteCompetitor(tx, cpShared.id, { workspaceId: ws1, folderId: f1.id });
+    const wdcWlOnly = await tx`SELECT folder_id FROM public.workspace_dismissed_creators WHERE workspace_id = ${ws1} AND username = 'pr1_pb_shared' ORDER BY folder_id NULLS FIRST;`;
+    assert.deepEqual(wdcWlOnly.map((r) => (r.folder_id === null ? null : Number(r.folder_id))), [Number(f1.id), Number(f2.id)], 'P2-B2: Watchlisted creator must NOT receive NULL global dismissal');
+    await tx`DELETE FROM public.workspace_dismissed_creators WHERE workspace_id = ${ws1} AND folder_id = ${f1.id} AND username = 'pr1_pb_shared';`;
+    await toggleFolderCreatorTracking(tx, f1.id, cpShared.id, { tracked: false, workspaceId: ws1 });
+    const wdcUnlDismiss = await tx`SELECT folder_id FROM public.workspace_dismissed_creators WHERE workspace_id = ${ws1} AND folder_id = ${f1.id} AND username = 'pr1_pb_shared';`;
+    assert.equal(wdcUnlDismiss.length, 1, 'P2-B1: unlinked numeric competitorId tracked:false must persist folder dismissal');
   });
 }
 
@@ -360,6 +359,21 @@ async function provePillarCStage6OrphanSweepOnPg16(sql) {
     assert.equal(live.orphanIds.includes(Number(cpAliveWs2.id)), false);
     const remaining = await tx`SELECT id FROM public.competitor_profiles WHERE id = ANY(${[cpUnowned.id, cpDismissedOnly.id, cpAliveWs2.id]}::int[]);`;
     assert.deepEqual(remaining.map((r) => Number(r.id)), [Number(cpAliveWs2.id)]);
+
+    // P1-C1: Live PG16 execution proof for all 4 username-ASC-locked competitor_profiles batch writers on inverted (id, username) rows
+    const [cpZeta, cpAlpha] = await tx`
+      INSERT INTO public.competitor_profiles (username, display_name, profile_status, monthly_reach, profile_views, last_synced_at) VALUES
+        (${`pr1_lock_zeta_${suffix}`}, 'Zeta', 'active', 0, 0, NOW() - INTERVAL '2 hours'),
+        (${`pr1_lock_alpha_${suffix}`}, 'Alpha', 'active', 0, 0, NOW() - INTERVAL '2 hours')
+      RETURNING id, username;
+    `;
+    const pairIds = [Number(cpZeta.id), Number(cpAlpha.id)];
+    assert.equal(await stampCreatorProfileAttemptedBatch(tx, pairIds), 2);
+    const flushed = await flushCreatorProfilesChunk(tx, [{ competitor_id: pairIds[0], monthly_reach: 12000, profile_views: 25000 }, { competitor_id: pairIds[1], monthly_reach: 15000, profile_views: 30000 }]);
+    assert.equal(flushed.length, 2);
+    assert.equal((await markCompetitorRemoved404(tx, { competitorIds: pairIds, httpStatus: 404 })).tombstoned_count, 2);
+    await tx`UPDATE public.competitor_profiles SET profile_status = 'active', deleted_at = NULL, monthly_reach = 0, profile_views = 0 WHERE id = ANY(${pairIds}::int[]);`;
+    assert.equal((await pruneDeadZeroOneCreators(tx, { competitorIds: pairIds, includeUnsynced: true, deadReason: 'inactive' })).deleted_count, 2);
   });
 }
 

@@ -56,6 +56,13 @@ export async function markCompetitorRemoved404(sql, {
     const sortedIds = [...idSet].sort((a, b) => a - b);
     const basePatch = { http_status: statusCode };
     const updated = await sql`
+      WITH locked AS (
+        SELECT id
+        FROM competitor_profiles
+        WHERE id = ANY(${sortedIds}::int[])
+        ORDER BY username ASC
+        FOR UPDATE
+      )
       UPDATE competitor_profiles AS cp
       SET
         profile_status = 'removed_404',
@@ -69,7 +76,8 @@ export async function markCompetitorRemoved404(sql, {
         metadata = (
           CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END
         ) || ${jsonbParam(sql, basePatch)}
-      WHERE cp.id = ANY(${sortedIds}::int[])
+      FROM locked l
+      WHERE cp.id = l.id
       RETURNING cp.id, cp.username, cp.deleted_at AS removed_at;
     `;
     const rows = Array.isArray(updated) && updated.length > 0
@@ -180,7 +188,7 @@ export async function pruneDeadZeroOneCreators(sql, {
               OR (COALESCE(cp.monthly_reach, 0) = 0 AND COALESCE(cp.profile_views, 0) = 0)
               OR (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
             )
-          ORDER BY cp.id ASC
+          ORDER BY cp.username ASC
           FOR UPDATE;
         `
       : await tx`
@@ -195,7 +203,7 @@ export async function pruneDeadZeroOneCreators(sql, {
               (COALESCE(cp.monthly_reach, 0) = 0 AND COALESCE(cp.profile_views, 0) = 0)
               OR (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
             )
-          ORDER BY cp.id ASC
+          ORDER BY cp.username ASC
           FOR UPDATE;
         `;
 

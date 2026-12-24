@@ -189,7 +189,7 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
     const sync410Sql = createMockSql((q, vals) => {
       if (/FROM competitor_profiles/i.test(q) && /LIMIT 1/i.test(q)) return [{ id: 70, username: 'vanished_brand', monthly_reach: 80000, profile_views: 150000, metadata: {} }];
       if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) {
-        tombstoneCalls.push({ q, stampIso: vals[0], base: unwrapJsonb(vals[1]), ids: vals[2] });
+        tombstoneCalls.push({ q, ids: vals[0], stampIso: vals[1], base: unwrapJsonb(vals[2]) });
         return [{ id: 70, username: 'vanished_brand', removed_at: '2025-12-13T08:00:00.000Z' }];
       }
       return [];
@@ -206,7 +206,7 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
     // syncCompetitorPins tombstones on 404 activity pins without deleting
     const pin404Sql = createMockSql((q, vals) => {
       if (/FROM competitor_profiles/i.test(q)) return [{ id: 71, username: 'pin_gone_brand', monthly_reach: 40000, profile_views: 90000, profile_status: 'active', metadata: {} }];
-      if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) return [{ id: 71, username: 'pin_gone_brand', removed_at: vals[0] }];
+      if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) return [{ id: 71, username: 'pin_gone_brand', removed_at: vals[1] }];
       return [];
     });
     const pinRes = await creatorIngestMod.syncCompetitorPins(pin404Sql, 71, 'pin_gone_brand', { fetchActivityPinsFn: async () => ({ ok: false, status: 404, notFound: true, pins: [] }) });
@@ -216,8 +216,8 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
     const [phase1aTombIds, phase1aPruneIds] = [[], []];
     const phase1aSql = createMockSql((q, vals) => {
       if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) {
-        phase1aTombIds.push(...vals[2]);
-        return vals[2].map((id) => ({ id, username: `c_${id}`, removed_at: '2025-12-13T08:00:00.000Z' }));
+        phase1aTombIds.push(...vals[0]);
+        return vals[0].map((id) => ({ id, username: `c_${id}`, removed_at: '2025-12-13T08:00:00.000Z' }));
       }
       return [];
     });
@@ -270,7 +270,7 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
     await queryActiveCreatorsForDispatch(dispatchSql, { workspaceId: 1 });
     assert.ok(dispatchSql.calls.some((c) => /removed_404/i.test(c.sql) && /fci\.is_active = TRUE/i.test(c.sql)));
 
-    const goneSql = createMockSql((q, vals) => (/UPDATE competitor_profiles AS cp/i.test(q) ? [{ id: 80, username: 'gone80', removed_at: unwrapJsonb(vals[1]).removed_at }] : []));
+    const goneSql = createMockSql((q, vals) => (/UPDATE competitor_profiles AS cp/i.test(q) ? [{ id: 80, username: 'gone80', removed_at: unwrapJsonb(vals[2]).removed_at }] : []));
     assert.equal((await markCompetitorRemoved404(goneSql, { competitorIds: [80], httpStatus: 410 })).tombstoned_count, 1);
     const pGone = await pruneDeadZeroOneCreators(goneSql, { competitorIds: [80], deadReason: 'gone' });
     assert.deepEqual([pGone.deleted_count, pGone.removed_404], [0, true]);

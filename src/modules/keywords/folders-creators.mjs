@@ -98,15 +98,13 @@ export async function unlinkCreatorFromFolder(sql, folderId, competitorId, { wor
               AND (${cleanUser}::text <> '' AND ww.entity_key = ${cleanUser})
           ) AS has_watchlist;
       `;
-      if (!rem?.has_active_folder) {
+      if (!rem?.has_active_folder && !rem?.has_watchlist) {
         if (cleanUser) await dismissCreatorInWorkspace(tx, wid, cleanUser);
-        if (!rem?.has_watchlist) {
-          await tx`
-            UPDATE workspace_creator_tracked_pins
-            SET is_active = FALSE, updated_at = NOW()
-            WHERE workspace_id = ${wid} AND competitor_id = ${numericComp} AND is_active = TRUE;
-          `;
-        }
+        await tx`
+          UPDATE workspace_creator_tracked_pins
+          SET is_active = FALSE, updated_at = NOW()
+          WHERE workspace_id = ${wid} AND competitor_id = ${numericComp} AND is_active = TRUE;
+        `;
       }
       await reapOrphanedCreatorsAfterUnlink(tx, [numericComp], wid);
     }

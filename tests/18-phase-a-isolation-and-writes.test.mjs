@@ -61,12 +61,13 @@ describe('18. Phase A Write Collisions (W1-W4), Wired Columns & Guest Deadlock C
         ];
       }
       if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status\s*=\s*'removed_404'/i.test(q)) {
+        assert.match(q, /ORDER BY username ASC[\s\S]*FOR UPDATE/i);
         assert.match(q, /last_synced_at\s*=\s*NOW\(\)/i);
         assert.match(q, /delta_reach_24h\s*=\s*0/i);
         assert.match(q, /CASE\s+WHEN\s+jsonb_typeof\(cp\.metadata\)\s*=\s*'object'/i);
-        const basePatch = JSON.parse(String(vals[1]?.value ?? vals[1] ?? '{}'));
-        tombstones.push({ basePatch, ids: vals[2] });
-        return (Array.isArray(vals[2]) ? vals[2] : []).map((id) => ({ id, username: `c_${id}`, removed_at: '2026-12-13T00:00:00.000Z' }));
+        const basePatch = JSON.parse(String(vals[2]?.value ?? vals[2] ?? '{}'));
+        tombstones.push({ basePatch, ids: vals[0] });
+        return (Array.isArray(vals[0]) ? vals[0] : []).map((id) => ({ id, username: `c_${id}`, removed_at: '2026-12-13T00:00:00.000Z' }));
       }
       if (/UPDATE competitor_profiles AS cp/i.test(q) && /dead_shell_reason/i.test(q)) {
         assert.match(q, /last_synced_at\s*=\s*NOW\(\)/i, 'Protected watchlisted creator must be stamped with last_synced_at = NOW()');

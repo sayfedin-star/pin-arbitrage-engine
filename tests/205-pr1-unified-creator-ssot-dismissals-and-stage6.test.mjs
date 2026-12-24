@@ -47,6 +47,10 @@ import {
 } from '../src/modules/keywords/folders-creators.mjs';
 import { buildCompetitorSurfaceRoleCtesSql } from '../src/modules/creators/competitors-crud-helpers.mjs';
 import { deleteCompetitor, enrollCreatorWorkspaceLink } from '../src/modules/creators/competitors-seeds-and-admin.mjs';
+import { markCompetitorRemoved404, pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-seeds-repo.mjs';
+import { stampCreatorProfileAttemptedBatch } from '../src/modules/fanout/creator-metrics-due-sql.mjs';
+import { flushCreatorProfilesChunk } from '../scripts/lib/creator-velocity-profile-flush.mjs';
+import { assertFullSweepOrUpgrade } from '../src/routes/creators-dispatch-helpers.mjs';
 import { upsertWatchlistItem } from '../src/modules/workspaces/watchlist-service.mjs';
 import {
   buildFolderNotDismissedCreatorSql,
@@ -276,6 +280,47 @@ describe('205.3 Pillar B — Relational Dismissals, Tx Ordering & Re-Tracking Cl
     const wlClr = wlSql.calls.find((c) => /DELETE FROM workspace_dismissed_creators/i.test(c.sql));
     assert.ok(wlClr && wlClr.inTx && /folder_id IS NULL/i.test(wlClr.sql));
 
+    // P2-B2: Folder-scoped delete/unlink while creator is still watchlisted writes ONLY (ws, fid, handle) and skips global dismissal
+    const folderWlSql = createMockSql((q) => {
+      if (/WITH target AS/i.test(q)) return [{ id: 88, username: 'wl_brand', owned: true, other_workspace_count: 0, has_full_sweep: true }];
+      if (/SELECT id, username FROM competitor_profiles/i.test(q)) return [{ id: 88, username: 'wl_brand' }];
+      if (/AS has_active_folder[\s\S]*AS has_watchlist/i.test(q)) return [{ has_active_folder: false, has_watchlist: true }];
+      return [];
+    });
+    await deleteCompetitor(folderWlSql, 88, { workspaceId: 2, folderId: 10 });
+    const wdcWlCalls = folderWlSql.calls.filter((c) => /INSERT INTO workspace_dismissed_creators/i.test(c.sql));
+    assert.deepEqual(wdcWlCalls.map((c) => c.values), [[2, 10, 'wl_brand']], 'P2-B2: Watchlisted creator must NOT get global (ws, NULL) dismissal on last-folder unlink');
+
+    // P2-B1: POST /api/folders/10/creators { competitor_id, tracked: false } on an UNLINKED creator persists folder dismissal (0 silent no-op)
+    const unlinkedPostSql = createMockSql((q) => {
+      if (/FROM workspaces/i.test(q)) return TWO_WORKSPACES_FIXTURE;
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 10, workspace_id: 2, name: 'Camp 10', metadata: {} }];
+      if (/WITH target AS/i.test(q)) return [{ id: 88, username: 'unlinked_wl_brand', owned: true, other_workspace_count: 0, has_full_sweep: false }];
+      if (/FROM folder_competitor_items/i.test(q)) return [];
+      if (/SELECT username FROM competitor_profiles/i.test(q)) return [{ username: 'unlinked_wl_brand' }];
+      return [];
+    });
+    const postApp = makeTestApp({ sql: unlinkedPostSql });
+    try {
+      const pRes = await postApp.inject({
+        method: 'POST', url: '/api/folders/10/creators', headers: makeWsHeaders(2),
+        payload: { competitor_id: 88, tracked: false }
+      });
+      assert.equal(pRes.statusCode, 200, pRes.body);
+      const dCalls = unlinkedPostSql.calls.filter((c) => /INSERT INTO workspace_dismissed_creators/i.test(c.sql));
+      assert.deepEqual(dCalls.map((c) => c.values), [[2, 10, 'unlinked_wl_brand']], 'P2-B1: id+tracked:false on unlinked creator must persist folder dismissal');
+    } finally {
+      await postApp.close();
+    }
+
+    // P2-C2a: assertFullSweepOrUpgrade with fid===null && !isWatchlisted clears workspace dismissal
+    const upgSql = createMockSql(() => []);
+    await assertFullSweepOrUpgrade(upgSql, {
+      ownedTargets: [{ id: 88, username: 'retracked_brand', hasFullSweep: false, isWatchlisted: false }],
+      body: { upgrade_to_full_sweep: true }, workspaceId: 2, crawlMode: 'sharded_boards', dryRun: false
+    });
+    assert.ok(upgSql.calls.some((c) => /DELETE FROM workspace_dismissed_creators/i.test(c.sql) && /folder_id IS NULL/i.test(c.sql)));
+
     // Also verify listFolderCreatorsWithDiscovery & unlinkCreatorFromFolder use relational dismissal anti-join
     const discMock = createMockSql((q) => (/FROM keyword_folders/i.test(q) ? [{ id: 10, workspace_id: 2, name: 'Camp 10', metadata: {} }] : []));
     await listFolderCreatorsWithDiscovery(discMock, 10, { workspaceId: 2 });
@@ -306,6 +351,18 @@ describe('205.4 Pillar C — Deadlock-Free Lock Ordering, Stage 6 Orphan Sweep &
     await linkSpecificCreatorsToEligibleFoldersSql(s4LinkSql, [{ competitor_id: 10, username: 'alpha' }]);
     assert.match(s4LinkSql.calls[0].sql, /ORDER BY cl\.folder_id ASC, cl\.competitor_id ASC/i);
 
+    // P1-C1: All 4 remaining multi-row competitor_profiles writers lock uniformly via ORDER BY username ASC FOR UPDATE
+    const p1Sql = createMockSql(() => []);
+    await markCompetitorRemoved404(p1Sql, { competitorIds: [50, 10], httpStatus: 404 });
+    await stampCreatorProfileAttemptedBatch(p1Sql, [50, 10]);
+    await flushCreatorProfilesChunk(p1Sql, [{ competitor_id: 50, monthly_reach: 1000 }, { competitor_id: 10, monthly_reach: 2000 }]);
+    await pruneDeadZeroOneCreators(p1Sql, { competitorIds: [50, 10], includeUnsynced: true, deadReason: 'inactive' });
+    await pruneDeadZeroOneCreators(p1Sql, { includeUnsynced: true, deadReason: 'inactive' });
+    for (const c of p1Sql.calls) {
+      assert.match(c.sql, /ORDER BY (?:cp\.)?username ASC[\s\S]*FOR UPDATE/i, `Expected username ASC FOR UPDATE lock in: ${c.sql.slice(0, 120)}`);
+      assert.equal(/ORDER BY (?:cp\.)?id ASC/i.test(c.sql), false, 'Must never lock competitor_profiles by id ASC');
+    }
+
     // sweepOrphanedCreatorsBatch dryRun: 0 writes, limit+1 hasMore probe
     const drySweepSql = createMockSql(() => [{ id: 30 }, { id: 10 }, { id: 20 }]);
     const dryOut = await sweepOrphanedCreatorsBatch(drySweepSql, { limit: 2, dryRun: true });
@@ -322,6 +379,9 @@ describe('205.4 Pillar C — Deadlock-Free Lock Ordering, Stage 6 Orphan Sweep &
     const liveOut = await sweepOrphanedCreatorsBatch(liveSweepSql, { limit: 200, dryRun: false });
     assert.deepEqual(liveOut, { scanned: 2, deleted: 1, orphanIds: [11], hasMore: false });
     assert.ok(liveSweepSql.calls.every((c) => c.inTx === true), 'Live orphan sweep must execute atomically inside runInTx');
+    const recheckCall = liveSweepSql.calls.find((c) => !/FOR UPDATE SKIP LOCKED/i.test(c.sql) && /EXISTS \(SELECT 1 FROM folder_competitor_items/i.test(c.sql));
+    assert.ok(recheckCall, 'Expected post-lock READ COMMITTED re-check query');
+    assert.match(recheckCall.sql, /OR EXISTS \(SELECT 1 FROM active_surface_handles ash WHERE ash\.username = cp\.username\)/i, 'P2-C2b: post-lock re-check must verify active_surface_handles');
     const delCpCall = liveSweepSql.calls.find((c) => /DELETE FROM competitor_profiles WHERE id = ANY/i.test(c.sql));
     assert.deepEqual(delCpCall.values[0], [11], 'Concurrently re-owned creator #22 must be spared');
 

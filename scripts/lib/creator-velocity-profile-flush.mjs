@@ -49,6 +49,24 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
   const boardsExpr = () => targetSql`GREATEST(cp.total_boards, COALESCE(u.total_boards, 0))`;
   const followingExpr = () => targetSql`GREATEST(cp.following_count, COALESCE(u.following_count, 0))`;
   return targetSql`
+    WITH incoming AS (
+      SELECT *
+      FROM jsonb_to_recordset(${jsonbParam(targetSql, rows)}) AS u(
+        competitor_id int, display_name text, avatar_url text, bio text, website_url text,
+        monthly_reach bigint, delta_reach_24h bigint, delta_reach_3d bigint, reach_delta_7d bigint,
+        profile_views bigint, delta_views_24h bigint, delta_views_3d bigint, views_delta_7d bigint,
+        total_pins int, delta_pins_24h int, pins_delta_7d int,
+        total_boards int, delta_boards_24h int, boards_delta_7d int,
+        follower_count int, following_count int, profile_status text, last_pin_at text, meta_update jsonb
+      )
+    ),
+    locked AS (
+      SELECT cp.id
+      FROM competitor_profiles cp
+      JOIN incoming i ON i.competitor_id = cp.id
+      ORDER BY cp.username ASC
+      FOR UPDATE
+    )
     UPDATE competitor_profiles AS cp
     SET
       display_name = COALESCE(NULLIF(u.display_name, ''), cp.display_name),
@@ -66,15 +84,9 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
       last_pin_at = ${lastPinExpr()},
       metadata = ${metaExpr()},
       last_synced_at = NOW(), updated_at = NOW()
-    FROM jsonb_to_recordset(${jsonbParam(targetSql, rows)}) AS u(
-      competitor_id int, display_name text, avatar_url text, bio text, website_url text,
-      monthly_reach bigint, delta_reach_24h bigint, delta_reach_3d bigint, reach_delta_7d bigint,
-      profile_views bigint, delta_views_24h bigint, delta_views_3d bigint, views_delta_7d bigint,
-      total_pins int, delta_pins_24h int, pins_delta_7d int,
-      total_boards int, delta_boards_24h int, boards_delta_7d int,
-      follower_count int, following_count int, profile_status text, last_pin_at text, meta_update jsonb
-    )
-    WHERE cp.id = u.competitor_id
+    FROM locked l
+    JOIN incoming u ON u.competitor_id = l.id
+    WHERE cp.id = l.id
       AND (
         cp.last_synced_at IS NULL OR cp.last_synced_at <= NOW() - INTERVAL '15 minutes'
         OR (

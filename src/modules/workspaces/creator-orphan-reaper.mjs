@@ -185,8 +185,12 @@ export async function sweepOrphanedCreatorsBatch(sql, { limit = DEFAULT_SWEEP_LI
     }
 
     // Fresh post-lock MVCC re-check under READ COMMITTED: subtract any candidate concurrently
-    // enrolled into any ownership table just before FOR UPDATE acquired the row lock.
+    // enrolled into any ownership table OR appearing on any active non-dismissed discovery surface
+    // just before FOR UPDATE acquired the row lock.
     const reownedRows = await tx`
+      WITH active_surface_handles AS MATERIALIZED (
+        ${activeHandlesSql}
+      )
       SELECT cp.id
       FROM competitor_profiles cp
       WHERE cp.id = ANY(${candidateIds}::int[])
@@ -194,6 +198,7 @@ export async function sweepOrphanedCreatorsBatch(sql, { limit = DEFAULT_SWEEP_LI
           EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id AND fci.is_active = TRUE)
           OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND ww.entity_key = cp.username)
           OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = cp.id AND wctp.is_active = TRUE)
+          OR EXISTS (SELECT 1 FROM active_surface_handles ash WHERE ash.username = cp.username)
         );
     `;
     const reownedSet = new Set(extractOrderedPositiveIds(reownedRows));

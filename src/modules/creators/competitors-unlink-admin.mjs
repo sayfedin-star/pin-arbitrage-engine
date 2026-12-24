@@ -167,15 +167,13 @@ export async function deleteCompetitorWithGuard(sql, idOrUsername, options = {},
         }
         if (targetUsername) await dismissCreatorInFolder(tx, wid, fid, targetUsername);
         const rem = await checkRemainingWorkspaceMembershipTx(tx, { wid, targetId, targetUsername: targetUsername || '' });
-        if (!rem.hasActiveFolder) {
+        if (!rem.hasActiveFolder && !rem.hasWatchlist) {
           if (targetUsername) await dismissCreatorInWorkspace(tx, wid, targetUsername);
-          if (!rem.hasWatchlist) {
-            await tx`
-              UPDATE workspace_creator_tracked_pins
-              SET is_active = FALSE, updated_at = NOW()
-              WHERE workspace_id = ${wid} AND competitor_id = ${targetId} AND is_active = TRUE;
-            `;
-          }
+          await tx`
+            UPDATE workspace_creator_tracked_pins
+            SET is_active = FALSE, updated_at = NOW()
+            WHERE workspace_id = ${wid} AND competitor_id = ${targetId} AND is_active = TRUE;
+          `;
         }
         const reaped = await reapOrphanedCreatorsAfterUnlink(tx, [targetId], wid);
         purged = reaped.includes(targetId);
