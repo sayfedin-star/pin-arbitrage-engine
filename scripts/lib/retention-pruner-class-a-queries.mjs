@@ -1,9 +1,11 @@
 /**
  * scripts/lib/retention-pruner-class-a-queries.mjs
  *
- * Layer-6a Pure-SQL Class A (Ephemeral TTL Caches & Intake Tokens) Retention Helpers (`<= 210 NL`, 0 SCCs).
+ * Layer-6a Pure-SQL Class A (Ephemeral TTL Caches, Intake Tokens & 30d SERP Ephemerals) Retention Helpers.
  * Called exclusively by `scripts/lib/retention-pruner.mjs` on every global sweep regardless of `retention_enabled`.
  */
+
+export const EPHEMERAL_SERP_RETENTION_DAYS = 30;
 
 export function deleteExpiredTrendsCacheBatch(sql, { lim = 5000 }) {
   return sql`
@@ -174,5 +176,136 @@ export function pruneTrackedKeywordIntakeMetaBatch(sql, { intakeBatchDays, lim =
     FROM cleaned cl
     WHERE target.id = cl.id
     RETURNING target.id;
+  `;
+}
+
+/**
+ * Class A unconditional 30-day TTL pruner for displaced `keyword_serp_guest_unresolved` rows.
+ * Leads every per-workspace probe with `ksgu.workspace_id = w.id` (`WS1 === WSN`) so PG16
+ * hits partial index `idx_ksgu_displaced_retention (workspace_id, displaced_date, last_seen_at)
+ * WHERE is_displaced = TRUE` directly with zero full-table scans and zero implicit casts
+ * (`displaced_date` and `last_seen_at` are both `TIMESTAMPTZ`).
+ */
+export function deleteDisplacedGuestUnresolvedBatch(
+  sql,
+  { ttlDays = EPHEMERAL_SERP_RETENTION_DAYS, lim = 5000, dryRun = false } = {}
+) {
+  const days = Math.max(1, Math.trunc(Number(ttlDays) || EPHEMERAL_SERP_RETENTION_DAYS));
+  if (dryRun) {
+    return sql`
+      SELECT COALESCE(SUM(d.cnt), 0)::int AS cnt
+      FROM (SELECT id FROM workspaces ORDER BY id ASC) w
+      JOIN LATERAL (
+        SELECT (
+          (
+            SELECT COUNT(*)::int
+            FROM keyword_serp_guest_unresolved ksgu
+            WHERE ksgu.workspace_id = w.id
+              AND ksgu.is_displaced = TRUE
+              AND ksgu.displaced_date < NOW() - (${days}::int * INTERVAL '1 day')
+          )
+          +
+          (
+            SELECT COUNT(*)::int
+            FROM keyword_serp_guest_unresolved ksgu
+            WHERE ksgu.workspace_id = w.id
+              AND ksgu.is_displaced = TRUE
+              AND ksgu.displaced_date IS NULL
+              AND ksgu.last_seen_at < NOW() - (${days}::int * INTERVAL '1 day')
+          )
+        ) AS cnt
+      ) d ON TRUE;
+    `;
+  }
+  return sql`
+    WITH doomed AS (
+      SELECT d.workspace_id, d.keyword_id, d.image_signature
+      FROM (SELECT id FROM workspaces ORDER BY id ASC) w
+      JOIN LATERAL (
+        (
+          SELECT ksgu.workspace_id, ksgu.keyword_id, ksgu.image_signature
+          FROM keyword_serp_guest_unresolved ksgu
+          WHERE ksgu.workspace_id = w.id
+            AND ksgu.is_displaced = TRUE
+            AND ksgu.displaced_date < NOW() - (${days}::int * INTERVAL '1 day')
+          ORDER BY ksgu.displaced_date ASC
+          LIMIT ${lim}
+        )
+        UNION ALL
+        (
+          SELECT ksgu.workspace_id, ksgu.keyword_id, ksgu.image_signature
+          FROM keyword_serp_guest_unresolved ksgu
+          WHERE ksgu.workspace_id = w.id
+            AND ksgu.is_displaced = TRUE
+            AND ksgu.displaced_date IS NULL
+            AND ksgu.last_seen_at < NOW() - (${days}::int * INTERVAL '1 day')
+          ORDER BY ksgu.last_seen_at ASC
+          LIMIT ${lim}
+        )
+        LIMIT ${lim}
+      ) d ON TRUE
+      LIMIT ${lim}
+    )
+    DELETE FROM keyword_serp_guest_unresolved target
+    USING doomed d
+    WHERE target.workspace_id = d.workspace_id
+      AND target.keyword_id = d.keyword_id
+      AND target.image_signature = d.image_signature
+      AND target.is_displaced = TRUE
+      AND (
+        target.displaced_date < NOW() - (${days}::int * INTERVAL '1 day')
+        OR (target.displaced_date IS NULL AND target.last_seen_at < NOW() - (${days}::int * INTERVAL '1 day'))
+      )
+    RETURNING target.image_signature;
+  `;
+}
+
+/**
+ * Class A unconditional 30-day TTL pruner for inactive `keyword_serp_promoted_pins` rows.
+ * Leads every per-workspace probe with `kspp.workspace_id = w.id` (`WS1 === WSN`) so PG16
+ * hits partial index `idx_kspp_inactive_retention (workspace_id, last_seen_at)
+ * WHERE is_active_latest = FALSE` directly with zero full-table scans (`last_seen_at` is `TIMESTAMPTZ`).
+ */
+export function deleteInactivePromotedPinsBatch(
+  sql,
+  { ttlDays = EPHEMERAL_SERP_RETENTION_DAYS, lim = 5000, dryRun = false } = {}
+) {
+  const days = Math.max(1, Math.trunc(Number(ttlDays) || EPHEMERAL_SERP_RETENTION_DAYS));
+  if (dryRun) {
+    return sql`
+      SELECT COALESCE(SUM(d.cnt), 0)::int AS cnt
+      FROM (SELECT id FROM workspaces ORDER BY id ASC) w
+      JOIN LATERAL (
+        SELECT COUNT(*)::int AS cnt
+        FROM keyword_serp_promoted_pins kspp
+        WHERE kspp.workspace_id = w.id
+          AND kspp.is_active_latest = FALSE
+          AND kspp.last_seen_at < NOW() - (${days}::int * INTERVAL '1 day')
+      ) d ON TRUE;
+    `;
+  }
+  return sql`
+    WITH doomed AS (
+      SELECT d.workspace_id, d.keyword_id, d.ad_identity_key
+      FROM (SELECT id FROM workspaces ORDER BY id ASC) w
+      JOIN LATERAL (
+        SELECT kspp.workspace_id, kspp.keyword_id, kspp.ad_identity_key
+        FROM keyword_serp_promoted_pins kspp
+        WHERE kspp.workspace_id = w.id
+          AND kspp.is_active_latest = FALSE
+          AND kspp.last_seen_at < NOW() - (${days}::int * INTERVAL '1 day')
+        ORDER BY kspp.last_seen_at ASC
+        LIMIT ${lim}
+      ) d ON TRUE
+      LIMIT ${lim}
+    )
+    DELETE FROM keyword_serp_promoted_pins target
+    USING doomed d
+    WHERE target.workspace_id = d.workspace_id
+      AND target.keyword_id = d.keyword_id
+      AND target.ad_identity_key = d.ad_identity_key
+      AND target.is_active_latest = FALSE
+      AND target.last_seen_at < NOW() - (${days}::int * INTERVAL '1 day')
+    RETURNING target.ad_identity_key;
   `;
 }
