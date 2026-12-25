@@ -8,7 +8,7 @@
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { STANDALONE_TREE_KEY, matchesTaxonomyBranch, resolveRowTaxonomyBranch } from '../../domain/taxonomy-tree.mjs';
+import { STANDALONE_TREE_KEY, matchesTaxonomyBranch } from '../../domain/taxonomy-tree.mjs';
 import { parseStrictPositiveInt, toNullableNumber } from '../../lib/validators.mjs';
 import { enforceTaxonomyRoomWireBudget } from '../../lib/wire-budget.mjs';
 import {
@@ -221,8 +221,11 @@ export async function getScopedTaxonomyIntelligence(sql, {
     buildTaxonomySwrOptions({ scope, forceRefresh: refresh, label: `${scope}:${fid ?? kid}:${cleanSurface}` })
   );
 
-  if (cleanSurface !== 'all' && !refresh) {
-    const allCacheKey = buildScopedBaseCacheKey({ scope, wid, fid, kid, cleanSurface: 'all', includeRelated: scopeCfg.includeRelated });
+  const allCacheKey = cleanSurface !== 'all'
+    ? buildScopedBaseCacheKey({ scope, wid, fid, kid, cleanSurface: 'all', includeRelated: scopeCfg.includeRelated })
+    : null;
+
+  if (allCacheKey && !refresh) {
     scheduleTaxonomyBaseWarmup(sql, {
       cacheKey: allCacheKey,
       scope,
@@ -237,6 +240,17 @@ export async function getScopedTaxonomyIntelligence(sql, {
     tree, q, tab, tabPage, tabLimit, tabSort, pairsMode
   });
 
+  const liveAllTotalSlugs = (isCamp && allCacheKey)
+    ? scopedTaxonomyCache.get(allCacheKey)?.telemetry?.campaign_total_unique_slugs
+    : null;
+  const telemetry = {
+    ...baseState.telemetry,
+    ...(Number.isInteger(liveAllTotalSlugs) && liveAllTotalSlugs >= 0
+      ? { campaign_total_unique_slugs: liveAllTotalSlugs }
+      : {}),
+    include_related_source: scopeCfg.includeRelatedSource
+  };
+
   const wirePayload = {
     success: true,
     ...(isCamp ? { folder_id: fid } : { keyword_id: kid }),
@@ -246,7 +260,7 @@ export async function getScopedTaxonomyIntelligence(sql, {
     include_related_source: scopeCfg.includeRelatedSource,
     surface_counts: baseState.surface_counts,
     ...(isCamp ? {} : { summary: baseState.summary }),
-    telemetry: { ...baseState.telemetry, include_related_source: scopeCfg.includeRelatedSource },
+    telemetry,
     category_capsules: baseState.category_capsules,
     tabs,
     ...(isCamp ? {} : { last_updated_at: baseState.last_updated_at })
@@ -330,15 +344,15 @@ export async function getScopedTaxonomyPins(sql, {
     const outMode = isZeroAnnMode ? 'zero_annotations' : (isUnmappedMode ? 'unmapped' : (isTreeMode ? (isCamp ? 'tree' : 'branch') : cleanMode));
 
     if (isUnmappedMode && rawCleanTags.length === 0 && !rawCleanTerm) {
-      const unmappedSlugs = (cachedBase?.baseRows || []).filter((r) => r.slug && r.taxonomy_status !== 'mapped').map((r) => r.slug);
+      const unmappedSlugs = Array.isArray(cachedBase?.unmappedSlugs) ? cachedBase.unmappedSlugs : [];
       if (unmappedSlugs.length === 0) return wrapResult([], 0, 'unmapped');
       queryTags = unmappedSlugs; queryMode = 'any'; matchSlugSet = new Set(unmappedSlugs);
     } else if (!isZeroAnnMode && rawCleanTags.length === 0 && rawCleanTerm) {
       queryTags = termSlug ? [termSlug] : []; queryMode = cleanMode === 'modifier' ? 'modifier' : 'any';
       matchSlugSet = termSlug ? new Set([termSlug]) : new Set();
     } else if (isTreeMode) {
-      const branchSlugs = (cachedBase?.baseRows || [])
-        .filter((row) => row.slug && matchesTaxonomyBranch(resolveRowTaxonomyBranch(row), cleanTree, { isStandalone: row.is_standalone }))
+      const branchSlugs = (cachedBase?.studioFull?.fullTopInterests || [])
+        .filter((row) => row.slug && matchesTaxonomyBranch(row.branch || '', cleanTree, { isStandalone: row.is_standalone === true }))
         .map((row) => row.slug);
       if (branchSlugs.length === 0) return wrapResult([], 0, outMode);
       queryTags = branchSlugs; queryMode = 'any'; matchSlugSet = new Set(branchSlugs);

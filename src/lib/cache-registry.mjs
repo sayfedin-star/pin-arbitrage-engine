@@ -114,7 +114,7 @@ export const crossoverSummaryCache = reg(
 );
 export const scopedTaxonomyCache = reg(
   'scopedTaxonomyCache',
-  { maxEntries: 120, maxBytes: 32 * MB, defaultTtlMs: SCOPED_TAXONOMY_TTL_MS, defaultStaleMs: SCOPED_TAXONOMY_STALE_MS },
+  { maxEntries: 120, maxBytes: 96 * MB, defaultTtlMs: SCOPED_TAXONOMY_TTL_MS, defaultStaleMs: SCOPED_TAXONOMY_STALE_MS },
   { scope: 'taxonomy', epochScopes: ['taxonomy', 'folders', 'keywords', 'newborn'], scopeResolver: resolveScopedTaxonomyKeyEpochScopes, workspaceScoped: true, folderScoped: true, keywordScoped: true }
 );
 export const scopedTaxonomyPinsCache = reg(
