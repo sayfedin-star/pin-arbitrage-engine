@@ -289,16 +289,12 @@ export function buildCrossoverBaseFlagsExprSql(sql, { livePinSql }) {
     blockTodayAnchor: true
   }));
   const fastSaveVelFrag = makeRawSqlFragment(sql, buildFastUmpVelocityExprSql({
-    countExpr: 'ump.save_count',
-    velExpr: 'ump.daily_save_velocity',
-    deltaExpr: 'ump.delta_saves_24h',
-    outputType: 'double precision'
+    countExpr: 'ump.save_count', velExpr: 'ump.daily_save_velocity', deltaExpr: 'ump.delta_saves_24h',
+    lastScrapedAtExpr: 'ump.last_scraped_at', outputType: 'double precision'
   }));
   const fastRepinVelFrag = makeRawSqlFragment(sql, buildFastUmpVelocityExprSql({
-    countExpr: 'ump.repin_count',
-    velExpr: 'ump.daily_repin_velocity',
-    deltaExpr: 'ump.delta_repins_24h',
-    outputType: 'bigint'
+    countExpr: 'ump.repin_count', velExpr: 'ump.daily_repin_velocity', deltaExpr: 'ump.delta_repins_24h',
+    lastScrapedAtExpr: 'ump.last_scraped_at', outputType: 'bigint'
   }));
 
   return sql`

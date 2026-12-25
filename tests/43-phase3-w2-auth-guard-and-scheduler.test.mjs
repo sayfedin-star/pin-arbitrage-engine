@@ -173,7 +173,7 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
     ));
     const modeA = await runKeywordFleetDispatch({ sql: sweepSql, env: { WORKSPACE_ID: '1', DYNAMIC_SHARD_SIZING: 'true' } });
     const serpTasksA = modeA.phase1aMatrixTasks.filter((t) => String(t.serp_keyword_ids || '').length > 0);
-    assert.deepEqual([modeA.taskCount, serpTasksA.length, 'all_serp_keyword_ids' in modeA.phase1aMatrixTasks[0], modeA.matrixTasks.length], [1, 1, false, 1]);
+    assert.deepEqual([modeA.taskCount, serpTasksA.length, 'all_serp_keyword_ids' in modeA.phase1aMatrixTasks[0], modeA.matrixTasks.length], [5, 1, false, 5]);
     assert.deepEqual(serpTasksA.flatMap((t) => t.serp_keyword_ids.split(',').map(Number)).sort((a, b) => a - b), twentyKeywords.map((k) => k.id));
 
     const folderSql = createMockSql((q) => (
@@ -185,7 +185,7 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
                 : []
     ));
     const modeC = await runKeywordFleetDispatch({ sql: folderSql, env: { FOLDER_ID: '19', WORKSPACE_ID: '2', DYNAMIC_SHARD_SIZING: 'true', RUN_KEYWORD_EXPANSION: 'false' } });
-    assert.deepEqual([modeC.taskCount, modeC.phase1aMatrixTasks.filter((t) => t.serp_keyword_ids).length, modeC.phase1aMatrixTasks[0].serp_keyword_ids.split(',').length, 'all_serp_keyword_ids' in modeC.phase1aMatrixTasks[0]], [2, 1, 20, false]);
+    assert.deepEqual([modeC.taskCount, modeC.phase1aMatrixTasks.filter((t) => t.serp_keyword_ids).length, modeC.phase1aMatrixTasks[0].serp_keyword_ids.split(',').length, 'all_serp_keyword_ids' in modeC.phase1aMatrixTasks[0]], [10, 1, 20, false]);
   });
 
   it('refreshes resolveSerpCookieForKeyword on 15s TTL, coordinates lease in runPhase1ASerpHarvestForKeyword, and guards cluster-intel-http', async () => {

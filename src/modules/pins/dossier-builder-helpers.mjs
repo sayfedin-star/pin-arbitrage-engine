@@ -6,6 +6,7 @@
  */
 
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
+import { MAX_24H_VELOCITY_STALENESS_DAYS } from '../../lib/hydration-sql.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence-titles.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal } from '../../domain/pin-format.mjs';
@@ -18,6 +19,8 @@ import {
 } from '../../domain/wire-sanitizer.mjs';
 import {
   decodeOptionalText,
+  formatUtcDate,
+  repoSafeIsoDate,
   normalizeMetadata,
   sanitizeDossierSnapMeta,
   normalizeVisualAnnotations,
@@ -27,10 +30,28 @@ import {
 import { projectCanonicalDailyRow } from './dossier-trajectory.mjs';
 import { buildEmptyRelatedPinsContext } from './dossier-related.mjs';
 import {
+  diffUtcDaysStr,
   buildPostAnchorDailySeries,
   compute24hSaveAndRepinVelocities,
   computeSaveWindowGain
 } from './dossier-velocity-helpers.mjs';
+
+export function resolveLatestSerpCrawledAt(hubSerpRows = []) {
+  let maxMs = -Infinity;
+  let bestIso = null;
+  for (const sr of (Array.isArray(hubSerpRows) ? hubSerpRows : [])) {
+    for (const raw of [sr?.crawled_at, sr?.auth_last_seen_at, sr?.guest_last_seen_at]) {
+      const iso = repoSafeIsoDate(raw);
+      if (!iso) continue;
+      const ms = Date.parse(iso);
+      if (Number.isFinite(ms) && ms > maxMs) {
+        maxMs = ms;
+        bestIso = iso;
+      }
+    }
+  }
+  return bestIso;
+}
 
 function parseRangeDays(range) {
   if (!range || String(range).trim().toLowerCase() === 'all') return null;
@@ -184,7 +205,15 @@ export function resolveDossierMasterAndSerp({ pin, serpRows, newbornContextRow, 
   };
 }
 
-export function computeDossierVelocityMetrics({ masterRecord, dailyRows, hubSerpRows, anchorIso, isTombstoned = false }) {
+export function computeDossierVelocityMetrics({
+  masterRecord,
+  dailyRows,
+  hubSerpRows,
+  anchorIso,
+  isTombstoned = false,
+  dbTodayUtc = null,
+  referenceNow = null
+}) {
   const pickNullableNum = (...vals) => {
     const nums = vals.filter((v) => v !== null && v !== undefined && String(v).trim() !== '' && Number.isFinite(Number(v))).map(Number);
     return nums.length > 0 ? Math.max(0, ...nums) : null;
@@ -192,14 +221,21 @@ export function computeDossierVelocityMetrics({ masterRecord, dailyRows, hubSerp
   const byDayDesc = buildPostAnchorDailySeries(dailyRows);
   const distinctDays = byDayDesc.length;
   const isDay1Baseline = distinctDays <= 1;
-  const masterOrHubVel = Number(masterRecord?.daily_save_velocity || hubSerpRows[0]?.daily_save_velocity || 0);
   const latestSnapDateStr = byDayDesc[0]?.snapshot_date || (dailyRows[0]?.snapshot_date ? String(dailyRows[0].snapshot_date).slice(0, 10) : null);
   const latestSnapMs = latestSnapDateStr ? Date.parse(`${latestSnapDateStr}T00:00:00Z`) : NaN;
-  const refNowRaw = masterRecord?.updated_at || hubSerpRows[0]?.crawled_at || hubSerpRows[0]?.updated_at || null;
-  const refNowMs = refNowRaw ? Date.parse(refNowRaw) : Date.now();
-  const isTrajectoryStale24h = Boolean(
-    Number.isFinite(latestSnapMs) && Number.isFinite(refNowMs) && ((refNowMs - latestSnapMs) / 86400000) > 2.5 && masterOrHubVel <= 0
-  );
+  const explicitRefDateStr = formatUtcDate(referenceNow) || formatUtcDate(dbTodayUtc);
+  let refUtcDateStr = explicitRefDateStr;
+  if (!refUtcDateStr) {
+    const candidates = [
+      formatUtcDate(masterRecord?.last_scraped_at),
+      formatUtcDate(masterRecord?.updated_at),
+      formatUtcDate(resolveLatestSerpCrawledAt(hubSerpRows)),
+      formatUtcDate(hubSerpRows[0]?.updated_at),
+      latestSnapDateStr
+    ].filter(Boolean);
+    refUtcDateStr = candidates.sort().at(-1) || null;
+  }
+  const refNowMs = refUtcDateStr ? Date.parse(`${refUtcDateStr}T00:00:00Z`) : Date.now();
   const anchorMs = anchorIso ? Date.parse(`${anchorIso}T00:00:00Z`) : NaN;
   const earliestSnapDateStr = byDayDesc.length > 0 ? byDayDesc[byDayDesc.length - 1].snapshot_date : null;
   const earliestSnapMs = earliestSnapDateStr ? Date.parse(`${earliestSnapDateStr}T00:00:00Z`) : NaN;
@@ -217,6 +253,14 @@ export function computeDossierVelocityMetrics({ masterRecord, dailyRows, hubSerp
   const saveDaysDesc = byDayDesc.filter((d) => d.save_count !== null);
   const repinDaysDesc = byDayDesc.filter((d) => d.repin_count !== null);
 
+  const isSaveStale24h = Boolean(
+    saveDaysDesc.length >= 2 && refUtcDateStr && diffUtcDaysStr(refUtcDateStr, saveDaysDesc[0].snapshot_date) > MAX_24H_VELOCITY_STALENESS_DAYS
+  );
+  const isRepinStale24h = Boolean(
+    repinDaysDesc.length >= 2 && refUtcDateStr && diffUtcDaysStr(refUtcDateStr, repinDaysDesc[0].snapshot_date) > MAX_24H_VELOCITY_STALENESS_DAYS
+  );
+  const isTrajectoryStale24h = isSaveStale24h;
+
   const {
     resolvedDailySaveVelocity,
     resolvedDeltaSaves24h,
@@ -229,7 +273,8 @@ export function computeDossierVelocityMetrics({ masterRecord, dailyRows, hubSerp
         creativeSaves,
         creativeRepins,
         pinCreatedAt,
-        isTrajectoryStale24h
+        isSaveStale24h,
+        isRepinStale24h
       })
     : {
         resolvedDailySaveVelocity: null,
@@ -251,6 +296,7 @@ export function computeDossierVelocityMetrics({ masterRecord, dailyRows, hubSerp
     pickNullableNum,
     isDay1Baseline,
     isTrajectoryStale24h,
+    isRepinStale24h,
     computeWindowGain,
     resolvedDailySaveVelocity,
     resolvedDailyRepinVelocity,
@@ -278,8 +324,12 @@ export function buildDossierRelatedPinsPayload(relatedPinsContext, cleanPinId) {
 
 export function postProcessSanitizedDossier(sanitized, range) {
   if (sanitized?.creative) {
+    const repinStale = Boolean(sanitized.creative._repinStale24h);
     if ('_trajectoryStale24h' in sanitized.creative) {
       delete sanitized.creative._trajectoryStale24h;
+    }
+    if ('_repinStale24h' in sanitized.creative) {
+      delete sanitized.creative._repinStale24h;
     }
     const isDeleted = Boolean(sanitized.creative.is_deleted === true || isPinTombstoned(sanitized.creative));
     const headRow = Array.isArray(sanitized?.trajectory?.daily_rows) ? sanitized.trajectory.daily_rows[0] : null;
@@ -296,6 +346,9 @@ export function postProcessSanitizedDossier(sanitized, range) {
         sanitized.creative.daily_repin_velocity = 0;
         if (sanitized.creative.delta_saves_24h !== null) sanitized.creative.delta_saves_24h = 0;
         if (sanitized.creative.delta_repins_24h !== null) sanitized.creative.delta_repins_24h = 0;
+      } else if (repinStale) {
+        sanitized.creative.daily_repin_velocity = null;
+        sanitized.creative.delta_repins_24h = null;
       } else if (headRow.is_repin_hydration_jump) {
         sanitized.creative.daily_repin_velocity = 0;
         if (sanitized.creative.delta_repins_24h !== null) sanitized.creative.delta_repins_24h = 0;

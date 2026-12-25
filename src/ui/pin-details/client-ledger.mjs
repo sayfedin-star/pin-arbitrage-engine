@@ -6,6 +6,24 @@
 export function getPinDetailsClientLedgerMembers() {
   return `        latestSnapshot() { return this.dossier?.trajectory?.daily_rows?.[0] || null; },
 
+        latestSerpCrawledDate() {
+          const raw = this.dossier?.dual_serp?.last_crawled_at;
+          if (!raw) return '';
+          const m = String(raw).trim().match(/^(\d{4}-\d{2}-\d{2})/);
+          if (m) return m[1];
+          const dt = new Date(raw);
+          return isNaN(dt.getTime()) ? '' : dt.toISOString().slice(0, 10);
+        },
+
+        serpAheadOfMetricsNotice() {
+          const serpDate = this.latestSerpCrawledDate();
+          if (!serpDate) return '';
+          const snapDate = String(this.latestSnapshot()?.snapshot_date || '').slice(0, 10);
+          if (!snapDate) return 'SERP crawled ' + serpDate + ' · Metrics pending sync';
+          if (serpDate > snapDate) return 'SERP crawled ' + serpDate + ' · Metrics as of ' + snapDate;
+          return '';
+        },
+
         chronologicalSnapshots() {
           const dayMap = new Map();
           for (const s of (this.dossier?.trajectory?.daily_rows || [])) {

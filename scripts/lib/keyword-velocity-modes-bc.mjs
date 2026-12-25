@@ -64,8 +64,10 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
     allKeywordIdsInput = [], velocityKeywordIdsInput = allKeywordIdsInput, allSerpKeywordIdsInput = [],
     scopedKeywordIdsInput = [], targetKeywordIdsInput = [],
     runExpansion = false, expansionKeywordIdsInput = [], expansionCountry = 'US', scopedKeywordsEnv = false,
-    cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest, softWallClockMs = null, manifestKey = ''
+    cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest, softWallClockMs = null, manifestKey = '',
+    targetUtcDate = null, shardSalt = null, dueMod20Buckets = null, pidgetsCooldownState = null
   } = cfg;
+  const shardOpts = shardSalt ? { shardSalt, activeBuckets: dueMod20Buckets } : null;
   const runPhase1A = fleetPhase !== 'phase1b';
   const runPhase1B = fleetPhase !== 'phase1a';
 
@@ -150,7 +152,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
   const phase1bRetryOpts = { maxRetries: 2, baseDelayMs: 1500, maxDelayMs: 6000, retryOnStatementTimeout: true };
   const { bypassSameDaySkip } = resolvePhase1BForceFlags(cfg);
   const retryConfig = await resolvePhase1BEmptyAnnotationRetryConfig(sql, { workspaceId: effectiveFolderWid, logPrefix: '[Mode C]' });
-  const duePredicateSql = phase1bDuePinPredicateSql(phase1bSql, { alias: 'ump', bypassSameDaySkip, ...retryConfig });
+  const duePredicateSql = phase1bDuePinPredicateSql(phase1bSql, { alias: 'ump', bypassSameDaySkip, targetUtcDate, ...retryConfig });
 
   let allPins = await withDbRetry(() => phase1bSql`
     WITH scoped_folder_ksp AS MATERIALIZED (
@@ -162,7 +164,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
         AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
         AND (${targetKeywordsList.length === 0}::boolean OR LOWER(tk.keyword) = ANY(${targetKeywordsList}))
         AND (${targetKeywordsList.length > 0 || phase1bScopedIds.length === 0}::boolean OR ksp.keyword_id = ANY(${phase1bScopedIds}))
-        AND ${shardModSql(phase1bSql, 'ksp.pin_id', workerIndex, workerTotal)}
+        AND ${shardModSql(phase1bSql, 'ksp.pin_id', workerIndex, workerTotal, shardOpts)}
         AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
     ),
     best_folder_ksp AS (
@@ -173,7 +175,12 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
     FROM best_folder_ksp bk JOIN universal_master_pins ump ON ump.pin_id = bk.pin_id
     WHERE ${liveMasterPinPredicateSql(phase1bSql, 'ump')} ${duePredicateSql};`, phase1bRetryOpts);
 
-  const folderPoolOpts = { workerIndex, workerTotal, folderId: fid, workspaceId: effectiveFolderWid, skipSameDayUtc: !bypassSameDaySkip, ...retryConfig };
+  const folderPoolOpts = {
+    workerIndex, workerTotal, folderId: fid, workspaceId: effectiveFolderWid, skipSameDayUtc: !bypassSameDaySkip,
+    ...(targetUtcDate ? { targetUtcDate } : {}),
+    ...(shardSalt ? { shardSalt, activeBuckets: dueMod20Buckets } : {}),
+    ...retryConfig
+  };
   const [folderTrackedPins, folderNewbornInboxPins] = isScopedFolderTarget
     ? [[], []]
     : await Promise.all([
@@ -216,6 +223,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
   const { enrichedList, unifiedDbSynced, cachedCount, fetchedCount, deadCount, skippedSameDayCount, transientDeferredCount = 0, softWallClockHit, remainingCount } = await inspectAndFlushVelocitySlice({
     sql, pins: myPins, context: folderContext, sliceLabel: `Folder Slice ${workerIndex + 1}/${workerTotal}`,
     workspaceId: effectiveFolderWid, logPrefix: '[Mode C]', signal, softWallClockMs, manifestKey, workerIndex, retryConfig,
+    ...(pidgetsCooldownState ? { inspectOptions: { pidgetsCooldownState } } : {}),
     hydrationScope: {
       includeSerpKeywordIds: true, folderId: fid,
       keywordIds: targetKeywordsList.length > 0 ? null : (phase1bScopedIds.length > 0 ? phase1bScopedIds : null),

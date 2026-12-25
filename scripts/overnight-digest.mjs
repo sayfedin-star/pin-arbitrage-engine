@@ -54,6 +54,10 @@ export {
   renderOvernightDigestMarkdown
 };
 
+export function shouldFailClosedOvernightDigest(digest) {
+  return Boolean(digest && digest.severity === 'critical');
+}
+
 /**
  * Evaluates Stage 8 anomaly predicates across stage outcomes, cron drift, Phase 1B deferrals,
  * Stage 7 status/cutoff, cookie pool health/daily requests (observability only, zero daily_cap),
@@ -91,14 +95,16 @@ export function evaluateOvernightAnomalies(telemetry, { env = process.env } = {}
   }
 
   const p1b = telemetry?.phase1b || {};
-  if (Number(p1b.pidgets_deferred || 0) > 0) {
+  const unresolvedPhase1BCount = Math.max(Number(p1b.pidgets_deferred || 0), Number(p1b.remaining_due || 0));
+  if (unresolvedPhase1BCount > 0 || p1b.terminal_needs_resume === true) {
     anomalies.push({
       code: 'pidgets_deferred',
-      severity: 'warning',
-      pidgets_deferred: Number(p1b.pidgets_deferred),
+      severity: 'critical',
+      pidgets_deferred: Number(p1b.pidgets_deferred || 0),
       latest_transient_deferred: Number(p1b.latest_transient_deferred || 0),
       remaining_due: Number(p1b.remaining_due || 0),
-      message: `Phase 1B reported ${p1b.pidgets_deferred} deferred/remaining pin(s)`
+      terminal_needs_resume: Boolean(p1b.terminal_needs_resume),
+      message: `Phase 1B ended with unresolved telemetry loss (${unresolvedPhase1BCount} deferred/remaining pin(s)${p1b.terminal_needs_resume ? ', terminal needs_resume=true' : ''})`
     });
   }
 
@@ -238,6 +244,7 @@ export async function runOvernightDigest({
       ...telemetry,
       anomalies: evaluation.anomalies,
       severity: evaluation.severity,
+      fail_closed: evaluation.severity === 'critical',
       thresholds: evaluation.thresholds,
       webhook: null,
       webhook_delivery_error: null
@@ -271,6 +278,7 @@ export async function runOvernightDigest({
     const githubOutputPath = env?.GITHUB_OUTPUT || null;
     await writeGitHubOutput('anomaly_count', String(digest.anomalies.length), githubOutputPath);
     await writeGitHubOutput('severity', digest.severity, githubOutputPath);
+    await writeGitHubOutput('fail_closed', digest.fail_closed ? 'true' : 'false', githubOutputPath);
     await writeGitHubOutput('webhook_sent', webhookRes.sent ? 'true' : 'false', githubOutputPath);
 
     logger?.log?.(
@@ -322,15 +330,25 @@ export async function runOvernightDigest({
 const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMainModule) {
   const poolMax = clampInt(process.env.PG_POOL_MAX, 2, 1, 2);
+  let digestOutcome = null;
   runFleetLifecycle(
     'overnight-digest',
-    async ({ sql }) => runOvernightDigest({ sql, env: process.env }),
+    async ({ sql }) => {
+      digestOutcome = await runOvernightDigest({ sql, env: process.env });
+      return digestOutcome;
+    },
     {
       sqlOptions: { max: poolMax, connection: { statement_timeout: 60_000 } },
       enableHttpKeepAlive: false,
       skipStartupJitter: true
     }
-  ).catch((err) => {
+  ).then(() => {
+    if (shouldFailClosedOvernightDigest(digestOutcome)) {
+      const codes = (digestOutcome.anomalies || []).map((a) => a.code).join(', ');
+      console.error(`[-] Stage 8 Fail-Closed Gate: critical overnight anomalies detected (${codes}). Exiting non-zero.`);
+      process.exitCode = 1;
+    }
+  }).catch((err) => {
     console.error('[-] Fatal Overnight Digest Error:', redactSecrets(err?.message || String(err)));
     process.exit(1);
   });

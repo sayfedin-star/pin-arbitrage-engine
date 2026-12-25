@@ -9,15 +9,10 @@
  */
 
 import { withDbRetry } from '../../src/db/client.mjs';
-import { activeVelocityCampaignFilterSql, assertSafeTableAlias, makeRawSqlFragment } from '../../src/lib/sql-guards.mjs';
-import {
-  WORKSPACE_OPERATIONAL_DEFAULTS,
-  normalizeEmptyAnnotationRetryEnabled,
-  normalizeEmptyAnnotationRetryDays
-} from '../../src/modules/workspaces/settings-helpers.mjs';
+import { activeVelocityCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
+import { WORKSPACE_OPERATIONAL_DEFAULTS } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
-
-const ISO_TS_PG_REGEX = '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:[.][0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})$';
+import { buildPhase1BDuePinPredicateSql } from './keyword-velocity-due-sql.mjs';
 
 export function resolvePhase1BForceFlags(options = {}) {
   const rawForce = String(process.env.FORCE_REFRESH ?? '').trim().toLowerCase();
@@ -39,26 +34,8 @@ export async function resolvePhase1BEmptyAnnotationRetryConfig() {
   };
 }
 
-export function phase1bDuePinPredicateSql(targetSql, {
-  alias = 'ump', bypassSameDaySkip = false, emptyAnnotationRetryEnabled = true, emptyAnnotationRetryDays = 7
-} = {}) {
-  if (bypassSameDaySkip) return makeRawSqlFragment(targetSql, '');
-  const a = assertSafeTableAlias(alias);
-  const retryEnabled = normalizeEmptyAnnotationRetryEnabled(emptyAnnotationRetryEnabled, true);
-  const retryDays = normalizeEmptyAnnotationRetryDays(emptyAnnotationRetryDays, 7);
-  const hasAnnotationsSql = `COALESCE(jsonb_typeof(${a}.visual_annotations) = 'array' AND jsonb_array_length(${a}.visual_annotations) > 0, FALSE)`;
-  const hasCheckedSql = `COALESCE(${a}.metadata->>'deep_dna_checked_at', '') ~ '${ISO_TS_PG_REGEX}'`;
-  const hasRetriedSql = `COALESCE(${a}.metadata->>'empty_annotation_retried_at', '') ~ '${ISO_TS_PG_REGEX}'`;
-  const annotationSatisfiedSql = retryEnabled
-    ? `(${hasAnnotationsSql} OR (${hasCheckedSql} AND (${hasRetriedSql} OR CASE WHEN ${hasCheckedSql} THEN (${a}.metadata->>'deep_dna_checked_at')::timestamptz <= NOW() AND (${a}.metadata->>'deep_dna_checked_at')::timestamptz > NOW() - INTERVAL '${retryDays} days' ELSE FALSE END)))`
-    : `(${hasAnnotationsSql} OR ${hasCheckedSql})`;
-  return makeRawSqlFragment(targetSql, `AND NOT (
-    (${a}.last_scraped_at IS NOT NULL AND (${a}.last_scraped_at AT TIME ZONE 'UTC')::date = (NOW() AT TIME ZONE 'UTC')::date
-      AND ${a}.is_hydrated = TRUE AND ${a}.save_count IS NOT NULL AND ${a}.created_at_pinterest IS NOT NULL
-      AND COALESCE(${a}.creation_method, '') <> 'unhydrated_stub' AND ${annotationSatisfiedSql})
-    OR (COALESCE(${a}.metadata->>'hydration_attempted_utc', '') = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD')
-      AND (${a}.save_count IS NULL OR ${a}.is_hydrated = FALSE))
-  )`);
+export function phase1bDuePinPredicateSql(targetSql, options = {}) {
+  return buildPhase1BDuePinPredicateSql(targetSql, options);
 }
 
 function isSkinnyManifestPin(pin) {

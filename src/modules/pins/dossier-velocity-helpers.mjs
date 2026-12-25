@@ -14,7 +14,7 @@ import {
 const PINTEREST_CEILING_VALUE = 10000001;
 const DAILY_VELOCITY_CAP = 25000;
 
-function diffUtcDaysStr(laterIso, earlierIso) {
+export function diffUtcDaysStr(laterIso, earlierIso) {
   const t1 = Date.parse(`${laterIso}T00:00:00Z`);
   const t0 = Date.parse(`${earlierIso}T00:00:00Z`);
   if (!Number.isFinite(t1) || !Number.isFinite(t0)) return 0;
@@ -55,12 +55,16 @@ export function compute24hSaveAndRepinVelocities({
   creativeSaves,
   creativeRepins,
   pinCreatedAt,
-  isTrajectoryStale24h
+  isSaveStale24h = false,
+  isRepinStale24h = false,
+  isTrajectoryStale24h = false
 }) {
   let resolvedDailySaveVelocity = null;
   let resolvedDeltaSaves24h = null;
   let resolvedDailyRepinVelocity = null;
   let resolvedDeltaRepins24h = null;
+  const saveStale = Boolean(isSaveStale24h || isTrajectoryStale24h);
+  const repinStale = Boolean(isRepinStale24h || isTrajectoryStale24h);
 
   if (saveDaysDesc.length >= 2) {
     const cur = saveDaysDesc[0];
@@ -75,7 +79,10 @@ export function compute24hSaveAndRepinVelocities({
       pinCreatedAt,
       currentDate: cur.snapshot_date
     });
-    if (isCeil || isJump || isTrajectoryStale24h) {
+    if (saveStale) {
+      resolvedDailySaveVelocity = null;
+      resolvedDeltaSaves24h = null;
+    } else if (isCeil || isJump) {
       resolvedDailySaveVelocity = 0;
       resolvedDeltaSaves24h = 0;
     } else {
@@ -100,7 +107,10 @@ export function compute24hSaveAndRepinVelocities({
           pinCreatedAt,
           currentDate: cur.snapshot_date
         });
-    if (isCeil || repinJump) {
+    if (repinStale) {
+      resolvedDailyRepinVelocity = null;
+      resolvedDeltaRepins24h = null;
+    } else if (isCeil || repinJump) {
       resolvedDailyRepinVelocity = 0;
       resolvedDeltaRepins24h = 0;
     } else {

@@ -160,7 +160,7 @@ export async function dispatchSinglePinPartitionMode(sql, ctx) {
   const singleDispatchedMaxPins = ctx.explicitEnvSerpPins !== null
     ? String(ctx.explicitEnvSerpPins)
     : (ctx.workspaceId !== null ? String(singleKeywordTargetPins) : '');
-  const todayUtcIso = new Date().toISOString().slice(0, 10);
+  const todayUtcIso = ctx.todayUtcIso || new Date().toISOString().slice(0, 10);
   const forceRefresh = Boolean(ctx.forceRefresh ?? (parseBoolFlag(ctx.env?.FORCE_REFRESH, false) || parseBoolFlag(ctx.env?.FORCE_DEEP_REFRESH, false)));
   const existingKwDuePins = sw.velocityAllowed
     ? await countDueVelocityPins(sql, {
@@ -171,7 +171,12 @@ export async function dispatchSinglePinPartitionMode(sql, ctx) {
         forceRefresh
       })
     : 0;
-  const rawLaneBudget = resolveFleetLaneBudget({ workflow: 'daily_pulse', keywordCount: 1, env: ctx.env });
+  const rawLaneBudget = resolveFleetLaneBudget({
+    workflow: 'daily_pulse',
+    phase1bOnly: !singleSerpEnabled && !shouldRunExpansion,
+    keywordCount: 1,
+    env: ctx.env
+  });
   const laneBudget = ctx.applyOvernightBudgetCap ? await ctx.applyOvernightBudgetCap(rawLaneBudget) : rawLaneBudget;
   const singleRowForPlan = { ...kwRow, effective_serp_top_n: singleKeywordTargetPins };
   const phase1bPlan = sw.velocityAllowed

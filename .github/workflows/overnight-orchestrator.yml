@@ -146,11 +146,35 @@ jobs:
       INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_MACHINE_ID }}
 
   # ============================================================================
+  # STAGE 1 (PASS 3): Conditional In-DAG Final Phase 1B Resume (100% Zero-Cookie)
+  # ============================================================================
+  phase1b-pass3:
+    name: Stage 1 (Pass 3) - Phase 1B Velocity Final Resume
+    needs: [preflight-guard, daily-pulse, phase1b-pass2]
+    if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true' && needs.phase1b-pass2.outputs.needs_resume == 'true'
+    uses: ./.github/workflows/keyword-intelligence-velocity.yml
+    with:
+      workspace_id: ${{ inputs.workspace_id || 'all' }}
+      enable_serp_harvest: 'false'
+      force_refresh: false
+      force_deep_refresh: false
+      skip_wakeup: 'true'
+      trigger_source: 'overnight'
+    secrets:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+      APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+      INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_MACHINE_ID }}
+
+  # ============================================================================
   # STAGE 2: Creator Sync (Zone-B, 20/20, 75m soft / 90m hard)
   # ============================================================================
   creator-sync:
     name: Stage 2 - Creator Sync
-    needs: [preflight-guard, daily-pulse, phase1b-pass2]
+    needs: [preflight-guard, daily-pulse, phase1b-pass2, phase1b-pass3]
     if: always() && !cancelled() && needs.preflight-guard.outputs.should_run == 'true' && needs.preflight-guard.outputs.run_stage2_creator_sync == 'true'
     uses: ./.github/workflows/crawler-pipeline.yml
     with:
@@ -368,7 +392,7 @@ jobs:
   # ============================================================================
   overnight-digest:
     name: Stage 8 - Overnight Digest & Cleanup
-    needs: [preflight-guard, daily-pulse, phase1b-pass2, creator-sync, taxonomy-harvester, taxonomy-harvester-pass2, creator-profile-metrics, domain-intelligence, maintenance-retention, kickoff-tail]
+    needs: [preflight-guard, daily-pulse, phase1b-pass2, phase1b-pass3, creator-sync, taxonomy-harvester, taxonomy-harvester-pass2, creator-profile-metrics, domain-intelligence, maintenance-retention, kickoff-tail]
     if: always() && (needs.preflight-guard.outputs.should_run == 'true' || needs.preflight-guard.result == 'failure' || needs.preflight-guard.result == 'cancelled')
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -414,8 +438,13 @@ jobs:
           STAGE0_RESULT: ${{ needs.preflight-guard.result }}
           STAGE1_RESULT: ${{ needs.daily-pulse.result }}
           STAGE1_NEEDS_RESUME: ${{ needs.daily-pulse.outputs.needs_resume }}
+          STAGE1_REMAINING_DUE: ${{ needs.daily-pulse.outputs.remaining_due }}
           STAGE1P2_RESULT: ${{ needs.phase1b-pass2.result }}
           STAGE1P2_NEEDS_RESUME: ${{ needs.phase1b-pass2.outputs.needs_resume }}
+          STAGE1P2_REMAINING_DUE: ${{ needs.phase1b-pass2.outputs.remaining_due }}
+          STAGE1P3_RESULT: ${{ needs.phase1b-pass3.result }}
+          STAGE1P3_NEEDS_RESUME: ${{ needs.phase1b-pass3.outputs.needs_resume }}
+          STAGE1P3_REMAINING_DUE: ${{ needs.phase1b-pass3.outputs.remaining_due }}
           STAGE2_RESULT: ${{ needs.creator-sync.result }}
           STAGE2_ENABLED: ${{ needs.preflight-guard.outputs.run_stage2_creator_sync }}
           STAGE3_RESULT: ${{ needs.taxonomy-harvester.result }}

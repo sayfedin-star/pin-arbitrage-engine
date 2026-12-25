@@ -13,6 +13,11 @@ import {
   fetchPinHybrid,
   fetchPinsBatchFromPidgets
 } from '../../src/core/pinterest/index.mjs';
+import {
+  FLEET_PIDGETS_CONCURRENCY,
+  FLEET_PIDGETS_PACE_MIN_MS,
+  FLEET_PIDGETS_PACE_MAX_MS
+} from '../../src/core/pinterest/pin-pidgets-cooldown.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import {
   parseIntEnv,
@@ -245,16 +250,39 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
 
   let pidgetsMap = new Map();
   let pidgetsTransientSkipCount = 0;
+  const isTestRuntime = process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
+  const useCooldownRecovery = options.pidgetsCooldownRecovery !== undefined
+    ? Boolean(options.pidgetsCooldownRecovery)
+    : !isTestRuntime;
   if (pidgetsCandidateIds.length > 0 && !options.signal?.aborted && !isPastDeadline()) {
     try {
       const batchRes = await batchPidgetsFn(pidgetsCandidateIds, {
-        concurrency: 2,
+        concurrency: FLEET_PIDGETS_CONCURRENCY,
+        cooldownRecovery: useCooldownRecovery,
+        paceMinMs: options.pidgetsPaceMinMs ?? (isTestRuntime ? 0 : FLEET_PIDGETS_PACE_MIN_MS),
+        paceMaxMs: options.pidgetsPaceMaxMs ?? (isTestRuntime ? 0 : FLEET_PIDGETS_PACE_MAX_MS),
+        ...(options.pidgetsCooldownState ? { cooldownState: options.pidgetsCooldownState } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
         ...(deadlineMs !== null ? { deadlineMs } : {})
       });
-      if (batchRes instanceof Map) pidgetsMap = batchRes;
+      if (batchRes instanceof Map) {
+        pidgetsMap = batchRes;
+        if (batchRes.rateLimited === true) {
+          for (const cid of pidgetsCandidateIds) {
+            if (!pidgetsMap.has(cid)) {
+              pidgetsMap.set(cid, { pin_id: cid, is_missing: false, is_transient_error: true, rate_limited: true });
+            }
+          }
+        }
+      }
     } catch (pErr) {
-      console.warn(`  [!] ${label}: Stage-1 Pidgets 50x pre-pass warning (falling back to Stage 2): ${pErr.message}`);
+      // Strict Pidgets purity: NEVER fall through to www.pinterest.com PinResource on Pidgets 429 or batch failure.
+      console.warn(`  [!] ${label}: Stage-1 Pidgets 50x pre-pass transient failure (deferring ${pidgetsCandidateIds.length} candidate(s) with 0 PinResource fallback): ${pErr.message}`);
+      for (const cid of pidgetsCandidateIds) {
+        if (!pidgetsMap.has(cid)) {
+          pidgetsMap.set(cid, { pin_id: cid, is_missing: false, is_transient_error: true, rate_limited: Number(pErr?.status) === 429 || pErr?.code === 'CIRCUIT_BREAKER_OPEN' });
+        }
+      }
     }
   }
 

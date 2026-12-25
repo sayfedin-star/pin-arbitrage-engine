@@ -48,14 +48,14 @@ async function queryModeACompactSerpSlice(sql, {
 
 async function queryModeAGlobalSerpPins(phase1bSqlA, {
   velocityKeywordIds = [], useUnscopedGlobalVelocitySql = false, workspaceIdInput = null,
-  workerIndex = 0, workerTotal = 1, duePredicateSql = null,
+  workerIndex = 0, workerTotal = 1, duePredicateSql = null, shardOpts = null,
   retryOpts = { maxRetries: 2, baseDelayMs: 1500, maxDelayMs: 6000, retryOnStatementTimeout: true }
 }) {
   if (!useUnscopedGlobalVelocitySql && (!Array.isArray(velocityKeywordIds) || velocityKeywordIds.length === 0)) return [];
   const effectiveDueSql = duePredicateSql ?? phase1bSqlA``;
   const notIgnoredSql = phase1bSqlA`NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`;
   const skinnyColsSql = phase1bSqlA`ksp.pin_id, ksp.keyword_id, ksp.rank_position, ksp.last_known_rank, ksp.guest_rank_position, ksp.last_known_guest_rank, ksp.crawled_at, ksp.updated_at, ksp.is_displaced`;
-  const shardAndUmpSql = phase1bSqlA`AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> '' AND ${shardModSql(phase1bSqlA, 'ksp.pin_id', workerIndex, workerTotal)} AND ${liveMasterPinPredicateSql(phase1bSqlA, 'ump')} ${effectiveDueSql} AND ${notIgnoredSql}`;
+  const shardAndUmpSql = phase1bSqlA`AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> '' AND ${shardModSql(phase1bSqlA, 'ksp.pin_id', workerIndex, workerTotal, shardOpts)} AND ${liveMasterPinPredicateSql(phase1bSqlA, 'ump')} ${effectiveDueSql} AND ${notIgnoredSql}`;
   const orderSql = phase1bSqlA`ORDER BY ksp.pin_id, ksp.is_displaced ASC, LEAST(COALESCE(ksp.rank_position, 9999), COALESCE(ksp.guest_rank_position, 9999)) ASC;`;
 
   if (useUnscopedGlobalVelocitySql) {
@@ -97,8 +97,10 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     keywordIdsInput = [], serpKeywordIdsInput = keywordIdsInput,
     allKeywordIdsInput = [], allSerpKeywordIdsInput = [], velocityKeywordIdsInput = allKeywordIdsInput,
     workspaceIdInput, intakeBatchId = '', cookie, stepSummaryPath, explicitMaxSerpPins,
-    maxCatalogInspect, enableSerpHarvest, softWallClockMs = null, manifestKey = ''
+    maxCatalogInspect, enableSerpHarvest, softWallClockMs = null, manifestKey = '',
+    targetUtcDate = null, shardSalt = null, dueMod20Buckets = null, pidgetsCooldownState = null
   } = cfg;
+  const shardOpts = shardSalt ? { shardSalt, activeBuckets: dueMod20Buckets } : null;
   const runPhase1A = fleetPhase !== 'phase1b';
   const runPhase1B = fleetPhase !== 'phase1a';
 
@@ -154,7 +156,12 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     return cachedRetryConfig;
   };
   const fetchStandalonePools = (target, retryCfg) => {
-    const poolOpts = { workerIndex, workerTotal, workspaceId: workspaceIdInput, skipSameDayUtc: !bypassSameDaySkip, ...(retryCfg || {}) };
+    const poolOpts = {
+      workerIndex, workerTotal, workspaceId: workspaceIdInput, skipSameDayUtc: !bypassSameDaySkip,
+      ...(targetUtcDate ? { targetUtcDate } : {}),
+      ...(shardSalt ? { shardSalt, activeBuckets: dueMod20Buckets } : {}),
+      ...(retryCfg || {})
+    };
     return Promise.all([
       fetchCampaignTrackedPinsForWorker(target, poolOpts),
       fetchWatchlistPinsForWorker(target, poolOpts),
@@ -240,9 +247,9 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
 
   const phase1bSqlA = sql?.noRetry || sql;
   const retryConfig = await getRetryConfig();
-  const duePredicateSql = phase1bDuePinPredicateSql(phase1bSqlA, { alias: 'ump', bypassSameDaySkip, ...retryConfig });
+  const duePredicateSql = phase1bDuePinPredicateSql(phase1bSqlA, { alias: 'ump', bypassSameDaySkip, targetUtcDate, ...retryConfig });
   let myPins = await queryModeAGlobalSerpPins(phase1bSqlA, {
-    velocityKeywordIds, useUnscopedGlobalVelocitySql, workspaceIdInput, workerIndex, workerTotal, duePredicateSql
+    velocityKeywordIds, useUnscopedGlobalVelocitySql, workspaceIdInput, workerIndex, workerTotal, duePredicateSql, shardOpts
   });
 
   const [campaignTrackedPins, watchlistPins, newbornInboxPins, creatorTrackedPins, fullSweepBoardPins] = isTargetedCommaRun
@@ -287,6 +294,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     sql, pins: myPins, context: fleetContext,
     sliceLabel: `Global Swarm Slice ${workerIndex + 1}/${workerTotal}`,
     workspaceId: workspaceIdInput, logPrefix: '[Mode A]', signal, softWallClockMs, manifestKey, workerIndex, retryConfig,
+    ...(pidgetsCooldownState ? { inspectOptions: { pidgetsCooldownState } } : {}),
     hydrationScope: {
       includeSerpKeywordIds: useUnscopedGlobalVelocitySql || velocityKeywordIds.length > 0,
       keywordIds: useUnscopedGlobalVelocitySql ? null : velocityKeywordIds

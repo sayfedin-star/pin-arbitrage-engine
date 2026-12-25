@@ -294,7 +294,7 @@ export function renderOvernightDigestMarkdown(digest) {
     ['Dimension', 'Metric'],
     [
       ['Cron Drift', driftStr],
-      ['Phase 1B PidgetsDeferred', `${p1b.pidgets_deferred || 0} (latest transient=${p1b.latest_transient_deferred || 0}, total=${p1b.total_transient_deferred || 0}, remaining_due=${p1b.remaining_due || 0})`],
+      ['Phase 1B PidgetsDeferred', `${p1b.pidgets_deferred || 0} (latest transient=${p1b.latest_transient_deferred || 0}, total=${p1b.total_transient_deferred || 0}, recovered=${p1b.recovered_transient_deferred || 0}, remaining_due=${p1b.remaining_due || 0})`],
       ['Stage 7 Tail Drain', `result=${sanitizeMdCell(s7.result || 'unknown')} | http=${s7.http_status || 0} | stage=${sanitizeMdCell(s7.tail_stage || 'n/a')} | dispatched=${s7.dispatched_count || 0} | errors=${s7.error_count || 0} | cutoff=${s7.cutoff_reached ? 'true' : 'false'}`],
       ['Cookie Pool Health', `healthy=${cp.healthy_count || 0}/${cp.total_cookies || 0} (enabled=${cp.enabled_cookies || 0}, cooldown=${cp.cooldown_count || 0}, expired=${cp.expired_count || 0})`],
       ['Cookie Daily Requests (UTC)', `total=${cp.total_daily_requests || 0} | max_single_cookie=${cp.max_cookie_daily_requests || 0}`],

@@ -24,6 +24,9 @@ export function getPinDetailsLedgerAndRankingsHtml() {
               <template x-if="dossier?.trajectory?.anchor_date">
                 <span class="pd-pill font-mono" x-text="'Anchor: ' + dossier.trajectory.anchor_date"></span>
               </template>
+              <template x-if="serpAheadOfMetricsNotice()">
+                <span class="pd-pill pd-hold font-mono" data-testid="serp-ahead-of-metrics-pill" x-text="serpAheadOfMetricsNotice()"></span>
+              </template>
               <button type="button" @click="expandAllDays()" class="pd-m hover:underline text-[11px] ml-2 cursor-pointer">Expand All</button>
               <span class="pd-sep" aria-hidden="true">|</span>
               <button type="button" @click="collapseAllDays()" class="pd-m hover:underline text-[11px] cursor-pointer">Collapse All</button>

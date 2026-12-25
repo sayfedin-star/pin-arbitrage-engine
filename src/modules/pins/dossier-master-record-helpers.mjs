@@ -114,7 +114,7 @@ export function buildUnifiedPinMasterRecord({
     reaction_count: maxFiniteMetric(pin.reaction_count, newbornContextRow?.reaction_count) ?? 0,
     visual_annotations: pinAnns.length > 0 ? pinAnns : wnpAnns,
     first_discovered_at: pin.first_discovered_at || newbornContextRow?.first_seen_at || null,
-    last_scraped_at: pin.last_scraped_at || pin.updated_at || newbornContextRow?.last_seen_at || newbornContextRow?.updated_at || null,
+    last_scraped_at: pin.last_scraped_at || null,
     creation_method: resolvedMethod,
     ...nullDeletedVelocity,
     metadata: mergedMeta

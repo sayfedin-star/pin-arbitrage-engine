@@ -51,6 +51,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
         is_product, is_video, is_carousel, has_ai_disclosure, creation_method, upload_provenance,
         image_signature, seo_noindex_reason, is_repin, canonical_pin_id, root_pin_id, root_age_verified,
         pin_status, deleted_at,
+        (NOW() AT TIME ZONE 'UTC')::date::text AS db_today_utc,
         COALESCE(metadata, '{}'::jsonb) AS metadata
       FROM universal_master_pins
       WHERE pin_id = ${cleanPinId}

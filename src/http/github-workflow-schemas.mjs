@@ -11,7 +11,7 @@ export const VALID_WORKFLOW_CHOICES = Object.freeze({
     trigger_source: Object.freeze(['manual', 'fanout', 'overnight'])
   }),
   'keyword-intelligence-velocity.yml': Object.freeze({
-    trigger_source: Object.freeze(['manual', 'fanout', 'overnight'])
+    trigger_source: Object.freeze(['manual', 'self_resume', 'fanout', 'overnight'])
   }),
   'newborn-hunter.yml': Object.freeze({
     mode: Object.freeze(['auto_cycle', 'discovery', 'db_run']),

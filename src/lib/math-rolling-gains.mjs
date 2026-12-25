@@ -3,7 +3,11 @@
  */
 
 import { isMultiStageHydrationJump } from './math-hydration.mjs';
-import { PINTEREST_METRIC_CEILING, PINTEREST_SAVE_CEILING_CAP } from './hydration-sql.mjs';
+import {
+  MAX_24H_VELOCITY_STALENESS_DAYS,
+  PINTEREST_METRIC_CEILING,
+  PINTEREST_SAVE_CEILING_CAP
+} from './hydration-sql.mjs';
 import { calculateDailyRepinVelocity } from './math-scoring.mjs';
 
 /**
@@ -116,9 +120,9 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
     }
   }
 
-  const isFresh = refDate == null || stalenessDays <= 2;
-  let daily_save_velocity = currentSaves !== null ? 0 : null;
-  let delta_saves_24h = currentSaves !== null ? 0 : null;
+  const isFresh = refDate == null || stalenessDays <= MAX_24H_VELOCITY_STALENESS_DAYS;
+  let daily_save_velocity = isFresh && currentSaves !== null ? 0 : null;
+  let delta_saves_24h = isFresh && currentSaves !== null ? 0 : null;
   let daily_repin_velocity = null;
   let delta_repins_24h = null;
 

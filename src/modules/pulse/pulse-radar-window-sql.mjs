@@ -45,7 +45,7 @@ export function buildPulseGainingPinsCtesSql({ is3d }) {
           AND lu.anchor_date < dt.d_today
           AND NOT (lu.last_scraped_at IS NOT NULL AND (lu.last_scraped_at AT TIME ZONE 'UTC')::date <= lu.anchor_date)
           AND NOT (lu.first_discovered_at IS NOT NULL AND lu.last_scraped_at IS NOT NULL AND (lu.last_scraped_at AT TIME ZONE 'UTC')::date <= (lu.first_discovered_at AT TIME ZONE 'UTC')::date)
-          AND (lu.last_scraped_at IS NULL OR (GREATEST(lu.last_scraped_at, COALESCE(lu.updated_at, lu.last_scraped_at)) AT TIME ZONE 'UTC')::date >= (dt.d_today - 3))
+          AND (lu.last_scraped_at IS NULL OR (lu.last_scraped_at AT TIME ZONE 'UTC')::date >= (dt.d_today - 3))
         ) THEN TRUE ELSE FALSE END)
         OFFSET 0
       ) lu
@@ -258,7 +258,7 @@ export function buildPulseKpiCtesSql({ windowDays }) {
         COALESCE(SUM(lu.active_serp_slots), 0)::bigint AS total_active_serp_slots,
         COUNT(*) FILTER (
           WHERE (lu.has_active_serp OR lu.has_campaign_tracked) AND lu.is_hydrated = TRUE
-            AND GREATEST(lu.last_scraped_at, lu.updated_at, lu.local_anchor_ts) >= wc.win_cutoff
+            AND GREATEST(lu.last_scraped_at, lu.local_anchor_ts) >= wc.win_cutoff
         )::bigint AS active_pins_24h,
         (SELECT active_domains_24h FROM kpis_domains) AS active_domains_24h
       FROM live_universe lu

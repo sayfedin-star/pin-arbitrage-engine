@@ -246,7 +246,7 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
       sql: modeASql,
       env: { TARGET_KEYWORD: kws45.join(','), WORKSPACE_ID: '1', DYNAMIC_SHARD_SIZING: 'true', RUN_KEYWORD_EXPANSION: 'false' }
     });
-    assert.equal(dispA.taskCount, 2);
+    assert.equal(dispA.taskCount, 10);
     assert.ok(Buffer.byteLength(JSON.stringify(dispA.matrixTasks), 'utf8') < 256 * 1024);
     const unionSerpA = dispA.phase1aMatrixTasks.flatMap((t) => (t.serp_keyword_ids ? t.serp_keyword_ids.split(',').map(Number) : [])).sort((a, b) => a - b);
     assert.equal(unionSerpA.length, 45, 'Mode A >40 comma dispatch must emit 100% of 45 SERP keyword IDs across Phase 1A shards');
@@ -289,7 +289,7 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
       sql: modeCSql,
       env: { FOLDER_ID: '7', TARGET_KEYWORD: kws45.join(','), WORKSPACE_ID: '1', DYNAMIC_SHARD_SIZING: 'true', RUN_KEYWORD_EXPANSION: 'false' }
     });
-    assert.equal(dispC.taskCount, 2);
+    assert.equal(dispC.taskCount, 10);
     assert.ok(Buffer.byteLength(JSON.stringify(dispC.matrixTasks), 'utf8') < 256 * 1024);
     const unionSerpC = dispC.phase1aMatrixTasks.flatMap((t) => (t.serp_keyword_ids ? t.serp_keyword_ids.split(',').map(Number) : [])).sort((a, b) => a - b);
     assert.equal(unionSerpC.length, 45, 'Mode C >40 comma dispatch must emit all 45 scoped SERP IDs across Phase 1A shards');

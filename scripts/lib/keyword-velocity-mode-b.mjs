@@ -31,8 +31,10 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     hasExplicitKeywordIdsEnv = false, keywordIdsInput = [], serpKeywordIdsInput = keywordIdsInput,
     hasExplicitAllKeywordIdsEnv = false, allKeywordIdsInput = [], velocityKeywordIdsInput = allKeywordIdsInput,
     runExpansion = false, hasExplicitExpansionIdsEnv = false, expansionKeywordIdsInput = [], expansionCountry = 'US',
-    cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest, softWallClockMs = null, manifestKey = ''
+    cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest, softWallClockMs = null, manifestKey = '',
+    targetUtcDate = null, shardSalt = null, dueMod20Buckets = null, pidgetsCooldownState = null
   } = cfg;
+  const shardOpts = shardSalt ? { shardSalt, activeBuckets: dueMod20Buckets } : null;
   const runPhase1A = fleetPhase !== 'phase1b';
   const runPhase1B = fleetPhase !== 'phase1a';
 
@@ -119,7 +121,7 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
   const phase1bSqlB = sql?.noRetry || sql;
   const { bypassSameDaySkip } = resolvePhase1BForceFlags(cfg);
   const retryConfig = await resolvePhase1BEmptyAnnotationRetryConfig(sql, { workspaceId: workspaceIdInput, logPrefix: '[Mode B]' });
-  const duePredicateSql = phase1bDuePinPredicateSql(phase1bSqlB, { alias: 'ump', bypassSameDaySkip, ...retryConfig });
+  const duePredicateSql = phase1bDuePinPredicateSql(phase1bSqlB, { alias: 'ump', bypassSameDaySkip, targetUtcDate, ...retryConfig });
   let allPins = await withDbRetry(() => phase1bSqlB`
     SELECT DISTINCT ON (ksp.pin_id)
       ksp.pin_id, ksp.keyword_id, ksp.rank_position, ksp.last_known_rank,
@@ -132,7 +134,7 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
       AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
       AND ${liveMasterPinPredicateSql(phase1bSqlB, 'ump')}
       ${duePredicateSql}
-      AND ${shardModSql(phase1bSqlB, 'ksp.pin_id', workerIndex, workerTotal)}
+      AND ${shardModSql(phase1bSqlB, 'ksp.pin_id', workerIndex, workerTotal, shardOpts)}
       AND NOT EXISTS (
         SELECT 1 FROM keyword_ignored_pins kip
         WHERE kip.workspace_id = ksp.workspace_id
@@ -166,6 +168,7 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     sliceLabel: `Keyword Slice ${workerIndex + 1}/${workerTotal}`,
     workspaceId: workspaceIdInput, logPrefix: '[Mode B]', defaultKeywordId: kwRow.id, signal, softWallClockMs,
     manifestKey, workerIndex, retryConfig,
+    ...(pidgetsCooldownState ? { inspectOptions: { pidgetsCooldownState } } : {}),
     hydrationScope: { includeSerpKeywordIds: false }
   });
   console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins (same-day skipped: ${skippedSameDayCount}) | Flushed ${unifiedDbSynced} chunk(s) to Unified PostgreSQL${softWallClockHit ? ` [soft-wall-clock: ${remainingCount} deferred]` : ''}${transientDeferredCount > 0 ? ` [pidgets-deferred: ${transientDeferredCount}]` : ''}.`);

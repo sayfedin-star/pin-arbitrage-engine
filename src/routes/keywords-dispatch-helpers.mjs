@@ -313,3 +313,14 @@ export async function verifyKeywordWorkflowDispatchOwnership(sql, {
 
   return { ok: true, resolvedSerpEnabled };
 }
+
+/**
+ * Maps trusted machine-authenticated `daily_pulse_self_resume` callbacks onto
+ * `trigger_source: 'self_resume'` so recursive self-resumes never reset the
+ * per-scope same-UTC-day resume counter while operator manual dispatches do.
+ */
+export function resolveKeywordDispatchTriggerSource(body, { isBrowserSession = false } = {}) {
+  if (isBrowserSession) return null;
+  const sourceToken = String(body?.source || '').trim().toLowerCase();
+  return sourceToken === 'daily_pulse_self_resume' ? 'self_resume' : null;
+}
