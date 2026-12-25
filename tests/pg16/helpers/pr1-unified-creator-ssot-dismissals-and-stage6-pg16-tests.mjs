@@ -21,6 +21,7 @@
 import assert from 'node:assert/strict';
 
 import { jsonbParam } from '../../../src/db/client.mjs';
+import { CANONICAL_V6_MIGRATIONS } from '../../../scripts/lib/migrate-cleanup.mjs';
 import { runMigrations } from '../../../scripts/migrate.mjs';
 import { verifyMigrationsDirectoryParity } from '../../../scripts/check-module-dag.mjs';
 import { invalidateWorkspaceCaches } from '../../../src/lib/cache-registry.mjs';
@@ -99,7 +100,8 @@ async function proveMigration010ContractsOnPg16(sql) {
     const f1 = await runMigrations({ sqlClient: sql, force: true });
     const f2 = await runMigrations({ sqlClient: sql, force: true });
     const noop = await runMigrations({ sqlClient: sql });
-    assert.deepEqual([f1.applied, f2.applied, noop.applied, noop.skipped], [11, 11, 0, 11]);
+    const expectedMigCount = CANONICAL_V6_MIGRATIONS.length;
+    assert.deepEqual([f1.applied, f2.applied, noop.applied, noop.skipped], [expectedMigCount, expectedMigCount, 0, expectedMigCount]);
 
     const wdcRows = await sql`
       SELECT folder_id, username FROM public.workspace_dismissed_creators
