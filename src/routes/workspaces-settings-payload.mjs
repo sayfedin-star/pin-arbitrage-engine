@@ -9,7 +9,11 @@
 
 import { createHttpError } from '../http/security-and-response.mjs';
 import { workspaceSettingsBootstrapCache } from '../lib/cache-registry.mjs';
-import { assertWorkspaceSettingsPatchBounds } from '../modules/workspaces/settings-helpers.mjs';
+import {
+  DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE,
+  assertWorkspaceSettingsPatchBounds,
+  normalizeAuthMaxShardsPerCookie
+} from '../modules/workspaces/settings-helpers.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   DEFAULT_WORKSPACE_SETTINGS,
@@ -80,8 +84,10 @@ export async function buildEnrichedWorkspaceSettingsResponse(sql, workspaceId, {
   });
   const cookieStatus = sanitizeCookieStatusWire(rawCookieStatus, sql ? rawSettings : null, bundle.cookiePoolSummary);
   const pickBool = (k, d) => (typeof rawSettings?.[k] === 'boolean' ? rawSettings[k] : d);
-  const rawMaxShards = Number(rawSettings?.auth_max_concurrent_shards_per_cookie);
-  const authMaxConcurrentShardsPerCookie = Number.isInteger(rawMaxShards) && rawMaxShards >= 0 && rawMaxShards <= 20 ? rawMaxShards : 4;
+  const authMaxConcurrentShardsPerCookie = normalizeAuthMaxShardsPerCookie(
+    rawSettings?.auth_max_concurrent_shards_per_cookie,
+    DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE
+  );
   const src = isPlainObj(rawSettings) ? rawSettings : {};
   const settings = {
     workspace_id: parsePositiveWorkspaceId(src.workspace_id) || numericWid,

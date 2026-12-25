@@ -51,6 +51,8 @@ const VALID_NEWBORN_CADENCE_DAYS = Object.freeze([0, 7, 10, 14, 30]);
 export const VALID_TAXONOMY_REFRESH_DAYS = Object.freeze([0, 7, 14, 30]);
 const VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS = Object.freeze([14, 30, 60, 90]);
 export const VALID_DEFAULT_CAPSULE_MODES = Object.freeze(['smart_compound', 'raw_capsule']);
+export const AUTH_MAX_SHARDS_PER_COOKIE_BOUNDS = Object.freeze([1, 6]);
+export const DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE = 4;
 
 export const EXTRACTION_TARGET_BOUNDS = Object.freeze({
   search: Object.freeze({ min: 10, max: 1000 }),
@@ -75,7 +77,7 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   watchlist_sweep_interval_days: 7,
   watchlist_pins_auto_related_enabled: false,
   pin_graph_rules: DEFAULT_WORKSPACE_PIN_GRAPH_RULES,
-  auth_max_concurrent_shards_per_cookie: 4,
+  auth_max_concurrent_shards_per_cookie: DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE,
   retention_enabled: false,
   retention_days: 95,
   capture_promoted_ads: false
@@ -153,6 +155,24 @@ export function normalizeTaxonomyScopeIncludeRelated(raw, fallback = true, opts 
   return normalizeStrictBool(raw, fallback, 'taxonomy_scope_include_related', opts);
 }
 
+/**
+ * Normalizes `auth_max_concurrent_shards_per_cookie` into strict safe bounds `[1..6]` (default `4`).
+ * Any invalid, empty, boolean, non-finite, `< 1` (including legacy `0`), or `> 6` (including legacy `7..20`)
+ * value maps directly to the validated fallback (`4`), NEVER clamping `0 -> 1` or `20 -> 6`.
+ */
+export function normalizeAuthMaxShardsPerCookie(raw, fallback = DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE) {
+  const [minCap, maxCap] = AUTH_MAX_SHARDS_PER_COOKIE_BOUNDS;
+  const parsedFallback = parseStrictFiniteNumber(fallback);
+  const roundedFallback = parsedFallback === null ? null : Math.round(parsedFallback);
+  const safeFallback = roundedFallback !== null && roundedFallback >= minCap && roundedFallback <= maxCap
+    ? roundedFallback
+    : DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE;
+  const parsed = parseStrictFiniteNumber(raw);
+  if (parsed === null) return safeFallback;
+  const rounded = Math.round(parsed);
+  return rounded >= minCap && rounded <= maxCap ? rounded : safeFallback;
+}
+
 const RETIRED_WORKSPACE_SETTING_KEYS = Object.freeze([
   'min_save_count',
   'default_capsule_mode',
@@ -170,7 +190,7 @@ const WORKSPACE_SETTINGS_INT_BOUNDS = Object.freeze({
   default_serp_top_n: Object.freeze([5, 50]),
   max_pin_age_days: Object.freeze([1, 3650]),
   min_repin_count: Object.freeze([0, 10_000_000]),
-  auth_max_concurrent_shards_per_cookie: Object.freeze([0, 20]),
+  auth_max_concurrent_shards_per_cookie: AUTH_MAX_SHARDS_PER_COOKIE_BOUNDS,
   retention_days: Object.freeze([30, 3650])
 });
 const PIN_GRAPH_INT_BOUNDS = Object.freeze({

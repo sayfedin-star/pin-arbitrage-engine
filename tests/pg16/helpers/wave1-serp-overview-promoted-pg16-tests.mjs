@@ -2,7 +2,7 @@
  * tests/pg16/helpers/wave1-serp-overview-promoted-pg16-tests.mjs
  *
  * Comprehensive Live PG16 Integration Proof Suite for Wave 1 (`<= 490 NL`, 0 `node:fs`):
- *  1. Migration 011 fresh + `--force` replay (`11` migrations), `pit -> tracked_keywords` backfill
+ *  1. Migration 011 fresh + `--force` replay (`12` migrations), `pit -> tracked_keywords` backfill
  *     (`mapped=TRUE` non-clobbering & `mapped=FALSE`), `'grace'` generated column, constraints & default FALSE.
  *  2. 2-UTC-Day Dual-SERP Hysteresis (same-day slot vacate `missed=0` + unpoisoned `prev_rank_position`,
  *     Day D+1 `missed=1` `'grace'` + Zero-Limbo parity across all 6 surfaces incl. `ksgu -> ksp` promotion
@@ -77,7 +77,7 @@ function collectPlanDiagnostics(root) {
 }
 
 async function proveMigration011AndBackfill(sql) {
-  assert.equal(CANONICAL_V6_MIGRATIONS.length, 11);
+  assert.equal(CANONICAL_V6_MIGRATIONS.length, 12);
   const suf = Date.now().toString(36);
   const wid = await createWs(sql, `m011-${suf}`);
   const [kwMapped, kwKeep, kwUnmapped] = [`w1 mapped ${suf}`, `w1 keep ${suf}`, `w1 unmapped ${suf}`];
@@ -105,7 +105,7 @@ async function proveMigration011AndBackfill(sql) {
       await runMigrations({ sqlClient: sql, force: true }),
       await runMigrations({ sqlClient: sql })
     ];
-    assert.deepEqual([f1.applied, f2.applied, noop.applied, noop.skipped], [11, 11, 0, 11]);
+    assert.deepEqual([f1.applied, f2.applied, noop.applied, noop.skipped], [12, 12, 0, 12]);
 
     const afterTk = await sql`
       SELECT id, interest_id, search_volume, seo_breadcrumbs, taxonomy_checked_at

@@ -75,28 +75,22 @@ describe('142.1 [Lock #4] Cookie-Aware Shard Cap on Daily Pulse & Related Pins +
       return [];
     });
 
+    const envPulse = { TARGET_KEYWORD: 'all', WORKSPACE_ID: '1', TRIGGER_SOURCE: 'overnight', DYNAMIC_SHARD_SIZING: 'true' };
     // Overnight Daily Pulse: K=2, M=4 -> Phase 1A capped to 8, Zone-B Phase 1B stays full 20
-    const resCapped = await runKeywordFleetDispatch({
-      sql: makePulseSql({ healthyCookies: 2, maxPerCookie: 4, guestOnly: false }),
-      env: { TARGET_KEYWORD: 'all', WORKSPACE_ID: '1', TRIGGER_SOURCE: 'overnight', DYNAMIC_SHARD_SIZING: 'true' }
-    });
+    const resCapped = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 2, maxPerCookie: 4, guestOnly: false }), env: envPulse });
     assert.deepEqual([resCapped.phase1aMatrixTasks.length, resCapped.matrixTasks.length], [8, 20]);
 
-    // Daily Pulse SERP ignores Discovery-only guest_only_discovery (still caps to K*M=2), while K=0 or M=0 stay uncapped at 20/20
-    const resDiscGuest = await runKeywordFleetDispatch({
-      sql: makePulseSql({ healthyCookies: 1, maxPerCookie: 2, guestOnly: true }),
-      env: { TARGET_KEYWORD: 'all', WORKSPACE_ID: '1', TRIGGER_SOURCE: 'overnight', DYNAMIC_SHARD_SIZING: 'true' }
-    });
-    const resZeroK = await runKeywordFleetDispatch({
-      sql: makePulseSql({ healthyCookies: 0, maxPerCookie: 4, guestOnly: false }),
-      env: { TARGET_KEYWORD: 'all', WORKSPACE_ID: '1', TRIGGER_SOURCE: 'overnight', DYNAMIC_SHARD_SIZING: 'true' }
-    });
-    const resUnlimitedM = await runKeywordFleetDispatch({
-      sql: makePulseSql({ healthyCookies: 1, maxPerCookie: 0, guestOnly: false }),
-      env: { TARGET_KEYWORD: 'all', WORKSPACE_ID: '1', TRIGGER_SOURCE: 'overnight', DYNAMIC_SHARD_SIZING: 'true' }
-    });
-    assert.deepEqual([resDiscGuest.phase1aMatrixTasks.length, resZeroK.phase1aMatrixTasks.length, resUnlimitedM.phase1aMatrixTasks.length], [2, 20, 20]);
-    assert.equal(applyCookieAwareShardCap({ plannedShards: 20, healthyPoolCount: 1, authMaxConcurrentShardsPerCookie: 2, guestOnly: true }), 20);
+    // Daily Pulse SERP ignores Discovery-only guest_only_discovery (caps to K*M=2), K=0 stays 20, legacy M=0 normalizes to 4 (K*4=4)
+    const resDiscGuest = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 1, maxPerCookie: 2, guestOnly: true }), env: envPulse });
+    const resZeroK = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 0, maxPerCookie: 4, guestOnly: false }), env: envPulse });
+    const resLegacyZeroM = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 1, maxPerCookie: 0, guestOnly: false }), env: envPulse });
+    assert.deepEqual([resDiscGuest.phase1aMatrixTasks.length, resZeroK.phase1aMatrixTasks.length, resLegacyZeroM.phase1aMatrixTasks.length], [2, 20, 4]);
+    assert.deepEqual([
+      applyCookieAwareShardCap({ plannedShards: 20, healthyPoolCount: 1, authMaxConcurrentShardsPerCookie: 2, guestOnly: true }),
+      applyCookieAwareShardCap({ plannedShards: 20, healthyPoolCount: 1, authMaxConcurrentShardsPerCookie: 0 }),
+      applyCookieAwareShardCap({ plannedShards: 20, healthyPoolCount: 1, authMaxConcurrentShardsPerCookie: 20 }),
+      applyCookieAwareShardCap({ plannedShards: 20, healthyPoolCount: 1, authMaxConcurrentShardsPerCookie: 6 })
+    ], [20, 4, 4, 6]);
 
     // Related Pins plan-crawl (Zone-A capped by K*M) vs plan-enrich (Zone-B uncapped 20/20)
     const envKeys = ['WORKSPACE_ID', 'FOLDER_ID', 'TARGET_PIN_ID', 'GITHUB_OUTPUT', 'TRIGGER_SOURCE'];
@@ -271,6 +265,14 @@ describe('142.2 [Lock #5A] overnight-orchestrator.yml Static Hygiene Locks & 2-R
     assert.equal(resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'interactive', keywordCount: 50 }).maxShards, 12);
     assert.equal(resolveFleetLaneBudget({ workflow: 'newborn', triggerSource: 'manual', keywordCount: 250 }).maxShards, 16);
     assert.equal(resolveFleetLaneBudget({ workflow: 'taxonomy', triggerSource: 'fanout' }).maxShards, 6);
+    assert.deepEqual([
+      resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'overnight', zone: 'zone_a', healthyCookieCount: 1, maxShardsPerCookie: 0 }).maxShards,
+      resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'overnight', zone: 'zone_a', healthyCookieCount: 1, maxShardsPerCookie: 7 }).maxShards,
+      resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'overnight', zone: 'zone_a', healthyCookieCount: 1, maxShardsPerCookie: 6 }).maxShards,
+      resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'overnight', zone: 'zone_a', healthyCookieCount: 0, maxShardsPerCookie: 4 }).maxShards,
+      resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'overnight', zone: 'zone_a', healthyCookieCount: 1, maxShardsPerCookie: 2, guestOnly: true }).maxShards,
+      resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'interactive', phase1bOnly: true }).maxShards
+    ], [4, 4, 6, 20, 20, 20]);
   });
 });
 

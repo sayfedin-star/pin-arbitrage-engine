@@ -212,8 +212,9 @@ export function getSettingsClientFormHelpersJs() {
     _hydrateOperationalPolicies(s, opts = {}) {
       if (!s || typeof s !== 'object') return;
       if (!opts.skipShardCap) {
-        const cap = parseStrictSettingInt(s.auth_max_concurrent_shards_per_cookie, 0, 20, 'Max Concurrent Shards / Cookie');
-        if (cap.ok) { this.savedShardCap = cap.value; this.shardCapInput = cap.value; this.shardCapError = ''; }
+        const cap = parseStrictSettingInt(s.auth_max_concurrent_shards_per_cookie, 1, 6, 'Max Concurrent Shards / Cookie');
+        const nextCap = cap.ok ? cap.value : 4;
+        this.savedShardCap = nextCap; this.shardCapInput = nextCap; this.shardCapError = '';
       }
       if (typeof s.retention_enabled === 'boolean') { this.savedRetentionEnabled = s.retention_enabled; this.retentionEnabled = s.retention_enabled; }
       const rDays = parseStrictSettingInt(s.retention_days, 30, 3650, 'Retention Window');

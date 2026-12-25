@@ -43,7 +43,8 @@ export const EXPECTED_CANONICAL_MIGRATIONS = Object.freeze([
   Object.freeze({ version: '008', name: 'creator_deltas_3d' }),
   Object.freeze({ version: '009', name: 'purge_ghost_metadata_and_dead_gains' }),
   Object.freeze({ version: '010', name: 'workspace_dismissed_creators' }),
-  Object.freeze({ version: '011', name: 'serp_hysteresis_and_promoted_toggle' })
+  Object.freeze({ version: '011', name: 'serp_hysteresis_and_promoted_toggle' }),
+  Object.freeze({ version: '012', name: 'auth_shard_cap_safe_bounds' })
 ]);
 
 export function okJson(body, status = 200) {
