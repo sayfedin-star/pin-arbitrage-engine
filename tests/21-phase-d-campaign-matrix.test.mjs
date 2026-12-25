@@ -58,7 +58,7 @@ describe('21. Phase D — Deflated v10 Overview Matrix, Clone Dedup & Server Que
         { pin_id: '9002', title: "Dolly Parton's 5-Ingredient Casserole", domain: 'theferventmama.com', image_url: 'https://i.pinimg.com/736x/dd/ee/ff/clone_bbb22222.jpg', image_signature: 'sig_clone_b', save_count: 734, daily_save_velocity: 64, visual_annotations: ['Crockpot Dish', 'Bake Casserole', 'Potluck Supper'], rankings: [{ keyword_id: 1, keyword: 'casserole', rank_position: 2, is_displaced: false }] },
         { pin_id: '9003', title: 'Same Image Clone Casserole', domain: 'otherblog.com', image_url: 'https://i.pinimg.com/736x/aa/bb/cc/clone_aaa11111.jpg', image_signature: 'sig_clone_a', save_count: 200, daily_save_velocity: 10, visual_annotations: ['Crockpot Dish'], rankings: [{ keyword_id: 1, keyword: 'casserole', rank_position: 3, is_displaced: false }] }
       ],
-      displacedRows: [], repinWindowRows: [], workspaceId: 1
+      displacedRows: [], repinWindowRows: [], workspaceId: 1, sqlSummary: { total_unique_pins: 3, unique_creative_pins_count: 2, active_pins_count: 3, vault_pins_count: 0 }
     });
     assert.equal(cloneMatrix._crossover_schema_v, 10);
     assert.equal(cloneMatrix.summary.unique_creative_pins_count, 2);
@@ -468,7 +468,11 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
     }
 
     const tableHtml = getCampaignFoldersPageHtml('42', 'crossover');
-    assert.ok(tableHtml.includes('Was Auth #') && tableHtml.includes('Was Guest #') && tableHtml.includes('Vault · Dual'));
+    assert.ok(tableHtml.includes('window.PAE.formatVaultRankSummary(rk, { fallbackToOrigin: true })'));
+    assert.deepEqual(
+      [{ last_known_rank: 9, is_displaced: true }, byId['9103'].rankings[0], byId['9104'].rankings[0], byId['9105'].rankings[0]].map((rk) => rig.win.PAE.formatVaultRankSummary(rk, { fallbackToOrigin: true })),
+      ['Was Auth #9', 'Was Guest #9', 'Was Auth #4 · Guest #11', 'Vault · Dual']
+    );
     assert.equal(tableHtml.includes('(Vault)'), false);
 
     assert.deepEqual(

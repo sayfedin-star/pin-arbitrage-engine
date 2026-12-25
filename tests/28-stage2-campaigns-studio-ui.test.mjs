@@ -443,31 +443,45 @@ describe('28. Stage 2 Campaign Studio — Atomic Tracked/Newborn Dismiss & Vault
     const ownedNb = await runDismiss({ deactivatedRows: [], cdpRows: [{ pin_id: '9000000003' }], pinId: '9000000003' });
     assert.deepEqual([ownedNb.res.removed, ownedNb.res.folder_scoped_dismiss, ownedNb.res.discarded_newborn], [1, true, false]);
     assert.equal(ownedNb.queries.some((q) => /INSERT INTO workspace_newborn_pins|UPDATE workspace_newborn_pins|dismissed_folder_ids|stage\s*=\s*'discarded'/i.test(q)), false);
+    const fetchedUrls = [];
+    let deleteStep = 0;
+    const mkVaultPin = () => ({ pin_id: '101', has_active_rank: false, has_vault_rank: true, is_tracked_pin: false, is_newborn_tracked: false, tracked_sources: [], provenance_sources: ['vault'], can_remove_tracked: false, overlap_count: 1 });
+    const mkRelPin = () => ({ pin_id: '102', has_active_rank: false, has_vault_rank: false, is_tracked_pin: true, is_newborn_tracked: false, tracked_sources: ['related'], provenance_sources: ['related'], can_remove_tracked: true, overlap_count: 0 });
     const rig = createCampaignRig({
       room: 'crossover', pathname: '/campaigns/42',
-      fetchImpl: async (url, opts = {}) => (String(opts.method || 'GET').toUpperCase() === 'DELETE'
-        ? makeJsonRes({ success: true, removed: 1, discarded_newborn: true })
-        : makeJsonRes({ success: true, items: [], total: 0, source_counts: { all: 0, search: 0, newborn: 0, related: 0 } }))
+      fetchImpl: async (url, opts = {}) => {
+        const method = String(opts.method || 'GET').toUpperCase();
+        fetchedUrls.push(`${method} ${url}`);
+        if (method === 'DELETE') { deleteStep += 1; return makeJsonRes({ success: true, removed: 1, discarded_newborn: deleteStep === 1 }); }
+        if (String(url).includes('/crossover')) {
+          const allPins = deleteStep >= 2 ? [mkVaultPin()] : [mkVaultPin(), mkRelPin()];
+          return makeJsonRes({
+            success: true,
+            crossover: {
+              _crossover_schema_v: 10, all_pins: allPins,
+              summary: { total_unique_pins: allPins.length, active_pins_count: 0, vault_pins_count: 1, newborn_pins_count: 0, related_pins_count: deleteStep >= 2 ? 0 : 1 },
+              pagination: { page: 1, page_size: 10, total: allPins.length, total_filtered: allPins.length, total_pages: 1, has_prev: false, has_next: false }
+            }
+          });
+        }
+        return makeJsonRes({ success: true, items: [], total: 0 });
+      }
     });
     const emittedEvents = [];
     rig.win.dispatchEvent = (ev) => emittedEvents.push(ev);
     const app = rig.appInstance;
     app.showToast = () => {};
-    app.crossoverData = {
-      all_pins: [
-        { pin_id: '101', has_active_rank: false, has_vault_rank: true, is_tracked_pin: true, is_newborn_tracked: true, tracked_sources: ['newborn'], provenance_sources: ['vault', 'newborn'], can_remove_tracked: true, overlap_count: 1 },
-        { pin_id: '102', has_active_rank: false, has_vault_rank: false, is_tracked_pin: true, is_newborn_tracked: false, tracked_sources: ['related'], provenance_sources: ['related'], can_remove_tracked: true, overlap_count: 0 }
-      ],
-      summary: { total_unique_pins: 2, active_pins_count: 0, vault_pins_count: 1, newborn_pins_count: 1, related_pins_count: 1 }
-    };
+    app.selectedStudioPinIds = ['101', '102'];
+    app.crossoverData = { all_pins: [{ ...mkVaultPin(), is_tracked_pin: true, is_newborn_tracked: true, tracked_sources: ['newborn'], provenance_sources: ['vault', 'newborn'], can_remove_tracked: true }, mkRelPin()], summary: { total_unique_pins: 2, active_pins_count: 0, vault_pins_count: 1, newborn_pins_count: 1, related_pins_count: 1 } };
     await app.removeTrackedPin('101');
-    assert.equal(app.crossoverData.all_pins.length, 2, 'Displaced vault pin must stay visible after clearing tracked flags');
+    assert.ok(fetchedUrls.some((u) => u.startsWith('GET /api/folders/42/crossover?')), 'removeTrackedPin must reload server-paginated /crossover');
+    assert.deepEqual([Array.from(app.selectedStudioPinIds), app.crossoverData.all_pins.length], [['102'], 2]);
     const kept = app.crossoverData.all_pins.find((p) => p.pin_id === '101');
     assert.deepEqual([kept.is_tracked_pin, kept.is_newborn_tracked, kept.can_remove_tracked, Array.from(kept.tracked_sources), Array.from(kept.provenance_sources)], [false, false, false, [], ['vault']]);
     assert.deepEqual([app.crossoverData.summary.vault_pins_count, app.crossoverData.summary.newborn_pins_count, app.crossoverData.summary.related_pins_count], [1, 0, 1]);
-    assert.ok(emittedEvents.some((e) => e.type === 'pae:campaign-counts-updated' && String(e.detail?.folder_id) === '42'), 'removeTrackedPin must emit pae:campaign-counts-updated');
+    assert.ok(emittedEvents.some((e) => e.type === 'pae:campaign-counts-updated' && String(e.detail?.folder_id) === '42' && e.detail?.header_counts?.unique_pins_count === 2));
     await app.removeTrackedPin('102');
-    assert.equal(app.crossoverData.all_pins.length, 1);
-    assert.deepEqual([app.crossoverData.summary.total_unique_pins, app.crossoverData.summary.related_pins_count], [1, 0]);
+    assert.deepEqual([app.crossoverData.all_pins.length, app.crossoverData.summary.total_unique_pins, app.crossoverData.summary.related_pins_count, app.totalFilteredPins()], [1, 1, 0, 1]);
+    assert.ok(emittedEvents.some((e) => e.type === 'pae:campaign-counts-updated' && String(e.detail?.folder_id) === '42' && e.detail?.header_counts?.unique_pins_count === 1));
   });
 });

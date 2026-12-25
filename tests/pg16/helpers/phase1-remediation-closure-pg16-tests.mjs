@@ -400,7 +400,9 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
       crossByPin[p.ceilExact].daily_save_velocity, crossByPin[p.ceilExact].delta_saves_24h ?? crossByPin[p.ceilExact].daily_save_velocity, crossByPin[p.ceilExact].gains_3d, crossByPin[p.ceilExact].repins_gains_3d,
       crossByPin[p.ceilOver].daily_save_velocity, crossByPin[p.ceilOver].delta_saves_24h ?? crossByPin[p.ceilOver].daily_save_velocity, crossByPin[p.ceilOver].gains_3d, crossByPin[p.ceilOver].repins_gains_3d
     ], [0, 0, 0, 0, 0, 0, 0, 0]);
-    assert.deepEqual([crossover.summary.multi_window_gains['24h'].saves, crossover.summary.multi_window_gains['3d'].saves], [921, 0], 'Summary 24h/3d totals must exclude Day-1 & 10M+ phantom gains');
+    assert.deepEqual([crossover.summary.multi_window_gains['24h'].saves, crossover.summary.multi_window_gains['3d'].saves], [0, null], 'window=24h summary must consistently anchor to campaign TODAY & omit 3d on small campaigns');
+    const crossover3d = await calculateFolderCrossover(tx, fNew.id, { workspaceId: ws.id, window: '3d' });
+    assert.deepEqual([crossover3d.summary.multi_window_gains['24h'].saves, crossover3d.summary.multi_window_gains['3d'].saves, crossover3d.summary.multi_window_gains['3d'].saves_coverage], [0, 0, 2], 'window=3d summary must suppress 10M+ phantom gains to 0 and exclude Day-1 pins');
 
     const ctpByPin = Object.fromEntries((await getCampaignTrackedPinsSummary(tx, { folderId: fNew.id, workspaceId: ws.id })).items.map((r) => [r.pin_id, r]));
     assert.deepEqual([Number(ctpByPin[p.ceilExact].gains_7d), Number(ctpByPin[p.ceilOver].gains_7d)], [0, 0], 'P2-14: getCampaignTrackedPinsSummary suppresses ump.save_count>=10000001 gains_7d=5000 to 0');

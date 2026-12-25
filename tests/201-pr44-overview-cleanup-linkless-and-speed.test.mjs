@@ -96,7 +96,6 @@ describe('201.1 Radical Campaign Overview Cleanup (UI + Query + SQL + Builders +
       assert.equal(app[deadProp], undefined, `foldersApp must delete dead member "${deadProp}"`);
     }
 
-    app._crossoverServerPaginated = true;
     app.crossoverData = { all_pins: [{ pin_id: '11' }, { pin_id: '12' }] };
     app.crossoverPagination = { page: 2, page_size: 10, total: 35, total_filtered: 35, total_pages: 4, has_prev: true, has_next: true };
     assert.deepEqual(app.paginatedPins().map((p) => p.pin_id), ['11', '12']);
@@ -192,7 +191,7 @@ describe('201.2 First-Class Linkless Filtering (domain=__linkless__) & Sorting (
       assert.equal(opts.domain, '__linkless__');
       await m`SELECT 1 FROM base_pins bp WHERE ${buildCrossoverSqlFilterWhere(m, opts)}`;
       const q = m.calls[0].sql;
-      assert.match(q, /\(bp\.is_linkless = TRUE OR LOWER\(BTRIM\(COALESCE\(bp\.domain, ''\)\)\) IN \('', 'uploaded by user', 'uploaded-by-user', 'organic'\)\)/i);
+      assert.match(q, /\(bp\.is_linkless = TRUE OR LOWER\(BTRIM\(COALESCE\(bp\.domain, ''\)\)\) IN \('', 'uploaded by user', 'uploaded by pinner', 'uploaded-by-user', 'organic', 'unknown', 'n\/a', 'none', 'null', 'undefined', 'localhost'\)\)/i);
       assert.equal(/save_count\s*>=\s*100|image_url/i.test(q), false, 'Linkless filter must NOT apply save_count>=100 or image_url gates');
     }
 
@@ -204,7 +203,7 @@ describe('201.2 First-Class Linkless Filtering (domain=__linkless__) & Sorting (
     ]) {
       const m = createMockSql(() => []);
       await m`SELECT 1 FROM base_pins bp ORDER BY ${buildCrossoverSqlOrderBy(m, 'linkless_first', win)}`;
-      assert.match(m.calls[0].sql, /CASE WHEN \(bp\.is_linkless = TRUE OR LOWER\(BTRIM\(COALESCE\(bp\.domain, ''\)\)\) IN \('', 'uploaded by user', 'uploaded-by-user', 'organic'\)\) THEN 0 ELSE 1 END ASC/i);
+      assert.match(m.calls[0].sql, /CASE WHEN \(bp\.is_linkless = TRUE OR LOWER\(BTRIM\(COALESCE\(bp\.domain, ''\)\)\) IN \('', 'uploaded by user', 'uploaded by pinner', 'uploaded-by-user', 'organic', 'unknown', 'n\/a', 'none', 'null', 'undefined', 'localhost'\)\) THEN 0 ELSE 1 END ASC/i);
       assert.match(m.calls[0].sql, metricRe, `linkless_first (${win}) must tie-break on window engagement metric + pin_id ASC`);
     }
   });

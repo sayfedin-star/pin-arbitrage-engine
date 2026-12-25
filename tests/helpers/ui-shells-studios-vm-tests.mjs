@@ -99,6 +99,7 @@ export async function runRemainingStudiosVmTests(_shellWin) {
       { pin_id: '1003', has_active_rank: false, has_vault_rank: false, is_tracked_pin: true, save_count: 800, repin_count: 240 }
     ]
   };
+  fldApp.crossoverPagination = { page: 1, page_size: 10, total: 3, total_filtered: 3, total_pages: 1, has_prev: false, has_next: false };
   assert.deepEqual(fldApp.paginatedPins().map((p) => p.pin_id), ['1001', '1002', '1003']);
   assert.equal(fldApp.totalFilteredPins(), 3);
   fldApp.setEntityFilter('domain', '__linkless__');

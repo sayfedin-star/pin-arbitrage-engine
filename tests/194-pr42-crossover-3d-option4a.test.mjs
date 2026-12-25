@@ -198,27 +198,32 @@ describe('194.2 Campaign-Wide 3d KPIs & useSqlFullSummary Parity', () => {
     });
     assert.deepEqual(zeroSuppressed.summary.multi_window_gains['3d'], { saves: 0, repins: 0, saves_coverage: 1, repins_coverage: 1 });
 
-    // 4. Full-campaign P1-13 parity: ws_pin_anchors unblocks an existing WS pin on Day-1 in a new campaign
-    const p13Parity = await buildFolderCrossoverMatrix({
+    // 4. Single-page === multi-page sqlSummary SSOT parity (zero preferAnchoredPage24hSaves JS override)
+    const parityPinRows = [
+      makePin(994000000031, 1921, 921, null, null),
+      makePin(994000000032, 10000001, 0, 0, 0)
+    ];
+    const makeParitySummary = (total) => ({
+      total_unique_pins: total, unique_creative_pins_count: total, active_pins_count: total,
+      saves_24h_total: 0, saves_24h_cov: 1, repins_24h_total: 0, repins_24h_cov: 1,
+      saves_3d_total: null, saves_3d_cov: 0, repins_3d_total: null, repins_3d_cov: 0,
+      total_saves_all: 10001922, total_repins_all: 2000384
+    });
+    const singlePageSsot = await buildFolderCrossoverMatrix({
       sql: createMockSql(() => []),
       folder: baseFolder, folderKeywords: baseKws, totalKeywords: 1, workspaceId: 2,
-      pinRows: [
-        makePin(994000000031, 1921, 921, null, null),
-        makePin(994000000032, 10000001, 0, 0, 0)
-      ],
-      todayUtcDate: '2026-12-10',
-      sqlFilteredTotal: 2,
-      sqlSummary: {
-        total_unique_pins: 2, unique_creative_pins_count: 2, active_pins_count: 2,
-        saves_24h_total: 0, saves_24h_cov: 1, repins_24h_total: 0, repins_24h_cov: 1,
-        saves_3d_total: null, saves_3d_cov: 0, repins_3d_total: null, repins_3d_cov: 0,
-        total_saves_all: 10001922, total_repins_all: 2000384
-      }
+      pinRows: parityPinRows, todayUtcDate: '2026-12-10', sqlFilteredTotal: 2, sqlSummary: makeParitySummary(2)
     });
-    assert.deepEqual(
-      [p13Parity.summary.multi_window_gains['24h'].saves, p13Parity.summary.multi_window_gains['24h'].saves_coverage, p13Parity.summary.multi_window_gains['3d'].saves],
-      [921, 2, 0]
-    );
+    const multiPageSsot = await buildFolderCrossoverMatrix({
+      sql: createMockSql(() => []),
+      folder: baseFolder, folderKeywords: baseKws, totalKeywords: 1, workspaceId: 2,
+      pinRows: parityPinRows, todayUtcDate: '2026-12-10', sqlFilteredTotal: 50, sqlSummary: makeParitySummary(50)
+    });
+    assert.deepEqual(singlePageSsot.summary.multi_window_gains['24h'], { saves: 0, repins: 0, saves_coverage: 1, repins_coverage: 1 });
+    assert.deepEqual(singlePageSsot.summary.multi_window_gains['3d'], { saves: null, repins: null, saves_coverage: 0, repins_coverage: 0 });
+    assert.deepEqual(singlePageSsot.summary.multi_window_gains['24h'], multiPageSsot.summary.multi_window_gains['24h']);
+    assert.deepEqual(singlePageSsot.summary.multi_window_gains['3d'], multiPageSsot.summary.multi_window_gains['3d']);
+    assert.equal(singlePageSsot.all_pins[0].daily_save_velocity, 921, 'Per-pin P1-13 anchored velocity remains intact on row');
 
     // 5. Multi-page window=24h/all (sqlSummary 3d is NULL) MUST return null/0 instead of leaking a 2-pin page sum
     const multiPage24h = await buildFolderCrossoverMatrix({

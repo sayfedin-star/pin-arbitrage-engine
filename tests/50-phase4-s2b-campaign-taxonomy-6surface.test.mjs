@@ -456,15 +456,16 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
       }
       if (/FROM keyword_folder_items i/i.test(q)) return [];
       if (/pin_graph_seeds_count/i.test(q)) return [{ pin_graph_seeds_count: 1, promoted_ads_count: 0, pinned_domain_count: 0, creator_count: 0 }];
-      if (/FROM\s*\(\s*SELECT DISTINCT/i.test(q) || /AS cnt\b/i.test(q)) return [{ cnt: 1 }];
       if (/WITH membership_union AS/i.test(q)) {
         return [{
           pin_id: '800100200300', title: 'Related Overview Pin', domain: 'blog.example',
           save_count: 120, pin_status: 'live', is_deleted: false,
           surfaces: ['related'], is_tracked_pin: true, tracked_sources: ['related'],
-          has_active_rank: false, has_vault_rank: false, rankings: [], matched_keywords: []
+          has_active_rank: false, has_vault_rank: false, rankings: [], matched_keywords: [],
+          _filtered_total: 1, _sql_summary: { total_unique_pins: 1, unique_creative_pins_count: 1, related_pins_count: 1, tracked_pins_count: 1 }
         }];
       }
+      if (/FROM\s*\(\s*SELECT DISTINCT/i.test(q) || /AS cnt\b/i.test(q)) return [{ cnt: 1 }];
       return [];
     });
     const ov = await calculateFolderCrossover(sql, 12, { workspaceId: 1 });

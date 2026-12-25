@@ -74,6 +74,7 @@ import { runPr1UnifiedCreatorSsotDismissalsAndStage6Pg16Tests } from './helpers/
 import { runPr1RedteamRemediationPg16Tests } from './helpers/pr1-redteam-remediation-pg16-tests.mjs';
 import { runWave1SerpOverviewPromotedPg16Tests } from './helpers/wave1-serp-overview-promoted-pg16-tests.mjs';
 import { runWave1RedteamRemediationsPg16Tests } from './helpers/wave1-redteam-remediations-pg16-tests.mjs';
+import { runWave2CampaignSsotPg16Tests } from './helpers/wave2-campaign-ssot-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -315,5 +316,9 @@ describe('PG16 Real-Database Integration (001..011 Canonical Schema & Behavioral
 
   it('proves Wave 1 Red-Team Audit Remediations on real PG16: Overview grace parity + can_remove_tracked=false, WS2 promoted pin delete isolation, Domain Dossier grace parity, dual-track grace stall prevention & has_dossier workspace membership parity', async () => {
     await runWave1RedteamRemediationsPg16Tests(sql);
+  });
+
+  it('proves Wave 2 Campaign Workspace SQL & UI SSOT on real PG16: monopoly_domain_count L0 parity, folder_pins seed_counts 1-scan <=15ms EXPLAIN, Plan C 0 pre-LIMIT PDM / 0 correlated SubPlans & 4-pin===50-pin summary parity', async () => {
+    await runWave2CampaignSsotPg16Tests(sql);
   });
 });
