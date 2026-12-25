@@ -35,12 +35,10 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
   const { explicitCookie, force, options } = parseCrawlSerpArgs(optionsOrCookie, maybeOptions);
 
-  const effectiveWorkspaceId = Number.isInteger(Number(options.workspaceId)) && Number(options.workspaceId) > 0
-    ? Number(options.workspaceId)
-    : DEFAULT_WORKSPACE_ID;
-  const explicitFolderId = Number.isInteger(Number(options.folderId ?? options.folder_id)) && Number(options.folderId ?? options.folder_id) > 0
-    ? Number(options.folderId ?? options.folder_id)
-    : null;
+  const effectiveWorkspaceId = Number.isInteger(Number(options.workspaceId)) && Number(options.workspaceId) > 0 ? Number(options.workspaceId) : DEFAULT_WORKSPACE_ID;
+  const rawFolderId = options.folderId ?? options.folder_id;
+  const explicitFolderId = Number.isInteger(Number(rawFolderId)) && Number(rawFolderId) > 0 ? Number(rawFolderId) : null;
+  const signal = options.signal || null;
 
   const crawlLockKey = `${effectiveWorkspaceId}:${kid}`;
   if (activeKeywordCrawls.has(crawlLockKey) && !force) {
@@ -63,6 +61,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
   );
 
   try {
+    if (signal?.aborted) throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
     const preloadedKw = options.preloadedKeywordRow && Number(options.preloadedKeywordRow.id) === kid ? options.preloadedKeywordRow : null;
     const keywordRow = preloadedKw || await loadKeywordCrawlContext(sql, { workspaceId: effectiveWorkspaceId, keywordId: kid, explicitFolderId });
     if (!keywordRow) throw new Error(`Keyword ID ${kid} not found.`);
@@ -92,12 +91,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       || ((!hasExplicitCookie && sql && typeof sql === 'function')
         ? await resolveActivePinterestCookie(sql, { workspaceId: effectiveWorkspaceId, env: options.env || null })
         : null);
-    const appSettings = await getAppSettings(sql, {
-      workspaceId: effectiveWorkspaceId,
-      env: options.env || null,
-      wsSettings: effectiveWsSettings,
-      resolvedCookie: effectiveResolvedCookie
-    });
+    const appSettings = await getAppSettings(sql, { workspaceId: effectiveWorkspaceId, env: options.env || null, wsSettings: effectiveWsSettings, resolvedCookie: effectiveResolvedCookie });
 
     const enableSerpHarvest = options.enable_serp_harvest ?? appSettings.enable_serp_harvest ?? true;
     if (!enableSerpHarvest && !force) {
@@ -154,32 +148,26 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const isNonPoolExplicitOverride = hasExplicitCookie && !isPoolSourceTag && (
       isExplicitNonPoolSource || !(options.poolSession && (!rawCookie || rawCookie === (effectiveResolvedCookie?.rawCookie || '')))
     );
+    if (signal?.aborted) throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
     const runGuestPass = options.skip_guest_pass !== true;
     const {
       authFetchRes, authPassAttempted, authPassSucceeded, authBusyDegraded, authLeaseReason,
-      authSignatureDict, guestFetchRes, guestPassSucceeded, guestE1Count, guestResolution,
-      prefetchResults
+      authSignatureDict, guestFetchRes, guestPassSucceeded, guestE1Count, guestResolution, prefetchResults
     } = await executeDualSerpPasses(sql, {
-      workspaceId: effectiveWorkspaceId, keywordId: kid, keywordText: keywordRow.keyword,
-      query, rawCookie,
+      workspaceId: effectiveWorkspaceId, keywordId: kid, keywordText: keywordRow.keyword, query, rawCookie,
       cookieId: isNonPoolExplicitOverride ? null : resolvedCookieId,
       cookieSource: isNonPoolExplicitOverride ? (resolvedCookieSource || 'override') : resolvedCookieSource,
-      targetCount, maxPages,
-      excludePromoted, excludeBoardsAndSuggestions, excludeIgnoredPins, ignoredPinSet,
+      targetCount, maxPages, excludePromoted, excludeBoardsAndSuggestions, excludeIgnoredPins, ignoredPinSet,
       skipTopEnrich: Boolean(options.skip_top_enrich), skipGuestPass: !runGuestPass,
       sharedGuestFetchResult: options.sharedGuestFetchResult || null,
       authHooks: isNonPoolExplicitOverride ? null : (options.authHooks || null),
       poolSession: isNonPoolExplicitOverride ? null : (options.poolSession || null),
-      env: options.env || null,
-      shardIndex: options.shardIndex ?? null,
+      env: options.env || null, shardIndex: options.shardIndex ?? null, signal,
       prefetchTasks: [
         () => sql`
-          SELECT COUNT(*)::int AS cnt
-          FROM keyword_serp_guest_unresolved
-          WHERE workspace_id = ${effectiveWorkspaceId}
-            AND keyword_id = ${kid}
-            AND is_displaced = FALSE
-            AND guest_rank_position IS NOT NULL;
+          SELECT COUNT(*)::int AS cnt FROM keyword_serp_guest_unresolved
+          WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid}
+            AND is_displaced = FALSE AND guest_rank_position IS NOT NULL;
         `
       ],
       onHeartbeat: renewLeaseHeartbeat,
@@ -271,10 +259,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     }
 
     await enrichSerpPinsWithPidgetsAndHybrid({
-      preparedPins: [...preparedPins, ...guestIngestPins],
-      baselineMap,
-      baselineSnapshotDate,
-      masterCacheMap,
+      preparedPins: [...preparedPins, ...guestIngestPins], baselineMap, baselineSnapshotDate, masterCacheMap,
       skipTopEnrich: Boolean(options.skip_top_enrich),
       emptyAnnotationRetryEnabled: WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_enabled,
       emptyAnnotationRetryDays: WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_days
@@ -290,13 +275,13 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       passSucceeded: authPassSucceeded, organicCount: preparedPins.length, maxObservedRank: authFetchRes?.maxObservedOrganicRank ?? preparedPins.length,
       effectiveTarget, priorCount: priorActiveCount, expectedCount, minRequiredForEviction,
       hasMore: authFetchRes?.hasMore, paginationAbortedByHttp: authFetchRes?.paginationAbortedByHttp,
-      promotedObservedCount: authFetchRes?.promotedPins?.length || 0
+      emptyPageOnContinuation: authFetchRes?.emptyPageOnContinuation, promotedObservedCount: authFetchRes?.promotedPins?.length || 0
     });
     const guestEval = evaluateSerpSideCompletion({
       passSucceeded: guestPassSucceeded, organicCount: totalGuestObserved, maxObservedRank: guestFetchRes?.maxObservedOrganicRank ?? totalGuestObserved,
       effectiveTarget, priorCount: priorGuestCount, expectedCount: expectedGuestCount, minRequiredForEviction: guestMinRequiredForEviction,
       hasMore: guestFetchRes?.hasMore, paginationAbortedByHttp: guestFetchRes?.paginationAbortedByHttp,
-      promotedObservedCount: guestFetchRes?.promotedPins?.length || 0
+      emptyPageOnContinuation: guestFetchRes?.emptyPageOnContinuation, promotedObservedCount: guestFetchRes?.promotedPins?.length || 0
     });
     const { isSuspectedIncomplete: isSuspectedIncompleteCrawl, maxObservedRank: authMaxObservedRank, cutoffTruncated: authCutoffTruncated } = authEval;
     const guestIncomplete = guestPassSucceeded ? guestEval.isSuspectedIncomplete : true;
@@ -379,23 +364,16 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     });
 
     return {
-      success: true,
-      lease_released: Boolean(!skipLeaseRelease && leaseAcquired && leaseReleased),
+      success: true, lease_released: Boolean(!skipLeaseRelease && leaseAcquired && leaseReleased),
       ...(crawlStatus === 'partial' ? { incomplete: true } : {}),
       ...(creatorDiscoveryResult ? { creator_discovery: creatorDiscoveryResult } : {}),
       mode: authPassSucceeded && guestPassSucceeded ? 'dual' : (authPassSucceeded ? 'auth_only' : 'guest_only'),
-      auth_expired: Boolean(authFetchRes?.authExpired),
-      auth_busy_degraded: Boolean(authBusyDegraded),
+      auth_expired: Boolean(authFetchRes?.authExpired), auth_busy_degraded: Boolean(authBusyDegraded),
       ...(authLeaseReason ? { auth_lease_reason: authLeaseReason } : {}),
-      keyword: keywordRow.keyword,
-      crawled_pins: crawledCount,
-      guest_pins_count: guestResolution.resolvedGuestPins.length,
-      unresolved_guest_count: guestResolution.unresolvedGuestPins.length,
-      promoted_count: promotedPersistedCount,
-      top_pin: topPin,
-      guides_count: mergedGuides.length,
-      newborn_staged_count: newbornStagedCount,
-      auto_enrolled_creator_pins_count: autoEnrolledCreatorPinsCount,
+      keyword: keywordRow.keyword, crawled_pins: crawledCount,
+      guest_pins_count: guestResolution.resolvedGuestPins.length, unresolved_guest_count: guestResolution.unresolvedGuestPins.length,
+      promoted_count: promotedPersistedCount, top_pin: topPin, guides_count: mergedGuides.length,
+      newborn_staged_count: newbornStagedCount, auto_enrolled_creator_pins_count: autoEnrolledCreatorPinsCount,
       guest_resolution: guestResolution.stats,
       summary: {
         total: crawledCount, auth_count: crawledCount, guest_resolved: guestResolution.resolvedGuestPins.length,

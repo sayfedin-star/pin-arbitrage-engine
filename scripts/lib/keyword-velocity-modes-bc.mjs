@@ -112,7 +112,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
     const batchRes = await runPhase1ASerpBatchFn(sql, mySerpKeywordIds, {
       concurrency: Math.min(2, Math.max(1, mySerpKeywordIds.length)),
       cookie, explicitMaxSerpPins, explicitFolderId: fid, explicitWorkspaceId: effectiveFolderWid,
-      redactCtx: folderRedactCtx, signal, logStartPerKeyword: true
+      redactCtx: folderRedactCtx, signal, logStartPerKeyword: true, workerIndex, workerTotal
     });
     if (batchRes.allFailed) {
       phase1aTotalFailureC = true;

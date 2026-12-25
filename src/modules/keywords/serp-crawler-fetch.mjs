@@ -11,10 +11,12 @@ import {
   pinterestFetch,
   extractCanonicalNumericPinId
 } from '../../core/pinterest/index.mjs';
+import { CircuitBreakerOpenError } from '../../core/pinterest/client.mjs';
 import {
   parseRetryAfterSeconds,
   isPinterestRateLimitedHeader
 } from '../../core/pinterest/client-transport.mjs';
+import { sleepAbortable } from '../../utils.mjs';
 import { extractImageSignature, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { isCommercialOrAdPin, extractPromotedPinRecord } from './displaced-helpers.mjs';
 import { extractRankedGuidesFromSearchResponse } from './expansion-engine.mjs';
@@ -24,6 +26,9 @@ import { resolvePoolCookieId } from '../workspaces/auth-session-sql.mjs';
 import { applyCookieFailureTransition } from '../workspaces/cookie-state-machine.mjs';
 
 const serpAuth412Counts = new Map();
+const isTestEnv = () => typeof process !== 'undefined' && (process.env?.NODE_ENV === 'test' || Boolean(process.env?.NODE_TEST_CONTEXT));
+const isAbortError = (err, sig) => Boolean(sig?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR');
+const isCircuitBreakerOpenError = (err) => Boolean(err?.code === 'CIRCUIT_BREAKER_OPEN' || err instanceof CircuitBreakerOpenError);
 
 export const readStandaloneSerp412Count = (key) => (key !== null && key !== undefined ? (serpAuth412Counts.get(key) || 0) : 0);
 
@@ -44,7 +49,7 @@ export async function fetchSerpSearchPages({
   query, rawCookie = '', mode = null, workspaceId = null, cookieId = null, cookieSource = '',
   initialConsecutive412 = null, targetCount = 25, maxPages = null,
   excludePromoted = true, excludeBoardsAndSuggestions = true, excludeIgnoredPins = true,
-  ignoredPinSet = new Set(), skipTopEnrich = false, onHeartbeat = null, authHooks = null
+  ignoredPinSet = new Set(), skipTopEnrich = false, onHeartbeat = null, authHooks = null, signal = null
 }) {
   const cleanCookie = typeof rawCookie === 'string' ? rawCookie.trim() : '';
   const requestedMode = mode === 'guest' ? 'guest' : (mode === 'auth' ? 'auth' : (cleanCookie ? 'auth' : 'guest'));
@@ -75,9 +80,13 @@ export async function fetchSerpSearchPages({
     : (initialConsecutive412 !== null && Number.isFinite(Number(initialConsecutive412))
         ? Math.max(0, Math.floor(Number(initialConsecutive412)))
         : readStandaloneSerp412Count(countKey));
+  const fetchAuthHooks = useAuthZone && authHooks
+    ? Object.create(authHooks, { onAuthSuccess: { value: undefined, configurable: true } })
+    : null;
   let paginationAbortedByHttp = false, authExpired = false, authExpiredReason = null;
   let authRateLimited = false, authRateLimitStatus = null, authRetryAfterSec = null, authRetryAfterHeader = null;
-  let authPagesSucceeded = 0, lastHttpStatus = null, lastHeartbeatTime = Date.now(), hasMore = false;
+  let authPagesSucceeded = 0, lastHttpStatus = null, lastAuthUrl = '', lastHeartbeatTime = Date.now(), hasMore = false;
+  let emptyPageOnContinuation = false, circuitBreakerOpen = false;
 
   // Natural `page_size: 25` with bounded ad-compensating top-up (`3` pages for <=25, `4` for <=50).
   const NATURAL_SERP_PAGE_SIZE = 25;
@@ -88,6 +97,7 @@ export async function fetchSerpSearchPages({
   const effectiveMaxPages = Math.min(4, Math.max(1, requestedPages));
 
   while (organicPinsCollected < safeTargetCount && page <= effectiveMaxPages) {
+    if (signal?.aborted) throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
     const optionsObj = { query: decodeURIComponent(query), scope: 'pins', page_size: pageSize };
     if (bookmark) optionsObj.bookmarks = [bookmark];
     const url = `https://www.pinterest.com/resource/BaseSearchResource/get/?source_url=%2Fsearch%2Fpins%2F%3Fq%3D${query}&data=${encodeURIComponent(JSON.stringify({ options: optionsObj, context: {} }))}`;
@@ -95,11 +105,10 @@ export async function fetchSerpSearchPages({
     let res;
     try {
       res = await pinterestFetch(url, {
-        zone: activeZone,
-        cookie: useAuthZone ? cleanCookie : '',
-        headers,
-        ...(useAuthZone && authHooks ? { authHooks } : {}),
-        signal: AbortSignal.timeout(8000)
+        zone: activeZone, cookie: useAuthZone ? cleanCookie : '', headers, timeoutMs: 8000,
+        ...(useAuthZone ? { deferAuthSuccess: true } : {}),
+        ...(fetchAuthHooks ? { authHooks: fetchAuthHooks } : {}),
+        ...(signal ? { signal } : {})
       });
       lastHttpStatus = res.status;
 
@@ -114,8 +123,7 @@ export async function fetchSerpSearchPages({
               authExpiredReason = hs.degradedReason || (res.status === 401 ? 'HTTP 401 session expired' : 'HTTP 412 login required (3 consecutive)');
             }
           } else if (res.status === 401) {
-            authExpired = true;
-            authExpiredReason = 'HTTP 401 session expired';
+            authExpired = true; authExpiredReason = 'HTTP 401 session expired';
             writeStandaloneSerp412Count(countKey, 0);
           } else {
             const tr = applyCookieFailureTransition({ consecutive412Count: consecutive412 }, { status: 412 });
@@ -123,12 +131,10 @@ export async function fetchSerpSearchPages({
             if (tr.handledExpiry) { authExpired = true; authExpiredReason = tr.reason; }
             writeStandaloneSerp412Count(countKey, tr.handledExpiry ? 0 : consecutive412);
           }
-          paginationAbortedByHttp = true;
-          break;
+          paginationAbortedByHttp = true; break;
         }
         if (page === 1) throw new Error(`Pinterest Guest Search API returned HTTP ${res.status}`);
-        paginationAbortedByHttp = true;
-        break;
+        paginationAbortedByHttp = true; break;
       }
 
       const isRateLimitedHdr = isPinterestRateLimitedHeader(res);
@@ -139,37 +145,26 @@ export async function fetchSerpSearchPages({
           authRateLimitStatus = isRateLimitedHdr ? 429 : res.status;
           authRetryAfterHeader = res.headers?.get?.('retry-after') || null;
           authRetryAfterSec = parseRetryAfterSeconds(authRetryAfterHeader, 90);
-          paginationAbortedByHttp = true;
-          break;
+          paginationAbortedByHttp = true; break;
         }
-        await new Promise((r) => setTimeout(r, 2500 + Math.floor(Math.random() * 1500)));
-        res = await pinterestFetch(url, {
-          zone: activeZone,
-          cookie: '',
-          headers,
-          signal: AbortSignal.timeout(8000)
-        });
+        await sleepAbortable(isTestEnv() ? 0 : (2500 + Math.floor(Math.random() * 1500)), signal);
+        res = await pinterestFetch(url, { zone: activeZone, cookie: '', headers, timeoutMs: 8000, ...(signal ? { signal } : {}) });
         lastHttpStatus = res.status;
       }
 
       if (!res.ok) {
         if (page === 1) throw new Error(`Pinterest ${effectiveMode === 'auth' ? 'Auth' : 'Guest'} Search API returned HTTP ${res.status}`);
-        paginationAbortedByHttp = true;
-        break;
+        paginationAbortedByHttp = true; break;
       }
-
-      if (useAuthZone) {
-        consecutive412 = 0;
-        authPagesSucceeded += 1;
-        if (!hasAuthHooks) writeStandaloneSerp412Count(countKey, 0);
-      }
+      if (useAuthZone) lastAuthUrl = url;
 
       const data = await readBoundedResponseJson(res, 4 * 1024 * 1024);
       const rr = data?.resource_response || {};
       const pageItems = rr?.data?.results || [];
 
       if (page === 1) preparedGuides = extractRankedGuidesFromSearchResponse(rr);
-      if (pageItems.length === 0) { hasMore = false; break; }
+      if (pageItems.length === 0) { if (page > 1) emptyPageOnContinuation = true; hasMore = false; break; }
+      if (useAuthZone) authPagesSucceeded += 1;
       rawResults.push(...pageItems);
 
       for (const it of pageItems) {
@@ -228,15 +223,25 @@ export async function fetchSerpSearchPages({
       bookmark = nextBookmark;
       page++;
 
-      if (organicPinsCollected < safeTargetCount && page <= effectiveMaxPages) {
+      if (!useAuthZone && organicPinsCollected < safeTargetCount && page <= effectiveMaxPages) {
         const jitter = skipTopEnrich ? (800 + Math.floor(Math.random() * 600)) : (2500 + Math.floor(Math.random() * 1500));
-        await new Promise((r) => setTimeout(r, jitter));
+        await sleepAbortable(isTestEnv() ? 0 : jitter, signal);
       }
       if (onHeartbeat && Date.now() - lastHeartbeatTime > 25000) {
         await onHeartbeat();
         lastHeartbeatTime = Date.now();
       }
     } catch (fetchErr) {
+      if (isAbortError(fetchErr, signal)) throw fetchErr;
+      if (isCircuitBreakerOpenError(fetchErr)) {
+        const rawRetry = Number(fetchErr?.retryAfterSeconds ?? fetchErr?.retryAfterSec ?? fetchErr?.retryAfter ?? 90);
+        const breakerRetrySec = Number.isFinite(rawRetry) && rawRetry > 0 ? Math.round(rawRetry) : 90;
+        if (useAuthZone) {
+          circuitBreakerOpen = true; authRetryAfterSec = breakerRetrySec; paginationAbortedByHttp = true; break;
+        }
+        if (page === 1) throw fetchErr;
+        circuitBreakerOpen = true; paginationAbortedByHttp = true; break;
+      }
       if (page === 1) throw fetchErr;
       console.warn(`[crawlKeywordSERP] ${effectiveMode} pagination aborted on page ${page}:`, fetchErr?.message);
       paginationAbortedByHttp = true;
@@ -246,12 +251,18 @@ export async function fetchSerpSearchPages({
     }
   }
 
+  if (useAuthZone && organicPinsCollected > 0 && !authExpired && !authRateLimited && !circuitBreakerOpen && lastHttpStatus !== 412) {
+    consecutive412 = 0;
+    if (!hasAuthHooks) writeStandaloneSerp412Count(countKey, 0);
+    await authHooks?.onAuthSuccess?.({ status: lastHttpStatus || 200, url: lastAuthUrl });
+  }
+
   return {
     modeUsed: effectiveMode, cookieId: cookieKey, authExpired, authExpiredReason, consecutive412,
     authRateLimited, authRateLimitStatus, authRetryAfterSec, authRetryAfterHeader, authPagesSucceeded,
     authHooksHandled: Boolean(useAuthZone && authHooks), lastHttpStatus, rawResults, promotedPins,
     preparedGuides, seenPagingIds, organicPinsCollected, maxObservedOrganicRank: organicPinsCollected,
-    hasMore, e1TokenCount, paginationAbortedByHttp
+    hasMore, e1TokenCount, paginationAbortedByHttp, emptyPageOnContinuation, circuitBreakerOpen
   };
 }
 
