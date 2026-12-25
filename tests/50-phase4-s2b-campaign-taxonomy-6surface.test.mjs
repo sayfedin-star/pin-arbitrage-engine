@@ -170,7 +170,10 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
         const rawUnionsText = capturedSql.filter((c) => /WITH\s+raw_union AS/i.test(c.sql)).map((c) => c.sql.split(/pin_raw AS/i)[0]).join('\n');
         assert.equal(allSqlText.includes("'tracked'::text AS surface_name"), false, 'Phantom tracked bucket must be completely eliminated');
         assert.equal(rawUnionsText.includes('folder_competitor_items') || rawUnionsText.includes('keyword_serp_promoted_pins') || rawUnionsText.includes('workspace_watchlist'), false, 'Creators, Promoted Ads & Watchlist must be purged from taxonomy pin universe');
-        assert.ok(allSqlText.includes('jsonb_build_object'), 'Must project lean taxonomy JSONB');
+        const expSqlText = capturedSql.filter((c) => /FROM keyword_expansions ke/i.test(c.sql)).map((c) => c.sql).join('\n');
+        const kwSqlText = capturedSql.filter((c) => /FROM keyword_folder_items kfi JOIN tracked_keywords tk/i.test(c.sql)).map((c) => c.sql).join('\n');
+        assert.ok(expSqlText.includes('UNION ALL') && /ke\.folder_id IS NULL OR ke\.folder_id <>/i.test(expSqlText), 'Campaign expansions must use a disjoint 2-branch UNION ALL');
+        assert.equal(/pinterest_interest_taxonomy|jsonb_build_object/i.test(expSqlText + kwSqlText), false, 'Pivot SQL must not join pinterest_interest_taxonomy (I3 lean dictionary hydration)');
         assert.equal(/tc\.payload\s+AS\s+taxonomy_payload/i.test(allSqlText), false, 'Must never SELECT raw tc.payload');
         assert.ok(allSqlText.includes('wnp.folder_id IS NULL') && allSqlText.includes('campaign_pin_graph_seeds') && allSqlText.includes('pins_daily_metrics pdm'));
         assert.equal(/\bLIMIT\s+400\b/i.test(allSqlText), false, 'scoped-taxonomy-sql must not truncate keyword/expansion pivots at LIMIT 400');
@@ -410,7 +413,11 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
     // P3-2: A11y & microcopy polish on unified Master-Detail Campaign Taxonomy view
     const taxHtml = getCampaignFoldersPageHtml({ activeTab: 'taxonomy', campaignId: 12 });
     assert.ok(taxHtml.includes('role="switch"') && taxHtml.includes(':aria-pressed="taxStudioBranchFilter === cap.path'), 'Switch & capsule buttons must expose ARIA state');
-    assert.ok(taxHtml.includes('Filter terms…') && taxHtml.includes("'Syncing…'"));
+    assert.ok(taxHtml.includes('Filter terms…') && taxHtml.includes('x-text="taxStudioSyncBtnText()"'));
+    vm.taxStudioSyncing = true;
+    const syncingTxt = vm.taxStudioSyncBtnText();
+    Object.assign(vm, { taxStudioSyncing: false, taxStudioSyncCooldownSec: 12 });
+    assert.deepEqual([syncingTxt, vm.taxStudioSyncBtnText()], ['Syncing…', 'Queued (12s)'], 'H14 Sync button copy moved into taxStudioSyncBtnText()');
   });
 
   it('joins campaign_pin_graph_seeds directly without ^seed: wrappers and propagates linkedQueries + primary_keyword in Keyword Taxonomy', async () => {

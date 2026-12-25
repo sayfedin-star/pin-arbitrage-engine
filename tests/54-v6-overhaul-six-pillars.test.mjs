@@ -54,6 +54,7 @@ describe('54.1 — Pillar 1: Non-Reactive Unified Taxonomy Studio Engine, Honest
     const rig = makeRig('folders', "foldersApp('2', 'taxonomy')", '/campaigns/2/taxonomy', async (url) => {
       httpUrls.push(String(url));
       if (String(url).includes('/taxonomy/pins')) return okJson({ success: true, total: 1, pins: [{ pin_id: '900000001001', title: 'Baking Hit' }] });
+      const foodSlice = new URL(String(url), 'http://localhost').searchParams.get('tree') === 'Food';
       return okJson({
         success: true, folder_id: 2, surface: 'all', include_related: true,
         surface_counts: { all: 2500, active_serp: 1500, displaced_vault: 400, newborn: 200, related: 400 },
@@ -64,8 +65,8 @@ describe('54.1 — Pillar 1: Non-Reactive Unified Taxonomy Studio Engine, Honest
             roots: [{ path: 'Food', name: 'Food', depth: 0, term_count: 1667, pin_count: 900, share_pct: 36, velocity_sum: 240, children: [{ path: 'Food > Baking', name: 'Baking', depth: 1, term_count: 834, pin_count: 500, share_pct: 20, velocity_sum: 140, children: [] }, { path: 'Food > Dinner', name: 'Dinner', depth: 1, term_count: 833, pin_count: 400, share_pct: 16, velocity_sum: 100, children: [] }] }, { path: 'Home', name: 'Home', depth: 0, term_count: 833, pin_count: 300, share_pct: 12, velocity_sum: 80, children: [] }],
             standalone: null
           },
-          top_interests: bigTop, arbitrage_gaps: [],
-          pairs_triplets: { active_mode: 'pairs', pairs: bigPairs, triplets: [], pairs_total: bigPairs.length, triplets_total: 0 },
+          top_interests: foodSlice ? bigTop.filter((r) => r.branch.startsWith('Food')) : bigTop, arbitrage_gaps: [],
+          pairs_triplets: { active_mode: 'pairs', pairs: foodSlice ? bigPairs.filter((r) => r.branch.startsWith('Food')) : bigPairs, triplets: [], pairs_total: foodSlice ? 600 : bigPairs.length, triplets_total: 0 },
           unmapped_emerging: { terms: [{ slug: 'term-2499', label: 'Term 2499', pin_count: 1 }], zero_annotation_pins_count: 0 }
         }
       });
@@ -82,27 +83,28 @@ describe('54.1 — Pillar 1: Non-Reactive Unified Taxonomy Studio Engine, Honest
     assert.equal(vm.taxStudioFormatVel(0), '0/d');
     assert.equal(vm.taxStudioFormatVel(42.4), '+42.4/d');
     assert.equal(vm.taxStudioFormatPinVel({ is_day1_blocked: true, daily_save_velocity: null }), 'Day 1');
+    assert.equal(vm.taxStudioFormatPinVel({ is_day1_blocked: false, daily_save_velocity: null }), '—', 'Multi-day unhydrated null velocity must never render Day 1');
+    assert.equal(vm.taxStudioFormatPinVel({ is_tombstoned: true, is_day1_blocked: true, daily_save_velocity: 9 }), 'Removed');
     assert.ok(vm.taxStudioCapsules.some((c) => c.name === 'Unmapped'));
     assert.equal(vm.taxStudioFilteredTop.length, 2500);
     assert.equal(vm.taxStudioActiveTuples.length, 1200);
 
-    // Fast branch drill-down across Alpine x-for mergeProxies rebinding (client-cached after initial server-sliced capsule fetch)
-    const xForProxy = new Proxy(Object.create(vm), {});
+    // H10 server-sliced capsule filtering: 1 `tree=Food` fetch, rows rendered verbatim (0 client re-filtering), then client-cached
+    const settle = () => new Promise((r) => setTimeout(r, 5));
     const foodCap = vm.taxStudioCapsules.find((c) => c.name === 'Food');
-    vm.taxStudioSelectCapsule.call(xForProxy, foodCap);
-    assert.equal(xForProxy.taxStudioActiveTuples.length, 600);
     vm.taxStudioSelectCapsule(foodCap);
-    assert.equal(vm.taxStudioActiveTuples.length, 600);
+    await settle();
+    assert.equal(taxHttpCount(), 2);
+    assert.equal(new URL(httpUrls.filter((u) => /\/taxonomy\?/.test(u)).at(-1), 'http://localhost').searchParams.get('tree'), 'Food');
+    assert.deepEqual([vm.taxStudioBranchFilter, vm.taxStudioFilteredTop.length, vm.taxStudioActiveTuples.length, vm.taxStudioInspector.key], ['Food', 1667, 600, 'branch:Food']);
     vm.taxStudioClearBranchFilter();
+    assert.deepEqual([vm.taxStudioFilteredTop.length, vm.taxStudioActiveTuples.length, vm.taxStudioInspector.active], [2500, 1200, false]);
     const afterFirstSliceCount = taxHttpCount();
-    vm.taxStudioBranchFilter = 'Food';
-    assert.equal(vm.taxStudioFilteredTop.length, 1667);
-    vm.taxStudioClearBranchFilter();
-    assert.equal(vm.taxStudioFilteredTop.length, 2500);
     let bestCycleMs = Infinity;
     for (let i = 0; i < 5; i++) {
       const t0 = performance.now();
       vm.taxStudioBranchFilter = 'Food';
+      await vm.taxStudioLoad(vm.taxStudioSurface, { silent: true });
       assert.equal(vm.taxStudioFilteredTop.length, 1667);
       vm.taxStudioClearBranchFilter();
       assert.equal(vm.taxStudioFilteredTop.length, 2500);
