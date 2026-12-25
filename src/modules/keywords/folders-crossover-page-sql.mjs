@@ -193,7 +193,7 @@ export function buildCrossoverPin3dMetricsCteSql(sql) {
           WHEN p3.latest_saves IS NULL
             OR p3.base_saves_3d IS NULL
             OR p3.base_saves_3d_date IS NULL
-            OR (p3.ws_anchor_date IS NOT NULL AND p3.latest_saves_date <= p3.ws_anchor_date)
+            OR p3.ws_anchor_date IS NULL OR p3.latest_saves_date <= p3.ws_anchor_date
             OR p3.base_saves_3d_date > (p3.latest_saves_date - 3)
             THEN NULL::bigint
           WHEN p3.ump_save_count >= ${CEIL}
@@ -208,7 +208,7 @@ export function buildCrossoverPin3dMetricsCteSql(sql) {
           WHEN p3.latest_repins IS NULL
             OR p3.base_repins_3d IS NULL
             OR p3.base_repins_3d_date IS NULL
-            OR (p3.ws_anchor_date IS NOT NULL AND p3.latest_repins_date <= p3.ws_anchor_date)
+            OR p3.ws_anchor_date IS NULL OR p3.latest_repins_date <= p3.ws_anchor_date
             OR p3.base_repins_3d_date > (p3.latest_repins_date - 3)
             THEN NULL::bigint
           WHEN p3.ump_repin_count >= ${CEIL}
@@ -268,7 +268,7 @@ export function buildCrossoverPin3dMetricsCteSql(sql) {
             HAVING COUNT(*) >= 2
           ) agg3 ON TRUE
           WHERE NOT br.is_deleted
-            AND (br.ws_anchor_date IS NULL OR br.ws_anchor_date < (NOW() AT TIME ZONE 'UTC')::date)
+            AND br.ws_anchor_date IS NOT NULL AND br.ws_anchor_date < (NOW() AT TIME ZONE 'UTC')::date
         ) pa3
         LEFT JOIN LATERAL (
           SELECT
@@ -285,7 +285,7 @@ export function buildCrossoverBaseFlagsExprSql(sql, { livePinSql }) {
     anchorDateExpr: 'cp.ws_anchor_date',
     lastScrapedAtExpr: 'ump.last_scraped_at',
     firstDiscoveredAtExpr: 'ump.first_discovered_at',
-    blockNullAnchor: false,
+    blockNullAnchor: true,
     blockTodayAnchor: true
   }));
   const fastSaveVelFrag = makeRawSqlFragment(sql, buildFastUmpVelocityExprSql({

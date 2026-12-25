@@ -135,11 +135,11 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
     ? sql`fpd.folder_id = ${fid} AND fpd.workspace_id = ${wid}`
     : (hasFolderIds ? sql`fpd.folder_id = ANY(${folderIds}::int[]) AND fpd.workspace_id = ${wid}` : sql`fpd.workspace_id = ${wid}`);
   const cpgsWhereSql = isSingle
-    ? sql`s.folder_id = ${fid} AND s.workspace_id = ${wid}`
-    : (hasFolderIds ? sql`s.folder_id = ANY(${folderIds}::int[]) AND s.workspace_id = ${wid}` : sql`s.workspace_id = ${wid}`);
+    ? sql`s.folder_id = ${fid}`
+    : (hasFolderIds ? sql`s.folder_id = ANY(${folderIds}::int[])` : null);
   const ctpWhereSql = isSingle
-    ? sql`ct.folder_id = ${fid} AND ct.workspace_id = ${wid}`
-    : (hasFolderIds ? sql`ct.folder_id = ANY(${folderIds}::int[]) AND ct.workspace_id = ${wid}` : sql`ct.workspace_id = ${wid}`);
+    ? sql`ct.folder_id = ${fid}`
+    : (hasFolderIds ? sql`ct.folder_id = ANY(${folderIds}::int[])` : null);
   const seedCountsCteSql = buildCampaignUnifiedSeedCountsCteSql(sql, wid, {
     foldersCteName: 'scoped_folders',
     cteName: 'seed_counts',
