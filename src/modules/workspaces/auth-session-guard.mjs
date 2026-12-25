@@ -28,6 +28,7 @@ import {
   DEFAULT_GUARD_TTL_MS,
   initCookieSlotState,
   evaluateCookieBeforeRequest,
+  applyCookieRequestSentTransition,
   applyCookieSuccessTransition,
   applyCookieFailureTransition,
   applyCookieExpiredTransition,
@@ -122,13 +123,13 @@ export function createWorkspacePinterestAuthHooks({
     return flushAuthTelemetryDelta(sql, wid, { cookieId: cid, requests: pending });
   };
 
-  const onAuthCooldown = async ({ status = 429, retryAfterSec, retryAfter, url = '', reason = 'auth_rate_limit' } = {}) => {
-    const res = applyCookieCooldownTransition(state, { status, retryAfterSec, retryAfter, url });
+  const onAuthCooldown = async ({ status = 429, retryAfterSec, retryAfter, maxCooldownSec = undefined, url = '', reason = 'auth_rate_limit' } = {}) => {
+    const res = applyCookieCooldownTransition(state, { status, retryAfterSec, retryAfter, maxCooldownSec, url });
     if (!res.triggered) {
       return { persisted: false, triggered: false, retryAfterSec: res.retryAfterSec, cookieId: cid };
     }
     if (!isVault || !cid) return { persisted: false, triggered: true, retryAfterSec: res.retryAfterSec, cookieId: cid };
-    const out = await recordCooldownSql(sql, wid, { cookieId: cid, status: res.status, retryAfterSec: res.retryAfterSec, reason });
+    const out = await recordCooldownSql(sql, wid, { cookieId: cid, status: res.status, retryAfterSec: res.retryAfterSec, maxCooldownSec, reason });
     if (out?.cooldownUntil) state.cooldownUntilMs = Math.max(state.cooldownUntilMs, toAuthTsMs(out.cooldownUntil));
     return { persisted: Boolean(out?.ok), triggered: true, retryAfterSec: res.retryAfterSec, cooldownUntil: out?.cooldownUntil || null, cookieId: cid };
   };
@@ -145,8 +146,12 @@ export function createWorkspacePinterestAuthHooks({
       }
       return evaluateCookieBeforeRequest(state, { nowMs: now });
     },
-    async onAuthSuccess() {
-      const res = applyCookieSuccessTransition(state, { canPersistValid: Boolean(cid), trackTelemetry: Boolean(isVault && cid) });
+    async onAuthRequestSent() {
+      const res = applyCookieRequestSentTransition(state, { trackTelemetry: Boolean(isVault && cid) });
+      if (res.shouldFlushTelemetry) await flushTelemetry();
+    },
+    async onAuthSuccess({ skipTelemetry = false } = {}) {
+      const res = applyCookieSuccessTransition(state, { canPersistValid: Boolean(cid), trackTelemetry: Boolean(isVault && cid && !skipTelemetry) });
       if (res.shouldPersistValid) await persistVaultCookieValidSql(sql, wid, cid);
       if (res.shouldFlushTelemetry) await flushTelemetry();
     },

@@ -13,7 +13,7 @@ export const DEFAULT_GUARD_TTL_MS = 15_000;
 const TELEMETRY_FLUSH_EVERY_REQUESTS = 20;
 const TELEMETRY_FLUSH_EVERY_MS = 10_000;
 const CONSECUTIVE_412_EXPIRY_THRESHOLD = 3;
-const CONSECUTIVE_429_COOLDOWN_THRESHOLD = 2;
+const CONSECUTIVE_429_COOLDOWN_THRESHOLD = 1;
 
 const hasExplicitRetryAfter = (raw) => raw !== undefined && raw !== null && String(raw).trim() !== '';
 const toNowMs = (raw) => (Number.isFinite(Number(raw)) && Number(raw) > 0 ? Number(raw) : Date.now());
@@ -70,6 +70,16 @@ export function evaluateCookieBeforeRequest(state, { nowMs = Date.now() } = {}) 
   return { blocked: false, cookieId };
 }
 
+export function applyCookieRequestSentTransition(state, {
+  nowMs = Date.now(), lastFlushAt = null, trackTelemetry = true
+} = {}) {
+  const now = toNowMs(nowMs);
+  if (trackTelemetry) state.pendingRequests = (Number(state.pendingRequests) || 0) + 1;
+  const refFlushAt = lastFlushAt !== null && lastFlushAt !== undefined ? (Number(lastFlushAt) || 0) : (Number(state.lastFlushAt) || 0);
+  const shouldFlushTelemetry = Boolean(trackTelemetry && (state.pendingRequests >= TELEMETRY_FLUSH_EVERY_REQUESTS || (now - refFlushAt) >= TELEMETRY_FLUSH_EVERY_MS));
+  return { shouldFlushTelemetry };
+}
+
 export function applyCookieSuccessTransition(state, {
   nowMs = Date.now(), lastFlushAt = null, canPersistValid = true, trackTelemetry = true
 } = {}) {
@@ -119,10 +129,10 @@ export function applyCookieFailureTransition(state, { status } = {}) {
   return { handledExpiry: false, shouldPersistExpired: false, consecutive412Count: nextCount };
 }
 
-export function applyCookieCooldownTransition(state, { status = 429, retryAfterSec, retryAfter, url = '', nowMs = Date.now() } = {}) {
+export function applyCookieCooldownTransition(state, { status = 429, retryAfterSec, retryAfter, maxCooldownSec = undefined, url = '', nowMs = Date.now() } = {}) {
   const now = toNowMs(nowMs);
   const code = Number(status) || 429;
-  const safeSec = clampCooldownSec(retryAfterSec);
+  const safeSec = clampCooldownSec(retryAfterSec, { maxCooldownSec });
   if (code === 403 && url && isBreakerExemptResponse(url, 403, 'AUTH_COOKIE')) {
     return { triggered: false, exempt: true, status: code, retryAfterSec: safeSec, cooldownUntilMs: Number(state.cooldownUntilMs || 0) };
   }

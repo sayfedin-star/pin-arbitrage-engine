@@ -71,19 +71,19 @@ describe('43. Phase 3 W2 — Zero-Cookie URL Parity & www_auth AIMD Isolation', 
     }
   });
 
-  it('isolates www_auth (2/1/3) from www (4/1/8) in AimdConcurrencyController and paces AUTH_COOKIE www calls', async () => {
+  it('isolates www_auth (1/1/1) from www (4/1/8) in AimdConcurrencyController and paces AUTH_COOKIE www calls', async () => {
     const aimd = globalPinterestAimdController;
     aimd.reset();
     globalPinterestCircuitBreaker.reset();
     try {
-      assert.deepEqual([aimd.getLimit('www'), aimd.getLimit('www_auth')], [4, 2]);
+      assert.deepEqual([aimd.getLimit('www'), aimd.getLimit('www_auth')], [4, 1]);
       assert.equal(aimd.resolveAimdLane('https://www.pinterest.com/resource/BaseSearchResource/get/', true), 'www_auth');
       assert.equal(aimd.resolveAimdLane('https://www.pinterest.com/resource/BaseSearchResource/get/', false), 'www.pinterest.com');
 
       aimd.recordFailure('www_auth', 429);
       assert.deepEqual([aimd.getLimit('www_auth'), aimd.getLimit('www')], [1, 4]);
       for (let i = 0; i < 60; i++) aimd.recordSuccess('www_auth', 120, 200);
-      assert.equal(aimd.getLimit('www_auth'), 3);
+      assert.equal(aimd.getLimit('www_auth'), 1);
 
       const sleeps = [];
       const spySleep = async (ms) => { sleeps.push(ms); };
@@ -148,8 +148,8 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
 
     const cdSql = createMockSql((q) => (/auth_cooldown_until/i.test(q) ? [{ id: 1, auth_cooldown_until: futureIso }] : []));
     const hooks = createWorkspacePinterestAuthHooks({ sql: cdSql, workspaceId: 2, cookieId: 1, cookieSource: 'workspace:2:pool:1' });
-    assert.equal((await hooks.onAuthCooldown({ status: 429, retryAfterSec: 90 })).persisted, false, 'Single 429 without Retry-After must not trip global cooldown');
-    assert.equal((await hooks.onAuthCooldown({ status: 429, retryAfterSec: 90 })).persisted, true, '2nd consecutive 429 must persist global cooldown');
+    assert.equal((await hooks.onAuthCooldown({ status: 429, retryAfterSec: 90 })).persisted, true, '1st bare 429 must immediately persist per-cookie cooldown');
+    assert.equal((await hooks.onAuthCooldown({ status: 429, retryAfterSec: 90 })).persisted, true, '2nd consecutive 429 must also persist per-cookie cooldown');
     const clampedCd = await recordWorkspaceAuthCooldown(cdSql, 2, { cookieId: 1, status: 429, retryAfterSec: 240, reason: 'test_429' });
     assert.deepEqual([clampedCd.ok, clampedCd.retryAfterSec], [true, 120]);
     assert.equal(/cookie_health/i.test(cdSql.calls.find((c) => /auth_cooldown_until/i.test(c.sql)).sql), false);
