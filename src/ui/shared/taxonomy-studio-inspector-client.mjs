@@ -225,17 +225,18 @@ export function getTaxonomyStudioInspectorClientMembers() {
           else if (Array.isArray(insp.tags) && insp.tags.length) { qs.set('tags', insp.tags.join('|')); qs.set('mode', insp.mode === 'modifier' ? 'modifier' : 'all'); }
           const fullUrl = basePath + '/pins?' + qs.toString();
           const store = this._taxStudioCache();
+          if (this._taxStudioPinsAbort) { try { this._taxStudioPinsAbort.abort(); } catch (_) {} this._taxStudioPinsAbort = null; }
+          const seq = ++this._taxStudioPinsSeq;
           if (store.pins.has(fullUrl)) {
             const cached = store.pins.get(fullUrl);
             this.taxStudioPins = cached.pins || [];
             this.taxStudioPinsTotal = Number(cached.total || 0);
             this.taxStudioPinsTotalPages = Math.max(1, Math.ceil(this.taxStudioPinsTotal / lim));
+            this.taxStudioPinsLoading = false;
             return;
           }
-          if (this._taxStudioPinsAbort) { try { this._taxStudioPinsAbort.abort(); } catch (_) {} }
           const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
           this._taxStudioPinsAbort = ac;
-          const seq = ++this._taxStudioPinsSeq;
           this.taxStudioPinsLoading = true;
           try {
             const res = await this._taxStudioFetch(fullUrl, ac ? { signal: ac.signal } : {});
@@ -257,6 +258,7 @@ export function getTaxonomyStudioInspectorClientMembers() {
           } catch (err) {
             if (seq === this._taxStudioPinsSeq && !(err?.name === 'AbortError' || err?.aborted)) this.showToast('Failed to load matching pins: ' + err.message, 'error');
           } finally {
+            if (this._taxStudioPinsAbort === ac) this._taxStudioPinsAbort = null;
             if (seq === this._taxStudioPinsSeq) this.taxStudioPinsLoading = false;
           }
         },
