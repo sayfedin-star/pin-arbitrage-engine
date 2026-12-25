@@ -14,6 +14,7 @@ import {
   resolveCanonicalPinTitle
 } from '../../domain/pin-intelligence-titles.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
+import { PLACEHOLDER_DOMAIN_LIST } from '../../domain/normalizers-linkless.mjs';
 import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { resolveCanonicalPinFormat } from '../../domain/pin-format.mjs';
 
@@ -147,13 +148,15 @@ export function cleanExternalDomain(domainStr) {
   });
 }
 
+const PLACEHOLDER_DOMAIN_SET = new Set(PLACEHOLDER_DOMAIN_LIST);
+
 /**
- * Canonical case-insensitive Linkless Vacuum domain check.
- * Treats empty/blank domains, 'uploaded by user', 'uploaded-by-user', and 'organic' as linkless.
+ * Canonical case-insensitive Linkless Vacuum domain check aligned with Layer-0
+ * `PLACEHOLDER_DOMAIN_LIST` SSOT (`folders-crossover-page-sql.mjs` & `pae-sanitize.js`).
  */
 export function isLinklessVacuumDomain(domainStr) {
   const d = String(domainStr || '').trim().toLowerCase();
-  return !d || d === 'uploaded by user' || d === 'uploaded-by-user' || d === 'organic';
+  return !d || PLACEHOLDER_DOMAIN_SET.has(d);
 }
 
 const PINTEREST_CEILING_VALUE = 10000001;

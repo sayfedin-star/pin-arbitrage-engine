@@ -31,13 +31,6 @@ export function getFoldersClientDismissMembers() {
           return Array.from(map.values()).sort((a, b) => a.keyword.localeCompare(b.keyword));
         },
 
-        formatPinCreationMethod(pin) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatPinCreationMethod === 'function') {
-            return window.PAE.formatPinCreationMethod(pin);
-          }
-          return 'Pinterest Platform';
-        },
-
         getPinCleanTags(pin) {
           const raw = Array.isArray(pin?.visual_annotations) ? pin.visual_annotations : (Array.isArray(pin?.annotations) ? pin.annotations : []);
           const out = []; const seen = new Set();
@@ -124,35 +117,8 @@ export function getFoldersClientDismissMembers() {
             if (skippedActive) { this.showToast('Pin #' + targetId + ' is ranking in active search and cannot be dismissed until displaced.', 'warning'); return; }
             this.selectedStudioPinIds = this.selectedStudioPinIds.filter((id) => String(id) !== targetId);
             this.showToast('Dismissed Pin #' + targetId + ' from campaign', 'info');
-            if (this._crossoverServerPaginated) {
-              if ((this.crossoverData?.all_pins || []).length <= 1 && this.currentPage > 1) this.currentPage = Math.max(1, this.currentPage - 1);
-              await this.fetchCrossoverPage({ refresh: false, autoStepBack: true });
-              this._emitCampaignPinMutationCounts('removeTrackedPin');
-              return;
-            }
-            if (this.crossoverData && Array.isArray(this.crossoverData.all_pins)) {
-              const nextPins = [];
-              for (const p of this.crossoverData.all_pins) {
-                if (String(p.pin_id) !== targetId) { nextPins.push(p); continue; }
-                if (p.has_active_rank || p.has_vault_rank) {
-                  const keepProv = Array.isArray(p.provenance_sources) ? p.provenance_sources.filter((s) => s === 'active_serp' || s === 'vault') : [];
-                  nextPins.push({ ...p, is_tracked_pin: false, is_newborn_tracked: false, tracked_sources: [], can_remove_tracked: false, provenance_sources: keepProv });
-                }
-              }
-              const _fr = (arr) => (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') ? window.PAE.freezeRows(arr) : arr;
-              this.crossoverData.all_pins = _fr(nextPins);
-              if (this.crossoverData.summary && typeof this.crossoverData.summary === 'object') {
-                this.crossoverData.summary = {
-                  ...this.crossoverData.summary,
-                  total_unique_pins: nextPins.length,
-                  active_pins_count: nextPins.filter((p) => p.has_active_rank).length,
-                  vault_pins_count: nextPins.filter((p) => !p.has_active_rank && p.has_vault_rank).length,
-                  newborn_pins_count: nextPins.filter((p) => p.is_newborn_tracked).length,
-                  related_pins_count: nextPins.filter((p) => (p.tracked_sources || []).includes('related')).length
-                };
-              }
-              this._pinsCacheKey = '';
-            }
+            if ((this.crossoverData?.all_pins || []).length <= 1 && this.currentPage > 1) this.currentPage = Math.max(1, this.currentPage - 1);
+            await this.fetchCrossoverPage({ refresh: false, autoStepBack: true });
             this._emitCampaignPinMutationCounts('removeTrackedPin');
           } catch (err) {
             this.showToast('Failed to dismiss pin: ' + err.message, 'error');

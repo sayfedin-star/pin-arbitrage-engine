@@ -154,15 +154,8 @@ export function getKeywordsClientStudioV6Members() {
 
         get formattedLeafSearchVolume() {
           const v = this.leafSearchVolume;
-          if (v !== null && v > 0) {
-            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatKeywordSearchVolume === 'function') {
-              const fmt = window.PAE.formatKeywordSearchVolume(v);
-              return fmt && fmt !== '0' ? fmt : '—';
-            }
-            return this.formatNumber(v);
-          }
-          if (this.isTrendsLoading) return '...';
-          return '—';
+          if (v !== null && v > 0) return this.formatKeywordSearchVolume(v);
+          return this.isTrendsLoading ? '...' : '—';
         },
 
         get authMovementStats() {
@@ -227,60 +220,23 @@ export function getKeywordsClientStudioV6Members() {
         },
 
         getPinPresence(pin) {
-          if (!pin) return 'displaced';
-          if (pin.is_newborn_only) return 'newborn';
-          if (pin.is_displaced) return 'displaced';
-          const raw = String(pin.serp_presence || '').trim().toLowerCase();
-          if (raw === 'dual' || raw === 'auth_only' || raw === 'guest_only' || raw === 'guest_unresolved' || raw === 'grace' || raw === 'displaced') {
-            return raw;
-          }
-          const hasAuth = pin.rank_position !== null && pin.rank_position !== undefined && pin.rank_position !== '';
-          const hasGuest = pin.guest_rank_position !== null && pin.guest_rank_position !== undefined && pin.guest_rank_position !== '';
-          if (hasAuth && hasGuest) return 'dual';
-          if (hasAuth) return 'auth_only';
-          if (hasGuest) return 'guest_only';
-          return pin.is_displaced === false ? 'grace' : 'displaced';
+          return window.PAE.getPinSerpPresence(pin);
         },
 
         isPinInGrace(pin) {
-          if (!pin || pin.is_displaced || pin.is_newborn_only) return false;
-          if (this.getPinPresence(pin) === 'grace') return true;
-          return Boolean(pin.is_unresolved_guest && (pin.guest_rank_position === null || pin.guest_rank_position === undefined || pin.guest_rank_position === ''));
+          return window.PAE.isPinInGrace(pin);
         },
 
         getGraceLabel(pin) {
-          const isPos = (v) => v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v)) && Number(v) >= 1;
-          const lastRank = isPos(pin?.last_known_rank)
-            ? Number(pin.last_known_rank)
-            : (isPos(pin?.last_known_guest_rank) ? Number(pin.last_known_guest_rank) : null);
-          return lastRank != null ? ('Holding · Last #' + lastRank) : 'Holding';
+          return window.PAE.formatGraceLabel(pin);
         },
 
         getVaultLabel(pin, kind) {
-          const isPos = (v) => v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v)) && Number(v) >= 1;
-          const hasA = isPos(pin?.last_known_rank);
-          const hasG = isPos(pin?.last_known_guest_rank);
-          if (kind === 'origin') {
-            const raw = pin?.displaced_origin;
-            const origin = (raw === 'dual' || raw === 'auth_only' || raw === 'guest_only')
-              ? raw
-              : (pin?.is_unresolved_guest ? 'guest_only' : (hasA && hasG ? 'dual' : (hasA ? 'auth_only' : (hasG ? 'guest_only' : null))));
-            return origin ? 'Vault · ' + ({ dual: 'Dual', auth_only: 'Auth', guest_only: 'Guest' }[origin]) : 'Vault';
-          }
-          if (!hasA && !hasG) return '';
-          return 'Was ' + [hasA ? 'Auth #' + Number(pin.last_known_rank) : '', hasG ? 'Guest #' + Number(pin.last_known_guest_rank) : ''].filter(Boolean).join(' · ');
+          return kind === 'origin' ? window.PAE.formatDisplacedOriginLabel(pin) : window.PAE.formatVaultRankSummary(pin);
         },
 
         getPrimaryRankLabel(pin) {
-          if (!pin) return '—';
-          if (pin.is_newborn_only) return 'Newborn · ' + this.formatNewbornSurface(pin);
-          if (pin.is_displaced) {
-            return [this.getVaultLabel(pin, 'origin'), this.getVaultLabel(pin)].filter(Boolean).join(' · ');
-          }
-          if (this.isPinInGrace(pin)) return this.getGraceLabel(pin);
-          if (pin.rank_position != null && pin.rank_position !== '') return 'Auth #' + pin.rank_position;
-          if (pin.guest_rank_position != null && pin.guest_rank_position !== '') return 'Guest #' + pin.guest_rank_position;
-          return this.getVaultLabel(pin) || '—';
+          return window.PAE.formatPrimarySerpRankLabel(pin, { formatNewbornSurface: (p) => this.formatNewbornSurface(p) });
         },
 
         getPinRankMovement(pin) {

@@ -115,17 +115,17 @@ describe('209.1 [P0] Campaign Overview grace Parity & Zero Premature Dismissal',
     const spanAttrs = Array.from(rkLoopMatch[0].matchAll(/<span\s+x-show="([^"]+)"[^>]*x-text="([^"]+)"/g));
     assert.equal(spanAttrs.length, 3);
 
+    const rig = bootRig('folders', "foldersApp('10', 'crossover')", '/campaigns/10');
     const graceRk = { keyword: 'oak desk', is_displaced: false, serp_presence: 'grace', rank_position: null, guest_rank_position: null, last_known_rank: 5 };
     const dispRk = { keyword: 'oak desk', is_displaced: true, serp_presence: 'displaced', rank_position: null, guest_rank_position: null, last_known_rank: 5, displaced_origin: 'auth_only' };
     const activeRk = { keyword: 'oak desk', is_displaced: false, serp_presence: 'auth_only', rank_position: 2, guest_rank_position: null, last_known_rank: 2 };
-    assert.deepEqual(spanAttrs.map(([, sh]) => Boolean(evalExpr(sh, { rk: graceRk }))), [false, true, false]);
-    assert.equal(evalExpr(spanAttrs[1][2], { rk: graceRk }), 'Holding · Last #5');
-    assert.deepEqual(spanAttrs.map(([, sh]) => Boolean(evalExpr(sh, { rk: dispRk }))), [false, false, true]);
-    assert.equal(evalExpr(spanAttrs[2][2], { rk: dispRk }), 'Was Auth #5');
-    assert.deepEqual(spanAttrs.map(([, sh]) => Boolean(evalExpr(sh, { rk: activeRk }))), [true, false, false]);
-    assert.equal(evalExpr(spanAttrs[0][2], { rk: activeRk }), '#2');
+    assert.deepEqual(spanAttrs.map(([, sh]) => Boolean(evalExpr(sh, { window: rig.win, rk: graceRk }))), [false, true, false]);
+    assert.equal(evalExpr(spanAttrs[1][2], { window: rig.win, rk: graceRk }), 'Holding · Last #5');
+    assert.deepEqual(spanAttrs.map(([, sh]) => Boolean(evalExpr(sh, { window: rig.win, rk: dispRk }))), [false, false, true]);
+    assert.equal(evalExpr(spanAttrs[2][2], { window: rig.win, rk: dispRk }), 'Was Auth #5');
+    assert.deepEqual(spanAttrs.map(([, sh]) => Boolean(evalExpr(sh, { window: rig.win, rk: activeRk }))), [true, false, false]);
+    assert.equal(evalExpr(spanAttrs[0][2], { window: rig.win, rk: activeRk }), '#2');
 
-    const rig = bootRig('folders', "foldersApp('10', 'crossover')", '/campaigns/10');
     const sorted = Array.from(rig.appInstance.getSortedPinRankings({ rankings: [dispRk, graceRk, activeRk] }));
     assert.deepEqual(sorted.map((r) => r.serp_presence), ['auth_only', 'grace', 'displaced']);
     assert.equal(rig.appInstance.canRemoveCampaignPin(wGrace), false, 'Grace tracked pin must never render × dismiss button');

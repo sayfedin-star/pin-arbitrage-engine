@@ -144,7 +144,7 @@ describe('55.2 — Pillar 2: Campaign Header Declutter, Stable campTaxTotalUniqu
     }
 
     const folderHtml = getCampaignFoldersPageHtml('12', 'crossover', { id: 12, name: 'Dinner Q4' });
-    assert.ok(folderHtml.includes("scopeFilter = 'newborn_only'") && folderHtml.includes("scopeFilter = 'related_only'"));
+    assert.ok(folderHtml.includes("setScopeFilter('newborn_only')") && folderHtml.includes("setScopeFilter('related_only')"));
     assert.ok(Buffer.byteLength(folderHtml, 'utf8') < 215 * 1024);
 
     // Repin exclusion in campaign surface count SQL

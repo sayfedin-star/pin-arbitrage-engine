@@ -177,7 +177,8 @@ describe('74. Pillar 2C — O(1) 3d Competitor Reach, Tombstone Vault Parity, 5 
     const baseMatArgs = {
       folder: { id: 1, workspace_id: 1, name: 'Keto', created_at: '2026-10-01T00:00:00Z' },
       folderKeywords: [{ id: 1, keyword: 'keto dinner' }, { id: 2, keyword: 'easy dinner' }],
-      totalKeywords: 2, pinRows: fixturePins, displacedRows: [], repinWindowRows: [], workspaceId: 1
+      totalKeywords: 2, pinRows: fixturePins, displacedRows: [], repinWindowRows: [], workspaceId: 1,
+      sqlSummary: { total_unique_pins: 4, unique_creative_pins_count: 4, active_pins_count: 1, vault_pins_count: 1, newborn_pins_count: 1, related_pins_count: 1, tracked_pins_count: 2 }
     };
     const no3dMatrix = await buildFolderCrossoverMatrix({ sql: sqlNo3d, ...baseMatArgs });
     assert.equal(no3dMatrix.summary.competitor_audience_gains['3d'], null, 'Missing 3d snapshot must yield null, NEVER lifetime monthly_reach');
@@ -211,7 +212,7 @@ describe('74. Pillar 2C — O(1) 3d Competitor Reach, Tombstone Vault Parity, 5 
     assert.match(dynKw.sql, /= ANY\(bp\.kw_lower_arr\) OR LOWER\(COALESCE\(bp\.newborn_seed_query/i);
     assert.ok(dynKw.values.includes('easy dinner'));
     const filt = await captureFilter({ tag: 'high protein', domain: '__linkless__', creator: 'chefalpha', q: 'keto' });
-    assert.match(filt.sql, /bp\.is_linkless = TRUE OR LOWER\(BTRIM\(COALESCE\(bp\.domain, ''\)\)\) IN \('', 'uploaded by user', 'uploaded-by-user', 'organic'\)[\s\S]*jsonb_array_elements\(bp\.visual_annotations\)/i);
+    assert.match(filt.sql, /bp\.is_linkless = TRUE OR LOWER\(BTRIM\(COALESCE\(bp\.domain, ''\)\)\) IN \('', 'uploaded by user', 'uploaded by pinner', 'uploaded-by-user', 'organic', 'unknown', 'n\/a', 'none', 'null', 'undefined', 'localhost'\)[\s\S]*jsonb_array_elements\(bp\.visual_annotations\)/i);
     assert.match(await captureOrder('velocity_desc', '3d'), /bp\.fast_gains_3d DESC NULLS LAST,\s*bp\.fast_vel_24h DESC NULLS LAST/i);
     assert.match(await captureOrder('repins_24h_desc', '3d'), /bp\.fast_repins_3d DESC NULLS LAST,\s*bp\.fast_repins_24h DESC NULLS LAST/i);
     assert.match(await captureOrder('linkless_first', '24h'), /CASE WHEN \(bp\.is_linkless = TRUE[\s\S]*THEN 0 ELSE 1 END ASC,\s*bp\.fast_vel_24h DESC NULLS LAST/i);
@@ -282,7 +283,6 @@ describe('74. Pillar 2C — Exact +1 Route Bulk Dismiss, Active-Search Guard & C
     const ui = rig.appInstance;
     const toasts = [];
     ui.showToast = (m, t) => toasts.push({ m, t });
-    ui._crossoverServerPaginated = true;
     ui._crossoverBooted = true;
     ui.currentPage = 2;
     ui.crossoverData = { all_pins: Object.freeze([Object.freeze({ pin_id: '222222222222' })]) };

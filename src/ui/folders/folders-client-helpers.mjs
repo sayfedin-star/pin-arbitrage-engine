@@ -259,52 +259,15 @@ export function getFoldersClientHelperMembers() {
             source
           });
         },
-        isExternalHref(href) {
-          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.isExternal === 'function') {
-            return window.PAE.nav.isExternal(href);
-          }
-          return /^https?:\\/\\//i.test(String(href || ''));
-        },
-        pinHref(pinIdOrObj, opts) {
-          const fid = this.activeFolder?.id || this.activeFolderId || '';
-          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.pinHref === 'function') {
-            return window.PAE.nav.pinHref(pinIdOrObj, { folder_id: fid || undefined, ...(opts && typeof opts === 'object' ? opts : {}) });
-          }
-          const rawId = (pinIdOrObj && typeof pinIdOrObj === 'object') ? (pinIdOrObj.pin_id || pinIdOrObj.seed_pin_id || pinIdOrObj.id || '') : pinIdOrObj;
-          return '/pin/' + encodeURIComponent(String(rawId || '')) + (fid ? ('?folder_id=' + encodeURIComponent(String(fid))) : '');
-        },
-        creatorHref(handleOrObj, opts) {
-          const fid = this.activeFolder?.id || this.activeFolderId || '';
-          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.creatorHref === 'function') {
-            return window.PAE.nav.creatorHref(handleOrObj, { folder_id: fid || undefined, ...(opts && typeof opts === 'object' ? opts : {}) });
-          }
-          const h = typeof handleOrObj === 'object' && handleOrObj !== null ? (handleOrObj.creator_username || handleOrObj.username || '') : String(handleOrObj || '');
-          const clean = String(h || '').replace(/^@+/, '').trim();
-          return clean ? ('https://www.pinterest.com/' + encodeURIComponent(clean) + '/') : '/creators';
-        },
-        domainHref(domainOrObj, opts) {
-          const fid = this.activeFolder?.id || this.activeFolderId || '';
-          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.domainHref === 'function') {
-            return window.PAE.nav.domainHref(domainOrObj, { folder_id: fid || undefined, campaignScoped: Boolean(fid), ...(opts && typeof opts === 'object' ? opts : {}) });
-          }
-          const d = typeof domainOrObj === 'object' && domainOrObj !== null ? (domainOrObj.clean_domain || domainOrObj.domain || '') : String(domainOrObj || '');
-          const isLinkless = (typeof domainOrObj === 'object' && domainOrObj?.is_linkless === true) || this.isOrganicDomain(d);
-          if (isLinkless) return fid ? ('/campaigns/' + encodeURIComponent(fid) + '/domains?domain_type=linkless') : '/domains?domain_type=linkless';
-          return d ? ('/domains/' + encodeURIComponent(String(d).trim().toLowerCase())) : '/domains';
-        },
-        keywordHref(kwOrObj, opts) {
-          const fid = this.activeFolder?.id || this.activeFolderId || '';
-          if (typeof window !== 'undefined' && window.PAE && window.PAE.nav && typeof window.PAE.nav.keywordHref === 'function') {
-            return window.PAE.nav.keywordHref(kwOrObj, { folder_id: fid || undefined, ...(opts && typeof opts === 'object' ? opts : {}) });
-          }
-          const raw = typeof kwOrObj === 'object' && kwOrObj !== null ? (kwOrObj.canonical_keyword || kwOrObj.slug || kwOrObj.keyword || '') : String(kwOrObj || '');
-          const slug = String(raw || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-          return slug ? ('/keywords/' + encodeURIComponent(slug)) : '/keywords';
-        },
+        isExternalHref(href) { return window.PAE.nav.isExternal(href); },
+        pinHref(pinIdOrObj, opts) { const fid = this.activeFolder?.id || this.activeFolderId || ''; return window.PAE.nav.pinHref(pinIdOrObj, { folder_id: fid || undefined, ...(opts && typeof opts === 'object' ? opts : {}) }); },
+        creatorHref(handleOrObj, opts) { const fid = this.activeFolder?.id || this.activeFolderId || ''; return window.PAE.nav.creatorHref(handleOrObj, { folder_id: fid || undefined, ...(opts && typeof opts === 'object' ? opts : {}) }); },
+        domainHref(domainOrObj, opts) { const fid = this.activeFolder?.id || this.activeFolderId || ''; return window.PAE.nav.domainHref(domainOrObj, { folder_id: fid || undefined, campaignScoped: Boolean(fid), ...(opts && typeof opts === 'object' ? opts : {}) }); },
+        keywordHref(kwOrObj, opts) { const fid = this.activeFolder?.id || this.activeFolderId || ''; return window.PAE.nav.keywordHref(kwOrObj, { folder_id: fid || undefined, ...(opts && typeof opts === 'object' ? opts : {}) }); },
         vaLabel(va) { return (typeof va === 'object' && va !== null) ? String(va.name || va.tag || va.label || va.term || '') : String(va || ''); },
 
         scopePinCount(key) {
-          if (!this._crossoverBooted && !this.crossoverData) {
+          if (!this.crossoverData) {
             if (key === 'all') {
               const bootCount = this.activeFolder?.header_counts?.unique_pins_count ?? this.activeFolder?.unique_pins_count;
               if (bootCount !== undefined && bootCount !== null) return this.formatNumber(bootCount);
@@ -314,14 +277,12 @@ export function getFoldersClientHelperMembers() {
           const s = this.crossoverData?.summary || {};
           const sc = s.scope_counts || {};
           if (sc[key] !== undefined && sc[key] !== null) return this.formatNumber(sc[key]);
-          const pins = this.crossoverData?.all_pins || [];
-          const pick = (sv, fn) => this.formatNumber(sv ?? pins.filter(fn).length);
-          if (key === 'all') return this.formatNumber(s.total_unique_pins ?? pins.length);
-          if (key === 'active_only') return pick(s.active_pins_count, (p) => p.has_active_rank);
-          if (key === 'vault_only') return pick(s.vault_pins_count, (p) => !p.has_active_rank && p.has_vault_rank);
-          if (key === 'newborn_only') return pick(s.newborn_pins_count, (p) => p.is_newborn_tracked);
-          if (key === 'related_only') return pick(s.related_pins_count, (p) => (p.tracked_sources || []).includes('related'));
-          return '0';
+          const scalar = key === 'all' ? s.total_unique_pins
+            : (key === 'active_only' ? s.active_pins_count
+              : (key === 'vault_only' ? s.vault_pins_count
+                : (key === 'newborn_only' ? s.newborn_pins_count
+                  : (key === 'related_only' ? s.related_pins_count : null))));
+          return (scalar !== undefined && scalar !== null) ? this.formatNumber(scalar) : '—';
         },
 
         applyMatrixFilter(item, tabOverride = 'anchors') {

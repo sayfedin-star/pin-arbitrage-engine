@@ -50,7 +50,7 @@ export async function buildFolderCrossoverMatrix({
 
   const safeTotalKeywords = Math.max(1, Number(totalKeywords) || 0);
   const {
-    allPins, uniqueCreativePins, hasPerPinRepins
+    allPins, uniqueCreativePins
   } = buildNormalizedCatalogPins({
     folder, folderKeywords, totalKeywords, pinRows, displacedRows,
     repinWindowRows, repinWindowDegraded, todayUtcDate
@@ -98,12 +98,15 @@ export async function buildFolderCrossoverMatrix({
     };
   }
 
+  const sum = (sqlSummary && typeof sqlSummary === 'object') ? sqlSummary : null;
   const commercialDomainsSet = new Set();
   const creatorMap = new Map();
 
   for (const pin of allPins) {
-    const dom = cleanExternalDomain(pin.domain);
-    if (dom) commercialDomainsSet.add(dom);
+    if (!sum) {
+      const dom = cleanExternalDomain(pin.domain);
+      if (dom) commercialDomainsSet.add(dom);
+    }
 
     const cUser = (pin.creator_username || '').trim().toLowerCase();
     if (cUser) {
@@ -140,66 +143,15 @@ export async function buildFolderCrossoverMatrix({
     matched3dCreatorsCount
   } = buildCreatorMonopolyAndAudienceGains(creatorRows, creatorMap, { totalKeywords, safeTotalKeywords });
 
-  let activeSerpSlotsCount = 0;
-  let validVelSum = 0;
-  let validVelCount = 0;
-  let activePinsCount = 0;
-  let vaultPinsCount = 0;
-  let newbornPinsCount = 0;
-  let relatedPinsCount = 0;
-  let trackedPinsCount = 0;
-  let totalSavesAll = 0;
-  let totalRepinsAll = 0;
-
   for (const p of allPins) {
     delete p._canonical_tags;
     delete p._raw_title;
-    if (!p.is_deleted) {
-      for (const r of (p.rankings || [])) { if (!r.is_displaced) activeSerpSlotsCount++; }
-    }
-    if (p.daily_save_velocity !== null && p.daily_save_velocity !== undefined && Number.isFinite(Number(p.daily_save_velocity))) {
-      validVelSum += Number(p.daily_save_velocity);
-      validVelCount++;
-    }
-    if (p.has_active_rank) activePinsCount++;
-    else if (p.has_vault_rank) vaultPinsCount++;
-    if (p.is_tracked_pin) trackedPinsCount++;
-    if (p.is_newborn_tracked) newbornPinsCount++;
-    if (Array.isArray(p.tracked_sources) && p.tracked_sources.includes('related')) relatedPinsCount++;
-    totalSavesAll += Math.max(0, Number(p.save_count || 0));
-    totalRepinsAll += Math.max(0, Number(p.repin_count || 0));
   }
-  const avgDailyVelocity = validVelCount > 0 ? Number((validVelSum / validVelCount).toFixed(1)) : null;
-
-  const sumWindowField = (field) => {
-    let total = 0;
-    let coverage = 0;
-    for (const p of allPins) {
-      if (p[field] != null && Number.isFinite(Number(p[field]))) {
-        total += Math.max(0, Number(p[field]));
-        coverage++;
-      }
-    }
-    return { total: coverage > 0 ? Math.round(total) : null, coverage };
-  };
-
-  const saves24h = sumWindowField('delta_saves_24h');
-  const repins24h = sumWindowField('delta_repins_24h');
-  const saves3d = sumWindowField('gains_3d');
-  const r3 = hasPerPinRepins ? sumWindowField('repins_gains_3d') : null;
-  const legR3 = repinWindowRows?.[0]?.repins_3d;
-  const repin3dTotal = r3 ? r3.total : ((legR3 != null && Number.isFinite(Number(legR3))) ? Math.round(Number(legR3)) : null);
-  const repin3dCov = r3 ? r3.coverage : (repin3dTotal != null ? allPins.length : 0);
-
-  const useSqlFullSummary = Boolean(sqlSummary && typeof sqlSummary === 'object');
-  const allPinsCoverFullCampaign = useSqlFullSummary
-    && Number(sqlSummary.total_unique_pins || 0) > 0
-    && allPins.length === Number(sqlSummary.total_unique_pins || 0);
 
   let topCreatorsOut = creatorMonopoly;
-  if (useSqlFullSummary && Array.isArray(sqlSummary.top_creators_json)) {
+  if (sum && Array.isArray(sum.top_creators_json)) {
     const sqlCreatorMap = new Map();
-    for (const tc of sqlSummary.top_creators_json) {
+    for (const tc of sum.top_creators_json) {
       const uname = String(tc?.username || '').trim().toLowerCase();
       if (!uname) continue;
       sqlCreatorMap.set(uname, {
@@ -213,32 +165,24 @@ export async function buildFolderCrossoverMatrix({
     topCreatorsOut = buildCreatorMonopolyAndAudienceGains(creatorRows, sqlCreatorMap, { totalKeywords, safeTotalKeywords }).creatorMonopoly;
   }
 
-  const totalUniquePins = useSqlFullSummary ? Number(sqlSummary.total_unique_pins || 0) : allPins.length;
-  const effActivePins = useSqlFullSummary ? Number(sqlSummary.active_pins_count || 0) : activePinsCount;
-  const effVaultPins = useSqlFullSummary ? Number(sqlSummary.vault_pins_count || 0) : vaultPinsCount;
-  const effNewbornPins = useSqlFullSummary ? Number(sqlSummary.newborn_pins_count || 0) : newbornPinsCount;
-  const effRelatedPins = useSqlFullSummary ? Number(sqlSummary.related_pins_count || 0) : relatedPinsCount;
-  const effTrackedPins = useSqlFullSummary ? Number(sqlSummary.tracked_pins_count || 0) : trackedPinsCount;
-  const effDomainCount = useSqlFullSummary ? Number(sqlSummary.monopoly_domain_count || 0) : commercialDomainsSet.size;
-  const effCreatorCount = useSqlFullSummary ? Number(sqlSummary.monopoly_creator_count || 0) : creatorMap.size;
-
-  const preferAnchoredPage24hSaves = allPinsCoverFullCampaign && saves24h.coverage > Number(sqlSummary.saves_24h_cov || 0);
-  const preferAnchoredPage24hRepins = allPinsCoverFullCampaign && repins24h.coverage > Number(sqlSummary.repins_24h_cov || 0);
-  const s24Total = (useSqlFullSummary && !preferAnchoredPage24hSaves)
-    ? (sqlSummary.saves_24h_total != null ? Number(sqlSummary.saves_24h_total) : null)
-    : saves24h.total;
-  const s24Cov = (useSqlFullSummary && !preferAnchoredPage24hSaves) ? Number(sqlSummary.saves_24h_cov || 0) : saves24h.coverage;
-  const r24Total = (useSqlFullSummary && !preferAnchoredPage24hRepins)
-    ? (sqlSummary.repins_24h_total != null ? Number(sqlSummary.repins_24h_total) : null)
-    : repins24h.total;
-  const r24Cov = (useSqlFullSummary && !preferAnchoredPage24hRepins) ? Number(sqlSummary.repins_24h_cov || 0) : repins24h.coverage;
-  const useSql3dSummary = useSqlFullSummary && (!allPinsCoverFullCampaign || sqlSummary.saves_3d_total != null || sqlSummary.repins_3d_total != null);
-  const s3Total = useSql3dSummary ? (sqlSummary.saves_3d_total != null ? Number(sqlSummary.saves_3d_total) : null) : saves3d.total;
-  const s3Cov = useSql3dSummary ? Number(sqlSummary.saves_3d_cov || 0) : saves3d.coverage;
-  const r3Total = useSql3dSummary ? (sqlSummary.repins_3d_total != null ? Number(sqlSummary.repins_3d_total) : null) : repin3dTotal;
-  const r3Cov = useSql3dSummary ? Number(sqlSummary.repins_3d_cov || 0) : repin3dCov;
-  const allSavesOut = useSqlFullSummary ? Number(sqlSummary.total_saves_all || 0) : Math.round(totalSavesAll);
-  const allRepinsOut = useSqlFullSummary ? Number(sqlSummary.total_repins_all || 0) : Math.round(totalRepinsAll);
+  const totalUniquePins = sum ? Number(sum.total_unique_pins || 0) : allPins.length;
+  const effActivePins = sum ? Number(sum.active_pins_count || 0) : 0;
+  const effVaultPins = sum ? Number(sum.vault_pins_count || 0) : 0;
+  const effNewbornPins = sum ? Number(sum.newborn_pins_count || 0) : 0;
+  const effRelatedPins = sum ? Number(sum.related_pins_count || 0) : 0;
+  const effTrackedPins = sum ? Number(sum.tracked_pins_count || 0) : 0;
+  const effDomainCount = sum ? Number(sum.monopoly_domain_count || 0) : commercialDomainsSet.size;
+  const effCreatorCount = sum ? Number(sum.monopoly_creator_count || 0) : creatorMap.size;
+  const s24Total = sum && sum.saves_24h_total != null ? Number(sum.saves_24h_total) : null;
+  const s24Cov = sum ? Number(sum.saves_24h_cov || 0) : 0;
+  const r24Total = sum && sum.repins_24h_total != null ? Number(sum.repins_24h_total) : null;
+  const r24Cov = sum ? Number(sum.repins_24h_cov || 0) : 0;
+  const s3Total = sum && sum.saves_3d_total != null ? Number(sum.saves_3d_total) : null;
+  const s3Cov = sum ? Number(sum.saves_3d_cov || 0) : 0;
+  const r3Total = sum && sum.repins_3d_total != null ? Number(sum.repins_3d_total) : null;
+  const r3Cov = sum ? Number(sum.repins_3d_cov || 0) : 0;
+  const allSavesOut = sum ? Number(sum.total_saves_all || 0) : 0;
+  const allRepinsOut = sum ? Number(sum.total_repins_all || 0) : 0;
 
   return {
     _crossover_schema_v: CROSSOVER_SCHEMA_VERSION,
@@ -256,9 +200,9 @@ export async function buildFolderCrossoverMatrix({
     summary: {
       total_keywords: totalKeywords,
       total_unique_pins: totalUniquePins,
-      unique_creative_pins_count: useSqlFullSummary ? Number(sqlSummary.unique_creative_pins_count || 0) : uniqueCreativePins.length,
+      unique_creative_pins_count: sum ? Number(sum.unique_creative_pins_count || 0) : uniqueCreativePins.length,
       active_pins_count: effActivePins,
-      active_serp_slots_count: useSqlFullSummary ? Number(sqlSummary.active_serp_slots_count || 0) : activeSerpSlotsCount,
+      active_serp_slots_count: sum ? Number(sum.active_serp_slots_count || 0) : 0,
       vault_pins_count: effVaultPins,
       newborn_pins_count: effNewbornPins,
       related_pins_count: effRelatedPins,
@@ -266,9 +210,7 @@ export async function buildFolderCrossoverMatrix({
       monopoly_domain_count: effDomainCount,
       monopoly_creator_count: effCreatorCount,
       pin_graph_seeds_count: resolvedSeedsCount,
-      avg_daily_velocity: (useSqlFullSummary && !preferAnchoredPage24hSaves)
-        ? (sqlSummary.avg_daily_velocity != null ? Number(sqlSummary.avg_daily_velocity) : null)
-        : avgDailyVelocity,
+      avg_daily_velocity: sum && sum.avg_daily_velocity != null ? Number(sum.avg_daily_velocity) : null,
       scope_counts: {
         all: totalUniquePins,
         active_only: effActivePins,

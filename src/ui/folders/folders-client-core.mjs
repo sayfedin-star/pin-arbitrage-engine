@@ -191,7 +191,7 @@ ${getFoldersHubControlMembers()},
             this.activeFolder = { ...this.activeFolder, ...(nc.unique_pins_count != null ? { unique_pins_count: nc.unique_pins_count } : {}), ...(nc.keyword_count != null ? { keyword_count: nc.keyword_count } : {}), header_counts: nc };
           }
           if (raw.summary?.pin_graph_seeds_count != null && !this.pinGraphSeedsLoaded) this.pinGraphSeedsCount = Number(raw.summary.pin_graph_seeds_count);
-          if (raw.pagination && typeof raw.pagination === 'object') { this._crossoverServerPaginated = true; this.crossoverPagination = { ...raw.pagination }; this.currentPage = Math.max(1, Number(raw.pagination.page || 1)); }
+          if (typeof this._applyCrossoverPagination === 'function') this._applyCrossoverPagination(raw);
           this.crossoverData = raw; this._crossoverBooted = true; this.crossoverLoading = false;
           return true;
         },
@@ -223,7 +223,8 @@ ${getFoldersHubControlMembers()},
                   if (folderChanged) {
                     if (this._crossoverAbortController) { try { this._crossoverAbortController.abort(); } catch (_) {} }
                     this._crossoverReqSeq = (this._crossoverReqSeq || 0) + 1;
-                    this.crossoverLoading = false; this.crossoverData = null;
+                    this.crossoverLoading = false; this.crossoverData = null; this._crossoverBooted = false;
+                    if (typeof this._resetCrossoverPagination === 'function') this._resetCrossoverPagination();
                     this.activeFolderId = segs[1];
                     const matched = (this.foldersList || []).find((f) => String(f?.id) === String(segs[1]));
                     this.activeFolder = matched ? { ...matched } : null;

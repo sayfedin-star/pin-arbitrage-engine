@@ -2,8 +2,9 @@
  * Canonical Workspace Crawled Graph Seed Ownership SQL Helpers
  * (`src/modules/workspaces/seed-ownership-sql.mjs`)
  *
- * Pure Layer-3 leaf inside `src/modules/workspaces/` (imports ONLY `../../lib/sql-guards.mjs`
- * and `./settings-helpers.mjs`, 0 upward imports).
+ * Layer-3 SQL module inside `src/modules/workspaces/` (imports ONLY Layer-1/Layer-3 peers
+ * `../../lib/sql-guards.mjs`, `../../lib/sql-fragments.mjs`, `./settings-helpers.mjs`,
+ * `./campaign-pin-provenance-sql.mjs`, and `./workspace-discovery-pins-sql.mjs`, 0 SCCs / 0 upward imports).
  * SSOT for 6-path multi-workspace crawled Related Pins graph ownership across:
  *   1. `keyword_serp_positions` (workspace-owned keywords/folders, excluding `keyword_ignored_pins`)
  *   2. `workspace_newborn_pins` (`stage <> 'discarded'`)
@@ -16,6 +17,8 @@
 import { assertSafeSqlColumn, assertSafeTableAlias, makeRawSqlFragment as rawSqlRef } from '../../lib/sql-guards.mjs';
 import { buildSqlOrFrag } from '../../lib/sql-fragments.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
+import { buildNotDismissedInline } from './campaign-pin-provenance-sql.mjs';
+import { buildScopedNewbornPinsUnionSql } from './workspace-discovery-pins-sql.mjs';
 
 export function workspaceOwnsCrawledGraphSeedSql(sql, workspaceId, seedPinExpr = 'cgn.seed_pin_id') {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
@@ -194,12 +197,12 @@ export function buildCampaignUnifiedSeedsCteSql(
   { foldersCteName = 'scoped_folders', cteName = 'campaign_unified_seeds' } = {}
 ) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const fCteRef = rawSqlRef(sql, assertSafeTableAlias(foldersCteName));
+  const safeFoldersCte = assertSafeTableAlias(foldersCteName);
+  const fCteRef = rawSqlRef(sql, safeFoldersCte);
   const outCteRef = rawSqlRef(sql, assertSafeTableAlias(cteName));
-  const notDismissedInScopedFolderSql = sql`NOT EXISTS (
-    SELECT 1 FROM campaign_dismissed_pins cdp
-    WHERE cdp.workspace_id = ${wid} AND cdp.folder_id = sf.id AND cdp.pin_id = wnp.pin_id
-  )`;
+  const serpNotDismissedSql = buildNotDismissedInline(sql, wid, rawSqlRef(sql, 'kfi.folder_id'), rawSqlRef(sql, 'ksp.pin_id'));
+  const trackedNotDismissedSql = buildNotDismissedInline(sql, wid, rawSqlRef(sql, 'ct.folder_id'), rawSqlRef(sql, 'ct.pin_id'));
+  const scopedNewbornSql = buildScopedNewbornPinsUnionSql(sql, { wid, scopedFoldersCte: safeFoldersCte });
 
   return sql`
     ${outCteRef} AS (
@@ -249,34 +252,17 @@ export function buildCampaignUnifiedSeedsCteSql(
               SELECT 1 FROM keyword_ignored_pins kip
               WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
             )
+            AND (ksp.is_displaced = FALSE OR ${serpNotDismissedSql})
           UNION
           SELECT ct.folder_id, ct.pin_id
           FROM campaign_tracked_pins ct
           JOIN ${fCteRef} sf ON sf.id = ct.folder_id
-          WHERE ct.workspace_id = ${wid} AND ct.is_active = TRUE
+          WHERE ct.workspace_id = ${wid}
+            AND ct.is_active = TRUE
+            AND ${trackedNotDismissedSql}
           UNION
-          SELECT wnp.folder_id, wnp.pin_id
-          FROM workspace_newborn_pins wnp
-          JOIN ${fCteRef} sf ON sf.id = wnp.folder_id
-          WHERE wnp.workspace_id = ${wid}
-            AND wnp.folder_id IS NOT NULL
-            AND wnp.stage <> 'discarded'
-            AND ${notDismissedInScopedFolderSql}
-          UNION
-          SELECT kfi.folder_id, wnp.pin_id
-          FROM workspace_newborn_pins wnp
-          JOIN keyword_folder_items kfi ON kfi.workspace_id = wnp.workspace_id
-          JOIN ${fCteRef} sf ON sf.id = kfi.folder_id
-          JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
-          WHERE wnp.workspace_id = ${wid}
-            AND wnp.folder_id IS NULL
-            AND wnp.stage <> 'discarded'
-            AND ${notDismissedInScopedFolderSql}
-            AND (
-              (wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = kfi.keyword_id)
-              OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = LOWER(BTRIM(tk.keyword)))
-              OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = LOWER(BTRIM(tk.keyword)))
-            )
+          SELECT nb.folder_id, nb.pin_id
+          FROM (${scopedNewbornSql}) nb
         ) linked ON linked.pin_id = ccs.norm_pin_id
       )
       SELECT DISTINCT ON (u.folder_id, u.seed_pin_id)
@@ -291,13 +277,65 @@ export function buildCampaignUnifiedSeedsCteSql(
 /**
  * Emits a SQL CTE `(folder_id, pin_graph_seeds_count)` computing the exact deduplicated count
  * matching `buildCampaignUnifiedSeedsCteSql` 1:1.
+ *
+ * When `folderPinsCteName` is provided, emits a lean 3-branch `COUNT(DISTINCT seed_pin_id)`
+ * union reusing `folderPinsCteName` (`WHERE fp.has_non_related = TRUE`) joined directly to
+ * `cluster_seeds` (`last_crawled_at IS NOT NULL`), avoiding a second `keyword_serp_positions`
+ * scan and avoiding `_crawled_cs AS MATERIALIZED` overhead. Optional `cpgsWhereSql` (alias `s`)
+ * and `ctpWhereSql` (alias `ct`) let callers add folder predicates to hit `(workspace_id, folder_id)`
+ * indexes directly while `workspace_id = ${wid}` is always unconditionally enforced fail-closed.
  */
 export function buildCampaignUnifiedSeedCountsCteSql(
   sql,
   workspaceId,
-  { foldersCteName = 'scoped_folders', cteName = 'pin_graph_seed_counts' } = {}
+  {
+    foldersCteName = 'scoped_folders',
+    cteName = 'pin_graph_seed_counts',
+    folderPinsCteName = null,
+    cpgsWhereSql = null,
+    ctpWhereSql = null
+  } = {}
 ) {
   const outCte = assertSafeTableAlias(cteName);
+
+  if (folderPinsCteName !== null && folderPinsCteName !== undefined) {
+    const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+    const fCteRef = rawSqlRef(sql, assertSafeTableAlias(foldersCteName));
+    const fpCteRef = rawSqlRef(sql, assertSafeTableAlias(folderPinsCteName));
+    const effCpgsWhereSql = cpgsWhereSql ? sql`s.workspace_id = ${wid} AND (${cpgsWhereSql})` : sql`s.workspace_id = ${wid}`;
+    const effCtpWhereSql = ctpWhereSql ? sql`ct.workspace_id = ${wid} AND (${ctpWhereSql})` : sql`ct.workspace_id = ${wid}`;
+    const ctNotDismissedSql = buildNotDismissedInline(sql, wid, rawSqlRef(sql, 'ct.folder_id'), rawSqlRef(sql, 'ct.pin_id'));
+
+    return sql`
+      ${rawSqlRef(sql, outCte)} AS (
+        SELECT u.folder_id, COUNT(DISTINCT u.seed_pin_id)::int AS pin_graph_seeds_count
+        FROM (
+          SELECT s.folder_id, s.seed_pin_id
+          FROM campaign_pin_graph_seeds s
+          JOIN ${fCteRef} sf ON sf.id = s.folder_id
+          WHERE ${effCpgsWhereSql}
+            AND s.seed_pin_id <> ''
+          UNION ALL
+          SELECT fp.folder_id, fp.pin_id AS seed_pin_id
+          FROM ${fpCteRef} fp
+          JOIN cluster_seeds cs ON cs.pin_id = fp.pin_id AND cs.last_crawled_at IS NOT NULL
+          WHERE fp.has_non_related = TRUE
+            AND fp.pin_id <> ''
+          UNION ALL
+          SELECT ct.folder_id, ct.pin_id AS seed_pin_id
+          FROM campaign_tracked_pins ct
+          JOIN ${fCteRef} sf ON sf.id = ct.folder_id
+          JOIN cluster_seeds cs ON cs.pin_id = ct.pin_id AND cs.last_crawled_at IS NOT NULL
+          WHERE ${effCtpWhereSql}
+            AND ct.is_active = TRUE
+            AND ${ctNotDismissedSql}
+            AND ct.pin_id <> ''
+        ) u
+        GROUP BY u.folder_id
+      )
+    `;
+  }
+
   const rawEntriesCte = `${outCte}_entries`;
   const entriesSql = buildCampaignUnifiedSeedsCteSql(sql, workspaceId, {
     foldersCteName,

@@ -14,6 +14,7 @@ import {
 } from '../../domain/pin-intelligence-domain.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
+import { buildCampaignUnifiedSeedCountsCteSql } from '../workspaces/seed-ownership-sql.mjs';
 import { buildFolderNotDismissedCreatorSql } from '../workspaces/creator-dismissals-sql.mjs';
 import {
   creatorIsPersonalProfileHandleSql,
@@ -133,12 +134,19 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
   const fpdScopeSql = isSingle
     ? sql`fpd.folder_id = ${fid} AND fpd.workspace_id = ${wid}`
     : (hasFolderIds ? sql`fpd.folder_id = ANY(${folderIds}::int[]) AND fpd.workspace_id = ${wid}` : sql`fpd.workspace_id = ${wid}`);
-  const cpgsScopeSql = isSingle
-    ? sql`s.folder_id = ${fid} AND s.workspace_id = ${wid}`
-    : (hasFolderIds ? sql`s.folder_id = ANY(${folderIds}::int[]) AND s.workspace_id = ${wid}` : sql`s.workspace_id = ${wid}`);
-  const ctpScopeSql = isSingle
-    ? sql`ct.folder_id = ${fid} AND ct.workspace_id = ${wid}`
-    : (hasFolderIds ? sql`ct.folder_id = ANY(${folderIds}::int[]) AND ct.workspace_id = ${wid}` : sql`ct.workspace_id = ${wid}`);
+  const cpgsWhereSql = isSingle
+    ? sql`s.folder_id = ${fid}`
+    : (hasFolderIds ? sql`s.folder_id = ANY(${folderIds}::int[])` : null);
+  const ctpWhereSql = isSingle
+    ? sql`ct.folder_id = ${fid}`
+    : (hasFolderIds ? sql`ct.folder_id = ANY(${folderIds}::int[])` : null);
+  const seedCountsCteSql = buildCampaignUnifiedSeedCountsCteSql(sql, wid, {
+    foldersCteName: 'scoped_folders',
+    cteName: 'seed_counts',
+    folderPinsCteName: 'folder_pins',
+    cpgsWhereSql,
+    ctpWhereSql
+  });
 
   return sql`
     folder_pin_sources AS (
@@ -196,31 +204,7 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
            AND cdp_inb.pin_id = dfp.pin_id
        )
     ),
-    seed_counts AS (
-      SELECT u.folder_id, COUNT(DISTINCT u.seed_pin_id)::int AS pin_graph_seeds_count
-      FROM (
-        SELECT s.folder_id, s.seed_pin_id
-        FROM campaign_pin_graph_seeds s
-        JOIN scoped_folders sf ON sf.id = s.folder_id
-        WHERE ${cpgsScopeSql}
-          AND s.seed_pin_id <> ''
-        UNION ALL
-        SELECT fp.folder_id, fp.pin_id AS seed_pin_id
-        FROM folder_pins fp
-        JOIN cluster_seeds cs ON cs.pin_id = fp.pin_id AND cs.last_crawled_at IS NOT NULL
-        WHERE fp.has_non_related = TRUE
-          AND fp.pin_id <> ''
-        UNION ALL
-        SELECT ct.folder_id, ct.pin_id AS seed_pin_id
-        FROM campaign_tracked_pins ct
-        JOIN scoped_folders sf ON sf.id = ct.folder_id
-        JOIN cluster_seeds cs ON cs.pin_id = ct.pin_id AND cs.last_crawled_at IS NOT NULL
-        WHERE ${ctpScopeSql}
-          AND ct.is_active = TRUE
-          AND ct.pin_id <> ''
-      ) u
-      GROUP BY u.folder_id
-    ),
+    ${seedCountsCteSql},
     pin_counts AS (
       SELECT folder_id,
         COUNT(*) FILTER (WHERE raw_has_active OR raw_has_vault OR has_tracked)::int AS unique_pins_count,

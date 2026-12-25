@@ -22,7 +22,9 @@ import {
   DAILY_VELOCITY_CAP,
   PINTEREST_CEILING_VALUE,
   buildSaveHydrationJumpPredSql,
-  buildRepinHydrationJumpPredSql
+  buildRepinHydrationJumpPredSql,
+  buildDay1AnchorBlockedSql,
+  buildFastUmpVelocityExprSql
 } from '../../lib/hydration-sql.mjs';
 
 export {
@@ -90,18 +92,29 @@ export function buildWorkspaceDailyVelocityLateralSql(
       })
     : 'FALSE';
 
+  const tier1SaveVelExpr = needSaves
+    ? buildFastUmpVelocityExprSql({
+        countExpr: 'ws_gate.ump_save_count',
+        velExpr: 'ws_gate.master_save_vel',
+        deltaExpr: 'ws_gate.ump_delta_saves_24h',
+        outputType: 'double precision'
+      })
+    : 'NULL::double precision';
+
+  const tier1RepinVelExpr = needRepins
+    ? buildFastUmpVelocityExprSql({
+        countExpr: 'ws_gate.ump_repin_count',
+        velExpr: 'ws_gate.master_repin_vel',
+        deltaExpr: 'ws_gate.ump_delta_repins_24h',
+        outputType: 'double precision'
+      })
+    : 'NULL::double precision';
+
   const saveVelExpr = needSaves
     ? `CASE
         WHEN ws_gate.is_tombstoned OR ws_gate.is_day1_blocked THEN NULL::double precision
         WHEN NOT ws_gate.needs_ws_escalation THEN
-          CASE
-            WHEN ws_gate.master_save_vel IS NULL THEN NULL::double precision
-            WHEN ws_gate.ump_save_count >= ${ceil}
-              OR (ws_gate.ump_save_count IS NOT NULL
-                AND (ws_gate.ump_save_count - COALESCE(ws_gate.ump_delta_saves_24h, ROUND(ws_gate.master_save_vel::numeric)::bigint, 0)) >= ${ceil})
-              THEN 0::double precision
-            ELSE LEAST(${cap}::double precision, GREATEST(0::double precision, ws_gate.master_save_vel))
-          END
+          ${tier1SaveVelExpr}
         WHEN COALESCE(ws_save_lat.row_cnt, 0) < 2
           OR ws_save_lat.cur_date IS NULL
           OR ws_save_lat.cur_date <= ws_gate.anchor_date
@@ -126,14 +139,7 @@ export function buildWorkspaceDailyVelocityLateralSql(
     ? `CASE
         WHEN ws_gate.is_tombstoned OR ws_gate.is_day1_blocked THEN NULL::double precision
         WHEN NOT ws_gate.needs_ws_escalation THEN
-          CASE
-            WHEN ws_gate.master_repin_vel IS NULL THEN NULL::double precision
-            WHEN ws_gate.ump_repin_count >= ${ceil}
-              OR (ws_gate.ump_repin_count IS NOT NULL
-                AND (ws_gate.ump_repin_count - COALESCE(ws_gate.ump_delta_repins_24h, ROUND(ws_gate.master_repin_vel::numeric)::bigint, 0)) >= ${ceil})
-              THEN 0::double precision
-            ELSE LEAST(${cap}::double precision, GREATEST(0::double precision, ws_gate.master_repin_vel))
-          END
+          ${tier1RepinVelExpr}
         WHEN COALESCE(ws_repin_lat.row_cnt, 0) < 2
           OR ws_repin_lat.cur_date IS NULL
           OR ws_repin_lat.cur_date <= ws_gate.anchor_date
@@ -230,11 +236,13 @@ export function buildWorkspaceDailyVelocityLateralSql(
       ) ws_repin_lat ON TRUE`
     : '';
 
-  const day1ShortCircuitSql = `(
-            (${anchorCol})::date IS NULL
-            OR (${ump}.last_scraped_at IS NOT NULL AND (${ump}.last_scraped_at AT TIME ZONE 'UTC')::date <= (${anchorCol})::date)
-            OR (${ump}.first_discovered_at IS NOT NULL AND ${ump}.last_scraped_at IS NOT NULL AND (${ump}.last_scraped_at AT TIME ZONE 'UTC')::date <= (${ump}.first_discovered_at AT TIME ZONE 'UTC')::date)
-          )`;
+  const day1ShortCircuitSql = buildDay1AnchorBlockedSql({
+    anchorDateExpr: anchorCol,
+    lastScrapedAtExpr: `${ump}.last_scraped_at`,
+    firstDiscoveredAtExpr: `${ump}.first_discovered_at`,
+    blockNullAnchor: true,
+    blockTodayAnchor: false
+  });
 
   const fragment = `LEFT JOIN LATERAL (
     SELECT

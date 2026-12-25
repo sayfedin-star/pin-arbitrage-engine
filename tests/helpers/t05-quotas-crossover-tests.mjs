@@ -123,6 +123,7 @@ export async function runFolderCrossoverAccountingParityTests() {
     sql: emptySql, folder: { id: 13, workspace_id: 1, name: 'cranberry sauce', created_at: '2026-11-26T00:00:00Z' },
     folderKeywords: [{ keyword_id: 1, keyword: 'cranberry sauce' }], totalKeywords: 1, pinRows,
     displacedRows: [], capsuleRows: [], repinWindowRows: [], workspaceId: 1,
+    sqlSummary: { total_unique_pins: 43, unique_creative_pins_count: 43, active_pins_count: 20, vault_pins_count: 0, newborn_pins_count: 23, related_pins_count: 0, tracked_pins_count: 23 },
     pulseAnalyticsPromise: Promise.resolve({ trendsLoaded: 0, trendsResults: [] })
   });
   const s = matrix.summary;
