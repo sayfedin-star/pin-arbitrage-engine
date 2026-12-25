@@ -12,6 +12,8 @@
 
 const SAFE_ALIAS_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const SAFE_COL_RE = /^[a-zA-Z_][a-zA-Z0-9_.]*$/;
+const SAFE_SHARD_SALT_RE = /^[a-zA-Z0-9_:-]{1,80}$/;
+const ALL_MOD20_BUCKETS = Object.freeze(Array.from({ length: 20 }, (_, i) => i));
 const SQL_INSTANCE_TAGS = new WeakMap();
 let nextSqlInstanceTag = 1;
 
@@ -250,7 +252,7 @@ export function activeScopedKeywordWhereSql(
  *   so dynamic fleets ALWAYS use PG16 `(ABS(hashtext(col::text)::bigint) % 20)` Bitmap Index Scans!
  * - `wTotal > 20` -> parameterized `% ${wTotal} = ${wIdx}`
  */
-export function shardModSql(sql, colExpr, workerIndex, workerTotal) {
+export function shardModSql(sql, colExpr, workerIndex, workerTotal, options = null) {
   const cleanCol = assertSafeSqlColumn(colExpr);
   const parsedTotal = (typeof workerTotal === 'number' || (typeof workerTotal === 'string' && workerTotal.trim() !== ''))
     ? Number(workerTotal)
@@ -274,6 +276,31 @@ export function shardModSql(sql, colExpr, workerIndex, workerTotal) {
 
   if (wIdx >= wTotal) {
     return makeRawSqlFragment(sql, 'FALSE');
+  }
+
+  const rawSalt = typeof options?.shardSalt === 'string' ? options.shardSalt.trim() : '';
+  const cleanSalt = rawSalt && SAFE_SHARD_SALT_RE.test(rawSalt) ? rawSalt : '';
+  if (cleanSalt) {
+    const rawBuckets = Array.isArray(options?.activeBuckets) ? options.activeBuckets : [];
+    const validBuckets = Array.from(new Set(
+      rawBuckets.map((b) => Number(b)).filter((b) => Number.isInteger(b) && b >= 0 && b < 20)
+    )).sort((a, b) => a - b);
+    const buckets = validBuckets.length > 0 && validBuckets.length < 20 ? validBuckets : [...ALL_MOD20_BUCKETS];
+    if (typeof sql === 'function' && typeof sql.unsafe === 'function') {
+      return sql`((ABS(hashtext(${sql.unsafe(cleanCol)}::text)::bigint) % 20) = ANY(${buckets}::bigint[]) AND (ABS(hashtext((${sql.unsafe(cleanCol)}::text || ':' || ${cleanSalt}))::bigint) % ${wTotal}) = ${wIdx})`;
+    }
+    const s0 = `((ABS(hashtext(${cleanCol}::text)::bigint) % 20) = ANY(`;
+    const s1 = `::bigint[]) AND (ABS(hashtext((${cleanCol}::text || ':' || `;
+    const s2 = '))::bigint) % ';
+    const s3 = ') = ';
+    const s4 = ')';
+    return {
+      __sqlFrag: true,
+      strings: [s0, s1, s2, s3, s4],
+      raw: [s0, s1, s2, s3, s4],
+      args: [buckets, cleanSalt, wTotal, wIdx],
+      toString: () => `${s0}[${buckets.join(',')}]${s1}'${cleanSalt}'${s2}${wTotal}${s3}${wIdx}${s4}`
+    };
   }
 
   if (wTotal === 20) {

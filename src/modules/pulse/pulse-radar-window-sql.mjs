@@ -45,7 +45,7 @@ export function buildPulseGainingPinsCtesSql({ is3d }) {
           AND lu.anchor_date < dt.d_today
           AND NOT (lu.last_scraped_at IS NOT NULL AND (lu.last_scraped_at AT TIME ZONE 'UTC')::date <= lu.anchor_date)
           AND NOT (lu.first_discovered_at IS NOT NULL AND lu.last_scraped_at IS NOT NULL AND (lu.last_scraped_at AT TIME ZONE 'UTC')::date <= (lu.first_discovered_at AT TIME ZONE 'UTC')::date)
-          AND (lu.last_scraped_at IS NULL OR (GREATEST(lu.last_scraped_at, COALESCE(lu.updated_at, lu.last_scraped_at)) AT TIME ZONE 'UTC')::date >= (dt.d_today - 3))
+          AND (lu.last_scraped_at IS NULL OR (lu.last_scraped_at AT TIME ZONE 'UTC')::date >= (dt.d_today - 3))
         ) THEN TRUE ELSE FALSE END)
         OFFSET 0
       ) lu

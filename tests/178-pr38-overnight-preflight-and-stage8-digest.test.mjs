@@ -364,7 +364,7 @@ describe('178.4 Stage 8 overnight-digest.mjs Telemetry, Anomalies, Cleanup & SSR
       assert.equal(cleanDb.store.get(`${OVERNIGHT_STATE_CACHE_KIND}|US|run_guard:2026-12-23`)?.payload?.status, 'completed');
       assert.equal(JSON.stringify(cleanRes).includes('daily_cap'), false, 'Digest must NEVER emit daily_cap');
       assert.match(await readTempFileText(sumPath), /ALL SYSTEMS HEALTHY/);
-      assert.deepEqual(parseKvLines(await readTempFileText(outPath)), { anomaly_count: '0', severity: 'ok', webhook_sent: 'false' });
+      assert.deepEqual(parseKvLines(await readTempFileText(outPath)), { anomaly_count: '0', severity: 'ok', fail_closed: 'false', webhook_sent: 'false' });
     });
 
     const anomDb = createOvernightStateSql({

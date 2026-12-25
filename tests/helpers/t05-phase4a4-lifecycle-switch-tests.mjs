@@ -181,7 +181,7 @@ export async function runPhase4A4CrossWorkspaceSwitchTests() {
     return [];
   });
   const modeCOut = await runKeywordFleetDispatch({ sql: modeCSql, env: { FOLDER_ID: '13', WORKSPACE_ID: '2', RUN_KEYWORD_EXPANSION: 'false' } });
-  assert.deepEqual([modeCOut.taskCount, modeCOut.phase1aMatrixTasks[0].serp_keyword_ids, 'all_serp_keyword_ids' in modeCOut.phase1aMatrixTasks[0], modeCOut.matrixTasks.length], [1, '701,702', false, 1]);
+  assert.deepEqual([modeCOut.taskCount, modeCOut.phase1aMatrixTasks[0].serp_keyword_ids, 'all_serp_keyword_ids' in modeCOut.phase1aMatrixTasks[0], modeCOut.matrixTasks.length], [2, '701,702', false, 2]);
 }
 
 export async function runPhase4A4Stage2ConsolidationTests() {

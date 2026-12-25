@@ -180,7 +180,7 @@ export async function runPhase4A2SingleKeywordSwitchParityTests() {
     return [];
   });
   const compactRes = await runKeywordFleetDispatch({ sql: compactModeASql, env: { WORKSPACE_ID: '2', ...dynEnv } });
-  assert.deepEqual([compactRes.phase1aTaskCount, compactRes.phase1bTaskCount, compactRes.matrixTasks[0].compact_matrix, compactRes.matrixTasks[0].serp_keyword_ids, compactRes.matrixTasks[0].velocity_keyword_ids], [3, 2, true, '', '']);
+  assert.deepEqual([compactRes.phase1aTaskCount, compactRes.phase1bTaskCount, compactRes.matrixTasks[0].compact_matrix, compactRes.matrixTasks[0].serp_keyword_ids, compactRes.matrixTasks[0].velocity_keyword_ids], [3, 10, true, '', '']);
   assert.ok(Buffer.byteLength(JSON.stringify(compactRes.matrixTasks), 'utf8') < 256 * 1024);
 
   const zeroSerpCreatorSql = createMockSql((q) => {
@@ -190,7 +190,7 @@ export async function runPhase4A2SingleKeywordSwitchParityTests() {
     return [];
   });
   const zeroSerpRes = await runKeywordFleetDispatch({ sql: zeroSerpCreatorSql, env: { WORKSPACE_ID: '2', ...dynEnv } });
-  assert.deepEqual([zeroSerpRes.mode, zeroSerpRes.taskCount, zeroSerpRes.matrixTasks[0].due_velocity_pins_count], ['keyword_sweep', 1, 120]);
+  assert.deepEqual([zeroSerpRes.mode, zeroSerpRes.taskCount, zeroSerpRes.matrixTasks[0].due_velocity_pins_count], ['keyword_sweep', 2, 120]);
 
   // 6. Expansion-only Stage-0 dispatch when SERP & velocity disabled across Mode B & Mode C
   const expOnlyModeBSql = createMockSql((q) => {

@@ -20,6 +20,7 @@ export const STAGE_DEFINITIONS = Object.freeze([
   Object.freeze({ id: 'preflight-guard', label: 'Stage 0 - Preflight Guard', envKey: 'STAGE0_RESULT', optionalPass2: false }),
   Object.freeze({ id: 'daily-pulse', label: 'Stage 1 - Daily Pulse', envKey: 'STAGE1_RESULT', optionalPass2: false }),
   Object.freeze({ id: 'phase1b-pass2', label: 'Stage 1 (Pass 2) - Phase 1B Resume', envKey: 'STAGE1P2_RESULT', optionalPass2: true }),
+  Object.freeze({ id: 'phase1b-pass3', label: 'Stage 1 (Pass 3) - Phase 1B Final Resume', envKey: 'STAGE1P3_RESULT', optionalPass2: true }),
   Object.freeze({ id: 'creator-sync', label: 'Stage 2 - Creator Sync', envKey: 'STAGE2_RESULT', enabledEnvKey: 'STAGE2_ENABLED', optionalPass2: false }),
   Object.freeze({ id: 'taxonomy-harvester', label: 'Stage 3 - Taxonomy Harvester', envKey: 'STAGE3_RESULT', enabledEnvKey: 'STAGE3_ENABLED', optionalPass2: false }),
   Object.freeze({ id: 'taxonomy-harvester-pass2', label: 'Stage 3 (Pass 2) - Taxonomy Resume', envKey: 'STAGE3P2_RESULT', enabledEnvKey: 'STAGE3_ENABLED', optionalPass2: true }),
@@ -111,18 +112,49 @@ function collectStage7Status(env) {
   };
 }
 
+function parseExplicitNonNegIntOrNull(val) {
+  if (val === undefined || val === null || String(val).trim() === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : null;
+}
+
 async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, warnings }) {
+  const s1Result = normalizeStageResult(env?.STAGE1_RESULT);
+  const s1p2Result = normalizeStageResult(env?.STAGE1P2_RESULT);
+  const s1p3Result = normalizeStageResult(env?.STAGE1P3_RESULT);
+  const stage1NeedsResume = parseBoolFlag(env?.STAGE1_NEEDS_RESUME, false);
+  const stage1p2NeedsResume = parseBoolFlag(env?.STAGE1P2_NEEDS_RESUME, false);
+  const stage1p3NeedsResume = parseBoolFlag(env?.STAGE1P3_NEEDS_RESUME, false);
+  const s1p3Ran = s1p3Result === 'success' || s1p3Result === 'failure';
+  const s1p2Ran = s1p2Result === 'success' || s1p2Result === 'failure';
+  const s1Ran = s1Result === 'success' || s1Result === 'failure';
+  const terminalNeedsResume = s1p3Ran
+    ? stage1p3NeedsResume
+    : (s1p2Ran ? stage1p2NeedsResume : (s1Ran ? stage1NeedsResume : false));
+  const terminalEnvRemainingDue = s1p3Ran
+    ? parseExplicitNonNegIntOrNull(env?.STAGE1P3_REMAINING_DUE)
+    : (s1p2Ran
+      ? parseExplicitNonNegIntOrNull(env?.STAGE1P2_REMAINING_DUE)
+      : parseExplicitNonNegIntOrNull(env?.STAGE1_REMAINING_DUE));
+
   const base = {
     manifest_count: 0,
     latest_transient_deferred: 0,
     total_transient_deferred: 0,
-    remaining_due: 0,
+    recovered_transient_deferred: 0,
+    remaining_due: terminalEnvRemainingDue ?? 0,
     soft_wall_clock_hit: false,
     pidgets_deferred: 0,
-    stage1_needs_resume: parseBoolFlag(env?.STAGE1_NEEDS_RESUME, false),
-    stage1p2_needs_resume: parseBoolFlag(env?.STAGE1P2_NEEDS_RESUME, false)
+    stage1_needs_resume: stage1NeedsResume,
+    stage1p2_needs_resume: stage1p2NeedsResume,
+    stage1p3_needs_resume: stage1p3NeedsResume,
+    terminal_needs_resume: terminalNeedsResume
   };
-  if (typeof sql !== 'function') return base;
+  if (typeof sql !== 'function') {
+    const envExplicit = toNonNegInt(env?.STAGE1_PIDGETS_DEFERRED);
+    base.pidgets_deferred = Math.max(base.remaining_due, envExplicit);
+    return base;
+  }
   try {
     const resumeKey = `daily_pulse_resume_count:${utcDate}`;
     const rows = await sql`
@@ -155,7 +187,9 @@ async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, warning
       base.soft_wall_clock_hit = Boolean(manifests[0]?.soft_wall_clock_hit === true);
       base.total_transient_deferred = manifests.reduce((sum, m) => sum + toNonNegInt(m?.transient_deferred_count), 0);
     }
-    if (resumePayload) {
+    if (terminalEnvRemainingDue !== null) {
+      base.remaining_due = terminalEnvRemainingDue;
+    } else if (resumePayload) {
       const byScope = (resumePayload.last_remaining_by_scope && typeof resumePayload.last_remaining_by_scope === 'object')
         ? resumePayload.last_remaining_by_scope
         : {};
@@ -180,6 +214,11 @@ async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, warning
     }
     const envExplicit = toNonNegInt(env?.STAGE1_PIDGETS_DEFERRED);
     base.pidgets_deferred = Math.max(base.latest_transient_deferred, base.remaining_due, envExplicit);
+    base.recovered_transient_deferred = (
+      base.pidgets_deferred === 0 && !base.terminal_needs_resume && base.total_transient_deferred > 0
+    )
+      ? base.total_transient_deferred
+      : 0;
     return base;
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;

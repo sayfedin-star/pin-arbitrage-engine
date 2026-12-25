@@ -13,6 +13,7 @@
 import { jsonbParam } from '../../db/client.mjs';
 import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
+import { MAX_24H_VELOCITY_STALENESS_DAYS } from '../../lib/hydration-sql.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
 import { buildWorkspacePinAdmissionAnchorsCteSql } from '../workspaces/workspace-velocity-sql.mjs';
 import {
@@ -84,6 +85,8 @@ function buildFinalWindowColsSql() {
 
   const save24Gate = `NOT afp.is_tombstoned AND COALESCE(pb.distinct_save_days, 0) >= 2 AND pb.latest_saves IS NOT NULL AND pb.prev_saves IS NOT NULL AND pb.latest_saves_date > pb.prev_saves_date AND (afp.ws_anchor_date IS NULL OR pb.latest_saves_date > afp.ws_anchor_date)`;
   const repin24Gate = `NOT afp.is_tombstoned AND COALESCE(pb.distinct_repin_days, 0) >= 2 AND pb.latest_repins IS NOT NULL AND pb.prev_repins IS NOT NULL AND pb.latest_repins_date > pb.prev_repins_date AND (afp.ws_anchor_date IS NULL OR pb.latest_repins_date > afp.ws_anchor_date)`;
+  const save24Stale = `(pb.latest_saves_date < ((NOW() AT TIME ZONE 'UTC')::date - ${MAX_24H_VELOCITY_STALENESS_DAYS}))`;
+  const repin24Stale = `(pb.latest_repins_date < ((NOW() AT TIME ZONE 'UTC')::date - ${MAX_24H_VELOCITY_STALENESS_DAYS}))`;
   const save24Ceil = `(COALESCE(afp.ump_save_count, 0) >= ${CEIL} OR pb.latest_saves >= ${CEIL} OR pb.prev_saves >= ${CEIL})`;
   const repin24Ceil = `(COALESCE(afp.ump_repin_count, 0) >= ${CEIL} OR pb.latest_repins >= ${CEIL} OR pb.prev_repins >= ${CEIL})`;
 
@@ -139,22 +142,22 @@ function buildFinalWindowColsSql() {
       ${repin24Ceil} AS has_repin_ceiling_24h,
       CASE
         WHEN NOT (${save24Gate}) THEN NULL::bigint
-        WHEN ${save24Ceil} OR ${saveHyd24} THEN 0::bigint
+        WHEN ${save24Stale} OR ${save24Ceil} OR ${saveHyd24} THEN 0::bigint
         ELSE LEAST(${DAILY_CAP}::bigint, ROUND(GREATEST(0, pb.latest_saves - pb.prev_saves)::numeric / GREATEST(1, (pb.latest_saves_date - pb.prev_saves_date)))::bigint)
       END AS ws_delta_saves_24h,
       CASE
         WHEN NOT (${save24Gate}) THEN NULL::double precision
-        WHEN ${save24Ceil} OR ${saveHyd24} THEN 0::double precision
+        WHEN ${save24Stale} OR ${save24Ceil} OR ${saveHyd24} THEN 0::double precision
         ELSE LEAST(${DAILY_CAP}::double precision, ROUND((GREATEST(0, pb.latest_saves - pb.prev_saves)::numeric / GREATEST(1, (pb.latest_saves_date - pb.prev_saves_date))), 2)::double precision)
       END AS ws_daily_save_velocity,
       CASE
         WHEN NOT (${repin24Gate}) THEN NULL::bigint
-        WHEN ${repin24Ceil} OR ${repinHyd24} THEN 0::bigint
+        WHEN ${repin24Stale} OR ${repin24Ceil} OR ${repinHyd24} THEN 0::bigint
         ELSE LEAST(${DAILY_CAP}::bigint, ROUND(GREATEST(0, pb.latest_repins - pb.prev_repins)::numeric / GREATEST(1, (pb.latest_repins_date - pb.prev_repins_date)))::bigint)
       END AS ws_delta_repins_24h,
       CASE
         WHEN NOT (${repin24Gate}) THEN NULL::double precision
-        WHEN ${repin24Ceil} OR ${repinHyd24} THEN 0::double precision
+        WHEN ${repin24Stale} OR ${repin24Ceil} OR ${repinHyd24} THEN 0::double precision
         ELSE LEAST(${DAILY_CAP}::double precision, ROUND((GREATEST(0, pb.latest_repins - pb.prev_repins)::numeric / GREATEST(1, (pb.latest_repins_date - pb.prev_repins_date))), 2)::double precision)
       END AS ws_daily_repin_velocity,${winCols}`;
 }

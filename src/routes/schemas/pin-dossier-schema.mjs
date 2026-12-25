@@ -117,6 +117,7 @@ export const PIN_DOSSIER_200_SCHEMA = openObject({
     highest_rank: NULLABLE_INT,
     best_auth_rank: NULLABLE_INT,
     best_guest_rank: NULLABLE_INT,
+    last_crawled_at: NULLABLE_STR,
     ...propsOf(INT, ['active_count', 'displaced_count']),
     ranking_keywords: OPEN_OBJ_ARRAY,
     daily_serp_history: OPEN_OBJ_ARRAY,

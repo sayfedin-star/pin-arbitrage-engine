@@ -26,10 +26,13 @@ import { resolvePhase1BForceFlags, phase1bDuePinPredicateSql } from './keyword-v
 
 export { PHASE1B_SOFT_WALL_CLOCK_MS, inspectAndFlushVelocitySlice };
 
-function normalizePoolShard({ workerIndex = 0, workerTotal = 20, folderId = null, workspaceId = null } = {}) {
+function normalizePoolShard({
+  workerIndex = 0, workerTotal = 20, folderId = null, workspaceId = null, shardSalt = null, activeBuckets = null
+} = {}) {
   const wTotal = Math.max(1, Number(workerTotal) || 20);
   const wIdx = clampInt(workerIndex, 0, 0, wTotal - 1);
-  return { wIdx, wTotal, cleanFolderId: toPositiveIntOrNull(folderId), cleanWid: toPositiveIntOrNull(workspaceId) };
+  const shardOpts = shardSalt ? { shardSalt, activeBuckets } : null;
+  return { wIdx, wTotal, cleanFolderId: toPositiveIntOrNull(folderId), cleanWid: toPositiveIntOrNull(workspaceId), shardOpts };
 }
 
 function standaloneSkinnyKeyColsSql(targetSql) {
@@ -47,7 +50,7 @@ function resolvePoolDueSql(targetSql, opts = {}) {
 
 export async function fetchCampaignTrackedPinsForWorker(targetSql, opts = {}) {
   if (!targetSql || typeof targetSql !== 'function') return [];
-  const { wIdx, wTotal, cleanFolderId, cleanWid } = normalizePoolShard(opts);
+  const { wIdx, wTotal, cleanFolderId, cleanWid, shardOpts } = normalizePoolShard(opts);
   const folderCondSql = cleanFolderId !== null ? targetSql`AND ctp.folder_id = ${cleanFolderId}` : targetSql``;
   const widCondSql = cleanWid !== null ? targetSql`AND ctp.workspace_id = ${cleanWid} AND kf.workspace_id = ${cleanWid}` : targetSql``;
   try {
@@ -66,7 +69,7 @@ export async function fetchCampaignTrackedPinsForWorker(targetSql, opts = {}) {
           SELECT 1 FROM campaign_dismissed_pins cdp
           WHERE cdp.workspace_id = ctp.workspace_id AND cdp.folder_id = ctp.folder_id AND cdp.pin_id = ctp.pin_id
         )
-        AND ${shardModSql(targetSql, 'ctp.pin_id', wIdx, wTotal)} ${folderCondSql} ${widCondSql}
+        AND ${shardModSql(targetSql, 'ctp.pin_id', wIdx, wTotal, shardOpts)} ${folderCondSql} ${widCondSql}
       ORDER BY ctp.pin_id ASC, ctp.added_at DESC;`;
   } catch (err) {
     console.error('[keyword-velocity-crawler] fetchCampaignTrackedPinsForWorker SQL error:', err?.message || err);
@@ -76,7 +79,7 @@ export async function fetchCampaignTrackedPinsForWorker(targetSql, opts = {}) {
 
 export async function fetchWatchlistPinsForWorker(targetSql, opts = {}) {
   if (!targetSql || typeof targetSql !== 'function') return [];
-  const { wIdx, wTotal, cleanWid } = normalizePoolShard(opts);
+  const { wIdx, wTotal, cleanWid, shardOpts } = normalizePoolShard(opts);
   const widCondSql = cleanWid !== null ? targetSql`AND ww.workspace_id = ${cleanWid}` : targetSql``;
   try {
     return await targetSql`
@@ -91,7 +94,7 @@ export async function fetchWatchlistPinsForWorker(targetSql, opts = {}) {
         AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
         AND ww.entity_key ~ '^[0-9]{10,30}$'
         AND ${liveMasterPinPredicateSql(targetSql, 'ump')} ${resolvePoolDueSql(targetSql, opts)}
-        AND ${shardModSql(targetSql, 'ww.entity_key', wIdx, wTotal)} ${widCondSql}
+        AND ${shardModSql(targetSql, 'ww.entity_key', wIdx, wTotal, shardOpts)} ${widCondSql}
       ORDER BY ww.entity_key ASC, ww.updated_at DESC;`;
   } catch (err) {
     console.error('[keyword-velocity-crawler] fetchWatchlistPinsForWorker SQL error:', err?.message || err);
@@ -105,7 +108,7 @@ export async function fetchNewbornInboxPinsForWorker(targetSql, workerIndexOrOpt
   const mergedOpts = isObj
     ? workerIndexOrOpts
     : { workerIndex: workerIndexOrOpts, workerTotal: workerTotalArg, ...(extraOpts && typeof extraOpts === 'object' ? extraOpts : {}) };
-  const { wIdx, wTotal, cleanFolderId, cleanWid } = normalizePoolShard(mergedOpts);
+  const { wIdx, wTotal, cleanFolderId, cleanWid, shardOpts } = normalizePoolShard(mergedOpts);
   const folderCondSql = cleanFolderId !== null ? targetSql`AND wnp.folder_id = ${cleanFolderId}` : targetSql``;
   const widCondSql = cleanWid !== null ? targetSql`AND wnp.workspace_id = ${cleanWid}` : targetSql``;
   try {
@@ -124,7 +127,7 @@ export async function fetchNewbornInboxPinsForWorker(targetSql, workerIndexOrOpt
           SELECT 1 FROM campaign_dismissed_pins cdp
           WHERE cdp.workspace_id = wnp.workspace_id AND cdp.folder_id = wnp.folder_id AND cdp.pin_id = wnp.pin_id
         ))
-        AND ${shardModSql(targetSql, 'wnp.pin_id', wIdx, wTotal)} ${folderCondSql} ${widCondSql}
+        AND ${shardModSql(targetSql, 'wnp.pin_id', wIdx, wTotal, shardOpts)} ${folderCondSql} ${widCondSql}
       ORDER BY wnp.pin_id ASC, wnp.updated_at DESC;`;
   } catch (err) {
     console.error('[keyword-velocity-crawler] fetchNewbornInboxPinsForWorker SQL error:', err?.message || err);
@@ -134,7 +137,7 @@ export async function fetchNewbornInboxPinsForWorker(targetSql, workerIndexOrOpt
 
 export async function fetchCreatorTrackedPinsForWorker(targetSql, opts = {}) {
   if (!targetSql || typeof targetSql !== 'function') return [];
-  const { wIdx, wTotal, cleanWid } = normalizePoolShard(opts);
+  const { wIdx, wTotal, cleanWid, shardOpts } = normalizePoolShard(opts);
   const widCondSql = cleanWid !== null ? targetSql`AND wctp.workspace_id = ${cleanWid}` : targetSql``;
   return await targetSql`
     SELECT DISTINCT ON (wctp.pin_id)
@@ -147,13 +150,13 @@ export async function fetchCreatorTrackedPinsForWorker(targetSql, opts = {}) {
     WHERE wctp.is_active = TRUE AND wctp.pin_id ~ '^[0-9]{10,30}$'
       AND ${liveMasterPinPredicateSql(targetSql, 'ump')} ${resolvePoolDueSql(targetSql, opts)}
       AND ${trackedCreatorPinWatchlistGuardSql(targetSql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
-      AND ${shardModSql(targetSql, 'wctp.pin_id', wIdx, wTotal)} ${widCondSql}
+      AND ${shardModSql(targetSql, 'wctp.pin_id', wIdx, wTotal, shardOpts)} ${widCondSql}
     ORDER BY wctp.pin_id ASC, wctp.enrolled_at DESC;`;
 }
 
 export async function fetchFullSweepWatchlistBoardPinsForWorker(targetSql, opts = {}) {
   if (!targetSql || typeof targetSql !== 'function') return [];
-  const { wIdx, wTotal, cleanWid } = normalizePoolShard(opts);
+  const { wIdx, wTotal, cleanWid, shardOpts } = normalizePoolShard(opts);
   const widCondSql = cleanWid !== null ? targetSql`AND ww.workspace_id = ${cleanWid}` : targetSql``;
   return await targetSql`
     SELECT DISTINCT ON (cbp.pin_id)
@@ -169,7 +172,7 @@ export async function fetchFullSweepWatchlistBoardPinsForWorker(targetSql, opts 
       AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
       AND cbp.pin_id ~ '^[0-9]{10,30}$'
       AND ${liveMasterPinPredicateSql(targetSql, 'ump')} ${resolvePoolDueSql(targetSql, opts)}
-      AND ${shardModSql(targetSql, 'cbp.pin_id', wIdx, wTotal)} ${widCondSql}
+      AND ${shardModSql(targetSql, 'cbp.pin_id', wIdx, wTotal, shardOpts)} ${widCondSql}
     ORDER BY cbp.pin_id ASC, cbp.discovered_at DESC;`;
 }
 

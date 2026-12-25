@@ -309,6 +309,7 @@ export function checkCiWorkflow(jobs, fullText, errors, { strictHardening = fals
 const OVERNIGHT_CALLER_STAGES = Object.freeze([
   ['daily-pulse', './.github/workflows/keyword-intelligence-velocity.yml'],
   ['phase1b-pass2', './.github/workflows/keyword-intelligence-velocity.yml'],
+  ['phase1b-pass3', './.github/workflows/keyword-intelligence-velocity.yml'],
   ['creator-sync', './.github/workflows/crawler-pipeline.yml'],
   ['taxonomy-harvester', './.github/workflows/taxonomy-harvester.yml'],
   ['taxonomy-harvester-pass2', './.github/workflows/taxonomy-harvester.yml'],
@@ -346,7 +347,7 @@ export function checkOvernightOrchestratorWorkflow(jobs, fullText, errors) {
   if (dpLines && (!/^\s*needs:\s*\[[^\]]*\bpreflight-guard\b[^\]]*\]/m.test(dpLines.join('\n')) || !dpLines.join('\n').includes("needs.preflight-guard.outputs.should_run == 'true'"))) {
     errors.push("overnight-orchestrator.yml [job:daily-pulse]: must depend on preflight-guard and gate on needs.preflight-guard.outputs.should_run == 'true'.");
   }
-  for (const jobId of ['phase1b-pass2', 'creator-sync', 'taxonomy-harvester', 'taxonomy-harvester-pass2', 'creator-profile-metrics', 'domain-intelligence', 'maintenance-retention', 'kickoff-tail']) {
+  for (const jobId of ['phase1b-pass2', 'phase1b-pass3', 'creator-sync', 'taxonomy-harvester', 'taxonomy-harvester-pass2', 'creator-profile-metrics', 'domain-intelligence', 'maintenance-retention', 'kickoff-tail']) {
     const jLines = jobs.get(jobId);
     if (!jLines) continue;
     const { headerLines: jHead } = splitJobSteps(jLines);
@@ -356,9 +357,11 @@ export function checkOvernightOrchestratorWorkflow(jobs, fullText, errors) {
       errors.push(`overnight-orchestrator.yml [job:${jobId}]: downstream stage must depend on preflight-guard and gate on needs.preflight-guard.outputs.should_run == 'true'.`);
     }
   }
-  const p2Lines = jobs.get('phase1b-pass2') || [];
-  if (p2Lines.length > 0 && (!p2Lines.join('\n').includes("needs.daily-pulse.outputs.needs_resume == 'true'") || !hasYamlKeyInSection(p2Lines, 4, 'with', 'enable_serp_harvest', /^['"]?false['"]?$/))) {
-    errors.push("overnight-orchestrator.yml [job:phase1b-pass2]: must gate on needs.daily-pulse.outputs.needs_resume == 'true' and set enable_serp_harvest: 'false'.");
+  for (const [jid, up] of [['phase1b-pass2', 'daily-pulse'], ['phase1b-pass3', 'phase1b-pass2']]) {
+    const pLines = jobs.get(jid) || [];
+    if (pLines.length > 0 && (!pLines.join('\n').includes(`needs.${up}.outputs.needs_resume == 'true'`) || !hasYamlKeyInSection(pLines, 4, 'with', 'enable_serp_harvest', /^['"]?false['"]?$/))) {
+      errors.push(`overnight-orchestrator.yml [job:${jid}]: must gate on needs.${up}.outputs.needs_resume == 'true' and set enable_serp_harvest: 'false'.`);
+    }
   }
   const tp2Txt = (jobs.get('taxonomy-harvester-pass2') || []).join('\n');
   if (tp2Txt && (!tp2Txt.includes("needs.taxonomy-harvester.outputs.needs_resume == 'true'") || !/^\s*needs:\s*\[[^\]]*\btaxonomy-harvester\b[^\]]*\]/m.test(tp2Txt))) {
@@ -367,6 +370,7 @@ export function checkOvernightOrchestratorWorkflow(jobs, fullText, errors) {
   const cpmTxt = (jobs.get('creator-profile-metrics') || []).join('\n');
   if (cpmTxt && !/^\s*needs:\s*\[[^\]]*\btaxonomy-harvester-pass2\b[^\]]*\]/m.test(cpmTxt)) errors.push('overnight-orchestrator.yml [job:creator-profile-metrics]: must declare needs including taxonomy-harvester-pass2.');
   const csLines = jobs.get('creator-sync') || [];
+  if (csLines.length > 0 && !/^\s*needs:\s*\[[^\]]*\bphase1b-pass3\b[^\]]*\]/m.test(csLines.join('\n'))) errors.push('overnight-orchestrator.yml [job:creator-sync]: must declare needs including phase1b-pass3.');
   if (csLines.length > 0 && !hasYamlKeyInSection(csLines, 4, 'with', 'force_refresh', /^['"]?false['"]?$/)) errors.push("overnight-orchestrator.yml [job:creator-sync]: must pass explicit force_refresh: false.");
   const maintLines = jobs.get('maintenance-retention');
   if (!maintLines) errors.push('overnight-orchestrator.yml: missing Stage 6 inline job "maintenance-retention".');

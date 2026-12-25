@@ -122,6 +122,7 @@ function readWorkerRuntimeConfig() {
     rawTargetKeyword, targetKeyword, keywordIdInput,
     serpKeywordIdsInput, allSerpKeywordIdsInput: [], velocityKeywordIdsInput,
     folderIdInput, workspaceIdInput, intakeBatchId,
+    shardSalt: null, dueMod20Buckets: null,
     cookie: null,
     stepSummaryPath: process.env.GITHUB_STEP_SUMMARY || null,
     explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest
@@ -165,6 +166,10 @@ async function run({ sql: dbSql, signal = null } = {}) {
       if (cfg.runExpansion && cfg.expansionKeywordIdsInput.length === 0 && snap.expansionKeywordIds.length > 0) {
         cfg.expansionKeywordIdsInput = snap.expansionKeywordIds.filter((_, idx) => idx % cfg.workerTotal === cfg.workerIndex);
         cfg.hasExplicitExpansionIdsEnv = true;
+      }
+      if (snap.shardSalt) cfg.shardSalt = snap.shardSalt;
+      if (Array.isArray(snap.dueMod20Buckets) && snap.dueMod20Buckets.length > 0) {
+        cfg.dueMod20Buckets = snap.dueMod20Buckets;
       }
     }
   }

@@ -86,117 +86,39 @@ export function buildDossierSnapshotsAndTrajectory({
     Array.isArray(masterRecord?.metadata?.deleted_snapshot_dates) ? masterRecord.metadata.deleted_snapshot_dates : []
   );
 
-  let maxExistingSnapshotDate = '';
-  for (const dStr of existingSnapshotDates) {
-    if (!maxExistingSnapshotDate || dStr > maxExistingSnapshotDate) maxExistingSnapshotDate = dStr;
-  }
-
-  // Attach SERP rank metadata from hubSerpRows to matching dates without overwriting historical snapshots
-  for (const sc of hubSerpRows) {
-    const crawlDate = sc.crawled_at || sc.updated_at;
-    const crawlIso = formatUtcDate(crawlDate);
-    const canUseCrawlDate = crawlIso && (!anchorIso || crawlIso >= anchorIso) && !deletedSnapshotDates.has(crawlIso) && (
-      existingSnapshotDates.size === 0 ||
-      existingSnapshotDates.has(crawlIso) ||
-      (maxExistingSnapshotDate && crawlIso > maxExistingSnapshotDate)
-    );
-    if (canUseCrawlDate) {
-      const dedupKey = `${crawlIso}_${sc.keyword_id || 'global'}`;
-      const crawlIsoStr = repoSafeIsoDate(sc.crawled_at) || repoSafeIsoDate(sc.updated_at) || `${crawlIso}T00:00:00.000Z`;
-      const updatedIsoStr = repoSafeIsoDate(sc.updated_at) || crawlIsoStr;
-      const isLatestDate = !maxExistingSnapshotDate || crawlIso >= maxExistingSnapshotDate;
-      const fallbackSaveCount = isLatestDate && masterRecord?.save_count != null ? Number(masterRecord.save_count) : null;
-      const fallbackRepinCount = isLatestDate && masterRecord?.repin_count != null ? Number(masterRecord.repin_count) : null;
-      const livePoint = {
-        pin_id: cleanPinId,
-        keyword_id: sc.keyword_id,
-        keyword_name: sc.keyword_name,
-        snapshot_date: crawlIso,
-        rank_position: sc.rank_position ?? null,
-        guest_rank_position: sc.guest_rank_position ?? null,
-        last_known_rank: sc.last_known_rank ?? null,
-        last_known_guest_rank: sc.last_known_guest_rank ?? null,
-        serp_presence: sc.serp_presence || null,
-        is_displaced: Boolean(sc.is_displaced),
-        is_hydrated: parseOptionalBool(sc.is_hydrated) ?? (isLatestDate ? parseOptionalBool(masterRecord?.is_hydrated) : undefined),
-        save_count: sc.save_count != null ? Number(sc.save_count) : fallbackSaveCount,
-        repin_count: sc.repin_count != null ? Number(sc.repin_count) : fallbackRepinCount,
-        comment_count: sc.comment_count != null ? Number(sc.comment_count) : (isLatestDate ? Number(masterRecord?.comment_count || 0) : 0),
-        share_count: sc.share_count != null ? Number(sc.share_count) : (isLatestDate ? Number(masterRecord?.share_count || 0) : 0),
-        reaction_count: sc.reaction_count != null ? Number(sc.reaction_count) : (isLatestDate ? Number(masterRecord?.reaction_count || 0) : 0),
-        daily_save_velocity: (anchorIso && crawlIso <= anchorIso)
-          ? null
-          : ((sc.daily_save_velocity !== undefined && sc.daily_save_velocity !== null)
-            ? Number(sc.daily_save_velocity)
-            : (isLatestDate && masterRecord?.daily_save_velocity != null ? Number(masterRecord.daily_save_velocity) : null)),
-        daily_repin_velocity: (anchorIso && crawlIso <= anchorIso)
-          ? null
-          : ((sc.daily_repin_velocity !== undefined && sc.daily_repin_velocity !== null)
-            ? Number(sc.daily_repin_velocity)
-            : (isLatestDate && masterRecord?.daily_repin_velocity != null ? Number(masterRecord.daily_repin_velocity) : null)),
-        created_at: updatedIsoStr,
-        crawled_at: crawlIsoStr,
-        updated_at: updatedIsoStr,
-        metadata: sanitizeDossierSnapMeta(sc.metadata)
-      };
-
-      if (!snapshotMap.has(dedupKey)) {
-        snapshotMap.set(dedupKey, livePoint);
-      } else {
-        const existing = snapshotMap.get(dedupKey);
-        if (livePoint.rank_position != null) existing.rank_position = livePoint.rank_position;
-        if (livePoint.guest_rank_position != null) existing.guest_rank_position = livePoint.guest_rank_position;
-        if (livePoint.last_known_rank != null) existing.last_known_rank = livePoint.last_known_rank;
-        if (livePoint.last_known_guest_rank != null) existing.last_known_guest_rank = livePoint.last_known_guest_rank;
-        if (livePoint.serp_presence != null) existing.serp_presence = livePoint.serp_presence;
-        if (livePoint.is_displaced != null) existing.is_displaced = livePoint.is_displaced;
-      }
-    }
-  }
-
-  let maxSnapshotDateInMap = '';
-  for (const s of snapshotMap.values()) {
-    const dStr = formatUtcDate(s.snapshot_date);
-    if (dStr && (!maxSnapshotDateInMap || dStr > maxSnapshotDateInMap)) maxSnapshotDateInMap = dStr;
-  }
-
+  // Option A (strict pins_daily_metrics purity): never synthesize a daily metric row from a
+  // fresher SERP crawl date or updated_at/new Date(). Only allow a Day-1 master baseline row
+  // when pins_daily_metrics has zero post-anchor snapshots and last_scraped_at is explicit.
   if (masterRecord) {
-    const masterCrawlIso = formatUtcDate(masterRecord.last_scraped_at || masterRecord.updated_at);
-    const targetStr = masterCrawlIso || formatUtcDate(new Date());
-    const isAllowedByAnchor = Boolean(targetStr) && (!anchorIso || targetStr >= anchorIso);
-    const hasDateInMap = Boolean(masterCrawlIso) && Array.from(snapshotMap.values()).some((s) => formatUtcDate(s.snapshot_date) === masterCrawlIso);
-    const shouldAppendMasterLive = isAllowedByAnchor && (
-      (snapshotMap.size === 0 && !deletedSnapshotDates.has(targetStr)) || (
-        Boolean(masterCrawlIso) &&
-        !deletedSnapshotDates.has(masterCrawlIso) &&
-        !hasDateInMap &&
-        Number(masterRecord.save_count || 0) > 0 &&
-        Boolean(maxSnapshotDateInMap) &&
-        masterCrawlIso > maxSnapshotDateInMap
-      )
-    );
+    const masterScrapedIso = formatUtcDate(masterRecord.last_scraped_at);
+    const isAllowedByAnchor = Boolean(masterScrapedIso) && (!anchorIso || masterScrapedIso >= anchorIso);
+    const shouldAppendMasterLive = isAllowedByAnchor
+      && snapshotMap.size === 0
+      && !deletedSnapshotDates.has(masterScrapedIso)
+      && masterRecord.save_count !== null
+      && masterRecord.save_count !== undefined;
     if (shouldAppendMasterLive) {
-      const masterTs = repoSafeIsoDate(masterRecord.last_scraped_at) || repoSafeIsoDate(masterRecord.updated_at) || new Date().toISOString();
-      snapshotMap.set(`${targetStr}_global`, {
+      const masterTs = repoSafeIsoDate(masterRecord.last_scraped_at) || `${masterScrapedIso}T00:00:00.000Z`;
+      snapshotMap.set(`${masterScrapedIso}_global`, {
         pin_id: cleanPinId,
         keyword_id: null,
         keyword_name: null,
-        snapshot_date: targetStr,
+        snapshot_date: masterScrapedIso,
         rank_position: null,
         guest_rank_position: null,
         last_known_rank: null,
         last_known_guest_rank: null,
         is_displaced: false,
         is_hydrated: parseOptionalBool(masterRecord.is_hydrated),
-        save_count: masterRecord.save_count != null ? Number(masterRecord.save_count) : null,
+        save_count: Number(masterRecord.save_count),
         repin_count: masterRecord.repin_count != null ? Number(masterRecord.repin_count) : null,
         comment_count: Number(masterRecord.comment_count || 0),
         share_count: Number(masterRecord.share_count || 0),
         reaction_count: Number(masterRecord.reaction_count || 0),
-        daily_save_velocity: (anchorIso && targetStr <= anchorIso)
+        daily_save_velocity: (anchorIso && masterScrapedIso <= anchorIso)
           ? null
           : (masterRecord.daily_save_velocity != null ? Number(masterRecord.daily_save_velocity) : null),
-        daily_repin_velocity: (anchorIso && targetStr <= anchorIso)
+        daily_repin_velocity: (anchorIso && masterScrapedIso <= anchorIso)
           ? null
           : (masterRecord.daily_repin_velocity != null ? Number(masterRecord.daily_repin_velocity) : null),
         created_at: masterTs,
@@ -298,6 +220,35 @@ export function buildDossierSnapshotsAndTrajectory({
       if (existingKwIdx >= 0) day.ranking_keywords[existingKwIdx] = kwObj;
       else day.ranking_keywords.push(kwObj);
     }
+  }
+
+  // Overlay SERP ranking keywords strictly onto existing snapshot dates without altering metrics or timestamps
+  for (const sc of hubSerpRows) {
+    const crawlIso = formatUtcDate(sc.crawled_at || sc.updated_at);
+    if (!crawlIso || (anchorIso && crawlIso < anchorIso) || deletedSnapshotDates.has(crawlIso)) continue;
+    const day = dailyMap.get(crawlIso);
+    if (!day) continue;
+    const kid = sc.keyword_id != null ? Number(sc.keyword_id) : null;
+    const kwName = kid ? (kwMap.get(kid) || sc.keyword_name || `Keyword #${kid}`) : (sc.keyword_name || null);
+    if (!kwName) continue;
+    const kwSerp = kid ? (serpByKeyword.get(kid) || sc) : sc;
+    const ranks = resolveSnapshotSerpRanks(sc, {
+      ref: kwSerp,
+      forceDisplaced: Boolean(crawlIso === todayUtcStr && kwSerp?.is_displaced),
+      hasSerpContext: true
+    });
+    const kwObj = buildDailyRankingKeyword({
+      ...sc,
+      keyword_id: kid,
+      keyword_name: kwName,
+      ...ranks
+    }, kwSerp);
+    const existingKwIdx = day.ranking_keywords.findIndex((k) => (
+      (k.keyword_id && kid && k.keyword_id === kid) ||
+      (String(k.keyword || '').toLowerCase() === String(kwName).toLowerCase())
+    ));
+    if (existingKwIdx >= 0) day.ranking_keywords[existingKwIdx] = kwObj;
+    else day.ranking_keywords.push(kwObj);
   }
 
   const intradayList = Array.isArray(masterRecord?.metadata?.intraday_snapshots)

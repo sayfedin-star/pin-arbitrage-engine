@@ -21,6 +21,7 @@ import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
 import {
   DAILY_VELOCITY_CAP,
   PINTEREST_CEILING_VALUE,
+  MAX_24H_VELOCITY_STALENESS_DAYS,
   buildSaveHydrationJumpPredSql,
   buildRepinHydrationJumpPredSql,
   buildDay1AnchorBlockedSql,
@@ -60,6 +61,7 @@ export function buildWorkspaceDailyVelocityLateralSql(
   const needRepins = effMode === 'both' || effMode === 'repins_only';
   const cap = DAILY_VELOCITY_CAP;
   const ceil = PINTEREST_CEILING_VALUE;
+  const staleDays = MAX_24H_VELOCITY_STALENESS_DAYS;
   const isTombstonedSql = knownLive
     ? 'FALSE'
     : `(NOT ${LIVE_MASTER_PIN_PREDICATE_SQL(ump)})`;
@@ -97,6 +99,7 @@ export function buildWorkspaceDailyVelocityLateralSql(
         countExpr: 'ws_gate.ump_save_count',
         velExpr: 'ws_gate.master_save_vel',
         deltaExpr: 'ws_gate.ump_delta_saves_24h',
+        lastScrapedAtExpr: 'ws_gate.last_scraped_at',
         outputType: 'double precision'
       })
     : 'NULL::double precision';
@@ -106,6 +109,7 @@ export function buildWorkspaceDailyVelocityLateralSql(
         countExpr: 'ws_gate.ump_repin_count',
         velExpr: 'ws_gate.master_repin_vel',
         deltaExpr: 'ws_gate.ump_delta_repins_24h',
+        lastScrapedAtExpr: 'ws_gate.last_scraped_at',
         outputType: 'double precision'
       })
     : 'NULL::double precision';
@@ -119,6 +123,8 @@ export function buildWorkspaceDailyVelocityLateralSql(
           OR ws_save_lat.cur_date IS NULL
           OR ws_save_lat.cur_date <= ws_gate.anchor_date
           THEN NULL::double precision
+        WHEN ws_save_lat.cur_date < ((NOW() AT TIME ZONE 'UTC')::date - ${staleDays})
+          THEN 0::double precision
         WHEN ws_save_lat.cur_saves >= ${ceil}
           OR ws_save_lat.prev_saves >= ${ceil}
           THEN 0::double precision
@@ -144,6 +150,8 @@ export function buildWorkspaceDailyVelocityLateralSql(
           OR ws_repin_lat.cur_date IS NULL
           OR ws_repin_lat.cur_date <= ws_gate.anchor_date
           THEN NULL::double precision
+        WHEN ws_repin_lat.cur_date < ((NOW() AT TIME ZONE 'UTC')::date - ${staleDays})
+          THEN 0::double precision
         WHEN ws_repin_lat.cur_repins >= ${ceil}
           OR ws_repin_lat.prev_repins >= ${ceil}
           THEN 0::double precision
@@ -276,6 +284,7 @@ export function buildWorkspaceDailyVelocityLateralSql(
           ${ump}.delta_repins_24h AS ump_delta_repins_24h,
           ${ump}.daily_save_velocity AS master_save_vel,
           ${ump}.daily_repin_velocity AS master_repin_vel,
+          ${ump}.last_scraped_at AS last_scraped_at,
           ${ump}.created_at_pinterest AS created_at_pinterest,
           ${isTombstonedSql} AS is_tombstoned,
           ${day1ShortCircuitSql} AS is_day1_blocked,

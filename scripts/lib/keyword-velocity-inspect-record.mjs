@@ -55,7 +55,8 @@ export function buildInspectedPinRecord(
   );
   const safeNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const todayUtcIso = new Date(safeNowMs).toISOString().slice(0, 10);
-  const shouldStampAttemptUtc = Boolean(!isDead && isNonTransientResponse && !hasExplicitDetailSaves);
+  const lacksHydratedBaseline = pin?.save_count == null || pin?.is_hydrated === false;
+  const shouldStampAttemptUtc = Boolean(!isDead && isNonTransientResponse && !hasExplicitDetailSaves && lacksHydratedBaseline);
   const authenticRepins = acceptance.repinCount;
   const authenticComments = (detail?.comments != null || detail?.comment_count != null)
     ? Number(detail?.comments ?? detail?.comment_count)

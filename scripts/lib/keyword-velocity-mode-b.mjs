@@ -31,8 +31,10 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     hasExplicitKeywordIdsEnv = false, keywordIdsInput = [], serpKeywordIdsInput = keywordIdsInput,
     hasExplicitAllKeywordIdsEnv = false, allKeywordIdsInput = [], velocityKeywordIdsInput = allKeywordIdsInput,
     runExpansion = false, hasExplicitExpansionIdsEnv = false, expansionKeywordIdsInput = [], expansionCountry = 'US',
-    cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest, softWallClockMs = null, manifestKey = ''
+    cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest, softWallClockMs = null, manifestKey = '',
+    shardSalt = null, dueMod20Buckets = null
   } = cfg;
+  const shardOpts = shardSalt ? { shardSalt, activeBuckets: dueMod20Buckets } : null;
   const runPhase1A = fleetPhase !== 'phase1b';
   const runPhase1B = fleetPhase !== 'phase1a';
 
@@ -132,7 +134,7 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
       AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
       AND ${liveMasterPinPredicateSql(phase1bSqlB, 'ump')}
       ${duePredicateSql}
-      AND ${shardModSql(phase1bSqlB, 'ksp.pin_id', workerIndex, workerTotal)}
+      AND ${shardModSql(phase1bSqlB, 'ksp.pin_id', workerIndex, workerTotal, shardOpts)}
       AND NOT EXISTS (
         SELECT 1 FROM keyword_ignored_pins kip
         WHERE kip.workspace_id = ksp.workspace_id

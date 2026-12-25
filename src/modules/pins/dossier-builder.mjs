@@ -40,6 +40,7 @@ import {
 } from './dossier-assembly-helpers.mjs';
 import {
   resolveDossierMasterAndSerp,
+  resolveLatestSerpCrawledAt,
   computeDossierVelocityMetrics,
   buildDossierRelatedPinsPayload,
   postProcessSanitizedDossier
@@ -60,6 +61,7 @@ export function buildUnifiedDossier({
   focusedKeywordId = null,
   range = 'all',
   dbError = null,
+  referenceNow = null,
   cleanPinId
 }) {
   const {
@@ -209,12 +211,21 @@ export function buildUnifiedDossier({
     pickNullableNum,
     isDay1Baseline,
     isTrajectoryStale24h,
+    isRepinStale24h,
     computeWindowGain,
     resolvedDailySaveVelocity,
     resolvedDailyRepinVelocity,
     resolvedDeltaSaves24h,
     resolvedDeltaRepins24h
-  } = computeDossierVelocityMetrics({ masterRecord, dailyRows, hubSerpRows, anchorIso, isTombstoned: isDeleted });
+  } = computeDossierVelocityMetrics({
+    masterRecord,
+    dailyRows,
+    hubSerpRows,
+    anchorIso,
+    isTombstoned: isDeleted,
+    dbTodayUtc: pin?.db_today_utc ?? null,
+    referenceNow
+  });
 
   const isWatchlisted = Boolean(watchlistRow && watchlistRow.id != null);
   const watchlistItemId = isWatchlisted ? Number(watchlistRow.id) : null;
@@ -373,7 +384,8 @@ export function buildUnifiedDossier({
       delta_repins_24h: resolvedDeltaRepins24h,
       gains_7d: computeWindowGain(7),
       is_day1_baseline: isDay1Baseline,
-      _trajectoryStale24h: isTrajectoryStale24h
+      _trajectoryStale24h: isTrajectoryStale24h,
+      _repinStale24h: isRepinStale24h
     },
     seo: finalSeo,
     creator_summary: creatorSummary,
@@ -382,6 +394,7 @@ export function buildUnifiedDossier({
       highest_rank: highestRank,
       best_auth_rank: bestAuthRank,
       best_guest_rank: bestGuestRank,
+      last_crawled_at: resolveLatestSerpCrawledAt(hubSerpRows),
       active_count: activeSerpRows.length,
       displaced_count: rankingKeywords.length - activeSerpRows.length,
       ranking_keywords: rankingKeywords,

@@ -8,6 +8,7 @@ import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normaliz
 import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence-titles.mjs';
 import { markWireDecoded, sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { sqlFrag } from '../../lib/sql-fragments.mjs';
+import { MAX_24H_VELOCITY_STALENESS_DAYS } from '../../lib/hydration-sql.mjs';
 import {
   buildWorkspaceDailyVelocityLateralSql,
   buildSaveHydrationJumpPredSql,
@@ -122,17 +123,20 @@ export function buildPulse3dGainsLateralFrag() {
     prevDate: 's3.r24_prev_date', createdAt: 'lu.created_at_pinterest',
     allowNullPrev: true
   });
+  const staleDays = MAX_24H_VELOCITY_STALENESS_DAYS;
   const save24VelExpr = `CASE
     WHEN (${day1Expr}) THEN NULL::double precision
     WHEN NOT (${escExpr}) THEN
       CASE
         WHEN lu.daily_save_velocity IS NULL THEN NULL::double precision
+        WHEN lu.last_scraped_at IS NOT NULL AND (lu.last_scraped_at AT TIME ZONE 'UTC')::date < (dt.d_today - ${staleDays}) THEN 0::double precision
         WHEN lu.save_count >= ${ceil}
           OR (lu.save_count IS NOT NULL AND (lu.save_count - COALESCE(lu.delta_saves_24h, ROUND(lu.daily_save_velocity::numeric)::bigint, 0)) >= ${ceil})
           THEN 0::double precision
         ELSE LEAST(${cap}::double precision, GREATEST(0::double precision, lu.daily_save_velocity))
       END
     WHEN COALESCE(s3.row_cnt, 0) < 2 OR s3.s24_cur_date IS NULL OR s3.s24_cur_date <= lu.anchor_date THEN NULL::double precision
+    WHEN s3.s24_cur_date < (dt.d_today - ${staleDays}) THEN 0::double precision
     WHEN s3.s24_cur_saves >= ${ceil} OR s3.s24_prev_saves >= ${ceil} OR ${save24JumpSql} THEN 0::double precision
     ELSE LEAST(${cap}::double precision, ROUND(GREATEST(0, s3.s24_cur_saves - s3.s24_prev_saves)::numeric / GREATEST(1, (s3.s24_cur_date - s3.s24_prev_date)), 2)::double precision)
   END`;
@@ -141,12 +145,14 @@ export function buildPulse3dGainsLateralFrag() {
     WHEN NOT (${escExpr}) THEN
       CASE
         WHEN lu.daily_repin_velocity IS NULL THEN NULL::double precision
+        WHEN lu.last_scraped_at IS NOT NULL AND (lu.last_scraped_at AT TIME ZONE 'UTC')::date < (dt.d_today - ${staleDays}) THEN 0::double precision
         WHEN lu.repin_count >= ${ceil}
           OR (lu.repin_count IS NOT NULL AND (lu.repin_count - COALESCE(lu.delta_repins_24h, ROUND(lu.daily_repin_velocity::numeric)::bigint, 0)) >= ${ceil})
           THEN 0::double precision
         ELSE LEAST(${cap}::double precision, GREATEST(0::double precision, lu.daily_repin_velocity))
       END
     WHEN COALESCE(s3.r_row_cnt, 0) < 2 OR s3.r24_cur_date IS NULL OR s3.r24_cur_date <= lu.anchor_date THEN NULL::double precision
+    WHEN s3.r24_cur_date < (dt.d_today - ${staleDays}) THEN 0::double precision
     WHEN s3.r24_cur_repins >= ${ceil} OR s3.r24_prev_repins >= ${ceil} OR ${repin24JumpSql} THEN 0::double precision
     ELSE LEAST(${cap}::double precision, ROUND(GREATEST(0, s3.r24_cur_repins - s3.r24_prev_repins)::numeric / GREATEST(1, (s3.r24_cur_date - s3.r24_prev_date)), 2)::double precision)
   END`;

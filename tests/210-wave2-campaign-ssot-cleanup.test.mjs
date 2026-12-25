@@ -168,8 +168,8 @@ describe('210.3 Shared Day-1 + Ceiling/Cap SQL Helper Parity & Zero Small-Campai
     assert.ok(umpDay1.includes("(cp.ws_anchor_date)::date >= (NOW() AT TIME ZONE 'UTC')::date"));
     assert.ok(umpDay1.includes('ump.first_discovered_at IS NOT NULL'));
 
-    const dblExpr = buildFastUmpVelocityExprSql({ countExpr: 'ump.save_count', velExpr: 'ump.daily_save_velocity', deltaExpr: 'ump.delta_saves_24h', outputType: 'double precision' });
-    const bigExpr = buildFastUmpVelocityExprSql({ countExpr: 'ump.repin_count', velExpr: 'ump.daily_repin_velocity', deltaExpr: 'ump.delta_repins_24h', blockedExpr: 'is_blocked', outputType: 'bigint' });
+    const dblExpr = buildFastUmpVelocityExprSql({ countExpr: 'ump.save_count', velExpr: 'ump.daily_save_velocity', deltaExpr: 'ump.delta_saves_24h', lastScrapedAtExpr: 'ump.last_scraped_at', outputType: 'double precision' });
+    const bigExpr = buildFastUmpVelocityExprSql({ countExpr: 'ump.repin_count', velExpr: 'ump.daily_repin_velocity', deltaExpr: 'ump.delta_repins_24h', blockedExpr: 'is_blocked', lastScrapedAtExpr: 'ump.last_scraped_at', outputType: 'bigint' });
     for (const expr of [dblExpr, bigExpr]) {
       assert.ok(expr.includes(`>= ${PINTEREST_METRIC_CEILING}`), 'Must apply PINTEREST_METRIC_CEILING both-endpoint suppression');
       assert.ok(expr.includes(`LEAST(${DAILY_VELOCITY_CAP}::`), 'Must clamp to DAILY_VELOCITY_CAP');

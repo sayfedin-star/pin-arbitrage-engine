@@ -135,8 +135,11 @@ on:
         required: false
     outputs:
       needs_resume:
-        description: 'True when Phase 1B hit soft wall-clock with remaining unhydrated pins for in-DAG Pass 2'
+        description: 'True when Phase 1B hit soft wall-clock or transient deferrals with remaining unhydrated pins for in-DAG resume'
         value: ${{ jobs.consolidate.outputs.needs_resume }}
+      remaining_due:
+        description: 'Remaining unhydrated-today pins across active pools after Phase 1B consolidation'
+        value: ${{ jobs.consolidate.outputs.remaining_due }}
 
 concurrency:
   group: daily-pulse-${{ github.ref }}

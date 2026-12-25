@@ -11,6 +11,7 @@ export const PINTEREST_SAVE_CEILING_CAP = 25000;
 export const PINTEREST_METRIC_CEILING = 10000001;
 export const DAILY_VELOCITY_CAP = PINTEREST_SAVE_CEILING_CAP;
 export const PINTEREST_CEILING_VALUE = PINTEREST_METRIC_CEILING;
+export const MAX_24H_VELOCITY_STALENESS_DAYS = 2;
 
 function buildAgeRefTsSql(curDate) {
   return curDate ? `COALESCE((${curDate})::timestamp AT TIME ZONE 'UTC', NOW())` : 'NOW()';
@@ -187,13 +188,18 @@ export function buildFastUmpVelocityExprSql({
   velExpr = null,
   deltaExpr = null,
   blockedExpr = null,
+  lastScrapedAtExpr = null,
   outputType = 'double precision'
 }) {
   const isBigint = outputType === 'bigint';
   const castType = isBigint ? 'bigint' : 'double precision';
   const cap = DAILY_VELOCITY_CAP;
   const ceil = PINTEREST_METRIC_CEILING;
+  const staleDays = MAX_24H_VELOCITY_STALENESS_DAYS;
   const blockedBranch = blockedExpr ? `\n            WHEN ${blockedExpr} THEN NULL::${castType}` : '';
+  const staleBranch = lastScrapedAtExpr
+    ? `\n            WHEN ${lastScrapedAtExpr} IS NOT NULL AND (${lastScrapedAtExpr} AT TIME ZONE 'UTC')::date < ((NOW() AT TIME ZONE 'UTC')::date - ${staleDays}) THEN 0::${castType}`
+    : '';
 
   if (isBigint) {
     const rawValExpr = (deltaExpr && velExpr)
@@ -207,7 +213,7 @@ export function buildFastUmpVelocityExprSql({
         ? `COALESCE((${deltaExpr})::bigint, 0)`
         : `COALESCE(ROUND((${velExpr})::numeric)::bigint, 0)`);
     return `CASE${blockedBranch}
-            WHEN ${rawValExpr} IS NULL THEN NULL::bigint
+            WHEN ${rawValExpr} IS NULL THEN NULL::bigint${staleBranch}
             WHEN ${countExpr} >= ${ceil}
               OR (${countExpr} IS NOT NULL
                 AND (${countExpr} - ${baselineDeltaExpr}) >= ${ceil})
@@ -221,7 +227,7 @@ export function buildFastUmpVelocityExprSql({
     ? `COALESCE(${deltaExpr}, ROUND((${effVelExpr})::numeric)::bigint, 0)`
     : `COALESCE(ROUND((${effVelExpr})::numeric)::bigint, 0)`;
   return `CASE${blockedBranch}
-            WHEN ${effVelExpr} IS NULL THEN NULL::double precision
+            WHEN ${effVelExpr} IS NULL THEN NULL::double precision${staleBranch}
             WHEN ${countExpr} >= ${ceil}
               OR (${countExpr} IS NOT NULL
                 AND (${countExpr} - ${baselineDeltaExpr}) >= ${ceil})

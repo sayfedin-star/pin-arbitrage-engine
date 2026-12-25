@@ -175,8 +175,8 @@ export function computePhase1BWorkloadPlan({
 
   let shardCount = resolveOptionAShardCount({
     workload: phase1bWorkload,
-    itemsPerShard: 5000,
-    minFloorThreshold: 1000,
+    itemsPerShard: 150,
+    minFloorThreshold: 51,
     minShards: 2,
     maxShards,
     snapToDivisorsOf20: true

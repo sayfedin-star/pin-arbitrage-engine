@@ -17,23 +17,18 @@
 import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { parseJsonObject } from '../../src/utils.mjs';
-import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { cancelResponseBody, readBoundedResponseText } from '../../src/lib/bounded-response.mjs';
 import { assertSafeAuthenticatedUrl } from '../../src/lib/safe-callback-url.mjs';
-import { activeVelocityCampaignFilterSql, trackedCreatorPinWatchlistGuardSql } from '../../src/lib/sql-guards.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
+import { countDueVelocityPins } from './keyword-velocity-due-sql.mjs';
+
+export { countDueVelocityPins };
 
 const DAILY_PULSE_MANIFEST_CACHE_KIND = 'daily_pulse_manifest';
 const DAILY_PULSE_RESUME_CACHE_KIND = 'daily_pulse_resume_count';
 const MAX_DAILY_PULSE_RESUMES = 2;
 const RETRYABLE_HTTP_STATUSES = new Set([0, 502, 503, 504]);
-
-function normalizePositiveIdList(ids) {
-  return Array.from(new Set(
-    (Array.isArray(ids) ? ids : []).map(toPositiveIntOrNull).filter((n) => n !== null)
-  )).sort((a, b) => a - b);
-}
 
 function buildDailyPulseResumeScopeKey({ workspaceId = null, folderId = null, targetKeyword = '', intakeBatchId = '' } = {}) {
   const wid = toPositiveIntOrNull(workspaceId);
@@ -86,129 +81,39 @@ async function clearDailyPulseScopeProgressLatch(sql, counterKey, scopeKey, nowM
   if (!hadScope && !matchedTop) return;
   delete byScope[scopeKey];
   const next = { ...prev, last_remaining_by_scope: byScope, updated_at: new Date(nowMs).toISOString() };
-  if (matchedTop) { delete next.last_remaining_due; delete next.remaining_due; }
+  if (matchedTop) {
+    delete next.last_remaining_due;
+    next.remaining_due = 0;
+  }
   await sql`
     UPDATE trends_cache SET payload = ${jsonbParam(sql, next)}, updated_at = NOW()
     WHERE cache_kind = ${DAILY_PULSE_RESUME_CACHE_KIND} AND country = 'GL' AND filter_key = ${counterKey};
   `;
 }
 
-/**
- * Unified 6-pool due velocity pin counter SSOT shared by Stage 0 `dispatch` and Stage 2 `consolidate`.
- * Enforces `liveMasterPinPredicateSql`, same-day UTC staleness & `hydration_attempted_utc` exclusion,
- * `keyword_ignored_pins`, and strictly folder-scoped `campaign_dismissed_pins` exclusion.
- */
-export async function countDueVelocityPins(sql, {
-  todayUtcIso = new Date().toISOString().slice(0, 10),
-  workspaceId = null,
-  folderId = null,
-  targetKeyword = '',
-  intakeBatchId = '',
-  velocityKeywordIds = [],
-  forceRefresh = false
-} = {}) {
-  if (typeof sql !== 'function') return 0;
-  const cleanDay = /^\d{4}-\d{2}-\d{2}$/.test(String(todayUtcIso || ''))
-    ? String(todayUtcIso)
-    : new Date().toISOString().slice(0, 10);
-  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
-  const dueCondSql = forceRefresh
-    ? sql``
-    : sql`AND (ump.is_hydrated = FALSE OR ump.save_count IS NULL OR ump.last_scraped_at IS NULL OR (ump.last_scraped_at AT TIME ZONE 'UTC')::date < ${cleanDay}::date) AND COALESCE(ump.metadata->>'hydration_attempted_utc', '') <> ${cleanDay}`;
-  const notIgnoredSql = sql`NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`;
-  const ctpNotDismissedSql = sql`NOT EXISTS (SELECT 1 FROM campaign_dismissed_pins cdp WHERE cdp.workspace_id = ctp.workspace_id AND cdp.folder_id = ctp.folder_id AND cdp.pin_id = ctp.pin_id)`;
-  const wnpNotDismissedSql = sql`(wnp.folder_id IS NULL OR NOT EXISTS (SELECT 1 FROM campaign_dismissed_pins cdp WHERE cdp.workspace_id = wnp.workspace_id AND cdp.folder_id = wnp.folder_id AND cdp.pin_id = wnp.pin_id))`;
-  const wid = toPositiveIntOrNull(workspaceId);
-  const fid = toPositiveIntOrNull(folderId);
-  const kwIds = normalizePositiveIdList(velocityKeywordIds);
-  const isTargetedRun = Boolean(String(intakeBatchId || '').trim() || String(targetKeyword || '').trim());
-  const readRemaining = (rows) => Math.max(0, Number(rows?.[0]?.remaining ?? rows?.[0]?.total ?? rows?.[0]?.cnt ?? 0));
-
-  if (fid !== null) {
-    const folderKwFilterSql = (isTargetedRun && kwIds.length > 0) ? sql`AND ksp.keyword_id = ANY(${kwIds}::int[])` : sql``;
-    const folderStandaloneSql = !isTargetedRun
-      ? sql`
-          UNION
-          SELECT ctp.pin_id FROM campaign_tracked_pins ctp
-          JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ctp.workspace_id
-          WHERE ctp.folder_id = ${fid} AND ctp.is_active = TRUE AND ctp.pin_id ~ '^[0-9]{10,30}$'
-            AND (${wid}::int IS NULL OR ctp.workspace_id = ${wid}) AND ${activeVelocityCampaignFilterSql(sql, 'kf')}
-            AND ${ctpNotDismissedSql}
-          UNION
-          SELECT wnp.pin_id FROM workspace_newborn_pins wnp
-          JOIN keyword_folders kf ON kf.id = wnp.folder_id AND kf.workspace_id = wnp.workspace_id
-          WHERE wnp.folder_id = ${fid} AND wnp.stage IN ('discovered', 'watchlist', 'promoted') AND wnp.pin_id ~ '^[0-9]{10,30}$'
-            AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid}) AND ${activeVelocityCampaignFilterSql(sql, 'kf')}
-            AND ${wnpNotDismissedSql}`
-      : sql``;
-    const rows = await sql`
-      SELECT COUNT(DISTINCT pool_pins.pin_id)::int AS remaining
-      FROM (
-        SELECT ksp.pin_id FROM keyword_folder_items kfi
-        JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
-        JOIN keyword_serp_positions ksp ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id
-        WHERE kfi.folder_id = ${fid} AND (${wid}::int IS NULL OR kfi.workspace_id = ${wid})
-          AND kfi.is_active = TRUE AND ${activeVelocityCampaignFilterSql(sql, 'kf')} ${folderKwFilterSql} AND ${notIgnoredSql}
-        ${folderStandaloneSql}
-      ) pool_pins
-      JOIN universal_master_pins ump ON ump.pin_id = pool_pins.pin_id
-      WHERE ${liveUmpSql} ${dueCondSql};`;
-    return readRemaining(rows);
-  }
-
-  if (isTargetedRun) {
-    if (kwIds.length === 0) return 0;
-    const rows = await sql`
-      SELECT COUNT(DISTINCT ksp.pin_id)::int AS remaining
-      FROM keyword_serp_positions ksp
-      JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-      WHERE ksp.keyword_id = ANY(${kwIds}::int[]) AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
-        AND ${notIgnoredSql} AND ${liveUmpSql} ${dueCondSql};`;
-    return readRemaining(rows);
-  }
-
-  // Global / workspace sweep: count across ALL 6 active pin pools with consistent notAttemptedTodaySql
-  const serpPoolSql = kwIds.length > 0
-    ? sql`SELECT ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.keyword_id = ANY(${kwIds}::int[]) AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid}) AND ${notIgnoredSql} UNION`
-    : sql``;
-  const rows = await sql`
-    SELECT COUNT(DISTINCT pool_pins.pin_id)::int AS remaining
-    FROM (
-      ${serpPoolSql}
-      SELECT ctp.pin_id FROM campaign_tracked_pins ctp
-      JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ctp.workspace_id
-      WHERE ctp.is_active = TRUE AND ctp.pin_id ~ '^[0-9]{10,30}$'
-        AND (${wid}::int IS NULL OR ctp.workspace_id = ${wid}) AND ${activeVelocityCampaignFilterSql(sql, 'kf')}
-        AND ${ctpNotDismissedSql}
-      UNION
-      SELECT ww.entity_key AS pin_id FROM workspace_watchlist ww
-      LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-      WHERE ww.entity_type = 'pin' AND ww.is_paused = FALSE AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
-        AND ww.entity_key ~ '^[0-9]{10,30}$' AND (${wid}::int IS NULL OR ww.workspace_id = ${wid})
-      UNION
-      SELECT wnp.pin_id FROM workspace_newborn_pins wnp
-      LEFT JOIN keyword_folders kf ON kf.id = wnp.folder_id AND kf.workspace_id = wnp.workspace_id
-      WHERE wnp.stage IN ('discovered', 'watchlist', 'promoted') AND wnp.pin_id ~ '^[0-9]{10,30}$'
-        AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
-        AND (wnp.folder_id IS NULL OR ${activeVelocityCampaignFilterSql(sql, 'kf')})
-        AND ${wnpNotDismissedSql}
-      UNION
-      SELECT wctp.pin_id FROM public.workspace_creator_tracked_pins wctp
-      INNER JOIN public.competitor_profiles cp ON cp.id = wctp.competitor_id
-      WHERE wctp.is_active = TRUE AND wctp.pin_id ~ '^[0-9]{10,30}$'
-        AND (${wid}::int IS NULL OR wctp.workspace_id = ${wid})
-        AND ${trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
-      UNION
-      SELECT cbp.pin_id FROM competitor_board_pins cbp
-      JOIN competitor_profiles cp ON cp.id = cbp.competitor_id
-      JOIN workspace_watchlist ww ON ww.entity_type = 'creator' AND ww.entity_key = cp.username
-      LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-      WHERE ww.is_paused = FALSE AND ww.sweep_mode = 'full_sweep' AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
-        AND cbp.pin_id ~ '^[0-9]{10,30}$' AND (${wid}::int IS NULL OR ww.workspace_id = ${wid})
-    ) pool_pins
-    JOIN universal_master_pins ump ON ump.pin_id = pool_pins.pin_id
-    WHERE ${liveUmpSql} ${dueCondSql};`;
-  return readRemaining(rows);
+async function persistTerminalRemainingDue(sql, {
+  counterKey, scopeKey, prevPayload, prevCountByScope, prevByScope, currentCount, safeMax, remainingDue, todayUtcIso, nowMs
+}) {
+  const nextPayload = {
+    ...prevPayload,
+    resume_count: currentCount,
+    resume_count_by_scope: { ...prevCountByScope, [scopeKey]: currentCount },
+    max_resumes: safeMax,
+    remaining_due: remainingDue,
+    last_remaining_due: remainingDue,
+    scope_key: scopeKey,
+    last_remaining_by_scope: { ...prevByScope, [scopeKey]: remainingDue },
+    today_utc: todayUtcIso,
+    updated_at: new Date(nowMs).toISOString()
+  };
+  await sql`
+    INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+    VALUES (${DAILY_PULSE_RESUME_CACHE_KIND}, 'GL', ${counterKey}, ${jsonbParam(sql, nextPayload)}, NOW() + INTERVAL '24 hours', NOW())
+    ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
+      payload = EXCLUDED.payload,
+      expires_at = EXCLUDED.expires_at,
+      updated_at = NOW();
+  `;
 }
 
 async function dispatchPhase1BOnlyResumeViaServer({
@@ -349,16 +254,28 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
     : (!hasScopedCounts && sameScopeOrUnscoped ? prevPayload.resume_count : 0);
   const currentCount = Math.max(0, Math.trunc(Number(rawCurrentCount || 0)));
   if (currentCount >= safeMax) {
+    await persistTerminalRemainingDue(sql, {
+      counterKey, scopeKey, prevPayload, prevCountByScope, prevByScope,
+      currentCount, safeMax, remainingDue, todayUtcIso, nowMs
+    }).catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+    });
     return { ...baseWithSignals, remaining_due: remainingDue, resume_count: currentCount, capped: true, reason: 'max_resumes_reached' };
   }
 
   const rawPrevRemaining = Object.prototype.hasOwnProperty.call(prevByScope, scopeKey)
     ? prevByScope[scopeKey]
-    : (!hasScopedRemaining && sameScopeOrUnscoped ? (prevPayload.last_remaining_due ?? prevPayload.remaining_due) : undefined);
+    : (!hasScopedRemaining && sameScopeOrUnscoped ? prevPayload.last_remaining_due : undefined);
   const prevRemainingDue = (rawPrevRemaining !== undefined && rawPrevRemaining !== null && Number.isFinite(Number(rawPrevRemaining)))
     ? Math.max(0, Math.trunc(Number(rawPrevRemaining)))
     : null;
   if (prevRemainingDue !== null && remainingDue >= prevRemainingDue) {
+    await persistTerminalRemainingDue(sql, {
+      counterKey, scopeKey, prevPayload, prevCountByScope, prevByScope,
+      currentCount, safeMax, remainingDue, todayUtcIso, nowMs
+    }).catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+    });
     console.log(`[Daily Pulse] Phase 1B self-resume halted (no progress: remaining=${remainingDue} >= prev=${prevRemainingDue}).`);
     return { ...baseWithSignals, remaining_due: remainingDue, prev_remaining_due: prevRemainingDue, resume_count: currentCount, reason: 'no_progress' };
   }

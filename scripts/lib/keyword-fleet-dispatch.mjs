@@ -32,6 +32,7 @@ import {
 } from './keyword-fleet-dispatch-folder-queries.mjs';
 import { computePhase1BWorkloadPlan } from './keyword-fleet-dispatch-config.mjs';
 import { countDueVelocityPins } from './keyword-fleet-resume.mjs';
+import { queryDueVelocityMod20Buckets } from './keyword-velocity-due-sql.mjs';
 import {
   clampSerpTopN, parseOptionalWorkspaceId, ensureKeywordRow, resolveStage0ExpansionConfig,
   resolveKeywordCampaignSwitches,
@@ -332,7 +333,27 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       folderId: manifestPayload.folderId,
       intakeBatchId: manifestPayload.intakeBatchId
     });
-    await saveDailyPulseManifestSnapshot(sql, { key: manifestKey, mode, ...manifestPayload });
+    let shardSalt = null;
+    let dueMod20Buckets = null;
+    if (!enableSerpHarvest && !forceRefresh && matrixTasks.length > 1) {
+      shardSalt = `retry_${manifestKey.slice(-16).replace(/[^a-zA-Z0-9_-]/g, '')}`;
+      dueMod20Buckets = await queryDueVelocityMod20Buckets(sql, {
+        todayUtcIso: new Date().toISOString().slice(0, 10),
+        workspaceId: manifestPayload.workspaceId,
+        folderId: manifestPayload.folderId,
+        targetKeyword: isSweepAll ? '' : commaKeywords.join(','),
+        intakeBatchId: manifestPayload.intakeBatchId,
+        velocityKeywordIds: manifestPayload.velocityKeywordIds,
+        forceRefresh: false
+      });
+    }
+    await saveDailyPulseManifestSnapshot(sql, {
+      key: manifestKey,
+      mode,
+      ...manifestPayload,
+      ...(shardSalt ? { shardSalt } : {}),
+      ...(Array.isArray(dueMod20Buckets) && dueMod20Buckets.length > 0 ? { dueMod20Buckets } : {})
+    });
   }
 
   const { matrixJson: phase1aMatrixJson } = serializeFleetMatrixJson(phase1aMatrixTasks, { label: 'phase1a_matrix_tasks' });

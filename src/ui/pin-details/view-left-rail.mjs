@@ -169,6 +169,12 @@ export function getPinDetailsLeftRailHtml() {
             <div class="font-mono tabular-nums text-slate-800 dark:text-slate-200 mt-0.5" x-text="formatShortDate(dossier?.creative?.last_scraped_at)"></div>
           </div>
         </div>
+        <template x-if="dossier?.dual_serp?.last_crawled_at">
+          <div class="flex items-center justify-between gap-2 text-[11px]">
+            <span class="pd-lbl">SERP Crawled</span>
+            <span class="font-mono tabular-nums text-slate-800 dark:text-slate-200" x-text="formatShortDate(dossier?.dual_serp?.last_crawled_at)"></span>
+          </div>
+        </template>
 
         <!-- Full Untruncated Campaign Provenance (All Campaigns, Dual-SERP Keywords, Newborn Surface, Related Seed Parents) -->
         <div class="border-t pd-div pt-2.5 space-y-2.5" data-testid="pin-campaign-provenance">
