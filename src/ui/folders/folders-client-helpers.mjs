@@ -267,7 +267,7 @@ export function getFoldersClientHelperMembers() {
         vaLabel(va) { return (typeof va === 'object' && va !== null) ? String(va.name || va.tag || va.label || va.term || '') : String(va || ''); },
 
         scopePinCount(key) {
-          if (!this._crossoverBooted && !this.crossoverData) {
+          if (!this.crossoverData) {
             if (key === 'all') {
               const bootCount = this.activeFolder?.header_counts?.unique_pins_count ?? this.activeFolder?.unique_pins_count;
               if (bootCount !== undefined && bootCount !== null) return this.formatNumber(bootCount);

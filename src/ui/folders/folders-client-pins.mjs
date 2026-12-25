@@ -105,6 +105,36 @@ export function getFoldersClientPinsMembers() {
           return Number.isFinite(num) ? Math.max(0, Math.round(num)) : null;
         },
 
+        _resetCrossoverPagination() {
+          const ps = [10, 25, 50].includes(Number(this.pageSize)) ? Number(this.pageSize) : 10;
+          this.crossoverPagination = { page: 1, page_size: ps, total: 0, total_filtered: 0, total_pages: 1, has_prev: false, has_next: false };
+          this.currentPage = 1;
+        },
+
+        _applyCrossoverPagination(rawCross) {
+          if (rawCross?.pagination && typeof rawCross.pagination === 'object' && !Array.isArray(rawCross.pagination)) {
+            this.crossoverPagination = { ...rawCross.pagination };
+            this.currentPage = Math.max(1, Number(rawCross.pagination.page || this.currentPage || 1) || 1);
+            return true;
+          }
+          const ps = [10, 25, 50].includes(Number(this.pageSize)) ? Number(this.pageSize) : 10;
+          const rawTotal = rawCross?.summary?.total_unique_pins != null
+            ? rawCross.summary.total_unique_pins
+            : (Array.isArray(rawCross?.all_pins) ? rawCross.all_pins.length : 0);
+          const total = Math.max(0, Number.isFinite(Number(rawTotal)) ? Math.round(Number(rawTotal)) : 0);
+          this.crossoverPagination = {
+            page: 1,
+            page_size: ps,
+            total,
+            total_filtered: total,
+            total_pages: Math.max(1, Math.ceil(total / ps)),
+            has_prev: false,
+            has_next: total > ps
+          };
+          this.currentPage = 1;
+          return false;
+        },
+
         buildCrossoverQueryString({ refresh = false, pageOverride = null } = {}) {
           const params = new URLSearchParams();
           const pg = Math.max(1, parseInt(pageOverride ?? this.currentPage, 10) || 1);
@@ -178,9 +208,7 @@ export function getFoldersClientPinsMembers() {
               if (rawCross.summary?.pin_graph_seeds_count != null && !this.pinGraphSeedsLoaded) {
                 this.pinGraphSeedsCount = Number(rawCross.summary.pin_graph_seeds_count);
               }
-              if (rawCross.pagination && typeof rawCross.pagination === 'object') {
-                this.crossoverPagination = { ...rawCross.pagination };
-                this.currentPage = Math.max(1, Number(rawCross.pagination.page || this.currentPage || 1));
+              if (this._applyCrossoverPagination(rawCross)) {
                 const filteredTotal = Number(rawCross.pagination.total_filtered ?? rawCross.pagination.total ?? rawCross.pagination.total_items ?? 0);
                 const pageSize = Math.max(1, Number(rawCross.pagination.page_size || this.pageSize || 10));
                 const step = !_steppedBack && typeof this.paeStepBackIfEmptyPage === 'function'

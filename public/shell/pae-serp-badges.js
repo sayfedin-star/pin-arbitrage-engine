@@ -14,12 +14,8 @@
 
   var EM_DASH = '\u2014';
 
-  function hasVal(v) {
-    return v !== null && v !== undefined && v !== '';
-  }
-
   function hasPos(v) {
-    return hasVal(v) && typeof v !== 'boolean' && Number.isFinite(Number(v)) && Number(v) >= 1;
+    return (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && Number.isFinite(Number(v)) && Number(v) >= 1;
   }
 
   function getPinSerpPresence(pin) {
@@ -30,8 +26,8 @@
     if (raw === 'dual' || raw === 'auth_only' || raw === 'guest_only' || raw === 'guest_unresolved' || raw === 'grace' || raw === 'displaced') {
       return raw;
     }
-    var hasAuth = hasVal(pin.rank_position);
-    var hasGuest = hasVal(pin.guest_rank_position);
+    var hasAuth = hasPos(pin.rank_position);
+    var hasGuest = hasPos(pin.guest_rank_position);
     if (hasAuth && hasGuest) return 'dual';
     if (hasAuth) return 'auth_only';
     if (hasGuest) return 'guest_only';
@@ -40,9 +36,11 @@
 
   function isPinInGrace(pin) {
     if (!pin || pin.is_displaced || pin.is_newborn_only) return false;
-    if (String(pin.serp_presence || '').trim().toLowerCase() === 'grace') return true;
-    if (hasVal(pin.rank_position) || hasVal(pin.guest_rank_position)) return false;
-    return pin.is_displaced === false && Boolean(hasPos(pin.last_known_rank) || hasPos(pin.last_known_guest_rank) || pin.is_unresolved_guest);
+    var pres = getPinSerpPresence(pin);
+    if (pres === 'grace') return true;
+    if (pres === 'displaced') return false;
+    if (hasPos(pin.rank_position) || hasPos(pin.guest_rank_position)) return false;
+    return pres === 'guest_unresolved' || Boolean(pin.is_unresolved_guest) || pin.is_displaced === false;
   }
 
   function formatGraceLabel(pin) {
@@ -92,8 +90,8 @@
       return summary ? (origin + ' \u00b7 ' + summary) : origin;
     }
     if (isPinInGrace(pin)) return formatGraceLabel(pin);
-    if (hasVal(pin.rank_position)) return 'Auth #' + pin.rank_position;
-    if (hasVal(pin.guest_rank_position)) return 'Guest #' + pin.guest_rank_position;
+    if (hasPos(pin.rank_position)) return 'Auth #' + Number(pin.rank_position);
+    if (hasPos(pin.guest_rank_position)) return 'Guest #' + Number(pin.guest_rank_position);
     return formatVaultRankSummary(pin) || empty;
   }
 
