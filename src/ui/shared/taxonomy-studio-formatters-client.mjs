@@ -6,7 +6,6 @@
 
 export function getTaxonomyStudioFormatterMembers() {
   return `        taxStudio404Cls: 'px-1 py-0.2 rounded text-[9px] kw-n font-semibold bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800',
-        taxStudioOkCls: 'px-1.5 py-0.2 rounded text-[9px] kw-n bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800',
         taxStudioWarnCls: 'px-2 py-0.5 rounded-md text-[10px] kw-n bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800',
 
         _taxPae(fn) {
@@ -74,7 +73,9 @@ export function getTaxonomyStudioFormatterMembers() {
         },
         taxStudioSyncBtnText() {
           if (this.taxStudioSyncing) return 'Syncing…';
-          return Number(this.taxStudioSyncCooldownSec || 0) > 0 ? ('Queued (' + this.taxStudioSyncCooldownSec + 's)') : 'Sync Now';
+          const sec = Number(this.taxStudioSyncCooldownSec || 0);
+          if (sec <= 0) return 'Sync Now';
+          return (this._taxStudioSyncCooldownKind === 'retry' ? 'Retry in ' : 'Queued (') + sec + 's' + (this._taxStudioSyncCooldownKind === 'retry' ? '' : ')');
         },
         taxStudioSurfaceCntText(key) {
           if (key === 'related' && !this.taxStudioIncludeRelated) return 'Off';

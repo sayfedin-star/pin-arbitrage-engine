@@ -34,7 +34,7 @@ export function getTaxonomyStudioClientMembers({ context = 'campaign' } = {}) {
         taxStudioPairsTotal: 0, taxStudioTripletsTotal: 0, taxStudioZeroAnnotationCount: 0,
         taxStudioPagination: { top_interests: ${PG_DEF}, pairs: ${PG_DEF}, triplets: ${PG_DEF} },${isCamp ? '' : `
         taxStudioLoading: false,`}
-        taxStudioLoaded: false, taxStudioSyncing: false, taxStudioSyncCooldownSec: 0, _taxStudioSyncTimer: null, taxStudioActionBusy: false, taxStudioTargetFolderId: '',
+        taxStudioLoaded: false, taxStudioSyncing: false, taxStudioSyncCooldownSec: 0, _taxStudioSyncCooldownKind: 'queued', _taxStudioSyncTimer: null, taxStudioActionBusy: false, taxStudioTargetFolderId: '',
         taxStudioInspector: ${EMPTY_INSPECTOR},
         taxStudioPins: [], taxStudioPinsTotal: 0, taxStudioPinsPage: 1, taxStudioPinsLimit: 24, taxStudioPinsTotalPages: 1, taxStudioPinsSort: 'velocity', taxStudioPinsLoading: false,
         get campTaxLoading() { return this.taxStudioLoading; }, set campTaxLoading(v) { this.taxStudioLoading = Boolean(v); },
@@ -140,12 +140,14 @@ export function getTaxonomyStudioClientMembers({ context = 'campaign' } = {}) {
           const surf = this.taxStudioSurface || 'all';
           const req = this._taxStudioRequest(surf);
           if (!req) return;
+          const seq = this._taxStudioReqSeq;
           this.taxStudioLoading = true;
           try {
             const pre = typeof this._consumePreload === 'function' ? await this._consumePreload(req.url) : null;
+            if (seq !== this._taxStudioReqSeq) return;
             if (pre) { this._taxStudioCache().payloads.set(req.cacheKey, pre.data); await this._taxStudioApply(pre.data); }
             else await this.taxStudioLoad(surf, { refresh: false });
-          } finally { this.taxStudioLoading = false; }
+          } finally { if (seq === this._taxStudioReqSeq) this.taxStudioLoading = false; }
         },
 
 ${getTaxonomyStudioInspectorClientMembers()},
@@ -177,7 +179,7 @@ ${getTaxonomyStudioInspectorClientMembers()},
           this.taxStudioPagination = { top_interests: pg.top_interests || pgDef(this.taxStudioTopInterests.length), pairs: pg.pairs || pgDef(this.taxStudioPairsTotal), triplets: pg.triplets || pgDef(this.taxStudioTripletsTotal) };
           this.taxStudioLoaded = true;
           if (this.taxStudioContext === 'keyword' && this.selectedKeyword?.id) this.kwTaxLoadedForKeywordId = this.selectedKeyword.id;
-          if (this._taxStudioDay1Applied || !(Number(tel.total_pins) > 0 && Number(tel.velocity_ready_pins) === 0)) return false;
+          if (this._taxStudioDay1Applied || !(Number(tel.total_pins) > 0 && tel.velocity_ready_pins != null && Number(tel.velocity_ready_pins) === 0)) return false;
           this._taxStudioDay1Applied = true;
           if (!this._taxStudioUserSetPinsSort && this.taxStudioPinsSort === 'velocity') this.taxStudioPinsSort = 'saves';
           if (this._taxStudioUserSetSort) return false;
@@ -276,8 +278,9 @@ ${getTaxonomyStudioInspectorClientMembers()},
           this.taxStudioSyncCooldownSec = 0;
         },
 
-        _taxStudioStartSyncCooldown(sec) {
+        _taxStudioStartSyncCooldown(sec, kind = 'queued') {
           this._taxStudioStopSyncCooldown();
+          this._taxStudioSyncCooldownKind = kind;
           this.taxStudioSyncCooldownSec = Math.max(1, Math.round(Number(sec) || 15));
           if (typeof setInterval !== 'function') return;
           this._taxStudioSyncTimer = setInterval(() => {
@@ -298,11 +301,11 @@ ${getTaxonomyStudioInspectorClientMembers()},
             const retry = Number(data.retry_after_seconds) || 15;
             if (res.status === 409 || res.status === 429) {
               this.showToast(data.message || (res.status === 409 ? 'Overnight taxonomy stage is active. Retry in ' + retry + 's.' : 'Fleet dispatch cooling down. Retry in ' + retry + 's.'), 'warning');
-              this._taxStudioStartSyncCooldown(retry);
+              this._taxStudioStartSyncCooldown(retry, 'retry');
               return;
             }
             if (res.status === 503) { this.showToast(data.message || 'Fleet taxonomy sync requires automation credentials.', 'error'); return; }
-            if (!res.ok && res.status !== 202) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+            if (!res.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
             const isFleet = res.status === 202 || Boolean(data.queued || data.dispatched);
             this.showToast(data.message || (isFleet ? 'Taxonomy sync queued via background fleet.' : 'Taxonomy synced.'), 'success');
             if (isFleet) this._taxStudioStartSyncCooldown(retry);
@@ -339,6 +342,8 @@ ${getTaxonomyStudioInspectorClientMembers()},
         fetchKeywordTaxonomy(surface = 'all', options = {}) { return this.taxStudioLoad(surface, options); },
         _resetTaxStudioState() {
           if (this._taxStudioAbort) { try { this._taxStudioAbort.abort(); } catch (_) {} this._taxStudioAbort = null; }
+          ++this._taxStudioReqSeq;
+          this.taxStudioLoading = false;
           if (this._taxStudioSearchTimer) { clearTimeout(this._taxStudioSearchTimer); this._taxStudioSearchTimer = null; }
           this._taxStudioStopSyncCooldown();
           const st = this._taxStudioCache();
