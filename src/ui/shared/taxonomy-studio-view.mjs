@@ -37,15 +37,15 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
               <option value="0">Manual (0d)</option><option value="7">7d</option><option value="14">14d</option><option value="30">30d</option>
             </select>
           </div>` : '';
-  const folderSelectHtml = isCamp ? '' : `
+  const campaignAddHtml = isCamp ? '' : `
           <select x-model="taxStudioTargetFolderId" aria-label="Target campaign" class="px-2 py-1 ${INP} max-w-[140px] cursor-pointer ${F}">
             <option value="">Campaign…</option>
             <template x-for="f in (folders || [])" :key="f.id"><option :value="String(f.id)" x-text="f.name"></option></template>
-          </select>`;
+          </select>
+          <button type="button" @click="taxStudioAddToCampaign(taxStudioInspectTerms)" :disabled="taxStudioActionBusy" class="${BTN}">+ Add to Campaign</button>`;
   const singleCtaHtml = isCamp
     ? `<button type="button" @click="taxStudioTrackTerm(taxStudioInspectTerms)" :disabled="taxStudioActionBusy || taxStudioUntrackedInspectTerms.length === 0" class="${PRI}" x-text="taxStudioUntrackedInspectTerms.length ? '+ Track in Campaign' : '\\u2713 Tracked'"></button>`
-    : `<button type="button" @click="taxStudioTrackTerm(taxStudioInspectTerms)" :disabled="taxStudioActionBusy || taxStudioUntrackedInspectTerms.length === 0" class="${PRI}" x-text="taxStudioUntrackedInspectTerms.length ? '+ Track' : '\\u2713 Tracked'"></button>${folderSelectHtml}
-          <button type="button" @click="taxStudioAddToCampaign(taxStudioInspectTerms)" :disabled="taxStudioActionBusy" class="${BTN}">+ Add to Campaign</button>`;
+    : `<button type="button" @click="taxStudioTrackTerm(taxStudioInspectTerms)" :disabled="taxStudioActionBusy || taxStudioUntrackedInspectTerms.length === 0" class="${PRI}" x-text="taxStudioUntrackedInspectTerms.length ? '+ Track' : '\\u2713 Tracked'"></button>${campaignAddHtml}`;
 
   return compactHtmlFragment(`<section id="${rootId}" aria-label="Unified Master-Detail Taxonomy Studio" class="space-y-4">
     <div class="${CARD} p-4 sm:p-5 space-y-3.5">
@@ -251,7 +251,7 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
               <button type="button" @click="taxStudioTrackTerm(tt)" :disabled="taxStudioActionBusy || taxStudioIsTermTracked(tt)" class="${BTN}" x-text="(taxStudioIsTermTracked(tt) ? '\\u2713 ' : '+ ') + tt"></button>
             </template>
             <button type="button" x-show="taxStudioUntrackedInspectTerms.length > 0" @click="taxStudioTrackTerm(taxStudioUntrackedInspectTerms)" :disabled="taxStudioActionBusy" class="${PRI}" x-text="'+ Track All (' + taxStudioUntrackedInspectTerms.length + ')'"></button>
-            ${folderSelectHtml}
+            ${campaignAddHtml}
           </div>
           <div x-show="taxStudioInspectTerms.length === 1" class="flex items-center gap-1.5 flex-wrap pt-1">
             ${singleCtaHtml}

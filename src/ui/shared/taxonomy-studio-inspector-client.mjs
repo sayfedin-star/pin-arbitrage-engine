@@ -72,20 +72,27 @@ export function getTaxonomyStudioInspectorClientMembers() {
 
         taxStudioToggleTreeNode(path) { this.taxStudioExpandedTrees = { ...this.taxStudioExpandedTrees, [path]: !this.taxStudioExpandedTrees[path] }; },
         taxStudioIsTreeExpanded(path) { return Boolean(this.taxStudioExpandedTrees[path]); },
-        _taxStudioReloadSilent() { if (this.taxStudioLoaded) this.taxStudioLoad(this.taxStudioSurface, { silent: true }); },
+        _taxStudioReloadSilent() {
+          if (this.taxStudioLoaded) return this.taxStudioLoad(this.taxStudioSurface, { silent: true });
+          if (this.taxStudioLoading) return this.taxStudioLoad(this.taxStudioSurface, { silent: false });
+          return undefined;
+        },
 
         taxStudioSetTab(tab) {
+          this._taxStudioUrlTabApplied = true;
+          if (tab === this.taxStudioActiveTab && this.taxStudioTabPage === 1 && !this.taxStudioLoaded) return undefined;
           this.taxStudioActiveTab = tab;
           this.taxStudioTabPage = 1;
-          this._taxStudioReloadSilent();
+          return this._taxStudioReloadSilent();
         },
 
         taxStudioSetPairsMode(mode) {
+          this._taxStudioUrlTabApplied = true;
           const clean = mode === 'triplets' ? 'triplets' : 'pairs';
-          if (clean === this.taxStudioPairsMode) return;
+          if (clean === this.taxStudioPairsMode) return undefined;
           this.taxStudioPairsMode = clean;
           this.taxStudioTabPage = 1;
-          this._taxStudioReloadSilent();
+          return this._taxStudioReloadSilent();
         },
 
         taxStudioSetTabSort(sort) {
@@ -94,24 +101,24 @@ export function getTaxonomyStudioInspectorClientMembers() {
           if (this.taxStudioActiveTab === 'pairs') this.taxStudioPairsSort = clean;
           else this.taxStudioTabSort = clean;
           this.taxStudioTabPage = 1;
-          this._taxStudioReloadSilent();
+          return this._taxStudioReloadSilent();
         },
 
         taxStudioSetTabPage(page) {
           const meta = this.taxStudioActiveTabMeta;
           const safe = Math.max(1, Math.min(meta.total_pages || 1, Number(page) || 1));
-          if (safe === this.taxStudioTabPage) return;
+          if (safe === this.taxStudioTabPage) return undefined;
           this.taxStudioTabPage = safe;
-          this._taxStudioReloadSilent();
+          return this._taxStudioReloadSilent();
         },
 
         taxStudioOnSearchInput() {
           this.taxStudioTabPage = 1;
-          if (!this.taxStudioLoaded) return;
+          if (!this.taxStudioLoaded && !this.taxStudioLoading) return;
           if (this._taxStudioSearchTimer) clearTimeout(this._taxStudioSearchTimer);
           this._taxStudioSearchTimer = setTimeout(() => {
             this._taxStudioSearchTimer = null;
-            this.taxStudioLoad(this.taxStudioSurface, { silent: true });
+            this._taxStudioReloadSilent();
           }, 180);
         },
 
@@ -121,7 +128,7 @@ export function getTaxonomyStudioInspectorClientMembers() {
           this.taxStudioBranchFilter = '';
           this.taxStudioTabPage = 1;
           if (this.taxStudioInspector?.active && String(this.taxStudioInspector.key || '').startsWith('branch:')) this.taxStudioClearInspector();
-          this._taxStudioReloadSilent();
+          return this._taxStudioReloadSilent();
         },
 
         taxStudioClearInspector() {
@@ -234,6 +241,7 @@ export function getTaxonomyStudioInspectorClientMembers() {
             const res = await this._taxStudioFetch(fullUrl, ac ? { signal: ac.signal } : {});
             if (seq !== this._taxStudioPinsSeq) return;
             const data = await res.json().catch(() => ({}));
+            if (seq !== this._taxStudioPinsSeq) return;
             if (res.ok && data.success !== false) {
               const rawPins = Array.isArray(data.pins) ? data.pins : [];
               const total = Number(data.total ?? rawPins.length);
@@ -247,7 +255,7 @@ export function getTaxonomyStudioInspectorClientMembers() {
               this.taxStudioPinsTotalPages = Math.max(1, Math.ceil(total / lim));
             }
           } catch (err) {
-            if (!(err?.name === 'AbortError' || err?.aborted)) this.showToast('Failed to load matching pins: ' + err.message, 'error');
+            if (seq === this._taxStudioPinsSeq && !(err?.name === 'AbortError' || err?.aborted)) this.showToast('Failed to load matching pins: ' + err.message, 'error');
           } finally {
             if (seq === this._taxStudioPinsSeq) this.taxStudioPinsLoading = false;
           }
@@ -295,13 +303,19 @@ export function getTaxonomyStudioInspectorClientMembers() {
           } catch (err) { this.showToast(failLabel + ': ' + err.message, 'error'); } finally { this.taxStudioActionBusy = false; }
         },
 
+        _taxStudioResolveTargetFolderId() {
+          const toId = (v) => { const n = Number(v || 0); return Number.isFinite(n) && n > 0 ? n : null; };
+          return this.taxStudioContext === 'campaign'
+            ? (toId(this.activeFolderId) || toId(this.activeFolder?.id))
+            : (toId(this.taxStudioTargetFolderId) || toId(this.activeFolderId));
+        },
+
         async taxStudioTrackTerm(rawTerms) {
-          const folderId = Number(this.activeFolderId || this.taxStudioTargetFolderId || 0) || null;
-          return this._taxStudioSubmitKeywords(rawTerms, folderId, 'Tracked keyword "%s"', 'Track keyword failed', false);
+          return this._taxStudioSubmitKeywords(rawTerms, this._taxStudioResolveTargetFolderId(), 'Tracked keyword "%s"', 'Track keyword failed', false);
         },
 
         async taxStudioAddToCampaign(rawTerms) {
-          const folderId = Number(this.activeFolderId || this.taxStudioTargetFolderId || 0);
+          const folderId = this._taxStudioResolveTargetFolderId();
           if (!folderId) { this.showToast('Select or create a campaign first.', 'warning'); return; }
           return this._taxStudioSubmitKeywords(rawTerms, folderId, 'Added "%s" to campaign', 'Add to campaign failed', true, false);
         },

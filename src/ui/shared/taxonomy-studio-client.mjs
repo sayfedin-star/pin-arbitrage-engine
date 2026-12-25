@@ -43,7 +43,7 @@ export function getTaxonomyStudioClientMembers({ context = 'campaign' } = {}) {
         get kwTaxLoading() { return this.taxStudioLoading; }, set kwTaxLoading(v) { this.taxStudioLoading = Boolean(v); },
         get kwTaxPinsLoading() { return this.taxStudioPinsLoading; }, set kwTaxPinsLoading(v) { this.taxStudioPinsLoading = Boolean(v); },
         campTaxTotalUniqueSlugs: 0, campTaxCadenceMode: '', campTaxSavingCadence: false, kwTaxLoadedForKeywordId: null,
-        _taxStudioReqSeq: 0, _taxStudioPinsSeq: 0, _taxStudioAbort: null, _taxStudioPinsAbort: null, _taxStudioSearchTimer: null,
+        _taxStudioReqSeq: 0, _taxStudioPinsSeq: 0, _taxStudioSyncSeq: 0, _taxStudioAbort: null, _taxStudioPinsAbort: null, _taxStudioSearchTimer: null,
         _taxStudioInstKey: () => 0,
 
         _taxStudioCache: (() => {
@@ -139,8 +139,8 @@ export function getTaxonomyStudioClientMembers({ context = 'campaign' } = {}) {
           this.taxStudioSeedFromFolder(this.activeFolder);
           const surf = this.taxStudioSurface || 'all';
           const req = this._taxStudioRequest(surf);
-          if (!req) return;
-          const seq = this._taxStudioReqSeq;
+          if (!req) { this.taxStudioLoading = false; return; }
+          const seq = ++this._taxStudioReqSeq;
           this.taxStudioLoading = true;
           try {
             const pre = typeof this._consumePreload === 'function' ? await this._consumePreload(req.url) : null;
@@ -202,17 +202,24 @@ ${getTaxonomyStudioInspectorClientMembers()},
           if (!req) return;
           const store = this._taxStudioCache();
           const isRefresh = options.refresh === true;
+          if (this._taxStudioAbort) { try { this._taxStudioAbort.abort(); } catch (_) {} this._taxStudioAbort = null; }
+          const seq = ++this._taxStudioReqSeq;
           if (isRefresh) { store.payloads.clear(); store.pins.clear(); }
-          else if (store.payloads.has(req.cacheKey)) { await this._taxStudioApply(store.payloads.get(req.cacheKey)); return; }
-          if (this._taxStudioAbort) { try { this._taxStudioAbort.abort(); } catch (_) {} }
+          else if (store.payloads.has(req.cacheKey)) {
+            try {
+              const p = this._taxStudioApply(store.payloads.get(req.cacheKey));
+              if (p) await p;
+            } finally { if (seq === this._taxStudioReqSeq) this.taxStudioLoading = false; }
+            return;
+          }
           const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
           this._taxStudioAbort = ac;
-          const seq = ++this._taxStudioReqSeq;
           this.taxStudioLoading = true;
           try {
             const res = await this._taxStudioFetch(req.url + (isRefresh ? '&refresh=true' : ''), ac ? { signal: ac.signal } : {});
             if (seq !== this._taxStudioReqSeq) return;
             const data = await res.json().catch(() => ({}));
+            if (seq !== this._taxStudioReqSeq) return;
             if (res.ok && data.success !== false) {
               store.payloads.set(req.cacheKey, data);
               const reload = this.taxStudioApplyPayload(data);
@@ -222,8 +229,9 @@ ${getTaxonomyStudioInspectorClientMembers()},
               this.showToast(data.message || data.error || 'Failed to load taxonomy studio', 'error');
             }
           } catch (err) {
-            if (err?.name !== 'AbortError' && !options.silent) this.showToast('Taxonomy load failed: ' + err.message, 'error');
+            if (seq === this._taxStudioReqSeq && err?.name !== 'AbortError' && !options.silent) this.showToast('Taxonomy load failed: ' + err.message, 'error');
           } finally {
+            if (this._taxStudioAbort === ac) this._taxStudioAbort = null;
             if (seq === this._taxStudioReqSeq) this.taxStudioLoading = false;
           }
         },
@@ -292,12 +300,15 @@ ${getTaxonomyStudioInspectorClientMembers()},
         async taxStudioTriggerSync(forceRefresh = false) {
           const basePath = this._taxStudioBasePath();
           if (!basePath || this.taxStudioSyncing || this.taxStudioSyncCooldownSec > 0) return;
+          const syncSeq = ++this._taxStudioSyncSeq;
           this.taxStudioSyncing = true;
           try {
             const res = await this._taxStudioFetch(basePath + '/sync', {
               method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ force_refresh: Boolean(forceRefresh) })
             });
+            if (syncSeq !== this._taxStudioSyncSeq) return;
             const data = await res.json().catch(() => ({}));
+            if (syncSeq !== this._taxStudioSyncSeq) return;
             const retry = Number(data.retry_after_seconds) || 15;
             if (res.status === 409 || res.status === 429) {
               this.showToast(data.message || (res.status === 409 ? 'Overnight taxonomy stage is active. Retry in ' + retry + 's.' : 'Fleet dispatch cooling down. Retry in ' + retry + 's.'), 'warning');
@@ -309,8 +320,12 @@ ${getTaxonomyStudioInspectorClientMembers()},
             const isFleet = res.status === 202 || Boolean(data.queued || data.dispatched);
             this.showToast(data.message || (isFleet ? 'Taxonomy sync queued via background fleet.' : 'Taxonomy synced.'), 'success');
             if (isFleet) this._taxStudioStartSyncCooldown(retry);
-            else await this.taxStudioLoad(this.taxStudioSurface, { refresh: true });
-          } catch (err) { this.showToast('Taxonomy sync failed: ' + err.message, 'error'); } finally { this.taxStudioSyncing = false; }
+            else if (syncSeq === this._taxStudioSyncSeq) await this.taxStudioLoad(this.taxStudioSurface, { refresh: true });
+          } catch (err) {
+            if (syncSeq === this._taxStudioSyncSeq) this.showToast('Taxonomy sync failed: ' + err.message, 'error');
+          } finally {
+            if (syncSeq === this._taxStudioSyncSeq) this.taxStudioSyncing = false;
+          }
         },
 
         async campTaxSaveCadence(rawMode) {
@@ -343,7 +358,9 @@ ${getTaxonomyStudioInspectorClientMembers()},
         _resetTaxStudioState() {
           if (this._taxStudioAbort) { try { this._taxStudioAbort.abort(); } catch (_) {} this._taxStudioAbort = null; }
           ++this._taxStudioReqSeq;
+          ++this._taxStudioSyncSeq;
           this.taxStudioLoading = false;
+          this.taxStudioSyncing = false;
           if (this._taxStudioSearchTimer) { clearTimeout(this._taxStudioSearchTimer); this._taxStudioSearchTimer = null; }
           this._taxStudioStopSyncCooldown();
           const st = this._taxStudioCache();
