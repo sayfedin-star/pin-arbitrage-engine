@@ -51,9 +51,10 @@ export function initCookieSlotState(target = {}, {
 
 export function snapshotCookieSlotState(state) {
   const isDisabled = state?.isEnabled === false;
-  const degraded = isDisabled || Boolean(state?.expired) || Boolean(state?.degraded);
+  const expired = Boolean(state?.expired);
+  const degraded = isDisabled || expired || Boolean(state?.degraded);
   return {
-    cookieId: state?.cookieId ?? state?.id ?? null, degraded,
+    cookieId: state?.cookieId ?? state?.id ?? null, isEnabled: !isDisabled, expired, degraded,
     degradedReason: degraded ? (state?.expiredReason || state?.degradedReason || (isDisabled ? 'COOKIE_DISABLED' : 'VAULT_EXPIRED')) : null,
     consecutive412Count: Number(state?.consecutive412Count || 0), consecutive429Count: Number(state?.consecutive429Count || 0),
     expiredPersisted: Boolean(state?.expiredPersisted), validatedPersisted: Boolean(state?.validatedPersisted),
@@ -64,9 +65,9 @@ export function snapshotCookieSlotState(state) {
 export function evaluateCookieBeforeRequest(state, { nowMs = Date.now() } = {}) {
   const now = toNowMs(nowMs);
   const cookieId = state?.cookieId ?? state?.id ?? null;
-  if (state?.isEnabled === false) return { blocked: true, status: 412, reason: state?.expiredReason || state?.degradedReason || 'COOKIE_DISABLED', cookieId };
-  if (state?.expired || state?.degraded) return { blocked: true, status: 412, reason: state?.expiredReason || state?.degradedReason || 'AUTH_SESSION_EXPIRED_412', cookieId };
-  if (Number(state?.cooldownUntilMs || 0) > now) return { blocked: true, status: 429, reason: 'AUTH_COOLDOWN_ACTIVE', cookieId };
+  if (state?.isEnabled === false) return { blocked: true, status: 412, reason: state?.expiredReason || state?.degradedReason || 'COOKIE_DISABLED', disabled: true, cookieId };
+  if (state?.expired || state?.degraded) return { blocked: true, status: 412, reason: state?.expiredReason || state?.degradedReason || 'AUTH_SESSION_EXPIRED_412', expired: Boolean(state?.expired), cookieId };
+  if (Number(state?.cooldownUntilMs || 0) > now) return { blocked: true, status: 429, reason: 'AUTH_COOLDOWN_ACTIVE', cooling: true, cookieId };
   return { blocked: false, cookieId };
 }
 

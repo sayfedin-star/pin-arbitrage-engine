@@ -273,6 +273,7 @@ export async function executeZoneASerpAuthBurst(sql, {
         markExpired: (reason) => hoistedAuthHooks.onAuthExpired?.({ status: 401, reason })
       });
       if (burstOut?.circuitBreakerOpen) authLeaseReason = 'circuit_breaker_open';
+      else if (burstOut?.localAuthBlocked) authLeaseReason = burstOut.status === 429 ? 'cooldown_active' : 'cookie_unhealthy';
     } catch (authErr) {
       if (isFatalPgSqlError(authErr) || isAbortError(authErr, signal)) throw authErr;
       if (isCircuitBreakerOpenError(authErr)) {
@@ -358,6 +359,7 @@ export async function executeZoneASerpAuthBurst(sql, {
       markExpired: (reason) => authHooks.onAuthExpired?.({ status: 401, reason })
     });
     if (burstOut?.circuitBreakerOpen) authLeaseReason = 'circuit_breaker_open';
+    else if (burstOut?.localAuthBlocked) authLeaseReason = burstOut.status === 429 ? 'cooldown_active' : 'cookie_unhealthy';
   } catch (authErr) {
     if (isFatalPgSqlError(authErr) || isAbortError(authErr, signal)) throw authErr;
     if (isCircuitBreakerOpenError(authErr)) {

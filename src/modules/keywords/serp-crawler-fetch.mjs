@@ -77,14 +77,16 @@ export async function fetchSerpSearchPages({
     ? Object.create(authHooks, { onAuthSuccess: { value: undefined, configurable: true } })
     : null;
   let paginationAbortedByHttp = false, authExpired = false, authExpiredReason = null;
+  let authLocalBlocked = false, authLocalBlockStatus = null, authLocalBlockReason = null;
   let authRateLimited = false, authRateLimitStatus = null, authRetryAfterSec = null, authRetryAfterHeader = null;
   let authPagesSucceeded = 0, lastHttpStatus = null, lastAuthUrl = '', lastHeartbeatTime = Date.now(), hasMore = false;
   let emptyPageOnContinuation = false, circuitBreakerOpen = false;
   const authSuccessPages = [];
   const applyLocalAuthBlock = (blk) => {
-    if (Number(blk?.status || 429) === 429) {
-      authRateLimited = true; authRateLimitStatus = 429; authRetryAfterSec = Number(blk?.retryAfterSec || 90) || 90;
-    } else { authExpired = true; authExpiredReason = blk?.reason || 'AUTH_SESSION_EXPIRED_412'; }
+    const st = Number(blk?.status || 429) || 429;
+    authLocalBlocked = true; authLocalBlockStatus = st;
+    authLocalBlockReason = String(blk?.reason || (st === 429 ? 'AUTH_COOLDOWN_ACTIVE' : 'AUTH_COOKIE_UNAVAILABLE'));
+    if (st === 429) { authRateLimited = true; authRateLimitStatus = 429; authRetryAfterSec = Number(blk?.retryAfterSec || 90) || 90; }
     paginationAbortedByHttp = true;
   };
 
@@ -122,9 +124,11 @@ export async function fetchSerpSearchPages({
           if (hasAuthHooks) {
             const hs = authHooks.getState() || {};
             consecutive412 = Number(hs.consecutive412Count || 0);
-            if (res.status === 401 || hs.degraded || consecutive412 >= 3) {
+            if (hs.isEnabled === false && !hs.expired && res.status !== 401 && consecutive412 < 3) {
+              applyLocalAuthBlock({ status: 412, reason: hs.degradedReason || 'COOKIE_DISABLED' });
+            } else if (res.status === 401 || hs.expired === true || consecutive412 >= 3 || (hs.degraded && hs.isEnabled !== false && hs.degradedReason !== 'COOKIE_DISABLED')) {
               authExpired = true;
-              authExpiredReason = hs.degradedReason || (res.status === 401 ? 'HTTP 401 session expired' : 'HTTP 412 login required (3 consecutive)');
+              authExpiredReason = (hs.expired ? hs.degradedReason : null) || (res.status === 401 ? 'HTTP 401 session expired' : 'HTTP 412 login required (3 consecutive)');
             }
           } else if (res.status === 401) {
             authExpired = true; authExpiredReason = 'HTTP 401 session expired';
@@ -244,7 +248,7 @@ export async function fetchSerpSearchPages({
     }
   }
 
-  if (useAuthZone && organicPinsCollected > 0 && !paginationAbortedByHttp && !authExpired && !authRateLimited && !circuitBreakerOpen && lastHttpStatus !== 412) {
+  if (useAuthZone && organicPinsCollected > 0 && !paginationAbortedByHttp && !authExpired && !authRateLimited && !authLocalBlocked && !circuitBreakerOpen && lastHttpStatus !== 412) {
     consecutive412 = 0;
     if (!hasAuthHooks) writeStandaloneSerp412Count(countKey, 0);
     if (typeof authHooks?.onAuthSuccess === 'function') {
@@ -259,6 +263,7 @@ export async function fetchSerpSearchPages({
 
   return {
     modeUsed: effectiveMode, cookieId: cookieKey, authExpired, authExpiredReason, consecutive412,
+    authLocalBlocked, authLocalBlockStatus, authLocalBlockReason,
     authRateLimited, authRateLimitStatus, authRetryAfterSec, authRetryAfterHeader, authPagesSucceeded,
     authHooksHandled: Boolean(useAuthZone && authHooks), lastHttpStatus, rawResults, promotedPins,
     preparedGuides, seenPagingIds, organicPinsCollected, maxObservedOrganicRank: organicPinsCollected,

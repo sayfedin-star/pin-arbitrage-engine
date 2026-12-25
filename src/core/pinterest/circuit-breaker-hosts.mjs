@@ -52,8 +52,11 @@ export function checkLocalAuthSlotBlock(authHooks = null, authState = null) {
     const now = Date.now();
     for (const st of [hs, authState]) {
       if (!st || typeof st !== 'object') continue;
-      if (st.isEnabled === false || st.expired || st.degraded) {
-        return { blocked: true, status: 412, reason: st.degradedReason || st.expiredReason || 'AUTH_SESSION_EXPIRED_412', cookieId: st.cookieId ?? null };
+      if (st.isEnabled === false) {
+        return { blocked: true, status: 412, reason: st.expiredReason || st.degradedReason || 'COOKIE_DISABLED', disabled: true, cookieId: st.cookieId ?? null };
+      }
+      if (st.expired || st.degraded) {
+        return { blocked: true, status: 412, reason: st.degradedReason || st.expiredReason || 'AUTH_SESSION_EXPIRED_412', expired: Boolean(st.expired), cookieId: st.cookieId ?? null };
       }
       const cdMs = Number(st.cooldownUntilMs || 0);
       if (cdMs > now) {

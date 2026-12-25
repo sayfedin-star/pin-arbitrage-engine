@@ -241,7 +241,7 @@ export class NewbornCookieRouter {
         }
         if (res.status === 412) {
           this.telemetry.http412Fallbacks++;
-          if (sel.slot?.expired) {
+          if (sel.slot?.expired || sel.slot?.isEnabled === false || sel.slot?.degraded) {
             this.telemetry.cookieFailovers++;
             return { failover: true, res };
           }

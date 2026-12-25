@@ -270,23 +270,37 @@ export function createShardCookiePoolSession({
     const immediateSlot = pickReadySlot(now);
     if (immediateSlot) return buildSelectedSlot(immediateSlot);
 
-    const eligible = slots.filter((s) => s.isEnabled && !s.expired && !s.degraded);
-    if (eligible.length === 0) {
-      return { ok: false, degradedToGuest: true, allCooling: false, reason: 'cookie_unhealthy', status: 412, minCooldownUntilMs: 0 };
-    }
-    const cooling = eligible.filter((s) => s.cooldownUntilMs > now);
-    if (cooling.length === 0) {
-      const anyBreakerBlocked = eligible.some((s) => !(excludeIds && excludeIds.has(s.id)) && isSlotBreakerBlocked(s, now))
-        || eligible.every((s) => isSlotBreakerBlocked(s, now));
-      if (anyBreakerBlocked) {
-        return { ok: false, degradedToGuest: false, allCooling: false, circuitBreakerOpen: true, reason: 'circuit_breaker_open', status: 503, minCooldownUntilMs: 0 };
+    const classifyBlockedPoolState = (refNow) => {
+      const eligible = slots.filter((s) => s.isEnabled && !s.expired && !s.degraded);
+      if (eligible.length === 0) {
+        return { soonest: null, blockedResult: { ok: false, degradedToGuest: true, allCooling: false, reason: 'cookie_unhealthy', status: 412, minCooldownUntilMs: 0 } };
       }
-      return { ok: false, degradedToGuest: false, allCooling: false, reason: 'exhausted_attempt_round', status: 429, minCooldownUntilMs: 0 };
-    }
-    let soonest = cooling[0];
-    for (const c of cooling) { if (c.cooldownUntilMs < soonest.cooldownUntilMs) soonest = c; }
-    const minCooldownUntilMs = soonest.cooldownUntilMs;
-    const waitMs = Math.max(0, minCooldownUntilMs - (hasExplicitNow ? now : resolveNow()));
+      const cooling = eligible.filter((s) => s.cooldownUntilMs > refNow);
+      if (cooling.length === 0) {
+        const anyBreakerBlocked = eligible.some((s) => !(excludeIds && excludeIds.has(s.id)) && isSlotBreakerBlocked(s, refNow))
+          || eligible.every((s) => isSlotBreakerBlocked(s, refNow));
+        if (anyBreakerBlocked) {
+          return { soonest: null, blockedResult: { ok: false, degradedToGuest: false, allCooling: false, circuitBreakerOpen: true, reason: 'circuit_breaker_open', status: 503, minCooldownUntilMs: 0 } };
+        }
+        return { soonest: null, blockedResult: { ok: false, degradedToGuest: false, allCooling: false, reason: 'exhausted_attempt_round', status: 429, minCooldownUntilMs: 0 } };
+      }
+      let soonest = cooling[0];
+      for (const c of cooling) { if (c.cooldownUntilMs < soonest.cooldownUntilMs) soonest = c; }
+      const minCooldownUntilMs = soonest.cooldownUntilMs;
+      const waitMs = Math.max(0, minCooldownUntilMs - refNow);
+      const remainingBudgetMs = Math.max(0, maxCumulativeWaitMs - cooldownCoordinator.cumulativeWaitMs);
+      return {
+        soonest, minCooldownUntilMs, waitMs,
+        blockedResult: {
+          ok: false, degradedToGuest: false, allCooling: true, cooldownBudgetExhausted: waitMs > remainingBudgetMs,
+          reason: 'cooldown_active', status: 429, minCooldownUntilMs, cooldownUntil: new Date(minCooldownUntilMs).toISOString(), waitMs
+        }
+      };
+    };
+
+    const blocked = classifyBlockedPoolState(hasExplicitNow ? now : resolveNow());
+    if (!blocked.soonest) return blocked.blockedResult;
+    const { soonest, minCooldownUntilMs, waitMs } = blocked;
     const defaultSingleCap = pacer.enabled ? maxCumulativeWaitMs : DEFAULT_MAX_COOLDOWN_WAIT_MS;
     const requestedCap = maxCooldownWaitMs !== undefined && maxCooldownWaitMs !== null
       ? Math.max(0, Math.floor(Number(maxCooldownWaitMs) || 0))
@@ -294,7 +308,7 @@ export function createShardCookiePoolSession({
 
     const releaseCooledSlot = (wakeNow) => {
       if (soonest.cooldownUntilMs <= minCooldownUntilMs) soonest.cooldownUntilMs = 0;
-      if (soonest.circuitBreaker?.isOpen?.(wakeNow) && /429|403/i.test(String(soonest.circuitBreaker.lastTripReason || ''))) {
+      if (soonest.cooldownUntilMs <= wakeNow && soonest.circuitBreaker?.isOpen?.(wakeNow) && /429|403/i.test(String(soonest.circuitBreaker.lastTripReason || ''))) {
         soonest.circuitBreaker.reset();
       }
       pacer.syncCoolingStates(wakeNow);
@@ -314,22 +328,16 @@ export function createShardCookiePoolSession({
       if (waitRes.aborted) return { ok: false, degradedToGuest: false, allCooling: true, aborted: true, reason: 'aborted', status: 499, minCooldownUntilMs };
       if (waitRes.ok) {
         const wakeNow = hasExplicitNow ? (now + waitRes.waitedMs) : resolveNow();
+        await refreshPoolHealth({ nowMs: wakeNow });
         const chosen = (soonest.isEnabled && !soonest.expired && !soonest.degraded && !(excludeIds && excludeIds.has(soonest.id)) && soonest.cooldownUntilMs <= wakeNow && !isSlotBreakerBlocked(soonest, wakeNow))
           ? soonest
           : pickReadySlot(wakeNow);
         if (chosen) return buildSelectedSlot(chosen, { waitedMs: waitRes.waitedMs });
-        return { ok: false, degradedToGuest: true, allCooling: false, reason: 'cookie_unhealthy', status: 412, minCooldownUntilMs: 0 };
+        return classifyBlockedPoolState(wakeNow).blockedResult;
       }
-      return {
-        ok: false, degradedToGuest: false, allCooling: true, cooldownBudgetExhausted: Boolean(waitRes.budgetExhausted),
-        reason: 'cooldown_active', status: 429, minCooldownUntilMs, cooldownUntil: new Date(minCooldownUntilMs).toISOString(), waitMs
-      };
+      return { ...blocked.blockedResult, cooldownBudgetExhausted: Boolean(waitRes.budgetExhausted) };
     }
-    const remainingBudgetMs = Math.max(0, maxCumulativeWaitMs - cooldownCoordinator.cumulativeWaitMs);
-    return {
-      ok: false, degradedToGuest: false, allCooling: true, cooldownBudgetExhausted: waitMs > remainingBudgetMs,
-      reason: 'cooldown_active', status: 429, minCooldownUntilMs, cooldownUntil: new Date(minCooldownUntilMs).toISOString(), waitMs
-    };
+    return blocked.blockedResult;
   };
 
   const runWithCookieFailover = async (fn, { allowSleepWhenAllCooling = true, maxCooldownWaitMs = undefined, signal = null } = {}) => {

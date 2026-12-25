@@ -271,7 +271,7 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck, ciRedact = f
   };
 }
 
-export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl = globalThis.fetch } = {}) {
+export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl = globalThis.fetch, sleepImpl = null, healthMaxRetries = 6, healthRetryDelayMs = 5000 } = {}) {
   const baseUrl = String(env.APP_PUBLIC_URL || 'https://app.hymum.com').trim();
   const apiKey = String(env.API_SECRET_KEY || '').trim();
   const expectedSha = String(env.EXPECTED_SHA || '').trim();
@@ -279,13 +279,14 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
   if (!apiKey) throw new Error('API_SECRET_KEY environment variable is required for Read-Only live HTTP verification.');
 
   const checks = [];
-  const addCheck = (name, pass, detail, data = undefined) => {
-    checks.push({ name, pass: Boolean(pass), detail, ...(data !== undefined ? { data } : {}) });
-  };
-
+  const addCheck = (name, pass, detail, data = undefined) => { checks.push({ name, pass: Boolean(pass), detail, ...(data !== undefined ? { data } : {}) }); };
+  const healthDelay = typeof sleepImpl === 'function' ? sleepImpl : (fetchImpl === globalThis.fetch ? (ms) => new Promise((r) => setTimeout(r, ms)) : null);
+  const maxRetries = Math.max(0, Math.floor(Number(healthMaxRetries) || 0));
+  const retryDelay = Math.max(0, Math.floor(Number(healthRetryDelayMs) || 0));
+  const isHealthReady = (h) => h.status === 200 && h.json?.status === 'healthy' && shaMatches(String(h.json?.commit || ''), expectedSha) && evaluateWakeShieldEdgeRevision({ cfRayHeader: h.cfRay, wakeShieldRevHeader: h.wakeShieldRev }).pass;
   let health = await get('/api/health');
-  for (let attempt = 1; attempt <= 3 && (health.status !== 200 || health.json?.status !== 'healthy'); attempt++) {
-    if (fetchImpl === globalThis.fetch) await new Promise((r) => setTimeout(r, 4000));
+  for (let attempt = 1; attempt <= maxRetries && !isHealthReady(health); attempt++) {
+    if (healthDelay && retryDelay > 0) await healthDelay(retryDelay);
     health = await get('/api/health');
   }
   const deployedCommit = String(health.json?.commit || '');

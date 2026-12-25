@@ -193,10 +193,10 @@ export function evaluateSerpSideCompletion({
   if (!passSucceeded) return out(false, false, false, safeMinRequired);
   if (paginationAbortedByHttp) return out(true, false, cutoffTruncated, safeMinRequired);
   if (emptyPageOnContinuation && safeOrganic < safeTarget) {
+    const peerCorroboratedEnd = safePeerOrganic >= Math.max(coldFloor, safeOrganic - 2) && safePeerOrganic <= safeOrganic + 2;
     const hasTruncationEvidence = Boolean(
-      safeOrganic < safeMinRequired
-      || safePrior > safeOrganic
-      || (safePeerOrganic > 0 && safePeerOrganic >= Math.max(10, safeOrganic + 5))
+      safePeerOrganic >= Math.max(10, safeOrganic + 5)
+      || (!peerCorroboratedEnd && (safeOrganic < safeMinRequired || safePrior > safeOrganic))
     );
     if (hasTruncationEvidence) return out(true, false, true, safeMinRequired);
   }
@@ -274,6 +274,9 @@ export async function executeDualSerpPasses(sql, {
         cookieId: activeCookieId, cookieSource: activeCookieSource, targetCount, maxPages: strictMaxPages,
         excludePromoted, excludeBoardsAndSuggestions, excludeIgnoredPins, ignoredPinSet, skipTopEnrich, onHeartbeat, authHooks, signal
       });
+      if (authFetchRes.authLocalBlocked) {
+        return { failover: true, localAuthBlocked: true, status: authFetchRes.authLocalBlockStatus || 429, reason: authFetchRes.authLocalBlockReason || 'AUTH_COOKIE_UNAVAILABLE' };
+      }
       if (authFetchRes.authExpired) {
         if (typeof markExpired === 'function' && !authHooks?.getState?.()?.expiredPersisted) {
           await markExpired(authFetchRes.authExpiredReason || 'Session cookie expired');
