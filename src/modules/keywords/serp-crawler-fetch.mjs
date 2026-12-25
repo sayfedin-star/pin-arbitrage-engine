@@ -254,7 +254,7 @@ export async function fetchSerpSearchPages({
   if (useAuthZone && organicPinsCollected > 0 && !authExpired && !authRateLimited && !circuitBreakerOpen && lastHttpStatus !== 412) {
     consecutive412 = 0;
     if (!hasAuthHooks) writeStandaloneSerp412Count(countKey, 0);
-    await authHooks?.onAuthSuccess?.({ status: lastHttpStatus || 200, url: lastAuthUrl });
+    await authHooks?.onAuthSuccess?.({ status: lastHttpStatus || 200, url: lastAuthUrl, skipTelemetry: typeof authHooks?.onAuthRequestSent === 'function' });
   }
 
   return {

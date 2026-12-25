@@ -3,7 +3,7 @@
  *
  * V6 Parallel Zone-A Guard, Guest Fallback, 4-Tier Guest Resolver & Settings UI Stress Suite:
  *   1. 20-shard parallel `runWorkspaceAuthSession`, `parallel_mode: true`, >1200 volume & `flushAuthTelemetryDelta` batching
- *   2. Global `auth_cooldown_until` ONLY on explicit `Retry-After` or `>= 2` consecutive 429s + 401/3x412 `cookie_health = 'expired'`
+ *   2. Global `auth_cooldown_until` immediately on 1st bare 429 or explicit `Retry-After` + 401/3x412 `cookie_health = 'expired'`
  *   3. Active cooldown instant Guest fallback in `fetchLiveRelatedPinsPageOnePreview` (0 cookies)
  *   4. 4-Tier Guest Resolver (`0 -> 1 -> 2 -> 3 -> 4`) & Atomic Same-Day Promotion CTE
  *   5. Session-1 invariants: 9-tag Write-Once, 25 forbidden metadata keys, non-latching `is_repin`, Pidgets `is_missing` guard
@@ -137,18 +137,19 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
     assert.equal(batchGuard.getRow(2).auth_daily_requests, 1542);
   });
 
-  it('2. Cooldown triggers ONLY on explicit Retry-After or >=2 consecutive 429s; 401 & 3x412 mark cookie_health=expired', async () => {
-    // 2a. Single 429 without Retry-After never triggers cooldown; 200 resets streak; 2nd consecutive 429 triggers global cooldown
+  it('2. Cooldown triggers immediately on 1st bare 429 or explicit Retry-After; 401 & 3x412 mark cookie_health=expired', async () => {
+    // 2a. 1st bare 429 immediately triggers & persists cooldown (threshold = 1); 200 resets streak; consecutive 429s increment cleanly
     const streakGuard = createParallelGuardSql({ workspace_id: 3, cookie_health: 'valid' });
     const hooks = createWorkspacePinterestAuthHooks({ sql: streakGuard.sql, workspaceId: 3, cookieId: 1, cookieSource: 'workspace:3:pool:1' });
     const cd1 = await hooks.onAuthCooldown({ status: 429 });
-    assert.deepEqual([cd1.triggered, cd1.persisted, streakGuard.getRow(3).auth_cooldown_until], [false, false, null]);
+    assert.deepEqual([cd1.triggered, cd1.persisted, hooks.getState().consecutive429Count], [true, true, 1]);
+    assert.ok(Date.parse(streakGuard.getRow(3).auth_cooldown_until) >= Date.now() + 55_000);
     await hooks.onAuthSuccess();
+    assert.equal(hooks.getState().consecutive429Count, 0);
     const cdAfterOk = await hooks.onAuthCooldown({ status: 429 });
-    assert.deepEqual([cdAfterOk.triggered, cdAfterOk.persisted, streakGuard.getRow(3).auth_cooldown_until], [false, false, null]);
+    assert.deepEqual([cdAfterOk.triggered, cdAfterOk.persisted, hooks.getState().consecutive429Count], [true, true, 1]);
     const cd2 = await hooks.onAuthCooldown({ status: 429 });
-    assert.equal(cd2.triggered, true);
-    assert.equal(cd2.persisted, true);
+    assert.deepEqual([cd2.triggered, cd2.persisted, hooks.getState().consecutive429Count], [true, true, 2]);
     assert.ok(Date.parse(streakGuard.getRow(3).auth_cooldown_until) >= Date.now() + 55_000);
     await hooks.flushTelemetry();
 
