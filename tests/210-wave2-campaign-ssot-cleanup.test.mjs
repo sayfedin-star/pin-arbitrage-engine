@@ -39,6 +39,7 @@ import { querySingleFolderWithCounts } from '../src/modules/keywords/folders-rea
 import {
   buildCampaignSummaryCtesSql,
   buildCrossoverBaseFlagsExprSql,
+  buildCrossoverPin3dMetricsCteSql,
   buildCrossoverSqlFilterWhere,
   buildCrossoverSqlOrderBy
 } from '../src/modules/keywords/folders-crossover-page-sql.mjs';
@@ -161,9 +162,9 @@ describe('210.3 Shared Day-1 + Ceiling/Cap SQL Helper Parity & Zero Small-Campai
 
     const umpDay1 = buildDay1AnchorBlockedSql({
       anchorDateExpr: 'cp.ws_anchor_date', lastScrapedAtExpr: 'ump.last_scraped_at',
-      firstDiscoveredAtExpr: 'ump.first_discovered_at', blockNullAnchor: false, blockTodayAnchor: true
+      firstDiscoveredAtExpr: 'ump.first_discovered_at', blockNullAnchor: true, blockTodayAnchor: true
     });
-    assert.equal(umpDay1.includes('(cp.ws_anchor_date)::date IS NULL'), false);
+    assert.ok(umpDay1.includes('(cp.ws_anchor_date)::date IS NULL'), 'buildCrossoverBaseFlagsExprSql Day-1 guard must fail closed on NULL ws_anchor_date');
     assert.ok(umpDay1.includes("(cp.ws_anchor_date)::date >= (NOW() AT TIME ZONE 'UTC')::date"));
     assert.ok(umpDay1.includes('ump.first_discovered_at IS NOT NULL'));
 
@@ -175,11 +176,19 @@ describe('210.3 Shared Day-1 + Ceiling/Cap SQL Helper Parity & Zero Small-Campai
     }
     assert.ok(bigExpr.includes('WHEN is_blocked THEN NULL::bigint'));
 
-    // Verify both SQL builders emit the exact shared helper SQL
+    // Verify all SQL builders emit the exact shared fail-closed helper SQL (matching workspace-velocity-lateral-sql)
     const mCross = createMockSql(() => []);
     await mCross`SELECT ${buildCrossoverBaseFlagsExprSql(mCross, { livePinSql: mCross`(ump.pin_status = 'live')` })}`;
-    assert.ok(mCross.calls[0].sql.includes(umpDay1), 'folders-crossover-page-sql must delegate Day-1 guard to buildDay1AnchorBlockedSql');
+    assert.ok(mCross.calls[0].sql.includes(umpDay1), 'folders-crossover-page-sql must delegate Day-1 guard with blockNullAnchor: true');
+    assert.ok(mCross.calls[0].sql.includes('(cp.ws_anchor_date)::date IS NULL'), 'buildCrossoverBaseFlagsExprSql must block NULL ws_anchor_date');
     assert.ok(mCross.calls[0].sql.includes(dblExpr), 'folders-crossover-page-sql must delegate fast_vel_24h to buildFastUmpVelocityExprSql');
+
+    const m3d = createMockSql(() => []);
+    await m3d`WITH ${buildCrossoverPin3dMetricsCteSql(m3d)} SELECT * FROM pin_3d_metrics`;
+    const sql3d = m3d.calls[0].sql;
+    assert.ok(sql3d.includes('OR p3.ws_anchor_date IS NULL OR p3.latest_saves_date <= p3.ws_anchor_date'), 'pin_3d_metrics saves CASE must fail closed on NULL ws_anchor_date');
+    assert.ok(sql3d.includes('OR p3.ws_anchor_date IS NULL OR p3.latest_repins_date <= p3.ws_anchor_date'), 'pin_3d_metrics repins CASE must fail closed on NULL ws_anchor_date');
+    assert.ok(sql3d.includes("AND br.ws_anchor_date IS NOT NULL AND br.ws_anchor_date < (NOW() AT TIME ZONE 'UTC')::date"), 'pin_3d_metrics outer WHERE must require br.ws_anchor_date IS NOT NULL');
 
     const mLat = createMockSql(() => []);
     await mLat`SELECT 1 FROM universal_master_pins ump ${buildWorkspaceDailyVelocityLateralSql(mLat, { anchorDateCol: 'pa.anchor_date', umpAlias: 'ump' })}`;
