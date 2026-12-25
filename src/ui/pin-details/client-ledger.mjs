@@ -1,6 +1,6 @@
 /**
- * Pin Details Client App — Trajectory Chart, Snapshot Ledger & Dual-SERP Rankings Helpers
- * (`src/ui/pin-details/client-ledger.mjs`, <= 430 LOC)
+ * Pin Details Client App — Trajectory Chart & Snapshot Ledger Helpers
+ * (`src/ui/pin-details/client-ledger.mjs`, <= 270 LOC)
  */
 
 export function getPinDetailsClientLedgerMembers() {
@@ -19,46 +19,127 @@ export function getPinDetailsClientLedgerMembers() {
           return days;
         },
 
+        _parseChartVelocity(s) {
+          if (!s || s.is_baseline) return null;
+          const raw = s.daily_save_velocity;
+          if (raw === null || raw === undefined || typeof raw === 'boolean' || (typeof raw === 'string' && raw.trim() === '')) return null;
+          const n = Number(raw);
+          return Number.isFinite(n) ? n : null;
+        },
+
         computeChartPoints() {
           let snaps = this.chronologicalSnapshots();
           const isVel = this.chartMetric === 'velocity';
+          const [width, height, padX, padY] = [800, 180, 40, 30];
           if (!isVel) {
             const firstPosIdx = snaps.findIndex((s) => Number(s?.save_count || 0) > 0);
             if (firstPosIdx > 0 && (snaps.length - firstPosIdx) >= 2) snaps = snaps.slice(firstPosIdx);
+            if (snaps.length < 2) return [];
+            const values = snaps.map((s) => {
+              const v = Number(s?.save_count);
+              return Number.isFinite(v) ? Math.max(0, v) : 0;
+            });
+            const minY = Math.min(...values);
+            const maxY = Math.max(...values);
+            const rangeY = (maxY - minY) || 1;
+            return snaps.map((s, i) => {
+              const x = padX + (i / (snaps.length - 1)) * (width - 2 * padX);
+              const val = values[i];
+              const y = maxY === minY ? (height / 2) : ((height - padY) - ((val - minY) / rangeY) * (height - 2 * padY));
+              return { x: Number.isFinite(x) ? Number(x.toFixed(2)) : padX, y: Number.isFinite(y) ? Number(y.toFixed(2)) : 90, snapshot: s, value: val, isUnmeasured: false };
+            });
           }
-          if (snaps.length < 2) return [];
-          const valOf = (s) => {
-            const v = Number(isVel ? s?.daily_save_velocity : s?.save_count);
-            return Number.isFinite(v) ? (isVel ? v : Math.max(0, v)) : 0;
-          };
-          const values = snaps.map(valOf);
-          const minY = Math.min(...values);
-          const maxY = Math.max(...values);
+          if (!snaps.length) return [];
+          const rawVals = snaps.map((s) => this._parseChartVelocity(s));
+          const measured = rawVals.filter((v) => v !== null);
+          if (!measured.length) return [];
+          const hasNeg = measured.some((v) => v < 0);
+          const scaleVals = hasNeg ? [...measured, 0] : measured;
+          const minY = Math.min(...scaleVals);
+          const maxY = Math.max(...scaleVals);
           const rangeY = (maxY - minY) || 1;
-          const [width, height, padX, padY] = [800, 180, 40, 30];
+          const toY = (val) => (maxY === minY ? (height / 2) : ((height - padY) - ((val - minY) / rangeY) * (height - 2 * padY)));
+          const zeroY = Math.max(padY, Math.min(height - padY, toY(0)));
+          const unmeasuredY = hasNeg ? zeroY : (maxY === minY ? (height / 2) : (height - padY));
           return snaps.map((s, i) => {
-            const x = padX + (i / (snaps.length - 1)) * (width - 2 * padX);
-            const val = values[i];
-            const y = maxY === minY ? (height / 2) : ((height - padY) - ((val - minY) / rangeY) * (height - 2 * padY));
-            return { x: Number.isFinite(x) ? Number(x.toFixed(2)) : padX, y: Number.isFinite(y) ? Number(y.toFixed(2)) : 90, snapshot: s, value: val };
+            const x = snaps.length === 1 ? (width / 2) : (padX + (i / (snaps.length - 1)) * (width - 2 * padX));
+            const val = rawVals[i];
+            const isUnmeasured = val === null;
+            const y = isUnmeasured ? unmeasuredY : toY(val);
+            return { x: Number.isFinite(x) ? Number(x.toFixed(2)) : padX, y: Number.isFinite(y) ? Number(y.toFixed(2)) : 90, snapshot: s, value: val, isUnmeasured };
           });
         },
 
-        buildSvgLinePath() {
+        getChartZeroLineY() {
+          if (this.chartMetric !== 'velocity') return null;
           const points = this.computeChartPoints();
-          if (!points.length) return '';
-          return points.reduce((acc, p, i) => {
-            const pt = (Number.isFinite(p.x) ? p.x.toFixed(1) : '0.0') + ' ' + (Number.isFinite(p.y) ? p.y.toFixed(1) : '90.0');
-            return i === 0 ? ('M ' + pt) : (acc + ' L ' + pt);
-          }, '');
+          const measured = points.filter((p) => !p.isUnmeasured && typeof p.value === 'number' && Number.isFinite(p.value));
+          if (!measured.length || !measured.some((p) => p.value < 0)) return null;
+          const vals = [...measured.map((p) => p.value), 0];
+          const minY = Math.min(...vals);
+          const maxY = Math.max(...vals);
+          const raw = maxY === minY ? 90 : (150 - ((0 - minY) / ((maxY - minY) || 1)) * 120);
+          return Number(Math.max(30, Math.min(150, raw)).toFixed(2));
+        },
+
+        _chartMeasuredRuns(points) {
+          const runs = [];
+          let cur = [];
+          for (const p of points) {
+            if (p && !p.isUnmeasured && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+              cur.push(p);
+            } else if (cur.length > 0) {
+              runs.push(cur);
+              cur = [];
+            }
+          }
+          if (cur.length > 0) runs.push(cur);
+          return runs;
+        },
+
+        buildSvgLinePath() {
+          const runs = this._chartMeasuredRuns(this.computeChartPoints());
+          const segs = [];
+          for (const run of runs) {
+            if (run.length < 2) continue;
+            segs.push(run.map((p, i) => (i === 0 ? 'M ' : 'L ') + p.x.toFixed(1) + ' ' + p.y.toFixed(1)).join(' '));
+          }
+          return segs.join(' ');
         },
 
         buildSvgAreaPath() {
-          const points = this.computeChartPoints();
-          if (!points.length) return '';
-          const lastX = Number.isFinite(points[points.length - 1].x) ? points[points.length - 1].x.toFixed(1) : '0.0';
-          const firstX = Number.isFinite(points[0].x) ? points[0].x.toFixed(1) : '0.0';
-          return this.buildSvgLinePath() + ' L ' + lastX + ' 150.0 L ' + firstX + ' 150.0 Z';
+          const runs = this._chartMeasuredRuns(this.computeChartPoints());
+          const zeroY = this.getChartZeroLineY();
+          const yStr = Math.max(30, Math.min(150, zeroY !== null ? zeroY : 150)).toFixed(1);
+          const segs = [];
+          for (const run of runs) {
+            if (run.length < 2) continue;
+            const line = run.map((p, i) => (i === 0 ? 'M ' : 'L ') + p.x.toFixed(1) + ' ' + p.y.toFixed(1)).join(' ');
+            segs.push(line + ' L ' + run[run.length - 1].x.toFixed(1) + ' ' + yStr + ' L ' + run[0].x.toFixed(1) + ' ' + yStr + ' Z');
+          }
+          return segs.join(' ');
+        },
+
+        formatChartPointVelocityTooltip(pt) {
+          if (!pt) return '';
+          if (pt.isUnmeasured) {
+            return pt.snapshot?.is_baseline ? 'Baseline — velocity unmeasured' : 'Velocity unmeasured';
+          }
+          return 'Velocity: ' + this.formatRowVelocity(pt.snapshot);
+        },
+
+        isChartPointNegativeVelocity(pt) {
+          if (!pt || pt.isUnmeasured) return false;
+          return this.isNegativeRowVelocity(pt.snapshot);
+        },
+
+        getChartMarkerStyle(pt) {
+          if (!pt) return '';
+          const pos = 'left:' + ((pt.x / 800) * 100) + '%;top:' + ((pt.y / 180) * 100) + '%;width:9px;height:9px;';
+          if (pt.isUnmeasured) {
+            return pos + 'background-color:transparent;border:1.5px dashed ' + (this.isDark ? '#94a3b8' : '#64748b') + ';';
+          }
+          return pos + 'background-color:' + (this.isDark ? '#f8fafc' : '#0f172a') + ';border:1.5px solid ' + (this.isDark ? '#0f172a' : '#ffffff') + ';';
         },
 
         isHydrationJump(curr, prev) {
@@ -204,144 +285,38 @@ export function getPinDetailsClientLedgerMembers() {
         },
 
         isPositiveDayDelta(day) { return this.formatDayDelta(day).startsWith('+'); },
+        isNegativeDayDelta(day) { return this.formatDayDelta(day).startsWith('-'); },
 
         _formatVel(day, key) {
           if (!day) return '—';
           if (day.is_baseline) return 'Baseline';
           const raw = day[key];
-          if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) return '—';
+          if (raw === null || raw === undefined || typeof raw === 'boolean' || (typeof raw === 'string' && raw.trim() === '')) return '—';
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatVelocity === 'function') {
+            return window.PAE.formatVelocity(raw, '/d');
+          }
           const num = Number(raw);
           if (!Number.isFinite(num)) return '—';
-          if (num === 0) return '0/d';
-          const fmt = Number.isInteger(num) ? num : num.toFixed(1);
-          return (num > 0 ? ('+' + fmt) : String(fmt)) + '/d';
+          const abs = Math.abs(num);
+          const isInt = Number.isInteger(num);
+          const disp = isInt ? Math.round(abs) : Number(abs.toFixed(1));
+          return disp === 0 ? '0/d' : ((num > 0 ? '+' : '-') + (isInt ? String(disp) : disp.toFixed(1)) + '/d');
         },
 
-        _isPosVel(day, key) {
-          if (!day || day.is_baseline) return false;
-          const num = Number(day[key]);
-          return Number.isFinite(num) && num > 0;
-        },
+        _isPosVel(day, key) { return this._formatVel(day, key).startsWith('+'); },
+        _isNegVel(day, key) { return this._formatVel(day, key).startsWith('-'); },
 
         formatRowVelocity(day) { return this._formatVel(day, 'daily_save_velocity'); },
         isPositiveRowVelocity(day) { return this._isPosVel(day, 'daily_save_velocity'); },
+        isNegativeRowVelocity(day) { return this._isNegVel(day, 'daily_save_velocity'); },
         formatRowRepinVelocity(day) { return this._formatVel(day, 'daily_repin_velocity'); },
         isPositiveRowRepinVelocity(day) { return this._isPosVel(day, 'daily_repin_velocity'); },
-
-        _posRank(v) {
-          if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
-          const n = Number(v);
-          return Number.isFinite(n) && n >= 1 ? Math.trunc(n) : null;
-        },
-
-        isKeywordInGrace(kw) {
-          if (!kw || kw.is_displaced) return false;
-          if (String(kw.serp_presence || '').trim().toLowerCase() === 'grace') return true;
-          return this._posRank(kw.rank_position) === null && this._posRank(kw.guest_rank_position) === null
-            && (this._posRank(kw.last_known_rank) !== null || this._posRank(kw.last_known_guest_rank) !== null);
-        },
-
-        formatKeywordGraceLabel(kw) {
-          const last = this._posRank(kw?.last_known_rank) ?? this._posRank(kw?.last_known_guest_rank);
-          return last !== null ? ('Holding · Last #' + last) : 'Holding';
-        },
-
-        isKeywordDisplacedOrUnranked(kw) {
-          if (!kw || kw.is_displaced) return true;
-          if (this.isKeywordInGrace(kw)) return false;
-          return this._posRank(kw.rank_position) === null && this._posRank(kw.guest_rank_position) === null;
-        },
-
-        getDisplacedOrigin(kw) {
-          if (!kw || !this.isKeywordDisplacedOrUnranked(kw)) return null;
-          const o = String(kw.displaced_origin || '').trim().toLowerCase();
-          if (o === 'dual' || o === 'auth_only' || o === 'guest_only') return o;
-          const hasA = this._posRank(kw.last_known_rank) !== null || this._posRank(kw.best_auth_rank) !== null || Boolean(kw.auth_last_seen_at);
-          const hasG = this._posRank(kw.last_known_guest_rank) !== null || this._posRank(kw.best_guest_rank) !== null || Boolean(kw.guest_last_seen_at) || Number(kw.guest_seen_count || 0) > 0;
-          return hasA && hasG ? 'dual' : (hasA ? 'auth_only' : (hasG ? 'guest_only' : null));
-        },
-
-        formatKeywordWasRank(kw) {
-          const a = this._posRank(kw?.last_known_rank);
-          const g = this._posRank(kw?.last_known_guest_rank);
-          if (a !== null && g !== null) return 'Was Auth #' + a + ' · Guest #' + g;
-          if (a !== null) return 'Was Auth #' + a;
-          if (g !== null) return 'Was Guest #' + g;
-          return '';
-        },
-
-        formatAuthRankCell(kw) {
-          if (!kw) return '—';
-          const a = !kw.is_displaced ? this._posRank(kw.rank_position) : null;
-          if (a !== null) return '#' + a;
-          const la = this._posRank(kw.last_known_rank);
-          if (this.isKeywordInGrace(kw)) return la !== null ? ('Holding · Last #' + la) : (this._posRank(kw.last_known_guest_rank) === null ? 'Holding' : '—');
-          return la !== null ? ('Was Auth #' + la) : '—';
-        },
-
-        formatGuestRankCell(kw) {
-          if (!kw) return '—';
-          const g = !kw.is_displaced ? this._posRank(kw.guest_rank_position) : null;
-          if (g !== null) return '#' + g;
-          const lg = this._posRank(kw.last_known_guest_rank);
-          if (this.isKeywordInGrace(kw)) return lg !== null ? ('Holding · Last #' + lg) : '—';
-          return lg !== null ? ('Was Guest #' + lg) : '—';
-        },
-
-        formatKeywordRankBadge(kw) {
-          if (!kw) return 'Vault';
-          if (this.isKeywordInGrace(kw)) return this.formatKeywordGraceLabel(kw);
-          if (this.isKeywordDisplacedOrUnranked(kw)) {
-            return this.formatKeywordWasRank(kw) || this.formatSerpPresenceLabel(kw);
-          }
-          const a = this._posRank(kw.rank_position);
-          const g = this._posRank(kw.guest_rank_position);
-          if (a !== null && g !== null) return 'Auth #' + a + ' · Guest #' + g;
-          if (a !== null) return 'Auth #' + a;
-          if (g !== null) return 'Guest #' + g;
-          return this.formatSerpPresenceLabel(kw);
-        },
-
-        formatSerpPresenceLabel(kw) {
-          if (this.isKeywordInGrace(kw)) return 'Holding';
-          if (this.isKeywordDisplacedOrUnranked(kw)) {
-            const o = this.getDisplacedOrigin(kw);
-            if (o === 'dual') return 'Vault · Dual';
-            if (o === 'auth_only') return 'Vault · Auth';
-            if (o === 'guest_only') return 'Vault · Guest';
-            return 'Vault';
-          }
-          const a = this._posRank(kw?.rank_position);
-          const g = this._posRank(kw?.guest_rank_position);
-          if (a !== null && g !== null) return 'Dual';
-          if (a !== null) return 'Auth';
-          if (g !== null) return 'Guest';
-          return 'Vault';
-        },
-
-        getSerpPresenceTooltip(kw) {
-          if (!kw) return '';
-          if (this.isKeywordInGrace(kw)) return this.formatKeywordGraceLabel(kw) + ' (holding in active SERP before vaulting)';
-          const lbl = this.formatSerpPresenceLabel(kw);
-          if (this.isKeywordDisplacedOrUnranked(kw)) {
-            const was = this.formatKeywordWasRank(kw);
-            return was ? (lbl + ' · ' + was) : (lbl + ' (displaced from live SERP)');
-          }
-          return lbl + ' SERP · ' + this.formatKeywordRankBadge(kw);
-        },
-
-        getSerpPresenceClass(kw) {
-          if (this.isKeywordInGrace(kw)) {
-            return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-400 dark:border-amber-800';
-          }
-          if (this.isKeywordDisplacedOrUnranked(kw)) {
-            return 'bg-white text-slate-500 border-slate-200 dark:bg-slate-900 dark:text-slate-400 dark:border-slate-700';
-          }
-          if (this._posRank(kw?.rank_position) !== null && this._posRank(kw?.guest_rank_position) !== null) {
-            return 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100';
-          }
-          return 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
-        },
+        isNegativeRowRepinVelocity(day) { return this._isNegVel(day, 'daily_repin_velocity'); },
+        getDayDeltaClass(day) { return this.isPositiveDayDelta(day) ? 'px-1.5 py-0.5 pd-pos-pill' : (this.isNegativeDayDelta(day) ? 'px-1.5 py-0.5 pd-neg-pill' : 'pd-m'); },
+        getRowVelocityClass(day) { return this.isPositiveRowVelocity(day) ? 'px-1.5 py-0.5 pd-pos-pill' : (this.isNegativeRowVelocity(day) ? 'px-1.5 py-0.5 pd-neg-pill' : 'pd-m'); },
+        getRowRepinVelocityClass(day) { return this.isPositiveRowRepinVelocity(day) ? 'px-1.5 py-0.5 pd-pos-pill' : (this.isNegativeRowRepinVelocity(day) ? 'px-1.5 py-0.5 pd-neg-pill' : 'pd-m'); },
+        formatRankMoveUp(dayKey, kw) { const d = this.keywordRankMovement(dayKey, kw).delta; return d > 0 ? ('+' + d + ' spots') : 'Re-entered'; },
+        formatRankMoveDown(dayKey, kw) { const d = this.keywordRankMovement(dayKey, kw).delta; return d > 0 ? ('-' + d + ' spots') : 'Displaced'; },
 
         toggleDayExpanded(dateOrKey) { if (dateOrKey) this.expandedDays[dateOrKey] = !this.expandedDays[dateOrKey]; },
         isDayExpanded(dateOrKey) { return Boolean(this.expandedDays[dateOrKey]); },
@@ -385,33 +360,5 @@ export function getPinDetailsClientLedgerMembers() {
           if (diff > 0) return { delta: diff, status: 'up' };
           if (diff < 0) return { delta: Math.abs(diff), status: 'down' };
           return { delta: 0, status: 'steady' };
-        },
-
-        getKeywordTierLabel(kw) {
-          if (this.isKeywordDisplacedOrUnranked(kw)) return this.formatSerpPresenceLabel(kw);
-          const a = this._posRank(kw?.rank_position);
-          const g = this._posRank(kw?.guest_rank_position);
-          const r = a !== null && g !== null ? Math.min(a, g) : (a ?? g);
-          if (r === null) return this.formatSerpPresenceLabel(kw);
-          if (r <= 3) return 'Top 3';
-          if (r <= 10) return 'Top 10';
-          if (r <= 50) return 'Ranks 11-50';
-          if (r <= 100) return 'Ranks 51-100';
-          return 'SERP';
-        },
-
-        getKeywordTierClass(kw) {
-          if (this.isKeywordInGrace(kw)) return 'bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-400 dark:border-amber-800';
-          if (this.isKeywordDisplacedOrUnranked(kw)) return 'bg-white text-slate-500 border border-slate-200 dark:bg-slate-900 dark:text-slate-400 dark:border-slate-700';
-          return 'bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
-        },
-
-        getFilteredKeywordsPortfolio() {
-          let list = this.dossier?.dual_serp?.ranking_keywords || [];
-          if (this.searchKeywordInput && this.searchKeywordInput.trim()) {
-            const q = this.searchKeywordInput.trim().toLowerCase();
-            list = list.filter((k) => (k.keyword || '').toLowerCase().includes(q));
-          }
-          return list;
         }`;
 }

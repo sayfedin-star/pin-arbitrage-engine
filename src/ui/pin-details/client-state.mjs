@@ -92,6 +92,8 @@ ${getPinDetailsClientTaxonomyMembers()},
         _campaignFoldersPromise: null,
         trackedCampaigns: [],
         annotationsIntelOpen: false,
+        winningCombosOpen: false,
+        altTextPreviewOpen: false,
         kwShowAll: false,
         selectedKeywordFilter: 'ALL',
         expandedDays: {},
@@ -168,6 +170,9 @@ ${getPinDetailsClientBreadcrumbMembers()},
               if (typeof this._syncPersonalAccountFromVisualFeed === 'function') {
                 this._syncPersonalAccountFromVisualFeed(u);
               }
+            });
+            this.$watch('searchKeywordInput', () => {
+              this.serpKeywordsPage = 1;
             });
           }
           const bootFolders = this.getBootstrapSlice('folders');

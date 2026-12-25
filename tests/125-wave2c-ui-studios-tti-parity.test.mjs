@@ -10,7 +10,7 @@
  *             `/creators/@handle/boards` reuses embedded `freshDetail.boards` (no duplicate boards fetch)
  *   - [S9]    Watchlist toggle uses `PAE.createWatchlistToggleMixin` (handles 422 personal rejection)
  * - Domains Studio (`domainsApp`):
- *   - [P1-16] CSV export sends `export=csv&for_export=true&limit=10000`; pinning emits nested
+ *   - [P1-16] CSV export sends `export=csv&for_export=true&limit=2000`; pinning emits nested
  *             `header_counts: { pinned_domain_count }` consumed by `PAE.applyCampaignCountsEvent`;
  *             `fetchPinnedDomains` paginates >25 pinned domains
  *   - [#14]   Direct `/domains/:domain` boot skips `/api/domains` leaderboard + `/api/watchlist?limit=500`,
@@ -334,8 +334,8 @@ describe('125.7 Domains Studio UI ([P1-16], [#14])', () => {
 
     app.totalDomains = 120;
     await app.downloadDomainsCsv();
-    const csvReq = requests.find((r) => r.url.startsWith('/api/domains?') && r.url.includes('limit=10000'));
-    assert.ok(csvReq, 'CSV export must request limit=10000');
+    const csvReq = requests.find((r) => r.url.startsWith('/api/domains?') && r.url.includes('limit=2000'));
+    assert.ok(csvReq, 'CSV export must request limit=2000');
     assert.ok(csvReq.url.includes('export=csv'), 'CSV export must include export=csv');
     assert.ok(csvReq.url.includes('for_export=true'), 'CSV export must include for_export=true');
   });

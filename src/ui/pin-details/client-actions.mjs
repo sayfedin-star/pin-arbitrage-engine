@@ -9,12 +9,21 @@ export function getPinDetailsClientActionsMembers() {
 
         _applyDossierData(data) {
           this._relatedHydrateSeq = (this._relatedHydrateSeq || 0) + 1;
+          const prevPinKey = this._lastAppliedPinId || String(this.pinId || '');
           const nextPinKey = String(data?.pin_id || this.pinId || '');
-          if (this._lastAppliedPinId && this._lastAppliedPinId !== nextPinKey) {
+          if (prevPinKey && nextPinKey && prevPinKey !== nextPinKey) {
             this.detectedPersonalHandles = {};
             this.enrolledCreatorsMap = {};
             this.watchlistedCreatorsMap = {};
             this.creatorWatchlistBusyMap = {};
+            this.winningCombosOpen = false;
+            this.altTextPreviewOpen = false;
+            this.dailySerpHistoryOpen = false;
+            this.dailySerpDateFilter = 'ALL';
+            this.dailySerpHistoryPage = 1;
+            this.serpPresenceFilter = 'all';
+            this.serpKeywordsPage = 1;
+            this.searchKeywordInput = '';
           }
           this._lastAppliedPinId = nextPinKey;
           if (data) {

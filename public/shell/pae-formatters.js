@@ -243,7 +243,7 @@
 
   function formatVelocity(vel, suffix) {
     var sfx = suffix || '/d';
-    if (isBlankInput(vel)) return EM_DASH;
+    if (isBlankInput(vel) || typeof vel === 'boolean') return EM_DASH;
     var num = Number(vel);
     if (!Number.isFinite(num)) return EM_DASH;
     var abs = Math.abs(num);
@@ -254,11 +254,11 @@
   function formatVelocityPill(val, options) {
     var opts = options && typeof options === 'object' ? options : {};
     var emptyLabel = typeof opts.emptyLabel === 'string' ? opts.emptyLabel : EM_DASH;
-    if (isBlankInput(val)) return opts.isDay1Blocked ? (opts.day1Label || 'Day 1') : emptyLabel;
+    if (isBlankInput(val) || typeof val === 'boolean') return opts.isDay1Blocked ? (opts.day1Label || 'Day 1') : emptyLabel;
     return formatSignedDelta(val, { suffix: typeof opts.suffix === 'string' ? opts.suffix : '/d', compact: Boolean(opts.compact), emptyLabel: emptyLabel });
   }
   function formatVelocitySafe(val, pinOrOpts) {
-    if (isBlankInput(val)) {
+    if (isBlankInput(val) || typeof val === 'boolean') {
       if (pinOrOpts && typeof pinOrOpts === 'object') {
         if (pinOrOpts.is_day1_blocked) return pinOrOpts.day1Label || 'Day 1';
         if (typeof pinOrOpts.emptyLabel === 'string') return pinOrOpts.emptyLabel;
@@ -268,15 +268,10 @@
     return formatVelocity(val);
   }
   function formatLive24hVelocity(val) {
-    if (isBlankInput(val)) return EM_DASH;
-    var num = Number(val);
-    if (!Number.isFinite(num)) return EM_DASH;
-    if (num === 0) return '0/d';
-    var fmt = Number.isInteger(num) ? String(num) : num.toFixed(1);
-    return (num > 0 ? ('+' + fmt) : fmt) + '/d';
+    return formatVelocity(val, '/d');
   }
   function formatRelatedVelocity(val) {
-    if (isBlankInput(val)) return EM_DASH;
+    if (isBlankInput(val) || typeof val === 'boolean') return EM_DASH;
     var num = Number(val);
     if (!Number.isFinite(num)) return EM_DASH;
     var abs = Math.abs(num);

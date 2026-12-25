@@ -36,10 +36,10 @@
 
   function isPinInGrace(pin) {
     if (!pin || pin.is_displaced || pin.is_newborn_only) return false;
+    if (hasPos(pin.rank_position) || hasPos(pin.guest_rank_position)) return false;
     var pres = getPinSerpPresence(pin);
     if (pres === 'grace') return true;
     if (pres === 'displaced') return false;
-    if (hasPos(pin.rank_position) || hasPos(pin.guest_rank_position)) return false;
     return pres === 'guest_unresolved' || Boolean(pin.is_unresolved_guest) || pin.is_displaced === false;
   }
 

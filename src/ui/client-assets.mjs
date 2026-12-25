@@ -52,6 +52,7 @@ import { getPinDetailsClientStateMembers } from './pin-details/client-state.mjs'
 import { getPinDetailsClientTelemetryMembers } from './pin-details/client-telemetry.mjs';
 import { getPinDetailsClientAttributionMembers } from './pin-details/client-attribution.mjs';
 import { getPinDetailsClientLedgerMembers } from './pin-details/client-ledger.mjs';
+import { getPinDetailsClientRankingsMembers } from './pin-details/client-rankings.mjs';
 import { getPinDetailsClientActionsMembers } from './pin-details/client-actions.mjs';
 import { getPinDetailsClientWatchlistDeleteMembers } from './pin-details/client-watchlist-delete.mjs';
 import { getPinDetailsClientCampaignsMembers } from './pin-details/client-campaigns.mjs';
@@ -251,6 +252,8 @@ ${getPinDetailsClientTelemetryMembers()},
 ${getPinDetailsClientAttributionMembers()},
 
 ${getPinDetailsClientLedgerMembers()},
+
+${getPinDetailsClientRankingsMembers()},
 
 ${getPinDetailsClientActionsMembers()},
 

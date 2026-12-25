@@ -49,28 +49,28 @@ export function getPinDetailsRelatedPinsHtml() {
               <div class="grid grid-cols-2 lg:grid-cols-5 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800 text-xs">
                 <div class="p-3.5">
                   <div class="pd-lbl">Extracted Pins</div>
-                  <div class="text-base font-bold font-mono tabular-nums pd-i mt-0.5" x-text="formatNumber(getRelatedSummary().total_extracted)"></div>
-                  <div class="text-[10px] font-mono tabular-nums pd-m mt-0.5" x-text="formatNumber(getRelatedSummary().tracked_count) + ' tracked'"></div>
+                  <div class="pd-kpi pd-i" x-text="formatNumber(getRelatedSummary().total_extracted)"></div>
+                  <div class="text-[10px] pd-n pd-m mt-0.5" x-text="formatNumber(getRelatedSummary().tracked_count) + ' tracked'"></div>
                 </div>
                 <div class="p-3.5">
                   <div class="pd-lbl">Filtered Match</div>
-                  <div class="text-base font-bold font-mono tabular-nums pd-i mt-0.5" x-text="formatNumber(_getRelatedEffectiveTotal())"></div>
-                  <div class="text-[10px] font-mono tabular-nums pd-m mt-0.5" x-text="hasActiveRelatedFilters() ? ('of ' + formatNumber(getRelatedSummary().total_extracted) + ' extracted') : 'All extracted shown'"></div>
+                  <div class="pd-kpi pd-i" x-text="formatNumber(_getRelatedEffectiveTotal())"></div>
+                  <div class="text-[10px] pd-n pd-m mt-0.5" x-text="hasActiveRelatedFilters() ? ('of ' + formatNumber(getRelatedSummary().total_extracted) + ' extracted') : 'All extracted shown'"></div>
                 </div>
                 <div class="p-3.5">
                   <div class="pd-lbl">Fresh Pins (&lt;= 30d)</div>
-                  <div class="text-base font-bold font-mono tabular-nums pd-i mt-0.5" x-text="formatNumber(getRelatedSummary().fresh_30d_count)"></div>
+                  <div class="pd-kpi pd-i" x-text="formatNumber(getRelatedSummary().fresh_30d_count)"></div>
                   <div class="text-[10px] pd-m mt-0.5">Published within 30d</div>
                 </div>
                 <div class="p-3.5">
                   <div class="pd-lbl">Linked Domains</div>
-                  <div class="text-base font-bold font-mono tabular-nums pd-i mt-0.5" x-text="formatNumber(getRelatedSummary().unique_domains_count)"></div>
-                  <div class="text-[10px] font-mono tabular-nums pd-m mt-0.5" x-text="formatNumber(getRelatedSummary().linked_count) + ' linked · ' + formatNumber(getRelatedSummary().linkless_count) + ' linkless'"></div>
+                  <div class="pd-kpi pd-i" x-text="formatNumber(getRelatedSummary().unique_domains_count)"></div>
+                  <div class="text-[10px] pd-n pd-m mt-0.5" x-text="formatNumber(getRelatedSummary().linked_count) + ' linked · ' + formatNumber(getRelatedSummary().linkless_count) + ' linkless'"></div>
                 </div>
                 <div class="col-span-2 lg:col-span-1 p-3.5">
                   <div class="pd-lbl">Top Velocity / Saves</div>
-                  <div class="text-base font-bold font-mono tabular-nums mt-0.5" :class="(getRelatedSummary().top_velocity != null && Number(getRelatedSummary().top_velocity) > 0) ? 'text-emerald-700 dark:text-emerald-400' : 'pd-i'" x-text="formatRelatedVelocity(getRelatedSummary().top_velocity)"></div>
-                  <div class="text-[10px] font-mono tabular-nums pd-m mt-0.5" x-text="formatNumber(getRelatedSummary().top_saves) + ' top saves'"></div>
+                  <div class="pd-kpi" :class="getSignedTextClass(getRelatedSummary().top_velocity,'pd-i')" x-text="formatRelatedVelocity(getRelatedSummary().top_velocity)"></div>
+                  <div class="text-[10px] pd-n pd-m mt-0.5" x-text="formatNumber(getRelatedSummary().top_saves) + ' top saves'"></div>
                 </div>
               </div>
             </div>
@@ -173,7 +173,7 @@ export function getPinDetailsRelatedPinsHtml() {
                 <div class="overflow-x-auto">
                   <table class="w-full text-left text-xs border-collapse">
                     <thead>
-                      <tr class="border-b pd-div bg-slate-50 dark:bg-slate-950/60 pd-m font-mono text-[10.5px] uppercase tracking-wider">
+                      <tr class="pd-th">
                         <th scope="col" class="py-3 px-3 w-9 text-center">
                           <input type="checkbox" :checked="areAllVisibleRelatedSelected()" @change="toggleSelectAllVisibleRelated()" :disabled="getPaginatedRelatedNodes().filter((n) => !isRelatedNodeTracked(n)).length === 0" aria-label="Select all visible untracked related pins" class="rounded border-slate-300 dark:border-slate-700 cursor-pointer disabled:opacity-40 pd-f" />
                         </th>
@@ -186,15 +186,15 @@ export function getPinDetailsRelatedPinsHtml() {
                         <th scope="col" class="py-3 px-4 text-right">Actions</th>
                       </tr>
                     </thead>
-                    <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                    <tbody class="pd-tb">
                       <template x-for="node in getPaginatedRelatedNodes()" :key="getRelatedNodeId(node)">
-                        <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition" :class="isRelatedNodeSelected(node) ? 'bg-slate-50/90 dark:bg-slate-800/40' : ''">
+                        <tr class="pd-tr" :class="isRelatedNodeSelected(node) ? 'bg-slate-50/90 dark:bg-slate-800/40' : ''">
                           <td class="py-2.5 px-3 text-center">
                             <input type="checkbox" :checked="isRelatedNodeSelected(node)" @change="toggleRelatedNodeSelection(node)" :disabled="isRelatedNodeTracked(node)" :aria-label="isRelatedNodeTracked(node) ? ('Already tracked pin ' + getRelatedNodeId(node)) : ('Select related pin ' + getRelatedNodeId(node))" class="rounded border-slate-300 dark:border-slate-700 cursor-pointer disabled:opacity-35 pd-f" />
                           </td>
                           <td class="py-2.5 px-4 max-w-[290px]">
                             <div class="flex items-center gap-2.5 min-w-0">
-                              <div class="w-8 h-10 rounded-md overflow-hidden shrink-0 border border-slate-200 dark:border-slate-700" :style="'background-color: ' + safeColor(node.dominant_color, '#e2e8f0')">
+                              <div class="w-8 h-10 rounded-md overflow-hidden shrink-0 border pd-div" :style="'background-color: ' + safeColor(node.dominant_color, '#e2e8f0')">
                                 <template x-if="node.image_url"><img :src="safeUrl(node.image_url)" :alt="decodeText(node.title || ('Pin ' + getRelatedNodeId(node)))" loading="lazy" class="w-full h-full object-cover" /></template>
                               </div>
                               <div class="min-w-0">
@@ -205,7 +205,7 @@ export function getPinDetailsRelatedPinsHtml() {
                               </div>
                             </div>
                           </td>
-                          <td class="py-2.5 px-4 font-mono text-[11px] whitespace-nowrap max-w-[170px]">
+                          <td class="pd-cell font-mono text-[11px] max-w-[170px]">
                             <template x-if="isRelatedNodeLinkless(node)">
                               <span class="pd-pill font-sans">Linkless</span>
                             </template>
@@ -216,13 +216,13 @@ export function getPinDetailsRelatedPinsHtml() {
                               <span class="pd-m block truncate" x-text="getRelatedNodeDomain(node) || '—'"></span>
                             </template>
                           </td>
-                          <td class="py-2.5 px-4 text-right font-mono tabular-nums font-semibold pd-i whitespace-nowrap" x-text="formatNumber(node.save_count)"></td>
-                          <td class="py-2.5 px-4 text-right font-mono tabular-nums pd-m whitespace-nowrap" x-text="formatNumber(node.repins ?? node.repin_count)"></td>
-                          <td class="py-2.5 px-4 text-right font-mono tabular-nums pd-m whitespace-nowrap" x-text="formatUniversalAge(node.pin_created_at || node.created_at_pinterest || node.age_days)"></td>
-                          <td class="py-2.5 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                            <span class="inline-flex px-1.5 py-0.5 rounded text-[11px] font-semibold" :class="(getRelatedNodeVelocity(node) !== null && getRelatedNodeVelocity(node) > 0) ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'pd-m'" :title="node.is_day1_baseline ? 'Day 1 baseline' : (node.velocity_source === 'verified_24h' ? 'Verified 24h velocity' : 'Awaiting 24h velocity baseline')" x-text="node.is_day1_baseline ? 'Day 1' : formatRelatedVelocity(getRelatedNodeVelocity(node))"></span>
+                          <td class="pd-cell text-right pd-n font-semibold pd-i" x-text="formatNumber(node.save_count)"></td>
+                          <td class="pd-cell text-right pd-n pd-m" x-text="formatNumber(node.repins ?? node.repin_count)"></td>
+                          <td class="pd-cell text-right pd-n pd-m" x-text="formatUniversalAge(node.pin_created_at || node.created_at_pinterest || node.age_days)"></td>
+                          <td class="pd-cell text-right pd-n">
+                            <span class="inline-flex px-1.5 py-0.5 rounded text-[11px] font-semibold" :class="node.is_day1_baseline ? 'pd-m' : getSignedPillClass(getRelatedNodeVelocity(node))" :title="node.is_day1_baseline ? 'Day 1 baseline' : (node.velocity_source === 'verified_24h' ? 'Verified 24h velocity' : 'Awaiting 24h velocity baseline')" x-text="node.is_day1_baseline ? 'Day 1' : formatRelatedVelocity(getRelatedNodeVelocity(node))"></span>
                           </td>
-                          <td class="py-2.5 px-4 text-right whitespace-nowrap">
+                          <td class="pd-cell text-right">
                             <template x-if="isRelatedNodeTracked(node)">
                               <div class="inline-flex items-center justify-end gap-1.5">
                                 <span class="pd-pill pd-ok font-mono max-w-[170px] truncate" :title="getRelatedNodeTrackedBadge(node)" x-text="getRelatedNodeTrackedBadge(node)"></span>
@@ -232,7 +232,7 @@ export function getPinDetailsRelatedPinsHtml() {
                             <template x-if="!isRelatedNodeTracked(node)">
                               <div class="inline-flex items-center justify-end gap-1.5">
                                 <a :href="'https://www.pinterest.com/pin/' + encodeURIComponent(getRelatedNodeId(node)) + '/'" target="_blank" rel="noopener noreferrer" aria-label="Open candidate pin on Pinterest" title="Open on Pinterest" class="pd-btn pd-f">Pinterest</a>
-                                <button type="button" @click="trackRelatedPin(node)" :disabled="isTrackingRelatedPin(getRelatedNodeId(node)) || isBulkTrackingRelated" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-[11px] font-semibold transition cursor-pointer disabled:opacity-50 pd-f" x-text="isTrackingRelatedPin(getRelatedNodeId(node)) ? 'Tracking...' : '+ Track'"></button>
+                                <button type="button" @click="trackRelatedPin(node)" :disabled="isTrackingRelatedPin(getRelatedNodeId(node)) || isBulkTrackingRelated" class="pd-btn pd-pri pd-f disabled:opacity-50" x-text="isTrackingRelatedPin(getRelatedNodeId(node)) ? 'Tracking...' : '+ Track'"></button>
                               </div>
                             </template>
                           </td>

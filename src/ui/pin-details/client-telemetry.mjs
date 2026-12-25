@@ -183,6 +183,50 @@ export function getPinDetailsClientTelemetryMembers() {
           return delta !== null && Number.isFinite(delta) && delta > 0;
         },
 
+        isNegative24hGain() {
+          if (this.isSingleDayBaseline()) return false;
+          const delta = this.computeTrue24hWindowDelta();
+          return delta !== null && Number.isFinite(delta) && delta < 0;
+        },
+
+        _signedDisplaySign(val, decimals = 1) {
+          if (val === null || val === undefined || typeof val === 'boolean' || (typeof val === 'string' && val.trim() === '')) return 0;
+          const n = Number(val);
+          if (!Number.isFinite(n)) return 0;
+          const d = Number.isInteger(decimals) && decimals >= 0 ? decimals : 1;
+          if (Number(Math.abs(n).toFixed(d)) === 0) return 0;
+          return n > 0 ? 1 : -1;
+        },
+
+        isNegativeMetric(val, decimals = 0) {
+          return this._signedDisplaySign(val, decimals) < 0;
+        },
+
+        getLive24hVelocitySign() {
+          return this._signedDisplaySign(this.getLive24hVelocityNum(), 1);
+        },
+
+        getSignedPillClass(val, neutral = 'pd-m', decimals = 1) {
+          const s = this._signedDisplaySign(val, decimals);
+          if (s > 0) return 'pd-pos-pill';
+          if (s < 0) return 'pd-neg-pill';
+          return neutral;
+        },
+
+        getSignedTextClass(val, neutral = 'pd-i', decimals = 1) {
+          const s = this._signedDisplaySign(val, decimals);
+          if (s > 0) return 'pd-pos';
+          if (s < 0) return 'pd-neg';
+          return neutral;
+        },
+
+        isAltTextMatchingDescription() {
+          const norm = (s) => this.decodeText(s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+          const alt = norm(this.dossier?.creative?.alt_text);
+          const desc = norm(this.dossier?.creative?.description);
+          return Boolean(alt && desc && alt === desc);
+        },
+
         formatLifetimeVelocityCaption() {
           const parseOpt = (v) => {
             if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return null;
@@ -236,13 +280,6 @@ export function getPinDetailsClientTelemetryMembers() {
           const highest = this.dossier?.dual_serp?.highest_rank;
           if (highest != null && Number(highest) > 0) return '#' + highest;
           return '—';
-        },
-
-        getSerpFootprintSummary() {
-          const ds = this.dossier?.dual_serp || {};
-          const active = Number(ds.active_count || 0);
-          const displaced = Number(ds.displaced_count || 0);
-          return 'Active: ' + active + ' · Displaced: ' + displaced;
         },
 
         totalComments() { return Number(this.latestSnapshot()?.comment_count ?? this.dossier?.creative?.comment_count ?? 0); },

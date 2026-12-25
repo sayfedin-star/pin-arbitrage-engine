@@ -231,6 +231,95 @@ export function getDomainsClientLeaderboardMembers() {
           this.loadDomains(true);
         },
 
+        getColumnSortDirection(col) {
+          const s = this.sortBy || 'visibility';
+          if (col === 'domain') {
+            if (s === 'domain_asc' || s === 'age_asc') return 'ascending';
+            if (s === 'domain_desc' || s === 'age_desc') return 'descending';
+            return 'none';
+          }
+          if (col === 'pins_count') {
+            return (s === 'pins_count' || s === 'multiplier') ? 'descending' : 'none';
+          }
+          if (col === 'visibility') {
+            if (s === 'visibility') return 'descending';
+            if (s === 'avg_rank') return 'ascending';
+            return 'none';
+          }
+          if (col === 'saves') {
+            return (s === 'saves' || s === 'velocity') ? 'descending' : 'none';
+          }
+          return 'none';
+        },
+
+        isSortColumnActive(col) {
+          return this.getColumnSortDirection(col) !== 'none';
+        },
+
+        getSortIndicator(col) {
+          const dir = this.getColumnSortDirection(col);
+          if (dir === 'ascending') return '\\u2191';
+          if (dir === 'descending') return '\\u2193';
+          return '';
+        },
+
+        getLeaderboardCountParts() {
+          const ext = Math.max(0, Number(this.overview?.total_domains || 0) || 0);
+          const tot = Math.max(0, Number(this.totalDomains || 0) || 0);
+          const linklessRowCount = this.domainTypeFilter === 'external' ? 0 : Math.max(0, tot - ext);
+          return { ext, tot, linklessRowCount };
+        },
+
+        getRankedDomainsKpiSubtitle() {
+          const { ext, linklessRowCount } = this.getLeaderboardCountParts();
+          if (ext > 0 && linklessRowCount > 0) {
+            return linklessRowCount === 1
+              ? 'External domains (+1 linkless group)'
+              : 'External domains (+' + this.formatNumber(linklessRowCount) + ' linkless groups)';
+          }
+          if (ext === 0 && linklessRowCount > 0) {
+            return linklessRowCount === 1
+              ? 'External domains (viewing 1 linkless group)'
+              : 'External domains (viewing ' + this.formatNumber(linklessRowCount) + ' linkless groups)';
+          }
+          if (linklessRowCount === 0 && this.domainTypeFilter === 'linkless') {
+            return 'External domains (0 linkless)';
+          }
+          return 'External domains (click to reset)';
+        },
+
+        getLeaderboardHeaderCountLabel() {
+          const { ext, tot, linklessRowCount } = this.getLeaderboardCountParts();
+          if (ext > 0 && linklessRowCount > 0) {
+            return '(' + this.formatNumber(ext) + ' external + ' + this.formatNumber(linklessRowCount) + ' linkless)';
+          }
+          if (ext === 0 && linklessRowCount > 0) {
+            return linklessRowCount === 1
+              ? '(1 linkless group)'
+              : '(' + this.formatNumber(linklessRowCount) + ' linkless groups)';
+          }
+          if (linklessRowCount === 0 && this.domainTypeFilter === 'linkless') {
+            return '(0 linkless)';
+          }
+          return '(' + this.formatNumber(this.domainTypeFilter === 'external' ? (ext || tot) : ext) + ' external)';
+        },
+
+        getLeaderboardFooterSummary() {
+          const { ext, tot, linklessRowCount } = this.getLeaderboardCountParts();
+          const start = tot > 0 ? Math.min(tot, ((this.currentPage - 1) * this.limit) + 1) : 0;
+          const end = Math.min(tot, this.currentPage * this.limit);
+          const base = 'Showing ' + this.formatNumber(start) + ' - ' + this.formatNumber(end) + ' of ' + this.formatNumber(tot);
+          if (ext > 0 && linklessRowCount > 0) {
+            return base + ' (' + this.formatNumber(ext) + ' external + ' + this.formatNumber(linklessRowCount) + ' linkless)';
+          }
+          if (ext === 0 && linklessRowCount > 0) {
+            return base + (linklessRowCount === 1
+              ? ' (1 linkless group)'
+              : ' (' + this.formatNumber(linklessRowCount) + ' linkless groups)');
+          }
+          return base;
+        },
+
         applySearch() {
           this.loadDomains(true);
         },

@@ -208,19 +208,20 @@ export function getPinDetailsLeftRailHtml() {
                   <button type="button" @click="kwShowAll = !kwShowAll" :aria-expanded="kwShowAll ? 'true' : 'false'" class="text-[10.5px] font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white underline cursor-pointer pd-f rounded px-1" x-text="kwShowAll ? 'See less' : 'See more'"></button>
                 </template>
               </div>
-              <div class="flex flex-wrap gap-1">
-                <template x-for="kw in (dossier?.dual_serp?.ranking_keywords || []).slice(0, kwShowAll ? 999 : 2)" :key="kw.keyword_id || kw.keyword">
-                  <a :href="buildKeywordHref(kw.keyword)" :title="getSerpPresenceTooltip(kw)" class="pd-btn pd-btn-m pd-f text-[10.5px] font-normal max-w-full flex-wrap text-left">
+              <div class="flex flex-wrap gap-1" :class="kwShowAll ? 'max-h-56 overflow-y-auto overscroll-contain pr-1' : ''">
+                <template x-for="kw in (kwShowAll ? (dossier?.dual_serp?.ranking_keywords || []) : (dossier?.dual_serp?.ranking_keywords || []).slice(0, 2))" :key="kw.keyword_id || kw.keyword">
+                  <a :href="buildKeywordHref(kw.keyword)" :title="getSerpPresenceTooltip(kw)" class="pd-btn pd-f text-[10.5px] font-normal max-w-full flex-wrap text-left" :class="isKeywordInGrace(kw) ? 'pd-hold' : 'pd-btn-m'">
                     <span class="break-words" x-text="decodeText(kw.keyword)"></span>
                     <template x-if="isKeywordDisplacedOrUnranked(kw)">
                       <span class="pd-pill font-mono text-[9.5px] uppercase shrink-0" x-text="formatSerpPresenceLabel(kw)"></span>
                     </template>
                     <template x-if="!isKeywordDisplacedOrUnranked(kw) || formatKeywordWasRank(kw)">
-                      <span class="font-mono tabular-nums font-semibold pd-i shrink-0" x-text="formatKeywordRankBadge(kw)"></span>
+                      <span class="font-mono tabular-nums font-semibold shrink-0" :class="isKeywordInGrace(kw) ? '' : 'pd-i'" x-text="formatKeywordRankBadge(kw)"></span>
                     </template>
                   </a>
                 </template>
               </div>
+              <button type="button" @click="jumpToSerpRankingsTab()" class="text-[10.5px] font-semibold pd-m hover:underline cursor-pointer pd-f rounded whitespace-nowrap">Open full SERP table &rarr;</button>
             </div>
           </template>
 

@@ -14,16 +14,24 @@ const THRESHOLD_INPUT = 'pae-input pae-num w-full bg-slate-50 dark:bg-slate-950 
 const SEG_BTN = 'px-2.5 py-1 rounded-lg font-medium transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500';
 const SEG_ON = 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold shadow-2xs';
 const SEG_OFF = 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100';
-const SORT_TH = 'py-3 px-4 font-semibold cursor-pointer hover:text-slate-900 dark:hover:text-slate-100 transition-colors';
+const SORT_TH = 'py-3 px-4 font-semibold';
+const SORT_TH_BTN = 'inline-flex items-center gap-1 uppercase cursor-pointer hover:text-slate-900 dark:hover:text-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded';
+const SORT_TH_ACTIVE = 'text-slate-900 dark:text-slate-100 font-bold';
+const LINKLESS_BADGE_ACTIVE = 'border-slate-900 dark:border-slate-100 ring-1 ring-slate-900/15 dark:ring-slate-100/20 bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold';
 
 function renderDomainTypeBtn(key, label, title = '') {
   return `<button type="button" @click="setDomainTypeFilter('${key}')" :aria-pressed="domainTypeFilter === '${key}'" class="${SEG_BTN}" :class="domainTypeFilter === '${key}' ? '${SEG_ON}' : '${SEG_OFF}'"${title ? ` title="${title}"` : ''}>${label}</button>`;
 }
 
-function renderFilterSelect(model, ariaLabel, changeExpr, options, activeExpr = '') {
+function renderFilterSelect(model, ariaLabel, changeExpr, options, activeExpr = '', wrapClass = '') {
   const clsAttr = activeExpr ? ` :class="${activeExpr} ? 'border-slate-900 dark:border-slate-100' : ''"` : '';
+  const wrapAttr = wrapClass ? ` class="${wrapClass}"` : '';
   const optsHtml = options.map(([val, text]) => `<option value="${val}">${text}</option>`).join('');
-  return `<div><select x-model="${model}" aria-label="${ariaLabel}" @change="${changeExpr}" class="${FILTER_SEL}"${clsAttr}>${optsHtml}</select></div>`;
+  return `<div${wrapAttr}><select x-model="${model}" aria-label="${ariaLabel}" @change="${changeExpr}" class="${FILTER_SEL}"${clsAttr}>${optsHtml}</select></div>`;
+}
+
+function renderSortableTh(col, label) {
+  return `<th scope="col" :aria-sort="getColumnSortDirection('${col}')" class="${SORT_TH}" :class="isSortColumnActive('${col}') ? '${SORT_TH_ACTIVE}' : ''"><button type="button" @click="toggleSortColumn('${col}')" class="${SORT_TH_BTN}"><span>${label}</span><span x-show="isSortColumnActive('${col}')" class="text-xs font-bold leading-none" aria-hidden="true" x-text="getSortIndicator('${col}')"></span></button></th>`;
 }
 
 function renderThresholdInput({ model, ariaLabel, placeholder, inputmode, clearFn, clearAriaLabel, activeExpr }) {
@@ -39,7 +47,7 @@ function renderDomainsLeaderboardControlsHtml() {
       <div @click="resetFilters()" role="button" tabindex="0" @keydown.enter.prevent="resetFilters()" @keydown.space.prevent="resetFilters()" class="${KPI_INTERACTIVE}" :class="!hasActiveFilters() ? '${ACTIVE_RING}' : '${INACTIVE_BORDER}'" title="Reset filters and view all domains">
         <div class="flex items-center justify-between pae-muted"><span class="text-[10px] pae-num uppercase tracking-wider font-semibold">Ranked Domains</span>${renderIcon('globe', 'w-3.5 h-3.5 shrink-0')}</div>
         <span class="text-2xl font-bold pae-num pae-text" x-text="formatNumber(overview.total_domains)">0</span>
-        <span class="text-[11px] pae-muted">Indexed domains (click to reset)</span>
+        <span class="text-[11px] pae-muted" x-text="getRankedDomainsKpiSubtitle()">External domains (click to reset)</span>
       </div>
 
       <div class="pae-card p-4 flex flex-col gap-1">
@@ -61,7 +69,7 @@ function renderDomainsLeaderboardControlsHtml() {
       </div>
     </div>
 
-    <!-- 2-TIER CALM SLATE CONTROL BAR -->
+    <!-- CALM SLATE CONTROL BAR -->
     <div class="pae-card p-3 flex flex-col gap-2.5">
       <div class="flex items-center justify-between flex-wrap gap-2">
         <div class="flex items-center gap-2 flex-wrap">
@@ -78,18 +86,19 @@ function renderDomainsLeaderboardControlsHtml() {
         </div>
 
         <div class="flex items-center gap-2">
-          <button type="button" @click="downloadDomainsCsv()" :disabled="exportingCsv || loading" class="pae-btn px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 font-semibold disabled:opacity-50" title="Export up to 10,000 matching domains to CSV">
+          <button type="button" @click="downloadDomainsCsv()" :disabled="exportingCsv || loading" class="pae-btn px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 font-semibold disabled:opacity-50" title="Export up to 2,000 matching domains to CSV">
             ${renderIcon('download', 'w-3.5 h-3.5 pae-muted')}
             <span x-text="exportingCsv ? 'Exporting...' : 'Export CSV'">Export CSV</span>
           </button>
-          <button type="button" @click="refreshDomains()" :disabled="refreshingRollup || loading" class="pae-btn-pri px-3 py-1.5 rounded-lg disabled:opacity-50">
+          <button x-show="!scopedFolderId" type="button" @click="refreshDomains()" :disabled="refreshingRollup || loading" class="pae-btn-pri px-3 py-1.5 rounded-lg disabled:opacity-50">
             ${renderIcon('refresh-cw', 'w-3.5 h-3.5', `:class="(refreshingRollup || loading) ? 'animate-spin' : ''"`)}
             <span x-text="refreshingRollup ? 'Refreshing...' : 'Refresh'">Refresh</span>
           </button>
         </div>
       </div>
 
-      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 items-center" :class="scopedFolderId ? 'lg:grid-cols-7' : 'lg:grid-cols-4'">
+      <!-- Row 1: Metadata Filters -->
+      <div class="grid gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 items-center" :class="scopedFolderId ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2 sm:grid-cols-4'">
         ${renderFilterSelect('selectedAdNetwork', 'Filter by ad network', 'loadDomains(true)', [
           ['all', 'All Ad Networks'], ['raptive', 'Raptive'], ['mediavine', 'Mediavine'], ['journey', 'Journey'],
           ['ezoic', 'Ezoic'], ['hbagency', 'HBAgency'], ['adsense', 'AdSense'], ['affiliate_only', 'Affiliate Only'],
@@ -111,33 +120,47 @@ function renderDomainsLeaderboardControlsHtml() {
           ['all', 'Any Rank'], ['top3', 'Top 3'], ['top5', 'Top 5'], ['top10', 'Top 10'], ['top20', 'Top 20'],
           ['displaced', 'Displaced'], ['bleeding', 'Decaying (30%+)']
         ], "rankFilter !== 'all'")}
-        ${renderThresholdInput({
-          model: 'minSaves',
-          ariaLabel: 'Minimum saves',
-          placeholder: 'Min Saves',
-          inputmode: 'numeric',
-          clearFn: 'clearMinSaves',
-          clearAriaLabel: 'Clear minimum saves',
-          activeExpr: 'hasMinSavesFilter()'
-        })}
-        ${renderThresholdInput({
-          model: 'minVelocity',
-          ariaLabel: 'Minimum daily velocity',
-          placeholder: 'Min +/d',
-          inputmode: 'decimal',
-          clearFn: 'clearMinVelocity',
-          clearAriaLabel: 'Clear minimum daily velocity',
-          activeExpr: 'hasMinVelocityFilter()'
-        })}
-        ${renderFilterSelect('sortBy', 'Sort domains by', 'loadDomains(true)', [
-          ['visibility', 'Sort: Visibility'], ['age_asc', 'Sort: Youngest'], ['pins_count', 'Sort: Pins'], ['saves', 'Sort: Saves'],
-          ['velocity', 'Sort: Total Daily Velocity'], ['avg_rank', 'Sort: Best Rank'], ['multiplier', 'Sort: Multiplier'],
-          ['domain_asc', 'Sort: Domain (A-Z)'], ['domain_desc', 'Sort: Domain (Z-A)']
-        ])}
-        <div class="flex items-center justify-between gap-1.5">
-          <button @click="setLogicMode(logicMode === 'and' ? 'or' : 'and')" type="button" class="px-2.5 py-1.5 rounded-lg text-[10px] pae-num font-bold transition border cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" :class="logicMode === 'and' ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700'" :title="'Filter match logic: ' + logicMode.toUpperCase() + '. Click to switch.'"><span x-text="logicMode.toUpperCase()">AND</span></button>
+      </div>
+
+      <!-- Row 2: Threshold Group + Sort + Clear Filters -->
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+        <div role="group" aria-label="Saves and daily velocity threshold filters" class="flex items-center gap-1.5 flex-1 min-w-0 max-w-xl">
+          <div class="flex-1 min-w-0">
+            ${renderThresholdInput({
+              model: 'minSaves',
+              ariaLabel: 'Minimum saves',
+              placeholder: 'Min Saves',
+              inputmode: 'numeric',
+              clearFn: 'clearMinSaves',
+              clearAriaLabel: 'Clear minimum saves',
+              activeExpr: 'hasMinSavesFilter()'
+            })}
+          </div>
+          <button @click="setLogicMode(logicMode === 'and' ? 'or' : 'and')" type="button" :aria-pressed="logicMode === 'or'" aria-label="Toggle filter match logic between AND and OR" class="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[10px] pae-num font-bold transition border cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" :class="logicMode === 'and' ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700'" :title="'Filter match logic: ' + logicMode.toUpperCase() + '. Click to switch between matching ALL filters (AND) or ANY filter (OR).'"><span class="font-medium opacity-75">Match:</span><span x-text="logicMode.toUpperCase()">AND</span></button>
+          <div class="flex-1 min-w-0">
+            ${renderThresholdInput({
+              model: 'minVelocity',
+              ariaLabel: 'Minimum daily velocity',
+              placeholder: 'Min +/d',
+              inputmode: 'decimal',
+              clearFn: 'clearMinVelocity',
+              clearAriaLabel: 'Clear minimum daily velocity',
+              activeExpr: 'hasMinVelocityFilter()'
+            })}
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0">
+          ${renderFilterSelect('sortBy', 'Sort domains by', 'loadDomains(true)', [
+            ['visibility', 'Sort: Visibility'], ['age_asc', 'Sort: Youngest'], ['pins_count', 'Sort: Pins'], ['saves', 'Sort: Saves'],
+            ['velocity', 'Sort: Total Daily Velocity'], ['avg_rank', 'Sort: Best Rank'], ['multiplier', 'Sort: Multiplier'],
+            ['domain_asc', 'Sort: Domain (A-Z)'], ['domain_desc', 'Sort: Domain (Z-A)']
+          ], '', 'w-full sm:w-52')}
           <template x-if="hasActiveFilters()">
-            <button type="button" @click="resetFilters()" class="text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white underline pae-num cursor-pointer">Reset</button>
+            <button type="button" @click="resetFilters()" class="pae-btn px-2.5 py-1.5 rounded-lg text-xs font-semibold shrink-0 cursor-pointer" title="Clear all active filters">
+              ${renderIcon('x', 'w-3 h-3 pae-muted')}
+              <span>Clear filters</span>
+            </button>
           </template>
         </div>
       </div>
@@ -156,11 +179,11 @@ ${renderDomainsLeaderboardControlsHtml()}
         <div class="flex items-center gap-2">
           ${renderIcon('trophy', 'w-4 h-4 pae-muted shrink-0')}
           <h2 class="text-sm font-bold pae-text tracking-tight">Domain Leaderboard</h2>
-          <span class="text-xs pae-muted pae-num" x-text="'(' + formatNumber(totalDomains) + ' matching)'"></span>
+          <span class="text-xs pae-muted pae-num" x-text="getLeaderboardHeaderCountLabel()"></span>
         </div>
         <div class="flex items-center gap-2 flex-wrap">
-          <template x-if="linklessSummary && Number(linklessSummary.total_pins ?? linklessSummary.pin_count ?? 0) > 0 && domainTypeFilter !== 'linkless'">
-            <button type="button" @click="setDomainTypeFilter('linkless')" class="pae-badge px-2.5 py-1 rounded-lg text-[11px] pae-num hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer inline-flex items-center gap-1.5" title="Filter to organic linkless uploads (Uploaded by user)">
+          <template x-if="linklessSummary && Number(linklessSummary.total_pins ?? linklessSummary.pin_count ?? 0) > 0">
+            <button type="button" @click="setDomainTypeFilter(domainTypeFilter === 'linkless' ? 'all' : 'linkless')" :aria-pressed="domainTypeFilter === 'linkless'" class="pae-badge px-2.5 py-1 rounded-lg text-[11px] pae-num transition cursor-pointer inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" :class="domainTypeFilter === 'linkless' ? '${LINKLESS_BADGE_ACTIVE}' : 'hover:bg-slate-200 dark:hover:bg-slate-700'" :title="domainTypeFilter === 'linkless' ? 'Showing organic linkless uploads (click to show all domains)' : 'Filter to organic linkless uploads (Uploaded by user)'">
               ${renderIcon('layers', 'w-3 h-3 shrink-0')}
               <span x-text="'Uploaded by user · ' + formatNumber(linklessSummary.total_pins ?? linklessSummary.pin_count) + ' linkless pins'"></span>
             </button>
@@ -173,11 +196,11 @@ ${renderDomainsLeaderboardControlsHtml()}
         <table class="w-full text-left text-xs border-collapse min-w-[980px]">
           <thead>
             <tr class="bg-slate-50 dark:bg-slate-950/60 pae-muted border-b pae-border pae-num text-[11px] uppercase select-none">
-              <th @click="toggleSortColumn('domain')" role="button" tabindex="0" @keydown.enter.prevent="toggleSortColumn('domain')" @keydown.space.prevent="toggleSortColumn('domain')" class="${SORT_TH}"><span># &amp; Domain</span><span x-show="sortBy === 'domain_asc' || sortBy === 'domain_desc'" class="ml-1" x-text="sortBy === 'domain_asc' ? 'ASC' : 'DESC'"></span></th>
-              <th class="py-3 px-4 font-semibold">Ad Network</th>
-              <th @click="toggleSortColumn('pins_count')" role="button" tabindex="0" @keydown.enter.prevent="toggleSortColumn('pins_count')" @keydown.space.prevent="toggleSortColumn('pins_count')" class="${SORT_TH}">Pins &amp; Multiplier</th>
-              <th @click="toggleSortColumn('visibility')" role="button" tabindex="0" @keydown.enter.prevent="toggleSortColumn('visibility')" @keydown.space.prevent="toggleSortColumn('visibility')" class="${SORT_TH}">SERP Distribution</th>
-              <th @click="toggleSortColumn('saves')" role="button" tabindex="0" @keydown.enter.prevent="toggleSortColumn('saves')" @keydown.space.prevent="toggleSortColumn('saves')" class="${SORT_TH}">Saves &amp; Total Daily Velocity</th>
+              ${renderSortableTh('domain', '# &amp; Domain')}
+              <th scope="col" class="py-3 px-4 font-semibold">Ad Network</th>
+              ${renderSortableTh('pins_count', 'Pins &amp; Multiplier')}
+              ${renderSortableTh('visibility', 'SERP Distribution')}
+              ${renderSortableTh('saves', 'Saves &amp; Total Daily Velocity')}
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100 dark:divide-slate-800/80 text-slate-700 dark:text-slate-200">
@@ -213,12 +236,7 @@ ${getDomainsLeaderboardRowHtml()}
 
       <div class="px-5 py-3.5 border-t pae-border flex items-center justify-between flex-wrap gap-2 text-xs pae-muted">
         <div class="flex items-center gap-3 pae-num">
-          <div class="flex items-center gap-2">
-            <span>Showing</span>
-            <span class="font-bold pae-text" x-text="(totalDomains > 0 ? Math.min(totalDomains, ((currentPage - 1) * limit) + 1) : 0) + ' - ' + Math.min(totalDomains, currentPage * limit)"></span>
-            <span>of</span>
-            <span class="font-bold pae-text" x-text="formatNumber(totalDomains)"></span>
-          </div>
+          <span class="font-medium text-slate-700 dark:text-slate-300" x-text="getLeaderboardFooterSummary()">Showing 0 - 0 of 0</span>
           <select x-model.number="limit" @change="setDomainsPageSize($event.target.value)" aria-label="Rows per page" class="pae-input py-1 px-2 rounded-lg text-[11px] bg-slate-50 dark:bg-slate-950 cursor-pointer">
             <option :value="10">10 / page</option>
             <option :value="25">25 / page</option>

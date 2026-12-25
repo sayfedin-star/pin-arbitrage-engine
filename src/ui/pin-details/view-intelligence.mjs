@@ -23,7 +23,7 @@ function renderIntelligenceSeoAndReactionsRow() {
   const reactionCellsHtml = REACTION_CELLS.map(([icon, key, label]) => `
                     <div class="py-2.5 px-1.5">
                       ${renderIcon(icon, 'w-3.5 h-3.5 mx-auto pd-m')}
-                      <div class="font-mono tabular-nums font-bold pd-i text-xs mt-1" x-text="getReactionCount('${key}')"></div>
+                      <div class="pd-n font-bold pd-i text-xs mt-1" x-text="getReactionCount('${key}')"></div>
                       <div class="text-[9.5px] uppercase tracking-wider pd-m">${label}</div>
                     </div>`).join('');
 
@@ -109,9 +109,6 @@ function renderIntelligenceSeoAndReactionsRow() {
               <div class="space-y-3">
                 <div class="flex items-center justify-between gap-2 border-b pd-div pb-2">
                   <span class="pd-lbl">Engagement &amp; Reactions</span>
-                  <template x-if="dossier?.creative?.pin_share_of_article_saves != null">
-                    <span class="pd-pill pd-ok font-mono tabular-nums text-[10px]" x-text="formatNon100Pct(dossier.creative.pin_share_of_article_saves, dossier?.creative?.save_count, dossier?.creative?.url_global_saves) + ' Share of Article Saves'"></span>
-                  </template>
                 </div>
 
                 <div class="pd-well overflow-hidden">
@@ -137,7 +134,7 @@ export function getPinDetailsIntelligenceHtml() {
     ['Impressions', 'impressions', 'delta_views_24h'],
     ['Followers', 'follower_count', 'delta_followers_24h'],
     ['Total pins', 'total_pins', 'delta_pins_24h']
-  ].map(([lbl, key, dk]) => `<div class="p-3"><div class="pd-lbl">${lbl}</div><div class="text-base font-bold font-mono tabular-nums pd-i mt-0.5" x-text="formatCreatorMetric(dossier?.creator_summary?.${key})"></div><div class="text-[10.5px] font-mono tabular-nums mt-0.5" :class="(dossier?.creator_summary?.${dk}||0)>0?'pd-pos':'pd-m'" x-text="formatSignedDelta(dossier?.creator_summary?.${dk},' 24h')"></div></div>`).join('');
+  ].map(([lbl, key, dk]) => `<div class="p-3"><div class="pd-lbl">${lbl}</div><div class="pd-kpi pd-i" x-text="formatCreatorMetric(dossier?.creator_summary?.${key})"></div><div class="text-[10.5px] pd-n mt-0.5" :class="getSignedTextClass(dossier?.creator_summary?.${dk},'pd-m')" x-text="formatSignedDelta(dossier?.creator_summary?.${dk},' 24h')"></div></div>`).join('');
 
   const savedByCardHtml = renderCreatorAttributionCard({
     roleLabel: 'Saved by',
@@ -259,7 +256,7 @@ export function getPinDetailsIntelligenceHtml() {
                   <div class="flex items-center justify-between gap-2 flex-wrap text-[11px] font-mono tabular-nums pd-m pt-1 border-t pd-div">
                     <span>Workspace pins: <strong class="pd-i" x-text="formatNumber(dossier?.creator_summary?.workspace_held_pins ?? 0)"></strong> held · <strong class="pd-i" x-text="formatNumber(dossier?.creator_summary?.workspace_tracked_pins ?? 0)"></strong> tracked</span>
                     <span class="flex items-center gap-3 flex-wrap">
-                      <template x-if="dossier?.creator_summary?.pin_saves_velocity_24h != null"><span>24h Vel: <strong class="pd-i" x-text="formatNumber(dossier.creator_summary.pin_saves_velocity_24h) + '/d'"></strong></span></template>
+                      <template x-if="dossier?.creator_summary?.pin_saves_velocity_24h != null"><span>24h Vel: <strong :class="getSignedTextClass(dossier.creator_summary.pin_saves_velocity_24h,'pd-i')" x-text="formatVelocity(dossier.creator_summary.pin_saves_velocity_24h)"></strong></span></template>
                       <template x-if="dossier?.creator_summary?.total_boards != null"><span>Boards: <strong class="pd-i" x-text="formatNumber(dossier.creator_summary.total_boards)"></strong></span></template>
                       <template x-if="dossier?.creator_summary?.following_count != null"><span>Following: <strong class="pd-i" x-text="formatNumber(dossier.creator_summary.following_count)"></strong></span></template>
                     </span>
@@ -291,21 +288,21 @@ export function getPinDetailsIntelligenceHtml() {
 
               <template x-if="!dossier?.domain_summary?.is_linkless">
                 <div class="space-y-3.5">
-                  <div class="flex items-start justify-between gap-2 flex-wrap">
-                    <div class="min-w-0">
+                  <div class="space-y-2 border-b pd-div pb-2.5">
+                    <div class="flex items-center justify-between gap-2 flex-wrap">
                       <div class="flex items-center gap-1.5 flex-wrap">
                         <span class="pd-lbl">Domain Intelligence</span>
                         <template x-if="getOfficialDomainOwner()"><span class="pd-pill pd-ok">Claimed</span></template>
                         <template x-if="isPinDomainSharedHost()"><span class="pd-pill">Shared Platform</span></template>
                       </div>
-                      <a :href="getDomainProfileUrl()" :target="hasDomainDossier() ? null : '_blank'" :rel="hasDomainDossier() ? null : 'noopener noreferrer'" class="text-sm font-bold font-mono pd-i hover:underline block truncate mt-0.5" :title="hasDomainDossier() ? ('Open Domain Studio for ' + getPinDomain()) : ('Visit ' + getPinDomain())" x-text="dossier?.domain_summary?.clean_domain || getPinDomain()"></a>
+                      <div class="flex items-center gap-1.5 shrink-0">
+                        <button type="button" data-testid="domain-enrich-action" @click="enrichPinDomain(Boolean(dossier?.domain_summary?.facts))" :disabled="isEnrichingDomain" :title="dossier?.domain_summary?.facts ? 'Refresh WHOIS and ads.txt facts' : 'Enrich domain WHOIS and ads.txt facts'" class="pd-btn pd-btn-m pd-f whitespace-nowrap disabled:opacity-50" x-text="isEnrichingDomain ? 'Enriching...' : (dossier?.domain_summary?.facts ? 'Refresh' : 'Enrich')"></button>
+                        <button type="button" @click="toggleDomainWatchlist(getPinDomain())" :disabled="isDomainWatchlistBusy" :aria-pressed="isDomainWatchlisted ? 'true' : 'false'" :class="isDomainWatchlisted ? 'pd-pri' : 'pd-btn-m'" class="pd-btn pd-f whitespace-nowrap disabled:opacity-50" x-text="isDomainWatchlistBusy ? 'Saving...' : (isDomainWatchlisted ? 'Watching' : '+ Watchlist')"></button>
+                        <template x-if="hasDomainDossier()"><a :href="getDomainProfileUrl()" class="pd-btn pd-f whitespace-nowrap"><span>Studio</span>${renderIcon('external-link', 'w-3 h-3 shrink-0')}</a></template>
+                        <template x-if="!hasDomainDossier()"><a :href="getExternalDomainUrl()" target="_blank" rel="noopener noreferrer" class="pd-btn pd-f whitespace-nowrap" title="Visit external destination"><span>Visit</span>${renderIcon('external-link', 'w-3 h-3 shrink-0')}</a></template>
+                      </div>
                     </div>
-                    <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
-                      <button type="button" data-testid="domain-enrich-action" @click="enrichPinDomain(Boolean(dossier?.domain_summary?.facts))" :disabled="isEnrichingDomain" :title="dossier?.domain_summary?.facts ? 'Refresh WHOIS and ads.txt facts' : 'Enrich domain WHOIS and ads.txt facts'" class="pd-btn pd-btn-m pd-f disabled:opacity-50" x-text="isEnrichingDomain ? 'Enriching...' : (dossier?.domain_summary?.facts ? 'Refresh' : 'Enrich')"></button>
-                      <button type="button" @click="toggleDomainWatchlist(getPinDomain())" :disabled="isDomainWatchlistBusy" :aria-pressed="isDomainWatchlisted ? 'true' : 'false'" :class="isDomainWatchlisted ? 'pd-pri' : 'pd-btn-m'" class="pd-btn pd-f disabled:opacity-50" x-text="isDomainWatchlistBusy ? 'Saving...' : (isDomainWatchlisted ? 'Watching' : '+ Watchlist')"></button>
-                      <template x-if="hasDomainDossier()"><a :href="getDomainProfileUrl()" class="pd-btn pd-f"><span>Studio</span>${renderIcon('external-link', 'w-3 h-3 shrink-0')}</a></template>
-                      <template x-if="!hasDomainDossier()"><a :href="getExternalDomainUrl()" target="_blank" rel="noopener noreferrer" class="pd-btn pd-f" title="Visit external destination"><span>Visit</span>${renderIcon('external-link', 'w-3 h-3 shrink-0')}</a></template>
-                    </div>
+                    <a :href="getDomainProfileUrl()" :target="hasDomainDossier() ? null : '_blank'" :rel="hasDomainDossier() ? null : 'noopener noreferrer'" class="text-sm font-bold font-mono pd-i hover:underline block truncate" :title="hasDomainDossier() ? ('Open Domain Studio for ' + getPinDomain()) : ('Visit ' + getPinDomain())" x-text="dossier?.domain_summary?.clean_domain || getPinDomain()"></a>
                   </div>
 
                   <template x-if="dossier?.creative?.destination_url || dossier?.creative?.url_global_saves != null">
@@ -329,7 +326,7 @@ export function getPinDetailsIntelligenceHtml() {
                     <div class="grid grid-cols-3 divide-x divide-slate-200 dark:divide-slate-800">
                       <div class="p-2.5"><div class="pd-lbl">WS Pins</div><div class="text-sm font-bold font-mono tabular-nums pd-i mt-0.5" x-text="formatNumber(dossier?.domain_summary?.total_pins)"></div></div>
                       <div class="p-2.5"><div class="pd-lbl">Active SERP</div><div class="text-sm font-bold font-mono tabular-nums pd-i mt-0.5" x-text="formatNumber(dossier?.domain_summary?.active_serp_pins)"></div></div>
-                      <div class="p-2.5"><div class="pd-lbl">Saves/d</div><div class="text-sm font-bold font-mono tabular-nums pd-i mt-0.5" x-text="dossier?.domain_summary?.daily_saves_velocity != null ? formatNumber(dossier.domain_summary.daily_saves_velocity) : '—'"></div></div>
+                      <div class="p-2.5"><div class="pd-lbl">Saves/d</div><div class="text-sm font-bold font-mono tabular-nums mt-0.5" :class="isNegativeMetric(dossier?.domain_summary?.daily_saves_velocity, 0) ? 'pd-neg' : 'pd-i'" x-text="dossier?.domain_summary?.daily_saves_velocity != null ? formatNumber(dossier.domain_summary.daily_saves_velocity) : '—'"></div></div>
                     </div>
                   </div>
 
