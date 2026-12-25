@@ -239,5 +239,74 @@ export function getPinDetailsClientTaxonomyMembers() {
             return Number(this.dossier.seo.total_search_volume || 0);
           }
           return this.filteredAnnotationsIntelRows().reduce((acc, r) => acc + (this._pinTaxParseVol(r?.search_volume) ?? 0), 0);
+        },
+
+        _pinTaxMatchesCombo(item, st) {
+          if (!item || typeof item !== 'object') return false;
+          const keys = st?.activeTermKeys;
+          const slugs = st?.activeTermSlugs;
+          const hasKeys = Boolean(keys && keys.size > 0);
+          const hasSlugs = Boolean(slugs && slugs.size > 0);
+          if (!hasKeys && !hasSlugs) return true;
+          const rawSlugs = Array.isArray(item.slugs) ? item.slugs : [];
+          for (const s of rawSlugs) {
+            const clean = String(s || '').trim().toLowerCase();
+            if (clean && hasSlugs && slugs.has(clean)) return true;
+          }
+          const rawTags = Array.isArray(item.tags) ? item.tags : [];
+          for (const t of rawTags) {
+            const dec = this.decodeText(t || '').trim();
+            if (!dec) continue;
+            if (hasKeys && keys.has(dec.toLowerCase())) return true;
+            if (hasSlugs && slugs.has(this._pinTaxSlug(dec))) return true;
+          }
+          return false;
+        },
+
+        totalWinningTagCombosCount() {
+          return (this.dossier?.seo?.winning_tag_pairs || []).length + (this.dossier?.seo?.winning_tag_triplets || []).length;
+        },
+
+        filteredWinningTagPairs() {
+          void this.pinTaxFilterVersion;
+          const list = Array.isArray(this.dossier?.seo?.winning_tag_pairs) ? this.dossier.seo.winning_tag_pairs : [];
+          if (!String(this.pinTaxTreeFilter || '').trim()) return list;
+          const st = this._pinTaxGetStore();
+          return list.filter((item) => this._pinTaxMatchesCombo(item, st));
+        },
+
+        filteredWinningTagTriplets() {
+          void this.pinTaxFilterVersion;
+          const list = Array.isArray(this.dossier?.seo?.winning_tag_triplets) ? this.dossier.seo.winning_tag_triplets : [];
+          if (!String(this.pinTaxTreeFilter || '').trim()) return list;
+          const st = this._pinTaxGetStore();
+          return list.filter((item) => this._pinTaxMatchesCombo(item, st));
+        },
+
+        isWinningCombosFiltered() {
+          void this.pinTaxFilterVersion;
+          if (!String(this.pinTaxTreeFilter || '').trim()) return false;
+          const fil = this.filteredWinningTagPairs().length + this.filteredWinningTagTriplets().length;
+          return fil < this.totalWinningTagCombosCount();
+        },
+
+        formatWinningCombosSummary() {
+          void this.pinTaxFilterVersion;
+          const totP = (this.dossier?.seo?.winning_tag_pairs || []).length;
+          const totT = (this.dossier?.seo?.winning_tag_triplets || []).length;
+          const tot = totP + totT;
+          const filP = this.filteredWinningTagPairs().length;
+          const filT = this.filteredWinningTagTriplets().length;
+          const fil = filP + filT;
+          if (this.pinTaxTreeFilter && fil < tot) {
+            const sub = [];
+            if (filP > 0) sub.push(filP + (filP === 1 ? ' pair' : ' pairs'));
+            if (filT > 0) sub.push(filT + (filT === 1 ? ' triplet' : ' triplets'));
+            return fil + ' / ' + tot + (sub.length ? (' · ' + sub.join(' · ')) : '');
+          }
+          const parts = [];
+          if (totP > 0) parts.push(totP + (totP === 1 ? ' pair' : ' pairs'));
+          if (totT > 0) parts.push(totT + (totT === 1 ? ' triplet' : ' triplets'));
+          return parts.join(' · ') || '0 combos';
         }`;
 }

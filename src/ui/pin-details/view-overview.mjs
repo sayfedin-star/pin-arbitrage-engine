@@ -29,17 +29,25 @@ export function getPinDetailsOverviewHtml() {
           </template>
         </div>
 
-        <!-- SEO Alt-Text Row -->
+        <!-- SEO Alt-Text Row (Smart-Collapsed When Verbatim Duplicate of Description) -->
         <template x-if="dossier?.creative?.alt_text">
-          <div class="pae-panel p-3.5 flex items-start justify-between gap-3 text-xs">
-            <div class="space-y-1 min-w-0">
-              <div class="pae-th text-[10px]">Image Alt-Text</div>
-              <p class="text-slate-700 dark:text-slate-200 font-sans leading-relaxed text-xs select-all" x-text="decodeText(dossier.creative.alt_text)"></p>
+          <div class="pae-panel px-3.5 py-2.5 space-y-2 text-xs" data-testid="pin-alt-text-panel">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="pae-th text-[10px]">Image Alt-Text</span>
+                <span class="pd-pill" x-text="isAltTextMatchingDescription() ? 'Matches description' : 'Custom alt-text'"></span>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <template x-if="isAltTextMatchingDescription()">
+                  <button type="button" @click="altTextPreviewOpen = !altTextPreviewOpen" :aria-expanded="altTextPreviewOpen ? 'true' : 'false'" class="pae-btn px-2 py-1 rounded-lg text-[11px]" x-text="altTextPreviewOpen ? 'Hide' : 'Preview'"></button>
+                </template>
+                <button type="button" @click="copyAltText()" class="pae-btn px-2.5 py-1 rounded-lg text-[11px]">
+                  ${renderPdIcon('copy', 'w-3 h-3')}
+                  <span>Copy</span>
+                </button>
+              </div>
             </div>
-            <button type="button" @click="copyAltText()" class="pae-btn px-2.5 py-1 rounded-lg text-[11px] shrink-0">
-              ${renderPdIcon('copy', 'w-3 h-3')}
-              <span>Copy</span>
-            </button>
+            <p x-show="!isAltTextMatchingDescription() || altTextPreviewOpen" class="text-slate-700 dark:text-slate-200 font-sans leading-relaxed text-xs select-all" x-text="decodeText(dossier.creative.alt_text)"></p>
           </div>
         </template>
 
@@ -62,7 +70,7 @@ export function getPinDetailsOverviewHtml() {
 
             <div x-show="pinTaxBubbles.length > 0" class="flex items-center gap-2 flex-wrap" role="group" aria-label="Pin category bubbles">
               <template x-for="cap in pinTaxBubbles" :key="cap.path">
-                <button type="button" @click="pinTaxClickBubble(cap)" :aria-pressed="pinTaxTreeFilter === cap.path ? 'true' : 'false'" :title="cap.path" :class="pinTaxTreeFilter === cap.path ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-slate-50 dark:bg-slate-950/70 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'" class="px-3 py-1.5 rounded-full text-xs border transition inline-flex items-center gap-1.5 cursor-pointer pd-f">
+                <button type="button" @click="pinTaxClickBubble(cap)" :aria-pressed="pinTaxTreeFilter === cap.path ? 'true' : 'false'" :title="cap.path" :class="pinTaxTreeFilter === cap.path ? 'pd-bub pd-pri pd-f' : 'pd-bub pd-f'">
                   <span class="font-semibold truncate max-w-[190px]" x-text="cap.name"></span>
                   <span class="text-[10.5px] pae-num opacity-75" x-text="formatPinTaxTagCount(cap.tag_count)"></span>
                   <span class="text-[10.5px] pae-num opacity-75" aria-hidden="true">&middot;</span>
@@ -132,35 +140,50 @@ export function getPinDetailsOverviewHtml() {
             </div>
           </template>
 
-          <!-- Open Winning Tag Pairs & Triplets (support >= 2 workspace pins) -->
-          <template x-if="(dossier?.seo?.winning_tag_pairs || []).length > 0 || (dossier?.seo?.winning_tag_triplets || []).length > 0">
-            <div class="pae-panel px-3.5 py-2.5 space-y-2 text-[11px]" data-testid="pin-winning-tag-combos">
-              <div class="flex items-center justify-between gap-2">
-                <span class="pae-th text-[10px]">Winning Tag Pairs &amp; Triplets</span>
-                <span class="pae-num pae-muted text-[10px]">support &ge; 2 pins</span>
+          <!-- Collapsible Winning Tag Pairs & Triplets (support >= 2 workspace pins, category-aware) -->
+          <template x-if="totalWinningTagCombosCount() > 0">
+            <div class="pae-panel overflow-hidden text-[11px]" data-testid="pin-winning-tag-combos">
+              <button type="button" @click="winningCombosOpen = !winningCombosOpen" :aria-expanded="winningCombosOpen ? 'true' : 'false'" aria-controls="pin-winning-combos-body" class="w-full px-3.5 py-2 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-slate-100/70 dark:hover:bg-slate-800/50 transition pd-f">
+                <div class="flex items-center gap-2 flex-wrap min-w-0">
+                  <span class="pae-th text-[10px]">Winning Tag Pairs &amp; Triplets</span>
+                  <span class="pae-num font-semibold pd-i text-[10.5px]" x-text="formatWinningCombosSummary()"></span>
+                  <span x-show="isWinningCombosFiltered()" x-cloak class="pd-pill text-[9.5px]">Filtered</span>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  <span class="pae-num pae-muted text-[10px]">support &ge; 2 pins</span>
+                  ${renderPdIcon('chev-d', 'w-3.5 h-3.5 pd-m transition-transform duration-150', ':class="winningCombosOpen ? \'rotate-180\' : \'\'"')}
+                </div>
+              </button>
+              <div id="pin-winning-combos-body" x-show="winningCombosOpen" x-cloak class="px-3.5 py-2.5 border-t pae-border space-y-2">
+                <template x-if="filteredWinningTagPairs().length > 0">
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <span class="text-[10px] font-mono uppercase pae-muted mr-1">Pairs</span>
+                    <template x-for="pair in filteredWinningTagPairs()" :key="(pair.tags || []).join('|')">
+                      <span class="pae-badge rounded-md inline-flex items-center gap-1.5">
+                        <span x-text="(pair.tags || []).join(' + ')"></span>
+                        <span class="pae-num pd-pos" x-text="pair.support + ' pins'"></span>
+                      </span>
+                    </template>
+                  </div>
+                </template>
+                <template x-if="filteredWinningTagTriplets().length > 0">
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <span class="text-[10px] font-mono uppercase pae-muted mr-1">Triplets</span>
+                    <template x-for="tri in filteredWinningTagTriplets()" :key="(tri.tags || []).join('|')">
+                      <span class="pae-badge rounded-md inline-flex items-center gap-1.5">
+                        <span x-text="(tri.tags || []).join(' + ')"></span>
+                        <span class="pae-num pd-pos" x-text="tri.support + ' pins'"></span>
+                      </span>
+                    </template>
+                  </div>
+                </template>
+                <template x-if="filteredWinningTagPairs().length === 0 && filteredWinningTagTriplets().length === 0">
+                  <div class="flex items-center justify-between gap-2 flex-wrap py-1 text-[11px] pae-muted">
+                    <span>No winning tag combinations match this category branch.</span>
+                    <button type="button" @click="pinTaxResetFilter()" class="pd-btn pd-btn-m pd-f">Reset category filter</button>
+                  </div>
+                </template>
               </div>
-              <template x-if="(dossier?.seo?.winning_tag_pairs || []).length > 0">
-                <div class="flex items-center gap-1.5 flex-wrap">
-                  <span class="text-[10px] font-mono uppercase pae-muted mr-1">Pairs</span>
-                  <template x-for="pair in (dossier?.seo?.winning_tag_pairs || [])" :key="(pair.tags || []).join('|')">
-                    <span class="pae-badge rounded-md inline-flex items-center gap-1.5">
-                      <span x-text="(pair.tags || []).join(' + ')"></span>
-                      <span class="pae-num font-semibold text-emerald-700 dark:text-emerald-400" x-text="pair.support + ' pins'"></span>
-                    </span>
-                  </template>
-                </div>
-              </template>
-              <template x-if="(dossier?.seo?.winning_tag_triplets || []).length > 0">
-                <div class="flex items-center gap-1.5 flex-wrap">
-                  <span class="text-[10px] font-mono uppercase pae-muted mr-1">Triplets</span>
-                  <template x-for="tri in (dossier?.seo?.winning_tag_triplets || [])" :key="(tri.tags || []).join('|')">
-                    <span class="pae-badge rounded-md inline-flex items-center gap-1.5">
-                      <span x-text="(tri.tags || []).join(' + ')"></span>
-                      <span class="pae-num font-semibold text-emerald-700 dark:text-emerald-400" x-text="tri.support + ' pins'"></span>
-                    </span>
-                  </template>
-                </div>
-              </template>
             </div>
           </template>
 
@@ -232,7 +255,7 @@ export function getPinDetailsOverviewHtml() {
             <div class="mt-2 min-w-0">
               <div class="text-2xl font-bold pae-num pae-text truncate" x-text="formatNumber(dossier?.creative?.save_count)"></div>
               <div class="mt-1">
-                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10.5px] pae-num font-semibold" :class="isPositive24hGain() ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400 px-0'" x-text="format24hSaveDelta()"></span>
+                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10.5px] pae-num font-semibold" :class="isPositive24hGain() ? 'pd-pos-pill' : (isNegative24hGain() ? 'pd-neg-pill' : 'pd-m px-0')" x-text="format24hSaveDelta()"></span>
               </div>
             </div>
           </div>
@@ -240,7 +263,7 @@ export function getPinDetailsOverviewHtml() {
             <div class="pae-th text-[10.5px]">Daily Velocity</div>
             <div class="mt-2 min-w-0">
               <div class="flex flex-wrap items-baseline gap-1.5 min-w-0">
-                <span class="font-bold pae-num leading-tight max-w-full truncate" :class="(getLive24hVelocityNum() !== null && getLive24hVelocityNum() > 0) ? 'px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 text-lg xl:text-xl' : 'text-2xl text-slate-900 dark:text-slate-100'" x-text="formatLive24hVelocity()"></span>
+                <span class="font-bold pae-num leading-tight max-w-full truncate" :class="(getLive24hVelocityNum() !== null && getLive24hVelocityNum() > 0) ? 'px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 text-lg xl:text-xl' : ((getLive24hVelocityNum() !== null && getLive24hVelocityNum() < 0) ? 'px-1.5 py-0.5 rounded-md pd-neg-pill text-lg xl:text-xl' : 'text-2xl text-slate-900 dark:text-slate-100')" x-text="formatLive24hVelocity()"></span>
                 <span class="text-[10px] pae-muted font-mono shrink-0" x-text="isSingleDayBaseline() ? 'Day 1' : '24h'"></span>
               </div>
               <div class="text-[10.5px] pae-muted pae-num mt-1 truncate" x-text="formatLifetimeVelocityCaption()"></div>
@@ -295,7 +318,7 @@ export function getPinDetailsOverviewHtml() {
         </div>
 
         <div class="pae-panel relative w-full h-44 p-2 flex items-center justify-center overflow-hidden">
-          <template x-if="computeChartPoints().length >= 2">
+          <template x-if="computeChartPoints().length > 0">
             <div class="relative w-full h-full">
               <svg class="w-full h-full" viewBox="0 0 800 180" preserveAspectRatio="none" aria-label="Pin performance trajectory chart">
                 <defs>
@@ -307,30 +330,34 @@ export function getPinDetailsOverviewHtml() {
                 <line x1="40" y1="30" x2="760" y2="30" stroke="currentColor" class="text-slate-200 dark:text-slate-800" stroke-dasharray="4 4" stroke-width="1" />
                 <line x1="40" y1="90" x2="760" y2="90" stroke="currentColor" class="text-slate-200 dark:text-slate-800" stroke-dasharray="4 4" stroke-width="1" />
                 <line x1="40" y1="150" x2="760" y2="150" stroke="currentColor" class="text-slate-200 dark:text-slate-800" stroke-dasharray="4 4" stroke-width="1" />
+                <g x-show="getChartZeroLineY() !== null" x-cloak>
+                  <line x1="40" :y1="getChartZeroLineY() ?? 90" x2="760" :y2="getChartZeroLineY() ?? 90" stroke="currentColor" class="text-slate-400 dark:text-slate-500" stroke-dasharray="3 3" stroke-width="1.25" />
+                  <text x="6" :y="(getChartZeroLineY() ?? 90) + 3" fill="currentColor" class="text-slate-500 dark:text-slate-400 font-mono text-[10px]">0/d</text>
+                </g>
                 <path :d="buildSvgAreaPath()" fill="url(#chart-area-grad)" />
                 <path :d="buildSvgLinePath()" fill="none" :stroke="isDark ? '#e2e8f0' : '#0f172a'" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
               <div class="absolute inset-0 pointer-events-none">
                 <template x-for="(pt, idx) in computeChartPoints()" :key="idx">
-                  <div role="button" tabindex="0" :aria-label="(pt.snapshot?.snapshot_date || '') + ': ' + formatNumber(pt.snapshot?.save_count) + ' saves, velocity ' + formatRowVelocity(pt.snapshot)" class="absolute pointer-events-auto cursor-pointer rounded-full transition-transform hover:scale-150 focus:scale-150 -translate-x-1/2 -translate-y-1/2 pd-f" :style="'left: ' + ((pt.x / 800) * 100) + '%; top: ' + ((pt.y / 180) * 100) + '%; width: 9px; height: 9px; background-color: ' + (isDark ? '#f8fafc' : '#0f172a') + '; border: 1.5px solid ' + (isDark ? '#0f172a' : '#ffffff') + ';'" @mouseenter="hoveredChartPoint = pt" @mouseleave="hoveredChartPoint = null" @focus="hoveredChartPoint = pt" @blur="hoveredChartPoint = null"></div>
+                  <div role="button" tabindex="0" :data-unmeasured="pt.isUnmeasured ? 'true' : 'false'" :aria-label="(pt.snapshot?.snapshot_date || '') + ': ' + formatNumber(pt.snapshot?.save_count) + ' saves, ' + formatChartPointVelocityTooltip(pt)" class="absolute pointer-events-auto cursor-pointer rounded-full transition-transform hover:scale-150 focus:scale-150 -translate-x-1/2 -translate-y-1/2 pd-f" :style="getChartMarkerStyle(pt)" @mouseenter="hoveredChartPoint = pt" @mouseleave="hoveredChartPoint = null" @focus="hoveredChartPoint = pt" @blur="hoveredChartPoint = null"></div>
                 </template>
               </div>
             </div>
           </template>
-          <template x-if="computeChartPoints().length < 2">
+          <template x-if="computeChartPoints().length === 0">
             <div class="text-xs pae-muted font-mono text-center space-y-1.5 py-6">
               <div class="flex items-center justify-center gap-1.5 font-semibold text-slate-700 dark:text-slate-300">
                 ${renderPdIcon('chart', 'w-4 h-4 pae-muted')}
-                <span>Single Snapshot Registered</span>
+                <span x-text="chartMetric === 'velocity' ? 'No measured velocity points yet' : 'Single Snapshot Registered'"></span>
               </div>
-              <div class="text-[11px] pae-muted">Trajectory curve activates as subsequent daily snapshots record progression.</div>
+              <div class="text-[11px] pae-muted" x-text="chartMetric === 'velocity' ? 'Velocity plots once at least one non-baseline daily delta is recorded.' : 'Trajectory curve activates as subsequent daily snapshots record progression.'"></div>
             </div>
           </template>
           <template x-if="hoveredChartPoint">
             <div class="absolute z-20 pointer-events-none min-w-[140px] px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg text-xs pae-num space-y-0.5" :style="'left: ' + Math.min(72, Math.max(4, (hoveredChartPoint.x / 800) * 100)) + '%; top: 12px;'">
               <div class="pae-muted font-semibold" x-text="hoveredChartPoint.snapshot?.snapshot_date"></div>
               <div class="pae-text font-bold" x-text="formatNumber(hoveredChartPoint.snapshot?.save_count) + ' saves'"></div>
-              <div class="text-slate-600 dark:text-slate-300 text-[10.5px]" x-text="'Velocity: ' + formatRowVelocity(hoveredChartPoint.snapshot)"></div>
+              <div class="text-[10.5px]" :class="isChartPointNegativeVelocity(hoveredChartPoint) ? 'pd-neg' : 'pd-m'" x-text="formatChartPointVelocityTooltip(hoveredChartPoint)"></div>
             </div>
           </template>
         </div>

@@ -68,12 +68,28 @@ function getPinDetailsStyles() {
     .pd-ok{background:#ecfdf5;color:#047857;border-color:#a7f3d0}.dark .pd-ok{background:rgba(2,44,34,.6);color:#34d399;border-color:#065f46}
     .pd-em{border-radius:.75rem;border:1px solid #a7f3d0;background:#ecfdf5}.dark .pd-em{border-color:#064e3b;background:rgba(2,44,34,.6)}
     .pd-pos{color:#047857;font-weight:600}.dark .pd-pos{color:#34d399}
+    .pd-neg{color:#e11d48;font-weight:600}.dark .pd-neg{color:#fb7185}
+    .pd-pos-pill{background:#ecfdf5;color:#047857}.dark .pd-pos-pill{background:rgba(2,44,34,.6);color:#34d399}
+    .pd-neg-pill{background:#fff1f2;color:#be123c}.dark .pd-neg-pill{background:rgba(76,5,25,.6);color:#fb7185}
+    .pd-hold{background:#fffbeb;color:#b45309;border-color:#fde68a}.pd-hold:hover{background:#fef3c7}.dark .pd-hold{background:rgba(69,26,3,.6);color:#fbbf24;border-color:#92400e}.dark .pd-hold:hover{background:rgba(120,53,15,.65)}
     .pd-card{border-radius:1rem;border:1px solid var(--border-subtle);background:var(--surface-card);box-shadow:var(--card-shadow)}
     .pd-well{border-radius:.75rem;border:1px solid var(--border-subtle);background:var(--surface-secondary)}
     .pd-in{border:1px solid var(--border-subtle);background:var(--surface-secondary);color:var(--text-primary);border-radius:.75rem}
     .pd-lbl{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--text-secondary)}
-    .pd-m{color:var(--text-secondary)}.pd-i{color:var(--text-primary)}
+    .pd-m{color:var(--text-secondary)}.pd-i{color:var(--text-primary)}.pd-sep{color:var(--text-muted)}
     .pd-div{border-color:var(--border-subtle)}
+    .pd-n{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums}
+    .pd-fb{display:flex;align-items:center;justify-content:space-between;gap:.5rem}
+    .pd-fw{display:flex;align-items:center;gap:.375rem;flex-wrap:wrap}
+    .pd-th{border-bottom:1px solid var(--border-subtle);background:var(--surface-secondary);color:var(--text-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;text-transform:uppercase;letter-spacing:.05em}
+    .pd-tr{transition:background .15s}.pd-tr:hover{background:var(--surface-secondary)}
+    .pd-tb>:not([hidden])~:not([hidden]){border-top:1px solid var(--border-divider)}
+    .pd-kpi{font-size:1rem;line-height:1.5rem;font-weight:700;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums;margin-top:.125rem}
+    .pd-cell{padding:.625rem 1rem;white-space:nowrap}
+    .pd-row{padding:.625rem 1rem;border-top:1px solid var(--border-subtle);background:var(--surface-secondary);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem;font-size:.75rem;color:var(--text-secondary)}
+    .pd-bub{padding:.375rem .75rem;border-radius:9999px;font-size:.75rem;border:1px solid var(--border-subtle);background:var(--surface-secondary);color:var(--text-primary);display:inline-flex;align-items:center;gap:.375rem;cursor:pointer;transition:background .15s,border-color .15s}
+    .pd-bub:hover{background:var(--surface-hover)}
+    .pd-cnt{padding:.125rem .375rem;border-radius:.375rem;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums;font-size:10px;font-weight:600}
     @media (prefers-reduced-motion:reduce){.pd-ic,.pd-chip,.pd-tab,.pd-btn{transition:none}}
   </style>
   `;
@@ -96,25 +112,25 @@ function getPinDetailsBodyHtml(safePinId) {
       <nav aria-label="Breadcrumb" class="hidden lg:flex items-center gap-1.5 text-xs pae-muted min-w-0 overflow-hidden">
         <template x-if="isCreatorContext()">
           <div class="flex items-center gap-1.5 truncate">
-            <span class="text-slate-400 dark:text-slate-600">/</span>
+            <span class="pd-sep">/</span>
             <a href="/creators" class="pae-muted hover:text-slate-900 dark:hover:text-white">Creators</a>
-            <span class="text-slate-400 dark:text-slate-600">/</span>
+            <span class="pd-sep">/</span>
             <a :href="canOpenCreatorStudioFor(originCreator) ? getCreatorProfileUrlFor(originCreator) : externalPinterestProfileUrl(originCreator)" :target="canOpenCreatorStudioFor(originCreator) ? null : '_blank'" :rel="canOpenCreatorStudioFor(originCreator) ? null : 'noopener noreferrer'" class="pae-text hover:underline font-mono font-medium truncate" x-text="'@' + originCreator"></a>
             <template x-if="originBoard">
               <span class="flex items-center gap-1.5 truncate">
-                <span class="text-slate-400 dark:text-slate-600">/</span>
-                <span class="text-slate-600 dark:text-slate-300 truncate" x-text="decodeText(originBoard)"></span>
+                <span class="pd-sep">/</span>
+                <span class="pd-i truncate" x-text="decodeText(originBoard)"></span>
               </span>
             </template>
           </div>
         </template>
         <template x-if="!isCreatorContext() && originSource === 'folder'">
           <div class="flex items-center gap-1.5 truncate">
-            <span class="text-slate-400 dark:text-slate-600">/</span>
+            <span class="pd-sep">/</span>
             <a href="/campaigns" class="pae-muted hover:text-slate-900 dark:hover:text-white">Campaigns</a>
             <template x-if="originFolderId">
               <span class="flex items-center gap-1.5 truncate">
-                <span class="text-slate-400 dark:text-slate-600">/</span>
+                <span class="pd-sep">/</span>
                 <a :href="'/campaigns/' + encodeURIComponent(originFolderId)" class="pae-text hover:underline truncate" x-text="originFolderName || ('Campaign #' + originFolderId)"></a>
               </span>
             </template>
@@ -122,11 +138,11 @@ function getPinDetailsBodyHtml(safePinId) {
         </template>
         <template x-if="!isCreatorContext() && originSource === 'domain'">
           <div class="flex items-center gap-1.5 truncate">
-            <span class="text-slate-400 dark:text-slate-600">/</span>
+            <span class="pd-sep">/</span>
             <a href="/domains" class="pae-muted hover:text-slate-900 dark:hover:text-white">Domains</a>
             <template x-if="originDomain">
               <span class="flex items-center gap-1.5 truncate">
-                <span class="text-slate-400 dark:text-slate-600">/</span>
+                <span class="pd-sep">/</span>
                 <a :href="getDomainHrefFor(originDomain)" :target="hasDomainDossierFor(originDomain) ? null : '_blank'" :rel="hasDomainDossierFor(originDomain) ? null : 'noopener noreferrer'" class="font-mono pae-text hover:underline truncate" x-text="originDomain"></a>
               </span>
             </template>
@@ -134,11 +150,11 @@ function getPinDetailsBodyHtml(safePinId) {
         </template>
         <template x-if="!isCreatorContext() && originSource === 'radar'">
           <div class="flex items-center gap-1.5 truncate">
-            <span class="text-slate-400 dark:text-slate-600">/</span>
-            <a :href="sanitizeReturnUrl(originReturnUrl) || '/radar'" class="text-slate-700 dark:text-slate-300 hover:underline font-medium truncate">Radar</a>
+            <span class="pd-sep">/</span>
+            <a :href="sanitizeReturnUrl(originReturnUrl) || '/radar'" class="pd-i hover:underline font-medium truncate">Radar</a>
             <template x-if="originFolderId">
               <span class="flex items-center gap-1.5 truncate">
-                <span class="text-slate-400 dark:text-slate-600">/</span>
+                <span class="pd-sep">/</span>
                 <a :href="'/radar?folder_id=' + encodeURIComponent(originFolderId)" class="pae-text hover:underline truncate" x-text="originFolderName || ('Campaign #' + originFolderId)"></a>
               </span>
             </template>
@@ -146,11 +162,11 @@ function getPinDetailsBodyHtml(safePinId) {
         </template>
         <template x-if="!isCreatorContext() && originSource === 'discover'">
           <div class="flex items-center gap-1.5 truncate">
-            <span class="text-slate-400 dark:text-slate-600">/</span>
-            <a :href="sanitizeReturnUrl(originReturnUrl) || '/discover'" class="text-slate-700 dark:text-slate-300 hover:underline font-medium truncate">Discovery</a>
+            <span class="pd-sep">/</span>
+            <a :href="sanitizeReturnUrl(originReturnUrl) || '/discover'" class="pd-i hover:underline font-medium truncate">Discovery</a>
             <template x-if="originFolderId">
               <span class="flex items-center gap-1.5 truncate">
-                <span class="text-slate-400 dark:text-slate-600">/</span>
+                <span class="pd-sep">/</span>
                 <a :href="'/campaigns/' + encodeURIComponent(originFolderId) + '/discover'" class="pae-text hover:underline truncate" x-text="originFolderName || ('Campaign #' + originFolderId)"></a>
               </span>
             </template>
@@ -158,13 +174,13 @@ function getPinDetailsBodyHtml(safePinId) {
         </template>
         <template x-if="!isCreatorContext() && originSource !== 'folder' && originSource !== 'domain' && originSource !== 'radar' && originSource !== 'discover' && originKeyword">
           <div class="flex items-center gap-1.5 truncate">
-            <span class="text-slate-400 dark:text-slate-600">/</span>
+            <span class="pd-sep">/</span>
             <a href="/keywords" class="pae-muted hover:text-slate-900 dark:hover:text-white">Keywords</a>
-            <span class="text-slate-400 dark:text-slate-600">/</span>
+            <span class="pd-sep">/</span>
             <a :href="buildKeywordHref(originKeyword)" class="pae-text hover:underline font-medium truncate" x-text="decodeText(originKeyword)"></a>
           </div>
         </template>
-        <span class="text-slate-400 dark:text-slate-600 shrink-0">/</span>
+        <span class="pd-sep shrink-0">/</span>
         <span class="pae-num pae-text font-semibold truncate max-w-[130px] xl:max-w-[180px]" :title="'#' + pinId">#<span x-text="pinId">${safePinId}</span></span>
       </nav>`;
 
@@ -240,15 +256,15 @@ function getPinDetailsBodyHtml(safePinId) {
               </button>
               <button type="button" id="pin-tab-ledger" role="tab" aria-controls="pin-panel-ledger" :aria-selected="activeTab === 'ledger' ? 'true' : 'false'" :tabindex="activeTab === 'ledger' ? 0 : -1" @click="activeTab = 'ledger'" @keydown="onTabKeydown($event, 1)" class="pd-tab pd-f" :class="activeTab === 'ledger' ? 'pd-tab-on' : 'pd-tab-off'">
                 ${renderIcon('history', 'w-3.5 h-3.5')}<span>Snapshot Log</span>
-                <span class="px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] font-semibold" :class="activeTab === 'ledger' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'" x-text="filteredDays().length"></span>
+                <span class="pd-cnt" :class="activeTab === 'ledger' ? 'pd-pri' : 'pd-pill'" x-text="filteredDays().length"></span>
               </button>
               <button type="button" id="pin-tab-rankings" role="tab" aria-controls="pin-panel-rankings" :aria-selected="activeTab === 'rankings' ? 'true' : 'false'" :tabindex="activeTab === 'rankings' ? 0 : -1" @click="activeTab = 'rankings'" @keydown="onTabKeydown($event, 2)" class="pd-tab pd-f" :class="activeTab === 'rankings' ? 'pd-tab-on' : 'pd-tab-off'">
                 ${renderIcon('search', 'w-3.5 h-3.5')}<span>SERP &amp; Trend Rankings</span>
-                <span class="px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] font-semibold" :class="activeTab === 'rankings' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'" x-text="dossier?.dual_serp?.ranking_keywords?.length || 0"></span>
+                <span class="pd-cnt" :class="activeTab === 'rankings' ? 'pd-pri' : 'pd-pill'" x-text="dossier?.dual_serp?.ranking_keywords?.length || 0"></span>
               </button>
               <button type="button" id="pin-tab-related" role="tab" aria-controls="pin-panel-related" :aria-selected="activeTab === 'related' ? 'true' : 'false'" :tabindex="activeTab === 'related' ? 0 : -1" @click="activeTab = 'related'" @keydown="onTabKeydown($event, 3)" class="pd-tab pd-f" :class="activeTab === 'related' ? 'pd-tab-on' : 'pd-tab-off'">
                 ${renderIcon('git-branch', 'w-3.5 h-3.5')}<span>Related Pins</span>
-                <span class="px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] font-semibold" :class="activeTab === 'related' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'" x-text="dossier?.related_pins?.total_related_pins || 0"></span>
+                <span class="pd-cnt" :class="activeTab === 'related' ? 'pd-pri' : 'pd-pill'" x-text="dossier?.related_pins?.total_related_pins || 0"></span>
               </button>
             </div>
           </div>

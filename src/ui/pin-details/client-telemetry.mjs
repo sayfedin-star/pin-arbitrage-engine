@@ -183,6 +183,37 @@ export function getPinDetailsClientTelemetryMembers() {
           return delta !== null && Number.isFinite(delta) && delta > 0;
         },
 
+        isNegative24hGain() {
+          if (this.isSingleDayBaseline()) return false;
+          const delta = this.computeTrue24hWindowDelta();
+          return delta !== null && Number.isFinite(delta) && delta < 0;
+        },
+
+        getSignedPillClass(val, neutral = 'pd-m') {
+          if (val === null || val === undefined || val === '') return neutral;
+          const n = Number(val);
+          if (!Number.isFinite(n)) return neutral;
+          if (n > 0) return 'pd-pos-pill';
+          if (n < 0) return 'pd-neg-pill';
+          return neutral;
+        },
+
+        getSignedTextClass(val, neutral = 'pd-i') {
+          if (val === null || val === undefined || val === '') return neutral;
+          const n = Number(val);
+          if (!Number.isFinite(n)) return neutral;
+          if (n > 0) return 'pd-pos';
+          if (n < 0) return 'pd-neg';
+          return neutral;
+        },
+
+        isAltTextMatchingDescription() {
+          const norm = (s) => this.decodeText(s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+          const alt = norm(this.dossier?.creative?.alt_text);
+          const desc = norm(this.dossier?.creative?.description);
+          return Boolean(alt && desc && alt === desc);
+        },
+
         formatLifetimeVelocityCaption() {
           const parseOpt = (v) => {
             if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return null;
@@ -236,13 +267,6 @@ export function getPinDetailsClientTelemetryMembers() {
           const highest = this.dossier?.dual_serp?.highest_rank;
           if (highest != null && Number(highest) > 0) return '#' + highest;
           return '—';
-        },
-
-        getSerpFootprintSummary() {
-          const ds = this.dossier?.dual_serp || {};
-          const active = Number(ds.active_count || 0);
-          const displaced = Number(ds.displaced_count || 0);
-          return 'Active: ' + active + ' · Displaced: ' + displaced;
         },
 
         totalComments() { return Number(this.latestSnapshot()?.comment_count ?? this.dossier?.creative?.comment_count ?? 0); },
