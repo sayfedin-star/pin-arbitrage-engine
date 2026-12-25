@@ -1,10 +1,14 @@
 /**
- * Unified Master-Detail Taxonomy Studio Client Mixin (src/ui/shared/taxonomy-studio-client.mjs) (< 410 LOC)
+ * Unified Master-Detail Taxonomy Studio Client Mixin (src/ui/shared/taxonomy-studio-client.mjs).
  * Shared by BOTH `foldersApp()` (`context: 'campaign'`) and `keywordStudio()` (`context: 'keyword'`).
  * Pure client JS snippet (0 raw script tags), WeakMap non-reactive caches, AbortController race gates,
- * 5 topic-pure surfaces, persistent `include_related` scope toggle, server-cached slicing & Pairs/Triplets helpers.
+ * 5 topic-pure surfaces, persistent `include_related` scope toggle, SSR seed/preload boot & alias-backed legacy flags.
  */
 import { getTaxonomyStudioInspectorClientMembers } from './taxonomy-studio-inspector-client.mjs';
+
+const EMPTY_TELEMETRY = '{ total_pins: 0, total_unique_slugs: 0, mapped_count: 0, unmapped_count: 0, pending_count: 0, due_count: 0, coverage_pct: 0, zero_annotation_pins_count: 0, last_synced_at: null, last_updated_at: null }';
+const PG_DEF = "{ total: 0, page: 1, limit: 25, total_pages: 1, sort: 'velocity' }";
+const EMPTY_INSPECTOR = "{ active: false, key: '', title: '', breadcrumbs: [], trackTerm: '', trackTerms: [], mode: 'all', tags: [], tree: '' }";
 
 export function getTaxonomyStudioClientMembers({ context = 'campaign' } = {}) {
   const isCamp = context === 'campaign';
@@ -21,62 +25,25 @@ export function getTaxonomyStudioClientMembers({ context = 'campaign' } = {}) {
           { key: 'top', label: 'Top Interests' },
           { key: 'tree', label: 'Hierarchy Tree' }
         ],
-        taxStudioSurface: 'all',
-        taxStudioIncludeRelated: true,
-        _taxStudioIncludeRelatedPinned: false,
-        _taxStudioUrlTabApplied: false,
-        taxStudioActiveTab: 'pairs',
-        taxStudioPairsMode: 'pairs',
-        taxStudioPairsSort: 'velocity',
-        taxStudioTabPage: 1,
-        taxStudioTabLimit: 25,
-        taxStudioTabSort: '',
-        taxStudioBranchFilter: '',
-        taxStudioCapsulesExpanded: false,
-        taxStudioSearch: '',
-        taxStudioExpandedTrees: {},
-        taxStudioSurfaceCounts: { all: 0, active_serp: 0, displaced_vault: 0, newborn: 0, related: 0 },
-        taxStudioTelemetry: { total_pins: 0, total_unique_slugs: 0, mapped_count: 0, unmapped_count: 0, pending_count: 0, due_count: 0, coverage_pct: 0, zero_annotation_pins_count: 0, last_synced_at: null, last_updated_at: null },
-        taxStudioCapsules: [],
-        taxStudioTreeRoots: [],
-        taxStudioTopInterests: [],
-        taxStudioPairsList: [],
-        taxStudioTripletsList: [],
-        taxStudioPairsTotal: 0,
-        taxStudioTripletsTotal: 0,
-        taxStudioZeroAnnotationCount: 0,
-        taxStudioPagination: {
-          top_interests: { total: 0, page: 1, limit: 25, total_pages: 1, sort: 'velocity' },
-          pairs: { total: 0, page: 1, limit: 25, total_pages: 1, sort: 'velocity' },
-          triplets: { total: 0, page: 1, limit: 25, total_pages: 1, sort: 'velocity' }
-        },
-        taxStudioLoading: false,
-        taxStudioLoaded: false,
-        taxStudioSyncing: false,
-        taxStudioActionBusy: false,
-        taxStudioTargetFolderId: '',
-        taxStudioInspector: { active: false, key: '', title: '', breadcrumbs: [], trackTerm: '', mode: 'all', tags: [], tree: '' },
-        taxStudioPins: [],
-        taxStudioPinsTotal: 0,
-        taxStudioPinsPage: 1,
-        taxStudioPinsLimit: 24,
-        taxStudioPinsTotalPages: 1,
-        taxStudioPinsSort: 'velocity',
-        taxStudioPinsLoading: false,
-        campTaxLoaded: false,
-        campTaxLoading: false,
-        campTaxTotalUniqueSlugs: 0,
-        campTaxCadenceMode: '',
-        campTaxSavingCadence: false,
-        kwTaxSurface: 'all',
-        kwTaxLoading: false,
-        kwTaxPinsLoading: false,
-        kwTaxLoadedForKeywordId: null,
-        _taxStudioReqSeq: 0,
-        _taxStudioPinsSeq: 0,
-        _taxStudioAbort: null,
-        _taxStudioPinsAbort: null,
-        _taxStudioSearchTimer: null,
+        taxStudioSurface: 'all', taxStudioIncludeRelated: true, taxStudioSavingRelated: false, _taxStudioIncludeRelatedPinned: false, _taxStudioUrlTabApplied: false,
+        taxStudioActiveTab: 'pairs', taxStudioPairsMode: 'pairs', taxStudioPairsSort: 'velocity', taxStudioTabPage: 1, taxStudioTabLimit: 25, taxStudioTabSort: '',
+        _taxStudioUserSetSort: false, _taxStudioUserSetPinsSort: false, _taxStudioDay1Applied: false,
+        taxStudioBranchFilter: '', taxStudioCapsulesExpanded: false, taxStudioSearch: '', taxStudioExpandedTrees: {}, taxStudioExpandedPinTags: {}, taxStudioTrackedSlugs: {},
+        taxStudioSurfaceCounts: {}, taxStudioTelemetry: ${EMPTY_TELEMETRY},
+        taxStudioCapsules: [], taxStudioTreeRoots: [], taxStudioTopInterests: [], taxStudioPairsList: [], taxStudioTripletsList: [],
+        taxStudioPairsTotal: 0, taxStudioTripletsTotal: 0, taxStudioZeroAnnotationCount: 0,
+        taxStudioPagination: { top_interests: ${PG_DEF}, pairs: ${PG_DEF}, triplets: ${PG_DEF} },${isCamp ? '' : `
+        taxStudioLoading: false,`}
+        taxStudioLoaded: false, taxStudioSyncing: false, taxStudioSyncCooldownSec: 0, _taxStudioSyncCooldownKind: 'queued', _taxStudioSyncTimer: null, taxStudioActionBusy: false, taxStudioTargetFolderId: '',
+        taxStudioInspector: ${EMPTY_INSPECTOR},
+        taxStudioPins: [], taxStudioPinsTotal: 0, taxStudioPinsPage: 1, taxStudioPinsLimit: 24, taxStudioPinsTotalPages: 1, taxStudioPinsSort: 'velocity', taxStudioPinsLoading: false,
+        get campTaxLoading() { return this.taxStudioLoading; }, set campTaxLoading(v) { this.taxStudioLoading = Boolean(v); },
+        get campTaxLoaded() { return this.taxStudioLoaded; }, set campTaxLoaded(v) { this.taxStudioLoaded = Boolean(v); },
+        get kwTaxSurface() { return this.taxStudioSurface; }, set kwTaxSurface(v) { this.taxStudioSurface = v || 'all'; },
+        get kwTaxLoading() { return this.taxStudioLoading; }, set kwTaxLoading(v) { this.taxStudioLoading = Boolean(v); },
+        get kwTaxPinsLoading() { return this.taxStudioPinsLoading; }, set kwTaxPinsLoading(v) { this.taxStudioPinsLoading = Boolean(v); },
+        campTaxTotalUniqueSlugs: 0, campTaxCadenceMode: '', campTaxSavingCadence: false, kwTaxLoadedForKeywordId: null,
+        _taxStudioReqSeq: 0, _taxStudioPinsSeq: 0, _taxStudioSyncSeq: 0, _taxStudioAbort: null, _taxStudioPinsAbort: null, _taxStudioSearchTimer: null,
         _taxStudioInstKey: () => 0,
 
         _taxStudioCache: (() => {
@@ -98,16 +65,12 @@ export function getTaxonomyStudioClientMembers({ context = 'campaign' } = {}) {
         _taxStudioBasePath() {
           const id = this._taxStudioEntityId();
           if (!id) return '';
-          return this.taxStudioContext === 'campaign'
-            ? ('/api/folders/' + encodeURIComponent(id) + '/taxonomy')
-            : ('/api/keywords/' + encodeURIComponent(id) + '/taxonomy');
+          return '/api/' + (this.taxStudioContext === 'campaign' ? 'folders/' : 'keywords/') + encodeURIComponent(id) + '/taxonomy';
         },
-
-        _taxStudioApiUrl(path) { return typeof this.getApiUrl === 'function' ? this.getApiUrl(path) : path; },
 
         _taxStudioFetch(url, opts = {}) {
           const fn = window.PAE?.apiFetch || window.apiFetch;
-          return fn(this._taxStudioApiUrl(url), opts);
+          return fn(typeof this.getApiUrl === 'function' ? this.getApiUrl(url) : url, opts);
         },
 
         _taxStudioApplyUrlTabOnce() {
@@ -115,237 +78,254 @@ export function getTaxonomyStudioClientMembers({ context = 'campaign' } = {}) {
           this._taxStudioUrlTabApplied = true;
           try {
             if (typeof window === 'undefined' || !window.location) return;
-            const rawSearch = window.location.search
-              || (String(window.location.href || '').includes('?') ? ('?' + String(window.location.href).split('?')[1]) : '')
-              || (String(window.location.pathname || '').includes('?') ? ('?' + String(window.location.pathname).split('?')[1]) : '');
+            const href = String(window.location.href || ''), path = String(window.location.pathname || '');
+            const rawSearch = window.location.search || (href.includes('?') ? ('?' + href.split('?')[1]) : '') || (path.includes('?') ? ('?' + path.split('?')[1]) : '');
             if (!rawSearch) return;
-            const qp = new URLSearchParams(rawSearch);
-            const t = String(qp.get('tab') || '').trim().toLowerCase();
-            if (t === 'pairs') { this.taxStudioActiveTab = 'pairs'; this.taxStudioPairsMode = 'pairs'; }
-            else if (t === 'triplets') { this.taxStudioActiveTab = 'pairs'; this.taxStudioPairsMode = 'triplets'; }
-            else if (t === 'tree' || t === 'top') { this.taxStudioActiveTab = t; }
-            else if (t) { this.taxStudioActiveTab = 'pairs'; }
+            const t = String(new URLSearchParams(rawSearch).get('tab') || '').trim().toLowerCase();
+            if (t === 'triplets') { this.taxStudioActiveTab = 'pairs'; this.taxStudioPairsMode = 'triplets'; }
+            else if (t === 'tree' || t === 'top') this.taxStudioActiveTab = t;
+            else if (t) { this.taxStudioActiveTab = 'pairs'; this.taxStudioPairsMode = 'pairs'; }
           } catch (_) {}
         },
 
-        taxStudioFormatUpdated() {
-          const raw = this.taxStudioTelemetry?.last_synced_at || this.taxStudioTelemetry?.last_updated_at || this.activeFolder?.taxonomy_last_synced_at || '';
-          const ts = Date.parse(raw);
-          if (!Number.isFinite(ts)) return 'Not synced yet';
-          const mins = Math.max(0, Math.floor((Date.now() - ts) / 60000));
-          if (mins < 1) return 'Synced just now';
-          if (mins < 60) return 'Synced ' + mins + 'm ago';
-          const hrs = Math.floor(mins / 60);
-          if (hrs < 24) return 'Synced ' + hrs + 'h ago';
-          const days = Math.floor(hrs / 24);
-          return days < 30 ? ('Synced ' + days + 'd ago') : ('Synced ' + new Date(ts).toISOString().slice(0, 10));
+        _buildTaxStudioCacheKey(parts) {
+          return [parts.basePath, parts.surf, parts.relKey, parts.folderScope, parts.tree, parts.q, parts.tab, parts.pMode, parts.tPage, parts.tLim, parts.tSort].join('|');
         },
 
-        taxStudioVelCls(v) {
-          return (v !== null && v !== undefined && v !== '' && Number(v) > 0)
-            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800'
-            : 'kw-p kw-m';
+        _taxStudioRequest(surf, options = {}) {
+          const basePath = this._taxStudioBasePath();
+          if (!basePath) return null;
+          const hasExplicitRel = typeof options.includeRelated === 'boolean';
+          const sendRel = hasExplicitRel || this._taxStudioIncludeRelatedPinned;
+          const incRel = hasExplicitRel ? options.includeRelated : this.taxStudioIncludeRelated;
+          const tab = String(this.taxStudioActiveTab || 'pairs');
+          const p = {
+            basePath, surf, relKey: sendRel ? ('rel:' + (incRel ? 1 : 0)) : 'rel:auto', tab,
+            folderScope: this.taxStudioContext === 'keyword' && this.activeFolderId ? String(this.activeFolderId) : '',
+            tree: String(this.taxStudioBranchFilter || '').trim(), q: String(this.taxStudioSearch || '').trim(),
+            pMode: this.taxStudioPairsMode === 'triplets' ? 'triplets' : 'pairs', tPage: Math.max(1, Number(this.taxStudioTabPage || 1)),
+            tLim: Math.max(1, Math.min(40, Number(this.taxStudioTabLimit || 25))),
+            tSort: tab === 'pairs' ? (this.taxStudioPairsSort || 'velocity') : String(this.taxStudioTabSort || '')
+          };
+          const qs = new URLSearchParams({ surface: surf, tab, pairs_mode: p.pMode, tab_page: String(p.tPage), tab_limit: String(p.tLim) });
+          if (sendRel) qs.set('include_related', incRel ? 'true' : 'false');
+          if (p.folderScope) qs.set('folder_id', p.folderScope);
+          if (p.tree && p.tree !== '__unmapped_emerging__') qs.set('tree', p.tree);
+          if (p.q) qs.set('q', p.q);
+          if (p.tSort) qs.set('tab_sort', p.tSort);
+          return { url: basePath + '?' + qs.toString(), cacheKey: this._buildTaxStudioCacheKey(p) };
         },
 
-        taxStudioFormatVel(v) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatRelatedVelocity === 'function') return window.PAE.formatRelatedVelocity(v);
-          return (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))) ? '—' : (Number(v) <= 0 ? '0/d' : ('+' + (Math.round(Number(v) * 10) / 10) + '/d'));
+        taxStudioSeedFromFolder(folder) {
+          if (!folder || typeof folder !== 'object' || this.taxStudioLoaded || this.taxStudioContext !== 'campaign') return;
+          const hc = folder.header_counts || {}, s = folder.taxonomy_seed || {};
+          const num = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))) ? null : Number(v);
+          const counts = { ...this.taxStudioSurfaceCounts };
+          if (num(s.active_pins) !== null) counts.active_serp = num(s.active_pins);
+          if (num(s.vault_pins) !== null) counts.displaced_vault = num(s.vault_pins);
+          this.taxStudioSurfaceCounts = counts;
+          const t = { ...this.taxStudioTelemetry };
+          const slugs = num(hc.taxonomy_terms_count ?? folder.taxonomy_terms_count);
+          if (slugs !== null) t.total_unique_slugs = slugs;
+          if (num(s.mapped) !== null) t.mapped_count = num(s.mapped);
+          if (s.last_synced_at || folder.taxonomy_last_synced_at) t.last_synced_at = s.last_synced_at || folder.taxonomy_last_synced_at;
+          this.taxStudioTelemetry = t;
+          if (typeof s.include_related === 'boolean' && !this._taxStudioIncludeRelatedPinned) this.taxStudioIncludeRelated = s.include_related;
+          if (num(s.refresh_days) !== null && [0, 7, 14, 30].includes(num(s.refresh_days))) this.campTaxCadenceMode = String(num(s.refresh_days));
         },
 
-        taxStudioSurfaceBtnCls(key) {
-          if (key === 'related' && !this.taxStudioIncludeRelated) return 'kw-w kw-m border-dashed opacity-65';
-          return this.taxStudioSurface === key ? 'kw-pri border-transparent font-semibold' : 'kw-btn';
-        },
-
-        taxStudioCapsuleCls(cap) {
-          if (this.taxStudioBranchFilter === cap?.path) return 'kw-pri border-transparent';
-          if (cap?.kind === 'unmapped') return 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:border-slate-400';
-          return 'kw-w kw-t hover:border-slate-400 dark:hover:border-slate-600';
+        async taxStudioBootFromSsr() {
+          this._taxStudioApplyUrlTabOnce();
+          this.taxStudioSeedFromFolder(this.activeFolder);
+          const surf = this.taxStudioSurface || 'all';
+          const req = this._taxStudioRequest(surf);
+          if (!req) { this.taxStudioLoading = false; return; }
+          const seq = ++this._taxStudioReqSeq;
+          this.taxStudioLoading = true;
+          try {
+            const pre = typeof this._consumePreload === 'function' ? await this._consumePreload(req.url) : null;
+            if (seq !== this._taxStudioReqSeq) return;
+            if (pre) { this._taxStudioCache().payloads.set(req.cacheKey, pre.data); await this._taxStudioApply(pre.data); }
+            else await this.taxStudioLoad(surf, { refresh: false });
+          } finally { if (seq === this._taxStudioReqSeq) this.taxStudioLoading = false; }
         },
 
 ${getTaxonomyStudioInspectorClientMembers()},
 
         taxStudioApplyPayload(data) {
-          if (!data || typeof data !== 'object') return;
+          if (!data || typeof data !== 'object') return false;
           this.taxStudioSurface = data.surface || this.taxStudioSurface || 'all';
-          this.kwTaxSurface = this.taxStudioSurface;
           if (typeof data.include_related === 'boolean') this.taxStudioIncludeRelated = data.include_related;
           this.taxStudioSurfaceCounts = { all: 0, active_serp: 0, displaced_vault: 0, newborn: 0, related: 0, ...(data.surface_counts || {}) };
-          this.taxStudioTelemetry = { ...this.taxStudioTelemetry, ...(data.telemetry || {}) };
-          this.campTaxTotalUniqueSlugs = Number(data.telemetry?.campaign_total_unique_slugs ?? data.telemetry?.total_unique_slugs ?? data.surface_counts?.total_unique_slugs ?? this.campTaxTotalUniqueSlugs ?? 0);
-          this.taxStudioCapsules = (Array.isArray(data.category_capsules) ? data.category_capsules : [])
-            .filter((c) => c && c.path !== '__standalone__' && c.kind !== 'standalone');
+          const tel = data.telemetry || {};
+          this.taxStudioTelemetry = { ...this.taxStudioTelemetry, ...tel };
+          this.campTaxTotalUniqueSlugs = Number(tel.campaign_total_unique_slugs ?? tel.total_unique_slugs ?? data.surface_counts?.total_unique_slugs ?? this.campTaxTotalUniqueSlugs ?? 0);
+          const clean = (rows) => (Array.isArray(rows) ? rows : []).filter((r) => r && r.path !== '__standalone__' && r.kind !== 'standalone');
+          this.taxStudioCapsules = clean(data.category_capsules);
           const tabs = data.tabs && typeof data.tabs === 'object' ? data.tabs : {};
-          this.taxStudioTreeRoots = (Array.isArray(tabs.hierarchy_tree?.roots) ? tabs.hierarchy_tree.roots : [])
-            .filter((r) => r && r.path !== '__standalone__' && r.kind !== 'standalone');
-          const _fr = (rows) => (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') ? window.PAE.freezeRows(rows) : (Array.isArray(rows) ? rows : []);
+          this.taxStudioTreeRoots = clean(tabs.hierarchy_tree?.roots);
+          const fr = this._taxPae('freezeRows');
+          const _fr = (rows) => (fr ? fr(rows) : (Array.isArray(rows) ? rows : []));
           this.taxStudioTopInterests = _fr(Array.isArray(tabs.top_interests) ? tabs.top_interests : []);
+          this._taxStudioMarkTracked(this.taxStudioTopInterests.filter((r) => r && r.is_tracked).flatMap((r) => [r.slug, r.track_term || r.label]));
           const pt = tabs.pairs_triplets && typeof tabs.pairs_triplets === 'object' ? tabs.pairs_triplets : {};
           this.taxStudioPairsList = _fr(Array.isArray(pt.pairs) ? pt.pairs : []);
           this.taxStudioTripletsList = _fr(Array.isArray(pt.triplets) ? pt.triplets : []);
           this.taxStudioPairsTotal = Number(pt.pairs_total ?? this.taxStudioPairsList.length);
           this.taxStudioTripletsTotal = Number(pt.triplets_total ?? this.taxStudioTripletsList.length);
-          this.taxStudioZeroAnnotationCount = Number(data.telemetry?.zero_annotation_pins_count ?? tabs.unmapped_emerging?.zero_annotation_pins_count ?? 0);
+          this.taxStudioZeroAnnotationCount = Number(tel.zero_annotation_pins_count ?? tabs.unmapped_emerging?.zero_annotation_pins_count ?? 0);
           const pg = tabs.pagination && typeof tabs.pagination === 'object' ? tabs.pagination : {};
-          this.taxStudioPagination = {
-            top_interests: pg.top_interests || { total: this.taxStudioTopInterests.length, page: 1, limit: 25, total_pages: 1, sort: 'velocity' },
-            pairs: pg.pairs || { total: this.taxStudioPairsTotal, page: 1, limit: 25, total_pages: 1, sort: 'velocity' },
-            triplets: pg.triplets || { total: this.taxStudioTripletsTotal, page: 1, limit: 25, total_pages: 1, sort: 'velocity' }
-          };
+          const pgDef = (total) => ({ total, page: 1, limit: 25, total_pages: 1, sort: 'velocity' });
+          this.taxStudioPagination = { top_interests: pg.top_interests || pgDef(this.taxStudioTopInterests.length), pairs: pg.pairs || pgDef(this.taxStudioPairsTotal), triplets: pg.triplets || pgDef(this.taxStudioTripletsTotal) };
           this.taxStudioLoaded = true;
-          this.campTaxLoaded = true;
           if (this.taxStudioContext === 'keyword' && this.selectedKeyword?.id) this.kwTaxLoadedForKeywordId = this.selectedKeyword.id;
+          if (this._taxStudioDay1Applied || !(Number(tel.total_pins) > 0 && tel.velocity_ready_pins != null && Number(tel.velocity_ready_pins) === 0)) return false;
+          this._taxStudioDay1Applied = true;
+          if (!this._taxStudioUserSetPinsSort && this.taxStudioPinsSort === 'velocity') this.taxStudioPinsSort = 'saves';
+          if (this._taxStudioUserSetSort) return false;
+          const tab = this.taxStudioActiveTab;
+          let reload = false;
+          if (this.taxStudioPairsSort === 'velocity') { this.taxStudioPairsSort = 'pins'; reload = tab === 'pairs'; }
+          if (!this.taxStudioTabSort || this.taxStudioTabSort === 'velocity') { this.taxStudioTabSort = 'pins'; reload = reload || tab === 'top'; }
+          return reload;
+        },
+
+        _taxStudioApply(data) {
+          if (this.taxStudioApplyPayload(data)) return this.taxStudioLoad(this.taxStudioSurface, { silent: true });
+          return undefined;
         },
 
         async taxStudioLoad(surfaceOverride = null, options = {}) {
           this._taxStudioApplyUrlTabOnce();
-          const basePath = this._taxStudioBasePath();
-          if (!basePath) return;
           const surf = surfaceOverride || this.taxStudioSurface || 'all';
-          const hasExplicitRel = typeof options.includeRelated === 'boolean';
-          const sendRel = hasExplicitRel || this._taxStudioIncludeRelatedPinned;
-          const incRel = hasExplicitRel ? options.includeRelated : this.taxStudioIncludeRelated;
-          const tree = String(this.taxStudioBranchFilter || '').trim();
-          const q = String(this.taxStudioSearch || '').trim();
-          const tab = String(this.taxStudioActiveTab || 'pairs');
-          const pMode = this.taxStudioPairsMode === 'triplets' ? 'triplets' : 'pairs';
-          const tPage = Math.max(1, Number(this.taxStudioTabPage || 1));
-          const tLim = Math.max(1, Math.min(40, Number(this.taxStudioTabLimit || 25)));
-          const tSort = tab === 'pairs' ? (this.taxStudioPairsSort || 'velocity') : String(this.taxStudioTabSort || '');
-          const folderScope = this.taxStudioContext === 'keyword' && this.activeFolderId ? String(this.activeFolderId) : '';
-          const cacheKey = [basePath, surf, sendRel ? ('rel:' + (incRel ? 1 : 0)) : 'rel:auto', folderScope, tree, q, tab, pMode, tPage, tLim, tSort].join('|');
+          const req = this._taxStudioRequest(surf, options);
+          if (!req) return;
           const store = this._taxStudioCache();
-          if (!options.refresh && store.payloads.has(cacheKey)) {
-            this.taxStudioApplyPayload(store.payloads.get(cacheKey));
+          const isRefresh = options.refresh === true;
+          if (this._taxStudioAbort) { try { this._taxStudioAbort.abort(); } catch (_) {} this._taxStudioAbort = null; }
+          const seq = ++this._taxStudioReqSeq;
+          if (isRefresh) { store.payloads.clear(); store.pins.clear(); }
+          else if (store.payloads.has(req.cacheKey)) {
+            try {
+              const p = this._taxStudioApply(store.payloads.get(req.cacheKey));
+              if (p) await p;
+            } finally { if (seq === this._taxStudioReqSeq) this.taxStudioLoading = false; }
             return;
           }
-          if (this._taxStudioAbort) { try { this._taxStudioAbort.abort(); } catch (_) {} }
           const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
           this._taxStudioAbort = ac;
-          const seq = ++this._taxStudioReqSeq;
           this.taxStudioLoading = true;
-          this.campTaxLoading = true;
-          this.kwTaxLoading = true;
           try {
-            const qs = new URLSearchParams({ surface: surf, tab, pairs_mode: pMode, tab_page: String(tPage), tab_limit: String(tLim) });
-            if (sendRel) qs.set('include_related', incRel ? 'true' : 'false');
-            if (folderScope) qs.set('folder_id', folderScope);
-            if (tree && tree !== '__unmapped_emerging__') qs.set('tree', tree);
-            if (q) qs.set('q', q);
-            if (tSort) qs.set('tab_sort', tSort);
-            if (options.refresh) qs.set('refresh', 'true');
-            const res = await this._taxStudioFetch(basePath + '?' + qs.toString(), ac ? { signal: ac.signal } : {});
+            const res = await this._taxStudioFetch(req.url + (isRefresh ? '&refresh=true' : ''), ac ? { signal: ac.signal } : {});
             if (seq !== this._taxStudioReqSeq) return;
             const data = await res.json().catch(() => ({}));
+            if (seq !== this._taxStudioReqSeq) return;
             if (res.ok && data.success !== false) {
-              store.payloads.set(cacheKey, data);
-              this.taxStudioApplyPayload(data);
+              store.payloads.set(req.cacheKey, data);
+              const reload = this.taxStudioApplyPayload(data);
+              if (isRefresh && this.taxStudioInspector?.active) this.taxStudioLoadPins({ resetPage: false });
+              if (reload) await this.taxStudioLoad(this.taxStudioSurface, { silent: true });
             } else if (!options.silent) {
               this.showToast(data.message || data.error || 'Failed to load taxonomy studio', 'error');
             }
           } catch (err) {
-            if (err?.name !== 'AbortError' && !options.silent) this.showToast('Taxonomy load failed: ' + err.message, 'error');
+            if (seq === this._taxStudioReqSeq && err?.name !== 'AbortError' && !options.silent) this.showToast('Taxonomy load failed: ' + err.message, 'error');
           } finally {
-            if (seq === this._taxStudioReqSeq) { this.taxStudioLoading = false; this.campTaxLoading = false; this.kwTaxLoading = false; }
+            if (this._taxStudioAbort === ac) this._taxStudioAbort = null;
+            if (seq === this._taxStudioReqSeq) this.taxStudioLoading = false;
           }
         },
 
         async taxStudioSetSurface(surf) {
-          if (!surf || surf === this.taxStudioSurface) return;
+          if (!surf || surf === this.taxStudioSurface || (surf === 'related' && !this.taxStudioIncludeRelated)) return;
           this.taxStudioSurface = surf;
-          this.kwTaxSurface = surf;
           this.taxStudioTabPage = 1;
           await this.taxStudioLoad(surf, this._taxStudioIncludeRelatedPinned ? { includeRelated: this.taxStudioIncludeRelated } : {});
           if (this.taxStudioInspector?.active) await this.taxStudioLoadPins({ resetPage: true });
         },
 
         async taxStudioToggleIncludeRelated() {
-          const prev = this.taxStudioIncludeRelated;
-          const prevSurf = this.taxStudioSurface;
-          const next = !prev;
-          this.taxStudioIncludeRelated = next;
-          this._taxStudioIncludeRelatedPinned = true;
-          this.taxStudioTabPage = 1;
-          if (!next && this.taxStudioSurface === 'related') this.taxStudioSurface = 'all';
-          const st = this._taxStudioCache();
-          st.payloads.clear();
-          st.pins.clear();
+          if (this.taxStudioSavingRelated) return;
+          this.taxStudioSavingRelated = true;
+          const prev = this.taxStudioIncludeRelated, prevSurf = this.taxStudioSurface, next = !prev;
           try {
-            const fid = this.taxStudioContext === 'campaign' ? (this.activeFolderId || this.activeFolder?.id || null) : (this.activeFolderId || null);
-            const res = fid
-              ? await this._taxStudioFetch('/api/folders/' + encodeURIComponent(fid), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taxonomy_scope_include_related: next, metadata: { taxonomy_scope_include_related: next } }) })
-              : await this._taxStudioFetch('/api/workspaces/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taxonomy_scope_include_related: next }) });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok || data.success === false) throw new Error(data.message || data.error || ('HTTP ' + res.status));
-            if (fid) {
-              if (data.folder && typeof data.folder === 'object') this.activeFolder = this.activeFolder ? { ...this.activeFolder, ...data.folder } : data.folder;
-              else if (this.activeFolder && typeof this.activeFolder === 'object') this.activeFolder = { ...this.activeFolder, taxonomy_scope_include_related: next };
-              if (typeof this.syncFolderSettingsFromActive === 'function') this.syncFolderSettingsFromActive();
+            this.taxStudioIncludeRelated = next;
+            this._taxStudioIncludeRelatedPinned = true;
+            this.taxStudioTabPage = 1;
+            if (!next && this.taxStudioSurface === 'related') this.taxStudioSurface = 'all';
+            const st = this._taxStudioCache();
+            st.payloads.clear();
+            st.pins.clear();
+            try {
+              const fid = this.taxStudioContext === 'campaign' ? (this.activeFolderId || this.activeFolder?.id || null) : (this.activeFolderId || null);
+              const patch = (url, body) => this._taxStudioFetch(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+              const res = fid
+                ? await patch('/api/folders/' + encodeURIComponent(fid), { taxonomy_scope_include_related: next, metadata: { taxonomy_scope_include_related: next } })
+                : await patch('/api/workspaces/settings', { taxonomy_scope_include_related: next });
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok || data.success === false) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+              if (fid) {
+                if (data.folder && typeof data.folder === 'object') this.activeFolder = this.activeFolder ? { ...this.activeFolder, ...data.folder } : data.folder;
+                else if (this.activeFolder && typeof this.activeFolder === 'object') this.activeFolder = { ...this.activeFolder, taxonomy_scope_include_related: next };
+                if (typeof this.syncFolderSettingsFromActive === 'function') this.syncFolderSettingsFromActive();
+              }
+              window.PAE?.invalidateBootstrap?.(fid ? 'folders' : 'workspace_settings');
+            } catch (err) {
+              this.taxStudioIncludeRelated = prev;
+              this.taxStudioSurface = prevSurf;
+              if (!(err?.name === 'AbortError' || err?.aborted)) this.showToast('Could not update include related setting: ' + (err?.message || 'Error'), 'error');
+              return;
             }
-            window.PAE?.invalidateBootstrap?.(fid ? 'folders' : 'workspace_settings');
-          } catch (err) {
-            this.taxStudioIncludeRelated = prev;
-            this.taxStudioSurface = prevSurf;
-            if (!(err?.name === 'AbortError' || err?.aborted)) this.showToast('Could not update include related setting: ' + (err?.message || 'Error'), 'error');
-            return;
-          }
-          await this.taxStudioLoad(this.taxStudioSurface, { includeRelated: next, refresh: false });
-          if (this.taxStudioInspector?.active) await this.taxStudioLoadPins({ resetPage: true });
+            await this.taxStudioLoad(this.taxStudioSurface, { includeRelated: next, refresh: false });
+            if (this.taxStudioInspector?.active) await this.taxStudioLoadPins({ resetPage: true });
+          } finally { this.taxStudioSavingRelated = false; }
         },
 
-        async _taxStudioSubmitKeyword(rawTerm, folderId, successLabel, failLabel, refreshFolders = false) {
-          const term = this.decodeText(rawTerm || '').trim();
-          if (!term || this.taxStudioActionBusy) return;
-          this.taxStudioActionBusy = true;
-          try {
-            const fid = Number(folderId || 0) || null;
-            const idemKey = window.PAE?.generateIdempotencyKey ? window.PAE.generateIdempotencyKey('taxin') : ('taxin_' + Date.now());
-            const res = await this._taxStudioFetch('/api/keywords/intake', {
-              method: 'POST', timeout: 45000, headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idemKey },
-              body: JSON.stringify({ keywords: [term], folder_id: fid })
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok || data.success === false) throw new Error(data.message || data.error || ('HTTP ' + res.status));
-            this.showToast(successLabel.replace('%s', term), 'success');
-            window.PAE?.invalidateBootstrap?.('folders');
-            if (fid) window.PAE?.emitCampaignCountsUpdated?.({ folder_id: fid, ...(data?.folder ? { folder: data.folder } : {}), refresh: true });
-            if (typeof this.fetchKeywords === 'function') this.fetchKeywords(true).catch(() => {});
-            if (refreshFolders && typeof this.fetchFolders === 'function') this.fetchFolders().catch(() => {});
-            if (typeof this.loadActiveFolder === 'function') this.loadActiveFolder(false).catch(() => {});
-          } catch (err) { this.showToast(failLabel + ': ' + err.message, 'error'); } finally { this.taxStudioActionBusy = false; }
+        _taxStudioStopSyncCooldown() {
+          if (this._taxStudioSyncTimer) { clearInterval(this._taxStudioSyncTimer); this._taxStudioSyncTimer = null; }
+          this.taxStudioSyncCooldownSec = 0;
         },
 
-        async taxStudioTrackTerm(rawTerm) {
-          const folderId = Number(this.activeFolderId || this.taxStudioTargetFolderId || 0) || null;
-          return this._taxStudioSubmitKeyword(rawTerm, folderId, 'Tracked keyword "%s"', 'Track keyword failed', false);
-        },
-
-        async taxStudioAddToCampaign(rawTerm) {
-          const term = this.decodeText(rawTerm || '').trim();
-          if (!term || this.taxStudioActionBusy) return;
-          const folderId = Number(this.activeFolderId || this.taxStudioTargetFolderId || 0);
-          if (!folderId) { this.showToast('Select or create a campaign first.', 'warning'); return; }
-          return this._taxStudioSubmitKeyword(term, folderId, 'Added "%s" to campaign', 'Add to campaign failed', true);
+        _taxStudioStartSyncCooldown(sec, kind = 'queued') {
+          this._taxStudioStopSyncCooldown();
+          this._taxStudioSyncCooldownKind = kind;
+          this.taxStudioSyncCooldownSec = Math.max(1, Math.round(Number(sec) || 15));
+          if (typeof setInterval !== 'function') return;
+          this._taxStudioSyncTimer = setInterval(() => {
+            this.taxStudioSyncCooldownSec = Math.max(0, this.taxStudioSyncCooldownSec - 1);
+            if (this.taxStudioSyncCooldownSec <= 0) this._taxStudioStopSyncCooldown();
+          }, 1000);
         },
 
         async taxStudioTriggerSync(forceRefresh = false) {
           const basePath = this._taxStudioBasePath();
-          if (!basePath || this.taxStudioSyncing) return;
+          if (!basePath || this.taxStudioSyncing || this.taxStudioSyncCooldownSec > 0) return;
+          const syncSeq = ++this._taxStudioSyncSeq;
           this.taxStudioSyncing = true;
           try {
             const res = await this._taxStudioFetch(basePath + '/sync', {
               method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ force_refresh: Boolean(forceRefresh) })
             });
+            if (syncSeq !== this._taxStudioSyncSeq) return;
             const data = await res.json().catch(() => ({}));
-            if (res.status === 503 || res.status === 429) {
-              this.showToast(data.message || (res.status === 503 ? 'Fleet taxonomy sync requires automation credentials.' : 'Pinterest rate limit active. Retry shortly.'), res.status === 503 ? 'error' : 'warning');
+            if (syncSeq !== this._taxStudioSyncSeq) return;
+            const retry = Number(data.retry_after_seconds) || 15;
+            if (res.status === 409 || res.status === 429) {
+              this.showToast(data.message || (res.status === 409 ? 'Overnight taxonomy stage is active. Retry in ' + retry + 's.' : 'Fleet dispatch cooling down. Retry in ' + retry + 's.'), 'warning');
+              this._taxStudioStartSyncCooldown(retry, 'retry');
               return;
             }
-            if (!res.ok && res.status !== 202) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+            if (res.status === 503) { this.showToast(data.message || 'Fleet taxonomy sync requires automation credentials.', 'error'); return; }
+            if (!res.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
             const isFleet = res.status === 202 || Boolean(data.queued || data.dispatched);
             this.showToast(data.message || (isFleet ? 'Taxonomy sync queued via background fleet.' : 'Taxonomy synced.'), 'success');
-            if (!isFleet) { const st = this._taxStudioCache(); st.payloads.clear(); st.pins.clear(); await this.taxStudioLoad(this.taxStudioSurface, { refresh: true }); }
-          } catch (err) { this.showToast('Taxonomy sync failed: ' + err.message, 'error'); } finally { this.taxStudioSyncing = false; }
+            if (isFleet) this._taxStudioStartSyncCooldown(retry);
+            else if (syncSeq === this._taxStudioSyncSeq) await this.taxStudioLoad(this.taxStudioSurface, { refresh: true });
+          } catch (err) {
+            if (syncSeq === this._taxStudioSyncSeq) this.showToast('Taxonomy sync failed: ' + err.message, 'error');
+          } finally {
+            if (syncSeq === this._taxStudioSyncSeq) this.taxStudioSyncing = false;
+          }
         },
 
         async campTaxSaveCadence(rawMode) {
@@ -377,38 +357,23 @@ ${getTaxonomyStudioInspectorClientMembers()},
         fetchKeywordTaxonomy(surface = 'all', options = {}) { return this.taxStudioLoad(surface, options); },
         _resetTaxStudioState() {
           if (this._taxStudioAbort) { try { this._taxStudioAbort.abort(); } catch (_) {} this._taxStudioAbort = null; }
-          if (this._taxStudioPinsAbort) { try { this._taxStudioPinsAbort.abort(); } catch (_) {} this._taxStudioPinsAbort = null; }
+          ++this._taxStudioReqSeq;
+          ++this._taxStudioSyncSeq;
+          this.taxStudioLoading = false;
+          this.taxStudioSyncing = false;
           if (this._taxStudioSearchTimer) { clearTimeout(this._taxStudioSearchTimer); this._taxStudioSearchTimer = null; }
+          this._taxStudioStopSyncCooldown();
           const st = this._taxStudioCache();
           st.payloads.clear();
           st.pins.clear();
-          this.taxStudioSurface = 'all';
-          this.kwTaxSurface = 'all';
-          this.taxStudioActiveTab = 'pairs';
-          this.taxStudioPairsMode = 'pairs';
-          this.taxStudioPairsSort = 'velocity';
-          this.taxStudioTabSort = '';
-          this._taxStudioUrlTabApplied = false;
-          this._taxStudioIncludeRelatedPinned = false;
-          this.taxStudioBranchFilter = '';
-          this.taxStudioCapsulesExpanded = false;
-          this.taxStudioSearch = '';
-          this.taxStudioExpandedTrees = {};
-          this.taxStudioTabPage = 1;
-          this.taxStudioCapsules = [];
-          this.taxStudioTreeRoots = [];
-          this.taxStudioTopInterests = [];
-          this.taxStudioPairsList = [];
-          this.taxStudioTripletsList = [];
-          this.taxStudioPairsTotal = 0;
-          this.taxStudioTripletsTotal = 0;
-          this.taxStudioZeroAnnotationCount = 0;
-          this.taxStudioSurfaceCounts = { all: 0, active_serp: 0, displaced_vault: 0, newborn: 0, related: 0 };
-          this.taxStudioTelemetry = { total_pins: 0, total_unique_slugs: 0, mapped_count: 0, unmapped_count: 0, pending_count: 0, due_count: 0, coverage_pct: 0, zero_annotation_pins_count: 0, last_synced_at: null, last_updated_at: null };
-          this.taxStudioLoaded = false;
-          this.campTaxLoaded = false;
-          this.kwTaxLoadedForKeywordId = null;
+          Object.assign(this, {
+            taxStudioSurface: 'all', taxStudioActiveTab: 'pairs', taxStudioPairsMode: 'pairs', taxStudioPairsSort: 'velocity', taxStudioTabSort: '', taxStudioPinsSort: 'velocity',
+            _taxStudioUrlTabApplied: false, _taxStudioIncludeRelatedPinned: false, _taxStudioUserSetSort: false, _taxStudioUserSetPinsSort: false, _taxStudioDay1Applied: false,
+            taxStudioBranchFilter: '', taxStudioCapsulesExpanded: false, taxStudioSearch: '', taxStudioExpandedTrees: {}, taxStudioTrackedSlugs: {}, taxStudioTabPage: 1,
+            taxStudioCapsules: [], taxStudioTreeRoots: [], taxStudioTopInterests: [], taxStudioPairsList: [], taxStudioTripletsList: [],
+            taxStudioPairsTotal: 0, taxStudioTripletsTotal: 0, taxStudioZeroAnnotationCount: 0, taxStudioSurfaceCounts: {},
+            taxStudioTelemetry: ${EMPTY_TELEMETRY}, taxStudioLoaded: false, kwTaxLoadedForKeywordId: null
+          });
           this.taxStudioClearInspector();
-        },
-        _resetKwTaxState() { return this._resetTaxStudioState(); }`;
+        }`;
 }

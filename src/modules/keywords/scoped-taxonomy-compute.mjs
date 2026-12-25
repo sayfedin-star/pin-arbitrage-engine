@@ -20,11 +20,11 @@ import { getLeanInterestTaxonomyCacheEntries, isInterestTaxonomyFresh, isPgProgr
 import { formatFolderRow } from './folders-read.mjs';
 import { round1, buildTaxonomyEntrySummary } from './taxonomy-sql-shared.mjs';
 import {
-  parseWsTargetsObj, cmpVel, formatTaxFields, pickBestConstituentTaxonomy,
+  parseWsTargetsObj, cmpVel, formatTaxFields, pickBestConstituentTaxonomy, buildEphemeralPhraseIndex,
   resolveDomainRowTaxonomySummary, resolveFullPhraseAndModifierChip, computePhrasePinMetrics
 } from './campaign-taxonomy-helpers.mjs';
 import { indexAndMineScopedPins } from './scoped-taxonomy-apriori.mjs';
-import { queryScopedTaxonomyUniverse, queryScopedKeywordsAndPivots } from './scoped-taxonomy-sql.mjs';
+import { queryScopedTaxonomyUniverse, queryScopedKeywordsAndPivots, queryScopedTrackedKeywordSlugs } from './scoped-taxonomy-sql.mjs';
 import { buildMasterDetailTaxonomyStudioPayload } from './campaign-taxonomy-studio-payload.mjs';
 
 function collectTupleDirectLookupSlugs(rawPairs, rawTriplets, { maxPairs = 120, maxTriplets = 80 } = {}) {
@@ -163,15 +163,21 @@ function summarizeTermRows(rows) {
   return { total_terms: rows.length, mapped_terms: mapped, unmapped_terms: unmapped, pending_terms: pending, max_volume: maxVol, total_volume: totalVol };
 }
 
+const pivotSlugOf = (raw) => String(raw?.slug || slugifyInterestTerm(raw?.term || raw?.expanded_term || '')).trim();
+
 export async function computeScopedTaxonomyBaseState(sql, {
   scope, fid = null, kid = null, wid, cleanSurface, includeRelated, folderRow = null, scopeCfg
 }) {
   const isCamp = scope === 'campaign';
+  // Campaign non-`all` surfaces never surface pivot rows: skip pivot SQL + phrase matching (tracked slugs only).
+  const skipPivots = isCamp && cleanSurface !== 'all';
   let kwPivotData; let lowerKeyword = ''; let linkedQueries = []; let universe;
 
   if (isCamp) {
     [kwPivotData, universe] = await Promise.all([
-      queryScopedKeywordsAndPivots(sql, { scope: 'campaign', fid, wid }),
+      skipPivots
+        ? queryScopedTrackedKeywordSlugs(sql, { fid, wid }).then((trackedSlugs) => ({ seed: null, keywords: [], expansions: [], trackedSlugs }))
+        : queryScopedKeywordsAndPivots(sql, { scope: 'campaign', fid, wid }),
       queryScopedTaxonomyUniverse(sql, { scope: 'campaign', fid, wid, surface: cleanSurface, includeRelated })
     ]);
   } else {
@@ -192,7 +198,10 @@ export async function computeScopedTaxonomyBaseState(sql, {
     : Number(surfaceCounts.zero_annotation_pins_count || 0);
 
   const directTupleSlugs = collectTupleDirectLookupSlugs(mined.rawPairs, mined.rawTriplets);
-  const allLookupSlugs = Array.from(new Set([...mined.singleTags.map((t) => t.slug), ...directTupleSlugs])).filter(Boolean);
+  const pivotSources = isCamp ? kwPivotData.keywords.map((k) => [k, 'tracked_keyword']) : (kwPivotData.seed ? [[kwPivotData.seed, 'seed']] : []);
+  for (const ex of kwPivotData.expansions) pivotSources.push([ex, ex.source_type || 'expansion']);
+  // I3: hydrate seed/keyword/expansion pivot taxonomy from the slim lean dictionary in the SAME batch lookup.
+  const allLookupSlugs = Array.from(new Set([...mined.singleTags.map((t) => t.slug), ...directTupleSlugs, ...pivotSources.map(([raw]) => pivotSlugOf(raw))])).filter(Boolean);
   const taxCacheMap = allLookupSlugs.length > 0
     ? await getLeanInterestTaxonomyCacheEntries(sql, allLookupSlugs, { country: 'US' })
     : new Map();
@@ -207,7 +216,7 @@ export async function computeScopedTaxonomyBaseState(sql, {
     trackTs(sum.taxonomy_updated_at);
   }
 
-  const trackedKwSlugSet = new Set(
+  const trackedKwSlugSet = kwPivotData.trackedSlugs instanceof Set ? kwPivotData.trackedSlugs : new Set(
     (isCamp ? kwPivotData.keywords : (kwPivotData.seed ? [kwPivotData.seed] : []))
       .map((k) => String(k?.slug || slugifyInterestTerm(k?.term || '')).trim())
       .filter(Boolean)
@@ -235,13 +244,15 @@ export async function computeScopedTaxonomyBaseState(sql, {
 
   const kwPivotRows = [];
   const kwPivotBySlug = new Map();
+  // Ephemeral numeric bigram phrase index (built once, only when pivot metrics surface on `all`; GC'd on return).
+  const phraseIndex = (cleanSurface === 'all' && pivotSources.length > 0 && mined.pinProjections.length > 0)
+    ? buildEphemeralPhraseIndex(mined.pinProjections, mined.tokenToPinIdxs) : null;
   const pushPivot = (raw, sourceType) => {
-    const slug = String(raw?.slug || slugifyInterestTerm(raw?.term || raw?.expanded_term || '')).trim();
+    const slug = pivotSlugOf(raw);
     if (!slug) return;
-    const tax = resolveDomainRowTaxonomySummary(slug, buildTaxonomyEntrySummary(slug, raw.taxonomy_payload, raw.taxonomy_updated_at), raw);
-    if (!taxSummaryBySlug.has(slug) || (taxSummaryBySlug.get(slug)?.taxonomy_status !== 'mapped' && tax.taxonomy_status === 'mapped')) {
-      taxSummaryBySlug.set(slug, tax);
-    }
+    const prevTax = taxSummaryBySlug.get(slug);
+    const tax = resolveDomainRowTaxonomySummary(slug, prevTax || buildTaxonomyEntrySummary(slug, null, null), raw);
+    if (!prevTax || (prevTax.taxonomy_status !== 'mapped' && tax.taxonomy_status === 'mapped')) taxSummaryBySlug.set(slug, tax);
     trackTs(tax.taxonomy_updated_at);
     const isKw = sourceType === 'tracked_keyword' || sourceType === 'seed';
     const candVol = tax.search_volume ?? toNullableNumber(raw.search_volume);
@@ -260,8 +271,9 @@ export async function computeScopedTaxonomyBaseState(sql, {
       return;
     }
     const ann = annRowsBySlug.get(slug);
-    const pm = mined.pinProjections.length > 0
-      ? computePhrasePinMetrics(slug, mined.pinProjections)
+    // N6: annotation-backed slugs keep their exact annotation pin metrics (0 phrase scans).
+    const pm = (!ann && phraseIndex)
+      ? computePhrasePinMetrics(slug, mined.pinProjections, phraseIndex)
       : { pin_count: ann ? ann.pin_count : 0, tombstoned_count: ann?.tombstoned_count || 0, total_saves: ann ? ann.total_saves : 0, avg_saves: ann ? ann.avg_saves : null, daily_save_velocity: ann ? ann.daily_save_velocity : null, avg_velocity: ann ? ann.avg_velocity : null, pin_idxs: [] };
     if (pm.pin_idxs.length > 0 && !pinKeysBySlug.has(slug)) pinKeysBySlug.set(slug, pm.pin_idxs);
     const kwCount = isKw ? Math.max(1, ann ? ann.kw_count : 1) : (ann ? ann.kw_count : 0);
@@ -274,14 +286,13 @@ export async function computeScopedTaxonomyBaseState(sql, {
       avg_saves: pm.avg_saves, total_saves: pm.total_saves, daily_save_velocity: pm.daily_save_velocity, velocity_sum: pm.daily_save_velocity,
       avg_daily_velocity: pm.avg_velocity, avg_velocity: pm.avg_velocity, velocity_avg: pm.avg_velocity,
       interest_id: candId, canonical_url: candUrl, ...formatTaxFields(tax), search_volume: candVol,
-      routing_status: raw.routing_status || (isKw ? 'tracked_keyword' : null), tags: [fullLabel], slugs: [slug], needsRemotePins: true
+      routing_status: raw.routing_status || (isKw ? 'tracked_keyword' : null), tags: [fullLabel], slugs: [slug], needsRemotePins: true,
+      ...(ann ? {} : { match_mode: 'modifier' })
     };
     kwPivotBySlug.set(slug, row);
     kwPivotRows.push(row);
   };
-  if (isCamp) { for (const kw of kwPivotData.keywords) pushPivot(kw, 'tracked_keyword'); }
-  else if (kwPivotData.seed) { pushPivot(kwPivotData.seed, 'seed'); }
-  for (const ex of kwPivotData.expansions) pushPivot(ex, ex.source_type || 'expansion');
+  if (!skipPivots) for (const [raw, st] of pivotSources) pushPivot(raw, st);
 
   const pairs = formatMinedTuplesWithTaxonomy(mined.rawPairs, taxSummaryBySlug, { totalScopedPins, tupleSize: 2, includeKwCount: isCamp });
   const triplets = formatMinedTuplesWithTaxonomy(mined.rawTriplets, taxSummaryBySlug, { totalScopedPins, tupleSize: 3, includeKwCount: isCamp });
@@ -334,10 +345,20 @@ export async function computeScopedTaxonomyBaseState(sql, {
     refreshDays: effRefreshDays, unmappedRetryDays: scopeCfg.unmappedRetryDays
   });
 
-  const cachedAllTotalSlugs = (isCamp && cleanSurface !== 'all')
-    ? scopedTaxonomyCache.get(buildScopedBaseCacheKey({ scope: 'campaign', wid, fid, kid: null, cleanSurface: 'all', includeRelated }))?.telemetry?.campaign_total_unique_slugs
-    : null;
-  const campaignTotalUniqueSlugs = Number.isInteger(cachedAllTotalSlugs) ? cachedAllTotalSlugs : baseRows.length;
+  let campaignTotalUniqueSlugs = baseRows.length;
+  if (isCamp && cleanSurface !== 'all') {
+    const cachedAllTotalSlugs = scopedTaxonomyCache.get(
+      buildScopedBaseCacheKey({ scope: 'campaign', wid, fid, kid: null, cleanSurface: 'all', includeRelated })
+    )?.telemetry?.campaign_total_unique_slugs;
+    const folderTermsCount = formattedFolder?.taxonomy_terms_count;
+    if (Number.isInteger(cachedAllTotalSlugs) && cachedAllTotalSlugs >= 0) {
+      campaignTotalUniqueSlugs = cachedAllTotalSlugs;
+    } else if (Number.isInteger(folderTermsCount) && folderTermsCount > 0) {
+      campaignTotalUniqueSlugs = folderTermsCount;
+    }
+  }
+
+  const unmappedSlugs = baseRows.filter((r) => r.slug && r.taxonomy_status !== 'mapped').map((r) => r.slug);
 
   return {
     lowerKeyword,
@@ -359,6 +380,8 @@ export async function computeScopedTaxonomyBaseState(sql, {
       zero_annotation_pins_count: zeroAnnotationPinsCount,
       tombstoned_annotated_pins_count: Number(surfaceCounts.tombstoned_annotated_pins_count || 0),
       coverage_pct: baseRows.length > 0 ? Math.round(((summary.mapped_terms + summary.unmapped_terms) / baseRows.length) * 100) : 0,
+      mapped_pct: baseRows.length > 0 ? Math.round((summary.mapped_terms / baseRows.length) * 1000) / 10 : 0,
+      velocity_ready_pins: validVels.length,
       total_search_volume: summary.total_volume,
       total_velocity_24h: totalVel24h,
       ...(formattedFolder ? {
@@ -374,11 +397,12 @@ export async function computeScopedTaxonomyBaseState(sql, {
       execution_mode: scopeCfg.executionMode
     },
     category_capsules: studio.category_capsules,
-    studioFull: studio.studioFull,
-    baseRows,
-    slugToPinIdxs: mined.slugToPinIdxs,
-    pinRecords: mined.pinRecords,
+    unmappedSlugs,
     zeroAnnotationPinIdxs: mined.zeroAnnotationPinIdxs,
-    last_updated_at: lastUpdatedIso
+    last_updated_at: lastUpdatedIso,
+    pinRecords: mined.pinRecords,
+    slugToPinIdxs: mined.slugToPinIdxs,
+    tokenToPinIdxs: mined.tokenToPinIdxs,
+    studioFull: studio.studioFull
   };
 }

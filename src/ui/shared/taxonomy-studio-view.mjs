@@ -1,11 +1,11 @@
 /**
- * Unified Master-Detail Taxonomy Studio View (src/ui/shared/taxonomy-studio-view.mjs) (< 320 LOC)
+ * Unified Master-Detail Taxonomy Studio View (src/ui/shared/taxonomy-studio-view.mjs) (<= 360 LOC)
  * Shared by BOTH Campaign Taxonomy (/campaigns/:id/taxonomy) and Keyword Taxonomy (/keywords/:slug).
- * - 1 Reactive Header (Sync Now + Persistent Include Related Pins in Scope toggle + telemetry)
+ * - 1 Reactive Header (Day-1 pill, Sync Now cooldown, Persistent Include Related Pins in Scope toggle + telemetry)
  * - 5 Topic-Pure Surfaces (All, Active Search Results, Displaced Vault, Newborn, Related Pins)
  * - Category Capsule Rail (deduplicated unique-pin velocity, server-cached filtering)
- * - 3 Primary Tabs (Winning Tag Pairs & Triplets, Top Interests, Hierarchy Tree)
- * - 1 Sticky Right-Pane Pin Inspector (1:1 ALL-SLUGS parity, up to 9 canonical tags, Creation Method, Removed · 404, Last Synced)
+ * - 3 Primary Tabs on a full-width adaptive grid (Winning Tag Pairs & Triplets, Top Interests, Hierarchy Tree)
+ * - 1 Sticky Right-Pane Pin Inspector shown on demand (selective tag tracking, real pin age, matched-first annotations)
  */
 import { compactHtmlFragment } from '../shared-head.mjs';
 import { renderSvgIcon } from './svg-icons.mjs';
@@ -22,6 +22,9 @@ const THR = 'px-2.5 py-2 text-right';
 const TDR = 'px-2.5 py-2 text-right kw-n whitespace-nowrap';
 const TBODY = 'divide-y divide-slate-100 dark:divide-slate-800/80';
 const TRK = `px-2 py-1 rounded-lg kw-btn text-[10px] font-semibold ${F}`;
+const PRI = `px-2.5 py-1 rounded-lg kw-pri disabled:opacity-50 disabled:cursor-not-allowed text-[11px] font-semibold ${F}`;
+const BTN = `px-2.5 py-1 rounded-lg kw-btn disabled:opacity-50 disabled:cursor-not-allowed text-[11px] font-semibold ${F}`;
+const skeletonRows = (cols) => `<template x-for="i in (taxStudioLoading && !taxStudioLoaded ? 8 : 0)" :key="'sk' + i"><tr class="animate-pulse"><td colspan="${cols}" class="px-3 py-2.5"><div class="h-4 rounded kw-p"></div></td></tr></template>`;
 
 export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
   const isCamp = context === 'campaign';
@@ -34,11 +37,15 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
               <option value="0">Manual (0d)</option><option value="7">7d</option><option value="14">14d</option><option value="30">30d</option>
             </select>
           </div>` : '';
-  const folderSelectHtml = isCamp ? '' : `
+  const campaignAddHtml = isCamp ? '' : `
           <select x-model="taxStudioTargetFolderId" aria-label="Target campaign" class="px-2 py-1 ${INP} max-w-[140px] cursor-pointer ${F}">
             <option value="">Campaign…</option>
             <template x-for="f in (folders || [])" :key="f.id"><option :value="String(f.id)" x-text="f.name"></option></template>
-          </select>`;
+          </select>
+          <button type="button" @click="taxStudioAddToCampaign(taxStudioInspectTerms)" :disabled="taxStudioActionBusy" class="${BTN}">+ Add to Campaign</button>`;
+  const singleCtaHtml = isCamp
+    ? `<button type="button" @click="taxStudioTrackTerm(taxStudioInspectTerms)" :disabled="taxStudioActionBusy || taxStudioUntrackedInspectTerms.length === 0" class="${PRI}" x-text="taxStudioUntrackedInspectTerms.length ? '+ Track in Campaign' : '\\u2713 Tracked'"></button>`
+    : `<button type="button" @click="taxStudioTrackTerm(taxStudioInspectTerms)" :disabled="taxStudioActionBusy || taxStudioUntrackedInspectTerms.length === 0" class="${PRI}" x-text="taxStudioUntrackedInspectTerms.length ? '+ Track' : '\\u2713 Tracked'"></button>${campaignAddHtml}`;
 
   return compactHtmlFragment(`<section id="${rootId}" aria-label="Unified Master-Detail Taxonomy Studio" class="space-y-4">
     <div class="${CARD} p-4 sm:p-5 space-y-3.5">
@@ -50,22 +57,23 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
             <span class="px-2 py-0.5 rounded-md text-[10px] kw-n font-semibold kw-p kw-t" x-text="taxStudioHeaderMappedText()"></span>
             <span x-show="(taxStudioTelemetry.due_count || 0) > 0" :class="taxStudioWarnCls" x-text="formatNumber(taxStudioTelemetry.due_count || 0) + ' due'"></span>
             <span class="px-2 py-0.5 rounded-md text-[10px] kw-n kw-w kw-m" x-text="taxStudioHeaderModeText()"></span>
+            <span x-show="taxStudioIsDay1Campaign" x-cloak :class="taxStudioWarnCls" title="First 24h tracking window">Tracking Day 1 · 24h velocity unlocks after tomorrow&rsquo;s snapshot</span>
           </div>
           <p class="text-xs kw-m">Category velocity, 9-tag co-occurring pairs &amp; triplets, and matching pins across topic-pure surfaces.</p>
         </div>
         <div class="flex items-center gap-2.5 flex-wrap shrink-0">
-          <button type="button" role="switch" :aria-checked="taxStudioIncludeRelated ? 'true' : 'false'" @click="taxStudioToggleIncludeRelated()" :disabled="taxStudioLoading" class="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl kw-w text-xs kw-t cursor-pointer disabled:opacity-50 ${F}">
+          <button type="button" role="switch" :aria-checked="taxStudioIncludeRelated ? 'true' : 'false'" @click="taxStudioToggleIncludeRelated()" :disabled="taxStudioLoading || taxStudioSavingRelated" class="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl kw-w text-xs kw-t cursor-pointer disabled:opacity-50 ${F}">
             <span class="w-7 h-4 rounded-full transition-colors flex items-center p-0.5" :class="taxStudioIncludeRelated ? 'bg-slate-900 dark:bg-slate-100 justify-end' : 'bg-slate-300 dark:bg-slate-700'"><span class="w-3 h-3 rounded-full" :class="taxStudioIncludeRelated ? 'bg-white dark:bg-slate-900' : 'bg-white dark:bg-slate-200'"></span></span>
             <span class="font-medium whitespace-nowrap">Include Related Pins in Scope</span>
           </button>
           ${cadenceHtml}
-          <button type="button" @click="taxStudioTriggerSync(false)" :disabled="taxStudioSyncing" class="px-3.5 py-1.5 rounded-xl kw-pri disabled:opacity-50 text-xs font-semibold inline-flex items-center gap-1.5 ${F}">${SVG_SYNC}<span x-text="taxStudioSyncing ? 'Syncing…' : 'Sync Now'"></span></button>
+          <button type="button" @click="taxStudioTriggerSync(false)" :disabled="taxStudioSyncing || taxStudioSyncCooldownSec > 0" class="px-3.5 py-1.5 rounded-xl kw-pri disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold inline-flex items-center gap-1.5 ${F}">${SVG_SYNC}<span x-text="taxStudioSyncBtnText()"></span></button>
         </div>
       </div>
 
       <div role="tablist" aria-label="Taxonomy surface scope" class="flex items-center gap-1.5 flex-wrap pt-3 border-t kw-b">
         <template x-for="surf in taxStudioSurfaces" :key="surf.key">
-          <button type="button" role="tab" :aria-selected="taxStudioSurface === surf.key ? 'true' : 'false'" @click="taxStudioSetSurface(surf.key)" :class="taxStudioSurfaceBtnCls(surf.key)" class="px-2.5 py-1.5 rounded-lg text-xs border transition inline-flex items-center gap-1.5 cursor-pointer ${F}">
+          <button type="button" role="tab" :aria-selected="taxStudioSurface === surf.key ? 'true' : 'false'" @click="taxStudioSetSurface(surf.key)" :disabled="surf.key === 'related' && !taxStudioIncludeRelated" :class="taxStudioSurfaceBtnCls(surf.key)" class="px-2.5 py-1.5 rounded-lg text-xs border transition inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed ${F}">
             <span x-text="surf.label"></span>
             <span class="px-1.5 rounded text-[10px] kw-n opacity-80" x-text="taxStudioSurfaceCntText(surf.key)"></span>
           </button>
@@ -101,7 +109,7 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
     </div>
 
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-      <div class="lg:col-span-7 ${CARD} overflow-hidden flex flex-col min-w-0">
+      <div class="${CARD} overflow-hidden flex flex-col min-w-0" :class="taxStudioInspector.active ? 'lg:col-span-7' : 'lg:col-span-12'">
         <div class="px-3.5 py-2.5 kw-w border-b kw-b flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div role="tablist" aria-label="Taxonomy studio tabs" class="flex items-center gap-1 flex-wrap">
             <template x-for="t in taxStudioTabs" :key="t.key">
@@ -110,6 +118,7 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
               </button>
             </template>
           </div>
+          <span x-show="!taxStudioInspector.active" class="hidden md:inline text-[10px] kw-m">Click any row or capsule to inspect pins</span>
           <div class="relative shrink-0">
             <input type="search" x-model="taxStudioSearch" @input="taxStudioOnSearchInput()" aria-label="Filter taxonomy terms" placeholder="Filter terms…" class="w-48 sm:w-52 pl-8 pr-2.5 py-1 ${INP} placeholder-slate-400 ${F}">${SVG_SEARCH}
           </div>
@@ -131,6 +140,7 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
                 <tr><th scope="col" class="${TH}">Tuple &amp; Category</th><th scope="col" class="${THR}">Pins</th><th scope="col" class="${THR}">24h Vel</th><th scope="col" class="${THR}">Saves</th><th scope="col" class="${THR}">Lift</th><th scope="col" class="${THR}">Anchor Vol</th></tr>
               </thead>
               <tbody class="${TBODY}">
+                ${skeletonRows(6)}
                 <template x-for="row in taxStudioActiveTuples" :key="row.key">
                   <tr @click="taxStudioInspectTuple(row)" :class="taxStudioRowCls('pair:' + row.key)" class="cursor-pointer">
                     <td class="${TH}">
@@ -145,25 +155,33 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
                     <td class="${TDR}"><span class="px-1.5 py-0.5 rounded text-[10px] font-semibold" :class="taxStudioVelCls(row.daily_save_velocity)" x-text="taxStudioFormatVel(row.daily_save_velocity)"></span><div class="text-[10px] kw-m mt-0.5" x-text="taxStudioFormatAvgVel(row)"></div></td>
                     <td class="${TDR}"><div class="font-semibold kw-i" x-text="formatNumber(row.total_saves || 0)"></div><div class="text-[10px] kw-m" x-text="taxStudioFormatAvgSaves(row.avg_saves)"></div></td>
                     <td class="${TDR} font-semibold kw-t" x-text="taxStudioFormatLift(row.lift)"></td>
-                    <td class="${TDR}"><div class="font-semibold kw-i" x-text="taxStudioFormatAnchorVol(row)"></div><div class="text-[10px] kw-m truncate max-w-[140px]" :title="taxStudioAnchorVolSource(row)" x-text="taxStudioAnchorVolSource(row)"></div></td>
+                    <td class="${TDR}"><div class="font-semibold kw-i" x-text="taxStudioFormatAnchorVol(row)"></div><div class="text-[10px] kw-m" :title="taxStudioAnchorVolTitle(row)" x-text="taxStudioAnchorVolSource(row)"></div></td>
                   </tr>
                 </template>
-                <tr x-show="!taxStudioLoading && taxStudioActiveTuples.length === 0"><td colspan="6" class="p-8 text-center text-xs kw-m" x-text="taxStudioEmptyTuplesText()"></td></tr>
+                <tr x-show="!taxStudioLoading && taxStudioLoaded && taxStudioActiveTuples.length === 0"><td colspan="6" class="p-8 text-center text-xs kw-m" x-text="taxStudioEmptyTuplesText()"></td></tr>
               </tbody>
             </table>
           </div>
         </div>
 
-        <div x-show="taxStudioActiveTab === 'top'" class="overflow-x-auto max-h-[600px] overflow-y-auto">
+        <div x-show="taxStudioActiveTab === 'top'" class="flex flex-col max-h-[600px]">
+          <div class="px-3.5 py-2 kw-w border-b kw-b flex items-center justify-between gap-2 flex-wrap">
+            <span class="text-[10px] kw-m" x-text="taxStudioTopScopeText()"></span>
+            <select :value="taxStudioTabSort || 'velocity'" @change="taxStudioSetTabSort($event.target.value)" aria-label="Sort top interests" class="px-2 py-1 ${INP} cursor-pointer ${F}">
+              <option value="velocity">24h Vel</option><option value="volume">Search Vol</option><option value="pins">Pins</option>
+            </select>
+          </div>
+          <div class="overflow-x-auto overflow-y-auto flex-1">
           <table class="w-full text-left border-collapse text-xs">
             <thead class="sticky top-0 z-10 kw-w border-b kw-b text-[10px] font-semibold uppercase tracking-wider kw-m">
               <tr><th scope="col" class="${TH}">Interest</th><th scope="col" class="${THR}">Volume</th><th scope="col" class="${THR}">Pins / Share</th><th scope="col" class="${THR}">24h Vel</th><th scope="col" class="${THR}">Status</th><th scope="col" class="${THR}">Action</th></tr>
             </thead>
             <tbody class="${TBODY}">
+              ${skeletonRows(6)}
               <template x-for="row in taxStudioFilteredTop" :key="row.slug">
                 <tr @click="taxStudioInspectTerm(row)" :class="taxStudioRowCls('term:' + row.slug)" class="cursor-pointer">
                   <td class="${TH}">
-                    <div class="flex items-center gap-1.5 flex-wrap"><span class="font-semibold kw-i" x-text="decodeText(row.label)"></span><span x-show="row.is_tracked" :class="taxStudioOkCls">Tracked</span></div>
+                    <div class="font-semibold kw-i" x-text="decodeText(row.label)"></div>
                     <div class="text-[10px] kw-m truncate max-w-[240px]" x-text="taxStudioBranchText(row)"></div>
                   </td>
                   <td class="${TDR} font-semibold kw-i" x-text="formatKeywordSearchVolume(row)"></td>
@@ -173,12 +191,13 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
                   </td>
                   <td class="${TDR}"><span class="px-1.5 py-0.5 rounded text-[10px] font-semibold" :class="taxStudioVelCls(row.daily_save_velocity)" x-text="taxStudioFormatVel(row.daily_save_velocity)"></span></td>
                   <td class="${TDR}"><span class="px-1.5 py-0.5 rounded text-[10px] capitalize kw-p kw-m" x-text="row.freshness || 'pending'"></span></td>
-                  <td class="${TDR}"><button type="button" @click.stop="taxStudioTrackTerm(row.track_term || row.label)" class="${TRK}">+ Track</button></td>
+                  <td class="${TDR}"><span x-show="taxStudioIsTermTracked(row)" aria-disabled="true" class="px-2 py-1 rounded-lg kw-p kw-m text-[10px] font-semibold cursor-default">Tracked &#10003;</span><button type="button" x-show="!taxStudioIsTermTracked(row)" @click.stop="taxStudioTrackTerm(row.track_term || row.label)" :disabled="taxStudioActionBusy" class="${TRK}">+ Track</button></td>
                 </tr>
               </template>
-              <tr x-show="!taxStudioLoading && taxStudioFilteredTop.length === 0"><td colspan="6" class="p-8 text-center text-xs kw-m">No top interests match the active filter.</td></tr>
+              <tr x-show="!taxStudioLoading && taxStudioLoaded && taxStudioFilteredTop.length === 0"><td colspan="6" class="p-8 text-center text-xs kw-m">No top interests match the active filter.</td></tr>
             </tbody>
           </table>
+          </div>
         </div>
 
         <div x-show="taxStudioActiveTab === 'tree'" class="${TBODY} max-h-[600px] overflow-y-auto">
@@ -216,7 +235,7 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
         </div>
       </div>
 
-      <aside aria-label="Sticky Taxonomy Pin Inspector" class="lg:col-span-5 sticky top-3 ${CARD} overflow-hidden flex flex-col min-w-0">
+      <aside x-show="taxStudioInspector.active" x-cloak aria-label="Sticky Taxonomy Pin Inspector" class="lg:col-span-5 sticky top-3 ${CARD} overflow-hidden flex flex-col min-w-0">
         <div class="px-4 py-3 kw-w border-b kw-b space-y-2">
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0 space-y-0.5">
@@ -225,14 +244,19 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
               </div>
               <h3 class="text-sm font-bold kw-i truncate" x-text="taxStudioInspector.title || 'Pin Inspector'"></h3>
             </div>
-            <button type="button" x-show="taxStudioInspector.active" x-cloak @click="taxStudioClearInspector()" class="text-[11px] kw-m hover:kw-i cursor-pointer shrink-0 ${F}">Reset</button>
+            <button type="button" @click="taxStudioClearInspector()" aria-label="Close pin inspector" class="text-[11px] font-semibold kw-m hover:kw-i cursor-pointer shrink-0 ${F}">Close &times;</button>
           </div>
-          <div x-show="taxStudioInspector.active && taxStudioInspector.trackTerm" x-cloak class="flex items-center gap-1.5 flex-wrap pt-1">
-            <button type="button" @click="taxStudioTrackTerm(taxStudioInspector.trackTerm)" :disabled="taxStudioActionBusy" class="px-2.5 py-1 rounded-lg kw-pri disabled:opacity-50 text-[11px] font-semibold ${F}">+ Track Keyword</button>
-            ${folderSelectHtml}
-            <button type="button" @click="taxStudioAddToCampaign(taxStudioInspector.trackTerm)" :disabled="taxStudioActionBusy" class="px-2.5 py-1 rounded-lg kw-btn disabled:opacity-50 text-[11px] font-semibold ${F}">+ Add to Campaign</button>
+          <div x-show="taxStudioInspectTerms.length > 1" class="flex items-center gap-1 flex-wrap pt-1">
+            <template x-for="tt in taxStudioInspectTerms" :key="tt">
+              <button type="button" @click="taxStudioTrackTerm(tt)" :disabled="taxStudioActionBusy || taxStudioIsTermTracked(tt)" class="${BTN}" x-text="(taxStudioIsTermTracked(tt) ? '\\u2713 ' : '+ ') + tt"></button>
+            </template>
+            <button type="button" x-show="taxStudioUntrackedInspectTerms.length > 0" @click="taxStudioTrackTerm(taxStudioUntrackedInspectTerms)" :disabled="taxStudioActionBusy" class="${PRI}" x-text="'+ Track All (' + taxStudioUntrackedInspectTerms.length + ')'"></button>
+            ${campaignAddHtml}
           </div>
-          <div x-show="taxStudioInspector.active" x-cloak class="flex items-center justify-between gap-2 pt-1 text-[11px]">
+          <div x-show="taxStudioInspectTerms.length === 1" class="flex items-center gap-1.5 flex-wrap pt-1">
+            ${singleCtaHtml}
+          </div>
+          <div class="flex items-center justify-between gap-2 pt-1 text-[11px]">
             <span class="kw-n kw-m" x-text="formatNumber(taxStudioPinsTotal) + ' matching pins'"></span>
             <select :value="taxStudioPinsSort" @change="taxStudioSetPinsSort($event.target.value)" aria-label="Sort matching pins" class="px-2 py-1 ${INP} cursor-pointer ${F}">
               <option value="velocity">24h Velocity</option><option value="saves">Total Saves</option><option value="age">Newest</option>
@@ -241,10 +265,6 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
         </div>
 
         <div class="p-3.5 max-h-[540px] overflow-y-auto space-y-2.5">
-          <div x-show="!taxStudioInspector.active" class="py-12 px-4 text-center space-y-1.5">
-            <p class="text-xs font-semibold kw-i">Select any category, interest, pair, or triplet</p>
-            <p class="text-[11px] kw-m">Matching pins load lazily with deduplicated creatives and up to 9 canonical tags.</p>
-          </div>
           <div x-show="taxStudioInspector.active && taxStudioPinsLoading" class="space-y-2 animate-pulse"><template x-for="i in 4" :key="i"><div class="h-20 rounded-xl kw-p"></div></template></div>
           <div x-show="taxStudioInspector.active && !taxStudioPinsLoading && taxStudioPins.length > 0" class="space-y-2">
             <template x-for="(pin, pIdx) in taxStudioPins" :key="(pin.pin_id || 'tp') + '-' + pIdx">
@@ -259,8 +279,9 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
                     <span x-show="pin.is_tombstoned" class="shrink-0" :class="taxStudio404Cls">Removed · 404</span>
                   </div>
                   <div class="flex items-center gap-1.5 flex-wrap kw-n text-[10px]">
-                    <span class="px-1.5 rounded font-semibold" :class="taxStudioVelCls(pin.daily_save_velocity)" x-text="taxStudioFormatPinVel(pin)"></span>
+                    <span class="px-1.5 rounded font-semibold" :class="taxStudioVelCls(pin.daily_save_velocity)" :title="taxStudioPinVelTitle(pin)" x-text="taxStudioFormatPinVel(pin)"></span>
                     <span class="kw-m" x-text="formatNumber(pin.save_count) + ' saves'"></span>
+                    <span x-show="taxStudioFormatPinAge(pin)" class="px-1.5 rounded kw-p kw-t" :title="taxStudioPinCreatedTitle(pin)" x-text="taxStudioFormatPinAge(pin)"></span>
                     <span class="px-1.5 rounded kw-s kw-t" x-text="pin.surface_badge || 'Active Search'"></span>
                     <span class="px-1.5 rounded kw-p kw-m" x-text="taxStudioFormatCreationMethod(pin)"></span>
                   </div>
@@ -268,8 +289,9 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
                     <span class="kw-m truncate" x-text="((pin.is_linkless || !pin.domain || isOrganicDomain(pin.domain)) ? 'Uploaded by user' : pin.domain) + taxStudioFormatPinSynced(pin)"></span>
                     <a :href="taxStudioPinHref(pin)" class="kw-t hover:underline font-semibold shrink-0 ${F}">Dossier &rarr;</a>
                   </div>
-                  <div x-show="taxStudioPinTags(pin).length > 0" class="flex items-center gap-1 flex-wrap max-h-20 overflow-y-auto pt-1">
-                    <template x-for="(tg, tIdx) in taxStudioPinTags(pin)" :key="tIdx"><span class="px-1.5 rounded text-[9px] kw-p kw-t" x-text="tg"></span></template>
+                  <div x-show="taxStudioOrderedPinTags(pin).length > 0" class="flex flex-wrap items-center gap-1 pt-1">
+                    <template x-for="(tg, tIdx) in taxStudioVisiblePinTags(pin)" :key="tIdx"><span class="px-1.5 rounded text-[9px]" :class="tg.matched ? 'kw-s kw-i font-semibold' : 'kw-p kw-t'" x-text="tg.label"></span></template>
+                    <button type="button" x-show="taxStudioOrderedPinTags(pin).length > 1" @click.stop="taxStudioTogglePinTags(pin.pin_id)" class="text-[9px] font-semibold kw-m hover:underline cursor-pointer ${F}" x-text="taxStudioPinTagsBtnText(pin)"></button>
                   </div>
                 </div>
               </article>

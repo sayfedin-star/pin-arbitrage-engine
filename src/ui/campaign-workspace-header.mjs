@@ -214,7 +214,7 @@ export function renderCampaignWorkspaceHeader({
     : (isPromoted
       ? "typeof loadPromotedAds === 'function' ? loadPromotedAds(true) : window.location.reload()"
       : isTaxonomy
-        ? "typeof fetchCampaignTaxonomy === 'function' ? fetchCampaignTaxonomy({ resetPage: false }) : window.location.reload()"
+        ? "typeof fetchCampaignTaxonomy === 'function' ? fetchCampaignTaxonomy({ resetPage: false, refresh: true }) : window.location.reload()"
         : isNewborn
           ? "typeof refreshWorkspace === 'function' ? refreshWorkspace(true) : window.location.reload()"
           : isKeywords

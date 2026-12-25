@@ -379,7 +379,8 @@ export function registerPhase4S2bTaxonomyFleetTests() {
         });
         assert.equal(rAuto.status, 202);
         assert.equal(Object.hasOwn(rAuto.payload, 'max_terms'), false);
-        assert.deepEqual(Object.keys(dispatched[0].inputs).sort(), ['folder_id', 'force_refresh', 'keyword_id', 'mode', 'workspace_id']);
+        assert.deepEqual(Object.keys(dispatched[0].inputs).sort(), ['folder_id', 'force_refresh', 'keyword_id', 'mode', 'trigger_source', 'workspace_id']);
+        assert.deepEqual([dispatched[0].inputs.trigger_source, Object.hasOwn(dispatched[0].inputs, 'shard_cap')], ['manual', false], 'Manual sync tags trigger_source and never forwards undeclared shard_cap');
 
         const rLegacy = await dispatchOrRunTaxonomySync(dispatchSql, {
           mode: 'campaign_sync', workspaceId: 1, folderId: 12, body: { max_terms: 1200 },

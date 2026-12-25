@@ -15,8 +15,10 @@ import {
 import { handleRouteContractError } from './route-contract.mjs';
 import { parseStrictPositiveInt } from '../lib/validators.mjs';
 import { getSqlInstanceTag } from '../lib/sql-guards.mjs';
-import { DEFAULT_WORKSPACE_ID } from '../modules/workspaces/context.mjs';
+import { DEFAULT_WORKSPACE_ID, resolveEffectiveExecutionMode } from '../modules/workspaces/context.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
+import { applyOvernightCollisionGuard } from '../modules/overnight/overnight-collision-guard.mjs';
+import { acquireFleetDispatchCooldown } from './fleet-dispatch-cooldown.mjs';
 
 export const isPlainObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
 export const hasOwn = (obj, key) => Boolean(obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key));
@@ -343,9 +345,11 @@ export function sendRateLimitedResponse(reply, cb, { message = null, extra = nul
 
 /**
  * Shared interactive taxonomy sync execution for both campaign (`/api/folders/:id/taxonomy/sync`)
- * and keyword (`/api/keywords/:keywordId/taxonomy/sync`) routes.
+ * and keyword (`/api/keywords/:keywordId/taxonomy/sync`) routes. Fleet mode enforces the Option-B
+ * overnight collision guard (`409 OVERNIGHT_STAGE_ACTIVE`) and per-scope dispatch cooldown
+ * (`429 FLEET_DISPATCH_COOLDOWN`) BEFORE dispatch; `202` responses carry `retry_after_seconds` (`>= 5`).
  */
-export async function executeTaxonomySyncRoute(request, reply, {
+export async function executeTaxonomySyncRoute(app, request, reply, {
   mode,
   folderId = null,
   keywordId = null,
@@ -354,8 +358,27 @@ export async function executeTaxonomySyncRoute(request, reply, {
   onError
 }) {
   const { sql, workspaceId, env } = request.paeApi;
-  const body = await request.json().catch(() => ({}));
+  const rawBody = await request.json().catch(() => ({}));
+  const body = rawBody === null || rawBody === undefined ? {} : rawBody;
+  if (!isPlainObj(body)) {
+    return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Request body must be a JSON object.' }, 400, -1);
+  }
+  let cooldown = null;
   try {
+    const effectiveMode = resolveEffectiveExecutionMode({ requestedMode: body.execution_mode ?? null, env });
+    if (effectiveMode === 'fleet') {
+      const overnightGuard = await applyOvernightCollisionGuard(sql, {
+        workflowFile: 'taxonomy-harvester.yml', workspaceId, isScoped: Boolean(folderId || keywordId),
+        force: Boolean(body.force === true || body.force === 'true')
+      }, reply);
+      if (overnightGuard.blocked) return overnightGuard.response;
+      cooldown = acquireFleetDispatchCooldown(app, {
+        env, workspaceId, workflow: 'taxonomy-harvester.yml',
+        route: folderId ? 'folders_taxonomy_sync' : 'keywords_taxonomy_sync',
+        scopeKey: folderId ? `folder:${folderId}` : `keyword:${keywordId}`
+      });
+      if (!cooldown.ok) return cooldown.send(reply);
+    }
     const res = await dispatchOrRunTaxonomySyncFn(sql, {
       mode,
       workspaceId,
@@ -364,12 +387,23 @@ export async function executeTaxonomySyncRoute(request, reply, {
       body,
       env
     });
+    if (cooldown) {
+      if (res?.status !== 202) {
+        cooldown.release();
+      } else {
+        cooldown.commit();
+        const rawCooldownMs = Math.min(300_000, Number(env?.PAE_FLEET_DISPATCH_COOLDOWN_MS) || 0);
+        res.payload = { ...(res.payload || {}), retry_after_seconds: Math.max(5, Math.ceil((rawCooldownMs || 5000) / 1000)) };
+      }
+      cooldown = null;
+    }
     if (res.circuitBreaker) return sendPinterestCircuitBreakerResponse(res.circuitBreaker, reply);
     if (res.status === 200 && typeof onSuccess === 'function') {
       await onSuccess();
     }
     return jsonResponse(res.payload, res.status, -1);
   } catch (err) {
+    if (cooldown?.ok) cooldown.release();
     return onError(err);
   }
 }

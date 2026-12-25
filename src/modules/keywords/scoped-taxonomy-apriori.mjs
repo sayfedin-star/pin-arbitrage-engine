@@ -35,6 +35,19 @@ function trimFast(s) {
   return s.trim();
 }
 
+/** Appends 0-based pin index `i` (ascending, deduped) to every `-`-delimited token posting list of `slug`. */
+function indexPinSlugTokens(tokenToPinIdxs, slug, i) {
+  if (!slug) return;
+  const toks = slug.split('-');
+  for (let t = 0; t < toks.length; t++) {
+    const tok = toks[t];
+    if (!tok) continue;
+    let list = tokenToPinIdxs.get(tok);
+    if (list === undefined) { list = []; tokenToPinIdxs.set(tok, list); }
+    if (list[list.length - 1] !== i) list.push(i);
+  }
+}
+
 function buildSingleTagRecord(
   pins, rawS, slug, lbl, tombCnt, sSum, sN, vSum, vN,
   pinDomId, pinKwLists, domScratch, kwScratch, sp, includeKwCount
@@ -84,6 +97,7 @@ function extractScopedPinIndex(rows, includeKwCount) {
   const pinMetricsByKey = new Map();
   const pinProjections = new Array(N);
   const pinRecords = new Array(N);
+  const tokenToPinIdxs = new Map();
   const zeroAnnotationPinIdxs = [];
   const domainIdMap = new Map();
   const rawDomMemo = new Map();
@@ -217,7 +231,12 @@ function extractScopedPinIndex(rows, includeKwCount) {
     if (uSlugs.length === 0 && !isTomb && pid) zeroAnnotationPinIdxs.push(i);
     const rawTitle = r?.title != null ? String(r.title) : '';
     const titleSlug = rawTitle ? slugifyInterestTerm(rawTitle) : '';
-    pinProjections[i] = { pin_idx: pinIdx, title_slug: titleSlug, tag_slugs: uSlugs, saves, vel, is_tombstoned: isTomb };
+    indexPinSlugTokens(tokenToPinIdxs, titleSlug, i);
+    for (let u = 0; u < uSlugs.length; u++) indexPinSlugTokens(tokenToPinIdxs, uSlugs[u], i);
+    pinProjections[i] = {
+      pin_idx: pinIdx, title_slug: titleSlug, tag_slugs: uSlugs, saves, vel, is_tombstoned: isTomb,
+      _paddedTitle: titleSlug ? '-' + titleSlug + '-' : '', _paddedTags: uSlugs.map((s) => '-' + s + '-')
+    };
     const imgSig = r?.image_signature != null ? String(r.image_signature).trim().toLowerCase() : '';
     pinRecords[i] = { ...r, pin_id: pid, image_signature: imgSig || null, is_tombstoned: isTomb, daily_save_velocity: vel, save_count: saves, _slugs: uSlugs, _titleSlug: titleSlug };
   }
@@ -225,7 +244,7 @@ function extractScopedPinIndex(rows, includeKwCount) {
   return {
     N, T: tagSlugs.length, tagSlugs, tagRawSample, tagPins, tagTombCnt, tagSavesSum, tagSavesN, tagVelSum, tagVelN,
     pinSaves, pinHasSaves, pinVel, pinHasVel, pinTomb, pinDomId, pinKwLists, nextDomId, nextKwId, maxPinVel,
-    pinMetricsByKey, pinProjections, pinRecords, zeroAnnotationPinIdxs, includeKwCount
+    pinMetricsByKey, pinProjections, pinRecords, tokenToPinIdxs, zeroAnnotationPinIdxs, includeKwCount
   };
 }
 
@@ -283,6 +302,7 @@ export function indexAndMineScopedPins(pinRows, { totalScopedPins = 0, includeKw
     pinProjections: ex.pinProjections,
     pinRecords: ex.pinRecords,
     slugToPinIdxs: s2.slugToPinIdxs,
+    tokenToPinIdxs: ex.tokenToPinIdxs,
     zeroAnnotationPinIdxs: ex.zeroAnnotationPinIdxs
   };
 }

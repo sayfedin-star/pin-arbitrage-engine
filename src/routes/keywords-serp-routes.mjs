@@ -35,6 +35,7 @@ import {
   sendRateLimitedResponse
 } from './route-helpers.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
+import { enforceArrayWireBudget } from '../lib/wire-budget.mjs';
 import {
   KEYWORD_SERP_COMPARE_200_SCHEMA,
   KEYWORD_DISPLACED_200_SCHEMA,
@@ -263,7 +264,7 @@ export async function keywordsSerpRoutesPlugin(app) {
         sort: searchParams.get('sort') || 'velocity',
         limit, offset
       });
-      return jsonResponse(payload, 200, common.refresh ? 0 : 15);
+      return jsonResponse(enforceArrayWireBudget(payload, { listPaths: ['pins'] }), 200, common.refresh ? 0 : 15);
     } catch (err) {
       return handleScopedKeywordError(err);
     }
@@ -279,7 +280,7 @@ export async function keywordsSerpRoutesPlugin(app) {
     } catch (err) {
       return handleScopedKeywordError(err);
     }
-    return executeTaxonomySyncRoute(request, reply, {
+    return executeTaxonomySyncRoute(app, request, reply, {
       mode: 'keyword_sync',
       keywordId,
       dispatchOrRunTaxonomySyncFn: dispatchOrRunTaxonomySync,

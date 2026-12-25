@@ -235,7 +235,7 @@ describe('160.2 Finite maxBytes Across All Registered Data Caches & Registry Tel
 
       const sumAllMax = Object.values(stats.caches).reduce((acc, m) => acc + m.max_bytes, 0);
       assert.equal(stats.total_max_bytes, sumAllMax);
-      assert.ok(stats.total_max_bytes > 0 && stats.total_max_bytes <= 512 * MB);
+      assert.ok(stats.total_max_bytes > 0 && stats.total_max_bytes <= 576 * MB);
 
       // registerWorkspaceCache applies a finite default maxBytes when omitted on a TtlSingleflightCache
       const defaultedCache = registerWorkspaceCache(

@@ -118,7 +118,7 @@ export function projectSettingsSlice(enriched, { includeDiscoverCatalogs = false
   return slice;
 }
 
-function attachActiveFolderCounts(entry, detail) {
+function attachActiveFolderCounts(entry, detail, { includeTaxonomySeed = false } = {}) {
   if (!detail || typeof detail !== 'object') return entry;
   const hc = detail.header_counts && typeof detail.header_counts === 'object' ? detail.header_counts : null;
   const uniquePins = Number(hc?.unique_pins_count ?? detail.unique_pins_count ?? detail.pin_count ?? detail.total_unique_pins ?? 0);
@@ -151,11 +151,35 @@ function attachActiveFolderCounts(entry, detail) {
       newborn_inbox_count: newbornInboxCount,
       pin_graph_seeds_count: pinGraphSeedsCount
     },
-    ...(detail.created_at ? { created_at: toIsoOrNull(detail.created_at) } : {})
+    ...(detail.created_at ? { created_at: toIsoOrNull(detail.created_at) } : {}),
+    ...(includeTaxonomySeed ? buildActiveFolderTaxonomySeed(detail) : {})
   };
 }
 
-export function projectFoldersSlice(rawSelectors, activeFolderDetail = null, activeFolderId = null) {
+/**
+ * Route-scoped sparse `taxonomy_seed` (ONLY on `/campaigns/:id/taxonomy`) so the Taxonomy Studio header paints
+ * instantly; `header_counts` stays strictly its canonical 9 keys. Returns `{}` when no valid seed key exists.
+ */
+function buildActiveFolderTaxonomySeed(detail) {
+  const seed = {};
+  const activePins = detail.active_pins_count != null ? Number(detail.active_pins_count) : NaN;
+  const vaultPins = detail.vault_pins_count != null ? Number(detail.vault_pins_count) : NaN;
+  const rawMapped = detail.metadata?.taxonomy_sync_summary?.mapped;
+  const mapped = rawMapped !== null && rawMapped !== undefined && rawMapped !== '' ? Number(rawMapped) : NaN;
+  const lastSynced = typeof detail.taxonomy_last_synced_at === 'string' ? detail.taxonomy_last_synced_at.trim() : '';
+  // Explicit per-campaign cadence only (null = inherits workspace default -> omitted), matching ui-studio `campTaxCadenceMode`.
+  const refreshDays = detail.taxonomy_refresh_days ?? null;
+  const includeRelated = detail.effective_taxonomy_scope_include_related ?? detail.taxonomy_scope_include_related;
+  if (Number.isFinite(activePins)) seed.active_pins = activePins;
+  if (Number.isFinite(vaultPins)) seed.vault_pins = vaultPins;
+  if (Number.isInteger(mapped) && mapped >= 0) seed.mapped = mapped;
+  if (lastSynced) seed.last_synced_at = lastSynced;
+  if (refreshDays !== null && refreshDays !== undefined) seed.refresh_days = refreshDays;
+  if (typeof includeRelated === 'boolean') seed.include_related = includeRelated;
+  return Object.keys(seed).length > 0 ? { taxonomy_seed: seed } : {};
+}
+
+export function projectFoldersSlice(rawSelectors, activeFolderDetail = null, activeFolderId = null, { includeTaxonomySeed = false } = {}) {
   if (!Array.isArray(rawSelectors)) return null;
   const folders = [];
   let matchedActive = false;
@@ -175,7 +199,7 @@ export function projectFoldersSlice(rawSelectors, activeFolderDetail = null, act
       newborn_crawl_enabled: f.newborn_crawl_enabled !== false
     };
     if (activeFolderId && id === activeFolderId && activeFolderDetail && Number(activeFolderDetail.id) === activeFolderId) {
-      entry = attachActiveFolderCounts(entry, activeFolderDetail);
+      entry = attachActiveFolderCounts(entry, activeFolderDetail, { includeTaxonomySeed });
       matchedActive = true;
     }
     folders.push(entry);
@@ -192,7 +216,7 @@ export function projectFoldersSlice(rawSelectors, activeFolderDetail = null, act
       pin_graph_seeds_count: Number.isFinite(rawSeedsCount) && rawSeedsCount > 0 ? Math.floor(rawSeedsCount) : 0,
       effective_serp_top_n: Number(activeFolderDetail.effective_serp_top_n ?? 25),
       newborn_crawl_enabled: activeFolderDetail.newborn_crawl_enabled !== false
-    }, activeFolderDetail));
+    }, activeFolderDetail, { includeTaxonomySeed }));
   }
   return { success: true, folders };
 }

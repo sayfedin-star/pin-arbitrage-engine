@@ -25,6 +25,7 @@ export function getFoldersClientCoreMembers() {
           return { foldersList: list, _foldersListPartial: Boolean(bf?.partial), activeFolder: matched ? { ...matched } : null };
         })(),
         foldersLoading: false, crossoverData: null, crossoverLoading: Boolean(activeFolderId && normalizedRoom === 'crossover'), _folderReqSeq: 0,
+        taxStudioLoading: Boolean(activeFolderId && normalizedRoom === 'taxonomy'),
         _foldersListAbortController: null, _activeFolderAbortController: null, _workspaceDefaultsLoaded: false,
         auditDispatching: false, newbornHuntDispatching: false, openNewFolderModal: false,
         newFolderName: '', newFolderDesc: '', newFolderColor: '#475569', deleteModalFolderId: null, folderHubSearch: '',
@@ -145,6 +146,7 @@ ${getFoldersHubControlMembers()},
           if (taxCount != null && Number(taxCount) > 0 && !this.campTaxLoaded) this.campTaxTotalUniqueSlugs = Number(taxCount);
           if (fetched.pin_graph_seeds_count != null && !this.pinGraphSeedsLoaded) this.pinGraphSeedsCount = Number(fetched.pin_graph_seeds_count);
           this.syncFolderSettingsFromActive();
+          this.taxStudioSeedFromFolder?.(fetched);
         },
 
         switchRoom(room, opts = {}) {
@@ -194,21 +196,6 @@ ${getFoldersHubControlMembers()},
           if (typeof this._applyCrossoverPagination === 'function') this._applyCrossoverPagination(raw);
           this.crossoverData = raw; this._crossoverBooted = true; this.crossoverLoading = false;
           return true;
-        },
-
-        async _bootTaxonomyWithPreload() {
-          if (typeof this._taxStudioApplyUrlTabOnce === 'function') this._taxStudioApplyUrlTabOnce();
-          const base = '/api/folders/' + encodeURIComponent(this.activeFolderId) + '/taxonomy';
-          const tab = String(this.taxStudioActiveTab || 'pairs'), pMode = this.taxStudioPairsMode === 'triplets' ? 'triplets' : 'pairs';
-          const tLim = Math.max(1, Math.min(40, Number(this.taxStudioTabLimit || 25))), tSort = tab === 'pairs' ? (this.taxStudioPairsSort || 'velocity') : String(this.taxStudioTabSort || '');
-          const qs = new URLSearchParams({ surface: this.taxStudioSurface || 'all', tab, pairs_mode: pMode, tab_page: '1', tab_limit: String(tLim) });
-          if (tSort) qs.set('tab_sort', tSort);
-          const pre = await this._consumePreload(base + '?' + qs.toString());
-          if (pre) {
-            this._taxStudioCache?.()?.payloads?.set?.([base, this.taxStudioSurface || 'all', 'rel:auto', '', '', '', tab, pMode, 1, tLim, tSort].join('|'), pre.data);
-            this.taxStudioApplyPayload(pre.data); return;
-          }
-          await this.taxStudioLoad(this.taxStudioSurface || 'all', { refresh: false });
         },
 
         async init() {
@@ -268,7 +255,7 @@ ${getFoldersHubControlMembers()},
               else this._applyActiveFolderMetadata(this.activeFolder);
               if (this.currentRoom === 'settings') bootTasks.push(this.fetchWorkspaceSettingsDefaults(), this.loadPruneKeywords(false));
               else if (this.currentRoom === 'promoted') bootTasks.push(this.loadPromotedAds(true));
-              else if (this.currentRoom === 'taxonomy') bootTasks.push(this._bootTaxonomyWithPreload());
+              else if (this.currentRoom === 'taxonomy') bootTasks.push(this.taxStudioBootFromSsr());
               await Promise.all(bootTasks);
               this.syncFolderSettingsFromActive();
             }
