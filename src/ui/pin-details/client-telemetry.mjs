@@ -139,7 +139,18 @@ export function getPinDetailsClientTelemetryMembers() {
           return distinctDays.size <= 1;
         },
 
+        isLive24hTelemetryStale() {
+          if (this.isSingleDayBaseline()) return false;
+          const head = this.dossier?.trajectory?.daily_rows?.[0];
+          if (head?.is_hydration_jump) return false;
+          const cr = this.dossier?.creative;
+          if (!cr || typeof cr !== 'object') return false;
+          if (!Object.prototype.hasOwnProperty.call(cr, 'daily_save_velocity')) return false;
+          return cr.daily_save_velocity === null;
+        },
+
         computeTrue24hWindowDelta() {
+          if (this.isLive24hTelemetryStale()) return null;
           const rows = this.dossier?.trajectory?.daily_rows || [];
           if (!rows.length) return null;
           const head = rows[0];
@@ -162,7 +173,7 @@ export function getPinDetailsClientTelemetryMembers() {
         },
 
         getLive24hVelocityNum() {
-          if (this.isSingleDayBaseline()) return null;
+          if (this.isSingleDayBaseline() || this.isLive24hTelemetryStale()) return null;
           const head = this.dossier?.trajectory?.daily_rows?.[0];
           if (head?.is_hydration_jump) return null;
           if (head?.window_24h_velocity !== undefined && head?.window_24h_velocity !== null && String(head.window_24h_velocity).trim() !== '') {
@@ -233,7 +244,11 @@ export function getPinDetailsClientTelemetryMembers() {
             const n = Number(v);
             return Number.isFinite(n) ? n : null;
           };
-          const rawVel = parseOpt(this.dossier?.creative?.daily_save_velocity ?? this.dossier?.trajectory?.daily_rows?.[0]?.daily_save_velocity);
+          const rawVel = parseOpt(
+            this.isLive24hTelemetryStale()
+              ? null
+              : (this.dossier?.creative?.daily_save_velocity ?? this.dossier?.trajectory?.daily_rows?.[0]?.daily_save_velocity)
+          );
           const saves = parseOpt(this.dossier?.creative?.save_count);
           const rawDate = this.dossier?.creative?.created_at_pinterest;
           if (rawDate && saves !== null) {
@@ -251,6 +266,7 @@ export function getPinDetailsClientTelemetryMembers() {
 
         format24hSaveDelta() {
           if (this.isSingleDayBaseline()) return 'Day 1 baseline';
+          if (this.isLive24hTelemetryStale()) return '—';
           const rows = this.dossier?.trajectory?.daily_rows || [];
           const head = rows[0];
           const delta = this.computeTrue24hWindowDelta();

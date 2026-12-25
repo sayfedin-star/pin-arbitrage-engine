@@ -198,7 +198,7 @@ export function buildFastUmpVelocityExprSql({
   const staleDays = MAX_24H_VELOCITY_STALENESS_DAYS;
   const blockedBranch = blockedExpr ? `\n            WHEN ${blockedExpr} THEN NULL::${castType}` : '';
   const staleBranch = lastScrapedAtExpr
-    ? `\n            WHEN ${lastScrapedAtExpr} IS NOT NULL AND (${lastScrapedAtExpr} AT TIME ZONE 'UTC')::date < ((NOW() AT TIME ZONE 'UTC')::date - ${staleDays}) THEN 0::${castType}`
+    ? `\n            WHEN ${lastScrapedAtExpr} IS NOT NULL AND (${lastScrapedAtExpr} AT TIME ZONE 'UTC')::date < ((NOW() AT TIME ZONE 'UTC')::date - ${staleDays}) THEN NULL::${castType}`
     : '';
 
   if (isBigint) {

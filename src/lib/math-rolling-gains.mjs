@@ -121,15 +121,10 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
   }
 
   const isFresh = refDate == null || stalenessDays <= MAX_24H_VELOCITY_STALENESS_DAYS;
-  let daily_save_velocity = currentSaves !== null ? 0 : null;
-  let delta_saves_24h = currentSaves !== null ? 0 : null;
+  let daily_save_velocity = isFresh && currentSaves !== null ? 0 : null;
+  let delta_saves_24h = isFresh && currentSaves !== null ? 0 : null;
   let daily_repin_velocity = null;
   let delta_repins_24h = null;
-  const priorRepinSnapExists = currentRepins !== null && sorted.slice(1).some((s) => s.repin_count !== null);
-  if (!isFresh && priorRepinSnapExists) {
-    daily_repin_velocity = 0;
-    delta_repins_24h = 0;
-  }
 
   if (isFresh) {
     const priorSaveSnap = sorted.slice(1).find((s) => s.save_count !== null) || sorted[1];

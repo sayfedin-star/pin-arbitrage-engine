@@ -210,7 +210,7 @@ export async function dispatchFolderPinPartitionMode(sql, ctx) {
     return { earlyResult: { mode, taskCount: 0, matrixTasks: [], expansionSummary } };
   }
 
-  const todayUtcIso = new Date().toISOString().slice(0, 10);
+  const todayUtcIso = ctx.todayUtcIso || new Date().toISOString().slice(0, 10);
   const existingDuePinsToday = velocityEnabled
     ? await countDueVelocityPins(sql, {
         todayUtcIso,
@@ -223,7 +223,13 @@ export async function dispatchFolderPinPartitionMode(sql, ctx) {
       })
     : 0;
   const folderItemCount = Math.max(folderKeywords.length, folderVelocityKeywords.length, expansionTargetRows.length);
-  const rawLaneBudget = resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: ctx.env?.TRIGGER_SOURCE || '', keywordCount: folderItemCount, env: ctx.env });
+  const rawLaneBudget = resolveFleetLaneBudget({
+    workflow: 'daily_pulse',
+    triggerSource: ctx.env?.TRIGGER_SOURCE || '',
+    phase1bOnly: !effectiveSerpEnabled && !hasExpansionTargets,
+    keywordCount: folderItemCount,
+    env: ctx.env
+  });
   const laneBudget = ctx.applyOvernightBudgetCap ? await ctx.applyOvernightBudgetCap(rawLaneBudget) : rawLaneBudget;
   const phase1aItems = Math.max(folderKeywords.length, expansionTargetRows.length);
   const rawPhase1aWorkers = phase1aItems > 0

@@ -265,8 +265,8 @@ describe('184.2 Synthetic Hygiene Locks: phase1a-serp PG_POOL_MAX Exemption & <=
 
     // Reject > 10 workflow_dispatch inputs on keyword-intelligence-velocity.yml (e.g., accidentally adding skip_wakeup to workflow_dispatch)
     const kwi11Inputs = base['.github/workflows/keyword-intelligence-velocity.yml'].replace(
-      "      trigger_source:\n        description: 'Dispatch origin: manual, fanout, or overnight'",
-      "      skip_wakeup:\n        description: 'Bad 11th dispatch input'\n        required: false\n        type: string\n        default: 'false'\n      trigger_source:\n        description: 'Dispatch origin: manual, fanout, or overnight'"
+      "      trigger_source:\n        description: 'Dispatch origin: manual, self_resume, fanout, or overnight'",
+      "      skip_wakeup:\n        description: 'Bad 11th dispatch input'\n        required: false\n        type: string\n        default: 'false'\n      trigger_source:\n        description: 'Dispatch origin: manual, self_resume, fanout, or overnight'"
     );
     await withTempSyntheticRepo('pae-pr39c-kwi11-', { ...base, '.github/workflows/keyword-intelligence-velocity.yml': kwi11Inputs }, (rootDir) => {
       assert.throws(

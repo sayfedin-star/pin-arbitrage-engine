@@ -13,6 +13,62 @@ export const FLEET_PIDGETS_MAX_COOLDOWN_BUDGET_MS = 180_000;
 const COOLDOWN_DEADLINE_SAFETY_MS = 5_000;
 const COOLDOWN_JITTER_MAX_FRACTION = 0.15;
 
+/**
+ * Creates a mutable worker/shard-scoped cooldown state shared across all streaming batches
+ * (`inspectAndFlushVelocitySlice`) and pools inside one Phase 1B shard. Prevents multi-batch
+ * `180s` budget multiplication and `pidgetsBreaker.reset()` thrashing on burned Azure IPs.
+ */
+export function createFleetPidgetsCooldownState({
+  maxCooldownBudgetMs = FLEET_PIDGETS_MAX_COOLDOWN_BUDGET_MS
+} = {}) {
+  const initialBudgetMs = Math.max(0, Math.floor(Number(maxCooldownBudgetMs) || 0));
+  return {
+    remainingBudgetMs: initialBudgetMs,
+    cooldownAttempt: 0,
+    exhausted: false,
+    exhaustedReason: null,
+    lastRetryAfterSec: null,
+    lastRequestStartMs: 0
+  };
+}
+
+function sanitizeHeaderToken(raw) {
+  if (raw === null || raw === undefined) return 'none';
+  const clean = String(raw).replace(/[^a-zA-Z0-9._:, /-]/g, '').trim().slice(0, 48);
+  return clean || 'none';
+}
+
+/**
+ * Extracts strictly allowlisted non-secret diagnostic telemetry on HTTP 429 / rate-limited
+ * Pidgets responses (never reads `set-cookie`, `cookie`, or auth headers).
+ */
+export function extractSanitizedPidgets429Telemetry(res, {
+  chunkIdx = 1,
+  chunkTotal = 1,
+  elapsedMs = 0
+} = {}) {
+  const headers = res?.headers;
+  const readHdr = (name) => {
+    if (!headers) return null;
+    if (typeof headers.get === 'function') return headers.get(name);
+    const hit = Object.keys(headers).find((k) => k.toLowerCase() === name);
+    return hit ? headers[hit] : null;
+  };
+  return {
+    chunkIdx: Math.max(1, Math.trunc(Number(chunkIdx) || 1)),
+    chunkTotal: Math.max(1, Math.trunc(Number(chunkTotal) || 1)),
+    elapsedMs: Math.max(0, Math.round(Number(elapsedMs) || 0)),
+    retryAfterHdr: sanitizeHeaderToken(readHdr('retry-after')),
+    xPinterestRateLimited: sanitizeHeaderToken(readHdr('x-pinterest-rate-limited')),
+    xEnvoyUpstreamMs: sanitizeHeaderToken(readHdr('x-envoy-upstream-service-time'))
+  };
+}
+
+export function formatPidgets429TelemetrySuffix(telemetry) {
+  if (!telemetry || typeof telemetry !== 'object') return '';
+  return `, chunk=${telemetry.chunkIdx}/${telemetry.chunkTotal}, elapsedMs=${telemetry.elapsedMs}, retryAfterHdr=${telemetry.retryAfterHdr}, xPinterestRateLimited=${telemetry.xPinterestRateLimited}, xEnvoyUpstreamMs=${telemetry.xEnvoyUpstreamMs}`;
+}
+
 function clampUnitRandom(randomFn) {
   const r = typeof randomFn === 'function' ? Number(randomFn()) : Math.random();
   return Number.isFinite(r) ? Math.max(0, Math.min(0.999999, r)) : 0.5;
@@ -128,23 +184,30 @@ export async function executeFleetCooldownChunkLoop({
   cooldownSleepFn,
   isDeadlineExceeded,
   hasRemainingBudget,
+  cooldownState = null,
   paceMinMs = FLEET_PIDGETS_PACE_MIN_MS,
   paceMaxMs = FLEET_PIDGETS_PACE_MAX_MS,
   maxCooldownBudgetMs = FLEET_PIDGETS_MAX_COOLDOWN_BUDGET_MS,
   backoffScheduleMs = FLEET_PIDGETS_BACKOFF_SCHEDULE_MS
 }) {
-  let remainingCooldownBudgetMs = Math.max(0, Math.floor(Number(maxCooldownBudgetMs) || 0));
-  let cooldownAttempt = 0;
-  let lastRequestStartMs = 0;
+  const state = (cooldownState && typeof cooldownState === 'object')
+    ? cooldownState
+    : createFleetPidgetsCooldownState({ maxCooldownBudgetMs });
 
-  const deferTailFrom = (startIdx, status, code, reason, isRateLimited = false, retryAfter = null) => {
+  const deferTailFrom = (startIdx, status, code, reason, isRateLimited = false, retryAfter = null, forensic429 = null) => {
     for (let j = startIdx; j < chunks.length; j++) {
       const remSlice = chunks[j];
       if (remSlice && remSlice.length > 0) {
-        deferChunkFn(remSlice, 0, status, code, reason, isRateLimited, retryAfter);
+        deferChunkFn(remSlice, 0, status, code, reason, isRateLimited, retryAfter, forensic429);
       }
     }
   };
+
+  if (state.exhausted === true) {
+    console.warn(`[Pidgets] Fleet shard cooldown already exhausted (reason=${state.exhaustedReason || 'cooldown_budget_exhausted'}, retryAfter=${state.lastRetryAfterSec ?? 'none'}s) — fast-deferring ${chunks.length} chunk(s) with 0 probes.`);
+    deferTailFrom(0, 429, 'COOLDOWN_DEFERRED', state.exhaustedReason || 'cooldown_budget_exhausted', true, state.lastRetryAfterSec);
+    return;
+  }
 
   for (let idx = 0; idx < chunks.length; idx++) {
     if (signal?.aborted) break;
@@ -155,9 +218,9 @@ export async function executeFleetCooldownChunkLoop({
       break;
     }
 
-    if (idx > 0 && lastRequestStartMs > 0) {
+    if (state.lastRequestStartMs > 0) {
       const targetPaceMs = resolveSteadyFleetPaceMs({ paceMinMs, paceMaxMs, randomFn });
-      const elapsedSincePrev = Math.max(0, nowFn() - lastRequestStartMs);
+      const elapsedSincePrev = Math.max(0, nowFn() - state.lastRequestStartMs);
       const waitPaceMs = Math.max(0, targetPaceMs - elapsedSincePrev);
       if (waitPaceMs > 0) {
         if (!hasRemainingBudget(waitPaceMs)) {
@@ -182,12 +245,13 @@ export async function executeFleetCooldownChunkLoop({
         return;
       }
 
-      lastRequestStartMs = nowFn();
-      const outcome = await fetchSingleChunkFn(slice, { isCooldownProbe: cooldownAttempt > 0 });
+      state.lastRequestStartMs = nowFn();
+      const outcome = await fetchSingleChunkFn(slice, { isCooldownProbe: state.cooldownAttempt > 0, chunkIdx: idx + 1 });
       if (outcome.ok) {
-        if (cooldownAttempt > 0) {
+        if (state.cooldownAttempt > 0) {
           pidgetsBreaker?.recordSuccess?.(nowFn());
-          cooldownAttempt = 0;
+          state.cooldownAttempt = 0;
+          state.lastRetryAfterSec = null;
         }
         chunkDone = true;
         break;
@@ -199,31 +263,39 @@ export async function executeFleetCooldownChunkLoop({
       }
 
       const plan = resolveFleetCooldownWaitPlan({
-        attemptIdx: cooldownAttempt,
+        attemptIdx: state.cooldownAttempt,
         retryAfterSec: outcome.retryAfter,
-        remainingBudgetMs: remainingCooldownBudgetMs,
+        remainingBudgetMs: state.remainingBudgetMs,
         scheduleMs: backoffScheduleMs,
         deadlineMs,
         nowMs: nowFn(),
         randomFn
       });
+      const hdrSuffix = formatPidgets429TelemetrySuffix(outcome.forensic429);
 
       if (!plan.shouldWait) {
-        console.warn(`[Pidgets] Fleet cooldown-recovery exhausted (chunk=${idx + 1}/${chunks.length}, attempts=${cooldownAttempt}, reason=${plan.reason}, retryAfter=${outcome.retryAfter ?? 'none'}s) — deferring remaining ${chunks.length - idx} chunk(s) to fresh Azure IPs.`);
-        deferChunkFn(slice, outcome.attempts || 1, 429, outcome.code || 'HTTP_429', plan.reason, true, outcome.retryAfter);
+        state.exhausted = true;
+        state.exhaustedReason = plan.reason;
+        state.lastRetryAfterSec = outcome.retryAfter ?? state.lastRetryAfterSec;
+        console.warn(`[Pidgets] Fleet cooldown-recovery exhausted (chunk=${idx + 1}/${chunks.length}, attempts=${state.cooldownAttempt}, reason=${plan.reason}, retryAfter=${outcome.retryAfter ?? 'none'}s${hdrSuffix}) — deferring remaining ${chunks.length - idx} chunk(s) to fresh Azure IPs.`);
+        deferChunkFn(slice, outcome.attempts || 1, 429, outcome.code || 'HTTP_429', plan.reason, true, outcome.retryAfter, outcome.forensic429);
         deferTailFrom(idx + 1, 429, 'COOLDOWN_DEFERRED', plan.reason, true, outcome.retryAfter);
         return;
       }
 
-      console.warn(`[Pidgets] Fleet 429 detected on chunk ${idx + 1}/${chunks.length} (probeAttempt=${cooldownAttempt + 1}, retryAfter=${outcome.retryAfter ?? 'none'}s) — pausing ${plan.waitMs}ms (budget left: ${plan.nextBudgetMs}ms) before C=1 probe...`);
-      remainingCooldownBudgetMs = plan.nextBudgetMs;
-      cooldownAttempt += 1;
+      console.warn(`[Pidgets] Fleet 429 detected on chunk ${idx + 1}/${chunks.length} (probeAttempt=${state.cooldownAttempt + 1}, retryAfter=${outcome.retryAfter ?? 'none'}s${hdrSuffix}) — pausing ${plan.waitMs}ms (budget left: ${plan.nextBudgetMs}ms) before C=1 probe...`);
+      state.remainingBudgetMs = plan.nextBudgetMs;
+      state.cooldownAttempt += 1;
+      state.lastRetryAfterSec = outcome.retryAfter ?? state.lastRetryAfterSec;
       try {
         await cooldownSleepFn(plan.waitMs, effectiveSignal);
       } catch (_) {
         if (signal?.aborted) return;
-        deferChunkFn(slice, outcome.attempts || 1, 429, 'DEADLINE_EXCEEDED', isDeadlineExceeded() ? 'deadline_exceeded' : 'aborted', true, outcome.retryAfter);
-        deferTailFrom(idx + 1, 429, 'DEADLINE_EXCEEDED', isDeadlineExceeded() ? 'deadline_exceeded' : 'aborted', true, outcome.retryAfter);
+        const abortReason = isDeadlineExceeded() ? 'deadline_exceeded' : 'aborted';
+        state.exhausted = true;
+        state.exhaustedReason = abortReason;
+        deferChunkFn(slice, outcome.attempts || 1, 429, 'DEADLINE_EXCEEDED', abortReason, true, outcome.retryAfter, outcome.forensic429);
+        deferTailFrom(idx + 1, 429, 'DEADLINE_EXCEEDED', abortReason, true, outcome.retryAfter);
         return;
       }
       if (signal?.aborted) return;

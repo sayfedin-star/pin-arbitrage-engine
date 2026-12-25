@@ -315,6 +315,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
       softWallClockHit: Boolean(manifest?.softWallClockHit),
       transientDeferredCount: Number(manifest?.transientDeferredCount || 0),
       triggerSource: env.TRIGGER_SOURCE || '',
+      todayUtcIso: manifest?.targetUtcDate || undefined,
       workspaceId: effectiveWid,
       folderId: effectiveFid,
       targetKeyword: isWildcard ? '' : targetKeyword,

@@ -258,7 +258,7 @@ export function buildPulseKpiCtesSql({ windowDays }) {
         COALESCE(SUM(lu.active_serp_slots), 0)::bigint AS total_active_serp_slots,
         COUNT(*) FILTER (
           WHERE (lu.has_active_serp OR lu.has_campaign_tracked) AND lu.is_hydrated = TRUE
-            AND GREATEST(lu.last_scraped_at, lu.updated_at, lu.local_anchor_ts) >= wc.win_cutoff
+            AND GREATEST(lu.last_scraped_at, lu.local_anchor_ts) >= wc.win_cutoff
         )::bigint AS active_pins_24h,
         (SELECT active_domains_24h FROM kpis_domains) AS active_domains_24h
       FROM live_universe lu

@@ -91,6 +91,65 @@ async function clearDailyPulseScopeProgressLatch(sql, counterKey, scopeKey, nowM
   `;
 }
 
+/**
+ * Resets the same-UTC-day Daily Pulse resume budget (`resume_count_by_scope` & `last_remaining_by_scope`)
+ * for the given scope when starting a fresh operator-initiated manual run or fresh overnight preflight run.
+ * NEVER called on recursive `self_resume` passes or mid-DAG `overnight` Pass 2/3 stages.
+ */
+export async function resetDailyPulseScopeResumeBudget(sql, {
+  todayUtcIso = new Date().toISOString().slice(0, 10),
+  workspaceId = null,
+  folderId = null,
+  targetKeyword = '',
+  intakeBatchId = '',
+  nowMs = Date.now()
+} = {}) {
+  const counterKey = buildDailyPulseResumeCounterKey(todayUtcIso);
+  const scopeKey = buildDailyPulseResumeScopeKey({ workspaceId, folderId, targetKeyword, intakeBatchId });
+  if (typeof sql !== 'function') return { reset: false, counter_key: counterKey, scope_key: scopeKey };
+  const [row] = await sql`
+    SELECT payload FROM trends_cache
+    WHERE cache_kind = ${DAILY_PULSE_RESUME_CACHE_KIND} AND country = 'GL' AND filter_key = ${counterKey} AND expires_at > NOW()
+    LIMIT 1;
+  `;
+  const prev = parseJsonObject(row?.payload, { fallback: null });
+  if (!prev) return { reset: false, counter_key: counterKey, scope_key: scopeKey };
+  const isAllWsGlobal = toPositiveIntOrNull(workspaceId) === null && toPositiveIntOrNull(folderId) === null
+    && !String(targetKeyword || '').trim() && !String(intakeBatchId || '').trim();
+  const nextCountByScope = (prev.resume_count_by_scope && typeof prev.resume_count_by_scope === 'object')
+    ? { ...prev.resume_count_by_scope } : {};
+  const nextRemByScope = (prev.last_remaining_by_scope && typeof prev.last_remaining_by_scope === 'object')
+    ? { ...prev.last_remaining_by_scope } : {};
+  const hadEntry = isAllWsGlobal
+    ? (Object.keys(nextCountByScope).length > 0 || Object.keys(nextRemByScope).length > 0 || Number(prev.resume_count || 0) > 0 || prev.last_remaining_due !== undefined)
+    : (Object.prototype.hasOwnProperty.call(nextCountByScope, scopeKey) || Object.prototype.hasOwnProperty.call(nextRemByScope, scopeKey) || prev.scope_key === scopeKey || !prev.scope_key);
+  if (!hadEntry) return { reset: false, counter_key: counterKey, scope_key: scopeKey };
+
+  if (isAllWsGlobal) {
+    for (const k of Object.keys(nextCountByScope)) delete nextCountByScope[k];
+    for (const k of Object.keys(nextRemByScope)) delete nextRemByScope[k];
+  } else {
+    delete nextCountByScope[scopeKey];
+    delete nextRemByScope[scopeKey];
+  }
+  const next = {
+    ...prev,
+    resume_count_by_scope: nextCountByScope,
+    last_remaining_by_scope: nextRemByScope,
+    updated_at: new Date(nowMs).toISOString()
+  };
+  if (isAllWsGlobal || prev.scope_key === scopeKey || !prev.scope_key) {
+    next.resume_count = 0;
+    next.remaining_due = 0;
+    delete next.last_remaining_due;
+  }
+  await sql`
+    UPDATE trends_cache SET payload = ${jsonbParam(sql, next)}, updated_at = NOW()
+    WHERE cache_kind = ${DAILY_PULSE_RESUME_CACHE_KIND} AND country = 'GL' AND filter_key = ${counterKey};
+  `;
+  return { reset: true, counter_key: counterKey, scope_key: scopeKey };
+}
+
 async function persistTerminalRemainingDue(sql, {
   counterKey, scopeKey, prevPayload, prevCountByScope, prevByScope, currentCount, safeMax, remainingDue, todayUtcIso, nowMs
 }) {
@@ -175,13 +234,15 @@ async function dispatchPhase1BOnlyResumeViaServer({
  */
 export async function evaluateAndDispatchDailyPulseResume(sql, {
   env = process.env, manifestKey = '', softWallClockHit = undefined, transientDeferredCount = undefined,
-  triggerSource = '', inDagResume = undefined,
+  triggerSource = '', inDagResume = undefined, todayUtcIso = null,
   workspaceId = null, folderId = null, targetKeyword = '', intakeBatchId = '', velocityKeywordIds = [],
   maxResumes = MAX_DAILY_PULSE_RESUMES, nowMs = Date.now(), fetchImpl = null, sleepImpl = undefined
 } = {}) {
   const safeMax = Math.max(1, Math.min(5, Math.floor(Number(maxResumes) || MAX_DAILY_PULSE_RESUMES)));
-  const todayUtcIso = new Date(nowMs).toISOString().slice(0, 10);
-  const counterKey = buildDailyPulseResumeCounterKey(todayUtcIso);
+  const resolvedUtcDate = /^\d{4}-\d{2}-\d{2}$/.test(String(todayUtcIso || ''))
+    ? String(todayUtcIso)
+    : new Date(nowMs).toISOString().slice(0, 10);
+  const counterKey = buildDailyPulseResumeCounterKey(resolvedUtcDate);
   const scopeKey = buildDailyPulseResumeScopeKey({ workspaceId, folderId, targetKeyword, intakeBatchId });
   const base = {
     counter_key: counterKey, scope_key: scopeKey, needs_resume: false, resume_dispatched: false,
@@ -196,7 +257,7 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
   let remainingDue = 0;
   try {
     remainingDue = await countDueVelocityPins(sql, {
-      todayUtcIso, workspaceId, folderId, targetKeyword, intakeBatchId, velocityKeywordIds
+      todayUtcIso: resolvedUtcDate, workspaceId, folderId, targetKeyword, intakeBatchId, velocityKeywordIds
     });
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
@@ -256,7 +317,7 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
   if (currentCount >= safeMax) {
     await persistTerminalRemainingDue(sql, {
       counterKey, scopeKey, prevPayload, prevCountByScope, prevByScope,
-      currentCount, safeMax, remainingDue, todayUtcIso, nowMs
+      currentCount, safeMax, remainingDue, todayUtcIso: resolvedUtcDate, nowMs
     }).catch((err) => {
       if (isFatalPgSqlError(err)) throw err;
     });
@@ -272,7 +333,7 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
   if (prevRemainingDue !== null && remainingDue >= prevRemainingDue) {
     await persistTerminalRemainingDue(sql, {
       counterKey, scopeKey, prevPayload, prevCountByScope, prevByScope,
-      currentCount, safeMax, remainingDue, todayUtcIso, nowMs
+      currentCount, safeMax, remainingDue, todayUtcIso: resolvedUtcDate, nowMs
     }).catch((err) => {
       if (isFatalPgSqlError(err)) throw err;
     });
@@ -310,7 +371,7 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
     last_remaining_due: remainingDue,
     scope_key: scopeKey,
     last_remaining_by_scope: { ...prevByScope, [scopeKey]: remainingDue },
-    today_utc: todayUtcIso,
+    today_utc: resolvedUtcDate,
     updated_at: new Date(nowMs).toISOString()
   };
   await sql`

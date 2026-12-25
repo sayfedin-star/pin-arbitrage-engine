@@ -7,6 +7,7 @@
  */
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { createFleetPidgetsCooldownState } from '../../src/core/pinterest/pin-pidgets-cooldown.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { clampInt } from './fleet-matrix.mjs';
 import { buildUnifiedSyncList } from './keyword-velocity-guard.mjs';
@@ -54,6 +55,9 @@ export async function inspectAndFlushVelocitySlice({
     ? Number(deadlineMs)
     : (Number.isFinite(resolvedWallMs) && resolvedWallMs > 0 ? (Date.now() + resolvedWallMs) : null);
 
+  const shardCooldownState = (inspectOptions && typeof inspectOptions === 'object' && inspectOptions.pidgetsCooldownState)
+    ? inspectOptions.pidgetsCooldownState
+    : createFleetPidgetsCooldownState();
   const enrichedList = [];
   let unifiedDbSynced = 0;
   let cachedCount = 0;
@@ -88,6 +92,7 @@ export async function inspectAndFlushVelocitySlice({
     const chunkStats = { deadlineSkipped: 0, deadlineHit: false, pidgetsTransientSkipCount: 0 };
     const chunkEnriched = await inspectPinsConcurrently(chunkPins, context, chunkLabel, {
       ...(inspectOptions && typeof inspectOptions === 'object' ? inspectOptions : {}),
+      pidgetsCooldownState: shardCooldownState,
       signal,
       deadlineMs: effectiveDeadlineMs,
       emptyAnnotationRetryEnabled,

@@ -46,6 +46,7 @@ export async function saveDailyPulseManifestSnapshot(sql, {
   serpKeywordIds = [],
   velocityKeywordIds = [],
   expansionKeywordIds = [],
+  targetUtcDate = null,
   shardSalt = null,
   dueMod20Buckets = null
 } = {}) {
@@ -53,6 +54,9 @@ export async function saveDailyPulseManifestSnapshot(sql, {
   if (typeof sql !== 'function' || !cleanKey) return '';
   const cleanSalt = typeof shardSalt === 'string' && /^[a-zA-Z0-9_:-]{1,80}$/.test(shardSalt.trim())
     ? shardSalt.trim()
+    : null;
+  const cleanTargetUtcDate = /^\d{4}-\d{2}-\d{2}$/.test(String(targetUtcDate || '').trim())
+    ? String(targetUtcDate).trim()
     : null;
   const cleanBuckets = normalizeMod20BucketList(dueMod20Buckets);
   const payload = {
@@ -64,6 +68,7 @@ export async function saveDailyPulseManifestSnapshot(sql, {
     serp_keyword_ids: normalizePositiveIdList(serpKeywordIds),
     velocity_keyword_ids: normalizePositiveIdList(velocityKeywordIds),
     expansion_keyword_ids: normalizePositiveIdList(expansionKeywordIds),
+    ...(cleanTargetUtcDate ? { target_utc_date: cleanTargetUtcDate } : {}),
     ...(cleanSalt ? { shard_salt: cleanSalt } : {}),
     ...(cleanBuckets ? { due_mod20_buckets: cleanBuckets } : {}),
     transient_deferred_count: 0,
@@ -98,6 +103,9 @@ export async function loadDailyPulseManifestSnapshot(sql, manifestKey = '') {
   const cleanSalt = typeof payload.shard_salt === 'string' && /^[a-zA-Z0-9_:-]{1,80}$/.test(payload.shard_salt.trim())
     ? payload.shard_salt.trim()
     : null;
+  const cleanTargetUtcDate = /^\d{4}-\d{2}-\d{2}$/.test(String(payload.target_utc_date || '').trim())
+    ? String(payload.target_utc_date).trim()
+    : null;
   return {
     mode: String(payload.mode || 'keyword_sweep'),
     workspaceId: toPositiveIntOrNull(payload.workspace_id),
@@ -106,6 +114,7 @@ export async function loadDailyPulseManifestSnapshot(sql, manifestKey = '') {
     serpKeywordIds: normalizePositiveIdList(payload.serp_keyword_ids),
     velocityKeywordIds: normalizePositiveIdList(payload.velocity_keyword_ids),
     expansionKeywordIds: normalizePositiveIdList(payload.expansion_keyword_ids),
+    targetUtcDate: cleanTargetUtcDate,
     shardSalt: cleanSalt,
     dueMod20Buckets: normalizeMod20BucketList(payload.due_mod20_buckets),
     softWallClockHit: Boolean(payload.soft_wall_clock_hit === true),

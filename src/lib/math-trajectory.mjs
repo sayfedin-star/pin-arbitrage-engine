@@ -294,7 +294,8 @@ export function sanitizeDossierTrajectory(dossier) {
       nextCreative.delta_saves_24h = null;
       nextCreative.delta_repins_24h = null;
     } else if (nextCreative._trajectoryStale24h) {
-      nextCreative.daily_save_velocity = nextCreative.save_count === null && rawTrajVel === null && rawCreativeVel === null ? null : 0;
+      nextCreative.daily_save_velocity = null;
+      nextCreative.delta_saves_24h = null;
     } else if (nextCreative.save_count !== null && nextCreative.save_count >= PINTEREST_CEILING_VALUE) {
       nextCreative.daily_save_velocity = 0;
       if (nextCreative.delta_saves_24h !== null && nextCreative.delta_saves_24h !== undefined) {

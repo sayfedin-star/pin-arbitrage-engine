@@ -49,11 +49,12 @@ on:
         type: string
         default: 'all'
       trigger_source:
-        description: 'Dispatch origin: manual, fanout, or overnight'
+        description: 'Dispatch origin: manual, self_resume, fanout, or overnight'
         required: false
         type: choice
         options:
           - manual
+          - self_resume
           - fanout
           - overnight
         default: 'manual'

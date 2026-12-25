@@ -247,11 +247,11 @@ describe('181.3 Unified 6-Pool countDueVelocityPins & Folder-Scoped Dismiss Excl
       return [];
     });
 
-    // Mode A: ENABLE_SERP_HARVEST=false + FORCE_REFRESH=true -> launches 10 shards (interactive cap 12 -> divisor 10), never 0-worker no-op
+    // Mode A: ENABLE_SERP_HARVEST=false + FORCE_REFRESH=true -> launches 20 shards (Phase-1B-only zero-cookie sweep cap 20), never 0-worker no-op
     const modeAForce = await runKeywordFleetDispatch({
       sql: makeForceSql(50_000), env: { WORKSPACE_ID: '2', ENABLE_SERP_HARVEST: 'false', FORCE_REFRESH: 'true' }
     });
-    assert.deepEqual([modeAForce.phase1aTaskCount, modeAForce.phase1bTaskCount], [0, 10]);
+    assert.deepEqual([modeAForce.phase1aTaskCount, modeAForce.phase1bTaskCount], [0, 20]);
 
     // Mode A: ENABLE_SERP_HARVEST=true + FORCE_DEEP_REFRESH=true on already-crawled 50k catalog (overnight cap 20 -> 20 shards, never 1)
     const modeADeep = await runKeywordFleetDispatch({
@@ -259,17 +259,17 @@ describe('181.3 Unified 6-Pool countDueVelocityPins & Folder-Scoped Dismiss Excl
     });
     assert.deepEqual([modeADeep.phase1aTaskCount, modeADeep.phase1bTaskCount], [2, 20]);
 
-    // Mode C (folder): ENABLE_SERP_HARVEST=false + FORCE_DEEP_REFRESH=true -> 10 shards (20k / 150 -> interactive cap divisor 10), never 0
+    // Mode C (folder): ENABLE_SERP_HARVEST=false + FORCE_DEEP_REFRESH=true -> 20 shards (Phase-1B-only zero-cookie sweep cap 20), never 0
     const modeCForce = await runKeywordFleetDispatch({
       sql: makeForceSql(20_000), env: { WORKSPACE_ID: '2', FOLDER_ID: '9', ENABLE_SERP_HARVEST: 'false', FORCE_DEEP_REFRESH: 'true', RUN_KEYWORD_EXPANSION: 'false' }
     });
-    assert.deepEqual([modeCForce.phase1aTaskCount, modeCForce.phase1bTaskCount], [0, 10]);
+    assert.deepEqual([modeCForce.phase1aTaskCount, modeCForce.phase1bTaskCount], [0, 20]);
 
-    // Mode B (single keyword): ENABLE_SERP_HARVEST=false + FORCE_REFRESH=true -> 10 shards (6000 / 150 -> interactive cap divisor 10), never 0
+    // Mode B (single keyword): ENABLE_SERP_HARVEST=false + FORCE_REFRESH=true -> 20 shards (Phase-1B-only zero-cookie sweep cap 20), never 0
     const modeBForce = await runKeywordFleetDispatch({
       sql: makeForceSql(6_000), env: { WORKSPACE_ID: '2', TARGET_KEYWORD: 'kw 0', ENABLE_SERP_HARVEST: 'false', FORCE_REFRESH: 'true', RUN_KEYWORD_EXPANSION: 'false' }
     });
-    assert.deepEqual([modeBForce.phase1aTaskCount, modeBForce.phase1bTaskCount], [0, 10]);
+    assert.deepEqual([modeBForce.phase1aTaskCount, modeBForce.phase1bTaskCount], [0, 20]);
   });
 
   it('includes domains in invalidateWorkspaceMutation scopes for single & bulk campaign dismiss while preserving domains_ws Dual-ID narrowing (WS1 === WS2)', async () => {

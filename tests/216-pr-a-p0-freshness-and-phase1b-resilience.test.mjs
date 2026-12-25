@@ -220,36 +220,36 @@ describe('216.2 Unified 24h Freshness Policy Across Dossier, Rolling Gains, Rada
       assert.deepEqual([rg.daily_save_velocity, rg.delta_saves_24h, rg.daily_repin_velocity, rg.delta_repins_24h], [46, 46, 46, 46]);
     }
 
-    // Older than 2 UTC days (2026-12-27 -> staleness = 3 > 2): stale -> 0 for BOTH saves and repins even when ump vel > 0;
-    // historical Snapshot Log row retains authentic 46/d for 2026-12-24!
+    // Older than 2 UTC days (2026-12-27 -> staleness = 3 > 2): stale -> NULL (unmeasured, never fake 0/d)
+    // for BOTH saves and repins even when ump vel > 0; historical Snapshot Log row retains authentic 46/d for 2026-12-24!
     const staleDossier = buildUnifiedDossier({ cleanPinId: basePin.pin_id, pin: basePin, trajectoryRows: rows, referenceNow: '2026-12-27' });
     assert.deepEqual(
       [staleDossier.creative.daily_save_velocity, staleDossier.creative.delta_saves_24h, staleDossier.creative.daily_repin_velocity, staleDossier.creative.delta_repins_24h],
-      [0, 0, 0, 0]
+      [null, null, null, null]
     );
     assert.deepEqual([staleDossier.trajectory.daily_rows[0].daily_save_velocity, staleDossier.trajectory.daily_rows[0].daily_repin_velocity], [46, 46]);
     const staleRg = calculateRollingGainsFromSnapshots(rows, '2026-12-27');
-    assert.deepEqual([staleRg.daily_save_velocity, staleRg.delta_saves_24h, staleRg.daily_repin_velocity, staleRg.delta_repins_24h], [0, 0, 0, 0]);
+    assert.deepEqual([staleRg.daily_save_velocity, staleRg.delta_saves_24h, staleRg.daily_repin_velocity, staleRg.delta_repins_24h], [null, null, null, null]);
 
-    // Verify all SQL velocity SSOTs share the exact - 2 UTC day freshness rule & zero updated_at spoofing
+    // Verify all SQL velocity SSOTs share the exact - 2 UTC day NULL staleness rule & zero updated_at spoofing
     const fastExpr = buildFastUmpVelocityExprSql({ countExpr: 'ump.save_count', velExpr: 'ump.daily_save_velocity', lastScrapedAtExpr: 'ump.last_scraped_at' });
-    assert.match(fastExpr, /\(ump\.last_scraped_at AT TIME ZONE 'UTC'\)::date < \(\(NOW\(\) AT TIME ZONE 'UTC'\)::date - 2\)/i);
+    assert.match(fastExpr, /\(ump\.last_scraped_at AT TIME ZONE 'UTC'\)::date < \(\(NOW\(\) AT TIME ZONE 'UTC'\)::date - 2\) THEN NULL::double precision/i);
 
     const wsLat = buildWorkspaceDailyVelocityLateralSql(null, { pinIdExpr: 'ump.pin_id', umpAlias: 'ump', anchorDateCol: 'pa.anchor_date', lateralAlias: 'ws_vel' }).text;
-    assert.match(wsLat, /ws_save_lat\.cur_date < \(\(NOW\(\) AT TIME ZONE 'UTC'\)::date - 2\)/i);
-    assert.match(wsLat, /ws_repin_lat\.cur_date < \(\(NOW\(\) AT TIME ZONE 'UTC'\)::date - 2\)/i);
+    assert.match(wsLat, /ws_save_lat\.cur_date < \(\(NOW\(\) AT TIME ZONE 'UTC'\)::date - 2\)\s+THEN NULL::double precision/i);
+    assert.match(wsLat, /ws_repin_lat\.cur_date < \(\(NOW\(\) AT TIME ZONE 'UTC'\)::date - 2\)\s+THEN NULL::double precision/i);
 
     const pulse3dFrag = buildPulse3dGainsLateralFrag().strings.join('');
-    assert.match(pulse3dFrag, /s3\.s24_cur_date < \(dt\.d_today - 2\)/i);
-    assert.match(pulse3dFrag, /s3\.r24_cur_date < \(dt\.d_today - 2\)/i);
+    assert.match(pulse3dFrag, /s3\.s24_cur_date < \(dt\.d_today - 2\) THEN NULL::double precision/i);
+    assert.match(pulse3dFrag, /s3\.r24_cur_date < \(dt\.d_today - 2\) THEN NULL::double precision/i);
     const pulse3dCte = buildPulseGainingPinsCtesSql({ is3d: true }).strings.join('');
     assert.equal(/GREATEST\(lu\.last_scraped_at,\s*COALESCE\(lu\.updated_at/i.test(pulse3dCte), false, 'Pulse 3d prefilter must not let updated_at spoof last_scraped_at');
 
     const crossSql = createMockSql(() => []);
     await queryAnchoredPinWindowMetrics(crossSql, 7, 1);
     const crossQ = crossSql.calls[0]?.sql || '';
-    assert.match(crossQ, /pb\.latest_saves_date < \(\(NOW\(\) AT TIME ZONE 'UTC'\)::date - 2\)/i);
-    assert.match(crossQ, /pb\.latest_repins_date < \(\(NOW\(\) AT TIME ZONE 'UTC'\)::date - 2\)/i);
+    assert.match(crossQ, /OR \(\([^)]*pb\.latest_saves_date < \(\(NOW\(\) AT TIME ZONE 'UTC'\)::date - 2\)\)\) THEN NULL::bigint/i);
+    assert.match(crossQ, /OR \(\([^)]*pb\.latest_repins_date < \(\(NOW\(\) AT TIME ZONE 'UTC'\)::date - 2\)\)\) THEN NULL::double precision/i);
   });
 });
 

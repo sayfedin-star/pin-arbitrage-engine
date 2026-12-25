@@ -71,6 +71,7 @@ const LANE_ALIASES = Object.freeze({
   'fan-out': 'fanout',
   interactive: 'interactive',
   manual: 'interactive',
+  self_resume: 'interactive',
   ui: 'interactive',
   api: 'interactive',
   burst: 'interactive'
@@ -133,6 +134,7 @@ function resolveEffectiveLane({
   if (
     triggerToken === 'interactive' ||
     triggerToken === 'manual' ||
+    triggerToken === 'self_resume' ||
     triggerToken === 'ui' ||
     triggerToken === 'api' ||
     triggerToken === 'burst'
@@ -184,6 +186,7 @@ export function resolveFleetLaneBudget(options = {}) {
     runType = '',
     crawlMode = '',
     zone = 'zone_b',
+    phase1bOnly = false,
     keywordCount = 0,
     isMegaCluster = undefined,
     requestedMaxShards = null,
@@ -220,14 +223,17 @@ export function resolveFleetLaneBudget(options = {}) {
     safeKeywordCount >= MEGA_CLUSTER_KEYWORD_THRESHOLD
   );
 
+  const isPhase1bOnlySweep = Boolean(phase1bOnly);
   let baseCap = INTERACTIVE_BASE_CAP;
   if (isOvernightRegime) {
     baseCap = OVERNIGHT_CAP;
   } else if (resolvedLane === 'fanout') {
     baseCap = FANOUT_PRONG_CAP;
+  } else if (resolvedLane === 'interactive' && isPhase1bOnlySweep) {
+    baseCap = REPO_RUNNER_CAP;
   }
 
-  let zoneBMaxShards = megaClusterActive ? INTERACTIVE_MEGA_CLUSTER_CAP : baseCap;
+  let zoneBMaxShards = (megaClusterActive && !isPhase1bOnlySweep) ? INTERACTIVE_MEGA_CLUSTER_CAP : baseCap;
   zoneBMaxShards = Math.max(1, Math.min(REPO_RUNNER_CAP, zoneBMaxShards));
 
   if (requestedMaxShards !== null && requestedMaxShards !== undefined && requestedMaxShards !== '') {
@@ -260,6 +266,7 @@ export function resolveFleetLaneBudget(options = {}) {
     zoneAMaxShards,
     baseCap,
     repoCap: REPO_RUNNER_CAP,
+    phase1bOnly: isPhase1bOnlySweep,
     isMegaCluster: megaClusterActive,
     megaClusterThreshold: MEGA_CLUSTER_KEYWORD_THRESHOLD,
     maxConcurrentRunsPerWorkspace

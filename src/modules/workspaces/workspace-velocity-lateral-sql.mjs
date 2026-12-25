@@ -124,7 +124,7 @@ export function buildWorkspaceDailyVelocityLateralSql(
           OR ws_save_lat.cur_date <= ws_gate.anchor_date
           THEN NULL::double precision
         WHEN ws_save_lat.cur_date < ((NOW() AT TIME ZONE 'UTC')::date - ${staleDays})
-          THEN 0::double precision
+          THEN NULL::double precision
         WHEN ws_save_lat.cur_saves >= ${ceil}
           OR ws_save_lat.prev_saves >= ${ceil}
           THEN 0::double precision
@@ -151,7 +151,7 @@ export function buildWorkspaceDailyVelocityLateralSql(
           OR ws_repin_lat.cur_date <= ws_gate.anchor_date
           THEN NULL::double precision
         WHEN ws_repin_lat.cur_date < ((NOW() AT TIME ZONE 'UTC')::date - ${staleDays})
-          THEN 0::double precision
+          THEN NULL::double precision
         WHEN ws_repin_lat.cur_repins >= ${ceil}
           OR ws_repin_lat.prev_repins >= ${ceil}
           THEN 0::double precision

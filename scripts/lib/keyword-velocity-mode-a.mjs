@@ -98,7 +98,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     allKeywordIdsInput = [], allSerpKeywordIdsInput = [], velocityKeywordIdsInput = allKeywordIdsInput,
     workspaceIdInput, intakeBatchId = '', cookie, stepSummaryPath, explicitMaxSerpPins,
     maxCatalogInspect, enableSerpHarvest, softWallClockMs = null, manifestKey = '',
-    shardSalt = null, dueMod20Buckets = null
+    targetUtcDate = null, shardSalt = null, dueMod20Buckets = null, pidgetsCooldownState = null
   } = cfg;
   const shardOpts = shardSalt ? { shardSalt, activeBuckets: dueMod20Buckets } : null;
   const runPhase1A = fleetPhase !== 'phase1b';
@@ -158,6 +158,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   const fetchStandalonePools = (target, retryCfg) => {
     const poolOpts = {
       workerIndex, workerTotal, workspaceId: workspaceIdInput, skipSameDayUtc: !bypassSameDaySkip,
+      ...(targetUtcDate ? { targetUtcDate } : {}),
       ...(shardSalt ? { shardSalt, activeBuckets: dueMod20Buckets } : {}),
       ...(retryCfg || {})
     };
@@ -246,7 +247,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
 
   const phase1bSqlA = sql?.noRetry || sql;
   const retryConfig = await getRetryConfig();
-  const duePredicateSql = phase1bDuePinPredicateSql(phase1bSqlA, { alias: 'ump', bypassSameDaySkip, ...retryConfig });
+  const duePredicateSql = phase1bDuePinPredicateSql(phase1bSqlA, { alias: 'ump', bypassSameDaySkip, targetUtcDate, ...retryConfig });
   let myPins = await queryModeAGlobalSerpPins(phase1bSqlA, {
     velocityKeywordIds, useUnscopedGlobalVelocitySql, workspaceIdInput, workerIndex, workerTotal, duePredicateSql, shardOpts
   });
@@ -293,6 +294,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     sql, pins: myPins, context: fleetContext,
     sliceLabel: `Global Swarm Slice ${workerIndex + 1}/${workerTotal}`,
     workspaceId: workspaceIdInput, logPrefix: '[Mode A]', signal, softWallClockMs, manifestKey, workerIndex, retryConfig,
+    ...(pidgetsCooldownState ? { inspectOptions: { pidgetsCooldownState } } : {}),
     hydrationScope: {
       includeSerpKeywordIds: useUnscopedGlobalVelocitySql || velocityKeywordIds.length > 0,
       keywordIds: useUnscopedGlobalVelocitySql ? null : velocityKeywordIds

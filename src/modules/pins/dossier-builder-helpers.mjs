@@ -346,7 +346,10 @@ export function postProcessSanitizedDossier(sanitized, range) {
         sanitized.creative.daily_repin_velocity = 0;
         if (sanitized.creative.delta_saves_24h !== null) sanitized.creative.delta_saves_24h = 0;
         if (sanitized.creative.delta_repins_24h !== null) sanitized.creative.delta_repins_24h = 0;
-      } else if (headRow.is_repin_hydration_jump || repinStale) {
+      } else if (repinStale) {
+        sanitized.creative.daily_repin_velocity = null;
+        sanitized.creative.delta_repins_24h = null;
+      } else if (headRow.is_repin_hydration_jump) {
         sanitized.creative.daily_repin_velocity = 0;
         if (sanitized.creative.delta_repins_24h !== null) sanitized.creative.delta_repins_24h = 0;
       } else if (headRow.daily_repin_velocity !== null && headRow.daily_repin_velocity !== undefined && Number.isFinite(Number(headRow.daily_repin_velocity))) {

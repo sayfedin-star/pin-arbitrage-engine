@@ -28,31 +28,45 @@ function normalizePositiveIdList(ids) {
   )).sort((a, b) => a - b);
 }
 
-/**
- * Canonical Phase 1B worker due-pin predicate (3-valued NULL-safe, aligned with `evaluateHydrationGuard`
- * and `isSameDayUnhydratableSkip`). Scopes `hydration_attempted_utc` strictly to unhydrated/null-save pins.
- */
-export function buildPhase1BDuePinPredicateSql(targetSql, {
-  alias = 'ump',
-  bypassSameDaySkip = false,
-  emptyAnnotationRetryEnabled = true,
-  emptyAnnotationRetryDays = 7
-} = {}) {
-  if (bypassSameDaySkip) return makeRawSqlFragment(targetSql, '');
+function buildAnnotationSatisfiedSql(alias, { emptyAnnotationRetryEnabled = true, emptyAnnotationRetryDays = 7 } = {}) {
   const a = assertSafeTableAlias(alias);
   const retryEnabled = normalizeEmptyAnnotationRetryEnabled(emptyAnnotationRetryEnabled, true);
   const retryDays = normalizeEmptyAnnotationRetryDays(emptyAnnotationRetryDays, 7);
   const hasAnnotationsSql = `COALESCE(jsonb_typeof(${a}.visual_annotations) = 'array' AND jsonb_array_length(${a}.visual_annotations) > 0, FALSE)`;
   const hasCheckedSql = `COALESCE(${a}.metadata->>'deep_dna_checked_at', '') ~ '${ISO_TS_PG_REGEX}'`;
   const hasRetriedSql = `COALESCE(${a}.metadata->>'empty_annotation_retried_at', '') ~ '${ISO_TS_PG_REGEX}'`;
-  const annotationSatisfiedSql = retryEnabled
+  return retryEnabled
     ? `(${hasAnnotationsSql} OR (${hasCheckedSql} AND (${hasRetriedSql} OR CASE WHEN ${hasCheckedSql} THEN (${a}.metadata->>'deep_dna_checked_at')::timestamptz <= NOW() AND (${a}.metadata->>'deep_dna_checked_at')::timestamptz > NOW() - INTERVAL '${retryDays} days' ELSE FALSE END)))`
     : `(${hasAnnotationsSql} OR ${hasCheckedSql})`;
+}
+
+/**
+ * Canonical Phase 1B worker due-pin predicate (3-valued NULL-safe, aligned with `evaluateHydrationGuard`,
+ * `isSameDayUnhydratableSkip`, `countDueVelocityPins`, and `queryDueVelocityMod20Buckets`).
+ * Scopes `hydration_attempted_utc` strictly to unhydrated/null-save pins and supports Stage-0 `targetUtcDate`.
+ */
+export function buildPhase1BDuePinPredicateSql(targetSql, {
+  alias = 'ump',
+  bypassSameDaySkip = false,
+  targetUtcDate = null,
+  emptyAnnotationRetryEnabled = true,
+  emptyAnnotationRetryDays = 7
+} = {}) {
+  if (bypassSameDaySkip) return makeRawSqlFragment(targetSql, '');
+  const a = assertSafeTableAlias(alias);
+  const annotationSatisfiedSql = buildAnnotationSatisfiedSql(a, { emptyAnnotationRetryEnabled, emptyAnnotationRetryDays });
+  const cleanTargetDay = /^\d{4}-\d{2}-\d{2}$/.test(String(targetUtcDate || '')) ? String(targetUtcDate) : null;
+  const scrapedSameDaySql = cleanTargetDay
+    ? `(${a}.last_scraped_at AT TIME ZONE 'UTC')::date >= '${cleanTargetDay}'::date`
+    : `(${a}.last_scraped_at AT TIME ZONE 'UTC')::date = (NOW() AT TIME ZONE 'UTC')::date`;
+  const attemptedTodaySql = cleanTargetDay
+    ? `COALESCE(${a}.metadata->>'hydration_attempted_utc', '') = '${cleanTargetDay}'`
+    : `COALESCE(${a}.metadata->>'hydration_attempted_utc', '') = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD')`;
   return makeRawSqlFragment(targetSql, `AND NOT (
-    (${a}.last_scraped_at IS NOT NULL AND (${a}.last_scraped_at AT TIME ZONE 'UTC')::date = (NOW() AT TIME ZONE 'UTC')::date
+    (${a}.last_scraped_at IS NOT NULL AND ${scrapedSameDaySql}
       AND ${a}.is_hydrated = TRUE AND ${a}.save_count IS NOT NULL AND ${a}.created_at_pinterest IS NOT NULL
       AND COALESCE(${a}.creation_method, '') <> 'unhydrated_stub' AND ${annotationSatisfiedSql})
-    OR (COALESCE(${a}.metadata->>'hydration_attempted_utc', '') = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD')
+    OR (${attemptedTodaySql}
       AND (${a}.save_count IS NULL OR ${a}.is_hydrated = FALSE))
   )`);
 }
@@ -148,10 +162,18 @@ function buildDueVelocityPoolSubquerySql(sql, {
   };
 }
 
-function buildDueFilterSql(sql, cleanDay, forceRefresh) {
+function buildDueFilterSql(sql, cleanDay, {
+  forceRefresh = false,
+  emptyAnnotationRetryEnabled = true,
+  emptyAnnotationRetryDays = 7
+} = {}) {
   if (forceRefresh) return sql``;
-  // Logically equivalent to Phase 1B worker skip predicate: hydration_attempted_utc = today ONLY skips
-  // pins lacking hydrated saves (save_count IS NULL OR is_hydrated = FALSE), never already-hydrated pins.
+  // Exact De Morgan equivalent of `buildPhase1BDuePinPredicateSql` (shared `buildAnnotationSatisfiedSql`
+  // + unhydrated-only `hydration_attempted_utc` exclusion) guaranteeing 0 Stage-0 vs Worker divergence.
+  const annotationSatisfiedSql = makeRawSqlFragment(
+    sql,
+    buildAnnotationSatisfiedSql('ump', { emptyAnnotationRetryEnabled, emptyAnnotationRetryDays })
+  );
   return sql`AND (
       ump.is_hydrated = FALSE
       OR ump.save_count IS NULL
@@ -159,6 +181,7 @@ function buildDueFilterSql(sql, cleanDay, forceRefresh) {
       OR (ump.last_scraped_at AT TIME ZONE 'UTC')::date < ${cleanDay}::date
       OR ump.created_at_pinterest IS NULL
       OR COALESCE(ump.creation_method, '') = 'unhydrated_stub'
+      OR NOT ${annotationSatisfiedSql}
     ) AND ((ump.is_hydrated = TRUE AND ump.save_count IS NOT NULL) OR COALESCE(ump.metadata->>'hydration_attempted_utc', '') <> ${cleanDay})`;
 }
 
@@ -173,14 +196,16 @@ export async function countDueVelocityPins(sql, {
   targetKeyword = '',
   intakeBatchId = '',
   velocityKeywordIds = [],
-  forceRefresh = false
+  forceRefresh = false,
+  emptyAnnotationRetryEnabled = true,
+  emptyAnnotationRetryDays = 7
 } = {}) {
   if (typeof sql !== 'function') return 0;
   const cleanDay = /^\d{4}-\d{2}-\d{2}$/.test(String(todayUtcIso || ''))
     ? String(todayUtcIso)
     : new Date().toISOString().slice(0, 10);
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
-  const dueCondSql = buildDueFilterSql(sql, cleanDay, forceRefresh);
+  const dueCondSql = buildDueFilterSql(sql, cleanDay, { forceRefresh, emptyAnnotationRetryEnabled, emptyAnnotationRetryDays });
   const scope = buildDueVelocityPoolSubquerySql(sql, { workspaceId, folderId, targetKeyword, intakeBatchId, velocityKeywordIds });
   if (scope.empty) return 0;
   const readRemaining = (rows) => Math.max(0, Number(rows?.[0]?.remaining ?? rows?.[0]?.total ?? rows?.[0]?.cnt ?? 0));
@@ -213,14 +238,16 @@ export async function queryDueVelocityMod20Buckets(sql, {
   targetKeyword = '',
   intakeBatchId = '',
   velocityKeywordIds = [],
-  forceRefresh = false
+  forceRefresh = false,
+  emptyAnnotationRetryEnabled = true,
+  emptyAnnotationRetryDays = 7
 } = {}) {
   if (typeof sql !== 'function') return [];
   const cleanDay = /^\d{4}-\d{2}-\d{2}$/.test(String(todayUtcIso || ''))
     ? String(todayUtcIso)
     : new Date().toISOString().slice(0, 10);
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
-  const dueCondSql = buildDueFilterSql(sql, cleanDay, forceRefresh);
+  const dueCondSql = buildDueFilterSql(sql, cleanDay, { forceRefresh, emptyAnnotationRetryEnabled, emptyAnnotationRetryDays });
   const scope = buildDueVelocityPoolSubquerySql(sql, { workspaceId, folderId, targetKeyword, intakeBatchId, velocityKeywordIds });
   if (scope.empty) return [];
   try {

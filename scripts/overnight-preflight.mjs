@@ -14,6 +14,7 @@
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isFatalPgSqlError } from '../src/db/retry.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import {
   claimOvernightDailyRunGuard,
@@ -21,6 +22,7 @@ import {
 } from '../src/modules/overnight/overnight-state-store.mjs';
 import { getSystemSettings } from '../src/modules/system/system-settings-store.mjs';
 import { clampInt } from './lib/fleet-matrix.mjs';
+import { resetDailyPulseScopeResumeBudget } from './lib/keyword-fleet-resume.mjs';
 import {
   runFleetLifecycle,
   parseOptionalWorkspaceId,
@@ -124,6 +126,14 @@ export async function runOvernightPreflight({ sql, env = process.env, nowMs = Da
       githubRunId: ctx.githubRunId,
       startedAt: ctx.runStartedAt,
       nowMs: ctx.nowMs
+    });
+    await resetDailyPulseScopeResumeBudget(sql, {
+      todayUtcIso: ctx.utcDate,
+      workspaceId: ctx.workspaceId,
+      nowMs: ctx.nowMs
+    }).catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn('[overnight-preflight] Resume counter reset warning:', redactSecrets(err?.message || String(err)));
     });
   }
 

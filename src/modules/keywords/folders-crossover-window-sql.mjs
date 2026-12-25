@@ -141,23 +141,23 @@ function buildFinalWindowColsSql() {
       ${save24Ceil} AS has_save_ceiling_24h,
       ${repin24Ceil} AS has_repin_ceiling_24h,
       CASE
-        WHEN NOT (${save24Gate}) THEN NULL::bigint
-        WHEN ${save24Stale} OR ${save24Ceil} OR ${saveHyd24} THEN 0::bigint
+        WHEN NOT (${save24Gate}) OR (${save24Stale}) THEN NULL::bigint
+        WHEN ${save24Ceil} OR ${saveHyd24} THEN 0::bigint
         ELSE LEAST(${DAILY_CAP}::bigint, ROUND(GREATEST(0, pb.latest_saves - pb.prev_saves)::numeric / GREATEST(1, (pb.latest_saves_date - pb.prev_saves_date)))::bigint)
       END AS ws_delta_saves_24h,
       CASE
-        WHEN NOT (${save24Gate}) THEN NULL::double precision
-        WHEN ${save24Stale} OR ${save24Ceil} OR ${saveHyd24} THEN 0::double precision
+        WHEN NOT (${save24Gate}) OR (${save24Stale}) THEN NULL::double precision
+        WHEN ${save24Ceil} OR ${saveHyd24} THEN 0::double precision
         ELSE LEAST(${DAILY_CAP}::double precision, ROUND((GREATEST(0, pb.latest_saves - pb.prev_saves)::numeric / GREATEST(1, (pb.latest_saves_date - pb.prev_saves_date))), 2)::double precision)
       END AS ws_daily_save_velocity,
       CASE
-        WHEN NOT (${repin24Gate}) THEN NULL::bigint
-        WHEN ${repin24Stale} OR ${repin24Ceil} OR ${repinHyd24} THEN 0::bigint
+        WHEN NOT (${repin24Gate}) OR (${repin24Stale}) THEN NULL::bigint
+        WHEN ${repin24Ceil} OR ${repinHyd24} THEN 0::bigint
         ELSE LEAST(${DAILY_CAP}::bigint, ROUND(GREATEST(0, pb.latest_repins - pb.prev_repins)::numeric / GREATEST(1, (pb.latest_repins_date - pb.prev_repins_date)))::bigint)
       END AS ws_delta_repins_24h,
       CASE
-        WHEN NOT (${repin24Gate}) THEN NULL::double precision
-        WHEN ${repin24Stale} OR ${repin24Ceil} OR ${repinHyd24} THEN 0::double precision
+        WHEN NOT (${repin24Gate}) OR (${repin24Stale}) THEN NULL::double precision
+        WHEN ${repin24Ceil} OR ${repinHyd24} THEN 0::double precision
         ELSE LEAST(${DAILY_CAP}::double precision, ROUND((GREATEST(0, pb.latest_repins - pb.prev_repins)::numeric / GREATEST(1, (pb.latest_repins_date - pb.prev_repins_date))), 2)::double precision)
       END AS ws_daily_repin_velocity,${winCols}`;
 }

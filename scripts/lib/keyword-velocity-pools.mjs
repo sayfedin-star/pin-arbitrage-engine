@@ -43,6 +43,7 @@ function resolvePoolDueSql(targetSql, opts = {}) {
   const { bypassSameDaySkip } = resolvePhase1BForceFlags(opts);
   return phase1bDuePinPredicateSql(targetSql, {
     alias: 'ump', bypassSameDaySkip,
+    targetUtcDate: opts?.targetUtcDate || null,
     emptyAnnotationRetryEnabled: opts?.emptyAnnotationRetryEnabled ?? true,
     emptyAnnotationRetryDays: opts?.emptyAnnotationRetryDays ?? 7
   });

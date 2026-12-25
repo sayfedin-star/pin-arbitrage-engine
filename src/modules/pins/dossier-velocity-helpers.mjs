@@ -79,7 +79,10 @@ export function compute24hSaveAndRepinVelocities({
       pinCreatedAt,
       currentDate: cur.snapshot_date
     });
-    if (isCeil || isJump || saveStale) {
+    if (saveStale) {
+      resolvedDailySaveVelocity = null;
+      resolvedDeltaSaves24h = null;
+    } else if (isCeil || isJump) {
       resolvedDailySaveVelocity = 0;
       resolvedDeltaSaves24h = 0;
     } else {
@@ -104,7 +107,10 @@ export function compute24hSaveAndRepinVelocities({
           pinCreatedAt,
           currentDate: cur.snapshot_date
         });
-    if (isCeil || repinJump || repinStale) {
+    if (repinStale) {
+      resolvedDailyRepinVelocity = null;
+      resolvedDeltaRepins24h = null;
+    } else if (isCeil || repinJump) {
       resolvedDailyRepinVelocity = 0;
       resolvedDeltaRepins24h = 0;
     } else {

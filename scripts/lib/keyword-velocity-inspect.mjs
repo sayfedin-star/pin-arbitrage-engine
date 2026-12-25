@@ -261,6 +261,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
         cooldownRecovery: useCooldownRecovery,
         paceMinMs: options.pidgetsPaceMinMs ?? (isTestRuntime ? 0 : FLEET_PIDGETS_PACE_MIN_MS),
         paceMaxMs: options.pidgetsPaceMaxMs ?? (isTestRuntime ? 0 : FLEET_PIDGETS_PACE_MAX_MS),
+        ...(options.pidgetsCooldownState ? { cooldownState: options.pidgetsCooldownState } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
         ...(deadlineMs !== null ? { deadlineMs } : {})
       });

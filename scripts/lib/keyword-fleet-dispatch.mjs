@@ -7,6 +7,8 @@
  * - Inherits SERP Top-N via `COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 25)`.
  */
 
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { clampSerpQuota } from '../../src/modules/keywords/settings.mjs';
 import { validateIntakeBatchId } from '../../src/modules/keywords/intake-helpers.mjs';
 import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
@@ -31,7 +33,7 @@ import {
   resolvePhase1ACookieAwareCap
 } from './keyword-fleet-dispatch-folder-queries.mjs';
 import { computePhase1BWorkloadPlan } from './keyword-fleet-dispatch-config.mjs';
-import { countDueVelocityPins } from './keyword-fleet-resume.mjs';
+import { countDueVelocityPins, resetDailyPulseScopeResumeBudget } from './keyword-fleet-resume.mjs';
 import { queryDueVelocityMod20Buckets } from './keyword-velocity-due-sql.mjs';
 import {
   clampSerpTopN, parseOptionalWorkspaceId, ensureKeywordRow, resolveStage0ExpansionConfig,
@@ -104,6 +106,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   console.log(`[Config] SERP Harvest Quota: ${explicitEnvSerpPins !== null ? `${explicitEnvSerpPins} pins (explicit override)` : `Per-Keyword DB target (workspace default: ${globalFallbackSerpPins} pins)`} (${enableSerpHarvest ? 'ENABLED' : 'DISABLED: AUDIT ONLY'})`);
   console.log(`[Config] Catalog Inspect:    ${maxCatalogInspect === 0 ? 'UNLIMITED / ALL PINS' : `${maxCatalogInspect} pins`}`);
 
+  const todayUtcIso = new Date().toISOString().slice(0, 10);
   const triggerSource = String(env.TRIGGER_SOURCE || '').trim().toLowerCase();
   if (triggerSource === 'overnight') {
     await syncStage0OvernightHeartbeatOrCap(sql, {
@@ -134,7 +137,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   });
 
   const sharedCtx = {
-    rawFolderId, workspaceId, env, envHarvest, enableSerpHarvest, forceRefresh, globalFallbackSerpPins,
+    todayUtcIso, rawFolderId, workspaceId, env, envHarvest, enableSerpHarvest, forceRefresh, globalFallbackSerpPins,
     intakeBatchId, runExpansionEnabled, commaKeywords, maxSerpPins, explicitEnvSerpPins,
     envCatalogInspect, maxCatalogInspect, isSweepAll, ciRedact, stepSummaryPath, emitEmptyOutputs,
     ensureKeywordRow, fetchIntakeBatchKeywordsForDispatch, buildBoundedShardedTasks, applyOvernightBudgetCap
@@ -202,7 +205,6 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     }
     if (!enableSerpHarvest) serpTargetRows = [];
 
-    const todayUtcIso = new Date().toISOString().slice(0, 10);
     const shouldCountVelocityDue = isSweepAll || velocityTargetRows.length > 0;
     const existingDuePinsToday = shouldCountVelocityDue
       ? await countDueVelocityPins(sql, {
@@ -218,7 +220,13 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
 
     if (serpTargetRows.length > 0 || velocityTargetRows.length > 0 || existingDuePinsToday > 0 || hasExpansionTargets) {
       const sweepItemCount = Math.max(serpTargetRows.length, velocityTargetRows.length, expansionTargetRows.length);
-      laneBudget = await applyOvernightBudgetCap(resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: env.TRIGGER_SOURCE || '', keywordCount: sweepItemCount, env }));
+      laneBudget = await applyOvernightBudgetCap(resolveFleetLaneBudget({
+        workflow: 'daily_pulse',
+        triggerSource: env.TRIGGER_SOURCE || '',
+        phase1bOnly: !enableSerpHarvest && !hasExpansionTargets,
+        keywordCount: sweepItemCount,
+        env
+      }));
       const phase1aItems = Math.max(serpTargetRows.length, expansionTargetRows.length);
       const rawPhase1aWorkerCount = phase1aItems > 0
         ? Math.min(phase1aItems, resolveOptionAShardCount({
@@ -327,6 +335,21 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   ));
   const hasDispatchedTasks = phase1aMatrixTasks.length > 0 || matrixTasks.length > 0;
   if (manifestPayload && (hasSnapshotIds || hasDispatchedTasks) && typeof sql === 'function') {
+    const isFreshOperatorManualRun = hasDispatchedTasks && (
+      triggerSource === '' || triggerSource === 'manual' || triggerSource === 'interactive' || triggerSource === 'ui' || triggerSource === 'api'
+    );
+    if (isFreshOperatorManualRun) {
+      await resetDailyPulseScopeResumeBudget(sql, {
+        todayUtcIso,
+        workspaceId: manifestPayload.workspaceId,
+        folderId: manifestPayload.folderId,
+        targetKeyword: isSweepAll ? '' : commaKeywords.join(','),
+        intakeBatchId: manifestPayload.intakeBatchId
+      }).catch((err) => {
+        if (isFatalPgSqlError(err)) throw err;
+        console.warn('[Stage 0] Resume counter reset warning:', redactSecrets(err?.message || String(err)));
+      });
+    }
     manifestKey = buildDailyPulseManifestKey({
       mode,
       workspaceId: manifestPayload.workspaceId,
@@ -338,7 +361,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     if (!enableSerpHarvest && !forceRefresh && matrixTasks.length > 1) {
       shardSalt = `retry_${manifestKey.slice(-16).replace(/[^a-zA-Z0-9_-]/g, '')}`;
       dueMod20Buckets = await queryDueVelocityMod20Buckets(sql, {
-        todayUtcIso: new Date().toISOString().slice(0, 10),
+        todayUtcIso,
         workspaceId: manifestPayload.workspaceId,
         folderId: manifestPayload.folderId,
         targetKeyword: isSweepAll ? '' : commaKeywords.join(','),
@@ -351,6 +374,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       key: manifestKey,
       mode,
       ...manifestPayload,
+      targetUtcDate: todayUtcIso,
       ...(shardSalt ? { shardSalt } : {}),
       ...(Array.isArray(dueMod20Buckets) && dueMod20Buckets.length > 0 ? { dueMod20Buckets } : {})
     });

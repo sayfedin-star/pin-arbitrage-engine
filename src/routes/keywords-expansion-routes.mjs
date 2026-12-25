@@ -22,7 +22,7 @@ import { searchMultiEntityAutocomplete, normalizeAutocompleteQuery, AUTOCOMPLETE
 import { jsonResponse, clampLimit, checkPinterestCircuitBreaker, buildCanonicalCacheKey, getCachedOrFetch, invalidateEdgeCache, redactSecrets } from '../http/security-and-response.mjs';
 import { parsePaginationParams, primStr, rejectForbiddenClientCookie, resolveEffectiveWorkspaceId, resolveOptionalScopedId, sendRateLimitedResponse } from './route-helpers.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
-import { verifyKeywordWorkflowDispatchOwnership } from './keywords-dispatch-helpers.mjs';
+import { verifyKeywordWorkflowDispatchOwnership, resolveKeywordDispatchTriggerSource } from './keywords-dispatch-helpers.mjs';
 import { acquireFleetDispatchCooldown, parseStrictClampedMaxSerpPins, parseStrictClampedMaxCatalogInspect } from './fleet-dispatch-cooldown.mjs';
 import { applyOvernightCollisionGuard } from '../modules/overnight/overnight-collision-guard.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
@@ -367,14 +367,13 @@ export async function keywordsExpansionRoutesPlugin(app) {
       if (!serpCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: serpCheck.message }, 400);
       const catCheck = parseStrictClampedMaxCatalogInspect(body.max_catalog_inspect);
       if (!catCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: catCheck.message }, 400);
+      const triggerSource = resolveKeywordDispatchTriggerSource(body, { isBrowserSession: isBrowserSessionRequest(request) });
       const inputs = {
-        target_keyword: targetKw,
-        intake_batch_id: batchCheck.batchId,
-        folder_id: folderIdInput,
+        target_keyword: targetKw, intake_batch_id: batchCheck.batchId, folder_id: folderIdInput,
         workspace_id: isMachineAllScope ? 'all' : String(numericWid),
-        max_serp_pins: serpCheck.value,
-        max_catalog_inspect: catCheck.value ?? '0',
-        enable_serp_harvest: ownRes.resolvedSerpEnabled ? 'true' : 'false'
+        max_serp_pins: serpCheck.value, max_catalog_inspect: catCheck.value ?? '0',
+        enable_serp_harvest: ownRes.resolvedSerpEnabled ? 'true' : 'false',
+        ...(triggerSource ? { trigger_source: triggerSource } : {})
       };
       for (const boolField of ['force_refresh', 'force_deep_refresh']) {
         if (body[boolField] !== undefined && body[boolField] !== null && body[boolField] !== '') {
