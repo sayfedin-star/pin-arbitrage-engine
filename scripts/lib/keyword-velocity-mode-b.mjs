@@ -88,7 +88,8 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     if (workerIndex === 0) {
       const batchRes = await runPhase1ASerpBatch(sql, [kwRow.id], {
         concurrency: 1, cookie, explicitMaxSerpPins,
-        explicitWorkspaceId: workspaceIdInput, redactCtx: kwRedactCtx, signal
+        explicitWorkspaceId: workspaceIdInput, redactCtx: kwRedactCtx, signal,
+        workerIndex: 0, workerTotal: 1
       });
       phase1aFailedB = batchRes.allFailed;
     }
