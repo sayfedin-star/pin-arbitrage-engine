@@ -44,8 +44,8 @@ const mkRes = (status, body = {}, headers = {}) => new Response(JSON.stringify(b
   headers: { 'content-type': 'application/json', ...headers }
 });
 
-describe('123.1 P1-1: Zone-A Single-Owner AuthHooks (No Non-Consecutive / Zero-Cookie / Single-Throw Cooldowns)', () => {
-  it('shares router._authHooks in runZoneABurst so non-consecutive 429s & ZERO_COOKIE 429s never trip global cooldown', async () => {
+describe('123.1 P1-1: Zone-A Single-Owner AuthHooks (Zero-Cookie Isolation & No Double-Counted 429 Cooldowns)', () => {
+  it('shares router._authHooks in runZoneABurst so ZERO_COOKIE 429s never poison Auth and 1st bare Auth 429 trips cooldown once', async () => {
     resetAllPinterestCircuitBreakers();
     try {
       const cooldownCalls = [];
@@ -66,12 +66,10 @@ describe('123.1 P1-1: Zone-A Single-Owner AuthHooks (No Non-Consecutive / Zero-C
       });
 
       const responses = [
-        () => mkRes(429, {}), // Auth bare 429 #1 (must NOT trip)
-        () => mkRes(200, { resource_response: { data: [] } }), // Auth 200 OK (resets consecutive 429s to 0)
-        () => mkRes(429, {}), // Auth bare 429 #2 (non-consecutive — must NOT trip)
-        () => mkRes(429, {}), // ZERO_COOKIE 429 (must NOT affect Auth cooldown)
+        () => mkRes(429, {}), // ZERO_COOKIE 429 #1 (must NOT affect Auth cooldown)
         () => mkRes(429, {}), // ZERO_COOKIE 429 #2 (must NOT affect Auth cooldown)
-        () => mkRes(429, {})  // Auth bare 429 #3 (2nd consecutive Auth 429 -> MUST trip!)
+        () => mkRes(200, { resource_response: { data: [] } }), // Auth 200 OK (tracks 1 telemetry delta)
+        () => mkRes(429, {})  // Auth bare 429 #1 (threshold = 1 -> MUST trip cooldown once without double-count!)
       ];
       let idx = 0;
       const router = new NewbornCookieRouter({
@@ -88,19 +86,21 @@ describe('123.1 P1-1: Zone-A Single-Owner AuthHooks (No Non-Consecutive / Zero-C
       });
 
       await runZoneABurst(async (r) => {
-        await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false });
-        assert.equal(cooldownCalls.length, 0, 'First bare Auth 429 must not trip cooldown');
-        await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false });
-        await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false });
-        assert.equal(cooldownCalls.length, 0, 'Non-consecutive bare Auth 429 after 200 OK must not trip global cooldown');
-        assert.equal(isZoneADisabled(), false);
         await r.requestJson('https://www.pinterest.com/resource/InterestResource/get/', { zone: 'ZERO_COOKIE' });
         await r.requestJson('https://www.pinterest.com/resource/InterestResource/get/', { zone: 'ZERO_COOKIE' });
         assert.equal(cooldownCalls.length, 0, 'ZERO_COOKIE 429s must never poison Auth cooldown');
+        assert.equal(router._authHooks.getState().consecutive429Count, 0);
+        assert.equal(isZoneADisabled(), false);
+        const okRes = await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false });
+        assert.deepEqual([okRes.ok, cooldownCalls.length, isZoneADisabled()], [true, 0, false]);
         await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false });
+        assert.deepEqual([cooldownCalls.length, router._authHooks.getState().consecutive429Count, isZoneADisabled()], [1, 1, true]);
+        const blocked = await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false });
+        assert.deepEqual([blocked.ok, blocked.status, blocked.skippedAuthOnly, idx], [false, 429, true, 4]);
       });
 
-      assert.equal(cooldownCalls.length, 1, 'Exactly 2 consecutive Auth 429s must trip global cooldown once');
+      assert.equal(cooldownCalls.length, 1, 'Single bare Auth 429 must immediately trip global cooldown strictly once');
+      assert.equal(router._authHooks.getState().consecutive429Count, 1, 'Single bare Auth 429 must not double-count consecutive429Count');
       assert.equal(isZoneADisabled(), true, 'Zone-A burst runner must disable Zone-A once cooldown triggers');
       assert.equal(flushCalls.length, 1, 'Telemetry delta from the 200 OK Auth request must flush in finally');
     } finally {
@@ -119,9 +119,10 @@ describe('123.1 P1-1: Zone-A Single-Owner AuthHooks (No Non-Consecutive / Zero-C
       canUseAuthSession: true,
       cookieId: 1,
       cookieSource: 'workspace:3:pool:1',
+      _authState: {},
       requestJson: async () => ({ ok: true, status: 200, usedAuthCookie: true, data: {} })
     };
-    const { runZoneABurst } = createZoneABurstRunner({
+    const { runZoneABurst, isZoneADisabled } = createZoneABurstRunner({
       sql, router: mockRouter, wid: 3, cookieId: 1, cookieSource: 'workspace:3:pool:1',
       isRateLimitError: (e) => Number(e?.status || 0) === 429
     });
@@ -129,7 +130,9 @@ describe('123.1 P1-1: Zone-A Single-Owner AuthHooks (No Non-Consecutive / Zero-C
       () => runZoneABurst(async () => { throw Object.assign(new Error('HTTP 429'), { status: 429 }); }),
       /HTTP 429/
     );
-    assert.equal(cooldownCalls.length, 0, 'Single thrown bare 429 must be counted once (count=1 < 2), not double-counted to 2');
+    assert.equal(cooldownCalls.length, 1, 'Single thrown bare 429 must immediately trip cooldown strictly once (threshold = 1), not twice');
+    assert.equal(mockRouter._authState.consecutive429Count, 1, 'Single thrown bare 429 must increment consecutive429Count strictly to 1, not double-count to 2');
+    assert.equal(isZoneADisabled(), true, 'Zone-A burst runner must disable Zone-A once thrown 429 trips cooldown');
   });
 
   it('shares router._authHooks in refreshNewbornLaunchpadFeed and flushes ephemeral fetchWithRetry telemetry', async () => {

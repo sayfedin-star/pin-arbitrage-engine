@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 
 import { CircuitBreakerOpenError, globalPinterestAuthCircuitBreaker, resetAllPinterestCircuitBreakers } from '../src/lib/circuit-breaker.mjs';
 import { globalPinterestAimdController } from '../src/core/pinterest/aimd-controller.mjs';
-import { createShardCookiePoolSession } from '../src/modules/workspaces/cookie-pool-session.mjs';
+import { createShardCookiePoolSession, createWorkspacePinterestAuthHooks } from '../src/modules/workspaces/auth-session-guard.mjs';
 import { fetchSerpSearchPages, readStandaloneSerp412Count, resetSerpAuth412CountsForTest } from '../src/modules/keywords/serp-crawler-fetch.mjs';
 import { evaluateSerpSideCompletion, executeDualSerpPasses } from '../src/modules/keywords/serp-crawler-dual.mjs';
 import { executeZoneASerpAuthBurst } from '../src/modules/keywords/serp-crawler-shard-ctx.mjs';
@@ -41,13 +41,15 @@ const mkCookie = (id, tag, extra = {}) => ({
 });
 const resetTransport = () => { resetAllPinterestCircuitBreakers(); globalPinterestAimdController.reset(); };
 
-function createPoolDb(cookieIds = [10, 20]) {
+function createPoolDb(cookieIds = [10, 20], cookieHealth = 'valid') {
   const rows = new Map(cookieIds.map((id) => [
-    id, { id, workspace_id: 2, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_requests: 0 }
+    id, { id, workspace_id: 2, is_enabled: true, cookie_health: cookieHealth, auth_cooldown_until: null, auth_daily_requests: 0 }
   ]));
-  const cooldownWrites = [];
+  const cooldownWrites = [], validWrites = [];
   const sql = createMockSql((q, vals) => {
-    if (/SELECT[\s\S]*FROM workspace_cookie_pool/i.test(q)) return Array.from(rows.values()).map((r) => ({ ...r }));
+    if (/SELECT[\s\S]*FROM workspace_cookie_pool/i.test(q)) {
+      return /WHERE id =/i.test(q) ? (rows.has(Number(vals[0])) ? [{ ...rows.get(Number(vals[0])) }] : []) : Array.from(rows.values()).map((r) => ({ ...r }));
+    }
     if (/UPDATE workspace_cookie_pool[\s\S]*SET auth_cooldown_until = GREATEST/i.test(q)) {
       const [sec, cid] = [Number(vals[0]), Number(vals[1])];
       const iso = new Date(Date.now() + sec * 1000).toISOString();
@@ -55,9 +57,15 @@ function createPoolDb(cookieIds = [10, 20]) {
       if (rows.has(cid)) rows.get(cid).auth_cooldown_until = iso;
       return [{ id: cid, auth_cooldown_until: iso }];
     }
+    if (/UPDATE workspace_cookie_pool[\s\S]*SET cookie_health = 'valid'/i.test(q)) {
+      const cid = Number(vals[0]); validWrites.push(cid); if (rows.has(cid)) rows.get(cid).cookie_health = 'valid'; return [];
+    }
+    if (/UPDATE workspace_cookie_pool[\s\S]*SET auth_daily_requests =/i.test(q)) {
+      const [n, cid] = [Number(vals[0]), Number(vals[2])]; if (rows.has(cid)) rows.get(cid).auth_daily_requests += n; return [];
+    }
     return [];
   });
-  return { sql, rows, cooldownWrites };
+  return { sql, rows, cooldownWrites, validWrites };
 }
 
 function attachOracleSeam(session, sql, workspaceId = 2) {
@@ -140,6 +148,32 @@ describe('219.1 Hole A — deferAuthSuccess & Zero Auth Double-Sleep', () => {
         assert.deepEqual([pageNo, res.organicPinsCollected, successCalls, state.consecutive412Count, res.emptyPageOnContinuation], [2, 25, 1, 0, false]);
         assert.ok(elapsedMs < 1500, `Auth multi-page fetch must NOT incur 2500-4000ms inter-page sleep (took ${elapsedMs}ms)`);
       });
+    } finally { resetSerpAuth412CountsForTest(); resetTransport(); }
+  });
+
+  it('counts Auth SERP HTTP 2xx pages 1:1 (never N+1) on pool & single-cookie authHooks while persisting valid & resetting 412', async () => {
+    resetTransport(); resetSerpAuth412CountsForTest();
+    try {
+      const db = createPoolDb([81, 82], 'untested');
+      const pCk = mkCookie(81, 'telPool', { cookieHealth: 'untested' }), sCk = mkCookie(82, 'telSingle', { cookieHealth: 'untested' });
+      const pool = createShardCookiePoolSession({ sql: db.sql, workspaceId: 2, shardIndex: 0, cookies: [pCk], sleepImpl: async () => {} });
+      const pHooks = pool.getPrimaryAuthHooks();
+      const sHooks = createWorkspacePinterestAuthHooks({ sql: db.sql, workspaceId: 2, cookieId: 82, cookieSource: 'workspace:2:pool:82', cookieHealth: 'untested' });
+      await pHooks.onAuthFailure({ status: 412 }); await pHooks.onAuthFailure({ status: 412 });
+      await sHooks.onAuthFailure({ status: 412 }); await sHooks.onAuthFailure({ status: 412 });
+      assert.deepEqual([pHooks.getState().consecutive412Count, sHooks.getState().consecutive412Count], [2, 2]);
+      let pPage = 0;
+      await withMockedGlobalFetch(async () => (++pPage === 1
+        ? okJson({ resource_response: { bookmark: 'bm_2', data: { results: [...Array.from({ length: 12 }, (_, i) => mkOrg(911000000100 + i)), ...Array.from({ length: 13 }, (_, i) => mkAd(911000000500 + i))] } } })
+        : okJson({ resource_response: { bookmark: '-end-', data: { results: Array.from({ length: 13 }, (_, i) => mkOrg(911000000200 + i)) } } })), async () => {
+        const out = await fetchSerpSearchPages({ query: 'oak', mode: 'auth', rawCookie: pCk.rawCookie, cookieId: 81, targetCount: 25, authHooks: pHooks });
+        assert.deepEqual([pPage, out.authPagesSucceeded, out.organicPinsCollected, pHooks.getState().pendingRequests, pHooks.getState().consecutive412Count, pHooks.getState().validatedPersisted, db.rows.get(81).cookie_health], [2, 2, 25, 2, 0, true, 'valid']);
+      });
+      await withMockedGlobalFetch(async () => okJson({ resource_response: { bookmark: '-end-', data: { results: Array.from({ length: 10 }, (_, i) => mkOrg(911000000300 + i)) } } }), async () => {
+        const out = await fetchSerpSearchPages({ query: 'oak', mode: 'auth', rawCookie: sCk.rawCookie, cookieId: 82, targetCount: 10, maxPages: 1, authHooks: sHooks });
+        assert.deepEqual([out.authPagesSucceeded, out.organicPinsCollected, sHooks.getState().pendingRequests, sHooks.getState().consecutive412Count, sHooks.getState().validatedPersisted, db.rows.get(82).cookie_health], [1, 10, 1, 0, true, 'valid']);
+      });
+      assert.deepEqual([await pool.flushTelemetry(), await sHooks.flushTelemetry(), pHooks.getState().pendingRequests, sHooks.getState().pendingRequests, db.rows.get(81).auth_daily_requests, db.rows.get(82).auth_daily_requests, db.validWrites], [2, 1, 0, 0, 2, 1, [81, 82]]);
     } finally { resetSerpAuth412CountsForTest(); resetTransport(); }
   });
 });
