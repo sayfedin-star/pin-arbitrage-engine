@@ -354,11 +354,11 @@ describe('220.4 Multi-Workspace phase1a_auth_degradation Gating, SQL Scope & Ren
     assert.deepEqual([guestRes.severity, guestRes.anomalies.length], ['ok', 0]);
     assert.match(guestRes.markdown, /Phase 1A Auth-SERP Coverage \| n\/a \(0 cookie-enabled workspaces\)/);
 
-    // Verify SQL query strictly scopes to enabled cookies + COALESCE(ws.guest_only_discovery, FALSE) = FALSE
+    // Verify SQL query strictly scopes to enabled cookies (independent of Discovery-only guest_only_discovery)
     const p1aSqlCall = guestOnlyDb.sql.calls.find((c) => /FROM public\.workspaces w[\s\S]*workspace_keywords/i.test(c.sql));
     assert.ok(p1aSqlCall, 'Expected collectPhase1AAuthTelemetry SQL query');
     assert.match(p1aSqlCall.sql, /INNER JOIN public\.workspace_cookie_pool wcp/i);
-    assert.match(p1aSqlCall.sql, /COALESCE\(ws\.guest_only_discovery,\s*FALSE\)\s*=\s*FALSE/i);
+    assert.doesNotMatch(p1aSqlCall.sql, /guest_only_discovery/i);
     assert.match(p1aSqlCall.sql, /HAVING COUNT\(wcp\.id\) FILTER \(WHERE wcp\.is_enabled = TRUE\) > 0/i);
 
     // 2. Mixed multi-workspace: WS1 Guest-only (excluded by SQL) + WS2 cookie-enabled clean (20/20 Auth) -> 0 alerts

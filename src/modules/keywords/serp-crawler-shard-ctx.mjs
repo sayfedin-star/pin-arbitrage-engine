@@ -226,6 +226,7 @@ export async function executeZoneASerpAuthBurst(sql, {
         });
       } catch (authErr) {
         if (isFatalPgSqlError(authErr) || isAbortError(authErr, signal)) throw authErr;
+        if (authErr?.code === 'AUTH_COOKIE_UNAVAILABLE') return { failover: true, status: authErr.status || 429 };
         if (isCircuitBreakerOpenError(authErr)) return { failover: true, circuitBreakerOpen: true };
         const errStatus = Number(authErr?.httpStatus ?? authErr?.status ?? 0);
         if ((errStatus === 429 || errStatus === 403) && !authErr?._authCooldownRecorded) {

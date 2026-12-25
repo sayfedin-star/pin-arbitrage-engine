@@ -4,7 +4,7 @@
  * Extracted Stage 8 Overnight Digest live PG16 SQL telemetry collectors (`< 330 NL`, 0 SCCs):
  *   1. Phase 1B `PidgetsDeferred` manifests & resume counter (preserving PR #50 `STAGE1P3_*` logic)
  *   2. `workspace_cookie_pool` observability health & today's daily requests (ZERO `daily_cap`)
- *   3. Phase 1A Auth-SERP coverage scoped strictly to cookie-enabled, non-guest-only workspaces
+ *   3. Phase 1A Auth-SERP coverage scoped strictly to cookie-enabled workspaces (`enabled_cookies > 0`)
  *   4. PG16 database & top-10 public base table sizes + delta vs latest prior overnight digest
  */
 
@@ -186,9 +186,7 @@ export async function collectPhase1AAuthTelemetry(sql, { utcDate, workspaceId, w
           COUNT(wcp.id) FILTER (WHERE wcp.is_enabled = TRUE)::int AS enabled_cookies
         FROM public.workspaces w
         INNER JOIN public.workspace_cookie_pool wcp ON wcp.workspace_id = w.id
-        LEFT JOIN public.workspace_settings ws ON ws.workspace_id = w.id
         WHERE (${workspaceId}::int IS NULL OR w.id = ${workspaceId}::int)
-          AND COALESCE(ws.guest_only_discovery, FALSE) = FALSE
         GROUP BY w.id
         HAVING COUNT(wcp.id) FILTER (WHERE wcp.is_enabled = TRUE) > 0
       ),

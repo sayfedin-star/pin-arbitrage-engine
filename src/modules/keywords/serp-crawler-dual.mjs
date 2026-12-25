@@ -170,7 +170,8 @@ export function computeDualSerpEvictionThresholds({
 export function evaluateSerpSideCompletion({
   passSucceeded = false, organicCount = 0, maxObservedRank = null, effectiveTarget = 25,
   priorCount = 0, expectedCount = 25, minRequiredForEviction = 5,
-  hasMore = false, paginationAbortedByHttp = false, emptyPageOnContinuation = false, promotedObservedCount = 0
+  hasMore = false, paginationAbortedByHttp = false, emptyPageOnContinuation = false,
+  promotedObservedCount = 0, peerOrganicCount = null
 } = {}) {
   const safeTarget = Math.max(1, Math.round(Number(effectiveTarget) || 25));
   const safePrior = Math.max(0, Math.round(Number(priorCount) || 0));
@@ -179,6 +180,8 @@ export function evaluateSerpSideCompletion({
   const safeMinRequired = Math.max(1, Math.round(Number(minRequiredForEviction) || coldFloor));
   const safeOrganic = Math.max(0, Math.round(Number(organicCount) || 0));
   const safePromoted = Math.max(0, Math.round(Number(promotedObservedCount) || 0));
+  const rawPeer = peerOrganicCount == null ? null : Number(peerOrganicCount);
+  const safePeerOrganic = rawPeer !== null && Number.isFinite(rawPeer) && rawPeer > 0 ? Math.round(rawPeer) : 0;
   const rawMaxRank = maxObservedRank == null ? safeOrganic : Number(maxObservedRank);
   const safeMaxObservedRank = Math.min(safeTarget, Number.isFinite(rawMaxRank) && rawMaxRank >= 0 ? Math.round(rawMaxRank) : safeOrganic);
   const moreAvailable = Boolean(hasMore);
@@ -189,7 +192,14 @@ export function evaluateSerpSideCompletion({
 
   if (!passSucceeded) return out(false, false, false, safeMinRequired);
   if (paginationAbortedByHttp) return out(true, false, cutoffTruncated, safeMinRequired);
-  if (emptyPageOnContinuation && safeOrganic < safeTarget) return out(true, false, true, safeMinRequired);
+  if (emptyPageOnContinuation && safeOrganic < safeTarget) {
+    const hasTruncationEvidence = Boolean(
+      safeOrganic < safeMinRequired
+      || safePrior > safeOrganic
+      || (safePeerOrganic > 0 && safePeerOrganic >= Math.max(10, safeOrganic + 5))
+    );
+    if (hasTruncationEvidence) return out(true, false, true, safeMinRequired);
+  }
   if (safeOrganic >= safeMinRequired) return out(false, true, cutoffTruncated, safeMinRequired);
   if (cutoffTruncated && safePromoted > 0 && safeOrganic >= coldFloor) return out(false, true, true, coldFloor);
   const endOfFeedMin = safePrior === 0 ? coldFloor : Math.min(safeMinRequired, Math.max(coldFloor, Math.floor(safeExpected * 0.40)));
@@ -297,6 +307,7 @@ export async function executeDualSerpPasses(sql, {
       return { failover: false };
     } catch (authErr) {
       if (isFatalPgSqlError(authErr) || isAbortError(authErr, signal)) throw authErr;
+      if (authErr?.code === 'AUTH_COOKIE_UNAVAILABLE') return { failover: true, status: authErr.status || 429 };
       if (isCircuitBreakerOpenError(authErr)) return { failover: true, circuitBreakerOpen: true };
       const errStatus = Number(authErr?.httpStatus ?? authErr?.status ?? 0);
       if ((errStatus === 429 || errStatus === 403) && !authErr?._authCooldownRecorded && authHooks?.onAuthCooldown) {

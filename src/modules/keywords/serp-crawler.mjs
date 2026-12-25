@@ -275,13 +275,15 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       passSucceeded: authPassSucceeded, organicCount: preparedPins.length, maxObservedRank: authFetchRes?.maxObservedOrganicRank ?? preparedPins.length,
       effectiveTarget, priorCount: priorActiveCount, expectedCount, minRequiredForEviction,
       hasMore: authFetchRes?.hasMore, paginationAbortedByHttp: authFetchRes?.paginationAbortedByHttp,
-      emptyPageOnContinuation: authFetchRes?.emptyPageOnContinuation, promotedObservedCount: authFetchRes?.promotedPins?.length || 0
+      emptyPageOnContinuation: authFetchRes?.emptyPageOnContinuation, promotedObservedCount: authFetchRes?.promotedPins?.length || 0,
+      peerOrganicCount: guestPassSucceeded ? totalGuestObserved : null
     });
     const guestEval = evaluateSerpSideCompletion({
       passSucceeded: guestPassSucceeded, organicCount: totalGuestObserved, maxObservedRank: guestFetchRes?.maxObservedOrganicRank ?? totalGuestObserved,
       effectiveTarget, priorCount: priorGuestCount, expectedCount: expectedGuestCount, minRequiredForEviction: guestMinRequiredForEviction,
       hasMore: guestFetchRes?.hasMore, paginationAbortedByHttp: guestFetchRes?.paginationAbortedByHttp,
-      emptyPageOnContinuation: guestFetchRes?.emptyPageOnContinuation, promotedObservedCount: guestFetchRes?.promotedPins?.length || 0
+      emptyPageOnContinuation: guestFetchRes?.emptyPageOnContinuation, promotedObservedCount: guestFetchRes?.promotedPins?.length || 0,
+      peerOrganicCount: authPassSucceeded ? preparedPins.length : null
     });
     const { isSuspectedIncomplete: isSuspectedIncompleteCrawl, maxObservedRank: authMaxObservedRank, cutoffTruncated: authCutoffTruncated } = authEval;
     const guestIncomplete = guestPassSucceeded ? guestEval.isSuspectedIncomplete : true;

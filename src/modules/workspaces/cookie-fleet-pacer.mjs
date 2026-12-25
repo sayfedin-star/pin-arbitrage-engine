@@ -31,6 +31,133 @@ function isSlotEffective(slot, nowMs) {
   return Boolean(slot && slot.isEnabled !== false && !slot.expired && !slot.degraded && Number(slot.cooldownUntilMs || 0) <= nowMs);
 }
 
+function sleepWithSignal(ms, signal = null, sleepImpl = null) {
+  const waitMs = Math.max(0, Math.floor(Number(ms) || 0));
+  if (waitMs <= 0) return Promise.resolve(true);
+  if (signal?.aborted) return Promise.resolve(false);
+  if (typeof sleepImpl === 'function') {
+    return new Promise((resolve) => {
+      let settled = false;
+      let onAbort = null;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+        resolve(ok);
+      };
+      if (signal) {
+        onAbort = () => finish(false);
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      Promise.resolve(sleepImpl(waitMs, signal)).then(() => finish(!signal?.aborted), () => finish(false));
+    });
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let onAbort = null;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(true), waitMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    if (signal) {
+      onAbort = () => { clearTimeout(timer); finish(false); };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+/**
+ * Single-flight all-cooling sleep coalescer & cumulative wall-clock budget SSOT (`<= 600_000ms`).
+ * Concurrent callers share one sleep window (charging budget strictly once) while preserving
+ * independent per-caller `< 50ms` `AbortSignal` cancellation without cancelling active siblings.
+ */
+export function createCooldownWaitCoordinator({
+  maxCumulativeWaitMs = DEFAULT_MAX_CUMULATIVE_COOLDOWN_WAIT_MS,
+  nowFn = Date.now,
+  sleepImpl = null
+} = {}) {
+  const budgetCapMs = Math.max(0, Math.floor(Number(maxCumulativeWaitMs) || 0));
+  const effectiveNowFn = typeof nowFn === 'function' ? nowFn : Date.now;
+  let cumulativeWaitMs = 0;
+  let activeWait = null;
+
+  const awaitWaitForCaller = (wait, signal) => {
+    if (signal?.aborted) return Promise.resolve({ completed: false, aborted: true, waitedMs: 0 });
+    wait.waiters += 1;
+    return new Promise((resolve) => {
+      let settled = false;
+      let onAbort = null;
+      const finish = (completed, aborted) => {
+        if (settled) return;
+        settled = true;
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+        wait.waiters = Math.max(0, wait.waiters - 1);
+        if (wait.waiters === 0 && !wait.done) wait.sleepController.abort();
+        resolve({ completed, aborted, waitedMs: completed ? wait.totalWaitMs : 0 });
+      };
+      if (signal) {
+        onAbort = () => finish(false, true);
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      wait.promise.then((ok) => finish(Boolean(ok && !signal?.aborted), Boolean(signal?.aborted)));
+    });
+  };
+
+  return {
+    get cumulativeWaitMs() { return cumulativeWaitMs; },
+    async waitForCooldown({
+      waitMs, requestedCapMs, wakeOffsetRaw = 0, targetUntilMs = 0, signal = null,
+      onBeforeSleep = null, onWakeComplete = null
+    } = {}) {
+      if (signal?.aborted) return { ok: false, aborted: true, budgetExhausted: false, waitedMs: 0 };
+      const cleanWaitMs = Math.max(0, Math.floor(Number(waitMs) || 0));
+      const cleanReqCap = Math.max(0, Math.floor(Number(requestedCapMs) || 0));
+      if (activeWait && !activeWait.done && activeWait.targetUntilMs <= targetUntilMs) {
+        const estRemaining = Math.max(0, activeWait.startedAtMs + activeWait.totalWaitMs - Number(effectiveNowFn()));
+        if (estRemaining <= cleanReqCap) {
+          const res = await awaitWaitForCaller(activeWait, signal);
+          return res.aborted
+            ? { ok: false, aborted: true, budgetExhausted: false, waitedMs: 0 }
+            : { ok: res.completed, aborted: false, budgetExhausted: false, waitedMs: res.waitedMs, coalesced: true };
+        }
+        return { ok: false, aborted: false, budgetExhausted: false, waitedMs: 0 };
+      }
+      const reserved = activeWait && !activeWait.charged ? activeWait.totalWaitMs : 0;
+      const remainingBudgetMs = Math.max(0, budgetCapMs - cumulativeWaitMs - reserved);
+      const effectiveMaxWaitMs = Math.min(cleanReqCap, remainingBudgetMs);
+      if (cleanWaitMs > effectiveMaxWaitMs) {
+        return { ok: false, aborted: false, budgetExhausted: cleanWaitMs > remainingBudgetMs, waitedMs: 0 };
+      }
+      const totalWaitMs = cleanWaitMs + Math.min(Math.max(0, Math.floor(Number(wakeOffsetRaw) || 0)), Math.max(0, effectiveMaxWaitMs - cleanWaitMs));
+      if (typeof onBeforeSleep === 'function') onBeforeSleep(totalWaitMs);
+      const sleepController = new AbortController();
+      const wait = {
+        targetUntilMs, totalWaitMs, startedAtMs: Number(effectiveNowFn()),
+        sleepController, waiters: 0, done: false, charged: false, promise: null
+      };
+      wait.promise = sleepWithSignal(totalWaitMs, sleepController.signal, sleepImpl).then((ok) => {
+        wait.done = true;
+        if (ok && !wait.charged) {
+          wait.charged = true;
+          cumulativeWaitMs = Math.min(budgetCapMs, cumulativeWaitMs + totalWaitMs);
+          if (typeof onWakeComplete === 'function') onWakeComplete(totalWaitMs);
+        }
+        if (activeWait === wait) activeWait = null;
+        return ok;
+      });
+      activeWait = wait;
+      const res = await awaitWaitForCaller(wait, signal);
+      return res.aborted
+        ? { ok: false, aborted: true, budgetExhausted: false, waitedMs: 0 }
+        : { ok: res.completed, aborted: false, budgetExhausted: false, waitedMs: res.waitedMs, coalesced: false };
+    }
+  };
+}
+
 /**
  * Pure per-shard cookie fleet pacer managing dynamic `K_effective`, per-cookie `safeRps`,
  * Guest-Oracle 3-strike soft-block escalations, and startup/post-cooldown phase stagger.
@@ -141,14 +268,18 @@ export function createCookieFleetPacer({
     };
   };
 
-  const evaluateGuestOracleOutcome = (slot, { authOrganic = 0, guestOrganic = 0 } = {}) => {
+  const evaluateGuestOracleOutcome = (slot, { authOrganic = 0, guestOrganic = 0, nowMs = undefined } = {}) => {
     const entry = ensureSlotState(slot);
     if (!entry) return { triggered: false, failover: false, strikes: 0, escalations: 0, safeRps: baseSafeRps, ignored: true };
+    const now = resolveNow(nowMs);
     const safeAuth = Math.max(0, Math.floor(Number(authOrganic) || 0));
     const safeGuest = Math.max(0, Math.floor(Number(guestOrganic) || 0));
     if (safeAuth > 0) {
       entry.strikes = 0;
       return { triggered: false, failover: false, strikes: 0, escalations: entry.escalations, safeRps: entry.safeRps };
+    }
+    if (Number(slot.cooldownUntilMs || 0) > now || slot.isEnabled === false || slot.expired || slot.degraded) {
+      return { triggered: false, failover: false, strikes: entry.strikes, escalations: entry.escalations, safeRps: entry.safeRps, ignored: true };
     }
     if (safeGuest < GUEST_ORACLE_MIN_ORGANIC) {
       return { triggered: false, failover: false, strikes: entry.strikes, escalations: entry.escalations, safeRps: entry.safeRps };

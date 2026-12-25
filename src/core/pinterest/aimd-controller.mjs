@@ -363,6 +363,9 @@ class AimdConcurrencyController {
     const prevSlot = this._nextSlotMs.get(slotKey) || 0;
     const waitMs = Math.max(0, prevSlot - now);
     this._nextSlotMs.set(slotKey, Math.max(now, prevSlot) + intervalMs);
+    if (this._nextSlotMs.size > 64) {
+      for (const [k, ts] of this._nextSlotMs.entries()) if (ts <= now && k !== slotKey) this._nextSlotMs.delete(k);
+    }
 
     if (waitMs > 0) {
       const effSleep = typeof sleepFn === 'function' ? sleepFn : this._sleepFn;

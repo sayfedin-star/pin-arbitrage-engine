@@ -281,7 +281,8 @@ export function checkCiWorkflow(jobs, fullText, errors, { strictHardening = fals
       /curl\s[^\n]*--fail/.test(step3) && /VPS_DEPLOY_HOOK_URL\}?["']?\s*=~\s*\^https:\/\/[^\n]*\n(?:[^\n]*\n){0,2}\s*exit\s+1\b/.test(step3) &&
       /--proto\s+['"]?=https['"]?/.test(step3) && /--proto-redir\s+['"]?=https['"]?/.test(step3);
     if (!hookOk) errors.push("ci.yml: Step 3 must guard VPS_DEPLOY_HOOK_URL with fail-closed ^https:// + Authorization: Bearer + curl --fail --proto '=https' --proto-redir '=https'.");
-    if (!/\belse\b[\s\S]*\bexit\s+1\b/.test(step3) || /skipping optional capsule deploy \(no-op\)/i.test(step3)) errors.push('ci.yml: Step 3 must fail closed (else exit 1) when no deployment provider is configured.');
+    const hookBranchIdx = step3.indexOf('elif [ -n "${VPS_DEPLOY_HOOK_URL}" ]');
+    if (!/\belse\b[\s\S]*\bexit\s+1\b/.test(step3.slice(hookBranchIdx !== -1 ? hookBranchIdx : 0)) || /skipping optional capsule deploy \(no-op\)/i.test(step3)) errors.push('ci.yml: Step 3 must fail closed (else exit 1) when no deployment provider is configured.');
   }
   if (!hasStep3b) {
     errors.push('ci.yml: missing Step 3b Automated Deploy of Cloudflare Wake-Shield Edge Worker before Step 4.');

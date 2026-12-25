@@ -6,16 +6,9 @@
  * signatures and always stripping Promoted Ads from organic ranks) & baseline loader (`< 418 NL`).
  */
 
-import {
-  getStandardPinterestHeaders,
-  pinterestFetch,
-  extractCanonicalNumericPinId
-} from '../../core/pinterest/index.mjs';
-import { CircuitBreakerOpenError } from '../../core/pinterest/client.mjs';
-import {
-  parseRetryAfterSeconds,
-  isPinterestRateLimitedHeader
-} from '../../core/pinterest/client-transport.mjs';
+import { getStandardPinterestHeaders, pinterestFetch, extractCanonicalNumericPinId } from '../../core/pinterest/index.mjs';
+import { AuthCookieUnavailableError, CircuitBreakerOpenError, checkLocalAuthSlotBlock } from '../../core/pinterest/circuit-breaker-hosts.mjs';
+import { parseRetryAfterSeconds, isPinterestRateLimitedHeader } from '../../core/pinterest/client-transport.mjs';
 import { sleepAbortable } from '../../utils.mjs';
 import { extractImageSignature, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { isCommercialOrAdPin, extractPromotedPinRecord } from './displaced-helpers.mjs';
@@ -87,6 +80,13 @@ export async function fetchSerpSearchPages({
   let authRateLimited = false, authRateLimitStatus = null, authRetryAfterSec = null, authRetryAfterHeader = null;
   let authPagesSucceeded = 0, lastHttpStatus = null, lastAuthUrl = '', lastHeartbeatTime = Date.now(), hasMore = false;
   let emptyPageOnContinuation = false, circuitBreakerOpen = false;
+  const authSuccessPages = [];
+  const applyLocalAuthBlock = (blk) => {
+    if (Number(blk?.status || 429) === 429) {
+      authRateLimited = true; authRateLimitStatus = 429; authRetryAfterSec = Number(blk?.retryAfterSec || 90) || 90;
+    } else { authExpired = true; authExpiredReason = blk?.reason || 'AUTH_SESSION_EXPIRED_412'; }
+    paginationAbortedByHttp = true;
+  };
 
   // Natural `page_size: 25` with bounded ad-compensating top-up (`3` pages for <=25, `4` for <=50).
   const NATURAL_SERP_PAGE_SIZE = 25;
@@ -98,6 +98,10 @@ export async function fetchSerpSearchPages({
 
   while (organicPinsCollected < safeTargetCount && page <= effectiveMaxPages) {
     if (signal?.aborted) throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
+    if (useAuthZone && authHooks) {
+      const localBlock = checkLocalAuthSlotBlock(authHooks, null);
+      if (localBlock) { applyLocalAuthBlock(localBlock); break; }
+    }
     const optionsObj = { query: decodeURIComponent(query), scope: 'pins', page_size: pageSize };
     if (bookmark) optionsObj.bookmarks = [bookmark];
     const url = `https://www.pinterest.com/resource/BaseSearchResource/get/?source_url=%2Fsearch%2Fpins%2F%3Fq%3D${query}&data=${encodeURIComponent(JSON.stringify({ options: optionsObj, context: {} }))}`;
@@ -156,7 +160,7 @@ export async function fetchSerpSearchPages({
         if (page === 1) throw new Error(`Pinterest ${effectiveMode === 'auth' ? 'Auth' : 'Guest'} Search API returned HTTP ${res.status}`);
         paginationAbortedByHttp = true; break;
       }
-      if (useAuthZone) lastAuthUrl = url;
+      if (useAuthZone) { lastAuthUrl = url; authSuccessPages.push({ status: res.status || 200, url }); }
 
       const data = await readBoundedResponseJson(res, 4 * 1024 * 1024);
       const rr = data?.resource_response || {};
@@ -179,14 +183,8 @@ export async function fetchSerpSearchPages({
         totalSlotCursor++;
 
         if (excludePromoted && isAd) {
-          const adRec = extractPromotedPinRecord(it, {
-            slot: totalSlotCursor,
-            mode: effectiveMode
-          });
-          if (adRec && !seenPromotedKeys.has(adRec.ad_identity_key)) {
-            seenPromotedKeys.add(adRec.ad_identity_key);
-            promotedPins.push(adRec);
-          }
+          const adRec = extractPromotedPinRecord(it, { slot: totalSlotCursor, mode: effectiveMode });
+          if (adRec && !seenPromotedKeys.has(adRec.ad_identity_key)) { seenPromotedKeys.add(adRec.ad_identity_key); promotedPins.push(adRec); }
           continue;
         }
         if (it.type !== 'pin') continue;
@@ -194,24 +192,16 @@ export async function fetchSerpSearchPages({
         const pid = extractCanonicalNumericPinId(it);
         if (pid) {
           if (excludeIgnoredPins && ignoredPinSet.has(pid)) continue;
-          if (!seenPagingIds.has(pid)) {
-            seenPagingIds.add(pid);
-            organicPinsCollected++;
-          }
+          if (!seenPagingIds.has(pid)) { seenPagingIds.add(pid); organicPinsCollected++; }
           continue;
         }
 
         const rawId = toSafePrimitiveString(it.id || it.pin_id || it.entityId || '').trim();
         if (/^e1_/i.test(rawId)) e1TokenCount++;
         if (effectiveMode === 'guest') {
-          const imgUrl = toSafePrimitiveString(
-            it.images?.['736x']?.url || it.images?.orig?.url || it.images?.['474x']?.url || it.image_url || ''
-          );
+          const imgUrl = toSafePrimitiveString(it.images?.['736x']?.url || it.images?.orig?.url || it.images?.['474x']?.url || it.image_url || '');
           const sig = extractImageSignature(it, imgUrl);
-          if (sig && !seenGuestSigs.has(sig)) {
-            seenGuestSigs.add(sig);
-            organicPinsCollected++;
-          }
+          if (sig && !seenGuestSigs.has(sig)) { seenGuestSigs.add(sig); organicPinsCollected++; }
         }
       }
 
@@ -233,6 +223,9 @@ export async function fetchSerpSearchPages({
       }
     } catch (fetchErr) {
       if (isAbortError(fetchErr, signal)) throw fetchErr;
+      if (useAuthZone && (fetchErr instanceof AuthCookieUnavailableError || fetchErr?.code === 'AUTH_COOKIE_UNAVAILABLE')) {
+        applyLocalAuthBlock(fetchErr); break;
+      }
       if (isCircuitBreakerOpenError(fetchErr)) {
         const rawRetry = Number(fetchErr?.retryAfterSeconds ?? fetchErr?.retryAfterSec ?? fetchErr?.retryAfter ?? 90);
         const breakerRetrySec = Number.isFinite(rawRetry) && rawRetry > 0 ? Math.round(rawRetry) : 90;
@@ -251,10 +244,17 @@ export async function fetchSerpSearchPages({
     }
   }
 
-  if (useAuthZone && organicPinsCollected > 0 && !authExpired && !authRateLimited && !circuitBreakerOpen && lastHttpStatus !== 412) {
+  if (useAuthZone && organicPinsCollected > 0 && !paginationAbortedByHttp && !authExpired && !authRateLimited && !circuitBreakerOpen && lastHttpStatus !== 412) {
     consecutive412 = 0;
     if (!hasAuthHooks) writeStandaloneSerp412Count(countKey, 0);
-    await authHooks?.onAuthSuccess?.({ status: lastHttpStatus || 200, url: lastAuthUrl, skipTelemetry: typeof authHooks?.onAuthRequestSent === 'function' });
+    if (typeof authHooks?.onAuthSuccess === 'function') {
+      if (typeof authHooks?.onAuthRequestSent === 'function') {
+        const lastOk = authSuccessPages[authSuccessPages.length - 1];
+        await authHooks.onAuthSuccess({ status: lastOk?.status || 200, url: lastOk?.url || lastAuthUrl, skipTelemetry: true });
+      } else {
+        for (const pg of authSuccessPages) await authHooks.onAuthSuccess({ status: pg.status, url: pg.url, skipTelemetry: false });
+      }
+    }
   }
 
   return {

@@ -251,15 +251,25 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
     ciBreaker.reset();
     try {
       const ciState = createZoneASeedAuthState({ sql: ciSql, workspaceId: 2, cookieId: 1, cookieSource: 'workspace:2:pool:1' });
-      let callN = 0;
-      await fetchWithRetry('https://www.pinterest.com/resource/RelatedModulesResource/get/?p=1', { Cookie: RAW_AUTH_COOKIE }, 2, {
+      await fetchWithRetry('https://www.pinterest.com/resource/RelatedModulesResource/get/?p=0', { Cookie: RAW_AUTH_COOKIE }, 1, {
         authState: ciState, circuitBreaker: ciBreaker, aimdController: ciAimd, sleepImpl: async () => {},
-        fetchImpl: async () => (++callN === 1 ? new Response('429', { status: 429, headers: { 'retry-after': '120' } }) : okJson({ resource_response: { data: [] } }))
+        fetchImpl: async () => okJson({ resource_response: { data: [] } })
       });
-      assert.ok(ciSql.calls.some((c) => /auth_cooldown_until/i.test(c.sql)));
       assert.equal(ciState.pendingRequests, 1);
       await flushAuthTelemetryDelta(ciSql, 2, { cookieId: 1, requests: ciState.pendingRequests });
       assert.ok(ciSql.calls.some((c) => /auth_daily_requests/i.test(c.sql)));
+
+      let callN = 0;
+      const retryCookiePresence = [];
+      await fetchWithRetry('https://www.pinterest.com/resource/RelatedModulesResource/get/?p=1', { Cookie: RAW_AUTH_COOKIE }, 2, {
+        authState: ciState, circuitBreaker: ciBreaker, aimdController: ciAimd, sleepImpl: async () => {},
+        fetchImpl: async (_u, init) => {
+          retryCookiePresence.push(Boolean(init?.headers?.Cookie));
+          return ++callN === 1 ? new Response('429', { status: 429, headers: { 'retry-after': '120' } }) : okJson({ resource_response: { data: [] } });
+        }
+      });
+      assert.ok(ciSql.calls.some((c) => /auth_cooldown_until/i.test(c.sql)));
+      assert.deepEqual(retryCookiePresence, [true, false], 'Retry after 429 cooldown must degrade to Guest without hammering cooling cookie');
       assert.deepEqual([ciAimd.getSnapshot().www_auth.totalThrottles, ciAimd.getSnapshot()['www.pinterest.com'].totalThrottles], [1, 0]);
 
       const seenAfter = [];

@@ -378,9 +378,14 @@ describe('218.4 deferAuthSuccess Seam, Sibling Breaker Isolation, 0ms Expired Sk
       });
       assert.deepEqual([out.ok, out.cookieId, tried], [true, 20, [10, 20]]);
 
-      // Direct notifyCookieSwitch on healthy sibling resets OPEN breaker
+      // Same-cookie notifyCookieSwitch(20) MUST NOT reset an OPEN breaker ([P2-1])
       globalPinterestAuthCircuitBreaker.trip('HTTP 429', Date.now(), '90');
-      const sw = sess.notifyCookieSwitch(20);
+      const sameSw = sess.notifyCookieSwitch(20);
+      assert.deepEqual([sameSw.switched, sameSw.resetBreaker, globalPinterestAuthCircuitBreaker.isOpen()], [false, false, true]);
+
+      // Direct notifyCookieSwitch onto a different healthy sibling resets OPEN breaker
+      const freshSess = createShardCookiePoolSession({ sql: null, workspaceId: 2, shardIndex: 0, cookies });
+      const sw = freshSess.notifyCookieSwitch(20);
       assert.deepEqual([sw.switched, sw.resetBreaker, globalPinterestAuthCircuitBreaker.isOpen()], [true, true, false]);
     } finally {
       resetAllPinterestCircuitBreakers();

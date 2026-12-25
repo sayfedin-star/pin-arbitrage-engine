@@ -136,6 +136,14 @@ export function createWorkspacePinterestAuthHooks({
 
   return {
     getState: () => state,
+    checkLocalSlotReady: ({ nowMs = Date.now() } = {}) => {
+      const now = Number.isFinite(Number(nowMs)) && Number(nowMs) > 0 ? Number(nowMs) : Date.now();
+      const ev = evaluateCookieBeforeRequest(state, { nowMs: now });
+      if (ev.blocked && ev.status === 429) {
+        ev.retryAfterSec = Math.max(1, Math.ceil(Math.max(0, Number(state.cooldownUntilMs || 0) - now) / 1000));
+      }
+      return ev;
+    },
     async beforeAuthRequest({ nowMs = Date.now() } = {}) {
       const now = Number.isFinite(Number(nowMs)) && Number(nowMs) > 0 ? Number(nowMs) : Date.now();
       if (checkSharedGuard && typeof sql === 'function' && wid && cid && (now - state.guardCheckedAt) >= guardTtlMs) {
