@@ -263,7 +263,7 @@ export function getPinDetailsOverviewHtml() {
             <div class="pae-th text-[10.5px]">Daily Velocity</div>
             <div class="mt-2 min-w-0">
               <div class="flex flex-wrap items-baseline gap-1.5 min-w-0">
-                <span class="font-bold pae-num leading-tight max-w-full truncate" :class="(getLive24hVelocityNum() !== null && getLive24hVelocityNum() > 0) ? 'px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 text-lg xl:text-xl' : ((getLive24hVelocityNum() !== null && getLive24hVelocityNum() < 0) ? 'px-1.5 py-0.5 rounded-md pd-neg-pill text-lg xl:text-xl' : 'text-2xl text-slate-900 dark:text-slate-100')" x-text="formatLive24hVelocity()"></span>
+                <span class="font-bold pae-num leading-tight max-w-full truncate" :class="getLive24hVelocitySign() > 0 ? 'px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 text-lg xl:text-xl' : (getLive24hVelocitySign() < 0 ? 'px-1.5 py-0.5 rounded-md pd-neg-pill text-lg xl:text-xl' : 'text-2xl text-slate-900 dark:text-slate-100')" x-text="formatLive24hVelocity()"></span>
                 <span class="text-[10px] pae-muted font-mono shrink-0" x-text="isSingleDayBaseline() ? 'Day 1' : '24h'"></span>
               </div>
               <div class="text-[10.5px] pae-muted pae-num mt-1 truncate" x-text="formatLifetimeVelocityCaption()"></div>

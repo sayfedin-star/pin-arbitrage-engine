@@ -20,16 +20,22 @@ export function getPinDetailsClientRankingsMembers() {
           return Number.isFinite(n) && n >= 1 ? Math.trunc(n) : null;
         },
 
+        _isUnresolvedGuestRow(kw) {
+          if (!kw) return false;
+          return String(kw.serp_presence || '').trim().toLowerCase() === 'guest_unresolved' || Boolean(kw.is_unresolved_guest);
+        },
+
         isKeywordInGrace(kw) {
-          if (!kw || kw.is_displaced) return false;
+          if (!kw || kw.is_displaced || kw.is_newborn_only) return false;
+          if (this._posRank(kw.rank_position) !== null || this._posRank(kw.guest_rank_position) !== null) return false;
           const pres = String(kw.serp_presence || '').trim().toLowerCase();
-          if (pres === 'grace') return true;
+          const hasExplicitGrace = pres === 'grace' || this._isUnresolvedGuestRow(kw);
           const hasLast = this._posRank(kw.last_known_rank) !== null || this._posRank(kw.last_known_guest_rank) !== null;
-          if (!hasLast) return false;
+          if (!hasExplicitGrace && !hasLast) return false;
           if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.isPinInGrace === 'function') {
             return window.PAE.isPinInGrace(kw);
           }
-          return this._posRank(kw.rank_position) === null && this._posRank(kw.guest_rank_position) === null;
+          return pres !== 'displaced';
         },
 
         formatKeywordGraceLabel(kw) {
@@ -72,7 +78,10 @@ export function getPinDetailsClientRankingsMembers() {
           const a = !kw.is_displaced ? this._posRank(kw.rank_position) : null;
           if (a !== null) return '#' + a;
           const la = this._posRank(kw.last_known_rank);
-          if (this.isKeywordInGrace(kw)) return la !== null ? ('Holding · Last #' + la) : (this._posRank(kw.last_known_guest_rank) === null ? 'Holding' : '—');
+          if (this.isKeywordInGrace(kw)) {
+            if (la !== null) return 'Holding · Last #' + la;
+            return (this._posRank(kw.last_known_guest_rank) === null && !this._isUnresolvedGuestRow(kw)) ? 'Holding' : '—';
+          }
           return la !== null ? ('Was Auth #' + la) : '—';
         },
 
@@ -81,7 +90,10 @@ export function getPinDetailsClientRankingsMembers() {
           const g = !kw.is_displaced ? this._posRank(kw.guest_rank_position) : null;
           if (g !== null) return '#' + g;
           const lg = this._posRank(kw.last_known_guest_rank);
-          if (this.isKeywordInGrace(kw)) return lg !== null ? ('Holding · Last #' + lg) : '—';
+          if (this.isKeywordInGrace(kw)) {
+            if (lg !== null) return 'Holding · Last #' + lg;
+            return (this._posRank(kw.last_known_rank) === null && this._isUnresolvedGuestRow(kw)) ? 'Holding' : '—';
+          }
           return lg !== null ? ('Was Guest #' + lg) : '—';
         },
 
@@ -150,6 +162,7 @@ export function getPinDetailsClientRankingsMembers() {
         },
 
         getKeywordTierLabel(kw) {
+          if (this.isKeywordInGrace(kw)) return 'Holding';
           if (this.isKeywordDisplacedOrUnranked(kw)) return this.formatSerpPresenceLabel(kw);
           const a = this._posRank(kw?.rank_position);
           const g = this._posRank(kw?.guest_rank_position);

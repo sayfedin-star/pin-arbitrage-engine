@@ -22,7 +22,7 @@ export function getPinDetailsClientLedgerMembers() {
         _parseChartVelocity(s) {
           if (!s || s.is_baseline) return null;
           const raw = s.daily_save_velocity;
-          if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) return null;
+          if (raw === null || raw === undefined || typeof raw === 'boolean' || (typeof raw === 'string' && raw.trim() === '')) return null;
           const n = Number(raw);
           return Number.isFinite(n) ? n : null;
         },
@@ -291,29 +291,20 @@ export function getPinDetailsClientLedgerMembers() {
           if (!day) return '—';
           if (day.is_baseline) return 'Baseline';
           const raw = day[key];
-          if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) return '—';
+          if (raw === null || raw === undefined || typeof raw === 'boolean' || (typeof raw === 'string' && raw.trim() === '')) return '—';
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatVelocity === 'function') {
+            return window.PAE.formatVelocity(raw, '/d');
+          }
           const num = Number(raw);
           if (!Number.isFinite(num)) return '—';
-          if (num === 0) return '0/d';
-          const fmt = Number.isInteger(num) ? num : num.toFixed(1);
-          return (num > 0 ? ('+' + fmt) : String(fmt)) + '/d';
+          const abs = Math.abs(num);
+          const isInt = Number.isInteger(num);
+          const disp = isInt ? Math.round(abs) : Number(abs.toFixed(1));
+          return disp === 0 ? '0/d' : ((num > 0 ? '+' : '-') + (isInt ? String(disp) : disp.toFixed(1)) + '/d');
         },
 
-        _isPosVel(day, key) {
-          if (!day || day.is_baseline) return false;
-          const raw = day[key];
-          if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) return false;
-          const num = Number(raw);
-          return Number.isFinite(num) && num > 0;
-        },
-
-        _isNegVel(day, key) {
-          if (!day || day.is_baseline) return false;
-          const raw = day[key];
-          if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) return false;
-          const num = Number(raw);
-          return Number.isFinite(num) && num < 0;
-        },
+        _isPosVel(day, key) { return this._formatVel(day, key).startsWith('+'); },
+        _isNegVel(day, key) { return this._formatVel(day, key).startsWith('-'); },
 
         formatRowVelocity(day) { return this._formatVel(day, 'daily_save_velocity'); },
         isPositiveRowVelocity(day) { return this._isPosVel(day, 'daily_save_velocity'); },

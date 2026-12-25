@@ -14,7 +14,8 @@ const THRESHOLD_INPUT = 'pae-input pae-num w-full bg-slate-50 dark:bg-slate-950 
 const SEG_BTN = 'px-2.5 py-1 rounded-lg font-medium transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500';
 const SEG_ON = 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold shadow-2xs';
 const SEG_OFF = 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100';
-const SORT_TH = 'py-3 px-4 font-semibold cursor-pointer hover:text-slate-900 dark:hover:text-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500';
+const SORT_TH = 'py-3 px-4 font-semibold';
+const SORT_TH_BTN = 'inline-flex items-center gap-1 uppercase cursor-pointer hover:text-slate-900 dark:hover:text-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded';
 const SORT_TH_ACTIVE = 'text-slate-900 dark:text-slate-100 font-bold';
 const LINKLESS_BADGE_ACTIVE = 'border-slate-900 dark:border-slate-100 ring-1 ring-slate-900/15 dark:ring-slate-100/20 bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold';
 
@@ -30,7 +31,7 @@ function renderFilterSelect(model, ariaLabel, changeExpr, options, activeExpr = 
 }
 
 function renderSortableTh(col, label) {
-  return `<th @click="toggleSortColumn('${col}')" role="button" tabindex="0" @keydown.enter.prevent="toggleSortColumn('${col}')" @keydown.space.prevent="toggleSortColumn('${col}')" :aria-sort="getColumnSortDirection('${col}')" class="${SORT_TH}" :class="isSortColumnActive('${col}') ? '${SORT_TH_ACTIVE}' : ''"><span class="inline-flex items-center gap-1"><span>${label}</span><span x-show="isSortColumnActive('${col}')" class="text-xs font-bold leading-none" aria-hidden="true" x-text="getSortIndicator('${col}')"></span></span></th>`;
+  return `<th scope="col" :aria-sort="getColumnSortDirection('${col}')" class="${SORT_TH}" :class="isSortColumnActive('${col}') ? '${SORT_TH_ACTIVE}' : ''"><button type="button" @click="toggleSortColumn('${col}')" class="${SORT_TH_BTN}"><span>${label}</span><span x-show="isSortColumnActive('${col}')" class="text-xs font-bold leading-none" aria-hidden="true" x-text="getSortIndicator('${col}')"></span></button></th>`;
 }
 
 function renderThresholdInput({ model, ariaLabel, placeholder, inputmode, clearFn, clearAriaLabel, activeExpr }) {
@@ -196,7 +197,7 @@ ${renderDomainsLeaderboardControlsHtml()}
           <thead>
             <tr class="bg-slate-50 dark:bg-slate-950/60 pae-muted border-b pae-border pae-num text-[11px] uppercase select-none">
               ${renderSortableTh('domain', '# &amp; Domain')}
-              <th class="py-3 px-4 font-semibold">Ad Network</th>
+              <th scope="col" class="py-3 px-4 font-semibold">Ad Network</th>
               ${renderSortableTh('pins_count', 'Pins &amp; Multiplier')}
               ${renderSortableTh('visibility', 'SERP Distribution')}
               ${renderSortableTh('saves', 'Saves &amp; Total Daily Velocity')}

@@ -256,7 +256,7 @@ export function getPinDetailsIntelligenceHtml() {
                   <div class="flex items-center justify-between gap-2 flex-wrap text-[11px] font-mono tabular-nums pd-m pt-1 border-t pd-div">
                     <span>Workspace pins: <strong class="pd-i" x-text="formatNumber(dossier?.creator_summary?.workspace_held_pins ?? 0)"></strong> held · <strong class="pd-i" x-text="formatNumber(dossier?.creator_summary?.workspace_tracked_pins ?? 0)"></strong> tracked</span>
                     <span class="flex items-center gap-3 flex-wrap">
-                      <template x-if="dossier?.creator_summary?.pin_saves_velocity_24h != null"><span>24h Vel: <strong :class="getSignedTextClass(dossier.creator_summary.pin_saves_velocity_24h,'pd-i')" x-text="formatSignedDelta(dossier.creator_summary.pin_saves_velocity_24h, '/d')"></strong></span></template>
+                      <template x-if="dossier?.creator_summary?.pin_saves_velocity_24h != null"><span>24h Vel: <strong :class="getSignedTextClass(dossier.creator_summary.pin_saves_velocity_24h,'pd-i')" x-text="formatVelocity(dossier.creator_summary.pin_saves_velocity_24h)"></strong></span></template>
                       <template x-if="dossier?.creator_summary?.total_boards != null"><span>Boards: <strong class="pd-i" x-text="formatNumber(dossier.creator_summary.total_boards)"></strong></span></template>
                       <template x-if="dossier?.creator_summary?.following_count != null"><span>Following: <strong class="pd-i" x-text="formatNumber(dossier.creator_summary.following_count)"></strong></span></template>
                     </span>
@@ -326,7 +326,7 @@ export function getPinDetailsIntelligenceHtml() {
                     <div class="grid grid-cols-3 divide-x divide-slate-200 dark:divide-slate-800">
                       <div class="p-2.5"><div class="pd-lbl">WS Pins</div><div class="text-sm font-bold font-mono tabular-nums pd-i mt-0.5" x-text="formatNumber(dossier?.domain_summary?.total_pins)"></div></div>
                       <div class="p-2.5"><div class="pd-lbl">Active SERP</div><div class="text-sm font-bold font-mono tabular-nums pd-i mt-0.5" x-text="formatNumber(dossier?.domain_summary?.active_serp_pins)"></div></div>
-                      <div class="p-2.5"><div class="pd-lbl">Saves/d</div><div class="text-sm font-bold font-mono tabular-nums mt-0.5" :class="Number(dossier?.domain_summary?.daily_saves_velocity) < 0 ? 'pd-neg' : 'pd-i'" x-text="dossier?.domain_summary?.daily_saves_velocity != null ? formatNumber(dossier.domain_summary.daily_saves_velocity) : '—'"></div></div>
+                      <div class="p-2.5"><div class="pd-lbl">Saves/d</div><div class="text-sm font-bold font-mono tabular-nums mt-0.5" :class="isNegativeMetric(dossier?.domain_summary?.daily_saves_velocity, 0) ? 'pd-neg' : 'pd-i'" x-text="dossier?.domain_summary?.daily_saves_velocity != null ? formatNumber(dossier.domain_summary.daily_saves_velocity) : '—'"></div></div>
                     </div>
                   </div>
 

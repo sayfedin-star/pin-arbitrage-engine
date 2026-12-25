@@ -23,10 +23,13 @@ const plain = (v) => JSON.parse(JSON.stringify(v));
 
 describe('212.1 — Bare Byte Ceiling (<= 172,000 B), Modular Splits, Semantic CSS & Zero Banned Copy', () => {
   it('enforces bare HTML <= 172,000 B, composed splits, semantic CSS classes, zero banned copy & valid Alpine bindings', () => {
+    for (const [lbl, pid] of [['12-digit', '900000001234'], ['18-digit', '123456789012345678'], ['30-digit', '123456789012345678901234567890']]) {
+      const pHtml = getPinDetailPageHtml(pid);
+      const pBytes = Buffer.byteLength(pHtml, 'utf8');
+      assert.ok(pBytes <= 172000, `Bare Pin Dossier HTML (${lbl}: ${pBytes} B) must stay strictly <= 172,000 B`);
+      assert.ok(pBytes + 3584 < 175 * 1024, `Hydrated Pin Dossier HTML (${lbl}: ${pBytes + 3584} B) must stay < 175 KiB`);
+    }
     const html = getPinDetailPageHtml('900000001234');
-    const bytes = Buffer.byteLength(html, 'utf8');
-    assert.ok(bytes <= 172000, `Bare Pin Dossier HTML (${bytes} B) must stay strictly <= 172,000 B`);
-    assert.ok(bytes + 3584 < 175 * 1024, `Hydrated Pin Dossier HTML (${bytes + 3584} B) must stay < 175 KiB`);
 
     assertPhase4BV5HtmlHygiene([['pr2-pin-details', html]]);
     assertRigAlpineBindings(makePinDossierRig('900000001234'), html, 'pr2-pin-details');
@@ -105,23 +108,31 @@ describe('212.2 — Collapsible Winning Tag Pairs & Triplets + Decision 1-A Cate
     assert.equal(app.filteredWinningTagPairs().length, 3);
     assert.equal(app.filteredWinningTagTriplets().length, 2);
 
-    // 0-match case via category branch whose tags appear in zero combos
+    // 0-match case + unnormalized slugs[] normalization fallback (_pinTaxSlug)
     app._applyDossierData({
       success: true,
       pin_id: '900000001234',
-      creative: { visual_annotations: ['Orphan Tag'] },
+      creative: { visual_annotations: ['Orphan Tag', "Women's Fashion"] },
       seo: {
-        pin_category_rows: [{ term: 'Orphan Tag', taxonomy_status: 'mapped', search_volume: 100, breadcrumbs: ['Garden', 'Patio'] }],
-        winning_tag_pairs: [{ tags: ['Oak Cabinet', 'Brass Pull'], slugs: ['oak-cabinet', 'brass-pull'], support: 6 }],
+        pin_category_rows: [
+          { term: 'Orphan Tag', taxonomy_status: 'mapped', search_volume: 100, breadcrumbs: ['Garden', 'Patio'] },
+          { term: "Women's Fashion", taxonomy_status: 'mapped', search_volume: 900, breadcrumbs: ['Style', 'Apparel'] }
+        ],
+        winning_tag_pairs: [
+          { tags: ['Oak Cabinet', 'Brass Pull'], slugs: ['oak-cabinet', 'brass-pull'], support: 6 },
+          { tags: [], slugs: [" Women's Fashion ", 'other-tag'], support: 4 }
+        ],
         winning_tag_triplets: []
       }
     });
     app.pinTaxJumpToBreadcrumb('Garden > Patio');
     assert.equal(app.filteredWinningTagPairs().length, 0);
     assert.equal(app.isWinningCombosFiltered(), true);
-    assert.equal(app.formatWinningCombosSummary(), '0 / 1');
+    assert.equal(app.formatWinningCombosSummary(), '0 / 2');
+    app.pinTaxJumpToBreadcrumb('Style > Apparel');
+    assert.equal(app.filteredWinningTagPairs().length, 1, 'Unnormalized slugs[] must match via _pinTaxSlug() fallback');
     app.pinTaxResetFilter();
-    assert.equal(app.filteredWinningTagPairs().length, 1);
+    assert.equal(app.filteredWinningTagPairs().length, 2);
 
     // Resets winningCombosOpen on pin switch
     app.winningCombosOpen = true;
@@ -167,7 +178,7 @@ describe('212.4 — Consistent Red Negative Styling Across All Views & Refinemen
     assert.ok(intelHtml.includes('getSignedTextClass(dossier?.creator_summary?.delta_followers_24h'));
     assert.ok(intelHtml.includes('getSignedTextClass(dossier?.creator_summary?.delta_pins_24h'));
     assert.ok(intelHtml.includes('getSignedTextClass(dossier.creator_summary.pin_saves_velocity_24h'));
-    assert.ok(overviewHtml.includes('isNegative24hGain()') && overviewHtml.includes('getLive24hVelocityNum() < 0') && overviewHtml.includes('pd-neg-pill'));
+    assert.ok(overviewHtml.includes('isNegative24hGain()') && overviewHtml.includes('getLive24hVelocitySign() < 0') && overviewHtml.includes('pd-neg-pill'));
     assert.ok(ledgerHtml.includes('getDayDeltaClass(day)') && ledgerHtml.includes('getRowVelocityClass(day)') && ledgerHtml.includes('getRowRepinVelocityClass(day)'));
     assert.ok(ledgerHtml.includes('pd-neg-pill') && ledgerHtml.includes('formatRankMoveDown(') && ledgerHtml.includes('formatRankMoveUp('));
     assert.ok(relatedHtml.includes('getSignedTextClass(getRelatedSummary().top_velocity') && relatedHtml.includes('getSignedPillClass(getRelatedNodeVelocity(node))'));
@@ -205,25 +216,27 @@ describe('212.4 — Consistent Red Negative Styling Across All Views & Refinemen
 
     assert.equal(app.isNegative24hGain(), true);
     assert.equal(app.getLive24hVelocityNum(), -12);
-    assert.equal(app.getSignedTextClass(-5, 'pd-m'), 'pd-neg');
-    assert.equal(app.getSignedPillClass(-5, 'pd-m'), 'pd-neg-pill');
+    assert.equal(app.getLive24hVelocitySign(), -1);
+    assert.deepEqual([app.getSignedTextClass(-5, 'pd-m'), app.getSignedPillClass(-5, 'pd-m')], ['pd-neg', 'pd-neg-pill']);
+    // Sub-0.05 fractional velocities & booleans must never format as -0.0/+0.0 or colored 0/d pills
+    for (const tiny of [-0.04, 0.04]) {
+      const tinyDay = { is_baseline: false, daily_save_velocity: tiny, daily_repin_velocity: tiny };
+      assert.deepEqual([app.formatRowVelocity(tinyDay), app.getRowVelocityClass(tinyDay), app.isNegativeRowVelocity(tinyDay), app.isPositiveRowVelocity(tinyDay)], ['0/d', 'pd-m', false, false]);
+      assert.deepEqual([app.formatLive24hVelocity(tiny), app.getSignedPillClass(tiny, 'pd-m'), app.getSignedTextClass(tiny, 'pd-i')], ['0/d', 'pd-m', 'pd-i']);
+    }
+    assert.deepEqual([app.formatLive24hVelocity(true), app.getSignedPillClass(true, 'pd-m'), app.getSignedPillClass(false, 'pd-m'), app.getSignedTextClass(-0.05, 'pd-i'), app.getSignedPillClass(0.05, 'pd-m')], ['—', 'pd-m', 'pd-m', 'pd-neg', 'pd-pos-pill']);
+    assert.deepEqual([app.isNegativeMetric(-0.3, 0), app.isNegativeMetric(-1, 0)], [false, true]);
 
     const day0 = app.dossier.trajectory.daily_rows[0];
     const k0 = app.getDayRowKey(day0);
-    assert.equal(app.isNegativeDayDelta(day0), true);
-    assert.equal(app.isNegativeRowVelocity(day0), true);
-    assert.equal(app.isNegativeRowRepinVelocity(day0), true);
-    assert.ok(app.getDayDeltaClass(day0).includes('pd-neg-pill'));
-    assert.ok(app.getRowVelocityClass(day0).includes('pd-neg-pill'));
-    assert.ok(app.getRowRepinVelocityClass(day0).includes('pd-neg-pill'));
-
+    assert.deepEqual([app.isNegativeDayDelta(day0), app.isNegativeRowVelocity(day0), app.isNegativeRowRepinVelocity(day0)], [true, true, true]);
+    assert.ok(app.getDayDeltaClass(day0).includes('pd-neg-pill') && app.getRowVelocityClass(day0).includes('pd-neg-pill') && app.getRowRepinVelocityClass(day0).includes('pd-neg-pill'));
     // Refinement 1: keywordRankMovement contract preserved + honest Displaced/Re-entered copy
     assert.deepEqual(plain(app.keywordRankMovement(k0, day0.ranking_keywords[1])), { delta: 0, status: 'down' });
     assert.deepEqual(plain(app.keywordRankMovement(k0, day0.ranking_keywords[2])), { delta: 0, status: 'up' });
-    assert.equal(app.formatRankMoveDown(k0, day0.ranking_keywords[0]), '-4 spots');
-    assert.equal(app.formatRankMoveDown(k0, day0.ranking_keywords[1]), 'Displaced');
-    assert.equal(app.formatRankMoveUp(k0, day0.ranking_keywords[2]), 'Re-entered');
-    assert.equal(app.formatRankMoveUp(k0, day0.ranking_keywords[3]), '+4 spots');
+    assert.deepEqual([app.formatRankMoveDown(k0, day0.ranking_keywords[0]), app.formatRankMoveDown(k0, day0.ranking_keywords[1]), app.formatRankMoveUp(k0, day0.ranking_keywords[2]), app.formatRankMoveUp(k0, day0.ranking_keywords[3])], ['-4 spots', 'Displaced', 'Re-entered', '+4 spots']);
+    app.dossier.trajectory.daily_rows = [{ ...day0, window_24h_velocity: -0.04 }, app.dossier.trajectory.daily_rows[1]];
+    assert.equal(app.getLive24hVelocitySign(), 0);
   });
 });
 
@@ -240,40 +253,32 @@ describe('212.5 — Honest Day-1 null Velocity Chart (No null->0 Coercion, Gaps,
     app.chartMetric = 'velocity';
     app.chartTimeframe = 'all';
 
-    // 1. 0 measured points (null, '', is_baseline) -> empty state, never coerced to 0
+    // 1. 0 measured points (null, '', is_baseline) + boolean guard -> empty state, never coerced to 0
     app._applyDossierData({
       success: true,
       pin_id: '900000001234',
-      trajectory: {
-        daily_rows: [
-          { snapshot_date: '2026-12-03', save_count: 100, daily_save_velocity: '', is_baseline: false },
-          { snapshot_date: '2026-12-02', save_count: 100, daily_save_velocity: null, is_baseline: false },
-          { snapshot_date: '2026-12-01', save_count: 100, daily_save_velocity: 999, is_baseline: true }
-        ]
-      }
+      trajectory: { daily_rows: [
+        { snapshot_date: '2026-12-03', save_count: 100, daily_save_velocity: '', is_baseline: false },
+        { snapshot_date: '2026-12-02', save_count: 100, daily_save_velocity: null, is_baseline: false },
+        { snapshot_date: '2026-12-01', save_count: 100, daily_save_velocity: 999, is_baseline: true }
+      ] }
     });
+    assert.deepEqual([app._parseChartVelocity({ is_baseline: false, daily_save_velocity: true }), app._parseChartVelocity({ is_baseline: false, daily_save_velocity: false }), app.buildSvgLinePath(), app.getChartZeroLineY()], [null, null, '', null]);
     assert.deepEqual(plain(app.computeChartPoints()), []);
-    assert.equal(app.buildSvgLinePath(), '');
-    assert.equal(app.getChartZeroLineY(), null);
 
     // 2. 1 measured point (Day 1 baseline + Day 2 +16/d) -> valid single-point render at y = 90, 0 NaN, 0 fake line
     app._applyDossierData({
       success: true,
       pin_id: '900000001234',
-      trajectory: {
-        daily_rows: [
-          { snapshot_date: '2026-12-02', save_count: 116, daily_save_velocity: 16, is_baseline: false },
-          { snapshot_date: '2026-12-01', save_count: 100, daily_save_velocity: null, is_baseline: true }
-        ]
-      }
+      trajectory: { daily_rows: [
+        { snapshot_date: '2026-12-02', save_count: 116, daily_save_velocity: 16, is_baseline: false },
+        { snapshot_date: '2026-12-01', save_count: 100, daily_save_velocity: null, is_baseline: true }
+      ] }
     });
     const pts1 = app.computeChartPoints();
     assert.equal(pts1.length, 2);
-    assert.deepEqual([pts1[0].isUnmeasured, pts1[0].value], [true, null]);
-    assert.deepEqual([pts1[1].isUnmeasured, pts1[1].value, pts1[1].y], [false, 16, 90]);
-    assert.ok(pts1.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)));
-    assert.equal(app.buildSvgLinePath(), '');
-    assert.equal(app.buildSvgAreaPath(), '');
+    assert.deepEqual([pts1[0].isUnmeasured, pts1[0].value, pts1[1].isUnmeasured, pts1[1].value, pts1[1].y], [true, null, false, 16, 90]);
+    assert.ok(pts1.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)) && app.buildSvgLinePath() === '' && app.buildSvgAreaPath() === '');
     assert.equal(app.formatChartPointVelocityTooltip(pts1[0]), 'Baseline — velocity unmeasured');
     assert.ok(app.getChartMarkerStyle(pts1[0]).includes('dashed'));
 
@@ -365,9 +370,19 @@ describe('212.6 — Tab 3 SERP & Trend Rankings Ergonomics, Mutually Exclusive F
       [30, 16, 4, 10]
     );
 
-    // displaced_origin fallback on best_auth_rank when last_known_* is null + rankless guard
+    // displaced_origin fallback on best_auth_rank when last_known_* is null + rankless guard + [P1] unresolved guest grace parity
     assert.equal(app.formatSerpPresenceLabel(rankingKeywords[20]), 'Vault · Auth');
     assert.equal(app.isKeywordInGrace({ keyword: 'rankless', is_displaced: false, rank_position: null, guest_rank_position: null, last_known_rank: null, last_known_guest_rank: null }), false);
+    for (const unres of [
+      { keyword_id: 301, keyword: 'boho kitchen', is_displaced: false, serp_presence: 'guest_unresolved', is_unresolved_guest: true, rank_position: null, guest_rank_position: null, last_known_rank: null, last_known_guest_rank: null },
+      { keyword_id: 302, keyword: 'boho pantry', is_displaced: false, is_unresolved_guest: true, rank_position: null, guest_rank_position: null, last_known_rank: null, last_known_guest_rank: null }
+    ]) {
+      assert.deepEqual([rig.win.PAE.isPinInGrace(unres), app.isKeywordInGrace(unres), app.isKeywordDisplacedOrUnranked(unres)], [true, true, false]);
+      assert.deepEqual([app.formatSerpPresenceLabel(unres), app.formatKeywordRankBadge(unres), app.formatAuthRankCell(unres), app.formatGuestRankCell(unres), app.getKeywordTierLabel(unres)], ['Holding', 'Holding', '—', 'Holding', 'Holding']);
+      assert.ok(app.getSerpPresenceClass(unres).includes('pd-hold') && app.getKeywordTierClass(unres).includes('pd-hold'));
+    }
+    const malformedActiveGrace = { keyword_id: 303, keyword: 'active wins', serp_presence: 'grace', is_displaced: false, rank_position: 5, guest_rank_position: null };
+    assert.deepEqual([rig.win.PAE.isPinInGrace(malformedActiveGrace), app.isKeywordInGrace(malformedActiveGrace), app.formatAuthRankCell(malformedActiveGrace), app.getKeywordTierLabel(malformedActiveGrace), app.formatSerpPresenceLabel(malformedActiveGrace), app.getKeywordTierClass(malformedActiveGrace).includes('pd-hold')], [false, false, '#5', 'Top 10', 'Auth', false]);
 
     // Pagination defaults to 25/page, clamps out-of-range page, switches to 50/All, resets on filter/search
     assert.equal(app.getSerpKeywordsTotalPages(), 2);
@@ -402,25 +417,26 @@ describe('212.6 — Tab 3 SERP & Trend Rankings Ergonomics, Mutually Exclusive F
     assert.equal(app.dailySerpHistoryPage, 1);
     assert.equal(app.getPaginatedDailySerpHistory().length, 5);
 
-    // Pin switch resets dailySerpHistoryOpen, date filter, presence filter & pagination; 0-grace footprint omits Holding
+    // Pin switch resets dailySerpHistoryOpen, date filter, presence filter & pagination; unresolved guest counts in holding; 0-grace omits Holding
     app.dailySerpHistoryOpen = true;
+    const unresSnap = { keyword_id: 7, keyword: 'boho kitchen', is_displaced: false, serp_presence: 'guest_unresolved', is_unresolved_guest: true, rank_position: null, guest_rank_position: null, last_known_rank: null, last_known_guest_rank: null };
     app._applyDossierData({
-      success: true,
-      pin_id: '900000005555',
-      dual_serp: {
-        active_count: 2,
-        displaced_count: 1,
-        ranking_keywords: [
-          { keyword_id: 1, keyword: 'a', rank_position: 1, is_displaced: false },
-          { keyword_id: 2, keyword: 'b', rank_position: 3, is_displaced: false },
-          { keyword_id: 3, keyword: 'c', rank_position: null, last_known_rank: 7, is_displaced: true }
-        ]
-      }
+      success: true, pin_id: '900000005555',
+      dual_serp: { active_count: 3, displaced_count: 1, ranking_keywords: [
+        { keyword_id: 1, keyword: 'a', rank_position: 1, is_displaced: false },
+        { keyword_id: 2, keyword: 'b', rank_position: 3, is_displaced: false },
+        unresSnap,
+        { keyword_id: 3, keyword: 'c', rank_position: null, last_known_rank: 7, is_displaced: true }
+      ] },
+      trajectory: { daily_rows: [
+        { snapshot_date: '2026-12-24', save_count: 110, ranking_keywords: [unresSnap] },
+        { snapshot_date: '2026-12-23', save_count: 100, ranking_keywords: [{ keyword_id: 7, keyword: 'boho kitchen', is_displaced: false, rank_position: null, guest_rank_position: 5 }] }
+      ] }
     });
-    assert.equal(app.dailySerpHistoryOpen, false);
-    assert.equal(app.dailySerpDateFilter, 'ALL');
-    assert.equal(app.serpPresenceFilter, 'all');
-    assert.equal(app.serpKeywordsPage, 1);
+    assert.deepEqual(plain(app.getSerpPresenceCounts()), { all: 4, active: 2, holding: 1, displaced: 1 });
+    assert.deepEqual(plain(app.keywordRankMovement(app.getDayRowKey(app.dossier.trajectory.daily_rows[0]), app.dossier.trajectory.daily_rows[0].ranking_keywords[0])), { delta: 0, status: 'steady' });
+    assert.deepEqual([app.dailySerpHistoryOpen, app.dailySerpDateFilter, app.serpPresenceFilter, app.serpKeywordsPage], [false, 'ALL', 'all', 1]);
+    app._applyDossierData({ success: true, pin_id: '900000005556', dual_serp: { active_count: 2, displaced_count: 1, ranking_keywords: [{ keyword_id: 1, keyword: 'a', rank_position: 1, is_displaced: false }, { keyword_id: 2, keyword: 'b', rank_position: 3, is_displaced: false }, { keyword_id: 3, keyword: 'c', rank_position: null, last_known_rank: 7, is_displaced: true }] } });
     assert.equal(app.getSerpFootprintSummary(), 'Active: 2 · Displaced: 1');
   });
 });

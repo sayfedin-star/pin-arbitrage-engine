@@ -251,7 +251,10 @@ export function getPinDetailsClientTaxonomyMembers() {
           const rawSlugs = Array.isArray(item.slugs) ? item.slugs : [];
           for (const s of rawSlugs) {
             const clean = String(s || '').trim().toLowerCase();
-            if (clean && hasSlugs && slugs.has(clean)) return true;
+            if (!clean || !hasSlugs) continue;
+            if (slugs.has(clean)) return true;
+            const norm = this._pinTaxSlug(s);
+            if (norm && slugs.has(norm)) return true;
           }
           const rawTags = Array.isArray(item.tags) ? item.tags : [];
           for (const t of rawTags) {

@@ -189,21 +189,34 @@ export function getPinDetailsClientTelemetryMembers() {
           return delta !== null && Number.isFinite(delta) && delta < 0;
         },
 
-        getSignedPillClass(val, neutral = 'pd-m') {
-          if (val === null || val === undefined || val === '') return neutral;
+        _signedDisplaySign(val, decimals = 1) {
+          if (val === null || val === undefined || typeof val === 'boolean' || (typeof val === 'string' && val.trim() === '')) return 0;
           const n = Number(val);
-          if (!Number.isFinite(n)) return neutral;
-          if (n > 0) return 'pd-pos-pill';
-          if (n < 0) return 'pd-neg-pill';
+          if (!Number.isFinite(n)) return 0;
+          const d = Number.isInteger(decimals) && decimals >= 0 ? decimals : 1;
+          if (Number(Math.abs(n).toFixed(d)) === 0) return 0;
+          return n > 0 ? 1 : -1;
+        },
+
+        isNegativeMetric(val, decimals = 0) {
+          return this._signedDisplaySign(val, decimals) < 0;
+        },
+
+        getLive24hVelocitySign() {
+          return this._signedDisplaySign(this.getLive24hVelocityNum(), 1);
+        },
+
+        getSignedPillClass(val, neutral = 'pd-m', decimals = 1) {
+          const s = this._signedDisplaySign(val, decimals);
+          if (s > 0) return 'pd-pos-pill';
+          if (s < 0) return 'pd-neg-pill';
           return neutral;
         },
 
-        getSignedTextClass(val, neutral = 'pd-i') {
-          if (val === null || val === undefined || val === '') return neutral;
-          const n = Number(val);
-          if (!Number.isFinite(n)) return neutral;
-          if (n > 0) return 'pd-pos';
-          if (n < 0) return 'pd-neg';
+        getSignedTextClass(val, neutral = 'pd-i', decimals = 1) {
+          const s = this._signedDisplaySign(val, decimals);
+          if (s > 0) return 'pd-pos';
+          if (s < 0) return 'pd-neg';
           return neutral;
         },
 

@@ -321,10 +321,11 @@ describe('213.4 — Filter Grid Rebalance, All-4 Sortable Column Indicators, Row
     assert.ok(lbHtml.includes('x-model="minVelocity"') && lbHtml.includes('placeholder="Min +/d"'));
     assert.ok(lbHtml.includes('Match:') && lbHtml.includes('Clear filters'), 'Row 2 must pair Match AND/OR between thresholds and Clear filters button');
 
-    // 2. All 4 sortable <th> columns carry :aria-sort, emphasis, and getSortIndicator; Ad Network stays static
+    // 2. All 4 sortable <th> columns keep native columnheader role (no role="button" conflict) with inner <button>, :aria-sort, emphasis & getSortIndicator; Ad Network stays static
     const thead = lbHtml.match(/<thead\b[^>]*>([\s\S]*?)<\/thead>/i)?.[1] || '';
     const thTags = thead.match(/<th\b[\s\S]*?<\/th>/gi) || [];
     assert.equal(thTags.length, 5, 'Table must preserve strictly 5 <th> columns');
+    assert.equal(/<th\b[^>]*role="button"/i.test(thead), false, 'Sortable <th> must never override native columnheader role with role="button"');
     for (const [idx, col, label] of [
       [0, 'domain', '# &amp; Domain'],
       [2, 'pins_count', 'Pins &amp; Multiplier'],
@@ -332,7 +333,8 @@ describe('213.4 — Filter Grid Rebalance, All-4 Sortable Column Indicators, Row
       [4, 'saves', 'Saves &amp; Total Daily Velocity']
     ]) {
       assert.ok(thTags[idx].includes(label), `Column ${idx} must keep exact label ${label}`);
-      assert.ok(thTags[idx].includes(`:aria-sort="getColumnSortDirection('${col}')"`), `Column ${col} must bind aria-sort`);
+      assert.ok(thTags[idx].includes('scope="col"') && thTags[idx].includes(`:aria-sort="getColumnSortDirection('${col}')"`), `Column ${col} must bind scope="col" and aria-sort on native <th>`);
+      assert.ok(thTags[idx].includes(`<button type="button" @click="toggleSortColumn('${col}')"`), `Column ${col} must trigger sort via native inner <button>`);
       assert.ok(thTags[idx].includes(`isSortColumnActive('${col}')`), `Column ${col} must emphasize active sort state`);
       assert.ok(thTags[idx].includes(`getSortIndicator('${col}')`), `Column ${col} must render ↑/↓ sort indicator`);
     }
