@@ -133,14 +133,27 @@ describe('215.2 N3 refresh cache clear + inspector reload, N4 clear-inspector ab
     assert.ok(refreshUrls.some((u) => u.includes('/taxonomy/pins?')), 'N3: refresh must clear pins cache and reload active inspector');
     assert.equal(vm.taxStudioPins[0].pin_id, '910000000002');
 
-    // N4: clear-inspector aborts in-flight fetch AND seq fence prevents late resolution from repopulating closed inspector
+    // #36 cache-hit race: cached Term A -> slow uncached Term B -> back to cached Term A aborts B, clears loading & drops late B
     let resolveLate = null;
     let capturedSignal = null;
     deferredPins = (sig) => {
       capturedSignal = sig;
       return new Promise((resolve) => { resolveLate = resolve; });
     };
-    vm.taxStudioInspectTerm(vm.taxStudioFilteredTop.find((r) => r.slug === 'bento-lunch'));
+    const termA = vm.taxStudioFilteredTop.find((r) => r.slug === 'sheet-pan-dinner');
+    const termB = vm.taxStudioFilteredTop.find((r) => r.slug === 'bento-lunch');
+    vm.taxStudioInspectTerm(termB);
+    await settle();
+    assert.deepEqual([vm.taxStudioPinsLoading, capturedSignal?.aborted], [true, false]);
+    const [sigB, resB] = [capturedSignal, resolveLate];
+    vm.taxStudioInspectTerm(termA);
+    assert.deepEqual([sigB?.aborted, vm.taxStudioPinsLoading, vm.taxStudioPins[0]?.pin_id], [true, false, '910000000002'], '#36: cache hit aborts in-flight pins & clears loading');
+    resB(okJson({ success: true, total: 9, pins: [{ pin_id: '910000000888', title: 'Stale Term B' }] }));
+    await settle();
+    assert.deepEqual([vm.taxStudioPins[0]?.pin_id, vm.taxStudioPinsTotal, vm.taxStudioPinsLoading], ['910000000002', 1, false], '#36: late Term B response dropped');
+
+    // N4: clear-inspector aborts in-flight fetch AND seq fence prevents late resolution from repopulating closed inspector
+    vm.taxStudioInspectTerm(termB);
     await settle();
     assert.deepEqual([vm.taxStudioPinsLoading, capturedSignal?.aborted], [true, false]);
     vm.taxStudioClearInspector();
@@ -324,5 +337,130 @@ describe('215.5 H15 Related disabled + toggle mutex, H9 Day-1 banner & auto-sort
     );
     assert.equal(new URL(day1Reqs[1], 'http://localhost').searchParams.get('tab_sort'), 'pins');
     assert.equal(dvm.taxStudioApplyPayload(baseTaxonomyPayload({ telemetry: { ...baseTaxonomyPayload().telemetry, total_pins: 18, velocity_ready_pins: 0 } })), false, 'H9: Day-1 auto-sort does not loop');
+  });
+});
+
+describe('215.6 RT-6 keyword dropdown precedence & tuple CTA parity', () => {
+  it('prefers taxStudioTargetFolderId over activeFolderId in keyword context, ignores stale target in campaign context, and renders tuple + Add to Campaign only on keywords page', async () => {
+    const [kwHtml, campHtml] = [getKeywordsPageHtml(), getCampaignFoldersPageHtml('12', 'taxonomy')];
+    const tupleStart = kwHtml.indexOf('x-show="taxStudioInspectTerms.length > 1"');
+    const singleStart = kwHtml.indexOf('x-show="taxStudioInspectTerms.length === 1"', tupleStart);
+    const tupleBlock = kwHtml.slice(tupleStart, singleStart);
+    assert.ok(tupleStart > 0 && singleStart > tupleStart && tupleBlock.includes('x-model="taxStudioTargetFolderId"'), 'RT-6: tuple block includes target dropdown');
+    assert.ok(tupleBlock.includes('taxStudioAddToCampaign(taxStudioInspectTerms)') && tupleBlock.includes('+ Add to Campaign'), 'RT-6: tuple block includes + Add to Campaign CTA');
+    assert.equal(campHtml.includes('taxStudioTargetFolderId') || campHtml.includes('+ Add to Campaign') || campHtml.includes('taxStudioAddToCampaign'), false, 'RT-6: campaign omits dropdown & CTA');
+
+    const intakeSpy = (posts) => async (url, opts = {}) => {
+      if (String(url).includes('/api/keywords/intake')) posts.push(JSON.parse(opts.body));
+      return okJson({ success: true, created_count: 1, linked_to_folder_count: 1 });
+    };
+    const kwPosts = [];
+    const kw = makeRig('keywords', 'keywordStudio()', '/keywords/bento-lunch', intakeSpy(kwPosts)).appInstance;
+    Object.assign(kw, { selectedKeyword: { id: 71, keyword: 'bento lunch' }, activeFolderId: 1, taxStudioTargetFolderId: '2' });
+    await kw.taxStudioTrackTerm('Meal Prep');
+    await kw.taxStudioAddToCampaign(['Bento Lunch', 'Meal Prep']);
+    assert.deepEqual(kwPosts, [{ keywords: ['Meal Prep'], folder_id: 2 }, { keywords: ['Bento Lunch', 'Meal Prep'], folder_id: 2 }], 'RT-6: dropdown beats activeFolderId');
+    kw.taxStudioTargetFolderId = '';
+    await kw.taxStudioAddToCampaign('Quick Snack');
+    assert.deepEqual(kwPosts.at(-1), { keywords: ['Quick Snack'], folder_id: 1 }, 'RT-6: empty dropdown falls back to activeFolderId');
+
+    const campPosts = [];
+    const camp = makeRig('folders', "foldersApp('12', 'taxonomy')", '/campaigns/12/taxonomy', intakeSpy(campPosts)).appInstance;
+    Object.assign(camp, { activeFolderId: 12, taxStudioTargetFolderId: '99' });
+    await camp.taxStudioTrackTerm('Quick Snack');
+    await camp.taxStudioAddToCampaign('Quick Snack');
+    assert.deepEqual(campPosts, [{ keywords: ['Quick Snack'], folder_id: 12 }, { keywords: ['Quick Snack'], folder_id: 12 }], 'RT-6: campaign ignores stale target folder');
+  });
+});
+
+describe('215.7 RT-8 stale Sync Now response fence across campaign switches', () => {
+  it('ignores stale 202/409/200/error sync responses resolved after _resetTaxStudioState + campaign switch', async () => {
+    const scenarios = [
+      ['202 queued', (res) => res(okJson({ success: true, queued: true, retry_after_seconds: 30 }, 202))],
+      ['409 overnight', (res) => res(okJson({ success: false, error: 'OVERNIGHT_STAGE_ACTIVE', retry_after_seconds: 25, message: 'Overnight running' }, 409))],
+      ['200 direct', (res) => res(okJson({ success: true, queued: false }, 200))],
+      ['network error', (_res, rej) => rej(new Error('network drop'))]
+    ];
+    for (const [label, finish] of scenarios) {
+      const urls = [];
+      const toasts = [];
+      let [resolveSync, rejectSync] = [null, null];
+      const vm = makeRig('folders', "foldersApp('12', 'taxonomy')", '/campaigns/12/taxonomy', (url) => {
+        urls.push(String(url));
+        return new Promise((resolve, reject) => { resolveSync = resolve; rejectSync = reject; });
+      }).appInstance;
+      vm.showToast = (m, t) => toasts.push({ m, t });
+      vm.activeFolderId = 12;
+      const syncP = vm.taxStudioTriggerSync(false);
+      assert.equal(vm.taxStudioSyncing, true, `${label}: sync enters busy state`);
+      vm._resetTaxStudioState();
+      vm.activeFolderId = 99;
+      const reqsAfterSwitch = urls.length;
+      finish(resolveSync, rejectSync);
+      await syncP;
+      await settle();
+      assert.deepEqual([vm.taxStudioSyncCooldownSec, vm._taxStudioSyncTimer, vm.taxStudioSyncing, toasts.length, urls.length], [0, null, false, 0, reqsAfterSwitch], `RT-8 (${label}): stale sync ignored`);
+    }
+  });
+});
+
+describe('215.8 RT-5 mid-preload tab/pairs-mode/sort switch & idle unbooted no-op', () => {
+  it('fires a full request on mid-preload tab/mode/sort changes, ignores stale preload, and fires 0 HTTP when idle', async () => {
+    const makeMidPreload = () => {
+      const reqs = [];
+      const deferred = [];
+      const vm = makeRig('folders', "foldersApp('12', 'taxonomy')", '/campaigns/12/taxonomy', (url) => {
+        reqs.push(String(url));
+        return new Promise((resolve) => deferred.push(resolve));
+      }).appInstance;
+      vm.activeFolderId = 12;
+      let resolvePreload = null;
+      vm._consumePreload = () => new Promise((r) => { resolvePreload = r; });
+      const bootP = vm.taxStudioBootFromSsr();
+      return { vm, reqs, deferred, bootP, resolvePreload: (d) => resolvePreload(d) };
+    };
+
+    const a = makeMidPreload();
+    assert.deepEqual([a.vm.taxStudioLoading, a.vm.taxStudioLoaded], [true, false]);
+    const seqMid = a.vm._taxStudioReqSeq;
+    const tabP = a.vm.taxStudioSetTab('top');
+    assert.ok(a.vm._taxStudioReqSeq > seqMid && a.reqs.length === 1);
+    const tabQs = new URL(a.reqs[0], 'http://localhost').searchParams;
+    assert.deepEqual([tabQs.get('tab'), tabQs.get('tab_limit')], ['top', '25']);
+    a.resolvePreload({ data: baseTaxonomyPayload({ surface: 'all' }) });
+    await a.bootP;
+    assert.deepEqual([a.vm.taxStudioActiveTab, a.vm.taxStudioLoading, a.vm.taxStudioLoaded], ['top', true, false], 'RT-5: stale preload ignored');
+    a.deferred[0](okJson(baseTaxonomyPayload({ surface: 'all' })));
+    await tabP;
+    assert.deepEqual([a.vm.taxStudioActiveTab, a.vm.taxStudioLoaded, a.vm.taxStudioLoading, a.vm.taxStudioTopInterests.length], ['top', true, false, 3]);
+
+    const b = makeMidPreload();
+    const seq2a = b.vm._taxStudioReqSeq;
+    const modeP = b.vm.taxStudioSetPairsMode('triplets');
+    assert.ok(b.vm._taxStudioReqSeq > seq2a && new URL(b.reqs[0], 'http://localhost').searchParams.get('pairs_mode') === 'triplets');
+    const seq2b = b.vm._taxStudioReqSeq;
+    const sortP = b.vm.taxStudioSetTabSort('volume');
+    const sortQs = new URL(b.reqs[1], 'http://localhost').searchParams;
+    assert.ok(b.vm._taxStudioReqSeq > seq2b);
+    assert.deepEqual([sortQs.get('pairs_mode'), sortQs.get('tab_sort'), sortQs.get('tab_limit')], ['triplets', 'volume', '25']);
+    b.resolvePreload({ data: baseTaxonomyPayload({ surface: 'all' }) });
+    await b.bootP;
+    assert.equal(b.vm.taxStudioLoading, true, 'RT-5: stale preload ignored while sort in flight');
+    b.deferred[0](okJson(baseTaxonomyPayload({ surface: 'all' })));
+    await modeP;
+    assert.equal(b.vm.taxStudioLoading, true, 'RT-5: superseded pairs_mode does not clear loading');
+    b.deferred[1](okJson(baseTaxonomyPayload({ surface: 'all' })));
+    await sortP;
+    assert.deepEqual([b.vm.taxStudioLoaded, b.vm.taxStudioLoading, b.vm.taxStudioPairsMode, b.vm.taxStudioPairsSort], [true, false, 'triplets', 'volume']);
+
+    const idleReqs = [];
+    const ivm = makeRig('folders', "foldersApp('12', 'crossover')", '/campaigns/12', async (url) => { idleReqs.push(String(url)); return okJson(baseTaxonomyPayload()); }).appInstance;
+    ivm.activeFolderId = 12;
+    assert.deepEqual([ivm.taxStudioLoaded, ivm.taxStudioLoading], [false, false]);
+    ivm.taxStudioSetTab('top');
+    ivm.taxStudioSetPairsMode('triplets');
+    ivm.taxStudioSetTabSort('volume');
+    await settle();
+    assert.equal(idleReqs.length, 0, 'RT-5: idle unbooted VM must fire 0 HTTP requests');
   });
 });

@@ -300,7 +300,7 @@ describe('45.4 TtlSingleflightCache maxBytes Accounting & LRU Byte Eviction', ()
 
     // Configured production cache caps
     assert.equal(crossoverCache.maxBytes, 32 * 1024 * 1024);
-    assert.equal(scopedTaxonomyCache.maxBytes, 32 * 1024 * 1024);
+    assert.equal(scopedTaxonomyCache.maxBytes, 96 * 1024 * 1024);
     assert.equal(pulseMemoryCache.maxBytes, 24 * 1024 * 1024);
     const edge = createEdgeCachePrimitives({ requestContextStorage: null, redactSecrets: (s) => s, safeWaitUntil: () => {} });
     assert.equal(typeof edge.getCachedOrFetch, 'function');

@@ -17,13 +17,15 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { slugifyInterestTerm } from '../src/domain/interest-slug.mjs';
+import { STANDALONE_TREE_KEY } from '../src/domain/taxonomy-tree.mjs';
 import { requestContextStorage } from '../src/http/security-and-response.mjs';
-import { invalidateFolderCache, invalidateWorkspaceCaches, leanTaxonomyDictCache } from '../src/lib/cache-registry.mjs';
+import { getWorkspaceCacheRegistryStats, invalidateFolderCache, invalidateWorkspaceCaches, leanTaxonomyDictCache, scopedTaxonomyCache } from '../src/lib/cache-registry.mjs';
 import { buildTaxonomyEntrySummary } from '../src/modules/keywords/taxonomy-sql-shared.mjs';
 import { getInterestTaxonomyCacheEntries, getLeanInterestTaxonomyCacheEntries, setInterestTaxonomyCacheEntry } from '../src/modules/keywords/trends-cache.mjs';
 import { enrichKeywordExpansionsLean } from '../src/modules/keywords/serp-dossier-list.mjs';
 import { buildEphemeralPhraseIndex, computePhrasePinMetrics } from '../src/modules/keywords/campaign-taxonomy-helpers.mjs';
 import { indexAndMineScopedPins } from '../src/modules/keywords/scoped-taxonomy-apriori.mjs';
+import { buildScopedBaseCacheKey } from '../src/modules/keywords/scoped-taxonomy-compute.mjs';
 import { getScopedTaxonomyIntelligence, getScopedTaxonomyPins } from '../src/modules/keywords/scoped-taxonomy-engine.mjs';
 import * as studioPayloadModule from '../src/modules/keywords/campaign-taxonomy-studio-payload.mjs';
 import { executeTaxonomySyncRoute } from '../src/routes/route-helpers.mjs';
@@ -84,14 +86,21 @@ describe('214.1 B.1 slim lean dictionary, fast-path summary & serp-dossier-list 
     const calls = [];
     const sql = createMockSql((q) => { calls.push(q); return /SELECT pit\.slug/i.test(q) ? [LEAN_ROW, { slug: 'zero-vol', mapped: true, interest_id: '7002', search_volume: 0, has_explicit_volume: false, breadcrumbs: ['Home Decor'], updated_at: '2026-12-20T00:00:00Z' }, { slug: 'nope', mapped: false, updated_at: '2026-12-20T00:00:00Z' }] : []; });
     const lean = await getLeanInterestTaxonomyCacheEntries(sql, ['Boho Rug', 'zero vol', 'nope']);
+    assert.equal(/\bpit\.name\b/i.test(calls[0]), false, 'RT-1: lean batch SQL must omit pit.name');
     const entry = lean.get('boho-rug');
+    const unmappedEntry = lean.get('nope');
+    for (const [lbl, e] of [['mapped', entry], ['unmapped', unmappedEntry]]) {
+      assert.deepEqual([Object.isFrozen(e), Object.isFrozen(e.payload)], [true, true], `RT-NEW-2: frozen lean ${lbl} entry & payload`);
+      assert.throws(() => { e.updated_at = 'mut'; }, TypeError);
+      assert.throws(() => { e.payload.search_volume = 1; }, TypeError);
+    }
     assert.deepEqual(Object.keys(entry).sort(), ['payload', 'updated_at']);
     assert.equal(entry.payload._leanSummary, true);
     for (const dead of ['id', 'key', 'url_name', 'slug', 'name', 'seo_breadcrumbs', 'seo_breadcrumb_links', 'expires_at', 'hit', 'related_interests', 'ideas_pivots']) {
       assert.equal(dead in entry.payload || dead in entry, false, `lean dict must not store duplicate ${dead}`);
     }
     assert.ok(bytesOf(entry) < 475, `lean entry ${bytesOf(entry)} B must stay < 475 B`);
-    assert.deepEqual(Object.keys(lean.get('nope').payload).sort(), ['_leanSummary', 'canonical_url', 'has_explicit_volume', 'interest_id', 'mapped', 'search_volume']);
+    assert.deepEqual(Object.keys(unmappedEntry.payload).sort(), ['_leanSummary', 'canonical_url', 'has_explicit_volume', 'interest_id', 'mapped', 'search_volume']);
 
     const readsAfterFirst = calls.length;
     const again = await getLeanInterestTaxonomyCacheEntries(sql, ['Boho Rug']);
@@ -100,12 +109,17 @@ describe('214.1 B.1 slim lean dictionary, fast-path summary & serp-dossier-list 
     assert.ok(leanTaxonomyDictCache.size >= 3);
 
     const full = await getInterestTaxonomyCacheEntries(sql, ['Boho Rug', 'zero vol', 'nope']);
+    assert.match(calls.at(-1), /\bpit\.name\b/i, 'RT-1: full batch SQL still selects pit.name');
     const pick = (s) => ({ status: s.taxonomy_status, mapped: s.mapped, vol: s.search_volume, id: s.interest_id, url: s.canonical_url, sa: s.is_standalone, tree: s.category_tree, parent: s.parent_branch, ts: s.taxonomy_updated_at });
     for (const slug of ['boho-rug', 'zero-vol', 'nope']) {
       const fast = buildTaxonomyEntrySummary(slug, lean.get(slug).payload, lean.get(slug).updated_at);
       const slow = buildTaxonomyEntrySummary(slug, full.get(slug).payload, full.get(slug).updated_at);
       assert.deepEqual(pick(fast), pick(slow), `fast-path summary parity for ${slug}`);
     }
+    const mutableSum = buildTaxonomyEntrySummary('boho-rug', entry.payload, entry.updated_at);
+    assert.equal(Object.isFrozen(mutableSum), false, 'RT-NEW-2: buildTaxonomyEntrySummary must return a fresh mutable summary');
+    mutableSum.search_volume = 999;
+    assert.deepEqual([mutableSum.search_volume, entry.payload.search_volume], [999, 42000]);
     assert.deepEqual([buildTaxonomyEntrySummary('zero-vol', lean.get('zero-vol').payload).search_volume, buildTaxonomyEntrySummary('boho-rug', entry.payload).category_tree], [null, 'Home Decor > Rugs']);
 
     const { expansions } = await enrichKeywordExpansionsLean(sql, { keyword: { keyword: 'boho rug' }, rawExpansions: [{ expanded_term: 'Boho Rug' }, { expanded_term: 'Zero Vol' }, { expanded_term: 'Nope' }] });
@@ -343,5 +357,131 @@ describe('214.6 H7/I5 route-scoped SSR taxonomy_seed', () => {
     assert.equal('taxonomy_seed' in active(plainSeeded), false);
     assert.equal(inlineBytes(plainSeeded) - inlineBytes(plainBase), 0, '/campaigns/:id must carry 0 B taxonomy seed delta');
     assert.equal('taxonomy_seed' in active(await boot('/campaigns/28/keywords', seeded)), false);
+  });
+});
+
+describe('214.7 RT-NEW-1 slim cached baseState, warm tree/unmapped pins & 96 MiB large-campaign fit', () => {
+  it('omits baseRows, stores compact unmappedSlugs, serves warm tree/standalone/unmapped pins with 0 SQL, and caches large campaigns with 0 rejections', async () => {
+    assert.equal(scopedTaxonomyCache.maxBytes, 96 * 1024 * 1024);
+    invalidateFolderCache();
+    const branchPins = [
+      PIN(1, 'Sheet Pan Leaf', ['Sheet Pan Dinner']),
+      PIN(2, 'Bento Lunch Pin', ['Bento Lunch']),
+      PIN(3, 'Standalone Snack', ['Quick Snack']),
+      PIN(4, 'Explicit Unmapped', ['Mystery Unmapped']),
+      PIN(5, 'Pending Unmapped', ['Pending Ghost']),
+      PIN(6, 'Parent Dinner Pin', ['Weeknight Pasta'])
+    ];
+    const taxRows = [
+      { slug: 'sheet-pan-dinner', mapped: true, interest_id: '7011', canonical_url: 'https://www.pinterest.com/ideas/sheet-pan-dinner/7011/', search_volume: 120000, has_explicit_volume: true, breadcrumbs: ['Food', 'Dinner', 'Weeknight'], updated_at: '2026-12-20T00:00:00Z' },
+      { slug: 'weeknight-pasta', mapped: true, interest_id: '7012', canonical_url: 'https://www.pinterest.com/ideas/weeknight-pasta/7012/', search_volume: 90000, has_explicit_volume: true, breadcrumbs: ['Food', 'Dinner'], updated_at: '2026-12-20T00:00:00Z' },
+      { slug: 'bento-lunch', mapped: true, interest_id: '7013', canonical_url: 'https://www.pinterest.com/ideas/bento-lunch/7013/', search_volume: 80000, has_explicit_volume: true, breadcrumbs: ['Food', 'Lunch'], updated_at: '2026-12-20T00:00:00Z' },
+      { slug: 'quick-snack', mapped: true, interest_id: '7014', canonical_url: 'https://www.pinterest.com/ideas/quick-snack/7014/', search_volume: 50000, has_explicit_volume: true, breadcrumbs: [], updated_at: '2026-12-20T00:00:00Z' },
+      { slug: 'mystery-unmapped', mapped: false, updated_at: '2026-12-20T00:00:00Z' }
+    ];
+    const captured = [];
+    const sql = createMockSql((q, vals) => {
+      captured.push({ q, vals });
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 12, workspace_id: 1, name: 'Dinner Ops', metadata: {} }];
+      if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7 } }];
+      if (/AS row_kind/i.test(q)) return [{ ...COUNTS_ROW, all_count: branchPins.length, active_serp_count: branchPins.length }, ...branchPins];
+      if (/FROM pinterest_interest_taxonomy pit/i.test(q)) return taxRows;
+      return [];
+    });
+
+    await getScopedTaxonomyIntelligence(sql, campOpts({ refresh: true }));
+    const baseKey = buildScopedBaseCacheKey({ scope: 'campaign', wid: 1, fid: 12, kid: null, cleanSurface: 'all', includeRelated: true });
+    const cachedBase = scopedTaxonomyCache.get(baseKey);
+    assert.ok(cachedBase && !('baseRows' in cachedBase), 'RT-NEW-1: cached baseState must omit redundant baseRows');
+    assert.ok(Array.isArray(cachedBase.unmappedSlugs), 'RT-NEW-1: cached baseState must keep compact unmappedSlugs');
+    assert.deepEqual([...cachedBase.unmappedSlugs].sort(), ['mystery-unmapped', 'pending-ghost']);
+
+    const pinIds = (res) => res.pins.map((p) => Number(p.pin_id) - 910000000000).sort((a, b) => a - b);
+    const warmChecks = [
+      ['unmapped mode', { mode: 'unmapped' }, [4, 5], 'unmapped'],
+      ['unmapped tree', { tree: '__unmapped_emerging__' }, [4, 5], 'unmapped'],
+      ['exact leaf branch', { tree: 'Food > Dinner > Weeknight' }, [1], 'tree'],
+      ['parent prefix branch', { tree: 'Food > Dinner' }, [1, 6], 'tree'],
+      ['root prefix branch', { tree: 'Food' }, [1, 2, 6], 'tree'],
+      ['standalone tree key', { tree: STANDALONE_TREE_KEY }, [3], 'tree'],
+      ['standalone bool flag', { standalone: true }, [3], 'tree']
+    ];
+    for (const [label, opts, expectedIds, expectedMode] of warmChecks) {
+      const before = captured.length;
+      const r = await getScopedTaxonomyPins(sql, campOpts({ ...opts, limit: 50 }));
+      const extraQueries = captured.slice(before).filter((c) => !/FROM keyword_folders|FROM workspace_settings/i.test(c.q));
+      assert.equal(extraQueries.length, 0, `${label}: warm cachedBase must serve pins with 0 pin/taxonomy SQL`);
+      assert.deepEqual([r.mode, r.total, pinIds(r)], [expectedMode, expectedIds.length, expectedIds], label);
+    }
+
+    // Realistic large campaign state (2,500 pins x 9 tags, 3,200 unique slugs) must fit in 96 MiB with 0 rejections
+    const prevRejections = scopedTaxonomyCache.oversizedRejections;
+    const largePins = Array.from({ length: 2500 }, (_, i) => PIN(
+      10000 + i,
+      `High Protein Meal Prep Idea ${i} For Busy Weeknights`,
+      Array.from({ length: 9 }, (_, k) => `Protein Niche Interest ${(i * 5 + k) % 3200}`),
+      { save_count: 500 + (i % 900), daily_save_velocity: (i % 25) + 1 }
+    ));
+    const largeSql = createMockSql((q) => {
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 77, workspace_id: 1, name: 'Large Campaign', metadata: {} }];
+      if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7 } }];
+      if (/AS row_kind/i.test(q)) return [{ ...COUNTS_ROW, all_count: largePins.length, active_serp_count: largePins.length }, ...largePins];
+      if (/FROM pinterest_interest_taxonomy pit/i.test(q)) {
+        return Array.from({ length: 600 }, (_, i) => ({
+          slug: `protein-niche-interest-${i}`, mapped: true, interest_id: String(80000 + i),
+          canonical_url: `https://www.pinterest.com/ideas/protein-niche-interest-${i}/${80000 + i}/`,
+          search_volume: 10000 + i * 100, has_explicit_volume: true, breadcrumbs: ['Food', `Group ${i % 12}`, `Sub ${i % 40}`], updated_at: '2026-12-20T00:00:00Z'
+        }));
+      }
+      return [];
+    });
+    try {
+      await getScopedTaxonomyIntelligence(largeSql, campOpts({ folderId: 77, refresh: true }));
+      const largeKey = buildScopedBaseCacheKey({ scope: 'campaign', wid: 1, fid: 77, kid: null, cleanSurface: 'all', includeRelated: true });
+      const largeCached = scopedTaxonomyCache.get(largeKey);
+      assert.ok(largeCached && !('baseRows' in largeCached) && Array.isArray(largeCached.unmappedSlugs));
+      assert.equal(scopedTaxonomyCache.oversizedRejections, prevRejections);
+      assert.equal(scopedTaxonomyCache.oversizedRejections, 0);
+      assert.equal(getWorkspaceCacheRegistryStats().caches.scopedTaxonomyCache.oversized_rejections, 0);
+      assert.ok(scopedTaxonomyCache.currentBytes > 0 && scopedTaxonomyCache.currentBytes < scopedTaxonomyCache.maxBytes);
+    } finally {
+      invalidateFolderCache(77, 1);
+    }
+  });
+});
+
+describe('214.8 RT-4 cold non-all campaign_total_unique_slugs & immutable warm refresh', () => {
+  it('preserves formattedFolder.taxonomy_terms_count on cold non-all surfaces and refreshes dynamically from cached all without mutating baseState', async () => {
+    invalidateFolderCache();
+    const captured = [];
+    const sql = createMockSql((q) => {
+      captured.push(q);
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 12, workspace_id: 1, name: 'Gingerbread', metadata: { taxonomy_sync_summary: { total: 13231 } } }];
+      if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7 } }];
+      if (/AS row_kind/i.test(q)) return [{ ...COUNTS_ROW, all_count: 2, active_serp_count: 2, newborn_count: 2 }, UNIVERSE_PINS[0], UNIVERSE_PINS[2]];
+      return [];
+    });
+
+    const coldActive = await getScopedTaxonomyIntelligence(sql, campOpts({ surface: 'active_serp' }));
+    assert.deepEqual([coldActive.telemetry.total_unique_slugs, coldActive.telemetry.campaign_total_unique_slugs], [3, 13231]);
+    const coldNewborn = await getScopedTaxonomyIntelligence(sql, campOpts({ surface: 'newborn' }));
+    assert.deepEqual([coldNewborn.telemetry.total_unique_slugs, coldNewborn.telemetry.campaign_total_unique_slugs], [3, 13231]);
+
+    const activeKey = buildScopedBaseCacheKey({ scope: 'campaign', wid: 1, fid: 12, kid: null, cleanSurface: 'active_serp', includeRelated: true });
+    const newbornKey = buildScopedBaseCacheKey({ scope: 'campaign', wid: 1, fid: 12, kid: null, cleanSurface: 'newborn', includeRelated: true });
+    const allKey = buildScopedBaseCacheKey({ scope: 'campaign', wid: 1, fid: 12, kid: null, cleanSurface: 'all', includeRelated: true });
+    const [cachedActive, cachedNewborn] = [scopedTaxonomyCache.get(activeKey), scopedTaxonomyCache.get(newbornKey)];
+    assert.deepEqual([cachedActive.telemetry.campaign_total_unique_slugs, cachedNewborn.telemetry.campaign_total_unique_slugs], [13231, 13231]);
+    Object.freeze(cachedActive.telemetry);
+    Object.freeze(cachedNewborn.telemetry);
+
+    scopedTaxonomyCache.set(allKey, { telemetry: { campaign_total_unique_slugs: 13500 } });
+    const beforeWarm = captured.length;
+    const warmActive = await getScopedTaxonomyIntelligence(sql, campOpts({ surface: 'active_serp' }));
+    const warmNewborn = await getScopedTaxonomyIntelligence(sql, campOpts({ surface: 'newborn' }));
+    assert.equal(captured.slice(beforeWarm).some((q) => /AS row_kind/i.test(q)), false, 'warm reads must not re-query universe');
+    assert.deepEqual([warmActive.telemetry.campaign_total_unique_slugs, warmNewborn.telemetry.campaign_total_unique_slugs], [13500, 13500]);
+    assert.deepEqual([cachedActive.telemetry.campaign_total_unique_slugs, cachedNewborn.telemetry.campaign_total_unique_slugs], [13231, 13231]);
+    assert.ok(warmActive.telemetry !== cachedActive.telemetry && warmNewborn.telemetry !== cachedNewborn.telemetry);
   });
 });
