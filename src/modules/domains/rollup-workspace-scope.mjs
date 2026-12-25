@@ -131,16 +131,18 @@ export function buildDomainWorkspaceVelocityAnchorsFrag({
 /**
  * Emits a `sqlFrag`-tagged Wave-1 `LEFT JOIN LATERAL (...) ws_vel ON TRUE` fragment
  * compatible with both live `postgres.js` and `execComposedSql` mock harnesses.
+ * `mode` defaults to `'both'` (Domain Dossier reads repin velocities); save-only callers pass `'saves_only'`.
  */
 export function buildDomainWorkspaceVelocityLateralFrag({
   pinIdExpr = 'ump.pin_id',
   umpAlias = 'ump',
   anchorDateCol = 'scoped.anchor_date',
   lateralAlias = 'ws_vel',
-  knownLive = false
+  knownLive = false,
+  mode = 'both'
 } = {}) {
   const rawFrag = buildWorkspaceDailyVelocityLateralSql(null, {
-    pinIdExpr, umpAlias, anchorDateCol, lateralAlias, knownLive
+    pinIdExpr, umpAlias, anchorDateCol, lateralAlias, knownLive, mode
   });
   return sqlFrag([rawFrag.strings[0]]);
 }
@@ -152,7 +154,8 @@ function buildProjectedPinSelectSql(scopedSubquery, { wid = null, keywordIdExpr,
     umpAlias: 'su',
     anchorDateCol: useAnchoredSsot ? 'resolved_anchor.anchor_date' : 'su.anchor_date',
     lateralAlias: 'ws_vel',
-    knownLive: true
+    knownLive: true,
+    mode: 'saves_only'
   });
   const scopedUmpCteFrag = sqlFrag`
     scoped_pins AS MATERIALIZED (${scopedSubquery}),

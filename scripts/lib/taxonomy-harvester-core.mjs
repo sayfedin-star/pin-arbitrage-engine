@@ -241,6 +241,7 @@ export async function dispatchOrRunTaxonomySync(sql, {
     const dispatchInputs = {
       mode, workspace_id: String(workspaceId), folder_id: folderId ? String(folderId) : '',
       keyword_id: keywordId ? String(keywordId) : '', force_refresh: forceRefresh ? 'true' : 'false',
+      trigger_source: 'manual',
       ...(clusterId ? { cluster_id: String(clusterId) } : {}),
       ...(country ? { country: normalizeHarvestCountry(country) } : {})
     };

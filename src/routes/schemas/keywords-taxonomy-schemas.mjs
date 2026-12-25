@@ -178,7 +178,7 @@ export const SCOPED_TAXONOMY_200_SCHEMA = openObject({
       standalone: FLEX_OBJ
     }, { nullable: true }),
     top_interests: openArrayOf({
-      ...propsOf(NULLABLE_STR, ['slug', 'label', 'track_term', 'branch', 'freshness']),
+      ...propsOf(NULLABLE_STR, ['slug', 'label', 'track_term', 'branch', 'freshness', 'match_mode']),
       ...propsOf(NULLABLE_INT, ['pin_count', 'tombstoned_count']),
       ...propsOf(NULLABLE_NUM, ['search_volume', 'share_pct', 'daily_save_velocity']),
       ...propsOf(NULLABLE_BOOL, ['is_standalone', 'is_tracked'])
@@ -209,12 +209,15 @@ export const SCOPED_TAXONOMY_PINS_200_SCHEMA = openObject({
   pins: openArrayOf({
     ...propsOf(NULLABLE_STR, [
       'pin_id', 'title', 'image_url', 'domain', 'clean_domain', 'destination_url',
-      'creator_username', 'board_name', 'dominant_color', 'created_at_pinterest', 'deleted_status'
+      'creator_username', 'board_name', 'dominant_color', 'created_at_pinterest', 'deleted_status',
+      'image_signature', 'deleted_at', 'last_scraped_at', 'last_synced_at', 'creation_method',
+      'displaced_origin', 'surface_badge', 'internal_pin_href'
     ]),
     ...propsOf(NULLABLE_NUM, ['save_count', 'repin_count', 'daily_save_velocity', 'delta_saves_24h', 'pin_age_days', 'age_days']),
-    ...propsOf(NULLABLE_BOOL, ['is_linkless', 'is_video', 'is_product', 'is_deleted', 'is_tracked']),
+    ...propsOf(NULLABLE_INT, ['rank_position', 'guest_rank_position', 'displaced_rank', 'last_known_rank', 'last_known_guest_rank']),
+    ...propsOf(NULLABLE_BOOL, ['is_linkless', 'is_video', 'is_product', 'is_deleted', 'is_tracked', 'is_day1_blocked', 'is_tombstoned', 'has_dossier']),
     visual_annotations: FLEX_MIXED_ARRAY,
-    matched_tags: NULLABLE_STR_ARRAY,
+    matching_tags: NULLABLE_STR_ARRAY,
     surfaces: NULLABLE_STR_ARRAY
   }, { nullable: true })
 });

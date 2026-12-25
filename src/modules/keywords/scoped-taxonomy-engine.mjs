@@ -10,6 +10,7 @@ import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { STANDALONE_TREE_KEY, matchesTaxonomyBranch, resolveRowTaxonomyBranch } from '../../domain/taxonomy-tree.mjs';
 import { parseStrictPositiveInt, toNullableNumber } from '../../lib/validators.mjs';
+import { enforceTaxonomyRoomWireBudget } from '../../lib/wire-budget.mjs';
 import {
   scopedTaxonomyCache,
   scopedTaxonomyPinsCache
@@ -22,13 +23,13 @@ import {
   normalizeTaxonomySurfaceParam,
   parseOptionalTaxonomyBool
 } from './taxonomy-sql-shared.mjs';
-import { normalizeTreeParam } from './campaign-taxonomy-helpers.mjs';
+import { intersectSortedIndexLists, normalizeTreeParam } from './campaign-taxonomy-helpers.mjs';
 import {
   queryScopedKeywordsAndPivots,
   queryScopedTaxonomyMatchingPins,
   formatScopedTaxonomyPinCard
 } from './scoped-taxonomy-sql.mjs';
-import { sliceMasterDetailTaxonomyStudioTabs, enforceTaxonomyWireBudget } from './campaign-taxonomy-studio-payload.mjs';
+import { sliceMasterDetailTaxonomyStudioTabs } from './campaign-taxonomy-studio-payload.mjs';
 import {
   buildScopedBaseCacheKey,
   resolveScopedTaxonomyConfig,
@@ -118,62 +119,68 @@ async function resolveScopeTarget(sql, { scope, folderId, keywordId, workspaceId
   return { isCamp, wid, fid, kid, folderRow };
 }
 
+const cmpPinIdAsc = (a, b) => (a.pin_id < b.pin_id ? -1 : (a.pin_id > b.pin_id ? 1 : 0));
+const createdMsOrNegInf = (r) => {
+  const v = r.created_at_pinterest;
+  const t = v instanceof Date ? v.getTime() : (v ? Date.parse(v) : NaN);
+  return Number.isFinite(t) ? t : -Infinity;
+};
+const cmpCreatedDesc = (a, b) => { const ta = createdMsOrNegInf(a); const tb = createdMsOrNegInf(b); return ta === tb ? 0 : (tb > ta ? 1 : -1); };
+const cmpSavesDesc = (a, b) => (b.save_count ?? -1) - (a.save_count ?? -1);
+
+/** 1:1 cold-SQL tie-breaker parity: `saves` -> saves, created, pin_id; `age` -> created, saves, pin_id. */
 function sortPinRecordsInMemory(records, sort) {
   const arr = [...records];
   if (sort === 'saves') {
-    arr.sort((a, b) => ((b.save_count ?? -1) - (a.save_count ?? -1)) || ((b.daily_save_velocity ?? -1) - (a.daily_save_velocity ?? -1)) || (a.pin_id < b.pin_id ? -1 : 1));
+    arr.sort((a, b) => cmpSavesDesc(a, b) || cmpCreatedDesc(a, b) || cmpPinIdAsc(a, b));
   } else if (sort === 'age') {
-    arr.sort((a, b) => {
-      const ta = a.created_at_pinterest ? Date.parse(a.created_at_pinterest) : -Infinity;
-      const tb = b.created_at_pinterest ? Date.parse(b.created_at_pinterest) : -Infinity;
-      return (tb - ta) || ((b.daily_save_velocity ?? -1) - (a.daily_save_velocity ?? -1)) || (a.pin_id < b.pin_id ? -1 : 1);
-    });
+    arr.sort((a, b) => cmpCreatedDesc(a, b) || cmpSavesDesc(a, b) || cmpPinIdAsc(a, b));
   } else {
-    arr.sort((a, b) => ((b.daily_save_velocity ?? -1) - (a.daily_save_velocity ?? -1)) || ((b.save_count ?? -1) - (a.save_count ?? -1)) || (a.pin_id < b.pin_id ? -1 : 1));
+    arr.sort((a, b) => ((b.daily_save_velocity ?? -1) - (a.daily_save_velocity ?? -1)) || cmpSavesDesc(a, b) || cmpPinIdAsc(a, b));
   }
   return arr;
 }
 
-function intersectSortedIndexLists(lists) {
-  if (!lists || lists.length === 0) return [];
-  lists.sort((a, b) => a.length - b.length);
-  let cur = lists[0];
-  for (let i = 1; i < lists.length && cur.length > 0; i++) {
-    const next = lists[i];
-    const out = [];
-    let p = 0; let q = 0;
-    while (p < cur.length && q < next.length) {
-      const a = cur[p]; const b = next[q];
-      if (a === b) { out.push(a); p++; q++; }
-      else if (a < b) p++;
-      else q++;
+function recordHasPhrase(rec, needle) {
+  if (rec._titleSlug && `-${rec._titleSlug}-`.includes(needle)) return true;
+  const sl = Array.isArray(rec._slugs) ? rec._slugs : [];
+  for (let k = 0; k < sl.length; k++) if (`-${sl[k]}-`.includes(needle)) return true;
+  return false;
+}
+
+/** OR-union across modifier slugs; per slug: token posting-list intersection (1-token exact) + `-ms-` verification. */
+function matchModifierPinsFromTokenIndex(baseState, queryTags) {
+  const { pinRecords } = baseState;
+  const tokIdx = baseState.tokenToPinIdxs instanceof Map ? baseState.tokenToPinIdxs : null;
+  const hits = new Set();
+  for (const ms of queryTags) {
+    const toks = String(ms || '').split('-').filter(Boolean);
+    if (toks.length === 0) continue;
+    let cands = null;
+    if (tokIdx) {
+      const lists = [];
+      for (const tok of toks) { const l = tokIdx.get(tok); if (!l) { lists.length = 0; break; } lists.push(l); }
+      if (lists.length === 0) continue;
+      cands = lists.length === 1 ? lists[0] : intersectSortedIndexLists(lists);
     }
-    cur = out;
+    const exact = Boolean(tokIdx) && toks.length === 1 && toks[0] === ms;
+    const needle = `-${ms}-`;
+    const total = cands ? cands.length : pinRecords.length;
+    for (let k = 0; k < total; k++) {
+      const idx = cands ? cands[k] : k;
+      const rec = pinRecords[idx];
+      if (!rec?.pin_id || hits.has(idx)) continue;
+      if (exact || recordHasPhrase(rec, needle)) hits.add(idx);
+    }
   }
-  return cur;
+  return Array.from(hits).sort((a, b) => a - b).map((idx) => pinRecords[idx]);
 }
 
 function matchPinsFromCachedIndex(baseState, { queryTags, queryMode, isZeroAnnMode }) {
   const { slugToPinIdxs, pinRecords, zeroAnnotationPinIdxs } = baseState;
   if (isZeroAnnMode) return zeroAnnotationPinIdxs.map((idx) => pinRecords[idx]).filter(Boolean);
   if (!queryTags || queryTags.length === 0) return pinRecords.filter((rec) => rec && rec.pin_id);
-  if (queryMode === 'modifier') {
-    const out = [];
-    for (let i = 0; i < pinRecords.length; i++) {
-      const rec = pinRecords[i];
-      if (!rec?.pin_id) continue;
-      const tPadded = rec._titleSlug ? `-${rec._titleSlug}-` : '';
-      let hit = false;
-      for (const ms of queryTags) {
-        const needle = `-${ms}-`;
-        if (tPadded && tPadded.includes(needle)) { hit = true; break; }
-        for (const ps of rec._slugs) { if (`-${ps}-`.includes(needle)) { hit = true; break; } }
-        if (hit) break;
-      }
-      if (hit) out.push(rec);
-    }
-    return out;
-  }
+  if (queryMode === 'modifier') return matchModifierPinsFromTokenIndex(baseState, queryTags);
   if (queryMode === 'any') {
     const unionIdxs = new Set();
     for (const sl of queryTags) {
@@ -244,7 +251,7 @@ export async function getScopedTaxonomyIntelligence(sql, {
     tabs,
     ...(isCamp ? {} : { last_updated_at: baseState.last_updated_at })
   };
-  return enforceTaxonomyWireBudget(wirePayload, { tab, pairsMode });
+  return enforceTaxonomyRoomWireBudget(wirePayload, { tab, pairsMode });
 }
 
 function dedupPinRecordsByImageSignature(records) {
