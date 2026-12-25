@@ -4,7 +4,7 @@
  * Pure leaf 2-Regime 20-runner GitHub Free lane-budget SSOT (0 imports, 0 I/O, 24/7-VPS-native).
  * Resolves deterministic Stage-0 matrix shard caps strictly from `trigger_source`:
  *   - Overnight sequential train (`overnight` / `overnight_tail`):
- *       Zone-B = 20, Zone-A = min(20, K * M) (20 if Pure Guest / K = 0 / M = 0)
+ *       Zone-B = 20, Zone-A = min(20, K * M) (`M in [1..6]`, default `4`; 20 if Pure Guest or `K = 0`)
  *   - Daytime interactive user bursts (`interactive` / `manual`):
  *       Zone-B = 12 (16 mega-cluster >= 200 keywords), Zone-A = min(12|16, K * M)
  *   - Daytime 3-prong post-crawl fan-out (`fanout`):
@@ -17,6 +17,9 @@ const MEGA_CLUSTER_KEYWORD_THRESHOLD = 200;
 const INTERACTIVE_BASE_CAP = 12;
 const INTERACTIVE_MEGA_CLUSTER_CAP = 16;
 const FANOUT_PRONG_CAP = 6;
+const AUTH_MIN_SHARDS_PER_COOKIE = 1;
+const AUTH_MAX_SHARDS_PER_COOKIE = 6;
+const AUTH_DEFAULT_SHARDS_PER_COOKIE = 4;
 
 const WORKFLOW_ALIASES = Object.freeze({
   daily_pulse: 'daily_pulse',
@@ -152,6 +155,17 @@ function resolveEffectiveLane({
   return 'interactive';
 }
 
+function normalizeZoneAShardsPerCookie(rawM) {
+  if (rawM === undefined || rawM === null || typeof rawM === 'boolean') return AUTH_DEFAULT_SHARDS_PER_COOKIE;
+  if (typeof rawM === 'string' && rawM.trim() === '') return AUTH_DEFAULT_SHARDS_PER_COOKIE;
+  const parsed = Number(typeof rawM === 'string' ? rawM.trim() : rawM);
+  if (!Number.isFinite(parsed)) return AUTH_DEFAULT_SHARDS_PER_COOKIE;
+  const rounded = Math.round(parsed);
+  return rounded >= AUTH_MIN_SHARDS_PER_COOKIE && rounded <= AUTH_MAX_SHARDS_PER_COOKIE
+    ? rounded
+    : AUTH_DEFAULT_SHARDS_PER_COOKIE;
+}
+
 function resolveZoneACap(baseCap, {
   guestOnly = false,
   healthyCookieCount = null,
@@ -166,13 +180,16 @@ function resolveZoneACap(baseCap, {
     : Boolean(workspaceSettings?.guest_only_discovery === true);
   if (isGuestOnly) return baseCap;
   const rawK = healthyCookieCount ?? healthyPoolCount ?? cookiePoolSummary?.healthy_count ?? workspaceSettings?.healthy_count ?? 0;
-  const rawM = maxShardsPerCookie ?? authMaxConcurrentShardsPerCookie ?? workspaceSettings?.auth_max_concurrent_shards_per_cookie ?? cookiePoolSummary?.auth_max_concurrent_shards_per_cookie ?? 0;
-  const k = Number(rawK);
-  const m = Number(rawM);
-  if (Number.isFinite(k) && k > 0 && Number.isFinite(m) && m > 0) {
-    return Math.max(1, Math.min(baseCap, Math.floor(k) * Math.floor(m)));
-  }
-  return baseCap;
+  const parsedK = Number(rawK);
+  const k = Number.isFinite(parsedK) ? Math.floor(parsedK) : 0;
+  if (k <= 0) return baseCap;
+  const rawM = maxShardsPerCookie
+    ?? authMaxConcurrentShardsPerCookie
+    ?? workspaceSettings?.auth_max_concurrent_shards_per_cookie
+    ?? cookiePoolSummary?.auth_max_concurrent_shards_per_cookie
+    ?? AUTH_DEFAULT_SHARDS_PER_COOKIE;
+  const m = normalizeZoneAShardsPerCookie(rawM);
+  return Math.max(1, Math.min(baseCap, k * m));
 }
 
 /**

@@ -76,6 +76,7 @@ import { runWave1SerpOverviewPromotedPg16Tests } from './helpers/wave1-serp-over
 import { runWave1RedteamRemediationsPg16Tests } from './helpers/wave1-redteam-remediations-pg16-tests.mjs';
 import { runWave2CampaignSsotPg16Tests } from './helpers/wave2-campaign-ssot-pg16-tests.mjs';
 import { runWave2RedteamPg16Tests } from './helpers/wave2-redteam-pg16-tests.mjs';
+import { runPrBAuthCapMig012Pg16Tests } from './helpers/pr-b-auth-cap-mig012-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -84,7 +85,7 @@ if (!DATABASE_URL && REQUIRE_PG16) {
   throw new Error('PAE_REQUIRE_PG16=1 is set but DATABASE_URL is empty; refusing to skip PG16 integration suite.');
 }
 
-describe('PG16 Real-Database Integration (001..011 Canonical Schema & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
+describe('PG16 Real-Database Integration (001..012 Canonical Schema & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
   let sql;
 
   before(async () => {
@@ -325,5 +326,9 @@ describe('PG16 Real-Database Integration (001..011 Canonical Schema & Behavioral
 
   it('proves Wave 2 Red-Team Audit Remediations on real PG16: dismissed displaced_vault & active SERP auto-resurrection seed parity, unfoldered newborn blueprint/run provenance parity, WS1/WS2 fail-closed isolation, empty/linkless & grace pin parity', async () => {
     await runWave2RedteamPg16Tests(sql);
+  });
+
+  it('proves PR-B Migration 012 [1..6] auth shard cap safe bounds on real PG16: WS1=20 & WS2=0 normalize to 4 while WS3=3 survives double replay, 23514 CHECK & WS1===WSN HTTP 400 symmetry', async () => {
+    await runPrBAuthCapMig012Pg16Tests(sql);
   });
 });

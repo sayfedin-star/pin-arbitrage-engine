@@ -195,94 +195,36 @@ export async function runMigrationCliAndBaselineTests() {
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, "DELETE FROM public.schema_migrations WHERE version = '001';\n"), /DELETE FROM schema_migrations/i);
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, 'CREATE INDEX CONCURRENTLY idx_x ON t(c);\nUPDATE t SET c = 1;\n'), /CONCURRENTLY/);
 
-  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS (001..011)
+  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS (001..012)
   const files = getMigrationFiles();
-  assert.equal(files.length, 11, 'PAE V6 Rev 7.0+ must ship strictly 11 canonical migration files (001..011)');
+  assert.equal(files.length, 12, 'PAE V6 Rev 7.0+ must ship strictly 12 canonical migration files (001..012)');
   assert.equal(files.length, CANONICAL_V6_MIGRATIONS.length, `Expected strictly ${CANONICAL_V6_MIGRATIONS.length} canonical V6 migration files in scripts/migrations/`);
-  const [baseline, mig002, mig003, mig004, mig005, mig006, mig007, mig008, mig009, mig010, mig011] = files;
+  const [baseline, mig002, mig003, mig004, mig005, mig006, mig007, mig008, mig009, mig010, mig011, mig012] = files;
   assert.deepEqual(
     files.map((f) => [f.version, f.name]),
     CANONICAL_V6_MIGRATIONS.map((m) => [m.version, m.name])
   );
-  const rawBytes002 = await loadMigrationBytes(mig002.filename);
-  assert.equal(rawBytes002.filter((b) => b === 13).length, 0, '002_cookie_pool_and_work_items.sql must be strictly LF-only (0 CR bytes)');
-  assert.equal(rawBytes002[0] === 0xef && rawBytes002[1] === 0xbb && rawBytes002[2] === 0xbf, false, '002 must have 0 UTF-8 BOM');
-  const text002 = rawBytes002.toString('utf8');
-  assert.ok(text002.includes('workspace_cookie_pool') && text002.includes('newborn_run_work_items'), '002 must define workspace_cookie_pool & newborn_run_work_items');
-
-  const rawBytes003 = await loadMigrationBytes(mig003.filename);
-  assert.equal(rawBytes003.filter((b) => b === 13).length, 0, '003_hub_stats_retention_and_storage_hygiene.sql must be strictly LF-only (0 CR bytes)');
-  assert.equal(rawBytes003[0] === 0xef && rawBytes003[1] === 0xbb && rawBytes003[2] === 0xbf, false, '003 must have 0 UTF-8 BOM');
-  const text003 = rawBytes003.toString('utf8');
-  for (const tok of ['folder_summary_stats', 'newborn_max_daily_campaigns', 'retention_enabled', 'retention_days', 'idx_ksdh_recorded_date_brin', 'idx_kpph_recorded_date_brin', 'idx_kfi_ws_folder_kw']) {
-    assert.ok(text003.includes(tok), `003 must define ${tok}`);
-  }
-
-  const rawBytes004 = await loadMigrationBytes(mig004.filename);
-  assert.equal(rawBytes004.filter((b) => b === 13).length, 0, '004_settings_ssot_and_autovacuum.sql must be strictly LF-only (0 CR bytes)');
-  assert.equal(rawBytes004[0] === 0xef && rawBytes004[1] === 0xbb && rawBytes004[2] === 0xbf, false, '004 must have 0 UTF-8 BOM');
-  const text004 = rawBytes004.toString('utf8');
-  for (const tok of ['DROP COLUMN IF EXISTS execution_mode', 'DROP COLUMN IF EXISTS last_discovery_run_at', 'DROP COLUMN IF EXISTS last_watchlist_poll_at', 'autovacuum_vacuum_scale_factor = 0.02', 'autovacuum_analyze_scale_factor = 0.01']) {
-    assert.ok(text004.includes(tok), `004 must define ${tok}`);
-  }
-
-  const rawBytes005 = await loadMigrationBytes(mig005.filename);
-  assert.equal(rawBytes005.filter((b) => b === 13).length, 0, '005_pg16_scaling_indexes_and_btree_hygiene.sql must be strictly LF-only (0 CR bytes)');
-  assert.equal(rawBytes005[0] === 0xef && rawBytes005[1] === 0xbb && rawBytes005[2] === 0xbf, false, '005 must have 0 UTF-8 BOM');
-  const text005 = rawBytes005.toString('utf8');
-  for (const tok of ['idx_cp_verified_website_domain', 'idx_kip_ws_pin', 'idx_kspp_pin_ws', 'idx_kpph_recorded_date_keyset', 'idx_wnp_ws_last_run', 'idx_tk_interest_slug', 'idx_ke_interest_slug', 'idx_nrwi_workspace_id']) {
-    assert.ok(text005.includes(tok), `005 must define ${tok}`);
-  }
-
-  const rawBytes006 = await loadMigrationBytes(mig006.filename);
-  assert.equal(rawBytes006.filter((b) => b === 13).length, 0, '006_domain_backoff_and_status_ssot.sql must be strictly LF-only (0 CR bytes)');
-  assert.equal(rawBytes006[0] === 0xef && rawBytes006[1] === 0xbb && rawBytes006[2] === 0xbf, false, '006 must have 0 UTF-8 BOM');
-  const text006 = rawBytes006.toString('utf8');
-  for (const tok of ['whois_fail_count', 'ads_fail_count', 'whois_retry_after', 'ads_retry_after', 'chk_df_whois_fail_count_nonneg', 'chk_df_ads_fail_count_nonneg', 'DROP COLUMN IF EXISTS age_status']) {
-    assert.ok(text006.includes(tok), `006 must define ${tok}`);
-  }
-
-  const rawBytes007 = await loadMigrationBytes(mig007.filename);
-  assert.equal(rawBytes007.filter((b) => b === 13).length, 0, '007_system_settings.sql must be strictly LF-only (0 CR bytes)');
-  assert.equal(rawBytes007[0] === 0xef && rawBytes007[1] === 0xbb && rawBytes007[2] === 0xbf, false, '007 must have 0 UTF-8 BOM');
-  const text007 = rawBytes007.toString('utf8');
-  for (const tok of ['CREATE TABLE IF NOT EXISTS public.system_settings', 'overnight_stages', 'chk_system_settings_overnight_stages_obj', 'fillfactor = 80', 'INSERT INTO public.system_settings']) {
-    assert.ok(text007.includes(tok), `007 must define ${tok}`);
-  }
+  const assertMig = async (mig, tokens) => {
+    const raw = await loadMigrationBytes(mig.filename);
+    assert.equal(raw.filter((b) => b === 13).length, 0, `${mig.filename} must be strictly LF-only (0 CR bytes)`);
+    assert.equal(raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf, false, `${mig.version} must have 0 UTF-8 BOM`);
+    const txt = raw.toString('utf8');
+    for (const tok of tokens) assert.ok(txt.includes(tok), `${mig.version} must define ${tok}`);
+    return txt;
+  };
+  await assertMig(mig002, ['workspace_cookie_pool', 'newborn_run_work_items']);
+  await assertMig(mig003, ['folder_summary_stats', 'newborn_max_daily_campaigns', 'retention_enabled', 'retention_days', 'idx_ksdh_recorded_date_brin', 'idx_kpph_recorded_date_brin', 'idx_kfi_ws_folder_kw']);
+  await assertMig(mig004, ['DROP COLUMN IF EXISTS execution_mode', 'DROP COLUMN IF EXISTS last_discovery_run_at', 'DROP COLUMN IF EXISTS last_watchlist_poll_at', 'autovacuum_vacuum_scale_factor = 0.02', 'autovacuum_analyze_scale_factor = 0.01']);
+  await assertMig(mig005, ['idx_cp_verified_website_domain', 'idx_kip_ws_pin', 'idx_kspp_pin_ws', 'idx_kpph_recorded_date_keyset', 'idx_wnp_ws_last_run', 'idx_tk_interest_slug', 'idx_ke_interest_slug', 'idx_nrwi_workspace_id']);
+  await assertMig(mig006, ['whois_fail_count', 'ads_fail_count', 'whois_retry_after', 'ads_retry_after', 'chk_df_whois_fail_count_nonneg', 'chk_df_ads_fail_count_nonneg', 'DROP COLUMN IF EXISTS age_status']);
+  const text007 = await assertMig(mig007, ['CREATE TABLE IF NOT EXISTS public.system_settings', 'overnight_stages', 'chk_system_settings_overnight_stages_obj', 'fillfactor = 80', 'INSERT INTO public.system_settings']);
   assert.equal(text007.includes('idx_dir_ws_visibility_saves'), false, '007 must NOT create idx_dir_ws_visibility_saves');
-
-  const rawBytes008 = await loadMigrationBytes(mig008.filename);
-  assert.equal(rawBytes008.filter((b) => b === 13).length, 0, '008_creator_deltas_3d.sql must be strictly LF-only (0 CR bytes)');
-  assert.equal(rawBytes008[0] === 0xef && rawBytes008[1] === 0xbb && rawBytes008[2] === 0xbf, false, '008 must have 0 UTF-8 BOM');
-  const text008 = rawBytes008.toString('utf8');
-  for (const tok of ['ALTER TABLE public.competitor_profiles', 'ADD COLUMN IF NOT EXISTS delta_reach_3d BIGINT DEFAULT 0', 'ADD COLUMN IF NOT EXISTS delta_views_3d BIGINT DEFAULT 0']) {
-    assert.ok(text008.includes(tok), `008 must define ${tok}`);
-  }
-
-  const rawBytes009 = await loadMigrationBytes(mig009.filename);
-  assert.equal(rawBytes009.filter((b) => b === 13).length, 0, '009_purge_ghost_metadata_and_dead_gains.sql must be strictly LF-only (0 CR bytes)');
-  assert.equal(rawBytes009[0] === 0xef && rawBytes009[1] === 0xbb && rawBytes009[2] === 0xbf, false, '009 must have 0 UTF-8 BOM');
-  const text009 = rawBytes009.toString('utf8');
-  for (const tok of ['UPDATE public.keyword_folders', 'ALTER TABLE public.universal_master_pins', 'DROP COLUMN IF EXISTS gains_5d', 'DROP COLUMN IF EXISTS gains_10d', 'DROP COLUMN IF EXISTS gains_15d']) {
-    assert.ok(text009.includes(tok), `009 must define ${tok}`);
-  }
+  await assertMig(mig008, ['ALTER TABLE public.competitor_profiles', 'ADD COLUMN IF NOT EXISTS delta_reach_3d BIGINT DEFAULT 0', 'ADD COLUMN IF NOT EXISTS delta_views_3d BIGINT DEFAULT 0']);
+  const text009 = await assertMig(mig009, ['UPDATE public.keyword_folders', 'ALTER TABLE public.universal_master_pins', 'DROP COLUMN IF EXISTS gains_5d', 'DROP COLUMN IF EXISTS gains_10d', 'DROP COLUMN IF EXISTS gains_15d']);
   assert.equal(text009.includes('DROP COLUMN IF EXISTS gains_7d'), false, '009 must preserve gains_7d');
-
-  const rawBytes010 = await loadMigrationBytes(mig010.filename);
-  assert.equal(rawBytes010.filter((b) => b === 13).length, 0, '010_workspace_dismissed_creators.sql must be strictly LF-only (0 CR bytes)');
-  assert.equal(rawBytes010[0] === 0xef && rawBytes010[1] === 0xbb && rawBytes010[2] === 0xbf, false, '010 must have 0 UTF-8 BOM');
-  const text010 = rawBytes010.toString('utf8');
-  for (const tok of ['CREATE TABLE IF NOT EXISTS public.workspace_dismissed_creators', 'UNIQUE NULLS NOT DISTINCT (workspace_id, folder_id, username)', 'fk_wdc_folder_workspace', 'chk_wdc_username_canon', 'idx_wdc_username_workspace']) {
-    assert.ok(text010.includes(tok), `010 must define ${tok}`);
-  }
-
-  const rawBytes011 = await loadMigrationBytes(mig011.filename);
-  assert.equal(rawBytes011.filter((b) => b === 13).length, 0, '011 must be strictly LF-only (0 CR bytes)');
-  assert.equal(rawBytes011[0] === 0xef && rawBytes011[1] === 0xbb && rawBytes011[2] === 0xbf, false, '011 must have 0 UTF-8 BOM');
-  const text011 = rawBytes011.toString('utf8');
-  for (const tok of ['missed_auth_days', 'missed_guest_days', 'chk_ksp_active_has_slot', "'grace'", 'capture_promoted_ads']) {
-    assert.ok(text011.includes(tok), `011 must define ${tok}`);
-  }
+  await assertMig(mig010, ['CREATE TABLE IF NOT EXISTS public.workspace_dismissed_creators', 'UNIQUE NULLS NOT DISTINCT (workspace_id, folder_id, username)', 'fk_wdc_folder_workspace', 'chk_wdc_username_canon', 'idx_wdc_username_workspace']);
+  await assertMig(mig011, ['missed_auth_days', 'missed_guest_days', 'chk_ksp_active_has_slot', "'grace'", 'capture_promoted_ads']);
+  await assertMig(mig012, ['UPDATE public.workspace_settings', 'SET auth_max_concurrent_shards_per_cookie = 4', 'SET DEFAULT 4', 'SET NOT NULL', 'DROP CONSTRAINT IF EXISTS chk_ws_settings_auth_max_shards', 'ADD CONSTRAINT chk_ws_settings_auth_max_shards', 'CHECK (auth_max_concurrent_shards_per_cookie BETWEEN 1 AND 6)']);
 
   const rawBytes = await loadMigrationBytes('001_clean_schema.sql');
   const crCount = rawBytes.filter((b) => b === 13).length;

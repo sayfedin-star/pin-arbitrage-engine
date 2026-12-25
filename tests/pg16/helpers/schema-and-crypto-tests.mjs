@@ -57,9 +57,10 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       ['008', 'creator_deltas_3d'],
       ['009', 'purge_ghost_metadata_and_dead_gains'],
       ['010', 'workspace_dismissed_creators'],
-      ['011', 'serp_hysteresis_and_promoted_toggle']
+      ['011', 'serp_hysteresis_and_promoted_toggle'],
+      ['012', 'auth_shard_cap_safe_bounds']
     ],
-    'Expected strictly 11 canonical migrations (001..011)'
+    'Expected strictly 12 canonical migrations (001..012)'
   );
   assert.deepEqual(
     inventory.fn_names || [],
@@ -323,14 +324,30 @@ export async function runPg16SchemaAndCryptoTests(sql) {
     (err) => String(err?.code || '') === '23514'
   );
 
-  await assert.rejects(
-    () => sql`
-      UPDATE public.workspace_settings
-      SET auth_max_concurrent_shards_per_cookie = 21
-      WHERE workspace_id = 1;
-    `,
-    (err) => String(err?.code || '') === '23514'
-  );
+  for (const invalidCap of [0, 7, 21]) {
+    await assert.rejects(
+      () => sql`
+        UPDATE public.workspace_settings
+        SET auth_max_concurrent_shards_per_cookie = ${invalidCap}
+        WHERE workspace_id = 1;
+      `,
+      (err) => String(err?.code || '') === '23514',
+      `chk_ws_settings_auth_max_shards must reject ${invalidCap} with 23514`
+    );
+  }
+  try {
+    for (const validCap of [1, 2, 3, 4, 5, 6]) {
+      const [capRow] = await sql`
+        UPDATE public.workspace_settings
+        SET auth_max_concurrent_shards_per_cookie = ${validCap}
+        WHERE workspace_id = 1
+        RETURNING auth_max_concurrent_shards_per_cookie;
+      `;
+      assert.equal(Number(capRow?.auth_max_concurrent_shards_per_cookie), validCap);
+    }
+  } finally {
+    await sql`UPDATE public.workspace_settings SET auth_max_concurrent_shards_per_cookie = 4 WHERE workspace_id = 1;`;
+  }
 
   await assert.rejects(
     () => sql`

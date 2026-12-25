@@ -168,9 +168,10 @@ export async function runPg16LegacyV4PurgeTests(sql) {
       ['008', 'creator_deltas_3d'],
       ['009', 'purge_ghost_metadata_and_dead_gains'],
       ['010', 'workspace_dismissed_creators'],
-      ['011', 'serp_hysteresis_and_promoted_toggle']
+      ['011', 'serp_hysteresis_and_promoted_toggle'],
+      ['012', 'auth_shard_cap_safe_bounds']
     ],
-    'CANONICAL_V6_MIGRATIONS must dynamically discover strictly 001..011'
+    'CANONICAL_V6_MIGRATIONS must dynamically discover strictly 001..012'
   );
   assert.deepEqual(getCanonicalV6Migrations(), CANONICAL_V6_MIGRATIONS);
   const purgePass = await runMigrations({ sqlClient: sql });

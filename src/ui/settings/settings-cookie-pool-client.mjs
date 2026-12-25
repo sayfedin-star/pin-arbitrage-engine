@@ -54,7 +54,7 @@ export function getSettingsCookiePoolClientMembersJs() {
 
     _parseShardCapInput(rawOverride = undefined) {
       const raw = rawOverride !== undefined ? rawOverride : this.shardCapInput;
-      return parseStrictSettingInt(raw, 0, 20, 'Max Concurrent Shards / Cookie');
+      return parseStrictSettingInt(raw, 1, 6, 'Max Concurrent Shards / Cookie');
     },
 
     get isShardCapDirty() {
@@ -70,7 +70,7 @@ export function getSettingsCookiePoolClientMembersJs() {
     _effectiveShardCapForPreview() {
       const p = this._parseShardCapInput();
       if (p.ok) return p.value;
-      const saved = parseStrictSettingInt(this.savedShardCap, 0, 20, 'Max Concurrent Shards / Cookie');
+      const saved = parseStrictSettingInt(this.savedShardCap, 1, 6, 'Max Concurrent Shards / Cookie');
       return saved.ok ? saved.value : 4;
     },
 
@@ -99,7 +99,7 @@ export function getSettingsCookiePoolClientMembersJs() {
         if (!res.ok) throw new Error(res.error || 'Failed to save shard cap');
         this._cookiePoolReqSeq += 1;
         invalidateBoot('workspace_settings');
-        const savedVal = parseStrictSettingInt(res.data?.settings?.auth_max_concurrent_shards_per_cookie, 0, 20, 'Max Concurrent Shards / Cookie');
+        const savedVal = parseStrictSettingInt(res.data?.settings?.auth_max_concurrent_shards_per_cookie, 1, 6, 'Max Concurrent Shards / Cookie');
         const nextCap = savedVal.ok ? savedVal.value : parsed.value;
         this.savedShardCap = nextCap;
         this.shardCapInput = nextCap;
@@ -128,7 +128,7 @@ export function getSettingsCookiePoolClientMembersJs() {
         : Math.max(0, Number(this.poolSummary?.healthy_count || 0));
       if (k === 0) return 0;
       const cap = this._effectiveShardCapForPreview();
-      return cap === 0 ? 20 : Math.min(20, k * cap);
+      return Math.min(20, k * cap);
     },
 
     cookiePoolShardPreview() {
@@ -145,7 +145,7 @@ export function getSettingsCookiePoolClientMembersJs() {
         const ck = active[i % k];
         const prev = perCookieAssigned[ck.id] || 0;
         perCookieAssigned[ck.id] = prev + 1;
-        const isCapped = cap > 0 && prev >= cap;
+        const isCapped = prev >= cap;
         const lbl = String(ck.label || ('#' + ck.id)).trim();
         out.push({
           shard: i,
@@ -173,7 +173,7 @@ export function getSettingsCookiePoolClientMembersJs() {
       const basePer = Math.floor(20 / k);
       const maxPer = Math.ceil(20 / k);
       const splitTxt = basePer === maxPer ? (basePer + ' shards/cookie') : (basePer + '–' + maxPer + ' shards/cookie');
-      const capTxt = cap === 0 ? 'unlimited concurrency (20/20)' : ('cap ' + Math.min(20, k * cap) + '/20 concurrent (' + cap + '/cookie)');
+      const capTxt = 'cap ' + Math.min(20, k * cap) + '/20 concurrent (' + cap + '/cookie)';
       const coolSuffix = cooling > 0 ? (' · ' + cooling + ' cooling excluded') : '';
       return '20 shards split across ' + k + ' healthy cookie' + (k === 1 ? '' : 's') + ' (' + splitTxt + ' · ' + capTxt + coolSuffix + ').';
     },
@@ -210,7 +210,7 @@ export function getSettingsCookiePoolClientMembersJs() {
         this.cookiePool = Array.isArray(res.data?.cookies) ? res.data.cookies : [];
         this._applyPoolSummary(res.data);
         this._applyCookiePayload(res.data, 'load');
-        const capFromPool = parseStrictSettingInt(res.data?.auth_max_concurrent_shards_per_cookie, 0, 20, 'Max Concurrent Shards / Cookie');
+        const capFromPool = parseStrictSettingInt(res.data?.auth_max_concurrent_shards_per_cookie, 1, 6, 'Max Concurrent Shards / Cookie');
         if (capFromPool.ok) {
           const wasDirty = this.isShardCapDirty;
           this.savedShardCap = capFromPool.value;
