@@ -6,7 +6,7 @@
  *    7d/30d/1y Idea Header === Row #1 parity & Hybrid Direct (<=9) vs Fleet (202 cluster_sync) Enrich.
  * 2. Atomic 350-500 kw folder+intake with 0-orphan dispatch rollback, Chained SERP -> Newborn
  *    ('waiting_for_serp') -> Unified Fan-Out (<=9 inputs) & Fail-Forward recovery.
- * 3. 20-shard parallel Auth (>1200, batched telemetry, >=2 429s/Retry-After cooldown), uncapped
+ * 3. 20-shard parallel Auth (>1200, batched telemetry, 1st 429/Retry-After cooldown), uncapped
  *    Newborn (ideas_feeds >10 kw, max_boards_per_keyword=5 + shardSeenBoardIds dedupe, re-hunt >100 kw)
  *    & Guest SERP evergreen (>30d, maxAgeDays: 0) retention.
  * 4. Exact Buffer.byteLength < 65,536 B wire budgets at 500 kw across all 4 hot endpoints +
@@ -249,8 +249,8 @@ describe('121.2 Pillar 2 — Atomic 350 kw Intake + 0-Orphan Rollback, Chained P
 });
 
 describe('121.3 Pillar 3 — 20-Shard Parallel Auth, Uncapped Newborn + Intra-Shard Dedupe & Evergreen Guest SERP', () => {
-  it('runs 20 concurrent Auth shards (>1200, batched flush, >=2 429s cooldown), uncapped Newborn/re-hunt & evergreen Guest SERP', async () => {
-    // 1. 20-shard parallel Auth: >1200 daily volume, 0 lease_busy, batched telemetry flush, >=2 429s cooldown gate
+  it('runs 20 concurrent Auth shards (>1200, batched flush, 1st 429 cooldown), uncapped Newborn/re-hunt & evergreen Guest SERP', async () => {
+    // 1. 20-shard parallel Auth: >1200 daily volume, 0 lease_busy, batched telemetry flush, 1st 429 cooldown gate
     let flushSqlCalls = 0;
     let cooldownWrites = 0;
     const authSql = createMockSql((q) => {
@@ -274,15 +274,16 @@ describe('121.3 Pillar 3 — 20-Shard Parallel Auth, Uncapped Newborn + Intra-Sh
     assert.equal(shardResults.every((r) => r.ok), true);
     assert.equal(flushSqlCalls, 20, 'Each shard flushes 5 requests in 1 batched delta SQL write instead of 100 writes');
 
-    // Cooldown triggers ONLY on >=2 consecutive 429s or explicit Retry-After
+    // Cooldown triggers immediately on 1st bare 429 (threshold = 1) or explicit Retry-After; 200 resets streak
     await runWorkspaceAuthSession(authSql, 1, async ({ authHooks }) => {
       await authHooks.onAuthCooldown({ status: 429, retryAfterSec: 0 });
-      assert.equal(cooldownWrites, 0, 'Single bare 429 without Retry-After must NOT trip global cooldown');
+      assert.deepEqual([cooldownWrites, authHooks.getState().consecutive429Count], [1, 1], '1st bare 429 must trip per-cookie cooldown immediately');
       await authHooks.onAuthCooldown({ status: 429, retryAfterSec: 0 });
-      assert.equal(cooldownWrites, 1, '2nd consecutive 429 must trip global cooldown');
+      assert.deepEqual([cooldownWrites, authHooks.getState().consecutive429Count], [2, 2], '2nd consecutive 429 must also persist cooldown');
       await authHooks.onAuthSuccess();
+      assert.equal(authHooks.getState().consecutive429Count, 0, '200 OK must reset consecutive429Count');
       await authHooks.onAuthCooldown({ status: 429, retryAfter: '120', retryAfterSec: 120 });
-      assert.equal(cooldownWrites, 2, 'Explicit Retry-After must trip global cooldown immediately');
+      assert.deepEqual([cooldownWrites, authHooks.getState().consecutive429Count], [3, 1], 'Explicit Retry-After must trip per-cookie cooldown immediately');
     }, { cookieId: 1, cookieSource: 'workspace:1:pool:1' });
 
     // 2. Uncapped Newborn ideas_feeds (>10 kw = 14 kw)

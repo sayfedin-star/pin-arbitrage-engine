@@ -111,11 +111,12 @@ describe('192.1 Single Cookie State-Machine SSOT Parity (Pool Hooks === Single-C
     }
     assert.deepEqual([dbPool.cooldownWrites.length, dbSingle.cooldownWrites.length], [0, 0]);
 
-    // 2. Bare 429 #1 does NOT trigger; 200 resets streak & persists valid once; non-exempt 403 triggers IMMEDIATELY without Retry-After
+    // 2. Bare 429 #1 triggers & persists IMMEDIATELY (threshold = 1); 200 resets streak & persists valid once; non-exempt 403 triggers IMMEDIATELY without Retry-After
     const p429a = await poolHooks.onAuthCooldown({ status: 429 });
     const s429a = await singleHooks.onAuthCooldown({ status: 429 });
-    assert.deepEqual([p429a.triggered, s429a.triggered], [false, false]);
+    assert.deepEqual([p429a.triggered, p429a.persisted, s429a.triggered, s429a.persisted], [true, true, true, true]);
     assert.deepEqual([poolHooks.getState().consecutive429Count, singleHooks.getState().consecutive429Count], [1, 1]);
+    assert.deepEqual([dbPool.cooldownWrites.length, dbSingle.cooldownWrites.length], [1, 1]);
 
     await poolHooks.onAuthSuccess();
     await singleHooks.onAuthSuccess();
@@ -126,7 +127,7 @@ describe('192.1 Single Cookie State-Machine SSOT Parity (Pool Hooks === Single-C
     const s403 = await singleHooks.onAuthCooldown({ status: 403, url: 'https://www.pinterest.com/resource/BaseSearchResource/get/' });
     assert.deepEqual([p403.triggered, p403.persisted, s403.triggered, s403.persisted], [true, true, true, true]);
     assert.ok(poolHooks.getState().cooldownUntilMs > Date.now() + 50_000 && singleHooks.getState().cooldownUntilMs > Date.now() + 50_000);
-    assert.deepEqual([dbPool.cooldownWrites.length, dbSingle.cooldownWrites.length], [1, 1]);
+    assert.deepEqual([dbPool.cooldownWrites.length, dbSingle.cooldownWrites.length], [2, 2]);
 
     // 3. 3x 412 expiry threshold parity
     for (let i = 1; i <= 2; i++) {
@@ -429,17 +430,20 @@ describe('192.4 Zero Double-Counted SERP Cooldowns & Zero Divergent 412 Counts',
         excludeIgnoredPins: true, ignoredPinSet: new Set(), skipGuestPass: true
       };
 
-      // 1. Single bare 429 (NO Retry-After) must increment consecutive429Count to strictly 1 (0 DB cooldown writes!)
+      // 1. Single bare 429 (NO Retry-After) must increment consecutive429Count to strictly 1 & persist cooldown strictly ONCE (threshold = 1)
       await withMockedGlobalFetch(async () => new Response('429', { status: 429 }), async () => {
         const r1 = await executeDualSerpPasses(db.sql, baseOpts);
         assert.equal(r1.authFetchRes.authRateLimited, true);
         assert.equal(hooks.getState().consecutive429Count, 1, 'Single bare 429 must NOT be double-counted to 2');
-        assert.equal(db.cooldownWrites.length, 0, 'Single bare 429 must NOT persist cooldown');
+        assert.equal(db.cooldownWrites.length, 1, '1st bare 429 must immediately persist cooldown strictly ONCE');
 
-        // 2nd consecutive bare 429 triggers & persists strictly ONCE
+        // Active cooldown blocks subsequent call before network; clearing cooldown lets 2nd bare 429 persist once more
         await executeDualSerpPasses(db.sql, baseOpts);
-        assert.equal(hooks.getState().consecutive429Count, 2);
-        assert.equal(db.cooldownWrites.length, 1, '2nd consecutive bare 429 must persist cooldown strictly ONCE');
+        assert.deepEqual([hooks.getState().consecutive429Count, db.cooldownWrites.length], [1, 1]);
+        db.rowsById.get(30).auth_cooldown_until = null;
+        hooks.getState().cooldownUntilMs = 0;
+        await executeDualSerpPasses(db.sql, baseOpts);
+        assert.deepEqual([hooks.getState().consecutive429Count, db.cooldownWrites.length], [2, 2]);
       });
 
       // 2. Clear cooldown, then verify 2x412 -> recovery -> 1x412 stays at 1 (no shadow serpAuth412Counts divergence!)

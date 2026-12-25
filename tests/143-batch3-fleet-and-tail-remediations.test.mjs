@@ -4,7 +4,7 @@
  * Behavioral regression locks for Batch 3 independent red-team remediations (0 node:fs, LF-only):
  *  1. P1-3: `newborn-fleet-dispatch.mjs` + `newborn-fleet-dispatch-tasks.mjs` thread `cookiePoolSummary`
  *     into `planNewbornFleetShards()` so `mode=auto_cycle` / `mode=discovery` honor Zone-A `K * M` caps
- *     while preserving Pure Guest (`guest_only_discovery`, `K=0`, `M=0`) `20/20` scaling.
+ *     (`[1..6]`, legacy `M=0`/`M=20` -> `4`) while preserving Pure Guest (`guest_only_discovery`, `K=0`) `20/20` scaling.
  *  2. P2-1a: `newborn-hunter.yml` Stage 2 `consolidate` advances `rehunt_chain` on Stage-0 `task_count == '0'`
  *     skips (excluding `skip_reason == 'run_cancelled'`) while keeping workflow hygiene strictly green.
  *  3. P2-1b: Single-workspace `runOvernightTailDrain({ workspaceId: 2 })` persists `overnight_scope_all: false`,
@@ -14,6 +14,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
+import {
+  AUTH_MAX_SHARDS_PER_COOKIE_BOUNDS,
+  DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE,
+  assertWorkspaceSettingsPatchBounds,
+  normalizeAuthMaxShardsPerCookie
+} from '../src/modules/workspaces/settings-helpers.mjs';
 import { runOvernightTailDrain } from '../src/routes/overnight-routes.mjs';
 import { runNewbornFleetDispatch } from '../scripts/lib/newborn-fleet-dispatch.mjs';
 import { consolidateNewbornDbRun } from '../scripts/lib/newborn-fleet-consolidate-helpers.mjs';
@@ -34,7 +40,7 @@ const AUTH_HDR = (wid = 1) => ({
 });
 
 describe('143.1 [P1-3] Newborn Stage-0 cookiePoolSummary Pass-Through (auto_cycle/discovery K*M Cap)', () => {
-  it('enforces Zone-A K*M shard cap on auto_cycle/discovery and preserves 20/20 on Pure Guest, K=0, or M=0', async () => {
+  it('enforces Zone-A K*M [1..6] cap on auto_cycle/discovery (legacy M=0/20 -> 4), preserves 20/20 on Pure Guest/K=0, and rejects 0/7 PATCH bounds', async () => {
     const twentyKeywords = Array.from({ length: 20 }, (_, i) => `boho vase ${i + 1}`);
     const makeDispatchSql = ({ healthyCookies, maxPerCookie, guestOnly = false }) => createMockSql((q) => {
       if (/SELECT id FROM workspaces/i.test(q)) return [{ id: 1 }];
@@ -87,12 +93,42 @@ describe('143.1 [P1-3] Newborn Stage-0 cookiePoolSummary Pass-Through (auto_cycl
       parsedArgs: baseArgs,
       env
     });
-    const unlimitedM = await runNewbornFleetDispatch({
+    const legacyZeroM = await runNewbornFleetDispatch({
       sql: makeDispatchSql({ healthyCookies: 1, maxPerCookie: 0, guestOnly: false }),
       parsedArgs: baseArgs,
       env
     });
-    assert.deepEqual([pureGuest.taskCount, zeroK.taskCount, unlimitedM.taskCount], [20, 20, 20]);
+    const legacyOverM = await runNewbornFleetDispatch({
+      sql: makeDispatchSql({ healthyCookies: 1, maxPerCookie: 20, guestOnly: false }),
+      parsedArgs: baseArgs,
+      env
+    });
+    const maxSafeM = await runNewbornFleetDispatch({
+      sql: makeDispatchSql({ healthyCookies: 1, maxPerCookie: 6, guestOnly: false }),
+      parsedArgs: baseArgs,
+      env
+    });
+    assert.deepEqual([pureGuest.taskCount, zeroK.taskCount, legacyZeroM.taskCount, legacyOverM.taskCount, maxSafeM.taskCount], [20, 20, 4, 4, 6]);
+
+    // Backend [1..6] SSOT normalizer & strict HTTP 400 PATCH bounds
+    assert.deepEqual(AUTH_MAX_SHARDS_PER_COOKIE_BOUNDS, [1, 6]);
+    assert.equal(DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE, 4);
+    for (const v of [1, 2, 3, 4, 5, 6]) {
+      assert.equal(normalizeAuthMaxShardsPerCookie(v), v);
+      assert.doesNotThrow(() => assertWorkspaceSettingsPatchBounds({ auth_max_concurrent_shards_per_cookie: v }));
+    }
+    for (const bad of [null, undefined, '', true, false, Number.NaN, 0, -2, 7, 20, '0', '7']) {
+      assert.equal(normalizeAuthMaxShardsPerCookie(bad), 4, `normalizeAuthMaxShardsPerCookie(${String(bad)}) must map to 4 (never clamp)`);
+    }
+    assert.equal(normalizeAuthMaxShardsPerCookie(0, 3), 3);
+    assert.equal(normalizeAuthMaxShardsPerCookie(null, 0), 4);
+    assert.equal(normalizeAuthMaxShardsPerCookie(null, 20), 4);
+    for (const badPatch of [0, -1, 7, 20, '0', '7', 2.5, '', true]) {
+      assert.throws(
+        () => assertWorkspaceSettingsPatchBounds({ auth_max_concurrent_shards_per_cookie: badPatch }),
+        (err) => err?.status === 400 && /between 1 and 6/i.test(err?.message || '')
+      );
+    }
   });
 });
 

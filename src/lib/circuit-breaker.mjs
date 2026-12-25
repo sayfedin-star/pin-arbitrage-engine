@@ -50,6 +50,7 @@ class CircuitBreaker {
       ? Math.max(0, Number(options.jitterRatio) || 0)
       : (isDeterministicTest ? 0 : 0.2);
     this.randomFn = typeof options.randomFn === 'function' ? options.randomFn : Math.random;
+    this.nowFn = typeof options.nowFn === 'function' ? options.nowFn : Date.now;
 
     this.activeCooldownMs = null;
     this.lastTripReason = null;
@@ -64,6 +65,8 @@ class CircuitBreaker {
     this.openUntil = 0;
     this.totalTrips = 0;
   }
+
+  _now() { return Number(this.nowFn()); }
 
   _getEffectiveTimeoutMs() {
     return (Number.isFinite(this.activeCooldownMs) && this.activeCooldownMs > 0)
@@ -116,7 +119,7 @@ class CircuitBreaker {
   }
 
   trip(reason = 'manual', now = null, retryAfterHeader = null) {
-    let ts = Date.now();
+    let ts = this._now();
     let explicitCooldownMs = null;
     let effectiveRetryAfter = retryAfterHeader;
 
@@ -169,12 +172,12 @@ class CircuitBreaker {
    */
   isOpen(now = null) {
     if (this.state !== 'OPEN') return false;
-    const ts = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+    const ts = (typeof now === 'number' && Number.isFinite(now)) ? now : this._now();
     return ts < this._getOpenDeadline();
   }
 
   canExecute(now = null) {
-    const ts = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+    const ts = (typeof now === 'number' && Number.isFinite(now)) ? now : this._now();
     if (this.state === 'OPEN') {
       if (ts >= this._getOpenDeadline()) {
         this.state = 'HALF_OPEN';
@@ -203,7 +206,7 @@ class CircuitBreaker {
   }
 
   recordSuccess(now = null) {
-    const ts = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+    const ts = (typeof now === 'number' && Number.isFinite(now)) ? now : this._now();
     this.consecutiveFailures = 0;
     this.consecutiveTrips = 0;
     this.state = 'CLOSED';
@@ -217,7 +220,7 @@ class CircuitBreaker {
   }
 
   recordFailure(statusOrReason, now = null, retryAfterHeader = null) {
-    let ts = Date.now();
+    let ts = this._now();
     let error = null;
     let effectiveRetryAfter = retryAfterHeader;
 
@@ -318,7 +321,7 @@ class CircuitBreaker {
 
   getRemainingCooldownMs(now = null) {
     if (this.state !== 'OPEN') return 0;
-    const ts = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+    const ts = (typeof now === 'number' && Number.isFinite(now)) ? now : this._now();
     if (this.openUntil > 0) {
       return Math.max(0, this.openUntil - ts);
     }
@@ -353,13 +356,11 @@ export const globalPinterestCircuitBreaker = new CircuitBreaker({
   maxCooldownMs: 300_000
 });
 
-export const globalPinterestAuthCircuitBreaker = new CircuitBreaker({
-  name: 'pinterest-www-auth',
-  host: 'www_auth',
-  failureThreshold: 3,
-  baseCooldownMs: 30_000,
-  maxCooldownMs: 300_000
-});
+export function createPinterestAuthCircuitBreaker(options = {}) {
+  return new CircuitBreaker({ name: 'pinterest-www-auth', host: 'www_auth', failureThreshold: 3, baseCooldownMs: 30_000, maxCooldownMs: 300_000, ...options });
+}
+
+export const globalPinterestAuthCircuitBreaker = createPinterestAuthCircuitBreaker();
 
 export const globalPidgetsCircuitBreaker = new CircuitBreaker({
   name: 'pinterest-pidgets',

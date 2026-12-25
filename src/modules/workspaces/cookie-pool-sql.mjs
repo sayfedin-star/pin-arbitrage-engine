@@ -11,7 +11,9 @@ import { normalizePinterestCookie } from '../../utils.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
-  computeWorkspaceZoneRoutingMode
+  DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE,
+  computeWorkspaceZoneRoutingMode,
+  normalizeAuthMaxShardsPerCookie
 } from './settings-helpers.mjs';
 import {
   aggregatePoolGuardTelemetry,
@@ -100,15 +102,16 @@ export function buildCookiePoolSummaryProjection(
   {
     workspaceId = DEFAULT_WORKSPACE_ID,
     guestOnlyDiscovery = false,
-    authMaxConcurrentShardsPerCookie = 4,
+    authMaxConcurrentShardsPerCookie = DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE,
     nowMs = Date.now()
   } = {}
 ) {
   const wid = parseStrictPositiveInt(workspaceId) || DEFAULT_WORKSPACE_ID;
   const agg = aggregatePoolGuardTelemetry(rows, { nowMs });
-  const maxShards = Number.isInteger(Number(authMaxConcurrentShardsPerCookie))
-    ? Math.min(20, Math.max(0, Number(authMaxConcurrentShardsPerCookie)))
-    : 4;
+  const maxShards = normalizeAuthMaxShardsPerCookie(
+    authMaxConcurrentShardsPerCookie,
+    DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE
+  );
   return {
     workspace_id: wid,
     has_cookie: agg.hasCookie,
@@ -338,7 +341,7 @@ export function orderPoolForShard(poolEntries, shardIndex = 0) {
 
 export async function fetchWorkspaceCookiePolicySql(sql, wid) {
   if (typeof sql !== 'function') {
-    return { guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: 4 };
+    return { guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE };
   }
   const rows = await sql`
     SELECT
@@ -351,8 +354,9 @@ export async function fetchWorkspaceCookiePolicySql(sql, wid) {
   const row = Array.isArray(rows) && rows[0] ? rows[0] : null;
   return {
     guest_only_discovery: Boolean(row?.guest_only_discovery === true),
-    auth_max_concurrent_shards_per_cookie: Number.isInteger(Number(row?.auth_max_concurrent_shards_per_cookie))
-      ? Math.min(20, Math.max(0, Number(row.auth_max_concurrent_shards_per_cookie)))
-      : 4
+    auth_max_concurrent_shards_per_cookie: normalizeAuthMaxShardsPerCookie(
+      row?.auth_max_concurrent_shards_per_cookie,
+      DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE
+    )
   };
 }

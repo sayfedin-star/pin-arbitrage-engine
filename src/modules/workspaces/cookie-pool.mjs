@@ -15,7 +15,7 @@ import {
   encryptSecret,
   decryptSecret
 } from '../../lib/secret-crypto.mjs';
-import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
+import { AUTH_MAX_SHARDS_PER_COOKIE_BOUNDS, DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE, DEFAULT_WORKSPACE_ID, normalizeAuthMaxShardsPerCookie, parsePositiveWorkspaceId } from './settings-helpers.mjs';
 import { buildPoolCookieSource, toAuthTsMs } from './auth-session-sql.mjs';
 import {
   computeCookieFingerprint,
@@ -139,7 +139,7 @@ export async function loadWorkspaceCookiePool(sql, workspaceId = DEFAULT_WORKSPA
   if (typeof sql !== 'function') {
     return {
       workspaceId: wid, cookies: [], decryptFailedCookies: [],
-      decryptFailedCount: 0, firstDecryptError: null, authMaxConcurrentShardsPerCookie: 4
+      decryptFailedCount: 0, firstDecryptError: null, authMaxConcurrentShardsPerCookie: DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE
     };
   }
   const [rows, policy] = await Promise.all([
@@ -163,7 +163,7 @@ export async function loadWorkspaceCookiePool(sql, workspaceId = DEFAULT_WORKSPA
   }
   return {
     workspaceId: wid, cookies, decryptFailedCookies, decryptFailedCount, firstDecryptError,
-    authMaxConcurrentShardsPerCookie: policy.auth_max_concurrent_shards_per_cookie
+    authMaxConcurrentShardsPerCookie: normalizeAuthMaxShardsPerCookie(policy.auth_max_concurrent_shards_per_cookie, DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE)
   };
 }
 
@@ -183,10 +183,10 @@ export async function getWorkspaceCookiePoolSummary(sql, workspaceId = DEFAULT_W
 }
 
 /**
- * Canonical cookie-aware shard cap (`K * M`):
- * - Pure Guest (`guestOnly === true`), `K = 0` (no healthy cookies), or `M = 0` (unlimited):
- *   preserves `plannedShards` untouched (e.g., `20/20` overnight Zone-B).
- * - Authenticated Zone-A (`K > 0, M > 0`): caps to `min(plannedShards, K * M)` (minimum `1`).
+ * Canonical cookie-aware shard cap (`Design Y`: `min(plannedShards, K * M)`, `M in [1..6]`):
+ * - Pure Guest (`guestOnly === true`) or `K = 0` (no healthy cookies): preserves `plannedShards` untouched.
+ * - Authenticated Zone-A (`K >= 1`): normalizes `M` into `[1..6]` (default `4`, never unlimited)
+ *   and caps to `Math.max(1, Math.min(plannedShards, K * M))`.
  */
 export function applyCookieAwareShardCap({
   plannedShards = 1,
@@ -213,14 +213,15 @@ export function applyCookieAwareShardCap({
     ?? workspaceSettings?.healthy_count
     ?? 0;
   const healthyCount = Number.isFinite(Number(rawK)) ? Math.max(0, Math.floor(Number(rawK))) : 0;
+  if (healthyCount <= 0) return base;
   const rawM = authMaxConcurrentShardsPerCookie
     ?? settingsOverrides?.auth_max_concurrent_shards_per_cookie
     ?? cookiePoolSummary?.auth_max_concurrent_shards_per_cookie
     ?? workspaceSettings?.auth_max_concurrent_shards_per_cookie
-    ?? 4;
-  const maxPerCookie = Number.isFinite(Number(rawM)) ? Math.max(0, Math.floor(Number(rawM))) : 4;
-  if (healthyCount <= 0 || maxPerCookie <= 0) return base;
-  return Math.max(1, Math.min(base, healthyCount * maxPerCookie));
+    ?? DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE;
+  const maxPerCookie = normalizeAuthMaxShardsPerCookie(rawM, DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE);
+  const [minPerCookieCap] = AUTH_MAX_SHARDS_PER_COOKIE_BOUNDS;
+  return Math.max(minPerCookieCap, Math.min(base, healthyCount * maxPerCookie));
 }
 
 /**

@@ -11,6 +11,7 @@ import { invalidateWorkspaceMutation } from './workspace-invalidation.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   DEFAULT_WORKSPACE_SETTINGS,
+  DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE,
   WORKSPACE_OPERATIONAL_DEFAULTS,
   parsePositiveWorkspaceId,
   normalizeWatchlistSweepInterval,
@@ -18,6 +19,7 @@ import {
   normalizeTaxonomyRefreshDays,
   normalizeTaxonomyScopeIncludeRelated,
   normalizeWorkspacePinGraphRules,
+  normalizeAuthMaxShardsPerCookie,
   assertWorkspaceSettingsPatchBounds
 } from './settings-helpers.mjs';
 import {
@@ -99,7 +101,10 @@ function projectWorkspaceSettingsRow(row, wid, fallback = null) {
     watchlist_full_sweep_enabled: pickBool('watchlist_full_sweep_enabled', true),
     watchlist_sweep_interval_days: normalizeWatchlistSweepInterval(row.watchlist_sweep_interval_days, fb.watchlist_sweep_interval_days ?? 7),
     watchlist_pins_auto_related_enabled: pickBool('watchlist_pins_auto_related_enabled', false),
-    auth_max_concurrent_shards_per_cookie: clampInt(row.auth_max_concurrent_shards_per_cookie, fb.auth_max_concurrent_shards_per_cookie ?? 4, 0, 20),
+    auth_max_concurrent_shards_per_cookie: normalizeAuthMaxShardsPerCookie(
+      row.auth_max_concurrent_shards_per_cookie,
+      fb.auth_max_concurrent_shards_per_cookie ?? DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE
+    ),
     retention_enabled: pickBool('retention_enabled', false),
     retention_days: clampInt(row.retention_days, fb.retention_days ?? 95, 30, 3650),
     capture_promoted_ads: pickBool('capture_promoted_ads', false),
@@ -162,7 +167,10 @@ export async function getWorkspaceSettingsBundle(
     selectWorkspaceCookiePoolRowsSql(sql, wid, { includeEnc: includeCookieEnc, enabledOnly: false })
   ]);
 
-  const maxShardsPerCookie = clampInt(row?.auth_max_concurrent_shards_per_cookie, 4, 0, 20);
+  const maxShardsPerCookie = normalizeAuthMaxShardsPerCookie(
+    row?.auth_max_concurrent_shards_per_cookie,
+    DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE
+  );
   const summaryRows = includeCookieEnc
     ? verifyWorkspaceCookiePoolRows(poolRows, wid, { env })
     : poolRows;
@@ -215,7 +223,10 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
   const watchlistFullSweepEnabled = parseOptionalBoolean(patch, 'watchlist_full_sweep_enabled', current.watchlist_full_sweep_enabled ?? true);
   const watchlistSweepIntervalDays = normalizeWatchlistSweepInterval(patch.watchlist_sweep_interval_days, current.watchlist_sweep_interval_days);
   const watchlistPinsAutoRelatedEnabled = parseOptionalBoolean(patch, 'watchlist_pins_auto_related_enabled', current.watchlist_pins_auto_related_enabled ?? false);
-  const authMaxConcurrentShardsPerCookie = pick(patch.auth_max_concurrent_shards_per_cookie, current.auth_max_concurrent_shards_per_cookie ?? 4);
+  const authMaxConcurrentShardsPerCookie = pick(
+    patch.auth_max_concurrent_shards_per_cookie,
+    current.auth_max_concurrent_shards_per_cookie ?? DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE
+  );
   const retentionEnabled = parseOptionalBoolean(patch, 'retention_enabled', current.retention_enabled ?? false);
   const retentionDays = pick(patch.retention_days, current.retention_days ?? 95);
   const capturePromotedAds = parseOptionalBoolean(patch, 'capture_promoted_ads', current.capture_promoted_ads ?? false);

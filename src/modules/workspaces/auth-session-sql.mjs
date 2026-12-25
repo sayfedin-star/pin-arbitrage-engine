@@ -12,6 +12,7 @@ import { redactSecrets } from '../../http/security-and-response.mjs';
 
 const AUTH_COOLDOWN_MIN_SEC = 60;
 const AUTH_COOLDOWN_MAX_SEC = 120;
+const AUTH_COOLDOWN_EXTENDED_MAX_SEC = 600;
 const DEFAULT_COOLDOWN_SEC = 90;
 const POOL_COOKIE_SOURCE_RE = /^workspace:([1-9]\d*):pool:([1-9]\d*)$/;
 
@@ -35,12 +36,15 @@ export function resolvePoolCookieId(cookieId = null, cookieSource = '') {
 export const isVaultSource = (src) => String(src || '').trim().startsWith('workspace:');
 
 function clampAuthInt(raw, fallback, min, max) {
+  if (raw === null || raw === undefined || raw === '') return fallback;
   const n = Number(raw);
   return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
 }
 
-export function clampCooldownSec(raw) {
-  return clampAuthInt(raw, DEFAULT_COOLDOWN_SEC, AUTH_COOLDOWN_MIN_SEC, AUTH_COOLDOWN_MAX_SEC);
+export function clampCooldownSec(raw, maxOrOpts = AUTH_COOLDOWN_MAX_SEC) {
+  const rawMax = (maxOrOpts && typeof maxOrOpts === 'object') ? maxOrOpts.maxCooldownSec : maxOrOpts;
+  const maxSec = clampAuthInt(rawMax, AUTH_COOLDOWN_MAX_SEC, AUTH_COOLDOWN_MIN_SEC, AUTH_COOLDOWN_EXTENDED_MAX_SEC);
+  return clampAuthInt(raw, DEFAULT_COOLDOWN_SEC, AUTH_COOLDOWN_MIN_SEC, maxSec);
 }
 
 export function toAuthTsMs(raw) {
@@ -360,12 +364,13 @@ export async function recordCooldownSql(sql, wid, {
   cookieSource = '',
   status = 429,
   retryAfterSec = DEFAULT_COOLDOWN_SEC,
+  maxCooldownSec = AUTH_COOLDOWN_MAX_SEC,
   reason = ''
 } = {}) {
   const safeWid = parseStrictPositiveInt(wid);
   const cid = resolvePoolCookieId(cookieId, cookieSource);
   if (typeof sql !== 'function' || !safeWid || !cid) return { ok: false, skipped: true };
-  const safeSec = clampCooldownSec(retryAfterSec);
+  const safeSec = clampCooldownSec(retryAfterSec, { maxCooldownSec });
   const safeStatus = clampAuthInt(status, 429, 400, 599);
   const safeReason = redactSecrets(String(reason || `HTTP_${safeStatus}_AUTH_COOLDOWN`)).slice(0, 128);
   try {

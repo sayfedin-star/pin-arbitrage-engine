@@ -204,6 +204,7 @@ export class NewbornCookieRouter {
         ? Boolean(options.allowGuestRetry)
         : Boolean(rule.allowGuestRetry);
       const authBreaker = this._resolveBreaker(u, true);
+      const poolCircuitBreaker = authBreaker === globalPinterestAuthCircuitBreaker ? undefined : authBreaker;
 
       const failoverOut = await this.poolSession.runWithCookieFailover(async (sel) => {
         if (sel?.cookieId != null) this.cookieId = sel.cookieId;
@@ -215,7 +216,7 @@ export class NewbornCookieRouter {
             allowGuestRetry: false,
             cookie: normalizePinterestCookie(sel.formattedCookie || sel.cookie, { authFlag: 1 }),
             timeoutMs: options.timeoutMs ?? this.timeoutMs,
-            circuitBreaker: authBreaker,
+            circuitBreaker: poolCircuitBreaker,
             aimdController: this.aimdController,
             dispatcher: this.dispatcher,
             fetchImpl: this._explicitFetchImpl,
@@ -240,7 +241,7 @@ export class NewbornCookieRouter {
         }
         if (res.status === 412) {
           this.telemetry.http412Fallbacks++;
-          if (sel.slot?.expired) {
+          if (sel.slot?.expired || sel.slot?.isEnabled === false || sel.slot?.degraded) {
             this.telemetry.cookieFailovers++;
             return { failover: true, res };
           }

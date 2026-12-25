@@ -19,6 +19,7 @@ const AUTH_STATE_CACHE_TTL_MS = 15_000;
 const UNHEALTHY_COOKIE_STATES = new Set(['expired', 'missing', 'decrypt_failed']);
 const PHASE1A_PRELOAD_CHUNK_SIZE = 500;
 const RFC4122_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const isAbortError = (err, sig) => Boolean(sig?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR');
 
 function chunkIntArray(list, size = PHASE1A_PRELOAD_CHUNK_SIZE) {
   const out = [];
@@ -28,12 +29,7 @@ function chunkIntArray(list, size = PHASE1A_PRELOAD_CHUNK_SIZE) {
 
 async function runChunkedFatalSafe(chunks, fn) {
   for (const chunk of chunks) {
-    try {
-      await fn(chunk);
-    } catch (err) {
-      if (isFatalPgSqlError(err)) throw err;
-      return false;
-    }
+    try { await fn(chunk); } catch (err) { if (isFatalPgSqlError(err)) throw err; return false; }
   }
   return true;
 }
@@ -246,20 +242,12 @@ export async function releaseKeywordCrawlLease(sql, kid, leaseToken, workspaceId
   const leaseSql = sql?.noRetry || sql;
   const cleanWid = toPositiveIntOrNull(workspaceId);
   if (typeof leaseSql !== 'function' || !kid || !leaseToken) return;
-  await withDbRetry(async () => {
-    await leaseSql`
-      UPDATE workspace_keywords
-      SET crawl_lease_token = NULL, crawl_lease_until = NULL, updated_at = NOW()
-      WHERE keyword_id = ${kid} AND crawl_lease_token = ${leaseToken}::uuid
-        AND (${cleanWid}::int IS NULL OR workspace_id = ${cleanWid});
-    `;
-  }, { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 2000 });
+  await withDbRetry(() => leaseSql`
+    UPDATE workspace_keywords SET crawl_lease_token = NULL, crawl_lease_until = NULL, updated_at = NOW()
+    WHERE keyword_id = ${kid} AND crawl_lease_token = ${leaseToken}::uuid AND (${cleanWid}::int IS NULL OR workspace_id = ${cleanWid});
+  `, { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 2000 });
 }
 
-/**
- * Resolves a Zone-A cookie strictly per workspace from `workspace_cookie_pool`
- * with a 15-second TTL guard check (`cookie_health`, `auth_cooldown_until`, `is_enabled`).
- */
 export async function resolveSerpCookieForKeyword(targetSql, keywordId, {
   explicitFolderId = null, explicitWorkspaceId = null, cookieCache = null,
   shardIndex = 0, nowMs = Date.now(), ttlMs = AUTH_STATE_CACHE_TTL_MS
@@ -308,23 +296,21 @@ export async function resolveSerpCookieForKeyword(targetSql, keywordId, {
 
 export function createPhase1AShardContextCache(sql, opts = {}) {
   const defaultShardIdx = opts.shardIndex ?? opts.workerIndex ?? (typeof process !== 'undefined' ? process.env?.WORKER_INDEX : null);
+  const rawTotal = opts.workerTotal ?? opts.activeShards ?? (typeof process !== 'undefined' ? process.env?.WORKER_TOTAL : null);
+  const activeShards = Math.max(1, Math.trunc(Number(rawTotal) || 1));
+  const fleetPacing = opts.fleetPacing !== undefined ? opts.fleetPacing : { enabled: true, activeShards, safeRpsPerCookie: 2.0 };
   return createShardWorkspaceContextCache(sql, {
-    env: typeof process !== 'undefined' ? process.env : null,
-    ...opts,
+    env: typeof process !== 'undefined' ? process.env : null, ...opts, fleetPacing,
     ...(defaultShardIdx !== null && defaultShardIdx !== undefined ? { shardIndex: defaultShardIdx } : {})
   });
 }
 
-/**
- * Shared Phase 1A SERP harvest executor across Modes A, B, and C.
- * Hoists per-workspace `{ wsSettings, resolvedCookie, authHooks }` once per shard via `shardContextCache`
- * and consumes batch-preloaded per-shard keyword metadata via `preloadedShardData`.
- */
 export async function runPhase1ASerpHarvestForKeyword(targetSql, keywordId, {
   cookie = null, explicitMaxSerpPins = null, leaseToken = null, crawlFn = crawlKeywordSERP,
   explicitFolderId = null, explicitWorkspaceId = null, cookieCache = null, shardContextCache = null,
-  preloadedShardData = null, resolveWorkspaceCookie = false, authLeaseMode = 'fleet', nowMs = Date.now()
+  preloadedShardData = null, resolveWorkspaceCookie = false, authLeaseMode = 'fleet', nowMs = Date.now(), signal = null
 } = {}) {
+  if (signal?.aborted) throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
   const fid = toPositiveIntOrNull(explicitFolderId);
   const kidNum = Number(keywordId);
   const hasPreloadedOwners = Boolean(preloadedShardData?.ownerWorkspacesReliable && preloadedShardData.ownerWorkspacesByKw?.has(kidNum));
@@ -334,14 +320,10 @@ export async function runPhase1ASerpHarvestForKeyword(targetSql, keywordId, {
   if (ownerWorkspaces.length === 0 && !hasPreloadedOwners) {
     ownerWorkspaces = await resolveKeywordOwnerWorkspaces(targetSql, keywordId, { explicitFolderId: fid, explicitWorkspaceId, activeOnly: false });
   }
-  if (ownerWorkspaces.length === 0) {
-    return { crawlRes: null, workspaceResults: [], dynamicMaxTopN: null, resolvedSerpQuota: explicitMaxSerpPins };
-  }
+  if (ownerWorkspaces.length === 0) return { crawlRes: null, workspaceResults: [], dynamicMaxTopN: null, resolvedSerpQuota: explicitMaxSerpPins };
 
   const workspaceResults = [];
-  let lastDynamicMaxTopN = null;
-  let lastResolvedSerpQuota = explicitMaxSerpPins;
-  let sharedGuestFetchResult = null;
+  let lastDynamicMaxTopN = null, lastResolvedSerpQuota = explicitMaxSerpPins, sharedGuestFetchResult = null;
   if (ownerWorkspaces.length > 1 && crawlFn === crawlKeywordSERP && typeof targetSql === 'function') {
     try {
       let kwText = ownerWorkspaces.map((w) => preloadedShardData?.crawlContextByWsKw?.get(`${w}:${kidNum}`)?.keyword).find(Boolean) || '';
@@ -352,21 +334,20 @@ export async function runPhase1ASerpHarvestForKeyword(targetSql, keywordId, {
       if (kwText) {
         sharedGuestFetchResult = await fetchSerpSearchPages({
           query: encodeURIComponent(kwText), rawCookie: '', mode: 'guest',
-          targetCount: explicitMaxSerpPins || 25, skipTopEnrich: true
+          targetCount: explicitMaxSerpPins || 25, skipTopEnrich: true, ...(signal ? { signal } : {})
         });
       }
     } catch (err) {
-      if (isFatalPgSqlError(err)) throw err;
+      if (isFatalPgSqlError(err) || isAbortError(err, signal)) throw err;
       sharedGuestFetchResult = null;
     }
   }
 
   for (const wid of ownerWorkspaces) {
+    if (signal?.aborted) throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
     const wsKwKey = `${wid}:${kidNum}`;
     const dynamicMaxTopN = explicitMaxSerpPins === null
-      ? (preloadedShardData?.maxTopNReliable
-          ? (preloadedShardData.maxSerpTopNByWsKw?.get(wsKwKey) ?? null)
-          : await resolveKeywordMaxSerpTopN(targetSql, keywordId, { min: 5, max: 50, workspaceId: wid }))
+      ? (preloadedShardData?.maxTopNReliable ? (preloadedShardData.maxSerpTopNByWsKw?.get(wsKwKey) ?? null) : await resolveKeywordMaxSerpTopN(targetSql, keywordId, { min: 5, max: 50, workspaceId: wid }))
       : null;
     const resolvedSerpQuota = explicitMaxSerpPins !== null ? explicitMaxSerpPins : dynamicMaxTopN;
     lastDynamicMaxTopN = dynamicMaxTopN;
@@ -376,16 +357,12 @@ export async function runPhase1ASerpHarvestForKeyword(targetSql, keywordId, {
     const hasCallerCookieOverride = cookie !== null && cookie !== undefined && !resolveWorkspaceCookie;
     let effectiveCookie = '', effectiveCookieId = null, effectiveCookieSource = '';
     if (hasCallerCookieOverride) {
-      effectiveCookie = String(cookie).trim();
-      effectiveCookieSource = 'override';
+      effectiveCookie = String(cookie).trim(); effectiveCookieSource = 'override';
     } else if (hoistedCtx) {
-      effectiveCookieId = hoistedCtx.resolvedCookie?.cookieId ?? null;
-      effectiveCookieSource = hoistedCtx.cookieSource || '';
+      effectiveCookieId = hoistedCtx.resolvedCookie?.cookieId ?? null; effectiveCookieSource = hoistedCtx.cookieSource || '';
     } else {
       const cookieResolution = await resolveSerpCookieForKeyword(targetSql, keywordId, { explicitFolderId: fid, explicitWorkspaceId: wid, cookieCache, nowMs });
-      effectiveCookie = cookieResolution.cookie || '';
-      effectiveCookieId = cookieResolution.cookieId ?? null;
-      effectiveCookieSource = cookieResolution.cookieSource || '';
+      effectiveCookie = cookieResolution.cookie || ''; effectiveCookieId = cookieResolution.cookieId ?? null; effectiveCookieSource = cookieResolution.cookieSource || '';
     }
 
     const canReuseSharedGuest = Boolean(sharedGuestFetchResult) && (resolvedSerpQuota === null || resolvedSerpQuota <= 25);
@@ -405,6 +382,7 @@ export async function runPhase1ASerpHarvestForKeyword(targetSql, keywordId, {
       ...(fid !== null ? { folderId: fid } : {}),
       ...(resolvedSerpQuota !== null ? { max_serp_pins: resolvedSerpQuota } : {}),
       ...(canReuseSharedGuest ? { sharedGuestFetchResult } : {}),
+      ...(signal ? { signal } : {}),
       authLeaseMode, skip_top_enrich: true, force: true,
       ...(leaseToken ? { lease_token: leaseToken } : {})
     });

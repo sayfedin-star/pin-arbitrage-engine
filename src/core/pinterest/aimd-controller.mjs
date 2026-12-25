@@ -24,7 +24,7 @@ const WIDGETS_P95_RECOVER_MS = 800;
 const DEFAULT_HOST_PROFILES = Object.freeze({
   'widgets.pinterest.com': Object.freeze({ start: 2, min: 1, max: 2 }),
   'www.pinterest.com': Object.freeze({ start: 4, min: 1, max: 8 }),
-  www_auth: Object.freeze({ start: 2, min: 1, max: 3 }),
+  www_auth: Object.freeze({ start: 1, min: 1, max: 1 }),
   'trends.pinterest.com': Object.freeze({ start: 2, min: 1, max: 4 }),
   'api.pinterest.com': Object.freeze({ start: 2, min: 1, max: 4 })
 });
@@ -333,6 +333,7 @@ class AimdConcurrencyController {
   }
 
   async paceHostRequest(laneOrUrl, {
+    pacingKey = null,
     minMs = undefined,
     maxMs = undefined,
     signal = null,
@@ -347,8 +348,9 @@ class AimdConcurrencyController {
     if (signal?.aborted) {
       throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
     }
-    const effMin = minMs !== undefined ? Number(minMs) : range.minMs;
-    const effMax = maxMs !== undefined ? Number(maxMs) : range.maxMs;
+    const slotKey = typeof pacingKey === 'string' && pacingKey.trim() ? pacingKey.trim() : host;
+    const effMin = minMs !== undefined && Number.isFinite(Number(minMs)) ? Number(minMs) : range.minMs;
+    const effMax = maxMs !== undefined && Number.isFinite(Number(maxMs)) ? Number(maxMs) : range.maxMs;
     const low = Math.max(0, Math.min(effMin, effMax));
     const high = Math.max(low, Math.max(effMin, effMax));
     const effRandom = typeof randomFn === 'function' ? randomFn : this._randomFn;
@@ -358,18 +360,19 @@ class AimdConcurrencyController {
 
     const effNow = typeof nowFn === 'function' ? nowFn : this._nowFn;
     const now = Number(effNow());
-    const prevSlot = this._nextSlotMs.get(host) || 0;
+    const prevSlot = this._nextSlotMs.get(slotKey) || 0;
     const waitMs = Math.max(0, prevSlot - now);
-    this._nextSlotMs.set(host, Math.max(now, prevSlot) + intervalMs);
+    this._nextSlotMs.set(slotKey, Math.max(now, prevSlot) + intervalMs);
+    if (this._nextSlotMs.size > 64) {
+      for (const [k, ts] of this._nextSlotMs.entries()) if (ts <= now && k !== slotKey) this._nextSlotMs.delete(k);
+    }
 
     if (waitMs > 0) {
       const effSleep = typeof sleepFn === 'function' ? sleepFn : this._sleepFn;
       if (typeof effSleep === 'function') {
         await effSleep(waitMs, signal);
       } else {
-        const allowWallClockSleep = host === 'www_auth'
-          ? true
-          : Boolean(enableHostPacing !== undefined ? enableHostPacing : this.enableHostPacing);
+        const allowWallClockSleep = Boolean(enableHostPacing !== undefined ? enableHostPacing : this.enableHostPacing);
         if (allowWallClockSleep) {
           await sleepAbortable(waitMs, signal);
         }
@@ -387,7 +390,14 @@ class AimdConcurrencyController {
     if (!urlOrHost) {
       this._nextSlotMs.clear();
     } else {
-      this._nextSlotMs.delete(this.resolveHost(urlOrHost));
+      const rawKey = typeof urlOrHost === 'string' ? urlOrHost.trim() : '';
+      const host = this.resolveHost(urlOrHost);
+      this._nextSlotMs.delete(host);
+      if (rawKey) this._nextSlotMs.delete(rawKey);
+      const prefix = `${host}:`;
+      for (const key of Array.from(this._nextSlotMs.keys())) {
+        if (key.startsWith(prefix)) this._nextSlotMs.delete(key);
+      }
     }
     const targets = urlOrHost ? [this._getState(urlOrHost)] : Array.from(this._states.values());
     for (const state of targets) {

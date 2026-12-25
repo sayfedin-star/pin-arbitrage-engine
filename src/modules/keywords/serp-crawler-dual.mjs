@@ -7,6 +7,7 @@
 
 import { parseJsonObject } from '../../utils.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { CircuitBreakerOpenError } from '../../core/pinterest/client.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { effectiveSerpTopNSql } from '../../lib/sql-guards.mjs';
 import { isPgProgrammingError } from './trends-cache.mjs';
@@ -17,6 +18,9 @@ import {
   extractGuestOrganicCandidates,
   resolveGuestCandidatesWithMultiSignal
 } from './serp-guest-resolver.mjs';
+
+const isAbortError = (err, sig) => Boolean(sig?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR');
+const isCircuitBreakerOpenError = (err) => Boolean(err?.code === 'CIRCUIT_BREAKER_OPEN' || err instanceof CircuitBreakerOpenError);
 
 export function parseCrawlSerpArgs(optionsOrCookie = {}, maybeOptions = {}) {
   let explicitCookie = undefined;
@@ -166,7 +170,8 @@ export function computeDualSerpEvictionThresholds({
 export function evaluateSerpSideCompletion({
   passSucceeded = false, organicCount = 0, maxObservedRank = null, effectiveTarget = 25,
   priorCount = 0, expectedCount = 25, minRequiredForEviction = 5,
-  hasMore = false, paginationAbortedByHttp = false, promotedObservedCount = 0
+  hasMore = false, paginationAbortedByHttp = false, emptyPageOnContinuation = false,
+  promotedObservedCount = 0, peerOrganicCount = null
 } = {}) {
   const safeTarget = Math.max(1, Math.round(Number(effectiveTarget) || 25));
   const safePrior = Math.max(0, Math.round(Number(priorCount) || 0));
@@ -175,6 +180,8 @@ export function evaluateSerpSideCompletion({
   const safeMinRequired = Math.max(1, Math.round(Number(minRequiredForEviction) || coldFloor));
   const safeOrganic = Math.max(0, Math.round(Number(organicCount) || 0));
   const safePromoted = Math.max(0, Math.round(Number(promotedObservedCount) || 0));
+  const rawPeer = peerOrganicCount == null ? null : Number(peerOrganicCount);
+  const safePeerOrganic = rawPeer !== null && Number.isFinite(rawPeer) && rawPeer > 0 ? Math.round(rawPeer) : 0;
   const rawMaxRank = maxObservedRank == null ? safeOrganic : Number(maxObservedRank);
   const safeMaxObservedRank = Math.min(safeTarget, Number.isFinite(rawMaxRank) && rawMaxRank >= 0 ? Math.round(rawMaxRank) : safeOrganic);
   const moreAvailable = Boolean(hasMore);
@@ -185,6 +192,14 @@ export function evaluateSerpSideCompletion({
 
   if (!passSucceeded) return out(false, false, false, safeMinRequired);
   if (paginationAbortedByHttp) return out(true, false, cutoffTruncated, safeMinRequired);
+  if (emptyPageOnContinuation && safeOrganic < safeTarget) {
+    const peerCorroboratedEnd = safePeerOrganic >= Math.max(coldFloor, safeOrganic - 2) && safePeerOrganic <= safeOrganic + 2;
+    const hasTruncationEvidence = Boolean(
+      safePeerOrganic >= Math.max(10, safeOrganic + 5)
+      || (!peerCorroboratedEnd && (safeOrganic < safeMinRequired || safePrior > safeOrganic))
+    );
+    if (hasTruncationEvidence) return out(true, false, true, safeMinRequired);
+  }
   if (safeOrganic >= safeMinRequired) return out(false, true, cutoffTruncated, safeMinRequired);
   if (cutoffTruncated && safePromoted > 0 && safeOrganic >= coldFloor) return out(false, true, true, coldFloor);
   const endOfFeedMin = safePrior === 0 ? coldFloor : Math.min(safeMinRequired, Math.max(coldFloor, Math.floor(safeExpected * 0.40)));
@@ -214,7 +229,7 @@ export async function executeDualSerpPasses(sql, {
   excludePromoted, excludeBoardsAndSuggestions, excludeIgnoredPins, ignoredPinSet,
   skipTopEnrich = false, skipGuestPass = false, sharedGuestFetchResult = null,
   authHooks: hoistedAuthHooks = null, poolSession = null, env = null, shardIndex = null,
-  prefetchTasks = null, onHeartbeat = null
+  prefetchTasks = null, onHeartbeat = null, signal = null
 }) {
   let authFetchRes = null, authPassAttempted = false, authPassSucceeded = false, authLeaseReason = null;
   const authBusyDegraded = false;
@@ -225,13 +240,23 @@ export async function executeDualSerpPasses(sql, {
   const effectiveCookieSource = cookieSource !== undefined ? String(cookieSource || '').trim() : '';
 
   let guestFetchRes = sharedGuestFetchResult || null, guestPassSucceeded = false, guestFetchErr = null;
+  let cachedGuestExtracted = null;
+  const getGuestExtracted = () => {
+    if (!cachedGuestExtracted) {
+      cachedGuestExtracted = guestFetchRes
+        ? extractGuestOrganicCandidates(guestFetchRes.rawResults || [], {
+            targetCount, excludeBoardsAndSuggestions, excludePromoted, excludeIgnoredPins, ignoredPinSet, keywordText
+          })
+        : { candidates: [], e1TokenCount: 0 };
+    }
+    return cachedGuestExtracted;
+  };
   const guestTask = (!skipGuestPass && !guestFetchRes)
     ? fetchSerpSearchPages({
-        query, rawCookie: '', mode: 'guest', targetCount,
-        maxPages: defaultMaxPages,
-        excludePromoted, excludeBoardsAndSuggestions, excludeIgnoredPins, ignoredPinSet, skipTopEnrich, onHeartbeat
+        query, rawCookie: '', mode: 'guest', targetCount, maxPages: defaultMaxPages,
+        excludePromoted, excludeBoardsAndSuggestions, excludeIgnoredPins, ignoredPinSet, skipTopEnrich, onHeartbeat, signal
       }).then((res) => { guestFetchRes = res; }).catch((guestErr) => {
-        if (isFatalPgSqlError(guestErr)) throw guestErr;
+        if (isFatalPgSqlError(guestErr) || isAbortError(guestErr, signal)) throw guestErr;
         guestFetchErr = guestErr;
         console.warn(`[crawlKeywordSERP] Guest pass warning for keyword ${keywordId}:`, guestErr?.message || guestErr);
       })
@@ -239,35 +264,54 @@ export async function executeDualSerpPasses(sql, {
 
   const runAuthBurst = async ({
     rawCookie: activeRawCookie = rawCookie, cookieId: activeCookieId = cookieId,
-    cookieSource: activeCookieSource = effectiveCookieSource, authHooks, markExpired
+    cookieSource: activeCookieSource = effectiveCookieSource, authHooks, markExpired,
+    poolSession: activePoolSession = poolSession
   }) => {
+    authPassSucceeded = false;
     try {
       authFetchRes = await fetchSerpSearchPages({
         query, rawCookie: activeRawCookie, mode: 'auth', workspaceId,
         cookieId: activeCookieId, cookieSource: activeCookieSource, targetCount, maxPages: strictMaxPages,
-        excludePromoted, excludeBoardsAndSuggestions, excludeIgnoredPins, ignoredPinSet, skipTopEnrich, onHeartbeat, authHooks
+        excludePromoted, excludeBoardsAndSuggestions, excludeIgnoredPins, ignoredPinSet, skipTopEnrich, onHeartbeat, authHooks, signal
       });
+      if (authFetchRes.authLocalBlocked) {
+        return { failover: true, localAuthBlocked: true, status: authFetchRes.authLocalBlockStatus || 429, reason: authFetchRes.authLocalBlockReason || 'AUTH_COOKIE_UNAVAILABLE' };
+      }
       if (authFetchRes.authExpired) {
         if (typeof markExpired === 'function' && !authHooks?.getState?.()?.expiredPersisted) {
           await markExpired(authFetchRes.authExpiredReason || 'Session cookie expired');
         }
         return { failover: true };
       }
+      if (authFetchRes.circuitBreakerOpen) return { failover: true, circuitBreakerOpen: true };
       if (authFetchRes.authRateLimited) {
         if (!authFetchRes.authHooksHandled && authHooks?.onAuthCooldown) {
           await authHooks.onAuthCooldown({
             status: authFetchRes.authRateLimitStatus || 429,
             retryAfterSec: authFetchRes.authRetryAfterSec || 90,
-            retryAfter: authFetchRes.authRetryAfterHeader,
-            reason: 'serp_auth_rate_limit'
+            retryAfter: authFetchRes.authRetryAfterHeader, reason: 'serp_auth_rate_limit'
           });
         }
         return { failover: true };
       }
-      if (authFetchRes.organicPinsCollected > 0) authPassSucceeded = true;
+      if (authFetchRes.organicPinsCollected > 0) {
+        authPassSucceeded = true;
+        await activePoolSession?.recordSerpGuestOracleOutcome?.({
+          cookieId: activeCookieId, authOrganic: authFetchRes.organicPinsCollected, guestOrganic: 0
+        });
+      } else if (typeof activePoolSession?.recordSerpGuestOracleOutcome === 'function') {
+        await guestTask;
+        const guestOrganic = getGuestExtracted().candidates.length;
+        const oracleRes = await activePoolSession.recordSerpGuestOracleOutcome({
+          cookieId: activeCookieId, authOrganic: 0, guestOrganic
+        });
+        if (oracleRes?.failover === true) return { failover: true };
+      }
       return { failover: false };
     } catch (authErr) {
-      if (isFatalPgSqlError(authErr)) throw authErr;
+      if (isFatalPgSqlError(authErr) || isAbortError(authErr, signal)) throw authErr;
+      if (authErr?.code === 'AUTH_COOKIE_UNAVAILABLE') return { failover: true, status: authErr.status || 429 };
+      if (isCircuitBreakerOpenError(authErr)) return { failover: true, circuitBreakerOpen: true };
       const errStatus = Number(authErr?.httpStatus ?? authErr?.status ?? 0);
       if ((errStatus === 429 || errStatus === 403) && !authErr?._authCooldownRecorded && authHooks?.onAuthCooldown) {
         if (authErr && typeof authErr === 'object') authErr._authCooldownRecorded = true;
@@ -288,7 +332,7 @@ export async function executeDualSerpPasses(sql, {
         authPassAttempted = true;
         return executeZoneASerpAuthBurst(sql, {
           workspaceId, keywordId, cookieId, cookieSource: effectiveCookieSource,
-          rawCookie, hoistedAuthHooks, poolSession, env, shardIndex, runBurstFn: runAuthBurst
+          rawCookie, hoistedAuthHooks, poolSession, env, shardIndex, signal, runBurstFn: runAuthBurst
         }).then((out) => { authLeaseReason = out?.authLeaseReason || null; });
       })()
     : Promise.resolve();
@@ -298,28 +342,13 @@ export async function executeDualSerpPasses(sql, {
     : [];
   const settled = await Promise.allSettled([guestTask, authTask, ...extraTasks]);
   for (const s of settled) {
-    if (s.status === 'rejected' && isFatalPgSqlError(s.reason)) throw s.reason;
+    if (s.status === 'rejected' && (isFatalPgSqlError(s.reason) || isAbortError(s.reason, signal))) throw s.reason;
   }
   const prefetchResults = settled.slice(2).map((s) => (s.status === 'fulfilled' ? s.value : null));
-
-  if (guestFetchErr && !authPassSucceeded) {
-    throw guestFetchErr;
-  }
+  if (guestFetchErr && !authPassSucceeded) throw guestFetchErr;
 
   const authSignatureDict = buildAuthSignatureDictionary(authFetchRes?.rawResults || []);
-  const {
-    candidates: guestCandidates,
-    e1TokenCount: guestE1Count
-  } = guestFetchRes
-    ? extractGuestOrganicCandidates(guestFetchRes.rawResults || [], {
-        targetCount,
-        excludeBoardsAndSuggestions,
-        excludePromoted,
-        excludeIgnoredPins,
-        ignoredPinSet,
-        keywordText
-      })
-    : { candidates: [], e1TokenCount: 0 };
+  const { candidates: guestCandidates, e1TokenCount: guestE1Count } = getGuestExtracted();
 
   const guestResolution = guestCandidates.length > 0
     ? await resolveGuestCandidatesWithMultiSignal(sql, {

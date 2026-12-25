@@ -8,6 +8,7 @@
  */
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { CircuitBreakerOpenError } from '../../core/pinterest/client.mjs';
 import {
   WORKSPACE_OPERATIONAL_DEFAULTS,
   getWorkspaceSettingsBundle,
@@ -24,6 +25,8 @@ import {
 import { readStandaloneSerp412Count, writeStandaloneSerp412Count } from './serp-crawler-fetch.mjs';
 
 const AUTH_GUARD_TTL_MS = 15_000;
+const isAbortError = (err, sig) => Boolean(sig?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR');
+const isCircuitBreakerOpenError = (err) => Boolean(err?.code === 'CIRCUIT_BREAKER_OPEN' || err instanceof CircuitBreakerOpenError);
 
 function isHoistedAuthHooks(hooks) {
   return Boolean(
@@ -75,7 +78,8 @@ export function resolveEffectiveCapsuleMode(explicitMode) {
 export function createShardWorkspaceContextCache(sql, {
   env = null,
   guardTtlMs = AUTH_GUARD_TTL_MS,
-  shardIndex = null
+  shardIndex = null,
+  fleetPacing = null
 } = {}) {
   const entries = new Map();
   const inflight = new Map();
@@ -100,7 +104,8 @@ export function createShardWorkspaceContextCache(sql, {
         workspaceId: wid,
         cookies: pool.cookies,
         shardIndex: effectiveShardIndex,
-        guardTtlMs: safeTtlMs
+        guardTtlMs: safeTtlMs,
+        ...(fleetPacing ? { fleetPacing } : {})
       });
       const primarySel = poolSession.size > 0
         ? await poolSession.selectActiveCookie({ allowSleepWhenAllCooling: false })
@@ -201,8 +206,11 @@ export async function executeZoneASerpAuthBurst(sql, {
   poolSession = null,
   env = null,
   shardIndex = null,
+  fleetPacing = null,
+  signal = null,
   runBurstFn
 }) {
+  if (signal?.aborted) throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
   let authLeaseReason = null;
 
   const execViaPoolSession = async (session) => {
@@ -213,10 +221,13 @@ export async function executeZoneASerpAuthBurst(sql, {
           cookieId: sel.cookieId,
           cookieSource: sel.cookieSource,
           authHooks: sel.authHooks,
+          poolSession: session,
           markExpired: (reason) => sel.authHooks.onAuthExpired({ status: 401, reason })
         });
       } catch (authErr) {
-        if (isFatalPgSqlError(authErr)) throw authErr;
+        if (isFatalPgSqlError(authErr) || isAbortError(authErr, signal)) throw authErr;
+        if (authErr?.code === 'AUTH_COOKIE_UNAVAILABLE') return { failover: true, status: authErr.status || 429 };
+        if (isCircuitBreakerOpenError(authErr)) return { failover: true, circuitBreakerOpen: true };
         const errStatus = Number(authErr?.httpStatus ?? authErr?.status ?? 0);
         if ((errStatus === 429 || errStatus === 403) && !authErr?._authCooldownRecorded) {
           if (authErr && typeof authErr === 'object') authErr._authCooldownRecorded = true;
@@ -231,9 +242,14 @@ export async function executeZoneASerpAuthBurst(sql, {
         console.warn(`[crawlKeywordSERP] Auth pass warning for keyword ${keywordId} cookie=${sel.cookieId} (degrading/failing over):`, authErr?.message || authErr);
         return { failover: false };
       }
-    }, { allowSleepWhenAllCooling: true });
+    }, { allowSleepWhenAllCooling: true, ...(signal ? { signal } : {}) });
+    if (signal?.aborted || out.aborted || out.reason === 'aborted') {
+      throw signal?.reason || new DOMException('The operation was aborted.', 'AbortError');
+    }
     if (!out.ok) {
-      authLeaseReason = out.allCooling ? 'cooldown_active' : (out.reason || 'cookie_unhealthy');
+      authLeaseReason = out.allCooling
+        ? 'cooldown_active'
+        : (out.lastResult?.circuitBreakerOpen ? 'circuit_breaker_open' : (out.reason || 'cookie_unhealthy'));
     }
     return { authLeaseReason };
   };
@@ -249,15 +265,21 @@ export async function executeZoneASerpAuthBurst(sql, {
       return { authLeaseReason };
     }
     try {
-      await runBurstFn({
+      const burstOut = await runBurstFn({
         rawCookie,
         cookieId,
         cookieSource,
         authHooks: hoistedAuthHooks,
         markExpired: (reason) => hoistedAuthHooks.onAuthExpired?.({ status: 401, reason })
       });
+      if (burstOut?.circuitBreakerOpen) authLeaseReason = 'circuit_breaker_open';
+      else if (burstOut?.localAuthBlocked) authLeaseReason = burstOut.status === 429 ? 'cooldown_active' : 'cookie_unhealthy';
     } catch (authErr) {
-      if (isFatalPgSqlError(authErr)) throw authErr;
+      if (isFatalPgSqlError(authErr) || isAbortError(authErr, signal)) throw authErr;
+      if (isCircuitBreakerOpenError(authErr)) {
+        authLeaseReason = 'circuit_breaker_open';
+        return { authLeaseReason };
+      }
       const errStatus = Number(authErr?.httpStatus ?? authErr?.status ?? 0);
       if ((errStatus === 429 || errStatus === 403) && !authErr?._authCooldownRecorded) {
         if (authErr && typeof authErr === 'object') authErr._authCooldownRecorded = true;
@@ -283,7 +305,8 @@ export async function executeZoneASerpAuthBurst(sql, {
           workspaceId,
           cookies: pool.cookies,
           shardIndex: resolveShardIndex(shardIndex),
-          guardTtlMs: AUTH_GUARD_TTL_MS
+          guardTtlMs: AUTH_GUARD_TTL_MS,
+          ...(fleetPacing ? { fleetPacing } : {})
         });
         try {
           return await execViaPoolSession(localSession);
@@ -299,19 +322,28 @@ export async function executeZoneASerpAuthBurst(sql, {
       sessionOut = await runWorkspaceAuthSession(
         sql,
         workspaceId,
-        async ({ authHooks, markExpired, cookieId: cid, cookieSource: csrc }) => runBurstFn({
-          rawCookie,
-          cookieId: cid ?? cookieId,
-          cookieSource: csrc || cookieSource,
-          authHooks,
-          markExpired
-        }),
+        async ({ authHooks, markExpired, cookieId: cid, cookieSource: csrc }) => {
+          try {
+            return await runBurstFn({
+              rawCookie,
+              cookieId: cid ?? cookieId,
+              cookieSource: csrc || cookieSource,
+              authHooks,
+              markExpired
+            });
+          } catch (burstErr) {
+            if (isFatalPgSqlError(burstErr) || isAbortError(burstErr, signal)) throw burstErr;
+            if (isCircuitBreakerOpenError(burstErr)) return { circuitBreakerOpen: true };
+            throw burstErr;
+          }
+        },
         { cookieId, cookieSource, authState: standaloneState }
       );
     } finally {
       writeStandaloneSerp412Count(standaloneKey, standaloneState.degraded ? 0 : standaloneState.consecutive412Count);
     }
-    if (sessionOut && sessionOut.blocked) authLeaseReason = sessionOut.reason || 'auth_blocked';
+    if (sessionOut?.circuitBreakerOpen) authLeaseReason = 'circuit_breaker_open';
+    else if (sessionOut && sessionOut.blocked) authLeaseReason = sessionOut.reason || 'auth_blocked';
     return { authLeaseReason };
   }
 
@@ -319,26 +351,32 @@ export async function executeZoneASerpAuthBurst(sql, {
   const standaloneState = { consecutive412Count: readStandaloneSerp412Count(standaloneKey) };
   const authHooks = createWorkspacePinterestAuthHooks({ sql, workspaceId, cookieId, cookieSource, authState: standaloneState });
   try {
-    await runBurstFn({
+    const burstOut = await runBurstFn({
       rawCookie,
       cookieId,
       cookieSource,
       authHooks,
       markExpired: (reason) => authHooks.onAuthExpired?.({ status: 401, reason })
     });
+    if (burstOut?.circuitBreakerOpen) authLeaseReason = 'circuit_breaker_open';
+    else if (burstOut?.localAuthBlocked) authLeaseReason = burstOut.status === 429 ? 'cooldown_active' : 'cookie_unhealthy';
   } catch (authErr) {
-    if (isFatalPgSqlError(authErr)) throw authErr;
-    const errStatus = Number(authErr?.httpStatus ?? authErr?.status ?? 0);
-    if ((errStatus === 429 && authErr?.retryAfter) || errStatus === 403) {
-      await recordWorkspaceAuthCooldown(sql, workspaceId, {
-        cookieId,
-        cookieSource,
-        status: errStatus,
-        retryAfterSec: authErr.retryAfterSec || 90,
-        reason: 'serp_auth_rate_limit'
-      });
+    if (isFatalPgSqlError(authErr) || isAbortError(authErr, signal)) throw authErr;
+    if (isCircuitBreakerOpenError(authErr)) {
+      authLeaseReason = 'circuit_breaker_open';
+    } else {
+      const errStatus = Number(authErr?.httpStatus ?? authErr?.status ?? 0);
+      if ((errStatus === 429 && authErr?.retryAfter) || errStatus === 403) {
+        await recordWorkspaceAuthCooldown(sql, workspaceId, {
+          cookieId,
+          cookieSource,
+          status: errStatus,
+          retryAfterSec: authErr.retryAfterSec || 90,
+          reason: 'serp_auth_rate_limit'
+        });
+      }
+      console.warn(`[crawlKeywordSERP] Auth pass warning for keyword ${keywordId} (degrading to Guest pass):`, authErr?.message || authErr);
     }
-    console.warn(`[crawlKeywordSERP] Auth pass warning for keyword ${keywordId} (degrading to Guest pass):`, authErr?.message || authErr);
   } finally {
     writeStandaloneSerp412Count(standaloneKey, standaloneState.degraded ? 0 : standaloneState.consecutive412Count);
     await authHooks.flushTelemetry();

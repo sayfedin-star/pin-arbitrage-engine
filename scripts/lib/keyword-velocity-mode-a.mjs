@@ -188,35 +188,33 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     ? clampInt(rawPhase1aWall, PHASE1A_SOFT_WALL_CLOCK_MS, 0, 120 * 60 * 1000) : PHASE1A_SOFT_WALL_CLOCK_MS;
 
   if (runPhase1A && enableSerpHarvest && mySerpKeywordIds.length > 0 && !signal?.aborted) {
-    if (workerTotal > 1 && workerIndex > 0 && !isTestEnv()) await sleepAbortable(Math.min(15000, workerIndex * 750), signal);
-    if (!signal?.aborted) {
-      console.log(`[Phase 1A] Worker ${workerIndex + 1}/${workerTotal}: Harvesting Dual-SERP for ${mySerpKeywordIds.length} assigned keywords (soft wall-clock=${Math.round(phase1aSoftWallMs / 60000)}m)...`);
-      const phase1aCtrl = new AbortController();
-      const onParentAbort = () => phase1aCtrl.abort(signal?.reason);
-      if (signal) signal.addEventListener('abort', onParentAbort, { once: true });
-      let phase1aTimer = null;
-      if (phase1aSoftWallMs > 0) {
-        phase1aTimer = setTimeout(() => {
-          phase1aSoftWallClockHit = true;
-          console.warn(`[Phase 1A] Worker ${workerIndex + 1}/${workerTotal}: Soft wall-clock budget (${Math.round(phase1aSoftWallMs / 60000)}m) reached — stopping new SERP harvests cleanly.`);
-          phase1aCtrl.abort(new Error('Phase 1A soft wall-clock budget reached'));
-        }, phase1aSoftWallMs);
-        if (typeof phase1aTimer.unref === 'function') phase1aTimer.unref();
+    console.log(`[Phase 1A] Worker ${workerIndex + 1}/${workerTotal}: Harvesting Dual-SERP for ${mySerpKeywordIds.length} assigned keywords (soft wall-clock=${Math.round(phase1aSoftWallMs / 60000)}m)...`);
+    const phase1aCtrl = new AbortController();
+    const onParentAbort = () => phase1aCtrl.abort(signal?.reason);
+    if (signal) signal.addEventListener('abort', onParentAbort, { once: true });
+    let phase1aTimer = null;
+    if (phase1aSoftWallMs > 0) {
+      phase1aTimer = setTimeout(() => {
+        phase1aSoftWallClockHit = true;
+        console.warn(`[Phase 1A] Worker ${workerIndex + 1}/${workerTotal}: Soft wall-clock budget (${Math.round(phase1aSoftWallMs / 60000)}m) reached — stopping new SERP harvests cleanly.`);
+        phase1aCtrl.abort(new Error('Phase 1A soft wall-clock budget reached'));
+      }, phase1aSoftWallMs);
+      if (typeof phase1aTimer.unref === 'function') phase1aTimer.unref();
+    }
+    try {
+      const batchRes = await runPhase1ASerpBatch(sql, mySerpKeywordIds, {
+        concurrency: 2, cookie, explicitMaxSerpPins,
+        explicitWorkspaceId: workspaceIdInput, redactCtx: { keywords: commaTargets },
+        signal: phase1aCtrl.signal, workerIndex, workerTotal
+      });
+      phase1aSuccessCount = Number(batchRes?.serpSuccessCount || 0);
+      if (batchRes.allFailed && !phase1aSoftWallClockHit) {
+        phase1aTotalFailureA = true;
+        console.error(`[Phase 1A Error] All ${batchRes.serpErrorCount} assigned keyword SERP harvests failed on worker ${workerIndex + 1}/${workerTotal}.`);
       }
-      try {
-        const batchRes = await runPhase1ASerpBatch(sql, mySerpKeywordIds, {
-          concurrency: 2, cookie, explicitMaxSerpPins,
-          explicitWorkspaceId: workspaceIdInput, redactCtx: { keywords: commaTargets }, signal: phase1aCtrl.signal
-        });
-        phase1aSuccessCount = Number(batchRes?.serpSuccessCount || 0);
-        if (batchRes.allFailed && !phase1aSoftWallClockHit) {
-          phase1aTotalFailureA = true;
-          console.error(`[Phase 1A Error] All ${batchRes.serpErrorCount} assigned keyword SERP harvests failed on worker ${workerIndex + 1}/${workerTotal}.`);
-        }
-      } finally {
-        if (phase1aTimer) clearTimeout(phase1aTimer);
-        if (signal) signal.removeEventListener('abort', onParentAbort);
-      }
+    } finally {
+      if (phase1aTimer) clearTimeout(phase1aTimer);
+      if (signal) signal.removeEventListener('abort', onParentAbort);
     }
   } else if (runPhase1A && !enableSerpHarvest) {
     console.log('[Phase 1A] SERP harvest disabled via ENABLE_SERP_HARVEST=false.');

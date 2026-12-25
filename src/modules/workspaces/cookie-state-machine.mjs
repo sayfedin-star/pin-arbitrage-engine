@@ -13,7 +13,7 @@ export const DEFAULT_GUARD_TTL_MS = 15_000;
 const TELEMETRY_FLUSH_EVERY_REQUESTS = 20;
 const TELEMETRY_FLUSH_EVERY_MS = 10_000;
 const CONSECUTIVE_412_EXPIRY_THRESHOLD = 3;
-const CONSECUTIVE_429_COOLDOWN_THRESHOLD = 2;
+const CONSECUTIVE_429_COOLDOWN_THRESHOLD = 1;
 
 const hasExplicitRetryAfter = (raw) => raw !== undefined && raw !== null && String(raw).trim() !== '';
 const toNowMs = (raw) => (Number.isFinite(Number(raw)) && Number(raw) > 0 ? Number(raw) : Date.now());
@@ -51,9 +51,10 @@ export function initCookieSlotState(target = {}, {
 
 export function snapshotCookieSlotState(state) {
   const isDisabled = state?.isEnabled === false;
-  const degraded = isDisabled || Boolean(state?.expired) || Boolean(state?.degraded);
+  const expired = Boolean(state?.expired);
+  const degraded = isDisabled || expired || Boolean(state?.degraded);
   return {
-    cookieId: state?.cookieId ?? state?.id ?? null, degraded,
+    cookieId: state?.cookieId ?? state?.id ?? null, isEnabled: !isDisabled, expired, degraded,
     degradedReason: degraded ? (state?.expiredReason || state?.degradedReason || (isDisabled ? 'COOKIE_DISABLED' : 'VAULT_EXPIRED')) : null,
     consecutive412Count: Number(state?.consecutive412Count || 0), consecutive429Count: Number(state?.consecutive429Count || 0),
     expiredPersisted: Boolean(state?.expiredPersisted), validatedPersisted: Boolean(state?.validatedPersisted),
@@ -64,10 +65,20 @@ export function snapshotCookieSlotState(state) {
 export function evaluateCookieBeforeRequest(state, { nowMs = Date.now() } = {}) {
   const now = toNowMs(nowMs);
   const cookieId = state?.cookieId ?? state?.id ?? null;
-  if (state?.isEnabled === false) return { blocked: true, status: 412, reason: state?.expiredReason || state?.degradedReason || 'COOKIE_DISABLED', cookieId };
-  if (state?.expired || state?.degraded) return { blocked: true, status: 412, reason: state?.expiredReason || state?.degradedReason || 'AUTH_SESSION_EXPIRED_412', cookieId };
-  if (Number(state?.cooldownUntilMs || 0) > now) return { blocked: true, status: 429, reason: 'AUTH_COOLDOWN_ACTIVE', cookieId };
+  if (state?.isEnabled === false) return { blocked: true, status: 412, reason: state?.expiredReason || state?.degradedReason || 'COOKIE_DISABLED', disabled: true, cookieId };
+  if (state?.expired || state?.degraded) return { blocked: true, status: 412, reason: state?.expiredReason || state?.degradedReason || 'AUTH_SESSION_EXPIRED_412', expired: Boolean(state?.expired), cookieId };
+  if (Number(state?.cooldownUntilMs || 0) > now) return { blocked: true, status: 429, reason: 'AUTH_COOLDOWN_ACTIVE', cooling: true, cookieId };
   return { blocked: false, cookieId };
+}
+
+export function applyCookieRequestSentTransition(state, {
+  nowMs = Date.now(), lastFlushAt = null, trackTelemetry = true
+} = {}) {
+  const now = toNowMs(nowMs);
+  if (trackTelemetry) state.pendingRequests = (Number(state.pendingRequests) || 0) + 1;
+  const refFlushAt = lastFlushAt !== null && lastFlushAt !== undefined ? (Number(lastFlushAt) || 0) : (Number(state.lastFlushAt) || 0);
+  const shouldFlushTelemetry = Boolean(trackTelemetry && (state.pendingRequests >= TELEMETRY_FLUSH_EVERY_REQUESTS || (now - refFlushAt) >= TELEMETRY_FLUSH_EVERY_MS));
+  return { shouldFlushTelemetry };
 }
 
 export function applyCookieSuccessTransition(state, {
@@ -119,10 +130,10 @@ export function applyCookieFailureTransition(state, { status } = {}) {
   return { handledExpiry: false, shouldPersistExpired: false, consecutive412Count: nextCount };
 }
 
-export function applyCookieCooldownTransition(state, { status = 429, retryAfterSec, retryAfter, url = '', nowMs = Date.now() } = {}) {
+export function applyCookieCooldownTransition(state, { status = 429, retryAfterSec, retryAfter, maxCooldownSec = undefined, url = '', nowMs = Date.now() } = {}) {
   const now = toNowMs(nowMs);
   const code = Number(status) || 429;
-  const safeSec = clampCooldownSec(retryAfterSec);
+  const safeSec = clampCooldownSec(retryAfterSec, { maxCooldownSec });
   if (code === 403 && url && isBreakerExemptResponse(url, 403, 'AUTH_COOKIE')) {
     return { triggered: false, exempt: true, status: code, retryAfterSec: safeSec, cooldownUntilMs: Number(state.cooldownUntilMs || 0) };
   }

@@ -257,6 +257,24 @@ jobs:
             exit 1
           fi
 
+      - name: 3b. Automated Deploy of Cloudflare Wake-Shield Edge Worker
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'deploy_and_verify'))
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN}" ] || [ -z "${CLOUDFLARE_API_TOKEN//[[:space:]]/}" ]; then
+            echo "❌ CLOUDFLARE_API_TOKEN secret is required for Wake-Shield Edge Worker deploy — aborting (fail-closed)." >&2
+            exit 1
+          fi
+          if [ -z "${CLOUDFLARE_ACCOUNT_ID}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID//[[:space:]]/}" ]; then
+            echo "❌ CLOUDFLARE_ACCOUNT_ID secret is required for Wake-Shield Edge Worker deploy — aborting (fail-closed)." >&2
+            exit 1
+          fi
+          echo "🚀 Deploying Cloudflare Wake-Shield Edge Worker (workers/wake-shield/wrangler.toml)..."
+          npx --yes wrangler@4.177.0 deploy --config workers/wake-shield/wrangler.toml
+
       - name: 4. Post-Deploy Live Read-Only Verification (ZERO MUTATIONS, Fail-Closed)
         env:
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}

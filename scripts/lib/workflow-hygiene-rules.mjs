@@ -64,9 +64,7 @@ export const SECRETS_INHERIT_RE = /^\s*secrets:\s*['"]?inherit['"]?\s*(?:#.*)?$/
 const REUSABLE_WORKFLOW_USES_RE = /^\s*uses:\s*['"]?\.\/\.github\/workflows\/[a-zA-Z0-9._-]+\.ya?ml['"]?\s*(?:#.*)?$/m;
 export const GITHUB_WORKFLOW_EXPR_RE = /\bgithub\.workflow\b/;
 
-export function isReusableCallerJob(headerLines) {
-  return REUSABLE_WORKFLOW_USES_RE.test((headerLines || []).join('\n'));
-}
+export function isReusableCallerJob(headerLines) { return REUSABLE_WORKFLOW_USES_RE.test((headerLines || []).join('\n')); }
 
 function stripYamlTrailingComment(raw) {
   const str = String(raw || '');
@@ -107,10 +105,8 @@ function collectMultilineValue(lines, startIdx, keyIndent, inlineVal) {
   let j = startIdx + 1;
   while (j < lines.length) {
     const next = lines[j];
-    if (!next.trim()) { j++; continue; }
-    if (!isBlock && /^\s*#/.test(next)) { j++; continue; }
-    const ind = next.match(/^( *)/)?.[1]?.length ?? 0;
-    if (ind <= keyIndent) break;
+    if (!next.trim() || (!isBlock && /^\s*#/.test(next))) { j++; continue; }
+    if ((next.match(/^( *)/)?.[1]?.length ?? 0) <= keyIndent) break;
     parts.push(isBlock ? next.trim() : stripYamlTrailingComment(next));
     j++;
   }
@@ -119,8 +115,7 @@ function collectMultilineValue(lines, startIdx, keyIndent, inlineVal) {
 
 export function splitWorkflowJobs(yamlText) {
   const jobs = new Map();
-  let inJobs = false;
-  let currentJob = null;
+  let inJobs = false, currentJob = null;
   for (const line of String(yamlText || '').split('\n')) {
     if (!inJobs) { if (/^jobs:\s*(?:#.*)?$/.test(line)) inJobs = true; continue; }
     if (/^[a-zA-Z0-9_-]+:\s*/.test(line)) break;
@@ -132,16 +127,10 @@ export function splitWorkflowJobs(yamlText) {
 }
 
 export function splitJobSteps(jobLines) {
-  const headerLines = [];
-  const steps = [];
-  let inSteps = false;
-  let currentStep = null;
+  const headerLines = [], steps = [];
+  let inSteps = false, currentStep = null;
   for (const line of jobLines) {
-    if (!inSteps) {
-      if (/^    steps:\s*(?:#.*)?$/.test(line)) inSteps = true;
-      else headerLines.push(line);
-      continue;
-    }
+    if (!inSteps) { if (/^    steps:\s*(?:#.*)?$/.test(line)) inSteps = true; else headerLines.push(line); continue; }
     if (/^    [a-zA-Z0-9_-]+:/.test(line)) break;
     if (/^      -\s/.test(line)) { currentStep = [line]; steps.push(currentStep); continue; }
     if (currentStep) currentStep.push(line);
@@ -150,8 +139,7 @@ export function splitJobSteps(jobLines) {
 }
 
 export function normalizeStepLines(stepLines) {
-  if (!stepLines.length) return [];
-  return [stepLines[0].replace(/^(\s*)-\s/, (_, sp) => `${sp}  `), ...stepLines.slice(1)];
+  return stepLines.length ? [stepLines[0].replace(/^(\s*)-\s/, (_, sp) => `${sp}  `), ...stepLines.slice(1)] : [];
 }
 
 export function scanYamlSectionEntries(lines, sectionIndent, sectionKey) {
@@ -166,11 +154,7 @@ export function scanYamlSectionEntries(lines, sectionIndent, sectionKey) {
     if (!line.trim() || /^\s*#/.test(line)) continue;
     if (exitRe.test(line)) { inSection = sectionRe.test(line); continue; }
     const m = line.match(entryRe);
-    if (m) {
-      const { value, nextIdx } = collectMultilineValue(lines, i, m[1].length, m[3]);
-      entries.push([m[2], value]);
-      i = nextIdx;
-    }
+    if (m) { const { value, nextIdx } = collectMultilineValue(lines, i, m[1].length, m[3]); entries.push([m[2], value]); i = nextIdx; }
   }
   return entries;
 }
@@ -182,11 +166,9 @@ export function hasYamlKeyInSection(lines, sectionIndent, sectionKey, keyName, v
 export function collectMultilineKeyEntries(lines, keyNameSet) {
   const results = [];
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const m = line.match(/^( *(?:-\s+)?)([A-Za-z0-9_-]+):(.*)$/);
+    const m = lines[i].match(/^( *(?:-\s+)?)([A-Za-z0-9_-]+):(.*)$/);
     if (!m || !keyNameSet.has(m[2])) continue;
-    const indent = m[1].length;
-    const { value, nextIdx } = collectMultilineValue(lines, i, indent, m[3]);
+    const { value, nextIdx } = collectMultilineValue(lines, i, m[1].length, m[3]);
     results.push({ key: m[2], value, unquoted: unquoteScalar(value), line: i + 1 });
     i = nextIdx;
   }
@@ -194,9 +176,7 @@ export function collectMultilineKeyEntries(lines, keyNameSet) {
 }
 
 export function countWorkflowDispatchInputs(yamlText) {
-  let inDispatch = false;
-  let inInputs = false;
-  let count = 0;
+  let inDispatch = false, inInputs = false, count = 0;
   for (const line of String(yamlText || '').split('\n')) {
     if (!inDispatch) { if (/^  workflow_dispatch:\s*(?:#.*)?$/.test(line)) inDispatch = true; continue; }
     if (/^\S/.test(line) || /^  [a-zA-Z0-9_-]+:/.test(line)) break;
@@ -208,9 +188,8 @@ export function countWorkflowDispatchInputs(yamlText) {
 }
 
 export function hasScheduleTrigger(yamlText) {
-  const lines = String(yamlText || '').split('\n');
   let inOn = false;
-  for (const line of lines) {
+  for (const line of String(yamlText || '').split('\n')) {
     if (!inOn) {
       if (/^on:\s*\[[^\]]*\bschedule\b/i.test(line) || /^on:\s*\{[^}]*\bschedule\b/i.test(line)) return true;
       if (/^on:\s*(?:#.*)?$/.test(line)) inOn = true;
@@ -276,30 +255,48 @@ export function checkCiWorkflow(jobs, fullText, errors, { strictHardening = fals
   if (step4Idx !== -1 && COOKIE_SECRET_REF_RE.test(step4Plus)) errors.push('ci.yml: Step 4+ read-only verification must not expose COOKIE_ENCRYPTION_KEY* secrets.');
   if (step4Idx !== -1 && SSH_PRIVATE_KEY_REF_RE.test(step4Plus)) errors.push('ci.yml: Step 4+ read-only verification must not expose VPS_SSH_PRIVATE_KEY secrets.');
   if (!strictHardening) return;
+  if (step4Idx !== -1 && /\bCLOUDFLARE_API_TOKEN\b/.test(step4Plus)) errors.push('ci.yml: Step 4+ read-only verification must not expose CLOUDFLARE_API_TOKEN secret.');
   if (!/\bverify_only\b/.test(fullText) || !/\bdeploy_and_verify\b/.test(fullText)) errors.push('ci.yml: workflow_dispatch must preserve both verify_only and deploy_and_verify modes.');
   const step3Idx = deployJob.indexOf('3. Automated Deploy');
+  const step3bIdx = deployJob.indexOf('3b. Automated Deploy of Cloudflare Wake-Shield Edge Worker');
   const step5Idx = deployJob.indexOf('5. Optional Host VM Read-Only Diagnostics');
-  const step3 = step3Idx !== -1 && step4Idx > step3Idx ? deployJob.slice(step3Idx, step4Idx) : '';
+  const step3Win = step3Idx !== -1 && step4Idx > step3Idx ? deployJob.slice(step3Idx, step4Idx) : '';
+  const hasStep3b = step3bIdx !== -1 && step3Idx !== -1 && step3bIdx > step3Idx && step3bIdx < step4Idx;
+  const step3 = hasStep3b ? deployJob.slice(step3Idx, step3bIdx) : step3Win;
+  const step3b = hasStep3b ? deployJob.slice(step3bIdx, step4Idx) : '';
   const step4 = step4Idx !== -1 ? deployJob.slice(step4Idx, step5Idx > step4Idx ? step5Idx : deployJob.length) : '';
   const step5 = step5Idx !== -1 ? deployJob.slice(step5Idx) : '';
-  if (!step3) {
+  if (!step3Win) {
     errors.push('ci.yml: missing Step 3 Automated Deploy block before Step 4.');
   } else {
-    if (/^\s*(?:-\s*)?uses:/m.test(step3)) errors.push('ci.yml: Step 3 deploy must use built-in OpenSSH/curl only (0 third-party actions).');
+    if (/^\s*(?:-\s*)?uses:/m.test(step3Win)) errors.push('ci.yml: Step 3 deploy must use built-in OpenSSH/curl only (0 third-party actions).');
     const sshOk = /\bVPS_SSH_HOST\b/.test(step3) && /\bVPS_SSH_PRIVATE_KEY\b/.test(step3) && /RUNNER_TEMP/.test(step3) &&
       /0600/.test(step3) && /trap\s+(?:'[^']*\brm\b[^']*'|"[^"]*\brm\b[^"]*")\s+EXIT/.test(step3) &&
       /StrictHostKeyChecking=yes\b/.test(step3) && /UserKnownHostsFile=/.test(step3) &&
       /\[\s*-z\s+["']?\$\{?VPS_SSH_KNOWN_HOSTS\}?["']?\s*\][^\n]*\n(?:[^\n]*\n){0,2}\s*exit\s+1\b/.test(step3) &&
       !/StrictHostKeyChecking=(?:accept-new|no)\b/i.test(step3);
     if (!sshOk) errors.push('ci.yml: Step 3 SSH deploy branch must require non-empty VPS_SSH_KNOWN_HOSTS (fail-closed exit 1), 0600 ephemeral key in RUNNER_TEMP with EXIT trap cleanup, and StrictHostKeyChecking=yes (zero accept-new/no).');
-    if (!/git\b.*fetch\b/.test(step3) || !/scripts\/encrypt-workspace-cookies\.mjs/.test(step3) || !/scripts\/migrate\.mjs/.test(step3) || !/systemctl\s+restart/.test(step3)) {
-      errors.push('ci.yml: Step 3 SSH deploy branch must run atomic git fetch/checkout, cookie encryption check, migrations, and service restart.');
-    }
+    if (!/git\b.*fetch\b/.test(step3) || !/scripts\/encrypt-workspace-cookies\.mjs/.test(step3) || !/scripts\/migrate\.mjs/.test(step3) || !/systemctl\s+restart/.test(step3)) errors.push('ci.yml: Step 3 SSH deploy branch must run atomic git fetch/checkout, cookie encryption check, migrations, and service restart.');
     const hookOk = /\bVPS_DEPLOY_HOOK_URL\b/.test(step3) && /Authorization:\s*Bearer\s+\$\{?API_SECRET_KEY\}?/.test(step3) &&
       /curl\s[^\n]*--fail/.test(step3) && /VPS_DEPLOY_HOOK_URL\}?["']?\s*=~\s*\^https:\/\/[^\n]*\n(?:[^\n]*\n){0,2}\s*exit\s+1\b/.test(step3) &&
       /--proto\s+['"]?=https['"]?/.test(step3) && /--proto-redir\s+['"]?=https['"]?/.test(step3);
     if (!hookOk) errors.push("ci.yml: Step 3 must guard VPS_DEPLOY_HOOK_URL with fail-closed ^https:// + Authorization: Bearer + curl --fail --proto '=https' --proto-redir '=https'.");
-    if (!/\belse\b[\s\S]*\bexit\s+1\b/.test(step3) || /skipping optional capsule deploy \(no-op\)/i.test(step3)) errors.push('ci.yml: Step 3 must fail closed (else exit 1) when no deployment provider is configured.');
+    const hookBranchIdx = step3.indexOf('elif [ -n "${VPS_DEPLOY_HOOK_URL}" ]');
+    if (!/\belse\b[\s\S]*\bexit\s+1\b/.test(step3.slice(hookBranchIdx !== -1 ? hookBranchIdx : 0)) || /skipping optional capsule deploy \(no-op\)/i.test(step3)) errors.push('ci.yml: Step 3 must fail closed (else exit 1) when no deployment provider is configured.');
+  }
+  if (!hasStep3b) {
+    errors.push('ci.yml: missing Step 3b Automated Deploy of Cloudflare Wake-Shield Edge Worker before Step 4.');
+  } else {
+    const s3bIf = (collectMultilineKeyEntries(step3b.split('\n'), new Set(['if']))[0]?.value || '').replace(/^\$\{\{\s*|\s*\}\}$/g, '').trim();
+    const s3bIfOk = /^github\.ref\s*==\s*'refs\/heads\/main'\s*&&\s*\(\s*github\.event_name\s*==\s*'push'\s*\|\|\s*\(\s*github\.event_name\s*==\s*'workflow_dispatch'\s*&&\s*inputs\.mode\s*==\s*'deploy_and_verify'\s*\)\s*\)$/.test(s3bIf);
+    if (!s3bIfOk) errors.push("ci.yml: Step 3b if: must lock Wake-Shield deploy to refs/heads/main on push or workflow_dispatch deploy_and_verify.");
+    const cfEnvOk = /CLOUDFLARE_API_TOKEN:\s*\$\{\{\s*secrets\.CLOUDFLARE_API_TOKEN\s*\}\}/.test(step3b) &&
+      /CLOUDFLARE_ACCOUNT_ID:\s*\$\{\{\s*secrets\.CLOUDFLARE_ACCOUNT_ID\s*\}\}/.test(step3b) &&
+      /\[\s*-z\s+["']?\$\{?CLOUDFLARE_API_TOKEN\}?["']?\s*\][^\n]*\n(?:[^\n]*\n){0,2}\s*exit\s+1\b/.test(step3b) &&
+      /\[\s*-z\s+["']?\$\{?CLOUDFLARE_ACCOUNT_ID\}?["']?\s*\][^\n]*\n(?:[^\n]*\n){0,2}\s*exit\s+1\b/.test(step3b);
+    if (!cfEnvOk) errors.push('ci.yml: Step 3b must wire CLOUDFLARE_API_TOKEN & CLOUDFLARE_ACCOUNT_ID via env and fail closed (exit 1) when empty.');
+    const wranglerOk = /\bnpx\s+--yes\s+wrangler@4\.\d+\.\d+\s+deploy\s+--config\s+workers\/wake-shield\/wrangler\.toml\b/.test(step3b) && !/wrangler@latest\b/i.test(step3b) && !/\bgit\s+diff\b/.test(step3b);
+    if (!wranglerOk) errors.push('ci.yml: Step 3b must execute semver-pinned `npx --yes wrangler@4.<x>.<y> deploy --config workers/wake-shield/wrangler.toml` (forbidding @latest and git diff).');
   }
   if (!/EXPECTED_SHA:.*inputs\.mode\s*==\s*'deploy_and_verify'/.test(step4)) errors.push('ci.yml: Step 4 EXPECTED_SHA must bind github.sha on both push and deploy_and_verify dispatch.');
   if (!/APP_PUBLIC_URL:.*vars\.APP_PUBLIC_URL\s*\|\|\s*secrets\.APP_PUBLIC_URL\s*\|\|\s*'https:\/\/app\.hymum\.com'/.test(step5) || !/verify-live[^\n]*--app-public-url/.test(step5)) errors.push('ci.yml: Step 5 verify-live must inject canonical APP_PUBLIC_URL for live Wake-Shield revision drift detection.');

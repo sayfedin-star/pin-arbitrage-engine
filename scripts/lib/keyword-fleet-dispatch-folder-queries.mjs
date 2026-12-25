@@ -30,8 +30,8 @@ import { countDueVelocityPins } from './keyword-fleet-resume.mjs';
 export { resolveStage0ExpansionConfig };
 
 /**
- * Applies Zone-A cookie-aware shard cap (`min(plannedShards, K * M)`, with Pure Guest `K=0`/`M=0`
- * fallback to `plannedShards`) for Daily Pulse Phase 1A SERP dispatch across single or all workspaces.
+ * Applies Zone-A cookie-aware shard cap (`min(plannedShards, K * M)` with `M` clamped to `[1..6]`,
+ * preserving `plannedShards` on Pure Guest `K=0`) for Daily Pulse Phase 1A SERP dispatch.
  */
 export async function resolvePhase1ACookieAwareCap(sql, { plannedShards = 0, workspaceId = null, serpKeywordIds = [] } = {}) {
   const base = Math.max(0, Math.floor(Number(plannedShards) || 0));

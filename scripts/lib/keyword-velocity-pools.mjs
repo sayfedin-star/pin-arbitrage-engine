@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { activeVelocityCampaignFilterSql, shardModSql, trackedCreatorPinWatchlistGuardSql } from '../../src/lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
-import { Semaphore } from '../../src/utils.mjs';
+import { Semaphore, sleepAbortable } from '../../src/utils.mjs';
 import { crawlKeywordSERP } from '../../src/modules/keywords/serp-crawler.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { redactText } from '../../src/lib/ci-redaction.mjs';
@@ -25,6 +25,9 @@ import { PHASE1B_SOFT_WALL_CLOCK_MS, inspectAndFlushVelocitySlice } from './keyw
 import { resolvePhase1BForceFlags, phase1bDuePinPredicateSql } from './keyword-velocity-hydrate.mjs';
 
 export { PHASE1B_SOFT_WALL_CLOCK_MS, inspectAndFlushVelocitySlice };
+
+const isTestEnv = () => typeof process !== 'undefined' && (process.env?.NODE_ENV === 'test' || Boolean(process.env?.NODE_TEST_CONTEXT));
+const isAbortError = (err, sig) => Boolean(sig?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR');
 
 function normalizePoolShard({
   workerIndex = 0, workerTotal = 20, folderId = null, workspaceId = null, shardSalt = null, activeBuckets = null
@@ -184,9 +187,19 @@ export async function fetchFullSweepWatchlistBoardPinsForWorker(targetSql, opts 
 export async function runPhase1ASerpBatch(sql, keywordIds, {
   concurrency = 2, cookie = null, explicitMaxSerpPins = null,
   explicitFolderId = null, explicitWorkspaceId = null, intakeBatchId = null,
-  redactCtx = {}, signal = null, logStartPerKeyword = false
+  redactCtx = {}, signal = null, logStartPerKeyword = false,
+  workerIndex = null, workerTotal = null,
+  shardContextCache: injectedShardContextCache = null,
+  sleepFn = sleepAbortable, allowPhaseStaggerInTest = false
 } = {}) {
-  const shardContextCache = createPhase1AShardContextCache(sql);
+  if (signal?.aborted) return { serpSuccessCount: 0, serpErrorCount: 0, allFailed: false };
+  const resolvedWorkerTotal = Math.max(1, Math.trunc(Number(workerTotal ?? (typeof process !== 'undefined' ? process.env?.WORKER_TOTAL : null)) || 1));
+  const resolvedWorkerIndex = workerIndex !== null && workerIndex !== undefined ? Math.max(0, Math.trunc(Number(workerIndex) || 0)) : null;
+  const shardContextCache = injectedShardContextCache || createPhase1AShardContextCache(sql, {
+    ...(resolvedWorkerIndex !== null ? { shardIndex: resolvedWorkerIndex } : {}),
+    workerTotal: resolvedWorkerTotal,
+    fleetPacing: { enabled: true, activeShards: resolvedWorkerTotal, safeRpsPerCookie: 2.0 }
+  });
   const effectiveBatchId = intakeBatchId ?? (typeof process !== 'undefined' ? process.env?.INTAKE_BATCH_ID : null) ?? null;
   const [capsuleModeByKwId, preloadedShardData] = await Promise.all([
     fetchIntakeCapsuleModeByKeywordId(sql, keywordIds, { workspaceId: explicitWorkspaceId, intakeBatchId: effectiveBatchId }),
@@ -195,54 +208,74 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
   const sem = new Semaphore(Math.max(1, concurrency));
   let fatalSerpDbErr = null, serpSuccessCount = 0, serpErrorCount = 0;
   try {
-    await runSettledFatalSafe(keywordIds.map((kid) => sem.run(async () => {
-      if (signal?.aborted) return;
-      const effectiveToken = crypto.randomUUID();
-      let taskFatalErr = null, leaseConfirmedClear = false;
-      const kwCapsuleMode = capsuleModeByKwId.get(Number(kid)) || null;
-      const crawlFn = kwCapsuleMode ? (tSql, kwId, opts) => crawlKeywordSERP(tSql, kwId, { ...opts, capsule_mode: kwCapsuleMode }) : undefined;
-      try {
-        if (logStartPerKeyword) console.log(`  [*] [Phase 1A] Harvesting SERP for Keyword ID ${kid}...`);
-        const { crawlRes: res, workspaceResults = [], dynamicMaxTopN } = await runPhase1ASerpHarvestForKeyword(sql, kid, {
-          cookie, explicitMaxSerpPins, leaseToken: effectiveToken, ...(crawlFn ? { crawlFn } : {}),
-          explicitFolderId, explicitWorkspaceId, shardContextCache, preloadedShardData, resolveWorkspaceCookie: true
-        });
-        leaseConfirmedClear = Array.isArray(workspaceResults)
-          && workspaceResults.every((wr) => wr?.crawlRes?.lease_released === true || wr?.crawlRes?.in_progress === true);
-        const authCount = Number(res?.crawled_pins || 0);
-        const guestCount = Number(res?.guest_pins_count || 0) + Number(res?.unresolved_guest_count || 0);
-        if (res && res.success === false && !res.in_progress) {
+    if (!signal?.aborted && (!isTestEnv() || allowPhaseStaggerInTest) && keywordIds.length > 0 && typeof shardContextCache?.getOrLoad === 'function') {
+      let staggerWid = toPositiveIntOrNull(explicitWorkspaceId);
+      if (staggerWid === null && preloadedShardData?.ownerWorkspacesReliable) {
+        for (const kid of keywordIds) {
+          const w = preloadedShardData.ownerWorkspacesByKw?.get(Number(kid))?.[0];
+          if (w) { staggerWid = w; break; }
+        }
+      }
+      if (staggerWid !== null) {
+        const staggerCtx = await shardContextCache.getOrLoad(staggerWid);
+        const staggerMs = Number(staggerCtx?.poolSession?.computePhaseStaggerMs?.({ nowMs: Date.now() }) || 0);
+        if (Number.isFinite(staggerMs) && staggerMs > 0) {
+          try { await sleepFn(staggerMs, signal); } catch (staggerErr) { if (!isAbortError(staggerErr, signal)) throw staggerErr; }
+        }
+      }
+    }
+    if (!signal?.aborted) {
+      await runSettledFatalSafe(keywordIds.map((kid) => sem.run(async () => {
+        if (signal?.aborted) return;
+        const effectiveToken = crypto.randomUUID();
+        let taskFatalErr = null, leaseConfirmedClear = false;
+        const kwCapsuleMode = capsuleModeByKwId.get(Number(kid)) || null;
+        const crawlFn = kwCapsuleMode ? (tSql, kwId, opts) => crawlKeywordSERP(tSql, kwId, { ...opts, capsule_mode: kwCapsuleMode }) : undefined;
+        try {
+          if (logStartPerKeyword) console.log(`  [*] [Phase 1A] Harvesting SERP for Keyword ID ${kid}...`);
+          const { crawlRes: res, workspaceResults = [], dynamicMaxTopN } = await runPhase1ASerpHarvestForKeyword(sql, kid, {
+            cookie, explicitMaxSerpPins, leaseToken: effectiveToken, ...(crawlFn ? { crawlFn } : {}),
+            explicitFolderId, explicitWorkspaceId, shardContextCache, preloadedShardData, resolveWorkspaceCookie: true,
+            ...(signal ? { signal } : {})
+          });
+          leaseConfirmedClear = Array.isArray(workspaceResults)
+            && workspaceResults.every((wr) => wr?.crawlRes?.lease_released === true || wr?.crawlRes?.in_progress === true);
+          const authCount = Number(res?.crawled_pins || 0);
+          const guestCount = Number(res?.guest_pins_count || 0) + Number(res?.unresolved_guest_count || 0);
+          if (res && res.success === false && !res.in_progress) {
+            serpErrorCount++;
+            console.error(`  [!] [Phase 1A] Keyword ID ${kid} SERP FAILED/SOFT_BLOCKED (reason=${res.reason || 'zero_organic_results'}, e1_tokens=${res.e1_token_count || 0}, promoted=${res.promoted_count || 0})`);
+            return;
+          }
+          serpSuccessCount++;
+          console.log(`  [+] [Phase 1A] Keyword ID ${kid} Dual-SERP complete (auth=${authCount}, guest=${guestCount}, promoted=${res?.promoted_count || 0}${dynamicMaxTopN !== null ? `, max_serp_top_n=${dynamicMaxTopN}` : ''})`);
+        } catch (err) {
+          if (isAbortError(err, signal)) return;
           serpErrorCount++;
-          console.error(`  [!] [Phase 1A] Keyword ID ${kid} SERP FAILED/SOFT_BLOCKED (reason=${res.reason || 'zero_organic_results'}, e1_tokens=${res.e1_token_count || 0}, promoted=${res.promoted_count || 0})`);
-          return;
-        }
-        serpSuccessCount++;
-        console.log(`  [+] [Phase 1A] Keyword ID ${kid} Dual-SERP complete (auth=${authCount}, guest=${guestCount}, promoted=${res?.promoted_count || 0}${dynamicMaxTopN !== null ? `, max_serp_top_n=${dynamicMaxTopN}` : ''})`);
-      } catch (err) {
-        serpErrorCount++;
-        console.error(`  [!] [Phase 1A] Keyword ID ${kid} SERP error (code=${err?.code || 'N/A'}): ${redactSecrets(redactText(err?.message || String(err), redactCtx))}`);
-        if (isFatalPgSqlError(err) || classifyFatalSerpSqlError(err)) {
-          if (!fatalSerpDbErr) fatalSerpDbErr = err;
-          if (isFatalPgSqlError(err)) taskFatalErr = err;
-        }
-      } finally {
-        if (!leaseConfirmedClear) {
-          try {
-            await releaseKeywordCrawlLease(sql, kid, effectiveToken, explicitWorkspaceId);
-          } catch (leaseErr) {
-            if (isFatalPgSqlError(leaseErr)) {
-              if (!fatalSerpDbErr) fatalSerpDbErr = leaseErr;
-              if (!taskFatalErr) taskFatalErr = leaseErr;
-            } else {
-              console.warn(`  [!] [Phase 1A] Keyword ID ${kid} crawl lease release warning: ${redactSecrets(redactText(leaseErr?.message || String(leaseErr)))}`);
+          console.error(`  [!] [Phase 1A] Keyword ID ${kid} SERP error (code=${err?.code || 'N/A'}): ${redactSecrets(redactText(err?.message || String(err), redactCtx))}`);
+          if (isFatalPgSqlError(err) || classifyFatalSerpSqlError(err)) {
+            if (!fatalSerpDbErr) fatalSerpDbErr = err;
+            if (isFatalPgSqlError(err)) taskFatalErr = err;
+          }
+        } finally {
+          if (!leaseConfirmedClear) {
+            try {
+              await releaseKeywordCrawlLease(sql, kid, effectiveToken, explicitWorkspaceId);
+            } catch (leaseErr) {
+              if (isFatalPgSqlError(leaseErr)) {
+                if (!fatalSerpDbErr) fatalSerpDbErr = leaseErr;
+                if (!taskFatalErr) taskFatalErr = leaseErr;
+              } else {
+                console.warn(`  [!] [Phase 1A] Keyword ID ${kid} crawl lease release warning: ${redactSecrets(redactText(leaseErr?.message || String(leaseErr)))}`);
+              }
             }
           }
         }
-      }
-      if (taskFatalErr) throw taskFatalErr;
-    })));
+        if (taskFatalErr) throw taskFatalErr;
+      })));
+    }
   } finally {
-    await shardContextCache.flushAll();
+    if (typeof shardContextCache?.flushAll === 'function') await shardContextCache.flushAll();
   }
 
   if (fatalSerpDbErr) {

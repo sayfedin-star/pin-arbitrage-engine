@@ -76,16 +76,16 @@ const mkAd = (id) => ({
 });
 
 describe('207.1 Migration 011_serp_hysteresis_and_promoted_toggle.sql Hygiene & Parity', () => {
-  it('enforces LF-only, 0 BOM, 0 BEGIN/COMMIT/CONCURRENTLY, 11 canonical migrations & double tx replay', async () => {
+  it('enforces LF-only, 0 BOM, 0 BEGIN/COMMIT/CONCURRENTLY, 12 canonical migrations & double tx replay', async () => {
     const raw = await loadMigrationBytes('011_serp_hysteresis_and_promoted_toggle.sql');
     assert.equal(raw.filter((b) => b === 13).length, 0, '011 must have 0 CR bytes');
     assert.equal(raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf, false, '011 must have 0 UTF-8 BOM');
 
     const text = raw.toString('utf8');
     const files = getMigrationFiles();
-    assert.equal(files.length, 11);
-    assert.equal(CANONICAL_V6_MIGRATIONS.length, 11);
-    assert.deepEqual(CANONICAL_V6_MIGRATIONS.at(-1), {
+    assert.equal(files.length, 12);
+    assert.equal(CANONICAL_V6_MIGRATIONS.length, 12);
+    assert.deepEqual(CANONICAL_V6_MIGRATIONS.find((m) => m.version === '011'), {
       version: '011',
       name: 'serp_hysteresis_and_promoted_toggle'
     });
@@ -111,8 +111,8 @@ describe('207.1 Migration 011_serp_hysteresis_and_promoted_toggle.sql Hygiene & 
 
     const parity = verifyMigrationsDirectoryParity();
     assert.equal(parity.ok, true, `Migration parity failed: ${parity.violations.join('; ')}`);
-    assert.equal(parity.migrations.length, 11);
-    assert.equal(parity.migrations.at(-1), '011_serp_hysteresis_and_promoted_toggle.sql');
+    assert.equal(parity.migrations.length, 12);
+    assert.equal(parity.migrations.includes('011_serp_hysteresis_and_promoted_toggle.sql'), true);
 
     const txStmts = [];
     const mockTxSql = Object.assign(async () => [], {

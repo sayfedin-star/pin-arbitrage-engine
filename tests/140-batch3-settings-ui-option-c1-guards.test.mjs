@@ -3,8 +3,8 @@
  *
  * Behavioral regression suite locking Batch 3 `/settings` Option C1 pure per-card UX
  * and P0/P1 client safety guards (zero `node:fs` reads, strictly <= 490 NL):
- * - Empty-input guard (`""` / `NaN` / out-of-range on Cards 1–4 and Card 5 `shardCapInput`
- *   NEVER coerces `"" -> 0 = Unlimited`, NEVER mutates inputs, sends 0 PATCH requests).
+ * - Empty-input & [1..6] safe-bounds guard (`""` / `NaN` / `0` / `7` / out-of-range on Cards 1–4 and
+ *   Card 5 `shardCapInput` NEVER coerces to 0/unlimited, NEVER mutates inputs, sends 0 PATCH requests).
  * - Both destructive Manual Prune client guards (`previewWorkspacePrune` & `executeWorkspacePrune`)
  *   block `""`, `NaN`, out-of-range (`29`, `3651`), and unapplied `isRetentionPolicyDirty`
  *   BEFORE opening `confirmAction` modal or firing `POST /api/workspaces/retention/prune`.
@@ -107,6 +107,11 @@ describe('140. Batch 3 — /settings Option C1 Per-Card UX & Client Safety Guard
     const html = getSettingsPageHtml();
     assert.ok(html.includes('Zero-Cookie · Permanent Taxonomy Store'));
     assert.ok(html.includes('Preserves full 90-day Pin Dossier charts + 5d UTC buffer'));
+    assert.ok(html.includes('Max Concurrent Shards / Cookie (1–6, default 4)'));
+    assert.ok(html.includes('x-for="cap in [1, 2, 3, 4, 5, 6]"'));
+    assert.ok(html.includes('id="set-auth-max-shards-per-cookie" type="number" min="1" max="6"'));
+    assert.equal(html.includes('Unlim'), false, 'Retired Unlim chip must be absent');
+    assert.equal(html.includes('0 = Unlimited'), false, 'Retired 0 = Unlimited label must be absent');
     assert.equal(html.includes('Execution Mode'), false, 'Retired Execution Mode control must be absent');
     assert.equal(html.includes('/api/workspaces/cookie/'), false, 'Singular /api/workspaces/cookie/ must be absent');
 
@@ -130,15 +135,17 @@ describe('140. Batch 3 — /settings Option C1 Per-Card UX & Client Safety Guard
     });
   });
 
-  it('2. empty-input guard: "" / NaN / invalid strings NEVER coerce to 0=Unlimited on Card 5 or Cards 1–4 and never mutate input', async () => {
-    const { vm, requests } = makeSettingsVmRig();
+  it('2. empty-input & [1..6] guard: "" / NaN / 0 / 7 / 20 reject on Card 5 & Cards 1–4 without mutating input', async () => {
+    const { vm, requests } = makeSettingsVmRig({
+      cookies: [{ id: 1, label: 'Alpha', is_enabled: true, cookie_health: 'valid', is_cooling_down: false }]
+    });
     await vm.loadAll();
     requests.length = 0;
 
-    // Card 5: "" / "   " / NaN / "21" / "-1" / "1.5" must NEVER coerce to 0 (Unlimited) or send PATCH
-    for (const badCap of ['', '   ', null, undefined, Number.NaN, 'abc', '-1', '21', '2.5']) {
+    // Card 5: "" / "   " / NaN / 0 / "0" / 7 / "7" / "20" / "-1" / "2.5" must all reject with 0 PATCH requests
+    for (const badCap of ['', '   ', null, undefined, Number.NaN, 'abc', '-1', 0, '0', 7, '7', '20', '21', '2.5']) {
       vm.shardCapInput = badCap;
-      assert.equal(vm.isShardCapChipActive(0), false, `Bad shardCapInput=${String(badCap)} must never highlight 0 (Unlimited) chip`);
+      assert.equal(vm.isShardCapChipActive(1), false, `Bad shardCapInput=${String(badCap)} must never highlight chip`);
       await vm.saveShardCap();
       assert.equal(requests.filter((r) => r.method === 'PATCH').length, 0, `Bad shardCapInput=${String(badCap)} must emit 0 PATCH requests`);
       assert.ok(vm.shardCapError.length > 0, `Bad shardCapInput=${String(badCap)} must set shardCapError`);
@@ -146,14 +153,22 @@ describe('140. Batch 3 — /settings Option C1 Per-Card UX & Client Safety Guard
       assert.equal(Object.is(vm.shardCapInput, badCap), true, 'Invalid shardCapInput must not be mutated silently');
     }
 
-    // Explicit valid 0 (Unlimited) works and sends ONLY { auth_max_concurrent_shards_per_cookie: 0 }
+    // Legacy invalid hydration (0 or 20) falls back to safe default 4
+    vm._hydrateOperationalPolicies({ auth_max_concurrent_shards_per_cookie: 0 });
+    assert.deepEqual([vm.savedShardCap, vm.shardCapInput], [4, 4]);
+    vm._hydrateOperationalPolicies({ auth_max_concurrent_shards_per_cookie: 20 });
+    assert.deepEqual([vm.savedShardCap, vm.shardCapInput], [4, 4]);
+
+    // Explicit valid cap=6 works, sends ONLY { auth_max_concurrent_shards_per_cookie: 6 }, and never emits unlimited text
     vm.form.default_serp_top_n = 40; // unsaved Card 1 edit must be preserved!
     assert.equal(vm.unsavedChangesCount, 1);
-    await vm.applyShardCap(0);
+    await vm.applyShardCap(6);
     const capPatch = requests.filter((r) => r.url === '/api/workspaces/settings' && r.method === 'PATCH');
     assert.equal(capPatch.length, 1);
-    assert.deepEqual(capPatch[0].body, { auth_max_concurrent_shards_per_cookie: 0 });
-    assert.equal(vm.savedShardCap, 0);
+    assert.deepEqual(capPatch[0].body, { auth_max_concurrent_shards_per_cookie: 6 });
+    assert.equal(vm.savedShardCap, 6);
+    assert.equal(vm.poolEffectiveAuthShards(), 6);
+    assert.equal(vm.poolShardSplitSummary().includes('unlimited concurrency'), false);
     assert.equal(vm.form.default_serp_top_n, 40, 'Card 5 instant save must preserve unsaved Cards 1–4 edits');
 
     // Cards 1–4: empty "" on min_repin_count, max_pin_age_days, default_serp_top_n, pin_graph_rules.min_saves must emit 0 PATCHes
@@ -366,10 +381,10 @@ describe('140. Batch 3 — /settings Option C1 Per-Card UX & Client Safety Guard
     await p3;
     assert.deepEqual([vm.cookiePool.length, vm.zoneAGuard.healthy_count, vm.poolSummary.pool_size, vm.isLoadingCookiePool], [0, 0, 0, false]);
 
-    // Race C: slow loadAll() interrupted by applyShardCap(0) -> neither late cookie GET nor late settings GET reverts cap=0 or daily_requests=99
+    // Race C: slow loadAll() interrupted by applyShardCap(3) -> neither late cookie GET nor late settings GET reverts cap=3 or daily_requests=99
     const loadAllPromise = vm.loadAll(true);
-    await vm.applyShardCap(0);
-    assert.deepEqual([vm.savedShardCap, vm.shardCapInput, vm.zoneAGuard.daily_requests], [0, 0, 99]);
+    await vm.applyShardCap(3);
+    assert.deepEqual([vm.savedShardCap, vm.shardCapInput, vm.zoneAGuard.daily_requests], [3, 3, 99]);
     pendingCookieGets[3].resolve(okJson({
       success: true, workspace_id: 1, has_cookie: true, cookie_health: 'valid',
       cookies: [{ id: 5, label: 'StaleInit', is_enabled: true, cookie_health: 'valid' }],
@@ -384,6 +399,6 @@ describe('140. Batch 3 — /settings Option C1 Per-Card UX & Client Safety Guard
       zone_a_guard: { pool_size: 0, healthy_count: 0, cooling_count: 0, expired_count: 0, daily_requests: 3 }
     }));
     await loadAllPromise;
-    assert.deepEqual([vm.savedShardCap, vm.shardCapInput, vm.zoneAGuard.daily_requests, vm.isLoadingCookiePool], [0, 0, 99, false]);
+    assert.deepEqual([vm.savedShardCap, vm.shardCapInput, vm.zoneAGuard.daily_requests, vm.isLoadingCookiePool], [3, 3, 99, false]);
   });
 });
