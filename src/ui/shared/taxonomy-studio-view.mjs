@@ -43,8 +43,8 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
             <template x-for="f in (folders || [])" :key="f.id"><option :value="String(f.id)" x-text="f.name"></option></template>
           </select>`;
   const singleCtaHtml = isCamp
-    ? `<button type="button" @click="taxStudioTrackTerm(taxStudioInspectTerms)" :disabled="taxStudioActionBusy || taxStudioUntrackedInspectTerms.length === 0" class="${PRI}" x-text="taxStudioUntrackedInspectTerms.length ? '+ Track in Campaign' : '\u2713 Tracked'"></button>`
-    : `<button type="button" @click="taxStudioTrackTerm(taxStudioInspectTerms)" :disabled="taxStudioActionBusy || taxStudioUntrackedInspectTerms.length === 0" class="${PRI}" x-text="taxStudioUntrackedInspectTerms.length ? '+ Track' : '\u2713 Tracked'"></button>${folderSelectHtml}
+    ? `<button type="button" @click="taxStudioTrackTerm(taxStudioInspectTerms)" :disabled="taxStudioActionBusy || taxStudioUntrackedInspectTerms.length === 0" class="${PRI}" x-text="taxStudioUntrackedInspectTerms.length ? '+ Track in Campaign' : '\\u2713 Tracked'"></button>`
+    : `<button type="button" @click="taxStudioTrackTerm(taxStudioInspectTerms)" :disabled="taxStudioActionBusy || taxStudioUntrackedInspectTerms.length === 0" class="${PRI}" x-text="taxStudioUntrackedInspectTerms.length ? '+ Track' : '\\u2713 Tracked'"></button>${folderSelectHtml}
           <button type="button" @click="taxStudioAddToCampaign(taxStudioInspectTerms)" :disabled="taxStudioActionBusy" class="${BTN}">+ Add to Campaign</button>`;
 
   return compactHtmlFragment(`<section id="${rootId}" aria-label="Unified Master-Detail Taxonomy Studio" class="space-y-4">
@@ -248,7 +248,7 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
           </div>
           <div x-show="taxStudioInspectTerms.length > 1" class="flex items-center gap-1 flex-wrap pt-1">
             <template x-for="tt in taxStudioInspectTerms" :key="tt">
-              <button type="button" @click="taxStudioTrackTerm(tt)" :disabled="taxStudioActionBusy || taxStudioIsTermTracked(tt)" class="${BTN}" x-text="(taxStudioIsTermTracked(tt) ? '\u2713 ' : '+ ') + tt"></button>
+              <button type="button" @click="taxStudioTrackTerm(tt)" :disabled="taxStudioActionBusy || taxStudioIsTermTracked(tt)" class="${BTN}" x-text="(taxStudioIsTermTracked(tt) ? '\\u2713 ' : '+ ') + tt"></button>
             </template>
             <button type="button" x-show="taxStudioUntrackedInspectTerms.length > 0" @click="taxStudioTrackTerm(taxStudioUntrackedInspectTerms)" :disabled="taxStudioActionBusy" class="${PRI}" x-text="'+ Track All (' + taxStudioUntrackedInspectTerms.length + ')'"></button>
             ${folderSelectHtml}
