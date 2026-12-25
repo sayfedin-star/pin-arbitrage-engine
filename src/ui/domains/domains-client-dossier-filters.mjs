@@ -1,6 +1,6 @@
 /**
  * Domains Client App — Deep Dossier Filters, Sorting, Pagination,
- * Clipboard & Dual-Path 10,000-Row CSV Export (`src/ui/domains/domains-client-dossier-filters.mjs`)
+ * Clipboard & Dual-Path 2,000-Row CSV Export (`src/ui/domains/domains-client-dossier-filters.mjs`)
  */
 
 export function getDomainsClientDossierFilterMembers() {
@@ -306,7 +306,7 @@ export function getDomainsClientActionsMembers() {
           if (this.exportingCsv) return;
           this.exportingCsv = true;
           try {
-            const params = this.buildDomainQueryParams({ page: 1, limit: 10000, forceRefresh: false });
+            const params = this.buildDomainQueryParams({ page: 1, limit: 2000, forceRefresh: false });
             params.set('export', 'csv');
             params.set('for_export', 'true');
             const res = await this.paeApiJson('/api/domains?' + params.toString(), { timeout: 30000 });

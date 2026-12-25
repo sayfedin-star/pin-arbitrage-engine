@@ -4,7 +4,7 @@
  * PAE V6 Phase 3B — Domain Intelligence Frontend Studio Verification Suite
  * (4 KPI cards, 5-column table, interactive linkless bucket, Dossier Zero-404
  * creator lifecycle + Campaign Picker + reactive promotion, free-form Saves &
- * Daily Velocity thresholds, and dual-path 10,000-row formula-safe CSV export).
+ * Daily Velocity thresholds, and dual-path 2,000-row formula-safe CSV export).
  */
 
 import { describe, it } from 'node:test';
@@ -27,8 +27,8 @@ describe('85.2 — Pillar 3B-2: Zero-404 Creator Lifecycle Across All 6 Surfaces
   });
 });
 
-describe('85.3 — Pillar 3B-3: Independent Daily Velocity Filter & Dual-Path 10,000-Row CSV Export', () => {
-  it('separates cumulative Saves from Daily Velocity, runs synchronous same-tick fast-path and async 10,000-row full-dataset export with formula-injection sanitization', async () => {
+describe('85.3 — Pillar 3B-3: Independent Daily Velocity Filter & Dual-Path 2,000-Row CSV Export', () => {
+  it('separates cumulative Saves from Daily Velocity, runs synchronous same-tick fast-path and async 2,000-row full-dataset export with formula-injection sanitization', async () => {
     await runPillar3B3VelocityFilterAndDualPathCsvTests();
   });
 });

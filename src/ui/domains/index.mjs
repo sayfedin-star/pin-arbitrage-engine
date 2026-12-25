@@ -35,15 +35,7 @@ export function getDomainsPageHtml(initialDomain = '', folderId = '') {
   const hdrActions = `
           <a href="/watchlist" class="${navBtn}">${renderIcon('eye', 'w-3.5 h-3.5 pae-muted')}<span>Watchlist</span></a>
           <a href="/discover" class="${navBtn}">${renderIcon('compass', 'w-3.5 h-3.5 pae-muted')}<span>Discovery</span></a>
-          <a href="/campaigns" class="${navBtn}">${renderIcon('folder-kanban', 'w-3.5 h-3.5 pae-muted')}<span>Campaigns</span></a>
-          <button type="button" @click="downloadDomainsCsv()" :disabled="exportingCsv || loading" class="${navBtn} disabled:opacity-50" title="Export up to 10,000 matching domains to CSV">
-            ${renderIcon('download', 'w-3.5 h-3.5 pae-muted')}
-            <span x-text="exportingCsv ? 'Exporting...' : 'Export CSV'">Export CSV</span>
-          </button>
-          <button type="button" @click="refreshDomains()" :disabled="refreshingRollup || loading" class="pae-btn-pri px-3.5 py-1.5 rounded-lg disabled:opacity-50">
-            ${renderIcon('refresh-cw', 'w-3.5 h-3.5', `:class="(refreshingRollup || loading) ? 'animate-spin' : ''"`)}
-            <span x-text="refreshingRollup ? 'Refreshing...' : 'Refresh'">Refresh</span>
-          </button>`;
+          <a href="/campaigns" class="${navBtn}">${renderIcon('folder-kanban', 'w-3.5 h-3.5 pae-muted')}<span>Campaigns</span></a>`;
 
   return `<!DOCTYPE html>
 <html lang="en">

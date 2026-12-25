@@ -424,7 +424,7 @@ export async function runPillar3B3VelocityFilterAndDualPathCsvTests() {
   assert.equal(lines[2].split(',')[velIdx], '"0"', 'Measured 0 velocity must export as "0"');
   assert.equal(lines[3].split(',')[velIdx], '"12.5"', 'Positive velocity must export numerically');
 
-  // Dual-Path CSV Export — Path 2: Async full-dataset fetch up to 10,000 rows + duplicate-click guard
+  // Dual-Path CSV Export — Path 2: Async full-dataset fetch up to 2,000 rows + duplicate-click guard
   app.searchQuery = 'keto';
   app.domainTypeFilter = 'external';
   app.selectedFolderId = '7';
@@ -448,7 +448,7 @@ export async function runPillar3B3VelocityFilterAndDualPathCsvTests() {
 
   const exportUrl = fetchedUrls[fetchStart];
   for (const expectedParam of [
-    'page=1', 'limit=10000', 'search=keto', 'domain_type=external', 'folder_id=7',
+    'page=1', 'limit=2000', 'search=keto', 'domain_type=external', 'folder_id=7',
     'ad_network=mediavine', 'age_filter=le_2', 'rank_filter=top10',
     'min_saves=1000', 'min_velocity=100', 'size_filter=mult_ge_3',
     'logic_mode=or', 'sort=velocity'

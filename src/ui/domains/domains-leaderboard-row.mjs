@@ -38,7 +38,7 @@ export function getDomainsLeaderboardRowHtml() {
                               <span class="pae-badge py-0.2 text-[10px]" :title="d.domain_created_at ? 'Registered: ' + d.domain_created_at.slice(0, 10) : 'Domain Age'"><span x-text="formatDomainAge(d.age_days)"></span></span>
                             </template>
                             <template x-if="(d.age_years === null || d.age_years === undefined) && d.age_status === 'failed'">
-                              <span class="inline-flex items-center gap-1 pae-muted font-medium" title="Registry privacy shielded">
+                              <span class="inline-flex items-center gap-1 pae-muted font-medium" title="WHOIS registration date is privacy-shielded by the registrar; click the refresh icon to re-check.">
                                 <span>Shielded</span>
                                 <button type="button" @click.stop="enrichAge(d.domain, true)" aria-label="Re-check WHOIS age" :disabled="enrichingDomains[d.domain]" class="hover:text-slate-900 dark:hover:text-slate-100 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded" title="Re-check WHOIS">${renderIcon('refresh-cw', 'w-2.5 h-2.5', `:class="{ 'animate-spin': enrichingDomains[d.domain] }"`)}</button>
                               </span>
@@ -68,7 +68,7 @@ export function getDomainsLeaderboardRowHtml() {
                           <template x-if="hasValidAdNetworkSwitch(d)">
                             <span class="pae-badge text-[9px] pae-num shrink-0" :title="'Switched from ' + d.previous_ad_network + (d.ad_switched_at ? ' on ' + d.ad_switched_at.slice(0, 10) : '')" x-text="'Ex-' + capitalize(d.previous_ad_network)"></span>
                           </template>
-                          <button type="button" @click.stop="enrichAd(d.domain, true)" aria-label="Re-scan ads.txt" :disabled="enrichingAds[d.domain]" class="p-0.5 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" title="Re-scan ads.txt">${renderIcon('refresh-cw', 'w-3 h-3', `:class="{ 'animate-spin': enrichingAds[d.domain] }"`)}</button>
+                          <button type="button" @click.stop="enrichAd(d.domain, true)" aria-label="Re-scan ads.txt" :disabled="enrichingAds[d.domain]" class="p-0.5 rounded opacity-40 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" title="Re-scan ads.txt">${renderIcon('refresh-cw', 'w-3 h-3', `:class="{ 'animate-spin': enrichingAds[d.domain] }"`)}</button>
                         </div>
                       </template>
                       <template x-if="!d.ad_network || d.ad_network === 'unchecked'">
