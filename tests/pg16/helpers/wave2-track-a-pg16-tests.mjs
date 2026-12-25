@@ -14,6 +14,8 @@
 import assert from 'node:assert/strict';
 
 import { ingestPinsBatch } from '../../../src/modules/pins/repository.mjs';
+import { makeRawSqlFragment } from '../../../src/lib/sql-guards.mjs';
+import { buildSaveHydrationJumpPredSql } from '../../../src/lib/hydration-sql.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
@@ -175,6 +177,7 @@ export async function runWave2TrackAPg16Tests(sql) {
     const pPrevSUnhyd = '982100000000000101';
     const pHistNewborn = '982100000000000102';
     const pRepinDeleg = '982100000000000103';
+    const pFreshCurDateNewborn = '982100000000000104';
 
     // 2a: prev_s.is_hydrated=FALSE behind repin-only prev row (prev.save_count IS NULL, prev.is_hydrated=TRUE)
     await tx`
@@ -219,21 +222,31 @@ export async function runWave2TrackAPg16Tests(sql) {
     `;
 
     // 2b: Historical newborn (created 40d ago, 0->35 occurred at pin age 5d on cur_date = today - 35)
+    //     + fresh curDate-anchored newborn (15.5..16.5d old at NOW() > 14d, 13.5d old at cur_date = today - 2 <= 14d)
     await tx`
       INSERT INTO public.universal_master_pins (
         pin_id, title, clean_domain, is_linkless, save_count, repin_count, is_hydrated,
         created_at_pinterest, first_discovered_at, last_scraped_at
       )
-      VALUES (
-        ${pHistNewborn}, 'Historical Newborn CurDate Pin', 'tracka.example', FALSE, 35, 4, TRUE,
-        NOW() - INTERVAL '40 days', NOW() - INTERVAL '45 days', NOW()
-      );
+      VALUES
+        (
+          ${pHistNewborn}, 'Historical Newborn CurDate Pin', 'tracka.example', FALSE, 35, 4, TRUE,
+          NOW() - INTERVAL '40 days', NOW() - INTERVAL '45 days', NOW()
+        ),
+        (
+          ${pFreshCurDateNewborn}, 'Fresh CurDate Boundary Newborn Pin', 'tracka.example', FALSE, 35, 4, TRUE,
+          ((NOW() AT TIME ZONE 'UTC')::date - 15)::timestamp AT TIME ZONE 'UTC' - INTERVAL '12 hours',
+          NOW() - INTERVAL '16 days',
+          ((NOW() AT TIME ZONE 'UTC')::date - 2)::timestamp AT TIME ZONE 'UTC' + INTERVAL '10 hours'
+        );
     `;
     await tx`
       INSERT INTO public.pins_daily_metrics (pin_id, recorded_date, is_hydrated, save_count, repin_count)
       VALUES
         (${pHistNewborn}, (NOW() AT TIME ZONE 'UTC')::date - 36, TRUE, 0, 0),
-        (${pHistNewborn}, (NOW() AT TIME ZONE 'UTC')::date - 35, TRUE, 35, 4);
+        (${pHistNewborn}, (NOW() AT TIME ZONE 'UTC')::date - 35, TRUE, 35, 4),
+        (${pFreshCurDateNewborn}, (NOW() AT TIME ZONE 'UTC')::date - 3, TRUE, 0, 0),
+        (${pFreshCurDateNewborn}, (NOW() AT TIME ZONE 'UTC')::date - 2, TRUE, 35, 4);
     `;
 
     // 2c: Repin save-jump delegation (100->6000 saves jump with modest 10->12 repins zeroes BOTH save & repin velocity)
@@ -280,8 +293,31 @@ export async function runWave2TrackAPg16Tests(sql) {
       VALUES
         (${ws.id}, ${kw.id}, ${pPrevSUnhyd}, 1, NOW() - INTERVAL '10 days'),
         (${ws.id}, ${kw.id}, ${pHistNewborn}, 2, NOW() - INTERVAL '45 days'),
-        (${ws.id}, ${kw.id}, ${pRepinDeleg}, 3, NOW() - INTERVAL '10 days');
+        (${ws.id}, ${kw.id}, ${pRepinDeleg}, 3, NOW() - INTERVAL '10 days'),
+        (${ws.id}, ${kw.id}, ${pFreshCurDateNewborn}, 4, NOW() - INTERVAL '16 days');
     `;
+
+    const histJumpFrag = makeRawSqlFragment(tx, buildSaveHydrationJumpPredSql({
+      curSaves: 'cur_pdm.save_count',
+      prevSaves: 'prev_pdm.save_count',
+      curRepins: 'cur_pdm.repin_count',
+      prevRepins: 'prev_pdm.repin_count',
+      prevIsHydrated: 'prev_pdm.is_hydrated',
+      curDate: 'cur_pdm.recorded_date',
+      prevDate: 'prev_pdm.recorded_date',
+      createdAt: 'ump.created_at_pinterest',
+      allowNullPrev: true
+    }));
+    const [histPredRow] = await tx`
+      SELECT (${histJumpFrag}) AS is_jump
+      FROM public.universal_master_pins ump
+      JOIN public.pins_daily_metrics cur_pdm
+        ON cur_pdm.pin_id = ump.pin_id AND cur_pdm.recorded_date = (NOW() AT TIME ZONE 'UTC')::date - 35
+      JOIN public.pins_daily_metrics prev_pdm
+        ON prev_pdm.pin_id = ump.pin_id AND prev_pdm.recorded_date = (NOW() AT TIME ZONE 'UTC')::date - 36
+      WHERE ump.pin_id = ${pHistNewborn};
+    `;
+    assert.equal(histPredRow?.is_jump, false, 'Historical 5d-old newborn 0->35 transition stays organic (is_jump=false) even 40d later');
 
     const anchorsCte = buildWorkspacePinAdmissionAnchorsCteSql(tx, { wid: ws.id, pinIdsCteName: 't_pins' });
     const velLat = buildWorkspaceDailyVelocityLateralSql(tx, {
@@ -289,7 +325,7 @@ export async function runWave2TrackAPg16Tests(sql) {
     });
     const readRows = await tx`
       WITH t_pins AS (
-        SELECT UNNEST(${[pPrevSUnhyd, pHistNewborn, pRepinDeleg]}::text[]) AS pin_id
+        SELECT UNNEST(${[pPrevSUnhyd, pHistNewborn, pRepinDeleg, pFreshCurDateNewborn]}::text[]) AS pin_id
       ),
       ${anchorsCte}
       SELECT ump.pin_id, ws_vel.daily_save_velocity, ws_vel.daily_repin_velocity, ws_vel.needs_ws_escalation
@@ -301,7 +337,9 @@ export async function runWave2TrackAPg16Tests(sql) {
     const byId = new Map(readRows.map((r) => [String(r.pin_id), r]));
     assert.equal(byId.get(pPrevSUnhyd)?.needs_ws_escalation, true);
     assert.equal(Number(byId.get(pPrevSUnhyd)?.daily_save_velocity), 0, 'Read path parity: unhydrated prev_s.save_count=0 -> velocity 0');
-    assert.equal(Number(byId.get(pHistNewborn)?.daily_save_velocity), 35, 'Read path curDate anchoring: 5d-old newborn 0->35 stays organic even 40d later');
+    assert.equal(byId.get(pHistNewborn)?.daily_save_velocity, null, 'Stale >2d PDM snapshot (cur_date = today - 35) must emit strict NULL live 24h save velocity');
+    assert.equal(byId.get(pHistNewborn)?.daily_repin_velocity, null, 'Stale >2d PDM snapshot (cur_date = today - 35) must emit strict NULL live 24h repin velocity');
+    assert.equal(Number(byId.get(pFreshCurDateNewborn)?.daily_save_velocity), 35, 'Read path curDate anchoring: 13.5d-at-curDate newborn 0->35 stays organic even when NOW() age > 14d');
     assert.deepEqual(
       [Number(byId.get(pRepinDeleg)?.daily_save_velocity), Number(byId.get(pRepinDeleg)?.daily_repin_velocity)],
       [0, 0],
