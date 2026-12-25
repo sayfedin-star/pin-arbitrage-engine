@@ -181,7 +181,7 @@ export function getTaxonomyStudioInspectorClientMembers() {
           const label = this._taxDec(tupleRow.label || '');
           const slugs = Array.isArray(tupleRow.slugs) && tupleRow.slugs.length ? tupleRow.slugs : (Array.isArray(tupleRow.tags) ? tupleRow.tags : []);
           const tags = slugs.length ? slugs : [label];
-          const fromLabel = label.split(/\\s+(?:\\+|&|·|\\|)\\s+/).map((t) => t.trim()).filter(Boolean);
+          const fromLabel = label.split(/\\s+\\+\\s+/).map((t) => t.trim()).filter(Boolean);
           const raw = Array.isArray(tupleRow.tags) && tupleRow.tags.length ? tupleRow.tags
             : (fromLabel.length === slugs.length || !slugs.length ? fromLabel : slugs.map((s) => String(s).replace(/-/g, ' ')));
           const seen = new Set();
@@ -288,7 +288,7 @@ export function getTaxonomyStudioInspectorClientMembers() {
             this._taxStudioCache().payloads.clear();
             this.showToast(successLabel.replace('%s', sendTerms.length === 1 ? sendTerms[0] : (sendTerms.length + ' keywords')), 'success');
             window.PAE?.invalidateBootstrap?.('folders');
-            if (fid && Number(data.added_count ?? data.created_count ?? 1) !== 0) window.PAE?.emitCampaignCountsUpdated?.({ folder_id: fid, ...(data?.folder ? { folder: data.folder } : {}), refresh: true });
+            if (fid && Number(data.linked_to_folder_count ?? 1) !== 0) window.PAE?.emitCampaignCountsUpdated?.({ folder_id: fid, ...(data?.folder ? { folder: data.folder } : {}), refresh: true });
             if (typeof this.fetchKeywords === 'function') this.fetchKeywords(true).catch(() => {});
             if (refreshFolders && typeof this.fetchFolders === 'function') this.fetchFolders().catch(() => {});
             if (typeof this.loadActiveFolder === 'function') this.loadActiveFolder(false).catch(() => {});
