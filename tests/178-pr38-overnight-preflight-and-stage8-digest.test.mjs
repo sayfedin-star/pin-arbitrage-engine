@@ -8,7 +8,7 @@
  *  2. `.github/actions/notify-fanout/main.mjs` structured `$GITHUB_OUTPUT` emission across 2xx, cutoff, 502, timeout,
  *     and CLI subprocess failure (`fail-on-error: 'true'`).
  *  3. `scripts/overnight-preflight.mjs`: same-UTC-day atomic dedup (`wake_shield_cron` -> `github_schedule` skip ->
- *     `manual` bypass), canonical `01:17:00Z` fallback slot for backup drift measurement, & heartbeat bootstrap.
+ *     `manual` bypass), dual `01:17:00Z` / `03:17:00Z` fallback slots for cron drift measurement, & heartbeat bootstrap.
  *  4. `scripts/overnight-digest.mjs`: live PG16 telemetry, DB + top-10 table growth deltas, all anomaly predicates
  *     (ZERO `daily_cap`), unified Markdown summary, audit persistence, guaranteed `finally` heartbeat cleanup &
  *     run-guard completion (incl. cancelled, fatal PG `42P01` & error paths), and SSRF/redirect/redaction webhook.
@@ -86,7 +86,7 @@ function createOvernightStateSql({
       return [{ payload: structuredClone(row.payload) }];
     }
     if (/INSERT INTO public\.trends_cache/i.test(q) && /ON CONFLICT[\s\S]*DO UPDATE/i.test(q)) {
-      if (failDigestWrite && String(vals[2] || '').startsWith('digest:')) throw new Error('transient digest write failure');
+      if (failDigestWrite && /^digest(?:_manual)?:/.test(String(vals[2] || ''))) throw new Error('transient digest write failure');
       const k = keyOf(vals[0], vals[1], vals[2]);
       const row = { cache_kind: vals[0], country: vals[1], filter_key: vals[2], payload: unwrapParam(vals[3]), expires_at: vals[4], updated_at: vals[5] };
       store.set(k, row);
@@ -308,7 +308,7 @@ describe('178.3 Stage 0 overnight-preflight.mjs Atomic Same-UTC-Day Guard & Hear
         sql: db.sql, nowMs: tBackup,
         env: { GITHUB_EVENT_NAME: 'schedule', WORKSPACE_ID: 'all', GITHUB_RUN_ID: 'run_backup_2', GITHUB_OUTPUT: o2, GITHUB_STEP_SUMMARY: s2 }
       });
-      assert.deepEqual([res2.should_run, res2.skip_reason, res2.trigger_origin, res2.scheduled_for_utc], [false, 'already_ran_today', 'github_schedule', '2026-12-23T01:17:00.000Z']);
+      assert.deepEqual([res2.should_run, res2.skip_reason, res2.trigger_origin, res2.scheduled_for_utc], [false, 'already_ran_today', 'github_schedule', '2026-12-23T03:17:00.000Z']);
       assert.equal(parseKvLines(await readTempFileText(o2)).should_run, 'false');
       assert.match(await readTempFileText(s2), /already_ran_today/);
       assert.equal((await readOvernightStageHeartbeat(db.sql, { nowMs: tPrimary + 1000 }))?.github_run_id, 'run_primary_1');
@@ -320,7 +320,7 @@ describe('178.3 Stage 0 overnight-preflight.mjs Atomic Same-UTC-Day Guard & Hear
       assert.deepEqual([res3.should_run, res3.skip_reason, res3.trigger_origin, res3.scheduled_for_utc, res3.workspace_scope], [true, '', 'manual', '', '7']);
 
       const nextCtx = resolvePreflightTriggerContext({ GITHUB_EVENT_NAME: 'schedule', WORKSPACE_ID: 'all' }, { nowMs: Date.parse('2026-12-24T03:17:00.000Z') });
-      assert.deepEqual([nextCtx.triggerOrigin, nextCtx.utcDate, nextCtx.scheduledForUtc], ['github_schedule', '2026-12-24', '2026-12-24T01:17:00.000Z']);
+      assert.deepEqual([nextCtx.triggerOrigin, nextCtx.utcDate, nextCtx.scheduledForUtc], ['github_schedule', '2026-12-24', '2026-12-24T03:17:00.000Z']);
     });
   });
 });
@@ -393,7 +393,7 @@ describe('178.4 Stage 8 overnight-digest.mjs Telemetry, Anomalies, Cleanup & SSR
       }
     });
     const codes = new Set(anomRes.anomalies.map((a) => a.code));
-    for (const reqCode of ['stage_failure', 'cron_drift_high', 'pidgets_deferred', 'stage7_error', 'stage7_cutoff_reached', 'zero_healthy_cookies', 'cookie_daily_requests_high', 'pg_db_size_spike']) {
+    for (const reqCode of ['stage_failure', 'wake_shield_missed_rescue', 'cron_drift_high', 'pidgets_deferred', 'stage7_error', 'stage7_cutoff_reached', 'zero_healthy_cookies', 'cookie_daily_requests_high', 'pg_db_size_spike']) {
       assert.ok(codes.has(reqCode), `Missing anomaly code: ${reqCode}`);
     }
     assert.deepEqual([anomRes.severity, anomRes.webhook.sent, anomRes.webhook.attempts, postedHooks.length, postedHooks[0].redirect], ['critical', true, 2, 2, 'error']);

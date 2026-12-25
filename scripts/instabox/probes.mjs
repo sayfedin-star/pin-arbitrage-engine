@@ -15,7 +15,7 @@ import {
 } from './http-client.mjs';
 
 const WAKE_SHIELD_REV_HEADER = 'x-pae-wake-shield-rev';
-export const WAKE_SHIELD_PROTOCOL_REV = '2026-04-ws-v2';
+export const WAKE_SHIELD_PROTOCOL_REV = '2026-12-ws-v3';
 
 const LEADER_JITTER_MAX_MS = 400;
 const UNSPECIFIED_JITTER_MIN_MS = 400;
