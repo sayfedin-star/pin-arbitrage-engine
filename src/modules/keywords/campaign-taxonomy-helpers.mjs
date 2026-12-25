@@ -168,7 +168,93 @@ export function resolveFullPhraseAndModifierChip(raw, slug) {
   return { fullTermRaw, fullLabel: fullLabel || slug, modifierChip: hasDistinctChip ? rawDisp : null };
 }
 
-export function computePhrasePinMetrics(phraseSlug, pinProjections) {
+/** Intersects ascending-sorted integer posting lists (shortest first, early-exit on empty). */
+export function intersectSortedIndexLists(lists) {
+  if (!lists || lists.length === 0) return [];
+  lists.sort((a, b) => a.length - b.length);
+  let cur = lists[0];
+  for (let i = 1; i < lists.length && cur.length > 0; i++) {
+    const next = lists[i];
+    const out = [];
+    let p = 0; let q = 0;
+    while (p < cur.length && q < next.length) {
+      const a = cur[p]; const b = next[q];
+      if (a === b) { out.push(a); p++; q++; } else if (a < b) p++; else q++;
+    }
+    cur = out;
+  }
+  return cur;
+}
+
+/**
+ * Ephemeral numeric bigram phrase index (GC'd after `computeScopedTaxonomyBaseState`): interns tokens to
+ * integer IDs and keys contiguous per-field bigrams by `(prevTokId * base) + tokId` (`base >= 65536`, 0 string keys).
+ */
+export function buildEphemeralPhraseIndex(pinProjections, tokenToPinIdxs) {
+  if (!Array.isArray(pinProjections) || !(tokenToPinIdxs instanceof Map)) return null;
+  const tokenIds = new Map();
+  for (const tok of tokenToPinIdxs.keys()) tokenIds.set(tok, tokenIds.size);
+  const base = Math.max(65536, tokenIds.size);
+  const bigramToPinIdxs = new Map();
+  const addField = (slug, i) => {
+    if (!slug) return;
+    const toks = slug.split('-');
+    let prev = -1;
+    for (let t = 0; t < toks.length; t++) {
+      const id = toks[t] ? tokenIds.get(toks[t]) : undefined;
+      if (id === undefined) { prev = -1; continue; }
+      if (prev >= 0) {
+        const key = (prev * base) + id;
+        let list = bigramToPinIdxs.get(key);
+        if (list === undefined) { list = []; bigramToPinIdxs.set(key, list); }
+        if (list[list.length - 1] !== i) list.push(i);
+      }
+      prev = id;
+    }
+  };
+  for (let i = 0; i < pinProjections.length; i++) {
+    const p = pinProjections[i];
+    if (!p) continue;
+    addField(p.title_slug, i);
+    if (Array.isArray(p.tag_slugs)) for (let j = 0; j < p.tag_slugs.length; j++) addField(p.tag_slugs[j], i);
+  }
+  return { tokenToPinIdxs, tokenIds, bigramToPinIdxs, base };
+}
+
+function resolvePhraseCandidates(s, phraseIndex) {
+  const toks = s.split('-');
+  if (toks.some((t) => !t)) return null;
+  const { tokenToPinIdxs, tokenIds, bigramToPinIdxs, base } = phraseIndex;
+  if (toks.length === 1) return { idxs: tokenToPinIdxs.get(toks[0]) || [], exact: true };
+  const lists = [];
+  for (let t = 1; t < toks.length; t++) {
+    const a = tokenIds.get(toks[t - 1]);
+    const b = tokenIds.get(toks[t]);
+    const list = (a === undefined || b === undefined) ? undefined : bigramToPinIdxs.get((a * base) + b);
+    if (!list) return { idxs: [], exact: true };
+    lists.push(list);
+  }
+  return lists.length === 1 ? { idxs: lists[0], exact: true } : { idxs: intersectSortedIndexLists(lists), exact: false };
+}
+
+function projectionHasPhrase(p, needle) {
+  const pt = p._paddedTitle ?? (p.title_slug ? `-${p.title_slug}-` : '');
+  if (pt && pt.includes(needle)) return true;
+  if (Array.isArray(p._paddedTags)) {
+    for (let j = 0; j < p._paddedTags.length; j++) if (p._paddedTags[j].includes(needle)) return true;
+    return false;
+  }
+  if (Array.isArray(p.tag_slugs)) {
+    for (let j = 0; j < p.tag_slugs.length; j++) { const ts = p.tag_slugs[j]; if (ts && `-${ts}-`.includes(needle)) return true; }
+  }
+  return false;
+}
+
+/**
+ * Word-boundary phrase pin metrics. With `phraseIndex`: 1-token -> exact token postings, 2-token -> exact numeric
+ * bigram postings, 3+ tokens -> bigram intersection + contiguous verification on candidates only. Falls back to a scan.
+ */
+export function computePhrasePinMetrics(phraseSlug, pinProjections, phraseIndex = null) {
   const s = String(phraseSlug || '').trim();
   if (!s || !Array.isArray(pinProjections) || pinProjections.length === 0) {
     return { pin_count: 0, tombstoned_count: 0, total_saves: 0, avg_saves: null, daily_save_velocity: null, avg_velocity: null, pin_idxs: [] };
@@ -176,16 +262,11 @@ export function computePhrasePinMetrics(phraseSlug, pinProjections) {
   const needle = `-${s}-`;
   let pinCount = 0; let tombCount = 0; let totalSaves = 0; let savesN = 0; let velSum = 0; let velN = 0;
   const pinIdxs = [];
-  for (let i = 0; i < pinProjections.length; i++) {
-    const p = pinProjections[i];
-    let hit = Boolean(p.title_slug && `-${p.title_slug}-`.includes(needle));
-    if (!hit && Array.isArray(p.tag_slugs)) {
-      for (let j = 0; j < p.tag_slugs.length; j++) {
-        const ts = p.tag_slugs[j];
-        if (ts && `-${ts}-`.includes(needle)) { hit = true; break; }
-      }
-    }
-    if (!hit) continue;
+  const cand = phraseIndex ? resolvePhraseCandidates(s, phraseIndex) : null;
+  const total = cand ? cand.idxs.length : pinProjections.length;
+  for (let k = 0; k < total; k++) {
+    const p = cand ? pinProjections[cand.idxs[k]] : pinProjections[k];
+    if (!p || ((!cand || !cand.exact) && !projectionHasPhrase(p, needle))) continue;
     pinCount += 1;
     if (p.is_tombstoned) tombCount += 1;
     if (p.pin_idx > 0) pinIdxs.push(p.pin_idx);

@@ -124,7 +124,7 @@ export const scopedTaxonomyPinsCache = reg(
 );
 export const leanTaxonomyDictCache = reg(
   'leanTaxonomyDictCache',
-  { maxEntries: 4000, maxBytes: 8 * MB, defaultTtlMs: SCOPED_TAXONOMY_TTL_MS, defaultStaleMs: 20 * 60 * 1000 },
+  { maxEntries: 80000, maxBytes: 48 * MB, defaultTtlMs: SCOPED_TAXONOMY_TTL_MS, defaultStaleMs: 20 * 60 * 1000 },
   { scope: 'taxonomy_dict', epochScopes: ['taxonomy_dict'], workspaceScoped: false }
 );
 export const discoverCountsCache = reg(

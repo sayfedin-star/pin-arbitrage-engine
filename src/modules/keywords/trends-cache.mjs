@@ -9,8 +9,10 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
-import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { classifyInterestHierarchy, normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
+import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { stripPgNulAndLoneSurrogates, clampPgVarchar, clampPgBigInt } from '../../domain/pg-payload-guards.mjs';
 import {
   packCompactBreadcrumbs,
@@ -29,6 +31,7 @@ import { normalizeCountryCode as normalizeCountry } from './expansion-mappers.mj
 export const INTEREST_TAXONOMY_CACHE_KIND = 'interest_taxonomy';
 const DAY_MS = 86_400_000;
 const NUMERIC_ID_RE = /^[1-9]\d{0,29}$/;
+const IDEAS_URL_RE = /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})\/ideas\//i;
 const trendsDbMemoryCache = registerWorkspaceCache(
   'trendsDbMemoryCache',
   new TtlSingleflightCache({ maxEntries: 400, maxBytes: 8 * 1024 * 1024, defaultTtlMs: 5 * 60 * 1000 }),
@@ -76,25 +79,39 @@ function packInterestTaxonomyRow(slug, payload) {
   };
 }
 
-function hydrateInterestTaxonomyPayload(row, { lean = false } = {}) {
+function parseRowSearchVolume(rawVol) {
+  const n = (rawVol !== null && rawVol !== undefined && typeof rawVol !== 'boolean' && !(typeof rawVol === 'string' && rawVol.trim() === '')) ? Number(rawVol) : NaN;
+  return (Number.isFinite(n) && n >= 0) ? clampPgBigInt(Math.round(n), { fallback: null, min: 0 }) : null;
+}
+
+function hydrateInterestTaxonomyPayload(row) {
   const { seo_breadcrumbs, seo_breadcrumb_links } = unpackCompactBreadcrumbs(row.breadcrumbs, [], { decode: false });
-  const rawVol = row.search_volume;
-  const rawVolNum = (rawVol !== null && rawVol !== undefined && typeof rawVol !== 'boolean' && !(typeof rawVol === 'string' && rawVol.trim() === ''))
-    ? Number(rawVol) : NaN;
-  const parsedVol = (Number.isFinite(rawVolNum) && rawVolNum >= 0)
-    ? clampPgBigInt(Math.round(rawVolNum), { fallback: null, min: 0 }) : null;
   const interestId = row.interest_id != null ? (String(row.interest_id).trim() || null) : null;
   const name = row.name ?? null;
   return {
     mapped: Boolean(row.mapped), slug: row.slug, interest_id: interestId, id: interestId,
     name, key: name, url_name: row.url_name ?? null, canonical_url: row.canonical_url ?? null,
-    search_volume: parsedVol, has_explicit_volume: Boolean(row.has_explicit_volume),
+    search_volume: parseRowSearchVolume(row.search_volume), has_explicit_volume: Boolean(row.has_explicit_volume),
     seo_breadcrumbs, seo_breadcrumb_links,
-    ...(lean ? {} : {
-      related_interests: unpackCompactRelatedInterests(row.related_interests, { decode: false }),
-      ideas_pivots: unpackCompactIdeasPivots(row.ideas_pivots, { decode: false })
-    })
+    related_interests: unpackCompactRelatedInterests(row.related_interests, { decode: false }),
+    ideas_pivots: unpackCompactIdeasPivots(row.ideas_pivots, { decode: false })
   };
+}
+
+/** Pre-classified lean dict summary (`_leanSummary: true`, ~475 B/row, 0 duplicate keys) computed ONCE on DB load. */
+function buildLeanTaxonomySummaryPayload(row) {
+  const mapped = Boolean(row.mapped);
+  const rawCanonical = sanitizeHttpUrl(toSafePrimitiveString(row.canonical_url || ''), { pinterestBase: true });
+  const canonicalUrl = (rawCanonical && IDEAS_URL_RE.test(rawCanonical)) ? rawCanonical : null;
+  const interestId = normalizePinterestInterestId(row.interest_id);
+  const out = { _leanSummary: true, mapped, interest_id: interestId, canonical_url: canonicalUrl, search_volume: parseRowSearchVolume(row.search_volume), has_explicit_volume: Boolean(row.has_explicit_volume) };
+  if (!mapped) return out;
+  const h = classifyInterestHierarchy({ slug: row.slug, interestId, canonicalUrl, mapped: true, links: normalizeTaxonomyBreadcrumbLinks(row.breadcrumbs, []) });
+  if (h.is_standalone) out.is_standalone = true;
+  if (h.standalone_url) out.standalone_url = h.standalone_url;
+  if (h.category_tree) out.category_tree = h.category_tree;
+  if (h.parent_branch) out.parent_branch = h.parent_branch;
+  return out;
 }
 
 function buildTaxonomyHotUpsertConflictSql(sql) {
@@ -252,7 +269,7 @@ export async function getInterestTaxonomyCacheEntry(sql, slug, { country = 'US' 
     const row = Array.isArray(rows) ? rows[0] : null;
     if (!row || !row.slug) return miss;
     return {
-      hit: true, slug: row.slug || fk, payload: hydrateInterestTaxonomyPayload(row, { lean: false }),
+      hit: true, slug: row.slug || fk, payload: hydrateInterestTaxonomyPayload(row),
       updated_at: row.updated_at || null, expires_at: row.expires_at || null
     };
   } catch (err) {
@@ -300,10 +317,9 @@ async function readInterestTaxonomyBatch(sql, slugs, { country = 'US', lean = fa
     for (const row of (Array.isArray(rows) ? rows : [])) {
       const slugKey = String(row?.slug || '').trim();
       if (!slugKey) continue;
-      const entry = {
-        hit: true, slug: slugKey, payload: hydrateInterestTaxonomyPayload(row, { lean }),
-        updated_at: row.updated_at || null, expires_at: lean ? null : (row.expires_at || null)
-      };
+      const entry = lean
+        ? { payload: buildLeanTaxonomySummaryPayload(row), updated_at: row.updated_at || null }
+        : { hit: true, slug: slugKey, payload: hydrateInterestTaxonomyPayload(row), updated_at: row.updated_at || null, expires_at: row.expires_at || null };
       results.set(slugKey, entry);
       if (lean) {
         const dk = getLeanTaxDictKey(sql, cc, slugKey);

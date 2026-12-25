@@ -86,6 +86,18 @@ export function buildTaxonomyEntrySummary(slug, payload = null, updatedAt = null
   };
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { ...empty, taxonomy_status: 'pending' };
   if (payload.mapped === false) return { ...empty, taxonomy_status: 'unmapped' };
+  if (payload._leanSummary === true) {
+    // O(1) fast-path: pre-classified lean dictionary summary (0 breadcrumb re-normalization / hierarchy re-classification)
+    const leanVol = payload.search_volume ?? null;
+    return {
+      slug: cleanSlug, taxonomy_status: 'mapped', mapped: true,
+      search_volume: (leanVol === 0 && payload.has_explicit_volume !== true) ? null : leanVol,
+      interest_id: payload.interest_id || null, canonical_url: payload.canonical_url || payload.standalone_url || null,
+      is_standalone: payload.is_standalone === true, standalone_url: payload.standalone_url || null,
+      category_tree: payload.category_tree || '', category_tree_links: [], parent_branch: payload.parent_branch || '',
+      display_links: [], taxonomy_updated_at: tsIso
+    };
+  }
 
   const primaryCrumbs = (Array.isArray(payload.seo_breadcrumb_links) && payload.seo_breadcrumb_links.length > 0)
     ? payload.seo_breadcrumb_links
@@ -127,10 +139,11 @@ export function buildCandidateGraphFallbackLateralSql(sql, wid) {
   `;
 }
 
-export function buildTaxonomyVelocityCteSql(sql, wid, { pinIdsAlreadyDistinct = true } = {}) {
+export function buildTaxonomyVelocityCteSql(sql, wid, { pinIdsAlreadyDistinct = true, pinIdsCteName = 'scoped_pins', smallTargetSet = false } = {}) {
   return buildWorkspacePinAdmissionAnchorsCteSql(sql, {
     wid,
-    pinIdsCteName: 'scoped_pins',
+    pinIdsCteName,
+    smallTargetSet,
     pinIdColumn: 'pin_id',
     anchorCteName: 'ws_pin_anchors',
     includeWatchlistFullSweepCreators: false,
@@ -145,7 +158,8 @@ export function buildTaxonomyVelocityJoinSql(sql) {
     pinIdExpr: 'sp.pin_id',
     umpAlias: 'ump',
     anchorDateCol: 'resolved_anchor.anchor_date',
-    lateralAlias: 'ws_vel'
+    lateralAlias: 'ws_vel',
+    mode: 'saves_only'
   });
   return sql`
     LEFT JOIN ws_pin_anchors pa ON pa.pin_id = sp.pin_id
@@ -164,21 +178,6 @@ export function buildEffectiveVelocityExprSql(sql) {
     WHEN ump.pin_id IS NULL OR ws_vel.is_tombstoned THEN NULL::double precision
     ELSE ws_vel.daily_save_velocity
   END`;
-}
-
-export function leanTaxonomyPayloadSql(sql) {
-  return sql`CASE WHEN pit.slug IS NULL THEN NULL ELSE jsonb_build_object(
-    'mapped', pit.mapped,
-    'interest_id', pit.interest_id,
-    'id', pit.interest_id,
-    'name', pit.name,
-    'key', pit.name,
-    'url_name', pit.url_name,
-    'search_volume', pit.search_volume,
-    'has_explicit_volume', pit.has_explicit_volume,
-    'canonical_url', pit.canonical_url,
-    'breadcrumbs', pit.breadcrumbs
-  ) END`;
 }
 
 export function buildZeroRawAnnotationsPredicateSql(sql, colExpr = 'ump.visual_annotations') {

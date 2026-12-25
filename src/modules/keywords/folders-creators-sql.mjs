@@ -59,7 +59,7 @@ export function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, {
           wid, pinIdsCteName: 'folder_pin_ids', pinIdColumn: 'pin_id', anchorCteName: 'ws_pin_anchors'
         });
         const discVelLatSql = buildWorkspaceDailyVelocityLateralSql(sql, {
-          pinIdExpr: 'ump_v.pin_id', umpAlias: 'ump_v', anchorDateCol: 'pa.anchor_date', lateralAlias: 'ws_vel'
+          pinIdExpr: 'ump_v.pin_id', umpAlias: 'ump_v', anchorDateCol: 'pa.anchor_date', lateralAlias: 'ws_vel', mode: 'saves_only'
         });
         const liveUmpVelSql = liveMasterPinPredicateSql(sql, 'ump_v');
         return sql`
@@ -140,7 +140,7 @@ export function buildPagedCreatorVelocitiesCteSql(sql, wid) {
     wid, pinIdsCteName: 'page_creator_pin_ids', pinIdColumn: 'pin_id', anchorCteName: 'ws_pin_anchors'
   });
   const pageVelLatSql = buildWorkspaceDailyVelocityLateralSql(sql, {
-    pinIdExpr: 'ump_v.pin_id', umpAlias: 'ump_v', anchorDateCol: 'pa.anchor_date', lateralAlias: 'ws_vel'
+    pinIdExpr: 'ump_v.pin_id', umpAlias: 'ump_v', anchorDateCol: 'pa.anchor_date', lateralAlias: 'ws_vel', mode: 'saves_only'
   });
   const liveUmpVelSql = liveMasterPinPredicateSql(sql, 'ump_v');
   return sql`page_creator_pin_ids AS MATERIALIZED (

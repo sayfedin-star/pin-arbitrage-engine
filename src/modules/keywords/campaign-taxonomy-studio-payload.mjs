@@ -18,7 +18,6 @@ import { cmpVel, normalizeTreeParam } from './campaign-taxonomy-helpers.mjs';
 
 const DEFAULT_TAB_PAGE_LIMIT = 25;
 const MAX_TAB_PAGE_LIMIT = 40;
-const TAXONOMY_WIRE_BUDGET_BYTES = 65 * 1024;
 
 function compactWireBranch(raw, maxSegs = 3, maxChars = 96) {
   const s = String(raw || '').trim();
@@ -274,7 +273,8 @@ export function buildMasterDetailTaxonomyStudioPayload({
         ...(r.daily_save_velocity != null ? { daily_save_velocity: r.daily_save_velocity } : {}),
         ...(branch ? { branch } : {}), ...(r.is_standalone ? { is_standalone: true } : {}),
         freshness: resolveRowFreshness(r, { refreshDays, unmappedRetryDays }),
-        ...(r.is_tracked_keyword || r.is_tracked ? { is_tracked: true } : {})
+        ...(r.is_tracked_keyword || r.is_tracked ? { is_tracked: true } : {}),
+        ...(r.match_mode === 'modifier' ? { match_mode: 'modifier' } : {})
       };
     });
 
@@ -333,49 +333,4 @@ export function sliceMasterDetailTaxonomyStudioTabs(studioFull, {
       triplets: toPaginationMeta(tripletsSlice)
     }
   };
-}
-
-/**
- * Deterministic `< 65 KiB` UTF-8 wire-budget enforcer preserving pagination totals & active tab rows.
- */
-export function enforceTaxonomyWireBudget(payload, { tab = '', pairsMode = 'pairs' } = {}) {
-  if (!payload || typeof payload !== 'object') return payload;
-  const over = () => Buffer.byteLength(JSON.stringify(payload), 'utf8') >= TAXONOMY_WIRE_BUDGET_BYTES;
-  if (!over()) return payload;
-  const cleanTab = String(tab || '').trim().toLowerCase();
-  const isTriplets = cleanTab === 'triplets' || (cleanTab === 'pairs' && String(pairsMode || '').toLowerCase() === 'triplets');
-  const t = payload.tabs;
-  for (const cap of [10, 5, 0]) {
-    if (!over()) return payload;
-    if (!t) break;
-    if (!isTriplets && Array.isArray(t.pairs_triplets?.triplets) && t.pairs_triplets.triplets.length > cap) t.pairs_triplets.triplets = t.pairs_triplets.triplets.slice(0, cap);
-    if ((cleanTab !== 'pairs' || isTriplets) && Array.isArray(t.pairs_triplets?.pairs) && t.pairs_triplets.pairs.length > cap) t.pairs_triplets.pairs = t.pairs_triplets.pairs.slice(0, cap);
-    if (cleanTab !== 'top' && Array.isArray(t.top_interests) && t.top_interests.length > cap) t.top_interests = t.top_interests.slice(0, cap);
-  }
-  if (over() && Array.isArray(t?.hierarchy_tree?.roots)) {
-    t.hierarchy_tree = {
-      ...t.hierarchy_tree,
-      roots: t.hierarchy_tree.roots.slice(0, 25).map((r) => ({ ...r, ...(Array.isArray(r.children) ? { children: r.children.slice(0, 4).map((c) => ({ ...c, children: [] })) } : {}) }))
-    };
-  }
-  if (over() && Array.isArray(t?.hierarchy_tree?.roots)) {
-    t.hierarchy_tree = { ...t.hierarchy_tree, roots: t.hierarchy_tree.roots.slice(0, 20).map(({ children: _c, ...r }) => r) };
-  }
-  if (over() && Array.isArray(payload.category_capsules) && payload.category_capsules.length > 15) {
-    payload.category_capsules = payload.category_capsules.slice(0, 15);
-  }
-  if (over() && Array.isArray(t?.hierarchy_tree?.roots) && t.hierarchy_tree.roots.length > 8) {
-    t.hierarchy_tree = { ...t.hierarchy_tree, roots: t.hierarchy_tree.roots.slice(0, 8) };
-  }
-  for (const cap of [15, 10, 5, 2, 0]) {
-    if (!over()) return payload;
-    if (Array.isArray(t?.top_interests) && t.top_interests.length > cap) t.top_interests = t.top_interests.slice(0, cap);
-    if (Array.isArray(t?.pairs_triplets?.pairs) && t.pairs_triplets.pairs.length > cap) t.pairs_triplets.pairs = t.pairs_triplets.pairs.slice(0, cap);
-    if (Array.isArray(t?.pairs_triplets?.triplets) && t.pairs_triplets.triplets.length > cap) t.pairs_triplets.triplets = t.pairs_triplets.triplets.slice(0, cap);
-    if (Array.isArray(payload.category_capsules) && payload.category_capsules.length > cap) payload.category_capsules = payload.category_capsules.slice(0, cap);
-  }
-  if (over() && Array.isArray(t?.hierarchy_tree?.roots) && t.hierarchy_tree.roots.length > 0) {
-    t.hierarchy_tree = { ...t.hierarchy_tree, roots: [] };
-  }
-  return payload;
 }

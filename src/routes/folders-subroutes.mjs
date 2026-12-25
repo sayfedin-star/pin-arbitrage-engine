@@ -33,7 +33,6 @@ import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { jsonResponse } from '../http/security-and-response.mjs';
 import {
   enforceArrayWireBudget,
-  enforceTaxonomyRoomWireBudget,
   parseCampaignRoomPagination
 } from '../lib/wire-budget.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
@@ -348,11 +347,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
         tabSort: searchParams.get('tab_sort') || '', pairsMode: searchParams.get('pairs_mode') || 'pairs',
         refresh, includeAll: searchParams.get('include_all') === 'true', verifiedFolder: own.folderRow
       });
-      const budgeted = enforceTaxonomyRoomWireBudget(payload, {
-        tab: searchParams.get('tab') || '',
-        pairsMode: searchParams.get('pairs_mode') || 'pairs'
-      });
-      return jsonResponse(budgeted, 200, refresh ? 0 : 15);
+      return jsonResponse(payload, 200, refresh ? 0 : 15);
     } catch (err) {
       return await handleRouteContractError(err, { env, reply, allowedStatuses: [400, 404, 409, 422] });
     }
@@ -390,7 +385,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     const { sql, workspaceId, env } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
-    return executeTaxonomySyncRoute(request, reply, {
+    return executeTaxonomySyncRoute(app, request, reply, {
       mode: 'campaign_sync',
       folderId: own.folderId,
       dispatchOrRunTaxonomySyncFn: dispatchOrRunTaxonomySync,

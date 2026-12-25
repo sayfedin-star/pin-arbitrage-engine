@@ -30,7 +30,6 @@ import {
   buildTaxonomyVelocityCteSql,
   buildTaxonomyVelocityJoinSql,
   buildEffectiveVelocityExprSql,
-  leanTaxonomyPayloadSql,
   buildZeroRawAnnotationsPredicateSql
 } from './taxonomy-sql-shared.mjs';
 import {
@@ -135,29 +134,53 @@ export async function queryScopedTaxonomyUniverse(sql, {
   return { surfaceCounts, pinRows };
 }
 
+/** Lightweight tracked-keyword slug set for campaign non-`all` surfaces (0 expansion / pivot scans). */
+export async function queryScopedTrackedKeywordSlugs(sql, { fid, wid }) {
+  const rows = await sql`
+    SELECT tk.keyword FROM keyword_folder_items kfi JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+    WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid};
+  `;
+  const out = new Set();
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    const s = String(r?.slug || slugifyInterestTerm(r?.keyword || r?.term || '')).trim();
+    if (s) out.add(s);
+  }
+  return out;
+}
+
+/**
+ * Scoped keyword + expansion pivot rows (0 `pinterest_interest_taxonomy` joins; taxonomy hydrates from the
+ * slim lean dictionary). Campaign expansions use a disjoint 2-branch `UNION ALL` (index-friendly, no OR scan).
+ */
 export async function queryScopedKeywordsAndPivots(sql, { scope = 'campaign', fid = null, kid = null, wid = 1 }) {
   const kwSlugSql = interestSlugPgExprSql(sql, 'tk.keyword');
   const expSlugSql = interestSlugPgExprSql(sql, 'ke.expanded_term');
-  const leanPayloadSql = leanTaxonomyPayloadSql(sql);
-  const expScopeCondSql = scope === 'keyword'
-    ? sql`ke.seed_keyword_id = ${kid}`
-    : sql`(ke.folder_id = ${fid} OR ke.seed_keyword_id IN (SELECT kfi.keyword_id FROM keyword_folder_items kfi WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}))`;
-  const expPromise = sql`
-    SELECT ke.seed_term, ke.expanded_term AS term, ke.expanded_term,
-           NULLIF(BTRIM(ke.display_label), '') AS display_label,
-           ke.source_type, ke.search_volume, ke.interest_id, ke.idea_url, ke.routing_status,
-           ${expSlugSql} AS slug, ${leanPayloadSql} AS taxonomy_payload, pit.updated_at AS taxonomy_updated_at
-    FROM keyword_expansions ke
-    LEFT JOIN pinterest_interest_taxonomy pit ON pit.country = 'US' AND pit.slug = ${expSlugSql}
-    WHERE ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed' AND ${expScopeCondSql}
-    ORDER BY ke.expansion_score DESC, ke.search_volume DESC NULLS LAST, ke.id DESC;
-  `;
+  const expColsSql = sql`ke.id, ke.seed_term, ke.expanded_term AS term, ke.expanded_term,
+           NULLIF(BTRIM(ke.display_label), '') AS display_label, ke.source_type, ke.search_volume,
+           ke.interest_id, ke.idea_url, ke.routing_status, ke.expansion_score, ${expSlugSql} AS slug`;
+  const expPromise = scope === 'keyword'
+    ? sql`
+        SELECT ${expColsSql} FROM keyword_expansions ke
+        WHERE ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed' AND ke.seed_keyword_id = ${kid}
+        ORDER BY ke.expansion_score DESC, ke.search_volume DESC NULLS LAST, ke.id DESC;
+      `
+    : sql`
+        SELECT u.* FROM (
+          SELECT ${expColsSql} FROM keyword_expansions ke
+          WHERE ke.workspace_id = ${wid} AND ke.folder_id = ${fid} AND ke.routing_status <> 'dismissed'
+          UNION ALL
+          SELECT ${expColsSql} FROM keyword_expansions ke
+          WHERE ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed'
+            AND ke.seed_keyword_id IN (SELECT kfi.keyword_id FROM keyword_folder_items kfi WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid})
+            AND (ke.folder_id IS NULL OR ke.folder_id <> ${fid})
+        ) u
+        ORDER BY u.expansion_score DESC, u.search_volume DESC NULLS LAST, u.id DESC;
+      `;
 
   if (scope === 'keyword') {
     const [seedRows, expRows] = await Promise.all([
-      sql`SELECT tk.id AS keyword_id, tk.keyword AS term, tk.canonical_keyword, ${kwSlugSql} AS slug, tk.search_volume, tk.interest_id, tk.seo_breadcrumbs, tk.taxonomy_checked_at, ${leanPayloadSql} AS taxonomy_payload, pit.updated_at AS taxonomy_updated_at
-          FROM tracked_keywords tk LEFT JOIN pinterest_interest_taxonomy pit ON pit.country = 'US' AND pit.slug = ${kwSlugSql}
-          WHERE tk.id = ${kid} LIMIT 1;`,
+      sql`SELECT tk.id AS keyword_id, tk.keyword AS term, tk.canonical_keyword, ${kwSlugSql} AS slug, tk.search_volume, tk.interest_id, tk.seo_breadcrumbs, tk.taxonomy_checked_at
+          FROM tracked_keywords tk WHERE tk.id = ${kid} LIMIT 1;`,
       expPromise
     ]);
     return { seed: Array.isArray(seedRows) ? (seedRows[0] || null) : null, keywords: [], expansions: Array.isArray(expRows) ? expRows : [] };
@@ -166,9 +189,8 @@ export async function queryScopedKeywordsAndPivots(sql, { scope = 'campaign', fi
   const [kwRows, expRows] = await Promise.all([
     sql`
       SELECT tk.id AS keyword_id, tk.keyword AS term, ${kwSlugSql} AS slug, tk.search_volume, tk.interest_id,
-             tk.seo_breadcrumbs, tk.taxonomy_checked_at, ${leanPayloadSql} AS taxonomy_payload, pit.updated_at AS taxonomy_updated_at
+             tk.seo_breadcrumbs, tk.taxonomy_checked_at
       FROM keyword_folder_items kfi JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
-      LEFT JOIN pinterest_interest_taxonomy pit ON pit.country = 'US' AND pit.slug = ${kwSlugSql}
       WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}
       ORDER BY tk.search_volume DESC NULLS LAST, tk.keyword ASC;
     `,
@@ -197,7 +219,6 @@ export async function queryScopedTaxonomyMatchingPins(sql, {
   const classifiedSql = buildClassifiedPinsCtesSql(sql, { unionSql, includeKwIds: false });
   const activeFilterSql = buildScopeSurfaceFilterSql(sql, eff);
   const cgnFbSql = buildCandidateGraphFallbackLateralSql(sql, wid);
-  const velCteSql = buildTaxonomyVelocityCteSql(sql, wid, { pinIdsAlreadyDistinct: true });
   const velJoinSql = buildTaxonomyVelocityJoinSql(sql);
   const velExprSql = buildEffectiveVelocityExprSql(sql);
   const rawAnnTermsSql = rawJsonbAnnotationTermsSql(sql, 'ump.visual_annotations');
@@ -225,25 +246,9 @@ export async function queryScopedTaxonomyMatchingPins(sql, {
                   CROSS JOIN LATERAL (SELECT LOWER(BTRIM(t_raw.term)) AS raw_tag) t WHERE t_raw.term IS NOT NULL
                 ) m WHERE m.slug = ANY(${cleanSlugs}::text[])) = ${cleanSlugs.length}`)));
 
-  const effectiveVelOrderSql = sql`(CASE WHEN sp.is_tombstoned THEN NULL::double precision ELSE ${velExprSql} END)`;
-  const orderBySql = cleanSort === 'saves'
-    ? sql`COALESCE(ump.save_count, cgn_fb.saves) DESC NULLS LAST, ${effectiveVelOrderSql} DESC NULLS LAST, sp.pin_id ASC`
-    : (cleanSort === 'age'
-      ? sql`COALESCE(ump.created_at_pinterest, cgn_fb.pin_created_at) DESC NULLS LAST, ump.created_at_pinterest DESC NULLS LAST, ${effectiveVelOrderSql} DESC NULLS LAST, sp.pin_id ASC`
-      : sql`${effectiveVelOrderSql} DESC NULLS LAST, COALESCE(ump.save_count, cgn_fb.saves) DESC NULLS LAST, sp.pin_id ASC`);
-
-  const outerOrderBySql = cleanSort === 'saves'
-    ? sql`mp.save_count DESC NULLS LAST, mp.daily_save_velocity DESC NULLS LAST, mp.pin_id ASC`
-    : (cleanSort === 'age'
-      ? sql`mp.created_at_pinterest DESC NULLS LAST, mp.daily_save_velocity DESC NULLS LAST, mp.pin_id ASC`
-      : sql`mp.daily_save_velocity DESC NULLS LAST, mp.save_count DESC NULLS LAST, mp.pin_id ASC`);
-
   const pinFieldsSql = buildScopedPinUmpFieldsSql(sql, velExprSql);
   const surfacesExprSql = buildSurfacesArrayExprSql(sql);
-
-  return await runTaxonomyReadTx(sql, async (tx) => await tx`
-    WITH ${classifiedSql},
-    scoped_pins AS (
+  const scopedPinsCteSql = sql`scoped_pins AS (
       SELECT cp.pin_id, cp.anchor_ts, cp.is_tombstoned,
              CASE WHEN cp.in_active_serp THEN cp.raw_auth_rank ELSE NULL::int END AS best_rank,
              CASE WHEN cp.in_active_serp THEN cp.raw_guest_rank ELSE NULL::int END AS guest_rank_position,
@@ -252,14 +257,61 @@ export async function queryScopedTaxonomyMatchingPins(sql, {
              cp.auth_last_seen_at, cp.guest_last_seen_at,
              ${surfacesExprSql} AS surfaces
       FROM classified_pins cp WHERE ${activeFilterSql}
-    ),
+    )`;
+
+  if (cleanSort !== 'velocity') {
+    // H5/I4 deferred post-LIMIT inspector: dedupe/order/paginate WITHOUT velocity, then run `ws_pin_anchors`
+    // + `ws_vel` (`saves_only`) laterals ONLY on the final `<= 100` paged rows.
+    const savesSql = sql`COALESCE(ump.save_count, cgn_fb.saves)`;
+    const createdSql = sql`COALESCE(ump.created_at_pinterest, cgn_fb.pin_created_at)`;
+    const rnOrderSql = cleanSort === 'saves'
+      ? sql`${savesSql} DESC NULLS LAST, ${createdSql} DESC NULLS LAST, sp.pin_id ASC`
+      : sql`${createdSql} DESC NULLS LAST, ${savesSql} DESC NULLS LAST, sp.pin_id ASC`;
+    const pageOrderSql = cleanSort === 'saves'
+      ? sql`dp._sort_saves DESC NULLS LAST, dp._sort_created DESC NULLS LAST, dp.pin_id ASC`
+      : sql`dp._sort_created DESC NULLS LAST, dp._sort_saves DESC NULLS LAST, dp.pin_id ASC`;
+    const pagedVelCteSql = buildTaxonomyVelocityCteSql(sql, wid, { pinIdsCteName: 'paged_pins', smallTargetSet: true });
+    return await runTaxonomyReadTx(sql, async (tx) => await tx`
+      WITH ${classifiedSql},
+      ${scopedPinsCteSql},
+      deduped_pins AS (
+        SELECT sp.pin_id, sp.anchor_ts, sp.is_tombstoned, sp.best_rank, sp.guest_rank_position, sp.displaced_rank, sp.displaced_guest_rank,
+               sp.auth_last_seen_at, sp.guest_last_seen_at, sp.surfaces, ${savesSql} AS _sort_saves, ${createdSql} AS _sort_created,
+               ROW_NUMBER() OVER (PARTITION BY COALESCE(NULLIF(LOWER(BTRIM(ump.image_signature)), ''), sp.pin_id) ORDER BY ${rnOrderSql}) AS _sig_rn
+        FROM scoped_pins sp
+        LEFT JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
+        ${cgnFbSql}
+        WHERE ${tagFilterSql}
+      ),
+      paged_pins AS MATERIALIZED (
+        SELECT dp.*, COUNT(*) OVER()::int AS total_matching, ROW_NUMBER() OVER (ORDER BY ${pageOrderSql}) AS _page_rn
+        FROM deduped_pins dp WHERE dp._sig_rn = 1
+        ORDER BY ${pageOrderSql}
+        LIMIT ${safeLimit} OFFSET ${safeOffset}
+      ),
+      ${pagedVelCteSql}
+      SELECT sp.pin_id, sp.best_rank AS rank_position, sp.guest_rank_position, sp.displaced_rank, sp.displaced_guest_rank, sp.auth_last_seen_at, sp.guest_last_seen_at, sp.surfaces, sp.is_tombstoned,
+             ${pinFieldsSql}, sp.total_matching
+      FROM paged_pins sp
+      LEFT JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
+      ${cgnFbSql}
+      ${velJoinSql}
+      ORDER BY sp._page_rn;
+    `);
+  }
+
+  const effectiveVelOrderSql = sql`(CASE WHEN sp.is_tombstoned THEN NULL::double precision ELSE ${velExprSql} END)`;
+  const velCteSql = buildTaxonomyVelocityCteSql(sql, wid, { pinIdsAlreadyDistinct: true });
+  return await runTaxonomyReadTx(sql, async (tx) => await tx`
+    WITH ${classifiedSql},
+    ${scopedPinsCteSql},
     ${velCteSql},
     deduped_pins AS (
       SELECT sp.pin_id, sp.best_rank AS rank_position, sp.guest_rank_position, sp.displaced_rank, sp.displaced_guest_rank, sp.auth_last_seen_at, sp.guest_last_seen_at, sp.surfaces, sp.is_tombstoned,
              ${pinFieldsSql},
              ROW_NUMBER() OVER (
                PARTITION BY COALESCE(NULLIF(LOWER(BTRIM(ump.image_signature)), ''), sp.pin_id)
-               ORDER BY ${orderBySql}
+               ORDER BY ${effectiveVelOrderSql} DESC NULLS LAST, COALESCE(ump.save_count, cgn_fb.saves) DESC NULLS LAST, sp.pin_id ASC
              ) AS _sig_rn
       FROM scoped_pins sp
       LEFT JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
@@ -275,7 +327,7 @@ export async function queryScopedTaxonomyMatchingPins(sql, {
            COUNT(*) OVER()::int AS total_matching
     FROM deduped_pins mp
     WHERE mp._sig_rn = 1
-    ORDER BY ${outerOrderBySql}
+    ORDER BY mp.daily_save_velocity DESC NULLS LAST, mp.save_count DESC NULLS LAST, mp.pin_id ASC
     LIMIT ${safeLimit} OFFSET ${safeOffset};
   `);
 }
@@ -321,6 +373,8 @@ export function formatScopedTaxonomyPinCard(r, { fid = null, matchSlugSet = null
   const lastSyncedIso = lastScrapedIso || toIsoOrNull(r?.updated_at) || toIsoOrNull(r?.deleted_at) || null;
   const deletedStatus = isTombstoned ? (toSafePrimitiveString(r?.deleted_status || '').trim() || 'archived_404') : null;
   const deletedAt = isTombstoned ? (toIsoOrNull(r?.deleted_at) || lastSyncedIso) : null;
+  const createdIso = toIsoOrNull(r?.created_at_pinterest);
+  const createdMs = createdIso ? Date.parse(createdIso) : NaN;
 
   return {
     pin_id: pid,
@@ -338,7 +392,8 @@ export function formatScopedTaxonomyPinCard(r, { fid = null, matchSlugSet = null
     is_deleted: isTombstoned,
     deleted_status: deletedStatus,
     deleted_at: deletedAt,
-    created_at_pinterest: toIsoOrNull(r?.created_at_pinterest),
+    created_at_pinterest: createdIso,
+    pin_age_days: Number.isFinite(createdMs) ? Math.max(0, Math.floor((Date.now() - createdMs) / 86400000)) : null,
     last_scraped_at: lastScrapedIso,
     last_synced_at: lastSyncedIso,
     creator_username: toSafePrimitiveString(r?.creator_username || '').trim() || null,

@@ -295,8 +295,9 @@ export async function resolveAndAttachSsrBootstrap({
         includeFullRules: Boolean(policy.includeFullRules)
       })
     : null;
+  const includeTaxonomySeed = Boolean(routeKind === 'campaign_detail' && /^\/campaigns\/\d+\/taxonomy(?:\/|$)/i.test(pathOnly));
   const foldersSlice = policy.folders && (foldersRaw || activeFolderRaw)
-    ? projectFoldersSlice(Array.isArray(foldersRaw) ? foldersRaw : [], activeFolderRaw, activeFolderId)
+    ? projectFoldersSlice(Array.isArray(foldersRaw) ? foldersRaw : [], activeFolderRaw, activeFolderId, { includeTaxonomySeed })
     : null;
 
   const payload = { v: 1, workspace_id: activeWid, slices: {} };
