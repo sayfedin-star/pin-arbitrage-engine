@@ -105,13 +105,13 @@ function buildLeanTaxonomySummaryPayload(row) {
   const canonicalUrl = (rawCanonical && IDEAS_URL_RE.test(rawCanonical)) ? rawCanonical : null;
   const interestId = normalizePinterestInterestId(row.interest_id);
   const out = { _leanSummary: true, mapped, interest_id: interestId, canonical_url: canonicalUrl, search_volume: parseRowSearchVolume(row.search_volume), has_explicit_volume: Boolean(row.has_explicit_volume) };
-  if (!mapped) return out;
+  if (!mapped) return Object.freeze(out);
   const h = classifyInterestHierarchy({ slug: row.slug, interestId, canonicalUrl, mapped: true, links: normalizeTaxonomyBreadcrumbLinks(row.breadcrumbs, []) });
   if (h.is_standalone) out.is_standalone = true;
   if (h.standalone_url) out.standalone_url = h.standalone_url;
   if (h.category_tree) out.category_tree = h.category_tree;
   if (h.parent_branch) out.parent_branch = h.parent_branch;
-  return out;
+  return Object.freeze(out);
 }
 
 function buildTaxonomyHotUpsertConflictSql(sql) {
@@ -302,7 +302,7 @@ async function readInterestTaxonomyBatch(sql, slugs, { country = 'US', lean = fa
   try {
     const rows = lean
       ? await sql`
-          SELECT pit.slug, pit.mapped, pit.interest_id, pit.name, pit.canonical_url,
+          SELECT pit.slug, pit.mapped, pit.interest_id, pit.canonical_url,
                  pit.search_volume, pit.has_explicit_volume, pit.breadcrumbs, pit.updated_at
           FROM pinterest_interest_taxonomy pit
           WHERE pit.country = ${cc} AND pit.slug = ANY(${querySlugs}::text[]);
@@ -318,7 +318,7 @@ async function readInterestTaxonomyBatch(sql, slugs, { country = 'US', lean = fa
       const slugKey = String(row?.slug || '').trim();
       if (!slugKey) continue;
       const entry = lean
-        ? { payload: buildLeanTaxonomySummaryPayload(row), updated_at: row.updated_at || null }
+        ? Object.freeze({ payload: buildLeanTaxonomySummaryPayload(row), updated_at: row.updated_at || null })
         : { hit: true, slug: slugKey, payload: hydrateInterestTaxonomyPayload(row), updated_at: row.updated_at || null, expires_at: row.expires_at || null };
       results.set(slugKey, entry);
       if (lean) {

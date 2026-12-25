@@ -345,10 +345,20 @@ export async function computeScopedTaxonomyBaseState(sql, {
     refreshDays: effRefreshDays, unmappedRetryDays: scopeCfg.unmappedRetryDays
   });
 
-  const cachedAllTotalSlugs = (isCamp && cleanSurface !== 'all')
-    ? scopedTaxonomyCache.get(buildScopedBaseCacheKey({ scope: 'campaign', wid, fid, kid: null, cleanSurface: 'all', includeRelated }))?.telemetry?.campaign_total_unique_slugs
-    : null;
-  const campaignTotalUniqueSlugs = Number.isInteger(cachedAllTotalSlugs) ? cachedAllTotalSlugs : baseRows.length;
+  let campaignTotalUniqueSlugs = baseRows.length;
+  if (isCamp && cleanSurface !== 'all') {
+    const cachedAllTotalSlugs = scopedTaxonomyCache.get(
+      buildScopedBaseCacheKey({ scope: 'campaign', wid, fid, kid: null, cleanSurface: 'all', includeRelated })
+    )?.telemetry?.campaign_total_unique_slugs;
+    const folderTermsCount = formattedFolder?.taxonomy_terms_count;
+    if (Number.isInteger(cachedAllTotalSlugs) && cachedAllTotalSlugs >= 0) {
+      campaignTotalUniqueSlugs = cachedAllTotalSlugs;
+    } else if (Number.isInteger(folderTermsCount) && folderTermsCount > 0) {
+      campaignTotalUniqueSlugs = folderTermsCount;
+    }
+  }
+
+  const unmappedSlugs = baseRows.filter((r) => r.slug && r.taxonomy_status !== 'mapped').map((r) => r.slug);
 
   return {
     lowerKeyword,
@@ -387,12 +397,12 @@ export async function computeScopedTaxonomyBaseState(sql, {
       execution_mode: scopeCfg.executionMode
     },
     category_capsules: studio.category_capsules,
-    studioFull: studio.studioFull,
-    baseRows,
+    unmappedSlugs,
+    zeroAnnotationPinIdxs: mined.zeroAnnotationPinIdxs,
+    last_updated_at: lastUpdatedIso,
+    pinRecords: mined.pinRecords,
     slugToPinIdxs: mined.slugToPinIdxs,
     tokenToPinIdxs: mined.tokenToPinIdxs,
-    pinRecords: mined.pinRecords,
-    zeroAnnotationPinIdxs: mined.zeroAnnotationPinIdxs,
-    last_updated_at: lastUpdatedIso
+    studioFull: studio.studioFull
   };
 }
