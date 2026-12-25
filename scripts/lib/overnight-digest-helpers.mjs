@@ -2,7 +2,7 @@
  * scripts/lib/overnight-digest-helpers.mjs
  *
  * Stage 8 Overnight Digest Markdown renderer and SSRF-hardened anomaly webhook dispatcher
- * (`<= 418 NL`, 0 SCCs, strict `^https://`, no redirects, bounded response reads, secret redaction).
+ * (`< 330 NL`, 0 SCCs, strict `^https://`, no redirects, bounded response reads, secret redaction).
  */
 
 import { cancelResponseBody, readBoundedResponseText } from '../../src/lib/bounded-response.mjs';
@@ -59,10 +59,7 @@ function sanitizeWebhookError(raw, rawWebhookUrl = '', normalizedWebhookUrl = ''
 }
 
 function sanitizeMdCell(val, maxLen = 120) {
-  return redactSecrets(String(val ?? ''))
-    .replace(/[\r\n\0|]+/g, ' ')
-    .trim()
-    .slice(0, maxLen);
+  return redactSecrets(String(val ?? '')).replace(/[\r\n\0|]+/g, ' ').trim().slice(0, maxLen);
 }
 
 function formatStageBadge(result, optionalPass2 = false, disabledBySetting = false) {
@@ -83,39 +80,21 @@ function formatSignedBytes(deltaBytes) {
   return n > 0 ? `+${formatBytes(n)}` : formatBytes(n);
 }
 
-/**
- * Validates that an alert webhook URL is strict `https://`, free of credentials & control chars,
- * and targets a public host (blocking private/loopback/link-local/metadata IPs & reserved hosts
- * unless `allowPrivateHosts: true` is explicitly set in controlled tests).
- */
 export function validateAlertWebhookUrl(rawUrl, { allowPrivateHosts = false } = {}) {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed) return { ok: false, reason: 'Webhook URL is empty.' };
   if (CONTROL_CHAR_RE.test(trimmed)) return { ok: false, reason: 'Webhook URL contains control characters.' };
   let parsed;
-  try {
-    parsed = new URL(trimmed);
-  } catch (_) {
-    return { ok: false, reason: 'Invalid webhook URL syntax.' };
-  }
-  if (parsed.protocol !== 'https:') {
-    return { ok: false, reason: `Webhook URL must use https: (got ${parsed.protocol}).` };
-  }
-  if (parsed.username || parsed.password) {
-    return { ok: false, reason: 'Webhook URL must not embed username/password credentials.' };
-  }
+  try { parsed = new URL(trimmed); } catch (_) { return { ok: false, reason: 'Invalid webhook URL syntax.' }; }
+  if (parsed.protocol !== 'https:') return { ok: false, reason: `Webhook URL must use https: (got ${parsed.protocol}).` };
+  if (parsed.username || parsed.password) return { ok: false, reason: 'Webhook URL must not embed username/password credentials.' };
   if (!allowPrivateHosts) {
     const ssrf = validateSafeExternalUrl(trimmed);
-    if (!ssrf.safe) {
-      return { ok: false, reason: `Webhook URL blocked by SSRF policy (${ssrf.reason}).` };
-    }
+    if (!ssrf.safe) return { ok: false, reason: `Webhook URL blocked by SSRF policy (${ssrf.reason}).` };
   }
   return { ok: true, url: parsed.toString(), host: parsed.host };
 }
 
-/**
- * Builds a Slack/Discord/generic-JSON compatible anomaly webhook payload.
- */
 export function buildAnomalyWebhookPayload(digest) {
   const anomalies = Array.isArray(digest?.anomalies) ? digest.anomalies : [];
   const severity = String(digest?.severity || (anomalies.length > 0 ? 'warning' : 'ok'));
@@ -125,20 +104,22 @@ export function buildAnomalyWebhookPayload(digest) {
   if (anomalies.length > 8) bullets.push(`- (+${anomalies.length - 8} more anomalies)`);
   if (digest?.run_url) bullets.push(`Run: ${digest.run_url}`);
   const alertText = [header, ...bullets].join('\n').slice(0, 1900);
+  const p1a = digest?.phase1a_auth || {};
 
   return {
-    text: alertText,
-    content: alertText,
-    event: 'pae_overnight_anomaly',
-    utc_date: digest?.utc_date || null,
-    github_run_id: digest?.github_run_id || null,
-    severity,
-    anomalies,
+    text: alertText, content: alertText, event: 'pae_overnight_anomaly',
+    utc_date: digest?.utc_date || null, github_run_id: digest?.github_run_id || null,
+    severity, anomalies,
     summary: {
       trigger_origin: digest?.trigger_origin || 'manual',
       workspace_scope: digest?.workspace_scope || 'all',
       cron_drift_minutes: digest?.cron_drift?.drift_minutes ?? null,
       pidgets_deferred: Number(digest?.phase1b?.pidgets_deferred || 0),
+      phase1a_cookie_enabled_workspaces: Number(p1a.cookie_enabled_workspaces || 0),
+      phase1a_crawled_keywords_today: Number(p1a.crawled_keywords_today || 0),
+      phase1a_clean_auth_keywords_today: Number(p1a.clean_auth_keywords_today || 0),
+      phase1a_degraded_keywords_today: Number(p1a.degraded_keywords_today || 0),
+      phase1a_degraded_ratio: Number(p1a.degraded_ratio || 0),
       stage7_stage: digest?.stage7?.tail_stage || '',
       stage7_http_status: Number(digest?.stage7?.http_status || 0),
       stage7_cutoff_reached: Boolean(digest?.stage7?.cutoff_reached),
@@ -154,20 +135,11 @@ export function buildAnomalyWebhookPayload(digest) {
   };
 }
 
-/**
- * Dispatches the Stage 8 anomaly webhook strictly when `anomalies.length > 0` and
- * `webhookUrl` is configured. Enforces strict `https://`, SSRF blocking, zero redirects,
- * 10s per-attempt timeout, 1 retry on network/5xx error, bounded response cancellation,
- * and full secret redaction.
- */
 export async function dispatchOvernightAnomalyWebhook(digest, {
-  webhookUrl = '',
-  fetchImpl = null,
+  webhookUrl = '', fetchImpl = null,
   sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-  timeoutMs = DEFAULT_WEBHOOK_TIMEOUT_MS,
-  retryDelayMs = DEFAULT_WEBHOOK_RETRY_DELAY_MS,
-  allowPrivateHosts = false,
-  logger = console
+  timeoutMs = DEFAULT_WEBHOOK_TIMEOUT_MS, retryDelayMs = DEFAULT_WEBHOOK_RETRY_DELAY_MS,
+  allowPrivateHosts = false, logger = console
 } = {}) {
   const anomalies = Array.isArray(digest?.anomalies) ? digest.anomalies : [];
   const rawUrl = String(webhookUrl || '').trim();
@@ -186,10 +158,7 @@ export async function dispatchOvernightAnomalyWebhook(digest, {
   }
 
   const body = JSON.stringify(buildAnomalyWebhookPayload(digest));
-  const headers = {
-    'Content-Type': 'application/json',
-    'User-Agent': 'pin-arbitrage-engine-overnight-digest/1.0'
-  };
+  const headers = { 'Content-Type': 'application/json', 'User-Agent': 'pin-arbitrage-engine-overnight-digest/1.0' };
   const maxAttempts = 2;
   let [status, attempts, lastError] = [0, 0, ''];
 
@@ -200,24 +169,9 @@ export async function dispatchOvernightAnomalyWebhook(digest, {
     let nonRetryableError = false;
     let res = null;
     try {
-      if (typeof fetchImpl === 'function') {
-        res = await fetchImpl(check.url, {
-          method: 'POST',
-          headers,
-          body,
-          redirect: 'error',
-          signal: AbortSignal.timeout(timeoutMs)
-        });
-      } else {
-        res = await safeExternalFetch(check.url, {
-          method: 'POST',
-          headers,
-          body,
-          followRedirects: false,
-          redirect: 'manual',
-          timeoutMs
-        });
-      }
+      res = typeof fetchImpl === 'function'
+        ? await fetchImpl(check.url, { method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) })
+        : await safeExternalFetch(check.url, { method: 'POST', headers, body, followRedirects: false, redirect: 'manual', timeoutMs });
       status = Number(res?.status || 0);
       if (status >= 200 && status < 300) {
         await cancelResponseBody(res);
@@ -234,9 +188,7 @@ export async function dispatchOvernightAnomalyWebhook(digest, {
     } catch (err) {
       status = 0;
       const errDetail = `${err?.message || ''} ${err?.cause?.message || ''}`;
-      if (err?.name === 'SsrfBlockedError' || err?.code === 'SSRF_BLOCKED' || /\bredirect/i.test(errDetail)) {
-        nonRetryableError = true;
-      }
+      if (err?.name === 'SsrfBlockedError' || err?.code === 'SSRF_BLOCKED' || /\bredirect/i.test(errDetail)) nonRetryableError = true;
       lastError = sanitizeWebhookError(err?.message || String(err), rawUrl, check.url);
     } finally {
       await cancelResponseBody(res);
@@ -255,9 +207,6 @@ export async function dispatchOvernightAnomalyWebhook(digest, {
   return { configured: true, attempted: true, sent: false, skipped_reason: null, status, attempts, error: finalError };
 }
 
-/**
- * Renders the unified Stage 8 Overnight Digest Markdown report for `$GITHUB_STEP_SUMMARY`.
- */
 export function renderOvernightDigestMarkdown(digest) {
   const severity = String(digest?.severity || 'ok');
   const badge = severity === 'critical'
@@ -266,6 +215,7 @@ export function renderOvernightDigestMarkdown(digest) {
 
   const cd = digest?.cron_drift || {};
   const p1b = digest?.phase1b || {};
+  const p1a = digest?.phase1a_auth || {};
   const s7 = digest?.stage7 || {};
   const cp = digest?.cookie_pool || {};
   const db = digest?.database || {};
@@ -289,11 +239,15 @@ export function renderOvernightDigestMarkdown(digest) {
   const dbDeltaStr = db.db_size_delta_bytes !== null && db.db_size_delta_bytes !== undefined
     ? `${formatSignedBytes(db.db_size_delta_bytes)} (${db.db_size_delta_pct !== null ? `${db.db_size_delta_pct >= 0 ? '+' : ''}${db.db_size_delta_pct}%` : 'n/a'} vs ${sanitizeMdCell(db.previous_utc_date || 'prior')})`
     : 'No prior digest baseline';
+  const p1aStr = Number(p1a.cookie_enabled_workspaces || 0) > 0
+    ? `clean=${p1a.clean_auth_keywords_today || 0}/${p1a.crawled_keywords_today || 0} (degraded=${p1a.degraded_keywords_today || 0}, soft_blocked=${p1a.soft_blocked_today || 0}, partial=${p1a.partial_today || 0}, missing_auth=${p1a.missing_auth_today || 0}, cookie_ws=${p1a.cookie_enabled_workspaces})`
+    : 'n/a (0 cookie-enabled workspaces)';
 
   parts.push('### 2. Core Overnight Telemetry\n' + renderMarkdownTable(
     ['Dimension', 'Metric'],
     [
       ['Cron Drift', driftStr],
+      ['Phase 1A Auth-SERP Coverage', p1aStr],
       ['Phase 1B PidgetsDeferred', `${p1b.pidgets_deferred || 0} (latest transient=${p1b.latest_transient_deferred || 0}, total=${p1b.total_transient_deferred || 0}, recovered=${p1b.recovered_transient_deferred || 0}, remaining_due=${p1b.remaining_due || 0})`],
       ['Stage 7 Tail Drain', `result=${sanitizeMdCell(s7.result || 'unknown')} | http=${s7.http_status || 0} | stage=${sanitizeMdCell(s7.tail_stage || 'n/a')} | dispatched=${s7.dispatched_count || 0} | errors=${s7.error_count || 0} | cutoff=${s7.cutoff_reached ? 'true' : 'false'}`],
       ['Cookie Pool Health', `healthy=${cp.healthy_count || 0}/${cp.total_cookies || 0} (enabled=${cp.enabled_cookies || 0}, cooldown=${cp.cooldown_count || 0}, expired=${cp.expired_count || 0})`],

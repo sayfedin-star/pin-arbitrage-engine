@@ -15,11 +15,12 @@ import { pathToFileURL } from 'node:url';
 import { isCiRedactionEnabled, redactCredentialSecrets } from '../src/lib/ci-redaction.mjs';
 import { appendStepSummary } from './lib/fleet-matrix.mjs';
 import {
-  BYTE_BUDGETS, DEAD_SYMBOLS, RETIRED_PULSE_WINDOWS, fetchReadOnly, formatKiB, shaMatches,
+  BYTE_BUDGETS, DEAD_SYMBOLS, RETIRED_PULSE_WINDOWS, WAKE_SHIELD_PROTOCOL_REV,
+  fetchReadOnly, formatKiB, shaMatches,
   evaluateHtmlBudgetsAndSymbols, evaluatePulsePayload, evaluateTaxonomyPayload,
   evaluateCreatorsPayload, evaluateDomainsPayload, evaluateWorkspaceSettingsPayload,
   selectSecondaryWorkspaceId, selectRepresentativeKeywordId, evaluateCookieWriteOnlyPayload,
-  evaluateCloudflareProxyTrustConfig, evaluatePgReadOnlyPayload, formatMarkdownSummary
+  evaluateCloudflareProxyTrustConfig, evaluateWakeShieldEdgeRevision, evaluatePgReadOnlyPayload, formatMarkdownSummary
 } from './lib/verify-live-evaluators.mjs';
 import {
   V6_BUDGETS, extractActiveWorkspaces, selectRepresentativePinId, evaluateSsrBootstrap,
@@ -33,10 +34,10 @@ import {
 } from './lib/verify-live-v6-parity.mjs';
 
 export {
-  shaMatches, evaluateHtmlBudgetsAndSymbols, evaluatePulsePayload, evaluateTaxonomyPayload,
+  WAKE_SHIELD_PROTOCOL_REV, shaMatches, evaluateHtmlBudgetsAndSymbols, evaluatePulsePayload, evaluateTaxonomyPayload,
   evaluateCreatorsPayload, evaluateDomainsPayload, evaluateWorkspaceSettingsPayload,
   selectSecondaryWorkspaceId, selectRepresentativeKeywordId, evaluateCookieWriteOnlyPayload,
-  evaluateCloudflareProxyTrustConfig, evaluatePgReadOnlyPayload
+  evaluateCloudflareProxyTrustConfig, evaluateWakeShieldEdgeRevision, evaluatePgReadOnlyPayload
 };
 
 const ORGANIC_LINKLESS_NAMES = new Set(['uploaded by user', 'uploaded-by-user', 'organic']);
@@ -301,6 +302,10 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
   });
   if (!cfProxyTrust.pass || cfProxyTrust.hasCfRay) {
     addCheck('Cloudflare Loopback Proxy Trust (CF-Ray vs TRUST_CLOUDFLARE_HEADER=1)', cfProxyTrust.pass, cfProxyTrust.detail);
+  }
+  const wsRevEval = evaluateWakeShieldEdgeRevision({ cfRayHeader: health.cfRay, wakeShieldRevHeader: health.wakeShieldRev });
+  if (!wsRevEval.pass || wsRevEval.hasCfRay || wsRevEval.actualRev) {
+    addCheck('Cloudflare Wake-Shield Edge Protocol Revision (x-pae-wake-shield-rev)', wsRevEval.pass, wsRevEval.detail);
   }
 
   const vendorSpecs = [

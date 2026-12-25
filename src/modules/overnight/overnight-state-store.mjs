@@ -5,7 +5,8 @@
  * `country = 'US'`) via typed `jsonbParam(sql, payload)` without adding SQL migrations or tables:
  *   - `active_stage`: 10m stage heartbeat (`OVERNIGHT_HEARTBEAT_TTL_MS`, clamped `[60s, 900s]`).
  *   - `run_guard:<YYYY-MM-DD>`: atomic same-UTC-day automated run guard (48h TTL).
- *   - `digest:<YYYY-MM-DD>`: persistent Stage 8 daily audit row (35-day TTL).
+ *   - `digest:<YYYY-MM-DD>`: persistent Stage 8 daily audit row for automated runs (35-day TTL).
+ *   - `digest_manual:<YYYY-MM-DD>:<runIdOrTs>`: isolated manual digest audit row (35-day TTL).
  */
 
 import { jsonbParam } from '../../db/client.mjs';
@@ -31,6 +32,7 @@ const STATE_COUNTRY = 'US';
 const ACTIVE_STAGE_KEY = 'active_stage';
 const RUN_GUARD_PREFIX = 'run_guard:';
 const DIGEST_PREFIX = 'digest:';
+const DIGEST_MANUAL_PREFIX = 'digest_manual:';
 const MIN_HEARTBEAT_TTL_MS = 60_000;
 const MAX_HEARTBEAT_TTL_MS = 900_000;
 const RUN_GUARD_TTL_MS = 48 * 3_600_000;
@@ -290,7 +292,7 @@ export async function markOvernightDailyRunCompleted(sql, {
 }
 
 export async function writeOvernightDigestRow(sql, {
-  utcDate, githubRunId = null, payload, ttlDays = DEFAULT_DIGEST_TTL_DAYS, nowMs = Date.now()
+  utcDate, githubRunId = null, triggerOrigin = null, payload, ttlDays = DEFAULT_DIGEST_TTL_DAYS, nowMs = Date.now()
 } = {}) {
   if (typeof sql !== 'function') return null;
   const effNowMs = normalizeNowMs(nowMs);
@@ -301,13 +303,19 @@ export async function writeOvernightDigestRow(sql, {
   const nowIso = new Date(effNowMs).toISOString();
   const expiresAtIso = new Date(effNowMs + safeDays * 86_400_000).toISOString();
   const baseObj = parseJsonObject(payload, { fallback: {} }) || {};
+  const explicitOrigin = String(triggerOrigin ?? '').trim().toLowerCase();
+  const payloadOrigin = String(baseObj.trigger_origin ?? '').trim().toLowerCase();
+  const resolvedOrigin = explicitOrigin || payloadOrigin;
+  const isManual = explicitOrigin === 'manual' || (!explicitOrigin && payloadOrigin === 'manual');
   const storedPayload = {
     ...baseObj,
     utc_date: cleanUtcDate,
     github_run_id: cleanRunId ?? normOptStr(baseObj.github_run_id, 128),
+    ...(resolvedOrigin ? { trigger_origin: resolvedOrigin } : {}),
     persisted_at: nowIso
   };
-  const filterKey = `${DIGEST_PREFIX}${cleanUtcDate}`;
+  const manualSuffix = (cleanRunId || String(effNowMs)).replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 96) || String(effNowMs);
+  const filterKey = isManual ? `${DIGEST_MANUAL_PREFIX}${cleanUtcDate}:${manualSuffix}` : `${DIGEST_PREFIX}${cleanUtcDate}`;
 
   try {
     await sql`
@@ -316,7 +324,10 @@ export async function writeOvernightDigestRow(sql, {
       ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
         payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = EXCLUDED.updated_at;
     `;
-    return { filter_key: filterKey, utc_date: cleanUtcDate, expires_at: expiresAtIso, updated_at: nowIso, payload: storedPayload };
+    return {
+      filter_key: filterKey, utc_date: cleanUtcDate, is_manual: isManual,
+      expires_at: expiresAtIso, updated_at: nowIso, payload: storedPayload
+    };
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     return null;

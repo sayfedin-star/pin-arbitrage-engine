@@ -8,7 +8,10 @@
 import { cancelResponseBody } from '../../src/lib/bounded-response.mjs';
 import { isCiRedactionEnabled, redactCredentialSecrets } from '../../src/lib/ci-redaction.mjs';
 import { assertSafeAuthenticatedUrl } from '../../src/lib/safe-callback-url.mjs';
+import { WAKE_SHIELD_PROTOCOL_REV } from '../instabox/probes.mjs';
 import { renderMarkdownTable, roundTo, toPositiveIntOrNull } from './fleet-matrix.mjs';
+
+export { WAKE_SHIELD_PROTOCOL_REV };
 
 export const BYTE_BUDGETS = Object.freeze({
   pulse24hMaxBytes: 900 * 1024, // 900 KiB (921,600 B)
@@ -78,6 +81,7 @@ export async function fetchReadOnly(
     location: res.headers.get('location') || '',
     contentType: res.headers.get('content-type') || '',
     cfRay: res.headers.get('cf-ray') || '',
+    wakeShieldRev: res.headers.get('x-pae-wake-shield-rev') || '',
     bytes,
     text,
     json
@@ -308,6 +312,45 @@ export function evaluateCloudflareProxyTrustConfig({
           ? `CF-Ray (${cfRay}) observed with TRUST_CLOUDFLARE_HEADER=1 enabled`
           : `Remote target via Cloudflare (cf-ray=${cfRay}; origin TRUST_CLOUDFLARE_HEADER verified on host)`)
       : `No CF-Ray observed (loopback=${isLoopback})`
+  };
+}
+
+export function evaluateWakeShieldEdgeRevision({
+  cfRayHeader = '',
+  wakeShieldRevHeader = '',
+  responseHeaders = null,
+  expectedRev = WAKE_SHIELD_PROTOCOL_REV
+} = {}) {
+  const cfRay = String(cfRayHeader || readResponseHeaderInsensitive(responseHeaders, 'cf-ray') || '').trim();
+  const actualRev = String(wakeShieldRevHeader || readResponseHeaderInsensitive(responseHeaders, 'x-pae-wake-shield-rev') || '').trim();
+  const expected = String(expectedRev || WAKE_SHIELD_PROTOCOL_REV).trim();
+  const hasCfRay = cfRay.length > 0;
+
+  if (hasCfRay && !actualRev) {
+    return {
+      pass: false, hasCfRay: true, cfRay, expectedRev: expected, actualRev: '',
+      reason: 'MISSING_WAKE_SHIELD_REV',
+      detail: `Cloudflare response (cf-ray=${cfRay}) missing x-pae-wake-shield-rev (expected ${expected})`
+    };
+  }
+  if (actualRev && actualRev !== expected) {
+    return {
+      pass: false, hasCfRay, cfRay, expectedRev: expected, actualRev,
+      reason: 'WAKE_SHIELD_REV_MISMATCH',
+      detail: `x-pae-wake-shield-rev=${actualRev} does not match expected ${expected}${hasCfRay ? ` (cf-ray=${cfRay})` : ''}`
+    };
+  }
+  if (!hasCfRay && !actualRev) {
+    return {
+      pass: true, hasCfRay: false, cfRay: '', expectedRev: expected, actualRev: '',
+      reason: 'NON_CLOUDFLARE_TARGET',
+      detail: 'No CF-Ray or x-pae-wake-shield-rev header observed (direct/loopback target)'
+    };
+  }
+  return {
+    pass: true, hasCfRay, cfRay, expectedRev: expected, actualRev,
+    reason: 'OK',
+    detail: `x-pae-wake-shield-rev=${actualRev} matches expected ${expected}${hasCfRay ? ` (cf-ray=${cfRay})` : ''}`
   };
 }
 

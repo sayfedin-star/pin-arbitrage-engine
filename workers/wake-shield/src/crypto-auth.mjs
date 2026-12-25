@@ -9,7 +9,7 @@
 export const AUTH_COOKIE_NAME = 'pae_shield_auth';
 export const COOKIE_MAX_AGE = 60 * 60 * 24 * 30; // 30 days (seconds)
 export const WAKE_SHIELD_REV_HEADER = 'x-pae-wake-shield-rev';
-export const WAKE_SHIELD_PROTOCOL_REV = '2026-04-ws-v2';
+export const WAKE_SHIELD_PROTOCOL_REV = '2026-12-ws-v3';
 
 const COOKIE_HKDF_SALT = 'pae-wake-shield:cookie-kdf-salt:v2';
 const COOKIE_HKDF_INFO = 'pae-wake-shield:browser-session-cookie-hmac:v2';

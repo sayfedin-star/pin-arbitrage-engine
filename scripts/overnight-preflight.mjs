@@ -33,7 +33,8 @@ import {
 
 export const VALID_TRIGGER_ORIGINS = Object.freeze(['manual', 'wake_shield_cron', 'github_schedule']);
 
-const CANONICAL_SCHEDULED_TIME_UTC = '01:17:00.000Z';
+const WAKE_SHIELD_SCHEDULED_TIME_UTC = '01:17:00.000Z';
+const GITHUB_SCHEDULE_BACKUP_TIME_UTC = '03:17:00.000Z';
 const ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 function sanitizeSummaryCell(val, maxLen = 80) {
@@ -62,12 +63,16 @@ export function resolvePreflightTriggerContext(env = process.env, { nowMs = Date
 
   const rawScheduled = String(env?.INPUT_SCHEDULED_FOR_UTC || '').trim();
   let scheduledForUtc = '';
-  if (rawScheduled && ISO_DATETIME_RE.test(rawScheduled)) {
+  if (triggerOrigin !== 'manual' && rawScheduled && ISO_DATETIME_RE.test(rawScheduled)) {
     const parsedMs = Date.parse(rawScheduled);
     if (Number.isFinite(parsedMs)) scheduledForUtc = new Date(parsedMs).toISOString();
   }
-  if (!scheduledForUtc && (triggerOrigin === 'github_schedule' || triggerOrigin === 'wake_shield_cron')) {
-    scheduledForUtc = `${utcDate}T${CANONICAL_SCHEDULED_TIME_UTC}`;
+  if (!scheduledForUtc) {
+    if (triggerOrigin === 'wake_shield_cron') {
+      scheduledForUtc = `${utcDate}T${WAKE_SHIELD_SCHEDULED_TIME_UTC}`;
+    } else if (triggerOrigin === 'github_schedule') {
+      scheduledForUtc = `${utcDate}T${GITHUB_SCHEDULE_BACKUP_TIME_UTC}`;
+    }
   }
 
   const workspaceId = parseOptionalWorkspaceId(env?.WORKSPACE_ID);
