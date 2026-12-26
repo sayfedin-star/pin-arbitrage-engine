@@ -108,8 +108,8 @@ async function proveZeroToastRewriteOnUnchangedUmpRefresh(sql) {
     const pinId = '991320000000000001';
     const officialUser = { username: 'toast_official_013', full_name: 'Toast Official Brand', follower_count: 2500, is_verified_merchant: true };
     const pinBase = {
-      pin_id: pinId, title: 'Mig013 TOAST Guard Pin', domain: 'toast013.example',
-      destination_url: 'https://toast013.example/article', creator_username: 'toast_creator_013',
+      pin_id: pinId, title: 'Mig013 TOAST Guard Pin', domain: 'toast013.com',
+      destination_url: 'https://toast013.com/article', creator_username: 'toast_creator_013',
       save_count: 500, repin_count: 50, comment_count: 5, is_hydrated: true,
       metadata: { domain_official_user: officialUser, reactions: { '1': 12 }, title_tier: 3, toast_probe_blob: makeIncompressibleBlob(`ump-toast-${sfx}`, 220) }
     };
@@ -152,7 +152,7 @@ async function proveA2ZeroToastCreatorLookup(sql) {
     const [comp] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES (${officialHandle}, 'A2 Brand', 'active') RETURNING id;`;
     await tx`
       INSERT INTO public.universal_master_pins (pin_id, title, domain, clean_domain, creator_username, pin_status, save_count, is_hydrated, metadata)
-      VALUES (${pinId}, 'A2 Zero Toast Pin', 'a2-brand.example', 'a2-brand.example', ${officialHandle}, 'live', 300, TRUE,
+      VALUES (${pinId}, 'A2 Zero Toast Pin', 'a2-brand.com', 'a2-brand.com', ${officialHandle}, 'live', 300, TRUE,
         ${jsonbParam(tx, { domain_official_user: { username: officialHandle, full_name: 'A2 Brand', follower_count: 900, is_verified_merchant: true }, toast_probe_blob: makeIncompressibleBlob(`a2-toast-${sfx}`, 220) })});
     `;
     await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${wid}, ${kw.id}, TRUE);`;
@@ -177,7 +177,7 @@ async function proveA2ZeroToastCreatorLookup(sql) {
 
     const cap = [];
     const resolved = await resolveCreatorVerifiedDomainsFromDb(createExplainRecorder(tx, cap), { compId: Number(comp.id), username: officialHandle, wid, effectiveFullSweep: false });
-    assert.ok(resolved.verifiedDomains.includes('a2-brand.example'), `Expected a2-brand.example in ${JSON.stringify(resolved.verifiedDomains)}`);
+    assert.ok(resolved.verifiedDomains.includes('a2-brand.com'), `Expected a2-brand.com in ${JSON.stringify(resolved.verifiedDomains)}`);
     const pinClaimQuery = cap.find((q) => /FROM\s+(?:public\.)?universal_master_pins\s+(?:AS\s+)?ump/i.test(flattenCapturedSql(q)));
     assert.ok(pinClaimQuery, 'resolveCreatorVerifiedDomainsFromDb must execute pin-claim query');
     const pinClaimSql = flattenCapturedSql(pinClaimQuery);
@@ -198,7 +198,7 @@ async function proveA3AntiJoinElimination(sql) {
 
     await tx`
       INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, creator_username, save_count, daily_save_velocity, delta_saves_24h, is_hydrated, pin_status, first_discovered_at, last_scraped_at)
-      SELECT '991340000000' || LPAD(g::text, 6, '0'), 'A3 Pin ' || g::text, 'a3d' || (g % 5) || '.example', 'a3_cr_' || LPAD(g::text, 4, '0'), 500 + g, 25, 25, TRUE, 'live', NOW() - INTERVAL '5 days', NOW()
+      SELECT '991340000000' || LPAD(g::text, 6, '0'), 'A3 Pin ' || g::text, 'a3d' || (g % 5) || '.com', 'a3_cr_' || LPAD(g::text, 4, '0'), 500 + g, 25, 25, TRUE, 'live', NOW() - INTERVAL '5 days', NOW()
       FROM generate_series(1, 1200) AS g;
     `;
     await tx`
