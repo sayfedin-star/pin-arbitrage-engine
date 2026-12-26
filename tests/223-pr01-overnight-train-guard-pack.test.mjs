@@ -130,11 +130,12 @@ describe('223.1 [Fix 1 / C9-P1A] Continuous Overnight Heartbeat Renewal (DB & Ta
       sqlClient: leaderSql, worker: { workerIndex: 0, workerTotal: 20 }, registerSignalHandlers: false, skipStartupJitter: true,
       overnightHeartbeat: { enabled: true, triggerSource: 'manual', intervalMs: 10, writeHeartbeatFn: skipWriteFn }
     });
+    const sqlCallsBeforeDefaultTestEnv = leaderSql.calls.length;
     await runFleetLifecycle('keyword-velocity', async () => { await sleepMs(30); }, {
       sqlClient: leaderSql, worker: { workerIndex: 0, workerTotal: 20 }, registerSignalHandlers: false, skipStartupJitter: true,
       env: { TRIGGER_SOURCE: 'overnight' }
     });
-    assert.equal(skippedWrites, 0);
+    assert.deepEqual([skippedWrites, leaderSql.calls.length], [0, sqlCallsBeforeDefaultTestEnv]);
 
     // 3. Transient DB error (08006) is non-fatal and retries cleanly
     let transientAttempt = 0;
@@ -361,11 +362,11 @@ describe('223.4 [Fix 3 / C8-P1A] Transient SSR Fallback Failures Never Stamp hyd
         assert.deepEqual([abRes.ok, abRes.is_transient_error, abRes.confirmed_deleted], [false, true, false]);
       });
 
-      // Clean 200 SSR HTML lacking explicit saves STILL returns stage1Pin and stamps hydration_attempted_utc
+      // Clean 200 SSR HTML with parseable pin markup lacking explicit saves STILL merges and stamps hydration_attempted_utc
       globalPinterestCircuitBreaker.reset();
       const cleanStubRouter = createMockFetchRouter([
         { match: /PinResource\/get/i, json: stage1NoSaves },
-        { match: /\/pin\/100000000111\/?$/i, contentType: 'text/html; charset=utf-8', text: '<html><body>No embedded pin metrics</body></html>' }
+        { match: /\/pin\/100000000111\/?$/i, contentType: 'text/html; charset=utf-8', text: '<html><head><meta property="og:title" content="No Saves Stage 1"></head><body>No embedded pin metrics</body></html>' }
       ]);
       await withMockedGlobalFetch(cleanStubRouter, async () => {
         const stubRes = await fetchPinHybrid('100000000111', { circuitBreaker: globalPinterestCircuitBreaker });

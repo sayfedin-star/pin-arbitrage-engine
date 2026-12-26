@@ -391,7 +391,7 @@ async function main() {
       workerIndex, workerTotal, concurrency, reconnectSqlFn, signal
     });
     console.log(`[taxonomy-harvester] Shard ${workerSlot}/${workerTotal} completed:`, JSON.stringify(summary));
-  }, { setDefaultDispatcher, worker: { workerIndex: partition.workerIndex, workerTotal: partition.workerTotal, defaultTotal: 1 } });
+  }, { setDefaultDispatcher, worker: { workerIndex: partition.workerIndex, workerTotal: partition.workerTotal, defaultTotal: 1 }, overnightHeartbeat: { triggerSource: triggerSource || process.env.TRIGGER_SOURCE || '', workspaceScope: workspaceId ?? 'all', withSqlFn: (cb) => withShortManagedSql('pae-taxonomy-hb', cb) } });
 }
 
 export { runFromManifest as runFromManifestForTest };

@@ -35,6 +35,7 @@ export const DEFAULT_COOKIE_DAILY_WARN_THRESHOLD = 4000;
 export const DEFAULT_DB_GROWTH_WARN_PCT = 20;
 export const DEFAULT_DB_GROWTH_WARN_BYTES = 50 * 1024 * 1024;
 export const DEFAULT_PHASE1A_AUTH_DEGRADED_RATIO = 0.25;
+const ACTIVE_STAGE7_TAIL_STAGES = new Set(['newborn_rehunt', 'newborn_rehunt_active', 'related_pins_drain']);
 
 export {
   STAGE_DEFINITIONS, formatBytes, collectOvernightDigestTelemetry,
@@ -273,9 +274,15 @@ export async function runOvernightDigest({
     const githubRunId = digest?.github_run_id ?? fallbackRunId;
     const finalStatus = resolveRunCompletionStatus(digest, Boolean(primaryError), env);
     cleanupResult.final_status = finalStatus;
+    const s7 = digest?.stage7 || null;
+    const s7Result = String(s7?.result ?? env?.STAGE7_RESULT ?? '').trim().toLowerCase();
+    const s7Dispatched = Number(s7?.dispatched_count ?? env?.STAGE7_DISPATCHED_COUNT ?? 0);
+    const s7TailStage = String(s7?.tail_stage ?? env?.STAGE7_TAIL_STAGE ?? '').trim().toLowerCase();
+    const preserveActiveKickoffTail = (Number.isFinite(s7Dispatched) && s7Dispatched > 0)
+      || (s7Result !== 'failure' && s7Result !== 'cancelled' && s7Result !== 'skipped' && ACTIVE_STAGE7_TAIL_STAGES.has(s7TailStage));
 
     try {
-      const cleared = await clearOvernightStageHeartbeat(sql, { githubRunId, nowMs: safeNowMs });
+      const cleared = await clearOvernightStageHeartbeat(sql, { githubRunId, preserveActiveKickoffTail, nowMs: safeNowMs });
       cleanupResult.heartbeat_cleared = Boolean(cleared?.cleared);
     } catch (err) {
       if (isFatalPgSqlError(err)) fatalCleanupErr = err;

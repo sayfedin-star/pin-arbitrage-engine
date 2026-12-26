@@ -1,12 +1,14 @@
 /**
  * scripts/lib/overnight-heartbeat-renewer.mjs
  *
- * Single SSOT periodic overnight stage heartbeat renewer for `runFleetLifecycle` (`<= 180 NL`, 0 SCCs):
- *   - Bounded strictly to leader worker slot (`workerIndex === 0`) so 20-shard matrices never stampede
- *     the single `trends_cache` (`overnight_state` / `active_stage`) row.
- *   - Supports both persistent `sql` fleet workers and short-lived `withSqlFn` workers
- *     (`taxonomy-harvester-shard`).
- *   - Unref'd interval timer, single-flight guarded, unconditionally stopped on exit/error/abort.
+ * Single SSOT periodic overnight stage heartbeat renewer for `runFleetLifecycle` (`<= 414 NL`, 0 SCCs):
+ *   - Leader shard (`workerIndex === 0`) renews unconditionally every 180s (`overnight` Stages 1..6 and
+ *     `overnight_tail` Stage-7 `kickoff_tail` Newborn / Related Pins workers).
+ *   - Non-leader shards (`workerIndex > 0`) arm a staggered conditional failover timer (`240s` interval,
+ *     `min(120s, workerIndex * 5s)` initial delay) that writes ONLY when `expires_at <= now + 4m`, ensuring
+ *     0 extra writes while Shard 0 is active and seamless failover if Shard 0 exits early or crashes.
+ *   - Supports both persistent `sql` fleet workers and short-lived `withSqlFn` workers (`taxonomy-harvester`).
+ *   - Unref'd timers, single-flight guarded, unconditionally stopped on exit/error/abort.
  *   - Non-fatal on transient DB/bridge errors while capturing and rethrowing `isFatalPgSqlError`.
  */
 
@@ -19,6 +21,11 @@ import {
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 
 const DEFAULT_OVERNIGHT_HEARTBEAT_RENEW_INTERVAL_MS = 180_000;
+const DEFAULT_FAILOVER_RENEW_INTERVAL_MS = 240_000;
+const DEFAULT_FAILOVER_THRESHOLD_MS = 240_000;
+const DEFAULT_FAILOVER_STEP_DELAY_MS = 5_000;
+const MAX_FAILOVER_INITIAL_DELAY_MS = 120_000;
+const MAX_FAILOVER_THRESHOLD_MS = 900_000;
 const MIN_RENEW_INTERVAL_MS = 10;
 const MAX_RENEW_INTERVAL_MS = 300_000;
 
@@ -31,6 +38,8 @@ function resolveOvernightStageForTask(taskName) {
   if (clean === 'creator-profile-metrics' || clean.startsWith('creator-profile-metrics-')) return 'creator_profile_metrics';
   if (clean === 'domain-enrich' || clean.startsWith('domain-enrich-')) return 'domain_intelligence';
   if (clean === 'maintenance-retention') return 'maintenance_retention';
+  if (clean === 'newborn-fleet' || (clean.startsWith('newborn-fleet-') && clean !== 'newborn-fleet-consolidate')) return 'kickoff_tail';
+  if (clean === 'cluster-intelligence' || clean.startsWith('cluster-intelligence-')) return 'kickoff_tail';
   return null;
 }
 
@@ -55,6 +64,12 @@ function normalizeWorkspaceScope(rawScope, env) {
   return clean || 'all';
 }
 
+function clampOptionalNum(val, fallback, min, max) {
+  if (val === undefined || val === null || val === '' || typeof val === 'boolean') return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.floor(n))) : fallback;
+}
+
 function createNoopRenewerHandle(reason) {
   return {
     active: false,
@@ -63,7 +78,7 @@ function createNoopRenewerHandle(reason) {
     renewNow: async () => null,
     stop: async () => {},
     getFatalError: () => null,
-    getStats: () => ({ renewals: 0, failures: 0, active: false, reason })
+    getStats: () => ({ renewals: 0, skippedFresh: 0, failures: 0, active: false, reason })
   };
 }
 
@@ -79,7 +94,10 @@ function startOvernightHeartbeatRenewer({
   withSqlFn = null,
   signal = null,
   env = process.env,
-  intervalMs = DEFAULT_OVERNIGHT_HEARTBEAT_RENEW_INTERVAL_MS,
+  intervalMs = undefined,
+  failoverIntervalMs = undefined,
+  failoverInitialDelayMs = undefined,
+  failoverThresholdMs = undefined,
   ttlMs = OVERNIGHT_HEARTBEAT_TTL_MS,
   immediate = undefined,
   nowFn = Date.now,
@@ -87,13 +105,16 @@ function startOvernightHeartbeatRenewer({
   onFatalError = null
 } = {}) {
   const effTrigger = (String(triggerSource ?? '').trim() || String(env?.TRIGGER_SOURCE ?? '').trim()).toLowerCase();
-  if (effTrigger !== 'overnight') return createNoopRenewerHandle('non_overnight_trigger');
-
-  const safeWorkerIndex = Number.isInteger(Number(workerIndex)) ? Number(workerIndex) : 0;
-  if (safeWorkerIndex !== 0) return createNoopRenewerHandle('non_leader_worker');
+  if (effTrigger !== 'overnight' && effTrigger !== 'overnight_tail') return createNoopRenewerHandle('non_overnight_trigger');
 
   const resolvedStage = String(stage || resolveOvernightStageForTask(taskName) || '').trim().toLowerCase();
   if (!resolvedStage) return createNoopRenewerHandle('unmapped_task');
+  if (effTrigger === 'overnight_tail' && resolvedStage !== 'kickoff_tail') return createNoopRenewerHandle('non_tail_stage');
+  if (effTrigger === 'overnight' && resolvedStage === 'kickoff_tail') return createNoopRenewerHandle('tail_stage_requires_overnight_tail');
+
+  const parsedIdx = Number(workerIndex);
+  const safeWorkerIndex = Number.isInteger(parsedIdx) && parsedIdx >= 0 ? parsedIdx : 0;
+  const isFailover = safeWorkerIndex > 0;
 
   const hasShortSqlRunner = typeof withSqlFn === 'function';
   const hasDirectSql = typeof sql === 'function';
@@ -107,20 +128,30 @@ function startOvernightHeartbeatRenewer({
     : (String(env?.GITHUB_RUN_ID || '').trim() || null);
   const getNowMs = typeof nowFn === 'function' ? nowFn : Date.now;
   const startedAtIso = new Date(getNowMs()).toISOString();
-  const rawInterval = Number(intervalMs);
-  const safeIntervalMs = Number.isFinite(rawInterval)
-    ? Math.max(MIN_RENEW_INTERVAL_MS, Math.min(MAX_RENEW_INTERVAL_MS, Math.floor(rawInterval)))
-    : DEFAULT_OVERNIGHT_HEARTBEAT_RENEW_INTERVAL_MS;
-  const runImmediate = immediate !== undefined ? Boolean(immediate) : shouldRunImmediateRenewal(taskName, hasShortSqlRunner);
+  const safeIntervalMs = isFailover
+    ? clampOptionalNum(failoverIntervalMs ?? intervalMs, DEFAULT_FAILOVER_RENEW_INTERVAL_MS, MIN_RENEW_INTERVAL_MS, MAX_RENEW_INTERVAL_MS)
+    : clampOptionalNum(intervalMs, DEFAULT_OVERNIGHT_HEARTBEAT_RENEW_INTERVAL_MS, MIN_RENEW_INTERVAL_MS, MAX_RENEW_INTERVAL_MS);
+  const defaultInitialDelayMs = Math.min(MAX_FAILOVER_INITIAL_DELAY_MS, safeWorkerIndex * DEFAULT_FAILOVER_STEP_DELAY_MS);
+  const safeInitialDelayMs = clampOptionalNum(failoverInitialDelayMs, defaultInitialDelayMs, 0, MAX_FAILOVER_INITIAL_DELAY_MS);
+  const safeFailoverThresholdMs = clampOptionalNum(failoverThresholdMs, DEFAULT_FAILOVER_THRESHOLD_MS, 1, MAX_FAILOVER_THRESHOLD_MS);
+  const runImmediate = isFailover
+    ? false
+    : (immediate !== undefined ? Boolean(immediate) : shouldRunImmediateRenewal(taskName, hasShortSqlRunner));
 
   let stopped = false;
+  let initialTimer = null;
   let timer = null;
   let inFlight = null;
   let fatalError = null;
   let renewals = 0;
+  let skippedFresh = 0;
   let failures = 0;
 
   const clearTimerOnly = () => {
+    if (initialTimer !== null) {
+      clearTimeout(initialTimer);
+      initialTimer = null;
+    }
     if (timer !== null) {
       clearInterval(timer);
       timer = null;
@@ -136,10 +167,12 @@ function startOvernightHeartbeatRenewer({
       githubRunId: resolvedRunId,
       startedAt: startedAtIso,
       ttlMs,
-      nowMs: getNowMs()
+      nowMs: getNowMs(),
+      ...(isFailover ? { conditionalExpiresWithinMs: safeFailoverThresholdMs } : {})
     });
     const res = hasShortSqlRunner ? await withSqlFn(runWrite) : await runWrite(sql);
-    if (res) renewals += 1;
+    if (res && res.skipped_fresh) skippedFresh += 1;
+    else if (res) renewals += 1;
     else failures += 1;
     return res;
   };
@@ -180,18 +213,32 @@ function startOvernightHeartbeatRenewer({
   };
   signal?.addEventListener?.('abort', onAbort, { once: true });
 
-  timer = setInterval(() => {
-    runTick(false);
-  }, safeIntervalMs);
-  timer.unref?.();
-
-  if (runImmediate) {
-    runTick(false);
+  if (isFailover) {
+    initialTimer = setTimeout(() => {
+      initialTimer = null;
+      if (stopped || signal?.aborted) return;
+      runTick(false);
+      if (stopped || signal?.aborted) return;
+      timer = setInterval(() => {
+        runTick(false);
+      }, safeIntervalMs);
+      timer.unref?.();
+    }, safeInitialDelayMs);
+    initialTimer.unref?.();
+  } else {
+    timer = setInterval(() => {
+      runTick(false);
+    }, safeIntervalMs);
+    timer.unref?.();
+    if (runImmediate) {
+      runTick(false);
+    }
   }
 
   return {
     active: true,
-    reason: 'active',
+    reason: isFailover ? 'failover' : 'active',
+    mode: isFailover ? 'failover' : 'leader',
     stage: resolvedStage,
     renewNow: () => runTick(true),
     stop: async () => {
@@ -203,7 +250,14 @@ function startOvernightHeartbeatRenewer({
       }
     },
     getFatalError: () => fatalError,
-    getStats: () => ({ renewals, failures, active: !stopped && timer !== null, stage: resolvedStage })
+    getStats: () => ({
+      renewals,
+      skippedFresh,
+      failures,
+      active: !stopped && (timer !== null || initialTimer !== null),
+      stage: resolvedStage,
+      mode: isFailover ? 'failover' : 'leader'
+    })
   };
 }
 
@@ -233,7 +287,10 @@ export function startLifecycleOvernightHeartbeat({
     withSqlFn: hbOpts?.withSqlFn ?? null,
     signal: abortController?.signal ?? null,
     env: hbOpts?.env || options?.env || process.env,
-    intervalMs: hbOpts?.intervalMs ?? DEFAULT_OVERNIGHT_HEARTBEAT_RENEW_INTERVAL_MS,
+    intervalMs: hbOpts?.intervalMs,
+    failoverIntervalMs: hbOpts?.failoverIntervalMs,
+    failoverInitialDelayMs: hbOpts?.failoverInitialDelayMs,
+    failoverThresholdMs: hbOpts?.failoverThresholdMs,
     ttlMs: hbOpts?.ttlMs,
     immediate: hbOpts?.immediate,
     nowFn: hbOpts?.nowFn,
@@ -246,6 +303,5 @@ export function startLifecycleOvernightHeartbeat({
 
 export {
   DEFAULT_OVERNIGHT_HEARTBEAT_RENEW_INTERVAL_MS as OVERNIGHT_HEARTBEAT_RENEW_INTERVAL_MSForTest,
-  resolveOvernightStageForTask as resolveOvernightStageForTaskForTest,
-  startOvernightHeartbeatRenewer as startOvernightHeartbeatRenewerForTest
+  resolveOvernightStageForTask as resolveOvernightStageForTaskForTest
 };

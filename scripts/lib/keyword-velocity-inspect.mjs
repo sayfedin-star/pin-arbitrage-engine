@@ -123,6 +123,7 @@ async function inspectPin(pin, kw, options = {}) {
   }
 
   let pinResourceChecked = false;
+  let failureOutcome = null;
   const resolvedHybridPin = fetchRes?.pin || fetchRes?.data || null;
 
   if (fetchRes?.ok && resolvedHybridPin) {
@@ -174,12 +175,12 @@ async function inspectPin(pin, kw, options = {}) {
       } catch (_) {}
     }
   } else {
-    const outcome = classifyInspectPinOutcome(fetchRes, fetchError);
-    if (outcome.isRateLimited) {
+    failureOutcome = classifyInspectPinOutcome(fetchRes, fetchError);
+    if (failureOutcome.isRateLimited) {
       console.warn(`    [429 RATE LIMIT] Pin ${pin.pin_id} received 429; deferring to host circuit breaker.`);
-    } else if (outcome.isTransient) {
+    } else if (failureOutcome.isTransient) {
       console.warn(`    [TRANSIENT/TIMEOUT] Pin ${pin.pin_id} transient error (${fetchRes?.status || fetchError?.message || 'timeout'}).`);
-    } else if (outcome.isConfirmed404) {
+    } else if (failureOutcome.isConfirmed404) {
       isDead = true;
       fetchError = '404_not_found';
     } else {
@@ -196,7 +197,25 @@ async function inspectPin(pin, kw, options = {}) {
   }
 
   const nonTransientDeepAttempt = !isDead && Boolean(detail) && isNonTransientDeepAttempt(fetchRes, fetchError, signal);
-  if (!detail && !isDead) return null;
+  if (!detail && !isDead) {
+    const outcome = failureOutcome || classifyInspectPinOutcome(fetchRes, fetchError);
+    const isCircuitOpen = fetchRes?.circuit_open === true || fetchRes?.circuitOpen === true;
+    if (
+      outcome.isRateLimited ||
+      outcome.isTransient ||
+      fetchRes?.isTransient === true ||
+      isCircuitOpen ||
+      Number(fetchRes?.status) === 403 ||
+      signal?.aborted
+    ) {
+      options.onTransientError?.({
+        pinId: pin?.pin_id ?? null,
+        status: fetchRes?.status ?? null,
+        rateLimited: Boolean(outcome.isRateLimited || isCircuitOpen)
+      });
+    }
+    return null;
+  }
   return buildInspectedPinRecord(
     pin,
     detail,
@@ -216,6 +235,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
       options.statsOut.deadlineSkipped = 0;
       options.statsOut.deadlineHit = false;
       options.statsOut.pidgetsTransientSkipCount = 0;
+      options.statsOut.deepTransientSkipCount = 0;
     }
     return [];
   }
@@ -250,6 +270,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
 
   let pidgetsMap = new Map();
   let pidgetsTransientSkipCount = 0;
+  let deepTransientSkipCount = 0;
   const isTestRuntime = process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
   const useCooldownRecovery = options.pidgetsCooldownRecovery !== undefined
     ? Boolean(options.pidgetsCooldownRecovery)
@@ -337,14 +358,22 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
       }
 
       deepFallbackCount++;
-      const enriched = await inspectPin(p, kw, { ...options, skipGuard: true, nowMs });
+      const enriched = await inspectPin(p, kw, {
+        ...options,
+        skipGuard: true,
+        nowMs,
+        onTransientError: (info) => {
+          deepTransientSkipCount++;
+          options.onTransientError?.(info);
+        }
+      });
       if (enriched) enrichedPins.push(enriched);
     } catch (err) {
       console.warn(`    [!] Pin #${p.pin_id} inspect error:`, err.message);
     } finally {
       completedCount++;
       if (completedCount % 50 === 0 || completedCount === total) {
-        console.log(`  [Progress] ${label}: Inspected ${completedCount}/${total} pins (${Math.round((completedCount / total) * 100)}%) [Pidgets: ${pidgetsHitCount} | Deep: ${deepFallbackCount} | Cache: ${cacheHitCount} | PidgetsDeferred: ${pidgetsTransientSkipCount}]...`);
+        console.log(`  [Progress] ${label}: Inspected ${completedCount}/${total} pins (${Math.round((completedCount / total) * 100)}%) [Pidgets: ${pidgetsHitCount} | Deep: ${deepFallbackCount} | Cache: ${cacheHitCount} | PidgetsDeferred: ${pidgetsTransientSkipCount} | DeepDeferred: ${deepTransientSkipCount}]...`);
       }
     }
   }));
@@ -354,6 +383,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
     options.statsOut.deadlineSkipped = deadlineSkippedCount;
     options.statsOut.deadlineHit = deadlineSkippedCount > 0;
     options.statsOut.pidgetsTransientSkipCount = pidgetsTransientSkipCount;
+    options.statsOut.deepTransientSkipCount = deepTransientSkipCount;
   }
   return enrichedPins;
 }

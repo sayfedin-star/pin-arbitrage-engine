@@ -31,6 +31,11 @@ import { launchWatchlistPinsRelatedFleet, drainStrandedCampaignGraphSeeds } from
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
 import { applyOvernightCollisionGuard } from '../modules/overnight/overnight-collision-guard.mjs';
 import {
+  OVERNIGHT_STAGE_WORKFLOWS,
+  writeOvernightStageHeartbeat,
+  clearOvernightStageHeartbeat
+} from '../modules/overnight/overnight-state-store.mjs';
+import {
   guardMachineOnlyRoute,
   parseOptionalPositiveIntField,
   parseStrictPinIdList,
@@ -269,8 +274,21 @@ export function registerWatchlistRelatedRoutes(app) {
           triggerSource: effTrigger,
           env
         });
-        if (!dryRun && Number(strandedDrain?.dispatched_count || 0) > 0) {
+        const dispatchedCount = Number(strandedDrain?.dispatched_count || 0);
+        if (!dryRun && dispatchedCount > 0) {
           invalidateWorkspaceMutation(filterWid || null, { scopes: ['watchlist', 'pins', 'folders'] });
+        }
+        if (!dryRun && effTrigger === 'overnight_tail') {
+          if (dispatchedCount > 0 && !strandedDrain?.cutoff_reached) {
+            await writeOvernightStageHeartbeat(sql, {
+              stage: 'kickoff_tail',
+              workflow: OVERNIGHT_STAGE_WORKFLOWS.kickoff_tail,
+              workspaceScope: filterWid !== null && filterWid !== undefined ? String(filterWid) : 'all',
+              githubRunId: null
+            });
+          } else if (dispatchedCount === 0) {
+            await clearOvernightStageHeartbeat(sql, { onlyStage: 'kickoff_tail' });
+          }
         }
         return jsonResponse({
           success: true,

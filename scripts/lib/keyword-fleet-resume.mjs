@@ -248,7 +248,7 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
     counter_key: counterKey, scope_key: scopeKey, needs_resume: false, resume_dispatched: false,
     resume_count: 0, max_resumes: safeMax, remaining_due: 0, transient_deferred_count: 0, capped: false
   };
-  if (typeof sql !== 'function') return { ...base, reason: 'db_unavailable' };
+  if (typeof sql !== 'function') return { ...base, remaining_due: null, reason: 'db_unavailable' };
   const stage1bResult = String(env?.STAGE1B_RESULT || '').trim().toLowerCase();
   if (stage1bResult === 'skipped' || stage1bResult === 'cancelled') {
     return { ...base, reason: `stage1b_${stage1bResult}` };
@@ -262,7 +262,7 @@ export async function evaluateAndDispatchDailyPulseResume(sql, {
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     console.warn('[daily-pulse-resume] Remaining pin check warning:', redactSecrets(err?.message || String(err)));
-    return { ...base, reason: 'remaining_check_failed' };
+    return { ...base, remaining_due: null, reason: 'remaining_check_failed' };
   }
   const clearLatchSafe = () => clearDailyPulseScopeProgressLatch(sql, counterKey, scopeKey, nowMs).catch((err) => {
     if (isFatalPgSqlError(err)) throw err;

@@ -230,6 +230,7 @@ export async function fetchPinHybrid(
   }
 
   const ssrStatus = Number(ssrRes?.status) || 0;
+  const isSsrDead = ssrStatus === 404 || ssrStatus === 410;
   const isSsrRateLimited = Boolean(
     ssrRes?.rate_limited === true ||
     ssrRes?.rateLimited === true ||
@@ -245,7 +246,8 @@ export async function fetchPinHybrid(
     isSsrRateLimited ||
     ssrStatus === 403 ||
     ssrStatus === 0 ||
-    ssrStatus >= 500
+    ssrStatus >= 500 ||
+    (!isSsrDead && (Boolean(stage1Pin) || ssrRes.ok !== true))
   );
 
   if (isSsrTransient) {

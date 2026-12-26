@@ -12,7 +12,6 @@ import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { parseJsonObject, roundTo } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { readLatestPreviousOvernightDigest } from '../../src/modules/overnight/overnight-state-store.mjs';
-import { parseBoolFlag } from './fleet-matrix.mjs';
 
 const VALID_STAGE_RESULTS = new Set(['success', 'failure', 'cancelled', 'skipped']);
 
@@ -32,36 +31,54 @@ function toSafeBigIntNumber(val) {
 }
 
 function parseExplicitNonNegIntOrNull(val) {
-  if (val === undefined || val === null || String(val).trim() === '') return null;
-  const n = Number(val);
-  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : null;
+  if (val === undefined || val === null || typeof val === 'boolean') return null;
+  if (typeof val === 'number') return Number.isInteger(val) && val >= 0 ? val : null;
+  const trimmed = String(val).trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
+function parseExplicitBoolOrNull(val) {
+  if (typeof val === 'boolean') return val;
+  const clean = String(val ?? '').trim().toLowerCase();
+  if (clean === 'true') return true;
+  if (clean === 'false') return false;
+  return null;
 }
 
 export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, warnings }) {
   const s1Result = normalizeStageResult(env?.STAGE1_RESULT);
   const s1p2Result = normalizeStageResult(env?.STAGE1P2_RESULT);
   const s1p3Result = normalizeStageResult(env?.STAGE1P3_RESULT);
-  const stage1NeedsResume = parseBoolFlag(env?.STAGE1_NEEDS_RESUME, false);
-  const stage1p2NeedsResume = parseBoolFlag(env?.STAGE1P2_NEEDS_RESUME, false);
-  const stage1p3NeedsResume = parseBoolFlag(env?.STAGE1P3_NEEDS_RESUME, false);
+  const stage1NeedsResumeExplicit = parseExplicitBoolOrNull(env?.STAGE1_NEEDS_RESUME);
+  const stage1p2NeedsResumeExplicit = parseExplicitBoolOrNull(env?.STAGE1P2_NEEDS_RESUME);
+  const stage1p3NeedsResumeExplicit = parseExplicitBoolOrNull(env?.STAGE1P3_NEEDS_RESUME);
+  const stage1NeedsResume = stage1NeedsResumeExplicit === true;
+  const stage1p2NeedsResume = stage1p2NeedsResumeExplicit === true;
+  const stage1p3NeedsResume = stage1p3NeedsResumeExplicit === true;
   const s1p3Ran = s1p3Result === 'success' || s1p3Result === 'failure';
   const s1p2Ran = s1p2Result === 'success' || s1p2Result === 'failure';
   const s1Ran = s1Result === 'success' || s1Result === 'failure';
-  const terminalNeedsResume = s1p3Ran
-    ? stage1p3NeedsResume
-    : (s1p2Ran ? stage1p2NeedsResume : (s1Ran ? stage1NeedsResume : false));
+  const terminalNeedsResumeExplicit = s1p3Ran
+    ? stage1p3NeedsResumeExplicit
+    : (s1p2Ran ? stage1p2NeedsResumeExplicit : (s1Ran ? stage1NeedsResumeExplicit : null));
+  const terminalNeedsResume = terminalNeedsResumeExplicit === true;
   const terminalEnvRemainingDue = s1p3Ran
     ? parseExplicitNonNegIntOrNull(env?.STAGE1P3_REMAINING_DUE)
     : (s1p2Ran
       ? parseExplicitNonNegIntOrNull(env?.STAGE1P2_REMAINING_DUE)
       : parseExplicitNonNegIntOrNull(env?.STAGE1_REMAINING_DUE));
   const terminalPassResult = s1p3Ran ? s1p3Result : (s1p2Ran ? s1p2Result : s1Result);
+  const expectedPassCount = s1p3Ran ? 3 : (s1p2Ran ? 2 : 1);
   const terminalResumePassConfirmedZero = Boolean(
     (s1p3Ran || s1p2Ran) &&
     s1p3Result !== 'cancelled' &&
     s1p2Result !== 'cancelled' &&
+    s1p3Result !== 'failure' &&
+    s1p2Result !== 'failure' &&
     terminalPassResult === 'success' &&
-    terminalNeedsResume === false &&
+    terminalNeedsResumeExplicit === false &&
     terminalEnvRemainingDue === 0
   );
 
@@ -124,7 +141,10 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, 
         base.remaining_due = Math.max(toNonNegInt(resumePayload.remaining_due), toNonNegInt(resumePayload.last_remaining_due), ...allScopeVals, 0);
       }
     }
-    const effectiveLatestDeferred = terminalResumePassConfirmedZero ? 0 : base.latest_transient_deferred;
+    const terminalManifestHasOwnDeferrals = manifests.length >= expectedPassCount && base.latest_transient_deferred > 0;
+    const effectiveLatestDeferred = (terminalResumePassConfirmedZero && !terminalManifestHasOwnDeferrals)
+      ? 0
+      : base.latest_transient_deferred;
     const envExplicit = toNonNegInt(env?.STAGE1_PIDGETS_DEFERRED);
     base.pidgets_deferred = Math.max(effectiveLatestDeferred, base.remaining_due, envExplicit);
     base.recovered_transient_deferred = (
