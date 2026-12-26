@@ -177,7 +177,7 @@ async function proveA2ZeroToastCreatorLookup(sql) {
     const cap = [];
     const resolved = await resolveCreatorVerifiedDomainsFromDb(createExplainRecorder(tx, cap), { compId: Number(comp.id), username: officialHandle, wid, effectiveFullSweep: false });
     assert.ok(resolved.verifiedDomains.includes('a2-brand.example'), `Expected a2-brand.example in ${JSON.stringify(resolved.verifiedDomains)}`);
-    const pinClaimQuery = cap.find((q) => /FROM\s+universal_master_pins\s+ump/i.test(flattenCapturedSql(q)));
+    const pinClaimQuery = cap.find((q) => /FROM\s+(?:public\.)?universal_master_pins\s+(?:AS\s+)?ump/i.test(flattenCapturedSql(q)));
     assert.ok(pinClaimQuery, 'resolveCreatorVerifiedDomainsFromDb must execute pin-claim query');
     const pinClaimSql = flattenCapturedSql(pinClaimQuery);
     assert.match(pinClaimSql, /ump\.domain_official_username/i, 'resolveCreatorVerifiedDomainsFromDb must read ump.domain_official_username');
@@ -202,8 +202,8 @@ async function proveA3AntiJoinElimination(sql) {
     `;
     await tx`
       INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, last_known_rank, is_displaced, first_seen_at)
-      SELECT CASE WHEN g <= 40 THEN ${wid} ELSE ${otherWid} END, CASE WHEN g <= 40 THEN ${kw.id} ELSE ${kwNoise.id} END,
-             '991340000000' || LPAD(g::text, 6, '0'), CASE WHEN g <= 20 OR g > 40 THEN (g % 50) + 1 ELSE NULL END, (g % 50) + 1, (g > 20 AND g <= 40), NOW() - INTERVAL '4 days'
+      SELECT CASE WHEN g <= 40 THEN ${wid}::int ELSE ${otherWid}::int END, CASE WHEN g <= 40 THEN ${kw.id}::int ELSE ${kwNoise.id}::int END,
+             '991340000000' || LPAD(g::text, 6, '0'), CASE WHEN g <= 20 OR g > 40 THEN ((g % 50) + 1)::int ELSE NULL::int END, ((g % 50) + 1)::int, (g > 20 AND g <= 40), NOW() - INTERVAL '4 days'
       FROM generate_series(1, 600) AS g;
     `;
     const [ignoredPin, dismissedDisplacedPin] = ['991340000000000001', '991340000000000025'];
