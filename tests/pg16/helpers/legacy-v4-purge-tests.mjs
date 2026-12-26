@@ -53,7 +53,7 @@ async function dropPublicUserObjects(sql) {
           AND c.relkind = 'v'
           AND NOT EXISTS (
             SELECT 1 FROM pg_depend d
-            WHERE d.objid = c.oid AND d.classid = 'pg_class'::regclass AND d.deptype = 'e'
+            WHERE d.objid = c.oid AND d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e'
           )
       LOOP
         EXECUTE format('DROP VIEW IF EXISTS public.%I CASCADE', r.viewname);
@@ -68,7 +68,7 @@ async function dropPublicUserObjects(sql) {
         WHERE n.nspname = 'public'
           AND NOT EXISTS (
             SELECT 1 FROM pg_depend d
-            WHERE d.objid = p.oid AND d.classid = 'pg_proc'::regclass AND d.deptype = 'e'
+            WHERE d.objid = p.oid AND d.classid = 'pg_proc'::regclass AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e'
           )
       LOOP
         EXECUTE format('DROP FUNCTION IF EXISTS public.%I(%s) CASCADE', r.proname, r.args);
@@ -212,7 +212,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
           AND c.relkind = 'v'
           AND NOT EXISTS (
             SELECT 1 FROM pg_depend d
-            WHERE d.objid = c.oid AND d.classid = 'pg_class'::regclass AND d.deptype = 'e'
+            WHERE d.objid = c.oid AND d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e'
           )
       ) AS view_count,
       (SELECT COUNT(*)::int FROM public.universal_master_pins) AS ump_rows,

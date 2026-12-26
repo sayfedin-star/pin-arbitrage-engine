@@ -20,7 +20,7 @@ import {
   calculateChecksum
 } from '../../scripts/migrate.mjs';
 import { CANONICAL_V6_MIGRATIONS } from '../../scripts/lib/migrate-cleanup.mjs';
-import { loadMigrationBytes } from './mock-harness.mjs';
+import { EXPECTED_CANONICAL_MIGRATIONS, loadMigrationBytes } from './mock-harness.mjs';
 
 function buildQueryText(strings) {
   return Array.isArray(strings) ? strings.join('?').replace(/\s+/g, ' ').trim() : String(strings || '');
@@ -195,10 +195,10 @@ export async function runMigrationCliAndBaselineTests() {
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, "DELETE FROM public.schema_migrations WHERE version = '001';\n"), /DELETE FROM schema_migrations/i);
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, 'CREATE INDEX CONCURRENTLY idx_x ON t(c);\nUPDATE t SET c = 1;\n'), /CONCURRENTLY/);
 
-  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS (001..latest)
+  // Validate real on-disk V6 migrations strictly against canonical 001..013 lock
   const files = getMigrationFiles();
-  assert.ok(files.length >= 12, 'PAE V6 Rev 7.0+ must ship at least 12 canonical migration files (001..012+)');
-  assert.equal(files.length, CANONICAL_V6_MIGRATIONS.length, `Expected strictly ${CANONICAL_V6_MIGRATIONS.length} canonical V6 migration files in scripts/migrations/`);
+  assert.deepEqual(CANONICAL_V6_MIGRATIONS, EXPECTED_CANONICAL_MIGRATIONS);
+  assert.equal(files.length, EXPECTED_CANONICAL_MIGRATIONS.length, `Expected strictly ${EXPECTED_CANONICAL_MIGRATIONS.length} canonical V6 migration files in scripts/migrations/`);
   const byVer = (v) => {
     const hit = files.find((f) => f.version === v);
     assert.ok(hit, `Missing canonical migration version ${v}`);
@@ -230,7 +230,7 @@ export async function runMigrationCliAndBaselineTests() {
   await assertMig(byVer('010'), ['CREATE TABLE IF NOT EXISTS public.workspace_dismissed_creators', 'UNIQUE NULLS NOT DISTINCT (workspace_id, folder_id, username)', 'fk_wdc_folder_workspace', 'chk_wdc_username_canon', 'idx_wdc_username_workspace']);
   await assertMig(byVer('011'), ['missed_auth_days', 'missed_guest_days', 'chk_ksp_active_has_slot', "'grace'", 'capture_promoted_ads']);
   await assertMig(byVer('012'), ['UPDATE public.workspace_settings', 'SET auth_max_concurrent_shards_per_cookie = 4', 'SET DEFAULT 4', 'SET NOT NULL', 'DROP CONSTRAINT IF EXISTS chk_ws_settings_auth_max_shards', 'ADD CONSTRAINT chk_ws_settings_auth_max_shards', 'CHECK (auth_max_concurrent_shards_per_cookie BETWEEN 1 AND 6)']);
-  await assertMig(byVer('013'), ['domain_official_username VARCHAR(128)', 'interest_slug VARCHAR(255)', 'idx_ksp_ws_kw_displaced_cov', 'idx_wdc_ws_user_folder', 'toast.autovacuum_vacuum_scale_factor', 'pg_stat_statements']);
+  await assertMig(byVer('013'), ['domain_official_username VARCHAR(128)', 'chk_ump_domain_official_username_canon', 'interest_slug VARCHAR(255)', 'chk_fci_tracking_mode', 'idx_ksp_ws_kw_displaced_cov', 'idx_wdc_ws_user_folder', 'toast.autovacuum_vacuum_scale_factor', 'pg_stat_statements']);
 
   const rawBytes = await loadMigrationBytes('001_clean_schema.sql');
   const crCount = rawBytes.filter((b) => b === 13).length;
