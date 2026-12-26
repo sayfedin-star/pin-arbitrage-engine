@@ -302,15 +302,15 @@ describe('225.3 Pulse Single-Pass active_dismissed_pins Removal & Unscoped wnp.f
     assert.match(standaloneSlice, /FROM keyword_folder_items kfi_any[\s\S]*kfi_any\.workspace_id = \$\d+/i);
     assert.equal(/JOIN keyword_folders/i.test(standaloneSlice), false);
 
-    // Unscoped Pulse: wnp.folder_id IS NULL OR NOT EXISTS (...) prevents unrelated-folder dismissal suppression
+    // Unscoped Pulse: splits unfoldered (wnp.folder_id IS NULL) vs foldered (JOIN active_campaigns + NOT EXISTS ws_dismissed_pins)
     const unscopedWnpSlice = unscopedSql.slice(
       unscopedSql.indexOf('FROM workspace_newborn_pins wnp'),
       unscopedSql.indexOf('FROM campaign_tracked_pins ctp')
     );
     assert.match(
       unscopedWnpSlice,
-      /\(wnp\.folder_id IS NULL OR NOT EXISTS \(SELECT 1 FROM campaign_dismissed_pins cdp WHERE cdp\.workspace_id = \$\d+ AND cdp\.folder_id = wnp\.folder_id AND cdp\.pin_id = wnp\.pin_id\)\)/i,
-      'Unscoped Pulse must NOT suppress unfoldered (wnp.folder_id IS NULL) newborn pins dismissed in unrelated folders'
+      /AND wnp\.folder_id IS NULL[\s\S]*UNION ALL[\s\S]*JOIN active_campaigns ac_n ON ac_n\.id = wnp\.folder_id[\s\S]*AND wnp\.folder_id IS NOT NULL[\s\S]*NOT EXISTS\s*\(\s*SELECT 1 FROM ws_dismissed_pins wdp\s+WHERE wdp\.folder_id = wnp\.folder_id AND wdp\.pin_id = wnp\.pin_id\s*\)/i,
+      'Unscoped Pulse must split wnp.folder_id IS NULL from foldered active_campaigns + ws_dismissed_pins anti-join'
     );
     // Behavioral truth-table verification for unscoped vs scoped Pulse newborn dismissal predicate
     const dismissedPairs = new Set(['2:99:900000000001']); // pin dismissed in unrelated folder 99 only
@@ -323,20 +323,27 @@ describe('225.3 Pulse Single-Pass active_dismissed_pins Removal & Unscoped wnp.f
     assert.equal(evalScopedNewborn(2, 99, '900000000001'), false, 'Scoped folder-99 Pulse excludes pin dismissed in folder 99');
     assert.equal(evalScopedNewborn(2, 14, '900000000001'), true, 'Scoped folder-14 Pulse keeps pin dismissed only in folder 99');
 
-    // Scoped Pulse (safeFid = 14): directly binds (wid=2, safeFid=14, wnp.pin_id) without folder_id IS NULL bypass
+    // Scoped Pulse (safeFid = 14): hoists O(D) ws_dismissed_pins scoped to (wid=2, fid=14) and anti-joins on wdp.pin_id = wnp.pin_id
+    const mScopedCte = /ws_dismissed_pins\s+AS\s+MATERIALIZED\s*\(\s*SELECT cdp\.folder_id, cdp\.pin_id\s+FROM campaign_dismissed_pins cdp\s+WHERE cdp\.workspace_id = \$(\d+) AND cdp\.folder_id = \$(\d+)/i.exec(scopedSql);
+    assert.ok(mScopedCte, 'Scoped Pulse must hoist O(D) ws_dismissed_pins bound to (wid, safeFid)');
+    assert.deepEqual([scopedVals[Number(mScopedCte[1]) - 1], scopedVals[Number(mScopedCte[2]) - 1]], [2, 14]);
     const scopedWnpSlice = scopedSql.slice(
       scopedSql.indexOf('FROM workspace_newborn_pins wnp'),
       scopedSql.indexOf('FROM campaign_tracked_pins ctp')
     );
-    const mScopedDism = /AND\s+NOT EXISTS \(SELECT 1 FROM campaign_dismissed_pins cdp WHERE cdp\.workspace_id = \$(\d+) AND cdp\.folder_id = \$(\d+) AND cdp\.pin_id = wnp\.pin_id\)/i.exec(scopedWnpSlice);
-    assert.ok(mScopedDism, 'Scoped Pulse must exclude (wid, safeFid, wnp.pin_id) directly');
-    assert.deepEqual([scopedVals[Number(mScopedDism[1]) - 1], scopedVals[Number(mScopedDism[2]) - 1]], [2, 14]);
+    assert.match(scopedWnpSlice, /AND NOT EXISTS \(SELECT 1 FROM ws_dismissed_pins wdp WHERE wdp\.pin_id = wnp\.pin_id\)/i, 'Scoped Pulse newborn must exclude via hoisted ws_dismissed_pins');
     assert.equal(/wnp\.folder_id IS NULL OR NOT EXISTS/i.test(scopedWnpSlice), false);
 
-    // Unscoped displaced SERP guard uses index-backed EXISTS on (wid, ack_d.folder_id, ksp.pin_id)
+    // Unscoped displaced SERP guard hoists O(D) MATERIALIZED ws_ignored_pins + ws_dismissed_pins and splits is_displaced UNION ALL (0 Cartesian CTE)
+    assert.equal((unscopedSql.match(/ws_ignored_pins\s+AS\s+MATERIALIZED/gi) || []).length, 1);
     assert.match(
       unscopedSql,
-      /NOT EXISTS\s*\(\s*SELECT 1 FROM active_campaign_kw_items ack_d\s+WHERE ack_d\.keyword_id = ksp\.keyword_id\s+AND EXISTS \(SELECT 1 FROM campaign_dismissed_pins cdp WHERE cdp\.workspace_id = \$\d+ AND cdp\.folder_id = ack_d\.folder_id AND cdp\.pin_id = ksp\.pin_id\)\s*\)/i
+      /ws_dismissed_pins\s+AS\s+MATERIALIZED\s*\(\s*SELECT cdp\.folder_id, cdp\.pin_id\s+FROM campaign_dismissed_pins cdp\s+WHERE cdp\.workspace_id = \$\d+\s*\)/i
+    );
+    assert.equal(/ws_dismissed_kw_pins/i.test(unscopedSql), false);
+    assert.match(
+      unscopedSql,
+      /ksp\.is_displaced\s*=\s*FALSE[\s\S]*UNION\s+ALL[\s\S]*ksp\.is_displaced\s*=\s*TRUE[\s\S]*NOT\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+ws_dismissed_pins\s+wdp\s+JOIN\s+active_campaign_kw_items\s+ack_d\s+ON\s+ack_d\.folder_id\s*=\s*wdp\.folder_id\s+WHERE\s+wdp\.pin_id\s*=\s*ksp\.pin_id\s+AND\s+ack_d\.keyword_id\s*=\s*ksp\.keyword_id\s*\)/i
     );
   });
 });

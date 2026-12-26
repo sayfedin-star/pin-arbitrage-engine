@@ -19,7 +19,7 @@ import {
 import {
   getTrendsCacheEntry,
   setTrendsCacheEntry,
-  purgeExpiredTrendsCache
+  invalidateTaxonomyCache
 } from '../../src/modules/keywords/trends-cache.mjs';
 import { runModularKeywordIntake } from '../../src/modules/keywords/intake-orchestrator.mjs';
 import {
@@ -82,8 +82,11 @@ export async function runZeroCookieExpansionCapsulesTests() {
   await setTrendsCacheEntry(expSql, { cacheKind: 'term_trends', country: 'US', filterKey: 'pasta', payload: { success: true, term: 'pasta' } });
   const tcHit = await getTrendsCacheEntry(expSql, { cacheKind: 'term_trends', country: 'US', filterKey: 'pasta' });
   assert.equal(tcHit.hit, true);
-  const purgedCount = await purgeExpiredTrendsCache(expSql);
-  assert.equal(purgedCount, 1);
+  invalidateTaxonomyCache();
+  const callsBeforeReload = expSql.calls.length;
+  const tcReload = await getTrendsCacheEntry(expSql, { cacheKind: 'term_trends', country: 'US', filterKey: 'pasta' });
+  assert.equal(tcReload.hit, true);
+  assert.ok(expSql.calls.length > callsBeforeReload, 'invalidateTaxonomyCache must evict in-memory trends cache entries');
 
   // Typeahead must send pin_types: ['pins'] and ZERO cookie/x-csrftoken headers
   let capturedTaUrl = '';

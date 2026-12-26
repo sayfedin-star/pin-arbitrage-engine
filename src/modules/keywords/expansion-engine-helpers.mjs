@@ -7,6 +7,7 @@
 
 import { toNullableNumber } from '../../lib/validators.mjs';
 import { jsonbParam } from '../../db/client.mjs';
+import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import {
   stripPgNulAndLoneSurrogates,
   clampPgVarchar,
@@ -60,6 +61,7 @@ export function prepareExpansionUpsertRows(items, defaults = {}) {
       seed_pin_id: raw.seed_pin_id ? (clampPgVarchar(raw.seed_pin_id, 64, { trim: true }) || null) : defaultSeedPinId,
       seed_term: seedTerm,
       expanded_term: expandedTerm,
+      interest_slug: slugifyInterestTerm(expandedTerm).slice(0, 255),
       display_label: clampPgVarchar(cleanTermText(stripPgNulAndLoneSurrogates(raw.display_label || raw.expanded_term || expandedTerm), 512), 240, { trim: true }),
       source_type: sourceType,
       hop_depth: clampHopDepth(raw.hop_depth, defaultHop),

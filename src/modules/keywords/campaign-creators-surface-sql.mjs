@@ -3,14 +3,13 @@
  *
  * Layer-3 Acyclic Unified 5-Surface x 4-Column Campaign Creators Surface SQL Builders (`< 418 NL`, 0 SCCs).
  * Covers all 5 promoted campaign surfaces x all 4 pin creator attributions (`creator_username`,
- * `origin_creator_username`, `pinner_username`, `metadata->'domain_official_user'`), strictly excluding
+ * `origin_creator_username`, `pinner_username`, `domain_official_username`), strictly excluding
  * raw `candidate_graph_nodes` and enforcing `workspace_dismissed_creators` anti-joins (`WS1 === WSN`).
  */
 
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
-import { assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
-import { buildCampaignNotDismissedPinSql } from '../workspaces/campaign-dismissals-sql.mjs';
+import { assertSafeSqlColumn, assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { buildCampaignFiveSurfacePinsSql } from '../workspaces/campaign-scope-sql.mjs';
 import {
   buildFolderNotDismissedCreatorSql,
@@ -34,12 +33,10 @@ export function normalizePositiveIntIdArray(raw) {
   return Array.from(new Set(raw.map(parseOptionalPositiveIntId).filter((n) => n !== null))).sort((a, b) => a - b);
 }
 
-/** Projects the 4 pin creator handle cols + `is_repin` once from `umpAlias` for reuse in pre-projected CTEs. */
+/** Projects the 4 pin creator handle cols + `is_repin` once from `umpAlias` (0 TOAST/JSONB detoast). */
 export function buildPinCreatorProjectedColsSql(sql, umpAlias = 'ump') {
   const u = assertSafeTableAlias(umpAlias);
-  const raw = `${u}.creator_username, ${u}.origin_creator_username, ${u}.pinner_username, ${u}.is_repin, `
-    + `CASE WHEN jsonb_typeof(${u}.metadata->'domain_official_user') = 'object' `
-    + `THEN ${u}.metadata->'domain_official_user'->>'username' ELSE NULL END AS domain_official_username`;
+  const raw = `${u}.creator_username, ${u}.origin_creator_username, ${u}.pinner_username, ${u}.is_repin, ${u}.domain_official_username`;
   return makeRawSqlFragment(sql, raw);
 }
 
@@ -54,19 +51,16 @@ export function buildPinCreatorRawHandlesLateralSql(sql, {
 } = {}) {
   const u = assertSafeTableAlias(umpAlias);
   const h = assertSafeTableAlias(lateralAlias);
-  const officialCol = projectedOfficialCol ? assertSafeTableAlias(projectedOfficialCol) : null;
-  const domainOwnerExpr = officialCol
-    ? `${u}.${officialCol}`
-    : `CASE WHEN jsonb_typeof(${u}.metadata->'domain_official_user') = 'object' THEN ${u}.metadata->'domain_official_user'->>'username' ELSE NULL END`;
+  const officialCol = projectedOfficialCol ? assertSafeTableAlias(projectedOfficialCol) : 'domain_official_username';
   return makeRawSqlFragment(
     sql,
-    `CROSS JOIN LATERAL UNNEST(ARRAY[${u}.creator_username, ${u}.origin_creator_username, ${u}.pinner_username, ${domainOwnerExpr}]) AS ${h}(raw_username)`
+    `CROSS JOIN LATERAL UNNEST(ARRAY[${u}.creator_username, ${u}.origin_creator_username, ${u}.pinner_username, ${u}.${officialCol}]) AS ${h}(raw_username)`
   );
 }
 
 /**
  * Canonical 4-col role-aware pin-attribution LATERAL `(raw_username, is_origin_creator, is_saved_by_pinner, is_domain_owner)`.
- * Pass `projectedOfficialCol` when reading from a CTE projected via `buildPinCreatorProjectedColsSql`.
+ * Reads projected `domain_official_username` inline (0 `ump.metadata` TOAST detoast).
  */
 export function buildPinCreatorHandlesLateralSql(sql, {
   umpAlias = 'ump',
@@ -75,19 +69,16 @@ export function buildPinCreatorHandlesLateralSql(sql, {
 } = {}) {
   const u = assertSafeTableAlias(umpAlias);
   const h = assertSafeTableAlias(lateralAlias);
-  const officialCol = projectedOfficialCol ? assertSafeTableAlias(projectedOfficialCol) : null;
+  const officialCol = projectedOfficialCol ? assertSafeTableAlias(projectedOfficialCol) : 'domain_official_username';
   const originBlank = `NULLIF(BTRIM(COALESCE(${u}.origin_creator_username, '')), '') IS NULL`;
   const pinnerBlank = `NULLIF(BTRIM(COALESCE(${u}.pinner_username, '')), '') IS NULL`;
   const nonRepinFallbackOrigin = `(${originBlank} AND NOT COALESCE(${u}.is_repin, FALSE))`;
   const creatorNotOrigin = `LOWER(TRIM(BOTH FROM REPLACE(COALESCE(${u}.creator_username, ''), '@', ''))) <> LOWER(TRIM(BOTH FROM REPLACE(COALESCE(${u}.origin_creator_username, ''), '@', '')))`;
-  const domainOwnerExpr = officialCol
-    ? `${u}.${officialCol}`
-    : `CASE WHEN jsonb_typeof(${u}.metadata->'domain_official_user') = 'object' THEN ${u}.metadata->'domain_official_user'->>'username' ELSE NULL END`;
   const raw = `CROSS JOIN LATERAL (VALUES `
     + `(${u}.creator_username, ${nonRepinFallbackOrigin}, (${pinnerBlank} OR ${creatorNotOrigin}), FALSE), `
     + `(${u}.origin_creator_username, TRUE, FALSE, FALSE), `
     + `(${u}.pinner_username, ${nonRepinFallbackOrigin}, TRUE, FALSE), `
-    + `(${domainOwnerExpr}, FALSE, FALSE, TRUE)`
+    + `(${u}.${officialCol}, FALSE, FALSE, TRUE)`
     + `) AS ${h}(raw_username, is_origin_creator, is_saved_by_pinner, is_domain_owner)`;
   return makeRawSqlFragment(sql, raw);
 }
@@ -105,15 +96,53 @@ function buildWorkspaceActiveDiscoveryPinTuplesSql(sql, {
   const fkNbActiveSql = activeKeywordsOnly ? sql`AND fk_nb.is_active = TRUE` : sql``;
   const wkActiveSql = activeKeywordsOnly ? sql`AND wk.is_active = TRUE` : sql``;
   const wwUnpausedSql = activeKeywordsOnly ? sql`AND COALESCE(ww.is_paused, FALSE) = FALSE` : sql``;
-  const notIgnoredSql = ignRef
-    ? sql`NOT EXISTS (SELECT 1 FROM ${ignRef} kip WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`
-    : sql`NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`;
 
   const widCond = (col) => (wid !== null ? sql`AND ${makeRawSqlFragment(sql, col)} = ${wid}` : sql``);
   const fidCond = (col) => (fid !== null ? sql`AND ${makeRawSqlFragment(sql, col)} = ${fid}` : sql``);
-  const notDism = (wsExpr, fidExpr, pinExpr) => buildCampaignNotDismissedPinSql(sql, {
-    workspaceIdExpr: wsExpr, folderIdExpr: fidExpr, pinIdExpr: pinExpr
-  });
+
+  const notIgnoredSql = ignRef
+    ? sql`NOT EXISTS (SELECT 1 FROM ${ignRef} kip WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`
+    : (wid !== null
+      ? sql`NOT EXISTS (SELECT 1 FROM ws_ignored_pins kip WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`
+      : sql`NOT EXISTS (SELECT 1 FROM ws_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`);
+
+  const notDism = (wsExpr, fidExpr, pinExpr) => {
+    const pinRef = makeRawSqlFragment(sql, assertSafeSqlColumn(pinExpr));
+    if (wid !== null && fid !== null) {
+      return sql`NOT EXISTS (SELECT 1 FROM ws_dismissed_kw_pins cdp WHERE cdp.pin_id = ${pinRef})`;
+    }
+    const fidRef = makeRawSqlFragment(sql, assertSafeSqlColumn(fidExpr));
+    if (wid !== null) {
+      return sql`NOT EXISTS (SELECT 1 FROM ws_dismissed_kw_pins cdp WHERE cdp.folder_id = ${fidRef} AND cdp.pin_id = ${pinRef})`;
+    }
+    const wsRef = makeRawSqlFragment(sql, assertSafeSqlColumn(wsExpr));
+    return sql`NOT EXISTS (SELECT 1 FROM ws_dismissed_kw_pins cdp WHERE cdp.workspace_id = ${wsRef} AND cdp.folder_id = ${fidRef} AND cdp.pin_id = ${pinRef})`;
+  };
+
+  const ignoredCteSql = ignRef
+    ? sql``
+    : (wid !== null
+      ? sql`,
+    ws_ignored_pins AS MATERIALIZED (
+      SELECT kip.keyword_id, kip.pin_id
+      FROM keyword_ignored_pins kip
+      WHERE kip.workspace_id = ${wid}
+    )`
+      : sql`,
+    ws_ignored_pins AS MATERIALIZED (
+      SELECT kip.workspace_id, kip.keyword_id, kip.pin_id
+      FROM keyword_ignored_pins kip
+    )`);
+
+  const dismissedCteBodySql = wid !== null
+    ? sql`
+      SELECT cdp.folder_id, cdp.pin_id
+      FROM campaign_dismissed_pins cdp
+      WHERE cdp.workspace_id = ${wid} ${fidCond('cdp.folder_id')}`
+    : sql`
+      SELECT cdp.workspace_id, cdp.folder_id, cdp.pin_id
+      FROM campaign_dismissed_pins cdp
+      WHERE TRUE ${fidCond('cdp.folder_id')}`;
 
   const unfolderedWkCteSql = fid === null
     ? sql`,
@@ -135,6 +164,9 @@ function buildWorkspaceActiveDiscoveryPinTuplesSql(sql, {
       JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
       WHERE TRUE ${widCond('kfi.workspace_id')} ${fidCond('kfi.folder_id')}
     ),
+    ws_dismissed_kw_pins AS MATERIALIZED (
+      ${dismissedCteBodySql}
+    )${ignoredCteSql},
     _unfoldered_wnp AS MATERIALIZED (
       SELECT
         wnp.workspace_id,
@@ -150,20 +182,29 @@ function buildWorkspaceActiveDiscoveryPinTuplesSql(sql, {
   const folderedSerpSql = sql`
     SELECT kfi.workspace_id, kfi.folder_id, ksp.pin_id
     FROM keyword_folder_items kfi
-    JOIN keyword_serp_positions ksp ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id
-    WHERE ${notIgnoredSql} ${kfiActiveSql} ${widCond('kfi.workspace_id')} ${fidCond('kfi.folder_id')}
-      AND (
-        ksp.is_displaced IS FALSE
-        OR (ksp.is_displaced = TRUE AND ${notDism('kfi.workspace_id', 'kfi.folder_id', 'ksp.pin_id')})
-      )`;
+    JOIN keyword_serp_positions ksp
+      ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id AND ksp.is_displaced = FALSE
+    WHERE ${notIgnoredSql} ${kfiActiveSql} ${widCond('kfi.workspace_id')} ${fidCond('kfi.folder_id')} ${widCond('ksp.workspace_id')}
+    UNION ALL
+    SELECT kfi.workspace_id, kfi.folder_id, ksp.pin_id
+    FROM keyword_folder_items kfi
+    JOIN keyword_serp_positions ksp
+      ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id AND ksp.is_displaced = TRUE
+    WHERE ${notIgnoredSql} ${kfiActiveSql} ${widCond('kfi.workspace_id')} ${fidCond('kfi.folder_id')} ${widCond('ksp.workspace_id')}
+      AND ${notDism('kfi.workspace_id', 'kfi.folder_id', 'ksp.pin_id')}`;
 
   const unfolderedSerpSql = fid === null
     ? sql`
         UNION ALL
         SELECT uwk.workspace_id, NULL::int AS folder_id, ksp.pin_id
         FROM _unfoldered_wk uwk
-        JOIN keyword_serp_positions ksp ON ksp.workspace_id = uwk.workspace_id AND ksp.keyword_id = uwk.keyword_id
-        WHERE ${notIgnoredSql} AND ksp.is_displaced IN (FALSE, TRUE)`
+        JOIN keyword_serp_positions ksp ON ksp.workspace_id = uwk.workspace_id AND ksp.keyword_id = uwk.keyword_id AND ksp.is_displaced = FALSE
+        WHERE ${notIgnoredSql} ${widCond('ksp.workspace_id')}
+        UNION ALL
+        SELECT uwk.workspace_id, NULL::int AS folder_id, ksp.pin_id
+        FROM _unfoldered_wk uwk
+        JOIN keyword_serp_positions ksp ON ksp.workspace_id = uwk.workspace_id AND ksp.keyword_id = uwk.keyword_id AND ksp.is_displaced = TRUE
+        WHERE ${notIgnoredSql} ${widCond('ksp.workspace_id')}`
     : sql``;
 
   const trackedSql = sql`

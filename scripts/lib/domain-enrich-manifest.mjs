@@ -1,9 +1,9 @@
 /**
  * scripts/lib/domain-enrich-manifest.mjs
  *
- * Stage-0 snapshot manifest persistence (`trends_cache` with `jsonbParam` OID 3802),
- * deterministic modulo shard slicing, soft wall-clock constant, and pin-backed rollup
- * due probe extracted from `scripts/lib/domain-enrich-runners.mjs` (`<= 240 NL`, 0 SCCs).
+ * Stage-0 snapshot manifest persistence (`trends_cache` with `jsonbParam` OID 3802, bounded 2h TTL),
+ * soft wall-clock constant, and pin-backed rollup due probe extracted from
+ * `scripts/lib/domain-enrich-runners.mjs` (`<= 210 NL`, 0 SCCs).
  */
 
 import crypto from 'node:crypto';
@@ -28,8 +28,9 @@ import {
   fragSqlAdapter,
   execComposedSql
 } from '../../src/lib/sql-fragments.mjs';
+import { TRANSIENT_MANIFEST_TTL_SECONDS } from './trends-cache-manifest-ssot.mjs';
 
-const DOMAIN_MANIFEST_CACHE_KIND = 'domain_enrich_manifest';
+export const DOMAIN_MANIFEST_CACHE_KIND = 'domain_enrich_manifest';
 const DOMAIN_MANIFEST_COUNTRY = 'GL';
 export const DOMAIN_SOFT_WALL_CLOCK_MS = 35 * 60 * 1000;
 
@@ -61,7 +62,7 @@ export function buildDomainManifestKey({ mode = 'all', workspaceId = null, folde
 
 export async function saveDomainManifestSnapshot(sql, {
   key = '', mode = 'all', workspaceId = null, folderId = null,
-  whoisDomains = [], adsDomains = [], ttlSeconds = 21600
+  whoisDomains = [], adsDomains = [], ttlSeconds = TRANSIENT_MANIFEST_TTL_SECONDS
 } = {}) {
   const cleanKey = String(key || '').trim().slice(0, 255);
   const cleanWhois = normalizeDomainList(whoisDomains);
@@ -69,7 +70,7 @@ export async function saveDomainManifestSnapshot(sql, {
   if (typeof sql !== 'function' || !cleanKey || (cleanWhois.length === 0 && cleanAds.length === 0)) {
     return { saved: false, key: cleanKey, whoisCount: cleanWhois.length, adsCount: cleanAds.length };
   }
-  const safeTtl = Math.max(300, Math.min(86400, Math.trunc(Number(ttlSeconds) || 21600)));
+  const safeTtl = Math.max(300, Math.min(86400, Math.trunc(Number(ttlSeconds) || TRANSIENT_MANIFEST_TTL_SECONDS)));
   const payload = {
     version: 1,
     mode: String(mode || 'all'),
@@ -113,13 +114,6 @@ export async function loadDomainManifestSnapshot(sql, { key = '' } = {}) {
     if (isFatalPgSqlError(err)) throw err;
     throw err;
   }
-}
-
-export function sliceDomainsForShard(domains = [], workerIndex = 0, workerTotal = 1) {
-  if (!Array.isArray(domains) || domains.length === 0) return [];
-  const safeTotal = Math.max(1, Math.trunc(Number(workerTotal) || 1));
-  const safeIndex = Math.max(0, Math.min(safeTotal - 1, Math.trunc(Number(workerIndex) || 0)));
-  return safeTotal === 1 ? domains.slice() : domains.filter((_, idx) => (idx % safeTotal) === safeIndex);
 }
 
 /**

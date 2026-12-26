@@ -20,7 +20,7 @@ import {
   calculateChecksum
 } from '../../scripts/migrate.mjs';
 import { CANONICAL_V6_MIGRATIONS } from '../../scripts/lib/migrate-cleanup.mjs';
-import { loadMigrationBytes } from './mock-harness.mjs';
+import { EXPECTED_CANONICAL_MIGRATIONS, loadMigrationBytes } from './mock-harness.mjs';
 
 function buildQueryText(strings) {
   return Array.isArray(strings) ? strings.join('?').replace(/\s+/g, ' ').trim() : String(strings || '');
@@ -195,11 +195,16 @@ export async function runMigrationCliAndBaselineTests() {
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, "DELETE FROM public.schema_migrations WHERE version = '001';\n"), /DELETE FROM schema_migrations/i);
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, 'CREATE INDEX CONCURRENTLY idx_x ON t(c);\nUPDATE t SET c = 1;\n'), /CONCURRENTLY/);
 
-  // Validate real on-disk V6 migrations dynamically against CANONICAL_V6_MIGRATIONS (001..012)
+  // Validate real on-disk V6 migrations strictly against canonical 001..013 lock
   const files = getMigrationFiles();
-  assert.equal(files.length, 12, 'PAE V6 Rev 7.0+ must ship strictly 12 canonical migration files (001..012)');
-  assert.equal(files.length, CANONICAL_V6_MIGRATIONS.length, `Expected strictly ${CANONICAL_V6_MIGRATIONS.length} canonical V6 migration files in scripts/migrations/`);
-  const [baseline, mig002, mig003, mig004, mig005, mig006, mig007, mig008, mig009, mig010, mig011, mig012] = files;
+  assert.deepEqual(CANONICAL_V6_MIGRATIONS, EXPECTED_CANONICAL_MIGRATIONS);
+  assert.equal(files.length, EXPECTED_CANONICAL_MIGRATIONS.length, `Expected strictly ${EXPECTED_CANONICAL_MIGRATIONS.length} canonical V6 migration files in scripts/migrations/`);
+  const byVer = (v) => {
+    const hit = files.find((f) => f.version === v);
+    assert.ok(hit, `Missing canonical migration version ${v}`);
+    return hit;
+  };
+  const baseline = byVer('001');
   assert.deepEqual(
     files.map((f) => [f.version, f.name]),
     CANONICAL_V6_MIGRATIONS.map((m) => [m.version, m.name])
@@ -212,19 +217,20 @@ export async function runMigrationCliAndBaselineTests() {
     for (const tok of tokens) assert.ok(txt.includes(tok), `${mig.version} must define ${tok}`);
     return txt;
   };
-  await assertMig(mig002, ['workspace_cookie_pool', 'newborn_run_work_items']);
-  await assertMig(mig003, ['folder_summary_stats', 'newborn_max_daily_campaigns', 'retention_enabled', 'retention_days', 'idx_ksdh_recorded_date_brin', 'idx_kpph_recorded_date_brin', 'idx_kfi_ws_folder_kw']);
-  await assertMig(mig004, ['DROP COLUMN IF EXISTS execution_mode', 'DROP COLUMN IF EXISTS last_discovery_run_at', 'DROP COLUMN IF EXISTS last_watchlist_poll_at', 'autovacuum_vacuum_scale_factor = 0.02', 'autovacuum_analyze_scale_factor = 0.01']);
-  await assertMig(mig005, ['idx_cp_verified_website_domain', 'idx_kip_ws_pin', 'idx_kspp_pin_ws', 'idx_kpph_recorded_date_keyset', 'idx_wnp_ws_last_run', 'idx_tk_interest_slug', 'idx_ke_interest_slug', 'idx_nrwi_workspace_id']);
-  await assertMig(mig006, ['whois_fail_count', 'ads_fail_count', 'whois_retry_after', 'ads_retry_after', 'chk_df_whois_fail_count_nonneg', 'chk_df_ads_fail_count_nonneg', 'DROP COLUMN IF EXISTS age_status']);
-  const text007 = await assertMig(mig007, ['CREATE TABLE IF NOT EXISTS public.system_settings', 'overnight_stages', 'chk_system_settings_overnight_stages_obj', 'fillfactor = 80', 'INSERT INTO public.system_settings']);
+  await assertMig(byVer('002'), ['workspace_cookie_pool', 'newborn_run_work_items']);
+  await assertMig(byVer('003'), ['folder_summary_stats', 'newborn_max_daily_campaigns', 'retention_enabled', 'retention_days', 'idx_ksdh_recorded_date_brin', 'idx_kpph_recorded_date_brin', 'idx_kfi_ws_folder_kw']);
+  await assertMig(byVer('004'), ['DROP COLUMN IF EXISTS execution_mode', 'DROP COLUMN IF EXISTS last_discovery_run_at', 'DROP COLUMN IF EXISTS last_watchlist_poll_at', 'autovacuum_vacuum_scale_factor = 0.02', 'autovacuum_analyze_scale_factor = 0.01']);
+  await assertMig(byVer('005'), ['idx_cp_verified_website_domain', 'idx_kip_ws_pin', 'idx_kspp_pin_ws', 'idx_kpph_recorded_date_keyset', 'idx_wnp_ws_last_run', 'idx_tk_interest_slug', 'idx_ke_interest_slug', 'idx_nrwi_workspace_id']);
+  await assertMig(byVer('006'), ['whois_fail_count', 'ads_fail_count', 'whois_retry_after', 'ads_retry_after', 'chk_df_whois_fail_count_nonneg', 'chk_df_ads_fail_count_nonneg', 'DROP COLUMN IF EXISTS age_status']);
+  const text007 = await assertMig(byVer('007'), ['CREATE TABLE IF NOT EXISTS public.system_settings', 'overnight_stages', 'chk_system_settings_overnight_stages_obj', 'fillfactor = 80', 'INSERT INTO public.system_settings']);
   assert.equal(text007.includes('idx_dir_ws_visibility_saves'), false, '007 must NOT create idx_dir_ws_visibility_saves');
-  await assertMig(mig008, ['ALTER TABLE public.competitor_profiles', 'ADD COLUMN IF NOT EXISTS delta_reach_3d BIGINT DEFAULT 0', 'ADD COLUMN IF NOT EXISTS delta_views_3d BIGINT DEFAULT 0']);
-  const text009 = await assertMig(mig009, ['UPDATE public.keyword_folders', 'ALTER TABLE public.universal_master_pins', 'DROP COLUMN IF EXISTS gains_5d', 'DROP COLUMN IF EXISTS gains_10d', 'DROP COLUMN IF EXISTS gains_15d']);
+  await assertMig(byVer('008'), ['ALTER TABLE public.competitor_profiles', 'ADD COLUMN IF NOT EXISTS delta_reach_3d BIGINT DEFAULT 0', 'ADD COLUMN IF NOT EXISTS delta_views_3d BIGINT DEFAULT 0']);
+  const text009 = await assertMig(byVer('009'), ['UPDATE public.keyword_folders', 'ALTER TABLE public.universal_master_pins', 'DROP COLUMN IF EXISTS gains_5d', 'DROP COLUMN IF EXISTS gains_10d', 'DROP COLUMN IF EXISTS gains_15d']);
   assert.equal(text009.includes('DROP COLUMN IF EXISTS gains_7d'), false, '009 must preserve gains_7d');
-  await assertMig(mig010, ['CREATE TABLE IF NOT EXISTS public.workspace_dismissed_creators', 'UNIQUE NULLS NOT DISTINCT (workspace_id, folder_id, username)', 'fk_wdc_folder_workspace', 'chk_wdc_username_canon', 'idx_wdc_username_workspace']);
-  await assertMig(mig011, ['missed_auth_days', 'missed_guest_days', 'chk_ksp_active_has_slot', "'grace'", 'capture_promoted_ads']);
-  await assertMig(mig012, ['UPDATE public.workspace_settings', 'SET auth_max_concurrent_shards_per_cookie = 4', 'SET DEFAULT 4', 'SET NOT NULL', 'DROP CONSTRAINT IF EXISTS chk_ws_settings_auth_max_shards', 'ADD CONSTRAINT chk_ws_settings_auth_max_shards', 'CHECK (auth_max_concurrent_shards_per_cookie BETWEEN 1 AND 6)']);
+  await assertMig(byVer('010'), ['CREATE TABLE IF NOT EXISTS public.workspace_dismissed_creators', 'UNIQUE NULLS NOT DISTINCT (workspace_id, folder_id, username)', 'fk_wdc_folder_workspace', 'chk_wdc_username_canon', 'idx_wdc_username_workspace']);
+  await assertMig(byVer('011'), ['missed_auth_days', 'missed_guest_days', 'chk_ksp_active_has_slot', "'grace'", 'capture_promoted_ads']);
+  await assertMig(byVer('012'), ['UPDATE public.workspace_settings', 'SET auth_max_concurrent_shards_per_cookie = 4', 'SET DEFAULT 4', 'SET NOT NULL', 'DROP CONSTRAINT IF EXISTS chk_ws_settings_auth_max_shards', 'ADD CONSTRAINT chk_ws_settings_auth_max_shards', 'CHECK (auth_max_concurrent_shards_per_cookie BETWEEN 1 AND 6)']);
+  await assertMig(byVer('013'), ['domain_official_username VARCHAR(128)', 'chk_ump_domain_official_username_canon', 'interest_slug VARCHAR(255)', 'chk_fci_tracking_mode', 'idx_ksp_ws_kw_displaced_cov', 'idx_wdc_ws_user_folder', 'toast.autovacuum_vacuum_scale_factor', 'pg_stat_statements']);
 
   const rawBytes = await loadMigrationBytes('001_clean_schema.sql');
   const crCount = rawBytes.filter((b) => b === 13).length;

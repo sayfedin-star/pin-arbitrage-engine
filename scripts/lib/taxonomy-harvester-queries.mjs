@@ -341,14 +341,13 @@ export async function queryFolderTaxonomyTotals(sql, { workspaceId, folderId, in
   const rawAnnTermsSql = rawJsonbAnnotationTermsSql(sql, 'ump.visual_annotations');
   const tagSlugSql = interestSlugPgExprSql(sql, 't.raw_tag');
   const kwSlugSql = interestSlugPgExprSql(sql, 'tk.keyword');
-  const expSlugSql = interestSlugPgExprSql(sql, 'ke.expanded_term');
   const firstCrumbSlugSql = interestSlugPgExprSql(sql, "COALESCE(pit.breadcrumbs->0->>'name', pit.breadcrumbs->>0, '')");
   const crumbLenSql = sql`COALESCE(CASE WHEN jsonb_typeof(pit.breadcrumbs) = 'array' THEN jsonb_array_length(pit.breadcrumbs) ELSE 0 END, 0)`;
   const rows = await sql`
     WITH scoped_pins AS MATERIALIZED (${scopePinsSql}),
     all_slugs AS (
       SELECT ${kwSlugSql} AS slug FROM keyword_folder_items kfi JOIN tracked_keywords tk ON tk.id = kfi.keyword_id WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}
-      UNION SELECT ${expSlugSql} AS slug FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed'
+      UNION SELECT ke.interest_slug AS slug FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed'
         AND (ke.folder_id = ${fid} OR ke.seed_keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fid} AND workspace_id = ${wid}))
       UNION SELECT DISTINCT ${tagSlugSql} AS slug FROM scoped_pins sp JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
         CROSS JOIN LATERAL ${rawAnnTermsSql} AS t_raw

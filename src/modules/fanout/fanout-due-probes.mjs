@@ -233,8 +233,10 @@ export async function probeTaxonomyDue(sql, { workspaceId, folderId = null, keyw
       SELECT LOWER(BTRIM(rt.term)) AS norm_term, MIN(rt.eff_days)::int AS eff_days
       FROM raw_terms rt WHERE LENGTH(BTRIM(COALESCE(rt.term, ''))) >= 2 GROUP BY 1
     ),
-    term_slugs AS MATERIALIZED (
+    term_slugs AS (
       SELECT ${termSlugSql} AS slug_val, dt.eff_days FROM distinct_terms dt
+      UNION ALL
+      SELECT es.slug_val, es.eff_days FROM exp_slugs es
     ),
     slugged AS MATERIALIZED (
       SELECT ts.slug_val AS slug, MIN(ts.eff_days)::int AS eff_days

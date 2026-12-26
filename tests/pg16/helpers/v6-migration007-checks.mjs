@@ -123,7 +123,7 @@ export async function runPg16Migration007Checks(sql) {
     WHERE n.nspname = 'public'
       AND (
         (c.relname = 'workspace_newborn_pins' AND a.attname = 'last_run_id' AND ic.relname <> 'idx_wnp_ws_last_run')
-        OR (c.relname = 'workspace_creator_tracked_pins' AND a.attname = 'source_folder_id')
+        OR (c.relname = 'workspace_creator_tracked_pins' AND a.attname = 'source_folder_id' AND ic.relname <> 'idx_wctp_ws_folder_active')
       );
   `;
   assert.equal(mutableColIndexes.length, 0, `Unapproved mutable FK column indexes must be 0, found: ${JSON.stringify(mutableColIndexes)}`);
@@ -188,6 +188,16 @@ export async function runPg16Migration007Checks(sql) {
       );
     `;
     await tx`
+      INSERT INTO public.keyword_serp_daily_history (
+        workspace_id, keyword_id, recorded_date, entity_key, pin_id, image_signature, auth_rank
+      )
+      SELECT
+        ${ws.id}::int, ${kw.id}::int, (CURRENT_DATE - (1 + ((g - 1) / 25))::int),
+        '9907000000003' || lpad(g::text, 5, '0'), '9907000000003' || lpad(g::text, 5, '0'),
+        md5('mig007-ksdh-' || g::text), (1 + ((g - 1) % 25))::smallint
+      FROM generate_series(1, 400) AS g;
+    `;
+    await tx`
       INSERT INTO public.keyword_popular_pins_history (
         keyword_id, country, recorded_date, slot_rank, image_signature, image_url, resolved_pin_id
       ) VALUES (
@@ -230,7 +240,7 @@ export async function runPg16Migration007Checks(sql) {
       FROM generate_series(1, 200) AS g;
     `;
 
-    await tx`ANALYZE public.keyword_popular_pins_history, public.keyword_serp_promoted_pins;`;
+    await tx`ANALYZE public.keyword_serp_daily_history, public.keyword_popular_pins_history, public.keyword_serp_promoted_pins;`;
     await tx`SET LOCAL enable_seqscan = off;`;
 
     const [ksdhExplain] = await tx`

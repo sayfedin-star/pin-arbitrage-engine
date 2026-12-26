@@ -375,7 +375,7 @@ export async function executeIntakeNewbornDispatch(sql, {
           newbornRun = await runNewbornDiscovery(sql, {
             workspaceId: wid, folderId,
             ...(clusterId !== null ? { clusterId } : {}),
-            seedQueries: cleanKeywords,
+            seedQueries: cleanKeywords, leaseMode: 'interactive',
             pinGraphRules: mergedPinGraphRules, settingsOverrides: preflight.sanitized_overrides,
             env: options.env || null, ctx: options.ctx || null, wsSettings: workspaceSettings,
             resolvedCookie: settingsBundle.resolvedCookie, preloadedRow: settingsBundle.newbornSettings, verifiedFolder: folderRow

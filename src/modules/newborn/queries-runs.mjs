@@ -10,6 +10,7 @@ import { assertFolderInWorkspace } from '../workspaces/context.mjs';
 import { invalidateWorkspaceMutation } from '../workspaces/workspace-invalidation.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../workspaces/entity-lifecycle.mjs';
 import { projectWireNewbornRun } from './run-queue-wire.mjs';
+import { getCachedNewbornRunsList } from './run-read-cache.mjs';
 
 const isActiveNewbornRunStatus = (st) => st === 'queued' || st === 'running' || st === 'cancelling' || st === 'waiting_for_serp';
 
@@ -48,51 +49,67 @@ export async function assertRunInWorkspace(sql, runId, workspaceId = 1) {
 }
 
 /**
- * Lists recent execution runs from `newborn_runs`, scoped by active `workspaceId`.
+ * Lists recent execution runs from `newborn_runs` alongside the exact workspace/folder
+ * total via a single `COUNT(*) OVER()` query (falling back to COUNT only on empty `offset > 0` pages),
+ * with optional short-TTL L4 read caching when `allowReadCache === true`.
  */
-export async function listNewbornRuns(sql, { limit = 10, offset = 0, folderId = null, workspaceId = 1 } = {}) {
+export async function listNewbornRuns(sql, { limit = 10, offset = 0, folderId = null, workspaceId = 1, allowReadCache = false } = {}) {
   const clamped = Math.min(100, Math.max(1, Number(limit) || 10));
   const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
   const numericFolderId = parseStrictPositiveInt(folderId);
   const wid = parseStrictPositiveInt(workspaceId) || 1;
 
-  const rows = await sql`
-    SELECT
-      id, run_type, status, execution_mode, progress_stage, progress_detail, progress_pct, error_message,
-      workspace_id, folder_id, cluster_id, chained_after_intake_batch_id,
-      seed_queries, surfaces_used, cookie_mode,
-      candidates_discovered, candidates_qualified, golden_pins_count,
-      auto_watchlisted_count, auto_promoted_count, snowball_hops_executed,
-      shards_total, shards_completed, shards_failed,
-      github_run_id, github_run_url, cancel_requested_at,
-      telemetry, started_at, completed_at,
-      GREATEST(
-        CASE WHEN jsonb_typeof(seed_queries) = 'array' THEN jsonb_array_length(seed_queries) ELSE 0 END,
-        CASE WHEN jsonb_typeof(selected_keywords) = 'array' THEN jsonb_array_length(selected_keywords) ELSE 0 END
-      )::int AS keywords_count
-    FROM newborn_runs
-    WHERE workspace_id = ${wid}
-      AND (${numericFolderId}::int IS NULL OR folder_id = ${numericFolderId})
-    ORDER BY started_at DESC
-    LIMIT ${clamped}
-    OFFSET ${safeOffset};
-  `;
-  return (rows || []).map((row) => projectWireNewbornRun(row));
-}
+  const fetchRunsPage = async () => {
+    const rows = await sql`
+      SELECT
+        id, run_type, status, execution_mode, progress_stage, progress_detail, progress_pct, error_message,
+        workspace_id, folder_id, cluster_id, chained_after_intake_batch_id,
+        seed_queries, surfaces_used, cookie_mode,
+        candidates_discovered, candidates_qualified, golden_pins_count,
+        auto_watchlisted_count, auto_promoted_count, snowball_hops_executed,
+        shards_total, shards_completed, shards_failed,
+        github_run_id, github_run_url, cancel_requested_at,
+        telemetry, started_at, completed_at,
+        GREATEST(
+          CASE WHEN jsonb_typeof(seed_queries) = 'array' THEN jsonb_array_length(seed_queries) ELSE 0 END,
+          CASE WHEN jsonb_typeof(selected_keywords) = 'array' THEN jsonb_array_length(selected_keywords) ELSE 0 END
+        )::int AS keywords_count,
+        COUNT(*) OVER()::int AS _total_count
+      FROM newborn_runs
+      WHERE workspace_id = ${wid}
+        AND (${numericFolderId}::int IS NULL OR folder_id = ${numericFolderId})
+      ORDER BY started_at DESC
+      LIMIT ${clamped}
+      OFFSET ${safeOffset};
+    `;
+    const rawRows = Array.isArray(rows) ? rows : [];
+    let total = 0;
+    if (rawRows.length > 0) {
+      const parsedTotal = Number(rawRows[0]?._total_count);
+      total = Number.isFinite(parsedTotal) && parsedTotal >= rawRows.length
+        ? parsedTotal
+        : (safeOffset + rawRows.length);
+    } else if (safeOffset > 0) {
+      const cntRows = await sql`
+        SELECT COUNT(*)::int AS total
+        FROM newborn_runs
+        WHERE workspace_id = ${wid}
+          AND (${numericFolderId}::int IS NULL OR folder_id = ${numericFolderId});
+      `;
+      total = Number(cntRows?.[0]?.total || 0);
+    }
+    const runs = rawRows.map((row) => {
+      if (!row || typeof row !== 'object') return row;
+      const { _total_count: _dropTotal, ...cleanRow } = row;
+      return projectWireNewbornRun(cleanRow);
+    });
+    return { runs, total };
+  };
 
-/**
- * Counts execution runs in `newborn_runs` for the active `workspaceId` (and optional `folderId`).
- */
-export async function countNewbornRuns(sql, { folderId = null, workspaceId = 1 } = {}) {
-  const numericFolderId = parseStrictPositiveInt(folderId);
-  const wid = parseStrictPositiveInt(workspaceId) || 1;
-  const rows = await sql`
-    SELECT COUNT(*)::int AS total
-    FROM newborn_runs
-    WHERE workspace_id = ${wid}
-      AND (${numericFolderId}::int IS NULL OR folder_id = ${numericFolderId});
-  `;
-  return Number(rows?.[0]?.total || 0);
+  const page = allowReadCache === true
+    ? await getCachedNewbornRunsList(sql, { workspaceId: wid, folderId: numericFolderId, limit: clamped, offset: safeOffset }, fetchRunsPage)
+    : await fetchRunsPage();
+  return { runs: Array.isArray(page?.runs) ? page.runs.slice() : [], total: Number(page?.total || 0) };
 }
 
 async function pruneOrphanCandidatesAfterRunDelete(tx, targetPinIds = [], wid = 1) {

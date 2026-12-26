@@ -95,18 +95,35 @@ export function buildPulseGainingPinsCtesSql({ is3d }) {
     )`;
 }
 
-export function buildPulseWinningCtesSql({ safeWid, safeFid }) {
+export function buildPulseWinningCtesSql({
+  safeWid,
+  safeFid,
+  reuseHoistedIgnoredPins = false,
+  reuseHoistedDismissedPins = false
+}) {
   const k2CreatorAttrFrag = creatorAttributionFlagsSql(fragSqlAdapter, {
     workspaceId: safeWid,
     folderId: safeFid,
     cpAlias: null,
     usernameExpr: 'wch.clean_handle'
   });
-  const ctpNotDismissedFrag = buildCampaignNotDismissedPinSql(fragSqlAdapter, {
-    workspaceId: safeWid,
-    folderIdExpr: 'ctp.folder_id',
-    pinIdExpr: 'ctp.pin_id'
-  });
+  const ctpNotDismissedFrag = reuseHoistedDismissedPins
+    ? (safeFid !== null
+      ? sqlFrag`NOT EXISTS (SELECT 1 FROM ws_dismissed_pins wdp WHERE wdp.pin_id = ctp.pin_id)`
+      : sqlFrag`NOT EXISTS (SELECT 1 FROM ws_dismissed_pins wdp WHERE wdp.folder_id = ctp.folder_id AND wdp.pin_id = ctp.pin_id)`)
+    : buildCampaignNotDismissedPinSql(fragSqlAdapter, {
+      workspaceId: safeWid,
+      folderIdExpr: 'ctp.folder_id',
+      pinIdExpr: 'ctp.pin_id'
+    });
+  const ignoredPinsCteFrag = reuseHoistedIgnoredPins
+    ? sqlFrag``
+    : sqlFrag`,
+    ws_ignored_pins AS MATERIALIZED (
+      SELECT kip.keyword_id, kip.pin_id
+      FROM keyword_ignored_pins kip
+      WHERE kip.workspace_id = ${safeWid}
+    )`;
 
   return sqlFrag`
     winning_pins_base AS MATERIALIZED (
@@ -131,12 +148,7 @@ export function buildPulseWinningCtesSql({ safeWid, safeFid }) {
       SELECT tk.id AS keyword_id, tk.keyword, tk.canonical_keyword, tk.category
       FROM active_keywords ak
       JOIN tracked_keywords tk ON tk.id = ak.keyword_id
-    ),
-    ws_ignored_pins AS MATERIALIZED (
-      SELECT kip.keyword_id, kip.pin_id
-      FROM keyword_ignored_pins kip
-      WHERE kip.workspace_id = ${safeWid}
-    ),
+    )${ignoredPinsCteFrag},
     winning_serp_agg AS MATERIALIZED (
       SELECT
         ksp.pin_id,

@@ -1,8 +1,8 @@
 /**
  * scripts/lib/creator-profile-metrics-manifest.mjs
  *
- * Stage-0 snapshot manifest store (`trends_cache`, `jsonbParam` OID 3802), deterministic
- * modulo shard slicing, and 35m soft wall-clock constant for `creator-profile-metrics` (`<= 100 NL`).
+ * Stage-0 snapshot manifest store (`trends_cache`, `jsonbParam` OID 3802, bounded 2h TTL)
+ * and 35m soft wall-clock constant for `creator-profile-metrics` (`<= 90 NL`, 0 SCCs).
  */
 
 import crypto from 'node:crypto';
@@ -10,8 +10,9 @@ import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { isValidCreatorHandle, normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
+import { TRANSIENT_MANIFEST_TTL_SECONDS } from './trends-cache-manifest-ssot.mjs';
 
-const CREATOR_METRICS_MANIFEST_CACHE_KIND = 'creator_metrics_manifest';
+export const CREATOR_METRICS_MANIFEST_CACHE_KIND = 'creator_metrics_manifest';
 const CREATOR_METRICS_MANIFEST_COUNTRY = 'GL';
 export const CREATOR_METRICS_SOFT_WALL_CLOCK_MS = 35 * 60 * 1000;
 
@@ -36,14 +37,15 @@ export function buildCreatorMetricsManifestKey({ mode = 'due_only', workspaceId 
 }
 
 export async function saveCreatorMetricsManifestSnapshot(sql, {
-  key = '', usernames = [], mode = 'due_only', workspaceId = null, folderId = null, ttlSeconds = 21600
+  key = '', usernames = [], mode = 'due_only', workspaceId = null, folderId = null,
+  ttlSeconds = TRANSIENT_MANIFEST_TTL_SECONDS
 } = {}) {
   const cleanKey = String(key || '').trim().slice(0, 255);
   const cleanUsers = normalizeUsernameList(usernames);
   if (typeof sql !== 'function' || !cleanKey || cleanUsers.length === 0) {
     return { saved: false, key: cleanKey, count: cleanUsers.length };
   }
-  const safeTtl = Math.max(300, Math.min(86400, Math.trunc(Number(ttlSeconds) || 21600)));
+  const safeTtl = Math.max(300, Math.min(86400, Math.trunc(Number(ttlSeconds) || TRANSIENT_MANIFEST_TTL_SECONDS)));
   const payload = {
     version: 1,
     mode: String(mode || 'due_only'),
@@ -84,11 +86,4 @@ export async function loadCreatorMetricsManifestSnapshot(sql, { key = '' } = {})
     if (isFatalPgSqlError(err)) throw err;
     throw err;
   }
-}
-
-export function sliceUsernamesForShard(usernames = [], workerIndex = 0, workerTotal = 1) {
-  if (!Array.isArray(usernames) || usernames.length === 0) return [];
-  const safeTotal = Math.max(1, Math.trunc(Number(workerTotal) || 1));
-  const safeIndex = Math.max(0, Math.min(safeTotal - 1, Math.trunc(Number(workerIndex) || 0)));
-  return safeTotal === 1 ? usernames.slice() : usernames.filter((_, idx) => (idx % safeTotal) === safeIndex);
 }

@@ -8,7 +8,7 @@
 import { getWorkspaceSettingsBundle } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { parseSmartHuntInput } from '../modules/newborn/surface-normalizers.mjs';
-import { listNewbornRuns, countNewbornRuns, deleteNewbornRun, deleteNewbornRunsBulk, clearFailedAndEmptyNewbornRuns } from '../modules/newborn/queries.mjs';
+import { listNewbornRuns, deleteNewbornRun, deleteNewbornRunsBulk, clearFailedAndEmptyNewbornRuns } from '../modules/newborn/queries.mjs';
 import { getNewbornRunById, cancelNewbornRun, enqueueNewbornRun, createFleetBackedNewbornRun } from '../modules/newborn/run-queue.mjs';
 import { resumePartialNewbornRun } from '../modules/newborn/run-resume-service.mjs';
 import { projectWireNewbornRun } from '../modules/newborn/run-queue-wire.mjs';
@@ -63,13 +63,7 @@ async function dispatchHuntExecution({
     preloadedRow: bundle ? bundle.newbornSettings : undefined
   });
   if (!preflight.ok) {
-    return {
-      status: preflight.status || 400,
-      body: {
-        success: false, error: preflight.error, message: preflight.message,
-        guest_dead_surfaces: preflight.guest_dead_surfaces || []
-      }
-    };
+    return { status: preflight.status || 400, body: { success: false, error: preflight.error, message: preflight.message, guest_dead_surfaces: preflight.guest_dead_surfaces || [] } };
   }
   const preflightMeta = preflight.warnings.length > 0
     ? { preflight_warnings: preflight.warnings, stripped_surfaces: preflight.stripped_surfaces }
@@ -103,10 +97,7 @@ async function dispatchHuntExecution({
       ...(fleetOpts ? { ...fleetOpts, settingsOverrides: preflight.sanitized_overrides, wsSettings, cookiePoolSummary: bundle?.cookiePoolSummary || null } : fleetOpts)
     });
     if (!fleetRes.ok) {
-      return {
-        status: fleetRes.status || 502,
-        body: { success: false, error: fleetRes.error || 'DISPATCH_FAILED', message: fleetRes.message || fleetErrorMsg }
-      };
+      return { status: fleetRes.status || 502, body: { success: false, error: fleetRes.error || 'DISPATCH_FAILED', message: fleetRes.message || fleetErrorMsg } };
     }
     await bustNewbornMutationCaches(workspaceId, { folderId, scopes: ['newborn', 'folders', 'pins', 'domains', 'taxonomy'] });
     return {
@@ -155,10 +146,10 @@ export async function newbornRunsRoutesPlugin(app) {
     if (!ownership.ok) return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
     const { limit, offset } = parsePaginationParams(searchParams, { defaultLimit: 10, maxLimit: 100 });
     const folderId = searchParams.get('folder_id') || null;
-    const [runs, total] = await Promise.all([
-      listNewbornRuns(sql, { limit, offset, folderId, workspaceId }),
-      countNewbornRuns(sql, { folderId, workspaceId })
-    ]);
+    const forceRefresh = searchParams.get('refresh') === '1' || searchParams.get('refresh') === 'true';
+    const { runs, total } = await listNewbornRuns(sql, {
+      limit, offset, folderId, workspaceId, allowReadCache: !forceRefresh
+    });
     return jsonResponse(
       enforceArrayWireBudget({ success: true, runs, total, limit, offset }, {
         listPaths: ['runs'],
@@ -243,9 +234,7 @@ export async function newbornRunsRoutesPlugin(app) {
       });
       if (!resumeRes.ok) {
         return jsonResponse({
-          success: false,
-          error: resumeRes.error || 'RESUME_FAILED',
-          message: resumeRes.message || `Failed to resume Newborn run #${runId}.`,
+          success: false, error: resumeRes.error || 'RESUME_FAILED', message: resumeRes.message || `Failed to resume Newborn run #${runId}.`,
           ...(resumeRes.rolled_back_to_partial ? { rolled_back_to_partial: true } : {}),
           ...(resumeRes.resume_attempt !== undefined ? { resume_attempt: resumeRes.resume_attempt, max_attempts: resumeRes.max_attempts } : {})
         }, resumeRes.status || 409, -1);
@@ -276,7 +265,8 @@ export async function newbornRunsRoutesPlugin(app) {
     const resolved = await resolveOwnedRunIdParam(request);
     if (resolved.response) return resolved.response;
     const lite = searchParams.get('lite') === '1' || searchParams.get('lite') === 'true';
-    const run = await getNewbornRunById(sql, resolved.runId, { lite, workspaceId });
+    const forceRefresh = searchParams.get('refresh') === '1' || searchParams.get('refresh') === 'true';
+    const run = await getNewbornRunById(sql, resolved.runId, { lite, workspaceId, allowReadCache: !forceRefresh });
     if (!run) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Newborn run #${resolved.runId} not found.` }, 404, -1);
     return jsonResponse({ success: true, run: lite ? run : projectWireNewbornRun(run) }, 200, 5);
   });

@@ -9,7 +9,6 @@
 
 import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
-import { tombstoneStripKeysSql } from './tombstone.mjs';
 import {
   TOAST_BLOAT_ARRAY_LITERAL,
   FORBIDDEN_META_ARRAY_LITERAL,
@@ -19,6 +18,10 @@ import {
   buildPinIngestVelocityCtesSql,
   buildUpsertDailyMetricsCteSql
 } from './repository-daily-metrics.mjs';
+import {
+  buildDomainOfficialUsernameFromMetaSql,
+  buildGuardedUmpMetadataOnConflictSql
+} from './repository-upsert-meta-sql.mjs';
 
 const TITLE_PROMOTE_PRED_SQL = `EXCLUDED.title IS NOT NULL AND BTRIM(EXCLUDED.title) <> ''
           AND EXCLUDED.title !~* '(^|\\s)(Inspiration|Idea)$'
@@ -34,115 +37,14 @@ const TITLE_PROMOTE_PRED_SQL = `EXCLUDED.title IS NOT NULL AND BTRIM(EXCLUDED.ti
                >= (CASE WHEN (universal_master_pins.metadata->>'title_tier') ~ '^\\d+$' THEN (universal_master_pins.metadata->>'title_tier')::int ELSE 0 END)
           )`;
 
-function buildUmpMetadataOnConflictSql(tx, { isLiveSync, stripToastMetaFrag, stripConflictMetaFrag }) {
-  return tx`
-    CASE
-      WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN
-        ((CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END)
-          - ${tombstoneStripKeysSql(tx)} - '__pae_exp_repin')
-        || jsonb_build_object(
-          'is_deleted', true,
-          'deleted_status', CASE
-            WHEN jsonb_typeof(universal_master_pins.metadata) = 'object'
-              AND LOWER(BTRIM(COALESCE(universal_master_pins.metadata->>'deleted_status', ''))) = 'deleted_410'
-            THEN 'deleted_410'
-            ELSE COALESCE(NULLIF(BTRIM(EXCLUDED.metadata->>'deleted_status'), ''), 'archived_404')
-          END,
-          'deleted_at', COALESCE(
-            CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN NULLIF(BTRIM(universal_master_pins.metadata->>'deleted_at'), '') ELSE NULL END,
-            NULLIF(BTRIM(EXCLUDED.metadata->>'deleted_at'), ''),
-            to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-          )
-        )
-      ELSE (
-        (
-          (
-            CASE WHEN (${isLiveSync} = TRUE OR EXCLUDED.last_scraped_at IS NOT NULL)
-              THEN (
-                (CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END)
-                - ARRAY['is_deleted','deleted_status','deleted_at']::text[]
-              ) - CASE
-                WHEN LOWER(BTRIM(COALESCE(universal_master_pins.metadata->>'status', ''))) IN ('archived_404', 'deleted_404', 'deleted_410')
-                THEN 'status' ELSE ''
-              END
-              ELSE (CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END)
-            END
-          )
-          - ${stripToastMetaFrag}
-          - ${stripConflictMetaFrag}
-          - '__pae_exp_repin'
-        )
-        || (COALESCE(EXCLUDED.metadata, '{}'::jsonb) - ${stripToastMetaFrag} - ${stripConflictMetaFrag} - '__pae_exp_repin')
-        || jsonb_build_object(
-          'reactions', CASE
-            WHEN jsonb_typeof(EXCLUDED.metadata->'reactions') = 'object' AND EXCLUDED.metadata->'reactions' <> '{}'::jsonb THEN EXCLUDED.metadata->'reactions'
-            WHEN jsonb_typeof(universal_master_pins.metadata->'reactions') = 'object' AND universal_master_pins.metadata->'reactions' <> '{}'::jsonb THEN universal_master_pins.metadata->'reactions'
-            ELSE '{}'::jsonb
-          END,
-          'title_tier', GREATEST(
-            CASE WHEN (universal_master_pins.metadata->>'title_tier') ~ '^\\d+$' THEN (universal_master_pins.metadata->>'title_tier')::int ELSE 0 END,
-            CASE WHEN (EXCLUDED.metadata->>'title_tier') ~ '^\\d+$' THEN (EXCLUDED.metadata->>'title_tier')::int ELSE 0 END
-          )
-        )
-        || CASE
-          WHEN jsonb_typeof(universal_master_pins.metadata->'annotations_with_links') = 'array'
-            AND jsonb_array_length(universal_master_pins.metadata->'annotations_with_links') > 0
-          THEN jsonb_build_object('annotations_with_links', universal_master_pins.metadata->'annotations_with_links')
-          ELSE '{}'::jsonb
-        END
-        || CASE
-          WHEN ${isLiveSync} = TRUE AND COALESCE(universal_master_pins.save_count, 0) > 0
-            AND universal_master_pins.last_scraped_at IS NOT NULL
-            AND (universal_master_pins.last_scraped_at AT TIME ZONE 'UTC')::date = (NOW() AT TIME ZONE 'UTC')::date
-            AND ((EXCLUDED.save_count IS NOT NULL AND universal_master_pins.save_count IS DISTINCT FROM EXCLUDED.save_count)
-              OR (EXCLUDED.repin_count IS NOT NULL AND universal_master_pins.repin_count IS DISTINCT FROM EXCLUDED.repin_count))
-          THEN jsonb_build_object('intraday_snapshots', (
-            SELECT COALESCE(jsonb_agg(elem ORDER BY ord), '[]'::jsonb) FROM (
-              SELECT elem, ord FROM jsonb_array_elements(
-                (CASE WHEN jsonb_typeof(universal_master_pins.metadata->'intraday_snapshots') = 'array' THEN universal_master_pins.metadata->'intraday_snapshots' ELSE '[]'::jsonb END)
-                || jsonb_build_array(jsonb_build_object(
-                  'id', 'intra_' || (FLOOR(EXTRACT(EPOCH FROM universal_master_pins.last_scraped_at) * 1000))::bigint::text || '_' || (FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000) % 10000)::int::text,
-                  'snapshot_date', ((NOW() AT TIME ZONE 'UTC')::date)::text,
-                  'recorded_at', to_char(universal_master_pins.last_scraped_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-                  'save_count', universal_master_pins.save_count, 'repin_count', universal_master_pins.repin_count,
-                  'comment_count', universal_master_pins.comment_count, 'share_count', universal_master_pins.share_count
-                ))
-              ) WITH ORDINALITY AS t(elem, ord) ORDER BY ord DESC LIMIT 24
-            ) recent_intra
-          )) ELSE '{}'::jsonb
-        END
-      ) - CASE WHEN ${isLiveSync} = TRUE THEN 'deleted_snapshot_dates' ELSE '' END
-        - CASE
-            WHEN COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NOT NULL THEN 'hydration_attempted_utc'
-            WHEN EXCLUDED.is_hydrated = TRUE AND EXCLUDED.save_count IS NOT NULL THEN 'hydration_attempted_utc'
-            ELSE ''
-          END
-        || CASE
-          WHEN ${isLiveSync} = TRUE
-            AND jsonb_typeof(universal_master_pins.metadata->'deleted_snapshot_dates') = 'array'
-            AND EXISTS (
-              SELECT 1
-              FROM jsonb_array_elements_text(universal_master_pins.metadata->'deleted_snapshot_dates') AS elem
-              WHERE elem <> (NOW() AT TIME ZONE 'UTC')::date::text
-            )
-          THEN jsonb_build_object('deleted_snapshot_dates', (
-            SELECT jsonb_agg(elem)
-            FROM jsonb_array_elements_text(universal_master_pins.metadata->'deleted_snapshot_dates') AS elem
-            WHERE elem <> (NOW() AT TIME ZONE 'UTC')::date::text
-          ))
-          ELSE '{}'::jsonb
-        END
-    END
-  `;
-}
-
 export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
   const stripToastMetaFrag = makeRawSqlFragment(tx, TOAST_BLOAT_ARRAY_LITERAL);
   const stripForbiddenMetaFrag = makeRawSqlFragment(tx, FORBIDDEN_META_ARRAY_LITERAL);
   const insertVaCapSql = buildCapVisualAnnotationsSql(tx, 'cb.visual_annotations');
   const existingVaCapSql = buildCapVisualAnnotationsSql(tx, 'universal_master_pins.visual_annotations');
   const excludedVaCapSql = buildCapVisualAnnotationsSql(tx, 'EXCLUDED.visual_annotations');
-  const metaConflictSql = buildUmpMetadataOnConflictSql(tx, { isLiveSync, stripToastMetaFrag, stripConflictMetaFrag: stripForbiddenMetaFrag });
+  const insertOfficialUserSql = buildDomainOfficialUsernameFromMetaSql(tx, 'cb.effective_metadata');
+  const metaConflictSql = buildGuardedUmpMetadataOnConflictSql(tx, { isLiveSync, stripToastMetaFrag, stripConflictMetaFrag: stripForbiddenMetaFrag });
   const livePredSql = liveMasterPinPredicateSql(tx, 'universal_master_pins', { hasVelocityColumn: false });
   const titlePromotePredSql = makeRawSqlFragment(tx, TITLE_PROMOTE_PRED_SQL);
 
@@ -150,7 +52,7 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
     WITH ${buildPinIngestVelocityCtesSql(tx, rows)},
     upsert_pins AS (
       INSERT INTO universal_master_pins (
-        pin_id, creator_username, pinner_username, origin_creator_username,
+        pin_id, creator_username, pinner_username, origin_creator_username, domain_official_username,
         board_id, board_name, board_slug, board_url, board_order_modified_at,
         title, domain, clean_domain, destination_url, is_linkless,
         image_url, description, alt_text, dominant_color, visual_annotations, created_at_pinterest,
@@ -163,7 +65,7 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
         first_discovered_pillar, first_discovered_at, last_scraped_at, updated_at, pin_status, deleted_at, metadata
       )
       SELECT
-        cb.pin_id, cb.creator_username, cb.pinner_username, cb.origin_creator_username,
+        cb.pin_id, cb.creator_username, cb.pinner_username, cb.origin_creator_username, ${insertOfficialUserSql},
         cb.board_id, cb.board_name, cb.board_slug, cb.board_url,
         NULLIF(TRIM(cb.board_order_modified_at), '')::timestamptz,
         cb.title, NULLIF(BTRIM(cb.domain), ''), NULLIF(BTRIM(cb.clean_domain), ''),
@@ -212,6 +114,7 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
         END,
         pinner_username = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.pinner_username ELSE COALESCE(NULLIF(EXCLUDED.pinner_username, ''), universal_master_pins.pinner_username) END,
         origin_creator_username = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.origin_creator_username ELSE COALESCE(NULLIF(EXCLUDED.origin_creator_username, ''), universal_master_pins.origin_creator_username) END,
+        domain_official_username = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.domain_official_username ELSE COALESCE(NULLIF(EXCLUDED.domain_official_username, ''), universal_master_pins.domain_official_username) END,
         board_id = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.board_id ELSE COALESCE(NULLIF(EXCLUDED.board_id, ''), universal_master_pins.board_id) END,
         board_name = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.board_name ELSE COALESCE(NULLIF(EXCLUDED.board_name, ''), universal_master_pins.board_name) END,
         board_slug = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.board_slug ELSE COALESCE(NULLIF(EXCLUDED.board_slug, ''), universal_master_pins.board_slug) END,
@@ -373,16 +276,17 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
           OR (EXCLUDED.gains_7d IS NOT NULL AND EXCLUDED.gains_7d IS DISTINCT FROM universal_master_pins.gains_7d)
           OR (EXCLUDED.is_hydrated = TRUE AND EXCLUDED.save_count IS NOT NULL AND universal_master_pins.is_hydrated = FALSE)
           OR (COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NULL)
-          OR (((EXCLUDED.is_hydrated = TRUE AND EXCLUDED.save_count IS NOT NULL) OR (COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NOT NULL)) AND (universal_master_pins.metadata ? 'hydration_attempted_utc'))
+          OR (EXCLUDED.is_hydrated = TRUE AND EXCLUDED.save_count IS NOT NULL AND COALESCE(universal_master_pins.is_hydrated, FALSE) = FALSE AND (universal_master_pins.metadata ? 'hydration_attempted_utc'))
           OR (jsonb_array_length(CASE WHEN jsonb_typeof(universal_master_pins.visual_annotations) = 'array' THEN universal_master_pins.visual_annotations ELSE '[]'::jsonb END) = 0 AND jsonb_typeof(EXCLUDED.visual_annotations) = 'array' AND jsonb_array_length(EXCLUDED.visual_annotations) > 0)
           OR (EXCLUDED.created_at_pinterest IS NOT NULL AND EXCLUDED.created_at_pinterest IS DISTINCT FROM universal_master_pins.created_at_pinterest)
           OR (NULLIF(TRIM(EXCLUDED.creation_method), '') IS NOT NULL AND LOWER(TRIM(EXCLUDED.creation_method)) NOT IN ('pinterest_platform', 'unhydrated_stub') AND EXCLUDED.creation_method IS DISTINCT FROM universal_master_pins.creation_method)
           OR (LOWER(TRIM(COALESCE(universal_master_pins.creation_method, ''))) IN ('', 'unhydrated_stub') AND NULLIF(TRIM(EXCLUDED.creation_method), '') IS NOT NULL AND EXCLUDED.creation_method IS DISTINCT FROM universal_master_pins.creation_method)
           OR (NULLIF(EXCLUDED.metadata->>'deep_dna_checked_at', '') IS NOT NULL AND EXCLUDED.metadata->>'deep_dna_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'deep_dna_checked_at')
           OR (NULLIF(EXCLUDED.metadata->>'empty_annotation_retried_at', '') IS NOT NULL AND EXCLUDED.metadata->>'empty_annotation_retried_at' IS DISTINCT FROM universal_master_pins.metadata->>'empty_annotation_retried_at')
-          OR ((jsonb_typeof(universal_master_pins.metadata->'annotations_with_links') <> 'array' OR jsonb_array_length(universal_master_pins.metadata->'annotations_with_links') = 0) AND jsonb_typeof(EXCLUDED.metadata->'annotations_with_links') = 'array' AND jsonb_array_length(EXCLUDED.metadata->'annotations_with_links') > 0)
+          OR (EXCLUDED.metadata->'annotations_with_links' IS NOT NULL AND jsonb_typeof(EXCLUDED.metadata->'annotations_with_links') = 'array' AND jsonb_array_length(EXCLUDED.metadata->'annotations_with_links') > 0 AND (jsonb_typeof(universal_master_pins.metadata->'annotations_with_links') <> 'array' OR jsonb_array_length(universal_master_pins.metadata->'annotations_with_links') = 0))
           OR (NULLIF(EXCLUDED.metadata->>'repin_backfill_checked_at', '') IS NOT NULL AND EXCLUDED.metadata->>'repin_backfill_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'repin_backfill_checked_at')
           OR (EXCLUDED.metadata->'domain_official_user' IS NOT NULL AND jsonb_typeof(EXCLUDED.metadata->'domain_official_user') = 'object' AND (universal_master_pins.metadata->'domain_official_user' IS NULL OR EXCLUDED.metadata->'domain_official_user' IS DISTINCT FROM universal_master_pins.metadata->'domain_official_user'))
+          OR (EXCLUDED.domain_official_username IS NOT NULL AND EXCLUDED.domain_official_username IS DISTINCT FROM universal_master_pins.domain_official_username)
         )
       ) OR (
         EXCLUDED.last_scraped_at IS NOT NULL

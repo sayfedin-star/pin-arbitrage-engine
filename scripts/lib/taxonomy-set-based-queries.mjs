@@ -177,7 +177,6 @@ async function queryCountryScopesSetBased(sql, groupScopes, { effCountry, forceR
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   const activeSurfaceGuardSql = sql`(${livePinSql} OR (ump.pin_status IN ('archived_404', 'deleted_404') AND jsonb_typeof(ump.visual_annotations) = 'array' AND jsonb_array_length(ump.visual_annotations) > 0))`;
   const kwSlugSql = interestSlugPgExprSql(sql, 'tk.keyword');
-  const expSlugSql = interestSlugPgExprSql(sql, 'ke.expanded_term');
   const tagSlugSql = interestSlugPgExprSql(sql, 't.raw_tag');
   const rawAnnSql = rawJsonbAnnotationTermsSql(sql, 'ump.visual_annotations');
   const { baseSql, relSql } = buildSetBasedScopedPinsSql(sql, { hasCampaign, hasStandalone, hasKeyword, anyIncludeRelated });
@@ -253,7 +252,7 @@ async function queryCountryScopesSetBased(sql, groupScopes, { effCountry, forceR
       HAVING COUNT(DISTINCT pt.pin_id) >= ss.min_annotation_pins
     ),
     tier2_exp AS (
-      SELECT ${expSlugSql} AS slug, ke.expanded_term AS term, 2::int AS tier, ss.workspace_id, ss.folder_id, NULL::int AS keyword_id,
+      SELECT ke.interest_slug AS slug, ke.expanded_term AS term, 2::int AS tier, ss.workspace_id, ss.folder_id, NULL::int AS keyword_id,
              ss.refresh_days, ss.ann_mapped_days, ss.annotation_cooldown_days, ss.unmapped_retry_days,
              0::int AS pin_count, 0::double precision AS velocity_sum, 0::bigint AS max_saves
       FROM scope_specs ss

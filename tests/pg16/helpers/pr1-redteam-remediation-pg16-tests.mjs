@@ -62,9 +62,9 @@ async function withRolledBackTx(sql, fn) {
   }
 }
 
-async function createWs(db, slug, { retentionEnabled = false, retentionDays = 95 } = {}) {
+async function createWs(db, slug, { retentionEnabled = false, retentionDays = 95, capturePromotedAds = false } = {}) {
   const [ws] = await db`INSERT INTO public.workspaces (name, slug, icon, is_default) VALUES (${`RT ${slug}`}, ${slug}, 'shield', FALSE) RETURNING id;`;
-  await db`INSERT INTO public.workspace_settings (workspace_id, retention_enabled, retention_days) VALUES (${ws.id}, ${retentionEnabled}, ${retentionDays});`;
+  await db`INSERT INTO public.workspace_settings (workspace_id, retention_enabled, retention_days, capture_promoted_ads) VALUES (${ws.id}, ${retentionEnabled}, ${retentionDays}, ${capturePromotedAds});`;
   return Number(ws.id);
 }
 
@@ -163,8 +163,8 @@ async function proveP01P14P22P24AndP23ReadGuardOnPg16(sql) {
 async function proveP13SingleScanAndP25ScopedRetentionOnPg16(sql) {
   await withRolledBackTx(sql, async (tx) => {
     const sfx = Date.now().toString(36);
-    const wsA = await createWs(tx, `rt-p13a-${sfx}`, { retentionEnabled: false });
-    const wsB = await createWs(tx, `rt-p13b-${sfx}`, { retentionEnabled: false });
+    const wsA = await createWs(tx, `rt-p13a-${sfx}`, { retentionEnabled: false, capturePromotedAds: true });
+    const wsB = await createWs(tx, `rt-p13b-${sfx}`, { retentionEnabled: false, capturePromotedAds: true });
     const [folder] = await tx`INSERT INTO public.keyword_folders (workspace_id, name, project_id) VALUES (${wsA}, 'RT P1-3 500', 'default') RETURNING id;`;
     const [kw] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`rt p13 kw ${sfx}`}, ${`rt-p13-kw-${sfx}`}) RETURNING id;`;
     await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${wsA}, ${kw.id}, TRUE), (${wsB}, ${kw.id}, TRUE);`;
@@ -200,11 +200,12 @@ async function proveP13SingleScanAndP25ScopedRetentionOnPg16(sql) {
     await tx`INSERT INTO public.keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, auth_rank) VALUES (${wsA}, ${kw.id}, CURRENT_DATE - 140, ${histPin}, ${histPin}, 1);`;
     await tx`INSERT INTO public.competitor_history_snapshots (competitor_id, monthly_reach, profile_views, recorded_date) VALUES (${cpHist.id}, 1000, 2000, CURRENT_DATE - 140), (${cpHist.id}, 1200, 2400, CURRENT_DATE - 2);`;
     await tx`
-      INSERT INTO public.keyword_serp_promoted_pins (workspace_id, keyword_id, ad_identity_key, is_active_latest, last_seen_at)
-      SELECT ${wsA}::int, ${kw.id}::int, 'p25_old_a', FALSE, NOW() - INTERVAL '45 days'
-      UNION ALL SELECT ${wsA}::int, ${kw.id}::int, 'p25_fresh_a', FALSE, NOW() - INTERVAL '10 days'
-      UNION ALL SELECT ${wsB}::int, ${kw.id}::int, 'p25_old_b', FALSE, NOW() - INTERVAL '45 days'
-      UNION ALL SELECT ${wsA}::int, ${kw.id}::int, 'p25_act_' || g::text, TRUE, NOW() FROM generate_series(1, 250) g;
+      INSERT INTO public.keyword_serp_promoted_pins (workspace_id, keyword_id, ad_identity_key, is_active_latest, last_seen_at, title)
+      SELECT ${wsA}::int, ${kw.id}::int, 'p25_old_a', FALSE, NOW() - INTERVAL '45 days', 'old_a'
+      UNION ALL SELECT ${wsA}::int, ${kw.id}::int, 'p25_fresh_a', FALSE, NOW() - INTERVAL '10 days', 'fresh_a'
+      UNION ALL SELECT ${wsB}::int, ${kw.id}::int, 'p25_old_b', FALSE, NOW() - INTERVAL '45 days', 'old_b'
+      UNION ALL SELECT ${wsA}::int, ${kw.id}::int, 'p25_act_a_' || g::text, TRUE, NOW(), repeat('a', 160) FROM generate_series(1, 5) g
+      UNION ALL SELECT ${wsB}::int, ${kw.id}::int, 'p25_act_b_' || g::text, TRUE, NOW(), repeat('b', 160) FROM generate_series(1, 300) g;
     `;
     await tx`
       INSERT INTO public.keyword_serp_guest_unresolved (workspace_id, keyword_id, image_signature, guest_rank_position, last_known_guest_rank, is_displaced, displaced_date, last_seen_at)
@@ -213,7 +214,7 @@ async function proveP13SingleScanAndP25ScopedRetentionOnPg16(sql) {
       UNION ALL SELECT ${wsB}::int, ${kw.id}::int, 'bbbb0000111122223333444455550003', NULL::int, 4, TRUE, NOW() - INTERVAL '45 days', NOW() - INTERVAL '45 days'
       UNION ALL SELECT ${wsA}::int, ${kw.id}::int, md5('p25-act-' || g::text), g::int, g::int, FALSE, NULL::timestamptz, NOW() FROM generate_series(1, 250) g;
     `;
-    await tx`ANALYZE public.keyword_serp_promoted_pins, public.keyword_serp_guest_unresolved;`;
+    await tx`ANALYZE public.workspace_settings, public.keyword_serp_promoted_pins, public.keyword_serp_guest_unresolved;`;
 
     const ksppCap = [];
     await deleteInactivePromotedPinsBatch(createExplainRecorder(tx, ksppCap), { workspaceId: wsA, ttlDays: 30, lim: 500, dryRun: true });

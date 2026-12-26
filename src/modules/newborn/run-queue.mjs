@@ -36,6 +36,7 @@ import {
   createFleetBackedNewbornRun
 } from './run-queue-fleet.mjs';
 import { projectWireNewbornRun } from './run-queue-wire.mjs';
+import { invalidateNewbornRunCache } from './run-read-cache.mjs';
 
 export {
   getNewbornRunById,
@@ -43,24 +44,25 @@ export {
   createFleetBackedNewbornRun
 };
 
-async function markNewbornRunCancelled(sql, runRowId) {
+async function markNewbornRunCancelled(sql, runRowId, workspaceId = null) {
   await sql`
     UPDATE newborn_runs
     SET status = 'cancelled', progress_stage = 'cancelled', progress_detail = 'Cancelled by operator.',
         error_message = NULL, completed_at = COALESCE(completed_at, NOW())
-    WHERE id = ${runRowId};
+    WHERE id = ${runRowId} AND status IN ('waiting_for_serp', 'queued', 'running');
   `.catch((err) => {
     if (isFatalPgSqlError(err)) throw err;
     console.warn('[newborn/run-queue] markNewbornRunCancelled DB error:', redactSecrets(err?.message || String(err)));
   });
+  invalidateNewbornRunCache(runRowId, workspaceId);
   setInMemoryRunProgress(runRowId, {
     status: 'cancelled', progress_stage: 'cancelled', progress_detail: 'Cancelled by operator.',
     error_message: null, completed_at: new Date().toISOString(), telemetry: { stop_reason: 'operator_cancelled' }
   });
 }
 
-async function markNewbornRunFailed(sql, runRowId, safeErrMsg, { activeOnly = false, onlyIfCached = false } = {}) {
-  const statusCond = activeOnly ? sql`AND status IN ('queued', 'running')` : sql``;
+async function markNewbornRunFailed(sql, runRowId, safeErrMsg, { activeOnly = false, onlyIfCached = false, workspaceId = null } = {}) {
+  const statusCond = activeOnly ? sql`AND status IN ('queued', 'running')` : sql`AND status IN ('waiting_for_serp', 'queued', 'running')`;
   await sql`
     UPDATE newborn_runs
     SET status = 'failed', progress_stage = 'failed', progress_detail = ${safeErrMsg},
@@ -70,6 +72,7 @@ async function markNewbornRunFailed(sql, runRowId, safeErrMsg, { activeOnly = fa
     if (isFatalPgSqlError(err)) throw err;
     console.warn('[newborn/run-queue] markNewbornRunFailed DB error:', redactSecrets(err?.message || String(err)));
   });
+  invalidateNewbornRunCache(runRowId, workspaceId);
   if (!onlyIfCached || inMemoryRunProgressCache.has(runRowId)) {
     setInMemoryRunProgress(runRowId, {
       status: 'failed', progress_stage: 'failed', progress_detail: safeErrMsg,
@@ -184,7 +187,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
     }
 
     if (candidateRunId) {
-      const currentRow = await getNewbornRunById(sql, candidateRunId);
+      const currentRow = await getNewbornRunById(sql, candidateRunId, { allowReadCache: false });
       if (currentRow && ACTIVE_RUN_STATUSES.has(currentRow.status)) {
         return buildDeduplicatedRes(candidateRunId, currentRow);
       }
@@ -243,6 +246,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
     `;
     insertedRun = rows?.[0];
     runRowId = Number(insertedRun.id);
+    invalidateNewbornRunCache(runRowId, wid);
 
     if (numericClusterId !== null) {
       await sql`
@@ -290,15 +294,16 @@ export async function enqueueNewbornRun(sql, options = {}) {
     const executeBackgroundTask = async () => {
       let finishedCleanly = false;
       let taskResultStatus = null;
+      let dbTerminalWritten = false;
       const { signal } = abortController;
       try {
         if (signal.aborted) {
           taskResultStatus = 'cancelled';
           finishedCleanly = true;
-          await markNewbornRunCancelled(sql, runRowId);
+          dbTerminalWritten = true;
+          await markNewbornRunCancelled(sql, runRowId, wid);
           return;
         }
-
         let res = null;
         if (typeof workerExecutor === 'function') {
           res = await workerExecutor({ runId: runRowId, sql, options, signal, onProgress: handleLiveProgress });
@@ -306,10 +311,11 @@ export async function enqueueNewbornRun(sql, options = {}) {
           res = await runNewbornDiscovery(sql, {
             seedQueries: cleanSeeds, seedPinIds: cleanPinIds, seedBoards: cleanBoards,
             folderId: effectiveFolderId, clusterId: numericClusterId, sourceKeywordId, rootSeedQuery,
-            workspaceId: wid, existingRunId: runRowId, settingsOverrides,
+            workspaceId: wid, existingRunId: runRowId, settingsOverrides, leaseMode: 'interactive',
             routerOptions, signal, onProgress: handleLiveProgress, env, ctx,
             wsSettings, resolvedCookie, preloadedRow, verifiedFolder: resolvedFolderRow
           });
+          if (res?.run_id === runRowId && TERMINAL_RUN_STATUSES.has(res?.status)) dbTerminalWritten = true;
         }
         taskResultStatus = res?.status || (signal.aborted ? 'cancelled' : 'completed');
         finishedCleanly = true;
@@ -318,51 +324,48 @@ export async function enqueueNewbornRun(sql, options = {}) {
         if (wasAborted) {
           taskResultStatus = 'cancelled';
           finishedCleanly = true;
-          await markNewbornRunCancelled(sql, runRowId);
+          dbTerminalWritten = true;
+          await markNewbornRunCancelled(sql, runRowId, wid);
         } else {
           taskResultStatus = 'failed';
+          dbTerminalWritten = true;
           const safeErrMsg = redactSecrets(err?.message || 'Background Newborn run failed').slice(0, 1000);
-          await markNewbornRunFailed(sql, runRowId, safeErrMsg);
+          await markNewbornRunFailed(sql, runRowId, safeErrMsg, { workspaceId: wid });
         }
       } finally {
         activeRunAbortControllers.delete(runRowId);
         if (inflightNewbornRuns.get(dedupeKey) === reservationEntry) inflightNewbornRuns.delete(dedupeKey);
         const fallbackStatus = signal.aborted ? 'cancelled' : (taskResultStatus || (finishedCleanly ? 'completed' : 'failed'));
-        await sql`
-          UPDATE newborn_runs
-          SET
-            status = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE ${fallbackStatus} END,
-            progress_stage = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE ${fallbackStatus} END,
-            progress_pct = CASE WHEN ${finishedCleanly} THEN 100 ELSE progress_pct END,
-            shards_completed = CASE WHEN cancel_requested_at IS NULL AND ${fallbackStatus} = 'completed' THEN GREATEST(shards_completed, shards_total, 1) ELSE shards_completed END,
-            shards_failed = CASE WHEN cancel_requested_at IS NULL AND ${fallbackStatus} = 'failed' THEN GREATEST(shards_failed, 1) ELSE shards_failed END,
-            error_message = CASE WHEN cancel_requested_at IS NOT NULL OR ${finishedCleanly} THEN error_message ELSE COALESCE(error_message, 'Run terminated unexpectedly') END,
-            completed_at = COALESCE(completed_at, NOW())
-          WHERE id = ${runRowId} AND status IN ('queued', 'running');
-        `.catch((err) => {
-          if (isFatalPgSqlError(err)) throw err;
-          console.warn('[newborn/run-queue] finally status sweep DB error:', redactSecrets(err?.message || String(err)));
-        });
-
+        if (!dbTerminalWritten || (signal.aborted && taskResultStatus !== 'cancelled')) {
+          await sql`
+            UPDATE newborn_runs
+            SET
+              status = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE ${fallbackStatus} END,
+              progress_stage = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE ${fallbackStatus} END,
+              progress_pct = CASE WHEN ${finishedCleanly} THEN 100 ELSE progress_pct END,
+              shards_completed = CASE WHEN cancel_requested_at IS NULL AND ${fallbackStatus} = 'completed' THEN GREATEST(shards_completed, shards_total, 1) ELSE shards_completed END,
+              shards_failed = CASE WHEN cancel_requested_at IS NULL AND ${fallbackStatus} = 'failed' THEN GREATEST(shards_failed, 1) ELSE shards_failed END,
+              error_message = CASE WHEN cancel_requested_at IS NOT NULL OR ${finishedCleanly} THEN error_message ELSE COALESCE(error_message, 'Run terminated unexpectedly') END,
+              completed_at = COALESCE(completed_at, NOW())
+            WHERE id = ${runRowId} AND status IN ('queued', 'running');
+          `.catch((err) => {
+            if (isFatalPgSqlError(err)) throw err;
+            console.warn('[newborn/run-queue] finally status sweep DB error:', redactSecrets(err?.message || String(err)));
+          });
+        }
+        invalidateNewbornRunCache(runRowId, wid);
         const currentCached = inMemoryRunProgressCache.get(runRowId);
         if (currentCached && ACTIVE_RUN_STATUSES.has(currentCached.status)) {
           setInMemoryRunProgress(runRowId, {
-            status: fallbackStatus,
-            progress_stage: fallbackStatus,
-            progress_pct: finishedCleanly ? 100 : currentCached.progress_pct,
-            completed_at: new Date().toISOString()
+            status: fallbackStatus, progress_stage: fallbackStatus,
+            progress_pct: finishedCleanly ? 100 : currentCached.progress_pct, completed_at: new Date().toISOString()
           });
         }
         await invalidateWorkspaceEdgeCache(wid, 'newborn').catch(() => {});
         if (finishedCleanly && fallbackStatus !== 'cancelled' && fallbackStatus !== 'failed') {
           schedulePostCrawlFanout({
-            sql,
-            env,
-            ctx,
-            workspaceId: wid,
-            folderId: effectiveFolderId,
-            source: 'newborn_direct_queue',
-            scopes: ['newborn', 'pulse', 'folders', 'pins']
+            sql, env, ctx, workspaceId: wid, folderId: effectiveFolderId,
+            source: 'newborn_direct_queue', scopes: ['newborn', 'pulse', 'folders', 'pins']
           });
         }
       }
@@ -394,7 +397,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
     if (runRowId !== null) {
       activeRunAbortControllers.delete(runRowId);
       const safeErrMsg = redactSecrets(err?.message || 'Failed to enqueue Newborn background run').slice(0, 1000);
-      await markNewbornRunFailed(sql, runRowId, safeErrMsg, { activeOnly: true, onlyIfCached: true });
+      await markNewbornRunFailed(sql, runRowId, safeErrMsg, { activeOnly: true, onlyIfCached: true, workspaceId: wid });
     }
     rejectReservation(err);
     throw err;

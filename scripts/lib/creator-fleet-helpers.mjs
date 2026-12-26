@@ -174,7 +174,7 @@ function buildFullSweepDuePredicateSql(sql, { workspaceId = null, folderId = nul
       LEFT JOIN workspace_settings ws_fs ON ws_fs.workspace_id = kf_fs.workspace_id
       WHERE fci_fs.competitor_id = cp.id
         AND fci_fs.is_active = TRUE
-        AND LOWER(COALESCE(fci_fs.tracking_mode, '')) = 'full_sweep'
+        AND fci_fs.tracking_mode = 'full_sweep'
         AND (${folderId}::int IS NULL OR fci_fs.folder_id = ${folderId})
         AND (${workspaceId}::int IS NULL OR kf_fs.workspace_id = ${workspaceId})
         AND ${activeCreatorFolderFilterSql(sql, 'kf_fs')}
@@ -306,7 +306,7 @@ export async function queryDispatchTelemetryCounts(sql, { workspaceId = null, fo
     JOIN public.keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
     LEFT JOIN public.workspace_settings ws ON ws.workspace_id = kf.workspace_id
     WHERE fci.is_active = TRUE
-      AND LOWER(COALESCE(fci.tracking_mode, '')) = 'full_sweep'
+      AND fci.tracking_mode = 'full_sweep'
       AND (${workspaceId}::int IS NULL OR kf.workspace_id = ${workspaceId})
       AND (${cleanFid}::int IS NULL OR fci.folder_id = ${cleanFid})
       AND ${activeCreatorFolderFilterSql(sql, 'kf')}

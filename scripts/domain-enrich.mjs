@@ -34,12 +34,16 @@ import {
   writeGitHubOutput
 } from './lib/fleet-runner.mjs';
 import {
+  DOMAIN_MANIFEST_CACHE_KIND,
   DOMAIN_SOFT_WALL_CLOCK_MS,
   buildDomainManifestKey,
   saveDomainManifestSnapshot,
-  loadDomainManifestSnapshot,
-  sliceDomainsForShard
+  loadDomainManifestSnapshot
 } from './lib/domain-enrich-manifest.mjs';
+import {
+  sliceItemsForShard,
+  finalizeSingleShardManifestSafe
+} from './lib/trends-cache-manifest-ssot.mjs';
 import {
   checkPinBackedRollupDue,
   runDomainWhoisEnrich,
@@ -304,7 +308,8 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
 
   return runFleetLifecycle(
     `domain-enrich-${parsed.plan ? 'plan' : parsed.mode}`,
-    async ({ sql, signal }) => {
+    async ({ sql, signal: lifecycleSignal }) => {
+      const signal = options.signal || lifecycleSignal;
       if (parsed.plan) return await runDomainEnrichPlan(sql, parsed);
       const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
       if (!isTestEnv && parsed.mode !== 'rollup' && parsed.workerTotal > 1 && parsed.workerIndex > 0) {
@@ -314,13 +319,19 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
       const deadlineMs = parsed.softWallClockMs > 0 ? (Date.now() + parsed.softWallClockMs) : null;
       let whoisCandidates = null;
       let adsCandidates = null;
+      let usedManifest = false;
       if (parsed.manifestKey && parsed.mode !== 'rollup') {
         const snap = await loadDomainManifestSnapshot(sql, { key: parsed.manifestKey });
         if (snap) {
-          whoisCandidates = sliceDomainsForShard(snap.whoisDomains, parsed.workerIndex, parsed.workerTotal);
-          adsCandidates = sliceDomainsForShard(snap.adsDomains, parsed.workerIndex, parsed.workerTotal);
+          usedManifest = true;
+          whoisCandidates = sliceItemsForShard(snap.whoisDomains, parsed.workerIndex, parsed.workerTotal);
+          adsCandidates = sliceItemsForShard(snap.adsDomains, parsed.workerIndex, parsed.workerTotal);
         }
       }
+      const manifestCleanupOpts = {
+        cacheKind: DOMAIN_MANIFEST_CACHE_KIND,
+        key: parsed.manifestKey, workerTotal: parsed.workerTotal, usedManifest, signal, logTag: 'DomainEnrich'
+      };
       const commonOpts = {
         workspaceId: parsed.workspaceId,
         folderId: parsed.folderId,
@@ -336,8 +347,16 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
       const shardHasBudget = !Number.isFinite(parsed.shardMaxTotal) || parsed.shardMaxTotal > 0;
 
       try {
-        if (parsed.mode === 'whois') return shardHasBudget ? await runDomainWhoisEnrich(sql, whoisOpts) : { processed: 0, skipped: true };
-        if (parsed.mode === 'ads') return shardHasBudget ? await runDomainAdsEnrich(sql, adsOpts) : { processed: 0, detectedCounts: {}, skipped: true };
+        if (parsed.mode === 'whois') {
+          const out = shardHasBudget ? await runDomainWhoisEnrich(sql, whoisOpts) : { processed: 0, skipped: true };
+          await finalizeSingleShardManifestSafe(sql, manifestCleanupOpts);
+          return out;
+        }
+        if (parsed.mode === 'ads') {
+          const out = shardHasBudget ? await runDomainAdsEnrich(sql, adsOpts) : { processed: 0, detectedCounts: {}, skipped: true };
+          await finalizeSingleShardManifestSafe(sql, manifestCleanupOpts);
+          return out;
+        }
         if (parsed.mode === 'rollup') return await runDomainRollupRefresh(sql, { workspaceId: parsed.workspaceId });
 
         const [whois, ads] = shardHasBudget
@@ -349,6 +368,7 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
         const rollup = (signal?.aborted || parsed.skipRollup)
           ? { success: true, skipped: true }
           : await runDomainRollupRefresh(sql, { workspaceId: parsed.workspaceId });
+        await finalizeSingleShardManifestSafe(sql, manifestCleanupOpts);
         return { whois, ads, rollup };
       } finally {
         await closeSafeExternalFetch().catch(() => {});
@@ -369,6 +389,8 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
     }
   );
 }
+
+export { runDomainEnrich as runDomainEnrichForTest };
 
 const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMainModule) {

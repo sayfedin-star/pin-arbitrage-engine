@@ -24,6 +24,7 @@ import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { invalidateWorkspaceEdgeCache, redactSecrets } from '../../http/security-and-response.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../../http/github-workflow.mjs';
 import { projectWireNewbornRun } from './run-queue-wire.mjs';
+import { invalidateNewbornRunCache } from './run-read-cache.mjs';
 
 export const MAX_NEWBORN_RESUME_ATTEMPTS = 3;
 
@@ -228,6 +229,7 @@ export async function resumePartialNewbornRun(sql, runId, {
   });
 
   if (!claimRes.ok) return claimRes;
+  invalidateNewbornRunCache(rid, claimRes.rowWid);
 
   const ghRes = await dispatchGitHubWorkflow(env, {
     workflowFile: 'newborn-hunter.yml',
@@ -270,6 +272,7 @@ export async function resumePartialNewbornRun(sql, runId, {
       if (isFatalPgSqlError(dbErr)) throw dbErr;
       console.error(`[newborn/run-resume] Failed to roll back run #${rid} to partial:`, redactSecrets(dbErr?.message || String(dbErr)));
     });
+    invalidateNewbornRunCache(rid, claimRes.rowWid);
 
     return {
       ok: false,

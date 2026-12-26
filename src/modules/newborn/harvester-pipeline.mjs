@@ -23,8 +23,13 @@ import {
   executeHarvestChunks
 } from './harvester-chunk-executor.mjs';
 import { finalizeHarvestPipeline, recordHarvestPipelineFailure } from './harvester-finalize.mjs';
+import { inMemoryRunProgressCache, setInMemoryRunProgress } from './run-queue-state.mjs';
+import { invalidateNewbornRunCache } from './run-read-cache.mjs';
 
 const VALID_NEWBORN_RUN_TYPES = new Set(['discovery', 'watchlist_poll', 'snowball', 'auto_cycle', 'scheduled_rehunt']);
+const DB_STAGE_CHECKPOINT_INTERVAL_MS = 30_000;
+const REMOTE_FLEET_CHECKPOINT_INTERVAL_MS = 12_000;
+const REMOTE_FLEET_CHECKPOINT_PCT_DELTA = 15;
 
 /**
  * Executes the complete Multi-Surface Newborn Discovery + Chunked Hydration + Staging Pipeline.
@@ -46,6 +51,8 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   const runType = VALID_NEWBORN_RUN_TYPES.has(String(rawRunType || '').trim()) ? String(rawRunType).trim() : 'discovery';
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
   const isShardMode = Boolean(shardMode);
+  const isRemoteFleetRun = !isShardMode && options.leaseMode === 'fleet';
+  const isLocalNonShard = !isShardMode && !isRemoteFleetRun;
   const numericShardIndex = Math.max(0, Number(shardIndex) || 0);
   const rawShardTotal = options.shardTotal !== undefined
     ? shardTotal
@@ -213,6 +220,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
         RETURNING id;
       `;
       runRowId = insertedRun?.id ? Number(insertedRun.id) : null;
+      if (runRowId !== null) invalidateNewbornRunCache(runRowId, wid);
     } catch (err) {
       console.error('[newborn/harvester] Failed to insert newborn_runs row:', redactSecrets(err?.message || String(err)));
       throw err;
@@ -229,10 +237,13 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     budgetExceeded: false, partialTimeout: false, hydrationRateLimitedGlobal: false,
     dbPreHydratedCount: 0, dismissedSkippedCount: 0, alreadyKnownSkippedCount: 0, snowballHopsExecuted: 0
   };
-  let lastDbProgressWriteMs = 0;
-  let lastDbProgressStage = null;
+  const ownsInMemoryProgress = isLocalNonShard && runRowId !== null && !inMemoryRunProgressCache.has(runRowId);
+  const wallClockNow = typeof options.wallClockNow === 'function' ? options.wallClockNow : Date.now;
+  let lastDbProgressWriteMs = isRemoteFleetRun ? 0 : wallClockNow();
+  let lastDbProgressStage = existingRunId !== null ? 'queued' : 'harvesting';
+  let lastDbProgressPct = existingRunId !== null ? 5 : 10;
 
-  const reportProgress = async (stage, detail, pct, counters = null, { forceDbWrite = false } = {}) => {
+  const reportProgress = async (stage, detail, pct, counters = null) => {
     const clampedPct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
     if (counters && typeof counters === 'object') {
       if (counters.scrolled_pins !== undefined) funnel.scrolled_pins = Number(counters.scrolled_pins) || 0;
@@ -240,31 +251,65 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
       if (counters.hydrated_pins !== undefined) funnel.hydrated_pins = Number(counters.hydrated_pins) || 0;
       if (counters.verified_winners !== undefined) funnel.verified_winners = Number(counters.verified_winners) || 0;
     }
+    if (isLocalNonShard && runRowId !== null && (ownsInMemoryProgress || typeof onProgress !== 'function')) {
+      setInMemoryRunProgress(runRowId, {
+        id: runRowId,
+        workspace_id: wid,
+        run_type: runType,
+        execution_mode: 'direct',
+        status: 'running',
+        progress_stage: stage,
+        progress_detail: detail,
+        progress_pct: clampedPct,
+        cookie_mode: router.effectiveMode,
+        ...(counters?.candidates_discovered !== undefined ? { candidates_discovered: counters.candidates_discovered } : {}),
+        ...(counters?.candidates_qualified !== undefined ? { candidates_qualified: counters.candidates_qualified } : {}),
+        ...(counters?.golden_pins_count !== undefined ? { golden_pins_count: counters.golden_pins_count } : {}),
+        telemetry: { funnel: { ...funnel }, ...(state.runIdeaPage ? { idea_page: state.runIdeaPage } : {}) }
+      });
+    }
     if (typeof onProgress === 'function') {
       try {
         onProgress({ stage, detail, pct: clampedPct, counters, funnel: { ...funnel }, idea_page: state.runIdeaPage, cookie_mode: router.effectiveMode });
       } catch (_) {}
     }
     if (sql && typeof sql === 'function' && runRowId !== null && !isShardMode) {
-      const nowTick = Date.now();
+      const nowTick = wallClockNow();
       const isTerminal = stage === 'completed' || stage === 'partial' || stage === 'partial_rate_limited' || stage === 'cancelled' || stage === 'failed';
-      if (!forceDbWrite && stage === lastDbProgressStage && !isTerminal && (nowTick - lastDbProgressWriteMs) < 2500) return;
-      lastDbProgressWriteMs = nowTick;
+      if (isTerminal) return;
+      const stageChanged = stage !== lastDbProgressStage;
+      if (isRemoteFleetRun) {
+        const pctDelta = Math.abs(clampedPct - lastDbProgressPct);
+        const intervalElapsed = lastDbProgressWriteMs === 0 || (nowTick - lastDbProgressWriteMs) >= REMOTE_FLEET_CHECKPOINT_INTERVAL_MS;
+        if (!intervalElapsed || (!stageChanged && pctDelta < REMOTE_FLEET_CHECKPOINT_PCT_DELTA)) return;
+      } else {
+        const isPreFinalize = stage === 'persisting';
+        if (isPreFinalize || !stageChanged || (nowTick - lastDbProgressWriteMs) < DB_STAGE_CHECKPOINT_INTERVAL_MS) return;
+      }
+      lastDbProgressWriteMs = nowTick || 1;
       lastDbProgressStage = stage;
+      lastDbProgressPct = clampedPct;
       const liveTelemetryPatch = { funnel: { ...funnel }, ...(state.runIdeaPage ? { idea_page: state.runIdeaPage } : {}) };
+      const progressGuardSql = isRemoteFleetRun
+        ? sql`AND (progress_stage IS DISTINCT FROM ${stage} OR progress_pct IS DISTINCT FROM ${clampedPct})`
+        : sql`AND progress_stage IS DISTINCT FROM ${stage}`;
       await sql`
         UPDATE newborn_runs
         SET
+          status = CASE WHEN status = 'queued' AND cancel_requested_at IS NULL THEN 'running' ELSE status END,
           progress_stage = ${stage}, progress_detail = ${detail}, progress_pct = ${clampedPct}, cookie_mode = ${router.effectiveMode},
           candidates_discovered = COALESCE(${counters?.candidates_discovered ?? funnel.scrolled_pins}::int, candidates_discovered),
           candidates_qualified = COALESCE(${counters?.candidates_qualified ?? null}::int, candidates_qualified),
           golden_pins_count = COALESCE(${counters?.golden_pins_count ?? null}::int, golden_pins_count),
           telemetry = COALESCE(telemetry, '{}'::jsonb) || ${jsonbParam(sql, liveTelemetryPatch)}
-        WHERE id = ${runRowId};
+        WHERE id = ${runRowId}
+          AND status IN ('queued', 'running')
+          ${progressGuardSql};
       `.catch((err) => {
         console.error('[newborn/harvester] reportProgress DB update error:', redactSecrets(err?.message || String(err)));
         throw err;
       });
+      invalidateNewbornRunCache(runRowId, wid);
     }
   };
 
@@ -279,7 +324,6 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   const hasExplicitIntent = hasExplicitSeeds || Boolean(surfacesCfg.home_feed?.enabled);
   const chunkSize = resolveChunkSize(options, effectiveEnv);
   const maxWallClockMs = resolveWorkerWallClockBudgetMs(options, effectiveEnv);
-  const wallClockNow = typeof options.wallClockNow === 'function' ? options.wallClockNow : Date.now;
   const explicitDeadlineMs = Number(options.deadlineMs);
   const deadlineMs = (Number.isFinite(explicitDeadlineMs) && explicitDeadlineMs > 0)
     ? explicitDeadlineMs
@@ -323,9 +367,12 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
       alreadyPersisted: true, persistedSummary, onProgress, onAutoPromotePins
     });
   } catch (err) {
-    await recordHarvestPipelineFailure(err, { sql, runRowId, isShardMode, numericShardIndex, numericShardTotal, signal, surfacesExecuted, router, funnel });
+    await recordHarvestPipelineFailure(err, { sql, wid, runRowId, isShardMode, numericShardIndex, numericShardTotal, signal, surfacesExecuted, router, funnel });
     throw err;
   } finally {
+    if ((ownsInMemoryProgress || (isLocalNonShard && typeof onProgress !== 'function')) && runRowId !== null) {
+      inMemoryRunProgressCache.delete(runRowId);
+    }
     await router.flushTelemetry().catch((flushErr) => {
       if (isFatalPgSqlError(flushErr)) throw flushErr;
     });

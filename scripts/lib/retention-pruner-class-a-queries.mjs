@@ -285,10 +285,11 @@ export function deleteDisplacedGuestUnresolvedBatch(
 }
 
 /**
- * Class A unconditional 30-day TTL pruner for inactive `keyword_serp_promoted_pins` rows.
- * Leads every per-workspace probe with `kspp.workspace_id = w.id` (`WS1 === WSN`) so PG16
- * hits partial index `idx_kspp_inactive_retention (workspace_id, last_seen_at)
- * WHERE is_active_latest = FALSE` directly with zero full-table scans (`last_seen_at` is `TIMESTAMPTZ`).
+ * Class A unconditional 30-day TTL pruner for `keyword_serp_promoted_pins` rows via a
+ * disjoint 2-branch `UNION ALL`:
+ * - Branch 1: `is_active_latest = FALSE` rows past TTL (hits `idx_kspp_inactive_retention`).
+ * - Branch 2: legacy/orphaned `is_active_latest = TRUE` rows past TTL under workspaces with
+ *   `capture_promoted_ads = FALSE` (closes the disabled-capture retention leak).
  */
 export function deleteInactivePromotedPinsBatch(
   sql,
@@ -301,26 +302,57 @@ export function deleteInactivePromotedPinsBatch(
     return sql`
       SELECT COALESCE(SUM(d.cnt), 0)::int AS cnt
       FROM ${wsDriverSql} w
+      LEFT JOIN workspace_settings ws ON ws.workspace_id = w.id
       JOIN LATERAL (
         SELECT COUNT(*)::int AS cnt
-        FROM keyword_serp_promoted_pins kspp
-        WHERE kspp.workspace_id = w.id
-          AND kspp.is_active_latest = FALSE
-          AND kspp.last_seen_at < NOW() - (${days}::int * INTERVAL '1 day')
+        FROM (
+          (
+            SELECT 1
+            FROM keyword_serp_promoted_pins kspp
+            WHERE kspp.workspace_id = w.id
+              AND kspp.is_active_latest = FALSE
+              AND kspp.last_seen_at < NOW() - (${days}::int * INTERVAL '1 day')
+          )
+          UNION ALL
+          (
+            SELECT 1
+            FROM keyword_serp_promoted_pins kspp
+            WHERE kspp.workspace_id = w.id
+              AND kspp.is_active_latest = TRUE
+              AND COALESCE(ws.capture_promoted_ads, FALSE) = FALSE
+              AND kspp.last_seen_at < NOW() - (${days}::int * INTERVAL '1 day')
+          )
+        ) u
       ) d ON TRUE;
     `;
   }
   return sql`
     WITH doomed AS (
-      SELECT d.workspace_id, d.keyword_id, d.ad_identity_key
+      SELECT d.workspace_id, d.keyword_id, d.ad_identity_key,
+             COALESCE(ws.capture_promoted_ads, FALSE) = FALSE AS capture_off
       FROM ${wsDriverSql} w
+      LEFT JOIN workspace_settings ws ON ws.workspace_id = w.id
       JOIN LATERAL (
-        SELECT kspp.workspace_id, kspp.keyword_id, kspp.ad_identity_key
-        FROM keyword_serp_promoted_pins kspp
-        WHERE kspp.workspace_id = w.id
-          AND kspp.is_active_latest = FALSE
-          AND kspp.last_seen_at < NOW() - (${days}::int * INTERVAL '1 day')
-        ORDER BY kspp.last_seen_at ASC
+        (
+          SELECT kspp.workspace_id, kspp.keyword_id, kspp.ad_identity_key
+          FROM keyword_serp_promoted_pins kspp
+          WHERE kspp.workspace_id = w.id
+            AND kspp.is_active_latest = FALSE
+            AND kspp.last_seen_at < NOW() - (${days}::int * INTERVAL '1 day')
+          ORDER BY kspp.last_seen_at ASC
+          LIMIT ${lim}
+        )
+        UNION ALL
+        (
+          SELECT kspp.workspace_id, kspp.keyword_id, kspp.ad_identity_key
+          FROM keyword_serp_promoted_pins kspp
+          WHERE kspp.workspace_id = w.id
+            AND kspp.is_active_latest = TRUE
+            AND COALESCE(ws.capture_promoted_ads, FALSE) = FALSE
+            AND kspp.last_seen_at < NOW() - (${days}::int * INTERVAL '1 day')
+          ORDER BY kspp.last_seen_at ASC
+          LIMIT ${lim}
+        )
         LIMIT ${lim}
       ) d ON TRUE
       LIMIT ${lim}
@@ -330,7 +362,7 @@ export function deleteInactivePromotedPinsBatch(
     WHERE target.workspace_id = d.workspace_id
       AND target.keyword_id = d.keyword_id
       AND target.ad_identity_key = d.ad_identity_key
-      AND target.is_active_latest = FALSE
+      AND (target.is_active_latest = FALSE OR d.capture_off)
       AND target.last_seen_at < NOW() - (${days}::int * INTERVAL '1 day')
     RETURNING target.ad_identity_key;
   `;

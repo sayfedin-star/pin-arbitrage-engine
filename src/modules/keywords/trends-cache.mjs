@@ -212,13 +212,6 @@ export async function setTrendsCacheEntry(sql, {
   }
 }
 
-export async function purgeExpiredTrendsCache(sql) {
-  if (typeof sql !== 'function') return 0;
-  const deleted = await sql`DELETE FROM trends_cache WHERE expires_at <= NOW() RETURNING cache_kind;`;
-  trendsDbMemoryCache.clear();
-  return Array.isArray(deleted) ? deleted.length : 0;
-}
-
 function deterministicJitterFactor(seed) {
   const str = String(seed || '');
   let h = 2166136261;

@@ -39,8 +39,12 @@ import {
   toSafePgIsoTimestamp
 } from '../../domain/pg-payload-guards.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
+import {
+  extractCanonicalDomainOfficialUsername,
+  buildGuardedQuickPeekMetadataOnConflictSql
+} from '../pins/repository-upsert-meta-sql.mjs';
 import { removeCreatorTrackedPins } from './tracked-pins-repo.mjs';
-import { mapEnrollmentBadge } from './tracked-pins-repo-sql.mjs';
+import { buildWctpOnConflictUpsertSql, mapEnrollmentBadge } from './tracked-pins-repo-sql.mjs';
 
 function makeErr(status, code, message) {
   const err = new Error(message);
@@ -258,7 +262,7 @@ export async function handleQuickPeekPinTrack(
     }
   }
 
-  await runInTx(sql, async (tx) => {
+  const wctpRows = await runInTx(sql, async (tx) => {
     if (livePin) {
       const destUrl = sanitizeDestinationUrl(toSafePrimitiveString(livePin.destination_url || livePin.link)) || '';
       const rawCleanDom = normalizeExternalDomain(toSafePrimitiveString(livePin.domain || destUrl)) || null;
@@ -281,6 +285,7 @@ export async function handleQuickPeekPinTrack(
       const safeCreatorUser = clampPgVarchar(nativeUser || pinnerUser || creatorHandle, 128, { trim: true });
       const safePinnerUser = clampPgVarchar(pinnerUser || creatorHandle, 128, { trim: true });
       const safeOriginUser = nativeUser ? (clampPgVarchar(nativeUser, 128, { trim: true }) || null) : null;
+      const safeOfficialUser = extractCanonicalDomainOfficialUsername(livePin.domain_official_user);
       const safeBoardId = clampPgVarchar(toSafePrimitiveString(livePin.board?.id ?? livePin.board_id), 64, { trim: true }) || null;
       const safeDominantColor = clampPgVarchar(toSafePrimitiveString(livePin.dominant_color), 32, { trim: true }) || '#888888';
       const metaObj = {
@@ -290,6 +295,7 @@ export async function handleQuickPeekPinTrack(
         ...(livePin.native_creator ? { native_creator: livePin.native_creator } : {}),
         ...(livePin.domain_official_user ? { domain_official_user: livePin.domain_official_user } : {})
       };
+      const guardedMetaSql = buildGuardedQuickPeekMetadataOnConflictSql(tx);
 
       await tx`
         INSERT INTO public.universal_master_pins (
@@ -298,37 +304,23 @@ export async function handleQuickPeekPinTrack(
           title, description, domain, clean_domain, destination_url, is_linkless,
           image_url, dominant_color, created_at_pinterest,
           first_discovered_pillar, save_count, repin_count, comment_count,
-          is_hydrated, metadata, last_scraped_at, updated_at
+          is_hydrated, metadata, last_scraped_at, updated_at, domain_official_username
         ) VALUES (
-          ${cleanPinId},
-          ${safeCreatorUser},
-          ${safePinnerUser},
-          ${safeOriginUser},
-          ${safeBoardId},
-          ${decodeHtmlEntities(toSafePrimitiveString(livePin.board?.name)).trim()},
+          ${cleanPinId}, ${safeCreatorUser}, ${safePinnerUser}, ${safeOriginUser},
+          ${safeBoardId}, ${decodeHtmlEntities(toSafePrimitiveString(livePin.board?.name)).trim()},
           ${sanitizeHttpUrl(toSafePrimitiveString(livePin.board?.url), { allowRelative: true }) || null},
           ${decodeHtmlEntities(toSafePrimitiveString(livePin.title)).trim()},
           ${decodeHtmlEntities(toSafePrimitiveString(livePin.description)).trim()},
-          ${cleanDom || ''},
-          ${cleanDom},
-          ${destUrl},
-          ${isLinkless},
-          ${imageUrl},
-          ${safeDominantColor},
-          ${createdAt}::timestamptz,
-          'creator',
-          ${saveCount}::bigint,
-          ${repinCount}::bigint,
-          ${commentCount}::int,
-          ${isHydrated},
-          ${jsonbParam(tx, metaObj)},
-          NOW(),
-          NOW()
+          ${cleanDom || ''}, ${cleanDom}, ${destUrl}, ${isLinkless},
+          ${imageUrl}, ${safeDominantColor}, ${createdAt}::timestamptz,
+          'creator', ${saveCount}::bigint, ${repinCount}::bigint, ${commentCount}::int,
+          ${isHydrated}, ${jsonbParam(tx, metaObj)}, NOW(), NOW(), ${safeOfficialUser}
         )
         ON CONFLICT (pin_id) DO UPDATE SET
           creator_username = COALESCE(NULLIF(public.universal_master_pins.creator_username, ''), EXCLUDED.creator_username),
           pinner_username = COALESCE(NULLIF(public.universal_master_pins.pinner_username, ''), EXCLUDED.pinner_username),
           origin_creator_username = COALESCE(public.universal_master_pins.origin_creator_username, EXCLUDED.origin_creator_username),
+          domain_official_username = COALESCE(NULLIF(EXCLUDED.domain_official_username, ''), public.universal_master_pins.domain_official_username),
           title = COALESCE(NULLIF(public.universal_master_pins.title, ''), EXCLUDED.title),
           image_url = COALESCE(NULLIF(public.universal_master_pins.image_url, ''), EXCLUDED.image_url),
           destination_url = COALESCE(NULLIF(public.universal_master_pins.destination_url, ''), EXCLUDED.destination_url),
@@ -340,23 +332,34 @@ export async function handleQuickPeekPinTrack(
             (COALESCE(public.universal_master_pins.is_hydrated, FALSE) AND public.universal_master_pins.save_count IS NOT NULL)
             OR (COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL)
           ),
-          metadata = (COALESCE(public.universal_master_pins.metadata, '{}'::jsonb) || EXCLUDED.metadata)
-            - CASE WHEN COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL THEN 'hydration_attempted_utc' ELSE '' END,
+          metadata = ${guardedMetaSql},
           last_scraped_at = NOW(),
-          updated_at = NOW();
+          updated_at = NOW()
+        WHERE (
+          (NULLIF(public.universal_master_pins.creator_username, '') IS NULL AND NULLIF(EXCLUDED.creator_username, '') IS NOT NULL)
+          OR (NULLIF(public.universal_master_pins.pinner_username, '') IS NULL AND NULLIF(EXCLUDED.pinner_username, '') IS NOT NULL)
+          OR (public.universal_master_pins.origin_creator_username IS NULL AND EXCLUDED.origin_creator_username IS NOT NULL)
+          OR (NULLIF(EXCLUDED.domain_official_username, '') IS NOT NULL AND EXCLUDED.domain_official_username IS DISTINCT FROM public.universal_master_pins.domain_official_username)
+          OR (NULLIF(public.universal_master_pins.title, '') IS NULL AND NULLIF(EXCLUDED.title, '') IS NOT NULL)
+          OR (NULLIF(public.universal_master_pins.image_url, '') IS NULL AND NULLIF(EXCLUDED.image_url, '') IS NOT NULL)
+          OR (NULLIF(public.universal_master_pins.destination_url, '') IS NULL AND NULLIF(EXCLUDED.destination_url, '') IS NOT NULL)
+          OR (public.universal_master_pins.created_at_pinterest IS NULL AND EXCLUDED.created_at_pinterest IS NOT NULL)
+          OR (EXCLUDED.save_count IS NOT NULL AND EXCLUDED.save_count IS DISTINCT FROM public.universal_master_pins.save_count)
+          OR (EXCLUDED.repin_count IS NOT NULL AND EXCLUDED.repin_count IS DISTINCT FROM public.universal_master_pins.repin_count)
+          OR (EXCLUDED.comment_count IS NOT NULL AND EXCLUDED.comment_count IS DISTINCT FROM public.universal_master_pins.comment_count)
+          OR (COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL AND COALESCE(public.universal_master_pins.is_hydrated, FALSE) = FALSE)
+          OR (EXCLUDED.metadata <> '{}'::jsonb AND (COALESCE(public.universal_master_pins.metadata, '{}'::jsonb) || EXCLUDED.metadata) IS DISTINCT FROM public.universal_master_pins.metadata)
+          OR public.universal_master_pins.last_scraped_at IS NULL
+          OR public.universal_master_pins.last_scraped_at <= NOW() - INTERVAL '15 minutes'
+        );
       `;
 
       await tx`
         INSERT INTO public.pins_daily_metrics (
           pin_id, recorded_date, is_hydrated, save_count, repin_count, comment_count, updated_at
         ) VALUES (
-          ${cleanPinId},
-          (NOW() AT TIME ZONE 'UTC')::date,
-          ${isHydrated},
-          ${saveCount}::bigint,
-          ${repinCount}::bigint,
-          ${commentCount}::int,
-          NOW()
+          ${cleanPinId}, (NOW() AT TIME ZONE 'UTC')::date, ${isHydrated},
+          ${saveCount}::bigint, ${repinCount}::bigint, ${commentCount}::int, NOW()
         )
         ON CONFLICT (pin_id, recorded_date) DO UPDATE SET
           is_hydrated = (
@@ -370,34 +373,29 @@ export async function handleQuickPeekPinTrack(
       `;
     }
 
-    await tx`
+    return await tx`
       INSERT INTO public.workspace_creator_tracked_pins (
         workspace_id, competitor_id, pin_id, enrollment_source,
         source_folder_id, is_active, enrolled_at, updated_at
       ) VALUES (
-        ${wid}::integer,
-        ${cid}::integer,
-        ${cleanPinId},
-        'manual_filter'::varchar(24),
-        ${folderId}::integer,
-        TRUE,
-        NOW(),
-        NOW()
+        ${wid}::integer, ${cid}::integer, ${cleanPinId},
+        'manual_filter'::varchar(24), ${folderId}::integer, TRUE, NOW(), NOW()
       )
-      ON CONFLICT (workspace_id, competitor_id, pin_id) DO UPDATE SET
-        is_active = TRUE,
-        enrollment_source = 'manual_filter',
-        source_folder_id = COALESCE(EXCLUDED.source_folder_id, public.workspace_creator_tracked_pins.source_folder_id),
-        updated_at = NOW();
+      ${buildWctpOnConflictUpsertSql(tx, { mode: 'manual' })}
+      RETURNING pin_id;
     `;
   });
+
+  const enrolledPinIds = Array.isArray(wctpRows)
+    ? wctpRows.map((r) => String(r?.pin_id || '')).filter(Boolean)
+    : [];
 
   return {
     mode: 'quick_peek_pin',
     competitor_id: cid,
-    enrolled_count: 1,
+    enrolled_count: enrolledPinIds.length,
     pin_id: cleanPinId,
-    pin_ids: [cleanPinId],
+    pin_ids: enrolledPinIds,
     in_workspace_db: true,
     is_tracked_daily: true,
     enrollment_source: 'manual_filter',

@@ -86,9 +86,13 @@ describe('155.1 — P1-13 / P1-09: VARCHAR(N) Clamps & website_url Sanitization'
   });
 
   it('clamps quick-peek-track VARCHAR(64)/VARCHAR(32), BIGINT/INT4 metrics & timestamps cleanly', async () => {
-    const sql = createMockSql((q) => (/FROM public\.competitor_profiles cp/i.test(q)
-      ? [{ id: 19, username: 'decor_brand', website_url: 'https://decor.example.com', profile_status: 'active', deleted_at: null, metadata: {}, is_active_in_ws: true }]
-      : []));
+    const sql = createMockSql((q) => {
+      if (/FROM public\.competitor_profiles cp/i.test(q)) {
+        return [{ id: 19, username: 'decor_brand', website_url: 'https://decor.example.com', profile_status: 'active', deleted_at: null, metadata: {}, is_active_in_ws: true }];
+      }
+      if (/INSERT INTO public\.workspace_creator_tracked_pins/i.test(q)) return [{ pin_id: '1234567890123' }];
+      return [];
+    });
     const pinId = '1234567890123';
     const toxicPin = {
       pin_id: pinId, creator_username: 'decor_brand', pinner: { username: 'decor_brand' },

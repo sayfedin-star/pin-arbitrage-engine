@@ -269,7 +269,7 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
     assert.equal((await probeTaxonomyDue(tx, { workspaceId: wsTop.id })).has_due, false, 'P2-08: 0 workspace_creator_tracked_pins bleed in probeTaxonomyDue');
     assert.equal((await collectShardedGlobalDueTerms(tx, { mode: 'workspace_sync', workspaceId: wsTop.id, triggerSource: 'fanout' })).globalDueCount, 0);
 
-    await tx`INSERT INTO public.keyword_expansions (workspace_id, folder_id, seed_term, expanded_term, source_type) VALUES (${wsTop.id}, NULL, 'decor', 'ungrouped expansion alpha', 'seo_related_interest');`;
+    await tx`INSERT INTO public.keyword_expansions (workspace_id, folder_id, seed_term, expanded_term, interest_slug, source_type) VALUES (${wsTop.id}, NULL, 'decor', 'ungrouped expansion alpha', 'ungrouped-expansion-alpha', 'seo_related_interest');`;
     const scopesExp = await resolveHarvestScopes(tx, { mode: 'workspace_sync', workspaceId: wsTop.id });
     assert.ok(scopesExp.scopes.some((s) => s.kind === 'workspace_standalone'));
     assert.deepEqual((await collectShardedGlobalDueTerms(tx, { mode: 'workspace_sync', workspaceId: wsTop.id, triggerSource: 'fanout' })).shardDue.map((x) => x.slug), ['ungrouped-expansion-alpha']);
@@ -297,8 +297,8 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
       FROM generate_series(1, 2500) AS g;
     `;
     await tx`
-      INSERT INTO public.keyword_expansions (workspace_id, folder_id, seed_keyword_id, seed_term, expanded_term, source_type)
-      SELECT ${wsPerf.id}, ${fPerf.id}, ${kwPerf.id}, 'perf bulk query', 'perf expansion term ' || (g % 25), 'seo_related_interest'
+      INSERT INTO public.keyword_expansions (workspace_id, folder_id, seed_keyword_id, seed_term, expanded_term, interest_slug, source_type)
+      SELECT ${wsPerf.id}, ${fPerf.id}, ${kwPerf.id}, 'perf bulk query', 'perf expansion term ' || (g % 25), 'perf-expansion-term-' || (g % 25), 'seo_related_interest'
       FROM generate_series(1, 500) AS g
       ON CONFLICT DO NOTHING;
     `;

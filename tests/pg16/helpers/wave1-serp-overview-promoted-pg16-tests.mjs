@@ -77,7 +77,9 @@ function collectPlanDiagnostics(root) {
 }
 
 async function proveMigration011AndBackfill(sql) {
-  assert.equal(CANONICAL_V6_MIGRATIONS.length, 12);
+  assert.ok(CANONICAL_V6_MIGRATIONS.length >= 12);
+  const expectedMigs = CANONICAL_V6_MIGRATIONS.length;
+  assert.deepEqual(CANONICAL_V6_MIGRATIONS.find((m) => m.version === '011'), { version: '011', name: 'serp_hysteresis_and_promoted_toggle' });
   const suf = Date.now().toString(36);
   const wid = await createWs(sql, `m011-${suf}`);
   const [kwMapped, kwKeep, kwUnmapped] = [`w1 mapped ${suf}`, `w1 keep ${suf}`, `w1 unmapped ${suf}`];
@@ -105,7 +107,7 @@ async function proveMigration011AndBackfill(sql) {
       await runMigrations({ sqlClient: sql, force: true }),
       await runMigrations({ sqlClient: sql })
     ];
-    assert.deepEqual([f1.applied, f2.applied, noop.applied, noop.skipped], [12, 12, 0, 12]);
+    assert.deepEqual([f1.applied, f2.applied, noop.applied, noop.skipped], [expectedMigs, expectedMigs, 0, expectedMigs]);
 
     const afterTk = await sql`
       SELECT id, interest_id, search_volume, seo_breadcrumbs, taxonomy_checked_at

@@ -54,7 +54,7 @@ function pinRowAttributesHandle(row, cleanHandle) {
     meta?.pinner?.username,
     meta?.native_creator?.username,
     meta?.origin_pinner?.username,
-    ...(allowOfficialUser ? [row.meta_official, meta?.domain_official_user?.username, official?.username] : [])
+    ...(allowOfficialUser ? [row.domain_official_username, row.meta_official, meta?.domain_official_user?.username, official?.username] : [])
   ];
   for (const c of candidates) {
     if (normalizePinterestUsername(c) === cleanHandle) return true;
@@ -153,6 +153,7 @@ async function step2CheckPinContext(sql, wid, cleanHandle, cleanPinId, getWsDoma
       ump.creator_username,
       ump.pinner_username,
       ump.origin_creator_username,
+      ump.domain_official_username,
       ump.clean_domain,
       ump.metadata
     FROM universal_master_pins ump
@@ -203,10 +204,10 @@ async function step3CheckDomainContext(sql, wid, cleanHandle, cleanDomain, getWs
       ump.creator_username,
       ump.pinner_username,
       ump.origin_creator_username,
+      ump.domain_official_username,
       ump.metadata->'pinner'->>'username' AS meta_pinner,
       ump.metadata->'native_creator'->>'username' AS meta_native,
-      ump.metadata->'origin_pinner'->>'username' AS meta_origin,
-      ump.metadata->'domain_official_user'->>'username' AS meta_official
+      ump.metadata->'origin_pinner'->>'username' AS meta_origin
     FROM universal_master_pins ump
     WHERE ump.clean_domain IS NOT NULL
       AND ump.clean_domain <> ''

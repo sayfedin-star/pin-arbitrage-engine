@@ -5,9 +5,6 @@
  * + Executive Telemetry Summary (`<= 380 LOC`).
  */
 
-import { sanitizeForJsonb } from '../../src/utils.mjs';
-import { jsonbParam } from '../../src/db/client.mjs';
-import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
 import { runNewbornDiscovery } from '../../src/modules/newborn/harvester.mjs';
 import { getNewbornOverview } from '../../src/modules/newborn/queries.mjs';
@@ -37,43 +34,15 @@ import {
   consolidateNewbornDbRun,
   buildNewbornTelemetryMarkdown
 } from './newborn-fleet-consolidate-helpers.mjs';
+import {
+  resolveDbRunWorkerSkip,
+  persistShardPartialTimeoutFallback
+} from './newborn-fleet-worker-helpers.mjs';
 
 function resolveRawWorkspaceInput(parsedArgs, env) {
   return parsedArgs?.workspaceId !== undefined
     ? parsedArgs.workspaceId
     : [env?.NEWBORN_WORKSPACE_ID, env?.WORKSPACE_ID].find((v) => v !== undefined && v !== null && String(v).trim() !== '');
-}
-
-async function persistShardPartialTimeoutFallback(sql, {
-  runRowId, workerIndex, workerTotal, keywordsTotal, keywordsCompleted, keywordsRemaining, nowMs
-}) {
-  const shardKey = String(workerIndex);
-  const shardSummary = sanitizeForJsonb({
-    shard_index: workerIndex,
-    shard_total: workerTotal,
-    status: 'partial_timeout',
-    stop_reason: 'worker_wall_clock_budget',
-    partial_timeout: true,
-    keywords_count: keywordsTotal,
-    keywords_completed: keywordsCompleted,
-    keywords_remaining: keywordsRemaining,
-    completed_at: new Date(nowMs).toISOString()
-  });
-  await sql`
-    UPDATE newborn_runs
-    SET
-      status = CASE WHEN status = 'queued' THEN 'running' ELSE status END,
-      shards_completed = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial', 'partial_rate_limited', 'partial_timeout', 'cancelled') THEN shards_completed ELSE shards_completed + 1 END,
-      shards_failed = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') = 'failed' THEN GREATEST(0, shards_failed - 1) ELSE shards_failed END,
-      progress_stage = CASE WHEN cancel_requested_at IS NOT NULL OR status = 'cancelled' THEN 'cancelled' ELSE 'running' END,
-      progress_detail = ${`Fleet shard ${workerIndex + 1}/${workerTotal} paused at wall-clock budget (${keywordsCompleted}/${keywordsTotal} kw).`},
-      progress_pct = LEAST(95, ROUND(((CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial', 'partial_rate_limited', 'partial_timeout', 'cancelled') THEN shards_completed ELSE shards_completed + 1 END)::numeric / GREATEST(1, shards_total)) * 90)),
-      telemetry = jsonb_set(jsonb_set(COALESCE(telemetry, '{}'::jsonb), '{shards}', COALESCE(telemetry->'shards', '{}'::jsonb), true), ARRAY['shards', ${shardKey}], ${jsonbParam(sql, shardSummary)}, true)
-    WHERE id = ${runRowId};
-  `.catch((dbErr) => {
-    console.error('[newborn-fleet-worker] Failed to persist shard partial_timeout telemetry:', redactSecrets(dbErr?.message || String(dbErr)));
-    throw dbErr;
-  });
 }
 
 async function runShardedOrDirectDiscovery(sql, {
@@ -221,6 +190,7 @@ async function runShardedOrDirectDiscovery(sql, {
       if (existingRunId && sql && typeof sql === 'function' && !res?.shard_telemetry_persisted) {
         await persistShardPartialTimeoutFallback(sql, {
           runRowId: existingRunId,
+          workspaceId,
           workerIndex,
           workerTotal,
           keywordsTotal,
@@ -244,6 +214,8 @@ async function runShardedOrDirectDiscovery(sql, {
 
   return await runNewbornDiscovery(sql, {
     ...commonOpts,
+    runType,
+    shardMode: false,
     seedQueries: keywords,
     seedPinIds,
     seedBoards
@@ -286,14 +258,16 @@ export async function runNewbornFleetWorker({
       WHERE id = ${runId}
       LIMIT 1;
     `;
-    if (!runRow) return { ok: true, skipped: true, reason: 'run_not_found', run_id: runId };
-    if (runRow.cancel_requested_at || runRow.status === 'cancelled') {
-      return { ok: true, skipped: true, reason: 'cancelled', run_id: runId };
-    }
+    const preSkip = resolveDbRunWorkerSkip(runRow, { runId });
+    if (preSkip) return preSkip;
     const resolvedWorkspaceId = toPositiveIntOrNull(runRow.workspace_id);
     if (resolvedWorkspaceId === null) {
       throw new RangeError(`db_run #${runId} has missing/invalid workspace_id; refusing to default to workspace 1.`);
     }
+    const effectiveTotal = Math.max(1, Number(workerTotal) || Number(runRow.shards_total) || 1);
+    const effectiveIndex = Math.max(0, Math.min(effectiveTotal - 1, Number(workerIndex) || 0));
+    const shardSkip = resolveDbRunWorkerSkip(runRow, { runId, workerIndex: effectiveIndex });
+    if (shardSkip) return shardSkip;
     if (runRow.folder_id && await isNewbornCampaignBlocked(sql, runRow.folder_id)) {
       return { ok: true, skipped: true, reason: 'folder_paused_or_blocked', run_id: runId, folder_id: Number(runRow.folder_id) };
     }
@@ -316,8 +290,6 @@ export async function runNewbornFleetWorker({
     const snapshot = isPlainObject(runRow.config_snapshot) ? runRow.config_snapshot : {};
     const snapshotStrategy = snapshot?.shard_plan?.strategy || null;
     const isResumedRun = Number(runRow.telemetry?.resume_attempt || 0) > 0 || snapshotStrategy === 'work_items_resumed';
-    const effectiveTotal = Math.max(1, Number(workerTotal) || Number(runRow.shards_total) || 1);
-    const effectiveIndex = Math.max(0, Math.min(effectiveTotal - 1, Number(workerIndex) || 0));
 
     return await runShardedOrDirectDiscovery(sql, {
       workspaceId: resolvedWorkspaceId,

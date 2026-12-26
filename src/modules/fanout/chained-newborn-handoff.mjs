@@ -4,13 +4,14 @@
  * Pure Layer-4a leaf (`<= 300 NL`, 0 SCCs) handling atomic `waiting_for_serp -> queued`
  * Newborn Fleet handoff inside `executePostCrawlFanout` when SERP Stage 2 finishes for
  * a chained intake batch (`intake_batch_id`), plus overnight-deferral marking and Stage-7
- * tail draining. Imports ZERO modules from `src/modules/newborn/`.
+ * tail draining. Imports only the leaf `run-read-cache.mjs` invalidator from `src/modules/newborn/`.
  */
 
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { dispatchGitHubWorkflow } from '../../http/github-workflow.mjs';
+import { invalidateNewbornRunCache } from '../newborn/run-read-cache.mjs';
 
 const VALID_NEWBORN_TRIGGER_SOURCES = new Set(['manual', 'scheduled_rehunt', 'overnight_tail']);
 
@@ -51,6 +52,7 @@ export async function markChainedNewbornDeferredForOvernight({
     const runIds = (Array.isArray(rows) ? rows : [])
       .map((r) => Number(r?.id))
       .filter((id) => Number.isInteger(id) && id > 0);
+    if (runIds.length > 0) invalidateNewbornRunCache(runIds, wid);
     return { marked: runIds.length > 0, run_ids: runIds };
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
@@ -99,6 +101,7 @@ export async function handoffChainedNewbornRunIfWaiting({
     RETURNING id, workspace_id, folder_id, cluster_id, shards_total;
   `;
   const rows = Array.isArray(claimedRows) ? claimedRows.filter((r) => Number(r?.id) > 0) : [];
+  if (rows.length > 0) invalidateNewbornRunCache(rows.map((r) => Number(r.id)), wid);
   if (rows.length === 0) {
     const activeRows = await sql`
       SELECT id, workspace_id, folder_id, cluster_id, shards_total, status
@@ -192,6 +195,7 @@ export async function handoffChainedNewbornRunIfWaiting({
         if (isFatalPgSqlError(err)) throw err;
         console.warn(`[post-crawl-fanout] failed to mark chained run #${runId} failed:`, redactSecrets(err?.message || String(err)));
       });
+      invalidateNewbornRunCache(runId, wid);
       outcomes.push({
         dispatched: false,
         run_id: runId,

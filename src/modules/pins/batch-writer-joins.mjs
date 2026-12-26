@@ -1,11 +1,9 @@
 /**
  * src/modules/pins/batch-writer-joins.mjs
  *
- * Child FK join-table atomic upserts (`keyword_serp_positions` workspace-scoped Dual-SERP,
- * `keyword_serp_daily_history`, `competitor_board_pins`, and Atomic Same-Day Guest Promotion)
- * (`Layer 3`, `< 420 LOC`).
+ * Child FK join-table atomic upserts (`keyword_serp_positions`, `keyword_serp_daily_history`,
+ * `competitor_board_pins`, and Atomic Same-Day Guest Promotion; Layer 3, `<= 408 NL`).
  */
-
 import { jsonbParam } from '../../db/client.mjs';
 import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
 import { clampPgVarchar, clampPgSmallInt, clampPgInt4, clampPgBigInt, toSafePgDate, isValidNumericPinId } from '../../domain/pg-payload-guards.mjs';
@@ -13,15 +11,13 @@ import { executeFourTableGuestPromotionSql } from './batch-writer-promotion-sql.
 
 const toPosRank = (v) => (v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isInteger(Number(v)) && Number(v) >= 1 ? clampPgSmallInt(Number(v), { fallback: null, min: 1 }) : null);
 
-/**
- * Upserts workspace-scoped SERP positions (`keyword_serp_positions (workspace_id, keyword_id, pin_id)`)
- * maintaining Dual-SERP constraints and monotonic `best_auth_rank`/`best_guest_rank`.
- */
+/** Upserts workspace-scoped Dual-SERP `keyword_serp_positions` with monotonic best ranks. */
 export async function upsertSerpPositionsBatch(tx, serpRows) {
   const safeSerpRows = (Array.isArray(serpRows) ? serpRows : []).map((r) => ({
     ...r, rank_position: toPosRank(r?.rank_position), guest_rank_position: toPosRank(r?.guest_rank_position),
     last_known_rank: toPosRank(r?.last_known_rank), last_known_guest_rank: toPosRank(r?.last_known_guest_rank)
   }));
+  const hasGuestClaims = safeSerpRows.some((r) => !r?.is_displaced && r.guest_rank_position !== null && r.guest_rank_position >= 1);
   await tx`SET CONSTRAINTS uq_ksp_auth_rank, uq_ksp_guest_rank, uq_ksgu_guest_rank DEFERRED;`;
   await tx`
     WITH incoming AS (
@@ -97,10 +93,10 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
          OR rp.eff_last_known_rank >= 1
          OR rp.eff_last_known_guest_rank >= 1
     ),
-    claimed_auth AS (
+    claimed_auth AS MATERIALIZED (
       SELECT workspace_id, keyword_id, eff_rank AS slot_rank FROM prepared WHERE eff_rank IS NOT NULL
     ),
-    claimed_guest AS (
+    claimed_guest AS MATERIALIZED (
       SELECT workspace_id, keyword_id, eff_guest_rank AS slot_rank FROM prepared WHERE eff_guest_rank IS NOT NULL
     ),
     displaced_ksgu_occupants AS (
@@ -113,7 +109,9 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
       FROM (
         SELECT ksgu_occ.workspace_id, ksgu_occ.keyword_id, ksgu_occ.image_signature
         FROM keyword_serp_guest_unresolved ksgu_occ
-        WHERE ksgu_occ.guest_rank_position IS NOT NULL
+        WHERE ${hasGuestClaims}::boolean
+          AND (SELECT EXISTS (SELECT 1 FROM claimed_guest))
+          AND ksgu_occ.guest_rank_position IS NOT NULL
           AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = ksgu_occ.workspace_id AND cg.keyword_id = ksgu_occ.keyword_id AND cg.slot_rank = ksgu_occ.guest_rank_position)
         ORDER BY ksgu_occ.workspace_id ASC, ksgu_occ.keyword_id ASC, ksgu_occ.image_signature ASC
         FOR UPDATE OF ksgu_occ
@@ -137,13 +135,13 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
         SELECT
           ksp_occ.workspace_id, ksp_occ.keyword_id, ksp_occ.pin_id,
           (ksp_occ.rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_auth ca WHERE ca.workspace_id = ksp_occ.workspace_id AND ca.keyword_id = ksp_occ.keyword_id AND ca.slot_rank = ksp_occ.rank_position)) AS auth_collided,
-          (ksp_occ.guest_rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = ksp_occ.workspace_id AND cg.keyword_id = ksp_occ.keyword_id AND cg.slot_rank = ksp_occ.guest_rank_position)) AS guest_collided
+          (${hasGuestClaims}::boolean AND ksp_occ.guest_rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = ksp_occ.workspace_id AND cg.keyword_id = ksp_occ.keyword_id AND cg.slot_rank = ksp_occ.guest_rank_position)) AS guest_collided
         FROM keyword_serp_positions ksp_occ
         WHERE (SELECT COUNT(*) FROM displaced_ksgu_occupants) >= 0
           AND NOT EXISTS (SELECT 1 FROM prepared p_in WHERE p_in.workspace_id = ksp_occ.workspace_id AND p_in.keyword_id = ksp_occ.keyword_id AND p_in.pin_id = ksp_occ.pin_id)
           AND (
             (ksp_occ.rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_auth ca WHERE ca.workspace_id = ksp_occ.workspace_id AND ca.keyword_id = ksp_occ.keyword_id AND ca.slot_rank = ksp_occ.rank_position))
-            OR (ksp_occ.guest_rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = ksp_occ.workspace_id AND cg.keyword_id = ksp_occ.keyword_id AND cg.slot_rank = ksp_occ.guest_rank_position))
+            OR (${hasGuestClaims}::boolean AND ksp_occ.guest_rank_position IS NOT NULL AND EXISTS (SELECT 1 FROM claimed_guest cg WHERE cg.workspace_id = ksp_occ.workspace_id AND cg.keyword_id = ksp_occ.keyword_id AND cg.slot_rank = ksp_occ.guest_rank_position))
           )
         ORDER BY ksp_occ.workspace_id ASC, ksp_occ.keyword_id ASC, ksp_occ.pin_id ASC
         FOR UPDATE OF ksp_occ
@@ -313,11 +311,9 @@ export async function promoteUnresolvedGuestPinsBatch(tx, pins = [], options = {
     (a, b) => a.image_signature.localeCompare(b.image_signature) || a.pin_id.localeCompare(b.pin_id)
   );
   if (deduped.length === 0) return [];
-
   if (!options?.constraintsAlreadyDeferred) {
     await tx`SET CONSTRAINTS uq_ksp_auth_rank, uq_ksp_guest_rank, uq_ksgu_guest_rank DEFERRED;`;
   }
-
   const imageSigs = Array.from(new Set(deduped.map((d) => d.image_signature))).sort();
   const sigEntityKeys = imageSigs.map((s) => `sig:${s}`);
   const pinIds = Array.from(new Set(deduped.map((d) => d.pin_id))).sort();
@@ -335,7 +331,8 @@ export async function promoteUnresolvedGuestPinsBatch(tx, pins = [], options = {
       EXISTS (SELECT 1 FROM keyword_serp_daily_history h WHERE h.entity_key LIKE 'sig:%' AND h.entity_key = ANY(${sigEntityKeys}::text[]))
       OR EXISTS (SELECT 1 FROM keyword_serp_daily_history h WHERE h.image_signature IS NULL AND h.pin_id = ANY(${pinIds}::text[]))
       OR EXISTS (SELECT 1 FROM keyword_popular_pins_history kpph WHERE kpph.image_signature = ANY(${imageSigs}::text[]) AND (kpph.resolved_pin_id IS NULL OR NOT EXISTS (SELECT 1 FROM universal_master_pins ul WHERE ul.pin_id = kpph.resolved_pin_id AND ul.pin_status = 'live')))
-      OR EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp WHERE kspp.pin_id IS NULL AND kspp.image_signature = ANY(${imageSigs}::text[]))
+      OR (EXISTS (SELECT 1 FROM workspace_settings ws_prom WHERE ws_prom.capture_promoted_ads = TRUE)
+          AND EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp JOIN workspace_settings ws_prom ON ws_prom.workspace_id = kspp.workspace_id AND ws_prom.capture_promoted_ads = TRUE WHERE kspp.pin_id IS NULL AND kspp.image_signature = ANY(${imageSigs}::text[])))
     ) AS has_work
     WHERE NOT EXISTS (SELECT 1 FROM locked);
   `;
@@ -345,14 +342,10 @@ export async function promoteUnresolvedGuestPinsBatch(tx, pins = [], options = {
     .map((r) => ({ workspace_id: Number(r.workspace_id), keyword_id: Number(r.keyword_id), image_signature: String(r.image_signature || '').trim().toLowerCase() }))
     .filter((r) => Number.isInteger(r.workspace_id) && r.workspace_id > 0 && Number.isInteger(r.keyword_id) && r.keyword_id > 0 && IMAGE_SIG_RE.test(r.image_signature));
   if (lockedKeys.length === 0 && rowsArr.length > 0 && rowsArr.every((r) => r?.has_work === false)) return [];
-
   return await executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, imageSigs });
 }
 
-/**
- * Upserts Dual-SERP daily snapshots into `keyword_serp_daily_history`
- * using bare numeric `pin_id` (or `'sig:' || image_signature` for unresolved Guest).
- */
+/** Upserts Dual-SERP daily snapshots into `keyword_serp_daily_history` (`pin_id` or `'sig:' || image_signature`). */
 export async function upsertSerpDailyHistoryBatch(tx, rows = []) {
   if (typeof tx !== 'function' || !Array.isArray(rows) || rows.length === 0) return 0;
   const byKey = new Map();

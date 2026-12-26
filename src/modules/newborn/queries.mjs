@@ -26,7 +26,6 @@ import {
   sanitizeNewbornRunRow,
   assertRunInWorkspace,
   listNewbornRuns,
-  countNewbornRuns,
   deleteNewbornRun,
   deleteNewbornRunsBulk,
   clearFailedAndEmptyNewbornRuns
@@ -36,7 +35,6 @@ export {
   sanitizeNewbornRunRow,
   assertRunInWorkspace,
   listNewbornRuns,
-  countNewbornRuns,
   deleteNewbornRun,
   deleteNewbornRunsBulk,
   clearFailedAndEmptyNewbornRuns

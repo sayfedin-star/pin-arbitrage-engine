@@ -78,6 +78,7 @@ import { runWave2CampaignSsotPg16Tests } from './helpers/wave2-campaign-ssot-pg1
 import { runWave2RedteamPg16Tests } from './helpers/wave2-redteam-pg16-tests.mjs';
 import { runPrBAuthCapMig012Pg16Tests } from './helpers/pr-b-auth-cap-mig012-pg16-tests.mjs';
 import { runPr04HydrationVelocityScalePg16Tests } from './helpers/pr04-hydration-velocity-scale-pg16-tests.mjs';
+import { runMig013PerfStoragePg16Tests } from './helpers/mig013-perf-storage-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -86,7 +87,7 @@ if (!DATABASE_URL && REQUIRE_PG16) {
   throw new Error('PAE_REQUIRE_PG16=1 is set but DATABASE_URL is empty; refusing to skip PG16 integration suite.');
 }
 
-describe('PG16 Real-Database Integration (001..012 Canonical Schema & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
+describe('PG16 Real-Database Integration (001..013 Canonical Schema & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
   let sql;
 
   before(async () => {
@@ -335,5 +336,9 @@ describe('PG16 Real-Database Integration (001..012 Canonical Schema & Behavioral
 
   it('proves PR-04 Hydration, Nullability, Velocity & Multi-WS SSOT on real PG16: V-01/V-15 crossover isolation & 0-PDM base_pins EXPLAIN, V-22 rolling 7d/3d parity & 5d legacy zero-leak, V-20 paged_tracked & V-21/P2 #8 domain EXPLAIN locks, V-03 DORMANT, V-17 minSaves=0, and V-05..V-08/P2 #9 3-state hydration & C8 stamping', async () => {
     await runPr04HydrationVelocityScalePg16Tests(sql);
+  });
+
+  it('proves PR-05 Migration 013 Storage, TOAST Autovacuum, Hot Indexes & E2E Outcomes on real PG16: double --force replay, 7 drops / 10 creates, domain_official_username + interest_slug + promoted backfills, pg_stat_statements guard, warmed EXPLAIN index locks, 0 TOAST rewrite, A2/A3, promoted unsticking & wctp distinctness guard', async () => {
+    await runMig013PerfStoragePg16Tests(sql);
   });
 });

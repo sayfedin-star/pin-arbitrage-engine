@@ -39,7 +39,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
   const rows = await sql`
     WITH pin_row AS (
       SELECT
-        pin_id, creator_username, pinner_username, origin_creator_username,
+        pin_id, creator_username, pinner_username, origin_creator_username, domain_official_username,
         board_id, board_name, board_slug, board_url, board_order_modified_at,
         title, domain, clean_domain, destination_url, is_linkless,
         image_url, description, alt_text, dominant_color, visual_annotations, created_at_pinterest,
@@ -250,7 +250,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
      AND tc_wdo.expires_at > NOW()
     LEFT JOIN LATERAL (
       SELECT
-        NULLIF(BTRIM(pr.metadata->'domain_official_user'->>'username'), '') AS meta_handle,
+        NULLIF(BTRIM(pr.domain_official_username), '') AS meta_handle,
         NULLIF(BTRIM(CASE
           WHEN ph.clean_domain_lower IS NOT NULL
            AND jsonb_typeof(tc_wdo.payload->'by_domain'->ph.clean_domain_lower) = 'object'

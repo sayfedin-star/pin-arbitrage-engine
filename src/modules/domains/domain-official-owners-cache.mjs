@@ -62,6 +62,7 @@ export function buildRollupOwnerSignalsCtesFrag({ sourceCteName = 'enriched' } =
       WHERE COALESCE(dp.is_linkless, FALSE) = FALSE
         AND dp.clean_domain IS NOT NULL
         AND dp.clean_domain <> ''
+        AND ump.domain_official_username IS NOT NULL
         AND jsonb_typeof(ump.metadata->'domain_official_user') = 'object'
         AND NULLIF(BTRIM(ump.metadata->'domain_official_user'->>'username'), '') IS NOT NULL
       GROUP BY dp.clean_domain
@@ -204,7 +205,10 @@ export async function warmWorkspaceDomainOwnersCache(sql, workspaceId, {
         ws_admitted_ext_pins AS MATERIALIZED (
           SELECT
             ump.clean_domain AS domain,
-            ump.metadata->'domain_official_user' AS official_user
+            CASE
+              WHEN ump.domain_official_username IS NOT NULL THEN ump.metadata->'domain_official_user'
+              ELSE NULL::jsonb
+            END AS official_user
           FROM ws_admitted_pins wap
           JOIN universal_master_pins ump ON ump.pin_id = wap.pin_id
           WHERE ${livePinSql}
@@ -220,6 +224,7 @@ export async function warmWorkspaceDomainOwnersCache(sql, workspaceId, {
           FROM ws_admitted_ext_pins
           WHERE domain IS NOT NULL
             AND domain <> ''
+            AND official_user IS NOT NULL
             AND jsonb_typeof(official_user) = 'object'
             AND NULLIF(BTRIM(official_user->>'username'), '') IS NOT NULL
           GROUP BY domain

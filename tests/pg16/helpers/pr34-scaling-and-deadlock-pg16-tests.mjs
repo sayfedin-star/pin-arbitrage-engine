@@ -91,7 +91,6 @@ async function proveMigration005IdempotencyAndLockTimeout(sql, dbUrl) {
         WHERE n.nspname = 'public' AND NOT t.tgisinternal) AS triggers,
       (SELECT COUNT(*)::int FROM public.schema_migrations) AS migrations,
       pg_get_indexdef('public.idx_cp_verified_website_domain'::regclass) AS cp_idx_def,
-      to_regclass('public.idx_kpph_recorded_date_brin') AS kpph_brin,
       to_regclass('public.idx_kpph_recorded_date_keyset') AS kpph_keyset,
       to_regclass('public.idx_kip_ws_pin') AS kip_ws_pin,
       to_regclass('public.idx_kip_pin_id') AS kip_pin,
@@ -107,16 +106,15 @@ async function proveMigration005IdempotencyAndLockTimeout(sql, dbUrl) {
       to_regclass('public.idx_tk_intake_meta_present') AS tk_intake,
       to_regclass('public.idx_tk_interest_slug') AS tk_slug,
       to_regclass('public.idx_tk_keyword_has_amp') AS tk_amp,
-      to_regclass('public.idx_ke_interest_slug') AS ke_slug,
-      to_regclass('public.idx_ke_expanded_has_amp') AS ke_amp,
+      to_regclass('public.idx_ke_interest_slug_ws') AS ke_slug_ws,
       to_regclass('public.idx_nrwi_workspace_id') AS nrwi_ws;
   `;
   assert.deepEqual([counts.tables, counts.matviews, counts.funcs, counts.triggers, counts.migrations], [EXPECTED_V6_BASE_TABLE_COUNT, 0, 4, 4, CANONICAL_V6_MIGRATIONS.length]);
   assert.match(String(counts.cp_idx_def || ''), /"?left"?\([\s\S]*,\s*255\)/i, 'idx_cp_verified_website_domain must be LEFT(..., 255) bounded');
   for (const col of [
-    'kpph_brin', 'kpph_keyset', 'kip_ws_pin', 'kip_pin', 'kspp_pin_ws', 'ksdh_pin', 'cdp_pin',
+    'kpph_keyset', 'kip_ws_pin', 'kip_pin', 'kspp_pin_ws', 'ksdh_pin', 'cdp_pin',
     'wnp_last_run', 'ksp_disp', 'ksgu_disp', 'kspp_inact', 'ke_stale', 'wk_intake', 'tk_intake',
-    'tk_slug', 'tk_amp', 'ke_slug', 'ke_amp', 'nrwi_ws'
+    'tk_slug', 'tk_amp', 'ke_slug_ws', 'nrwi_ws'
   ]) {
     assert.ok(counts[col], `Expected index column ${col} to exist`);
   }
@@ -170,6 +168,12 @@ async function proveBtreeHygieneAndPinDeletePlans(sql) {
     `;
     await tx`INSERT INTO public.keyword_serp_promoted_pins (workspace_id, keyword_id, ad_identity_key, pin_id, is_active_latest, last_seen_at) VALUES (${wid1}, ${kw.id}, 'ad_pr34_1', ${targetPin}, TRUE, NOW()), (${wid1}, ${kw.id}, 'ad_pr34_old', NULL, FALSE, NOW() - INTERVAL '120 days');`;
     await tx`INSERT INTO public.keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, auth_rank) VALUES (${wid1}, ${kw.id}, CURRENT_DATE, ${targetPin}, ${targetPin}, 1), (${wid2}, ${kw.id}, CURRENT_DATE - 30, ${targetPin}, ${targetPin}, 5);`;
+    await tx`
+      INSERT INTO public.keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, auth_rank)
+      SELECT ${wid1}::int, ${kw.id}::int, (CURRENT_DATE - (g % 90))::date, '9998348888000' || lpad(g::text, 5, '0'), '9998348888000' || lpad(g::text, 5, '0'), 10::smallint FROM generate_series(1, 200) AS g
+      UNION ALL
+      SELECT ${wid2}::int, ${kw.id}::int, (CURRENT_DATE - (g % 90))::date, '1000008888000' || lpad(g::text, 5, '0'), '1000008888000' || lpad(g::text, 5, '0'), 10::smallint FROM generate_series(1, 200) AS g;
+    `;
     await tx`INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id) VALUES (${wid1}, ${f1.id}, ${targetPin}), (${wid2}, ${f2.id}, ${targetPin});`;
 
     await tx`ANALYZE public.competitor_profiles, public.keyword_ignored_pins, public.keyword_serp_promoted_pins, public.keyword_serp_daily_history, public.campaign_dismissed_pins;`;
@@ -278,18 +282,20 @@ async function proveRetentionTaxonomyAndFkPlans(sql) {
     `;
     await tx`INSERT INTO public.newborn_run_work_items (run_id, workspace_id, item_kind, item_key, shard_index, status) VALUES (${nr.id}, ${wid}, 'keyword', 'pr34-item', 0, 'pending');`;
 
-    // >3,000-byte expanded_term in keyword_expansions proves LEFT(..., 255) B-Tree safety on idx_ke_interest_slug
+    // >3,000-byte expanded_term in keyword_expansions with bounded VARCHAR(255) interest_slug (0 SQLSTATE 54000)
     const hugeExpTerm = `${'z'.repeat(3200)} patio`;
+    const plainSlug = `pr34-autumn-porch-${suffix}`;
+    const ampSlug = `pr34-food-drink-${suffix}`;
     await tx`
-      INSERT INTO public.keyword_expansions (workspace_id, seed_term, expanded_term, source_type, routing_status, updated_at)
+      INSERT INTO public.keyword_expansions (workspace_id, seed_term, expanded_term, interest_slug, source_type, routing_status, updated_at)
       VALUES
-        (${wid}, 'pr34 seed', ${`pr34 autumn porch ${suffix}`}, 'typeahead', 'suggested', NOW() - INTERVAL '120 days'),
-        (${wid}, 'pr34 seed', ${`pr34 food &amp; drink ${suffix}`}, 'typeahead', 'suggested', NOW() - INTERVAL '120 days'),
-        (${wid}, 'pr34 seed', ${hugeExpTerm}, 'typeahead', 'dismissed', NOW() - INTERVAL '120 days');
+        (${wid}, 'pr34 seed', ${`pr34 autumn porch ${suffix}`}, ${plainSlug}, 'typeahead', 'suggested', NOW() - INTERVAL '120 days'),
+        (${wid}, 'pr34 seed', ${`pr34 food &amp; drink ${suffix}`}, ${ampSlug}, 'typeahead', 'suggested', NOW() - INTERVAL '120 days'),
+        (${wid}, 'pr34 seed', ${hugeExpTerm}, ${'z'.repeat(255)}, 'typeahead', 'dismissed', NOW() - INTERVAL '120 days');
     `;
     await tx`
-      INSERT INTO public.keyword_expansions (workspace_id, seed_term, expanded_term, source_type, routing_status, updated_at)
-      SELECT ${wid}, 'pr34 filler', 'pr34 filler exp ' || g::text, 'typeahead', 'tracked_keyword', NOW()
+      INSERT INTO public.keyword_expansions (workspace_id, seed_term, expanded_term, interest_slug, source_type, routing_status, updated_at)
+      SELECT ${wid}, 'pr34 filler', 'pr34 filler exp ' || g::text, 'pr34-filler-exp-' || g::text, 'typeahead', 'tracked_keyword', NOW()
       FROM generate_series(1, 250) AS g;
     `;
 
@@ -342,8 +348,6 @@ async function proveRetentionTaxonomyAndFkPlans(sql) {
     );
 
     // P2-20 Taxonomy Stage-2 --finalize EXPLAIN proof (0 Seq Scans on tracked_keywords & keyword_expansions)
-    const plainSlug = `pr34-autumn-porch-${suffix}`;
-    const ampSlug = `pr34-food-drink-${suffix}`;
     const tkNoAmpSql = interestSlugNoAmpPgExprSql(tx, 'tk.keyword');
     const tkAmpSql = interestSlugPgExprSql(tx, 'tk.keyword');
     assertPlanUsesIndexes(
@@ -356,17 +360,13 @@ async function proveRetentionTaxonomyAndFkPlans(sql) {
       `,
       { label: 'P2-20 tracked_keywords finalize', requiredIndexes: ['idx_tk_interest_slug', 'idx_tk_keyword_has_amp'], forbidSeqScanTables: ['tracked_keywords'] }
     );
-    const keNoAmpSql = interestSlugNoAmpPgExprSql(tx, 'ke.expanded_term');
-    const keAmpSql = interestSlugPgExprSql(tx, 'ke.expanded_term');
     assertPlanUsesIndexes(
       await tx`
         EXPLAIN (FORMAT JSON)
         WITH incoming(slug) AS (VALUES (${plainSlug}), (${ampSlug}))
-        SELECT ke.id FROM incoming inc JOIN public.keyword_expansions ke ON POSITION('&' IN COALESCE(ke.expanded_term, '')) = 0 AND ${keNoAmpSql} = inc.slug AND ke.workspace_id = ${wid}
-        UNION ALL
-        SELECT ke.id FROM incoming inc JOIN public.keyword_expansions ke ON POSITION('&' IN COALESCE(ke.expanded_term, '')) > 0 AND ${keAmpSql} = inc.slug AND ke.workspace_id = ${wid};
+        SELECT ke.id FROM incoming inc JOIN public.keyword_expansions ke ON ke.interest_slug = inc.slug AND ke.workspace_id = ${wid};
       `,
-      { label: 'P2-20 keyword_expansions finalize', requiredIndexes: ['idx_ke_interest_slug', 'idx_ke_expanded_has_amp'], forbidSeqScanTables: ['keyword_expansions'] }
+      { label: 'P2-20 keyword_expansions finalize', requiredIndexes: ['idx_ke_interest_slug_ws'], forbidSeqScanTables: ['keyword_expansions'] }
     );
     await tx`SET LOCAL enable_seqscan = on;`;
 

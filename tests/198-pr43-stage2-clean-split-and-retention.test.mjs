@@ -317,7 +317,8 @@ describe('198.3 Creator Studio Tracked-Pins Monotonic Source & Nightly Board Gat
     );
     assert.deepEqual([out.boardsSyncedCount, out.eligibleBoardsCount, out.skippedBoardsCount, synced], [1, 1, 1, [10]]);
     const gateQuery = gateSql.calls[0].sql;
-    assert.match(gateQuery, /LOWER\(COALESCE\(fci\.tracking_mode,\s*''\)\)\s*=\s*'full_sweep'/i);
+    assert.match(gateQuery, /fci\.tracking_mode\s*=\s*'full_sweep'/i);
+    assert.equal(/LOWER\s*\(\s*COALESCE\s*\(\s*fci\.tracking_mode/i.test(gateQuery), false);
     assert.equal(/workspace_creator_tracked_pins/i.test(gateQuery), false, 'Nightly board gate must never widen via wctp');
   });
 });

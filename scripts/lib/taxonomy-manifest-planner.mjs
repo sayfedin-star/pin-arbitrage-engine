@@ -4,12 +4,14 @@
  * Provider-neutral Stage-0 taxonomy harvest manifest store (`trends_cache` `harvest_manifest`
  * snapshot SSOT — zero `MANIFEST_GZ_B64` env vars, zero Linux `E2BIG` risk, zero racy live
  * re-queries), atomic shard interruption telemetry, dynamic 1..20 shard planner, and modulo slicer.
- * Imports ONLY built-in Node core modules + `./fleet-lane-budget.mjs` + L0/L1 pure helpers (0 third-party deps).
+ * Imports ONLY built-in Node core modules + `./fleet-lane-budget.mjs` +
+ * `./trends-cache-manifest-ssot.mjs` + L0/L1 pure helpers (0 third-party deps, `<= 255 NL`).
  */
 
 import crypto from 'node:crypto';
 import { resolveOptionAShardCount } from './fleet-matrix.mjs';
 import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
+import { deleteTrendsCacheManifestSnapshot, sliceItemsForShard } from './trends-cache-manifest-ssot.mjs';
 import { clampPgVarchar, stripPgNulAndLoneSurrogates } from '../../src/domain/pg-payload-guards.mjs';
 import { jsonbParam } from '../../src/utils.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
@@ -185,14 +187,17 @@ export async function loadHarvestManifestSnapshot(sql, { key = '', country = 'US
 }
 
 /**
- * Deterministically slices manifest items onto a `(workerIndex, workerTotal)` modulo partition.
+ * Deletes a transient Stage-0 `harvest_manifest` row from `public.trends_cache` upon Stage-2 finalization.
  */
-export function sliceManifestForShard(items = [], workerIndex = 0, workerTotal = 1) {
-  if (!Array.isArray(items) || items.length === 0) return [];
-  const safeTotal = Math.max(1, Math.trunc(Number(workerTotal) || 1));
-  const safeIndex = Math.max(0, Math.min(safeTotal - 1, Math.trunc(Number(workerIndex) || 0)));
-  return safeTotal === 1 ? items.slice() : items.filter((_, idx) => (idx % safeTotal) === safeIndex);
+export async function deleteHarvestManifestSnapshot(sql, { key = '', country = 'US' } = {}) {
+  return deleteTrendsCacheManifestSnapshot(sql, {
+    cacheKind: MANIFEST_CACHE_KIND,
+    country: normalizeCountry(country),
+    key
+  });
 }
+
+export { sliceItemsForShard as sliceManifestForShard };
 
 /**
  * Builds a deterministic UTC-day `trends_cache.filter_key` for bounded auto-resume chaining
