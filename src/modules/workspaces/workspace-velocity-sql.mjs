@@ -123,7 +123,7 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
         FROM public.folder_competitor_items fci_va
         WHERE fci_va.workspace_id = ${safeWid}
           AND fci_va.is_active = TRUE
-          AND LOWER(COALESCE(fci_va.tracking_mode, '')) = 'full_sweep'
+          AND fci_va.tracking_mode = 'full_sweep'
         GROUP BY fci_va.competitor_id
       )`
     : rawVelocitySql(sql, '');

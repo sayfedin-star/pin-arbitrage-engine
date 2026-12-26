@@ -162,12 +162,12 @@ export async function runNewbornRollingGainsPropagationTests() {
   const hydratedZero = extractIncomingMetricSignals({ is_hydrated: true, save_count: 0, repin_count: 0 }, {});
   assert.deepEqual([hydratedZero.saveCount, hydratedZero.repinCount, hydratedZero.hasExplicitRepins], [0, 0, true]);
 
-  // repository-upsert-sql: strips hydration_attempted_utc whenever a row hydrates
+  // repository-upsert-sql: strips hydration_attempted_utc when hydrating without detoasting already-hydrated no-op rows
   const upSql = createMockSql(() => []);
   await executeUmpUpsertBatchSql(upSql, [{ pin_id: '97000000000012', save_count: 100, is_hydrated: true, was_live_scraped: true, metadata: {} }], { isLiveSync: true });
   const upText = upSql.calls[0]?.sql || '';
   assert.match(upText, /EXCLUDED\.is_hydrated\s*=\s*TRUE\s+AND\s+EXCLUDED\.save_count\s+IS\s+NOT\s+NULL\s+THEN\s+'hydration_attempted_utc'/i);
-  assert.match(upText, /universal_master_pins\.metadata\s*\?\s*'hydration_attempted_utc'/i);
+  assert.match(upText, /EXCLUDED\.is_hydrated\s*=\s*TRUE\s+AND\s+EXCLUDED\.save_count\s+IS\s+NOT\s+NULL\s+AND\s+COALESCE\(universal_master_pins\.is_hydrated,\s*FALSE\)\s*=\s*FALSE\s+AND\s+\(universal_master_pins\.metadata\s*\?\s*'hydration_attempted_utc'\)/i);
 
   // L3 workspace-velocity-3d-sql composable builders
   const cteFrag = buildWorkspacePin3dMetricsCteSql(upSql).text;

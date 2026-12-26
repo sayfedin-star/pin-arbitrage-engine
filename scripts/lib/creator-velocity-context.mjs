@@ -161,7 +161,7 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
     ? targetSql`${cleanWid}::int AS folder_workspace_id, ${cleanWid}::int AS full_sweep_campaign_workspace_id`
     : targetSql`
         COALESCE(MIN(kf.workspace_id) FILTER (WHERE ${activeCreatorFolderFilterSql(targetSql, 'kf')} AND fci.is_active = TRUE), MIN(kf.workspace_id))::int AS folder_workspace_id,
-        MIN(kf.workspace_id) FILTER (WHERE ${activeCreatorFolderFilterSql(targetSql, 'kf')} AND fci.is_active = TRUE AND LOWER(COALESCE(fci.tracking_mode, '')) = 'full_sweep')::int AS full_sweep_campaign_workspace_id
+        MIN(kf.workspace_id) FILTER (WHERE ${activeCreatorFolderFilterSql(targetSql, 'kf')} AND fci.is_active = TRUE AND fci.tracking_mode = 'full_sweep')::int AS full_sweep_campaign_workspace_id
       `;
   const fWidClause = cleanWid !== null ? targetSql`kf.workspace_id = ${cleanWid} AND` : targetSql``;
   const fRows = await targetSql`
@@ -169,7 +169,7 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
       cp.username AS username,
       ${folderWidSelect},
       BOOL_OR(${activeCreatorFolderFilterSql(targetSql, 'kf')} AND fci.is_active = TRUE) AS has_active_campaign,
-      BOOL_OR(${activeCreatorFolderFilterSql(targetSql, 'kf')} AND fci.is_active = TRUE AND LOWER(COALESCE(fci.tracking_mode, '')) = 'full_sweep') AS has_full_sweep_campaign,
+      BOOL_OR(${activeCreatorFolderFilterSql(targetSql, 'kf')} AND fci.is_active = TRUE AND fci.tracking_mode = 'full_sweep') AS has_full_sweep_campaign,
       MAX(CASE WHEN (cp.metadata->>'campaign_full_sweep_last_swept_at') ~ '^\\d{4}-\\d{2}-\\d{2}T' THEN (cp.metadata->>'campaign_full_sweep_last_swept_at')::timestamptz ELSE NULL END) AS campaign_last_swept_at,
       MIN(COALESCE(ws_f.watchlist_sweep_interval_days, 7))::int AS campaign_sweep_interval_days
     FROM folder_competitor_items fci
@@ -263,7 +263,7 @@ export async function stampWatchlistCreatorSweep(
           SELECT 1 FROM public.folder_competitor_items fci
           JOIN public.keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
           WHERE fci.competitor_id = cp.id AND fci.is_active = TRUE
-            AND LOWER(COALESCE(fci.tracking_mode, '')) = 'full_sweep'
+            AND fci.tracking_mode = 'full_sweep'
             AND (${cleanWid}::int IS NULL OR kf.workspace_id = ${cleanWid})
             AND ${activeCreatorFolderFilterSql(targetSql, 'kf')}
         )
