@@ -260,11 +260,16 @@ export async function fetchAuthGuardPoolRowsSql(sql, wid, { cookieId = null } = 
   return Array.isArray(rows) ? rows : [];
 }
 
-export async function persistVaultCookieExpiredSql(sql, workspaceId, cookieIdOrSource, errMsg) {
+function resolveVaultCookieTarget(workspaceId, cookieIdOrSource) {
   const wid = parseStrictPositiveInt(workspaceId);
   const cid = typeof cookieIdOrSource === 'number'
     ? parseStrictPositiveInt(cookieIdOrSource)
     : resolvePoolCookieId(null, cookieIdOrSource);
+  return { wid, cid };
+}
+
+export async function persistVaultCookieExpiredSql(sql, workspaceId, cookieIdOrSource, errMsg) {
+  const { wid, cid } = resolveVaultCookieTarget(workspaceId, cookieIdOrSource);
   if (typeof sql !== 'function' || !wid || !cid) return { ok: false, skipped: true, cookieCheckedAt: null };
   const safeErr = redactSecrets(String(errMsg || 'Session cookie expired')).slice(0, 128);
   try {
@@ -287,10 +292,7 @@ export async function persistVaultCookieExpiredSql(sql, workspaceId, cookieIdOrS
 }
 
 export async function persistVaultCookieValidSql(sql, workspaceId, cookieIdOrSource) {
-  const wid = parseStrictPositiveInt(workspaceId);
-  const cid = typeof cookieIdOrSource === 'number'
-    ? parseStrictPositiveInt(cookieIdOrSource)
-    : resolvePoolCookieId(null, cookieIdOrSource);
+  const { wid, cid } = resolveVaultCookieTarget(workspaceId, cookieIdOrSource);
   if (typeof sql !== 'function' || !wid || !cid) return;
   try {
     await sql`
@@ -307,6 +309,25 @@ export async function persistVaultCookieValidSql(sql, workspaceId, cookieIdOrSou
   }
 }
 
+export async function refreshVaultCookieCheckedAtSql(sql, workspaceId, cookieIdOrSource) {
+  const { wid, cid } = resolveVaultCookieTarget(workspaceId, cookieIdOrSource);
+  if (typeof sql !== 'function' || !wid || !cid) return { ok: false, skipped: true, updated: false, cookieCheckedAt: null };
+  try {
+    const rows = await sql`
+      UPDATE workspace_cookie_pool
+      SET cookie_checked_at = NOW(), cookie_last_error = NULL, updated_at = NOW()
+      WHERE id = ${cid} AND workspace_id = ${wid} AND cookie_health = 'valid'
+      RETURNING cookie_checked_at;
+    `;
+    const row = Array.isArray(rows) && rows[0] ? rows[0] : null;
+    return { ok: true, updated: Boolean(row), cookieCheckedAt: toAuthIsoOrNull(row?.cookie_checked_at) };
+  } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
+    console.warn(`[auth-session-guard] Failed to refresh valid cookie_checked_at for ws=${wid} cookie=${cid}:`, redactSecrets(err?.message || String(err)));
+    return { ok: false, transient: true, updated: false, cookieCheckedAt: null };
+  }
+}
+
 /**
  * Batched UTC daily telemetry flush strictly `WHERE id = $cookieId` (splitting HOT writes across `K` rows).
  * Accepts `{ cookieId, cookieSource, requests }` or `{ byCookieId: Map | Record }`.
@@ -315,15 +336,12 @@ export async function flushAuthTelemetryDelta(sql, workspaceId, delta = {}) {
   const wid = parseStrictPositiveInt(workspaceId);
   if (typeof sql !== 'function' || !wid || !delta || typeof delta !== 'object') return 0;
 
+  const rawPairs = delta.byCookieId instanceof Map
+    ? delta.byCookieId.entries()
+    : (delta.byCookieId && typeof delta.byCookieId === 'object' ? Object.entries(delta.byCookieId) : null);
   const entries = [];
-  if (delta.byCookieId instanceof Map) {
-    for (const [k, v] of delta.byCookieId.entries()) {
-      const cid = parseStrictPositiveInt(k);
-      const n = clampAuthInt(v, 0, 0, 100_000);
-      if (cid && n > 0) entries.push([cid, n]);
-    }
-  } else if (delta.byCookieId && typeof delta.byCookieId === 'object') {
-    for (const [k, v] of Object.entries(delta.byCookieId)) {
+  if (rawPairs) {
+    for (const [k, v] of rawPairs) {
       const cid = parseStrictPositiveInt(k);
       const n = clampAuthInt(v, 0, 0, 100_000);
       if (cid && n > 0) entries.push([cid, n]);
@@ -360,12 +378,8 @@ export async function flushAuthTelemetryDelta(sql, workspaceId, delta = {}) {
  * Persists a per-cookie short (60-120s) cooldown valve strictly `WHERE id = $cookieId`.
  */
 export async function recordCooldownSql(sql, wid, {
-  cookieId = null,
-  cookieSource = '',
-  status = 429,
-  retryAfterSec = DEFAULT_COOLDOWN_SEC,
-  maxCooldownSec = AUTH_COOLDOWN_MAX_SEC,
-  reason = ''
+  cookieId = null, cookieSource = '', status = 429,
+  retryAfterSec = DEFAULT_COOLDOWN_SEC, maxCooldownSec = AUTH_COOLDOWN_MAX_SEC, reason = ''
 } = {}) {
   const safeWid = parseStrictPositiveInt(wid);
   const cid = resolvePoolCookieId(cookieId, cookieSource);
@@ -383,11 +397,7 @@ export async function recordCooldownSql(sql, wid, {
     `;
     const row = Array.isArray(rows) && rows[0] ? rows[0] : null;
     return {
-      ok: true,
-      cookieId: cid,
-      status: safeStatus,
-      retryAfterSec: safeSec,
-      reason: safeReason,
+      ok: true, cookieId: cid, status: safeStatus, retryAfterSec: safeSec, reason: safeReason,
       cooldownUntil: toAuthIsoOrNull(row?.auth_cooldown_until) || new Date(Date.now() + safeSec * 1000).toISOString()
     };
   } catch (err) {

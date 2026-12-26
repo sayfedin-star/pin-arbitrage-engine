@@ -1,9 +1,9 @@
 /**
  * src/modules/workspaces/cookie-pool-sql.mjs
  *
- * Layer-3 leaf SQL primitives, SHA-256 fingerprint canonicalizer (exact parity with
- * `scripts/encrypt-workspace-cookies.mjs`), and strictly redacted wire formatters
- * for `public.workspace_cookie_pool`.
+ * Layer-3 leaf SQL primitives, canonical SHA-256 cookie fingerprint SSOT
+ * (shared by `cookie-pool.mjs` and `scripts/encrypt-workspace-cookies.mjs`),
+ * and strictly redacted wire formatters for `public.workspace_cookie_pool`.
  */
 
 import { createHash } from 'node:crypto';
@@ -26,8 +26,8 @@ import {
 const MAX_COOKIE_LABEL_LEN = 64;
 
 /**
- * Canonicalizes a Pinterest cookie plaintext string for deterministic fingerprinting.
- * Exact parity with `scripts/encrypt-workspace-cookies.mjs`:
+ * Canonicalizes a Pinterest cookie plaintext string for deterministic fingerprinting
+ * (sole Layer-3 SSOT consumed via `computeCookieFingerprint`):
  * 1. Trims outer whitespace.
  * 2. Normalizes via `normalizePinterestCookie(trimmed, { authFlag: 1 })`.
  * 3. Splits on `;`, trims segments, drops empties/duplicates, sorts by UTF-16 code units,
@@ -270,7 +270,6 @@ export async function updateWorkspaceCookieProbeHealthSql(sql, wid, cookieId, {
     ? await sql`
         UPDATE workspace_cookie_pool
         SET cookie_health = COALESCE(NULLIF(cookie_health, ''), 'untested'),
-            cookie_checked_at = NOW(),
             cookie_last_error = ${safeErr},
             updated_at = NOW()
         WHERE id = ${cid} AND workspace_id = ${wid}

@@ -362,7 +362,7 @@ export async function finalizeTaxonomyHarvest(sql, {
 /** Non-fatal retried VPS `POST /api/cache/invalidate` webhook (atomic multi-scope invalidation). */
 export async function notifyVpsCacheInvalidate({
   appPublicUrl = process.env.APP_PUBLIC_URL || DEFAULT_APP_PUBLIC_URL,
-  apiSecretKey = process.env.API_SECRET_KEY || process.env.PAE_INTERNAL_SECRET || '',
+  apiSecretKey = process.env.API_SECRET_KEY || '',
   workspaceId = null, folderId = null, scope = 'taxonomy', scopes = TAXONOMY_HARVESTER_INVALIDATE_SCOPES,
   event = 'taxonomy_harvester', fetchImpl = globalThis.fetch, retryBaseMs = 3000, logger = console
 } = {}) {

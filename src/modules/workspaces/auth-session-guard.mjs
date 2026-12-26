@@ -21,15 +21,18 @@ import {
   fetchAuthGuardPoolRowsSql,
   persistVaultCookieExpiredSql,
   persistVaultCookieValidSql,
+  refreshVaultCookieCheckedAtSql,
   flushAuthTelemetryDelta,
   recordCooldownSql
 } from './auth-session-sql.mjs';
 import {
   DEFAULT_GUARD_TTL_MS,
+  DEFAULT_VALID_REFRESH_INTERVAL_MS,
   initCookieSlotState,
   evaluateCookieBeforeRequest,
   applyCookieRequestSentTransition,
   applyCookieSuccessTransition,
+  recordCookieValidRefreshResult,
   applyCookieFailureTransition,
   applyCookieExpiredTransition,
   recordCookieExpiryPersisted,
@@ -43,8 +46,6 @@ export {
   flushAuthTelemetryDelta,
   createShardCookiePoolSession
 };
-export const persistVaultCookieExpired = persistVaultCookieExpiredSql;
-export const persistVaultCookieValid = persistVaultCookieValidSql;
 
 /**
  * Reads live Zone-A guard state from `workspace_cookie_pool` (aggregate or single cookie).
@@ -102,17 +103,28 @@ export function createWorkspacePinterestAuthHooks({
   cookieCheckedAt = undefined,
   authState = null,
   checkSharedGuard = true,
-  guardTtlMs = DEFAULT_GUARD_TTL_MS
+  guardTtlMs = DEFAULT_GUARD_TTL_MS,
+  validRefreshIntervalMs = DEFAULT_VALID_REFRESH_INTERVAL_MS,
+  nowFn = null
 } = {}) {
   const wid = parseStrictPositiveInt(workspaceId);
   const src = typeof cookieSource === 'string' ? cookieSource.trim() : '';
   const cid = resolvePoolCookieId(cookieId, src);
   const effectiveSrc = cid && wid ? buildPoolCookieSource(wid, cid) : src;
   const isVault = Boolean(cid && wid) || isVaultSource(effectiveSrc);
+  const hasCustomNowFn = typeof nowFn === 'function';
+  const effectiveNowFn = hasCustomNowFn ? nowFn : Date.now;
+  const resolveNow = (rawNow) => (
+    rawNow !== undefined && rawNow !== null && Number.isFinite(Number(rawNow)) ? Number(rawNow) : Number(effectiveNowFn())
+  );
+  const safeValidRefreshMs = Number.isFinite(Number(validRefreshIntervalMs)) && Number(validRefreshIntervalMs) > 0
+    ? Number(validRefreshIntervalMs)
+    : DEFAULT_VALID_REFRESH_INTERVAL_MS;
   const state = initCookieSlotState(authState || {}, {
     cookieId: cid || authState?.cookieId || null,
     ...(cookieHealth != null ? { health: cookieHealth } : {}),
-    ...(cookieCheckedAt !== undefined ? { cookieCheckedAt } : {})
+    ...(cookieCheckedAt !== undefined ? { cookieCheckedAt } : {}),
+    nowMs: resolveNow()
   });
 
   const flushTelemetry = async () => {
@@ -158,9 +170,18 @@ export function createWorkspacePinterestAuthHooks({
       const res = applyCookieRequestSentTransition(state, { trackTelemetry: Boolean(isVault && cid) });
       if (res.shouldFlushTelemetry) await flushTelemetry();
     },
-    async onAuthSuccess({ skipTelemetry = false } = {}) {
-      const res = applyCookieSuccessTransition(state, { canPersistValid: Boolean(cid), trackTelemetry: Boolean(isVault && cid && !skipTelemetry) });
+    async onAuthSuccess({ skipTelemetry = false, nowMs = undefined } = {}) {
+      const now = resolveNow(nowMs);
+      const res = applyCookieSuccessTransition(state, {
+        nowMs: now,
+        canPersistValid: Boolean(cid),
+        trackTelemetry: Boolean(isVault && cid && !skipTelemetry),
+        validRefreshIntervalMs: safeValidRefreshMs
+      });
       if (res.shouldPersistValid) await persistVaultCookieValidSql(sql, wid, cid);
+      else if (res.shouldRefreshValid) {
+        recordCookieValidRefreshResult(state, res.prevValidRefreshAtMs, await refreshVaultCookieCheckedAtSql(sql, wid, cid), { syncDbCheckedAt: !hasCustomNowFn && nowMs === undefined });
+      }
       if (res.shouldFlushTelemetry) await flushTelemetry();
     },
     async onAuthFailure({ status }) {

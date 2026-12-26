@@ -147,7 +147,7 @@ describe('172.1 [P1-1] Strict deadlineMs Enforcement & Zero Discard of Already-F
       assert.deepEqual([globalPidgetsCircuitBreaker.getState().state, globalPidgetsCircuitBreaker.getState().consecutiveFailures, globalPidgetsCircuitBreaker.getState().totalTrips], ['CLOSED', 0, 0]);
       assert.deepEqual([midAimd.getSnapshot()['widgets.pinterest.com'].totalThrottles, midAimd.getSnapshot()['widgets.pinterest.com'].pacingDegraded, midAimd.getLimit('widgets')], [0, false, 2]);
 
-      // 1c. External options.signal abort stops cleanly without marking unstarted chunk 2
+      // 1c. External options.signal abort fails closed across unstarted chunk 2 with transient error markers
       resetAll();
       const callerAc = new AbortController();
       let callerCalls = 0;
@@ -159,7 +159,8 @@ describe('172.1 [P1-1] Strict deadlineMs Enforcement & Zero Discard of Already-F
           setTimeout(() => callerAc.abort(new DOMException('caller-stop', 'AbortError')), 15);
         })
       });
-      assert.deepEqual([callerCalls, callerRes.size, callerRes.failedChunks, callerRes.has(ids100[99])], [1, 50, 1, false]);
+      assert.deepEqual([callerCalls, callerRes.ok, callerRes.size, callerRes.failedChunks, callerRes.has(ids100[99])], [1, false, 100, 2, true]);
+      assert.deepEqual([callerRes.get(ids100[99])?.is_transient_error, callerRes.get(ids100[99])?.is_missing, callerRes.get(ids100[99])?.status], [true, false, 0]);
 
       // 1d. explicitSleepMs pre-sleep budget guard skips sleep when remaining < delayMs
       resetAll();

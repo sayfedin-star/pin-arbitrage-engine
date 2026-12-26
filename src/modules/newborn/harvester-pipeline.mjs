@@ -47,7 +47,18 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
   const isShardMode = Boolean(shardMode);
   const numericShardIndex = Math.max(0, Number(shardIndex) || 0);
-  const numericShardTotal = Math.max(1, Number(shardTotal) || 1);
+  const rawShardTotal = options.shardTotal !== undefined
+    ? shardTotal
+    : (effectiveEnv?.SHARD_TOTAL ?? effectiveEnv?.WORKER_TOTAL ?? 1);
+  const numericShardTotal = Math.max(1, Math.trunc(Number(rawShardTotal) || 1));
+  const rawFleetPacing = options.fleetPacing !== undefined ? options.fleetPacing : routerOptions?.fleetPacing;
+  const resolvedFleetPacing = rawFleetPacing !== undefined
+    ? (rawFleetPacing && typeof rawFleetPacing === 'object' && rawFleetPacing.activeShards === undefined && numericShardTotal > 1
+        ? { ...rawFleetPacing, activeShards: numericShardTotal }
+        : rawFleetPacing)
+    : ((isShardMode || numericShardTotal > 1)
+        ? { enabled: true, activeShards: numericShardTotal, safeRpsPerCookie: 2.0 }
+        : null);
   const numericFolderId = folderId != null && Number(folderId) > 0 ? Number(folderId) : null;
   const numericClusterId = clusterId != null && Number(clusterId) > 0 ? Number(clusterId) : null;
   const numericSourceKeywordId = sourceKeywordId != null && Number.isInteger(Number(sourceKeywordId)) && Number(sourceKeywordId) > 0 ? Number(sourceKeywordId) : null;
@@ -141,7 +152,12 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
         sql,
         workspaceId: wid,
         cookies: loadedPool.cookies,
-        shardIndex: numericShardIndex
+        shardIndex: numericShardIndex,
+        ...(resolvedFleetPacing ? { fleetPacing: resolvedFleetPacing } : {}),
+        ...(routerOptions?.guardTtlMs !== undefined ? { guardTtlMs: routerOptions.guardTtlMs } : {}),
+        ...(typeof routerOptions?.sleepImpl === 'function' ? { sleepImpl: routerOptions.sleepImpl } : {}),
+        ...(typeof routerOptions?.nowFn === 'function' ? { nowFn: routerOptions.nowFn } : {}),
+        ...(typeof routerOptions?.randomFn === 'function' ? { randomFn: routerOptions.randomFn } : {})
       });
     }
   }
@@ -150,6 +166,8 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     ...routerOptions,
     poolSession,
     shardIndex: numericShardIndex,
+    shardTotal: numericShardTotal,
+    ...(resolvedFleetPacing !== undefined ? { fleetPacing: resolvedFleetPacing } : {}),
     cookieId: effectiveGuestOnly ? null : (resolvedCookie.cookieId ?? null),
     rawCookie: effectiveGuestOnly ? '' : resolvedCookie.rawCookie,
     sql,

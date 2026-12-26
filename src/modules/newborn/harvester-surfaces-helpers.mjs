@@ -14,26 +14,28 @@ import {
   harvestBoardFeedSurface,
   harvestBoardMoreIdeasSurface
 } from './surface-search-boards.mjs';
-import { harvestIdeasLikeThisQuery } from './surface-ideas-smart.mjs';
 import {
   claimBoardsBatch,
   resolveCanonicalBoardWorkKey
 } from './work-items-repo.mjs';
 import { runIsolatedWorkItem } from './work-item-isolation.mjs';
+import {
+  createGuestFallbackRouterView,
+  syncRouterAuthDegradation
+} from './harvester-guest-fallback.mjs';
 
 export function createZoneABurstRunner({ sql, router, wid, cookieSource = '', signal = null, surfaceDiagnostics = {}, isRateLimitError }) {
   let zoneAPermanentlyDisabledReason = null;
   let zoneACooldownUntilMs = 0;
 
-  const guestRouterView = {
-    ...router,
-    canUseAuthSession: false,
-    effectiveMode: 'guest_fallback_lease',
-    pidgetsBreaker: router?.pidgetsBreaker,
-    discoveryBreaker: router?.discoveryBreaker,
-    trendsBreaker: router?.trendsBreaker,
-    apiBreaker: router?.apiBreaker,
-    requestJson: (url, reqOpts = {}) => router.requestJson(url, { ...reqOpts, zone: 'ZERO_COOKIE' })
+  const makeGuestView = (reason = null, status = null) => createGuestFallbackRouterView(router, {
+    reason: reason || zoneAPermanentlyDisabledReason || null,
+    status
+  });
+  const markAuthDegraded = (reason) => {
+    zoneAPermanentlyDisabledReason = reason || 'cookie_unhealthy';
+    syncRouterAuthDegradation(router, zoneAPermanentlyDisabledReason);
+    if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') surfaceDiagnostics.auth_degraded = true;
   };
 
   const getSingleCookieCooldownMs = () => Math.max(zoneACooldownUntilMs, Number(router?._authState?.cooldownUntilMs || 0));
@@ -50,23 +52,42 @@ export function createZoneABurstRunner({ sql, router, wid, cookieSource = '', si
 
   const runZoneABurst = async (burstFn) => {
     if (!router?.canUseAuthSession || zoneAPermanentlyDisabledReason || typeof sql !== 'function' || !wid) {
-      return burstFn(router?.canUseAuthSession && !zoneAPermanentlyDisabledReason ? router : guestRouterView);
+      const useAuth = Boolean(router?.canUseAuthSession && !zoneAPermanentlyDisabledReason);
+      if (!useAuth && router?.hasInitialAuthCookie && surfaceDiagnostics && typeof surfaceDiagnostics === 'object') {
+        surfaceDiagnostics.auth_degraded = true;
+      }
+      return burstFn(useAuth ? router : makeGuestView());
     }
 
     if (router?.poolSession && router.poolSession.size > 0) {
-      let sel = await router.poolSession.selectActiveCookie({ allowSleepWhenAllCooling: false, signal });
-      if (!sel.ok && sel.allCooling) sel = await router.poolSession.selectActiveCookie({ allowSleepWhenAllCooling: true, signal });
-      if (!sel.ok) {
-        if (sel.degradedToGuest) zoneAPermanentlyDisabledReason = sel.reason || 'cookie_unhealthy';
-        if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') surfaceDiagnostics.auth_guard_fallback = sel.reason || 'auth_blocked';
-        return burstFn(guestRouterView);
+      if (signal?.aborted) {
+        throw (signal.reason || new DOMException('The operation was aborted.', 'AbortError'));
       }
-      return await burstFn(router);
+      let sel = await router.poolSession.selectActiveCookie({ allowSleepWhenAllCooling: false, signal });
+      if (!sel.ok && sel.allCooling && !sel.aborted && !signal?.aborted) {
+        sel = await router.poolSession.selectActiveCookie({ allowSleepWhenAllCooling: true, signal });
+      }
+      if (sel.aborted || signal?.aborted) {
+        throw (signal?.reason || new DOMException('The operation was aborted.', 'AbortError'));
+      }
+      if (!sel.ok) {
+        const fbReason = sel.reason || 'auth_blocked';
+        if (sel.degradedToGuest) markAuthDegraded(sel.reason || 'cookie_unhealthy');
+        if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') surfaceDiagnostics.auth_guard_fallback = fbReason;
+        return burstFn(makeGuestView(fbReason, sel.status || null));
+      }
+      try {
+        return await burstFn(router);
+      } finally {
+        if (!router.canUseAuthSession && router.hasInitialAuthCookie && surfaceDiagnostics && typeof surfaceDiagnostics === 'object') {
+          surfaceDiagnostics.auth_degraded = true;
+        }
+      }
     }
 
     if (getSingleCookieCooldownMs() > Date.now()) {
       if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') surfaceDiagnostics.auth_guard_fallback = 'cooldown_active';
-      return burstFn(guestRouterView);
+      return burstFn(makeGuestView('cooldown_active', 429));
     }
 
     let burstResult;
@@ -109,6 +130,9 @@ export function createZoneABurstRunner({ sql, router, wid, cookieSource = '', si
         }
         throw err;
       } finally {
+        if (!router.canUseAuthSession && router.hasInitialAuthCookie && surfaceDiagnostics && typeof surfaceDiagnostics === 'object') {
+          surfaceDiagnostics.auth_degraded = true;
+        }
         if (!routerOwnsAuthHooks) await router?.flushTelemetry?.();
       }
     }, {
@@ -119,75 +143,19 @@ export function createZoneABurstRunner({ sql, router, wid, cookieSource = '', si
     });
 
     if (sessionRes?.blocked) {
-      if (sessionRes.reason === 'cookie_unhealthy') zoneAPermanentlyDisabledReason = 'cookie_unhealthy';
+      const fbReason = sessionRes.reason || 'auth_blocked';
+      if (sessionRes.reason === 'cookie_unhealthy') markAuthDegraded('cookie_unhealthy');
       else if (sessionRes.reason === 'cooldown_active') {
         const untilMs = sessionRes.cooldownUntil ? Date.parse(sessionRes.cooldownUntil) : (Date.now() + 60_000);
         if (Number.isFinite(untilMs)) zoneACooldownUntilMs = Math.max(zoneACooldownUntilMs, untilMs);
       }
-      if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') surfaceDiagnostics.auth_guard_fallback = sessionRes.reason || 'auth_blocked';
-      return burstFn(guestRouterView);
+      if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') surfaceDiagnostics.auth_guard_fallback = fbReason;
+      return burstFn(makeGuestView(fbReason, sessionRes.reason === 'cooldown_active' ? 429 : 412));
     }
     return burstResult;
   };
 
   return { runZoneABurst, isZoneADisabled };
-}
-
-/**
- * Executes pre-planned Stage-0 globally deduplicated `'pivot'` rows from `newborn_run_work_items`
- * directly via `"Ideas like this"` (`rs: 'ipsf'`) without redundant `InterestResource/get` calls.
- */
-export async function runStage0PivotsIdeasPath({
-  chunkPivots,
-  surfacesCfg,
-  effectiveSignal,
-  funnel,
-  guestE1Queue,
-  e1RootBySeedQuery,
-  ingestCandidate,
-  runZoneABurst,
-  isHalted,
-  workItemTracker = null,
-  isBudgetAbortError = null
-}) {
-  const defaultTarget = Number(surfacesCfg.ideas_feeds?.target_pins ?? 100) || 100;
-  for (const piv of chunkPivots) {
-    if (isHalted()) break;
-    const pivotQuery = String(piv?.query || piv?.item_key || '').trim();
-    if (!pivotQuery) continue;
-    const pivotKey = String(piv?.item_key || pivotQuery).trim();
-    await runIsolatedWorkItem({
-      itemKind: 'pivot', itemKey: pivotKey, surface: 'ideas_feeds_pivot',
-      tracker: workItemTracker, signal: effectiveSignal, isBudgetAbortError,
-      fn: async () => {
-        const rootTerm = String(piv?.root_seed_query || '').trim().toLowerCase();
-        const targetPins = Number(piv?.target_pins) > 0 ? Number(piv.target_pins) : Math.max(25, Math.min(250, defaultTarget));
-        const localPins = new Map();
-        const localE1 = [];
-        const subRes = await runZoneABurst((activeRouter) => harvestIdeasLikeThisQuery(activeRouter, pivotQuery, {
-          sourceUrl: piv?.source_url || '/ideas/',
-          maxPages: Math.max(1, Math.min(40, Math.ceil(targetPins / 25) + 2)),
-          targetPins,
-          pinsMap: localPins,
-          guestE1Items: localE1,
-          signal: effectiveSignal
-        }));
-        funnel.pages_scrolled += Number(subRes?.pages_fetched || 0);
-        for (const e1 of localE1) {
-          const e1Seed = String(e1?.seed_query || pivotQuery).trim().toLowerCase();
-          if (rootTerm && e1Seed && !e1RootBySeedQuery.has(e1Seed)) e1RootBySeedQuery.set(e1Seed, rootTerm);
-          guestE1Queue.push(e1);
-        }
-        for (const p of localPins.values()) {
-          if (p && typeof p === 'object') {
-            if (rootTerm && !p.root_seed_query) p.root_seed_query = rootTerm;
-            if (!p.pivot_query) p.pivot_query = pivotQuery;
-          }
-          ingestCandidate(p);
-        }
-      }
-    });
-  }
 }
 
 function resolveBoardIdentity(board) {

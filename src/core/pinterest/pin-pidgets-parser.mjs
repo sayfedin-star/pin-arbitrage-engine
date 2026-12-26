@@ -34,11 +34,17 @@ function isNonEmptyMetricRaw(v) {
   );
 }
 
-function parseOptionalPinnerCount(raw) {
-  if (typeof raw !== 'number' && typeof raw !== 'string') return null;
-  if (typeof raw === 'string' && raw.trim() === '') return null;
-  const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : null;
+/**
+ * Parses an optional Pidgets metric (`"10M+"`, `"1.5K"`, `"1,234"`, numeric, or `{ count|value }`)
+ * using `parseCleanMetric(..., null, { preserveCeiling: true, cap: 0 })` while returning `null`
+ * for missing, empty, invalid, or negative values (zero unhydrated `null -> 0` coercion).
+ */
+export function parseOptionalPidgetsMetric(raw) {
+  if (!isNonEmptyMetricRaw(raw)) return null;
+  const inner = (typeof raw === 'object' && raw !== null) ? (raw.count ?? raw.value) : raw;
+  if (typeof inner === 'number' && (!Number.isFinite(inner) || inner < 0)) return null;
+  if (typeof inner === 'string' && inner.trim().startsWith('-')) return null;
+  return parseCleanMetric(raw, null, PIDGETS_METRIC_OPTS);
 }
 
 /**
@@ -56,19 +62,14 @@ export function parsePidgetsPinRecord(pin) {
     pin.save_count ??
     null
   );
-  const hasNonEmptyRawSaves = isNonEmptyMetricRaw(rawSaves);
-  const saves = hasNonEmptyRawSaves ? parseCleanMetric(rawSaves, null, PIDGETS_METRIC_OPTS) : null;
-  const hasExplicitSaves = hasNonEmptyRawSaves && saves !== null;
+  const saves = parseOptionalPidgetsMetric(rawSaves);
+  const hasExplicitSaves = saves !== null;
 
-  const rawRepins = pin.repin_count ?? null;
-  const hasNonEmptyRawRepins = isNonEmptyMetricRaw(rawRepins);
-  const repins = hasNonEmptyRawRepins ? parseCleanMetric(rawRepins, null, PIDGETS_METRIC_OPTS) : null;
-
-  const rawComments = pin.comment_count ?? pin.aggregated_pin_data?.comment_count ?? null;
-  const comments = isNonEmptyMetricRaw(rawComments) ? parseCleanMetric(rawComments, null, PIDGETS_METRIC_OPTS) : null;
-
-  const rawDone = pin.aggregated_pin_data?.aggregated_stats?.done ?? pin.aggregated_stats?.done ?? pin.done_count ?? null;
-  const doneCount = isNonEmptyMetricRaw(rawDone) ? parseCleanMetric(rawDone, null, PIDGETS_METRIC_OPTS) : null;
+  const repins = parseOptionalPidgetsMetric(pin.repin_count ?? null);
+  const comments = parseOptionalPidgetsMetric(pin.comment_count ?? pin.aggregated_pin_data?.comment_count ?? null);
+  const doneCount = parseOptionalPidgetsMetric(
+    pin.aggregated_pin_data?.aggregated_stats?.done ?? pin.aggregated_stats?.done ?? pin.done_count ?? null
+  );
 
   const storyPinId = toSafePrimitiveString(pin.story_pin_data_id || pin.story_pin_data?.id).trim() || null;
   const storyCreatedAt = storyPinId ? decodeStoryPinCreatedAt(storyPinId) : null;
@@ -120,8 +121,8 @@ export function parsePidgetsPinRecord(pin) {
     username: resolvedPinnerUsername,
     full_name: decodeHtmlEntities(toSafePrimitiveString(pin.pinner.full_name)),
     profile_url: sanitizeHttpUrl(toSafePrimitiveString(pin.pinner.profile_url), { pinterestBase: true }),
-    follower_count: parseOptionalPinnerCount(pin.pinner.follower_count),
-    pin_count: parseOptionalPinnerCount(pin.pinner.pin_count),
+    follower_count: parseOptionalPidgetsMetric(pin.pinner.follower_count),
+    pin_count: parseOptionalPidgetsMetric(pin.pinner.pin_count),
     about: decodeHtmlEntities(toSafePrimitiveString(pin.pinner.about)),
     image_small_url: sanitizeHttpUrl(toSafePrimitiveString(pin.pinner.image_small_url))
   } : null;
@@ -130,8 +131,8 @@ export function parsePidgetsPinRecord(pin) {
     id: toSafePrimitiveString(pin.board.id),
     name: decodeHtmlEntities(toSafePrimitiveString(pin.board.name)),
     url: sanitizeHttpUrl(toSafePrimitiveString(pin.board.url), { pinterestBase: true }),
-    pin_count: parseOptionalPinnerCount(pin.board.pin_count) ?? 0,
-    follower_count: parseOptionalPinnerCount(pin.board.follower_count) ?? 0,
+    pin_count: parseOptionalPidgetsMetric(pin.board.pin_count) ?? 0,
+    follower_count: parseOptionalPidgetsMetric(pin.board.follower_count) ?? 0,
     description: decodeHtmlEntities(toSafePrimitiveString(pin.board.description))
   } : null;
 

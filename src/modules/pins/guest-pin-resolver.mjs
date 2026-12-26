@@ -13,11 +13,13 @@ import { Semaphore } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import { PINTEREST_ORIGINS } from '../../lib/pinterest-hosts.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
 import { extractImageSignature, RESERVED_PINTEREST_PATHS, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { extractCanonicalNumericPinId, globalPidgetsCircuitBreaker, pinterestRequestJson } from '../../core/pinterest/index.mjs';
+import { buildPidgetsUserPinsUrl } from '../../core/pinterest/urls.mjs';
 
 const MAX_GUEST_PIDGETS_CREATORS = 50;
 const SQL_BATCH_CHUNK_SIZE = 500;
@@ -262,10 +264,11 @@ export async function resolveGuestPinsFourTier(rawEntries = [], options = {}) {
     await Promise.all(Array.from(byCreator.entries()).map(([username, entries]) => sem.run(async () => {
       if (signal?.aborted || pidgetsBreaker?.isOpen?.()) { stats.unresolved_dropped += entries.length; unresolvedPins.push(...entries); return; }
       stats.pidgets_creators_queried++;
-      const url = `https://widgets.pinterest.com/v3/pidgets/users/${encodeURIComponent(username)}/pins/`;
+      const url = buildPidgetsUserPinsUrl(username);
+      const referer = `${PINTEREST_ORIGINS.WWW}/`;
       const res = router && typeof router.requestJson === 'function'
-        ? await router.requestJson(url, { endpointKey: 'pidgets', referer: 'https://www.pinterest.com/', signal }).catch(() => ({ ok: false, data: null }))
-        : await pinterestRequestJson(url, { endpointKey: 'pidgets', zone: 'ZERO_COOKIE', referer: 'https://www.pinterest.com/', signal, fetchImpl, circuitBreaker: pidgetsBreaker }).catch(() => ({ ok: false, data: null }));
+        ? await router.requestJson(url, { endpointKey: 'pidgets', referer, signal }).catch(() => ({ ok: false, data: null }))
+        : await pinterestRequestJson(url, { endpointKey: 'pidgets', zone: 'ZERO_COOKIE', referer, signal, fetchImpl, circuitBreaker: pidgetsBreaker }).catch(() => ({ ok: false, data: null }));
       const creatorSigMap = new Map();
       for (const cp of (Array.isArray(res?.data?.data?.pins) ? res.data.data.pins : [])) {
         const cpid = toSafePrimitiveString(cp?.id ?? '').trim();

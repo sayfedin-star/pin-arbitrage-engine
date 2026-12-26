@@ -17,8 +17,10 @@ import {
   resolveUrlCookieZone
 } from '../../core/pinterest/client-transport.mjs';
 import {
+  AuthCookieUnavailableError,
   CircuitBreakerOpenError,
   globalPinterestAuthCircuitBreaker,
+  isBreakerExemptResponse,
   resolvePinterestCircuitBreaker
 } from '../../core/pinterest/circuit-breaker-hosts.mjs';
 import {
@@ -37,12 +39,21 @@ import {
   createWorkspacePinterestAuthHooks,
   createShardCookiePoolSession
 } from '../workspaces/auth-session-guard.mjs';
+import { initCookieSlotState } from '../workspaces/cookie-state-machine.mjs';
 
 export class NewbornCookieRouter {
   constructor(options = {}) {
     this.sql = typeof options.sql === 'function' ? options.sql : null;
     this.workspaceId = parseStrictPositiveInt(options.workspaceId);
     this.shardIndex = Math.max(0, Math.floor(Number(options.shardIndex) || 0));
+    const rawShardTotal = options.shardTotal ?? options.activeShards ?? options.fleetPacing?.activeShards;
+    this.shardTotal = Math.max(1, Math.floor(Number(rawShardTotal) || 1));
+    const resolvedFleetPacing = options.fleetPacing !== undefined
+      ? (options.fleetPacing && typeof options.fleetPacing === 'object' && options.fleetPacing.activeShards === undefined && this.shardTotal > 1
+          ? { ...options.fleetPacing, activeShards: this.shardTotal }
+          : options.fleetPacing)
+      : (this.shardTotal > 1 ? { enabled: true, activeShards: this.shardTotal, safeRpsPerCookie: 2.0 } : null);
+    this.fleetPacing = resolvedFleetPacing;
 
     let poolSession = options.poolSession && typeof options.poolSession.runWithCookieFailover === 'function'
       ? options.poolSession
@@ -53,8 +64,11 @@ export class NewbornCookieRouter {
         workspaceId: this.workspaceId,
         cookies: options.cookies,
         shardIndex: this.shardIndex,
+        ...(resolvedFleetPacing ? { fleetPacing: resolvedFleetPacing } : {}),
         ...(options.guardTtlMs !== undefined ? { guardTtlMs: options.guardTtlMs } : {}),
-        ...(typeof options.sleepImpl === 'function' ? { sleepImpl: options.sleepImpl } : {})
+        ...(typeof options.sleepImpl === 'function' ? { sleepImpl: options.sleepImpl } : {}),
+        ...(typeof options.nowFn === 'function' ? { nowFn: options.nowFn } : {}),
+        ...(typeof options.randomFn === 'function' ? { randomFn: options.randomFn } : {})
       });
     }
     this.poolSession = poolSession && poolSession.size > 0 ? poolSession : null;
@@ -88,15 +102,16 @@ export class NewbornCookieRouter {
     this.aimdController = options.aimdController !== undefined ? options.aimdController : globalPinterestAimdController;
     this.timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 8000;
 
-    this._authState = {
-      degraded: false,
-      degradedReason: null,
-      consecutive412Count: 0,
-      expiredPersisted: false,
-      validatedPersisted: false,
-      cooldownUntilMs: 0,
-      guardCheckedAt: 0
-    };
+    const initialHealth = options.cookieHealth ?? options.cookie_health ?? null;
+    const initialCheckedAt = options.cookieCheckedAt !== undefined ? options.cookieCheckedAt : options.cookie_checked_at;
+    const initialCooldownMs = options.cooldownUntilMs !== undefined ? options.cooldownUntilMs : options.authCooldownUntilMs;
+    this._authState = initCookieSlotState({}, {
+      cookieId: this.cookieId,
+      ...(initialHealth != null ? { health: initialHealth } : {}),
+      ...(initialCheckedAt !== undefined ? { cookieCheckedAt: initialCheckedAt } : {}),
+      ...(initialCooldownMs !== undefined ? { cooldownUntilMs: initialCooldownMs } : {}),
+      ...(typeof options.nowFn === 'function' ? { nowMs: options.nowFn() } : {})
+    });
     this._authHooks = this.poolSession
       ? this.poolSession.getPrimaryAuthHooks()
       : createWorkspacePinterestAuthHooks({
@@ -104,9 +119,12 @@ export class NewbornCookieRouter {
           workspaceId: this.workspaceId,
           cookieId: this.cookieId,
           cookieSource: this.cookieSource,
+          ...(initialHealth != null ? { cookieHealth: initialHealth } : {}),
+          ...(initialCheckedAt !== undefined ? { cookieCheckedAt: initialCheckedAt } : {}),
           authState: this._authState,
           checkSharedGuard: true,
-          ...(options.guardTtlMs !== undefined ? { guardTtlMs: options.guardTtlMs } : {})
+          ...(options.guardTtlMs !== undefined ? { guardTtlMs: options.guardTtlMs } : {}),
+          ...(typeof options.nowFn === 'function' ? { nowFn: options.nowFn } : {})
         });
     this.telemetry = {
       authZoneRequests: 0,
@@ -224,16 +242,36 @@ export class NewbornCookieRouter {
             authState: null
           });
         } catch (err) {
+          if (err instanceof AuthCookieUnavailableError || err?.code === 'AUTH_COOKIE_UNAVAILABLE') {
+            this.telemetry.cookieFailovers++;
+            return {
+              failover: true,
+              localAuthBlocked: true,
+              status: err.status || 429,
+              reason: err.reason || 'AUTH_COOKIE_UNAVAILABLE',
+              res: null
+            };
+          }
           if (
-            err instanceof CircuitBreakerOpenError &&
-            err.host === globalPinterestAuthCircuitBreaker.host &&
-            effectiveAllowGuestRetry
+            (err instanceof CircuitBreakerOpenError || err?.code === 'CIRCUIT_BREAKER_OPEN') &&
+            (err.host === globalPinterestAuthCircuitBreaker.host || !err.host || poolCircuitBreaker === undefined)
           ) {
-            return { failover: false, authBreakerOpen: true, res: null };
+            this.telemetry.cookieFailovers++;
+            return { failover: true, circuitBreakerOpen: true, authBreakerOpen: true, err, res: null };
           }
           throw err;
         }
 
+        if (res.skippedAuthOnly && !res.usedAuthCookie) {
+          this.telemetry.cookieFailovers++;
+          return {
+            failover: true,
+            localAuthBlocked: true,
+            status: res.status || 429,
+            reason: res.error || 'AUTH_COOKIE_UNAVAILABLE',
+            res
+          };
+        }
         if (res.status === 401) {
           this.telemetry.http401Fallbacks++;
           this.telemetry.cookieFailovers++;
@@ -247,7 +285,10 @@ export class NewbornCookieRouter {
           }
           return { failover: false, transient412: true, res };
         }
-        if ((res.status === 429 || res.status === 403) && ((sel.slot?.cooldownUntilMs > Date.now()) || this.poolSession.size > 1)) {
+        const isExempt403 = res.status === 403 && res.rateLimited !== true && isBreakerExemptResponse(u, 403, 'AUTH_COOKIE');
+        const isRateLimitedRes = res.status === 429 || res.rateLimited === true;
+        const cooldownTriggered = Boolean(sel.authHooks?.checkLocalSlotReady?.()?.cooling || Number(sel.slot?.cooldownUntilMs || 0) > Date.now());
+        if (!isExempt403 && (isRateLimitedRes || res.status === 403) && (cooldownTriggered || this.poolSession.size > 1)) {
           this.telemetry.cookieFailovers++;
           return { failover: true, res };
         }
@@ -256,6 +297,10 @@ export class NewbornCookieRouter {
         allowSleepWhenAllCooling: options.allowSleepWhenAllCooling ?? true,
         signal: options.signal ?? null
       });
+
+      if (options.signal?.aborted || failoverOut.aborted || failoverOut.reason === 'aborted') {
+        throw options.signal?.reason || new DOMException('The operation was aborted.', 'AbortError');
+      }
 
       if (failoverOut.ok) {
         const inner = failoverOut.result;
@@ -285,8 +330,8 @@ export class NewbornCookieRouter {
         usedAuthCookie: false,
         skippedAuthOnly: true,
         authRequiredFallback: true,
-        authRequired: !failoverOut.allCooling,
-        breakerRecorded: false,
+        authRequired: !failoverOut.allCooling && !failoverOut.circuitBreakerOpen,
+        breakerRecorded: Boolean(failoverOut.circuitBreakerOpen),
         retryAfter: null,
         data: null,
         error: failoverOut.reason || 'AUTH_POOL_EXHAUSTED'

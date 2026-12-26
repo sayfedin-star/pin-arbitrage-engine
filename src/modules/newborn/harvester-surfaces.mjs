@@ -27,9 +27,12 @@ import {
 import { resolveGuestE1CandidatesZeroCookie } from './surface-normalizers.mjs';
 import {
   createZoneABurstRunner,
-  runBoardDiscoveryPath,
-  runStage0PivotsIdeasPath
+  runBoardDiscoveryPath
 } from './harvester-surfaces-helpers.mjs';
+import {
+  mergeGuestE1Stats,
+  runStage0PivotsIdeasPath
+} from './harvester-guest-fallback.mjs';
 import { runIsolatedWorkItem } from './work-item-isolation.mjs';
 
 export function isAbortError(err, signal = null) {
@@ -42,24 +45,6 @@ export function isRateLimitError(err) {
     err?.name === 'CircuitBreakerOpenError' ||
     err?.code === 'CIRCUIT_BREAKER_OPEN'
   );
-}
-
-function mergeGuestE1Stats(surfaceDiagnostics, stats) {
-  if (!surfaceDiagnostics || typeof surfaceDiagnostics !== 'object' || !stats || typeof stats !== 'object') return;
-  const prev = surfaceDiagnostics.guest_e1_resolution;
-  if (!prev || typeof prev !== 'object') {
-    surfaceDiagnostics.guest_e1_resolution = { ...stats };
-    return;
-  }
-  const merged = { ...prev };
-  for (const [key, val] of Object.entries(stats)) {
-    if (typeof val === 'number' && Number.isFinite(val)) {
-      merged[key] = (Number(merged[key]) || 0) + val;
-    } else if (val !== undefined) {
-      merged[key] = val;
-    }
-  }
-  surfaceDiagnostics.guest_e1_resolution = merged;
 }
 
 /**
@@ -200,6 +185,9 @@ export async function runDiscoverySurfacePaths({
       if (surfacesCfg.zero_query_popular?.enabled && !signal?.aborted && !checkBudgetStop()) {
         const zqRes = await runZoneABurst((activeRouter) => harvestZeroQueryPopularSurface(activeRouter, { country: settings.discovery.country }));
         surfacesExecuted.push('zero_query_popular');
+        if (zqRes?.used_guest_fallback && surfaceDiagnostics && typeof surfaceDiagnostics === 'object') {
+          surfaceDiagnostics.zero_query_popular_guest_fallback = true;
+        }
         for (const p of (zqRes.pins || [])) ingestCandidate(p);
         if (activeQueryPool.size === 0) {
           for (const term of (zqRes.terms || []).slice(0, 4)) activeQueryPool.add(term);
@@ -347,13 +335,17 @@ export async function runDiscoverySurfacePaths({
 
     // Path 4: Authenticated Home Feed (OFF by default; strictly chunk 0 only)
     if (isFirstChunk && surfacesCfg.home_feed?.enabled && !checkBudgetStop()) {
-      surfacesExecuted.push('home_feed');
       pathTasks.push(runPathGuard(async () => {
         if (signal?.aborted || discoveryHalted || checkBudgetStop()) return;
         const hfRes = await runZoneABurst((activeRouter) => harvestHomeFeedSurface(activeRouter, {
           maxPages: surfacesCfg.home_feed.max_pages, pageSize: surfacesCfg.home_feed.page_size || 50,
           targetPins: surfacesCfg.home_feed.target_pins ?? 250, seedQuery: cleanSeeds[0] || 'home feed', signal: effectiveSignal
         }));
+        if (hfRes?.skipped_auth_only) {
+          if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') surfaceDiagnostics.home_feed_skipped_auth_only = true;
+          if (Number(hfRes.pages_fetched || 0) === 0) return;
+        }
+        surfacesExecuted.push('home_feed');
         funnel.pages_scrolled += Number(hfRes.pages_fetched || 0);
         for (const p of (hfRes.pins || [])) ingestCandidate(p);
       }));

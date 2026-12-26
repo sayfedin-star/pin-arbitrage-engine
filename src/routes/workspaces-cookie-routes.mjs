@@ -81,8 +81,23 @@ function resolveProbeFn(env) {
     || defaultLivePinterestCookieProbe;
 }
 
+async function buildAbortedSingleProbeResult(sql, numericWid) {
+  const baseSummary = await getWorkspaceCookieStatus(sql, numericWid);
+  return {
+    isValid: false,
+    inconclusive: true,
+    aborted: true,
+    cookie: null,
+    envelope: buildCookieEnvelopeFromSummary(baseSummary, {
+      is_valid: false,
+      inconclusive: true
+    })
+  };
+}
+
 async function probeSingleResolvedCookie({ sql, workspaceId, env, resolved, signal = null }) {
   const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  if (signal?.aborted) return buildAbortedSingleProbeResult(sql, numericWid);
   if (!resolved || resolved.decryptFailed || !resolved.hasCookie) {
     const isDecryptFail = Boolean(resolved?.decryptFailed);
     const lastError = isDecryptFail ? (resolved.errorCode || 'SECRET_DECRYPT_FAILED') : 'NO_COOKIE_CONFIGURED';
@@ -115,15 +130,24 @@ async function probeSingleResolvedCookie({ sql, workspaceId, env, resolved, sign
   }
 
   const probeFn = resolveProbeFn(env);
-  const probeRes = await probeFn(resolved.rawCookie, {
-    sql,
-    workspaceId: numericWid,
-    cookieId: resolved.cookieId,
-    cookieSource: resolved.source,
-    env,
-    formattedCookie: normalizePinterestCookie(resolved.rawCookie, { authFlag: 1 }),
-    ...(signal ? { signal } : {})
-  });
+  let probeRes;
+  try {
+    probeRes = await probeFn(resolved.rawCookie, {
+      workspaceId: numericWid,
+      cookieId: resolved.cookieId,
+      cookieSource: resolved.source,
+      env,
+      formattedCookie: normalizePinterestCookie(resolved.rawCookie, { authFlag: 1 }),
+      ...(signal ? { signal } : {})
+    });
+  } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
+    if (!signal?.aborted && err?.name !== 'AbortError') throw err;
+    probeRes = { valid: false, inconclusive: true, aborted: true, status: 0, error: 'PROBE_ABORTED' };
+  }
+  if (signal?.aborted || probeRes?.aborted === true) {
+    return buildAbortedSingleProbeResult(sql, numericWid);
+  }
   const isValid = Boolean(probeRes?.valid);
   const isInconclusive = !isValid && probeRes?.inconclusive === true;
   const targetHealth = isValid ? 'valid' : 'expired';
@@ -258,7 +282,8 @@ export function registerWorkspaceCookieRoutes(app) {
       for (const slot of targets) {
         if (controller.signal.aborted) break;
         const out = await probeSingleResolvedCookie({ sql, workspaceId: numericWid, env, resolved: slot, signal: controller.signal });
-        const fallbackHealth = slot.decryptFailed ? 'decrypt_failed' : (out.isValid ? 'valid' : 'expired');
+        if (out.aborted || controller.signal.aborted) break;
+        const fallbackHealth = slot.decryptFailed ? 'decrypt_failed' : (out.isValid ? 'valid' : (out.inconclusive ? (slot.cookieHealth || 'untested') : 'expired'));
         const fallbackErr = slot.decryptFailed ? (slot.errorCode || 'SECRET_DECRYPT_FAILED') : null;
         results.push({
           cookie_id: slot.id,
@@ -341,12 +366,12 @@ export function registerWorkspaceCookieRoutes(app) {
     const parsed = parseCookiePathId(request.params?.id);
     if (parsed.response) return parsed.response;
     const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const target = await resolvePoolCookieById(sql, numericWid, parsed.id, { env });
-    if (!target) {
-      return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Cookie ${parsed.id} not found.` }, 404, -1);
-    }
     const { controller, cleanup } = createDisconnectAbortController(request, reply);
     try {
+      const target = await resolvePoolCookieById(sql, numericWid, parsed.id, { env });
+      if (!target) {
+        return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Cookie ${parsed.id} not found.` }, 404, -1);
+      }
       const out = await probeSingleResolvedCookie({ sql, workspaceId: numericWid, env, resolved: target, signal: controller.signal });
       return jsonResponse(out.envelope, 200, -1);
     } finally {

@@ -11,7 +11,7 @@
  *   deduplicated by `candidate_pin_id` strictly within `maxPages`.
  */
 
-import { sleep, randomJitterMs } from '../../src/core/pinterest/index.mjs';
+import { CircuitBreakerOpenError, sleep, randomJitterMs } from '../../src/core/pinterest/index.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { flushAuthTelemetryDelta } from '../../src/modules/workspaces/auth-session-guard.mjs';
@@ -87,23 +87,23 @@ export async function crawlSeedRelatedPages({
   skipDelay = false,
   env = process.env
 }) {
+  const isCircuitBreakerOpenErr = (err) => Boolean(err instanceof CircuitBreakerOpenError || err?.code === 'CIRCUIT_BREAKER_OPEN');
+  const isAuthCookieUnavailableErr = (err) => Boolean(err?.code === 'AUTH_COOKIE_UNAVAILABLE');
   const cleanPinId = String(pinId || '').trim();
   const cleanEngineMode = normalizeRelatedPinEngineMode(engineMode, 'seo_pure');
   const getSlotState = () => authHooks?.getState?.() || seedAuthState || null;
   const isSlotDegraded = () => Boolean(getSlotState()?.degraded || getSlotState()?.expired);
-  const isSlotCooling = () => Number(getSlotState()?.cooldownUntilMs || 0) > Date.now();
+  const isSlotCooling = () => Boolean(authHooks?.checkLocalSlotReady?.()?.cooling || Number(getSlotState()?.cooldownUntilMs || 0) > Date.now());
+  const isSlotBreakerOpen = () => Boolean(authHooks?.getCircuitBreaker?.()?.isOpen?.());
   const cooldownActiveOnStart = isSlotCooling();
-  const hasValidAuth = Boolean(usedAuthCookie && !isSlotDegraded() && !cooldownActiveOnStart);
+  const breakerOpenOnStart = isSlotBreakerOpen();
+  const hasValidAuth = Boolean(usedAuthCookie && !isSlotDegraded() && !cooldownActiveOnStart && !breakerOpenOnStart);
   const engineSequence = hasValidAuth
     ? resolveRelatedEngineSequence(cleanEngineMode)
     : [RELATED_ENGINE_KEYS.PERSONALIZED];
   const pageBudgets = hasValidAuth
     ? computeDualEnginePageBudgets(cleanEngineMode, maxPages)
     : { [RELATED_ENGINE_KEYS.PERSONALIZED]: Math.max(1, Number(maxPages) || 1) };
-
-  if (!hasValidAuth && cleanEngineMode !== 'personalized') {
-    console.log(`[*] RelatedPinFeedResource (${cleanEngineMode}) requires valid Zone-A auth cookie for seed ${cleanPinId}; degrading cleanly to RelatedModulesResource (Guest Mode).`);
-  }
 
   const candidatesMap = new Map();
   let authoritativeCandidateCounts = null;
@@ -113,12 +113,29 @@ export async function crawlSeedRelatedPages({
   const enginesUsed = [];
   let totalPagesFetched = 0;
   let forceGuestFallback = !hasValidAuth;
+  let circuitBreakerOpen = breakerOpenOnStart;
+  let authCookieUnavailable = Boolean(!breakerOpenOnStart && usedAuthCookie && !hasValidAuth);
+  let seoAuthFailed = false;
+  let authRequiredFailed = false;
 
   if (!/^\d{10,30}$/.test(cleanPinId)) {
     return {
       engineMode: cleanEngineMode, enginesUsed, totalPagesFetched, candidatesMap,
-      authoritativeCandidateCounts, utilitySnapshot, guidedSearchCapsulesMap
+      authoritativeCandidateCounts, utilitySnapshot, guidedSearchCapsulesMap,
+      circuitBreakerOpen: false, authCookieUnavailable: false, seoAuthFailed: false, authRequiredFailed: false
     };
+  }
+
+  if (deferGuestFallback && usedAuthCookie && !hasValidAuth) {
+    return {
+      engineMode: cleanEngineMode, enginesUsed, totalPagesFetched, candidatesMap,
+      authoritativeCandidateCounts, utilitySnapshot, guidedSearchCapsulesMap,
+      circuitBreakerOpen, authCookieUnavailable, seoAuthFailed, authRequiredFailed
+    };
+  }
+
+  if (!hasValidAuth && cleanEngineMode !== 'personalized') {
+    console.log(`[*] RelatedPinFeedResource (${cleanEngineMode}) requires valid Zone-A auth cookie for seed ${cleanPinId}; degrading cleanly to RelatedModulesResource (Guest Mode).`);
   }
 
   const cooldownAwareSleep = async (ms) => {
@@ -155,7 +172,6 @@ export async function crawlSeedRelatedPages({
 
     let bookmark = null;
     let enginePages = 0;
-    let seoAuthFailed = false;
 
     for (let page = 1; page <= engineMaxPages; page++) {
       if (signal?.aborted) {
@@ -174,15 +190,26 @@ export async function crawlSeedRelatedPages({
         : buildRelatedModulesUrl(cleanPinId, { bookmark, pageSize: 24 });
 
       let responseData;
+      const useAuthHeaders = isSeoPure || (!forceGuestFallback && usedAuthCookie && !isSlotDegraded() && !isSlotCooling() && hasValidAuth);
       try {
-        const useAuthHeaders = isSeoPure || (!forceGuestFallback && usedAuthCookie && !isSlotDegraded() && !isSlotCooling() && hasValidAuth);
         responseData = await fetchPageGuarded(targetUrl, useAuthHeaders, isSeoPure);
       } catch (err) {
-        if (err?.rateLimited || err?.httpStatus === 429 || err?.httpStatus === 403 || isSlotCooling()) {
+        if (isCircuitBreakerOpenErr(err)) {
+          circuitBreakerOpen = true;
+          if (useAuthHeaders) forceGuestFallback = true;
+          if (isSeoPure) seoAuthFailed = true;
+        } else if (isAuthCookieUnavailableErr(err)) {
+          authCookieUnavailable = true;
+          forceGuestFallback = true;
+          if (isSeoPure) seoAuthFailed = true;
+        } else if (err?.rateLimited || err?.httpStatus === 429 || (err?.httpStatus === 403 && !err?.breakerExempt) || isSlotCooling()) {
           forceGuestFallback = true;
           if (isSeoPure) seoAuthFailed = true;
         } else if (isSeoPure && (err?.authRequired || isSlotDegraded())) {
           seoAuthFailed = true;
+        } else if (useAuthHeaders && (err?.authRequired || isSlotDegraded())) {
+          authRequiredFailed = true;
+          forceGuestFallback = true;
         }
         console.error(`[-] Failed to fetch ${engineLabel} page ${page} for seed ${cleanPinId}: ${redactSecrets(err?.message || String(err))}`);
         break;
@@ -252,7 +279,7 @@ export async function crawlSeedRelatedPages({
     }
 
     if (enginePages > 0) enginesUsed.push(engineKey);
-    if (deferGuestFallback && isSeoPure && seoAuthFailed && totalPagesFetched === 0) break;
+    if (deferGuestFallback && (circuitBreakerOpen || authCookieUnavailable || authRequiredFailed || (isSeoPure && seoAuthFailed)) && totalPagesFetched === 0) break;
     if (
       !deferGuestFallback &&
       isSeoPure &&
@@ -285,6 +312,10 @@ export async function crawlSeedRelatedPages({
     candidatesMap,
     authoritativeCandidateCounts,
     utilitySnapshot,
-    guidedSearchCapsulesMap
+    guidedSearchCapsulesMap,
+    circuitBreakerOpen,
+    authCookieUnavailable,
+    seoAuthFailed,
+    authRequiredFailed
   };
 }

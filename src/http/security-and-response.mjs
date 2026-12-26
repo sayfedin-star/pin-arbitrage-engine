@@ -20,7 +20,6 @@ import {
 } from './circuit-breaker-guard.mjs';
 import {
   CSRF_HEADER_NAME,
-  timingSafeEqualStr,
   resolveRuntimeEnvMode
 } from './auth-gate.mjs';
 
@@ -28,7 +27,6 @@ export {
   isValidPinId,
   clampLimit,
   normalizePath,
-  timingSafeEqualStr,
   resolveRuntimeEnvMode,
   sanitizeParsedJsonBody,
   checkPinterestCircuitBreaker,

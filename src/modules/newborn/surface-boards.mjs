@@ -5,6 +5,7 @@
  */
 
 import { parseCleanMetric, safeString } from '../../core/pinterest/pins.mjs';
+import { buildPidgetsBoardPinsUrl } from '../../core/pinterest/urls.mjs';
 import { formatPinterestBoardUrl } from '../../domain/wire-sanitizer.mjs';
 import {
   boardMatchesSeedQuery,
@@ -23,10 +24,6 @@ function isDeadlineExceeded(deadlineMs, wallClockNow = Date.now) {
 
 function buildPinterestResourceUrl(resourceName, sourceUrl, opts) {
   return `https://www.pinterest.com/resource/${resourceName}/get/?source_url=${encodeURIComponent(sourceUrl)}&data=${encodeURIComponent(JSON.stringify({ options: opts, context: {} }))}`;
-}
-
-function buildPidgetsBoardPinsUrl(ownerUsername, boardSlug) {
-  return `https://widgets.pinterest.com/v3/pidgets/boards/${encodeURIComponent(ownerUsername)}/${encodeURIComponent(boardSlug)}/pins/`;
 }
 
 function ingestNormalizedBoardPins(pinsMap, list, ctx, pinTarget = null) {

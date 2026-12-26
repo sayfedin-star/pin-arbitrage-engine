@@ -10,6 +10,7 @@ import { isBreakerExemptResponse } from '../../core/pinterest/circuit-breaker-ho
 import { UNHEALTHY_COOKIE_STATES, clampCooldownSec, toAuthTsMs } from './auth-session-sql.mjs';
 
 export const DEFAULT_GUARD_TTL_MS = 15_000;
+export const DEFAULT_VALID_REFRESH_INTERVAL_MS = 30 * 60 * 1000;
 const TELEMETRY_FLUSH_EVERY_REQUESTS = 20;
 const TELEMETRY_FLUSH_EVERY_MS = 10_000;
 const CONSECUTIVE_412_EXPIRY_THRESHOLD = 3;
@@ -29,14 +30,17 @@ export function initCookieSlotState(target = {}, {
     ? (normHealth === 'expired' ? 'VAULT_EXPIRED' : (normHealth === 'decrypt_failed' ? 'SECRET_DECRYPT_FAILED' : null))
     : (state.expiredReason || state.degradedReason || null);
   const degraded = !resolvedEnabled || resolvedExpired;
+  const validatedPersisted = normHealth !== null ? normHealth === 'valid' : Boolean(state.validatedPersisted);
   const initDbCheckedMs = cookieCheckedAt !== undefined ? toAuthTsMs(cookieCheckedAt) : Math.max(0, Number(state.lastDbCheckedAtMs) || 0);
+  const initValidRefreshMs = Math.max(Number(state.lastValidRefreshAtMs) || 0, validatedPersisted ? initDbCheckedMs : 0);
   Object.assign(state, {
     cookieId: cookieId ?? state.cookieId ?? state.id ?? null, isEnabled: resolvedEnabled,
     expired: resolvedExpired, expiredReason: resolvedExpired ? resolvedReason : null,
     degraded, degradedReason: degraded ? (resolvedReason || (!resolvedEnabled ? 'COOKIE_DISABLED' : 'VAULT_EXPIRED')) : null,
     expiredPersisted: normHealth !== null ? normHealth === 'expired' : Boolean(state.expiredPersisted),
-    validatedPersisted: normHealth !== null ? normHealth === 'valid' : Boolean(state.validatedPersisted),
+    validatedPersisted,
     lastDbCheckedAtMs: initDbCheckedMs,
+    lastValidRefreshAtMs: initValidRefreshMs,
     expiredAtMs: resolvedExpired ? (Math.max(0, Number(state.expiredAtMs) || 0) || toNowMs(nowMs)) : 0,
     expiredDbCheckedAtMs: resolvedExpired ? Math.max(Number(state.expiredDbCheckedAtMs) || 0, initDbCheckedMs) : 0,
     consecutive412Count: Math.max(0, Math.floor(Number(state.consecutive412Count) || 0)),
@@ -58,6 +62,7 @@ export function snapshotCookieSlotState(state) {
     degradedReason: degraded ? (state?.expiredReason || state?.degradedReason || (isDisabled ? 'COOKIE_DISABLED' : 'VAULT_EXPIRED')) : null,
     consecutive412Count: Number(state?.consecutive412Count || 0), consecutive429Count: Number(state?.consecutive429Count || 0),
     expiredPersisted: Boolean(state?.expiredPersisted), validatedPersisted: Boolean(state?.validatedPersisted),
+    lastValidRefreshAtMs: Number(state?.lastValidRefreshAtMs || 0),
     cooldownUntilMs: Number(state?.cooldownUntilMs || 0), pendingRequests: Number(state?.pendingRequests || 0)
   };
 }
@@ -82,17 +87,45 @@ export function applyCookieRequestSentTransition(state, {
 }
 
 export function applyCookieSuccessTransition(state, {
-  nowMs = Date.now(), lastFlushAt = null, canPersistValid = true, trackTelemetry = true
+  nowMs = Date.now(), lastFlushAt = null, canPersistValid = true, trackTelemetry = true,
+  validRefreshIntervalMs = DEFAULT_VALID_REFRESH_INTERVAL_MS
 } = {}) {
   const now = toNowMs(nowMs);
   state.consecutive412Count = 0;
   state.consecutive429Count = 0;
-  const shouldPersistValid = Boolean(canPersistValid && !state.validatedPersisted);
-  if (shouldPersistValid) state.validatedPersisted = true;
+  const slotHealthyForValid = Boolean(canPersistValid && !state.expired && !state.degraded && state.isEnabled !== false);
+  const prevValidRefreshAtMs = Number(state.lastValidRefreshAtMs) || 0;
+  const shouldPersistValid = Boolean(slotHealthyForValid && !state.validatedPersisted);
+  let shouldRefreshValid = false;
+  if (shouldPersistValid) {
+    state.validatedPersisted = true;
+    state.lastValidRefreshAtMs = now;
+  } else if (slotHealthyForValid && state.validatedPersisted) {
+    const rawInterval = Number(validRefreshIntervalMs);
+    const intervalMs = Number.isFinite(rawInterval) && rawInterval > 0 ? rawInterval : DEFAULT_VALID_REFRESH_INTERVAL_MS;
+    if (prevValidRefreshAtMs <= 0 || (now - prevValidRefreshAtMs) >= intervalMs) {
+      shouldRefreshValid = true;
+      state.lastValidRefreshAtMs = now;
+    }
+  }
   if (trackTelemetry) state.pendingRequests = (Number(state.pendingRequests) || 0) + 1;
   const refFlushAt = lastFlushAt !== null && lastFlushAt !== undefined ? (Number(lastFlushAt) || 0) : (Number(state.lastFlushAt) || 0);
   const shouldFlushTelemetry = Boolean(trackTelemetry && (state.pendingRequests >= TELEMETRY_FLUSH_EVERY_REQUESTS || (now - refFlushAt) >= TELEMETRY_FLUSH_EVERY_MS));
-  return { shouldPersistValid, shouldFlushTelemetry };
+  return { shouldPersistValid, shouldRefreshValid, prevValidRefreshAtMs, shouldFlushTelemetry };
+}
+
+export function recordCookieValidRefreshResult(state, prevValidRefreshAtMs = 0, ref = null, { syncDbCheckedAt = true } = {}) {
+  if (!state || typeof state !== 'object') return;
+  if (ref && ref.ok === false && !ref.skipped) {
+    if (!state.expired && !state.degraded && state.isEnabled !== false) {
+      state.lastValidRefreshAtMs = Math.max(0, Number(prevValidRefreshAtMs) || 0);
+    }
+    return;
+  }
+  if (syncDbCheckedAt && ref?.ok && ref.cookieCheckedAt) {
+    const checkedMs = toAuthTsMs(ref.cookieCheckedAt);
+    if (checkedMs > 0) state.lastDbCheckedAtMs = Math.max(Number(state.lastDbCheckedAtMs) || 0, checkedMs);
+  }
 }
 
 export function applyCookieExpiredTransition(state, { reason = 'HTTP 401 session expired', degradedReason = null, nowMs = Date.now() } = {}) {
@@ -177,6 +210,7 @@ export function reconcileCookieSlotWithDbRow(state, row, { nowMs = Date.now(), m
     const reason = health === 'decrypt_failed' ? 'SECRET_DECRYPT_FAILED' : 'VAULT_EXPIRED';
     Object.assign(state, {
       expired: true, expiredReason: reason, degraded: true, degradedReason: reason, expiredPersisted: true,
+      lastValidRefreshAtMs: 0,
       expiredAtMs: Math.max(Number(state.expiredAtMs) || 0, now),
       expiredDbCheckedAtMs: Math.max(Number(state.expiredDbCheckedAtMs) || 0, dbCheckedAtMs)
     });
@@ -194,7 +228,8 @@ export function reconcileCookieSlotWithDbRow(state, row, { nowMs = Date.now(), m
     Object.assign(state, {
       expired: false, expiredReason: null, degraded: false, degradedReason: null,
       expiredPersisted: false, expiredAtMs: 0, expiredDbCheckedAtMs: 0,
-      consecutive412Count: 0, consecutive429Count: 0, validatedPersisted: health === 'valid'
+      consecutive412Count: 0, consecutive429Count: 0, validatedPersisted: health === 'valid',
+      lastValidRefreshAtMs: health === 'valid' ? Math.max(Number(state.lastValidRefreshAtMs) || 0, dbCheckedAtMs) : 0
     });
     syncSlotCooldown(state, dbCdMs, now, wasUnhealthy);
     return { changed: true, recovered: wasUnhealthy, healthy: true };

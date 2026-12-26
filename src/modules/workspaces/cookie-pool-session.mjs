@@ -14,11 +14,11 @@ import {
 } from '../../core/pinterest/circuit-breaker-hosts.mjs';
 import {
   buildPoolCookieSource, toAuthTsMs, fetchPoolHealthRowsSql, persistVaultCookieExpiredSql,
-  persistVaultCookieValidSql, flushAuthTelemetryDelta, recordCooldownSql
+  persistVaultCookieValidSql, refreshVaultCookieCheckedAtSql, flushAuthTelemetryDelta, recordCooldownSql
 } from './auth-session-sql.mjs';
 import {
-  DEFAULT_GUARD_TTL_MS, initCookieSlotState, snapshotCookieSlotState, evaluateCookieBeforeRequest,
-  applyCookieRequestSentTransition, applyCookieSuccessTransition, applyCookieFailureTransition,
+  DEFAULT_GUARD_TTL_MS, DEFAULT_VALID_REFRESH_INTERVAL_MS, initCookieSlotState, snapshotCookieSlotState, evaluateCookieBeforeRequest,
+  applyCookieRequestSentTransition, applyCookieSuccessTransition, recordCookieValidRefreshResult, applyCookieFailureTransition,
   applyCookieExpiredTransition, recordCookieExpiryPersisted, applyCookieCooldownTransition,
   reconcileCookieSlotWithDbRow
 } from './cookie-state-machine.mjs';
@@ -39,12 +39,16 @@ const DEFAULT_MAX_COOLDOWN_WAIT_MS = 125_000;
  */
 export function createShardCookiePoolSession({
   sql = null, workspaceId = null, cookies = [], shardIndex = 0,
-  guardTtlMs = DEFAULT_GUARD_TTL_MS, sleepImpl = null, fleetPacing = null,
+  guardTtlMs = DEFAULT_GUARD_TTL_MS, validRefreshIntervalMs = DEFAULT_VALID_REFRESH_INTERVAL_MS,
+  sleepImpl = null, fleetPacing = null,
   nowFn = null, randomFn = null, authCircuitBreaker = globalPinterestAuthCircuitBreaker
 } = {}) {
   const wid = parseStrictPositiveInt(workspaceId);
   const cleanShard = Math.max(0, Math.floor(Number(shardIndex) || 0));
   const safeTtlMs = Math.max(1000, Number(guardTtlMs) || DEFAULT_GUARD_TTL_MS);
+  const safeValidRefreshMs = Number.isFinite(Number(validRefreshIntervalMs)) && Number(validRefreshIntervalMs) > 0
+    ? Number(validRefreshIntervalMs)
+    : DEFAULT_VALID_REFRESH_INTERVAL_MS;
   const effectiveNowFn = typeof nowFn === 'function' ? nowFn : Date.now;
   const hasCustomNowFn = typeof nowFn === 'function';
   const effectiveRandomFn = typeof randomFn === 'function' ? randomFn : Math.random;
@@ -212,10 +216,17 @@ export function createShardCookiePoolSession({
         const res = applyCookieRequestSentTransition(slot, { nowMs: resolveNow(), lastFlushAt, trackTelemetry: true });
         if (res.shouldFlushTelemetry) await flushTelemetry();
       },
-      async onAuthSuccess({ skipTelemetry = false } = {}) {
+      async onAuthSuccess({ skipTelemetry = false, nowMs = undefined } = {}) {
+        const now = resolveNow(nowMs);
         trippedExternalBreakerUntil.delete(slot.id);
-        const res = applyCookieSuccessTransition(slot, { nowMs: resolveNow(), lastFlushAt, canPersistValid: true, trackTelemetry: !skipTelemetry });
+        const res = applyCookieSuccessTransition(slot, {
+          nowMs: now, lastFlushAt, canPersistValid: true, trackTelemetry: !skipTelemetry,
+          validRefreshIntervalMs: safeValidRefreshMs
+        });
         if (res.shouldPersistValid) await persistVaultCookieValidSql(sql, wid, slot.id);
+        else if (res.shouldRefreshValid) {
+          recordCookieValidRefreshResult(slot, res.prevValidRefreshAtMs, await refreshVaultCookieCheckedAtSql(sql, wid, slot.id), { syncDbCheckedAt: !hasCustomNowFn && nowMs === undefined });
+        }
         if (res.shouldFlushTelemetry) await flushTelemetry();
       },
       async onAuthFailure({ status }) {
@@ -349,8 +360,10 @@ export function createShardCookiePoolSession({
       if (signal?.aborted) return { ok: false, degradedToGuest: false, allCooling: false, aborted: true, reason: 'aborted', status: 499, attempts: round, lastResult };
       let sel = await selectActiveCookie({ allowSleepWhenAllCooling: false, excludeIds, signal });
       if (!sel.ok && sel.allCooling && !sel.aborted && allowSleepWhenAllCooling && !sleptForCooldown) {
-        sleptForCooldown = true; excludeIds.clear();
-        sel = await selectActiveCookie({ allowSleepWhenAllCooling: true, maxCooldownWaitMs, signal });
+        sleptForCooldown = true;
+        const sleepNow = resolveNow();
+        for (const id of excludeIds) { if ((slotById.get(id)?.cooldownUntilMs || 0) > sleepNow) excludeIds.delete(id); }
+        sel = await selectActiveCookie({ allowSleepWhenAllCooling: true, maxCooldownWaitMs, excludeIds, signal });
       }
       if (!sel.ok) {
         return {

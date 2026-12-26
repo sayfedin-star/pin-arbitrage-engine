@@ -7,11 +7,15 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { sleepAbortable } from '../../src/utils.mjs';
 import { withDbRetry } from '../../src/db/client.mjs';
-import { globalPinterestAuthCircuitBreaker } from '../../src/core/pinterest/circuit-breaker-hosts.mjs';
-import { CircuitBreakerOpenError, globalPinterestCircuitBreaker, globalPinterestAimdController, pinterestRequestJson } from '../../src/core/pinterest/index.mjs';
+import {
+  AuthCookieUnavailableError,
+  isBreakerExemptResponse
+} from '../../src/core/pinterest/circuit-breaker-hosts.mjs';
+import { CircuitBreakerOpenError, globalPinterestAimdController, pinterestRequestJson } from '../../src/core/pinterest/index.mjs';
 import { stripAllCookiesFromHeaders } from '../../src/core/pinterest/client-transport.mjs';
 import { resolvePoolCookieId } from '../../src/modules/workspaces/auth-session-sql.mjs';
 import { createWorkspacePinterestAuthHooks } from '../../src/modules/workspaces/auth-session-guard.mjs';
+import { initCookieSlotState } from '../../src/modules/workspaces/cookie-state-machine.mjs';
 
 const retryCtx = new AsyncLocalStorage();
 const termErr = (msg, extra = {}) => Object.assign(new Error(msg), { noRetry: true, skipCircuitBreaker: true, ...extra });
@@ -37,25 +41,30 @@ export function createZoneASeedAuthState({
   workspaceId = null,
   cookieId = null,
   cookieSource = '',
+  cookieHealth = null,
+  cookieCheckedAt = undefined,
+  cooldownUntilMs = undefined,
   checkGuardOnStart = true,
-  guardTtlMs = 15_000
+  guardTtlMs = 15_000,
+  nowMs = undefined
 } = {}) {
   const src = typeof cookieSource === 'string' ? cookieSource.trim() : '';
   const resolvedCid = resolvePoolCookieId(cookieId, src);
-  return {
+  const now = Number.isFinite(Number(nowMs)) && Number(nowMs) > 0 ? Number(nowMs) : Date.now();
+  const state = initCookieSlotState({
     sql: typeof sql === 'function' ? sql : null,
     workspaceId,
-    cookieId: resolvedCid,
     cookieSource: src,
-    degraded: false,
-    degradedReason: null,
-    consecutive412Count: 0,
-    expiredPersisted: false,
-    validatedPersisted: false,
-    cooldownUntilMs: 0,
-    guardCheckedAt: checkGuardOnStart ? 0 : Date.now(),
     guardTtlMs: Math.max(0, Number(guardTtlMs) || 15_000)
-  };
+  }, {
+    cookieId: resolvedCid,
+    ...(cookieHealth != null ? { health: cookieHealth } : {}),
+    ...(cookieCheckedAt !== undefined ? { cookieCheckedAt } : {}),
+    ...(cooldownUntilMs !== undefined ? { cooldownUntilMs } : {}),
+    nowMs: now
+  });
+  state.guardCheckedAt = checkGuardOnStart ? 0 : now;
+  return state;
 }
 
 export async function fetchWithRetry(url, headers, maxRetries = 3, options = {}) {
@@ -106,7 +115,19 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
   if (hasIncomingCookie && authHooks) {
     const pre = await authHooks.beforeAuthRequest();
     if (pre?.blocked) {
-      if (!allowGuest) throw termErr(pre.status === 429 ? 'HTTP error 429: Zone-A auth cooldown' : 'HTTP error 412: Zone-A auth expired', { httpStatus: pre.status, authRequired: pre.status !== 429, rateLimited: pre.status === 429 });
+      if (!allowGuest) {
+        throw termErr(
+          pre.status === 429 ? 'HTTP error 429: Zone-A auth cooldown' : 'HTTP error 412: Zone-A auth expired',
+          {
+            code: 'AUTH_COOKIE_UNAVAILABLE',
+            status: pre.status,
+            httpStatus: pre.status,
+            reason: pre.reason || (pre.status === 429 ? 'AUTH_COOLDOWN_ACTIVE' : 'AUTH_SESSION_EXPIRED_412'),
+            authRequired: pre.status !== 429,
+            rateLimited: pre.status === 429
+          }
+        );
+      }
       activeHeaders = stripAllCookiesFromHeaders(activeHeaders);
       attemptedGuest = true;
     }
@@ -120,27 +141,49 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
       if (signal?.aborted) throw Object.assign(new Error('Fetch aborted by caller signal'), { name: 'AbortError' });
       try {
         const ck = activeHeaders.Cookie || activeHeaders.cookie || '';
-        const breaker = options.circuitBreaker !== undefined
-          ? options.circuitBreaker
-          : (ck ? globalPinterestAuthCircuitBreaker : globalPinterestCircuitBreaker);
         const res = await pinterestRequestJson(url, {
           endpointKey: isStrictAuth ? 'related_pin_feed' : 'related_modules', zone: ck ? undefined : 'ZERO_COOKIE', cookie: ck, headers: activeHeaders,
-          signal, timeoutMs: 8000, circuitBreaker: breaker, aimdController: aimd, dispatcher: options.dispatcher,
+          signal, timeoutMs: 8000, circuitBreaker: options.circuitBreaker, aimdController: aimd, dispatcher: options.dispatcher,
           fetchImpl: typeof options.fetchImpl === 'function' ? options.fetchImpl : undefined, allowGuestRetry: !attemptedGuest && allowGuest,
           authHooks: authHooks ? { ...authHooks, beforeAuthRequest: undefined } : null
         });
         if (res.ok) return res.data;
         if (res.status === 404 || res.status === 410) throw termErr(`HTTP error ${res.status}: Not Found`);
+        if (res.skippedAuthOnly && !res.usedAuthCookie) {
+          const isCooling = res.status === 429 || res.error === 'AUTH_COOLDOWN_ACTIVE' || res.error === 'AUTH_COOKIE_UNAVAILABLE';
+          throw termErr(`HTTP error ${res.status}: ${res.error || 'Auth cookie unavailable'}`, {
+            code: 'AUTH_COOKIE_UNAVAILABLE', status: res.status, httpStatus: res.status,
+            reason: res.error || 'AUTH_COOKIE_UNAVAILABLE', authRequired: !isCooling, rateLimited: isCooling
+          });
+        }
         if (res.status === 401 || res.status === 412) throw termErr(`HTTP error ${res.status}: Login required`, { httpStatus: res.status, authRequired: true });
-        if (res.status === 403 && ck && Number(authHooks?.getState?.()?.cooldownUntilMs || 0) > Date.now()) {
+        const isExempt403 = res.status === 403 && res.rateLimited !== true && isBreakerExemptResponse(url, 403, ck ? 'AUTH_COOKIE' : 'ZERO_COOKIE');
+        if (isExempt403) {
+          throw termErr(`HTTP error 403: ${res.error || 'Forbidden'}`, { httpStatus: 403, rateLimited: false, breakerExempt: true });
+        }
+        const isSlotCoolingNow = Boolean(authHooks?.checkLocalSlotReady?.()?.cooling || Number(authHooks?.getState?.()?.cooldownUntilMs || 0) > Date.now());
+        if (res.status === 403 && ck && isSlotCoolingNow) {
           throw termErr(`HTTP error 403: ${res.error || 'Forbidden'}`, { httpStatus: 403, rateLimited: true });
         }
         if (attempt === maxRetries) {
-          throw termErr(`HTTP error ${res.status}: ${res.error || 'Failed'}`, { httpStatus: res.status, rateLimited: res.status === 429 || res.status === 403 });
+          throw termErr(`HTTP error ${res.status}: ${res.error || 'Failed'}`, {
+            httpStatus: res.status,
+            rateLimited: res.status === 429 || res.rateLimited === true || res.status === 403
+          });
         }
         await waitBackoff(res.status === 429 ? Math.min(60000, 15000 * attempt) : 3000 * attempt);
       } catch (err) {
-        if (err instanceof CircuitBreakerOpenError || err?.code === 'CIRCUIT_BREAKER_OPEN' || signal?.aborted || err?.noRetry || attempt === maxRetries) throw err;
+        if (
+          err instanceof CircuitBreakerOpenError ||
+          err?.code === 'CIRCUIT_BREAKER_OPEN' ||
+          err instanceof AuthCookieUnavailableError ||
+          err?.code === 'AUTH_COOKIE_UNAVAILABLE' ||
+          signal?.aborted ||
+          err?.noRetry ||
+          attempt === maxRetries
+        ) {
+          throw err;
+        }
         await waitBackoff(2500 * attempt);
       }
     }

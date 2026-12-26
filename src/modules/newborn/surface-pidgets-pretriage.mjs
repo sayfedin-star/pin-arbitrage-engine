@@ -7,7 +7,6 @@
 
 import { Semaphore, chunkArray } from '../../utils.mjs';
 import {
-  parseCleanMetric,
   safeString,
   sanitizeDestinationUrl,
   normalizeDomain
@@ -16,6 +15,9 @@ import {
   CircuitBreakerOpenError,
   globalPidgetsCircuitBreaker
 } from '../../core/pinterest/index.mjs';
+import { classifyPidgetsOpenBreaker } from '../../core/pinterest/pin-pidgets-cooldown.mjs';
+import { parseOptionalPidgetsMetric } from '../../core/pinterest/pin-pidgets-parser.mjs';
+import { buildPidgetsPinsInfoUrl } from '../../core/pinterest/urls.mjs';
 import {
   extractRetryAfterHeader,
   isPinterestRateLimitedHeader,
@@ -26,8 +28,6 @@ import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { formatPinterestBoardUrl } from '../../domain/wire-sanitizer.mjs';
 import { extractUsernameFromProfileUrl } from './surface-normalizers-helpers.mjs';
-
-const PIDGETS_METRIC_OPTS = { preserveCeiling: true, cap: 0 };
 
 /**
  * 50x Batch Pre-Triage via `widgets.pinterest.com/v3/pidgets/pins/info/` (STRICT ZERO-COOKIE,
@@ -64,41 +64,43 @@ export async function pretriageCandidatesWithPidgets(
       lastRetryAfter = sec;
     }
   };
-  const getBreakerRemainingSec = () => {
-    const remMs = Number(activePidgetsBreaker?.getRemainingCooldownMs?.() ?? 0);
-    return remMs > 0 ? Math.max(1, Math.ceil(remMs / 1000)) : null;
+  const isBreakerOpenNow = () => Boolean(
+    activePidgetsBreaker && (
+      typeof activePidgetsBreaker.isOpen === 'function'
+        ? activePidgetsBreaker.isOpen()
+        : (activePidgetsBreaker.state === 'OPEN' && (activePidgetsBreaker.getRemainingCooldownMs?.() ?? 0) > 0)
+    )
+  );
+  const recordOpenBreakerState = (err = null) => {
+    const cb = classifyPidgetsOpenBreaker(activePidgetsBreaker, err);
+    breakerOpened = true;
+    if (cb.isRateLimited) {
+      rateLimited = true;
+      recordRetryAfterSec(cb.retryAfter);
+    }
+    return cb;
   };
 
   await Promise.all(
     slices.map((slice) => sem.run(async () => {
       if (signal?.aborted || breakerOpened) return;
-      if (
-        activePidgetsBreaker &&
-        activePidgetsBreaker.state === 'OPEN' &&
-        (activePidgetsBreaker.getRemainingCooldownMs?.() ?? 0) > 0
-      ) {
-        breakerOpened = true;
-        rateLimited = true;
-        lastStatus = 429;
-        recordRetryAfterSec(getBreakerRemainingSec());
+      if (isBreakerOpenNow()) {
+        const cb = recordOpenBreakerState();
+        failedBatches++;
+        lastStatus = cb.status;
         return;
       }
 
       const requestedSliceSet = new Set(slice);
-      const url = `https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids=${slice.join(',')}`;
+      const url = buildPidgetsPinsInfoUrl(slice);
       let res;
       try {
         res = await router.requestJson(url, { endpointKey: 'pidgets', referer: 'https://www.pinterest.com/', signal });
       } catch (err) {
         if (err instanceof CircuitBreakerOpenError || err?.code === 'CIRCUIT_BREAKER_OPEN') {
-          breakerOpened = true;
-          rateLimited = true;
+          const cb = recordOpenBreakerState(err);
           failedBatches++;
-          lastStatus = 429;
-          recordRetryAfterSec(
-            parseRetryAfterSeconds(err?.retryAfterSeconds ?? err?.remainingSeconds ?? err?.retryAfter ?? err?.retry_after, null)
-              ?? getBreakerRemainingSec()
-          );
+          lastStatus = cb.status;
           return;
         }
         throw err;
@@ -116,12 +118,12 @@ export async function pretriageCandidatesWithPidgets(
         if (status === 429 || status === 403 || status >= 500) {
           if (!res?.breakerRecorded) activePidgetsBreaker?.recordFailure?.(status, null, rawRetryAfter);
           if (status === 429) rateLimited = true;
-          if (activePidgetsBreaker?.state === 'OPEN') {
-            breakerOpened = true;
-            rateLimited = true;
+          if (isBreakerOpenNow()) {
+            const cb = recordOpenBreakerState();
+            if (!status) lastStatus = cb.status;
           }
         }
-        recordRetryAfterSec(parseRetryAfterSeconds(rawRetryAfter, null) ?? (rateLimited ? getBreakerRemainingSec() : null));
+        if (rateLimited) recordRetryAfterSec(parseRetryAfterSeconds(rawRetryAfter, null));
         if (typeof onBatchProgress === 'function' && (completedBatches % 5 === 0 || completedBatches === slices.length)) {
           await onBatchProgress({ completedBatches, totalBatches: slices.length, enrichedCount: enrichmentMap.size });
         }
@@ -137,16 +139,12 @@ export async function pretriageCandidatesWithPidgets(
         const pinnerUsername = extractUsernameFromProfileUrl(p.pinner?.profile_url || '', p.pinner?.username || '');
         const nativeCreatorUsername = extractUsernameFromProfileUrl(p.native_creator?.profile_url || '', p.native_creator?.username || '');
         const rawSaves = p.aggregated_pin_data?.aggregated_stats?.saves ?? p.aggregated_stats?.saves ?? p.save_count ?? null;
-        const saveCount = rawSaves !== null && rawSaves !== undefined ? parseCleanMetric(rawSaves, null, PIDGETS_METRIC_OPTS) : null;
+        const saveCount = parseOptionalPidgetsMetric(rawSaves);
         const rawRepins = p.repin_count ?? p.repins ?? null;
-        const repinCount = rawRepins !== null && rawRepins !== undefined ? parseCleanMetric(rawRepins, null, PIDGETS_METRIC_OPTS) : null;
+        const repinCount = parseOptionalPidgetsMetric(rawRepins);
 
-        const pinnerFollowers = p.pinner?.follower_count !== undefined && p.pinner?.follower_count !== null
-          ? parseCleanMetric(p.pinner.follower_count, null, PIDGETS_METRIC_OPTS)
-          : null;
-        const pinnerPinCount = p.pinner?.pin_count !== undefined && p.pinner?.pin_count !== null
-          ? parseCleanMetric(p.pinner.pin_count, null, PIDGETS_METRIC_OPTS)
-          : null;
+        const pinnerFollowers = parseOptionalPidgetsMetric(p.pinner?.follower_count);
+        const pinnerPinCount = parseOptionalPidgetsMetric(p.pinner?.pin_count);
         const effectiveCreator = nativeCreatorUsername || pinnerUsername || null;
         const sameCreator = !nativeCreatorUsername || nativeCreatorUsername.toLowerCase() === (pinnerUsername || '').toLowerCase();
         const effectiveFollowers = sameCreator ? pinnerFollowers : null;
@@ -194,8 +192,8 @@ export async function pretriageCandidatesWithPidgets(
           board_url: formatPinterestBoardUrl(p.board?.url || '') || null,
           pin_board_name: decodeHtmlEntities(safeString(p.board?.name || '')) || null,
           pin_board_url: formatPinterestBoardUrl(p.board?.url || '') || null,
-          board_pin_count: p.board?.pin_count !== undefined && p.board?.pin_count !== null ? parseCleanMetric(p.board.pin_count, null, PIDGETS_METRIC_OPTS) : null,
-          board_follower_count: p.board?.follower_count !== undefined && p.board?.follower_count !== null ? parseCleanMetric(p.board.follower_count, null, PIDGETS_METRIC_OPTS) : null,
+          board_pin_count: parseOptionalPidgetsMetric(p.board?.pin_count),
+          board_follower_count: parseOptionalPidgetsMetric(p.board?.follower_count),
           save_count: saveCount,
           has_explicit_saves: saveCount !== null,
           repin_count: repinCount,

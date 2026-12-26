@@ -21,10 +21,12 @@ import {
 import { globalPinterestAimdController } from './aimd-controller.mjs';
 import { PIDGETS_ZERO_COOKIE_HEADERS } from './pin-metrics.mjs';
 import { parsePidgetsPinRecord } from './pin-pidgets-parser.mjs';
+import { buildPidgetsPinsInfoUrl } from './urls.mjs';
 import {
   FLEET_PIDGETS_CONCURRENCY, FLEET_PIDGETS_PACE_MIN_MS, FLEET_PIDGETS_PACE_MAX_MS,
   FLEET_PIDGETS_BACKOFF_SCHEDULE_MS, FLEET_PIDGETS_MAX_COOLDOWN_BUDGET_MS,
-  executeFleetCooldownChunkLoop, extractSanitizedPidgets429Telemetry, formatPidgets429TelemetrySuffix
+  classifyPidgetsOpenBreaker, createPidgetsDeadlineSignal, executeFleetCooldownChunkLoop,
+  extractSanitizedPidgets429Telemetry, formatPidgets429TelemetrySuffix
 } from './pin-pidgets-cooldown.mjs';
 
 const DEFAULT_RETRY_MIN_MS = 500;
@@ -50,8 +52,6 @@ function formatSafePidgetsErrorCode(err) {
   return safe || 'NETWORK_ERROR';
 }
 
-const MAX_TIMEOUT_DELAY_MS = 2_147_483_647;
-
 const EMPTY_PIDGETS_METRICS = Object.freeze({
   saves: null, save_count: null, repins: null, repin_count: null,
   has_explicit_saves: false, has_explicit_repins: false
@@ -62,49 +62,6 @@ function resolveRetryDelayMs(explicitRetryDelayMs, randomFn) {
   const r = Number(randomFn());
   const clamped = Number.isFinite(r) ? Math.max(0, Math.min(0.999999, r)) : 0.5;
   return DEFAULT_RETRY_MIN_MS + Math.floor(clamped * (DEFAULT_RETRY_MAX_MS - DEFAULT_RETRY_MIN_MS + 1));
-}
-
-function createDeadlineSignal(deadlineMs, callerSignal, nowFn) {
-  if (deadlineMs === null) {
-    return { effectiveSignal: callerSignal || undefined, deadlineSignal: null, cleanup() {} };
-  }
-  const deadlineController = new AbortController();
-  const abortForDeadline = () => {
-    if (!deadlineController.signal.aborted) {
-      deadlineController.abort(new DOMException('Pidgets deadline exceeded.', 'AbortError'));
-    }
-  };
-  let timer = null;
-  const initRemMs = deadlineMs - nowFn();
-  if (initRemMs <= 0) abortForDeadline();
-  else if (initRemMs <= MAX_TIMEOUT_DELAY_MS) {
-    timer = setTimeout(abortForDeadline, Math.max(0, Math.floor(initRemMs)));
-    timer.unref?.();
-  }
-  const deadlineSignal = deadlineController.signal;
-  const clearTimer = () => { if (timer !== null) clearTimeout(timer); };
-  if (!callerSignal) return { effectiveSignal: deadlineSignal, deadlineSignal, cleanup: clearTimer };
-  if (typeof AbortSignal?.any === 'function') {
-    return { effectiveSignal: AbortSignal.any([callerSignal, deadlineSignal]), deadlineSignal, cleanup: clearTimer };
-  }
-  const composed = new AbortController();
-  const onCaller = () => composed.abort(callerSignal.reason);
-  const onDeadline = () => composed.abort(deadlineSignal.reason);
-  if (callerSignal.aborted) onCaller();
-  else if (deadlineSignal.aborted) onDeadline();
-  else {
-    callerSignal.addEventListener('abort', onCaller, { once: true });
-    deadlineSignal.addEventListener('abort', onDeadline, { once: true });
-  }
-  return {
-    effectiveSignal: composed.signal,
-    deadlineSignal,
-    cleanup() {
-      clearTimer();
-      callerSignal.removeEventListener('abort', onCaller);
-      deadlineSignal.removeEventListener('abort', onDeadline);
-    }
-  };
 }
 
 /**
@@ -176,7 +133,7 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
     return remMs > 0 ? Math.max(1, Math.ceil(remMs / 1000)) : null;
   };
 
-  const { effectiveSignal, deadlineSignal, cleanup: cleanupDeadline } = createDeadlineSignal(deadlineMs, options.signal, nowFn);
+  const { effectiveSignal, deadlineSignal, cleanup: cleanupDeadline } = createPidgetsDeadlineSignal(deadlineMs, options.signal, nowFn);
 
   const hasRemainingBudget = (delayMs = 0) => {
     if (deadlineMs === null) return true;
@@ -217,7 +174,8 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
 
   const deferIfBreakerOrDeadline = (slice, attempts = 0) => {
     if (pidgetsBreaker?.isOpen?.()) {
-      deferChunk(slice, attempts, 429, 'CIRCUIT_BREAKER_OPEN', 'circuit_breaker_open', true, getOpenBreakerRetryAfterSeconds());
+      const cb = classifyPidgetsOpenBreaker(pidgetsBreaker);
+      deferChunk(slice, attempts, cb.status, 'CIRCUIT_BREAKER_OPEN', 'circuit_breaker_open', cb.isRateLimited, cb.retryAfter);
       return true;
     }
     if (isDeadlineExceeded()) {
@@ -252,7 +210,8 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
       }
       if (options.signal?.aborted) return deferChunk(slice, attempt, status, code, 'aborted', isRateLimited, retryAfter);
       if (pidgetsBreaker?.isOpen?.()) {
-        return deferChunk(slice, attempt, 429, 'CIRCUIT_BREAKER_OPEN', 'circuit_breaker_open', true, getOpenBreakerRetryAfterSeconds() ?? retryAfter);
+        const cb = classifyPidgetsOpenBreaker(pidgetsBreaker);
+        return deferChunk(slice, attempt, cb.status, 'CIRCUIT_BREAKER_OPEN', 'circuit_breaker_open', cb.isRateLimited, cb.isRateLimited ? (cb.retryAfter ?? retryAfter) : null);
       }
       if (isDeadlineExceeded()) return deferChunk(slice, attempt, status, code, 'deadline_exceeded', isRateLimited, retryAfter);
       return true;
@@ -262,24 +221,30 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
       ? 'aborted'
       : ((code === 'CIRCUIT_BREAKER_OPEN' || pidgetsBreaker?.isOpen?.())
         ? 'circuit_breaker_open'
-        : (isDeadlineExceeded()
-          ? 'deadline_exceeded'
-          : (!retryable ? nonRetryableReason : 'retry_exhausted')));
+        : (isDeadlineExceeded() ? 'deadline_exceeded' : (!retryable ? nonRetryableReason : 'retry_exhausted')));
     return deferChunk(slice, attempt, status, code, reason, isRateLimited, retryAfter, forensic429);
   };
 
   const fetchChunkOnce = async (slice, { deferOn429 = true, chunkIdx = 1 } = {}) => {
-    const endpoint = `https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids=${slice.join(',')}`;
+    const endpoint = buildPidgetsPinsInfoUrl(slice);
     const dispatcher = options.dispatcher || getDefaultDispatcher(endpoint);
     for (let attempt = 1; attempt <= MAX_TRANSIENT_RETRIES + 1; attempt++) {
-      if (options.signal?.aborted) return { ok: false, isRateLimited: false, attempts: attempt - 1 };
-      if (deferOn429 && deferIfBreakerOrDeadline(slice, attempt - 1)) return { ok: false, isRateLimited: true, attempts: attempt - 1 };
+      if (options.signal?.aborted) {
+        deferChunk(slice, attempt - 1, 0, 'ABORTED', 'aborted');
+        return { ok: false, isRateLimited: false, attempts: attempt - 1 };
+      }
+      if (deferOn429 && deferIfBreakerOrDeadline(slice, attempt - 1)) {
+        const cb = pidgetsBreaker?.isOpen?.() ? classifyPidgetsOpenBreaker(pidgetsBreaker) : null;
+        return { ok: false, isRateLimited: Boolean(cb?.isRateLimited), status: cb ? cb.status : 0, attempts: attempt - 1 };
+      }
       if (!deferOn429 && isDeadlineExceeded()) {
         deferChunk(slice, attempt - 1, 0, 'DEADLINE_EXCEEDED', 'deadline_exceeded');
         return { ok: false, isRateLimited: false, attempts: attempt - 1 };
       }
       if (!deferOn429 && pidgetsBreaker?.isOpen?.()) {
-        return { ok: false, isRateLimited: true, status: 429, code: 'CIRCUIT_BREAKER_OPEN', retryAfter: getOpenBreakerRetryAfterSeconds(), attempts: attempt - 1 };
+        const cb = classifyPidgetsOpenBreaker(pidgetsBreaker);
+        if (!cb.isRateLimited) deferChunk(slice, attempt - 1, cb.status, 'CIRCUIT_BREAKER_OPEN', 'circuit_breaker_open', false, null);
+        return { ok: false, isRateLimited: cb.isRateLimited, status: cb.status, code: 'CIRCUIT_BREAKER_OPEN', retryAfter: cb.retryAfter, attempts: attempt - 1 };
       }
       try {
         const reqStartMs = nowFn();
@@ -332,24 +297,24 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
         return { ok: true, isRateLimited: false, attempts: attempt };
       } catch (err) {
         const isBreakerOpen = err?.code === 'CIRCUIT_BREAKER_OPEN' || err?.name === 'CircuitBreakerOpenError';
+        const cb = isBreakerOpen ? classifyPidgetsOpenBreaker(pidgetsBreaker, err) : null;
+        const isRateLimitedBreaker = Boolean(cb?.isRateLimited);
         const isDeadlineAbort = !isBreakerOpen && !options.signal?.aborted && isDeadlineExceeded();
-        const status = isBreakerOpen ? 429 : 0;
+        const status = isBreakerOpen ? cb.status : 0;
         const code = isBreakerOpen
           ? 'CIRCUIT_BREAKER_OPEN'
           : (isDeadlineAbort ? 'DEADLINE_EXCEEDED' : formatSafePidgetsErrorCode(err));
-        const errRetryAfter = isBreakerOpen
-          ? (parseRetryAfterSeconds(err?.retryAfterSeconds ?? err?.remainingSeconds ?? err?.retryAfter ?? err?.retry_after, null) ?? getOpenBreakerRetryAfterSeconds())
-          : null;
-        if (isBreakerOpen && !deferOn429) {
+        const errRetryAfter = isRateLimitedBreaker ? cb.retryAfter : null;
+        if (isRateLimitedBreaker && !deferOn429) {
           return { ok: false, isRateLimited: true, status: 429, code, retryAfter: errRetryAfter, attempts: attempt };
         }
         const shouldRetry = await attemptTransientRetryOrDefer({
-          slice, attempt, status, code, isRateLimited: isBreakerOpen, retryAfter: errRetryAfter,
+          slice, attempt, status, code, isRateLimited: isRateLimitedBreaker, retryAfter: errRetryAfter,
           retryable: isRetryablePidgetsError(err, effectiveSignal),
           nonRetryableReason: isDeadlineAbort ? 'deadline_exceeded' : 'non_retryable_error'
         });
         if (shouldRetry) continue;
-        return { ok: false, isRateLimited: isBreakerOpen, status, code, retryAfter: errRetryAfter, attempts: attempt };
+        return { ok: false, isRateLimited: isRateLimitedBreaker, status, code, retryAfter: errRetryAfter, attempts: attempt };
       }
     }
     return { ok: false, isRateLimited: false, attempts: MAX_TRANSIENT_RETRIES + 1 };
@@ -357,26 +322,23 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
 
   const runChunkWorker = async () => {
     while (nextChunkIdx < chunks.length) {
-      if (options.signal?.aborted) break;
       const idx = nextChunkIdx++;
       const slice = chunks[idx];
       if (!slice || slice.length === 0) continue;
+      if (options.signal?.aborted) { deferChunk(slice, 0, 0, 'ABORTED', 'aborted'); continue; }
       if (deferIfBreakerOrDeadline(slice, 0)) continue;
 
       if (idx > 0 && explicitSleepMs !== null && explicitSleepMs > 0) {
         const delayMs = explicitSleepMs + Math.floor(randomFn() * explicitSleepMs);
-        if (!hasRemainingBudget(delayMs)) {
-          deferChunk(slice, 0, 0, 'DEADLINE_EXCEEDED', 'deadline_exceeded');
-          continue;
-        }
+        if (!hasRemainingBudget(delayMs)) { deferChunk(slice, 0, 0, 'DEADLINE_EXCEEDED', 'deadline_exceeded'); continue; }
         try {
           await sleepFn(delayMs, effectiveSignal);
         } catch (_) {
-          if (options.signal?.aborted) break;
-          deferChunk(slice, 0, 0, 'DEADLINE_EXCEEDED', isDeadlineExceeded() ? 'deadline_exceeded' : 'aborted');
+          const isCallerAbort = Boolean(options.signal?.aborted);
+          deferChunk(slice, 0, 0, isCallerAbort ? 'ABORTED' : 'DEADLINE_EXCEEDED', isCallerAbort ? 'aborted' : (isDeadlineExceeded() ? 'deadline_exceeded' : 'aborted'));
           continue;
         }
-        if (options.signal?.aborted) break;
+        if (options.signal?.aborted) { deferChunk(slice, 0, 0, 'ABORTED', 'aborted'); continue; }
         if (deferIfBreakerOrDeadline(slice, 0)) continue;
       }
 
