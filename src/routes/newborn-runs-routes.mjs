@@ -8,8 +8,9 @@
 import { getWorkspaceSettingsBundle } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { parseSmartHuntInput } from '../modules/newborn/surface-normalizers.mjs';
-import { listNewbornRuns, countNewbornRuns, deleteNewbornRun, deleteNewbornRunsBulk, clearFailedAndEmptyNewbornRuns } from '../modules/newborn/queries.mjs';
+import { listNewbornRuns, deleteNewbornRun, deleteNewbornRunsBulk, clearFailedAndEmptyNewbornRuns } from '../modules/newborn/queries.mjs';
 import { getNewbornRunById, cancelNewbornRun, enqueueNewbornRun, createFleetBackedNewbornRun } from '../modules/newborn/run-queue.mjs';
+import { invalidateNewbornRunCache } from '../modules/newborn/run-read-cache.mjs';
 import { resumePartialNewbornRun } from '../modules/newborn/run-resume-service.mjs';
 import { projectWireNewbornRun } from '../modules/newborn/run-queue-wire.mjs';
 import { triggerDueNewbornRehunts, validateNewbornPreflightSurfaces } from '../modules/newborn/rehunt-scheduler.mjs';
@@ -155,10 +156,10 @@ export async function newbornRunsRoutesPlugin(app) {
     if (!ownership.ok) return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
     const { limit, offset } = parsePaginationParams(searchParams, { defaultLimit: 10, maxLimit: 100 });
     const folderId = searchParams.get('folder_id') || null;
-    const [runs, total] = await Promise.all([
-      listNewbornRuns(sql, { limit, offset, folderId, workspaceId }),
-      countNewbornRuns(sql, { folderId, workspaceId })
-    ]);
+    const forceRefresh = searchParams.get('refresh') === '1' || searchParams.get('refresh') === 'true';
+    const { runs, total } = await listNewbornRuns(sql, {
+      limit, offset, folderId, workspaceId, allowReadCache: !forceRefresh
+    });
     return jsonResponse(
       enforceArrayWireBudget({ success: true, runs, total, limit, offset }, {
         listPaths: ['runs'],
@@ -250,6 +251,7 @@ export async function newbornRunsRoutesPlugin(app) {
           ...(resumeRes.resume_attempt !== undefined ? { resume_attempt: resumeRes.resume_attempt, max_attempts: resumeRes.max_attempts } : {})
         }, resumeRes.status || 409, -1);
       }
+      invalidateNewbornRunCache(runId, resumeRes.workspace_id || targetWid);
       await bustNewbornMutationCaches(resumeRes.workspace_id || targetWid);
       return jsonResponse({ success: true, ...resumeRes }, 202, -1);
     } catch (err) {
@@ -276,7 +278,8 @@ export async function newbornRunsRoutesPlugin(app) {
     const resolved = await resolveOwnedRunIdParam(request);
     if (resolved.response) return resolved.response;
     const lite = searchParams.get('lite') === '1' || searchParams.get('lite') === 'true';
-    const run = await getNewbornRunById(sql, resolved.runId, { lite, workspaceId });
+    const forceRefresh = searchParams.get('refresh') === '1' || searchParams.get('refresh') === 'true';
+    const run = await getNewbornRunById(sql, resolved.runId, { lite, workspaceId, allowReadCache: !forceRefresh });
     if (!run) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Newborn run #${resolved.runId} not found.` }, 404, -1);
     return jsonResponse({ success: true, run: lite ? run : projectWireNewbornRun(run) }, 200, 5);
   });

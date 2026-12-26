@@ -150,7 +150,8 @@ export async function runPhase4A7OutboundWireSweepTests() {
     github_run_url: 'javascript:alert(1)',
     telemetry: { has_link: true, outbound_links: 5, bad_url: '&#106;avascript:alert(1)', created_at: new Date('2026-05-01T00:00:00Z') }
   }]);
-  const runs = await listNewbornRuns(runsSql, { workspaceId: 1 });
+  const { runs, total } = await listNewbornRuns(runsSql, { workspaceId: 1 });
+  assert.equal(total, 1);
   assert.equal(runs[0].github_run_url, null);
   assert.equal(runs[0].telemetry.has_link, true);
   assert.equal(runs[0].telemetry.outbound_links, 5);

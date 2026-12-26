@@ -15,6 +15,7 @@ import { evaluatePinAutoRules, buildNewbornCrossoverMatrix } from './intelligenc
 import { upsertStagedCandidatesBatch } from './harvester-db.mjs';
 import { advanceNewbornCadenceAfterRun } from './cadence-store.mjs';
 import { isAbortError } from './harvester-surfaces.mjs';
+import { invalidateNewbornRunCache } from './run-read-cache.mjs';
 
 function countRookieOutlierCreators(candidates = []) {
   const creators = new Set();
@@ -185,27 +186,35 @@ export async function finalizeHarvestPipeline(ctx) {
       await sql`
         UPDATE newborn_runs
         SET
-          status = CASE WHEN status = 'queued' THEN 'running' ELSE status END,
-          shards_completed = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial', 'partial_rate_limited', 'partial_timeout', 'cancelled') THEN shards_completed ELSE shards_completed + 1 END,
+          status = CASE WHEN status = 'queued' AND cancel_requested_at IS NULL THEN 'running' ELSE status END,
+          shards_completed = shards_completed + 1,
           shards_failed = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') = 'failed' THEN GREATEST(0, shards_failed - 1) ELSE shards_failed END,
-          candidates_discovered = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial', 'partial_rate_limited', 'partial_timeout', 'cancelled') THEN candidates_discovered ELSE candidates_discovered + ${funnel.scrolled_pins} END,
-          candidates_qualified = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial', 'partial_rate_limited', 'partial_timeout', 'cancelled') THEN candidates_qualified ELSE candidates_qualified + ${qualifiedCount} END,
-          golden_pins_count = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial', 'partial_rate_limited', 'partial_timeout', 'cancelled') THEN golden_pins_count ELSE golden_pins_count + ${goldenPinsCount} END,
-          rookie_creators_count = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial', 'partial_rate_limited', 'partial_timeout', 'cancelled') THEN rookie_creators_count ELSE rookie_creators_count + ${rookieCreatorsCount} END,
-          auto_watchlisted_count = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial', 'partial_rate_limited', 'partial_timeout', 'cancelled') THEN auto_watchlisted_count ELSE auto_watchlisted_count + ${effectiveWatchlistedCount} END,
-          auto_promoted_count = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial', 'partial_rate_limited', 'partial_timeout', 'cancelled') THEN auto_promoted_count ELSE auto_promoted_count + ${autoPromotedCount} END,
+          candidates_discovered = candidates_discovered + ${funnel.scrolled_pins},
+          candidates_qualified = candidates_qualified + ${qualifiedCount},
+          golden_pins_count = golden_pins_count + ${goldenPinsCount},
+          rookie_creators_count = rookie_creators_count + ${rookieCreatorsCount},
+          auto_watchlisted_count = auto_watchlisted_count + ${effectiveWatchlistedCount},
+          auto_promoted_count = auto_promoted_count + ${autoPromotedCount},
           snowball_hops_executed = GREATEST(snowball_hops_executed, ${state.snowballHopsExecuted}),
-          surfaces_used = COALESCE((SELECT jsonb_agg(DISTINCT elem) FROM (SELECT jsonb_array_elements(COALESCE(surfaces_used, '[]'::jsonb)) AS elem UNION SELECT jsonb_array_elements(${jsonbParam(sql, uniqueSurfacesExecuted)}) AS elem) ms), '[]'::jsonb),
+          surfaces_used = CASE
+            WHEN ${uniqueSurfacesExecuted.length === 0}::boolean
+              OR COALESCE(surfaces_used, '[]'::jsonb) @> ${jsonbParam(sql, uniqueSurfacesExecuted)}
+            THEN surfaces_used
+            ELSE COALESCE((SELECT jsonb_agg(DISTINCT elem) FROM (SELECT jsonb_array_elements(COALESCE(surfaces_used, '[]'::jsonb)) AS elem UNION SELECT jsonb_array_elements(${jsonbParam(sql, uniqueSurfacesExecuted)}) AS elem) ms), '[]'::jsonb)
+          END,
           cookie_mode = ${router.effectiveMode},
           progress_stage = CASE WHEN cancel_requested_at IS NOT NULL OR status = 'cancelled' THEN 'cancelled' ELSE 'running' END,
           progress_detail = ${shardProgressDetail},
-          progress_pct = LEAST(95, ROUND(((CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial', 'partial_rate_limited', 'partial_timeout', 'cancelled') THEN shards_completed ELSE shards_completed + 1 END)::numeric / GREATEST(1, shards_total)) * 90)),
+          progress_pct = CASE WHEN cancel_requested_at IS NOT NULL OR status = 'cancelled' THEN progress_pct ELSE LEAST(95, ROUND(((shards_completed + 1)::numeric / GREATEST(1, shards_total)) * 90)) END,
           telemetry = jsonb_set(jsonb_set(COALESCE(telemetry, '{}'::jsonb), '{shards}', COALESCE(telemetry->'shards', '{}'::jsonb), true), ARRAY['shards', ${shardKey}], ${jsonbParam(sql, shardSummary)}, true)
-        WHERE id = ${runRowId};
+        WHERE id = ${runRowId}
+          AND status IN ('queued', 'running', 'cancelled')
+          AND COALESCE(telemetry->'shards'->${shardKey}->>'status', '') NOT IN ('completed', 'partial', 'partial_rate_limited', 'partial_timeout', 'cancelled');
       `.catch((dbErr) => {
         console.error('[newborn/harvester] Failed to update shard newborn_runs:', redactSecrets(dbErr?.message || String(dbErr)));
         throw dbErr;
       });
+      invalidateNewbornRunCache(runRowId, wid);
       shardTelemetryPersisted = true;
     } else if (!isShardMode) {
       if (runRowId !== null) {
@@ -213,18 +222,21 @@ export async function finalizeHarvestPipeline(ctx) {
           UPDATE newborn_runs
           SET
             status = ${finalStatus}, progress_stage = ${finalStatus}, progress_detail = ${finalProgressDetail},
-            progress_pct = 100, error_message = NULL, surfaces_used = ${jsonbParam(sql, uniqueSurfacesExecuted)},
+            progress_pct = 100, error_message = NULL,
+            surfaces_used = CASE WHEN surfaces_used IS NOT DISTINCT FROM ${jsonbParam(sql, uniqueSurfacesExecuted)} THEN surfaces_used ELSE ${jsonbParam(sql, uniqueSurfacesExecuted)} END,
             shards_completed = CASE WHEN ${finalStatus} = 'completed' THEN GREATEST(shards_completed, shards_total, 1) ELSE shards_completed END,
             cookie_mode = ${router.effectiveMode}, candidates_discovered = ${funnel.scrolled_pins},
             candidates_qualified = ${qualifiedCount}, golden_pins_count = ${goldenPinsCount},
             rookie_creators_count = ${rookieCreatorsCount},
             auto_watchlisted_count = ${effectiveWatchlistedCount}, auto_promoted_count = ${autoPromotedCount},
             snowball_hops_executed = ${state.snowballHopsExecuted}, telemetry = ${jsonbParam(sql, finalTelemetry)}, completed_at = NOW()
-          WHERE id = ${runRowId};
+          WHERE status IN ('queued', 'running', 'waiting_for_serp')
+            AND id = ${runRowId};
         `.catch((dbErr) => {
           console.error('[newborn/harvester] Failed to finalize newborn_runs:', redactSecrets(dbErr?.message || String(dbErr)));
           throw dbErr;
         });
+        invalidateNewbornRunCache(runRowId, wid);
       }
       const cadenceSeeds = isBudgetTimeout ? cleanSeeds.slice(0, keywordsCompleted) : cleanSeeds;
       if (finalStatus !== 'cancelled' && finalStatus !== 'failed' && (!isBudgetTimeout || cadenceSeeds.length > 0) && (runType === 'discovery' || runType === 'scheduled_rehunt')) {
@@ -305,7 +317,7 @@ export async function finalizeHarvestPipeline(ctx) {
   };
 }
 
-export async function recordHarvestPipelineFailure(err, { sql, runRowId, isShardMode, numericShardIndex, numericShardTotal, signal, surfacesExecuted, router, funnel }) {
+export async function recordHarvestPipelineFailure(err, { sql, wid = null, runRowId, isShardMode, numericShardIndex, numericShardTotal, signal, surfacesExecuted, router, funnel }) {
   const safeErrMsg = redactSecrets(err?.message || 'Unknown harvest error').slice(0, 1000);
   if (!sql || typeof sql !== 'function' || runRowId === null) return;
   if (isShardMode) {
@@ -314,9 +326,11 @@ export async function recordHarvestPipelineFailure(err, { sql, runRowId, isShard
     await sql`
       UPDATE newborn_runs
       SET
-        shards_failed = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') = 'failed' THEN shards_failed ELSE shards_failed + 1 END,
+        shards_failed = shards_failed + 1,
         telemetry = jsonb_set(jsonb_set(COALESCE(telemetry, '{}'::jsonb), '{shards}', COALESCE(telemetry->'shards', '{}'::jsonb), true), ARRAY['shards', ${shardKey}], ${jsonbParam(sql, failedShardPayload)}, true)
-      WHERE id = ${runRowId};
+      WHERE id = ${runRowId}
+        AND status IN ('queued', 'running', 'cancelled')
+        AND COALESCE(telemetry->'shards'->${shardKey}->>'status', '') NOT IN ('failed', 'completed', 'partial', 'partial_rate_limited', 'partial_timeout', 'cancelled');
     `.catch((dbErr) => {
       if (isFatalPgSqlError(dbErr)) throw dbErr;
       console.warn('[newborn/harvester-finalize] shard failure update warning:', redactSecrets(dbErr?.message || String(dbErr)));
@@ -327,16 +341,20 @@ export async function recordHarvestPipelineFailure(err, { sql, runRowId, isShard
     const detail = aborted ? 'Cancelled by operator.' : safeErrMsg;
     const errMsg = aborted ? null : safeErrMsg;
     const extraTelemetry = aborted ? { stop_reason: 'operator_cancelled' } : { error: safeErrMsg };
+    const uniqueSurfaces = Array.from(new Set(surfacesExecuted));
     await sql`
       UPDATE newborn_runs
       SET status = ${status}, progress_stage = ${status}, progress_detail = ${detail}, error_message = ${errMsg},
           shards_failed = CASE WHEN ${status} = 'failed' THEN GREATEST(shards_failed, 1) ELSE shards_failed END,
-          surfaces_used = ${jsonbParam(sql, Array.from(new Set(surfacesExecuted)))}, cookie_mode = ${router.effectiveMode},
+          surfaces_used = CASE WHEN surfaces_used IS NOT DISTINCT FROM ${jsonbParam(sql, uniqueSurfaces)} THEN surfaces_used ELSE ${jsonbParam(sql, uniqueSurfaces)} END,
+          cookie_mode = ${router.effectiveMode},
           telemetry = ${jsonbParam(sql, { router: router.getRedactedTelemetry(), funnel: { ...funnel }, ...extraTelemetry })}, completed_at = NOW()
-      WHERE id = ${runRowId};
+      WHERE status IN ('queued', 'running', 'waiting_for_serp')
+        AND id = ${runRowId};
     `.catch((dbErr) => {
       if (isFatalPgSqlError(dbErr)) throw dbErr;
       console.warn('[newborn/harvester-finalize] harvest failure update warning:', redactSecrets(dbErr?.message || String(dbErr)));
     });
   }
+  invalidateNewbornRunCache(runRowId, wid);
 }

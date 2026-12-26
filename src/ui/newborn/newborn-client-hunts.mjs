@@ -179,13 +179,61 @@ export function getNewbornClientHuntsJs() {
           }
         },
 
+        _isDocumentHidden() {
+          return typeof document !== 'undefined' && Boolean(document.hidden);
+        },
+
+        _nextPollDelayMs() {
+          const schedule = [2500, 5000, 10000];
+          const step = Math.max(0, Math.min(schedule.length - 1, Number(this._pollBackoffStep) || 0));
+          return schedule[step];
+        },
+
+        _detachPollVisibilityListener() {
+          if (this._pollVisibilityHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+            document.removeEventListener('visibilitychange', this._pollVisibilityHandler);
+          }
+          this._pollVisibilityHandler = null;
+        },
+
+        _ensurePollVisibilityListener() {
+          if (this._pollVisibilityHandler || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+          this._pollVisibilityHandler = () => {
+            this._onPollVisibilityChange();
+          };
+          document.addEventListener('visibilitychange', this._pollVisibilityHandler);
+        },
+
+        _onPollVisibilityChange() {
+          if (!this.isPollingRun || !this._pollTargetRunId) {
+            this._detachPollVisibilityListener();
+            return;
+          }
+          if (this._isDocumentHidden()) {
+            if (this.pollTimerId !== null) {
+              clearTimeout(this.pollTimerId);
+              this.pollTimerId = null;
+            }
+            this._pollPausedByVisibility = true;
+            return;
+          }
+          this._pollPausedByVisibility = false;
+          this._pollBackoffStep = 0;
+          if (!this._pollInFlight && this.pollTimerId === null) {
+            this.pollRunOnce(this._pollTargetRunId);
+          }
+        },
+
         stopPollingRun() {
           if (this.pollTimerId !== null) {
             clearTimeout(this.pollTimerId);
             this.pollTimerId = null;
           }
+          this._detachPollVisibilityListener();
           this.isPollingRun = false;
           this._pollTargetRunId = null;
+          this._pollBackoffStep = 0;
+          this._pollPausedByVisibility = false;
         },
 
         startPollingRun(runId) {
@@ -194,11 +242,28 @@ export function getNewbornClientHuntsJs() {
           this.stopPollingRun();
           this.isPollingRun = true;
           this._pollTargetRunId = id;
+          this._pollBackoffStep = 0;
+          this._pollPausedByVisibility = false;
+          this._ensurePollVisibilityListener();
+          if (this._isDocumentHidden()) {
+            this._pollPausedByVisibility = true;
+            return;
+          }
           this.pollRunOnce(id);
         },
 
         async pollRunOnce(runId) {
           if (!this.isPollingRun || this._pollTargetRunId !== runId || this._pollInFlight) return;
+          this._ensurePollVisibilityListener();
+          if (this._isDocumentHidden()) {
+            if (this.pollTimerId !== null) {
+              clearTimeout(this.pollTimerId);
+              this.pollTimerId = null;
+            }
+            this._pollPausedByVisibility = true;
+            return;
+          }
+          this._pollPausedByVisibility = false;
           this._pollInFlight = true;
           let keepPolling = false;
           try {
@@ -223,7 +288,16 @@ export function getNewbornClientHuntsJs() {
           } finally {
             this._pollInFlight = false;
             if (keepPolling && this.isPollingRun && this._pollTargetRunId === runId) {
-              this.pollTimerId = setTimeout(() => this.pollRunOnce(runId), 2500);
+              if (this._isDocumentHidden()) {
+                this._pollPausedByVisibility = true;
+              } else {
+                const delayMs = this._nextPollDelayMs();
+                this._pollBackoffStep = Math.min(2, (Number(this._pollBackoffStep) || 0) + 1);
+                this.pollTimerId = setTimeout(() => {
+                  this.pollTimerId = null;
+                  this.pollRunOnce(runId);
+                }, delayMs);
+              }
             }
           }
         },
