@@ -12,6 +12,7 @@
  */
 
 import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
+import { PINTEREST_METRIC_CEILING } from '../../lib/hydration-sql.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligence-domain.mjs';
 import { buildCreatorFolderScopeFilterSql } from './creator-detail-helpers.mjs';
@@ -54,6 +55,7 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
   const umpProductFrag = makeRawFrag(sql, buildProductHeuristicSql('ump'));
   const serpSummaryColsFrag = makeRawFrag(sql, SERP_SUMMARY_COLS_SQL);
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
+  const ceilLitSql = makeRawFrag(sql, String(PINTEREST_METRIC_CEILING));
   const annotationsOutFrag = makeRawFrag(sql, ANNOTATIONS_OUT_SQL);
   const fullSweep = effectiveFullSweep === true;
   const hasVerifiedDomains = Array.isArray(verifiedDomains) && verifiedDomains.length > 0;
@@ -129,7 +131,7 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
         COALESCE(dp.clean_domain, dp.domain, '') AS link_domain, COALESCE(dp.destination_url, '') AS destination_url,
         COALESCE(dp.cb_board_name, dp.board_name, '') AS board_name, dp.board_slug,
         dp.save_count::bigint AS save_count, dp.repin_count::bigint AS repin_count,
-        COALESCE(dp.comment_count, 0)::int AS comment_count, COALESCE(dp.is_linkless, FALSE) AS is_linkless,
+        dp.comment_count::int AS comment_count, COALESCE(dp.is_linkless, FALSE) AS is_linkless,
         dp.created_at_pinterest, dp.first_discovered_at AS first_seen_at, dp.is_deleted, dp.pin_status, dp.deleted_at, dp.deleted_status,
         ${dpProductFrag} AS is_product
       FROM direct_pins dp
@@ -145,7 +147,7 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
         COALESCE(ump.clean_domain, ump.domain, '') AS link_domain, COALESCE(ump.destination_url, '') AS destination_url,
         COALESCE(ump.board_name, '') AS board_name, ump.board_slug,
         ump.save_count::bigint AS save_count, ump.repin_count::bigint AS repin_count,
-        COALESCE(ump.comment_count, 0)::int AS comment_count, COALESCE(ump.is_linkless, FALSE) AS is_linkless,
+        ump.comment_count::int AS comment_count, COALESCE(ump.is_linkless, FALSE) AS is_linkless,
         ump.created_at_pinterest, ump.first_discovered_at AS first_seen_at,
         (NOT ${liveUmpSql}) AS is_deleted, ump.pin_status, ump.deleted_at,
         CASE WHEN ump.pin_status IS NOT NULL AND ump.pin_status <> 'live' THEN ump.pin_status ELSE NULL END AS deleted_status,
@@ -173,7 +175,7 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
         CASE WHEN p.is_deleted OR pvg.pin_id IS NULL THEN NULL ELSE pvg.ws_daily_repin_velocity END::numeric AS daily_repin_velocity,
         CASE WHEN p.is_deleted OR pvg.pin_id IS NULL THEN NULL ELSE pvg.ws_delta_saves_24h END::numeric AS delta_saves_24h,
         CASE WHEN p.is_deleted OR pvg.pin_id IS NULL THEN NULL ELSE pvg.ws_delta_repins_24h END::numeric AS delta_repins_24h,
-        (NOT p.is_deleted AND (COALESCE(p.save_count, 0) >= 100 OR (pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(p.save_count, 0) < 10000001 AND COALESCE(pvg.ws_daily_save_velocity, 0) >= 3.5))) AS is_qualified
+        (NOT p.is_deleted AND (COALESCE(p.save_count, 0) >= 100 OR (pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(p.save_count, 0) < ${ceilLitSql} AND COALESCE(pvg.ws_daily_save_velocity, 0) >= 3.5))) AS is_qualified
       FROM paged p LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = p.pin_id
     )` : sql`
     base_filtered AS MATERIALIZED (SELECT e.* FROM enriched e ${baseFilterSql}),
@@ -185,14 +187,14 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
         CASE WHEN e.is_deleted OR pvg.pin_id IS NULL THEN NULL ELSE pvg.ws_daily_repin_velocity END::numeric AS daily_repin_velocity,
         CASE WHEN e.is_deleted OR pvg.pin_id IS NULL THEN NULL ELSE pvg.ws_delta_saves_24h END::numeric AS delta_saves_24h,
         CASE WHEN e.is_deleted OR pvg.pin_id IS NULL THEN NULL ELSE pvg.ws_delta_repins_24h END::numeric AS delta_repins_24h,
-        (NOT e.is_deleted AND (COALESCE(e.save_count, 0) >= 100 OR (pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(e.save_count, 0) < 10000001 AND COALESCE(pvg.ws_daily_save_velocity, 0) >= 3.5))) AS is_qualified
+        (NOT e.is_deleted AND (COALESCE(e.save_count, 0) >= 100 OR (pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(e.save_count, 0) < ${ceilLitSql} AND COALESCE(pvg.ws_daily_save_velocity, 0) >= 3.5))) AS is_qualified
       FROM base_filtered e LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = e.pin_id
       WHERE (${minVelNum}::double precision IS NULL OR (pvg.pin_id IS NOT NULL AND NOT e.is_deleted AND COALESCE(pvg.ws_delta_saves_24h::double precision, pvg.ws_daily_save_velocity) IS NOT NULL AND (CASE WHEN COALESCE(pvg.has_save_ceiling, FALSE) THEN 0::double precision ELSE COALESCE(pvg.ws_delta_saves_24h::double precision, pvg.ws_daily_save_velocity) END) >= ${minVelNum}::double precision))
-        AND (${qualified_only} = FALSE OR (NOT e.is_deleted AND (COALESCE(e.save_count, 0) >= 100 OR (pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(e.save_count, 0) < 10000001 AND COALESCE(pvg.ws_daily_save_velocity, 0) >= 3.5))))
+        AND (${qualified_only} = FALSE OR (NOT e.is_deleted AND (COALESCE(e.save_count, 0) >= 100 OR (pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(e.save_count, 0) < ${ceilLitSql} AND COALESCE(pvg.ws_daily_save_velocity, 0) >= 3.5))))
         AND (${isHighVelocity} = FALSE OR COALESCE(CASE WHEN e.is_deleted OR pvg.pin_id IS NULL THEN NULL ELSE pvg.ws_daily_save_velocity END, 0) >= 10)
         AND (${isChangedOnly} = FALSE OR COALESCE(CASE WHEN e.is_deleted OR pvg.pin_id IS NULL THEN NULL ELSE pvg.ws_daily_save_velocity END, 0) > 0)
         AND (${stageFilter}::text IS NULL
-          OR (${stageFilter} = 'DORMANT' AND COALESCE(CASE WHEN e.is_deleted OR pvg.pin_id IS NULL THEN NULL ELSE pvg.ws_daily_save_velocity END, 0) < 0.5)
+          OR (${stageFilter} = 'DORMANT' AND NOT e.is_deleted AND pvg.pin_id IS NOT NULL AND pvg.ws_daily_save_velocity IS NOT NULL AND pvg.ws_daily_save_velocity < 0.5)
           OR (${stageFilter} = 'COOLING' AND COALESCE(CASE WHEN e.is_deleted OR pvg.pin_id IS NULL THEN NULL ELSE pvg.ws_daily_save_velocity END, 0) >= 0.5 AND COALESCE(CASE WHEN e.is_deleted OR pvg.pin_id IS NULL THEN NULL ELSE pvg.ws_daily_save_velocity END, 0) < 2.0 AND (COALESCE(e.created_at_pinterest, e.first_seen_at) < NOW() - INTERVAL '14 days' OR COALESCE(e.created_at_pinterest, e.first_seen_at) IS NULL))
           OR (${stageFilter} = 'NEW' AND COALESCE(CASE WHEN e.is_deleted OR pvg.pin_id IS NULL THEN NULL ELSE pvg.ws_daily_save_velocity END, 0) >= 0.5 AND COALESCE(e.created_at_pinterest, e.first_seen_at) >= NOW() - INTERVAL '14 days')
           OR (${stageFilter} = 'GROWING' AND COALESCE(CASE WHEN e.is_deleted OR pvg.pin_id IS NULL THEN NULL ELSE pvg.ws_daily_save_velocity END, 0) >= 10.0 AND (COALESCE(e.created_at_pinterest, e.first_seen_at) < NOW() - INTERVAL '14 days' OR COALESCE(e.created_at_pinterest, e.first_seen_at) IS NULL))
@@ -209,7 +211,7 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
       p.competitor_id, p.board_id, p.pin_id, p.attribution_source, p.curator_username,
       p.title, p.description, p.link_domain, p.destination_url, p.board_name, p.board_slug,
       COALESCE(ump_out.image_url, '') AS image_url,
-      p.save_count, p.repin_count, p.comment_count, COALESCE(ump_out.share_count, 0)::bigint AS share_count,
+      p.save_count, p.repin_count, p.comment_count, ump_out.share_count::bigint AS share_count,
       p.velocity, p.daily_repin_velocity, p.delta_saves_24h, p.delta_repins_24h, p.is_linkless,
       COALESCE(NULLIF(ump_out.dominant_color, '#888888'), '#888888') AS dominant_color,
       ${annotationsOutFrag},

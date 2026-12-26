@@ -53,6 +53,8 @@ export function buildFormattedCreatorDomains({
     const pinCount = Math.max(0, Math.trunc(toFiniteNumber(item.pin_count, 0)));
     if (pinCount <= 0) continue;
     const sharePct = totalPins > 0 ? round1((pinCount / totalPins) * 100) : 0;
+    const savesRaw = item.total_saves;
+    const hasSaves = savesRaw !== null && savesRaw !== undefined && savesRaw !== '' && Number.isFinite(Number(savesRaw));
     const velRaw = item.daily_saves_velocity;
     const hasVel = velRaw !== null && velRaw !== undefined && velRaw !== '' && Number.isFinite(Number(velRaw));
     const deltaRaw = item.delta_saves_24h;
@@ -64,7 +66,7 @@ export function buildFormattedCreatorDomains({
       is_verified_domain: verifiedSet.has(dom),
       pin_count: pinCount,
       share_pct: sharePct,
-      total_saves: Math.max(0, Math.trunc(toFiniteNumber(item.total_saves, 0))),
+      total_saves: hasSaves ? Math.max(0, Math.trunc(Number(savesRaw))) : null,
       daily_saves_velocity: hasVel ? round2(velRaw) : null,
       delta_saves_24h: hasDelta ? Math.round(Number(deltaRaw)) : null,
       is_watchlisted: isWatchlisted,
@@ -75,7 +77,10 @@ export function buildFormattedCreatorDomains({
   domains.sort((a, b) => {
     if (a.is_primary !== b.is_primary) return a.is_primary ? -1 : 1;
     if (b.pin_count !== a.pin_count) return b.pin_count - a.pin_count;
-    if (b.total_saves !== a.total_saves) return b.total_saves - a.total_saves;
+    const aNull = a.total_saves === null || a.total_saves === undefined;
+    const bNull = b.total_saves === null || b.total_saves === undefined;
+    if (aNull !== bNull) return aNull ? 1 : -1;
+    if (!aNull && b.total_saves !== a.total_saves) return b.total_saves - a.total_saves;
     return a.domain.localeCompare(b.domain);
   });
 

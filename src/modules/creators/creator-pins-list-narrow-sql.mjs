@@ -6,6 +6,7 @@
  */
 
 import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
+import { PINTEREST_METRIC_CEILING } from '../../lib/hydration-sql.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { buildCreatorFolderScopeFilterSql } from './creator-detail-helpers.mjs';
 import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
@@ -85,6 +86,7 @@ export function buildNarrowFastQuerySql(sql, ctx) {
   const serpSummaryColsFrag = makeRawFrag(sql, SERP_SUMMARY_COLS_SQL);
   const annotationsOutFrag = makeRawFrag(sql, ANNOTATIONS_OUT_SQL);
   const liveUmpOutSql = liveMasterPinPredicateSql(sql, 'ump_out');
+  const ceilLitSql = makeRawFrag(sql, String(PINTEREST_METRIC_CEILING));
   const orderFrag = resolveNonVelocityOrderSql(sql, sort);
   const fullSweep = effectiveFullSweep === true;
   const wsVisSql = buildWsNonCatalogVisiblePinIdsSql(sql, { wid, numericId, fullSweep });
@@ -153,7 +155,7 @@ export function buildNarrowFastQuerySql(sql, ctx) {
         dp.pin_id, dp.board_id,
         dp.save_count::bigint AS save_count,
         dp.repin_count::bigint AS repin_count,
-        COALESCE(dp.comment_count, 0)::int AS comment_count,
+        dp.comment_count::int AS comment_count,
         dp.created_at_pinterest, dp.first_discovered_at AS first_seen_at
       FROM direct_pins dp
     ),
@@ -190,7 +192,7 @@ export function buildNarrowFastQuerySql(sql, ctx) {
       COALESCE(cb_out.name, ump_out.board_name, '') AS board_name, ump_out.board_slug,
       COALESCE(ump_out.image_url, '') AS image_url,
       p.save_count, p.repin_count, p.comment_count,
-      COALESCE(ump_out.share_count, 0)::bigint AS share_count,
+      ump_out.share_count::bigint AS share_count,
       CASE WHEN NOT ${liveUmpOutSql} OR p._pvg_pin_id IS NULL THEN NULL ELSE p.ws_daily_save_velocity END::numeric AS velocity,
       CASE WHEN NOT ${liveUmpOutSql} OR p._pvg_pin_id IS NULL THEN NULL ELSE p.ws_daily_repin_velocity END::numeric AS daily_repin_velocity,
       CASE WHEN NOT ${liveUmpOutSql} OR p._pvg_pin_id IS NULL THEN NULL ELSE p.ws_delta_saves_24h END::numeric AS delta_saves_24h,
@@ -201,7 +203,7 @@ export function buildNarrowFastQuerySql(sql, ctx) {
       '{}'::jsonb AS reactions, COALESCE(ump_out.alt_text, '') AS alt_text,
       p.created_at_pinterest, p.first_seen_at, ump_out.updated_at AS last_seen_at,
       ${productFrag} AS is_product,
-      (${liveUmpOutSql} AND (COALESCE(p.save_count, 0) >= 100 OR (p._pvg_pin_id IS NOT NULL AND NOT COALESCE(p.has_save_ceiling, FALSE) AND COALESCE(p.save_count, 0) < 10000001 AND COALESCE(p.ws_daily_save_velocity, 0) >= 3.5))) AS is_qualified,
+      (${liveUmpOutSql} AND (COALESCE(p.save_count, 0) >= 100 OR (p._pvg_pin_id IS NOT NULL AND NOT COALESCE(p.has_save_ceiling, FALSE) AND COALESCE(p.save_count, 0) < ${ceilLitSql} AND COALESCE(p.ws_daily_save_velocity, 0) >= 3.5))) AS is_qualified,
       (NOT ${liveUmpOutSql}) AS is_deleted,
       ump_out.pin_status, ump_out.deleted_at,
       CASE WHEN ump_out.pin_status IS NOT NULL AND ump_out.pin_status <> 'live' THEN ump_out.pin_status ELSE NULL END AS deleted_status,

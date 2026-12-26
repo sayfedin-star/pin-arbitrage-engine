@@ -265,7 +265,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
         board_name: decodeWireTextOnce(r.board_name || ''),
         save_count: toNullableNumber(r.save_count),
         repin_count: toNullableNumber(r.repin_count),
-        comment_count: Number(r.comment_count || 0),
+        comment_count: toNullableNumber(r.comment_count),
         velocity_24h: toNullableNumber(r.delta_saves_24h) ?? toNullableNumber(r.daily_save_velocity),
         created_at_pinterest: r.created_at_pinterest || null,
         is_product: Boolean(r.is_product),

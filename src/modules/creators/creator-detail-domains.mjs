@@ -282,13 +282,13 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
         COUNT(*)::int AS total_catalog_pins,
         COUNT(*) FILTER (WHERE is_official_domain = FALSE)::int AS external_pins_count,
         COUNT(*) FILTER (WHERE is_linkless_pin = TRUE)::int AS linkless_pin_count,
-        COALESCE(SUM(save_count), 0)::bigint AS total_saves,
-        COALESCE(SUM(save_count) FILTER (WHERE is_official_domain = FALSE), 0)::bigint AS external_saves,
-        COALESCE(SUM(repin_count), 0)::bigint AS total_repins,
-        COALESCE(SUM(share_count), 0)::bigint AS total_shares,
-        COALESCE(SUM(COALESCE(delta_saves_24h, daily_save_velocity, 0)), 0)::numeric AS live_delta_saves_24h,
-        COUNT(*) FILTER (WHERE delta_saves_24h IS NOT NULL OR COALESCE(daily_save_velocity, 0) > 0)::int AS pins_with_delta_saves,
-        COALESCE(SUM(COALESCE(delta_repins_24h, 0)), 0)::numeric AS live_delta_repins_24h,
+        SUM(save_count)::bigint AS total_saves,
+        SUM(save_count) FILTER (WHERE is_official_domain = FALSE)::bigint AS external_saves,
+        SUM(repin_count)::bigint AS total_repins,
+        SUM(share_count)::bigint AS total_shares,
+        SUM(COALESCE(delta_saves_24h::numeric, daily_save_velocity::numeric))::numeric AS live_delta_saves_24h,
+        COUNT(*) FILTER (WHERE delta_saves_24h IS NOT NULL OR daily_save_velocity IS NOT NULL)::int AS pins_with_delta_saves,
+        SUM(delta_repins_24h)::numeric AS live_delta_repins_24h,
         COUNT(*) FILTER (WHERE delta_repins_24h IS NOT NULL)::int AS pins_with_delta_repins,
         MIN(COALESCE(created_at_pinterest, first_discovered_at)) AS earliest_pin_at,
         MIN(created_at_pinterest) AS earliest_dated_pin_at,
@@ -321,7 +321,7 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
         c.norm_dom AS domain,
         (ra.primary_domain <> '' AND c.norm_dom = ra.primary_domain) AS is_primary,
         COUNT(*)::int AS pin_count,
-        COALESCE(SUM(c.save_count), 0)::bigint AS total_saves,
+        SUM(c.save_count)::bigint AS total_saves,
         CASE
           WHEN COUNT(c.daily_save_velocity) > 0
             THEN ROUND(COALESCE(SUM(c.daily_save_velocity) FILTER (WHERE c.daily_save_velocity > 0), 0)::numeric, 2)
@@ -351,9 +351,9 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
     eco_agg AS (
       SELECT
         COUNT(*) FILTER (WHERE src = 'curator')::int AS curator_pins,
-        COALESCE(SUM(saves) FILTER (WHERE src = 'curator'), 0)::bigint AS curator_saves,
+        SUM(saves) FILTER (WHERE src = 'curator')::bigint AS curator_saves,
         COUNT(*)::int AS ecosystem_total_pins,
-        COALESCE(SUM(saves), 0)::bigint AS ecosystem_total_saves,
+        SUM(saves)::bigint AS ecosystem_total_saves,
         COUNT(DISTINCT slug) FILTER (WHERE slug IS NOT NULL AND slug <> '' AND slug <> '/')::int AS ecosystem_unique_urls
       FROM eco_combined
     )
@@ -375,7 +375,7 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
               'total_saves', d.total_saves, 'daily_saves_velocity', d.daily_saves_velocity,
               'delta_saves_24h', d.delta_saves_24h, 'is_watchlisted', d.is_watchlisted
             )
-            ORDER BY d.is_primary DESC, d.pin_count DESC, d.total_saves DESC, d.domain ASC
+            ORDER BY d.is_primary DESC, d.pin_count DESC, d.total_saves DESC NULLS LAST, d.domain ASC
           )
           FROM domain_breakdown d
         ),

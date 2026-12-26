@@ -172,13 +172,14 @@ export async function getCompetitorBoards(sql, competitorId, {
               COALESCE(NULLIF(TRIM(bps.board_name), ''), 'General') AS name,
               COUNT(*)::int AS pin_count,
               0::int AS follower_count,
-              COALESCE(SUM(COALESCE(bps.save_count, 0)), 0)::bigint AS total_saves,
-              COALESCE(SUM(COALESCE(bps.repin_count, 0)), 0)::bigint AS total_repins,
-              COALESCE(SUM(CASE
-                WHEN pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(bps.save_count, 0) < ${ceilLitSql}
-                  THEN COALESCE(pvg.ws_delta_saves_24h::double precision, pvg.ws_daily_save_velocity, 0)
-                ELSE 0
-              END), 0)::double precision AS gain_24h,
+              SUM(bps.save_count)::bigint AS total_saves,
+              SUM(bps.repin_count)::bigint AS total_repins,
+              SUM(CASE
+                WHEN pvg.pin_id IS NULL THEN NULL::double precision
+                WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(bps.save_count, 0) >= ${ceilLitSql} THEN 0::double precision
+                ELSE COALESCE(pvg.ws_delta_saves_24h::double precision, pvg.ws_daily_save_velocity)
+              END)::double precision AS gain_24h,
+              COUNT(*) FILTER (WHERE pvg.pin_id IS NOT NULL AND (COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(bps.save_count, 0) >= ${ceilLitSql} OR pvg.ws_delta_saves_24h IS NOT NULL OR pvg.ws_daily_save_velocity IS NOT NULL))::int AS velocity_pin_count,
               MAX(bps.created_at_pinterest) AS last_pinned_at,
               NULL::timestamptz AS board_created_at
             FROM board_pin_scope bps
@@ -193,8 +194,9 @@ export async function getCompetitorBoards(sql, competitorId, {
           SELECT
             cbp.board_id,
             COUNT(*)::int AS indexed_pin_count,
-            COALESCE(SUM(COALESCE(ump.save_count, 0)), 0)::bigint AS dynamic_total_saves,
-            COALESCE(SUM(COALESCE(ump.repin_count, 0)), 0)::bigint AS dynamic_total_repins,
+            SUM(ump.save_count)::bigint AS dynamic_total_saves,
+            SUM(ump.repin_count)::bigint AS dynamic_total_repins,
+            COUNT(*) FILTER (WHERE ump.save_count IS NOT NULL)::int AS save_hydrated_count,
             COUNT(*) FILTER (WHERE ump.repin_count IS NOT NULL)::int AS repin_hydrated_count
           FROM competitor_board_pins cbp
           JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
@@ -217,16 +219,17 @@ export async function getCompetitorBoards(sql, competitorId, {
           board_24h_gains AS (
             SELECT
               cbp.board_id,
-              COALESCE(SUM(CASE
-                WHEN pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(cbp.save_count, 0) < ${ceilLitSql}
-                  THEN COALESCE(pvg.ws_delta_saves_24h::double precision, pvg.ws_daily_save_velocity, 0)
-                ELSE 0
-              END), 0)::double precision AS gain_24h
+              SUM(CASE
+                WHEN pvg.pin_id IS NULL THEN NULL::double precision
+                WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(cbp.save_count, 0) >= ${ceilLitSql} THEN 0::double precision
+                ELSE COALESCE(pvg.ws_delta_saves_24h::double precision, pvg.ws_daily_save_velocity)
+              END)::double precision AS gain_24h,
+              COUNT(*) FILTER (WHERE pvg.pin_id IS NOT NULL AND (COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(cbp.save_count, 0) >= ${ceilLitSql} OR pvg.ws_delta_saves_24h IS NOT NULL OR pvg.ws_daily_save_velocity IS NOT NULL))::int AS velocity_pin_count
             FROM vel_pin_scope cbp
             LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = cbp.pin_id
             GROUP BY cbp.board_id
           )
-          SELECT board_id, gain_24h FROM board_24h_gains;
+          SELECT board_id, gain_24h, velocity_pin_count FROM board_24h_gains;
         `
       : Promise.resolve([]),
     (!effectiveFullSweep && cleanUser && wid !== null)
@@ -234,8 +237,9 @@ export async function getCompetitorBoards(sql, competitorId, {
           SELECT
             ump.board_id,
             COUNT(*)::int AS indexed_pin_count,
-            COALESCE(SUM(COALESCE(ump.save_count, 0)), 0)::bigint AS ws_total_saves,
-            COALESCE(SUM(COALESCE(ump.repin_count, 0)), 0)::bigint AS ws_total_repins,
+            SUM(ump.save_count)::bigint AS ws_total_saves,
+            SUM(ump.repin_count)::bigint AS ws_total_repins,
+            COUNT(*) FILTER (WHERE ump.save_count IS NOT NULL)::int AS save_hydrated_count,
             COUNT(*) FILTER (WHERE ump.repin_count IS NOT NULL)::int AS repin_hydrated_count
           FROM universal_master_pins ump
           WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, '')::text, '@', ''))) = ${cleanUser}

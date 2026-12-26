@@ -7,6 +7,7 @@
 
 import { isFatalPgSqlError } from '../db/retry.mjs';
 import { makeRawSqlFragment as makeRawFrag } from '../lib/sql-guards.mjs';
+import { toNullableNumber } from '../lib/validators.mjs';
 import { PINTEREST_METRIC_CEILING } from '../lib/hydration-sql.mjs';
 import { liveMasterPinPredicateSql } from '../lib/live-pin-sql.mjs';
 import { workspaceOwnsCreatorSql } from '../modules/workspaces/ownership-sql.mjs';
@@ -74,7 +75,8 @@ export async function queryBoardPinKpis(sql, { competitorId, workspaceId, hasFul
       board_kpi_agg AS (
         SELECT
           COUNT(*)::int AS indexed_pins,
-          COALESCE(SUM(COALESCE(p.save_count, 0)), 0)::bigint AS total_saves,
+          SUM(p.save_count)::bigint AS total_saves,
+          COUNT(*) FILTER (WHERE p.save_count IS NOT NULL)::int AS save_hydrated_pins,
           COUNT(*) FILTER (WHERE
             COALESCE(p.save_count, 0) >= 100
             OR (
@@ -93,10 +95,14 @@ export async function queryBoardPinKpis(sql, { competitorId, workspaceId, hasFul
     const r = Array.isArray(rows) ? rows[0] : null;
     if (!r) return null;
     const indexedPins = Number(r.indexed_pins || 0);
+    const rawTotalSaves = toNullableNumber(r.total_saves);
+    const saveHydratedPins = r.save_hydrated_pins !== undefined
+      ? Number(r.save_hydrated_pins || 0)
+      : (rawTotalSaves !== null ? indexedPins : 0);
     return {
       total_pins: indexedPins,
       indexed_pins: indexedPins,
-      total_saves: hasFullSweep ? Number(r.total_saves || 0) : null,
+      total_saves: (hasFullSweep && saveHydratedPins > 0) ? rawTotalSaves : null,
       winning_pins_count: Number(r.winning_pins_count || 0),
       product_pins_count: Number(r.product_pins_count || 0)
     };
@@ -163,7 +169,7 @@ export async function handleCreatorBoardPinsRequest(request, runCachedCreatorRea
         board_id: boardId,
         offset,
         has_more: (offset + pinsCount) < total,
-        board_kpis: boardKpis || { total_pins: total, indexed_pins: total, total_saves: hasFullSweep ? 0 : null, winning_pins_count: 0, product_pins_count: 0 }
+        board_kpis: boardKpis || { total_pins: total, indexed_pins: total, total_saves: null, winning_pins_count: 0, product_pins_count: 0 }
       };
     },
     resolveErrorStatus: () => 500
