@@ -66,11 +66,11 @@ async function proveV01V15MultiWsCrossoverIsolationAndNullability(sql) {
           daily_save_velocity, delta_saves_24h, daily_repin_velocity, delta_repins_24h,
           is_hydrated, first_discovered_at, last_scraped_at, created_at_pinterest, pin_status
         ) VALUES
-          (${pDay1}, 'WS2 Day1 Shared', 'shared.example', 'maker_v01', 1000, 200, 5, 150, 150, 40, 40, TRUE, NOW() - INTERVAL '10 days', NOW(), NOW() - INTERVAL '30 days', 'live'),
-          (${p1Snap}, 'WS2 1Snap Shared', 'shared.example', 'maker_v01', 600, 80, 2, 150, 150, 35, 35, TRUE, NOW() - INTERVAL '10 days', NOW(), NOW() - INTERVAL '30 days', 'live'),
-          (${pPost}, 'WS2 PostAnchor Shared', 'shared.example', 'maker_v01', 510, 54, 1, 150, 150, 30, 30, TRUE, NOW() - INTERVAL '10 days', NOW(), NOW() - INTERVAL '30 days', 'live'),
-          (${pUnhyd1}, 'Unhydrated One', 'unhyd.example', 'maker_unhyd', NULL, NULL, NULL, NULL, NULL, NULL, NULL, FALSE, NOW() - INTERVAL '2 days', NULL, NULL, 'live'),
-          (${pUnhyd2}, 'Unhydrated Two', 'unhyd.example', 'maker_unhyd', NULL, NULL, NULL, NULL, NULL, NULL, NULL, FALSE, NOW() - INTERVAL '2 days', NULL, NULL, 'live');
+          (${pDay1}, 'WS2 Day1 Shared', 'shared-pr04.com', 'maker_v01', 1000, 200, 5, 150, 150, 40, 40, TRUE, NOW() - INTERVAL '10 days', NOW(), NOW() - INTERVAL '30 days', 'live'),
+          (${p1Snap}, 'WS2 1Snap Shared', 'shared-pr04.com', 'maker_v01', 600, 80, 2, 150, 150, 35, 35, TRUE, NOW() - INTERVAL '10 days', NOW(), NOW() - INTERVAL '30 days', 'live'),
+          (${pPost}, 'WS2 PostAnchor Shared', 'shared-pr04.com', 'maker_v01', 510, 54, 1, 150, 150, 30, 30, TRUE, NOW() - INTERVAL '10 days', NOW(), NOW() - INTERVAL '30 days', 'live'),
+          (${pUnhyd1}, 'Unhydrated One', 'unhyd-pr04.com', 'maker_unhyd', NULL, NULL, NULL, NULL, NULL, NULL, NULL, FALSE, NOW() - INTERVAL '2 days', NULL, NULL, 'live'),
+          (${pUnhyd2}, 'Unhydrated Two', 'unhyd-pr04.com', 'maker_unhyd', NULL, NULL, NULL, NULL, NULL, NULL, NULL, FALSE, NOW() - INTERVAL '2 days', NULL, NULL, 'live');
       `;
       await tx`
         INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced, first_seen_at, crawled_at) VALUES
@@ -284,7 +284,7 @@ async function proveV21P28DomainDossierPlanAndNullability(sql) {
   await withRolledBackTx(sql, async (tx) => {
     const suf = `${Date.now().toString(36)}v21`;
     const ws = await createIsolatedWs(tx, `pr04-v21-${suf}`);
-    const dom = `pr04-v21-${suf}.example`;
+    const dom = `pr04-v21-${suf}.com`;
     const [kw1] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`pr04 v21 a ${suf}`}, ${`pr04-v21-a-${suf}`}) RETURNING id;`;
     const [kw2] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`pr04 v21 b ${suf}`}, ${`pr04-v21-b-${suf}`}) RETURNING id;`;
     await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${ws}, ${kw1.id}, TRUE), (${ws}, ${kw2.id}, TRUE);`;

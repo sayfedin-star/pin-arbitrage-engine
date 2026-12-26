@@ -206,12 +206,14 @@ describe('233.4 V-04 — Creator Boards Day-1 gain_24h: null, All-Unhydrated tot
 
     assert.match(rawQ, /SUM\s*\(\s*bps\.save_count\s*\)::bigint\s+AS\s+total_saves/i);
     assert.match(rawQ, /SUM\s*\(\s*bps\.repin_count\s*\)::bigint\s+AS\s+total_repins/i);
+    assert.match(rawQ, /\(delta_saves_24h\s+IS\s+NOT\s+NULL\s+OR\s+daily_save_velocity\s+IS\s+NOT\s+NULL\)/i);
     assert.doesNotMatch(rawQ, /COALESCE\s*\(\s*SUM\s*\(|ELSE\s+0\b/i);
 
     assert.match(dynQ, /SUM\s*\(\s*ump\.save_count\s*\)::bigint\s+AS\s+dynamic_total_saves/i);
     assert.match(dynQ, /COUNT\s*\(\*\)\s+FILTER\s*\(\s*WHERE\s+ump\.save_count\s+IS\s+NOT\s+NULL\s*\)::int\s+AS\s+save_hydrated_count/i);
     assert.doesNotMatch(dynQ, /\bWITH\b|\bMATERIALIZED\b|COALESCE\s*\(\s*SUM\s*\(/i, 'boardDynamicRows must remain flat GROUP BY (forbidSubPlans/forbidCteScans)');
 
+    assert.match(g24Q, /\(ump\.delta_saves_24h\s+IS\s+NOT\s+NULL\s+OR\s+ump\.daily_save_velocity\s+IS\s+NOT\s+NULL\)/i);
     assert.match(g24Q, /WHEN\s+pvg\.pin_id\s+IS\s+NULL\s+THEN\s+NULL::double\s+precision/i);
     assert.match(g24Q, /SELECT\s+board_id,\s*gain_24h,\s*velocity_pin_count\s+FROM\s+board_24h_gains/i);
     assert.doesNotMatch(g24Q, /COALESCE\s*\(\s*SUM\s*\(|ELSE\s+0\b/i);

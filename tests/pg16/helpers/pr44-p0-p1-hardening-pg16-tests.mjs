@@ -367,7 +367,7 @@ async function proveP1AndP21CacheHardeningPg16(sql) {
       await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws1}, ${kw.id}, ${p3}, 3, FALSE);`;
       const degradedTx = wrapSqlProxy(tx, (target, thisArg, args) => {
         const qText = Array.isArray(args[0]) ? args[0].join(' ') : '';
-        if (/FROM pins_daily_metrics m/i.test(qText)) return Promise.reject(new Error('simulated transient timeout'));
+        if (/FROM pins_daily_metrics m|pin_baselines AS MATERIALIZED/i.test(qText)) return Promise.reject(new Error('simulated transient timeout'));
         return Reflect.apply(target, thisArg, args);
       });
       const degRes = await calculateFolderCrossover(degradedTx, f1.id, { workspaceId: ws1, window: '24h', page: 1, pageSize: 10, refresh: true });

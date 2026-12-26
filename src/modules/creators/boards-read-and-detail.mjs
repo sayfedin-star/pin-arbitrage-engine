@@ -154,7 +154,7 @@ export async function getCompetitorBoards(sql, competitorId, {
     effectiveFullSweep
       ? sql`
           WITH board_pin_scope AS MATERIALIZED (
-            SELECT cbp.pin_id, ump.board_name, ump.save_count, ump.repin_count, ump.created_at_pinterest
+            SELECT cbp.pin_id, ump.board_name, ump.save_count, ump.repin_count, ump.delta_saves_24h, ump.daily_save_velocity, ump.created_at_pinterest
             FROM competitor_board_pins cbp
             JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
             WHERE NOT EXISTS (SELECT 1 FROM competitor_boards cb_ex WHERE cb_ex.competitor_id = ${numericId})
@@ -164,7 +164,8 @@ export async function getCompetitorBoards(sql, competitorId, {
           ),
           vel_pin_scope AS MATERIALIZED (
             SELECT DISTINCT pin_id FROM board_pin_scope
-            WHERE COALESCE(save_count, 0) < ${ceilLitSql}
+            WHERE (delta_saves_24h IS NOT NULL OR daily_save_velocity IS NOT NULL)
+              AND COALESCE(save_count, 0) < ${ceilLitSql}
           ),
           ${rawBoardVelGateSql}
           board_rollup AS (
@@ -213,6 +214,7 @@ export async function getCompetitorBoards(sql, competitorId, {
             JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
             WHERE cbp.competitor_id = ${numericId}
               AND ${liveUmpSql}
+              AND (ump.delta_saves_24h IS NOT NULL OR ump.daily_save_velocity IS NOT NULL)
               AND COALESCE(ump.save_count, 0) < ${ceilLitSql}
           ),
           ${board24hVelGateSql}

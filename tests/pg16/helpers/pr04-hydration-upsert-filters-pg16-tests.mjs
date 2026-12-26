@@ -219,8 +219,9 @@ async function proveV05ToV08P29HydrationUpsertAndC8Stamping(sql) {
     assert.deepEqual([Number(catRow.save_count), catRow.is_hydrated, Number(catRow.comment_count), catRow.share_count, catRow.reaction_count], [0, true, 0, null, null]);
 
     // 4. V-08 + P2 #9: flushToUnifiedPostgres (stampHydrationAttemptedUtcTx) stamps unhydrated stub without clobbering hydrated pin; due-sql skips >= targetUtcDate
-    const targetUtcDate = '2026-12-26';
-    const nextUtcDate = '2026-12-27';
+    const nowMs = Date.now();
+    const targetUtcDate = new Date(nowMs).toISOString().slice(0, 10);
+    const nextUtcDate = new Date(nowMs + 86_400_000).toISOString().slice(0, 10);
     await tx`
       INSERT INTO public.universal_master_pins (pin_id, title, save_count, is_hydrated, pin_status, metadata) VALUES
         (${pStampStub}, 'Unhyd Stamp Target', NULL, FALSE, 'live', '{}'::jsonb),
