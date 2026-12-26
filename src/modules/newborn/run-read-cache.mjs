@@ -9,6 +9,7 @@
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { registerWorkspaceCache } from '../../lib/cache-registry.mjs';
 import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
+import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 
 const MB = 1024 * 1024;
 const NEWBORN_RUN_READ_TTL_MS = 4_000;
@@ -42,26 +43,22 @@ const newbornRunsListCache = registerWorkspaceCache(
   }
 );
 
-function parsePosInt(val) {
-  const n = Number(val);
-  return Number.isInteger(n) && n > 0 ? n : null;
-}
-
 export async function getCachedNewbornRun(sql, { runId, workspaceId = null, lite = false }, fetcher) {
-  const rid = parsePosInt(runId);
-  if (rid === null) return await fetcher();
-  const wid = parsePosInt(workspaceId);
-  const key = `ws:${wid ?? 0}:run:${rid}:lite:${lite ? 1 : 0}:sql:${getSqlInstanceTag(sql)}`;
+  const rid = parseStrictPositiveInt(runId);
+  const wid = parseStrictPositiveInt(workspaceId);
+  if (rid === null || wid === null) return await fetcher();
+  const key = `ws:${wid}:run:${rid}:lite:${lite ? 1 : 0}:sql:${getSqlInstanceTag(sql)}`;
   return await newbornRunReadCache.getOrFetch(key, fetcher, {
     ttlMs: NEWBORN_RUN_READ_TTL_MS,
-    ...(wid !== null ? { workspaceId: wid } : {}),
+    workspaceId: wid,
     shouldCache: (val) => val !== undefined && val !== null
   });
 }
 
 export async function getCachedNewbornRunsList(sql, { workspaceId, folderId = null, limit, offset }, fetcher) {
-  const wid = parsePosInt(workspaceId) || 1;
-  const fid = parsePosInt(folderId);
+  const wid = parseStrictPositiveInt(workspaceId);
+  if (wid === null) return await fetcher();
+  const fid = parseStrictPositiveInt(folderId);
   const key = `ws:${wid}:runs:list:f:${fid ?? 'all'}:l:${limit}:o:${offset}:sql:${getSqlInstanceTag(sql)}`;
   return await newbornRunsListCache.getOrFetch(key, fetcher, {
     ttlMs: NEWBORN_RUNS_LIST_TTL_MS,
@@ -72,14 +69,14 @@ export async function getCachedNewbornRunsList(sql, { workspaceId, folderId = nu
 
 /**
  * Invalidates cached `newborn_runs` detail entries (matching `runIdOrIds` across any
- * workspace/global key) and workspace run-list pages immediately on write/cancel/finalize/delete.
+ * workspace key) and workspace run-list pages immediately on write/cancel/finalize/delete.
  */
 export function invalidateNewbornRunCache(runIdOrIds = null, workspaceId = null) {
-  const wid = parsePosInt(workspaceId);
+  const wid = parseStrictPositiveInt(workspaceId);
   const ids = Array.isArray(runIdOrIds)
-    ? runIdOrIds.map(parsePosInt).filter((n) => n !== null)
+    ? runIdOrIds.map((id) => parseStrictPositiveInt(id)).filter((n) => n !== null)
     : (() => {
-        const single = parsePosInt(runIdOrIds);
+        const single = parseStrictPositiveInt(runIdOrIds);
         return single !== null ? [single] : [];
       })();
 

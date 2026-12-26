@@ -10,7 +10,7 @@ import { assertFolderInWorkspace } from '../workspaces/context.mjs';
 import { invalidateWorkspaceMutation } from '../workspaces/workspace-invalidation.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../workspaces/entity-lifecycle.mjs';
 import { projectWireNewbornRun } from './run-queue-wire.mjs';
-import { getCachedNewbornRunsList, invalidateNewbornRunCache } from './run-read-cache.mjs';
+import { getCachedNewbornRunsList } from './run-read-cache.mjs';
 
 const isActiveNewbornRunStatus = (st) => st === 'queued' || st === 'running' || st === 'cancelling' || st === 'waiting_for_serp';
 
@@ -214,7 +214,6 @@ export async function deleteNewbornRun(sql, runId, { workspaceId = 1 } = {}) {
   });
 
   if (result.ok) {
-    invalidateNewbornRunCache(numericRunId, wid);
     invalidateWorkspaceMutation(wid, { scopes: result.orphans_pruned > 0 ? ['folders', 'newborn'] : ['newborn'] });
   }
   return result;
@@ -277,7 +276,6 @@ export async function deleteNewbornRunsBulk(sql, runIds = [], { workspaceId = 1 
   });
 
   if (result.ok && result.deleted_runs > 0) {
-    invalidateNewbornRunCache(result.deleted_run_ids, wid);
     invalidateWorkspaceMutation(wid, { scopes: result.orphans_pruned > 0 ? ['folders', 'newborn'] : ['newborn'] });
   }
   return result;
@@ -328,7 +326,6 @@ export async function clearFailedAndEmptyNewbornRuns(sql, { workspaceId = 1, fol
   });
 
   if (result.deleted_runs > 0) {
-    invalidateNewbornRunCache(result.deleted_run_ids, wid);
     invalidateWorkspaceMutation(wid, {
       ...(fid !== null ? { folderId: fid } : {}),
       scopes: result.orphans_pruned > 0 ? ['folders', 'newborn'] : ['newborn']

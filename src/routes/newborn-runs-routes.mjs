@@ -10,7 +10,6 @@ import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.m
 import { parseSmartHuntInput } from '../modules/newborn/surface-normalizers.mjs';
 import { listNewbornRuns, deleteNewbornRun, deleteNewbornRunsBulk, clearFailedAndEmptyNewbornRuns } from '../modules/newborn/queries.mjs';
 import { getNewbornRunById, cancelNewbornRun, enqueueNewbornRun, createFleetBackedNewbornRun } from '../modules/newborn/run-queue.mjs';
-import { invalidateNewbornRunCache } from '../modules/newborn/run-read-cache.mjs';
 import { resumePartialNewbornRun } from '../modules/newborn/run-resume-service.mjs';
 import { projectWireNewbornRun } from '../modules/newborn/run-queue-wire.mjs';
 import { triggerDueNewbornRehunts, validateNewbornPreflightSurfaces } from '../modules/newborn/rehunt-scheduler.mjs';
@@ -64,13 +63,7 @@ async function dispatchHuntExecution({
     preloadedRow: bundle ? bundle.newbornSettings : undefined
   });
   if (!preflight.ok) {
-    return {
-      status: preflight.status || 400,
-      body: {
-        success: false, error: preflight.error, message: preflight.message,
-        guest_dead_surfaces: preflight.guest_dead_surfaces || []
-      }
-    };
+    return { status: preflight.status || 400, body: { success: false, error: preflight.error, message: preflight.message, guest_dead_surfaces: preflight.guest_dead_surfaces || [] } };
   }
   const preflightMeta = preflight.warnings.length > 0
     ? { preflight_warnings: preflight.warnings, stripped_surfaces: preflight.stripped_surfaces }
@@ -104,10 +97,7 @@ async function dispatchHuntExecution({
       ...(fleetOpts ? { ...fleetOpts, settingsOverrides: preflight.sanitized_overrides, wsSettings, cookiePoolSummary: bundle?.cookiePoolSummary || null } : fleetOpts)
     });
     if (!fleetRes.ok) {
-      return {
-        status: fleetRes.status || 502,
-        body: { success: false, error: fleetRes.error || 'DISPATCH_FAILED', message: fleetRes.message || fleetErrorMsg }
-      };
+      return { status: fleetRes.status || 502, body: { success: false, error: fleetRes.error || 'DISPATCH_FAILED', message: fleetRes.message || fleetErrorMsg } };
     }
     await bustNewbornMutationCaches(workspaceId, { folderId, scopes: ['newborn', 'folders', 'pins', 'domains', 'taxonomy'] });
     return {
@@ -244,14 +234,11 @@ export async function newbornRunsRoutesPlugin(app) {
       });
       if (!resumeRes.ok) {
         return jsonResponse({
-          success: false,
-          error: resumeRes.error || 'RESUME_FAILED',
-          message: resumeRes.message || `Failed to resume Newborn run #${runId}.`,
+          success: false, error: resumeRes.error || 'RESUME_FAILED', message: resumeRes.message || `Failed to resume Newborn run #${runId}.`,
           ...(resumeRes.rolled_back_to_partial ? { rolled_back_to_partial: true } : {}),
           ...(resumeRes.resume_attempt !== undefined ? { resume_attempt: resumeRes.resume_attempt, max_attempts: resumeRes.max_attempts } : {})
         }, resumeRes.status || 409, -1);
       }
-      invalidateNewbornRunCache(runId, resumeRes.workspace_id || targetWid);
       await bustNewbornMutationCaches(resumeRes.workspace_id || targetWid);
       return jsonResponse({ success: true, ...resumeRes }, 202, -1);
     } catch (err) {

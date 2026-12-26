@@ -311,7 +311,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
           res = await runNewbornDiscovery(sql, {
             seedQueries: cleanSeeds, seedPinIds: cleanPinIds, seedBoards: cleanBoards,
             folderId: effectiveFolderId, clusterId: numericClusterId, sourceKeywordId, rootSeedQuery,
-            workspaceId: wid, existingRunId: runRowId, settingsOverrides,
+            workspaceId: wid, existingRunId: runRowId, settingsOverrides, leaseMode: 'interactive',
             routerOptions, signal, onProgress: handleLiveProgress, env, ctx,
             wsSettings, resolvedCookie, preloadedRow, verifiedFolder: resolvedFolderRow
           });

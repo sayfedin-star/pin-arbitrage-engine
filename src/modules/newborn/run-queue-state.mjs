@@ -8,6 +8,7 @@
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets, registerDrainableQueue } from '../../http/security-and-response.mjs';
 import { schedulePostCrawlFanout } from '../fanout/post-crawl-fanout.mjs';
+import { invalidateNewbornRunCache } from './run-read-cache.mjs';
 
 export const ACTIVE_RUN_STATUSES = new Set(['waiting_for_serp', 'queued', 'running']);
 export const TERMINAL_RUN_STATUSES = new Set(['completed', 'partial', 'partial_rate_limited', 'cancelled', 'failed']);
@@ -229,6 +230,7 @@ class NewbornRunQueue {
           if (isFatalPgSqlError(err)) throw err;
           console.warn('[newborn/run-queue-state] shutdown run cancel DB warning:', redactSecrets(err?.message || String(err)));
         });
+        invalidateNewbornRunCache(ids);
       }
     }
   }
@@ -337,18 +339,22 @@ export async function reapStaleNewbornRuns(sql, {
   const reapedIds = reapedRows.map((r) => Number(r?.id)).filter((id) => Number.isInteger(id) && id > 0);
   if (reapedIds.length > 0) {
     const reapedSet = new Set(reapedIds);
+    const idsByWs = new Map();
+    for (const r of reapedRows) {
+      const id = Number(r?.id);
+      if (!Number.isInteger(id) || id <= 0) continue;
+      const rWid = Number(r?.workspace_id) > 0 ? Number(r.workspace_id) : wid;
+      const list = idsByWs.get(rWid) || [];
+      list.push(id);
+      idsByWs.set(rWid, list);
+    }
+    for (const [rWid, wsIds] of idsByWs.entries()) invalidateNewbornRunCache(wsIds, rWid);
     for (const id of reapedIds) {
       const controller = activeRunAbortControllers.get(id);
-      if (controller) {
-        activeRunAbortControllers.delete(id);
-        try { controller.abort(new DOMException('Stale run reaped', 'AbortError')); } catch (_) {}
-      }
+      if (controller) { activeRunAbortControllers.delete(id); try { controller.abort(new DOMException('Stale run reaped', 'AbortError')); } catch (_) {} }
       const cached = inMemoryRunProgressCache.get(id);
       if (cached && ACTIVE_RUN_STATUSES.has(cached.status)) {
-        setInMemoryRunProgress(id, {
-          status: 'failed', progress_stage: 'failed', progress_detail: 'Reaped stale newborn run.',
-          completed_at: nowIso, telemetry: { stop_reason: 'stale_reaped' }
-        });
+        setInMemoryRunProgress(id, { status: 'failed', progress_stage: 'failed', progress_detail: 'Reaped stale newborn run.', completed_at: nowIso, telemetry: { stop_reason: 'stale_reaped' } });
       }
     }
     for (const [key, entry] of inflightNewbornRuns.entries()) {
@@ -362,11 +368,7 @@ export async function reapStaleNewbornRuns(sql, {
       const dedupKey = `${rWid ?? 'all'}:${rFid ?? 'all'}`;
       if (fanoutSeen.has(dedupKey)) continue;
       fanoutSeen.add(dedupKey);
-      schedulePostCrawlFanout({
-        sql, env, ctx, workspaceId: rWid, folderId: rFid,
-        source: 'reaped_chained_newborn',
-        scopes: ['newborn', 'folders', 'keywords', 'pulse', 'domains', 'creators']
-      });
+      schedulePostCrawlFanout({ sql, env, ctx, workspaceId: rWid, folderId: rFid, source: 'reaped_chained_newborn', scopes: ['newborn', 'folders', 'keywords', 'pulse', 'domains', 'creators'] });
     }
   }
   return { reapedCount: reapedIds.length, reapedIds };

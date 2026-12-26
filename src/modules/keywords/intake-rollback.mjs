@@ -11,6 +11,7 @@ import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { createHttpError, redactSecrets } from '../../http/security-and-response.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { lockTrackedKeywordsForUpdateTx } from '../workspaces/tracked-keyword-reaper.mjs';
+import { invalidateNewbornRunCache } from '../newborn/run-read-cache.mjs';
 import { buildPrunedIntakeBatchesMetaSql } from './intake-helpers.mjs';
 import {
   normalizePositiveIds,
@@ -51,6 +52,7 @@ export async function markFailedNewbornRun(sql, {
     if (isFatalPgSqlError(err)) throw err;
     console.warn('[intake-rollback] newborn_runs mark-failed warning:', redactSecrets(err?.message || String(err)));
   }
+  invalidateNewbornRunCache(numericRunId, wid);
   return { marked: true };
 }
 
