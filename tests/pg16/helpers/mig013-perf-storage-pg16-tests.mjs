@@ -238,43 +238,43 @@ async function proveMig013WarmedIndexPlans(sql) {
 
     await tx`
       INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, is_active)
-      SELECT CASE WHEN g <= 5 THEN ${fTarget.id} ELSE ${fNoise.id} END, ${wid}, c.id, CASE WHEN g = 1 THEN 'full_sweep' ELSE 'metrics_only' END, g <= 200
+      SELECT CASE WHEN g <= 5 THEN ${fTarget.id}::int ELSE ${fNoise.id}::int END, ${wid}::int, c.id, CASE WHEN g = 1 THEN 'full_sweep' ELSE 'metrics_only' END, g <= 200
       FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS g FROM UNNEST(${comps.map((c) => c.id)}::int[]) AS t(id)) c;
     `;
     await tx`
       INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key, sweep_mode)
-      SELECT ${wid}, 'creator', u, CASE WHEN ord = 1 THEN 'full_sweep' ELSE 'metrics_only' END
+      SELECT ${wid}::int, 'creator', u, CASE WHEN ord = 1 THEN 'full_sweep' ELSE 'metrics_only' END
       FROM UNNEST(${comps.map((c) => c.username)}::text[]) WITH ORDINALITY AS t(u, ord);
     `;
     await tx`
       INSERT INTO public.workspace_dismissed_creators (workspace_id, folder_id, username)
-      SELECT CASE WHEN ord <= 250 THEN ${wid} ELSE ${otherWid} END, NULL, u
+      SELECT CASE WHEN ord <= 250 THEN ${wid}::int ELSE ${otherWid}::int END, NULL::int, u
       FROM UNNEST(${comps.map((c) => c.username)}::text[]) WITH ORDINALITY AS t(u, ord);
     `;
     await tx`INSERT INTO public.universal_master_pins (pin_id, title, pin_status) SELECT '991310000000' || LPAD(g::text, 6, '0'), 'M013 Pin ' || g::text, 'live' FROM generate_series(1, 350) AS g;`;
     await tx`
       INSERT INTO public.workspace_creator_tracked_pins (workspace_id, competitor_id, pin_id, source_folder_id, is_active)
-      SELECT ${wid}, ${targetCompId}, '991310000000' || LPAD(g::text, 6, '0'), CASE WHEN g <= 5 THEN ${fTarget.id} WHEN g <= 250 THEN ${fNoise.id} ELSE NULL END, g <= 280
+      SELECT ${wid}::int, ${targetCompId}::int, '991310000000' || LPAD(g::text, 6, '0'), CASE WHEN g <= 5 THEN ${fTarget.id}::int WHEN g <= 250 THEN ${fNoise.id}::int ELSE NULL::int END, g <= 280
       FROM generate_series(1, 350) AS g;
     `;
     await tx`
       INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, last_known_rank, is_displaced)
-      SELECT ${wid}, CASE WHEN g <= 25 THEN ${kwTarget.id} ELSE ${kwNoise.id} END, '991310000000' || LPAD(g::text, 6, '0'), CASE WHEN g <= 200 THEN g ELSE NULL END, g, g > 200
+      SELECT ${wid}::int, CASE WHEN g <= 25 THEN ${kwTarget.id}::int ELSE ${kwNoise.id}::int END, '991310000000' || LPAD(g::text, 6, '0'), CASE WHEN g <= 200 THEN g::int ELSE NULL::int END, g::int, g > 200
       FROM generate_series(1, 350) AS g;
     `;
     await tx`
       INSERT INTO public.keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, auth_rank)
-      SELECT CASE WHEN g <= 300 THEN ${wid} ELSE ${otherWid} END, ${kwTarget.id}, CURRENT_DATE - (g % 180), '991310000000' || LPAD(g::text, 6, '0'), '991310000000' || LPAD(g::text, 6, '0'), (g % 25) + 1
+      SELECT CASE WHEN g <= 300 THEN ${wid}::int ELSE ${otherWid}::int END, ${kwTarget.id}::int, CURRENT_DATE - (g % 180)::int, '991310000000' || LPAD(g::text, 6, '0'), '991310000000' || LPAD(g::text, 6, '0'), ((g % 25) + 1)::smallint
       FROM generate_series(1, 350) AS g;
     `;
     await tx`
       INSERT INTO public.keyword_expansions (workspace_id, seed_term, expanded_term, interest_slug, source_type, country, expansion_score, updated_at)
-      SELECT ${wid}, 'm013seed', 'm013 term ' || g::text, 'm013-term-' || g::text, 'serp_capsule', 'US', (351 - g)::double precision, NOW() - (g * INTERVAL '1 minute')
+      SELECT ${wid}::int, 'm013seed', 'm013 term ' || g::text, 'm013-term-' || g::text, 'serp_capsule', 'US', (351 - g)::double precision, NOW() - (g * INTERVAL '1 minute')
       FROM generate_series(1, 350) AS g;
     `;
     await tx`
       INSERT INTO public.keyword_serp_promoted_pins (workspace_id, keyword_id, ad_identity_key, is_active_latest, last_seen_at)
-      SELECT ${wid}, ${kwTarget.id}, 'm013_pa_' || g::text, TRUE, CASE WHEN g = 1 THEN NOW() - INTERVAL '45 days' ELSE NOW() END
+      SELECT ${wid}::int, ${kwTarget.id}::int, 'm013_pa_' || g::text, TRUE, CASE WHEN g = 1 THEN NOW() - INTERVAL '45 days' ELSE NOW() END
       FROM generate_series(1, 300) AS g;
     `;
     await tx`
