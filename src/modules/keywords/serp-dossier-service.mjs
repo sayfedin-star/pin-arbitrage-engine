@@ -8,6 +8,7 @@ import { interestSlugPgExprSql } from '../../domain/interest-slug.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { decodeWireTextOnce, isWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
+import { toNullableNumber } from '../../lib/validators.mjs';
 import { listKeywordNewbornPins } from '../newborn/keyword-newborn-service.mjs';
 import { derivePinTitle } from './folders-crossover-helpers.mjs';
 import { calculateKeywordIntelligenceSummary } from './analytics.mjs';
@@ -358,8 +359,10 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
   const { expansions, taxonomyUpdatedAt } = await enrichKeywordExpansionsLean(sql, { keyword, rawExpansions });
 
   for (const p of currentPins) {
-    p.comment_count = Number(p.comment_count || 0);
-    p.share_count = Number(p.share_count || 0);
+    const normComment = toNullableNumber(p.comment_count);
+    const normShare = toNullableNumber(p.share_count);
+    p.comment_count = normComment !== null ? Math.trunc(normComment) : null;
+    p.share_count = normShare !== null ? Math.trunc(normShare) : null;
     p.metadata = slimSerpPinMetadata(p.metadata);
   }
   for (const p of droppedOutPins) {

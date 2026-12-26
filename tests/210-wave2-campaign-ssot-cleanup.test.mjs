@@ -195,16 +195,26 @@ describe('210.3 Shared Day-1 + Ceiling/Cap SQL Helper Parity & Zero Small-Campai
     assert.ok(mLat.calls[0].sql.includes(latDay1), 'workspace-velocity-lateral-sql must delegate Day-1 guard to buildDay1AnchorBlockedSql');
     assert.ok(mLat.calls[0].sql.includes(`>= ${PINTEREST_METRIC_CEILING}`) && mLat.calls[0].sql.includes(`LEAST(${DAILY_VELOCITY_CAP}::double precision`));
 
-    // Verify queryAggregatedFolderPins omits pin_3d_metrics & pre-LIMIT pins_daily_metrics on 24h & all
+    // Verify queryAggregatedFolderPins omits pin_3d_metrics on 24h/all, keeps 0 PDM in base_raw/base_pins, and gates shared_24h_vel strictly via needs_shared_24h_esc
     for (const win of ['24h', 'all']) {
       const mPage = createMockSql(() => []);
       await queryAggregatedFolderPins(mPage, 210, 1, { queryOpts: parseCrossoverQueryOptions({ window: win, page: 1, page_size: 10 }) });
       const fullSql = mPage.calls[0].sql;
+      const baseRawIdx = fullSql.indexOf('base_raw AS MATERIALIZED');
+      const sharedIdx = fullSql.indexOf('shared_24h_vel AS MATERIALIZED');
+      const basePinsIdx = fullSql.indexOf('base_pins AS MATERIALIZED');
       const pagedIdx = fullSql.indexOf('paged_pins AS MATERIALIZED');
-      assert.ok(pagedIdx > 0, `Expected paged_pins MATERIALIZED in ${win} SQL`);
+      assert.ok(baseRawIdx > 0 && sharedIdx > baseRawIdx && basePinsIdx > sharedIdx && pagedIdx > basePinsIdx, `Expected Two-Tier shared_24h_vel sibling CTE in ${win} SQL`);
       assert.equal(fullSql.includes('pin_3d_metrics'), false, `${win} must omit pin_3d_metrics`);
-      assert.equal(fullSql.slice(0, pagedIdx).includes('pins_daily_metrics'), false, `${win} must have 0 pre-LIMIT pins_daily_metrics scans`);
+      assert.equal(fullSql.slice(baseRawIdx, sharedIdx).includes('pins_daily_metrics'), false, `${win} base_raw must have 0 pins_daily_metrics scans`);
+      assert.equal(fullSql.slice(basePinsIdx, pagedIdx).includes('pins_daily_metrics'), false, `${win} base_pins..paged_pins must have 0 pins_daily_metrics scans`);
+      assert.match(fullSql.slice(sharedIdx, basePinsIdx), /WHERE br\.needs_shared_24h_esc/i);
     }
+    const mWarmAll = createMockSql(() => []);
+    await queryAggregatedFolderPins(mWarmAll, 210, 1, { queryOpts: parseCrossoverQueryOptions({ window: 'all', page: 1, page_size: 10 }), skipSummary: true });
+    const warmSql = mWarmAll.calls[0].sql;
+    assert.equal(warmSql.includes('shared_24h_vel'), false, 'Warm window=all with skipSummary=true must omit shared_24h_vel');
+    assert.equal(warmSql.slice(0, warmSql.indexOf('paged_pins AS MATERIALIZED')).includes('pins_daily_metrics'), false);
 
     // Zero preferAnchoredPage24hSaves / small-campaign vs multi-page summary divergence
     const folder = { id: 210, workspace_id: 1, name: 'Parity Camp', created_at: '2026-12-01T00:00:00Z' };

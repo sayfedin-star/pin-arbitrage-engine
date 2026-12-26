@@ -6,12 +6,14 @@
  *     `folders-crossover-page-sql.mjs` and `folders-crossover-window-sql.mjs` (`save_span_days >= 3`,
  *     `repin_span_days >= 3`, 10M+ ceiling & mid-window hydration-jump suppression, Day-1 / NULL-anchor
  *     fail-closed isolation, 25,000 cap, 2d staleness, SQL identifier injection guards).
- *  2. `folders-crossover-enrichment.mjs` L4 -> L3 creator status gate (`creatorNotPersonalStatusSql`
- *     + `creatorNotRemoved404StatusSql` alongside existing `(0,0)/(1,1)` zero-reach guard).
- *  3. `trends-popular-pins-history-sql.mjs` multi-WS velocity isolation via `ws_pin_anchors` +
- *     `buildWorkspaceDailyVelocityLateralSql` (`saves_only`, Day-1 / unowned / unscoped -> `NULL`).
- *  4. `campaign-tracking-queries.mjs` `ROLLING_GAINS_7D_MIN_SPAN_DAYS` (`7`) constant parity +
- *     strict `< 7d -> null` vs `>= 7d` rolling-gains contract locks.
+ *  2. `folders-crossover-enrichment.mjs` L4 -> L3 symmetric creator status gate (`creatorIsPersonalSql`
+ *     with live `'GL'` `trends_cache` `'creator_non_business'` check + `creatorNotRemoved404StatusSql`
+ *     alongside existing `(0,0)/(1,1)` zero-reach guard).
+ *  3. `trends-popular-pins-history-sql.mjs` & `trends-popular-pins.mjs` multi-WS velocity isolation
+ *     + real JS behavioral filtering (snowflake validation, unscoped `has_dossier: false`, URL/entity
+ *     sanitization).
+ *  4. `campaign-tracking-queries.mjs` `ROLLING_GAINS_7D_MIN_SPAN_DAYS` (`7`) + mid-window/staleness
+ *     SQL parity, real JS tombstone metric nulling & wire sanitization, and strict `>= 7d` math SSOT.
  */
 
 import { describe, it } from 'node:test';
@@ -134,7 +136,7 @@ describe('230.1 L3 workspace-velocity-3d-sql SSOT & Crossover Sort-vs-Display 1:
 });
 
 describe('230.2 Enrichment Creator Status Gate (L4 -> L3 entity-status-sql SSOT)', () => {
-  it('excludes personal and removed_404 creators via entity-status-sql SSOT while preserving (0,0)/(1,1) zero-reach guard and skipCreatorRollup', async () => {
+  it('excludes personal (incl. GL trends_cache) and removed_404 creators via entity-status-sql SSOT while preserving (0,0)/(1,1) guard and skipCreatorRollup', async () => {
     const sql = createMockSql(() => []);
     await fetchCreatorEnrichment(sql, {
       creatorHandles: ['active_creator', 'personal_creator'],
@@ -144,7 +146,8 @@ describe('230.2 Enrichment Creator Status Gate (L4 -> L3 entity-status-sql SSOT)
     });
     const cpCall = sql.calls.find((c) => /FROM competitor_profiles cp/i.test(c.sql));
     assert.ok(cpCall, 'Expected competitor_profiles rollup query');
-    assert.match(cpCall.sql, /\(COALESCE\(cp\.profile_status,\s*'active'\)\s*<>\s*'personal'\)/i, 'Must apply creatorNotPersonalStatusSql(sql, cp)');
+    assert.match(cpCall.sql, /NOT COALESCE\(\(\(cp\.profile_status = 'personal'\) IS TRUE/i, 'Must apply symmetric creatorIsPersonalSql(sql, { cpAlias: cp })');
+    assert.match(cpCall.sql, /trends_cache tc_np[\s\S]*cache_kind = 'creator_non_business'[\s\S]*country = 'GL'/i, 'Query 1 must enforce live GL trends_cache non-business gate symmetrically with Query 2');
     assert.match(cpCall.sql, /\(COALESCE\(cp\.profile_status,\s*'active'\)\s*<>\s*'removed_404'\s+AND\s+cp\.deleted_at\s+IS\s+NULL\)/i, 'Must apply creatorNotRemoved404StatusSql(sql, cp)');
     assert.match(
       cpCall.sql,
@@ -165,124 +168,142 @@ describe('230.2 Enrichment Creator Status Gate (L4 -> L3 entity-status-sql SSOT)
   });
 });
 
-describe('230.3 Popular Pins Multi-WS Velocity Isolation (trends-popular-pins-history-sql)', () => {
+describe('230.3 Popular Pins Multi-WS Velocity Isolation & Real Behavioral Filtering', () => {
   const SIG = 'abcdef0123456789abcdef0123456789';
-  const IMG = `https://i.pinimg.com/736x/ab/cd/ef/${SIG}.jpg`;
+  const SIG2 = '0123456789abcdef0123456789abcdef';
+  const IMG_236 = `https://i.pinimg.com/236x/ab/cd/ef/${SIG}.jpg`;
+  const IMG_736 = `https://i.pinimg.com/736x/ab/cd/ef/${SIG}.jpg`;
+  const IMG2_736 = `https://i.pinimg.com/736x/01/23/45/${SIG2}.jpg`;
 
-  it('workspace-anchors daily_save_velocity via ws_pin_anchors + buildWorkspaceDailyVelocityLateralSql when workspaceId is present', async () => {
-    // 1. resolvePinIdsByImageSignatures with workspaceId=2
-    const resWsSql = createMockSql(() => [{
-      image_signature: SIG,
-      pin_id: '230100000001',
-      title: 'WS2 Owned Pin',
-      clean_domain: 'shop.example',
-      save_count: 900,
-      repin_count: 120,
-      daily_save_velocity: 42.5,
-      has_dossier: true
-    }]);
-    const metaMap = await resolvePinIdsByImageSignatures(resWsSql, [SIG], { workspaceId: 2 });
-    assert.equal(metaMap.get(SIG)?.daily_save_velocity, 42.5);
-    assert.equal(metaMap.get(SIG)?.has_dossier, true);
+  it('validates snowflake pin_ids, lowercases signatures, enforces ws_pin_anchors SQL isolation, and upgrades/sanitizes history rows', async () => {
+    const resWsSql = createMockSql(() => [
+      { image_signature: SIG.toUpperCase(), pin_id: '230100000001', title: 'WS2 Owned Pin', clean_domain: 'shop.example', save_count: 900, repin_count: 120, daily_save_velocity: 42.5, has_dossier: true },
+      { image_signature: SIG2, pin_id: 'invalid-non-snowflake', title: 'Bad Pin', clean_domain: 'bad.example', save_count: 10, repin_count: 1, daily_save_velocity: 5, has_dossier: true }
+    ]);
+    const metaMap = await resolvePinIdsByImageSignatures(resWsSql, [SIG, SIG2], { workspaceId: 2 });
+    assert.equal(metaMap.size, 1, 'Must reject non-snowflake pin_id rows');
+    assert.equal(metaMap.has(SIG), true, 'Must normalize image_signature key to lowercase');
+    assert.deepEqual([metaMap.get(SIG).pin_id, metaMap.get(SIG).has_dossier], ['230100000001', true]);
     const resQ = resWsSql.calls[0].sql;
     assert.match(resQ, /WITH matched_pins AS MATERIALIZED/i);
     assert.match(resQ, /ws_pin_anchors AS \(/i, 'Must build ws_pin_anchors CTE for workspace isolation');
     assert.match(resQ, /LEFT JOIN ws_pin_anchors pa ON pa\.pin_id = mp\.pin_id/i);
-    assert.match(resQ, /ws_vel\.daily_save_velocity AS daily_save_velocity/i, 'Must project workspace-anchored ws_vel.daily_save_velocity');
+    assert.match(resQ, /ws_vel\.daily_save_velocity AS daily_save_velocity/i);
     assert.match(resQ, /\(pa\.anchor_date\)::date IS NULL/i, 'Must block unowned pins (NULL anchor_date) to NULL velocity');
     assert.match(resQ, /ws_save_lat\.cur_date <= ws_gate\.anchor_date/i, 'Must block Day-1 pins to NULL velocity');
     assert.equal(/ws_repin_lat/i.test(resQ), false, 'Should use saves_only mode (zero repin lateral scan)');
-    assert.ok(resWsSql.calls[0].values.includes(2), 'Must bind workspaceId=2 into anchor & dossier predicates');
+    assert.ok(resWsSql.calls[0].values.includes(2));
 
-    // 2. queryKeywordPopularPinsHistoryRows with workspaceId=2
-    const histWsSql = createMockSql(() => [{
-      country: 'US', slot_rank: 1, recorded_date: '2026-12-20', recorded_at: '2026-12-20T06:00:00Z',
-      image_signature: SIG, image_url: IMG, times_seen: 3, resolved_pin_id: '230100000001',
-      has_dossier: false, title: 'Unowned WS1 Pin', clean_domain: 'shop.example',
-      save_count: 900, repin_count: 120, daily_save_velocity: null
-    }]);
-    const histRows = await queryKeywordPopularPinsHistoryRows(histWsSql, { keywordId: 12, country: 'US', workspaceId: 2 });
-    assert.equal(histRows[0].daily_save_velocity, null, 'Unowned / Day-1 pin must emit null daily_save_velocity');
+    // loadKeywordPopularPinsHistory real JS processing: drops non-pinimg URLs, upgrades /236x/ -> /736x/, decodes HTML entities, normalizes www. domain, routes dossier vs external link
+    const histWsSql = createMockSql(() => [
+      { country: 'US', slot_rank: 1, recorded_date: '2026-12-20', recorded_at: '2026-12-20T06:00:00Z', image_signature: SIG, image_url: IMG_236, times_seen: 3, resolved_pin_id: '230100000001', has_dossier: true, title: 'Warm &amp; Cozy', clean_domain: 'WWW.Shop.Example', save_count: 0, repin_count: 0, daily_save_velocity: 0 },
+      { country: 'US', slot_rank: 2, recorded_date: '2026-12-20', recorded_at: '2026-12-20T06:00:00Z', image_signature: SIG2, image_url: IMG2_736, times_seen: 1, resolved_pin_id: '230100000002', has_dossier: false, title: 'External Pin', clean_domain: 'brand.io', save_count: null, repin_count: null, daily_save_velocity: null },
+      { country: 'US', slot_rank: 3, recorded_date: '2026-12-20', recorded_at: '2026-12-20T06:00:00Z', image_signature: SIG2, image_url: 'https://evil.example/payload.jpg', times_seen: 1, resolved_pin_id: '230100000003', has_dossier: true, title: 'Blocked Host', clean_domain: 'evil.example', save_count: 50, repin_count: 5, daily_save_velocity: 10 }
+    ]);
+    const histRows = await loadKeywordPopularPinsHistory(histWsSql, { keywordId: 12, country: 'US', term: 'lamp', workspaceId: 2 });
+    assert.equal(histRows.length, 2, 'Non-i.pinimg.com URL must be filtered out');
+    assert.deepEqual(
+      [histRows[0].image_url, histRows[0].title, histRows[0].clean_domain, histRows[0].link, histRows[0].save_count, histRows[0].daily_save_velocity],
+      [IMG_736, 'Warm & Cozy', 'shop.example', '/pin/230100000001', 0, 0]
+    );
+    assert.deepEqual([histRows[1].link, histRows[1].save_count, histRows[1].daily_save_velocity], ['https://www.pinterest.com/pin/230100000002/', null, null]);
     const histQ = histWsSql.calls[0].sql;
     assert.match(histQ, /resolved_popular AS MATERIALIZED/i);
     assert.match(histQ, /ws_pin_anchors AS \(/i);
-    assert.match(histQ, /LEFT JOIN ws_pin_anchors pa ON pa\.pin_id = r\.pin_id/i);
     assert.match(histQ, /CASE WHEN r\.pin_id IS NOT NULL THEN ws_vel\.daily_save_velocity ELSE NULL::double precision END AS daily_save_velocity/i);
-    assert.match(histQ, /\(pa\.anchor_date\)::date IS NULL/i);
-    assert.equal(/ws_repin_lat/i.test(histQ), false, 'History query should use saves_only mode');
+    assert.equal(/ws_repin_lat/i.test(histQ), false);
     assert.ok(histWsSql.calls[0].values.includes(2));
   });
 
-  it('fails closed to NULL daily_save_velocity and FALSE has_dossier when workspaceId is omitted (zero global ump leak)', async () => {
+  it('fails closed on unscoped workspaceId (forces has_dossier:false even on dirty rows) and sanitizes syncPopularPinsHistory inputs', async () => {
+    // Even if raw row claims has_dossier:true, workspaceId=null must force has_dossier=false in JS and emit NULL velocity in SQL
     const resNullSql = createMockSql(() => [{
       image_signature: SIG, pin_id: '230100000002', title: 'Global Pin',
       clean_domain: 'shop.example', save_count: 500, repin_count: 40,
-      daily_save_velocity: null, has_dossier: false
+      daily_save_velocity: null, has_dossier: true
     }]);
     const resMap = await resolvePinIdsByImageSignatures(resNullSql, [SIG], { workspaceId: null });
-    assert.deepEqual([resMap.get(SIG)?.daily_save_velocity, resMap.get(SIG)?.has_dossier], [null, false]);
+    assert.equal(resMap.get(SIG)?.has_dossier, false, 'Unscoped workspaceId=null must force has_dossier=false regardless of raw row');
     const resNullQ = resNullSql.calls[0].sql;
-    assert.match(resNullQ, /NULL::double precision AS daily_save_velocity/i, 'Unscoped resolve must emit NULL instead of leaking global ump.daily_save_velocity');
-    assert.equal(/ump\.daily_save_velocity/i.test(resNullQ), false, 'Unscoped resolve must NOT select global ump.daily_save_velocity');
-    assert.equal(/ws_pin_anchors/i.test(resNullQ), false, 'Unscoped resolve skips unnecessary ws_pin_anchors CTE');
+    assert.match(resNullQ, /NULL::double precision AS daily_save_velocity/i);
+    assert.match(resNullQ, /FALSE AS has_dossier/i);
+    assert.equal(/ump\.daily_save_velocity|ws_pin_anchors/i.test(resNullQ), false);
 
-    const histNullSql = createMockSql(() => [{
-      country: 'US', slot_rank: 1, recorded_date: '2026-12-20', recorded_at: '2026-12-20T06:00:00Z',
-      image_signature: SIG, image_url: IMG, times_seen: 1, resolved_pin_id: '230100000002',
-      has_dossier: false, title: 'Global Pin', clean_domain: 'shop.example',
-      save_count: 500, repin_count: 40, daily_save_velocity: null
-    }]);
-    const loaded = await loadKeywordPopularPinsHistory(histNullSql, { keywordId: 12, country: 'US', term: 'lamp', workspaceId: null });
-    assert.deepEqual([loaded[0].daily_save_velocity, loaded[0].has_dossier], [null, false]);
+    const histNullSql = createMockSql(() => []);
+    await queryKeywordPopularPinsHistoryRows(histNullSql, { keywordId: 12, country: 'US', workspaceId: null });
     const histNullQ = histNullSql.calls[0].sql;
-    assert.match(histNullQ, /NULL::double precision AS daily_save_velocity/i, 'Unscoped history must emit NULL daily_save_velocity');
+    assert.match(histNullQ, /NULL::double precision AS daily_save_velocity/i);
+    assert.match(histNullQ, /FALSE AS has_dossier/i);
     assert.equal(/ws_pin_anchors/i.test(histNullQ), false);
 
-    // syncPopularPinsHistory forwards workspaceId and propagates null velocity for Day-1/unowned pins
+    // syncPopularPinsHistory strips non-pinimg URLs, upgrades /236x/ -> /736x/, deduplicates, and forwards workspaceId=2 to ws_pin_anchors SQL
     const syncSql = createMockSql((q) => {
       if (/WITH matched_pins AS MATERIALIZED/i.test(q)) {
-        return [{
-          image_signature: SIG, pin_id: '230100000003', title: 'WS2 Day1 Pin',
-          clean_domain: 'shop.example', save_count: 750, repin_count: 90,
-          daily_save_velocity: null, has_dossier: true
-        }];
+        return [{ image_signature: SIG, pin_id: '230100000003', title: 'WS2 Day1 Pin', clean_domain: 'shop.example', save_count: 750, repin_count: 90, daily_save_velocity: null, has_dossier: true }];
       }
       return [];
     });
     const synced = await syncPopularPinsHistory(syncSql, {
-      keywordId: 12, term: 'lamp', country: 'US', collageImages: [IMG], workspaceId: 2
+      keywordId: 12, term: 'lamp', country: 'US',
+      collageImages: ['https://evil.example/bad.jpg', IMG_236, IMG_736],
+      workspaceId: 2
     });
-    assert.deepEqual([synced.get(IMG)?.resolved_pin_id, synced.get(IMG)?.daily_save_velocity, synced.get(IMG)?.has_dossier], ['230100000003', null, true]);
+    assert.equal(synced.size, 1, 'Must strip non-pinimg host and deduplicate upgraded /236x/ + /736x/ URLs');
+    assert.equal(synced.has(IMG_736), true);
+    assert.equal(synced.get(IMG_736).resolved_pin_id, '230100000003');
     assert.ok(syncSql.calls.some((c) => /ws_pin_anchors AS \(/i.test(c.sql) && /ws_vel\.daily_save_velocity/i.test(c.sql)));
+    assert.ok(syncSql.calls.some((c) => /INSERT INTO keyword_popular_pins_history/i.test(c.sql)));
   });
 });
 
-describe('230.4 Campaign Tracking 7d Constant Parity & Strict >= 7d Rolling Gains SSOT', () => {
-  it('wires ROLLING_GAINS_7D_MIN_SPAN_DAYS (7) into campaign-tracking-queries SQL and enforces strict <7d -> null vs >=7d math parity', async () => {
+describe('230.4 Campaign Tracking 7d SSOT SQL, Tombstone Nulling & Rolling Gains Parity', () => {
+  it('nulls tombstoned live metrics, decodes entities, strips unsafe URLs, and wires ROLLING_GAINS_7D_MIN_SPAN_DAYS + mid_hyd_7d/staleness SQL', async () => {
     assert.equal(ROLLING_GAINS_7D_MIN_SPAN_DAYS, 7);
 
     const sql = createMockSql((q) => {
       if (/FROM keyword_folders/i.test(q)) return [{ id: 15, workspace_id: 2, name: 'WS2 Camp', serp_top_n: 25 }];
-      if (/GROUP BY source_type/i.test(q)) return [{ source_type: 'newborn', cnt: 1 }];
+      if (/GROUP BY source_type/i.test(q)) return [{ source_type: 'newborn', cnt: 2 }];
       if (/WITH paged_ctp AS/i.test(q)) {
-        return [{
-          folder_id: 15, workspace_id: 2, pin_id: '230200000001', source_type: 'newborn',
-          is_active: true, title: 'Tracked Pin', save_count: 700, repin_count: 90,
-          is_deleted: false, daily_save_velocity: 25, delta_saves_24h: 25, gains_7d: null
-        }];
+        return [
+          {
+            folder_id: 15, workspace_id: 2, pin_id: '230200000001', source_type: 'newborn', is_active: true,
+            title: 'Cozy &amp; Warm', board_name: 'Fall &quot;26&quot;',
+            image_url: 'https://i.pinimg.com/736x/aa/bb/cc/aabbcc.jpg', destination_url: 'javascript:alert(1)',
+            save_count: 700, repin_count: 90, is_deleted: false, pin_status: 'live',
+            daily_save_velocity: 25, delta_saves_24h: 25, gains_7d: null
+          },
+          {
+            folder_id: 15, workspace_id: 2, pin_id: '230200000002', source_type: 'newborn', is_active: true,
+            title: 'Removed Pin', board_name: 'Old Board',
+            image_url: 'https://i.pinimg.com/736x/dd/ee/ff/ddeeff.jpg', destination_url: 'https://shop.example/p',
+            save_count: 900, repin_count: 110, is_deleted: false, pin_status: 'archived_404',
+            daily_save_velocity: 99, daily_repin_velocity: 12, delta_saves_24h: 99, delta_repins_24h: 12, gains_7d: 500
+          }
+        ];
       }
       return [];
     });
     const res = await getCampaignTrackedPinsSummary(sql, { folderId: 15, workspaceId: 2 });
-    assert.equal(res.items.length, 1);
-    assert.equal(res.items[0].gains_7d, null);
+    assert.equal(res.items.length, 2);
+    assert.deepEqual(
+      [res.items[0].title, res.items[0].board_name, res.items[0].destination_url, res.items[0].daily_save_velocity, res.items[0].is_deleted],
+      ['Cozy & Warm', 'Fall "26"', null, 25, false]
+    );
+    assert.deepEqual(
+      [res.items[1].is_deleted, res.items[1].deleted_status, res.items[1].daily_save_velocity, res.items[1].daily_repin_velocity, res.items[1].delta_saves_24h, res.items[1].delta_repins_24h, res.items[1].gains_7d],
+      [true, 'archived_404', null, null, null, null, null],
+      'JS tombstone guard must force is_deleted=true and null all 5 live velocity/gain fields even if raw row returned numbers'
+    );
 
     const listCall = sql.calls.find((c) => /WITH paged_ctp AS/i.test(c.sql));
     assert.ok(listCall, 'Expected listCampaignTrackedPins query');
     const q = listCall.sql;
-    assert.match(q, new RegExp(`COALESCE\\(ws_span\\.elapsed_days,\\s*0\\)\\s*<\\s*${ROLLING_GAINS_7D_MIN_SPAN_DAYS}`), 'Must enforce ws_span.elapsed_days >= ROLLING_GAINS_7D_MIN_SPAN_DAYS');
-    assert.match(q, new RegExp(`COALESCE\\(s\\.elapsed_days,\\s*0\\)\\s*<\\s*${ROLLING_GAINS_7D_MIN_SPAN_DAYS}`), 'Must enforce inner lateral elapsed_days >= ROLLING_GAINS_7D_MIN_SPAN_DAYS');
-    assert.match(q, new RegExp(`\\(pdm_w\\.latest_date\\s*-\\s*${ROLLING_GAINS_7D_MIN_SPAN_DAYS}\\)\\s+AS\\s+cutoff_date`), 'Must enforce 7-day baseline cutoff via ROLLING_GAINS_7D_MIN_SPAN_DAYS');
+    assert.match(q, new RegExp(`COALESCE\\(ws_span\\.elapsed_days,\\s*0\\)\\s*<\\s*${ROLLING_GAINS_7D_MIN_SPAN_DAYS}`));
+    assert.match(q, new RegExp(`COALESCE\\(s\\.elapsed_days,\\s*0\\)\\s*<\\s*${ROLLING_GAINS_7D_MIN_SPAN_DAYS}`));
+    assert.match(q, new RegExp(`\\(pdm_w\\.latest_date\\s*-\\s*${ROLLING_GAINS_7D_MIN_SPAN_DAYS}\\)\\s+AS\\s+cutoff_date`));
+    assert.match(q, /is_stale_7d/i, 'Must wire staleness guard into 7d lateral SQL');
+    assert.match(q, /has_gap_exceeded_7d/i, 'Must wire baseline gap guard into 7d lateral SQL');
+    assert.match(q, /mid_hyd_7d/i, 'Must wire mid-window hydration jump guard into 7d lateral SQL');
     assert.match(q, /ws_pin_anchors/i);
 
     // Strict < 7d span (5d, 6d) -> null; >= 7d span -> exact integer (or 0 on 10M+ ceiling)

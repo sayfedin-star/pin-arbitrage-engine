@@ -7,6 +7,7 @@
  */
 
 import { parseJsonObject } from '../../utils.mjs';
+import { PINTEREST_METRIC_CEILING } from '../../lib/hydration-sql.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
   normalizeAnnotationTag,
@@ -159,8 +160,6 @@ export function isLinklessVacuumDomain(domainStr) {
   return !d || PLACEHOLDER_DOMAIN_SET.has(d);
 }
 
-const PINTEREST_CEILING_VALUE = 10000001;
-
 function parseNullableNum(val) {
   if (val === null || val === undefined || val === '') return null;
   const n = Number(val);
@@ -170,9 +169,9 @@ function parseNullableNum(val) {
 function suppressCeilingMetric(val, totalCount) {
   const v = parseNullableNum(val);
   if (v === null) return null;
-  if (v >= PINTEREST_CEILING_VALUE) return 0;
+  if (v >= PINTEREST_METRIC_CEILING) return 0;
   const c = parseNullableNum(totalCount);
-  if (c !== null && (c >= PINTEREST_CEILING_VALUE || (c - v) >= PINTEREST_CEILING_VALUE)) {
+  if (c !== null && (c >= PINTEREST_METRIC_CEILING || (c - v) >= PINTEREST_METRIC_CEILING)) {
     return 0;
   }
   return v;

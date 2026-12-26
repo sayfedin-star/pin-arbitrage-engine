@@ -10,7 +10,7 @@ import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import {
   creatorAttributionFlagsSql,
-  creatorNotPersonalStatusSql,
+  creatorIsPersonalSql,
   creatorNotRemoved404StatusSql
 } from '../workspaces/entity-status-sql.mjs';
 import { isLinklessVacuumDomain } from './folders-crossover-helpers.mjs';
@@ -57,7 +57,7 @@ export async function fetchCreatorEnrichment(sql, {
   const [creatorRows, creatorAttributionRows] = await Promise.all([
     (!skipCreatorRollup && effectiveFolderId !== null)
       ? (() => {
-          const notPersonalSql = creatorNotPersonalStatusSql(sql, 'cp');
+          const isPersonalSql = creatorIsPersonalSql(sql, { cpAlias: 'cp' });
           const notRemoved404Sql = creatorNotRemoved404StatusSql(sql, 'cp');
           return sql`
             SELECT
@@ -77,7 +77,7 @@ export async function fetchCreatorEnrichment(sql, {
              AND fci.folder_id = ${effectiveFolderId}
              AND fci.workspace_id = ${effectiveWorkspaceId}
              AND fci.is_active = TRUE
-            WHERE ${notPersonalSql}
+            WHERE NOT COALESCE(${isPersonalSql}, FALSE)
               AND ${notRemoved404Sql}
               AND (cp.last_synced_at IS NULL OR ((COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0) AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)))
           `.catch((err) => {

@@ -8,16 +8,20 @@ import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normaliz
 import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence-titles.mjs';
 import { markWireDecoded, sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { sqlFrag } from '../../lib/sql-fragments.mjs';
-import { MAX_24H_VELOCITY_STALENESS_DAYS } from '../../lib/hydration-sql.mjs';
+import {
+  DAILY_VELOCITY_CAP,
+  MAX_24H_VELOCITY_STALENESS_DAYS,
+  PINTEREST_METRIC_CEILING,
+  ROLLING_GAINS_3D_MIN_SPAN_DAYS,
+  buildDay1AnchorBlockedSql
+} from '../../lib/hydration-sql.mjs';
 import {
   buildWorkspaceDailyVelocityLateralSql,
   buildSaveHydrationJumpPredSql,
   buildRepinHydrationJumpPredSql
 } from '../workspaces/workspace-velocity-lateral-sql.mjs';
 
-const DAILY_VELOCITY_CAP = 25000;
-const PINTEREST_CEILING_VALUE = 10000001;
-const PULSE_WINDOW_DAYS = Object.freeze({ '24h': 1, '3d': 3 });
+const PULSE_WINDOW_DAYS = Object.freeze({ '24h': 1, '3d': ROLLING_GAINS_3D_MIN_SPAN_DAYS });
 
 /**
  * Strictly validates a Pulse window parameter (`'24h'` or `'3d'`).
@@ -38,9 +42,13 @@ export function parseStrictPulseWindow(rawWindow) {
 }
 
 function buildDay1BlockedExpr(alias, anchorCol) {
-  return `(${anchorCol} IS NULL
-    OR (${alias}.last_scraped_at IS NOT NULL AND (${alias}.last_scraped_at AT TIME ZONE 'UTC')::date <= ${anchorCol})
-    OR (${alias}.first_discovered_at IS NOT NULL AND ${alias}.last_scraped_at IS NOT NULL AND (${alias}.last_scraped_at AT TIME ZONE 'UTC')::date <= (${alias}.first_discovered_at AT TIME ZONE 'UTC')::date))`;
+  return buildDay1AnchorBlockedSql({
+    anchorDateExpr: anchorCol,
+    lastScrapedAtExpr: `${alias}.last_scraped_at`,
+    firstDiscoveredAtExpr: `${alias}.first_discovered_at`,
+    blockNullAnchor: true,
+    blockTodayAnchor: false
+  });
 }
 
 function buildNeedsEscalationExpr(alias, anchorCol, day1Expr, { saveVelCol, deltaSavesCol }) {
@@ -91,7 +99,9 @@ export function buildPulseRepinDeltaLateralFrag(alias = 'su', anchorCol = 'su.an
  */
 export function buildPulse3dGainsLateralFrag() {
   const cap = DAILY_VELOCITY_CAP;
-  const ceil = PINTEREST_CEILING_VALUE;
+  const ceil = PINTEREST_METRIC_CEILING;
+  const win3d = ROLLING_GAINS_3D_MIN_SPAN_DAYS;
+  const cap3d = cap * win3d;
   const day1Expr = buildDay1BlockedExpr('lu', 'lu.anchor_date');
   const escExpr = buildNeedsEscalationExpr('lu', 'lu.anchor_date', day1Expr, {
     saveVelCol: 'daily_save_velocity',
@@ -164,11 +174,13 @@ export function buildPulse3dGainsLateralFrag() {
       CASE WHEN ev.daily_repin_velocity IS NOT NULL THEN LEAST(${cap}::bigint, ROUND(ev.daily_repin_velocity::numeric)::bigint) ELSE NULL::bigint END AS delta_repins_24h
     FROM (
       SELECT
+        -- Breakout Radar 3d intentionally captures cumulative post-anchor breakouts observed inside [d_today - 3, d_today]
+        -- (cur_date > prev_date with row_cnt >= 2, incl. 1-2d newborn breakouts) while clamping to cap * 3 and suppressing jumps/ceilings.
         CASE
           WHEN s3.row_cnt < 2 OR s3.cur_date IS NULL OR s3.prev_date IS NULL OR s3.cur_date <= s3.prev_date THEN NULL::bigint
           WHEN COALESCE(lu.save_count, 0) >= ${ceil} OR s3.cur_saves >= ${ceil} OR s3.prev_saves >= ${ceil} OR COALESCE(s3.has_ceil, FALSE) THEN 0::bigint
           WHEN COALESCE(s3.has_step_jump, FALSE) OR ${endJumpSql} THEN 0::bigint
-          ELSE LEAST(75000::bigint, GREATEST(0::bigint, (s3.cur_saves - s3.prev_saves)::bigint))
+          ELSE LEAST(${cap3d}::bigint, GREATEST(0::bigint, (s3.cur_saves - s3.prev_saves)::bigint))
         END AS gains_3d,
         (${save24VelExpr}) AS daily_save_velocity,
         (${repin24VelExpr}) AS daily_repin_velocity
@@ -220,7 +232,7 @@ export function buildPulse3dGainsLateralFrag() {
             AND COALESCE(lu.save_count, 0) < ${ceil}
             AND NOT (${day1Expr})
             AND r3.pin_id = lu.pin_id
-            AND r3.recorded_date >= GREATEST(lu.anchor_date, dt.d_today - 3)
+            AND r3.recorded_date >= GREATEST(lu.anchor_date, dt.d_today - ${win3d})
             AND r3.recorded_date <= dt.d_today
             AND (r3.save_count IS NOT NULL OR r3.repin_count IS NOT NULL)
           WINDOW w3_s AS (PARTITION BY (r3.save_count IS NOT NULL) ORDER BY r3.recorded_date ASC)

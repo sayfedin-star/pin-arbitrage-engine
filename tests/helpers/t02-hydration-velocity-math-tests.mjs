@@ -380,6 +380,44 @@ export function runHydrationVelocityConvictionMathTests() {
     'Age > 14d pin on 0->35->35 history must suppress State 3 spike (gains_7d === 0)'
   );
 
+  // V-22 parity: hydrated 0->0 === 0, unhydrated 0->0 === null, mid-window jump === 0, stale/gap > 10d === null
+  const rgHydZeroFlat = calculateRollingGainsFromSnapshots([
+    { recorded_date: '2026-11-13', save_count: 0, repin_count: 0, is_hydrated: true },
+    { recorded_date: '2026-11-20', save_count: 0, repin_count: 0, is_hydrated: true }
+  ], '2026-11-20');
+  assert.equal(rgHydZeroFlat.gains_7d, 0, 'Hydrated 0->0 over >=7d must return 0 (matching SQL ws_gains_7d)');
+
+  const rgUnhydZeroFlat = calculateRollingGainsFromSnapshots([
+    { recorded_date: '2026-11-13', save_count: 0, repin_count: 0, is_hydrated: false },
+    { recorded_date: '2026-11-20', save_count: 0, repin_count: 0, is_hydrated: true }
+  ], '2026-11-20');
+  assert.equal(rgUnhydZeroFlat.gains_7d, null, 'Unhydrated base 0->0 over >=7d must return null');
+
+  const rgMidWindowJump = calculateRollingGainsFromSnapshots([
+    { recorded_date: '2026-11-13', save_count: 100, repin_count: 10, is_hydrated: true },
+    { recorded_date: '2026-11-17', save_count: 0, repin_count: 0, is_hydrated: false },
+    { recorded_date: '2026-11-20', save_count: 500, repin_count: 50, is_hydrated: true }
+  ], '2026-11-20');
+  assert.equal(rgMidWindowJump.gains_7d, 0, 'Mid-window 100/hyd -> 0/unhyd -> 500/hyd must suppress gains_7d to 0');
+
+  const rgStale10d = calculateRollingGainsFromSnapshots([
+    { recorded_date: '2026-11-03', save_count: 100, repin_count: 10, is_hydrated: true },
+    { recorded_date: '2026-11-10', save_count: 200, repin_count: 20, is_hydrated: true }
+  ], '2026-11-20');
+  assert.equal(rgStale10d.gains_7d, null, '10d-stale latest snapshot must return null gains_7d');
+
+  const rgGap10d = calculateRollingGainsFromSnapshots([
+    { recorded_date: '2026-11-10', save_count: 100, repin_count: 10, is_hydrated: true },
+    { recorded_date: '2026-11-20', save_count: 240, repin_count: 25, is_hydrated: true }
+  ], '2026-11-20');
+  assert.equal(rgGap10d.gains_7d, 140, '10d baseline gap (<= MAX_7D_BASELINE_GAP_DAYS) must emit exact delta');
+
+  const rgGap11d = calculateRollingGainsFromSnapshots([
+    { recorded_date: '2026-11-09', save_count: 100, repin_count: 10, is_hydrated: true },
+    { recorded_date: '2026-11-20', save_count: 240, repin_count: 25, is_hydrated: true }
+  ], '2026-11-20');
+  assert.equal(rgGap11d.gains_7d, null, '11d baseline gap (> MAX_7D_BASELINE_GAP_DAYS) must return null');
+
   assert.equal(normalizeCeilingMetric(PINTEREST_CEILING_VALUE), PINTEREST_CEILING_VALUE);
   assert.equal(sanitizeCeilingDelta(PINTEREST_CEILING_VALUE, PINTEREST_CEILING_VALUE + 500), 0);
   assert.equal(sanitizeStoredCeilingDelta(PINTEREST_CEILING_VALUE + 500, 500), 0);

@@ -134,12 +134,8 @@ export function buildNormalizedCatalogPins({
     if (!pid) continue;
 
     const rowRankings = parseRowRankings(row);
-    const rowSurfaces = Array.isArray(row.surfaces)
-      ? row.surfaces.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)
-      : [];
-    const rowTrackedSources = Array.isArray(row.tracked_sources)
-      ? row.tracked_sources.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)
-      : [];
+    const rowSurfaces = Array.isArray(row.surfaces) ? row.surfaces.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean) : [];
+    const rowTrackedSources = Array.isArray(row.tracked_sources) ? row.tracked_sources.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean) : [];
     const rowIsNewbornTracked = Boolean(row.is_newborn_tracked || rowTrackedSources.includes('newborn') || rowSurfaces.includes('newborn'));
     const rowIsTrackedPin = Boolean(row.is_tracked_pin || rowIsNewbornTracked || rowTrackedSources.length > 0 || rowSurfaces.some((s) => s === 'newborn' || s === 'related' || s === 'tracked'));
     const rowNewbornSeedQuery = row.newborn_seed_query ? decodeHtmlEntities(String(row.newborn_seed_query).trim()) : null;
@@ -163,8 +159,9 @@ export function buildNormalizedCatalogPins({
     const folderAgeDays = (rawTenureMs && !isNaN(rawTenureMs)) ? Math.max(0, Math.floor((nowMs - rawTenureMs) / 86400000)) : null;
 
     const vel = safeNum(row.daily_save_velocity, null);
-    const rowSaves = safeNum(row.save_count ?? meta.raw_saves ?? 0);
-    const rowRepins = safeNum(row.repin_count);
+    const rowSaves = safeNum(row.save_count ?? meta.raw_saves, null);
+    const rowRepins = safeNum(row.repin_count, null);
+    const rowComments = safeNum(row.comment_count, null);
     const rowGains = extractAuthenticRowGains(row, safeNum);
     const delta24h = (rowGains.gains_24h != null) ? rowGains.gains_24h : vel;
     const rowDeltaRepins24h = safeNum(row.delta_repins_24h, null);
@@ -183,8 +180,7 @@ export function buildNormalizedCatalogPins({
       pinMap.set(pid, {
         pin_id: pid, _raw_title: authenticTitle, title: authenticTitle,
         image_signature: row.image_signature || meta.image_signature || null,
-        is_repin: row.is_repin === true,
-        surfaces: rowSurfaces,
+        is_repin: row.is_repin === true, surfaces: rowSurfaces,
         is_deleted: rowIsDeleted, deleted_status: rowDeletedStatus,
         seo_title: decodeHtmlEntities(row.seo_title || meta.seo_title || ''),
         image_url: safeImageUrl,
@@ -195,14 +191,13 @@ export function buildNormalizedCatalogPins({
         visual_annotations: rowVisualAnnotations, dominant_color: row.dominant_color || meta.dominant_color || null,
         created_at_pinterest: row.created_at_pinterest || meta.created_at_pinterest || null,
         pin_first_seen_at: hasAuthenticFirstSeen ? row.pin_first_seen_at : null,
-        _ws_anchor_date: rowWsAnchorDate,
-        _first_discovered_at: rowFirstDiscoveredAt,
+        _ws_anchor_date: rowWsAnchorDate, _first_discovered_at: rowFirstDiscoveredAt,
         tenure_source: hasAuthenticFirstSeen ? 'first_seen' : (folderAgeDays != null ? 'keyword_added' : null),
         alt_text: decodeHtmlEntities(row.alt_text || meta.alt_text || ''),
         description: decodeHtmlEntities(row.description || meta.description || ''),
         aspect_ratio: row.aspect_ratio || meta.aspect_ratio || '2:3',
         creation_method: row.creation_method || meta.creation_method || null,
-        repin_count: rowRepins, comment_count: safeNum(row.comment_count),
+        repin_count: rowRepins, comment_count: rowComments,
         daily_save_velocity: vel, effective_velocity: vel, is_day1_blocked: Boolean(row.is_day1_blocked),
         velocity_source: (vel != null && vel > 0) ? 'saves' : ((rowDeltaRepins24h != null && rowDeltaRepins24h > 0) ? 'repins' : 'saves'),
         creator_username: row.creator_username || pinner.username || '',
@@ -232,12 +227,8 @@ export function buildNormalizedCatalogPins({
       const incomingTitle = decodeHtmlEntities(String(row.title || meta.title || '').trim());
       if (!existingPin._raw_title && !isSyntheticPinTitle(incomingTitle)) { existingPin._raw_title = incomingTitle; existingPin.title = incomingTitle; }
       if (!existingPin.seo_title && (row.seo_title || meta.seo_title)) existingPin.seo_title = decodeHtmlEntities(row.seo_title || meta.seo_title);
-      if (!existingPin.image_url && (row.image_url || meta.image_url)) {
-        existingPin.image_url = sanitizeHttpUrl(String(row.image_url || meta.image_url || ''));
-      }
-      if (!existingPin.destination_url && (row.destination_url || meta.destination_url)) {
-        existingPin.destination_url = sanitizeHttpUrl(String(row.destination_url || meta.destination_url || ''));
-      }
+      if (!existingPin.image_url && (row.image_url || meta.image_url)) existingPin.image_url = sanitizeHttpUrl(String(row.image_url || meta.image_url || ''));
+      if (!existingPin.destination_url && (row.destination_url || meta.destination_url)) existingPin.destination_url = sanitizeHttpUrl(String(row.destination_url || meta.destination_url || ''));
       if (!existingPin.board_name && (row.board_name || meta.board_name)) existingPin.board_name = decodeHtmlEntities(row.board_name || meta.board_name);
       if (!existingPin.alt_text && (row.alt_text || meta.alt_text)) existingPin.alt_text = decodeHtmlEntities(row.alt_text || meta.alt_text);
       if (!existingPin.description && (row.description || meta.description)) existingPin.description = decodeHtmlEntities(row.description || meta.description);
@@ -245,11 +236,9 @@ export function buildNormalizedCatalogPins({
       if (incomingColor && (!existingPin.dominant_color || existingPin.dominant_color === '#888888' || existingPin.dominant_color === '#000000' || existingPin.dominant_color === '#1e1e24')) {
         existingPin.dominant_color = incomingColor;
       }
-      if (!row.is_displaced && rowSaves > 0) existingPin.save_count = rowSaves;
-      else if (!existingPin.save_count && rowSaves > 0) existingPin.save_count = rowSaves;
-      if (!row.is_displaced && rowRepins > 0) existingPin.repin_count = rowRepins;
-      else if (!existingPin.repin_count && rowRepins > 0) existingPin.repin_count = rowRepins;
-      existingPin.comment_count = Math.max(existingPin.comment_count, safeNum(row.comment_count));
+      if (rowSaves != null && ((!row.is_displaced && rowSaves > 0) || existingPin.save_count == null || (existingPin.save_count === 0 && rowSaves > 0))) existingPin.save_count = rowSaves;
+      if (rowRepins != null && ((!row.is_displaced && rowRepins > 0) || existingPin.repin_count == null || (existingPin.repin_count === 0 && rowRepins > 0))) existingPin.repin_count = rowRepins;
+      if (rowComments != null) existingPin.comment_count = existingPin.comment_count == null ? rowComments : Math.max(existingPin.comment_count, rowComments);
 
       const existingCrawlMs = existingPin.crawled_at ? new Date(existingPin.crawled_at).getTime() : 0;
       const rowCrawlMs = row.crawled_at ? new Date(row.crawled_at).getTime() : 0;
@@ -380,11 +369,7 @@ export function buildNormalizedCatalogPins({
       p.can_remove_tracked = Boolean(p.is_tracked_pin || p.is_newborn_tracked || (p.tracked_sources && p.tracked_sources.length > 0));
     }
     for (const rk of p.rankings) {
-      delete rk._auth_last_seen_at;
-      delete rk._guest_last_seen_at;
-      delete rk._best_auth_rank;
-      delete rk._best_guest_rank;
-      delete rk._guest_seen_count;
+      for (const k of ['_auth_last_seen_at', '_guest_last_seen_at', '_best_auth_rank', '_best_guest_rank', '_guest_seen_count']) delete rk[k];
     }
     delete p.gains_7d;
     delete p.repins_gains_7d;

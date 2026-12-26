@@ -15,6 +15,7 @@ import {
   buildDay1AnchorBlockedSql,
   buildFastUmpVelocityExprSql
 } from '../../lib/hydration-sql.mjs';
+import { buildWorkspaceDailyVelocityLateralSql } from '../workspaces/workspace-velocity-lateral-sql.mjs';
 import { buildWorkspacePin3dMetricsCteSql } from '../workspaces/workspace-velocity-3d-sql.mjs';
 import { expandNormalizedTagVariants, normTagText, normalizeTagLemma } from './folders-crossover-helpers.mjs';
 
@@ -161,6 +162,26 @@ export function buildCrossoverSqlOrderBy(sql, sort = 'velocity_desc', win = '24h
   }
 }
 
+export function buildCrossoverShared24hVelCteSql(sql) {
+  const sharedVelLatSql = buildWorkspaceDailyVelocityLateralSql(sql, {
+    pinIdExpr: 'br.pin_id',
+    umpAlias: 'br',
+    anchorDateCol: 'br.ws_anchor_date',
+    lateralAlias: 'ws_s24',
+    knownLive: true,
+    mode: 'both'
+  });
+  return sql`shared_24h_vel AS MATERIALIZED (
+      SELECT
+        br.pin_id,
+        ws_s24.daily_save_velocity AS shared_vel_24h,
+        ws_s24.delta_repins_24h AS shared_repins_24h
+      FROM base_raw br
+      ${sharedVelLatSql}
+      WHERE br.needs_shared_24h_esc
+    )`;
+}
+
 export function buildCrossoverPin3dMetricsCteSql(sql) {
   return buildWorkspacePin3dMetricsCteSql(sql, {
     cteName: 'pin_3d_metrics',
@@ -179,6 +200,14 @@ export function buildCrossoverBaseFlagsExprSql(sql, { livePinSql }) {
     blockNullAnchor: true,
     blockTodayAnchor: true
   }));
+  const sharedOrUnverifiedFrag = makeRawSqlFragment(
+    sql,
+    `(ump.first_discovered_at IS NULL OR ump.last_scraped_at IS NULL OR (cp.ws_anchor_date)::date > (ump.first_discovered_at AT TIME ZONE 'UTC')::date)`
+  );
+  const unconsolidatedFrag = makeRawSqlFragment(
+    sql,
+    `(ump.daily_save_velocity IS NULL AND ump.daily_repin_velocity IS NULL AND ump.delta_saves_24h IS NULL AND ump.delta_repins_24h IS NULL)`
+  );
   const fastSaveVelFrag = makeRawSqlFragment(sql, buildFastUmpVelocityExprSql({
     countExpr: 'ump.save_count', velExpr: 'ump.daily_save_velocity', deltaExpr: 'ump.delta_saves_24h',
     lastScrapedAtExpr: 'ump.last_scraped_at', outputType: 'double precision'
@@ -192,6 +221,7 @@ export function buildCrossoverBaseFlagsExprSql(sql, { livePinSql }) {
       (NOT ${livePinSql}) AS is_deleted,
       (cp.has_active_rank AND ${livePinSql}) AS eff_has_active_rank,
       (cp.has_vault_rank OR ((NOT ${livePinSql}) AND cp.overlap_count > 0)) AS eff_has_vault_rank,
+      (${livePinSql} AND NOT ${day1BlockedFrag} AND (${sharedOrUnverifiedFrag} OR ${unconsolidatedFrag})) AS needs_shared_24h_esc,
       CASE
         WHEN ump.created_at_pinterest IS NOT NULL
           THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - ump.created_at_pinterest)) / 86400.0))::int
@@ -202,8 +232,8 @@ export function buildCrossoverBaseFlagsExprSql(sql, { livePinSql }) {
           THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - COALESCE(cp.pin_first_seen_at, cp.folder_added_at))) / 86400.0))::int
         ELSE NULL::int
       END AS folder_age_days,
-      CASE WHEN (NOT ${livePinSql}) OR ${day1BlockedFrag} THEN NULL::double precision ELSE ${fastSaveVelFrag} END AS fast_vel_24h,
-      CASE WHEN (NOT ${livePinSql}) OR ${day1BlockedFrag} THEN NULL::bigint ELSE ${fastRepinVelFrag} END AS fast_repins_24h,
+      CASE WHEN (NOT ${livePinSql}) OR ${day1BlockedFrag} OR ${sharedOrUnverifiedFrag} THEN NULL::double precision ELSE ${fastSaveVelFrag} END AS fast_vel_24h,
+      CASE WHEN (NOT ${livePinSql}) OR ${day1BlockedFrag} OR ${sharedOrUnverifiedFrag} THEN NULL::bigint ELSE ${fastRepinVelFrag} END AS fast_repins_24h,
       NULLIF(LOWER(BTRIM(COALESCE(ump.clean_domain, ''))), '') AS clean_dom_low,
       NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))), '') AS clean_creator_low,
       COALESCE(NULLIF(BTRIM(ump.image_signature), ''), cp.pin_id) AS creative_dedupe_key
@@ -246,13 +276,13 @@ export function buildCampaignSummaryCtesSql(sql) {
         SELECT
           bp.clean_creator_low AS username,
           COUNT(*)::int AS pin_count,
-          COALESCE(SUM(GREATEST(0, COALESCE(bp.save_count, 0))), 0)::bigint AS total_saves
+          CASE WHEN COUNT(bp.save_count) > 0 THEN SUM(GREATEST(0, bp.save_count))::bigint ELSE NULL::bigint END AS total_saves
         FROM base_pins bp
         WHERE bp.clean_creator_low IS NOT NULL
         GROUP BY bp.clean_creator_low
       ) cs_c
       LEFT JOIN creator_kw_counts ckc ON ckc.creator_low = cs_c.username
-      ORDER BY keywords_count DESC, cs_c.pin_count DESC, cs_c.total_saves DESC
+      ORDER BY keywords_count DESC, cs_c.pin_count DESC, cs_c.total_saves DESC NULLS LAST
       LIMIT 12
     ),
     eligible_domains_agg AS (
@@ -280,8 +310,10 @@ export function buildCampaignSummaryCtesSql(sql) {
         COALESCE(SUM(CASE WHEN NOT bp.is_deleted THEN bp.active_serp_slots_count ELSE 0 END), 0)::int AS active_serp_slots_count,
         COALESCE((SELECT eda.monopoly_domain_count FROM eligible_domains_agg eda), 0)::int AS monopoly_domain_count,
         COUNT(DISTINCT bp.clean_creator_low)::int AS monopoly_creator_count,
-        COALESCE(SUM(GREATEST(0, COALESCE(bp.save_count, 0))), 0)::bigint AS total_saves_all,
-        COALESCE(SUM(GREATEST(0, COALESCE(bp.repin_count, 0))), 0)::bigint AS total_repins_all,
+        CASE WHEN COUNT(bp.save_count) > 0 THEN SUM(GREATEST(0, bp.save_count))::bigint ELSE NULL::bigint END AS total_saves_all,
+        COUNT(bp.save_count)::int AS saves_all_cov,
+        CASE WHEN COUNT(bp.repin_count) > 0 THEN SUM(GREATEST(0, bp.repin_count))::bigint ELSE NULL::bigint END AS total_repins_all,
+        COUNT(bp.repin_count)::int AS repins_all_cov,
         CASE WHEN COUNT(bp.fast_vel_24h) > 0 THEN ROUND(AVG(bp.fast_vel_24h)::numeric, 1)::double precision ELSE NULL::double precision END AS avg_daily_velocity,
         CASE WHEN COUNT(bp.fast_vel_24h) > 0 THEN ROUND(SUM(GREATEST(0, bp.fast_vel_24h))::numeric)::bigint ELSE NULL::bigint END AS saves_24h_total,
         COUNT(bp.fast_vel_24h)::int AS saves_24h_cov,

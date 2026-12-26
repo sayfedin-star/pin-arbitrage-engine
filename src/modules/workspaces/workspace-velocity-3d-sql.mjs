@@ -15,14 +15,19 @@ import {
   PINTEREST_METRIC_CEILING,
   DAILY_VELOCITY_CAP,
   MAX_24H_VELOCITY_STALENESS_DAYS,
+  MAX_3D_GAINS_STALENESS_DAYS,
+  MAX_3D_BASELINE_GAP_DAYS,
+  ROLLING_GAINS_3D_MIN_SPAN_DAYS,
   buildSaveHydrationJumpPredSql,
   buildRepinHydrationJumpPredSql
 } from '../../lib/hydration-sql.mjs';
 
-const WINDOW_3D_DAYS = 3;
+const WINDOW_3D_DAYS = ROLLING_GAINS_3D_MIN_SPAN_DAYS;
 const CEIL = PINTEREST_METRIC_CEILING;
 const CAP = DAILY_VELOCITY_CAP;
 const STALE_24H_DAYS = MAX_24H_VELOCITY_STALENESS_DAYS;
+const STALE_3D_DAYS = MAX_3D_GAINS_STALENESS_DAYS;
+const MAX_3D_GAP_DAYS = MAX_3D_BASELINE_GAP_DAYS;
 
 function build3dMetricGainCaseSql({
   latestCol, baseCol, baseDateCol, latestDateCol, spanCol, umpCountCol,
@@ -33,10 +38,12 @@ function build3dMetricGainCaseSql({
     ? `(${latestDateCol} - make_interval(days => ${WINDOW_3D_DAYS}))::date`
     : `(${latestDateCol} - ${WINDOW_3D_DAYS})`;
   const tombClause = tombstoneExpr ? `${tombstoneExpr} OR ` : '';
+  const stale3dClause = `(${latestDateCol} < ((NOW() AT TIME ZONE 'UTC')::date - ${STALE_3D_DAYS}))`;
+  const gap3dClause = `((${latestDateCol} - ${baseDateCol}) > ${MAX_3D_GAP_DAYS})`;
   const ceilPred = `(COALESCE(${umpCountCol}, 0) >= ${CEIL} OR COALESCE(${latestCol}, 0) >= ${CEIL} OR COALESCE(${baseCol}, 0) >= ${CEIL} OR COALESCE(${midCeilCol}, FALSE))`;
   return {
     ceilPred,
-    caseSql: `CASE WHEN ${tombClause}${latestCol} IS NULL OR ${baseCol} IS NULL OR ${baseDateCol} IS NULL OR COALESCE(${spanCol}, 0) < ${WINDOW_3D_DAYS} OR ${anchorBlockedSql} OR ${baseDateCol} > ${dateLimit} THEN NULL::bigint WHEN ${ceilPred} OR COALESCE(${midHydCol}, FALSE) OR ${hydPredSql} THEN 0::bigint ELSE GREATEST(0, ${latestCol} - ${baseCol})::bigint END AS ${outAlias}`
+    caseSql: `CASE WHEN ${tombClause}${latestCol} IS NULL OR ${baseCol} IS NULL OR ${baseDateCol} IS NULL OR COALESCE(${spanCol}, 0) < ${WINDOW_3D_DAYS} OR ${anchorBlockedSql} OR ${baseDateCol} > ${dateLimit} OR ${stale3dClause} OR ${gap3dClause} THEN NULL::bigint WHEN ${ceilPred} OR COALESCE(${midHydCol}, FALSE) OR ${hydPredSql} THEN 0::bigint ELSE GREATEST(0, ${latestCol} - ${baseCol})::bigint END AS ${outAlias}`
   };
 }
 
@@ -186,7 +193,7 @@ export function buildWorkspacePin3dMetricsCteSql(
 /**
  * Emits final 24h + 3d SELECT projection columns for anchored pin window queries (`folders-crossover-window-sql.mjs`).
  */
-export function buildWorkspace3dWindowSelectColsSql({ pinAlias = 'afp', baseAlias = 'pb', blockNullAnchor = false, include24hCols = true } = {}) {
+export function buildWorkspace3dWindowSelectColsSql({ pinAlias = 'afp', baseAlias = 'pb', blockNullAnchor = true, include24hCols = true } = {}) {
   const [afp, pb] = [assertSafeTableAlias(pinAlias), assertSafeTableAlias(baseAlias)];
   const anchorBlocked = (c) => (blockNullAnchor ? `(${afp}.ws_anchor_date IS NULL OR ${pb}.${c} <= ${afp}.ws_anchor_date)` : `(${afp}.ws_anchor_date IS NOT NULL AND ${pb}.${c} <= ${afp}.ws_anchor_date)`);
   const anchorOk = (c) => (blockNullAnchor ? `(${afp}.ws_anchor_date IS NOT NULL AND ${pb}.${c} > ${afp}.ws_anchor_date)` : `(${afp}.ws_anchor_date IS NULL OR ${pb}.${c} > ${afp}.ws_anchor_date)`);
@@ -205,8 +212,8 @@ export function buildWorkspace3dWindowSelectColsSql({ pinAlias = 'afp', baseAlia
     const rGate = `NOT ${afp}.is_tombstoned AND COALESCE(${pb}.distinct_repin_days, 0) >= 2 AND ${pb}.latest_repins IS NOT NULL AND ${pb}.prev_repins IS NOT NULL AND ${pb}.latest_repins_date > ${pb}.prev_repins_date AND ${anchorOk('latest_repins_date')}`;
     const sStale = `(${pb}.latest_saves_date < ((NOW() AT TIME ZONE 'UTC')::date - ${STALE_24H_DAYS}))`;
     const rStale = `(${pb}.latest_repins_date < ((NOW() AT TIME ZONE 'UTC')::date - ${STALE_24H_DAYS}))`;
-    const sCeil24 = `(COALESCE(${afp}.ump_save_count, 0) >= ${CEIL} OR ${pb}.latest_saves >= ${CEIL} OR ${pb}.prev_saves >= ${CEIL})`;
-    const rCeil24 = `(COALESCE(${afp}.ump_repin_count, 0) >= ${CEIL} OR ${pb}.latest_repins >= ${CEIL} OR ${pb}.prev_repins >= ${CEIL})`;
+    const sCeil24 = `(COALESCE(${afp}.ump_save_count, 0) >= ${CEIL} OR COALESCE(${pb}.latest_saves, 0) >= ${CEIL} OR COALESCE(${pb}.prev_saves, 0) >= ${CEIL})`;
+    const rCeil24 = `(COALESCE(${afp}.ump_repin_count, 0) >= ${CEIL} OR COALESCE(${pb}.latest_repins, 0) >= ${CEIL} OR COALESCE(${pb}.prev_repins, 0) >= ${CEIL})`;
     cols24h = `${sCeil24} AS has_save_ceiling_24h, ${rCeil24} AS has_repin_ceiling_24h,
       CASE WHEN NOT (${sGate}) OR (${sStale}) THEN NULL::bigint WHEN ${sCeil24} OR ${sHyd24} THEN 0::bigint ELSE LEAST(${CAP}::bigint, ROUND(GREATEST(0, ${pb}.latest_saves - ${pb}.prev_saves)::numeric / GREATEST(1, (${pb}.latest_saves_date - ${pb}.prev_saves_date)))::bigint) END AS ws_delta_saves_24h,
       CASE WHEN NOT (${sGate}) OR (${sStale}) THEN NULL::double precision WHEN ${sCeil24} OR ${sHyd24} THEN 0::double precision ELSE LEAST(${CAP}::double precision, ROUND((GREATEST(0, ${pb}.latest_saves - ${pb}.prev_saves)::numeric / GREATEST(1, (${pb}.latest_saves_date - ${pb}.prev_saves_date))), 2)::double precision) END AS ws_daily_save_velocity,
