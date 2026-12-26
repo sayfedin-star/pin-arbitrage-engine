@@ -44,7 +44,7 @@ export function deriveBrandPreviewAliasForDomain(domain) {
  * Resolves `1 Creator -> N Claimed Independent Domains` by uniting:
  * 1. Profile `website_url` ONLY when `metadata.domain_verified === true` AND `!isSharedMultiTenantHost`
  * 2. Materialized workspace-scoped `trends_cache` `ws_domain_owners` `by_creator[handle]` (sole SSOT)
- * 3. Creator's workspace-visible indexed pins carrying `metadata->'domain_official_user'->>'username' = handle`
+ * 3. Creator's workspace-visible indexed pins carrying `ump.domain_official_username = handle`
  */
 export async function resolveCreatorVerifiedDomainsFromDb(sql, {
   compId = null,
@@ -103,9 +103,8 @@ export async function resolveCreatorVerifiedDomainsFromDb(sql, {
                   AND ump.clean_domain <> ''
                   AND NOT (ump.clean_domain = ANY(${SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY}::text[]))
                   AND NOT (ump.clean_domain = ANY(${alreadyKnownDomains}::text[]))
-                  AND jsonb_typeof(ump.metadata) = 'object'
-                  AND (ump.metadata ? 'domain_official_user')
-                THEN LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.metadata->'domain_official_user'->>'username', ''), '@', '')))
+                  AND ump.domain_official_username IS NOT NULL
+                THEN ump.domain_official_username
                 ELSE ''
               END AS official_user
             FROM universal_master_pins ump
@@ -138,9 +137,7 @@ export async function resolveCreatorVerifiedDomainsFromDb(sql, {
                 SELECT 1 FROM creator_board_claimed cbc
                 WHERE cbc.claimed_domain = ump.clean_domain
               )
-              AND jsonb_typeof(ump.metadata) = 'object'
-              AND (ump.metadata ? 'domain_official_user')
-              AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.metadata->'domain_official_user'->>'username', ''), '@', ''))) = ${cleanUsername}
+              AND ump.domain_official_username = ${cleanUsername}
           ),
           extra_creator_domains AS (
             SELECT

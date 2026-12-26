@@ -39,6 +39,7 @@ import {
   toSafePgIsoTimestamp
 } from '../../domain/pg-payload-guards.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
+import { buildDomainOfficialUsernameFromMetaSql } from '../pins/repository-upsert-meta-sql.mjs';
 import { removeCreatorTrackedPins } from './tracked-pins-repo.mjs';
 import { mapEnrollmentBadge } from './tracked-pins-repo-sql.mjs';
 
@@ -329,6 +330,7 @@ export async function handleQuickPeekPinTrack(
           creator_username = COALESCE(NULLIF(public.universal_master_pins.creator_username, ''), EXCLUDED.creator_username),
           pinner_username = COALESCE(NULLIF(public.universal_master_pins.pinner_username, ''), EXCLUDED.pinner_username),
           origin_creator_username = COALESCE(public.universal_master_pins.origin_creator_username, EXCLUDED.origin_creator_username),
+          domain_official_username = COALESCE(${buildDomainOfficialUsernameFromMetaSql(tx, 'EXCLUDED.metadata')}, public.universal_master_pins.domain_official_username),
           title = COALESCE(NULLIF(public.universal_master_pins.title, ''), EXCLUDED.title),
           image_url = COALESCE(NULLIF(public.universal_master_pins.image_url, ''), EXCLUDED.image_url),
           destination_url = COALESCE(NULLIF(public.universal_master_pins.destination_url, ''), EXCLUDED.destination_url),
@@ -388,7 +390,10 @@ export async function handleQuickPeekPinTrack(
         is_active = TRUE,
         enrollment_source = 'manual_filter',
         source_folder_id = COALESCE(EXCLUDED.source_folder_id, public.workspace_creator_tracked_pins.source_folder_id),
-        updated_at = NOW();
+        updated_at = NOW()
+      WHERE public.workspace_creator_tracked_pins.is_active IS DISTINCT FROM TRUE
+         OR public.workspace_creator_tracked_pins.enrollment_source IS DISTINCT FROM 'manual_filter'
+         OR COALESCE(EXCLUDED.source_folder_id, public.workspace_creator_tracked_pins.source_folder_id) IS DISTINCT FROM public.workspace_creator_tracked_pins.source_folder_id;
     `;
   });
 

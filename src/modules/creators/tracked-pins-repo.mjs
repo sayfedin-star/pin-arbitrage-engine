@@ -184,6 +184,18 @@ export async function autoEnrollCreatorTrackedPinsBatch(
             public.workspace_creator_tracked_pins.source_folder_id
           ),
           updated_at = NOW()
+        WHERE public.workspace_creator_tracked_pins.is_active IS DISTINCT FROM TRUE
+          OR (
+            CASE
+              WHEN public.workspace_creator_tracked_pins.enrollment_source = 'manual_filter'
+              THEN 'manual_filter'
+              ELSE EXCLUDED.enrollment_source
+            END
+          ) IS DISTINCT FROM public.workspace_creator_tracked_pins.enrollment_source
+          OR COALESCE(
+            EXCLUDED.source_folder_id,
+            public.workspace_creator_tracked_pins.source_folder_id
+          ) IS DISTINCT FROM public.workspace_creator_tracked_pins.source_folder_id
         RETURNING competitor_id, pin_id
       `;
       enrolledCount += Array.isArray(rows) ? rows.length : 0;
@@ -276,6 +288,12 @@ export async function enrollCreatorTrackedPinsByIds(
             public.workspace_creator_tracked_pins.source_folder_id
           ),
           updated_at = NOW()
+        WHERE public.workspace_creator_tracked_pins.is_active IS DISTINCT FROM TRUE
+          OR EXCLUDED.enrollment_source IS DISTINCT FROM public.workspace_creator_tracked_pins.enrollment_source
+          OR COALESCE(
+            EXCLUDED.source_folder_id,
+            public.workspace_creator_tracked_pins.source_folder_id
+          ) IS DISTINCT FROM public.workspace_creator_tracked_pins.source_folder_id
         RETURNING pin_id
       `;
       for (const row of (Array.isArray(rows) ? rows : [])) {

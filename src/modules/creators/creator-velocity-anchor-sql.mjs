@@ -51,13 +51,13 @@ export function creatorHasFullSweepModeSql(sql, workspaceId, cpAlias = 'cp') {
         WHERE fci_fs.workspace_id = ${wid}
           AND fci_fs.competitor_id = ${idCol}
           AND fci_fs.is_active = TRUE
-          AND LOWER(COALESCE(fci_fs.tracking_mode, '')) = 'full_sweep'
+          AND fci_fs.tracking_mode = 'full_sweep'
       )
     )`;
   }
   const s0 = `(EXISTS (SELECT 1 FROM workspace_watchlist ww_fs WHERE ww_fs.workspace_id = `;
   const s1 = ` AND ww_fs.entity_type = 'creator' AND ww_fs.sweep_mode = 'full_sweep' AND ww_fs.entity_key = ${a}.username) OR EXISTS (SELECT 1 FROM folder_competitor_items fci_fs WHERE fci_fs.workspace_id = `;
-  const s2 = ` AND fci_fs.competitor_id = ${a}.id AND fci_fs.is_active = TRUE AND LOWER(COALESCE(fci_fs.tracking_mode, '')) = 'full_sweep'))`;
+  const s2 = ` AND fci_fs.competitor_id = ${a}.id AND fci_fs.is_active = TRUE AND fci_fs.tracking_mode = 'full_sweep'))`;
   return { __sqlFrag: true, strings: [s0, s1, s2], raw: [s0, s1, s2], args: [wid, wid], toString: () => `${s0}${wid}${s1}${wid}${s2}` };
 }
 
