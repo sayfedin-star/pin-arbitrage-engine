@@ -10,6 +10,8 @@ import { decodeWireTextOnce, sanitizeDestinationUrl, sanitizeHttpUrl } from '../
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { deriveDisplacedOrigin } from '../../domain/dual-serp-origin.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
+import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
+import { PINTEREST_METRIC_CEILING } from '../../lib/hydration-sql.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 import { CREATOR_PLACEHOLDER_HANDLES } from './creator-verified-domains-sql.mjs';
@@ -106,6 +108,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
     : (wantCurators && hasVerifiedDomains ? 'ecosystem' : 'official');
   const visiblePinFilterSql = workspaceOwnsVisiblePinSql(sql, wid, 'ump');
   const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'paged' });
+  const ceilLitSql = makeRawFrag(sql, String(PINTEREST_METRIC_CEILING));
 
   const rows = await sql`
     WITH matched AS (
@@ -121,8 +124,6 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
         ump.save_count,
         ump.repin_count,
         ump.comment_count,
-        ump.daily_save_velocity,
-        ump.delta_saves_24h,
         ump.created_at_pinterest,
         ump.is_product,
         ump.is_video
@@ -163,7 +164,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
     paged AS MATERIALIZED (
       SELECT *, COUNT(*) OVER()::int AS total_count
       FROM matched
-      ORDER BY COALESCE(save_count, 0) DESC, created_at_pinterest DESC NULLS LAST, pin_id ASC
+      ORDER BY save_count DESC NULLS LAST, created_at_pinterest DESC NULLS LAST, pin_id ASC
       LIMIT ${pLim} OFFSET ${pOff}
     ),
     ${velocityGateCtesSql}
@@ -171,14 +172,14 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
       SELECT
         p.*,
         CASE
-          WHEN pvg.pin_id IS NULL THEN NULL
-          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(p.save_count, 0) >= 10000001 THEN 0::double precision
-          ELSE p.daily_save_velocity
+          WHEN pvg.pin_id IS NULL THEN NULL::double precision
+          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(p.save_count, 0) >= ${ceilLitSql} THEN 0::double precision
+          ELSE pvg.ws_daily_save_velocity
         END AS gated_daily_save_velocity,
         CASE
-          WHEN pvg.pin_id IS NULL THEN NULL
-          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(p.save_count, 0) >= 10000001 THEN 0::bigint
-          ELSE p.delta_saves_24h
+          WHEN pvg.pin_id IS NULL THEN NULL::bigint
+          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(p.save_count, 0) >= ${ceilLitSql} THEN 0::bigint
+          ELSE pvg.ws_delta_saves_24h
         END AS gated_delta_saves_24h
       FROM paged p
       LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = p.pin_id
@@ -238,7 +239,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
       ORDER BY s.is_displaced ASC, NULLIF(s.rank_position, 0) ASC NULLS LAST, NULLIF(s.guest_rank_position, 0) ASC NULLS LAST, NULLIF(s.last_known_rank, 0) ASC NULLS LAST, NULLIF(s.last_known_guest_rank, 0) ASC NULLS LAST
       LIMIT 1
     ) ksp ON TRUE
-    ORDER BY COALESCE(p.save_count, 0) DESC, p.created_at_pinterest DESC NULLS LAST, p.pin_id ASC;
+    ORDER BY p.save_count DESC NULLS LAST, p.created_at_pinterest DESC NULLS LAST, p.pin_id ASC;
   `;
 
   const total = rows.length > 0 ? Number(rows[0].total_count || 0) : 0;

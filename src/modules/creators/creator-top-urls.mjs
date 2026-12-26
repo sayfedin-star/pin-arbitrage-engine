@@ -90,12 +90,12 @@ export async function getTopDestinationUrls(sql, competitorId, {
     WITH direct_creator_pins_raw AS MATERIALIZED (
       SELECT DISTINCT ON (pin_id)
         pin_id, destination_url, clean_domain, domain,
-        save_count, repin_count, daily_save_velocity, delta_saves_24h,
+        save_count, repin_count,
         created_at_pinterest, is_product
       FROM (
         SELECT
           cbp.pin_id, ump.destination_url, ump.clean_domain, ump.domain,
-          ump.save_count, ump.repin_count, ump.daily_save_velocity, ump.delta_saves_24h,
+          ump.save_count, ump.repin_count,
           ump.created_at_pinterest, ump.is_product, 0 AS src_priority
         FROM competitor_board_pins cbp
         JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
@@ -106,7 +106,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
         UNION ALL
         SELECT
           ump.pin_id, ump.destination_url, ump.clean_domain, ump.domain,
-          ump.save_count, ump.repin_count, ump.daily_save_velocity, ump.delta_saves_24h,
+          ump.save_count, ump.repin_count,
           ump.created_at_pinterest, ump.is_product, 1 AS src_priority
         FROM universal_master_pins ump
         WHERE ump.pin_id ~ '^[0-9]{10,30}$'
@@ -131,7 +131,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
     curator_candidate_pins AS MATERIALIZED (
       SELECT
         ump.pin_id, ump.destination_url, ump.clean_domain, ump.domain,
-        ump.save_count, ump.repin_count, ump.daily_save_velocity, ump.delta_saves_24h,
+        ump.save_count, ump.repin_count,
         ump.created_at_pinterest, ump.is_product
       FROM universal_master_pins ump
       WHERE ${includeCuratorsInQuery} = TRUE
@@ -189,7 +189,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
           NULLIF(LOWER(BTRIM(dcp.domain)), ''),
           REGEXP_REPLACE(LOWER(COALESCE(dcp.destination_url, '')), '^https?://(?:www\\.)?([^/?#:]+).*$', '\\1')
         ) AS link_domain,
-        COALESCE(dcp.save_count, 0) AS save_count,
+        dcp.save_count AS save_count,
         COALESCE(dcp.repin_count, 0) AS repin_count,
         COALESCE(dcp.delta_saves_24h, dcp.daily_save_velocity)::double precision AS velocity_24h,
         dcp.created_at_pinterest,
@@ -215,7 +215,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
         'curator'::text AS attribution_source,
         COALESCE(ump.destination_url, '') AS destination_url,
         COALESCE(NULLIF(ump.clean_domain, ''), NULLIF(LOWER(BTRIM(ump.domain)), ''), '') AS link_domain,
-        COALESCE(ump.save_count, 0) AS save_count,
+        ump.save_count AS save_count,
         COALESCE(ump.repin_count, 0) AS repin_count,
         COALESCE(ump.delta_saves_24h, ump.daily_save_velocity)::double precision AS velocity_24h,
         ump.created_at_pinterest,
@@ -242,8 +242,8 @@ export async function getTopDestinationUrls(sql, competitorId, {
         COUNT(*)::int AS pin_count,
         COUNT(*) FILTER (WHERE attribution_source = 'official')::int AS official_pin_count,
         COUNT(*) FILTER (WHERE attribution_source = 'curator')::int AS curator_pin_count,
-        SUM(COALESCE(save_count, 0))::bigint AS total_saves,
-        ROUND(AVG(COALESCE(save_count, 0)))::int AS avg_saves,
+        COALESCE(SUM(save_count), 0)::bigint AS total_saves,
+        ROUND(AVG(save_count))::int AS avg_saves,
         SUM(COALESCE(repin_count, 0))::bigint AS total_repins,
         ROUND(SUM(velocity_24h)::numeric, 1)::double precision AS velocity_24h,
         MIN(created_at_pinterest) AS first_pin_date,

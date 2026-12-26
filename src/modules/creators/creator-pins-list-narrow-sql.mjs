@@ -102,8 +102,8 @@ export function buildNarrowFastQuerySql(sql, ctx) {
   const narrowFilterSql = hasNarrowFilter ? sql`
     WHERE 1 = 1 ${folderScopeFilterSql}
       ${buildRankedOnlyFilterSql(sql, wid, ranked_only)}
-      AND (${minSavesNum}::bigint IS NULL OR e.save_count >= ${minSavesNum}::bigint)
-      AND (${maxSavesNum}::bigint IS NULL OR e.save_count <= ${maxSavesNum}::bigint)
+      AND (${minSavesNum}::bigint IS NULL OR (e.save_count IS NOT NULL AND e.save_count >= ${minSavesNum}::bigint))
+      AND (${maxSavesNum}::bigint IS NULL OR (e.save_count IS NOT NULL AND e.save_count <= ${maxSavesNum}::bigint))
       AND (${minRepinsNum}::bigint IS NULL OR (e.repin_count IS NOT NULL AND e.repin_count >= ${minRepinsNum}::bigint))
       AND (${maxRepinsNum}::bigint IS NULL OR (e.repin_count IS NOT NULL AND e.repin_count <= ${maxRepinsNum}::bigint))
       AND (${minAgeDaysNum}::int IS NULL OR (e.created_at_pinterest IS NOT NULL AND e.created_at_pinterest <= NOW() - make_interval(days => ${minAgeDaysNum}::int)))
@@ -151,7 +151,7 @@ export function buildNarrowFastQuerySql(sql, ctx) {
     enriched AS (
       SELECT
         dp.pin_id, dp.board_id,
-        COALESCE(dp.save_count, 0)::bigint AS save_count,
+        dp.save_count::bigint AS save_count,
         dp.repin_count::bigint AS repin_count,
         COALESCE(dp.comment_count, 0)::int AS comment_count,
         dp.created_at_pinterest, dp.first_discovered_at AS first_seen_at

@@ -8,6 +8,8 @@
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
+import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
+import { PINTEREST_METRIC_CEILING } from '../../lib/hydration-sql.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
@@ -130,10 +132,13 @@ export async function getCompetitorBoards(sql, competitorId, {
     if (row?.username) cleanUser = normalizePinterestUsername(row.username);
   }
 
-  const rawBoardVelGateSql = effectiveFullSweep ? buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'vel_pin_scope' }) : null;
+  const rawBoardVelGateSql = effectiveFullSweep
+    ? buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'vel_pin_scope', pinIdsAlreadyDistinct: true })
+    : null;
   const board24hVelGateSql = effectiveFullSweep ? buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'vel_pin_scope' }) : null;
   const wsVisibleUmpSql = !effectiveFullSweep && wid !== null ? workspaceOwnsVisiblePinSql(sql, wid, 'ump') : sql`TRUE`;
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
+  const ceilLitSql = makeRawFrag(sql, String(PINTEREST_METRIC_CEILING));
 
   const [storedBoards, rawBoards, boardDynamicRows, board24hRows, wsMetricsBoardRows] = await Promise.all([
     sql`
@@ -149,7 +154,7 @@ export async function getCompetitorBoards(sql, competitorId, {
     effectiveFullSweep
       ? sql`
           WITH board_pin_scope AS MATERIALIZED (
-            SELECT cbp.pin_id, ump.board_name, ump.save_count, ump.repin_count, ump.delta_saves_24h, ump.daily_save_velocity, ump.created_at_pinterest
+            SELECT cbp.pin_id, ump.board_name, ump.save_count, ump.repin_count, ump.created_at_pinterest
             FROM competitor_board_pins cbp
             JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
             WHERE NOT EXISTS (SELECT 1 FROM competitor_boards cb_ex WHERE cb_ex.competitor_id = ${numericId})
@@ -159,7 +164,7 @@ export async function getCompetitorBoards(sql, competitorId, {
           ),
           vel_pin_scope AS MATERIALIZED (
             SELECT DISTINCT pin_id FROM board_pin_scope
-            WHERE COALESCE(delta_saves_24h, daily_save_velocity, 0) > 0 AND COALESCE(save_count, 0) < 10000001
+            WHERE COALESCE(save_count, 0) < ${ceilLitSql}
           ),
           ${rawBoardVelGateSql}
           board_rollup AS (
@@ -170,8 +175,8 @@ export async function getCompetitorBoards(sql, competitorId, {
               COALESCE(SUM(COALESCE(bps.save_count, 0)), 0)::bigint AS total_saves,
               COALESCE(SUM(COALESCE(bps.repin_count, 0)), 0)::bigint AS total_repins,
               COALESCE(SUM(CASE
-                WHEN pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(bps.save_count, 0) < 10000001
-                  THEN COALESCE(bps.delta_saves_24h, bps.daily_save_velocity, 0)
+                WHEN pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(bps.save_count, 0) < ${ceilLitSql}
+                  THEN COALESCE(pvg.ws_delta_saves_24h::double precision, pvg.ws_daily_save_velocity, 0)
                 ELSE 0
               END), 0)::double precision AS gain_24h,
               MAX(bps.created_at_pinterest) AS last_pinned_at,
@@ -201,21 +206,20 @@ export async function getCompetitorBoards(sql, competitorId, {
     effectiveFullSweep
       ? sql`
           WITH vel_pin_scope AS MATERIALIZED (
-            SELECT cbp.board_id, cbp.pin_id, ump.save_count, ump.delta_saves_24h, ump.daily_save_velocity
+            SELECT cbp.board_id, cbp.pin_id, ump.save_count
             FROM competitor_board_pins cbp
             JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
             WHERE cbp.competitor_id = ${numericId}
               AND ${liveUmpSql}
-              AND COALESCE(ump.delta_saves_24h, ump.daily_save_velocity, 0) > 0
-              AND COALESCE(ump.save_count, 0) < 10000001
+              AND COALESCE(ump.save_count, 0) < ${ceilLitSql}
           ),
           ${board24hVelGateSql}
           board_24h_gains AS (
             SELECT
               cbp.board_id,
               COALESCE(SUM(CASE
-                WHEN pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(cbp.save_count, 0) < 10000001
-                  THEN COALESCE(cbp.delta_saves_24h, cbp.daily_save_velocity, 0)
+                WHEN pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(cbp.save_count, 0) < ${ceilLitSql}
+                  THEN COALESCE(pvg.ws_delta_saves_24h::double precision, pvg.ws_daily_save_velocity, 0)
                 ELSE 0
               END), 0)::double precision AS gain_24h
             FROM vel_pin_scope cbp

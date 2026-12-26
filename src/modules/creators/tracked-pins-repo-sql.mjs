@@ -10,6 +10,7 @@
 
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
+import { ROLLING_GAINS_7D_MIN_SPAN_DAYS } from '../../lib/hydration-sql.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { liveMasterPinPredicateSql, isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
@@ -35,9 +36,8 @@ export function mapEnrollmentBadge(source) {
 function resolvePrePageOrderClause(sql, sort) {
   const s = toSafePrimitiveString(sort || 'velocity_desc').trim().toLowerCase();
   const map = {
-    saves_desc: 'ump.save_count DESC NULLS LAST, ump.daily_save_velocity DESC NULLS LAST, t.pin_id ASC',
+    saves_desc: 'ump.save_count DESC NULLS LAST, t.enrolled_at DESC NULLS LAST, t.pin_id ASC',
     repins_desc: 'ump.repin_count DESC NULLS LAST, ump.save_count DESC NULLS LAST, t.pin_id ASC',
-    gains_7d_desc: 'ump.gains_7d DESC NULLS LAST, ump.daily_save_velocity DESC NULLS LAST, t.pin_id ASC',
     newest: 't.enrolled_at DESC NULLS LAST, t.pin_id ASC',
     oldest: 't.enrolled_at ASC NULLS LAST, t.pin_id ASC'
   };
@@ -48,9 +48,9 @@ function resolveTrackedOrderClause(sql, sort) {
   const s = toSafePrimitiveString(sort || 'velocity_desc').trim().toLowerCase();
   const map = {
     velocity_desc: 'ws_vel.daily_save_velocity DESC NULLS LAST, t.enrolled_at DESC, t.pin_id ASC',
-    saves_desc: 'ump.save_count DESC NULLS LAST, ws_vel.daily_save_velocity DESC NULLS LAST, t.pin_id ASC',
+    saves_desc: 'ump.save_count DESC NULLS LAST, t.enrolled_at DESC NULLS LAST, t.pin_id ASC',
     repins_desc: 'ump.repin_count DESC NULLS LAST, ump.save_count DESC NULLS LAST, t.pin_id ASC',
-    gains_7d_desc: 'ump.gains_7d DESC NULLS LAST, ws_vel.daily_save_velocity DESC NULLS LAST, t.pin_id ASC',
+    gains_7d_desc: 'computed_gains_7d DESC NULLS LAST, ws_vel.daily_save_velocity DESC NULLS LAST, t.pin_id ASC',
     newest: 't.enrolled_at DESC NULLS LAST, t.pin_id ASC',
     oldest: 't.enrolled_at ASC NULLS LAST, t.pin_id ASC'
   };
@@ -61,7 +61,7 @@ function resolveOuterTrackedOrderClause(sql, sort) {
   const s = toSafePrimitiveString(sort || 'velocity_desc').trim().toLowerCase();
   const map = {
     velocity_desc: 'pt.daily_save_velocity DESC NULLS LAST, pt.enrolled_at DESC, pt.pin_id ASC',
-    saves_desc: 'pt.save_count DESC NULLS LAST, pt.daily_save_velocity DESC NULLS LAST, pt.pin_id ASC',
+    saves_desc: 'pt.save_count DESC NULLS LAST, pt.enrolled_at DESC NULLS LAST, pt.pin_id ASC',
     repins_desc: 'pt.repin_count DESC NULLS LAST, pt.save_count DESC NULLS LAST, pt.pin_id ASC',
     gains_7d_desc: 'gains_7d DESC NULLS LAST, pt.daily_save_velocity DESC NULLS LAST, pt.pin_id ASC',
     newest: 'pt.enrolled_at DESC NULLS LAST, pt.pin_id ASC',
@@ -107,10 +107,12 @@ export async function listCreatorTrackedPins(
   const safeLimit = Number.isFinite(parsedLimit) ? Math.min(100, Math.max(1, Math.floor(parsedLimit))) : 10;
   const parsedOffset = Number(offset);
   const safeOffset = Number.isFinite(parsedOffset) ? Math.max(0, Math.floor(parsedOffset)) : 0;
-  const prePageOrderFrag = resolvePrePageOrderClause(sql, sort);
+  const cleanSort = toSafePrimitiveString(sort || 'velocity_desc').trim().toLowerCase();
+  const isGains7dSort = cleanSort === 'gains_7d_desc';
+  const prePageOrderFrag = resolvePrePageOrderClause(sql, cleanSort);
   const canPaginateBeforeVelocity = prePageOrderFrag !== null;
-  const innerOrderFrag = resolveTrackedOrderClause(sql, sort);
-  const outerOrderFrag = resolveOuterTrackedOrderClause(sql, sort);
+  const innerOrderFrag = resolveTrackedOrderClause(sql, cleanSort);
+  const outerOrderFrag = resolveOuterTrackedOrderClause(sql, cleanSort);
 
   const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
     wid,
@@ -128,25 +130,52 @@ export async function listCreatorTrackedPins(
     lateralAlias: 'ws_vel'
   });
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const gains7dLateralSql = buildWorkspaceGains7dLateralSql(sql, {
-    pinIdExpr: 'pt.pin_id',
-    umpAlias: 'pt',
-    anchorDateCol: 'pt.anchor_date',
-    isDeletedExpr: 'pt.is_deleted',
-    lateralAlias: 'ws_span',
-    minElapsedDays: 7,
-    clampToUtcNow: true,
-    fallbackCurrentSaves: true
-  });
-  const gains7dSelectSql = buildWorkspaceGains7dSelectSql(sql, {
-    umpAlias: 'pt',
-    anchorDateCol: 'pt.anchor_date',
-    isDeletedExpr: 'pt.is_deleted',
-    lateralAlias: 'ws_span',
-    masterGainsCol: 'raw_gains_7d',
-    minElapsedDays: 7,
-    outputAlias: 'gains_7d'
-  });
+  const prePageGains7dLateralSql = isGains7dSort
+    ? buildWorkspaceGains7dLateralSql(sql, {
+      pinIdExpr: 'ump.pin_id',
+      umpAlias: 'ump',
+      anchorDateCol: 'pa.anchor_date',
+      isDeletedExpr: 'ws_vel.is_tombstoned',
+      lateralAlias: 'ws_span',
+      minElapsedDays: ROLLING_GAINS_7D_MIN_SPAN_DAYS,
+      clampToUtcNow: true,
+      fallbackCurrentSaves: true
+    })
+    : sql``;
+  const prePageGains7dSelectSql = isGains7dSort
+    ? buildWorkspaceGains7dSelectSql(sql, {
+      umpAlias: 'ump',
+      anchorDateCol: 'pa.anchor_date',
+      isDeletedExpr: 'ws_vel.is_tombstoned',
+      lateralAlias: 'ws_span',
+      masterGainsCol: 'gains_7d',
+      minElapsedDays: ROLLING_GAINS_7D_MIN_SPAN_DAYS,
+      outputAlias: 'computed_gains_7d'
+    })
+    : sql`NULL::bigint AS computed_gains_7d`;
+  const gains7dLateralSql = isGains7dSort
+    ? sql``
+    : buildWorkspaceGains7dLateralSql(sql, {
+      pinIdExpr: 'pt.pin_id',
+      umpAlias: 'pt',
+      anchorDateCol: 'pt.anchor_date',
+      isDeletedExpr: 'pt.is_deleted',
+      lateralAlias: 'ws_span',
+      minElapsedDays: ROLLING_GAINS_7D_MIN_SPAN_DAYS,
+      clampToUtcNow: true,
+      fallbackCurrentSaves: true
+    });
+  const gains7dSelectSql = isGains7dSort
+    ? sql`pt.computed_gains_7d AS gains_7d`
+    : buildWorkspaceGains7dSelectSql(sql, {
+      umpAlias: 'pt',
+      anchorDateCol: 'pt.anchor_date',
+      isDeletedExpr: 'pt.is_deleted',
+      lateralAlias: 'ws_span',
+      masterGainsCol: 'raw_gains_7d',
+      minElapsedDays: ROLLING_GAINS_7D_MIN_SPAN_DAYS,
+      outputAlias: 'gains_7d'
+    });
 
   const pagedTrackedCtesSql = canPaginateBeforeVelocity
     ? sql`
@@ -212,6 +241,7 @@ export async function listCreatorTrackedPins(
           ws_vel.delta_saves_24h AS delta_saves_24h,
           ws_vel.delta_repins_24h AS delta_repins_24h,
           ump.gains_7d AS raw_gains_7d,
+          ${prePageGains7dSelectSql},
           ump.created_at_pinterest, ump.last_scraped_at,
           ump.is_hydrated, ump.is_video, ump.is_product
         FROM tracked_scope t
@@ -219,6 +249,7 @@ export async function listCreatorTrackedPins(
         JOIN public.universal_master_pins ump ON ump.pin_id = t.pin_id
         LEFT JOIN ws_pin_anchors pa ON pa.pin_id = t.pin_id
         ${velocityLateralSql}
+        ${prePageGains7dLateralSql}
         WHERE (
           ${searchPattern}::text IS NULL
           OR LOWER(COALESCE(ump.title, '')) LIKE ${searchPattern} ESCAPE '\\'

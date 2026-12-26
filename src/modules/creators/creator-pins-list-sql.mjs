@@ -74,8 +74,8 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
   const baseFilterSql = sql`
     WHERE 1 = 1 ${folderScopeFilterSql}
       ${buildRankedOnlyFilterSql(sql, wid, ranked_only)}
-      AND (${minSavesNum}::bigint IS NULL OR e.save_count >= ${minSavesNum}::bigint)
-      AND (${maxSavesNum}::bigint IS NULL OR e.save_count <= ${maxSavesNum}::bigint)
+      AND (${minSavesNum}::bigint IS NULL OR (e.save_count IS NOT NULL AND e.save_count >= ${minSavesNum}::bigint))
+      AND (${maxSavesNum}::bigint IS NULL OR (e.save_count IS NOT NULL AND e.save_count <= ${maxSavesNum}::bigint))
       AND (${minRepinsNum}::bigint IS NULL OR (e.repin_count IS NOT NULL AND e.repin_count >= ${minRepinsNum}::bigint))
       AND (${maxRepinsNum}::bigint IS NULL OR (e.repin_count IS NOT NULL AND e.repin_count <= ${maxRepinsNum}::bigint))
       AND (${minAgeDaysNum}::int IS NULL OR (e.created_at_pinterest IS NOT NULL AND e.created_at_pinterest <= NOW() - make_interval(days => ${minAgeDaysNum}::int)))
@@ -128,7 +128,7 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
         COALESCE(dp.title, '') AS title, COALESCE(dp.description, '') AS description,
         COALESCE(dp.clean_domain, dp.domain, '') AS link_domain, COALESCE(dp.destination_url, '') AS destination_url,
         COALESCE(dp.cb_board_name, dp.board_name, '') AS board_name, dp.board_slug,
-        COALESCE(dp.save_count, 0)::bigint AS save_count, dp.repin_count::bigint AS repin_count,
+        dp.save_count::bigint AS save_count, dp.repin_count::bigint AS repin_count,
         COALESCE(dp.comment_count, 0)::int AS comment_count, COALESCE(dp.is_linkless, FALSE) AS is_linkless,
         dp.created_at_pinterest, dp.first_discovered_at AS first_seen_at, dp.is_deleted, dp.pin_status, dp.deleted_at, dp.deleted_status,
         ${dpProductFrag} AS is_product
@@ -144,7 +144,7 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
         COALESCE(ump.title, '') AS title, COALESCE(ump.description, '') AS description,
         COALESCE(ump.clean_domain, ump.domain, '') AS link_domain, COALESCE(ump.destination_url, '') AS destination_url,
         COALESCE(ump.board_name, '') AS board_name, ump.board_slug,
-        COALESCE(ump.save_count, 0)::bigint AS save_count, ump.repin_count::bigint AS repin_count,
+        ump.save_count::bigint AS save_count, ump.repin_count::bigint AS repin_count,
         COALESCE(ump.comment_count, 0)::int AS comment_count, COALESCE(ump.is_linkless, FALSE) AS is_linkless,
         ump.created_at_pinterest, ump.first_discovered_at AS first_seen_at,
         (NOT ${liveUmpSql}) AS is_deleted, ump.pin_status, ump.deleted_at,

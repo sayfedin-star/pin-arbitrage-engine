@@ -7,6 +7,8 @@
 
 import { parseJsonArray } from '../../utils.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligence-domain.mjs';
+import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
+import { PINTEREST_METRIC_CEILING } from '../../lib/hydration-sql.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { buildCreatorFolderScopeFilterSql } from './creator-detail-helpers.mjs';
@@ -14,7 +16,6 @@ import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sq
 import { CREATOR_PLACEHOLDER_HANDLES } from './creator-verified-domains-sql.mjs';
 
 const NORM_UMP_CREATOR_SQL = `LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))`;
-const CEILING_GUARD_VEL_SQL = `CASE WHEN ump.save_count >= 10000001 OR (ump.save_count IS NOT NULL AND (ump.save_count - COALESCE(ump.delta_saves_24h, ROUND(ump.daily_save_velocity::numeric)::bigint, 0)) >= 10000001) THEN 0::double precision ELSE ump.daily_save_velocity END`;
 
 export async function fetchCreatorPinsFacetsAndTotals(sql, {
   numericId,
@@ -54,18 +55,17 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
   )`;
 
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
+  const ceilLitSql = makeRawFrag(sql, String(PINTEREST_METRIC_CEILING));
   const rows = await sql`
     WITH direct_pins AS MATERIALIZED (
-      SELECT DISTINCT ON (pin_id) pin_id, board_name, clean_domain, is_linkless, save_count, ump_vel
+      SELECT DISTINCT ON (pin_id) pin_id, board_name, clean_domain, is_linkless, save_count
       FROM (
-        SELECT cbp.pin_id, ump.board_name, ump.clean_domain, ump.is_linkless, ump.save_count,
-          ${sql.unsafe(CEILING_GUARD_VEL_SQL)} AS ump_vel, 0 AS src_priority
+        SELECT cbp.pin_id, ump.board_name, ump.clean_domain, ump.is_linkless, ump.save_count, 0 AS src_priority
         FROM competitor_board_pins cbp
         JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
         WHERE ${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${numericId} AND ump.pin_id ~ '^[0-9]{10,30}$' AND ${liveUmpSql}
         UNION ALL
-        SELECT ump.pin_id, ump.board_name, ump.clean_domain, ump.is_linkless, ump.save_count,
-          ${sql.unsafe(CEILING_GUARD_VEL_SQL)} AS ump_vel, 1 AS src_priority
+        SELECT ump.pin_id, ump.board_name, ump.clean_domain, ump.is_linkless, ump.save_count, 1 AS src_priority
         FROM universal_master_pins ump
         WHERE ump.pin_id ~ '^[0-9]{10,30}$'
           AND ${liveUmpSql}
@@ -86,7 +86,7 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
       ORDER BY pin_id, src_priority ASC
     ),
     curator_pins AS MATERIALIZED (
-      SELECT ump.pin_id, ump.save_count, ${sql.unsafe(CEILING_GUARD_VEL_SQL)} AS ump_vel
+      SELECT ump.pin_id, ump.save_count
       FROM universal_master_pins ump
       WHERE ${hasVerifiedDomains} = TRUE
         AND ump.pin_id ~ '^[0-9]{10,30}$'
@@ -125,7 +125,11 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
     ),
     classified_cp AS (
       SELECT dp.pin_id, dp.save_count,
-        CASE WHEN pvg.pin_id IS NOT NULL THEN dp.ump_vel ELSE NULL END AS ump_vel,
+        CASE
+          WHEN pvg.pin_id IS NULL THEN NULL::double precision
+          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(dp.save_count, 0) >= ${ceilLitSql} THEN 0::double precision
+          ELSE pvg.ws_daily_save_velocity
+        END AS ws_daily_save_velocity,
         ksp.has_any_serp, ksp.has_active_serp,
         ${officialDomPredSql(hasVerifiedDomains)} AS is_official_domain
       FROM direct_pins dp
@@ -136,17 +140,17 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
       SELECT
         COUNT(*)::int AS catalog_total,
         COUNT(*) FILTER (WHERE is_official_domain = FALSE)::int AS external_pins_total,
-        COUNT(*) FILTER (WHERE COALESCE(save_count, 0) >= 100 OR COALESCE(ump_vel, 0) >= 3.5)::int AS qualified_total,
+        COUNT(*) FILTER (WHERE COALESCE(save_count, 0) >= 100 OR COALESCE(ws_daily_save_velocity, 0) >= 3.5)::int AS qualified_total,
         COUNT(*) FILTER (WHERE has_any_serp = TRUE)::int AS ranked_total,
         COUNT(*) FILTER (WHERE has_active_serp = TRUE)::int AS active_serp_total,
         COUNT(*) FILTER (WHERE has_any_serp = TRUE AND COALESCE(has_active_serp, FALSE) = FALSE)::int AS vault_serp_total,
-        COUNT(*) FILTER (WHERE COALESCE(ump_vel, 0) >= 10)::int AS high_velocity_total
+        COUNT(*) FILTER (WHERE COALESCE(ws_daily_save_velocity, 0) >= 10)::int AS high_velocity_total
       FROM classified_cp
     ),
     curator_agg AS (
       SELECT
         COUNT(*)::int AS curator_pins_total,
-        COUNT(*) FILTER (WHERE COALESCE(cp.save_count, 0) >= 100 OR (pvg.pin_id IS NOT NULL AND COALESCE(cp.ump_vel, 0) >= 3.5))::int AS curator_qualified_total,
+        COUNT(*) FILTER (WHERE COALESCE(cp.save_count, 0) >= 100 OR (pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(cp.save_count, 0) < ${ceilLitSql} AND COALESCE(pvg.ws_daily_save_velocity, 0) >= 3.5))::int AS curator_qualified_total,
         COUNT(*) FILTER (WHERE ksp.has_any_serp = TRUE)::int AS curator_ranked_total,
         COUNT(*) FILTER (WHERE ksp.has_active_serp = TRUE)::int AS curator_active_serp_total,
         COUNT(*) FILTER (WHERE ksp.has_any_serp = TRUE AND COALESCE(ksp.has_active_serp, FALSE) = FALSE)::int AS curator_vault_serp_total

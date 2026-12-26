@@ -6,9 +6,12 @@
  */
 
 import { isFatalPgSqlError } from '../db/retry.mjs';
+import { makeRawSqlFragment as makeRawFrag } from '../lib/sql-guards.mjs';
+import { PINTEREST_METRIC_CEILING } from '../lib/hydration-sql.mjs';
 import { liveMasterPinPredicateSql } from '../lib/live-pin-sql.mjs';
 import { workspaceOwnsCreatorSql } from '../modules/workspaces/ownership-sql.mjs';
 import { workspaceOwnsVisiblePinSql } from '../modules/workspaces/pin-admission-sql.mjs';
+import { buildCreatorPinVelocityGateCtesSql } from '../modules/creators/creator-velocity-anchor-sql.mjs';
 import { listCompetitorAccountPins } from '../modules/creators/creator-pins-list.mjs';
 import { clampLimit, jsonResponse } from '../http/security-and-response.mjs';
 import {
@@ -43,15 +46,16 @@ export async function queryBoardPinKpis(sql, { competitorId, workspaceId, hasFul
   try {
     const liveSql = liveMasterPinPredicateSql(sql, 'ump');
     const visSql = workspaceOwnsVisiblePinSql(sql, workspaceId, 'ump');
+    const ceilLitSql = makeRawFrag(sql, String(PINTEREST_METRIC_CEILING));
+    const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(sql, {
+      wid: workspaceId,
+      pinIdsCteName: 'board_pins',
+      pinIdsAlreadyDistinct: true
+    });
     const rows = await sql`
-      SELECT
-        COUNT(*)::int AS indexed_pins,
-        COALESCE(SUM(COALESCE(p.save_count, 0)), 0)::bigint AS total_saves,
-        COUNT(*) FILTER (WHERE COALESCE(p.save_count, 0) >= 100 OR COALESCE(p.daily_save_velocity, 0) >= 3.5)::int AS winning_pins_count,
-        COUNT(*) FILTER (WHERE COALESCE(p.is_product, FALSE) = TRUE)::int AS product_pins_count
-      FROM (
+      WITH board_pins AS MATERIALIZED (
         SELECT DISTINCT ON (ump.pin_id)
-          ump.pin_id, ump.save_count, ump.daily_save_velocity, ump.is_product
+          ump.pin_id, ump.save_count, ump.is_product
         FROM universal_master_pins ump
         LEFT JOIN competitor_board_pins cbp
           ON ${Boolean(hasFullSweep)} = TRUE AND cbp.competitor_id = ${Number(competitorId)} AND cbp.pin_id = ump.pin_id
@@ -65,7 +69,26 @@ export async function queryBoardPinKpis(sql, { competitorId, workspaceId, hasFul
           AND (${cleanBoardId}::text IS NULL OR cbp.board_id = ${cleanBoardId} OR ump.board_id = ${cleanBoardId})
           AND (${boardNameLower}::text IS NULL OR LOWER(TRIM(COALESCE(cb.name, ump.board_name, ''))) = ${boardNameLower} OR (${boardSlug}::text IS NOT NULL AND ump.board_slug = ${boardSlug}))
         ORDER BY ump.pin_id
-      ) p;
+      ),
+      ${velocityGateCtesSql}
+      board_kpi_agg AS (
+        SELECT
+          COUNT(*)::int AS indexed_pins,
+          COALESCE(SUM(COALESCE(p.save_count, 0)), 0)::bigint AS total_saves,
+          COUNT(*) FILTER (WHERE
+            COALESCE(p.save_count, 0) >= 100
+            OR (
+              pvg.pin_id IS NOT NULL
+              AND NOT COALESCE(pvg.has_save_ceiling, FALSE)
+              AND COALESCE(p.save_count, 0) < ${ceilLitSql}
+              AND COALESCE(pvg.ws_daily_save_velocity, 0) >= 3.5
+            )
+          )::int AS winning_pins_count,
+          COUNT(*) FILTER (WHERE COALESCE(p.is_product, FALSE) = TRUE)::int AS product_pins_count
+        FROM board_pins p
+        LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = p.pin_id
+      )
+      SELECT * FROM board_kpi_agg;
     `;
     const r = Array.isArray(rows) ? rows[0] : null;
     if (!r) return null;

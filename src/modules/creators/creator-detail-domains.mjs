@@ -6,23 +6,20 @@
  * `linkless_summary`, and Workspace-Scoped `domain_ecosystem` for `GET /api/creators/detail`.
  */
 
-import { roundTo } from '../../utils.mjs';
 import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
+import { PINTEREST_METRIC_CEILING } from '../../lib/hydration-sql.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, isPinterestInternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { isSharedMultiTenantHost } from '../../domain/verified-domain-ownership.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
 import { CREATOR_PLACEHOLDER_HANDLES, deriveBrandPreviewAliasForDomain } from './creator-verified-domains-sql.mjs';
-
-function toFiniteNumber(val, fallback = 0) {
-  if (val === null || val === undefined || val === '') return fallback;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-const round1 = (val) => roundTo(val, 1, 0);
-const round2 = (val) => roundTo(val, 2, 0);
+import {
+  toFiniteNumber,
+  normalizeDomainHost,
+  buildFormattedCreatorDomains,
+  buildCreatorLinklessSummary
+} from './creator-detail-domains-format.mjs';
 
 function normCreatorExpr(col) {
   return `LOWER(TRIM(BOTH FROM REPLACE(COALESCE(${col}, ''), '@', '')))`;
@@ -49,59 +46,16 @@ export function formatCreatorDetailDomains({
   verifiedDomains = [],
   dossierDomainSet = null
 } = {}) {
-  let parsed = rawDomains;
-  if (typeof parsed === 'string') {
-    try { parsed = JSON.parse(parsed); } catch (_) { parsed = []; }
-  }
   const totalPins = Math.max(0, Math.trunc(toFiniteNumber(totalCatalogPins, 0)));
-  const cleanPrimary = String(primaryDomain || '').trim().toLowerCase().replace(/^www\./, '');
-  const verifiedSet = new Set(
-    (Array.isArray(verifiedDomains) ? verifiedDomains : [])
-      .map((d) => String(d || '').trim().toLowerCase().replace(/^www\./, ''))
-      .filter((d) => d && !isSharedMultiTenantHost(d))
-  );
-  const list = Array.isArray(parsed) ? parsed : [];
-
-  const domains = [];
-  for (const item of list) {
-    if (!item || typeof item !== 'object') continue;
-    const dom = String(item.domain || '').trim().toLowerCase().replace(/^www\./, '');
-    if (!dom || !dom.includes('.') || isPinterestInternalDomain(dom)) continue;
-    const pinCount = Math.max(0, Math.trunc(toFiniteNumber(item.pin_count, 0)));
-    if (pinCount <= 0) continue;
-    const sharePct = totalPins > 0 ? round1((pinCount / totalPins) * 100) : 0;
-    const velRaw = item.daily_saves_velocity;
-    const hasVel = velRaw !== null && velRaw !== undefined && velRaw !== '' && Number.isFinite(Number(velRaw));
-    const deltaRaw = item.delta_saves_24h;
-    const hasDelta = deltaRaw !== null && deltaRaw !== undefined && deltaRaw !== '' && Number.isFinite(Number(deltaRaw));
-    const isWatchlisted = Boolean(item.is_watchlisted);
-    domains.push({
-      domain: dom,
-      is_primary: Boolean(item.is_primary === true || (cleanPrimary && dom === cleanPrimary)),
-      is_verified_domain: verifiedSet.has(dom),
-      pin_count: pinCount,
-      share_pct: sharePct,
-      total_saves: Math.max(0, Math.trunc(toFiniteNumber(item.total_saves, 0))),
-      daily_saves_velocity: hasVel ? round2(velRaw) : null,
-      delta_saves_24h: hasDelta ? Math.round(Number(deltaRaw)) : null,
-      is_watchlisted: isWatchlisted,
-      has_domain_dossier: Boolean(isWatchlisted || item.has_domain_dossier === true || (dossierDomainSet && dossierDomainSet.has(dom)))
-    });
-  }
-
-  domains.sort((a, b) => {
-    if (a.is_primary !== b.is_primary) return a.is_primary ? -1 : 1;
-    if (b.pin_count !== a.pin_count) return b.pin_count - a.pin_count;
-    if (b.total_saves !== a.total_saves) return b.total_saves - a.total_saves;
-    return a.domain.localeCompare(b.domain);
+  const cleanPrimary = normalizeDomainHost(primaryDomain);
+  const domains = buildFormattedCreatorDomains({
+    rawDomains,
+    totalPins,
+    cleanPrimary,
+    verifiedDomains,
+    dossierDomainSet
   });
-
-  const cleanLinkless = Math.max(0, Math.trunc(toFiniteNumber(linklessPinCount, 0)));
-  const linklessSummary = {
-    pin_count: cleanLinkless,
-    share_pct: totalPins > 0 ? round1((cleanLinkless / totalPins) * 100) : 0
-  };
-
+  const linklessSummary = buildCreatorLinklessSummary(linklessPinCount, totalPins);
   return { domains, linkless_summary: linklessSummary };
 }
 
@@ -128,11 +82,11 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
   const scopePinFilterSql = wid !== null ? workspaceOwnsVisiblePinSql(sql, wid, 'ump') : sql`TRUE`;
   const scopePinFilterForCopSql = wid !== null ? workspaceOwnsVisiblePinSql(sql, wid, 'cop') : sql`TRUE`;
   const cleanInitialPrimary = (initialPrimaryDomain && !isPinterestInternalDomain(initialPrimaryDomain))
-    ? String(initialPrimaryDomain).trim().toLowerCase().replace(/^www\./, '')
+    ? normalizeDomainHost(initialPrimaryDomain)
     : '';
   const effectiveVerifiedDomains = Array.isArray(verifiedDomains)
     ? verifiedDomains
-        .map((d) => String(d || '').trim().toLowerCase().replace(/^www\./, ''))
+        .map((d) => normalizeDomainHost(d))
         .filter((d) => d && !isPinterestInternalDomain(d) && !isSharedMultiTenantHost(d))
     : (cleanInitialPrimary && !isSharedMultiTenantHost(cleanInitialPrimary) ? [cleanInitialPrimary] : []);
   const hasVerifiedDomains = effectiveVerifiedDomains.length > 0;
@@ -142,10 +96,11 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
   const watchWid = hasWid ? Number(wid) : 0;
   const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(sql, {
     wid: hasWid ? watchWid : null,
-    pinIdsCteName: 'direct_pins',
+    pinIdsCteName: 'velocity_pin_ids',
     pinIdsAlreadyDistinct: true
   });
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
+  const ceilLitSql = makeRawFrag(sql, String(PINTEREST_METRIC_CEILING));
   const normUmpCreatorSql = makeRawFrag(sql, normCreatorExpr('ump.creator_username'));
   const officialUrlPathSql = makeRawFrag(sql, normUrlPathExpr('destination_url'));
   const officialSlugCaseSql = makeRawFrag(sql, normDomainSlugCaseSql('c'));
@@ -160,8 +115,8 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
       ),
       creator_own_pins AS MATERIALIZED (
         SELECT
-          ump.pin_id, ump.save_count, ump.repin_count, ump.share_count, ump.daily_save_velocity,
-          ump.delta_saves_24h, ump.delta_repins_24h, ump.destination_url, ump.created_at_pinterest,
+          ump.pin_id, ump.save_count, ump.repin_count, ump.share_count,
+          ump.destination_url, ump.created_at_pinterest,
           ump.first_discovered_at, ump.clean_domain, ump.is_linkless, (NOT ${liveUmpSql}) AS is_deleted
         FROM universal_master_pins ump
         WHERE ${normUser} <> '' AND ump.pin_id ~ '^[0-9]{10,30}$'
@@ -173,8 +128,8 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
         WHERE NOT EXISTS (SELECT 1 FROM creator_own_pins cop WHERE cop.pin_id = ci.pin_id)
       )
       SELECT DISTINCT ON (pin_id)
-        pin_id, save_count, repin_count, share_count, daily_save_velocity,
-        delta_saves_24h, delta_repins_24h, destination_url, created_at_pinterest,
+        pin_id, save_count, repin_count, share_count,
+        destination_url, created_at_pinterest,
         first_discovered_at, clean_domain, is_linkless, is_deleted
       FROM (
         SELECT cop.*, 0 AS src_priority
@@ -182,8 +137,8 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
         JOIN cbp_ids ci ON ci.pin_id = cop.pin_id
         UNION ALL
         SELECT
-          ump.pin_id, ump.save_count, ump.repin_count, ump.share_count, ump.daily_save_velocity,
-          ump.delta_saves_24h, ump.delta_repins_24h, ump.destination_url, ump.created_at_pinterest,
+          ump.pin_id, ump.save_count, ump.repin_count, ump.share_count,
+          ump.destination_url, ump.created_at_pinterest,
           ump.first_discovered_at, ump.clean_domain, ump.is_linkless, (NOT ${liveUmpSql}) AS is_deleted, 0 AS src_priority
         FROM universal_master_pins ump
         WHERE EXISTS (SELECT 1 FROM cbp_only_ids)
@@ -212,15 +167,15 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
     ),
     direct_pins AS MATERIALIZED (
       SELECT DISTINCT ON (pin_id)
-        pin_id, save_count, repin_count, share_count, daily_save_velocity,
-        delta_saves_24h, delta_repins_24h, destination_url, created_at_pinterest,
+        pin_id, save_count, repin_count, share_count,
+        destination_url, created_at_pinterest,
         first_discovered_at, clean_domain, is_linkless, is_deleted
       FROM (
         SELECT bdp.*, 0 AS dp_pri FROM base_direct_pins bdp
         UNION ALL
         SELECT
-          ump.pin_id, ump.save_count, ump.repin_count, ump.share_count, ump.daily_save_velocity,
-          ump.delta_saves_24h, ump.delta_repins_24h, ump.destination_url, ump.created_at_pinterest,
+          ump.pin_id, ump.save_count, ump.repin_count, ump.share_count,
+          ump.destination_url, ump.created_at_pinterest,
           ump.first_discovered_at, ump.clean_domain, ump.is_linkless, (NOT ${liveUmpSql}) AS is_deleted, 1 AS dp_pri
         FROM resolved_alias ra
         JOIN universal_master_pins ump
@@ -239,23 +194,47 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
       ) merged_dp
       ORDER BY pin_id, dp_pri ASC
     ),
+    curator_domain_pins_raw AS MATERIALIZED (
+      SELECT
+        ump.pin_id,
+        COALESCE(ump.clean_domain, '') AS norm_dom,
+        ump.save_count::bigint AS save_count,
+        ump.destination_url
+      FROM resolved_alias ra
+      JOIN universal_master_pins ump
+        ON ump.clean_domain = ANY(${effectiveVerifiedDomains}::text[])
+       AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
+      WHERE CARDINALITY(${effectiveVerifiedDomains}::text[]) > 0
+        AND ump.pin_id ~ '^[0-9]{10,30}$'
+        AND ${liveUmpSql}
+        AND ${scopePinFilterSql}
+        AND NOT (${normUmpCreatorSql} = ANY(${CREATOR_PLACEHOLDER_HANDLES}::text[]))
+        AND ${normUmpCreatorSql} NOT IN (${normUser}, ra.brand_preview_alias)
+        AND NOT (${normUmpCreatorSql} = ANY(${verifiedAliases}::text[]))
+        AND NOT EXISTS (SELECT 1 FROM direct_pins dp_ex WHERE dp_ex.pin_id = ump.pin_id)
+    ),
+    velocity_pin_ids AS (
+      SELECT pin_id FROM direct_pins
+      UNION ALL
+      SELECT pin_id FROM curator_domain_pins_raw
+    ),
     ${velocityGateCtesSql}
     classified_cp AS (
       SELECT
         dp.pin_id, dp.save_count, dp.repin_count, dp.share_count,
         CASE
           WHEN dp.is_deleted OR pvg.pin_id IS NULL THEN NULL::double precision
-          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(dp.save_count, 0) >= 10000001 THEN 0::double precision
+          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(dp.save_count, 0) >= ${ceilLitSql} THEN 0::double precision
           ELSE pvg.ws_daily_save_velocity
         END AS daily_save_velocity,
         CASE
           WHEN dp.is_deleted OR pvg.pin_id IS NULL THEN NULL::bigint
-          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(dp.save_count, 0) >= 10000001 THEN 0::bigint
+          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(dp.save_count, 0) >= ${ceilLitSql} THEN 0::bigint
           ELSE pvg.ws_delta_saves_24h
         END AS delta_saves_24h,
         CASE
           WHEN dp.is_deleted OR pvg.pin_id IS NULL THEN NULL::bigint
-          WHEN COALESCE(pvg.has_repin_ceiling, FALSE) OR COALESCE(dp.repin_count, 0) >= 10000001 THEN 0::bigint
+          WHEN COALESCE(pvg.has_repin_ceiling, FALSE) OR COALESCE(dp.repin_count, 0) >= ${ceilLitSql} THEN 0::bigint
           ELSE pvg.ws_delta_repins_24h
         END AS delta_repins_24h,
         dp.destination_url, dp.created_at_pinterest, dp.first_discovered_at, dp.clean_domain, dp.is_linkless, dp.is_deleted,
@@ -271,13 +250,32 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
           NOT dp.is_deleted
           AND (
             COALESCE(dp.save_count, 0) >= 100
-            OR (pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(dp.save_count, 0) < 10000001 AND COALESCE(pvg.ws_daily_save_velocity, 0) >= 3.5)
+            OR (pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(dp.save_count, 0) < ${ceilLitSql} AND COALESCE(pvg.ws_daily_save_velocity, 0) >= 3.5)
           )
         ) AS is_winning,
         (COALESCE(dp.is_linkless, FALSE) = TRUE OR dp.clean_domain IS NULL OR dp.clean_domain = '') AS is_linkless_pin
       FROM direct_pins dp
       CROSS JOIN resolved_alias ra
       LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = dp.pin_id
+    ),
+    curator_domain_pins AS (
+      SELECT
+        cur.pin_id,
+        cur.norm_dom,
+        cur.save_count,
+        cur.destination_url,
+        CASE
+          WHEN pvg.pin_id IS NULL THEN NULL::double precision
+          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(cur.save_count, 0) >= ${ceilLitSql} THEN 0::double precision
+          ELSE pvg.ws_daily_save_velocity
+        END AS daily_save_velocity,
+        CASE
+          WHEN pvg.pin_id IS NULL THEN NULL::bigint
+          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(cur.save_count, 0) >= ${ceilLitSql} THEN 0::bigint
+          ELSE pvg.ws_delta_saves_24h
+        END AS delta_saves_24h
+      FROM curator_domain_pins_raw cur
+      LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = cur.pin_id
     ),
     agg_stats AS (
       SELECT
@@ -306,26 +304,6 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
         END)::int AS official_urls_count,
         GREATEST(1.0, EXTRACT(EPOCH FROM (MAX(created_at_pinterest) - MIN(created_at_pinterest))) / 86400.0) AS span_days
       FROM classified_cp
-    ),
-    curator_domain_pins AS MATERIALIZED (
-      SELECT
-        ump.pin_id,
-        COALESCE(ump.clean_domain, '') AS norm_dom,
-        COALESCE(ump.save_count, 0)::bigint AS save_count,
-        ump.destination_url,
-        CASE WHEN COALESCE(ump.save_count, 0) >= 10000001 THEN 0::double precision ELSE ump.daily_save_velocity END AS daily_save_velocity,
-        CASE WHEN COALESCE(ump.save_count, 0) >= 10000001 THEN 0::bigint ELSE ump.delta_saves_24h END AS delta_saves_24h
-      FROM resolved_alias ra
-      JOIN universal_master_pins ump
-        ON ump.clean_domain = ANY(${effectiveVerifiedDomains}::text[])
-       AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
-      WHERE CARDINALITY(${effectiveVerifiedDomains}::text[]) > 0
-        AND ump.pin_id ~ '^[0-9]{10,30}$'
-        AND ${scopePinFilterSql}
-        AND NOT (${normUmpCreatorSql} = ANY(${CREATOR_PLACEHOLDER_HANDLES}::text[]))
-        AND ${normUmpCreatorSql} NOT IN (${normUser}, ra.brand_preview_alias)
-        AND NOT (${normUmpCreatorSql} = ANY(${verifiedAliases}::text[]))
-        AND NOT EXISTS (SELECT 1 FROM direct_pins dp_ex WHERE dp_ex.pin_id = ump.pin_id)
     ),
     domain_rows_src AS (
       SELECT c.norm_dom, c.save_count, c.daily_save_velocity, c.delta_saves_24h
@@ -362,12 +340,12 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
       GROUP BY c.norm_dom, ra.primary_domain
     ),
     eco_combined AS (
-      SELECT c.pin_id, COALESCE(c.save_count, 0)::bigint AS saves, ${officialSlugCaseSql} AS slug, 'official'::text AS src
+      SELECT c.pin_id, c.save_count::bigint AS saves, ${officialSlugCaseSql} AS slug, 'official'::text AS src
       FROM classified_cp c
       WHERE c.is_linkless_pin = FALSE AND c.norm_dom <> '' AND POSITION('.' IN c.norm_dom) > 0
         AND NOT (c.norm_dom ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
       UNION ALL
-      SELECT cur.pin_id, cur.save_count AS saves, ${curatorSlugCaseSql} AS slug, 'curator'::text AS src
+      SELECT cur.pin_id, cur.save_count::bigint AS saves, ${curatorSlugCaseSql} AS slug, 'curator'::text AS src
       FROM curator_domain_pins cur
     ),
     eco_agg AS (
