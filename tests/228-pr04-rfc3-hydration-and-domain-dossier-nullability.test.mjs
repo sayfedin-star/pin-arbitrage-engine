@@ -80,16 +80,21 @@ describe('228.1 RFC-3 Hydration Invariants & Strict 7d Rolling Gains SSOT', () =
     assert.match(catUpsert.sql, /EXCLUDED\.save_count IS NOT NULL/i);
     assert.match(catUpsert.sql, /-\s*CASE\s+WHEN[\s\S]*?THEN\s+'hydration_attempted_utc'/i);
 
-    // 2. extractIncomingMetricSignals: unhydrated repin source suppresses leaked repin_count > 0 to null
-    const leakedRepin = extractIncomingMetricSignals({
+    // 2. extractIncomingMetricSignals: unhydrated grid source (BaseSearchResource) suppresses leaked repins AND unhydrated 0 saves
+    const gridLeakedRepin = extractIncomingMetricSignals({
       pin_id: '228000000003',
+      _source: 'BaseSearchResource',
       repin_count: 42,
-      save_count: null,
-      is_hydrated: false,
-      has_explicit_repins: false
+      save_count: 0
     });
-    assert.equal(leakedRepin.repinCount, null);
-    assert.equal(leakedRepin.hasExplicitRepins, false);
+    assert.deepEqual([gridLeakedRepin.saveCount, gridLeakedRepin.repinCount, gridLeakedRepin.hasExplicitRepins], [null, null, false]);
+    const gridPosSaveLeakRepin = extractIncomingMetricSignals({
+      pin_id: '228000000003',
+      _source: 'BaseSearchResource',
+      repin_count: 42,
+      save_count: 150
+    });
+    assert.deepEqual([gridPosSaveLeakRepin.saveCount, gridPosSaveLeakRepin.repinCount, gridPosSaveLeakRepin.hasExplicitRepins], [150, null, false]);
 
     const explicitPidgetsRepin = extractIncomingMetricSignals({
       pin_id: '228000000004',

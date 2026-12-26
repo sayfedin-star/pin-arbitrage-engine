@@ -397,7 +397,7 @@ describe('W4.3 Bug #5 Layer 2 — Same-Day Attempt Guard for Non-Transient Unhyd
       });
       assert.equal(res.reason, 'complete');
       const remCall = remSql.calls.find((c) => /AS remaining/i.test(c.sql));
-      assert.match(remCall.sql, /COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\)\s*<>\s*\$\d+/i);
+      assert.match(remCall.sql, /COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\)\s*<\s*\$\d+/i);
       assert.ok(remCall.values.includes(todayUtc));
       if (!scope.folderId && !scope.targetKeyword) {
         for (const tbl of ['keyword_serp_positions', 'campaign_tracked_pins', 'workspace_watchlist', 'workspace_newborn_pins', 'workspace_creator_tracked_pins', 'competitor_board_pins']) {

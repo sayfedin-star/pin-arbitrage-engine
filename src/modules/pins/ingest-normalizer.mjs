@@ -92,9 +92,9 @@ function mergeDuplicateMasterRow(existing, p, ctx) {
   if (mergedDeleted) {
     existing.save_count = existing.repin_count = existing.daily_save_velocity = existing.daily_repin_velocity = null;
     for (const dk of GAIN_COLS) existing[dk] = null;
-    existing.was_live_scraped = existing.is_cached_carryover = false;
+    existing.is_hydrated = existing.was_live_scraped = existing.is_cached_carryover = false;
   } else {
-    existing.is_hydrated = Boolean(existing.is_hydrated || sig.saveCount !== null || p.is_hydrated === true);
+    existing.is_hydrated = existing.save_count !== null && Number.isFinite(Number(existing.save_count));
     existing.was_live_scraped = Boolean(existing.was_live_scraped || sig.wasLiveScraped) && existing.save_count !== null;
     existing.is_cached_carryover = Boolean(existing.is_cached_carryover && sig.isCachedCarryover && !existing.was_live_scraped);
   }
@@ -190,7 +190,7 @@ function buildInitialMasterRow(p, { pid, destUrl, cleanDomain, cleanAccount, boa
   const createdAtIso = safeParseIsoTimestamp(p.created_at_pinterest || p.created_at);
   const canon = extractCanonicalUmpFields(p, richMeta, { pinId: pid, createdAtIso, destUrl, cleanDomain });
   const sig = extractIncomingMetricSignals(p, richMeta);
-  const isHydrated = sig.isDeleted ? false : Boolean(p.is_hydrated === true || (sig.saveCount !== null && Number.isFinite(sig.saveCount)));
+  const isHydrated = sig.isDeleted ? false : (sig.saveCount !== null && Number.isFinite(sig.saveCount));
   const velNum = parseStrictFiniteMetric(p.velocity);
   const rawCreatorHandle = cleanHandle(p.creator_username || p.account_username || cleanAccount);
   const creatorUsername = canon.is_repin ? (canon.origin_creator_username || null) : rawCreatorHandle;

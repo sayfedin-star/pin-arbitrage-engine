@@ -21,7 +21,15 @@ import { resolvePinKeywordId } from './keyword-velocity-guard.mjs';
 export function buildInspectedPinRecord(
   pin,
   detail,
-  { fetchRes, fetchError, isDead, pinResourceChecked, nonTransientDeepAttempt = undefined, nowMs = Date.now() },
+  {
+    fetchRes,
+    fetchError,
+    isDead,
+    pinResourceChecked,
+    nonTransientDeepAttempt = undefined,
+    nowMs = Date.now(),
+    targetUtcDate = null
+  },
   kw
 ) {
   const meta = (pin.metadata && typeof pin.metadata === 'object') ? pin.metadata : {};
@@ -53,8 +61,11 @@ export function buildInspectedPinRecord(
       fetchRes.circuitOpen !== true
     ))
   );
+  const cleanTargetUtcDate = /^\d{4}-\d{2}-\d{2}$/.test(String(targetUtcDate || '').trim())
+    ? String(targetUtcDate).trim()
+    : null;
   const safeNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
-  const todayUtcIso = new Date(safeNowMs).toISOString().slice(0, 10);
+  const todayUtcIso = cleanTargetUtcDate || new Date(safeNowMs).toISOString().slice(0, 10);
   const lacksHydratedBaseline = pin?.save_count == null || pin?.is_hydrated === false;
   const shouldStampAttemptUtc = Boolean(!isDead && isNonTransientResponse && !hasExplicitDetailSaves && lacksHydratedBaseline);
   const authenticRepins = acceptance.repinCount;

@@ -125,6 +125,7 @@ async function stampHydrationAttemptedUtcTx(tx, batchSlice) {
         updated_at = NOW()
     FROM jsonb_to_recordset(${jsonbParam(tx, rows)}) AS u(pin_id text, attempted_utc text)
     WHERE ump.pin_id = u.pin_id
+      AND (ump.save_count IS NULL OR ump.is_hydrated = FALSE)
       AND COALESCE(ump.metadata->>'hydration_attempted_utc', '') IS DISTINCT FROM u.attempted_utc
     RETURNING ump.pin_id;
   `;

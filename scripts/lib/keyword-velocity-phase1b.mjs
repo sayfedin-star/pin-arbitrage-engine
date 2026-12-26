@@ -28,7 +28,7 @@ const DEFAULT_STREAM_FLUSH_BATCH_SIZE = 350;
 const DAILY_PULSE_MANIFEST_CACHE_KIND = 'daily_pulse_manifest';
 
 async function recordDailyPulseStampedStubTelemetry(sql, {
-  manifestKey = '', workerIndex = null, stampedStubCount = 0, sameDayAttemptSkippedCount = 0
+  manifestKey = '', workerIndex = null, stampedStubCount = 0, sameDayAttemptSkippedCount = 0, targetUtcDate = null
 } = {}) {
   const cleanKey = String(manifestKey || '').trim().slice(0, 255);
   const safeStamped = Math.min(100_000_000, Math.max(0, Math.trunc(Number(stampedStubCount) || 0)));
@@ -37,7 +37,11 @@ async function recordDailyPulseStampedStubTelemetry(sql, {
   const parsedWorker = workerIndex !== null && workerIndex !== undefined && Number.isFinite(Number(workerIndex))
     ? Math.max(0, Math.trunc(Number(workerIndex)))
     : null;
+  const cleanTargetUtcDate = /^\d{4}-\d{2}-\d{2}$/.test(String(targetUtcDate || '').trim())
+    ? String(targetUtcDate).trim()
+    : null;
   const patch = {
+    ...(cleanTargetUtcDate ? { target_utc_date: cleanTargetUtcDate } : {}),
     stamped_stub_count: safeStamped,
     same_day_attempt_skipped_count: safeAttemptSkipped,
     stamped_stub_worker: parsedWorker,
@@ -72,7 +76,10 @@ async function recordDailyPulseStampedStubTelemetry(sql, {
   return true;
 }
 
-export { resolvePhase1BEmptyAnnotationRetryConfig as resolvePhase1BEmptyAnnotationRetryConfigForTest };
+export {
+  resolvePhase1BEmptyAnnotationRetryConfig as resolvePhase1BEmptyAnnotationRetryConfigForTest,
+  recordDailyPulseStampedStubTelemetry as recordDailyPulseStampedStubTelemetryForTest
+};
 
 /**
  * Shared Phase 1B workspace settings lookup, Pass 2 chunked PK hydration (250–500 pin batches),
@@ -82,9 +89,12 @@ export async function inspectAndFlushVelocitySlice({
   sql, pins, context, sliceLabel, workspaceId = null,
   logPrefix = '[Velocity]', defaultKeywordId = null, signal = null,
   streamBatchSize = null, softWallClockMs = null, deadlineMs = null,
-  manifestKey = null, workerIndex = null, inspectOptions = null,
+  manifestKey = null, workerIndex = null, targetUtcDate = null, inspectOptions = null,
   retryConfig = null, hydrationScope = null
 }) {
+  const effectiveTargetUtcDate = /^\d{4}-\d{2}-\d{2}$/.test(String(targetUtcDate ?? inspectOptions?.targetUtcDate ?? '').trim())
+    ? String(targetUtcDate ?? inspectOptions?.targetUtcDate).trim()
+    : null;
   const {
     emptyAnnotationRetryEnabled,
     emptyAnnotationRetryDays
@@ -148,6 +158,7 @@ export async function inspectAndFlushVelocitySlice({
     };
     const chunkEnriched = await inspectPinsConcurrently(chunkPins, context, chunkLabel, {
       ...(inspectOptions && typeof inspectOptions === 'object' ? inspectOptions : {}),
+      ...(effectiveTargetUtcDate ? { targetUtcDate: effectiveTargetUtcDate } : {}),
       pidgetsCooldownState: shardCooldownState,
       signal,
       deadlineMs: effectiveDeadlineMs,
@@ -248,7 +259,8 @@ export async function inspectAndFlushVelocitySlice({
           manifestKey: effectiveManifestKey,
           workerIndex: resolvedWorkerIdx,
           stampedStubCount,
-          sameDayAttemptSkippedCount
+          sameDayAttemptSkippedCount,
+          targetUtcDate: effectiveTargetUtcDate
         }).catch((err) => {
           if (isFatalPgSqlError(err)) throw err;
           console.warn(`${logPrefix} Stamped-stub manifest telemetry warning:`, redactSecrets(err?.message || String(err)));

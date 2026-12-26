@@ -148,7 +148,7 @@ export async function runNewbornRollingGainsPropagationTests() {
   const catCall = catSql.calls.find((c) => /INSERT INTO universal_master_pins/i.test(c.sql));
   const catBound = JSON.parse(String(catCall.values[0]));
   assert.equal(catBound[0].is_hydrated, false, 'upsertMasterCatalogNonDestructiveTx must force is_hydrated=false when save_count is null');
-  assert.match(catCall.sql, /COALESCE\(universal_master_pins\.is_hydrated,\s*FALSE\)\s+AND\s+universal_master_pins\.save_count\s+IS\s+NOT\s+NULL\)\s+OR\s+EXCLUDED\.save_count\s+IS\s+NOT\s+NULL/i);
+  assert.match(catCall.sql, /COALESCE\(universal_master_pins\.is_hydrated,\s*FALSE\)\s+AND\s+universal_master_pins\.save_count\s+IS\s+NOT\s+NULL\)\s+OR\s+\(COALESCE\(EXCLUDED\.is_hydrated,\s*FALSE\)\s+AND\s+EXCLUDED\.save_count\s+IS\s+NOT\s+NULL\)/i);
 
   // ingest-normalizer-fields: suppress leaked repin_count > 0 on unhydrated sources or has_explicit_repins === false
   const gridLeak = extractIncomingMetricSignals({ _source: 'BaseSearchResource', save_count: 200, repin_count: 55 }, {});
@@ -166,7 +166,7 @@ export async function runNewbornRollingGainsPropagationTests() {
   const upSql = createMockSql(() => []);
   await executeUmpUpsertBatchSql(upSql, [{ pin_id: '97000000000012', save_count: 100, is_hydrated: true, was_live_scraped: true, metadata: {} }], { isLiveSync: true });
   const upText = upSql.calls[0]?.sql || '';
-  assert.match(upText, /EXCLUDED\.is_hydrated\s*=\s*TRUE\s+OR\s+EXCLUDED\.save_count\s+IS\s+NOT\s+NULL\s+THEN\s+'hydration_attempted_utc'/i);
+  assert.match(upText, /EXCLUDED\.is_hydrated\s*=\s*TRUE\s+AND\s+EXCLUDED\.save_count\s+IS\s+NOT\s+NULL\s+THEN\s+'hydration_attempted_utc'/i);
   assert.match(upText, /universal_master_pins\.metadata\s*\?\s*'hydration_attempted_utc'/i);
 
   // L3 workspace-velocity-3d-sql composable builders

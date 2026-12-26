@@ -8,6 +8,7 @@
 
 import { isRepinHydrationJump } from '../../src/lib/math-hydration.mjs';
 import { isPinTombstoned, buildCanonicalTombstoneMetadata } from '../../src/lib/live-pin-sql.mjs';
+import { DAILY_VELOCITY_CAP } from '../../src/lib/hydration-sql.mjs';
 import { PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/index.mjs';
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
@@ -145,7 +146,7 @@ export async function processCreatorCatalogPin(p, options, collectors) {
         delta_saves_24h: null,
         daily_repin_velocity: null,
         delta_repins_24h: null,
-        is_hydrated: Boolean(p.is_hydrated || prevSaves != null),
+        is_hydrated: prevSaves != null,
         from_hydration_cache: true,
         was_live_scraped: false,
         metadata: { ...meta, repin_backfill_checked_at: new Date(nowMs).toISOString() }
@@ -254,7 +255,8 @@ export async function processCreatorCatalogPin(p, options, collectors) {
   }
   if (!fresh) return { refreshed: false, usedPidgets: false, fromCache: false };
 
-  const hasExplicitFreshSaves = fresh.has_explicit_saves === true || (fresh.saves != null && Number.isFinite(Number(fresh.saves))) || (fresh.save_count != null && Number.isFinite(Number(fresh.save_count)));
+  const explicitSavesSuppressed = fresh.has_explicit_saves === false || (fresh.is_hydrated === false && Number(fresh.saves ?? fresh.save_count) === 0);
+  const hasExplicitFreshSaves = !explicitSavesSuppressed && (fresh.has_explicit_saves === true || (fresh.saves != null && Number.isFinite(Number(fresh.saves))) || (fresh.save_count != null && Number.isFinite(Number(fresh.save_count))));
   const rawFreshSavesNum = hasExplicitFreshSaves ? Number(fresh.saves ?? fresh.save_count ?? 0) : null;
   const rawFreshSaves = (rawFreshSavesNum !== null && Number.isFinite(rawFreshSavesNum)) ? Math.max(0, rawFreshSavesNum) : null;
   const hasExplicitFreshRepins = fresh.has_explicit_repins === true;
@@ -374,12 +376,13 @@ export async function processCreatorCatalogPin(p, options, collectors) {
         { prevIsHydrated, elapsedDays: Math.max(1, elapsedDays), pinCreatedAt }
       );
       const rawMultiDayRepinDelta = isRepinJump ? 0 : Math.max(0, freshRepins - safePrevRepins);
-      deltaRepins = Math.min(25000, Math.round(rawMultiDayRepinDelta / Math.max(1, elapsedDays)));
-      dailyRepinVelocity = Math.min(25000, Math.round((rawMultiDayRepinDelta / Math.max(1, elapsedDays)) * 100) / 100);
+      deltaRepins = Math.min(DAILY_VELOCITY_CAP, Math.round(rawMultiDayRepinDelta / Math.max(1, elapsedDays)));
+      dailyRepinVelocity = Math.min(DAILY_VELOCITY_CAP, Math.round((rawMultiDayRepinDelta / Math.max(1, elapsedDays)) * 100) / 100);
     }
 
+    const effectiveMasterSaves = (hasLiveFreshSaves || prevIsHydrated) ? freshSaves : null;
     refreshedPins.push({
-      pin_id: String(p.pin_id), saves: freshSaves, repins: freshRepins, comments: freshComments,
+      pin_id: String(p.pin_id), saves: effectiveMasterSaves, repins: freshRepins, comments: freshComments,
       share_count: freshShares, velocity, delta_saves: deltaSaves, delta_repins: deltaRepins,
       ...(!hasLiveFreshSaves ? { from_hydration_cache: true, was_live_scraped: false } : {})
     });
@@ -393,14 +396,14 @@ export async function processCreatorCatalogPin(p, options, collectors) {
 
     masterPinsToSync.push({
       ...baseMasterRecord,
-      saves: freshSaves,
+      saves: effectiveMasterSaves,
       repins: freshRepins,
       velocity,
       daily_save_velocity: velocity,
       delta_saves_24h: (!hasLiveFreshSaves || isSameDay || deltaSaves === null) ? null : (velocity != null ? Math.round(velocity) : null),
       daily_repin_velocity: dailyRepinVelocity,
       delta_repins_24h: deltaRepins,
-      is_hydrated: true,
+      is_hydrated: effectiveMasterSaves !== null,
       ...(!hasLiveFreshSaves ? { from_hydration_cache: true, was_live_scraped: false } : {})
     });
   }

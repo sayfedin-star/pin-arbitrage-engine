@@ -105,6 +105,8 @@ export function buildAnomalyWebhookPayload(digest) {
   if (digest?.run_url) bullets.push(`Run: ${digest.run_url}`);
   const alertText = [header, ...bullets].join('\n').slice(0, 1900);
   const p1a = digest?.phase1a_auth || {};
+  const p1b = digest?.phase1b || {};
+  const p1bStubs = digest?.phase1b_stamped_stubs || {};
 
   return {
     text: alertText, content: alertText, event: 'pae_overnight_anomaly',
@@ -114,7 +116,10 @@ export function buildAnomalyWebhookPayload(digest) {
       trigger_origin: digest?.trigger_origin || 'manual',
       workspace_scope: digest?.workspace_scope || 'all',
       cron_drift_minutes: digest?.cron_drift?.drift_minutes ?? null,
-      pidgets_deferred: Number(digest?.phase1b?.pidgets_deferred || 0),
+      pidgets_deferred: Number(p1b.pidgets_deferred || 0),
+      phase1b_stamped_stubs_total: Number(p1b.stamped_stubs_total ?? p1bStubs.stamped_stubs_total ?? p1bStubs.stamped_stubs_today_db ?? 0),
+      phase1b_stamped_stubs_today_db: Number(p1bStubs.stamped_stubs_today_db ?? p1b.stamped_stubs_today_db ?? 0),
+      phase1b_same_day_attempt_skipped_total: Number(p1b.same_day_attempt_skipped_total ?? p1bStubs.total_same_day_attempt_skipped ?? 0),
       phase1a_cookie_enabled_workspaces: Number(p1a.cookie_enabled_workspaces || 0),
       phase1a_crawled_keywords_today: Number(p1a.crawled_keywords_today || 0),
       phase1a_clean_auth_keywords_today: Number(p1a.clean_auth_keywords_today || 0),
@@ -242,6 +247,11 @@ export function renderOvernightDigestMarkdown(digest) {
   const p1aStr = Number(p1a.cookie_enabled_workspaces || 0) > 0
     ? `clean=${p1a.clean_auth_keywords_today || 0}/${p1a.crawled_keywords_today || 0} (degraded=${p1a.degraded_keywords_today || 0}, soft_blocked=${p1a.soft_blocked_today || 0}, partial=${p1a.partial_today || 0}, missing_auth=${p1a.missing_auth_today || 0}, cookie_ws=${p1a.cookie_enabled_workspaces})`
     : 'n/a (0 cookie-enabled workspaces)';
+  const p1bStubs = digest?.phase1b_stamped_stubs || {};
+  const stampedTotal = Number(p1b.stamped_stubs_total ?? p1bStubs.stamped_stubs_total ?? p1bStubs.stamped_stubs_today_db ?? 0);
+  const stampedDb = Number(p1bStubs.stamped_stubs_today_db ?? p1b.stamped_stubs_today_db ?? 0);
+  const stampedManifest = Number(p1bStubs.total_stamped_stubs ?? p1b.total_stamped_stubs ?? 0);
+  const attemptSkipped = Number(p1b.same_day_attempt_skipped_total ?? p1bStubs.total_same_day_attempt_skipped ?? p1b.total_same_day_attempt_skipped ?? 0);
 
   parts.push('### 2. Core Overnight Telemetry\n' + renderMarkdownTable(
     ['Dimension', 'Metric'],
@@ -249,6 +259,7 @@ export function renderOvernightDigestMarkdown(digest) {
       ['Cron Drift', driftStr],
       ['Phase 1A Auth-SERP Coverage', p1aStr],
       ['Phase 1B PidgetsDeferred', `${p1b.pidgets_deferred || 0} (latest transient=${p1b.latest_transient_deferred || 0}, total=${p1b.total_transient_deferred || 0}, recovered=${p1b.recovered_transient_deferred || 0}, remaining_due=${p1b.remaining_due || 0})`],
+      ['Phase 1B Stamped Stubs', `${stampedTotal} distinct (db_today=${stampedDb}, manifest_stamped=${stampedManifest}, same_day_attempt_skipped=${attemptSkipped})`],
       ['Stage 7 Tail Drain', `result=${sanitizeMdCell(s7.result || 'unknown')} | http=${s7.http_status || 0} | stage=${sanitizeMdCell(s7.tail_stage || 'n/a')} | dispatched=${s7.dispatched_count || 0} | errors=${s7.error_count || 0} | cutoff=${s7.cutoff_reached ? 'true' : 'false'}`],
       ['Cookie Pool Health', `healthy=${cp.healthy_count || 0}/${cp.total_cookies || 0} (enabled=${cp.enabled_cookies || 0}, cooldown=${cp.cooldown_count || 0}, expired=${cp.expired_count || 0})`],
       ['Cookie Daily Requests (UTC)', `total=${cp.total_daily_requests || 0} | max_single_cookie=${cp.max_cookie_daily_requests || 0}`],

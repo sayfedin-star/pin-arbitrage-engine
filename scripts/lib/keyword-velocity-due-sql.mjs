@@ -64,8 +64,8 @@ export function buildPhase1BDuePinPredicateSql(targetSql, {
     ? `(${a}.last_scraped_at AT TIME ZONE 'UTC')::date >= '${cleanTargetDay}'::date`
     : `(${a}.last_scraped_at AT TIME ZONE 'UTC')::date = (NOW() AT TIME ZONE 'UTC')::date`;
   const attemptedTodaySql = cleanTargetDay
-    ? `COALESCE(${a}.metadata->>'hydration_attempted_utc', '') = '${cleanTargetDay}'`
-    : `COALESCE(${a}.metadata->>'hydration_attempted_utc', '') = to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD')`;
+    ? `COALESCE(${a}.metadata->>'hydration_attempted_utc', '') >= '${cleanTargetDay}'`
+    : `COALESCE(${a}.metadata->>'hydration_attempted_utc', '') >= to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD')`;
   return makeRawSqlFragment(targetSql, `AND NOT (
     (${a}.last_scraped_at IS NOT NULL AND ${scrapedSameDaySql}
       AND ${a}.is_hydrated = TRUE AND ${a}.save_count IS NOT NULL AND ${a}.created_at_pinterest IS NOT NULL
@@ -190,7 +190,7 @@ function buildDueFilterSql(sql, cleanDay, {
       OR ump.created_at_pinterest IS NULL
       OR COALESCE(ump.creation_method, '') = 'unhydrated_stub'
       OR NOT ${annotationSatisfiedSql}
-    ) AND ((ump.is_hydrated = TRUE AND ump.save_count IS NOT NULL) OR COALESCE(ump.metadata->>'hydration_attempted_utc', '') <> ${cleanDay})`;
+    ) AND ((ump.is_hydrated = TRUE AND ump.save_count IS NOT NULL) OR COALESCE(ump.metadata->>'hydration_attempted_utc', '') < ${cleanDay})`;
 }
 
 /**

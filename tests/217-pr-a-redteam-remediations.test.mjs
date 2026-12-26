@@ -306,12 +306,12 @@ describe('217.5 [P1-3] Unified Stage-0 & Worker Due-Pin Predicate + target_utc_d
     for (const call of dueSql.calls) {
       assert.match(call.sql, /OR NOT \(COALESCE\(jsonb_typeof\(ump\.visual_annotations\) = 'array'/i);
       assert.match(call.sql, /deep_dna_checked_at[\s\S]*INTERVAL '7 days'/i);
-      assert.match(call.sql, /\(ump\.is_hydrated = TRUE AND ump\.save_count IS NOT NULL\)\s+OR\s+COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\)\s*<>\s*\$\d+/i);
+      assert.match(call.sql, /\(ump\.is_hydrated = TRUE AND ump\.save_count IS NOT NULL\)\s+OR\s+COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\)\s*<\s*\$\d+/i);
     }
 
     const anchoredPred = buildPhase1BDuePinPredicateSql(dueSql, { alias: 'ump', targetUtcDate: '2026-12-25' }).text;
     assert.match(anchoredPred, /\(ump\.last_scraped_at AT TIME ZONE 'UTC'\)::date >= '2026-12-25'::date/i);
-    assert.match(anchoredPred, /COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\) = '2026-12-25'/i);
+    assert.match(anchoredPred, /COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\) >= '2026-12-25'/i);
 
     const workerSql = createMockSql(() => []);
     await runGlobalKeywordSweepMode({

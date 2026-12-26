@@ -98,12 +98,27 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, 
   }
   try {
     const resumeKey = `daily_pulse_resume_count:${utcDate}`;
+    const keySuffixPattern = `%:${utcDate}`;
+    const keyInfixPattern = `%:${utcDate}:%`;
     const rows = await sql`
       SELECT cache_kind, filter_key, payload, updated_at
       FROM public.trends_cache
       WHERE country = 'GL'
         AND (
-          (cache_kind = 'daily_pulse_manifest' AND (updated_at AT TIME ZONE 'UTC')::date = ${utcDate}::date)
+          (
+            cache_kind = 'daily_pulse_manifest'
+            AND (
+              NULLIF(BTRIM(COALESCE(payload->>'target_utc_date', '')), '') = ${utcDate}
+              OR (
+                NULLIF(BTRIM(COALESCE(payload->>'target_utc_date', '')), '') IS NULL
+                AND (
+                  filter_key LIKE ${keySuffixPattern}
+                  OR filter_key LIKE ${keyInfixPattern}
+                  OR (updated_at AT TIME ZONE 'UTC')::date = ${utcDate}::date
+                )
+              )
+            )
+          )
           OR (cache_kind = 'daily_pulse_resume_count' AND filter_key = ${resumeKey})
         )
       ORDER BY updated_at DESC
@@ -115,6 +130,8 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, 
       const payload = parseJsonObject(row?.payload, { fallback: null });
       if (!payload) continue;
       if (row.cache_kind === 'daily_pulse_manifest') {
+        const pTargetDate = String(payload.target_utc_date || '').trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(pTargetDate) && pTargetDate !== utcDate) continue;
         const pWid = payload.workspace_id !== null && payload.workspace_id !== undefined ? Number(payload.workspace_id) : null;
         if (workspaceId !== null && pWid !== null && pWid !== workspaceId) continue;
         manifests.push(payload);
@@ -374,7 +391,7 @@ export async function collectPhase1BStampedStubTelemetry(sql, { utcDate, workspa
       FROM public.universal_master_pins ump
       WHERE ${livePinSql}
         AND (ump.save_count IS NULL OR ump.is_hydrated = FALSE)
-        AND COALESCE(ump.metadata->>'hydration_attempted_utc', '') = ${utcDate}
+        AND COALESCE(ump.metadata->>'hydration_attempted_utc', '') >= ${utcDate}
         ${wsFilterSql};
     `;
     return { stamped_stubs_today: toNonNegInt(rows?.[0]?.stamped_stubs_today) };

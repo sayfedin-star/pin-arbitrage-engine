@@ -20,6 +20,20 @@ import {
   buildUpsertDailyMetricsCteSql
 } from './repository-daily-metrics.mjs';
 
+const TITLE_PROMOTE_PRED_SQL = `EXCLUDED.title IS NOT NULL AND BTRIM(EXCLUDED.title) <> ''
+          AND EXCLUDED.title !~* '(^|\\s)(Inspiration|Idea)$'
+          AND EXCLUDED.title !~* '^(Untitled(\\s+Pin)?|Pin(\\s*#?\\s*\\w+)?|Pinterest\\s+(Visual\\s+Guide|Pin\\s+Idea))$'
+          AND (
+            universal_master_pins.title IS NULL OR BTRIM(universal_master_pins.title) = ''
+            OR universal_master_pins.title ~ '^[\\s.,!?:;\\-_~|•·/\\\\()\\[\\]{}]+$'
+            OR universal_master_pins.title ~* '^(Untitled(\\s+Pin)?|Pin(\\s*#?\\s*\\w+)?|Pinterest\\s+(Visual\\s+Guide|Pin\\s+Idea))$'
+            OR universal_master_pins.title ~* '(^|\\s)(Inspiration|Idea)$'
+            OR universal_master_pins.title ~* '^(this\\s+is\\s+)?(an?\\s+)?(close[- ]?up\\s+|overhead\\s+|top[- ]?down\\s+)?(image|photo|picture|photograph|collage|screenshot|poster|infographic)\\s+(of|with|showing|featuring|depicting|containing)\\b'
+            OR universal_master_pins.title ~* '^(someone|a\\s+person|a\\s+woman|a\\s+man|hands?)\\s+(is\\s+|are\\s+)?(holding|wearing|standing|sitting|making|pouring|cooking|baking|cutting|eating|drinking|showing)\\b'
+            OR (CASE WHEN (EXCLUDED.metadata->>'title_tier') ~ '^\\d+$' THEN (EXCLUDED.metadata->>'title_tier')::int ELSE 0 END)
+               >= (CASE WHEN (universal_master_pins.metadata->>'title_tier') ~ '^\\d+$' THEN (universal_master_pins.metadata->>'title_tier')::int ELSE 0 END)
+          )`;
+
 function buildUmpMetadataOnConflictSql(tx, { isLiveSync, stripToastMetaFrag, stripConflictMetaFrag }) {
   return tx`
     CASE
@@ -43,7 +57,7 @@ function buildUmpMetadataOnConflictSql(tx, { isLiveSync, stripToastMetaFrag, str
       ELSE (
         (
           (
-            CASE WHEN EXCLUDED.last_scraped_at IS NOT NULL
+            CASE WHEN (${isLiveSync} = TRUE OR EXCLUDED.last_scraped_at IS NOT NULL)
               THEN (
                 (CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END)
                 - ARRAY['is_deleted','deleted_status','deleted_at']::text[]
@@ -90,15 +104,15 @@ function buildUmpMetadataOnConflictSql(tx, { isLiveSync, stripToastMetaFrag, str
                   'id', 'intra_' || (FLOOR(EXTRACT(EPOCH FROM universal_master_pins.last_scraped_at) * 1000))::bigint::text || '_' || (FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000) % 10000)::int::text,
                   'snapshot_date', ((NOW() AT TIME ZONE 'UTC')::date)::text,
                   'recorded_at', to_char(universal_master_pins.last_scraped_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-                  'save_count', COALESCE(universal_master_pins.save_count, 0), 'repin_count', universal_master_pins.repin_count,
-                  'comment_count', COALESCE(universal_master_pins.comment_count, 0), 'share_count', COALESCE(universal_master_pins.share_count, 0)
+                  'save_count', universal_master_pins.save_count, 'repin_count', universal_master_pins.repin_count,
+                  'comment_count', universal_master_pins.comment_count, 'share_count', universal_master_pins.share_count
                 ))
               ) WITH ORDINALITY AS t(elem, ord) ORDER BY ord DESC LIMIT 24
             ) recent_intra
           )) ELSE '{}'::jsonb
         END
       ) - CASE WHEN ${isLiveSync} = TRUE THEN 'deleted_snapshot_dates' ELSE '' END
-        - CASE WHEN EXCLUDED.is_hydrated = TRUE OR EXCLUDED.save_count IS NOT NULL THEN 'hydration_attempted_utc' ELSE '' END
+        - CASE WHEN EXCLUDED.is_hydrated = TRUE AND EXCLUDED.save_count IS NOT NULL THEN 'hydration_attempted_utc' ELSE '' END
         || CASE
           WHEN ${isLiveSync} = TRUE
             AND jsonb_typeof(universal_master_pins.metadata->'deleted_snapshot_dates') = 'array'
@@ -126,6 +140,7 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
   const excludedVaCapSql = buildCapVisualAnnotationsSql(tx, 'EXCLUDED.visual_annotations');
   const metaConflictSql = buildUmpMetadataOnConflictSql(tx, { isLiveSync, stripToastMetaFrag, stripConflictMetaFrag: stripForbiddenMetaFrag });
   const livePredSql = liveMasterPinPredicateSql(tx, 'universal_master_pins', { hasVelocityColumn: false });
+  const titlePromotePredSql = makeRawSqlFragment(tx, TITLE_PROMOTE_PRED_SQL);
 
   return tx`
     WITH ${buildPinIngestVelocityCtesSql(tx, rows)},
@@ -166,7 +181,7 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
         CASE WHEN cb.was_live_scraped = TRUE THEN NOW() ELSE NULL END,
         NOW(), cb.pin_status, cb.effective_deleted_at,
         ((COALESCE(cb.effective_metadata, '{}'::jsonb) - ${stripToastMetaFrag} - ${stripForbiddenMetaFrag} - '__pae_exp_repin'
-          - CASE WHEN cb.effective_is_hydrated = TRUE OR cb.effective_save_count IS NOT NULL THEN 'hydration_attempted_utc' ELSE '' END)
+          - CASE WHEN cb.effective_is_hydrated = TRUE AND cb.effective_save_count IS NOT NULL THEN 'hydration_attempted_utc' ELSE '' END)
           || CASE WHEN cb.has_explicit_repin_flag IS TRUE AND cb.has_existing_ump IS TRUE THEN '{"__pae_exp_repin":true}'::jsonb ELSE '{}'::jsonb END)
       FROM computed_batch cb
       ORDER BY cb.pin_id ASC
@@ -200,20 +215,7 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
         board_order_modified_at = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.board_order_modified_at ELSE COALESCE(EXCLUDED.board_order_modified_at, universal_master_pins.board_order_modified_at) END,
         title = CASE
           WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.title
-          WHEN EXCLUDED.title IS NOT NULL AND BTRIM(EXCLUDED.title) <> ''
-           AND EXCLUDED.title !~* '(^|\\s)(Inspiration|Idea)$'
-           AND EXCLUDED.title !~* '^(Untitled(\\s+Pin)?|Pin(\\s*#?\\s*\\w+)?|Pinterest\\s+(Visual\\s+Guide|Pin\\s+Idea))$'
-           AND (
-             universal_master_pins.title IS NULL OR BTRIM(universal_master_pins.title) = ''
-             OR universal_master_pins.title ~ '^[\\s.,!?:;\\-_~|•·/\\\\()\\[\\]{}]+$'
-             OR universal_master_pins.title ~* '^(Untitled(\\s+Pin)?|Pin(\\s*#?\\s*\\w+)?|Pinterest\\s+(Visual\\s+Guide|Pin\\s+Idea))$'
-             OR universal_master_pins.title ~* '(^|\\s)(Inspiration|Idea)$'
-             OR universal_master_pins.title ~* '^(this\\s+is\\s+)?(an?\\s+)?(close[- ]?up\\s+|overhead\\s+|top[- ]?down\\s+)?(image|photo|picture|photograph|collage|screenshot|poster|infographic)\\s+(of|with|showing|featuring|depicting|containing)\\b'
-             OR universal_master_pins.title ~* '^(someone|a\\s+person|a\\s+woman|a\\s+man|hands?)\\s+(is\\s+|are\\s+)?(holding|wearing|standing|sitting|making|pouring|cooking|baking|cutting|eating|drinking|showing)\\b'
-             OR (CASE WHEN (EXCLUDED.metadata->>'title_tier') ~ '^\\d+$' THEN (EXCLUDED.metadata->>'title_tier')::int ELSE 0 END)
-                >= (CASE WHEN (universal_master_pins.metadata->>'title_tier') ~ '^\\d+$' THEN (universal_master_pins.metadata->>'title_tier')::int ELSE 0 END)
-           )
-          THEN EXCLUDED.title
+          WHEN ${titlePromotePredSql} THEN EXCLUDED.title
           ELSE COALESCE(NULLIF(universal_master_pins.title, ''), EXCLUDED.title)
         END,
         domain = CASE
@@ -258,8 +260,14 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
         END,
         comment_count = GREATEST(universal_master_pins.comment_count, EXCLUDED.comment_count),
         share_count = GREATEST(universal_master_pins.share_count, EXCLUDED.share_count),
-        reaction_count = GREATEST(COALESCE(universal_master_pins.reaction_count, 0), COALESCE(EXCLUDED.reaction_count, 0)),
-        is_hydrated = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.is_hydrated ELSE (universal_master_pins.is_hydrated OR EXCLUDED.is_hydrated OR EXCLUDED.save_count IS NOT NULL) END,
+        reaction_count = GREATEST(universal_master_pins.reaction_count, EXCLUDED.reaction_count),
+        is_hydrated = CASE
+          WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.is_hydrated
+          ELSE (
+            (COALESCE(universal_master_pins.is_hydrated, FALSE) AND universal_master_pins.save_count IS NOT NULL)
+            OR (COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL)
+          )
+        END,
         daily_save_velocity = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::double precision ELSE COALESCE(EXCLUDED.daily_save_velocity, universal_master_pins.daily_save_velocity) END,
         daily_repin_velocity = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::double precision ELSE COALESCE(EXCLUDED.daily_repin_velocity, universal_master_pins.daily_repin_velocity) END,
         delta_saves_24h = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::bigint ELSE COALESCE(EXCLUDED.delta_saves_24h, universal_master_pins.delta_saves_24h) END,
@@ -272,12 +280,12 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
         is_repin = CASE WHEN (EXCLUDED.metadata ? '__pae_exp_repin') THEN COALESCE(EXCLUDED.is_repin, FALSE) ELSE (universal_master_pins.is_repin OR COALESCE(EXCLUDED.is_repin, FALSE)) END,
         pin_status = CASE
           WHEN EXCLUDED.pin_status <> 'live' THEN CASE WHEN universal_master_pins.pin_status = 'deleted_410' THEN 'deleted_410' ELSE EXCLUDED.pin_status END
-          WHEN EXCLUDED.last_scraped_at IS NOT NULL THEN 'live'
+          WHEN (${isLiveSync} = TRUE OR EXCLUDED.last_scraped_at IS NOT NULL) THEN 'live'
           ELSE universal_master_pins.pin_status
         END,
         deleted_at = CASE
           WHEN EXCLUDED.pin_status <> 'live' THEN COALESCE(universal_master_pins.deleted_at, EXCLUDED.deleted_at, NOW())
-          WHEN EXCLUDED.last_scraped_at IS NOT NULL THEN NULL
+          WHEN (${isLiveSync} = TRUE OR EXCLUDED.last_scraped_at IS NOT NULL) THEN NULL
           WHEN universal_master_pins.pin_status = 'live' THEN NULL
           ELSE COALESCE(universal_master_pins.deleted_at, NOW())
         END,
@@ -316,8 +324,8 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
       ) OR (
         COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') <> 'true'
         AND (
-          (EXCLUDED.last_scraped_at IS NOT NULL AND NOT ${livePredSql})
-          OR (NULLIF(EXCLUDED.title, '') IS NOT NULL AND EXCLUDED.title IS DISTINCT FROM universal_master_pins.title)
+          ((${isLiveSync} = TRUE OR EXCLUDED.last_scraped_at IS NOT NULL) AND NOT ${livePredSql})
+          OR (EXCLUDED.title IS DISTINCT FROM universal_master_pins.title AND (${titlePromotePredSql} OR (NULLIF(universal_master_pins.title, '') IS NULL AND NULLIF(EXCLUDED.title, '') IS NOT NULL)))
           OR (NULLIF(EXCLUDED.clean_domain, '') IS NOT NULL AND EXCLUDED.clean_domain IS DISTINCT FROM universal_master_pins.clean_domain)
           OR (NULLIF(EXCLUDED.destination_url, '') IS NOT NULL AND EXCLUDED.destination_url IS DISTINCT FROM universal_master_pins.destination_url)
           OR (NULLIF(EXCLUDED.image_url, '') IS NOT NULL AND EXCLUDED.image_url IS DISTINCT FROM universal_master_pins.image_url)
@@ -343,7 +351,7 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
           OR (EXCLUDED.is_repin = TRUE AND universal_master_pins.is_repin = FALSE)
           OR (EXCLUDED.is_repin = FALSE AND universal_master_pins.is_repin = TRUE AND (EXCLUDED.metadata ? '__pae_exp_repin'))
           OR (EXCLUDED.pin_status <> 'live' AND universal_master_pins.pin_status = 'live')
-          OR (EXCLUDED.pin_status = 'live' AND EXCLUDED.last_scraped_at IS NOT NULL AND universal_master_pins.pin_status <> 'live')
+          OR (EXCLUDED.pin_status = 'live' AND (${isLiveSync} = TRUE OR EXCLUDED.last_scraped_at IS NOT NULL) AND universal_master_pins.pin_status <> 'live')
           OR (EXCLUDED.is_linkless = FALSE AND universal_master_pins.is_linkless = TRUE)
           OR (EXCLUDED.is_linkless = TRUE AND universal_master_pins.is_linkless = FALSE AND NULLIF(BTRIM(COALESCE(universal_master_pins.clean_domain, universal_master_pins.destination_url, '')), '') IS NULL)
           OR (EXCLUDED.is_carousel = TRUE AND universal_master_pins.is_carousel = FALSE)
@@ -353,17 +361,19 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
           OR (EXCLUDED.repin_count IS NOT NULL AND (CASE WHEN COALESCE(EXCLUDED.repin_count, 0) > 0 THEN EXCLUDED.repin_count WHEN COALESCE(universal_master_pins.repin_count, 0) > 0 THEN universal_master_pins.repin_count ELSE COALESCE(EXCLUDED.repin_count, universal_master_pins.repin_count) END) IS DISTINCT FROM universal_master_pins.repin_count)
           OR (EXCLUDED.comment_count IS NOT NULL AND EXCLUDED.comment_count > COALESCE(universal_master_pins.comment_count, -1))
           OR (EXCLUDED.share_count IS NOT NULL AND EXCLUDED.share_count > COALESCE(universal_master_pins.share_count, -1))
-          OR (COALESCE(EXCLUDED.reaction_count, 0) > COALESCE(universal_master_pins.reaction_count, 0))
+          OR (EXCLUDED.reaction_count IS NOT NULL AND (universal_master_pins.reaction_count IS NULL OR EXCLUDED.reaction_count > universal_master_pins.reaction_count))
           OR (EXCLUDED.daily_save_velocity IS NOT NULL AND EXCLUDED.daily_save_velocity IS DISTINCT FROM universal_master_pins.daily_save_velocity)
           OR (EXCLUDED.daily_repin_velocity IS NOT NULL AND EXCLUDED.daily_repin_velocity IS DISTINCT FROM universal_master_pins.daily_repin_velocity)
           OR (EXCLUDED.delta_saves_24h IS NOT NULL AND EXCLUDED.delta_saves_24h IS DISTINCT FROM universal_master_pins.delta_saves_24h)
           OR (EXCLUDED.delta_repins_24h IS NOT NULL AND EXCLUDED.delta_repins_24h IS DISTINCT FROM universal_master_pins.delta_repins_24h)
           OR (EXCLUDED.gains_7d IS NOT NULL AND EXCLUDED.gains_7d IS DISTINCT FROM universal_master_pins.gains_7d)
-          OR (EXCLUDED.is_hydrated = TRUE AND universal_master_pins.is_hydrated = FALSE)
-          OR ((EXCLUDED.is_hydrated = TRUE OR EXCLUDED.save_count IS NOT NULL) AND (universal_master_pins.metadata ? 'hydration_attempted_utc'))
+          OR (EXCLUDED.is_hydrated = TRUE AND EXCLUDED.save_count IS NOT NULL AND universal_master_pins.is_hydrated = FALSE)
+          OR (COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NULL)
+          OR (EXCLUDED.is_hydrated = TRUE AND EXCLUDED.save_count IS NOT NULL AND (universal_master_pins.metadata ? 'hydration_attempted_utc'))
           OR (jsonb_array_length(CASE WHEN jsonb_typeof(universal_master_pins.visual_annotations) = 'array' THEN universal_master_pins.visual_annotations ELSE '[]'::jsonb END) = 0 AND jsonb_typeof(EXCLUDED.visual_annotations) = 'array' AND jsonb_array_length(EXCLUDED.visual_annotations) > 0)
           OR (EXCLUDED.created_at_pinterest IS NOT NULL AND EXCLUDED.created_at_pinterest IS DISTINCT FROM universal_master_pins.created_at_pinterest)
           OR (NULLIF(TRIM(EXCLUDED.creation_method), '') IS NOT NULL AND LOWER(TRIM(EXCLUDED.creation_method)) NOT IN ('pinterest_platform', 'unhydrated_stub') AND EXCLUDED.creation_method IS DISTINCT FROM universal_master_pins.creation_method)
+          OR (LOWER(TRIM(COALESCE(universal_master_pins.creation_method, ''))) IN ('', 'unhydrated_stub') AND NULLIF(TRIM(EXCLUDED.creation_method), '') IS NOT NULL AND EXCLUDED.creation_method IS DISTINCT FROM universal_master_pins.creation_method)
           OR (NULLIF(EXCLUDED.metadata->>'deep_dna_checked_at', '') IS NOT NULL AND EXCLUDED.metadata->>'deep_dna_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'deep_dna_checked_at')
           OR (NULLIF(EXCLUDED.metadata->>'empty_annotation_retried_at', '') IS NOT NULL AND EXCLUDED.metadata->>'empty_annotation_retried_at' IS DISTINCT FROM universal_master_pins.metadata->>'empty_annotation_retried_at')
           OR ((jsonb_typeof(universal_master_pins.metadata->'annotations_with_links') <> 'array' OR jsonb_array_length(universal_master_pins.metadata->'annotations_with_links') = 0) AND jsonb_typeof(EXCLUDED.metadata->'annotations_with_links') = 'array' AND jsonb_array_length(EXCLUDED.metadata->'annotations_with_links') > 0)

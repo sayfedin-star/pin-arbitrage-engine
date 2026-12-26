@@ -53,8 +53,11 @@ function isSameDayUnhydratableSkip(pin, nowMs, options = {}) {
   if (options.skipSameDayUtc === false || isForceRefreshEnabled(options) || isForceDeepEnabled(options)) return false;
   const attemptedUtc = String(pin.metadata?.hydration_attempted_utc || '').trim();
   if (!attemptedUtc) return false;
-  const todayUtcIso = new Date(nowMs).toISOString().slice(0, 10);
-  return attemptedUtc === todayUtcIso && (pin.save_count == null || pin.is_hydrated === false);
+  const cleanTarget = /^\d{4}-\d{2}-\d{2}$/.test(String(options.targetUtcDate || '').trim())
+    ? String(options.targetUtcDate).trim()
+    : null;
+  const targetDayIso = cleanTarget || new Date(nowMs).toISOString().slice(0, 10);
+  return attemptedUtc >= targetDayIso && (pin.save_count == null || pin.is_hydrated === false);
 }
 
 function isNonTransientDeepAttempt(fetchRes, fetchError, signal = null) {
@@ -219,7 +222,10 @@ async function inspectPin(pin, kw, options = {}) {
   return buildInspectedPinRecord(
     pin,
     detail,
-    { fetchRes, fetchError, isDead, pinResourceChecked, nonTransientDeepAttempt, nowMs: options.nowMs ?? Date.now() },
+    {
+      fetchRes, fetchError, isDead, pinResourceChecked, nonTransientDeepAttempt,
+      nowMs: options.nowMs ?? Date.now(), targetUtcDate: options.targetUtcDate ?? null
+    },
     kw
   );
 }
@@ -236,12 +242,8 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
       options.statsOut.deadlineHit = false;
       options.statsOut.pidgetsTransientSkipCount = 0;
       options.statsOut.deepTransientSkipCount = 0;
-      if (Object.prototype.hasOwnProperty.call(options.statsOut, 'sameDayAttemptSkippedCount')) {
-        options.statsOut.sameDayAttemptSkippedCount = 0;
-      }
-      if (Object.prototype.hasOwnProperty.call(options.statsOut, 'stampedStubCount')) {
-        options.statsOut.stampedStubCount = 0;
-      }
+      options.statsOut.sameDayAttemptSkippedCount = 0;
+      options.statsOut.stampedStubCount = 0;
     }
     return [];
   }
