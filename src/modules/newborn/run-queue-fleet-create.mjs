@@ -25,6 +25,7 @@ import {
   reapStaleNewbornRuns
 } from './run-queue-state.mjs';
 import { projectWireNewbornRun } from './run-queue-wire.mjs';
+import { invalidateNewbornRunCache } from './run-read-cache.mjs';
 
 const VALID_NEWBORN_RUN_TYPES = new Set(['discovery', 'watchlist_poll', 'snowball', 'auto_cycle', 'scheduled_rehunt']);
 const DEFAULT_MAX_ACTIVE_NEWBORN_RUNS_PER_WORKSPACE = 2;
@@ -318,6 +319,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     err.status = 500;
     throw err;
   }
+  invalidateNewbornRunCache(runRowId, wid);
 
   if (isWaitingForSerp) {
     await invalidateEdgeCache(`ws:${wid}:newborn`).catch(() => {});
@@ -352,6 +354,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
       if (isFatalPgSqlError(dbErr)) throw dbErr;
       console.error(`[newborn/run-queue-fleet] Failed to mark run #${runRowId} failed:`, redactSecrets(dbErr?.message || String(dbErr)));
     });
+    invalidateNewbornRunCache(runRowId, wid);
     return {
       ok: false, status: ghRes.missingToken ? 503 : (ghRes.status || 502),
       missingToken: Boolean(ghRes.missingToken),

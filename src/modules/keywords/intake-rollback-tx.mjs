@@ -17,6 +17,7 @@ import {
   lockTrackedKeywordsForUpdateTx,
   reapUnreferencedTrackedKeywordsTx
 } from '../workspaces/tracked-keyword-reaper.mjs';
+import { invalidateNewbornRunCache } from '../newborn/run-read-cache.mjs';
 import { restoreIntakeExpansionsAndFolderClusterTx } from './intake-folder-tx.mjs';
 
 export function normalizePositiveIds(arr) {
@@ -397,6 +398,9 @@ export async function rollbackSurgicalIntakeBatch(sql, {
         deletedCreatedFolder = Array.isArray(delFolders) && delFolders.length > 0;
       }
     });
+    if (Number.isInteger(numericRunId) && numericRunId > 0) {
+      invalidateNewbornRunCache(numericRunId, d.wid);
+    }
     if (d.createdFolderId !== null) {
       invalidateFolderCache(d.createdFolderId, d.wid);
       invalidateWorkspaceCache(sql);

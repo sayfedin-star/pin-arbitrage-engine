@@ -214,6 +214,8 @@ async function runShardedOrDirectDiscovery(sql, {
 
   return await runNewbornDiscovery(sql, {
     ...commonOpts,
+    runType,
+    shardMode: false,
     seedQueries: keywords,
     seedPinIds,
     seedBoards

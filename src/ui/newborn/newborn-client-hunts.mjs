@@ -204,6 +204,46 @@ export function getNewbornClientHuntsJs() {
           document.addEventListener('visibilitychange', this._pollVisibilityHandler);
         },
 
+        _buildRunProgressFingerprint(run) {
+          if (!run || typeof run !== 'object') return '';
+          return [
+            String(run.status ?? ''),
+            String(run.progress_stage ?? ''),
+            String(run.progress_pct ?? ''),
+            String(run.shards_completed ?? '')
+          ].join('|');
+        },
+
+        _abortPollController() {
+          const ctrl = this._pollAbortController;
+          this._pollAbortController = null;
+          if (ctrl && typeof ctrl.abort === 'function') {
+            try { ctrl.abort(); } catch (_) {}
+          }
+        },
+
+        _scheduleNextPoll(runId, epoch, advanceStep = true) {
+          const curEpoch = Number(this._pollEpoch) || 0;
+          if (epoch !== curEpoch || !this.isPollingRun || this._pollTargetRunId !== runId) return;
+          if (this._isDocumentHidden()) {
+            this._pollPausedByVisibility = true;
+            return;
+          }
+          if (this.pollTimerId !== null) {
+            clearTimeout(this.pollTimerId);
+            this.pollTimerId = null;
+          }
+          const delayMs = this._nextPollDelayMs();
+          if (advanceStep) {
+            this._pollBackoffStep = Math.min(2, (Number(this._pollBackoffStep) || 0) + 1);
+          }
+          this.pollTimerId = setTimeout(() => {
+            if (epoch !== (Number(this._pollEpoch) || 0) || !this.isPollingRun || this._pollTargetRunId !== runId) return;
+            this.pollTimerId = null;
+            this.pollRunOnce(runId, epoch);
+          }, delayMs);
+        },
+
         _onPollVisibilityChange() {
           if (!this.isPollingRun || !this._pollTargetRunId) {
             this._detachPollVisibilityListener();
@@ -220,19 +260,23 @@ export function getNewbornClientHuntsJs() {
           this._pollPausedByVisibility = false;
           this._pollBackoffStep = 0;
           if (!this._pollInFlight && this.pollTimerId === null) {
-            this.pollRunOnce(this._pollTargetRunId);
+            this.pollRunOnce(this._pollTargetRunId, Number(this._pollEpoch) || 0);
           }
         },
 
         stopPollingRun() {
+          this._pollEpoch = (Number(this._pollEpoch) || 0) + 1;
+          this._abortPollController();
           if (this.pollTimerId !== null) {
             clearTimeout(this.pollTimerId);
             this.pollTimerId = null;
           }
           this._detachPollVisibilityListener();
           this.isPollingRun = false;
+          this._pollInFlight = false;
           this._pollTargetRunId = null;
           this._pollBackoffStep = 0;
+          this._pollProgressFingerprint = null;
           this._pollPausedByVisibility = false;
         },
 
@@ -240,20 +284,27 @@ export function getNewbornClientHuntsJs() {
           const id = Number(runId);
           if (!Number.isInteger(id) || id <= 0) return;
           this.stopPollingRun();
+          const epoch = this._pollEpoch;
           this.isPollingRun = true;
           this._pollTargetRunId = id;
           this._pollBackoffStep = 0;
+          this._pollProgressFingerprint = Number(this.activeRun?.id) === id
+            ? this._buildRunProgressFingerprint(this.activeRun)
+            : null;
           this._pollPausedByVisibility = false;
           this._ensurePollVisibilityListener();
           if (this._isDocumentHidden()) {
             this._pollPausedByVisibility = true;
             return;
           }
-          this.pollRunOnce(id);
+          this.pollRunOnce(id, epoch);
         },
 
-        async pollRunOnce(runId) {
-          if (!this.isPollingRun || this._pollTargetRunId !== runId || this._pollInFlight) return;
+        async pollRunOnce(runId, expectedEpoch = null) {
+          const curEpoch = Number(this._pollEpoch) || 0;
+          if (this._pollEpoch === undefined) this._pollEpoch = curEpoch;
+          const epoch = expectedEpoch !== null ? expectedEpoch : curEpoch;
+          if (!this.isPollingRun || this._pollTargetRunId !== runId || epoch !== this._pollEpoch || this._pollInFlight) return;
           this._ensurePollVisibilityListener();
           if (this._isDocumentHidden()) {
             if (this.pollTimerId !== null) {
@@ -265,38 +316,53 @@ export function getNewbornClientHuntsJs() {
           }
           this._pollPausedByVisibility = false;
           this._pollInFlight = true;
+          this._abortPollController();
+          const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          this._pollAbortController = controller;
+          const isStale = () => epoch !== this._pollEpoch || !this.isPollingRun || this._pollTargetRunId !== runId;
           let keepPolling = false;
+          let completedRun = false;
           try {
-            const { data } = await this.apiJson('/api/newborn/runs/' + encodeURIComponent(runId) + '?lite=1');
+            const { data } = await this.apiJson(
+              '/api/newborn/runs/' + encodeURIComponent(runId) + '?lite=1',
+              controller ? { signal: controller.signal } : {}
+            );
+            if (isStale()) return;
             const run = data?.run || null;
             if (run) {
+              const nextFp = this._buildRunProgressFingerprint(run);
+              const prevFp = this._pollProgressFingerprint;
               this.activeRun = { ...(this.activeRun || {}), ...run };
               if (this.isRunActiveStatus(run.status)) {
+                if (prevFp !== null && nextFp !== prevFp) {
+                  this._pollBackoffStep = 0;
+                }
+                this._pollProgressFingerprint = nextFp;
                 keepPolling = true;
               } else {
+                completedRun = true;
                 this.stopPollingRun();
                 this.showRunCompleteBanner = true;
                 await Promise.all([this.loadOverviewAndRuns(), this.loadCandidates(false)]);
               }
             }
           } catch (err) {
-            if (err?.name === 'AbortError' || err?.aborted || err?.status === 404) {
+            if (isStale()) return;
+            if (err?.name === 'AbortError' || err?.aborted) {
+              if (!controller || !controller.signal.aborted) this.stopPollingRun();
+            } else if (err?.status === 404) {
               this.stopPollingRun();
             } else {
               keepPolling = true;
             }
           } finally {
-            this._pollInFlight = false;
-            if (keepPolling && this.isPollingRun && this._pollTargetRunId === runId) {
-              if (this._isDocumentHidden()) {
-                this._pollPausedByVisibility = true;
-              } else {
-                const delayMs = this._nextPollDelayMs();
-                this._pollBackoffStep = Math.min(2, (Number(this._pollBackoffStep) || 0) + 1);
-                this.pollTimerId = setTimeout(() => {
-                  this.pollTimerId = null;
-                  this.pollRunOnce(runId);
-                }, delayMs);
+            if (this._pollAbortController === controller) this._pollAbortController = null;
+            if (epoch === this._pollEpoch) {
+              this._pollInFlight = false;
+              if (keepPolling && this.isPollingRun && this._pollTargetRunId === runId) {
+                this._scheduleNextPoll(runId, epoch, true);
+              } else if (!keepPolling && !completedRun && this.isPollingRun && this._pollTargetRunId === runId) {
+                this.stopPollingRun();
               }
             }
           }
@@ -305,25 +371,35 @@ export function getNewbornClientHuntsJs() {
         async cancelActiveRun() {
           if (!this.activeRun?.id || this.cancellingRun) return;
           const runId = Number(this.activeRun.id);
+          if (this.isPollingRun && this._pollTargetRunId === runId) {
+            this._pollBackoffStep = 0;
+          }
           this.cancellingRun = true;
           try {
             const { data } = await this.apiJson('/api/newborn/runs/' + encodeURIComponent(runId) + '/cancel', {
               method: 'POST',
               body: JSON.stringify({})
             });
-            if (data?.run) {
-              this.activeRun = { ...this.activeRun, ...data.run };
-            } else if (data?.status || data?.cancel_requested_at) {
-              this.activeRun = {
-                ...this.activeRun,
-                ...(data.status ? { status: data.status } : {}),
-                ...(data.cancel_requested_at ? { cancel_requested_at: data.cancel_requested_at } : {})
-              };
-            }
-            if (!this.isRunActiveStatus(this.activeRun?.status)) {
-              this.stopPollingRun();
-              this.showRunCompleteBanner = true;
-              await this.loadOverviewAndRuns();
+            if (Number(this.activeRun?.id) === runId) {
+              if (data?.run) {
+                this.activeRun = { ...this.activeRun, ...data.run };
+              } else if (data?.status || data?.cancel_requested_at) {
+                this.activeRun = {
+                  ...this.activeRun,
+                  ...(data.status ? { status: data.status } : {}),
+                  ...(data.cancel_requested_at ? { cancel_requested_at: data.cancel_requested_at } : {})
+                };
+              }
+              if (!this.isRunActiveStatus(this.activeRun?.status)) {
+                this.stopPollingRun();
+                this.showRunCompleteBanner = true;
+                await this.loadOverviewAndRuns();
+              } else if (this.isPollingRun && this._pollTargetRunId === runId) {
+                this._pollBackoffStep = 0;
+                if (this.pollTimerId !== null && !this._isDocumentHidden()) {
+                  this._scheduleNextPoll(runId, Number(this._pollEpoch) || 0, false);
+                }
+              }
             }
             this.toast('Cancellation requested for Hunt #' + runId, 'info');
           } catch (err) {
