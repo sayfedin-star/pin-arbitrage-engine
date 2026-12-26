@@ -16,7 +16,7 @@ import {
   decryptSecret
 } from '../../lib/secret-crypto.mjs';
 import { AUTH_MAX_SHARDS_PER_COOKIE_BOUNDS, DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE, DEFAULT_WORKSPACE_ID, normalizeAuthMaxShardsPerCookie, parsePositiveWorkspaceId } from './settings-helpers.mjs';
-import { buildPoolCookieSource, toAuthTsMs } from './auth-session-sql.mjs';
+import { buildPoolCookieSource, toAuthIsoOrNull, toAuthTsMs } from './auth-session-sql.mjs';
 import {
   computeCookieFingerprint,
   orderPoolForShard,
@@ -86,6 +86,7 @@ function decryptPoolCookieRow(row, workspaceId = DEFAULT_WORKSPACE_ID, { env = n
     label: sanitizeCookieLabel(row.label),
     isEnabled: row.is_enabled !== false,
     cookieHealth: dec.decryptFailed ? 'decrypt_failed' : (['untested', 'valid', 'expired', 'decrypt_failed'].includes(rawHealth) ? rawHealth : 'untested'),
+    cookieCheckedAt: toAuthIsoOrNull(row.cookie_checked_at),
     authCooldownUntilMs: toAuthTsMs(row.auth_cooldown_until),
     rawCookie: dec.rawCookie,
     formattedCookie: dec.rawCookie ? formatPinterestCookie(dec.rawCookie) : '',
@@ -126,7 +127,7 @@ export function resolvePrimaryCookieFromPoolRows(rows, workspaceId = DEFAULT_WOR
   if (firstDecryptFail) return firstDecryptFail;
   return {
     id: null, cookieId: null, workspaceId: wid, label: '', isEnabled: false,
-    cookieHealth: 'missing', authCooldownUntilMs: 0, rawCookie: '', formattedCookie: '',
+    cookieHealth: 'missing', cookieCheckedAt: null, authCooldownUntilMs: 0, rawCookie: '', formattedCookie: '',
     hasCookie: false, decryptFailed: false, misconfigured: false, errorCode: null, source: 'none'
   };
 }

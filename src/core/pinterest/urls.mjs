@@ -26,13 +26,13 @@ export function buildPidgetsPinsInfoUrl(pinIds) {
 
 /** Canonical `widgets.pinterest.com/v3/pidgets/users/:username/pins/` endpoint URL builder. */
 export function buildPidgetsUserPinsUrl(username) {
-  const cleanUser = String(username ?? '').replace(/^@+/, '').trim().toLowerCase();
+  const cleanUser = String(username ?? '').trim().replace(/^@+/, '').trim().toLowerCase();
   return `${PINTEREST_ORIGINS.WIDGETS}/v3/pidgets/users/${encodeURIComponent(cleanUser)}/pins/`;
 }
 
 /** Canonical `widgets.pinterest.com/v3/pidgets/boards/:username/:slug/pins/` endpoint URL builder. */
 export function buildPidgetsBoardPinsUrl(username, boardSlug) {
-  const cleanUser = String(username ?? '').replace(/^@+/, '').trim().toLowerCase();
+  const cleanUser = String(username ?? '').trim().replace(/^@+/, '').trim().toLowerCase();
   const cleanSlug = String(boardSlug ?? '').trim();
   return `${PINTEREST_ORIGINS.WIDGETS}/v3/pidgets/boards/${encodeURIComponent(cleanUser)}/${encodeURIComponent(cleanSlug)}/pins/`;
 }

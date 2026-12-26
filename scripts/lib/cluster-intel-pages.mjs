@@ -115,12 +115,14 @@ export async function crawlSeedRelatedPages({
   let forceGuestFallback = !hasValidAuth;
   let circuitBreakerOpen = breakerOpenOnStart;
   let authCookieUnavailable = Boolean(!breakerOpenOnStart && usedAuthCookie && !hasValidAuth);
+  let seoAuthFailed = false;
+  let authRequiredFailed = false;
 
   if (!/^\d{10,30}$/.test(cleanPinId)) {
     return {
       engineMode: cleanEngineMode, enginesUsed, totalPagesFetched, candidatesMap,
       authoritativeCandidateCounts, utilitySnapshot, guidedSearchCapsulesMap,
-      circuitBreakerOpen: false, authCookieUnavailable: false
+      circuitBreakerOpen: false, authCookieUnavailable: false, seoAuthFailed: false, authRequiredFailed: false
     };
   }
 
@@ -128,7 +130,7 @@ export async function crawlSeedRelatedPages({
     return {
       engineMode: cleanEngineMode, enginesUsed, totalPagesFetched, candidatesMap,
       authoritativeCandidateCounts, utilitySnapshot, guidedSearchCapsulesMap,
-      circuitBreakerOpen, authCookieUnavailable
+      circuitBreakerOpen, authCookieUnavailable, seoAuthFailed, authRequiredFailed
     };
   }
 
@@ -170,7 +172,6 @@ export async function crawlSeedRelatedPages({
 
     let bookmark = null;
     let enginePages = 0;
-    let seoAuthFailed = false;
 
     for (let page = 1; page <= engineMaxPages; page++) {
       if (signal?.aborted) {
@@ -206,6 +207,9 @@ export async function crawlSeedRelatedPages({
           if (isSeoPure) seoAuthFailed = true;
         } else if (isSeoPure && (err?.authRequired || isSlotDegraded())) {
           seoAuthFailed = true;
+        } else if (useAuthHeaders && (err?.authRequired || isSlotDegraded())) {
+          authRequiredFailed = true;
+          forceGuestFallback = true;
         }
         console.error(`[-] Failed to fetch ${engineLabel} page ${page} for seed ${cleanPinId}: ${redactSecrets(err?.message || String(err))}`);
         break;
@@ -275,7 +279,7 @@ export async function crawlSeedRelatedPages({
     }
 
     if (enginePages > 0) enginesUsed.push(engineKey);
-    if (deferGuestFallback && (circuitBreakerOpen || authCookieUnavailable || (isSeoPure && seoAuthFailed)) && totalPagesFetched === 0) break;
+    if (deferGuestFallback && (circuitBreakerOpen || authCookieUnavailable || authRequiredFailed || (isSeoPure && seoAuthFailed)) && totalPagesFetched === 0) break;
     if (
       !deferGuestFallback &&
       isSeoPure &&
@@ -310,6 +314,8 @@ export async function crawlSeedRelatedPages({
     utilitySnapshot,
     guidedSearchCapsulesMap,
     circuitBreakerOpen,
-    authCookieUnavailable
+    authCookieUnavailable,
+    seoAuthFailed,
+    authRequiredFailed
   };
 }

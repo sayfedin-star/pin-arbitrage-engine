@@ -93,16 +93,17 @@ export function applyCookieSuccessTransition(state, {
   const now = toNowMs(nowMs);
   state.consecutive412Count = 0;
   state.consecutive429Count = 0;
-  const shouldPersistValid = Boolean(canPersistValid && !state.validatedPersisted);
+  const slotHealthyForValid = Boolean(canPersistValid && !state.expired && !state.degraded && state.isEnabled !== false);
+  const prevValidRefreshAtMs = Number(state.lastValidRefreshAtMs) || 0;
+  const shouldPersistValid = Boolean(slotHealthyForValid && !state.validatedPersisted);
   let shouldRefreshValid = false;
   if (shouldPersistValid) {
     state.validatedPersisted = true;
     state.lastValidRefreshAtMs = now;
-  } else if (canPersistValid && state.validatedPersisted && !state.expired && !state.degraded && state.isEnabled !== false) {
+  } else if (slotHealthyForValid && state.validatedPersisted) {
     const rawInterval = Number(validRefreshIntervalMs);
     const intervalMs = Number.isFinite(rawInterval) && rawInterval > 0 ? rawInterval : DEFAULT_VALID_REFRESH_INTERVAL_MS;
-    const lastRefreshMs = Number(state.lastValidRefreshAtMs) || 0;
-    if (lastRefreshMs <= 0 || (now - lastRefreshMs) >= intervalMs) {
+    if (prevValidRefreshAtMs <= 0 || (now - prevValidRefreshAtMs) >= intervalMs) {
       shouldRefreshValid = true;
       state.lastValidRefreshAtMs = now;
     }
@@ -110,7 +111,21 @@ export function applyCookieSuccessTransition(state, {
   if (trackTelemetry) state.pendingRequests = (Number(state.pendingRequests) || 0) + 1;
   const refFlushAt = lastFlushAt !== null && lastFlushAt !== undefined ? (Number(lastFlushAt) || 0) : (Number(state.lastFlushAt) || 0);
   const shouldFlushTelemetry = Boolean(trackTelemetry && (state.pendingRequests >= TELEMETRY_FLUSH_EVERY_REQUESTS || (now - refFlushAt) >= TELEMETRY_FLUSH_EVERY_MS));
-  return { shouldPersistValid, shouldRefreshValid, shouldFlushTelemetry };
+  return { shouldPersistValid, shouldRefreshValid, prevValidRefreshAtMs, shouldFlushTelemetry };
+}
+
+export function recordCookieValidRefreshResult(state, prevValidRefreshAtMs = 0, ref = null, { syncDbCheckedAt = true } = {}) {
+  if (!state || typeof state !== 'object') return;
+  if (ref && ref.ok === false && !ref.skipped) {
+    if (!state.expired && !state.degraded && state.isEnabled !== false) {
+      state.lastValidRefreshAtMs = Math.max(0, Number(prevValidRefreshAtMs) || 0);
+    }
+    return;
+  }
+  if (syncDbCheckedAt && ref?.ok && ref.cookieCheckedAt) {
+    const checkedMs = toAuthTsMs(ref.cookieCheckedAt);
+    if (checkedMs > 0) state.lastDbCheckedAtMs = Math.max(Number(state.lastDbCheckedAtMs) || 0, checkedMs);
+  }
 }
 
 export function applyCookieExpiredTransition(state, { reason = 'HTTP 401 session expired', degradedReason = null, nowMs = Date.now() } = {}) {

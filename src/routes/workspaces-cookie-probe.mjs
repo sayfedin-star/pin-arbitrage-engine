@@ -76,6 +76,7 @@ export async function defaultLivePinterestCookieProbe(rawCookie, options = {}) {
     });
     if (REDIRECT_STATUSES.has(res.status)) {
       await cancelResponseBody(res);
+      if (signal?.aborted) return buildAbortedProbeResult(signal.reason);
       const location = String(res.headers?.get?.('location') || '');
       if (/\/login\b|\/auth\b/i.test(location)) {
         return { valid: false, inconclusive: false, status: res.status, error: 'LOGIN_REDIRECT_SESSION_EXPIRED' };
@@ -84,11 +85,13 @@ export async function defaultLivePinterestCookieProbe(rawCookie, options = {}) {
     }
     if (res.status === 401 || res.status === 412) {
       await cancelResponseBody(res);
+      if (signal?.aborted) return buildAbortedProbeResult(signal.reason);
       const errCode = res.status === 401 ? 'HTTP_401_SESSION_EXPIRED' : 'HTTP_412_LOGIN_REQUIRED';
       return { valid: false, inconclusive: false, status: res.status, error: errCode };
     }
     if (!res.ok) {
       await cancelResponseBody(res);
+      if (signal?.aborted) return buildAbortedProbeResult(signal.reason);
       return { valid: false, inconclusive: true, status: res.status, error: `HTTP_${res.status}` };
     }
     const json = await readBoundedResponseJson(res, 1024 * 1024).catch(() => null);
@@ -128,7 +131,7 @@ export async function persistCookieProbeHealth(
     return {
       cookie: null,
       summary: null,
-      checkedAt: fallbackIso,
+      checkedAt: preserveHealth ? null : fallbackIso,
       guestOnlyDiscovery: false,
       cookieHealth: preserveHealth ? 'untested' : cookieHealth,
       zoneAGuard: buildZoneAGuardTelemetry([])
@@ -142,7 +145,9 @@ export async function persistCookieProbeHealth(
   return {
     cookie,
     summary,
-    checkedAt: cookie?.cookie_checked_at || summary?.cookie_checked_at || fallbackIso,
+    checkedAt: preserveHealth
+      ? (cookie?.cookie_checked_at ?? summary?.cookie_checked_at ?? null)
+      : (cookie?.cookie_checked_at || summary?.cookie_checked_at || fallbackIso),
     guestOnlyDiscovery: Boolean(summary?.guest_only_discovery === true),
     cookieHealth: cookie?.cookie_health || summary?.cookie_health || (preserveHealth ? 'untested' : cookieHealth),
     zoneAGuard: summary?.zone_a_guard || buildZoneAGuardTelemetry([])

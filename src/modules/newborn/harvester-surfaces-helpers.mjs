@@ -60,15 +60,29 @@ export function createZoneABurstRunner({ sql, router, wid, cookieSource = '', si
     }
 
     if (router?.poolSession && router.poolSession.size > 0) {
+      if (signal?.aborted) {
+        throw (signal.reason || new DOMException('The operation was aborted.', 'AbortError'));
+      }
       let sel = await router.poolSession.selectActiveCookie({ allowSleepWhenAllCooling: false, signal });
-      if (!sel.ok && sel.allCooling) sel = await router.poolSession.selectActiveCookie({ allowSleepWhenAllCooling: true, signal });
+      if (!sel.ok && sel.allCooling && !sel.aborted && !signal?.aborted) {
+        sel = await router.poolSession.selectActiveCookie({ allowSleepWhenAllCooling: true, signal });
+      }
+      if (sel.aborted || signal?.aborted) {
+        throw (signal?.reason || new DOMException('The operation was aborted.', 'AbortError'));
+      }
       if (!sel.ok) {
         const fbReason = sel.reason || 'auth_blocked';
         if (sel.degradedToGuest) markAuthDegraded(sel.reason || 'cookie_unhealthy');
         if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') surfaceDiagnostics.auth_guard_fallback = fbReason;
         return burstFn(makeGuestView(fbReason, sel.status || null));
       }
-      return await burstFn(router);
+      try {
+        return await burstFn(router);
+      } finally {
+        if (!router.canUseAuthSession && router.hasInitialAuthCookie && surfaceDiagnostics && typeof surfaceDiagnostics === 'object') {
+          surfaceDiagnostics.auth_degraded = true;
+        }
+      }
     }
 
     if (getSingleCookieCooldownMs() > Date.now()) {
@@ -116,6 +130,9 @@ export function createZoneABurstRunner({ sql, router, wid, cookieSource = '', si
         }
         throw err;
       } finally {
+        if (!router.canUseAuthSession && router.hasInitialAuthCookie && surfaceDiagnostics && typeof surfaceDiagnostics === 'object') {
+          surfaceDiagnostics.auth_degraded = true;
+        }
         if (!routerOwnsAuthHooks) await router?.flushTelemetry?.();
       }
     }, {

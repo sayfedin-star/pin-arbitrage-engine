@@ -32,6 +32,7 @@ import {
   evaluateCookieBeforeRequest,
   applyCookieRequestSentTransition,
   applyCookieSuccessTransition,
+  recordCookieValidRefreshResult,
   applyCookieFailureTransition,
   applyCookieExpiredTransition,
   recordCookieExpiryPersisted,
@@ -179,10 +180,7 @@ export function createWorkspacePinterestAuthHooks({
       });
       if (res.shouldPersistValid) await persistVaultCookieValidSql(sql, wid, cid);
       else if (res.shouldRefreshValid) {
-        const ref = await refreshVaultCookieCheckedAtSql(sql, wid, cid);
-        if (ref?.cookieCheckedAt && !hasCustomNowFn && nowMs === undefined) {
-          state.lastDbCheckedAtMs = Math.max(Number(state.lastDbCheckedAtMs) || 0, toAuthTsMs(ref.cookieCheckedAt));
-        }
+        recordCookieValidRefreshResult(state, res.prevValidRefreshAtMs, await refreshVaultCookieCheckedAtSql(sql, wid, cid), { syncDbCheckedAt: !hasCustomNowFn && nowMs === undefined });
       }
       if (res.shouldFlushTelemetry) await flushTelemetry();
     },

@@ -12,23 +12,26 @@ const RETRY_AFTER_MIN_MS = 5_000;
 const RETRY_AFTER_MAX_MS = 180_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 60_000;
 const EPOCH_MS_THRESHOLD = 1_000_000_000_000;
-const HTTP_STATUS_REASON_RE = /\b(?:HTTP\s+)?([45]\d{2})\b/i;
+const EXPLICIT_HTTP_STATUS_RE = /\bHTTP\s+(429|403|5\d{2})\b/i;
 const NON_RATE_LIMIT_REASON_RE = /\b(?:timeout|timed out|network failure|econnreset|econnrefused|etimedout|und_err_|socket|fetch failed)\b/i;
 
 function classifyTripReason(reason, explicitStatus = null, explicitIsRateLimit = null) {
-  if (typeof explicitIsRateLimit === 'boolean') {
-    const status = (typeof explicitStatus === 'number' && Number.isFinite(explicitStatus) && explicitStatus >= 0)
-      ? Math.trunc(explicitStatus)
-      : (explicitIsRateLimit ? 429 : 503);
-    return { status, isRateLimit: explicitIsRateLimit };
+  const numStatus = (typeof explicitStatus === 'number' && Number.isFinite(explicitStatus) && explicitStatus >= 0) ? Math.trunc(explicitStatus) : null;
+  if (typeof explicitIsRateLimit === 'boolean') return { status: numStatus ?? (explicitIsRateLimit ? 429 : 503), isRateLimit: explicitIsRateLimit };
+  if (numStatus !== null) {
+    if (numStatus === 429 || numStatus === 403) return { status: numStatus, isRateLimit: true };
+    if (numStatus === 0 || (numStatus >= 500 && numStatus <= 599)) return { status: numStatus, isRateLimit: false };
   }
   const text = String(reason || '');
-  const statusMatch = text.match(HTTP_STATUS_REASON_RE);
-  if (statusMatch) {
-    const code = Number(statusMatch[1]);
-    if (code >= 500 && code <= 599) return { status: code, isRateLimit: false };
-    if (code === 429 || code === 403) return { status: code, isRateLimit: true };
+  const httpMatch = text.match(EXPLICIT_HTTP_STATUS_RE);
+  if (httpMatch) {
+    const code = Number(httpMatch[1]);
+    return { status: code, isRateLimit: code === 429 || code === 403 };
   }
+  if (/\b429\b/.test(text)) return { status: 429, isRateLimit: true };
+  const m5xx = text.match(/\b(5\d{2})\b/);
+  if (m5xx) return { status: Number(m5xx[1]), isRateLimit: false };
+  if (/\b403\b/.test(text)) return { status: 403, isRateLimit: true };
   if (NON_RATE_LIMIT_REASON_RE.test(text)) return { status: 503, isRateLimit: false };
   return { status: 429, isRateLimit: true };
 }
@@ -91,7 +94,7 @@ class CircuitBreaker {
   _getOpenDeadline() { return this.openUntil > 0 ? this.openUntil : ((this.openedAt || 0) + this._getEffectiveTimeoutMs()); }
   _isStaleProbeCaller(probeToken) {
     if (probeToken === undefined) return false;
-    if (this.state === 'HALF_OPEN' && probeToken !== this._activeProbeToken) return true;
+    if (this.state === 'HALF_OPEN') return probeToken === null || probeToken !== this._activeProbeToken;
     return probeToken !== null && probeToken !== this._activeProbeToken;
   }
 
@@ -228,7 +231,7 @@ class CircuitBreaker {
   }
 
   releaseProbe(probeToken = undefined) {
-    if (probeToken !== undefined && probeToken !== this._activeProbeToken) return false;
+    if (probeToken !== undefined && (probeToken === null || probeToken !== this._activeProbeToken)) return false;
     const wasHalfOpen = this.state === 'HALF_OPEN' && this.probeInFlight;
     if (this.state === 'HALF_OPEN') this.probeInFlight = false;
     this.probeStartedAt = 0;
@@ -237,7 +240,7 @@ class CircuitBreaker {
   }
 
   recordSuccess(now = null, probeToken = undefined) {
-    if (this._isStaleProbeCaller(probeToken)) return false;
+    if (this._isStaleProbeCaller(probeToken) || (probeToken === null && this.state === 'OPEN')) return false;
     const ts = (typeof now === 'number' && Number.isFinite(now)) ? now : this._now();
     this.reset();
     this.lastSuccessTime = ts;

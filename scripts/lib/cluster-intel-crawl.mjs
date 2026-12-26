@@ -228,11 +228,12 @@ export async function crawlSeed(sql, seed, {
         const slotBreakerBlocked = Boolean(res?.circuitBreakerOpen || sel.slot?.circuitBreaker?.isOpen?.());
         const slotUnavailable = Boolean(res?.authCookieUnavailable || slotReady?.blocked);
         const slotBlocked = Boolean(slotState?.degraded || slotCooling || slotBreakerBlocked || slotUnavailable);
+        const seoAuthZero = Boolean((res?.seoAuthFailed || res?.authRequiredFailed) && res.totalPagesFetched === 0);
         const missedSeoAuth = (engineMode === 'seo_pure' || engineMode === 'both')
-          && slotBlocked
+          && (slotBlocked || Boolean(res?.seoAuthFailed))
           && poolSession.size > 1
           && !(Array.isArray(res.enginesUsed) && res.enginesUsed.includes('related_pin_feed'));
-        const shouldFailover = !signal?.aborted && slotBlocked && (res.totalPagesFetched === 0 || missedSeoAuth);
+        const shouldFailover = !signal?.aborted && (seoAuthZero || (slotBlocked && (res.totalPagesFetched === 0 || missedSeoAuth)));
         return {
           failover: shouldFailover,
           ...(slotBreakerBlocked ? { circuitBreakerOpen: true } : {}),

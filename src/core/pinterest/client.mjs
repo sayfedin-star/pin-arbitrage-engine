@@ -172,22 +172,41 @@ export async function pinterestFetch(url, options = {}) {
   const outgoingHeaders = sanitizeOutgoingHeaders(enforceCookieZoneHeaders(mergeHeadersCaseInsensitive({}, normalizeHeadersToPlainObject(incomingHeaders)), { zone: effectiveZone, cookie, url, method: restInit.method }));
   const hasAuthCookieHeader = Boolean(effectiveZone === 'AUTH_COOKIE' && Object.keys(outgoingHeaders).some((k) => k.toLowerCase() === 'cookie' && String(outgoingHeaders[k] || '').trim().length > 0));
   const defaultBreaker = resolvePinterestCircuitBreaker(url, { isAuth: hasAuthCookieHeader });
-  const hookBreaker = (circuitBreaker === undefined && hasAuthCookieHeader && typeof authHooks?.getCircuitBreaker === 'function')
-    ? authHooks.getCircuitBreaker()
-    : null;
+  const hookBreaker = (circuitBreaker === undefined && hasAuthCookieHeader && typeof authHooks?.getCircuitBreaker === 'function') ? authHooks.getCircuitBreaker() : null;
   const activeBreaker = !skipCircuitBreaker ? (circuitBreaker !== undefined ? circuitBreaker : (hookBreaker || defaultBreaker)) : null;
-  const externalAuthGuardBreaker = (!skipCircuitBreaker && circuitBreaker === undefined && hookBreaker && defaultBreaker && hookBreaker !== defaultBreaker)
-    ? defaultBreaker
-    : null;
+  const externalAuthGuardBreaker = (!skipCircuitBreaker && circuitBreaker === undefined && hookBreaker && defaultBreaker && hookBreaker !== defaultBreaker) ? defaultBreaker : null;
+  let [probeToken, preAcquiredProbe, probeSettled] = [undefined, false, false];
+  const acquireBreakerPermit = () => {
+    if (!activeBreaker) return;
+    if (typeof activeBreaker.tryAcquireExecution === 'function') {
+      const permit = activeBreaker.tryAcquireExecution();
+      if (!permit?.allowed) throw buildBreakerOpenError(activeBreaker);
+      probeToken = permit.probeToken;
+    } else if (!activeBreaker.canExecute()) throw buildBreakerOpenError(activeBreaker);
+  };
+  const releaseProbe = () => (probeToken !== undefined ? activeBreaker?.releaseProbe?.(probeToken) : activeBreaker?.releaseProbe?.());
+  const recordSuccess = () => (probeToken !== undefined ? activeBreaker?.recordSuccess?.(null, probeToken) : activeBreaker?.recordSuccess?.());
+  const recordStatusFail = (st, ra) => (probeToken !== undefined ? activeBreaker?.recordFailure?.(st, null, ra, probeToken) : activeBreaker?.recordFailure?.(st, null, ra));
+  const recordNetFail = (err) => (probeToken !== undefined ? activeBreaker?.recordFailure?.(null, { error: err, probeToken }) : activeBreaker?.recordFailure?.(null, err));
   const assertPreWireReady = () => {
     if (hasAuthCookieHeader && (authHooks || authState)) {
       const blocked = checkLocalAuthSlotBlock(authHooks, authState);
       if (blocked) throw new AuthCookieUnavailableError(undefined, blocked);
     }
     if (isBreakerBlockedPreWire(externalAuthGuardBreaker)) throw buildBreakerOpenError(externalAuthGuardBreaker);
+    if (preAcquiredProbe) {
+      if (activeBreaker?.isOpen?.()) throw buildBreakerOpenError(activeBreaker);
+      if (probeToken !== undefined) {
+        const snap = activeBreaker?.getState?.();
+        if (snap?.state === 'CLOSED') { preAcquiredProbe = false; probeToken = undefined; }
+        else if (snap && snap.probeToken !== probeToken) throw buildBreakerOpenError(activeBreaker);
+      }
+      return;
+    }
     if (isBreakerBlockedPreWire(activeBreaker)) throw buildBreakerOpenError(activeBreaker);
   };
   assertPreWireReady();
+  if (activeBreaker && (activeBreaker.state === 'OPEN' || activeBreaker.state === 'HALF_OPEN')) { acquireBreakerPermit(); preAcquiredProbe = true; }
   const aimdLane = aimdController?.resolveAimdLane ? aimdController.resolveAimdLane(url, hasAuthCookieHeader) : url;
 
   const execNetwork = async () => {
@@ -204,22 +223,8 @@ export async function pinterestFetch(url, options = {}) {
     else if (aimdLane === PINTEREST_HOSTS.WWW_AUTH && aimdController?.paceAuthRequest) await aimdController.paceAuthRequest(aimdLane, paceOpts);
     if (callerSignal?.aborted) throw callerSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
     assertPreWireReady();
-    let probeToken = undefined;
-    if (activeBreaker) {
-      if (typeof activeBreaker.tryAcquireExecution === 'function') {
-        const permit = activeBreaker.tryAcquireExecution();
-        if (!permit?.allowed) throw buildBreakerOpenError(activeBreaker);
-        probeToken = permit.probeToken;
-      } else if (!activeBreaker.canExecute()) {
-        throw buildBreakerOpenError(activeBreaker);
-      }
-    }
-    const releaseProbe = () => (probeToken !== undefined ? activeBreaker?.releaseProbe?.(probeToken) : activeBreaker?.releaseProbe?.());
-    const recordSuccess = () => (probeToken !== undefined ? activeBreaker?.recordSuccess?.(null, probeToken) : activeBreaker?.recordSuccess?.());
-    const recordStatusFail = (st, ra) => (probeToken !== undefined ? activeBreaker?.recordFailure?.(st, null, ra, probeToken) : activeBreaker?.recordFailure?.(st, null, ra));
-    const recordNetFail = (err) => (probeToken !== undefined ? activeBreaker?.recordFailure?.(null, { error: err, probeToken }) : activeBreaker?.recordFailure?.(null, err));
+    if (!preAcquiredProbe) acquireBreakerPermit();
 
-    let probeSettled = false;
     const { signal, cleanup } = buildTimeoutControl(effectiveTimeoutMs, callerSignal);
     try {
       const rawDispatcher = dispatcher !== undefined ? dispatcher : globalDefaultDispatcher;
@@ -268,12 +273,17 @@ export async function pinterestFetch(url, options = {}) {
         throw err;
       }
     } finally {
-      if (!probeSettled) releaseProbe();
+      if (!probeSettled) { probeSettled = true; releaseProbe(); }
       cleanup();
     }
   };
 
-  const res = aimdController ? await aimdController.run(aimdLane, execNetwork, callerSignal) : await execNetwork();
+  let res;
+  try {
+    res = aimdController ? await aimdController.run(aimdLane, execNetwork, callerSignal) : await execNetwork();
+  } finally {
+    if (preAcquiredProbe && !probeSettled) { probeSettled = true; releaseProbe(); }
+  }
   if (hasAuthCookieHeader && (authHooks || authState)) {
     await applyAuthHooksAfterResponse(res, { url, authHooks, authState, deferAuthSuccess: deferAuthSuccess === true });
   }

@@ -23,7 +23,7 @@ const RESERVED_PINTEREST_PROFILE_SLUGS = new Set([
 ]);
 
 export function extractUsernameFromProfileUrl(profileUrl, explicitUsername = '') {
-  const cleanExplicit = toSafePrimitiveString(explicitUsername).replace(/^@+/, '').trim().toLowerCase();
+  const cleanExplicit = toSafePrimitiveString(explicitUsername).trim().replace(/^@+/, '').trim().toLowerCase();
   if (cleanExplicit && !RESERVED_PINTEREST_PROFILE_SLUGS.has(cleanExplicit)) {
     return cleanExplicit;
   }
@@ -189,6 +189,22 @@ export function safeString(val) {
   return str.replace(/[\u0000\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').trim();
 }
 
+const METRIC_SUFFIX_MULTIPLIERS = Object.freeze(Object.assign(Object.create(null), {
+  k: 1_000,
+  m: 1_000_000,
+  b: 1_000_000_000
+}));
+const STRICT_SUFFIX_NUM_RE = /^\+?\d+(?:\.\d+)?$/;
+
+function finalizeCleanMetric(raw, cap, preserveCeiling) {
+  const rounded = Math.max(0, Math.round(raw));
+  if (preserveCeiling) {
+    if (rounded === MAX_METRIC_CAP || rounded === PINTEREST_CEILING_VALUE) return PINTEREST_CEILING_VALUE;
+    if (cap && rounded >= cap) return cap + 1;
+  }
+  return cap ? Math.min(cap, rounded) : rounded;
+}
+
 /**
  * Robust numeric parser with 10M+ ceiling protection and NaN immunity.
  *
@@ -205,12 +221,8 @@ export function parseCleanMetric(val, fallback = 0, options = {}) {
   if (Array.isArray(val) || typeof val === 'boolean') return fallback;
 
   if (typeof val === 'number') {
-    if (isNaN(val) || !isFinite(val)) return fallback;
-    const rounded = Math.max(0, Math.round(val));
-    if (preserveCeiling && (rounded === MAX_METRIC_CAP || rounded === PINTEREST_CEILING_VALUE)) {
-      return PINTEREST_CEILING_VALUE;
-    }
-    return cap ? Math.min(cap, rounded) : rounded;
+    if (!Number.isFinite(val)) return fallback;
+    return finalizeCleanMetric(val, cap, preserveCeiling);
   }
 
   if (typeof val === 'object') {
@@ -222,34 +234,21 @@ export function parseCleanMetric(val, fallback = 0, options = {}) {
   let s = toSafePrimitiveString(val).replace(/,/g, '').trim().toLowerCase();
   if (!s || s === 'nan' || s === 'infinity' || s === '-infinity') return fallback;
 
-  // Handle 10M+ ceiling notation
-  const hasTrailingPlus = s.endsWith('+');
-  if (hasTrailingPlus) {
+  if (s.endsWith('+')) {
     s = s.slice(0, -1).trim();
+    if (!s) return fallback;
   }
 
-  if (s.endsWith('m')) {
-    const num = parseFloat(s.slice(0, -1));
-    if (isNaN(num) || !isFinite(num)) return fallback;
-    const computed = Math.max(0, Math.round(num * 1000000));
-    if (preserveCeiling && computed === MAX_METRIC_CAP) {
-      return PINTEREST_CEILING_VALUE;
-    }
-    return cap ? Math.min(cap, computed) : computed;
-  }
-
-  if (s.endsWith('k')) {
-    const num = parseFloat(s.slice(0, -1));
-    if (isNaN(num) || !isFinite(num)) return fallback;
-    const computed = Math.max(0, Math.round(num * 1000));
-    return cap ? Math.min(cap, computed) : computed;
+  const mult = METRIC_SUFFIX_MULTIPLIERS[s[s.length - 1]];
+  if (mult) {
+    const prefix = s.slice(0, -1).trim();
+    if (!STRICT_SUFFIX_NUM_RE.test(prefix)) return fallback;
+    const num = Number(prefix);
+    if (!Number.isFinite(num)) return fallback;
+    return finalizeCleanMetric(num * mult, cap, preserveCeiling);
   }
 
   const num = Number(s);
-  if (isNaN(num) || !isFinite(num)) return fallback;
-  const rounded = Math.max(0, Math.round(num));
-  if (preserveCeiling && (rounded === PINTEREST_CEILING_VALUE || rounded === MAX_METRIC_CAP)) {
-    return PINTEREST_CEILING_VALUE;
-  }
-  return cap ? Math.min(cap, rounded) : rounded;
+  if (!Number.isFinite(num)) return fallback;
+  return finalizeCleanMetric(num, cap, preserveCeiling);
 }

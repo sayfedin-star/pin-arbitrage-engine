@@ -34,6 +34,7 @@ import {
   parseCleanMetric,
   sanitizeHexColor
 } from './pin-metrics.mjs';
+import { classifyPidgetsOpenBreaker } from './pin-pidgets-cooldown.mjs';
 import { parseOptionalPidgetsMetric } from './pin-pidgets-parser.mjs';
 import {
   buildPidgetsBoardPinsUrl,
@@ -174,14 +175,12 @@ function resolvePidgets429RetryAfter(res, breaker) {
 
 function buildPidgetsErr(err, extra = {}, breaker = null) {
   const isBreakerOpen = err?.code === 'CIRCUIT_BREAKER_OPEN' || err?.name === 'CircuitBreakerOpenError';
-  const isRateLimitedBreaker = isBreakerOpen && err?.isRateLimited !== false;
-  const retryAfter = isRateLimitedBreaker
-    ? (parseRetryAfterSeconds(err?.retryAfterSeconds ?? err?.remainingSeconds ?? err?.retryAfter ?? err?.retry_after, null) ?? resolveBreakerRetryAfterSec(breaker))
-    : null;
+  const cb = isBreakerOpen ? classifyPidgetsOpenBreaker(breaker, err) : null;
+  const retryAfter = cb?.isRateLimited ? cb.retryAfter : null;
   return {
     ok: false,
-    status: isBreakerOpen ? (isRateLimitedBreaker ? 429 : (Number(err?.status) || 503)) : (Number(err?.status) || 0),
-    rate_limited: isRateLimitedBreaker,
+    status: cb ? cb.status : (Number(err?.status) || 0),
+    rate_limited: Boolean(cb?.isRateLimited),
     ...(retryAfter !== null ? { retryAfter } : {}),
     error: err.message,
     pins: [],
@@ -194,7 +193,7 @@ function buildPidgetsErr(err, extra = {}, breaker = null) {
  * Creator Visual Stream + Zero-Extra-Call RSS `<pubDate>` & `<title>` Fusion.
  */
 export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
-  const cleanUsername = String(username || '').replace(/^@/, '').trim().toLowerCase();
+  const cleanUsername = String(username || '').trim().replace(/^@+/, '').trim().toLowerCase();
   if (!cleanUsername) {
     return { ok: false, error: 'invalid_username', status: 400, rss_status: 0, breaker_host: 'pidgets', pins: [], count: 0 };
   }
@@ -229,30 +228,25 @@ export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
   const pidgetsOk = pidgetsResult.status === 'fulfilled' && pidgetsResult.value.ok === true;
   const isPidgetsBreakerReject = pidgetsResult.status === 'rejected' &&
     (pidgetsResult.reason?.code === 'CIRCUIT_BREAKER_OPEN' || pidgetsResult.reason?.name === 'CircuitBreakerOpenError');
-  const isPidgetsRateLimitBreakerReject = isPidgetsBreakerReject && pidgetsResult.reason?.isRateLimited !== false;
+  const pidgetsCb = isPidgetsBreakerReject ? classifyPidgetsOpenBreaker(pidgetsBreaker, pidgetsResult.reason) : null;
   const pidgetsStatus = pidgetsResult.status === 'fulfilled'
     ? Number(pidgetsResult.value?.status || 0)
-    : (isPidgetsBreakerReject
-      ? (isPidgetsRateLimitBreakerReject ? 429 : (Number(pidgetsResult.reason?.status) || 503))
-      : Number(pidgetsResult.reason?.status || 0));
+    : (pidgetsCb ? pidgetsCb.status : Number(pidgetsResult.reason?.status || 0));
   const rssOk = rssResult.status === 'fulfilled' && rssResult.value.ok === true;
+  const isRssBreakerReject = rssResult.status === 'rejected' &&
+    (rssResult.reason?.code === 'CIRCUIT_BREAKER_OPEN' || rssResult.reason?.name === 'CircuitBreakerOpenError');
   const rssStatus = rssResult.status === 'fulfilled'
     ? Number(rssResult.value?.status || 0)
-    : (rssResult.reason?.code === 'CIRCUIT_BREAKER_OPEN' ? (rssResult.reason?.isRateLimited === false ? (Number(rssResult.reason?.status) || 503) : 429) : Number(rssResult.reason?.status || 0));
+    : (isRssBreakerReject ? classifyPidgetsOpenBreaker(null, rssResult.reason).status : Number(rssResult.reason?.status || 0));
 
   if (!pidgetsOk) {
     const errMsg = pidgetsResult.status === 'rejected'
       ? (pidgetsResult.reason?.message || 'pidgets_failed')
       : `HTTP ${pidgetsStatus || 0}`;
-    const isRateLimited = pidgetsStatus === 429 || isPidgetsRateLimitBreakerReject;
+    const isRateLimited = pidgetsCb ? pidgetsCb.isRateLimited : pidgetsStatus === 429;
     const retryAfter = pidgetsResult.status === 'fulfilled'
       ? (pidgetsResult.value?.retryAfter ?? (isRateLimited ? resolveBreakerRetryAfterSec(pidgetsBreaker) : null))
-      : (isRateLimited
-        ? (parseRetryAfterSeconds(
-          pidgetsResult.reason?.retryAfterSeconds ?? pidgetsResult.reason?.remainingSeconds ?? pidgetsResult.reason?.retryAfter ?? pidgetsResult.reason?.retry_after,
-          null
-        ) ?? resolveBreakerRetryAfterSec(pidgetsBreaker))
-        : null);
+      : (pidgetsCb?.isRateLimited ? pidgetsCb.retryAfter : null);
     return {
       ok: false, error: errMsg, status: pidgetsStatus || 0, rate_limited: isRateLimited,
       ...(retryAfter !== null ? { retryAfter } : {}),
@@ -298,7 +292,7 @@ function collectUniqueFormattedPidgetsPins(rawPins, username, rssData = null, bo
  * Zero-cookie Board Pidgets Stream (`widgets.pinterest.com/v3/pidgets/boards/{user}/{slug}/pins/`).
  */
 export async function fetchBoardPinsPidgets(username, boardSlug, options = {}) {
-  const cleanUser = String(username || '').replace(/^@/, '').trim().toLowerCase();
+  const cleanUser = String(username || '').trim().replace(/^@+/, '').trim().toLowerCase();
   const cleanSlug = normalizeBoardSlug(boardSlug, cleanUser);
   if (!cleanUser || !cleanSlug) {
     return { ok: false, error: 'invalid_board_params', pins: [], board: null, total: 0 };

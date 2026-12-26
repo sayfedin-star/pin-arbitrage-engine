@@ -270,7 +270,6 @@ export async function updateWorkspaceCookieProbeHealthSql(sql, wid, cookieId, {
     ? await sql`
         UPDATE workspace_cookie_pool
         SET cookie_health = COALESCE(NULLIF(cookie_health, ''), 'untested'),
-            cookie_checked_at = NOW(),
             cookie_last_error = ${safeErr},
             updated_at = NOW()
         WHERE id = ${cid} AND workspace_id = ${wid}
