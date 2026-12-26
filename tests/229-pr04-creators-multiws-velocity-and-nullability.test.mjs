@@ -33,11 +33,14 @@ import { bulkEnrollTrackedPins } from '../src/modules/creators/tracked-pins-serv
 import { listCreatorTrackedPins } from '../src/modules/creators/tracked-pins-repo-sql.mjs';
 import { getCompetitorBoards } from '../src/modules/creators/boards-read-and-detail.mjs';
 import { getTopDestinationUrlPins } from '../src/modules/creators/creator-top-url-pins.mjs';
+import { formatTopUrlsResponse } from '../src/modules/creators/creator-top-urls-format.mjs';
 import { fetchCreatorPinsFacetsAndTotals } from '../src/modules/creators/creator-pins-list-facets.mjs';
 import { queryCreatorPinsListRows } from '../src/modules/creators/creator-pins-list-sql.mjs';
 import { listCompetitorAccountPins } from '../src/modules/creators/creator-pins-list.mjs';
 import { getTopDestinationUrls } from '../src/modules/creators/creator-top-urls.mjs';
 import { queryBoardPinKpis } from '../src/routes/creators-board-pins-helpers.mjs';
+import { renderCreatorsProfileUrls } from '../src/ui/dashboard/creators-profile-boards.mjs';
+import { renderCreatorPreviewState } from '../src/ui/dashboard/dashboard-creator-modals.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';
 
 const BASE_PINS_LIST_CTX = {
@@ -427,5 +430,55 @@ describe('229.4 RFC-3 Creator SQL NULL vs 0 Preservation (List SQL Narrow/Wide &
 
     const rawCtePart = urlQuery.slice(0, urlQuery.indexOf('direct_creator_pins AS'));
     assert.doesNotMatch(rawCtePart, /ump\.daily_save_velocity|ump\.delta_saves_24h/i, 'Raw pin CTEs must not carry unused global ump velocity/delta');
+  });
+
+  it('remediates PR-04 Wave 3 nullability findings across top-url-pins, top-urls-format, UI saves/repins guards, and minVelNum SQL', async () => {
+    // 1. creator-top-url-pins preserves null save_count & repin_count (never coerces null -> 0)
+    const topUrlPinsSql = createMockSql((q) => {
+      if (/FROM\s+competitor_profiles/i.test(q)) {
+        return [{ id: 55, username: 'alpha_chef', website_url: 'https://alphachef.example.com', has_full_sweep: true, metadata: {} }];
+      }
+      if (/FROM\s+gated_paged\s+p/i.test(q)) {
+        return [
+          { pin_id: '900000001001', title: 'Unhydrated Pin', clean_domain: 'alphachef.example.com', save_count: null, repin_count: null, delta_saves_24h: null, daily_save_velocity: null, total_count: 3 },
+          { pin_id: '900000001002', title: 'Zero Hydrated Pin', clean_domain: 'alphachef.example.com', save_count: 0, repin_count: 0, delta_saves_24h: 0, daily_save_velocity: 0, total_count: 3 },
+          { pin_id: '900000001003', title: 'Positive Pin', clean_domain: 'alphachef.example.com', save_count: '42', repin_count: '7', delta_saves_24h: '5', daily_save_velocity: '5', total_count: 3 }
+        ];
+      }
+      return [];
+    });
+    const drillRes = await getTopDestinationUrlPins(topUrlPinsSql, 55, { workspaceId: 2, slug: '/pasta', hasFullSweep: true });
+    assert.deepEqual(drillRes.pins.map((p) => [p.save_count, p.repin_count, p.velocity_24h]), [[null, null, null], [0, 0, 0], [42, 7, 5]]);
+
+    // 2. creator-top-urls-format preserves null avg_saves & velocity_24h (while keeping genuine 0)
+    const formattedUrls = formatTopUrlsResponse({
+      rows: [
+        { total_count: 4, clean_slug: '/unhydrated', domain: 'alphachef.example.com', pin_count: 2, total_saves: 0, avg_saves: null, velocity_24h: null },
+        { total_count: 4, clean_slug: '/zero', domain: 'alphachef.example.com', pin_count: 2, total_saves: 0, avg_saves: 0, velocity_24h: 0 },
+        { total_count: 4, clean_slug: '/measured', domain: 'alphachef.example.com', pin_count: 2, total_saves: 256, avg_saves: '128', velocity_24h: '4.5' },
+        { total_count: 4, clean_slug: '/empty', domain: 'alphachef.example.com', pin_count: 1, total_saves: 0, avg_saves: '', velocity_24h: '' }
+      ],
+      dossierDomainSet: new Set(), primaryDomain: 'alphachef.example.com', verifiedDomains: ['alphachef.example.com'],
+      includeCuratorsInQuery: false, activeScope: 'official', pNum: 1, pLim: 10
+    });
+    assert.deepEqual(formattedUrls.urls.map((u) => [u.avg_saves, u.velocity_24h]), [[null, null], [0, 0], [128, 4.5], [null, null]]);
+
+    // 3. UI null guards in creators-profile-boards & dashboard-creator-modals prevent '— saves' / '— repins'
+    const urlsUiHtml = renderCreatorsProfileUrls();
+    assert.equal(urlsUiHtml.includes("x-text=\"formatNumber(up.save_count) + ' saves'\""), false);
+    assert.equal(urlsUiHtml.includes("x-text=\"formatNumber(up.repin_count) + ' repins'\""), false);
+    assert.ok(urlsUiHtml.includes("up.save_count != null ? (formatNumber(up.save_count) + ' saves') : '—'"));
+    assert.ok(urlsUiHtml.includes("up.repin_count != null ? (formatNumber(up.repin_count) + ' repins') : '—'"));
+    const previewHtml = renderCreatorPreviewState();
+    assert.equal(previewHtml.includes("x-text=\"formatNumber(p.saves ?? p.save_count) + ' saves'\""), false);
+    assert.ok(previewHtml.includes("(p.saves ?? p.save_count) != null ? (formatNumber(p.saves ?? p.save_count) + ' saves') : '—'"));
+
+    // 4. creator-pins-list-sql minVelNum rejects Day-1 / deleted NULL velocity even when minVelNum=0
+    const velFilterSql = createMockSql(() => []);
+    await queryCreatorPinsListRows(velFilterSql, { ...BASE_PINS_LIST_CTX, minVelNum: 0 });
+    const velQ = velFilterSql.calls[0]?.sql || '';
+    assert.match(velQ, /pvg\.pin_id\s+IS\s+NOT\s+NULL\s+AND\s+NOT\s+e\.is_deleted\s+AND\s+COALESCE\s*\(\s*pvg\.ws_delta_saves_24h::double\s+precision\s*,\s*pvg\.ws_daily_save_velocity\s*\)\s+IS\s+NOT\s+NULL/i);
+    assert.match(velQ, /CASE\s+WHEN\s+COALESCE\s*\(\s*pvg\.has_save_ceiling\s*,\s*FALSE\s*\)\s+THEN\s+0::double\s+precision\s+ELSE\s+COALESCE\s*\(\s*pvg\.ws_delta_saves_24h::double\s+precision\s*,\s*pvg\.ws_daily_save_velocity\s*\)\s+END\s*\)\s*>=\s*\$\d+::double\s+precision/i);
+    assert.doesNotMatch(velQ, /COALESCE\s*\(\s*CASE\s+WHEN\s+e\.is_deleted\s+OR\s+pvg\.pin_id\s+IS\s+NULL[\s\S]*?,\s*0\s*\)\s*>=\s*\$\d+::double\s+precision/i);
   });
 });

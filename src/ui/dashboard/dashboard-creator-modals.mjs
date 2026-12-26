@@ -120,7 +120,7 @@ export function renderCreatorPreviewState() {
                         <div class="relative w-full aspect-[2/3] bg-slate-100 dark:bg-slate-950 overflow-hidden">
                           <img :src="safeImg(resolveHdImageUrl(p.image_hd_url || p.image_large_url || p.image_url))" :alt="decodeText(p.title || 'Pin')" loading="lazy" class="w-full h-full object-cover" @error="window.handlePinImgError && window.handlePinImgError($el)" />
                           <div class="absolute bottom-0 inset-x-0 bg-gradient-to-t from-slate-950/85 to-transparent p-2 flex items-center justify-between text-[10px] pae-num text-white">
-                            <span class="font-semibold" x-text="formatNumber(p.saves ?? p.save_count) + ' saves'"></span>
+                            <span class="font-semibold" x-text="(p.saves ?? p.save_count) != null ? (formatNumber(p.saves ?? p.save_count) + ' saves') : '—'"></span>
                             <template x-if="p.created_at_pinterest || p.created_at"><span x-text="formatUniversalAge(p.created_at_pinterest || p.created_at)"></span></template>
                           </div>
                         </div>

@@ -43,8 +43,12 @@ import {
 import { searchMultiEntityAutocomplete } from '../src/modules/search/autocomplete-service.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
+import { getDomainsStudioHubPinsKeywordsHtml } from '../src/ui/domains/domains-studio-hub-pins-keywords.mjs';
+import { getDomainsStudioHubArticlesHtml } from '../src/ui/domains/domains-studio-hub-articles.mjs';
+import { getPinDetailsOverviewHtml } from '../src/ui/pin-details/view-overview.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';
 import { instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
+import { makePinDossierRig } from './helpers/phase4-pin-dossier-ui-tests.mjs';
 
 describe('228.1 RFC-3 Hydration Invariants & Strict 7d Rolling Gains SSOT', () => {
   it('enforces is_hydrated === (saves !== null), suppresses unhydrated repin leaks, and strips hydration_attempted_utc on hydration', async () => {
@@ -210,46 +214,13 @@ describe('228.2 Domain Dossier Multi-WS gains_7d Isolation, NULL Preservation & 
     });
 
     const nullDossier = await getDomainDeepDossier(unhydratedSql, 'nullcheck.com', { workspaceId: 2, fastPath: true });
-    assert.deepEqual(
-      [
-        nullDossier.summary.avg_saves,
-        nullDossier.summary.total_daily_velocity,
-        nullDossier.summary.total_delta_saves_24h,
-        nullDossier.summary.total_gains_7d
-      ],
-      [null, null, null, null]
-    );
+    assert.deepEqual([nullDossier.summary.avg_saves, nullDossier.summary.total_daily_velocity, nullDossier.summary.total_delta_saves_24h, nullDossier.summary.total_gains_7d], [null, null, null, null]);
     for (const p of nullDossier.ranked_pins) {
-      assert.deepEqual(
-        [p.saves, p.raw_saves, p.is_hydrated, p.velocity, p.delta_saves_24h, p.delta_repins_24h, p.gains_7d],
-        [null, null, false, null, null, null, null]
-      );
+      assert.deepEqual([p.saves, p.raw_saves, p.is_hydrated, p.velocity, p.delta_saves_24h, p.delta_repins_24h, p.gains_7d], [null, null, false, null, null, null, null]);
     }
-    assert.deepEqual(
-      [nullDossier.accounts[0].daily_velocity, nullDossier.accounts[0].gains_7d],
-      [null, null]
-    );
-    assert.deepEqual(
-      [
-        nullDossier.money_urls[0].daily_velocity,
-        nullDossier.money_urls[0].delta_saves_24h,
-        nullDossier.money_urls[0].delta_repins_24h,
-        nullDossier.money_urls[0].gains_7d,
-        nullDossier.money_urls[0].pins,
-        nullDossier.money_urls[0].pin_ids.length
-      ],
-      [null, null, null, null, undefined, 2]
-    );
-    assert.deepEqual(
-      [
-        nullDossier.keyword_monopoly[0].daily_velocity,
-        nullDossier.keyword_monopoly[0].delta_saves_24h,
-        nullDossier.keyword_monopoly[0].gains_7d,
-        nullDossier.keyword_monopoly[0].slots,
-        nullDossier.keyword_monopoly[0].slot_refs.length
-      ],
-      [null, null, null, undefined, 2]
-    );
+    assert.deepEqual([nullDossier.accounts[0].daily_velocity, nullDossier.accounts[0].gains_7d], [null, null]);
+    assert.deepEqual([nullDossier.money_urls[0].daily_velocity, nullDossier.money_urls[0].delta_saves_24h, nullDossier.money_urls[0].delta_repins_24h, nullDossier.money_urls[0].gains_7d, nullDossier.money_urls[0].pins, nullDossier.money_urls[0].pin_ids.length], [null, null, null, null, undefined, 2]);
+    assert.deepEqual([nullDossier.keyword_monopoly[0].daily_velocity, nullDossier.keyword_monopoly[0].delta_saves_24h, nullDossier.keyword_monopoly[0].gains_7d, nullDossier.keyword_monopoly[0].slots, nullDossier.keyword_monopoly[0].slot_refs.length], [null, null, null, undefined, 2]);
 
     // B. Mixed measured-zero + unhydrated pins: measured 0 survives across summary, accounts, money_urls, keyword_monopoly
     const mixedSql = createMockSql((q) => {
@@ -273,24 +244,10 @@ describe('228.2 Domain Dossier Multi-WS gains_7d Isolation, NULL Preservation & 
     });
 
     const mixedDossier = await getDomainDeepDossier(mixedSql, 'mixedsite.com', { workspaceId: 2, fastPath: true });
-    assert.deepEqual(
-      [
-        mixedDossier.summary.avg_saves,
-        mixedDossier.summary.total_daily_velocity,
-        mixedDossier.summary.total_delta_saves_24h,
-        mixedDossier.summary.total_gains_7d
-      ],
-      [0, 0, 0, 0]
-    );
+    assert.deepEqual([mixedDossier.summary.avg_saves, mixedDossier.summary.total_daily_velocity, mixedDossier.summary.total_delta_saves_24h, mixedDossier.summary.total_gains_7d], [0, 0, 0, 0]);
     assert.deepEqual([mixedDossier.accounts[0].daily_velocity, mixedDossier.accounts[0].gains_7d], [0, 0]);
-    assert.deepEqual(
-      [mixedDossier.money_urls[0].daily_velocity, mixedDossier.money_urls[0].delta_saves_24h, mixedDossier.money_urls[0].delta_repins_24h, mixedDossier.money_urls[0].gains_7d],
-      [0, 0, 0, 0]
-    );
-    assert.deepEqual(
-      [mixedDossier.keyword_monopoly[0].daily_velocity, mixedDossier.keyword_monopoly[0].delta_saves_24h, mixedDossier.keyword_monopoly[0].gains_7d],
-      [0, 0, 0]
-    );
+    assert.deepEqual([mixedDossier.money_urls[0].daily_velocity, mixedDossier.money_urls[0].delta_saves_24h, mixedDossier.money_urls[0].delta_repins_24h, mixedDossier.money_urls[0].gains_7d], [0, 0, 0, 0]);
+    assert.deepEqual([mixedDossier.keyword_monopoly[0].daily_velocity, mixedDossier.keyword_monopoly[0].delta_saves_24h, mixedDossier.keyword_monopoly[0].gains_7d], [0, 0, 0]);
     assert.equal(Buffer.byteLength(JSON.stringify(mixedDossier), 'utf8') < 65 * 1024, true);
 
     // Visual DNA split module exports work directly and consolidateDomainPins merges null -> measured cleanly
@@ -346,6 +303,18 @@ describe('228.2 Domain Dossier Multi-WS gains_7d Isolation, NULL Preservation & 
     assert.deepEqual(Array.from(app.filteredDossierPins(), (p) => p.pin_id), ['p_pos', 'p_zero', 'p_null']);
     assert.equal(app.filteredDossierArticles()[0].clean_slug, '/zero', 'Measured 0 gains_7d article must sort ahead of both explicit-null and derived-null articles');
     assert.deepEqual(Array.from(app.filteredDossierKeywords(), (k) => k.keyword_name), ['kw-zero', 'kw-null']);
+
+    // Domain Dossier UI null guards: never emit literal "— saves" or "— saves (0%)" on null saves
+    const pinsKwHtml = getDomainsStudioHubPinsKeywordsHtml();
+    const articlesHtml = getDomainsStudioHubArticlesHtml();
+    assert.equal(pinsKwHtml.includes("x-text=\"formatNumber(p.saves) + ' saves'\""), false);
+    assert.equal(pinsKwHtml.includes("x-text=\"formatNumber(kw.top_slot_attribution.saves) + ' saves"), false);
+    assert.ok(pinsKwHtml.includes("p.saves != null ? (formatNumber(p.saves) + ' saves') : '—'"));
+    assert.ok(pinsKwHtml.includes("kw.top_slot_attribution.saves != null ? (formatNumber(kw.top_slot_attribution.saves) + ' saves (' + formatNon100Pct(kw.top_slot_share_pct, kw.top_slot_attribution.saves, kw.total_saves) + ')') : '—'"));
+    assert.equal(articlesHtml.includes("x-text=\"formatNumber(p.saves) + ' saves'\""), false);
+    assert.equal(articlesHtml.includes("x-text=\"formatNumber(art.total_saves) + ' saves'\""), false);
+    assert.ok(articlesHtml.includes("p.saves != null ? (formatNumber(p.saves) + ' saves') : '—'"));
+    assert.ok(articlesHtml.includes("art.total_saves != null ? (formatNumber(art.total_saves) + ' saves') : '—'"));
   });
 });
 
@@ -420,6 +389,37 @@ describe('228.3 Pin Dossier Nullable Engagement Counts, Pulse repin_count & Auto
       ]
     });
     assert.equal(stale7d.creative.gains_7d, null);
+
+    // Pin Dossier UI engagement null-honesty & chart hover/aria save_count null guards
+    const pinRig = makePinDossierRig('228200000001');
+    const pinApp = pinRig.appInstance;
+    pinApp._applyDossierData(unhydratedNull);
+    assert.deepEqual([pinApp.totalComments(), pinApp.totalShares(), pinApp.totalReactions(), pinApp.totalEngagementScore()], [null, null, null, null]);
+    assert.equal(pinApp.formatNumber(pinApp.totalEngagementScore()), '—');
+    assert.equal(pinApp.formatEngagementBreakdown(), '—');
+
+    // Unhydrated pin carrying a DB-default-0 snapshot row still renders null / '—'
+    pinApp._applyDossierData({
+      ...unhydratedNull,
+      trajectory: { daily_rows: [{ snapshot_date: '2026-12-08', save_count: null, comment_count: 0, share_count: 0, reaction_count: 0 }] }
+    });
+    assert.deepEqual([pinApp.totalComments(), pinApp.totalShares(), pinApp.totalReactions(), pinApp.totalEngagementScore()], [null, null, null, null]);
+    assert.equal(pinApp.formatEngagementBreakdown(), '—');
+
+    // Hydrated genuine-zero pin preserves 0 & full breakdown; partial measured sums measured counts only
+    pinApp._applyDossierData(hydratedZeros);
+    assert.deepEqual([pinApp.totalComments(), pinApp.totalShares(), pinApp.totalReactions(), pinApp.totalEngagementScore()], [0, 0, 0, 0]);
+    assert.equal(pinApp.formatEngagementBreakdown(), '0 reactions · 0 comments · 0 shares');
+    pinApp._applyDossierData({ success: true, pin_id: '228200000005', creative: { is_hydrated: true, save_count: 10, reaction_count: 5, comment_count: null, share_count: 2 }, trajectory: { daily_rows: [] } });
+    assert.deepEqual([pinApp.totalReactions(), pinApp.totalComments(), pinApp.totalShares(), pinApp.totalEngagementScore()], [5, null, 2, 7]);
+    assert.equal(pinApp.formatEngagementBreakdown(), '5 reactions · 2 shares');
+
+    const overviewHtml = getPinDetailsOverviewHtml();
+    assert.ok(overviewHtml.includes('x-text="formatEngagementBreakdown()"'));
+    assert.equal(overviewHtml.includes("formatNumber(hoveredChartPoint.snapshot?.save_count) + ' saves'"), false);
+    assert.equal(overviewHtml.includes("formatNumber(pt.snapshot?.save_count) + ' saves"), false);
+    assert.ok(overviewHtml.includes("hoveredChartPoint.snapshot?.save_count != null ? (formatNumber(hoveredChartPoint.snapshot.save_count) + ' saves') : '—'"));
+    assert.ok(overviewHtml.includes("pt.snapshot?.save_count != null ? (formatNumber(pt.snapshot.save_count) + ' saves') : '—'"));
   });
 
   it('preserves null repin_count in Pulse service and workspace-anchors live_domains + nullable save_count in Autocomplete SQL', async () => {

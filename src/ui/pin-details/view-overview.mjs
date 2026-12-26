@@ -287,11 +287,7 @@ export function getPinDetailsOverviewHtml() {
             <div class="pae-th text-[10.5px]">Total Engagement</div>
             <div class="mt-2 min-w-0">
               <div class="text-2xl font-bold pae-num pae-text truncate" x-text="formatNumber(totalEngagementScore())"></div>
-              <div class="text-[10.5px] pae-muted pae-num mt-1 leading-snug">
-                <span x-text="formatNumber(totalReactions())"></span> reactions ·
-                <span x-text="formatNumber(totalComments())"></span> comments ·
-                <span x-text="formatNumber(totalShares())"></span> shares
-              </div>
+              <div class="text-[10.5px] pae-muted pae-num mt-1 leading-snug" x-text="formatEngagementBreakdown()"></div>
             </div>
           </div>
         </div>
@@ -339,7 +335,7 @@ export function getPinDetailsOverviewHtml() {
               </svg>
               <div class="absolute inset-0 pointer-events-none">
                 <template x-for="(pt, idx) in computeChartPoints()" :key="idx">
-                  <div role="button" tabindex="0" :data-unmeasured="pt.isUnmeasured ? 'true' : 'false'" :aria-label="(pt.snapshot?.snapshot_date || '') + ': ' + formatNumber(pt.snapshot?.save_count) + ' saves, ' + formatChartPointVelocityTooltip(pt)" class="absolute pointer-events-auto cursor-pointer rounded-full transition-transform hover:scale-150 focus:scale-150 -translate-x-1/2 -translate-y-1/2 pd-f" :style="getChartMarkerStyle(pt)" @mouseenter="hoveredChartPoint = pt" @mouseleave="hoveredChartPoint = null" @focus="hoveredChartPoint = pt" @blur="hoveredChartPoint = null"></div>
+                  <div role="button" tabindex="0" :data-unmeasured="pt.isUnmeasured ? 'true' : 'false'" :aria-label="(pt.snapshot?.snapshot_date || '') + ': ' + (pt.snapshot?.save_count != null ? (formatNumber(pt.snapshot.save_count) + ' saves') : '—') + ', ' + formatChartPointVelocityTooltip(pt)" class="absolute pointer-events-auto cursor-pointer rounded-full transition-transform hover:scale-150 focus:scale-150 -translate-x-1/2 -translate-y-1/2 pd-f" :style="getChartMarkerStyle(pt)" @mouseenter="hoveredChartPoint = pt" @mouseleave="hoveredChartPoint = null" @focus="hoveredChartPoint = pt" @blur="hoveredChartPoint = null"></div>
                 </template>
               </div>
             </div>
@@ -356,7 +352,7 @@ export function getPinDetailsOverviewHtml() {
           <template x-if="hoveredChartPoint">
             <div class="absolute z-20 pointer-events-none min-w-[140px] px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg text-xs pae-num space-y-0.5" :style="'left: ' + Math.min(72, Math.max(4, (hoveredChartPoint.x / 800) * 100)) + '%; top: 12px;'">
               <div class="pae-muted font-semibold" x-text="hoveredChartPoint.snapshot?.snapshot_date"></div>
-              <div class="pae-text font-bold" x-text="formatNumber(hoveredChartPoint.snapshot?.save_count) + ' saves'"></div>
+              <div class="pae-text font-bold" x-text="hoveredChartPoint.snapshot?.save_count != null ? (formatNumber(hoveredChartPoint.snapshot.save_count) + ' saves') : '—'"></div>
               <div class="text-[10.5px]" :class="isChartPointNegativeVelocity(hoveredChartPoint) ? 'pd-neg' : 'pd-m'" x-text="formatChartPointVelocityTooltip(hoveredChartPoint)"></div>
             </div>
           </template>

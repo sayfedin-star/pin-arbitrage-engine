@@ -11,6 +11,7 @@ import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { deriveDisplacedOrigin } from '../../domain/dual-serp-origin.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
+import { toNullableNumber } from '../../lib/validators.mjs';
 import { PINTEREST_METRIC_CEILING } from '../../lib/hydration-sql.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
@@ -262,10 +263,10 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
         domain: normalizeExternalDomain(r.clean_domain) || '',
         board_id: r.board_id || null,
         board_name: decodeWireTextOnce(r.board_name || ''),
-        save_count: Number(r.save_count || 0),
-        repin_count: r.repin_count != null ? Number(r.repin_count) : null,
+        save_count: toNullableNumber(r.save_count),
+        repin_count: toNullableNumber(r.repin_count),
         comment_count: Number(r.comment_count || 0),
-        velocity_24h: ((v) => (v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v) : null))(r.delta_saves_24h ?? r.daily_save_velocity),
+        velocity_24h: toNullableNumber(r.delta_saves_24h) ?? toNullableNumber(r.daily_save_velocity),
         created_at_pinterest: r.created_at_pinterest || null,
         is_product: Boolean(r.is_product),
         is_video: Boolean(r.is_video),

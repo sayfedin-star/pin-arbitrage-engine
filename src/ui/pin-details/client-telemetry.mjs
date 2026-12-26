@@ -298,10 +298,36 @@ export function getPinDetailsClientTelemetryMembers() {
           return '—';
         },
 
-        totalComments() { return Number(this.latestSnapshot()?.comment_count ?? this.dossier?.creative?.comment_count ?? 0); },
-        totalShares() { return Number(this.latestSnapshot()?.share_count ?? this.dossier?.creative?.share_count ?? 0); },
-        totalReactions() { return Number(this.latestSnapshot()?.reaction_count ?? this.dossier?.creative?.reaction_count ?? 0); },
-        totalEngagementScore() { return this.totalComments() + this.totalReactions() + this.totalShares(); },
+        _nullableMetricCount(key) {
+          const snap = this.latestSnapshot();
+          const creative = this.dossier?.creative;
+          const isUnhydrated = creative?.is_hydrated === false && creative?.save_count == null;
+          const snapRaw = (snap && (!isUnhydrated || (snap[key] != null && Number(snap[key]) > 0))) ? snap[key] : null;
+          const raw = snapRaw ?? creative?.[key];
+          if (raw === null || raw === undefined || typeof raw === 'boolean' || (typeof raw === 'string' && raw.trim() === '')) return null;
+          const n = Number(raw);
+          if (!Number.isFinite(n)) return null;
+          if (isUnhydrated && n === 0) return null;
+          return n;
+        },
+
+        totalComments() { return this._nullableMetricCount('comment_count'); },
+        totalShares() { return this._nullableMetricCount('share_count'); },
+        totalReactions() { return this._nullableMetricCount('reaction_count'); },
+        totalEngagementScore() {
+          const vals = [this.totalComments(), this.totalReactions(), this.totalShares()].filter((v) => v !== null);
+          return vals.length > 0 ? vals.reduce((acc, v) => acc + v, 0) : null;
+        },
+        formatEngagementBreakdown() {
+          const parts = [];
+          const rx = this.totalReactions();
+          const cm = this.totalComments();
+          const sh = this.totalShares();
+          if (rx !== null) parts.push(this.formatNumber(rx) + ' reactions');
+          if (cm !== null) parts.push(this.formatNumber(cm) + ' comments');
+          if (sh !== null) parts.push(this.formatNumber(sh) + ' shares');
+          return parts.length > 0 ? parts.join(' · ') : '—';
+        },
 
         _formatLabelItem(item, keys, fallbackJson = false) {
           if (!item) return '';
