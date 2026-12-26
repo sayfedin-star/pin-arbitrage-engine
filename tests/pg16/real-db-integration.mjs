@@ -77,6 +77,7 @@ import { runWave1RedteamRemediationsPg16Tests } from './helpers/wave1-redteam-re
 import { runWave2CampaignSsotPg16Tests } from './helpers/wave2-campaign-ssot-pg16-tests.mjs';
 import { runWave2RedteamPg16Tests } from './helpers/wave2-redteam-pg16-tests.mjs';
 import { runPrBAuthCapMig012Pg16Tests } from './helpers/pr-b-auth-cap-mig012-pg16-tests.mjs';
+import { runPr04HydrationVelocityScalePg16Tests } from './helpers/pr04-hydration-velocity-scale-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -330,5 +331,9 @@ describe('PG16 Real-Database Integration (001..012 Canonical Schema & Behavioral
 
   it('proves PR-B Migration 012 [1..6] auth shard cap safe bounds on real PG16: WS1=20 & WS2=0 normalize to 4 while WS3=3 survives double replay, 23514 CHECK & WS1===WSN HTTP 400 symmetry', async () => {
     await runPrBAuthCapMig012Pg16Tests(sql);
+  });
+
+  it('proves PR-04 Hydration, Nullability, Velocity & Multi-WS SSOT on real PG16: V-01/V-15 crossover isolation & 0-PDM base_pins EXPLAIN, V-22 rolling 7d/3d parity & 5d legacy zero-leak, V-20 paged_tracked & V-21/P2 #8 domain EXPLAIN locks, V-03 DORMANT, V-17 minSaves=0, and V-05..V-08/P2 #9 3-state hydration & C8 stamping', async () => {
+    await runPr04HydrationVelocityScalePg16Tests(sql);
   });
 });
