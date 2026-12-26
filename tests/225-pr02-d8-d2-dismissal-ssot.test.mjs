@@ -333,10 +333,15 @@ describe('225.3 Pulse Single-Pass active_dismissed_pins Removal & Unscoped wnp.f
     assert.deepEqual([scopedVals[Number(mScopedDism[1]) - 1], scopedVals[Number(mScopedDism[2]) - 1]], [2, 14]);
     assert.equal(/wnp\.folder_id IS NULL OR NOT EXISTS/i.test(scopedWnpSlice), false);
 
-    // Unscoped displaced SERP guard uses index-backed EXISTS on (wid, ack_d.folder_id, ksp.pin_id)
+    // Unscoped displaced SERP guard hoists MATERIALIZED ws_ignored_pins + ws_dismissed_kw_pins and splits is_displaced UNION ALL
+    assert.equal((unscopedSql.match(/ws_ignored_pins\s+AS\s+MATERIALIZED/gi) || []).length, 1);
     assert.match(
       unscopedSql,
-      /NOT EXISTS\s*\(\s*SELECT 1 FROM active_campaign_kw_items ack_d\s+WHERE ack_d\.keyword_id = ksp\.keyword_id\s+AND EXISTS \(SELECT 1 FROM campaign_dismissed_pins cdp WHERE cdp\.workspace_id = \$\d+ AND cdp\.folder_id = ack_d\.folder_id AND cdp\.pin_id = ksp\.pin_id\)\s*\)/i
+      /ws_dismissed_kw_pins\s+AS\s+MATERIALIZED\s*\([\s\S]*FROM\s+active_campaign_kw_items\s+ack_d\s+JOIN\s+campaign_dismissed_pins\s+cdp/i
+    );
+    assert.match(
+      unscopedSql,
+      /ksp\.is_displaced\s*=\s*FALSE[\s\S]*UNION\s+ALL[\s\S]*ksp\.is_displaced\s*=\s*TRUE[\s\S]*NOT\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+ws_dismissed_kw_pins\s+wdp\s+WHERE\s+wdp\.keyword_id\s*=\s*ksp\.keyword_id\s+AND\s+wdp\.pin_id\s*=\s*ksp\.pin_id\s*\)/i
     );
   });
 });

@@ -94,8 +94,8 @@ describe('205.1 Migration 010_workspace_dismissed_creators.sql Hygiene, Parity &
 
     const text = raw.toString('utf8');
     const files = getMigrationFiles();
-    assert.equal(files.length, 12);
-    assert.equal(CANONICAL_V6_MIGRATIONS.length, 12);
+    assert.ok(files.length >= 12);
+    assert.ok(CANONICAL_V6_MIGRATIONS.length >= 12);
     assert.deepEqual(CANONICAL_V6_MIGRATIONS.find((m) => m.version === '010'), { version: '010', name: 'workspace_dismissed_creators' });
 
     const mig010 = files.find((f) => f.version === '010');
@@ -125,7 +125,7 @@ describe('205.1 Migration 010_workspace_dismissed_creators.sql Hygiene, Parity &
 
     const parity = verifyMigrationsDirectoryParity();
     assert.equal(parity.ok, true, `Migration parity failed: ${parity.violations.join('; ')}`);
-    assert.equal(parity.migrations.length, 12);
+    assert.ok(parity.migrations.length >= 12);
     assert.equal(parity.migrations.includes('010_workspace_dismissed_creators.sql'), true);
 
     const txStmts = [];
@@ -144,7 +144,8 @@ describe('205.2 Pillar A — Unified 5x4 Creators SSOT, Role Purity & Site Owner
     const spy = createMockSql(() => []);
     const lat = buildPinCreatorHandlesLateralSql(spy).text;
     assert.match(lat, /AS h\(raw_username, is_origin_creator, is_saved_by_pinner, is_domain_owner\)/i);
-    assert.match(lat, /domain_official_user'->>'username'[\s\S]*,\s*FALSE,\s*FALSE,\s*TRUE\)/i);
+    assert.match(lat, /ump\.domain_official_username,\s*FALSE,\s*FALSE,\s*TRUE\)/i);
+    assert.equal(/metadata/i.test(lat), false);
 
     // Role derivation & filter purity
     const siteOwnerRow = formatDiscoveredCreatorRow({

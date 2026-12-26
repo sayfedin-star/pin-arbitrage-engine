@@ -32,6 +32,10 @@ import {
 import {
   tombstoneMasterPins
 } from './tombstone.mjs';
+import {
+  buildDomainOfficialUsernameFromMetaSql,
+  buildGuardedCatalogMetadataOnConflictSql
+} from './repository-upsert-meta-sql.mjs';
 
 const PLACEHOLDER_PIN_TITLE_RE = /^Pin\s+#?\d+$/i;
 const PLACEHOLDER_PIN_TITLE_SQL_RE = '^Pin[[:space:]]+#?[0-9]+$';
@@ -277,6 +281,8 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
     ...FORBIDDEN_UMP_METADATA_KEYS
   ]));
   const stripMetaFrag = makeRawSqlFragment(tx, `ARRAY[${baseStripKeys.map((k) => `'${k}'`).join(',')}]::text[]`);
+  const insertOfficialUserSql = buildDomainOfficialUsernameFromMetaSql(tx, 'metadata_patch');
+  const guardedMetaSql = buildGuardedCatalogMetadataOnConflictSql(tx, stripMetaFrag);
   for (let i = 0; i < rows.length; i += 250) {
     const chunk = rows.slice(i, i + 250);
     const res = await tx`
@@ -295,7 +301,7 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
         INSERT INTO universal_master_pins (
           pin_id, title, description, visual_annotations, save_count, repin_count, comment_count, share_count, reaction_count,
           created_at_pinterest, creation_method, domain, clean_domain, destination_url, is_linkless,
-          image_url, dominant_color, creator_username, pinner_username, origin_creator_username,
+          image_url, dominant_color, creator_username, pinner_username, origin_creator_username, domain_official_username,
           board_id, board_name, board_url, image_signature,
           is_video, is_carousel, is_product, is_repin, is_hydrated, first_discovered_pillar, first_discovered_at, updated_at, pin_status, metadata
         )
@@ -305,7 +311,8 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
           NULLIF(BTRIM(created_at_pinterest), '')::timestamptz, COALESCE(NULLIF(BTRIM(creation_method), ''), 'pinterest_platform'),
           clean_domain, clean_domain, destination_url, COALESCE(is_linkless, TRUE),
           COALESCE(image_url, ''), COALESCE(dominant_color, '#888888'),
-          creator_username, pinner_username, origin_creator_username, board_id, board_name, board_url, image_signature,
+          creator_username, pinner_username, origin_creator_username, ${insertOfficialUserSql},
+          board_id, board_name, board_url, image_signature,
           COALESCE(is_video, FALSE), COALESCE(is_carousel, FALSE), COALESCE(is_product, FALSE),
           COALESCE(is_repin, FALSE), (COALESCE(is_hydrated, FALSE) AND save_count IS NOT NULL), 'related', NOW(), NOW(), 'live',
           ((COALESCE(metadata_patch, '{}'::jsonb) - ${stripMetaFrag}) - CASE WHEN COALESCE(is_hydrated, FALSE) AND save_count IS NOT NULL THEN 'hydration_attempted_utc' ELSE '' END)
@@ -330,6 +337,7 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
           creator_username = COALESCE(NULLIF(BTRIM(universal_master_pins.creator_username), ''), EXCLUDED.creator_username),
           pinner_username = COALESCE(NULLIF(BTRIM(universal_master_pins.pinner_username), ''), EXCLUDED.pinner_username),
           origin_creator_username = COALESCE(NULLIF(BTRIM(universal_master_pins.origin_creator_username), ''), EXCLUDED.origin_creator_username),
+          domain_official_username = COALESCE(NULLIF(EXCLUDED.domain_official_username, ''), universal_master_pins.domain_official_username),
           board_id = COALESCE(NULLIF(BTRIM(universal_master_pins.board_id), ''), EXCLUDED.board_id),
           board_name = COALESCE(NULLIF(BTRIM(universal_master_pins.board_name), ''), EXCLUDED.board_name),
           board_url = COALESCE(NULLIF(BTRIM(universal_master_pins.board_url), ''), EXCLUDED.board_url),
@@ -345,20 +353,7 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
             (COALESCE(universal_master_pins.is_hydrated, FALSE) AND universal_master_pins.save_count IS NOT NULL)
             OR (COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL)
           ),
-          metadata = (
-            ((CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END) - ${stripMetaFrag})
-            || ((CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END) - ${stripMetaFrag})
-            || CASE
-                 WHEN jsonb_typeof(universal_master_pins.metadata->'annotations_with_links') = 'array'
-                   AND jsonb_array_length(universal_master_pins.metadata->'annotations_with_links') > 0
-                 THEN jsonb_build_object('annotations_with_links', universal_master_pins.metadata->'annotations_with_links')
-                 ELSE '{}'::jsonb
-               END
-          ) - CASE
-                WHEN COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NOT NULL THEN 'hydration_attempted_utc'
-                WHEN COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL THEN 'hydration_attempted_utc'
-                ELSE ''
-              END,
+          metadata = ${guardedMetaSql},
           updated_at = NOW()
         WHERE ${liveMasterPinPredicateSql(tx, 'universal_master_pins', { hasVelocityColumn: false })}
           AND ((NULLIF(BTRIM(EXCLUDED.title), '') IS NOT NULL AND (NULLIF(BTRIM(universal_master_pins.title), '') IS NULL OR universal_master_pins.title ~* ${AI_VISION_SQL_PREFILTER_RE} OR BTRIM(universal_master_pins.title) ~* ${PLACEHOLDER_PIN_TITLE_SQL_RE}))
@@ -393,7 +388,8 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
            OR ((jsonb_typeof(universal_master_pins.metadata->'annotations_with_links') <> 'array' OR jsonb_array_length(universal_master_pins.metadata->'annotations_with_links') = 0) AND jsonb_typeof(EXCLUDED.metadata->'annotations_with_links') = 'array' AND jsonb_array_length(EXCLUDED.metadata->'annotations_with_links') > 0)
            OR (NULLIF(EXCLUDED.metadata->>'deep_dna_checked_at', '') IS NOT NULL AND EXCLUDED.metadata->>'deep_dna_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'deep_dna_checked_at')
            OR (NULLIF(EXCLUDED.metadata->>'empty_annotation_retried_at', '') IS NOT NULL AND EXCLUDED.metadata->>'empty_annotation_retried_at' IS DISTINCT FROM universal_master_pins.metadata->>'empty_annotation_retried_at')
-           OR (EXCLUDED.metadata->'domain_official_user' IS DISTINCT FROM universal_master_pins.metadata->'domain_official_user' AND EXCLUDED.metadata->'domain_official_user' IS NOT NULL))
+           OR (EXCLUDED.metadata->'domain_official_user' IS DISTINCT FROM universal_master_pins.metadata->'domain_official_user' AND EXCLUDED.metadata->'domain_official_user' IS NOT NULL)
+           OR (EXCLUDED.domain_official_username IS NOT NULL AND EXCLUDED.domain_official_username IS DISTINCT FROM universal_master_pins.domain_official_username))
         RETURNING pin_id
       ) SELECT COUNT(*)::int AS cnt FROM upserted;
     `;

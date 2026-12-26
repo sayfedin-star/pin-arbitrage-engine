@@ -357,6 +357,12 @@ export async function bulkEnrollTrackedPins(
         public.workspace_creator_tracked_pins.source_folder_id
       ),
       updated_at = NOW()
+    WHERE public.workspace_creator_tracked_pins.is_active IS DISTINCT FROM TRUE
+      OR EXCLUDED.enrollment_source IS DISTINCT FROM public.workspace_creator_tracked_pins.enrollment_source
+      OR COALESCE(
+        EXCLUDED.source_folder_id,
+        public.workspace_creator_tracked_pins.source_folder_id
+      ) IS DISTINCT FROM public.workspace_creator_tracked_pins.source_folder_id
     RETURNING pin_id;
   `;
   });
