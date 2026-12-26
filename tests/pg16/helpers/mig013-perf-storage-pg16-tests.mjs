@@ -227,7 +227,7 @@ async function proveMig013WarmedIndexPlans(sql) {
     const wid = await createIsolatedWs(tx, `plan-${sfx}`);
     const otherWid = await createIsolatedWs(tx, `plan-oth-${sfx}`);
     const [fTarget, fNoise] = await tx`INSERT INTO public.keyword_folders (workspace_id, name, project_id) VALUES (${wid}, 'M013 Target', 'default'), (${wid}, 'M013 Noise', 'default') RETURNING id;`;
-    const [kwTarget] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`m013 kw1 ${sfx}`}, ${`m013-kw1-${sfx}`}) RETURNING id;`;
+    const [kwTarget, kwNoise] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`m013 kw1 ${sfx}`}, ${`m013-kw1-${sfx}`}), (${`m013 kw2 ${sfx}`}, ${`m013-kw2-${sfx}`}) RETURNING id;`;
     const comps = await tx`
       INSERT INTO public.competitor_profiles (username, display_name, profile_status)
       SELECT ${`m013p_${sfx}_`} || g::text, 'P ' || g::text, 'active' FROM generate_series(1, 300) AS g RETURNING id, username;
@@ -251,7 +251,7 @@ async function proveMig013WarmedIndexPlans(sql) {
       SELECT CASE WHEN ord <= 250 THEN ${wid}::int ELSE ${otherWid}::int END, NULL::int, u
       FROM UNNEST(${comps.map((c) => c.username)}::text[]) WITH ORDINALITY AS t(u, ord);
     `;
-    await tx`INSERT INTO public.universal_master_pins (pin_id, title, pin_status) SELECT '991310000000' || LPAD(g::text, 6, '0'), 'M013 Pin ' || g::text, 'live' FROM generate_series(1, 350) AS g;`;
+    await tx`INSERT INTO public.universal_master_pins (pin_id, title, pin_status) SELECT '991310000000' || LPAD(g::text, 6, '0'), 'M013 Pin ' || g::text, 'live' FROM generate_series(1, 1200) AS g;`;
     await tx`
       INSERT INTO public.workspace_creator_tracked_pins (workspace_id, competitor_id, pin_id, source_folder_id, is_active)
       SELECT ${wid}::int, ${targetCompId}::int, '991310000000' || LPAD(g::text, 6, '0'), CASE WHEN g <= 5 THEN ${fTarget.id}::int WHEN g <= 250 THEN ${fNoise.id}::int ELSE NULL::int END, g <= 280
@@ -260,14 +260,14 @@ async function proveMig013WarmedIndexPlans(sql) {
     await tx`
       INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, last_known_rank, is_displaced)
       SELECT
-        CASE WHEN g <= 310 THEN ${wid}::int ELSE ${otherWid}::int END,
-        ${kwTarget.id}::int,
+        CASE WHEN g <= 150 THEN ${wid}::int ELSE ${otherWid}::int END,
+        CASE WHEN g <= 450 THEN ${kwTarget.id}::int ELSE ${kwNoise.id}::int END,
         '991310000000' || LPAD(g::text, 6, '0'),
-        CASE WHEN g <= 10 OR g > 310 THEN g::int ELSE NULL::int END,
-        CASE WHEN g <= 10 OR g > 310 THEN g::int ELSE NULL::int END,
+        CASE WHEN g <= 10 THEN g::int ELSE NULL::int END,
+        CASE WHEN g <= 10 THEN g::int ELSE NULL::int END,
         g::int,
-        (g > 10 AND g <= 310)
-      FROM generate_series(1, 350) AS g;
+        (g > 10)
+      FROM generate_series(1, 1200) AS g;
     `;
     await tx`
       INSERT INTO public.keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, auth_rank)

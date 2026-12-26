@@ -198,15 +198,15 @@ async function proveA3AntiJoinElimination(sql) {
 
     await tx`
       INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, creator_username, save_count, daily_save_velocity, delta_saves_24h, is_hydrated, pin_status, first_discovered_at, last_scraped_at)
-      SELECT '991340000000' || LPAD(g::text, 6, '0'), 'A3 Pin ' || g::text, 'a3d' || (g % 5) || '.example', 'a3_cr_' || LPAD(g::text, 3, '0'), 500 + g, 25, 25, TRUE, 'live', NOW() - INTERVAL '5 days', NOW()
-      FROM generate_series(1, 600) AS g;
+      SELECT '991340000000' || LPAD(g::text, 6, '0'), 'A3 Pin ' || g::text, 'a3d' || (g % 5) || '.example', 'a3_cr_' || LPAD(g::text, 4, '0'), 500 + g, 25, 25, TRUE, 'live', NOW() - INTERVAL '5 days', NOW()
+      FROM generate_series(1, 1200) AS g;
     `;
     await tx`
       INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, last_known_rank, is_displaced, first_seen_at)
-      SELECT CASE WHEN g <= 420 THEN ${wid}::int ELSE ${otherWid}::int END, CASE WHEN g <= 560 THEN ${kw.id}::int ELSE ${kwNoise.id}::int END,
-             '991340000000' || LPAD(g::text, 6, '0'), CASE WHEN g <= 20 OR g > 420 THEN g::int ELSE NULL::int END,
-             CASE WHEN g <= 20 OR g > 420 THEN g::int ELSE NULL::int END, g::int, (g > 20 AND g <= 420), NOW() - INTERVAL '4 days'
-      FROM generate_series(1, 600) AS g;
+      SELECT CASE WHEN g <= 180 THEN ${wid}::int ELSE ${otherWid}::int END, CASE WHEN g <= 480 THEN ${kw.id}::int ELSE ${kwNoise.id}::int END,
+             '991340000000' || LPAD(g::text, 6, '0'), CASE WHEN g <= 20 THEN g::int ELSE NULL::int END,
+             CASE WHEN g <= 20 THEN g::int ELSE NULL::int END, g::int, (g > 20), NOW() - INTERVAL '4 days'
+      FROM generate_series(1, 1200) AS g;
     `;
     const [ignoredPin, dismissedDisplacedPin] = ['991340000000000001', '991340000000000025'];
     await tx`INSERT INTO public.keyword_ignored_pins (workspace_id, keyword_id, pin_id) VALUES (${wid}, ${kw.id}, ${ignoredPin});`;
@@ -227,7 +227,7 @@ async function proveA3AntiJoinElimination(sql) {
     // 2. campaign-creators-surface-sql: 0 correlated SubPlans on kip/cdp + accurate handle exclusion
     const handlesRows = await tx`${buildActiveNonDismissedDiscoveryHandlesSql(tx, { workspaceId: wid, folderId: Number(folder.id) })}`;
     const handles = new Set(handlesRows.map((r) => r.username));
-    assert.deepEqual([handles.has('a3_cr_001'), handles.has('a3_cr_025'), handles.has('a3_cr_002')], [false, false, true]);
+    assert.deepEqual([handles.has('a3_cr_0001'), handles.has('a3_cr_0025'), handles.has('a3_cr_0002')], [false, false, true]);
 
     const surfExp = await runWarmedExplain(
       () => tx`EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) ${buildActiveNonDismissedDiscoveryHandlesSql(tx, { workspaceId: wid, folderId: Number(folder.id) })}`,
