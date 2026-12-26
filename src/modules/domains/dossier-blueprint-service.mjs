@@ -33,8 +33,8 @@ import {
   queryDomainCrossFootprint
 } from './dossier-blueprint-queries.mjs';
 import { consolidateDomainPins } from './dossier-blueprint-aggregators.mjs';
+import { buildVisualDnaProfile } from './dossier-blueprint-visual-dna.mjs';
 import {
-  buildVisualDnaProfile,
   buildMoneyUrlsAndFinalizePins,
   buildKeywordMonopolyMatrix
 } from './dossier-blueprint-matrices.mjs';
@@ -206,10 +206,15 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
     const ownershipRole = isOfficialOwner ? 'OFFICIAL_OWNER' : 'SATELLITE_CREATOR';
     const accStatus = resolveCreatorStatusFlags(acc.username, creatorStatusMap);
     const sisterDomains = crossMap.get(acc.username) || [];
-    const { measured_velocity_pins: measuredCnt, ...accRest } = acc;
+    const {
+      measured_velocity_pins: measuredCnt,
+      measured_gains_7d_pins: measuredGains7dCnt,
+      ...accRest
+    } = acc;
     return {
       ...accRest,
       daily_velocity: (measuredCnt || 0) > 0 ? Number((acc.daily_velocity || 0).toFixed(1)) : null,
+      gains_7d: (measuredGains7dCnt || 0) > 0 ? Math.round(acc.gains_7d || 0) : null,
       role,
       role_label: roleLabel,
       is_official_owner: isOfficialOwner,
@@ -242,10 +247,18 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
   const hydratedDomainPins = combinedDomainPins.filter((p) => p.is_hydrated && p.raw_saves != null);
   const summaryAvgSaves = hydratedDomainPins.length > 0
     ? Number((hydratedDomainPins.reduce((acc, p) => acc + Number(p.raw_saves || 0), 0) / hydratedDomainPins.length).toFixed(1))
-    : 0;
+    : null;
   const measuredVelocityPins = combinedDomainPins.filter((p) => p.velocity !== null && p.velocity !== undefined && Number.isFinite(Number(p.velocity)));
   const summaryTotalDailyVelocity = measuredVelocityPins.length > 0
     ? Number(measuredVelocityPins.reduce((acc, p) => acc + Math.max(0, Number(p.velocity)), 0).toFixed(2))
+    : null;
+  const measuredDelta24hPins = combinedDomainPins.filter((p) => p.delta_saves_24h !== null && p.delta_saves_24h !== undefined && Number.isFinite(Number(p.delta_saves_24h)));
+  const summaryTotalDeltaSaves24h = measuredDelta24hPins.length > 0
+    ? Math.round(measuredDelta24hPins.reduce((acc, p) => acc + Number(p.delta_saves_24h), 0))
+    : null;
+  const measuredGains7dPins = combinedDomainPins.filter((p) => p.gains_7d !== null && p.gains_7d !== undefined && Number.isFinite(Number(p.gains_7d)));
+  const summaryTotalGains7d = measuredGains7dPins.length > 0
+    ? Math.round(measuredGains7dPins.reduce((acc, p) => acc + Number(p.gains_7d), 0))
     : null;
   const allPinAges = combinedDomainPins.map((p) => p.pin_age_days).filter((d) => d !== null && Number.isFinite(d));
 
@@ -302,8 +315,8 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
       daily_saves_velocity: summaryTotalDailyVelocity,
       total_daily_velocity: summaryTotalDailyVelocity,
       avg_velocity: summaryTotalDailyVelocity,
-      total_delta_saves_24h: combinedDomainPins.reduce((acc, p) => acc + Number(p.delta_saves_24h || 0), 0),
-      total_gains_7d: combinedDomainPins.reduce((acc, p) => acc + Number(p.gains_7d || 0), 0),
+      total_delta_saves_24h: summaryTotalDeltaSaves24h,
+      total_gains_7d: summaryTotalGains7d,
       min_pin_age_days: allPinAges.length > 0 ? Math.min(...allPinAges) : null,
       max_pin_age_days: allPinAges.length > 0 ? Math.max(...allPinAges) : null,
       best_rank: allPins.reduce((min, p) => (p.best_rank !== null ? (min === null ? p.best_rank : Math.min(min, p.best_rank)) : min), null),

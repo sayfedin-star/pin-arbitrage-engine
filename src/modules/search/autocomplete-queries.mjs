@@ -128,6 +128,22 @@ export async function queryAutocompleteFolders(sql, { wid, projectId, norm, lim 
 export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
   const includeLinkless = sqlLikeMatchesLinkless(norm.matchPattern);
   const prefixMatchesLinkless = sqlLikeMatchesLinkless(norm.prefixPattern);
+  const domAnchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+    wid,
+    pinIdsCteName: 'live_domain_pins',
+    pinIdColumn: 'pin_id',
+    anchorCteName: 'ws_dom_anchors',
+    includeWatchlistFullSweepCreators: false,
+    pinIdsAlreadyDistinct: true
+  });
+  const domVelLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
+    pinIdExpr: 'ldp.pin_id',
+    umpAlias: 'ump',
+    anchorDateCol: 'resolved_anchor.anchor_date',
+    lateralAlias: 'ws_vel',
+    knownLive: true,
+    mode: 'saves_only'
+  });
   return await sql`
     WITH rollup_ready AS (
       SELECT (
@@ -136,72 +152,68 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
       ) AS ready
     ),
     ws_owned_pins AS (
-      SELECT DISTINCT ksp.pin_id, (ksp.is_displaced = FALSE) AS is_active_serp
+      SELECT ksp.pin_id, (ksp.is_displaced = FALSE) AS is_active_serp, ksp.first_seen_at AS entry_ts
       FROM keyword_serp_positions ksp
-      WHERE NOT (SELECT ready FROM rollup_ready)
-        AND ksp.workspace_id = ${wid}
+      WHERE NOT (SELECT ready FROM rollup_ready) AND ksp.workspace_id = ${wid}
         AND (
-          EXISTS (
-            SELECT 1 FROM keyword_folder_items kfi
-            WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = ksp.keyword_id
-          )
-          OR EXISTS (
-            SELECT 1 FROM workspace_keywords wk
-            WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id AND wk.is_active = TRUE
-          )
+          EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = ksp.keyword_id)
+          OR EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id AND wk.is_active = TRUE)
         )
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-        )
+        AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
       UNION ALL
-      SELECT ctp.pin_id, FALSE AS is_active_serp
+      SELECT ctp.pin_id, FALSE AS is_active_serp, ctp.added_at AS entry_ts
       FROM campaign_tracked_pins ctp
       WHERE NOT (SELECT ready FROM rollup_ready) AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE
       UNION ALL
-      SELECT wnp.pin_id, FALSE AS is_active_serp
+      SELECT wnp.pin_id, FALSE AS is_active_serp, wnp.first_seen_at AS entry_ts
       FROM workspace_newborn_pins wnp
       WHERE NOT (SELECT ready FROM rollup_ready) AND wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded'
       UNION ALL
-      SELECT ww.entity_key AS pin_id, FALSE AS is_active_serp
+      SELECT ww.entity_key AS pin_id, FALSE AS is_active_serp, ww.created_at AS entry_ts
       FROM workspace_watchlist ww
       WHERE NOT (SELECT ready FROM rollup_ready) AND ww.workspace_id = ${wid} AND ww.entity_type = 'pin'
       UNION ALL
-      SELECT wctp.pin_id, FALSE AS is_active_serp
+      SELECT wctp.pin_id, FALSE AS is_active_serp, wctp.enrolled_at AS entry_ts
       FROM workspace_creator_tracked_pins wctp
       WHERE NOT (SELECT ready FROM rollup_ready) AND wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
     ),
     dedup_pins AS (
-      SELECT pin_id, BOOL_OR(is_active_serp) AS is_active_serp
+      SELECT pin_id, BOOL_OR(is_active_serp) AS is_active_serp, (MIN(entry_ts) AT TIME ZONE 'UTC')::date AS fallback_anchor_date
       FROM ws_owned_pins
       GROUP BY pin_id
     ),
+    live_domain_pins AS MATERIALIZED (
+      SELECT
+        dp.pin_id, dp.is_active_serp, dp.fallback_anchor_date,
+        ump.clean_domain AS resolved_domain,
+        (ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE) AS is_linkless
+      FROM dedup_pins dp
+      JOIN universal_master_pins ump ON ump.pin_id = dp.pin_id
+      WHERE NOT (SELECT ready FROM rollup_ready)
+        AND ${liveMasterPinPredicateSql(sql, 'ump')}
+        AND (
+          (ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain !~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX} AND ump.clean_domain LIKE ${norm.matchPattern} ESCAPE '\\')
+          OR (${includeLinkless}::boolean AND ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE)
+        )
+    ),
+    ${domAnchorsCteSql},
     live_domains AS (
       SELECT
-        resolved_domain AS domain,
-        is_linkless,
+        ldp.resolved_domain AS domain,
+        ldp.is_linkless,
         COUNT(*)::int AS total_pins,
-        COUNT(*) FILTER (WHERE is_active_serp)::int AS active_serp_pins,
-        COALESCE(SUM(COALESCE(save_count, 0)), 0)::bigint AS total_saves,
+        COUNT(*) FILTER (WHERE ldp.is_active_serp)::int AS active_serp_pins,
+        COALESCE(SUM(COALESCE(ump.save_count, 0)), 0)::bigint AS total_saves,
         CASE
-          WHEN COUNT(*) FILTER (WHERE daily_save_velocity IS NOT NULL) = 0 THEN NULL::numeric
-          ELSE ROUND(COALESCE(AVG(GREATEST(daily_save_velocity, 0)) FILTER (WHERE daily_save_velocity IS NOT NULL), 0)::numeric, 2)::double precision
+          WHEN COUNT(*) FILTER (WHERE ws_vel.daily_save_velocity IS NOT NULL) = 0 THEN NULL::numeric
+          ELSE ROUND(COALESCE(AVG(GREATEST(ws_vel.daily_save_velocity, 0)) FILTER (WHERE ws_vel.daily_save_velocity IS NOT NULL), 0)::numeric, 2)::double precision
         END AS avg_velocity
-      FROM (
-        SELECT
-          dp.pin_id, dp.is_active_serp, ump.save_count, ump.daily_save_velocity,
-          ump.clean_domain AS resolved_domain,
-          (ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE) AS is_linkless
-        FROM dedup_pins dp
-        JOIN universal_master_pins ump ON ump.pin_id = dp.pin_id
-        WHERE ${liveMasterPinPredicateSql(sql, 'ump')}
-      ) sub
-      WHERE NOT (SELECT ready FROM rollup_ready)
-        AND (
-          (resolved_domain IS NOT NULL AND resolved_domain <> '' AND resolved_domain !~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX} AND resolved_domain LIKE ${norm.matchPattern} ESCAPE '\\')
-          OR (${includeLinkless}::boolean AND is_linkless = TRUE)
-        )
-      GROUP BY resolved_domain, is_linkless
+      FROM live_domain_pins ldp
+      JOIN universal_master_pins ump ON ump.pin_id = ldp.pin_id
+      LEFT JOIN ws_dom_anchors pa ON pa.pin_id = ldp.pin_id
+      CROSS JOIN LATERAL (SELECT COALESCE(pa.anchor_date, ldp.fallback_anchor_date) AS anchor_date) resolved_anchor
+      ${domVelLateralSql}
+      GROUP BY ldp.resolved_domain, ldp.is_linkless
     ),
     pinned_domains AS (
       SELECT DISTINCT fpd.domain AS domain
@@ -377,7 +389,7 @@ export async function queryAutocompletePins(sql, { wid, norm, lim, candidateLimi
       COALESCE(ump_v.is_hydrated, FALSE) AS is_hydrated,
       COALESCE(NULLIF(ump_v.image_url, ''), '') AS image_url,
       COALESCE(NULLIF(ump_v.creator_username, ''), '') AS creator_username,
-      COALESCE(ump_v.save_count, 0) AS save_count,
+      ump_v.save_count AS save_count,
       ws_vel.daily_save_velocity AS daily_save_velocity,
       ws_vel.is_tombstoned AS is_deleted,
       CASE WHEN ws_vel.is_tombstoned AND jsonb_typeof(ump_v.metadata) = 'object' THEN ump_v.metadata->>'deleted_status' ELSE NULL END AS deleted_status

@@ -13,10 +13,12 @@ import { markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import {
   decodeSafeDomainUrl,
   decodeSafeDomainImageUrl,
-  extractCleanSlug,
+  extractCleanSlug
+} from './dossier-blueprint-matrices.mjs';
+import {
   unpackVisualAnnotations,
   computePinAgeDays
-} from './dossier-blueprint-matrices.mjs';
+} from './dossier-blueprint-visual-dna.mjs';
 import { normalizeRollupVelocity } from './domain-velocity-sentinel.mjs';
 
 function posRank(val) {
@@ -39,7 +41,7 @@ function mergeDisplacedOrigin(prev, next) {
 }
 
 function toNullableFiniteNum(v) {
-  if (v === null || v === undefined || v === '') return null;
+  if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
 }
@@ -72,6 +74,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         daily_velocity: 0,
         measured_velocity_pins: 0,
         gains_7d: 0,
+        measured_gains_7d_pins: 0,
         top10_count: 0
       });
     }
@@ -92,6 +95,15 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
     const rowUrlGlobalSaves = row.url_global_saves != null && Number(row.url_global_saves) > 0
       ? Number(row.url_global_saves)
       : null;
+    const parsedSaves = toNullableFiniteNum(row.saves);
+    const rowIsHydrated = row.is_hydrated === false ? false : (parsedSaves !== null);
+    const effectiveSaves = rowIsHydrated ? parsedSaves : null;
+    const rowRepins = toNullableFiniteNum(row.repins);
+    const rowVel = normalizeRollupVelocity(row.velocity);
+    const rowRepinVel = toNullableFiniteNum(row.repin_velocity);
+    const rowDeltaSaves24h = toNullableFiniteNum(row.delta_saves_24h);
+    const rowDeltaRepins24h = toNullableFiniteNum(row.delta_repins_24h);
+    const rowGains7d = toNullableFiniteNum(row.gains_7d);
 
     if (!pinsMap.has(pid)) {
       pinsMap.set(pid, markWireDecoded({
@@ -106,19 +118,19 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         ...(row.creator_display_name ? { creator_display_name: decodeHtmlEntities(row.creator_display_name) } : {}),
         ...(rowOfficialUser ? { domain_official_user: rowOfficialUser } : {}),
         board_name: decodedBoardName,
-        saves: Number(row.saves || 0),
-        raw_saves: row.saves != null ? Number(row.saves) : null,
-        is_hydrated: Boolean(row.is_hydrated ?? (row.saves != null)),
-        repins: row.repins != null ? Number(row.repins) : null,
+        saves: effectiveSaves,
+        raw_saves: effectiveSaves,
+        is_hydrated: rowIsHydrated,
+        repins: rowRepins,
         comments: Number(row.comments || 0),
         shares: Number(row.shares || 0),
         reactions: Number(row.reactions || 0),
         url_global_saves: rowUrlGlobalSaves,
-        velocity: normalizeRollupVelocity(row.velocity),
-        repin_velocity: toNullableFiniteNum(row.repin_velocity),
-        delta_saves_24h: Number(row.delta_saves_24h || 0),
-        delta_repins_24h: Number(row.delta_repins_24h || 0),
-        gains_7d: Number(row.gains_7d || 0),
+        velocity: rowVel,
+        repin_velocity: rowRepinVel,
+        delta_saves_24h: rowDeltaSaves24h,
+        delta_repins_24h: rowDeltaRepins24h,
+        gains_7d: rowGains7d,
         dominant_color: row.dominant_color || '#888888',
         visual_annotations: parsedAnnotations,
         aspect_ratio: rowAspectRatio,
@@ -144,29 +156,29 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
       }));
     } else {
       const existing = pinsMap.get(pid);
+      const mergeMax = (cur, next) => (next !== null && (cur === null || next > cur) ? next : cur);
       if (sourcePillar === 'master' || sourcePillar === 'serp' || sourcePillar === 'tracked') {
-        if (Number(row.saves || 0) > 0) existing.saves = Number(row.saves);
-        if (row.saves != null && existing.raw_saves == null) existing.raw_saves = Number(row.saves);
-        if (row.is_hydrated) existing.is_hydrated = true;
-        if (row.repins != null && Number(row.repins) > 0) existing.repins = Number(row.repins);
-        else if (existing.repins == null && row.repins != null) existing.repins = Number(row.repins);
-        const rowVel = normalizeRollupVelocity(row.velocity);
-        if (rowVel !== null && (existing.velocity === null || rowVel > existing.velocity)) existing.velocity = rowVel;
-        const rowRepinVel = toNullableFiniteNum(row.repin_velocity);
-        if (rowRepinVel !== null && (existing.repin_velocity === null || rowRepinVel > existing.repin_velocity)) existing.repin_velocity = rowRepinVel;
-        if (Number(row.delta_saves_24h || 0) !== 0) existing.delta_saves_24h = Number(row.delta_saves_24h);
-        if (Number(row.delta_repins_24h || 0) !== 0) existing.delta_repins_24h = Number(row.delta_repins_24h);
-        if (Number(row.gains_7d || 0) !== 0) existing.gains_7d = Number(row.gains_7d);
+        existing.saves = mergeMax(existing.saves, effectiveSaves);
+        existing.raw_saves = mergeMax(existing.raw_saves, effectiveSaves);
+        if (rowIsHydrated) existing.is_hydrated = true;
+        existing.repins = mergeMax(existing.repins, rowRepins);
+        existing.velocity = mergeMax(existing.velocity, rowVel);
+        existing.repin_velocity = mergeMax(existing.repin_velocity, rowRepinVel);
+        existing.delta_saves_24h = mergeMax(existing.delta_saves_24h, rowDeltaSaves24h);
+        existing.delta_repins_24h = mergeMax(existing.delta_repins_24h, rowDeltaRepins24h);
+        existing.gains_7d = mergeMax(existing.gains_7d, rowGains7d);
         if (Number(row.comments || 0) > 0) existing.comments = Number(row.comments);
         if (Number(row.shares || 0) > 0) existing.shares = Number(row.shares);
         if (Number(row.reactions || 0) > 0) existing.reactions = Number(row.reactions);
       } else {
-        if (!existing.saves && Number(row.saves || 0) > 0) existing.saves = Number(row.saves);
-        if (existing.repins == null && row.repins != null) existing.repins = Number(row.repins);
-        else if (!existing.repins && Number(row.repins || 0) > 0) existing.repins = Number(row.repins);
-        const rowVel = normalizeRollupVelocity(row.velocity);
-        if (rowVel !== null && (existing.velocity === null || (existing.velocity === 0 && rowVel > 0) || rowVel > existing.velocity)) existing.velocity = rowVel;
-        if (!existing.gains_7d && Number(row.gains_7d || 0) !== 0) existing.gains_7d = Number(row.gains_7d);
+        existing.saves = mergeMax(existing.saves, effectiveSaves);
+        existing.raw_saves = mergeMax(existing.raw_saves, effectiveSaves);
+        if (rowIsHydrated) existing.is_hydrated = true;
+        existing.repins = mergeMax(existing.repins, rowRepins);
+        existing.velocity = mergeMax(existing.velocity, rowVel);
+        existing.delta_saves_24h = mergeMax(existing.delta_saves_24h, rowDeltaSaves24h);
+        existing.delta_repins_24h = mergeMax(existing.delta_repins_24h, rowDeltaRepins24h);
+        existing.gains_7d = mergeMax(existing.gains_7d, rowGains7d);
       }
       if (rowUrlGlobalSaves && (!existing.url_global_saves || rowUrlGlobalSaves > existing.url_global_saves)) {
         existing.url_global_saves = rowUrlGlobalSaves;
@@ -260,10 +272,9 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         pEntry.first_seen_at = row.first_seen_at;
       }
 
-      const rowVel = normalizeRollupVelocity(row.velocity);
       let vulnScore = 0;
       if (activeRank !== null && activeRank <= 10) {
-        const s = Number(row.saves || 0);
+        const s = effectiveSaves ?? 0;
         const v = rowVel ?? 0;
         if (s >= 10000 && v <= 1.0) vulnScore = 95;
         else if (s >= 5000 && v <= 2.0) vulnScore = 88;
@@ -315,7 +326,9 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
           daily_velocity: 0,
           measured_velocity_pins: 0,
           delta_saves_24h: 0,
+          measured_delta_24h_pins: 0,
           gains_7d: 0,
+          measured_gains_7d_pins: 0,
           pin_ids_seen: new Set(),
           unique_urls: new Set(),
           slot_refs: [],
@@ -323,16 +336,22 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         });
       }
       const kwEntry = keywordMatrixMap.get(kwKey);
-      kwEntry.total_saves += Number(row.saves || 0);
-      if (activeRank !== null) kwEntry.active_total_saves += Number(row.saves || 0);
+      kwEntry.total_saves += effectiveSaves ?? 0;
+      if (activeRank !== null) kwEntry.active_total_saves += effectiveSaves ?? 0;
       if (!kwEntry.pin_ids_seen.has(pid)) {
         kwEntry.pin_ids_seen.add(pid);
         if (rowVel !== null) {
           kwEntry.measured_velocity_pins++;
           kwEntry.daily_velocity += Math.max(0, rowVel);
         }
-        kwEntry.delta_saves_24h += Number(row.delta_saves_24h || 0);
-        kwEntry.gains_7d += Number(row.gains_7d || 0);
+        if (rowDeltaSaves24h !== null) {
+          kwEntry.measured_delta_24h_pins++;
+          kwEntry.delta_saves_24h += rowDeltaSaves24h;
+        }
+        if (rowGains7d !== null) {
+          kwEntry.measured_gains_7d_pins++;
+          kwEntry.gains_7d += rowGains7d;
+        }
       }
       if (safeDestUrl) kwEntry.unique_urls.add(cleanSlug);
 

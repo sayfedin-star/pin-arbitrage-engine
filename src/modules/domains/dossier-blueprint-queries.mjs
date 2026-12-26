@@ -18,6 +18,7 @@ import {
   buildDomainWorkspaceVelocityLateralFrag
 } from './rollup-workspace-scope.mjs';
 import {
+  buildDomainWorkspaceGains7dLateralFrag,
   buildDossierUmpColumnsSql,
   buildDomainMatchWhereSql,
   buildWsDomainDrivenPinScopeCteSql,
@@ -44,6 +45,13 @@ export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fI
     umpAlias: 'ump',
     anchorDateCol: 'resolved_anchor.anchor_date',
     lateralAlias: 'ws_vel'
+  });
+  const gains7dLateral = buildDomainWorkspaceGains7dLateralFrag({
+    pinIdExpr: 'ump.pin_id',
+    umpAlias: 'ump',
+    anchorDateCol: 'resolved_anchor.anchor_date',
+    isDeletedExpr: 'ws_vel.is_tombstoned',
+    lateralAlias: 'ws_span'
   });
   const anchorsCte = useAnchoredSsot
     ? buildDomainWorkspaceVelocityAnchorsFrag({
@@ -136,6 +144,7 @@ export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fI
         COALESCE(pa.anchor_date, (sb.first_seen_at AT TIME ZONE 'UTC')::date) AS anchor_date
     ) resolved_anchor
     ${velocityLateral}
+    ${gains7dLateral}
     ORDER BY sb.is_displaced ASC, LEAST(NULLIF(sb.rank_position, 0), NULLIF(sb.guest_rank_position, 0)) ASC NULLS LAST, ump.save_count DESC NULLS LAST;
   `;
   return await execComposedSql(sql, ['', ''], queryFrag)
@@ -159,6 +168,13 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
       umpAlias: 'ump',
       anchorDateCol: 'resolved_anchor.anchor_date',
       lateralAlias: 'ws_vel'
+    });
+    const gains7dLateral = buildDomainWorkspaceGains7dLateralFrag({
+      pinIdExpr: 'ump.pin_id',
+      umpAlias: 'ump',
+      anchorDateCol: 'resolved_anchor.anchor_date',
+      isDeletedExpr: 'ws_vel.is_tombstoned',
+      lateralAlias: 'ws_span'
     });
     const queryFrag = sqlFrag`
       WITH ${buildWsDomainDrivenPinScopeCteSql(wid, cleanDomain)},
@@ -190,6 +206,7 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
           COALESCE(pa.anchor_date, (fb_anchor.fb_ts AT TIME ZONE 'UTC')::date) AS anchor_date
       ) resolved_anchor
       ${velocityLateral}
+      ${gains7dLateral}
       ORDER BY ump.save_count DESC NULLS LAST
       LIMIT 5000;
     `;
@@ -212,6 +229,13 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
       anchorDateCol: 'resolved_anchor.anchor_date',
       lateralAlias: 'ws_vel'
     });
+    const gains7dLateral = buildDomainWorkspaceGains7dLateralFrag({
+      pinIdExpr: 'ump.pin_id',
+      umpAlias: 'ump',
+      anchorDateCol: 'resolved_anchor.anchor_date',
+      isDeletedExpr: 'ws_vel.is_tombstoned',
+      lateralAlias: 'ws_span'
+    });
     const queryFrag = sqlFrag`
       WITH ${buildWsPinScopeCteSql(wid)},
       matched_pins AS MATERIALIZED (
@@ -231,6 +255,7 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
           COALESCE(pa.anchor_date, mp.anchor_date) AS anchor_date
       ) resolved_anchor
       ${velocityLateral}
+      ${gains7dLateral}
       ORDER BY ump.save_count DESC NULLS LAST
       LIMIT 5000;
     `;
@@ -239,18 +264,26 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
   }
 
   if (fId === null && kId === null) {
-    const umpCols = buildDossierUmpColumnsSql(sqlFrag`FALSE`);
+    const umpCols = buildDossierUmpColumnsSql(sqlFrag`FALSE`, { anchorDateCol: 'global_anchor.anchor_date' });
     const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
       pinIdExpr: 'ump.pin_id',
       umpAlias: 'ump',
       anchorDateCol: 'global_anchor.anchor_date',
       lateralAlias: 'ws_vel'
     });
+    const gains7dLateral = buildDomainWorkspaceGains7dLateralFrag({
+      pinIdExpr: 'ump.pin_id',
+      umpAlias: 'ump',
+      anchorDateCol: 'global_anchor.anchor_date',
+      isDeletedExpr: 'ws_vel.is_tombstoned',
+      lateralAlias: 'ws_span'
+    });
     const queryFrag = sqlFrag`
       SELECT ump.pin_id, ${umpCols}
       FROM universal_master_pins ump
       CROSS JOIN LATERAL (SELECT NULL::date AS anchor_date) global_anchor
       ${velocityLateral}
+      ${gains7dLateral}
       WHERE ${domainMatch}
       ORDER BY ump.save_count DESC NULLS LAST
       LIMIT 5000;
@@ -277,6 +310,13 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
       anchorDateCol: 'resolved_anchor.anchor_date',
       lateralAlias: 'ws_vel'
     });
+    const gains7dLateral = buildDomainWorkspaceGains7dLateralFrag({
+      pinIdExpr: 'ump.pin_id',
+      umpAlias: 'ump',
+      anchorDateCol: 'resolved_anchor.anchor_date',
+      isDeletedExpr: 'ws_vel.is_tombstoned',
+      lateralAlias: 'ws_span'
+    });
     const queryFrag = sqlFrag`
       WITH ${buildFolderPinScopeCteSql(fId, wid)},
       matched_pins AS MATERIALIZED (
@@ -296,6 +336,7 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
           COALESCE(pa.anchor_date, mp.anchor_date) AS anchor_date
       ) resolved_anchor
       ${velocityLateral}
+      ${gains7dLateral}
       ORDER BY ump.save_count DESC NULLS LAST
       LIMIT 5000;
     `;

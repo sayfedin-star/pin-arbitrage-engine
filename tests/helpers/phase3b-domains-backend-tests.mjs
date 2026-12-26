@@ -21,7 +21,7 @@ import { buildModularFilterAndSortSql, formatDomainsLeaderboardResponse } from '
 import { execComposedSql } from '../../src/lib/sql-fragments.mjs';
 import { getDomainDeepDossier } from '../../src/modules/domains/dossier-blueprint-service.mjs';
 import { fetchDomainRollupFastPath } from '../../src/modules/domains/dossier-facts-enrich.mjs';
-import { buildVisualDnaProfile } from '../../src/modules/domains/dossier-blueprint-matrices.mjs';
+import { buildVisualDnaProfile } from '../../src/modules/domains/dossier-blueprint-visual-dna.mjs';
 import { loadPinMasterAndDomainSummary, buildDomainSummaryPayload } from '../../src/modules/pins/dossier-domain-summary.mjs';
 import { listWatchlist } from '../../src/modules/workspaces/watchlist-queries.mjs';
 import { listFolderPinnedDomains } from '../../src/modules/keywords/folders-pruning.mjs';
