@@ -220,6 +220,7 @@ describe('79.3 Role-Safe Atomic + Track (POST /api/creators/tracked-pins/bulk mo
     const sql = createMockSql((q) => {
       if (q.includes('is_active_in_ws')) return [{ id: 33, username: 'bakery_biz', website_url: 'https://bakerybiz.com', metadata: { domain_verified: true }, is_active_in_ws: true }];
       if (q.includes('FROM competitor_boards')) return [{ board_id: 'b_33' }];
+      if (q.includes('INSERT INTO public.workspace_creator_tracked_pins')) return [{ pin_id: '500000000001' }];
       return [];
     });
     const out = await handleQuickPeekPinTrack(sql, {

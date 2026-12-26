@@ -12,11 +12,7 @@
 import { parseJsonArray } from '../../utils.mjs';
 import { ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL } from '../../lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
-import { sqlFrag, fragSqlAdapter, execComposedSql } from '../../lib/sql-fragments.mjs';
-import {
-  buildCampaignNotDismissedPinSql,
-  buildNewbornNotDismissedPinSql
-} from '../workspaces/campaign-dismissals-sql.mjs';
+import { sqlFrag, execComposedSql } from '../../lib/sql-fragments.mjs';
 import {
   parseStrictPulseWindow,
   sanitizeWinningPinRow,
@@ -57,55 +53,97 @@ function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, windowPa
     ? sqlFrag`SELECT DISTINCT keyword_id FROM active_campaign_kw_items UNION SELECT keyword_id FROM standalone_keywords`
     : sqlFrag`SELECT DISTINCT keyword_id FROM active_campaign_kw_items`;
 
-  const dismissedKwPinsCteSql = safeFid !== null
+  const dismissedPinsCteSql = safeFid !== null
     ? sqlFrag`
-      SELECT cdp.pin_id
+      SELECT cdp.folder_id, cdp.pin_id
       FROM campaign_dismissed_pins cdp
       WHERE cdp.workspace_id = ${safeWid} AND cdp.folder_id = ${safeFid}`
     : sqlFrag`
-      SELECT DISTINCT ack_d.keyword_id, cdp.pin_id
-      FROM active_campaign_kw_items ack_d
-      JOIN campaign_dismissed_pins cdp
-        ON cdp.workspace_id = ${safeWid} AND cdp.folder_id = ack_d.folder_id`;
+      SELECT cdp.folder_id, cdp.pin_id
+      FROM campaign_dismissed_pins cdp
+      WHERE cdp.workspace_id = ${safeWid}`;
 
   const displacedDismissGuardSql = safeFid !== null
     ? sqlFrag`NOT EXISTS (
-        SELECT 1 FROM ws_dismissed_kw_pins wdp
+        SELECT 1 FROM ws_dismissed_pins wdp
         WHERE wdp.pin_id = ksp.pin_id
       )`
     : sqlFrag`NOT EXISTS (
-        SELECT 1 FROM ws_dismissed_kw_pins wdp
-        WHERE wdp.keyword_id = ksp.keyword_id AND wdp.pin_id = ksp.pin_id
+        SELECT 1
+        FROM ws_dismissed_pins wdp
+        JOIN active_campaign_kw_items ack_d ON ack_d.folder_id = wdp.folder_id
+        WHERE wdp.pin_id = ksp.pin_id AND ack_d.keyword_id = ksp.keyword_id
       )`;
 
-  const newbornScopePredSql = safeFid !== null
-    ? sqlFrag`(wnp.folder_id = ${safeFid} OR (
-        wnp.folder_id IS NULL AND EXISTS (
-          SELECT 1 FROM active_campaign_kw_items ack_n
-          JOIN tracked_keywords tk_n ON tk_n.id = ack_n.keyword_id
-          WHERE wnp.source_keyword_id = ack_n.keyword_id
-             OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = LOWER(tk_n.keyword))
-        )
-      ))`
-    : sqlFrag`(wnp.folder_id IS NULL OR EXISTS (SELECT 1 FROM active_campaigns ac_n WHERE ac_n.id = wnp.folder_id))`;
+  const newbornUnionSql = safeFid !== null
+    ? sqlFrag`
+      SELECT
+        wnp.pin_id,
+        'newborn'::text AS surface_name,
+        wnp.first_seen_at AS anchor_ts
+      FROM workspace_newborn_pins wnp
+      WHERE wnp.workspace_id = ${safeWid}
+        AND COALESCE(wnp.stage, '') <> 'discarded'
+        AND wnp.folder_id = ${safeFid}
+        AND NOT EXISTS (SELECT 1 FROM ws_dismissed_pins wdp WHERE wdp.pin_id = wnp.pin_id)
+      UNION ALL
+      SELECT
+        wnp.pin_id,
+        'newborn'::text AS surface_name,
+        wnp.first_seen_at AS anchor_ts
+      FROM workspace_newborn_pins wnp
+      JOIN active_campaign_kw_items ack_n ON ack_n.keyword_id = wnp.source_keyword_id
+      WHERE wnp.workspace_id = ${safeWid}
+        AND COALESCE(wnp.stage, '') <> 'discarded'
+        AND wnp.folder_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM ws_dismissed_pins wdp WHERE wdp.pin_id = wnp.pin_id)
+      UNION ALL
+      SELECT
+        wnp.pin_id,
+        'newborn'::text AS surface_name,
+        wnp.first_seen_at AS anchor_ts
+      FROM workspace_newborn_pins wnp
+      JOIN (
+        SELECT LOWER(tk_n.keyword) AS kw_lower
+        FROM active_campaign_kw_items ack_n
+        JOIN tracked_keywords tk_n ON tk_n.id = ack_n.keyword_id
+      ) ak_n ON ak_n.kw_lower = LOWER(BTRIM(wnp.seed_query))
+      WHERE wnp.workspace_id = ${safeWid}
+        AND COALESCE(wnp.stage, '') <> 'discarded'
+        AND wnp.folder_id IS NULL
+        AND wnp.seed_query IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM ws_dismissed_pins wdp WHERE wdp.pin_id = wnp.pin_id)`
+    : sqlFrag`
+      SELECT
+        wnp.pin_id,
+        'newborn'::text AS surface_name,
+        wnp.first_seen_at AS anchor_ts
+      FROM workspace_newborn_pins wnp
+      WHERE wnp.workspace_id = ${safeWid}
+        AND COALESCE(wnp.stage, '') <> 'discarded'
+        AND wnp.folder_id IS NULL
+      UNION ALL
+      SELECT
+        wnp.pin_id,
+        'newborn'::text AS surface_name,
+        wnp.first_seen_at AS anchor_ts
+      FROM workspace_newborn_pins wnp
+      JOIN active_campaigns ac_n ON ac_n.id = wnp.folder_id
+      WHERE wnp.workspace_id = ${safeWid}
+        AND COALESCE(wnp.stage, '') <> 'discarded'
+        AND wnp.folder_id IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM ws_dismissed_pins wdp
+          WHERE wdp.folder_id = wnp.folder_id AND wdp.pin_id = wnp.pin_id
+        )`;
 
-  const newbornDismissedPredSql = buildNewbornNotDismissedPinSql(fragSqlAdapter, {
-    workspaceId: safeWid,
-    folderId: safeFid,
-    wnpAlias: 'wnp'
-  });
+  const ctpNotDismissedSql = safeFid !== null
+    ? sqlFrag`NOT EXISTS (SELECT 1 FROM ws_dismissed_pins wdp WHERE wdp.pin_id = ctp.pin_id)`
+    : sqlFrag`NOT EXISTS (SELECT 1 FROM ws_dismissed_pins wdp WHERE wdp.folder_id = ctp.folder_id AND wdp.pin_id = ctp.pin_id)`;
 
-  const ctpNotDismissedSql = buildCampaignNotDismissedPinSql(fragSqlAdapter, {
-    workspaceId: safeWid,
-    folderIdExpr: 'ctp.folder_id',
-    pinIdExpr: 'ctp.pin_id'
-  });
-
-  const relNotDismissedSql = buildCampaignNotDismissedPinSql(fragSqlAdapter, {
-    workspaceId: safeWid,
-    folderIdExpr: 'cpgs.folder_id',
-    pinIdExpr: 'cgn.candidate_pin_id'
-  });
+  const relNotDismissedSql = safeFid !== null
+    ? sqlFrag`NOT EXISTS (SELECT 1 FROM ws_dismissed_pins wdp WHERE wdp.pin_id = cgn.candidate_pin_id)`
+    : sqlFrag`NOT EXISTS (SELECT 1 FROM ws_dismissed_pins wdp WHERE wdp.folder_id = cpgs.folder_id AND wdp.pin_id = cgn.candidate_pin_id)`;
 
   const k1SingleScanUnionSql = sqlFrag`
       SELECT
@@ -133,15 +171,7 @@ function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, windowPa
       )
         AND ${displacedDismissGuardSql}
       UNION ALL
-      SELECT
-        wnp.pin_id,
-        'newborn'::text AS surface_name,
-        wnp.first_seen_at AS anchor_ts
-      FROM workspace_newborn_pins wnp
-      WHERE wnp.workspace_id = ${safeWid}
-        AND COALESCE(wnp.stage, '') <> 'discarded'
-        AND ${newbornScopePredSql}
-        AND ${newbornDismissedPredSql}
+      ${newbornUnionSql}
       UNION ALL
       SELECT
         ctp.pin_id,
@@ -211,8 +241,8 @@ function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, windowPa
       FROM keyword_ignored_pins kip
       WHERE kip.workspace_id = ${safeWid}
     ),
-    ws_dismissed_kw_pins AS MATERIALIZED (
-      ${dismissedKwPinsCteSql}
+    ws_dismissed_pins AS MATERIALIZED (
+      ${dismissedPinsCteSql}
     ),
     base_serp_and_tracked AS MATERIALIZED (
       SELECT
@@ -255,7 +285,7 @@ function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, windowPa
        AND (${notUmpDay1Sql})${anchorExtraJoinsSql}
       WHERE ${LIVE_UMP_FRAG}
     )${buildPulseGainingPinsCtesSql({ is3d })},
-    ${buildPulseWinningCtesSql({ safeWid, safeFid, reuseHoistedIgnoredPins: true })},
+    ${buildPulseWinningCtesSql({ safeWid, safeFid, reuseHoistedIgnoredPins: true, reuseHoistedDismissedPins: true })},
     ${buildPulseKpiCtesSql({ windowDays })}
     SELECT
       kc.total_active_serp_pins, kc.total_active_serp_slots, kc.active_pins_24h,

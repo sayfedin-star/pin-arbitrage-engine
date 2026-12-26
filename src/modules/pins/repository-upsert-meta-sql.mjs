@@ -14,18 +14,36 @@ import { tombstoneStripKeysSql } from './tombstone.mjs';
 const SAFE_META_EXPR_RE = /^[a-z_][a-z0-9_.]*$/i;
 
 /**
+ * Pure JS counterpart matching Migration-013 `chk_ump_domain_official_username_canon` byte-for-byte.
+ */
+export function extractCanonicalDomainOfficialUsername(rawOfficialUser) {
+  if (!rawOfficialUser || typeof rawOfficialUser !== 'object' || Array.isArray(rawOfficialUser)) return null;
+  if (typeof rawOfficialUser.username !== 'string') return null;
+  const cand = rawOfficialUser.username.replace(/^ +| +$/g, '').replace(/^@+/, '').toLowerCase().slice(0, 128);
+  if (!cand || /[@\s/?#]/.test(cand)) return null;
+  return cand;
+}
+
+/**
  * Canonical Migration-013-aligned SQL expression extracting normalized `domain_official_username`
  * (`VARCHAR(128)`) from an incoming metadata JSONB column without reading `OLD.metadata`.
+ * Matches `chk_ump_domain_official_username_canon` byte-for-byte (coercing non-string, empty,
+ * or invalid `[@\s/?#]` values to `NULL`).
  */
 export function buildDomainOfficialUsernameFromMetaSql(tx, metaColExpr) {
   const expr = String(metaColExpr || '').trim();
   if (!SAFE_META_EXPR_RE.test(expr)) {
     throw new TypeError(`Invalid metadata column expression: ${metaColExpr}`);
   }
+  const norm = `LEFT(LOWER(LTRIM(BTRIM(${expr}->'domain_official_user'->>'username'), '@')), 128)`;
   return makeRawSqlFragment(
     tx,
-    `CASE WHEN jsonb_typeof(${expr}) = 'object' AND jsonb_typeof(${expr}->'domain_official_user') = 'object' `
-      + `THEN LEFT(NULLIF(LOWER(BTRIM(REPLACE(COALESCE(${expr}->'domain_official_user'->>'username', ''), '@', ''), E' \\t\\r\\n')), ''), 128) `
+    `CASE WHEN jsonb_typeof(${expr}) = 'object' `
+      + `AND jsonb_typeof(${expr}->'domain_official_user') = 'object' `
+      + `AND jsonb_typeof(${expr}->'domain_official_user'->'username') = 'string' `
+      + `AND ${norm} <> '' `
+      + `AND ${norm} !~ '[@\\s/?#]' `
+      + `THEN ${norm} `
       + `ELSE NULL END`
   );
 }
@@ -138,21 +156,25 @@ function buildUmpMetadataCandidateSql(tx, { isLiveSync, stripToastMetaFrag, stri
   `;
 }
 
+function wrapSingleEvalToastGuardSql(tx, candidateSql) {
+  return tx`(
+    SELECT CASE
+      WHEN m.next_meta IS NOT DISTINCT FROM universal_master_pins.metadata
+      THEN universal_master_pins.metadata
+      ELSE m.next_meta
+    END
+    FROM (SELECT (${candidateSql}) AS next_meta OFFSET 0) m
+  )`;
+}
+
 /**
- * TOAST-pointer-preserving `universal_master_pins.metadata` conflict expression for `ingestPinsBatch`:
- * returns the untouched `universal_master_pins.metadata` Var (reusing PG16's external on-disk TOAST
- * pointer with 0 TOAST inserts/deletes) whenever the computed metadata is unchanged.
+ * TOAST-pointer-preserving single-eval `universal_master_pins.metadata` conflict expression for
+ * `ingestPinsBatch`: evaluates the candidate strictly once (`OFFSET 0`) and returns the untouched
+ * `universal_master_pins.metadata` Var (reusing PG16's external on-disk TOAST pointer with 0 TOAST
+ * inserts/deletes) whenever the computed metadata is unchanged.
  */
 export function buildGuardedUmpMetadataOnConflictSql(tx, opts) {
-  const candidateCheck = buildUmpMetadataCandidateSql(tx, opts);
-  const candidateWrite = buildUmpMetadataCandidateSql(tx, opts);
-  return tx`
-    CASE
-      WHEN (${candidateCheck}) IS NOT DISTINCT FROM universal_master_pins.metadata
-      THEN universal_master_pins.metadata
-      ELSE (${candidateWrite})
-    END
-  `;
+  return wrapSingleEvalToastGuardSql(tx, buildUmpMetadataCandidateSql(tx, opts));
 }
 
 function buildCatalogMetadataCandidateSql(tx, stripMetaFrag) {
@@ -173,14 +195,21 @@ function buildCatalogMetadataCandidateSql(tx, stripMetaFrag) {
 }
 
 /**
- * TOAST-pointer-preserving `universal_master_pins.metadata` conflict expression for `catalog-hydration`.
+ * TOAST-pointer-preserving single-eval `universal_master_pins.metadata` conflict expression for `catalog-hydration`.
  */
 export function buildGuardedCatalogMetadataOnConflictSql(tx, stripMetaFrag) {
-  const candidateCheck = buildCatalogMetadataCandidateSql(tx, stripMetaFrag);
-  const candidateWrite = buildCatalogMetadataCandidateSql(tx, stripMetaFrag);
-  return tx`CASE
-    WHEN (${candidateCheck}) IS NOT DISTINCT FROM universal_master_pins.metadata
-    THEN universal_master_pins.metadata
-    ELSE (${candidateWrite})
-  END`;
+  return wrapSingleEvalToastGuardSql(tx, buildCatalogMetadataCandidateSql(tx, stripMetaFrag));
+}
+
+/**
+ * TOAST-pointer-preserving single-eval `universal_master_pins.metadata` conflict expression for `quick-peek-track`.
+ */
+export function buildGuardedQuickPeekMetadataOnConflictSql(tx) {
+  const candidate = tx`((CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END) || COALESCE(EXCLUDED.metadata, '{}'::jsonb))
+    - CASE
+        WHEN COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NOT NULL THEN 'hydration_attempted_utc'
+        WHEN COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL THEN 'hydration_attempted_utc'
+        ELSE ''
+      END`;
+  return wrapSingleEvalToastGuardSql(tx, candidate);
 }

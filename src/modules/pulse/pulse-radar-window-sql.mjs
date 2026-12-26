@@ -95,18 +95,27 @@ export function buildPulseGainingPinsCtesSql({ is3d }) {
     )`;
 }
 
-export function buildPulseWinningCtesSql({ safeWid, safeFid, reuseHoistedIgnoredPins = false }) {
+export function buildPulseWinningCtesSql({
+  safeWid,
+  safeFid,
+  reuseHoistedIgnoredPins = false,
+  reuseHoistedDismissedPins = false
+}) {
   const k2CreatorAttrFrag = creatorAttributionFlagsSql(fragSqlAdapter, {
     workspaceId: safeWid,
     folderId: safeFid,
     cpAlias: null,
     usernameExpr: 'wch.clean_handle'
   });
-  const ctpNotDismissedFrag = buildCampaignNotDismissedPinSql(fragSqlAdapter, {
-    workspaceId: safeWid,
-    folderIdExpr: 'ctp.folder_id',
-    pinIdExpr: 'ctp.pin_id'
-  });
+  const ctpNotDismissedFrag = reuseHoistedDismissedPins
+    ? (safeFid !== null
+      ? sqlFrag`NOT EXISTS (SELECT 1 FROM ws_dismissed_pins wdp WHERE wdp.pin_id = ctp.pin_id)`
+      : sqlFrag`NOT EXISTS (SELECT 1 FROM ws_dismissed_pins wdp WHERE wdp.folder_id = ctp.folder_id AND wdp.pin_id = ctp.pin_id)`)
+    : buildCampaignNotDismissedPinSql(fragSqlAdapter, {
+      workspaceId: safeWid,
+      folderIdExpr: 'ctp.folder_id',
+      pinIdExpr: 'ctp.pin_id'
+    });
   const ignoredPinsCteFrag = reuseHoistedIgnoredPins
     ? sqlFrag``
     : sqlFrag`,

@@ -12,7 +12,7 @@ import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/
 import { reapOrphanedCreatorsAfterUnlink } from '../workspaces/entity-lifecycle.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { assertPinAdmissibleInWorkspace } from '../workspaces/pin-admission-sql.mjs';
-import { listCreatorTrackedPins } from './tracked-pins-repo-sql.mjs';
+import { buildWctpOnConflictUpsertSql, listCreatorTrackedPins } from './tracked-pins-repo-sql.mjs';
 
 export { listCreatorTrackedPins };
 
@@ -172,30 +172,7 @@ export async function autoEnrollCreatorTrackedPinsBatch(
         JOIN public.universal_master_pins ump ON ump.pin_id = r.pin_id
         WHERE ${workspaceOwnsCreatorSql(tx, wid, 'cp')}
         ORDER BY cp.username ASC, r.pin_id ASC
-        ON CONFLICT (workspace_id, competitor_id, pin_id) DO UPDATE SET
-          is_active = TRUE,
-          enrollment_source = CASE
-            WHEN public.workspace_creator_tracked_pins.enrollment_source = 'manual_filter'
-            THEN 'manual_filter'
-            ELSE EXCLUDED.enrollment_source
-          END,
-          source_folder_id = COALESCE(
-            EXCLUDED.source_folder_id,
-            public.workspace_creator_tracked_pins.source_folder_id
-          ),
-          updated_at = NOW()
-        WHERE public.workspace_creator_tracked_pins.is_active IS DISTINCT FROM TRUE
-          OR (
-            CASE
-              WHEN public.workspace_creator_tracked_pins.enrollment_source = 'manual_filter'
-              THEN 'manual_filter'
-              ELSE EXCLUDED.enrollment_source
-            END
-          ) IS DISTINCT FROM public.workspace_creator_tracked_pins.enrollment_source
-          OR COALESCE(
-            EXCLUDED.source_folder_id,
-            public.workspace_creator_tracked_pins.source_folder_id
-          ) IS DISTINCT FROM public.workspace_creator_tracked_pins.source_folder_id
+        ${buildWctpOnConflictUpsertSql(tx, { mode: 'auto' })}
         RETURNING competitor_id, pin_id
       `;
       enrolledCount += Array.isArray(rows) ? rows.length : 0;
@@ -280,20 +257,7 @@ export async function enrollCreatorTrackedPinsByIds(
         JOIN public.universal_master_pins ump ON ump.pin_id = r.pin_id
         WHERE ${workspaceOwnsCreatorSql(tx, wid, 'cp')}
         ORDER BY r.pin_id ASC
-        ON CONFLICT (workspace_id, competitor_id, pin_id) DO UPDATE SET
-          is_active = TRUE,
-          enrollment_source = EXCLUDED.enrollment_source,
-          source_folder_id = COALESCE(
-            EXCLUDED.source_folder_id,
-            public.workspace_creator_tracked_pins.source_folder_id
-          ),
-          updated_at = NOW()
-        WHERE public.workspace_creator_tracked_pins.is_active IS DISTINCT FROM TRUE
-          OR EXCLUDED.enrollment_source IS DISTINCT FROM public.workspace_creator_tracked_pins.enrollment_source
-          OR COALESCE(
-            EXCLUDED.source_folder_id,
-            public.workspace_creator_tracked_pins.source_folder_id
-          ) IS DISTINCT FROM public.workspace_creator_tracked_pins.source_folder_id
+        ${buildWctpOnConflictUpsertSql(tx, { mode: 'manual' })}
         RETURNING pin_id
       `;
       for (const row of (Array.isArray(rows) ? rows : [])) {

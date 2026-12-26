@@ -24,6 +24,7 @@ import {
   removeCreatorTrackedPins,
   listCreatorTrackedPins
 } from './tracked-pins-repo.mjs';
+import { buildWctpOnConflictUpsertSql } from './tracked-pins-repo-sql.mjs';
 import { handleQuickPeekPinTrack } from './quick-peek-track.mjs';
 
 const VALID_ENROLLMENT_SOURCES = new Set(['manual_filter', 'auto_serp', 'auto_newborn']);
@@ -349,20 +350,7 @@ export async function bulkEnrollTrackedPins(
     JOIN public.competitor_profiles cp ON cp.id = ${target.competitorId}::integer
     WHERE ${workspaceOwnsCreatorSql(tx, wid, 'cp')}
     ORDER BY mp.pin_id ASC
-    ON CONFLICT (workspace_id, competitor_id, pin_id) DO UPDATE SET
-      is_active = TRUE,
-      enrollment_source = EXCLUDED.enrollment_source,
-      source_folder_id = COALESCE(
-        EXCLUDED.source_folder_id,
-        public.workspace_creator_tracked_pins.source_folder_id
-      ),
-      updated_at = NOW()
-    WHERE public.workspace_creator_tracked_pins.is_active IS DISTINCT FROM TRUE
-      OR EXCLUDED.enrollment_source IS DISTINCT FROM public.workspace_creator_tracked_pins.enrollment_source
-      OR COALESCE(
-        EXCLUDED.source_folder_id,
-        public.workspace_creator_tracked_pins.source_folder_id
-      ) IS DISTINCT FROM public.workspace_creator_tracked_pins.source_folder_id
+    ${buildWctpOnConflictUpsertSql(tx, { mode: 'manual' })}
     RETURNING pin_id;
   `;
   });

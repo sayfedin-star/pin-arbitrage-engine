@@ -143,7 +143,7 @@ describe('77.2 Catalog Pin Detail Hydration Non-Destructive Official-Owner Persi
     const upsertCall = mockTx.calls.find((c) => c.sql.includes('INSERT INTO universal_master_pins'));
     assert.match(
       upsertCall.sql,
-      /EXCLUDED\.metadata->'domain_official_user'\s+IS DISTINCT FROM\s+universal_master_pins\.metadata->'domain_official_user'\s+AND\s+EXCLUDED\.metadata->'domain_official_user'\s+IS NOT NULL/i
+      /EXCLUDED\.metadata->'domain_official_user'\s+IS NOT NULL\s+AND\s+EXCLUDED\.metadata->'domain_official_user'\s+IS DISTINCT FROM\s+universal_master_pins\.metadata->'domain_official_user'/i
     );
     const rowsArg = upsertCall.values.map(unwrapJsonParam).find((v) => Array.isArray(v) && v[0]?.pin_id === '77200000000001');
     assert.deepEqual(rowsArg[0].metadata_patch.domain_official_user, SALLY_OWNER);

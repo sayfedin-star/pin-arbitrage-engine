@@ -102,23 +102,47 @@ function buildWorkspaceActiveDiscoveryPinTuplesSql(sql, {
 
   const notIgnoredSql = ignRef
     ? sql`NOT EXISTS (SELECT 1 FROM ${ignRef} kip WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`
-    : sql`NOT EXISTS (SELECT 1 FROM ws_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`;
+    : (wid !== null
+      ? sql`NOT EXISTS (SELECT 1 FROM ws_ignored_pins kip WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`
+      : sql`NOT EXISTS (SELECT 1 FROM ws_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`);
 
   const notDism = (wsExpr, fidExpr, pinExpr) => {
-    const wsRef = makeRawSqlFragment(sql, assertSafeSqlColumn(wsExpr));
-    const fidRef = makeRawSqlFragment(sql, assertSafeSqlColumn(fidExpr));
     const pinRef = makeRawSqlFragment(sql, assertSafeSqlColumn(pinExpr));
+    if (wid !== null && fid !== null) {
+      return sql`NOT EXISTS (SELECT 1 FROM ws_dismissed_kw_pins cdp WHERE cdp.pin_id = ${pinRef})`;
+    }
+    const fidRef = makeRawSqlFragment(sql, assertSafeSqlColumn(fidExpr));
+    if (wid !== null) {
+      return sql`NOT EXISTS (SELECT 1 FROM ws_dismissed_kw_pins cdp WHERE cdp.folder_id = ${fidRef} AND cdp.pin_id = ${pinRef})`;
+    }
+    const wsRef = makeRawSqlFragment(sql, assertSafeSqlColumn(wsExpr));
     return sql`NOT EXISTS (SELECT 1 FROM ws_dismissed_kw_pins cdp WHERE cdp.workspace_id = ${wsRef} AND cdp.folder_id = ${fidRef} AND cdp.pin_id = ${pinRef})`;
   };
 
   const ignoredCteSql = ignRef
     ? sql``
-    : sql`,
+    : (wid !== null
+      ? sql`,
+    ws_ignored_pins AS MATERIALIZED (
+      SELECT kip.keyword_id, kip.pin_id
+      FROM keyword_ignored_pins kip
+      WHERE kip.workspace_id = ${wid}
+    )`
+      : sql`,
     ws_ignored_pins AS MATERIALIZED (
       SELECT kip.workspace_id, kip.keyword_id, kip.pin_id
       FROM keyword_ignored_pins kip
-      WHERE TRUE ${widCond('kip.workspace_id')}
-    )`;
+    )`);
+
+  const dismissedCteBodySql = wid !== null
+    ? sql`
+      SELECT cdp.folder_id, cdp.pin_id
+      FROM campaign_dismissed_pins cdp
+      WHERE cdp.workspace_id = ${wid} ${fidCond('cdp.folder_id')}`
+    : sql`
+      SELECT cdp.workspace_id, cdp.folder_id, cdp.pin_id
+      FROM campaign_dismissed_pins cdp
+      WHERE TRUE ${fidCond('cdp.folder_id')}`;
 
   const unfolderedWkCteSql = fid === null
     ? sql`,
@@ -141,9 +165,7 @@ function buildWorkspaceActiveDiscoveryPinTuplesSql(sql, {
       WHERE TRUE ${widCond('kfi.workspace_id')} ${fidCond('kfi.folder_id')}
     ),
     ws_dismissed_kw_pins AS MATERIALIZED (
-      SELECT cdp.workspace_id, cdp.folder_id, cdp.pin_id
-      FROM campaign_dismissed_pins cdp
-      WHERE TRUE ${widCond('cdp.workspace_id')} ${fidCond('cdp.folder_id')}
+      ${dismissedCteBodySql}
     )${ignoredCteSql},
     _unfoldered_wnp AS MATERIALIZED (
       SELECT

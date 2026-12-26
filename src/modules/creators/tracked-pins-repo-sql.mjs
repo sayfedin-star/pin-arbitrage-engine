@@ -33,6 +33,24 @@ export function mapEnrollmentBadge(source) {
   return 'Manual +Track';
 }
 
+/** Shared SSOT `ON CONFLICT DO UPDATE` guard for `workspace_creator_tracked_pins` (`auto` = fill-only folder & sticky active source). */
+export function buildWctpOnConflictUpsertSql(tx, { mode = 'manual' } = {}) {
+  const isAuto = mode === 'auto';
+  const tbl = 'public.workspace_creator_tracked_pins';
+  const nextSource = isAuto
+    ? `CASE WHEN ${tbl}.enrollment_source = 'manual_filter' THEN 'manual_filter' WHEN EXCLUDED.enrollment_source = 'manual_filter' THEN 'manual_filter' WHEN ${tbl}.is_active = TRUE THEN ${tbl}.enrollment_source ELSE EXCLUDED.enrollment_source END`
+    : 'EXCLUDED.enrollment_source';
+  const nextFolder = isAuto
+    ? `COALESCE(${tbl}.source_folder_id, EXCLUDED.source_folder_id)`
+    : `COALESCE(EXCLUDED.source_folder_id, ${tbl}.source_folder_id)`;
+  return makeRawFrag(
+    tx,
+    `ON CONFLICT (workspace_id, competitor_id, pin_id) DO UPDATE SET `
+      + `is_active = TRUE, enrollment_source = ${nextSource}, source_folder_id = ${nextFolder}, updated_at = NOW() `
+      + `WHERE ${tbl}.is_active IS DISTINCT FROM TRUE OR (${nextSource}) IS DISTINCT FROM ${tbl}.enrollment_source OR ${nextFolder} IS DISTINCT FROM ${tbl}.source_folder_id`
+  );
+}
+
 function resolvePrePageOrderClause(sql, sort) {
   const s = toSafePrimitiveString(sort || 'velocity_desc').trim().toLowerCase();
   const map = {

@@ -353,7 +353,8 @@ describe('42-W1.4 — Owner-Locked Nightly Board Sync Quota Rule', () => {
     const gateQuery = gateSql.calls.find((c) => /FROM public\.competitor_profiles cp/i.test(c.sql))?.sql || '';
     assert.match(gateQuery, /ww\.is_paused\s*=\s*FALSE/i);
     assert.equal(/COALESCE\(\s*ww\.is_paused/i.test(gateQuery), false);
-    assert.match(gateQuery, /LOWER\(COALESCE\(fci\.tracking_mode,\s*''\)\)\s*=\s*'full_sweep'/i);
+    assert.match(gateQuery, /fci\.tracking_mode\s*=\s*'full_sweep'/i);
+    assert.equal(/LOWER\s*\(\s*COALESCE\s*\(\s*fci\.tracking_mode/i.test(gateQuery), false);
     assert.deepEqual(nightlySynced.sort((a, b) => a - b), [1, 2]);
     assert.equal(nightlyRes.boardsSyncedCount, 2);
     assert.equal(nightlyRes.skippedBoardsCount, 1);

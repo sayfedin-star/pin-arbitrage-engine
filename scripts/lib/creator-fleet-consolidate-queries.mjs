@@ -58,7 +58,7 @@ export async function queryConsolidateCreatorMatrix(sql, targetAccount = '') {
         ) OR EXISTS (
           SELECT 1 FROM folder_competitor_items fci
           WHERE fci.competitor_id = cp.id AND fci.is_active = TRUE
-            AND LOWER(COALESCE(fci.tracking_mode, '')) = 'full_sweep'
+            AND fci.tracking_mode = 'full_sweep'
         ) THEN 'full_sweep'
         ELSE 'metrics_only'
       END AS tracking_mode,

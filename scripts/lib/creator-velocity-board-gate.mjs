@@ -57,7 +57,7 @@ async function filterOwnerLockedNightlyBoardTargets(targetSql, targetIds = [], {
             AND fci.is_active = TRUE
             AND (${scopedWid}::int IS NULL OR kf.workspace_id = ${scopedWid})
             AND ${activeCreatorFolderFilterSql(targetSql, 'kf')}
-            AND LOWER(COALESCE(fci.tracking_mode, '')) = 'full_sweep'
+            AND fci.tracking_mode = 'full_sweep'
         )
       );
   `;

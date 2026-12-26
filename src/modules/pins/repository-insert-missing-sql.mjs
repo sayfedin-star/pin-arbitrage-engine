@@ -12,6 +12,7 @@
 import { jsonbParam } from '../../db/client.mjs';
 import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { FORBIDDEN_UMP_METADATA_KEYS } from '../../domain/pin-intelligence-meta.mjs';
+import { buildDomainOfficialUsernameFromMetaSql } from './repository-upsert-meta-sql.mjs';
 
 export const TOAST_BLOAT_ARRAY_LITERAL = "ARRAY['rich_metadata','story_pin_data','carousel_data','embed_data','native_pin_stats','pin_join_annotations','shopping_data','videos','images','raw_pin']::text[]";
 export const FORBIDDEN_META_ARRAY_LITERAL = `ARRAY[${FORBIDDEN_UMP_METADATA_KEYS.map((k) => `'${k}'`).join(',')}]::text[]`;
@@ -33,6 +34,7 @@ export function executeUmpInsertMissingOnlyBatchSql(tx, rows) {
   const stripToastMetaFrag = makeRawSqlFragment(tx, TOAST_BLOAT_ARRAY_LITERAL);
   const stripForbiddenMetaFrag = makeRawSqlFragment(tx, FORBIDDEN_META_ARRAY_LITERAL);
   const insertVaCapSql = buildCapVisualAnnotationsSql(tx, 'rb.visual_annotations');
+  const insertOfficialUserSql = buildDomainOfficialUsernameFromMetaSql(tx, 'rb.metadata');
   const safeRows = Array.isArray(rows)
     ? rows.map((r) => (r && r.was_live_scraped !== true ? { ...r, is_hydrated: false } : r))
     : rows;
@@ -58,7 +60,7 @@ export function executeUmpInsertMissingOnlyBatchSql(tx, rows) {
       )
     )
     INSERT INTO universal_master_pins (
-      pin_id, creator_username, pinner_username, origin_creator_username,
+      pin_id, creator_username, pinner_username, origin_creator_username, domain_official_username,
       board_id, board_name, board_slug, board_url, board_order_modified_at,
       title, domain, clean_domain, destination_url, is_linkless,
       image_url, description, alt_text, dominant_color, visual_annotations, created_at_pinterest,
@@ -71,7 +73,7 @@ export function executeUmpInsertMissingOnlyBatchSql(tx, rows) {
       first_discovered_pillar, first_discovered_at, last_scraped_at, updated_at, pin_status, deleted_at, metadata
     )
     SELECT
-      rb.pin_id, rb.creator_username, rb.pinner_username, rb.origin_creator_username,
+      rb.pin_id, rb.creator_username, rb.pinner_username, rb.origin_creator_username, ${insertOfficialUserSql},
       rb.board_id, rb.board_name, rb.board_slug, rb.board_url,
       NULLIF(TRIM(rb.board_order_modified_at), '')::timestamptz,
       rb.title, NULLIF(BTRIM(rb.domain), ''), NULLIF(BTRIM(rb.clean_domain), ''),
