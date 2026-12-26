@@ -9,6 +9,7 @@
  */
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { parseJsonObject, roundTo } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { readLatestPreviousOvernightDigest } from '../../src/modules/overnight/overnight-state-store.mjs';
@@ -86,6 +87,8 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, 
     manifest_count: 0, latest_transient_deferred: 0, total_transient_deferred: 0,
     recovered_transient_deferred: 0, remaining_due: terminalEnvRemainingDue ?? 0,
     soft_wall_clock_hit: false, pidgets_deferred: 0,
+    latest_stamped_stubs: 0, total_stamped_stubs: 0,
+    latest_same_day_attempt_skipped: 0, total_same_day_attempt_skipped: 0,
     stage1_needs_resume: stage1NeedsResume, stage1p2_needs_resume: stage1p2NeedsResume,
     stage1p3_needs_resume: stage1p3NeedsResume, terminal_needs_resume: terminalNeedsResume
   };
@@ -124,6 +127,10 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, 
       base.latest_transient_deferred = toNonNegInt(manifests[0]?.transient_deferred_count);
       base.soft_wall_clock_hit = Boolean(manifests[0]?.soft_wall_clock_hit === true);
       base.total_transient_deferred = manifests.reduce((sum, m) => sum + toNonNegInt(m?.transient_deferred_count), 0);
+      base.latest_stamped_stubs = toNonNegInt(manifests[0]?.stamped_stub_count);
+      base.total_stamped_stubs = manifests.reduce((sum, m) => sum + toNonNegInt(m?.stamped_stub_count), 0);
+      base.latest_same_day_attempt_skipped = toNonNegInt(manifests[0]?.same_day_attempt_skipped_count);
+      base.total_same_day_attempt_skipped = manifests.reduce((sum, m) => sum + toNonNegInt(m?.same_day_attempt_skipped_count), 0);
     }
     if (terminalEnvRemainingDue !== null) {
       base.remaining_due = terminalEnvRemainingDue;
@@ -338,6 +345,42 @@ export async function collectDatabaseGrowthTelemetry(sql, { utcDate, githubRunId
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     warnings.push(`database_growth_telemetry: ${redactSecrets(err?.message || String(err)).slice(0, 180)}`);
+    return base;
+  }
+}
+
+export async function collectPhase1BStampedStubTelemetry(sql, { utcDate, workspaceId, warnings }) {
+  const base = { stamped_stubs_today: 0 };
+  if (typeof sql !== 'function') return base;
+  try {
+    const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
+    const wsFilterSql = workspaceId !== null
+      ? sql`AND (
+          EXISTS (SELECT 1 FROM public.keyword_serp_positions ksp WHERE ksp.workspace_id = ${workspaceId}::int AND ksp.pin_id = ump.pin_id)
+          OR EXISTS (SELECT 1 FROM public.campaign_tracked_pins ctp WHERE ctp.workspace_id = ${workspaceId}::int AND ctp.pin_id = ump.pin_id)
+          OR EXISTS (SELECT 1 FROM public.workspace_watchlist ww WHERE ww.workspace_id = ${workspaceId}::int AND ww.entity_type = 'pin' AND ww.entity_key = ump.pin_id)
+          OR EXISTS (SELECT 1 FROM public.workspace_newborn_pins wnp WHERE wnp.workspace_id = ${workspaceId}::int AND wnp.pin_id = ump.pin_id)
+          OR EXISTS (SELECT 1 FROM public.workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${workspaceId}::int AND wctp.pin_id = ump.pin_id)
+          OR EXISTS (
+            SELECT 1 FROM public.competitor_board_pins cbp
+            INNER JOIN public.competitor_profiles cp ON cp.id = cbp.competitor_id
+            INNER JOIN public.workspace_watchlist ww ON ww.workspace_id = ${workspaceId}::int AND ww.entity_type = 'creator' AND ww.entity_key = cp.username
+            WHERE cbp.pin_id = ump.pin_id
+          )
+        )`
+      : sql``;
+    const rows = await sql`
+      SELECT COUNT(*)::int AS stamped_stubs_today
+      FROM public.universal_master_pins ump
+      WHERE ${livePinSql}
+        AND (ump.save_count IS NULL OR ump.is_hydrated = FALSE)
+        AND COALESCE(ump.metadata->>'hydration_attempted_utc', '') = ${utcDate}
+        ${wsFilterSql};
+    `;
+    return { stamped_stubs_today: toNonNegInt(rows?.[0]?.stamped_stubs_today) };
+  } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
+    warnings.push(`phase1b_stamped_stub_telemetry: ${redactSecrets(err?.message || String(err)).slice(0, 180)}`);
     return base;
   }
 }

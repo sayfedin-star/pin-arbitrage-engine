@@ -29,8 +29,10 @@ export function getAppSidebarClientScriptCode() {
       }
 
       function paeCompactMetric(val) {
-        var n = Number(val || 0);
-        if (!isFinite(n) || n <= 0) return '0';
+        if (val === null || val === undefined || typeof val === 'boolean' || (typeof val === 'string' && val.trim() === '')) return '—';
+        var n = Number(val);
+        if (!isFinite(n)) return '—';
+        if (n <= 0) return '0';
         return (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatCeilingMetric === 'function')
           ? window.PAE.formatCeilingMetric(n, { compact: true })
           : String(Math.round(n));
@@ -161,7 +163,8 @@ export function getAppSidebarClientScriptCode() {
                   var subParts = [d.total_pins + ' pins'];
                   if (adBadge) subParts.push(adBadge);
                   if (ageText) subParts.push(ageText);
-                  return { uid: 'dom-' + d.domain, idx: idx++, kind: 'domain', title: d.domain, subtitle: subParts.join(' · '), metric: paeCompactMetric(d.total_saves) + ' saves', iconGlyph: 'G', iconClass: SLATE_BADGE, url: d.url };
+                  var domSaves = paeCompactMetric(d.total_saves);
+                  return { uid: 'dom-' + d.domain, idx: idx++, kind: 'domain', title: d.domain, subtitle: subParts.join(' · '), metric: domSaves === '—' ? '—' : (domSaves + ' saves'), iconGlyph: 'G', iconClass: SLATE_BADGE, url: d.url };
                 });
                 sections.push({ key: 'domains', title: 'Domains', badge: domItems.length + ' match' + (domItems.length === 1 ? '' : 'es'), items: domItems });
               }
@@ -171,7 +174,8 @@ export function getAppSidebarClientScriptCode() {
                   var subParts = ['#' + p.pin_id];
                   if (p.domain) subParts.push(p.domain);
                   var vel = Number(p.daily_save_velocity || 0);
-                  var metricText = vel > 0 ? ('+' + vel.toFixed(0) + '/d') : (paeCompactMetric(p.save_count) + ' saves');
+                  var savesStr = paeCompactMetric(p.save_count);
+                  var metricText = vel > 0 ? ('+' + vel.toFixed(0) + '/d') : (savesStr === '—' ? '—' : (savesStr + ' saves'));
                   return { uid: 'pin-' + p.pin_id, idx: idx++, kind: 'pin', title: decodeText(p.title) || ('Pin #' + p.pin_id), subtitle: subParts.join(' · '), metric: metricText, iconGlyph: '#', iconClass: SLATE_BADGE, url: p.url };
                 });
                 sections.push({ key: 'pins', title: 'Pins', badge: pinItems.length + ' match' + (pinItems.length === 1 ? '' : 'es'), items: pinItems });

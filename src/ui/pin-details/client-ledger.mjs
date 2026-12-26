@@ -164,12 +164,12 @@ export function getPinDetailsClientLedgerMembers() {
           if (!curr) return false;
           if (curr.is_hydration_jump) return true;
           if (!prev) return false;
-          const parseNum = (v) => (v === null || v === undefined || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
+          const parseNum = (v) => (v === null || v === undefined || typeof v === 'boolean' || (typeof v === 'string' && v.trim() === '') ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
           const currSaves = parseNum(curr.save_count);
           if (currSaves === null) return false;
           const prevSaves = parseNum(prev.save_count);
-          const currRepins = parseNum(curr.repin_count) ?? 0;
-          const prevRepins = parseNum(prev.repin_count) ?? 0;
+          const currRepins = parseNum(curr.repin_count);
+          const prevRepins = parseNum(prev.repin_count);
           if (prevSaves === null) return currSaves >= 0;
           if (currSaves <= prevSaves) return false;
           if (prevSaves <= 0 && currSaves > 0) {
@@ -178,7 +178,7 @@ export function getPinDetailsClientLedgerMembers() {
             const prevDayMs = Date.parse(String(prev.snapshot_date || '').slice(0, 10));
             const elapsedDays = (Number.isFinite(currDayMs) && Number.isFinite(prevDayMs) && currDayMs >= prevDayMs)
               ? Math.round((currDayMs - prevDayMs) / 86400000) : 1;
-            if (elapsedDays < 1 || currRepins >= 25) return true;
+            if (elapsedDays < 1 || (currRepins !== null && currRepins >= 25)) return true;
             let pinAgeDays = null;
             const createdRaw = this.dossier?.creative?.created_at_pinterest || null;
             if (createdRaw) {
@@ -190,9 +190,9 @@ export function getPinDetailsClientLedgerMembers() {
             }
             return !(currSaves < 25 || (pinAgeDays !== null && pinAgeDays >= 0 && pinAgeDays <= 14 && currSaves < 50));
           }
-          const effCurrRepins = currRepins > 0 ? currRepins : prevRepins;
-          if (prevRepins > 0 && prevSaves === prevRepins && currSaves > effCurrRepins * 1.35) return true;
-          if (prevRepins === 0 && currRepins >= 25 && currSaves >= prevSaves * 2.5) return true;
+          const effCurrRepins = (currRepins !== null && currRepins > 0) ? currRepins : prevRepins;
+          if (prevRepins !== null && prevRepins > 0 && effCurrRepins !== null && prevSaves === prevRepins && currSaves > effCurrRepins * 1.35) return true;
+          if (prevRepins === 0 && currRepins !== null && currRepins >= 25 && currSaves >= prevSaves * 2.5) return true;
           if (prevSaves > 0 && (currSaves / prevSaves) >= 4.0 && (currSaves - prevSaves) >= 2500) return true;
           return (currSaves - prevSaves) > 2000 && prevSaves < 500 && (currSaves / Math.max(1, prevSaves)) > 20;
         },

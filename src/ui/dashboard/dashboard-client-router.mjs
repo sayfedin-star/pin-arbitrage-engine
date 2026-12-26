@@ -67,14 +67,6 @@ export function getDashboardClientRouterMembers() {
         },
 
         _hydrateRouteFromLocation(pathname, searchStr = '', isPopstate = false) {
-          const RESERVED_SYSTEM_SLUGS = new Set([
-            'api', 'fleet', 'settings', 'admin', 'health', 'favicon.ico',
-            'robots.txt', 'index.html', 'assets', 'static', 'pin', 'pins',
-            'creators', 'creator', 'keywords', 'keyword',
-            'overview', 'home', 'dashboard', 'domains', 'folders', 'folder',
-            'campaign-folders', 'discovery', 'discover', 'board', 'boards',
-            'feed', 'search', 'newborn', 'watchlist', 'radar', 'campaigns', 'pulse', '24h'
-          ]);
           const CREATOR_SUB_TABS = {
             links: 'top_urls',
             link: 'top_urls',
@@ -152,7 +144,10 @@ export function getDashboardClientRouterMembers() {
             return false;
           }
 
-          if (first && (!RESERVED_SYSTEM_SLUGS.has(cleanFirst) || first.startsWith('@'))) {
+          const isReservedSystemSlug = typeof window !== 'undefined' && window.PAE && typeof window.PAE.isReservedKeywordRouteSegment === 'function'
+            ? window.PAE.isReservedKeywordRouteSegment(cleanFirst)
+            : false;
+          if (first && (!isReservedSystemSlug || first.startsWith('@'))) {
             const cleanUser = this.cleanHandle(first);
             this.currentTab = 'creators_archive';
             if ((second === 'pin' || second === 'pins') && third) {

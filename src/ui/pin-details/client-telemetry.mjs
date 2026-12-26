@@ -256,7 +256,7 @@ export function getPinDetailsClientTelemetryMembers() {
             if (!isNaN(t)) {
               const diffDays = Math.max(1, Math.floor((Date.now() - t) / 86400000));
               const amortized = (saves / diffDays).toFixed(2);
-              const ageStr = diffDays >= 365 ? (diffDays / 365.25).toFixed(1) + 'y' : diffDays + 'd';
+              const ageStr = diffDays >= 365 ? (diffDays / 365).toFixed(1) + 'y' : diffDays + 'd';
               return 'Lifetime: ' + amortized + '/d (' + ageStr + ')';
             }
           }

@@ -6,6 +6,7 @@
  * preservation, and incremental Unified PostgreSQL flush.
  */
 
+import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { createFleetPidgetsCooldownState } from '../../src/core/pinterest/pin-pidgets-cooldown.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
@@ -24,6 +25,52 @@ import {
 
 export const PHASE1B_SOFT_WALL_CLOCK_MS = 80 * 60 * 1000;
 const DEFAULT_STREAM_FLUSH_BATCH_SIZE = 350;
+const DAILY_PULSE_MANIFEST_CACHE_KIND = 'daily_pulse_manifest';
+
+async function recordDailyPulseStampedStubTelemetry(sql, {
+  manifestKey = '', workerIndex = null, stampedStubCount = 0, sameDayAttemptSkippedCount = 0
+} = {}) {
+  const cleanKey = String(manifestKey || '').trim().slice(0, 255);
+  const safeStamped = Math.min(100_000_000, Math.max(0, Math.trunc(Number(stampedStubCount) || 0)));
+  const safeAttemptSkipped = Math.min(100_000_000, Math.max(0, Math.trunc(Number(sameDayAttemptSkippedCount) || 0)));
+  if (typeof sql !== 'function' || !cleanKey || (safeStamped <= 0 && safeAttemptSkipped <= 0)) return false;
+  const parsedWorker = workerIndex !== null && workerIndex !== undefined && Number.isFinite(Number(workerIndex))
+    ? Math.max(0, Math.trunc(Number(workerIndex)))
+    : null;
+  const patch = {
+    stamped_stub_count: safeStamped,
+    same_day_attempt_skipped_count: safeAttemptSkipped,
+    stamped_stub_worker: parsedWorker,
+    stamped_stub_at: new Date().toISOString()
+  };
+  await sql`
+    INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+    VALUES (${DAILY_PULSE_MANIFEST_CACHE_KIND}, 'GL', ${cleanKey}, ${jsonbParam(sql, patch)}, NOW() + INTERVAL '24 hours', NOW())
+    ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
+      payload = (
+        (CASE WHEN jsonb_typeof(trends_cache.payload) = 'object' THEN trends_cache.payload ELSE '{}'::jsonb END)
+        || EXCLUDED.payload
+        || jsonb_build_object(
+          'stamped_stub_count',
+          LEAST(
+            999999999::bigint,
+            (CASE WHEN (trends_cache.payload->>'stamped_stub_count') ~ '^[0-9]{1,9}$'
+              THEN (trends_cache.payload->>'stamped_stub_count')::bigint
+              ELSE 0::bigint END) + ${safeStamped}::bigint
+          )::int,
+          'same_day_attempt_skipped_count',
+          LEAST(
+            999999999::bigint,
+            (CASE WHEN (trends_cache.payload->>'same_day_attempt_skipped_count') ~ '^[0-9]{1,9}$'
+              THEN (trends_cache.payload->>'same_day_attempt_skipped_count')::bigint
+              ELSE 0::bigint END) + ${safeAttemptSkipped}::bigint
+          )::int
+        )
+      ),
+      updated_at = NOW();
+  `;
+  return true;
+}
 
 export { resolvePhase1BEmptyAnnotationRetryConfig as resolvePhase1BEmptyAnnotationRetryConfigForTest };
 
@@ -64,6 +111,8 @@ export async function inspectAndFlushVelocitySlice({
   let fetchedCount = 0;
   let deadCount = 0;
   let skippedSameDayCount = 0;
+  let sameDayAttemptSkippedCount = 0;
+  let stampedStubCount = 0;
   let transientDeferredCount = 0;
   let softWallClockHit = false;
   let processedPins = 0;
@@ -93,7 +142,9 @@ export async function inspectAndFlushVelocitySlice({
       deadlineSkipped: 0,
       deadlineHit: false,
       pidgetsTransientSkipCount: 0,
-      deepTransientSkipCount: 0
+      deepTransientSkipCount: 0,
+      sameDayAttemptSkippedCount: 0,
+      stampedStubCount: 0
     };
     const chunkEnriched = await inspectPinsConcurrently(chunkPins, context, chunkLabel, {
       ...(inspectOptions && typeof inspectOptions === 'object' ? inspectOptions : {}),
@@ -113,8 +164,17 @@ export async function inspectAndFlushVelocitySlice({
     const flushableEnriched = [];
     const sameDayPinIds = new Set();
     for (const rec of chunkEnriched) {
-      if (rec?.from_hydration_cache) cachedCount += 1;
-      else fetchedCount += 1;
+      const isSameDayAttemptSkipped = rec?.same_day_attempt_skipped === true;
+      const isStampedStub = !isSameDayAttemptSkipped && Boolean(rec?.scrape_failed === true && rec?.extra_meta?.hydration_attempted_utc);
+      if (isSameDayAttemptSkipped) {
+        sameDayAttemptSkippedCount += 1;
+      } else if (isStampedStub) {
+        stampedStubCount += 1;
+      } else if (rec?.from_hydration_cache) {
+        cachedCount += 1;
+      } else {
+        fetchedCount += 1;
+      }
       if (rec?.is_deleted) deadCount += 1;
       if (rec?.skip_db_flush === true) {
         skippedSameDayCount += 1;
@@ -125,6 +185,8 @@ export async function inspectAndFlushVelocitySlice({
       enrichedList.push({
         pin_id: rec.pin_id,
         from_hydration_cache: Boolean(rec.from_hydration_cache),
+        same_day_attempt_skipped: isSameDayAttemptSkipped,
+        stamped_stub: isStampedStub,
         is_deleted: Boolean(rec.is_deleted)
       });
     }
@@ -148,8 +210,16 @@ export async function inspectAndFlushVelocitySlice({
     }
   }
 
+  if (stampedStubCount > 0 || sameDayAttemptSkippedCount > 0) {
+    console.log(
+      `${logPrefix} Stamped-stub telemetry: newly_stamped=${stampedStubCount}, ` +
+      `same_day_attempt_skipped=${sameDayAttemptSkippedCount} (cached=${cachedCount}, fetched=${fetchedCount}).`
+    );
+  }
+
   const remainingCount = Math.max(0, pins.length - processedPins);
-  if ((softWallClockHit || transientDeferredCount > 0) && typeof sql === 'function') {
+  const hasStampedStubTelemetry = stampedStubCount > 0 || sameDayAttemptSkippedCount > 0;
+  if ((softWallClockHit || transientDeferredCount > 0 || hasStampedStubTelemetry) && typeof sql === 'function') {
     const effectiveManifestKey = String(manifestKey ?? process.env.MANIFEST_KEY ?? '').trim();
     const resolvedWorkerIdx = workerIndex ?? process.env.WORKER_INDEX ?? null;
     if (effectiveManifestKey) {
@@ -173,6 +243,17 @@ export async function inspectAndFlushVelocitySlice({
           console.warn(`${logPrefix} Transient deferral manifest stamp warning:`, redactSecrets(err?.message || String(err)));
         });
       }
+      if (hasStampedStubTelemetry) {
+        await recordDailyPulseStampedStubTelemetry(sql, {
+          manifestKey: effectiveManifestKey,
+          workerIndex: resolvedWorkerIdx,
+          stampedStubCount,
+          sameDayAttemptSkippedCount
+        }).catch((err) => {
+          if (isFatalPgSqlError(err)) throw err;
+          console.warn(`${logPrefix} Stamped-stub manifest telemetry warning:`, redactSecrets(err?.message || String(err)));
+        });
+      }
     }
   }
 
@@ -184,6 +265,8 @@ export async function inspectAndFlushVelocitySlice({
     fetchedCount,
     deadCount,
     skippedSameDayCount,
+    sameDayAttemptSkippedCount,
+    stampedStubCount,
     transientDeferredCount,
     softWallClockHit,
     remainingCount

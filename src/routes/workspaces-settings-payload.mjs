@@ -72,25 +72,16 @@ export function normalizeWorkspaceSettingsPatchBody(body) {
   return out;
 }
 
-export async function buildEnrichedWorkspaceSettingsResponse(sql, workspaceId, { env = process.env, savedSettings = null } = {}) {
-  const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const bundle = await getWorkspaceSettingsBundle(sql, numericWid, { includeNewborn: false, includeCookieEnc: true, env });
-  const rawSettings = savedSettings || bundle.wsSettings;
-  const rawCookieStatus = await getNewbornCookieStatus(sql, env, {
-    workspaceId: numericWid,
-    resolvedCookie: bundle.resolvedCookie,
-    wsSettings: sql ? rawSettings : null,
-    cookiePoolSummary: bundle.cookiePoolSummary
-  });
-  const cookieStatus = sanitizeCookieStatusWire(rawCookieStatus, sql ? rawSettings : null, bundle.cookiePoolSummary);
-  const pickBool = (k, d) => (typeof rawSettings?.[k] === 'boolean' ? rawSettings[k] : d);
-  const authMaxConcurrentShardsPerCookie = normalizeAuthMaxShardsPerCookie(
-    rawSettings?.auth_max_concurrent_shards_per_cookie,
-    DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE
-  );
+export function projectWorkspaceSettingsScalars(
+  rawSettings,
+  fallbackWorkspaceId = DEFAULT_WORKSPACE_ID,
+  { includePinGraphRules = false, includeUpdatedAt = false } = {}
+) {
   const src = isPlainObj(rawSettings) ? rawSettings : {};
-  const settings = {
-    workspace_id: parsePositiveWorkspaceId(src.workspace_id) || numericWid,
+  const numericWid = parsePositiveWorkspaceId(src.workspace_id) || parsePositiveWorkspaceId(fallbackWorkspaceId) || DEFAULT_WORKSPACE_ID;
+  const pickBool = (k, d) => (typeof src[k] === 'boolean' ? src[k] : d);
+  const out = {
+    workspace_id: numericWid,
     max_pin_age_days: Number(src.max_pin_age_days ?? DEFAULT_WORKSPACE_SETTINGS.max_pin_age_days),
     min_repin_count: Number(src.min_repin_count ?? DEFAULT_WORKSPACE_SETTINGS.min_repin_count),
     default_serp_top_n: Number(src.default_serp_top_n ?? DEFAULT_WORKSPACE_SETTINGS.default_serp_top_n),
@@ -103,13 +94,38 @@ export async function buildEnrichedWorkspaceSettingsResponse(sql, workspaceId, {
     watchlist_full_sweep_enabled: pickBool('watchlist_full_sweep_enabled', true),
     watchlist_sweep_interval_days: Number(src.watchlist_sweep_interval_days ?? DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days),
     watchlist_pins_auto_related_enabled: pickBool('watchlist_pins_auto_related_enabled', false),
-    pin_graph_rules: normalizeWorkspacePinGraphRules(src.pin_graph_rules),
-    auth_max_concurrent_shards_per_cookie: authMaxConcurrentShardsPerCookie,
+    auth_max_concurrent_shards_per_cookie: normalizeAuthMaxShardsPerCookie(
+      src.auth_max_concurrent_shards_per_cookie,
+      DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE
+    ),
     retention_enabled: pickBool('retention_enabled', false),
     retention_days: Number(src.retention_days ?? DEFAULT_WORKSPACE_SETTINGS.retention_days),
-    capture_promoted_ads: pickBool('capture_promoted_ads', false),
-    ...(src.updated_at !== undefined ? { updated_at: src.updated_at } : {})
+    capture_promoted_ads: pickBool('capture_promoted_ads', false)
   };
+  if (includePinGraphRules) {
+    out.pin_graph_rules = normalizeWorkspacePinGraphRules(src.pin_graph_rules);
+  }
+  if (includeUpdatedAt && src.updated_at !== undefined) {
+    out.updated_at = src.updated_at;
+  }
+  return out;
+}
+
+export async function buildEnrichedWorkspaceSettingsResponse(sql, workspaceId, { env = process.env, savedSettings = null } = {}) {
+  const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  const bundle = await getWorkspaceSettingsBundle(sql, numericWid, { includeNewborn: false, includeCookieEnc: true, env });
+  const rawSettings = savedSettings || bundle.wsSettings;
+  const rawCookieStatus = await getNewbornCookieStatus(sql, env, {
+    workspaceId: numericWid,
+    resolvedCookie: bundle.resolvedCookie,
+    wsSettings: sql ? rawSettings : null,
+    cookiePoolSummary: bundle.cookiePoolSummary
+  });
+  const cookieStatus = sanitizeCookieStatusWire(rawCookieStatus, sql ? rawSettings : null, bundle.cookiePoolSummary);
+  const settings = projectWorkspaceSettingsScalars(rawSettings, numericWid, {
+    includePinGraphRules: true,
+    includeUpdatedAt: true
+  });
   const zoneAGuard = bundle.zoneAGuard || buildZoneAGuardTelemetry([]);
   return {
     success: true,

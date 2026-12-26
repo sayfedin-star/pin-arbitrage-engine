@@ -38,7 +38,7 @@
     var days = toDaysFromInput(daysOrDate);
     if (days === null || !Number.isFinite(days)) return EM_DASH;
     if (days < 0) days = 0;
-    return days >= 365 ? ((days / 365.25).toFixed(1) + 'y') : (Math.round(days) + 'd');
+    return days >= 365 ? ((days / 365).toFixed(1) + 'y') : (Math.round(days) + 'd');
   }
 
   function formatStrictUniversalAge(daysOrDate) {

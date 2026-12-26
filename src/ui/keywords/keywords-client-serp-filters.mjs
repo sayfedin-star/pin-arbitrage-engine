@@ -226,14 +226,12 @@ export function getKeywordsClientSerpFilterMembers() {
               || String(p.pin_id || '').includes(q));
           }
 
+          const toOptNum = (v) => (v === null || v === undefined || typeof v === 'boolean' || (typeof v === 'string' && v.trim() === '')) ? null : (Number.isFinite(Number(v)) ? Number(v) : null);
+          const cmpDescNullsLast = (va, vb) => (va === null && vb === null) ? 0 : (va === null ? 1 : (vb === null ? -1 : (vb - va)));
           const sort = this.pinSort || 'rank';
           list.sort((a, b) => {
-            if (sort === 'velocity') {
-              const va = (a.daily_save_velocity !== null && a.daily_save_velocity !== undefined && a.daily_save_velocity !== '' && Number.isFinite(Number(a.daily_save_velocity))) ? Number(a.daily_save_velocity) : -Infinity;
-              const vb = (b.daily_save_velocity !== null && b.daily_save_velocity !== undefined && b.daily_save_velocity !== '' && Number.isFinite(Number(b.daily_save_velocity))) ? Number(b.daily_save_velocity) : -Infinity;
-              return vb - va;
-            }
-            if (sort === 'saves') return Number(b.save_count ?? b.metadata?.raw_saves ?? 0) - Number(a.save_count ?? a.metadata?.raw_saves ?? 0);
+            if (sort === 'velocity') return cmpDescNullsLast(toOptNum(a.daily_save_velocity), toOptNum(b.daily_save_velocity));
+            if (sort === 'saves') return cmpDescNullsLast(toOptNum(a.save_count ?? a.metadata?.raw_saves), toOptNum(b.save_count ?? b.metadata?.raw_saves));
             if (sort === 'age') return new Date(this.getPinCreatedDate(b) || 0) - new Date(this.getPinCreatedDate(a) || 0);
             const ra = this.getEffectiveSortRank(a);
             const rb = this.getEffectiveSortRank(b);
@@ -308,11 +306,29 @@ export function getKeywordsClientInspectorMembers() {
 
         generateSparklinePath(points, width = 80, height = 20) {
           if (!Array.isArray(points) || points.length < 2) return '';
-          const nums = points.map(Number).filter(Number.isFinite);
-          if (nums.length < 2) return '';
-          const min = Math.min(...nums);
-          const span = Math.max(1, Math.max(...nums) - min);
-          return nums.map((v, i) => (i === 0 ? 'M' : 'L') + ((i / (nums.length - 1)) * width).toFixed(1) + ',' + (height - ((v - min) / span) * (height - 4) - 2).toFixed(1)).join(' ');
+          const parsed = points.map((p) => {
+            if (p === null || p === undefined || typeof p === 'boolean' || (typeof p === 'string' && p.trim() === '')) return null;
+            const n = Number(p);
+            return Number.isFinite(n) ? n : null;
+          });
+          const valid = parsed.filter((v) => v !== null);
+          if (valid.length < 2) return '';
+          const min = Math.min(...valid);
+          const span = Math.max(1, Math.max(...valid) - min);
+          const denom = parsed.length - 1;
+          const segs = [];
+          let cur = [];
+          for (let i = 0; i < parsed.length; i++) {
+            const v = parsed[i];
+            if (v !== null) {
+              cur.push(((i / denom) * width).toFixed(1) + ',' + (height - ((v - min) / span) * (height - 4) - 2).toFixed(1));
+            } else if (cur.length > 0) {
+              if (cur.length >= 2) segs.push(cur.map((pt, idx) => (idx === 0 ? 'M' : 'L') + pt).join(' '));
+              cur = [];
+            }
+          }
+          if (cur.length >= 2) segs.push(cur.map((pt, idx) => (idx === 0 ? 'M' : 'L') + pt).join(' '));
+          return segs.join(' ');
         },
 
         getTrendsAreaPath(points, width = 800, height = 180) {
@@ -325,14 +341,39 @@ export function getKeywordsClientInspectorMembers() {
 
         getTrajectoryDualSvg(snapshots, width = 600, height = 180) {
           if (!Array.isArray(snapshots) || snapshots.length < 2) return { savesLine: '', savesArea: '', repinsLine: '', savesMax: 0, repinsMax: 0 };
-          const toNum = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.max(0, n) : 0; };
-          const saves = snapshots.map(s => toNum(s?.save_count ?? s?.saves ?? 0));
-          const repins = snapshots.map(s => toNum(s?.repin_count ?? s?.repins ?? 0));
-          const savesMax = Math.max(1, ...saves);
-          const repinsMax = Math.max(1, ...repins);
-          const mk = (vals, maxVal) => vals.map((v, i) => (i === 0 ? 'M' : 'L') + ((i / (vals.length - 1)) * width).toFixed(1) + ',' + (height - ((v / maxVal) * (height - 16)) - 8).toFixed(1)).join(' ');
-          const savesLine = mk(saves, savesMax);
-          return { savesLine, savesArea: savesLine + ' L' + width + ',' + height + ' L0,' + height + ' Z', repinsLine: mk(repins, repinsMax), savesMax, repinsMax };
+          const toOptNonNeg = (v) => {
+            if (v === null || v === undefined || typeof v === 'boolean' || (typeof v === 'string' && v.trim() === '')) return null;
+            const n = Number(v);
+            return Number.isFinite(n) ? Math.max(0, n) : null;
+          };
+          const saves = snapshots.map(s => toOptNonNeg(s?.save_count ?? s?.saves));
+          const repins = snapshots.map(s => toOptNonNeg(s?.repin_count ?? s?.repins));
+          const validSaves = saves.filter(v => v !== null);
+          const validRepins = repins.filter(v => v !== null);
+          const savesMax = validSaves.length > 0 ? Math.max(1, ...validSaves) : 0;
+          const repinsMax = validRepins.length > 0 ? Math.max(1, ...validRepins) : 0;
+          const denom = snapshots.length - 1;
+          const buildRuns = (vals, maxVal) => {
+            if (!maxVal) return [];
+            const runs = [];
+            let cur = [];
+            for (let i = 0; i < vals.length; i++) {
+              const v = vals[i];
+              if (v !== null) {
+                cur.push({ x: ((i / denom) * width).toFixed(1), y: (height - ((v / maxVal) * (height - 16)) - 8).toFixed(1) });
+              } else if (cur.length > 0) {
+                runs.push(cur);
+                cur = [];
+              }
+            }
+            if (cur.length > 0) runs.push(cur);
+            return runs;
+          };
+          const toLine = (runs) => runs.filter(r => r.length >= 2).map(r => r.map((p, i) => (i === 0 ? 'M' : 'L') + p.x + ',' + p.y).join(' ')).join(' ');
+          const toArea = (runs) => runs.filter(r => r.length >= 2).map(r => r.map((p, i) => (i === 0 ? 'M' : 'L') + p.x + ',' + p.y).join(' ') + ' L' + r[r.length - 1].x + ',' + height + ' L' + r[0].x + ',' + height + ' Z').join(' ');
+          const savesRuns = buildRuns(saves, savesMax);
+          const repinsRuns = buildRuns(repins, repinsMax);
+          return { savesLine: toLine(savesRuns), savesArea: toArea(savesRuns), repinsLine: toLine(repinsRuns), savesMax, repinsMax };
         },
 
         get cachedTrajectorySvg() {

@@ -14,6 +14,7 @@ import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { parseBoolFlag, parseOptionalWorkspaceId } from './fleet-matrix.mjs';
 import {
   collectPhase1BTelemetry,
+  collectPhase1BStampedStubTelemetry,
   collectCookiePoolTelemetry,
   collectPhase1AAuthTelemetry,
   collectDatabaseGrowthTelemetry
@@ -131,12 +132,30 @@ export async function collectOvernightDigestTelemetry(sql, {
   const stages = collectStageOutcomes(env);
   const cronDrift = collectCronDrift(env, safeNowMs);
   const stage7 = collectStage7Status(env);
-  const [phase1b, cookiePool, phase1aAuth, database] = await Promise.all([
+  const [phase1bRaw, stampedStubDb, cookiePool, phase1aAuth, database] = await Promise.all([
     collectPhase1BTelemetry(sql, { utcDate: resolvedUtcDate, workspaceId: resolvedWid, env, warnings: telemetryWarnings }),
+    collectPhase1BStampedStubTelemetry(sql, { utcDate: resolvedUtcDate, workspaceId: resolvedWid, warnings: telemetryWarnings }),
     collectCookiePoolTelemetry(sql, { utcDate: resolvedUtcDate, workspaceId: resolvedWid, warnings: telemetryWarnings }),
     collectPhase1AAuthTelemetry(sql, { utcDate: resolvedUtcDate, workspaceId: resolvedWid, warnings: telemetryWarnings }),
     collectDatabaseGrowthTelemetry(sql, { utcDate: resolvedUtcDate, githubRunId: resolvedRunId, warnings: telemetryWarnings })
   ]);
+  const stampedStubsTodayDb = toNonNegInt(stampedStubDb?.stamped_stubs_today);
+  const phase1b = {
+    ...phase1bRaw,
+    stamped_stubs_today_db: stampedStubsTodayDb,
+    stamped_stubs_total: Math.max(
+      stampedStubsTodayDb,
+      toNonNegInt(phase1bRaw?.total_stamped_stubs),
+      toNonNegInt(phase1bRaw?.total_same_day_attempt_skipped)
+    )
+  };
+  const phase1bStampedStubs = {
+    stamped_stubs_today_db: stampedStubsTodayDb,
+    latest_stamped_stubs: toNonNegInt(phase1bRaw?.latest_stamped_stubs),
+    total_stamped_stubs: toNonNegInt(phase1bRaw?.total_stamped_stubs),
+    latest_same_day_attempt_skipped: toNonNegInt(phase1bRaw?.latest_same_day_attempt_skipped),
+    total_same_day_attempt_skipped: toNonNegInt(phase1bRaw?.total_same_day_attempt_skipped)
+  };
 
   return {
     utc_date: resolvedUtcDate,
@@ -149,6 +168,7 @@ export async function collectOvernightDigestTelemetry(sql, {
     stages,
     cron_drift: cronDrift,
     phase1b,
+    phase1b_stamped_stubs: phase1bStampedStubs,
     phase1a_auth: phase1aAuth,
     stage7,
     cookie_pool: cookiePool,

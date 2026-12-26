@@ -236,6 +236,12 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
       options.statsOut.deadlineHit = false;
       options.statsOut.pidgetsTransientSkipCount = 0;
       options.statsOut.deepTransientSkipCount = 0;
+      if (Object.prototype.hasOwnProperty.call(options.statsOut, 'sameDayAttemptSkippedCount')) {
+        options.statsOut.sameDayAttemptSkippedCount = 0;
+      }
+      if (Object.prototype.hasOwnProperty.call(options.statsOut, 'stampedStubCount')) {
+        options.statsOut.stampedStubCount = 0;
+      }
     }
     return [];
   }
@@ -245,6 +251,8 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
   let pidgetsHitCount = 0;
   let deepFallbackCount = 0;
   let cacheHitCount = 0;
+  let sameDayAttemptSkippedCount = 0;
+  let stampedStubCount = 0;
   let deadlineSkippedCount = 0;
   const total = pins.length;
   const nowMs = options.nowMs ?? Date.now();
@@ -314,7 +322,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
     try {
       if (guard.lane === 'deleted') return;
       if (sameDayAttemptSkipped) {
-        cacheHitCount++;
+        sameDayAttemptSkippedCount++;
         const cachedRec = buildCachedCarryoverRecord(p, kw, {
           save_count: p.save_count != null ? Number(p.save_count) : null,
           repin_count: p.repin_count != null ? Number(p.repin_count) : null,
@@ -367,13 +375,18 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
           options.onTransientError?.(info);
         }
       });
-      if (enriched) enrichedPins.push(enriched);
+      if (enriched) {
+        if (enriched.scrape_failed === true && enriched.extra_meta?.hydration_attempted_utc) {
+          stampedStubCount++;
+        }
+        enrichedPins.push(enriched);
+      }
     } catch (err) {
       console.warn(`    [!] Pin #${p.pin_id} inspect error:`, err.message);
     } finally {
       completedCount++;
       if (completedCount % 50 === 0 || completedCount === total) {
-        console.log(`  [Progress] ${label}: Inspected ${completedCount}/${total} pins (${Math.round((completedCount / total) * 100)}%) [Pidgets: ${pidgetsHitCount} | Deep: ${deepFallbackCount} | Cache: ${cacheHitCount} | PidgetsDeferred: ${pidgetsTransientSkipCount} | DeepDeferred: ${deepTransientSkipCount}]...`);
+        console.log(`  [Progress] ${label}: Inspected ${completedCount}/${total} pins (${Math.round((completedCount / total) * 100)}%) [Pidgets: ${pidgetsHitCount} | Deep: ${deepFallbackCount} | Cache: ${cacheHitCount} | StampedStubs: ${stampedStubCount} | AttemptSkipped: ${sameDayAttemptSkippedCount} | PidgetsDeferred: ${pidgetsTransientSkipCount} | DeepDeferred: ${deepTransientSkipCount}]...`);
       }
     }
   }));
@@ -384,6 +397,8 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
     options.statsOut.deadlineHit = deadlineSkippedCount > 0;
     options.statsOut.pidgetsTransientSkipCount = pidgetsTransientSkipCount;
     options.statsOut.deepTransientSkipCount = deepTransientSkipCount;
+    options.statsOut.sameDayAttemptSkippedCount = sameDayAttemptSkippedCount;
+    options.statsOut.stampedStubCount = stampedStubCount;
   }
   return enrichedPins;
 }
