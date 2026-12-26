@@ -209,11 +209,13 @@ async function runStage0({ mode, workspaceId, folderId, keywordId, clusterId, co
 
 async function runFromManifest({
   manifestKey, concurrency, partition, mode, workspaceId, folderId, clusterId, country,
+  triggerSource = '',
   withShortManagedSqlFn = withShortManagedSql,
   loadManifestFn = loadHarvestManifestSnapshot,
   harvestFn = harvestTermsFromManifest,
   recordSignalFn = recordHarvestManifestShardSignal,
-  appendSummaryFn = appendMetricSummary
+  appendSummaryFn = appendMetricSummary,
+  overnightHeartbeatOptions = undefined
 }) {
   if (!manifestKey) {
     throw new Error('MANIFEST_KEY (or --manifest-key) is required in --from-manifest mode.');
@@ -269,7 +271,12 @@ async function runFromManifest({
     return summary;
   }, {
     requireDb: false, dbUrl: null, setDefaultDispatcher,
-    worker: { workerIndex: partition.workerIndex, workerTotal: partition.workerTotal, defaultTotal: 1 }
+    worker: { workerIndex: partition.workerIndex, workerTotal: partition.workerTotal, defaultTotal: 1 },
+    overnightHeartbeat: {
+      stage: 'taxonomy_harvester', triggerSource: triggerSource || process.env.TRIGGER_SOURCE || '', workspaceScope: workspaceId ?? 'all',
+      withSqlFn: (cb) => withShortManagedSqlFn(`pae-taxonomy-hb-s${partition.workerIndex + 1}of${partition.workerTotal}`, cb),
+      ...(overnightHeartbeatOptions && typeof overnightHeartbeatOptions === 'object' ? overnightHeartbeatOptions : {})
+    }
   });
 }
 
@@ -329,7 +336,13 @@ async function runFinalize({ manifestKey, mode, workspaceId, folderId, keywordId
       ['Folders Stamped', result.folders_stamped],
       ['Auto-Resume', resumeLabel]
     ]);
-  }, { requireDb: false, dbUrl: null, worker: { defaultTotal: 1 }, skipStartupJitter: true });
+  }, {
+    requireDb: false, dbUrl: null, worker: { defaultTotal: 1 }, skipStartupJitter: true,
+    overnightHeartbeat: {
+      stage: 'taxonomy_harvester', triggerSource: triggerSource || process.env.TRIGGER_SOURCE || '', workspaceScope: workspaceId ?? 'all',
+      withSqlFn: (cb) => withShortManagedSql('pae-taxonomy-finalize-hb', cb)
+    }
+  });
 }
 
 async function main() {
@@ -360,7 +373,7 @@ async function main() {
   });
 
   if (parseBoolFlag(flags['from-manifest'] ?? process.env.FROM_MANIFEST, false)) {
-    await runFromManifest({ manifestKey, concurrency, partition, mode, workspaceId, folderId, clusterId, country });
+    await runFromManifest({ manifestKey, concurrency, partition, mode, workspaceId, folderId, clusterId, country, triggerSource });
     return;
   }
   if (parseBoolFlag(flags.finalize ?? process.env.FINALIZE, false)) {
@@ -378,7 +391,7 @@ async function main() {
       workerIndex, workerTotal, concurrency, reconnectSqlFn, signal
     });
     console.log(`[taxonomy-harvester] Shard ${workerSlot}/${workerTotal} completed:`, JSON.stringify(summary));
-  }, { setDefaultDispatcher, worker: { workerIndex: partition.workerIndex, workerTotal: partition.workerTotal, defaultTotal: 1 } });
+  }, { setDefaultDispatcher, worker: { workerIndex: partition.workerIndex, workerTotal: partition.workerTotal, defaultTotal: 1 }, overnightHeartbeat: { triggerSource: triggerSource || process.env.TRIGGER_SOURCE || '', workspaceScope: workspaceId ?? 'all', withSqlFn: (cb) => withShortManagedSql('pae-taxonomy-hb', cb) } });
 }
 
 export { runFromManifest as runFromManifestForTest };

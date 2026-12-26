@@ -304,7 +304,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     console.warn('[!] Hub folder summary warmup non-fatal warning:', redactCredentialSecrets(statsErr?.message || String(statsErr)));
   }
 
-  let resumeRes = { resume_dispatched: false, needs_resume: false, remaining_due: 0, reason: 'skipped' };
+  let resumeRes = { resume_dispatched: false, needs_resume: false, remaining_due: null, reason: 'skipped' };
   try {
     const manifestKey = String(env.MANIFEST_KEY || '').trim();
     const manifest = manifestKey ? await loadDailyPulseManifestSnapshot(sql, manifestKey) : null;
@@ -338,7 +338,10 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   }
   await writeGitHubOutput('needs_resume', resumeRes.needs_resume ? 'true' : 'false', env.GITHUB_OUTPUT || null);
   await writeGitHubOutput('resume_dispatched', resumeRes.resume_dispatched ? 'true' : 'false', env.GITHUB_OUTPUT || null);
-  await writeGitHubOutput('remaining_due', String(resumeRes.remaining_due || 0), env.GITHUB_OUTPUT || null);
+  const remainingDueOut = Number.isInteger(resumeRes.remaining_due) && resumeRes.remaining_due >= 0
+    ? String(resumeRes.remaining_due)
+    : '';
+  await writeGitHubOutput('remaining_due', remainingDueOut, env.GITHUB_OUTPUT || null);
 
   if (intakeBatchId) {
     try {

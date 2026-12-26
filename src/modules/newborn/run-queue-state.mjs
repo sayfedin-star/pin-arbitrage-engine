@@ -275,19 +275,14 @@ export function clearNewbornInflightRunsForTest() {
  * Reaped `'waiting_for_serp'` runs trigger `schedulePostCrawlFanout` so Stage-3 never drops.
  */
 export async function reapStaleNewbornRuns(sql, {
-  maxQueuedMin = 30,
-  maxRunningMin = 210,
-  maxChainedWaitMin = 150,
-  workspaceId = null,
-  nowMs = Date.now(),
-  excludeRunId = null,
-  env = null,
-  ctx = null
+  maxQueuedMin = 30, maxRunningMin = 210, maxChainedWaitMin = 150,
+  workspaceId = null, nowMs = Date.now(), excludeRunId = null, env = null, ctx = null
 } = {}) {
   if (!sql || typeof sql !== 'function') return { reapedCount: 0, reapedIds: [] };
   const safeQueuedMin = Math.max(1, Math.min(1440, Math.round(Number(maxQueuedMin) || 30)));
   const safeRunningMin = Math.max(5, Math.min(1440, Math.round(Number(maxRunningMin) || 210)));
   const safeChainedMin = Math.max(5, Math.min(1440, Math.round(Number(maxChainedWaitMin) || 150)));
+  const safeDeferredChainedMin = Math.max(safeChainedMin, 480);
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   const exclId = Number.isInteger(Number(excludeRunId)) && Number(excludeRunId) > 0 ? Number(excludeRunId) : null;
   const effectiveNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
@@ -295,45 +290,46 @@ export async function reapStaleNewbornRuns(sql, {
   const queuedDetail = `Timed out in queued state after ${safeQueuedMin}m (reaped by watchdog).`;
   const runningDetail = `Timed out in running state after ${safeRunningMin}m (reaped by watchdog).`;
   const chainedDetail = `Timed out waiting for SERP after ${safeChainedMin}m (reaped by watchdog).`;
+  const deferredDetail = `Timed out waiting for overnight-deferred launch after ${safeDeferredChainedMin}m (reaped by watchdog).`;
   const queuedError = `Stale queued run exceeded ${safeQueuedMin}m timeout`;
   const runningError = `Stale running run exceeded ${safeRunningMin}m timeout`;
   const chainedError = `Stale waiting_for_serp run exceeded ${safeChainedMin}m timeout`;
+  const deferredError = `Stale overnight-deferred waiting_for_serp run exceeded ${safeDeferredChainedMin}m timeout`;
 
   const rows = await sql`
     WITH target_stale AS (
-      SELECT id, status AS prev_status, workspace_id, folder_id, chained_after_intake_batch_id
+      SELECT id, status AS prev_status, workspace_id, folder_id, chained_after_intake_batch_id,
+        (COALESCE(telemetry->>'serp_completed_deferred_overnight', 'false') = 'true') AS deferred_overnight
       FROM newborn_runs
       WHERE (${wid}::int IS NULL OR workspace_id = ${wid}::int)
         AND (${exclId}::bigint IS NULL OR id <> ${exclId}::bigint)
         AND (
           (status = 'queued' AND started_at < (${nowIso}::timestamptz - MAKE_INTERVAL(mins => ${safeQueuedMin})))
           OR (status = 'running' AND started_at < (${nowIso}::timestamptz - MAKE_INTERVAL(mins => ${safeRunningMin})))
-          OR (status = 'waiting_for_serp' AND started_at < (${nowIso}::timestamptz - MAKE_INTERVAL(mins => ${safeChainedMin})))
+          OR (status = 'waiting_for_serp' AND COALESCE(telemetry->>'serp_completed_deferred_overnight', 'false') <> 'true' AND started_at < (${nowIso}::timestamptz - MAKE_INTERVAL(mins => ${safeChainedMin})))
+          OR (status = 'waiting_for_serp' AND COALESCE(telemetry->>'serp_completed_deferred_overnight', 'false') = 'true' AND started_at < (${nowIso}::timestamptz - MAKE_INTERVAL(mins => ${safeDeferredChainedMin})))
         )
       ORDER BY id ASC
       FOR UPDATE SKIP LOCKED
     )
     UPDATE newborn_runs nr
     SET
-      status = 'failed',
-      progress_stage = 'failed',
+      status = 'failed', progress_stage = 'failed',
       progress_detail = CASE
         WHEN ts.prev_status = 'queued' THEN ${queuedDetail}
+        WHEN ts.prev_status = 'waiting_for_serp' AND ts.deferred_overnight THEN ${deferredDetail}
         WHEN ts.prev_status = 'waiting_for_serp' THEN ${chainedDetail}
         ELSE ${runningDetail}
       END,
-      error_message = COALESCE(
-        NULLIF(nr.error_message, ''),
-        CASE
-          WHEN ts.prev_status = 'queued' THEN ${queuedError}
-          WHEN ts.prev_status = 'waiting_for_serp' THEN ${chainedError}
-          ELSE ${runningError}
-        END
-      ),
+      error_message = COALESCE(NULLIF(nr.error_message, ''), CASE
+        WHEN ts.prev_status = 'queued' THEN ${queuedError}
+        WHEN ts.prev_status = 'waiting_for_serp' AND ts.deferred_overnight THEN ${deferredError}
+        WHEN ts.prev_status = 'waiting_for_serp' THEN ${chainedError}
+        ELSE ${runningError}
+      END),
       completed_at = COALESCE(nr.completed_at, NOW())
     FROM target_stale ts
-    WHERE nr.id = ts.id
-      AND nr.status = ts.prev_status
+    WHERE nr.id = ts.id AND nr.status = ts.prev_status
     RETURNING nr.id, ts.prev_status, nr.workspace_id, nr.folder_id, ts.chained_after_intake_batch_id;
   `;
 

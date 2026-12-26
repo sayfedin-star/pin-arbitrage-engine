@@ -7,45 +7,27 @@
  * - Inherits SERP Top-N via `COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 25)`.
  */
 
+import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { clampSerpQuota } from '../../src/modules/keywords/settings.mjs';
 import { validateIntakeBatchId } from '../../src/modules/keywords/intake-helpers.mjs';
 import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
-import {
-  isCiRedactionEnabled,
-  formatOpaqueShardLabel
-} from '../../src/lib/ci-redaction.mjs';
+import { isCiRedactionEnabled, formatOpaqueShardLabel } from '../../src/lib/ci-redaction.mjs';
 import { isWildcardTarget, parseBoolFlag, resolveOptionAShardCount, splitCsv } from './fleet-matrix.mjs';
-import {
-  emitFleetShardPlanOutputs,
-  serializeFleetMatrixJson,
-  writeGitHubOutput
-} from './fleet-runner.mjs';
+import { emitFleetShardPlanOutputs, serializeFleetMatrixJson, writeGitHubOutput } from './fleet-runner.mjs';
 import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
 import { syncStage0OvernightHeartbeatOrCap } from '../../src/modules/overnight/overnight-collision-guard.mjs';
-import {
-  buildDailyPulseManifestKey,
-  saveDailyPulseManifestSnapshot
-} from './keyword-fleet-manifest.mjs';
-import {
-  dispatchFolderPinPartitionMode,
-  resolvePhase1ACookieAwareCap
-} from './keyword-fleet-dispatch-folder-queries.mjs';
+import { buildDailyPulseManifestKey, saveDailyPulseManifestSnapshot } from './keyword-fleet-manifest.mjs';
+import { dispatchFolderPinPartitionMode, resolvePhase1ACookieAwareCap } from './keyword-fleet-dispatch-folder-queries.mjs';
 import { computePhase1BWorkloadPlan } from './keyword-fleet-dispatch-config.mjs';
 import { countDueVelocityPins, resetDailyPulseScopeResumeBudget } from './keyword-fleet-resume.mjs';
 import { queryDueVelocityMod20Buckets } from './keyword-velocity-due-sql.mjs';
 import {
   clampSerpTopN, parseOptionalWorkspaceId, ensureKeywordRow, resolveStage0ExpansionConfig,
-  resolveKeywordCampaignSwitches,
-  fetchActiveSerpKeywords, fetchActiveVelocityKeywords,
-  fetchIntakeBatchKeywordsForDispatch
+  resolveKeywordCampaignSwitches, fetchActiveSerpKeywords, fetchActiveVelocityKeywords, fetchIntakeBatchKeywordsForDispatch
 } from './keyword-fleet-dispatch-queries.mjs';
-import {
-  buildDispatchStepSummary,
-  buildBoundedShardedTasks,
-  dispatchSinglePinPartitionMode
-} from './keyword-fleet-dispatch-modes.mjs';
+import { buildDispatchStepSummary, buildBoundedShardedTasks, dispatchSinglePinPartitionMode } from './keyword-fleet-dispatch-modes.mjs';
 
 /**
  * Stage 0: Intelligent Dynamic Fleet Dispatcher (20-Runner Matrix)
@@ -334,7 +316,8 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     manifestPayload.expansionKeywordIds.length > 0
   ));
   const hasDispatchedTasks = phase1aMatrixTasks.length > 0 || matrixTasks.length > 0;
-  if (manifestPayload && (hasSnapshotIds || hasDispatchedTasks) && typeof sql === 'function') {
+  const isOvernightZeroTaskResume = triggerSource === 'overnight' && !hasDispatchedTasks && !enableSerpHarvest;
+  if (manifestPayload && (hasSnapshotIds || hasDispatchedTasks || isOvernightZeroTaskResume) && typeof sql === 'function') {
     const isFreshOperatorManualRun = hasDispatchedTasks && (
       triggerSource === '' || triggerSource === 'manual' || triggerSource === 'interactive' || triggerSource === 'ui' || triggerSource === 'api'
     );
@@ -351,33 +334,38 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       });
     }
     manifestKey = buildDailyPulseManifestKey({
-      mode,
-      workspaceId: manifestPayload.workspaceId,
-      folderId: manifestPayload.folderId,
-      intakeBatchId: manifestPayload.intakeBatchId
+      mode, workspaceId: manifestPayload.workspaceId, folderId: manifestPayload.folderId, intakeBatchId: manifestPayload.intakeBatchId
     });
-    let shardSalt = null;
-    let dueMod20Buckets = null;
-    if (!enableSerpHarvest && !forceRefresh && matrixTasks.length > 1) {
-      shardSalt = `retry_${manifestKey.slice(-16).replace(/[^a-zA-Z0-9_-]/g, '')}`;
-      dueMod20Buckets = await queryDueVelocityMod20Buckets(sql, {
-        todayUtcIso,
-        workspaceId: manifestPayload.workspaceId,
-        folderId: manifestPayload.folderId,
-        targetKeyword: isSweepAll ? '' : commaKeywords.join(','),
-        intakeBatchId: manifestPayload.intakeBatchId,
-        velocityKeywordIds: manifestPayload.velocityKeywordIds,
-        forceRefresh: false
+    if (isOvernightZeroTaskResume) {
+      const zeroPayload = {
+        version: 1, mode, workspace_id: manifestPayload.workspaceId ?? null, folder_id: manifestPayload.folderId ?? null,
+        intake_batch_id: String(manifestPayload.intakeBatchId || '').trim(),
+        serp_keyword_ids: [], velocity_keyword_ids: manifestPayload.velocityKeywordIds || [], expansion_keyword_ids: [],
+        target_utc_date: todayUtcIso, transient_deferred_count: 0, zero_tasks: true, created_at: new Date().toISOString()
+      };
+      await sql`
+        INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+        VALUES (${'daily_pulse_manifest'}, 'GL', ${manifestKey}, ${jsonbParam(sql, zeroPayload)}, NOW() + INTERVAL '24 hours', NOW())
+        ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
+          payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = NOW();
+      `;
+    } else {
+      let shardSalt = null;
+      let dueMod20Buckets = null;
+      if (!enableSerpHarvest && !forceRefresh && matrixTasks.length > 1) {
+        shardSalt = `retry_${manifestKey.slice(-16).replace(/[^a-zA-Z0-9_-]/g, '')}`;
+        dueMod20Buckets = await queryDueVelocityMod20Buckets(sql, {
+          todayUtcIso, workspaceId: manifestPayload.workspaceId, folderId: manifestPayload.folderId,
+          targetKeyword: isSweepAll ? '' : commaKeywords.join(','), intakeBatchId: manifestPayload.intakeBatchId,
+          velocityKeywordIds: manifestPayload.velocityKeywordIds, forceRefresh: false
+        });
+      }
+      await saveDailyPulseManifestSnapshot(sql, {
+        key: manifestKey, mode, ...manifestPayload, targetUtcDate: todayUtcIso,
+        ...(shardSalt ? { shardSalt } : {}),
+        ...(Array.isArray(dueMod20Buckets) && dueMod20Buckets.length > 0 ? { dueMod20Buckets } : {})
       });
     }
-    await saveDailyPulseManifestSnapshot(sql, {
-      key: manifestKey,
-      mode,
-      ...manifestPayload,
-      targetUtcDate: todayUtcIso,
-      ...(shardSalt ? { shardSalt } : {}),
-      ...(Array.isArray(dueMod20Buckets) && dueMod20Buckets.length > 0 ? { dueMod20Buckets } : {})
-    });
   }
 
   const { matrixJson: phase1aMatrixJson } = serializeFleetMatrixJson(phase1aMatrixTasks, { label: 'phase1a_matrix_tasks' });

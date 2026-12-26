@@ -19,6 +19,7 @@ import {
   loadDotEnvIfPresent,
   bootstrapUndiciKeepAliveDispatcher
 } from './fleet-lease-and-http.mjs';
+import { startLifecycleOvernightHeartbeat } from './overnight-heartbeat-renewer.mjs';
 import {
   DEFAULT_FLEET_WORKER_TOTAL,
   COMPACT_MATRIX_BYTE_THRESHOLD,
@@ -115,11 +116,17 @@ export async function runFleetLifecycle(taskName, taskFn, options = {}) {
 
   const lease = injectedLease || null;
   let sql = sqlClient || null;
+  let heartbeatRenewer = null;
   let cleanupPromise = null;
 
   const cleanupResources = () => {
     if (!cleanupPromise) {
       cleanupPromise = (async () => {
+        try {
+          if (heartbeatRenewer && typeof heartbeatRenewer.stop === 'function') {
+            await heartbeatRenewer.stop();
+          }
+        } catch (_) {}
         try {
           if (lease && typeof lease.stop === 'function') {
             await lease.stop();
@@ -223,13 +230,23 @@ export async function runFleetLifecycle(taskName, taskFn, options = {}) {
         if (!raceCtrl.signal.aborted) raceCtrl.abort();
       }
     }
-    const result = await taskFn({
-      sql,
-      lease,
-      dispatcher,
-      signal: abortController.signal,
-      ...worker
+    heartbeatRenewer = startLifecycleOvernightHeartbeat({
+      taskName, isTestEnv, options, workerIndex: worker.workerIndex, sql, abortController
     });
+    let result;
+    let taskError = null;
+    try {
+      result = await taskFn({ sql, lease, dispatcher, signal: abortController.signal, ...worker });
+    } catch (err) {
+      taskError = err;
+    }
+    if (heartbeatRenewer) await heartbeatRenewer.stop();
+    const fatalHeartbeatErr = heartbeatRenewer?.getFatalError?.() || null;
+    if (taskError) {
+      if (fatalHeartbeatErr && !isFatalPgSqlError(taskError)) throw fatalHeartbeatErr;
+      throw taskError;
+    }
+    if (fatalHeartbeatErr) throw fatalHeartbeatErr;
     if (receivedSignal && exitOnSignal) {
       process.exitCode = receivedSignal === 'SIGINT' ? 130 : 143;
     }

@@ -268,7 +268,7 @@ describe('169.2 Phase 1B pidgetsTransientSkipCount Propagation & Atomic Concurre
 
     const emptyStats = { pidgetsTransientSkipCount: 9, deadlineSkipped: 4, deadlineHit: true };
     await inspectPinsConcurrently([], { id: 11 }, 'Empty', { statsOut: emptyStats });
-    assert.deepEqual(emptyStats, { deadlineSkipped: 0, deadlineHit: false, pidgetsTransientSkipCount: 0 });
+    assert.deepEqual(emptyStats, { deadlineSkipped: 0, deadlineHit: false, pidgetsTransientSkipCount: 0, deepTransientSkipCount: 0 });
 
     // 2. Atomic concurrent accumulation across sibling shards + soft_wall_clock_hit preservation
     const { sql } = makeTrendsCacheStoreSql();

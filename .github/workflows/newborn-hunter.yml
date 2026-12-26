@@ -203,6 +203,7 @@ jobs:
           NEWBORN_FOLDER_ID: ${{ matrix.folder_id || needs.dispatch.outputs.folder_id || '' }}
           NEWBORN_WORKSPACE_ID: ${{ matrix.workspace_id || needs.dispatch.outputs.workspace_id || '' }}
           NEWBORN_FORCE: ${{ matrix.force || 'true' }}
+          TRIGGER_SOURCE: ${{ (inputs.trigger_source != '' && inputs.trigger_source != 'manual') && inputs.trigger_source || (inputs.concurrency_scope == 'scheduled_rehunt' && 'scheduled_rehunt' || 'manual') }}
           WORKER_INDEX: ${{ matrix.worker_index }}
           WORKER_TOTAL: ${{ matrix.worker_total }}
         run: |

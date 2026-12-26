@@ -73,7 +73,8 @@ function normalizeUtcDate(utcDate, nowMs) {
 
 export async function writeOvernightStageHeartbeat(sql, {
   stage, workflow = null, workspaceScope = 'all', githubRunId = null,
-  startedAt = null, ttlMs = OVERNIGHT_HEARTBEAT_TTL_MS, nowMs = Date.now()
+  startedAt = null, ttlMs = OVERNIGHT_HEARTBEAT_TTL_MS, nowMs = Date.now(),
+  conditionalExpiresWithinMs = null
 } = {}) {
   if (typeof sql !== 'function') return null;
   const cleanStage = normStage(stage);
@@ -94,15 +95,33 @@ export async function writeOvernightStageHeartbeat(sql, {
     expires_at: expiresAtIso,
     ttl_ms: clampedTtlMs
   };
+  const hasConditional = typeof conditionalExpiresWithinMs !== 'boolean'
+    && conditionalExpiresWithinMs !== null && conditionalExpiresWithinMs !== undefined && conditionalExpiresWithinMs !== ''
+    && Number.isFinite(Number(conditionalExpiresWithinMs)) && Number(conditionalExpiresWithinMs) > 0;
+  const retryAfterSeconds = Math.max(1, Math.ceil(clampedTtlMs / 1000));
 
   try {
+    if (hasConditional) {
+      const clampedWindowMs = Math.max(1, Math.min(MAX_HEARTBEAT_TTL_MS, Math.floor(Number(conditionalExpiresWithinMs))));
+      const thresholdIso = new Date(effNowMs + clampedWindowMs).toISOString();
+      const rows = await sql`
+        INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+        VALUES (${OVERNIGHT_STATE_CACHE_KIND}, ${STATE_COUNTRY}, ${ACTIVE_STAGE_KEY}, ${jsonbParam(sql, payload)}, ${expiresAtIso}::timestamptz, ${heartbeatAtIso}::timestamptz)
+        ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
+          payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = EXCLUDED.updated_at
+        WHERE public.trends_cache.expires_at <= ${thresholdIso}::timestamptz
+        RETURNING filter_key;
+      `;
+      const skippedFresh = !Array.isArray(rows) || rows.length === 0;
+      return { ...payload, ...(skippedFresh ? { skipped_fresh: true } : {}), remaining_ms: clampedTtlMs, retry_after_seconds: retryAfterSeconds };
+    }
     await sql`
       INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
       VALUES (${OVERNIGHT_STATE_CACHE_KIND}, ${STATE_COUNTRY}, ${ACTIVE_STAGE_KEY}, ${jsonbParam(sql, payload)}, ${expiresAtIso}::timestamptz, ${heartbeatAtIso}::timestamptz)
       ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
         payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = EXCLUDED.updated_at;
     `;
-    return { ...payload, remaining_ms: clampedTtlMs, retry_after_seconds: Math.max(1, Math.ceil(clampedTtlMs / 1000)) };
+    return { ...payload, remaining_ms: clampedTtlMs, retry_after_seconds: retryAfterSeconds };
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     return null;
@@ -157,32 +176,35 @@ export async function readOvernightStageHeartbeat(sql, { nowMs = Date.now() } = 
   }
 }
 
-export async function clearOvernightStageHeartbeat(sql, { githubRunId = null, nowMs = Date.now() } = {}) {
+export async function clearOvernightStageHeartbeat(sql, {
+  githubRunId = null, preserveActiveKickoffTail = false, onlyStage = null, nowMs = Date.now()
+} = {}) {
   const cleanRunId = normOptStr(githubRunId, 128);
+  const cleanOnlyStage = normStage(onlyStage) || null;
+  const keepTail = Boolean(preserveActiveKickoffTail);
   if (typeof sql !== 'function') return { cleared: false, github_run_id: cleanRunId };
   const nowIso = new Date(normalizeNowMs(nowMs)).toISOString();
 
   try {
-    const rows = cleanRunId
-      ? await sql`
-          DELETE FROM public.trends_cache
-          WHERE cache_kind = ${OVERNIGHT_STATE_CACHE_KIND}
-            AND country = ${STATE_COUNTRY}
-            AND filter_key = ${ACTIVE_STAGE_KEY}
-            AND (
-              expires_at <= ${nowIso}::timestamptz
-              OR NULLIF(BTRIM(COALESCE(payload->>'github_run_id', '')), '') IS NULL
-              OR payload->>'github_run_id' = ${cleanRunId}
-            )
-          RETURNING filter_key;
-        `
-      : await sql`
-          DELETE FROM public.trends_cache
-          WHERE cache_kind = ${OVERNIGHT_STATE_CACHE_KIND}
-            AND country = ${STATE_COUNTRY}
-            AND filter_key = ${ACTIVE_STAGE_KEY}
-          RETURNING filter_key;
-        `;
+    const runIdClause = cleanRunId
+      ? sql`AND (expires_at <= ${nowIso}::timestamptz OR NULLIF(BTRIM(COALESCE(payload->>'github_run_id', '')), '') IS NULL OR payload->>'github_run_id' = ${cleanRunId})`
+      : sql``;
+    const preserveClause = keepTail
+      ? sql`AND NOT (payload->>'stage' = 'kickoff_tail' AND expires_at > ${nowIso}::timestamptz)`
+      : sql``;
+    const stageClause = cleanOnlyStage
+      ? sql`AND payload->>'stage' = ${cleanOnlyStage}`
+      : sql``;
+    const rows = await sql`
+      DELETE FROM public.trends_cache
+      WHERE cache_kind = ${OVERNIGHT_STATE_CACHE_KIND}
+        AND country = ${STATE_COUNTRY}
+        AND filter_key = ${ACTIVE_STAGE_KEY}
+        ${runIdClause}
+        ${preserveClause}
+        ${stageClause}
+      RETURNING filter_key;
+    `;
     return { cleared: Array.isArray(rows) && rows.length > 0, github_run_id: cleanRunId };
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;

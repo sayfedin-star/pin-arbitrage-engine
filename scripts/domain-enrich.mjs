@@ -358,6 +358,13 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
       ...options,
       sqlOptions: options.sqlOptions ?? sqlOptions,
       worker: { workerIndex: parsed.workerIndex, workerTotal: parsed.workerTotal, defaultTotal: 1 },
+      overnightHeartbeat: options.overnightHeartbeat === false
+        ? false
+        : {
+            triggerSource: parsed.triggerSource,
+            workspaceScope: parsed.workspaceId ?? 'all',
+            ...(options.overnightHeartbeat && typeof options.overnightHeartbeat === 'object' ? options.overnightHeartbeat : {})
+          },
       skipStartupJitter: true
     }
   );

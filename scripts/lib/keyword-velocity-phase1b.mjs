@@ -89,7 +89,12 @@ export async function inspectAndFlushVelocitySlice({
     const chunkLabel = pins.length > effectiveBatchSize
       ? `${sliceLabel} [${offset + 1}-${offset + rawChunkPins.length}/${pins.length}]`
       : sliceLabel;
-    const chunkStats = { deadlineSkipped: 0, deadlineHit: false, pidgetsTransientSkipCount: 0 };
+    const chunkStats = {
+      deadlineSkipped: 0,
+      deadlineHit: false,
+      pidgetsTransientSkipCount: 0,
+      deepTransientSkipCount: 0
+    };
     const chunkEnriched = await inspectPinsConcurrently(chunkPins, context, chunkLabel, {
       ...(inspectOptions && typeof inspectOptions === 'object' ? inspectOptions : {}),
       pidgetsCooldownState: shardCooldownState,
@@ -100,7 +105,10 @@ export async function inspectAndFlushVelocitySlice({
       statsOut: chunkStats
     });
     processedPins += Math.max(0, rawChunkPins.length - chunkStats.deadlineSkipped);
-    transientDeferredCount += Math.max(0, Math.trunc(Number(chunkStats.pidgetsTransientSkipCount) || 0));
+    const chunkTransientDeferredCount =
+      Math.max(0, Math.trunc(Number(chunkStats.pidgetsTransientSkipCount) || 0)) +
+      Math.max(0, Math.trunc(Number(chunkStats.deepTransientSkipCount) || 0));
+    transientDeferredCount += chunkTransientDeferredCount;
 
     const flushableEnriched = [];
     const sameDayPinIds = new Set();

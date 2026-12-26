@@ -19,6 +19,12 @@ import {
   evaluateOvernightTailCutoff
 } from '../modules/workspaces/context.mjs';
 import { triggerDueNewbornRehunts } from '../modules/newborn/rehunt-scheduler.mjs';
+import {
+  OVERNIGHT_STAGE_WORKFLOWS,
+  writeOvernightStageHeartbeat,
+  clearOvernightStageHeartbeat
+} from '../modules/overnight/overnight-state-store.mjs';
+import { drainOvernightDeferredChainedNewbornRuns } from '../modules/fanout/chained-newborn-handoff.mjs';
 import { drainStrandedCampaignGraphSeeds } from '../modules/related-pins/seed-deep-dispatch.mjs';
 import { guardMachineOnlyRoute, parseOptionalPositiveIntField } from './route-helpers.mjs';
 
@@ -63,6 +69,23 @@ function mergeScopedNewbornErrors(scopedRes, globalRes) {
     ok: false,
     error_count: scopedCount + globalCount,
     errors: mergedErrors
+  };
+}
+
+function mergeDeferredChainedIntoNewborn(nbRes, defRes) {
+  const defDisp = Math.max(0, Number(defRes?.dispatched_count || 0));
+  const defErrs = countResultErrors(defRes);
+  if (!defRes || (!defRes.matched && defDisp === 0 && defErrs === 0)) return nbRes;
+  const base = nbRes && typeof nbRes === 'object' ? nbRes : {};
+  const defRuns = Array.isArray(defRes.runs) ? defRes.runs.filter((r) => r?.dispatched) : [];
+  return {
+    ...base,
+    ok: base.ok !== false && defErrs === 0,
+    dispatched_count: Math.max(0, Number(base.dispatched_count || 0)) + defDisp,
+    error_count: countResultErrors(base) + defErrs,
+    dispatched: [...(Array.isArray(base.dispatched) ? base.dispatched : []), ...defRuns],
+    errors: [...sanitizeErrorEntries(base.errors), ...sanitizeErrorEntries(defRes.errors)],
+    deferred_chained: defRes
   };
 }
 
@@ -141,55 +164,62 @@ export async function runOvernightTailDrain(sql, {
     : 'overnight_tail';
   const cutoff = evaluateOvernightTailCutoff({ env: env || process.env, nowMs, cutoffUtc: null });
   const checkedAt = new Date(nowMs).toISOString();
+  const maybeRefreshTailHeartbeat = async (scopeWorkspaceId) => {
+    if (dryRun || cleanTrigger !== 'overnight_tail') return;
+    await writeOvernightStageHeartbeat(sql, {
+      stage: 'kickoff_tail',
+      workflow: OVERNIGHT_STAGE_WORKFLOWS.kickoff_tail,
+      workspaceScope: scopeWorkspaceId !== null && scopeWorkspaceId !== undefined ? String(scopeWorkspaceId) : 'all',
+      githubRunId: null,
+      nowMs
+    });
+  };
+  const maybeClearTailHeartbeat = async () => {
+    if (dryRun || cleanTrigger !== 'overnight_tail') return;
+    await clearOvernightStageHeartbeat(sql, { onlyStage: 'kickoff_tail', nowMs });
+  };
 
   if (cutoff.past_cutoff) {
+    if (cleanSource === 'rehunt_chain') await maybeClearTailHeartbeat();
     return buildTailDrainOutcome({
-      stage: 'cutoff_reached',
-      source: cleanSource,
-      triggerSource: cleanTrigger,
-      dryRun,
-      checkedAt,
-      cutoffReached: true,
-      cutoffUtc: cutoff.cutoff_utc,
-      currentUtc: cutoff.current_utc,
-      handoffToRelatedPins: false,
+      stage: 'cutoff_reached', source: cleanSource, triggerSource: cleanTrigger, dryRun, checkedAt,
+      cutoffReached: true, cutoffUtc: cutoff.cutoff_utc, currentUtc: cutoff.current_utc, handoffToRelatedPins: false,
       newborn: {
-        ok: true,
-        source: cleanSource,
-        trigger_source: cleanTrigger,
-        cutoff_reached: true,
-        cutoff_utc: cutoff.cutoff_utc,
-        current_utc: cutoff.current_utc,
-        reason: 'morning_cutoff_reached',
-        active_rehunt_workspaces: [],
-        reaped_stale_runs: 0,
-        due_folders_found: 0,
-        dispatched_count: 0,
-        skipped_count: 0,
-        error_count: 0,
-        dispatched: [],
-        skipped: [],
-        errors: []
+        ok: true, source: cleanSource, trigger_source: cleanTrigger, cutoff_reached: true,
+        cutoff_utc: cutoff.cutoff_utc, current_utc: cutoff.current_utc, reason: 'morning_cutoff_reached',
+        active_rehunt_workspaces: [], reaped_stale_runs: 0, due_folders_found: 0,
+        dispatched_count: 0, skipped_count: 0, error_count: 0, dispatched: [], skipped: [], errors: []
       },
       relatedPins: {
-        source: 'overnight_tail',
-        trigger_source: 'overnight_tail',
-        cutoff_reached: true,
-        cutoff_utc: cutoff.cutoff_utc,
-        current_utc: cutoff.current_utc,
-        reason: 'morning_cutoff_reached',
-        scanned_workspaces: 0,
-        dispatched_count: 0,
-        skipped_count: 0,
-        error_count: 0,
-        dispatched: [],
-        skipped: [],
-        errors: []
+        source: 'overnight_tail', trigger_source: 'overnight_tail', cutoff_reached: true,
+        cutoff_utc: cutoff.cutoff_utc, current_utc: cutoff.current_utc, reason: 'morning_cutoff_reached',
+        scanned_workspaces: 0, dispatched_count: 0, skipped_count: 0, error_count: 0, dispatched: [], skipped: [], errors: []
       }
     });
   }
 
-  const newbornRes = await triggerDueNewbornRehunts(sql, {
+  const buildDeferredRelated = (reason) => ({
+    deferred: true, reason, scanned_workspaces: 0, dispatched_count: 0, skipped_count: 0, error_count: 0, dispatched: [], skipped: [], errors: []
+  });
+  const deferredChainedRes = await drainOvernightDeferredChainedNewbornRuns({
+    sql, env, workspaceId: globalHandoff ? null : workspaceId, dryRun, triggerSource: cleanTrigger
+  });
+  if (!dryRun && Number(deferredChainedRes?.dispatched_count || 0) > 0) {
+    await maybeRefreshTailHeartbeat(globalHandoff ? null : workspaceId);
+    const deferredNewborn = mergeDeferredChainedIntoNewborn({
+      ok: true, source: cleanSource, trigger_source: cleanTrigger, cutoff_reached: false,
+      active_rehunt_workspaces: [], reaped_stale_runs: 0, due_folders_found: 0,
+      dispatched_count: 0, skipped_count: 0, error_count: 0, dispatched: [], skipped: [], errors: []
+    }, deferredChainedRes);
+    return buildTailDrainOutcome({
+      stage: 'newborn_rehunt', source: cleanSource, triggerSource: cleanTrigger, dryRun, checkedAt,
+      cutoffReached: false, cutoffUtc: cutoff.cutoff_utc, currentUtc: cutoff.current_utc,
+      handoffToRelatedPins: false, globalHandoff, newborn: deferredNewborn,
+      relatedPins: buildDeferredRelated('deferred_chained_newborn_dispatched')
+    });
+  }
+
+  const rawNewbornRes = await triggerDueNewbornRehunts(sql, {
     env,
     workspaceId,
     limit,
@@ -200,6 +230,7 @@ export async function runOvernightTailDrain(sql, {
     enforceCutoff: true,
     nowMs
   });
+  const newbornRes = mergeDeferredChainedIntoNewborn(rawNewbornRes, deferredChainedRes);
 
   const activeWorkspaces = Array.isArray(newbornRes?.active_rehunt_workspaces)
     ? newbornRes.active_rehunt_workspaces
@@ -209,19 +240,8 @@ export async function runOvernightTailDrain(sql, {
     : activeWorkspaces.length > 0;
   const newbornDispatched = Number(newbornRes?.dispatched_count || 0) > 0;
 
-  const buildDeferredRelated = (reason) => ({
-    deferred: true,
-    reason,
-    scanned_workspaces: 0,
-    dispatched_count: 0,
-    skipped_count: 0,
-    error_count: 0,
-    dispatched: [],
-    skipped: [],
-    errors: []
-  });
-
   if (newbornDispatched || newbornActive) {
+    await maybeRefreshTailHeartbeat(globalHandoff ? null : workspaceId);
     return buildTailDrainOutcome({
       stage: newbornDispatched ? 'newborn_rehunt' : 'newborn_rehunt_active',
       source: cleanSource,
@@ -256,6 +276,7 @@ export async function runOvernightTailDrain(sql, {
       && globalNewbornRes.active_rehunt_workspaces.length > 0;
     const globalDispatched = Number(globalNewbornRes?.dispatched_count || 0) > 0;
     if (globalDispatched || globalActive) {
+      await maybeRefreshTailHeartbeat(null);
       return buildTailDrainOutcome({
         stage: globalDispatched ? 'newborn_rehunt' : 'newborn_rehunt_active',
         source: cleanSource,
@@ -299,6 +320,11 @@ export async function runOvernightTailDrain(sql, {
     : (Number(relatedRes?.dispatched_count || 0) > 0 || relatedErrors > 0
       ? 'related_pins_drain'
       : (newbornErrors > 0 ? 'newborn_rehunt' : 'idle'));
+  if (!relatedCutoff && Number(relatedRes?.dispatched_count || 0) > 0) {
+    await maybeRefreshTailHeartbeat(drainWorkspaceId);
+  } else if (finalStage === 'idle' || finalStage === 'cutoff_reached') {
+    await maybeClearTailHeartbeat();
+  }
 
   return buildTailDrainOutcome({
     stage: finalStage,

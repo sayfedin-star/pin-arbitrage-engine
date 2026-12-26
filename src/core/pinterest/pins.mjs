@@ -229,6 +229,39 @@ export async function fetchPinHybrid(
     return buildPinSuccessEnvelope(merged, { fastPath: false, pinResourceChecked: hadPinResource });
   }
 
+  const ssrStatus = Number(ssrRes?.status) || 0;
+  const isSsrDead = ssrStatus === 404 || ssrStatus === 410;
+  const isSsrRateLimited = Boolean(
+    ssrRes?.rate_limited === true ||
+    ssrRes?.rateLimited === true ||
+    ssrRes?.circuit_open === true ||
+    ssrRes?.circuitOpen === true ||
+    ssrStatus === 429
+  );
+  const isSsrTransient = Boolean(
+    signal?.aborted ||
+    !ssrRes ||
+    ssrRes.is_transient_error === true ||
+    ssrRes.isTransient === true ||
+    isSsrRateLimited ||
+    ssrStatus === 403 ||
+    ssrStatus === 0 ||
+    ssrStatus >= 500 ||
+    (!isSsrDead && (Boolean(stage1Pin) || ssrRes.ok !== true))
+  );
+
+  if (isSsrTransient) {
+    const errStatus = signal?.aborted ? 0 : (ssrStatus || (isSsrRateLimited ? 429 : 0));
+    return buildPinFailureEnvelope({
+      status: errStatus,
+      rateLimited: !signal?.aborted && isSsrRateLimited,
+      isTransient: true,
+      confirmedDeleted: false,
+      retryAfter: ssrRes?.retryAfter,
+      error: signal?.aborted ? 'aborted' : (ssrRes?.error || (errStatus ? `HTTP ${errStatus}` : 'ssr_transient_error'))
+    });
+  }
+
   if (stage1Pin) {
     return buildPinSuccessEnvelope(stage1Pin, { fastPath: true, pinResourceChecked: true });
   }

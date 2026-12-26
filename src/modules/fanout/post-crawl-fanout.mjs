@@ -13,8 +13,9 @@ import { safeWaitUntil, redactSecrets } from '../../http/security-and-response.m
 import { dispatchGitHubWorkflow } from '../../http/github-workflow.mjs';
 import { flushWorkspaceFanoutCachesSync } from '../workspaces/workspace-invalidation.mjs';
 import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from './fanout-due-probes.mjs';
-import { handoffChainedNewbornRunIfWaiting } from './chained-newborn-handoff.mjs';
+import { handoffChainedNewbornRunIfWaiting, markChainedNewbornDeferredForOvernight } from './chained-newborn-handoff.mjs';
 import { readPersistedFanoutCoalesceMs, writePersistedFanoutCoalesceMs } from './fanout-coalesce-store.mjs';
+import { runTaxonomyAutoResume } from './taxonomy-auto-resume.mjs';
 import { evaluateOvernightCollision } from '../overnight/overnight-collision-guard.mjs';
 
 export const POST_CRAWL_FANOUT_PATH = '/api/cache/post-crawl-fanout';
@@ -104,25 +105,6 @@ async function resolveFanoutWorkspaceIds({ sql, workspaceId, folderId, keywordId
   return Array.from(resolved).sort((a, b) => a - b);
 }
 
-function parseTaxonomyAutoResumeInputs({ explicitWid, fid, kid, event }) {
-  const params = new URLSearchParams(typeof event === 'string' ? event.trim() : '');
-  const validModes = new Set(['scheduled_due', 'campaign_sync', 'keyword_sync', 'workspace_sync', 'cluster_sync']);
-  const rawMode = String(params.get('mode') || '').trim();
-  const mode = validModes.has(rawMode) ? rawMode : (fid ? 'campaign_sync' : (kid ? 'keyword_sync' : (explicitWid ? 'workspace_sync' : 'scheduled_due')));
-  const kwId = kid ?? parsePosInt(params.get('kw'));
-  const clusterId = parsePosInt(params.get('cluster'));
-  const rawCountry = String(params.get('country') || 'US').trim().toUpperCase();
-  const rawTrigger = String(params.get('trigger') || 'cron').trim().toLowerCase();
-  return {
-    mode, workspace_id: explicitWid !== null ? String(explicitWid) : 'all',
-    folder_id: fid !== null ? String(fid) : '', keyword_id: kwId !== null ? String(kwId) : '',
-    cluster_id: clusterId !== null ? String(clusterId) : '',
-    country: /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : 'US',
-    force_refresh: 'false', skip_wakeup: 'true',
-    trigger_source: ['manual', 'fanout', 'cron'].includes(rawTrigger) ? rawTrigger : 'cron'
-  };
-}
-
 async function readCoalescedRetryAfterMs({ sql, coverKeys, nowMs, coalesceWindowMs }) {
   if (coalesceWindowMs <= 0) return null;
   let lastTs;
@@ -168,45 +150,6 @@ async function dispatchAndStampWorkflow({ sql, env, workflowFile, inputs, scopeK
     dispatched, status: Number(res.status) || 0,
     ...(dispatched ? {} : { error: redactSecrets(res.error || res.code || 'dispatch_failed') })
   };
-}
-
-async function runTaxonomyAutoResume({ sql, env, taxInputs, nowFn, coalesceWindowMs, dispatchWorkflowFn }) {
-  const getNowMs = () => (typeof nowFn === 'function' ? nowFn() : Date.now());
-  const baseKey = `taxonomy_auto_resume:${taxInputs.workspace_id}:${taxInputs.mode}`;
-  const exactKey = `${baseKey}:${taxInputs.folder_id || 'all'}:${taxInputs.keyword_id || 'all'}:${taxInputs.cluster_id || 'all'}`;
-  const broadKey = `${baseKey}:all:all:all`;
-  const coverKeys = exactKey !== broadKey ? [exactKey, broadKey] : [broadKey];
-  const mkCoalesced = (retryAfterMs) => ({
-    dispatched: false, coalesced: true, retry_after_ms: Math.max(0, retryAfterMs),
-    workflow: 'taxonomy-harvester.yml', inputs: taxInputs
-  });
-
-  const retryAfterMs = await readCoalescedRetryAfterMs({ sql, coverKeys, nowMs: getNowMs(), coalesceWindowMs });
-  if (retryAfterMs !== null) return mkCoalesced(retryAfterMs);
-
-  const existingFlight = findInFlightDispatch(coverKeys);
-  if (existingFlight) {
-    const leader = await existingFlight.promise;
-    if (leader?.dispatched) {
-      return mkCoalesced(coalesceWindowMs - Math.max(0, getNowMs() - (existingFlight.stampedAtMs ?? getNowMs())));
-    }
-    return { ...leader, dispatched: false, coalesced: true, inputs: taxInputs };
-  }
-
-  const flight = { stampedAtMs: null, promise: null };
-  inFlightProngDispatches.set(exactKey, flight);
-  flight.promise = (async () => {
-    try {
-      const out = await dispatchAndStampWorkflow({
-        sql, env, workflowFile: 'taxonomy-harvester.yml', inputs: taxInputs,
-        scopeKey: exactKey, flight, getNowMs, coalesceWindowMs, dispatchWorkflowFn
-      });
-      return { ...out, workflow: 'taxonomy-harvester.yml', inputs: taxInputs };
-    } finally {
-      if (inFlightProngDispatches.get(exactKey) === flight) inFlightProngDispatches.delete(exactKey);
-    }
-  })();
-  return await flight.promise;
 }
 
 async function runWorkspaceProngFanout({
@@ -314,9 +257,11 @@ export async function executePostCrawlFanout({
     const epochs = flushAffectedCachesSync({ workspaceId: explicitWid, folderId: fid, keywordId: kid, scopes: normScopes || ['taxonomy'] });
     const deferred = await checkOvernightDefer('taxonomy-harvester.yml', explicitWid ?? 'all', { wid: explicitWid, wids: explicitWid !== null ? [explicitWid] : [], epochs });
     if (deferred) return deferred;
-    const taxInputs = parseTaxonomyAutoResumeInputs({ explicitWid, fid, kid, event });
     const taxOutcome = await runTaxonomyAutoResume({
-      sql, env, taxInputs, nowFn, coalesceWindowMs: effCoalesce, dispatchWorkflowFn
+      sql, env, explicitWid, fid, kid, event, nowFn,
+      coalesceWindowMs: effCoalesce, dispatchWorkflowFn,
+      readCoalescedRetryAfterMs, findInFlightDispatch, dispatchAndStampWorkflow,
+      inFlightDispatches: inFlightProngDispatches
     });
     return buildResult({
       skipped: null,
@@ -349,6 +294,18 @@ export async function executePostCrawlFanout({
   if (wids.length === 1) {
     const wid = wids[0];
     const epochs = flushAffectedCachesSync({ workspaceId: wid, folderId: fid, keywordId: kid, scopes: normScopes });
+    const deferred = await checkOvernightDefer(null, wid, { wid, wids: [wid], epochs });
+    if (deferred) {
+      if (hasSql && cleanBatchId) {
+        const markRes = await markChainedNewbornDeferredForOvernight({
+          sql, workspaceId: wid, intakeBatchId: cleanBatchId
+        });
+        if (markRes.run_ids.length > 0) {
+          deferred.chained_newborn_deferred_ids = markRes.run_ids;
+        }
+      }
+      return deferred;
+    }
     let handoff = null;
     if (hasSql && cleanBatchId) {
       handoff = await handoffChainedNewbornRunIfWaiting({
@@ -366,8 +323,6 @@ export async function executePostCrawlFanout({
         });
       }
     }
-    const deferred = await checkOvernightDefer(null, wid, { wid, wids: [wid], epochs });
-    if (deferred) return deferred;
     const dispatched = hasSql ? await runProngs(wid) : {};
     return buildResult({
       wid, wids: [wid], epochs, dispatched,

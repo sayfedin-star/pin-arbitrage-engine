@@ -382,6 +382,7 @@ if (isDirectRun) {
         connection: { statement_timeout: 120000 }
       },
       worker: { workerIndex: cliCfg.workerIndex, workerTotal: cliCfg.workerTotal, defaultTotal: 1 },
+      overnightHeartbeat: { triggerSource: cliCfg.triggerSource, workspaceScope: cliCfg.workspaceId ?? 'all', immediate: !cliCfg.plan },
       leaseReadyTimeoutMs: 4000,
       skipStartupJitter: cliCfg.plan
     }
