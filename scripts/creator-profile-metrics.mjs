@@ -49,13 +49,16 @@ import {
 import { resolveFleetLaneBudget } from './lib/fleet-lane-budget.mjs';
 import { syncStage0OvernightHeartbeatOrCap } from '../src/modules/overnight/overnight-collision-guard.mjs';
 import {
+  CREATOR_METRICS_MANIFEST_CACHE_KIND,
   CREATOR_METRICS_SOFT_WALL_CLOCK_MS,
   buildCreatorMetricsManifestKey,
   saveCreatorMetricsManifestSnapshot,
-  loadCreatorMetricsManifestSnapshot,
-  sliceUsernamesForShard,
-  finalizeCreatorMetricsManifestShard
+  loadCreatorMetricsManifestSnapshot
 } from './lib/creator-profile-metrics-manifest.mjs';
+import {
+  sliceItemsForShard,
+  finalizeSingleShardManifestSafe
+} from './lib/trends-cache-manifest-ssot.mjs';
 import {
   MAX_CREATOR_METRICS_SHARDS,
   buildCreatorProfileMetricRecord,
@@ -127,7 +130,7 @@ async function runPlan(sql, cfg) {
     manifestKey = buildCreatorMetricsManifestKey({ mode: cfg.mode, workspaceId: cfg.workspaceId, folderId: cfg.folderId });
     await saveCreatorMetricsManifestSnapshot(sql, {
       key: manifestKey, usernames: dueUsernames, mode: cfg.mode,
-      workspaceId: cfg.workspaceId, folderId: cfg.folderId, expectedShards: shardCount
+      workspaceId: cfg.workspaceId, folderId: cfg.folderId
     });
   }
   await writeGitHubOutput('has_due', hasDue ? 'true' : 'false');
@@ -175,18 +178,6 @@ async function pruneDeadEntriesWatchlistSafe(sql, deadEntries) {
   return { deletedCount, protectedCount, deletedHandles };
 }
 
-async function finalizeCreatorManifestSafe(sql, cfg, usedManifest) {
-  if (!cfg.manifestKey || !usedManifest) return;
-  try {
-    await finalizeCreatorMetricsManifestShard(sql, {
-      key: cfg.manifestKey, workerIndex: cfg.workerIndex, workerTotal: cfg.workerTotal
-    });
-  } catch (err) {
-    if (isFatalPgSqlError(err)) throw err;
-    console.warn('[CreatorProfileMetrics] Manifest finalize warning:', redactSecrets(err?.message || String(err)));
-  }
-}
-
 async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, skipJitter = false, signal = null } = {}) {
   let targets = null;
   let usedManifest = false;
@@ -194,7 +185,7 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, sk
     const manifestUsers = await loadCreatorMetricsManifestSnapshot(sql, { key: cfg.manifestKey });
     if (Array.isArray(manifestUsers)) {
       usedManifest = true;
-      const shardUsers = sliceUsernamesForShard(manifestUsers, cfg.workerIndex, cfg.workerTotal);
+      const shardUsers = sliceItemsForShard(manifestUsers, cfg.workerIndex, cfg.workerTotal);
       targets = await loadCreatorMetricsTargetsByUsernames(sql, shardUsers);
     }
   }
@@ -213,7 +204,10 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, sk
     `(mode=${cfg.mode}, ws=${cfg.workspaceId ?? 'all'}, folder=${cfg.folderId ?? 'all'}, targets=${targets.length}, conc=${cfg.concurrency}, manifest=${cfg.manifestKey ? 'snapshot' : 'live'})`
   );
   if (targets.length === 0) {
-    await finalizeCreatorManifestSafe(sql, cfg, usedManifest);
+    await finalizeSingleShardManifestSafe(sql, {
+      cacheKind: CREATOR_METRICS_MANIFEST_CACHE_KIND,
+      key: cfg.manifestKey, workerTotal: cfg.workerTotal, usedManifest, signal, logTag: 'CreatorProfileMetrics'
+    });
     return { hydrated: 0, batchesFlushed: 0, softWallClockHit: false, errors: 0, watchlistProtected: 0 };
   }
 
@@ -368,7 +362,10 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, sk
       `(0 hydrated, errors=${errors}, targets=${targets.length})`
     );
   }
-  await finalizeCreatorManifestSafe(sql, cfg, usedManifest);
+  await finalizeSingleShardManifestSafe(sql, {
+    cacheKind: CREATOR_METRICS_MANIFEST_CACHE_KIND,
+    key: cfg.manifestKey, workerTotal: cfg.workerTotal, usedManifest, signal, logTag: 'CreatorProfileMetrics'
+  });
   return {
     hydrated, batchesFlushed, softWallClockHit, negCached, nonBizCached,
     personalChurned, tombstoned404, deadPruned, watchlistProtected, deadNewSkipped, errors

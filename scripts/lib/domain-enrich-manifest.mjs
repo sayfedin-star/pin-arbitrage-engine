@@ -1,13 +1,13 @@
 /**
  * scripts/lib/domain-enrich-manifest.mjs
  *
- * Stage-0 snapshot manifest persistence (`trends_cache` with `jsonbParam` OID 3802),
- * deterministic modulo shard slicing, soft wall-clock constant, and pin-backed rollup
- * due probe extracted from `scripts/lib/domain-enrich-runners.mjs` (`<= 240 NL`, 0 SCCs).
+ * Stage-0 snapshot manifest persistence (`trends_cache` with `jsonbParam` OID 3802, bounded 2h TTL),
+ * soft wall-clock constant, and pin-backed rollup due probe extracted from
+ * `scripts/lib/domain-enrich-runners.mjs` (`<= 210 NL`, 0 SCCs).
  */
 
 import crypto from 'node:crypto';
-import { jsonbParam, runInTx } from '../../src/db/client.mjs';
+import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import {
   normalizeExternalDomain,
@@ -28,8 +28,9 @@ import {
   fragSqlAdapter,
   execComposedSql
 } from '../../src/lib/sql-fragments.mjs';
+import { TRANSIENT_MANIFEST_TTL_SECONDS } from './trends-cache-manifest-ssot.mjs';
 
-const DOMAIN_MANIFEST_CACHE_KIND = 'domain_enrich_manifest';
+export const DOMAIN_MANIFEST_CACHE_KIND = 'domain_enrich_manifest';
 const DOMAIN_MANIFEST_COUNTRY = 'GL';
 export const DOMAIN_SOFT_WALL_CLOCK_MS = 35 * 60 * 1000;
 
@@ -61,7 +62,7 @@ export function buildDomainManifestKey({ mode = 'all', workspaceId = null, folde
 
 export async function saveDomainManifestSnapshot(sql, {
   key = '', mode = 'all', workspaceId = null, folderId = null,
-  whoisDomains = [], adsDomains = [], expectedShards = 1, ttlSeconds = 21600
+  whoisDomains = [], adsDomains = [], ttlSeconds = TRANSIENT_MANIFEST_TTL_SECONDS
 } = {}) {
   const cleanKey = String(key || '').trim().slice(0, 255);
   const cleanWhois = normalizeDomainList(whoisDomains);
@@ -69,15 +70,12 @@ export async function saveDomainManifestSnapshot(sql, {
   if (typeof sql !== 'function' || !cleanKey || (cleanWhois.length === 0 && cleanAds.length === 0)) {
     return { saved: false, key: cleanKey, whoisCount: cleanWhois.length, adsCount: cleanAds.length };
   }
-  const safeTtl = Math.max(300, Math.min(86400, Math.trunc(Number(ttlSeconds) || 21600)));
-  const safeExpectedShards = Math.max(1, Math.trunc(Number(expectedShards) || 1));
+  const safeTtl = Math.max(300, Math.min(86400, Math.trunc(Number(ttlSeconds) || TRANSIENT_MANIFEST_TTL_SECONDS)));
   const payload = {
     version: 1,
     mode: String(mode || 'all'),
     workspace_id: parseStrictPositiveInt(workspaceId),
     folder_id: parseStrictPositiveInt(folderId),
-    expected_shards: safeExpectedShards,
-    completed_shards: {},
     created_at: new Date().toISOString(),
     whois_domains: cleanWhois,
     ads_domains: cleanAds
@@ -116,71 +114,6 @@ export async function loadDomainManifestSnapshot(sql, { key = '' } = {}) {
     if (isFatalPgSqlError(err)) throw err;
     throw err;
   }
-}
-
-export function sliceDomainsForShard(domains = [], workerIndex = 0, workerTotal = 1) {
-  if (!Array.isArray(domains) || domains.length === 0) return [];
-  const safeTotal = Math.max(1, Math.trunc(Number(workerTotal) || 1));
-  const safeIndex = Math.max(0, Math.min(safeTotal - 1, Math.trunc(Number(workerIndex) || 0)));
-  return safeTotal === 1 ? domains.slice() : domains.filter((_, idx) => (idx % safeTotal) === safeIndex);
-}
-
-/**
- * Records shard completion on the transient `domain_enrich_manifest` row and deletes it
- * atomically once all shards have finalized (direct DELETE for single-shard runs).
- */
-export async function finalizeDomainManifestShard(sql, { key = '', workerIndex = 0, workerTotal = 1 } = {}) {
-  const cleanKey = String(key || '').trim().slice(0, 255);
-  if (typeof sql !== 'function' || !cleanKey) return { deleted: false, doneCount: 0, expectedCount: 0 };
-  const safeTotal = Math.max(1, Math.trunc(Number(workerTotal) || 1));
-  const safeIdx = Math.max(0, Math.min(safeTotal - 1, Math.trunc(Number(workerIndex) || 0)));
-  if (safeTotal <= 1) {
-    const del = await sql`
-      DELETE FROM trends_cache
-      WHERE cache_kind = ${DOMAIN_MANIFEST_CACHE_KIND}
-        AND country = ${DOMAIN_MANIFEST_COUNTRY}
-        AND filter_key = ${cleanKey}
-      RETURNING filter_key;
-    `;
-    return { deleted: Array.isArray(del) && del.length > 0, doneCount: 1, expectedCount: 1 };
-  }
-  return await runInTx(sql, async (tx) => {
-    const rows = await tx`
-      UPDATE trends_cache
-      SET payload = (CASE WHEN jsonb_typeof(payload) = 'object' THEN payload ELSE '{}'::jsonb END)
-            || jsonb_build_object(
-              'completed_shards',
-              (CASE WHEN jsonb_typeof(payload->'completed_shards') = 'object' THEN payload->'completed_shards' ELSE '{}'::jsonb END)
-                || jsonb_build_object(${String(safeIdx)}::text, TRUE)
-            ),
-          updated_at = NOW()
-      WHERE cache_kind = ${DOMAIN_MANIFEST_CACHE_KIND}
-        AND country = ${DOMAIN_MANIFEST_COUNTRY}
-        AND filter_key = ${cleanKey}
-      RETURNING
-        (SELECT COUNT(*)::int FROM jsonb_object_keys(payload->'completed_shards')) AS done_count,
-        CASE WHEN (payload->>'expected_shards') ~ '^[1-9][0-9]*$'
-          THEN (payload->>'expected_shards')::int
-          ELSE ${safeTotal}::int
-        END AS expected_count;
-    `;
-    const row = Array.isArray(rows) ? rows[0] : null;
-    if (!row) return { deleted: false, doneCount: 0, expectedCount: safeTotal };
-    const doneCount = Math.max(0, Number(row.done_count) || 0);
-    const expectedCount = Math.max(1, Number(row.expected_count) || safeTotal);
-    let deleted = false;
-    if (doneCount >= expectedCount) {
-      const del = await tx`
-        DELETE FROM trends_cache
-        WHERE cache_kind = ${DOMAIN_MANIFEST_CACHE_KIND}
-          AND country = ${DOMAIN_MANIFEST_COUNTRY}
-          AND filter_key = ${cleanKey}
-        RETURNING filter_key;
-      `;
-      deleted = Array.isArray(del) && del.length > 0;
-    }
-    return { deleted, doneCount, expectedCount };
-  });
 }
 
 /**

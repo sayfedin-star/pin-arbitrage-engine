@@ -283,13 +283,14 @@ async function runFromManifest({
 
 async function runFinalize({
   manifestKey, mode, workspaceId, folderId, keywordId, clusterId, country, triggerSource = '',
+  stage1Result: explicitStage1Result = undefined,
   withShortManagedSqlFn = withShortManagedSql, loadManifestFn = loadHarvestManifestSnapshot,
   finalizeFn = finalizeTaxonomyHarvest, deleteManifestFn = deleteHarvestManifestSnapshot,
   notifyCacheFn = notifyVpsCacheInvalidate, writeOutputFn = writeGitHubOutput,
   appendSummaryFn = appendMetricSummary, overnightHeartbeatOptions = undefined
 }) {
   const effCountry = normalizeHarvestCountry(country);
-  const stage1Result = String(process.env.STAGE1_RESULT || '').trim().toLowerCase();
+  const stage1Result = String(explicitStage1Result ?? process.env.STAGE1_RESULT ?? '').trim().toLowerCase();
   return await runFleetLifecycle('taxonomy-harvester-finalize', async () => {
     const result = await withShortManagedSqlFn('pae-taxonomy-finalize', async (sql) => {
       let items = [];
@@ -300,20 +301,14 @@ async function runFinalize({
         signals = snap.signals;
       }
       const slugs = items.map((x) => x.slug).filter(Boolean);
-      const fin = await finalizeFn(sql, {
+      return await finalizeFn(sql, {
         slugs, mode, workspaceId, folderId, keywordId, clusterId, country: effCountry,
         processed: (folderId || clusterId) ? slugs.length : null,
         transientErrors: signals.transientErrors, rateLimited: signals.rateLimited,
         softWallClockHit: signals.softWallClockHit, aborted: signals.aborted,
-        triggerSource, stage1Result, autoResume: true
+        triggerSource, stage1Result, autoResume: true,
+        skipEmptyReconcile: slugs.length === 0
       });
-      if (manifestKey) {
-        try { await deleteManifestFn(sql, { key: manifestKey, country: effCountry }); } catch (delErr) {
-          if (isFatalPgSqlError(delErr)) throw delErr;
-          console.warn('[taxonomy-harvester:finalize] Manifest delete warning:', redactCredentialSecrets(delErr?.message || String(delErr)));
-        }
-      }
-      return fin;
     });
     const resume = result.auto_resume || { needs_resume: false, resume_count: 0, max_resumes: 3, remaining_due: 0, capped: false, in_dag_resume: false };
     await writeOutputFn('needs_resume', resume.needs_resume ? 'true' : 'false');
@@ -336,6 +331,14 @@ async function runFinalize({
       ['Domain Back-Sync', `keywords: ${result.keywords_synced}, expansions: ${result.expansions_synced}, cluster_keywords: ${result.cluster_keywords_synced || 0}`],
       ['Folders Stamped', result.folders_stamped], ['Auto-Resume', resumeLabel]
     ]);
+    if (manifestKey && (!stage1Result || stage1Result === 'success')) {
+      try {
+        await withShortManagedSqlFn('pae-taxonomy-finalize-cleanup', (sql) => deleteManifestFn(sql, { key: manifestKey, country: effCountry }));
+      } catch (delErr) {
+        if (isFatalPgSqlError(delErr)) throw delErr;
+        console.warn('[taxonomy-harvester:finalize] Manifest delete warning:', redactCredentialSecrets(delErr?.message || String(delErr)));
+      }
+    }
     return result;
   }, {
     requireDb: false, dbUrl: null, worker: { defaultTotal: 1 }, skipStartupJitter: true,

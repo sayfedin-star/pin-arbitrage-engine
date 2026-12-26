@@ -212,10 +212,6 @@ export async function setTrendsCacheEntry(sql, {
   }
 }
 
-export function clearTrendsDbMemoryCache() {
-  trendsDbMemoryCache.clear();
-}
-
 function deterministicJitterFactor(seed) {
   const str = String(seed || '');
   let h = 2166136261;

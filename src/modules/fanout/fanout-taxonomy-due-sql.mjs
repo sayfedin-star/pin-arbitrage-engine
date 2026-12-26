@@ -14,42 +14,46 @@ import { isTaxonomyCandidateDue } from './taxonomy-due-policy.mjs';
 
 export function buildTaxonomyTermsCteSql(sql, { wid, fid, kid, plan, includeStandalone: _ignoredIncludeStandalone = false }) {
   const hasExp = plan.presence?.hasExpansions !== false;
+  const emptyExp = (days) => sql`exp_slugs AS (SELECT NULL::text AS slug_val, ${days}::int AS eff_days WHERE FALSE)`;
   if (fid !== null) {
-    const base = sql`(SELECT tk.keyword AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_folder_items kfi JOIN tracked_keywords tk ON tk.id = kfi.keyword_id WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = ${fid})`;
-    if (!hasExp) return sql`raw_terms AS (${base})`;
-    return sql`raw_terms AS (
-      ${base}
-      UNION ALL (SELECT ke.expanded_term AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.folder_id = ${fid} AND ke.routing_status <> 'dismissed')
-      UNION ALL (SELECT ke.expanded_term AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_folder_items kfi2 JOIN keyword_expansions ke ON ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.seed_keyword_id = kfi2.keyword_id WHERE kfi2.workspace_id = ${wid} AND kfi2.folder_id = ${fid} AND ke.routing_status <> 'dismissed')
-    )`;
+    const base = sql`raw_terms AS (SELECT tk.keyword AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_folder_items kfi JOIN tracked_keywords tk ON tk.id = kfi.keyword_id WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = ${fid})`;
+    if (!hasExp) return sql`${base}, ${emptyExp(plan.minKwRefreshDays)}`;
+    return sql`
+      ${base},
+      exp_slugs AS (
+        (SELECT ke.interest_slug::text AS slug_val, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.folder_id = ${fid} AND ke.routing_status <> 'dismissed' AND ke.interest_slug <> '')
+        UNION ALL (SELECT ke.interest_slug::text AS slug_val, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_folder_items kfi2 JOIN keyword_expansions ke ON ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.seed_keyword_id = kfi2.keyword_id WHERE kfi2.workspace_id = ${wid} AND kfi2.folder_id = ${fid} AND ke.routing_status <> 'dismissed' AND ke.interest_slug <> '')
+      )`;
   }
   if (kid !== null) {
-    const base = sql`(SELECT tk.keyword AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM tracked_keywords tk WHERE tk.id = ${kid})`;
-    if (!hasExp) return sql`raw_terms AS (${base})`;
-    return sql`raw_terms AS (
-      ${base}
-      UNION ALL (SELECT ke.expanded_term AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.seed_keyword_id = ${kid} AND ke.routing_status <> 'dismissed')
-    )`;
+    const base = sql`raw_terms AS (SELECT tk.keyword AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM tracked_keywords tk WHERE tk.id = ${kid})`;
+    if (!hasExp) return sql`${base}, ${emptyExp(plan.minKwRefreshDays)}`;
+    return sql`
+      ${base},
+      exp_slugs AS (
+        SELECT ke.interest_slug::text AS slug_val, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.seed_keyword_id = ${kid} AND ke.routing_status <> 'dismissed' AND ke.interest_slug <> ''
+      )`;
   }
   const wsDays = plan.wsPolicy.refreshDays > 0 ? plan.wsPolicy.refreshDays : plan.minKwRefreshDays;
-  const parts = [];
-  if (plan.activeFolderIds.length > 0) {
-    parts.push(sql`(SELECT tk.keyword AS term, af.refresh_days AS eff_days FROM active_folders af JOIN keyword_folder_items kfi ON kfi.workspace_id = ${wid} AND kfi.folder_id = af.fid JOIN tracked_keywords tk ON tk.id = kfi.keyword_id)`);
-    if (hasExp) {
-      parts.push(
-        sql`(SELECT ke.expanded_term AS term, af.refresh_days AS eff_days FROM active_folders af JOIN keyword_expansions ke ON ke.workspace_id = ${wid} AND ke.folder_id = af.fid AND ke.routing_status <> 'dismissed')`,
-        sql`(SELECT ke.expanded_term AS term, af.refresh_days AS eff_days FROM active_folders af JOIN keyword_folder_items kfi2 ON kfi2.workspace_id = ${wid} AND kfi2.folder_id = af.fid JOIN keyword_expansions ke ON ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.seed_keyword_id = kfi2.keyword_id AND ke.routing_status <> 'dismissed')`
-      );
-    }
+  const kwSql = plan.activeFolderIds.length > 0
+    ? sql`(SELECT tk.keyword AS term, af.refresh_days AS eff_days FROM active_folders af JOIN keyword_folder_items kfi ON kfi.workspace_id = ${wid} AND kfi.folder_id = af.fid JOIN tracked_keywords tk ON tk.id = kfi.keyword_id)`
+    : sql`(SELECT NULL::varchar(255) AS term, ${wsDays}::int AS eff_days WHERE FALSE)`;
+  const expParts = [];
+  if (plan.activeFolderIds.length > 0 && hasExp) {
+    expParts.push(
+      sql`(SELECT ke.interest_slug::text AS slug_val, af.refresh_days AS eff_days FROM active_folders af JOIN keyword_expansions ke ON ke.workspace_id = ${wid} AND ke.folder_id = af.fid AND ke.routing_status <> 'dismissed' AND ke.interest_slug <> '')`,
+      sql`(SELECT ke.interest_slug::text AS slug_val, af.refresh_days AS eff_days FROM active_folders af JOIN keyword_folder_items kfi2 ON kfi2.workspace_id = ${wid} AND kfi2.folder_id = af.fid JOIN keyword_expansions ke ON ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.seed_keyword_id = kfi2.keyword_id AND ke.routing_status <> 'dismissed' AND ke.interest_slug <> '')`
+    );
   }
   if (plan.includeStandalone && hasExp) {
-    parts.push(sql`(SELECT ke.expanded_term AS term, ${wsDays}::int AS eff_days FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.routing_status <> 'dismissed')`);
+    expParts.push(sql`(SELECT ke.interest_slug::text AS slug_val, ${wsDays}::int AS eff_days FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.routing_status <> 'dismissed' AND ke.interest_slug <> '')`);
   }
-  let unionSql = parts.length > 0 ? parts[0] : sql`(SELECT NULL::varchar(255) AS term, ${wsDays}::int AS eff_days WHERE FALSE)`;
-  for (let i = 1; i < parts.length; i += 1) unionSql = sql`${unionSql} UNION ALL ${parts[i]}`;
+  let expUnionSql = expParts.length > 0 ? expParts[0] : sql`(SELECT NULL::text AS slug_val, ${wsDays}::int AS eff_days WHERE FALSE)`;
+  for (let i = 1; i < expParts.length; i += 1) expUnionSql = sql`${expUnionSql} UNION ALL ${expParts[i]}`;
   return sql`
     active_folders AS (SELECT f.fid, f.refresh_days FROM unnest(${plan.activeFolderIds}::int[], ${plan.activeFolderRefreshDays}::int[]) AS f(fid, refresh_days)),
-    raw_terms AS (${unionSql})`;
+    raw_terms AS (${kwSql}),
+    exp_slugs AS (${expUnionSql})`;
 }
 
 export function buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, annScopeDays, plan, tagSlugSql, sampleLimit = null, surface = 'all' }) {
