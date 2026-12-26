@@ -55,8 +55,9 @@ export async function runVelocityTotalsBoardsAndTrackedBouncebackTests() {
     if (/WITH direct_pins AS MATERIALIZED/i.test(q) && /ksp_scoped AS MATERIALIZED/i.test(q)) {
       seen.totals++;
       assertValidVelocityGateSql(q, 'creator-pins-totals');
-      assert.match(q, /CASE WHEN pvg\.pin_id IS NOT NULL THEN dp\.ump_vel ELSE NULL END AS ump_vel/i);
-      assert.match(q, /pvg\.pin_id IS NOT NULL AND COALESCE\(cp\.ump_vel, 0\) >= 3\.5/i);
+      assert.match(q, /pvg\.ws_daily_save_velocity[\s\S]*AS ws_daily_save_velocity/i);
+      assert.match(q, /pvg\.pin_id IS NOT NULL AND NOT COALESCE\(pvg\.has_save_ceiling, FALSE\)[\s\S]*COALESCE\(pvg\.ws_daily_save_velocity, 0\) >= 3\.5/i);
+      assert.doesNotMatch(q, /\b(?:dp|cp)\.ump_vel\b|ump\.daily_save_velocity|ump\.delta_saves_24h/i);
       return [{
         catalog_total: 1, external_pins_total: 0,
         qualified_total: unlocked ? 1 : 0, ranked_total: 0, active_serp_total: 0, vault_serp_total: 0,
@@ -94,7 +95,8 @@ export async function runVelocityTotalsBoardsAndTrackedBouncebackTests() {
       seen.bulkFilter++;
       assertValidVelocityGateSql(q, 'tracked-pins-service:bulkFilter');
       assert.match(q, /candidate_pins AS MATERIALIZED/i);
-      assert.match(q, /CASE WHEN pvg\.pin_id IS NOT NULL THEN cp_cand\.delta_saves_24h ELSE NULL END/i);
+      assert.match(q, /COALESCE\(pvg\.ws_delta_saves_24h::double precision, pvg\.ws_daily_save_velocity\)/i);
+      assert.doesNotMatch(q, /cp_cand\.(?:delta_saves_24h|daily_save_velocity)|ump\.(?:delta_saves_24h|daily_save_velocity)/i);
       assert.match(q, /ORDER BY mp\.pin_id ASC/i);
       return unlocked ? [{ pin_id: '900000000001' }] : [];
     }

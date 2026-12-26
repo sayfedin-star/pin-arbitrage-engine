@@ -395,7 +395,9 @@ describe('229.4 RFC-3 Creator SQL NULL vs 0 Preservation (List SQL Narrow/Wide &
       return [];
     });
     const payload = await listCompetitorAccountPins(endToEndSql, 55, { workspaceId: 2, sort: 'saves_desc' });
+    assert.equal(payload.pins[0].saves, null, 'Unhydrated pin must preserve saves === null (no zero coercion shadowing save_count)');
     assert.equal(payload.pins[0].save_count, null, 'Unhydrated pin must preserve save_count === null');
+    assert.equal(payload.pins[1].saves, 0, 'Genuine hydrated 0 pin must preserve saves === 0');
     assert.equal(payload.pins[1].save_count, 0, 'Genuine hydrated 0 pin must preserve save_count === 0');
   });
 
