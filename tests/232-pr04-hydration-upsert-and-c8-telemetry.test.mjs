@@ -102,6 +102,7 @@ describe('232.1 [V-05] catalog-hydration.mjs 3-State Hydration, In-Batch Dedup, 
 
     // 3. SQL nullable engagement (zero COALESCE(..., 0)) & exact SET/WHERE parity
     assert.equal(/COALESCE\(\s*(?:universal_master_pins\.)?(?:comment_count|share_count|reaction_count)\s*,\s*0\s*\)/i.test(upCall.sql), false);
+    assert.match(upCall.sql, /WHEN COALESCE\(universal_master_pins\.is_hydrated,\s*FALSE\) = TRUE AND universal_master_pins\.save_count IS NOT NULL THEN 'hydration_attempted_utc'/i);
     for (const col of ['comment_count', 'share_count', 'reaction_count']) {
       assert.match(upCall.sql, new RegExp(`${col}\\s*=\\s*GREATEST\\(universal_master_pins\\.${col},\\s*EXCLUDED\\.${col}\\)`, 'i'));
       assert.match(upCall.sql, new RegExp(`EXCLUDED\\.${col}\\s+IS\\s+NOT\\s+NULL\\s+AND\\s+\\(universal_master_pins\\.${col}\\s+IS\\s+NULL\\s+OR\\s+EXCLUDED\\.${col}\\s*>\\s*universal_master_pins\\.${col}\\)`, 'i'));
@@ -203,9 +204,10 @@ describe('232.3 [V-07] repository-upsert-sql.mjs reaction_count, intraday_snapsh
     assert.equal(/'comment_count',\s*COALESCE\(universal_master_pins\.comment_count/i.test(q), false);
     assert.equal(/'share_count',\s*COALESCE\(universal_master_pins\.share_count/i.test(q), false);
 
-    // 3. strict is_hydrated AND invariant in INSERT, ON CONFLICT SET, metadata strip & WHERE
+    // 3. strict is_hydrated AND invariant in INSERT, ON CONFLICT SET, metadata strip (incl. existing hydrated row defense-in-depth) & WHERE
     assert.match(q, /cb\.effective_is_hydrated = TRUE AND cb\.effective_save_count IS NOT NULL THEN 'hydration_attempted_utc'/i);
-    assert.match(q, /EXCLUDED\.is_hydrated = TRUE AND EXCLUDED\.save_count IS NOT NULL THEN 'hydration_attempted_utc'/i);
+    assert.match(q, /WHEN COALESCE\(universal_master_pins\.is_hydrated,\s*FALSE\) = TRUE AND universal_master_pins\.save_count IS NOT NULL THEN 'hydration_attempted_utc'/i);
+    assert.match(q, /WHEN EXCLUDED\.is_hydrated = TRUE AND EXCLUDED\.save_count IS NOT NULL THEN 'hydration_attempted_utc'/i);
     assert.match(q, /\(COALESCE\(universal_master_pins\.is_hydrated,\s*FALSE\) AND universal_master_pins\.save_count IS NOT NULL\)\s+OR\s+\(COALESCE\(EXCLUDED\.is_hydrated,\s*FALSE\) AND EXCLUDED\.save_count IS NOT NULL\)/i);
 
     // 4. creation_method WHERE parity includes unhydrated_stub -> pinterest_platform upgrade
@@ -272,17 +274,31 @@ describe('232.4 [V-08 + P2 #9] C8 Midnight UTC Rollover Consistency & Flush Conc
     assert.match(dueSql.calls[0].sql, /COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\) < \$\d+/i);
     assert.match(dueSql.calls[1].sql, /COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\) < \$\d+/i);
 
-    // 4. P2 #9: flushToUnifiedPostgres stampHydrationAttemptedUtcTx guards against concurrent hydration race
+    // 4. P2 #9: flushToUnifiedPostgres strips hydration_attempted_utc from ingestPinsBatch payload so guarded stampHydrationAttemptedUtcTx is sole writer
     const flushSql = createMockSql(() => []);
     await flushToUnifiedPostgres(
-      [{ ...frozenRec, pin_id: '232300000001' }],
+      [
+        { ...frozenRec, pin_id: '232300000001' },
+        { pin_id: '232300000004', save_count: null, is_hydrated: false, was_live_scraped: false, has_explicit_saves: false, metadata: { hydration_attempted_utc: '2026-12-25' } }
+      ],
       { id: 7, workspace_id: 1 },
       null,
       { sql: flushSql, workspaceId: 1 }
     );
+    const ingestCall = flushSql.calls.find((c) => /INSERT INTO universal_master_pins/i.test(c.sql));
+    assert.ok(ingestCall, 'Expected ingestPinsBatch UMP INSERT');
+    const ingestRows = unwrapJson(ingestCall.values[0]);
+    for (const r of ingestRows) {
+      assert.equal(r.metadata?.hydration_attempted_utc, undefined, `ingestPinsBatch metadata must NOT carry hydration_attempted_utc for ${r.pin_id}`);
+    }
     const stampUpdate = flushSql.calls.find((c) => /UPDATE universal_master_pins ump/i.test(c.sql) && /hydration_attempted_utc/i.test(c.sql));
     assert.ok(stampUpdate, 'Expected stampHydrationAttemptedUtcTx UPDATE');
     assert.match(stampUpdate.sql, /AND \(ump\.save_count IS NULL OR ump\.is_hydrated = FALSE\)/i);
+    const stampRows = unwrapJson(stampUpdate.values[0]);
+    assert.deepEqual(stampRows, [
+      { pin_id: '232300000001', attempted_utc: '2026-12-25' },
+      { pin_id: '232300000004', attempted_utc: '2026-12-25' }
+    ]);
 
     // 5. overnight-digest-queries.mjs: matches post-midnight updated manifest by target_utc_date & counts >= utcDate stubs
     const qSql = createMockSql((q) => {

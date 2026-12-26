@@ -112,7 +112,11 @@ function buildUmpMetadataOnConflictSql(tx, { isLiveSync, stripToastMetaFrag, str
           )) ELSE '{}'::jsonb
         END
       ) - CASE WHEN ${isLiveSync} = TRUE THEN 'deleted_snapshot_dates' ELSE '' END
-        - CASE WHEN EXCLUDED.is_hydrated = TRUE AND EXCLUDED.save_count IS NOT NULL THEN 'hydration_attempted_utc' ELSE '' END
+        - CASE
+            WHEN COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NOT NULL THEN 'hydration_attempted_utc'
+            WHEN EXCLUDED.is_hydrated = TRUE AND EXCLUDED.save_count IS NOT NULL THEN 'hydration_attempted_utc'
+            ELSE ''
+          END
         || CASE
           WHEN ${isLiveSync} = TRUE
             AND jsonb_typeof(universal_master_pins.metadata->'deleted_snapshot_dates') = 'array'
@@ -369,7 +373,7 @@ export function executeUmpUpsertBatchSql(tx, rows, { isLiveSync }) {
           OR (EXCLUDED.gains_7d IS NOT NULL AND EXCLUDED.gains_7d IS DISTINCT FROM universal_master_pins.gains_7d)
           OR (EXCLUDED.is_hydrated = TRUE AND EXCLUDED.save_count IS NOT NULL AND universal_master_pins.is_hydrated = FALSE)
           OR (COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NULL)
-          OR (EXCLUDED.is_hydrated = TRUE AND EXCLUDED.save_count IS NOT NULL AND (universal_master_pins.metadata ? 'hydration_attempted_utc'))
+          OR (((EXCLUDED.is_hydrated = TRUE AND EXCLUDED.save_count IS NOT NULL) OR (COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NOT NULL)) AND (universal_master_pins.metadata ? 'hydration_attempted_utc'))
           OR (jsonb_array_length(CASE WHEN jsonb_typeof(universal_master_pins.visual_annotations) = 'array' THEN universal_master_pins.visual_annotations ELSE '[]'::jsonb END) = 0 AND jsonb_typeof(EXCLUDED.visual_annotations) = 'array' AND jsonb_array_length(EXCLUDED.visual_annotations) > 0)
           OR (EXCLUDED.created_at_pinterest IS NOT NULL AND EXCLUDED.created_at_pinterest IS DISTINCT FROM universal_master_pins.created_at_pinterest)
           OR (NULLIF(TRIM(EXCLUDED.creation_method), '') IS NOT NULL AND LOWER(TRIM(EXCLUDED.creation_method)) NOT IN ('pinterest_platform', 'unhydrated_stub') AND EXCLUDED.creation_method IS DISTINCT FROM universal_master_pins.creation_method)

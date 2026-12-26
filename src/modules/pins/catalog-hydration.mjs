@@ -354,7 +354,11 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
                  THEN jsonb_build_object('annotations_with_links', universal_master_pins.metadata->'annotations_with_links')
                  ELSE '{}'::jsonb
                END
-          ) - CASE WHEN COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL THEN 'hydration_attempted_utc' ELSE '' END,
+          ) - CASE
+                WHEN COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NOT NULL THEN 'hydration_attempted_utc'
+                WHEN COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL THEN 'hydration_attempted_utc'
+                ELSE ''
+              END,
           updated_at = NOW()
         WHERE ${liveMasterPinPredicateSql(tx, 'universal_master_pins', { hasVelocityColumn: false })}
           AND ((NULLIF(BTRIM(EXCLUDED.title), '') IS NOT NULL AND (NULLIF(BTRIM(universal_master_pins.title), '') IS NULL OR universal_master_pins.title ~* ${AI_VISION_SQL_PREFILTER_RE} OR BTRIM(universal_master_pins.title) ~* ${PLACEHOLDER_PIN_TITLE_SQL_RE}))
@@ -385,7 +389,7 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
            OR ((COALESCE(NULLIF(BTRIM(universal_master_pins.creation_method), ''), 'unhydrated_stub') IN ('unhydrated_stub', 'pinterest_platform') AND NULLIF(BTRIM(EXCLUDED.creation_method), '') IS NOT NULL AND EXCLUDED.creation_method NOT IN ('unhydrated_stub', 'pinterest_platform')) OR (NULLIF(BTRIM(universal_master_pins.creation_method), '') IS NULL AND NULLIF(BTRIM(EXCLUDED.creation_method), '') IS NOT NULL))
            OR (COALESCE(universal_master_pins.is_hydrated, FALSE) = FALSE AND COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL)
            OR (COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NULL AND EXCLUDED.save_count IS NULL)
-           OR (COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL AND (universal_master_pins.metadata ? 'hydration_attempted_utc'))
+           OR (((COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL) OR (COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NOT NULL)) AND (universal_master_pins.metadata ? 'hydration_attempted_utc'))
            OR ((jsonb_typeof(universal_master_pins.metadata->'annotations_with_links') <> 'array' OR jsonb_array_length(universal_master_pins.metadata->'annotations_with_links') = 0) AND jsonb_typeof(EXCLUDED.metadata->'annotations_with_links') = 'array' AND jsonb_array_length(EXCLUDED.metadata->'annotations_with_links') > 0)
            OR (NULLIF(EXCLUDED.metadata->>'deep_dna_checked_at', '') IS NOT NULL AND EXCLUDED.metadata->>'deep_dna_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'deep_dna_checked_at')
            OR (NULLIF(EXCLUDED.metadata->>'empty_annotation_retried_at', '') IS NOT NULL AND EXCLUDED.metadata->>'empty_annotation_retried_at' IS DISTINCT FROM universal_master_pins.metadata->>'empty_annotation_retried_at')

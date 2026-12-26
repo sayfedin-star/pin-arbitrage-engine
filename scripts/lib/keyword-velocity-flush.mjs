@@ -268,7 +268,15 @@ async function flushSingleChunk(activeSql, batchEntries, {
           sp.is_hydrated = false;
         }
         const rawMeta = (sp.extra_meta && typeof sp.extra_meta === 'object') ? sp.extra_meta : (sp.metadata || {});
-        sp.metadata = sanitizePinMeta(buildRichPinMetadataPayload(sp, rawMeta));
+        const pendingAttemptUtc = String(sp.extra_meta?.hydration_attempted_utc ?? sp.metadata?.hydration_attempted_utc ?? '').trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(pendingAttemptUtc)) {
+          sp.extra_meta = (sp.extra_meta && typeof sp.extra_meta === 'object')
+            ? { ...sp.extra_meta, hydration_attempted_utc: pendingAttemptUtc }
+            : { hydration_attempted_utc: pendingAttemptUtc };
+        }
+        const cleanedMeta = sanitizePinMeta(buildRichPinMetadataPayload(sp, rawMeta));
+        delete cleanedMeta.hydration_attempted_utc;
+        sp.metadata = cleanedMeta;
       }
     }
 
