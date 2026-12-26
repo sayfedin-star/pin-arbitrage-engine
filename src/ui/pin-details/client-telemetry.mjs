@@ -41,6 +41,15 @@ export function getPinDetailsClientTelemetryMembers() {
           return 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
         },
 
+        _optNum(v) {
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.parseOptionalFiniteNumber === 'function') {
+            return window.PAE.parseOptionalFiniteNumber(v);
+          }
+          if (v === null || v === undefined || typeof v === 'boolean' || (typeof v === 'string' && v.trim() === '')) return null;
+          const n = Number(v);
+          return Number.isFinite(n) ? n : null;
+        },
+
         computeViralityRatio() {
           const globalSaves = Number(this.dossier?.creative?.url_global_saves ?? 0);
           const pinSaves = Math.max(1, Number(this.dossier?.creative?.save_count ?? 0));
@@ -48,19 +57,15 @@ export function getPinDetailsClientTelemetryMembers() {
         },
 
         formatViralityRatio() {
-          const rawRepins = this.dossier?.creative?.repin_count;
-          if (rawRepins === null || rawRepins === undefined) return '— repin ratio';
-          const saves = Number(this.dossier?.creative?.save_count || 0);
-          const repins = Number(rawRepins);
-          if (!Number.isFinite(repins)) return '— repin ratio';
-          if (saves > 0) {
-            const pct = (repins / saves) * 100;
-            const formatted = repins <= saves && typeof this.formatNon100Pct === 'function'
-              ? this.formatNon100Pct(pct, repins, saves)
-              : (pct.toFixed(1) + '%');
-            return formatted + ' repin ratio';
-          }
-          return '0% repin ratio';
+          const saves = this._optNum(this.dossier?.creative?.save_count);
+          const repins = this._optNum(this.dossier?.creative?.repin_count);
+          if (saves === null || repins === null) return '—';
+          if (saves <= 0) return repins === 0 ? '0% repin ratio' : '—';
+          const pct = (repins / saves) * 100;
+          const formatted = repins <= saves && typeof this.formatNon100Pct === 'function'
+            ? this.formatNon100Pct(pct, repins, saves)
+            : (pct.toFixed(1) + '%');
+          return formatted + ' repin ratio';
         },
 
         getOriginCreatorUsername() { return this.cleanHandle(this.dossier?.creative?.origin_creator_username || ''); },
@@ -152,23 +157,19 @@ export function getPinDetailsClientTelemetryMembers() {
         computeTrue24hWindowDelta() {
           if (this.isLive24hTelemetryStale()) return null;
           const rows = this.dossier?.trajectory?.daily_rows || [];
-          if (!rows.length) return null;
           const head = rows[0];
-          if (head?.is_hydration_jump) return null;
-          if (head?.window_24h_delta !== undefined && head?.window_24h_delta !== null && String(head.window_24h_delta).trim() !== '') {
-            const parsedDelta = Number(head.window_24h_delta);
-            return Number.isFinite(parsedDelta) ? parsedDelta : null;
-          }
-          const headDate = head?.snapshot_date ? String(head.snapshot_date).slice(0, 10) : '';
+          if (!head || head.is_hydration_jump) return null;
+          const wDelta = this._optNum(head.window_24h_delta);
+          if (wDelta !== null) return wDelta;
+          const headDate = head.snapshot_date ? String(head.snapshot_date).slice(0, 10) : '';
           const priorDaySnap = rows.find((s) => {
             const d = s?.snapshot_date ? String(s.snapshot_date).slice(0, 10) : '';
             return d && d !== headDate;
           });
           if (!priorDaySnap) return null;
-          const headSaves = head.save_count != null ? Number(head.save_count) : null;
-          const priorSaves = priorDaySnap.save_count != null ? Number(priorDaySnap.save_count) : null;
-          if (headSaves === null || priorSaves === null || !Number.isFinite(headSaves) || !Number.isFinite(priorSaves)) return null;
-          if (this.isHydrationJump(head, priorDaySnap)) return null;
+          const headSaves = this._optNum(head.save_count);
+          const priorSaves = this._optNum(priorDaySnap.save_count);
+          if (headSaves === null || priorSaves === null || this.isHydrationJump(head, priorDaySnap)) return null;
           return headSaves - priorSaves;
         },
 
@@ -176,60 +177,27 @@ export function getPinDetailsClientTelemetryMembers() {
           if (this.isSingleDayBaseline() || this.isLive24hTelemetryStale()) return null;
           const head = this.dossier?.trajectory?.daily_rows?.[0];
           if (head?.is_hydration_jump) return null;
-          if (head?.window_24h_velocity !== undefined && head?.window_24h_velocity !== null && String(head.window_24h_velocity).trim() !== '') {
-            const wVel = Number(head.window_24h_velocity);
-            if (Number.isFinite(wVel)) return wVel;
-          }
+          const wVel = this._optNum(head?.window_24h_velocity);
+          if (wVel !== null) return wVel;
           const liveDelta = this.computeTrue24hWindowDelta();
-          if (liveDelta !== null && Number.isFinite(liveDelta)) return liveDelta;
-          const rawVel = this.dossier?.creative?.daily_save_velocity ?? head?.daily_save_velocity;
-          if (rawVel === null || rawVel === undefined || (typeof rawVel === 'string' && rawVel.trim() === '')) return null;
-          const parsed = Number(rawVel);
-          return Number.isFinite(parsed) ? parsed : null;
+          if (liveDelta !== null) return liveDelta;
+          return this._optNum(this.dossier?.creative?.daily_save_velocity ?? head?.daily_save_velocity);
         },
 
-        isPositive24hGain() {
-          if (this.isSingleDayBaseline()) return false;
-          const delta = this.computeTrue24hWindowDelta();
-          return delta !== null && Number.isFinite(delta) && delta > 0;
-        },
-
-        isNegative24hGain() {
-          if (this.isSingleDayBaseline()) return false;
-          const delta = this.computeTrue24hWindowDelta();
-          return delta !== null && Number.isFinite(delta) && delta < 0;
-        },
+        isPositive24hGain() { const d = !this.isSingleDayBaseline() ? this.computeTrue24hWindowDelta() : null; return d !== null && d > 0; },
+        isNegative24hGain() { const d = !this.isSingleDayBaseline() ? this.computeTrue24hWindowDelta() : null; return d !== null && d < 0; },
 
         _signedDisplaySign(val, decimals = 1) {
-          if (val === null || val === undefined || typeof val === 'boolean' || (typeof val === 'string' && val.trim() === '')) return 0;
-          const n = Number(val);
-          if (!Number.isFinite(n)) return 0;
+          const n = this._optNum(val);
+          if (n === null) return 0;
           const d = Number.isInteger(decimals) && decimals >= 0 ? decimals : 1;
-          if (Number(Math.abs(n).toFixed(d)) === 0) return 0;
-          return n > 0 ? 1 : -1;
+          return Number(Math.abs(n).toFixed(d)) === 0 ? 0 : (n > 0 ? 1 : -1);
         },
 
-        isNegativeMetric(val, decimals = 0) {
-          return this._signedDisplaySign(val, decimals) < 0;
-        },
-
-        getLive24hVelocitySign() {
-          return this._signedDisplaySign(this.getLive24hVelocityNum(), 1);
-        },
-
-        getSignedPillClass(val, neutral = 'pd-m', decimals = 1) {
-          const s = this._signedDisplaySign(val, decimals);
-          if (s > 0) return 'pd-pos-pill';
-          if (s < 0) return 'pd-neg-pill';
-          return neutral;
-        },
-
-        getSignedTextClass(val, neutral = 'pd-i', decimals = 1) {
-          const s = this._signedDisplaySign(val, decimals);
-          if (s > 0) return 'pd-pos';
-          if (s < 0) return 'pd-neg';
-          return neutral;
-        },
+        isNegativeMetric(val, decimals = 0) { return this._signedDisplaySign(val, decimals) < 0; },
+        getLive24hVelocitySign() { return this._signedDisplaySign(this.getLive24hVelocityNum(), 1); },
+        getSignedPillClass(val, neutral = 'pd-m', decimals = 1) { const s = this._signedDisplaySign(val, decimals); return s > 0 ? 'pd-pos-pill' : (s < 0 ? 'pd-neg-pill' : neutral); },
+        getSignedTextClass(val, neutral = 'pd-i', decimals = 1) { const s = this._signedDisplaySign(val, decimals); return s > 0 ? 'pd-pos' : (s < 0 ? 'pd-neg' : neutral); },
 
         isAltTextMatchingDescription() {
           const norm = (s) => this.decodeText(s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
@@ -239,29 +207,18 @@ export function getPinDetailsClientTelemetryMembers() {
         },
 
         formatLifetimeVelocityCaption() {
-          const parseOpt = (v) => {
-            if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return null;
-            const n = Number(v);
-            return Number.isFinite(n) ? n : null;
-          };
-          const rawVel = parseOpt(
-            this.isLive24hTelemetryStale()
-              ? null
-              : (this.dossier?.creative?.daily_save_velocity ?? this.dossier?.trajectory?.daily_rows?.[0]?.daily_save_velocity)
-          );
-          const saves = parseOpt(this.dossier?.creative?.save_count);
+          const rawVel = this._optNum(this.isLive24hTelemetryStale() ? null : (this.dossier?.creative?.daily_save_velocity ?? this.dossier?.trajectory?.daily_rows?.[0]?.daily_save_velocity));
+          const saves = this._optNum(this.dossier?.creative?.save_count);
           const rawDate = this.dossier?.creative?.created_at_pinterest;
           if (rawDate && saves !== null) {
             const t = new Date(rawDate).getTime();
             if (!isNaN(t)) {
               const diffDays = Math.max(1, Math.floor((Date.now() - t) / 86400000));
-              const amortized = (saves / diffDays).toFixed(2);
               const ageStr = diffDays >= 365 ? (diffDays / 365).toFixed(1) + 'y' : diffDays + 'd';
-              return 'Lifetime: ' + amortized + '/d (' + ageStr + ')';
+              return 'Lifetime: ' + (saves / diffDays).toFixed(2) + '/d (' + ageStr + ')';
             }
           }
-          if (rawVel === null) return 'Lifetime: —';
-          return 'Lifetime: ' + rawVel.toFixed(1) + '/d';
+          return rawVel === null ? 'Lifetime: —' : ('Lifetime: ' + rawVel.toFixed(1) + '/d');
         },
 
         format24hSaveDelta() {
@@ -302,13 +259,10 @@ export function getPinDetailsClientTelemetryMembers() {
           const snap = this.latestSnapshot();
           const creative = this.dossier?.creative;
           const isUnhydrated = creative?.is_hydrated === false && creative?.save_count == null;
-          const snapRaw = (snap && (!isUnhydrated || (snap[key] != null && Number(snap[key]) > 0))) ? snap[key] : null;
-          const raw = snapRaw ?? creative?.[key];
-          if (raw === null || raw === undefined || typeof raw === 'boolean' || (typeof raw === 'string' && raw.trim() === '')) return null;
-          const n = Number(raw);
-          if (!Number.isFinite(n)) return null;
-          if (isUnhydrated && n === 0) return null;
-          return n;
+          const snapVal = snap ? this._optNum(snap[key]) : null;
+          const snapRaw = (snapVal !== null && (!isUnhydrated || snapVal > 0)) ? snapVal : null;
+          const n = snapRaw !== null ? snapRaw : this._optNum(creative?.[key]);
+          return (n === null || (isUnhydrated && n === 0)) ? null : n;
         },
 
         totalComments() { return this._nullableMetricCount('comment_count'); },

@@ -120,40 +120,36 @@ export function getNewbornClientClusterFiltersJs() {
             return true;
           });
           const sort = this.clusterFilters.sort || 'score';
-          const mult = this.clusterFilters.sortDir === 'asc' ? 1 : -1;
-          const numOrNull = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
-          const tsOrNull = (v) => { const ms = v ? Date.parse(String(v)) : NaN; return Number.isFinite(ms) ? ms : null; };
+          const sortDir = this.clusterFilters.sortDir === 'asc' ? 'asc' : 'desc';
+          const mult = sortDir === 'asc' ? 1 : -1;
+          const numOrNull = (v) => (typeof window !== 'undefined' && window.PAE && typeof window.PAE.parseOptionalFiniteNumber === 'function')
+            ? window.PAE.parseOptionalFiniteNumber(v)
+            : (v !== null && v !== undefined && typeof v !== 'boolean' && String(v).trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+          const cmpNull = (av, bv, d = sortDir) => (typeof window !== 'undefined' && window.PAE && typeof window.PAE.compareNullable === 'function')
+            ? window.PAE.compareNullable(av, bv, d)
+            : (av === null && bv === null ? 0 : (av === null ? 1 : (bv === null ? -1 : (d === 'asc' ? av - bv : bv - av))));
+          const cmpDate = (av, bv, d = sortDir) => (typeof window !== 'undefined' && window.PAE && typeof window.PAE.compareNullableDate === 'function')
+            ? window.PAE.compareNullableDate(av, bv, d)
+            : (() => { const ta = av ? Date.parse(String(av)) : NaN; const tb = bv ? Date.parse(String(bv)) : NaN; return cmpNull(Number.isFinite(ta) ? ta : null, Number.isFinite(tb) ? tb : null, d); })();
+          const posVol = (v) => { const n = numOrNull(v); return n !== null && n > 0 ? n : null; };
           return filtered.slice().sort((a, b) => {
             if (sort === 'keyword') return String(a.keyword || '').toLowerCase().localeCompare(String(b.keyword || '').toLowerCase()) * mult;
             if (sort === 'taxonomy') {
               const diff = (a.has_taxonomy ? 1 : 0) - (b.has_taxonomy ? 1 : 0);
-              return diff !== 0 ? diff * mult : (Number(b.volume || 0) - Number(a.volume || 0));
+              return diff !== 0 ? diff * mult : cmpNull(posVol(a.volume), posVol(b.volume), 'desc');
             }
-            if (sort === 'last_enriched') {
-              const ta = tsOrNull(a.last_enriched_at);
-              const tb = tsOrNull(b.last_enriched_at);
-              if (ta === null && tb === null) return 0;
-              if (ta === null) return 1;
-              if (tb === null) return -1;
-              return (ta - tb) * mult;
-            }
+            if (sort === 'last_enriched') return cmpDate(a.last_enriched_at, b.last_enriched_at, sortDir);
             if (sort === 'score') {
-              const va = Number(a.volume || 0) > 0 ? Number(a.volume) : 0;
-              const vb = Number(b.volume || 0) > 0 ? Number(b.volume) : 0;
-              if ((va > 0) !== (vb > 0)) return ((va > 0 ? 1 : 0) - (vb > 0 ? 1 : 0)) * mult;
-              if (va !== vb) return (va - vb) * mult;
-              const sa = Number(a.sort_score ?? a.cluster_score ?? a.score ?? 0);
-              const sb = Number(b.sort_score ?? b.cluster_score ?? b.score ?? 0);
-              if (sa !== sb) return (sa - sb) * mult;
+              const volDiff = cmpNull(posVol(a.volume), posVol(b.volume), sortDir);
+              if (volDiff !== 0) return volDiff;
+              const scoreDiff = cmpNull(numOrNull(a.sort_score ?? a.cluster_score ?? a.score), numOrNull(b.sort_score ?? b.cluster_score ?? b.score), sortDir);
+              if (scoreDiff !== 0) return scoreDiff;
               return String(a.keyword || '').toLowerCase().localeCompare(String(b.keyword || '').toLowerCase());
             }
             const fieldMap = { volume: 'volume', weekly: 'weekly_change', monthly: 'monthly_change', yearly: 'yearly_change', predicted_90d: 'predicted_90d_growth' };
-            const va = fieldMap[sort] ? numOrNull(a[fieldMap[sort]]) : Number(a.sort_score ?? a.cluster_score ?? a.score ?? 0);
-            const vb = fieldMap[sort] ? numOrNull(b[fieldMap[sort]]) : Number(b.sort_score ?? b.cluster_score ?? b.score ?? 0);
-            if (va === null && vb === null) return 0;
-            if (va === null) return 1;
-            if (vb === null) return -1;
-            return (va - vb) * mult;
+            const va = fieldMap[sort] ? (sort === 'volume' ? posVol(a[fieldMap[sort]]) : numOrNull(a[fieldMap[sort]])) : numOrNull(a.sort_score ?? a.cluster_score ?? a.score);
+            const vb = fieldMap[sort] ? (sort === 'volume' ? posVol(b[fieldMap[sort]]) : numOrNull(b[fieldMap[sort]])) : numOrNull(b.sort_score ?? b.cluster_score ?? b.score);
+            return cmpNull(va, vb, sortDir);
           });
         },
 

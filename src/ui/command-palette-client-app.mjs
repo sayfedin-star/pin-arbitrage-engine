@@ -38,6 +38,18 @@ export function getAppSidebarClientScriptCode() {
           : String(Math.round(n));
       }
 
+      function paeFormatVel(val) {
+        if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatVelocity === 'function') {
+          return window.PAE.formatVelocity(val, '/d');
+        }
+        if (val === null || val === undefined || typeof val === 'boolean' || (typeof val === 'string' && val.trim() === '')) return '—';
+        var n = Number(val);
+        if (!isFinite(n)) return '—';
+        var abs = Math.abs(n), isInt = Number.isInteger(n), d = isInt ? Math.round(abs) : Number(abs.toFixed(1));
+        return d === 0 ? '0/d' : ((n > 0 ? '+' : '-') + (isInt ? String(d) : d.toFixed(1)) + '/d');
+      }
+
+      function emptyCmdResults() { return { keywords: [], creators: [], folders: [], domains: [], pins: [] }; }
       function decodeText(val) {
         return (typeof window !== 'undefined' && window.PAE && typeof window.PAE.decodeHtmlEntities === 'function')
           ? window.PAE.decodeHtmlEntities(val)
@@ -173,9 +185,9 @@ export function getAppSidebarClientScriptCode() {
                 var pinItems = res.pins.map(function(p) {
                   var subParts = ['#' + p.pin_id];
                   if (p.domain) subParts.push(p.domain);
-                  var vel = Number(p.daily_save_velocity || 0);
+                  var velStr = paeFormatVel(p.daily_save_velocity);
                   var savesStr = paeCompactMetric(p.save_count);
-                  var metricText = vel > 0 ? ('+' + vel.toFixed(0) + '/d') : (savesStr === '—' ? '—' : (savesStr + ' saves'));
+                  var metricText = velStr !== '—' ? velStr : (savesStr === '—' ? '—' : (savesStr + ' saves'));
                   return { uid: 'pin-' + p.pin_id, idx: idx++, kind: 'pin', title: decodeText(p.title) || ('Pin #' + p.pin_id), subtitle: subParts.join(' · '), metric: metricText, iconGlyph: '#', iconClass: SLATE_BADGE, url: p.url };
                 });
                 sections.push({ key: 'pins', title: 'Pins', badge: pinItems.length + ' match' + (pinItems.length === 1 ? '' : 'es'), items: pinItems });
@@ -212,92 +224,50 @@ export function getAppSidebarClientScriptCode() {
               return flat;
             },
 
+            _resetCmdState(isOpen) {
+              this.isCommandOpen = Boolean(isOpen);
+              this.cmdQuery = ''; this.cmdLoading = false; this.cmdHasQueried = false;
+              this.cmdError = ''; this.cmdActiveIndex = 0; this.cmdResults = emptyCmdResults();
+            },
+            _cancelPendingCmdReq() {
+              if (this._cmdTimer) { clearTimeout(this._cmdTimer); this._cmdTimer = null; }
+              if (this._cmdAbort) { try { this._cmdAbort.abort(); } catch (_) {} this._cmdAbort = null; }
+            },
             openCmd() {
-              this.isCommandOpen = true;
-              this.cmdQuery = '';
-              this.cmdLoading = false;
-              this.cmdHasQueried = false;
-              this.cmdError = '';
-              this.cmdActiveIndex = 0;
-              this.cmdResults = { keywords: [], creators: [], folders: [], domains: [], pins: [] };
+              this._resetCmdState(true);
               this.$nextTick(function() {
                 var el = document.getElementById('pae-global-cmd-input');
                 if (el) el.focus();
                 refreshPaletteIcons();
               });
             },
-
-            closeCmd() {
-              this.isCommandOpen = false;
-              this.cmdQuery = '';
-              this.cmdLoading = false;
-              this.cmdHasQueried = false;
-              this.cmdError = '';
-              this.cmdActiveIndex = 0;
-              this.cmdResults = { keywords: [], creators: [], folders: [], domains: [], pins: [] };
-              if (this._cmdTimer) {
-                clearTimeout(this._cmdTimer);
-                this._cmdTimer = null;
-              }
-              if (this._cmdAbort) {
-                try { this._cmdAbort.abort(); } catch (_) {}
-                this._cmdAbort = null;
-              }
-            },
-
+            closeCmd() { this._resetCmdState(false); this._cancelPendingCmdReq(); },
             clearCmdQuery() {
               this.cmdQuery = '';
               this.onCmdInput();
-              this.$nextTick(function() {
-                var el = document.getElementById('pae-global-cmd-input');
-                if (el) el.focus();
-              });
+              this.$nextTick(function() { var el = document.getElementById('pae-global-cmd-input'); if (el) el.focus(); });
             },
 
             onCmdInput() {
-              var self = this;
-              var q = this.cmdTrimmed;
-              this.cmdError = '';
-              this.cmdActiveIndex = 0;
-              if (this._cmdTimer) {
-                clearTimeout(this._cmdTimer);
-                this._cmdTimer = null;
-              }
-              if (this._cmdAbort) {
-                try { this._cmdAbort.abort(); } catch (_) {}
-                this._cmdAbort = null;
-              }
-
+              var self = this, q = this.cmdTrimmed;
+              this.cmdError = ''; this.cmdActiveIndex = 0;
+              this._cancelPendingCmdReq();
               var effectiveLen = q.indexOf('@') === 0 ? q.replace(/^@+/, '').trim().length : q.length;
               if (!q || effectiveLen < 2) {
-                this.cmdLoading = false;
-                this.cmdHasQueried = false;
-                this.cmdResults = { keywords: [], creators: [], folders: [], domains: [], pins: [] };
+                this.cmdLoading = false; this.cmdHasQueried = false; this.cmdResults = emptyCmdResults();
                 return;
               }
-
               var activeWsId = this.getCmdWorkspaceId();
-              if (this._cmdCacheWorkspaceId !== activeWsId) {
-                this.clearCmdCache();
-              }
-              var cacheKey = activeWsId + ':' + q.toLowerCase();
-              var cached = this._cmdCache.get(cacheKey);
+              if (this._cmdCacheWorkspaceId !== activeWsId) this.clearCmdCache();
+              var cached = this._cmdCache.get(activeWsId + ':' + q.toLowerCase());
               if (cached && (Date.now() - cached.ts) < 30000) {
-                this.cmdLoading = false;
-                this.cmdHasQueried = true;
-                this.cmdResults = cached.entities;
-                this.cmdActiveIndex = 0;
-                if (typeof this.$nextTick === 'function') {
-                  this.$nextTick(refreshPaletteIcons);
-                }
+                this.cmdLoading = false; this.cmdHasQueried = true; this.cmdResults = cached.entities; this.cmdActiveIndex = 0;
+                if (typeof this.$nextTick === 'function') this.$nextTick(refreshPaletteIcons);
                 return;
               }
-
               this.cmdLoading = true;
               var seq = ++this._cmdSeq;
-              this._cmdTimer = setTimeout(function() {
-                self.fetchCmdSuggestions(q, seq);
-              }, 180);
+              this._cmdTimer = setTimeout(function() { self.fetchCmdSuggestions(q, seq); }, 180);
             },
 
             async fetchCmdSuggestions(q, seq) {

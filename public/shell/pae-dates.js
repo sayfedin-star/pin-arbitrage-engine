@@ -34,11 +34,16 @@
     return Number.isNaN(ms) ? null : Math.max(0, Math.floor((Date.now() - ms) / 86400000));
   }
 
+  function formatAgeDaysRounded(days) {
+    var rounded = Math.round(days);
+    return rounded >= 365 ? ((days / 365).toFixed(1) + 'y') : (rounded + 'd');
+  }
+
   function formatUniversalAge(daysOrDate) {
     var days = toDaysFromInput(daysOrDate);
     if (days === null || !Number.isFinite(days)) return EM_DASH;
     if (days < 0) days = 0;
-    return days >= 365 ? ((days / 365).toFixed(1) + 'y') : (Math.round(days) + 'd');
+    return formatAgeDaysRounded(days);
   }
 
   function formatStrictUniversalAge(daysOrDate) {
@@ -104,7 +109,7 @@
     var n = Number(ageDays);
     if (!Number.isFinite(n) || n < 0) return EM_DASH;
     if (n < 1) return Math.max(1, Math.round(n * 24)) + 'h';
-    return n >= 365 ? ((n / 365).toFixed(1) + 'y') : (Math.round(n) + 'd');
+    return formatAgeDaysRounded(n);
   }
 
   function formatPinAgeLabel(pin) {

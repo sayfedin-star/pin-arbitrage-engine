@@ -70,7 +70,7 @@ export function getPinDetailsRelatedPinsHtml() {
                 <div class="col-span-2 lg:col-span-1 p-3.5">
                   <div class="pd-lbl">Top Velocity / Saves</div>
                   <div class="pd-kpi" :class="getSignedTextClass(getRelatedSummary().top_velocity,'pd-i')" x-text="formatRelatedVelocity(getRelatedSummary().top_velocity)"></div>
-                  <div class="text-[10px] pd-n pd-m mt-0.5" x-text="formatNumber(getRelatedSummary().top_saves) + ' top saves'"></div>
+                  <div class="text-[10px] pd-n pd-m mt-0.5" x-text="window.PAE.formatNullableMetric(getRelatedSummary().top_saves, ' top saves')"></div>
                 </div>
               </div>
             </div>

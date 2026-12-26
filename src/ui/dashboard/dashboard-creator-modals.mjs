@@ -204,9 +204,7 @@ export function renderCreatorsAssignModal() {
                       <span class="text-xs font-semibold pae-text truncate" x-text="decodeText(c.display_name || c.username)"></span>
                       <span class="text-[11px] pae-num pae-muted truncate" x-text="'@' + cleanHandle(c.username)"></span>
                     </div>
-                    <div class="text-[10px] pae-num pae-muted">
-                      <span x-text="formatCeilingMetric(c.monthly_reach) + ' audience'"></span><span> · </span><span x-text="formatNumber(c.total_pins) + ' pins'"></span>
-                    </div>
+                    <div class="text-[10px] pae-num pae-muted" x-text="window.PAE.formatNullableParts([[c.monthly_reach, ' audience', { ceiling: true }], [c.total_pins, ' pins']])"></div>
                   </div>
                 </div>
                 <button type="button" @click="assignCreatorToFolder(c.competitor_id || c.id || c.username, scopedFolderId)"

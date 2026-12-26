@@ -120,7 +120,7 @@ export function getDashboardClientRouterMembers() {
             }
           }
 
-          if (cleanFirst === 'creators' || cleanFirst === '' || cleanFirst === 'overview' || cleanFirst === 'dashboard') {
+          if (cleanFirst === 'creators' || cleanFirst === '' || cleanFirst === 'overview' || cleanFirst === 'dashboard' || cleanFirst === 'home' || cleanFirst === 'index.html' || cleanFirst === 'index.htm') {
             if (isPopstate) {
               if (this.activeBoardName) this.closeBoardPage(false);
               if (this.activeCreator) this.closeCreatorProfile(false);
@@ -144,9 +144,10 @@ export function getDashboardClientRouterMembers() {
             return false;
           }
 
-          const isReservedSystemSlug = typeof window !== 'undefined' && window.PAE && typeof window.PAE.isReservedKeywordRouteSegment === 'function'
+          const isStaticFileSegment = /\.(?:html?|ico|png|jpe?g|gif|svg|webp|css|js|map|woff2?|ttf|xml|txt|json)$/i.test(cleanFirst);
+          const isReservedSystemSlug = isStaticFileSegment || cleanFirst === 'home' || (typeof window !== 'undefined' && window.PAE && typeof window.PAE.isReservedKeywordRouteSegment === 'function'
             ? window.PAE.isReservedKeywordRouteSegment(cleanFirst)
-            : false;
+            : false);
           if (first && (!isReservedSystemSlug || first.startsWith('@'))) {
             const cleanUser = this.cleanHandle(first);
             this.currentTab = 'creators_archive';

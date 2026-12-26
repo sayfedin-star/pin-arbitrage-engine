@@ -18,12 +18,13 @@ import { getClientJsAsset } from '../ui/client-assets.mjs';
 
 const CLIENT_JS_FILE_RE = /^([a-z0-9-]+)\.js$/i;
 const FAVICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0f172a"/><circle cx="16" cy="13" r="4.5" fill="none" stroke="#ffffff" stroke-width="2.2"/><path d="M16 17.5V25M12 21h8" stroke="#94a3b8" stroke-width="2" stroke-linecap="round"/></svg>';
-const STATIC_ASSET_REGEX = /\.(?:ico|png|jpe?g|gif|svg|webp|css|js|map|woff2?|ttf|xml|txt|json)$/i;
+const STATIC_ASSET_REGEX = /\.(?:ico|png|jpe?g|gif|svg|webp|css|js|map|woff2?|ttf|xml|txt|json|html?)$/i;
 const VALID_HANDLE_RE = /^@?[a-z0-9._-]{1,64}$/i;
 const VALID_BOARD_RE = /^[a-z0-9._~%-]{1,120}$/i;
 const NUMERIC_ID_RE = /^[1-9]\d{0,14}$/;
 const NO_STORE_CACHE = 'private, no-store, no-cache, must-revalidate';
 const LINKLESS_DOMAIN_SLUGS = new Set(['uploaded by user', 'uploaded-by-user', 'organic']);
+const SYSTEM_HOME_ALIASES = new Set(['home', 'index.html', 'index.htm']);
 
 function sendHeaders(reply, headers) { for (const [k, v] of Object.entries(headers)) reply.header(k, v); }
 function sendPlainError(reply, status, text) {
@@ -171,37 +172,23 @@ export async function pagesRoutesPlugin(app, options = {}) {
   }, 'radar');
   app.get('/', renderRadar);
   app.get('/radar', renderRadar);
+  app.get('/home', async (_req, rep) => sendSafeRedirect(rep, '/'));
+  app.get('/index.html', async (_req, rep) => sendSafeRedirect(rep, '/'));
 
-  app.get('/discover', async (req, rep) => sendHtmlPage(req, rep, async () => {
-    const { getNewbornPageHtml } = await import('../ui/newborn/index.mjs');
-    return getNewbornPageHtml('', '');
-  }, 'discover'));
+  app.get('/discover', async (req, rep) => sendHtmlPage(req, rep, async () => (await import('../ui/newborn/index.mjs')).getNewbornPageHtml('', ''), 'discover'));
 
   app.get('/discover/:subRoom', async (req, rep) => {
     const sub = decodeRouteSegment(req, 1, 'subRoom');
     if (!sub.ok) return sendBadRequest(rep);
     const subRoom = sub.value.trim().toLowerCase();
     if (STATIC_ASSET_REGEX.test(subRoom)) return sendNotFound(rep, 'Asset Not Found');
-    return sendHtmlPage(req, rep, async () => {
-      const { getNewbornPageHtml } = await import('../ui/newborn/index.mjs');
-      return getNewbornPageHtml('', subRoom);
-    }, 'discover');
+    return sendHtmlPage(req, rep, async () => (await import('../ui/newborn/index.mjs')).getNewbornPageHtml('', subRoom), 'discover');
   });
 
-  app.get('/watchlist', async (req, rep) => sendHtmlPage(req, rep, async () => {
-    const { getWatchlistPageHtml } = await import('../ui/watchlist/index.mjs');
-    return getWatchlistPageHtml(String(req.query?.tab || 'creators'));
-  }, 'watchlist'));
-
-  app.get('/settings', async (req, rep) => sendHtmlPage(req, rep, async () => {
-    const { getSettingsPageHtml } = await import('../ui/settings/index.mjs');
-    return getSettingsPageHtml();
-  }, 'settings'));
-
-  app.get('/creators', async (req, rep) => sendHtmlPage(req, rep, async () => {
-    const { getDashboardHtml } = await import('../ui/dashboard/index.mjs');
-    return getDashboardHtml();
-  }, 'creators'));
+  app.get('/watchlist', async (req, rep) => sendHtmlPage(req, rep, async () => (await import('../ui/watchlist/index.mjs')).getWatchlistPageHtml(String(req.query?.tab || 'creators')), 'watchlist'));
+  app.get('/settings', async (req, rep) => sendHtmlPage(req, rep, async () => (await import('../ui/settings/index.mjs')).getSettingsPageHtml(), 'settings'));
+  const renderCreatorsDash = async (req, rep) => sendHtmlPage(req, rep, async () => (await import('../ui/dashboard/index.mjs')).getDashboardHtml(), 'creators');
+  app.get('/creators', renderCreatorsDash);
 
   app.get('/creators/:username', async (req, rep) => {
     const u = decodeRouteSegment(req, 1, 'username');
@@ -209,10 +196,7 @@ export async function pagesRoutesPlugin(app, options = {}) {
     const username = u.value.trim();
     if (STATIC_ASSET_REGEX.test(username)) return sendNotFound(rep, 'Asset Not Found');
     if (!username || !VALID_HANDLE_RE.test(username)) return sendNotFound(rep);
-    return sendHtmlPage(req, rep, async () => {
-      const { getDashboardHtml } = await import('../ui/dashboard/index.mjs');
-      return getDashboardHtml();
-    }, 'creators');
+    return renderCreatorsDash(req, rep);
   });
 
   app.get('/creators/:username/:tab', async (req, rep) => {
@@ -223,10 +207,7 @@ export async function pagesRoutesPlugin(app, options = {}) {
     const tab = t.value.trim();
     if (STATIC_ASSET_REGEX.test(`/${username}/${tab}`)) return sendNotFound(rep, 'Asset Not Found');
     if (!username || !tab || !VALID_HANDLE_RE.test(username) || !VALID_BOARD_RE.test(tab)) return sendNotFound(rep);
-    return sendHtmlPage(req, rep, async () => {
-      const { getDashboardHtml } = await import('../ui/dashboard/index.mjs');
-      return getDashboardHtml();
-    }, 'creators');
+    return renderCreatorsDash(req, rep);
   });
 
   // 4. Pin Intelligence
@@ -372,7 +353,7 @@ export async function pagesRoutesPlugin(app, options = {}) {
     return sendHtmlPage(req, rep, async () => (await import('../ui/keywords/index.mjs')).getKeywordsPageHtml(canonicalSlug || rawSlug), 'keywords');
   });
 
-  // 7. Creator Handle & Board Views (strictly excluding reserved system slugs & static assets)
+  // 7. Creator Handle & Board Views (strictly excluding reserved system slugs, home aliases & static assets)
   app.get('/:username', async (req, rep) => {
     const u = decodeRouteSegment(req, 0, 'username');
     if (!u.ok) return sendBadRequest(rep);
@@ -380,7 +361,7 @@ export async function pagesRoutesPlugin(app, options = {}) {
     const lower = username.toLowerCase();
     if (lower === 'api') return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'API endpoint not found.' }, 404, 0, null, rep);
     if (STATIC_ASSET_REGEX.test(`/${username}`)) return sendNotFound(rep, 'Asset Not Found');
-    if (!username || RESERVED_KEYWORD_SLUGS.has(lower) || !VALID_HANDLE_RE.test(username)) return sendNotFound(rep);
+    if (!username || RESERVED_KEYWORD_SLUGS.has(lower) || SYSTEM_HOME_ALIASES.has(lower) || !VALID_HANDLE_RE.test(username)) return sendNotFound(rep);
     return sendHtmlPage(req, rep, async () => (await import('../ui/dashboard/index.mjs')).getDashboardHtml(), 'creators');
   });
 
@@ -393,7 +374,7 @@ export async function pagesRoutesPlugin(app, options = {}) {
     const lower = username.toLowerCase();
     if (lower === 'api') return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'API endpoint not found.' }, 404, 0, null, rep);
     if (STATIC_ASSET_REGEX.test(`/${username}/${boardSlug}`)) return sendNotFound(rep, 'Asset Not Found');
-    if (!username || !boardSlug || RESERVED_KEYWORD_SLUGS.has(lower) || !VALID_HANDLE_RE.test(username) || !VALID_BOARD_RE.test(boardSlug)) {
+    if (!username || !boardSlug || RESERVED_KEYWORD_SLUGS.has(lower) || SYSTEM_HOME_ALIASES.has(lower) || !VALID_HANDLE_RE.test(username) || !VALID_BOARD_RE.test(boardSlug)) {
       return sendNotFound(rep);
     }
     return sendHtmlPage(req, rep, async () => (await import('../ui/dashboard/index.mjs')).getDashboardHtml(), 'creators');

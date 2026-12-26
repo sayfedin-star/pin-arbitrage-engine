@@ -76,9 +76,9 @@ export function getDomainsStudioHubArticlesHtml() {
 
                               <div class="py-2 px-3 text-right pae-num">
                                 <div class="text-xs font-bold pae-text" x-text="art.total_saves != null ? (formatNumber(art.total_saves) + ' saves') : '—'"></div>
-                                <div class="text-[10px] pae-muted" x-text="(art.total_repins != null ? formatNumber(art.total_repins) : '—') + ' repins · ' + formatNumber(art.total_shares || 0) + ' sh'"></div>
+                                <div class="text-[10px] pae-muted" x-text="window.PAE.formatNullableParts([[art.total_repins, ' repins'], [art.total_shares, ' sh']])"></div>
                                 <template x-if="art.url_global_saves != null && Number(art.url_global_saves) > 0">
-                                  <div class="text-[10px] text-slate-600 dark:text-slate-300 font-semibold mt-0.5" x-text="formatNumber(art.url_global_saves) + ' global' + ((Number(art.url_global_saves) / Math.max(1, Number(art.total_saves || 1))) >= 5.0 ? ' [' + (Number(art.url_global_saves) / Math.max(1, Number(art.total_saves || 1))).toFixed(1) + 'x]' : '')"></div>
+                                  <div class="text-[10px] text-slate-600 dark:text-slate-300 font-semibold mt-0.5" x-text="formatNumber(art.url_global_saves) + ' global' + (art.total_saves != null && Number(art.total_saves) > 0 && (Number(art.url_global_saves) / Number(art.total_saves)) >= 5.0 ? ' [' + (Number(art.url_global_saves) / Number(art.total_saves)).toFixed(1) + 'x]' : '')"></div>
                                 </template>
                               </div>
 
@@ -175,8 +175,8 @@ export function getDomainsStudioHubArticlesHtml() {
                                           </td>
                                           <td class="py-2.5 px-3 text-right pae-num">
                                             <div class="font-bold pae-text" x-text="p.saves != null ? (formatNumber(p.saves) + ' saves') : '—'"></div>
-                                            <div class="text-[10px] pae-muted" x-text="(p.repins != null ? formatNumber(p.repins) : '—') + ' rep' + (p.delta_repins_24h != null && Number(p.delta_repins_24h) !== 0 ? ' (' + formatSignedDelta(p.delta_repins_24h) + ')' : '')"></div>
-                                            <div class="text-[9.5px] text-slate-400" x-text="formatNumber(p.shares || 0) + ' sh · ' + formatNumber(p.comments || 0) + ' cm · ' + formatNumber(p.reactions || 0) + ' rx'"></div>
+                                            <div class="text-[10px] pae-muted" x-text="p.repins != null ? (formatNumber(p.repins) + ' rep' + (p.delta_repins_24h != null && Number(p.delta_repins_24h) !== 0 ? ' (' + formatSignedDelta(p.delta_repins_24h) + ')' : '')) : '—'"></div>
+                                            <div class="text-[9.5px] text-slate-400" x-text="window.PAE.formatNullableParts([[p.shares, ' sh'], [p.comments, ' cm'], [p.reactions, ' rx']])"></div>
                                           </td>
                                           <td class="py-2.5 px-3 text-right pae-num">
                                             <span class="font-bold pae-text" x-text="p.best_rank != null ? '#' + p.best_rank : (${PIN_GRACE_COND} ? ${graceLabelExpr('p', { extraLastExpr: 'p.best_grace_rank' })} : ${vaultLabelExpr('(p.last_known_rank ?? p.best_vault_rank)', '(p.last_known_guest_rank ?? p.best_vault_guest_rank)', 'p.displaced_origin')})"></span>

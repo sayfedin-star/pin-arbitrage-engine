@@ -43,15 +43,35 @@ export function getDashboardClientPinsMembers() {
           this.fetchCreatorAllPins();
         },
 
+        _parsePinFilterNum(val) {
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.parseOptionalFiniteNumber === 'function') {
+            return window.PAE.parseOptionalFiniteNumber(val);
+          }
+          if (typeof this._optFiniteNum === 'function') return this._optFiniteNum(val);
+          if (val === null || val === undefined || typeof val === 'boolean' || (typeof val === 'string' && val.trim() === '')) return null;
+          const n = Number(val);
+          return Number.isFinite(n) ? n : null;
+        },
+
+        _resolvePinFilterMinSaves() {
+          const explicit = this._parsePinFilterNum(this.pinFilterMinSaves);
+          if (explicit !== null) return explicit >= 0 ? explicit : null;
+          const preset = this._parsePinFilterNum(this.creatorAllPinMinSaves);
+          return preset !== null && preset > 0 ? preset : null;
+        },
+
         buildPinFilterPayload() {
           const filters = {};
-          if (this.pinFilterMinAge !== '') filters.min_age_days = Number(this.pinFilterMinAge);
-          if (this.pinFilterMaxAge !== '') filters.max_age_days = Number(this.pinFilterMaxAge);
-          if (this.pinFilterMinSaves !== '' || this.creatorAllPinMinSaves > 0) {
-            filters.min_saves = Number(this.pinFilterMinSaves !== '' ? this.pinFilterMinSaves : this.creatorAllPinMinSaves);
-          }
-          if (this.pinFilterMinRepins !== '') filters.min_repins = Number(this.pinFilterMinRepins);
-          if (this.pinFilterMinVelocity !== '') filters.min_velocity_24h = Number(this.pinFilterMinVelocity);
+          const minAge = this._parsePinFilterNum(this.pinFilterMinAge);
+          const maxAge = this._parsePinFilterNum(this.pinFilterMaxAge);
+          const minSaves = this._resolvePinFilterMinSaves();
+          const minRepins = this._parsePinFilterNum(this.pinFilterMinRepins);
+          const minVel = this._parsePinFilterNum(this.pinFilterMinVelocity);
+          if (minAge !== null && minAge >= 0) filters.min_age_days = minAge;
+          if (maxAge !== null && maxAge >= 0) filters.max_age_days = maxAge;
+          if (minSaves !== null) filters.min_saves = minSaves;
+          if (minRepins !== null && minRepins >= 0) filters.min_repins = minRepins;
+          if (minVel !== null) filters.min_velocity_24h = minVel;
           if (this.pinFilterLinkState && this.pinFilterLinkState !== 'all') {
             filters.link_state = this.pinFilterLinkState;
           }
@@ -135,12 +155,16 @@ export function getDashboardClientPinsMembers() {
               const matchedBoard = (this.activeCreatorBoards || []).find(b => (b.name || '').toLowerCase() === trimmedBoard.toLowerCase());
               if (matchedBoard && matchedBoard.board_id) p.set('board_id', String(matchedBoard.board_id));
             }
-            if (this.pinFilterMinAge !== '') p.set('min_age_days', String(this.pinFilterMinAge));
-            if (this.pinFilterMaxAge !== '') p.set('max_age_days', String(this.pinFilterMaxAge));
-            const minSaves = Number(this.pinFilterMinSaves !== '' ? this.pinFilterMinSaves : this.creatorAllPinMinSaves) || 0;
-            if (minSaves > 0) p.set('min_saves', String(minSaves));
-            if (this.pinFilterMinRepins !== '') p.set('min_repins', String(this.pinFilterMinRepins));
-            if (this.pinFilterMinVelocity !== '') p.set('min_velocity', String(this.pinFilterMinVelocity));
+            const minAge = this._parsePinFilterNum(this.pinFilterMinAge);
+            const maxAge = this._parsePinFilterNum(this.pinFilterMaxAge);
+            const minSaves = this._resolvePinFilterMinSaves();
+            const minRepins = this._parsePinFilterNum(this.pinFilterMinRepins);
+            const minVel = this._parsePinFilterNum(this.pinFilterMinVelocity);
+            if (minAge !== null && minAge >= 0) p.set('min_age_days', String(minAge));
+            if (maxAge !== null && maxAge >= 0) p.set('max_age_days', String(maxAge));
+            if (minSaves !== null) p.set('min_saves', String(minSaves));
+            if (minRepins !== null && minRepins >= 0) p.set('min_repins', String(minRepins));
+            if (minVel !== null) p.set('min_velocity', String(minVel));
             if (this.pinFilterLinkState && this.pinFilterLinkState !== 'all') p.set('link_filter', this.pinFilterLinkState);
             if (this.creatorAllPinSort) p.set('sort', this.creatorAllPinSort);
             p.set('scope', this.includeCurators ? 'ecosystem' : 'official');
