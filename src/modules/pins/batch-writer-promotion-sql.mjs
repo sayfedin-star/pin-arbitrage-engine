@@ -310,6 +310,7 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
           ORDER BY pin_id ASC, image_signature ASC
         ) inc ON h.pin_id = inc.pin_id
         WHERE h.image_signature IS NULL
+          AND h.pin_id IS NOT NULL
           AND NOT EXISTS (
             SELECT 1 FROM promoted_history_rows ph
             WHERE ph.workspace_id = h.workspace_id

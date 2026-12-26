@@ -19,6 +19,10 @@ import {
   evaluateOvernightTailCutoff
 } from '../modules/workspaces/context.mjs';
 import { triggerDueNewbornRehunts } from '../modules/newborn/rehunt-scheduler.mjs';
+import {
+  OVERNIGHT_STAGE_WORKFLOWS,
+  writeOvernightStageHeartbeat
+} from '../modules/overnight/overnight-state-store.mjs';
 import { drainStrandedCampaignGraphSeeds } from '../modules/related-pins/seed-deep-dispatch.mjs';
 import { guardMachineOnlyRoute, parseOptionalPositiveIntField } from './route-helpers.mjs';
 
@@ -221,7 +225,19 @@ export async function runOvernightTailDrain(sql, {
     errors: []
   });
 
+  const maybeRefreshTailHeartbeat = async (scopeWorkspaceId) => {
+    if (dryRun || cleanTrigger !== 'overnight_tail') return;
+    await writeOvernightStageHeartbeat(sql, {
+      stage: 'kickoff_tail',
+      workflow: OVERNIGHT_STAGE_WORKFLOWS.kickoff_tail,
+      workspaceScope: scopeWorkspaceId !== null && scopeWorkspaceId !== undefined ? String(scopeWorkspaceId) : 'all',
+      githubRunId: null,
+      nowMs
+    });
+  };
+
   if (newbornDispatched || newbornActive) {
+    await maybeRefreshTailHeartbeat(globalHandoff ? null : workspaceId);
     return buildTailDrainOutcome({
       stage: newbornDispatched ? 'newborn_rehunt' : 'newborn_rehunt_active',
       source: cleanSource,
@@ -256,6 +272,7 @@ export async function runOvernightTailDrain(sql, {
       && globalNewbornRes.active_rehunt_workspaces.length > 0;
     const globalDispatched = Number(globalNewbornRes?.dispatched_count || 0) > 0;
     if (globalDispatched || globalActive) {
+      await maybeRefreshTailHeartbeat(null);
       return buildTailDrainOutcome({
         stage: globalDispatched ? 'newborn_rehunt' : 'newborn_rehunt_active',
         source: cleanSource,
@@ -292,6 +309,9 @@ export async function runOvernightTailDrain(sql, {
   }
 
   const relatedCutoff = Boolean(relatedRes?.cutoff_reached);
+  if (!relatedCutoff && Number(relatedRes?.dispatched_count || 0) > 0) {
+    await maybeRefreshTailHeartbeat(drainWorkspaceId);
+  }
   const relatedErrors = countResultErrors(relatedRes);
   const newbornErrors = countResultErrors(effectiveNewbornRes);
   const finalStage = relatedCutoff

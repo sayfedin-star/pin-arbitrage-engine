@@ -55,6 +55,15 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, 
     : (s1p2Ran
       ? parseExplicitNonNegIntOrNull(env?.STAGE1P2_REMAINING_DUE)
       : parseExplicitNonNegIntOrNull(env?.STAGE1_REMAINING_DUE));
+  const terminalPassResult = s1p3Ran ? s1p3Result : (s1p2Ran ? s1p2Result : s1Result);
+  const terminalResumePassConfirmedZero = Boolean(
+    (s1p3Ran || s1p2Ran) &&
+    s1p3Result !== 'cancelled' &&
+    s1p2Result !== 'cancelled' &&
+    terminalPassResult === 'success' &&
+    terminalNeedsResume === false &&
+    terminalEnvRemainingDue === 0
+  );
 
   const base = {
     manifest_count: 0, latest_transient_deferred: 0, total_transient_deferred: 0,
@@ -115,8 +124,9 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, 
         base.remaining_due = Math.max(toNonNegInt(resumePayload.remaining_due), toNonNegInt(resumePayload.last_remaining_due), ...allScopeVals, 0);
       }
     }
+    const effectiveLatestDeferred = terminalResumePassConfirmedZero ? 0 : base.latest_transient_deferred;
     const envExplicit = toNonNegInt(env?.STAGE1_PIDGETS_DEFERRED);
-    base.pidgets_deferred = Math.max(base.latest_transient_deferred, base.remaining_due, envExplicit);
+    base.pidgets_deferred = Math.max(effectiveLatestDeferred, base.remaining_due, envExplicit);
     base.recovered_transient_deferred = (
       base.pidgets_deferred === 0 && !base.terminal_needs_resume && base.total_transient_deferred > 0
     ) ? base.total_transient_deferred : 0;

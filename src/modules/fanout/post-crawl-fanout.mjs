@@ -349,6 +349,8 @@ export async function executePostCrawlFanout({
   if (wids.length === 1) {
     const wid = wids[0];
     const epochs = flushAffectedCachesSync({ workspaceId: wid, folderId: fid, keywordId: kid, scopes: normScopes });
+    const deferred = await checkOvernightDefer(null, wid, { wid, wids: [wid], epochs });
+    if (deferred) return deferred;
     let handoff = null;
     if (hasSql && cleanBatchId) {
       handoff = await handoffChainedNewbornRunIfWaiting({
@@ -366,8 +368,6 @@ export async function executePostCrawlFanout({
         });
       }
     }
-    const deferred = await checkOvernightDefer(null, wid, { wid, wids: [wid], epochs });
-    if (deferred) return deferred;
     const dispatched = hasSql ? await runProngs(wid) : {};
     return buildResult({
       wid, wids: [wid], epochs, dispatched,

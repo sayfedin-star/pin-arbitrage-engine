@@ -477,11 +477,12 @@ jobs:
 
       - name: 4. Execute Consolidation & Report Engine
         id: consolidate
-        if: always() && !cancelled() && needs.dispatch.outputs.task_count != '0'
+        if: always() && !cancelled() && (needs.dispatch.outputs.task_count != '0' || inputs.trigger_source == 'overnight')
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+          TASK_COUNT: ${{ needs.dispatch.outputs.task_count }}
           MANIFEST_KEY: ${{ needs.dispatch.outputs.manifest_key }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           MODE: ${{ needs.dispatch.outputs.mode }}
@@ -492,21 +493,30 @@ jobs:
           STAGE1B_RESULT: ${{ needs.phase1b-velocity.result }}
           STAGE1_RESULT: ${{ (needs.phase1a-serp.result == 'failure' || needs.phase1b-velocity.result == 'failure') && 'failure' || ((needs.phase1a-serp.result == 'cancelled' || needs.phase1b-velocity.result == 'cancelled') && 'cancelled' || 'success') }}
         run: |
-          _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
-          TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
-          if [ -n "$TARGET_KEYWORD" ]; then
-            _mask "$TARGET_KEYWORD"
-            IFS=',' read -ra _KW_PARTS <<< "$TARGET_KEYWORD"
-            for _kw in "${_KW_PARTS[@]}"; do
-              _kw_trim="${_kw#"${_kw%%[![:space:]]*}"}"
-              _kw_trim="${_kw_trim%"${_kw_trim##*[![:space:]]}"}"
-              if [ -n "$_kw_trim" ]; then
-                _mask "$_kw_trim"
-              fi
-            done
+          if [ "${TASK_COUNT}" = "0" ]; then
+            {
+              echo "needs_resume=false"
+              echo "resume_dispatched=false"
+              echo "remaining_due=0"
+            } >> "$GITHUB_OUTPUT"
+            echo "[Stage 2] Zero tasks dispatched (task_count=0); emitting clean consolidate outputs (needs_resume=false, remaining_due=0, resume_dispatched=false)."
+          else
+            _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
+            TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
+            if [ -n "$TARGET_KEYWORD" ]; then
+              _mask "$TARGET_KEYWORD"
+              IFS=',' read -ra _KW_PARTS <<< "$TARGET_KEYWORD"
+              for _kw in "${_KW_PARTS[@]}"; do
+                _kw_trim="${_kw#"${_kw%%[![:space:]]*}"}"
+                _kw_trim="${_kw_trim%"${_kw_trim##*[![:space:]]}"}"
+                if [ -n "$_kw_trim" ]; then
+                  _mask "$_kw_trim"
+                fi
+              done
+            fi
+            export TARGET_KEYWORD
+            node scripts/keyword-fleet.mjs --stage=consolidate
           fi
-          export TARGET_KEYWORD
-          node scripts/keyword-fleet.mjs --stage=consolidate
 
       - name: 6a. Notify VPS Server Post-Crawl Fan-Out (Healthy Daytime Completion)
         if: success() && inputs.trigger_source != 'overnight' && (steps.consolidate.outcome == 'success' || (steps.consolidate.outcome == 'skipped' && needs.dispatch.outputs.task_count == '0' && inputs.intake_batch_id != '')) && (needs.phase1a-serp.result == 'success' || needs.phase1a-serp.result == 'skipped') && (needs.phase1b-velocity.result == 'success' || needs.phase1b-velocity.result == 'skipped') && steps.consolidate.outputs.resume_dispatched != 'true'

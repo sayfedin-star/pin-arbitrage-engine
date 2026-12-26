@@ -304,7 +304,7 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
     });
     assert.deepEqual([deferRes.deferred_for_chained_newborn, deferRes.chained_newborn_run_id, deferRes.run_id, prongCalled], [true, 811, 811, false]);
     assert.deepEqual([handoffDispatches.length, handoffDispatches[0].workflowFile, handoffDispatches[0].inputs.run_id, handoffDispatches[0].inputs.mode], [1, 'newborn-hunter.yml', '811', 'db_run']);
-    assert.match(chainSql.calls[0].sql, /started_at\s*=\s*NOW\(\)[\s\S]*status\s*=\s*'waiting_for_serp'/i);
+    assert.ok(chainSql.calls.some((c) => /started_at\s*=\s*NOW\(\)[\s\S]*status\s*=\s*'waiting_for_serp'/i.test(c.sql)));
 
     const failHandoffRes = await executePostCrawlFanout({
       sql: chainSql, env: { GITHUB_TOKEN: 'ghp_t' }, workspaceId: 5, folderId: 21,
