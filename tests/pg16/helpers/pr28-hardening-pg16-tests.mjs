@@ -35,7 +35,7 @@ async function createIsolatedWorkspace(sql, slug) {
     VALUES (${`PG16 PR28 ${slug}`}, ${slug}, 'shield', FALSE)
     RETURNING id;
   `;
-  await sql`INSERT INTO public.workspace_settings (workspace_id) VALUES (${ws.id});`;
+  await sql`INSERT INTO public.workspace_settings (workspace_id, capture_promoted_ads) VALUES (${ws.id}, TRUE);`;
   return Number(ws.id);
 }
 

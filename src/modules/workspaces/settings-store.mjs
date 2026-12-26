@@ -5,7 +5,7 @@
  * strictly segregated from `public.workspace_cookie_pool` projections (`cookiePoolSummary`).
  */
 
-import { jsonbParam } from '../../db/client.mjs';
+import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { parseJsonObject } from '../../utils.mjs';
 import { invalidateWorkspaceMutation } from './workspace-invalidation.mjs';
 import {
@@ -113,7 +113,8 @@ function projectWorkspaceSettingsRow(row, wid, fallback = null) {
   };
 }
 
-async function selectWorkspaceSettingsRow(sql, wid) {
+async function selectWorkspaceSettingsRow(sql, wid, { forUpdate = false } = {}) {
+  const lockSql = forUpdate ? sql`FOR UPDATE` : sql``;
   const rows = await sql`
     SELECT
       workspace_id, max_pin_age_days, min_repin_count, default_serp_top_n,
@@ -124,7 +125,8 @@ async function selectWorkspaceSettingsRow(sql, wid) {
       extraction_targets, pin_graph_rules, updated_at
     FROM workspace_settings
     WHERE workspace_id = ${wid}
-    LIMIT 1;
+    LIMIT 1
+    ${lockSql};
   `;
   return Array.isArray(rows) ? (rows[0] || null) : null;
 }
@@ -206,97 +208,131 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   assertWorkspaceSettingsPatchObjects(patch);
   assertWorkspaceSettingsPatchBounds(patch);
-  const rawExistingRow = (sql && typeof sql === 'function')
-    ? await selectWorkspaceSettingsRow(sql, wid)
-    : null;
-  const current = projectWorkspaceSettingsRow(rawExistingRow, wid);
-  const rawExistingExt = parseJsonObjectSafe(rawExistingRow?.extraction_targets);
   const pick = pickValidatedInt;
+  const lockForDisable = patch?.capture_promoted_ads === false;
 
-  const maxPinAgeDays = pick(patch.max_pin_age_days, current.max_pin_age_days);
-  const minRepinCount = pick(patch.min_repin_count, current.min_repin_count);
-  const defaultSerpTopN = pick(patch.default_serp_top_n, current.default_serp_top_n);
-  const autoTrackSerpCreators = parseOptionalBoolean(patch, 'auto_track_serp_creators', current.auto_track_serp_creators ?? true);
-  const guestOnlyDiscovery = parseOptionalBoolean(patch, 'guest_only_discovery', current.guest_only_discovery ?? false);
-  const defaultNewbornCadenceDays = normalizeNewbornCadenceDays(patch.default_newborn_cadence_days, current.default_newborn_cadence_days ?? 10);
-  const watchlistDailyMetricsEnabled = parseOptionalBoolean(patch, 'watchlist_daily_metrics_enabled', current.watchlist_daily_metrics_enabled ?? true);
-  const watchlistFullSweepEnabled = parseOptionalBoolean(patch, 'watchlist_full_sweep_enabled', current.watchlist_full_sweep_enabled ?? true);
-  const watchlistSweepIntervalDays = normalizeWatchlistSweepInterval(patch.watchlist_sweep_interval_days, current.watchlist_sweep_interval_days);
-  const watchlistPinsAutoRelatedEnabled = parseOptionalBoolean(patch, 'watchlist_pins_auto_related_enabled', current.watchlist_pins_auto_related_enabled ?? false);
-  const authMaxConcurrentShardsPerCookie = pick(
-    patch.auth_max_concurrent_shards_per_cookie,
-    current.auth_max_concurrent_shards_per_cookie ?? DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE
-  );
-  const retentionEnabled = parseOptionalBoolean(patch, 'retention_enabled', current.retention_enabled ?? false);
-  const retentionDays = pick(patch.retention_days, current.retention_days ?? 95);
-  const capturePromotedAds = parseOptionalBoolean(patch, 'capture_promoted_ads', current.capture_promoted_ads ?? false);
-  const extFields = resolveExtTargetFields((s) => patch[s.key], current, { strict: true });
-  const extractionTargetsForDb = {
-    ...extractExtraExtractionTargetKeys(rawExistingExt),
-    ...Object.fromEntries(EXT_TARGET_FIELD_SPECS.map((s) => [s.key, extFields[s.key]]))
-  };
-  const pinGraphRules = normalizeWorkspacePinGraphRules(patch.pin_graph_rules, current.pin_graph_rules);
+  const { saved, fallback, deactivatedPromoted } = await runInTx(sql, async (tx) => {
+    const rawExistingRow = (tx && typeof tx === 'function')
+      ? await selectWorkspaceSettingsRow(tx, wid, { forUpdate: lockForDisable })
+      : null;
+    const current = projectWorkspaceSettingsRow(rawExistingRow, wid);
+    const rawExistingExt = parseJsonObjectSafe(rawExistingRow?.extraction_targets);
 
-  const [saved] = await sql`
-    INSERT INTO workspace_settings (
-      workspace_id, max_pin_age_days, min_repin_count, min_save_count, default_serp_top_n,
-      auto_track_serp_creators, default_newborn_cadence_days, watchlist_daily_metrics_enabled,
-      watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
-      extraction_targets, pin_graph_rules, guest_only_discovery,
-      watchlist_pins_auto_related_enabled, watchlist_pins_related_limit,
-      auth_max_concurrent_shards_per_cookie, newborn_max_daily_campaigns, retention_enabled, retention_days, capture_promoted_ads, updated_at
-    ) VALUES (
-      ${wid}, ${maxPinAgeDays}, ${minRepinCount}, ${WORKSPACE_OPERATIONAL_DEFAULTS.min_save_count}, ${defaultSerpTopN},
-      ${autoTrackSerpCreators}, ${defaultNewbornCadenceDays}, ${watchlistDailyMetricsEnabled},
-      ${watchlistFullSweepEnabled}, ${watchlistSweepIntervalDays},
-      ${jsonbParam(sql, extractionTargetsForDb)}, ${jsonbParam(sql, pinGraphRules)}, ${guestOnlyDiscovery},
-      ${watchlistPinsAutoRelatedEnabled}, ${WORKSPACE_OPERATIONAL_DEFAULTS.watchlist_pins_related_limit},
-      ${authMaxConcurrentShardsPerCookie}, ${WORKSPACE_OPERATIONAL_DEFAULTS.newborn_max_daily_campaigns}, ${retentionEnabled}, ${retentionDays}, ${capturePromotedAds}, NOW()
-    )
-    ON CONFLICT (workspace_id) DO UPDATE SET
-      max_pin_age_days = EXCLUDED.max_pin_age_days,
-      min_repin_count = EXCLUDED.min_repin_count,
-      min_save_count = EXCLUDED.min_save_count,
-      default_serp_top_n = EXCLUDED.default_serp_top_n,
-      auto_track_serp_creators = EXCLUDED.auto_track_serp_creators,
-      default_newborn_cadence_days = EXCLUDED.default_newborn_cadence_days,
-      watchlist_daily_metrics_enabled = EXCLUDED.watchlist_daily_metrics_enabled,
-      watchlist_full_sweep_enabled = EXCLUDED.watchlist_full_sweep_enabled,
-      watchlist_sweep_interval_days = EXCLUDED.watchlist_sweep_interval_days,
-      extraction_targets = EXCLUDED.extraction_targets,
-      pin_graph_rules = EXCLUDED.pin_graph_rules,
-      guest_only_discovery = EXCLUDED.guest_only_discovery,
-      watchlist_pins_auto_related_enabled = EXCLUDED.watchlist_pins_auto_related_enabled,
-      watchlist_pins_related_limit = EXCLUDED.watchlist_pins_related_limit,
-      auth_max_concurrent_shards_per_cookie = EXCLUDED.auth_max_concurrent_shards_per_cookie,
-      newborn_max_daily_campaigns = EXCLUDED.newborn_max_daily_campaigns,
-      retention_enabled = EXCLUDED.retention_enabled,
-      retention_days = EXCLUDED.retention_days,
-      capture_promoted_ads = EXCLUDED.capture_promoted_ads,
-      updated_at = NOW()
-    RETURNING
-      workspace_id, max_pin_age_days, min_repin_count, default_serp_top_n,
-      auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
-      watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
-      watchlist_pins_auto_related_enabled,
-      auth_max_concurrent_shards_per_cookie, retention_enabled, retention_days, capture_promoted_ads,
-      extraction_targets, pin_graph_rules, updated_at;
-  `;
+    const maxPinAgeDays = pick(patch.max_pin_age_days, current.max_pin_age_days);
+    const minRepinCount = pick(patch.min_repin_count, current.min_repin_count);
+    const defaultSerpTopN = pick(patch.default_serp_top_n, current.default_serp_top_n);
+    const autoTrackSerpCreators = parseOptionalBoolean(patch, 'auto_track_serp_creators', current.auto_track_serp_creators ?? true);
+    const guestOnlyDiscovery = parseOptionalBoolean(patch, 'guest_only_discovery', current.guest_only_discovery ?? false);
+    const defaultNewbornCadenceDays = normalizeNewbornCadenceDays(patch.default_newborn_cadence_days, current.default_newborn_cadence_days ?? 10);
+    const watchlistDailyMetricsEnabled = parseOptionalBoolean(patch, 'watchlist_daily_metrics_enabled', current.watchlist_daily_metrics_enabled ?? true);
+    const watchlistFullSweepEnabled = parseOptionalBoolean(patch, 'watchlist_full_sweep_enabled', current.watchlist_full_sweep_enabled ?? true);
+    const watchlistSweepIntervalDays = normalizeWatchlistSweepInterval(patch.watchlist_sweep_interval_days, current.watchlist_sweep_interval_days);
+    const watchlistPinsAutoRelatedEnabled = parseOptionalBoolean(patch, 'watchlist_pins_auto_related_enabled', current.watchlist_pins_auto_related_enabled ?? false);
+    const authMaxConcurrentShardsPerCookie = pick(
+      patch.auth_max_concurrent_shards_per_cookie,
+      current.auth_max_concurrent_shards_per_cookie ?? DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE
+    );
+    const retentionEnabled = parseOptionalBoolean(patch, 'retention_enabled', current.retention_enabled ?? false);
+    const retentionDays = pick(patch.retention_days, current.retention_days ?? 95);
+    const capturePromotedAds = parseOptionalBoolean(patch, 'capture_promoted_ads', current.capture_promoted_ads ?? false);
+    const extFields = resolveExtTargetFields((s) => patch[s.key], current, { strict: true });
+    const extractionTargetsForDb = {
+      ...extractExtraExtractionTargetKeys(rawExistingExt),
+      ...Object.fromEntries(EXT_TARGET_FIELD_SPECS.map((s) => [s.key, extFields[s.key]]))
+    };
+    const pinGraphRules = normalizeWorkspacePinGraphRules(patch.pin_graph_rules, current.pin_graph_rules);
 
-  invalidateWorkspaceMutation(wid, { scopes: ['workspace_settings', 'folders'] });
-  return projectWorkspaceSettingsRow(saved, wid, {
-    max_pin_age_days: maxPinAgeDays, min_repin_count: minRepinCount,
-    default_serp_top_n: defaultSerpTopN, auto_track_serp_creators: autoTrackSerpCreators,
-    guest_only_discovery: guestOnlyDiscovery, default_newborn_cadence_days: defaultNewbornCadenceDays,
-    ...extFields,
-    watchlist_daily_metrics_enabled: watchlistDailyMetricsEnabled,
-    watchlist_full_sweep_enabled: watchlistFullSweepEnabled,
-    watchlist_sweep_interval_days: watchlistSweepIntervalDays,
-    watchlist_pins_auto_related_enabled: watchlistPinsAutoRelatedEnabled,
-    auth_max_concurrent_shards_per_cookie: authMaxConcurrentShardsPerCookie,
-    retention_enabled: retentionEnabled,
-    retention_days: retentionDays,
-    capture_promoted_ads: capturePromotedAds,
-    pin_graph_rules: pinGraphRules
+    const [upserted] = await tx`
+      INSERT INTO workspace_settings (
+        workspace_id, max_pin_age_days, min_repin_count, min_save_count, default_serp_top_n,
+        auto_track_serp_creators, default_newborn_cadence_days, watchlist_daily_metrics_enabled,
+        watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
+        extraction_targets, pin_graph_rules, guest_only_discovery,
+        watchlist_pins_auto_related_enabled, watchlist_pins_related_limit,
+        auth_max_concurrent_shards_per_cookie, newborn_max_daily_campaigns, retention_enabled, retention_days, capture_promoted_ads, updated_at
+      ) VALUES (
+        ${wid}, ${maxPinAgeDays}, ${minRepinCount}, ${WORKSPACE_OPERATIONAL_DEFAULTS.min_save_count}, ${defaultSerpTopN},
+        ${autoTrackSerpCreators}, ${defaultNewbornCadenceDays}, ${watchlistDailyMetricsEnabled},
+        ${watchlistFullSweepEnabled}, ${watchlistSweepIntervalDays},
+        ${jsonbParam(tx, extractionTargetsForDb)}, ${jsonbParam(tx, pinGraphRules)}, ${guestOnlyDiscovery},
+        ${watchlistPinsAutoRelatedEnabled}, ${WORKSPACE_OPERATIONAL_DEFAULTS.watchlist_pins_related_limit},
+        ${authMaxConcurrentShardsPerCookie}, ${WORKSPACE_OPERATIONAL_DEFAULTS.newborn_max_daily_campaigns}, ${retentionEnabled}, ${retentionDays}, ${capturePromotedAds}, NOW()
+      )
+      ON CONFLICT (workspace_id) DO UPDATE SET
+        max_pin_age_days = EXCLUDED.max_pin_age_days,
+        min_repin_count = EXCLUDED.min_repin_count,
+        min_save_count = EXCLUDED.min_save_count,
+        default_serp_top_n = EXCLUDED.default_serp_top_n,
+        auto_track_serp_creators = EXCLUDED.auto_track_serp_creators,
+        default_newborn_cadence_days = EXCLUDED.default_newborn_cadence_days,
+        watchlist_daily_metrics_enabled = EXCLUDED.watchlist_daily_metrics_enabled,
+        watchlist_full_sweep_enabled = EXCLUDED.watchlist_full_sweep_enabled,
+        watchlist_sweep_interval_days = EXCLUDED.watchlist_sweep_interval_days,
+        extraction_targets = EXCLUDED.extraction_targets,
+        pin_graph_rules = EXCLUDED.pin_graph_rules,
+        guest_only_discovery = EXCLUDED.guest_only_discovery,
+        watchlist_pins_auto_related_enabled = EXCLUDED.watchlist_pins_auto_related_enabled,
+        watchlist_pins_related_limit = EXCLUDED.watchlist_pins_related_limit,
+        auth_max_concurrent_shards_per_cookie = EXCLUDED.auth_max_concurrent_shards_per_cookie,
+        newborn_max_daily_campaigns = EXCLUDED.newborn_max_daily_campaigns,
+        retention_enabled = EXCLUDED.retention_enabled,
+        retention_days = EXCLUDED.retention_days,
+        capture_promoted_ads = EXCLUDED.capture_promoted_ads,
+        updated_at = NOW()
+      RETURNING
+        workspace_id, max_pin_age_days, min_repin_count, default_serp_top_n,
+        auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
+        watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
+        watchlist_pins_auto_related_enabled,
+        auth_max_concurrent_shards_per_cookie, retention_enabled, retention_days, capture_promoted_ads,
+        extraction_targets, pin_graph_rules, updated_at;
+    `;
+
+    const turningOffPromoted = current.capture_promoted_ads === true && capturePromotedAds === false;
+    if (turningOffPromoted) {
+      await tx`
+        WITH targets AS (
+          SELECT workspace_id, keyword_id, ad_identity_key
+          FROM keyword_serp_promoted_pins
+          WHERE workspace_id = ${wid}
+            AND is_active_latest = TRUE
+          ORDER BY workspace_id ASC, keyword_id ASC, ad_identity_key ASC
+          FOR UPDATE
+        )
+        UPDATE keyword_serp_promoted_pins kspp
+        SET is_active_latest = FALSE,
+            updated_at = NOW()
+        FROM targets t
+        WHERE kspp.workspace_id = t.workspace_id
+          AND kspp.keyword_id = t.keyword_id
+          AND kspp.ad_identity_key = t.ad_identity_key
+          AND kspp.is_active_latest = TRUE;
+      `;
+    }
+
+    return {
+      saved: upserted,
+      deactivatedPromoted: turningOffPromoted,
+      fallback: {
+        max_pin_age_days: maxPinAgeDays, min_repin_count: minRepinCount,
+        default_serp_top_n: defaultSerpTopN, auto_track_serp_creators: autoTrackSerpCreators,
+        guest_only_discovery: guestOnlyDiscovery, default_newborn_cadence_days: defaultNewbornCadenceDays,
+        ...extFields,
+        watchlist_daily_metrics_enabled: watchlistDailyMetricsEnabled,
+        watchlist_full_sweep_enabled: watchlistFullSweepEnabled,
+        watchlist_sweep_interval_days: watchlistSweepIntervalDays,
+        watchlist_pins_auto_related_enabled: watchlistPinsAutoRelatedEnabled,
+        auth_max_concurrent_shards_per_cookie: authMaxConcurrentShardsPerCookie,
+        retention_enabled: retentionEnabled,
+        retention_days: retentionDays,
+        capture_promoted_ads: capturePromotedAds,
+        pin_graph_rules: pinGraphRules
+      }
+    };
   });
+
+  invalidateWorkspaceMutation(wid, {
+    scopes: deactivatedPromoted ? ['workspace_settings', 'folders', 'keywords'] : ['workspace_settings', 'folders']
+  });
+  return projectWorkspaceSettingsRow(saved, wid, fallback);
 }

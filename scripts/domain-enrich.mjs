@@ -33,12 +33,14 @@ import {
   parseCliFlags,
   writeGitHubOutput
 } from './lib/fleet-runner.mjs';
+import { isFatalPgSqlError } from '../src/db/retry.mjs';
 import {
   DOMAIN_SOFT_WALL_CLOCK_MS,
   buildDomainManifestKey,
   saveDomainManifestSnapshot,
   loadDomainManifestSnapshot,
-  sliceDomainsForShard
+  sliceDomainsForShard,
+  finalizeDomainManifestShard
 } from './lib/domain-enrich-manifest.mjs';
 import {
   checkPinBackedRollupDue,
@@ -273,7 +275,7 @@ export async function runDomainEnrichPlan(sql, parsed) {
     manifestKey = buildDomainManifestKey({ mode: parsed.mode, workspaceId: parsed.workspaceId, folderId: parsed.folderId });
     await saveDomainManifestSnapshot(sql, {
       key: manifestKey, mode: parsed.mode, workspaceId: parsed.workspaceId, folderId: parsed.folderId,
-      whoisDomains, adsDomains
+      whoisDomains, adsDomains, expectedShards: shardCount
     });
   }
 
@@ -314,13 +316,26 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
       const deadlineMs = parsed.softWallClockMs > 0 ? (Date.now() + parsed.softWallClockMs) : null;
       let whoisCandidates = null;
       let adsCandidates = null;
+      let usedManifest = false;
       if (parsed.manifestKey && parsed.mode !== 'rollup') {
         const snap = await loadDomainManifestSnapshot(sql, { key: parsed.manifestKey });
         if (snap) {
+          usedManifest = true;
           whoisCandidates = sliceDomainsForShard(snap.whoisDomains, parsed.workerIndex, parsed.workerTotal);
           adsCandidates = sliceDomainsForShard(snap.adsDomains, parsed.workerIndex, parsed.workerTotal);
         }
       }
+      const finalizeManifestIfUsed = async () => {
+        if (!parsed.manifestKey || !usedManifest) return;
+        try {
+          await finalizeDomainManifestShard(sql, {
+            key: parsed.manifestKey, workerIndex: parsed.workerIndex, workerTotal: parsed.workerTotal
+          });
+        } catch (err) {
+          if (isFatalPgSqlError(err)) throw err;
+          console.warn('[DomainEnrich] Manifest finalize warning:', redactSecrets(redactText(err?.message || String(err))));
+        }
+      };
       const commonOpts = {
         workspaceId: parsed.workspaceId,
         folderId: parsed.folderId,
@@ -336,8 +351,16 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
       const shardHasBudget = !Number.isFinite(parsed.shardMaxTotal) || parsed.shardMaxTotal > 0;
 
       try {
-        if (parsed.mode === 'whois') return shardHasBudget ? await runDomainWhoisEnrich(sql, whoisOpts) : { processed: 0, skipped: true };
-        if (parsed.mode === 'ads') return shardHasBudget ? await runDomainAdsEnrich(sql, adsOpts) : { processed: 0, detectedCounts: {}, skipped: true };
+        if (parsed.mode === 'whois') {
+          const out = shardHasBudget ? await runDomainWhoisEnrich(sql, whoisOpts) : { processed: 0, skipped: true };
+          await finalizeManifestIfUsed();
+          return out;
+        }
+        if (parsed.mode === 'ads') {
+          const out = shardHasBudget ? await runDomainAdsEnrich(sql, adsOpts) : { processed: 0, detectedCounts: {}, skipped: true };
+          await finalizeManifestIfUsed();
+          return out;
+        }
         if (parsed.mode === 'rollup') return await runDomainRollupRefresh(sql, { workspaceId: parsed.workspaceId });
 
         const [whois, ads] = shardHasBudget
@@ -349,6 +372,7 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
         const rollup = (signal?.aborted || parsed.skipRollup)
           ? { success: true, skipped: true }
           : await runDomainRollupRefresh(sql, { workspaceId: parsed.workspaceId });
+        await finalizeManifestIfUsed();
         return { whois, ads, rollup };
       } finally {
         await closeSafeExternalFetch().catch(() => {});

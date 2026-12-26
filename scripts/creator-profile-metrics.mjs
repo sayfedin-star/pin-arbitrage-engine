@@ -53,7 +53,8 @@ import {
   buildCreatorMetricsManifestKey,
   saveCreatorMetricsManifestSnapshot,
   loadCreatorMetricsManifestSnapshot,
-  sliceUsernamesForShard
+  sliceUsernamesForShard,
+  finalizeCreatorMetricsManifestShard
 } from './lib/creator-profile-metrics-manifest.mjs';
 import {
   MAX_CREATOR_METRICS_SHARDS,
@@ -125,7 +126,8 @@ async function runPlan(sql, cfg) {
   if (hasDue) {
     manifestKey = buildCreatorMetricsManifestKey({ mode: cfg.mode, workspaceId: cfg.workspaceId, folderId: cfg.folderId });
     await saveCreatorMetricsManifestSnapshot(sql, {
-      key: manifestKey, usernames: dueUsernames, mode: cfg.mode, workspaceId: cfg.workspaceId, folderId: cfg.folderId
+      key: manifestKey, usernames: dueUsernames, mode: cfg.mode,
+      workspaceId: cfg.workspaceId, folderId: cfg.folderId, expectedShards: shardCount
     });
   }
   await writeGitHubOutput('has_due', hasDue ? 'true' : 'false');
@@ -173,11 +175,25 @@ async function pruneDeadEntriesWatchlistSafe(sql, deadEntries) {
   return { deletedCount, protectedCount, deletedHandles };
 }
 
+async function finalizeCreatorManifestSafe(sql, cfg, usedManifest) {
+  if (!cfg.manifestKey || !usedManifest) return;
+  try {
+    await finalizeCreatorMetricsManifestShard(sql, {
+      key: cfg.manifestKey, workerIndex: cfg.workerIndex, workerTotal: cfg.workerTotal
+    });
+  } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
+    console.warn('[CreatorProfileMetrics] Manifest finalize warning:', redactSecrets(err?.message || String(err)));
+  }
+}
+
 async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, skipJitter = false, signal = null } = {}) {
   let targets = null;
+  let usedManifest = false;
   if (cfg.manifestKey) {
     const manifestUsers = await loadCreatorMetricsManifestSnapshot(sql, { key: cfg.manifestKey });
     if (Array.isArray(manifestUsers)) {
+      usedManifest = true;
       const shardUsers = sliceUsernamesForShard(manifestUsers, cfg.workerIndex, cfg.workerTotal);
       targets = await loadCreatorMetricsTargetsByUsernames(sql, shardUsers);
     }
@@ -196,7 +212,10 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, sk
     `[CreatorProfileMetrics] Shard ${cfg.workerIndex + 1}/${cfg.workerTotal} ` +
     `(mode=${cfg.mode}, ws=${cfg.workspaceId ?? 'all'}, folder=${cfg.folderId ?? 'all'}, targets=${targets.length}, conc=${cfg.concurrency}, manifest=${cfg.manifestKey ? 'snapshot' : 'live'})`
   );
-  if (targets.length === 0) return { hydrated: 0, batchesFlushed: 0, softWallClockHit: false, errors: 0, watchlistProtected: 0 };
+  if (targets.length === 0) {
+    await finalizeCreatorManifestSafe(sql, cfg, usedManifest);
+    return { hydrated: 0, batchesFlushed: 0, softWallClockHit: false, errors: 0, watchlistProtected: 0 };
+  }
 
   const existingIds = targets.map((t) => toPositiveIntOrNull(t.id)).filter((id) => id !== null);
   const historyMap = await loadCreatorHistoryBaselinesBatch(sql, existingIds);
@@ -349,6 +368,7 @@ async function runWorker(sql, cfg, { fetchUserResourceFn = fetchUserResource, sk
       `(0 hydrated, errors=${errors}, targets=${targets.length})`
     );
   }
+  await finalizeCreatorManifestSafe(sql, cfg, usedManifest);
   return {
     hydrated, batchesFlushed, softWallClockHit, negCached, nonBizCached,
     personalChurned, tombstoned404, deadPruned, watchlistProtected, deadNewSkipped, errors

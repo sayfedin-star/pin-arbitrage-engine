@@ -367,8 +367,12 @@ export function executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, ima
       FROM (
         SELECT p.workspace_id, p.keyword_id, p.ad_identity_key, b.pin_id
         FROM keyword_serp_promoted_pins p
+        JOIN workspace_settings ws_prom
+          ON ws_prom.workspace_id = p.workspace_id
+         AND ws_prom.capture_promoted_ads = TRUE
         JOIN best_ump b ON p.image_signature = b.image_signature
-        WHERE p.pin_id IS NULL
+        WHERE (SELECT EXISTS (SELECT 1 FROM workspace_settings ws_any WHERE ws_any.capture_promoted_ads = TRUE))
+          AND p.pin_id IS NULL
           AND p.image_signature IS NOT NULL
           AND p.pin_id IS DISTINCT FROM b.pin_id
         ORDER BY p.workspace_id ASC, p.keyword_id ASC, p.ad_identity_key ASC

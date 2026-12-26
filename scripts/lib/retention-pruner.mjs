@@ -20,7 +20,7 @@
 import { Semaphore } from '../../src/utils.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { parseStrictPositiveInt } from '../../src/lib/validators.mjs';
-import { purgeExpiredTrendsCache } from '../../src/modules/keywords/trends-cache.mjs';
+import { clearTrendsDbMemoryCache } from '../../src/modules/keywords/trends-cache.mjs';
 import {
   INTAKE_BATCH_RETENTION_DAYS,
   MAX_INTAKE_BATCHES_PER_ROW
@@ -247,10 +247,7 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
           const res = await runBatchedDelete((lim) => deleteExpiredTrendsCacheBatch(sql, { lim }), bOpts('trends_cache', false));
           counts.trends_cache = res.affected;
           if (res.affected > 0) {
-            try { await purgeExpiredTrendsCache(async () => []); } catch (err) {
-              if (isFatalPgSqlError(err)) throw err;
-              console.warn('[retention-pruner] trends cache memory clear warning:', err?.message || String(err));
-            }
+            clearTrendsDbMemoryCache();
             console.log(`  ✓ Purged ${counts.trends_cache} expired trends cache entries.`);
           }
         },

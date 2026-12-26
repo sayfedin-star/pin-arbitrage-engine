@@ -329,7 +329,7 @@ describe('191.5 Exact PK-Join Retention Deletes & EPQ Guards (Zero ctid Referenc
     assert.match(ksguDelSql.calls[0].sql, /AND target\.is_displaced = TRUE/i);
     const ksppDelSql = createMockSql(() => []);
     await deleteInactivePromotedPinsBatch(ksppDelSql, { ttlDays: 30, lim: 100 });
-    assert.match(ksppDelSql.calls[0].sql, /AND target\.is_active_latest = FALSE/i);
+    assert.match(ksppDelSql.calls[0].sql, /capture_off[\s\S]*AND \(target\.is_active_latest = FALSE OR d\.capture_off\)/i);
 
     // 3. trends_cache: PK (cache_kind, country, filter_key)
     const tcSql = createMockSql(() => []);

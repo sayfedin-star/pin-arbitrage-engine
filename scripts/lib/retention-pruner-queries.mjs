@@ -45,26 +45,59 @@ function daysExprSql(sql, workspaceId, retentionDays) {
 }
 
 export function deleteKeywordSerpDailyHistoryBatch(sql, { workspaceId = null, retentionDays = 95, lim = 5000, dryRun = false }) {
-  const wsCol = sql`ksdh.workspace_id`;
-  const joinSql = wsJoinSql(sql, wsCol, workspaceId);
-  const filterSql = wsFilterSql(sql, wsCol, workspaceId);
-  const daysSql = daysExprSql(sql, workspaceId, retentionDays);
+  if (workspaceId !== null) {
+    if (dryRun) {
+      return sql`
+        SELECT COUNT(*)::int AS cnt
+        FROM keyword_serp_daily_history ksdh
+        WHERE ksdh.workspace_id = ${workspaceId}
+          AND ksdh.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - ${retentionDays}::int);
+      `;
+    }
+    return sql`
+      WITH doomed AS (
+        SELECT ksdh.workspace_id, ksdh.keyword_id, ksdh.recorded_date, ksdh.entity_key
+        FROM keyword_serp_daily_history ksdh
+        WHERE ksdh.workspace_id = ${workspaceId}
+          AND ksdh.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - ${retentionDays}::int)
+        ORDER BY ksdh.recorded_date ASC
+        LIMIT ${lim}
+      )
+      DELETE FROM keyword_serp_daily_history target
+      USING doomed d
+      WHERE target.workspace_id = d.workspace_id
+        AND target.keyword_id = d.keyword_id
+        AND target.recorded_date = d.recorded_date
+        AND target.entity_key = d.entity_key
+      RETURNING target.keyword_id;
+    `;
+  }
   if (dryRun) {
     return sql`
-      SELECT COUNT(*)::int AS cnt
-      FROM keyword_serp_daily_history ksdh
-      ${joinSql}
-      WHERE ${filterSql}
-        AND ksdh.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - ${daysSql});
+      SELECT COALESCE(SUM(d.cnt), 0)::int AS cnt
+      FROM workspace_settings ws
+      JOIN LATERAL (
+        SELECT COUNT(*)::int AS cnt
+        FROM keyword_serp_daily_history ksdh
+        WHERE ksdh.workspace_id = ws.workspace_id
+          AND ksdh.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - GREATEST(30, COALESCE(ws.retention_days, 95))::int)
+      ) d ON TRUE
+      WHERE ws.retention_enabled = TRUE;
     `;
   }
   return sql`
     WITH doomed AS (
-      SELECT ksdh.workspace_id, ksdh.keyword_id, ksdh.recorded_date, ksdh.entity_key
-      FROM keyword_serp_daily_history ksdh
-      ${joinSql}
-      WHERE ${filterSql}
-        AND ksdh.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - ${daysSql})
+      SELECT d.workspace_id, d.keyword_id, d.recorded_date, d.entity_key
+      FROM workspace_settings ws
+      JOIN LATERAL (
+        SELECT ksdh.workspace_id, ksdh.keyword_id, ksdh.recorded_date, ksdh.entity_key
+        FROM keyword_serp_daily_history ksdh
+        WHERE ksdh.workspace_id = ws.workspace_id
+          AND ksdh.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - GREATEST(30, COALESCE(ws.retention_days, 95))::int)
+        ORDER BY ksdh.recorded_date ASC
+        LIMIT ${lim}
+      ) d ON TRUE
+      WHERE ws.retention_enabled = TRUE
       LIMIT ${lim}
     )
     DELETE FROM keyword_serp_daily_history target

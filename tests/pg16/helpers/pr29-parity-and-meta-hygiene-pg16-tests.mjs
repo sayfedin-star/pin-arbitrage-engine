@@ -142,11 +142,11 @@ async function proveCampaignTaxonomyHeaderRoomParity(sql) {
 
     const insertedExps = await tx`
       INSERT INTO public.keyword_expansions (
-        workspace_id, folder_id, seed_keyword_id, seed_term, expanded_term, display_label, source_type, country, routing_status
+        workspace_id, folder_id, seed_keyword_id, seed_term, expanded_term, interest_slug, display_label, source_type, country, routing_status
       ) VALUES
-        (${wid}, ${fid}, NULL, 'pr29 protein bowl', 'direct folder pivot', 'Direct Folder Pivot', 'serp_capsule', 'US', 'suggested'),
-        (${wid}, NULL, ${kw2Id}, 'pr29 meal prep', 'seed linked pivot', 'Seed Linked Pivot', 'typeahead', 'US', 'suggested'),
-        (${wid}, ${fid}, ${kw1Id}, 'pr29 protein bowl', 'dismissed pivot', 'Dismissed Pivot', 'serp_capsule', 'US', 'dismissed')
+        (${wid}, ${fid}, NULL, 'pr29 protein bowl', 'direct folder pivot', 'direct-folder-pivot', 'Direct Folder Pivot', 'serp_capsule', 'US', 'suggested'),
+        (${wid}, NULL, ${kw2Id}, 'pr29 meal prep', 'seed linked pivot', 'seed-linked-pivot', 'Seed Linked Pivot', 'typeahead', 'US', 'suggested'),
+        (${wid}, ${fid}, ${kw1Id}, 'pr29 protein bowl', 'dismissed pivot', 'dismissed-pivot', 'Dismissed Pivot', 'serp_capsule', 'US', 'dismissed')
       RETURNING id, expanded_term;
     `;
     const directExpId = Number(insertedExps.find((e) => e.expanded_term === 'direct folder pivot').id);

@@ -10,21 +10,17 @@ import { isFatalPgSqlError, isStatementTimeoutError } from '../../src/db/retry.m
 import { interestSlugPgExprSql, interestSlugNoAmpPgExprSql, normalizePinterestInterestId } from '../../src/domain/interest-slug.mjs';
 import { toSafePrimitiveString } from '../../src/domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
-import { parseJsonArray, parseJsonObject, sanitizeForJsonb, sleepAbortable } from '../../src/utils.mjs';
+import { sleepAbortable } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { cancelResponseBody } from '../../src/lib/bounded-response.mjs';
 import { assertSafeAuthenticatedUrl } from '../../src/lib/safe-callback-url.mjs';
 import { buildCanonicalTaxonomyChain, reconcileTrackedKeywordsFromTaxonomy } from '../../src/modules/keywords/taxonomy-service.mjs';
-import { persistTermKnowledgeWriteThrough } from '../../src/modules/keywords/taxonomy-knowledge-ssot.mjs';
 import { getInterestTaxonomyCacheEntries, setInterestTaxonomyCacheBatch, invalidateTaxonomyCache, isPgProgrammingError } from '../../src/modules/keywords/trends-cache.mjs';
-import { computeClusterKeywordScore } from '../../src/modules/newborn/cluster-score-ssot.mjs';
-import { getClusterKeywordCounts, listClusterKeywordsForWork } from '../../src/modules/newborn/cluster-keywords-repo.mjs';
-import { normalizeClusterTerm, syncSeedIdeaPageFromCanonicalRow } from '../../src/modules/newborn/cluster-builder-scoring.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { DEFAULT_MAX_TAXONOMY_AUTO_RESUMES, normalizeHarvestCountry, resolveHarvestScopes, evaluateTaxonomyAutoResume, queryFolderTaxonomyTotals, stampFolderTaxonomySyncMetadata } from './taxonomy-harvester-queries.mjs';
+import { finalizeClusterSyncScope } from './taxonomy-harvester-cluster-sync.mjs';
 
 const DEFAULT_BATCH_FLUSH_SIZE = 100;
-const CLUSTER_SYNC_BATCH_SIZE = 500;
 const DEFAULT_APP_PUBLIC_URL = 'https://app.hymum.com';
 const TAXONOMY_HARVESTER_INVALIDATE_SCOPES = Object.freeze(['taxonomy', 'trends', 'folders', 'keywords', 'pins', 'newborn']);
 
@@ -68,7 +64,6 @@ async function syncMappedTaxonomyBatchToDomainTables(sql, mappedItems = [], { wo
     const p = sorted[0];
     const chainParam = jsonbParam(sql, p.chain);
     const [kwNoAmpSql, kwAmpSql] = [interestSlugNoAmpPgExprSql(sql, 'keyword'), interestSlugPgExprSql(sql, 'keyword')];
-    const [expNoAmpSql, expAmpSql] = [interestSlugNoAmpPgExprSql(sql, 'expanded_term'), interestSlugPgExprSql(sql, 'expanded_term')];
     const [kwRes, expRes] = await Promise.all([
       sql`UPDATE tracked_keywords
           SET search_volume = COALESCE(${p.vol}, search_volume), interest_id = COALESCE(${p.interestId}, interest_id),
@@ -83,8 +78,7 @@ async function syncMappedTaxonomyBatchToDomainTables(sql, mappedItems = [], { wo
       sql`UPDATE keyword_expansions
           SET search_volume = COALESCE(${p.vol}, search_volume), interest_id = COALESCE(${p.interestId}, interest_id),
               idea_url = COALESCE(${p.ideaUrl}, idea_url), has_taxonomy = TRUE, updated_at = NOW()
-          WHERE ((POSITION('&' IN COALESCE(expanded_term, '')) = 0 AND ${expNoAmpSql} = ${p.slug})
-              OR (POSITION('&' IN COALESCE(expanded_term, '')) > 0 AND ${expAmpSql} = ${p.slug}))
+          WHERE interest_slug = ${p.slug}
             AND (${p.wid}::int IS NULL OR workspace_id = ${p.wid})
             AND (COALESCE(${p.vol}, search_volume) IS DISTINCT FROM search_volume OR COALESCE(${p.interestId}, interest_id) IS DISTINCT FROM interest_id
               OR COALESCE(${p.ideaUrl}, idea_url) IS DISTINCT FROM idea_url OR has_taxonomy IS DISTINCT FROM TRUE)
@@ -95,7 +89,6 @@ async function syncMappedTaxonomyBatchToDomainTables(sql, mappedItems = [], { wo
   const kwRows = sorted.map((p) => ({ slug: p.slug, search_volume: p.vol, interest_id: p.interestId, seo_breadcrumbs: p.chain.length > 0 ? p.chain : null }));
   const expRows = sorted.map((p) => ({ slug: p.slug, search_volume: p.vol, interest_id: p.interestId, idea_url: p.ideaUrl, workspace_id: p.wid }));
   const [kwNoAmpSql, kwAmpSql] = [interestSlugNoAmpPgExprSql(sql, 'tk.keyword'), interestSlugPgExprSql(sql, 'tk.keyword')];
-  const [expNoAmpSql, expAmpSql] = [interestSlugNoAmpPgExprSql(sql, 'ke.expanded_term'), interestSlugPgExprSql(sql, 'ke.expanded_term')];
   const [kwRes, expRes] = await Promise.all([
     sql`WITH incoming AS (
           SELECT slug, search_volume, interest_id, seo_breadcrumbs
@@ -120,22 +113,15 @@ async function syncMappedTaxonomyBatchToDomainTables(sql, mappedItems = [], { wo
     sql`WITH incoming AS (
           SELECT slug, search_volume, interest_id, idea_url, workspace_id
           FROM jsonb_to_recordset(${jsonbParam(sql, expRows)}) AS r(slug text, search_volume bigint, interest_id text, idea_url text, workspace_id integer)
-        ), matched AS (
-          SELECT ke.id, inc.search_volume, inc.interest_id, inc.idea_url FROM incoming inc
-          JOIN keyword_expansions ke ON POSITION('&' IN COALESCE(ke.expanded_term, '')) = 0 AND ${expNoAmpSql} = inc.slug
-            AND (inc.workspace_id IS NULL OR ke.workspace_id = inc.workspace_id)
-          UNION ALL
-          SELECT ke.id, inc.search_volume, inc.interest_id, inc.idea_url FROM incoming inc
-          JOIN keyword_expansions ke ON POSITION('&' IN COALESCE(ke.expanded_term, '')) > 0 AND ${expAmpSql} = inc.slug
-            AND (inc.workspace_id IS NULL OR ke.workspace_id = inc.workspace_id)
         )
         UPDATE keyword_expansions ke
-        SET search_volume = COALESCE(m.search_volume, ke.search_volume), interest_id = COALESCE(m.interest_id, ke.interest_id),
-            idea_url = COALESCE(m.idea_url, ke.idea_url), has_taxonomy = TRUE, updated_at = NOW()
-        FROM matched m
-        WHERE ke.id = m.id
-          AND (COALESCE(m.search_volume, ke.search_volume) IS DISTINCT FROM ke.search_volume OR COALESCE(m.interest_id, ke.interest_id) IS DISTINCT FROM ke.interest_id
-            OR COALESCE(m.idea_url, ke.idea_url) IS DISTINCT FROM ke.idea_url OR ke.has_taxonomy IS DISTINCT FROM TRUE)
+        SET search_volume = COALESCE(inc.search_volume, ke.search_volume), interest_id = COALESCE(inc.interest_id, ke.interest_id),
+            idea_url = COALESCE(inc.idea_url, ke.idea_url), has_taxonomy = TRUE, updated_at = NOW()
+        FROM incoming inc
+        WHERE ke.interest_slug = inc.slug
+          AND (inc.workspace_id IS NULL OR ke.workspace_id = inc.workspace_id)
+          AND (COALESCE(inc.search_volume, ke.search_volume) IS DISTINCT FROM ke.search_volume OR COALESCE(inc.interest_id, ke.interest_id) IS DISTINCT FROM ke.interest_id
+            OR COALESCE(inc.idea_url, ke.idea_url) IS DISTINCT FROM ke.idea_url OR ke.has_taxonomy IS DISTINCT FROM TRUE)
         RETURNING ke.id;`
   ]);
   return { keywordsUpdated: Array.isArray(kwRes) ? kwRes.length : 0, expansionsUpdated: Array.isArray(expRes) ? expRes.length : 0 };
@@ -152,106 +138,6 @@ export async function flushDomainSyncItems(writeSql, mappedItems, { batchSize, w
     expansionsSynced += Number(synced?.expansionsUpdated || 0);
   }
   return { keywordsSynced, expansionsSynced };
-}
-
-async function finalizeClusterSyncScope(sql, { clusterScope, resolvedEntries = [], touchedSlugs = [], effCountry, rateLimited = false } = {}) {
-  const cid = clusterScope.clusterId;
-  const wid = clusterScope.workspaceId;
-  let clusterKeywordsSynced = 0;
-  if (resolvedEntries.length > 0) {
-    const wt = await persistTermKnowledgeWriteThrough(sql, resolvedEntries, { country: effCountry, workspaceId: wid, clusterId: cid });
-    clusterKeywordsSynced = Number(wt.clusterKeywordsUpdated || 0);
-  }
-  const nowIso = new Date().toISOString();
-  const touchedArr = Array.from(new Set((Array.isArray(touchedSlugs) ? touchedSlugs : []).map((s) => String(s || '').trim()).filter(Boolean))).sort();
-  const touchedChunks = [];
-  for (let i = 0; i < touchedArr.length; i += CLUSTER_SYNC_BATCH_SIZE) touchedChunks.push(touchedArr.slice(i, i + CLUSTER_SYNC_BATCH_SIZE));
-  if (touchedChunks.length === 0) touchedChunks.push([]);
-  const updatedByKey = new Map();
-  for (let idx = 0; idx < touchedChunks.length; idx++) {
-    const slugChunk = touchedChunks[idx];
-    const isFinalPass = idx === touchedChunks.length - 1;
-    const matchPredSql = isFinalPass
-      ? sql`((${slugChunk.length > 0}::boolean AND nck.slug = ANY(${slugChunk}::text[])) OR nck.volume_error = TRUE
-          OR COALESCE((nck.metadata->>'volume_enriched')::boolean, FALSE) = FALSE
-          OR nck.interest_id IS DISTINCT FROM (CASE WHEN pit.mapped = TRUE AND pit.interest_id ~ '^[1-9][0-9]*$' THEN pit.interest_id ELSE NULL END)
-          OR COALESCE((nck.metadata->>'has_taxonomy')::boolean, FALSE) IS DISTINCT FROM (pit.mapped = TRUE AND pit.interest_id ~ '^[1-9][0-9]*$'))`
-      : sql`(nck.slug = ANY(${slugChunk}::text[]))`;
-    const batchRows = await sql`
-      UPDATE newborn_cluster_keywords nck
-      SET interest_id = CASE WHEN pit.mapped = TRUE AND pit.interest_id ~ '^[1-9][0-9]*$' THEN pit.interest_id ELSE NULL END,
-          idea_url = CASE WHEN pit.mapped = TRUE AND pit.interest_id ~ '^[1-9][0-9]*$' THEN COALESCE(pit.canonical_url, nck.idea_url) ELSE NULL END,
-          volume_error = FALSE, volume_error_reason = NULL,
-          metadata = (CASE WHEN pit.mapped = TRUE AND pit.interest_id ~ '^[1-9][0-9]*$' THEN COALESCE(nck.metadata, '{}'::jsonb) ELSE (COALESCE(nck.metadata, '{}'::jsonb) - 'volume') END)
-            || jsonb_build_object('volume_enriched', TRUE, 'has_taxonomy', (pit.mapped = TRUE AND pit.interest_id ~ '^[1-9][0-9]*$'),
-              'last_enriched_at', to_char(COALESCE(pit.updated_at, NOW()) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
-            || CASE WHEN pit.mapped = TRUE AND pit.interest_id ~ '^[1-9][0-9]*$' AND pit.search_volume IS NOT NULL AND pit.search_volume > 0
-                    THEN jsonb_build_object('volume', pit.search_volume) ELSE '{}'::jsonb END,
-          updated_at = NOW()
-      FROM pinterest_interest_taxonomy pit
-      WHERE nck.cluster_id = ${cid}::bigint AND nck.workspace_id = ${wid}::int AND pit.country = ${effCountry} AND pit.slug = nck.slug AND ${matchPredSql}
-      RETURNING nck.normalized_keyword, nck.interest_id, nck.sources, nck.weekly_change, nck.monthly_change,
-                nck.yearly_change, nck.predicted_90d_growth, nck.predicted_peak_date, nck.sort_score, nck.metadata,
-                CASE WHEN pit.mapped = TRUE AND pit.interest_id ~ '^[1-9][0-9]*$' THEN pit.search_volume ELSE NULL END AS pit_search_volume;`;
-    for (const row of (Array.isArray(batchRows) ? batchRows : [])) {
-      const nk = normalizeClusterTerm(row?.normalized_keyword);
-      if (nk) updatedByKey.set(nk, row);
-    }
-  }
-  const scoreUpdates = [];
-  for (const [nk, row] of updatedByKey.entries()) {
-    const meta = parseJsonObject(row.metadata, { fallback: {} });
-    const nextScore = computeClusterKeywordScore({
-      volume: row.pit_search_volume ?? meta.volume ?? null,
-      weekly_change: row.weekly_change, monthly_change: row.monthly_change, yearly_change: row.yearly_change,
-      sources: parseJsonArray(row.sources), interest_id: row.interest_id,
-      has_taxonomy: meta.has_taxonomy === true || Boolean(normalizePinterestInterestId(row.interest_id)),
-      has_prediction: meta.has_prediction, predicted_90d_growth: row.predicted_90d_growth,
-      predicted_peak_date: row.predicted_peak_date, is_predicted_peak_rising: meta.is_predicted_peak_rising === true,
-      metadata: meta
-    });
-    const prevScore = Number(row.sort_score);
-    if (!Number.isFinite(prevScore) || Math.abs(nextScore - prevScore) >= 0.05) {
-      scoreUpdates.push({ normalized_keyword: nk, sort_score: nextScore });
-    }
-  }
-  scoreUpdates.sort((a, b) => (a.normalized_keyword < b.normalized_keyword ? -1 : a.normalized_keyword > b.normalized_keyword ? 1 : 0));
-  for (let i = 0; i < scoreUpdates.length; i += CLUSTER_SYNC_BATCH_SIZE) {
-    const scoreChunk = scoreUpdates.slice(i, i + CLUSTER_SYNC_BATCH_SIZE);
-    await sql`
-      WITH incoming AS (
-        SELECT r.normalized_keyword, r.sort_score
-        FROM jsonb_to_recordset(${jsonbParam(sql, scoreChunk)}) AS r(normalized_keyword text, sort_score double precision)
-      )
-      UPDATE newborn_cluster_keywords nck
-      SET sort_score = inc.sort_score, updated_at = NOW()
-      FROM incoming inc
-      WHERE nck.cluster_id = ${cid}::bigint AND nck.workspace_id = ${wid}::int AND nck.normalized_keyword = inc.normalized_keyword;`;
-  }
-
-  const [clusterRows, counts, seedRows] = await Promise.all([
-    sql`SELECT id, workspace_id, seed_keyword, idea_page, metadata FROM newborn_keyword_clusters WHERE id = ${cid}::bigint AND workspace_id = ${wid}::int LIMIT 1;`,
-    getClusterKeywordCounts(sql, { clusterId: cid, workspaceId: wid, country: effCountry }),
-    clusterScope.seedKeyword
-      ? listClusterKeywordsForWork(sql, { clusterId: cid, workspaceId: wid, country: effCountry, keywordsFilter: [clusterScope.seedKeyword] })
-      : Promise.resolve([])
-  ]);
-  const header = Array.isArray(clusterRows) ? clusterRows[0] : null;
-  if (header) {
-    const seedTerm = normalizeClusterTerm(header.seed_keyword);
-    const seedRow = seedRows.find((r) => normalizeClusterTerm(r.keyword) === seedTerm) || null;
-    const syncedIdea = sanitizeForJsonb(syncSeedIdeaPageFromCanonicalRow(header.idea_page, seedTerm, seedRow));
-    const updatedMeta = sanitizeForJsonb({
-      ...(header.metadata && typeof header.metadata === 'object' ? header.metadata : {}),
-      remaining_unenriched_count: counts.remaining, failed_volume_count: counts.failed,
-      unattempted_volume_count: counts.unattempted, last_batch_rate_limited: Boolean(rateLimited),
-      last_enriched_at: counts.last_enriched_at || nowIso
-    });
-    await sql`UPDATE newborn_keyword_clusters SET idea_page = ${jsonbParam(sql, syncedIdea)}, keyword_count = GREATEST(keyword_count, ${counts.total}),
-        enriched_count = ${counts.enriched}, metadata = ${jsonbParam(sql, updatedMeta)}, updated_at = NOW()
-      WHERE id = ${cid}::bigint AND workspace_id = ${wid}::int;`;
-  }
-  return { clusterKeywordsSynced, counts };
 }
 
 /** Stage-2 finalizer: 1 consolidated set-based domain back-sync + true folder/cluster summary stamping. */
@@ -302,7 +188,10 @@ export async function finalizeTaxonomyHarvest(sql, {
       expansionsSynced = synced.expansionsSynced;
     }
   }
-  keywordsSynced += await reconcileTrackedKeywordsFromTaxonomy(sql, { country: effCountry });
+  keywordsSynced += await reconcileTrackedKeywordsFromTaxonomy(sql, {
+    country: effCountry,
+    ...(uniqueSlugs.length > 0 ? { slugs: uniqueSlugs } : {})
+  });
   for (const cs of clusterScopes) {
     try {
       const cRes = await finalizeClusterSyncScope(sql, {
