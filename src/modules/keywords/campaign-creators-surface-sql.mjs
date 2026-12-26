@@ -159,16 +159,16 @@ function buildWorkspaceActiveDiscoveryPinTuplesSql(sql, {
 
   const folderedSerpSql = sql`
     SELECT kfi.workspace_id, kfi.folder_id, ksp.pin_id
-    FROM _foldered_kw kfi
+    FROM keyword_folder_items kfi
     JOIN keyword_serp_positions ksp
       ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id AND ksp.is_displaced = FALSE
-    WHERE ${notIgnoredSql} ${kfiActiveSql}
+    WHERE ${notIgnoredSql} ${kfiActiveSql} ${widCond('kfi.workspace_id')} ${fidCond('kfi.folder_id')} ${widCond('ksp.workspace_id')}
     UNION ALL
     SELECT kfi.workspace_id, kfi.folder_id, ksp.pin_id
-    FROM _foldered_kw kfi
+    FROM keyword_folder_items kfi
     JOIN keyword_serp_positions ksp
       ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id AND ksp.is_displaced = TRUE
-    WHERE ${notIgnoredSql} ${kfiActiveSql}
+    WHERE ${notIgnoredSql} ${kfiActiveSql} ${widCond('kfi.workspace_id')} ${fidCond('kfi.folder_id')} ${widCond('ksp.workspace_id')}
       AND ${notDism('kfi.workspace_id', 'kfi.folder_id', 'ksp.pin_id')}`;
 
   const unfolderedSerpSql = fid === null
@@ -177,12 +177,12 @@ function buildWorkspaceActiveDiscoveryPinTuplesSql(sql, {
         SELECT uwk.workspace_id, NULL::int AS folder_id, ksp.pin_id
         FROM _unfoldered_wk uwk
         JOIN keyword_serp_positions ksp ON ksp.workspace_id = uwk.workspace_id AND ksp.keyword_id = uwk.keyword_id AND ksp.is_displaced = FALSE
-        WHERE ${notIgnoredSql}
+        WHERE ${notIgnoredSql} ${widCond('ksp.workspace_id')}
         UNION ALL
         SELECT uwk.workspace_id, NULL::int AS folder_id, ksp.pin_id
         FROM _unfoldered_wk uwk
         JOIN keyword_serp_positions ksp ON ksp.workspace_id = uwk.workspace_id AND ksp.keyword_id = uwk.keyword_id AND ksp.is_displaced = TRUE
-        WHERE ${notIgnoredSql}`
+        WHERE ${notIgnoredSql} ${widCond('ksp.workspace_id')}`
     : sql``;
 
   const trackedSql = sql`

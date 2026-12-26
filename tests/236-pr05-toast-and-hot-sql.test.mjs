@@ -205,9 +205,17 @@ describe('236.3 A3 Anti-Join Fix (Hoisted MATERIALIZED CTEs & Split is_displaced
       assert.equal(/ksp\.is_displaced\s+IN\s*\(\s*FALSE\s*,\s*TRUE\s*\)/i.test(q), false, `${tag}: must split unfoldered SERP is_displaced`);
       assert.match(
         q,
-        /FROM\s+_foldered_kw\s+kfi\s+JOIN\s+keyword_serp_positions\s+ksp\s+ON\s+ksp\.workspace_id\s*=\s*kfi\.workspace_id\s+AND\s+ksp\.keyword_id\s*=\s*kfi\.keyword_id\s+AND\s+ksp\.is_displaced\s*=\s*FALSE[\s\S]*UNION\s+ALL[\s\S]*FROM\s+_foldered_kw\s+kfi\s+JOIN\s+keyword_serp_positions\s+ksp\s+ON\s+ksp\.workspace_id\s*=\s*kfi\.workspace_id\s+AND\s+ksp\.keyword_id\s*=\s*kfi\.keyword_id\s+AND\s+ksp\.is_displaced\s*=\s*TRUE[\s\S]*FROM\s+ws_dismissed_kw_pins\s+cdp/i,
-        `${tag}: foldered SERP must split FALSE UNION ALL TRUE against _foldered_kw & ws_dismissed_kw_pins`
+        /FROM\s+keyword_folder_items\s+kfi\s+JOIN\s+keyword_serp_positions\s+ksp\s+ON\s+ksp\.workspace_id\s*=\s*kfi\.workspace_id\s+AND\s+ksp\.keyword_id\s*=\s*kfi\.keyword_id\s+AND\s+ksp\.is_displaced\s*=\s*FALSE[\s\S]*UNION\s+ALL[\s\S]*FROM\s+keyword_folder_items\s+kfi\s+JOIN\s+keyword_serp_positions\s+ksp\s+ON\s+ksp\.workspace_id\s*=\s*kfi\.workspace_id\s+AND\s+ksp\.keyword_id\s*=\s*kfi\.keyword_id\s+AND\s+ksp\.is_displaced\s*=\s*TRUE[\s\S]*FROM\s+ws_dismissed_kw_pins\s+cdp/i,
+        `${tag}: foldered SERP must query keyword_folder_items directly and split FALSE UNION ALL TRUE against ws_dismissed_kw_pins`
       );
+      if (opts.workspaceId !== null) {
+        const expectedPushdowns = opts.folderId === null ? 4 : 2;
+        assert.equal(
+          (q.match(/AND\s+ksp\.workspace_id\s*=\s*\$\d+/gi) || []).length,
+          expectedPushdowns,
+          `${tag}: must push explicit ksp.workspace_id = $N onto every SERP branch for idx_ksp_ws_kw_displaced_cov`
+        );
+      }
     }
   });
 });
