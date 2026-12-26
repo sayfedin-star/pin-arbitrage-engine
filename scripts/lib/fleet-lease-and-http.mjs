@@ -7,12 +7,13 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { PINTEREST_ORIGINS } from '../../src/lib/pinterest-hosts.mjs';
 
 const DEFAULT_ORIGIN_POOL_LIMITS = Object.freeze({
-  'https://widgets.pinterest.com': 8,
-  'https://www.pinterest.com': 12,
-  'https://trends.pinterest.com': 4,
-  'https://api.pinterest.com': 4
+  [PINTEREST_ORIGINS.WIDGETS]: 8,
+  [PINTEREST_ORIGINS.WWW]: 12,
+  [PINTEREST_ORIGINS.TRENDS]: 4,
+  [PINTEREST_ORIGINS.API]: 4
 });
 
 function normalizeOriginKey(urlOrOrigin) {

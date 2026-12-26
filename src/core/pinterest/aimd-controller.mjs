@@ -5,10 +5,12 @@
  * Concurrency Controller for Pinterest Origins (abortable queue, zero L3/L4 imports).
  */
 
+import { PINTEREST_HOSTS, resolveCanonicalPinterestHost } from '../../lib/pinterest-hosts.mjs';
 import { sleepAbortable } from '../../utils.mjs';
 
-const DEFAULT_HOST = 'www.pinterest.com';
-const WIDGETS_HOST = 'widgets.pinterest.com';
+const DEFAULT_HOST = PINTEREST_HOSTS.WWW;
+const WIDGETS_HOST = PINTEREST_HOSTS.WIDGETS;
+const WWW_AUTH_HOST = PINTEREST_HOSTS.WWW_AUTH;
 const HEALTHY_WINDOW_SIZE = 20;
 const P95_LATENCY_CEILING_MS = 1500;
 const AUTH_WWW_JITTER_MIN_MS = 150;
@@ -22,25 +24,11 @@ const WIDGETS_P95_STEPDOWN_MS = 1000;
 const WIDGETS_P95_RECOVER_MS = 800;
 
 const DEFAULT_HOST_PROFILES = Object.freeze({
-  'widgets.pinterest.com': Object.freeze({ start: 2, min: 1, max: 2 }),
-  'www.pinterest.com': Object.freeze({ start: 4, min: 1, max: 8 }),
-  www_auth: Object.freeze({ start: 1, min: 1, max: 1 }),
-  'trends.pinterest.com': Object.freeze({ start: 2, min: 1, max: 4 }),
-  'api.pinterest.com': Object.freeze({ start: 2, min: 1, max: 4 })
-});
-
-const HOST_ALIASES = Object.freeze({
-  pidgets: 'widgets.pinterest.com',
-  widgets: 'widgets.pinterest.com',
-  'widgets.pinterest.com': 'widgets.pinterest.com',
-  www: 'www.pinterest.com',
-  'www.pinterest.com': 'www.pinterest.com',
-  'pinterest.com': 'www.pinterest.com',
-  www_auth: 'www_auth',
-  trends: 'trends.pinterest.com',
-  'trends.pinterest.com': 'trends.pinterest.com',
-  api: 'api.pinterest.com',
-  'api.pinterest.com': 'api.pinterest.com'
+  [WIDGETS_HOST]: Object.freeze({ start: 2, min: 1, max: 2 }),
+  [DEFAULT_HOST]: Object.freeze({ start: 4, min: 1, max: 8 }),
+  [WWW_AUTH_HOST]: Object.freeze({ start: 1, min: 1, max: 1 }),
+  [PINTEREST_HOSTS.TRENDS]: Object.freeze({ start: 2, min: 1, max: 4 }),
+  [PINTEREST_HOSTS.API]: Object.freeze({ start: 2, min: 1, max: 4 })
 });
 
 function computeP95(samples) {
@@ -125,24 +113,7 @@ class AimdConcurrencyController {
   }
 
   resolveHost(urlOrHost) {
-    if (!urlOrHost || typeof urlOrHost !== 'string') return DEFAULT_HOST;
-    const raw = urlOrHost.trim().toLowerCase();
-    if (!raw) return DEFAULT_HOST;
-    if (HOST_ALIASES[raw]) return HOST_ALIASES[raw];
-
-    let hostname = raw;
-    try {
-      const parsed = new URL(raw.includes('://') ? raw : `https://${raw}`);
-      hostname = parsed.hostname.toLowerCase();
-    } catch (_) {
-      hostname = raw.split('/')[0].split(':')[0];
-    }
-
-    if (HOST_ALIASES[hostname]) return HOST_ALIASES[hostname];
-    if (hostname.startsWith('widgets.')) return 'widgets.pinterest.com';
-    if (hostname.startsWith('trends.')) return 'trends.pinterest.com';
-    if (hostname.startsWith('api.')) return 'api.pinterest.com';
-    return DEFAULT_HOST;
+    return resolveCanonicalPinterestHost(urlOrHost);
   }
 
   _getState(urlOrHost) {
@@ -241,7 +212,7 @@ class AimdConcurrencyController {
     // isolated HTTP 403 on the public-widget Pidgets host (`widgets.pinterest.com`) signals a
     // private/widget-restricted resource and MUST NOT throttle public-widget concurrency.
     if (code === 401 || code === 412 || code === 404) return state.limit;
-    if (code === 403 && state.host === 'widgets.pinterest.com') return state.limit;
+    if (code === 403 && state.host === WIDGETS_HOST) return state.limit;
 
     const isThrottle = Boolean(
       code === 429 || code === 503 || code === 403 ||
@@ -315,12 +286,12 @@ class AimdConcurrencyController {
 
   resolveAimdLane(urlOrHost, isAuthCookie = false) {
     const host = this.resolveHost(urlOrHost);
-    return (isAuthCookie && host === DEFAULT_HOST) ? 'www_auth' : host;
+    return (isAuthCookie && host === DEFAULT_HOST) ? WWW_AUTH_HOST : host;
   }
 
   getHostPacingRangeMs(urlOrHost) {
     const host = this.resolveHost(urlOrHost);
-    if (host === 'www_auth') {
+    if (host === WWW_AUTH_HOST) {
       return { minMs: AUTH_WWW_JITTER_MIN_MS, maxMs: AUTH_WWW_JITTER_MAX_MS };
     }
     if (host === WIDGETS_HOST) {
@@ -382,8 +353,8 @@ class AimdConcurrencyController {
   }
 
   async paceAuthRequest(laneOrUrl, opts = {}) {
-    if (this.resolveHost(laneOrUrl) !== 'www_auth') return 0;
-    return this.paceHostRequest('www_auth', opts);
+    if (this.resolveHost(laneOrUrl) !== WWW_AUTH_HOST) return 0;
+    return this.paceHostRequest(WWW_AUTH_HOST, opts);
   }
 
   reset(urlOrHost = null) {

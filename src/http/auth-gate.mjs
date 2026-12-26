@@ -107,23 +107,12 @@ export function isBrowserSessionRequest(request) {
   return BROWSER_SESSION_COOKIE_RE.test(rawCookieHeader);
 }
 
-function readSecretField(env, keys, allowProcessFallback) {
-  const hasObj = Boolean(env && typeof env === 'object');
-  let sawExplicitKey = false;
-  if (hasObj) {
-    for (const k of keys) {
-      if (Object.prototype.hasOwnProperty.call(env, k)) {
-        sawExplicitKey = true;
-        const val = String(env[k] ?? '').trim();
-        if (val) return val;
-      }
-    }
+function readSecretField(env, key, allowProcessFallback) {
+  if (env && typeof env === 'object' && Object.prototype.hasOwnProperty.call(env, key)) {
+    return String(env[key] ?? '').trim();
   }
-  if (!sawExplicitKey && allowProcessFallback && typeof process !== 'undefined' && process.env) {
-    for (const k of keys) {
-      const val = String(process.env[k] ?? '').trim();
-      if (val) return val;
-    }
+  if (allowProcessFallback && typeof process !== 'undefined' && process.env) {
+    return String(process.env[key] ?? '').trim();
   }
   return '';
 }
@@ -131,14 +120,10 @@ function readSecretField(env, keys, allowProcessFallback) {
 export function inspectAuthConfig(env = {}) {
   const envMode = resolveRuntimeEnvMode(env);
   const allowProc = !envMode.isExplicitNonProd;
-  const primaryApiKey = readSecretField(
-    env,
-    ['API_SECRET_KEY', 'ADMIN_KEY', 'INTERNAL_INGEST_KEY', 'PIN_ARBITRAGE_SECRET'],
-    allowProc
-  );
-  const prevApiKey = readSecretField(env, ['API_SECRET_KEY_PREV'], allowProc);
-  const shieldPin = readSecretField(env, ['SHIELD_PIN'], allowProc);
-  const sessionHmacSecret = readSecretField(env, ['SESSION_HMAC_SECRET'], allowProc);
+  const primaryApiKey = readSecretField(env, 'API_SECRET_KEY', allowProc);
+  const prevApiKey = readSecretField(env, 'API_SECRET_KEY_PREV', allowProc);
+  const shieldPin = readSecretField(env, 'SHIELD_PIN', allowProc);
+  const sessionHmacSecret = readSecretField(env, 'SESSION_HMAC_SECRET', allowProc);
 
   const keyEqualsPin = Boolean(
     (primaryApiKey && shieldPin && timingSafeEqualStr(primaryApiKey, shieldPin)) ||
@@ -323,8 +308,13 @@ function parseCfVisitorScheme(rawHeader) {
   }
 }
 
-function resolveTrustedCsrfRequestProto(request, env = {}) {
-  if (request?.protocol === 'https') return 'https:';
+function resolveTrustedRequestProto(request, env = {}) {
+  const rawProto = String(request?.protocol || '').trim().toLowerCase();
+  if (rawProto === 'https' || rawProto === 'https:') return 'https:';
+  const rawUrl = (typeof request?.fullUrl === 'string' && request.fullUrl)
+    ? request.fullUrl
+    : (typeof request?.url === 'string' ? request.url : '');
+  if (!rawProto && rawUrl.trim().toLowerCase().startsWith('https://')) return 'https:';
   const rawPeerIp = String(
     request?.raw?.socket?.remoteAddress || request?.socket?.remoteAddress ||
     request?.raw?.connection?.remoteAddress || request?.ip || ''
@@ -341,6 +331,61 @@ function resolveTrustedCsrfRequestProto(request, env = {}) {
   return xfp === 'https' ? 'https:' : 'http:';
 }
 
+export const resolveTrustedRequestProtoForTest = resolveTrustedRequestProto;
+
+export function verifyRequestSameOrigin(request, env = {}) {
+  const secFetchSite = getRequestHeader(request, 'sec-fetch-site').trim().toLowerCase();
+  const originHeader = getRequestHeader(request, 'origin').trim();
+  const hasOrigin = Boolean(originHeader);
+  if (secFetchSite && secFetchSite !== 'same-origin') {
+    return { ok: false, reason: 'Cross-site Sec-Fetch-Site header rejected.', hasOrigin, secFetchSite, reqProto: '' };
+  }
+  if (!hasOrigin) {
+    return { ok: true, reason: null, hasOrigin: false, secFetchSite, reqProto: '' };
+  }
+
+  let parsedOrigin;
+  try { parsedOrigin = new URL(originHeader); } catch (_) {
+    return { ok: false, reason: 'Malformed Origin header.', hasOrigin: true, secFetchSite, reqProto: '' };
+  }
+  if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
+    return { ok: false, reason: 'Invalid Origin scheme.', hasOrigin: true, secFetchSite, reqProto: '' };
+  }
+
+  const originHost = parsedOrigin.host.toLowerCase();
+  const originFull = parsedOrigin.origin.toLowerCase();
+  const rawHostHeader = getRequestHeader(request, 'host').trim();
+  const reqProto = resolveTrustedRequestProto(request, env);
+  const fallbackAuthority = request?.fullUrl
+    ? extractAuthorityFromUrl(request.fullUrl)
+    : (request?.url ? extractAuthorityFromUrl(request.url) : '');
+  const candidateHost = rawHostHeader || fallbackAuthority;
+  let normalizedReqHost = '';
+  if (candidateHost) {
+    const hostCheck = sanitizeRequestHost(candidateHost);
+    if (!hostCheck.valid) {
+      return { ok: false, reason: 'Malformed Host header.', hasOrigin: true, secFetchSite, reqProto };
+    }
+    normalizedReqHost = normalizeHostDefaultPort(hostCheck.host, reqProto);
+  }
+
+  const allowedOrigins = String(env?.ALLOWED_ORIGINS || '')
+    .split(',').map((s) => s.trim().toLowerCase()).filter((s) => Boolean(s) && s !== '*');
+  const isAllowedOrigin = allowedOrigins.includes(originFull);
+  if (reqProto === 'https:' && parsedOrigin.protocol === 'http:' && !isAllowedOrigin) {
+    return { ok: false, reason: 'Origin scheme downgrade rejected.', hasOrigin: true, secFetchSite, reqProto };
+  }
+
+  const hostMatches = Boolean(normalizedReqHost) && (
+    originHost === normalizedReqHost ||
+    (Boolean(rawHostHeader) && originHost === rawHostHeader.toLowerCase())
+  );
+  if (!hostMatches && !isAllowedOrigin) {
+    return { ok: false, reason: 'Origin mismatch rejected.', hasOrigin: true, secFetchSite, reqProto };
+  }
+  return { ok: true, reason: null, hasOrigin: true, secFetchSite, reqProto };
+}
+
 export function verifyCookieCsrf(request, env = {}) {
   const expectedToken = String(request?.csrfToken || verifySessionCookie(request, env).csrfToken || '').trim();
   if (!expectedToken) return csrfFail('Missing session CSRF context.');
@@ -350,40 +395,8 @@ export function verifyCookieCsrf(request, env = {}) {
     return csrfFail('Missing or invalid x-csrf-token header.');
   }
 
-  const secFetchSite = getRequestHeader(request, 'sec-fetch-site').trim().toLowerCase();
-  if (secFetchSite && secFetchSite !== 'same-origin') return csrfFail('Cross-site Sec-Fetch-Site header rejected.');
-
-  const originHeader = getRequestHeader(request, 'origin').trim();
-  if (originHeader) {
-    let parsedOrigin;
-    try { parsedOrigin = new URL(originHeader); } catch (_) { return csrfFail('Malformed Origin header.'); }
-    if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') return csrfFail('Invalid Origin scheme.');
-
-    const originHost = parsedOrigin.host.toLowerCase();
-    const originFull = parsedOrigin.origin.toLowerCase();
-    const rawHostHeader = getRequestHeader(request, 'host').trim();
-    const reqProto = resolveTrustedCsrfRequestProto(request, env);
-    const candidateHost = rawHostHeader || (request?.fullUrl ? extractAuthorityFromUrl(request.fullUrl) : '');
-    let normalizedReqHost = '';
-    if (candidateHost) {
-      const hostCheck = sanitizeRequestHost(candidateHost);
-      if (!hostCheck.valid) return csrfFail('Malformed Host header.');
-      normalizedReqHost = normalizeHostDefaultPort(hostCheck.host, reqProto);
-    }
-
-    const allowedOrigins = String(env?.ALLOWED_ORIGINS || '')
-      .split(',').map((s) => s.trim().toLowerCase()).filter((s) => Boolean(s) && s !== '*');
-    const isAllowedOrigin = allowedOrigins.includes(originFull);
-    if (reqProto === 'https:' && parsedOrigin.protocol === 'http:' && !isAllowedOrigin) {
-      return csrfFail('Origin scheme downgrade rejected.');
-    }
-
-    const hostMatches = Boolean(normalizedReqHost) && (
-      originHost === normalizedReqHost ||
-      (Boolean(rawHostHeader) && originHost === rawHostHeader.toLowerCase())
-    );
-    if (!hostMatches && !isAllowedOrigin) return csrfFail('Origin mismatch rejected.');
-  }
+  const sameOrigin = verifyRequestSameOrigin(request, env);
+  if (!sameOrigin.ok) return csrfFail(sameOrigin.reason);
 
   return { ok: true, status: 200, error: null, reason: null };
 }

@@ -16,6 +16,7 @@ import {
   CircuitBreakerOpenError,
   globalPidgetsCircuitBreaker
 } from '../../core/pinterest/index.mjs';
+import { buildPidgetsPinsInfoUrl } from '../../core/pinterest/urls.mjs';
 import {
   extractRetryAfterHeader,
   isPinterestRateLimitedHeader,
@@ -85,7 +86,7 @@ export async function pretriageCandidatesWithPidgets(
       }
 
       const requestedSliceSet = new Set(slice);
-      const url = `https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids=${slice.join(',')}`;
+      const url = buildPidgetsPinsInfoUrl(slice);
       let res;
       try {
         res = await router.requestJson(url, { endpointKey: 'pidgets', referer: 'https://www.pinterest.com/', signal });

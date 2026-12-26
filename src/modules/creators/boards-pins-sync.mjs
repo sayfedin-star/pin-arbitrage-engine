@@ -6,6 +6,7 @@
  */
 
 import { Semaphore } from '../../utils.mjs';
+import { isPidgetsHostAlias } from '../../lib/pinterest-hosts.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import {
   fetchBoardFeedResource,
@@ -339,7 +340,7 @@ export async function syncAllCompetitorBoardPins(
         truncatedByBudget = true; stoppedReason = 'circuit_breaker_open'; abortFanout = true;
       } else if (isRateLimitOrForbidden(err?.status, err?.message) || err?.rate_limited === true) {
         const rawHost = String(err?.host || 'www').trim().toLowerCase() || 'www';
-        const isPidgetsHost = rawHost === 'pidgets' || rawHost === 'widgets' || rawHost === 'widgets.pinterest.com';
+        const isPidgetsHost = isPidgetsHostAlias(rawHost);
         const isIsolatedPidgets403 = isPidgetsHost && !isPidgetsRateLimited(err?.status, err?.message, err?.rate_limited);
         if (!isIsolatedPidgets403) {
           await tripBreakerSafe(env, `Board sync exception (@${cleanUsername}): ${safeMsg}`, 900, isPidgetsHost ? 'pidgets' : rawHost, 'syncAllCompetitorBoardPins');

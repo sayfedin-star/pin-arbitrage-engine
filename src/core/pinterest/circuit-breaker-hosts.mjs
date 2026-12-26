@@ -9,12 +9,19 @@
 import {
   CircuitBreakerOpenError,
   createPinterestAuthCircuitBreaker,
+  getPinterestCircuitBreaker,
   globalPinterestCircuitBreaker,
   globalPinterestAuthCircuitBreaker,
   globalPidgetsCircuitBreaker,
   globalTrendsCircuitBreaker,
   globalPinterestApiCircuitBreaker
 } from '../../lib/circuit-breaker.mjs';
+import {
+  PINTEREST_HOSTS,
+  isPidgetsHostAlias,
+  resolveCanonicalPinterestHost,
+  resolvePinterestBreakerHostKey
+} from '../../lib/pinterest-hosts.mjs';
 
 export {
   CircuitBreakerOpenError,
@@ -73,20 +80,14 @@ export function checkLocalAuthSlotBlock(authHooks = null, authState = null) {
 function isTrendsTermImagesUrl(url) {
   try {
     const parsed = new URL(String(url || ''));
-    const host = parsed.hostname.toLowerCase();
-    return (host === 'trends.pinterest.com' || host.startsWith('trends.')) && /\/+term_images(?:\/|$)/i.test(parsed.pathname);
+    return resolveCanonicalPinterestHost(parsed.hostname) === PINTEREST_HOSTS.TRENDS && /\/+term_images(?:\/|$)/i.test(parsed.pathname);
   } catch (_) {
     return /^https?:\/\/trends\.pinterest\.com\/+term_images(?:\/|\?|#|$)/i.test(String(url || ''));
   }
 }
 
 function isPidgetsWidgetHostUrl(url) {
-  try {
-    const host = new URL(String(url || '')).hostname.toLowerCase();
-    return host === 'widgets.pinterest.com' || host.startsWith('widgets.');
-  } catch (_) {
-    return String(url || '').toLowerCase().includes('widgets.pinterest.com');
-  }
+  return isPidgetsHostAlias(String(url || ''));
 }
 
 export function isBreakerExemptResponse(url, status, zone = 'ZERO_COOKIE') {
@@ -112,16 +113,39 @@ export function isTimeoutError(err) {
  * (`www`, `www_auth`, `pidgets`, `trends`, `api`).
  */
 export function resolvePinterestCircuitBreaker(url, { isAuth = false } = {}) {
-  try {
-    const hostname = new URL(String(url || '')).hostname.toLowerCase();
-    if (hostname === 'widgets.pinterest.com' || hostname.startsWith('widgets.')) return globalPidgetsCircuitBreaker;
-    if (hostname === 'trends.pinterest.com' || hostname.startsWith('trends.')) return globalTrendsCircuitBreaker;
-    if (hostname === 'api.pinterest.com' || hostname.startsWith('api.')) return globalPinterestApiCircuitBreaker;
-  } catch (_) {
-    const raw = String(url || '').toLowerCase();
-    if (raw.includes('widgets.pinterest.com')) return globalPidgetsCircuitBreaker;
-    if (raw.includes('trends.pinterest.com')) return globalTrendsCircuitBreaker;
-    if (raw.includes('api.pinterest.com')) return globalPinterestApiCircuitBreaker;
-  }
-  return isAuth === true ? globalPinterestAuthCircuitBreaker : globalPinterestCircuitBreaker;
+  return getPinterestCircuitBreaker(resolvePinterestBreakerHostKey(String(url || ''), { isAuth }));
+}
+
+/**
+ * Non-mutating pre-wire gate: returns true when `breaker` is OPEN within cooldown
+ * OR HALF_OPEN with an unexpired probe already in flight (minimal-spy-breaker safe).
+ */
+export function isBreakerBlockedPreWire(breaker) {
+  if (!breaker) return false;
+  if (breaker.isOpen?.()) return true;
+  if (typeof breaker.isHalfOpenProbeInFlight === 'function') return breaker.isHalfOpenProbeInFlight();
+  return Boolean(
+    breaker.state === 'HALF_OPEN' &&
+    breaker.probeInFlight === true &&
+    (Date.now() - Number(breaker.probeStartedAt || 0)) < (Number(breaker.probeTimeoutMs) || 60_000)
+  );
+}
+
+/** Builds a `CircuitBreakerOpenError` enriched with remaining cooldown & trip classification. */
+export function buildBreakerOpenError(breaker) {
+  const remMs = Number(breaker?.getRemainingCooldownMs?.() ?? 0);
+  const retryAfterSeconds = remMs > 0 ? Math.max(1, Math.ceil(remMs / 1000)) : null;
+  const snap = typeof breaker?.getState === 'function' ? breaker.getState() : null;
+  const reason = snap?.lastTripReason ?? breaker?.lastTripReason ?? null;
+  const status = snap?.lastTripStatus ?? breaker?.lastTripStatus ?? null;
+  const isRateLimited = typeof snap?.lastTripIsRateLimit === 'boolean'
+    ? snap.lastTripIsRateLimit
+    : (typeof breaker?.lastTripIsRateLimit === 'boolean' ? breaker.lastTripIsRateLimit : null);
+  return new CircuitBreakerOpenError(undefined, {
+    host: breaker?.host ?? null,
+    ...(retryAfterSeconds !== null ? { retryAfterSeconds } : {}),
+    ...(reason !== null ? { reason } : {}),
+    ...(status !== null ? { status } : {}),
+    ...(isRateLimited !== null ? { isRateLimited } : {})
+  });
 }

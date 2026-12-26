@@ -5,6 +5,8 @@
  * injected into `window.settingsApp()` via `src/ui/settings/settings-cookie-pool.mjs`.
  */
 
+import { getSettingsCookiePoolHelperMembersJs } from './settings-cookie-pool-helpers.mjs';
+
 export function getSettingsCookiePoolClientMembersJs() {
   return `
     cookiePool: [],
@@ -35,22 +37,7 @@ export function getSettingsCookiePoolClientMembersJs() {
       }
     },
 
-    cookieHealthLabel(health) {
-      const h = String(health || '').trim().toLowerCase();
-      if (h === 'valid') return 'Valid (Verified)';
-      if (h === 'untested') return 'Saved — Untested';
-      if (h === 'expired') return 'Expired / Rejected';
-      if (h === 'decrypt_failed') return 'Decrypt Failed';
-      return 'Missing (Guest Mode)';
-    },
-
-    cookieHealthBadgeClass(health) {
-      const h = String(health || '').trim().toLowerCase();
-      if (h === 'valid') return 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400';
-      if (h === 'untested') return 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300';
-      if (h === 'expired' || h === 'decrypt_failed') return 'bg-slate-900 dark:bg-slate-100 border-slate-900 dark:border-slate-100 text-white dark:text-slate-900';
-      return 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400';
-    },
+${getSettingsCookiePoolHelperMembersJs()},
 
     _parseShardCapInput(rawOverride = undefined) {
       const raw = rawOverride !== undefined ? rawOverride : this.shardCapInput;
@@ -176,25 +163,6 @@ export function getSettingsCookiePoolClientMembersJs() {
       const capTxt = 'cap ' + Math.min(20, k * cap) + '/20 concurrent (' + cap + '/cookie)';
       const coolSuffix = cooling > 0 ? (' · ' + cooling + ' cooling excluded') : '';
       return '20 shards split across ' + k + ' healthy cookie' + (k === 1 ? '' : 's') + ' (' + splitTxt + ' · ' + capTxt + coolSuffix + ').';
-    },
-
-    formatCookieAssignedShards(item) {
-      if (!item || item.is_enabled === false) return 'Disabled (0 shards)';
-      if (item.cookie_health === 'expired' || item.cookie_health === 'decrypt_failed') return 'Excluded (0 shards)';
-      if (item.is_cooling_down) return 'Cooling down (0 shards)';
-      const active = this.cookiePoolActiveEligible();
-      const idx = active.findIndex((c) => Number(c.id) === Number(item.id));
-      if (idx === -1 || active.length === 0) return '0 shards';
-      let cnt = 0;
-      for (let i = 0; i < 20; i++) { if (i % active.length === idx) cnt++; }
-      return cnt + ' primary shard' + (cnt === 1 ? '' : 's');
-    },
-
-    formatCookieCooldown(item) {
-      if (!item || !item.is_cooling_down) return '';
-      const sec = Number(item.cooldown_remaining_sec || 0);
-      const until = this.formatZoneACooldownUntil(item.auth_cooldown_until);
-      return sec > 0 ? ('Cooldown ' + sec + 's (until ' + until + ')') : ('Cooldown until ' + until);
     },
 
     async loadCookiePool() {

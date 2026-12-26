@@ -5,6 +5,7 @@
  * and pin.it Shortlink Redirect Resolver.
  */
 
+import { PINTEREST_ORIGINS } from '../../lib/pinterest-hosts.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { registerWorkspaceCache } from '../../lib/cache-registry.mjs';
 import { cancelResponseBody, readBoundedResponseText } from '../../lib/bounded-response.mjs';
@@ -14,6 +15,33 @@ import { getStandardPinterestHeaders, getDefaultDispatcher, pinterestFetch } fro
 const MAX_COUNT_JSON_BYTES = 2 * 1024 * 1024;
 const URL_SAVES_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const SHORTLINK_SLUG_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+
+/** Canonical `widgets.pinterest.com/v3/pidgets/pins/info/` batch endpoint URL builder. */
+export function buildPidgetsPinsInfoUrl(pinIds) {
+  const ids = (Array.isArray(pinIds) ? pinIds : [pinIds])
+    .map((id) => String(id ?? '').trim())
+    .filter(Boolean);
+  return `${PINTEREST_ORIGINS.WIDGETS}/v3/pidgets/pins/info/?pin_ids=${ids.map(encodeURIComponent).join(',')}`;
+}
+
+/** Canonical `widgets.pinterest.com/v3/pidgets/users/:username/pins/` endpoint URL builder. */
+export function buildPidgetsUserPinsUrl(username) {
+  const cleanUser = String(username ?? '').replace(/^@+/, '').trim().toLowerCase();
+  return `${PINTEREST_ORIGINS.WIDGETS}/v3/pidgets/users/${encodeURIComponent(cleanUser)}/pins/`;
+}
+
+/** Canonical `widgets.pinterest.com/v3/pidgets/boards/:username/:slug/pins/` endpoint URL builder. */
+export function buildPidgetsBoardPinsUrl(username, boardSlug) {
+  const cleanUser = String(username ?? '').replace(/^@+/, '').trim().toLowerCase();
+  const cleanSlug = String(boardSlug ?? '').trim();
+  return `${PINTEREST_ORIGINS.WIDGETS}/v3/pidgets/boards/${encodeURIComponent(cleanUser)}/${encodeURIComponent(cleanSlug)}/pins/`;
+}
+
+/** Canonical `widgets.pinterest.com/v3/pidgets/sections/:sectionId/pins/` endpoint URL builder. */
+export function buildPidgetsSectionPinsUrl(sectionId) {
+  const cleanSectionId = String(sectionId ?? '').trim();
+  return `${PINTEREST_ORIGINS.WIDGETS}/v3/pidgets/sections/${encodeURIComponent(cleanSectionId)}/pins/`;
+}
 
 const urlSavesMemoryCache = registerWorkspaceCache(
   'urlSavesMemoryCache',
@@ -99,7 +127,7 @@ export async function fetchUrlGlobalSaves(rawUrl, options = {}) {
 
   const bypassCache = Boolean(options.bypassCache || options.force);
   const executeFetch = async () => {
-    const endpoint = `https://api.pinterest.com/v1/urls/count.json?url=${encodeURIComponent(exactUrl)}`;
+    const endpoint = `${PINTEREST_ORIGINS.API}/v1/urls/count.json?url=${encodeURIComponent(exactUrl)}`;
     const dispatcher = options.dispatcher || getDefaultDispatcher(endpoint);
     const timeoutMs = options.timeoutMs || 8000;
 
@@ -229,7 +257,7 @@ export async function resolvePinterestShortlink(inputUrlOrSlug, options = {}) {
     return { ok: false, pin_id: null, resolved_url: '', slug: '', error: 'invalid_shortlink' };
   }
 
-  const endpoint = `https://api.pinterest.com/url_shortener/${encodeURIComponent(cleanSlug)}/redirect/`;
+  const endpoint = `${PINTEREST_ORIGINS.API}/url_shortener/${encodeURIComponent(cleanSlug)}/redirect/`;
   const dispatcher = options.dispatcher || getDefaultDispatcher(endpoint);
   const timeoutMs = options.timeoutMs || 6000;
 
@@ -255,7 +283,7 @@ export async function resolvePinterestShortlink(inputUrlOrSlug, options = {}) {
         return {
           ok: true,
           pin_id: pinMatch[1],
-          resolved_url: safeResolvedUrl || `https://www.pinterest.com/pin/${pinMatch[1]}/`,
+          resolved_url: safeResolvedUrl || `${PINTEREST_ORIGINS.WWW}/pin/${pinMatch[1]}/`,
           slug: cleanSlug
         };
       }

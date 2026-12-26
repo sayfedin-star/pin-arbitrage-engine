@@ -1,20 +1,22 @@
 /**
  * src/lib/ci-redaction.mjs
  *
- * Pure L0 leaf (zero imports) public-repo commercial secret & niche privacy
- * redaction helpers shared across `src/modules/**` and `scripts/**`.
+ * Pure L0 public-repo commercial secret & niche privacy redaction helpers
+ * shared across `src/modules/**` and `scripts/**`.
  *
  * When `process.env.GITHUB_ACTIONS === 'true'` (or `PAE_CI_REDACT === 'true'`, or `force: true`),
  * plaintext keywords, seed queries, campaign folder names, creator `@handles`, and publisher
  * domains are replaced with opaque numeric IDs, counts, and deterministic redaction tokens.
  */
 
+import { PINTEREST_HOSTS } from './pinterest-hosts.mjs';
+
 const INFRA_HOST_ALLOWLIST = new Set([
-  'pinterest.com',
-  'www.pinterest.com',
-  'widgets.pinterest.com',
-  'api.pinterest.com',
-  'trends.pinterest.com',
+  PINTEREST_HOSTS.ROOT,
+  PINTEREST_HOSTS.WWW,
+  PINTEREST_HOSTS.WIDGETS,
+  PINTEREST_HOSTS.API,
+  PINTEREST_HOSTS.TRENDS,
   'pinimg.com',
   'i.pinimg.com',
   'github.com',

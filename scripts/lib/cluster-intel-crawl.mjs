@@ -112,6 +112,15 @@ function resolveEffectiveShardIndex(explicitIndex, env = process.env) {
   return 0;
 }
 
+function resolveEffectiveShardTotal(explicitTotal, env = process.env) {
+  for (const raw of [explicitTotal, env?.SHARD_TOTAL, env?.WORKER_TOTAL]) {
+    if (raw === null || raw === undefined || raw === '') continue;
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= 1) return n;
+  }
+  return 1;
+}
+
 /**
  * Crawl seed pin candidates graph across up to configured paginated bookmarks
  * using shard-distributed multi-cookie pool failover (`createShardCookiePoolSession`).
@@ -124,6 +133,8 @@ export async function crawlSeed(sql, seed, {
   authState = null,
   poolSessionByWorkspace = null,
   shardIndex = null,
+  shardTotal = null,
+  fleetPacing = undefined,
   fetchImpl = undefined,
   sleepImpl = null,
   allowSleepWhenAllCooling = true,
@@ -154,6 +165,12 @@ export async function crawlSeed(sql, seed, {
   const maxPages = resolveSeedCrawlMaxPages(seed, env?.MAX_PAGES, workspacePinGraphRules);
   const engineMode = await resolveSeedEngineMode(sql, seed, seedWorkspaceId, env, workspacePinGraphRules);
   const effectiveShardIndex = resolveEffectiveShardIndex(shardIndex, env);
+  const effectiveShardTotal = resolveEffectiveShardTotal(shardTotal, env);
+  const resolvedFleetPacing = fleetPacing !== undefined
+    ? (fleetPacing && typeof fleetPacing === 'object' && fleetPacing.activeShards === undefined && effectiveShardTotal > 1
+        ? { ...fleetPacing, activeShards: effectiveShardTotal }
+        : fleetPacing)
+    : { enabled: true, activeShards: effectiveShardTotal, safeRpsPerCookie: 2.0 };
 
   // Phase 1.6 P0-1: `guest_only_discovery` is strictly Discovery-scoped and never strips Vault cookies here.
   let poolSession = (poolSessionByWorkspace instanceof Map) ? (poolSessionByWorkspace.get(seedWorkspaceId) || null) : null;
@@ -165,6 +182,7 @@ export async function crawlSeed(sql, seed, {
       workspaceId: seedWorkspaceId,
       cookies: pool.cookies,
       shardIndex: effectiveShardIndex,
+      ...(resolvedFleetPacing ? { fleetPacing: resolvedFleetPacing } : {}),
       ...(typeof sleepImpl === 'function' ? { sleepImpl } : {})
     });
     if (poolSessionByWorkspace instanceof Map) {
@@ -205,13 +223,23 @@ export async function crawlSeed(sql, seed, {
           slotRef: authState || sel.slot,
           deferGuestFallback: true
         });
-        const slotBlocked = Boolean(slotState?.degraded || (slotState?.cooldownUntilMs || 0) > Date.now());
+        const slotReady = sel.authHooks?.checkLocalSlotReady?.();
+        const slotCooling = Boolean(slotReady?.cooling || Number(slotState?.cooldownUntilMs || 0) > Date.now());
+        const slotBreakerBlocked = Boolean(res?.circuitBreakerOpen || sel.slot?.circuitBreaker?.isOpen?.());
+        const slotUnavailable = Boolean(res?.authCookieUnavailable || slotReady?.blocked);
+        const slotBlocked = Boolean(slotState?.degraded || slotCooling || slotBreakerBlocked || slotUnavailable);
         const missedSeoAuth = (engineMode === 'seo_pure' || engineMode === 'both')
           && slotBlocked
           && poolSession.size > 1
           && !(Array.isArray(res.enginesUsed) && res.enginesUsed.includes('related_pin_feed'));
         const shouldFailover = !signal?.aborted && slotBlocked && (res.totalPagesFetched === 0 || missedSeoAuth);
-        return { failover: shouldFailover, res, slotState };
+        return {
+          failover: shouldFailover,
+          ...(slotBreakerBlocked ? { circuitBreakerOpen: true } : {}),
+          ...(slotUnavailable ? { localAuthBlocked: true } : {}),
+          res,
+          slotState
+        };
       }, { allowSleepWhenAllCooling, signal });
 
       if (failoverOut.ok && failoverOut.result?.res) {

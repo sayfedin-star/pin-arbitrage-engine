@@ -1,19 +1,42 @@
 /**
  * Pinterest HTTP Rate-Limit Circuit Breaker Primitives (src/lib/circuit-breaker.mjs)
  *
- * Layer-0 module (zero imports).
- * Shared circuit breaker class, open error, and www SSOT singleton used by both
- * the Pinterest core client and HTTP middleware without inverted dependencies.
+ * Layer-0 module importing only L0 `pinterest-hosts.mjs`.
+ * Shared circuit breaker class, probe-token fencing, open error, and per-host SSOT singletons
+ * used by both the Pinterest core client and HTTP middleware without inverted dependencies.
  */
+
+import { isPidgetsHostAlias, resolvePinterestBreakerHostKey } from './pinterest-hosts.mjs';
 
 const RETRY_AFTER_MIN_MS = 5_000;
 const RETRY_AFTER_MAX_MS = 180_000;
+const DEFAULT_PROBE_TIMEOUT_MS = 60_000;
 const EPOCH_MS_THRESHOLD = 1_000_000_000_000;
+const HTTP_STATUS_REASON_RE = /\b(?:HTTP\s+)?([45]\d{2})\b/i;
+const NON_RATE_LIMIT_REASON_RE = /\b(?:timeout|timed out|network failure|econnreset|econnrefused|etimedout|und_err_|socket|fetch failed)\b/i;
+
+function classifyTripReason(reason, explicitStatus = null, explicitIsRateLimit = null) {
+  if (typeof explicitIsRateLimit === 'boolean') {
+    const status = (typeof explicitStatus === 'number' && Number.isFinite(explicitStatus) && explicitStatus >= 0)
+      ? Math.trunc(explicitStatus)
+      : (explicitIsRateLimit ? 429 : 503);
+    return { status, isRateLimit: explicitIsRateLimit };
+  }
+  const text = String(reason || '');
+  const statusMatch = text.match(HTTP_STATUS_REASON_RE);
+  if (statusMatch) {
+    const code = Number(statusMatch[1]);
+    if (code >= 500 && code <= 599) return { status: code, isRateLimit: false };
+    if (code === 429 || code === 403) return { status: code, isRateLimit: true };
+  }
+  if (NON_RATE_LIMIT_REASON_RE.test(text)) return { status: 503, isRateLimit: false };
+  return { status: 429, isRateLimit: true };
+}
 
 export class CircuitBreakerOpenError extends Error {
   constructor(
     message = 'Circuit breaker is OPEN: Pinterest requests temporarily paused to absorb rate limiting',
-    { host = null, retryAfterSeconds = null, remainingSeconds = null } = {}
+    { host = null, retryAfterSeconds = null, remainingSeconds = null, reason = null, status = null, isRateLimited = null } = {}
   ) {
     super(message);
     this.name = 'CircuitBreakerOpenError';
@@ -25,6 +48,10 @@ export class CircuitBreakerOpenError extends Error {
     this.retryAfterSeconds = cleanSec;
     this.remainingSeconds = cleanSec;
     this.retryAfter = cleanSec;
+    this.reason = reason ? String(reason) : null;
+    const parsedStatus = (status !== null && status !== undefined && status !== '') ? Number(status) : NaN;
+    this.status = Number.isFinite(parsedStatus) && parsedStatus >= 0 ? Math.trunc(parsedStatus) : null;
+    this.isRateLimited = typeof isRateLimited === 'boolean' ? isRateLimited : null;
   }
 }
 
@@ -45,45 +72,32 @@ class CircuitBreaker {
       ? rawMaxRetryAfter
       : RETRY_AFTER_MAX_MS;
     this.immediateTripOn429 = Boolean(options.immediateTripOn429 === true);
-    this.probeTimeoutMs = Math.max(5_000, Number(options.probeTimeoutMs) || 30_000);
+    this.probeTimeoutMs = Math.max(5_000, Number(options.probeTimeoutMs) || DEFAULT_PROBE_TIMEOUT_MS);
     this.jitterRatio = (options.jitterRatio !== undefined && options.jitterRatio !== null)
       ? Math.max(0, Number(options.jitterRatio) || 0)
       : (isDeterministicTest ? 0 : 0.2);
     this.randomFn = typeof options.randomFn === 'function' ? options.randomFn : Math.random;
     this.nowFn = typeof options.nowFn === 'function' ? options.nowFn : Date.now;
 
-    this.activeCooldownMs = null;
-    this.lastTripReason = null;
-    this.state = 'CLOSED'; // 'CLOSED' | 'OPEN' | 'HALF_OPEN'
-    this.probeInFlight = false;
-    this.probeStartedAt = 0;
-    this.consecutiveFailures = 0;
-    this.consecutiveTrips = 0;
+    this._probeSeq = 0;
     this.lastFailureTime = null;
     this.lastSuccessTime = null;
-    this.openedAt = null;
-    this.openUntil = 0;
     this.totalTrips = 0;
+    this.reset();
   }
 
   _now() { return Number(this.nowFn()); }
-
-  _getEffectiveTimeoutMs() {
-    return (Number.isFinite(this.activeCooldownMs) && this.activeCooldownMs > 0)
-      ? this.activeCooldownMs
-      : this.baseCooldownMs;
-  }
-
-  _getOpenDeadline() {
-    return this.openUntil > 0
-      ? this.openUntil
-      : ((this.openedAt || 0) + this._getEffectiveTimeoutMs());
+  _getEffectiveTimeoutMs() { return (Number.isFinite(this.activeCooldownMs) && this.activeCooldownMs > 0) ? this.activeCooldownMs : this.baseCooldownMs; }
+  _getOpenDeadline() { return this.openUntil > 0 ? this.openUntil : ((this.openedAt || 0) + this._getEffectiveTimeoutMs()); }
+  _isStaleProbeCaller(probeToken) {
+    if (probeToken === undefined) return false;
+    if (this.state === 'HALF_OPEN' && probeToken !== this._activeProbeToken) return true;
+    return probeToken !== null && probeToken !== this._activeProbeToken;
   }
 
   _parseRetryAfterMs(retryAfterHeader, ts) {
     if (retryAfterHeader === null || retryAfterHeader === undefined) return null;
     let rawMs = null;
-
     if (typeof retryAfterHeader === 'number') {
       if (!Number.isFinite(retryAfterHeader) || retryAfterHeader <= 0) return null;
       rawMs = retryAfterHeader * 1000;
@@ -98,43 +112,32 @@ class CircuitBreaker {
         const parsedMs = Date.parse(trimmed);
         if (!Number.isFinite(parsedMs)) return null;
         rawMs = parsedMs - ts;
-        if (!Number.isFinite(rawMs) || rawMs <= 0) return null;
       }
-    } else {
-      return null;
-    }
+    } else return null;
 
     if (!Number.isFinite(rawMs) || rawMs <= 0) return null;
     const capMs = Math.min(this.maxRetryAfterMs, this.maxCooldownMs);
     const minMs = Math.min(RETRY_AFTER_MIN_MS, capMs);
     const clampedMs = Math.min(capMs, Math.max(minMs, Math.round(rawMs)));
-    if (this.jitterRatio > 0) {
-      const factor = this.immediateTripOn429
-        ? (this.randomFn() * this.jitterRatio)
-        : ((this.randomFn() * 2 - 1) * this.jitterRatio);
-      const jittered = Math.round(clampedMs * (1 + factor));
-      return Math.min(this.maxCooldownMs, Math.max(this.immediateTripOn429 ? clampedMs : minMs, jittered));
-    }
-    return clampedMs;
+    if (this.jitterRatio <= 0) return clampedMs;
+    const factor = this.immediateTripOn429 ? (this.randomFn() * this.jitterRatio) : ((this.randomFn() * 2 - 1) * this.jitterRatio);
+    return Math.min(this.maxCooldownMs, Math.max(this.immediateTripOn429 ? clampedMs : minMs, Math.round(clampedMs * (1 + factor))));
   }
 
   trip(reason = 'manual', now = null, retryAfterHeader = null) {
     let ts = this._now();
     let explicitCooldownMs = null;
     let effectiveRetryAfter = retryAfterHeader;
+    let explicitStatus = null;
+    let explicitIsRateLimit = null;
 
     if (now && typeof now === 'object') {
-      if (typeof now.now === 'number' && Number.isFinite(now.now)) {
-        ts = now.now;
-      }
-      if (Number.isFinite(Number(now.cooldownMs)) && Number(now.cooldownMs) > 0) {
-        explicitCooldownMs = Number(now.cooldownMs);
-      }
-      if (effectiveRetryAfter === null || effectiveRetryAfter === undefined) {
-        effectiveRetryAfter = now.retryAfterHeader ?? now.retryAfter ?? null;
-      }
+      if (typeof now.now === 'number' && Number.isFinite(now.now)) ts = now.now;
+      if (Number.isFinite(Number(now.cooldownMs)) && Number(now.cooldownMs) > 0) explicitCooldownMs = Number(now.cooldownMs);
+      if (effectiveRetryAfter === null || effectiveRetryAfter === undefined) effectiveRetryAfter = now.retryAfterHeader ?? now.retryAfter ?? null;
+      if (now.status !== undefined) explicitStatus = now.status;
+      if (typeof now.isRateLimit === 'boolean') explicitIsRateLimit = now.isRateLimit;
     } else if (typeof now === 'number' && Number.isFinite(now)) {
-      // Distinguish legacy trip(reason, cooldownMs) from trip(reason, nowTimestamp, retryAfterHeader)
       if (arguments.length === 2 && now >= 0 && now < EPOCH_MS_THRESHOLD) {
         if (now > 0) explicitCooldownMs = now;
       } else if (now >= EPOCH_MS_THRESHOLD || arguments.length >= 3) {
@@ -155,25 +158,46 @@ class CircuitBreaker {
       nextOpenUntil = Math.min(maxAllowedUntil, Math.max(nextOpenUntil, ts + retryAfterMs));
     }
 
+    const tripMeta = classifyTripReason(reason, explicitStatus, explicitIsRateLimit);
     this.state = 'OPEN';
     this.probeInFlight = false;
     this.probeStartedAt = 0;
+    this._activeProbeToken = null;
     this.openedAt = ts;
     this.lastFailureTime = ts;
     this.openUntil = nextOpenUntil;
     this.activeCooldownMs = Math.max(0, this.openUntil - ts);
     this.lastTripReason = String(reason || 'HTTP 429/403 Rate Limit');
+    this.lastTripStatus = tripMeta.status;
+    this.lastTripIsRateLimit = tripMeta.isRateLimit;
     this.consecutiveTrips += 1;
     this.totalTrips += 1;
   }
 
-  /**
-   * Non-mutating check: returns true iff the breaker is OPEN and still within cooldown.
-   */
+  /** Non-mutating check: returns true iff the breaker is OPEN and still within cooldown. */
   isOpen(now = null) {
     if (this.state !== 'OPEN') return false;
     const ts = (typeof now === 'number' && Number.isFinite(now)) ? now : this._now();
     return ts < this._getOpenDeadline();
+  }
+
+  /** Non-mutating check: returns true iff the breaker is HALF_OPEN with an unexpired probe in flight. */
+  isHalfOpenProbeInFlight(now = null) {
+    if (this.state !== 'HALF_OPEN' || !this.probeInFlight) return false;
+    const ts = (typeof now === 'number' && Number.isFinite(now)) ? now : this._now();
+    return (ts - this.probeStartedAt) < this.probeTimeoutMs;
+  }
+
+  /**
+   * Expires an active OPEN cooldown latch so the next caller enters HALF_OPEN probe state
+   * via `canExecute()` without resetting `consecutiveTrips` or trip escalation history.
+   */
+  allowCooldownProbe(now = null) {
+    if (this.state !== 'OPEN') return false;
+    const ts = (typeof now === 'number' && Number.isFinite(now)) ? now : this._now();
+    this.openUntil = this.openUntil > 0 ? Math.min(this.openUntil, ts) : ts;
+    if (this.openedAt !== null) this.activeCooldownMs = Math.max(0, this.openUntil - this.openedAt);
+    return true;
   }
 
   canExecute(now = null) {
@@ -183,64 +207,64 @@ class CircuitBreaker {
         this.state = 'HALF_OPEN';
         this.probeInFlight = true;
         this.probeStartedAt = ts;
+        this._activeProbeToken = ++this._probeSeq;
         return true;
       }
       return false;
     }
     if (this.state === 'HALF_OPEN') {
-      if (this.probeInFlight && (ts - this.probeStartedAt) < this.probeTimeoutMs) {
-        return false;
-      }
+      if (this.probeInFlight && (ts - this.probeStartedAt) < this.probeTimeoutMs) return false;
       this.probeInFlight = true;
       this.probeStartedAt = ts;
+      this._activeProbeToken = ++this._probeSeq;
       return true;
     }
     return true;
   }
 
-  releaseProbe() {
-    if (this.state === 'HALF_OPEN') {
-      this.probeInFlight = false;
-    }
-    this.probeStartedAt = 0;
+  tryAcquireExecution(now = null) {
+    if (!this.canExecute(now)) return { allowed: false, probeToken: null };
+    return { allowed: true, probeToken: this.state === 'HALF_OPEN' ? this._activeProbeToken : null };
   }
 
-  recordSuccess(now = null) {
+  releaseProbe(probeToken = undefined) {
+    if (probeToken !== undefined && probeToken !== this._activeProbeToken) return false;
+    const wasHalfOpen = this.state === 'HALF_OPEN' && this.probeInFlight;
+    if (this.state === 'HALF_OPEN') this.probeInFlight = false;
+    this.probeStartedAt = 0;
+    this._activeProbeToken = null;
+    return wasHalfOpen;
+  }
+
+  recordSuccess(now = null, probeToken = undefined) {
+    if (this._isStaleProbeCaller(probeToken)) return false;
     const ts = (typeof now === 'number' && Number.isFinite(now)) ? now : this._now();
-    this.consecutiveFailures = 0;
-    this.consecutiveTrips = 0;
-    this.state = 'CLOSED';
-    this.probeInFlight = false;
-    this.probeStartedAt = 0;
-    this.openedAt = null;
-    this.openUntil = 0;
-    this.activeCooldownMs = null;
-    this.lastTripReason = null;
+    this.reset();
     this.lastSuccessTime = ts;
+    return true;
   }
 
-  recordFailure(statusOrReason, now = null, retryAfterHeader = null) {
+  recordFailure(statusOrReason, now = null, retryAfterHeader = null, probeToken = undefined) {
     let ts = this._now();
     let error = null;
     let effectiveRetryAfter = retryAfterHeader;
+    let effectiveProbeToken = probeToken;
 
     if (now instanceof Error) {
       error = now;
     } else if (now && typeof now === 'object') {
-      const hasOptsKey = 'now' in now || 'retryAfterHeader' in now || 'retryAfter' in now || 'error' in now;
+      const hasOptsKey = 'now' in now || 'retryAfterHeader' in now || 'retryAfter' in now || 'error' in now || 'probeToken' in now;
       if (hasOptsKey) {
         if (typeof now.now === 'number' && Number.isFinite(now.now)) ts = now.now;
-        if (effectiveRetryAfter === null || effectiveRetryAfter === undefined) {
-          effectiveRetryAfter = now.retryAfterHeader ?? now.retryAfter ?? null;
-        }
+        if (effectiveRetryAfter === null || effectiveRetryAfter === undefined) effectiveRetryAfter = now.retryAfterHeader ?? now.retryAfter ?? null;
         if (now.error) error = now.error;
-      } else {
-        error = now;
-      }
+        if (effectiveProbeToken === undefined && 'probeToken' in now) effectiveProbeToken = now.probeToken;
+      } else error = now;
     } else if (typeof now === 'number' && Number.isFinite(now)) {
       ts = now;
     }
 
+    if (this._isStaleProbeCaller(effectiveProbeToken)) return;
     this.lastFailureTime = ts;
 
     const isNumericStatus = (
@@ -248,14 +272,10 @@ class CircuitBreaker {
       (typeof statusOrReason === 'string' && /^\d+$/.test(statusOrReason.trim()))
     );
     const numericStatus = isNumericStatus ? Number(statusOrReason) : 0;
+    const isPidgetsHost = isPidgetsHostAlias(this.host);
 
-    const hostLower = String(this.host || '').trim().toLowerCase();
-    const isPidgetsHost = hostLower === 'pidgets' || hostLower === 'widgets' || hostLower === 'widgets.pinterest.com';
-
-    // HTTP 401/412/404 are cookie/missing signals, never IP-ban failures;
-    // isolated HTTP 403 on the public-widget Pidgets host signals a restricted resource, never a host IP ban.
     if (numericStatus === 401 || numericStatus === 412 || numericStatus === 404 || (numericStatus === 403 && isPidgetsHost)) {
-      this.releaseProbe();
+      this.releaseProbe(effectiveProbeToken);
       return;
     }
 
@@ -269,9 +289,7 @@ class CircuitBreaker {
       error?.code === 'ECONNRESET' ||
       error?.code === 'ECONNREFUSED'
     );
-    const isCountableFailure = Boolean(
-      isRateLimitOrForbidden || isServerOutage || isExplicitReason || isNetworkAbort
-    );
+    const isCountableFailure = Boolean(isRateLimitOrForbidden || isServerOutage || isExplicitReason || isNetworkAbort);
 
     if (this.state === 'OPEN') {
       const retryAfterMs = this._parseRetryAfterMs(effectiveRetryAfter, ts);
@@ -288,13 +306,21 @@ class CircuitBreaker {
     const tripReason = numericStatus
       ? `HTTP ${numericStatus}`
       : (isExplicitReason ? statusOrReason.trim() : (error?.message || 'Network failure'));
+    const tripOpts = {
+      now: ts,
+      retryAfterHeader: effectiveRetryAfter,
+      ...(isRateLimitOrForbidden ? { status: numericStatus, isRateLimit: true }
+        : (isServerOutage ? { status: numericStatus, isRateLimit: false }
+          : ((isNetworkAbort || error) ? { status: 0, isRateLimit: false } : {})))
+    };
 
     if (this.state === 'HALF_OPEN') {
       this.probeInFlight = false;
       this.probeStartedAt = 0;
+      this._activeProbeToken = null;
       if (isCountableFailure || error) {
         this.consecutiveFailures += 1;
-        this.trip(tripReason, ts, effectiveRetryAfter);
+        this.trip(tripReason, tripOpts);
       }
       return;
     }
@@ -302,7 +328,7 @@ class CircuitBreaker {
     if (isCountableFailure) {
       this.consecutiveFailures += 1;
       if (this.consecutiveFailures >= this.failureThreshold || (this.immediateTripOn429 && numericStatus === 429)) {
-        this.trip(tripReason, ts, effectiveRetryAfter);
+        this.trip(tripReason, tripOpts);
       }
     }
   }
@@ -311,49 +337,39 @@ class CircuitBreaker {
     this.state = 'CLOSED';
     this.probeInFlight = false;
     this.probeStartedAt = 0;
+    this._activeProbeToken = null;
     this.consecutiveFailures = 0;
     this.consecutiveTrips = 0;
     this.openedAt = null;
     this.openUntil = 0;
     this.activeCooldownMs = null;
     this.lastTripReason = null;
+    this.lastTripStatus = null;
+    this.lastTripIsRateLimit = null;
   }
 
   getRemainingCooldownMs(now = null) {
     if (this.state !== 'OPEN') return 0;
     const ts = (typeof now === 'number' && Number.isFinite(now)) ? now : this._now();
-    if (this.openUntil > 0) {
-      return Math.max(0, this.openUntil - ts);
-    }
+    if (this.openUntil > 0) return Math.max(0, this.openUntil - ts);
     if (!this.openedAt) return 0;
     return Math.max(0, this._getEffectiveTimeoutMs() - (ts - this.openedAt));
   }
 
   getState() {
     return {
-      name: this.name,
-      host: this.host,
-      state: this.state,
-      probeInFlight: this.probeInFlight,
-      probeStartedAt: this.probeStartedAt,
-      consecutiveFailures: this.consecutiveFailures,
-      openedAt: this.openedAt,
-      openUntil: this.openUntil,
-      activeCooldownMs: this._getEffectiveTimeoutMs(),
-      lastTripReason: this.lastTripReason,
-      lastFailureTime: this.lastFailureTime,
-      lastSuccessTime: this.lastSuccessTime,
-      totalTrips: this.totalTrips
+      name: this.name, host: this.host, state: this.state,
+      probeInFlight: this.probeInFlight, probeStartedAt: this.probeStartedAt, probeToken: this._activeProbeToken,
+      consecutiveFailures: this.consecutiveFailures, consecutiveTrips: this.consecutiveTrips,
+      openedAt: this.openedAt, openUntil: this.openUntil, activeCooldownMs: this._getEffectiveTimeoutMs(),
+      lastTripReason: this.lastTripReason, lastTripStatus: this.lastTripStatus, lastTripIsRateLimit: this.lastTripIsRateLimit,
+      lastFailureTime: this.lastFailureTime, lastSuccessTime: this.lastSuccessTime, totalTrips: this.totalTrips
     };
   }
 }
 
 export const globalPinterestCircuitBreaker = new CircuitBreaker({
-  name: 'pinterest-www',
-  host: 'www',
-  failureThreshold: 3,
-  baseCooldownMs: 30_000,
-  maxCooldownMs: 300_000
+  name: 'pinterest-www', host: 'www', failureThreshold: 3, baseCooldownMs: 30_000, maxCooldownMs: 300_000
 });
 
 export function createPinterestAuthCircuitBreaker(options = {}) {
@@ -363,42 +379,28 @@ export function createPinterestAuthCircuitBreaker(options = {}) {
 export const globalPinterestAuthCircuitBreaker = createPinterestAuthCircuitBreaker();
 
 export const globalPidgetsCircuitBreaker = new CircuitBreaker({
-  name: 'pinterest-pidgets',
-  host: 'pidgets',
-  failureThreshold: 5,
-  baseCooldownMs: 15_000,
-  maxCooldownMs: 600_000,
-  maxRetryAfterMs: 600_000,
-  immediateTripOn429: true
+  name: 'pinterest-pidgets', host: 'pidgets', failureThreshold: 5, baseCooldownMs: 15_000,
+  maxCooldownMs: 600_000, maxRetryAfterMs: 600_000, immediateTripOn429: true
 });
 
 export const globalTrendsCircuitBreaker = new CircuitBreaker({
-  name: 'pinterest-trends',
-  host: 'trends',
-  failureThreshold: 4,
-  baseCooldownMs: 30_000,
-  maxCooldownMs: 180_000
+  name: 'pinterest-trends', host: 'trends', failureThreshold: 4, baseCooldownMs: 30_000, maxCooldownMs: 180_000
 });
 
 export const globalPinterestApiCircuitBreaker = new CircuitBreaker({
-  name: 'pinterest-api',
-  host: 'api',
-  failureThreshold: 4,
-  baseCooldownMs: 30_000,
-  maxCooldownMs: 180_000
+  name: 'pinterest-api', host: 'api', failureThreshold: 4, baseCooldownMs: 30_000, maxCooldownMs: 180_000
 });
 
 const BREAKERS_BY_HOST = Object.freeze({
   www: globalPinterestCircuitBreaker,
   www_auth: globalPinterestAuthCircuitBreaker,
   pidgets: globalPidgetsCircuitBreaker,
-  widgets: globalPidgetsCircuitBreaker,
   trends: globalTrendsCircuitBreaker,
   api: globalPinterestApiCircuitBreaker
 });
 
 export function getPinterestCircuitBreaker(host = 'www') {
-  const key = String(host || 'www').trim().toLowerCase();
+  const key = resolvePinterestBreakerHostKey(typeof host === 'string' ? host : String(host || 'www'));
   return BREAKERS_BY_HOST[key] || globalPinterestCircuitBreaker;
 }
 

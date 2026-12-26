@@ -5,6 +5,8 @@
  * recovery planner calibrated from live Azure GHA probe telemetry (Run #51808986417).
  */
 
+import { parseRetryAfterSeconds } from './client-transport.mjs';
+
 export const FLEET_PIDGETS_CONCURRENCY = 1;
 export const FLEET_PIDGETS_PACE_MIN_MS = 1200;
 export const FLEET_PIDGETS_PACE_MAX_MS = 1500;
@@ -12,11 +14,89 @@ export const FLEET_PIDGETS_BACKOFF_SCHEDULE_MS = Object.freeze([15_000, 30_000, 
 export const FLEET_PIDGETS_MAX_COOLDOWN_BUDGET_MS = 180_000;
 const COOLDOWN_DEADLINE_SAFETY_MS = 5_000;
 const COOLDOWN_JITTER_MAX_FRACTION = 0.15;
+const MAX_TIMEOUT_DELAY_MS = 2_147_483_647;
+const SERVER_5XX_REASON_RE = /\b(5\d{2})\b/;
+const OUTAGE_REASON_RE = /\b(?:timeout|timed out|network failure|econnreset|econnrefused|etimedout|und_err_|socket|fetch failed)\b/i;
+
+/** Creates a composed caller + wall-clock deadline `AbortSignal` with timer/listener cleanup. */
+export function createPidgetsDeadlineSignal(deadlineMs, callerSignal, nowFn) {
+  if (deadlineMs === null) return { effectiveSignal: callerSignal || undefined, deadlineSignal: null, cleanup() {} };
+  const deadlineController = new AbortController();
+  const abortForDeadline = () => {
+    if (!deadlineController.signal.aborted) {
+      deadlineController.abort(new DOMException('Pidgets deadline exceeded.', 'AbortError'));
+    }
+  };
+  let timer = null;
+  const initRemMs = deadlineMs - nowFn();
+  if (initRemMs <= 0) abortForDeadline();
+  else if (initRemMs <= MAX_TIMEOUT_DELAY_MS) {
+    timer = setTimeout(abortForDeadline, Math.max(0, Math.floor(initRemMs)));
+    timer.unref?.();
+  }
+  const deadlineSignal = deadlineController.signal;
+  const clearTimer = () => { if (timer !== null) clearTimeout(timer); };
+  if (!callerSignal) return { effectiveSignal: deadlineSignal, deadlineSignal, cleanup: clearTimer };
+  if (typeof AbortSignal?.any === 'function') {
+    return { effectiveSignal: AbortSignal.any([callerSignal, deadlineSignal]), deadlineSignal, cleanup: clearTimer };
+  }
+  const composed = new AbortController();
+  const onCaller = () => composed.abort(callerSignal.reason);
+  const onDeadline = () => composed.abort(deadlineSignal.reason);
+  if (callerSignal.aborted) onCaller();
+  else if (deadlineSignal.aborted) onDeadline();
+  else {
+    callerSignal.addEventListener('abort', onCaller, { once: true });
+    deadlineSignal.addEventListener('abort', onDeadline, { once: true });
+  }
+  return {
+    effectiveSignal: composed.signal,
+    deadlineSignal,
+    cleanup() {
+      clearTimer();
+      callerSignal.removeEventListener('abort', onCaller);
+      deadlineSignal.removeEventListener('abort', onDeadline);
+    }
+  };
+}
+
+/**
+ * Distinguishes rate-limit (`429`) circuit-breaker opens from non-429 (`5xx`/network outage) opens
+ * so `5xx`/outage trips are never mislabeled as `status: 429` / `isRateLimited: true`.
+ */
+export function classifyPidgetsOpenBreaker(breaker, err = null) {
+  const snap = typeof breaker?.getState === 'function' ? breaker.getState() : null;
+  const reason = String(err?.reason ?? snap?.lastTripReason ?? breaker?.lastTripReason ?? '');
+  const rawStatus = err?.status ?? snap?.lastTripStatus ?? breaker?.lastTripStatus ?? null;
+  const explicitFlag = typeof err?.isRateLimited === 'boolean'
+    ? err.isRateLimited
+    : (typeof snap?.lastTripIsRateLimit === 'boolean'
+      ? snap.lastTripIsRateLimit
+      : (typeof breaker?.lastTripIsRateLimit === 'boolean' ? breaker.lastTripIsRateLimit : null));
+  const m5xx = reason.match(SERVER_5XX_REASON_RE);
+  const isServerOrNet = explicitFlag === false ||
+    (rawStatus !== null && (rawStatus === 0 || (rawStatus >= 500 && rawStatus <= 599))) ||
+    Boolean(m5xx) ||
+    OUTAGE_REASON_RE.test(reason);
+  if (isServerOrNet) {
+    const status = (Number.isInteger(rawStatus) && rawStatus >= 500 && rawStatus <= 599)
+      ? rawStatus
+      : (m5xx ? Number(m5xx[1]) : 503);
+    return { isRateLimited: false, status, retryAfter: null };
+  }
+  const remMs = Number(breaker?.getRemainingCooldownMs?.() ?? 0);
+  const remSec = remMs > 0 ? Math.max(1, Math.ceil(remMs / 1000)) : null;
+  const retryAfter = parseRetryAfterSeconds(
+    err?.retryAfterSeconds ?? err?.remainingSeconds ?? err?.retryAfter ?? err?.retry_after,
+    null
+  ) ?? remSec;
+  return { isRateLimited: true, status: 429, retryAfter };
+}
 
 /**
  * Creates a mutable worker/shard-scoped cooldown state shared across all streaming batches
  * (`inspectAndFlushVelocitySlice`) and pools inside one Phase 1B shard. Prevents multi-batch
- * `180s` budget multiplication and `pidgetsBreaker.reset()` thrashing on burned Azure IPs.
+ * `180s` budget multiplication while preserving breaker trip escalation history across probes.
  */
 export function createFleetPidgetsCooldownState({
   maxCooldownBudgetMs = FLEET_PIDGETS_MAX_COOLDOWN_BUDGET_MS
@@ -210,7 +290,10 @@ export async function executeFleetCooldownChunkLoop({
   }
 
   for (let idx = 0; idx < chunks.length; idx++) {
-    if (signal?.aborted) break;
+    if (signal?.aborted) {
+      deferTailFrom(idx, 0, 'ABORTED', 'aborted', false, null);
+      break;
+    }
     const slice = chunks[idx];
     if (!slice || slice.length === 0) continue;
     if (isDeadlineExceeded()) {
@@ -230,8 +313,12 @@ export async function executeFleetCooldownChunkLoop({
         try {
           await sleepFn(waitPaceMs, effectiveSignal);
         } catch (_) {
-          if (signal?.aborted) break;
-          deferTailFrom(idx, 0, 'DEADLINE_EXCEEDED', isDeadlineExceeded() ? 'deadline_exceeded' : 'aborted', false, null);
+          const isCallerAbort = Boolean(signal?.aborted);
+          deferTailFrom(idx, 0, isCallerAbort ? 'ABORTED' : 'DEADLINE_EXCEEDED', isCallerAbort ? 'aborted' : (isDeadlineExceeded() ? 'deadline_exceeded' : 'aborted'), false, null);
+          break;
+        }
+        if (signal?.aborted) {
+          deferTailFrom(idx, 0, 'ABORTED', 'aborted', false, null);
           break;
         }
       }
@@ -239,7 +326,10 @@ export async function executeFleetCooldownChunkLoop({
 
     let chunkDone = false;
     while (!chunkDone) {
-      if (signal?.aborted) break;
+      if (signal?.aborted) {
+        deferTailFrom(idx, 0, 'ABORTED', 'aborted', false, null);
+        return;
+      }
       if (isDeadlineExceeded()) {
         deferTailFrom(idx, 0, 'DEADLINE_EXCEEDED', 'deadline_exceeded', false, null);
         return;
@@ -260,6 +350,12 @@ export async function executeFleetCooldownChunkLoop({
       if (!outcome.isRateLimited) {
         chunkDone = true;
         break;
+      }
+
+      if (signal?.aborted) {
+        deferChunkFn(slice, outcome.attempts || 1, outcome.status || 429, 'ABORTED', 'aborted', true, outcome.retryAfter, outcome.forensic429);
+        deferTailFrom(idx + 1, 0, 'ABORTED', 'aborted', false, null);
+        return;
       }
 
       const plan = resolveFleetCooldownWaitPlan({
@@ -290,17 +386,24 @@ export async function executeFleetCooldownChunkLoop({
       try {
         await cooldownSleepFn(plan.waitMs, effectiveSignal);
       } catch (_) {
-        if (signal?.aborted) return;
-        const abortReason = isDeadlineExceeded() ? 'deadline_exceeded' : 'aborted';
-        state.exhausted = true;
-        state.exhaustedReason = abortReason;
-        deferChunkFn(slice, outcome.attempts || 1, 429, 'DEADLINE_EXCEEDED', abortReason, true, outcome.retryAfter, outcome.forensic429);
-        deferTailFrom(idx + 1, 429, 'DEADLINE_EXCEEDED', abortReason, true, outcome.retryAfter);
+        const isCallerAbort = Boolean(signal?.aborted);
+        const abortCode = isCallerAbort ? 'ABORTED' : 'DEADLINE_EXCEEDED';
+        const abortReason = isCallerAbort ? 'aborted' : (isDeadlineExceeded() ? 'deadline_exceeded' : 'aborted');
+        if (!isCallerAbort) {
+          state.exhausted = true;
+          state.exhaustedReason = abortReason;
+        }
+        deferChunkFn(slice, outcome.attempts || 1, 429, abortCode, abortReason, true, outcome.retryAfter, outcome.forensic429);
+        deferTailFrom(idx + 1, isCallerAbort ? 0 : 429, abortCode, abortReason, !isCallerAbort, isCallerAbort ? null : outcome.retryAfter);
         return;
       }
-      if (signal?.aborted) return;
-      // Clear local breaker OPEN latch right before the single C=1 probe chunk (0 concurrent lanes exist).
-      pidgetsBreaker?.reset?.();
+      if (signal?.aborted) {
+        deferChunkFn(slice, outcome.attempts || 1, 429, 'ABORTED', 'aborted', true, outcome.retryAfter, outcome.forensic429);
+        deferTailFrom(idx + 1, 0, 'ABORTED', 'aborted', false, null);
+        return;
+      }
+      // Expire the local breaker cooldown latch for the single C=1 probe without resetting consecutiveTrips escalation.
+      pidgetsBreaker?.allowCooldownProbe?.();
     }
   }
 }

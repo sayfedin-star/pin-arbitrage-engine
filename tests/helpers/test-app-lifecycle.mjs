@@ -39,10 +39,7 @@ const UNPOOLABLE_ENV_KEYS = Object.freeze([
 ]);
 
 const TEST_SUPPRESSED_SECRET_KEYS = Object.freeze([
-  'API_SECRET_KEY',
-  'ADMIN_KEY',
-  'INTERNAL_INGEST_KEY',
-  'PIN_ARBITRAGE_SECRET'
+  'API_SECRET_KEY'
 ]);
 
 const poolBySignature = new Map();

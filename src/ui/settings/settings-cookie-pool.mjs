@@ -25,6 +25,9 @@ export function getSettingsCookieVaultCardHtml() {
           </div>
           <div class="flex items-center gap-1.5 flex-wrap self-start sm:self-auto">
             <span class="px-2.5 py-1 rounded-lg border text-[11px] font-mono font-semibold" :class="cookieHealthBadgeClass(cookieHealth)" x-text="cookieHealthLabel(cookieHealth)"></span>
+            <template x-if="isSummaryCookieCheckStale()">
+              <span data-cookie-stale-summary="true" class="px-2 py-1 rounded-lg border text-[11px] font-mono font-semibold bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300" title="Last live or authenticated check was over 24 hours ago. Click Test to re-verify." x-text="formatSummaryCookieStaleBadge()"></span>
+            </template>
             <span class="pae-badge rounded-lg text-[11px] pae-num font-semibold" x-text="(poolSummary.healthy_count || 0) + '/' + (poolSummary.pool_size || 0) + ' healthy'"></span>
             <template x-if="(poolSummary.cooling_count || 0) > 0">
               <span class="px-2 py-1 rounded-lg border text-[11px] font-mono font-semibold bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300" x-text="poolSummary.cooling_count + ' cooling'"></span>
@@ -134,6 +137,9 @@ export function getSettingsCookieVaultCardHtml() {
                       <span class="pae-num text-[10px] pae-muted" x-text="'#' + item.id"></span>
                       <span class="px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold" :class="item.is_enabled ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800' : 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'" x-text="item.is_enabled ? 'Enabled' : 'Disabled'"></span>
                       <span class="px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold" :class="cookieHealthBadgeClass(item.cookie_health)" x-text="cookieHealthLabel(item.cookie_health)"></span>
+                      <template x-if="isCookieCheckStale(item.cookie_health, item.cookie_checked_at)">
+                        <span data-cookie-stale-row="true" class="px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300" title="Last live or authenticated check was over 24 hours ago. Click Test to re-verify." x-text="formatCookieStaleBadge(item.cookie_checked_at)"></span>
+                      </template>
                       <span class="pae-badge rounded px-1.5 py-0.5 text-[10px] pae-num" x-text="formatNumberSafe(item.auth_daily_requests || 0) + ' req today'"></span>
                       <span class="text-[10px] font-mono pae-muted" x-text="formatCookieAssignedShards(item)"></span>
                       <template x-if="item.is_cooling_down">

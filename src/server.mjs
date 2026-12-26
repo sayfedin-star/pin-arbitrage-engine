@@ -135,17 +135,7 @@ export function createFastifyApp(customEnv = {}) {
   };
 
   if (isTestMode || isProcessTestRuntime) {
-    if (
-      customEnv.API_SECRET_KEY === undefined &&
-      customEnv.ADMIN_KEY === undefined &&
-      customEnv.INTERNAL_INGEST_KEY === undefined &&
-      customEnv.PIN_ARBITRAGE_SECRET === undefined
-    ) {
-      env.API_SECRET_KEY = '';
-      env.ADMIN_KEY = '';
-      env.INTERNAL_INGEST_KEY = '';
-      env.PIN_ARBITRAGE_SECRET = '';
-    }
+    if (customEnv.API_SECRET_KEY === undefined) env.API_SECRET_KEY = '';
     if (customEnv.API_SECRET_KEY_PREV === undefined) env.API_SECRET_KEY_PREV = '';
     if (customEnv.SHIELD_PIN === undefined) env.SHIELD_PIN = '';
     if (customEnv.SESSION_HMAC_SECRET === undefined) env.SESSION_HMAC_SECRET = '';

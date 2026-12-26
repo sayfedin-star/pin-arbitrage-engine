@@ -14,10 +14,10 @@ import {
 } from '../../core/pinterest/circuit-breaker-hosts.mjs';
 import {
   buildPoolCookieSource, toAuthTsMs, fetchPoolHealthRowsSql, persistVaultCookieExpiredSql,
-  persistVaultCookieValidSql, flushAuthTelemetryDelta, recordCooldownSql
+  persistVaultCookieValidSql, refreshVaultCookieCheckedAtSql, flushAuthTelemetryDelta, recordCooldownSql
 } from './auth-session-sql.mjs';
 import {
-  DEFAULT_GUARD_TTL_MS, initCookieSlotState, snapshotCookieSlotState, evaluateCookieBeforeRequest,
+  DEFAULT_GUARD_TTL_MS, DEFAULT_VALID_REFRESH_INTERVAL_MS, initCookieSlotState, snapshotCookieSlotState, evaluateCookieBeforeRequest,
   applyCookieRequestSentTransition, applyCookieSuccessTransition, applyCookieFailureTransition,
   applyCookieExpiredTransition, recordCookieExpiryPersisted, applyCookieCooldownTransition,
   reconcileCookieSlotWithDbRow
@@ -39,12 +39,16 @@ const DEFAULT_MAX_COOLDOWN_WAIT_MS = 125_000;
  */
 export function createShardCookiePoolSession({
   sql = null, workspaceId = null, cookies = [], shardIndex = 0,
-  guardTtlMs = DEFAULT_GUARD_TTL_MS, sleepImpl = null, fleetPacing = null,
+  guardTtlMs = DEFAULT_GUARD_TTL_MS, validRefreshIntervalMs = DEFAULT_VALID_REFRESH_INTERVAL_MS,
+  sleepImpl = null, fleetPacing = null,
   nowFn = null, randomFn = null, authCircuitBreaker = globalPinterestAuthCircuitBreaker
 } = {}) {
   const wid = parseStrictPositiveInt(workspaceId);
   const cleanShard = Math.max(0, Math.floor(Number(shardIndex) || 0));
   const safeTtlMs = Math.max(1000, Number(guardTtlMs) || DEFAULT_GUARD_TTL_MS);
+  const safeValidRefreshMs = Number.isFinite(Number(validRefreshIntervalMs)) && Number(validRefreshIntervalMs) > 0
+    ? Number(validRefreshIntervalMs)
+    : DEFAULT_VALID_REFRESH_INTERVAL_MS;
   const effectiveNowFn = typeof nowFn === 'function' ? nowFn : Date.now;
   const hasCustomNowFn = typeof nowFn === 'function';
   const effectiveRandomFn = typeof randomFn === 'function' ? randomFn : Math.random;
@@ -212,10 +216,20 @@ export function createShardCookiePoolSession({
         const res = applyCookieRequestSentTransition(slot, { nowMs: resolveNow(), lastFlushAt, trackTelemetry: true });
         if (res.shouldFlushTelemetry) await flushTelemetry();
       },
-      async onAuthSuccess({ skipTelemetry = false } = {}) {
+      async onAuthSuccess({ skipTelemetry = false, nowMs = undefined } = {}) {
+        const now = resolveNow(nowMs);
         trippedExternalBreakerUntil.delete(slot.id);
-        const res = applyCookieSuccessTransition(slot, { nowMs: resolveNow(), lastFlushAt, canPersistValid: true, trackTelemetry: !skipTelemetry });
+        const res = applyCookieSuccessTransition(slot, {
+          nowMs: now, lastFlushAt, canPersistValid: true, trackTelemetry: !skipTelemetry,
+          validRefreshIntervalMs: safeValidRefreshMs
+        });
         if (res.shouldPersistValid) await persistVaultCookieValidSql(sql, wid, slot.id);
+        else if (res.shouldRefreshValid) {
+          const ref = await refreshVaultCookieCheckedAtSql(sql, wid, slot.id);
+          if (ref?.cookieCheckedAt && !hasCustomNowFn && nowMs === undefined) {
+            slot.lastDbCheckedAtMs = Math.max(Number(slot.lastDbCheckedAtMs) || 0, toAuthTsMs(ref.cookieCheckedAt));
+          }
+        }
         if (res.shouldFlushTelemetry) await flushTelemetry();
       },
       async onAuthFailure({ status }) {

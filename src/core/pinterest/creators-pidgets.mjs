@@ -6,6 +6,7 @@
  * from `./creators-rss.mjs` and authentic titles from `L0` `pin-title-engine.mjs`.
  */
 
+import { PINTEREST_ORIGINS } from '../../lib/pinterest-hosts.mjs';
 import { cancelResponseBody, readBoundedResponseJson } from '../../lib/bounded-response.mjs';
 import {
   getDefaultDispatcher,
@@ -33,6 +34,12 @@ import {
   parseCleanMetric,
   sanitizeHexColor
 } from './pin-metrics.mjs';
+import { parseOptionalPidgetsMetric } from './pin-pidgets-parser.mjs';
+import {
+  buildPidgetsBoardPinsUrl,
+  buildPidgetsSectionPinsUrl,
+  buildPidgetsUserPinsUrl
+} from './urls.mjs';
 import {
   normalizeBoardSlug,
   parseRssItemsXml,
@@ -58,12 +65,6 @@ export function normalizeBoardVase(rawVase, { decodeText = true } = {}) {
       link: sanitizeHttpUrl(String(v?.link || ''), { pinterestBase: true })
     };
   }).filter((v) => v.text.length > 0);
-}
-
-function parseOptionalNonNegInt(raw) {
-  if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean' || Array.isArray(raw)) return null;
-  const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : null;
 }
 
 function normalizeNativeCreator(rawPin) {
@@ -109,10 +110,10 @@ function formatPidgetsWidgetPin(p, fallbackUsername = '', rssData = null, boardC
   const domain = toSafePrimitiveString(p.domain).trim() || (link ? normalizeDomain('', link) : '') || '';
 
   const rawSaves = p.aggregated_pin_data?.aggregated_stats?.saves ?? p.aggregated_stats?.saves ?? p.save_count ?? null;
-  const saves = parseOptionalNonNegInt(rawSaves);
-  const repins = parseOptionalNonNegInt(p.repin_count ?? p.repins ?? null);
-  const doneCount = parseOptionalNonNegInt(p.aggregated_pin_data?.aggregated_stats?.done ?? p.aggregated_stats?.done ?? p.done_count ?? null);
-  const commentCount = parseOptionalNonNegInt(p.comment_count ?? p.aggregated_pin_data?.comment_count ?? null);
+  const saves = parseOptionalPidgetsMetric(rawSaves);
+  const repins = parseOptionalPidgetsMetric(p.repin_count ?? p.repins ?? null);
+  const doneCount = parseOptionalPidgetsMetric(p.aggregated_pin_data?.aggregated_stats?.done ?? p.aggregated_stats?.done ?? p.done_count ?? null);
+  const commentCount = parseOptionalPidgetsMetric(p.comment_count ?? p.aggregated_pin_data?.comment_count ?? null);
 
   const rssPubDate = (pubDatesMap && pubDatesMap.get(pinId)) || null;
   const storyCreatedAt = storyPinId ? decodeStoryPinCreatedAt(storyPinId) : null;
@@ -173,13 +174,14 @@ function resolvePidgets429RetryAfter(res, breaker) {
 
 function buildPidgetsErr(err, extra = {}, breaker = null) {
   const isBreakerOpen = err?.code === 'CIRCUIT_BREAKER_OPEN' || err?.name === 'CircuitBreakerOpenError';
-  const retryAfter = isBreakerOpen
+  const isRateLimitedBreaker = isBreakerOpen && err?.isRateLimited !== false;
+  const retryAfter = isRateLimitedBreaker
     ? (parseRetryAfterSeconds(err?.retryAfterSeconds ?? err?.remainingSeconds ?? err?.retryAfter ?? err?.retry_after, null) ?? resolveBreakerRetryAfterSec(breaker))
     : null;
   return {
     ok: false,
-    status: isBreakerOpen ? 429 : (Number(err?.status) || 0),
-    rate_limited: isBreakerOpen,
+    status: isBreakerOpen ? (isRateLimitedBreaker ? 429 : (Number(err?.status) || 503)) : (Number(err?.status) || 0),
+    rate_limited: isRateLimitedBreaker,
     ...(retryAfter !== null ? { retryAfter } : {}),
     error: err.message,
     pins: [],
@@ -198,7 +200,7 @@ export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
   }
 
   const timeoutMs = options.timeoutMs || 8000;
-  const pidgetsUrl = `https://widgets.pinterest.com/v3/pidgets/users/${encodeURIComponent(cleanUsername)}/pins/`;
+  const pidgetsUrl = buildPidgetsUserPinsUrl(cleanUsername);
   const pidgetsBreaker = options.circuitBreaker !== undefined ? options.circuitBreaker : globalPidgetsCircuitBreaker;
 
   const pidgetsPromise = pinterestFetch(pidgetsUrl, {
@@ -227,25 +229,30 @@ export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
   const pidgetsOk = pidgetsResult.status === 'fulfilled' && pidgetsResult.value.ok === true;
   const isPidgetsBreakerReject = pidgetsResult.status === 'rejected' &&
     (pidgetsResult.reason?.code === 'CIRCUIT_BREAKER_OPEN' || pidgetsResult.reason?.name === 'CircuitBreakerOpenError');
+  const isPidgetsRateLimitBreakerReject = isPidgetsBreakerReject && pidgetsResult.reason?.isRateLimited !== false;
   const pidgetsStatus = pidgetsResult.status === 'fulfilled'
     ? Number(pidgetsResult.value?.status || 0)
-    : (isPidgetsBreakerReject ? 429 : Number(pidgetsResult.reason?.status || 0));
+    : (isPidgetsBreakerReject
+      ? (isPidgetsRateLimitBreakerReject ? 429 : (Number(pidgetsResult.reason?.status) || 503))
+      : Number(pidgetsResult.reason?.status || 0));
   const rssOk = rssResult.status === 'fulfilled' && rssResult.value.ok === true;
   const rssStatus = rssResult.status === 'fulfilled'
     ? Number(rssResult.value?.status || 0)
-    : (rssResult.reason?.code === 'CIRCUIT_BREAKER_OPEN' ? 429 : Number(rssResult.reason?.status || 0));
+    : (rssResult.reason?.code === 'CIRCUIT_BREAKER_OPEN' ? (rssResult.reason?.isRateLimited === false ? (Number(rssResult.reason?.status) || 503) : 429) : Number(rssResult.reason?.status || 0));
 
   if (!pidgetsOk) {
     const errMsg = pidgetsResult.status === 'rejected'
       ? (pidgetsResult.reason?.message || 'pidgets_failed')
       : `HTTP ${pidgetsStatus || 0}`;
-    const isRateLimited = pidgetsStatus === 429 || isPidgetsBreakerReject;
+    const isRateLimited = pidgetsStatus === 429 || isPidgetsRateLimitBreakerReject;
     const retryAfter = pidgetsResult.status === 'fulfilled'
       ? (pidgetsResult.value?.retryAfter ?? (isRateLimited ? resolveBreakerRetryAfterSec(pidgetsBreaker) : null))
-      : (parseRetryAfterSeconds(
-        pidgetsResult.reason?.retryAfterSeconds ?? pidgetsResult.reason?.remainingSeconds ?? pidgetsResult.reason?.retryAfter ?? pidgetsResult.reason?.retry_after,
-        null
-      ) ?? (isRateLimited ? resolveBreakerRetryAfterSec(pidgetsBreaker) : null));
+      : (isRateLimited
+        ? (parseRetryAfterSeconds(
+          pidgetsResult.reason?.retryAfterSeconds ?? pidgetsResult.reason?.remainingSeconds ?? pidgetsResult.reason?.retryAfter ?? pidgetsResult.reason?.retry_after,
+          null
+        ) ?? resolveBreakerRetryAfterSec(pidgetsBreaker))
+        : null);
     return {
       ok: false, error: errMsg, status: pidgetsStatus || 0, rate_limited: isRateLimited,
       ...(retryAfter !== null ? { retryAfter } : {}),
@@ -261,7 +268,7 @@ export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
     username: cleanUsername,
     full_name: decodeHtmlEntities(rawUser.full_name || cleanUsername),
     about: decodeHtmlEntities(rawUser.about || ''),
-    profile_url: sanitizeHttpUrl(rawUser.profile_url || '', { pinterestBase: true }) || `https://www.pinterest.com/${encodeURIComponent(cleanUsername)}/`,
+    profile_url: sanitizeHttpUrl(rawUser.profile_url || '', { pinterestBase: true }) || `${PINTEREST_ORIGINS.WWW}/${encodeURIComponent(cleanUsername)}/`,
     image_small_url: sanitizeHttpUrl(rawUser.image_small_url || '') || null,
     pin_count: parseCleanMetric(rawUser.pin_count ?? 0, 0, { preserveCeiling: true, cap: 0 }),
     follower_count: parseCleanMetric(rawUser.follower_count ?? 0, 0, { preserveCeiling: true, cap: 0 })
@@ -297,7 +304,7 @@ export async function fetchBoardPinsPidgets(username, boardSlug, options = {}) {
     return { ok: false, error: 'invalid_board_params', pins: [], board: null, total: 0 };
   }
 
-  const url = `https://widgets.pinterest.com/v3/pidgets/boards/${encodeURIComponent(cleanUser)}/${encodeURIComponent(cleanSlug)}/pins/`;
+  const url = buildPidgetsBoardPinsUrl(cleanUser, cleanSlug);
   const pidgetsBreaker = options.circuitBreaker !== undefined ? options.circuitBreaker : globalPidgetsCircuitBreaker;
   try {
     const res = await pinterestFetch(url, {
@@ -353,7 +360,7 @@ export async function fetchSectionPinsPidgets(sectionId, options = {}) {
     return { ok: false, error: 'invalid_section_id', pins: [], total: 0 };
   }
 
-  const url = `https://widgets.pinterest.com/v3/pidgets/sections/${encodeURIComponent(cleanSectionId)}/pins/`;
+  const url = buildPidgetsSectionPinsUrl(cleanSectionId);
   const pidgetsBreaker = options.circuitBreaker !== undefined ? options.circuitBreaker : globalPidgetsCircuitBreaker;
   try {
     const res = await pinterestFetch(url, {

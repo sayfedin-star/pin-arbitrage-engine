@@ -8,6 +8,7 @@
 
 import { isTransientPgConnectionError } from '../db/client.mjs';
 import { isFatalPgSqlError } from '../db/retry.mjs';
+import { isPidgetsHostAlias } from '../lib/pinterest-hosts.mjs';
 import { syncCompetitorProfile } from '../modules/creators/competitors-crud.mjs';
 import { getOrSyncBoardDetail, syncCompetitorBoardPins } from '../modules/creators/boards-service.mjs';
 import { quickPulseCreator, runFullSweepCreator } from '../modules/creators/creator-harvest-and-archive.mjs';
@@ -26,11 +27,6 @@ import { createDisconnectAbortController } from './route-bounds-helpers.mjs';
 
 export const MAX_DIRECT_CREATORS = 10;
 export const MAX_DIRECT_TARGET_BOARDS = 10;
-
-function isPidgetsHostAlias(host) {
-  const norm = String(host || '').trim().toLowerCase();
-  return norm === 'pidgets' || norm === 'widgets' || norm === 'widgets.pinterest.com';
-}
 
 function shouldTripDirectCrawlErrorBreaker(err) {
   const status = Number(err?.status);

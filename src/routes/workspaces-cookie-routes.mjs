@@ -116,7 +116,6 @@ async function probeSingleResolvedCookie({ sql, workspaceId, env, resolved, sign
 
   const probeFn = resolveProbeFn(env);
   const probeRes = await probeFn(resolved.rawCookie, {
-    sql,
     workspaceId: numericWid,
     cookieId: resolved.cookieId,
     cookieSource: resolved.source,
@@ -124,6 +123,19 @@ async function probeSingleResolvedCookie({ sql, workspaceId, env, resolved, sign
     formattedCookie: normalizePinterestCookie(resolved.rawCookie, { authFlag: 1 }),
     ...(signal ? { signal } : {})
   });
+  if (probeRes?.aborted === true) {
+    const baseSummary = await getWorkspaceCookieStatus(sql, numericWid);
+    return {
+      isValid: false,
+      inconclusive: true,
+      aborted: true,
+      cookie: null,
+      envelope: buildCookieEnvelopeFromSummary(baseSummary, {
+        is_valid: false,
+        inconclusive: true
+      })
+    };
+  }
   const isValid = Boolean(probeRes?.valid);
   const isInconclusive = !isValid && probeRes?.inconclusive === true;
   const targetHealth = isValid ? 'valid' : 'expired';
@@ -258,7 +270,8 @@ export function registerWorkspaceCookieRoutes(app) {
       for (const slot of targets) {
         if (controller.signal.aborted) break;
         const out = await probeSingleResolvedCookie({ sql, workspaceId: numericWid, env, resolved: slot, signal: controller.signal });
-        const fallbackHealth = slot.decryptFailed ? 'decrypt_failed' : (out.isValid ? 'valid' : 'expired');
+        if (out.aborted) break;
+        const fallbackHealth = slot.decryptFailed ? 'decrypt_failed' : (out.isValid ? 'valid' : (out.inconclusive ? (slot.cookieHealth || 'untested') : 'expired'));
         const fallbackErr = slot.decryptFailed ? (slot.errorCode || 'SECRET_DECRYPT_FAILED') : null;
         results.push({
           cookie_id: slot.id,

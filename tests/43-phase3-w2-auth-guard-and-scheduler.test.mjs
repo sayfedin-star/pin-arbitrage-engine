@@ -23,10 +23,10 @@ import {
   createWorkspacePinterestAuthHooks,
   buildZoneAGuardTelemetry,
   flushAuthTelemetryDelta,
-  persistVaultCookieValid,
   recordWorkspaceAuthCooldown,
   getWorkspaceAuthGuardState
 } from '../src/modules/workspaces/auth-session-guard.mjs';
+import { persistVaultCookieValidSql } from '../src/modules/workspaces/auth-session-sql.mjs';
 import { defaultLivePinterestCookieProbe } from '../src/routes/workspaces-cookie-probe.mjs';
 import { resetSerpAuth412CountsForTest } from '../src/modules/keywords/serp-crawler-fetch.mjs';
 import { executeDualSerpPasses } from '../src/modules/keywords/serp-crawler-dual.mjs';
@@ -132,7 +132,7 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
     assert.deepEqual([sessionOut.ok, sessionOut.dailyRequests], [true, 12]);
     assert.equal(okSql.calls.some((c) => /auth_lease_/i.test(c.sql)), false);
     assert.ok(okSql.calls.some((c) => /SET auth_daily_requests =/i.test(c.sql)));
-    await persistVaultCookieValid(okSql, 2, 'workspace:2:pool:1');
+    await persistVaultCookieValidSql(okSql, 2, 'workspace:2:pool:1');
     assert.ok(okSql.calls.some((c) => /cookie_health = 'valid'/i.test(c.sql)));
 
     for (const [reason, row] of [
@@ -338,9 +338,9 @@ describe('43. Phase 3 W2 — Honest cookie_health State Machine & pae_workspace_
     }
   });
 
-  it('restricts persistVaultCookieValid strictly to untested rows (zero expired clobber) and enforces 1x401 / 3x412 / 429-cooldown in serp-crawler-dual & NewbornCookieRouter', async () => {
+  it('restricts persistVaultCookieValidSql strictly to untested rows (zero expired clobber) and enforces 1x401 / 3x412 / 429-cooldown in serp-crawler-dual & NewbornCookieRouter', async () => {
     const healSql = createMockSql(() => []);
-    await persistVaultCookieValid(healSql, 2, 'workspace:2:pool:1');
+    await persistVaultCookieValidSql(healSql, 2, 'workspace:2:pool:1');
     assert.ok(healSql.calls.some((c) => /AND\s+cookie_health\s*=\s*'untested'/i.test(c.sql)));
     assert.equal(healSql.calls.some((c) => /cookie_health\s+IN\s*\(\s*'untested'\s*,\s*'expired'\s*\)/i.test(c.sql)), false);
 

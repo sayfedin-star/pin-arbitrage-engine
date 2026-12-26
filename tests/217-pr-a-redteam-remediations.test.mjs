@@ -385,7 +385,8 @@ describe('217.6 [P1-4] + [P2-1] Shard-Scoped Multi-Batch Cooldown Exhaustion & F
       assert.deepEqual(sleepCalls, [15_000, 30_000, 60_000], 'Batch 1 sleeps 15s+30s+60s=105s then exhausts (120s > 75s left); Batches 2 & 3 do 0 sleeps');
       assert.ok(totalSleepMs <= FLEET_PIDGETS_MAX_COOLDOWN_BUDGET_MS);
       assert.equal(fetchCalls, 4, 'Only 4 fetches across all 3 streaming batches (1 initial + 3 probes in Batch 1; 0 in Batches 2 & 3)');
-      assert.equal(breakerResets, 3, 'Breaker reset strictly before the 3 C=1 probes in Batch 1; 0 resets after exhaustion');
+      assert.equal(breakerResets, 0, 'Cooldown probes use allowCooldownProbe() with 0 destructive breaker resets');
+      assert.equal(globalPidgetsCircuitBreaker.getState().consecutiveTrips, 4, 'consecutiveTrips must escalate across initial 429 + 3 failed probes');
       assert.equal(globalPidgetsCircuitBreaker.isOpen(), true, 'Exhausted shard must leave pidgets circuit breaker OPEN');
       assert.equal(sharedCooldownState.exhausted, true);
       assert.equal(res.transientDeferredCount, 750, 'All 750 pins across all 3 batches must be cleanly deferred');

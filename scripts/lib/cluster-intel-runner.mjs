@@ -363,7 +363,7 @@ export async function runClusterIntelligenceMain({
     try {
       const crawlRes = await crawlSeedFn(sql, { ...seed, campaign_links: activeLinks }, {
         signal: leaseAbortCtrl.signal, dispatcher, sqlWithRetry, noRetrySql, authStateByWorkspace, poolSessionByWorkspace,
-        shardIndex: shardIdx ?? 0, skipEnrich: jobMode === 'crawl'
+        shardIndex: shardIdx ?? 0, shardTotal: effectiveShardTot, skipEnrich: jobMode === 'crawl'
       });
       if (leaseAborted || ((signal?.aborted || leaseAbortCtrl.signal.aborted) && (!crawlRes || crawlRes.totalCandidates === 0))) continue;
       if (jobMode === 'crawl') {

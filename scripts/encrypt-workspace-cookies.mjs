@@ -15,11 +15,10 @@
  *   node scripts/encrypt-workspace-cookies.mjs [--dry-run] [--allow-duplicates]
  */
 
-import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createSqlClient } from '../src/db/client.mjs';
 import { redactCredentialSecrets } from '../src/lib/ci-redaction.mjs';
-import { normalizePinterestCookie } from '../src/utils.mjs';
+import { computeCookieFingerprint } from '../src/modules/workspaces/cookie-pool-sql.mjs';
 import { loadDotEnvIfPresent } from './lib/fleet-runner.mjs';
 import { CANONICAL_V6_MIGRATIONS } from './lib/migrate-cleanup.mjs';
 import {
@@ -29,41 +28,6 @@ import {
   encryptSecret,
   decryptSecretWithMeta
 } from '../src/lib/secret-crypto.mjs';
-
-/**
- * Canonicalizes a Pinterest cookie plaintext string for deterministic fingerprinting:
- * 1. Trims outer whitespace.
- * 2. Normalizes via `normalizePinterestCookie(trimmed, { authFlag: 1 })` (strips outer
- *    quotes, canonicalizes bare tokens & unquoted `_pinterest_sess=...` to
- *    `_pinterest_sess="..."`, strips any `_auth=*`, and normalizes to `_auth=1`).
- *    Falls back to `trimmed` only if normalization yields an empty string.
- * 3. Splits on `;`, trims segments, removes empties/duplicates, sorts by UTF-16 code units,
- *    and rejoins with `'; '`.
- */
-export function normalizeCookiePlaintextForFingerprint(rawPlaintext) {
-  const trimmed = typeof rawPlaintext === 'string' ? rawPlaintext.trim() : '';
-  if (!trimmed) return '';
-  const normalized = normalizePinterestCookie(trimmed, { authFlag: 1 });
-  if (!normalized) return trimmed;
-  const uniqueParts = Array.from(
-    new Set(
-      normalized
-        .split(';')
-        .map((part) => part.trim())
-        .filter(Boolean)
-    )
-  ).sort((a, b) => (a < b ? -1 : (a > b ? 1 : 0)));
-  return uniqueParts.length > 0 ? uniqueParts.join('; ') : trimmed;
-}
-
-/**
- * Computes the 64-char lowercase hex SHA-256 fingerprint of a normalized Pinterest cookie.
- */
-export function computeCookieFingerprint(rawPlaintext) {
-  const canonical = normalizeCookiePlaintextForFingerprint(rawPlaintext);
-  if (!canonical) return null;
-  return createHash('sha256').update(canonical, 'utf8').digest('hex');
-}
 
 /**
  * Idempotently encrypts/rotates `workspace_cookie_pool.cookie_enc` rows and backfills
