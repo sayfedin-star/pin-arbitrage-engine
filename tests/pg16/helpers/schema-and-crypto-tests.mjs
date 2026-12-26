@@ -58,9 +58,10 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       ['009', 'purge_ghost_metadata_and_dead_gains'],
       ['010', 'workspace_dismissed_creators'],
       ['011', 'serp_hysteresis_and_promoted_toggle'],
-      ['012', 'auth_shard_cap_safe_bounds']
+      ['012', 'auth_shard_cap_safe_bounds'],
+      ['013', 'pg16_storage_toast_and_hot_indexes']
     ],
-    'Expected strictly 12 canonical migrations (001..012)'
+    'Expected strictly 13 canonical migrations (001..013)'
   );
   assert.deepEqual(
     inventory.fn_names || [],
@@ -114,9 +115,11 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       to_regclass('public.newborn_run_work_items') AS nrwi,
       to_regclass('public.folder_summary_stats') AS fss,
       to_regclass('public.workspace_dismissed_creators') AS wdc,
-      to_regclass('public.idx_wdc_username_workspace') AS idx_wdc_user_ws,
-      to_regclass('public.idx_ksdh_recorded_date_brin') AS idx_ksdh_brin,
-      to_regclass('public.idx_kpph_recorded_date_brin') AS idx_kpph_brin,
+      to_regclass('public.idx_wdc_username_workspace') AS dropped_idx_wdc_user_ws,
+      to_regclass('public.idx_wdc_ws_user_folder') AS idx_wdc_ws_user_folder,
+      to_regclass('public.idx_ksdh_recorded_date_brin') AS dropped_idx_ksdh_brin,
+      to_regclass('public.idx_kpph_recorded_date_brin') AS dropped_idx_kpph_brin,
+      to_regclass('public.idx_ksdh_ws_recorded_date') AS idx_ksdh_ws_recorded_date,
       to_regclass('public.idx_kfi_ws_folder_kw') AS idx_kfi_ws_folder_kw,
       to_regclass('public.idx_ww_ws_active_type') AS dropped_idx_ww_active,
       to_regclass('public.idx_wctp_ws_comp_active') AS dropped_idx_wctp_comp_active,
@@ -160,9 +163,11 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.ok(created.nrwi, '002 newborn_run_work_items must exist');
   assert.ok(created.fss, '003 folder_summary_stats must exist');
   assert.ok(created.wdc, '010 workspace_dismissed_creators must exist');
-  assert.ok(created.idx_wdc_user_ws, '010 idx_wdc_username_workspace must exist');
-  assert.ok(created.idx_ksdh_brin, '003 idx_ksdh_recorded_date_brin must exist');
-  assert.ok(created.idx_kpph_brin, '003 idx_kpph_recorded_date_brin must exist');
+  assert.equal(created.dropped_idx_wdc_user_ws, null, '013 must drop superseded idx_wdc_username_workspace');
+  assert.ok(created.idx_wdc_ws_user_folder, '013 idx_wdc_ws_user_folder must exist');
+  assert.equal(created.dropped_idx_ksdh_brin, null, '013 must drop superseded idx_ksdh_recorded_date_brin');
+  assert.equal(created.dropped_idx_kpph_brin, null, '013 must drop superseded idx_kpph_recorded_date_brin');
+  assert.ok(created.idx_ksdh_ws_recorded_date, '013 idx_ksdh_ws_recorded_date must exist');
   assert.ok(created.idx_kfi_ws_folder_kw, '003 idx_kfi_ws_folder_kw must exist');
   assert.equal(created.dropped_idx_ww_active, null, 'redundant idx_ww_ws_active_type must be dropped');
   assert.equal(created.dropped_idx_wctp_comp_active, null, 'redundant idx_wctp_ws_comp_active must be dropped');

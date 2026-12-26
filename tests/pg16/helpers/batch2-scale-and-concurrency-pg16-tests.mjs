@@ -75,10 +75,10 @@ async function verifyMigration003Hygiene(sql) {
       (SELECT reloptions FROM pg_class WHERE oid = 'public.competitor_history_snapshots'::regclass) AS chs_opts,
       (SELECT reloptions FROM pg_class WHERE oid = 'public.keyword_serp_daily_history'::regclass) AS ksdh_opts,
       (SELECT reloptions FROM pg_class WHERE oid = 'public.keyword_popular_pins_history'::regclass) AS kpph_opts,
-      (SELECT am.amname FROM pg_class c JOIN pg_am am ON am.oid = c.relam WHERE c.oid = 'public.idx_ksdh_recorded_date_brin'::regclass) AS ksdh_brin_am,
-      (SELECT reloptions FROM pg_class WHERE oid = 'public.idx_ksdh_recorded_date_brin'::regclass) AS ksdh_brin_opts,
-      (SELECT am.amname FROM pg_class c JOIN pg_am am ON am.oid = c.relam WHERE c.oid = 'public.idx_kpph_recorded_date_brin'::regclass) AS kpph_brin_am,
-      (SELECT reloptions FROM pg_class WHERE oid = 'public.idx_kpph_recorded_date_brin'::regclass) AS kpph_brin_opts,
+      to_regclass('public.idx_ksdh_recorded_date_brin') AS dropped_ksdh_brin,
+      to_regclass('public.idx_kpph_recorded_date_brin') AS dropped_kpph_brin,
+      to_regclass('public.idx_ksdh_ws_recorded_date') AS idx_ksdh_ws_date,
+      to_regclass('public.idx_kpph_recorded_date_keyset') AS idx_kpph_keyset,
       to_regclass('public.idx_kfi_ws_folder_kw') AS idx_kfi;
   `;
   assert.equal(Number(meta.table_count), EXPECTED_V6_BASE_TABLE_COUNT);
@@ -87,9 +87,9 @@ async function verifyMigration003Hygiene(sql) {
   for (const opts of [meta.chs_opts, meta.ksdh_opts, meta.kpph_opts]) {
     assert.ok((opts || []).some((o) => /fillfactor=100/i.test(String(o))), 'Append-only history tables must set fillfactor=100');
   }
-  assert.deepEqual([meta.ksdh_brin_am, meta.kpph_brin_am], ['brin', 'brin']);
-  assert.ok((meta.ksdh_brin_opts || []).some((o) => /pages_per_range=32/i.test(String(o))));
-  assert.ok((meta.kpph_brin_opts || []).some((o) => /pages_per_range=32/i.test(String(o))));
+  assert.deepEqual([meta.dropped_ksdh_brin, meta.dropped_kpph_brin], [null, null], 'Migration 013 supersedes BRIN date indexes with B-Tree indexes');
+  assert.ok(meta.idx_ksdh_ws_date, '013 idx_ksdh_ws_recorded_date must exist');
+  assert.ok(meta.idx_kpph_keyset, '005 idx_kpph_recorded_date_keyset must exist');
   assert.ok(meta.idx_kfi, 'idx_kfi_ws_folder_kw must exist');
 }
 

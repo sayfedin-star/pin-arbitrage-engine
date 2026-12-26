@@ -123,7 +123,7 @@ export async function runPg16Migration007Checks(sql) {
     WHERE n.nspname = 'public'
       AND (
         (c.relname = 'workspace_newborn_pins' AND a.attname = 'last_run_id' AND ic.relname <> 'idx_wnp_ws_last_run')
-        OR (c.relname = 'workspace_creator_tracked_pins' AND a.attname = 'source_folder_id')
+        OR (c.relname = 'workspace_creator_tracked_pins' AND a.attname = 'source_folder_id' AND ic.relname <> 'idx_wctp_ws_folder_active')
       );
   `;
   assert.equal(mutableColIndexes.length, 0, `Unapproved mutable FK column indexes must be 0, found: ${JSON.stringify(mutableColIndexes)}`);

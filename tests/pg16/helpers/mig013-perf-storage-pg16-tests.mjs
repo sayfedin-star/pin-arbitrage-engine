@@ -1,0 +1,321 @@
+/**
+ * tests/pg16/helpers/mig013-perf-storage-pg16-tests.mjs
+ *
+ * Real PostgreSQL 16 Verification Suite for PR-05 Migration 013 (`<= 490 NL`, 0 `node:fs`):
+ *  1. Fresh + double `--force` replay idempotency, sacred counts (46/0/4/4/0 non-ext views/13),
+ *     exact 7 index drops, 10 index creates (preserving `idx_cb_board_id`, omitting forbidden indexes).
+ *  2. Storage reloptions: `toast.autovacuum_*` strictly on the 4 TOAST-bearing tables, small-table
+ *     heap autovacuum (`5/0.05`) on 3 tables, and `fillfactor = 95` on `pinterest_interest_taxonomy`.
+ *  3. Plain nullable `universal_master_pins.domain_official_username` backfill + `pae_sync_clean_domain()`
+ *     `BEFORE INSERT` path (preserving `metadata->'domain_official_user'`), `keyword_expansions.interest_slug`
+ *     1:1 `slugifyInterestTerm` backfill, promoted ads `is_active_latest = FALSE` backfill, and
+ *     `pg_stat_statements` `shared_preload_libraries` guard.
+ *  4. Warmed `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` plan health across `fci`, `wctp`, `ksdh`, `ke`,
+ *     `ksp_cov`, `wdc`, `ww`, and `kspp_active_retention`.
+ *  5. Delegates end-to-end app-module outcomes to `mig013-e2e-outcomes-pg16-tests.mjs`.
+ */
+
+import assert from 'node:assert/strict';
+
+import { jsonbParam } from '../../../src/db/client.mjs';
+import { CANONICAL_V6_MIGRATIONS } from '../../../scripts/lib/migrate-cleanup.mjs';
+import { runMigrations } from '../../../scripts/migrate.mjs';
+import { slugifyInterestTerm } from '../../../src/domain/interest-slug.mjs';
+import { invalidateWorkspaceCaches } from '../../../src/lib/cache-registry.mjs';
+import {
+  EXPECTED_V6_BASE_TABLE_COUNT,
+  runWarmedExplain,
+  assertExplainPerfLock
+} from './pg16-bench-utils.mjs';
+import { runMig013E2eOutcomesPg16Tests } from './mig013-e2e-outcomes-pg16-tests.mjs';
+
+const ROLLBACK_SENTINEL = new Error('__pg16_mig013_rollback__');
+
+async function withRolledBackTx(sql, fn) {
+  try {
+    await sql.begin(async (tx) => { await fn(tx); throw ROLLBACK_SENTINEL; });
+  } catch (err) {
+    if (err !== ROLLBACK_SENTINEL) throw err;
+  }
+}
+
+async function createIsolatedWs(db, slug, { capturePromotedAds = false } = {}) {
+  const [ws] = await db`INSERT INTO public.workspaces (name, slug, icon, is_default) VALUES (${`Mig013 ${slug}`}, ${slug}, 'zap', FALSE) RETURNING id;`;
+  await db`INSERT INTO public.workspace_settings (workspace_id, capture_promoted_ads) VALUES (${ws.id}, ${capturePromotedAds});`;
+  return Number(ws.id);
+}
+
+async function proveMig013DdlBackfillsTriggerAndStorage(sql) {
+  assert.equal(CANONICAL_V6_MIGRATIONS.length, 13, 'Expected strictly 13 canonical migrations (001..013)');
+  assert.deepEqual(CANONICAL_V6_MIGRATIONS.find((m) => m.version === '013'), { version: '013', name: 'pg16_storage_toast_and_hot_indexes' });
+
+  const sfx = Date.now().toString(36);
+  const wsOff = await createIsolatedWs(sql, `m013-off-${sfx}`, { capturePromotedAds: false });
+  const wsOn = await createIsolatedWs(sql, `m013-on-${sfx}`, { capturePromotedAds: true });
+  const pinBackfill = `9913001${String(wsOff).padStart(11, '0')}`;
+  const pinTrigAuto = `9913002${String(wsOff).padStart(11, '0')}`;
+  const pinTrigExplicit = `9913003${String(wsOff).padStart(11, '0')}`;
+  let kwId = null;
+
+  try {
+    const [kw] = await sql`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`mig013 kw ${sfx}`}, ${`mig013-kw-${sfx}`}) RETURNING id;`;
+    kwId = Number(kw.id);
+
+    const officialMeta = { domain_official_user: { username: '  @Official_Brand_013  ', full_name: 'Official Brand 013', follower_count: 1450, is_verified_merchant: true } };
+    await sql`INSERT INTO public.universal_master_pins (pin_id, title, domain, metadata) VALUES (${pinBackfill}, 'Mig013 Backfill Pin', 'brand013.example', ${jsonbParam(sql, officialMeta)});`;
+    await sql`UPDATE public.universal_master_pins SET domain_official_username = NULL WHERE pin_id = ${pinBackfill};`;
+
+    const termCases = ['Cozy Linen Living Room', "Mother's Caf\u00e9 D\u00e9cor", 'Mother&#39;s &amp; Father&rsquo;s Day', 'food &amp; drink &trade;', '!!!'];
+    for (const term of termCases) {
+      await sql`INSERT INTO public.keyword_expansions (workspace_id, seed_term, expanded_term, source_type, country, interest_slug) VALUES (${wsOff}, ${`seed-${sfx}`}, ${term}, 'serp_capsule', 'US', NULL);`;
+    }
+    await sql`
+      INSERT INTO public.keyword_serp_promoted_pins (workspace_id, keyword_id, ad_identity_key, is_active_latest)
+      VALUES (${wsOff}, ${kwId}, 'm013_ad_ws_off', TRUE), (${wsOn}, ${kwId}, 'm013_ad_ws_on', TRUE);
+    `;
+
+    // Double --force replay + idempotent no-op pass
+    const [f1, f2, noop] = [
+      await runMigrations({ sqlClient: sql, force: true }),
+      await runMigrations({ sqlClient: sql, force: true }),
+      await runMigrations({ sqlClient: sql })
+    ];
+    assert.deepEqual([f1.applied, f2.applied, noop.applied, noop.skipped], [13, 13, 0, 13]);
+
+    // Sacred schema counts + non-extension view count === 0
+    const [inv] = await sql`
+      SELECT
+        (SELECT COUNT(*)::int FROM pg_tables WHERE schemaname = 'public') AS tables,
+        (SELECT COUNT(*)::int FROM pg_matviews WHERE schemaname = 'public') AS matviews,
+        (SELECT COUNT(*)::int FROM pg_views v JOIN pg_class c ON c.relname = v.viewname JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = v.schemaname
+          WHERE v.schemaname = 'public' AND c.relkind = 'v'
+            AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.classid = 'pg_class'::regclass AND d.deptype = 'e')) AS user_views,
+        (SELECT COUNT(*)::int FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'public'
+            AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.classid = 'pg_proc'::regclass AND d.deptype = 'e')) AS funcs,
+        (SELECT COUNT(*)::int FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND NOT t.tgisinternal) AS triggers,
+        (SELECT COUNT(*)::int FROM public.schema_migrations) AS migrations;
+    `;
+    assert.deepEqual(
+      [inv.tables, inv.matviews, inv.user_views, inv.funcs, inv.triggers, inv.migrations],
+      [EXPECTED_V6_BASE_TABLE_COUNT, 0, 0, 4, 4, 13],
+      'Migration 013 must preserve 46 tables, 0 matviews, 0 non-ext views, 4 functions, 4 triggers, 13 migrations'
+    );
+
+    // Verify exact 7 drops, 10 creates, preserved idx_cb_board_id, and 0 forbidden indexes
+    const [idxRow] = await sql`
+      SELECT
+        to_regclass('public.idx_pit_country_interest_id') AS d_pit,
+        to_regclass('public.idx_kpph_recorded_date_brin') AS d_kpph_brin,
+        to_regclass('public.idx_ksdh_recorded_date_brin') AS d_ksdh_brin,
+        to_regclass('public.idx_ke_interest_slug') AS d_ke_slug,
+        to_regclass('public.idx_ke_expanded_has_amp') AS d_ke_amp,
+        to_regclass('public.idx_wdc_username_workspace') AS d_wdc,
+        to_regclass('public.idx_ksp_ws_kw_displaced') AS d_ksp_old,
+        to_regclass('public.idx_fci_ws_comp_full_sweep') AS c_fci_fs,
+        to_regclass('public.idx_fci_ws_folder_active') AS c_fci_fa,
+        to_regclass('public.idx_wctp_ws_folder_active') AS c_wctp_fa,
+        to_regclass('public.idx_wdc_ws_user_folder') AS c_wdc_new,
+        to_regclass('public.idx_ww_ws_creator_full_sweep') AS c_ww_fs,
+        to_regclass('public.idx_ksdh_ws_recorded_date') AS c_ksdh_dt,
+        to_regclass('public.idx_ke_ws_score_updated') AS c_ke_score,
+        to_regclass('public.idx_ke_interest_slug_ws') AS c_ke_slug_ws,
+        to_regclass('public.idx_ksp_ws_kw_displaced_cov') AS c_ksp_cov,
+        to_regclass('public.idx_kspp_active_retention') AS c_kspp_act,
+        to_regclass('public.idx_cb_board_id') AS kept_cb_board,
+        to_regclass('public.idx_ump_gains_7d_stale') AS forb_gains_7d,
+        to_regclass('public.idx_ww_ws_updated') AS forb_ww_upd,
+        pg_get_indexdef('public.idx_ksp_ws_kw_displaced_cov'::regclass) AS ksp_cov_def,
+        pg_get_indexdef('public.idx_wctp_ws_folder_active'::regclass) AS wctp_fa_def,
+        pg_get_indexdef('public.idx_ke_ws_score_updated'::regclass) AS ke_score_def;
+    `;
+    for (const k of ['d_pit', 'd_kpph_brin', 'd_ksdh_brin', 'd_ke_slug', 'd_ke_amp', 'd_wdc', 'd_ksp_old', 'forb_gains_7d', 'forb_ww_upd']) {
+      assert.equal(idxRow[k], null, `Index ${k} must be absent after Migration 013`);
+    }
+    for (const k of ['c_fci_fs', 'c_fci_fa', 'c_wctp_fa', 'c_wdc_new', 'c_ww_fs', 'c_ksdh_dt', 'c_ke_score', 'c_ke_slug_ws', 'c_ksp_cov', 'c_kspp_act', 'kept_cb_board']) {
+      assert.ok(idxRow[k], `Index ${k} must exist after Migration 013`);
+    }
+    assert.match(String(idxRow.ksp_cov_def), /INCLUDE\s*\(\s*pin_id\s*\)/i);
+    assert.match(String(idxRow.wctp_fa_def), /is_active\s*=\s*true/i);
+    assert.match(String(idxRow.wctp_fa_def), /source_folder_id\s+IS\s+NOT\s+NULL/i);
+    assert.match(String(idxRow.ke_score_def), /expansion_score\s+DESC,\s*updated_at\s+DESC,\s*id\s+DESC/i);
+
+    // Plain nullable domain_official_username (NOT GENERATED), backfilled, metadata untouched
+    const [colMeta] = await sql`
+      SELECT a.attnotnull, a.attgenerated, format_type(a.atttypid, a.atttypmod) AS col_type
+      FROM pg_attribute a
+      WHERE a.attrelid = 'public.universal_master_pins'::regclass AND a.attname = 'domain_official_username' AND NOT a.attisdropped;
+    `;
+    assert.deepEqual([colMeta.attnotnull, colMeta.attgenerated, colMeta.col_type], [false, '', 'character varying(128)']);
+
+    const [bfPin] = await sql`SELECT domain_official_username, metadata->'domain_official_user' AS official_obj FROM public.universal_master_pins WHERE pin_id = ${pinBackfill};`;
+    assert.equal(bfPin.domain_official_username, 'official_brand_013');
+    assert.deepEqual(bfPin.official_obj, officialMeta.domain_official_user, 'Migration 013 must never strip metadata->domain_official_user');
+
+    // pae_sync_clean_domain() BEFORE INSERT trigger path (auto-fill when NULL, preserve explicit non-NULL)
+    await sql`INSERT INTO public.universal_master_pins (pin_id, title, domain, metadata) VALUES (${pinTrigAuto}, 'Trig Auto', 'https://www.trig013.example/x', ${jsonbParam(sql, { domain_official_user: { username: '@Trig_Brand_013' } })});`;
+    await sql`INSERT INTO public.universal_master_pins (pin_id, title, domain, domain_official_username, metadata) VALUES (${pinTrigExplicit}, 'Trig Explicit', 'trig013.example', 'explicit_owner_013', ${jsonbParam(sql, { domain_official_user: { username: '@Other_Owner' } })});`;
+    const trigRows = await sql`SELECT pin_id, clean_domain, is_linkless, domain_official_username FROM public.universal_master_pins WHERE pin_id IN (${pinTrigAuto}, ${pinTrigExplicit}) ORDER BY pin_id ASC;`;
+    assert.deepEqual(
+      trigRows.map((r) => [r.pin_id, r.clean_domain, r.is_linkless, r.domain_official_username]),
+      [[pinTrigAuto, 'trig013.example', false, 'trig_brand_013'], [pinTrigExplicit, 'trig013.example', false, 'explicit_owner_013']]
+    );
+
+    // keyword_expansions.interest_slug 1:1 parity with JS slugifyInterestTerm
+    const keRows = await sql`SELECT expanded_term, interest_slug FROM public.keyword_expansions WHERE workspace_id = ${wsOff} AND seed_term = ${`seed-${sfx}`} ORDER BY id ASC;`;
+    assert.equal(keRows.length, termCases.length);
+    for (const r of keRows) {
+      assert.equal(r.interest_slug, slugifyInterestTerm(r.expanded_term).slice(0, 255), `interest_slug mismatch for ${JSON.stringify(r.expanded_term)}`);
+    }
+
+    // Promoted backfill: WS-off -> FALSE, WS-on -> TRUE
+    const promoRows = await sql`SELECT workspace_id, is_active_latest FROM public.keyword_serp_promoted_pins WHERE workspace_id IN (${wsOff}, ${wsOn}) AND keyword_id = ${kwId} ORDER BY workspace_id ASC;`;
+    const promoByWs = new Map(promoRows.map((r) => [Number(r.workspace_id), r.is_active_latest]));
+    assert.deepEqual([promoByWs.get(wsOff), promoByWs.get(wsOn)], [false, true]);
+
+    // TOAST autovacuum strictly on 4 tables, heap autovacuum on 3 small tables, fillfactor=95 on pit
+    const toastOpts = await sql`
+      SELECT m.relname, t.reloptions
+      FROM pg_class m JOIN pg_namespace n ON n.oid = m.relnamespace JOIN pg_class t ON t.oid = m.reltoastrelid
+      WHERE n.nspname = 'public' AND m.relkind = 'r' AND t.reloptions IS NOT NULL ORDER BY m.relname ASC;
+    `;
+    const expectedToast = {
+      newborn_runs: ['autovacuum_vacuum_scale_factor=0.05', 'autovacuum_vacuum_threshold=5'],
+      trends_cache: ['autovacuum_vacuum_scale_factor=0.05', 'autovacuum_vacuum_threshold=20'],
+      universal_master_pins: ['autovacuum_vacuum_scale_factor=0.02', 'autovacuum_vacuum_threshold=50'],
+      workspace_newborn_pins: ['autovacuum_vacuum_scale_factor=0.05', 'autovacuum_vacuum_threshold=10']
+    };
+    assert.deepEqual(toastOpts.map((r) => r.relname), Object.keys(expectedToast), 'ONLY the 4 TOAST-bearing tables may set toast.autovacuum_*');
+    for (const r of toastOpts) {
+      for (const opt of expectedToast[r.relname]) assert.ok((r.reloptions || []).includes(opt), `${r.relname} TOAST missing ${opt}`);
+    }
+
+    const heapOpts = await sql`
+      SELECT c.relname, c.reloptions FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relname IN ('newborn_runs', 'keyword_folders', 'workspace_cookie_pool', 'pinterest_interest_taxonomy') ORDER BY c.relname ASC;
+    `;
+    const heapMap = new Map(heapOpts.map((r) => [r.relname, r.reloptions || []]));
+    for (const smallTbl of ['newborn_runs', 'keyword_folders', 'workspace_cookie_pool']) {
+      assert.ok(heapMap.get(smallTbl).includes('autovacuum_vacuum_threshold=5'), `${smallTbl} missing autovacuum_vacuum_threshold=5`);
+      assert.ok(heapMap.get(smallTbl).includes('autovacuum_vacuum_scale_factor=0.05'), `${smallTbl} missing autovacuum_vacuum_scale_factor=0.05`);
+      assert.ok(heapMap.get(smallTbl).includes('fillfactor=80'), `${smallTbl} must retain fillfactor=80`);
+    }
+    assert.ok(heapMap.get('pinterest_interest_taxonomy').includes('fillfactor=95'), 'pinterest_interest_taxonomy must set fillfactor=95');
+
+    // pg_stat_statements guard aligns with shared_preload_libraries
+    const [pgss] = await sql`
+      SELECT
+        COALESCE(current_setting('shared_preload_libraries', TRUE), '') AS libs,
+        EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_stat_statements') AS avail,
+        EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_statements') AS installed;
+    `;
+    const preloaded = String(pgss.libs).split(',').map((s) => s.trim().replace(/^"+|"+$/g, '')).includes('pg_stat_statements');
+    assert.equal(pgss.installed, Boolean(preloaded && pgss.avail), 'pg_stat_statements install state must match shared_preload_libraries guard');
+  } finally {
+    await sql`DELETE FROM public.universal_master_pins WHERE pin_id IN (${pinBackfill}, ${pinTrigAuto}, ${pinTrigExplicit});`.catch(() => {});
+    if (kwId) await sql`DELETE FROM public.tracked_keywords WHERE id = ${kwId};`.catch(() => {});
+    await sql`DELETE FROM public.workspaces WHERE id IN (${wsOff}, ${wsOn});`.catch(() => {});
+    invalidateWorkspaceCaches(wsOff);
+    invalidateWorkspaceCaches(wsOn);
+  }
+}
+
+async function proveMig013WarmedIndexPlans(sql) {
+  await withRolledBackTx(sql, async (tx) => {
+    const sfx = Date.now().toString(36);
+    const wid = await createIsolatedWs(tx, `plan-${sfx}`);
+    const otherWid = await createIsolatedWs(tx, `plan-oth-${sfx}`);
+    const [fTarget, fNoise] = await tx`INSERT INTO public.keyword_folders (workspace_id, name, project_id) VALUES (${wid}, 'M013 Target', 'default'), (${wid}, 'M013 Noise', 'default') RETURNING id;`;
+    const [kwTarget, kwNoise] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`m013 kw1 ${sfx}`}, ${`m013-kw1-${sfx}`}), (${`m013 kw2 ${sfx}`}, ${`m013-kw2-${sfx}`}) RETURNING id;`;
+    const comps = await tx`
+      INSERT INTO public.competitor_profiles (username, display_name, profile_status)
+      SELECT ${`m013p_${sfx}_`} || g::text, 'P ' || g::text, 'active' FROM generate_series(1, 300) AS g RETURNING id, username;
+    `;
+    const targetCompId = Number(comps[0].id);
+    const targetUsername = comps[0].username;
+    const targetPinId = '991310000000000001';
+
+    await tx`
+      INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, is_active)
+      SELECT CASE WHEN g <= 5 THEN ${fTarget.id} ELSE ${fNoise.id} END, ${wid}, c.id, CASE WHEN g = 1 THEN 'full_sweep' ELSE 'metrics_only' END, g <= 200
+      FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS g FROM UNNEST(${comps.map((c) => c.id)}::int[]) AS t(id)) c;
+    `;
+    await tx`
+      INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key, sweep_mode)
+      SELECT ${wid}, 'creator', u, CASE WHEN ord = 1 THEN 'full_sweep' ELSE 'metrics_only' END
+      FROM UNNEST(${comps.map((c) => c.username)}::text[]) WITH ORDINALITY AS t(u, ord);
+    `;
+    await tx`
+      INSERT INTO public.workspace_dismissed_creators (workspace_id, folder_id, username)
+      SELECT CASE WHEN ord <= 250 THEN ${wid} ELSE ${otherWid} END, NULL, u
+      FROM UNNEST(${comps.map((c) => c.username)}::text[]) WITH ORDINALITY AS t(u, ord);
+    `;
+    await tx`INSERT INTO public.universal_master_pins (pin_id, title, pin_status) SELECT '991310000000' || LPAD(g::text, 6, '0'), 'M013 Pin ' || g::text, 'live' FROM generate_series(1, 350) AS g;`;
+    await tx`
+      INSERT INTO public.workspace_creator_tracked_pins (workspace_id, competitor_id, pin_id, source_folder_id, is_active)
+      SELECT ${wid}, ${targetCompId}, '991310000000' || LPAD(g::text, 6, '0'), CASE WHEN g <= 5 THEN ${fTarget.id} WHEN g <= 250 THEN ${fNoise.id} ELSE NULL END, g <= 280
+      FROM generate_series(1, 350) AS g;
+    `;
+    await tx`
+      INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, last_known_rank, is_displaced)
+      SELECT ${wid}, CASE WHEN g <= 25 THEN ${kwTarget.id} ELSE ${kwNoise.id} END, '991310000000' || LPAD(g::text, 6, '0'), CASE WHEN g <= 200 THEN g ELSE NULL END, g, g > 200
+      FROM generate_series(1, 350) AS g;
+    `;
+    await tx`
+      INSERT INTO public.keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, auth_rank)
+      SELECT CASE WHEN g <= 300 THEN ${wid} ELSE ${otherWid} END, ${kwTarget.id}, CURRENT_DATE - (g % 180), '991310000000' || LPAD(g::text, 6, '0'), '991310000000' || LPAD(g::text, 6, '0'), (g % 25) + 1
+      FROM generate_series(1, 350) AS g;
+    `;
+    await tx`
+      INSERT INTO public.keyword_expansions (workspace_id, seed_term, expanded_term, interest_slug, source_type, country, expansion_score, updated_at)
+      SELECT ${wid}, 'm013seed', 'm013 term ' || g::text, 'm013-term-' || g::text, 'serp_capsule', 'US', (351 - g)::double precision, NOW() - (g * INTERVAL '1 minute')
+      FROM generate_series(1, 350) AS g;
+    `;
+    await tx`
+      INSERT INTO public.keyword_serp_promoted_pins (workspace_id, keyword_id, ad_identity_key, is_active_latest, last_seen_at)
+      SELECT ${wid}, ${kwTarget.id}, 'm013_pa_' || g::text, TRUE, CASE WHEN g = 1 THEN NOW() - INTERVAL '45 days' ELSE NOW() END
+      FROM generate_series(1, 300) AS g;
+    `;
+    await tx`
+      ANALYZE public.folder_competitor_items, public.workspace_creator_tracked_pins, public.workspace_dismissed_creators,
+              public.workspace_watchlist, public.keyword_serp_daily_history, public.keyword_expansions,
+              public.keyword_serp_positions, public.keyword_serp_promoted_pins;
+    `;
+    await tx`SET LOCAL jit = off;`;
+
+    const checks = [
+      ['idx_fci_ws_comp_full_sweep', 'folder_competitor_items',
+        (o) => tx.unsafe(`EXPLAIN (${o}) SELECT 1 FROM public.folder_competitor_items WHERE workspace_id = $1 AND competitor_id = $2 AND is_active = TRUE AND tracking_mode = 'full_sweep'`, [wid, targetCompId])],
+      ['idx_fci_ws_folder_active', 'folder_competitor_items',
+        (o) => tx.unsafe(`EXPLAIN (${o}) SELECT competitor_id FROM public.folder_competitor_items WHERE workspace_id = $1 AND folder_id = $2 AND is_active = TRUE`, [wid, fTarget.id])],
+      ['idx_wctp_ws_folder_active', 'workspace_creator_tracked_pins',
+        (o) => tx.unsafe(`EXPLAIN (${o}) SELECT 1 FROM public.workspace_creator_tracked_pins WHERE workspace_id = $1 AND source_folder_id = $2 AND pin_id = $3 AND is_active = TRUE`, [wid, fTarget.id, targetPinId])],
+      ['idx_wdc_ws_user_folder', 'workspace_dismissed_creators',
+        (o) => tx.unsafe(`EXPLAIN (${o}) SELECT 1 FROM public.workspace_dismissed_creators WHERE workspace_id = $1 AND username = $2 AND (folder_id IS NULL OR folder_id = $3)`, [wid, targetUsername, fTarget.id])],
+      ['idx_ww_ws_creator_full_sweep', 'workspace_watchlist',
+        (o) => tx.unsafe(`EXPLAIN (${o}) SELECT entity_key FROM public.workspace_watchlist WHERE workspace_id = $1 AND entity_type = 'creator' AND sweep_mode = 'full_sweep'`, [wid])],
+      ['idx_ksdh_ws_recorded_date', 'keyword_serp_daily_history',
+        (o) => tx.unsafe(`EXPLAIN (${o}) SELECT workspace_id, keyword_id, recorded_date, entity_key FROM public.keyword_serp_daily_history WHERE workspace_id = $1 AND recorded_date < CURRENT_DATE - 150 ORDER BY recorded_date ASC LIMIT 20`, [wid])],
+      ['idx_ke_ws_score_updated', 'keyword_expansions',
+        (o) => tx.unsafe(`EXPLAIN (${o}) SELECT id FROM public.keyword_expansions WHERE workspace_id = $1 ORDER BY expansion_score DESC, updated_at DESC, id DESC LIMIT 10`, [wid])],
+      ['idx_ke_interest_slug_ws', 'keyword_expansions',
+        (o) => tx.unsafe(`EXPLAIN (${o}) SELECT id FROM public.keyword_expansions WHERE interest_slug = $1 AND workspace_id = $2`, ['m013-term-1', wid])],
+      ['idx_ksp_ws_kw_displaced_cov', 'keyword_serp_positions',
+        (o) => tx.unsafe(`EXPLAIN (${o}) SELECT pin_id FROM public.keyword_serp_positions WHERE workspace_id = $1 AND keyword_id = $2 AND is_displaced = FALSE`, [wid, kwTarget.id])],
+      ['idx_kspp_active_retention', 'keyword_serp_promoted_pins',
+        (o) => tx.unsafe(`EXPLAIN (${o}) SELECT ad_identity_key FROM public.keyword_serp_promoted_pins WHERE workspace_id = $1 AND is_active_latest = TRUE AND last_seen_at < NOW() - INTERVAL '30 days' ORDER BY last_seen_at ASC LIMIT 20`, [wid])]
+    ];
+
+    for (const [idxName, tableName, runFn] of checks) {
+      const res = await runWarmedExplain(runFn, { warmup: 1, samples: 3 });
+      assertExplainPerfLock(res, { label: `Mig013 ${idxName}`, requiredIndex: idxName, forbidSeqScanTables: [tableName] });
+    }
+  });
+}
+
+export async function runMig013PerfStoragePg16Tests(sql) {
+  await proveMig013DdlBackfillsTriggerAndStorage(sql);
+  await proveMig013WarmedIndexPlans(sql);
+  await runMig013E2eOutcomesPg16Tests(sql);
+}

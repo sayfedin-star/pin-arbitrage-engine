@@ -42,7 +42,7 @@ async function createIsolatedWs(db, slug) {
 }
 
 export async function runPrBAuthCapMig012Pg16Tests(sql) {
-  assert.equal(CANONICAL_V6_MIGRATIONS.length, 12, 'Expected strictly 12 canonical migrations (001..012)');
+  assert.ok(CANONICAL_V6_MIGRATIONS.length >= 12, 'Expected at least 12 canonical migrations (001..012+)');
   assert.deepEqual(CANONICAL_V6_MIGRATIONS.find((m) => m.version === '012'), {
     version: '012',
     name: 'auth_shard_cap_safe_bounds'
@@ -80,7 +80,8 @@ export async function runPrBAuthCapMig012Pg16Tests(sql) {
     constraintRelaxed = false;
     const force2 = await runMigrations({ sqlClient: sql, force: true });
     const noop = await runMigrations({ sqlClient: sql });
-    assert.deepEqual([force1.applied, force2.applied, noop.applied, noop.skipped], [12, 12, 0, 12]);
+    const expectedMigs = CANONICAL_V6_MIGRATIONS.length;
+    assert.deepEqual([force1.applied, force2.applied, noop.applied, noop.skipped], [expectedMigs, expectedMigs, 0, expectedMigs]);
 
     // WS1=20 -> 4, WS2=0 -> 4, WS3=3 preserved across double replay
     const postRows = await sql`

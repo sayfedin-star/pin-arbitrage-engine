@@ -83,8 +83,8 @@ describe('207.1 Migration 011_serp_hysteresis_and_promoted_toggle.sql Hygiene & 
 
     const text = raw.toString('utf8');
     const files = getMigrationFiles();
-    assert.equal(files.length, 12);
-    assert.equal(CANONICAL_V6_MIGRATIONS.length, 12);
+    assert.ok(files.length >= 12);
+    assert.ok(CANONICAL_V6_MIGRATIONS.length >= 12);
     assert.deepEqual(CANONICAL_V6_MIGRATIONS.find((m) => m.version === '011'), {
       version: '011',
       name: 'serp_hysteresis_and_promoted_toggle'
@@ -111,7 +111,7 @@ describe('207.1 Migration 011_serp_hysteresis_and_promoted_toggle.sql Hygiene & 
 
     const parity = verifyMigrationsDirectoryParity();
     assert.equal(parity.ok, true, `Migration parity failed: ${parity.violations.join('; ')}`);
-    assert.equal(parity.migrations.length, 12);
+    assert.ok(parity.migrations.length >= 12);
     assert.equal(parity.migrations.includes('011_serp_hysteresis_and_promoted_toggle.sql'), true);
 
     const txStmts = [];
