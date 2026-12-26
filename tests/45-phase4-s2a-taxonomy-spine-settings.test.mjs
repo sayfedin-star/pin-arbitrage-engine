@@ -16,7 +16,7 @@ import { enforceCookieZoneHeaders } from '../src/core/pinterest/client-transport
 import { pinterestFetch, globalTrendsCircuitBreaker, CircuitBreakerOpenError } from '../src/core/pinterest/client.mjs';
 import { clearTrendsTermImagesCache, fetchTrendsTermImages } from '../src/core/pinterest/trends-client.mjs';
 import {
-  INTEREST_TAXONOMY_CACHE_KIND, getTrendsCacheEntry, setTrendsCacheEntry, purgeExpiredTrendsCache, isInterestTaxonomyFresh,
+  INTEREST_TAXONOMY_CACHE_KIND, getTrendsCacheEntry, setTrendsCacheEntry, clearTrendsDbMemoryCache, isInterestTaxonomyFresh,
   getInterestTaxonomyCacheEntry, getInterestTaxonomyCacheEntries, setInterestTaxonomyCacheEntry
 } from '../src/modules/keywords/trends-cache.mjs';
 import {
@@ -129,7 +129,7 @@ describe('45B. Dedicated pinterest_interest_taxonomy Storage, Freshness & Strict
       return [];
     });
 
-    assert.equal(await purgeExpiredTrendsCache(sql), 1);
+    clearTrendsDbMemoryCache();
     const pruner = await runTelemetryRetentionPruner(sql);
     assert.equal(pruner.trends_cache, 1);
     assert.equal(pruner.pinterest_interest_taxonomy, 1);

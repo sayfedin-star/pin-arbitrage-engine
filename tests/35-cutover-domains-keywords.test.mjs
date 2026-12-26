@@ -27,8 +27,9 @@ import { crawlKeywordSERP } from '../src/modules/keywords/serp-crawler.mjs';
 import {
   getTrendsCacheEntry,
   setTrendsCacheEntry,
-  purgeExpiredTrendsCache
+  clearTrendsDbMemoryCache
 } from '../src/modules/keywords/trends-cache.mjs';
+import { deleteExpiredTrendsCacheBatch } from '../scripts/lib/retention-pruner-class-a-queries.mjs';
 import { fetchPinterestTrendsPopularPins } from '../src/modules/keywords/trends-popular-pins.mjs';
 import {
   clearInterestVolumeCachesForTest,
@@ -346,7 +347,8 @@ describe('P2-07: Keyword/Trends Helper Error Hygiene', () => {
 
     await assert.rejects(() => getTrendsCacheEntry(syntaxSql, { cacheKind: 'term_trends', filterKey: 'pasta' }), (e) => e.code === '42601');
     await assert.rejects(() => setTrendsCacheEntry(syntaxSql, { cacheKind: 'term_trends', filterKey: 'pasta', payload: {} }), (e) => e.code === '42601');
-    await assert.rejects(() => purgeExpiredTrendsCache(transientSql), /timeout connecting/);
+    await assert.rejects(() => deleteExpiredTrendsCacheBatch(transientSql, { lim: 100 }), /timeout connecting/);
+    clearTrendsDbMemoryCache();
 
     const { result: miss, messages: readWarns } = await captureConsoleWarn(() =>
       getTrendsCacheEntry(transientSql, { cacheKind: 'term_trends', filterKey: 'pasta' })

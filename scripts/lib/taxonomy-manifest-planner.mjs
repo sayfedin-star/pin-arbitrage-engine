@@ -185,6 +185,23 @@ export async function loadHarvestManifestSnapshot(sql, { key = '', country = 'US
 }
 
 /**
+ * Deletes a transient Stage-0 `harvest_manifest` row from `public.trends_cache` upon Stage-2 finalization.
+ */
+export async function deleteHarvestManifestSnapshot(sql, { key = '', country = 'US' } = {}) {
+  const cleanKey = clampPgVarchar(key, 255, { trim: true });
+  if (typeof sql !== 'function' || !cleanKey) return 0;
+  const cc = normalizeCountry(country);
+  const deleted = await sql`
+    DELETE FROM trends_cache
+    WHERE cache_kind = ${MANIFEST_CACHE_KIND}
+      AND country = ${cc}
+      AND filter_key = ${cleanKey}
+    RETURNING filter_key;
+  `;
+  return Array.isArray(deleted) ? deleted.length : 0;
+}
+
+/**
  * Deterministically slices manifest items onto a `(workerIndex, workerTotal)` modulo partition.
  */
 export function sliceManifestForShard(items = [], workerIndex = 0, workerTotal = 1) {

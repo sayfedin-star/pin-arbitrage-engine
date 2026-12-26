@@ -128,7 +128,7 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
     alias: 'wdc_fci'
   });
   const annSlugSql = interestSlugPgExprSql(sql, 'ann_terms.raw_tag');
-  const kpSlugSql = interestSlugPgExprSql(sql, 'kp_terms.raw_term');
+  const kwSlugSql = interestSlugPgExprSql(sql, 'kw_terms.raw_term');
   const kfiScopeSql = isSingle
     ? sql`kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}`
     : (hasFolderIds ? sql`kfi.folder_id = ANY(${folderIds}::int[]) AND kfi.workspace_id = ${wid}` : sql`kfi.workspace_id = ${wid}`);
@@ -312,37 +312,34 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
         WHERE CHAR_LENGTH(ann_slugs.slug) >= 2
         UNION ALL
         SELECT
-          kp_terms.folder_id,
-          NULLIF(${kpSlugSql}, '') AS slug
+          kw_terms.folder_id,
+          NULLIF(${kwSlugSql}, '') AS slug
         FROM (
-          SELECT DISTINCT raw_kp.folder_id, raw_kp.raw_term
-          FROM (
-            SELECT kfi.folder_id, tk.keyword AS raw_term
-            FROM keyword_folder_items kfi
-            JOIN scoped_folders sf ON sf.id = kfi.folder_id
-            JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
-            WHERE ${kfiScopeSql}
-              AND tk.keyword IS NOT NULL AND BTRIM(tk.keyword) <> ''
-            UNION ALL
-            SELECT ke.folder_id, ke.expanded_term AS raw_term
-            FROM keyword_expansions ke
-            JOIN scoped_folders sf ON sf.id = ke.folder_id
-            WHERE ${keDirectScopeSql}
-              AND ke.routing_status <> 'dismissed'
-              AND ke.expanded_term IS NOT NULL AND BTRIM(ke.expanded_term) <> ''
-            UNION ALL
-            SELECT kfi.folder_id, ke.expanded_term AS raw_term
-            FROM keyword_folder_items kfi
-            JOIN scoped_folders sf ON sf.id = kfi.folder_id
-            JOIN keyword_expansions ke
-              ON ke.workspace_id = ${wid}
-             AND ke.seed_keyword_id = kfi.keyword_id
-            WHERE ${kfiScopeSql}
-              AND ke.routing_status <> 'dismissed'
-              AND ke.expanded_term IS NOT NULL AND BTRIM(ke.expanded_term) <> ''
-          ) raw_kp
+          SELECT DISTINCT kfi.folder_id, tk.keyword AS raw_term
+          FROM keyword_folder_items kfi
+          JOIN scoped_folders sf ON sf.id = kfi.folder_id
+          JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+          WHERE ${kfiScopeSql}
+            AND tk.keyword IS NOT NULL AND BTRIM(tk.keyword) <> ''
           OFFSET 0
-        ) kp_terms
+        ) kw_terms
+        UNION ALL
+        SELECT ke.folder_id, NULLIF(ke.interest_slug, '') AS slug
+        FROM keyword_expansions ke
+        JOIN scoped_folders sf ON sf.id = ke.folder_id
+        WHERE ${keDirectScopeSql}
+          AND ke.routing_status <> 'dismissed'
+          AND ke.interest_slug IS NOT NULL AND ke.interest_slug <> ''
+        UNION ALL
+        SELECT kfi.folder_id, NULLIF(ke.interest_slug, '') AS slug
+        FROM keyword_folder_items kfi
+        JOIN scoped_folders sf ON sf.id = kfi.folder_id
+        JOIN keyword_expansions ke
+          ON ke.workspace_id = ${wid}
+         AND ke.seed_keyword_id = kfi.keyword_id
+        WHERE ${kfiScopeSql}
+          AND ke.routing_status <> 'dismissed'
+          AND ke.interest_slug IS NOT NULL AND ke.interest_slug <> ''
       ) all_tax
       WHERE all_tax.slug IS NOT NULL AND all_tax.slug <> ''
       GROUP BY all_tax.folder_id

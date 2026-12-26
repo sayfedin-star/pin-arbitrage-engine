@@ -64,7 +64,7 @@ export async function upsertKeywordExpansionsBatch(sqlOrTx, items = [], defaults
   const saved = await sqlOrTx`
     INSERT INTO keyword_expansions (
       workspace_id, folder_id, cluster_id, seed_keyword_id, seed_pin_id,
-      seed_term, expanded_term, display_label, source_type, hop_depth, country,
+      seed_term, expanded_term, interest_slug, display_label, source_type, hop_depth, country,
       l1_interest, interest_id, idea_url, search_volume, has_taxonomy,
       weekly_change, monthly_change, yearly_change, predicted_90d_growth,
       predicted_peak_date, seasonality_score, expansion_score,
@@ -72,7 +72,7 @@ export async function upsertKeywordExpansionsBatch(sqlOrTx, items = [], defaults
     )
     SELECT
       r.workspace_id, r.folder_id, r.cluster_id, r.seed_keyword_id, r.seed_pin_id,
-      r.seed_term, r.expanded_term, r.display_label, r.source_type, r.hop_depth, r.country,
+      r.seed_term, r.expanded_term, r.interest_slug, r.display_label, r.source_type, r.hop_depth, r.country,
       r.l1_interest, r.interest_id, r.idea_url, r.search_volume, COALESCE(r.has_taxonomy, FALSE),
       r.weekly_change, r.monthly_change, r.yearly_change, r.predicted_90d_growth,
       NULLIF(r.predicted_peak_date, '')::date, r.seasonality_score, COALESCE(r.expansion_score, 0),
@@ -80,7 +80,7 @@ export async function upsertKeywordExpansionsBatch(sqlOrTx, items = [], defaults
       NOW(), NOW()
     FROM jsonb_to_recordset(${jsonbParam(sqlOrTx, rows)}) AS r(
       workspace_id int, folder_id int, cluster_id bigint, seed_keyword_id int, seed_pin_id varchar,
-      seed_term text, expanded_term text, display_label text, source_type varchar, hop_depth smallint,
+      seed_term text, expanded_term text, interest_slug text, display_label text, source_type varchar, hop_depth smallint,
       country char(2), l1_interest varchar, interest_id varchar, idea_url text, search_volume bigint,
       has_taxonomy boolean, weekly_change double precision, monthly_change double precision,
       yearly_change double precision, predicted_90d_growth double precision, predicted_peak_date text,
@@ -93,6 +93,7 @@ export async function upsertKeywordExpansionsBatch(sqlOrTx, items = [], defaults
       cluster_id = COALESCE(EXCLUDED.cluster_id, keyword_expansions.cluster_id),
       seed_keyword_id = COALESCE(EXCLUDED.seed_keyword_id, keyword_expansions.seed_keyword_id),
       seed_pin_id = COALESCE(EXCLUDED.seed_pin_id, keyword_expansions.seed_pin_id),
+      interest_slug = EXCLUDED.interest_slug,
       display_label = COALESCE(NULLIF(EXCLUDED.display_label, ''), keyword_expansions.display_label),
       hop_depth = LEAST(keyword_expansions.hop_depth, EXCLUDED.hop_depth),
       l1_interest = COALESCE(NULLIF(EXCLUDED.l1_interest, ''), keyword_expansions.l1_interest),

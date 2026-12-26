@@ -232,7 +232,8 @@ describe('157.3 P2-20 interestSlugPgExprSql Parity with Migration 005 & 57014 Pr
       { slug: 'food-drink', term: 'food & drink', mappedData: { interest_id: '9002', search_volume: 8000 } }
     ], { batchSize: 100, workspaceId: 1 });
     assert.match(multiSql.calls[0].sql, /matched AS \([\s\S]*POSITION\('&' IN COALESCE\(tk\.keyword, ''\)\) = 0[\s\S]*UNION ALL[\s\S]*POSITION\('&' IN COALESCE\(tk\.keyword, ''\)\) > 0/i);
-    assert.match(multiSql.calls[1].sql, /matched AS \([\s\S]*POSITION\('&' IN COALESCE\(ke\.expanded_term, ''\)\) = 0[\s\S]*UNION ALL[\s\S]*POSITION\('&' IN COALESCE\(ke\.expanded_term, ''\)\) > 0/i);
+    assert.match(multiSql.calls[1].sql, /WHERE ke\.interest_slug = inc\.slug/i);
+    assert.equal(/POSITION\('&' IN COALESCE\(ke\.expanded_term/i.test(multiSql.calls[1].sql), false, 'keyword_expansions sync must use stored interest_slug with 0 & branches');
 
     // 57014 statement_timeout, 55P03 lock_timeout & 42703 fatal PG errors MUST propagate (never silently return 0/0)
     for (const [code, message] of [

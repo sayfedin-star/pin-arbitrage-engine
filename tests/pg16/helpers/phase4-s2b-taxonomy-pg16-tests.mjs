@@ -170,14 +170,14 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
 
   // Keyword expansions overlapping kw1 ('s2b sheet pan dinner') across two source_types + 1 distinct expansion
   await sql`
-    INSERT INTO public.keyword_expansions (workspace_id, folder_id, seed_keyword_id, seed_term, expanded_term, display_label, source_type, expansion_score)
+    INSERT INTO public.keyword_expansions (workspace_id, folder_id, seed_keyword_id, seed_term, expanded_term, interest_slug, display_label, source_type, expansion_score)
     VALUES
-      (1, ${f1.id}, ${kw1.id}, 's2b sheet pan dinner', 's2b sheet pan dinner', 'S2B Sheet Pan Dinner', 'ideas_pivot', 95),
-      (1, ${f1.id}, ${kw1.id}, 's2b sheet pan dinner', 's2b sheet pan dinner', 'S2B Sheet Pan Dinner', 'seo_related_interest', 90),
-      (1, ${f1.id}, ${kw1.id}, 's2b sheet pan dinner', 's2b crispy veggies', 'S2B Crispy Veggies', 'ideas_pivot', 85),
-      (1, ${f1.id}, ${kw1.id}, 's2b sheet pan dinner', 's2b crispy veggies', 'S2B Crispy Veggies', 'seo_related_interest', 80)
+      (1, ${f1.id}, ${kw1.id}, 's2b sheet pan dinner', 's2b sheet pan dinner', 's2b-sheet-pan-dinner', 'S2B Sheet Pan Dinner', 'ideas_pivot', 95),
+      (1, ${f1.id}, ${kw1.id}, 's2b sheet pan dinner', 's2b sheet pan dinner', 's2b-sheet-pan-dinner', 'S2B Sheet Pan Dinner', 'seo_related_interest', 90),
+      (1, ${f1.id}, ${kw1.id}, 's2b sheet pan dinner', 's2b crispy veggies', 's2b-crispy-veggies', 'S2B Crispy Veggies', 'ideas_pivot', 85),
+      (1, ${f1.id}, ${kw1.id}, 's2b sheet pan dinner', 's2b crispy veggies', 's2b-crispy-veggies', 'S2B Crispy Veggies', 'seo_related_interest', 80)
     ON CONFLICT (workspace_id, seed_term, expanded_term, source_type, country) DO UPDATE
-      SET folder_id = EXCLUDED.folder_id, seed_keyword_id = EXCLUDED.seed_keyword_id;
+      SET folder_id = EXCLUDED.folder_id, seed_keyword_id = EXCLUDED.seed_keyword_id, interest_slug = EXCLUDED.interest_slug;
   `;
 
   // Pre-seed one permanent interest_taxonomy dictionary row for 'sheet-pan-meals'
