@@ -155,6 +155,7 @@ async function proveA2ZeroToastCreatorLookup(sql) {
       VALUES (${pinId}, 'A2 Zero Toast Pin', 'a2-brand.example', 'a2-brand.example', ${officialHandle}, 'live', 300, TRUE,
         ${jsonbParam(tx, { domain_official_user: { username: officialHandle, full_name: 'A2 Brand', follower_count: 900, is_verified_merchant: true }, toast_probe_blob: makeIncompressibleBlob(`a2-toast-${sfx}`, 220) })});
     `;
+    await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${wid}, ${kw.id}, TRUE);`;
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${wid}, ${kw.id}, ${pinId}, 1, FALSE);`;
 
     for (const [name, frag] of [
@@ -202,8 +203,8 @@ async function proveA3AntiJoinElimination(sql) {
     `;
     await tx`
       INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, last_known_rank, is_displaced, first_seen_at)
-      SELECT CASE WHEN g <= 40 THEN ${wid}::int ELSE ${otherWid}::int END, CASE WHEN g <= 40 THEN ${kw.id}::int ELSE ${kwNoise.id}::int END,
-             '991340000000' || LPAD(g::text, 6, '0'), CASE WHEN g <= 20 OR g > 40 THEN ((g % 50) + 1)::int ELSE NULL::int END, ((g % 50) + 1)::int, (g > 20 AND g <= 40), NOW() - INTERVAL '4 days'
+      SELECT CASE WHEN g <= 40 THEN ${wid}::int ELSE ${otherWid}::int END, CASE WHEN g <= 560 THEN ${kw.id}::int ELSE ${kwNoise.id}::int END,
+             '991340000000' || LPAD(g::text, 6, '0'), CASE WHEN g <= 20 OR g > 40 THEN g::int ELSE NULL::int END, g::int, (g > 20 AND g <= 40), NOW() - INTERVAL '4 days'
       FROM generate_series(1, 600) AS g;
     `;
     const [ignoredPin, dismissedDisplacedPin] = ['991340000000000001', '991340000000000025'];
@@ -267,6 +268,7 @@ async function provePromotedRetentionUnstickingAndWctpDistinctGuard(sql) {
       const pinId = '991350000000000001';
       await tx`INSERT INTO public.universal_master_pins (pin_id, title, creator_username, pin_status) VALUES (${pinId}, 'WCTP Guard Pin', ${comp.username}, 'live');`;
       await tx`INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, is_active) VALUES (${folder.id}, ${wsA}, ${comp.id}, TRUE);`;
+      await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${wsA}, ${kw.id}, TRUE);`;
       await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${wsA}, ${kw.id}, ${pinId}, 1, FALSE);`;
 
       const readWctpStat = async () => (await tx`

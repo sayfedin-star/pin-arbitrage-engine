@@ -259,7 +259,13 @@ async function proveMig013WarmedIndexPlans(sql) {
     `;
     await tx`
       INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, last_known_rank, is_displaced)
-      SELECT ${wid}::int, CASE WHEN g <= 25 THEN ${kwTarget.id}::int ELSE ${kwNoise.id}::int END, '991310000000' || LPAD(g::text, 6, '0'), CASE WHEN g <= 200 THEN g::int ELSE NULL::int END, g::int, g > 200
+      SELECT
+        CASE WHEN g <= 40 THEN ${wid}::int ELSE ${otherWid}::int END,
+        CASE WHEN g <= 320 THEN ${kwTarget.id}::int ELSE ${kwNoise.id}::int END,
+        '991310000000' || LPAD(g::text, 6, '0'),
+        CASE WHEN g <= 10 OR g > 40 THEN g::int ELSE NULL::int END,
+        g::int,
+        (g > 10 AND g <= 40)
       FROM generate_series(1, 350) AS g;
     `;
     await tx`
