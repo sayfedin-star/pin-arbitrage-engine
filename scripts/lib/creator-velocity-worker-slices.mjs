@@ -12,7 +12,7 @@ import { parseTargetBoardsTokens } from '../../src/domain/board-matcher.mjs';
 import { syncCompetitorProfile } from '../../src/modules/creators/competitors-crud.mjs';
 import { syncCompetitorBoards, syncCompetitorBoardPins } from '../../src/modules/creators/boards-service.mjs';
 import { syncCompetitorPins } from '../../src/modules/creators/creator-ingest.mjs';
-import { creatorNotRemoved404Sql } from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
+import { creatorNotRemoved404Sql } from '../../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { creatorNotPersonalStatusSql } from '../../src/modules/workspaces/entity-status-sql.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import {

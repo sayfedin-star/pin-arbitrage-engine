@@ -70,9 +70,6 @@ export async function fetchCreatorEnrichment(sql, {
            AND fci.folder_id = ${effectiveFolderId}
            AND fci.workspace_id = ${effectiveWorkspaceId}
            AND fci.is_active = TRUE
-          INNER JOIN keyword_folders kf
-            ON kf.id = fci.folder_id
-           AND kf.workspace_id = ${effectiveWorkspaceId}
           WHERE (cp.last_synced_at IS NULL OR ((COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0) AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)))
         `.catch((err) => {
           if (isFatalPgSqlError(err)) throw err;

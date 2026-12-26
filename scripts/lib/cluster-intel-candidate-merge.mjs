@@ -262,7 +262,7 @@ export async function loadShardedCandidatesForSeed(sql, {
     FROM candidate_graph_nodes cgn
     LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
     WHERE cgn.seed_pin_id = ${pinId}
-      AND ${liveMasterPinPredicateSql(sql, 'ump')}
+      AND (ump.pin_id IS NULL OR ${liveMasterPinPredicateSql(sql, 'ump')})
       ${hasShard ? sql`AND ${shardModSql(sql, 'cgn.candidate_pin_id', Number(workerIndex), Number(workerTotal))}` : sql``}
     ORDER BY cgn.candidate_pin_id ASC;
   `;

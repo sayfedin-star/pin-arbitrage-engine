@@ -287,7 +287,7 @@ export async function bulkEnrollTrackedPins(
                   AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
                   AND (
                     EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id)
-                    OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ${wid} AND kf.workspace_id = ${wid})
+                    OR EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ${wid})
                   )
               )
               OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.pin_id = ump.pin_id AND ctp.is_active = TRUE)

@@ -282,10 +282,8 @@ export async function loadWorkspaceCreatorStatuses(sql, workspaceId, usernames =
             EXISTS (
               SELECT 1
               FROM folder_competitor_items fci
-              JOIN keyword_folders kf ON kf.id = fci.folder_id
               WHERE fci.competitor_id = cp.id
                 AND fci.workspace_id = ${wid}
-                AND kf.workspace_id = ${wid}
                 AND fci.is_active = TRUE
             )
             OR EXISTS (

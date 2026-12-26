@@ -28,9 +28,10 @@ import { buildFolderPinsAndEntityCtesSql } from '../src/modules/keywords/folders
 import { listNewbornCandidates } from '../src/modules/newborn/queries-candidates.mjs';
 import { enrichCandidateRow } from '../src/modules/newborn/queries-candidates-helpers.mjs';
 import {
-  buildNotDismissedInFolderSql,
-  buildFolderNewbornOwnershipSql
-} from '../src/modules/newborn/provenance-sql-helpers.mjs';
+  buildCampaignNotDismissedPinSql,
+  buildNewbornNotDismissedPinSql
+} from '../src/modules/workspaces/campaign-dismissals-sql.mjs';
+import { buildFolderNewbornOwnershipSql } from '../src/modules/newborn/provenance-sql-helpers.mjs';
 import { buildCampaignUnifiedSeedsCteSql } from '../src/modules/workspaces/seed-ownership-sql.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../src/modules/workspaces/campaign-scope-sql.mjs';
 import { buildPinCampaignMembershipsSql } from '../src/modules/workspaces/campaign-pin-provenance-sql.mjs';
@@ -97,7 +98,8 @@ describe('113. Wave 2 Track D — Unified Creator Directory Status (F-01, F-04, 
     assert.match(attrSql, /st\.profile_status\s*=\s*'active'/i, 'has_creator_studio must require effective profile_status = active');
     assert.match(attrSql, /cp_lu\.id IS NOT NULL\s+AND\s+cp_lu\.deleted_at IS NULL/i, 'has_creator_studio must require live non-deleted competitor_profiles row');
     assert.match(attrCpSql, /cp\.id IS NOT NULL\s+AND\s+cp\.deleted_at IS NULL\s+AND\s+st\.profile_status\s*=\s*'active'/i);
-    assert.match(attrSql, /JOIN keyword_folders kf_st ON kf_st\.id = fci_st\.folder_id AND kf_st\.workspace_id =/i, 'has_creator_studio must scope folder_competitor_items to workspace');
+    assert.match(attrSql, /FROM folder_competitor_items fci_st\s+WHERE fci_st\.workspace_id =/i, 'has_creator_studio must scope folder_competitor_items to workspace');
+    assert.equal(/JOIN keyword_folders kf_st/i.test(attrSql), false, 'has_creator_studio must omit redundant JOIN keyword_folders kf_st');
     assert.equal(/workspace_creator_tracked_pins/i.test(attrSql), false, 'Must not regress Pulse radar forbidden table lock');
   });
 
@@ -165,8 +167,9 @@ describe('113. Wave 2 Track D — Unified Creator Directory Status (F-01, F-04, 
 
 describe('113. Wave 2 Track D — Single Campaign Dismissal SSOT (campaign_dismissed_pins ONLY)', () => {
   it('retires dismissed_folder_ids across provenance, seeds, scope, provenance CTE, and folder counters', async () => {
-    const notDismExplicit = await renderSqlFragment((sql) => buildNotDismissedInFolderSql(sql, 15, 'wnp', 3));
-    const notDismCorrelated = await renderSqlFragment((sql) => buildNotDismissedInFolderSql(sql, 15, 'wnp'));
+    const notDismExplicit = await renderSqlFragment((sql) => buildNewbornNotDismissedPinSql(sql, { workspaceId: 3, folderId: 15, wnpAlias: 'wnp' }));
+    const notDismCorrelated = await renderSqlFragment((sql) => buildNewbornNotDismissedPinSql(sql, { folderId: 15, wnpAlias: 'wnp' }));
+    const notDismCampaign = await renderSqlFragment((sql) => buildCampaignNotDismissedPinSql(sql, { workspaceId: 3, folderId: 15, pinIdExpr: 'ctp.pin_id' }));
     const ownSql = await renderSqlFragment((sql) => buildFolderNewbornOwnershipSql(sql, 3, 15));
     const seedsSql = await renderSqlFragment((sql) => buildCampaignUnifiedSeedsCteSql(sql, 3));
     const scopeSql = await renderSqlFragment((sql) => buildCampaignPinMembershipUnionSql(sql, { fid: 15, wid: 3 }));
@@ -174,8 +177,9 @@ describe('113. Wave 2 Track D — Single Campaign Dismissal SSOT (campaign_dismi
     const countersSql = await renderSqlFragment((sql) => buildFolderPinsAndEntityCtesSql(sql, { wid: 3, isSingle: true, fid: 15 }));
 
     for (const [label, text] of [
-      ['buildNotDismissedInFolderSql(explicit)', notDismExplicit],
-      ['buildNotDismissedInFolderSql(correlated)', notDismCorrelated],
+      ['buildNewbornNotDismissedPinSql(explicit)', notDismExplicit],
+      ['buildNewbornNotDismissedPinSql(correlated)', notDismCorrelated],
+      ['buildCampaignNotDismissedPinSql(explicit)', notDismCampaign],
       ['buildFolderNewbornOwnershipSql', ownSql],
       ['buildCampaignUnifiedSeedsCteSql', seedsSql],
       ['buildCampaignPinMembershipUnionSql', scopeSql],

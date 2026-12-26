@@ -45,7 +45,7 @@ import { markCompetitorRemoved404, pruneDeadZeroOneCreators } from '../src/modul
 import { upsertCompetitorHistorySnapshotsBatchSql } from '../src/modules/creators/competitors-snapshot-upsert-sql.mjs';
 import { autoEnrollCreatorTrackedPinsBatch } from '../src/modules/creators/tracked-pins-repo.mjs';
 import { upsertCompetitorBoardPinsBatch } from '../src/modules/pins/batch-writer-joins.mjs';
-import { stampCreatorProfileAttemptedBatch } from '../src/modules/fanout/creator-metrics-due-sql.mjs';
+import { stampCreatorProfileAttemptedBatch } from '../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { upsertWatchlistItem } from '../src/modules/workspaces/watchlist-service.mjs';
 import { lockCreatorDismissalTx } from '../src/modules/workspaces/creator-dismissals-sql.mjs';
 import { creatorIsPersonalProfileHandleSql } from '../src/modules/workspaces/entity-status-sql.mjs';

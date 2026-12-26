@@ -37,8 +37,7 @@ export function buildPinSerpCampaignsAndNewbornSql(sql, cleanPinId, cleanWid) {
         AND (${cleanWid}::int IS NULL OR ksp.workspace_id = ${cleanWid})
         AND (${cleanWid}::int IS NULL OR EXISTS (
           SELECT 1 FROM keyword_folder_items kfi
-          JOIN keyword_folders kf ON kf.id = kfi.folder_id
-          WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ${cleanWid} AND kf.workspace_id = ${cleanWid}
+          WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ${cleanWid}
         ) OR EXISTS (
           SELECT 1 FROM workspace_keywords wk_ws
           WHERE wk_ws.workspace_id = ${cleanWid} AND wk_ws.keyword_id = ksp.keyword_id
@@ -202,8 +201,8 @@ export function buildPinSerpCampaignsAndNewbornSql(sql, cleanPinId, cleanWid) {
         LEFT JOIN tracked_keywords tk_p ON tk_p.id = kpph.keyword_id
         WHERE kpph.resolved_pin_id = ${cleanPinId}
           AND (${cleanWid}::int IS NULL OR EXISTS (
-            SELECT 1 FROM keyword_folder_items kfi_p JOIN keyword_folders kf_p ON kf_p.id = kfi_p.folder_id
-            WHERE kfi_p.keyword_id = kpph.keyword_id AND kfi_p.workspace_id = ${cleanWid} AND kf_p.workspace_id = ${cleanWid}
+            SELECT 1 FROM keyword_folder_items kfi_p
+            WHERE kfi_p.keyword_id = kpph.keyword_id AND kfi_p.workspace_id = ${cleanWid}
           ) OR EXISTS (
             SELECT 1 FROM workspace_keywords wk_p WHERE wk_p.workspace_id = ${cleanWid} AND wk_p.keyword_id = kpph.keyword_id
           ))
@@ -218,8 +217,8 @@ export function buildPinSerpCampaignsAndNewbornSql(sql, cleanPinId, cleanWid) {
         LEFT JOIN tracked_keywords tk_p ON tk_p.id = kpph.keyword_id
         WHERE ts.image_signature IS NOT NULL
           AND (${cleanWid}::int IS NULL OR EXISTS (
-            SELECT 1 FROM keyword_folder_items kfi_p JOIN keyword_folders kf_p ON kf_p.id = kfi_p.folder_id
-            WHERE kfi_p.keyword_id = kpph.keyword_id AND kfi_p.workspace_id = ${cleanWid} AND kf_p.workspace_id = ${cleanWid}
+            SELECT 1 FROM keyword_folder_items kfi_p
+            WHERE kfi_p.keyword_id = kpph.keyword_id AND kfi_p.workspace_id = ${cleanWid}
           ) OR EXISTS (
             SELECT 1 FROM workspace_keywords wk_p WHERE wk_p.workspace_id = ${cleanWid} AND wk_p.keyword_id = kpph.keyword_id
           ))

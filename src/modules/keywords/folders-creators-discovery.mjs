@@ -28,7 +28,7 @@ import {
   creatorNotRemoved404StatusSql
 } from '../workspaces/entity-status-sql.mjs';
 import { resolveEffectiveAutoTrackSerpCreators, workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
-import { classifyFetchedCreatorProfile, upsertCreatorNonBusinessCacheBatch } from '../fanout/creator-metrics-due-sql.mjs';
+import { classifyFetchedCreatorProfile, upsertCreatorNonBusinessCacheBatch } from '../workspaces/creator-metrics-due-sql.mjs';
 import { buildFolderFiveSurfaceCreatorHandlesSql } from './campaign-creators-surface-sql.mjs';
 import { linkEligibleCampaignCreatorsToFoldersSql } from './campaign-creators-autolink-sql.mjs';
 import {

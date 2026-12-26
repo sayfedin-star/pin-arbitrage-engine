@@ -8,6 +8,7 @@
  */
 
 import { assertSafeTableAlias } from '../../lib/sql-guards.mjs';
+import { buildSqlOrFrag } from '../../lib/sql-fragments.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
@@ -55,7 +56,7 @@ export async function assertPinSoleOwnerForDestructiveOp(tx, pinId, workspaceId)
       WHERE ksp.pin_id = ${cleanPinId} AND ksp.workspace_id <> ${wid}
         AND (
           EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ksp.workspace_id AND wk.keyword_id = ksp.keyword_id)
-          OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ksp.workspace_id AND kf.workspace_id = ksp.workspace_id)
+          OR EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ksp.workspace_id)
         )
       UNION
       SELECT ww_o.workspace_id FROM competitor_board_pins cbp_o
@@ -171,10 +172,10 @@ export async function assertDomainAdmissibleInWorkspace(_sql, cleanDomain, works
 export function workspaceOwnsVisiblePinSql(sql, workspaceId, umpAlias = 'ump') {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const a = assertSafeTableAlias(umpAlias);
-  if (typeof sql === 'function' && typeof sql.unsafe === 'function') {
-    const pinCol = sql.unsafe(`${a}.pin_id`);
-    return sql`(
-      EXISTS (SELECT 1 FROM keyword_serp_positions ksp_v WHERE ksp_v.workspace_id = ${wid} AND ksp_v.pin_id = ${pinCol} AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_v WHERE kip_v.workspace_id = ${wid} AND kip_v.keyword_id = ksp_v.keyword_id AND kip_v.pin_id = ksp_v.pin_id) AND (EXISTS (SELECT 1 FROM workspace_keywords wk_v WHERE wk_v.workspace_id = ${wid} AND wk_v.keyword_id = ksp_v.keyword_id) OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_v JOIN keyword_folders kf_v ON kf_v.id = kfi_v.folder_id WHERE kfi_v.keyword_id = ksp_v.keyword_id AND kfi_v.workspace_id = ${wid} AND kf_v.workspace_id = ${wid})))
+  return buildSqlOrFrag(sql, (t, raw) => {
+    const pinCol = raw(`${a}.pin_id`);
+    return t`(
+      EXISTS (SELECT 1 FROM keyword_serp_positions ksp_v WHERE ksp_v.workspace_id = ${wid} AND ksp_v.pin_id = ${pinCol} AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_v WHERE kip_v.workspace_id = ${wid} AND kip_v.keyword_id = ksp_v.keyword_id AND kip_v.pin_id = ksp_v.pin_id) AND (EXISTS (SELECT 1 FROM workspace_keywords wk_v WHERE wk_v.workspace_id = ${wid} AND wk_v.keyword_id = ksp_v.keyword_id) OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_v WHERE kfi_v.keyword_id = ksp_v.keyword_id AND kfi_v.workspace_id = ${wid})))
       OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_v WHERE ctp_v.workspace_id = ${wid} AND ctp_v.pin_id = ${pinCol} AND ctp_v.is_active = TRUE)
       OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_v WHERE wnp_v.workspace_id = ${wid} AND wnp_v.pin_id = ${pinCol})
       OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp_v WHERE wctp_v.workspace_id = ${wid} AND wctp_v.pin_id = ${pinCol} AND wctp_v.is_active = TRUE)
@@ -182,21 +183,5 @@ export function workspaceOwnsVisiblePinSql(sql, workspaceId, umpAlias = 'ump') {
       OR EXISTS (SELECT 1 FROM competitor_board_pins cbp_v JOIN competitor_profiles cp_v ON cp_v.id = cbp_v.competitor_id JOIN workspace_watchlist ww_cv ON ww_cv.workspace_id = ${wid} AND ww_cv.entity_type = 'creator' AND ww_cv.sweep_mode = 'full_sweep' AND ww_cv.is_paused = FALSE AND ww_cv.entity_key = cp_v.username WHERE cbp_v.pin_id = ${pinCol})
       OR EXISTS (SELECT 1 FROM competitor_board_pins cbp_fc JOIN folder_competitor_items fci_fc ON fci_fc.competitor_id = cbp_fc.competitor_id AND fci_fc.workspace_id = ${wid} AND fci_fc.tracking_mode = 'full_sweep' AND fci_fc.is_active = TRUE WHERE cbp_fc.pin_id = ${pinCol})
     )`;
-  }
-  const s = [
-    `(EXISTS (SELECT 1 FROM keyword_serp_positions ksp_v WHERE ksp_v.workspace_id = `,
-    ` AND ksp_v.pin_id = ${a}.pin_id AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_v WHERE kip_v.workspace_id = `,
-    ` AND kip_v.keyword_id = ksp_v.keyword_id AND kip_v.pin_id = ksp_v.pin_id) AND (EXISTS (SELECT 1 FROM workspace_keywords wk_v WHERE wk_v.workspace_id = `,
-    ` AND wk_v.keyword_id = ksp_v.keyword_id) OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_v JOIN keyword_folders kf_v ON kf_v.id = kfi_v.folder_id WHERE kfi_v.keyword_id = ksp_v.keyword_id AND kfi_v.workspace_id = `,
-    ` AND kf_v.workspace_id = `,
-    `))) OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_v WHERE ctp_v.workspace_id = `,
-    ` AND ctp_v.pin_id = ${a}.pin_id AND ctp_v.is_active = TRUE) OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_v WHERE wnp_v.workspace_id = `,
-    ` AND wnp_v.pin_id = ${a}.pin_id) OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp_v WHERE wctp_v.workspace_id = `,
-    ` AND wctp_v.pin_id = ${a}.pin_id AND wctp_v.is_active = TRUE) OR EXISTS (SELECT 1 FROM workspace_watchlist ww_v WHERE ww_v.workspace_id = `,
-    ` AND ww_v.entity_type = 'pin' AND ww_v.entity_key = ${a}.pin_id) OR EXISTS (SELECT 1 FROM competitor_board_pins cbp_v JOIN competitor_profiles cp_v ON cp_v.id = cbp_v.competitor_id JOIN workspace_watchlist ww_cv ON ww_cv.workspace_id = `,
-    ` AND ww_cv.entity_type = 'creator' AND ww_cv.sweep_mode = 'full_sweep' AND ww_cv.is_paused = FALSE AND ww_cv.entity_key = cp_v.username WHERE cbp_v.pin_id = ${a}.pin_id) OR EXISTS (SELECT 1 FROM competitor_board_pins cbp_fc JOIN folder_competitor_items fci_fc ON fci_fc.competitor_id = cbp_fc.competitor_id AND fci_fc.workspace_id = `,
-    ` AND fci_fc.tracking_mode = 'full_sweep' AND fci_fc.is_active = TRUE WHERE cbp_fc.pin_id = ${a}.pin_id))`
-  ];
-  const args = [wid, wid, wid, wid, wid, wid, wid, wid, wid, wid, wid];
-  return { __sqlFrag: true, strings: s, raw: s, args, toString: () => s.reduce((acc, p, i) => acc + p + (i < args.length ? args[i] : ''), '') };
+  });
 }

@@ -30,6 +30,7 @@ import {
   DEFAULT_WORKSPACE_ID,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
+import { queryCampaignDismissedPinIds } from '../workspaces/campaign-dismissals-sql.mjs';
 import {
   computeNextConsecutiveDays,
   resolveCandidateOutlierRatio,
@@ -103,36 +104,29 @@ export async function upsertStagedCandidatesBatch(
   )).sort((a, b) => a.localeCompare(b));
 
   const existingRows = [];
-  const dismissedRows = [];
   const kwLookupRows = [];
 
-  await Promise.all([
+  const [folderDismissedSet] = await Promise.all([
+    queryCampaignDismissedPinIds(sql, {
+      workspaceId: wid,
+      folderId: numericFolderId,
+      pinIds,
+      chunkSize: SQL_BATCH_CHUNK_SIZE
+    }),
     (async () => {
       for (let offset = 0; offset < pinIds.length; offset += SQL_BATCH_CHUNK_SIZE) {
         const batchPinIds = pinIds.slice(offset, offset + SQL_BATCH_CHUNK_SIZE);
-        const [batchExisting, batchDismissed] = await Promise.all([
-          sql`
-            SELECT
-              wnp.pin_id, wnp.stage, wnp.discovered_surfaces, wnp.consecutive_qualifying_days,
-              wnp.last_qualified_date, wnp.watchlist_added_at, wnp.promoted_at, wnp.promoted_destinations,
-              ump.repin_count, ump.save_count
-            FROM workspace_newborn_pins wnp
-            LEFT JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-            WHERE wnp.workspace_id = ${wid}
-              AND wnp.pin_id = ANY(${batchPinIds}::text[]);
-          `,
-          numericFolderId !== null
-            ? sql`
-                SELECT pin_id
-                FROM campaign_dismissed_pins
-                WHERE workspace_id = ${wid}
-                  AND folder_id = ${numericFolderId}
-                  AND pin_id = ANY(${batchPinIds}::text[]);
-              `
-            : Promise.resolve([])
-        ]);
+        const batchExisting = await sql`
+          SELECT
+            wnp.pin_id, wnp.stage, wnp.discovered_surfaces, wnp.consecutive_qualifying_days,
+            wnp.last_qualified_date, wnp.watchlist_added_at, wnp.promoted_at, wnp.promoted_destinations,
+            ump.repin_count, ump.save_count
+          FROM workspace_newborn_pins wnp
+          LEFT JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+          WHERE wnp.workspace_id = ${wid}
+            AND wnp.pin_id = ANY(${batchPinIds}::text[]);
+        `;
         if (Array.isArray(batchExisting) && batchExisting.length > 0) existingRows.push(...batchExisting);
-        if (Array.isArray(batchDismissed) && batchDismissed.length > 0) dismissedRows.push(...batchDismissed);
       }
     })(),
     (async () => {
@@ -158,9 +152,6 @@ export async function upsertStagedCandidatesBatch(
   ]);
 
   const existingMap = new Map((existingRows || []).map((r) => [String(r.pin_id), r]));
-  const folderDismissedSet = new Set(
-    (dismissedRows || []).map((r) => String(r?.pin_id || '').trim()).filter(Boolean)
-  );
   const kwIdByLowerQuery = new Map();
   for (const row of (Array.isArray(kwLookupRows) ? kwLookupRows : [])) {
     const kId = parseOptionalPositiveInt(row?.keyword_id ?? row?.id);

@@ -230,7 +230,7 @@ export function activeScopedKeywordWhereSql(
       EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ${kwIdCol} AND kfi.is_active = TRUE AND kf.workspace_id = ${workspaceId} AND ${campaignFilter})
       OR (
         EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${workspaceId} AND wk.keyword_id = ${kwIdCol} AND wk.is_active = TRUE)
-        AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_any JOIN keyword_folders kf_any ON kf_any.id = kfi_any.folder_id WHERE kfi_any.keyword_id = ${kwIdCol} AND kf_any.workspace_id = ${workspaceId})
+        AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = ${kwIdCol} AND kfi_any.workspace_id = ${workspaceId})
       )
     )`;
   }
@@ -239,7 +239,7 @@ export function activeScopedKeywordWhereSql(
     OR EXISTS (
       SELECT 1 FROM workspace_keywords wk_u
       WHERE wk_u.keyword_id = ${kwIdCol} AND wk_u.is_active = TRUE
-        AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_u JOIN keyword_folders kf_u ON kf_u.id = kfi_u.folder_id WHERE kfi_u.keyword_id = ${kwIdCol} AND kf_u.workspace_id = wk_u.workspace_id)
+        AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_u WHERE kfi_u.keyword_id = ${kwIdCol} AND kfi_u.workspace_id = wk_u.workspace_id)
     )
   )`;
 }

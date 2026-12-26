@@ -1,12 +1,13 @@
 /**
  * src/modules/workspaces/campaign-pin-provenance-sql.mjs
  *
- * Kernel 1 Reverse Single-Pin Campaign Membership SQL & Shared Newborn/Dismissal
+ * Kernel 1 Reverse Single-Pin Campaign Membership SQL & Shared Newborn
  * Predicates (`Layer 3`, `< 380 LOC`), re-exported via `campaign-scope-sql.mjs`.
  */
 
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
 import { buildSqlOrFrag } from '../../lib/sql-fragments.mjs';
+import { buildCampaignNotDismissedPinSql } from './campaign-dismissals-sql.mjs';
 
 function buildNewbornRunProvSql(t, wid, lowerKwExpr, kwIdExpr) {
   return t`EXISTS (
@@ -64,15 +65,6 @@ function buildFolderNewbornMatchPred(t, _raw, { wid, folderIdRef }) {
   )`;
 }
 
-export function buildNotDismissedInline(t, wid, folderIdRef, pinColRef) {
-  return t`NOT EXISTS (
-    SELECT 1 FROM campaign_dismissed_pins cdp
-    WHERE cdp.workspace_id = ${wid}
-      AND cdp.folder_id = ${folderIdRef}
-      AND cdp.pin_id = ${pinColRef}
-  )`;
-}
-
 /**
  * Contract 9 — Kernel 1 Reverse Single-Pin Campaign Membership SQL Builder.
  *
@@ -106,7 +98,11 @@ export function buildPinCampaignMembershipsSql(sql, { wid, pinId } = {}) {
       LIMIT 1
     )`;
 
-    const pinRef = t`${cleanPinId}`;
+    const notDismissedPin = (folderIdExpr) => buildCampaignNotDismissedPinSql(t, {
+      workspaceId: cleanWid,
+      folderIdExpr,
+      pinId: cleanPinId
+    });
     const nbFolderMatch = buildFolderNewbornMatchPred(t, raw, { wid: cleanWid, folderIdRef: raw('kf.id') });
 
     return t`
@@ -133,7 +129,7 @@ export function buildPinCampaignMembershipsSql(sql, { wid, pinId } = {}) {
         WHERE ctp.workspace_id = ${cleanWid}
           AND ctp.pin_id = ${cleanPinId}
           AND ctp.is_active = TRUE
-          AND ${buildNotDismissedInline(t, cleanWid, raw('ctp.folder_id'), pinRef)}
+          AND ${notDismissedPin('ctp.folder_id')}
 
         UNION ALL
 
@@ -156,7 +152,7 @@ export function buildPinCampaignMembershipsSql(sql, { wid, pinId } = {}) {
         WHERE wnp.workspace_id = ${cleanWid}
           AND wnp.pin_id = ${cleanPinId}
           AND wnp.stage <> 'discarded'
-          AND ${buildNotDismissedInline(t, cleanWid, raw('kf.id'), pinRef)}
+          AND ${notDismissedPin('kf.id')}
 
         UNION ALL
 
@@ -178,7 +174,7 @@ export function buildPinCampaignMembershipsSql(sql, { wid, pinId } = {}) {
         WHERE cpgs.workspace_id = ${cleanWid}
           AND cpgs.seed_pin_id = ${cleanPinId}
           AND (cpgs.status = 'crawled' OR EXISTS (SELECT 1 FROM cluster_seeds cs_c WHERE cs_c.pin_id = cpgs.seed_pin_id AND cs_c.last_crawled_at IS NOT NULL))
-          AND ${buildNotDismissedInline(t, cleanWid, raw('kf.id'), pinRef)}
+          AND ${notDismissedPin('kf.id')}
 
         UNION ALL
 
@@ -201,7 +197,7 @@ export function buildPinCampaignMembershipsSql(sql, { wid, pinId } = {}) {
         WHERE cgn.candidate_pin_id = ${cleanPinId}
           AND cgn.seed_pin_id <> ${cleanPinId}
           AND (cpgs.status = 'crawled' OR EXISTS (SELECT 1 FROM cluster_seeds cs_c WHERE cs_c.pin_id = cpgs.seed_pin_id AND cs_c.last_crawled_at IS NOT NULL))
-          AND ${buildNotDismissedInline(t, cleanWid, raw('kf.id'), pinRef)}
+          AND ${notDismissedPin('kf.id')}
 
         UNION ALL
 
@@ -239,13 +235,13 @@ export function buildPinCampaignMembershipsSql(sql, { wid, pinId } = {}) {
             )))
           WHERE wnp_r.workspace_id = ${cleanWid}
             AND wnp_r.stage <> 'discarded'
-            AND ${buildNotDismissedInline(t, cleanWid, raw('kf_n.id'), raw('wnp_r.pin_id'))}
+            AND ${buildCampaignNotDismissedPinSql(t, { workspaceId: cleanWid, folderIdExpr: 'kf_n.id', pinIdExpr: 'wnp_r.pin_id' })}
         ) camp_seed ON camp_seed.seed_pin_id = cgn.seed_pin_id
         JOIN keyword_folders kf ON kf.id = camp_seed.folder_id AND kf.workspace_id = ${cleanWid}
         LEFT JOIN tracked_keywords tk_rc ON tk_rc.id = camp_seed.kw_id
         WHERE cgn.candidate_pin_id = ${cleanPinId}
           AND cgn.seed_pin_id <> ${cleanPinId}
-          AND ${buildNotDismissedInline(t, cleanWid, raw('kf.id'), pinRef)}
+          AND ${notDismissedPin('kf.id')}
 
         UNION ALL
 
@@ -300,7 +296,7 @@ export function buildPinCampaignMembershipsSql(sql, { wid, pinId } = {}) {
             SELECT 1 FROM keyword_ignored_pins kip
             WHERE kip.workspace_id = ${cleanWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ${cleanPinId}
           )
-          AND ${buildNotDismissedInline(t, cleanWid, raw('kf.id'), pinRef)}
+          AND ${notDismissedPin('kf.id')}
       ) m
       ORDER BY m.folder_id ASC, m.priority ASC, m.rank_sort ASC NULLS LAST, m.added_at DESC NULLS LAST, m.keyword_id ASC NULLS LAST
     `;

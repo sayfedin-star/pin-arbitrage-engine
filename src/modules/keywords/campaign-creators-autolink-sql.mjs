@@ -25,12 +25,12 @@ import {
   creatorIsPersonalSql,
   creatorNotRemoved404StatusSql
 } from '../workspaces/entity-status-sql.mjs';
-import { buildValidCreatorHandleWhereSql } from '../fanout/creator-metrics-due-sql.mjs';
+import { buildCampaignFiveSurfacePinsSql } from '../workspaces/campaign-scope-sql.mjs';
+import { buildValidCreatorHandleWhereSql } from '../workspaces/creator-metrics-due-sql.mjs';
 import {
   parseOptionalPositiveIntId,
   normalizePositiveIntIdArray,
-  buildPinCreatorHandlesLateralSql,
-  buildCampaignFiveSurfacePinsSql
+  buildPinCreatorHandlesLateralSql
 } from './campaign-creators-surface-sql.mjs';
 
 function buildEligibleFoldersCteSql(sql, { workspaceId = null, folderId = null, keywordIds = null } = {}) {

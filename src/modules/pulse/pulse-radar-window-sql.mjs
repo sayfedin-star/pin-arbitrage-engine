@@ -7,6 +7,7 @@
  */
 
 import { eligibleExternalDomainSql } from '../../domain/pin-intelligence-domain.mjs';
+import { buildCampaignNotDismissedPinSql } from '../workspaces/campaign-dismissals-sql.mjs';
 import { creatorAttributionFlagsSql } from '../workspaces/entity-status-sql.mjs';
 import { sqlFrag, fragSqlAdapter } from '../../lib/sql-fragments.mjs';
 import {
@@ -100,6 +101,11 @@ export function buildPulseWinningCtesSql({ safeWid, safeFid }) {
     folderId: safeFid,
     cpAlias: null,
     usernameExpr: 'wch.clean_handle'
+  });
+  const ctpNotDismissedFrag = buildCampaignNotDismissedPinSql(fragSqlAdapter, {
+    workspaceId: safeWid,
+    folderIdExpr: 'ctp.folder_id',
+    pinIdExpr: 'ctp.pin_id'
   });
 
   return sqlFrag`
@@ -222,10 +228,7 @@ export function buildPulseWinningCtesSql({ safeWid, safeFid }) {
           JOIN active_campaigns ac ON ac.id = ctp.folder_id
           WHERE wpb.has_campaign_tracked = TRUE
             AND ctp.workspace_id = ${safeWid} AND ctp.pin_id = wpb.pin_id AND ctp.is_active = TRUE
-            AND NOT EXISTS (
-              SELECT 1 FROM campaign_dismissed_pins cdp
-              WHERE cdp.workspace_id = ${safeWid} AND cdp.folder_id = ctp.folder_id AND cdp.pin_id = ctp.pin_id
-            )
+            AND ${ctpNotDismissedFrag}
         ) tr
         LEFT JOIN LATERAL (
           SELECT tk.id, tk.keyword, tk.canonical_keyword, tk.category

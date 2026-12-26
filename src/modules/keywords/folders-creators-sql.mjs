@@ -12,7 +12,7 @@ import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
 } from '../workspaces/workspace-velocity-sql.mjs';
-import { buildValidCreatorHandleWhereSql } from '../fanout/creator-metrics-due-sql.mjs';
+import { buildValidCreatorHandleWhereSql } from '../workspaces/creator-metrics-due-sql.mjs';
 import { buildPinCreatorHandlesLateralSql } from './campaign-creators-surface-sql.mjs';
 
 const VALID_CREATOR_SURFACES = new Set(['all', 'active_serp', 'displaced_vault', 'newborn', 'related', 'tracked']);

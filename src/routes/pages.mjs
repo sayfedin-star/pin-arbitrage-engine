@@ -64,7 +64,7 @@ function parseRawQueryParams(request, excludeKeys = []) {
 
 async function lookupKeywordCanonical(sql, workspaceId, { numericId = null, rawTerm = '', computedSlug = '' } = {}) {
   if (typeof sql !== 'function') return null;
-  const wsOwned = sql`(EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${workspaceId} AND wk.keyword_id = tk.id) OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kf.workspace_id = ${workspaceId} AND kfi.keyword_id = tk.id))`;
+  const wsOwned = sql`(EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${workspaceId} AND wk.keyword_id = tk.id) OR EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${workspaceId} AND kfi.keyword_id = tk.id))`;
   try {
     if (numericId !== null) {
       const rows = await sql`SELECT tk.canonical_keyword, tk.keyword FROM tracked_keywords tk WHERE tk.id = ${numericId} AND ${wsOwned} LIMIT 1;`;

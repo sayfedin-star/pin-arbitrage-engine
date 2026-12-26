@@ -32,7 +32,7 @@ import {
   buildValidCreatorHandleWhereSql,
   buildCreatorProfileDueWhereSql,
   deleteCreatorProfileNegCacheBatch
-} from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
+} from '../../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { clampInt, resolveOptionAShardCount, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
 

@@ -26,7 +26,7 @@ import {
   assertPinAdmissibleInWorkspace,
   assertDomainAdmissibleInWorkspace
 } from './pin-admission-sql.mjs';
-import { lookupCreatorNonBusinessCacheBatch } from '../fanout/creator-metrics-due-sql.mjs';
+import { lookupCreatorNonBusinessCacheBatch } from './creator-metrics-due-sql.mjs';
 import { formatWatchlistMutationRow } from './watchlist-formatter.mjs';
 import {
   attachDispatchTransitionFlag,

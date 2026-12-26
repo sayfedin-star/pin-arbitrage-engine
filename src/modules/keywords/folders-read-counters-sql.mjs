@@ -13,6 +13,7 @@ import {
   eligibleExternalDomainSql
 } from '../../domain/pin-intelligence-domain.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import { buildCampaignNotDismissedPinSql } from '../workspaces/campaign-dismissals-sql.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
 import { buildCampaignUnifiedSeedCountsCteSql } from '../workspaces/seed-ownership-sql.mjs';
 import { buildFolderNotDismissedCreatorSql } from '../workspaces/creator-dismissals-sql.mjs';
@@ -20,7 +21,7 @@ import {
   creatorIsPersonalProfileHandleSql,
   creatorIsPersonalSql
 } from '../workspaces/entity-status-sql.mjs';
-import { buildValidCreatorHandleWhereSql } from '../fanout/creator-metrics-due-sql.mjs';
+import { buildValidCreatorHandleWhereSql } from '../workspaces/creator-metrics-due-sql.mjs';
 import {
   buildPinCreatorProjectedColsSql,
   buildPinCreatorRawHandlesLateralSql
@@ -108,6 +109,12 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
   });
   const validPinHandleSql = buildValidCreatorHandleWhereSql(sql, 'pin_agg.clean_username');
   const validFciHandleSql = buildValidCreatorHandleWhereSql(sql, 'cp_fci.username');
+  const notDismissedInbSql = buildCampaignNotDismissedPinSql(sql, {
+    workspaceId: wid,
+    folderIdExpr: 'dfp.folder_id',
+    pinIdExpr: 'dfp.pin_id',
+    alias: 'cdp_inb'
+  });
   const notDismissedFolderSql = buildFolderNotDismissedCreatorSql(sql, {
     workspaceId: wid,
     folderIdExpr: 'pin_agg.folder_id',
@@ -197,12 +204,7 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
         ON wnp_inb.workspace_id = ${wid}
        AND wnp_inb.pin_id = dfp.pin_id
        AND wnp_inb.stage = 'discovered'
-       AND NOT EXISTS (
-         SELECT 1 FROM campaign_dismissed_pins cdp_inb
-         WHERE cdp_inb.workspace_id = ${wid}
-           AND cdp_inb.folder_id = dfp.folder_id
-           AND cdp_inb.pin_id = dfp.pin_id
-       )
+       AND ${notDismissedInbSql}
     ),
     ${seedCountsCteSql},
     pin_counts AS (

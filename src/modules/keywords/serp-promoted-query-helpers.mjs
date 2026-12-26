@@ -87,7 +87,7 @@ function buildPromotedHasDossierSql(sql, wid) {
           AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_p WHERE kip_p.workspace_id = ${wid} AND kip_p.keyword_id = ksp_p.keyword_id AND kip_p.pin_id = ksp_p.pin_id)
           AND (
             EXISTS (SELECT 1 FROM workspace_keywords wk_p WHERE wk_p.workspace_id = ${wid} AND wk_p.keyword_id = ksp_p.keyword_id)
-            OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_p JOIN keyword_folders kf_p ON kf_p.id = kfi_p.folder_id WHERE kfi_p.keyword_id = ksp_p.keyword_id AND kfi_p.workspace_id = ${wid} AND kf_p.workspace_id = ${wid})
+            OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_p WHERE kfi_p.keyword_id = ksp_p.keyword_id AND kfi_p.workspace_id = ${wid})
           )
       )
       OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs_p WHERE cpgs_p.workspace_id = ${wid} AND cpgs_p.seed_pin_id = ump.pin_id AND cpgs_p.status = 'crawled')
@@ -116,7 +116,7 @@ function buildPromotedDomainDossierSql(sql, { wid, fid = null }) {
   }
   return sql`(dk.dom_key IS NOT NULL AND (
     EXISTS (SELECT 1 FROM workspace_watchlist ww_d WHERE ww_d.workspace_id = ${wid} AND ww_d.entity_type = 'domain' AND ww_d.entity_key = dk.dom_key)
-    OR EXISTS (SELECT 1 FROM folder_pinned_domains fpd_d JOIN keyword_folders kf_d ON kf_d.id = fpd_d.folder_id WHERE kf_d.workspace_id = ${wid} AND fpd_d.domain = dk.dom_key)
+    OR EXISTS (SELECT 1 FROM folder_pinned_domains fpd_d WHERE fpd_d.workspace_id = ${wid} AND fpd_d.domain = dk.dom_key)
     OR EXISTS (
       SELECT 1 FROM universal_master_pins ump_d
       WHERE ump_d.clean_domain = dk.dom_key AND ${liveSql} AND ump_d.deleted_at IS NULL
@@ -127,7 +127,7 @@ function buildPromotedDomainDossierSql(sql, { wid, fid = null }) {
             SELECT 1 FROM keyword_serp_positions ksp_d
             WHERE ksp_d.workspace_id = ${wid} AND ksp_d.pin_id = ump_d.pin_id
               AND (
-                EXISTS (SELECT 1 FROM keyword_folder_items kfi_d JOIN keyword_folders kfk_d ON kfk_d.id = kfi_d.folder_id WHERE kfi_d.keyword_id = ksp_d.keyword_id AND kfk_d.workspace_id = ${wid})
+                EXISTS (SELECT 1 FROM keyword_folder_items kfi_d WHERE kfi_d.keyword_id = ksp_d.keyword_id AND kfi_d.workspace_id = ${wid})
                 OR EXISTS (SELECT 1 FROM workspace_keywords wk_d WHERE wk_d.workspace_id = ${wid} AND wk_d.keyword_id = ksp_d.keyword_id)
               )
               AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_d WHERE kip_d.workspace_id = ${wid} AND kip_d.keyword_id = ksp_d.keyword_id AND kip_d.pin_id = ksp_d.pin_id)

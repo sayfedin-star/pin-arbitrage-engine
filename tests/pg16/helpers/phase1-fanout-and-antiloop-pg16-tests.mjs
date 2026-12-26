@@ -17,7 +17,7 @@ import {
   CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS,
   CREATOR_PROFILE_NEG_TRANSIENT_TTL_SECONDS,
   upsertCreatorProfileNegCacheBatch
-} from '../../../src/modules/fanout/creator-metrics-due-sql.mjs';
+} from '../../../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { isTaxonomyCandidateDue } from '../../../src/modules/fanout/taxonomy-due-policy.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../../../src/modules/workspaces/entity-lifecycle.mjs';
 import { sqlFrag, execComposedSql } from '../../../src/lib/sql-fragments.mjs';

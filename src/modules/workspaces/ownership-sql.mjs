@@ -32,7 +32,7 @@ export function workspaceOwnsCreatorSql(sql, workspaceId, cpAlias = 'cp') {
     const idCol = raw(`${a}.id`);
     const userCol = raw(`${a}.username`);
     return t`(
-      EXISTS (SELECT 1 FROM folder_competitor_items fci_own JOIN keyword_folders kf_own ON kf_own.id = fci_own.folder_id WHERE fci_own.competitor_id = ${idCol} AND kf_own.workspace_id = ${wid} AND fci_own.is_active = TRUE)
+      EXISTS (SELECT 1 FROM folder_competitor_items fci_own WHERE fci_own.competitor_id = ${idCol} AND fci_own.workspace_id = ${wid} AND fci_own.is_active = TRUE)
       OR EXISTS (SELECT 1 FROM workspace_watchlist ww_own WHERE ww_own.workspace_id = ${wid} AND ww_own.entity_type = 'creator' AND ww_own.entity_key = ${userCol})
     )`;
   });
@@ -94,7 +94,7 @@ function buildPinVisibleUnionSql(sql, wid, { mode = 'single', cleanPinId = '', c
       AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
       AND (
         EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id)
-        OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ${wid} AND kf.workspace_id = ${wid})
+        OR EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ${wid})
       )
     ${uOp}
     SELECT ${sel('GREATEST(ww_c.created_at, COALESCE(cbp_w.discovered_at, ww_c.created_at))', 'cbp_w.pin_id')}

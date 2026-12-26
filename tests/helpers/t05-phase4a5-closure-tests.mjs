@@ -19,7 +19,7 @@ import { TWO_WS, GH_ENV, wsHeaders, withApp } from './t05-quotas-crossover-tests
 export async function runSharedKeyword409AndPruneTests() {
   // B1: resolveKeywordBySlug(autoCreate=true) scopes SELECT by workspace & links strictly workspace_keywords (0 oldest-folder auto-link)
   const b1Sql = createMockSql((q, vals) => {
-    if (q.includes('FROM tracked_keywords tk') && q.includes('kf.workspace_id =')) {
+    if (q.includes('FROM tracked_keywords tk') && q.includes('kfi.workspace_id =')) {
       return Number(vals[vals.length - 1]) === 1 ? [{ id: 101, keyword: 'ws1 soup' }] : [];
     }
     if (q.includes('SELECT id') && q.includes('FROM keyword_folders') && q.includes('WHERE workspace_id =')) {
@@ -30,7 +30,7 @@ export async function runSharedKeyword409AndPruneTests() {
   });
   const ws2Resolved = await resolveKeywordBySlug(b1Sql, 'ws1-soup', true, { workspaceId: 2 });
   assert.equal(ws2Resolved.id, 101);
-  assert.ok(b1Sql.calls.some((c) => c.sql.includes('FROM tracked_keywords tk') && c.sql.includes('kf.workspace_id =') && c.values.includes(2)));
+  assert.ok(b1Sql.calls.some((c) => c.sql.includes('FROM tracked_keywords tk') && c.sql.includes('kfi.workspace_id =') && c.values.includes(2)));
   assert.ok(b1Sql.calls.some((c) => c.sql.includes('INSERT INTO workspace_keywords') && c.values.includes(2) && c.values.includes(101)));
   assert.equal(b1Sql.calls.some((c) => c.sql.includes('INSERT INTO keyword_folder_items')), false);
 
@@ -40,7 +40,7 @@ export async function runSharedKeyword409AndPruneTests() {
     if (q.includes('FROM keyword_folders')) {
       return Number(vals[0]) === 202 && Number(vals[1]) === 2 ? [{ id: 202, workspace_id: 2, name: 'WS2 Camp', metadata: {} }] : [];
     }
-    if (q.includes('FROM tracked_keywords tk') && q.includes('kf.workspace_id =')) {
+    if (q.includes('FROM tracked_keywords tk') && q.includes('kfi.workspace_id =')) {
       return Number(vals[vals.length - 1]) === 1 ? [{ id: 101, keyword: 'ws1 soup' }] : [];
     }
     if (q.includes('INSERT INTO tracked_keywords')) return [{ id: 101, keyword: 'ws1 soup', canonical_keyword: 'ws1-soup', category: 'Organic Search' }];

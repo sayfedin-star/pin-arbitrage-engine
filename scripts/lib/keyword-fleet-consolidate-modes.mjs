@@ -8,7 +8,7 @@
 
 import { winsorize } from '../../src/modules/keywords/analytics.mjs';
 import { effectiveSerpTopNSql } from '../../src/lib/sql-guards.mjs';
-import { campaignNotDismissedPinSql } from '../../src/modules/workspaces/campaign-scope-sql.mjs';
+import { buildCampaignNotDismissedPinSql } from '../../src/modules/workspaces/campaign-dismissals-sql.mjs';
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
   sanitizeVisualAnnotations
@@ -137,7 +137,7 @@ export async function consolidateFolderCluster(sql, folderIdInput, env, workspac
       SELECT ctp.pin_id, 'tracked' AS item_source
       FROM campaign_tracked_pins ctp
       WHERE ctp.folder_id = ${folder.id} AND ctp.workspace_id = ${folder.workspace_id} AND ctp.is_active = TRUE
-        AND ${campaignNotDismissedPinSql(sql, folder.workspace_id, folder.id, 'ctp.pin_id')}
+        AND ${buildCampaignNotDismissedPinSql(sql, { workspaceId: folder.workspace_id, folderId: folder.id, pinIdExpr: 'ctp.pin_id' })}
     ),
     per_pin AS (
       SELECT fpr.pin_id, BOOL_OR(fpr.item_source = 'active') AS has_active,
@@ -173,7 +173,7 @@ export async function consolidateFolderCluster(sql, folderIdInput, env, workspac
       SELECT ctp.pin_id
       FROM campaign_tracked_pins ctp
       WHERE ctp.folder_id = ${folder.id} AND ctp.workspace_id = ${folder.workspace_id} AND ctp.is_active = TRUE
-        AND ${campaignNotDismissedPinSql(sql, folder.workspace_id, folder.id, 'ctp.pin_id')}
+        AND ${buildCampaignNotDismissedPinSql(sql, { workspaceId: folder.workspace_id, folderId: folder.id, pinIdExpr: 'ctp.pin_id' })}
     )
     SELECT fap.pin_id, ump.title, ump.image_url, ump.daily_save_velocity, ump.save_count, ump.clean_domain AS domain
     FROM folder_active_pool fap
@@ -226,7 +226,7 @@ export async function consolidateSingleKeyword(sql, targetKeyword, env, workspac
       AND (
         ${workspaceId}::int IS NULL
         OR EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.keyword_id = tk.id AND wk.workspace_id = ${workspaceId})
-        OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${workspaceId})
+        OR EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = tk.id AND kfi.workspace_id = ${workspaceId})
       )
     LIMIT 1;
   `;

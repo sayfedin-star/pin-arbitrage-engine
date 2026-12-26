@@ -328,8 +328,7 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
         SELECT keyword_id FROM workspace_keywords WHERE workspace_id = ${wid}
         UNION
         SELECT kfi.keyword_id FROM keyword_folder_items kfi
-        JOIN keyword_folders kf ON kf.id = kfi.folder_id
-        WHERE kf.workspace_id = ${wid}
+        WHERE kfi.workspace_id = ${wid}
       )
       AND ${kipFilter(sqlFrag`${wid}`)}
     UNION ALL

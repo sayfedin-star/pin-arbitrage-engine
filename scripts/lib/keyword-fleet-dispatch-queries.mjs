@@ -185,9 +185,8 @@ export async function resolveKeywordCampaignSwitches(sql, kwLower, workspaceId =
           AND LOWER(tk_u.keyword) = ${kwLower}
           AND NOT EXISTS (
             SELECT 1 FROM keyword_folder_items kfi_u
-            JOIN keyword_folders kf_u ON kf_u.id = kfi_u.folder_id
             WHERE kfi_u.keyword_id = wk_u.keyword_id
-              AND kf_u.workspace_id = wk_u.workspace_id
+              AND kfi_u.workspace_id = wk_u.workspace_id
           )
       ) AS has_active_ungrouped_workspace_keyword`;
 
@@ -276,9 +275,8 @@ export async function resolveKeywordEffectiveSerpTopN(sql, keywordId, fallback =
             AND wk_u.is_active = TRUE
             AND NOT EXISTS (
               SELECT 1 FROM keyword_folder_items kfi_u
-              JOIN keyword_folders kf_u ON kf_u.id = kfi_u.folder_id
               WHERE kfi_u.keyword_id = wk_u.keyword_id
-                AND kf_u.workspace_id = wk_u.workspace_id
+                AND kfi_u.workspace_id = wk_u.workspace_id
             )
         ) effective_quotas;
       `;
@@ -303,7 +301,7 @@ export async function fetchActiveSerpKeywords(sql, { workspaceId = null, globalF
           UNION
           SELECT wk_u.workspace_id FROM workspace_keywords wk_u
           WHERE wk_u.keyword_id = tk.id AND wk_u.is_active = TRUE
-            AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_u JOIN keyword_folders kf_u ON kf_u.id = kfi_u.folder_id WHERE kfi_u.keyword_id = tk.id AND kf_u.workspace_id = wk_u.workspace_id)
+            AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_u WHERE kfi_u.keyword_id = tk.id AND kfi_u.workspace_id = wk_u.workspace_id)
         ) due_ws
         LEFT JOIN workspace_keywords wk_due ON wk_due.workspace_id = due_ws.workspace_id AND wk_due.keyword_id = tk.id
         WHERE wk_due.last_crawled_at IS NULL OR (wk_due.last_crawled_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date OR COALESCE(wk_due.last_crawl_status, 'pending') <> 'ok'
@@ -372,8 +370,7 @@ export async function fetchActiveSerpKeywords(sql, { workspaceId = null, globalF
                 AND wk_u2.is_active = TRUE
                 AND NOT EXISTS (
                   SELECT 1 FROM keyword_folder_items kfi_u2
-                  JOIN keyword_folders kf_u2 ON kf_u2.id = kfi_u2.folder_id
-                  WHERE kfi_u2.keyword_id = tk.id AND kf_u2.workspace_id = wk_u2.workspace_id
+                  WHERE kfi_u2.keyword_id = tk.id AND kfi_u2.workspace_id = wk_u2.workspace_id
                 )
             ) kw_quotas
           ), ${globalFallbackSerpPins})::int AS eff_top_n

@@ -17,6 +17,7 @@ import {
 import { parseStrictPositiveInt } from '../../src/lib/validators.mjs';
 import { TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../src/lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../src/lib/live-pin-sql.mjs';
+import { buildNewbornNotDismissedPinSql } from '../../src/modules/workspaces/campaign-dismissals-sql.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../../src/modules/workspaces/campaign-scope-sql.mjs';
 import {
   creatorNotPersonalStatusSql,
@@ -156,7 +157,7 @@ export async function checkPinBackedRollupDue(sql, { workspaceId = null, folderI
       : sqlFrag`(EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ksp.workspace_id AND wk.keyword_id = ksp.keyword_id AND wk.is_active = TRUE)
           OR EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ksp.workspace_id AND kfi.keyword_id = ksp.keyword_id AND kfi.is_active = TRUE))`;
     const wnpDismissedGuard = fid !== null
-      ? sqlFrag` AND NOT EXISTS (SELECT 1 FROM campaign_dismissed_pins cdp WHERE cdp.workspace_id = wnp.workspace_id AND cdp.folder_id = ${fid} AND cdp.pin_id = wnp.pin_id)`
+      ? sqlFrag` AND ${buildNewbornNotDismissedPinSql(fragSqlAdapter, { folderId: fid, wnpAlias: 'wnp' })}`
       : sqlFrag``;
     surfacePinsFrag = sqlFrag`
       SELECT ksp.workspace_id, ksp.pin_id

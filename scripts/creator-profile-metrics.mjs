@@ -32,7 +32,7 @@ import {
   upsertCreatorProfileNegCacheBatch,
   upsertCreatorNonBusinessCacheBatch,
   stampCreatorProfileAttemptedBatch
-} from '../src/modules/fanout/creator-metrics-due-sql.mjs';
+} from '../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import {
   clampInt,
   parseBoolFlag,

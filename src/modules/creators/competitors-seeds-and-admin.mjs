@@ -141,7 +141,7 @@ export async function assertCompetitorInWorkspace(sql, idOrUsername, workspaceId
   const rows = await sql`
     WITH target AS (SELECT cp.* FROM competitor_profiles cp WHERE ${targetWhereSql} LIMIT 1),
     creator_workspaces AS (
-      SELECT DISTINCT kf.workspace_id AS wid FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = ${targetCompIdSql} AND fci.is_active = TRUE
+      SELECT DISTINCT fci.workspace_id AS wid FROM folder_competitor_items fci WHERE fci.competitor_id = ${targetCompIdSql} AND fci.is_active = TRUE
       UNION
       SELECT DISTINCT ww.workspace_id AS wid FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND ww.entity_key = ${targetHandleSql}
       UNION

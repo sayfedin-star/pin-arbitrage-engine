@@ -14,7 +14,7 @@ import { runInTx } from '../../db/client.mjs';
 import { fetchBoardsResource } from '../../core/pinterest/creators-boards.mjs';
 import { normalizePinterestUsername, decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
-import { lookupCreatorNonBusinessCacheBatch } from '../fanout/creator-metrics-due-sql.mjs';
+import { lookupCreatorNonBusinessCacheBatch } from '../workspaces/creator-metrics-due-sql.mjs';
 import { upsertCompetitorBoardsBatchTx } from './boards-upsert-sql.mjs';
 
 const BASELINE_MAX_PAGES = 20;

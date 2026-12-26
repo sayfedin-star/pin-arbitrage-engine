@@ -14,6 +14,7 @@ import {
   normalizeRelatedPinEngineMode
 } from '../workspaces/context.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../workspaces/settings-helpers.mjs';
+import { queryCampaignDismissedPinIds } from '../workspaces/campaign-dismissals-sql.mjs';
 
 const SQL_BATCH_CHUNK_SIZE = 500;
 
@@ -48,30 +49,28 @@ export async function filterKnownAndDiscardedCandidates(sql, {
 
   const fid = parseOptionalFolderId(folderId);
   const rows = [];
-  const dismissedRows = [];
+  let folderDismissedSet = new Set();
   try {
-    for (let offset = 0; offset < uniqueIds.length; offset += SQL_BATCH_CHUNK_SIZE) {
-      const batchIds = uniqueIds.slice(offset, offset + SQL_BATCH_CHUNK_SIZE);
-      const [batchRows, batchDismissed] = await Promise.all([
-        sql`
-          SELECT pin_id, stage
-          FROM workspace_newborn_pins
-          WHERE workspace_id = ${workspaceId}
-            AND pin_id = ANY(${batchIds}::text[]);
-        `,
-        fid !== null
-          ? sql`
-              SELECT pin_id
-              FROM campaign_dismissed_pins
-              WHERE workspace_id = ${workspaceId}
-                AND folder_id = ${fid}
-                AND pin_id = ANY(${batchIds}::text[]);
-            `
-          : Promise.resolve([])
-      ]);
-      if (Array.isArray(batchRows) && batchRows.length > 0) rows.push(...batchRows);
-      if (Array.isArray(batchDismissed) && batchDismissed.length > 0) dismissedRows.push(...batchDismissed);
-    }
+    [folderDismissedSet] = await Promise.all([
+      queryCampaignDismissedPinIds(sql, {
+        workspaceId,
+        folderId: fid,
+        pinIds: uniqueIds,
+        chunkSize: SQL_BATCH_CHUNK_SIZE
+      }),
+      (async () => {
+        for (let offset = 0; offset < uniqueIds.length; offset += SQL_BATCH_CHUNK_SIZE) {
+          const batchIds = uniqueIds.slice(offset, offset + SQL_BATCH_CHUNK_SIZE);
+          const batchRows = await sql`
+            SELECT pin_id, stage
+            FROM workspace_newborn_pins
+            WHERE workspace_id = ${workspaceId}
+              AND pin_id = ANY(${batchIds}::text[]);
+          `;
+          if (Array.isArray(batchRows) && batchRows.length > 0) rows.push(...batchRows);
+        }
+      })()
+    ]);
   } catch (dbErr) {
     console.error('[newborn/harvester] filterKnownAndDiscardedCandidates DB error:', redactSecrets(dbErr?.message || String(dbErr)));
     throw dbErr;
@@ -79,9 +78,6 @@ export async function filterKnownAndDiscardedCandidates(sql, {
 
   const stageByPin = new Map(
     (rows || []).filter((r) => r?.pin_id).map((r) => [String(r.pin_id), String(r.stage || '').toLowerCase()])
-  );
-  const folderDismissedSet = new Set(
-    (dismissedRows || []).map((r) => String(r?.pin_id || '').trim()).filter(Boolean)
   );
 
   const remainingIds = [];
@@ -128,44 +124,40 @@ export async function preHydrateCandidatesFromDb(sql, {
   try {
     const umpRows = [];
     const wnpRows = [];
-    const dismissedRows = [];
-    for (let offset = 0; offset < cleanIds.length; offset += SQL_BATCH_CHUNK_SIZE) {
-      const batchIds = cleanIds.slice(offset, offset + SQL_BATCH_CHUNK_SIZE);
-      const [batchUmp, batchWnp, batchDismissed] = await Promise.all([
-        sql`
-          SELECT pin_id, pin_status, deleted_at, created_at_pinterest, visual_annotations, creation_method, upload_provenance,
-                 save_count, repin_count, share_count, comment_count, reaction_count, is_hydrated, is_repin,
-                 board_id, board_name, board_url, root_pin_id, root_age_verified,
-                 pinner_username, origin_creator_username, metadata
-          FROM universal_master_pins
-          WHERE pin_id = ANY(${batchIds}::text[]) AND created_at_pinterest IS NOT NULL;
-        `,
-        sql`
-          SELECT pin_id, stage, metadata FROM workspace_newborn_pins
-          WHERE workspace_id = ${workspaceId} AND pin_id = ANY(${batchIds}::text[]);
-        `,
-        fid !== null
-          ? sql`
-              SELECT pin_id
-              FROM campaign_dismissed_pins
-              WHERE workspace_id = ${workspaceId}
-                AND folder_id = ${fid}
-                AND pin_id = ANY(${batchIds}::text[]);
+    const [folderDismissedSet] = await Promise.all([
+      queryCampaignDismissedPinIds(sql, {
+        workspaceId,
+        folderId: fid,
+        pinIds: cleanIds,
+        chunkSize: SQL_BATCH_CHUNK_SIZE
+      }),
+      (async () => {
+        for (let offset = 0; offset < cleanIds.length; offset += SQL_BATCH_CHUNK_SIZE) {
+          const batchIds = cleanIds.slice(offset, offset + SQL_BATCH_CHUNK_SIZE);
+          const [batchUmp, batchWnp] = await Promise.all([
+            sql`
+              SELECT pin_id, pin_status, deleted_at, created_at_pinterest, visual_annotations, creation_method, upload_provenance,
+                     save_count, repin_count, share_count, comment_count, reaction_count, is_hydrated, is_repin,
+                     board_id, board_name, board_url, root_pin_id, root_age_verified,
+                     pinner_username, origin_creator_username, metadata
+              FROM universal_master_pins
+              WHERE pin_id = ANY(${batchIds}::text[]) AND created_at_pinterest IS NOT NULL;
+            `,
+            sql`
+              SELECT pin_id, stage, metadata FROM workspace_newborn_pins
+              WHERE workspace_id = ${workspaceId} AND pin_id = ANY(${batchIds}::text[]);
             `
-          : Promise.resolve([])
-      ]);
-      if (Array.isArray(batchUmp) && batchUmp.length > 0) umpRows.push(...batchUmp);
-      if (Array.isArray(batchWnp) && batchWnp.length > 0) wnpRows.push(...batchWnp);
-      if (Array.isArray(batchDismissed) && batchDismissed.length > 0) dismissedRows.push(...batchDismissed);
-    }
+          ]);
+          if (Array.isArray(batchUmp) && batchUmp.length > 0) umpRows.push(...batchUmp);
+          if (Array.isArray(batchWnp) && batchWnp.length > 0) wnpRows.push(...batchWnp);
+        }
+      })()
+    ]);
 
     const discardedSet = new Set();
-    for (const r of (dismissedRows || [])) {
-      const pid = String(r?.pin_id || '').trim();
-      if (pid) {
-        discardedSet.add(pid);
-        candidateMap.delete(pid);
-      }
+    for (const pid of folderDismissedSet) {
+      discardedSet.add(pid);
+      candidateMap.delete(pid);
     }
     const wnpMetaByPin = new Map();
     for (const r of (wnpRows || [])) {

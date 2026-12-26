@@ -14,7 +14,7 @@ import { redactCreator, redactText } from '../../lib/ci-redaction.mjs';
 import { pruneOrphanCandidateGraphNodes } from '../related-pins/graph-writer.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../workspaces/entity-lifecycle.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
-import { creatorNotRemoved404Sql } from '../fanout/creator-metrics-due-sql.mjs';
+import { creatorNotRemoved404Sql } from '../workspaces/creator-metrics-due-sql.mjs';
 
 /**
  * Non-destructive `Removed · 404` business competitor tombstone marker for confirmed HTTP `404` / `410`.

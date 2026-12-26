@@ -23,6 +23,7 @@ import {
   normalizePinGraphRules,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
+import { buildCampaignDismissedPinIdsSelectSql } from '../workspaces/campaign-dismissals-sql.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import { enrollCampaignTrackedPinsTx } from '../keywords/campaign-enrollment.mjs';
 import { isValidPinId } from '../../http/security-and-response.mjs';
@@ -285,7 +286,7 @@ export async function planSeedDedupAndReuse(sql, {
       FROM candidate_graph_nodes cgn
       LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
       WHERE cgn.seed_pin_id = ANY(${freshIds}::text[])
-        AND ${liveMasterPinPredicateSql(sql, 'ump')}
+        AND (ump.pin_id IS NULL OR ${liveMasterPinPredicateSql(sql, 'ump')})
       ORDER BY cgn.seed_pin_id ASC, cgn.candidate_pin_id ASC;
     `;
     reusedEdges = Array.isArray(cachedNodes) ? cachedNodes : [];
@@ -327,8 +328,7 @@ export async function planSeedDedupAndReuse(sql, {
         if (qualifiedReusedPinIds.length === 0) return 0;
 
         const discardedRows = await tx`
-          SELECT pin_id FROM campaign_dismissed_pins
-          WHERE workspace_id = ${wid} AND folder_id = ${fid} AND pin_id = ANY(${qualifiedReusedPinIds}::text[])
+          ${buildCampaignDismissedPinIdsSelectSql(tx, { workspaceId: wid, folderId: fid, pinIds: qualifiedReusedPinIds })}
           UNION
           SELECT ump.pin_id FROM universal_master_pins ump
           WHERE ump.pin_id = ANY(${qualifiedReusedPinIds}::text[]) AND NOT ${liveMasterPinPredicateSql(tx, 'ump')};

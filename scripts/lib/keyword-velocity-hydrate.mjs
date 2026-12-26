@@ -88,7 +88,7 @@ function buildChunkSerpKeywordsCteSql(hydrateSql, { skinnyPinIds, cleanWid, clea
       AND (EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
           WHERE kfi.workspace_id = ksp.workspace_id AND kfi.keyword_id = ksp.keyword_id AND kfi.is_active = TRUE AND ${activeVelocityCampaignFilterSql(hydrateSql, 'kf')})
         OR (EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ksp.workspace_id AND wk.keyword_id = ksp.keyword_id AND wk.is_active = TRUE)
-          AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_any JOIN keyword_folders kf_any ON kf_any.id = kfi_any.folder_id WHERE kfi_any.workspace_id = ksp.workspace_id AND kfi_any.keyword_id = ksp.keyword_id AND kf_any.workspace_id = ksp.workspace_id)))
+          AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.workspace_id = ksp.workspace_id AND kfi_any.keyword_id = ksp.keyword_id)))
     GROUP BY ksp.pin_id`;
 }
 

@@ -115,7 +115,6 @@ async function step1CheckEnrolledCreator(sql, wid, cleanHandle) {
     creator_workspaces AS (
       SELECT fci.workspace_id
       FROM folder_competitor_items fci
-      JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
       JOIN target t ON t.id = fci.competitor_id
       WHERE fci.workspace_id = ${wid} AND fci.is_active = TRUE
       UNION

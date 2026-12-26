@@ -92,9 +92,6 @@ export function buildKeywordsFilteredScopeCteSql(
       candidate_kw_ids AS (
         SELECT kfi_ws.keyword_id
         FROM keyword_folder_items kfi_ws
-        JOIN keyword_folders kf_ws
-          ON kf_ws.id = kfi_ws.folder_id
-         AND kf_ws.workspace_id = ${effectiveWid}
         WHERE kfi_ws.workspace_id = ${effectiveWid}
           AND kfi_ws.folder_id = ${fId}::int
       ),

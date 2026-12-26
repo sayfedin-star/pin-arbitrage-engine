@@ -4,7 +4,7 @@
  *
  * Layer-3 SQL module inside `src/modules/workspaces/` (imports ONLY Layer-1/Layer-3 peers
  * `../../lib/sql-guards.mjs`, `../../lib/sql-fragments.mjs`, `./settings-helpers.mjs`,
- * `./campaign-pin-provenance-sql.mjs`, and `./workspace-discovery-pins-sql.mjs`, 0 SCCs / 0 upward imports).
+ * `./campaign-dismissals-sql.mjs`, and `./workspace-discovery-pins-sql.mjs`, 0 SCCs / 0 upward imports).
  * SSOT for 6-path multi-workspace crawled Related Pins graph ownership across:
  *   1. `keyword_serp_positions` (workspace-owned keywords/folders, excluding `keyword_ignored_pins`)
  *   2. `workspace_newborn_pins` (`stage <> 'discarded'`)
@@ -17,7 +17,7 @@
 import { assertSafeSqlColumn, assertSafeTableAlias, makeRawSqlFragment as rawSqlRef } from '../../lib/sql-guards.mjs';
 import { buildSqlOrFrag } from '../../lib/sql-fragments.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
-import { buildNotDismissedInline } from './campaign-pin-provenance-sql.mjs';
+import { buildCampaignNotDismissedPinSql } from './campaign-dismissals-sql.mjs';
 import { buildScopedNewbornPinsUnionSql } from './workspace-discovery-pins-sql.mjs';
 
 export function workspaceOwnsCrawledGraphSeedSql(sql, workspaceId, seedPinExpr = 'cgn.seed_pin_id') {
@@ -38,7 +38,7 @@ export function workspaceOwnsCrawledGraphSeedSql(sql, workspaceId, seedPinExpr =
               AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_g WHERE kip_g.workspace_id = ${wid} AND kip_g.keyword_id = ksp_g.keyword_id AND kip_g.pin_id = ksp_g.pin_id)
               AND (
                 EXISTS (SELECT 1 FROM workspace_keywords wk_g WHERE wk_g.workspace_id = ${wid} AND wk_g.keyword_id = ksp_g.keyword_id)
-                OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_g JOIN keyword_folders kf_g ON kf_g.id = kfi_g.folder_id WHERE kfi_g.keyword_id = ksp_g.keyword_id AND kfi_g.workspace_id = ${wid} AND kf_g.workspace_id = ${wid})
+                OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_g WHERE kfi_g.keyword_id = ksp_g.keyword_id AND kfi_g.workspace_id = ${wid})
               )
           )
           OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_g WHERE wnp_g.workspace_id = ${wid} AND wnp_g.pin_id = ${c} AND wnp_g.stage <> 'discarded')
@@ -88,7 +88,7 @@ export function workspaceCrawledGraphCandidateLinksSql(sql, workspaceId, cleanPi
             AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_ts WHERE kip_ts.workspace_id = ${wid} AND kip_ts.keyword_id = ksp_ts.keyword_id AND kip_ts.pin_id = ksp_ts.pin_id)
             AND (
               EXISTS (SELECT 1 FROM workspace_keywords wk_ts WHERE wk_ts.workspace_id = ${wid} AND wk_ts.keyword_id = ksp_ts.keyword_id)
-              OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_ts JOIN keyword_folders kf_ts ON kf_ts.id = kfi_ts.folder_id WHERE kfi_ts.keyword_id = ksp_ts.keyword_id AND kfi_ts.workspace_id = ${wid} AND kf_ts.workspace_id = ${wid})
+              OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_ts WHERE kfi_ts.keyword_id = ksp_ts.keyword_id AND kfi_ts.workspace_id = ${wid})
             )
           UNION ALL
           SELECT wnp_ts.first_seen_at AS seed_ts
@@ -154,7 +154,7 @@ export function otherWorkspaceCrawledGraphCandidateLinksSql(sql, excludeWorkspac
       AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_cs WHERE kip_cs.workspace_id = ksp_cs.workspace_id AND kip_cs.keyword_id = ksp_cs.keyword_id AND kip_cs.pin_id = ksp_cs.pin_id)
       AND (
         EXISTS (SELECT 1 FROM workspace_keywords wk_cs WHERE wk_cs.workspace_id = ksp_cs.workspace_id AND wk_cs.keyword_id = ksp_cs.keyword_id)
-        OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_cs JOIN keyword_folders kf_cs ON kf_cs.id = kfi_cs.folder_id WHERE kfi_cs.keyword_id = ksp_cs.keyword_id AND kfi_cs.workspace_id = ksp_cs.workspace_id AND kf_cs.workspace_id = ksp_cs.workspace_id)
+        OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_cs WHERE kfi_cs.keyword_id = ksp_cs.keyword_id AND kfi_cs.workspace_id = ksp_cs.workspace_id)
       )
     UNION
     SELECT wnp_cs.workspace_id FROM candidate_graph_nodes cgn_cs5
@@ -177,7 +177,7 @@ export function clusterSeedHasAnyOwnerSql(sql, csAlias = 'cs', pinCol = 'pin_id'
     OR EXISTS (SELECT 1 FROM keyword_serp_positions ksp WHERE ksp.pin_id = ${col}
       AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
       AND (EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ksp.workspace_id AND wk.keyword_id = ksp.keyword_id)
-        OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ksp.workspace_id AND kf.workspace_id = ksp.workspace_id)))
+        OR EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ksp.workspace_id)))
     OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.pin_id = ${col} AND wnp.stage <> 'discarded')
     OR EXISTS (SELECT 1 FROM competitor_seed_pins csp WHERE csp.pin_id = ${col})
     OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'pin' AND ww.entity_key = ${col} AND ww.last_swept_at IS NOT NULL)
@@ -200,8 +200,8 @@ export function buildCampaignUnifiedSeedsCteSql(
   const safeFoldersCte = assertSafeTableAlias(foldersCteName);
   const fCteRef = rawSqlRef(sql, safeFoldersCte);
   const outCteRef = rawSqlRef(sql, assertSafeTableAlias(cteName));
-  const serpNotDismissedSql = buildNotDismissedInline(sql, wid, rawSqlRef(sql, 'kfi.folder_id'), rawSqlRef(sql, 'ksp.pin_id'));
-  const trackedNotDismissedSql = buildNotDismissedInline(sql, wid, rawSqlRef(sql, 'ct.folder_id'), rawSqlRef(sql, 'ct.pin_id'));
+  const serpNotDismissedSql = buildCampaignNotDismissedPinSql(sql, { workspaceId: wid, folderIdExpr: 'kfi.folder_id', pinIdExpr: 'ksp.pin_id' });
+  const trackedNotDismissedSql = buildCampaignNotDismissedPinSql(sql, { workspaceId: wid, folderIdExpr: 'ct.folder_id', pinIdExpr: 'ct.pin_id' });
   const scopedNewbornSql = buildScopedNewbornPinsUnionSql(sql, { wid, scopedFoldersCte: safeFoldersCte });
 
   return sql`
@@ -304,7 +304,7 @@ export function buildCampaignUnifiedSeedCountsCteSql(
     const fpCteRef = rawSqlRef(sql, assertSafeTableAlias(folderPinsCteName));
     const effCpgsWhereSql = cpgsWhereSql ? sql`s.workspace_id = ${wid} AND (${cpgsWhereSql})` : sql`s.workspace_id = ${wid}`;
     const effCtpWhereSql = ctpWhereSql ? sql`ct.workspace_id = ${wid} AND (${ctpWhereSql})` : sql`ct.workspace_id = ${wid}`;
-    const ctNotDismissedSql = buildNotDismissedInline(sql, wid, rawSqlRef(sql, 'ct.folder_id'), rawSqlRef(sql, 'ct.pin_id'));
+    const ctNotDismissedSql = buildCampaignNotDismissedPinSql(sql, { workspaceId: wid, folderIdExpr: 'ct.folder_id', pinIdExpr: 'ct.pin_id' });
 
     return sql`
       ${rawSqlRef(sql, outCte)} AS (

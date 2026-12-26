@@ -132,7 +132,6 @@ export async function handleQuickPeekPinTrack(
       (
         EXISTS (
           SELECT 1 FROM folder_competitor_items fci
-          JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
           WHERE fci.workspace_id = ${wid} AND fci.competitor_id = cp.id AND fci.is_active = TRUE
         )
         OR EXISTS (
