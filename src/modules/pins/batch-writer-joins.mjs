@@ -1,11 +1,9 @@
 /**
  * src/modules/pins/batch-writer-joins.mjs
  *
- * Child FK join-table atomic upserts (`keyword_serp_positions` workspace-scoped Dual-SERP,
- * `keyword_serp_daily_history`, `competitor_board_pins`, and Atomic Same-Day Guest Promotion)
- * (`Layer 3`, `< 420 LOC`).
+ * Child FK join-table atomic upserts (`keyword_serp_positions`, `keyword_serp_daily_history`,
+ * `competitor_board_pins`, and Atomic Same-Day Guest Promotion; Layer 3, `<= 408 NL`).
  */
-
 import { jsonbParam } from '../../db/client.mjs';
 import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
 import { clampPgVarchar, clampPgSmallInt, clampPgInt4, clampPgBigInt, toSafePgDate, isValidNumericPinId } from '../../domain/pg-payload-guards.mjs';
@@ -13,10 +11,7 @@ import { executeFourTableGuestPromotionSql } from './batch-writer-promotion-sql.
 
 const toPosRank = (v) => (v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isInteger(Number(v)) && Number(v) >= 1 ? clampPgSmallInt(Number(v), { fallback: null, min: 1 }) : null);
 
-/**
- * Upserts workspace-scoped SERP positions (`keyword_serp_positions (workspace_id, keyword_id, pin_id)`)
- * maintaining Dual-SERP constraints and monotonic `best_auth_rank`/`best_guest_rank`.
- */
+/** Upserts workspace-scoped Dual-SERP `keyword_serp_positions` with monotonic best ranks. */
 export async function upsertSerpPositionsBatch(tx, serpRows) {
   const safeSerpRows = (Array.isArray(serpRows) ? serpRows : []).map((r) => ({
     ...r, rank_position: toPosRank(r?.rank_position), guest_rank_position: toPosRank(r?.guest_rank_position),
@@ -316,11 +311,9 @@ export async function promoteUnresolvedGuestPinsBatch(tx, pins = [], options = {
     (a, b) => a.image_signature.localeCompare(b.image_signature) || a.pin_id.localeCompare(b.pin_id)
   );
   if (deduped.length === 0) return [];
-
   if (!options?.constraintsAlreadyDeferred) {
     await tx`SET CONSTRAINTS uq_ksp_auth_rank, uq_ksp_guest_rank, uq_ksgu_guest_rank DEFERRED;`;
   }
-
   const imageSigs = Array.from(new Set(deduped.map((d) => d.image_signature))).sort();
   const sigEntityKeys = imageSigs.map((s) => `sig:${s}`);
   const pinIds = Array.from(new Set(deduped.map((d) => d.pin_id))).sort();
@@ -349,14 +342,10 @@ export async function promoteUnresolvedGuestPinsBatch(tx, pins = [], options = {
     .map((r) => ({ workspace_id: Number(r.workspace_id), keyword_id: Number(r.keyword_id), image_signature: String(r.image_signature || '').trim().toLowerCase() }))
     .filter((r) => Number.isInteger(r.workspace_id) && r.workspace_id > 0 && Number.isInteger(r.keyword_id) && r.keyword_id > 0 && IMAGE_SIG_RE.test(r.image_signature));
   if (lockedKeys.length === 0 && rowsArr.length > 0 && rowsArr.every((r) => r?.has_work === false)) return [];
-
   return await executeFourTableGuestPromotionSql(tx, { lockedKeys, deduped, imageSigs });
 }
 
-/**
- * Upserts Dual-SERP daily snapshots into `keyword_serp_daily_history`
- * using bare numeric `pin_id` (or `'sig:' || image_signature` for unresolved Guest).
- */
+/** Upserts Dual-SERP daily snapshots into `keyword_serp_daily_history` (`pin_id` or `'sig:' || image_signature`). */
 export async function upsertSerpDailyHistoryBatch(tx, rows = []) {
   if (typeof tx !== 'function' || !Array.isArray(rows) || rows.length === 0) return 0;
   const byKey = new Map();

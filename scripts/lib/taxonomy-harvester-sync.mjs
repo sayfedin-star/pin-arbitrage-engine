@@ -145,7 +145,8 @@ export async function finalizeTaxonomyHarvest(sql, {
   slugs = [], mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, clusterId = null,
   country = '', processed = null, transientErrors = 0, rateLimited = false, batchSize = 500,
   autoResume = false, maxAutoResumes = DEFAULT_MAX_TAXONOMY_AUTO_RESUMES,
-  triggerSource = '', stage1Result = '', softWallClockHit = false, aborted = false, logger = console
+  triggerSource = '', stage1Result = '', softWallClockHit = false, aborted = false,
+  skipEmptyReconcile = false, logger = console
 } = {}) {
   const explicitCountry = String(country || '').trim();
   const { scopes } = await resolveHarvestScopes(sql, { mode, workspaceId, folderId, keywordId, clusterId, country: explicitCountry });
@@ -188,10 +189,12 @@ export async function finalizeTaxonomyHarvest(sql, {
       expansionsSynced = synced.expansionsSynced;
     }
   }
-  keywordsSynced += await reconcileTrackedKeywordsFromTaxonomy(sql, {
-    country: effCountry,
-    ...(uniqueSlugs.length > 0 ? { slugs: uniqueSlugs } : {})
-  });
+  if (uniqueSlugs.length > 0 || !skipEmptyReconcile) {
+    keywordsSynced += await reconcileTrackedKeywordsFromTaxonomy(sql, {
+      country: effCountry,
+      ...(uniqueSlugs.length > 0 ? { slugs: uniqueSlugs } : {})
+    });
+  }
   for (const cs of clusterScopes) {
     try {
       const cRes = await finalizeClusterSyncScope(sql, {
