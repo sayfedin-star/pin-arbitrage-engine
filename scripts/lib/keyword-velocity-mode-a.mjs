@@ -69,7 +69,7 @@ async function queryModeAGlobalSerpPins(phase1bSqlA, {
         UNION
         SELECT wk.workspace_id, wk.keyword_id FROM workspace_keywords wk
         WHERE wk.is_active = TRUE AND (${workspaceIdInput}::int IS NULL OR wk.workspace_id = ${workspaceIdInput})
-          AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_any JOIN keyword_folders kf_any ON kf_any.id = kfi_any.folder_id WHERE kfi_any.workspace_id = wk.workspace_id AND kfi_any.keyword_id = wk.keyword_id AND kf_any.workspace_id = wk.workspace_id)
+          AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.workspace_id = wk.workspace_id AND kfi_any.keyword_id = wk.keyword_id)
       )
       SELECT DISTINCT ON (ksp.pin_id) ${skinnyColsSql}
       FROM keyword_serp_positions ksp

@@ -210,7 +210,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
             WHERE ksp_g.workspace_id = ${wid} AND ksp_g.pin_id = ${cleanPinId}
               AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_g WHERE kip_g.workspace_id = ${wid} AND kip_g.keyword_id = ksp_g.keyword_id AND kip_g.pin_id = ksp_g.pin_id)
               AND (EXISTS (SELECT 1 FROM workspace_keywords wk_g WHERE wk_g.workspace_id = ${wid} AND wk_g.keyword_id = ksp_g.keyword_id)
-                OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_g JOIN keyword_folders kf_g ON kf_g.id = kfi_g.folder_id WHERE kfi_g.keyword_id = ksp_g.keyword_id AND kfi_g.workspace_id = ${wid} AND kf_g.workspace_id = ${wid}))
+                OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_g WHERE kfi_g.keyword_id = ksp_g.keyword_id AND kfi_g.workspace_id = ${wid}))
             UNION ALL
             SELECT wnp_g.first_seen_at AS src_ts FROM workspace_newborn_pins wnp_g WHERE wnp_g.workspace_id = ${wid} AND wnp_g.pin_id = ${cleanPinId} AND wnp_g.stage <> 'discarded'
             UNION ALL
@@ -264,7 +264,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         JOIN candidate_graph_nodes cgn
           ON ss.seed_count > 0 AND ss.has_crawled = TRUE AND cgn.seed_pin_id = ${cleanPinId}
         LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
-        WHERE ${liveMasterPinPredicateSql(sql, 'ump')}
+        WHERE (ump.pin_id IS NULL OR ${liveMasterPinPredicateSql(sql, 'ump')})
       ),
       outgoing_stats AS (
         SELECT
@@ -308,7 +308,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         FROM candidate_graph_nodes cgn_r
         LEFT JOIN universal_master_pins ump_s ON ump_s.pin_id = cgn_r.seed_pin_id
         WHERE cgn_r.candidate_pin_id = ${cleanPinId} AND cgn_r.seed_pin_id <> ${cleanPinId}
-          AND ${liveMasterPinPredicateSql(sql, 'ump_s')}
+          AND (ump_s.pin_id IS NULL OR ${liveMasterPinPredicateSql(sql, 'ump_s')})
           AND ${workspaceOwnsCrawledGraphSeedSql(sql, wid, 'cgn_r.seed_pin_id')}
         ORDER BY cgn_r.seed_pin_id, cgn_r.extracted_at DESC NULLS LAST
         LIMIT 20

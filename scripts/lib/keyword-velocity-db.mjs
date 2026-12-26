@@ -58,7 +58,7 @@ export async function resolveKeywordMaxSerpTopN(targetSql, keywordId, { min = 5,
       SELECT ${wsTopNSql}::int AS top_n
       FROM workspace_keywords wk_u LEFT JOIN workspace_settings ws_u ON ws_u.workspace_id = wk_u.workspace_id
       WHERE wk_u.keyword_id = ${kid} AND wk_u.is_active = TRUE AND (${cleanWid}::int IS NULL OR wk_u.workspace_id = ${cleanWid})
-        AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_u JOIN keyword_folders kf_u ON kf_u.id = kfi_u.folder_id WHERE kfi_u.keyword_id = wk_u.keyword_id AND kf_u.workspace_id = wk_u.workspace_id)
+        AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_u WHERE kfi_u.keyword_id = wk_u.keyword_id AND kfi_u.workspace_id = wk_u.workspace_id)
     ) effective_quotas;
   `;
   const raw = rows?.[0]?.max_top_n;
@@ -172,7 +172,7 @@ export async function preloadPhase1AShardData(targetSql, keywordIds, {
           SELECT wk_u.keyword_id, wk_u.workspace_id, ${wsTopNSql}::int AS top_n
           FROM workspace_keywords wk_u LEFT JOIN workspace_settings ws_u ON ws_u.workspace_id = wk_u.workspace_id
           WHERE wk_u.keyword_id = ANY(${chunk}::int[]) AND wk_u.is_active = TRUE AND (${widExplicit}::int IS NULL OR wk_u.workspace_id = ${widExplicit})
-            AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_u JOIN keyword_folders kf_u ON kf_u.id = kfi_u.folder_id WHERE kfi_u.keyword_id = wk_u.keyword_id AND kf_u.workspace_id = wk_u.workspace_id)
+            AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_u WHERE kfi_u.keyword_id = wk_u.keyword_id AND kfi_u.workspace_id = wk_u.workspace_id)
         ) effective_quotas GROUP BY keyword_id, workspace_id;
       `;
       for (const r of (rows || [])) {

@@ -25,7 +25,7 @@ import {
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import {
   classifyFetchedCreatorProfile
-} from '../fanout/creator-metrics-due-sql.mjs';
+} from '../workspaces/creator-metrics-due-sql.mjs';
 import { autoDiscoverFolderCreatorsForKeyword } from './folders-crud.mjs';
 
 const DEFAULT_SERP_CREATOR_GATE_MAX_PROBES = 25;

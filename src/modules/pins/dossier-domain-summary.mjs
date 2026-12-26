@@ -173,7 +173,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
                   SELECT 1 FROM keyword_serp_positions ksp_d
                   WHERE ksp_d.workspace_id = ${effectiveWatchlistWid} AND ksp_d.pin_id = ump_d.pin_id
                     AND (
-                      EXISTS (SELECT 1 FROM keyword_folder_items kfi_d JOIN keyword_folders kf_d ON kf_d.id = kfi_d.folder_id WHERE kfi_d.keyword_id = ksp_d.keyword_id AND kf_d.workspace_id = ${effectiveWatchlistWid})
+                      EXISTS (SELECT 1 FROM keyword_folder_items kfi_d WHERE kfi_d.keyword_id = ksp_d.keyword_id AND kfi_d.workspace_id = ${effectiveWatchlistWid})
                       OR EXISTS (SELECT 1 FROM workspace_keywords wk_d WHERE wk_d.workspace_id = ${effectiveWatchlistWid} AND wk_d.keyword_id = ksp_d.keyword_id)
                     )
                     AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_d WHERE kip_d.workspace_id = ${effectiveWatchlistWid} AND kip_d.keyword_id = ksp_d.keyword_id AND kip_d.pin_id = ksp_d.pin_id)

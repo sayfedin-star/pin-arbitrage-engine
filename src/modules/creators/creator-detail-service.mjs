@@ -10,7 +10,7 @@ import { isPinterestInternalDomain } from '../../domain/pin-intelligence-domain.
 import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
-import { lookupCreatorNonBusinessCacheBatch } from '../fanout/creator-metrics-due-sql.mjs';
+import { lookupCreatorNonBusinessCacheBatch } from '../workspaces/creator-metrics-due-sql.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import {
   formatCreatorDetailDomains,

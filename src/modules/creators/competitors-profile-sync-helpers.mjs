@@ -17,7 +17,7 @@ import {
   markCompetitorRemoved404,
   pruneDeadZeroOneCreators
 } from './competitors-seeds-and-admin.mjs';
-import { upsertCreatorNonBusinessCacheBatch } from '../fanout/creator-metrics-due-sql.mjs';
+import { upsertCreatorNonBusinessCacheBatch } from '../workspaces/creator-metrics-due-sql.mjs';
 
 function sanitizeOptionalImageUrl(raw) {
   if (!raw || typeof raw !== 'string') return null;

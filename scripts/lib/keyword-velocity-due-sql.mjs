@@ -15,6 +15,10 @@ import {
   trackedCreatorPinWatchlistGuardSql
 } from '../../src/lib/sql-guards.mjs';
 import {
+  buildCampaignNotDismissedPinSql,
+  buildNewbornNotDismissedPinSql
+} from '../../src/modules/workspaces/campaign-dismissals-sql.mjs';
+import {
   normalizeEmptyAnnotationRetryEnabled,
   normalizeEmptyAnnotationRetryDays
 } from '../../src/modules/workspaces/settings-helpers.mjs';
@@ -79,8 +83,12 @@ function buildDueVelocityPoolSubquerySql(sql, {
   velocityKeywordIds = []
 } = {}) {
   const notIgnoredSql = sql`NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`;
-  const ctpNotDismissedSql = sql`NOT EXISTS (SELECT 1 FROM campaign_dismissed_pins cdp WHERE cdp.workspace_id = ctp.workspace_id AND cdp.folder_id = ctp.folder_id AND cdp.pin_id = ctp.pin_id)`;
-  const wnpNotDismissedSql = sql`(wnp.folder_id IS NULL OR NOT EXISTS (SELECT 1 FROM campaign_dismissed_pins cdp WHERE cdp.workspace_id = wnp.workspace_id AND cdp.folder_id = wnp.folder_id AND cdp.pin_id = wnp.pin_id))`;
+  const ctpNotDismissedSql = buildCampaignNotDismissedPinSql(sql, {
+    workspaceIdExpr: 'ctp.workspace_id',
+    folderIdExpr: 'ctp.folder_id',
+    pinIdExpr: 'ctp.pin_id'
+  });
+  const wnpNotDismissedSql = buildNewbornNotDismissedPinSql(sql, { wnpAlias: 'wnp' });
   const wid = toPositiveIntOrNull(workspaceId);
   const fid = toPositiveIntOrNull(folderId);
   const kwIds = normalizePositiveIdList(velocityKeywordIds);

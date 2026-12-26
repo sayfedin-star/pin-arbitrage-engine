@@ -7,7 +7,7 @@
  */
 
 import { assertSafeSqlColumn, assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
-import { CREATOR_NON_BUSINESS_CACHE_KIND } from '../fanout/creator-metrics-due-sql.mjs';
+import { CREATOR_NON_BUSINESS_CACHE_KIND } from './creator-metrics-due-sql.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
 import { buildSqlOrFrag } from '../../lib/sql-fragments.mjs';
 
@@ -130,7 +130,6 @@ export function creatorAttributionFlagsSql(sql, {
 
     const folderTrackPred = (compIdRaw) => t`EXISTS (
       SELECT 1 FROM folder_competitor_items fci_af
-      JOIN keyword_folders kf_af ON kf_af.id = fci_af.folder_id AND kf_af.workspace_id = ${wid}
       WHERE fci_af.workspace_id = ${wid}
         ${hasFolderScope ? t`AND fci_af.folder_id = ${fid}` : t``}
         AND fci_af.competitor_id = ${raw(compIdRaw)}
@@ -145,7 +144,6 @@ export function creatorAttributionFlagsSql(sql, {
     const trackedAnywherePred = (compIdRaw, isWatchPred) => t`(
       EXISTS (
         SELECT 1 FROM folder_competitor_items fci_st
-        JOIN keyword_folders kf_st ON kf_st.id = fci_st.folder_id AND kf_st.workspace_id = ${wid}
         WHERE fci_st.workspace_id = ${wid} AND fci_st.competitor_id = ${raw(compIdRaw)} AND fci_st.is_active = TRUE
       ) OR ${isWatchPred}
     )`;

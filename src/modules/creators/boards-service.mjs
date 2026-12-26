@@ -8,7 +8,7 @@ import { fetchBoardsResource } from '../../core/pinterest/index.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { decodeWireBoardVase, decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
-import { lookupCreatorNonBusinessCacheBatch } from '../fanout/creator-metrics-due-sql.mjs';
+import { lookupCreatorNonBusinessCacheBatch } from '../workspaces/creator-metrics-due-sql.mjs';
 import { upsertCompetitorBoardsBatchTx } from './boards-upsert-sql.mjs';
 import { getCompetitorBoards } from './boards-read-and-detail.mjs';
 import { getOrSyncBoardDetail } from './boards-detail.mjs';

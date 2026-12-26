@@ -149,7 +149,7 @@ describe('Wave 3 Track B: Strict Workspace Ownership on Workflow Dispatch Endpoi
           : [];
       }
       if (q.includes('FROM tracked_keywords tk') && q.includes('JOIN keyword_folder_items kfi') && q.includes('WHERE kfi.folder_id =')) {
-        const req = Array.isArray(vals[3]) ? vals[3] : [];
+        const req = Array.isArray(vals[2]) ? vals[2] : [];
         return req.filter((k) => state.ws1FolderKw.includes(k)).map((kw) => ({ kw, item_active: !state.ws1Paused }));
       }
       if (q.includes('FROM tracked_keywords tk') && q.includes('JOIN keyword_folder_items kfi') && q.includes('WHERE LOWER(tk.keyword) = ANY')) {

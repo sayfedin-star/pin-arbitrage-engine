@@ -26,6 +26,7 @@ import {
   normalizeRelatedPinEngineMode,
   normalizeWorkspacePinGraphRules
 } from '../../src/modules/workspaces/settings-helpers.mjs';
+import { buildCampaignDismissedPinIdsSelectSql } from '../../src/modules/workspaces/campaign-dismissals-sql.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { clampInt, toIsoOrNull, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import {
@@ -156,7 +157,7 @@ export async function fetchDueOwnedClusterSeeds(dbSql, { shardIdx = null, shardT
           AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
           AND (
             EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ksp.workspace_id AND wk.keyword_id = ksp.keyword_id)
-            OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf_s ON kf_s.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ksp.workspace_id AND kf_s.workspace_id = ksp.workspace_id)
+            OR EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ksp.workspace_id)
           )
         UNION ALL
         SELECT wnp.workspace_id, 6 AS pri, wnp.first_seen_at AS created_at
@@ -333,7 +334,7 @@ export async function recordCampaignRelatedPins(dbSql, {
 
   const tracked = await runInRetryableTx(dbSql, async (tx) => {
     const discardedRows = await tx`
-      SELECT pin_id FROM campaign_dismissed_pins WHERE workspace_id = ${wid} AND folder_id = ${fid} AND pin_id = ANY(${matchingIds}::text[])
+      ${buildCampaignDismissedPinIdsSelectSql(tx, { workspaceId: wid, folderId: fid, pinIds: matchingIds })}
       UNION
       SELECT ump.pin_id FROM universal_master_pins ump WHERE ump.pin_id = ANY(${matchingIds}::text[]) AND NOT ${liveMasterPinPredicateSql(tx, 'ump')};
     `;

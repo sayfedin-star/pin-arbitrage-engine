@@ -16,7 +16,7 @@ import { fetchUserResource } from '../src/core/pinterest/creators.mjs';
 import { fetchUserProfileUnauth } from '../src/core/pinterest/creators-ssr.mjs';
 import { normalizeUtcTimestampIso } from '../src/domain/normalizers.mjs';
 import { deriveDisplacedOrigin } from '../src/domain/dual-serp-origin.mjs';
-import { CREATOR_NON_BUSINESS_CACHE_KIND, buildCreatorProfileDueWhereSql, classifyFetchedCreatorProfile } from '../src/modules/fanout/creator-metrics-due-sql.mjs';
+import { CREATOR_NON_BUSINESS_CACHE_KIND, buildCreatorProfileDueWhereSql, classifyFetchedCreatorProfile } from '../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { extractExtraExtractionTargetKeys } from '../src/modules/workspaces/settings-stage1-helpers.mjs';
 import { getWorkspaceSettings, updateWorkspaceSettings } from '../src/modules/workspaces/settings-store.mjs';
 import { workspaceOwnsCreatorSql } from '../src/modules/workspaces/ownership-sql.mjs';

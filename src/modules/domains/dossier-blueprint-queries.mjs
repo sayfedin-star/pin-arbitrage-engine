@@ -8,9 +8,11 @@
  * - Cross-domain P2P Sybil footprint query excluding ONLY Pinterest internal hosts
  */
 
+import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligence-domain.mjs';
-import { sqlFrag, execComposedSql } from '../../lib/sql-fragments.mjs';
+import { sqlFrag, fragSqlAdapter, execComposedSql } from '../../lib/sql-fragments.mjs';
+import { buildCampaignNotDismissedPinSql } from '../workspaces/campaign-dismissals-sql.mjs';
 import {
   buildDomainWorkspaceVelocityAnchorsFrag,
   buildDomainWorkspaceVelocityLateralFrag
@@ -27,6 +29,14 @@ export { fetchDomainRollupFastPath } from './dossier-facts-enrich.mjs';
 
 export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fId, kId, wid, guardQueryTimeout }) {
   const useAnchoredSsot = wid !== null && Number.isInteger(Number(wid)) && Number(wid) > 0;
+  const validFid = parseStrictPositiveInt(fId);
+  const dismissedGuardFrag = validFid !== null
+    ? sqlFrag`AND (ksp.is_displaced = FALSE OR ${buildCampaignNotDismissedPinSql(fragSqlAdapter, {
+        workspaceIdExpr: 'ksp.workspace_id',
+        folderId: validFid,
+        pinIdExpr: 'ksp.pin_id'
+      })})`
+    : sqlFrag``;
   const umpCols = buildDossierUmpColumnsSql(sqlFrag`TRUE`);
   const domainMatch = buildDomainMatchWhereSql(cleanDomain, isOrganicVault);
   const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
@@ -77,15 +87,7 @@ export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fI
           WHERE folder_id = ${fId}
             AND (${wid}::int IS NULL OR workspace_id = ${wid})
         ))
-        AND (${fId}::int IS NULL
-          OR ksp.is_displaced = FALSE
-          OR NOT EXISTS (
-            SELECT 1 FROM campaign_dismissed_pins cdp
-            WHERE cdp.workspace_id = ksp.workspace_id
-              AND cdp.folder_id = ${fId}
-              AND cdp.pin_id = ksp.pin_id
-          )
-        )
+        ${dismissedGuardFrag}
         AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
         AND (${wid}::int IS NULL OR ${fId}::int IS NOT NULL OR ${kId}::int IS NOT NULL OR (
           EXISTS (
@@ -95,9 +97,8 @@ export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fI
           OR EXISTS (
             SELECT 1
             FROM keyword_folder_items kfi_ws
-            JOIN keyword_folders kf_ws ON kf_ws.id = kfi_ws.folder_id
             WHERE kfi_ws.keyword_id = ksp.keyword_id
-              AND kf_ws.workspace_id = ${wid}
+              AND kfi_ws.workspace_id = ${wid}
           )
         ))
       ORDER BY ksp.is_displaced ASC, LEAST(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0)) ASC NULLS LAST, ump.save_count DESC NULLS LAST
@@ -175,8 +176,7 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
             EXISTS (SELECT 1 FROM workspace_keywords wk_fb WHERE wk_fb.workspace_id = ${wid} AND wk_fb.keyword_id = ksp_fb.keyword_id)
             OR EXISTS (
               SELECT 1 FROM keyword_folder_items kfi_fb
-              JOIN keyword_folders kf_fb ON kf_fb.id = kfi_fb.folder_id
-              WHERE kfi_fb.keyword_id = ksp_fb.keyword_id AND kf_fb.workspace_id = ${wid}
+              WHERE kfi_fb.keyword_id = ksp_fb.keyword_id AND kfi_fb.workspace_id = ${wid}
             )
           )
           AND NOT EXISTS (
@@ -309,6 +309,14 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
 export async function queryDomainCrossFootprint(sql, { cleanUsernames, cleanDomain, fId, kId, wid, guardQueryTimeout }) {
   if (!Array.isArray(cleanUsernames) || cleanUsernames.length === 0) return [];
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
+  const validFid = parseStrictPositiveInt(fId);
+  const dismissedGuardSql = validFid !== null
+    ? sql`AND (ksp.is_displaced = FALSE OR ${buildCampaignNotDismissedPinSql(sql, {
+        workspaceIdExpr: 'ksp.workspace_id',
+        folderId: validFid,
+        pinIdExpr: 'ksp.pin_id'
+      })})`
+    : sql``;
   try {
     return await sql`
       SELECT
@@ -328,15 +336,7 @@ export async function queryDomainCrossFootprint(sql, { cleanUsernames, cleanDoma
           WHERE folder_id = ${fId}
             AND (${wid}::int IS NULL OR workspace_id = ${wid})
         ))
-        AND (${fId}::int IS NULL
-          OR ksp.is_displaced = FALSE
-          OR NOT EXISTS (
-            SELECT 1 FROM campaign_dismissed_pins cdp
-            WHERE cdp.workspace_id = ksp.workspace_id
-              AND cdp.folder_id = ${fId}
-              AND cdp.pin_id = ksp.pin_id
-          )
-        )
+        ${dismissedGuardSql}
         AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
         AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
         AND (${wid}::int IS NULL OR (
@@ -347,9 +347,8 @@ export async function queryDomainCrossFootprint(sql, { cleanUsernames, cleanDoma
           OR EXISTS (
             SELECT 1
             FROM keyword_folder_items kfi_ws
-            JOIN keyword_folders kf_ws ON kf_ws.id = kfi_ws.folder_id
             WHERE kfi_ws.keyword_id = ksp.keyword_id
-              AND kf_ws.workspace_id = ${wid}
+              AND kfi_ws.workspace_id = ${wid}
           )
         ))
         AND NOT EXISTS (

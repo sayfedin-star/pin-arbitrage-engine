@@ -12,6 +12,7 @@ import { liveMasterPinPredicateSql, rawJsonbAnnotationTermsSql } from '../../src
 import { interestSlugPgExprSql, slugifyInterestTerm } from '../../src/domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../src/domain/normalizers.mjs';
 import { normalizeTaxonomyAnnotationCooldownDays } from '../../src/modules/workspaces/context.mjs';
+import { buildCampaignNotDismissedPinSql } from '../../src/modules/workspaces/campaign-dismissals-sql.mjs';
 import {
   normalizeTaxonomySurface,
   pickMinActiveRefreshDays,
@@ -67,6 +68,11 @@ function buildScopeInputs(scopes, { isAutomatedDue, minAnnotationPins }) {
 }
 
 function buildSetBasedScopedPinsSql(sql, { hasCampaign, hasStandalone, hasKeyword, anyIncludeRelated }) {
+  const notDism = (scopeAlias, pinIdExpr) => buildCampaignNotDismissedPinSql(sql, {
+    workspaceIdExpr: `${scopeAlias}.workspace_id`,
+    folderIdExpr: `${scopeAlias}.folder_id`,
+    pinIdExpr
+  });
   const baseBranches = [];
   if (hasCampaign) {
     baseBranches.push(sql`
@@ -76,10 +82,7 @@ function buildSetBasedScopedPinsSql(sql, { hasCampaign, hasStandalone, hasKeywor
       JOIN keyword_serp_positions ksp ON ksp.workspace_id = ss.workspace_id AND ksp.keyword_id = kfi.keyword_id
       WHERE (
           ksp.is_displaced = FALSE
-          OR (ksp.is_displaced = TRUE AND NOT EXISTS (
-            SELECT 1 FROM campaign_dismissed_pins cdp
-            WHERE cdp.workspace_id = ss.workspace_id AND cdp.folder_id = ss.folder_id AND cdp.pin_id = ksp.pin_id
-          ))
+          OR (ksp.is_displaced = TRUE AND ${notDism('ss', 'ksp.pin_id')})
         )
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
@@ -93,20 +96,14 @@ function buildSetBasedScopedPinsSql(sql, { hasCampaign, hasStandalone, hasKeywor
         AND (wnp.folder_id = ss.folder_id OR (wnp.folder_id IS NULL AND EXISTS (
           SELECT 1 FROM keyword_folder_items kfi WHERE kfi.folder_id = ss.folder_id AND kfi.workspace_id = ss.workspace_id AND kfi.keyword_id = wnp.source_keyword_id
         )))
-      WHERE NOT EXISTS (
-        SELECT 1 FROM campaign_dismissed_pins cdp
-        WHERE cdp.workspace_id = ss.workspace_id AND cdp.folder_id = ss.folder_id AND cdp.pin_id = wnp.pin_id
-      )
+      WHERE ${notDism('ss', 'wnp.pin_id')}
     `);
     baseBranches.push(sql`
       SELECT ss.scope_idx, ss.workspace_id, ss.folder_id, ss.kind, ss.include_related, ctp.pin_id
       FROM scope_specs ss
       JOIN campaign_tracked_pins ctp ON ss.kind = 'campaign' AND ctp.workspace_id = ss.workspace_id AND ctp.folder_id = ss.folder_id AND ctp.is_active = TRUE
       WHERE (ss.include_related = TRUE OR ctp.source_type <> 'related')
-        AND NOT EXISTS (
-          SELECT 1 FROM campaign_dismissed_pins cdp
-          WHERE cdp.workspace_id = ss.workspace_id AND cdp.folder_id = ss.folder_id AND cdp.pin_id = ctp.pin_id
-        )
+        AND ${notDism('ss', 'ctp.pin_id')}
     `);
   }
   if (hasStandalone) {
@@ -154,10 +151,7 @@ function buildSetBasedScopedPinsSql(sql, { hasCampaign, hasStandalone, hasKeywor
           WHERE cpgs.workspace_id = spb.workspace_id AND cpgs.seed_pin_id = spb.pin_id AND cpgs.status = 'crawled'
         ))
       )
-      AND (spb.kind <> 'campaign' OR NOT EXISTS (
-        SELECT 1 FROM campaign_dismissed_pins cdp
-        WHERE cdp.workspace_id = spb.workspace_id AND cdp.folder_id = spb.folder_id AND cdp.pin_id = cgn.candidate_pin_id
-      ))
+      AND (spb.kind <> 'campaign' OR ${notDism('spb', 'cgn.candidate_pin_id')})
   `];
   if (hasCampaign) {
     relBranches.push(sql`
@@ -167,10 +161,7 @@ function buildSetBasedScopedPinsSql(sql, { hasCampaign, hasStandalone, hasKeywor
         AND cpgs.folder_id = ss.folder_id AND cpgs.workspace_id = ss.workspace_id
       JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cpgs.seed_pin_id
       WHERE (cpgs.status = 'crawled' OR EXISTS (SELECT 1 FROM cluster_seeds cs WHERE cs.pin_id = cpgs.seed_pin_id AND cs.last_crawled_at IS NOT NULL))
-        AND NOT EXISTS (
-          SELECT 1 FROM campaign_dismissed_pins cdp
-          WHERE cdp.workspace_id = ss.workspace_id AND cdp.folder_id = ss.folder_id AND cdp.pin_id = cgn.candidate_pin_id
-        )
+        AND ${notDism('ss', 'cgn.candidate_pin_id')}
     `);
   }
   return { baseSql, relSql: joinSqlBranches(sql, relBranches, sql`SELECT NULL::int AS scope_idx, NULL::varchar(64) AS pin_id WHERE FALSE`) };

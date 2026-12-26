@@ -1,6 +1,7 @@
 /**
- * src/modules/fanout/creator-metrics-due-sql.mjs
+ * src/modules/workspaces/creator-metrics-due-sql.mjs
  *
+ * Layer-3 pure leaf (`<= 350 NL`, imports strictly `L0..L1`):
  * Shared Prong 1 (`creator-profile-metrics`) due-eligibility predicate, valid-handle filter,
  * `trends_cache` negative-tombstone cooldown (`cache_kind = 'creator_profile_neg'`, `country = 'GL'`),
  * and `competitor_profiles.metadata.profile_metrics_attempted_at` cooldown stamping.

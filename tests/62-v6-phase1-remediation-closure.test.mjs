@@ -30,7 +30,7 @@ import { buildNormalizedCatalogPins } from '../src/modules/keywords/folders-cros
 import {
   RESERVED_PINTEREST_HANDLES, INVALID_CREATOR_HANDLE_PREFIXES, isValidCreatorHandle
 } from '../src/domain/normalizers.mjs';
-import { buildValidCreatorHandleWhereSql } from '../src/modules/fanout/creator-metrics-due-sql.mjs';
+import { buildValidCreatorHandleWhereSql } from '../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { calculateDailyVelocity } from '../src/lib/math-scoring.mjs';
 import { computeFourPillarSyncVelocities } from '../src/modules/pins/four-pillar-sync-helpers.mjs';
 import { extractAuthenticRowGains, applyFailClosedPinAnchoring } from '../src/modules/keywords/folders-crossover-helpers.mjs';

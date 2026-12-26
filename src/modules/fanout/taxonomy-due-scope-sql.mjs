@@ -10,10 +10,8 @@
  */
 
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
-import {
-  buildCampaignPinMembershipUnionSql,
-  campaignNotDismissedPinSql
-} from '../workspaces/campaign-scope-sql.mjs';
+import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
+import { buildCampaignNotDismissedPinSql } from '../workspaces/campaign-dismissals-sql.mjs';
 
 const CANONICAL_TAXONOMY_SURFACES = Object.freeze([
   'all', 'active_serp', 'displaced_vault', 'newborn', 'related'
@@ -135,8 +133,8 @@ export function buildTaxonomyProbePinsSql(sql, { wid, fid = null, kid = null, pl
       }
       const notDism = (effSurf === 'displaced_vault' || effSurf === 'all') && hasDismissed
         ? (effSurf === 'displaced_vault' && dueForScrapeOnly
-          ? campaignNotDismissedPinSql(sql, wid, fid, 'ksp.pin_id')
-          : sql`(ksp.is_displaced = FALSE OR ${campaignNotDismissedPinSql(sql, wid, fid, 'ksp.pin_id')})`)
+          ? buildCampaignNotDismissedPinSql(sql, { workspaceId: wid, folderId: fid, pinIdExpr: 'ksp.pin_id' })
+          : sql`(ksp.is_displaced = FALSE OR ${buildCampaignNotDismissedPinSql(sql, { workspaceId: wid, folderId: fid, pinIdExpr: 'ksp.pin_id' })})`)
         : null;
       return wrapIfDueOnly(buildFlatSerpKwBranchSql(sql, {
         scopeKeySql: sql`${fid}::int`,
@@ -195,8 +193,8 @@ export function buildTaxonomyProbePinsSql(sql, { wid, fid = null, kid = null, pl
       if (plan.activeFolderKeywordIds.length > 0 && effSurf !== 'newborn' && effSurf !== 'related') {
         const notDism = (effSurf === 'displaced_vault' || effSurf === 'all') && hasDismissed
           ? (effSurf === 'displaced_vault' && dueForScrapeOnly
-            ? campaignNotDismissedPinSql(sql, wid, folderIds[0], 'ksp.pin_id')
-            : sql`(ksp.is_displaced = FALSE OR ${campaignNotDismissedPinSql(sql, wid, folderIds[0], 'ksp.pin_id')})`)
+            ? buildCampaignNotDismissedPinSql(sql, { workspaceId: wid, folderId: folderIds[0], pinIdExpr: 'ksp.pin_id' })
+            : sql`(ksp.is_displaced = FALSE OR ${buildCampaignNotDismissedPinSql(sql, { workspaceId: wid, folderId: folderIds[0], pinIdExpr: 'ksp.pin_id' })})`)
           : null;
         parts.push(buildFlatSerpKwBranchSql(sql, {
           scopeKeySql: sql`${folderIds[0]}::int`,

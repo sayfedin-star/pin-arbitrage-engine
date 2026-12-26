@@ -43,8 +43,7 @@ export async function queryAutocompleteKeywords(sql, { wid, norm, lim }) {
       LEFT JOIN LATERAL (
         SELECT BOOL_OR(kfi_a.is_active) AS is_active, COUNT(*) > 0 AS in_folder
         FROM keyword_folder_items kfi_a
-        JOIN keyword_folders kf ON kf.id = kfi_a.folder_id
-        WHERE kfi_a.workspace_id = ${wid} AND kf.workspace_id = ${wid} AND kfi_a.keyword_id = tk.id
+        WHERE kfi_a.workspace_id = ${wid} AND kfi_a.keyword_id = tk.id
       ) kfi_act ON TRUE
       WHERE LOWER(tk.keyword::text) LIKE ${norm.matchPattern} ESCAPE '\\'
         AND (wk.keyword_id IS NOT NULL OR kfi_act.in_folder = TRUE)
@@ -144,8 +143,7 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
         AND (
           EXISTS (
             SELECT 1 FROM keyword_folder_items kfi
-            JOIN keyword_folders kf ON kf.id = kfi.folder_id
-            WHERE kfi.workspace_id = ${wid} AND kf.workspace_id = ${wid} AND kfi.keyword_id = ksp.keyword_id
+            WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = ksp.keyword_id
           )
           OR EXISTS (
             SELECT 1 FROM workspace_keywords wk
@@ -322,8 +320,7 @@ export async function queryAutocompletePins(sql, { wid, norm, lim, candidateLimi
   return await sql`
     WITH active_kw AS MATERIALIZED (
       SELECT kfi.keyword_id FROM keyword_folder_items kfi
-      JOIN keyword_folders kf ON kf.id = kfi.folder_id
-      WHERE kfi.workspace_id = ${wid} AND kf.workspace_id = ${wid}
+      WHERE kfi.workspace_id = ${wid}
       UNION
       SELECT wk.keyword_id FROM workspace_keywords wk
       WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE

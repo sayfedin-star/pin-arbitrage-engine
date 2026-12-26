@@ -8,10 +8,8 @@
  */
 
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
-import {
-  buildCampaignPinMembershipUnionSql,
-  campaignNotDismissedPinSql
-} from '../workspaces/campaign-scope-sql.mjs';
+import { buildCampaignNotDismissedPinSql } from '../workspaces/campaign-dismissals-sql.mjs';
+import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
@@ -78,7 +76,7 @@ export async function queryPruneFolderPinCandidates(sql, {
       JOIN universal_master_pins ump ON ump.pin_id = psf.pin_id
       WHERE psf.in_active_serp = FALSE
         AND ${liveMasterPinPredicateSql(sql, 'ump')}
-        AND ${campaignNotDismissedPinSql(sql, wid, fid, 'psf.pin_id')}
+        AND ${buildCampaignNotDismissedPinSql(sql, { workspaceId: wid, folderId: fid, pinIdExpr: 'psf.pin_id' })}
         AND (
           (${scope} = 'displaced' AND COALESCE(psf.in_displaced, FALSE) = TRUE) OR
           (${scope} = 'newborn' AND COALESCE(psf.in_newborn, FALSE) = TRUE) OR

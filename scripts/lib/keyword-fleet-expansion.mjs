@@ -196,9 +196,8 @@ export async function runStage1ExpansionSlice(sql, {
       : sql`(
           NOT EXISTS (
             SELECT 1 FROM keyword_folder_items kfi_l
-            JOIN keyword_folders kf_l ON kf_l.id = kfi_l.folder_id
             WHERE kfi_l.keyword_id = tk.id
-              AND kf_l.workspace_id = ${wid}
+              AND kfi_l.workspace_id = ${wid}
           )
           OR EXISTS (
             SELECT 1 FROM keyword_folder_items kfi_a

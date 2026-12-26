@@ -249,7 +249,6 @@ export async function listFolderKeywordsSlim(sql, folderId, {
   const rows = await sql`
     SELECT tk.id::int AS id, tk.keyword, COALESCE(ksc.cnt, 0)::int AS pin_count, COUNT(*) OVER()::int AS total_count
     FROM keyword_folder_items i
-    JOIN keyword_folders kf ON kf.id = i.folder_id
     JOIN tracked_keywords tk ON tk.id = i.keyword_id
     LEFT JOIN (
       SELECT ksp.keyword_id, COUNT(*)::int AS cnt
@@ -267,7 +266,7 @@ export async function listFolderKeywordsSlim(sql, folderId, {
         )
       GROUP BY ksp.keyword_id
     ) ksc ON ksc.keyword_id = tk.id
-    WHERE i.folder_id = ${fid} AND i.workspace_id = ${wid} AND kf.workspace_id = ${wid}
+    WHERE i.folder_id = ${fid} AND i.workspace_id = ${wid}
       ${searchSql}
     ORDER BY tk.keyword ASC, tk.id ASC
     ${pageSql};
@@ -283,9 +282,8 @@ export async function listFolderKeywordsSlim(sql, folderId, {
     const cntRows = await sql`
       SELECT COUNT(*)::int AS total
       FROM keyword_folder_items i
-      JOIN keyword_folders kf ON kf.id = i.folder_id
       JOIN tracked_keywords tk ON tk.id = i.keyword_id
-      WHERE i.folder_id = ${fid} AND i.workspace_id = ${wid} AND kf.workspace_id = ${wid}
+      WHERE i.folder_id = ${fid} AND i.workspace_id = ${wid}
         ${searchSql};
     `;
     total = Number(cntRows?.[0]?.total || 0);

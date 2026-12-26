@@ -13,7 +13,7 @@ import {
   activeCreatorFolderFilterSql,
   watchlistCreatorActivePredicateSql
 } from '../../src/lib/sql-guards.mjs';
-import { creatorNotRemoved404Sql, lookupCreatorNonBusinessCacheBatch } from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
+import { creatorNotRemoved404Sql, lookupCreatorNonBusinessCacheBatch } from '../../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { creatorNotPersonalStatusSql } from '../../src/modules/workspaces/entity-status-sql.mjs';
 import { redactCreator } from '../../src/lib/ci-redaction.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';

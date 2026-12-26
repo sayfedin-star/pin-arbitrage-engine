@@ -41,7 +41,7 @@ export async function hydrateRelatedPinCandidatesPidgets({
         LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
         WHERE cgn.seed_pin_id = ${cleanSeedId}
           AND cgn.candidate_pin_id = ANY(${explicitIds}::text[])
-          AND ${liveMasterPinPredicateSql(sql, 'ump')}
+          AND (ump.pin_id IS NULL OR ${liveMasterPinPredicateSql(sql, 'ump')})
           AND ${workspaceOwnsCrawledGraphSeedSql(sql, wid, 'cgn.seed_pin_id')}
         ORDER BY cgn.extracted_at DESC NULLS LAST, cgn.candidate_pin_id ASC
         LIMIT ${maxRows};
@@ -51,7 +51,7 @@ export async function hydrateRelatedPinCandidatesPidgets({
         FROM candidate_graph_nodes cgn
         LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
         WHERE cgn.seed_pin_id = ${cleanSeedId}
-          AND ${liveMasterPinPredicateSql(sql, 'ump')}
+          AND (ump.pin_id IS NULL OR ${liveMasterPinPredicateSql(sql, 'ump')})
           AND ${workspaceOwnsCrawledGraphSeedSql(sql, wid, 'cgn.seed_pin_id')}
         ORDER BY (cgn.saves IS NULL OR cgn.repins IS NULL) DESC, cgn.extracted_at DESC NULLS LAST, cgn.candidate_pin_id ASC
         LIMIT ${maxRows};

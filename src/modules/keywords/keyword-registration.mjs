@@ -174,7 +174,7 @@ export async function resolveKeywordBySlug(sql, slug, autoCreate = false, option
         LEFT JOIN workspace_keywords wk ON wk.workspace_id = ${wid} AND wk.keyword_id = tk.id
         WHERE ((q.slug <> '' AND tk.canonical_keyword = q.slug) OR LOWER(tk.keyword) = q.raw_kw OR LOWER(tk.keyword) = q.norm_kw)
           AND (
-            EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${wid})
+            EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = tk.id AND kfi.workspace_id = ${wid})
             OR wk.workspace_id IS NOT NULL
           )
         ORDER BY (q.slug <> '' AND tk.canonical_keyword = q.slug) DESC,

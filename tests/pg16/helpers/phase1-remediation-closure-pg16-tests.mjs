@@ -18,7 +18,7 @@ import {
   RESERVED_PINTEREST_HANDLES, isValidCreatorHandle
 } from '../../../src/domain/normalizers.mjs';
 import { slugifyInterestTerm, interestSlugPgExprSql } from '../../../src/domain/interest-slug.mjs';
-import { buildValidCreatorHandleWhereSql } from '../../../src/modules/fanout/creator-metrics-due-sql.mjs';
+import { buildValidCreatorHandleWhereSql } from '../../../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { probeDomainsDue, probeTaxonomyDue } from '../../../src/modules/fanout/fanout-due-probes.mjs';
 import { refreshDomainIntelligenceRollup } from '../../../src/modules/domains/rollup-leaderboard-service.mjs';
 import { checkPinBackedRollupDue } from '../../../scripts/lib/domain-enrich-runners.mjs';

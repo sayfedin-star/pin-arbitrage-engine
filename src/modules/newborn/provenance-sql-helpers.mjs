@@ -5,9 +5,9 @@
  * Pure helper leaf imported by campaign/keyword taxonomy, crossover, tracking & keyword newborn reads.
  */
 
-import { assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeWireAnnotations, formatPinterestBoardUrl } from '../../domain/wire-sanitizer.mjs';
+import { buildNewbornNotDismissedPinSql } from '../workspaces/campaign-dismissals-sql.mjs';
 import {
   sanitizeNewbornOptionalUrl,
   sanitizeNewbornWireMetadata,
@@ -93,29 +93,6 @@ export function buildNewbornRunProvenanceExistsSql(
   )`;
 }
 
-export function buildNotDismissedInFolderSql(sql, fid, wnpAlias = 'wnp', wid = null) {
-  const safeFid = Number(fid);
-  const a = assertSafeTableAlias(wnpAlias);
-  if (!Number.isInteger(safeFid) || safeFid <= 0) return sql`TRUE`;
-  const safeWid = wid !== null && wid !== undefined ? Number(wid) : null;
-  const pinCol = makeRawSqlFragment(sql, `${a}.pin_id`);
-  if (Number.isInteger(safeWid) && safeWid > 0) {
-    return sql`(NOT EXISTS (
-      SELECT 1 FROM campaign_dismissed_pins cdp
-      WHERE cdp.workspace_id = ${safeWid}
-        AND cdp.folder_id = ${safeFid}
-        AND cdp.pin_id = ${pinCol}
-    ))`;
-  }
-  const wsCol = makeRawSqlFragment(sql, `${a}.workspace_id`);
-  return sql`(NOT EXISTS (
-    SELECT 1 FROM campaign_dismissed_pins cdp
-    WHERE cdp.workspace_id = ${wsCol}
-      AND cdp.folder_id = ${safeFid}
-      AND cdp.pin_id = ${pinCol}
-  ))`;
-}
-
 export function buildFolderNewbornOwnershipSql(sql, wid, fid, { includeDismissed = false } = {}) {
   const lowerKwSql = sql`LOWER(BTRIM(tk.keyword))`;
   const provSql = buildNewbornRunProvenanceExistsSql(sql, wid, {
@@ -143,7 +120,7 @@ export function buildFolderNewbornOwnershipSql(sql, wid, fid, { includeDismissed
     )
   )`;
   if (includeDismissed) return baseOwnershipSql;
-  return sql`(${baseOwnershipSql} AND ${buildNotDismissedInFolderSql(sql, fid, 'wnp', wid)})`;
+  return sql`(${baseOwnershipSql} AND ${buildNewbornNotDismissedPinSql(sql, { workspaceId: wid, folderId: fid, wnpAlias: 'wnp' })})`;
 }
 
 export function formatNewbornWireItem(row) {

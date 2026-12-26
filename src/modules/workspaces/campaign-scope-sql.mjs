@@ -7,13 +7,12 @@
  * (`Layer 3`, `< 340 NL`).
  */
 
-import { assertSafeSqlColumn, assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
+import { parseStrictPositiveInt } from '../../lib/validators.mjs';
+import { assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { buildSqlOrFrag } from '../../lib/sql-fragments.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
-import {
-  buildNotDismissedInline,
-  buildPinCampaignMembershipsSql
-} from './campaign-pin-provenance-sql.mjs';
+import { buildCampaignNotDismissedPinSql } from './campaign-dismissals-sql.mjs';
+import { buildPinCampaignMembershipsSql } from './campaign-pin-provenance-sql.mjs';
 import { buildScopedNewbornPinsUnionSql } from './workspace-discovery-pins-sql.mjs';
 
 export { buildPinCampaignMembershipsSql };
@@ -39,34 +38,84 @@ export function promotedCreativeKeySql(sql, alias = 'kspp') {
   );
 }
 
+function normalizePositiveInt4Array(raw) {
+  if (!Array.isArray(raw)) return null;
+  return Array.from(new Set(
+    raw.map((v) => parseStrictPositiveInt(v)).filter((n) => n !== null && n <= 2147483647)
+  )).sort((a, b) => a - b);
+}
+
 /**
- * Excludes pins dismissed for `(workspaceId, folderIdExpr)` in `campaign_dismissed_pins`.
- * Used strictly on non-Active-SERP surfaces so Active Top-N SERP auto-resurrects pins.
+ * Forward index-driven 5-surface `(folder_id, workspace_id, pin_id)` promoted campaign pin
+ * UNION ALL (0 `candidate_graph_nodes`) for multi-workspace `foldersCteAlias` CTEs with optional
+ * `keywordIds` narrowing and canonical L3 `campaign_dismissed_pins` exclusion.
  */
-export function campaignNotDismissedPinSql(sql, workspaceId, folderIdExpr = 'kf.id', pinIdExpr = 'ump.pin_id') {
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const pidCol = assertSafeSqlColumn(pinIdExpr);
-  const fidInt = (typeof folderIdExpr === 'number' && Number.isInteger(folderIdExpr) && folderIdExpr > 0)
-    ? folderIdExpr
-    : null;
-  const fidCol = fidInt === null ? assertSafeSqlColumn(folderIdExpr) : null;
+export function buildCampaignFiveSurfacePinsSql(sql, { foldersCteAlias = 'eligible_folders', keywordIds = null } = {}) {
+  const ef = assertSafeTableAlias(foldersCteAlias);
+  const cleanKwIds = normalizePositiveInt4Array(keywordIds);
+  const hasKwNarrow = Boolean(cleanKwIds && cleanKwIds.length > 0);
   return buildSqlOrFrag(sql, (t, raw) => {
-    const pRef = raw(pidCol);
-    if (fidInt !== null) {
-      return t`NOT EXISTS (
-        SELECT 1 FROM campaign_dismissed_pins cdp
-        WHERE cdp.workspace_id = ${wid}
-          AND cdp.folder_id = ${fidInt}
-          AND cdp.pin_id = ${pRef}
-      )`;
-    }
-    const fRef = raw(fidCol);
-    return t`NOT EXISTS (
-      SELECT 1 FROM campaign_dismissed_pins cdp
-      WHERE cdp.workspace_id = ${wid}
-        AND cdp.folder_id = ${fRef}
-        AND cdp.pin_id = ${pRef}
-    )`;
+    const efRef = raw(ef);
+    const kwFilterSql = hasKwNarrow ? t`AND kfi.keyword_id = ANY(${cleanKwIds}::int[])` : t``;
+    const nbKwFilterSql = hasKwNarrow ? t`AND kfi_nb.keyword_id = ANY(${cleanKwIds}::int[])` : t``;
+    const notIgnoredKspSql = t`NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`;
+    const notDism = (pinIdExpr) => buildCampaignNotDismissedPinSql(t, {
+      workspaceIdExpr: `${ef}.workspace_id`,
+      folderIdExpr: `${ef}.folder_id`,
+      pinIdExpr
+    });
+    const nbMatchSql = t`((wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = kfi_nb.keyword_id)
+      OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = LOWER(tk_nb.keyword))
+      OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = LOWER(tk_nb.keyword))
+      OR (wnp.crossover_blueprint ? 'primary_keyword' AND LOWER(BTRIM(COALESCE(wnp.crossover_blueprint->>'primary_keyword', ''))) = LOWER(tk_nb.keyword)))`;
+    const directNbKwFilterSql = hasKwNarrow
+      ? t`AND (wnp.source_keyword_id = ANY(${cleanKwIds}::int[]) OR (wnp.source_keyword_id IS NULL AND EXISTS (
+          SELECT 1 FROM keyword_folder_items kfi_nb3 JOIN tracked_keywords tk_nb3 ON tk_nb3.id = kfi_nb3.keyword_id
+          WHERE kfi_nb3.folder_id = ${efRef}.folder_id AND kfi_nb3.workspace_id = ${efRef}.workspace_id
+            AND kfi_nb3.is_active = TRUE AND kfi_nb3.keyword_id = ANY(${cleanKwIds}::int[])
+            AND ((wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = LOWER(tk_nb3.keyword))
+              OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = LOWER(tk_nb3.keyword))
+              OR (wnp.crossover_blueprint ? 'primary_keyword' AND LOWER(BTRIM(COALESCE(wnp.crossover_blueprint->>'primary_keyword', ''))) = LOWER(tk_nb3.keyword))))))`
+      : t``;
+    const ctpKwFilterSql = hasKwNarrow
+      ? t`AND (EXISTS (
+          SELECT 1 FROM keyword_folder_items kfi_ctp JOIN tracked_keywords tk_ctp ON tk_ctp.id = kfi_ctp.keyword_id
+          WHERE kfi_ctp.folder_id = ${efRef}.folder_id AND kfi_ctp.workspace_id = ${efRef}.workspace_id
+            AND kfi_ctp.is_active = TRUE AND kfi_ctp.keyword_id = ANY(${cleanKwIds}::int[])
+            AND ((ctp.seed_query IS NOT NULL AND LOWER(BTRIM(ctp.seed_query)) = LOWER(tk_ctp.keyword))
+              OR (NULLIF(BTRIM(ctp.source_ref), '') IS NOT NULL AND LOWER(BTRIM(ctp.source_ref)) = LOWER(tk_ctp.keyword))))
+        OR EXISTS (
+          SELECT 1 FROM keyword_serp_positions ksp_ctp
+          WHERE ksp_ctp.workspace_id = ${efRef}.workspace_id AND ksp_ctp.keyword_id = ANY(${cleanKwIds}::int[])
+            AND (ksp_ctp.pin_id = ctp.pin_id OR (NULLIF(BTRIM(ctp.source_ref), '') IS NOT NULL AND ksp_ctp.pin_id = ctp.source_ref))))`
+      : t``;
+    return t`
+      SELECT ${efRef}.folder_id, ${efRef}.workspace_id, ksp.pin_id FROM ${efRef}
+      JOIN keyword_folder_items kfi ON kfi.folder_id = ${efRef}.folder_id AND kfi.workspace_id = ${efRef}.workspace_id AND kfi.is_active = TRUE
+      JOIN keyword_serp_positions ksp ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id AND ksp.is_displaced IS FALSE
+      WHERE ${notIgnoredKspSql} ${kwFilterSql}
+      UNION ALL
+      SELECT ${efRef}.folder_id, ${efRef}.workspace_id, ksp.pin_id FROM ${efRef}
+      JOIN keyword_folder_items kfi ON kfi.folder_id = ${efRef}.folder_id AND kfi.workspace_id = ${efRef}.workspace_id AND kfi.is_active = TRUE
+      JOIN keyword_serp_positions ksp ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id AND ksp.is_displaced = TRUE
+      WHERE ${notIgnoredKspSql} AND ${notDism('ksp.pin_id')} ${kwFilterSql}
+      UNION ALL
+      SELECT ${efRef}.folder_id, ${efRef}.workspace_id, wnp.pin_id FROM ${efRef}
+      JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${efRef}.workspace_id AND wnp.folder_id = ${efRef}.folder_id AND wnp.stage <> 'discarded'
+      WHERE ${notDism('wnp.pin_id')} ${directNbKwFilterSql}
+      UNION ALL
+      SELECT ${efRef}.folder_id, ${efRef}.workspace_id, wnp.pin_id FROM ${efRef}
+      JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${efRef}.workspace_id AND wnp.folder_id IS NULL AND wnp.stage <> 'discarded'
+      WHERE EXISTS (
+        SELECT 1 FROM keyword_folder_items kfi_nb JOIN tracked_keywords tk_nb ON tk_nb.id = kfi_nb.keyword_id
+        WHERE kfi_nb.folder_id = ${efRef}.folder_id AND kfi_nb.workspace_id = ${efRef}.workspace_id AND kfi_nb.is_active = TRUE
+          ${nbKwFilterSql} AND ${nbMatchSql}
+      ) AND ${notDism('wnp.pin_id')}
+      UNION ALL
+      SELECT ${efRef}.folder_id, ${efRef}.workspace_id, ctp.pin_id FROM ${efRef}
+      JOIN campaign_tracked_pins ctp ON ctp.workspace_id = ${efRef}.workspace_id AND ctp.folder_id = ${efRef}.folder_id
+       AND ctp.is_active = TRUE AND ctp.source_type IN ('search', 'newborn', 'related')
+      WHERE ${notDism('ctp.pin_id')} ${ctpKwFilterSql}`;
   });
 }
 
@@ -129,10 +178,10 @@ export function buildCampaignPinMembershipUnionSql(sql, {
             SELECT 1 FROM keyword_ignored_pins kip
             WHERE kip.workspace_id = ${cleanWid} AND kip.keyword_id = ${kwRef} AND kip.pin_id = ${pinRef}
           )`);
-    const notDismissedCond = (folderIdRef, pinColRef) => (skipDismissed
+    const notDismissedCond = (folderIdExpr, pinIdExpr) => (skipDismissed
       ? t``
       : t`
-          AND ${buildNotDismissedInline(t, cleanWid, folderIdRef, pinColRef)}`);
+          AND ${buildCampaignNotDismissedPinSql(t, { workspaceId: cleanWid, folderIdExpr, pinIdExpr })}`);
 
     const scopedNewbornUnion = () => buildScopedNewbornPinsUnionSql(t, {
       wid: cleanWid,
@@ -180,7 +229,7 @@ export function buildCampaignPinMembershipUnionSql(sql, {
         ${sfJoinKfi}
         JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${cleanWid} AND ksp.keyword_id = kfi.keyword_id
         WHERE ${kfiFolderCond}
-          AND ksp.is_displaced = TRUE${notIgnoredInline(raw('ksp.keyword_id'), raw('ksp.pin_id'))}${notDismissedCond(raw('kfi.folder_id'), raw('ksp.pin_id'))}
+          AND ksp.is_displaced = TRUE${notIgnoredInline(raw('ksp.keyword_id'), raw('ksp.pin_id'))}${notDismissedCond('kfi.folder_id', 'ksp.pin_id')}
       `);
     }
 
@@ -206,7 +255,7 @@ export function buildCampaignPinMembershipUnionSql(sql, {
           ${sfJoinCtp}
           WHERE ${ctpFolderCond}
             AND ctp.is_active = TRUE
-            AND ctp.source_type = 'newborn'${notDismissedCond(raw('ctp.folder_id'), raw('ctp.pin_id'))}
+            AND ctp.source_type = 'newborn'${notDismissedCond('ctp.folder_id', 'ctp.pin_id')}
         `);
       }
     }
@@ -222,7 +271,7 @@ export function buildCampaignPinMembershipUnionSql(sql, {
         FROM campaign_tracked_pins ctp
         ${sfJoinCtp}
         WHERE ${ctpFolderCond}
-          AND ctp.is_active = TRUE${sourcePred}${notDismissedCond(raw('ctp.folder_id'), raw('ctp.pin_id'))}
+          AND ctp.is_active = TRUE${sourcePred}${notDismissedCond('ctp.folder_id', 'ctp.pin_id')}
       `);
     }
 
@@ -241,7 +290,7 @@ export function buildCampaignPinMembershipUnionSql(sql, {
           ${sfJoinCtp}
           WHERE ${ctpFolderCond}
             AND ctp.is_active = TRUE
-            AND ctp.source_type = 'related'${notDismissedCond(raw('ctp.folder_id'), raw('ctp.pin_id'))}
+            AND ctp.source_type = 'related'${notDismissedCond('ctp.folder_id', 'ctp.pin_id')}
         `
       : null;
 
@@ -277,7 +326,7 @@ export function buildCampaignPinMembershipUnionSql(sql, {
         ${sfJoinCpgs}
         JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cpgs.seed_pin_id${seedKwLateralSql}
         WHERE ${cpgsFolderCond}
-          AND (cpgs.status = 'crawled' OR EXISTS (SELECT 1 FROM cluster_seeds cs_c WHERE cs_c.pin_id = cpgs.seed_pin_id AND cs_c.last_crawled_at IS NOT NULL))${notDismissedCond(raw('cpgs.folder_id'), raw('cgn.candidate_pin_id'))}
+          AND (cpgs.status = 'crawled' OR EXISTS (SELECT 1 FROM cluster_seeds cs_c WHERE cs_c.pin_id = cpgs.seed_pin_id AND cs_c.last_crawled_at IS NOT NULL))${notDismissedCond('cpgs.folder_id', 'cgn.candidate_pin_id')}
       `);
 
       if (reuseBaseForCampSeeds) {
@@ -292,7 +341,7 @@ export function buildCampaignPinMembershipUnionSql(sql, {
                  'related'::text AS source_type, camp_seeds.seed_pin_id AS source_ref, NULL::text AS seed_query
           FROM (${baseSeedsSubSql}) camp_seeds
           JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = camp_seeds.seed_pin_id
-          WHERE EXISTS (SELECT 1 FROM cluster_seeds cs WHERE cs.pin_id = cgn.seed_pin_id AND cs.last_crawled_at IS NOT NULL)${notDismissedCond(raw('camp_seeds.folder_id'), raw('cgn.candidate_pin_id'))}
+          WHERE EXISTS (SELECT 1 FROM cluster_seeds cs WHERE cs.pin_id = cgn.seed_pin_id AND cs.last_crawled_at IS NOT NULL)${notDismissedCond('camp_seeds.folder_id', 'cgn.candidate_pin_id')}
         `);
       } else {
         const campSeedBranches = [t`
@@ -329,7 +378,7 @@ export function buildCampaignPinMembershipUnionSql(sql, {
                  'related'::text AS source_type, camp_seeds.seed_pin_id AS source_ref, NULL::text AS seed_query
           FROM (${campSeedsUnion}) camp_seeds
           JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = camp_seeds.seed_pin_id
-          WHERE EXISTS (SELECT 1 FROM cluster_seeds cs WHERE cs.pin_id = cgn.seed_pin_id AND cs.last_crawled_at IS NOT NULL)${notDismissedCond(raw('camp_seeds.folder_id'), raw('cgn.candidate_pin_id'))}
+          WHERE EXISTS (SELECT 1 FROM cluster_seeds cs WHERE cs.pin_id = cgn.seed_pin_id AND cs.last_crawled_at IS NOT NULL)${notDismissedCond('camp_seeds.folder_id', 'cgn.candidate_pin_id')}
         `);
       }
     }

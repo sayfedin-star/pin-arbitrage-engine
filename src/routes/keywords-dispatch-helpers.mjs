@@ -78,10 +78,8 @@ async function verifyFolderScopedDispatch(sql, { folderIdInput, targetKwList, ex
       SELECT LOWER(tk.keyword) AS kw, COALESCE(kfi.is_active, TRUE) AS item_active
       FROM tracked_keywords tk
       JOIN keyword_folder_items kfi ON kfi.keyword_id = tk.id
-      JOIN keyword_folders kf ON kf.id = kfi.folder_id
       WHERE kfi.folder_id = ${parsedFolder}
         AND kfi.workspace_id = ${numericWid}
-        AND kf.workspace_id = ${numericWid}
         AND LOWER(tk.keyword) = ANY(${targetKwList});
     `;
     const matchedByKw = new Map();

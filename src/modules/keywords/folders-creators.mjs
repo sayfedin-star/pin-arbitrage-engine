@@ -31,7 +31,7 @@ import {
   parseStrictPositiveInt,
   reapOrphanedCreatorsAfterUnlink
 } from '../workspaces/entity-lifecycle.mjs';
-import { lookupCreatorNonBusinessCacheBatch } from '../fanout/creator-metrics-due-sql.mjs';
+import { lookupCreatorNonBusinessCacheBatch } from '../workspaces/creator-metrics-due-sql.mjs';
 
 export {
   listFolderCreatorsWithDiscovery,

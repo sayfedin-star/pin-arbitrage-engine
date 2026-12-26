@@ -20,7 +20,7 @@ import { handleRouteContractError } from './route-contract.mjs';
 import { fetchUserResource } from '../core/pinterest/index.mjs';
 import { syncCompetitorProfile } from '../modules/creators/competitors-crud.mjs';
 import { quickPulseCreator } from '../modules/creators/creator-harvest-and-archive.mjs';
-import { classifyFetchedCreatorProfile, upsertCreatorNonBusinessCacheBatch } from '../modules/fanout/creator-metrics-due-sql.mjs';
+import { classifyFetchedCreatorProfile, upsertCreatorNonBusinessCacheBatch } from '../modules/workspaces/creator-metrics-due-sql.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { bulkUpdateWatchlistItems } from '../modules/workspaces/watchlist-service.mjs';
 import { parseBulkWatchlistIds, normalizeBulkUpdatePayload, ensureWatchlistCompetitorProfileRow } from '../modules/workspaces/watchlist-bulk.mjs';

@@ -20,7 +20,7 @@ import {
   getWorkspaceSettingsBundle
 } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
-import { buildNotDismissedInFolderSql } from './provenance-sql-helpers.mjs';
+import { buildNewbornNotDismissedPinSql } from '../workspaces/campaign-dismissals-sql.mjs';
 import { projectWireNewbornRun } from './run-queue-wire.mjs';
 import {
   sanitizeNewbornRunRow,
@@ -74,8 +74,12 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
     LIMIT 12;
   `;
 
-  const notDismissedFolderSql = fid !== null ? buildNotDismissedInFolderSql(sql, fid, 'wnp') : sql`TRUE`;
-  const notDismissedAnchorSql = fid !== null ? buildNotDismissedInFolderSql(sql, fid, 'wnp_a') : sql`TRUE`;
+  const notDismissedFolderSql = fid !== null
+    ? buildNewbornNotDismissedPinSql(sql, { workspaceId: wid, folderId: fid, wnpAlias: 'wnp' })
+    : sql`TRUE`;
+  const notDismissedAnchorSql = fid !== null
+    ? buildNewbornNotDismissedPinSql(sql, { workspaceId: wid, folderId: fid, wnpAlias: 'wnp_a' })
+    : sql`TRUE`;
   const folderCondWnpSql = fid !== null ? sql`AND wnp.folder_id = ${fid} AND ${notDismissedFolderSql}` : sql``;
   const folderCondAnchorSql = fid !== null ? sql`AND wnp_a.folder_id = ${fid} AND ${notDismissedAnchorSql}` : sql``;
   const folderCondCtpSql = fid !== null ? sql`AND ctp.folder_id = ${fid}` : sql``;

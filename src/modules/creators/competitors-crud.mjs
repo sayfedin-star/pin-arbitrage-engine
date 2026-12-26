@@ -242,8 +242,7 @@ export async function listCompetitors(sql, {
             WITH ${surfaceRoleCte.cteSql}
             ws_owned_creator_ids AS (
               SELECT fci_bc.competitor_id FROM folder_competitor_items fci_bc
-              JOIN keyword_folders kf_bc ON kf_bc.id = fci_bc.folder_id
-              WHERE kf_bc.workspace_id = ${wid} AND fci_bc.is_active = TRUE
+              WHERE fci_bc.workspace_id = ${wid} AND fci_bc.is_active = TRUE
               UNION
               SELECT cp_bc.id AS competitor_id FROM workspace_watchlist ww_bc
               JOIN competitor_profiles cp_bc ON cp_bc.username = ww_bc.entity_key

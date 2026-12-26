@@ -14,7 +14,7 @@ import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { sqlFrag, execComposedSql, fragSqlAdapter } from '../../lib/sql-fragments.mjs';
 import { clampSerpTopN } from '../../lib/validators.mjs';
 import { isPinTombstoned, resolveCanonicalDeletedStatus } from '../../lib/live-pin-sql.mjs';
-import { campaignNotDismissedPinSql } from './campaign-scope-sql.mjs';
+import { buildCampaignNotDismissedPinSql } from './campaign-dismissals-sql.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_TRACKING_SOURCES,
@@ -43,7 +43,11 @@ async function resolveEffectiveCampaignSerpTopN(sql, folder, workspaceId) {
 const sanitizeCampaignWireUrl = (raw) => (raw ? (sanitizeHttpUrl(String(raw), { allowRelative: false }) || null) : null);
 
 function buildActiveCampaignTrackedFromWhereFrag({ fid, wid }) {
-  const notDismissedSql = campaignNotDismissedPinSql(fragSqlAdapter, wid, 'ctp.folder_id', 'ctp.pin_id');
+  const notDismissedSql = buildCampaignNotDismissedPinSql(fragSqlAdapter, {
+    workspaceId: wid,
+    folderIdExpr: 'ctp.folder_id',
+    pinIdExpr: 'ctp.pin_id'
+  });
   return sqlFrag`
     FROM campaign_tracked_pins ctp
     LEFT JOIN universal_master_pins ump_f ON ump_f.pin_id = ctp.pin_id

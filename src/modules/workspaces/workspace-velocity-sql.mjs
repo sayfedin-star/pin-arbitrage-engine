@@ -121,9 +121,6 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
       _fci_fs AS MATERIALIZED (
         SELECT fci_va.competitor_id, MIN(fci_va.added_at) AS added_at
         FROM public.folder_competitor_items fci_va
-        JOIN keyword_folders kf_fci
-          ON kf_fci.id = fci_va.folder_id
-         AND kf_fci.workspace_id = ${safeWid}
         WHERE fci_va.workspace_id = ${safeWid}
           AND fci_va.is_active = TRUE
           AND LOWER(COALESCE(fci_va.tracking_mode, '')) = 'full_sweep'
@@ -281,10 +278,8 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
             )
             OR EXISTS (
               SELECT 1 FROM keyword_folder_items kfi_pas
-              JOIN keyword_folders kf_pas ON kf_pas.id = kfi_pas.folder_id
               WHERE kfi_pas.keyword_id = ksp_pas.keyword_id
                 AND kfi_pas.workspace_id = ${safeWid}
-                AND kf_pas.workspace_id = ${safeWid}
             )
           )
       `
@@ -305,10 +300,8 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
         UNION
         SELECT kfi_va.keyword_id
         FROM keyword_folder_items kfi_va
-        JOIN keyword_folders kf_va ON kf_va.id = kfi_va.folder_id
         WHERE kfi_va.workspace_id = ${safeWid}
           AND kfi_va.is_active = TRUE
-          AND kf_va.workspace_id = ${safeWid}
       )${wlFullSweepCteSql}${fciFullSweepCteSql}
       SELECT
         a.pin_id,

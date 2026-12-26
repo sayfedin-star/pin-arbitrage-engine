@@ -37,7 +37,7 @@ import {
   enrollCreatorWorkspaceLink
 } from '../../../src/modules/creators/competitors-seeds-and-admin.mjs';
 import { markCompetitorRemoved404, pruneDeadZeroOneCreators } from '../../../src/modules/creators/competitors-seeds-repo.mjs';
-import { stampCreatorProfileAttemptedBatch } from '../../../src/modules/fanout/creator-metrics-due-sql.mjs';
+import { stampCreatorProfileAttemptedBatch } from '../../../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { flushCreatorProfilesChunk } from '../../../scripts/lib/creator-velocity-profile-flush.mjs';
 import { upsertWatchlistItem } from '../../../src/modules/workspaces/watchlist-service.mjs';
 import { sweepOrphanedCreatorsBatch } from '../../../src/modules/workspaces/creator-orphan-reaper.mjs';

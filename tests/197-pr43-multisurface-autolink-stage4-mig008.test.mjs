@@ -23,9 +23,9 @@ import { CANONICAL_V6_MIGRATIONS } from '../scripts/lib/migrate-cleanup.mjs';
 import { verifyMigrationsDirectoryParity } from '../scripts/check-module-dag.mjs';
 import {
   buildPinCreatorHandlesLateralSql,
-  buildCampaignFiveSurfacePinsSql,
   buildFolderFiveSurfaceCreatorHandlesSql
 } from '../src/modules/keywords/campaign-creators-surface-sql.mjs';
+import { buildCampaignFiveSurfacePinsSql } from '../src/modules/workspaces/campaign-scope-sql.mjs';
 import {
   linkEligibleCampaignCreatorsToFoldersSql,
   linkSpecificCreatorsToEligibleFoldersSql

@@ -210,7 +210,7 @@ export async function runClusterIntelligenceMain({
       ? await sqlWithRetry(() => sql`
           SELECT COUNT(DISTINCT cgn.candidate_pin_id)::int AS cnt FROM candidate_graph_nodes cgn
           LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
-          WHERE cgn.seed_pin_id = ANY(${seedIds}::text[]) AND ${liveMasterPinPredicateSql(sql, 'ump')};`)
+          WHERE cgn.seed_pin_id = ANY(${seedIds}::text[]) AND (ump.pin_id IS NULL OR ${liveMasterPinPredicateSql(sql, 'ump')});`)
       : [];
     const candidateCount = Number(rows?.[0]?.cnt || 0);
     const enrichMaxShards = await resolvePlanMaxShards(laneBudget.maxShards, candidateCount > 0);
@@ -259,7 +259,7 @@ export async function runClusterIntelligenceMain({
           FROM candidate_graph_nodes cgn
           INNER JOIN cluster_seeds cs ON cs.pin_id = cgn.seed_pin_id
           LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
-          WHERE (cgn.repins IS NULL OR cgn.saves IS NULL) AND ${liveMasterPinPredicateSql(sql, 'ump')}
+          WHERE (cgn.repins IS NULL OR cgn.saves IS NULL) AND (ump.pin_id IS NULL OR ${liveMasterPinPredicateSql(sql, 'ump')})
             AND (${shardIdx}::int IS NULL OR ${shardModSql(sql, 'cgn.seed_pin_id', shardIdx ?? 0, effectiveShardTot)})
           GROUP BY cgn.seed_pin_id ORDER BY COUNT(*) DESC, cgn.seed_pin_id ASC;`);
         const shardFallbackBudget = { remaining: RELATED_SHARD_PINRESOURCE_CEILING };

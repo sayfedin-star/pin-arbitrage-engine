@@ -107,7 +107,7 @@ export async function runPhaseARemediationCreatorVisibilityTests() {
   // 2A. workspaceOwnsVisiblePinSql includes workspace_keywords + keyword_folder_items parity on ksp
   const fragText = String(workspaceOwnsVisiblePinSql(null, 2, 'ump'));
   assert.match(fragText, /EXISTS \(SELECT 1 FROM workspace_keywords wk_v/i);
-  assert.match(fragText, /EXISTS \(SELECT 1 FROM keyword_folder_items kfi_v JOIN keyword_folders kf_v/i);
+  assert.match(fragText, /EXISTS \(SELECT 1 FROM keyword_folder_items kfi_v WHERE kfi_v\.keyword_id = ksp_v\.keyword_id AND kfi_v\.workspace_id =/i);
   assert.match(fragText, /wctp_v\.is_active = TRUE/i);
 
   // 2B. All creator read surfaces & mode:'filter' require caller visibility unconditionally on bare ump.creator_username even when hasFullSweep === true
@@ -126,7 +126,7 @@ export async function runPhaseARemediationCreatorVisibilityTests() {
   const filterInsert = captured.find((q) => /INSERT INTO public\.workspace_creator_tracked_pins/i.test(q));
   assert.ok(filterInsert);
   assert.match(filterInsert, /EXISTS \(SELECT 1 FROM workspace_keywords wk/i, 'mode: filter ksp branch must check workspace_keywords / keyword_folder_items');
-  assert.match(filterInsert, /EXISTS \(SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf/i);
+  assert.match(filterInsert, /EXISTS \(SELECT 1 FROM keyword_folder_items kfi WHERE kfi\.keyword_id = ksp\.keyword_id AND kfi\.workspace_id =/i);
 }
 
 export async function runPhaseARemediationSparseGainsAndDeleteTests() {

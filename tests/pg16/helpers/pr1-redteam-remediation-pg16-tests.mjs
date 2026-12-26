@@ -31,7 +31,7 @@ import { linkSpecificCreatorsToEligibleFoldersSql } from '../../../src/modules/k
 import { deleteCompetitor, enrollCreatorWorkspaceLink } from '../../../src/modules/creators/competitors-seeds-and-admin.mjs';
 import { markCompetitorRemoved404 } from '../../../src/modules/creators/competitors-seeds-repo.mjs';
 import { upsertCompetitorHistorySnapshotsBatchSql } from '../../../src/modules/creators/competitors-snapshot-upsert-sql.mjs';
-import { stampCreatorProfileAttemptedBatch } from '../../../src/modules/fanout/creator-metrics-due-sql.mjs';
+import { stampCreatorProfileAttemptedBatch } from '../../../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { upsertWatchlistItem } from '../../../src/modules/workspaces/watchlist-service.mjs';
 import { lockCreatorDismissalTx } from '../../../src/modules/workspaces/creator-dismissals-sql.mjs';
 import { reapOrphanedCreatorsAfterUnlink, sweepOrphanedCreatorsBatch } from '../../../src/modules/workspaces/creator-orphan-reaper.mjs';

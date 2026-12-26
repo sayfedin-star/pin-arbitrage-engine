@@ -13,7 +13,7 @@ import { discoverCountsCache } from '../lib/cache-registry.mjs';
 import { getSqlInstanceTag } from '../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../lib/live-pin-sql.mjs';
 import { parseStrictPositiveInt } from '../lib/validators.mjs';
-import { campaignNotDismissedPinSql } from '../modules/workspaces/campaign-scope-sql.mjs';
+import { buildNewbornNotDismissedPinSql } from '../modules/workspaces/campaign-dismissals-sql.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   resolveActiveWorkspaceId,
@@ -212,7 +212,7 @@ async function queryDiscoverCounts(sql, wid, activeFolderId = null) {
           WHERE wnp.workspace_id = ${wid}
             AND wnp.folder_id = ${activeFolderId}
             AND ${livePinSql}
-            AND ${campaignNotDismissedPinSql(sql, wid, activeFolderId, 'wnp.pin_id')};
+            AND ${buildNewbornNotDismissedPinSql(sql, { workspaceId: wid, folderId: activeFolderId, wnpAlias: 'wnp' })};
         `
       : await sql`
           SELECT

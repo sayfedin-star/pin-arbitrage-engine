@@ -242,7 +242,7 @@ export async function runFastLeaderboardAndIdorTests() {
   const scopedDossier = await getDomainDeepDossier(footprintSql, 'ws1-serp-blog.com', { workspaceId: 2, keywordId: 55, fastPath: true });
   const crossCall = footprintSql.calls.find((c) => c.sql.includes('ump.clean_domain AS cross_domain'));
   assert.ok(crossCall, 'Must run cross-footprint query when topAccounts is non-empty');
-  assert.ok(crossCall.sql.includes('kf_ws.workspace_id =') && crossCall.values.includes(2));
+  assert.ok(crossCall.sql.includes('kfi_ws.workspace_id =') && crossCall.values.includes(2));
   assert.ok(crossCall.sql.includes('ksp.keyword_id =') && crossCall.values.includes(55));
   assert.ok(crossCall.sql.includes('keyword_ignored_pins'));
   assert.match(crossCall.sql, /ump\.clean_domain AS cross_domain/i);

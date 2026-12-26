@@ -36,7 +36,7 @@ import {
 import {
   CREATOR_NON_BUSINESS_CACHE_KIND,
   lookupCreatorNonBusinessCacheBatch
-} from '../../../src/modules/fanout/creator-metrics-due-sql.mjs';
+} from '../../../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { resetPinterestCircuitBreakerForTest } from '../../../src/http/circuit-breaker-guard.mjs';
 import { withMockedGlobalFetch } from '../../helpers/mock-harness.mjs';
 import {

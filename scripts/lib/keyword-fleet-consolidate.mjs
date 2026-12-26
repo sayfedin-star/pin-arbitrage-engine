@@ -9,6 +9,7 @@ import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { redactCredentialSecrets } from '../../src/lib/ci-redaction.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { activeNewbornCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
+import { buildCampaignNotDismissedPinSql } from '../../src/modules/workspaces/campaign-dismissals-sql.mjs';
 import { linkEligibleSerpCreatorsToFoldersSql } from '../../src/modules/keywords/folders-creators-discovery.mjs';
 import { refreshFolderSummaryStats } from '../../src/modules/keywords/folder-summary-stats.mjs';
 import { validateIntakeBatchId } from '../../src/modules/keywords/intake-helpers.mjs';
@@ -124,12 +125,7 @@ async function catchPage1NewbornPinsSql(sql, {
             AND kip.keyword_id = ksp.keyword_id
             AND kip.pin_id = ksp.pin_id
         )
-        AND NOT EXISTS (
-          SELECT 1 FROM campaign_dismissed_pins cdp
-          WHERE cdp.workspace_id = kf.workspace_id
-            AND cdp.folder_id = kf.id
-            AND cdp.pin_id = ksp.pin_id
-        )
+        AND ${buildCampaignNotDismissedPinSql(sql, { workspaceIdExpr: 'kf.workspace_id', folderIdExpr: 'kf.id', pinIdExpr: 'ksp.pin_id' })}
         AND NOT EXISTS (
           SELECT 1 FROM workspace_newborn_pins wnp_d
           WHERE wnp_d.workspace_id = ksp.workspace_id

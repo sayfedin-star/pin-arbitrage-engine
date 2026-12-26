@@ -41,9 +41,8 @@ export async function assertKeywordInWorkspace(sql, keywordId, workspaceId) {
   if (!sql || typeof sql !== 'function') throw statusError(404, `Keyword ${kid} not found in workspace ${wid}.`);
   const rows = await sql`
     WITH kw_workspaces AS (
-      SELECT DISTINCT kf.workspace_id AS wid
+      SELECT DISTINCT kfi.workspace_id AS wid
       FROM keyword_folder_items kfi
-      JOIN keyword_folders kf ON kf.id = kfi.folder_id
       WHERE kfi.keyword_id = ${kid}
       UNION
       SELECT DISTINCT wk.workspace_id AS wid
@@ -80,8 +79,7 @@ export async function assertKeywordsInWorkspace(sql, keywordIds = [], workspaceI
   const rows = await sql`
     SELECT DISTINCT kfi.keyword_id
     FROM keyword_folder_items kfi
-    JOIN keyword_folders kf ON kf.id = kfi.folder_id
-    WHERE kf.workspace_id = ${wid} AND kfi.keyword_id = ANY(${uniqueIds}::int[])
+    WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = ANY(${uniqueIds}::int[])
     UNION
     SELECT DISTINCT wk.keyword_id
     FROM workspace_keywords wk

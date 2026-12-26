@@ -113,8 +113,7 @@ export function buildWsDomainDrivenPinScopeCteSql(wid, cleanDomain) {
                 EXISTS (SELECT 1 FROM workspace_keywords wk_ws WHERE wk_ws.workspace_id = ${wid} AND wk_ws.keyword_id = ksp_ws.keyword_id)
                 OR EXISTS (
                   SELECT 1 FROM keyword_folder_items kfi_ws
-                  JOIN keyword_folders kf_ws ON kf_ws.id = kfi_ws.folder_id
-                  WHERE kfi_ws.keyword_id = ksp_ws.keyword_id AND kf_ws.workspace_id = ${wid}
+                  WHERE kfi_ws.keyword_id = ksp_ws.keyword_id AND kfi_ws.workspace_id = ${wid}
                 )
               )
               AND NOT EXISTS (
@@ -164,8 +163,7 @@ export function buildWsPinScopeCteSql(wid) {
             EXISTS (SELECT 1 FROM workspace_keywords wk_ws WHERE wk_ws.workspace_id = ${wid} AND wk_ws.keyword_id = ksp_ws.keyword_id)
             OR EXISTS (
               SELECT 1 FROM keyword_folder_items kfi_ws
-              JOIN keyword_folders kf_ws ON kf_ws.id = kfi_ws.folder_id
-              WHERE kfi_ws.keyword_id = ksp_ws.keyword_id AND kf_ws.workspace_id = ${wid}
+              WHERE kfi_ws.keyword_id = ksp_ws.keyword_id AND kfi_ws.workspace_id = ${wid}
             )
           )
           AND NOT EXISTS (

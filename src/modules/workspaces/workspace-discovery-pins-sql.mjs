@@ -16,7 +16,7 @@ import { assertSafeTableAlias, TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '.
 import { buildSqlOrFrag } from '../../lib/sql-fragments.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
 import { creatorNotPersonalStatusSql, creatorNotRemoved404StatusSql } from './entity-status-sql.mjs';
-import { buildNotDismissedInline } from './campaign-pin-provenance-sql.mjs';
+import { buildCampaignNotDismissedPinSql } from './campaign-dismissals-sql.mjs';
 
 /**
  * Emits a unified 5-surface workspace discovery pin-ID query with explicit policy flags.
@@ -68,10 +68,8 @@ export function buildWorkspaceDiscoveryPinsSql(
             EXISTS (SELECT 1 FROM workspace_keywords wk_dp WHERE wk_dp.workspace_id = ${cleanWid} AND wk_dp.keyword_id = ksp_dp.keyword_id${wkActive})
             OR EXISTS (
               SELECT 1 FROM keyword_folder_items kfi_dp
-              JOIN keyword_folders kf_dp ON kf_dp.id = kfi_dp.folder_id
               WHERE kfi_dp.keyword_id = ksp_dp.keyword_id
-                AND kfi_dp.workspace_id = ${cleanWid}
-                AND kf_dp.workspace_id = ${cleanWid}${kfiActive}
+                AND kfi_dp.workspace_id = ${cleanWid}${kfiActive}
             )
           )
       `);
@@ -166,9 +164,9 @@ export function buildScopedNewbornPinsUnionSql(
   const cleanFid = fid !== null && fid !== undefined ? Number(fid) : null;
 
   return buildSqlOrFrag(sql, (t, raw) => {
-    const notDismissed = (folderRef, pinRef) => (skipDismissed
+    const notDismissed = (folderOpt, pinCol) => (skipDismissed
       ? t``
-      : t` AND ${buildNotDismissedInline(t, cleanWid, folderRef, pinRef)}`);
+      : t` AND ${buildCampaignNotDismissedPinSql(t, { workspaceId: cleanWid, ...folderOpt, pinIdExpr: pinCol })}`);
 
     const runProvSql = includeRunProvenance
       ? t` OR EXISTS (
@@ -219,7 +217,7 @@ export function buildScopedNewbornPinsUnionSql(
         JOIN ${raw(sfCte)} sf ON sf.id = wnp.folder_id
         WHERE wnp.workspace_id = ${cleanWid}
           AND wnp.folder_id IS NOT NULL
-          AND wnp.stage <> 'discarded'${notDismissed(raw('sf.id'), raw('wnp.pin_id'))}
+          AND wnp.stage <> 'discarded'${notDismissed({ folderIdExpr: 'sf.id' }, 'wnp.pin_id')}
         UNION ALL
         SELECT unf.folder_id, wnp_out.pin_id, wnp_out.first_seen_at, wnp_out.source_keyword_id,
                wnp_out.seed_query, wnp_out.metadata, wnp_out.crossover_blueprint
@@ -232,7 +230,7 @@ export function buildScopedNewbornPinsUnionSql(
           WHERE wnp.workspace_id = ${cleanWid}
             AND wnp.folder_id IS NULL
             AND wnp.stage <> 'discarded'
-            AND ${matchPred}${notDismissed(raw('kfi_nb.folder_id'), raw('wnp.pin_id'))}
+            AND ${matchPred}${notDismissed({ folderIdExpr: 'kfi_nb.folder_id' }, 'wnp.pin_id')}
         ) unf
         JOIN workspace_newborn_pins wnp_out
           ON wnp_out.workspace_id = ${cleanWid}
@@ -246,7 +244,7 @@ export function buildScopedNewbornPinsUnionSql(
       FROM workspace_newborn_pins wnp
       WHERE wnp.workspace_id = ${cleanWid}
         AND wnp.folder_id = ${cleanFid}
-        AND wnp.stage <> 'discarded'${notDismissed(t`${cleanFid}::int`, raw('wnp.pin_id'))}
+        AND wnp.stage <> 'discarded'${notDismissed({ folderId: cleanFid }, 'wnp.pin_id')}
       UNION ALL
       SELECT ${cleanFid}::int AS folder_id, wnp.pin_id, wnp.first_seen_at, wnp.source_keyword_id,
              wnp.seed_query, wnp.metadata, wnp.crossover_blueprint
@@ -261,7 +259,7 @@ export function buildScopedNewbornPinsUnionSql(
           WHERE kfi_nb.folder_id = ${cleanFid}
             AND kfi_nb.workspace_id = ${cleanWid}
             AND ${matchPred}
-        )${notDismissed(t`${cleanFid}::int`, raw('wnp.pin_id'))}
+        )${notDismissed({ folderId: cleanFid }, 'wnp.pin_id')}
     `;
   });
 }

@@ -12,7 +12,11 @@
 import { parseJsonArray } from '../../utils.mjs';
 import { ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL } from '../../lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
-import { sqlFrag, execComposedSql } from '../../lib/sql-fragments.mjs';
+import { sqlFrag, fragSqlAdapter, execComposedSql } from '../../lib/sql-fragments.mjs';
+import {
+  buildCampaignNotDismissedPinSql,
+  buildNewbornNotDismissedPinSql
+} from '../workspaces/campaign-dismissals-sql.mjs';
 import {
   parseStrictPulseWindow,
   sanitizeWinningPinRow,
@@ -45,7 +49,6 @@ function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, windowPa
       WHERE wk.workspace_id = ${safeWid} AND wk.is_active = TRUE
         AND NOT EXISTS (
           SELECT 1 FROM keyword_folder_items kfi_any
-          JOIN keyword_folders kf_any ON kf_any.id = kfi_any.folder_id AND kf_any.workspace_id = kfi_any.workspace_id
           WHERE kfi_any.workspace_id = ${safeWid} AND kfi_any.keyword_id = wk.keyword_id
         )
     )` : sqlFrag``;
@@ -55,15 +58,20 @@ function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, windowPa
     : sqlFrag`SELECT DISTINCT keyword_id FROM active_campaign_kw_items`;
 
   const displacedDismissGuardSql = safeFid !== null
-    ? sqlFrag`NOT EXISTS (
-        SELECT 1 FROM active_dismissed_pins adp
-        WHERE adp.folder_id = ${safeFid} AND adp.pin_id = ksp.pin_id
-      )`
+    ? buildCampaignNotDismissedPinSql(fragSqlAdapter, {
+        workspaceId: safeWid,
+        folderId: safeFid,
+        pinIdExpr: 'ksp.pin_id'
+      })
     : sqlFrag`NOT EXISTS (
         SELECT 1 FROM active_campaign_kw_items ack_d
-        JOIN active_dismissed_pins adp
-          ON adp.folder_id = ack_d.folder_id AND adp.pin_id = ksp.pin_id
         WHERE ack_d.keyword_id = ksp.keyword_id
+          AND ${buildCampaignNotDismissedPinSql(fragSqlAdapter, {
+            workspaceId: safeWid,
+            folderIdExpr: 'ack_d.folder_id',
+            pinIdExpr: 'ksp.pin_id',
+            negate: false
+          })}
       )`;
 
   const newbornScopePredSql = safeFid !== null
@@ -77,16 +85,23 @@ function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, windowPa
       ))`
     : sqlFrag`(wnp.folder_id IS NULL OR EXISTS (SELECT 1 FROM active_campaigns ac_n WHERE ac_n.id = wnp.folder_id))`;
 
-  const newbornDismissedPredSql = safeFid !== null
-    ? sqlFrag`NOT EXISTS (
-        SELECT 1 FROM active_dismissed_pins adp_n
-        WHERE adp_n.folder_id = ${safeFid} AND adp_n.pin_id = wnp.pin_id
-      )`
-    : sqlFrag`NOT EXISTS (
-        SELECT 1 FROM active_dismissed_pins adp_n
-        WHERE adp_n.pin_id = wnp.pin_id
-          AND (wnp.folder_id IS NULL OR adp_n.folder_id = wnp.folder_id)
-      )`;
+  const newbornDismissedPredSql = buildNewbornNotDismissedPinSql(fragSqlAdapter, {
+    workspaceId: safeWid,
+    folderId: safeFid,
+    wnpAlias: 'wnp'
+  });
+
+  const ctpNotDismissedSql = buildCampaignNotDismissedPinSql(fragSqlAdapter, {
+    workspaceId: safeWid,
+    folderIdExpr: 'ctp.folder_id',
+    pinIdExpr: 'ctp.pin_id'
+  });
+
+  const relNotDismissedSql = buildCampaignNotDismissedPinSql(fragSqlAdapter, {
+    workspaceId: safeWid,
+    folderIdExpr: 'cpgs.folder_id',
+    pinIdExpr: 'cgn.candidate_pin_id'
+  });
 
   const k1SingleScanUnionSql = sqlFrag`
       SELECT
@@ -122,10 +137,7 @@ function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, windowPa
       JOIN active_campaigns ac_t ON ac_t.id = ctp.folder_id
       WHERE ctp.workspace_id = ${safeWid}
         AND ctp.is_active = TRUE
-        AND NOT EXISTS (
-          SELECT 1 FROM active_dismissed_pins adp_t
-          WHERE adp_t.folder_id = ctp.folder_id AND adp_t.pin_id = ctp.pin_id
-        )
+        AND ${ctpNotDismissedSql}
       UNION ALL
       SELECT
         cgn.candidate_pin_id AS pin_id,
@@ -136,10 +148,7 @@ function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, windowPa
       JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cpgs.seed_pin_id
       WHERE cpgs.workspace_id = ${safeWid}
         AND (cpgs.status = 'crawled' OR EXISTS (SELECT 1 FROM cluster_seeds cs_c WHERE cs_c.pin_id = cpgs.seed_pin_id AND cs_c.last_crawled_at IS NOT NULL))
-        AND NOT EXISTS (
-          SELECT 1 FROM active_dismissed_pins adp_r
-          WHERE adp_r.folder_id = cpgs.folder_id AND adp_r.pin_id = cgn.candidate_pin_id
-        )`;
+        AND ${relNotDismissedSql}`;
 
   const notUmpDay1Sql = sqlFrag`NOT (
           ump.first_discovered_at IS NOT NULL AND ump.last_scraped_at IS NOT NULL
@@ -182,12 +191,6 @@ function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, windowPa
     )${standaloneKwCteSql},
     active_keywords AS MATERIALIZED (
       ${activeKeywordsBodySql}
-    ),
-    active_dismissed_pins AS MATERIALIZED (
-      SELECT cdp.folder_id, cdp.pin_id
-      FROM campaign_dismissed_pins cdp
-      JOIN active_campaigns ac_d ON ac_d.id = cdp.folder_id
-      WHERE cdp.workspace_id = ${safeWid}
     ),
     base_serp_and_tracked AS MATERIALIZED (
       SELECT

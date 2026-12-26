@@ -33,7 +33,7 @@ import {
 import {
   classifyFetchedCreatorProfile,
   upsertCreatorNonBusinessCacheBatch
-} from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
+} from '../../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { flushCreatorProfilesChunk } from './creator-velocity-context.mjs';
 import { syncPhase1ABoardsMetadataPass } from './creator-velocity-board-gate.mjs';
 

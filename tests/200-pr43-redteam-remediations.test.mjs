@@ -31,7 +31,7 @@ import { getClientJsAsset, serializeSafeJsonForInlineScript } from '../src/ui/cl
 import { listFolderPromotedPins } from '../src/modules/keywords/serp-promoted-queries.mjs';
 import { listFolders } from '../src/modules/keywords/folders-read.mjs';
 import { invalidateDomainsLeaderboardScope } from '../src/routes/domains-helpers.mjs';
-import { buildCampaignFiveSurfacePinsSql } from '../src/modules/keywords/campaign-creators-surface-sql.mjs';
+import { buildCampaignFiveSurfacePinsSql } from '../src/modules/workspaces/campaign-scope-sql.mjs';
 import { healCreatorCeilings, queryDispatchTelemetryCounts } from '../scripts/lib/creator-fleet-helpers.mjs';
 import { buildFolderCreatorsCacheKey } from '../src/routes/folders-subroutes-helpers.mjs';
 import {

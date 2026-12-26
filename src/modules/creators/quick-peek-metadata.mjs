@@ -21,7 +21,7 @@ import { sanitizeDestinationUrl, sanitizeHttpUrl, sanitizeWireMetadata } from '.
 import { checkPinterestCircuitBreaker } from '../../http/security-and-response.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { queryWorkspaceOwnedPinIds } from '../workspaces/ownership-sql.mjs';
-import { classifyFetchedCreatorProfile } from '../fanout/creator-metrics-due-sql.mjs';
+import { classifyFetchedCreatorProfile } from '../workspaces/creator-metrics-due-sql.mjs';
 
 const PIN_ID_RE = /^[0-9]{10,30}$/;
 

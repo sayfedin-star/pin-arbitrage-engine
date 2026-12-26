@@ -339,7 +339,7 @@ export async function keywordsCrudRoutesPlugin(app) {
         SELECT tk.id FROM tracked_keywords tk
         WHERE LOWER(tk.keyword) = ${cleanKeyword}
           AND (
-            EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${numericWid})
+            EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = tk.id AND kfi.workspace_id = ${numericWid})
             OR EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.keyword_id = tk.id AND wk.workspace_id = ${numericWid})
           );
       `;
@@ -351,7 +351,7 @@ export async function keywordsCrudRoutesPlugin(app) {
       SELECT DISTINCT tk.id FROM tracked_keywords tk
       WHERE tk.id = ANY(${targetIds}::int[])
         AND (
-          EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${numericWid})
+          EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = tk.id AND kfi.workspace_id = ${numericWid})
           OR EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.keyword_id = tk.id AND wk.workspace_id = ${numericWid})
         );
     `;

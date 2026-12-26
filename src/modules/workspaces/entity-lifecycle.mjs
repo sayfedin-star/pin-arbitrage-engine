@@ -167,8 +167,7 @@ export async function deleteWorkspaceWithOrphanReap(sql, workspaceId, { ownerUse
     const kwRows = await tx`
       SELECT DISTINCT kfi.keyword_id AS id
       FROM keyword_folder_items kfi
-      JOIN keyword_folders kf ON kf.id = kfi.folder_id
-      WHERE kf.workspace_id = ${wid}
+      WHERE kfi.workspace_id = ${wid}
       UNION
       SELECT DISTINCT wk.keyword_id AS id
       FROM workspace_keywords wk
@@ -179,8 +178,7 @@ export async function deleteWorkspaceWithOrphanReap(sql, workspaceId, { ownerUse
     const crRows = await tx`
       SELECT DISTINCT fci.competitor_id AS id
       FROM folder_competitor_items fci
-      JOIN keyword_folders kf ON kf.id = fci.folder_id
-      WHERE kf.workspace_id = ${wid}
+      WHERE fci.workspace_id = ${wid}
       UNION
       SELECT DISTINCT cp.id
       FROM competitor_profiles cp

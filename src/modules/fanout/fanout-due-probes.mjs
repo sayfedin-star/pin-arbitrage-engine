@@ -28,13 +28,13 @@ import {
   execComposedSql,
   fragSqlAdapter
 } from '../../lib/sql-fragments.mjs';
-import { campaignNotDismissedPinSql } from '../workspaces/campaign-scope-sql.mjs';
+import { buildCampaignNotDismissedPinSql } from '../workspaces/campaign-dismissals-sql.mjs';
 import { buildActiveNonDismissedDiscoveryHandlesSql } from '../keywords/campaign-creators-surface-sql.mjs';
 import { buildWhoisDueWhereFrag, buildAdsDueWhereFrag } from '../domains/enrichment-scope-sql.mjs';
 import {
   buildValidCreatorHandleWhereSql,
   buildCreatorProfileDueWhereSql
-} from './creator-metrics-due-sql.mjs';
+} from '../workspaces/creator-metrics-due-sql.mjs';
 import {
   normalizeTaxonomySurface,
   resolveTaxonomyProbePlan,
@@ -59,7 +59,7 @@ function buildDomainSurfacePinsFrag(wid, fid) {
   const serpOwn = fid !== null
     ? sqlFrag`EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = ${fid} AND kfi.keyword_id = ksp.keyword_id AND kfi.is_active = TRUE)`
     : sqlFrag`ksp.keyword_id IN (SELECT wk.keyword_id FROM workspace_keywords wk WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE UNION SELECT kfi.keyword_id FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.is_active = TRUE)`;
-  const wnpDismissedGuard = fid !== null ? sqlFrag` AND ${campaignNotDismissedPinSql(fragSqlAdapter, wid, fid, 'wnp.pin_id')}` : sqlFrag``;
+  const wnpDismissedGuard = fid !== null ? sqlFrag` AND ${buildCampaignNotDismissedPinSql(fragSqlAdapter, { workspaceId: wid, folderId: fid, pinIdExpr: 'wnp.pin_id' })}` : sqlFrag``;
   return sqlFrag`
     SELECT ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ${serpOwn}
       AND NOT EXISTS (SELECT 1 FROM ws_ignored kip WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)

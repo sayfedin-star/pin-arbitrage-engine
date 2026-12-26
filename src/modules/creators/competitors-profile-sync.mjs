@@ -36,7 +36,7 @@ import {
   lookupCreatorNonBusinessCacheBatch,
   upsertCreatorNonBusinessCacheBatch,
   deleteCreatorNonBusinessCacheBatch
-} from '../fanout/creator-metrics-due-sql.mjs';
+} from '../workspaces/creator-metrics-due-sql.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 

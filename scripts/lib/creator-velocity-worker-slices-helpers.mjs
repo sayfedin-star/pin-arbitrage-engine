@@ -9,7 +9,7 @@
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import { matchesTargetBoard } from '../../src/domain/board-matcher.mjs';
-import { creatorNotRemoved404Sql } from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
+import { creatorNotRemoved404Sql } from '../../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { creatorNotPersonalStatusSql } from '../../src/modules/workspaces/entity-status-sql.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';

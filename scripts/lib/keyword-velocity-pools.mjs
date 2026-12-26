@@ -9,6 +9,10 @@ import crypto from 'node:crypto';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { activeVelocityCampaignFilterSql, shardModSql, trackedCreatorPinWatchlistGuardSql } from '../../src/lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
+import {
+  buildCampaignNotDismissedPinSql,
+  buildNewbornNotDismissedPinSql
+} from '../../src/modules/workspaces/campaign-dismissals-sql.mjs';
 import { Semaphore, sleepAbortable } from '../../src/utils.mjs';
 import { crawlKeywordSERP } from '../../src/modules/keywords/serp-crawler.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
@@ -69,10 +73,7 @@ export async function fetchCampaignTrackedPinsForWorker(targetSql, opts = {}) {
       WHERE ctp.is_active = TRUE AND ctp.pin_id ~ '^[0-9]{10,30}$'
         AND ${liveMasterPinPredicateSql(targetSql, 'ump')} ${resolvePoolDueSql(targetSql, opts)}
         AND ${activeVelocityCampaignFilterSql(targetSql, 'kf')}
-        AND NOT EXISTS (
-          SELECT 1 FROM campaign_dismissed_pins cdp
-          WHERE cdp.workspace_id = ctp.workspace_id AND cdp.folder_id = ctp.folder_id AND cdp.pin_id = ctp.pin_id
-        )
+        AND ${buildCampaignNotDismissedPinSql(targetSql, { workspaceIdExpr: 'ctp.workspace_id', folderIdExpr: 'ctp.folder_id', pinIdExpr: 'ctp.pin_id' })}
         AND ${shardModSql(targetSql, 'ctp.pin_id', wIdx, wTotal, shardOpts)} ${folderCondSql} ${widCondSql}
       ORDER BY ctp.pin_id ASC, ctp.added_at DESC;`;
   } catch (err) {
@@ -127,10 +128,7 @@ export async function fetchNewbornInboxPinsForWorker(targetSql, workerIndexOrOpt
       WHERE wnp.stage IN ('discovered', 'watchlist', 'promoted') AND wnp.pin_id ~ '^[0-9]{10,30}$'
         AND ${liveMasterPinPredicateSql(targetSql, 'ump')} ${resolvePoolDueSql(targetSql, mergedOpts)}
         AND (wnp.folder_id IS NULL OR ${activeVelocityCampaignFilterSql(targetSql, 'kf')})
-        AND (wnp.folder_id IS NULL OR NOT EXISTS (
-          SELECT 1 FROM campaign_dismissed_pins cdp
-          WHERE cdp.workspace_id = wnp.workspace_id AND cdp.folder_id = wnp.folder_id AND cdp.pin_id = wnp.pin_id
-        ))
+        AND ${buildNewbornNotDismissedPinSql(targetSql, { wnpAlias: 'wnp' })}
         AND ${shardModSql(targetSql, 'wnp.pin_id', wIdx, wTotal, shardOpts)} ${folderCondSql} ${widCondSql}
       ORDER BY wnp.pin_id ASC, wnp.updated_at DESC;`;
   } catch (err) {

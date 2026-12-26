@@ -23,8 +23,8 @@ import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
 } from '../workspaces/workspace-velocity-sql.mjs';
+import { buildNewbornNotDismissedPinSql } from '../workspaces/campaign-dismissals-sql.mjs';
 import { assertRunInWorkspace } from './queries-runs.mjs';
-import { buildNotDismissedInFolderSql } from './provenance-sql-helpers.mjs';
 import {
   normalizeLinkFilter,
   buildNewbornSurfaceWhereSql,
@@ -99,13 +99,13 @@ export async function listNewbornCandidates(sql, filters = {}) {
     : visualAnnotationHasTagGinSql(sql, cleanAnnotationTag, 'ump.visual_annotations');
 
   const notDismissedInFolderSql = folderId !== null
-    ? buildNotDismissedInFolderSql(sql, folderId, 'wnp', wid)
+    ? buildNewbornNotDismissedPinSql(sql, { workspaceId: wid, folderId, wnpAlias: 'wnp' })
     : sql`TRUE`;
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
   const whereCond = sql`
     wnp.workspace_id = ${wid}
     AND ${liveUmpSql}
-    AND (${stage}::text IS NULL OR wnp.stage = ${stage} OR (${stage} = 'discarded' AND ${folderId}::int IS NOT NULL AND NOT ${notDismissedInFolderSql}))
+    AND (${stage}::text IS NULL OR wnp.stage = ${stage} OR (${stage} = 'discarded' AND ${folderId}::int IS NOT NULL AND NOT (${notDismissedInFolderSql})))
     AND (${stage !== null}::boolean = TRUE OR (wnp.stage <> 'discarded' AND ${notDismissedInFolderSql}))
     AND (${stage === null || stage === 'discarded'}::boolean = TRUE OR ${notDismissedInFolderSql})
     AND (${folderId}::int IS NULL OR wnp.folder_id = ${folderId})

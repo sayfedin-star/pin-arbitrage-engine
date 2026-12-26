@@ -18,11 +18,11 @@ import { runInTx } from '../../src/db/client.mjs';
 import { invalidateFolderCache } from '../../src/lib/cache-registry.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../../src/modules/workspaces/settings-helpers.mjs';
+import { buildCampaignFiveSurfacePinsSql } from '../../src/modules/workspaces/campaign-scope-sql.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../../src/modules/workspaces/entity-lifecycle.mjs';
 import {
   parseOptionalPositiveIntId,
   buildPinCreatorHandlesLateralSql,
-  buildCampaignFiveSurfacePinsSql,
   buildFolderFiveSurfaceCreatorHandlesSql
 } from '../../src/modules/keywords/campaign-creators-surface-sql.mjs';
 import { linkEligibleCampaignCreatorsToFoldersSql } from '../../src/modules/keywords/campaign-creators-autolink-sql.mjs';

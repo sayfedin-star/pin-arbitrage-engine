@@ -126,8 +126,7 @@ export async function queryPinnedDomainSet(sql, numericWid, validatedFolderId) {
       : await sql`
           SELECT DISTINCT fpd.domain AS dom
           FROM folder_pinned_domains fpd
-          JOIN keyword_folders kf ON kf.id = fpd.folder_id
-          WHERE kf.workspace_id = ${numericWid} AND fpd.domain IS NOT NULL;
+          WHERE fpd.workspace_id = ${numericWid} AND fpd.domain IS NOT NULL;
         `;
     const pinned = new Set();
     for (const r of (rows || [])) {

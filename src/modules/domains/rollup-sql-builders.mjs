@@ -351,7 +351,7 @@ export function buildDomainAggregationCtes({
             WHERE dp_lk.is_linkless = TRUE
               AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
               AND (${effFid}::int IS NULL OR ksp.keyword_id IN (SELECT kfi.keyword_id FROM keyword_folder_items kfi WHERE kfi.folder_id = ${effFid} AND (${wid}::int IS NULL OR kfi.workspace_id = ${wid})))
-              AND (${wid}::int IS NULL OR ${effFid}::int IS NOT NULL OR EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id) OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kf.workspace_id = ${wid}))
+              AND (${wid}::int IS NULL OR ${effFid}::int IS NOT NULL OR EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id) OR EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ${wid}))
               AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
           ), 0)
         END AS unique_keywords,
