@@ -227,7 +227,7 @@ async function proveMig013WarmedIndexPlans(sql) {
     const wid = await createIsolatedWs(tx, `plan-${sfx}`);
     const otherWid = await createIsolatedWs(tx, `plan-oth-${sfx}`);
     const [fTarget, fNoise] = await tx`INSERT INTO public.keyword_folders (workspace_id, name, project_id) VALUES (${wid}, 'M013 Target', 'default'), (${wid}, 'M013 Noise', 'default') RETURNING id;`;
-    const [kwTarget, kwNoise] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`m013 kw1 ${sfx}`}, ${`m013-kw1-${sfx}`}), (${`m013 kw2 ${sfx}`}, ${`m013-kw2-${sfx}`}) RETURNING id;`;
+    const [kwTarget] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`m013 kw1 ${sfx}`}, ${`m013-kw1-${sfx}`}) RETURNING id;`;
     const comps = await tx`
       INSERT INTO public.competitor_profiles (username, display_name, profile_status)
       SELECT ${`m013p_${sfx}_`} || g::text, 'P ' || g::text, 'active' FROM generate_series(1, 300) AS g RETURNING id, username;
@@ -258,14 +258,15 @@ async function proveMig013WarmedIndexPlans(sql) {
       FROM generate_series(1, 350) AS g;
     `;
     await tx`
-      INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, last_known_rank, is_displaced)
+      INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, last_known_rank, is_displaced)
       SELECT
-        CASE WHEN g <= 40 THEN ${wid}::int ELSE ${otherWid}::int END,
-        CASE WHEN g <= 320 THEN ${kwTarget.id}::int ELSE ${kwNoise.id}::int END,
+        CASE WHEN g <= 310 THEN ${wid}::int ELSE ${otherWid}::int END,
+        ${kwTarget.id}::int,
         '991310000000' || LPAD(g::text, 6, '0'),
-        CASE WHEN g <= 10 OR g > 40 THEN g::int ELSE NULL::int END,
+        CASE WHEN g <= 10 OR g > 310 THEN g::int ELSE NULL::int END,
+        CASE WHEN g <= 10 OR g > 310 THEN g::int ELSE NULL::int END,
         g::int,
-        (g > 10 AND g <= 40)
+        (g > 10 AND g <= 310)
       FROM generate_series(1, 350) AS g;
     `;
     await tx`

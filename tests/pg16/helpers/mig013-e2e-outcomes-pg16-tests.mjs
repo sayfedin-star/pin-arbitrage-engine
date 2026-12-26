@@ -202,9 +202,10 @@ async function proveA3AntiJoinElimination(sql) {
       FROM generate_series(1, 600) AS g;
     `;
     await tx`
-      INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, last_known_rank, is_displaced, first_seen_at)
-      SELECT CASE WHEN g <= 40 THEN ${wid}::int ELSE ${otherWid}::int END, CASE WHEN g <= 560 THEN ${kw.id}::int ELSE ${kwNoise.id}::int END,
-             '991340000000' || LPAD(g::text, 6, '0'), CASE WHEN g <= 20 OR g > 40 THEN g::int ELSE NULL::int END, g::int, (g > 20 AND g <= 40), NOW() - INTERVAL '4 days'
+      INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, last_known_rank, is_displaced, first_seen_at)
+      SELECT CASE WHEN g <= 420 THEN ${wid}::int ELSE ${otherWid}::int END, CASE WHEN g <= 560 THEN ${kw.id}::int ELSE ${kwNoise.id}::int END,
+             '991340000000' || LPAD(g::text, 6, '0'), CASE WHEN g <= 20 OR g > 420 THEN g::int ELSE NULL::int END,
+             CASE WHEN g <= 20 OR g > 420 THEN g::int ELSE NULL::int END, g::int, (g > 20 AND g <= 420), NOW() - INTERVAL '4 days'
       FROM generate_series(1, 600) AS g;
     `;
     const [ignoredPin, dismissedDisplacedPin] = ['991340000000000001', '991340000000000025'];
