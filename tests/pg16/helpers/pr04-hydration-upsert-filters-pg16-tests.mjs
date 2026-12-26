@@ -181,24 +181,38 @@ async function proveV05ToV08P29HydrationUpsertAndC8Stamping(sql) {
     assert.deepEqual([stubRow.save_count, stubRow.is_hydrated, stubPdm.cnt], [null, false, 0], 'V-06: unhydrated stub must remain NULL/FALSE with 0 PDM rows');
     assert.deepEqual([Number(posRow.save_count), posRow.is_hydrated], [250, true], 'V-05: unhydrated stub must never overwrite positive saves');
 
-    // 2. Hydrated 0 promotes is_hydrated=TRUE, save_count=0, preserves reaction_count=NULL, then upgrades NULL->0 & unhydrated_stub->pinterest_platform
+    // 2. Hydrated 0 promotes is_hydrated=TRUE, save_count=0, preserves reaction_count=NULL, and proves both ON CONFLICT WHERE clauses independently
     await ingestPinsBatch(tx, [{
       pin_id: pHyd0, title: 'Hydrated Zero Pin', save_count: 0, repin_count: 0,
       reaction_count: null, is_hydrated: true, has_explicit_saves: true, creation_method: 'unhydrated_stub'
     }], { pillar: 'keyword', inTransaction: true, skipSerpUpsert: true });
     const [h0Before] = await tx`SELECT save_count, is_hydrated, reaction_count, creation_method FROM public.universal_master_pins WHERE pin_id = ${pHyd0};`;
-    assert.deepEqual([Number(h0Before.save_count), h0Before.is_hydrated, h0Before.reaction_count, h0Before.creation_method], [0, true, null, 'unhydrated_stub']);
+    assert.deepEqual([Number(h0Before.save_count), h0Before.is_hydrated, h0Before.reaction_count, h0Before.creation_method], [0, true, null, 'pinterest_platform']);
 
+    // Prove reaction_count NULL -> 0 ON CONFLICT WHERE clause independently (last_scraped_at is fresh < 15m)
     await ingestPinsBatch(tx, [{
       pin_id: pHyd0, title: 'Hydrated Zero Pin', save_count: 0, repin_count: 0,
       reaction_count: 0, is_hydrated: true, has_explicit_saves: true, creation_method: 'pinterest_platform'
     }], { pillar: 'keyword', inTransaction: true, skipSerpUpsert: true });
-    const [h0After] = await tx`SELECT reaction_count, creation_method FROM public.universal_master_pins WHERE pin_id = ${pHyd0};`;
-    assert.deepEqual([Number(h0After.reaction_count), h0After.creation_method], [0, 'pinterest_platform'], 'V-07: ON CONFLICT WHERE must allow reaction_count NULL->0 and unhydrated_stub->pinterest_platform');
+    const [h0AfterReact] = await tx`SELECT reaction_count FROM public.universal_master_pins WHERE pin_id = ${pHyd0};`;
+    assert.equal(Number(h0AfterReact.reaction_count), 0, 'V-07: ON CONFLICT WHERE must allow reaction_count NULL->0');
 
-    // 3. upsertMasterCatalogNonDestructiveTx enforces strict is_hydrated=(save_count!==null) & nullable engagement
+    // Prove unhydrated_stub -> pinterest_platform ON CONFLICT WHERE clause independently (preserve fresh last_scraped_at)
+    await tx`UPDATE public.universal_master_pins SET creation_method = 'unhydrated_stub', last_scraped_at = NOW() WHERE pin_id = ${pHyd0};`;
+    await ingestPinsBatch(tx, [{
+      pin_id: pHyd0, title: 'Hydrated Zero Pin', save_count: 0, repin_count: 0,
+      reaction_count: 0, is_hydrated: true, has_explicit_saves: true, creation_method: 'pinterest_platform'
+    }], { pillar: 'keyword', inTransaction: true, skipSerpUpsert: true });
+    const [h0AfterMethod] = await tx`SELECT creation_method FROM public.universal_master_pins WHERE pin_id = ${pHyd0};`;
+    assert.equal(h0AfterMethod.creation_method, 'pinterest_platform', 'V-07: ON CONFLICT WHERE must upgrade unhydrated_stub->pinterest_platform');
+
+    // 3. upsertMasterCatalogNonDestructiveTx: 2 separate calls proving INSERT + ON CONFLICT WHERE parity
     await upsertMasterCatalogNonDestructiveTx(tx, [
-      { pin_id: pCat, title: 'Catalog Stub', save_count: null, has_explicit_saves: false, reaction_count: null },
+      { pin_id: pCat, title: 'Catalog Stub', save_count: null, has_explicit_saves: false, reaction_count: null }
+    ], { skipGuestPromotion: true });
+    const [catBefore] = await tx`SELECT save_count, is_hydrated FROM public.universal_master_pins WHERE pin_id = ${pCat};`;
+    assert.deepEqual([catBefore.save_count, catBefore.is_hydrated], [null, false]);
+    await upsertMasterCatalogNonDestructiveTx(tx, [
       { pin_id: pCat, title: 'Catalog Hyd Zero', save_count: 0, has_explicit_saves: true, is_hydrated: true, comment_count: 0, share_count: null }
     ], { skipGuestPromotion: true });
     const [catRow] = await tx`SELECT save_count, is_hydrated, comment_count, share_count, reaction_count FROM public.universal_master_pins WHERE pin_id = ${pCat};`;

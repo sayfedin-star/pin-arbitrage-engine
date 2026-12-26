@@ -271,8 +271,8 @@ async function proveV20TrackedPinsScalePlanLock(sql) {
     assert.deepEqual([byId.get(pTop).gains_7d, byId.get(pLeg).gains_7d], [400, null], 'V-20: <7d pin must block legacy ump.gains_7d=888');
     assert.deepEqual([byId.get(pNullRep).gains_7d, byId.get(pNullRep).delta_repins_24h], [250, null], 'V-20: saves_only/repins_only split preserves null repin delta');
 
-    const mainEntry = cap.find((c) => /paged_tracked AS MATERIALIZED/i.test(c.strings.join(' ')));
-    assert.ok(mainEntry, 'V-20: expected paged_tracked AS MATERIALIZED query');
+    const mainEntry = cap.find((c) => /WITH tracked_scope AS MATERIALIZED[\s\S]*FROM paged_tracked pt/i.test(c.strings.join(' ')));
+    assert.ok(mainEntry, 'V-20: expected tracked_scope -> paged_tracked main query');
     const plan = await explainCaptured(tx, mainEntry);
     const pagedNode = findPlanNodes(plan, (n) => n['Subplan Name'] === 'CTE paged_tracked');
     assert.equal(pagedNode.length, 1, 'V-20 EXPLAIN: must plan CTE paged_tracked');
