@@ -44,7 +44,18 @@ async function dropPublicUserObjects(sql) {
       FOR r IN SELECT matviewname FROM pg_matviews WHERE schemaname = 'public' LOOP
         EXECUTE format('DROP MATERIALIZED VIEW IF EXISTS public.%I CASCADE', r.matviewname);
       END LOOP;
-      FOR r IN SELECT viewname FROM pg_views WHERE schemaname = 'public' LOOP
+      FOR r IN
+        SELECT v.viewname
+        FROM pg_views v
+        JOIN pg_class c ON c.relname = v.viewname
+        JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = v.schemaname
+        WHERE v.schemaname = 'public'
+          AND c.relkind = 'v'
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_depend d
+            WHERE d.objid = c.oid AND d.classid = 'pg_class'::regclass AND d.deptype = 'e'
+          )
+      LOOP
         EXECUTE format('DROP VIEW IF EXISTS public.%I CASCADE', r.viewname);
       END LOOP;
       FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
@@ -169,9 +180,10 @@ export async function runPg16LegacyV4PurgeTests(sql) {
       ['009', 'purge_ghost_metadata_and_dead_gains'],
       ['010', 'workspace_dismissed_creators'],
       ['011', 'serp_hysteresis_and_promoted_toggle'],
-      ['012', 'auth_shard_cap_safe_bounds']
+      ['012', 'auth_shard_cap_safe_bounds'],
+      ['013', 'pg16_storage_toast_and_hot_indexes']
     ],
-    'CANONICAL_V6_MIGRATIONS must dynamically discover strictly 001..012'
+    'CANONICAL_V6_MIGRATIONS must dynamically discover strictly 001..013'
   );
   assert.deepEqual(getCanonicalV6Migrations(), CANONICAL_V6_MIGRATIONS);
   const purgePass = await runMigrations({ sqlClient: sql });
@@ -191,7 +203,18 @@ export async function runPg16LegacyV4PurgeTests(sql) {
     SELECT
       (SELECT COUNT(*)::int FROM pg_tables WHERE schemaname = 'public') AS table_count,
       (SELECT COUNT(*)::int FROM pg_matviews WHERE schemaname = 'public') AS matview_count,
-      (SELECT COUNT(*)::int FROM pg_views WHERE schemaname = 'public') AS view_count,
+      (
+        SELECT COUNT(*)::int
+        FROM pg_views v
+        JOIN pg_class c ON c.relname = v.viewname
+        JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = v.schemaname
+        WHERE v.schemaname = 'public'
+          AND c.relkind = 'v'
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_depend d
+            WHERE d.objid = c.oid AND d.classid = 'pg_class'::regclass AND d.deptype = 'e'
+          )
+      ) AS view_count,
       (SELECT COUNT(*)::int FROM public.universal_master_pins) AS ump_rows,
       (SELECT COUNT(*)::int FROM pg_extension WHERE extname = 'pg_trgm') AS pg_trgm_count,
       to_regclass('public.newborn_candidates') AS retired_nb_cand,
