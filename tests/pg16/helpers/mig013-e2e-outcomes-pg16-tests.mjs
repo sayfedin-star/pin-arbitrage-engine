@@ -85,6 +85,7 @@ function collectCorrelatedSubPlanRelations(planRoot, targetRelations) {
   const walkRels = (node, rels) => {
     if (!node || typeof node !== 'object') return;
     if (typeof node['Relation Name'] === 'string') rels.add(node['Relation Name']);
+    if (typeof node['CTE Name'] === 'string') rels.add(node['CTE Name']);
     if (Array.isArray(node.Plans)) for (const c of node.Plans) walkRels(c, rels);
   };
   const walk = (node) => {
@@ -148,15 +149,20 @@ async function proveA2ZeroToastCreatorLookup(sql) {
     const wid = await createWs(tx, `a2-${sfx}`);
     const [kw] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`m013 a2 kw ${sfx}`}, ${`m013-a2-kw-${sfx}`}) RETURNING id;`;
     const pinId = '991330000000000001';
+    const boardPinId = '991330000000000002';
     const officialHandle = `a2_brand_${sfx}`;
     const [comp] = await tx`INSERT INTO public.competitor_profiles (username, display_name, profile_status) VALUES (${officialHandle}, 'A2 Brand', 'active') RETURNING id;`;
     await tx`
       INSERT INTO public.universal_master_pins (pin_id, title, domain, clean_domain, creator_username, pin_status, save_count, is_hydrated, metadata)
-      VALUES (${pinId}, 'A2 Zero Toast Pin', 'a2-brand.com', 'a2-brand.com', ${officialHandle}, 'live', 300, TRUE,
-        ${jsonbParam(tx, { domain_official_user: { username: officialHandle, full_name: 'A2 Brand', follower_count: 900, is_verified_merchant: true }, toast_probe_blob: makeIncompressibleBlob(`a2-toast-${sfx}`, 220) })});
+      VALUES
+        (${pinId}, 'A2 Zero Toast Pin', 'a2-brand.com', 'a2-brand.com', ${officialHandle}, 'live', 300, TRUE,
+          ${jsonbParam(tx, { domain_official_user: { username: officialHandle, full_name: 'A2 Brand', follower_count: 900, is_verified_merchant: true }, toast_probe_blob: makeIncompressibleBlob(`a2-toast-${sfx}`, 220) })}),
+        (${boardPinId}, 'A2 Board-Only Pin', 'a2-board-brand.com', 'a2-board-brand.com', 'a2_other_pinner', 'live', 250, TRUE,
+          ${jsonbParam(tx, { domain_official_user: { username: officialHandle, full_name: 'A2 Brand', follower_count: 900, is_verified_merchant: true }, toast_probe_blob: makeIncompressibleBlob(`a2-board-toast-${sfx}`, 220) })});
     `;
     await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${wid}, ${kw.id}, TRUE);`;
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${wid}, ${kw.id}, ${pinId}, 1, FALSE);`;
+    await tx`INSERT INTO public.competitor_board_pins (competitor_id, board_id, pin_id) VALUES (${comp.id}, 'b013_1', ${boardPinId});`;
 
     for (const [name, frag] of [
       ['projected', buildPinCreatorProjectedColsSql(null, 'ump')],
@@ -178,11 +184,23 @@ async function proveA2ZeroToastCreatorLookup(sql) {
     const cap = [];
     const resolved = await resolveCreatorVerifiedDomainsFromDb(createExplainRecorder(tx, cap), { compId: Number(comp.id), username: officialHandle, wid, effectiveFullSweep: false });
     assert.ok(resolved.verifiedDomains.includes('a2-brand.com'), `Expected a2-brand.com in ${JSON.stringify(resolved.verifiedDomains)}`);
+    assert.equal(resolved.verifiedDomains.includes('a2-board-brand.com'), false, 'Non-full-sweep lookup must not include board-only pin domain');
     const pinClaimQuery = cap.find((q) => /FROM\s+(?:public\.)?universal_master_pins\s+(?:AS\s+)?ump/i.test(flattenCapturedSql(q)));
     assert.ok(pinClaimQuery, 'resolveCreatorVerifiedDomainsFromDb must execute pin-claim query');
     const pinClaimSql = flattenCapturedSql(pinClaimQuery);
     assert.match(pinClaimSql, /ump\.domain_official_username/i, 'resolveCreatorVerifiedDomainsFromDb must read ump.domain_official_username');
     assert.equal(/ump\.metadata/i.test(pinClaimSql), false, 'resolveCreatorVerifiedDomainsFromDb must NOT read ump.metadata');
+
+    // Exercise effectiveFullSweep: true (board_only_claimed branch reading ump.domain_official_username with 0 ump.metadata)
+    const capFull = [];
+    const resolvedFull = await resolveCreatorVerifiedDomainsFromDb(createExplainRecorder(tx, capFull), { compId: Number(comp.id), username: officialHandle, wid, effectiveFullSweep: true });
+    assert.ok(resolvedFull.verifiedDomains.includes('a2-brand.com'), `Full-sweep must keep a2-brand.com in ${JSON.stringify(resolvedFull.verifiedDomains)}`);
+    assert.ok(resolvedFull.verifiedDomains.includes('a2-board-brand.com'), `Full-sweep must resolve board_only_claimed a2-board-brand.com in ${JSON.stringify(resolvedFull.verifiedDomains)}`);
+    const pinClaimFullQuery = capFull.find((q) => /FROM\s+(?:public\.)?universal_master_pins\s+(?:AS\s+)?ump/i.test(flattenCapturedSql(q)));
+    assert.ok(pinClaimFullQuery, 'effectiveFullSweep resolveCreatorVerifiedDomainsFromDb must execute pin-claim query');
+    const pinClaimFullSql = flattenCapturedSql(pinClaimFullQuery);
+    assert.match(pinClaimFullSql, /ump\.domain_official_username/i, 'effectiveFullSweep pin-claim must read ump.domain_official_username');
+    assert.equal(/ump\.metadata/i.test(pinClaimFullSql), false, 'effectiveFullSweep pin-claim must NOT read ump.metadata');
   });
 }
 
@@ -205,24 +223,31 @@ async function proveA3AntiJoinElimination(sql) {
       INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, guest_rank_position, last_known_rank, is_displaced, first_seen_at)
       SELECT CASE WHEN g <= 180 THEN ${wid}::int ELSE ${otherWid}::int END, CASE WHEN g <= 480 THEN ${kw.id}::int ELSE ${kwNoise.id}::int END,
              '991340000000' || LPAD(g::text, 6, '0'), CASE WHEN g <= 20 THEN g::int ELSE NULL::int END,
-             CASE WHEN g <= 20 THEN g::int ELSE NULL::int END, g::int, (g > 20), NOW() - INTERVAL '4 days'
+             CASE WHEN g <= 20 THEN g::int ELSE NULL::int END, g::int, (g > 20), NOW() - INTERVAL '5 days'
       FROM generate_series(1, 1200) AS g;
     `;
-    const [ignoredPin, dismissedDisplacedPin] = ['991340000000000001', '991340000000000025'];
+    const [ignoredPin, keptActivePin, dismissedDisplacedPin, keptDisplacedPin] = [
+      '991340000000000001', '991340000000000002', '991340000000000025', '991340000000000026'
+    ];
     await tx`INSERT INTO public.keyword_ignored_pins (workspace_id, keyword_id, pin_id) VALUES (${wid}, ${kw.id}, ${ignoredPin});`;
     await tx`INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id) VALUES (${wid}, ${folder.id}, ${dismissedDisplacedPin});`;
     await tx`ANALYZE public.universal_master_pins, public.keyword_serp_positions, public.keyword_ignored_pins, public.campaign_dismissed_pins, public.keyword_folders, public.keyword_folder_items;`;
     await tx`SET LOCAL jit = off;`;
 
-    // 1. pulse-single-pass-sql: 0 correlated SubPlans on kip/cdp + uses idx_ksp_ws_kw_displaced_cov
+    const subPlanTargets = ['keyword_ignored_pins', 'campaign_dismissed_pins', 'ws_ignored_pins', 'ws_dismissed_pins', 'ws_dismissed_kw_pins', 'active_campaigns'];
+
+    // 1. pulse-single-pass-sql (folder-scoped): non-empty positive inclusions + exclusions + 0 correlated SubPlans + idx_ksp_ws_kw_displaced_cov
     const pulseCap = [];
     const pulseOut = await querySinglePassBreakoutRadar(createExplainRecorder(tx, pulseCap), { wid, folderIdNum: Number(folder.id), windowParam: '24h' });
+    assert.ok(pulseOut.winningPins.length > 0, 'Pulse winningPins must be non-empty when ksp.first_seen_at aligns with ump.first_discovered_at');
+    assert.equal(pulseOut.winningPins.some((p) => p.pin_id === keptActivePin), true, 'Pulse must include non-ignored active pin');
+    assert.equal(pulseOut.winningPins.some((p) => p.pin_id === keptDisplacedPin), true, 'Pulse must include non-dismissed displaced pin');
     assert.equal(pulseOut.winningPins.some((p) => p.pin_id === ignoredPin), false, 'Pulse must exclude ignored pin');
     assert.equal(pulseOut.winningPins.some((p) => p.pin_id === dismissedDisplacedPin), false, 'Pulse must exclude dismissed displaced pin');
     assert.equal(pulseCap.length, 1);
     const pulseExp = await runWarmedCapturedExplain(tx, pulseCap[0], { warmup: 1, samples: 3 });
     assertExplainPerfLock(pulseExp, { label: 'Mig013 A3 pulse-single-pass', requiredIndex: 'idx_ksp_ws_kw_displaced_cov' });
-    assert.deepEqual(collectCorrelatedSubPlanRelations(pulseExp.bestPlan.Plan, ['keyword_ignored_pins', 'campaign_dismissed_pins']), [], 'Pulse A3 must have 0 correlated kip/cdp SubPlans');
+    assert.deepEqual(collectCorrelatedSubPlanRelations(pulseExp.bestPlan.Plan, subPlanTargets), [], 'Pulse A3 must have 0 correlated kip/cdp/wnp SubPlans');
 
     // 2. campaign-creators-surface-sql: 0 correlated SubPlans on kip/cdp + accurate handle exclusion
     const handlesRows = await tx`${buildActiveNonDismissedDiscoveryHandlesSql(tx, { workspaceId: wid, folderId: Number(folder.id) })}`;
@@ -234,7 +259,41 @@ async function proveA3AntiJoinElimination(sql) {
       { warmup: 1, samples: 3 }
     );
     assertExplainPerfLock(surfExp, { label: 'Mig013 A3 campaign-creators-surface', requiredIndex: 'idx_ksp_ws_kw_displaced_cov' });
-    assert.deepEqual(collectCorrelatedSubPlanRelations(surfExp.bestPlan.Plan, ['keyword_ignored_pins', 'campaign_dismissed_pins']), [], 'Surface A3 must have 0 correlated kip/cdp SubPlans');
+    assert.deepEqual(collectCorrelatedSubPlanRelations(surfExp.bestPlan.Plan, ['keyword_ignored_pins', 'campaign_dismissed_pins', 'ws_ignored_pins', 'ws_dismissed_pins', 'ws_dismissed_kw_pins']), [], 'Surface A3 must have 0 correlated kip/cdp SubPlans');
+
+    // 3. pulse-single-pass-sql (folderIdNum: null, workspace-wide) with seeded workspace_newborn_pins + campaign_dismissed_pins -> 0 correlated SubPlans
+    const [nbKeptPin, nbDismissedPin, nbUnfolderedPin] = ['991340000000009001', '991340000000009002', '991340000000009003'];
+    await tx`
+      INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, creator_username, save_count, daily_save_velocity, delta_saves_24h, is_hydrated, pin_status, first_discovered_at, last_scraped_at)
+      VALUES
+        (${nbKeptPin}, 'A3 Newborn Kept', 'a3nb.com', 'a3_nb_kept', 700, 30, 30, TRUE, 'live', NOW() - INTERVAL '5 days', NOW()),
+        (${nbDismissedPin}, 'A3 Newborn Dismissed', 'a3nb.com', 'a3_nb_dism', 710, 30, 30, TRUE, 'live', NOW() - INTERVAL '5 days', NOW()),
+        (${nbUnfolderedPin}, 'A3 Newborn Unfoldered', 'a3nb.com', 'a3_nb_unfold', 720, 30, 30, TRUE, 'live', NOW() - INTERVAL '5 days', NOW());
+    `;
+    await tx`
+      INSERT INTO public.workspace_newborn_pins (workspace_id, folder_id, pin_id, stage, qualified, first_seen_at)
+      VALUES
+        (${wid}, ${folder.id}, ${nbKeptPin}, 'discovered', TRUE, NOW() - INTERVAL '5 days'),
+        (${wid}, ${folder.id}, ${nbDismissedPin}, 'discovered', TRUE, NOW() - INTERVAL '5 days'),
+        (${wid}, NULL, ${nbUnfolderedPin}, 'discovered', TRUE, NOW() - INTERVAL '5 days');
+    `;
+    await tx`INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id) VALUES (${wid}, ${folder.id}, ${nbDismissedPin});`;
+    await tx`ANALYZE public.universal_master_pins, public.workspace_newborn_pins, public.campaign_dismissed_pins;`;
+
+    const pulseNullCap = [];
+    const pulseNullOut = await querySinglePassBreakoutRadar(createExplainRecorder(tx, pulseNullCap), { wid, folderIdNum: null, windowParam: '24h' });
+    assert.ok(pulseNullOut.winningPins.length > 0, 'Workspace-wide Pulse winningPins must be non-empty');
+    assert.equal(pulseNullOut.winningPins.some((p) => p.pin_id === keptActivePin), true, 'Workspace-wide Pulse must include non-ignored active pin');
+    assert.equal(pulseNullOut.winningPins.some((p) => p.pin_id === keptDisplacedPin), true, 'Workspace-wide Pulse must include non-dismissed displaced pin');
+    assert.equal(pulseNullOut.winningPins.some((p) => p.pin_id === nbKeptPin), true, 'Workspace-wide Pulse must include non-dismissed foldered newborn pin');
+    assert.equal(pulseNullOut.winningPins.some((p) => p.pin_id === nbUnfolderedPin), true, 'Workspace-wide Pulse must include unfoldered newborn pin');
+    assert.equal(pulseNullOut.winningPins.some((p) => p.pin_id === ignoredPin), false, 'Workspace-wide Pulse must exclude ignored pin');
+    assert.equal(pulseNullOut.winningPins.some((p) => p.pin_id === dismissedDisplacedPin), false, 'Workspace-wide Pulse must exclude dismissed displaced pin');
+    assert.equal(pulseNullOut.winningPins.some((p) => p.pin_id === nbDismissedPin), false, 'Workspace-wide Pulse must exclude dismissed newborn pin');
+    assert.equal(pulseNullCap.length, 1);
+    const pulseNullExp = await runWarmedCapturedExplain(tx, pulseNullCap[0], { warmup: 1, samples: 3 });
+    assertExplainPerfLock(pulseNullExp, { label: 'Mig013 A3 pulse-single-pass (ws-wide)', requiredIndex: 'idx_ksp_ws_kw_displaced_cov' });
+    assert.deepEqual(collectCorrelatedSubPlanRelations(pulseNullExp.bestPlan.Plan, subPlanTargets), [], 'Workspace-wide Pulse A3 must have 0 correlated kip/cdp/wnp SubPlans');
   });
 }
 

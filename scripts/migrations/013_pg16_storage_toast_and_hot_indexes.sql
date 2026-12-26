@@ -4,35 +4,42 @@
 --
 -- Canonical V6 PR-05 PG16 Storage Hygiene, TOAST Autovacuum, Materialized
 -- Lookup Columns & Hot-Query Covering/Partial Indexes:
---   - Drops 7 redundant / non-selective / expression indexes:
---       * idx_pit_country_interest_id, idx_kpph_recorded_date_brin,
---         idx_ksdh_recorded_date_brin, idx_ke_interest_slug,
---         idx_ke_expanded_has_amp, idx_wdc_username_workspace,
---         idx_ksp_ws_kw_displaced
---     (Preserves idx_cb_board_id intact.)
 --   - Adds plain nullable `universal_master_pins.domain_official_username VARCHAR(128)`
---     with idempotent backfill (`WHERE domain_official_username IS NULL`) and
---     updates `public.pae_sync_clean_domain()` `BEFORE INSERT` path to populate
---     it when NULL (preserving exact 4 functions / 4 triggers and never
---     stripping `metadata->'domain_official_user'`).
+--     with canonical scrub + idempotent backfill (`LTRIM(..., '@')`, strict
+--     `jsonb_typeof(...->'username') = 'string'`, rejecting `'[@\s/?#]'`),
+--     `chk_ump_domain_official_username_canon`, one-time strip of stale
+--     `'hydration_attempted_utc'` on already-hydrated rows, and updates
+--     `public.pae_sync_clean_domain()` with nested `IF TG_OP = 'INSERT'` (zero
+--     `NEW.metadata` reference on UPDATE, preserving exact 4 functions / 4 triggers
+--     and never stripping `metadata->'domain_official_user'`).
 --   - Adds `keyword_expansions.interest_slug VARCHAR(255)` with idempotent
 --     backfill (`WHERE interest_slug IS NULL`) byte-identical to
---     `slugifyInterestTerm(expanded_term).slice(0, 255)`.
---   - Creates 10 hot-query B-Tree / partial / covering indexes:
+--     `slugifyInterestTerm(expanded_term).slice(0, 255)`, then enforces
+--     `SET DEFAULT ''` and `SET NOT NULL`.
+--   - Attaches `chk_fci_tracking_mode` (`CHECK (tracking_mode IN ('metrics_only',
+--     'full_sweep'))`) idempotently on `public.folder_competitor_items`.
+--   - One-time backfill setting `keyword_serp_promoted_pins.is_active_latest = FALSE`
+--     for workspaces with `workspace_settings.capture_promoted_ads = FALSE`.
+--   - Creates 9 hot-query B-Tree / partial / covering indexes:
 --       * idx_fci_ws_comp_full_sweep, idx_fci_ws_folder_active,
 --         idx_wctp_ws_folder_active, idx_wdc_ws_user_folder,
 --         idx_ww_ws_creator_full_sweep, idx_ksdh_ws_recorded_date,
 --         idx_ke_ws_score_updated, idx_ke_interest_slug_ws,
---         idx_ksp_ws_kw_displaced_cov, idx_kspp_active_retention
+--         idx_ksp_ws_kw_displaced_cov (INCLUDE (pin_id, first_seen_at))
 --   - Configures `toast.autovacuum_*` strictly on the 4 TOAST-bearing tables
 --     (`universal_master_pins`, `trends_cache`, `newborn_runs`,
 --     `workspace_newborn_pins`), small-table heap autovacuum (`5/0.05`) on
---     `newborn_runs`, `keyword_folders`, `workspace_cookie_pool`, and
+--     `newborn_runs`, `keyword_folders`, `workspace_cookie_pool`, tighter
+--     heap autovacuum (`0.02/0.01`) on `keyword_serp_positions`, and
 --     `fillfactor = 95` on `pinterest_interest_taxonomy`.
---   - One-time backfill setting `keyword_serp_promoted_pins.is_active_latest = FALSE`
---     for workspaces with `workspace_settings.capture_promoted_ads = FALSE`.
+--   - Drops 7 retired / superseded indexes LAST (minimizing ACCESS EXCLUSIVE
+--     lock hold on non-ALTERed hot tables; preserving `idx_cb_board_id` intact):
+--       * idx_pit_country_interest_id, idx_kpph_recorded_date_brin,
+--         idx_ksdh_recorded_date_brin, idx_ke_interest_slug,
+--         idx_ke_expanded_has_amp, idx_wdc_username_workspace,
+--         idx_ksp_ws_kw_displaced
 --   - Guarded `CREATE EXTENSION IF NOT EXISTS pg_stat_statements` strictly when
---     `shared_preload_libraries` contains `'pg_stat_statements'`.
+--     `shared_preload_libraries` matches `(^|/)pg_stat_statements$`.
 --
 -- Rules:
 --   - Strictly LF-only (\n), zero CRLF/CR bytes, zero UTF-8 BOM.
@@ -41,28 +48,65 @@
 --   - 100% idempotent on fresh DB, live V6 upgrade, and `--force` replays.
 -- ============================================================================
 
--- 1. Drop retired / superseded indexes (preserving idx_cb_board_id intact)
-DROP INDEX IF EXISTS public.idx_pit_country_interest_id;
-DROP INDEX IF EXISTS public.idx_kpph_recorded_date_brin;
-DROP INDEX IF EXISTS public.idx_ksdh_recorded_date_brin;
-DROP INDEX IF EXISTS public.idx_ke_interest_slug;
-DROP INDEX IF EXISTS public.idx_ke_expanded_has_amp;
-DROP INDEX IF EXISTS public.idx_wdc_username_workspace;
-DROP INDEX IF EXISTS public.idx_ksp_ws_kw_displaced;
-
--- 2. Materialized nullable `universal_master_pins.domain_official_username` + backfill + BEFORE INSERT sync
+-- 1. Materialized nullable `universal_master_pins.domain_official_username`,
+--    canonical scrub + backfill, hydration_attempted_utc hygiene, CHECK & trigger
 ALTER TABLE public.universal_master_pins
   ADD COLUMN IF NOT EXISTS domain_official_username VARCHAR(128);
 
 UPDATE public.universal_master_pins
-SET domain_official_username = LEFT(
-  NULLIF(LOWER(BTRIM(REPLACE(COALESCE(metadata->'domain_official_user'->>'username', ''), '@', ''), E' \t\r\n')), ''),
-  128
-)
+SET domain_official_username = CASE
+  WHEN LEFT(LOWER(LTRIM(BTRIM(domain_official_username), '@')), 128) = ''
+    OR LEFT(LOWER(LTRIM(BTRIM(domain_official_username), '@')), 128) ~ '[@\s/?#]'
+  THEN NULL
+  ELSE LEFT(LOWER(LTRIM(BTRIM(domain_official_username), '@')), 128)
+END
+WHERE domain_official_username IS NOT NULL
+  AND NOT (
+    domain_official_username = LOWER(LTRIM(BTRIM(domain_official_username), '@'))
+    AND domain_official_username <> ''
+    AND domain_official_username !~ '[@\s/?#]'
+  );
+
+UPDATE public.universal_master_pins
+SET domain_official_username = CASE
+  WHEN LEFT(LOWER(LTRIM(BTRIM(metadata->'domain_official_user'->>'username'), '@')), 128) = ''
+    OR LEFT(LOWER(LTRIM(BTRIM(metadata->'domain_official_user'->>'username'), '@')), 128) ~ '[@\s/?#]'
+  THEN NULL
+  ELSE LEFT(LOWER(LTRIM(BTRIM(metadata->'domain_official_user'->>'username'), '@')), 128)
+END
 WHERE domain_official_username IS NULL
   AND jsonb_typeof(metadata) = 'object'
   AND jsonb_typeof(metadata->'domain_official_user') = 'object'
-  AND NULLIF(BTRIM(REPLACE(COALESCE(metadata->'domain_official_user'->>'username', ''), '@', ''), E' \t\r\n'), '') IS NOT NULL;
+  AND jsonb_typeof(metadata->'domain_official_user'->'username') = 'string'
+  AND LEFT(LOWER(LTRIM(BTRIM(metadata->'domain_official_user'->>'username'), '@')), 128) <> ''
+  AND LEFT(LOWER(LTRIM(BTRIM(metadata->'domain_official_user'->>'username'), '@')), 128) !~ '[@\s/?#]';
+
+UPDATE public.universal_master_pins
+SET metadata = metadata - 'hydration_attempted_utc'
+WHERE is_hydrated = TRUE
+  AND save_count IS NOT NULL
+  AND jsonb_typeof(metadata) = 'object'
+  AND metadata ? 'hydration_attempted_utc';
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint
+    WHERE conrelid = 'public.universal_master_pins'::regclass
+      AND conname = 'chk_ump_domain_official_username_canon'
+  ) THEN
+    ALTER TABLE public.universal_master_pins
+      ADD CONSTRAINT chk_ump_domain_official_username_canon
+      CHECK (
+        domain_official_username IS NULL OR (
+          domain_official_username = LOWER(LTRIM(BTRIM(domain_official_username), '@'))
+          AND domain_official_username <> ''
+          AND domain_official_username !~ '[@\s/?#]'
+        )
+      );
+  END IF;
+END $$;
 
 CREATE OR REPLACE FUNCTION public.pae_sync_clean_domain()
 RETURNS trigger
@@ -74,6 +118,7 @@ DECLARE
   dest_cand text;
   cdom_cand text;
   final_dom text;
+  dou_cand text;
   pinterest_re constant text := '(^|\.)(pinterest\.[a-z.]+|pinimg\.[a-z.]+|pin\.it)$';
   rfc_host_re constant text := '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$';
   ipv4_re constant text := '^\d{1,3}(?:\.\d{1,3}){3}$';
@@ -159,23 +204,34 @@ BEGIN
     NEW.is_linkless := TRUE;
   END IF;
 
-  -- On INSERT only, populate domain_official_username when NULL without detoasting on UPDATE
-  IF TG_OP = 'INSERT'
-     AND NEW.domain_official_username IS NULL
-     AND NEW.metadata IS NOT NULL
-     AND jsonb_typeof(NEW.metadata) = 'object'
-     AND jsonb_typeof(NEW.metadata->'domain_official_user') = 'object' THEN
-    NEW.domain_official_username := LEFT(
-      NULLIF(LOWER(BTRIM(REPLACE(COALESCE(NEW.metadata->'domain_official_user'->>'username', ''), '@', ''), E' \t\r\n')), ''),
-      128
-    );
+  -- On INSERT only (nested so NEW.metadata is never referenced on UPDATE),
+  -- canonicalize explicit domain_official_username or backfill from metadata when NULL
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.domain_official_username IS NOT NULL THEN
+      dou_cand := LEFT(LOWER(LTRIM(BTRIM(NEW.domain_official_username), '@')), 128);
+      IF dou_cand = '' OR dou_cand ~ '[@\s/?#]' THEN
+        NEW.domain_official_username := NULL;
+      ELSE
+        NEW.domain_official_username := dou_cand;
+      END IF;
+    ELSIF NEW.metadata IS NOT NULL
+      AND jsonb_typeof(NEW.metadata) = 'object'
+      AND jsonb_typeof(NEW.metadata->'domain_official_user') = 'object'
+      AND jsonb_typeof(NEW.metadata->'domain_official_user'->'username') = 'string' THEN
+      dou_cand := LEFT(LOWER(LTRIM(BTRIM(NEW.metadata->'domain_official_user'->>'username'), '@')), 128);
+      IF dou_cand = '' OR dou_cand ~ '[@\s/?#]' THEN
+        NEW.domain_official_username := NULL;
+      ELSE
+        NEW.domain_official_username := dou_cand;
+      END IF;
+    END IF;
   END IF;
 
   RETURN NEW;
 END;
 $_$;
 
--- 3. Stored `keyword_expansions.interest_slug` + idempotent backfill (1:1 parity with slugifyInterestTerm)
+-- 2. Stored `keyword_expansions.interest_slug` + idempotent backfill (1:1 parity with slugifyInterestTerm) + NOT NULL DEFAULT ''
 ALTER TABLE public.keyword_expansions
   ADD COLUMN IF NOT EXISTS interest_slug VARCHAR(255);
 
@@ -244,7 +300,42 @@ SET interest_slug = LEFT((
 ), 255)
 WHERE interest_slug IS NULL;
 
--- 4. Hot-query partial, covering, and B-Tree indexes (10)
+ALTER TABLE public.keyword_expansions
+  ALTER COLUMN interest_slug SET DEFAULT '',
+  ALTER COLUMN interest_slug SET NOT NULL;
+
+-- 3. Enforce canonical `folder_competitor_items.tracking_mode` domain (`metrics_only` | `full_sweep`)
+UPDATE public.folder_competitor_items
+SET tracking_mode = CASE
+  WHEN LOWER(BTRIM(COALESCE(tracking_mode, ''))) = 'full_sweep' THEN 'full_sweep'
+  ELSE 'metrics_only'
+END
+WHERE tracking_mode NOT IN ('metrics_only', 'full_sweep');
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint
+    WHERE conrelid = 'public.folder_competitor_items'::regclass
+      AND conname = 'chk_fci_tracking_mode'
+  ) THEN
+    ALTER TABLE public.folder_competitor_items
+      ADD CONSTRAINT chk_fci_tracking_mode
+      CHECK (tracking_mode IN ('metrics_only', 'full_sweep'));
+  END IF;
+END $$;
+
+-- 4. One-time idempotent backfill deactivating promoted pins for capture_promoted_ads = FALSE workspaces
+UPDATE public.keyword_serp_promoted_pins kspp
+SET is_active_latest = FALSE,
+    updated_at = NOW()
+FROM public.workspace_settings ws
+WHERE ws.workspace_id = kspp.workspace_id
+  AND COALESCE(ws.capture_promoted_ads, FALSE) = FALSE
+  AND kspp.is_active_latest = TRUE;
+
+-- 5. Hot-query partial, covering, and B-Tree indexes (9)
 CREATE INDEX IF NOT EXISTS idx_fci_ws_comp_full_sweep
   ON public.folder_competitor_items (workspace_id, competitor_id)
   WHERE is_active = TRUE AND tracking_mode = 'full_sweep';
@@ -275,13 +366,9 @@ CREATE INDEX IF NOT EXISTS idx_ke_interest_slug_ws
 
 CREATE INDEX IF NOT EXISTS idx_ksp_ws_kw_displaced_cov
   ON public.keyword_serp_positions (workspace_id, keyword_id, is_displaced)
-  INCLUDE (pin_id);
+  INCLUDE (pin_id, first_seen_at);
 
-CREATE INDEX IF NOT EXISTS idx_kspp_active_retention
-  ON public.keyword_serp_promoted_pins (workspace_id, last_seen_at)
-  WHERE is_active_latest = TRUE;
-
--- 5. TOAST autovacuum tuning strictly on the 4 TOAST-bearing tables
+-- 6. TOAST autovacuum tuning strictly on the 4 TOAST-bearing tables + heap autovacuum + taxonomy fillfactor
 ALTER TABLE public.universal_master_pins SET (
   toast.autovacuum_vacuum_scale_factor = 0.02,
   toast.autovacuum_vacuum_threshold = 50
@@ -306,7 +393,6 @@ ALTER TABLE public.workspace_newborn_pins SET (
   toast.autovacuum_vacuum_threshold = 10
 );
 
--- 6. Small-table heap autovacuum (5/0.05) + taxonomy dictionary fillfactor = 95
 ALTER TABLE public.keyword_folders SET (
   autovacuum_vacuum_threshold = 5,
   autovacuum_vacuum_scale_factor = 0.05,
@@ -321,18 +407,23 @@ ALTER TABLE public.workspace_cookie_pool SET (
   autovacuum_analyze_scale_factor = 0.05
 );
 
+ALTER TABLE public.keyword_serp_positions SET (
+  autovacuum_vacuum_scale_factor = 0.02,
+  autovacuum_analyze_scale_factor = 0.01
+);
+
 ALTER TABLE public.pinterest_interest_taxonomy SET (
   fillfactor = 95
 );
 
--- 7. One-time idempotent backfill deactivating promoted pins for capture_promoted_ads = FALSE workspaces
-UPDATE public.keyword_serp_promoted_pins kspp
-SET is_active_latest = FALSE,
-    updated_at = NOW()
-FROM public.workspace_settings ws
-WHERE ws.workspace_id = kspp.workspace_id
-  AND COALESCE(ws.capture_promoted_ads, FALSE) = FALSE
-  AND kspp.is_active_latest = TRUE;
+-- 7. Drop retired / superseded indexes LAST (minimizing ACCESS EXCLUSIVE hold; preserving idx_cb_board_id)
+DROP INDEX IF EXISTS public.idx_pit_country_interest_id;
+DROP INDEX IF EXISTS public.idx_kpph_recorded_date_brin;
+DROP INDEX IF EXISTS public.idx_ksdh_recorded_date_brin;
+DROP INDEX IF EXISTS public.idx_ke_interest_slug;
+DROP INDEX IF EXISTS public.idx_ke_expanded_has_amp;
+DROP INDEX IF EXISTS public.idx_wdc_username_workspace;
+DROP INDEX IF EXISTS public.idx_ksp_ws_kw_displaced;
 
 -- 8. Guarded pg_stat_statements extension install ONLY when preloaded in shared_preload_libraries
 DO $$
@@ -343,7 +434,7 @@ BEGIN
   SELECT EXISTS (
     SELECT 1
     FROM unnest(string_to_array(v_libs, ',')) AS lib(item)
-    WHERE BTRIM(BTRIM(lib.item), '"') = 'pg_stat_statements'
+    WHERE BTRIM(BTRIM(lib.item), '"') ~ '(^|/)pg_stat_statements$'
   ) INTO v_has_pgss;
 
   IF v_has_pgss AND EXISTS (

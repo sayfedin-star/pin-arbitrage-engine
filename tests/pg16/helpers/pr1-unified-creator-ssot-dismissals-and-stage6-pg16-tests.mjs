@@ -66,9 +66,9 @@ async function withRolledBackTx(sql, fn) {
   }
 }
 
-async function createWs(db, slug, { retentionEnabled = false, retentionDays = 95 } = {}) {
+async function createWs(db, slug, { retentionEnabled = false, retentionDays = 95, capturePromotedAds = false } = {}) {
   const [ws] = await db`INSERT INTO public.workspaces (name, slug, icon, is_default) VALUES (${`PR1 ${slug}`}, ${slug}, 'shield', FALSE) RETURNING id;`;
-  await db`INSERT INTO public.workspace_settings (workspace_id, retention_enabled, retention_days) VALUES (${ws.id}, ${retentionEnabled}, ${retentionDays});`;
+  await db`INSERT INTO public.workspace_settings (workspace_id, retention_enabled, retention_days, capture_promoted_ads) VALUES (${ws.id}, ${retentionEnabled}, ${retentionDays}, ${capturePromotedAds});`;
   return Number(ws.id);
 }
 
@@ -382,7 +382,7 @@ async function provePillarCStage6OrphanSweepOnPg16(sql) {
 async function provePillarDClassAEphemeralPruningAndExplainOnPg16(sql) {
   await withRolledBackTx(sql, async (tx) => {
     const suffix = Date.now().toString(36);
-    const ws1 = await createWs(tx, `pd-ws1-${suffix}`, { retentionEnabled: false, retentionDays: 95 });
+    const ws1 = await createWs(tx, `pd-ws1-${suffix}`, { retentionEnabled: false, retentionDays: 95, capturePromotedAds: true });
     const ws2 = await createWs(tx, `pd-ws2-${suffix}`, { retentionEnabled: false, retentionDays: 95 });
     const [kw] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES (${`pr1 pd kw ${suffix}`}, ${`pr1-pd-kw-${suffix}`}) RETURNING id;`;
     await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${ws1}, ${kw.id}, TRUE), (${ws2}, ${kw.id}, TRUE);`;
@@ -398,13 +398,16 @@ async function provePillarDClassAEphemeralPruningAndExplainOnPg16(sql) {
     await tx`INSERT INTO public.competitor_history_snapshots (competitor_id, monthly_reach, profile_views, recorded_date) VALUES (${cpHist.id}, 10000, 20000, CURRENT_DATE - 150), (${cpHist.id}, 12000, 24000, CURRENT_DATE - 120), (${cpHist.id}, 14000, 28000, CURRENT_DATE - 2);`;
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, last_known_rank, is_displaced, displaced_date) VALUES (${ws1}, ${kw.id}, ${histPin}, NULL, 3, TRUE, NOW() - INTERVAL '120 days');`;
 
-    // Seed 250 active filler rows + 2 old (>30d) & 1 fresh (10d) ephemeral rows in kspp & ksgu
+    // Seed active filler rows across capture_promoted_ads=TRUE workspaces + 2 old (>30d) & 1 fresh (10d) ephemeral rows in kspp & ksgu
+    const fillWs = await tx`INSERT INTO public.workspaces (name, slug, icon, is_default) SELECT 'PR1 Fill ' || g, ${`pd-fill-${suffix}-`} || g, 'shield', FALSE FROM generate_series(1, 12) AS g RETURNING id;`;
+    await tx`INSERT INTO public.workspace_settings (workspace_id, retention_enabled, retention_days, capture_promoted_ads) SELECT id, FALSE, 95, TRUE FROM UNNEST(${fillWs.map((r) => r.id)}::int[]) AS t(id);`;
     await tx`
-      INSERT INTO public.keyword_serp_promoted_pins (workspace_id, keyword_id, ad_identity_key, is_active_latest, last_seen_at)
-      SELECT ${ws1}::int, ${kw.id}::int, 'pr1_ad_old_ws1', FALSE, NOW() - INTERVAL '40 days'
-      UNION ALL SELECT ${ws2}::int, ${kw.id}::int, 'pr1_ad_old_ws2', FALSE, NOW() - INTERVAL '45 days'
-      UNION ALL SELECT ${ws1}::int, ${kw.id}::int, 'pr1_ad_fresh_ws1', FALSE, NOW() - INTERVAL '10 days'
-      UNION ALL SELECT ${ws1}::int, ${kw.id}::int, 'pr1_ad_act_' || g::text, TRUE, NOW() FROM generate_series(1, 250) AS g;
+      INSERT INTO public.keyword_serp_promoted_pins (workspace_id, keyword_id, ad_identity_key, is_active_latest, last_seen_at, title)
+      SELECT ${ws1}::int, ${kw.id}::int, 'pr1_ad_old_ws1', FALSE, NOW() - INTERVAL '40 days', 'old1'
+      UNION ALL SELECT ${ws2}::int, ${kw.id}::int, 'pr1_ad_old_ws2', FALSE, NOW() - INTERVAL '45 days', 'old2'
+      UNION ALL SELECT ${ws1}::int, ${kw.id}::int, 'pr1_ad_fresh_ws1', FALSE, NOW() - INTERVAL '10 days', 'fresh1'
+      UNION ALL SELECT w.id, ${kw.id}::int, 'pr1_ad_act_' || w.id::text || '_' || g::text, TRUE, NOW(), repeat('a', 160)
+        FROM UNNEST(${[ws1, ...fillWs.map((r) => r.id)]}::int[]) AS w(id) CROSS JOIN generate_series(1, 30) AS g;
     `;
     await tx`
       INSERT INTO public.keyword_serp_guest_unresolved (workspace_id, keyword_id, image_signature, guest_rank_position, last_known_guest_rank, is_displaced, displaced_date, last_seen_at)
@@ -413,7 +416,7 @@ async function provePillarDClassAEphemeralPruningAndExplainOnPg16(sql) {
       UNION ALL SELECT ${ws1}::int, ${kw.id}::int, 'aaaa0000111122223333444455550003', NULL::int, 5, TRUE, NOW() - INTERVAL '10 days', NOW() - INTERVAL '10 days'
       UNION ALL SELECT ${ws1}::int, ${kw.id}::int, md5('pr1-ksgu-act-' || g::text), g::int, g::int, FALSE, NULL::timestamptz, NOW() FROM generate_series(1, 250) AS g;
     `;
-    await tx`ANALYZE public.workspaces, public.keyword_serp_promoted_pins, public.keyword_serp_guest_unresolved;`;
+    await tx`ANALYZE public.workspaces, public.workspace_settings, public.keyword_serp_promoted_pins, public.keyword_serp_guest_unresolved;`;
     await tx`SET LOCAL jit = off;`;
 
     // Real PG16 EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) on production Class A dryRun queries (0 seq scans!)
