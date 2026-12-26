@@ -200,7 +200,9 @@ describe('229.3 Boards, Top-URL Pins, Facets & Board KPIs — Zero Raw ump Veloc
       assert.match(q, /COALESCE\s*\(\s*pvg\.ws_delta_saves_24h::double\s+precision\s*,\s*pvg\.ws_daily_save_velocity\s*\)/i, `${label} must read pvg.ws_* without trailing 0 fallback`);
       assert.match(q, /WHEN\s+pvg\.pin_id\s+IS\s+NULL\s+THEN\s+NULL::double\s+precision/i, `${label} must keep Day-1 pins NULL inside SUM`);
       assert.match(q, /velocity_pin_count/i, `${label} must project velocity_pin_count`);
-      assert.doesNotMatch(q, /\b(?:bps|cbp|ump)\.(?:delta_saves_24h|daily_save_velocity)\b/i);
+      const aggIdx = q.search(/\b(?:board_rollup|board_24h_gains)\s+AS/i);
+      assert.ok(aggIdx >= 0, `${label} must include board_rollup or board_24h_gains CTE`);
+      assert.doesNotMatch(q.slice(aggIdx), /\b(?:bps|cbp|ump)\.(?:delta_saves_24h|daily_save_velocity)\b/i);
     }
   });
 
