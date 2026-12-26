@@ -75,7 +75,7 @@ describe('Phase 1 Track 4: Tombstone Preservation, 404 Badge, Queue Quarantine &
     const snaps = [
       { snapshot_date: '2026-11-10', save_count: 600, repin_count: 50, is_hydrated: true },
       { snapshot_date: '2026-11-05', save_count: null, repin_count: 30, is_hydrated: true },
-      { snapshot_date: '2026-11-04', save_count: 200, repin_count: 25, is_hydrated: true }
+      { snapshot_date: '2026-11-03', save_count: 200, repin_count: 25, is_hydrated: true }
     ];
     assert.equal(
       isRepinHydrationJump(snaps[1], snaps[0], { daysDiff: 5, prevIsHydrated: true }),
