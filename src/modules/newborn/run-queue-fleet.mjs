@@ -16,13 +16,16 @@ import {
   getInMemoryRunProgress
 } from './run-queue-state.mjs';
 import { projectWireNewbornRun } from './run-queue-wire.mjs';
+import { getCachedNewbornRun, invalidateNewbornRunCache } from './run-read-cache.mjs';
 
 export { createFleetBackedNewbornRun } from './run-queue-fleet-create.mjs';
 
 /**
  * Fetches a single Newborn run by ID for `GET /api/newborn/runs/:id` live progress polling.
+ * Uses short-TTL L4 read cache strictly when `allowReadCache === true` (read/poll routes only);
+ * callers performing state-transition or concurrency checks MUST keep `allowReadCache: false`.
  */
-export async function getNewbornRunById(sql, runId, { lite = false, workspaceId = null } = {}) {
+export async function getNewbornRunById(sql, runId, { lite = false, workspaceId = null, allowReadCache = false } = {}) {
   const numericId = Number(runId);
   if (!Number.isInteger(numericId) || numericId <= 0) return null;
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
@@ -37,58 +40,65 @@ export async function getNewbornRunById(sql, runId, { lite = false, workspaceId 
 
   if (!sql || typeof sql !== 'function') return cached ? projectWireNewbornRun(cached) : null;
 
-  if (lite) {
+  const fetchFromDb = async () => {
+    if (lite) {
+      const rows = await sql`
+        SELECT
+          id, workspace_id, run_type, status, execution_mode,
+          progress_stage, progress_detail, progress_pct, error_message,
+          cookie_mode, candidates_discovered, candidates_qualified, golden_pins_count,
+          shards_total, shards_completed, shards_failed,
+          github_run_id, github_run_url, cancel_requested_at, started_at, completed_at,
+          telemetry->'funnel' AS telemetry_funnel,
+          telemetry->'idea_page' AS telemetry_idea_page,
+          telemetry->>'stop_reason' AS stop_reason,
+          telemetry->'surface_diagnostics' AS surface_diagnostics
+        FROM newborn_runs
+        WHERE id = ${numericId}
+          AND (${wid}::int IS NULL OR workspace_id = ${wid}::int)
+        LIMIT 1;
+      `;
+      const row = rows?.[0];
+      if (!row) return null;
+      const {
+        telemetry_funnel: tf,
+        telemetry_idea_page: tip,
+        stop_reason: sr,
+        surface_diagnostics: sd,
+        ...rest
+      } = row;
+      const projected = projectWireNewbornRun({
+        ...rest,
+        stop_reason: sr || null,
+        telemetry: {
+          ...(tf ? { funnel: tf } : {}),
+          ...(tip ? { idea_page: tip } : {}),
+          ...(sr ? { stop_reason: sr } : {}),
+          ...(sd ? { surface_diagnostics: sd } : {})
+        }
+      });
+      if (row.seed_queries === undefined && row.selected_keywords === undefined) {
+        delete projected.seed_queries;
+        if (row.keywords_count === undefined) delete projected.keywords_count;
+        delete projected.seed_queries_truncated;
+      }
+      return projected;
+    }
+
     const rows = await sql`
-      SELECT
-        id, workspace_id, run_type, status, execution_mode,
-        progress_stage, progress_detail, progress_pct, error_message,
-        cookie_mode, candidates_discovered, candidates_qualified, golden_pins_count,
-        shards_total, shards_completed, shards_failed,
-        github_run_id, github_run_url, cancel_requested_at, started_at, completed_at,
-        telemetry->'funnel' AS telemetry_funnel,
-        telemetry->'idea_page' AS telemetry_idea_page,
-        telemetry->>'stop_reason' AS stop_reason,
-        telemetry->'surface_diagnostics' AS surface_diagnostics
-      FROM newborn_runs
+      SELECT * FROM newborn_runs
       WHERE id = ${numericId}
         AND (${wid}::int IS NULL OR workspace_id = ${wid}::int)
       LIMIT 1;
     `;
-    const row = rows?.[0];
-    if (!row) return null;
-    const {
-      telemetry_funnel: tf,
-      telemetry_idea_page: tip,
-      stop_reason: sr,
-      surface_diagnostics: sd,
-      ...rest
-    } = row;
-    const projected = projectWireNewbornRun({
-      ...rest,
-      stop_reason: sr || null,
-      telemetry: {
-        ...(tf ? { funnel: tf } : {}),
-        ...(tip ? { idea_page: tip } : {}),
-        ...(sr ? { stop_reason: sr } : {}),
-        ...(sd ? { surface_diagnostics: sd } : {})
-      }
-    });
-    if (row.seed_queries === undefined && row.selected_keywords === undefined) {
-      delete projected.seed_queries;
-      if (row.keywords_count === undefined) delete projected.keywords_count;
-      delete projected.seed_queries_truncated;
-    }
-    return projected;
-  }
+    const row = rows?.[0] || null;
+    return row ? projectWireNewbornRun(row) : null;
+  };
 
-  const rows = await sql`
-    SELECT * FROM newborn_runs
-    WHERE id = ${numericId}
-      AND (${wid}::int IS NULL OR workspace_id = ${wid}::int)
-    LIMIT 1;
-  `;
-  const row = rows?.[0] || null;
-  return row ? projectWireNewbornRun(row) : null;
+  if (allowReadCache === true) {
+    return await getCachedNewbornRun(sql, { runId: numericId, workspaceId: wid, lite }, fetchFromDb);
+  }
+  return await fetchFromDb();
 }
 
 /**
@@ -141,12 +151,13 @@ export async function cancelNewbornRun(sql, runId, { env = null, workspaceId = n
   }
 
   const nowIso = new Date().toISOString();
-  if (sql && typeof sql === 'function') {
+  if (sql && typeof sql === 'function' && !row.cancel_requested_at) {
     await sql`
       UPDATE newborn_runs
       SET cancel_requested_at = COALESCE(cancel_requested_at, NOW())
       WHERE id = ${numericId}
-        AND (${wid}::int IS NULL OR workspace_id = ${wid}::int);
+        AND (${wid}::int IS NULL OR workspace_id = ${wid}::int)
+        AND cancel_requested_at IS NULL;
     `;
   }
 
@@ -193,6 +204,7 @@ export async function cancelNewbornRun(sql, runId, { env = null, workspaceId = n
   }
 
   const cacheWid = wid ?? (Number.isInteger(Number(row.workspace_id)) && Number(row.workspace_id) > 0 ? Number(row.workspace_id) : null);
+  invalidateNewbornRunCache(numericId, cacheWid);
   await invalidateEdgeCache(cacheWid ? `ws:${cacheWid}:newborn` : 'newborn').catch(() => {});
 
   return {
