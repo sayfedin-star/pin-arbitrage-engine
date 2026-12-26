@@ -59,15 +59,13 @@ describe('235.1 V-09 — /index.html, /home, Static .html Routing & 70-Slug Pari
     await app.register(pagesRoutesPlugin, { env: { DATABASE_URL: '' } });
     await app.ready();
     try {
-      const idxRes = await app.inject({ method: 'GET', url: '/index.html' });
-      assert.equal(idxRes.statusCode, 302);
-      assert.equal(idxRes.headers.location, '/');
+      for (const aliasPath of ['/index.html', '/index.htm', '/home']) {
+        const res = await app.inject({ method: 'GET', url: aliasPath });
+        assert.equal(res.statusCode, 302, `${aliasPath} must redirect 302`);
+        assert.equal(res.headers.location, '/');
+      }
 
-      const homeRes = await app.inject({ method: 'GET', url: '/home' });
-      assert.equal(homeRes.statusCode, 302);
-      assert.equal(homeRes.headers.location, '/');
-
-      for (const badPath of ['/other.html', '/index.htm', '/creators/index.html', '/discover/test.html', '/home/my-board', '/foo/bar.html']) {
+      for (const badPath of ['/other.html', '/creators/index.html', '/discover/test.html', '/home/my-board', '/foo/bar.html']) {
         const res = await app.inject({ method: 'GET', url: badPath });
         assert.equal(res.statusCode, 404, `${badPath} must return 404 (got ${res.statusCode})`);
       }

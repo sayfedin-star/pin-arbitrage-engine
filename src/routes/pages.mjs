@@ -172,8 +172,6 @@ export async function pagesRoutesPlugin(app, options = {}) {
   }, 'radar');
   app.get('/', renderRadar);
   app.get('/radar', renderRadar);
-  app.get('/home', async (_req, rep) => sendSafeRedirect(rep, '/'));
-  app.get('/index.html', async (_req, rep) => sendSafeRedirect(rep, '/'));
 
   app.get('/discover', async (req, rep) => sendHtmlPage(req, rep, async () => (await import('../ui/newborn/index.mjs')).getNewbornPageHtml('', ''), 'discover'));
 
@@ -360,8 +358,9 @@ export async function pagesRoutesPlugin(app, options = {}) {
     const username = u.value.trim();
     const lower = username.toLowerCase();
     if (lower === 'api') return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'API endpoint not found.' }, 404, 0, null, rep);
+    if (SYSTEM_HOME_ALIASES.has(lower)) return sendSafeRedirect(rep, '/');
     if (STATIC_ASSET_REGEX.test(`/${username}`)) return sendNotFound(rep, 'Asset Not Found');
-    if (!username || RESERVED_KEYWORD_SLUGS.has(lower) || SYSTEM_HOME_ALIASES.has(lower) || !VALID_HANDLE_RE.test(username)) return sendNotFound(rep);
+    if (!username || RESERVED_KEYWORD_SLUGS.has(lower) || !VALID_HANDLE_RE.test(username)) return sendNotFound(rep);
     return sendHtmlPage(req, rep, async () => (await import('../ui/dashboard/index.mjs')).getDashboardHtml(), 'creators');
   });
 
