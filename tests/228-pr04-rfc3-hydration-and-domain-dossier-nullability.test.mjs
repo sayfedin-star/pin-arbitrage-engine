@@ -40,6 +40,7 @@ import {
   queryAutocompleteDomains,
   queryAutocompletePins
 } from '../src/modules/search/autocomplete-queries.mjs';
+import { searchMultiEntityAutocomplete } from '../src/modules/search/autocomplete-service.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';
@@ -468,5 +469,14 @@ describe('228.3 Pin Dossier Nullable Engagement Counts, Pulse repin_count & Auto
     assert.equal(/\bump\.daily_save_velocity\b/i.test(liveDomainsSelect), false, 'live_domains SELECT must NOT read raw global ump.daily_save_velocity');
     const liveDomainPinsCte = domQuery.slice(domQuery.indexOf('live_domain_pins AS'), domQuery.indexOf('ws_dom_anchors AS'));
     assert.equal(/\bdaily_save_velocity\b/i.test(liveDomainPinsCte), false, 'live_domain_pins must NOT project global daily_save_velocity');
+
+    // Autocomplete service layer preserves save_count: null vs genuine 0 vs positive without zero-coercion
+    const acSvcSql = createMockSql((q) => (/FROM paged_pins pp/i.test(q) ? [
+      { pin_id: '228300000101', title: 'Unhydrated Pin', clean_domain: 'ex.com', is_hydrated: false, save_count: null, daily_save_velocity: null, is_deleted: false },
+      { pin_id: '228300000102', title: 'Hydrated Zero Pin', clean_domain: 'ex.com', is_hydrated: true, save_count: 0, daily_save_velocity: 0, is_deleted: false },
+      { pin_id: '228300000103', title: 'Hydrated Pos Pin', clean_domain: 'ex.com', is_hydrated: true, save_count: '250', daily_save_velocity: '5.5', is_deleted: false }
+    ] : []));
+    const acOut = await searchMultiEntityAutocomplete(acSvcSql, { query: 'pin', types: 'pins', workspaceId: 2, forceRefresh: true });
+    assert.deepEqual(acOut.entities.pins.map((p) => [p.pin_id, p.save_count]), [['228300000101', null], ['228300000102', 0], ['228300000103', 250]]);
   });
 });
