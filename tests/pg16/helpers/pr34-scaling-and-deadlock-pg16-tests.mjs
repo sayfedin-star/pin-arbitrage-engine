@@ -168,6 +168,12 @@ async function proveBtreeHygieneAndPinDeletePlans(sql) {
     `;
     await tx`INSERT INTO public.keyword_serp_promoted_pins (workspace_id, keyword_id, ad_identity_key, pin_id, is_active_latest, last_seen_at) VALUES (${wid1}, ${kw.id}, 'ad_pr34_1', ${targetPin}, TRUE, NOW()), (${wid1}, ${kw.id}, 'ad_pr34_old', NULL, FALSE, NOW() - INTERVAL '120 days');`;
     await tx`INSERT INTO public.keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, auth_rank) VALUES (${wid1}, ${kw.id}, CURRENT_DATE, ${targetPin}, ${targetPin}, 1), (${wid2}, ${kw.id}, CURRENT_DATE - 30, ${targetPin}, ${targetPin}, 5);`;
+    await tx`
+      INSERT INTO public.keyword_serp_daily_history (workspace_id, keyword_id, recorded_date, entity_key, pin_id, auth_rank)
+      SELECT ${wid1}::int, ${kw.id}::int, (CURRENT_DATE - (g % 90))::date, '9998348888000' || lpad(g::text, 5, '0'), '9998348888000' || lpad(g::text, 5, '0'), 10::smallint FROM generate_series(1, 200) AS g
+      UNION ALL
+      SELECT ${wid2}::int, ${kw.id}::int, (CURRENT_DATE - (g % 90))::date, '1000008888000' || lpad(g::text, 5, '0'), '1000008888000' || lpad(g::text, 5, '0'), 10::smallint FROM generate_series(1, 200) AS g;
+    `;
     await tx`INSERT INTO public.campaign_dismissed_pins (workspace_id, folder_id, pin_id) VALUES (${wid1}, ${f1.id}, ${targetPin}), (${wid2}, ${f2.id}, ${targetPin});`;
 
     await tx`ANALYZE public.competitor_profiles, public.keyword_ignored_pins, public.keyword_serp_promoted_pins, public.keyword_serp_daily_history, public.campaign_dismissed_pins;`;
