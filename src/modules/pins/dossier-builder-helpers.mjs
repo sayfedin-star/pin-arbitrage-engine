@@ -6,7 +6,10 @@
  */
 
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
-import { MAX_24H_VELOCITY_STALENESS_DAYS } from '../../lib/hydration-sql.mjs';
+import {
+  MAX_24H_VELOCITY_STALENESS_DAYS,
+  ROLLING_GAINS_7D_MIN_SPAN_DAYS
+} from '../../lib/hydration-sql.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence-titles.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal } from '../../domain/pin-format.mjs';
@@ -283,13 +286,14 @@ export function computeDossierVelocityMetrics({
         resolvedDeltaRepins24h: null
       };
 
-  const computeWindowGain = (windowDays) => computeSaveWindowGain(windowDays, {
+  const computeWindowGain = (windowDays = ROLLING_GAINS_7D_MIN_SPAN_DAYS) => computeSaveWindowGain(windowDays, {
     isTombstoned,
     isDay1Baseline,
     saveDaysDesc,
     wsElapsedDays,
     creativeSaves,
-    pinCreatedAt
+    pinCreatedAt,
+    referenceDate: refUtcDateStr
   });
 
   return {

@@ -210,7 +210,7 @@ function normalizeSinglePassWinningPins(rawRows, windowParam, nowMs) {
     const folders = collectDeduplicatedFolders(row);
 
     const saveCount = safeNullableNum(row.save_count ?? row.saves);
-    const repinCount = safeNullableNum(row.repin_count ?? row.repins) ?? 0;
+    const repinCount = safeNullableNum(row.repin_count ?? row.repins);
     const domStr = String(row.clean_domain || row.domain || '').trim().toLowerCase();
     const isDomainless = Boolean(
       (row.clean_domain === null && row.is_linkless === true) ||

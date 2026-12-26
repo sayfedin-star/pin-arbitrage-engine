@@ -132,14 +132,14 @@ describe('61. V6 Phase 1E — Two-Tier Velocity SSOT, 10M+ Ceiling Suppression &
     // Site 1: math-rolling-gains.mjs (saves, repins, rolling 7d window, mid-window ceiling)
     const rgLatest = calculateRollingGainsFromSnapshots([
       { recorded_date: '2026-03-01', save_count: 500, repin_count: 20, is_hydrated: true },
-      { recorded_date: '2026-03-06', save_count: 10_000_001, repin_count: 10_000_001, is_hydrated: true }
+      { recorded_date: '2026-03-08', save_count: 10_000_001, repin_count: 10_000_001, is_hydrated: true }
     ]);
     assert.deepEqual([rgLatest.daily_save_velocity, rgLatest.delta_saves_24h, rgLatest.daily_repin_velocity, rgLatest.gains_7d], [0, 0, 0, 0]);
     assert.deepEqual(['gains_5d' in rgLatest, 'gains_10d' in rgLatest, 'gains_15d' in rgLatest], [false, false, false]);
 
     const rgBase = calculateRollingGainsFromSnapshots([
       { recorded_date: '2026-03-01', save_count: 10_000_001, repin_count: 10_000_001, is_hydrated: true },
-      { recorded_date: '2026-03-06', save_count: 10_500_000, repin_count: 10_500_000, is_hydrated: true }
+      { recorded_date: '2026-03-08', save_count: 10_500_000, repin_count: 10_500_000, is_hydrated: true }
     ]);
     assert.deepEqual([rgBase.daily_save_velocity, rgBase.delta_saves_24h, rgBase.daily_repin_velocity, rgBase.gains_7d], [0, 0, 0, 0]);
 

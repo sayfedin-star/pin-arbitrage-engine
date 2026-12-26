@@ -7,9 +7,10 @@
  * of `O(N^2)` JSON re-serialization on 15-35+ campaign / multi-workspace accounts.
  */
 
-import { DEFAULT_WORKSPACE_ID, normalizeWorkspacePinGraphRules } from '../modules/workspaces/context.mjs';
+import { DEFAULT_WORKSPACE_ID } from '../modules/workspaces/context.mjs';
 import { serializeSafeJsonForInlineScript } from '../ui/client-assets.mjs';
 import { isPlainObj } from './route-helpers.mjs';
+import { projectWorkspaceSettingsScalars } from './workspaces-settings-payload.mjs';
 
 export const DEFAULT_INLINE_CAP_BYTES = 3584; // 3.5 KiB strict ceiling for tight-budget pages
 export const DISCOVER_INLINE_CAP_BYTES = 7168; // 7.0 KiB ceiling for /discover*
@@ -50,30 +51,14 @@ export function projectCompactWorkspaces(rawList, activeWid) {
 export function projectSettingsSlice(enriched, { includeDiscoverCatalogs = false, includeFullRules = false } = {}) {
   if (!enriched || typeof enriched !== 'object') return null;
   const src = isPlainObj(enriched.settings) ? enriched.settings : {};
-  const scalarSettings = {
-    workspace_id: Number(src.workspace_id || enriched.workspace_id || DEFAULT_WORKSPACE_ID),
-    max_pin_age_days: Number(src.max_pin_age_days ?? 30),
-    min_repin_count: Number(src.min_repin_count ?? 1500),
-    default_serp_top_n: Number(src.default_serp_top_n ?? 25),
-    auto_track_serp_creators: src.auto_track_serp_creators !== false,
-    guest_only_discovery: Boolean(src.guest_only_discovery),
-    default_newborn_cadence_days: Number(src.default_newborn_cadence_days ?? 10),
-    taxonomy_refresh_days: Number(src.taxonomy_refresh_days ?? 7),
-    taxonomy_scope_include_related: src.taxonomy_scope_include_related !== false,
-    watchlist_daily_metrics_enabled: src.watchlist_daily_metrics_enabled !== false,
-    watchlist_full_sweep_enabled: src.watchlist_full_sweep_enabled !== false,
-    watchlist_sweep_interval_days: Number(src.watchlist_sweep_interval_days ?? 7),
-    watchlist_pins_auto_related_enabled: Boolean(src.watchlist_pins_auto_related_enabled),
-    auth_max_concurrent_shards_per_cookie: Number(src.auth_max_concurrent_shards_per_cookie ?? 4),
-    retention_enabled: Boolean(src.retention_enabled === true),
-    retention_days: Number(src.retention_days ?? 95),
-    capture_promoted_ads: Boolean(src.capture_promoted_ads === true)
-  };
-  if (includeDiscoverCatalogs || includeFullRules) {
-    if (isPlainObj(src.pin_graph_rules)) {
-      scalarSettings.pin_graph_rules = normalizeWorkspacePinGraphRules(src.pin_graph_rules);
+  const scalarSettings = projectWorkspaceSettingsScalars(
+    src,
+    enriched.workspace_id || DEFAULT_WORKSPACE_ID,
+    {
+      includePinGraphRules: Boolean((includeDiscoverCatalogs || includeFullRules) && isPlainObj(src.pin_graph_rules)),
+      includeUpdatedAt: false
     }
-  }
+  );
 
   const slice = {
     success: true,

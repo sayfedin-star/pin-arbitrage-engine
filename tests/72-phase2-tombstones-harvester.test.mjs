@@ -127,7 +127,8 @@ describe('72A. Unified HTTP 404/410 Pin Tombstone Persistence Law across All Ser
       fetchUniversalPinDossier: async () => ({ pin_id: '720000000001', creative: { is_deleted: false } })
     });
     const healUpsert = healSql.calls.find((c) => /INSERT\s+INTO\s+universal_master_pins/i.test(c.sql));
-    assert.equal(unwrapJsonParam(healUpsert.values[0])[0].was_live_scraped, true, 'isLiveSync HTTP 200 must force was_live_scraped=true to self-heal');
+    assert.equal(unwrapJsonParam(healUpsert.values[0])[0].was_live_scraped, false, 'isLiveSync HTTP 200 with save_count: null must NOT spoof was_live_scraped=true');
+    assert.match(healUpsert.sql, /\(\$\d+\s*=\s*TRUE\s+OR\s+EXCLUDED\.last_scraped_at\s+IS\s+NOT\s+NULL\)\s+THEN\s+'live'/i);
     assert.match(healUpsert.sql, /ARRAY\['is_deleted','deleted_status','deleted_at'\]::text\[\]/i);
     assert.match(healUpsert.sql, /'archived_404',\s*'deleted_404',\s*'deleted_410'/i);
 

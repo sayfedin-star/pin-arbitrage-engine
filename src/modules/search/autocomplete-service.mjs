@@ -11,6 +11,7 @@
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
+import { toNullableNumber } from '../../lib/validators.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { toCanonicalKeywordSlug, buildCanonicalKeywordUrl } from '../../domain/keyword-slug.mjs';
@@ -221,7 +222,7 @@ export async function searchMultiEntityAutocomplete(sql, {
           domain: displayDomain,
           total_pins: Number(r.total_pins || 0),
           active_serp_pins: Number(r.active_serp_pins || 0),
-          total_saves: Number(r.total_saves || 0),
+          total_saves: toNullableNumber(r.total_saves),
           avg_velocity: normalizeRollupVelocity(r.avg_velocity),
           ad_network: r.ad_network || 'unchecked',
           age_years: r.age_years != null ? Number(r.age_years) : null,
@@ -236,6 +237,9 @@ export async function searchMultiEntityAutocomplete(sql, {
           ? String(r.clean_domain).trim().toLowerCase()
           : (r.is_linkless === true && r.is_hydrated === true ? 'uploaded by user' : '');
         const isDeleted = Boolean(r.is_deleted === true || isPinTombstoned(r));
+        const rawSaves = (r.save_count !== null && r.save_count !== undefined && String(r.save_count).trim() !== '' && Number.isFinite(Number(r.save_count)))
+          ? Number(r.save_count)
+          : null;
         const rawVel = (r.daily_save_velocity !== null && r.daily_save_velocity !== undefined && String(r.daily_save_velocity).trim() !== '' && Number.isFinite(Number(r.daily_save_velocity)))
           ? Number(r.daily_save_velocity)
           : null;
@@ -246,7 +250,7 @@ export async function searchMultiEntityAutocomplete(sql, {
           domain: cleanDom,
           image_url: sanitizeHttpUrl(String(r.image_url || ''), { allowRelative: false }) || '',
           creator_username: r.creator_username || '',
-          save_count: Number(r.save_count || 0),
+          save_count: rawSaves,
           daily_save_velocity: isDeleted ? null : rawVel,
           is_deleted: isDeleted,
           deleted_status: r.deleted_status || (isDeleted ? 'archived_404' : null),

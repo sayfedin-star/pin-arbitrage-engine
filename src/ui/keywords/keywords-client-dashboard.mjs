@@ -38,12 +38,25 @@ export function getKeywordsClientDashboardMembers() {
           } else if (this.dashboardStatusFilter === 'PAUSED') {
             list = list.filter(k => k.is_active === false);
           }
+          const cmpDate = (va, vb, dir) => {
+            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.compareNullableDate === 'function') {
+              return window.PAE.compareNullableDate(va, vb, dir);
+            }
+            const ta = va ? Date.parse(String(va)) : NaN;
+            const tb = vb ? Date.parse(String(vb)) : NaN;
+            const na = Number.isFinite(ta) ? ta : null;
+            const nb = Number.isFinite(tb) ? tb : null;
+            if (na === null && nb === null) return 0;
+            if (na === null) return 1;
+            if (nb === null) return -1;
+            return dir === 'asc' ? (na - nb) : (nb - na);
+          };
           const sortBy = this.dashboardSort || 'total_pins';
           list.sort((a, b) => {
             if (sortBy === 'name') return String(a.keyword || '').localeCompare(String(b.keyword || ''));
-            if (sortBy === 'created_desc') return new Date(b.created_at || 0) - new Date(a.created_at || 0);
-            if (sortBy === 'created_asc') return new Date(a.created_at || 0) - new Date(b.created_at || 0);
-            if (sortBy === 'crawled') return new Date(b.last_crawled_at || 0) - new Date(a.last_crawled_at || 0);
+            if (sortBy === 'created_desc') return cmpDate(a.created_at, b.created_at, 'desc');
+            if (sortBy === 'created_asc') return cmpDate(a.created_at, b.created_at, 'asc');
+            if (sortBy === 'crawled') return cmpDate(a.last_crawled_at, b.last_crawled_at, 'desc');
             return this.getKeywordTotalPins(b) - this.getKeywordTotalPins(a);
           });
           return list;

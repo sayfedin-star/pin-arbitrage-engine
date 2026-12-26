@@ -116,12 +116,16 @@ export async function buildFolderCrossoverMatrix({
           display_name: pin.creator_name || cUser,
           keywords_set: new Set(),
           pin_count: 0,
-          total_saves: 0
+          total_saves: null,
+          _measured_saves: 0
         });
       }
       const cRec = creatorMap.get(cUser);
       cRec.pin_count++;
-      cRec.total_saves += pin.save_count;
+      if (pin.save_count != null && Number.isFinite(Number(pin.save_count))) {
+        cRec._measured_saves++;
+        cRec.total_saves = (cRec.total_saves ?? 0) + Number(pin.save_count);
+      }
       for (const r of pin.rankings) cRec.keywords_set.add(r.keyword);
       if (pin.newborn_seed_query) cRec.keywords_set.add(pin.newborn_seed_query);
     }
@@ -159,7 +163,7 @@ export async function buildFolderCrossoverMatrix({
         display_name: uname,
         keywords_set: { size: Number(tc.keywords_count || 0) },
         pin_count: Number(tc.pin_count || 0),
-        total_saves: Number(tc.total_saves || 0)
+        total_saves: tc.total_saves != null && Number.isFinite(Number(tc.total_saves)) ? Number(tc.total_saves) : null
       });
     }
     topCreatorsOut = buildCreatorMonopolyAndAudienceGains(creatorRows, sqlCreatorMap, { totalKeywords, safeTotalKeywords }).creatorMonopoly;
@@ -181,8 +185,10 @@ export async function buildFolderCrossoverMatrix({
   const s3Cov = sum ? Number(sum.saves_3d_cov || 0) : 0;
   const r3Total = sum && sum.repins_3d_total != null ? Number(sum.repins_3d_total) : null;
   const r3Cov = sum ? Number(sum.repins_3d_cov || 0) : 0;
-  const allSavesOut = sum ? Number(sum.total_saves_all || 0) : 0;
-  const allRepinsOut = sum ? Number(sum.total_repins_all || 0) : 0;
+  const allSavesOut = sum && sum.total_saves_all != null ? Number(sum.total_saves_all) : null;
+  const allSavesCov = sum && sum.saves_all_cov != null ? Number(sum.saves_all_cov) : (allSavesOut !== null ? totalUniquePins : 0);
+  const allRepinsOut = sum && sum.total_repins_all != null ? Number(sum.total_repins_all) : null;
+  const allRepinsCov = sum && sum.repins_all_cov != null ? Number(sum.repins_all_cov) : (allRepinsOut !== null ? totalUniquePins : 0);
 
   return {
     _crossover_schema_v: CROSSOVER_SCHEMA_VERSION,
@@ -228,7 +234,7 @@ export async function buildFolderCrossoverMatrix({
       multi_window_gains: {
         '24h': { saves: s24Total, repins: r24Total, saves_coverage: s24Cov, repins_coverage: r24Cov },
         '3d': { saves: s3Total, repins: r3Total, saves_coverage: s3Cov, repins_coverage: r3Cov },
-        'all': { saves: allSavesOut, repins: allRepinsOut, saves_coverage: totalUniquePins, repins_coverage: totalUniquePins }
+        'all': { saves: allSavesOut, repins: allRepinsOut, saves_coverage: allSavesCov, repins_coverage: allRepinsCov }
       }
     },
     all_pins: allPins,

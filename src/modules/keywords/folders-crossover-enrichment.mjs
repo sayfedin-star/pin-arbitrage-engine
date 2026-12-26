@@ -8,7 +8,11 @@
 
 import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
-import { creatorAttributionFlagsSql } from '../workspaces/entity-status-sql.mjs';
+import {
+  creatorAttributionFlagsSql,
+  creatorIsPersonalSql,
+  creatorNotRemoved404StatusSql
+} from '../workspaces/entity-status-sql.mjs';
 import { isLinklessVacuumDomain } from './folders-crossover-helpers.mjs';
 
 function normalizeCreatorHandle(raw) {
@@ -52,31 +56,37 @@ export async function fetchCreatorEnrichment(sql, {
 
   const [creatorRows, creatorAttributionRows] = await Promise.all([
     (!skipCreatorRollup && effectiveFolderId !== null)
-      ? sql`
-          SELECT
-            cp.id,
-            LOWER(cp.username) AS username,
-            cp.monthly_reach,
-            cp.profile_views,
-            cp.delta_reach_24h,
-            cp.delta_views_24h,
-            cp.delta_reach_3d,
-            cp.delta_views_3d,
-            cp.delta_pins_24h,
-            cp.delta_boards_24h
-          FROM competitor_profiles cp
-          INNER JOIN folder_competitor_items fci
-            ON fci.competitor_id = cp.id
-           AND fci.folder_id = ${effectiveFolderId}
-           AND fci.workspace_id = ${effectiveWorkspaceId}
-           AND fci.is_active = TRUE
-          WHERE (cp.last_synced_at IS NULL OR ((COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0) AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)))
-        `.catch((err) => {
-          if (isFatalPgSqlError(err)) throw err;
-          degraded = true;
-          console.warn('[folders-crossover] Optional creator profile enrichment warning:', err?.message || err);
-          return [];
-        })
+      ? (() => {
+          const isPersonalSql = creatorIsPersonalSql(sql, { cpAlias: 'cp' });
+          const notRemoved404Sql = creatorNotRemoved404StatusSql(sql, 'cp');
+          return sql`
+            SELECT
+              cp.id,
+              LOWER(cp.username) AS username,
+              cp.monthly_reach,
+              cp.profile_views,
+              cp.delta_reach_24h,
+              cp.delta_views_24h,
+              cp.delta_reach_3d,
+              cp.delta_views_3d,
+              cp.delta_pins_24h,
+              cp.delta_boards_24h
+            FROM competitor_profiles cp
+            INNER JOIN folder_competitor_items fci
+              ON fci.competitor_id = cp.id
+             AND fci.folder_id = ${effectiveFolderId}
+             AND fci.workspace_id = ${effectiveWorkspaceId}
+             AND fci.is_active = TRUE
+            WHERE NOT COALESCE(${isPersonalSql}, FALSE)
+              AND ${notRemoved404Sql}
+              AND (cp.last_synced_at IS NULL OR ((COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0) AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)))
+          `.catch((err) => {
+            if (isFatalPgSqlError(err)) throw err;
+            degraded = true;
+            console.warn('[folders-crossover] Optional creator profile enrichment warning:', err?.message || err);
+            return [];
+          });
+        })()
       : Promise.resolve([]),
     cleanCreatorHandles.length > 0
       ? (() => {

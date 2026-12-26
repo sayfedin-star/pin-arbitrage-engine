@@ -5,15 +5,18 @@
 import { isMultiStageHydrationJump } from './math-hydration.mjs';
 import {
   MAX_24H_VELOCITY_STALENESS_DAYS,
+  MAX_7D_BASELINE_GAP_DAYS,
+  MAX_7D_GAINS_STALENESS_DAYS,
   PINTEREST_METRIC_CEILING,
-  PINTEREST_SAVE_CEILING_CAP
+  PINTEREST_SAVE_CEILING_CAP,
+  ROLLING_GAINS_7D_MIN_SPAN_DAYS
 } from './hydration-sql.mjs';
 import { calculateDailyRepinVelocity } from './math-scoring.mjs';
 
 /**
  * Computes authentic rolling 7d save gains (`gains_7d`) and daily velocity from snapshot history.
- * Enforces strict time-span gates so short-lived pins NEVER clone 1-2 day deltas into the 7d window:
- * - `actualSpanDays >= Math.ceil(windowDays * 0.6)` (>= 5d for 7d)
+ * Enforces strict time-span gates so short-lived pins NEVER clone <7d deltas into the 7d window:
+ * - `actualSpanDays >= ROLLING_GAINS_7D_MIN_SPAN_DAYS` (`>= 7d` strict snapshot span)
  * - `Math.abs(snapDaysAgo - windowDays) <= Math.ceil(windowDays * 0.4)`
  *
  * @param {Array<object>} snapshots - Ordered or unordered snapshot array (`recorded_date` or `snapshot_date`)
@@ -189,37 +192,45 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
     : 0;
 
   function getGainsForWindow(windowDays) {
-    if (saveSnaps.length < 2 || currentSaves === null || currentSaves <= 0) return null;
-    const minSpanDays = Math.ceil(windowDays * 0.6);
-    const maxToleranceDays = Math.ceil(windowDays * 0.4);
+    if (saveSnaps.length < 2 || currentSaves === null || currentSaves < 0) return null;
+    if (currentSaves === 0 && latest.is_hydrated !== true) return null;
+    const minSpanDays = Math.max(ROLLING_GAINS_7D_MIN_SPAN_DAYS, windowDays);
+    const maxStalenessDays = windowDays === ROLLING_GAINS_7D_MIN_SPAN_DAYS
+      ? MAX_7D_GAINS_STALENESS_DAYS
+      : Math.ceil(windowDays * 0.4);
+    const maxBaselineGapDays = windowDays === ROLLING_GAINS_7D_MIN_SPAN_DAYS
+      ? MAX_7D_BASELINE_GAP_DAYS
+      : (windowDays + Math.ceil(windowDays * 0.4));
     if (saveSpanDays < minSpanDays) return null;
-    if (refDate != null && stalenessDays > maxToleranceDays) return null;
+    if (refDate != null && stalenessDays > maxStalenessDays) return null;
 
     let bestSnap = null;
     let bestIdx = -1;
-    let bestSnapDaysAgo = Infinity;
+    let bestActualSpanDays = Infinity;
     let minDiff = Infinity;
 
     for (let i = 1; i < saveSnaps.length; i++) {
       const s = saveSnaps[i];
       const sTime = Date.parse(`${s.snapshot_date}T00:00:00Z`);
       if (!Number.isFinite(sTime)) continue;
+      const actualSpanDays = Math.round((saveLatestMs - sTime) / 86400000);
+      if (actualSpanDays < minSpanDays) continue;
       const snapDaysAgo = Math.round((anchorDayMs - sTime) / 86400000);
       const diff = Math.abs(snapDaysAgo - windowDays);
       if (diff < minDiff) {
         minDiff = diff;
         bestSnap = s;
         bestIdx = i;
-        bestSnapDaysAgo = snapDaysAgo;
+        bestActualSpanDays = actualSpanDays;
       }
     }
 
-    if (!bestSnap || Math.abs(bestSnapDaysAgo - windowDays) > maxToleranceDays) {
+    if (!bestSnap || bestActualSpanDays > maxBaselineGapDays) {
       return null;
     }
 
     const baseSaves = bestSnap.save_count != null ? Number(bestSnap.save_count) : null;
-    if (bestSnap.save_count == null || baseSaves === null || baseSaves < 0 || (baseSaves === 0 && bestSnap.is_hydrated !== true && currentSaves > 0)) {
+    if (bestSnap.save_count == null || baseSaves === null || baseSaves < 0 || (baseSaves === 0 && bestSnap.is_hydrated !== true)) {
       return null;
     }
 
@@ -257,6 +268,6 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
     delta_saves_24h,
     daily_repin_velocity,
     delta_repins_24h,
-    gains_7d: getGainsForWindow(7)
+    gains_7d: getGainsForWindow(ROLLING_GAINS_7D_MIN_SPAN_DAYS)
   };
 }

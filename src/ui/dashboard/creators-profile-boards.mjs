@@ -152,7 +152,7 @@ export function renderCreatorsProfileUrls() {
                         <div class="min-w-0 flex-1 space-y-1">
                           <div class="text-xs font-semibold pae-text line-clamp-2" x-text="decodeText(up.title || ('Pin #' + up.pin_id))"></div>
                           <div class="flex items-center gap-2 text-[10px] pae-num pae-muted flex-wrap">
-                            <span x-text="formatNumber(up.save_count) + ' saves'"></span><span>·</span><span x-text="formatNumber(up.repin_count) + ' repins'"></span>
+                            <span x-text="up.save_count != null ? (formatNumber(up.save_count) + ' saves') : '—'"></span><span>·</span><span x-text="up.repin_count != null ? (formatNumber(up.repin_count) + ' repins') : '—'"></span>
                             <template x-if="Number(up.velocity_24h || 0) > 0"><span class="px-1 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 font-semibold" x-text="formatVelocity(up.velocity_24h)"></span></template>
                             <template x-if="${kwRankBadgeExpr('up')}"><span class="pae-badge rounded px-1 text-[9.5px]" x-text="${kwRankBadgeExpr('up')}"></span></template>
                           </div>

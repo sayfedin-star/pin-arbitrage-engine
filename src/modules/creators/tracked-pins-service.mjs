@@ -228,7 +228,11 @@ export async function bulkEnrollTrackedPins(
   const matchCuratorsOnDomains = wantCurators && safeVerifiedDomains.length > 0;
 
   const rows = await runInTx(sql, async (tx) => {
-    const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(tx, { wid, pinIdsCteName: 'candidate_pins' });
+    const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(tx, {
+      wid,
+      pinIdsCteName: 'candidate_pins',
+      pinIdsAlreadyDistinct: true
+    });
     return tx`
     WITH target_creator AS (
       SELECT cp.id, cp.username, ${creatorHasFullSweepModeSql(tx, wid, 'cp')} AS has_full_sweep
@@ -238,20 +242,7 @@ export async function bulkEnrollTrackedPins(
       LIMIT 1
     ),
     candidate_pins AS MATERIALIZED (
-      SELECT DISTINCT
-        ump.pin_id,
-        CASE
-          WHEN ump.save_count >= 10000001
-            OR (ump.save_count IS NOT NULL AND (ump.save_count - COALESCE(ump.delta_saves_24h, ROUND(ump.daily_save_velocity::numeric)::bigint, 0)) >= 10000001)
-            THEN 0::bigint
-          ELSE ump.delta_saves_24h
-        END AS delta_saves_24h,
-        CASE
-          WHEN ump.save_count >= 10000001
-            OR (ump.save_count IS NOT NULL AND (ump.save_count - COALESCE(ump.delta_saves_24h, ROUND(ump.daily_save_velocity::numeric)::bigint, 0)) >= 10000001)
-            THEN 0::double precision
-          ELSE ump.daily_save_velocity
-        END AS daily_save_velocity
+      SELECT DISTINCT ump.pin_id
       FROM target_creator tc
       JOIN public.universal_master_pins ump ON ump.pin_id ~ '^[0-9]{10,30}$'
       LEFT JOIN public.competitor_board_pins cbp
@@ -299,10 +290,10 @@ export async function bulkEnrollTrackedPins(
         )
         AND (${minAgeDays}::int IS NULL OR (ump.created_at_pinterest IS NOT NULL AND ump.created_at_pinterest <= NOW() - make_interval(days => ${minAgeDays}::int)))
         AND (${maxAgeDays}::int IS NULL OR (ump.created_at_pinterest IS NOT NULL AND ump.created_at_pinterest >= NOW() - make_interval(days => ${maxAgeDays}::int)))
-        AND (${minSaves}::bigint IS NULL OR COALESCE(ump.save_count, 0) >= ${minSaves}::bigint)
-        AND (${maxSaves}::bigint IS NULL OR COALESCE(ump.save_count, 0) <= ${maxSaves}::bigint)
-        AND (${minRepins}::bigint IS NULL OR COALESCE(ump.repin_count, 0) >= ${minRepins}::bigint)
-        AND (${maxRepins}::bigint IS NULL OR COALESCE(ump.repin_count, 0) <= ${maxRepins}::bigint)
+        AND (${minSaves}::bigint IS NULL OR (ump.save_count IS NOT NULL AND ump.save_count >= ${minSaves}::bigint))
+        AND (${maxSaves}::bigint IS NULL OR (ump.save_count IS NOT NULL AND ump.save_count <= ${maxSaves}::bigint))
+        AND (${minRepins}::bigint IS NULL OR (ump.repin_count IS NOT NULL AND ump.repin_count >= ${minRepins}::bigint))
+        AND (${maxRepins}::bigint IS NULL OR (ump.repin_count IS NOT NULL AND ump.repin_count <= ${maxRepins}::bigint))
         AND (${boardId}::text IS NULL OR cbp.board_id = ${boardId} OR ump.board_id = ${boardId})
         AND (${boardNameLower}::text IS NULL OR LOWER(TRIM(COALESCE(cb.name, ump.board_name, ''))) = ${boardNameLower} OR (${boardSlug}::text IS NOT NULL AND ump.board_slug = ${boardSlug}))
         AND (
@@ -324,11 +315,16 @@ export async function bulkEnrollTrackedPins(
       FROM candidate_pins cp_cand
       LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = cp_cand.pin_id
       WHERE ${minVelocity24h}::double precision IS NULL
-         OR COALESCE(
-              CASE WHEN pvg.pin_id IS NOT NULL THEN cp_cand.delta_saves_24h ELSE NULL END,
-              CASE WHEN pvg.pin_id IS NOT NULL THEN cp_cand.daily_save_velocity ELSE NULL END,
-              0
-            ) >= ${minVelocity24h}::double precision
+         OR (
+              pvg.pin_id IS NOT NULL
+              AND COALESCE(pvg.ws_delta_saves_24h::double precision, pvg.ws_daily_save_velocity) IS NOT NULL
+              AND (
+                CASE
+                  WHEN COALESCE(pvg.has_save_ceiling, FALSE) THEN 0::double precision
+                  ELSE COALESCE(pvg.ws_delta_saves_24h::double precision, pvg.ws_daily_save_velocity)
+                END
+              ) >= ${minVelocity24h}::double precision
+            )
     )
     INSERT INTO public.workspace_creator_tracked_pins (
       workspace_id,

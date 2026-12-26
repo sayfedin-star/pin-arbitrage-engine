@@ -46,7 +46,7 @@ function makeQueryOpts(overrides = {}) {
 }
 
 describe('194.1 Option 4A — Zero-Overhead 24h/all vs Conditional 3d pin_3d_metrics CTE', () => {
-  it('omits pin_3d_metrics and pre-pagination pins_daily_metrics scans on window=24h and window=all', async () => {
+  it('omits pin_3d_metrics on window=24h/all, keeps 0 pins_daily_metrics inside base_raw/base_pins, and restricts shared-pin escalation to shared_24h_vel', async () => {
     for (const [win, sort, expectedOrderRe] of [
       ['24h', 'velocity_desc', /ORDER BY bp\.fast_vel_24h DESC NULLS LAST,\s*bp\.save_count DESC NULLS LAST,\s*bp\.pin_id ASC/i],
       ['24h', 'repins_24h_desc', /ORDER BY bp\.fast_repins_24h DESC NULLS LAST,\s*bp\.repin_count DESC NULLS LAST,\s*bp\.pin_id ASC/i],
@@ -60,16 +60,31 @@ describe('194.1 Option 4A — Zero-Overhead 24h/all vs Conditional 3d pin_3d_met
       });
       assert.equal(sql.calls.length, 1);
       const q = sql.calls[0].sql;
+      const baseRawIdx = q.indexOf('base_raw AS MATERIALIZED');
+      const sharedIdx = q.indexOf('shared_24h_vel AS MATERIALIZED');
+      const basePinsIdx = q.indexOf('base_pins AS MATERIALIZED');
       const pagedIdx = q.indexOf('paged_pins AS MATERIALIZED');
-      assert.ok(pagedIdx > 0, `Expected paged_pins AS MATERIALIZED for ${win}/${sort}`);
+      assert.ok(baseRawIdx > 0 && sharedIdx > baseRawIdx && basePinsIdx > sharedIdx && pagedIdx > basePinsIdx, `Expected base_raw -> shared_24h_vel -> base_pins -> paged_pins for ${win}/${sort}`);
       const prePagedSql = q.slice(0, pagedIdx);
       assert.equal(q.includes('pin_3d_metrics'), false, `${win}/${sort} must omit pin_3d_metrics CTE completely`);
-      assert.equal(/pins_daily_metrics/i.test(prePagedSql), false, `${win}/${sort} must emit ZERO pins_daily_metrics scans before paged_pins`);
+      assert.equal(/pins_daily_metrics/i.test(q.slice(baseRawIdx, sharedIdx)), false, `${win}/${sort} base_raw must have 0 pins_daily_metrics scans`);
+      assert.equal(/pins_daily_metrics/i.test(q.slice(basePinsIdx, pagedIdx)), false, `${win}/${sort} base_pins..paged_pins must have 0 pins_daily_metrics scans`);
+      assert.match(q.slice(sharedIdx, basePinsIdx), /WHERE br\.needs_shared_24h_esc/i, `${win}/${sort} shared_24h_vel must escalate strictly for shared/unconsolidated pins`);
       assert.match(prePagedSql, /NULL::bigint AS fast_gains_3d/i);
       assert.match(prePagedSql, /NULL::bigint AS fast_repins_3d/i);
       assert.match(q, expectedOrderRe);
       assert.equal(/_sql_paginated/i.test(q), false, 'Legacy _sql_paginated SQL column must be removed');
     }
+
+    // Warm-summary skipSummary=true on window=all omits shared_24h_vel completely (0 pre-paged pins_daily_metrics)
+    const warmAllSql = createMockSql(() => []);
+    await queryAggregatedFolderPins(warmAllSql, 42, 2, {
+      queryOpts: makeQueryOpts({ window: 'all', sort: 'velocity_desc' }),
+      skipSummary: true
+    });
+    const wq = warmAllSql.calls[0].sql;
+    assert.equal(wq.includes('shared_24h_vel'), false);
+    assert.equal(/pins_daily_metrics/i.test(wq.slice(0, wq.indexOf('paged_pins AS MATERIALIZED'))), false);
   });
 
   it('emits 30-day ws_anchor_date-gated pin_3d_metrics CTE on window=3d (single UMP join, full parity, 3d ORDER BY & campaign_summary 3d totals)', async () => {

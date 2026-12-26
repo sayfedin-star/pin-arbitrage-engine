@@ -64,7 +64,33 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
   const isRepinUnhydratedBaselineFrag = makeRawSqlFragment(tx, repinUnhydratedBaselineExpr);
   return tx`
       raw_batch AS (
-        SELECT * FROM jsonb_to_recordset(${jsonbParam(tx, safeRows)}) AS u(
+        SELECT
+          u.pin_id, u.creator_username, u.pinner_username, u.origin_creator_username,
+          u.board_id, u.board_name, u.board_slug, u.board_url, u.board_order_modified_at,
+          u.title, u.title_tier, u.domain, u.clean_domain, u.destination_url, u.is_linkless,
+          u.image_url, u.description, u.alt_text, u.dominant_color,
+          u.visual_annotations, u.created_at_pinterest,
+          CASE
+            WHEN u.save_count IS NULL OR u.save_count < 0 THEN NULL::bigint
+            WHEN u.save_count = 0 AND COALESCE(u.is_hydrated, FALSE) = FALSE THEN NULL::bigint
+            ELSE u.save_count
+          END AS save_count,
+          u.repin_count, u.has_explicit_repins,
+          u.comment_count, u.share_count, u.reaction_count,
+          CASE
+            WHEN u.save_count IS NULL OR u.save_count < 0 THEN FALSE
+            WHEN u.save_count = 0 THEN COALESCE(u.is_hydrated, FALSE)
+            ELSE TRUE
+          END AS is_hydrated,
+          u.daily_save_velocity, u.daily_repin_velocity,
+          u.delta_saves_24h, u.delta_repins_24h, u.gains_7d,
+          u.is_product, u.is_video, u.is_carousel, u.has_ai_disclosure, u.is_repin,
+          u.has_explicit_repin_flag,
+          u.creation_method, u.upload_provenance, u.image_signature, u.seo_noindex_reason,
+          u.canonical_pin_id, u.root_pin_id, u.root_age_verified,
+          u.first_discovered_pillar, u.was_live_scraped, u.is_cached_carryover,
+          u.pin_status, u.deleted_at, u.metadata
+        FROM jsonb_to_recordset(${jsonbParam(tx, safeRows)}) AS u(
           pin_id text, creator_username text, pinner_username text, origin_creator_username text,
           board_id text, board_name text, board_slug text, board_url text, board_order_modified_at text,
           title text, title_tier int, domain text, clean_domain text, destination_url text, is_linkless boolean,
@@ -126,7 +152,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
           prev.repin_count AS prev_save_row_repin_count,
           prev.is_hydrated AS prev_is_hydrated,
           (ump_prev.pin_id IS NOT NULL) AS has_existing_ump,
-          ump_prev.is_hydrated AS prev_ump_is_hydrated,
+          (COALESCE(ump_prev.is_hydrated, FALSE) AND ump_prev.save_count IS NOT NULL) AS prev_ump_is_hydrated,
           (rb.save_count = 0 AND COALESCE(prev_raw.save_count, prev_s.save_count, ump_prev.save_count, 0) >= 5) AS is_zero_save_drop_anomaly,
           prev.recorded_date AS prev_recorded_date,
           prev_r.repin_count AS prev_repin_count,
@@ -205,7 +231,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
           CASE
             WHEN eb.is_confirmed_deleted = TRUE THEN FALSE
             WHEN eb.is_zero_save_drop_anomaly = TRUE THEN COALESCE(eb.prev_ump_is_hydrated, eb.is_hydrated, FALSE)
-            ELSE (eb.is_hydrated OR eb.save_count IS NOT NULL)
+            ELSE (COALESCE(eb.is_hydrated, FALSE) AND eb.save_count IS NOT NULL)
           END AS effective_is_hydrated,
           CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::bigint ELSE eb.gains_7d END AS effective_gains_7d,
           CASE
@@ -294,11 +320,13 @@ export function buildUpsertDailyMetricsCteSql(tx) {
           pin_id, recorded_date, is_hydrated, save_count, repin_count, comment_count, share_count, reaction_count,
           daily_save_velocity, daily_repin_velocity, updated_at
         )
-        SELECT cb.pin_id, cb.recorded_date, (cb.is_hydrated OR cb.save_count IS NOT NULL),
-          cb.save_count, cb.safe_repin_count, cb.comment_count, cb.share_count, cb.reaction_count,
+        SELECT cb.pin_id, cb.recorded_date, (COALESCE(cb.effective_is_hydrated, FALSE) AND cb.effective_save_count IS NOT NULL),
+          cb.effective_save_count, cb.safe_repin_count, cb.comment_count, cb.share_count, cb.reaction_count,
           cb.effective_save_velocity, cb.effective_repin_velocity, NOW()
         FROM computed_batch cb
         WHERE cb.save_count IS NOT NULL
+          AND cb.effective_save_count IS NOT NULL
+          AND cb.effective_is_hydrated = TRUE
           AND COALESCE(cb.is_confirmed_deleted, FALSE) = FALSE
           AND COALESCE(cb.is_zero_save_drop_anomaly, FALSE) = FALSE
           AND ${liveMasterPinPredicateSql(tx, 'cb', { hasVelocityColumn: false })}

@@ -152,13 +152,14 @@ function toWireTupleRow(p) {
   const tomb = Number(p.tombstoned_count || 0);
   const kwc = Number(p.kw_count || 0);
   const avSrc = p.anchor_volume_source || 'none';
+  const totalSaves = (p.avg_saves === null && !(Number(p.total_saves) > 0)) ? null : toNullableNumber(p.total_saves);
   return {
     key: p.key, tuple_size: Number(p.tuple_size || (Array.isArray(p.slugs) ? p.slugs.length : 2)),
     label: p.label, slugs: p.slugs, pin_count: Number(p.pin_count || 0), share_pct: Number(p.share_pct || 0),
     ...(tomb > 0 ? { tombstoned_count: tomb } : {}),
     ...(p.daily_save_velocity != null ? { daily_save_velocity: p.daily_save_velocity } : {}),
     ...(p.velocity_avg != null ? { velocity_avg: p.velocity_avg } : {}),
-    total_saves: Number(p.total_saves || 0), ...(p.avg_saves != null ? { avg_saves: p.avg_saves } : {}),
+    total_saves: totalSaves, ...(p.avg_saves != null ? { avg_saves: p.avg_saves } : {}),
     domain_count: Number(p.domain_count || 0), ...(kwc > 0 ? { kw_count: kwc } : {}), lift: Number(p.lift || 0),
     ...(p.anchor_volume != null ? { anchor_volume: p.anchor_volume } : {}),
     ...(avSrc !== 'none' ? { anchor_volume_source: avSrc } : {}),
@@ -213,11 +214,11 @@ function paginateRows(rows, { tree = '', q = '', sort = 'velocity', page = 1, li
     if (sortKind === 'tuple') {
       if (effSort === 'pins' || effSort === 'pin_count') sorted.sort((a, b) => (b.pin_count - a.pin_count) || cmpVel(a, b) || (b.lift - a.lift));
       else if (effSort === 'lift') sorted.sort((a, b) => (b.lift - a.lift) || cmpVel(a, b) || (b.pin_count - a.pin_count));
-      else if (effSort === 'saves') sorted.sort((a, b) => (b.total_saves - a.total_saves) || ((b.avg_saves ?? -1) - (a.avg_saves ?? -1)));
+      else if (effSort === 'saves') sorted.sort((a, b) => ((b.total_saves ?? -1) - (a.total_saves ?? -1)) || ((b.avg_saves ?? -1) - (a.avg_saves ?? -1)));
       else if (effSort === 'volume' || effSort === 'anchor_volume') sorted.sort((a, b) => ((b.anchor_volume ?? -1) - (a.anchor_volume ?? -1)) || cmpVel(a, b));
       else if (effSort === 'domains') sorted.sort((a, b) => (b.domain_count - a.domain_count) || cmpVel(a, b));
       else if (effSort === 'keywords' || effSort === 'kw_count') sorted.sort((a, b) => ((b.kw_count || 0) - (a.kw_count || 0)) || cmpVel(a, b));
-      else sorted.sort((a, b) => cmpVel(a, b) || (b.pin_count - a.pin_count) || (b.lift - a.lift) || (b.total_saves - a.total_saves));
+      else sorted.sort((a, b) => cmpVel(a, b) || (b.pin_count - a.pin_count) || (b.lift - a.lift) || ((b.total_saves ?? -1) - (a.total_saves ?? -1)));
     } else {
       if (effSort === 'volume') sorted.sort((a, b) => ((b.search_volume ?? -1) - (a.search_volume ?? -1)) || cmpVel(a, b));
       else if (effSort === 'pins' || effSort === 'pin_count') sorted.sort((a, b) => (b.pin_count - a.pin_count) || cmpVel(a, b));

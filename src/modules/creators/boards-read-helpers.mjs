@@ -98,12 +98,20 @@ export function aggregateAndFormatBoards({
   const boardRollupByBoardId = new Map();
   for (const r of (Array.isArray(boardDynamicRows) ? boardDynamicRows : [])) {
     if (r?.board_id) {
+      const indexedCnt = Number(r.indexed_pin_count || 0);
+      const dynSaves = toNullableMetric(r.dynamic_total_saves);
+      const dynRepins = toNullableMetric(r.dynamic_total_repins);
+      const saveHydratedCnt = r.save_hydrated_count !== undefined
+        ? Number(r.save_hydrated_count || 0)
+        : (dynSaves !== null ? indexedCnt : 0);
       boardRollupByBoardId.set(String(r.board_id), {
-        indexed_pin_count: Number(r.indexed_pin_count || 0),
-        dynamic_total_saves: r.dynamic_total_saves != null ? Number(r.dynamic_total_saves) : null,
-        dynamic_total_repins: r.dynamic_total_repins != null ? Number(r.dynamic_total_repins) : null,
+        indexed_pin_count: indexedCnt,
+        dynamic_total_saves: saveHydratedCnt > 0 ? dynSaves : null,
+        dynamic_total_repins: dynRepins,
+        save_hydrated_count: saveHydratedCnt,
         repin_hydrated_count: Number(r.repin_hydrated_count || 0),
-        gain_24h: 0
+        velocity_pin_count: 0,
+        gain_24h: null
       });
     }
   }
@@ -111,21 +119,40 @@ export function aggregateAndFormatBoards({
     if (!r?.board_id) continue;
     const key = String(r.board_id);
     const prev = boardRollupByBoardId.get(key);
+    const rawG24 = toNullableMetric(r.gain_24h);
+    const velPinCnt = r.velocity_pin_count !== undefined
+      ? Number(r.velocity_pin_count || 0)
+      : (rawG24 !== null ? 1 : 0);
+    const parsedGain24h = (velPinCnt > 0 && rawG24 !== null) ? Math.round(rawG24) : null;
+    const fallbackIndexed = Number(r.indexed_pin_count || 0);
+    const fallbackSaves = toNullableMetric(r.dynamic_total_saves);
+    const fallbackSaveHyd = r.save_hydrated_count !== undefined
+      ? Number(r.save_hydrated_count || 0)
+      : (fallbackSaves !== null ? fallbackIndexed : 0);
     boardRollupByBoardId.set(key, {
-      indexed_pin_count: prev ? prev.indexed_pin_count : Number(r.indexed_pin_count || 0),
-      dynamic_total_saves: prev ? prev.dynamic_total_saves : (r.dynamic_total_saves != null ? Number(r.dynamic_total_saves) : null),
-      dynamic_total_repins: prev ? prev.dynamic_total_repins : (r.dynamic_total_repins != null ? Number(r.dynamic_total_repins) : null),
+      indexed_pin_count: prev ? prev.indexed_pin_count : fallbackIndexed,
+      dynamic_total_saves: prev ? prev.dynamic_total_saves : (fallbackSaveHyd > 0 ? fallbackSaves : null),
+      dynamic_total_repins: prev ? prev.dynamic_total_repins : toNullableMetric(r.dynamic_total_repins),
+      save_hydrated_count: prev ? prev.save_hydrated_count : fallbackSaveHyd,
       repin_hydrated_count: prev ? prev.repin_hydrated_count : Number(r.repin_hydrated_count || 0),
-      gain_24h: Math.round(Number(r.gain_24h || 0))
+      velocity_pin_count: velPinCnt,
+      gain_24h: parsedGain24h
     });
   }
   const wsBoardRollupByBoardId = new Map();
   for (const r of (Array.isArray(wsMetricsBoardRows) ? wsMetricsBoardRows : [])) {
     if (r?.board_id && Number(r.indexed_pin_count || 0) > 0) {
+      const wsIndexed = Number(r.indexed_pin_count || 0);
+      const wsSaves = toNullableMetric(r.ws_total_saves);
+      const wsRepins = toNullableMetric(r.ws_total_repins);
+      const wsSaveHyd = r.save_hydrated_count !== undefined
+        ? Number(r.save_hydrated_count || 0)
+        : (wsSaves !== null ? wsIndexed : 0);
       wsBoardRollupByBoardId.set(String(r.board_id), {
-        indexed_pin_count: Number(r.indexed_pin_count || 0),
-        ws_total_saves: Number(r.ws_total_saves || 0),
-        ws_total_repins: Number(r.ws_total_repins || 0),
+        indexed_pin_count: wsIndexed,
+        ws_total_saves: wsSaveHyd > 0 ? wsSaves : null,
+        ws_total_repins: wsRepins,
+        save_hydrated_count: wsSaveHyd,
         repin_hydrated_count: Number(r.repin_hydrated_count || 0)
       });
     }
@@ -140,6 +167,10 @@ export function aggregateAndFormatBoards({
       const norm = decodedName.toLowerCase();
       if (norm && !existingNames.has(norm)) {
         existingNames.add(norm);
+        const rawG24 = toNullableMetric(b.gain_24h);
+        const rawVelCnt = b.velocity_pin_count !== undefined
+          ? Number(b.velocity_pin_count || 0)
+          : (rawG24 !== null ? 1 : 0);
         boards.push({
           id: boards.length + 1,
           competitor_id: numericId,
@@ -149,16 +180,17 @@ export function aggregateAndFormatBoards({
           pin_count: Number(b.pin_count || 0),
           follower_count: Number(b.follower_count || 0),
           section_count: 0,
-          total_saves: Number(b.total_saves || 0),
-          total_repins: Number(b.total_repins || 0),
+          total_saves: toNullableMetric(b.total_saves),
+          total_repins: toNullableMetric(b.total_repins),
           saves_gain_last_sweep: 0,
           repins_gain_last_sweep: 0,
           pins_gain_last_sweep: 0,
-          gain_24h: Math.round(Number(b.gain_24h || 0)),
+          gain_24h: (rawVelCnt > 0 && rawG24 !== null) ? Math.round(rawG24) : null,
           last_pinned_at: b.last_pinned_at || null,
           board_created_at: b.board_created_at || null,
           created_at: b.board_created_at || null,
           last_swept_at: null,
+          _from_raw_rollup: true,
           metadata: {}
         });
       }
@@ -188,24 +220,33 @@ export function aggregateAndFormatBoards({
     const extBoardId = toSafePrimitiveString(b.board_id);
     const dynamicRollup = boardRollupByBoardId.get(extBoardId) || null;
     const wsRollup = wsBoardRollupByBoardId.get(extBoardId) || null;
-    const rawGain24h = b.gain_24h !== undefined ? Math.round(Number(b.gain_24h || 0)) : (dynamicRollup?.gain_24h ?? 0);
+    const parsedBoardGain = toNullableMetric(b.gain_24h);
+    const rawGain24h = b.gain_24h !== undefined
+      ? (parsedBoardGain !== null ? Math.round(parsedBoardGain) : null)
+      : (dynamicRollup?.gain_24h ?? null);
     const exposeSwept = effectiveFullSweep === true;
     const rawTotalSaves = toNullableMetric(b.total_saves);
     const rawTotalRepins = toNullableMetric(b.total_repins);
     const dynamicIndexed = dynamicRollup?.indexed_pin_count || 0;
-    const hasBoardSweepData = exposeSwept && Boolean(b.last_swept_at || dynamicIndexed > 0 || (rawTotalSaves !== null && rawTotalSaves > 0) || (rawRepinsPositive(rawTotalRepins)));
+    const isRawRollup = b._from_raw_rollup === true;
+    const hasBoardSweepData = exposeSwept && Boolean(b.last_swept_at || dynamicIndexed > 0 || isRawRollup || (rawTotalSaves !== null && rawTotalSaves > 0) || (rawRepinsPositive(rawTotalRepins)));
 
     let effectiveSaves = null;
     let effectiveRepins = null;
     if (hasBoardSweepData) {
-      effectiveSaves = dynamicIndexed > 0 && dynamicRollup?.dynamic_total_saves !== null
-        ? Math.max(dynamicRollup.dynamic_total_saves, rawTotalSaves ?? 0)
-        : rawTotalSaves;
-      effectiveRepins = (dynamicRollup?.repin_hydrated_count || 0) > 0 && dynamicRollup?.dynamic_total_repins !== null
-        ? Math.max(dynamicRollup.dynamic_total_repins, rawTotalRepins ?? 0)
-        : rawTotalRepins;
+      if (dynamicIndexed > 0) {
+        effectiveSaves = (dynamicRollup?.save_hydrated_count || 0) > 0 && dynamicRollup?.dynamic_total_saves !== null
+          ? Math.max(dynamicRollup.dynamic_total_saves, rawTotalSaves ?? 0)
+          : (rawTotalSaves !== null && rawTotalSaves > 0 ? rawTotalSaves : null);
+        effectiveRepins = (dynamicRollup?.repin_hydrated_count || 0) > 0 && dynamicRollup?.dynamic_total_repins !== null
+          ? Math.max(dynamicRollup.dynamic_total_repins, rawTotalRepins ?? 0)
+          : (rawTotalRepins !== null && rawTotalRepins > 0 ? rawTotalRepins : null);
+      } else {
+        effectiveSaves = rawTotalSaves;
+        effectiveRepins = rawTotalRepins;
+      }
     } else if (!exposeSwept && wsRollup && wsRollup.indexed_pin_count > 0) {
-      effectiveSaves = wsRollup.ws_total_saves;
+      effectiveSaves = wsRollup.save_hydrated_count > 0 ? wsRollup.ws_total_saves : null;
       effectiveRepins = wsRollup.repin_hydrated_count > 0 ? wsRollup.ws_total_repins : null;
     }
 

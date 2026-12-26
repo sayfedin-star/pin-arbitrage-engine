@@ -125,6 +125,7 @@ async function stampHydrationAttemptedUtcTx(tx, batchSlice) {
         updated_at = NOW()
     FROM jsonb_to_recordset(${jsonbParam(tx, rows)}) AS u(pin_id text, attempted_utc text)
     WHERE ump.pin_id = u.pin_id
+      AND (ump.save_count IS NULL OR ump.is_hydrated = FALSE)
       AND COALESCE(ump.metadata->>'hydration_attempted_utc', '') IS DISTINCT FROM u.attempted_utc
     RETURNING ump.pin_id;
   `;
@@ -267,7 +268,15 @@ async function flushSingleChunk(activeSql, batchEntries, {
           sp.is_hydrated = false;
         }
         const rawMeta = (sp.extra_meta && typeof sp.extra_meta === 'object') ? sp.extra_meta : (sp.metadata || {});
-        sp.metadata = sanitizePinMeta(buildRichPinMetadataPayload(sp, rawMeta));
+        const pendingAttemptUtc = String(sp.extra_meta?.hydration_attempted_utc ?? sp.metadata?.hydration_attempted_utc ?? '').trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(pendingAttemptUtc)) {
+          sp.extra_meta = (sp.extra_meta && typeof sp.extra_meta === 'object')
+            ? { ...sp.extra_meta, hydration_attempted_utc: pendingAttemptUtc }
+            : { hydration_attempted_utc: pendingAttemptUtc };
+        }
+        const cleanedMeta = sanitizePinMeta(buildRichPinMetadataPayload(sp, rawMeta));
+        delete cleanedMeta.hydration_attempted_utc;
+        sp.metadata = cleanedMeta;
       }
     }
 

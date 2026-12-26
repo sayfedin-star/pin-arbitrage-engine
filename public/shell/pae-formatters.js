@@ -19,11 +19,21 @@
 
   function isBlankInput(val) { return val === null || val === undefined || val === '' || (typeof val === 'string' && val.trim() === ''); }
   function isZeroBaselineInfinity(val) { return val === Infinity || (typeof val === 'string' && val.trim().toLowerCase() === 'infinity'); }
-  function parseNonNegInt(val) {
-    if (isBlankInput(val)) return null;
-    var n = Number(val);
-    return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+  function parseOptionalFiniteNumber(val) { if (isBlankInput(val) || typeof val === 'boolean') return null; var n = Number(val); return Number.isFinite(n) ? n : null; }
+  function parseOptionalTimestamp(val) {
+    if (isBlankInput(val) || typeof val === 'boolean') return null;
+    if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+    var ms = Date.parse(String(val)); return Number.isFinite(ms) ? ms : null;
   }
+  function compareNullable(a, b, dir) {
+    var na = parseOptionalFiniteNumber(a), nb = parseOptionalFiniteNumber(b);
+    if (na === null && nb === null) return 0;
+    if (na === null) return 1;
+    if (nb === null) return -1;
+    return (dir === 'asc' || dir === 1) ? (na - nb) : (nb - na);
+  }
+  function compareNullableDate(a, b, dir) { return compareNullable(parseOptionalTimestamp(a), parseOptionalTimestamp(b), dir); }
+  function parseNonNegInt(val) { var n = parseOptionalFiniteNumber(val); return n !== null && n >= 0 ? Math.round(n) : null; }
   function decodeTextSafe(raw) {
     if (raw === null || raw === undefined) return '';
     var s = String(raw);
@@ -125,6 +135,21 @@
   }
   function fmtNum(val, options) { return formatCeilingMetric(val, options || { compact: true }); }
   function formatNullableCount(val) { return formatNumber(val); }
+  function formatNullableMetric(val, suffix, options) {
+    var empty = (options && typeof options.empty === 'string') ? options.empty : EM_DASH;
+    var n = parseOptionalFiniteNumber(val);
+    if (n === null) return empty;
+    var formatted = (options && options.ceiling) ? formatCeilingMetric(n, options) : formatNumber(n, options);
+    return formatted === EM_DASH ? empty : ((options && options.prefix ? options.prefix : '') + formatted + (suffix || ''));
+  }
+  function formatNullableParts(parts, sep, emptyLabel) {
+    var out = [];
+    for (var i = 0; i < (parts ? parts.length : 0); i++) {
+      var item = parts[i], txt = !item ? '' : (typeof item === 'string' ? item : formatNullableMetric(item[0], item[1], item[2] ? Object.assign({ empty: '' }, item[2]) : { empty: '' }));
+      if (txt && txt !== EM_DASH) out.push(txt);
+    }
+    return out.length ? out.join(sep || ' \u00b7 ') : (typeof emptyLabel === 'string' ? emptyLabel : EM_DASH);
+  }
   function formatReach(val) { return fmtNum(val); }
   function formatCreatorMetric(val) { return formatCeilingMetric(val); }
   function formatKeywordSearchVolume(kwOrVal) {
@@ -235,30 +260,22 @@
       : (shouldRound ? formatNumber(absVal) : absVal.toLocaleString('en-US'));
     return (num > 0 ? '+' : '-') + formatted + suffix;
   }
-  function formatSignedGrowth(val, options) {
-    return formatSignedDelta(val, options && typeof options === 'object' ? Object.assign({ compact: true }, options) : { compact: true });
-  }
+  function formatSignedGrowth(val, options) { return formatSignedDelta(val, options && typeof options === 'object' ? Object.assign({ compact: true }, options) : { compact: true }); }
   function fmtSigned(val) { return formatSignedDelta(val, { compact: true }); }
   function formatDelta(val, suffix) { return formatSignedDelta(val, { suffix: typeof suffix === 'string' ? suffix : '' }); }
-
   function formatVelocity(vel, suffix) {
-    var sfx = suffix || '/d';
-    if (isBlankInput(vel) || typeof vel === 'boolean') return EM_DASH;
-    var num = Number(vel);
-    if (!Number.isFinite(num)) return EM_DASH;
-    var abs = Math.abs(num);
-    var isInt = Number.isInteger(num);
-    var disp = isInt ? Math.round(abs) : Number(abs.toFixed(1));
+    var sfx = suffix || '/d', num = parseOptionalFiniteNumber(vel);
+    if (num === null) return EM_DASH;
+    var abs = Math.abs(num), isInt = Number.isInteger(num), disp = isInt ? Math.round(abs) : Number(abs.toFixed(1));
     return disp === 0 ? ('0' + sfx) : ((num > 0 ? '+' : '-') + (isInt ? String(disp) : disp.toFixed(1)) + sfx);
   }
   function formatVelocityPill(val, options) {
-    var opts = options && typeof options === 'object' ? options : {};
-    var emptyLabel = typeof opts.emptyLabel === 'string' ? opts.emptyLabel : EM_DASH;
-    if (isBlankInput(val) || typeof val === 'boolean') return opts.isDay1Blocked ? (opts.day1Label || 'Day 1') : emptyLabel;
+    var opts = options && typeof options === 'object' ? options : {}, emptyLabel = typeof opts.emptyLabel === 'string' ? opts.emptyLabel : EM_DASH;
+    if (parseOptionalFiniteNumber(val) === null) return opts.isDay1Blocked ? (opts.day1Label || 'Day 1') : emptyLabel;
     return formatSignedDelta(val, { suffix: typeof opts.suffix === 'string' ? opts.suffix : '/d', compact: Boolean(opts.compact), emptyLabel: emptyLabel });
   }
   function formatVelocitySafe(val, pinOrOpts) {
-    if (isBlankInput(val) || typeof val === 'boolean') {
+    if (parseOptionalFiniteNumber(val) === null) {
       if (pinOrOpts && typeof pinOrOpts === 'object') {
         if (pinOrOpts.is_day1_blocked) return pinOrOpts.day1Label || 'Day 1';
         if (typeof pinOrOpts.emptyLabel === 'string') return pinOrOpts.emptyLabel;
@@ -267,16 +284,11 @@
     }
     return formatVelocity(val);
   }
-  function formatLive24hVelocity(val) {
-    return formatVelocity(val, '/d');
-  }
+  function formatLive24hVelocity(val) { return formatVelocity(val, '/d'); }
   function formatRelatedVelocity(val) {
-    if (isBlankInput(val) || typeof val === 'boolean') return EM_DASH;
-    var num = Number(val);
-    if (!Number.isFinite(num)) return EM_DASH;
-    var abs = Math.abs(num);
-    var isInt = Math.abs(abs - Math.round(abs)) < 0.05;
-    var rounded = isInt ? Math.round(abs) : Number(abs.toFixed(1));
+    var num = parseOptionalFiniteNumber(val);
+    if (num === null) return EM_DASH;
+    var abs = Math.abs(num), isInt = Math.abs(abs - Math.round(abs)) < 0.05, rounded = isInt ? Math.round(abs) : Number(abs.toFixed(1));
     if (rounded === 0) return '0/d';
     var fmt = isInt ? formatNumber(rounded) : rounded.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
     return (num > 0 ? '+' : '-') + fmt + '/d';
@@ -353,11 +365,13 @@
   function externalPinterestProfileUrl(handleOrObj) { var user = resolveCanonicalCreatorHandle(handleOrObj); return user ? ('https://www.pinterest.com/' + encodeURIComponent(user) + '/') : 'https://www.pinterest.com/'; }
 
   var formatterExports = {
+    parseOptionalFiniteNumber: parseOptionalFiniteNumber, parseOptionalTimestamp: parseOptionalTimestamp,
+    compareNullable: compareNullable, compareNullableDate: compareNullableDate,
     formatNumber: formatNumber, formatNumberSafe: formatNumberSafe, formatCompactNum: formatCompactNum, formatCeilingMetric: formatCeilingMetric,
     isAtMetricCap: isAtMetricCap, formatCeilingDelta: formatCeilingDelta, formatUrlPinAgeLabel: formatUrlPinAgeLabel,
     formatEnrollmentSourceBadge: formatEnrollmentSourceBadge, extractCleanDomain: extractCleanDomain,
-    fmtNum: fmtNum, formatNullableCount: formatNullableCount, formatReach: formatReach,
-    formatCreatorMetric: formatCreatorMetric, formatKeywordSearchVolume: formatKeywordSearchVolume,
+    fmtNum: fmtNum, formatNullableCount: formatNullableCount, formatNullableMetric: formatNullableMetric, formatNullableParts: formatNullableParts,
+    formatReach: formatReach, formatCreatorMetric: formatCreatorMetric, formatKeywordSearchVolume: formatKeywordSearchVolume,
     formatNon100Pct: formatNon100Pct, formatPinCreationMethod: formatPinCreationMethod,
     formatPinTaxVolume: formatPinTaxVolume, formatPinTaxBubbleVol: formatPinTaxBubbleVol, formatPinsPerUrl: formatPinsPerUrl,
     formatSignedPct: formatSignedPct, formatTrendDeltaPct: formatTrendDeltaPct, formatSignedGrowth: formatSignedGrowth,

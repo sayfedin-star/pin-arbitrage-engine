@@ -269,10 +269,13 @@ export async function handleQuickPeekPinTrack(
       const createdAt = toSafePgIsoTimestamp(livePin.created_at_pinterest)
         ?? toSafePgIsoTimestamp(livePin.created_at)
         ?? (storyPinId ? toSafePgIsoTimestamp(decodeStoryPinCreatedAt(storyPinId)) : null);
-      const saveCount = clampPgBigInt(livePin.save_count, { fallback: null, min: 0 });
-      const repinCount = clampPgBigInt(livePin.repin_count, { fallback: null, min: 0 });
+      const rawLiveSaves = livePin.save_count ?? livePin.saves;
+      const savesSuppressed = livePin.has_explicit_saves === false || (livePin.is_hydrated === false && Number(rawLiveSaves) === 0);
+      const saveCount = savesSuppressed ? null : clampPgBigInt(rawLiveSaves, { fallback: null, min: 0 });
+      const repinCount = livePin.has_explicit_repins === false ? null : clampPgBigInt(livePin.repin_count ?? livePin.repins, { fallback: null, min: 0 });
       const commentCount = clampPgInt4(livePin.comment_count, { fallback: null, min: 0 });
       const doneCount = clampPgBigInt(livePin.done_count, { fallback: null, min: 0 });
+      const isHydrated = saveCount !== null;
       const pinnerUser = normalizePinterestUsername(livePin.pinner?.username || livePin.creator_username) || creatorHandle;
       const nativeUser = normalizePinterestUsername(livePin.native_creator?.username) || null;
       const safeCreatorUser = clampPgVarchar(nativeUser || pinnerUser || creatorHandle, 128, { trim: true });
@@ -317,7 +320,7 @@ export async function handleQuickPeekPinTrack(
           ${saveCount}::bigint,
           ${repinCount}::bigint,
           ${commentCount}::int,
-          ${saveCount !== null || repinCount !== null},
+          ${isHydrated},
           ${jsonbParam(tx, metaObj)},
           NOW(),
           NOW()
@@ -333,8 +336,12 @@ export async function handleQuickPeekPinTrack(
           save_count = COALESCE(EXCLUDED.save_count, public.universal_master_pins.save_count),
           repin_count = COALESCE(EXCLUDED.repin_count, public.universal_master_pins.repin_count),
           comment_count = COALESCE(EXCLUDED.comment_count, public.universal_master_pins.comment_count),
-          is_hydrated = (public.universal_master_pins.is_hydrated OR EXCLUDED.is_hydrated),
-          metadata = COALESCE(public.universal_master_pins.metadata, '{}'::jsonb) || EXCLUDED.metadata,
+          is_hydrated = (
+            (COALESCE(public.universal_master_pins.is_hydrated, FALSE) AND public.universal_master_pins.save_count IS NOT NULL)
+            OR (COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL)
+          ),
+          metadata = (COALESCE(public.universal_master_pins.metadata, '{}'::jsonb) || EXCLUDED.metadata)
+            - CASE WHEN COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL THEN 'hydration_attempted_utc' ELSE '' END,
           last_scraped_at = NOW(),
           updated_at = NOW();
       `;
@@ -345,14 +352,17 @@ export async function handleQuickPeekPinTrack(
         ) VALUES (
           ${cleanPinId},
           (NOW() AT TIME ZONE 'UTC')::date,
-          ${saveCount !== null || repinCount !== null},
+          ${isHydrated},
           ${saveCount}::bigint,
           ${repinCount}::bigint,
           ${commentCount}::int,
           NOW()
         )
         ON CONFLICT (pin_id, recorded_date) DO UPDATE SET
-          is_hydrated = (public.pins_daily_metrics.is_hydrated OR EXCLUDED.is_hydrated),
+          is_hydrated = (
+            (COALESCE(public.pins_daily_metrics.is_hydrated, FALSE) AND public.pins_daily_metrics.save_count IS NOT NULL)
+            OR (COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL)
+          ),
           save_count = COALESCE(EXCLUDED.save_count, public.pins_daily_metrics.save_count),
           repin_count = COALESCE(EXCLUDED.repin_count, public.pins_daily_metrics.repin_count),
           comment_count = COALESCE(EXCLUDED.comment_count, public.pins_daily_metrics.comment_count),

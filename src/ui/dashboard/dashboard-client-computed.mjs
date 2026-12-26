@@ -95,22 +95,39 @@ export function getDashboardClientComputedMembers() {
 
 ${getDashboardClientTrajectoryMembers()},
 
+        _optFiniteNum(v) {
+          if (v === null || v === undefined || typeof v === 'boolean' || (typeof v === 'string' && v.trim() === '')) return null;
+          const n = Number(v);
+          return Number.isFinite(n) ? n : null;
+        },
+
+        _cmpDescNullsLast(va, vb) {
+          if (va === null && vb === null) return 0;
+          if (va === null) return 1;
+          if (vb === null) return -1;
+          return vb - va;
+        },
+
         get filteredAccountPins() {
           let list = this.activeCreatorAllPins || [];
-          const minAge = this.pinFilterMinAge !== '' ? Number(this.pinFilterMinAge) : null;
-          const maxAge = this.pinFilterMaxAge !== '' ? Number(this.pinFilterMaxAge) : null;
-          const rawMinSaves = this.pinFilterMinSaves !== '' ? this.pinFilterMinSaves : (this.creatorAllPinMinSaves > 0 ? this.creatorAllPinMinSaves : '');
-          const minSaves = rawMinSaves !== '' ? Number(rawMinSaves) : null;
-          const minRepins = this.pinFilterMinRepins !== '' ? Number(this.pinFilterMinRepins) : null;
-          const minVel = this.pinFilterMinVelocity !== '' ? Number(this.pinFilterMinVelocity) : null;
+          const minAge = this._optFiniteNum(this.pinFilterMinAge);
+          const maxAge = this._optFiniteNum(this.pinFilterMaxAge);
+          const rawMinSaves = this._optFiniteNum(this.pinFilterMinSaves) !== null ? this.pinFilterMinSaves : (this.creatorAllPinMinSaves > 0 ? this.creatorAllPinMinSaves : '');
+          const minSaves = this._optFiniteNum(rawMinSaves);
+          const minRepins = this._optFiniteNum(this.pinFilterMinRepins);
+          const minVel = this._optFiniteNum(this.pinFilterMinVelocity);
           const linkState = this.pinFilterLinkState || 'all';
 
           return list.filter(p => {
-            if (minAge !== null && Number.isFinite(minAge) && (p.age_days == null || Number(p.age_days) < minAge)) return false;
-            if (maxAge !== null && Number.isFinite(maxAge) && (p.age_days == null || Number(p.age_days) > maxAge)) return false;
-            if (minSaves !== null && Number.isFinite(minSaves) && Number(p.saves ?? p.save_count ?? 0) < minSaves) return false;
-            if (minRepins !== null && Number.isFinite(minRepins) && Number(p.repins ?? p.repin_count ?? 0) < minRepins) return false;
-            if (minVel !== null && Number.isFinite(minVel) && Number(p.delta_saves_24h ?? p.velocity ?? 0) < minVel) return false;
+            const age = this._optFiniteNum(p.age_days);
+            if (minAge !== null && (age === null || age < minAge)) return false;
+            if (maxAge !== null && (age === null || age > maxAge)) return false;
+            const saves = this._optFiniteNum(p.saves ?? p.save_count);
+            if (minSaves !== null && (saves === null || saves < minSaves)) return false;
+            const repins = this._optFiniteNum(p.repins ?? p.repin_count);
+            if (minRepins !== null && (repins === null || repins < minRepins)) return false;
+            const vel = this._optFiniteNum(p.delta_saves_24h ?? p.velocity);
+            if (minVel !== null && (vel === null || vel < minVel)) return false;
             const hasLink = Boolean(p.destination_url && !p.is_linkless);
             if (linkState === 'linked' && !hasLink) return false;
             if (linkState === 'linkless' && hasLink) return false;
@@ -158,13 +175,17 @@ ${getDashboardClientTrajectoryMembers()},
             );
           }
           if (this.boardPinsSort === 'repins_desc') {
-            list = [...list].sort((a, b) => (Number(b.repins ?? b.repin_count) || 0) - (Number(a.repins ?? a.repin_count) || 0));
+            list = [...list].sort((a, b) => this._cmpDescNullsLast(this._optFiniteNum(a.repins ?? a.repin_count), this._optFiniteNum(b.repins ?? b.repin_count)));
           } else if (this.boardPinsSort === 'velocity') {
-            list = [...list].sort((a, b) => (Number(b.delta_saves_24h ?? b.velocity) || 0) - (Number(a.delta_saves_24h ?? a.velocity) || 0));
+            list = [...list].sort((a, b) => this._cmpDescNullsLast(this._optFiniteNum(a.delta_saves_24h ?? a.velocity), this._optFiniteNum(b.delta_saves_24h ?? b.velocity)));
           } else if (this.boardPinsSort === 'newest') {
-            list = [...list].sort((a, b) => new Date(b.created_at_pinterest || 0) - new Date(a.created_at_pinterest || 0));
+            list = [...list].sort((a, b) => {
+              const ta = a.created_at_pinterest ? Date.parse(a.created_at_pinterest) : NaN;
+              const tb = b.created_at_pinterest ? Date.parse(b.created_at_pinterest) : NaN;
+              return this._cmpDescNullsLast(Number.isFinite(ta) ? ta : null, Number.isFinite(tb) ? tb : null);
+            });
           } else {
-            list = [...list].sort((a, b) => (Number(b.saves ?? b.save_count) || 0) - (Number(a.saves ?? a.save_count) || 0));
+            list = [...list].sort((a, b) => this._cmpDescNullsLast(this._optFiniteNum(a.saves ?? a.save_count), this._optFiniteNum(b.saves ?? b.save_count)));
           }
           return list;
         },
@@ -210,6 +231,12 @@ ${getDashboardClientTrajectoryMembers()},
           }
           const pins = this.boardPins || [];
           if (pins.length === 0) return null;
-          return pins.reduce((acc, p) => acc + (Number(p.saves ?? p.save_count) || 0), 0);
+          let sum = 0;
+          let hasMeasured = false;
+          for (const p of pins) {
+            const s = this._optFiniteNum(p.saves ?? p.save_count);
+            if (s !== null) { sum += s; hasMeasured = true; }
+          }
+          return hasMeasured ? sum : null;
         }`;
 }

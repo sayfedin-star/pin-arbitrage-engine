@@ -9,12 +9,42 @@ import { TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../lib/sql-guards.mj
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
 import { creatorNotPersonalStatusSql, creatorNotRemoved404StatusSql } from '../workspaces/entity-status-sql.mjs';
+import {
+  buildWorkspaceGains7dLateralSql,
+  buildWorkspaceGains7dSelectSql
+} from '../workspaces/workspace-gains-lateral-sql.mjs';
 import { sqlFrag, fragSqlAdapter } from '../../lib/sql-fragments.mjs';
 
 const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
 const WCTP_WATCHLIST_GUARD_FRAG = sqlFrag([TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias: 'wctp', cpAlias: 'cp' })]);
 
-export function buildDossierUmpColumnsSql(activeSurfaceExpr) {
+export function buildDomainWorkspaceGains7dLateralFrag({
+  pinIdExpr = 'ump.pin_id',
+  umpAlias = 'ump',
+  anchorDateCol = 'resolved_anchor.anchor_date',
+  isDeletedExpr = 'ws_vel.is_tombstoned',
+  lateralAlias = 'ws_span'
+} = {}) {
+  return buildWorkspaceGains7dLateralSql(fragSqlAdapter, {
+    pinIdExpr,
+    umpAlias,
+    anchorDateCol,
+    isDeletedExpr,
+    lateralAlias
+  });
+}
+
+export function buildDossierUmpColumnsSql(
+  activeSurfaceExpr,
+  { anchorDateCol = 'resolved_anchor.anchor_date', lateralAlias = 'ws_span' } = {}
+) {
+  const gains7dSelectFrag = buildWorkspaceGains7dSelectSql(fragSqlAdapter, {
+    umpAlias: 'ump',
+    anchorDateCol,
+    isDeletedExpr: 'ws_vel.is_tombstoned',
+    lateralAlias,
+    outputAlias: 'gains_7d'
+  });
   return sqlFrag`
     ump.title,
     ump.description,
@@ -34,7 +64,7 @@ export function buildDossierUmpColumnsSql(activeSurfaceExpr) {
     CASE WHEN ws_vel.daily_repin_velocity IS NOT NULL THEN ws_vel.daily_repin_velocity::numeric ELSE NULL::numeric END AS repin_velocity,
     CASE WHEN ws_vel.delta_saves_24h IS NOT NULL THEN ws_vel.delta_saves_24h::bigint ELSE NULL::bigint END AS delta_saves_24h,
     CASE WHEN ws_vel.delta_repins_24h IS NOT NULL THEN ws_vel.delta_repins_24h::bigint ELSE NULL::bigint END AS delta_repins_24h,
-    ump.gains_7d::bigint AS gains_7d,
+    ${gains7dSelectFrag},
     ump.dominant_color,
     COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations,
     ump.created_at_pinterest,

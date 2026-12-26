@@ -128,9 +128,10 @@ function formatCreatorPinsListPayload({
       const rawCreatedDate = r.created_at_pinterest || r.first_seen_at || null;
       const parsedMs = rawCreatedDate ? Date.parse(String(rawCreatedDate)) : NaN;
       const ageDays = Number.isFinite(parsedMs) ? Math.max(1, Math.round((now - parsedMs) / 86_400_000)) : null;
-      const repinsVal = (r.repin_count !== null && r.repin_count !== undefined && r.repin_count !== '' && Number.isFinite(Number(r.repin_count)))
-        ? Number(r.repin_count)
-        : null;
+      const savesVal = toNullableNumber(r.save_count);
+      const repinsVal = toNullableNumber(r.repin_count);
+      const commentsVal = toNullableNumber(r.comment_count);
+      const sharesVal = toNullableNumber(r.share_count);
       return {
         ...r,
         title: decodeHtmlEntities(r.title || ''),
@@ -144,13 +145,13 @@ function formatCreatorPinsListPayload({
         active_keyword_slug: r.active_keyword_slug || (r.active_keyword ? toCanonicalKeywordSlug(decodeHtmlEntities(r.active_keyword)) : null),
         attribution_source: r.attribution_source || 'official',
         curator_username: r.curator_username || cleanUsername || '',
-        saves: Number(r.save_count || 0),
-        save_count: toNullableNumber(r.save_count),
+        saves: savesVal,
+        save_count: savesVal,
         repins: repinsVal,
         repin_count: repinsVal,
-        comments: Number(r.comment_count || 0),
-        comment_count: toNullableNumber(r.comment_count),
-        share_count: Number(r.share_count || 0),
+        comments: commentsVal,
+        comment_count: commentsVal,
+        share_count: sharesVal,
         velocity: velocityVal,
         daily_save_velocity: velocityVal,
         daily_repin_velocity: toFixed1OrNull(r.daily_repin_velocity),

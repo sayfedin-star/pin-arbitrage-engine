@@ -13,6 +13,20 @@ export function getDomainsClientDossierFilterMembers() {
           return bv - av;
         },
 
+        compareNullableDesc(rawA, rawB) {
+          const parse = (v) => {
+            if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
+            const n = Number(v);
+            return Number.isFinite(n) ? n : null;
+          };
+          const a = parse(rawA);
+          const b = parse(rawB);
+          if (a === null && b === null) return 0;
+          if (a === null) return 1;
+          if (b === null) return -1;
+          return b - a;
+        },
+
         _sortByEdgeTime(list, sort, getTimeFn) {
           const mult = sort === 'age_asc' ? -1 : 1;
           return list.sort((a, b) => {
@@ -50,9 +64,9 @@ export function getDomainsClientDossierFilterMembers() {
           }
 
           const sort = this.dossierSort || 'saves';
-          if (sort === 'saves') list.sort((a, b) => (Number(b.saves) || 0) - (Number(a.saves) || 0));
-          else if (sort === 'velocity') list.sort((a, b) => this.compareVelocityDesc(a.velocity, b.velocity) || (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || (Number(b.saves) || 0) - (Number(a.saves) || 0));
-          else if (sort === 'gains_7d') list.sort((a, b) => (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || this.compareVelocityDesc(a.velocity, b.velocity));
+          if (sort === 'saves') list.sort((a, b) => this.compareNullableDesc(a.saves, b.saves));
+          else if (sort === 'velocity') list.sort((a, b) => this.compareVelocityDesc(a.velocity, b.velocity) || this.compareNullableDesc(a.gains_7d, b.gains_7d) || this.compareNullableDesc(a.saves, b.saves));
+          else if (sort === 'gains_7d') list.sort((a, b) => this.compareNullableDesc(a.gains_7d, b.gains_7d) || this.compareVelocityDesc(a.velocity, b.velocity));
           else if (sort === 'age_asc' || sort === 'age_desc') this._sortByEdgeTime(list, sort, (p) => { const t = p?.created_at_pinterest ? new Date(p.created_at_pinterest).getTime() : NaN; return isFinite(t) ? t : null; });
           else if (sort === 'multiplier') list.sort((a, b) => ((b.serp_appearances?.length) || 0) - ((a.serp_appearances?.length) || 0));
           else if (sort === 'rank') {
@@ -127,12 +141,21 @@ export function getDomainsClientDossierFilterMembers() {
             const measured = (art.pins || []).map(p => this.normalizeVelocityVal(p.velocity)).filter(v => v !== null);
             return measured.length > 0 ? measured.reduce((acc, v) => acc + v, 0) : null;
           };
-          const getArtG7 = (art) => (art.gains_7d != null ? Number(art.gains_7d) || 0 : (art.pins || []).reduce((acc, p) => acc + Number(p.gains_7d || 0), 0));
+          const parseNumOrNull = (v) => {
+            if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
+            const n = Number(v);
+            return Number.isFinite(n) ? n : null;
+          };
+          const getArtG7 = (art) => {
+            if (art.gains_7d !== undefined) return parseNumOrNull(art.gains_7d);
+            const measured = (art.pins || []).map(p => parseNumOrNull(p.gains_7d)).filter(v => v !== null);
+            return measured.length > 0 ? measured.reduce((acc, v) => acc + v, 0) : null;
+          };
 
           const sort = this.dossierSort || 'saves';
-          if (sort === 'saves') list.sort((a, b) => (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0));
-          else if (sort === 'velocity') list.sort((a, b) => this.compareVelocityDesc(getArtVel(a), getArtVel(b)) || getArtG7(b) - getArtG7(a) || (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0));
-          else if (sort === 'gains_7d') list.sort((a, b) => getArtG7(b) - getArtG7(a) || this.compareVelocityDesc(getArtVel(a), getArtVel(b)));
+          if (sort === 'saves') list.sort((a, b) => this.compareNullableDesc(a.total_saves, b.total_saves));
+          else if (sort === 'velocity') list.sort((a, b) => this.compareVelocityDesc(getArtVel(a), getArtVel(b)) || this.compareNullableDesc(getArtG7(a), getArtG7(b)) || this.compareNullableDesc(a.total_saves, b.total_saves));
+          else if (sort === 'gains_7d') list.sort((a, b) => this.compareNullableDesc(getArtG7(a), getArtG7(b)) || this.compareVelocityDesc(getArtVel(a), getArtVel(b)));
           else if (sort === 'multiplier') list.sort((a, b) => (Number(b.pins_count) || 0) - (Number(a.pins_count) || 0));
           else if (sort === 'rank') {
             const pRankKey = (p) => (Number(p.best_rank) || (Number(p.best_grace_rank) ? 500 + Number(p.best_grace_rank) : 999));
@@ -195,9 +218,9 @@ export function getDomainsClientDossierFilterMembers() {
           };
 
           const sort = this.dossierSort || 'saves';
-          if (sort === 'saves') list.sort((a, b) => (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0));
-          else if (sort === 'velocity') list.sort((a, b) => this.compareVelocityDesc(a.daily_velocity, b.daily_velocity) || (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0));
-          else if (sort === 'gains_7d') list.sort((a, b) => (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || this.compareVelocityDesc(a.daily_velocity, b.daily_velocity));
+          if (sort === 'saves') list.sort((a, b) => this.compareNullableDesc(a.total_saves, b.total_saves));
+          else if (sort === 'velocity') list.sort((a, b) => this.compareVelocityDesc(a.daily_velocity, b.daily_velocity) || this.compareNullableDesc(a.gains_7d, b.gains_7d) || this.compareNullableDesc(a.total_saves, b.total_saves));
+          else if (sort === 'gains_7d') list.sort((a, b) => this.compareNullableDesc(a.gains_7d, b.gains_7d) || this.compareVelocityDesc(a.daily_velocity, b.daily_velocity));
           else if (sort === 'multiplier') list.sort((a, b) => (Number(b.active_slots) || 0) - (Number(a.active_slots) || 0) || (Number(b.displaced_slots) || 0) - (Number(a.displaced_slots) || 0));
           else if (sort === 'rank') {
             const rankKey = (kw) => (kw.best_rank != null && Number(kw.best_rank) > 0) ? Number(kw.best_rank) : ((kw.best_grace_rank != null && Number(kw.best_grace_rank) > 0) ? 500 + Number(kw.best_grace_rank) : ((kw.best_vault_rank != null && Number(kw.best_vault_rank) > 0) ? 1000 + Number(kw.best_vault_rank) : 9999));

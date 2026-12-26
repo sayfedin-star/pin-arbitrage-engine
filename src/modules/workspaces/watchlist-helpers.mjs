@@ -122,7 +122,7 @@ export function computeCreatorActivityMeta(lastPinRaw, { source = null, nowMs = 
     };
   }
   const label = days >= 365
-    ? `${(days / 365.25).toFixed(1).replace(/\.0$/, '')}y ago`
+    ? `${(days / 365).toFixed(1).replace(/\.0$/, '')}y ago`
     : `${Math.max(3, Math.floor(days / 30))}mo ago`;
   return {
     last_pin_at: iso,

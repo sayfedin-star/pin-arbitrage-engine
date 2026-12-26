@@ -10,9 +10,11 @@ import {
   isMultiStageHydrationJump,
   isRepinHydrationJump
 } from '../../lib/math-hydration.mjs';
-
-const PINTEREST_CEILING_VALUE = 10000001;
-const DAILY_VELOCITY_CAP = 25000;
+import {
+  PINTEREST_METRIC_CEILING,
+  DAILY_VELOCITY_CAP,
+  ROLLING_GAINS_7D_MIN_SPAN_DAYS
+} from '../../lib/hydration-sql.mjs';
 
 export function diffUtcDaysStr(laterIso, earlierIso) {
   const t1 = Date.parse(`${laterIso}T00:00:00Z`);
@@ -70,9 +72,9 @@ export function compute24hSaveAndRepinVelocities({
     const cur = saveDaysDesc[0];
     const prev = saveDaysDesc[1];
     const elapsed = Math.max(1, diffUtcDaysStr(cur.snapshot_date, prev.snapshot_date));
-    const isCeil = cur.save_count >= PINTEREST_CEILING_VALUE
-      || prev.save_count >= PINTEREST_CEILING_VALUE
-      || (creativeSaves !== null && creativeSaves >= PINTEREST_CEILING_VALUE);
+    const isCeil = cur.save_count >= PINTEREST_METRIC_CEILING
+      || prev.save_count >= PINTEREST_METRIC_CEILING
+      || (creativeSaves !== null && creativeSaves >= PINTEREST_METRIC_CEILING);
     const isJump = isMultiStageHydrationJump(prev, cur, {
       prevIsHydrated: prev.is_hydrated,
       elapsedDays: elapsed,
@@ -96,9 +98,9 @@ export function compute24hSaveAndRepinVelocities({
     const cur = repinDaysDesc[0];
     const prev = repinDaysDesc[1];
     const elapsed = Math.max(1, diffUtcDaysStr(cur.snapshot_date, prev.snapshot_date));
-    const isCeil = cur.repin_count >= PINTEREST_CEILING_VALUE
-      || prev.repin_count >= PINTEREST_CEILING_VALUE
-      || (creativeRepins !== null && creativeRepins >= PINTEREST_CEILING_VALUE);
+    const isCeil = cur.repin_count >= PINTEREST_METRIC_CEILING
+      || prev.repin_count >= PINTEREST_METRIC_CEILING
+      || (creativeRepins !== null && creativeRepins >= PINTEREST_METRIC_CEILING);
     const repinJump = (prev.save_count === null || cur.save_count === null)
       ? isRepinHydrationJump(prev.repin_count, cur.repin_count, { prevIsHydrated: prev.is_hydrated })
       : isRepinHydrationJump(prev, cur, {
@@ -128,20 +130,31 @@ export function compute24hSaveAndRepinVelocities({
   };
 }
 
-export function computeSaveWindowGain(windowDays, {
+export function computeSaveWindowGain(windowDays = ROLLING_GAINS_7D_MIN_SPAN_DAYS, {
   isTombstoned,
   isDay1Baseline,
   saveDaysDesc,
   wsElapsedDays,
   creativeSaves,
-  pinCreatedAt
-}) {
-  if (isTombstoned || isDay1Baseline || saveDaysDesc.length < 2) return null;
-  if (wsElapsedDays !== null && wsElapsedDays < windowDays) return null;
+  pinCreatedAt,
+  referenceDate = null
+} = {}) {
+  const effectiveWindow = Math.max(ROLLING_GAINS_7D_MIN_SPAN_DAYS, Number(windowDays) || ROLLING_GAINS_7D_MIN_SPAN_DAYS);
+  if (isTombstoned || isDay1Baseline || !Array.isArray(saveDaysDesc) || saveDaysDesc.length < 2) return null;
+  if (wsElapsedDays !== null && wsElapsedDays !== undefined && wsElapsedDays < effectiveWindow) return null;
   const latest = saveDaysDesc[0];
+  if (referenceDate) {
+    const refStr = referenceDate instanceof Date
+      ? (!isNaN(referenceDate.getTime()) ? referenceDate.toISOString().slice(0, 10) : '')
+      : String(referenceDate).slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(refStr)) {
+      const maxStalenessDays = Math.ceil(effectiveWindow * 0.4);
+      if (diffUtcDaysStr(refStr, latest.snapshot_date) > maxStalenessDays) return null;
+    }
+  }
   let baseIdx = -1;
   for (let i = 1; i < saveDaysDesc.length; i++) {
-    if (diffUtcDaysStr(latest.snapshot_date, saveDaysDesc[i].snapshot_date) >= windowDays) {
+    if (diffUtcDaysStr(latest.snapshot_date, saveDaysDesc[i].snapshot_date) >= effectiveWindow) {
       baseIdx = i;
       break;
     }
@@ -149,16 +162,16 @@ export function computeSaveWindowGain(windowDays, {
   if (baseIdx < 0) return null;
   const base = saveDaysDesc[baseIdx];
   if (
-    (creativeSaves !== null && creativeSaves >= PINTEREST_CEILING_VALUE) ||
-    latest.save_count >= PINTEREST_CEILING_VALUE ||
-    base.save_count >= PINTEREST_CEILING_VALUE
+    (creativeSaves !== null && creativeSaves >= PINTEREST_METRIC_CEILING) ||
+    latest.save_count >= PINTEREST_METRIC_CEILING ||
+    base.save_count >= PINTEREST_METRIC_CEILING
   ) {
     return 0;
   }
   for (let k = baseIdx; k > 0; k--) {
     const stepPrev = saveDaysDesc[k];
     const stepCurr = saveDaysDesc[k - 1];
-    if (stepPrev.save_count >= PINTEREST_CEILING_VALUE || stepCurr.save_count >= PINTEREST_CEILING_VALUE) {
+    if (stepPrev.save_count >= PINTEREST_METRIC_CEILING || stepCurr.save_count >= PINTEREST_METRIC_CEILING) {
       return 0;
     }
     const stepElapsed = Math.max(1, diffUtcDaysStr(stepCurr.snapshot_date, stepPrev.snapshot_date));

@@ -190,7 +190,7 @@ describe('193.2 Pass 1 Safe Same-Day UTC Skip Predicate & Guard Parity (--force 
     assert.match(defaultPred, /ump\.created_at_pinterest\s+IS\s+NOT\s+NULL/i);
     assert.match(defaultPred, /COALESCE\(ump\.creation_method,\s*''\)\s*<>\s*'unhydrated_stub'/i);
     assert.match(defaultPred, /INTERVAL\s+'7 days'/i);
-    assert.match(defaultPred, /COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\)\s*=\s*to_char\(NOW\(\)\s+AT\s+TIME\s+ZONE\s+'UTC',\s*'YYYY-MM-DD'\)/i);
+    assert.match(defaultPred, /COALESCE\(ump\.metadata->>'hydration_attempted_utc',\s*''\)\s*>=\s*to_char\(NOW\(\)\s+AT\s+TIME\s+ZONE\s+'UTC',\s*'YYYY-MM-DD'\)/i);
     assert.match(defaultPred, /\(ump\.save_count\s+IS\s+NULL\s+OR\s+ump\.is_hydrated\s*=\s*FALSE\)/i);
 
     const disabledRetryPred = phase1bDuePinPredicateSql(sql, { alias: 'ump', emptyAnnotationRetryEnabled: false, emptyAnnotationRetryDays: 14 }).text;

@@ -212,10 +212,11 @@ describe('24. Stage 1 — P1-1.1b/c/d Discovery, Pre-Anchor Metrics & Orphan Rea
     await queryDomainSerpPins(domSql, { cleanDomain: 'blog.example', isOrganicVault: false, fId: null, kId: null, wid: 2, guardQueryTimeout: () => [] });
     await queryDomainMasterPins(domSql, { cleanDomain: 'blog.example', isOrganicVault: false, fId: null, kId: null, wid: 2, guardQueryTimeout: () => [] });
     for (const call of domSql.calls) {
-      for (const alias of ['velocity', 'repin_velocity', 'delta_saves_24h', 'delta_repins_24h']) {
+      for (const alias of ['velocity', 'repin_velocity', 'delta_saves_24h', 'delta_repins_24h', 'gains_7d']) {
         assert.match(call.sql, new RegExp(`END\\s+AS\\s+${alias}\\b`, 'i'), `Domain dossier must workspace-anchor ${alias}`);
       }
-      assert.match(call.sql, /ump\.gains_7d::bigint\s+AS\s+gains_7d\b/i, 'Domain dossier must project canonical gains_7d');
+      assert.match(call.sql, /\bws_span\.ws_gains_7d\b/i, 'Domain dossier must project workspace-isolated ws_span.ws_gains_7d');
+      assert.equal(/ump\.gains_7d::bigint\s+AS\s+gains_7d\b/i.test(call.sql), false, 'Domain dossier must NOT project raw global ump.gains_7d');
       for (const retiredGain of ['gains_5d', 'gains_10d', 'gains_15d']) {
         assert.equal(new RegExp(`\\b${retiredGain}\\b`, 'i').test(call.sql), false, `Domain dossier SQL must omit retired ${retiredGain}`);
       }

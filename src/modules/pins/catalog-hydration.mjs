@@ -11,7 +11,6 @@ import {
   stripPgNulAndLoneSurrogates,
   clampPgVarchar,
   clampPgInt4,
-  clampPgBigInt,
   toSafePgIsoTimestamp,
   isValidNumericPinId
 } from '../../domain/pg-payload-guards.mjs';
@@ -27,6 +26,10 @@ import { extractDomainOfficialUser, normalizeDomainOfficialUser } from '../../do
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { promoteUnresolvedGuestPinsBatch } from './batch-writer-joins.mjs';
 import {
+  extractIncomingMetricSignals,
+  resolveReactionCount
+} from './ingest-normalizer-metrics.mjs';
+import {
   tombstoneMasterPins
 } from './tombstone.mjs';
 
@@ -41,11 +44,8 @@ const toNonNegInt4 = (raw) => {
   const n = Number(raw);
   return Number.isFinite(n) && n >= 0 ? clampPgInt4(Math.round(n), { fallback: null, min: 0 }) : null;
 };
-const toNonNegBigInt = (raw) => {
-  if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') return null;
-  const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? clampPgBigInt(Math.round(n), { fallback: null, min: 0 }) : null;
-};
+const maxNullable = (a, b) => (a === null || a === undefined ? (b ?? null) : (b === null || b === undefined ? a : Math.max(a, b)));
+const isGenericMethod = (m) => !m || m === 'unhydrated_stub' || m === 'pinterest_platform';
 const safeHexColor = (raw, fb = '#888888') => {
   const s = clampPgVarchar(toSafePrimitiveString(raw), 32, { trim: true });
   return /^#[0-9a-f]{3,8}$/i.test(s) ? s : fb;
@@ -120,20 +120,13 @@ export function normalizePinResourceDetails(formatted) {
   const pinId = String(formatted.pin_id || formatted.id || '').trim();
   if (!isValidNumericPinId(pinId)) return null;
 
-  const repins = toNonNegBigInt(formatted.repin_count ?? formatted.repins);
-  const saves = toNonNegBigInt(formatted.save_count ?? formatted.saves);
+  const sig = extractIncomingMetricSignals(formatted, formatted.metadata);
+  const saves = sig.saveCount;
+  const repins = sig.repinCount;
   const reactions = (formatted.reactions && typeof formatted.reactions === 'object' && !Array.isArray(formatted.reactions))
     ? formatted.reactions
     : ((formatted.reaction_counts && typeof formatted.reaction_counts === 'object' && !Array.isArray(formatted.reaction_counts)) ? formatted.reaction_counts : {});
-  const explicitReaction = toNonNegInt4(formatted.reaction_count);
-  const reactionSum = Object.values(reactions).reduce((acc, v) => {
-    if (typeof v === 'boolean' || v === null || v === undefined || v === '') return acc;
-    const n = Number(v);
-    return acc + (Number.isFinite(n) && n > 0 ? Math.round(n) : 0);
-  }, 0);
-  const reactionCount = explicitReaction !== null
-    ? explicitReaction
-    : clampPgInt4(reactionSum, { fallback: 0, min: 0 });
+  const reactionCount = resolveReactionCount(formatted, { reactions });
 
   const titleInfo = extractAuthenticPinTitle(formatted, { allowSlugFallback: true, allowTagFallback: false, decodeEntities: true });
   const destinationUrl = sanitizeDestinationUrl(formatted.destination_url || formatted.link || '') || '';
@@ -175,7 +168,7 @@ export function normalizePinResourceDetails(formatted) {
     comment_count: toNonNegInt4(formatted.comment_count ?? formatted.comments),
     share_count: toNonNegInt4(formatted.share_count ?? formatted.shares),
     reactions, reaction_count: reactionCount,
-    is_hydrated: Boolean(saves !== null || repins !== null || annotations.length > 0 || createdIso)
+    is_hydrated: saves !== null
   };
 }
 
@@ -197,8 +190,7 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
     const rawTitle = stripPgNulAndLoneSurrogates(toSafePrimitiveString(r.title || '')).trim();
     const safeTitle = rawTitle && !isAiVisionCaptionTitle(rawTitle) && !PLACEHOLDER_PIN_TITLE_RE.test(rawTitle) ? clampPgVarchar(rawTitle, 240) : null;
     const anns = normalizeAnnotationsList(r.visual_annotations ?? r.annotations ?? r.tags);
-    const saves = toNonNegBigInt(r.save_count ?? r.saves);
-    const repins = toNonNegBigInt(r.repin_count ?? r.repins);
+    const sig = extractIncomingMetricSignals(r, r.metadata_patch || r.metadata);
     const createdIso = toSafePgIsoTimestamp(r.created_at_pinterest ?? r.pin_created_at);
     const rawMethod = toSafePrimitiveString(r.creation_method || '').trim();
     const creationMethod = rawMethod ? (normalizeCanonicalCreationMethod(rawMethod, { isHydrated: true }) || 'pinterest_platform') : 'pinterest_platform';
@@ -223,24 +215,46 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
       || cleanImageSig(extractImageSignature(r, imageUrl || r.image_url || ''))
       || prevRow?.image_signature
       || null;
+    const mergedSaves = maxNullable(prevRow?.save_count ?? null, sig.saveCount);
+    const mergedRepins = maxNullable(prevRow?.repin_count ?? null, sig.repinCount);
+    const mergedComments = maxNullable(prevRow?.comment_count ?? null, toNonNegInt4(r.comment_count ?? r.comments));
+    const mergedShares = maxNullable(prevRow?.share_count ?? null, toNonNegInt4(r.share_count ?? r.shares));
+    const mergedReactions = maxNullable(prevRow?.reaction_count ?? null, resolveReactionCount(r, mergedBasePatch));
+    const mergedDestUrl = prevRow?.destination_url || destUrl;
+    const mergedCleanDomain = prevRow?.clean_domain || cleanDomain;
+    const incColor = safeHexColor(r.dominant_color, null);
+    const mergedColor = (prevRow?.dominant_color && prevRow.dominant_color !== '#888888') ? prevRow.dominant_color : incColor;
+    const mergedMethod = !isGenericMethod(prevRow?.creation_method)
+      ? prevRow.creation_method
+      : (!isGenericMethod(creationMethod) ? creationMethod : (prevRow?.creation_method || creationMethod));
+    const mergedExplicitRepinFlag = Boolean(prevRow?.has_explicit_repin_flag || hasExplicitRepinFlag);
+    const mergedIsRepin = hasExplicitRepinFlag
+      ? Boolean(r.is_repin ?? r.isRepin)
+      : (prevRow?.has_explicit_repin_flag ? Boolean(prevRow.is_repin) : Boolean(prevRow?.is_repin || r.is_repin || r.isRepin));
     dedup.set(pid, {
-      pin_id: pid, title: safeTitle, description: cleanStr(r.description), visual_annotations: anns,
-      save_count: saves, repin_count: repins, comment_count: toNonNegInt4(r.comment_count),
-      share_count: toNonNegInt4(r.share_count), reaction_count: toNonNegInt4(r.reaction_count),
-      created_at_pinterest: createdIso, creation_method: creationMethod,
-      clean_domain: cleanDomain, destination_url: destUrl, is_linkless: !destUrl && !cleanDomain,
-      image_url: imageUrl,
-      dominant_color: safeHexColor(r.dominant_color, null),
-      creator_username: cleanStr(r.creator_username, 128), pinner_username: cleanStr(r.pinner_username, 128),
-      origin_creator_username: cleanStr(r.origin_creator_username, 128),
-      board_id: cleanStr(r.board_id, 64), board_name: cleanStr(r.board_name),
-      board_slug: cleanStr(r.board_slug, 256),
-      board_url: sanitizeHttpUrl(r.board_url || '', { allowRelative: true, pinterestBase: true }) || null,
+      pin_id: pid,
+      title: prevRow?.title || safeTitle,
+      description: prevRow?.description || cleanStr(r.description),
+      visual_annotations: (Array.isArray(prevRow?.visual_annotations) && prevRow.visual_annotations.length > 0) ? prevRow.visual_annotations : anns,
+      save_count: mergedSaves, repin_count: mergedRepins, comment_count: mergedComments,
+      share_count: mergedShares, reaction_count: mergedReactions,
+      created_at_pinterest: prevRow?.created_at_pinterest || createdIso,
+      creation_method: mergedMethod,
+      clean_domain: mergedCleanDomain, destination_url: mergedDestUrl, is_linkless: !mergedDestUrl && !mergedCleanDomain,
+      image_url: prevRow?.image_url || imageUrl, dominant_color: mergedColor,
+      creator_username: prevRow?.creator_username || cleanStr(r.creator_username, 128),
+      pinner_username: prevRow?.pinner_username || cleanStr(r.pinner_username, 128),
+      origin_creator_username: prevRow?.origin_creator_username || cleanStr(r.origin_creator_username, 128),
+      board_id: prevRow?.board_id || cleanStr(r.board_id, 64),
+      board_name: prevRow?.board_name || cleanStr(r.board_name),
+      board_slug: prevRow?.board_slug || cleanStr(r.board_slug, 256),
+      board_url: prevRow?.board_url || sanitizeHttpUrl(r.board_url || '', { allowRelative: true, pinterestBase: true }) || null,
       image_signature: resolvedSig,
-      is_video: Boolean(r.is_video), is_carousel: Boolean(r.is_carousel),
-      is_product: Boolean(r.is_product), is_repin: Boolean(r.is_repin),
-      has_explicit_repin_flag: hasExplicitRepinFlag,
-      is_hydrated: Boolean(r.is_hydrated || saves !== null || repins !== null || anns.length > 0 || createdIso),
+      is_video: Boolean(prevRow?.is_video || r.is_video),
+      is_carousel: Boolean(prevRow?.is_carousel || r.is_carousel),
+      is_product: Boolean(prevRow?.is_product || r.is_product),
+      is_repin: mergedIsRepin, has_explicit_repin_flag: mergedExplicitRepinFlag,
+      is_hydrated: mergedSaves !== null,
       metadata_patch: attrPatch
     });
   }
@@ -287,14 +301,14 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
         )
         SELECT
           pin_id, COALESCE(title, ''), COALESCE(description, ''), COALESCE(visual_annotations, '[]'::jsonb),
-          save_count, repin_count, COALESCE(comment_count, 0), COALESCE(share_count, 0), COALESCE(reaction_count, 0),
+          save_count, repin_count, comment_count, share_count, reaction_count,
           NULLIF(BTRIM(created_at_pinterest), '')::timestamptz, COALESCE(NULLIF(BTRIM(creation_method), ''), 'pinterest_platform'),
           clean_domain, clean_domain, destination_url, COALESCE(is_linkless, TRUE),
           COALESCE(image_url, ''), COALESCE(dominant_color, '#888888'),
           creator_username, pinner_username, origin_creator_username, board_id, board_name, board_url, image_signature,
           COALESCE(is_video, FALSE), COALESCE(is_carousel, FALSE), COALESCE(is_product, FALSE),
-          COALESCE(is_repin, FALSE), COALESCE(is_hydrated, FALSE), 'related', NOW(), NOW(), 'live',
-          (COALESCE(metadata_patch, '{}'::jsonb) - ${stripMetaFrag})
+          COALESCE(is_repin, FALSE), (COALESCE(is_hydrated, FALSE) AND save_count IS NOT NULL), 'related', NOW(), NOW(), 'live',
+          ((COALESCE(metadata_patch, '{}'::jsonb) - ${stripMetaFrag}) - CASE WHEN COALESCE(is_hydrated, FALSE) AND save_count IS NOT NULL THEN 'hydration_attempted_utc' ELSE '' END)
         FROM incoming
         ON CONFLICT (pin_id) DO UPDATE SET
           title = CASE WHEN NULLIF(BTRIM(EXCLUDED.title), '') IS NOT NULL AND (NULLIF(BTRIM(universal_master_pins.title), '') IS NULL OR universal_master_pins.title ~* ${AI_VISION_SQL_PREFILTER_RE} OR BTRIM(universal_master_pins.title) ~* ${PLACEHOLDER_PIN_TITLE_SQL_RE}) THEN EXCLUDED.title ELSE universal_master_pins.title END,
@@ -302,9 +316,9 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
           visual_annotations = CASE WHEN jsonb_array_length(COALESCE(universal_master_pins.visual_annotations, '[]'::jsonb)) = 0 AND jsonb_array_length(COALESCE(EXCLUDED.visual_annotations, '[]'::jsonb)) > 0 THEN EXCLUDED.visual_annotations ELSE universal_master_pins.visual_annotations END,
           save_count = COALESCE(universal_master_pins.save_count, EXCLUDED.save_count),
           repin_count = COALESCE(universal_master_pins.repin_count, EXCLUDED.repin_count),
-          comment_count = GREATEST(COALESCE(universal_master_pins.comment_count, 0), COALESCE(EXCLUDED.comment_count, 0)),
-          share_count = GREATEST(COALESCE(universal_master_pins.share_count, 0), COALESCE(EXCLUDED.share_count, 0)),
-          reaction_count = GREATEST(COALESCE(universal_master_pins.reaction_count, 0), COALESCE(EXCLUDED.reaction_count, 0)),
+          comment_count = GREATEST(universal_master_pins.comment_count, EXCLUDED.comment_count),
+          share_count = GREATEST(universal_master_pins.share_count, EXCLUDED.share_count),
+          reaction_count = GREATEST(universal_master_pins.reaction_count, EXCLUDED.reaction_count),
           created_at_pinterest = COALESCE(universal_master_pins.created_at_pinterest, EXCLUDED.created_at_pinterest),
           creation_method = CASE WHEN COALESCE(NULLIF(BTRIM(universal_master_pins.creation_method), ''), 'unhydrated_stub') IN ('unhydrated_stub', 'pinterest_platform') AND NULLIF(BTRIM(EXCLUDED.creation_method), '') IS NOT NULL AND EXCLUDED.creation_method NOT IN ('unhydrated_stub', 'pinterest_platform') THEN EXCLUDED.creation_method ELSE COALESCE(NULLIF(BTRIM(universal_master_pins.creation_method), ''), EXCLUDED.creation_method) END,
           domain = COALESCE(NULLIF(BTRIM(universal_master_pins.domain), ''), EXCLUDED.domain),
@@ -327,7 +341,10 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
             WHEN EXISTS (SELECT 1 FROM incoming inc WHERE inc.pin_id = EXCLUDED.pin_id AND inc.has_explicit_repin_flag IS TRUE) THEN COALESCE(EXCLUDED.is_repin, FALSE)
             ELSE COALESCE(universal_master_pins.is_repin, FALSE) OR COALESCE(EXCLUDED.is_repin, FALSE)
           END,
-          is_hydrated = COALESCE(universal_master_pins.is_hydrated, FALSE) OR COALESCE(EXCLUDED.is_hydrated, FALSE),
+          is_hydrated = (
+            (COALESCE(universal_master_pins.is_hydrated, FALSE) AND universal_master_pins.save_count IS NOT NULL)
+            OR (COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL)
+          ),
           metadata = (
             ((CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END) - ${stripMetaFrag})
             || ((CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END) - ${stripMetaFrag})
@@ -337,7 +354,11 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
                  THEN jsonb_build_object('annotations_with_links', universal_master_pins.metadata->'annotations_with_links')
                  ELSE '{}'::jsonb
                END
-          ),
+          ) - CASE
+                WHEN COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NOT NULL THEN 'hydration_attempted_utc'
+                WHEN COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL THEN 'hydration_attempted_utc'
+                ELSE ''
+              END,
           updated_at = NOW()
         WHERE ${liveMasterPinPredicateSql(tx, 'universal_master_pins', { hasVelocityColumn: false })}
           AND ((NULLIF(BTRIM(EXCLUDED.title), '') IS NOT NULL AND (NULLIF(BTRIM(universal_master_pins.title), '') IS NULL OR universal_master_pins.title ~* ${AI_VISION_SQL_PREFILTER_RE} OR BTRIM(universal_master_pins.title) ~* ${PLACEHOLDER_PIN_TITLE_SQL_RE}))
@@ -345,15 +366,30 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
            OR (jsonb_array_length(COALESCE(universal_master_pins.visual_annotations, '[]'::jsonb)) = 0 AND jsonb_array_length(COALESCE(EXCLUDED.visual_annotations, '[]'::jsonb)) > 0)
            OR (universal_master_pins.save_count IS NULL AND EXCLUDED.save_count IS NOT NULL)
            OR (universal_master_pins.repin_count IS NULL AND EXCLUDED.repin_count IS NOT NULL)
+           OR (EXCLUDED.comment_count IS NOT NULL AND (universal_master_pins.comment_count IS NULL OR EXCLUDED.comment_count > universal_master_pins.comment_count))
+           OR (EXCLUDED.share_count IS NOT NULL AND (universal_master_pins.share_count IS NULL OR EXCLUDED.share_count > universal_master_pins.share_count))
+           OR (EXCLUDED.reaction_count IS NOT NULL AND (universal_master_pins.reaction_count IS NULL OR EXCLUDED.reaction_count > universal_master_pins.reaction_count))
            OR (universal_master_pins.created_at_pinterest IS NULL AND EXCLUDED.created_at_pinterest IS NOT NULL)
            OR (NULLIF(BTRIM(universal_master_pins.clean_domain), '') IS NULL AND EXCLUDED.clean_domain IS NOT NULL)
            OR (NULLIF(BTRIM(universal_master_pins.destination_url), '') IS NULL AND EXCLUDED.destination_url IS NOT NULL)
            OR (NULLIF(BTRIM(universal_master_pins.image_url), '') IS NULL AND NULLIF(BTRIM(EXCLUDED.image_url), '') IS NOT NULL)
+           OR (COALESCE(NULLIF(BTRIM(universal_master_pins.dominant_color), ''), '#888888') = '#888888' AND COALESCE(NULLIF(BTRIM(EXCLUDED.dominant_color), ''), '#888888') <> '#888888')
            OR (NULLIF(BTRIM(universal_master_pins.image_signature), '') IS NULL AND NULLIF(BTRIM(EXCLUDED.image_signature), '') IS NOT NULL)
            OR (NULLIF(BTRIM(universal_master_pins.creator_username), '') IS NULL AND EXCLUDED.creator_username IS NOT NULL)
-           OR (COALESCE(NULLIF(BTRIM(universal_master_pins.creation_method), ''), 'unhydrated_stub') IN ('unhydrated_stub', 'pinterest_platform') AND NULLIF(BTRIM(EXCLUDED.creation_method), '') IS NOT NULL AND EXCLUDED.creation_method NOT IN ('unhydrated_stub', 'pinterest_platform'))
+           OR (NULLIF(BTRIM(universal_master_pins.pinner_username), '') IS NULL AND EXCLUDED.pinner_username IS NOT NULL)
+           OR (NULLIF(BTRIM(universal_master_pins.origin_creator_username), '') IS NULL AND EXCLUDED.origin_creator_username IS NOT NULL)
+           OR (NULLIF(BTRIM(universal_master_pins.board_id), '') IS NULL AND EXCLUDED.board_id IS NOT NULL)
+           OR (NULLIF(BTRIM(universal_master_pins.board_name), '') IS NULL AND EXCLUDED.board_name IS NOT NULL)
+           OR (NULLIF(BTRIM(universal_master_pins.board_url), '') IS NULL AND EXCLUDED.board_url IS NOT NULL)
+           OR (COALESCE(universal_master_pins.is_video, FALSE) = FALSE AND COALESCE(EXCLUDED.is_video, FALSE) = TRUE)
+           OR (COALESCE(universal_master_pins.is_carousel, FALSE) = FALSE AND COALESCE(EXCLUDED.is_carousel, FALSE) = TRUE)
+           OR (COALESCE(universal_master_pins.is_product, FALSE) = FALSE AND COALESCE(EXCLUDED.is_product, FALSE) = TRUE)
+           OR (COALESCE(universal_master_pins.is_repin, FALSE) = FALSE AND COALESCE(EXCLUDED.is_repin, FALSE) = TRUE)
            OR (COALESCE(universal_master_pins.is_repin, FALSE) = TRUE AND COALESCE(EXCLUDED.is_repin, FALSE) = FALSE AND EXISTS (SELECT 1 FROM incoming inc WHERE inc.pin_id = EXCLUDED.pin_id AND inc.has_explicit_repin_flag IS TRUE))
-           OR (COALESCE(universal_master_pins.is_hydrated, FALSE) = FALSE AND COALESCE(EXCLUDED.is_hydrated, FALSE) = TRUE)
+           OR ((COALESCE(NULLIF(BTRIM(universal_master_pins.creation_method), ''), 'unhydrated_stub') IN ('unhydrated_stub', 'pinterest_platform') AND NULLIF(BTRIM(EXCLUDED.creation_method), '') IS NOT NULL AND EXCLUDED.creation_method NOT IN ('unhydrated_stub', 'pinterest_platform')) OR (NULLIF(BTRIM(universal_master_pins.creation_method), '') IS NULL AND NULLIF(BTRIM(EXCLUDED.creation_method), '') IS NOT NULL))
+           OR (COALESCE(universal_master_pins.is_hydrated, FALSE) = FALSE AND COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL)
+           OR (COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NULL AND EXCLUDED.save_count IS NULL)
+           OR (((COALESCE(EXCLUDED.is_hydrated, FALSE) AND EXCLUDED.save_count IS NOT NULL) OR (COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NOT NULL)) AND (universal_master_pins.metadata ? 'hydration_attempted_utc'))
            OR ((jsonb_typeof(universal_master_pins.metadata->'annotations_with_links') <> 'array' OR jsonb_array_length(universal_master_pins.metadata->'annotations_with_links') = 0) AND jsonb_typeof(EXCLUDED.metadata->'annotations_with_links') = 'array' AND jsonb_array_length(EXCLUDED.metadata->'annotations_with_links') > 0)
            OR (NULLIF(EXCLUDED.metadata->>'deep_dna_checked_at', '') IS NOT NULL AND EXCLUDED.metadata->>'deep_dna_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'deep_dna_checked_at')
            OR (NULLIF(EXCLUDED.metadata->>'empty_annotation_retried_at', '') IS NOT NULL AND EXCLUDED.metadata->>'empty_annotation_retried_at' IS DISTINCT FROM universal_master_pins.metadata->>'empty_annotation_retried_at')

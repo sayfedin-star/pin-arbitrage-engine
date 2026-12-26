@@ -274,7 +274,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           COUNT(*) FILTER (WHERE is_linkless OR (COALESCE(destination_url, '') = '' AND COALESCE(domain, '') = ''))::int AS linkless_count,
           COUNT(DISTINCT LOWER(NULLIF(BTRIM(domain), ''))) FILTER (WHERE NOT is_linkless)::int AS unique_domains_count,
           COUNT(*) FILTER (WHERE is_tracked)::int AS tracked_count,
-          COALESCE(MAX(save_count), 0)::bigint AS top_saves
+          MAX(save_count)::bigint AS top_saves
         FROM base_outgoing
       ),
       filtered_outgoing AS (
@@ -286,8 +286,8 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           AND (${Boolean(trackedOnly)}::boolean = FALSE OR is_tracked = TRUE)
           AND (${cleanMinAgeDays}::numeric IS NULL OR age_days >= ${cleanMinAgeDays}::numeric)
           AND (${cleanMaxAgeDays}::numeric IS NULL OR age_days <= ${cleanMaxAgeDays}::numeric)
-          AND (${cleanMinSaves}::bigint IS NULL OR COALESCE(save_count, 0) >= ${cleanMinSaves}::bigint)
-          AND (${cleanMinRepins}::bigint IS NULL OR COALESCE(repin_count, 0) >= ${cleanMinRepins}::bigint)
+          AND (${cleanMinSaves}::bigint IS NULL OR (save_count IS NOT NULL AND save_count >= ${cleanMinSaves}::bigint))
+          AND (${cleanMinRepins}::bigint IS NULL OR (repin_count IS NOT NULL AND repin_count >= ${cleanMinRepins}::bigint))
           AND (${likePattern}::text IS NULL
             OR COALESCE(title, '') ILIKE ${likePattern} ESCAPE '\\'
             OR COALESCE(domain, '') ILIKE ${likePattern} ESCAPE '\\'

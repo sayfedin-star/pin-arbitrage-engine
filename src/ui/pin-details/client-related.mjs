@@ -127,7 +127,10 @@ export function getPinDetailsClientRelatedMembers() {
         },
 
         _parseRelatedNum(val) {
-          if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return null;
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.parseOptionalFiniteNumber === 'function') {
+            return window.PAE.parseOptionalFiniteNumber(val);
+          }
+          if (val === null || val === undefined || typeof val === 'boolean' || (typeof val === 'string' && val.trim() === '')) return null;
           const n = Number(val);
           return Number.isFinite(n) ? n : null;
         },
@@ -165,7 +168,7 @@ export function getPinDetailsClientRelatedMembers() {
         getRelatedSummary() {
           const nodes = this.getAllRelatedNodes();
           const srv = (this.dossier?.related_pins?.summary && typeof this.dossier.related_pins.summary === 'object') ? this.dossier.related_pins.summary : null;
-          let fresh = 0; let linked = 0; let linkless = 0; let tracked = 0; let topSaves = 0; let topVel = null;
+          let fresh = 0; let linked = 0; let linkless = 0; let tracked = 0; let topSaves = null; let topVel = null;
           const domains = new Set();
           for (const n of nodes) {
             if (!n) continue;
@@ -176,10 +179,14 @@ export function getPinDetailsClientRelatedMembers() {
             else { linked += 1; if (dom) domains.add(dom.toLowerCase()); }
             if (this.isRelatedNodeTracked(n)) tracked += 1;
             const sv = this._parseRelatedNum(n.save_count);
-            if (sv !== null && sv > topSaves) topSaves = sv;
+            if (sv !== null && (topSaves === null || sv > topSaves)) topSaves = sv;
             const vel = this.getRelatedNodeVelocity(n);
             if (vel !== null && (topVel === null || vel > topVel)) topVel = vel;
           }
+          const srvTopSaves = this._parseRelatedNum(srv?.top_saves);
+          const srvTopVel = this._parseRelatedNum(srv?.top_velocity);
+          const mergedTopSaves = srvTopSaves !== null && topSaves !== null ? Math.max(srvTopSaves, topSaves) : (srvTopSaves !== null ? srvTopSaves : topSaves);
+          const mergedTopVel = srvTopVel !== null && topVel !== null ? Math.max(srvTopVel, topVel) : (srvTopVel !== null ? srvTopVel : topVel);
           return {
             total_extracted: Math.max(Number(srv?.total_extracted ?? this.dossier?.related_pins?.total_related_pins ?? 0), nodes.length),
             fresh_30d_count: Number(srv?.fresh_30d_count ?? this.dossier?.related_pins?.fresh_30d_count ?? fresh),
@@ -187,8 +194,8 @@ export function getPinDetailsClientRelatedMembers() {
             linkless_count: Number(srv?.linkless_count ?? linkless),
             unique_domains_count: Number(srv?.unique_domains_count ?? domains.size),
             tracked_count: Math.max(Number(srv?.tracked_count ?? 0), tracked),
-            top_saves: Math.max(Number(srv?.top_saves ?? 0), topSaves),
-            top_velocity: srv?.top_velocity != null ? Math.max(Number(srv.top_velocity), topVel ?? 0) : topVel
+            top_saves: mergedTopSaves,
+            top_velocity: mergedTopVel
           };
         },
 
@@ -242,8 +249,8 @@ export function getPinDetailsClientRelatedMembers() {
               if (minAge !== null && (strictMinAge ? !(age > minAge) : !(age >= minAge))) return false;
               if (maxAge !== null && !(age <= maxAge)) return false;
             }
-            if (minSaves !== null && minSaves > 0) { const sv = this._parseRelatedNum(node.save_count); if (sv === null || sv < minSaves) return false; }
-            if (minRepins !== null && minRepins > 0) { const rp = this._parseRelatedNum(node.repins ?? node.repin_count); if (rp === null || rp < minRepins) return false; }
+            if (minSaves !== null && minSaves >= 0) { const sv = this._parseRelatedNum(node.save_count); if (sv === null || sv < minSaves) return false; }
+            if (minRepins !== null && minRepins >= 0) { const rp = this._parseRelatedNum(node.repins ?? node.repin_count); if (rp === null || rp < minRepins) return false; }
             if (q) {
               const hay = [node.title, this.getRelatedNodeDomain(node), node.ocr_text, this.getRelatedNodeId(node), node.creator_username].filter(Boolean).join(' ').toLowerCase();
               if (!hay.includes(q)) return false;

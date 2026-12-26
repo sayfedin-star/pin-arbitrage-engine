@@ -153,7 +153,7 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
                       <div class="text-[10px] kw-m" x-text="taxStudioShareText(row)"></div>
                     </td>
                     <td class="${TDR}"><span class="px-1.5 py-0.5 rounded text-[10px] font-semibold" :class="taxStudioVelCls(row.daily_save_velocity)" x-text="taxStudioFormatVel(row.daily_save_velocity)"></span><div class="text-[10px] kw-m mt-0.5" x-text="taxStudioFormatAvgVel(row)"></div></td>
-                    <td class="${TDR}"><div class="font-semibold kw-i" x-text="formatNumber(row.total_saves || 0)"></div><div class="text-[10px] kw-m" x-text="taxStudioFormatAvgSaves(row.avg_saves)"></div></td>
+                    <td class="${TDR}"><div class="font-semibold kw-i" x-text="formatNumber(row.total_saves)"></div><div class="text-[10px] kw-m" x-text="taxStudioFormatAvgSaves(row.avg_saves)"></div></td>
                     <td class="${TDR} font-semibold kw-t" x-text="taxStudioFormatLift(row.lift)"></td>
                     <td class="${TDR}"><div class="font-semibold kw-i" x-text="taxStudioFormatAnchorVol(row)"></div><div class="text-[10px] kw-m" :title="taxStudioAnchorVolTitle(row)" x-text="taxStudioAnchorVolSource(row)"></div></td>
                   </tr>
@@ -280,7 +280,7 @@ export function renderTaxonomyStudioHtml({ context = 'campaign' } = {}) {
                   </div>
                   <div class="flex items-center gap-1.5 flex-wrap kw-n text-[10px]">
                     <span class="px-1.5 rounded font-semibold" :class="taxStudioVelCls(pin.daily_save_velocity)" :title="taxStudioPinVelTitle(pin)" x-text="taxStudioFormatPinVel(pin)"></span>
-                    <span class="kw-m" x-text="formatNumber(pin.save_count) + ' saves'"></span>
+                    <span class="kw-m" x-text="window.PAE.formatNullableMetric(pin.save_count, ' saves')"></span>
                     <span x-show="taxStudioFormatPinAge(pin)" class="px-1.5 rounded kw-p kw-t" :title="taxStudioPinCreatedTitle(pin)" x-text="taxStudioFormatPinAge(pin)"></span>
                     <span class="px-1.5 rounded kw-s kw-t" x-text="pin.surface_badge || 'Active Search'"></span>
                     <span class="px-1.5 rounded kw-p kw-m" x-text="taxStudioFormatCreationMethod(pin)"></span>

@@ -18,6 +18,7 @@ import {
   buildDomainWorkspaceVelocityLateralFrag
 } from './rollup-workspace-scope.mjs';
 import {
+  buildDomainWorkspaceGains7dLateralFrag,
   buildDossierUmpColumnsSql,
   buildDomainMatchWhereSql,
   buildWsDomainDrivenPinScopeCteSql,
@@ -26,6 +27,24 @@ import {
 } from './dossier-blueprint-scope-sql.mjs';
 
 export { fetchDomainRollupFastPath } from './dossier-facts-enrich.mjs';
+
+function buildDossierMetricsLaterals(anchorDateCol = 'resolved_anchor.anchor_date') {
+  return {
+    velocityLateral: buildDomainWorkspaceVelocityLateralFrag({
+      pinIdExpr: 'ump.pin_id',
+      umpAlias: 'ump',
+      anchorDateCol,
+      lateralAlias: 'ws_vel'
+    }),
+    gains7dLateral: buildDomainWorkspaceGains7dLateralFrag({
+      pinIdExpr: 'ump.pin_id',
+      umpAlias: 'ump',
+      anchorDateCol,
+      isDeletedExpr: 'ws_vel.is_tombstoned',
+      lateralAlias: 'ws_span'
+    })
+  };
+}
 
 export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fId, kId, wid, guardQueryTimeout }) {
   const useAnchoredSsot = wid !== null && Number.isInteger(Number(wid)) && Number(wid) > 0;
@@ -39,20 +58,16 @@ export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fI
     : sqlFrag``;
   const umpCols = buildDossierUmpColumnsSql(sqlFrag`TRUE`);
   const domainMatch = buildDomainMatchWhereSql(cleanDomain, isOrganicVault);
-  const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
-    pinIdExpr: 'ump.pin_id',
-    umpAlias: 'ump',
-    anchorDateCol: 'resolved_anchor.anchor_date',
-    lateralAlias: 'ws_vel'
-  });
+  const { velocityLateral, gains7dLateral } = buildDossierMetricsLaterals();
   const anchorsCte = useAnchoredSsot
     ? buildDomainWorkspaceVelocityAnchorsFrag({
         wid: Number(wid),
         pinIdsCteName: 'serp_pin_ids',
         pinIdColumn: 'pin_id',
-        anchorCteName: 'ws_dom_anchors'
+        anchorCteName: 'ws_dom_anchors',
+        pinIdsAlreadyDistinct: true
       })
-    : sqlFrag`ws_dom_anchors AS (SELECT DISTINCT pin_id, NULL::timestamptz AS anchor_ts, NULL::date AS anchor_date FROM serp_pin_ids)`;
+    : sqlFrag`ws_dom_anchors AS (SELECT pin_id, NULL::timestamptz AS anchor_ts, NULL::date AS anchor_date FROM serp_pin_ids)`;
   const queryFrag = sqlFrag`
     WITH serp_base AS MATERIALIZED (
       SELECT
@@ -104,10 +119,29 @@ export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fI
       ORDER BY ksp.is_displaced ASC, LEAST(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0)) ASC NULLS LAST, ump.save_count DESC NULLS LAST
       LIMIT 5000
     ),
-    serp_pin_ids AS (
-      SELECT DISTINCT pin_id FROM serp_base
+    serp_pin_ids AS MATERIALIZED (
+      SELECT
+        pin_id,
+        MIN(first_seen_at) AS min_first_seen_at
+      FROM serp_base
+      GROUP BY pin_id
     ),
-    ${anchorsCte}
+    ${anchorsCte},
+    serp_pin_spans AS MATERIALIZED (
+      SELECT
+        sp.pin_id,
+        ${umpCols}
+      FROM serp_pin_ids sp
+      JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
+      LEFT JOIN ws_dom_anchors pa ON pa.pin_id = sp.pin_id
+      CROSS JOIN LATERAL (
+        SELECT
+          COALESCE(pa.anchor_ts, sp.min_first_seen_at) AS anchor_ts,
+          COALESCE(pa.anchor_date, (sp.min_first_seen_at AT TIME ZONE 'UTC')::date) AS anchor_date
+      ) resolved_anchor
+      ${velocityLateral}
+      ${gains7dLateral}
+    )
     SELECT
       sb.pin_id,
       sb.keyword_id,
@@ -126,17 +160,15 @@ export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fI
       sb.displaced_date,
       sb.first_seen_at,
       sb.vacuum_opportunity_score,
-      ${umpCols}
+      sps.title, sps.description, sps.destination_url, sps.image_url, sps.creator_username, sps.board_name,
+      sps.saves, sps.repins, sps.comments, sps.shares, sps.reactions, sps.url_global_saves,
+      sps.is_hydrated, sps.is_active_surface, sps.velocity, sps.repin_velocity,
+      sps.delta_saves_24h, sps.delta_repins_24h, sps.gains_7d, sps.dominant_color, sps.visual_annotations,
+      sps.created_at_pinterest, sps.first_discovered_at, sps.creation_method, sps.is_video, sps.alt_text,
+      sps.aspect_ratio, sps.domain_official_user
     FROM serp_base sb
-    JOIN universal_master_pins ump ON ump.pin_id = sb.pin_id
-    LEFT JOIN ws_dom_anchors pa ON pa.pin_id = sb.pin_id
-    CROSS JOIN LATERAL (
-      SELECT
-        COALESCE(pa.anchor_ts, sb.first_seen_at) AS anchor_ts,
-        COALESCE(pa.anchor_date, (sb.first_seen_at AT TIME ZONE 'UTC')::date) AS anchor_date
-    ) resolved_anchor
-    ${velocityLateral}
-    ORDER BY sb.is_displaced ASC, LEAST(NULLIF(sb.rank_position, 0), NULLIF(sb.guest_rank_position, 0)) ASC NULLS LAST, ump.save_count DESC NULLS LAST;
+    JOIN serp_pin_spans sps ON sps.pin_id = sb.pin_id
+    ORDER BY sb.is_displaced ASC, LEAST(NULLIF(sb.rank_position, 0), NULLIF(sb.guest_rank_position, 0)) ASC NULLS LAST, sps.saves DESC NULLS LAST;
   `;
   return await execComposedSql(sql, ['', ''], queryFrag)
     .catch((err) => guardQueryTimeout(err, 'keyword_serp_positions'));
@@ -146,32 +178,34 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
   const domainMatch = buildDomainMatchWhereSql(cleanDomain, isOrganicVault);
 
   if (fId === null && kId === null && wid !== null && !isOrganicVault && cleanDomain) {
-    const umpCols = buildDossierUmpColumnsSql(sqlFrag`wps.is_active_surface`);
+    const umpCols = buildDossierUmpColumnsSql(sqlFrag`lp.is_active_surface`);
     const anchorsCte = buildDomainWorkspaceVelocityAnchorsFrag({
       wid,
-      pinIdsCteName: 'ws_pin_scope',
+      pinIdsCteName: 'limited_pins',
       pinIdColumn: 'pin_id',
       anchorCteName: 'ws_dom_anchors',
       pinIdsAlreadyDistinct: true
     });
-    const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
-      pinIdExpr: 'ump.pin_id',
-      umpAlias: 'ump',
-      anchorDateCol: 'resolved_anchor.anchor_date',
-      lateralAlias: 'ws_vel'
-    });
+    const { velocityLateral, gains7dLateral } = buildDossierMetricsLaterals();
     const queryFrag = sqlFrag`
       WITH ${buildWsDomainDrivenPinScopeCteSql(wid, cleanDomain)},
+      limited_pins AS MATERIALIZED (
+        SELECT wps.pin_id, wps.is_active_surface
+        FROM ws_pin_scope wps
+        JOIN universal_master_pins ump ON ump.pin_id = wps.pin_id
+        ORDER BY ump.save_count DESC NULLS LAST, wps.pin_id ASC
+        LIMIT 5000
+      ),
       ${anchorsCte}
       SELECT ump.pin_id, ${umpCols}
-      FROM ws_pin_scope wps
-      JOIN universal_master_pins ump ON ump.pin_id = wps.pin_id
-      LEFT JOIN ws_dom_anchors pa ON pa.pin_id = wps.pin_id
+      FROM limited_pins lp
+      JOIN universal_master_pins ump ON ump.pin_id = lp.pin_id
+      LEFT JOIN ws_dom_anchors pa ON pa.pin_id = lp.pin_id
       LEFT JOIN LATERAL (
         SELECT MIN(ksp_fb.first_seen_at) AS fb_ts
         FROM keyword_serp_positions ksp_fb
         WHERE pa.anchor_ts IS NULL
-          AND ksp_fb.pin_id = wps.pin_id AND ksp_fb.workspace_id = ${wid}
+          AND ksp_fb.pin_id = lp.pin_id AND ksp_fb.workspace_id = ${wid}
           AND (
             EXISTS (SELECT 1 FROM workspace_keywords wk_fb WHERE wk_fb.workspace_id = ${wid} AND wk_fb.keyword_id = ksp_fb.keyword_id)
             OR EXISTS (
@@ -190,8 +224,8 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
           COALESCE(pa.anchor_date, (fb_anchor.fb_ts AT TIME ZONE 'UTC')::date) AS anchor_date
       ) resolved_anchor
       ${velocityLateral}
-      ORDER BY ump.save_count DESC NULLS LAST
-      LIMIT 5000;
+      ${gains7dLateral}
+      ORDER BY ump.save_count DESC NULLS LAST, ump.pin_id ASC;
     `;
     return await execComposedSql(sql, ['', ''], queryFrag)
       .catch((err) => guardQueryTimeout(err, 'universal_master_pins'));
@@ -206,12 +240,7 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
       anchorCteName: 'ws_dom_anchors',
       pinIdsAlreadyDistinct: true
     });
-    const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
-      pinIdExpr: 'ump.pin_id',
-      umpAlias: 'ump',
-      anchorDateCol: 'resolved_anchor.anchor_date',
-      lateralAlias: 'ws_vel'
-    });
+    const { velocityLateral, gains7dLateral } = buildDossierMetricsLaterals();
     const queryFrag = sqlFrag`
       WITH ${buildWsPinScopeCteSql(wid)},
       matched_pins AS MATERIALIZED (
@@ -219,6 +248,8 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
         FROM ws_pin_scope wps
         JOIN universal_master_pins ump ON ump.pin_id = wps.pin_id
         WHERE ${domainMatch}
+        ORDER BY ump.save_count DESC NULLS LAST, wps.pin_id ASC
+        LIMIT 5000
       ),
       ${anchorsCte}
       SELECT ump.pin_id, ${umpCols}
@@ -231,29 +262,31 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
           COALESCE(pa.anchor_date, mp.anchor_date) AS anchor_date
       ) resolved_anchor
       ${velocityLateral}
-      ORDER BY ump.save_count DESC NULLS LAST
-      LIMIT 5000;
+      ${gains7dLateral}
+      ORDER BY ump.save_count DESC NULLS LAST, ump.pin_id ASC;
     `;
     return await execComposedSql(sql, ['', ''], queryFrag)
       .catch((err) => guardQueryTimeout(err, 'universal_master_pins'));
   }
 
   if (fId === null && kId === null) {
-    const umpCols = buildDossierUmpColumnsSql(sqlFrag`FALSE`);
-    const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
-      pinIdExpr: 'ump.pin_id',
-      umpAlias: 'ump',
-      anchorDateCol: 'global_anchor.anchor_date',
-      lateralAlias: 'ws_vel'
-    });
+    const umpCols = buildDossierUmpColumnsSql(sqlFrag`FALSE`, { anchorDateCol: 'global_anchor.anchor_date' });
+    const { velocityLateral, gains7dLateral } = buildDossierMetricsLaterals('global_anchor.anchor_date');
     const queryFrag = sqlFrag`
+      WITH limited_pins AS MATERIALIZED (
+        SELECT ump.pin_id
+        FROM universal_master_pins ump
+        WHERE ${domainMatch}
+        ORDER BY ump.save_count DESC NULLS LAST, ump.pin_id ASC
+        LIMIT 5000
+      )
       SELECT ump.pin_id, ${umpCols}
-      FROM universal_master_pins ump
+      FROM limited_pins lp
+      JOIN universal_master_pins ump ON ump.pin_id = lp.pin_id
       CROSS JOIN LATERAL (SELECT NULL::date AS anchor_date) global_anchor
       ${velocityLateral}
-      WHERE ${domainMatch}
-      ORDER BY ump.save_count DESC NULLS LAST
-      LIMIT 5000;
+      ${gains7dLateral}
+      ORDER BY ump.save_count DESC NULLS LAST, ump.pin_id ASC;
     `;
     return await execComposedSql(sql, ['', ''], queryFrag)
       .catch((err) => guardQueryTimeout(err, 'universal_master_pins'));
@@ -271,12 +304,7 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
           pinIdsAlreadyDistinct: true
         })
       : sqlFrag`ws_dom_anchors AS (SELECT pin_id, ws_anchor_ts AS anchor_ts, anchor_date FROM matched_pins)`;
-    const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
-      pinIdExpr: 'ump.pin_id',
-      umpAlias: 'ump',
-      anchorDateCol: 'resolved_anchor.anchor_date',
-      lateralAlias: 'ws_vel'
-    });
+    const { velocityLateral, gains7dLateral } = buildDossierMetricsLaterals();
     const queryFrag = sqlFrag`
       WITH ${buildFolderPinScopeCteSql(fId, wid)},
       matched_pins AS MATERIALIZED (
@@ -284,6 +312,8 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
         FROM folder_pin_scope fps
         JOIN universal_master_pins ump ON ump.pin_id = fps.pin_id
         WHERE ${domainMatch}
+        ORDER BY ump.save_count DESC NULLS LAST, fps.pin_id ASC
+        LIMIT 5000
       ),
       ${anchorsCte}
       SELECT ump.pin_id, ${umpCols}
@@ -296,8 +326,8 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
           COALESCE(pa.anchor_date, mp.anchor_date) AS anchor_date
       ) resolved_anchor
       ${velocityLateral}
-      ORDER BY ump.save_count DESC NULLS LAST
-      LIMIT 5000;
+      ${gains7dLateral}
+      ORDER BY ump.save_count DESC NULLS LAST, ump.pin_id ASC;
     `;
     return await execComposedSql(sql, ['', ''], queryFrag)
       .catch((err) => guardQueryTimeout(err, 'folder_pin_scope'));

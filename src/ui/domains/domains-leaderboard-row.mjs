@@ -99,8 +99,8 @@ export function getDomainsLeaderboardRowHtml() {
                         <template x-if="d.displaced_pins > 0"><span class="inline-flex items-center gap-0.5 pae-muted font-semibold" :title="'Displaced Vault: ' + d.decay_rate_pct + '%'">${renderIcon('trending-down', 'w-3 h-3 shrink-0')}<span x-text="d.displaced_pins"></span></span></template>
                       </div>
                       <div class="text-[10px] pae-muted flex items-center gap-2">
-                        <span x-text="'Avg #' + (d.avg_rank || '—')"></span><span class="text-slate-300 dark:text-slate-700" aria-hidden="true">|</span>
-                        <span class="text-slate-700 dark:text-slate-300 font-semibold" x-text="'Vis: ' + formatNumber(d.visibility_score || 0)"></span>
+                        <span x-text="d.avg_rank != null && Number(d.avg_rank) > 0 ? ('Avg #' + d.avg_rank) : '—'"></span><span class="text-slate-300 dark:text-slate-700" aria-hidden="true">|</span>
+                        <span class="text-slate-700 dark:text-slate-300 font-semibold" x-text="d.visibility_score != null ? ('Vis: ' + formatNumber(d.visibility_score)) : '—'"></span>
                       </div>
                     </div>
                   </template>
@@ -115,7 +115,7 @@ export function getDomainsLeaderboardRowHtml() {
                 <!-- 5. Saves & Total Daily Velocity -->
                 <td class="py-3 px-4 align-top pae-num">
                   <div class="flex flex-col gap-1">
-                    <div class="flex items-center gap-1"><span class="font-bold pae-text" x-text="formatNumber(d.total_saves)"></span><span class="pae-muted text-[10px]">saves</span></div>
+                    <div class="flex items-center gap-1"><span class="font-bold pae-text" x-text="formatNumber(d.total_saves)"></span><template x-if="d.total_saves != null"><span class="pae-muted text-[10px]">saves</span></template></div>
                     <span class="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded w-fit" :class="(getRowDailyVelocity(d) != null && getRowDailyVelocity(d) > 0) ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'" :title="getRowDailyVelocity(d) == null ? 'Daily save velocity pending post-anchor measurement' : 'Workspace-anchored Total Daily Velocity'" x-text="formatVelocity(getRowDailyVelocity(d))"></span>
                   </div>
                 </td>

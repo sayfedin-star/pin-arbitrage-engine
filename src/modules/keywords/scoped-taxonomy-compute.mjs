@@ -27,6 +27,11 @@ import { indexAndMineScopedPins } from './scoped-taxonomy-apriori.mjs';
 import { queryScopedTaxonomyUniverse, queryScopedKeywordsAndPivots, queryScopedTrackedKeywordSlugs } from './scoped-taxonomy-sql.mjs';
 import { buildMasterDetailTaxonomyStudioPayload } from './campaign-taxonomy-studio-payload.mjs';
 
+function resolveNullableTotalSaves(rec) {
+  if (!rec || (rec.avg_saves === null && !(Number(rec.total_saves) > 0))) return null;
+  return toNullableNumber(rec.total_saves);
+}
+
 function collectTupleDirectLookupSlugs(rawPairs, rawTriplets, { maxPairs = 120, maxTriplets = 80 } = {}) {
   const out = new Set();
   for (const p of (Array.isArray(rawPairs) ? rawPairs : []).slice(0, maxPairs)) {
@@ -79,31 +84,18 @@ function formatMinedTuplesWithTaxonomy(rawTuples, taxSummaryBySlug, { totalScope
     const tomb = Number(rec.tombstoned_count || 0);
 
     return {
-      key: `${prefix}:${slugs.join('||')}`,
-      tuple_size: tupleSize,
-      label: tags.join(' + '),
-      tags,
-      slugs,
-      pin_count: pc,
-      share_pct: safeTotal > 0 ? round1((pc / safeTotal) * 100) : 0,
+      key: `${prefix}:${slugs.join('||')}`, tuple_size: tupleSize, label: tags.join(' + '), tags, slugs,
+      pin_count: pc, share_pct: safeTotal > 0 ? round1((pc / safeTotal) * 100) : 0,
       ...(tomb > 0 ? { tombstoned_count: tomb } : {}),
-      daily_save_velocity: rec.velocity_sum ?? null,
-      velocity_avg: rec.velocity_avg ?? null,
-      total_saves: Number(rec.total_saves || 0),
-      avg_saves: rec.avg_saves ?? null,
-      domain_count: Number(rec.domain_count || 0),
-      ...(includeKwCount ? { kw_count: Number(rec.kw_count || 0) } : {}),
-      lift: Number(rec.lift || 0),
-      anchor_volume: anchorVol,
-      anchor_volume_source: anchorSource,
-      ...(anchorLabel ? { anchor_volume_label: anchorLabel } : {}),
-      search_volume: anchorVol,
-      is_peak_tag_taxonomy: anchorSource === 'constituent',
-      peak_tag_label: anchorLabel,
-      ...(branch ? { branch } : {}),
-      ...formatTaxFields(chosenTax)
+      daily_save_velocity: rec.velocity_sum ?? null, velocity_avg: rec.velocity_avg ?? null,
+      total_saves: resolveNullableTotalSaves(rec), avg_saves: rec.avg_saves ?? null,
+      domain_count: Number(rec.domain_count || 0), ...(includeKwCount ? { kw_count: Number(rec.kw_count || 0) } : {}),
+      lift: Number(rec.lift || 0), anchor_volume: anchorVol, anchor_volume_source: anchorSource,
+      ...(anchorLabel ? { anchor_volume_label: anchorLabel } : {}), search_volume: anchorVol,
+      is_peak_tag_taxonomy: anchorSource === 'constituent', peak_tag_label: anchorLabel,
+      ...(branch ? { branch } : {}), ...formatTaxFields(chosenTax)
     };
-  }).sort((a, b) => cmpVel(a, b) || (b.pin_count - a.pin_count) || (b.lift - a.lift) || (b.total_saves - a.total_saves));
+  }).sort((a, b) => cmpVel(a, b) || (b.pin_count - a.pin_count) || (b.lift - a.lift) || ((b.total_saves ?? -1) - (a.total_saves ?? -1)));
 }
 
 export function buildScopedBaseCacheKey({ scope, wid, fid, kid, cleanSurface, includeRelated }) {
@@ -232,7 +224,7 @@ export async function computeScopedTaxonomyBaseState(sql, {
       source_kind: 'annotation', source_type: 'annotation', sources: ['annotation'],
       pin_count: t.pin_count, ...(t.tombstoned_count > 0 ? { tombstoned_count: t.tombstoned_count } : {}),
       domain_count: t.domain_count, kw_count: t.kw_count, keyword_overlap_count: t.kw_count,
-      is_tracked_keyword: trackedKwSlugSet.has(t.slug), avg_saves: t.avg_saves, total_saves: t.total_saves,
+      is_tracked_keyword: trackedKwSlugSet.has(t.slug), avg_saves: t.avg_saves, total_saves: resolveNullableTotalSaves(t),
       daily_save_velocity: t.velocity_sum, velocity_sum: t.velocity_sum,
       avg_daily_velocity: t.velocity_avg, avg_velocity: t.velocity_avg, velocity_avg: t.velocity_avg,
       interest_id: tax.interest_id, canonical_url: tax.canonical_url, ...formatTaxFields(tax),
@@ -240,7 +232,7 @@ export async function computeScopedTaxonomyBaseState(sql, {
     };
     annRowsBySlug.set(t.slug, row);
     return row;
-  }).sort((a, b) => cmpVel(a, b) || (b.pin_count - a.pin_count) || (b.total_saves - a.total_saves));
+  }).sort((a, b) => cmpVel(a, b) || (b.pin_count - a.pin_count) || ((b.total_saves ?? -1) - (a.total_saves ?? -1)));
 
   const kwPivotRows = [];
   const kwPivotBySlug = new Map();
@@ -274,7 +266,7 @@ export async function computeScopedTaxonomyBaseState(sql, {
     // N6: annotation-backed slugs keep their exact annotation pin metrics (0 phrase scans).
     const pm = (!ann && phraseIndex)
       ? computePhrasePinMetrics(slug, mined.pinProjections, phraseIndex)
-      : { pin_count: ann ? ann.pin_count : 0, tombstoned_count: ann?.tombstoned_count || 0, total_saves: ann ? ann.total_saves : 0, avg_saves: ann ? ann.avg_saves : null, daily_save_velocity: ann ? ann.daily_save_velocity : null, avg_velocity: ann ? ann.avg_velocity : null, pin_idxs: [] };
+      : { pin_count: ann ? ann.pin_count : 0, tombstoned_count: ann?.tombstoned_count || 0, total_saves: ann ? ann.total_saves : null, avg_saves: ann ? ann.avg_saves : null, daily_save_velocity: ann ? ann.daily_save_velocity : null, avg_velocity: ann ? ann.avg_velocity : null, pin_idxs: [] };
     if (pm.pin_idxs.length > 0 && !pinKeysBySlug.has(slug)) pinKeysBySlug.set(slug, pm.pin_idxs);
     const kwCount = isKw ? Math.max(1, ann ? ann.kw_count : 1) : (ann ? ann.kw_count : 0);
     const row = {
@@ -283,7 +275,7 @@ export async function computeScopedTaxonomyBaseState(sql, {
       source_type: sourceType, sources: [sourceType, ...(ann ? ['annotation'] : [])],
       pin_count: pm.pin_count, ...(pm.tombstoned_count > 0 ? { tombstoned_count: pm.tombstoned_count } : {}),
       kw_count: kwCount, keyword_overlap_count: kwCount, is_tracked_keyword: isKw || trackedKwSlugSet.has(slug),
-      avg_saves: pm.avg_saves, total_saves: pm.total_saves, daily_save_velocity: pm.daily_save_velocity, velocity_sum: pm.daily_save_velocity,
+      avg_saves: pm.avg_saves, total_saves: resolveNullableTotalSaves(pm), daily_save_velocity: pm.daily_save_velocity, velocity_sum: pm.daily_save_velocity,
       avg_daily_velocity: pm.avg_velocity, avg_velocity: pm.avg_velocity, velocity_avg: pm.avg_velocity,
       interest_id: candId, canonical_url: candUrl, ...formatTaxFields(tax), search_volume: candVol,
       routing_status: raw.routing_status || (isKw ? 'tracked_keyword' : null), tags: [fullLabel], slugs: [slug], needsRemotePins: true,
@@ -361,48 +353,22 @@ export async function computeScopedTaxonomyBaseState(sql, {
   const unmappedSlugs = baseRows.filter((r) => r.slug && r.taxonomy_status !== 'mapped').map((r) => r.slug);
 
   return {
-    lowerKeyword,
-    linkedQueries,
-    include_related: includeRelated,
-    surface_counts: { ...surfaceCounts, total_unique_slugs: baseRows.length },
-    summary,
+    lowerKeyword, linkedQueries, include_related: includeRelated,
+    surface_counts: { ...surfaceCounts, total_unique_slugs: baseRows.length }, summary,
     telemetry: {
-      total_pins: totalScopedPins,
-      total_unique_slugs: baseRows.length,
+      total_pins: totalScopedPins, total_unique_slugs: baseRows.length,
       ...(isCamp ? { campaign_total_unique_slugs: campaignTotalUniqueSlugs, total_annotations: baseRows.length } : {}),
-      mapped_count: summary.mapped_terms,
-      unmapped_count: summary.unmapped_terms,
-      standalone_count: standaloneTotal,
-      pending_count: summary.pending_terms,
-      fresh_count: freshTotal,
-      stale_count: staleTotal,
-      due_count: summary.pending_terms + staleTotal,
-      zero_annotation_pins_count: zeroAnnotationPinsCount,
-      tombstoned_annotated_pins_count: Number(surfaceCounts.tombstoned_annotated_pins_count || 0),
+      mapped_count: summary.mapped_terms, unmapped_count: summary.unmapped_terms, standalone_count: standaloneTotal,
+      pending_count: summary.pending_terms, fresh_count: freshTotal, stale_count: staleTotal, due_count: summary.pending_terms + staleTotal,
+      zero_annotation_pins_count: zeroAnnotationPinsCount, tombstoned_annotated_pins_count: Number(surfaceCounts.tombstoned_annotated_pins_count || 0),
       coverage_pct: baseRows.length > 0 ? Math.round(((summary.mapped_terms + summary.unmapped_terms) / baseRows.length) * 100) : 0,
       mapped_pct: baseRows.length > 0 ? Math.round((summary.mapped_terms / baseRows.length) * 1000) / 10 : 0,
-      velocity_ready_pins: validVels.length,
-      total_search_volume: summary.total_volume,
-      total_velocity_24h: totalVel24h,
-      ...(formattedFolder ? {
-        last_synced_at: formattedFolder.taxonomy_last_synced_at,
-        taxonomy_last_synced_at: formattedFolder.taxonomy_last_synced_at,
-        latest_cache_updated_at: lastUpdatedIso,
-        taxonomy_refresh_days: formattedFolder.taxonomy_refresh_days
-      } : {}),
-      last_updated_at: lastUpdatedIso,
-      effective_taxonomy_refresh_days: effRefreshDays,
-      include_related: includeRelated,
-      include_related_source: scopeCfg.includeRelatedSource,
-      execution_mode: scopeCfg.executionMode
+      velocity_ready_pins: validVels.length, total_search_volume: summary.total_volume, total_velocity_24h: totalVel24h,
+      ...(formattedFolder ? { last_synced_at: formattedFolder.taxonomy_last_synced_at, taxonomy_last_synced_at: formattedFolder.taxonomy_last_synced_at, latest_cache_updated_at: lastUpdatedIso, taxonomy_refresh_days: formattedFolder.taxonomy_refresh_days } : {}),
+      last_updated_at: lastUpdatedIso, effective_taxonomy_refresh_days: effRefreshDays,
+      include_related: includeRelated, include_related_source: scopeCfg.includeRelatedSource, execution_mode: scopeCfg.executionMode
     },
-    category_capsules: studio.category_capsules,
-    unmappedSlugs,
-    zeroAnnotationPinIdxs: mined.zeroAnnotationPinIdxs,
-    last_updated_at: lastUpdatedIso,
-    pinRecords: mined.pinRecords,
-    slugToPinIdxs: mined.slugToPinIdxs,
-    tokenToPinIdxs: mined.tokenToPinIdxs,
-    studioFull: studio.studioFull
+    category_capsules: studio.category_capsules, unmappedSlugs, zeroAnnotationPinIdxs: mined.zeroAnnotationPinIdxs,
+    last_updated_at: lastUpdatedIso, pinRecords: mined.pinRecords, slugToPinIdxs: mined.slugToPinIdxs, tokenToPinIdxs: mined.tokenToPinIdxs, studioFull: studio.studioFull
   };
 }

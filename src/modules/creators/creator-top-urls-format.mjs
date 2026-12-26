@@ -15,6 +15,7 @@ import {
 } from '../../domain/wire-sanitizer.mjs';
 import { isSharedMultiTenantHost } from '../../domain/verified-domain-ownership.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
+import { toNullableNumber } from '../../lib/validators.mjs';
 import { safeDestUrl, safeImageUrl } from './creator-top-url-pins.mjs';
 
 const CTRL_CHARS_RE = /[\u0000-\u001F\u007F]/;
@@ -90,10 +91,10 @@ export function formatTopUrlsResponse({
         pin_count: pinCount,
         official_pin_count: Number(r.official_pin_count || 0),
         curator_pin_count: Number(r.curator_pin_count || 0),
-        total_saves: Number(r.total_saves || 0),
-        avg_saves: Number(r.avg_saves || 0),
-        total_repins: Number(r.total_repins || 0),
-        velocity_24h: (r.velocity_24h !== null && r.velocity_24h !== undefined && Number.isFinite(Number(r.velocity_24h))) ? Number(r.velocity_24h) : null,
+        total_saves: toNullableNumber(r.total_saves),
+        avg_saves: toNullableNumber(r.avg_saves),
+        total_repins: toNullableNumber(r.total_repins),
+        velocity_24h: toNullableNumber(r.velocity_24h),
         latest_pin_age_days: ageMeta.latest_pin_age_days,
         age_span_days: ageMeta.age_span_days,
         pin_age_label: ageMeta.pin_age_label,

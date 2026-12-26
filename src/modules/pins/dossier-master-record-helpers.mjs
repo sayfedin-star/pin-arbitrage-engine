@@ -5,6 +5,7 @@
  * `src/modules/pins/dossier-normalizers.mjs`.
  */
 
+import { toNullableNumber } from '../../lib/validators.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import {
   decodeWireTextOnce,
@@ -19,12 +20,10 @@ function decodeOptText(raw) {
 }
 
 function maxFiniteMetric(a, b) {
-  const aValid = a !== null && a !== undefined && a !== '' && Number.isFinite(Number(a));
-  const bValid = b !== null && b !== undefined && b !== '' && Number.isFinite(Number(b));
-  if (aValid && bValid) return Math.max(Number(a), Number(b));
-  if (aValid) return Number(a);
-  if (bValid) return Number(b);
-  return null;
+  const aNum = toNullableNumber(a);
+  const bNum = toNullableNumber(b);
+  if (aNum !== null && bNum !== null) return Math.max(aNum, bNum);
+  return aNum ?? bNum;
 }
 
 function mergeWnpPersonObj(baseObj, row, prefix) {
@@ -109,9 +108,9 @@ export function buildUnifiedPinMasterRecord({
     deleted_status: isDeleted ? 'archived_404' : null,
     save_count: maxFiniteMetric(pin.save_count, newbornContextRow?.save_count),
     repin_count: maxFiniteMetric(pin.repin_count, newbornContextRow?.repin_count),
-    comment_count: maxFiniteMetric(pin.comment_count, newbornContextRow?.comment_count) ?? 0,
-    share_count: maxFiniteMetric(pin.share_count, newbornContextRow?.share_count) ?? 0,
-    reaction_count: maxFiniteMetric(pin.reaction_count, newbornContextRow?.reaction_count) ?? 0,
+    comment_count: maxFiniteMetric(pin.comment_count, newbornContextRow?.comment_count),
+    share_count: maxFiniteMetric(pin.share_count, newbornContextRow?.share_count),
+    reaction_count: maxFiniteMetric(pin.reaction_count, newbornContextRow?.reaction_count),
     visual_annotations: pinAnns.length > 0 ? pinAnns : wnpAnns,
     first_discovered_at: pin.first_discovered_at || newbornContextRow?.first_seen_at || null,
     last_scraped_at: pin.last_scraped_at || null,
@@ -155,15 +154,15 @@ export function buildNewbornFallbackMasterRecord({
     first_discovered_at: firstSeenIso,
     last_scraped_at: lastSeenIso,
     updated_at: updatedIso,
-    save_count: wnp.save_count != null ? Number(wnp.save_count) : null,
-    repin_count: wnp.repin_count != null ? Number(wnp.repin_count) : null,
-    comment_count: wnp.comment_count != null ? Number(wnp.comment_count) : 0,
-    share_count: wnp.share_count != null ? Number(wnp.share_count) : 0,
-    reaction_count: wnp.reaction_count != null ? Number(wnp.reaction_count) : 0,
-    daily_save_velocity: isDeleted ? null : (wnp.daily_save_delta != null ? Number(wnp.daily_save_delta) : (wnp.save_per_day != null ? Number(wnp.save_per_day) : 0)),
-    daily_repin_velocity: isDeleted ? null : (wnp.daily_repin_delta != null ? Number(wnp.daily_repin_delta) : (wnp.repin_per_day != null ? Number(wnp.repin_per_day) : 0)),
-    delta_saves_24h: isDeleted ? null : (wnp.daily_save_delta != null ? Number(wnp.daily_save_delta) : null),
-    delta_repins_24h: isDeleted ? null : (wnp.daily_repin_delta != null ? Number(wnp.daily_repin_delta) : null),
+    save_count: toNullableNumber(wnp.save_count),
+    repin_count: toNullableNumber(wnp.repin_count),
+    comment_count: toNullableNumber(wnp.comment_count),
+    share_count: toNullableNumber(wnp.share_count),
+    reaction_count: toNullableNumber(wnp.reaction_count),
+    daily_save_velocity: isDeleted ? null : (toNullableNumber(wnp.daily_save_delta) ?? toNullableNumber(wnp.save_per_day)),
+    daily_repin_velocity: isDeleted ? null : (toNullableNumber(wnp.daily_repin_delta) ?? toNullableNumber(wnp.repin_per_day)),
+    delta_saves_24h: isDeleted ? null : toNullableNumber(wnp.daily_save_delta),
+    delta_repins_24h: isDeleted ? null : toNullableNumber(wnp.daily_repin_delta),
     gains_7d: null,
     is_product: Boolean(wnp.is_product),
     is_video: resolvedIsVideo,

@@ -18,7 +18,7 @@ const RADAR_TABS = [
 ];
 
 const RADAR_KPIS = [
-  ['Active SERP Pins', 'fmtNum(pulseSummary.total_pins)', ":class=\"Number(pulseSummary.total_gain || 0) > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'pae-muted'\"", "fmtSigned(pulseSummary.total_gain) + ' saves (' + timeframe + ')'", '0'],
+  ['Active SERP Pins', 'fmtNum(pulseSummary.total_pins)', ":class=\"Number(pulseSummary.total_gain || 0) > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'pae-muted'\"", "pulseSummary.total_gain != null ? (fmtSigned(pulseSummary.total_gain) + ' saves (' + timeframe + ')') : '—'", '—'],
   ['Pins Gaining', 'fmtNum(pulseSummary.hot_pins)', 'class="mt-1 text-xs pae-muted pae-num"', "'Save-only velocity (' + timeframe + ')'", 'Save-only velocity (24h)'],
   ['Fresh Rockets (30d)', 'fmtNum(pulseSummary.fresh_rockets)', 'class="mt-1 text-xs pae-muted pae-num"', "fmtNum(pulseSummary.vault_surges) + ' vault surges'", '0 vault surges'],
   ['Active Domains', 'fmtNum(pulseSummary.active_domains)', 'class="mt-1 text-xs pae-muted pae-num"', "fmtNum(pulseSummary.domainless_viral) + ' linkless rising'", '0 linkless rising']

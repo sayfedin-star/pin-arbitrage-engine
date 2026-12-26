@@ -18,6 +18,7 @@ import {
   detectHydrationJump
 } from '../../src/lib/math-hydration.mjs';
 import { calculateRollingGainsFromSnapshots } from '../../src/lib/math-rolling-gains.mjs';
+import { ROLLING_GAINS_7D_MIN_SPAN_DAYS } from '../../src/lib/hydration-sql.mjs';
 import { sanitizeDossierTrajectory } from '../../src/lib/math-trajectory.mjs';
 
 export function runHydrationVelocityConvictionMathTests() {
@@ -246,9 +247,34 @@ export function runHydrationVelocityConvictionMathTests() {
   );
 
   // calculateRollingGainsFromSnapshots 3-State Regression Assertions
+  assert.equal(ROLLING_GAINS_7D_MIN_SPAN_DAYS, 7, 'ROLLING_GAINS_7D_MIN_SPAN_DAYS SSOT must be 7');
+
+  // Strict >= 7d span gate: 5-day and 6-day spans MUST return gains_7d === null
+  const rgSpan5d = calculateRollingGainsFromSnapshots([
+    { recorded_date: '2026-11-15', save_count: 100, is_hydrated: true, repin_count: 10 },
+    { recorded_date: '2026-11-19', save_count: 180, is_hydrated: true, repin_count: 18 },
+    { recorded_date: '2026-11-20', save_count: 200, is_hydrated: true, repin_count: 20 }
+  ], '2026-11-20');
+  assert.equal(rgSpan5d.gains_7d, null, '5-day snapshot span must NEVER emit gains_7d (strict >= 7d SSOT)');
+  assert.equal(rgSpan5d.delta_saves_24h, 20);
+
+  const rgSpan6d = calculateRollingGainsFromSnapshots([
+    { recorded_date: '2026-11-14', save_count: 100, is_hydrated: true, repin_count: 10 },
+    { recorded_date: '2026-11-20', save_count: 220, is_hydrated: true, repin_count: 20 }
+  ], '2026-11-20');
+  assert.equal(rgSpan6d.gains_7d, null, '6-day snapshot span must NEVER emit gains_7d (strict >= 7d SSOT)');
+
+  // When both a 5d and a 9d baseline exist, candidate selection MUST choose the >= 7d baseline, never the 5d snapshot
+  const rgPreferGe7d = calculateRollingGainsFromSnapshots([
+    { recorded_date: '2026-11-11', save_count: 100, is_hydrated: true, repin_count: 10 },
+    { recorded_date: '2026-11-15', save_count: 180, is_hydrated: true, repin_count: 18 },
+    { recorded_date: '2026-11-20', save_count: 250, is_hydrated: true, repin_count: 25 }
+  ], '2026-11-20');
+  assert.equal(rgPreferGe7d.gains_7d, 150, 'Baseline selection must skip <7d snapshots and use >=7d baseline');
+
   // State 1: { save_count: null, is_hydrated: false } -> 15, { save_count: 0, is_hydrated: false } -> 15, and omitted is_hydrated { save_count: 0 } -> 15
   const rgState1Null = calculateRollingGainsFromSnapshots([
-    { recorded_date: '2026-11-15', save_count: null, is_hydrated: false, repin_count: null },
+    { recorded_date: '2026-11-13', save_count: null, is_hydrated: false, repin_count: null },
     { recorded_date: '2026-11-19', save_count: null, is_hydrated: false, repin_count: null },
     { recorded_date: '2026-11-20', save_count: 15, is_hydrated: true, repin_count: 3 }
   ], '2026-11-20');
@@ -257,7 +283,7 @@ export function runHydrationVelocityConvictionMathTests() {
   assert.equal(rgState1Null.gains_7d, null);
 
   const rgState1ZeroUnhyd = calculateRollingGainsFromSnapshots([
-    { recorded_date: '2026-11-15', save_count: 0, is_hydrated: false, repin_count: 0 },
+    { recorded_date: '2026-11-13', save_count: 0, is_hydrated: false, repin_count: 0 },
     { recorded_date: '2026-11-19', save_count: 0, is_hydrated: false, repin_count: 0 },
     { recorded_date: '2026-11-20', save_count: 15, is_hydrated: true, repin_count: 3 }
   ], '2026-11-20');
@@ -266,7 +292,7 @@ export function runHydrationVelocityConvictionMathTests() {
   assert.equal(rgState1ZeroUnhyd.gains_7d, null);
 
   const rgState1ZeroOmitted = calculateRollingGainsFromSnapshots([
-    { recorded_date: '2026-11-15', save_count: 0, repin_count: 0 },
+    { recorded_date: '2026-11-13', save_count: 0, repin_count: 0 },
     { recorded_date: '2026-11-19', save_count: 0, repin_count: 0 },
     { recorded_date: '2026-11-20', save_count: 15, is_hydrated: true, repin_count: 3 }
   ], '2026-11-20');
@@ -274,11 +300,11 @@ export function runHydrationVelocityConvictionMathTests() {
   assert.equal(rgState1ZeroOmitted.delta_saves_24h, null);
   assert.equal(rgState1ZeroOmitted.gains_7d, null);
 
-  // State 2: multi-day organic growth from hydrated 0 (0->2->5->7->10->12 and 0->12->24->36->48->60)
+  // State 2: multi-day organic growth from hydrated 0 over 7-day span (0->12 and 0->60)
   const rgOrganic12 = calculateRollingGainsFromSnapshots([
-    { recorded_date: '2026-11-15', save_count: 0, is_hydrated: true, repin_count: 0 },
-    { recorded_date: '2026-11-16', save_count: 2, is_hydrated: true, repin_count: 1 },
-    { recorded_date: '2026-11-17', save_count: 5, is_hydrated: true, repin_count: 2 },
+    { recorded_date: '2026-11-13', save_count: 0, is_hydrated: true, repin_count: 0 },
+    { recorded_date: '2026-11-15', save_count: 2, is_hydrated: true, repin_count: 1 },
+    { recorded_date: '2026-11-16', save_count: 5, is_hydrated: true, repin_count: 2 },
     { recorded_date: '2026-11-18', save_count: 7, is_hydrated: true, repin_count: 3 },
     { recorded_date: '2026-11-19', save_count: 10, is_hydrated: true, repin_count: 4 },
     { recorded_date: '2026-11-20', save_count: 12, is_hydrated: true, repin_count: 5 }
@@ -286,18 +312,18 @@ export function runHydrationVelocityConvictionMathTests() {
   assert.equal(rgOrganic12.gains_7d, 12, 'Multi-day organic growth 0->12 from hydrated 0 must yield gains_7d === 12');
 
   const rgOrganic60 = calculateRollingGainsFromSnapshots([
-    { recorded_date: '2026-11-15', save_count: 0, is_hydrated: true, repin_count: 0 },
-    { recorded_date: '2026-11-16', save_count: 12, is_hydrated: true, repin_count: 3 },
-    { recorded_date: '2026-11-17', save_count: 24, is_hydrated: true, repin_count: 6 },
+    { recorded_date: '2026-11-13', save_count: 0, is_hydrated: true, repin_count: 0 },
+    { recorded_date: '2026-11-15', save_count: 12, is_hydrated: true, repin_count: 3 },
+    { recorded_date: '2026-11-16', save_count: 24, is_hydrated: true, repin_count: 6 },
     { recorded_date: '2026-11-18', save_count: 36, is_hydrated: true, repin_count: 9 },
     { recorded_date: '2026-11-19', save_count: 48, is_hydrated: true, repin_count: 12 },
     { recorded_date: '2026-11-20', save_count: 60, is_hydrated: true, repin_count: 15 }
   ], '2026-11-20');
   assert.equal(rgOrganic60.gains_7d, 60, 'Multi-day organic growth 0->60 from hydrated 0 must yield gains_7d === 60');
 
-  // State 3: single-step spike (0->50 in 1 day with is_hydrated: true over 5-day span) => gains_7d === 0
+  // State 3: single-step spike (0->50 in 1 day with is_hydrated: true over 7-day span) => gains_7d === 0
   const rgSpike50 = calculateRollingGainsFromSnapshots([
-    { recorded_date: '2026-11-15', save_count: 0, is_hydrated: true, repin_count: 0 },
+    { recorded_date: '2026-11-13', save_count: 0, is_hydrated: true, repin_count: 0 },
     { recorded_date: '2026-11-19', save_count: 0, is_hydrated: true, repin_count: 0 },
     { recorded_date: '2026-11-20', save_count: 50, is_hydrated: true, repin_count: 5 }
   ], '2026-11-20');
@@ -306,9 +332,9 @@ export function runHydrationVelocityConvictionMathTests() {
 
   // 3+ snapshot newborn rolling-gains with created_at_pinterest ONLY on latest snapshot (snaps[0]), same-day dedup & >14d age gate
   const rgNewborn35 = calculateRollingGainsFromSnapshots([
-    { recorded_date: '2026-11-20', save_count: 35, repin_count: 8, is_hydrated: true, created_at_pinterest: '2026-11-14T00:00:00Z' },
+    { recorded_date: '2026-11-20', save_count: 35, repin_count: 8, is_hydrated: true, created_at_pinterest: '2026-11-12T00:00:00Z' },
     { recorded_date: '2026-11-16', save_count: 35, repin_count: 6, is_hydrated: true },
-    { recorded_date: '2026-11-15', save_count: 0, repin_count: 0, is_hydrated: true }
+    { recorded_date: '2026-11-13', save_count: 0, repin_count: 0, is_hydrated: true }
   ], '2026-11-20');
   assert.equal(
     rgNewborn35.gains_7d,
@@ -318,10 +344,10 @@ export function runHydrationVelocityConvictionMathTests() {
 
   // Same-day byDayMap dedup: second 2026-11-20 entry with created_at_pinterest: null & is_hydrated: undefined must preserve both
   const rgNewbornDedup = calculateRollingGainsFromSnapshots([
-    { recorded_date: '2026-11-20', save_count: 35, repin_count: 8, is_hydrated: true, created_at_pinterest: '2026-11-14T00:00:00Z' },
+    { recorded_date: '2026-11-20', save_count: 35, repin_count: 8, is_hydrated: true, created_at_pinterest: '2026-11-12T00:00:00Z' },
     { recorded_date: '2026-11-20', save_count: 35, repin_count: 8, is_hydrated: undefined, created_at_pinterest: null },
     { recorded_date: '2026-11-16', save_count: 35, repin_count: 6, is_hydrated: true },
-    { recorded_date: '2026-11-15', save_count: 0, repin_count: 0, is_hydrated: true }
+    { recorded_date: '2026-11-13', save_count: 0, repin_count: 0, is_hydrated: true }
   ], '2026-11-20');
   assert.equal(
     rgNewbornDedup.gains_7d,
@@ -331,10 +357,10 @@ export function runHydrationVelocityConvictionMathTests() {
 
   // Same-day byDayMap dedup: when both same-day Day-0 entries omit is_hydrated, must NOT fabricate is_hydrated=true
   const rgOmittedDay0Dedup = calculateRollingGainsFromSnapshots([
-    { recorded_date: '2026-11-20', save_count: 35, repin_count: 8, is_hydrated: true, created_at_pinterest: '2026-11-14T00:00:00Z' },
+    { recorded_date: '2026-11-20', save_count: 35, repin_count: 8, is_hydrated: true, created_at_pinterest: '2026-11-12T00:00:00Z' },
     { recorded_date: '2026-11-16', save_count: 35, repin_count: 6, is_hydrated: true },
-    { recorded_date: '2026-11-15', save_count: 0, repin_count: 0 },
-    { recorded_date: '2026-11-15', save_count: 0, repin_count: 0 }
+    { recorded_date: '2026-11-13', save_count: 0, repin_count: 0 },
+    { recorded_date: '2026-11-13', save_count: 0, repin_count: 0 }
   ], '2026-11-20');
   assert.equal(
     rgOmittedDay0Dedup.gains_7d,
@@ -346,13 +372,51 @@ export function runHydrationVelocityConvictionMathTests() {
   const rgOldPin35 = calculateRollingGainsFromSnapshots([
     { recorded_date: '2026-11-20', save_count: 35, repin_count: 8, is_hydrated: true, created_at_pinterest: '2026-01-01T00:00:00Z' },
     { recorded_date: '2026-11-16', save_count: 35, repin_count: 6, is_hydrated: true },
-    { recorded_date: '2026-11-15', save_count: 0, repin_count: 0, is_hydrated: true }
+    { recorded_date: '2026-11-13', save_count: 0, repin_count: 0, is_hydrated: true }
   ], '2026-11-20');
   assert.equal(
     rgOldPin35.gains_7d,
     0,
     'Age > 14d pin on 0->35->35 history must suppress State 3 spike (gains_7d === 0)'
   );
+
+  // V-22 parity: hydrated 0->0 === 0, unhydrated 0->0 === null, mid-window jump === 0, stale/gap > 10d === null
+  const rgHydZeroFlat = calculateRollingGainsFromSnapshots([
+    { recorded_date: '2026-11-13', save_count: 0, repin_count: 0, is_hydrated: true },
+    { recorded_date: '2026-11-20', save_count: 0, repin_count: 0, is_hydrated: true }
+  ], '2026-11-20');
+  assert.equal(rgHydZeroFlat.gains_7d, 0, 'Hydrated 0->0 over >=7d must return 0 (matching SQL ws_gains_7d)');
+
+  const rgUnhydZeroFlat = calculateRollingGainsFromSnapshots([
+    { recorded_date: '2026-11-13', save_count: 0, repin_count: 0, is_hydrated: false },
+    { recorded_date: '2026-11-20', save_count: 0, repin_count: 0, is_hydrated: true }
+  ], '2026-11-20');
+  assert.equal(rgUnhydZeroFlat.gains_7d, null, 'Unhydrated base 0->0 over >=7d must return null');
+
+  const rgMidWindowJump = calculateRollingGainsFromSnapshots([
+    { recorded_date: '2026-11-13', save_count: 100, repin_count: 10, is_hydrated: true },
+    { recorded_date: '2026-11-17', save_count: 0, repin_count: 0, is_hydrated: false },
+    { recorded_date: '2026-11-20', save_count: 500, repin_count: 50, is_hydrated: true }
+  ], '2026-11-20');
+  assert.equal(rgMidWindowJump.gains_7d, 0, 'Mid-window 100/hyd -> 0/unhyd -> 500/hyd must suppress gains_7d to 0');
+
+  const rgStale10d = calculateRollingGainsFromSnapshots([
+    { recorded_date: '2026-11-03', save_count: 100, repin_count: 10, is_hydrated: true },
+    { recorded_date: '2026-11-10', save_count: 200, repin_count: 20, is_hydrated: true }
+  ], '2026-11-20');
+  assert.equal(rgStale10d.gains_7d, null, '10d-stale latest snapshot must return null gains_7d');
+
+  const rgGap10d = calculateRollingGainsFromSnapshots([
+    { recorded_date: '2026-11-10', save_count: 100, repin_count: 10, is_hydrated: true },
+    { recorded_date: '2026-11-20', save_count: 240, repin_count: 25, is_hydrated: true }
+  ], '2026-11-20');
+  assert.equal(rgGap10d.gains_7d, 140, '10d baseline gap (<= MAX_7D_BASELINE_GAP_DAYS) must emit exact delta');
+
+  const rgGap11d = calculateRollingGainsFromSnapshots([
+    { recorded_date: '2026-11-09', save_count: 100, repin_count: 10, is_hydrated: true },
+    { recorded_date: '2026-11-20', save_count: 240, repin_count: 25, is_hydrated: true }
+  ], '2026-11-20');
+  assert.equal(rgGap11d.gains_7d, null, '11d baseline gap (> MAX_7D_BASELINE_GAP_DAYS) must return null');
 
   assert.equal(normalizeCeilingMetric(PINTEREST_CEILING_VALUE), PINTEREST_CEILING_VALUE);
   assert.equal(sanitizeCeilingDelta(PINTEREST_CEILING_VALUE, PINTEREST_CEILING_VALUE + 500), 0);

@@ -12,6 +12,12 @@ export const PINTEREST_METRIC_CEILING = 10000001;
 export const DAILY_VELOCITY_CAP = PINTEREST_SAVE_CEILING_CAP;
 export const PINTEREST_CEILING_VALUE = PINTEREST_METRIC_CEILING;
 export const MAX_24H_VELOCITY_STALENESS_DAYS = 2;
+export const ROLLING_GAINS_3D_MIN_SPAN_DAYS = 3;
+export const ROLLING_GAINS_7D_MIN_SPAN_DAYS = 7;
+export const MAX_3D_GAINS_STALENESS_DAYS = 7;
+export const MAX_7D_GAINS_STALENESS_DAYS = 3;
+export const MAX_3D_BASELINE_GAP_DAYS = 14;
+export const MAX_7D_BASELINE_GAP_DAYS = 10;
 
 function buildAgeRefTsSql(curDate) {
   return curDate ? `COALESCE((${curDate})::timestamp AT TIME ZONE 'UTC', NOW())` : 'NOW()';

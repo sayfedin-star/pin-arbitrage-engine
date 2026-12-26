@@ -69,17 +69,27 @@ export function getWatchlistClientComputedJs() {
       });
 
       const col = this.creatorSortBy || 'monthly_reach';
-      const dir = this.creatorSortDir === 'asc' ? 1 : -1;
-      const metricVal = (it) => {
-        if (col === 'profile_views') return Number(it.creator_profile_views ?? -1);
-        if (col === 'total_pins') return Number(it.creator_total_pins ?? -1);
-        if (col === 'total_boards') return Number(it.creator_total_boards ?? -1);
-        if (col === 'activity') return it.creator_activity_days != null ? Number(it.creator_activity_days) : 999999;
-        return Number(it.creator_monthly_reach ?? -1);
+      const dir = this.creatorSortDir === 'asc' ? 'asc' : 'desc';
+      const rawMetric = (it) => {
+        if (col === 'profile_views') return it.creator_profile_views;
+        if (col === 'total_pins') return it.creator_total_pins;
+        if (col === 'total_boards') return it.creator_total_boards;
+        if (col === 'activity') return it.creator_activity_days;
+        return it.creator_monthly_reach;
       };
+      const cmp = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.compareNullable === 'function')
+        ? window.PAE.compareNullable
+        : (av, bv, d) => {
+          const p = (v) => (v === null || v === undefined || typeof v === 'boolean' || (typeof v === 'string' && v.trim() === '') ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
+          const na = p(av), nb = p(bv);
+          if (na === null && nb === null) return 0;
+          if (na === null) return 1;
+          if (nb === null) return -1;
+          return d === 'asc' ? (na - nb) : (nb - na);
+        };
       return list.slice().sort((a, b) => {
-        const diff = metricVal(a) - metricVal(b);
-        if (diff !== 0) return diff * dir;
+        const diff = cmp(rawMetric(a), rawMetric(b), dir);
+        if (diff !== 0) return diff;
         return String(a.entity_key || '').localeCompare(String(b.entity_key || ''));
       });
     },

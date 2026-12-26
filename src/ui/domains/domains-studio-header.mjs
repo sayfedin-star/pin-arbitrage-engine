@@ -168,8 +168,8 @@ export function getDomainsStudioHeaderHtml() {
           pressed: "dossierTab === 'hub' && dossierSort === 'saves'",
           title: 'Jump to Articles sorted by Total Saves',
           labelHtml: '<div class="text-[10px] pae-muted uppercase tracking-wider">Total Saves</div>',
-          valueExpr: 'formatNumber(dossierData?.summary?.total_saves || 0)',
-          subExpr: "formatNumber(dossierData?.summary?.total_repins || 0) + ' Repins · ' + formatNumber(dossierData?.summary?.total_shares || 0) + ' Shares'"
+          valueExpr: 'formatNumber(dossierData?.summary?.total_saves)',
+          subExpr: "window.PAE.formatNullableParts([[dossierData?.summary?.total_repins, ' Repins'], [dossierData?.summary?.total_shares, ' Shares']])"
         })}
         ${renderDossierKpiCard({
           click: "navigateDossierView('hub', 'articles')",

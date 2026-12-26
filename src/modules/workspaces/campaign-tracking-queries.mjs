@@ -13,6 +13,7 @@ import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { sqlFrag, execComposedSql, fragSqlAdapter } from '../../lib/sql-fragments.mjs';
 import { clampSerpTopN } from '../../lib/validators.mjs';
+import { ROLLING_GAINS_7D_MIN_SPAN_DAYS } from '../../lib/hydration-sql.mjs';
 import { isPinTombstoned, resolveCanonicalDeletedStatus } from '../../lib/live-pin-sql.mjs';
 import { buildCampaignNotDismissedPinSql } from './campaign-dismissals-sql.mjs';
 import {
@@ -98,11 +99,11 @@ async function listCampaignTrackedPins(sql, { folderId, workspaceId, sourceType 
   });
   const wsSpanLateralSql = buildWorkspaceGains7dLateralSql(fragSqlAdapter, {
     pinIdExpr: 'p.pin_id', umpAlias: 'p', anchorDateCol: 'resolved_anchor.anchor_date',
-    isDeletedExpr: 'ws_vel.is_tombstoned', lateralAlias: 'ws_span', minElapsedDays: 7
+    isDeletedExpr: 'ws_vel.is_tombstoned', lateralAlias: 'ws_span', minElapsedDays: ROLLING_GAINS_7D_MIN_SPAN_DAYS
   });
   const gainsSelectSql = buildWorkspaceGains7dSelectSql(fragSqlAdapter, {
     umpAlias: 'p', anchorDateCol: 'resolved_anchor.anchor_date',
-    isDeletedExpr: 'ws_vel.is_tombstoned', lateralAlias: 'ws_span', minElapsedDays: 7
+    isDeletedExpr: 'ws_vel.is_tombstoned', lateralAlias: 'ws_span', minElapsedDays: ROLLING_GAINS_7D_MIN_SPAN_DAYS
   });
   const baseFromWhereFrag = buildActiveCampaignTrackedFromWhereFrag({ fid, wid });
 

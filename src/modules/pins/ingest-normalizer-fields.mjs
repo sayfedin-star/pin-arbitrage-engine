@@ -1,8 +1,9 @@
 /**
  * src/modules/pins/ingest-normalizer-fields.mjs
  *
- * Layer L3 Pure Metric Parsers, Visual Annotation Extractors, and Canonical 13-Column
- * UMP Field Normalizers extracted from `src/modules/pins/ingest-normalizer.mjs` (`< 420 LOC`).
+ * Layer L3 Pure Visual Annotation Extractors, Canonical 13-Column UMP Field Normalizers,
+ * and SERP/Competitor Row Mergers extracted from `src/modules/pins/ingest-normalizer.mjs`.
+ * Metric parsing & 3-state hydration signals live in `./ingest-normalizer-metrics.mjs`.
  */
 
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
@@ -10,9 +11,8 @@ import {
   MAX_VISUAL_ANNOTATION_TAGS,
   sanitizeVisualAnnotations
 } from '../../domain/pin-intelligence-titles.mjs';
-import { sumReactionBreakdown, resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
+import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
-import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
   LINKLESS_DOMAIN_SENTINEL,
   toSafePrimitiveString,
@@ -21,46 +21,22 @@ import {
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { extractDomainOfficialUser, normalizeDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/pin-formatter.mjs';
-import { UNHYDRATED_GRID_REPIN_RESOURCES } from '../../core/pinterest/pin-formatter-helpers.mjs';
 import {
   stripPgNulAndLoneSurrogates,
   clampPgVarchar,
   clampPgSmallInt,
   clampPgInt4,
-  clampPgBigInt,
   toSafePgIsoTimestamp
 } from '../../domain/pg-payload-guards.mjs';
 
-export function parseStrictNonNegMetric(raw, explicitFlag, { bigint = false } = {}) {
-  if (raw === null || raw === undefined || raw === '' || (typeof raw !== 'number' && typeof raw !== 'string')) return null;
-  if (typeof raw === 'string' && raw.trim() === '') return null;
-  const num = Number(raw);
-  if (!Number.isFinite(num)) return null;
-  if (explicitFlag === false && num === 0) return null;
-  return bigint
-    ? clampPgBigInt(num, { fallback: null, min: 0 })
-    : clampPgInt4(num, { fallback: null, min: 0 });
-}
-
-export function parseStrictFiniteMetric(raw, { nonNegative = false } = {}) {
-  if (raw === null || raw === undefined || raw === '' || (typeof raw !== 'number' && typeof raw !== 'string')) return null;
-  if (typeof raw === 'string' && raw.trim() === '') return null;
-  const num = Number(raw);
-  if (!Number.isFinite(num)) return null;
-  return nonNegative ? Math.max(0, num) : num;
-}
-
-export function parseStrictBigIntMetric(raw, { nonNegative = false } = {}) {
-  if (raw === null || raw === undefined || raw === '' || (typeof raw !== 'number' && typeof raw !== 'string')) return null;
-  if (typeof raw === 'string' && raw.trim() === '') return null;
-  const num = Number(raw);
-  if (!Number.isFinite(num)) return null;
-  return clampPgBigInt(Math.round(num), {
-    fallback: null,
-    min: nonNegative ? 0 : -Number.MAX_SAFE_INTEGER,
-    max: Number.MAX_SAFE_INTEGER
-  });
-}
+export {
+  parseStrictNonNegMetric,
+  parseStrictFiniteMetric,
+  parseStrictBigIntMetric,
+  resolveReactionCount,
+  isConfirmedDeletedPin,
+  extractIncomingMetricSignals
+} from './ingest-normalizer-metrics.mjs';
 
 export function safeParseIsoTimestamp(val) {
   if (!val) return null;
@@ -239,37 +215,6 @@ export function extractCanonicalUmpFields(p = {}, richMeta = {}, extraCtx = {}) 
   };
 }
 
-export function resolveReactionCount(p, richMeta) {
-  const reactionsObj = richMeta?.reactions && typeof richMeta.reactions === 'object' && !Array.isArray(richMeta.reactions)
-    ? richMeta.reactions
-    : null;
-  const breakdownSum = reactionsObj && Object.keys(reactionsObj).length > 0
-    ? sumReactionBreakdown(reactionsObj)
-    : null;
-  return parseStrictNonNegMetric(
-    p?.total_reaction_count
-    ?? p?.reaction_count
-    ?? (typeof p?.reactions === 'number' ? p.reactions : null)
-    ?? p?.metadata?.reaction_count
-    ?? breakdownSum
-  );
-}
-
-export function isConfirmedDeletedPin(p = {}, richMeta = {}) {
-  if (p?.is_missing === true && p?.confirmed_deleted !== true) return false;
-  const src = String(p?._source ?? p?.source ?? '').trim().toLowerCase();
-  if (src === 'pidgets' && p?.confirmed_deleted !== true) return false;
-  const meta = (p?.metadata && typeof p.metadata === 'object' && !Array.isArray(p.metadata)) ? p.metadata : {};
-  const rawStatus = Number(p?.status ?? p?.http_status ?? meta?.http_status ?? 0);
-  return Boolean(
-    p?.confirmed_deleted === true ||
-    rawStatus === 404 ||
-    rawStatus === 410 ||
-    isPinTombstoned(p) ||
-    isPinTombstoned(richMeta)
-  );
-}
-
 export function extractNormalizedDomainOfficialUser(p = {}, richMeta = {}) {
   return extractDomainOfficialUser(p)
     || extractDomainOfficialUser(richMeta)
@@ -294,34 +239,6 @@ export function resolveCreationMethodForPin(rawMethod, isIdea, isVideo) {
     return isVideo ? 'video' : 'pinterest_platform';
   }
   return rawMethod;
-}
-
-/**
- * Resolves explicit/unhydrated save & repin metrics, tombstone status, and live-scrape flags
- * shared by both initial row creation and duplicate-row monotonic merging.
- */
-export function extractIncomingMetricSignals(p, richMeta) {
-  const effSaves = p.has_explicit_saves !== undefined ? p.has_explicit_saves : (p.is_hydrated === false ? false : undefined);
-  const srcTag = String(p._source || p.resource || '');
-  const isPidgetsRepin = p._repin_source === 'pidgets';
-  const isUnhydratedRepinSrc = Boolean(p._repin_unhydrated === true || UNHYDRATED_GRID_REPIN_RESOURCES.has(srcTag));
-  let effRepins = p.has_explicit_repins !== undefined ? p.has_explicit_repins : (p.is_hydrated === false ? false : undefined);
-  if (!isPidgetsRepin && isUnhydratedRepinSrc) effRepins = false;
-
-  const isDeleted = isConfirmedDeletedPin(p, richMeta);
-  const saveCount = isDeleted ? null : parseStrictNonNegMetric(p.save_count ?? p.saves, effSaves, { bigint: true });
-  const repinCount = isDeleted ? null : parseStrictNonNegMetric(p.repin_count ?? p.repins, effRepins, { bigint: true });
-  const hasExplicitRepins = Boolean(
-    repinCount !== null && (repinCount > 0 || isPidgetsRepin || (!isUnhydratedRepinSrc && effRepins !== false))
-  );
-  const isCachedCarryover = Boolean(p.from_hydration_cache === true || p.scrape_failed === true || p.fromCache === true);
-  const wasLiveScraped = isDeleted
-    ? false
-    : (p.was_live_scraped !== undefined
-      ? Boolean(p.was_live_scraped) && saveCount !== null
-      : Boolean(!isCachedCarryover && saveCount !== null));
-
-  return { isDeleted, saveCount, repinCount, hasExplicitRepins, isCachedCarryover, wasLiveScraped };
 }
 
 export function mergeSerpPositionRow(serpPositionDedupMap, p, { pid, kwId, wid }) {

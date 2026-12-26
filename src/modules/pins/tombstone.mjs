@@ -153,7 +153,7 @@ export function applyLiveTombstoneOverrides(pins = [], rows = [], { isLiveSync =
         r.metadata.deleted_at = validateTombstoneTimestamp(r.metadata.deleted_at) || r.deleted_at;
       }
     } else if (isLiveSync && !r.is_cached_carryover) {
-      r.was_live_scraped = true;
+      r.was_live_scraped = r.save_count !== null && r.save_count !== undefined;
       r.pin_status = 'live';
       r.deleted_at = null;
     }

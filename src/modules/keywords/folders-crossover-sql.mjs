@@ -22,6 +22,7 @@ import {
   VALID_FIXED_SCOPES,
   buildCrossoverSqlFilterWhere,
   buildCrossoverSqlOrderBy,
+  buildCrossoverShared24hVelCteSql,
   buildCrossoverPin3dMetricsCteSql,
   buildCrossoverBaseFlagsExprSql,
   buildCampaignSummaryCtesSql
@@ -47,7 +48,20 @@ export async function queryAggregatedFolderPins(sql, fid, wid, {
   });
   const isWindow3d = opts.window === '3d';
   const needPin3dCte = isWindow3d && (!skipSummary || opts.sort === 'velocity_desc' || opts.sort === 'repins_24h_desc' || opts.sort === 'linkless_first');
+  const sortUses24h = (
+    (opts.window !== 'all' && (opts.sort === 'velocity_desc' || opts.sort === 'repins_24h_desc' || opts.sort === 'linkless_first'))
+    || opts.sort === 'overlap_desc'
+    || !['velocity_desc', 'repins_24h_desc', 'linkless_first', 'saves_desc', 'saves_asc', 'pin_age_asc', 'pin_age_desc', 'folder_age_desc', 'folder_age_asc', 'rank_asc', 'overlap_desc', 'title_asc'].includes(opts.sort)
+  );
+  const needShared24hCte = !skipSummary || sortUses24h;
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
+  const shared24hCteSql = needShared24hCte ? sql`,
+    ${buildCrossoverShared24hVelCteSql(sql)}` : sql``;
+  const shared24hJoinSql = needShared24hCte ? sql`LEFT JOIN shared_24h_vel s24 ON s24.pin_id = br.pin_id` : sql``;
+  const fastVel24hColsSql = needShared24hCte
+    ? sql`CASE WHEN br.needs_shared_24h_esc THEN s24.shared_vel_24h ELSE br.fast_vel_24h END AS fast_vel_24h,
+        CASE WHEN br.needs_shared_24h_esc THEN s24.shared_repins_24h ELSE br.fast_repins_24h END AS fast_repins_24h,`
+    : sql`br.fast_vel_24h, br.fast_repins_24h,`;
   const pin3dCteSql = needPin3dCte ? sql`,
     ${buildCrossoverPin3dMetricsCteSql(sql)}` : sql``;
   const pin3dColsSql = needPin3dCte ? sql`p3m.fast_gains_3d, p3m.fast_repins_3d,` : sql`NULL::bigint AS fast_gains_3d, NULL::bigint AS fast_repins_3d,`;
@@ -159,7 +173,7 @@ export async function queryAggregatedFolderPins(sql, fid, wid, {
       WHERE mu.pin_id IS NOT NULL
       GROUP BY mu.pin_id
     ),
-    base_raw AS (
+    base_raw AS MATERIALIZED (
       SELECT
         cp.pin_id, cp.overlap_count, cp.active_serp_slots_count, cp.min_rank, cp.kw_lower_arr,
         cp.pin_first_seen_at, cp.ws_anchor_date, cp.folder_added_at,
@@ -168,6 +182,9 @@ export async function queryAggregatedFolderPins(sql, fid, wid, {
         ump.is_linkless,
         ump.creator_username,
         ump.save_count, ump.repin_count,
+        ump.delta_saves_24h, ump.delta_repins_24h,
+        ump.daily_save_velocity, ump.daily_repin_velocity,
+        ump.first_discovered_at, ump.last_scraped_at,
         ump.created_at_pinterest,
         ${baseTitleColSql},
         ${baseVisualAnnotationsColSql},
@@ -175,7 +192,7 @@ export async function queryAggregatedFolderPins(sql, fid, wid, {
         ${baseFlagsSql}
       FROM combined_pins cp
       JOIN universal_master_pins ump ON ump.pin_id = cp.pin_id
-    )${pin3dCteSql},
+    )${shared24hCteSql}${pin3dCteSql},
     base_pins AS MATERIALIZED (
       SELECT
         br.pin_id, br.overlap_count, br.active_serp_slots_count, br.min_rank, br.kw_lower_arr,
@@ -185,13 +202,14 @@ export async function queryAggregatedFolderPins(sql, fid, wid, {
         br.newborn_seed_query, br.domain, br.is_linkless, br.creator_username,
         br.save_count, br.repin_count, br.title, br.visual_annotations,
         br.is_deleted, br.pin_age_days, br.folder_age_days,
-        br.fast_vel_24h, br.fast_repins_24h,
+        ${fastVel24hColsSql}
         br.clean_dom_low, br.clean_creator_low, br.creative_dedupe_key,
         ${pin3dColsSql}
         br.eff_has_active_rank AS has_active_rank,
         br.eff_has_vault_rank AS has_vault_rank,
         ${modifierBlobSql}
       FROM base_raw br
+      ${shared24hJoinSql}
       ${pin3dJoinSql}
     ),
     ${summaryCtesSql}

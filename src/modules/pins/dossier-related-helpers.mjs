@@ -175,8 +175,8 @@ export function buildEmptyRelatedSummary() {
     linkless_count: 0,
     unique_domains_count: 0,
     tracked_count: 0,
-    top_saves: 0,
-    top_velocity: 0
+    top_saves: null,
+    top_velocity: null
   };
 }
 
@@ -184,8 +184,8 @@ export function computeSummaryFromNodes(nodes, total, liveFresh30dCount, dbStats
   let linkedCount = 0;
   let linklessCount = 0;
   let trackedCount = 0;
-  let topSaves = 0;
-  let topVelocity = 0;
+  let topSaves = null;
+  let topVelocity = null;
   const domainSet = new Set();
 
   for (const n of nodes) {
@@ -193,11 +193,22 @@ export function computeSummaryFromNodes(nodes, total, liveFresh30dCount, dbStats
     else linkedCount += 1;
     if (!n.is_linkless && n.clean_domain) domainSet.add(n.clean_domain.toLowerCase());
     if (n.is_tracked) trackedCount += 1;
-    if (n.save_count !== null && n.save_count > topSaves) topSaves = n.save_count;
-    if (n.daily_save_velocity !== null && n.daily_save_velocity > topVelocity) topVelocity = n.daily_save_velocity;
+    const sc = toNullableNum(n.save_count);
+    if (sc !== null && (topSaves === null || sc > topSaves)) topSaves = sc;
+    const vel = toNullableNum(n.daily_save_velocity);
+    if (vel !== null && (topVelocity === null || vel > topVelocity)) topVelocity = vel;
   }
 
   const hasDbStats = dbStats && dbStats.linked_count !== undefined && dbStats.linked_count !== null;
+  const dbTopSaves = hasDbStats ? toNullableNum(dbStats.top_saves) : null;
+  const resolvedTopSaves = dbTopSaves !== null
+    ? (topSaves !== null ? Math.max(topSaves, dbTopSaves) : dbTopSaves)
+    : topSaves;
+  const dbTopVelocity = hasDbStats ? toNullableNum(dbStats.top_velocity) : null;
+  const resolvedTopVelocity = dbTopVelocity !== null
+    ? round1(topVelocity !== null ? Math.max(topVelocity, dbTopVelocity) : dbTopVelocity)
+    : (topVelocity !== null ? round1(topVelocity) : null);
+
   return {
     total_extracted: total,
     fresh_30d_count: liveFresh30dCount,
@@ -205,9 +216,7 @@ export function computeSummaryFromNodes(nodes, total, liveFresh30dCount, dbStats
     linkless_count: hasDbStats ? Math.max(0, Number(dbStats.linkless_count) || 0) : linklessCount,
     unique_domains_count: hasDbStats ? Math.max(0, Number(dbStats.unique_domains_count) || 0) : domainSet.size,
     tracked_count: hasDbStats ? Math.max(0, Number(dbStats.tracked_count) || 0) : trackedCount,
-    top_saves: hasDbStats ? Math.max(topSaves, Number(dbStats.top_saves) || 0) : topSaves,
-    top_velocity: hasDbStats
-      ? (dbStats.top_velocity !== null && dbStats.top_velocity !== undefined ? round1(Math.max(topVelocity, Number(dbStats.top_velocity) || 0)) : (topVelocity > 0 ? round1(topVelocity) : null))
-      : (topVelocity > 0 ? round1(topVelocity) : null)
+    top_saves: resolvedTopSaves,
+    top_velocity: resolvedTopVelocity
   };
 }

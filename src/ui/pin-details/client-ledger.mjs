@@ -37,41 +37,36 @@ export function getPinDetailsClientLedgerMembers() {
           return days;
         },
 
+        _parseChartSaves(s) {
+          if (!s) return null;
+          const raw = s.save_count;
+          const n = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.parseOptionalFiniteNumber === 'function')
+            ? window.PAE.parseOptionalFiniteNumber(raw)
+            : (raw === null || raw === undefined || typeof raw === 'boolean' || (typeof raw === 'string' && raw.trim() === '') ? null : (Number.isFinite(Number(raw)) ? Number(raw) : null));
+          if (n === null || (s.is_hydrated === false && n === 0)) return null;
+          return Math.max(0, n);
+        },
+
         _parseChartVelocity(s) {
           if (!s || s.is_baseline) return null;
           const raw = s.daily_save_velocity;
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.parseOptionalFiniteNumber === 'function') {
+            return window.PAE.parseOptionalFiniteNumber(raw);
+          }
           if (raw === null || raw === undefined || typeof raw === 'boolean' || (typeof raw === 'string' && raw.trim() === '')) return null;
           const n = Number(raw);
           return Number.isFinite(n) ? n : null;
         },
 
         computeChartPoints() {
-          let snaps = this.chronologicalSnapshots();
+          const snaps = this.chronologicalSnapshots();
           const isVel = this.chartMetric === 'velocity';
           const [width, height, padX, padY] = [800, 180, 40, 30];
-          if (!isVel) {
-            const firstPosIdx = snaps.findIndex((s) => Number(s?.save_count || 0) > 0);
-            if (firstPosIdx > 0 && (snaps.length - firstPosIdx) >= 2) snaps = snaps.slice(firstPosIdx);
-            if (snaps.length < 2) return [];
-            const values = snaps.map((s) => {
-              const v = Number(s?.save_count);
-              return Number.isFinite(v) ? Math.max(0, v) : 0;
-            });
-            const minY = Math.min(...values);
-            const maxY = Math.max(...values);
-            const rangeY = (maxY - minY) || 1;
-            return snaps.map((s, i) => {
-              const x = padX + (i / (snaps.length - 1)) * (width - 2 * padX);
-              const val = values[i];
-              const y = maxY === minY ? (height / 2) : ((height - padY) - ((val - minY) / rangeY) * (height - 2 * padY));
-              return { x: Number.isFinite(x) ? Number(x.toFixed(2)) : padX, y: Number.isFinite(y) ? Number(y.toFixed(2)) : 90, snapshot: s, value: val, isUnmeasured: false };
-            });
-          }
-          if (!snaps.length) return [];
-          const rawVals = snaps.map((s) => this._parseChartVelocity(s));
+          if (!snaps.length || (!isVel && snaps.length < 2)) return [];
+          const rawVals = snaps.map((s) => (isVel ? this._parseChartVelocity(s) : this._parseChartSaves(s)));
           const measured = rawVals.filter((v) => v !== null);
           if (!measured.length) return [];
-          const hasNeg = measured.some((v) => v < 0);
+          const hasNeg = isVel && measured.some((v) => v < 0);
           const scaleVals = hasNeg ? [...measured, 0] : measured;
           const minY = Math.min(...scaleVals);
           const maxY = Math.max(...scaleVals);
@@ -141,6 +136,7 @@ export function getPinDetailsClientLedgerMembers() {
         formatChartPointVelocityTooltip(pt) {
           if (!pt) return '';
           if (pt.isUnmeasured) {
+            if (this.chartMetric !== 'velocity') return 'Saves unmeasured';
             return pt.snapshot?.is_baseline ? 'Baseline — velocity unmeasured' : 'Velocity unmeasured';
           }
           return 'Velocity: ' + this.formatRowVelocity(pt.snapshot);
@@ -164,12 +160,12 @@ export function getPinDetailsClientLedgerMembers() {
           if (!curr) return false;
           if (curr.is_hydration_jump) return true;
           if (!prev) return false;
-          const parseNum = (v) => (v === null || v === undefined || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
+          const parseNum = (v) => (v === null || v === undefined || typeof v === 'boolean' || (typeof v === 'string' && v.trim() === '') ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
           const currSaves = parseNum(curr.save_count);
           if (currSaves === null) return false;
           const prevSaves = parseNum(prev.save_count);
-          const currRepins = parseNum(curr.repin_count) ?? 0;
-          const prevRepins = parseNum(prev.repin_count) ?? 0;
+          const currRepins = parseNum(curr.repin_count);
+          const prevRepins = parseNum(prev.repin_count);
           if (prevSaves === null) return currSaves >= 0;
           if (currSaves <= prevSaves) return false;
           if (prevSaves <= 0 && currSaves > 0) {
@@ -178,7 +174,7 @@ export function getPinDetailsClientLedgerMembers() {
             const prevDayMs = Date.parse(String(prev.snapshot_date || '').slice(0, 10));
             const elapsedDays = (Number.isFinite(currDayMs) && Number.isFinite(prevDayMs) && currDayMs >= prevDayMs)
               ? Math.round((currDayMs - prevDayMs) / 86400000) : 1;
-            if (elapsedDays < 1 || currRepins >= 25) return true;
+            if (elapsedDays < 1 || (currRepins !== null && currRepins >= 25)) return true;
             let pinAgeDays = null;
             const createdRaw = this.dossier?.creative?.created_at_pinterest || null;
             if (createdRaw) {
@@ -190,9 +186,9 @@ export function getPinDetailsClientLedgerMembers() {
             }
             return !(currSaves < 25 || (pinAgeDays !== null && pinAgeDays >= 0 && pinAgeDays <= 14 && currSaves < 50));
           }
-          const effCurrRepins = currRepins > 0 ? currRepins : prevRepins;
-          if (prevRepins > 0 && prevSaves === prevRepins && currSaves > effCurrRepins * 1.35) return true;
-          if (prevRepins === 0 && currRepins >= 25 && currSaves >= prevSaves * 2.5) return true;
+          const effCurrRepins = (currRepins !== null && currRepins > 0) ? currRepins : prevRepins;
+          if (prevRepins !== null && prevRepins > 0 && effCurrRepins !== null && prevSaves === prevRepins && currSaves > effCurrRepins * 1.35) return true;
+          if (prevRepins === 0 && currRepins !== null && currRepins >= 25 && currSaves >= prevSaves * 2.5) return true;
           if (prevSaves > 0 && (currSaves / prevSaves) >= 4.0 && (currSaves - prevSaves) >= 2500) return true;
           return (currSaves - prevSaves) > 2000 && prevSaves < 500 && (currSaves / Math.max(1, prevSaves)) > 20;
         },

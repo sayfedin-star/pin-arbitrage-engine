@@ -147,7 +147,7 @@ function getDashboardBoardViewHtml() {
             <div class="relative h-60 w-full overflow-hidden bg-slate-100 dark:bg-slate-950 cursor-pointer" @click="openPinPage(p)">
               <img :src="safeImg(p.image_url)" :alt="decodeText(p.title || 'Pin')" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}" />
               <div class="absolute bottom-2 inset-x-2 flex items-center justify-between text-[11px] pae-num text-white">
-                <span class="px-2 py-0.5 rounded-lg bg-slate-950/75 font-semibold" x-text="formatNumber(p.saves ?? p.save_count ?? 0) + ' saves'"></span>
+                <span class="px-2 py-0.5 rounded-lg bg-slate-950/75 font-semibold" x-text="(p.saves ?? p.save_count) != null ? (formatNumber(p.saves ?? p.save_count) + ' saves') : '—'"></span>
                 <template x-if="Number(p.repins ?? p.repin_count ?? 0) > 0">
                   <span class="px-2 py-0.5 rounded-lg bg-slate-950/75" x-text="formatNumber(p.repins ?? p.repin_count) + ' repins'"></span>
                 </template>
@@ -192,7 +192,7 @@ function getDashboardBoardViewHtml() {
                        class="font-semibold pae-text hover:underline line-clamp-2" x-text="decodeText(p.title || 'Untitled Pin')"></a>
                     <div class="text-[11px] font-mono pae-muted mt-0.5" x-text="p.link_domain || p.domain || '—'"></div>
                   </td>
-                  <td class="py-2.5 px-4 text-right font-semibold pae-text" x-text="formatNumber(p.saves ?? p.save_count ?? 0)"></td>
+                  <td class="py-2.5 px-4 text-right font-semibold pae-text" x-text="formatNumber(p.saves ?? p.save_count)"></td>
                   <td class="py-2.5 px-4 text-right text-slate-700 dark:text-slate-300" x-text="(p.repins ?? p.repin_count) != null ? formatNumber(p.repins ?? p.repin_count) : '—'"></td>
                   <td class="py-2.5 px-4 text-right">
                     <span :class="Number(p.delta_saves_24h ?? p.velocity ?? 0) > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'pae-muted'" x-text="formatVelocity(p.delta_saves_24h ?? p.velocity)"></span>

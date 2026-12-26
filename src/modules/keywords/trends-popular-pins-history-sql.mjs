@@ -8,6 +8,10 @@ import { jsonbParam } from '../../db/client.mjs';
 import { isTransientPgConnectionError } from '../../db/retry.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
+import {
+  buildWorkspacePinAdmissionAnchorsCteSql,
+  buildWorkspaceDailyVelocityLateralSql
+} from '../workspaces/workspace-velocity-sql.mjs';
 import { isPgProgrammingError } from './trends-cache.mjs';
 
 const SNOWFLAKE_PIN_ID_RE = /^[0-9]{10,30}$/;
@@ -84,24 +88,82 @@ export async function resolvePinIdsByImageSignatures(sql, sigs, { workspaceId = 
   const sigToMeta = new Map();
   if (!Array.isArray(sigs) || sigs.length === 0) return sigToMeta;
   const wid = parseOptionalWorkspaceId(workspaceId);
-  const hasDossierSql = buildPopularPinHasDossierSql(sql, wid, 'ump.pin_id');
-  const umpRows = await sql`
-    SELECT DISTINCT ON (ump.image_signature)
-      ump.image_signature,
-      ump.pin_id,
-      ump.title,
-      ump.clean_domain,
-      ump.save_count,
-      ump.repin_count,
-      ump.daily_save_velocity,
-      ${hasDossierSql} AS has_dossier
-    FROM universal_master_pins ump
-    WHERE ump.image_signature = ANY(${sigs}::text[])
-      AND ump.image_signature IS NOT NULL
-      AND ump.image_signature <> ''
-      AND ${liveMasterPinPredicateSql(sql, 'ump')}
-    ORDER BY ump.image_signature ASC, COALESCE(ump.save_count, -1) DESC, ump.is_hydrated DESC, ump.pin_id ASC;
-  `.catch((err) => { if (isRethrowablePgError(err)) throw err; return []; });
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
+  const umpRows = wid !== null
+    ? await (() => {
+        const hasDossierSql = buildPopularPinHasDossierSql(sql, wid, 'mp.pin_id');
+        const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+          wid,
+          pinIdsCteName: 'matched_pins',
+          pinIdColumn: 'pin_id',
+          anchorCteName: 'ws_pin_anchors',
+          pinIdsAlreadyDistinct: true,
+          smallTargetSet: true
+        });
+        const velLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
+          pinIdExpr: 'mp.pin_id',
+          umpAlias: 'mp',
+          anchorDateCol: 'pa.anchor_date',
+          lateralAlias: 'ws_vel',
+          knownLive: true,
+          mode: 'saves_only'
+        });
+        return sql`
+          WITH matched_pins AS MATERIALIZED (
+            SELECT DISTINCT ON (ump.image_signature)
+              ump.image_signature,
+              ump.pin_id,
+              ump.title,
+              ump.clean_domain,
+              ump.save_count,
+              ump.repin_count,
+              ump.delta_saves_24h,
+              ump.delta_repins_24h,
+              ump.daily_save_velocity,
+              ump.daily_repin_velocity,
+              ump.first_discovered_at,
+              ump.last_scraped_at,
+              ump.created_at_pinterest
+            FROM universal_master_pins ump
+            WHERE ump.image_signature = ANY(${sigs}::text[])
+              AND ump.image_signature IS NOT NULL
+              AND ump.image_signature <> ''
+              AND ${liveUmpSql}
+            ORDER BY ump.image_signature ASC, COALESCE(ump.save_count, -1) DESC, ump.is_hydrated DESC, ump.pin_id ASC
+          ),
+          ${anchorsCteSql}
+          SELECT
+            mp.image_signature,
+            mp.pin_id,
+            mp.title,
+            mp.clean_domain,
+            mp.save_count,
+            mp.repin_count,
+            ws_vel.daily_save_velocity AS daily_save_velocity,
+            ${hasDossierSql} AS has_dossier
+          FROM matched_pins mp
+          LEFT JOIN ws_pin_anchors pa ON pa.pin_id = mp.pin_id
+          ${velLateralSql}
+          ORDER BY mp.image_signature ASC;
+        `;
+      })().catch((err) => { if (isRethrowablePgError(err)) throw err; return []; })
+    : await sql`
+        SELECT DISTINCT ON (ump.image_signature)
+          ump.image_signature,
+          ump.pin_id,
+          ump.title,
+          ump.clean_domain,
+          ump.save_count,
+          ump.repin_count,
+          NULL::double precision AS daily_save_velocity,
+          FALSE AS has_dossier
+        FROM universal_master_pins ump
+        WHERE ump.image_signature = ANY(${sigs}::text[])
+          AND ump.image_signature IS NOT NULL
+          AND ump.image_signature <> ''
+          AND ${liveUmpSql}
+        ORDER BY ump.image_signature ASC, COALESCE(ump.save_count, -1) DESC, ump.is_hydrated DESC, ump.pin_id ASC;
+      `.catch((err) => { if (isRethrowablePgError(err)) throw err; return []; });
   for (const r of (Array.isArray(umpRows) ? umpRows : [])) {
     const sig = String(r?.image_signature || '').toLowerCase();
     const pid = String(r?.pin_id || '').trim();
@@ -151,9 +213,10 @@ export async function upsertPopularPinsHistoryRows(sql, { keywordId, country, up
 
 export async function queryKeywordPopularPinsHistoryRows(sql, { keywordId, country, workspaceId = null }) {
   const wid = parseOptionalWorkspaceId(workspaceId);
-  const hasDossierSql = buildPopularPinHasDossierSql(sql, wid, 'rp.pin_id');
-  return await sql`
-    WITH latest_snap AS (
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
+  const liveUmp2Sql = liveMasterPinPredicateSql(sql, 'ump2');
+  const resolvedPopularCteSql = sql`
+    latest_snap AS (
       SELECT country, recorded_date
       FROM keyword_popular_pins_history
       WHERE keyword_id = ${keywordId}
@@ -167,46 +230,118 @@ export async function queryKeywordPopularPinsHistoryRows(sql, { keywordId, count
       WHERE kpph_s.keyword_id = ${keywordId}
         AND kpph_s.image_signature IS NOT NULL
       GROUP BY kpph_s.image_signature
-    )
+    ),
+    resolved_popular AS MATERIALIZED (
+      SELECT
+        kpph.country,
+        kpph.slot_rank,
+        kpph.recorded_date,
+        kpph.recorded_at,
+        kpph.image_signature,
+        kpph.image_url,
+        COALESCE(sc.times_seen, 1)::int AS times_seen,
+        rp.pin_id,
+        COALESCE(ump.title, ump_sig.title) AS title,
+        COALESCE(ump.clean_domain, ump_sig.clean_domain) AS clean_domain,
+        COALESCE(ump.save_count, ump_sig.save_count) AS save_count,
+        COALESCE(ump.repin_count, ump_sig.repin_count) AS repin_count,
+        COALESCE(ump.delta_saves_24h, ump_sig.delta_saves_24h) AS delta_saves_24h,
+        COALESCE(ump.delta_repins_24h, ump_sig.delta_repins_24h) AS delta_repins_24h,
+        COALESCE(ump.daily_save_velocity, ump_sig.daily_save_velocity) AS daily_save_velocity,
+        COALESCE(ump.daily_repin_velocity, ump_sig.daily_repin_velocity) AS daily_repin_velocity,
+        COALESCE(ump.first_discovered_at, ump_sig.first_discovered_at) AS first_discovered_at,
+        COALESCE(ump.last_scraped_at, ump_sig.last_scraped_at) AS last_scraped_at,
+        COALESCE(ump.created_at_pinterest, ump_sig.created_at_pinterest) AS created_at_pinterest
+      FROM keyword_popular_pins_history kpph
+      JOIN latest_snap ls
+        ON ls.country = kpph.country
+       AND ls.recorded_date = kpph.recorded_date
+      LEFT JOIN seen_counts sc
+        ON sc.image_signature = kpph.image_signature
+      LEFT JOIN universal_master_pins ump
+        ON ump.pin_id = kpph.resolved_pin_id
+       AND ${liveUmpSql}
+      LEFT JOIN LATERAL (
+        SELECT
+          ump2.pin_id, ump2.title, ump2.clean_domain, ump2.save_count, ump2.repin_count,
+          ump2.delta_saves_24h, ump2.delta_repins_24h, ump2.daily_save_velocity, ump2.daily_repin_velocity,
+          ump2.first_discovered_at, ump2.last_scraped_at, ump2.created_at_pinterest
+        FROM universal_master_pins ump2
+        WHERE ump.pin_id IS NULL
+          AND kpph.image_signature IS NOT NULL
+          AND kpph.image_signature <> ''
+          AND ump2.image_signature = kpph.image_signature
+          AND ${liveUmp2Sql}
+        ORDER BY COALESCE(ump2.save_count, -1) DESC, ump2.is_hydrated DESC, ump2.pin_id ASC
+        LIMIT 1
+      ) ump_sig ON TRUE
+      CROSS JOIN LATERAL (SELECT COALESCE(ump.pin_id, ump_sig.pin_id) AS pin_id) rp
+      WHERE kpph.keyword_id = ${keywordId}
+      ORDER BY kpph.slot_rank ASC
+      LIMIT 9
+    )`;
+
+  if (wid !== null) {
+    const hasDossierSql = buildPopularPinHasDossierSql(sql, wid, 'r.pin_id');
+    const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+      wid,
+      pinIdsCteName: 'resolved_popular',
+      pinIdColumn: 'pin_id',
+      anchorCteName: 'ws_pin_anchors',
+      smallTargetSet: true
+    });
+    const velLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
+      pinIdExpr: 'r.pin_id',
+      umpAlias: 'r',
+      anchorDateCol: 'pa.anchor_date',
+      lateralAlias: 'ws_vel',
+      knownLive: true,
+      mode: 'saves_only'
+    });
+    return await sql`
+      WITH ${resolvedPopularCteSql},
+      ${anchorsCteSql}
+      SELECT
+        r.country,
+        r.slot_rank,
+        r.recorded_date,
+        r.recorded_at,
+        r.image_signature,
+        r.image_url,
+        r.times_seen,
+        r.pin_id AS resolved_pin_id,
+        ${hasDossierSql} AS has_dossier,
+        r.title,
+        r.clean_domain,
+        r.save_count,
+        r.repin_count,
+        CASE WHEN r.pin_id IS NOT NULL THEN ws_vel.daily_save_velocity ELSE NULL::double precision END AS daily_save_velocity
+      FROM resolved_popular r
+      LEFT JOIN ws_pin_anchors pa ON pa.pin_id = r.pin_id
+      ${velLateralSql}
+      ORDER BY r.slot_rank ASC;
+    `.catch((err) => { if (isRethrowablePgError(err)) throw err; return []; });
+  }
+
+  return await sql`
+    WITH ${resolvedPopularCteSql}
     SELECT
-      kpph.country,
-      kpph.slot_rank,
-      kpph.recorded_date,
-      kpph.recorded_at,
-      kpph.image_signature,
-      kpph.image_url,
-      COALESCE(sc.times_seen, 1)::int AS times_seen,
-      rp.pin_id AS resolved_pin_id,
-      ${hasDossierSql} AS has_dossier,
-      COALESCE(ump.title, ump_sig.title) AS title,
-      COALESCE(ump.clean_domain, ump_sig.clean_domain) AS clean_domain,
-      COALESCE(ump.save_count, ump_sig.save_count) AS save_count,
-      COALESCE(ump.repin_count, ump_sig.repin_count) AS repin_count,
-      COALESCE(ump.daily_save_velocity, ump_sig.daily_save_velocity) AS daily_save_velocity
-    FROM keyword_popular_pins_history kpph
-    JOIN latest_snap ls
-      ON ls.country = kpph.country
-     AND ls.recorded_date = kpph.recorded_date
-    LEFT JOIN seen_counts sc
-      ON sc.image_signature = kpph.image_signature
-    LEFT JOIN universal_master_pins ump
-      ON ump.pin_id = kpph.resolved_pin_id
-     AND ${liveMasterPinPredicateSql(sql, 'ump')}
-    LEFT JOIN LATERAL (
-      SELECT ump2.pin_id, ump2.title, ump2.clean_domain, ump2.save_count, ump2.repin_count, ump2.daily_save_velocity
-      FROM universal_master_pins ump2
-      WHERE ump.pin_id IS NULL
-        AND kpph.image_signature IS NOT NULL
-        AND kpph.image_signature <> ''
-        AND ump2.image_signature = kpph.image_signature
-        AND ${liveMasterPinPredicateSql(sql, 'ump2')}
-      ORDER BY COALESCE(ump2.save_count, -1) DESC, ump2.is_hydrated DESC, ump2.pin_id ASC
-      LIMIT 1
-    ) ump_sig ON TRUE
-    CROSS JOIN LATERAL (SELECT COALESCE(ump.pin_id, ump_sig.pin_id) AS pin_id) rp
-    WHERE kpph.keyword_id = ${keywordId}
-    ORDER BY kpph.slot_rank ASC
-    LIMIT 9;
+      r.country,
+      r.slot_rank,
+      r.recorded_date,
+      r.recorded_at,
+      r.image_signature,
+      r.image_url,
+      r.times_seen,
+      r.pin_id AS resolved_pin_id,
+      FALSE AS has_dossier,
+      r.title,
+      r.clean_domain,
+      r.save_count,
+      r.repin_count,
+      NULL::double precision AS daily_save_velocity
+    FROM resolved_popular r
+    ORDER BY r.slot_rank ASC;
   `.catch((err) => { if (isRethrowablePgError(err)) throw err; return []; });
 }
 
