@@ -6,6 +6,7 @@
  * (`Auth` + `Guest`) ranking keyword extraction (`< 390 LOC`).
  */
 
+import { toNullableNumber } from '../../lib/validators.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import {
   decodeWireTextOnce,
@@ -20,7 +21,23 @@ import { buildRankingKeywordsFromSerp } from './dossier-creator-context.mjs';
 import { resolveSnapshotSerpRanks, buildDailyRankingKeyword } from './dossier-trajectory-ranks.mjs';
 
 function toNullNum(v) {
-  return (v !== null && v !== undefined && String(v).trim() !== '' && Number.isFinite(Number(v))) ? Number(v) : null;
+  return toNullableNumber(v);
+}
+
+function toNullNonNegInt(v) {
+  const n = toNullableNumber(v);
+  return n !== null && n >= 0 ? Math.round(n) : null;
+}
+
+function resolveRowEngagement(row, field) {
+  const n = toNullNonNegInt(row?.[field]);
+  if (n === null) return null;
+  if (row?.is_hydrated === false && n === 0) return null;
+  return n;
+}
+
+function mergeNullableMax(curr, next) {
+  return (next !== null && (curr === null || next > curr)) ? next : curr;
 }
 
 function parseOptionalBool(v) {
@@ -44,9 +61,9 @@ export function projectCanonicalDailyRow(row) {
     is_hydration_jump: Boolean(row.is_hydration_jump),
     save_count: toNullNum(row.save_count),
     repin_count: toNullNum(row.repin_count),
-    comment_count: Number(row.comment_count || 0),
-    share_count: Number(row.share_count || 0),
-    reaction_count: Number(row.reaction_count || 0),
+    comment_count: resolveRowEngagement(row, 'comment_count'),
+    share_count: resolveRowEngagement(row, 'share_count'),
+    reaction_count: resolveRowEngagement(row, 'reaction_count'),
     daily_save_velocity: isBaseline ? null : toNullNum(row.daily_save_velocity),
     daily_repin_velocity: isBaseline ? null : toNullNum(row.daily_repin_velocity),
     window_24h_delta: isBaseline ? null : toNullNum(row.window_24h_delta),
@@ -111,10 +128,10 @@ export function buildDossierSnapshotsAndTrajectory({
         is_displaced: false,
         is_hydrated: parseOptionalBool(masterRecord.is_hydrated),
         save_count: Number(masterRecord.save_count),
-        repin_count: masterRecord.repin_count != null ? Number(masterRecord.repin_count) : null,
-        comment_count: Number(masterRecord.comment_count || 0),
-        share_count: Number(masterRecord.share_count || 0),
-        reaction_count: Number(masterRecord.reaction_count || 0),
+        repin_count: toNullNum(masterRecord.repin_count),
+        comment_count: resolveRowEngagement(masterRecord, 'comment_count'),
+        share_count: resolveRowEngagement(masterRecord, 'share_count'),
+        reaction_count: resolveRowEngagement(masterRecord, 'reaction_count'),
         daily_save_velocity: (anchorIso && masterScrapedIso <= anchorIso)
           ? null
           : (masterRecord.daily_save_velocity != null ? Number(masterRecord.daily_save_velocity) : null),
@@ -185,9 +202,9 @@ export function buildDossierSnapshotsAndTrajectory({
         is_intraday_checkpoint: false,
         save_count: toNullNum(s.save_count),
         repin_count: toNullNum(s.repin_count),
-        comment_count: Number(s.comment_count) || 0,
-        share_count: Number(s.share_count) || 0,
-        reaction_count: Number(s.reaction_count) || 0,
+        comment_count: resolveRowEngagement(s, 'comment_count'),
+        share_count: resolveRowEngagement(s, 'share_count'),
+        reaction_count: resolveRowEngagement(s, 'reaction_count'),
         daily_save_velocity: toNullNum(s.daily_save_velocity),
         daily_repin_velocity: toNullNum(s.daily_repin_velocity),
         ranking_keywords: [],
@@ -207,9 +224,9 @@ export function buildDossierSnapshotsAndTrajectory({
     day.repin_count = mergeMetric(day.repin_count, toNullNum(s.repin_count), isDayNewer);
     day.daily_save_velocity = mergeMetric(day.daily_save_velocity, toNullNum(s.daily_save_velocity), isDayNewer);
     day.daily_repin_velocity = mergeMetric(day.daily_repin_velocity, toNullNum(s.daily_repin_velocity), isDayNewer);
-    day.comment_count = Math.max(day.comment_count, Number(s.comment_count) || 0);
-    day.share_count = Math.max(day.share_count, Number(s.share_count) || 0);
-    day.reaction_count = Math.max(day.reaction_count, Number(s.reaction_count) || 0);
+    day.comment_count = mergeNullableMax(day.comment_count, resolveRowEngagement(s, 'comment_count'));
+    day.share_count = mergeNullableMax(day.share_count, resolveRowEngagement(s, 'share_count'));
+    day.reaction_count = mergeNullableMax(day.reaction_count, resolveRowEngagement(s, 'reaction_count'));
     if (s.keyword_name) {
       const kwSerp = s.keyword_id ? serpByKeyword.get(Number(s.keyword_id)) : null;
       const kwObj = buildDailyRankingKeyword(s, kwSerp);
@@ -284,9 +301,9 @@ export function buildDossierSnapshotsAndTrajectory({
       is_intraday_checkpoint: true,
       save_count: cpSaves,
       repin_count: cpRepins,
-      comment_count: Number(cp.comment_count || parentDay?.comment_count || 0),
-      share_count: Number(cp.share_count || parentDay?.share_count || 0),
-      reaction_count: Number(cp.reaction_count || parentDay?.reaction_count || 0),
+      comment_count: resolveRowEngagement(cp, 'comment_count') ?? toNullNonNegInt(parentDay?.comment_count),
+      share_count: resolveRowEngagement(cp, 'share_count') ?? toNullNonNegInt(parentDay?.share_count),
+      reaction_count: resolveRowEngagement(cp, 'reaction_count') ?? toNullNonNegInt(parentDay?.reaction_count),
       daily_save_velocity: null,
       daily_repin_velocity: null,
       ranking_keywords: parentDay?.ranking_keywords ? [...parentDay.ranking_keywords] : []

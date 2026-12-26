@@ -6,6 +6,7 @@
  * (with zero-404 creator status flags and null-honest unmeasured metrics across Surfaces 5 & 6).
  */
 
+import { toNullableInt, toNullableNumber } from '../../lib/validators.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import {
   decodeWireTextOnce,
@@ -19,18 +20,12 @@ import {
   detectMarketingAngle,
   computeDateAgeBounds
 } from './dossier-blueprint-visual-dna.mjs';
-
-function isMeasuredNum(v) {
-  return v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v));
-}
-
-function compareSavesDescNullsLast(aVal, bVal) {
-  const aOk = isMeasuredNum(aVal);
-  const bOk = isMeasuredNum(bVal);
-  if (aOk !== bOk) return aOk ? -1 : 1;
-  if (!aOk) return 0;
-  return Number(bVal) - Number(aVal);
-}
+import {
+  compareNullableDesc,
+  createNullableSum,
+  addNullableSum,
+  finalizeNullableSum
+} from './dossier-blueprint-metrics.mjs';
 
 /**
  * Single-pass L0 HTML entity decode + strict destination URL sanitization.
@@ -71,28 +66,17 @@ export function buildMoneyUrlsAndFinalizePins({
 
   const allPins = rawPins.map((p) => {
     const creatorStatus = resolveCreatorStatusFlags(p.creator_username, creatorStatusMap);
-    const hasMeasuredVel = isMeasuredNum(p.velocity);
-    const measuredVel = hasMeasuredVel ? Math.max(0, Number(p.velocity)) : 0;
-    const hasMeasuredDelta24h = isMeasuredNum(p.delta_saves_24h);
-    const measuredDelta24h = hasMeasuredDelta24h ? Number(p.delta_saves_24h) : 0;
-    const hasMeasuredDeltaRepins24h = isMeasuredNum(p.delta_repins_24h);
-    const measuredDeltaRepins24h = hasMeasuredDeltaRepins24h ? Number(p.delta_repins_24h) : 0;
-    const hasMeasuredGains7d = isMeasuredNum(p.gains_7d);
-    const measuredGains7d = hasMeasuredGains7d ? Number(p.gains_7d) : 0;
-    const numericSaves = isMeasuredNum(p.saves) ? Number(p.saves) : 0;
+    const parsedPinSaves = toNullableNumber(p.saves);
 
     if (p.creator_username && accountsMap.has(p.creator_username)) {
       const acc = accountsMap.get(p.creator_username);
       acc.pins_count++;
-      acc.total_saves += numericSaves;
-      if (hasMeasuredVel) {
-        acc.measured_velocity_pins = (acc.measured_velocity_pins || 0) + 1;
-        acc.daily_velocity += measuredVel;
-      }
-      if (hasMeasuredGains7d) {
-        acc.measured_gains_7d_pins = (acc.measured_gains_7d_pins || 0) + 1;
-        acc.gains_7d += measuredGains7d;
-      }
+      if (!acc._saves) acc._saves = createNullableSum();
+      if (!acc._vel) acc._vel = createNullableSum();
+      if (!acc._gains7d) acc._gains7d = createNullableSum();
+      addNullableSum(acc._saves, parsedPinSaves);
+      addNullableSum(acc._vel, p.velocity, { clampNonNeg: true });
+      addNullableSum(acc._gains7d, p.gains_7d);
       if (p.best_rank !== null && p.best_rank <= 10) acc.top10_count++;
     }
 
@@ -116,11 +100,11 @@ export function buildMoneyUrlsAndFinalizePins({
           ...(isOrganicVault ? { board_name: boardLabel, is_upload_board: true } : { is_upload_board: false }),
           sample_url: isOrganicVault ? null : (p.destination_url || `https://${cleanDomain}${slugKey}`),
           pins_count: 0, active_pins_count: 0, vault_pins_count: 0,
-          total_saves: 0, total_repins: 0, total_comments: 0, total_shares: 0, total_reactions: 0,
-          url_global_saves: null, daily_velocity: 0, measured_velocity_pins: 0,
-          delta_saves_24h: 0, measured_delta_24h_pins: 0,
-          delta_repins_24h: 0, measured_delta_repins_24h_pins: 0,
-          gains_7d: 0, measured_gains_7d_pins: 0,
+          _saves: createNullableSum(), _repins: createNullableSum(),
+          _comments: createNullableSum(), _shares: createNullableSum(), _reactions: createNullableSum(),
+          url_global_saves: null,
+          _vel: createNullableSum(), _delta24h: createNullableSum(),
+          _deltaRepins24h: createNullableSum(), _gains7d: createNullableSum(),
           best_rank: null, best_grace_rank: null, best_vault_rank: null, best_vault_guest_rank: null, displaced_origin: null,
           keywords_set: new Set(), pin_meta: [], _pinIdSet: new Set(), angles_targeted: new Set()
         });
@@ -129,30 +113,18 @@ export function buildMoneyUrlsAndFinalizePins({
       uGroup.pins_count++;
       if (p.best_rank !== null) uGroup.active_pins_count++;
       else if (p.is_displaced) uGroup.vault_pins_count++;
-      uGroup.total_saves += numericSaves;
-      uGroup.total_repins += Number(p.repins || 0);
-      uGroup.total_comments += Number(p.comments || 0);
-      uGroup.total_shares += Number(p.shares || 0);
-      uGroup.total_reactions += Number(p.reactions || 0);
+      addNullableSum(uGroup._saves, parsedPinSaves);
+      addNullableSum(uGroup._repins, p.repins);
+      addNullableSum(uGroup._comments, p.comments);
+      addNullableSum(uGroup._shares, p.shares);
+      addNullableSum(uGroup._reactions, p.reactions);
       if (p.url_global_saves && (!uGroup.url_global_saves || p.url_global_saves > uGroup.url_global_saves)) {
         uGroup.url_global_saves = p.url_global_saves;
       }
-      if (hasMeasuredVel) {
-        uGroup.measured_velocity_pins++;
-        uGroup.daily_velocity += measuredVel;
-      }
-      if (hasMeasuredDelta24h) {
-        uGroup.measured_delta_24h_pins++;
-        uGroup.delta_saves_24h += measuredDelta24h;
-      }
-      if (hasMeasuredDeltaRepins24h) {
-        uGroup.measured_delta_repins_24h_pins++;
-        uGroup.delta_repins_24h += measuredDeltaRepins24h;
-      }
-      if (hasMeasuredGains7d) {
-        uGroup.measured_gains_7d_pins++;
-        uGroup.gains_7d += measuredGains7d;
-      }
+      addNullableSum(uGroup._vel, p.velocity, { clampNonNeg: true });
+      addNullableSum(uGroup._delta24h, p.delta_saves_24h);
+      addNullableSum(uGroup._deltaRepins24h, p.delta_repins_24h);
+      addNullableSum(uGroup._gains7d, p.gains_7d);
 
       if (p.best_rank !== null && (uGroup.best_rank === null || p.best_rank < uGroup.best_rank)) uGroup.best_rank = p.best_rank;
       if (p.best_grace_rank != null && (uGroup.best_grace_rank === null || p.best_grace_rank < uGroup.best_grace_rank)) uGroup.best_grace_rank = p.best_grace_rank;
@@ -169,7 +141,7 @@ export function buildMoneyUrlsAndFinalizePins({
         uGroup._pinIdSet.add(pidKey);
         uGroup.pin_meta.push({
           pin_id: p.pin_id,
-          saves: isMeasuredNum(p.saves) ? Number(p.saves) : null,
+          saves: parsedPinSaves,
           created_at_pinterest: p.created_at_pinterest,
           pin_age_days: p.pin_age_days,
           is_vulnerable: Boolean(p.is_vulnerable)
@@ -206,24 +178,28 @@ export function buildMoneyUrlsAndFinalizePins({
     if (a.best_rank !== null && b.best_rank !== null) return a.best_rank - b.best_rank;
     if (a.best_rank !== null) return -1;
     if (b.best_rank !== null) return 1;
-    return compareSavesDescNullsLast(a.saves, b.saves);
+    return compareNullableDesc(a.saves, b.saves);
   });
 
   const moneyUrls = Array.from(urlGroupsMap.values())
     .map((u) => {
       const bounds = computeDateAgeBounds(u.pin_meta);
-      const sortedMeta = u.pin_meta.sort((a, b) => compareSavesDescNullsLast(a.saves, b.saves));
+      const sortedMeta = u.pin_meta.sort((a, b) => compareNullableDesc(a.saves, b.saves));
       return {
         clean_slug: u.clean_slug,
         ...(u.is_upload_board ? { board_name: u.board_name, is_upload_board: true } : { is_upload_board: false }),
         sample_url: u.sample_url,
         pins_count: u.pins_count, active_pins_count: u.active_pins_count, vault_pins_count: u.vault_pins_count,
-        total_saves: u.total_saves, total_repins: u.total_repins, total_comments: u.total_comments,
-        total_shares: u.total_shares, total_reactions: u.total_reactions, url_global_saves: u.url_global_saves,
-        daily_velocity: u.measured_velocity_pins > 0 ? Number(u.daily_velocity.toFixed(1)) : null,
-        delta_saves_24h: u.measured_delta_24h_pins > 0 ? Math.round(u.delta_saves_24h) : null,
-        delta_repins_24h: u.measured_delta_repins_24h_pins > 0 ? Math.round(u.delta_repins_24h) : null,
-        gains_7d: u.measured_gains_7d_pins > 0 ? Math.round(u.gains_7d) : null,
+        total_saves: finalizeNullableSum(u._saves, { decimals: 0 }),
+        total_repins: finalizeNullableSum(u._repins, { decimals: 0 }),
+        total_comments: finalizeNullableSum(u._comments, { decimals: 0 }),
+        total_shares: finalizeNullableSum(u._shares, { decimals: 0 }),
+        total_reactions: finalizeNullableSum(u._reactions, { decimals: 0 }),
+        url_global_saves: u.url_global_saves,
+        daily_velocity: finalizeNullableSum(u._vel, { decimals: 1 }),
+        delta_saves_24h: finalizeNullableSum(u._delta24h, { decimals: 0 }),
+        delta_repins_24h: finalizeNullableSum(u._deltaRepins24h, { decimals: 0 }),
+        gains_7d: finalizeNullableSum(u._gains7d, { decimals: 0 }),
         best_rank: u.best_rank, best_grace_rank: u.best_grace_rank ?? null, best_vault_rank: u.best_vault_rank, best_vault_guest_rank: u.best_vault_guest_rank,
         displaced_origin: u.best_rank === null && u.best_grace_rank == null ? u.displaced_origin : null,
         keywords: Array.from(u.keywords_set),
@@ -235,7 +211,7 @@ export function buildMoneyUrlsAndFinalizePins({
         pin_ids: sortedMeta.map((p) => p.pin_id)
       };
     })
-    .sort((a, b) => b.pins_count - a.pins_count || b.total_saves - a.total_saves);
+    .sort((a, b) => b.pins_count - a.pins_count || compareNullableDesc(a.total_saves, b.total_saves));
 
   return { allPins, urlGroupsMap, moneyUrls };
 }
@@ -278,14 +254,36 @@ export function buildKeywordMonopolyMatrix(keywordMatrixMap, { pinsMap = null } 
             displaced_origin: displaced ? (ref.displaced_origin !== undefined ? (ref.displaced_origin ?? null) : (sa?.displaced_origin ?? null)) : null
           };
         })
-        .sort((a, b) => ((a.is_displaced ? 2 : (a.rank_position != null ? 0 : 1)) - (b.is_displaced ? 2 : (b.rank_position != null ? 0 : 1))) || (a.rank_position || 999) - (b.rank_position || 999) || (a.last_known_rank || 999) - (b.last_known_rank || 999) || (a.last_known_guest_rank || 999) - (b.last_known_guest_rank || 999) || compareSavesDescNullsLast(resolvePin(a.pin_id)?.saves, resolvePin(b.pin_id)?.saves));
+        .sort((a, b) => ((a.is_displaced ? 2 : (a.rank_position != null ? 0 : 1)) - (b.is_displaced ? 2 : (b.rank_position != null ? 0 : 1))) || (a.rank_position || 999) - (b.rank_position || 999) || (a.last_known_rank || 999) - (b.last_known_rank || 999) || (a.last_known_guest_rank || 999) - (b.last_known_guest_rank || 999) || compareNullableDesc(resolvePin(a.pin_id)?.saves, resolvePin(b.pin_id)?.saves));
+
+      const totalSaves = k._total_saves
+        ? finalizeNullableSum(k._total_saves, { decimals: 0 })
+        : toNullableInt(k.total_saves);
+      const activeTotalSaves = k._active_total_saves
+        ? finalizeNullableSum(k._active_total_saves, { decimals: 0 })
+        : toNullableInt(k.active_total_saves);
+      const dailyVelocity = k._vel
+        ? finalizeNullableSum(k._vel, { decimals: 1 })
+        : ((k.measured_velocity_pins || 0) > 0 ? Number(Number(k.daily_velocity).toFixed(1)) : null);
+      const deltaSaves24h = k._delta24h
+        ? finalizeNullableSum(k._delta24h, { decimals: 0 })
+        : ((k.measured_delta_24h_pins || 0) > 0 ? Math.round(Number(k.delta_saves_24h)) : null);
+      const gains7d = k._gains7d
+        ? finalizeNullableSum(k._gains7d, { decimals: 0 })
+        : ((k.measured_gains_7d_pins || 0) > 0 ? Math.round(Number(k.gains_7d)) : null);
 
       const activePool = sortedSlotRefs.filter((s) => !s.is_displaced && s.rank_position != null);
       const gracePool = sortedSlotRefs.filter((s) => !s.is_displaced && s.rank_position == null && (s.serp_presence === 'grace' || s.last_known_rank != null || s.last_known_guest_rank != null));
       const candidatePool = activePool.length > 0 ? activePool : (gracePool.length > 0 ? gracePool : sortedSlotRefs);
-      const topSlotRef = candidatePool.reduce((max, s) => (Number(resolvePin(s.pin_id)?.saves || 0) > (max ? Number(resolvePin(max.pin_id)?.saves || 0) : -1) ? s : max), candidatePool[0] || null);
-      const topSlotSaves = topSlotRef ? Number(resolvePin(topSlotRef.pin_id)?.saves || 0) : 0;
-      const shareDenom = activePool.length > 0 ? Math.max(1, k.active_total_saves) : Math.max(1, k.total_saves);
+      const topSlotRef = candidatePool.reduce((max, s) => {
+        if (!max) return s;
+        return compareNullableDesc(resolvePin(s.pin_id)?.saves, resolvePin(max.pin_id)?.saves) < 0 ? s : max;
+      }, candidatePool[0] || null);
+      const topSlotSaves = topSlotRef ? toNullableNumber(resolvePin(topSlotRef.pin_id)?.saves) : null;
+      const denomSaves = activePool.length > 0 ? activeTotalSaves : totalSaves;
+      const topSlotSharePct = (topSlotRef && topSlotSaves !== null && denomSaves !== null && denomSaves > 0)
+        ? Math.round((topSlotSaves / denomSaves) * 100)
+        : 0;
       const slotPins = sortedSlotRefs.map((r) => resolvePin(r.pin_id)).filter(Boolean);
       const bounds = computeDateAgeBounds(slotPins);
 
@@ -295,17 +293,17 @@ export function buildKeywordMonopolyMatrix(keywordMatrixMap, { pinsMap = null } 
         best_rank: k.best_rank, best_grace_rank: k.best_grace_rank ?? null, best_vault_rank: k.best_vault_rank, best_vault_guest_rank: k.best_vault_guest_rank ?? null,
         ranks: k.ranks.sort((a, b) => a - b), grace_ranks: (k.grace_ranks || []).sort((a, b) => a - b),
         vault_ranks: k.vault_ranks.sort((a, b) => a - b), vault_guest_ranks: (k.vault_guest_ranks || []).sort((a, b) => a - b),
-        total_saves: k.total_saves, active_total_saves: k.active_total_saves,
-        daily_velocity: (k.measured_velocity_pins || 0) > 0 ? Number(k.daily_velocity.toFixed(1)) : null,
-        delta_saves_24h: (k.measured_delta_24h_pins || 0) > 0 ? Math.round(k.delta_saves_24h) : null,
-        gains_7d: (k.measured_gains_7d_pins || 0) > 0 ? Math.round(k.gains_7d) : null,
+        total_saves: totalSaves, active_total_saves: activeTotalSaves,
+        daily_velocity: dailyVelocity,
+        delta_saves_24h: deltaSaves24h,
+        gains_7d: gains7d,
         newest_pin_date: bounds.newestPinDate, oldest_pin_date: bounds.oldestPinDate,
         min_pin_age_days: bounds.minPinAgeDays, max_pin_age_days: bounds.maxPinAgeDays,
         unique_urls_count: uniqueCount, strategy, strategy_label: strategyLabel,
         serp_share_pct: Number(((k.active_slots / 50) * 100).toFixed(1)),
         is_decaying_monopoly: k.is_decaying_monopoly,
         top_slot_pin_id: topSlotRef ? topSlotRef.pin_id : null,
-        top_slot_share_pct: topSlotRef ? Math.round((topSlotSaves / shareDenom) * 100) : 0,
+        top_slot_share_pct: topSlotSharePct,
         slot_refs: sortedSlotRefs
       };
     })

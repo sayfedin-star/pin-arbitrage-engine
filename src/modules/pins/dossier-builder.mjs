@@ -199,8 +199,12 @@ export function buildUnifiedDossier({
   const isWatchlisted = Boolean(watchlistRow && watchlistRow.id != null);
   const watchlistItemId = isWatchlisted ? Number(watchlistRow.id) : null;
   const resolvedSaveCount = pickNullableNum(masterRecord?.save_count, hubSerpRows[0]?.save_count, dailyRows[0]?.save_count);
-  const resolvedIsHydrated = Boolean(pin?.is_hydrated ?? masterRecord?.is_hydrated ?? newbornContextRow?.is_hydrated ?? false);
-  const engagementHydrated = pin?.is_hydrated === false
+  const explicitUnhydrated = pin?.is_hydrated === false
+    || (!pin && (masterRecord?.is_hydrated === false || newbornContextRow?.is_hydrated === false));
+  const resolvedIsHydrated = explicitUnhydrated
+    ? false
+    : Boolean(pin?.is_hydrated ?? masterRecord?.is_hydrated ?? newbornContextRow?.is_hydrated ?? false);
+  const engagementHydrated = explicitUnhydrated
     ? false
     : (resolvedIsHydrated || resolvedSaveCount !== null);
   const {

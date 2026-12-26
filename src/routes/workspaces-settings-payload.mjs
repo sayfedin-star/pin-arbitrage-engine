@@ -12,7 +12,8 @@ import { workspaceSettingsBootstrapCache } from '../lib/cache-registry.mjs';
 import {
   DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE,
   assertWorkspaceSettingsPatchBounds,
-  normalizeAuthMaxShardsPerCookie
+  normalizeAuthMaxShardsPerCookie,
+  normalizeWatchlistSweepInterval
 } from '../modules/workspaces/settings-helpers.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -72,6 +73,13 @@ export function normalizeWorkspaceSettingsPatchBody(body) {
   return out;
 }
 
+function clampSettingInt(raw, fallback, min, max) {
+  if (raw === undefined || raw === null || raw === '' || typeof raw === 'boolean') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
 export function projectWorkspaceSettingsScalars(
   rawSettings,
   fallbackWorkspaceId = DEFAULT_WORKSPACE_ID,
@@ -82,9 +90,9 @@ export function projectWorkspaceSettingsScalars(
   const pickBool = (k, d) => (typeof src[k] === 'boolean' ? src[k] : d);
   const out = {
     workspace_id: numericWid,
-    max_pin_age_days: Number(src.max_pin_age_days ?? DEFAULT_WORKSPACE_SETTINGS.max_pin_age_days),
-    min_repin_count: Number(src.min_repin_count ?? DEFAULT_WORKSPACE_SETTINGS.min_repin_count),
-    default_serp_top_n: Number(src.default_serp_top_n ?? DEFAULT_WORKSPACE_SETTINGS.default_serp_top_n),
+    max_pin_age_days: clampSettingInt(src.max_pin_age_days, DEFAULT_WORKSPACE_SETTINGS.max_pin_age_days, 1, 3650),
+    min_repin_count: clampSettingInt(src.min_repin_count, DEFAULT_WORKSPACE_SETTINGS.min_repin_count, 0, 10_000_000),
+    default_serp_top_n: clampSettingInt(src.default_serp_top_n, DEFAULT_WORKSPACE_SETTINGS.default_serp_top_n, 5, 50),
     auto_track_serp_creators: pickBool('auto_track_serp_creators', true),
     guest_only_discovery: pickBool('guest_only_discovery', false),
     default_newborn_cadence_days: normalizeNewbornCadenceDays(src.default_newborn_cadence_days, DEFAULT_WORKSPACE_SETTINGS.default_newborn_cadence_days),
@@ -92,14 +100,17 @@ export function projectWorkspaceSettingsScalars(
     taxonomy_scope_include_related: normalizeTaxonomyScopeIncludeRelated(src.taxonomy_scope_include_related, true),
     watchlist_daily_metrics_enabled: pickBool('watchlist_daily_metrics_enabled', true),
     watchlist_full_sweep_enabled: pickBool('watchlist_full_sweep_enabled', true),
-    watchlist_sweep_interval_days: Number(src.watchlist_sweep_interval_days ?? DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days),
+    watchlist_sweep_interval_days: normalizeWatchlistSweepInterval(
+      src.watchlist_sweep_interval_days,
+      DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days
+    ),
     watchlist_pins_auto_related_enabled: pickBool('watchlist_pins_auto_related_enabled', false),
     auth_max_concurrent_shards_per_cookie: normalizeAuthMaxShardsPerCookie(
       src.auth_max_concurrent_shards_per_cookie,
       DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE
     ),
     retention_enabled: pickBool('retention_enabled', false),
-    retention_days: Number(src.retention_days ?? DEFAULT_WORKSPACE_SETTINGS.retention_days),
+    retention_days: clampSettingInt(src.retention_days, DEFAULT_WORKSPACE_SETTINGS.retention_days, 30, 3650),
     capture_promoted_ads: pickBool('capture_promoted_ads', false)
   };
   if (includePinGraphRules) {

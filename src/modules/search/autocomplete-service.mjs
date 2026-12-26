@@ -11,6 +11,7 @@
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
+import { toNullableNumber } from '../../lib/validators.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { toCanonicalKeywordSlug, buildCanonicalKeywordUrl } from '../../domain/keyword-slug.mjs';
@@ -221,7 +222,7 @@ export async function searchMultiEntityAutocomplete(sql, {
           domain: displayDomain,
           total_pins: Number(r.total_pins || 0),
           active_serp_pins: Number(r.active_serp_pins || 0),
-          total_saves: Number(r.total_saves || 0),
+          total_saves: toNullableNumber(r.total_saves),
           avg_velocity: normalizeRollupVelocity(r.avg_velocity),
           ad_network: r.ad_network || 'unchecked',
           age_years: r.age_years != null ? Number(r.age_years) : null,

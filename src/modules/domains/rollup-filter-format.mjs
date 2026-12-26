@@ -5,7 +5,7 @@
  * shared by `listDomainsIntelligence` and `listDomainsIntelligenceFast`.
  */
 
-import { toNullableNumber } from '../../lib/validators.mjs';
+import { toNullableInt, toNullableNumber } from '../../lib/validators.mjs';
 import { sqlFrag } from '../../lib/sql-fragments.mjs';
 import {
   normalizeRollupVelocity,
@@ -77,7 +77,7 @@ export function buildModularFilterAndSortSql({
           ELSE TRUE
         END AS rank_match,
         CASE
-          WHEN ${effMinSaves}::numeric IS NOT NULL THEN (COALESCE(s.total_saves, 0)::numeric >= ${effMinSaves}::numeric)
+          WHEN ${effMinSaves}::numeric IS NOT NULL THEN (s.total_saves IS NOT NULL AND s.total_saves::numeric >= ${effMinSaves}::numeric)
           ELSE TRUE
         END AS saves_match,
         CASE
@@ -167,7 +167,7 @@ export function buildModularFilterAndSortSql({
         CASE WHEN ${sortBy} = 'age_asc' THEN age_days END ASC NULLS LAST,
         CASE WHEN ${sortBy} = 'age_desc' THEN age_days END DESC NULLS LAST,
         CASE WHEN ${sortBy} = 'multiplier' THEN pins_per_url END DESC NULLS LAST,
-        visibility_score DESC, total_saves DESC, domain ASC
+        visibility_score DESC, total_saves DESC NULLS LAST, domain ASC
       LIMIT ${limit} OFFSET ${offset}
     )
     SELECT
@@ -238,8 +238,8 @@ export function formatDomainsLeaderboardResponse(rows, {
         total_pins: Number(statsRow.linkless_total_pins || 0),
         active_serp_pins: Number(statsRow.linkless_active_serp_pins || 0),
         displaced_pins: Number(statsRow.linkless_displaced_pins || 0),
-        total_saves: Number(statsRow.linkless_total_saves || 0),
-        total_repins: Number(statsRow.linkless_total_repins || 0),
+        total_saves: toNullableInt(statsRow.linkless_total_saves),
+        total_repins: toNullableInt(statsRow.linkless_total_repins),
         daily_saves_velocity: normalizeRollupVelocity(statsRow.linkless_daily_saves_velocity),
         avg_velocity: normalizeRollupVelocity(statsRow.linkless_avg_velocity),
         top10_slots: Number(statsRow.linkless_top10_slots || 0),
@@ -251,8 +251,8 @@ export function formatDomainsLeaderboardResponse(rows, {
           total_pins: Number(linklessRow.total_pins || 0),
           active_serp_pins: Number(linklessRow.active_serp_pins || 0),
           displaced_pins: Number(linklessRow.displaced_pins || 0),
-          total_saves: Number(linklessRow.total_saves || 0),
-          total_repins: Number(linklessRow.total_repins || 0),
+          total_saves: toNullableInt(linklessRow.total_saves),
+          total_repins: toNullableInt(linklessRow.total_repins),
           daily_saves_velocity: normalizeRollupVelocity(linklessRow.daily_saves_velocity),
           avg_velocity: normalizeRollupVelocity(linklessRow.avg_velocity ?? linklessRow.daily_saves_velocity),
           top10_slots: Number(linklessRow.top10_slots ?? linklessRow.top10_pins ?? 0),
@@ -317,9 +317,9 @@ export function formatDomainsLeaderboardResponse(rows, {
         best_rank: r.best_rank != null ? Number(r.best_rank) : null,
         avg_rank: r.avg_rank != null ? Number(r.avg_rank) : null,
         visibility_score: Number(r.visibility_score || 0),
-        total_saves: Number(r.total_saves || 0),
-        avg_saves: Number(r.avg_saves || 0),
-        total_repins: Number(r.total_repins || 0),
+        total_saves: toNullableInt(r.total_saves),
+        avg_saves: toNullableNumber(r.avg_saves),
+        total_repins: toNullableInt(r.total_repins),
         daily_saves_velocity: velocityVal,
         avg_velocity: avgVelocityVal,
         accounts_count: Number(r.accounts_count || 0),

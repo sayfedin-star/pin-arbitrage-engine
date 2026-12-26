@@ -38,6 +38,13 @@ import {
   buildMoneyUrlsAndFinalizePins,
   buildKeywordMonopolyMatrix
 } from './dossier-blueprint-matrices.mjs';
+import {
+  compareNullableDesc,
+  createNullableSum,
+  addNullableSum,
+  finalizeNullableSum,
+  sumNullableField
+} from './dossier-blueprint-metrics.mjs';
 import { enforceDossierWireBudget } from './dossier-blueprint-budget.mjs';
 
 function sanitizeDossierAdInfo(adInfo, isOrganicVault) {
@@ -142,16 +149,16 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
   const acctPinStats = new Map();
   for (const p of pinsMap.values()) {
     if (!p.creator_username) continue;
-    const prev = acctPinStats.get(p.creator_username) || { pins: 0, saves: 0 };
+    const prev = acctPinStats.get(p.creator_username) || { pins: 0, saves: createNullableSum() };
     prev.pins += 1;
-    prev.saves += Number(p.saves || 0);
+    addNullableSum(prev.saves, p.saves);
     acctPinStats.set(p.creator_username, prev);
   }
   const sortedAccountsForCross = Array.from(accountsMap.values())
     .sort((a, b) => {
-      const sa = acctPinStats.get(a.username) || { pins: 0, saves: 0 };
-      const sb = acctPinStats.get(b.username) || { pins: 0, saves: 0 };
-      return (sb.pins - sa.pins) || (sb.saves - sa.saves);
+      const sa = acctPinStats.get(a.username) || { pins: 0, saves: null };
+      const sb = acctPinStats.get(b.username) || { pins: 0, saves: null };
+      return (sb.pins - sa.pins) || compareNullableDesc(finalizeNullableSum(sa.saves), finalizeNullableSum(sb.saves));
     });
   const cleanUsernames = Array.from(new Set(sortedAccountsForCross.slice(0, 50).map((acc) => acc.username).filter(Boolean)));
   const allStatusHandles = Array.from(new Set([
@@ -207,14 +214,16 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
     const accStatus = resolveCreatorStatusFlags(acc.username, creatorStatusMap);
     const sisterDomains = crossMap.get(acc.username) || [];
     const {
-      measured_velocity_pins: measuredCnt,
-      measured_gains_7d_pins: measuredGains7dCnt,
+      _saves,
+      _vel,
+      _gains7d,
       ...accRest
     } = acc;
     return {
       ...accRest,
-      daily_velocity: (measuredCnt || 0) > 0 ? Number((acc.daily_velocity || 0).toFixed(1)) : null,
-      gains_7d: (measuredGains7dCnt || 0) > 0 ? Math.round(acc.gains_7d || 0) : null,
+      total_saves: finalizeNullableSum(_saves, { decimals: 0 }),
+      daily_velocity: finalizeNullableSum(_vel, { decimals: 1 }),
+      gains_7d: finalizeNullableSum(_gains7d, { decimals: 0 }),
       role,
       role_label: roleLabel,
       is_official_owner: isOfficialOwner,
@@ -227,12 +236,12 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
     };
   }).sort((a, b) => (
     (b.is_official_owner ? 1 : 0) - (a.is_official_owner ? 1 : 0)
-  ) || b.total_saves - a.total_saves || b.pins_count - a.pins_count || a.username.localeCompare(b.username));
+  ) || compareNullableDesc(a.total_saves, b.total_saves) || b.pins_count - a.pins_count || a.username.localeCompare(b.username));
 
   const visualDna = buildVisualDnaProfile(combinedDomainPins);
 
   const activePins = allPins.filter((p) => p.best_rank !== null);
-  const activeTotalSaves = activePins.reduce((acc, p) => acc + (Number(p.saves) || 0), 0);
+  const activeTotalSaves = sumNullableField(activePins, (p) => p.saves, { decimals: 0 });
 
   // Exact 1:1 Header KPI Reconciliation with Inner Hub Tabs:
   const totalPinsCount = combinedDomainPins.length;
@@ -243,23 +252,14 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
   const summaryPinsPerUrl = isOrganicVault
     ? null
     : (summaryUniqueUrls > 0 ? Number((totalPinsCount / summaryUniqueUrls).toFixed(2)) : null);
-  const summaryTotalSaves = combinedDomainPins.reduce((acc, p) => acc + (Number(p.saves) || 0), 0);
+  const summaryTotalSaves = sumNullableField(combinedDomainPins, (p) => p.saves, { decimals: 0 });
   const hydratedDomainPins = combinedDomainPins.filter((p) => p.is_hydrated && p.raw_saves != null);
   const summaryAvgSaves = hydratedDomainPins.length > 0
     ? Number((hydratedDomainPins.reduce((acc, p) => acc + Number(p.raw_saves || 0), 0) / hydratedDomainPins.length).toFixed(1))
     : null;
-  const measuredVelocityPins = combinedDomainPins.filter((p) => p.velocity !== null && p.velocity !== undefined && Number.isFinite(Number(p.velocity)));
-  const summaryTotalDailyVelocity = measuredVelocityPins.length > 0
-    ? Number(measuredVelocityPins.reduce((acc, p) => acc + Math.max(0, Number(p.velocity)), 0).toFixed(2))
-    : null;
-  const measuredDelta24hPins = combinedDomainPins.filter((p) => p.delta_saves_24h !== null && p.delta_saves_24h !== undefined && Number.isFinite(Number(p.delta_saves_24h)));
-  const summaryTotalDeltaSaves24h = measuredDelta24hPins.length > 0
-    ? Math.round(measuredDelta24hPins.reduce((acc, p) => acc + Number(p.delta_saves_24h), 0))
-    : null;
-  const measuredGains7dPins = combinedDomainPins.filter((p) => p.gains_7d !== null && p.gains_7d !== undefined && Number.isFinite(Number(p.gains_7d)));
-  const summaryTotalGains7d = measuredGains7dPins.length > 0
-    ? Math.round(measuredGains7dPins.reduce((acc, p) => acc + Number(p.gains_7d), 0))
-    : null;
+  const summaryTotalDailyVelocity = sumNullableField(combinedDomainPins, (p) => p.velocity, { decimals: 2, clampNonNeg: true });
+  const summaryTotalDeltaSaves24h = sumNullableField(combinedDomainPins, (p) => p.delta_saves_24h, { decimals: 0 });
+  const summaryTotalGains7d = sumNullableField(combinedDomainPins, (p) => p.gains_7d, { decimals: 0 });
   const allPinAges = combinedDomainPins.map((p) => p.pin_age_days).filter((d) => d !== null && Number.isFinite(d));
 
   const activeRankedPins = allPins.filter((p) => p.best_rank !== null || !p.is_displaced);
@@ -307,11 +307,11 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
       displaced_slots_count: keywordMonopoly.reduce((acc, k) => acc + (k.displaced_slots || 0), 0),
       total_saves: summaryTotalSaves,
       avg_saves: summaryAvgSaves,
-      total_repins: combinedDomainPins.reduce((acc, p) => acc + Number(p.repins || 0), 0),
-      total_comments: combinedDomainPins.reduce((acc, p) => acc + Number(p.comments || 0), 0),
-      total_shares: combinedDomainPins.reduce((acc, p) => acc + Number(p.shares || 0), 0),
-      total_reactions: combinedDomainPins.reduce((acc, p) => acc + Number(p.reactions || 0), 0),
-      visual_saves: visualPins.reduce((acc, p) => acc + (Number(p.saves) || 0), 0),
+      total_repins: sumNullableField(combinedDomainPins, (p) => p.repins, { decimals: 0 }),
+      total_comments: sumNullableField(combinedDomainPins, (p) => p.comments, { decimals: 0 }),
+      total_shares: sumNullableField(combinedDomainPins, (p) => p.shares, { decimals: 0 }),
+      total_reactions: sumNullableField(combinedDomainPins, (p) => p.reactions, { decimals: 0 }),
+      visual_saves: sumNullableField(visualPins, (p) => p.saves, { decimals: 0 }),
       daily_saves_velocity: summaryTotalDailyVelocity,
       total_daily_velocity: summaryTotalDailyVelocity,
       avg_velocity: summaryTotalDailyVelocity,

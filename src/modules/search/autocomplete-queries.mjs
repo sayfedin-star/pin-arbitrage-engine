@@ -203,7 +203,7 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
         ldp.is_linkless,
         COUNT(*)::int AS total_pins,
         COUNT(*) FILTER (WHERE ldp.is_active_serp)::int AS active_serp_pins,
-        COALESCE(SUM(COALESCE(ump.save_count, 0)), 0)::bigint AS total_saves,
+        SUM(ump.save_count)::bigint AS total_saves,
         CASE
           WHEN COUNT(*) FILTER (WHERE ws_vel.daily_save_velocity IS NOT NULL) = 0 THEN NULL::numeric
           ELSE ROUND(COALESCE(AVG(GREATEST(ws_vel.daily_save_velocity, 0)) FILTER (WHERE ws_vel.daily_save_velocity IS NOT NULL), 0)::numeric, 2)::double precision
@@ -260,7 +260,7 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
       k.is_linkless,
       COALESCE(rd.total_pins, ld.total_pins, 0)::int AS total_pins,
       COALESCE(rd.active_serp_pins, ld.active_serp_pins, 0)::int AS active_serp_pins,
-      COALESCE(rd.total_saves, ld.total_saves, 0)::bigint AS total_saves,
+      COALESCE(rd.total_saves, ld.total_saves)::bigint AS total_saves,
       COALESCE(rd.avg_velocity, ld.avg_velocity) AS avg_velocity,
       df.ad_network,
       df.age_years
@@ -270,7 +270,7 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
     LEFT JOIN domain_facts df ON k.is_linkless = FALSE AND df.domain = k.domain
     ORDER BY
       CASE WHEN k.domain LIKE ${norm.prefixPattern} ESCAPE '\\' OR (k.is_linkless AND ${prefixMatchesLinkless}::boolean) THEN 0 ELSE 1 END,
-      COALESCE(rd.total_saves, ld.total_saves, 0) DESC NULLS LAST,
+      COALESCE(rd.total_saves, ld.total_saves) DESC NULLS LAST,
       COALESCE(rd.total_pins, ld.total_pins, 0) DESC,
       k.domain ASC NULLS LAST
     LIMIT ${lim};
