@@ -175,7 +175,7 @@ export function normalizePinResourceDetails(formatted) {
     comment_count: toNonNegInt4(formatted.comment_count ?? formatted.comments),
     share_count: toNonNegInt4(formatted.share_count ?? formatted.shares),
     reactions, reaction_count: reactionCount,
-    is_hydrated: Boolean(saves !== null || repins !== null || annotations.length > 0 || createdIso)
+    is_hydrated: saves !== null
   };
 }
 
@@ -223,9 +223,10 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
       || cleanImageSig(extractImageSignature(r, imageUrl || r.image_url || ''))
       || prevRow?.image_signature
       || null;
+    const resolvedSaves = saves !== null ? saves : (prevRow?.save_count ?? null);
     dedup.set(pid, {
       pin_id: pid, title: safeTitle, description: cleanStr(r.description), visual_annotations: anns,
-      save_count: saves, repin_count: repins, comment_count: toNonNegInt4(r.comment_count),
+      save_count: resolvedSaves, repin_count: repins, comment_count: toNonNegInt4(r.comment_count),
       share_count: toNonNegInt4(r.share_count), reaction_count: toNonNegInt4(r.reaction_count),
       created_at_pinterest: createdIso, creation_method: creationMethod,
       clean_domain: cleanDomain, destination_url: destUrl, is_linkless: !destUrl && !cleanDomain,
@@ -240,7 +241,7 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
       is_video: Boolean(r.is_video), is_carousel: Boolean(r.is_carousel),
       is_product: Boolean(r.is_product), is_repin: Boolean(r.is_repin),
       has_explicit_repin_flag: hasExplicitRepinFlag,
-      is_hydrated: Boolean(r.is_hydrated || saves !== null || repins !== null || anns.length > 0 || createdIso),
+      is_hydrated: resolvedSaves !== null,
       metadata_patch: attrPatch
     });
   }
@@ -293,8 +294,8 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
           COALESCE(image_url, ''), COALESCE(dominant_color, '#888888'),
           creator_username, pinner_username, origin_creator_username, board_id, board_name, board_url, image_signature,
           COALESCE(is_video, FALSE), COALESCE(is_carousel, FALSE), COALESCE(is_product, FALSE),
-          COALESCE(is_repin, FALSE), COALESCE(is_hydrated, FALSE), 'related', NOW(), NOW(), 'live',
-          (COALESCE(metadata_patch, '{}'::jsonb) - ${stripMetaFrag})
+          COALESCE(is_repin, FALSE), (save_count IS NOT NULL), 'related', NOW(), NOW(), 'live',
+          ((COALESCE(metadata_patch, '{}'::jsonb) - ${stripMetaFrag}) - CASE WHEN save_count IS NOT NULL THEN 'hydration_attempted_utc' ELSE '' END)
         FROM incoming
         ON CONFLICT (pin_id) DO UPDATE SET
           title = CASE WHEN NULLIF(BTRIM(EXCLUDED.title), '') IS NOT NULL AND (NULLIF(BTRIM(universal_master_pins.title), '') IS NULL OR universal_master_pins.title ~* ${AI_VISION_SQL_PREFILTER_RE} OR BTRIM(universal_master_pins.title) ~* ${PLACEHOLDER_PIN_TITLE_SQL_RE}) THEN EXCLUDED.title ELSE universal_master_pins.title END,
@@ -327,7 +328,10 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
             WHEN EXISTS (SELECT 1 FROM incoming inc WHERE inc.pin_id = EXCLUDED.pin_id AND inc.has_explicit_repin_flag IS TRUE) THEN COALESCE(EXCLUDED.is_repin, FALSE)
             ELSE COALESCE(universal_master_pins.is_repin, FALSE) OR COALESCE(EXCLUDED.is_repin, FALSE)
           END,
-          is_hydrated = COALESCE(universal_master_pins.is_hydrated, FALSE) OR COALESCE(EXCLUDED.is_hydrated, FALSE),
+          is_hydrated = (
+            (COALESCE(universal_master_pins.is_hydrated, FALSE) AND universal_master_pins.save_count IS NOT NULL)
+            OR EXCLUDED.save_count IS NOT NULL
+          ),
           metadata = (
             ((CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END) - ${stripMetaFrag})
             || ((CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END) - ${stripMetaFrag})
@@ -337,7 +341,7 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
                  THEN jsonb_build_object('annotations_with_links', universal_master_pins.metadata->'annotations_with_links')
                  ELSE '{}'::jsonb
                END
-          ),
+          ) - CASE WHEN EXCLUDED.save_count IS NOT NULL THEN 'hydration_attempted_utc' ELSE '' END,
           updated_at = NOW()
         WHERE ${liveMasterPinPredicateSql(tx, 'universal_master_pins', { hasVelocityColumn: false })}
           AND ((NULLIF(BTRIM(EXCLUDED.title), '') IS NOT NULL AND (NULLIF(BTRIM(universal_master_pins.title), '') IS NULL OR universal_master_pins.title ~* ${AI_VISION_SQL_PREFILTER_RE} OR BTRIM(universal_master_pins.title) ~* ${PLACEHOLDER_PIN_TITLE_SQL_RE}))
@@ -353,7 +357,8 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
            OR (NULLIF(BTRIM(universal_master_pins.creator_username), '') IS NULL AND EXCLUDED.creator_username IS NOT NULL)
            OR (COALESCE(NULLIF(BTRIM(universal_master_pins.creation_method), ''), 'unhydrated_stub') IN ('unhydrated_stub', 'pinterest_platform') AND NULLIF(BTRIM(EXCLUDED.creation_method), '') IS NOT NULL AND EXCLUDED.creation_method NOT IN ('unhydrated_stub', 'pinterest_platform'))
            OR (COALESCE(universal_master_pins.is_repin, FALSE) = TRUE AND COALESCE(EXCLUDED.is_repin, FALSE) = FALSE AND EXISTS (SELECT 1 FROM incoming inc WHERE inc.pin_id = EXCLUDED.pin_id AND inc.has_explicit_repin_flag IS TRUE))
-           OR (COALESCE(universal_master_pins.is_hydrated, FALSE) = FALSE AND COALESCE(EXCLUDED.is_hydrated, FALSE) = TRUE)
+           OR (COALESCE(universal_master_pins.is_hydrated, FALSE) = FALSE AND EXCLUDED.save_count IS NOT NULL)
+           OR (COALESCE(universal_master_pins.is_hydrated, FALSE) = TRUE AND universal_master_pins.save_count IS NULL AND EXCLUDED.save_count IS NULL)
            OR ((jsonb_typeof(universal_master_pins.metadata->'annotations_with_links') <> 'array' OR jsonb_array_length(universal_master_pins.metadata->'annotations_with_links') = 0) AND jsonb_typeof(EXCLUDED.metadata->'annotations_with_links') = 'array' AND jsonb_array_length(EXCLUDED.metadata->'annotations_with_links') > 0)
            OR (NULLIF(EXCLUDED.metadata->>'deep_dna_checked_at', '') IS NOT NULL AND EXCLUDED.metadata->>'deep_dna_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'deep_dna_checked_at')
            OR (NULLIF(EXCLUDED.metadata->>'empty_annotation_retried_at', '') IS NOT NULL AND EXCLUDED.metadata->>'empty_annotation_retried_at' IS DISTINCT FROM universal_master_pins.metadata->>'empty_annotation_retried_at')

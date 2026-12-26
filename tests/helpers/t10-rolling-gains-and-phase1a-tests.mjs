@@ -18,23 +18,45 @@ import {
   purgeDeadCreatorsImmediate,
   runPhase1ABatchPulse
 } from '../../scripts/creator-velocity-crawler.mjs';
+import {
+  normalizePinResourceDetails,
+  upsertMasterCatalogNonDestructiveTx
+} from '../../src/modules/pins/catalog-hydration.mjs';
+import { extractIncomingMetricSignals } from '../../src/modules/pins/ingest-normalizer-fields.mjs';
+import { executeUmpUpsertBatchSql } from '../../src/modules/pins/repository-upsert-sql.mjs';
+import {
+  buildVelocity3dPdmAggLateralSql,
+  buildVelocity3dBaselineUnpackSql,
+  buildWorkspacePin3dMetricsCteSql,
+  buildWorkspace3dWindowSelectColsSql
+} from '../../src/modules/workspaces/workspace-velocity-3d-sql.mjs';
 import { createMockSql } from './mock-harness.mjs';
 
 export async function runNewbornRollingGainsPropagationTests() {
-  const newbornCreatedAt = '2026-11-14T00:00:00Z';
+  const newbornCreatedAt = '2026-11-12T00:00:00Z';
 
-  // 1. refreshRollingWindowGainsBatch: 48h PDM-driven keyset + created_at_pinterest from UMP -> persists gains_7d === 35, plus clearStaleGlobal decay sweep
+  // 1. refreshRollingWindowGainsBatch: 48h PDM-driven keyset + created_at_pinterest from UMP -> persists gains_7d === 35 (7d span), 5d span -> null, plus clearStaleGlobal decay sweep
   const fleetSql = createMockSql((q, vals) => {
     if (/WITH recent_pins AS/i.test(q)) {
       if (vals[1] === '') {
-        return [{
-          pin_id: '97000000000001',
-          is_hydrated: true,
-          created_at_pinterest: newbornCreatedAt,
-          gains_7d: null,
-          delta_repins_24h: null,
-          daily_repin_velocity: 0
-        }];
+        return [
+          {
+            pin_id: '97000000000001',
+            is_hydrated: true,
+            created_at_pinterest: newbornCreatedAt,
+            gains_7d: null,
+            delta_repins_24h: null,
+            daily_repin_velocity: 0
+          },
+          {
+            pin_id: '97000000000003',
+            is_hydrated: true,
+            created_at_pinterest: newbornCreatedAt,
+            gains_7d: 40,
+            delta_repins_24h: null,
+            daily_repin_velocity: null
+          }
+        ];
       }
       return [];
     }
@@ -45,14 +67,16 @@ export async function runNewbornRollingGainsPropagationTests() {
       return [
         { pin_id: '97000000000001', recorded_date: '2026-11-20', save_count: 35, repin_count: 8, daily_save_velocity: 0, is_hydrated: true },
         { pin_id: '97000000000001', recorded_date: '2026-11-16', save_count: 35, repin_count: 6, daily_save_velocity: 35, is_hydrated: true },
-        { pin_id: '97000000000001', recorded_date: '2026-11-15', save_count: 0, repin_count: 0, daily_save_velocity: 0, is_hydrated: true }
+        { pin_id: '97000000000001', recorded_date: '2026-11-13', save_count: 0, repin_count: 0, daily_save_velocity: 0, is_hydrated: true },
+        { pin_id: '97000000000003', recorded_date: '2026-11-20', save_count: 140, repin_count: 14, daily_save_velocity: 10, is_hydrated: true },
+        { pin_id: '97000000000003', recorded_date: '2026-11-15', save_count: 100, repin_count: 10, daily_save_velocity: 5, is_hydrated: true }
       ];
     }
     return [];
   });
 
   const fleetUpdated = await refreshRollingWindowGainsBatch(fleetSql, { nowUtc: '2026-11-20T12:00:00Z', clearStaleGlobal: true });
-  assert.equal(fleetUpdated, 2, 'must count 1 active 48h update + 1 stale 15d decay clear');
+  assert.equal(fleetUpdated, 3, 'must count 1 active 7d update + 1 5d-span null clear + 1 stale 15d decay clear');
   const recentDriverCall = fleetSql.calls.find((c) => /WITH recent_pins AS/i.test(c.sql));
   assert.ok(recentDriverCall && recentDriverCall.values[0] === 48, 'default recentHours must be 48h');
   assert.ok(fleetSql.calls.some((c) => /WITH stale AS[\s\S]*INTERVAL '15 days'/i.test(c.sql)), 'clearStaleGlobal must clear >15d stale gains');
@@ -63,7 +87,9 @@ export async function runNewbornRollingGainsPropagationTests() {
   }
   const fleetChunk = JSON.parse(String(fleetUpdateCall.values[0]));
   assert.equal(fleetChunk[0]?.pin_id, '97000000000001');
-  assert.equal(fleetChunk[0]?.gains_7d, 35, 'refreshRollingWindowGainsBatch must persist gains_7d === 35 for newborn 0->35->35');
+  assert.equal(fleetChunk[0]?.gains_7d, 35, 'refreshRollingWindowGainsBatch must persist gains_7d === 35 for 7d newborn 0->35->35');
+  assert.equal(fleetChunk[1]?.pin_id, '97000000000003');
+  assert.equal(fleetChunk[1]?.gains_7d, null, 'refreshRollingWindowGainsBatch must clear/null gains_7d for 5-day span');
   assert.deepEqual(['gains_5d' in fleetChunk[0], 'gains_10d' in fleetChunk[0], 'gains_15d' in fleetChunk[0]], [false, false, false]);
 
   // 2. flushToUnifiedPostgres: delegates rolling gains strictly to Stage 2 refreshRollingWindowGainsBatch
@@ -107,6 +133,55 @@ export async function runNewbornRollingGainsPropagationTests() {
   assert.equal(flushRows[0]?.pin_id, '97000000000002');
   assert.equal(flushRows[0]?.gains_7d, null, 'flushToUnifiedPostgres delegates rolling gains strictly to Stage 2 refreshRollingWindowGainsBatch');
   assert.deepEqual(['gains_5d' in flushRows[0], 'gains_10d' in flushRows[0], 'gains_15d' in flushRows[0]], [false, false, false]);
+
+  // 3. RFC-3 Hydration Invariants + L3 workspace-velocity-3d-sql SSOT contract checks
+  const nullSavesDet = normalizePinResourceDetails({
+    pin_id: '97000000000010', repins: 45, annotations: ['Pasta'], created_at_pinterest: newbornCreatedAt
+  });
+  assert.equal(nullSavesDet.is_hydrated, false, 'catalog-hydration: is_hydrated MUST be false when save_count is null');
+  assert.equal(normalizePinResourceDetails({ pin_id: '97000000000011', saves: 0 }).is_hydrated, true);
+
+  const catSql = createMockSql(() => [{ cnt: 1 }]);
+  await upsertMasterCatalogNonDestructiveTx(catSql, [
+    { pin_id: '97000000000010', is_hydrated: true, repins: 45, annotations: ['Pasta'], created_at_pinterest: newbornCreatedAt }
+  ], { skipGuestPromotion: true });
+  const catCall = catSql.calls.find((c) => /INSERT INTO universal_master_pins/i.test(c.sql));
+  const catBound = JSON.parse(String(catCall.values[0]));
+  assert.equal(catBound[0].is_hydrated, false, 'upsertMasterCatalogNonDestructiveTx must force is_hydrated=false when save_count is null');
+  assert.match(catCall.sql, /COALESCE\(universal_master_pins\.is_hydrated,\s*FALSE\)\s+AND\s+universal_master_pins\.save_count\s+IS\s+NOT\s+NULL\)\s+OR\s+EXCLUDED\.save_count\s+IS\s+NOT\s+NULL/i);
+
+  // ingest-normalizer-fields: suppress leaked repin_count > 0 on unhydrated sources or has_explicit_repins === false
+  const gridLeak = extractIncomingMetricSignals({ _source: 'BaseSearchResource', save_count: 200, repin_count: 55 }, {});
+  assert.deepEqual([gridLeak.repinCount, gridLeak.hasExplicitRepins], [null, false]);
+  const explicitFalseLeak = extractIncomingMetricSignals({ save_count: 200, repin_count: 55, has_explicit_repins: false }, {});
+  assert.deepEqual([explicitFalseLeak.repinCount, explicitFalseLeak.hasExplicitRepins], [null, false]);
+  const pidgetsZero = extractIncomingMetricSignals({ _source: 'BaseSearchResource', _repin_source: 'pidgets', repin_count: 0 }, {});
+  assert.deepEqual([pidgetsZero.repinCount, pidgetsZero.hasExplicitRepins], [0, true]);
+  const pinResRepin = extractIncomingMetricSignals({ _source: 'PinResource', save_count: 200, repin_count: 42, has_explicit_repins: true }, {});
+  assert.deepEqual([pinResRepin.repinCount, pinResRepin.hasExplicitRepins], [42, true]);
+  const hydratedZero = extractIncomingMetricSignals({ is_hydrated: true, save_count: 0, repin_count: 0 }, {});
+  assert.deepEqual([hydratedZero.saveCount, hydratedZero.repinCount, hydratedZero.hasExplicitRepins], [0, 0, true]);
+
+  // repository-upsert-sql: strips hydration_attempted_utc whenever a row hydrates
+  const upSql = createMockSql(() => []);
+  await executeUmpUpsertBatchSql(upSql, [{ pin_id: '97000000000012', save_count: 100, is_hydrated: true, was_live_scraped: true, metadata: {} }], { isLiveSync: true });
+  const upText = upSql.calls[0]?.sql || '';
+  assert.match(upText, /EXCLUDED\.is_hydrated\s*=\s*TRUE\s+OR\s+EXCLUDED\.save_count\s+IS\s+NOT\s+NULL\s+THEN\s+'hydration_attempted_utc'/i);
+  assert.match(upText, /universal_master_pins\.metadata\s*\?\s*'hydration_attempted_utc'/i);
+
+  // L3 workspace-velocity-3d-sql composable builders
+  const cteFrag = buildWorkspacePin3dMetricsCteSql(upSql).text;
+  assert.match(cteFrag, /COALESCE\(p3\.save_span_days,\s*0\)\s*<\s*3/i);
+  assert.match(cteFrag, /COALESCE\(p3\.repin_span_days,\s*0\)\s*<\s*3/i);
+  assert.match(cteFrag, /mid_save_hyd[\s\S]*mid_repin_hyd/i);
+  const aggSql = buildVelocity3dPdmAggLateralSql({ includeDayCounts: true });
+  assert.match(aggSql, /AS\s+save_span_days[\s\S]*AS\s+repin_span_days/i);
+  const { idxLateralSql, unpackColsSql } = buildVelocity3dBaselineUnpackSql({ useMakeInterval: true });
+  assert.match(idxLateralSql, /make_interval\(days\s*=>\s*3\)/i);
+  assert.match(unpackColsSql, /mid_save_ceiling_3d[\s\S]*mid_save_hyd_3d[\s\S]*mid_repin_ceiling_3d[\s\S]*mid_repin_hyd_3d/i);
+  const winCols = buildWorkspace3dWindowSelectColsSql();
+  assert.match(winCols, /COALESCE\(pb\.save_span_days,\s*0\)\s*<\s*3[\s\S]*AS\s+ws_gains_3d/i);
+  assert.match(winCols, /COALESCE\(pb\.repin_span_days,\s*0\)\s*<\s*3[\s\S]*AS\s+repins_3d/i);
 }
 
 export async function runCreatorFleetAndPhase1APurgeTests() {

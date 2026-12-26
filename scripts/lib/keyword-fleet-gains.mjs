@@ -6,6 +6,7 @@
  */
 
 import { jsonbParam } from '../../src/db/client.mjs';
+import { ROLLING_GAINS_7D_MIN_SPAN_DAYS } from '../../src/lib/hydration-sql.mjs';
 import { calculateRollingGainsFromSnapshots } from '../../src/lib/math-rolling-gains.mjs';
 import { toNullableNumber } from '../../src/lib/validators.mjs';
 import { clampInt, toPositiveIntOrNull } from './fleet-matrix.mjs';
@@ -91,9 +92,14 @@ export async function refreshRollingWindowGainsBatch(
         ? [{ ...rawSnaps[0], created_at_pinterest: pin.created_at_pinterest || null }, ...rawSnaps.slice(1)]
         : rawSnaps;
       const computed = calculateRollingGainsFromSnapshots(snaps, nowUtc);
-      const next7 = normalizeIntGain(computed.gains_7d);
-      const distinctSnapDates = new Set(snaps.map((s) => String(s.recorded_date || '').slice(0, 10)).filter(Boolean));
-      const hasMultiDaySnaps = distinctSnapDates.size >= 2;
+      const distinctSnapDates = Array.from(new Set(
+        snaps.map((s) => String(s.recorded_date || '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      )).sort();
+      const snapSpanDays = distinctSnapDates.length >= 2
+        ? Math.round((Date.parse(`${distinctSnapDates[distinctSnapDates.length - 1]}T00:00:00Z`) - Date.parse(`${distinctSnapDates[0]}T00:00:00Z`)) / 86400000)
+        : 0;
+      const next7 = snapSpanDays >= ROLLING_GAINS_7D_MIN_SPAN_DAYS ? normalizeIntGain(computed.gains_7d) : null;
+      const hasMultiDaySnaps = distinctSnapDates.length >= 2;
       const nextDeltaRepins24h = hasMultiDaySnaps ? normalizeIntGain(computed.delta_repins_24h) : null;
       const nextDailyRepinVel = hasMultiDaySnaps
         ? toNullableNumber(computed.daily_repin_velocity ?? computed.delta_repins_24h)

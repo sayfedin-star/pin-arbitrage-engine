@@ -304,15 +304,34 @@ export function extractIncomingMetricSignals(p, richMeta) {
   const effSaves = p.has_explicit_saves !== undefined ? p.has_explicit_saves : (p.is_hydrated === false ? false : undefined);
   const srcTag = String(p._source || p.resource || '');
   const isPidgetsRepin = p._repin_source === 'pidgets';
-  const isUnhydratedRepinSrc = Boolean(p._repin_unhydrated === true || UNHYDRATED_GRID_REPIN_RESOURCES.has(srcTag));
-  let effRepins = p.has_explicit_repins !== undefined ? p.has_explicit_repins : (p.is_hydrated === false ? false : undefined);
-  if (!isPidgetsRepin && isUnhydratedRepinSrc) effRepins = false;
+  const isExplicitPinResourceRepin = Boolean(
+    srcTag === 'PinResource'
+    && p._repin_unhydrated !== true
+    && (p.has_explicit_repins === true || p._has_explicit_repins === true)
+  );
+  const isUnhydratedRepinSrc = Boolean(
+    p._repin_unhydrated === true
+    || (UNHYDRATED_GRID_REPIN_RESOURCES.has(srcTag) && !isExplicitPinResourceRepin)
+  );
+  const suppressRepins = Boolean(
+    p.has_explicit_repins === false
+    || (isUnhydratedRepinSrc && !isPidgetsRepin)
+  );
+  const effRepins = suppressRepins
+    ? false
+    : (isPidgetsRepin
+      ? true
+      : (p.has_explicit_repins !== undefined ? p.has_explicit_repins : (p.is_hydrated === false ? false : undefined)));
 
   const isDeleted = isConfirmedDeletedPin(p, richMeta);
   const saveCount = isDeleted ? null : parseStrictNonNegMetric(p.save_count ?? p.saves, effSaves, { bigint: true });
-  const repinCount = isDeleted ? null : parseStrictNonNegMetric(p.repin_count ?? p.repins, effRepins, { bigint: true });
+  const repinCount = (isDeleted || suppressRepins)
+    ? null
+    : parseStrictNonNegMetric(p.repin_count ?? p.repins, effRepins, { bigint: true });
   const hasExplicitRepins = Boolean(
-    repinCount !== null && (repinCount > 0 || isPidgetsRepin || (!isUnhydratedRepinSrc && effRepins !== false))
+    !suppressRepins
+    && repinCount !== null
+    && (repinCount > 0 || isPidgetsRepin || isExplicitPinResourceRepin || effRepins !== false)
   );
   const isCachedCarryover = Boolean(p.from_hydration_cache === true || p.scrape_failed === true || p.fromCache === true);
   const wasLiveScraped = isDeleted

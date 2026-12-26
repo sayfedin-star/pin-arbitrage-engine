@@ -9,7 +9,11 @@
  */
 
 import { assertSafeSqlColumn, assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
-import { PINTEREST_METRIC_CEILING, buildSaveHydrationJumpPredSql } from '../../lib/hydration-sql.mjs';
+import {
+  PINTEREST_METRIC_CEILING,
+  ROLLING_GAINS_7D_MIN_SPAN_DAYS,
+  buildSaveHydrationJumpPredSql
+} from '../../lib/hydration-sql.mjs';
 
 /**
  * Emits `LEFT JOIN LATERAL (...) <lateralAlias> ON TRUE` projecting:
@@ -23,7 +27,7 @@ export function buildWorkspaceGains7dLateralSql(
     anchorDateCol = 'resolved_anchor.anchor_date',
     isDeletedExpr = 'ws_vel.is_tombstoned',
     lateralAlias = 'ws_span',
-    minElapsedDays = 7,
+    minElapsedDays = ROLLING_GAINS_7D_MIN_SPAN_DAYS,
     clampToUtcNow = false,
     fallbackCurrentSaves = false
   } = {}
@@ -33,7 +37,10 @@ export function buildWorkspaceGains7dLateralSql(
   const anchorCol = assertSafeSqlColumn(anchorDateCol);
   const delCol = assertSafeSqlColumn(isDeletedExpr);
   const lat = assertSafeTableAlias(lateralAlias);
-  const minDays = Math.max(1, Math.min(30, Math.trunc(Number(minElapsedDays) || 7)));
+  const minDays = Math.max(
+    ROLLING_GAINS_7D_MIN_SPAN_DAYS,
+    Math.min(30, Math.trunc(Number(minElapsedDays) || ROLLING_GAINS_7D_MIN_SPAN_DAYS))
+  );
   const ceil = PINTEREST_METRIC_CEILING;
   const latestSavesExpr = fallbackCurrentSaves ? `COALESCE(s.latest_saves, ${ump}.save_count)` : 's.latest_saves';
   const cutoffExpr = clampToUtcNow
@@ -119,7 +126,7 @@ export function buildWorkspaceGains7dSelectSql(
     isDeletedExpr = 'ws_vel.is_tombstoned',
     lateralAlias = 'ws_span',
     masterGainsCol = 'gains_7d',
-    minElapsedDays = 7,
+    minElapsedDays = ROLLING_GAINS_7D_MIN_SPAN_DAYS,
     outputAlias = 'gains_7d'
   } = {}
 ) {
@@ -129,7 +136,10 @@ export function buildWorkspaceGains7dSelectSql(
   const lat = assertSafeTableAlias(lateralAlias);
   const masterCol = assertSafeTableAlias(masterGainsCol);
   const outCol = assertSafeTableAlias(outputAlias);
-  const minDays = Math.max(1, Math.min(30, Math.trunc(Number(minElapsedDays) || 7)));
+  const minDays = Math.max(
+    ROLLING_GAINS_7D_MIN_SPAN_DAYS,
+    Math.min(30, Math.trunc(Number(minElapsedDays) || ROLLING_GAINS_7D_MIN_SPAN_DAYS))
+  );
   const ceil = PINTEREST_METRIC_CEILING;
   const isSharedSql = `(${ump}.first_discovered_at IS NULL OR ${anchorCol} > (${ump}.first_discovered_at AT TIME ZONE 'UTC')::date)`;
 
