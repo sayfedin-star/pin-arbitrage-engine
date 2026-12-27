@@ -460,7 +460,7 @@ describe('174.5 related-pins-crawler.yml & github-workflow.mjs Contract Locks', 
     const wf = await loadWorkflowText('related-pins-crawler.yml');
     assert.match(wf, /^\s{6}dispatch_lease_token:/m);
     assert.match(wf, /^\s{6}chain_scope_all:/m);
-    assert.match(wf, /DISPATCH_LEASE_TOKEN:\s*\$\{\{\s*inputs\.dispatch_lease_token\s*\|\|\s*''\s*\}\}/);
+    assert.ok(!/^\s*DISPATCH_LEASE_TOKEN:/m.test(wf) && wf.includes('DISPATCH_LEASE_TOKEN="$(jq -r \'.inputs.dispatch_lease_token // ""\' "$GITHUB_EVENT_PATH"') && wf.includes('_mask "$DISPATCH_LEASE_TOKEN"'));
     assert.match(wf, /workspace-id:\s*\$\{\{\s*\(inputs\.chain_scope_all\s*==\s*true\s*\|\|\s*inputs\.chain_scope_all\s*==\s*'true'\)\s*&&\s*'all'\s*\|\|\s*inputs\.workspace_id\s*\|\|\s*'all'\s*\}\}/);
 
     const validTok = crypto.randomUUID();

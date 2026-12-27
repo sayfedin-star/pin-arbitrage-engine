@@ -1,19 +1,20 @@
 /**
  * scripts/lib/workflow-hygiene-security.mjs
  *
- * PR #35 static CI/CD supply-chain and workflow security invariants (`<= 418 NL`, 0 SCCs):
- *   1. 40-char lowercase SHA pinning on every non-local `uses:` across workflows & actions,
- *      plus 64-char sha256 digest pinning on `ci.yml` PG16 service image.
+ * Static CI/CD supply-chain, workflow security, and Iron Gate G4 invariants (`<= 415 NL`, 0 SCCs):
+ *   1. 40-char lowercase SHA pinning on every non-local `uses:` across workflows & actions.
  *   2. `persist-credentials: false` on every `actions/checkout` step.
  *   3. Explicit top-level `permissions: contents: read` with zero dangerous write scopes.
  *   4. Zero `pull_request_target` / `workflow_run` triggers.
  *   5. Zero `${{ ... }}` interpolation inside `run:` blocks across workflows & actions.
- *   6. `ci.yml` `deploy_and_verify` main-ref lock on both `push` & `workflow_dispatch` +
- *      `environment: production` + zero `StrictHostKeyChecking=accept-new|no`.
- *   7. `::add-mask::` CR/LF sanitization + `keyword-intelligence-velocity.yml` consolidate CSV masking.
- *   8. Unified worker concurrency (zero `inputs.run_id`, zero disjoint `global-all` splits) &
+ *   6. Iron Gate G4:
+ *      - Zero secrets / Bearer / auth headers in `curl` argv across workflows & actions.
+ *      - Generalized `::add-mask::` CR/LF sanitization (every masked variable bound via `tr -d '\r\n'`).
+ *      - `DISPATCH_LEASE_TOKEN` no-env / `$GITHUB_EVENT_PATH` jq + `_mask` + export lock &
+ *        `NEWBORN_PIN_IDS` `_mask` defense-in-depth lock.
+ *   7. Unified worker concurrency (zero `inputs.run_id`, zero disjoint `global-all` splits) &
  *      safe `URLSearchParams` event encoding in `taxonomy-harvester.yml`.
- *   9. Zero blacklisted production InstaBox machine ID in `scripts/instabox/*.mjs` & `workers/wake-shield/**`.
+ *   8. Zero blacklisted production InstaBox machine ID in `scripts/instabox/*.mjs` & `workers/wake-shield/**`.
  */
 
 import fs from 'node:fs';
@@ -24,17 +25,16 @@ import {
   normalizeStepLines,
   scanYamlSectionEntries,
   hasYamlKeyInSection,
-  collectMultilineKeyEntries,
   unquoteScalar
 } from './workflow-hygiene-rules.mjs';
 
 const SHA_PINNED_USES_RE = /^[^@\s]+@[0-9a-f]{40}$/;
-const PG16_DIGEST_RE = /^postgres:16-alpine@sha256:[0-9a-f]{64}$/;
-const IMAGE_DIGEST_RE = /@sha256:[0-9a-f]{64}$/;
-const MAIN_REF_EQ_RE = /^(?:github\.ref\s*==\s*['"]refs\/heads\/main['"]|['"]refs\/heads\/main['"]\s*==\s*github\.ref)$/;
-const FORBIDDEN_SSH_TOFU_RE = /StrictHostKeyChecking\s*=\s*(?:accept-new|no)\b/i;
 const CRLF_TR_SANITIZE_RE = /tr\s+-d\s+['"](?:\\r\\n|\\n\\r)['"]/;
-const RAW_ADD_MASK_VAR_RE = /::add-mask::[^\n]*\$\{?(?:TARGET_KEYWORD|TARGET_ACCOUNT|TARGET_BOARDS|NEWBORN_QUERY|NEWBORN_BOARDS|TARGET_PIN_ID)\b/;
+const ASSIGN_LHS_RE = /(?:^|\{\s*)(?:local\s+|export\s+)?([A-Za-z_][A-Za-z0-9_]*)=/;
+const SHELL_VAR_REF_RE = /\$\{?([A-Za-z0-9_]+)\}?/g;
+const CURL_FORBIDDEN_AUTH_RE = /(?:authorization\s*:\s*(?:bearer|basic|token|digest)\b|\b(?:x-api-key|x-pae-edge-auth|cf-access-client-secret|cf-access-client-id)\s*:|(?:^|\s)(?:--oauth2-bearer|--user|--proxy-user|-[uU])(?:\s|=|$))/i;
+const CURL_FORBIDDEN_SECRET_VAR_RE = /\$\{?[A-Z0-9_]*(?:SECRET|TOKEN|KEY|PASSWORD|WEBHOOK|COOKIE|DATABASE_URL|MACHINE_ID)[A-Z0-9_]*\}?/;
+const DISPATCH_LEASE_INPUT_RE = /\binputs\.dispatch_lease_token\b/;
 const FORBIDDEN_PERM_WRITE_SCOPES = new Set(['actions', 'packages', 'id-token', 'contents', 'security-events', 'statuses', 'deployments']);
 const UNIFIED_CONCURRENCY_WORKFLOWS = new Set([
   'crawler-pipeline.yml', 'creator-profile-metrics.yml', 'domain-intelligence.yml',
@@ -123,60 +123,49 @@ function collectNonRunUsesRefs(yamlText) {
   return refs;
 }
 
-function unwrapOuterParens(raw) {
-  let s = String(raw || '').trim();
-  if (s.startsWith('${{') && s.endsWith('}}')) s = s.slice(3, -2).trim();
-  while (s.startsWith('(') && s.endsWith(')')) {
-    let depth = 0;
-    let quote = null;
-    let wrapsEntire = true;
-    for (let i = 0; i < s.length; i++) {
-      const ch = s[i];
-      if (quote) { if (ch === quote) quote = null; continue; }
-      if (ch === "'" || ch === '"') { quote = ch; continue; }
-      if (ch === '(') depth++;
-      else if (ch === ')') {
-        depth--;
-        if (depth === 0 && i < s.length - 1) { wrapsEntire = false; break; }
+function checkRunBlockCurlSecrets(label, block, errors) {
+  const unfolded = String(block.text || '').replace(/\\\r?\n/g, ' ');
+  for (const rawLine of unfolded.split('\n')) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    for (const segment of trimmed.split(/&&|\|\||[;|]/)) {
+      const cmd = segment.trim();
+      if (/^(?:echo|printf)\b/.test(cmd)) continue;
+      const curlIdx = cmd.search(/\bcurl(?:\s|$)/);
+      if (curlIdx === -1) continue;
+      const curlArgv = cmd.slice(curlIdx);
+      if (CURL_FORBIDDEN_AUTH_RE.test(curlArgv) || CURL_FORBIDDEN_SECRET_VAR_RE.test(curlArgv)) {
+        errors.push(`${label}:${block.startLine}: [Gate G4] forbidden secret/auth header in curl argv — use a bare-Node script reading process.env instead.`);
+        return;
       }
     }
-    if (!wrapsEntire || depth !== 0) break;
-    s = s.slice(1, -1).trim();
   }
-  return s;
 }
 
-function splitTopLevelOp(expr, opChar) {
-  const s = String(expr || '').trim();
-  const clauses = [];
-  let depth = 0;
-  let quote = null;
-  let start = 0;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    if (quote) { if (ch === quote) quote = null; continue; }
-    if (ch === "'" || ch === '"') { quote = ch; continue; }
-    if (ch === '(') { depth++; continue; }
-    if (ch === ')' && depth > 0) { depth--; continue; }
-    if (depth === 0 && ch === opChar && s[i + 1] === opChar) {
-      clauses.push(s.slice(start, i).trim());
-      start = i + 2;
-      i++;
+function checkRunBlockAddMask(label, block, errors) {
+  if (!block.text.includes('::add-mask::')) return;
+  const bLines = block.text.split('\n');
+  const hasUnsafeMask = bLines.some((bl, idx) => {
+    const maskPos = bl.indexOf('::add-mask::');
+    if (maskPos === -1) return false;
+    const beforeMask = bl.slice(0, maskPos);
+    const afterMask = bl.slice(maskPos);
+    const prev = [...bLines.slice(Math.max(0, idx - 2), idx), beforeMask].join('\n');
+    if (!CRLF_TR_SANITIZE_RE.test(prev)) return true;
+    const sanitizedVars = new Set();
+    for (const stmt of prev.split(/[;\n]/)) {
+      if (!CRLF_TR_SANITIZE_RE.test(stmt)) continue;
+      const m = stmt.trim().match(ASSIGN_LHS_RE);
+      if (m) sanitizedVars.add(m[1]);
     }
+    const refs = [...afterMask.matchAll(SHELL_VAR_REF_RE)].map((m) => m[1]);
+    if (refs.some((v) => /^\d+$/.test(v) || !sanitizedVars.has(v))) return true;
+    if (/\$\(/.test(afterMask) && !CRLF_TR_SANITIZE_RE.test(afterMask)) return true;
+    return false;
+  });
+  if (hasUnsafeMask) {
+    errors.push(`${label}:${block.startLine}: ::add-mask:: step must strip CR/LF via tr -d '\\r\\n' before masking values.`);
   }
-  clauses.push(s.slice(start).trim());
-  return clauses.filter(Boolean);
-}
-
-function isGuardedByMainRef(expr, depth = 0) {
-  if (depth > 16) return false;
-  const s = unwrapOuterParens(expr);
-  if (!s) return false;
-  const orClauses = splitTopLevelOp(s, '|');
-  if (orClauses.length > 1) return orClauses.every((c) => isGuardedByMainRef(c, depth + 1));
-  const andClauses = splitTopLevelOp(s, '&');
-  if (andClauses.length > 1) return andClauses.some((c) => isGuardedByMainRef(c, depth + 1));
-  return MAIN_REF_EQ_RE.test(s);
 }
 
 function findForbiddenTriggers(yamlText) {
@@ -230,42 +219,11 @@ function checkWorkflowPermissions(fileName, wfHeaderLines, jobs, errors) {
   }
 }
 
-function checkCiSecurityGates(jobs, yamlText, errors) {
-  if (FORBIDDEN_SSH_TOFU_RE.test(yamlText)) {
-    errors.push('ci.yml: StrictHostKeyChecking=accept-new and StrictHostKeyChecking=no are forbidden (require StrictHostKeyChecking=yes).');
-  }
-  const pgLines = jobs.get('pg16-integration') || [];
-  if (pgLines.length > 0) {
-    const { headerLines } = splitJobSteps(pgLines);
-    const images = collectMultilineKeyEntries(headerLines, new Set(['image']));
-    const pgImage = images.find((e) => /^postgres:16-alpine\b/.test(e.unquoted));
-    if (!pgImage || !PG16_DIGEST_RE.test(pgImage.unquoted)) {
-      errors.push('ci.yml [job:pg16-integration]: postgres service image must pin a 64-char sha256 digest (postgres:16-alpine@sha256:[0-9a-f]{64}).');
-    }
-    for (const img of images) {
-      if (!IMAGE_DIGEST_RE.test(img.unquoted)) {
-        errors.push(`ci.yml [job:pg16-integration]: unpinned service image "${img.unquoted}" must pin @sha256 digest.`);
-      }
-    }
-  }
-  const deployLines = jobs.get('deploy_and_verify') || [];
-  if (deployLines.length > 0) {
-    const { headerLines, steps } = splitJobSteps(deployLines);
-    const ifEntries = collectMultilineKeyEntries(headerLines, new Set(['if']));
-    if (!ifEntries.some((e) => isGuardedByMainRef(e.value))) {
-      errors.push("ci.yml [job:deploy_and_verify]: job if: must require github.ref == 'refs/heads/main' for BOTH push and workflow_dispatch.");
-    }
-    const envInline = /^\s{4}environment:\s*['"]?production['"]?\s*(?:#.*)?$/m.test(headerLines.join('\n'));
-    const envBlock = hasYamlKeyInSection(headerLines, 4, 'environment', 'name', /^['"]?production['"]?$/);
-    if (!envInline && !envBlock) {
-      errors.push('ci.yml [job:deploy_and_verify]: must declare environment: production.');
-    }
-    const step3 = steps.find((s) => s.join('\n').includes('3. Automated Deploy'));
-    if (step3) {
-      const s3Ifs = collectMultilineKeyEntries(normalizeStepLines(step3), new Set(['if']));
-      if (s3Ifs.length === 0 || !s3Ifs.every((e) => isGuardedByMainRef(e.value))) {
-        errors.push("ci.yml [job:deploy_and_verify]: Step 3 if: must require github.ref == 'refs/heads/main' across all branches.");
-      }
+function checkEnvEntriesForDispatchLeaseLeak(label, envEntries, errors) {
+  for (const [k, v] of envEntries) {
+    if (k === 'DISPATCH_LEASE_TOKEN' || DISPATCH_LEASE_INPUT_RE.test(v)) {
+      errors.push(`${label}: [Gate G4] forbidden DISPATCH_LEASE_TOKEN / inputs.dispatch_lease_token in env: (exposes token in step header) — read from $GITHUB_EVENT_PATH via jq and mask via _mask.`);
+      return;
     }
   }
 }
@@ -282,6 +240,8 @@ export function checkActionManifestSecurity(label, actionYml, errors) {
     if (hasGhaExpression(block.text)) {
       errors.push(`${label}:${block.startLine}: forbidden \${{ ... }} interpolation inside run: block — pass via step env:.`);
     }
+    checkRunBlockCurlSecrets(label, block, errors);
+    checkRunBlockAddMask(label, block, errors);
   }
 }
 
@@ -296,32 +256,25 @@ export function checkWorkflowSecurityHardening(fileName, yamlText, jobs, wfHeade
     errors.push(`${fileName}: forbidden workflow trigger "${trig}" (pull_request_target and workflow_run are banned).`);
   }
   checkWorkflowPermissions(fileName, wfHeaderLines, jobs, errors);
+  checkEnvEntriesForDispatchLeaseLeak(fileName, scanYamlSectionEntries(wfHeaderLines, 0, 'env'), errors);
 
   for (const block of extractRunBlocks(text)) {
     if (hasGhaExpression(block.text)) {
       errors.push(`${fileName}:${block.startLine}: forbidden \${{ ... }} interpolation inside run: block — pass via step env:.`);
     }
-    if (block.text.includes('::add-mask::')) {
-      const bLines = block.text.split('\n');
-      const hasUnsafeMask = bLines.some((bl, idx) => {
-        if (!bl.includes('::add-mask::')) return false;
-        if (RAW_ADD_MASK_VAR_RE.test(bl)) return true;
-        const prev = bLines.slice(Math.max(0, idx - 2), idx + 1).join('\n');
-        return !CRLF_TR_SANITIZE_RE.test(prev);
-      });
-      if (hasUnsafeMask) {
-        errors.push(`${fileName}:${block.startLine}: ::add-mask:: step must strip CR/LF via tr -d '\\r\\n' before masking values.`);
-      }
-    }
+    checkRunBlockCurlSecrets(fileName, block, errors);
+    checkRunBlockAddMask(fileName, block, errors);
   }
 
   for (const [jobId, jobLines] of jobs.entries()) {
-    const { steps } = splitJobSteps(jobLines);
+    const { headerLines, steps } = splitJobSteps(jobLines);
+    checkEnvEntriesForDispatchLeaseLeak(`${fileName} [job:${jobId}]`, scanYamlSectionEntries(headerLines, 4, 'env'), errors);
     for (const stepLines of steps) {
       const stepText = stepLines.join('\n');
+      const norm = normalizeStepLines(stepLines);
+      const secIndent = (stepLines[0].match(/^(\s*)-\s/)?.[1]?.length ?? 6) + 2;
+      checkEnvEntriesForDispatchLeaseLeak(`${fileName} [job:${jobId}]`, scanYamlSectionEntries(norm, secIndent, 'env'), errors);
       if (/^\s*(?:-\s*)?uses:\s*['"]?actions\/checkout@/m.test(stepText)) {
-        const norm = normalizeStepLines(stepLines);
-        const secIndent = (stepLines[0].match(/^(\s*)-\s/)?.[1]?.length ?? 6) + 2;
         if (!hasYamlKeyInSection(norm, secIndent, 'with', 'persist-credentials', /^['"]?false['"]?$/)) {
           errors.push(`${fileName} [job:${jobId}]: actions/checkout step must set with.persist-credentials: false.`);
         }
@@ -348,6 +301,19 @@ export function checkWorkflowSecurityHardening(fileName, yamlText, jobs, wfHeade
     if (unquoteScalar(concCancel) !== 'false') {
       errors.push('newborn-hunter.yml: concurrency must set cancel-in-progress: false.');
     }
+    const fleetLines = jobs.get('hunter-fleet');
+    if (fleetLines) {
+      for (const stepLines of splitJobSteps(fleetLines).steps) {
+        const norm = normalizeStepLines(stepLines);
+        const secIndent = (stepLines[0].match(/^(\s*)-\s/)?.[1]?.length ?? 6) + 2;
+        if (scanYamlSectionEntries(norm, secIndent, 'env').some(([k]) => k === 'NEWBORN_PIN_IDS')) {
+          const runText = extractRunBlocks(norm.join('\n')).map((b) => b.text).join('\n');
+          if (!/_mask\s+"?\$\{?NEWBORN_PIN_IDS\}?"?/.test(runText)) {
+            errors.push('newborn-hunter.yml [job:hunter-fleet]: [Gate G4] NEWBORN_PIN_IDS must be masked via _mask before executing scripts/newborn-fleet.mjs.');
+          }
+        }
+      }
+    }
   }
   if (UNIFIED_CONCURRENCY_WORKFLOWS.has(fileName)) {
     if (!concGroup || DISJOINT_CONCURRENCY_TOKEN_RE.test(concGroup)) {
@@ -358,6 +324,20 @@ export function checkWorkflowSecurityHardening(fileName, yamlText, jobs, wfHeade
     }
   }
 
+  if (fileName === 'related-pins-crawler.yml') {
+    for (const jobId of ['crawl-seeds', 'consolidate']) {
+      const jLines = jobs.get(jobId);
+      if (!jLines) continue;
+      const runBlock = extractRunBlocks(jLines.join('\n')).find((b) => /scripts\/cluster-intelligence\.mjs/.test(b.text));
+      if (!runBlock) continue;
+      const hasEventRead = /DISPATCH_LEASE_TOKEN="\$\(jq -r '\.inputs\.dispatch_lease_token \/\/ ""' "\$GITHUB_EVENT_PATH"/.test(runBlock.text) && CRLF_TR_SANITIZE_RE.test(runBlock.text);
+      const hasMaskCall = /_mask\s+"?\$\{?DISPATCH_LEASE_TOKEN\}?"?/.test(runBlock.text);
+      const hasExport = /\bexport\s+DISPATCH_LEASE_TOKEN\b/.test(runBlock.text);
+      if (!hasEventRead || !hasMaskCall || !hasExport) {
+        errors.push(`related-pins-crawler.yml [job:${jobId}]: [Gate G4] must read DISPATCH_LEASE_TOKEN from $GITHUB_EVENT_PATH via jq, mask via _mask, and export it.`);
+      }
+    }
+  }
   if (fileName === 'keyword-intelligence-velocity.yml') {
     const consRun = extractRunBlocks((jobs.get('consolidate') || []).join('\n')).find((b) => b.text.includes('::add-mask::'));
     if (consRun && !/IFS=','/.test(consRun.text)) {
@@ -373,7 +353,6 @@ export function checkWorkflowSecurityHardening(fileName, yamlText, jobs, wfHeade
       errors.push('taxonomy-harvester.yml [job:finalize-and-notify]: taxonomy_auto_resume event must be URL-encoded via URLSearchParams.');
     }
   }
-  if (fileName === 'ci.yml') checkCiSecurityGates(jobs, text, errors);
 }
 
 function walkTextFilesRecursive(dirPath, extRe, out = []) {

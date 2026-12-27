@@ -4,7 +4,7 @@
  * PR #35 CI/CD Supply-Chain, Deploy Lock, Concurrency & Static Hygiene Gates (`<= 490 NL`, 0 node:fs):
  *  1. Live verification of all 9 workflows + `.github/actions/setup-pae-node/action.yml`:
  *     - P1-01: `ci.yml` `deploy_and_verify` locked to `refs/heads/main` (push + dispatch) & `environment: production`
- *     - P2-06: strict SSH `VPS_SSH_KNOWN_HOSTS` fail-closed + `StrictHostKeyChecking=yes` + `^https://` webhook guard
+ *     - P2-06: strict SSH `VPS_SSH_KNOWN_HOSTS` fail-closed + `StrictHostKeyChecking=yes` + bare-Node webhook deploy
  *     - P2-07: 40-char SHA pinning on all third-party `uses:`, 29/29 `persist-credentials: false`, PG16 `@sha256` digest
  *     - P2-03: `::add-mask::` CR/LF stripping across all 4 workflows + `consolidate` CSV masking
  *     - P2-04: unified concurrency across 6 worker workflows & workspace-scoped `newborn-hunter.yml` (0 `inputs.run_id`)
@@ -88,8 +88,8 @@ describe('161.1 PR #35 Live Workflow Supply-Chain, Deploy Lock & Concurrency Aud
     assert.equal(/StrictHostKeyChecking=(?:accept-new|no)\b/i.test(ci), false, 'ci.yml must never allow TOFU accept-new or no');
     assert.match(ci, /StrictHostKeyChecking=yes/);
     assert.match(ci, /VPS_SSH_KNOWN_HOSTS[^\n]*is required/i);
-    assert.match(ci, /VPS_DEPLOY_HOOK_URL\}?["']?\s*=~\s*\^https:\/\//);
-    assert.match(ci, /--proto '=https' --proto-redir '=https'/);
+    assert.match(ci, /elif \[ -n "\$\{VPS_DEPLOY_HOOK_URL\}" \]; then\n\s+node scripts\/ci-deploy-webhook\.mjs\n\s+exit 0/);
+    assert.equal(/\bcurl\b/.test(ci), false, 'ci.yml must delegate webhook deploy to bare-Node scripts/ci-deploy-webhook.mjs (0 curl argv)');
 
     // P2-04: unified concurrency across 6 worker workflows & workspace-serialized newborn-hunter.yml
     const expectedUnifiedGroups = [
@@ -212,19 +212,21 @@ describe('161.2 PR #35 Negative Synthetic Regression Locks (All 8 Static Securit
         /VPS_SSH_KNOWN_HOSTS/i
       ],
       [
-        'ci.yml missing ^https:// webhook guard',
+        'ci.yml missing bare-Node scripts/ci-deploy-webhook.mjs delegation',
         {
-          '.github/workflows/ci.yml': ci.replace(
-            /if ! \[\[ "\$\{VPS_DEPLOY_HOOK_URL\}" =~ \^https:\/\/ \]\]; then[\s\S]*?fi\n/,
-            ''
-          )
+          '.github/workflows/ci.yml': ci.replace('node scripts/ci-deploy-webhook.mjs', 'echo noop')
         },
-        /VPS_DEPLOY_HOOK_URL.*\^https:\/\//i
+        /VPS_DEPLOY_HOOK_URL.*ci-deploy-webhook\.mjs/i
       ],
       [
-        'ci.yml missing curl --proto =https',
-        { '.github/workflows/ci.yml': ci.replace("--proto '=https' --proto-redir '=https'", '') },
-        /--proto '=https'/i
+        'ci.yml re-introducing curl Bearer argv secret leak',
+        {
+          '.github/workflows/ci.yml': ci.replace(
+            'node scripts/ci-deploy-webhook.mjs',
+            'curl --fail -X POST "${VPS_DEPLOY_HOOK_URL}" -H "Authorization: Bearer ${API_SECRET_KEY}"'
+          )
+        },
+        /\[Gate G4\] forbidden secret\/auth header in curl argv/i
       ],
       // P2-07
       [

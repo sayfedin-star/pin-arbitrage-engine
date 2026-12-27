@@ -236,6 +236,15 @@ jobs:
               if [ -n "$_nbb_trim" ]; then _mask "$_nbb_trim"; fi
             done
           fi
+          if [ -n "${NEWBORN_PIN_IDS}" ]; then
+            _mask "${NEWBORN_PIN_IDS}"
+            IFS=',' read -ra _NBP_PARTS <<< "${NEWBORN_PIN_IDS}"
+            for _nbp in "${_NBP_PARTS[@]}"; do
+              _nbp_trim="${_nbp#"${_nbp%%[![:space:]]*}"}"
+              _nbp_trim="${_nbp_trim%"${_nbp_trim##*[![:space:]]}"}"
+              if [ -n "$_nbp_trim" ]; then _mask "$_nbp_trim"; fi
+            done
+          fi
           export NEWBORN_QUERY
           export NEWBORN_BOARDS
           export NEWBORN_PIN_IDS
