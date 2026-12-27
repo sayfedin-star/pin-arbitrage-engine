@@ -159,7 +159,7 @@ async function provePre014BackfillAndRunTypeNormalization(sql) {
     // Verify legacy run_type normalization & canonical preservation
     const runRows = await sql`
       SELECT id, run_type FROM public.newborn_runs
-      WHERE id = ANY(${[...runIdByOrig.values()]}::int[]);
+      WHERE id = ANY(${[...runIdByOrig.values()]}::bigint[]);
     `;
     const afterRunById = new Map(runRows.map((r) => [Number(r.id), r.run_type]));
     assert.equal(afterRunById.get(runIdByOrig.get('watchlist_poll')), 'discovery');
@@ -215,7 +215,7 @@ async function provePost014SchemaInventoryAndWireContract(sql) {
       ON c.table_name = target.t AND c.column_name = target.col
     WHERE c.table_schema = 'public';
   `;
-  assert.deepEqual(remainingDroppedCols, [], `0 of the 14 Migration 014 dropped columns may remain: ${JSON.stringify(remainingDroppedCols)}`);
+  assert.deepEqual([...remainingDroppedCols], [], `0 of the 14 Migration 014 dropped columns may remain: ${JSON.stringify(remainingDroppedCols)}`);
 
   // Verify promoted typed taxonomy columns on workspace_settings
   const promotedCols = await sql`
@@ -236,27 +236,25 @@ async function provePost014SchemaInventoryAndWireContract(sql) {
   );
 
   // Verify live /api/workspaces/settings omits all 4 dropped DB columns and rejects them with HTTP 400
-  await withRolledBackTx(sql, async (tx) => {
-    const app = makeTestApp({ sql: tx });
-    try {
-      const hdr = makeWsHeaders(1);
-      const gRes = await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: hdr });
-      assert.equal(gRes.statusCode, 200);
-      const settings = gRes.json().settings;
-      for (const [k, badVal] of [
-        ['min_save_count', 50],
-        ['watchlist_pins_related_limit', 25],
-        ['newborn_max_daily_campaigns', 5],
-        ['extraction_targets', { search: { enabled: true } }]
-      ]) {
-        assert.equal(k in settings, false, `GET /api/workspaces/settings must omit dropped column wire key '${k}'`);
-        const pRes = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: hdr, payload: { [k]: badVal } });
-        assert.equal(pRes.statusCode, 400, `PATCH /api/workspaces/settings must reject retired key '${k}' with HTTP 400`);
-      }
-    } finally {
-      await app.close();
+  const app = makeTestApp({ sql });
+  try {
+    const hdr = makeWsHeaders(1);
+    const gRes = await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: hdr });
+    assert.equal(gRes.statusCode, 200);
+    const settings = gRes.json().settings;
+    for (const [k, badVal] of [
+      ['min_save_count', 50],
+      ['watchlist_pins_related_limit', 25],
+      ['newborn_max_daily_campaigns', 5],
+      ['extraction_targets', { search: { enabled: true } }]
+    ]) {
+      assert.equal(k in settings, false, `GET /api/workspaces/settings must omit dropped column wire key '${k}'`);
+      const pRes = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: hdr, payload: { [k]: badVal } });
+      assert.equal(pRes.statusCode, 400, `PATCH /api/workspaces/settings must reject retired key '${k}' with HTTP 400`);
     }
-  });
+  } finally {
+    await app.close();
+  }
 }
 
 async function proveForceReplayZeroAttnumChurn(sql) {
@@ -271,7 +269,12 @@ async function proveForceReplayZeroAttnumChurn(sql) {
       WHERE attrelid = 'public.workspace_settings'::regclass
         AND attnum > 0;
     `;
-    return row;
+    return {
+      max_attnum: Number(row.max_attnum),
+      total_attrs: Number(row.total_attrs),
+      dropped_attrs: Number(row.dropped_attrs),
+      live_attrs: Number(row.live_attrs)
+    };
   };
 
   const before = await readWsAttnumStats();
@@ -315,12 +318,12 @@ async function proveSupersededChecksumAllowlistAndFailClosed(sql) {
     }
     await sql`DELETE FROM public.schema_migrations WHERE version = '014';`;
 
-    const beforeUpgrade = await sql`
+    const beforeUpgrade = (await sql`
       SELECT version, checksum, applied_at::text AS applied_at
       FROM public.schema_migrations
       WHERE version IN ('003', '004', '010')
       ORDER BY version ASC;
-    `;
+    `).map((r) => ({ version: r.version, checksum: r.checksum, applied_at: r.applied_at }));
 
     // Non-force runMigrations() must skip 001..013 read-only (0 checksum mutation!) and apply ONLY 014
     const upRes = await runMigrations({ sqlClient: sql });
@@ -330,12 +333,12 @@ async function proveSupersededChecksumAllowlistAndFailClosed(sql) {
     }
     assert.equal(upRes.details.find((d) => d.version === '014')?.status, 'applied');
 
-    const afterUpgrade = await sql`
+    const afterUpgrade = (await sql`
       SELECT version, checksum, applied_at::text AS applied_at
       FROM public.schema_migrations
       WHERE version IN ('003', '004', '010')
       ORDER BY version ASC;
-    `;
+    `).map((r) => ({ version: r.version, checksum: r.checksum, applied_at: r.applied_at }));
     assert.deepEqual(afterUpgrade, beforeUpgrade, 'Superseded allowlist skip must be strictly read-only (0 mutation of schema_migrations.checksum or applied_at)');
 
     // 2. Fail-closed on tampered checksum
