@@ -39,9 +39,9 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
     RETURNING id;
   `;
   await sql`
-    INSERT INTO public.workspace_settings (workspace_id, extraction_targets)
-    VALUES (${ws2.id}, ${jsonbParam(sql, { taxonomy_refresh_days: 14 })})
-    ON CONFLICT (workspace_id) DO UPDATE SET extraction_targets = EXCLUDED.extraction_targets;
+    INSERT INTO public.workspace_settings (workspace_id, taxonomy_refresh_days)
+    VALUES (${ws2.id}, 14)
+    ON CONFLICT (workspace_id) DO UPDATE SET taxonomy_refresh_days = EXCLUDED.taxonomy_refresh_days;
   `;
 
   const [f1] = await sql`
@@ -401,8 +401,8 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   await updateWorkspaceSettings(sql, ws2.id, wsPatch);
   const wsRead = await getWorkspaceSettings(sql, ws2.id);
   for (const [k, v] of Object.entries(wsPatch)) assert.equal(wsRead[k], v, `PG16 workspace_settings.${k} must round-trip`);
-  assert.equal('extraction_targets' in wsRead, false);
-  await assert.rejects(() => updateWorkspaceSettings(sql, ws2.id, { watchlist_pins_related_limit: 40 }), (err) => err?.status === 400);
+  assert.equal('default_capsule_mode' in wsRead, false);
+  await assert.rejects(() => updateWorkspaceSettings(sql, ws2.id, { default_capsule_mode: 'raw_capsule' }), (err) => err?.status === 400);
 
   // 10. Real PG16 Option 5B `newborn_cluster_keywords`, Global Knowledge SSOT & `cluster_sync` Harvester (non-US 'GB')
   const [cRow] = await sql`

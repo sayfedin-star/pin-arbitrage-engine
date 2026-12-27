@@ -43,9 +43,10 @@ async function withRolledBackTx(sql, fn) {
   }
 }
 
-async function createWs(tx, slug, targets = {}) {
+async function createWs(tx, slug, taxOpts = {}) {
   const [ws] = await tx`INSERT INTO public.workspaces (name, slug, icon, is_default) VALUES (${`PG16 ${slug}`}, ${slug}, 'zap', FALSE) RETURNING id;`;
-  await tx`INSERT INTO public.workspace_settings (workspace_id, extraction_targets) VALUES (${ws.id}, ${jsonbParam(tx, targets)});`;
+  const refreshDays = Number.isInteger(taxOpts?.taxonomy_refresh_days) ? taxOpts.taxonomy_refresh_days : 7;
+  await tx`INSERT INTO public.workspace_settings (workspace_id, taxonomy_refresh_days) VALUES (${ws.id}, ${refreshDays});`;
   return ws;
 }
 

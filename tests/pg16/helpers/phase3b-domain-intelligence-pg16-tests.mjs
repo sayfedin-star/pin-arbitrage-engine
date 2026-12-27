@@ -44,8 +44,8 @@ async function createWs(sqlOrTx, slug) {
     RETURNING id;
   `;
   await sqlOrTx`
-    INSERT INTO public.workspace_settings (workspace_id, extraction_targets)
-    VALUES (${ws.id}, '{}'::jsonb);
+    INSERT INTO public.workspace_settings (workspace_id)
+    VALUES (${ws.id});
   `;
   return ws;
 }

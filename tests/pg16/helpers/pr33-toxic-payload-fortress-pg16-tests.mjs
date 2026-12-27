@@ -119,19 +119,17 @@ async function proveBtreeIndexAndVarcharFortress(sql) {
       repin_count: 50,
       seed_query: hugeSeedQuery,
       golden_score: Number.NaN,
-      snowball_hop: 'bad-hop',
       is_golden_pin: true
     }], { workspaceId: wid, folderId: fid });
     assert.equal(wnpRes.upserted, 1);
 
     const [wnpRow] = await tx`
-      SELECT seed_query, golden_score, snowball_hop
+      SELECT seed_query, golden_score
       FROM public.workspace_newborn_pins
       WHERE workspace_id = ${wid} AND pin_id = ${newbornPinId};
     `;
     assert.ok(wnpRow.seed_query && wnpRow.seed_query.length <= 240);
     assert.equal(Number(wnpRow.golden_score), 0);
-    assert.equal(Number(wnpRow.snowball_hop), 0);
 
     // P1-13: Over-length board_name (>300), display_name (>300), board_id (>100) across UMP, boards & profiles
     const creator = await trackCompetitor(tx, {

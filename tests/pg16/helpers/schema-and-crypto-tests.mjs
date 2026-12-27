@@ -59,9 +59,10 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       ['010', 'workspace_dismissed_creators'],
       ['011', 'serp_hysteresis_and_promoted_toggle'],
       ['012', 'auth_shard_cap_safe_bounds'],
-      ['013', 'pg16_storage_toast_and_hot_indexes']
+      ['013', 'pg16_storage_toast_and_hot_indexes'],
+      ['014', 'schema_clean_slate_mirror']
     ],
-    'Expected strictly 13 canonical migrations (001..013)'
+    'Expected strictly 14 canonical migrations (001..014)'
   );
   assert.deepEqual(
     inventory.fn_names || [],
@@ -218,7 +219,6 @@ export async function runPg16SchemaAndCryptoTests(sql) {
         OR (table_name = 'keyword_folder_items' AND column_name IN ('metadata', 'category', 'newborn_cadence_override_days'))
         OR (table_name = 'domain_intelligence_rollup' AND column_name = 'updated_at')
         OR (table_name = 'domain_facts' AND column_name = 'age_status')
-        OR (table_name = 'cluster_arbitrage_metrics' AND column_name = 'utility_snapshot')
         OR (table_name = 'campaign_pin_graph_seeds' AND column_name IN ('label', 'is_competitor'))
       );
   `;
@@ -266,18 +266,16 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       workspace_id,
       auth_max_concurrent_shards_per_cookie,
       min_repin_count,
-      min_save_count,
       default_serp_top_n,
       guest_only_discovery,
+      taxonomy_refresh_days,
+      taxonomy_scope_include_related,
       watchlist_daily_metrics_enabled,
       watchlist_full_sweep_enabled,
       watchlist_sweep_interval_days,
       watchlist_pins_auto_related_enabled,
-      watchlist_pins_related_limit,
-      newborn_max_daily_campaigns,
       retention_enabled,
       retention_days,
-      extraction_targets,
       pin_graph_rules
     FROM public.workspace_settings
     WHERE workspace_id = 1;
@@ -285,20 +283,16 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.equal(Number(ws1Settings?.workspace_id), 1);
   assert.equal(Number(ws1Settings?.auth_max_concurrent_shards_per_cookie), 4);
   assert.equal(Number(ws1Settings?.min_repin_count), 1500);
-  assert.equal(Number(ws1Settings?.min_save_count), 0);
   assert.equal(Number(ws1Settings?.default_serp_top_n), 25);
   assert.equal(ws1Settings?.guest_only_discovery, false);
+  assert.equal(Number(ws1Settings?.taxonomy_refresh_days), 7);
+  assert.equal(ws1Settings?.taxonomy_scope_include_related, true);
   assert.equal(ws1Settings?.watchlist_daily_metrics_enabled, true);
   assert.equal(ws1Settings?.watchlist_full_sweep_enabled, true);
   assert.equal(Number(ws1Settings?.watchlist_sweep_interval_days), 7);
   assert.equal(ws1Settings?.watchlist_pins_auto_related_enabled, false);
-  assert.equal(Number(ws1Settings?.watchlist_pins_related_limit), 30);
-  assert.equal(Number(ws1Settings?.newborn_max_daily_campaigns), 5);
   assert.equal(ws1Settings?.retention_enabled, false);
   assert.equal(Number(ws1Settings?.retention_days), 95);
-  assert.equal('related_pins' in (ws1Settings?.extraction_targets || {}), false, '004 must strip related_pins from extraction_targets');
-  assert.equal(Number(ws1Settings?.extraction_targets?.taxonomy_refresh_days), 7);
-  assert.equal(ws1Settings?.extraction_targets?.home_feed?.enabled, false);
   assert.equal(ws1Settings?.pin_graph_rules?.match_mode, 'all');
   assert.equal(Number(ws1Settings?.pin_graph_rules?.min_repins), 1500);
   assert.equal(Number(ws1Settings?.pin_graph_rules?.seed_dedup_days), 14);
@@ -371,13 +365,9 @@ export async function runPg16SchemaAndCryptoTests(sql) {
     (err) => String(err?.code || '') === '23514'
   );
 
-  // 004 CHECK constraints: related limit bounds + symmetric creator handle hygiene
+  // 004/014 CHECK constraints: taxonomy_refresh_days enum + symmetric creator handle hygiene
   await assert.rejects(
-    () => sql`UPDATE public.workspace_settings SET watchlist_pins_related_limit = 9 WHERE workspace_id = 1;`,
-    (err) => String(err?.code || '') === '23514'
-  );
-  await assert.rejects(
-    () => sql`UPDATE public.workspace_settings SET watchlist_pins_related_limit = 51 WHERE workspace_id = 1;`,
+    () => sql`UPDATE public.workspace_settings SET taxonomy_refresh_days = 5 WHERE workspace_id = 1;`,
     (err) => String(err?.code || '') === '23514'
   );
   await assert.rejects(
@@ -396,15 +386,7 @@ export async function runPg16SchemaAndCryptoTests(sql) {
     () => sql`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (1, 'creator', 'community_curator');`,
     (err) => String(err?.code || '') === '23514'
   );
-  // 003 CHECK constraints: newborn_max_daily_campaigns [1,50] & retention_days [30,3650]
-  await assert.rejects(
-    () => sql`UPDATE public.workspace_settings SET newborn_max_daily_campaigns = 0 WHERE workspace_id = 1;`,
-    (err) => String(err?.code || '') === '23514'
-  );
-  await assert.rejects(
-    () => sql`UPDATE public.workspace_settings SET newborn_max_daily_campaigns = 51 WHERE workspace_id = 1;`,
-    (err) => String(err?.code || '') === '23514'
-  );
+  // 003 CHECK constraint: retention_days [30,3650]
   await assert.rejects(
     () => sql`UPDATE public.workspace_settings SET retention_days = 29 WHERE workspace_id = 1;`,
     (err) => String(err?.code || '') === '23514'

@@ -48,14 +48,16 @@ async function withRolledBackTx(sql, fn) {
   }
 }
 
-async function createTestWs(tx, slug, extractionTargets = {}, pinGraphRules = {}) {
+async function createTestWs(tx, slug, taxOpts = {}, pinGraphRules = {}) {
   const [ws] = await tx`
     INSERT INTO public.workspaces (name, slug, icon, is_default)
     VALUES (${`PG16 ${slug}`}, ${slug}, 'shield', FALSE) RETURNING id;
   `;
+  const refreshDays = Number.isInteger(taxOpts?.taxonomy_refresh_days) ? taxOpts.taxonomy_refresh_days : 7;
+  const includeRel = typeof taxOpts?.taxonomy_scope_include_related === 'boolean' ? taxOpts.taxonomy_scope_include_related : true;
   await tx`
-    INSERT INTO public.workspace_settings (workspace_id, extraction_targets, pin_graph_rules)
-    VALUES (${ws.id}, ${jsonbParam(tx, extractionTargets)}, ${jsonbParam(tx, pinGraphRules)});
+    INSERT INTO public.workspace_settings (workspace_id, taxonomy_refresh_days, taxonomy_scope_include_related, pin_graph_rules)
+    VALUES (${ws.id}, ${refreshDays}, ${includeRel}, ${jsonbParam(tx, pinGraphRules)});
   `;
   return ws;
 }
@@ -63,11 +65,7 @@ async function createTestWs(tx, slug, extractionTargets = {}, pinGraphRules = {}
 export async function runPhase1RemediationClosurePg16Tests(sql) {
   // 1. P2-16 / Wave 2.0-A: Real PG16 canonical /api/workspaces/settings partial PATCH + GET merge (retired /api/newborn/settings -> 404)
   await withRolledBackTx(sql, async (tx) => {
-    const ws = await createTestWs(tx, 'pg16-rem-settings-ws', {
-      taxonomy_refresh_days: 14, empty_annotation_retry_days: 10, default_capsule_mode: 'raw_capsule',
-      search: { enabled: true, target_pins: 400 }, boards: { enabled: true, max_boards_per_keyword: 8, target_pins_per_board: 75 },
-      idea_page: { enabled: true, target_pins: 250 }, home_feed: { enabled: false, target_pins: 250 }, related_pins: { target_pins: 300 }
-    }, {
+    const ws = await createTestWs(tx, 'pg16-rem-settings-ws', { taxonomy_refresh_days: 14 }, {
       min_saves: 500, min_repins: 2500, max_pin_age_days: 45,
       match_mode: 'all', linkless_only: true, max_pages: 45, seed_dedup_days: 21, engine_mode: 'seo_pure'
     });
@@ -81,7 +79,7 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
       assert.equal(rBad.statusCode, 400);
       const rRetired = await app.inject({
         method: 'PATCH', url: '/api/workspaces/settings', headers: hdr,
-        payload: { min_save_count: 8_500_000, extraction_targets: { search: { enabled: true, target_pins: 600 } } }
+        payload: { default_capsule_mode: 'raw_capsule', taxonomy_annotation_cooldown_days: 30 }
       });
       assert.equal(rRetired.statusCode, 400);
       const rWs = await app.inject({
@@ -94,12 +92,12 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
         payload: { max_pin_age_days: 180, pin_graph_rules: { engine_mode: 'both' } }
       });
       assert.equal(rSecond.statusCode, 200);
-      const [dbWs] = await tx`SELECT extraction_targets, pin_graph_rules FROM public.workspace_settings WHERE workspace_id = ${ws.id};`;
+      const [dbWs] = await tx`SELECT taxonomy_refresh_days, pin_graph_rules FROM public.workspace_settings WHERE workspace_id = ${ws.id};`;
       const wsGet = (await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: hdr })).json();
       const s = wsGet.settings;
       assert.deepEqual([s.max_pin_age_days, s.min_repin_count, s.taxonomy_refresh_days], [180, 10_000_000, 14]);
-      assert.equal('min_save_count' in s || 'extraction_targets' in s || 'default_capsule_mode' in s, false);
-      assert.equal(dbWs.extraction_targets.taxonomy_refresh_days, 14);
+      assert.equal('default_capsule_mode' in s, false);
+      assert.equal(Number(dbWs.taxonomy_refresh_days), 14);
       assert.deepEqual([
         dbWs.pin_graph_rules.min_saves, dbWs.pin_graph_rules.min_repins, dbWs.pin_graph_rules.linkless_only,
         dbWs.pin_graph_rules.engine_mode

@@ -13,8 +13,8 @@
  *  (3) Split `crossoverSummaryCache` vs per-page view cache hits skipping `campaign_summary`,
  *      `top_creators_agg`, and `competitor_profiles` rollup on Page 2/sort/filter, plus symmetric
  *      `WS1 === WSN` invalidation via `invalidateFolderCache`.
- *  (4) Global `/settings` PATCH/GET lean SSOT contract (400 on retired micro-knobs, DB preservation
- *      of `dismissed_creator_handles`), `WS1 === WSN` symmetry, OID `3802` `jsonbParam`, and
+ *  (4) Global `/settings` PATCH/GET lean SSOT contract (400 on retired micro-knobs, DB typed
+ *      taxonomy column persistence), `WS1 === WSN` symmetry, OID `3802` `jsonbParam`, and
  *      PR #41 Card 8 (`system_settings` / `/api/system/settings`) 100% intact.
  */
 
@@ -370,20 +370,13 @@ async function proveGlobalSettingsSsotSymmetryAndCard8Intact(sql) {
   await withRolledBackTx(sql, async (tx) => {
     const suffix = Date.now().toString(36);
     const ws2 = await createIsolatedWs(tx, `set-ws2-${suffix}`);
-    // Pre-seed dismissed_creator_handles inside DB extraction_targets JSONB on WS2
-    await tx`
-      UPDATE public.workspace_settings
-      SET extraction_targets = ${jsonbParam(tx, { dismissed_creator_handles: ['kept_dismissed_handle'], taxonomy_refresh_days: 7, taxonomy_scope_include_related: true })}
-      WHERE workspace_id = ${ws2};
-    `;
     const [jbType] = await tx`SELECT pg_typeof(${jsonbParam(tx, { pr44: true })})::text AS t;`;
     assert.equal(jbType?.t, 'jsonb', 'jsonbParam must bind strict PG16 OID 3802 jsonb');
 
     const app = makeTestApp({ sql: tx });
     try {
       const retiredKeys = [
-        'min_save_count', 'default_capsule_mode', 'newborn_max_daily_campaigns', 'extraction_targets',
-        'watchlist_pins_related_limit', 'taxonomy_annotation_cooldown_days', 'taxonomy_unmapped_retry_days',
+        'default_capsule_mode', 'taxonomy_annotation_cooldown_days', 'taxonomy_unmapped_retry_days',
         'taxonomy_min_annotation_pins', 'empty_annotation_retry_enabled', 'empty_annotation_retry_days'
       ];
 
@@ -403,8 +396,8 @@ async function proveGlobalSettingsSsotSymmetryAndCard8Intact(sql) {
         );
 
         // Retired top-level & retired nested pin_graph_rules keys return HTTP 400 BAD_REQUEST
-        const badTop = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: hdr, payload: { min_save_count: 50 } });
-        const badExt = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: hdr, payload: { extraction_targets: { search: { enabled: true } } } });
+        const badTop = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: hdr, payload: { default_capsule_mode: 'raw_capsule' } });
+        const badExt = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: hdr, payload: { taxonomy_annotation_cooldown_days: 30 } });
         const badPgr = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: hdr, payload: { pin_graph_rules: { match_mode: 'any' } } });
         assert.deepEqual([badTop.statusCode, badExt.statusCode, badPgr.statusCode], [400, 400, 400]);
 
@@ -436,10 +429,9 @@ async function proveGlobalSettingsSsotSymmetryAndCard8Intact(sql) {
         assert.deepEqual(s.pin_graph_rules, { linkless_only: true, engine_mode: 'both', min_saves: 250, min_repins: 500, max_pin_age_days: 21 });
       }
 
-      // DB extraction_targets JSONB preserves live taxonomy keys and strips retired dismissed_creator_handles after PATCH
-      const [dbExt] = await tx`SELECT extraction_targets FROM public.workspace_settings WHERE workspace_id = ${ws2};`;
-      assert.equal('dismissed_creator_handles' in (dbExt.extraction_targets || {}), false);
-      assert.deepEqual([dbExt.extraction_targets.taxonomy_refresh_days, dbExt.extraction_targets.taxonomy_scope_include_related], [14, false]);
+      // DB typed taxonomy columns persist cleanly after PATCH
+      const [dbTax] = await tx`SELECT taxonomy_refresh_days, taxonomy_scope_include_related FROM public.workspace_settings WHERE workspace_id = ${ws2};`;
+      assert.deepEqual([Number(dbTax.taxonomy_refresh_days), dbTax.taxonomy_scope_include_related], [14, false]);
 
       // PR #41 Card 8 (/api/system/settings) 100% intact
       const sysGet = await app.inject({ method: 'GET', url: '/api/system/settings', headers: makeWsHeaders(1) });

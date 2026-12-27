@@ -42,8 +42,8 @@ async function createWsAndFolder(sql, slug, folderName) {
     RETURNING id;
   `;
   await sql`
-    INSERT INTO public.workspace_settings (workspace_id, extraction_targets, pin_graph_rules)
-    VALUES (${ws.id}, '{}'::jsonb, '{}'::jsonb)
+    INSERT INTO public.workspace_settings (workspace_id, pin_graph_rules)
+    VALUES (${ws.id}, '{}'::jsonb)
     ON CONFLICT (workspace_id) DO NOTHING;
   `;
   const [folder] = await sql`

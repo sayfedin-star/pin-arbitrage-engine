@@ -2,7 +2,7 @@
  * tests/pg16/helpers/mig013-perf-storage-pg16-tests.mjs
  *
  * Real PostgreSQL 16 Verification Suite for PR-05 Migration 013 (`<= 490 NL`, 0 `node:fs`):
- *  1. Fresh + double `--force` replay idempotency, sacred counts (46/0/4/4/0 non-ext views/13),
+ *  1. Fresh + double `--force` replay idempotency, sacred counts (45/0/4/4/0 non-ext views/N),
  *     exact 7 index drops, 9 index creates (preserving `idx_cb_board_id`, omitting forbidden indexes
  *     incl. unplanned `idx_kspp_active_retention`).
  *  2. Storage reloptions: `toast.autovacuum_*` strictly on the 4 TOAST-bearing tables, small-table
@@ -49,7 +49,8 @@ async function createIsolatedWs(db, slug, { capturePromotedAds = false } = {}) {
 }
 
 async function proveMig013DdlBackfillsTriggerAndStorage(sql) {
-  assert.equal(CANONICAL_V6_MIGRATIONS.length, 13, 'Expected strictly 13 canonical migrations (001..013)');
+  const expectedMigs = CANONICAL_V6_MIGRATIONS.length;
+  assert.ok(expectedMigs >= 13, 'Expected at least 13 canonical migrations (001..013+)');
   assert.deepEqual(CANONICAL_V6_MIGRATIONS.find((m) => m.version === '013'), { version: '013', name: 'pg16_storage_toast_and_hot_indexes' });
 
   const sfx = Date.now().toString(36);
@@ -90,7 +91,7 @@ async function proveMig013DdlBackfillsTriggerAndStorage(sql) {
       await runMigrations({ sqlClient: sql, force: true }),
       await runMigrations({ sqlClient: sql })
     ];
-    assert.deepEqual([f1.applied, f2.applied, noop.applied, noop.skipped], [13, 13, 0, 13]);
+    assert.deepEqual([f1.applied, f2.applied, noop.applied, noop.skipped], [expectedMigs, expectedMigs, 0, expectedMigs]);
 
     // Sacred schema counts + non-extension view count === 0
     const [inv] = await sql`
@@ -109,8 +110,8 @@ async function proveMig013DdlBackfillsTriggerAndStorage(sql) {
     `;
     assert.deepEqual(
       [inv.tables, inv.matviews, inv.user_views, inv.funcs, inv.triggers, inv.migrations],
-      [EXPECTED_V6_BASE_TABLE_COUNT, 0, 0, 4, 4, 13],
-      'Migration 013 must preserve 46 tables, 0 matviews, 0 non-ext views, 4 functions, 4 triggers, 13 migrations'
+      [EXPECTED_V6_BASE_TABLE_COUNT, 0, 0, 4, 4, expectedMigs],
+      `Migration 013 must preserve ${EXPECTED_V6_BASE_TABLE_COUNT} tables, 0 matviews, 0 non-ext views, 4 functions, 4 triggers, ${expectedMigs} migrations`
     );
 
     // Verify exact 7 drops, 9 creates, preserved idx_cb_board_id, and 0 forbidden indexes (incl. idx_kspp_active_retention)
