@@ -1,9 +1,20 @@
 /**
  * scripts/lib/cluster-intel-scoring.mjs
  *
- * Pure text normalization, RecGPT sequence-role classification,
+ * Pure text normalization, RecGPT sequential-pair cue matching,
  * and retrieval provenance detection.
  */
+
+const COMMERCIAL_PAIR_CUE_RE = /\b(buy|shop|sale|deal|discount|price|order|coupon|store|etsy|amazon|product)\b/i;
+const GUIDE_PAIR_CUE_RE = /\b(how to|guide|tutorial|steps|step by step|diy|tips|checklist|routine|plan|template|pattern)\b/i;
+const INSPIRATION_PAIR_CUE_RE = /\b(ideas|inspiration|aesthetic|style|design|decor|outfit|collection|lookbook|trends)\b/i;
+
+function hasSequentialPairCue(title = '', description = '', ocrText = '') {
+  const fullText = `${title || ''} ${description || ''} ${ocrText || ''}`;
+  return COMMERCIAL_PAIR_CUE_RE.test(fullText)
+    || GUIDE_PAIR_CUE_RE.test(fullText)
+    || INSPIRATION_PAIR_CUE_RE.test(fullText);
+}
 
 export function cleanString(val) {
   if (typeof val === 'string') return val.trim();
@@ -26,9 +37,7 @@ export function detectEngineProvenance(
   saveRate = 0,
   dailyVelocity = 0,
   ageDays = null,
-  _isRecgptCandidate = false,
-  _recgptTransitionScore = 0,
-  sequenceRole = ''
+  textHint = null
 ) {
   const markers = [
     pin?.logging_data?.source_module,
@@ -49,7 +58,7 @@ export function detectEngineProvenance(
   if (combined.includes('SHOPPING') || combined.includes('PLP_CORPUS') || combined.includes('MERCHANT')) return 'P2P_SHOPPING_CORPUS';
   if (combined.includes('TWO_TOWER')) return 'P2P_TWO_TOWER';
 
-  if (pin.is_eligible_for_pdp || (pin.price_value && Number(pin.price_value) > 0) || pin.product_metadata || (Array.isArray(pin.shopping_flags) && pin.shopping_flags.length > 0)) {
+  if (pin?.is_eligible_for_pdp || (pin?.price_value && Number(pin.price_value) > 0) || pin?.product_metadata || (Array.isArray(pin?.shopping_flags) && pin.shopping_flags.length > 0)) {
     return 'P2P_SHOPPING_CORPUS';
   }
   if (ageDays !== null && ageDays !== undefined && Number.isFinite(ageDays) && ageDays <= 22 && saves < 800) {
@@ -58,24 +67,10 @@ export function detectEngineProvenance(
   if (saves >= 6500 || (dailyVelocity !== null && dailyVelocity >= 20.0) || (saveRate >= 35.0 && dailyVelocity !== null && dailyVelocity >= 10.0)) {
     return 'P2P_NAVBOOST';
   }
-  const isSequentialPairRole = ['COMMERCIAL_TRANSACTION_HERO', 'ACTIONABLE_PILLAR_GUIDE', 'INSPIRATION_CURATION'].includes(sequenceRole);
-  if (isSequentialPairRole && saves >= 350) return 'P2P_RECGPT';
+  const hintTitle = textHint?.title ?? cleanString(pin?.title || pin?.grid_title);
+  const hintDesc = textHint?.description ?? cleanString(pin?.description);
+  const hintOcr = textHint?.ocrText ?? cleanString(pin?.ocr_text);
+  if (saves >= 350 && hasSequentialPairCue(hintTitle, hintDesc, hintOcr)) return 'P2P_RECGPT';
   if (saves >= 1200) return 'P2P_RANDOMWALK';
   return 'P2P_TWO_TOWER';
-}
-
-/**
- * Niche-agnostic RecGPT sequence role classifier.
- */
-export function classifySequenceRole(title = '', description = '', ocrText = '') {
-  const fullText = `${title || ''} ${description || ''} ${ocrText || ''}`.toLowerCase();
-
-  const isCommercial = /\b(buy|shop|sale|deal|discount|price|order|coupon|store|etsy|amazon|product)\b/i.test(fullText);
-  const isActionableGuide = /\b(how to|guide|tutorial|steps|step by step|diy|tips|checklist|routine|plan|template|pattern)\b/i.test(fullText);
-  const isInspirationCuration = /\b(ideas|inspiration|aesthetic|style|design|decor|outfit|collection|lookbook|trends)\b/i.test(fullText);
-
-  if (isCommercial) return 'COMMERCIAL_TRANSACTION_HERO';
-  if (isActionableGuide) return 'ACTIONABLE_PILLAR_GUIDE';
-  if (isInspirationCuration) return 'INSPIRATION_CURATION';
-  return 'NAVBOOST_CO_VISITOR';
 }

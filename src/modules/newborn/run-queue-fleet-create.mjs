@@ -15,7 +15,11 @@ import {
   resolveVerifiedFolder,
   getWorkspaceSettingsBundle
 } from '../workspaces/context.mjs';
-import { resolveFleetLaneBudget } from '../../lib/fleet-lane-budget.mjs';
+import {
+  CANONICAL_NEWBORN_RUN_TYPES,
+  VALID_NEWBORN_RUN_TYPES,
+  resolveFleetLaneBudget
+} from '../../lib/fleet-lane-budget.mjs';
 import {
   planNewbornFleetShards,
   foldWorkspaceTargetsIntoFleetOverrides
@@ -27,7 +31,6 @@ import {
 import { projectWireNewbornRun } from './run-queue-wire.mjs';
 import { invalidateNewbornRunCache } from './run-read-cache.mjs';
 
-const VALID_NEWBORN_RUN_TYPES = new Set(['discovery', 'watchlist_poll', 'snowball', 'auto_cycle', 'scheduled_rehunt']);
 const DEFAULT_MAX_ACTIVE_NEWBORN_RUNS_PER_WORKSPACE = 2;
 const MAX_CONFIGURABLE_ACTIVE_NEWBORN_RUNS = 2;
 const DEFAULT_MAX_WAITING_FOR_SERP_RUNS_PER_WORKSPACE = 10;
@@ -72,7 +75,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     : null;
   const isWaitingForSerp = Boolean(cleanChainedBatchId);
 
-  const runType = VALID_NEWBORN_RUN_TYPES.has(String(rawRunType || '').trim()) ? String(rawRunType).trim() : 'discovery';
+  const runType = VALID_NEWBORN_RUN_TYPES.has(String(rawRunType || '').trim()) ? String(rawRunType).trim() : CANONICAL_NEWBORN_RUN_TYPES[0];
   const combinedKeywords = Array.from(new Set(
     [...(Array.isArray(selectedKeywords) ? selectedKeywords : []), ...(Array.isArray(seedQueries) ? seedQueries : [seedQueries])]
       .map((q) => String(q || '').trim().toLowerCase())

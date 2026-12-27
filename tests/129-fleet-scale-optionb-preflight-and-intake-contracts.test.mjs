@@ -222,10 +222,11 @@ describe('129.2 — P0-4 4-kw Chunked Checkpointing, 500-Item SQL Batching & 150
           }
         }];
       }
-      if (/FROM newborn_run_candidates/i.test(q)) return [{ verified_winners: 4, golden_pins_count: 1, rookie_creators_count: 0, db_net_new_pins: 4 }];
+      if (/FROM newborn_run_candidates/i.test(q)) return [{ verified_winners: 4, golden_pins_count: 1, db_net_new_pins: 4 }];
       if (/UPDATE newborn_runs/i.test(q)) {
+        assert.equal(/rookie_creators_count/i.test(q), false);
         updatedRunStatus = vals[0];
-        const rawT = vals[8]?.value ?? vals[8];
+        const rawT = vals[7]?.value ?? vals[7];
         updatedTelemetry = typeof rawT === 'string' ? JSON.parse(rawT) : rawT;
         return [];
       }

@@ -441,7 +441,7 @@ describe('142.4 [Lock #5C] Newborn Partial/Failed Chain-Advance, 08:00 UTC Morni
             telemetry: { resume_attempt: 3, shards: { '0': { status: shardStatus, scrolled_pins: 5 } } }
           }];
         }
-        if (/FROM newborn_run_candidates/i.test(q)) return [{ verified_winners: 0, golden_pins_count: 0, rookie_creators_count: 0, db_net_new_pins: 0 }];
+        if (/FROM newborn_run_candidates/i.test(q)) return [{ verified_winners: 0, golden_pins_count: 0, db_net_new_pins: 0 }];
         if (/FROM newborn_run_work_items/i.test(q)) return [{ total_work_items: 1, pending_work_items: shardStatus === 'completed' ? 0 : 1, completed_work_items: shardStatus === 'completed' ? 1 : 0, completed_keywords: shardStatus === 'completed' ? ['linen lamp'] : [] }];
         return [];
       });

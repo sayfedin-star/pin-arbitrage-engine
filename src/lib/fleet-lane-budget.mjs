@@ -21,6 +21,9 @@ const AUTH_MIN_SHARDS_PER_COOKIE = 1;
 const AUTH_MAX_SHARDS_PER_COOKIE = 6;
 const AUTH_DEFAULT_SHARDS_PER_COOKIE = 4;
 
+export const CANONICAL_NEWBORN_RUN_TYPES = Object.freeze(['discovery', 'auto_cycle', 'scheduled_rehunt']);
+export const VALID_NEWBORN_RUN_TYPES = new Set(CANONICAL_NEWBORN_RUN_TYPES);
+
 const WORKFLOW_ALIASES = Object.freeze({
   daily_pulse: 'daily_pulse',
   keyword_fleet: 'daily_pulse',

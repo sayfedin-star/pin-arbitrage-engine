@@ -59,7 +59,7 @@ function parseOptionalPositiveInt(val) {
 
 /**
  * Atomically ingests canonical pins into `universal_master_pins` + `pins_daily_metrics` FIRST
- * via `ingestPinsBatch`, then upserts the 30-column workspace overlay into `workspace_newborn_pins`,
+ * via `ingestPinsBatch`, then upserts the 28-column workspace overlay into `workspace_newborn_pins`,
  * and finally upserts `newborn_run_candidates`.
  */
 export async function upsertStagedCandidatesBatch(
@@ -286,8 +286,6 @@ export async function upsertStagedCandidatesBatch(
       first_surface: clampPgVarchar(c.first_surface, 64, { trim: true }) || 'pin_serp_capsules',
       discovered_surfaces: mergedSurfaces,
       seed_query: clampPgVarchar(rawSeedQuery || lowerRootSeedQuery, 240, { trim: true }) || null,
-      snowball_parent_pin_id: clampPgVarchar(c.snowball_parent_pin_id, 64, { trim: true }) || null,
-      snowball_hop: clampPgInt4(c.snowball_hop, { fallback: 0, min: 0 }),
       discovery_board_name: c.discovery_board_name || null,
       discovery_board_url: formatPinterestBoardUrl(c.discovery_board_url || '') || null,
       golden_score: toFiniteNumberOr(c.golden_score, 0),

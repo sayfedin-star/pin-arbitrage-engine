@@ -158,10 +158,10 @@ describe('153.2 [P1-13] Exact VARCHAR(N) Clamping Across Pins, Hydration, Joins 
 
     const harvSql = createMockSql(() => []);
     await upsertStagedCandidatesBatch(harvSql, [{
-      pin_id: '1530000000105', first_surface: 'surf_'.repeat(30), snowball_parent_pin_id: '8'.repeat(120), seed_query: 'q'.repeat(300)
+      pin_id: '1530000000105', first_surface: 'surf_'.repeat(30), seed_query: 'q'.repeat(300)
     }], { workspaceId: 1 });
     const wnpRow = unwrapJsonParam(harvSql.calls.find((c) => /INSERT INTO workspace_newborn_pins/i.test(c.sql)).values[0])[0];
-    assert.deepEqual([wnpRow.first_surface.length, wnpRow.snowball_parent_pin_id.length, wnpRow.seed_query.length], [64, 64, 240]);
+    assert.deepEqual([wnpRow.first_surface.length, wnpRow.seed_query.length, 'snowball_parent_pin_id' in wnpRow, 'snowball_hop' in wnpRow], [64, 240, false, false]);
   });
 });
 
@@ -372,16 +372,17 @@ describe('153.5 [P2-28] Numeric Upper Clamps & NaN/Infinity/NOT NULL Safety', ()
     assert.equal(promoSql.calls.length, 1);
   });
 
-  it('guards snowball_hop and golden_score against NaN/Infinity/strings/overflow in harvester-db', async () => {
+  it('guards consecutive_qualifying_days and golden_score against NaN/Infinity/strings/overflow in harvester-db', async () => {
     const sql = createMockSql(() => []);
     await upsertStagedCandidatesBatch(sql, [
-      { pin_id: '1530000000410', snowball_hop: 'bad-hop', golden_score: 'NaN', save_count: 10 },
-      { pin_id: '1530000000411', snowball_hop: 9e12, golden_score: Infinity, save_count: 10 }
-    ], { workspaceId: 1 });
+      { pin_id: '1530000000410', consecutive_qualifying_days: 'bad-days', last_qualified_date: '2026-11-20', golden_score: 'NaN', save_count: 10 },
+      { pin_id: '1530000000411', consecutive_qualifying_days: 9e12, last_qualified_date: '2026-11-20', golden_score: Infinity, save_count: 10 }
+    ], { workspaceId: 1, nowMs: Date.parse('2026-11-20T12:00:00Z') });
     const rows = unwrapJsonParam(sql.calls.find((c) => /INSERT INTO workspace_newborn_pins/i.test(c.sql)).values[0]);
     const r0 = rows.find((r) => r.pin_id === '1530000000410');
     const r1 = rows.find((r) => r.pin_id === '1530000000411');
-    assert.deepEqual([r0.snowball_hop, r0.golden_score, r1.snowball_hop, r1.golden_score], [0, 0, 2147483647, 0]);
+    assert.deepEqual([r0.consecutive_qualifying_days, r0.golden_score, r1.consecutive_qualifying_days, r1.golden_score], [0, 0, 2147483647, 0]);
+    assert.deepEqual(['snowball_hop' in r0, 'snowball_parent_pin_id' in r0], [false, false]);
   });
 });
 

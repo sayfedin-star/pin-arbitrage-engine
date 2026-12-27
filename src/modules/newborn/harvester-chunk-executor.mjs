@@ -67,11 +67,6 @@ function splitWorkChunks(cleanSeeds, stage0Pivots, chunkSize) {
   }));
 }
 
-function getRookieCreatorDedupKey(cand) {
-  const uname = String(cand?.effective_creator_username || cand?.origin_creator_username || cand?.pinner_username || '').trim().toLowerCase();
-  return uname ? `u:${uname}` : `p:${cand?.pin_id || ''}`;
-}
-
 export async function executeHarvestChunks({
   sql, router, settings, wsSettings, settingsOverrides, options, wid, runRowId,
   numericFolderId, numericClusterId, numericSourceKeywordId, resolvedRootSeedQuery, runType,
@@ -118,14 +113,11 @@ export async function executeHarvestChunks({
   const attemptedHydrationPinIds = new Set();
   const seenPersistedPinIds = new Set();
   const seenGoldenPinIds = new Set();
-  const seenRookieCreatorKeys = new Set();
-  const seenAutoWatchlistedPinIds = new Set();
   const seenAutoPromotedPinIds = new Set();
   const persistedCandidates = [];
 
   let netNewPinsCount = 0;
   let creatorTrackedEnrolledCount = 0;
-  let autoPromotedCount = 0;
   let chunksExecuted = 0;
   let keywordsCompleted = 0;
 
@@ -272,7 +264,6 @@ export async function executeHarvestChunks({
     }
 
     const peerAnnCounts = buildPeerAnnotationCounts(verifiedQualified);
-    const chunkWatchlistedIds = new Set();
     for (const cand of verifiedQualified) {
       cand.crossover_blueprint = synthesizeNewbornCrossoverBlueprint(cand, peerAnnCounts);
       stampCandidateAttribution(null, cand, cand);
@@ -282,7 +273,6 @@ export async function executeHarvestChunks({
         settings.automation.pin_promotion_rules.destinations.stage_to_watchlist
       ) {
         cand.stage = 'watchlist';
-        chunkWatchlistedIds.add(cand.pin_id);
       }
     }
 
@@ -321,19 +311,16 @@ export async function executeHarvestChunks({
           .filter((c) => evaluatePinAutoRules(c, settings).meets_promotion)
           .map((c) => c.pin_id);
         if (promotablePinIds.length > 0 && typeof onAutoPromotePins === 'function') {
-          const promoRes = await onAutoPromotePins(promotablePinIds, settings);
-          autoPromotedCount += Number(promoRes?.promoted_count || 0);
+          await onAutoPromotePins(promotablePinIds, settings);
           for (const pid of promotablePinIds) seenAutoPromotedPinIds.add(pid);
         }
       }
 
       for (const cand of chunkPersisted) {
         if (!cand?.pin_id) continue;
-        if (chunkWatchlistedIds.has(cand.pin_id)) seenAutoWatchlistedPinIds.add(cand.pin_id);
         if (seenPersistedPinIds.has(cand.pin_id)) continue;
         seenPersistedPinIds.add(cand.pin_id);
         if (cand.is_golden_pin) seenGoldenPinIds.add(cand.pin_id);
-        if (cand.is_rookie_outlier) seenRookieCreatorKeys.add(getRookieCreatorDedupKey(cand));
         if (!isShardMode || persistedCandidates.length < SHARD_IN_MEMORY_CANDIDATES_CAP) {
           persistedCandidates.push(cand);
         }
@@ -385,11 +372,8 @@ export async function executeHarvestChunks({
     persistedSummary: {
       qualifiedCount: seenPersistedPinIds.size,
       goldenPinsCount: seenGoldenPinIds.size,
-      rookieCreatorsCount: seenRookieCreatorKeys.size,
       netNewPinsCount,
       creatorTrackedEnrolledCount,
-      autoWatchlistedCount: seenAutoWatchlistedPinIds.size,
-      autoPromotedCount,
       discardedInMemoryCount: Math.max(0, seenEvaluatedPinIds.size - seenPersistedPinIds.size),
       chunksExecuted,
       chunksTotal: chunks.length,

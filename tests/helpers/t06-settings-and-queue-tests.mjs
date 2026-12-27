@@ -202,11 +202,14 @@ export async function runNewbornSettingsAndScoringTests() {
 export async function runNewbornIdeaPageAndLaunchpadTests() {
   assert.ok(parseSmartHuntInput('https://www.pinterest.com/ideas/fall-outfits/922334455/'));
 
-  const mergedHop = mergeCandidatePinRecords(
-    { pin_id: '100', snowball_hop: 0, discovered_surfaces: ['pin_serp_capsules'] },
-    { pin_id: '100', snowball_hop: 2, discovered_surfaces: ['related_pin_snowball'] }
+  const mergedRec = mergeCandidatePinRecords(
+    { pin_id: '100', save_count: 10, discovered_surfaces: ['pin_serp_capsules'] },
+    { pin_id: '100', save_count: 25, discovered_surfaces: ['ideas_feeds'] }
   );
-  assert.equal(mergedHop.snowball_hop, 2);
+  assert.deepEqual(
+    [mergedRec.save_count, mergedRec.discovered_surfaces, 'snowball_hop' in mergedRec, 'snowball_parent_pin_id' in mergedRec],
+    [25, ['pin_serp_capsules', 'ideas_feeds'], false, false]
+  );
 
   const anns = extractPinAnnotationsDetailed({
     pin_join: {

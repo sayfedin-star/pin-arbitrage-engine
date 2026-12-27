@@ -184,7 +184,7 @@ describe('143.2 [P2-1] Stage 7 Overnight Tail Skip-Chain Advance & Single-Worksp
           telemetry: { overnight_scope_all: false, shards: { '0': { status: 'completed', scrolled_pins: 5 } } }
         }];
       }
-      if (/FROM newborn_run_candidates/i.test(q)) return [{ verified_winners: 0, golden_pins_count: 0, rookie_creators_count: 0, db_net_new_pins: 0 }];
+      if (/FROM newborn_run_candidates/i.test(q)) return [{ verified_winners: 0, golden_pins_count: 0, db_net_new_pins: 0 }];
       if (/FROM newborn_run_work_items/i.test(q)) return [{ total_work_items: 1, pending_work_items: 0, completed_work_items: 1, completed_keywords: ['linen lamp'] }];
       return [];
     });

@@ -199,10 +199,10 @@ describe('238.2 — Redundant Status / surfaces_used / Finished-Shard Guards (SS
       runType: 'discovery', nowMs: Date.parse('2026-11-20T12:00:00Z'), signal: null, isShardMode: true, numericShardIndex: 2, numericShardTotal: 4,
       cleanSeeds: ['linen lamp'], resolveRootPin: false, maxAge: 30, minRepinsGate: 20, minSavesGate: 0,
       funnel: { scrolled_pins: 12, matched_repins: 4, hydrated_pins: 4, verified_winners: 1, boards_scanned: 0, pages_scrolled: 1 },
-      state: { dbPreHydratedCount: 0, dismissedSkippedCount: 0, alreadyKnownSkippedCount: 0, snowballHopsExecuted: 0, runIdeaPage: null, cancelledTriggered: false, salvageTriggered: false, stopReason: null },
+      state: { dbPreHydratedCount: 0, dismissedSkippedCount: 0, alreadyKnownSkippedCount: 0, runIdeaPage: null, cancelledTriggered: false, salvageTriggered: false, stopReason: null },
       surfacesExecuted: ['pin_serp_capsules'], surfaceDiagnostics: {}, discoveredTrends: [], freshBoardsDiscovered: [], verifiedQualified: [],
-      discardedInMemoryCount: 0, autoWatchlistedCount: 0, alreadyPersisted: true, onProgress: null, onAutoPromotePins: null,
-      persistedSummary: { qualifiedCount: 1, goldenPinsCount: 1, rookieCreatorsCount: 0, netNewPinsCount: 1, creatorTrackedEnrolledCount: 0, autoWatchlistedCount: 0, autoPromotedCount: 0, keywordsCompleted: 1, keywordsRemaining: 0 },
+      discardedInMemoryCount: 0, alreadyPersisted: true, onProgress: null, onAutoPromotePins: null,
+      persistedSummary: { qualifiedCount: 1, goldenPinsCount: 1, netNewPinsCount: 1, creatorTrackedEnrolledCount: 0, keywordsCompleted: 1, keywordsRemaining: 0 },
       ...extra
     });
 

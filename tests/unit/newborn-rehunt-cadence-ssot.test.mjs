@@ -182,7 +182,7 @@ function createStatefulNewbornDb({ folders = [], items = [], runs = [], bypassDu
       return [];
     }
     if (/FROM newborn_runs[\s\S]*WHERE id = \$1/i.test(q)) return state.runs.filter((r) => r.id === Number(vals[0]));
-    if (/verified_winners[\s\S]*FROM newborn_run_candidates/i.test(q)) return [{ verified_winners: 0, golden_pins_count: 0, rookie_creators_count: 0, db_net_new_pins: 0 }];
+    if (/verified_winners[\s\S]*FROM newborn_run_candidates/i.test(q)) return [{ verified_winners: 0, golden_pins_count: 0, db_net_new_pins: 0 }];
     if (/SELECT kfi\.id, kfi\.folder_id, kfi\.keyword_id, kfi\.newborn_empty_cycles/i.test(q)) {
       const [wid, fid, rawQueries] = vals;
       const queries = Array.isArray(rawQueries) ? new Set(rawQueries) : null;

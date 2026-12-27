@@ -139,7 +139,7 @@ export function buildPinCampaignMembershipsSql(sql, { wid, pinId } = {}) {
           'newborn'::text AS surface_type,
           'newborn'::text AS source_type,
           COALESCE(NULLIF(BTRIM(wnp.first_surface), ''), 'discover')::text AS source_ref,
-          NULLIF(BTRIM(wnp.snowball_parent_pin_id), '')::varchar(64) AS seed_pin_id,
+          NULL::varchar(64) AS seed_pin_id,
           tk_nb.id AS keyword_id,
           COALESCE(NULLIF(BTRIM(tk_nb.keyword), ''), NULLIF(BTRIM(wnp.seed_query), '')) AS keyword,
           COALESCE(wnp.promoted_at, wnp.updated_at, wnp.first_seen_at) AS added_at,

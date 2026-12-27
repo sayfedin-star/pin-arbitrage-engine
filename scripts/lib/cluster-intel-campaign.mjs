@@ -103,22 +103,6 @@ export function parseOptionalWorkspaceIdEnv(raw = process.env.WORKSPACE_ID) {
   return toPositiveIntOrNull(s);
 }
 
-export async function pruneClusterArbitrageMetrics(dbSql, seedPinId, keepLimit = 90) {
-  const limit = Math.max(1, Number(keepLimit) || 90);
-  const cleanSeedId = String(seedPinId || '').trim();
-  if (!cleanSeedId) return;
-  await dbSql`
-    DELETE FROM cluster_arbitrage_metrics
-    WHERE seed_pin_id = ${cleanSeedId}
-      AND id NOT IN (
-        SELECT id FROM cluster_arbitrage_metrics
-        WHERE seed_pin_id = ${cleanSeedId}
-        ORDER BY analyzed_at DESC NULLS LAST, id DESC
-        LIMIT ${limit}
-      );
-  `;
-}
-
 /**
  * Fetches due `cluster_seeds` (`last_crawled_at IS NULL` or older than `seed_dedup_days`) that still
  * have an active owning workspace across all 6 canonical ownership paths.

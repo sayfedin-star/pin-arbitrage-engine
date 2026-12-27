@@ -362,9 +362,9 @@ describe('109D. Write-Path Purity, Hydration CTE & Harvester Telemetry Counters'
       nowMs: Date.now(), signal: null, isShardMode: true, numericShardIndex: 0, numericShardTotal: 3,
       cleanSeeds: ['autumn decor'], resolveRootPin: false, maxAge: 180, minRepinsGate: 0, minSavesGate: 0,
       funnel: { scrolled_pins: 10, matched_repins: 2, hydrated_pins: 2 },
-      state: { cancelledTriggered: false, salvageTriggered: false, snowballHopsExecuted: 0, dbPreHydratedCount: 0, runIdeaPage: null },
+      state: { cancelledTriggered: false, salvageTriggered: false, dbPreHydratedCount: 0, runIdeaPage: null },
       surfacesExecuted: ['search'], surfaceDiagnostics: {}, discoveredTrends: [], freshBoardsDiscovered: [],
-      verifiedQualified: [], discardedInMemoryCount: 0, autoWatchlistedCount: 0
+      verifiedQualified: [], discardedInMemoryCount: 0
     });
     const shardUpd = shardSql.calls.find((c) => /UPDATE newborn_runs/i.test(c.sql));
     assert.ok(shardUpd);
