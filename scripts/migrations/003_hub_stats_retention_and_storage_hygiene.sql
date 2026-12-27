@@ -65,25 +65,13 @@ CREATE TABLE IF NOT EXISTS public.folder_summary_stats (
     ON DELETE CASCADE
 ) WITH (fillfactor = 80);
 
--- Add daily Newborn re-hunt cap & opt-in retention controls to workspace_settings (idempotent)
+-- Add opt-in retention controls unconditionally to workspace_settings (idempotent)
 ALTER TABLE public.workspace_settings
-  ADD COLUMN IF NOT EXISTS newborn_max_daily_campaigns SMALLINT NOT NULL DEFAULT 5,
   ADD COLUMN IF NOT EXISTS retention_enabled BOOLEAN NOT NULL DEFAULT FALSE,
   ADD COLUMN IF NOT EXISTS retention_days SMALLINT NOT NULL DEFAULT 95;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1
-    FROM pg_constraint
-    WHERE conname = 'chk_ws_newborn_max_daily_campaigns'
-      AND conrelid = 'public.workspace_settings'::regclass
-  ) THEN
-    ALTER TABLE public.workspace_settings
-      ADD CONSTRAINT chk_ws_newborn_max_daily_campaigns
-      CHECK (newborn_max_daily_campaigns BETWEEN 1 AND 50);
-  END IF;
-
   IF NOT EXISTS (
     SELECT 1
     FROM pg_constraint
@@ -95,6 +83,32 @@ BEGIN
       CHECK (retention_days BETWEEN 30 AND 3650);
   END IF;
 END $$;
+
+-- Guard pre-014 daily Newborn re-hunt cap (skipped once 014 promotes taxonomy_refresh_days; 0 attnum churn)
+DO $mig003_guard$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'workspace_settings'
+      AND column_name = 'taxonomy_refresh_days'
+  ) THEN
+    ALTER TABLE public.workspace_settings
+      ADD COLUMN IF NOT EXISTS newborn_max_daily_campaigns SMALLINT NOT NULL DEFAULT 5;
+
+    IF NOT EXISTS (
+      SELECT 1
+      FROM pg_constraint
+      WHERE conname = 'chk_ws_newborn_max_daily_campaigns'
+        AND conrelid = 'public.workspace_settings'::regclass
+    ) THEN
+      ALTER TABLE public.workspace_settings
+        ADD CONSTRAINT chk_ws_newborn_max_daily_campaigns
+        CHECK (newborn_max_daily_campaigns BETWEEN 1 AND 50);
+    END IF;
+  END IF;
+END $mig003_guard$;
 
 -- Non-destructive storage hygiene: append-only fillfactor=100 + tighter autovacuum scale factors
 ALTER TABLE public.keyword_serp_daily_history SET (

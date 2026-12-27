@@ -2,7 +2,7 @@
  * tests/239-pr05-mig013-ddl-hygiene.test.mjs
  *
  * Offline Behavioral & Contract Suite for PR-05 Migration 013 (`<= 490 NL`, LF-only, 0 BOM, 0 `node:fs`):
- *  1. LF-only, 0 BOM, 0 BEGIN/COMMIT/CONCURRENTLY/DELETE schema_migrations, 13 contiguous canonical migrations.
+ *  1. LF-only, 0 BOM, 0 BEGIN/COMMIT/CONCURRENTLY/DELETE schema_migrations, contiguous canonical migrations.
  *  2. Exact 7 index drops placed AFTER all backfills & 9 index creates (minimizing ACCESS EXCLUSIVE hold),
  *     `idx_cb_board_id` untouched, forbidden indexes (incl. `idx_kspp_active_retention`) strictly absent.
  *  3. Plain nullable `domain_official_username` (not GENERATED STORED), canonical `LTRIM` + `'[@\s/?#]'`
@@ -34,15 +34,15 @@ import { EXPECTED_CANONICAL_MIGRATIONS, loadMigrationBytes } from './helpers/moc
 const MIG013_FILENAME = '013_pg16_storage_toast_and_hot_indexes.sql';
 
 describe('239.1 PR-05 Migration 013 DDL Hygiene, Registry Parity & Double Replay', () => {
-  it('enforces LF-only, 0 BOM, 13 canonical migrations, 0 BEGIN/COMMIT/CONCURRENTLY & double tx replay', async () => {
+  it('enforces LF-only, 0 BOM, canonical migration parity, 0 BEGIN/COMMIT/CONCURRENTLY & double tx replay', async () => {
     const raw = await loadMigrationBytes(MIG013_FILENAME);
     assert.equal(raw.filter((b) => b === 13).length, 0, '013 must have 0 CR bytes');
     assert.equal(raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf, false, '013 must have 0 UTF-8 BOM');
 
     const text = raw.toString('utf8');
     const files = getMigrationFiles();
-    assert.equal(files.length, 13);
-    assert.equal(CANONICAL_V6_MIGRATIONS.length, 13);
+    assert.equal(files.length, EXPECTED_CANONICAL_MIGRATIONS.length);
+    assert.equal(CANONICAL_V6_MIGRATIONS.length, EXPECTED_CANONICAL_MIGRATIONS.length);
     assert.deepEqual(CANONICAL_V6_MIGRATIONS, EXPECTED_CANONICAL_MIGRATIONS);
     assert.deepEqual(CANONICAL_V6_MIGRATIONS.find((m) => m.version === '013'), {
       version: '013',
@@ -56,7 +56,7 @@ describe('239.1 PR-05 Migration 013 DDL Hygiene, Registry Parity & Double Replay
 
     const parity = verifyMigrationsDirectoryParity();
     assert.equal(parity.ok, true, `Migration parity failed: ${parity.violations.join('; ')}`);
-    assert.equal(parity.migrations.length, 13);
+    assert.equal(parity.migrations.length, EXPECTED_CANONICAL_MIGRATIONS.length);
     assert.equal(parity.migrations.includes(MIG013_FILENAME), true);
 
     const stmts = splitSqlStatements(text.replace(/^\s*--.*$/gm, ''));
