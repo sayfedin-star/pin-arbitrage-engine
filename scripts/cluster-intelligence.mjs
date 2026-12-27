@@ -97,7 +97,7 @@ function getSql() {
   return _sql;
 }
 
-const { sql, noRetrySql, sqlWithRetry } = createSqlRetryContext(getSql);
+const { sql, sqlWithRetry } = createSqlRetryContext(getSql);
 
 export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, candidatesOverride = null, options = {}) {
   return enrichCandidatesCore(seedPinId, baseHeaders, candidatesOverride, {
@@ -114,7 +114,6 @@ async function main({ signal = null, dispatcher = null, jobMode = parseClusterJo
   return runClusterIntelligenceMain({
     getSql,
     sql,
-    noRetrySql,
     sqlWithRetry,
     signal,
     dispatcher: dispatcher || undiciAgent,
