@@ -9,15 +9,10 @@
  */
 
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
-import { assertSafeSqlColumn, assertSafeTableAlias } from '../../lib/sql-guards.mjs';
+import { assertSafeTableAlias, resolveOptionalColumnExpr } from '../../lib/sql-guards.mjs';
 import { buildSqlOrFrag } from '../../lib/sql-fragments.mjs';
 
 const DEFAULT_BATCH_CHUNK_SIZE = 500;
-
-function resolveOptionalColumnExpr(rawExpr) {
-  if (rawExpr === null || rawExpr === undefined || String(rawExpr).trim() === '') return null;
-  return assertSafeSqlColumn(rawExpr);
-}
 
 function normalizePinIdList(pinIds) {
   if (!Array.isArray(pinIds) || pinIds.length === 0) return [];

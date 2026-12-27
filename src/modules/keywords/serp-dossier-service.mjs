@@ -3,6 +3,7 @@
  * Re-exports `listKeywordPromotedPins` (`./serp-promoted-store.mjs`).
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { promotedCreativeKeySql } from '../workspaces/campaign-scope-sql.mjs';
 import { interestSlugPgExprSql } from '../../domain/interest-slug.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
@@ -13,7 +14,6 @@ import { listKeywordNewbornPins } from '../newborn/keyword-newborn-service.mjs';
 import { derivePinTitle } from './folders-crossover-helpers.mjs';
 import { calculateKeywordIntelligenceSummary } from './analytics.mjs';
 import { assertKeywordInWorkspace, getKeywordDisplacedPins, slimSerpPinMetadata } from './displaced-and-tombstones.mjs';
-import { isPgProgrammingError } from './trends-cache.mjs';
 import {
   sanitizeKeywordSummaryRow,
   listKeywords,
@@ -147,15 +147,15 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
              COUNT(DISTINCT ${promotedCreativeKeySql(sql, 'kspp')}) FILTER (WHERE kspp.is_active_latest = TRUE)::int AS active_total
       FROM keyword_serp_promoted_pins kspp
       WHERE kspp.workspace_id = ${wid} AND kspp.keyword_id = ${kid};
-    `.catch((err) => { if (isPgProgrammingError(err)) throw err; return []; }),
+    `.catch((err) => { if (isFatalPgSqlError(err)) throw err; return []; }),
     listKeywordNewbornPins(sql, { workspaceId: wid, keywordId: kid, window: 'all', stage: 'all', sort: 'saves', limit: 500, offset: 0 })
-      .catch((err) => { if (isPgProgrammingError(err)) throw err; return null; }),
+      .catch((err) => { if (isFatalPgSqlError(err)) throw err; return null; }),
     queryKeywordExpansions(sql, { wid, kid })
-      .catch((err) => { if (isPgProgrammingError(err)) throw err; return []; }),
+      .catch((err) => { if (isFatalPgSqlError(err)) throw err; return []; }),
     loadKeywordPopularPinsHistory(sql, { keywordId: kid, workspaceId: wid, country: effectiveCountry, term: resolvedKeywordTerm })
-      .catch((err) => { if (isPgProgrammingError(err)) throw err; return []; }),
+      .catch((err) => { if (isFatalPgSqlError(err)) throw err; return []; }),
     needsTaxHydration
-      ? hydrateSeedKnowledge().catch((err) => { if (isPgProgrammingError(err)) throw err; return new Map(); })
+      ? hydrateSeedKnowledge().catch((err) => { if (isFatalPgSqlError(err)) throw err; return new Map(); })
       : Promise.resolve(new Map())
   ]);
 

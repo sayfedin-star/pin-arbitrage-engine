@@ -11,8 +11,9 @@
  *   deduplicated by `candidate_pin_id` strictly within `maxPages`.
  */
 
-import { CircuitBreakerOpenError, sleep, randomJitterMs } from '../../src/core/pinterest/index.mjs';
+import { sleep, randomJitterMs } from '../../src/core/pinterest/index.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { isCircuitBreakerOpenError } from '../../src/http/circuit-breaker-guard.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { flushAuthTelemetryDelta } from '../../src/modules/workspaces/auth-session-guard.mjs';
 import { normalizeRelatedPinEngineMode } from '../../src/modules/workspaces/settings-helpers.mjs';
@@ -87,7 +88,6 @@ export async function crawlSeedRelatedPages({
   skipDelay = false,
   env = process.env
 }) {
-  const isCircuitBreakerOpenErr = (err) => Boolean(err instanceof CircuitBreakerOpenError || err?.code === 'CIRCUIT_BREAKER_OPEN');
   const isAuthCookieUnavailableErr = (err) => Boolean(err?.code === 'AUTH_COOKIE_UNAVAILABLE');
   const cleanPinId = String(pinId || '').trim();
   const cleanEngineMode = normalizeRelatedPinEngineMode(engineMode, 'seo_pure');
@@ -194,7 +194,7 @@ export async function crawlSeedRelatedPages({
       try {
         responseData = await fetchPageGuarded(targetUrl, useAuthHeaders, isSeoPure);
       } catch (err) {
-        if (isCircuitBreakerOpenErr(err)) {
+        if (isCircuitBreakerOpenError(err)) {
           circuitBreakerOpen = true;
           if (useAuthHeaders) forceGuestFallback = true;
           if (isSeoPure) seoAuthFailed = true;

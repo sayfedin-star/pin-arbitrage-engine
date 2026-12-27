@@ -12,6 +12,7 @@
  *   across `campaign_pin_graph_seeds` & `competitor_seed_pins` with cached `candidate_graph_nodes` reuse.
  */
 
+import { isPlainObject } from '../../domain/normalizers.mjs';
 import { isOrganicLinklessDomain } from '../../domain/normalizers-linkless.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { isPinTombstoned, liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
@@ -29,7 +30,6 @@ import { enrollCampaignTrackedPinsTx } from '../keywords/campaign-enrollment.mjs
 import { isValidPinId } from '../../http/security-and-response.mjs';
 
 const MS_PER_DAY = 86_400_000;
-const isPlainObject = (val) => Boolean(val && typeof val === 'object' && !Array.isArray(val));
 const parseFiniteNonNeg = (raw) => (raw !== null && raw !== undefined && Number.isFinite(Number(raw)) ? Number(raw) : null);
 
 export function buildMasterRecordFromRelatedCandidate(c) {

@@ -13,14 +13,10 @@ import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import {
   assertSafeSqlColumn,
   assertSafeTableAlias,
-  makeRawSqlFragment
+  makeRawSqlFragment,
+  resolveOptionalColumnExpr
 } from '../../lib/sql-guards.mjs';
 import { parsePositiveWorkspaceId } from './settings-helpers.mjs';
-
-function resolveOptionalColumnExpr(rawExpr) {
-  if (rawExpr === null || rawExpr === undefined || String(rawExpr).trim() === '') return null;
-  return assertSafeSqlColumn(rawExpr);
-}
 
 function buildInlineParameterizedFrag(sql, strings, values) {
   if (values.length === 0) {

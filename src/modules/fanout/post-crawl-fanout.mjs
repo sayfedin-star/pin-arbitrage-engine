@@ -8,6 +8,7 @@
  * zero-cookie operational workflows via `Promise.allSettled`.
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { safeWaitUntil, redactSecrets } from '../../http/security-and-response.mjs';
 import { dispatchGitHubWorkflow } from '../../http/github-workflow.mjs';
@@ -187,6 +188,7 @@ async function runWorkspaceProngFanout({
         try {
           probeVal = (await probeFn(sql, { workspaceId: wid, folderId: fid, keywordId: kid })) || {};
         } catch (probeErr) {
+          if (isFatalPgSqlError(probeErr)) throw probeErr;
           return { dispatched: false, due: 0, workflow: def.workflowFile, error: redactSecrets(probeErr?.message || String(probeErr || 'probe_failed')) };
         }
         const dueCount = Number(probeVal.due ?? (probeVal.has_due ? 1 : 0)) || 0;

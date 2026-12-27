@@ -6,6 +6,7 @@
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { toNullableNumber } from '../../lib/validators.mjs';
 import { interestSlugPgExprSql, normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
@@ -15,7 +16,7 @@ import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
 import { slimSerpPinMetadata, sanitizeVisualAnnotationsWire } from './displaced-and-tombstones.mjs';
 import { resolveTombstonedStatus } from './displaced-helpers.mjs';
-import { getLeanInterestTaxonomyCacheEntries, isPgProgrammingError } from './trends-cache.mjs';
+import { getLeanInterestTaxonomyCacheEntries } from './trends-cache.mjs';
 import { sanitizePopularPinsList } from './trends-popular-pins.mjs';
 import {
   buildKeywordsFilteredScopeCteSql,
@@ -333,7 +334,7 @@ export async function stampPinDomainDossierFlags(sql, wid, pinGroups) {
   ));
   const dossierSet = candidateDomains.length > 0
     ? await queryDomainsWithDossierSet(sql, wid, candidateDomains)
-        .catch((err) => { if (isPgProgrammingError(err)) throw err; return new Set(); })
+        .catch((err) => { if (isFatalPgSqlError(err)) throw err; return new Set(); })
     : new Set();
   for (const p of allPins) {
     const normDom = normalizeExternalDomain(p?.clean_domain || p?.domain || '');

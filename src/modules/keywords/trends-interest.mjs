@@ -8,6 +8,8 @@
  * definitive outcomes write through to global/cluster knowledge via `./taxonomy-knowledge-ssot.mjs`.
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { isCircuitBreakerOpenError } from '../../http/circuit-breaker-guard.mjs';
 import { getStandardPinterestHeaders, pinterestFetch } from '../../core/pinterest/index.mjs';
 import { normalizeTrendCountry, clearTrendsTermImagesCache, fetchTrendsTermImages } from '../../core/pinterest/trends-client.mjs';
 import { normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
@@ -27,8 +29,7 @@ import {
   setTrendsCacheEntry,
   getInterestTaxonomyCacheEntry,
   setInterestTaxonomyCacheEntry,
-  isInterestTaxonomyFresh,
-  isPgProgrammingError
+  isInterestTaxonomyFresh
 } from './trends-cache.mjs';
 import { persistInterestExpansions } from './expansion-engine.mjs';
 import {
@@ -272,7 +273,7 @@ async function fetchLiveInterestOutcome(slug, cleanTerm, { timeoutMs, externalSi
     const { mapped, cachePayload } = parseMappedInterestData(data, rawInterestId, cleanTerm, slug);
     return { outcome: 'mapped', data: mapped, cachePayload };
   } catch (err) {
-    if (err?.code === 'CIRCUIT_BREAKER_OPEN' || err?.name === 'CircuitBreakerOpenError') {
+    if (isCircuitBreakerOpenError(err)) {
       return makeTransientOutcome(429, 'circuit_breaker_open');
     }
     return makeTransientOutcome(err?.status || null, err?.name || 'network_error');
@@ -348,7 +349,7 @@ export async function fetchPinterestInterestTaxonomyOutcome(term, options = {}) 
         ideasPivots: (live.data.ideas_pivots || []).map((p) => ({ name: p.full_name || p.label, id: p.id, url: p.url })),
         hopDepth: options.hopDepth ?? 1, country: cc
       }).catch((err) => {
-        if (isPgProgrammingError(err)) throw err;
+        if (isFatalPgSqlError(err)) throw err;
         console.warn('[trends-interest] persistInterestExpansions failed:', redactSecrets(err?.message || String(err)));
       });
     }

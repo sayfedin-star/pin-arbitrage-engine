@@ -77,6 +77,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
 
   let degraded = false;
   const guardQueryTimeout = (err, queryName = 'query') => {
+    if (isFatalPgSqlError(err)) throw err;
     const isTimeout = err?.name === 'AbortError' || err?.code === 'ETIMEDOUT' || err?.message?.includes('timeout');
     if (isTimeout) {
       degraded = true;

@@ -11,11 +11,12 @@ import {
   sanitizeVisualAnnotations
 } from '../../src/domain/pin-intelligence-titles.mjs';
 import { resolveNonSelfRootPinId } from '../../src/domain/pin-intelligence-slim.mjs';
+import { isPlainObject } from '../../src/domain/normalizers.mjs';
 import {
   isPinTombstoned,
   buildCanonicalTombstoneMetadata
 } from '../../src/lib/live-pin-sql.mjs';
-import { isPlainObject, toPositiveIntOrNull } from './fleet-matrix.mjs';
+import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 export function isPinConfirmedDeleted(pin) {
   if (!pin || typeof pin !== 'object') return false;

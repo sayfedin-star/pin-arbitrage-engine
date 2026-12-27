@@ -9,6 +9,7 @@
  * - 100% fail-open: returns diagnostic dispatch telemetry without breaking HTTP 200 rollup completion
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { dispatchGitHubWorkflow } from '../../http/github-workflow.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
@@ -162,6 +163,7 @@ export async function maybeAutoDispatchDomainEnrichment(sql, {
   try {
     probe = await probeWorkspaceDomainFactsDue(sql, wid);
   } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
     return {
       status: 'probe_failed',
       dispatched: false,

@@ -13,15 +13,11 @@
  */
 
 import { clampPgVarchar } from '../../src/domain/pg-payload-guards.mjs';
+import { normalizeCountryCode as normalizeCountry } from '../../src/domain/normalizers.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { redactCredentialSecrets, redactText } from '../../src/lib/ci-redaction.mjs';
 
 export const TRANSIENT_MANIFEST_TTL_SECONDS = 7200;
-
-const normalizeCountry = (raw, fallback = 'GL') => {
-  const cc = String(raw || '').trim().toUpperCase();
-  return /^[A-Z]{2}$/.test(cc) ? cc : fallback;
-};
 
 /**
  * Directly deletes a transient Stage-0 manifest snapshot row from `public.trends_cache`.

@@ -8,11 +8,11 @@
 import { invalidateWorkspaceEdgeCache, redactSecrets } from '../../src/http/security-and-response.mjs';
 import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { isPlainObject } from '../../src/domain/normalizers.mjs';
 import { refreshFolderSummaryStats } from '../../src/modules/keywords/folder-summary-stats.mjs';
 import { advanceNewbornCadenceAfterRun } from '../../src/modules/newborn/cadence-store.mjs';
 import { getRunWorkItemSummary, markWorkItemsCompleted } from '../../src/modules/newborn/work-items-repo.mjs';
 import { MAX_NEWBORN_RESUME_ATTEMPTS } from '../../src/modules/newborn/run-resume-service.mjs';
-import { isPlainObject } from './fleet-matrix.mjs';
 import { parsePositiveInt } from './newborn-fleet-dispatch.mjs';
 import {
   triggerServerPatAutoResume,

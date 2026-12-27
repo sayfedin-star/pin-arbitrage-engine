@@ -14,7 +14,7 @@ import { activeCampaignFolderFilterSql } from '../../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql, rawJsonbAnnotationTermsSql } from '../../lib/live-pin-sql.mjs';
 import { clampInt, toPositiveIntOrNull } from '../../lib/validators.mjs';
 import { interestSlugPgExprSql, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
-import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { decodeHtmlEntities, normalizeCountryCode as normalizeHarvestCountry, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { parseJsonObject } from '../../utils.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
 import {
@@ -29,13 +29,6 @@ import { collectAllScopesTermsSetBased } from './taxonomy-set-based-queries.mjs'
 const PREDICTED_PEAKS_CACHE_KIND = 'predicted_peaks_90d';
 const TAXONOMY_AUTO_RESUME_CACHE_KIND = 'taxonomy_auto_resume';
 export const DEFAULT_MAX_TAXONOMY_AUTO_RESUMES = 3;
-
-export function normalizeHarvestCountry(raw, fallback = 'US') {
-  const cc = String(raw || '').trim().toUpperCase();
-  if (/^[A-Z]{2}$/.test(cc)) return cc;
-  const fb = String(fallback || 'US').trim().toUpperCase();
-  return /^[A-Z]{2}$/.test(fb) ? fb : 'US';
-}
 
 function fnv1a32(str) {
   const s = String(str || ''); let h = 2166136261;

@@ -68,6 +68,11 @@ export function assertSafeSqlColumn(colExpr) {
   return raw;
 }
 
+export function resolveOptionalColumnExpr(rawExpr) {
+  if (rawExpr === null || rawExpr === undefined || String(rawExpr).trim() === '') return null;
+  return assertSafeSqlColumn(rawExpr);
+}
+
 /**
  * Pure SQL predicate string over the 3 typed campaign automation switches:
  * active iff at least one of `serp_crawl_enabled`, `newborn_crawl_enabled`, or

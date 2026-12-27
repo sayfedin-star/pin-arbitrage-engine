@@ -12,6 +12,11 @@ import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { resolveCreatorVerifiedDomains } from '../../domain/verified-domain-ownership.mjs';
 import { isPinterestClampSentinel, sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
+import {
+  normalizeCreatorFilter,
+  normalizeCreatorRoleFilter,
+  normalizeCreatorSurfaceFilter
+} from '../../lib/validators.mjs';
 import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
@@ -19,8 +24,6 @@ import { buildPinCreatorHandlesLateralSql } from '../workspaces/campaign-creator
 import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
 import { sanitizeCreatorProfileWire } from './competitors-seeds-and-admin.mjs';
 
-const VALID_CREATOR_FILTERS = new Set(['all', 'surges', 'watchlisted']);
-const VALID_CREATOR_SURFACES = new Set(['all', 'active_serp', 'displaced_vault', 'newborn', 'related', 'tracked']);
 const CSV_PURE_NUMERIC_RE = /^-?\d+(?:\.\d+)?$/;
 const CSV_FORMULA_PREFIX_RE = /^(?:[=+\-@\t\r\n]|[ \t\r\n]+[=+\-@])/;
 const CREATORS_CSV_HEADERS = Object.freeze([
@@ -31,20 +34,11 @@ const CREATORS_CSV_HEADERS = Object.freeze([
 export const CREATORS_CSV_CHUNK_SIZE = 200;
 export const CREATORS_CSV_MAX_ROWS = 10_000;
 
-export function normalizeCreatorFilter(rawFilter) {
-  const f = String(rawFilter || 'all').trim().toLowerCase();
-  return VALID_CREATOR_FILTERS.has(f) ? f : 'all';
-}
-
-export function normalizeCreatorSurfaceFilter(rawSurface) {
-  const s = String(rawSurface || 'all').trim().toLowerCase();
-  return VALID_CREATOR_SURFACES.has(s) ? s : 'all';
-}
-
-export function normalizeCreatorRoleFilter(rawRole) {
-  const r = String(rawRole || 'all').trim().toLowerCase();
-  return (r === 'origin' || r === 'saved_by') ? r : 'all';
-}
+export {
+  normalizeCreatorFilter,
+  normalizeCreatorSurfaceFilter,
+  normalizeCreatorRoleFilter
+};
 
 export function buildAliveCreatorPredSql(sql, alias = 'cp') {
   const p = alias ? `${alias}.` : '';

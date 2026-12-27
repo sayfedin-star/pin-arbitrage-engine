@@ -13,17 +13,13 @@ import { resolveOptionAShardCount } from './fleet-matrix.mjs';
 import { resolveFleetLaneBudget } from '../../src/lib/fleet-lane-budget.mjs';
 import { deleteTrendsCacheManifestSnapshot } from './trends-cache-manifest-ssot.mjs';
 import { clampPgVarchar, stripPgNulAndLoneSurrogates } from '../../src/domain/pg-payload-guards.mjs';
+import { normalizeCountryCode as normalizeCountry } from '../../src/domain/normalizers.mjs';
 import { jsonbParam } from '../../src/utils.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 
 export const MAX_TAXONOMY_SHARDS = 20;
 const TAXONOMY_TERMS_PER_SHARD = 100;
 const MANIFEST_CACHE_KIND = 'harvest_manifest';
-
-const normalizeCountry = (raw) => {
-  const cc = String(raw || '').trim().toUpperCase();
-  return /^[A-Z]{2}$/.test(cc) ? cc : 'US';
-};
 
 function normalizeManifestPairs(dueTerms = []) {
   if (!Array.isArray(dueTerms) || dueTerms.length === 0) return [];

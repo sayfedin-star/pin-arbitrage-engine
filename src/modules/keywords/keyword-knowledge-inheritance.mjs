@@ -9,12 +9,8 @@
  */
 
 import { toIsoOrNull } from '../../utils.mjs';
+import { normalizeCountryCode } from '../../domain/normalizers.mjs';
 import { hydrateTermsFromGlobalKnowledge, loadClusterKeywordsForIntakeTx } from './taxonomy-knowledge-ssot.mjs';
-
-const normalizeInheritanceCountry = (raw) => {
-  const cc = String(raw || '').trim().toUpperCase();
-  return /^[A-Z]{2}$/.test(cc) ? cc : 'US';
-};
 
 /**
  * @param {Function} tx - intake transaction
@@ -27,7 +23,7 @@ const normalizeInheritanceCountry = (raw) => {
 export async function buildNewTrackedInsertPayloadsTx(tx, { missingToInsert, workspaceId, clusterId = null, country = 'US' } = {}) {
   const list = Array.isArray(missingToInsert) ? missingToInsert : [];
   if (list.length === 0) return [];
-  const cc = normalizeInheritanceCountry(country);
+  const cc = normalizeCountryCode(country);
   const terms = list.map((r) => r.keyword);
   const knowledge = await hydrateTermsFromGlobalKnowledge(tx, terms, { country: cc });
   if (cc !== 'US') {

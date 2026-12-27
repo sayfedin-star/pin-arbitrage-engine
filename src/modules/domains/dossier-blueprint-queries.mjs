@@ -8,6 +8,7 @@
  * - Cross-domain P2P Sybil footprint query excluding ONLY Pinterest internal hosts
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../domain/pin-intelligence-domain.mjs';
@@ -46,7 +47,7 @@ function buildDossierMetricsLaterals(anchorDateCol = 'resolved_anchor.anchor_dat
   };
 }
 
-export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fId, kId, wid, guardQueryTimeout }) {
+export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fId, kId, wid, guardQueryTimeout = null }) {
   const useAnchoredSsot = wid !== null && Number.isInteger(Number(wid)) && Number(wid) > 0;
   const validFid = parseStrictPositiveInt(fId);
   const dismissedGuardFrag = validFid !== null
@@ -171,10 +172,10 @@ export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fI
     ORDER BY sb.is_displaced ASC, LEAST(NULLIF(sb.rank_position, 0), NULLIF(sb.guest_rank_position, 0)) ASC NULLS LAST, sps.saves DESC NULLS LAST;
   `;
   return await execComposedSql(sql, ['', ''], queryFrag)
-    .catch((err) => guardQueryTimeout(err, 'keyword_serp_positions'));
+    .catch((err) => { if (isFatalPgSqlError(err)) throw err; if (typeof guardQueryTimeout === 'function') return guardQueryTimeout(err, 'keyword_serp_positions'); throw err; });
 }
 
-export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, fId, kId, wid, guardQueryTimeout }) {
+export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, fId, kId, wid, guardQueryTimeout = null }) {
   const domainMatch = buildDomainMatchWhereSql(cleanDomain, isOrganicVault);
 
   if (fId === null && kId === null && wid !== null && !isOrganicVault && cleanDomain) {
@@ -228,7 +229,7 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
       ORDER BY ump.save_count DESC NULLS LAST, ump.pin_id ASC;
     `;
     return await execComposedSql(sql, ['', ''], queryFrag)
-      .catch((err) => guardQueryTimeout(err, 'universal_master_pins'));
+      .catch((err) => { if (isFatalPgSqlError(err)) throw err; if (typeof guardQueryTimeout === 'function') return guardQueryTimeout(err, 'universal_master_pins'); throw err; });
   }
 
   if (fId === null && kId === null && wid !== null) {
@@ -266,7 +267,7 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
       ORDER BY ump.save_count DESC NULLS LAST, ump.pin_id ASC;
     `;
     return await execComposedSql(sql, ['', ''], queryFrag)
-      .catch((err) => guardQueryTimeout(err, 'universal_master_pins'));
+      .catch((err) => { if (isFatalPgSqlError(err)) throw err; if (typeof guardQueryTimeout === 'function') return guardQueryTimeout(err, 'universal_master_pins'); throw err; });
   }
 
   if (fId === null && kId === null) {
@@ -289,7 +290,7 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
       ORDER BY ump.save_count DESC NULLS LAST, ump.pin_id ASC;
     `;
     return await execComposedSql(sql, ['', ''], queryFrag)
-      .catch((err) => guardQueryTimeout(err, 'universal_master_pins'));
+      .catch((err) => { if (isFatalPgSqlError(err)) throw err; if (typeof guardQueryTimeout === 'function') return guardQueryTimeout(err, 'universal_master_pins'); throw err; });
   }
 
   if (fId !== null && kId === null) {
@@ -330,13 +331,13 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
       ORDER BY ump.save_count DESC NULLS LAST, ump.pin_id ASC;
     `;
     return await execComposedSql(sql, ['', ''], queryFrag)
-      .catch((err) => guardQueryTimeout(err, 'folder_pin_scope'));
+      .catch((err) => { if (isFatalPgSqlError(err)) throw err; if (typeof guardQueryTimeout === 'function') return guardQueryTimeout(err, 'folder_pin_scope'); throw err; });
   }
 
   return [];
 }
 
-export async function queryDomainCrossFootprint(sql, { cleanUsernames, cleanDomain, fId, kId, wid, guardQueryTimeout }) {
+export async function queryDomainCrossFootprint(sql, { cleanUsernames, cleanDomain, fId, kId, wid, guardQueryTimeout = null }) {
   if (!Array.isArray(cleanUsernames) || cleanUsernames.length === 0) return [];
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   const validFid = parseStrictPositiveInt(fId);
@@ -388,8 +389,10 @@ export async function queryDomainCrossFootprint(sql, { cleanUsernames, cleanDoma
       GROUP BY 1, 2
       ORDER BY 3 DESC
       LIMIT 60;
-    `.catch((err) => guardQueryTimeout(err, 'cross_footprint'));
+    `.catch((err) => { if (isFatalPgSqlError(err)) throw err; if (typeof guardQueryTimeout === 'function') return guardQueryTimeout(err, 'cross_footprint'); throw err; });
   } catch (err) {
-    return guardQueryTimeout(err, 'cross_footprint');
+    if (isFatalPgSqlError(err)) throw err;
+    if (typeof guardQueryTimeout === 'function') return guardQueryTimeout(err, 'cross_footprint');
+    throw err;
   }
 }

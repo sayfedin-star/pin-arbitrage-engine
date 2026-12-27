@@ -12,6 +12,10 @@ import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
 import { resolveDirectRdapEndpoint } from './rdap-registry-map.mjs';
 import {
+  isAbortOnlyError,
+  isIpv6EnetsUnreachableError
+} from './domain-transport-errors.mjs';
+import {
   CRT_SH_MAX_BYTES,
   readBoundedJsonResponse,
   isLinklessDomainToken,
@@ -28,23 +32,6 @@ import {
 export function escapeSqlLike(str) {
   if (!str || typeof str !== 'string') return '';
   return escapeSqlWildcards(str.trim().toLowerCase());
-}
-
-function isAbortOnlyError(err, depth = 0) {
-  if (!err || depth > 4) return false;
-  if (err.name === 'AbortError' && String(err.code || '').toUpperCase() !== 'ETIMEDOUT') return true;
-  if (err.cause && isAbortOnlyError(err.cause, depth + 1)) return true;
-  return false;
-}
-
-function isIpv6EnetsUnreachableError(err, depth = 0) {
-  if (!err || depth > 4) return false;
-  if (String(err.code || '').toUpperCase() === 'ENETUNREACH') return true;
-  if (err.cause && isIpv6EnetsUnreachableError(err.cause, depth + 1)) return true;
-  if (Array.isArray(err.errors) && err.errors.length > 0) {
-    return err.errors.every((inner) => isIpv6EnetsUnreachableError(inner, depth + 1));
-  }
-  return false;
 }
 
 /**

@@ -11,7 +11,7 @@
  * - Atomic workspace deletion with pre-cascade link capture and orphan reaping.
  */
 
-import { parseStrictPositiveInt } from '../../lib/validators.mjs';
+import { normalizePositiveIntList as normalizePositiveIdArray, parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { runInTx } from '../../db/client.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -102,14 +102,6 @@ export function parseStrictPositiveIntList(rawList, { maxItems = 500 } = {}) {
     }
   }
   return { ok: ids.length > 0, ids };
-}
-
-function normalizePositiveIdArray(ids) {
-  return Array.from(new Set(
-    (Array.isArray(ids) ? ids : [])
-      .map((id) => parseStrictPositiveInt(id))
-      .filter((n) => n !== null)
-  )).sort((a, b) => a - b);
 }
 
 /**

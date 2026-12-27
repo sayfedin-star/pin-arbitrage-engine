@@ -7,7 +7,7 @@
  */
 
 import { parseStrictFiniteNumber as toFiniteNumOrNull } from '../lib/validators.mjs';
-import { toSafePrimitiveString } from './normalizers.mjs';
+import { isPlainObject as isPlainRecord, toSafePrimitiveString } from './normalizers.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal, resolveCanonicalPinFormat } from './pin-format.mjs';
 import { extractCanonicalAnnotations } from './pin-intelligence-titles.mjs';
 import { isRedundantOrTruncatedSeoDescription } from './pin-title-engine.mjs';
@@ -55,10 +55,6 @@ const TREASURE_META_KEYS = [
 ];
 
 const isForbiddenKey = (k) => k === '__proto__' || k === 'constructor' || k === 'prototype';
-
-function isPlainRecord(val) {
-  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
-}
 
 function isEmptyIncomingMetaValue(val) {
   if (val === undefined || val === null || val === '') return true;

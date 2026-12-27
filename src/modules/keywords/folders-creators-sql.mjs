@@ -6,6 +6,11 @@
  * `is_origin_creator`, `is_saved_by_pinner`, and `is_domain_owner` attribution flags.
  */
 
+import {
+  normalizeCreatorFilter,
+  normalizeCreatorRoleFilter,
+  normalizeCreatorSurfaceFilter
+} from '../../lib/validators.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
 import {
@@ -15,24 +20,11 @@ import {
 import { buildValidCreatorHandleWhereSql } from '../workspaces/creator-metrics-due-sql.mjs';
 import { buildPinCreatorHandlesLateralSql } from '../workspaces/campaign-creators-surface-sql.mjs';
 
-const VALID_CREATOR_SURFACES = new Set(['all', 'active_serp', 'displaced_vault', 'newborn', 'related', 'tracked']);
-const VALID_CREATOR_FILTERS = new Set(['all', 'surges', 'watchlisted']);
-
-export function normalizeCreatorSurfaceFilter(rawSurface) {
-  const s = String(rawSurface || 'all').trim().toLowerCase();
-  return VALID_CREATOR_SURFACES.has(s) ? s : 'all';
-}
-
-export function normalizeCreatorRoleFilter(rawRole) {
-  const r = String(rawRole || 'all').trim().toLowerCase();
-  if (r === 'origin' || r === 'saved_by') return r;
-  return 'all';
-}
-
-export function normalizeCreatorFilter(rawFilter) {
-  const f = String(rawFilter || 'all').trim().toLowerCase();
-  return VALID_CREATOR_FILTERS.has(f) ? f : 'all';
-}
+export {
+  normalizeCreatorSurfaceFilter,
+  normalizeCreatorRoleFilter,
+  normalizeCreatorFilter
+};
 
 export function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, {
   filterValidHandles = false,

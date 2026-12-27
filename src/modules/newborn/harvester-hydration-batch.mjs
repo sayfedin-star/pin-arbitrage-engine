@@ -10,10 +10,8 @@ import { Semaphore, sleepAbortable } from '../../utils.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
-import {
-  resolveCanonicalDeletedStatus,
-  tombstoneMasterPins
-} from '../pins/tombstone.mjs';
+import { resolveCanonicalDeletedStatus } from '../../lib/live-pin-sql.mjs';
+import { tombstoneMasterPins } from '../pins/tombstone.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../workspaces/settings-helpers.mjs';
 import { mergeCandidatePinRecords } from './surface-normalizers.mjs';
 import { hydratePinZeroCookie } from './surface-hydrators.mjs';

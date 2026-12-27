@@ -18,11 +18,6 @@ export const TRENDS_API_OPTS = Object.freeze({
 });
 const MAX_TREND_FILTER_TERMS = 50;
 
-export function normalizeCountryCode(country) {
-  const up = String(country || '').toUpperCase();
-  return /^[A-Z]{2}$/.test(up) ? up : 'US';
-}
-
 export function toPinterestIdeaUrl(rawUrl, fallbackSlug, id) {
   if (rawUrl && rawUrl.startsWith('http')) return rawUrl;
   const cleanId = normalizePinterestInterestId(id);

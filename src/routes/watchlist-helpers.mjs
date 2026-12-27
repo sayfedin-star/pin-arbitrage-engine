@@ -5,6 +5,7 @@
  * and bulk mutation helpers for `src/routes/watchlist.mjs` (`<= 418 NL`, 0 SCCs).
  */
 
+import { isFatalPgSqlError } from '../db/retry.mjs';
 import {
   redactSecrets, jsonResponse, checkPinterestCircuitBreaker, tripPinterestCircuitBreaker,
   invalidateEdgeCache, sendPinterestCircuitBreakerResponse
@@ -119,7 +120,8 @@ async function dispatchCreatorsFullSweepBatch(sql, env, workspaceId, usernames, 
 export async function maybeDispatchCreatorFullSweepFleet(sql, env, workspaceId, item) {
   if (!isItemEligibleForFullSweepFleet(item)) return false;
   if (!resolveGitHubAuth(env, { allowPat: true })?.token) return false;
-  const dRes = await dispatchCreatorFullSweepWorkflow(sql, env, workspaceId, item.entity_key).catch(() => ({ ok: false }));
+  const dRes = await dispatchCreatorFullSweepWorkflow(sql, env, workspaceId, item.entity_key)
+    .catch((err) => { if (isFatalPgSqlError(err)) throw err; return { ok: false }; });
   return Boolean(dRes?.ok);
 }
 
@@ -242,6 +244,7 @@ export async function handleBulkWatchlistPost(sql, env, ctx, reply, workspaceId,
           const res = await runInlineZeroCookieMetricsSync(sql, workspaceId, String(r.entity_key), { signal: controller.signal });
           results.push({ id: Number(r.id), username: r.entity_key, crawl_mode: 'metrics_only', ok: true, is_paused: Boolean(r.is_paused), ...res });
         } catch (err) {
+          if (isFatalPgSqlError(err)) throw err;
           if (controller.signal.aborted || err?.name === 'AbortError') {
             results.push({ id: Number(r.id), username: r.entity_key, crawl_mode: 'metrics_only', ok: false, aborted: true, error: 'CLIENT_DISCONNECTED' });
             continue;
@@ -275,7 +278,7 @@ export async function handleBulkWatchlistPost(sql, env, ctx, reply, workspaceId,
         } else {
           const dRes = await dispatchCreatorsFullSweepBatch(
             sql, env, workspaceId, fullRows.map((r) => String(r.entity_key)), { signal: controller.signal }
-          ).catch(() => ({ ok: false }));
+          ).catch((err) => { if (isFatalPgSqlError(err)) throw err; return { ok: false }; });
           const ok = Boolean(dRes?.ok);
           if (ok) dispatchedCount = fullRows.length;
           for (const r of fullRows) {
@@ -305,7 +308,7 @@ export async function handleBulkWatchlistPost(sql, env, ctx, reply, workspaceId,
     if (eligibleFullItems.length > 0 && !controller.signal.aborted) {
       const dRes = await dispatchCreatorsFullSweepBatch(
         sql, env, workspaceId, eligibleFullItems.map((item) => String(item.entity_key)), { signal: controller.signal }
-      ).catch(() => ({ ok: false }));
+      ).catch((err) => { if (isFatalPgSqlError(err)) throw err; return { ok: false }; });
       if (dRes?.ok) fleetDispatchedCount = eligibleFullItems.length;
     }
     await bustAllWorkspaceStudioCaches(workspaceId);

@@ -8,13 +8,13 @@
 
 import { runInTx } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { normalizePositiveIntList as normalizePositiveIds } from '../../lib/validators.mjs';
 import { createHttpError, redactSecrets } from '../../http/security-and-response.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { lockTrackedKeywordsForUpdateTx } from '../workspaces/tracked-keyword-reaper.mjs';
 import { invalidateNewbornRunCache } from '../newborn/run-read-cache.mjs';
 import { buildPrunedIntakeBatchesMetaSql } from './intake-helpers.mjs';
 import {
-  normalizePositiveIds,
   stripTrackedKeywordBatchMetaTx,
   rollbackSurgicalIntakeBatch
 } from './intake-rollback-tx.mjs';

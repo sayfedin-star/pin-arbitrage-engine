@@ -14,15 +14,7 @@
  *     `keyword_expansions (seed_keyword_id)`, and `keyword_expansions (tracked_keyword_id)`.
  */
 
-import { parseStrictPositiveInt } from '../../lib/validators.mjs';
-
-function normalizeSortedKeywordIds(ids) {
-  return Array.from(new Set(
-    (Array.isArray(ids) ? ids : [])
-      .map((id) => parseStrictPositiveInt(id))
-      .filter((n) => n !== null)
-  )).sort((a, b) => a - b);
-}
+import { normalizePositiveIntList as normalizeSortedKeywordIds } from '../../lib/validators.mjs';
 
 /**
  * Locks candidate `tracked_keywords` rows in deterministic ascending PK order (`FOR UPDATE`)

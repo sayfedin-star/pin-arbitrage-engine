@@ -11,7 +11,7 @@ import { jsonbParam } from '../../db/client.mjs';
 import { liveMasterPinPredicateSql, rawJsonbAnnotationTermsSql } from '../../lib/live-pin-sql.mjs';
 import { clampInt } from '../../lib/validators.mjs';
 import { interestSlugPgExprSql, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
-import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { decodeHtmlEntities, normalizeCountryCode as normalizeCountry, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { normalizeTaxonomyAnnotationCooldownDays } from '../workspaces/context.mjs';
 import { buildCampaignNotDismissedPinSql } from '../workspaces/campaign-dismissals-sql.mjs';
 import {
@@ -20,13 +20,6 @@ import {
   buildTaxonomyPreLimitDueFilterSql,
   isTaxonomyCandidateDue
 } from '../fanout/taxonomy-due-policy.mjs';
-
-const normalizeCountry = (raw, fallback = 'US') => {
-  const cc = String(raw || '').trim().toUpperCase();
-  if (/^[A-Z]{2}$/.test(cc)) return cc;
-  const fb = String(fallback || 'US').trim().toUpperCase();
-  return /^[A-Z]{2}$/.test(fb) ? fb : 'US';
-};
 
 function joinSqlBranches(sql, branches, emptySql) {
   if (!branches || branches.length === 0) return emptySql;

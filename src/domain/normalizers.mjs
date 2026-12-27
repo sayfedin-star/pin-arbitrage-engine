@@ -12,6 +12,30 @@
  */
 
 import { DEFAULT_QUALIFICATION_RULES, resolveQualificationRules } from './pin-qualification-rules.mjs';
+import { isValidUtcCalendar, parseTzOffsetMinutes } from './pg-payload-guards.mjs';
+
+const ISO_COUNTRY_CODE_RE = /^[A-Z]{2}$/;
+
+/**
+ * Returns true strictly for plain object records (`{}` or `Object.create(null)`),
+ * excluding `null`, arrays, and built-in/class instances (`Date`, `Map`, `Set`, etc.).
+ */
+export function isPlainObject(val) {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Normalizes a 2-letter ISO-3166 alpha-2 country code (uppercase), falling back to a
+ * validated `fallback` (default `'US'`).
+ */
+export function normalizeCountryCode(raw, fallback = 'US') {
+  const cc = toSafePrimitiveString(raw).trim().toUpperCase();
+  if (ISO_COUNTRY_CODE_RE.test(cc)) return cc;
+  const fb = toSafePrimitiveString(fallback).trim().toUpperCase();
+  return ISO_COUNTRY_CODE_RE.test(fb) ? fb : 'US';
+}
 
 const HTML_NAMED_ENTITIES = Object.freeze(Object.assign(Object.create(null), {
   amp: '&',
@@ -125,28 +149,6 @@ const RFC_MONTH_MAP = Object.freeze(Object.assign(Object.create(null), {
   jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
   jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11
 }));
-const RFC_TZ_OFFSET_MIN = Object.freeze(Object.assign(Object.create(null), {
-  gmt: 0, utc: 0, ut: 0, est: -300, edt: -240, cst: -360, cdt: -300, mst: -420, mdt: -360, pst: -480, pdt: -420
-}));
-
-function isValidUtcCalendar(year, month1, day, hour = 0, minute = 0, second = 0) {
-  if (month1 < 1 || month1 > 12 || day < 1 || day > 31) return false;
-  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return false;
-  const check = new Date(Date.UTC(year, month1 - 1, day));
-  return check.getUTCFullYear() === year && check.getUTCMonth() === month1 - 1 && check.getUTCDate() === day;
-}
-
-function parseTzOffsetMinutes(tz) {
-  if (!tz || tz === 'Z' || tz === 'z') return 0;
-  const named = RFC_TZ_OFFSET_MIN[tz.toLowerCase()];
-  if (named !== undefined) return named;
-  const sign = tz[0] === '-' ? -1 : 1;
-  const digits = tz.slice(1).replace(':', '');
-  const hh = Number(digits.slice(0, 2));
-  const mm = digits.length === 4 ? Number(digits.slice(2, 4)) : 0;
-  if (!Number.isInteger(hh) || !Number.isInteger(mm) || hh > 23 || mm > 59) return null;
-  return sign * (hh * 60 + mm);
-}
 
 /**
  * Strictly normalizes ISO-8601, RFC-2822, `Date`, and 10-digit (sec) / 13-digit (ms) Unix epochs

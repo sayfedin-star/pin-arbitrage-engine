@@ -5,11 +5,11 @@
  * wire formatting helpers extracted from `keyword-newborn-service.mjs`.
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { parseStrictPositiveInt, toNullableNumber } from '../../lib/validators.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { assertKeywordInWorkspace } from '../keywords/displaced-and-tombstones.mjs';
-import { isPgProgrammingError } from '../keywords/trends-cache.mjs';
 import { formatNewbornWireItem } from './provenance-sql-helpers.mjs';
 
 const DAY_MS = 86_400_000;
@@ -121,7 +121,7 @@ export async function loadLinkedKeywordSeedQueries(sql, { wid, kid, rawKeyword }
     `;
     for (const r of (Array.isArray(rows) ? rows : [])) push(r?.term);
   } catch (err) {
-    if (isPgProgrammingError(err)) throw err;
+    if (isFatalPgSqlError(err)) throw err;
   }
   return Array.from(set).slice(0, 250);
 }

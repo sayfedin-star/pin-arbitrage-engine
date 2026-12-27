@@ -13,11 +13,10 @@
 
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
-import { isPinTombstoned, buildCanonicalTombstoneMetadata } from '../../lib/live-pin-sql.mjs';
+import { isPinTombstoned, buildCanonicalTombstoneMetadata, resolveCanonicalDeletedStatus } from '../../lib/live-pin-sql.mjs';
 import { FORBIDDEN_UMP_METADATA_KEYS } from '../../domain/pin-intelligence-meta.mjs';
 import { isValidNumericPinId, toSafePgIsoTimestamp } from '../../domain/pg-payload-guards.mjs';
 
-const TOMBSTONE_STATUS_SET = new Set(['archived_404', 'deleted_404', 'deleted_410']);
 const STRICT_ISO_PRESERVE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 
 function validateTombstoneTimestamp(raw) {
@@ -50,30 +49,6 @@ function isPidgetsMissingOnly(obj) {
  */
 export function tombstoneStripKeysSql(sql) {
   return makeRawSqlFragment(sql, TOMBSTONE_STRIP_KEYS_LITERAL);
-}
-
-/**
- * Resolves canonical tombstone status (`archived_404` | `deleted_404` | `deleted_410`),
- * preserving HTTP 410 / `deleted_410` monotonically over generic 404 markers.
- */
-export function resolveCanonicalDeletedStatus(input = {}, { fallback = 'archived_404', prevStatus = null } = {}) {
-  const obj = (input && typeof input === 'object' && !Array.isArray(input)) ? input : {};
-  const meta = (obj.metadata && typeof obj.metadata === 'object' && !Array.isArray(obj.metadata)) ? obj.metadata : {};
-  const extra = (obj.extra_meta && typeof obj.extra_meta === 'object' && !Array.isArray(obj.extra_meta)) ? obj.extra_meta : {};
-  const patch = (obj.metadata_patch && typeof obj.metadata_patch === 'object' && !Array.isArray(obj.metadata_patch)) ? obj.metadata_patch : {};
-  const rawHttp = Number(obj.status ?? obj.http_status ?? obj.statusCode ?? meta.http_status ?? extra.http_status ?? 0);
-  const explicitCandidates = [
-    obj.pin_status, meta.pin_status, extra.pin_status, patch.pin_status,
-    obj.deleted_status, meta.deleted_status, extra.deleted_status, patch.deleted_status,
-    obj.status, meta.status, extra.status, patch.status
-  ].map((v) => String(v ?? '').trim().toLowerCase());
-  if (rawHttp === 410 || explicitCandidates.includes('deleted_410')) return 'deleted_410';
-  const prevNorm = String(prevStatus ?? '').trim().toLowerCase();
-  if (TOMBSTONE_STATUS_SET.has(prevNorm)) return prevNorm;
-  for (const cand of explicitCandidates) {
-    if (TOMBSTONE_STATUS_SET.has(cand)) return cand;
-  }
-  return TOMBSTONE_STATUS_SET.has(fallback) ? fallback : 'archived_404';
 }
 
 /**

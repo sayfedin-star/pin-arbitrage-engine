@@ -63,6 +63,14 @@ export function isFatalPgSqlError(err) {
     || FATAL_PG_MESSAGE_RE.test(String(err?.message || ''));
 }
 
+/**
+ * Returns true when an error is either a fatal PostgreSQL programming/schema/constraint SQLSTATE
+ * or a transient PostgreSQL connection drop that must never be silently swallowed as a cache miss.
+ */
+export function isRethrowablePgError(err) {
+  return isFatalPgSqlError(err) || isTransientPgConnectionError(err);
+}
+
 function sleepWithSignal(ms, signal, customSleepFn = null) {
   if (typeof customSleepFn === 'function') return customSleepFn(ms, signal);
   if (!signal) return new Promise((resolve) => setTimeout(resolve, ms));

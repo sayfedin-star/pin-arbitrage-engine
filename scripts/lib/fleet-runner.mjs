@@ -13,6 +13,7 @@
 import { sleepAbortable } from '../../src/utils.mjs';
 import { createSqlClient } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { isPlainObject } from '../../src/domain/normalizers.mjs';
 import { setDefaultDispatcher as defaultSetPinterestDispatcher } from '../../src/core/pinterest/client.mjs';
 import { closeSafeExternalFetch } from '../../src/lib/net-guard.mjs';
 import {
@@ -23,7 +24,6 @@ import { startLifecycleOvernightHeartbeat } from './overnight-heartbeat-renewer.
 import {
   DEFAULT_FLEET_WORKER_TOTAL,
   COMPACT_MATRIX_BYTE_THRESHOLD,
-  isPlainObject,
   shouldUseCompactMatrix,
   serializeFleetMatrixJson,
   resolveWorkerPartition,

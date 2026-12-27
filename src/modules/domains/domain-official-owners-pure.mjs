@@ -9,6 +9,7 @@
  * and powers zero-404 creator routing across all 6 Domain Intelligence surfaces.
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { parseJsonObject, parseJsonArray } from '../../utils.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
@@ -304,6 +305,7 @@ export async function loadWorkspaceCreatorStatuses(sql, workspaceId, usernames =
        AND tc.expires_at > NOW();
     `;
   } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
     if (typeof guardQueryTimeout === 'function') {
       guardQueryTimeout(err, 'workspace_creator_statuses');
       return new Map();

@@ -19,7 +19,8 @@ import {
   fetchPendingShardWorkItems,
   getRunWorkItemSummary
 } from '../../src/modules/newborn/work-items-repo.mjs';
-import { isPlainObject, toPositiveIntOrNull } from './fleet-matrix.mjs';
+import { isPlainObject } from '../../src/domain/normalizers.mjs';
+import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 import {
   DEFAULT_FLEET_WORKER_TOTAL,
   appendStepSummary

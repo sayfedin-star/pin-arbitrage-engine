@@ -11,7 +11,8 @@ import { eligibleExternalDomainSql } from '../../src/domain/pin-intelligence-dom
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import {
   liveMasterPinPredicateSql,
-  isPinTombstoned
+  isPinTombstoned,
+  resolveCanonicalDeletedStatus
 } from '../../src/lib/live-pin-sql.mjs';
 import {
   sleep,
@@ -21,10 +22,7 @@ import {
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { upsertMasterCatalogNonDestructiveTx } from '../../src/modules/pins/catalog-hydration.mjs';
-import {
-  tombstoneMasterPins,
-  resolveCanonicalDeletedStatus
-} from '../../src/modules/pins/tombstone.mjs';
+import { tombstoneMasterPins } from '../../src/modules/pins/tombstone.mjs';
 import {
   fetchPinDetails,
   isConfirmedDeletedPinResponse,

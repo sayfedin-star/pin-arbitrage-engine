@@ -9,13 +9,13 @@
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { toSafePgIsoTimestamp } from '../../domain/pg-payload-guards.mjs';
-import { buildCanonicalTombstoneMetadata } from '../../lib/live-pin-sql.mjs';
+import { buildCanonicalTombstoneMetadata, resolveCanonicalDeletedStatus } from '../../lib/live-pin-sql.mjs';
 import { normalizeExactPinUrlForCount } from '../../core/pinterest/urls.mjs';
 import { checkPinterestCircuitBreaker, redactSecrets } from '../../http/security-and-response.mjs';
 import { reconcileArticleUrlGlobalSaves } from './url-global-saves-service.mjs';
 import { fetchUniversalPinDossier } from './dossier-reader.mjs';
 import { ingestPinsBatch } from './repository.mjs';
-import { resolveCanonicalDeletedStatus, tombstoneMasterPins } from './tombstone.mjs';
+import { tombstoneMasterPins } from './tombstone.mjs';
 import {
   toIsoDateStr,
   prepareFourPillarSyncInput,

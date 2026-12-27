@@ -13,6 +13,8 @@ const URI_SCHEME_PREFIX_RE = /^[a-z][a-z0-9+.-]*:/i;
 const VALID_HOST_HEADER_RE = /^(?:[a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\])(?::(\d{1,5}))?$/;
 const STRICT_POS_INT_RE = /^[1-9]\d{0,14}$/;
 const LEADING_ZERO_POS_INT_RE = /^\d+$/;
+const VALID_CREATOR_FILTERS = new Set(['all', 'surges', 'watchlisted']);
+const VALID_CREATOR_SURFACES = new Set(['all', 'active_serp', 'displaced_vault', 'newborn', 'related', 'tracked']);
 
 /**
  * Checks whether a string contains ASCII control characters (0x00-0x1F or 0x7F).
@@ -363,4 +365,48 @@ export function toPositiveIntOrNull(val) {
   if (val === undefined || val === null || val === '') return null;
   const n = Number(val);
   return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * Coerces a positive SERP rank (`>= 1`) to a rounded positive integer (optionally capped at `max`), or `null`.
+ */
+export function parsePositiveRank(val, { max = null } = {}) {
+  const n = toNullableNumber(val);
+  if (n === null || n <= 0) return null;
+  const rounded = Math.round(n);
+  if (rounded <= 0) return null;
+  if (max !== null) return Math.min(rounded, max);
+  return Number.isSafeInteger(rounded) ? rounded : null;
+}
+
+export function normalizeCreatorFilter(rawFilter) {
+  const f = String(rawFilter || 'all').trim().toLowerCase();
+  return VALID_CREATOR_FILTERS.has(f) ? f : 'all';
+}
+
+export function normalizeCreatorSurfaceFilter(rawSurface) {
+  const s = String(rawSurface || 'all').trim().toLowerCase();
+  return VALID_CREATOR_SURFACES.has(s) ? s : 'all';
+}
+
+export function normalizeCreatorRoleFilter(rawRole) {
+  const r = String(rawRole || 'all').trim().toLowerCase();
+  return (r === 'origin' || r === 'saved_by') ? r : 'all';
+}
+
+/**
+ * Deduplicates and numerically sorts valid positive safe integers from an array.
+ */
+export function normalizePositiveIntList(ids) {
+  if (!Array.isArray(ids) || ids.length === 0) return [];
+  return Array.from(new Set(
+    ids.map((id) => parseStrictPositiveInt(id)).filter((n) => n !== null)
+  )).sort((a, b) => a - b);
+}
+
+/**
+ * Returns true when `signal` is aborted or `err` represents an AbortError (`AbortError` / `ABORT_ERR`).
+ */
+export function isAbortError(err, signal = null) {
+  return Boolean(signal?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR');
 }

@@ -10,16 +10,14 @@
  */
 
 import { sleepAbortable, sliceItemsForShard } from '../../utils.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { normalizeCountryCode as normalizeHarvestCountry } from '../../domain/normalizers.mjs';
 import { checkPinterestCircuitBreaker, createHttpError, redactSecrets } from '../../http/security-and-response.mjs';
 import { dispatchGitHubWorkflow } from '../../http/github-workflow.mjs';
 import { resolveEffectiveExecutionMode } from '../workspaces/settings-helpers.mjs';
 import { persistTermKnowledgeWriteThrough } from './taxonomy-knowledge-ssot.mjs';
+import { invalidateTaxonomyCache } from './trends-cache.mjs';
 import {
-  invalidateTaxonomyCache,
-  isPgProgrammingError
-} from './trends-cache.mjs';
-import {
-  normalizeHarvestCountry,
   collectShardedGlobalDueTerms,
   stampFolderTaxonomySyncMetadata
 } from './taxonomy-harvester-queries.mjs';
@@ -138,7 +136,7 @@ export async function harvestTaxonomyForScope(sql, {
       }
       for (const st of foldersToStamp) {
         await stampFolderTaxonomySyncMetadata(writeSql, { workspaceId: st.workspaceId, folderId: st.folderId, summary: st }).catch((err) => {
-          if (isPgProgrammingError(err)) throw err;
+          if (isFatalPgSqlError(err)) throw err;
           logger?.warn?.(`[taxonomy-harvester] folder metadata stamp failed (${st.folderId}):`, redactSecrets(err?.message || String(err)));
         });
       }

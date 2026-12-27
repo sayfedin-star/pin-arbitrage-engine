@@ -7,12 +7,12 @@
  */
 
 import { sleepAbortable } from '../../utils.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { fetchTrendsMetricsBatch } from '../../core/pinterest/trends-metrics.mjs';
 import { normalizePinterestInterestId } from '../../domain/interest-slug.mjs';
+import { normalizeCountryCode as normalizeHarvestCountry } from '../../domain/normalizers.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { fetchPinterestInterestTaxonomyOutcome } from './trends-interest.mjs';
-import { isPgProgrammingError } from './trends-cache.mjs';
-import { normalizeHarvestCountry } from './taxonomy-harvester-queries.mjs';
 
 export const DEFAULT_CONCURRENCY = 4;
 const MAX_CONCURRENCY = 8;
@@ -152,7 +152,7 @@ export async function runHttpHarvestLoop(queue, {
       try {
         outcome = await resolver(item.term, { sql: null, country: effCountry, force: true, skipCacheWrite: true, persistExpansions: false, signal, fetchImpl });
       } catch (err) {
-        if (isPgProgrammingError(err)) throw err;
+        if (isFatalPgSqlError(err)) throw err;
         outcome = { outcome: 'transient_error', found: false, transient_error: true, http_status: err?.status || null, reason: redactSecrets(err?.message || 'fetch_error') };
       }
 

@@ -15,16 +15,10 @@ import {
 } from '../../domain/wire-sanitizer.mjs';
 import { isSharedMultiTenantHost } from '../../domain/verified-domain-ownership.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
-import { toNullableNumber } from '../../lib/validators.mjs';
+import { parsePositiveRank as posRank, toNullableNumber } from '../../lib/validators.mjs';
 import { safeDestUrl, safeImageUrl } from './creator-top-url-pins.mjs';
 
 const CTRL_CHARS_RE = /[\u0000-\u001F\u007F]/;
-
-function posRank(v) {
-  if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
-  const n = Number(v);
-  return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
-}
 
 function sanitizeCleanSlugWire(rawSlug) {
   const raw = toSafePrimitiveString(rawSlug).trim();

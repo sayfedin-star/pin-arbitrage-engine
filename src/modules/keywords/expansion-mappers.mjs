@@ -31,11 +31,6 @@ export function cleanTermText(raw, maxLen = 250) {
   return decodeHtmlEntities(String(raw || '')).replace(/\s+/g, ' ').trim().slice(0, maxLen);
 }
 
-export function normalizeCountryCode(country) {
-  const c = String(country || 'US').trim().toUpperCase();
-  return /^[A-Z]{2}$/.test(c) ? c : 'US';
-}
-
 export function clampHopDepth(val, fallback = 1) {
   const n = Number(val);
   return Number.isFinite(n) ? Math.max(0, Math.min(2, Math.trunc(n))) : fallback;

@@ -5,8 +5,9 @@
  * extracted from `fleet-work-units.mjs`.
  */
 
+import { isPlainObject } from '../../domain/normalizers.mjs';
 import { CANONICAL_SURFACE_IDS, normalizeSurfaceKey } from './settings-catalogs.mjs';
-import { isPlainObject, deepClonePlain } from './fleet-work-unit-builders.mjs';
+import { deepClonePlain } from './fleet-work-unit-builders.mjs';
 
 function trackSlice(bag, idx, total) {
   if (Number.isInteger(idx)) bag.indices.push(idx);

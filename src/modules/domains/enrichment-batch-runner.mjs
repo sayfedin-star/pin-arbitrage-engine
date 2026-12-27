@@ -7,6 +7,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { sleep, randomJitterMs } from '../../core/pinterest/index.mjs';
 import { Semaphore } from '../../utils.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
@@ -149,7 +150,7 @@ export async function runNextUncheckedDomainBatchCore(sql, scopeCte, {
       try {
         return await enrichOne(sql, dom);
       } catch (err) {
-        if (err?.isDbError) {
+        if (err?.isDbError || isFatalPgSqlError(err)) {
           console.error(`[${logTag}] Fatal DB error during batch enrichment of ${redactDomain(dom)}:`, redactSecrets(redactText(err?.message || String(err), { domains: [dom] })));
           throw err;
         }

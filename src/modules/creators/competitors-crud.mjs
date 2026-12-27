@@ -7,6 +7,11 @@
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
+import {
+  normalizeCreatorFilter,
+  normalizeCreatorRoleFilter,
+  normalizeCreatorSurfaceFilter
+} from '../../lib/validators.mjs';
 import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
@@ -15,10 +20,7 @@ import {
   buildCeilingSafeOrderBySql,
   buildCompetitorFilterWhereSql,
   buildCompetitorSurfaceRoleCtesSql,
-  enrichAndFormatCompetitorRows,
-  normalizeCreatorFilter,
-  normalizeCreatorRoleFilter,
-  normalizeCreatorSurfaceFilter
+  enrichAndFormatCompetitorRows
 } from './competitors-crud-helpers.mjs';
 
 export { sanitizeStoredCeilingDelta };

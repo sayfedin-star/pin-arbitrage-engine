@@ -7,6 +7,7 @@
  * images, projecting real UMP fields on resolved pins without fabricating `saves: 0`.
  */
 
+import { isRethrowablePgError } from '../../db/retry.mjs';
 import { pinterestFetch } from '../../core/pinterest/index.mjs';
 import { fetchTrendsTermImages } from '../../core/pinterest/trends-client.mjs';
 import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
@@ -18,7 +19,6 @@ import { normalizeTrendCountry } from './trends-interest.mjs';
 import {
   POPULAR_HISTORY_MAX_AGE_MS,
   isPopularPinsHistoryFresh,
-  isRethrowablePgError,
   resolveTrackedKeywordIdForTrends,
   resolvePinIdsByImageSignatures,
   upsertPopularPinsHistoryRows,

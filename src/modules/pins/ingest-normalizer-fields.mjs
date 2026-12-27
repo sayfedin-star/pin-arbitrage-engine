@@ -6,7 +6,7 @@
  * Metric parsing & 3-state hydration signals live in `./ingest-normalizer-metrics.mjs`.
  */
 
-import { parseStrictPositiveInt } from '../../lib/validators.mjs';
+import { parsePositiveRank, parseStrictPositiveInt } from '../../lib/validators.mjs';
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
   sanitizeVisualAnnotations
@@ -24,7 +24,6 @@ import { extractCanonicalNumericPinId } from '../../core/pinterest/pin-formatter
 import {
   stripPgNulAndLoneSurrogates,
   clampPgVarchar,
-  clampPgSmallInt,
   clampPgInt4,
   toSafePgIsoTimestamp
 } from '../../domain/pg-payload-guards.mjs';
@@ -244,10 +243,7 @@ export function resolveCreationMethodForPin(rawMethod, isIdea, isVideo) {
 export function mergeSerpPositionRow(serpPositionDedupMap, p, { pid, kwId, wid }) {
   const workspaceId = parseStrictPositiveInt(wid);
   if (!workspaceId) return;
-  const posRank = (v) => {
-    const n = primNum(v);
-    return n !== null && n >= 1 ? clampPgSmallInt(Math.round(n), { fallback: null, min: 1 }) : null;
-  };
+  const posRank = (v) => parsePositiveRank(v, { max: 32767 });
   const [inRank, inGuest, inLast, inLastGuest] = [
     posRank(p.rank_position), posRank(p.guest_rank_position),
     posRank(p.last_known_rank), posRank(p.last_known_guest_rank)

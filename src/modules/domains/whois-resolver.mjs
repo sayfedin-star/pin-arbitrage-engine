@@ -26,29 +26,12 @@ import {
 } from './domain-backoff-sql.mjs';
 import { isBatchPreverifiedEligible } from './enrichment-batch-runner.mjs';
 import { resolveDomainRegistrationDates } from './whois-transport.mjs';
-
-function tagDatabaseError(err) {
-  const wrapped = err instanceof Error
-    ? err
-    : Object.assign(new Error(String(err?.message || err)), { code: err?.code, sqlState: err?.sqlState });
-  wrapped.isDbError = true;
-  return wrapped;
-}
-
-function attachTransport(obj, transport) {
-  if (obj && transport) {
-    Object.defineProperty(obj, '_transport', { value: transport, enumerable: false, configurable: true });
-  }
-  return obj;
-}
-
-function isNonOutageResolveErr(err) {
-  if (!err) return true;
-  if (err.name === 'AbortError' && String(err.code || '').toUpperCase() !== 'ETIMEDOUT') return true;
-  if (String(err.code || '').toUpperCase() === 'ENETUNREACH') return true;
-  if (String(err.cause?.code || '').toUpperCase() === 'ENETUNREACH') return true;
-  return false;
-}
+import {
+  attachTransport,
+  isAbortOnlyError,
+  isIpv6EnetsUnreachableError,
+  tagDbError
+} from './domain-transport-errors.mjs';
 
 /**
  * Fetch-Once Domain Age & WHOIS Registration Resolver
@@ -139,7 +122,7 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
       } catch (dbReadErr) {
         console.error(`[whois-age-service] DB cache read failed for ${redactDomain(cleanDomain)}:`, redactSecrets(redactText(dbReadErr?.message || String(dbReadErr), { domains: [cleanDomain] })));
         if (isFatalPgSqlError(dbReadErr) || throwOnDbError) {
-          throw tagDatabaseError(dbReadErr);
+          throw tagDbError(dbReadErr);
         }
       }
     }
@@ -172,7 +155,7 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
       `[whois-age-service] External resolution failed for ${redactDomain(cleanDomain)}:`,
       redactSecrets(redactText(resolveErr?.message || String(resolveErr), { domains: [cleanDomain] }))
     );
-    resolveThrewOutageErr = !isNonOutageResolveErr(resolveErr);
+    resolveThrewOutageErr = !(!resolveErr || isAbortOnlyError(resolveErr) || isIpv6EnetsUnreachableError(resolveErr));
     resolvedDates = { created: null, updated: null, expires: null, source: null, ageDays: null, ageYears: null };
   }
   const { created = null, updated = null, expires = null, source = null } = resolvedDates;
@@ -323,6 +306,6 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, {
     }, transport);
   } catch (dbWriteErr) {
     console.error(`[whois-age-service] DB persist failed for ${redactDomain(cleanDomain)}:`, redactSecrets(redactText(dbWriteErr?.message || String(dbWriteErr), { domains: [cleanDomain] })));
-    throw tagDatabaseError(dbWriteErr);
+    throw tagDbError(dbWriteErr);
   }
 }

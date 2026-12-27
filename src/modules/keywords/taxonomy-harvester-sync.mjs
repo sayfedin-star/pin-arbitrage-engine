@@ -8,7 +8,7 @@
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError, isStatementTimeoutError } from '../../db/retry.mjs';
 import { interestSlugPgExprSql, interestSlugNoAmpPgExprSql, normalizePinterestInterestId } from '../../domain/interest-slug.mjs';
-import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { normalizeCountryCode as normalizeHarvestCountry, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { sleepAbortable } from '../../utils.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
@@ -16,8 +16,8 @@ import { cancelResponseBody } from '../../lib/bounded-response.mjs';
 import { assertSafeAuthenticatedUrl } from '../../lib/safe-callback-url.mjs';
 import { toPositiveIntOrNull } from '../../lib/validators.mjs';
 import { buildCanonicalTaxonomyChain, reconcileTrackedKeywordsFromTaxonomy } from './taxonomy-service.mjs';
-import { getInterestTaxonomyCacheEntries, setInterestTaxonomyCacheBatch, invalidateTaxonomyCache, isPgProgrammingError } from './trends-cache.mjs';
-import { DEFAULT_MAX_TAXONOMY_AUTO_RESUMES, normalizeHarvestCountry, resolveHarvestScopes, evaluateTaxonomyAutoResume, queryFolderTaxonomyTotals, stampFolderTaxonomySyncMetadata } from './taxonomy-harvester-queries.mjs';
+import { getInterestTaxonomyCacheEntries, setInterestTaxonomyCacheBatch, invalidateTaxonomyCache } from './trends-cache.mjs';
+import { DEFAULT_MAX_TAXONOMY_AUTO_RESUMES, resolveHarvestScopes, evaluateTaxonomyAutoResume, queryFolderTaxonomyTotals, stampFolderTaxonomySyncMetadata } from './taxonomy-harvester-queries.mjs';
 import { finalizeClusterSyncScope } from './taxonomy-harvester-cluster-sync.mjs';
 
 const DEFAULT_BATCH_FLUSH_SIZE = 100;
@@ -202,7 +202,7 @@ export async function finalizeTaxonomyHarvest(sql, {
       });
       clusterKeywordsSynced += cRes.clusterKeywordsSynced;
     } catch (err) {
-      if (isPgProgrammingError(err) || isStatementTimeoutError(err)) throw err;
+      if (isFatalPgSqlError(err) || isStatementTimeoutError(err)) throw err;
       logger?.warn?.(`[taxonomy-harvester] finalize cluster_sync failed (${cs.clusterId}):`, redactSecrets(err?.message || String(err)));
     }
   }
@@ -227,7 +227,7 @@ export async function finalizeTaxonomyHarvest(sql, {
       foldersStamped += 1;
       folderTotals.push({ folder_id: s.folderId, workspace_id: s.workspaceId, ...totals });
     } catch (err) {
-      if (isPgProgrammingError(err) || isStatementTimeoutError(err)) throw err;
+      if (isFatalPgSqlError(err) || isStatementTimeoutError(err)) throw err;
       logger?.warn?.(`[taxonomy-harvester] finalize folder stamp failed (${s.folderId}):`, redactSecrets(err?.message || String(err)));
     }
   }
@@ -239,7 +239,7 @@ export async function finalizeTaxonomyHarvest(sql, {
         rateLimited, triggerSource, stage1Result, softWallClockHit, aborted, maxResumes: maxAutoResumes
       });
     } catch (err) {
-      if (isFatalPgSqlError(err) || isPgProgrammingError(err) || isStatementTimeoutError(err)) throw err;
+      if (isFatalPgSqlError(err) || isStatementTimeoutError(err)) throw err;
       logger?.warn?.('[taxonomy-harvester] auto-resume evaluation failed (non-fatal):', redactSecrets(err?.message || String(err)));
     }
   }

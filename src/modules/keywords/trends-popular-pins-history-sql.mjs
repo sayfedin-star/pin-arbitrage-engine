@@ -5,14 +5,13 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
-import { isTransientPgConnectionError } from '../../db/retry.mjs';
+import { isRethrowablePgError } from '../../db/retry.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
 } from '../workspaces/workspace-velocity-sql.mjs';
-import { isPgProgrammingError } from './trends-cache.mjs';
 
 const SNOWFLAKE_PIN_ID_RE = /^[0-9]{10,30}$/;
 export const POPULAR_HISTORY_MAX_AGE_MS = 21600 * 1000;
@@ -66,10 +65,6 @@ function buildPopularPinHasDossierSql(sql, wid, pinIdExpr) {
       OR EXISTS (SELECT 1 FROM competitor_seed_pins csp_p WHERE csp_p.workspace_id = ${wid} AND csp_p.pin_id = ${pid})
     )
   )`;
-}
-
-export function isRethrowablePgError(err) {
-  return isPgProgrammingError(err) || isTransientPgConnectionError(err);
 }
 
 export async function resolveTrackedKeywordIdForTrends(sql, { keywordId = null, term = '' } = {}) {

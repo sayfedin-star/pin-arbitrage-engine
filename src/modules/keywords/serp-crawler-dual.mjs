@@ -7,10 +7,10 @@
 
 import { parseJsonObject } from '../../utils.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
-import { CircuitBreakerOpenError } from '../../core/pinterest/client.mjs';
+import { isCircuitBreakerOpenError } from '../../http/circuit-breaker-guard.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
+import { isAbortError } from '../../lib/validators.mjs';
 import { effectiveSerpTopNSql } from '../../lib/sql-guards.mjs';
-import { isPgProgrammingError } from './trends-cache.mjs';
 import { fetchSerpSearchPages } from './serp-crawler-fetch.mjs';
 import { executeZoneASerpAuthBurst } from './serp-crawler-shard-ctx.mjs';
 import {
@@ -18,9 +18,6 @@ import {
   extractGuestOrganicCandidates,
   resolveGuestCandidatesWithMultiSignal
 } from './serp-guest-resolver.mjs';
-
-const isAbortError = (err, sig) => Boolean(sig?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR');
-const isCircuitBreakerOpenError = (err) => Boolean(err?.code === 'CIRCUIT_BREAKER_OPEN' || err instanceof CircuitBreakerOpenError);
 
 export function parseCrawlSerpArgs(optionsOrCookie = {}, maybeOptions = {}) {
   let explicitCookie = undefined;
@@ -120,7 +117,7 @@ export async function renewKeywordCrawlLease(sql, { workspaceId, keywordId, call
       WHERE workspace_id = ${workspaceId} AND keyword_id = ${keywordId} AND crawl_lease_token = ${effectiveToken}::uuid;
     `;
   } catch (err) {
-    if (isPgProgrammingError(err)) throw err;
+    if (isFatalPgSqlError(err)) throw err;
     console.warn(`[serp-crawler] Lease heartbeat renewal failed for ws=${workspaceId} kw=${keywordId}:`, redactSecrets(err?.message || String(err)));
   }
 }

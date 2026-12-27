@@ -5,6 +5,7 @@
  */
 
 import crypto from 'node:crypto';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { pinterestFetch } from '../../core/pinterest/index.mjs';
 import { buildTrendsApiHeaders, computeTrendsCurveChanges } from '../../core/pinterest/trends-client.mjs';
 import { resolveLatestAvailableTrendsDate } from '../../core/pinterest/trends-metrics.mjs';
@@ -15,7 +16,7 @@ import { cancelResponseBody, readBoundedResponseJson } from '../../lib/bounded-r
 import { trendsCache, registerWorkspaceCache } from '../../lib/cache-registry.mjs';
 import { redactKeyword, redactText } from '../../lib/ci-redaction.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import { getTrendsCacheEntry, isPgProgrammingError } from './trends-cache.mjs';
+import { getTrendsCacheEntry } from './trends-cache.mjs';
 import { PINTEREST_FANOUT_CONCURRENCY } from './trends-related-interests.mjs';
 import {
   normalizeTrendCountry,
@@ -308,7 +309,7 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
           collage_images: (collageList.status === 'fulfilled' && Array.isArray(collageList.value)) ? collageList.value : []
         };
       } catch (err) {
-        if (isPgProgrammingError(err)) throw err;
+        if (isFatalPgSqlError(err)) throw err;
         console.warn(`[fetchPinterestTrends] Error for ${redactKeyword(cleanTerm)}:`, redactSecrets(redactText(err?.message || String(err), { keywords: [cleanTerm] })));
         return { success: false, error: redactSecrets(err?.message || String(err)) };
       }

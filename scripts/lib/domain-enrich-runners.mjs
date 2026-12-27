@@ -14,7 +14,7 @@ import { upsertDomainFactsAdsBatchSql } from '../../src/modules/domains/domain-f
 import { Semaphore } from '../../src/utils.mjs';
 import { normalizeExternalDomain } from '../../src/domain/pin-intelligence-domain.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
-import { SsrfBlockedError } from '../../src/lib/net-guard.mjs';
+import { isNonOutageAdsError } from '../../src/modules/domains/domain-transport-errors.mjs';
 import {
   sqlFrag,
   execComposedSql
@@ -33,15 +33,6 @@ import { checkPinBackedRollupDue } from './domain-enrich-manifest.mjs';
 export { checkPinBackedRollupDue };
 
 const STAGE5_TRANSPORT_OUTAGE_MIN_ZERO_DOMAINS = 5;
-
-function isExcludedStage5OutageError(err) {
-  if (!err) return true;
-  if (err instanceof SsrfBlockedError || err?.code === 'SSRF_BLOCKED' || err?.name === 'SsrfBlockedError') return true;
-  const code = String(err.code || err.cause?.code || '').toUpperCase();
-  if (code === 'ENETUNREACH' || code === 'ENOTFOUND' || code === 'EAI_NONAME' || code === 'ENODATA') return true;
-  if (err.name === 'AbortError' && code !== 'ETIMEDOUT') return true;
-  return false;
-}
 
 function assertStage5NoTransportOutage(tag, { zeroResponseDomains, shardTotalResponses, aborted, softWallClockHit }) {
   if (aborted || softWallClockHit) return;
@@ -276,7 +267,7 @@ export async function runDomainAdsEnrich(sql, {
           );
           const fallbackOut = { domain, current_ad_network: 'failed' };
           Object.defineProperty(fallbackOut, '_transport', {
-            value: { gotResponse: false, zeroResponseTransportError: !isExcludedStage5OutageError(err) },
+            value: { gotResponse: false, zeroResponseTransportError: !isNonOutageAdsError(err) },
             enumerable: false
           });
           return fallbackOut;

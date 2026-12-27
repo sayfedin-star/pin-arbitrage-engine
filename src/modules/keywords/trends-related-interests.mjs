@@ -5,13 +5,13 @@
  * Pure leaf imported by `src/modules/keywords/trends-interest.mjs` (0 cycles).
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { Semaphore } from '../../utils.mjs';
 import { relatedInterestsCache } from '../../lib/cache-registry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import { isPgProgrammingError } from './trends-cache.mjs';
 import { persistInterestExpansions } from './expansion-engine.mjs';
 
 export const PINTEREST_FANOUT_CONCURRENCY = 4;
@@ -222,7 +222,7 @@ export async function fetchKeywordRelatedInterestsWith(fetchInterestVolumeFn, te
       hopDepth: options.hopDepth ?? 1,
       country: options.country || 'US'
     }).catch((err) => {
-      if (isPgProgrammingError(err)) throw err;
+      if (isFatalPgSqlError(err)) throw err;
       console.warn('[trends-interest] persistInterestExpansions (related) failed:', redactSecrets(err?.message || String(err)));
     });
   }

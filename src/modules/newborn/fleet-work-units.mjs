@@ -9,10 +9,10 @@
  * 3. Option B retires legacy `snowball_pins` / `related_pin_snowball` shard planning (0 phantom runners).
  */
 
+import { isPlainObject } from '../../domain/normalizers.mjs';
 import { applyCookieAwareShardCap } from '../workspaces/cookie-pool.mjs';
 import {
   MAX_FLEET_SHARDS,
-  isPlainObject,
   deepClonePlain,
   foldWorkspaceTargetsIntoFleetOverrides,
   resolveSurfaceActivity,

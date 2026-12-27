@@ -15,9 +15,8 @@ import {
   sanitizeVisualAnnotations
 } from '../../src/domain/pin-intelligence-titles.mjs';
 import { resolveNonSelfRootPinId } from '../../src/domain/pin-intelligence-slim.mjs';
-import { isPinTombstoned } from '../../src/lib/live-pin-sql.mjs';
+import { isPinTombstoned, resolveCanonicalDeletedStatus } from '../../src/lib/live-pin-sql.mjs';
 import { evaluateLivePinMetricAcceptance } from '../../src/lib/math-hydration.mjs';
-import { resolveCanonicalDeletedStatus } from '../../src/modules/pins/tombstone.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { extractAuthenticPinTitle } from '../../src/domain/pin-title-engine.mjs';
 import { CREATOR_PIDGETS_DEDUP_WINDOW_MS } from './creator-velocity-context.mjs';

@@ -7,16 +7,15 @@
 
 import { fetchPinFromPinResource } from '../../src/core/pinterest/index.mjs';
 import { normalizeExternalDomain } from '../../src/domain/pin-intelligence-domain.mjs';
-import { deriveIsLinkless } from '../../src/domain/normalizers.mjs';
+import { deriveIsLinkless, isPlainObject } from '../../src/domain/normalizers.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS } from '../../src/domain/pin-intelligence-titles.mjs';
-import { isPinTombstoned } from '../../src/lib/live-pin-sql.mjs';
+import { isPinTombstoned, resolveCanonicalDeletedStatus } from '../../src/lib/live-pin-sql.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../src/domain/pin-title-engine.mjs';
 import { sanitizeDestinationUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { normalizePinResourceDetails } from '../../src/modules/pins/catalog-hydration.mjs';
-import { resolveCanonicalDeletedStatus } from '../../src/modules/pins/tombstone.mjs';
-import { isPlainObject, roundTo, toTimestampMs } from './fleet-matrix.mjs';
+import { roundTo, toTimestampMs } from './fleet-matrix.mjs';
 
 function buildConfirmedDeletedPinResult(pinId, rawOrErr) {
   const deletedStatus = resolveCanonicalDeletedStatus(rawOrErr);

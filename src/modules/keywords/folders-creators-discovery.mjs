@@ -9,6 +9,11 @@
 
 import { runInTx } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import {
+  normalizeCreatorFilter,
+  normalizeCreatorRoleFilter,
+  normalizeCreatorSurfaceFilter
+} from '../../lib/validators.mjs';
 import { isValidCreatorHandle } from '../../domain/normalizers.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
@@ -32,9 +37,6 @@ import { classifyFetchedCreatorProfile, upsertCreatorNonBusinessCacheBatch } fro
 import { buildFolderFiveSurfaceCreatorHandlesSql } from '../workspaces/campaign-creators-surface-sql.mjs';
 import { linkEligibleCampaignCreatorsToFoldersSql } from './campaign-creators-autolink-sql.mjs';
 import {
-  normalizeCreatorSurfaceFilter,
-  normalizeCreatorRoleFilter,
-  normalizeCreatorFilter,
   buildFolderPinVelocityAndAggCtesSql,
   buildPagedCreatorVelocitiesCteSql
 } from './folders-creators-sql.mjs';

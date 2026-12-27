@@ -15,6 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSqlClient } from '../src/db/client.mjs';
 import { isFatalPgSqlError } from '../src/db/retry.mjs';
+import { normalizeCountryCode as normalizeHarvestCountry } from '../src/domain/normalizers.mjs';
 import { redactCredentialSecrets } from '../src/lib/ci-redaction.mjs';
 import { setDefaultDispatcher } from '../src/core/pinterest/client.mjs';
 import { clampInt, parseBoolFlag } from './lib/fleet-matrix.mjs';
@@ -28,7 +29,7 @@ import {
   appendStepSummary,
   renderMarkdownTable
 } from './lib/fleet-runner.mjs';
-import { collectShardedGlobalDueTerms, normalizeHarvestCountry } from '../src/modules/keywords/taxonomy-harvester-queries.mjs';
+import { collectShardedGlobalDueTerms } from '../src/modules/keywords/taxonomy-harvester-queries.mjs';
 import {
   TAXONOMY_SOFT_WALL_CLOCK_MS,
   harvestTaxonomyForScope,
