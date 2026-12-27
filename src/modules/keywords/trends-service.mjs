@@ -214,7 +214,7 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
           return pinterestFetch(demoUrl, { zone: 'ZERO_COOKIE', headers, signal: AbortSignal.timeout(7000) });
         };
 
-        const [prefixRes, relatedRes, interestData, demoRes, collageList] = await Promise.allSettled([
+        const settled = await Promise.allSettled([
           pinterestFetch(prefixUrl, { zone: 'ZERO_COOKIE', headers, signal: AbortSignal.timeout(7000) }),
           pinterestFetch(relatedUrl, { zone: 'ZERO_COOKIE', headers, signal: AbortSignal.timeout(7000) }),
           fetchPinterestInterestVolume(cleanTerm, {
@@ -230,6 +230,14 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
             ? fetchPinterestTrendsCollage(cleanTerm, safeCountry, { sql, force: Boolean(force), skipCacheWrite: skipCacheWrite || readOnly })
             : Promise.resolve([])
         ]);
+        const [prefixRes, relatedRes, interestData, demoRes, collageList] = settled;
+        const fatalOutcome = settled.find((r) => r.status === 'rejected' && isFatalPgSqlError(r.reason));
+        if (fatalOutcome) {
+          await Promise.all([prefixRes, relatedRes, demoRes].map((r) => (
+            r?.status === 'fulfilled' ? cancelResponseBody(r.value) : null
+          )));
+          throw fatalOutcome.reason;
+        }
 
         let primaryCounts = [];
         let matchedTerm = cleanTerm;

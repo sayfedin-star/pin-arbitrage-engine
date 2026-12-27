@@ -7,6 +7,7 @@
  */
 
 import { chunkArray } from '../utils.mjs';
+import { isFatalPgSqlError } from '../db/retry.mjs';
 import { safeDecodeUriParam } from '../domain/keyword-slug.mjs';
 import { sanitizeDestinationUrl } from '../core/pinterest/index.mjs';
 import {
@@ -210,6 +211,9 @@ export async function urlGlobalSavesRoutesPlugin(app) {
             workspaceId: effectiveWid
           });
         }));
+        for (const res of chunkRes) {
+          if (res.status === 'rejected' && isFatalPgSqlError(res.reason)) throw res.reason;
+        }
         fetchResults.push(...chunkRes);
       }
 

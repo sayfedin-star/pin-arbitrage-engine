@@ -156,6 +156,15 @@
     return Boolean(text && (text.indexOf('API_SECRET_KEY is not configured') !== -1 || text.indexOf('AUTH_NOT_CONFIGURED') !== -1 || text.indexOf('AUTH_MISCONFIGURED') !== -1));
   }
 
+  function isLogoutRequestUrl(rawUrl) {
+    var s = typeof rawUrl === 'string' ? rawUrl : (rawUrl && typeof rawUrl.url === 'string' ? rawUrl.url : String(rawUrl || ''));
+    if (!s) return false;
+    try {
+      var base = (win.location && /^https?:\/\//i.test(String(win.location.href || ''))) ? win.location.href : 'http://localhost';
+      return new URL(s, base).pathname.replace(/\/+$/, '') === '/api/auth/logout';
+    } catch (_) { return /^\/api\/auth\/logout(?:\/?$|[?#])/.test(s); }
+  }
+
   function createTimeoutSignal(timeoutMs) {
     if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
       return { signal: AbortSignal.timeout(timeoutMs), cleanup: function() {} };
@@ -298,7 +307,7 @@
       }
     }
 
-    if (rawRes.status === 401 && win.location && typeof win.location.pathname === 'string' && win.location.pathname !== '/login') {
+    if (rawRes.status === 401 && !isLogoutRequestUrl(url) && win.location && typeof win.location.pathname === 'string' && win.location.pathname !== '/login') {
       var loginRedirectUrl = '/login?next=' + encodeURIComponent(win.location.pathname + (win.location.search || ''));
       try {
         if (typeof win.location.assign === 'function') win.location.assign(loginRedirectUrl);

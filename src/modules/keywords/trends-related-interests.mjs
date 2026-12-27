@@ -179,6 +179,13 @@ export async function fetchKeywordRelatedInterestsWith(fetchInterestVolumeFn, te
         Promise.allSettled(additionPromises)
       ]);
 
+      for (const r of settledRelated) {
+        if (r.status === 'rejected' && isFatalPgSqlError(r.reason)) throw r.reason;
+      }
+      for (const r of settledAdditions) {
+        if (r.status === 'rejected' && isFatalPgSqlError(r.reason)) throw r.reason;
+      }
+
       const relatedInterests = settledRelated
         .filter((r) => r.status === 'fulfilled' && r.value)
         .map((r) => r.value)

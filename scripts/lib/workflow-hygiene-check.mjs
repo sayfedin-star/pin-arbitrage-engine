@@ -145,7 +145,7 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
       errors.push(`${fileName} [job:${jobId}]: forbidden VPS_SSH_PRIVATE_KEY secret exposure.`);
     }
     for (const ifEntry of collectMultilineKeyEntries(jobLines, IF_KEY_SET)) {
-      if (/\bsecrets\s*(?:\.|\[)/.test(ifEntry.value)) {
+      if (/\bsecrets\b/i.test(ifEntry.value)) {
         errors.push(`${fileName} [job:${jobId}]: invalid GitHub Actions syntax — secrets.* cannot be used directly in if:.`);
       }
     }

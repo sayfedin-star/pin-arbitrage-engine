@@ -446,4 +446,36 @@ describe('242.4 — Tier-1 < 65 KiB Wire Caps Across All 5 Uncapped + 3 Paginate
       await app.close();
     }
   });
+
+  it('preserves full_name on ideas_pivots and key on related_interests across shallow & deep Idea Page compaction (< 65 KiB)', () => {
+    const shallowIdea = {
+      success: true, found: true, term: 'boho bedroom', internal_search_count: 42000, seo_breadcrumbs: ['Home Decor'],
+      ideas_pivots: [{ id: '700001', label: '', full_name: `boho bedroom pivot 0 ${'P'.repeat(140)}`, url: '/ideas/p0/700001/', metadata: { d: 'M'.repeat(70_000) } }],
+      related_interests: [{ id: '800001', name: 'Boho Related 0', key: `interest_key_0_${'K'.repeat(140)}`, url: '/ideas/r0/800001/' }]
+    };
+    const shallowOut = compactorsMod.enforceIdeaIntelligenceWireBudget(shallowIdea);
+    assert.ok(measureUtf8JsonBytes(shallowIdea) > WIRE_BUDGET_BYTES && measureUtf8JsonBytes(shallowOut) < WIRE_BUDGET_BYTES);
+    assert.equal(shallowOut.ideas_pivots[0].full_name.length, 100);
+    assert.equal(shallowOut.related_interests[0].key.length, 100);
+
+    const deepIdea = {
+      success: true, found: true, term: 'boho bedroom', internal_search_count: 42000, seo_breadcrumbs: ['Home Decor'],
+      top_pins: Array.from({ length: 6 }, (_, i) => ({ id: String(900000 + i), blob: FAT })),
+      ideas_pivots: Array.from({ length: 260 }, (_, i) => ({
+        id: String(700000 + i), label: '', full_name: `boho bedroom pivot ${i}`,
+        url: `/ideas/boho-bedroom-pivot-${i}/${700000 + i}/`, raw_blob: 'D'.repeat(220)
+      })),
+      related_interests: Array.from({ length: 260 }, (_, i) => ({
+        id: String(800000 + i), name: `Boho Related ${i}`, key: `interest_key_${i}`,
+        url: `/ideas/rel-${i}/${800000 + i}/`, raw_blob: 'R'.repeat(220)
+      }))
+    };
+    assert.ok(measureUtf8JsonBytes(deepIdea) > WIRE_BUDGET_BYTES);
+    const capped = compactorsMod.enforceIdeaIntelligenceWireBudget(deepIdea);
+    assert.ok(measureUtf8JsonBytes(capped) < WIRE_BUDGET_BYTES, 'Deep-compacted Idea Page payload must stay < 65 KiB');
+    assert.equal('top_pins' in capped, false, 'Deep compaction step must execute when shallow step remains >= 65 KiB');
+    assert.ok(capped.ideas_pivots.length > 0 && capped.related_interests.length > 0);
+    assert.ok(capped.ideas_pivots.every((p) => !('raw_blob' in p) && typeof p.full_name === 'string' && p.full_name.startsWith('boho bedroom pivot ')));
+    assert.ok(capped.related_interests.every((r) => !('raw_blob' in r) && typeof r.key === 'string' && r.key.startsWith('interest_key_')));
+  });
 });

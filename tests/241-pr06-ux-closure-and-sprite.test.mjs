@@ -13,13 +13,14 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
 import { requestContextStorage } from '../src/http/security-and-response.mjs';
+import { resolveAndAttachSsrBootstrap } from '../src/routes/ssr-bootstrap.mjs';
 import { renderAppSidebar } from '../src/ui/app-sidebar.mjs';
 import { renderExpandableTextClamp } from '../src/ui/shared/ssr-primitives.mjs';
 import { getLoginPageHtml } from '../src/ui/login/index.mjs';
 import { renderSerpStudioPromotedTab } from '../src/ui/keywords/serp-studio-promoted-tab.mjs';
 import { getRadarPageHtml } from '../src/ui/radar/index.mjs';
 import { PAE_SHELL_TEXT, getVendorAsset } from '../src/ui/shell-asset.mjs';
-import { getClientJsAsset } from '../src/ui/client-assets.mjs';
+import { getClientJsAsset, serializeSafeJsonForInlineScript } from '../src/ui/client-assets.mjs';
 import {
   extractCompiledClassSelectors,
   verifyVendorIconSprite
@@ -43,14 +44,18 @@ function normalizeHeaders(h) {
   return Object.fromEntries(Object.entries(h).map(([k, v]) => [k.toLowerCase(), String(v)]));
 }
 
-function bootShellVm({ fetchImpl, csrfToken = 'csrf-logout-test-1', pathname = '/radar' } = {}) {
+function bootShellVm({ fetchImpl, csrfToken = 'csrf-logout-test-1', pathname = '/radar', search = '' } = {}) {
   const dispatched = [];
   const toasts = [];
-  let assignedUrl = null;
+  const assignedUrls = [];
   const prefetchedLinks = [];
+  const head = {
+    appendChild: (el) => { el.parentNode = head; prefetchedLinks.push(el); },
+    removeChild: (el) => { const idx = prefetchedLinks.indexOf(el); if (idx !== -1) prefetchedLinks.splice(idx, 1); }
+  };
   const doc = {
     body: { hasAttribute: () => false, removeAttribute: () => {}, appendChild: () => {} },
-    head: { appendChild: (el) => { prefetchedLinks.push(el); } },
+    head,
     documentElement: { classList: { contains: () => false, add: () => {}, remove: () => {} } },
     addEventListener: () => {},
     querySelectorAll: (sel) => (sel === 'link[data-pae-prefetch]' ? [...prefetchedLinks] : []),
@@ -74,9 +79,9 @@ function bootShellVm({ fetchImpl, csrfToken = 'csrf-logout-test-1', pathname = '
     location: {
       origin: 'http://localhost:3000',
       pathname,
-      search: '',
-      href: `http://localhost:3000${pathname}`,
-      assign: (u) => { assignedUrl = String(u); }
+      search,
+      href: `http://localhost:3000${pathname}${search}`,
+      assign: (u) => { assignedUrls.push(String(u)); }
     },
     dispatchEvent: (ev) => { dispatched.push(ev); return true; },
     fetch: fetchImpl || (async () => okJson({ success: true }))
@@ -91,7 +96,13 @@ function bootShellVm({ fetchImpl, csrfToken = 'csrf-logout-test-1', pathname = '
   vm.createContext(ctx);
   vm.runInContext(PAE_SHELL_TEXT, ctx);
   win.PAE.toast = (msg, type) => { toasts.push({ msg, type }); };
-  return { win, doc, dispatched, toasts, getAssignedUrl: () => assignedUrl, resetAssignedUrl: () => { assignedUrl = null; } };
+  return {
+    win, doc, dispatched, toasts,
+    seedPrefetchLink: () => { head.appendChild({ rel: 'prefetch', href: '/discover' }); },
+    getAssignedUrl: () => (assignedUrls.length > 0 ? assignedUrls.at(-1) : null),
+    getAssignedUrls: () => [...assignedUrls],
+    resetAssignedUrl: () => { assignedUrls.length = 0; }
+  };
 }
 
 function bootKeywordsRig({ pathname = '/keywords/sourdough-bread', initialSlug = '', fetchImpl }) {
@@ -237,6 +248,68 @@ describe('241.1 — Authenticated Sign-Out Control & window.PAE.logout()', () =>
       await authApp.close();
     }
   });
+
+  it('treats HTTP 401 on POST /api/auth/logout as already signed out without ?next= redirect or error toast, while preserving 500/network handling', async () => {
+    let mode = '401-json';
+    const vmEnv = bootShellVm({
+      pathname: '/campaigns/42',
+      search: '?tab=pairs',
+      fetchImpl: async () => {
+        if (mode === '401-json') return okJson({ success: false, error: 'UNAUTHORIZED', message: 'Session expired' }, 401);
+        if (mode === '401-text') return new Response('Unauthorized', { status: 401, headers: { 'content-type': 'text/plain' } });
+        if (mode === '500') return okJson({ success: false, error: 'INTERNAL_ERROR', message: 'Logout backend down' }, 500);
+        if (mode === 'network') throw new TypeError('Failed to fetch');
+        return okJson({ success: true }, 200);
+      }
+    });
+    let prefetchClears = 0;
+    const origClearPrefetch = vmEnv.win.PAE.clearPrefetchState;
+    vmEnv.win.PAE.clearPrefetchState = () => { prefetchClears += 1; return origClearPrefetch(); };
+
+    // 1. JSON 401 -> clears prefetch/bootstrap, redirects cleanly to /login (no ?next=), 0 error toasts
+    vmEnv.seedPrefetchLink();
+    assert.equal(await vmEnv.win.PAE.logout(), true);
+    assert.deepEqual(vmEnv.getAssignedUrls(), ['/login'], '401 logout must redirect cleanly to /login without ?next=');
+    assert.equal(vmEnv.toasts.length, 0, '401 logout must emit 0 error toasts');
+    assert.equal(prefetchClears, 1, '401 logout must call clearPrefetchState()');
+    assert.equal(vmEnv.doc.querySelectorAll('link[data-pae-prefetch]').length, 0);
+    assert.equal(vmEnv.win.PAE.getBootstrapSlice('folders'), null);
+
+    // 2. Plain-text upstream proxy 401 -> same clean sign-out (also proves logoutInFlight reset)
+    mode = '401-text';
+    vmEnv.resetAssignedUrl();
+    vmEnv.seedPrefetchLink();
+    assert.equal(await vmEnv.win.PAE.logout(), true);
+    assert.deepEqual(vmEnv.getAssignedUrls(), ['/login']);
+    assert.equal(vmEnv.toasts.length, 0);
+    assert.equal(prefetchClears, 2);
+
+    // 3. HTTP 500 & network error -> show error toast, do not redirect, and do not trap logoutInFlight
+    mode = '500';
+    vmEnv.resetAssignedUrl();
+    assert.equal(await vmEnv.win.PAE.logout(), false);
+    assert.deepEqual(vmEnv.getAssignedUrls(), []);
+    assert.equal(vmEnv.toasts.length, 1);
+    assert.equal(vmEnv.toasts[0].type, 'error');
+    assert.ok(vmEnv.toasts[0].msg.includes('Logout backend down'));
+
+    mode = 'network';
+    assert.equal(await vmEnv.win.PAE.logout(), false);
+    assert.deepEqual(vmEnv.getAssignedUrls(), []);
+    assert.equal(vmEnv.toasts.length, 2);
+    assert.equal(vmEnv.toasts[1].type, 'error');
+    assert.ok(vmEnv.toasts[1].msg.includes('Failed to fetch'));
+
+    mode = '200';
+    assert.equal(await vmEnv.win.PAE.logout(), true, 'logoutInFlight must remain unlocked after 500/network failures');
+    assert.deepEqual(vmEnv.getAssignedUrls(), ['/login']);
+
+    // 4. Non-logout 401 still auto-redirects via safeApiFetch with ?next= (including query mentioning /api/auth/logout)
+    mode = '401-json';
+    vmEnv.resetAssignedUrl();
+    await vmEnv.win.PAE.safeApiFetch('/api/keywords?next=/api/auth/logout');
+    assert.deepEqual(vmEnv.getAssignedUrls(), ['/login?next=%2Fcampaigns%2F42%3Ftab%3Dpairs']);
+  });
 });
 
 describe('241.2 — Static line-clamp Map & Copy/Version Closure', () => {
@@ -338,6 +411,34 @@ describe('241.3 — /keywords/:slug Lazy Keyword-List Load & Back-Navigation Hyd
     assert.equal(kw4.isKeywordSwitcherOpen, true);
     assert.equal(kw4._keywordsLoaded, true);
     assert.equal(urls4.filter((u) => u.startsWith('/api/keywords?')).length, 1);
+  });
+
+  it('omits /api/keywords SSR preload on live GET /keywords/:slug while preserving it on GET /keywords and /keywords/', async () => {
+    const expectedPreload = '/api/keywords?limit=10&offset=0&fields=slim&sort=total_pins';
+    const sql = createMockSql(() => []);
+    const app = makeTestApp({ sql, env: { NODE_ENV: 'test', API_SECRET_KEY: '', SHIELD_PIN: '' } });
+    try {
+      const slugRes = await app.inject({ method: 'GET', url: '/keywords/sourdough-bread' });
+      assert.equal(slugRes.statusCode, 200);
+      assert.ok(slugRes.body.includes('window.__PAE_SSR_BOOTSTRAP__'));
+      assert.ok(slugRes.body.includes('window.__INITIAL_KEYWORD_SLUG__ = "sourdough-bread"'));
+      assert.equal(slugRes.body.includes('window.__PAE_PRELOAD__'), false, '/keywords/:slug must emit 0 preload scripts');
+      assert.equal(/\/api\/keywords\b/.test(slugRes.body), false, '/keywords/:slug must emit 0 /api/keywords preload references');
+      assert.equal(/rel=["']?preload/i.test(slugRes.body), false, '/keywords/:slug must emit 0 preload link tags');
+
+      const dashRes = await app.inject({ method: 'GET', url: '/keywords' });
+      assert.equal(dashRes.statusCode, 200);
+      assert.ok(dashRes.body.includes('window.__PAE_PRELOAD__'), '/keywords must keep parallel preload script');
+      assert.ok(dashRes.body.includes(serializeSafeJsonForInlineScript(expectedPreload)), '/keywords must preload /api/keywords');
+
+      const trailingStore = { workspaceId: 1, csrfToken: 'tok' };
+      await requestContextStorage.run(trailingStore, async () => {
+        await resolveAndAttachSsrBootstrap({ sql, request: { url: '/keywords/', authMode: 'session' }, routeKind: 'keywords' });
+      });
+      assert.equal(trailingStore.ssrPreloadUrl, expectedPreload, '/keywords/ trailing slash must preserve preload');
+    } finally {
+      await app.close();
+    }
   });
 });
 

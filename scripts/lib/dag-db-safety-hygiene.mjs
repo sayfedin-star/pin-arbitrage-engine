@@ -5,50 +5,30 @@
  *   - Gate G2: AST outer-`sql` tx leak guard (`.begin`, `.savepoint`, `.transaction`,
  *     `runInTx`, `runInRetryableTx`, `runInSavepoint`, `attachTransactionBridge`, nested closures,
  *     any param name, `jsonbParam`/`execComposedSql` arg passes; ignores non-calling `typeof`).
- *   - Gate G6: Zero-heuristic AST guard requiring every non-teardown `.catch()` on direct
- *     `sql`/`tx` or SQL-taking helpers to unconditionally throw / exit non-zero OR locally
- *     invoke `isFatalPgSqlError`/`isRethrowablePgError` + `throw` (or deferred enclosing
- *     `throw` / cross-file AST-verified fail-closed helper factory).
+ *   - Gate G6: Zero-heuristic AST guard requiring fail-closed fatal-PG propagation on
+ *     non-teardown SQL `.catch()`, 2-arg `.then(onFulfilled, onRejected)`, and SQL `Promise.allSettled()`.
  */
 
 import path from 'node:path';
-import { getMemberPropertyName as getPropName, resolveStaticString } from './dag-test-hygiene.mjs';
+import { getMemberPropertyName as getPropName } from './dag-test-hygiene.mjs';
+import {
+  FN_TYPES,
+  FATAL_GUARDS,
+  lineAt,
+  forEachChild,
+  walkAst,
+  unwrapExpr,
+  isNonZeroExitExpr,
+  stmtFails,
+  stmtsFail,
+  extractReturnedExpr,
+  classifyCatchReceiver,
+  collectSqlTaintSets,
+  isSqlAllSettledGuarded
+} from './dag-db-safety-sql-catch.mjs';
 
 const TX_METHODS = new Set(['begin', 'savepoint', 'transaction']);
 const TX_HELPERS = new Set(['runInTx', 'runInRetryableTx']);
-const SQL_METHODS = new Set(['unsafe', 'begin', 'savepoint', 'transaction', 'reserve', 'end']);
-const SQL_ARG0_HELPERS = new Set(['runInTx', 'runInRetryableTx', 'runInSavepoint', 'execComposedSql', 'jsonbParam']);
-const PROMISE_COMBINATORS = new Set(['all', 'allSettled', 'race', 'any', 'resolve']);
-const FATAL_GUARDS = new Set(['isFatalPgSqlError', 'isRethrowablePgError']);
-const FN_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
-const SQL_HANDLE_RE = /^(?:sql|tx|sp|dbSql|targetSql|activeSql|writeSql|readSql|txSql|sqlOrTx|pgClient|pgSql|reservedConn|sharedClient)$/i;
-const ROLLBACK_RE = /^ROLLBACK(?:\s+TO\s+SAVEPOINT\s+[a-z0-9_]+)?$/i;
-const TEARDOWN_TPL_RE = /^(?:ROLLBACK(?:\s+TO\s+SAVEPOINT\s+[a-z0-9_]+)?|SELECT\s+pg_advisory_unlock\s*\([^()]*\))$/i;
-const cleanSqlStmt = (s) => String(s || '').trim().replace(/;+$/, '').trim();
-
-const lineAt = (code, off) => {
-  let line = 1;
-  if (typeof code === 'string' && off > 0) for (let i = 0, n = Math.min(off, code.length); i < n; i++) if (code.charCodeAt(i) === 10) line++;
-  return line;
-};
-const forEachChild = (node, cb) => {
-  for (const k in node) {
-    if (k === 'type' || k === 'loc' || k === 'start' || k === 'end') continue;
-    const v = node[k];
-    if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) if (v[i]?.type) cb(v[i]); } else if (v?.type) cb(v);
-  }
-};
-const walkAst = (node, parent, fn) => { if (node && typeof node === 'object' && fn(node, parent) !== false) forEachChild(node, (c) => walkAst(c, node, fn)); };
-const unwrapExpr = (node) => {
-  let cur = node;
-  while (cur && typeof cur === 'object') {
-    if (cur.type === 'ChainExpression') cur = cur.expression;
-    else if (cur.type === 'AwaitExpression') cur = cur.argument;
-    else if (cur.type === 'SequenceExpression' && cur.expressions?.length) cur = cur.expressions[cur.expressions.length - 1];
-    else break;
-  }
-  return cur;
-};
 
 function collectPatternNames(p, out = new Set()) {
   if (!p || typeof p !== 'object') return out;
@@ -79,7 +59,6 @@ function extractHandlePath(expr) {
 const matchesForbidden = (p, set) => { if (!p) return null; for (const f of set) if (p === f || p.startsWith(`${f}.`)) return f; return null; };
 const dropShadowed = (set, locals) => (!locals?.size ? set : new Set([...set].filter((p) => !locals.has(p.split('.')[0]))));
 const expandAliases = (seed, edges) => { const out = new Set([seed]); for (const cur of out) for (const nb of (edges.get(cur) || [])) out.add(nb); return out; };
-const templateQuasis = (tpl) => (tpl?.type === 'TemplateLiteral' ? (tpl.quasis || []).map((q) => String(q?.value?.cooked ?? q?.value?.raw ?? '')).join(' __P__ ') : '');
 
 const collectScopeAliasesAndFns = (ast) => {
   const aliasEdges = new Map();
@@ -206,70 +185,6 @@ function inspectFileTxLeakHygiene(ast, code, rel) {
   return [...new Set(violations)];
 }
 
-const isSqlHandleExpr = (expr, handles) => {
-  const n = unwrapExpr(expr);
-  if (!n) return false;
-  if (n.type === 'Identifier') return SQL_HANDLE_RE.test(n.name) || handles.has(n.name);
-  return n.type === 'MemberExpression' && (getPropName(n) === 'noRetry' ? isSqlHandleExpr(n.object, handles) : SQL_HANDLE_RE.test(getPropName(n)));
-};
-const exprHasSqlHandleOrThunk = (node, handles, thunks) => {
-  let found = false;
-  walkAst(node, null, (n, p) => {
-    if (found) return false;
-    if (n.type === 'TaggedTemplateExpression' && isSqlHandleExpr(n.tag, handles)) { found = true; return false; }
-    if (n.type === 'Identifier' && (SQL_HANDLE_RE.test(n.name) || handles.has(n.name) || thunks.has(n.name))) {
-      if ((p?.type === 'MemberExpression' && !p.computed && p.property === n) || (p?.type === 'Property' && !p.computed && p.key === n)) return;
-      found = true; return false;
-    }
-  });
-  return found;
-};
-
-function classifyCatchReceiver(rawRecv, handles, promises, thunks) {
-  let cur = unwrapExpr(rawRecv);
-  while (cur?.type === 'CallExpression') {
-    const c = unwrapExpr(cur.callee);
-    const prop = c?.type === 'MemberExpression' ? getPropName(c) : '';
-    if (prop === 'then' || prop === 'finally') { cur = unwrapExpr(c.object); continue; }
-    if (prop === 'resolve' && unwrapExpr(c.object)?.name === 'Promise' && cur.arguments?.[0]) { cur = unwrapExpr(cur.arguments[0]); continue; }
-    break;
-  }
-  if (!cur) return 'non_sql';
-  if (cur.type === 'CallExpression') {
-    const c = unwrapExpr(cur.callee);
-    if (c?.type === 'MemberExpression') {
-      const prop = getPropName(c);
-      if ((prop === 'end' || prop === 'release') && isSqlHandleExpr(c.object, handles)) return 'teardown';
-      if (prop === 'unsafe' && isSqlHandleExpr(c.object, handles)) {
-        const a0 = unwrapExpr(cur.arguments?.[0]);
-        return ROLLBACK_RE.test(cleanSqlStmt(a0?.type === 'TemplateLiteral' ? templateQuasis(a0) : resolveStaticString(a0))) ? 'teardown' : 'sql';
-      }
-      if (SQL_METHODS.has(prop) && isSqlHandleExpr(c.object, handles)) return 'sql';
-      if (unwrapExpr(c.object)?.name === 'Promise' && PROMISE_COMBINATORS.has(prop) &&
-          (cur.arguments || []).some((a) => exprHasSqlHandleOrThunk(a, handles, promises) || exprHasSqlHandleOrThunk(a, handles, thunks))) return 'sql';
-    }
-    if (isSqlHandleExpr(c, handles) || (FN_TYPES.has(c?.type) && exprHasSqlHandleOrThunk(c.body, handles, thunks))) return 'sql';
-    return (cur.arguments || []).some((a) => exprHasSqlHandleOrThunk(a, handles, thunks)) ? 'sql' : 'non_sql';
-  }
-  if (cur.type === 'TaggedTemplateExpression' && isSqlHandleExpr(cur.tag, handles)) return TEARDOWN_TPL_RE.test(cleanSqlStmt(templateQuasis(cur.quasi))) ? 'teardown' : 'sql';
-  return cur.type === 'Identifier' && promises.has(cur.name) ? 'sql' : 'non_sql';
-}
-
-const isNonZeroExitExpr = (expr) => {
-  const e = unwrapExpr(expr);
-  if (e?.type === 'CallExpression' && unwrapExpr(e.callee)?.type === 'MemberExpression' && unwrapExpr(e.callee.object)?.name === 'process' && getPropName(e.callee) === 'exit') {
-    return Boolean(e.arguments?.[0] && !(e.arguments[0].type === 'Literal' && Number(e.arguments[0].value) === 0));
-  }
-  return Boolean(e?.type === 'AssignmentExpression' && e.operator === '=' && e.left?.type === 'MemberExpression' && unwrapExpr(e.left.object)?.name === 'process' && getPropName(e.left) === 'exitCode' && e.right && !(e.right.type === 'Literal' && Number(e.right.value) === 0));
-};
-const stmtFails = (st) => (!st ? false
-  : st.type === 'ThrowStatement' ? true
-  : st.type === 'ExpressionStatement' ? isNonZeroExitExpr(st.expression)
-  : st.type === 'BlockStatement' ? stmtsFail(st.body || [])
-  : st.type === 'IfStatement' ? Boolean(st.alternate && stmtFails(st.consequent) && stmtFails(st.alternate))
-  : st.type === 'TryStatement' ? Boolean((st.finalizer && stmtFails(st.finalizer)) || (stmtFails(st.block) && (!st.handler || stmtFails(st.handler.body))))
-  : false);
-function stmtsFail(stmts) { for (const s of stmts) { if (stmtFails(s)) return true; if (s.type === 'ReturnStatement') return false; } return false; }
 const isFatalCall = (node, errName) => { const n = unwrapExpr(node); return Boolean(n?.type === 'CallExpression' && FATAL_GUARDS.has(n.callee?.name) && n.arguments?.[0]?.name === errName); };
 const isUncondFatalTest = (node, errName) => { const n = unwrapExpr(node); return Boolean(n && (isFatalCall(n, errName) || (n.type === 'LogicalExpression' && n.operator === '||' && (isUncondFatalTest(n.left, errName) || isUncondFatalTest(n.right, errName))))); };
 const isDeferredFatalTest = (node, errName, targetVar) => {
@@ -352,45 +267,75 @@ const isFactoryFailClosed = (fn) => {
   walkAst(fn.body, null, (n) => { if (n !== fn && FN_TYPES.has(n.type)) return false; if (n.type === 'ReturnStatement') rets.push(n.argument); });
   return rets.length > 0 && rets.every((r) => isFnFailClosed(unwrapExpr(r), null, 0));
 };
+
+function isDeferredErrorEnvelopeGuarded(fn, parent, enclosing, callEnd) {
+  if (!fn || !FN_TYPES.has(fn.type) || !enclosing) return false;
+  const errName = fn.params?.[0]?.type === 'Identifier' ? fn.params[0].name : null;
+  const ret = errName ? extractReturnedExpr(fn) : null;
+  if (!ret || ret.type !== 'ObjectExpression') return false;
+  const preservesErr = (ret.properties || []).some((pr) => pr.type === 'Property' && unwrapExpr(pr.value)?.type === 'Identifier' && unwrapExpr(pr.value).name === errName);
+  const envVar = parent?.type === 'VariableDeclarator' && parent.id?.type === 'Identifier' ? parent.id.name : null;
+  if (!preservesErr || !envVar) return false;
+  let envUsed = false;
+  let fatalThrown = false;
+  const okFlag = (x) => {
+    const u = unwrapExpr(x);
+    if (!u || u.type === 'BinaryExpression') return false;
+    if (u.type === 'LogicalExpression' && u.operator === '&&') return okFlag(u.left) && okFlag(u.right);
+    return u.type === 'Identifier' || u.type === 'MemberExpression' || (u.type === 'UnaryExpression' && u.operator === '!' && (unwrapExpr(u.argument)?.type === 'Identifier' || unwrapExpr(u.argument)?.type === 'MemberExpression'));
+  };
+  const isUnnarrowedEnvelopeFatal = (test) => {
+    const t = unwrapExpr(test);
+    if (!t) return false;
+    if (t.type === 'CallExpression' && FATAL_GUARDS.has(t.callee?.name)) return true;
+    if (t.type === 'LogicalExpression' && t.operator === '||') return isUnnarrowedEnvelopeFatal(t.left) || isUnnarrowedEnvelopeFatal(t.right);
+    return t.type === 'LogicalExpression' && t.operator === '&&' && ((isUnnarrowedEnvelopeFatal(t.left) && (okFlag(t.right) || isUnnarrowedEnvelopeFatal(t.right))) || (isUnnarrowedEnvelopeFatal(t.right) && okFlag(t.left)));
+  };
+  walkAst(enclosing, null, (n, p) => {
+    if (n !== enclosing && FN_TYPES.has(n.type)) return false;
+    if (n.start <= callEnd) return;
+    if (n.type === 'Identifier' && n.name === envVar && !(p?.type === 'MemberExpression' && !p.computed && p.property === n)) envUsed = true;
+    if (n.type === 'IfStatement' && isUnnarrowedEnvelopeFatal(n.test) && stmtFails(n.consequent)) fatalThrown = true;
+  });
+  return envUsed && fatalThrown;
+}
+
 function inspectFileSilentSqlCatchHygiene(ast, code, rel, parsedByFile = null, filePath = null) {
   if (!ast || typeof ast !== 'object') return [];
   const violations = [];
-  const handles = new Set();
-  const promises = new Set();
-  const thunks = new Set();
-  walkAst(ast, null, (n) => {
-    if (n.type === 'CallExpression' && SQL_ARG0_HELPERS.has(n.callee?.name) && n.arguments?.[0]?.type === 'Identifier') handles.add(n.arguments[0].name);
-    else if (n.type === 'TaggedTemplateExpression' && n.tag?.type === 'Identifier' && n.tag.name !== 'fragSqlAdapter') handles.add(n.tag.name);
-    else if (n.type === 'VariableDeclarator' && n.id?.type === 'Identifier' && n.init) {
-      const init = unwrapExpr(n.init);
-      const fn = init?.type === 'CallExpression' ? (unwrapExpr(init.callee)?.name || getPropName(unwrapExpr(init.callee))) : '';
-      if (fn === 'getSqlClient' || fn === 'createSqlClient' || fn === 'attachTransactionBridge' || fn === 'reserve' || isSqlHandleExpr(init, handles)) handles.add(n.id.name);
-      if (FN_TYPES.has(init?.type) && exprHasSqlHandleOrThunk(init.body, handles, thunks)) thunks.add(n.id.name);
-      else if (init?.type === 'ConditionalExpression' && ((FN_TYPES.has(init.consequent?.type) && exprHasSqlHandleOrThunk(init.consequent.body, handles, thunks)) || (FN_TYPES.has(init.alternate?.type) && exprHasSqlHandleOrThunk(init.alternate.body, handles, thunks)))) thunks.add(n.id.name);
-    }
-  });
-  walkAst(ast, null, (n) => {
-    if (n.type === 'VariableDeclarator' && n.id?.type === 'Identifier' && n.init && n.init.type !== 'AwaitExpression') {
-      const raw = n.init.type === 'ChainExpression' ? n.init.expression : n.init;
-      if (raw?.type !== 'AwaitExpression' && !FN_TYPES.has(raw?.type) && classifyCatchReceiver(raw, handles, promises, thunks) === 'sql') promises.add(n.id.name);
-    }
-  });
-  const walkScoped = (node, enclosing) => {
+  const sets = collectSqlTaintSets(ast);
+  const checkHandler = (h, enclosing, callEnd) => (
+    FN_TYPES.has(h?.type) ? isFnFailClosed(h, enclosing, callEnd)
+      : (h?.type === 'Identifier' ? isFnFailClosed(resolveFnDef(h.name, ast, filePath, parsedByFile), null, 0)
+      : (h?.type === 'CallExpression' && h.callee?.type === 'Identifier' ? isFactoryFailClosed(resolveFnDef(h.callee.name, ast, filePath, parsedByFile)) : false))
+  );
+  const walkScoped = (node, enclosing, ancestors) => {
     if (!node || typeof node !== 'object') return;
     const nextEnc = FN_TYPES.has(node.type) ? node : enclosing;
-    if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression' && getPropName(node.callee) === 'catch' &&
-        classifyCatchReceiver(node.callee.object, handles, promises, thunks) === 'sql') {
-      const h = unwrapExpr(node.arguments?.[0]);
-      const ok = FN_TYPES.has(h?.type) ? isFnFailClosed(h, enclosing, node.end)
-        : (h?.type === 'Identifier' ? isFnFailClosed(resolveFnDef(h.name, ast, filePath, parsedByFile), null, 0)
-        : (h?.type === 'CallExpression' && h.callee?.type === 'Identifier' ? isFactoryFailClosed(resolveFnDef(h.callee.name, ast, filePath, parsedByFile)) : false));
-      if (!ok) violations.push(`${rel}:${lineAt(code, node.start)} (G6 silent SQL .catch(): must throw/exit non-zero or guard with isFatalPgSqlError/isRethrowablePgError + throw)`);
+    if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression') {
+      const prop = getPropName(node.callee);
+      if (prop === 'catch' && classifyCatchReceiver(node.callee.object, sets) === 'sql') {
+        if (!checkHandler(unwrapExpr(node.arguments?.[0]), enclosing, node.end)) {
+          violations.push(`${rel}:${lineAt(code, node.start)} (G6 silent SQL .catch(): must throw/exit non-zero or guard with isFatalPgSqlError/isRethrowablePgError + throw)`);
+        }
+      } else if (prop === 'then' && (node.arguments?.length || 0) >= 2 && classifyCatchReceiver(node.callee.object, sets) === 'sql') {
+        const h = unwrapExpr(node.arguments[1]);
+        const isNoopNull = !h || (h.type === 'Literal' && h.value === null) || (h.type === 'Identifier' && h.name === 'undefined');
+        if (!isNoopNull && !checkHandler(h, enclosing, node.end) && !isDeferredErrorEnvelopeGuarded(h, ancestors[ancestors.length - 1], enclosing, node.end)) {
+          violations.push(`${rel}:${lineAt(code, node.start)} (G6 silent SQL .then(onFulfilled, onRejected): rejection handler must throw/exit non-zero or guard with isFatalPgSqlError/isRethrowablePgError + throw)`);
+        }
+      } else if (prop === 'allSettled' && unwrapExpr(node.callee.object)?.name === 'Promise' && !isSqlAllSettledGuarded(node, ancestors, sets, enclosing)) {
+        violations.push(`${rel}:${lineAt(code, node.start)} (G6 unguarded SQL Promise.allSettled(): must rethrow fatal PG rejections via isFatalPgSqlError/isRethrowablePgError)`);
+      }
     }
-    forEachChild(node, (c) => walkScoped(c, nextEnc));
+    ancestors.push(node);
+    forEachChild(node, (c) => walkScoped(c, nextEnc, ancestors));
+    ancestors.pop();
   };
-  walkScoped(ast, ast);
+  walkScoped(ast, ast, []);
   return [...new Set(violations)];
 }
+
 export const inspectTxLeakHygieneForTest = (ast, code = '', rel = '<memory>') => inspectFileTxLeakHygiene(ast, code, rel);
 export const inspectSilentSqlCatchHygieneForTest = (ast, code = '', rel = '<memory>', parsedByFile = null, filePath = null) => inspectFileSilentSqlCatchHygiene(ast, code, rel, parsedByFile, filePath);
 export function inspectRepoDbSafetyHygiene(absRoot, runtimeFiles, parsedByFile) {

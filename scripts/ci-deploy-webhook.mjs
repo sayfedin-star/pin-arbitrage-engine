@@ -15,6 +15,14 @@ import { redactCredentialSecrets } from '../src/lib/ci-redaction.mjs';
 const DEFAULT_TIMEOUT_MS = 180_000;
 const MAX_RESPONSE_BODY_BYTES = 64 * 1024;
 
+function safeDecodeURIComponent(val) {
+  try {
+    return decodeURIComponent(val);
+  } catch (_) {
+    return '';
+  }
+}
+
 function collectWebhookSecretFragments(webhookUrl) {
   const raw = String(webhookUrl || '').trim();
   if (!raw) return [];
@@ -22,33 +30,110 @@ function collectWebhookSecretFragments(webhookUrl) {
   try {
     const parsed = new URL(raw);
     fragments.add(parsed.href);
-    if (parsed.username) fragments.add(parsed.username);
-    if (parsed.password) fragments.add(parsed.password);
+    if (parsed.host) fragments.add(parsed.host);
+    if (parsed.hostname) {
+      fragments.add(parsed.hostname);
+      const bareHost = parsed.hostname.replace(/^\[|\]$/g, '');
+      if (bareHost) fragments.add(bareHost);
+    }
+    if (parsed.username) {
+      fragments.add(parsed.username);
+      const decUser = safeDecodeURIComponent(parsed.username);
+      if (decUser) fragments.add(decUser);
+    }
+    if (parsed.password) {
+      fragments.add(parsed.password);
+      const decPass = safeDecodeURIComponent(parsed.password);
+      if (decPass) fragments.add(decPass);
+    }
     if (parsed.pathname && parsed.pathname.length > 1) {
       fragments.add(parsed.pathname);
+      const decPath = safeDecodeURIComponent(parsed.pathname);
+      if (decPath && decPath.length > 1) fragments.add(decPath);
       for (const seg of parsed.pathname.split('/')) {
         if (seg.length >= 6) fragments.add(seg);
+        const decSeg = safeDecodeURIComponent(seg);
+        if (decSeg.length >= 6) fragments.add(decSeg);
       }
     }
     if (parsed.search && parsed.search.length > 1) {
       fragments.add(parsed.search);
+      const decSearch = safeDecodeURIComponent(parsed.search);
+      if (decSearch && decSearch.length > 1) fragments.add(decSearch);
       for (const [, val] of parsed.searchParams.entries()) {
         if (val && val.length >= 4) fragments.add(val);
+      }
+      for (const pair of parsed.search.slice(1).split('&')) {
+        const eq = pair.indexOf('=');
+        const rawVal = eq >= 0 ? pair.slice(eq + 1) : '';
+        if (rawVal.length >= 4) fragments.add(rawVal);
       }
     }
   } catch (_) {}
   return [...fragments].filter((s) => s.length >= 4).sort((a, b) => b.length - a.length);
 }
 
+function collectApiSecretFragments(apiSecretKey) {
+  const raw = String(apiSecretKey ?? '');
+  if (!raw) return [];
+  const out = new Set();
+  if (raw.length >= 4) out.add(raw);
+  const trimmed = raw.trim();
+  if (trimmed.length >= 4) out.add(trimmed);
+  if (/[\r\n\0]/.test(raw)) {
+    for (const part of raw.split(/[\r\n\0]+/)) {
+      const p = part.trim();
+      if (p.length >= 4) out.add(p);
+    }
+  }
+  return [...out];
+}
+
+function replaceCaseInsensitive(str, needle, replacement) {
+  if (!needle) return str;
+  const lowerStr = str.toLowerCase();
+  const lowerNeedle = needle.toLowerCase();
+  let idx = lowerStr.indexOf(lowerNeedle);
+  if (idx === -1) return str;
+  let out = '';
+  let pos = 0;
+  while (idx !== -1) {
+    out += str.slice(pos, idx) + replacement;
+    pos = idx + needle.length;
+    idx = lowerStr.indexOf(lowerNeedle, pos);
+  }
+  return out + str.slice(pos);
+}
+
+function collectWebhookHostFragments(webhookUrl) {
+  const raw = String(webhookUrl || '').trim();
+  if (!raw) return [];
+  const hosts = new Set();
+  try {
+    const parsed = new URL(raw);
+    if (parsed.host && parsed.host.length >= 4) hosts.add(parsed.host);
+    if (parsed.hostname) {
+      if (parsed.hostname.length >= 4) hosts.add(parsed.hostname);
+      const bare = parsed.hostname.replace(/^\[|\]$/g, '');
+      if (bare.length >= 4) hosts.add(bare);
+    }
+  } catch (_) {}
+  return [...hosts].sort((a, b) => b.length - a.length);
+}
+
 export function redactDeployWebhookText(text, { apiSecretKey = '', webhookUrl = '', maxLen = 300 } = {}) {
-  let out = redactCredentialSecrets(String(text ?? ''));
-  const secretList = collectWebhookSecretFragments(webhookUrl);
-  const cleanKey = String(apiSecretKey || '');
-  if (cleanKey.length >= 4) secretList.push(cleanKey);
-  secretList.sort((a, b) => b.length - a.length);
+  let out = String(text ?? '');
+  const secretList = [
+    ...collectWebhookSecretFragments(webhookUrl),
+    ...collectApiSecretFragments(apiSecretKey)
+  ].sort((a, b) => b.length - a.length);
   for (const frag of secretList) {
     if (out.includes(frag)) out = out.split(frag).join('[REDACTED]');
   }
+  for (const hostFrag of collectWebhookHostFragments(webhookUrl)) {
+    out = replaceCaseInsensitive(out, hostFrag, '[REDACTED]');
+  }
+  out = redactCredentialSecrets(out);
   return out.replace(/[\r\n\0]+/g, ' ').trim().slice(0, maxLen);
 }
 
@@ -137,18 +222,25 @@ export async function runCiDeployWebhook({
   const logErr = (msg) => (typeof logger?.error === 'function' ? logger.error(msg) : logOut(msg));
 
   const rawWebhookUrl = String(sourceEnv.VPS_DEPLOY_HOOK_URL || '').trim();
-  const apiSecretKey = String(sourceEnv.API_SECRET_KEY || '').trim();
+  const rawApiSecretKey = String(sourceEnv.API_SECRET_KEY ?? '');
+  const apiSecretKey = rawApiSecretKey.trim();
   const expectedSha = String(sourceEnv.EXPECTED_COMMIT_SHA || '').trim();
   const ref = String(sourceEnv.GITHUB_REF || '').trim() || 'refs/heads/main';
   const repository = String(sourceEnv.GITHUB_REPOSITORY || '').trim();
   const payload = { expected_sha: expectedSha, commit_sha: expectedSha, ref, repository };
-  const redact = (s) => redactDeployWebhookText(s, { apiSecretKey, webhookUrl: rawWebhookUrl, maxLen: 300 });
+  const redact = (s) => redactDeployWebhookText(s, { apiSecretKey: rawApiSecretKey, webhookUrl: rawWebhookUrl, maxLen: 300 });
 
   let parsedUrl;
   try {
     parsedUrl = validateDeployWebhookUrl(rawWebhookUrl);
   } catch (err) {
     const msg = redact(err?.message || String(err));
+    logErr(`❌ ${msg}`);
+    return { ok: false, status: 0, error: msg, payload };
+  }
+
+  if (/[\r\n\0]/.test(rawApiSecretKey)) {
+    const msg = 'API_SECRET_KEY contains forbidden control characters (CR/LF/NUL) — aborting deploy (fail-closed).';
     logErr(`❌ ${msg}`);
     return { ok: false, status: 0, error: msg, payload };
   }

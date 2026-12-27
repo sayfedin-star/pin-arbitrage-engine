@@ -180,9 +180,27 @@ const clampInt = (raw, fallback, min, max) => {
   const n = Number.parseInt(String(raw ?? ''), 10);
   return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
 };
-const redactSecret = (text, secret) => (!secret || secret.length < 4 ? String(text || '') : String(text || '').split(secret).join('***'));
+const redactSecret = (text, secret) => {
+  let out = String(text ?? '');
+  const raw = String(secret ?? '');
+  if (!raw) return out;
+  const frags = new Set();
+  if (raw.length >= 4) frags.add(raw);
+  const trimmed = raw.trim();
+  if (trimmed.length >= 4) frags.add(trimmed);
+  if (/[\r\n\0]/.test(raw)) {
+    for (const part of raw.split(/[\r\n\0]+/)) {
+      const p = part.trim();
+      if (p.length >= 4) frags.add(p);
+    }
+  }
+  for (const frag of [...frags].sort((a, b) => b.length - a.length)) {
+    if (out.includes(frag)) out = out.split(frag).join('***');
+  }
+  return out;
+};
 const parseFailOnError = (env) => ['true', '1', 'yes'].includes(readActionInput(env, 'fail-on-error', 'false').toLowerCase());
-const sanitizeText = (val, secret, maxLen = 200) => redactSecret(redactCredentialSecrets(String(val ?? '')), secret).slice(0, maxLen);
+const sanitizeText = (val, secret, maxLen = 200) => redactCredentialSecrets(redactSecret(String(val ?? ''), secret)).slice(0, maxLen);
 const sanitizeSingleLineOutput = (val, secret, maxLen = 64) => sanitizeText(val, secret, maxLen).replace(/[\r\n\0]+/g, ' ').trim().slice(0, maxLen);
 const toNonNegInt = (val) => (Number.isFinite(Number(val)) && Number(val) > 0 ? Math.trunc(Number(val)) : 0);
 
@@ -275,12 +293,19 @@ export async function runNotifyFanoutForTest({
   const failOnError = parseFailOnError(env);
   const logLine = (msg) => logger.log(msg);
   const logErr = (msg) => (typeof logger.error === 'function' ? logger.error(msg) : logger.log(msg));
-  const apiSecretKey = readActionInput(env, 'api-secret-key', '');
+  const rawApiSecretKey = String(env['INPUT_API-SECRET-KEY'] ?? env['INPUT_API_SECRET_KEY'] ?? '');
+  const apiSecretKey = rawApiSecretKey.trim();
   const finish = (result) => {
-    const outputs = buildNotifyOutputs({ status: result.status, summary: result.responseSummary || null, ok: result.ok, secret: apiSecretKey });
+    const outputs = buildNotifyOutputs({ status: result.status, summary: result.responseSummary || null, ok: result.ok, secret: rawApiSecretKey });
     emitGitHubOutputs(env, outputs);
     return { ...result, outputs };
   };
+
+  if (/[\r\n\0]/.test(rawApiSecretKey)) {
+    const msg = `API_SECRET_KEY contains forbidden control characters (CR/LF/NUL) — refusing ${label} (fail-closed).`;
+    (failOnError ? logErr : logLine)(`${failOnError ? '❌' : '⚠️'} ${msg}`);
+    return finish({ ok: false, skipped: false, status: 0, attempts: 0, targetUrl: '', payload: null, error: 'INVALID_API_SECRET_KEY', failOnError });
+  }
 
   if (!apiSecretKey) {
     if (failOnError) {
@@ -376,7 +401,7 @@ export async function runNotifyFanoutForTest({
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (isMain) {
   const failOnError = parseFailOnError(process.env);
-  const apiSecretKey = readActionInput(process.env, 'api-secret-key', '');
+  const apiSecretKey = String(process.env['INPUT_API-SECRET-KEY'] ?? process.env['INPUT_API_SECRET_KEY'] ?? '');
   runNotifyFanoutForTest({ env: process.env })
     .then((res) => { process.exit(failOnError && !res?.ok ? 1 : 0); })
     .catch((err) => {

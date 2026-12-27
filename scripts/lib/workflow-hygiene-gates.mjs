@@ -9,8 +9,8 @@
 
 import {
   SETUP_BRIDGE_ACTION_RE, SETUP_PAE_NODE_ACTION_RE, NOTIFY_FANOUT_ACTION_RE,
-  splitJobSteps, normalizeStepLines, scanYamlSectionEntries, hasYamlKeyInSection,
-  collectMultilineKeyEntries, unquoteScalar, splitTopLevelOp
+  extractGhaExpressions, splitJobSteps, normalizeStepLines, scanYamlSectionEntries,
+  hasYamlKeyInSection, collectMultilineKeyEntries, unquoteScalar, splitTopLevelOp
 } from './workflow-hygiene-rules.mjs';
 
 const STAGE_FINALIZE_GATE_SPECS = Object.freeze({
@@ -103,6 +103,10 @@ function checkFinalizeGateJob(fileName, reqNeeds, jobs, errors) {
   const tmVal = Number(headText.match(/^\s*timeout-minutes:\s*(\d+)\s*(?:#.*)?$/m)?.[1] || 0);
   if (tmVal < 1 || tmVal > 5) errors.push(`${fileName} [job:finalize-gate]: timeout-minutes must be 1..5 (got ${tmVal || 'unset'}).`);
   for (const [re, msg] of GATE_BANS) if (re.test(gateText)) errors.push(`${fileName} [job:finalize-gate]: ${msg}`);
+  const hasBareSecretsExpr =
+    extractGhaExpressions(gateText).some((expr) => /\bsecrets\b/i.test(expr)) ||
+    collectMultilineKeyEntries(gateLines, IF_KEY_SET).some((entry) => /\bsecrets\b/i.test(entry.value));
+  if (hasBareSecretsExpr) errors.push(`${fileName} [job:finalize-gate]: zero-secret gate must not reference secrets (including bare secrets / toJSON(secrets)).`);
   const actualNeeds = extractNeedsSet(headerLines);
   for (const dep of reqNeeds) if (!actualNeeds.has(dep)) errors.push(`${fileName} [job:finalize-gate]: needs must include "${dep}".`);
   const andClauses = splitTopLevelOp(collectMultilineKeyEntries(headerLines, IF_KEY_SET)[0]?.value || '', '&');

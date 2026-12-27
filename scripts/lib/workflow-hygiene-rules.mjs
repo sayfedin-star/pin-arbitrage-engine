@@ -63,6 +63,22 @@ export const INLINE_CLOUDFLARED_INSTALL_RE = /cloudflared-linux-amd64\.deb|dpkg\
 export const SECRETS_INHERIT_RE = /^\s*secrets:\s*['"]?inherit['"]?\s*(?:#.*)?$/m;
 const REUSABLE_WORKFLOW_USES_RE = /^\s*uses:\s*['"]?\.\/\.github\/workflows\/[a-zA-Z0-9._-]+\.ya?ml['"]?\s*(?:#.*)?$/m;
 export const GITHUB_WORKFLOW_EXPR_RE = /\bgithub\.workflow\b/;
+export const FORBIDDEN_TOJSON_EXPR_RE = /\btoJSON\s*\(\s*(?:secrets|inputs|github\s*(?:\.\s*event|\[\s*['"]event['"]\s*\])\s*(?:\.\s*inputs|\[\s*['"]inputs['"]\s*\])?)\s*\)/i;
+
+export function extractGhaExpressions(text) {
+  const s = String(text || '');
+  const exprs = [];
+  let pos = 0;
+  while (pos < s.length) {
+    const start = s.indexOf('${{', pos);
+    if (start === -1) break;
+    const end = s.indexOf('}}', start + 3);
+    if (end === -1) break;
+    exprs.push(s.slice(start + 3, end));
+    pos = end + 2;
+  }
+  return exprs;
+}
 
 export function isReusableCallerJob(headerLines) { return REUSABLE_WORKFLOW_USES_RE.test((headerLines || []).join('\n')); }
 
@@ -142,17 +158,107 @@ export function normalizeStepLines(stepLines) {
   return stepLines.length ? [stepLines[0].replace(/^(\s*)-\s/, (_, sp) => `${sp}  `), ...stepLines.slice(1)] : [];
 }
 
+function advanceFlowState(str, i, state) {
+  const ch = str[i];
+  if (state.quote) {
+    if (state.quote === '"' && ch === '\\') return 1;
+    if (state.quote === "'" && ch === "'" && str[i + 1] === "'") return 1;
+    if (ch === state.quote) state.quote = null;
+    return 0;
+  }
+  if (ch === "'" || ch === '"') state.quote = ch;
+  else if (ch === '{') state.br++;
+  else if (ch === '}' && state.br > 0) state.br--;
+  else if (ch === '[') state.sq++;
+  else if (ch === ']' && state.sq > 0) state.sq--;
+  return 0;
+}
+
+export function parseYamlFlowMappingEntries(flowText) {
+  const raw = String(flowText || '').trim();
+  const openIdx = raw.indexOf('{');
+  if (openIdx === -1) return [];
+  const st = { quote: null, br: 0, sq: 0 };
+  let closeIdx = -1;
+  for (let i = openIdx; i < raw.length; i++) {
+    i += advanceFlowState(raw, i, st);
+    if (!st.quote && st.br === 0) { closeIdx = i; break; }
+  }
+  const inner = closeIdx !== -1 ? raw.slice(openIdx + 1, closeIdx) : raw.slice(openIdx + 1);
+  const parts = [];
+  let segStart = 0;
+  Object.assign(st, { quote: null, br: 0, sq: 0 });
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (!st.quote && st.br === 0 && st.sq === 0 && ch === ',') { parts.push(inner.slice(segStart, i)); segStart = i + 1; continue; }
+    i += advanceFlowState(inner, i, st);
+  }
+  parts.push(inner.slice(segStart));
+  const out = [];
+  for (const part of parts) {
+    const seg = part.trim();
+    if (!seg) continue;
+    let colonIdx = -1;
+    Object.assign(st, { quote: null, br: 0, sq: 0 });
+    for (let i = 0; i < seg.length; i++) {
+      if (!st.quote && st.br === 0 && st.sq === 0 && seg[i] === ':') { colonIdx = i; break; }
+      i += advanceFlowState(seg, i, st);
+    }
+    if (colonIdx === -1) continue;
+    const key = unquoteScalar(seg.slice(0, colonIdx));
+    if (key) out.push([key, seg.slice(colonIdx + 1).trim()]);
+  }
+  return out;
+}
+
+export function collectBalancedFlowMapping(lines, startIdx, firstChunk) {
+  let acc = firstChunk;
+  const st = { quote: null, br: 0, sq: 0 };
+  const isClosed = (str) => {
+    for (let k = 0; k < str.length; k++) {
+      k += advanceFlowState(str, k, st);
+      if (!st.quote && st.br === 0) return true;
+    }
+    return false;
+  };
+  let nextIdx = startIdx;
+  if (!isClosed(firstChunk)) {
+    for (let j = startIdx + 1; j < lines.length; j++) {
+      acc += ' ' + lines[j].trim();
+      nextIdx = j;
+      if (isClosed(lines[j])) break;
+    }
+  }
+  return { text: acc, nextIdx };
+}
+
 export function scanYamlSectionEntries(lines, sectionIndent, sectionKey) {
   const sectionRe = new RegExp(`^ {${sectionIndent}}${sectionKey}:\\s*(?:#.*)?$`);
+  const sectionFlowRe = new RegExp(`^ {${sectionIndent}}${sectionKey}:\\s*(\\{.*)$`);
   const exitRe = new RegExp(`^ {0,${sectionIndent}}\\S`);
   const entryRe = new RegExp(`^( {${sectionIndent + 2},})([A-Za-z0-9_-]+):\\s*(.*)$`);
   const entries = [];
   let inSection = false;
+  const consumeFlow = (idx, chunk) => {
+    const { text, nextIdx } = collectBalancedFlowMapping(lines, idx, chunk);
+    entries.push(...parseYamlFlowMappingEntries(text));
+    return nextIdx;
+  };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (!inSection) { if (sectionRe.test(line)) inSection = true; continue; }
+    if (!inSection) {
+      const fm = line.match(sectionFlowRe);
+      if (fm) { i = consumeFlow(i, fm[1]); continue; }
+      if (sectionRe.test(line)) inSection = true;
+      continue;
+    }
     if (!line.trim() || /^\s*#/.test(line)) continue;
-    if (exitRe.test(line)) { inSection = sectionRe.test(line); continue; }
+    if (exitRe.test(line)) {
+      const fm = line.match(sectionFlowRe);
+      if (fm) { inSection = false; i = consumeFlow(i, fm[1]); continue; }
+      inSection = sectionRe.test(line);
+      continue;
+    }
     const m = line.match(entryRe);
     if (m) { const { value, nextIdx } = collectMultilineValue(lines, i, m[1].length, m[3]); entries.push([m[2], value]); i = nextIdx; }
   }

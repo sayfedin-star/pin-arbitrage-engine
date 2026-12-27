@@ -11,6 +11,7 @@
 
 import {
   COOKIE_SECRET_REF_RE,
+  FORBIDDEN_TOJSON_EXPR_RE,
   SSH_PRIVATE_KEY_REF_RE,
   SETUP_PAE_NODE_ACTION_RE,
   NOTIFY_FANOUT_ACTION_RE,
@@ -103,6 +104,8 @@ export function checkCiWorkflow(jobs, fullText, errors, { strictHardening = fals
   const step4Plus = step4Idx !== -1 ? deployJob.slice(step4Idx) : '';
   if (step4Idx !== -1 && COOKIE_SECRET_REF_RE.test(step4Plus)) errors.push('ci.yml: Step 4+ read-only verification must not expose COOKIE_ENCRYPTION_KEY* secrets.');
   if (step4Idx !== -1 && SSH_PRIVATE_KEY_REF_RE.test(step4Plus)) errors.push('ci.yml: Step 4+ read-only verification must not expose VPS_SSH_PRIVATE_KEY secrets.');
+  if (step4Idx !== -1 && /\bVPS_DEPLOY_HOOK_URL\b/.test(step4Plus)) errors.push('ci.yml: Step 4+ read-only verification must not expose VPS_DEPLOY_HOOK_URL secret.');
+  if (step4Idx !== -1 && FORBIDDEN_TOJSON_EXPR_RE.test(step4Plus)) errors.push('ci.yml: Step 4+ read-only verification must not serialize secrets via toJSON().');
   if (!strictHardening) return;
   if (step4Idx !== -1 && /\bCLOUDFLARE_API_TOKEN\b/.test(step4Plus)) errors.push('ci.yml: Step 4+ read-only verification must not expose CLOUDFLARE_API_TOKEN secret.');
   if (!/\bverify_only\b/.test(fullText) || !/\bdeploy_and_verify\b/.test(fullText)) errors.push('ci.yml: workflow_dispatch must preserve both verify_only and deploy_and_verify modes.');

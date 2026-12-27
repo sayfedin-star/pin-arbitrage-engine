@@ -233,9 +233,15 @@ export function enforceIdeaIntelligenceWireBudget(payload, maxBytes = WIRE_BUDGE
   const slimItem = (item, trunc, deep) => {
     if (typeof item === 'string') return trunc(item, deep ? 64 : 100);
     if (!item || typeof item !== 'object') return item;
-    if (!deep) return omitKeys({ ...item, name: trunc(item.name, 100), term: trunc(item.term, 100), label: trunc(item.label, 100) }, ['metadata', 'pins']);
+    if (!deep) {
+      const out = omitKeys({ ...item }, ['metadata', 'pins']);
+      for (const k of ['name', 'term', 'label', 'full_name', 'key']) {
+        if (typeof out[k] === 'string') out[k] = trunc(out[k], 100);
+      }
+      return out;
+    }
     const out = {};
-    for (const k of ['id', 'interest_id', 'name', 'term', 'label', 'slug', 'url', 'search_volume']) {
+    for (const k of ['id', 'interest_id', 'name', 'term', 'label', 'full_name', 'key', 'slug', 'url', 'search_volume']) {
       if (item[k] !== undefined) out[k] = typeof item[k] === 'string' ? trunc(item[k], 80) : item[k];
     }
     return out;

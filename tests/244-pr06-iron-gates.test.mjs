@@ -231,6 +231,8 @@ describe('244.3 Iron Gate G3 — patch-postgres.mjs --check & Fail-Closed Apply'
     const liveCheck = runPatchCli(process.cwd(), ['--check']);
     assert.equal(liveCheck.status, 0, `Live repo --check must pass: ${liveCheck.stderr}`);
 
+    let patchedConn = '';
+    let patchedIndex = '';
     await withTempSyntheticRepo('pae-g3-ok-', {
       'node_modules/postgres/package.json': JSON.stringify({ name: 'postgres', version: '3.4.9' }),
       'node_modules/postgres/src/connection.js': BASE_PG_CONN,
@@ -245,17 +247,60 @@ describe('244.3 Iron Gate G3 — patch-postgres.mjs --check & Fail-Closed Apply'
 
       const post = runPatchCli(root, ['--check']);
       assert.equal(post.status, 0, `Patched repo must pass --check: ${post.stderr}`);
+      patchedConn = await readTempFileText(path.join(root, 'node_modules/postgres/src/connection.js'));
+      patchedIndex = await readTempFileText(path.join(root, 'node_modules/postgres/src/index.js'));
     });
 
     await withTempSyntheticRepo('pae-g3-partial-', {
       'node_modules/postgres/package.json': JSON.stringify({ name: 'postgres', version: '3.4.9' }),
-      'node_modules/postgres/src/connection.js': '// [pae-postgres-patch:nextWrite-null-socket]\n// [pae-postgres-patch:closed-null-socket]\n// [pae-postgres-patch:bind-non-mutating]\n',
+      'node_modules/postgres/src/connection.js': patchedConn,
       'node_modules/postgres/src/index.js': BASE_PG_INDEX
     }, (root) => {
       const partial = patchPostgresFiles(root, { check: true });
       assert.equal(partial.ok, false);
+      assert.equal(partial.nextWrite, 'already_patched');
+      assert.equal(partial.closed, 'already_patched');
+      assert.equal(partial.bindNonMutating, 'already_patched');
       assert.equal(partial.rollback, 'unpatched');
       assert.equal(runPatchCli(root, ['--check']).status, 1, 'Partial 3/4 patch must fail --check');
+    });
+
+    const tamperedConn = `// [pae-postgres-patch:nextWrite-null-socket]\n${BASE_PG_CONN}`;
+    await withTempSyntheticRepo('pae-g3-corrupted-unpatched-body-', {
+      'node_modules/postgres/package.json': JSON.stringify({ name: 'postgres', version: '3.4.9' }),
+      'node_modules/postgres/src/connection.js': tamperedConn,
+      'node_modules/postgres/src/index.js': patchedIndex
+    }, async (root) => {
+      const checkRes = patchPostgresFiles(root, { check: true });
+      assert.equal(checkRes.ok, false);
+      assert.equal(checkRes.nextWrite, 'corrupted_patch');
+      assert.equal(runPatchCli(root, ['--check']).status, 1, 'Marker-only + unpatched body must fail --check');
+
+      const applyRes = patchPostgresFiles(root, { check: false });
+      assert.equal(applyRes.ok, false);
+      assert.equal(applyRes.nextWrite, 'corrupted_patch');
+      assert.equal(runPatchCli(root, []).status, 1, 'Marker-only + unpatched body must fail apply');
+      assert.equal(await readTempFileText(path.join(root, 'node_modules/postgres/src/connection.js')), tamperedConn);
+    });
+
+    const markerOnlyConn = '// [pae-postgres-patch:nextWrite-null-socket]\n// [pae-postgres-patch:closed-null-socket]\n// [pae-postgres-patch:bind-non-mutating]\n';
+    const tamperedIndex = `// [pae-postgres-patch:rollback-catch]\n${BASE_PG_INDEX}`;
+    await withTempSyntheticRepo('pae-g3-corrupted-marker-only-', {
+      'node_modules/postgres/package.json': JSON.stringify({ name: 'postgres', version: '3.4.9' }),
+      'node_modules/postgres/src/connection.js': markerOnlyConn,
+      'node_modules/postgres/src/index.js': tamperedIndex
+    }, async (root) => {
+      for (const check of [true, false]) {
+        const res = patchPostgresFiles(root, { check });
+        assert.equal(res.ok, false);
+        assert.equal(res.nextWrite, 'corrupted_patch');
+        assert.equal(res.closed, 'corrupted_patch');
+        assert.equal(res.bindNonMutating, 'corrupted_patch');
+        assert.equal(res.rollback, 'corrupted_patch');
+      }
+      assert.equal(runPatchCli(root, ['--check']).status, 1);
+      assert.equal(runPatchCli(root, []).status, 1);
+      assert.equal(await readTempFileText(path.join(root, 'node_modules/postgres/src/index.js')), tamperedIndex);
     });
 
     await withTempSyntheticRepo('pae-g3-missing-', {}, (root) => {
@@ -320,7 +365,16 @@ describe('244.5 Iron Gate G6 — Zero-Heuristic Fail-Closed SQL .catch() Guard',
       ['narrowed && fatal check', 'export const f = (sql) => sql`SELECT 1`.catch((err) => { if (isFatalPgSqlError(err) && err.code === "42P01") throw err; return []; });'],
       ['early return before fatal check', 'export const f = (sql) => sql`SELECT 1`.catch((err) => { if (err.message === "timeout") return []; if (isFatalPgSqlError(err)) throw err; });'],
       ['process.exit(0)', 'export const f = (sql) => sql`SELECT 1`.catch(() => { process.exit(0); });'],
-      ['stored SQL promise var', 'export async function f(sql) { const p = sql`SELECT 1`; return p.catch(() => []); }']
+      ['stored SQL promise var', 'export async function f(sql) { const p = sql`SELECT 1`; return p.catch(() => []); }'],
+      ['2-arg .then silent SQL', 'export const f = (sql) => sql`SELECT 1`.then((r) => r, () => []);'],
+      ['2-arg .then helper log-only', 'export const f = (sql) => loadRows(sql).then((r) => r, (err) => { console.warn(err); return null; });'],
+      ['2-arg .then narrowed fatal check', 'export const f = (sql) => sql`SELECT 1`.then((r) => r, (err) => { if (isFatalPgSqlError(err) && err.code === "42P01") throw err; return []; });'],
+      ['2-arg .then unguarded envelope', 'export async function f(sql) { const s = sql`SELECT 1`.then(() => ({ ok: true }), (err) => ({ ok: false, err })); return s; }'],
+      ['allSettled discarded SQL', 'export async function f(sql) { await Promise.allSettled([sql`SELECT 1`]); }'],
+      ['allSettled swallowed SQL filter', 'export async function f(sql) { const res = await Promise.allSettled([loadRows(sql)]); return res.filter((r) => r.status === "fulfilled"); }'],
+      ['allSettled narrowed fatal check', 'export async function f(sql) { const res = await Promise.allSettled([loadRows(sql)]); for (const r of res) { if (r.status === "rejected" && isFatalPgSqlError(r.reason) && r.reason.code === "42P01") throw r.reason; } }'],
+      ['allSettled 2nd SQL slot unguarded', 'export async function f(sql) { const [a, b] = await Promise.allSettled([loadA(sql), loadB(sql)]); if (a.status === "rejected" && isFatalPgSqlError(a.reason)) throw a.reason; return b; }'],
+      ['allSettled pushed SQL opts array', 'export async function f(opts) { const fetchOpts = { sql: opts.sql }; const tasks = []; tasks.push(load(fetchOpts)); const [out] = await Promise.all([Promise.allSettled(tasks)]); return out; }']
     ];
     for (const [label, src] of badCatchSnippets) {
       const v = inspectSilentSqlCatchHygieneForTest(parseMod(src), src, 'src/modules/pins/bad.mjs');
@@ -334,7 +388,16 @@ describe('244.5 Iron Gate G6 — Zero-Heuristic Fail-Closed SQL .catch() Guard',
       'export const f = (sql) => runJob(sql).catch((err) => { console.error(err); process.exit(1); });',
       'export async function f(sql) { let finErr = null; await rel(sql).catch((e) => { if (isFatalPgSqlError(e) && !finErr) finErr = e; }); if (finErr) throw finErr; }',
       'export const f = (sql, tx, reservedConn, n) => [sql.end({ timeout: 2 }).catch(() => {}), reservedConn.release().catch(() => {}), sql.unsafe("ROLLBACK").catch(() => {}), tx.unsafe(`ROLLBACK TO SAVEPOINT ${n}`).catch(() => {}), sql`SELECT pg_advisory_unlock(${n});`.catch(() => {})];',
-      'export async function f(sql, req, env) { const body = await req.json().catch(() => ({})); const row = await loadOne(sql); await tripBreaker(env, row.id).catch(() => {}); return body; }'
+      'export async function f(sql, req, env) { const body = await req.json().catch(() => ({})); const row = await loadOne(sql); await tripBreaker(env, row.id).catch(() => {}); return body; }',
+      'export const f = (sql) => sql`SELECT 1`.then((r) => r, (err) => { if (isFatalPgSqlError(err)) throw err; return []; });',
+      'export const f = (sql, u) => [sql`SELECT 1`.then((r) => r, null), sql`SELECT 1`.then((r) => r, undefined), fetchUrl(u).then((r) => r, () => null), sql.end({ timeout: 2 }).then(() => {}, () => {})];',
+      'export async function f(sql) { const p = sql`SELECT 1`; const s = p.then(() => ({ ok: true, err: null }), (err) => ({ ok: false, err })); const o = await s; if (o && !o.ok && isFatalPgSqlError(o.err)) throw o.err; }',
+      'export async function f(urls) { return await Promise.allSettled(urls.map((u) => fetchUrl(u))); }',
+      'export async function f(sql) { const rows = await sql`SELECT url FROM t`; return await Promise.allSettled(rows.map((r) => fetchUrl(r.url))); }',
+      'export async function f(sql) { const res = await Promise.allSettled([loadRows(sql)]); for (const r of res) { if (r.status === "rejected" && isFatalPgSqlError(r.reason)) throw r.reason; } return res; }',
+      'export async function f(sql) { const res = await Promise.allSettled([loadRows(sql)]); const bad = res.find((r) => r.status === "rejected" && isFatalPgSqlError(r.reason)); if (bad) throw bad.reason; return res; }',
+      'export async function f(sql, u) { const [httpRes, dbRes] = await Promise.allSettled([fetchUrl(u), loadRows(sql)]); if (dbRes.status === "rejected" && isFatalPgSqlError(dbRes.reason)) throw dbRes.reason; return [httpRes, dbRes]; }',
+      'export async function f(opts) { const fetchOpts = { sql: opts.sql }; const tasks = []; tasks.push(load(fetchOpts)); const [out] = await Promise.all([Promise.allSettled(tasks)]); for (const r of out) { if (r.status === "rejected" && isFatalPgSqlError(r.reason)) throw r.reason; } return out; }'
     ];
     for (const src of cleanCatchSnippets) {
       assert.deepEqual(inspectSilentSqlCatchHygieneForTest(parseMod(src), src, 'src/modules/pins/ok.mjs'), []);

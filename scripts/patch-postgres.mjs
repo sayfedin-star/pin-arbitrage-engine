@@ -14,9 +14,9 @@
  *
  * Modes:
  * - Default (apply): applies missing patches and exits 1 (fail-closed) on `missing_files`,
- *   `skipped_upstream_changed`, or unexpected errors.
- * - `--check` (strict read-only): never modifies files; exits 0 ONLY when all 4 markers
- *   (`nextWrite`, `closed`, `bindNonMutating`, `rollback`) verify `'already_patched'`.
+ *   `corrupted_patch`, `skipped_upstream_changed`, or unexpected errors.
+ * - `--check` (strict read-only): never modifies files; exits 0 ONLY when all 4 full patched
+ *   bodies (`nextWrite`, `closed`, `bindNonMutating`, `rollback`) verify `'already_patched'`.
  */
 
 import fs from 'node:fs';
@@ -132,10 +132,18 @@ function readInstalledPostgresVersion(rootDir) {
 
 function inspectOrApplyPatch(source, target, replacement, marker, label, installedVersion, { checkOnly = false } = {}) {
   const normalized = normalizeLf(source);
-  if (normalized.includes(marker)) {
+  const normReplacement = normalizeLf(replacement);
+  const normTarget = normalizeLf(target);
+  if (normalized.includes(normReplacement)) {
     return { content: normalized, status: 'already_patched' };
   }
-  if (!normalized.includes(target)) {
+  if (normalized.includes(marker)) {
+    console.error(
+      `[patch-postgres] ERROR: Patch marker found without intact patched body for "${label}" (postgres@${installedVersion}). Corrupted patch.`
+    );
+    return { content: normalized, status: 'corrupted_patch' };
+  }
+  if (!normalized.includes(normTarget)) {
     console.error(
       `[patch-postgres] ERROR: Expected snippet not found for "${label}" (postgres@${installedVersion}). Upstream source changed.`
     );
@@ -144,12 +152,12 @@ function inspectOrApplyPatch(source, target, replacement, marker, label, install
   if (checkOnly) {
     return { content: normalized, status: 'unpatched' };
   }
-  const updated = normalized.replace(target, () => replacement);
-  if (!updated.includes(marker)) {
+  const updated = normalized.replace(normTarget, () => normReplacement);
+  if (!updated.includes(normReplacement)) {
     console.error(
-      `[patch-postgres] ERROR: Replacement marker check did not match for "${label}" (postgres@${installedVersion}). Preserving original file.`
+      `[patch-postgres] ERROR: Replacement body check did not match for "${label}" (postgres@${installedVersion}). Preserving original file.`
     );
-    return { content: normalized, status: 'skipped_upstream_changed' };
+    return { content: normalized, status: 'corrupted_patch' };
   }
   return { content: updated, status: 'patched' };
 }
@@ -211,15 +219,6 @@ export function patchPostgresFiles(rootDir = process.cwd(), { check = false } = 
   );
   connectionSrc = resBindNonMutating.content;
 
-  if (
-    !checkOnly &&
-    (resNextWrite.status === 'patched' ||
-      resClosed.status === 'patched' ||
-      resBindNonMutating.status === 'patched')
-  ) {
-    fs.writeFileSync(connectionPath, connectionSrc, 'utf8');
-  }
-
   const indexSrc = fs.readFileSync(indexPath, 'utf8');
   const resRollback = inspectOrApplyPatch(
     indexSrc,
@@ -231,11 +230,21 @@ export function patchPostgresFiles(rootDir = process.cwd(), { check = false } = 
     { checkOnly }
   );
 
-  if (!checkOnly && resRollback.status === 'patched') {
-    fs.writeFileSync(indexPath, resRollback.content, 'utf8');
+  const statuses = [resNextWrite.status, resClosed.status, resBindNonMutating.status, resRollback.status];
+  const hasCorrupted = statuses.includes('corrupted_patch');
+  if (!checkOnly && !hasCorrupted) {
+    if (
+      resNextWrite.status === 'patched' ||
+      resClosed.status === 'patched' ||
+      resBindNonMutating.status === 'patched'
+    ) {
+      fs.writeFileSync(connectionPath, connectionSrc, 'utf8');
+    }
+    if (resRollback.status === 'patched') {
+      fs.writeFileSync(indexPath, resRollback.content, 'utf8');
+    }
   }
 
-  const statuses = [resNextWrite.status, resClosed.status, resBindNonMutating.status, resRollback.status];
   return {
     ok: computePatchOutcomeOk(statuses, checkOnly),
     version: installedVersion,

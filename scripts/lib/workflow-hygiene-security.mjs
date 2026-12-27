@@ -20,21 +20,27 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  FORBIDDEN_TOJSON_EXPR_RE,
   HARDCODED_MACHINE_ID_RE,
   splitJobSteps,
   normalizeStepLines,
+  parseYamlFlowMappingEntries,
   scanYamlSectionEntries,
   hasYamlKeyInSection,
   unquoteScalar
 } from './workflow-hygiene-rules.mjs';
+import {
+  extractRunBlocks,
+  checkRunBlockCurlAllowlist,
+  checkStepCurlEnvContext
+} from './workflow-hygiene-curl-allowlist.mjs';
 
 const SHA_PINNED_USES_RE = /^[^@\s]+@[0-9a-f]{40}$/;
 const CRLF_TR_SANITIZE_RE = /tr\s+-d\s+['"](?:\\r\\n|\\n\\r)['"]/;
 const ASSIGN_LHS_RE = /(?:^|\{\s*)(?:local\s+|export\s+)?([A-Za-z_][A-Za-z0-9_]*)=/;
 const SHELL_VAR_REF_RE = /\$\{?([A-Za-z0-9_]+)\}?/g;
-const CURL_FORBIDDEN_AUTH_RE = /(?:authorization\s*:\s*(?:bearer|basic|token|digest)\b|\b(?:x-api-key|x-pae-edge-auth|cf-access-client-secret|cf-access-client-id)\s*:|(?:^|\s)(?:--oauth2-bearer|--user|--proxy-user|-[uU])(?:\s|=|$))/i;
-const CURL_FORBIDDEN_SECRET_VAR_RE = /\$\{?[A-Z0-9_]*(?:SECRET|TOKEN|KEY|PASSWORD|WEBHOOK|COOKIE|DATABASE_URL|MACHINE_ID)[A-Z0-9_]*\}?/;
-const DISPATCH_LEASE_INPUT_RE = /\binputs\.dispatch_lease_token\b/;
+const DISPATCH_LEASE_INPUT_RE = /\b(?:github\s*(?:\.\s*event|\[\s*['"]event['"]\s*\])\s*(?:\.\s*inputs|\[\s*['"]inputs['"]\s*\])|inputs)\s*(?:\.\s*dispatch_lease_token\b|\[\s*['"]dispatch_lease_token['"]\s*\])/i;
+const SAFE_JQ_DISPATCH_LEASE_RE = /\bjq\s+-r\s+['"]\.inputs\.dispatch_lease_token(?:\s*\/\/\s*(?:""|''))?['"]\s+["']?\$\{?GITHUB_EVENT_PATH\}?["']?/g;
 const FORBIDDEN_PERM_WRITE_SCOPES = new Set(['actions', 'packages', 'id-token', 'contents', 'security-events', 'statuses', 'deployments']);
 const UNIFIED_CONCURRENCY_WORKFLOWS = new Set([
   'crawler-pipeline.yml', 'creator-profile-metrics.yml', 'domain-intelligence.yml',
@@ -44,47 +50,6 @@ const DISJOINT_CONCURRENCY_TOKEN_RE = /global-all|inputs\.(?:run_id|folder_id|in
 
 function isBlockScalarHeader(val) {
   return /^[|>](?:[+-]?\d*|\d+[+-]?)$/.test(String(val || '').replace(/\s+#.*$/, '').trim());
-}
-
-function extractRunBlocks(yamlText) {
-  const lines = String(yamlText || '').split('\n');
-  const blocks = [];
-  for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(/^( *(?:-\s+)?)run:(.*)$/);
-    if (!m) continue;
-    const keyIndent = m[1].length;
-    const rawInline = m[2].trim();
-    const startLine = i + 1;
-    const stripped = rawInline.replace(/\s+#.*$/, '').trim();
-    if (!stripped || isBlockScalarHeader(stripped)) {
-      const bodyLines = [];
-      let j = i + 1;
-      while (j < lines.length) {
-        const next = lines[j];
-        if (!next.trim()) { bodyLines.push(''); j++; continue; }
-        const ind = next.match(/^( *)/)?.[1]?.length ?? 0;
-        if (ind <= keyIndent) break;
-        bodyLines.push(next);
-        j++;
-      }
-      blocks.push({ startLine, text: bodyLines.join('\n') });
-      i = j - 1;
-    } else {
-      const parts = [rawInline];
-      let j = i + 1;
-      while (j < lines.length) {
-        const next = lines[j];
-        if (!next.trim() || /^\s*#/.test(next)) { j++; continue; }
-        const ind = next.match(/^( *)/)?.[1]?.length ?? 0;
-        if (ind <= keyIndent || /^ *[A-Za-z0-9_-]+:\s*/.test(next) || /^ *-\s/.test(next)) break;
-        parts.push(next);
-        j++;
-      }
-      blocks.push({ startLine, text: parts.join('\n') });
-      i = j - 1;
-    }
-  }
-  return blocks;
 }
 
 function hasGhaExpression(text) {
@@ -123,23 +88,52 @@ function collectNonRunUsesRefs(yamlText) {
   return refs;
 }
 
-function checkRunBlockCurlSecrets(label, block, errors) {
-  const unfolded = String(block.text || '').replace(/\\\r?\n/g, ' ');
-  for (const rawLine of unfolded.split('\n')) {
-    const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    for (const segment of trimmed.split(/&&|\|\||[;|]/)) {
-      const cmd = segment.trim();
-      if (/^(?:echo|printf)\b/.test(cmd)) continue;
-      const curlIdx = cmd.search(/\bcurl(?:\s|$)/);
-      if (curlIdx === -1) continue;
-      const curlArgv = cmd.slice(curlIdx);
-      if (CURL_FORBIDDEN_AUTH_RE.test(curlArgv) || CURL_FORBIDDEN_SECRET_VAR_RE.test(curlArgv)) {
-        errors.push(`${label}:${block.startLine}: [Gate G4] forbidden secret/auth header in curl argv — use a bare-Node script reading process.env instead.`);
-        return;
-      }
-    }
+function checkForbiddenToJsonSerialization(label, yamlText, errors) {
+  const nonComment = String(yamlText || '').replace(/^\s*#.*$/gm, '');
+  if (FORBIDDEN_TOJSON_EXPR_RE.test(nonComment)) {
+    errors.push(`${label}: [Gate G4] forbidden toJSON(secrets|inputs|github.event) serialization — leaks secrets/inputs into logs or env.`);
   }
+}
+
+function checkWorkflowDispatchLeaseTokenLeaks(fileName, yamlText, errors) {
+  const lines = String(yamlText || '').split('\n');
+  const kept = [];
+  let [inOn, inDispatch, inDispatchInputs, inRunIndent] = [false, false, false, -1];
+  for (const line of lines) {
+    if (inRunIndent !== -1 && line.trim() && (line.match(/^( *)/)?.[1]?.length ?? 0) <= inRunIndent) inRunIndent = -1;
+    if (!inOn) { if (/^on:\s*(?:#.*)?$/.test(line)) inOn = true; }
+    else if (/^\S/.test(line)) { [inOn, inDispatch, inDispatchInputs] = [false, false, false]; }
+    else if (!inDispatch) { if (/^  workflow_dispatch:\s*(?:#.*)?$/.test(line)) inDispatch = true; }
+    else if (/^  [a-zA-Z0-9_-]+:/.test(line)) { [inDispatch, inDispatchInputs] = [false, false]; }
+    else if (!inDispatchInputs) { if (/^    inputs:\s*(?:#.*)?$/.test(line)) inDispatchInputs = true; }
+    else if (/^    \S/.test(line)) inDispatchInputs = false;
+
+    if ((inDispatchInputs && !hasGhaExpression(line)) || /^\s*#/.test(line)) continue;
+    const runStart = line.match(/^( *(?:-\s+)?)run:(.*)$/);
+    if (runStart) {
+      const stripped = runStart[2].replace(/\s+#.*$/, '').trim();
+      if (!stripped || isBlockScalarHeader(stripped)) inRunIndent = runStart[1].length;
+    }
+    kept.push((inRunIndent !== -1 || runStart) && !hasGhaExpression(line)
+      ? line.replace(SAFE_JQ_DISPATCH_LEASE_RE, '')
+      : line);
+  }
+  if (DISPATCH_LEASE_INPUT_RE.test(kept.join('\n'))) {
+    errors.push(`${fileName}: [Gate G4] forbidden DISPATCH_LEASE_TOKEN / inputs.dispatch_lease_token reference in workflow (exposes lease token in run-name/env/logs) — read from $GITHUB_EVENT_PATH via jq and mask via _mask.`);
+  }
+}
+
+function splitCompositeActionSteps(actionYml) {
+  const steps = [];
+  let inSteps = false;
+  let cur = null;
+  for (const line of String(actionYml || '').split('\n')) {
+    if (!inSteps) { if (/^  steps:\s*(?:#.*)?$/.test(line)) inSteps = true; continue; }
+    if (/^  [a-zA-Z0-9_-]+:/.test(line) || /^\S/.test(line)) break;
+    if (/^    -\s/.test(line)) { cur = [line]; steps.push(cur); continue; }
+    if (cur) cur.push(line);
+  }
+  return steps;
 }
 
 function checkRunBlockAddMask(label, block, errors) {
@@ -231,6 +225,7 @@ function checkEnvEntriesForDispatchLeaseLeak(label, envEntries, errors) {
 export function checkActionManifestSecurity(label, actionYml, errors) {
   const text = String(actionYml || '');
   if (!text.trim()) return;
+  checkForbiddenToJsonSerialization(label, text, errors);
   for (const { line, ref } of collectNonRunUsesRefs(text)) {
     if (!ref.startsWith('./') && !SHA_PINNED_USES_RE.test(ref)) {
       errors.push(`${label}:${line}: unpinned third-party uses "${ref}" — must pin a 40-char lowercase hex commit SHA.`);
@@ -240,13 +235,18 @@ export function checkActionManifestSecurity(label, actionYml, errors) {
     if (hasGhaExpression(block.text)) {
       errors.push(`${label}:${block.startLine}: forbidden \${{ ... }} interpolation inside run: block — pass via step env:.`);
     }
-    checkRunBlockCurlSecrets(label, block, errors);
+    checkRunBlockCurlAllowlist(label, block, errors);
     checkRunBlockAddMask(label, block, errors);
+  }
+  for (const stepLines of splitCompositeActionSteps(text)) {
+    checkStepCurlEnvContext(label, stepLines, errors);
   }
 }
 
 export function checkWorkflowSecurityHardening(fileName, yamlText, jobs, wfHeaderLines, errors) {
   const text = String(yamlText || '');
+  checkForbiddenToJsonSerialization(fileName, text, errors);
+  checkWorkflowDispatchLeaseTokenLeaks(fileName, text, errors);
   for (const { line, ref } of collectNonRunUsesRefs(text)) {
     if (!ref.startsWith('./') && !SHA_PINNED_USES_RE.test(ref)) {
       errors.push(`${fileName}:${line}: unpinned third-party uses "${ref}" — must pin a 40-char lowercase hex commit SHA.`);
@@ -262,7 +262,7 @@ export function checkWorkflowSecurityHardening(fileName, yamlText, jobs, wfHeade
     if (hasGhaExpression(block.text)) {
       errors.push(`${fileName}:${block.startLine}: forbidden \${{ ... }} interpolation inside run: block — pass via step env:.`);
     }
-    checkRunBlockCurlSecrets(fileName, block, errors);
+    checkRunBlockCurlAllowlist(fileName, block, errors);
     checkRunBlockAddMask(fileName, block, errors);
   }
 
@@ -273,7 +273,14 @@ export function checkWorkflowSecurityHardening(fileName, yamlText, jobs, wfHeade
       const stepText = stepLines.join('\n');
       const norm = normalizeStepLines(stepLines);
       const secIndent = (stepLines[0].match(/^(\s*)-\s/)?.[1]?.length ?? 6) + 2;
-      checkEnvEntriesForDispatchLeaseLeak(`${fileName} [job:${jobId}]`, scanYamlSectionEntries(norm, secIndent, 'env'), errors);
+      const stepEnv = scanYamlSectionEntries(norm, secIndent, 'env');
+      const flowStep = stepLines[0].match(/^\s*-\s*(\{.*)$/);
+      if (flowStep) {
+        const envPair = parseYamlFlowMappingEntries(flowStep[1]).find(([k]) => k === 'env');
+        if (envPair) stepEnv.push(...parseYamlFlowMappingEntries(envPair[1]));
+      }
+      checkEnvEntriesForDispatchLeaseLeak(`${fileName} [job:${jobId}]`, stepEnv, errors);
+      checkStepCurlEnvContext(`${fileName} [job:${jobId}]`, stepLines, errors);
       if (/^\s*(?:-\s*)?uses:\s*['"]?actions\/checkout@/m.test(stepText)) {
         if (!hasYamlKeyInSection(norm, secIndent, 'with', 'persist-credentials', /^['"]?false['"]?$/)) {
           errors.push(`${fileName} [job:${jobId}]: actions/checkout step must set with.persist-credentials: false.`);
@@ -359,11 +366,8 @@ function walkTextFilesRecursive(dirPath, extRe, out = []) {
   if (!fs.existsSync(dirPath)) return out;
   for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
     const full = path.join(dirPath, entry.name);
-    if (entry.isDirectory()) {
-      if (entry.name !== 'node_modules' && entry.name !== '.git') walkTextFilesRecursive(full, extRe, out);
-    } else if (entry.isFile() && extRe.test(entry.name)) {
-      out.push(full);
-    }
+    if (entry.isDirectory()) { if (entry.name !== 'node_modules' && entry.name !== '.git') walkTextFilesRecursive(full, extRe, out); }
+    else if (entry.isFile() && extRe.test(entry.name)) out.push(full);
   }
   return out;
 }
