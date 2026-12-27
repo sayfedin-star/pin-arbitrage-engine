@@ -32,7 +32,7 @@ import {
 import * as campaignScopeMod from '../src/modules/workspaces/campaign-scope-sql.mjs';
 import * as pinProvenanceMod from '../src/modules/workspaces/campaign-pin-provenance-sql.mjs';
 import * as newbornProvenanceMod from '../src/modules/newborn/provenance-sql-helpers.mjs';
-import * as campaignSurfaceMod from '../src/modules/keywords/campaign-creators-surface-sql.mjs';
+import * as campaignSurfaceMod from '../src/modules/workspaces/campaign-creators-surface-sql.mjs';
 import { sqlFrag, execComposedSql } from '../src/lib/sql-fragments.mjs';
 import { buildSinglePassBreakoutRadarSqlForTest } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { buildPulseWinningCtesSql } from '../src/modules/pulse/pulse-radar-window-sql.mjs';

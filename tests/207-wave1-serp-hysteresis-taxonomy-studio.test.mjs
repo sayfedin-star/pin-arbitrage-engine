@@ -40,7 +40,7 @@ import { fetchCreatorPinsFacetsAndTotals } from '../src/modules/creators/creator
 import { syncPinAcrossAllFourPillars } from '../src/modules/pins/four-pillar-sync.mjs';
 import { getKeywordSERPComparison, listKeywords } from '../src/modules/keywords/serp-dossier-service.mjs';
 import { reconcileTrackedKeywordsFromTaxonomy } from '../src/modules/keywords/taxonomy-service.mjs';
-import { finalizeTaxonomyHarvest } from '../scripts/lib/taxonomy-harvester-sync.mjs';
+import { finalizeTaxonomyHarvest } from '../src/modules/keywords/taxonomy-harvester-sync.mjs';
 import { hydrateStage0TaxonomyBatch } from '../src/modules/newborn/stage0-taxonomy-hydrator.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';

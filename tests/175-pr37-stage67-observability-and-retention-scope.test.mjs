@@ -26,7 +26,7 @@ import {
   parseMaintenanceRetentionArgs,
   runMaintenanceRetention
 } from '../scripts/maintenance-retention.mjs';
-import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
+import { runTelemetryRetentionPruner } from '../src/modules/system/retention-pruner.mjs';
 import { verifyWorkflowVaultAndDualModeHygiene } from '../scripts/lib/workflow-hygiene-check.mjs';
 import { inspectStaticImportClosure } from '../scripts/check-module-dag.mjs';
 import {

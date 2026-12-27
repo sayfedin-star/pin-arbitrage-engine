@@ -29,7 +29,7 @@ import {
   fragSqlAdapter
 } from '../../lib/sql-fragments.mjs';
 import { buildCampaignNotDismissedPinSql } from '../workspaces/campaign-dismissals-sql.mjs';
-import { buildActiveNonDismissedDiscoveryHandlesSql } from '../keywords/campaign-creators-surface-sql.mjs';
+import { buildActiveNonDismissedDiscoveryHandlesSql } from '../workspaces/campaign-creators-surface-sql.mjs';
 import { buildWhoisDueWhereFrag, buildAdsDueWhereFrag } from '../domains/enrichment-scope-sql.mjs';
 import {
   buildValidCreatorHandleWhereSql,

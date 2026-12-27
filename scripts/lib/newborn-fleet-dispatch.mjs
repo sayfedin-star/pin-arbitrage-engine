@@ -21,7 +21,7 @@ import {
   DEFAULT_FLEET_WORKER_TOTAL,
   parseOptionalWorkspaceId
 } from './fleet-runner.mjs';
-import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
+import { resolveFleetLaneBudget } from '../../src/lib/fleet-lane-budget.mjs';
 import { syncStage0OvernightHeartbeatOrCap } from '../../src/modules/overnight/overnight-collision-guard.mjs';
 import { isCiRedactionEnabled } from '../../src/lib/ci-redaction.mjs';
 import {

@@ -1,22 +1,22 @@
 /**
- * scripts/lib/taxonomy-harvester-sync.mjs
+ * src/modules/keywords/taxonomy-harvester-sync.mjs
  *
  * Cache batch flush, consolidated domain & `cluster_sync` back-sync finalization,
  * and VPS cache invalidation helpers (`<= 380 NL`, zero hardcoded `'US'`).
  */
 
-import { jsonbParam } from '../../src/db/client.mjs';
-import { isFatalPgSqlError, isStatementTimeoutError } from '../../src/db/retry.mjs';
-import { interestSlugPgExprSql, interestSlugNoAmpPgExprSql, normalizePinterestInterestId } from '../../src/domain/interest-slug.mjs';
-import { toSafePrimitiveString } from '../../src/domain/normalizers.mjs';
-import { sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
-import { sleepAbortable } from '../../src/utils.mjs';
-import { redactSecrets } from '../../src/http/security-and-response.mjs';
-import { cancelResponseBody } from '../../src/lib/bounded-response.mjs';
-import { assertSafeAuthenticatedUrl } from '../../src/lib/safe-callback-url.mjs';
-import { buildCanonicalTaxonomyChain, reconcileTrackedKeywordsFromTaxonomy } from '../../src/modules/keywords/taxonomy-service.mjs';
-import { getInterestTaxonomyCacheEntries, setInterestTaxonomyCacheBatch, invalidateTaxonomyCache, isPgProgrammingError } from '../../src/modules/keywords/trends-cache.mjs';
-import { toPositiveIntOrNull } from './fleet-matrix.mjs';
+import { jsonbParam } from '../../db/client.mjs';
+import { isFatalPgSqlError, isStatementTimeoutError } from '../../db/retry.mjs';
+import { interestSlugPgExprSql, interestSlugNoAmpPgExprSql, normalizePinterestInterestId } from '../../domain/interest-slug.mjs';
+import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { sleepAbortable } from '../../utils.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
+import { cancelResponseBody } from '../../lib/bounded-response.mjs';
+import { assertSafeAuthenticatedUrl } from '../../lib/safe-callback-url.mjs';
+import { toPositiveIntOrNull } from '../../lib/validators.mjs';
+import { buildCanonicalTaxonomyChain, reconcileTrackedKeywordsFromTaxonomy } from './taxonomy-service.mjs';
+import { getInterestTaxonomyCacheEntries, setInterestTaxonomyCacheBatch, invalidateTaxonomyCache, isPgProgrammingError } from './trends-cache.mjs';
 import { DEFAULT_MAX_TAXONOMY_AUTO_RESUMES, normalizeHarvestCountry, resolveHarvestScopes, evaluateTaxonomyAutoResume, queryFolderTaxonomyTotals, stampFolderTaxonomySyncMetadata } from './taxonomy-harvester-queries.mjs';
 import { finalizeClusterSyncScope } from './taxonomy-harvester-cluster-sync.mjs';
 

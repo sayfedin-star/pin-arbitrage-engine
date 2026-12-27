@@ -23,7 +23,7 @@ import {
   creatorAttributionFlagsSql
 } from '../src/modules/workspaces/entity-status-sql.mjs';
 import { listWatchlist } from '../src/modules/workspaces/watchlist-queries.mjs';
-import { buildFolderFiveSurfaceCreatorHandlesSql } from '../src/modules/keywords/campaign-creators-surface-sql.mjs';
+import { buildFolderFiveSurfaceCreatorHandlesSql } from '../src/modules/workspaces/campaign-creators-surface-sql.mjs';
 import { buildFolderPinsAndEntityCtesSql } from '../src/modules/keywords/folders-read-counters-sql.mjs';
 import { listNewbornCandidates } from '../src/modules/newborn/queries-candidates.mjs';
 import { enrichCandidateRow } from '../src/modules/newborn/queries-candidates-helpers.mjs';
@@ -38,8 +38,8 @@ import { buildPinCampaignMembershipsSql } from '../src/modules/workspaces/campai
 import {
   removeCampaignTrackedPin,
   bulkDismissCampaignTrackedPins
-} from '../src/modules/workspaces/campaign-tracking-dismiss.mjs';
-import { addCampaignTrackedPins } from '../src/modules/workspaces/campaign-tracking-service.mjs';
+} from '../src/modules/keywords/campaign-tracking-dismiss.mjs';
+import { addCampaignTrackedPins } from '../src/modules/keywords/campaign-tracking-service.mjs';
 import { promoteNewbornCandidates } from '../src/modules/newborn/promotions.mjs';
 import {
   filterKnownAndDiscardedCandidates,

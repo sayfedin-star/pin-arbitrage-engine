@@ -23,7 +23,7 @@ import {
   loadWorkspaceCreatorStatuses,
   resolveCreatorStatusFlags
 } from './domain-official-owners-pure.mjs';
-import { sanitizeAuthenticAdSwitch } from './domain-velocity-sentinel.mjs';
+import { sanitizeAuthenticAdSwitch } from '../../domain/domain-velocity-sentinel.mjs';
 import { fetchAndCacheDomainAdNetwork } from './ad-network-service.mjs';
 import { fetchAndCacheDomainAge } from './whois-age-service.mjs';
 import {

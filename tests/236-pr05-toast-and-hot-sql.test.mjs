@@ -36,7 +36,7 @@ import {
   buildPinCreatorHandlesLateralSql,
   buildActiveNonDismissedDiscoveryHandlesSql,
   buildFolderFiveSurfaceCreatorHandlesSql
-} from '../src/modules/keywords/campaign-creators-surface-sql.mjs';
+} from '../src/modules/workspaces/campaign-creators-surface-sql.mjs';
 import { resolveCreatorVerifiedDomainsFromDb } from '../src/modules/creators/creator-verified-domains-sql.mjs';
 import { admitQuickPeekCreator } from '../src/modules/creators/quick-peek-admission.mjs';
 import {

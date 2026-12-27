@@ -19,7 +19,7 @@ import {
   unpackVisualAnnotations,
   computePinAgeDays
 } from './dossier-blueprint-visual-dna.mjs';
-import { normalizeRollupVelocity } from './domain-velocity-sentinel.mjs';
+import { normalizeRollupVelocity } from '../../domain/domain-velocity-sentinel.mjs';
 import {
   toNullableNonNegInt,
   mergeNullableMax,

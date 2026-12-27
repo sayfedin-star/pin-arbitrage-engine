@@ -20,7 +20,7 @@ import {
 import { formatOpaqueShardLabel, redactFolder } from '../../src/lib/ci-redaction.mjs';
 import { parseBoolFlag, resolveOptionAShardCount, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { appendStepSummary } from './fleet-runner.mjs';
-import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
+import { resolveFleetLaneBudget } from '../../src/lib/fleet-lane-budget.mjs';
 import {
   resolveStage0ExpansionConfig,
   computePhase1BWorkloadPlan

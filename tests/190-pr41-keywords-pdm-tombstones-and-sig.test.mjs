@@ -28,8 +28,8 @@ import {
   getCachedKeywordsScopePinKpis
 } from '../src/modules/keywords/serp-dossier-kpi-sql.mjs';
 import { listKeywords } from '../src/modules/keywords/serp-dossier-list.mjs';
-import { prunePinsDailyMetricsBatch } from '../scripts/lib/retention-pruner-pdm-queries.mjs';
-import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
+import { prunePinsDailyMetricsBatch } from '../src/modules/system/retention-pruner-pdm-queries.mjs';
+import { runTelemetryRetentionPruner } from '../src/modules/system/retention-pruner.mjs';
 import { deletePinAtomicallyInWorkspace } from '../src/routes/pins-helpers.mjs';
 import { promoteUnresolvedGuestPinsBatch } from '../src/modules/pins/batch-writer-joins.mjs';
 import { executeFourTableGuestPromotionSql } from '../src/modules/pins/batch-writer-promotion-sql.mjs';

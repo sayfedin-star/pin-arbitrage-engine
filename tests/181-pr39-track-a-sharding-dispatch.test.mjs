@@ -23,7 +23,7 @@ import { getWorkspaceScopeEpoch, _resetCacheEpochsForTest } from '../src/lib/cac
 import {
   removeCampaignTrackedPin,
   bulkDismissCampaignTrackedPins
-} from '../src/modules/workspaces/campaign-tracking-dismiss.mjs';
+} from '../src/modules/keywords/campaign-tracking-dismiss.mjs';
 import { resolveOptionAShardCount } from '../scripts/lib/fleet-matrix.mjs';
 import { computePhase1BWorkloadPlan } from '../scripts/lib/keyword-fleet-dispatch-config.mjs';
 import { runKeywordFleetDispatch } from '../scripts/lib/keyword-fleet-dispatch.mjs';

@@ -1,8 +1,8 @@
 /**
- * scripts/lib/retention-pruner-queries.mjs
+ * src/modules/system/retention-pruner-queries.mjs
  *
- * Layer-6a Pure-SQL Policy Loaders & Class B (Workspace-Scoped History) Retention Helpers (`<= 310 NL`, 0 SCCs).
- * Called exclusively by `scripts/lib/retention-pruner.mjs` (Class A in `./retention-pruner-class-a-queries.mjs`,
+ * Layer-4 Pure-SQL Policy Loaders & Class B (Workspace-Scoped History) Retention Helpers (`<= 310 NL`, 0 SCCs).
+ * Called exclusively by `src/modules/system/retention-pruner.mjs` (Class A in `./retention-pruner-class-a-queries.mjs`,
  * Class C in `./retention-pruner-pdm-queries.mjs` & `./retention-pruner-shared-queries.mjs`).
  */
 

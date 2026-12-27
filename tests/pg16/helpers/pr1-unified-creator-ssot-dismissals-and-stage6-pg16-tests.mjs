@@ -47,8 +47,8 @@ import { runCampaignCreatorsBackfillAndCleanup } from '../../../scripts/lib/crea
 import {
   deleteInactivePromotedPinsBatch,
   deleteDisplacedGuestUnresolvedBatch
-} from '../../../scripts/lib/retention-pruner-class-a-queries.mjs';
-import { runTelemetryRetentionPruner } from '../../../scripts/lib/retention-pruner.mjs';
+} from '../../../src/modules/system/retention-pruner-class-a-queries.mjs';
+import { runTelemetryRetentionPruner } from '../../../src/modules/system/retention-pruner.mjs';
 import {
   EXPECTED_V6_BASE_TABLE_COUNT,
   createExplainRecorder,

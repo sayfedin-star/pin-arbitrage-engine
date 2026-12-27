@@ -33,7 +33,7 @@ import {
   registerServerErrorHandler,
   registerRouteMethodTracker,
   registerInternalServerRoutes
-} from './http/server-routing-errors.mjs';
+} from './plugins/server-routing-errors.mjs';
 import { attachDbWsBridge } from './http/db-ws-bridge.mjs';
 import {
   AsyncTaskQueue,

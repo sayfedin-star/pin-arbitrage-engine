@@ -1,17 +1,17 @@
 /**
- * scripts/lib/taxonomy-harvester-cluster-sync.mjs
+ * src/modules/keywords/taxonomy-harvester-cluster-sync.mjs
  *
  * Stage-2 `cluster_sync` back-sync helper extracted from `taxonomy-harvester-sync.mjs`
  * (`<= 120 NL`, 0 SCCs, zero hardcoded `'US'`).
  */
 
-import { jsonbParam } from '../../src/db/client.mjs';
-import { normalizePinterestInterestId } from '../../src/domain/interest-slug.mjs';
-import { parseJsonArray, parseJsonObject, sanitizeForJsonb } from '../../src/utils.mjs';
-import { persistTermKnowledgeWriteThrough } from '../../src/modules/keywords/taxonomy-knowledge-ssot.mjs';
-import { computeClusterKeywordScore } from '../../src/modules/newborn/cluster-score-ssot.mjs';
-import { getClusterKeywordCounts, listClusterKeywordsForWork } from '../../src/modules/newborn/cluster-keywords-repo.mjs';
-import { normalizeClusterTerm, syncSeedIdeaPageFromCanonicalRow } from '../../src/modules/newborn/cluster-builder-scoring.mjs';
+import { jsonbParam } from '../../db/client.mjs';
+import { normalizePinterestInterestId } from '../../domain/interest-slug.mjs';
+import { parseJsonArray, parseJsonObject, sanitizeForJsonb } from '../../utils.mjs';
+import { persistTermKnowledgeWriteThrough } from './taxonomy-knowledge-ssot.mjs';
+import { computeClusterKeywordScore } from '../newborn/cluster-score-ssot.mjs';
+import { getClusterKeywordCounts, listClusterKeywordsForWork } from '../newborn/cluster-keywords-repo.mjs';
+import { normalizeClusterTerm, syncSeedIdeaPageFromCanonicalRow } from '../newborn/cluster-builder-scoring.mjs';
 
 const CLUSTER_SYNC_BATCH_SIZE = 500;
 

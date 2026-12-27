@@ -343,3 +343,24 @@ export function clampSerpTopN(value, fallback = 25, { allowNull = false } = {}) 
   }
   return Math.max(5, Math.min(50, Math.round(parsed)));
 }
+
+/**
+ * Clamps an integer parsed via `parseInt(..., 10)` into `[min, max]` with fallback.
+ */
+export function clampInt(val, fallback, min = null, max = null) {
+  const parsed = parseInt(String(val ?? '').trim(), 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  let out = parsed;
+  if (min !== null && out < min) out = min;
+  if (max !== null && out > max) out = max;
+  return out;
+}
+
+/**
+ * Coerces a value to a positive safe integer or `null`.
+ */
+export function toPositiveIntOrNull(val) {
+  if (val === undefined || val === null || val === '') return null;
+  const n = Number(val);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}

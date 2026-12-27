@@ -27,7 +27,7 @@ import {
   getScopedTaxonomyIntelligence,
   getScopedTaxonomyPins
 } from '../modules/keywords/scoped-taxonomy-engine.mjs';
-import { dispatchOrRunTaxonomySync } from '../../scripts/lib/taxonomy-harvester-core.mjs';
+import { dispatchOrRunTaxonomySync } from '../modules/keywords/taxonomy-harvester-core.mjs';
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { jsonResponse } from '../http/security-and-response.mjs';

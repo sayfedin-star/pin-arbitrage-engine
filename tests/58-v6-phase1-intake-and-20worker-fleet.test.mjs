@@ -27,7 +27,7 @@ import { enforceCompactNewbornMatrix } from '../scripts/lib/newborn-fleet-dispat
 import { runClusterIntelligenceMain } from '../scripts/lib/cluster-intel-runner.mjs';
 import { runCreatorFleetDispatch } from '../scripts/creator-fleet.mjs';
 import { computeDynamicShardPlan, buildHarvestManifestSnapshotKey, saveHarvestManifestSnapshot, loadHarvestManifestSnapshot } from '../scripts/lib/taxonomy-manifest-planner.mjs';
-import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
+import { runTelemetryRetentionPruner } from '../src/modules/system/retention-pruner.mjs';
 import { TEST_API_KEY, createMockSql, withMockedGlobalFetch, createMockFetchRouter } from './helpers/mock-harness.mjs';
 import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 

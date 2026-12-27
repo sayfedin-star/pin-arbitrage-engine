@@ -4,14 +4,14 @@
  * Provider-neutral Stage-0 taxonomy harvest manifest store (`trends_cache` `harvest_manifest`
  * snapshot SSOT — zero `MANIFEST_GZ_B64` env vars, zero Linux `E2BIG` risk, zero racy live
  * re-queries), atomic shard interruption telemetry, dynamic 1..20 shard planner, and modulo slicer.
- * Imports ONLY built-in Node core modules + `./fleet-lane-budget.mjs` +
+ * Imports ONLY built-in Node core modules + `../../src/lib/fleet-lane-budget.mjs` +
  * `./trends-cache-manifest-ssot.mjs` + L0/L1 pure helpers (0 third-party deps, `<= 255 NL`).
  */
 
 import crypto from 'node:crypto';
 import { resolveOptionAShardCount } from './fleet-matrix.mjs';
-import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
-import { deleteTrendsCacheManifestSnapshot, sliceItemsForShard } from './trends-cache-manifest-ssot.mjs';
+import { resolveFleetLaneBudget } from '../../src/lib/fleet-lane-budget.mjs';
+import { deleteTrendsCacheManifestSnapshot } from './trends-cache-manifest-ssot.mjs';
 import { clampPgVarchar, stripPgNulAndLoneSurrogates } from '../../src/domain/pg-payload-guards.mjs';
 import { jsonbParam } from '../../src/utils.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
@@ -195,25 +195,6 @@ export async function deleteHarvestManifestSnapshot(sql, { key = '', country = '
     country: normalizeCountry(country),
     key
   });
-}
-
-export { sliceItemsForShard as sliceManifestForShard };
-
-/**
- * Builds a deterministic UTC-day `trends_cache.filter_key` for bounded auto-resume chaining
- * (zero extra GitHub Actions workflow inputs required).
- */
-export function buildTaxonomyAutoResumeKey({
-  mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, clusterId = null,
-  country = 'US', utcDate = new Date().toISOString().slice(0, 10)
-} = {}) {
-  const cleanMode = String(mode || 'scheduled_due').trim().toLowerCase().replace(/[^a-z0-9_]/g, '') || 'scheduled_due';
-  const scopeTag = clusterId ? `c${clusterId}`
-    : (folderId ? `f${folderId}`
-      : (keywordId ? `k${keywordId}` : (workspaceId ? `w${workspaceId}` : 'all')));
-  const cc = normalizeCountry(country);
-  const day = /^\d{4}-\d{2}-\d{2}$/.test(String(utcDate || '')) ? String(utcDate) : new Date().toISOString().slice(0, 10);
-  return `resume:${cleanMode}:${scopeTag}:${cc}:${day}`.slice(0, 255);
 }
 
 /**

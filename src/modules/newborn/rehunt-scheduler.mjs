@@ -18,7 +18,7 @@ import {
   parsePositiveWorkspaceId,
   resolveEffectiveExecutionMode, evaluateOvernightTailCutoff
 } from '../workspaces/context.mjs';
-import { resolveFleetLaneBudget } from '../../../scripts/lib/fleet-lane-budget.mjs';
+import { resolveFleetLaneBudget } from '../../lib/fleet-lane-budget.mjs';
 import { validateNewbornPreflightSurfaces } from './preflight-surfaces.mjs';
 import { planNewbornFleetShards } from './fleet-work-units.mjs';
 import { createFleetBackedNewbornRun } from './run-queue-fleet.mjs';

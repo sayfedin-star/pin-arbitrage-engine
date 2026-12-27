@@ -19,7 +19,7 @@ import { calculateFolderCrossover } from '../src/modules/keywords/folders-crosso
 import { queryFoldersListWithCounts, querySingleFolderWithCounts } from '../src/modules/keywords/folders-read-sql.mjs';
 import { parseCrossoverQueryOptions, sliceFolderCrossoverResponse } from '../src/modules/keywords/folders-crossover-query.mjs';
 import { buildCrossoverSqlFilterWhere, buildCrossoverSqlOrderBy } from '../src/modules/keywords/folders-crossover-page-sql.mjs';
-import { bulkDismissCampaignTrackedPins, removeCampaignTrackedPin } from '../src/modules/workspaces/campaign-tracking-service.mjs';
+import { bulkDismissCampaignTrackedPins, removeCampaignTrackedPin } from '../src/modules/keywords/campaign-tracking-service.mjs';
 import { listCampaignPinGraphSeeds } from '../src/modules/workspaces/pin-graph-seeds-service.mjs';
 import { crossoverCache, buildFolderCacheKey, invalidateFolderCache } from '../src/lib/cache-registry.mjs';
 import { requestContextStorage } from '../src/http/security-and-response.mjs';

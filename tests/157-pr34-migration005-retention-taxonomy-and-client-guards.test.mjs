@@ -28,19 +28,19 @@ import {
 } from '../src/modules/domains/domain-official-owners-cache.mjs';
 import { loadPinMasterAndDomainSummary } from '../src/modules/pins/dossier-domain-summary.mjs';
 import { persistTermKnowledgeWriteThrough, hydrateTermsFromGlobalKnowledge } from '../src/modules/keywords/taxonomy-knowledge-ssot.mjs';
-import { flushDomainSyncItems, finalizeTaxonomyHarvest } from '../scripts/lib/taxonomy-harvester-sync.mjs';
+import { flushDomainSyncItems, finalizeTaxonomyHarvest } from '../src/modules/keywords/taxonomy-harvester-sync.mjs';
 import {
   deleteStaleKeywordExpansionsBatch,
   deleteDisplacedSerpPositionsBatch,
   nullifyPrunableNewbornPinLastRunBatch
-} from '../scripts/lib/retention-pruner-queries.mjs';
+} from '../src/modules/system/retention-pruner-queries.mjs';
 import {
   deleteDisplacedGuestUnresolvedBatch,
   deleteInactivePromotedPinsBatch,
   pruneWorkspaceKeywordIntakeBatches,
   pruneTrackedKeywordIntakeMetaBatch
-} from '../scripts/lib/retention-pruner-class-a-queries.mjs';
-import { pruneKeywordPopularPinsHistoryBatch } from '../scripts/lib/retention-pruner-shared-queries.mjs';
+} from '../src/modules/system/retention-pruner-class-a-queries.mjs';
+import { pruneKeywordPopularPinsHistoryBatch } from '../src/modules/system/retention-pruner-shared-queries.mjs';
 import { pruneConsumedAndExpiredIntakeMetadata } from '../scripts/lib/keyword-fleet-gains.mjs';
 import { createMockSql, loadMigrationBytes } from './helpers/mock-harness.mjs';
 

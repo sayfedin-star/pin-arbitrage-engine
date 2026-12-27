@@ -14,7 +14,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { resolveFleetLaneBudget } from '../scripts/lib/fleet-lane-budget.mjs';
+import { resolveFleetLaneBudget } from '../src/lib/fleet-lane-budget.mjs';
 import { verifyWorkflowVaultAndDualModeHygiene } from '../scripts/lib/workflow-hygiene-check.mjs';
 import { computeNextNewbornRehuntAt } from '../src/modules/newborn/settings-schedule.mjs';
 import {
@@ -28,7 +28,7 @@ import { evaluateAndDispatchDailyPulseResume } from '../scripts/lib/keyword-flee
 import { evaluateHydrationGuard } from '../scripts/lib/keyword-velocity-guard.mjs';
 import { dispatchGitHubWorkflow } from '../src/http/github-workflow.mjs';
 import { executePostCrawlFanout, _resetFanoutBurstWindowForTest } from '../src/modules/fanout/post-crawl-fanout.mjs';
-import { collectDiskTelemetry } from '../src/lib/disk-telemetry.mjs';
+import { collectDiskTelemetry } from '../src/db/disk-telemetry.mjs';
 import { TWO_WORKSPACES_FIXTURE, createMockSql, makeTestApp, makeWsHeaders, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 
 describe('137.1 Free-Tier 20-Runner Lane Budgets & PG_POOL_MAX=2 Fleet Parity', () => {

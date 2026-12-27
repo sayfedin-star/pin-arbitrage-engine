@@ -17,7 +17,7 @@ import { PAE_SHELL_TEXT } from '../../../src/ui/shell-asset.mjs';
 import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from '../../../src/modules/fanout/fanout-due-probes.mjs';
 import { isTaxonomyCandidateDue } from '../../../src/modules/fanout/taxonomy-due-policy.mjs';
 import { collectDueCreatorMetricsUsernames } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
-import { collectShardedGlobalDueTerms } from '../../../scripts/lib/taxonomy-harvester-queries.mjs';
+import { collectShardedGlobalDueTerms } from '../../../src/modules/keywords/taxonomy-harvester-queries.mjs';
 import { queryScopedTaxonomyUniverse } from '../../../src/modules/keywords/scoped-taxonomy-sql.mjs';
 import { indexAndMineScopedPins } from '../../../src/modules/keywords/scoped-taxonomy-apriori.mjs';
 import { getScopedTaxonomyIntelligence, getScopedTaxonomyPins } from '../../../src/modules/keywords/scoped-taxonomy-engine.mjs';

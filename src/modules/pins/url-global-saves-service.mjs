@@ -1,37 +1,23 @@
 /**
- * URL Global Saves Article Reconciliation & Workspace-Isolated DB Guards
- * (src/routes/urls-global-saves-guards.mjs)
+ * URL Global Saves Article Reconciliation & Workspace-Isolated DB Service
+ * (src/modules/pins/url-global-saves-service.mjs)
  *
- * Layer-5 helper module re-exporting same-origin/rate-limit policy guards from
- * `./urls-global-saves-policy.mjs` and owning workspace-scoped article URL variant
- * discovery/reconciliation plus DB pre-read/write-back.
+ * Layer-4 domain/DB service owning workspace-scoped article URL variant
+ * discovery/reconciliation plus DB pre-read and write-back (0 HTTP policy).
  */
 
 import crypto from 'node:crypto';
-import { isFatalPgSqlError } from '../db/retry.mjs';
-import { clampPgBigInt } from '../domain/pg-payload-guards.mjs';
-import { redactSecrets } from '../http/security-and-response.mjs';
-import { escapeSqlWildcards } from '../utils.mjs';
-import { safeDecodeUriParam } from '../domain/keyword-slug.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { clampPgBigInt } from '../../domain/pg-payload-guards.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
+import { escapeSqlWildcards } from '../../utils.mjs';
+import { safeDecodeUriParam } from '../../domain/keyword-slug.mjs';
 import {
   normalizeExactPinUrlForCount,
   canonicalizeArticleUrlForCount,
   fetchUrlGlobalSaves
-} from '../core/pinterest/urls.mjs';
-import { workspaceOwnsVisiblePinSql } from '../modules/workspaces/pin-admission-sql.mjs';
-import {
-  _resetBatchGlobalSavesRateLimitForTest,
-  _getBatchGlobalSavesRateStoreStatsForTest,
-  verifySameOriginBrowserOrApiRequest,
-  enforceBatchGlobalSavesRateLimit
-} from './urls-global-saves-policy.mjs';
-
-export {
-  _resetBatchGlobalSavesRateLimitForTest,
-  _getBatchGlobalSavesRateStoreStatsForTest,
-  verifySameOriginBrowserOrApiRequest,
-  enforceBatchGlobalSavesRateLimit
-};
+} from '../../core/pinterest/urls.mjs';
+import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 
 const md5Hex = (str) => crypto.createHash('md5').update(String(str)).digest('hex');
 

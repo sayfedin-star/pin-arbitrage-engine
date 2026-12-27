@@ -16,7 +16,7 @@ import {
   COMPACT_MATRIX_BYTE_THRESHOLD,
   renderMarkdownTable
 } from './fleet-runner.mjs';
-import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
+import { resolveFleetLaneBudget } from '../../src/lib/fleet-lane-budget.mjs';
 import { computePhase1BWorkloadPlan } from './keyword-fleet-dispatch-config.mjs';
 import { countDueVelocityPins } from './keyword-fleet-resume.mjs';
 import {

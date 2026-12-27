@@ -27,14 +27,14 @@ import {
   buildCreatorCeilingDeltaExprSql,
   upsertCompetitorHistorySnapshotsBatchSql
 } from '../../src/modules/creators/competitors-snapshot-upsert-sql.mjs';
-import { buildActiveNonDismissedDiscoveryHandlesSql } from '../../src/modules/keywords/campaign-creators-surface-sql.mjs';
+import { buildActiveNonDismissedDiscoveryHandlesSql } from '../../src/modules/workspaces/campaign-creators-surface-sql.mjs';
 import {
   buildValidCreatorHandleWhereSql,
   buildCreatorProfileDueWhereSql,
   deleteCreatorProfileNegCacheBatch
 } from '../../src/modules/workspaces/creator-metrics-due-sql.mjs';
 import { clampInt, resolveOptionAShardCount, toPositiveIntOrNull } from './fleet-matrix.mjs';
-import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
+import { resolveFleetLaneBudget } from '../../src/lib/fleet-lane-budget.mjs';
 
 import { toCanonicalFleetProfileFields } from './creator-profile-metrics-record.mjs';
 import {

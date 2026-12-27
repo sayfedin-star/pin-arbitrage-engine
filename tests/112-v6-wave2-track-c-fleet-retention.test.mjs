@@ -62,7 +62,7 @@ import {
   finalizeRelatedSeedStatuses
 } from '../scripts/lib/cluster-intel-staging.mjs';
 import { runClusterIntelligenceMain } from '../scripts/lib/cluster-intel-runner.mjs';
-import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
+import { runTelemetryRetentionPruner } from '../src/modules/system/retention-pruner.mjs';
 import {
   TWO_WORKSPACES_FIXTURE,
   createMockSql,

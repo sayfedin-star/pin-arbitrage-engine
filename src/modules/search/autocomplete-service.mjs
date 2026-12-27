@@ -16,7 +16,7 @@ import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { toCanonicalKeywordSlug, buildCanonicalKeywordUrl } from '../../domain/keyword-slug.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
-import { normalizeRollupVelocity } from '../domains/domain-velocity-sentinel.mjs';
+import { normalizeRollupVelocity } from '../../domain/domain-velocity-sentinel.mjs';
 import { searchAutocompleteCache } from '../../lib/cache-registry.mjs';
 import {
   MIN_NUMERIC_PREFIX_DIGITS,

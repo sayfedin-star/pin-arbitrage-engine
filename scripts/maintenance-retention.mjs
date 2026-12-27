@@ -25,7 +25,7 @@ import {
   appendStepSummary,
   renderMarkdownTable
 } from './lib/fleet-runner.mjs';
-import { runTelemetryRetentionPruner } from './lib/retention-pruner.mjs';
+import { runTelemetryRetentionPruner } from '../src/modules/system/retention-pruner.mjs';
 import { runDomainRollupRefresh } from './lib/domain-enrich-runners.mjs';
 import { writeOvernightStageHeartbeat } from '../src/modules/overnight/overnight-state-store.mjs';
 

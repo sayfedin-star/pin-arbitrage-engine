@@ -13,7 +13,7 @@
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { sleepAbortable } from '../src/utils.mjs';
+import { sleepAbortable, sliceItemsForShard } from '../src/utils.mjs';
 import { parseStrictPositiveInt } from '../src/lib/validators.mjs';
 import { closeSafeExternalFetch } from '../src/lib/net-guard.mjs';
 import { sqlFrag, execComposedSql } from '../src/lib/sql-fragments.mjs';
@@ -26,7 +26,7 @@ import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { redactText } from '../src/lib/ci-redaction.mjs';
 import { normalizeExternalDomain } from '../src/domain/pin-intelligence-domain.mjs';
 import { clampInt, parseBoolFlag, resolveOptionAShardCount } from './lib/fleet-matrix.mjs';
-import { resolveFleetLaneBudget } from './lib/fleet-lane-budget.mjs';
+import { resolveFleetLaneBudget } from '../src/lib/fleet-lane-budget.mjs';
 import { syncStage0OvernightHeartbeatOrCap } from '../src/modules/overnight/overnight-collision-guard.mjs';
 import {
   runFleetLifecycle,
@@ -40,10 +40,7 @@ import {
   saveDomainManifestSnapshot,
   loadDomainManifestSnapshot
 } from './lib/domain-enrich-manifest.mjs';
-import {
-  sliceItemsForShard,
-  finalizeSingleShardManifestSafe
-} from './lib/trends-cache-manifest-ssot.mjs';
+import { finalizeSingleShardManifestSafe } from './lib/trends-cache-manifest-ssot.mjs';
 import {
   checkPinBackedRollupDue,
   runDomainWhoisEnrich,

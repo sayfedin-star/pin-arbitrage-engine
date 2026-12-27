@@ -22,7 +22,7 @@ import {
 } from './rollup-sql-builders.mjs';
 import { parseStrictPositiveInt as parseOptionalWorkspaceId } from '../../lib/validators.mjs';
 import { buildModularFilterAndSortSql, formatDomainsLeaderboardResponse } from './rollup-filter-format.mjs';
-import { parseNumericThresholdFilters } from './domain-velocity-sentinel.mjs';
+import { parseNumericThresholdFilters } from '../../domain/domain-velocity-sentinel.mjs';
 import { loadWorkspaceCreatorStatuses, parseJsonArraySafe } from './domain-official-owners-pure.mjs';
 import {
   WS_DOMAIN_OWNERS_CACHE_KIND,

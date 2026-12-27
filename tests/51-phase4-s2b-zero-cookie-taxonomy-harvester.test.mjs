@@ -21,8 +21,8 @@ import { clearInterestVolumeCachesForTest } from '../src/modules/keywords/trends
 import {
   resolveHarvestScopes,
   collectShardedGlobalDueTerms
-} from '../scripts/lib/taxonomy-harvester-queries.mjs';
-import { harvestTaxonomyForScope } from '../scripts/lib/taxonomy-harvester-core.mjs';
+} from '../src/modules/keywords/taxonomy-harvester-queries.mjs';
+import { harvestTaxonomyForScope } from '../src/modules/keywords/taxonomy-harvester-core.mjs';
 import {
   computeDynamicShardPlan,
   buildHarvestManifestSnapshotKey,

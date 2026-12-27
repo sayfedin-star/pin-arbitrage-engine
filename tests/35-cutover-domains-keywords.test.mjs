@@ -29,7 +29,7 @@ import {
   setTrendsCacheEntry,
   invalidateTaxonomyCache
 } from '../src/modules/keywords/trends-cache.mjs';
-import { deleteExpiredTrendsCacheBatch } from '../scripts/lib/retention-pruner-class-a-queries.mjs';
+import { deleteExpiredTrendsCacheBatch } from '../src/modules/system/retention-pruner-class-a-queries.mjs';
 import { fetchPinterestTrendsPopularPins } from '../src/modules/keywords/trends-popular-pins.mjs';
 import {
   clearInterestVolumeCachesForTest,

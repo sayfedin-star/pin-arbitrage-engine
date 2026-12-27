@@ -23,7 +23,7 @@ import {
   loadDueCreatorMetricsTargets
 } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
 import { recordCampaignRelatedPins } from '../../../scripts/lib/cluster-intel-campaign.mjs';
-import { runTelemetryRetentionPruner } from '../../../scripts/lib/retention-pruner.mjs';
+import { runTelemetryRetentionPruner } from '../../../src/modules/system/retention-pruner.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_wave2_track_c_rollback__');
 

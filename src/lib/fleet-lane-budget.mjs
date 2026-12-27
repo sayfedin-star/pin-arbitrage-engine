@@ -1,5 +1,5 @@
 /**
- * scripts/lib/fleet-lane-budget.mjs
+ * src/lib/fleet-lane-budget.mjs
  *
  * Pure leaf 2-Regime 20-runner GitHub Free lane-budget SSOT (0 imports, 0 I/O, 24/7-VPS-native).
  * Resolves deterministic Stage-0 matrix shard caps strictly from `trigger_source`:

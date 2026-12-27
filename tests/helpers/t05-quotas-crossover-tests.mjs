@@ -20,7 +20,7 @@ import { fetchLiveRelatedPinsPageOnePreview } from '../../src/modules/related-pi
 import { crawlKeywordSERP } from '../../src/modules/keywords/serp-crawler.mjs';
 import { runKeywordFleetConsolidate } from '../../scripts/keyword-fleet.mjs';
 import { bulkCreateClusterSeedsService } from '../../src/modules/related-pins/seed-writer.mjs';
-import { getCampaignTrackedPinsSummary, addCampaignTrackedPins } from '../../src/modules/workspaces/campaign-tracking-service.mjs';
+import { getCampaignTrackedPinsSummary, addCampaignTrackedPins } from '../../src/modules/keywords/campaign-tracking-service.mjs';
 import { addCampaignPinGraphSeeds } from '../../src/modules/workspaces/pin-graph-seeds-service.mjs';
 import {
   normalizeAutocompleteQuery,
@@ -31,7 +31,7 @@ import {
   _getBatchGlobalSavesRateStoreStatsForTest,
   verifySameOriginBrowserOrApiRequest,
   enforceBatchGlobalSavesRateLimit
-} from '../../src/routes/urls-global-saves-guards.mjs';
+} from '../../src/routes/urls-global-saves-policy.mjs';
 import { TEST_API_KEY, createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
 import { createPooledTestApp } from './test-app-lifecycle.mjs';
 

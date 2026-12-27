@@ -13,7 +13,7 @@ import {
   buildWorkspaceDailyVelocityLateralSql
 } from '../workspaces/workspace-velocity-sql.mjs';
 import { buildValidCreatorHandleWhereSql } from '../workspaces/creator-metrics-due-sql.mjs';
-import { buildPinCreatorHandlesLateralSql } from './campaign-creators-surface-sql.mjs';
+import { buildPinCreatorHandlesLateralSql } from '../workspaces/campaign-creators-surface-sql.mjs';
 
 const VALID_CREATOR_SURFACES = new Set(['all', 'active_serp', 'displaced_vault', 'newborn', 'related', 'tracked']);
 const VALID_CREATOR_FILTERS = new Set(['all', 'surges', 'watchlisted']);

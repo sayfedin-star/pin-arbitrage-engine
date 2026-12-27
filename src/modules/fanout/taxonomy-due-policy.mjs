@@ -8,7 +8,7 @@
  * Canonical 5 pure topic surfaces: `all | active_serp | displaced_vault | newborn | related`.
  * Competitor Creators, Promoted Ads, and Personal Watchlist are 100% purged.
  * Imported by BOTH `src/modules/fanout/fanout-due-probes.mjs` and
- * `scripts/lib/taxonomy-harvester-queries.mjs` (never importing `scripts/` from `src/`).
+ * `src/modules/keywords/taxonomy-harvester-queries.mjs` (never importing `scripts/` from `src/`).
  */
 
 import { parseJsonObject } from '../../utils.mjs';
@@ -210,4 +210,22 @@ export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = nul
     unmappedRetryDays: wsPolicy.unmappedRetryDays, minAnnotationPins: wsPolicy.minAnnotationPins,
     includeRelated: standaloneIncludeRelated || activeFolderRelatedIds.length > 0
   };
+}
+
+/**
+ * Builds a deterministic UTC-day `trends_cache.filter_key` for bounded auto-resume chaining
+ * (zero extra GitHub Actions workflow inputs required).
+ */
+export function buildTaxonomyAutoResumeKey({
+  mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, clusterId = null,
+  country = 'US', utcDate = new Date().toISOString().slice(0, 10)
+} = {}) {
+  const cleanMode = String(mode || 'scheduled_due').trim().toLowerCase().replace(/[^a-z0-9_]/g, '') || 'scheduled_due';
+  const scopeTag = clusterId ? `c${clusterId}`
+    : (folderId ? `f${folderId}`
+      : (keywordId ? `k${keywordId}` : (workspaceId ? `w${workspaceId}` : 'all')));
+  const rawCc = String(country || '').trim().toUpperCase();
+  const cc = /^[A-Z]{2}$/.test(rawCc) ? rawCc : 'US';
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(String(utcDate || '')) ? String(utcDate) : new Date().toISOString().slice(0, 10);
+  return `resume:${cleanMode}:${scopeTag}:${cc}:${day}`.slice(0, 255);
 }

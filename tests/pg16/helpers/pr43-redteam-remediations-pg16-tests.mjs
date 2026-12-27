@@ -22,7 +22,7 @@ import { PINTEREST_CEILING_VALUE } from '../../../src/core/pinterest/pin-metrics
 import { listFolderCreatorsWithDiscovery } from '../../../src/modules/keywords/folders-creators-discovery.mjs';
 import { listCompetitors } from '../../../src/modules/creators/competitors-crud.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../../../src/modules/workspaces/entity-lifecycle.mjs';
-import { buildFolderFiveSurfaceCreatorHandlesSql } from '../../../src/modules/keywords/campaign-creators-surface-sql.mjs';
+import { buildFolderFiveSurfaceCreatorHandlesSql } from '../../../src/modules/workspaces/campaign-creators-surface-sql.mjs';
 import { linkEligibleCampaignCreatorsToFoldersSql } from '../../../src/modules/keywords/campaign-creators-autolink-sql.mjs';
 import { runCampaignCreatorsBackfillAndCleanup } from '../../../scripts/lib/creator-profile-metrics-backfill.mjs';
 import { healCreatorCeilings, queryDispatchTelemetryCounts } from '../../../scripts/lib/creator-fleet-helpers.mjs';

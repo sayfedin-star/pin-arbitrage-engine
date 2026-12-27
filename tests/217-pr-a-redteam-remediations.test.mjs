@@ -13,7 +13,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { resolveFleetLaneBudget } from '../scripts/lib/fleet-lane-budget.mjs';
+import { resolveFleetLaneBudget } from '../src/lib/fleet-lane-budget.mjs';
 import { runKeywordFleetDispatch } from '../scripts/lib/keyword-fleet-dispatch.mjs';
 import {
   evaluateAndDispatchDailyPulseResume,

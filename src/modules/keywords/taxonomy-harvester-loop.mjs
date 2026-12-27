@@ -1,17 +1,17 @@
 /**
- * scripts/lib/taxonomy-harvester-loop.mjs
+ * src/modules/keywords/taxonomy-harvester-loop.mjs
  *
  * Extracted HTTP harvest worker loop, mapped payload builder (preserving 100% uncapped
  * `related_interests`), zero-cookie `/metrics/` batch extractor, streaming 100-term flush
- * queue, and 35m soft wall-clock guard for `scripts/lib/taxonomy-harvester-core.mjs` (`<= 210 NL`).
+ * queue, and 35m soft wall-clock guard for `src/modules/keywords/taxonomy-harvester-core.mjs` (`<= 210 NL`).
  */
 
-import { sleepAbortable } from '../../src/utils.mjs';
-import { fetchTrendsMetricsBatch } from '../../src/core/pinterest/trends-metrics.mjs';
-import { normalizePinterestInterestId } from '../../src/domain/interest-slug.mjs';
-import { redactSecrets } from '../../src/http/security-and-response.mjs';
-import { fetchPinterestInterestTaxonomyOutcome } from '../../src/modules/keywords/trends-interest.mjs';
-import { isPgProgrammingError } from '../../src/modules/keywords/trends-cache.mjs';
+import { sleepAbortable } from '../../utils.mjs';
+import { fetchTrendsMetricsBatch } from '../../core/pinterest/trends-metrics.mjs';
+import { normalizePinterestInterestId } from '../../domain/interest-slug.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
+import { fetchPinterestInterestTaxonomyOutcome } from './trends-interest.mjs';
+import { isPgProgrammingError } from './trends-cache.mjs';
 import { normalizeHarvestCountry } from './taxonomy-harvester-queries.mjs';
 
 export const DEFAULT_CONCURRENCY = 4;

@@ -12,7 +12,7 @@ import {
   getCampaignTrackedPinsSummary,
   removeCampaignTrackedPin,
   bulkDismissCampaignTrackedPins
-} from '../modules/workspaces/campaign-tracking-service.mjs';
+} from '../modules/keywords/campaign-tracking-service.mjs';
 import { addCampaignPinGraphSeeds, listCampaignPinGraphSeeds, removeCampaignPinGraphSeed } from '../modules/workspaces/pin-graph-seeds-service.mjs';
 import { listFolderKeywordsSlim } from '../modules/keywords/folders-read.mjs';
 import { listFolderPromotedPins } from '../modules/keywords/serp-promoted-store.mjs';

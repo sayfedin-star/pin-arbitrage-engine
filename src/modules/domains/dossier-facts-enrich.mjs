@@ -10,7 +10,7 @@ import { redactSecrets } from '../../http/security-and-response.mjs';
 import { DOMAIN_RETRY_COOLDOWN_MS } from './enrichment-scope-sql.mjs';
 import { isBackoffWindowActive } from './domain-backoff-sql.mjs';
 import { normalizeMonetizationRecord } from './ad-network-service.mjs';
-import { sanitizeAuthenticAdSwitch } from './domain-velocity-sentinel.mjs';
+import { sanitizeAuthenticAdSwitch } from '../../domain/domain-velocity-sentinel.mjs';
 
 /**
  * Single-query PK lookup on shared `domain_facts (domain)` when fastPath=true.

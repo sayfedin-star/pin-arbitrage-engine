@@ -47,7 +47,7 @@ import {
   resolveHarvestScopes,
   collectShardedGlobalDueTerms,
   queryFolderTaxonomyTotals
-} from '../scripts/lib/taxonomy-harvester-queries.mjs';
+} from '../src/modules/keywords/taxonomy-harvester-queries.mjs';
 
 const CANONICAL_TAXONOMY_SURFACES = ['all', 'active_serp', 'displaced_vault', 'newborn', 'related'];
 const ALL_LIVE_VELOCITY_COLS = [

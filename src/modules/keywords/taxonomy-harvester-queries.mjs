@@ -1,5 +1,5 @@
 /**
- * scripts/lib/taxonomy-harvester-queries.mjs
+ * src/modules/keywords/taxonomy-harvester-queries.mjs
  *
  * Uncapped Zero-Cookie SQL Scope Resolution, Topic-Pure 5-Surface + `cluster_sync`
  * Priority Term Collection, True Folder Totals & Folder Metadata Stamping (`<= 418 NL`).
@@ -8,22 +8,22 @@
  * Strictly NEVER reads cookie tables or encryption keys.
  */
 
-import { jsonbParam } from '../../src/db/client.mjs';
-import { isPeakMetricsChecked } from '../../src/core/pinterest/trends-metrics.mjs';
-import { activeCampaignFolderFilterSql } from '../../src/lib/sql-guards.mjs';
-import { liveMasterPinPredicateSql, rawJsonbAnnotationTermsSql } from '../../src/lib/live-pin-sql.mjs';
-import { interestSlugPgExprSql, slugifyInterestTerm } from '../../src/domain/interest-slug.mjs';
-import { decodeHtmlEntities, toSafePrimitiveString } from '../../src/domain/normalizers.mjs';
-import { parseJsonObject } from '../../src/utils.mjs';
-import { buildCampaignPinMembershipUnionSql } from '../../src/modules/workspaces/campaign-scope-sql.mjs';
+import { jsonbParam } from '../../db/client.mjs';
+import { isPeakMetricsChecked } from '../../core/pinterest/trends-metrics.mjs';
+import { activeCampaignFolderFilterSql } from '../../lib/sql-guards.mjs';
+import { liveMasterPinPredicateSql, rawJsonbAnnotationTermsSql } from '../../lib/live-pin-sql.mjs';
+import { clampInt, toPositiveIntOrNull } from '../../lib/validators.mjs';
+import { interestSlugPgExprSql, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { parseJsonObject } from '../../utils.mjs';
+import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
 import {
   normalizeTaxonomySurface,
   resolveTaxonomyScopePolicy,
   isTaxonomyCandidateDue,
-  buildSerpSurfaceConditionSql
-} from '../../src/modules/fanout/taxonomy-due-policy.mjs';
-import { clampInt, toPositiveIntOrNull } from './fleet-matrix.mjs';
-import { buildTaxonomyAutoResumeKey } from './taxonomy-manifest-planner.mjs';
+  buildSerpSurfaceConditionSql,
+  buildTaxonomyAutoResumeKey
+} from '../fanout/taxonomy-due-policy.mjs';
 import { collectAllScopesTermsSetBased } from './taxonomy-set-based-queries.mjs';
 
 const PREDICTED_PEAKS_CACHE_KIND = 'predicted_peaks_90d';

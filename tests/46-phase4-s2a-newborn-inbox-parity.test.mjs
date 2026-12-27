@@ -20,7 +20,7 @@ import { upsertStagedCandidatesBatch } from '../src/modules/newborn/harvester-db
 import { listKeywordNewbornPins } from '../src/modules/newborn/keyword-newborn-service.mjs';
 import { buildFolderNewbornOwnershipSql } from '../src/modules/newborn/provenance-sql-helpers.mjs';
 import { promoteNewbornCandidates } from '../src/modules/newborn/promotions.mjs';
-import { removeCampaignTrackedPin } from '../src/modules/workspaces/campaign-tracking-service.mjs';
+import { removeCampaignTrackedPin } from '../src/modules/keywords/campaign-tracking-service.mjs';
 import {
   queryFoldersListWithCounts,
   querySingleFolderWithCounts

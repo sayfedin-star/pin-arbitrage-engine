@@ -10,8 +10,8 @@
  *   synchronous `folder_summary_stats` reset, workspace cache invalidation, and non-blocking post-commit VACUUM.
  */
 
-import { runTelemetryRetentionPruner } from '../../scripts/lib/retention-pruner.mjs';
-import { collectDiskTelemetry } from '../lib/disk-telemetry.mjs';
+import { runTelemetryRetentionPruner } from '../modules/system/retention-pruner.mjs';
+import { collectDiskTelemetry } from '../db/disk-telemetry.mjs';
 import { parseStrictFiniteNumber } from '../lib/validators.mjs';
 import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { jsonResponse, invalidateWorkspaceEdgeCache } from '../http/security-and-response.mjs';

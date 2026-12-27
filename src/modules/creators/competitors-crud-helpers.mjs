@@ -15,7 +15,7 @@ import { isPinterestClampSentinel, sanitizeStoredCeilingDelta } from '../../core
 import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
-import { buildPinCreatorHandlesLateralSql } from '../keywords/campaign-creators-surface-sql.mjs';
+import { buildPinCreatorHandlesLateralSql } from '../workspaces/campaign-creators-surface-sql.mjs';
 import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
 import { sanitizeCreatorProfileWire } from './competitors-seeds-and-admin.mjs';
 

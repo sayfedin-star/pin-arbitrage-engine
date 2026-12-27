@@ -34,7 +34,7 @@ import {
   buildWorkspaceGains7dLateralSql,
   buildWorkspaceGains7dSelectSql
 } from '../src/modules/workspaces/workspace-gains-lateral-sql.mjs';
-import { getCampaignTrackedPinsSummary } from '../src/modules/workspaces/campaign-tracking-service.mjs';
+import { getCampaignTrackedPinsSummary } from '../src/modules/keywords/campaign-tracking-service.mjs';
 import { listCreatorTrackedPins } from '../src/modules/creators/tracked-pins-repo-sql.mjs';
 import { TEST_API_KEY, createMockSql } from './helpers/mock-harness.mjs';
 import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';

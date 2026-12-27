@@ -30,7 +30,7 @@ import { syncPinAcrossAllFourPillars } from '../../../src/modules/pins/four-pill
 import {
   removeCampaignTrackedPin,
   getCampaignTrackedPinsSummary
-} from '../../../src/modules/workspaces/campaign-tracking-service.mjs';
+} from '../../../src/modules/keywords/campaign-tracking-service.mjs';
 import { listNewbornCandidates } from '../../../src/modules/newborn/queries-candidates.mjs';
 import { buildFolderNewbornOwnershipSql } from '../../../src/modules/newborn/provenance-sql-helpers.mjs';
 import { enrichCandidatesWithPinMetrics } from '../../../scripts/lib/cluster-intel-enrichment.mjs';

@@ -24,7 +24,7 @@ import {
   autoDiscoverFolderCreatorsForKeyword
 } from '../../src/modules/keywords/folders-creators.mjs';
 import { upsertWatchlistItem } from '../../src/modules/workspaces/watchlist-service.mjs';
-import { getCampaignTrackedPinsSummary } from '../../src/modules/workspaces/campaign-tracking-service.mjs';
+import { getCampaignTrackedPinsSummary } from '../../src/modules/keywords/campaign-tracking-service.mjs';
 import { listCampaignPinGraphSeeds } from '../../src/modules/workspaces/pin-graph-seeds-service.mjs';
 import { TEST_API_KEY, createMockSql } from './mock-harness.mjs';
 import { createPooledTestApp } from './test-app-lifecycle.mjs';

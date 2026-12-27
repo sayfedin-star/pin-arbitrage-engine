@@ -1,7 +1,7 @@
 /**
- * scripts/lib/retention-pruner.mjs
+ * src/modules/system/retention-pruner.mjs
  *
- * Layer-6 3-Class Telemetry Retention Pruner (`<= 418 NL`, 0 SCCs).
+ * Layer-4 3-Class Telemetry Retention Pruner (`<= 418 NL`, 0 SCCs).
  * Supports global all-workspace sweeps (Stage 6 `maintenance-retention.mjs`) and
  * workspace-scoped manual prunes (`POST /api/workspaces/retention/prune`, `dryRun: true|false`).
  *
@@ -17,14 +17,14 @@
  *   preserving global `MIN(recorded_date)` + every owning workspace's Day-1 anchor.
  */
 
-import { Semaphore } from '../../src/utils.mjs';
-import { isFatalPgSqlError } from '../../src/db/retry.mjs';
-import { parseStrictPositiveInt } from '../../src/lib/validators.mjs';
+import { Semaphore } from '../../utils.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import {
   INTAKE_BATCH_RETENTION_DAYS,
   MAX_INTAKE_BATCHES_PER_ROW
-} from '../../src/modules/keywords/intake-helpers.mjs';
-import { sweepOrphanedCreatorsBatch } from '../../src/modules/workspaces/creator-orphan-reaper.mjs';
+} from '../keywords/intake-helpers.mjs';
+import { sweepOrphanedCreatorsBatch } from '../workspaces/creator-orphan-reaper.mjs';
 import {
   EPHEMERAL_SERP_RETENTION_DAYS,
   deleteExpiredTrendsCacheBatch,

@@ -1,5 +1,5 @@
 /**
- * Campaign Tracked Pins & Pin Graph Seeds (`src/modules/workspaces/campaign-tracking-service.mjs`)
+ * Campaign Tracked Pins & Pin Graph Seeds (`src/modules/keywords/campaign-tracking-service.mjs`)
  *
  * Layer-4 orchestration split from `workspaces/tracking.mjs`:
  * - Unified 3-source `campaign_tracked_pins` (`search`, `newborn`, `related`)
@@ -8,22 +8,22 @@
  */
 
 import { runInTx } from '../../db/client.mjs';
-import { invalidateWorkspaceMutation } from './workspace-invalidation.mjs';
+import { invalidateWorkspaceMutation } from '../workspaces/workspace-invalidation.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_TRACKING_SOURCES,
   parsePositiveWorkspaceId,
   resolveVerifiedFolder,
   resolveEffectiveExecutionMode
-} from './context.mjs';
-import { assertPinAdmissibleInWorkspace } from './pin-admission-sql.mjs';
+} from '../workspaces/context.mjs';
+import { assertPinAdmissibleInWorkspace } from '../workspaces/pin-admission-sql.mjs';
 import {
   normalizeCandidateForMasterIngest,
   enrollCampaignTrackedPinsTx,
   findUntrackedCandidateKeywords,
   normalizeFolderLinkKeyword
-} from '../keywords/campaign-enrollment.mjs';
-import { runModularKeywordIntake } from '../keywords/intake-orchestrator.mjs';
+} from './campaign-enrollment.mjs';
+import { runModularKeywordIntake } from './intake-orchestrator.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 
 export {
@@ -32,7 +32,7 @@ export {
 } from './campaign-tracking-dismiss.mjs';
 export {
   getCampaignTrackedPinsSummary
-} from './campaign-tracking-queries.mjs';
+} from '../workspaces/campaign-tracking-queries.mjs';
 
 /**
  * Adds one or more pins to a Campaign's unified 3-source daily tracking table (`campaign_tracked_pins`).

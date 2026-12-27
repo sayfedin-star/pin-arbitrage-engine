@@ -20,8 +20,8 @@ import { getScopedTaxonomyIntelligence } from '../src/modules/keywords/scoped-ta
 import { getKeywordSERPComparison } from '../src/modules/keywords/serp-dossier-service.mjs';
 import { isInterestTaxonomyFresh, setInterestTaxonomyCacheEntry, setInterestTaxonomyCacheBatch } from '../src/modules/keywords/trends-cache.mjs';
 import { clearInterestVolumeCachesForTest, fetchPinterestInterestTaxonomyOutcome } from '../src/modules/keywords/trends-interest.mjs';
-import { collectShardedGlobalDueTerms } from '../scripts/lib/taxonomy-harvester-queries.mjs';
-import { harvestTaxonomyForScope } from '../scripts/lib/taxonomy-harvester-core.mjs';
+import { collectShardedGlobalDueTerms } from '../src/modules/keywords/taxonomy-harvester-queries.mjs';
+import { harvestTaxonomyForScope } from '../src/modules/keywords/taxonomy-harvester-core.mjs';
 import { TEST_API_KEY, createMockSql } from './helpers/mock-harness.mjs';
 import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';

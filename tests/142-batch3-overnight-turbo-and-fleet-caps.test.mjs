@@ -18,7 +18,7 @@ import { encryptSecret, buildWorkspaceCookieAad } from '../src/lib/secret-crypto
 import { DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC, evaluateOvernightTailCutoff } from '../src/modules/workspaces/context.mjs';
 import { applyCookieAwareShardCap } from '../src/modules/workspaces/cookie-pool.mjs';
 import { runOvernightTailDrain } from '../src/routes/overnight-routes.mjs';
-import { resolveFleetLaneBudget } from '../scripts/lib/fleet-lane-budget.mjs';
+import { resolveFleetLaneBudget } from '../src/lib/fleet-lane-budget.mjs';
 import { runKeywordFleetDispatch } from '../scripts/lib/keyword-fleet-dispatch.mjs';
 import { resolvePhase1ACookieAwareCap } from '../scripts/lib/keyword-fleet-dispatch-folder-queries.mjs';
 import { runClusterIntelligenceMain } from '../scripts/lib/cluster-intel-runner.mjs';

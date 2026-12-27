@@ -6,7 +6,6 @@
  * - Bounded 2h TTL constant (`TRANSIENT_MANIFEST_TTL_SECONDS = 7200`) for multi-shard
  *   runs so Stage 6 `deleteExpiredTrendsCacheBatch` reaps expired manifests with zero
  *   concurrent TOAST-rewriting `UPDATE trends_cache` lock storms.
- * - Deterministic `(workerIndex, workerTotal)` modulo shard slicer (`sliceItemsForShard`).
  * - Direct single-row manifest delete (`deleteTrendsCacheManifestSnapshot`) and fatal-safe
  *   single-shard finalizer (`finalizeSingleShardManifestSafe`, strictly skipped on abort
  *   or `workerTotal > 1`).
@@ -23,16 +22,6 @@ const normalizeCountry = (raw, fallback = 'GL') => {
   const cc = String(raw || '').trim().toUpperCase();
   return /^[A-Z]{2}$/.test(cc) ? cc : fallback;
 };
-
-/**
- * Deterministically slices manifest items onto a `(workerIndex, workerTotal)` modulo partition.
- */
-export function sliceItemsForShard(items = [], workerIndex = 0, workerTotal = 1) {
-  if (!Array.isArray(items) || items.length === 0) return [];
-  const safeTotal = Math.max(1, Math.trunc(Number(workerTotal) || 1));
-  const safeIndex = Math.max(0, Math.min(safeTotal - 1, Math.trunc(Number(workerIndex) || 0)));
-  return safeTotal === 1 ? items.slice() : items.filter((_, idx) => (idx % safeTotal) === safeIndex);
-}
 
 /**
  * Directly deletes a transient Stage-0 manifest snapshot row from `public.trends_cache`.

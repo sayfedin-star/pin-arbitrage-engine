@@ -22,7 +22,7 @@ import { buildValidCreatorHandleWhereSql } from '../../../src/modules/workspaces
 import { probeDomainsDue, probeTaxonomyDue } from '../../../src/modules/fanout/fanout-due-probes.mjs';
 import { refreshDomainIntelligenceRollup } from '../../../src/modules/domains/rollup-leaderboard-service.mjs';
 import { checkPinBackedRollupDue } from '../../../scripts/lib/domain-enrich-runners.mjs';
-import { resolveHarvestScopes, collectShardedGlobalDueTerms } from '../../../scripts/lib/taxonomy-harvester-queries.mjs';
+import { resolveHarvestScopes, collectShardedGlobalDueTerms } from '../../../src/modules/keywords/taxonomy-harvester-queries.mjs';
 import { enrichCandidatesWithPinMetrics } from '../../../scripts/lib/cluster-intel-enrichment.mjs';
 import { loadShardedCandidatesForSeed, pruneArchivedCandidatesInPlace, reloadPostEnrichmentCandidates } from '../../../scripts/lib/cluster-intel-candidate-merge.mjs';
 import { calculateFolderCrossover } from '../../../src/modules/keywords/folders-crossover.mjs';

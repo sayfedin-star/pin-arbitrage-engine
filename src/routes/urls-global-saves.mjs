@@ -3,7 +3,7 @@
  * (src/routes/urls-global-saves.mjs)
  *
  * Registers `GET /api/urls/global-saves` and `POST /api/urls/batch-global-saves`
- * using the extracted guards/DB helpers in `./urls-global-saves-guards.mjs`.
+ * using `../modules/pins/url-global-saves-service.mjs` and `./urls-global-saves-policy.mjs`.
  */
 
 import { chunkArray } from '../utils.mjs';
@@ -23,13 +23,15 @@ import {
 } from '../http/security-and-response.mjs';
 import { pinDossierCache } from '../lib/cache-registry.mjs';
 import {
-  verifySameOriginBrowserOrApiRequest,
-  enforceBatchGlobalSavesRateLimit,
   queryDbCachedUrlGlobalSaves,
   persistUrlGlobalSavesWriteBack,
   reconcileArticleUrlGlobalSaves
-} from './urls-global-saves-guards.mjs';
-import { createSingleUrlSavesRateLimiter } from './urls-global-saves-policy.mjs';
+} from '../modules/pins/url-global-saves-service.mjs';
+import {
+  verifySameOriginBrowserOrApiRequest,
+  enforceBatchGlobalSavesRateLimit,
+  createSingleUrlSavesRateLimiter
+} from './urls-global-saves-policy.mjs';
 import { resolveEffectiveWorkspaceId } from './route-helpers.mjs';
 
 const MAX_BATCH_RAW_URLS = 50;

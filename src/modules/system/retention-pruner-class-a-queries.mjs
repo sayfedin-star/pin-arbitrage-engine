@@ -1,12 +1,12 @@
 /**
- * scripts/lib/retention-pruner-class-a-queries.mjs
+ * src/modules/system/retention-pruner-class-a-queries.mjs
  *
- * Layer-6a Pure-SQL Class A (Ephemeral TTL Caches, Intake Tokens & 30d SERP Ephemerals) Retention Helpers.
+ * Layer-4 Pure-SQL Class A (Ephemeral TTL Caches, Intake Tokens & 30d SERP Ephemerals) Retention Helpers.
  * Global caches run on global sweeps; workspace-scoped 30d SERP ephemerals (`kspp`/`ksgu`) run on both
  * global and workspace-scoped sweeps regardless of `retention_enabled`.
  */
 
-import { parseStrictPositiveInt } from '../../src/lib/validators.mjs';
+import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 
 export const EPHEMERAL_SERP_RETENTION_DAYS = 30;
 

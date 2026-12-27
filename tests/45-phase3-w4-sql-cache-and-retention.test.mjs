@@ -23,7 +23,7 @@ import {
 } from '../src/modules/search/autocomplete-queries.mjs';
 import { querySinglePassBreakoutRadar } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { queryFoldersListWithCounts, querySingleFolderWithCounts } from '../src/modules/keywords/folders-read-sql.mjs';
-import { getCampaignTrackedPinsSummary } from '../src/modules/workspaces/campaign-tracking-service.mjs';
+import { getCampaignTrackedPinsSummary } from '../src/modules/keywords/campaign-tracking-service.mjs';
 import { listFolderCreatorsWithDiscovery, autoDiscoverFolderCreatorsForKeyword } from '../src/modules/keywords/folders-creators-discovery.mjs';
 import { listKeywordNewbornPins } from '../src/modules/newborn/keyword-newborn-service.mjs';
 import { listCompetitors } from '../src/modules/creators/competitors-crud.mjs';
@@ -39,7 +39,7 @@ import { deduplicateAndSortCandidateEdges } from '../src/modules/related-pins/gr
 import { TtlSingleflightCache } from '../src/lib/ttl-cache.mjs';
 import { createEdgeCachePrimitives } from '../src/http/edge-cache.mjs';
 import { crossoverCache, scopedTaxonomyCache, pulseMemoryCache } from '../src/lib/cache-registry.mjs';
-import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
+import { runTelemetryRetentionPruner } from '../src/modules/system/retention-pruner.mjs';
 import { runMaintenanceRetention } from '../scripts/maintenance-retention.mjs';
 import { runKeywordFleetConsolidate } from '../scripts/lib/keyword-fleet-consolidate.mjs';
 import { EXPECTED_CANONICAL_MIGRATIONS, createMockSql, loadMigrationBytes } from './helpers/mock-harness.mjs';

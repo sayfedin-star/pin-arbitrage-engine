@@ -24,7 +24,7 @@ import { verifyMigrationsDirectoryParity } from '../scripts/check-module-dag.mjs
 import {
   buildPinCreatorHandlesLateralSql,
   buildFolderFiveSurfaceCreatorHandlesSql
-} from '../src/modules/keywords/campaign-creators-surface-sql.mjs';
+} from '../src/modules/workspaces/campaign-creators-surface-sql.mjs';
 import { buildCampaignFiveSurfacePinsSql } from '../src/modules/workspaces/campaign-scope-sql.mjs';
 import {
   linkEligibleCampaignCreatorsToFoldersSql,

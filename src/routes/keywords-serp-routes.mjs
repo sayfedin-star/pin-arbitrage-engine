@@ -20,7 +20,7 @@ import {
 } from '../modules/keywords/scoped-taxonomy-engine.mjs';
 import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { parseOptionalTaxonomyBool } from '../modules/keywords/taxonomy-sql-shared.mjs';
-import { dispatchOrRunTaxonomySync } from '../../scripts/lib/taxonomy-harvester-core.mjs';
+import { dispatchOrRunTaxonomySync } from '../modules/keywords/taxonomy-harvester-core.mjs';
 import { listKeywordNewbornPins, extractKeywordNewbornPins } from '../modules/newborn/keyword-newborn-service.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import {

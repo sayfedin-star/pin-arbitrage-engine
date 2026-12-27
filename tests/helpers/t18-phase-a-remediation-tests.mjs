@@ -18,7 +18,7 @@ import { getTopDestinationUrls } from '../../src/modules/creators/creator-top-ur
 import { getTopDestinationUrlPins } from '../../src/modules/creators/creator-top-url-pins.mjs';
 import { bulkEnrollTrackedPins } from '../../src/modules/creators/tracked-pins-service.mjs';
 import { listCreatorTrackedPins } from '../../src/modules/creators/tracked-pins-repo.mjs';
-import { getCampaignTrackedPinsSummary } from '../../src/modules/workspaces/campaign-tracking-service.mjs';
+import { getCampaignTrackedPinsSummary } from '../../src/modules/keywords/campaign-tracking-service.mjs';
 import { calculateFolderCrossover } from '../../src/modules/keywords/folders-crossover.mjs';
 import { workspaceOwnsVisiblePinSql } from '../../src/modules/workspaces/pin-admission-sql.mjs';
 import { buildUnifiedDossier } from '../../src/modules/pins/dossier-builder.mjs';

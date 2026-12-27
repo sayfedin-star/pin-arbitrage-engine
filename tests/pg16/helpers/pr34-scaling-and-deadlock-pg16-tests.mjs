@@ -28,7 +28,7 @@ import { canonicalExternalDomainSqlExpr } from '../../../src/domain/pin-intellig
 import { interestSlugNoAmpPgExprSql, interestSlugPgExprSql } from '../../../src/domain/interest-slug.mjs';
 import { makeRawSqlFragment } from '../../../src/lib/sql-guards.mjs';
 import { deletePinAtomicallyInWorkspace } from '../../../src/routes/pins-helpers.mjs';
-import { flushDomainSyncItems } from '../../../scripts/lib/taxonomy-harvester-sync.mjs';
+import { flushDomainSyncItems } from '../../../src/modules/keywords/taxonomy-harvester-sync.mjs';
 import { batchRegisterKeywords } from '../../../src/modules/keywords/keyword-batch-registration.mjs';
 import { queryAutocompletePins } from '../../../src/modules/search/autocomplete-queries.mjs';
 import { EXPECTED_V6_BASE_TABLE_COUNT, analyzeExplainPlan } from './pg16-bench-utils.mjs';

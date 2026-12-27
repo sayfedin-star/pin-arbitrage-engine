@@ -24,7 +24,7 @@ import { assertSafeAuthenticatedUrl } from '../src/lib/safe-callback-url.mjs';
 import { runNotifyFanoutForTest } from '../.github/actions/notify-fanout/main.mjs';
 import { runLiveReadOnlyVerification } from '../scripts/verify-live-readonly.mjs';
 import { fetchReadOnly, formatMarkdownSummary } from '../scripts/lib/verify-live-evaluators.mjs';
-import { notifyVpsCacheInvalidate } from '../scripts/lib/taxonomy-harvester-sync.mjs';
+import { notifyVpsCacheInvalidate } from '../src/modules/keywords/taxonomy-harvester-sync.mjs';
 import { evaluateAndDispatchDailyPulseResume } from '../scripts/lib/keyword-fleet-resume.mjs';
 import { triggerServerPatAutoResume, triggerScheduledRehuntChain } from '../scripts/lib/newborn-fleet-consolidate-io.mjs';
 import { resolveDbBridgeWsUrl } from '../scripts/lib/db-ws-tunnel-dialer.mjs';
@@ -39,7 +39,7 @@ import { buildMultiWorkspaceV6MockSql, TRACK5_POPULATED_PIN_ID } from './helpers
 
 const OWNED_FILES = Object.freeze([
   'src/lib/ci-redaction.mjs', 'src/lib/safe-callback-url.mjs', '.github/actions/notify-fanout/main.mjs',
-  'scripts/verify-live-readonly.mjs', 'scripts/lib/verify-live-evaluators.mjs', 'scripts/lib/taxonomy-harvester-sync.mjs',
+  'scripts/verify-live-readonly.mjs', 'scripts/lib/verify-live-evaluators.mjs', 'src/modules/keywords/taxonomy-harvester-sync.mjs',
   'scripts/lib/keyword-fleet-resume.mjs', 'scripts/lib/newborn-fleet-consolidate-io.mjs', 'scripts/lib/db-ws-tunnel-dialer.mjs',
   'scripts/lib/db-ws-tunnel-launcher.mjs', 'scripts/encrypt-workspace-cookies.mjs', 'scripts/taxonomy-harvester.mjs',
   'scripts/lib/keyword-fleet-consolidate.mjs', 'scripts/creator-fleet.mjs',

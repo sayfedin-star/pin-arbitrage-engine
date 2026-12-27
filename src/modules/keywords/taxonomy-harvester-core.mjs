@@ -1,5 +1,5 @@
 /**
- * scripts/lib/taxonomy-harvester-core.mjs
+ * src/modules/keywords/taxonomy-harvester-core.mjs
  *
  * Uncapped Zero-Cookie Pinterest Interest Taxonomy & `cluster_sync` Harvester Core (`<= 418 NL`):
  * - `harvestTaxonomyForScope`: scoped harvest with optional DB release (`reconnectSqlFn`).
@@ -9,21 +9,20 @@
  * - `dispatchOrRunTaxonomySync`: shared HTTP route orchestration for campaign/keyword/cluster sync.
  */
 
-import { sleepAbortable } from '../../src/utils.mjs';
-import { checkPinterestCircuitBreaker, createHttpError, redactSecrets } from '../../src/http/security-and-response.mjs';
-import { dispatchGitHubWorkflow } from '../../src/http/github-workflow.mjs';
-import { resolveEffectiveExecutionMode } from '../../src/modules/workspaces/settings-helpers.mjs';
-import { persistTermKnowledgeWriteThrough } from '../../src/modules/keywords/taxonomy-knowledge-ssot.mjs';
+import { sleepAbortable, sliceItemsForShard } from '../../utils.mjs';
+import { checkPinterestCircuitBreaker, createHttpError, redactSecrets } from '../../http/security-and-response.mjs';
+import { dispatchGitHubWorkflow } from '../../http/github-workflow.mjs';
+import { resolveEffectiveExecutionMode } from '../workspaces/settings-helpers.mjs';
+import { persistTermKnowledgeWriteThrough } from './taxonomy-knowledge-ssot.mjs';
 import {
   invalidateTaxonomyCache,
   isPgProgrammingError
-} from '../../src/modules/keywords/trends-cache.mjs';
+} from './trends-cache.mjs';
 import {
   normalizeHarvestCountry,
   collectShardedGlobalDueTerms,
   stampFolderTaxonomySyncMetadata
 } from './taxonomy-harvester-queries.mjs';
-import { sliceManifestForShard } from './taxonomy-manifest-planner.mjs';
 import {
   flushCacheEntries,
   flushDomainSyncItems,
@@ -172,7 +171,7 @@ export async function harvestTermsFromManifest(manifestItems, {
   const cleanMode = String(mode || 'scheduled_due').trim().toLowerCase();
   const safeTotal = Math.max(1, Math.trunc(Number(workerTotal) || 1));
   const safeIndex = Math.max(0, Math.min(safeTotal - 1, Math.trunc(Number(workerIndex) || 0)));
-  const shardQueue = sliceManifestForShard(manifestItems, safeIndex, safeTotal);
+  const shardQueue = sliceItemsForShard(manifestItems, safeIndex, safeTotal);
   const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
   if (!isTestEnv && safeTotal > 1 && safeIndex > 0 && (jitterMinMs > 0 || jitterMaxMs > 0) && shardQueue.length > 0 && !signal?.aborted) {
     await sleepAbortable(Math.min(15000, safeIndex * 750), signal);

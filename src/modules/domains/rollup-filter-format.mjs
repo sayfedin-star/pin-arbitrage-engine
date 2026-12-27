@@ -11,7 +11,7 @@ import {
   normalizeRollupVelocity,
   parseNumericThresholdFilters,
   sanitizeAuthenticAdSwitch
-} from './domain-velocity-sentinel.mjs';
+} from '../../domain/domain-velocity-sentinel.mjs';
 import { resolveCreatorStatusFlags, parseJsonArraySafe } from './domain-official-owners-pure.mjs';
 import {
   resolveDomainOwnerFields,

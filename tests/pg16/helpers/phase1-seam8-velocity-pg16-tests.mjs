@@ -22,7 +22,7 @@ import { listCompetitorAccountPins } from '../../../src/modules/creators/creator
 import { queryCreatorPinsListRows } from '../../../src/modules/creators/creator-pins-list-sql.mjs';
 import { buildCreatorPinVelocityGateCtesSql } from '../../../src/modules/creators/creator-velocity-anchor-sql.mjs';
 import { queryCreatorDetailMetricsAndDomains } from '../../../src/modules/creators/creator-detail-domains.mjs';
-import { getCampaignTrackedPinsSummary } from '../../../src/modules/workspaces/campaign-tracking-service.mjs';
+import { getCampaignTrackedPinsSummary } from '../../../src/modules/keywords/campaign-tracking-service.mjs';
 import { listCreatorTrackedPins } from '../../../src/modules/creators/tracked-pins-repo-sql.mjs';
 import { searchMultiEntityAutocomplete } from '../../../src/modules/search/autocomplete-service.mjs';
 import { querySinglePassBreakoutRadar } from '../../../src/modules/pulse/pulse-single-pass-sql.mjs';

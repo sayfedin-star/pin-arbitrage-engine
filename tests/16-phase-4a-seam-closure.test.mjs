@@ -15,7 +15,7 @@ import { getPinterestCircuitBreaker, resetAllPinterestCircuitBreakers } from '..
 import { globalPinterestAimdController } from '../src/core/pinterest/aimd-controller.mjs';
 import { _resetLoginRateLimiterForTest } from '../src/http/client-ip.mjs';
 import { validateWorkflowChoiceInputs, dispatchGitHubWorkflow } from '../src/http/github-workflow.mjs';
-import { verifySameOriginBrowserOrApiRequest, _resetBatchGlobalSavesRateLimitForTest } from '../src/routes/urls-global-saves-guards.mjs';
+import { verifySameOriginBrowserOrApiRequest, _resetBatchGlobalSavesRateLimitForTest } from '../src/routes/urls-global-saves-policy.mjs';
 import { upsertCandidateGraphEdges } from '../src/modules/related-pins/graph-writer.mjs';
 import { createSqlRetryContext, createZoneASeedAuthState, fetchWithRetry } from '../scripts/lib/cluster-intel-http.mjs';
 import { parseNewbornFleetArgs } from '../scripts/newborn-fleet.mjs';

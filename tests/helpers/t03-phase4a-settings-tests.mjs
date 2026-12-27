@@ -20,7 +20,7 @@ import {
   addCampaignTrackedPins,
   getCampaignTrackedPinsSummary,
   removeCampaignTrackedPin
-} from '../../src/modules/workspaces/campaign-tracking-service.mjs';
+} from '../../src/modules/keywords/campaign-tracking-service.mjs';
 import { TEST_API_KEY, createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
 import { createPooledTestApp } from './test-app-lifecycle.mjs';
 

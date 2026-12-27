@@ -28,14 +28,14 @@ import {
   appendStepSummary,
   renderMarkdownTable
 } from './lib/fleet-runner.mjs';
-import { collectShardedGlobalDueTerms, normalizeHarvestCountry } from './lib/taxonomy-harvester-queries.mjs';
+import { collectShardedGlobalDueTerms, normalizeHarvestCountry } from '../src/modules/keywords/taxonomy-harvester-queries.mjs';
 import {
   TAXONOMY_SOFT_WALL_CLOCK_MS,
   harvestTaxonomyForScope,
   harvestTermsFromManifest,
   finalizeTaxonomyHarvest,
   notifyVpsCacheInvalidate
-} from './lib/taxonomy-harvester-core.mjs';
+} from '../src/modules/keywords/taxonomy-harvester-core.mjs';
 import {
   MAX_TAXONOMY_SHARDS,
   buildHarvestManifestSnapshotKey,

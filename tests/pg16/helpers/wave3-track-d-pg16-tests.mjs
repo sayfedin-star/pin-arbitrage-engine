@@ -38,7 +38,7 @@ import { trackRelatedPinCandidatesBatch } from '../../../src/modules/pins/relate
 import { hydrateRelatedPinCandidatesPidgets } from '../../../src/modules/pins/related-pin-hydrator.mjs';
 import { recheckPinAnnotationsZeroCookie } from '../../../src/modules/pins/annotations-recheck.mjs';
 import { fetchUniversalPinDossier } from '../../../src/modules/pins/dossier-reader.mjs';
-import { bulkDismissCampaignTrackedPins } from '../../../src/modules/workspaces/campaign-tracking-dismiss.mjs';
+import { bulkDismissCampaignTrackedPins } from '../../../src/modules/keywords/campaign-tracking-dismiss.mjs';
 import { promoteNewbornCandidates } from '../../../src/modules/newborn/promotions.mjs';
 import { executePostCrawlFanout, _resetFanoutBurstWindowForTest } from '../../../src/modules/fanout/post-crawl-fanout.mjs';
 import { runModularKeywordIntake } from '../../../src/modules/keywords/intake-orchestrator.mjs';

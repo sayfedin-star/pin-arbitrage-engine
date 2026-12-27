@@ -16,7 +16,7 @@ import { runPhase1ABatchPulse } from '../scripts/lib/creator-velocity-phase1a.mj
 import { runCreatorVelocityWorker } from '../scripts/creator-velocity-crawler.mjs';
 import { runModeACreatorSweep } from '../scripts/lib/creator-velocity-phase1b.mjs';
 import { runFromManifestForTest } from '../scripts/taxonomy-harvester.mjs';
-import { harvestTermsFromManifest } from '../scripts/lib/taxonomy-harvester-core.mjs';
+import { harvestTermsFromManifest } from '../src/modules/keywords/taxonomy-harvester-core.mjs';
 import { runWorkerForTest } from '../scripts/creator-profile-metrics.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';
 

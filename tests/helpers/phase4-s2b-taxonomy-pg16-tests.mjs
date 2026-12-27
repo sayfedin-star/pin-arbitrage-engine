@@ -15,11 +15,11 @@ import { EventEmitter } from 'node:events';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { sliceItemsForShard } from '../../src/utils.mjs';
 import {
   buildHarvestManifestSnapshotKey,
   saveHarvestManifestSnapshot,
   loadHarvestManifestSnapshot,
-  sliceManifestForShard,
   computeDynamicShardPlan
 } from '../../scripts/lib/taxonomy-manifest-planner.mjs';
 import {
@@ -28,13 +28,13 @@ import {
 } from '../../scripts/lib/db-ws-tunnel-launcher.mjs';
 import {
   collectShardedGlobalDueTerms
-} from '../../scripts/lib/taxonomy-harvester-queries.mjs';
+} from '../../src/modules/keywords/taxonomy-harvester-queries.mjs';
 import {
   harvestTermsFromManifest,
   finalizeTaxonomyHarvest,
   notifyVpsCacheInvalidate,
   dispatchOrRunTaxonomySync
-} from '../../scripts/lib/taxonomy-harvester-core.mjs';
+} from '../../src/modules/keywords/taxonomy-harvester-core.mjs';
 import { createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
 
 export function registerPhase4S2bTaxonomyFleetTests() {
@@ -91,7 +91,7 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       const seen = new Set();
       const counts = [];
       for (let wi = 0; wi < 20; wi++) {
-        const part = sliceManifestForShard(decoded, wi, 20);
+        const part = sliceItemsForShard(decoded, wi, 20);
         counts.push(part.length);
         for (const item of part) {
           assert.equal(seen.has(item.slug), false, `Manifest slice collision on ${item.slug}`);

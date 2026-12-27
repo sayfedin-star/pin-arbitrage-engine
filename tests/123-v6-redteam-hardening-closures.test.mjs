@@ -37,7 +37,7 @@ import { buildNewTrackedInsertPayloadsTx } from '../src/modules/keywords/keyword
 import { getKeywordSERPComparison } from '../src/modules/keywords/serp-dossier-service.mjs';
 import { queryClusterKeywordsPage } from '../src/modules/newborn/cluster-keywords-repo.mjs';
 import { autoLinkSerpCreatorsToFoldersBatch } from '../scripts/lib/creator-profile-metrics-links.mjs';
-import { finalizeTaxonomyHarvest } from '../scripts/lib/taxonomy-harvester-sync.mjs';
+import { finalizeTaxonomyHarvest } from '../src/modules/keywords/taxonomy-harvester-sync.mjs';
 
 const mkRes = (status, body = {}, headers = {}) => new Response(JSON.stringify(body), {
   status,

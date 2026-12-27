@@ -13,7 +13,7 @@ import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs
 import { parseJsonObject } from '../../utils.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
-import { normalizeRollupVelocity } from '../domains/domain-velocity-sentinel.mjs';
+import { normalizeRollupVelocity } from '../../domain/domain-velocity-sentinel.mjs';
 import { normalizeWatchlistSweepMode } from './context.mjs';
 import {
   extractHashtagsFromNotes,

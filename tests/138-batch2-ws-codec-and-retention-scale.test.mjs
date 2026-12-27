@@ -25,7 +25,7 @@ import {
   DEFAULT_RETRY_BASE_DELAY_MS,
   dialUpstreamWithRetry
 } from '../scripts/lib/db-ws-tunnel-dialer.mjs';
-import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
+import { runTelemetryRetentionPruner } from '../src/modules/system/retention-pruner.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 import { startMockPgWireServer, sendRawUpgradeRequest } from './helpers/ws-db-bridge-test-helpers.mjs';
 

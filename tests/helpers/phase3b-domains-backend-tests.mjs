@@ -13,7 +13,7 @@
 
 import assert from 'node:assert/strict';
 
-import { normalizeRollupVelocity, sanitizeAuthenticAdSwitch } from '../../src/modules/domains/domain-velocity-sentinel.mjs';
+import { normalizeRollupVelocity, sanitizeAuthenticAdSwitch } from '../../src/domain/domain-velocity-sentinel.mjs';
 import { listDomainsIntelligenceFast, refreshDomainIntelligenceRollup } from '../../src/modules/domains/rollup-leaderboard-service.mjs';
 import { buildDomainAdWhereSql, buildDomainAggregationCtes } from '../../src/modules/domains/rollup-sql-builders.mjs';
 import { warmWorkspaceDomainOwnersCache } from '../../src/modules/domains/domain-official-owners-cache.mjs';

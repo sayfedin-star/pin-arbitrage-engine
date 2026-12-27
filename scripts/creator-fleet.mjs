@@ -20,7 +20,7 @@ import {
   isCiRedactionEnabled, formatOpaqueShardLabel, redactCredentialSecrets, redactCreator, redactFolder, redactText
 } from '../src/lib/ci-redaction.mjs';
 import { isWildcardTarget, resolveOptionAShardCount, shouldUseCompactMatrix } from './lib/fleet-matrix.mjs';
-import { resolveFleetLaneBudget } from './lib/fleet-lane-budget.mjs';
+import { resolveFleetLaneBudget } from '../src/lib/fleet-lane-budget.mjs';
 import { syncStage0OvernightHeartbeatOrCap } from '../src/modules/overnight/overnight-collision-guard.mjs';
 import {
   appendStepSummary, parseOptionalWorkspaceId,
