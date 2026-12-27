@@ -8,9 +8,20 @@
  */
 
 import {
+  CircuitBreakerOpenError,
   getPinterestCircuitBreaker,
   resetAllPinterestCircuitBreakers
 } from '../lib/circuit-breaker.mjs';
+
+export function isCircuitBreakerOpenError(err) {
+  return Boolean(
+    err && (
+      err instanceof CircuitBreakerOpenError ||
+      err.code === 'CIRCUIT_BREAKER_OPEN' ||
+      err.name === 'CircuitBreakerOpenError'
+    )
+  );
+}
 
 export async function checkPinterestCircuitBreaker(_env, host = 'www') {
   const breaker = getPinterestCircuitBreaker(host);

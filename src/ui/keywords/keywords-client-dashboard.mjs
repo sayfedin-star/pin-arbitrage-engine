@@ -327,6 +327,7 @@ export function getKeywordsClientDashboardMembers() {
               this.keywordsTotalDisplacedPins = null;
             }
             this.keywords = this._freezeRows(rows.map(k => this.normalizeKeyword(k)));
+            this._keywordsLoaded = true;
           } catch (err) {
             if ((err && err.name === 'AbortError') || !req.isCurrent()) return;
             console.error('fetchKeywords error:', err);

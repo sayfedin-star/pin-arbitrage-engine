@@ -1,8 +1,8 @@
 /**
- * scripts/lib/retention-pruner-pdm-queries.mjs
+ * src/modules/system/retention-pruner-pdm-queries.mjs
  *
- * Layer-6a Pure-SQL Class C1 (`pins_daily_metrics`) Keyset-Cursor Pruner Helper (`<= 215 NL`, 0 SCCs).
- * Called exclusively by `scripts/lib/retention-pruner.mjs`.
+ * Layer-4 Pure-SQL Class C1 (`pins_daily_metrics`) Keyset-Cursor Pruner Helper (`<= 215 NL`, 0 SCCs).
+ * Called exclusively by `src/modules/system/retention-pruner.mjs`.
  *
  * Fixes P0 permanent anchor-ceiling stall:
  * - Forward ascending scan (`ORDER BY pdm.recorded_date ASC, pdm.pin_id ASC`) on `idx_pdm_recorded_date`

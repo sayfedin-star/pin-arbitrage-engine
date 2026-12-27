@@ -14,6 +14,7 @@ import {
 } from '../http/security-and-response.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
 import { parseStrictPositiveInt } from '../lib/validators.mjs';
+import { parseBoundedPaginationInt } from '../lib/wire-budget.mjs';
 import { getSqlInstanceTag } from '../lib/sql-guards.mjs';
 import { DEFAULT_WORKSPACE_ID, resolveEffectiveExecutionMode } from '../modules/workspaces/context.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
@@ -70,18 +71,6 @@ export function isBypassCacheQuery(searchParams, { includeTimestamp = false } = 
 const MAX_PAGINATION_PAGE = 1_000;
 const MAX_PAGINATION_OFFSET = 50_000;
 const compareAscii = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
-
-function parseBoundedPaginationInt(raw, { min, max, fallback }) {
-  if (raw === null || raw === undefined) return fallback;
-  const s = String(raw).trim();
-  if (!s) return fallback;
-  const num = Number(s);
-  if (!Number.isFinite(num)) return fallback;
-  const trunc = Math.trunc(num);
-  if (!Number.isSafeInteger(trunc)) return trunc > 0 ? max : fallback;
-  if (trunc < min) return fallback;
-  return Math.min(max, trunc);
-}
 
 /**
  * Resolves an optional body `workspace_id` override.

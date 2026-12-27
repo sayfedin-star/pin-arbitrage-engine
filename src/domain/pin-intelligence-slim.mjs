@@ -6,14 +6,10 @@
  */
 
 import { parseStrictFiniteNumber as toFiniteNumOrNull } from '../lib/validators.mjs';
-import { toSafePrimitiveString } from './normalizers.mjs';
+import { isPlainObject as isPlainRecord, toSafePrimitiveString } from './normalizers.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS, MAX_CANONICAL_ANNOTATIONS } from './pin-intelligence-titles.mjs';
 
 const isForbiddenKey = (k) => k === '__proto__' || k === 'constructor' || k === 'prototype';
-
-function isPlainRecord(val) {
-  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
-}
 
 export function normalizeReactionBreakdownObject(raw) {
   if (!isPlainRecord(raw)) return null;

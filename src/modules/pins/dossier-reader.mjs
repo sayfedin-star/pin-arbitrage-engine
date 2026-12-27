@@ -101,7 +101,8 @@ async function loadRawPinDossierRows(
   const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   let dbError = null;
   const captureDbErr = (err) => {
-    if (!dbError && err) dbError = err;
+    if (!err) return;
+    if (!dbError || (isFatalPgSqlError(err) && !isFatalPgSqlError(dbError))) dbError = err;
   };
 
   const effectiveWatchlistWid = cleanWid || 1;
@@ -110,6 +111,7 @@ async function loadRawPinDossierRows(
     ? Promise.resolve(wsAnchorDateOverride)
     : (cleanWid !== null
         ? resolvePinWorkspaceAnchorDate(sql, cleanPinId, cleanWid).catch((err) => {
+            if (isFatalPgSqlError(err)) throw err;
             captureDbErr(err);
             return null;
           })
@@ -146,6 +148,7 @@ async function loadRawPinDossierRows(
       ORDER BY recorded_date DESC
       LIMIT ${effectiveSnapLimit};
     `.catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
       captureDbErr(err);
       return [];
     }),

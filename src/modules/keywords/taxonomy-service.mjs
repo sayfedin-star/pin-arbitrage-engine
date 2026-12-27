@@ -6,6 +6,7 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import {
   interestSlugNoAmpPgExprSql,
@@ -17,7 +18,7 @@ import {
 import { normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import { isInterestTaxonomyFresh, isPgProgrammingError } from './trends-cache.mjs';
+import { isInterestTaxonomyFresh } from './trends-cache.mjs';
 import { fetchPinterestInterestTaxonomyOutcome } from './trends-interest.mjs';
 
 const PINTEREST_IDEAS_URL_RE = /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})\/ideas\//i;
@@ -188,7 +189,7 @@ export async function ensureKeywordTaxonomySynced(sql, {
     }
     return await persistKeywordTaxonomy(sql, kid, res.data, { keyword: cleanKw });
   } catch (err) {
-    if (isPgProgrammingError(err)) throw err;
+    if (isFatalPgSqlError(err)) throw err;
     const safeMsg = redactSecrets(err?.message || String(err));
     console.warn(`[taxonomy-service] Taxonomy sync warning for keyword ${kid}:`, safeMsg);
     return { updated: false, error: safeMsg };

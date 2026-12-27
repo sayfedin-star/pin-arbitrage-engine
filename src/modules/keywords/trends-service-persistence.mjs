@@ -6,8 +6,9 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import { setTrendsCacheEntry, isPgProgrammingError } from './trends-cache.mjs';
+import { setTrendsCacheEntry } from './trends-cache.mjs';
 import { persistInterestExpansions, persistTrendsExpansions } from './expansion-engine.mjs';
 import { buildCanonicalTaxonomyChain } from './taxonomy-service.mjs';
 import { fetchPinterestTrendsCollage } from './trends-interest.mjs';
@@ -17,12 +18,8 @@ import {
   loadKeywordPopularPinsHistory
 } from './trends-popular-pins.mjs';
 
-function logNonFatalPg(label, fallback = undefined) {
-  return (err) => {
-    if (isPgProgrammingError(err)) throw err;
-    console.warn(`[trends-service] ${label}:`, redactSecrets(err?.message || String(err)));
-    return fallback;
-  };
+function warnNonFatalPg(label, err) {
+  console.warn(`[trends-service] ${label}:`, redactSecrets(err?.message || String(err)));
 }
 
 export async function hydrateDbCachedTrendsPayload(sql, {
@@ -44,26 +41,26 @@ export async function hydrateDbCachedTrendsPayload(sql, {
       force: false,
       skipCacheWrite: skipCacheWrite || readOnly,
       signal: options?.signal || null
-    }).catch(logNonFatalPg('trends_collage heal failed', []));
+    }).catch((err) => { if (isFatalPgSqlError(err)) throw err; warnNonFatalPg('trends_collage heal failed', err); return []; });
     const healedImages = backfillCollageImagesFromPopularPins(healedRaw, [], 9);
     if (healedImages.length > 0) {
       cachedPayload = { ...cachedPayload, collage_images: healedImages };
       if (!skipCacheWrite && !readOnly) {
         await setTrendsCacheEntry(sql, {
           cacheKind: 'term_trends', country: safeCountry, filterKey: cleanTerm, payload: cachedPayload, ttlSeconds: 21600
-        }).catch(logNonFatalPg('trends_cache collage heal failed'));
+        }).catch((err) => { if (isFatalPgSqlError(err)) throw err; warnNonFatalPg('trends_cache collage heal failed', err); });
       }
     }
   }
   if (options?.seedKeywordId && Array.isArray(cachedPayload.collage_images) && cachedPayload.collage_images.length > 0 && !readOnly && !skipCacheWrite) {
     await syncPopularPinsHistory(sql, {
       keywordId: options.seedKeywordId, term: cleanTerm, country: safeCountry, collageImages: cachedPayload.collage_images, workspaceId: options.workspaceId ?? null
-    }).catch(logNonFatalPg('popular pins history sync failed'));
+    }).catch((err) => { if (isFatalPgSqlError(err)) throw err; warnNonFatalPg('popular pins history sync failed', err); });
   }
   if (options?.seedKeywordId) {
     const histPins = await loadKeywordPopularPinsHistory(sql, {
       keywordId: options.seedKeywordId, country: safeCountry, term: cachedPayload.term || cleanTerm, workspaceId: options.workspaceId ?? null
-    }).catch(logNonFatalPg('popular pins history load failed', []));
+    }).catch((err) => { if (isFatalPgSqlError(err)) throw err; warnNonFatalPg('popular pins history load failed', err); return []; });
     if (Array.isArray(histPins) && histPins.length > 0) cachedPayload = { ...cachedPayload, popular_pins: histPins };
   }
   return cachedPayload;
@@ -84,7 +81,7 @@ export async function persistTrendsFetchSideEffects(sql, {
   if (!skipCacheWrite) {
     await setTrendsCacheEntry(sql, {
       cacheKind: 'term_trends', country: safeCountry, filterKey: cleanTerm, payload: value, ttlSeconds: 21600
-    }).catch(logNonFatalPg('trends_cache write failed'));
+    }).catch((err) => { if (isFatalPgSqlError(err)) throw err; warnNonFatalPg('trends_cache write failed', err); });
     if (!readOnly && Array.isArray(value.collage_images) && value.collage_images.length > 0) {
       await syncPopularPinsHistory(sql, {
         keywordId: options.seedKeywordId ?? null,
@@ -92,13 +89,13 @@ export async function persistTrendsFetchSideEffects(sql, {
         country: safeCountry,
         collageImages: value.collage_images,
         workspaceId: options.workspaceId ?? null
-      }).catch(logNonFatalPg('popular pins history sync failed'));
+      }).catch((err) => { if (isFatalPgSqlError(err)) throw err; warnNonFatalPg('popular pins history sync failed', err); });
     }
   }
   if (options?.seedKeywordId) {
     const histPins = await loadKeywordPopularPinsHistory(sql, {
       keywordId: options.seedKeywordId, country: safeCountry, term: value.term || cleanTerm, workspaceId: options.workspaceId ?? null
-    }).catch(logNonFatalPg('popular pins history load failed', []));
+    }).catch((err) => { if (isFatalPgSqlError(err)) throw err; warnNonFatalPg('popular pins history load failed', err); return []; });
     if (Array.isArray(histPins) && histPins.length > 0) {
       value = { ...value, popular_pins: histPins };
     }
@@ -129,7 +126,7 @@ export async function persistTrendsFetchSideEffects(sql, {
         WHERE LOWER(BTRIM(keyword)) = ${cleanTerm};
       `;
     } catch (syncErr) {
-      if (isPgProgrammingError(syncErr)) throw syncErr;
+      if (isFatalPgSqlError(syncErr)) throw syncErr;
       console.warn('[trends-service] tracked_keywords volume sync warning:', redactSecrets(syncErr?.message || String(syncErr)));
     }
   }
@@ -146,7 +143,7 @@ export async function persistTrendsFetchSideEffects(sql, {
       })),
       sourceType: 'trends_related',
       country: safeCountry
-    }).catch(logNonFatalPg('persistTrendsExpansions failed', { upserted_count: 0 }));
+    }).catch((err) => { if (isFatalPgSqlError(err)) throw err; warnNonFatalPg('persistTrendsExpansions failed', err); return { upserted_count: 0 }; });
     trendsExpansionsUpserted += Number(trUp?.upserted_count || 0);
   }
 
@@ -162,7 +159,7 @@ export async function persistTrendsFetchSideEffects(sql, {
       relatedInterests: interestObjects,
       ideasPivots: (value.ideas_pivots || []).map((p) => ({ name: p.full_name || p.label, id: p.id, url: p.url })),
       country: safeCountry
-    }).catch(logNonFatalPg('persistInterestExpansions failed', { upserted_count: 0 }));
+    }).catch((err) => { if (isFatalPgSqlError(err)) throw err; warnNonFatalPg('persistInterestExpansions failed', err); return { upserted_count: 0 }; });
     trendsExpansionsUpserted += Number(intUp?.upserted_count || 0);
   }
 

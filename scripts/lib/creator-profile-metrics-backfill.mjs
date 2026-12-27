@@ -24,7 +24,7 @@ import {
   parseOptionalPositiveIntId,
   buildPinCreatorHandlesLateralSql,
   buildFolderFiveSurfaceCreatorHandlesSql
-} from '../../src/modules/keywords/campaign-creators-surface-sql.mjs';
+} from '../../src/modules/workspaces/campaign-creators-surface-sql.mjs';
 import { linkEligibleCampaignCreatorsToFoldersSql } from '../../src/modules/keywords/campaign-creators-autolink-sql.mjs';
 import { markFolderSummaryDirty } from '../../src/modules/keywords/folder-summary-stats.mjs';
 

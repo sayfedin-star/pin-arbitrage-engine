@@ -6,7 +6,7 @@
  * - Workspace-scoped domainFactsEligibleCteSql forwarding across batch/unchecked WHOIS & ads.txt
  * - domains-helpers getErrorStatus (statusCode + 57P01/53300 -> 503) & secret-redacted warnings
  * - ads-status & enrich-status transient PG outage -> 503
- * - isPgProgrammingError sqlState / wrapped-message detection & non-5-char 429 safety
+ * - isFatalPgSqlError sqlState / wrapped-message detection & non-5-char 429 safety
  */
 
 import assert from 'node:assert/strict';
@@ -27,9 +27,9 @@ import {
   queryIsDomainAllowedInWorkspace,
   queryPinnedDomainSet
 } from '../../src/routes/domains-helpers.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import {
-  getTrendsCacheEntry,
-  isPgProgrammingError
+  getTrendsCacheEntry
 } from '../../src/modules/keywords/trends-cache.mjs';
 import {
   queryFoldersListWithCounts,
@@ -167,20 +167,20 @@ export async function runDomainBatchOutageAndWorkspaceScopeTests() {
 }
 
 export async function runPgProgrammingErrorMatcherTests() {
-  assert.equal(isPgProgrammingError(makePgError('syntax error', { code: '42601' })), true);
-  assert.equal(isPgProgrammingError(makePgError('undef col', { sqlState: '42703' })), true);
-  assert.equal(isPgProgrammingError(makePgError('dup key', { sqlState: '23505' })), true);
-  assert.equal(isPgProgrammingError(makePgError('bad int', { code: '22P02' })), true);
-  assert.equal(isPgProgrammingError(new Error('invalid input syntax for type integer: "abc"')), true);
-  assert.equal(isPgProgrammingError(new Error('column "bogus" does not exist')), true);
-  assert.equal(isPgProgrammingError(new Error('relation "missing_tbl" does not exist')), true);
-  assert.equal(isPgProgrammingError(new Error('jsonb_to_recordset call failed')), true);
+  assert.equal(isFatalPgSqlError(makePgError('syntax error', { code: '42601' })), true);
+  assert.equal(isFatalPgSqlError(makePgError('undef col', { sqlState: '42703' })), true);
+  assert.equal(isFatalPgSqlError(makePgError('dup key', { sqlState: '23505' })), true);
+  assert.equal(isFatalPgSqlError(makePgError('bad int', { code: '22P02' })), true);
+  assert.equal(isFatalPgSqlError(new Error('invalid input syntax for type integer: "abc"')), true);
+  assert.equal(isFatalPgSqlError(new Error('column "bogus" does not exist')), true);
+  assert.equal(isFatalPgSqlError(new Error('relation "missing_tbl" does not exist')), true);
+  assert.equal(isFatalPgSqlError(new Error('jsonb_to_recordset call failed')), true);
 
-  assert.equal(isPgProgrammingError(makePgError('rate limited', { code: 429 })), false);
-  assert.equal(isPgProgrammingError(makePgError('rate limited', { code: '429' })), false);
-  assert.equal(isPgProgrammingError(makePgError('unprocessable', { code: '422' })), false);
-  assert.equal(isPgProgrammingError(makePgError('admin shutdown', { code: '57P01' })), false);
-  assert.equal(isPgProgrammingError(new Error('connection timeout')), false);
+  assert.equal(isFatalPgSqlError(makePgError('rate limited', { code: 429 })), false);
+  assert.equal(isFatalPgSqlError(makePgError('rate limited', { code: '429' })), false);
+  assert.equal(isFatalPgSqlError(makePgError('unprocessable', { code: '422' })), false);
+  assert.equal(isFatalPgSqlError(makePgError('admin shutdown', { code: '57P01' })), false);
+  assert.equal(isFatalPgSqlError(new Error('connection timeout')), false);
 
   const sqlStateSql = createMockSql(() => { throw makePgError('bad col', { sqlState: '42703' }); });
   await assert.rejects(() => getTrendsCacheEntry(sqlStateSql, { cacheKind: 'term_trends', filterKey: 'pasta' }), (e) => e.sqlState === '42703');

@@ -1,25 +1,25 @@
 /**
  * Fastify Server Error Handler, Route-Aware 405/404 Not-Found Routing, and `/api/health`
- * (`src/http/server-routing-errors.mjs`)
+ * (`src/plugins/server-routing-errors.mjs`)
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { getPoolStats, isTransientPgConnectionError } from '../db/client.mjs';
 import { getWorkspaceCacheRegistryStats } from '../lib/cache-registry.mjs';
-import { collectDiskTelemetry } from '../lib/disk-telemetry.mjs';
+import { collectDiskTelemetry } from '../db/disk-telemetry.mjs';
 import { isLoopbackIp } from '../lib/validators.mjs';
 import { isReservedKeywordRouteSegment, safeDecodeUriParam } from '../domain/keyword-slug.mjs';
 import { HEALTH_RESPONSE_200_SCHEMA } from '../routes/schemas/hot-responses.mjs';
 import { buildOkResponseSchema } from '../routes/schemas/shared-primitives.mjs';
-import { appendVaryHeader } from './compression.mjs';
+import { appendVaryHeader } from '../http/compression.mjs';
 import {
   RESERVED_KEYWORD_SLUGS,
   redactSecrets,
   normalizePath,
   jsonResponse,
   methodNotAllowedResponse
-} from './security-and-response.mjs';
+} from '../http/security-and-response.mjs';
 
 const HTTP_METHOD_ORDER = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
 const ALLOWED_CAMPAIGN_ROOMS = new Set(['keywords', 'creators', 'domains', 'settings', 'discover', 'newborn', 'taxonomy', 'promoted-ads', 'promoted']);

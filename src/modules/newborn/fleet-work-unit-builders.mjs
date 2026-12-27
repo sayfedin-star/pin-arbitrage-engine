@@ -5,6 +5,7 @@
  * and surface work-unit builders for `src/modules/newborn/fleet-work-units.mjs`.
  */
 
+import { isPlainObject } from '../../domain/normalizers.mjs';
 import { WORKSPACE_OPERATIONAL_DEFAULTS } from '../workspaces/context.mjs';
 import { normalizeSurfaceKey } from './settings-catalogs.mjs';
 
@@ -12,10 +13,6 @@ export const MAX_FLEET_SHARDS = 20;
 
 const FORBIDDEN_CLONE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_CLONE_DEPTH = 16;
-
-export function isPlainObject(val) {
-  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
-}
 
 export function deepClonePlain(val, depth = 0, maxDepth = MAX_CLONE_DEPTH, seen = new WeakSet()) {
   if (val === null || val === undefined || typeof val !== 'object') return val;

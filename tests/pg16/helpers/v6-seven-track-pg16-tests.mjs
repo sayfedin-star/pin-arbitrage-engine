@@ -53,7 +53,7 @@ import {
   runDomainEnrichPlan
 } from '../../../scripts/domain-enrich.mjs';
 import { MAX_TAXONOMY_SHARDS, computeDynamicShardPlan } from '../../../scripts/lib/taxonomy-manifest-planner.mjs';
-import { collectShardedGlobalDueTerms } from '../../../scripts/lib/taxonomy-harvester-queries.mjs';
+import { collectShardedGlobalDueTerms } from '../../../src/modules/keywords/taxonomy-harvester-queries.mjs';
 import { EXPECTED_V6_BASE_TABLE_COUNT } from './pg16-bench-utils.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_v6_seven_track_rollback__');

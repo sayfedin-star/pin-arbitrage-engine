@@ -37,7 +37,7 @@ import { defaultLivePinterestCookieProbe } from '../src/routes/workspaces-cookie
 import { verifySameOriginBrowserOrApiRequest } from '../src/routes/urls-global-saves-policy.mjs';
 import { inspectAuthConfig, verifyMachineApiKey, resolveTrustedRequestProtoForTest } from '../src/http/auth-gate.mjs';
 import { redactCredentialSecrets, redactText } from '../src/lib/ci-redaction.mjs';
-import { notifyVpsCacheInvalidate } from '../scripts/lib/taxonomy-harvester-sync.mjs';
+import { notifyVpsCacheInvalidate } from '../src/modules/keywords/taxonomy-harvester-sync.mjs';
 import { getSettingsCookieVaultCardHtml } from '../src/ui/settings/settings-cookie-pool.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';

@@ -36,7 +36,7 @@ import {
   autoEnrollCreatorTrackedPinsBatch,
   enrollCreatorTrackedPinsByIds
 } from '../src/modules/creators/tracked-pins-repo.mjs';
-import { prunePinsDailyMetricsBatch } from '../scripts/lib/retention-pruner-pdm-queries.mjs';
+import { prunePinsDailyMetricsBatch } from '../src/modules/system/retention-pruner-pdm-queries.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';
 
 function assertStage2TrackedPinGuardSql(sqlText, { wctpAlias = 'wctp', cpAlias = 'cp', label = 'query' } = {}) {

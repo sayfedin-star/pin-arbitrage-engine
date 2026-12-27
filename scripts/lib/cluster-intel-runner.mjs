@@ -16,7 +16,7 @@ import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { WORKSPACE_OPERATIONAL_DEFAULTS } from '../../src/modules/workspaces/context.mjs';
 import { applyCookieAwareShardCap, getWorkspaceCookiePoolSummary } from '../../src/modules/workspaces/cookie-pool.mjs';
 import { clampInt, parseBoolFlag, resolveOptionAShardCount, toPositiveIntOrNull } from './fleet-matrix.mjs';
-import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
+import { resolveFleetLaneBudget } from '../../src/lib/fleet-lane-budget.mjs';
 import { syncStage0OvernightHeartbeatOrCap } from '../../src/modules/overnight/overnight-collision-guard.mjs';
 import { parseCliFlags, writeGitHubOutput } from './fleet-runner.mjs';
 import { parseShardConfig, parseTargetPinIdsInput, parseOptionalWorkspaceIdEnv, markCampaignPinGraphSeedStatus, recordCampaignRelatedPins, evaluateSeedDedupBeforeCrawl } from './cluster-intel-campaign.mjs';

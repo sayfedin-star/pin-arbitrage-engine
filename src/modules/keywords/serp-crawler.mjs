@@ -6,12 +6,12 @@
  * (`./serp-crawler-post.mjs`), and `tracked_keywords` taxonomy/volume sync (`./taxonomy-service.mjs`).
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { DEFAULT_WORKSPACE_ID, WORKSPACE_OPERATIONAL_DEFAULTS, getWorkspaceSettingsBundle, resolveActivePinterestCookie } from '../workspaces/context.mjs';
 import { runPostSerpCreatorAutoDiscovery } from './serp-crawler-creator-gate.mjs';
 import { invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
 import { safeWaitUntil, redactSecrets } from '../../http/security-and-response.mjs';
 import { getAppSettings, resolveEffectiveSerpQuota } from './settings.mjs';
-import { isPgProgrammingError } from './trends-cache.mjs';
 import { loadSerpBaselines } from './serp-crawler-fetch.mjs';
 import { buildPreparedSerpPins, enrichSerpPinsWithPidgetsAndHybrid } from './serp-crawler-enrich.mjs';
 import {
@@ -352,7 +352,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       try {
         creatorDiscoveryResult = await runCreatorDiscovery();
       } catch (err) {
-        if (isPgProgrammingError(err)) throw err;
+        if (isFatalPgSqlError(err)) throw err;
         console.warn(`[serp-crawler] Creator gate discovery warning for ws=${effectiveWorkspaceId} kw=${kid}:`, redactSecrets(err?.message || String(err)));
       }
     } else if (!isFleetMode) {

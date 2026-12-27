@@ -9,6 +9,7 @@ import { safeString } from '../../core/pinterest/pins.mjs';
 import { computeTrendsCurveChanges } from '../../core/pinterest/trends-client.mjs';
 import { fetchTrendsMetricsBatch } from '../../core/pinterest/trends-metrics.mjs';
 import { normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { normalizeCountryCode } from '../../domain/normalizers.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
   fetchPinterestInterestVolume,
@@ -25,7 +26,6 @@ import {
 } from './surface-trends-constants.mjs';
 import {
   TRENDS_API_OPTS,
-  normalizeCountryCode,
   toPinterestIdeaUrl,
   TREND_SORTERS,
   applyForecastSeriesToTrend,

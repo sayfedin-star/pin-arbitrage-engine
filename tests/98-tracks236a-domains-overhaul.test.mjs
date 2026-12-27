@@ -16,7 +16,7 @@ import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getDomainsPageHtml } from '../src/ui/domains/index.mjs';
 import { DOMAINS_LIST_200_SCHEMA } from '../src/routes/schemas/domains-pulse-schema.mjs';
-import { parseNumericThresholdFilters } from '../src/modules/domains/domain-velocity-sentinel.mjs';
+import { parseNumericThresholdFilters } from '../src/domain/domain-velocity-sentinel.mjs';
 import { buildModularFilterAndSortSql } from '../src/modules/domains/rollup-filter-format.mjs';
 import { resolveDirectRdapEndpoint } from '../src/modules/domains/rdap-registry-map.mjs';
 import { fetchAdsTxt } from '../src/modules/domains/ad-network-http.mjs';

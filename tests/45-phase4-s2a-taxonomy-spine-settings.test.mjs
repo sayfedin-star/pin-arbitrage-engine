@@ -25,7 +25,7 @@ import {
 } from '../src/modules/keywords/trends-interest.mjs';
 import { fetchKeywordRelatedInterestsWith, clearRelatedInterestsCache } from '../src/modules/keywords/trends-related-interests.mjs';
 import { ensureKeywordTaxonomySynced } from '../src/modules/keywords/taxonomy-service.mjs';
-import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
+import { runTelemetryRetentionPruner } from '../src/modules/system/retention-pruner.mjs';
 import { DEFAULT_WORKSPACE_SETTINGS, VALID_TAXONOMY_REFRESH_DAYS, normalizeTaxonomyRefreshDays } from '../src/modules/workspaces/context.mjs';
 import { WATCHLIST_GET_200_SCHEMA } from '../src/routes/schemas/hot-responses.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';

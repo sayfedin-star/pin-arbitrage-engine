@@ -30,7 +30,7 @@ import {
 } from '../src/modules/fanout/post-crawl-fanout.mjs';
 import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from '../src/modules/fanout/fanout-due-probes.mjs';
 import { isTaxonomyCandidateDue } from '../src/modules/fanout/taxonomy-due-policy.mjs';
-import { collectShardedGlobalDueTerms } from '../scripts/lib/taxonomy-harvester-queries.mjs';
+import { collectShardedGlobalDueTerms } from '../src/modules/keywords/taxonomy-harvester-queries.mjs';
 import { TEST_API_KEY, TEST_SHIELD_PIN, createMockSql, loginTestSession, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 

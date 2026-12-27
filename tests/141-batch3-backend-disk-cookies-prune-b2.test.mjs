@@ -11,13 +11,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { collectDiskTelemetry } from '../src/lib/disk-telemetry.mjs';
+import { collectDiskTelemetry } from '../src/db/disk-telemetry.mjs';
 import { scopedTaxonomyCache } from '../src/lib/cache-registry.mjs';
 import { encryptSecret, buildWorkspaceCookieAad } from '../src/lib/secret-crypto.mjs';
 import { validateWorkflowChoiceInputs, dispatchGitHubWorkflow } from '../src/http/github-workflow.mjs';
 import { resolveEffectiveExecutionMode } from '../src/modules/workspaces/context.mjs';
 import { extractExtraExtractionTargetKeys } from '../src/modules/workspaces/settings-stage1-helpers.mjs';
-import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
+import { runTelemetryRetentionPruner } from '../src/modules/system/retention-pruner.mjs';
 import { validateMigrationContent, splitSqlStatements } from '../scripts/migrate.mjs';
 import {
   TEST_API_KEY,

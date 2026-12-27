@@ -2,7 +2,7 @@
  * URL Global Saves Same-Origin & Rate-Limit Policy
  * (src/routes/urls-global-saves-policy.mjs)
  *
- * Layer-5 sibling helper extracted from `./urls-global-saves-guards.mjs` to keep
+ * Layer-5 HTTP policy helper for URL global-saves routes keeping
  * all route modules strictly `<= 418 NL` with zero SCC cycles.
  * Delegates same-origin / Origin / Sec-Fetch-Site / trusted-proxy scheme &
  * machine API key verification to Layer-1 `../http/auth-gate.mjs`, and owns

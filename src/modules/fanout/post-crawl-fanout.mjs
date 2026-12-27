@@ -8,6 +8,7 @@
  * zero-cookie operational workflows via `Promise.allSettled`.
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { safeWaitUntil, redactSecrets } from '../../http/security-and-response.mjs';
 import { dispatchGitHubWorkflow } from '../../http/github-workflow.mjs';
@@ -158,11 +159,14 @@ async function runWorkspaceProngFanout({
   const getNowMs = () => (typeof nowFn === 'function' ? nowFn() : Date.now());
   const sourceLower = cleanSource.toLowerCase();
   const outcomes = {};
+  const readyProngs = [];
   const pendingProngs = [];
   const buildCoalescedOutcome = (def, retryAfterMs) => ({
     dispatched: false, coalesced: true, due: null, retry_after_ms: Math.max(0, retryAfterMs), workflow: def.workflowFile
   });
 
+  // Pre-resolve coalesce windows for all prongs before spawning any flight.promise so
+  // no async yield can interleave between creating prong-1's promise and awaiting it.
   for (const def of PRONG_DEFS) {
     if (def.selfSources.has(sourceLower)) {
       outcomes[def.key] = { dispatched: false, skipped: 'self_source', due: 0, workflow: def.workflowFile };
@@ -174,6 +178,25 @@ async function runWorkspaceProngFanout({
 
     const retryAfterMs = await readCoalescedRetryAfterMs({ sql, coverKeys, nowMs: getNowMs(), coalesceWindowMs });
     if (retryAfterMs !== null) { outcomes[def.key] = buildCoalescedOutcome(def, retryAfterMs); continue; }
+
+    readyProngs.push({ def, scopeKey, coverKeys });
+  }
+
+  for (const { def, scopeKey, coverKeys } of readyProngs) {
+    if (coalesceWindowMs > 0) {
+      let memLastTs;
+      for (const k of coverKeys) {
+        const ts = fanoutBurstWindow.get(k);
+        if (ts !== undefined && (memLastTs === undefined || ts > memLastTs)) memLastTs = ts;
+      }
+      if (memLastTs !== undefined) {
+        const elapsed = getNowMs() - memLastTs;
+        if (elapsed < coalesceWindowMs) {
+          outcomes[def.key] = buildCoalescedOutcome(def, coalesceWindowMs - elapsed);
+          continue;
+        }
+      }
+    }
 
     const existingFlight = findInFlightDispatch(coverKeys);
     if (existingFlight) { pendingProngs.push({ def, isFollower: true, flight: existingFlight }); continue; }
@@ -187,6 +210,7 @@ async function runWorkspaceProngFanout({
         try {
           probeVal = (await probeFn(sql, { workspaceId: wid, folderId: fid, keywordId: kid })) || {};
         } catch (probeErr) {
+          if (isFatalPgSqlError(probeErr)) throw probeErr;
           return { dispatched: false, due: 0, workflow: def.workflowFile, error: redactSecrets(probeErr?.message || String(probeErr || 'probe_failed')) };
         }
         const dueCount = Number(probeVal.due ?? (probeVal.has_due ? 1 : 0)) || 0;
@@ -201,6 +225,8 @@ async function runWorkspaceProngFanout({
         if (inFlightProngDispatches.get(scopeKey) === flight) inFlightProngDispatches.delete(scopeKey);
       }
     })();
+    // Mark rejection handled synchronously in V8; `await flight.promise` below still rethrows verbatim.
+    flight.promise.catch(() => {});
     pendingProngs.push({ def, isFollower: false, flight });
   }
 

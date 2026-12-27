@@ -5,6 +5,7 @@
  * Shared by BOTH Campaign Taxonomy and Single-Keyword Taxonomy via `scoped-taxonomy-engine.mjs`.
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { buildUnifiedCategoryTrees, resolveRowTaxonomyBranch } from '../../domain/taxonomy-tree.mjs';
@@ -16,7 +17,7 @@ import {
   normalizeTaxonomyRefreshDays,
   resolveEffectiveExecutionMode
 } from '../workspaces/context.mjs';
-import { getLeanInterestTaxonomyCacheEntries, isInterestTaxonomyFresh, isPgProgrammingError } from './trends-cache.mjs';
+import { getLeanInterestTaxonomyCacheEntries, isInterestTaxonomyFresh } from './trends-cache.mjs';
 import { formatFolderRow } from './folders-read.mjs';
 import { round1, buildTaxonomyEntrySummary } from './taxonomy-sql-shared.mjs';
 import {
@@ -111,7 +112,7 @@ export function buildScopedBaseCacheKey({ scope, wid, fid, kid, cleanSurface, in
  */
 export async function resolveScopedTaxonomyConfig(sql, { wid, folderRow = null, explicitIncludeRelated = null, env = process.env }) {
   const wsRows = await sql`SELECT extraction_targets FROM workspace_settings WHERE workspace_id = ${wid} LIMIT 1;`
-    .catch((err) => { if (isPgProgrammingError(err)) throw err; return []; });
+    .catch((err) => { if (isFatalPgSqlError(err)) throw err; return []; });
   const rawTargets = wsRows?.[0]?.extraction_targets ?? folderRow?.ws_extraction_targets;
   const targets = parseWsTargetsObj(rawTargets);
   const folderMeta = parseWsTargetsObj(folderRow?.metadata);

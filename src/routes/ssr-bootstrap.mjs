@@ -167,6 +167,7 @@ function resolveSsrPreloadUrl({ routeKind, pathOnly, searchParams, activeFolderI
     return qs('/api/domains', sp);
   }
   if (routeKind === 'keywords' || routeKind === 'campaign_keywords') {
+    if (routeKind === 'keywords' && /^\/keywords\/[^/?#]+/i.test(pathOnly)) return null;
     const sp = new URLSearchParams({ limit: '10', offset: '0', fields: 'slim' });
     const hasCompleteFolders = Boolean(foldersSlice && !foldersSlice.partial && Array.isArray(foldersSlice.folders) && foldersSlice.folders.length > 0);
     const folderAllowed = routeKind === 'campaign_keywords'

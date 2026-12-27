@@ -7,8 +7,9 @@
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { parseJsonObject } from '../../src/utils.mjs';
+import { isPlainObject } from '../../src/domain/normalizers.mjs';
 import { clampSerpTopN } from '../../src/lib/validators.mjs';
-import { isPlainObject, resolveOptionAShardCount, toPositiveIntOrNull } from './fleet-matrix.mjs';
+import { resolveOptionAShardCount, toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 function resolveRowIntakeBatchEntry(row, effectiveWid = null, intakeBatchId = null) {
   if (!row || typeof row !== 'object') return null;

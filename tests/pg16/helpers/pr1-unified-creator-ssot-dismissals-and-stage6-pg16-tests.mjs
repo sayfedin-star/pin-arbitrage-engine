@@ -23,7 +23,7 @@ import assert from 'node:assert/strict';
 import { jsonbParam } from '../../../src/db/client.mjs';
 import { CANONICAL_V6_MIGRATIONS } from '../../../scripts/lib/migrate-cleanup.mjs';
 import { runMigrations } from '../../../scripts/migrate.mjs';
-import { verifyMigrationsDirectoryParity } from '../../../scripts/check-module-dag.mjs';
+import { verifyMigrationsDirectoryParity } from '../../../scripts/lib/dag-migration-parity.mjs';
 import { invalidateWorkspaceCaches } from '../../../src/lib/cache-registry.mjs';
 import { refreshFolderSummaryStats } from '../../../src/modules/keywords/folder-summary-stats.mjs';
 import { getFolder } from '../../../src/modules/keywords/folders-read.mjs';
@@ -47,8 +47,8 @@ import { runCampaignCreatorsBackfillAndCleanup } from '../../../scripts/lib/crea
 import {
   deleteInactivePromotedPinsBatch,
   deleteDisplacedGuestUnresolvedBatch
-} from '../../../scripts/lib/retention-pruner-class-a-queries.mjs';
-import { runTelemetryRetentionPruner } from '../../../scripts/lib/retention-pruner.mjs';
+} from '../../../src/modules/system/retention-pruner-class-a-queries.mjs';
+import { runTelemetryRetentionPruner } from '../../../src/modules/system/retention-pruner.mjs';
 import {
   EXPECTED_V6_BASE_TABLE_COUNT,
   createExplainRecorder,

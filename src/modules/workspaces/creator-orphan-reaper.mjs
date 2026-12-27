@@ -9,19 +9,11 @@
  */
 
 import { runInTx } from '../../db/client.mjs';
-import { parseStrictPositiveInt } from '../../lib/validators.mjs';
-import { buildActiveNonDismissedDiscoveryHandlesSql } from '../keywords/campaign-creators-surface-sql.mjs';
+import { normalizePositiveIntList as normalizePositiveIdArray, parseStrictPositiveInt } from '../../lib/validators.mjs';
+import { buildActiveNonDismissedDiscoveryHandlesSql } from './campaign-creators-surface-sql.mjs';
 
 const DEFAULT_SWEEP_LIMIT = 200;
 const MAX_SWEEP_LIMIT = 1000;
-
-function normalizePositiveIdArray(ids) {
-  return Array.from(new Set(
-    (Array.isArray(ids) ? ids : [])
-      .map((id) => parseStrictPositiveInt(id))
-      .filter((n) => n !== null)
-  )).sort((a, b) => a - b);
-}
 
 function extractOrderedPositiveIds(rows) {
   const seen = new Set();

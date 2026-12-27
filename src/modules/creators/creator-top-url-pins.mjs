@@ -11,7 +11,7 @@ import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { deriveDisplacedOrigin } from '../../domain/dual-serp-origin.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
-import { toNullableNumber } from '../../lib/validators.mjs';
+import { parsePositiveRank as posRank, toNullableNumber } from '../../lib/validators.mjs';
 import { PINTEREST_METRIC_CEILING } from '../../lib/hydration-sql.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
@@ -23,12 +23,6 @@ import { resolveCreatorVerifiedDomainsFromDb } from './creator-verified-domains-
 
 export const safeDestUrl = (raw) => (typeof raw === 'string' && raw ? (sanitizeDestinationUrl(raw) || '') : '');
 export const safeImageUrl = (raw) => (typeof raw === 'string' && raw ? (sanitizeHttpUrl(raw, { allowRelative: false }) || '') : '');
-
-function posRank(v) {
-  if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
-  const n = Number(v);
-  return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
-}
 
 function normalizeUrlSlugInput(rawSlug = '', rawUrl = '') {
   const src = String(rawSlug || rawUrl || '').trim();

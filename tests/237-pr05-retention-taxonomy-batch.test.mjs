@@ -15,9 +15,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { updateWorkspaceSettings } from '../src/modules/workspaces/settings-store.mjs';
-import { deleteInactivePromotedPinsBatch } from '../scripts/lib/retention-pruner-class-a-queries.mjs';
-import { deleteKeywordSerpDailyHistoryBatch } from '../scripts/lib/retention-pruner-queries.mjs';
-import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
+import { deleteInactivePromotedPinsBatch } from '../src/modules/system/retention-pruner-class-a-queries.mjs';
+import { deleteKeywordSerpDailyHistoryBatch } from '../src/modules/system/retention-pruner-queries.mjs';
+import { runTelemetryRetentionPruner } from '../src/modules/system/retention-pruner.mjs';
 import {
   upsertSerpPositionsBatch,
   promoteUnresolvedGuestPinsBatch
@@ -25,15 +25,12 @@ import {
 import { executeFourTableGuestPromotionSql } from '../src/modules/pins/batch-writer-promotion-sql.mjs';
 import * as trendsCache from '../src/modules/keywords/trends-cache.mjs';
 import { inspectStaticImportClosure } from '../scripts/check-module-dag.mjs';
+import { sliceItemsForShard } from '../src/utils.mjs';
 import {
   TRANSIENT_MANIFEST_TTL_SECONDS,
-  sliceItemsForShard,
   finalizeSingleShardManifestSafe
 } from '../scripts/lib/trends-cache-manifest-ssot.mjs';
-import {
-  deleteHarvestManifestSnapshot,
-  sliceManifestForShard
-} from '../scripts/lib/taxonomy-manifest-planner.mjs';
+import { deleteHarvestManifestSnapshot } from '../scripts/lib/taxonomy-manifest-planner.mjs';
 import { runFinalizeForTest } from '../scripts/taxonomy-harvester.mjs';
 import {
   CREATOR_METRICS_MANIFEST_CACHE_KIND,
@@ -47,9 +44,9 @@ import {
 import { runDomainEnrichForTest } from '../scripts/domain-enrich.mjs';
 import { prepareExpansionUpsertRows } from '../src/modules/keywords/expansion-engine-helpers.mjs';
 import { upsertKeywordExpansionsBatch } from '../src/modules/keywords/expansion-engine.mjs';
-import { flushDomainSyncItems, finalizeTaxonomyHarvest } from '../scripts/lib/taxonomy-harvester-sync.mjs';
-import { queryFolderTaxonomyTotals } from '../scripts/lib/taxonomy-harvester-queries.mjs';
-import { collectAllScopesTermsSetBased } from '../scripts/lib/taxonomy-set-based-queries.mjs';
+import { flushDomainSyncItems, finalizeTaxonomyHarvest } from '../src/modules/keywords/taxonomy-harvester-sync.mjs';
+import { queryFolderTaxonomyTotals } from '../src/modules/keywords/taxonomy-harvester-queries.mjs';
+import { collectAllScopesTermsSetBased } from '../src/modules/keywords/taxonomy-set-based-queries.mjs';
 import { buildTaxonomyTermsCteSql } from '../src/modules/fanout/fanout-taxonomy-due-sql.mjs';
 import { probeTaxonomyDue } from '../src/modules/fanout/fanout-due-probes.mjs';
 import {
@@ -270,7 +267,6 @@ describe('237.2 Trends Cache Hygiene, STAGE1_RESULT Gate & Manifest SSOT', () =>
   it('enforces single-shard delete, aborted skip, and multi-shard zero-UPDATE 7200s TTL retention across manifest SSOT & workers', async () => {
     const closure = inspectStaticImportClosure('scripts/lib/trends-cache-manifest-ssot.mjs', process.cwd());
     assert.equal(closure.ok, true, `trends-cache-manifest-ssot must have 0 third-party imports: ${JSON.stringify(closure)}`);
-    assert.equal(sliceManifestForShard, sliceItemsForShard, 'taxonomy-manifest-planner must re-export shared sliceItemsForShard');
     assert.deepEqual(sliceItemsForShard(['a', 'b', 'c', 'd', 'e'], 1, 2), ['b', 'd']);
     assert.equal(TRANSIENT_MANIFEST_TTL_SECONDS, 7200);
 

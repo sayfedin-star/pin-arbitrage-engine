@@ -7,6 +7,7 @@
  */
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { normalizePositiveIntList as normalizePositiveIdList } from '../../src/lib/validators.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import {
   activeVelocityCampaignFilterSql,
@@ -25,12 +26,6 @@ import {
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 const ISO_TS_PG_REGEX = '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:[.][0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})$';
-
-function normalizePositiveIdList(ids) {
-  return Array.from(new Set(
-    (Array.isArray(ids) ? ids : []).map(toPositiveIntOrNull).filter((n) => n !== null)
-  )).sort((a, b) => a - b);
-}
 
 function buildAnnotationSatisfiedSql(alias, { emptyAnnotationRetryEnabled = true, emptyAnnotationRetryDays = 7 } = {}) {
   const a = assertSafeTableAlias(alias);

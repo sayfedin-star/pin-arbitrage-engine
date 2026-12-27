@@ -32,7 +32,7 @@ import { trackCompetitor } from '../src/modules/creators/competitors-profile-syn
 import { enrollCreatorWorkspaceLink } from '../src/modules/creators/competitors-seeds-and-admin.mjs';
 import { pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-seeds-repo.mjs';
 import { trackRelatedPinCandidatesBatch } from '../src/modules/pins/related-pin-tracker.mjs';
-import { removeCampaignTrackedPin } from '../src/modules/workspaces/campaign-tracking-dismiss.mjs';
+import { removeCampaignTrackedPin } from '../src/modules/keywords/campaign-tracking-dismiss.mjs';
 import { pinDossierCache } from '../src/lib/cache-registry.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';

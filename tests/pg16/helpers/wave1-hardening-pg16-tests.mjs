@@ -30,7 +30,7 @@ import {
   listDomainsIntelligenceFast
 } from '../../../src/modules/domains/rollup-leaderboard-service.mjs';
 import { querySinglePassBreakoutRadar } from '../../../src/modules/pulse/pulse-single-pass-sql.mjs';
-import { runTelemetryRetentionPruner } from '../../../scripts/lib/retention-pruner.mjs';
+import { runTelemetryRetentionPruner } from '../../../src/modules/system/retention-pruner.mjs';
 import { analyzeExplainPlan } from './pg16-bench-utils.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_wave1_hardening_rollback__');

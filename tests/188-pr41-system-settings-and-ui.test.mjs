@@ -14,7 +14,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { verifyMigrationsDirectoryParity } from '../scripts/check-module-dag.mjs';
+import { verifyMigrationsDirectoryParity } from '../scripts/lib/dag-migration-parity.mjs';
 import { getMigrationFiles, validateMigrationContent, splitSqlStatements } from '../scripts/migrate.mjs';
 import {
   OVERNIGHT_STAGE_KEYS,

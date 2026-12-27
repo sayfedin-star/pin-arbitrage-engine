@@ -11,6 +11,7 @@
 import { Semaphore } from '../../utils.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { normalizeCountryCode } from '../../domain/normalizers.mjs';
 import { unpackCompactIdeasPivots, unpackCompactRelatedInterests } from '../../domain/taxonomy-diet.mjs';
 import { setInterestTaxonomyCacheBatch } from '../keywords/trends-cache.mjs';
 import { reconcileTrackedKeywordsFromTaxonomy } from '../keywords/taxonomy-service.mjs';
@@ -18,11 +19,6 @@ import { NewbornCookieRouter } from './cookie-router.mjs';
 import { IDEAS_HANDLER, buildIdeaResourceUrl } from './surface-ideas-metadata.mjs';
 
 const DEFAULT_FETCH_CONCURRENCY = 6;
-
-function normalizeCountryCode(raw) {
-  const cc = String(raw || '').trim().toUpperCase();
-  return /^[A-Z]{2}$/.test(cc) ? cc : 'US';
-}
 
 function isRowFresh(expiresAt, nowMs) {
   if (!expiresAt) return true;

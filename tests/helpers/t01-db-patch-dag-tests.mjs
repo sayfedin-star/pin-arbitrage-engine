@@ -86,7 +86,21 @@ export async function runPatchPostgresIdempotencyTests() {
     'node_modules/postgres/src/connection.js': syntheticConnectionJs,
     'node_modules/postgres/src/index.js': syntheticIndexJs
   }, async (rootDir) => {
+    // Strict read-only --check mode fails before patching without mutating files on disk
+    const preCheck = patchPostgresFiles(rootDir, { check: true });
+    assert.equal(preCheck.ok, false);
+    assert.equal(preCheck.nextWrite, 'unpatched');
+    assert.equal(preCheck.closed, 'unpatched');
+    assert.equal(preCheck.bindNonMutating, 'unpatched');
+    assert.equal(preCheck.rollback, 'unpatched');
+    assert.equal(
+      await readTempFileText(path.join(rootDir, 'node_modules', 'postgres', 'src', 'connection.js')),
+      syntheticConnectionJs,
+      '--check mode must remain strictly read-only'
+    );
+
     const first = patchPostgresFiles(rootDir);
+    assert.equal(first.ok, true);
     assert.equal(first.version, '3.4.9');
     assert.equal(first.nextWrite, 'patched');
     assert.equal(first.closed, 'patched');
@@ -153,10 +167,19 @@ export async function runPatchPostgresIdempotencyTests() {
 
     // Second patch pass is strictly idempotent across all 4 patches
     const second = patchPostgresFiles(rootDir);
+    assert.equal(second.ok, true);
     assert.equal(second.nextWrite, 'already_patched');
     assert.equal(second.closed, 'already_patched');
     assert.equal(second.bindNonMutating, 'already_patched');
     assert.equal(second.rollback, 'already_patched');
+
+    // Strict read-only --check mode passes once all 4 markers are verified
+    const postCheck = patchPostgresFiles(rootDir, { check: true });
+    assert.equal(postCheck.ok, true);
+    assert.equal(postCheck.nextWrite, 'already_patched');
+    assert.equal(postCheck.closed, 'already_patched');
+    assert.equal(postCheck.bindNonMutating, 'already_patched');
+    assert.equal(postCheck.rollback, 'already_patched');
   });
 }
 

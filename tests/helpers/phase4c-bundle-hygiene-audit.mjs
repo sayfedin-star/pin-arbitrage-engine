@@ -239,8 +239,8 @@ export function runPhase4CBundleAndSsrHygieneAudits() {
   assert.ok(getKeywordsPageHtml().includes('stroke-slate-500 dark:stroke-slate-400'), 'Keywords Repins SVG must use stroke-slate-500 dark:stroke-slate-400');
 
   const loginHtml = getLoginPageHtml();
-  assert.equal(/#E11D48|#BE123C|#FFF1F2|#FECDD3|#9F1239|#09090B|#121215|#18181B|#27272A|\brose-|>V4</i.test(loginHtml), false, '/login must be 100% Calm Slate V5');
-  assert.ok(loginHtml.includes('>V5<'), '/login badge must read V5');
+  assert.equal(/#E11D48|#BE123C|#FFF1F2|#FECDD3|#9F1239|#09090B|#121215|#18181B|#27272A|\brose-|>V4<|>V5</i.test(loginHtml), false, '/login must be 100% Calm Slate V6');
+  assert.ok(loginHtml.includes('>V6<'), '/login badge must read V6');
 
   assert.equal(/x-data="radarApp\(\)"[^>]*x-init="init\(\)"/.test(getRadarPageHtml()), false, '/radar must not duplicate Alpine auto-init via x-init="init()"');
   assert.equal(/x-data="watchlistApp\(\)"[^>]*x-init="init\(\)"/.test(getWatchlistPageHtml()), false, '/watchlist must not duplicate Alpine auto-init via x-init="init()"');

@@ -20,7 +20,7 @@ import { redactCredentialSecrets } from '../src/lib/ci-redaction.mjs';
 import { assertSafeAuthenticatedUrl } from '../src/lib/safe-callback-url.mjs';
 import { runNotifyFanoutForTest } from '../.github/actions/notify-fanout/main.mjs';
 import { fetchReadOnly, formatMarkdownSummary } from '../scripts/lib/verify-live-evaluators.mjs';
-import { notifyVpsCacheInvalidate } from '../scripts/lib/taxonomy-harvester-sync.mjs';
+import { notifyVpsCacheInvalidate } from '../src/modules/keywords/taxonomy-harvester-sync.mjs';
 import { evaluateAndDispatchDailyPulseResume } from '../scripts/lib/keyword-fleet-resume.mjs';
 import { triggerServerPatAutoResume } from '../scripts/lib/newborn-fleet-consolidate-io.mjs';
 import { resolveDbBridgeWsUrl } from '../scripts/lib/db-ws-tunnel-dialer.mjs';

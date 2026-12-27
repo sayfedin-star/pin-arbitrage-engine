@@ -29,7 +29,7 @@ import {
   setTrendsCacheEntry,
   invalidateTaxonomyCache
 } from '../src/modules/keywords/trends-cache.mjs';
-import { deleteExpiredTrendsCacheBatch } from '../scripts/lib/retention-pruner-class-a-queries.mjs';
+import { deleteExpiredTrendsCacheBatch } from '../src/modules/system/retention-pruner-class-a-queries.mjs';
 import { fetchPinterestTrendsPopularPins } from '../src/modules/keywords/trends-popular-pins.mjs';
 import {
   clearInterestVolumeCachesForTest,
@@ -427,7 +427,7 @@ describe('Round-1 Verifier Closure: Batch Outage 503, Workspace Eligible CTE & s
     await runDomainBatchOutageAndWorkspaceScopeTests();
   });
 
-  it('detects sqlState and wrapped PG programming errors in isPgProgrammingError without catching 429/422', async () => {
+  it('detects sqlState and wrapped PG programming errors in isFatalPgSqlError without catching 429/422', async () => {
     await runPgProgrammingErrorMatcherTests();
   });
 });

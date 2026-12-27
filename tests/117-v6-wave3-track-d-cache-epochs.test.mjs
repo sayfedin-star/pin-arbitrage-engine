@@ -26,7 +26,7 @@ import { invalidateWorkspaceMutation, invalidatePinBatchMutation, flushWorkspace
 import { trackRelatedPinCandidatesBatch } from '../src/modules/pins/related-pin-tracker.mjs';
 import { hydrateRelatedPinCandidatesPidgets } from '../src/modules/pins/related-pin-hydrator.mjs';
 import { recheckPinAnnotationsZeroCookie } from '../src/modules/pins/annotations-recheck.mjs';
-import { bulkDismissCampaignTrackedPins } from '../src/modules/workspaces/campaign-tracking-dismiss.mjs';
+import { bulkDismissCampaignTrackedPins } from '../src/modules/keywords/campaign-tracking-dismiss.mjs';
 import { promoteNewbornCandidates } from '../src/modules/newborn/promotions.mjs';
 import { executePostCrawlFanout, _resetFanoutBurstWindowForTest } from '../src/modules/fanout/post-crawl-fanout.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';

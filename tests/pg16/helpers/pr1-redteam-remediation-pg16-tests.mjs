@@ -26,7 +26,7 @@ import { updateFolder } from '../../../src/modules/keywords/folders-crud.mjs';
 import {
   listFolderCreatorsWithDiscovery, unlinkCreatorFromFolder, toggleFolderCreatorTracking
 } from '../../../src/modules/keywords/folders-creators.mjs';
-import { buildFolderFiveSurfaceCreatorHandlesSql } from '../../../src/modules/keywords/campaign-creators-surface-sql.mjs';
+import { buildFolderFiveSurfaceCreatorHandlesSql } from '../../../src/modules/workspaces/campaign-creators-surface-sql.mjs';
 import { linkSpecificCreatorsToEligibleFoldersSql } from '../../../src/modules/keywords/campaign-creators-autolink-sql.mjs';
 import { deleteCompetitor, enrollCreatorWorkspaceLink } from '../../../src/modules/creators/competitors-seeds-and-admin.mjs';
 import { markCompetitorRemoved404 } from '../../../src/modules/creators/competitors-seeds-repo.mjs';
@@ -40,8 +40,8 @@ import { markExistingCreatorsPersonalChurn } from '../../../scripts/lib/creator-
 import { healCreatorCeilings } from '../../../scripts/lib/creator-fleet-helpers.mjs';
 import {
   deleteInactivePromotedPinsBatch, deleteDisplacedGuestUnresolvedBatch
-} from '../../../scripts/lib/retention-pruner-class-a-queries.mjs';
-import { runTelemetryRetentionPruner } from '../../../scripts/lib/retention-pruner.mjs';
+} from '../../../src/modules/system/retention-pruner-class-a-queries.mjs';
+import { runTelemetryRetentionPruner } from '../../../src/modules/system/retention-pruner.mjs';
 import {
   measurePg16CpuScale, createExplainRecorder, runWarmedCapturedExplain, assertExplainPerfLock
 } from './pg16-bench-utils.mjs';

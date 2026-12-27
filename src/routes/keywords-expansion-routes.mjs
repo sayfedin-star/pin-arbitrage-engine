@@ -14,6 +14,7 @@ import { MAX_INTAKE_KEYWORDS, validateIntakeBatchId } from '../modules/keywords/
 import { normalizeTrendCountry, fetchPinterestTrends, fetchPinterestTrendsPopularPins, fetchKeywordRelatedInterests } from '../modules/keywords/trends-service.mjs';
 import { formatExpansionRouteWireResponse } from '../modules/keywords/intake-wire.mjs';
 import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
+import { enforceKeywordExpansionsWireBudget } from '../lib/wire-budget-compactors.mjs';
 import { assertFolderInWorkspace, invalidateWorkspaceCache, resolveEffectiveExecutionMode } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
 import { dispatchGitHubWorkflow, parseStrictWorkflowBoolean } from '../http/github-workflow.mjs';
@@ -94,7 +95,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
       offset
     });
     const list = Array.isArray(items) ? items : [];
-    return jsonResponse({ success: true, expansions: list, items: list, count: list.length }, 200, 15);
+    return jsonResponse(enforceKeywordExpansionsWireBudget({ success: true, expansions: list, items: list, count: list.length }), 200, 15);
   });
 
   app.post('/api/keywords/expansions/route', async (request, reply) => {

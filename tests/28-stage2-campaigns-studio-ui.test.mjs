@@ -21,7 +21,7 @@ import { getCampaignFoldersPageHtml, getCampaignSettingsPageHtml } from '../src/
 import { getFoldersSettingsViewHtml } from '../src/ui/folders/folders-settings-view.mjs';
 import { BYTE_BUDGETS, byteLengthUtf8 } from '../scripts/lib/verify-live-evaluators.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
-import { removeCampaignTrackedPin } from '../src/modules/workspaces/campaign-tracking-service.mjs';
+import { removeCampaignTrackedPin } from '../src/modules/keywords/campaign-tracking-service.mjs';
 import { assertAlpineTemplateBindings, assertPhase4BV5HtmlHygiene, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
 const makeJsonRes = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });

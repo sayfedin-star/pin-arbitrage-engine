@@ -67,7 +67,7 @@ function exactUtcMs(year, month0, day, hour = 0, minute = 0, second = 0, ms = 0)
   return dt.getTime();
 }
 
-function isValidUtcCalendar(year, month1, day, hour = 0, minute = 0, second = 0) {
+export function isValidUtcCalendar(year, month1, day, hour = 0, minute = 0, second = 0) {
   if (year < 1 || year > 9999 || month1 < 1 || month1 > 12 || day < 1 || day > 31) return false;
   if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return false;
   const check = new Date(0);
@@ -76,7 +76,7 @@ function isValidUtcCalendar(year, month1, day, hour = 0, minute = 0, second = 0)
   return check.getUTCFullYear() === year && check.getUTCMonth() === month1 - 1 && check.getUTCDate() === day;
 }
 
-function parseTzOffsetMinutes(tz) {
+export function parseTzOffsetMinutes(tz) {
   if (!tz || tz === 'Z' || tz === 'z') return 0;
   const named = TZ_OFFSET_MIN[tz.toLowerCase()];
   if (named !== undefined) return named;

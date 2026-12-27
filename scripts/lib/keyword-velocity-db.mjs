@@ -7,6 +7,7 @@
 
 import { withDbRetry, isTransientPgConnectionError, isStatementTimeoutError } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { isAbortError } from '../../src/lib/validators.mjs';
 import { crawlKeywordSERP } from '../../src/modules/keywords/serp-crawler.mjs';
 import { fetchSerpSearchPages } from '../../src/modules/keywords/serp-crawler-fetch.mjs';
 import { createShardWorkspaceContextCache } from '../../src/modules/keywords/serp-crawler-shard-ctx.mjs';
@@ -19,7 +20,6 @@ const AUTH_STATE_CACHE_TTL_MS = 15_000;
 const UNHEALTHY_COOKIE_STATES = new Set(['expired', 'missing', 'decrypt_failed']);
 const PHASE1A_PRELOAD_CHUNK_SIZE = 500;
 const RFC4122_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const isAbortError = (err, sig) => Boolean(sig?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR');
 
 function chunkIntArray(list, size = PHASE1A_PRELOAD_CHUNK_SIZE) {
   const out = [];

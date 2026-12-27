@@ -9,6 +9,11 @@
 
 import { runInTx } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import {
+  normalizeCreatorFilter,
+  normalizeCreatorRoleFilter,
+  normalizeCreatorSurfaceFilter
+} from '../../lib/validators.mjs';
 import { isValidCreatorHandle } from '../../domain/normalizers.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
@@ -29,12 +34,9 @@ import {
 } from '../workspaces/entity-status-sql.mjs';
 import { resolveEffectiveAutoTrackSerpCreators, workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { classifyFetchedCreatorProfile, upsertCreatorNonBusinessCacheBatch } from '../workspaces/creator-metrics-due-sql.mjs';
-import { buildFolderFiveSurfaceCreatorHandlesSql } from './campaign-creators-surface-sql.mjs';
+import { buildFolderFiveSurfaceCreatorHandlesSql } from '../workspaces/campaign-creators-surface-sql.mjs';
 import { linkEligibleCampaignCreatorsToFoldersSql } from './campaign-creators-autolink-sql.mjs';
 import {
-  normalizeCreatorSurfaceFilter,
-  normalizeCreatorRoleFilter,
-  normalizeCreatorFilter,
   buildFolderPinVelocityAndAggCtesSql,
   buildPagedCreatorVelocitiesCteSql
 } from './folders-creators-sql.mjs';

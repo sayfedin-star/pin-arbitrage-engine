@@ -14,7 +14,7 @@ import {
   normalizeExternalDomain,
   canonicalExternalDomainSql
 } from '../../domain/pin-intelligence-domain.mjs';
-import { normalizeRollupVelocity } from '../domains/domain-velocity-sentinel.mjs';
+import { normalizeRollupVelocity } from '../../domain/domain-velocity-sentinel.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { assertKeywordsInWorkspace } from './displaced-and-tombstones.mjs';
 import {

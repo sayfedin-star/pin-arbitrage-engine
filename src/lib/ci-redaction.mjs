@@ -56,7 +56,7 @@ function hasKnownGenericTld(hostname) {
   return SINGLE_TLD_SET.has(last);
 }
 
-const SECRET_FIELD_NAMES = [
+const SECRET_FIELD_LIST = [
   'password', 'passwd', 'pwd', 'secret', 'token',
   'shield_pin', 'shield-pin',
   'session_hmac_secret', 'session-hmac-secret',
@@ -69,6 +69,7 @@ const SECRET_FIELD_NAMES = [
   'pin_arbitrage_secret', 'pin-arbitrage-secret',
   'arbitrage_secret', 'arbitrage-secret',
   'instabox_api_key', 'instabox-api-key', 'ib_api_key', 'ib-api-key',
+  'instabox_machine_id', 'instabox-machine-id',
   'github_token', 'github-token', 'github_pat', 'github-pat', 'gh_token', 'gh-token',
   'cookie_encryption_key_prev', 'cookie-encryption-key-prev',
   'cookie_encryption_key', 'cookie-encryption-key',
@@ -76,6 +77,8 @@ const SECRET_FIELD_NAMES = [
   'cf_access_client_secret', 'cf-access-client-secret',
   'cf_authorization', 'cf-authorization',
   'cf_access_jwt_assertion', 'cf-access-jwt-assertion',
+  'cloudflare_api_token', 'cloudflare-api-token',
+  'cloudflare_account_id', 'cloudflare-account-id',
   'tunnel_service_token_id', 'tunnel-service-token-id',
   'tunnel_service_token_secret', 'tunnel-service-token-secret',
   'x-pae-edge-auth', 'x_pae_edge_auth',
@@ -85,8 +88,13 @@ const SECRET_FIELD_NAMES = [
   'cookie_enc', 'cookie-enc',
   'vps_ssh_private_key', 'vps-ssh-private-key',
   'vps_deploy_hook_url', 'vps-deploy-hook-url',
-  'ssh_private_key', 'ssh-private-key'
-].join('|');
+  'ssh_private_key', 'ssh-private-key',
+  'overnight_alert_webhook_url', 'overnight-alert-webhook-url',
+  'dispatch_lease_token', 'dispatch-lease-token',
+  'database_url', 'database-url'
+];
+const SECRET_FIELD_NAMES = SECRET_FIELD_LIST.join('|');
+export const getSecretFieldNamesForTest = () => Object.freeze([...SECRET_FIELD_LIST]);
 
 const BEARER_TOKEN_RE = /(Bearer\s+)(?!\[REDACTED(?:_[A-Z0-9_]+)?\]|token(?:\s+(?:or|required|missing|invalid|header|must|is)\b))[^\s,;'"<>]+/gi;
 const AUTH_SCHEME_TOKEN_RE = /(\b(?:proxy-)?authorization["']?\s*[=:]\s*(?:["'])?(?:Basic|Digest|Token)\s+)(?!\[REDACTED(?:_[A-Z0-9_]+)?\])[^\s,;'"<>}]+/gi;

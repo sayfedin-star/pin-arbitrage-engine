@@ -22,7 +22,7 @@ import {
   buildPinCreatorProjectedColsSql,
   buildPinCreatorHandlesLateralSql,
   buildFolderFiveSurfaceCreatorHandlesSql
-} from '../src/modules/keywords/campaign-creators-surface-sql.mjs';
+} from '../src/modules/workspaces/campaign-creators-surface-sql.mjs';
 import {
   linkEligibleCampaignCreatorsToFoldersSql,
   linkSpecificCreatorsToEligibleFoldersSql
@@ -57,8 +57,8 @@ import { healCreatorCeilings } from '../scripts/lib/creator-fleet-helpers.mjs';
 import {
   deleteInactivePromotedPinsBatch,
   deleteDisplacedGuestUnresolvedBatch
-} from '../scripts/lib/retention-pruner-class-a-queries.mjs';
-import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
+} from '../src/modules/system/retention-pruner-class-a-queries.mjs';
+import { runTelemetryRetentionPruner } from '../src/modules/system/retention-pruner.mjs';
 import {
   createMockSql,
   loadMigrationBytes,

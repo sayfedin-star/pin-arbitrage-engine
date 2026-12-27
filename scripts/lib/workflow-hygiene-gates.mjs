@@ -9,7 +9,8 @@
 
 import {
   SETUP_BRIDGE_ACTION_RE, SETUP_PAE_NODE_ACTION_RE, NOTIFY_FANOUT_ACTION_RE,
-  splitJobSteps, normalizeStepLines, scanYamlSectionEntries, hasYamlKeyInSection, collectMultilineKeyEntries, unquoteScalar
+  extractGhaExpressions, splitJobSteps, normalizeStepLines, scanYamlSectionEntries,
+  hasYamlKeyInSection, collectMultilineKeyEntries, unquoteScalar, splitTopLevelOp
 } from './workflow-hygiene-rules.mjs';
 
 const STAGE_FINALIZE_GATE_SPECS = Object.freeze({
@@ -54,40 +55,8 @@ const GATE_BANS = Object.freeze([
   [/\bsecrets\s*(?:\.|\[)/, 'zero-secret gate must not reference secrets.*.']
 ]);
 const NONZERO_EXIT_RE = /\bexit\s+[1-9]\d*\b/;
-const normExpr = (raw) => String(raw || '').replace(/\s+/g, ' ').trim();
 const isEqStr = (c, l, r) => c === `${l} == '${r}'` || c === `${l} == "${r}"`;
 const isNeqStr = (c, l, r) => c === `${l} != '${r}'` || c === `${l} != "${r}"`;
-
-function unwrapParens(raw) {
-  let s = normExpr(raw);
-  if (s.startsWith('${{') && s.endsWith('}}')) s = normExpr(s.slice(3, -2));
-  while (s.startsWith('(') && s.endsWith(')')) {
-    let depth = 0, quote = null, wrapsAll = true;
-    for (let i = 0; i < s.length; i++) {
-      const ch = s[i];
-      if (quote) { if (ch === quote) quote = null; } else if (ch === "'" || ch === '"') quote = ch;
-      else if (ch === '(') depth++;
-      else if (ch === ')') { depth--; if (depth === 0 && i < s.length - 1) { wrapsAll = false; break; } }
-    }
-    if (!wrapsAll || depth !== 0) break;
-    s = normExpr(s.slice(1, -1));
-  }
-  return s;
-}
-
-function splitTopLevelOp(expr, opChar) {
-  const s = unwrapParens(expr), parts = [];
-  let depth = 0, quote = null, start = 0;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    if (quote) { if (ch === quote) quote = null; } else if (ch === "'" || ch === '"') quote = ch;
-    else if (ch === '(') depth++;
-    else if (ch === ')' && depth > 0) depth--;
-    else if (depth === 0 && ch === opChar && s[i + 1] === opChar) { parts.push(unwrapParens(s.slice(start, i))); start = i + 2; i++; }
-  }
-  parts.push(unwrapParens(s.slice(start)));
-  return parts.filter(Boolean);
-}
 
 function extractNeedsSet(headerLines) {
   const out = new Set();
@@ -134,6 +103,10 @@ function checkFinalizeGateJob(fileName, reqNeeds, jobs, errors) {
   const tmVal = Number(headText.match(/^\s*timeout-minutes:\s*(\d+)\s*(?:#.*)?$/m)?.[1] || 0);
   if (tmVal < 1 || tmVal > 5) errors.push(`${fileName} [job:finalize-gate]: timeout-minutes must be 1..5 (got ${tmVal || 'unset'}).`);
   for (const [re, msg] of GATE_BANS) if (re.test(gateText)) errors.push(`${fileName} [job:finalize-gate]: ${msg}`);
+  const hasBareSecretsExpr =
+    extractGhaExpressions(gateText).some((expr) => /\bsecrets\b/i.test(expr)) ||
+    collectMultilineKeyEntries(gateLines, IF_KEY_SET).some((entry) => /\bsecrets\b/i.test(entry.value));
+  if (hasBareSecretsExpr) errors.push(`${fileName} [job:finalize-gate]: zero-secret gate must not reference secrets (including bare secrets / toJSON(secrets)).`);
   const actualNeeds = extractNeedsSet(headerLines);
   for (const dep of reqNeeds) if (!actualNeeds.has(dep)) errors.push(`${fileName} [job:finalize-gate]: needs must include "${dep}".`);
   const andClauses = splitTopLevelOp(collectMultilineKeyEntries(headerLines, IF_KEY_SET)[0]?.value || '', '&');

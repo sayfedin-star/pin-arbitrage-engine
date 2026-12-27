@@ -22,7 +22,6 @@ import { listCompetitorAccountPins } from '../../../src/modules/creators/creator
 import { queryCreatorPinsListRows } from '../../../src/modules/creators/creator-pins-list-sql.mjs';
 import { buildCreatorPinVelocityGateCtesSql } from '../../../src/modules/creators/creator-velocity-anchor-sql.mjs';
 import { queryCreatorDetailMetricsAndDomains } from '../../../src/modules/creators/creator-detail-domains.mjs';
-import { getCampaignTrackedPinsSummary } from '../../../src/modules/workspaces/campaign-tracking-service.mjs';
 import { listCreatorTrackedPins } from '../../../src/modules/creators/tracked-pins-repo-sql.mjs';
 import { searchMultiEntityAutocomplete } from '../../../src/modules/search/autocomplete-service.mjs';
 import { querySinglePassBreakoutRadar } from '../../../src/modules/pulse/pulse-single-pass-sql.mjs';
@@ -414,11 +413,6 @@ export async function runPhase1Seam8VelocityPg16Tests(sql) {
         (${p.hyd3d}, (NOW() AT TIME ZONE 'UTC')::date - 2, TRUE, 100, 10), (${p.hyd3d}, (NOW() AT TIME ZONE 'UTC')::date, TRUE, 50000, 10),
         (${p.nbGain}, (NOW() AT TIME ZONE 'UTC')::date - 1, TRUE, 300, 15), (${p.nbGain}, (NOW() AT TIME ZONE 'UTC')::date, TRUE, 350, 20);
     `;
-
-    const campRows = (await getCampaignTrackedPinsSummary(tx, { folderId: folder.id, workspaceId: ws2.id })).items;
-    assert.equal(campRows.some((x) => x.pin_id === p.repin), true);
-    assert.deepEqual([campRows.find((x) => x.pin_id === p.shared)?.gains_5d, campRows.find((x) => x.pin_id === p.shared)?.gains_7d], [undefined, 100]);
-    assert.deepEqual([campRows.find((x) => x.pin_id === p.dead)?.is_deleted, campRows.find((x) => x.pin_id === p.dead)?.daily_save_velocity, campRows.find((x) => x.pin_id === p.dead)?.gains_7d], [true, null, null]);
 
     const crTracked = await listCreatorTrackedPins(tx, { workspaceId: ws2.id, competitorId: comp.id });
     assert.equal(crTracked.items.find((x) => x.pin_id === p.shared)?.gains_7d, 100);

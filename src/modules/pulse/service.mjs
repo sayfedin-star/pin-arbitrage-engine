@@ -9,6 +9,7 @@
  * for deterministic Weak ETag 304 conditional revalidation.
  */
 
+import { parsePositiveRank as posRank } from '../../lib/validators.mjs';
 import { requestContextStorage } from '../../http/security-and-response.mjs';
 import { isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { DEFAULT_WORKSPACE_ID } from '../workspaces/context.mjs';
@@ -30,11 +31,6 @@ import {
   computePulseActiveCoverage,
   assemblePulsePayload
 } from './pulse-payload-builder.mjs';
-
-function posRank(val) {
-  const n = safeNullableNum(val);
-  return (n !== null && n > 0) ? Math.round(n) : null;
-}
 
 function collectDeduplicatedFolders(row) {
   const out = [];

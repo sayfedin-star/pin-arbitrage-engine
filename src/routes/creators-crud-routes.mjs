@@ -12,12 +12,12 @@ import {
   deleteCompetitorSnapshot,
   deleteCompetitor
 } from '../modules/creators/competitors-crud.mjs';
+import { buildCreatorsCsvFilename } from '../modules/creators/competitors-crud-helpers.mjs';
 import {
-  buildCreatorsCsvFilename,
   normalizeCreatorFilter,
   normalizeCreatorRoleFilter,
   normalizeCreatorSurfaceFilter
-} from '../modules/creators/competitors-crud-helpers.mjs';
+} from '../lib/validators.mjs';
 import {
   enrollCreatorWorkspaceLink,
   sanitizeCreatorProfileWire

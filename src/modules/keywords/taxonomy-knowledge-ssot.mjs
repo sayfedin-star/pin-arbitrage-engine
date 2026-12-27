@@ -12,6 +12,7 @@ import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { buildNegativeMetricsSentinel, isPeakMetricsChecked } from '../../core/pinterest/trends-metrics.mjs';
 import { normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { normalizeCountryCode as normalizeCountry } from '../../domain/normalizers.mjs';
 import { normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { parseJsonArray as toJsonArray, parseJsonObject, toIsoOrNull, toTimestampMs } from '../../utils.mjs';
@@ -23,7 +24,6 @@ const PREDICTED_PEAKS_CACHE_KIND = 'predicted_peaks_90d';
 const IDEA_URL_RE = /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.[a-z.]{2,8}\/ideas\//i;
 
 const normalizeTerm = (raw) => String(raw ?? '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 255);
-const normalizeCountry = (raw) => { const cc = String(raw || '').trim().toUpperCase(); return /^[A-Z]{2}$/.test(cc) ? cc : 'US'; };
 const toPositiveInt = (raw) => { const n = Number(raw); return Number.isSafeInteger(n) && n > 0 ? n : null; };
 const toFiniteOrNull = (raw) => (raw === null || raw === undefined || raw === '' || !Number.isFinite(Number(raw)) ? null : Number(raw));
 const toVolume = (raw, hasExplicit = true) => { const n = toFiniteOrNull(raw); if (n === null || n < 0) return null; const r = Math.round(n); return r === 0 && hasExplicit === false ? null : r; };

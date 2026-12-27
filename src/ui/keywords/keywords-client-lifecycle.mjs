@@ -3,7 +3,9 @@
  * Composed into `getKeywordsClientStateMembers()` so `client-assets.mjs` requires zero edits.
  */
 export function getKeywordsClientLifecycleMembers() {
-  return `        getApiUrl(path) {
+  return `        _keywordsLoaded: false,
+
+        getApiUrl(path) {
           return String(path || '');
         },
 
@@ -135,7 +137,6 @@ export function getKeywordsClientLifecycleMembers() {
           if (!(this.activeFolderId && this.activeFolder && String(this.activeFolder.id) === String(this.activeFolderId))) {
             this.fetchFolders();
           }
-          this.fetchKeywords(false);
 
           const initialSlug = (window.__INITIAL_KEYWORD_SLUG__ && String(window.__INITIAL_KEYWORD_SLUG__).trim())
             || this.extractSlugFromUrl();
@@ -146,8 +147,9 @@ export function getKeywordsClientLifecycleMembers() {
               if (initialTabParam) this.setStudioTab(initialTabParam);
               if (initialScopeParam && typeof this.setSerpScope === 'function') this.setSerpScope(initialScopeParam);
             });
-          } else if (initialTabParam) {
-            this.setStudioTab(initialTabParam);
+          } else {
+            this.fetchKeywords(false);
+            if (initialTabParam) this.setStudioTab(initialTabParam);
           }
 
           if (typeof setInterval === 'function') {
@@ -166,6 +168,7 @@ export function getKeywordsClientLifecycleMembers() {
               this.selectedKeyword = null;
               this.selectedKeywordDetails = null;
               if (typeof this._resetSerpStudioSelections === 'function') this._resetSerpStudioSelections();
+              if (!this._keywordsLoaded && !this.isKeywordsLoading) this.fetchKeywords(false);
             }
           });
         },

@@ -3,6 +3,7 @@
  * Extracted from src/modules/pulse/service.mjs.
  */
 
+import { parsePositiveRank as posRank } from '../../lib/validators.mjs';
 import { isOrganicLinklessDomain } from '../../domain/normalizers-linkless.mjs';
 
 export const fastParseIsoDateMs = (val) => {
@@ -46,7 +47,6 @@ export const safeNullableNum = (v) => {
   return Number.isFinite(n) ? n : null;
 };
 
-const posRank = (v) => { const n = safeNullableNum(v); return (n != null && n > 0) ? n : null; };
 export function sortByRankAsc(a, b) {
   const aA = posRank(a?.rank_position); const bA = posRank(b?.rank_position);
   if (aA !== bA) return aA === null ? 1 : (bA === null ? -1 : aA - bA);

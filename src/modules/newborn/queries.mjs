@@ -196,15 +196,26 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
 
   return enforceArrayWireBudget(overviewPayload, {
     maxBytes: WIRE_BUDGET_BYTES - 1024,
-    listPaths: ['recent_runs', 'crossover_highlights'],
+    independentListPaths: ['crossover_highlights', 'recent_runs'],
     compactSteps: [
-      (p) => {
+      (p, { truncateText }) => {
         if (Array.isArray(p?.recent_runs)) {
           p.recent_runs = p.recent_runs.map((r) => {
             if (!r || typeof r !== 'object') return r;
             const { telemetry: _t, ...slim } = projectWireNewbornRun(r, { maxSeedPreview: 0, maxBytes: 2048 });
             return slim;
           });
+        }
+        if (Array.isArray(p?.crossover_highlights)) {
+          p.crossover_highlights = p.crossover_highlights.map((h) => (h && typeof h === 'object' ? {
+            ...h,
+            term: truncateText(h.term, 80),
+            annotation: truncateText(h.annotation, 80),
+            display: truncateText(h.display, 80),
+            sample_boards: Array.isArray(h.sample_boards) ? h.sample_boards.slice(0, 3).map((b) => truncateText(b, 60)) : h.sample_boards,
+            top_board_names: Array.isArray(h.top_board_names) ? h.top_board_names.slice(0, 3) : h.top_board_names,
+            sample_pin_ids: Array.isArray(h.sample_pin_ids) ? h.sample_pin_ids.slice(0, 3) : h.sample_pin_ids
+          } : h));
         }
       }
     ]

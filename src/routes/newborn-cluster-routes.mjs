@@ -10,6 +10,7 @@
  */
 
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
+import { enforceIdeaIntelligenceWireBudget, enforceLaunchpadWireBudget } from '../lib/wire-budget-compactors.mjs';
 import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
 import { applyOvernightCollisionGuard } from '../modules/overnight/overnight-collision-guard.mjs';
 import { normalizeTrendCountry } from '../modules/keywords/trends-service.mjs';
@@ -96,7 +97,7 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
       }),
       15_000
     );
-    return jsonResponse({ success: true, ...feed }, 200, 15);
+    return jsonResponse(enforceLaunchpadWireBudget({ success: true, ...feed }), 200, 15);
   });
 
   // 1B. POST /api/newborn/launchpad
@@ -132,7 +133,7 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
         scopes: ['newborn', 'trends', 'folders'],
         edgePrefixes: ['newborn', 'trends', 'folders']
       });
-      return jsonResponse({ success: true, ...result }, 200, -1);
+      return jsonResponse(enforceLaunchpadWireBudget({ success: true, ...result }), 200, -1);
     } catch (err) {
       return await handleNewbornRouteError(err, env);
     }
@@ -163,7 +164,7 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
       workspaceId,
       folderId: searchParams.get('folder_id') || null
     });
-    return jsonResponse({ success: true, ...result }, 200, 30);
+    return jsonResponse(enforceIdeaIntelligenceWireBudget({ success: true, ...result }), 200, 30);
   });
 
   // 3A. POST /api/newborn/cluster/build

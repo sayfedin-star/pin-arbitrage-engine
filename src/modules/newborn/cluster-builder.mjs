@@ -10,6 +10,7 @@
 import { Semaphore, sanitizeForJsonb } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { normalizeCountryCode } from '../../domain/normalizers.mjs';
 import { isPeakMetricsChecked } from '../../core/pinterest/trends-metrics.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { NewbornCookieRouter } from './cookie-router.mjs';
@@ -131,7 +132,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
     if (sql && typeof sql === 'function') await resolveVerifiedFolder(sql, fid, wid, options.verifiedFolder ?? null);
   }
 
-  const country = typeof options.country === 'string' && /^[A-Z]{2}$/.test(options.country.toUpperCase()) ? options.country.toUpperCase() : 'US';
+  const country = normalizeCountryCode(options.country);
   const rawInterest = options.l1Interest ?? options.l1_interest ?? options.interest;
   if (rawInterest !== undefined && rawInterest !== null && typeof rawInterest !== 'string') {
     throw Object.assign(new Error('l1_interest must be a string.'), { status: 400, statusCode: 400 });
@@ -210,7 +211,10 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
         harvestGrowingTrendsSurface(router, {
           sql, country, trendType: tab, l1Interest, limit: trendsLimitPerTab, fetch90dForecast: false,
           includeTerms: effectiveIncludeTerms, excludeTerms, endDate: latestDate
-        }).catch(() => ({ ok: false, trend_type: tab, trends: [] }))
+        }).catch((err) => {
+          if (isFatalPgSqlError(err)) throw err;
+          return { ok: false, trend_type: tab, trends: [] };
+        })
       )
     ),
     Promise.all(
@@ -219,7 +223,10 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
           .catch(() => ({ success: false, term: tq, suggestions: [], accounts: [] }))
       ))
     ),
-    resolveIdeaPageIntelligence(seedKeyword, { router, country }).catch(() => null),
+    resolveIdeaPageIntelligence(seedKeyword, { router, country }).catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      return null;
+    }),
     fetchLiveSearchBubblesWithLease(sql, router, wid, seedKeyword, options),
     sql && typeof sql === 'function'
       ? listKeywordExpansions(sql, { workspaceId: wid, seedTerm: seedKeyword, sourceTypes: ['serp_capsule', 'pin_graph_capsule'], limit: 200 })

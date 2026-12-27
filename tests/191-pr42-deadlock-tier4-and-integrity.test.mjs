@@ -26,13 +26,13 @@ import { runPostMigrationDataHygiene } from '../scripts/lib/migrate-data-hygiene
 import {
   deleteKeywordSerpDailyHistoryBatch,
   deleteDisplacedSerpPositionsBatch
-} from '../scripts/lib/retention-pruner-queries.mjs';
+} from '../src/modules/system/retention-pruner-queries.mjs';
 import {
   deleteExpiredTrendsCacheBatch,
   deleteExpiredUnmappedTaxonomyBatch,
   deleteDisplacedGuestUnresolvedBatch,
   deleteInactivePromotedPinsBatch
-} from '../scripts/lib/retention-pruner-class-a-queries.mjs';
+} from '../src/modules/system/retention-pruner-class-a-queries.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';
 
 const LEASE_TOKEN = '00000000-0000-4000-8000-000000000421';

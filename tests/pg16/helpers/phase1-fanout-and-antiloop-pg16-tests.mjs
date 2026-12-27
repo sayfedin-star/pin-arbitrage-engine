@@ -27,7 +27,7 @@ import {
   buildAdsDueWhereFrag
 } from '../../../src/modules/domains/enrichment-scope-sql.mjs';
 import { collectDueCreatorMetricsUsernames, loadDueCreatorMetricsTargets } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
-import { collectShardedGlobalDueTerms } from '../../../scripts/lib/taxonomy-harvester-queries.mjs';
+import { collectShardedGlobalDueTerms } from '../../../src/modules/keywords/taxonomy-harvester-queries.mjs';
 import {
   EXPECTED_V6_BASE_TABLE_COUNT,
   measurePg16CpuScale,

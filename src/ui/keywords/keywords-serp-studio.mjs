@@ -19,7 +19,7 @@ function renderSerpStudioHeader() {
           </button>
 
           <div class="relative" @click.outside="isKeywordSwitcherOpen = false" @keydown.escape.window="isKeywordSwitcherOpen = false">
-            <button type="button" @click="isKeywordSwitcherOpen = !isKeywordSwitcherOpen; if(isKeywordSwitcherOpen){ $nextTick(() => $refs.kwSwitchInput?.focus()); }"
+            <button type="button" @click="toggleKeywordSwitcher()"
                     aria-haspopup="listbox" :aria-expanded="isKeywordSwitcherOpen" aria-label="Switch keyword"
                     class="px-3 py-2 rounded-xl text-xs font-semibold kw-btn inline-flex items-center gap-2 shadow-xs kw-rf">
               ${renderIcon('arrow-left-right', 'w-3.5 h-3.5 kw-m')}

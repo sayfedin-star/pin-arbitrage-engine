@@ -1,5 +1,5 @@
 /**
- * Campaign Tracked Pin Removal & Atomic Bulk Dismiss (`src/modules/workspaces/campaign-tracking-dismiss.mjs`)
+ * Campaign Tracked Pin Removal & Atomic Bulk Dismiss (`src/modules/keywords/campaign-tracking-dismiss.mjs`)
  *
  * Extracted from `campaign-tracking-service.mjs` (re-exported via `removeCampaignTrackedPin`
  * and `bulkDismissCampaignTrackedPins`).
@@ -16,13 +16,13 @@
 import { runInTx } from '../../db/client.mjs';
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
-import { invalidateWorkspaceMutation } from './workspace-invalidation.mjs';
+import { invalidateWorkspaceMutation } from '../workspaces/workspace-invalidation.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_TRACKING_SOURCES,
   parsePositiveWorkspaceId,
   resolveVerifiedFolder
-} from './context.mjs';
+} from '../workspaces/context.mjs';
 import { buildFolderNewbornOwnershipSql } from '../newborn/provenance-sql-helpers.mjs';
 
 const MAX_BULK_DISMISS_PIN_IDS = 500;

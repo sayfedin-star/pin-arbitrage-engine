@@ -7,7 +7,7 @@
  */
 
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
-import { buildCanonicalTombstoneMetadata } from '../../lib/live-pin-sql.mjs';
+import { buildCanonicalTombstoneMetadata, resolveCanonicalDeletedStatus } from '../../lib/live-pin-sql.mjs';
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
   isSyntheticGarbageTitle,
@@ -15,7 +15,6 @@ import {
 } from '../../domain/pin-intelligence-titles.mjs';
 import { buildRichPinMetadataPayload, stripForbiddenPinMetadataKeys } from '../../domain/pin-intelligence-meta.mjs';
 import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
-import { resolveCanonicalDeletedStatus } from './tombstone.mjs';
 import {
   qualifyPin,
   decodeHtmlEntities,

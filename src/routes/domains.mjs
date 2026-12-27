@@ -9,7 +9,7 @@
 import { normalizeExternalDomain } from '../domain/pin-intelligence-domain.mjs';
 import { domainIntelligenceCache } from '../lib/cache-registry.mjs';
 import { normalizeDomainType } from '../modules/domains/rollup-workspace-scope.mjs';
-import { parseNumericThresholdFilters } from '../modules/domains/domain-velocity-sentinel.mjs';
+import { parseNumericThresholdFilters } from '../domain/domain-velocity-sentinel.mjs';
 import { listDomainsIntelligenceFast, refreshDomainIntelligenceRollup } from '../modules/domains/rollup-leaderboard-service.mjs';
 import { maybeAutoDispatchDomainEnrichment } from '../modules/domains/rollup-self-heal.mjs';
 import { getDomainDeepDossier } from '../modules/domains/dossier-blueprint-service.mjs';
@@ -24,10 +24,8 @@ import {
   clampLimit,
   redactSecrets
 } from '../http/security-and-response.mjs';
-import {
-  enforceCampaignDomainsWireBudget,
-  parseCampaignRoomPagination
-} from '../lib/wire-budget.mjs';
+import { parseCampaignRoomPagination } from '../lib/wire-budget.mjs';
+import { enforceCampaignDomainsWireBudget } from '../lib/wire-budget-compactors.mjs';
 import {
   isOrganicVaultName,
   getErrorStatus,

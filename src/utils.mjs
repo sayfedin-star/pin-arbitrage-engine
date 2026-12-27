@@ -356,4 +356,14 @@ export function roundTo(val, decimals = 2, fallback = 0) {
   return Number(n.toFixed(decimals));
 }
 
+/**
+ * Deterministically slices manifest items onto a `(workerIndex, workerTotal)` modulo partition.
+ */
+export function sliceItemsForShard(items = [], workerIndex = 0, workerTotal = 1) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const safeTotal = Math.max(1, Math.trunc(Number(workerTotal) || 1));
+  const safeIndex = Math.max(0, Math.min(safeTotal - 1, Math.trunc(Number(workerIndex) || 0)));
+  return safeTotal === 1 ? items.slice() : items.filter((_, idx) => (idx % safeTotal) === safeIndex);
+}
+
 

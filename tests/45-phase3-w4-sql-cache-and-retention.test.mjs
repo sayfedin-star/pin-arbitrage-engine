@@ -23,7 +23,6 @@ import {
 } from '../src/modules/search/autocomplete-queries.mjs';
 import { querySinglePassBreakoutRadar } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { queryFoldersListWithCounts, querySingleFolderWithCounts } from '../src/modules/keywords/folders-read-sql.mjs';
-import { getCampaignTrackedPinsSummary } from '../src/modules/workspaces/campaign-tracking-service.mjs';
 import { listFolderCreatorsWithDiscovery, autoDiscoverFolderCreatorsForKeyword } from '../src/modules/keywords/folders-creators-discovery.mjs';
 import { listKeywordNewbornPins } from '../src/modules/newborn/keyword-newborn-service.mjs';
 import { listCompetitors } from '../src/modules/creators/competitors-crud.mjs';
@@ -39,7 +38,7 @@ import { deduplicateAndSortCandidateEdges } from '../src/modules/related-pins/gr
 import { TtlSingleflightCache } from '../src/lib/ttl-cache.mjs';
 import { createEdgeCachePrimitives } from '../src/http/edge-cache.mjs';
 import { crossoverCache, scopedTaxonomyCache, pulseMemoryCache } from '../src/lib/cache-registry.mjs';
-import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
+import { runTelemetryRetentionPruner } from '../src/modules/system/retention-pruner.mjs';
 import { runMaintenanceRetention } from '../scripts/maintenance-retention.mjs';
 import { runKeywordFleetConsolidate } from '../scripts/lib/keyword-fleet-consolidate.mjs';
 import { EXPECTED_CANONICAL_MIGRATIONS, createMockSql, loadMigrationBytes } from './helpers/mock-harness.mjs';
@@ -140,17 +139,7 @@ describe('45.2 Hot UI SQL Acceleration Contracts (Q12, Q1a, Q2, Q3b/c, Q4, Q6a, 
     }
   });
 
-  it('Q3b/Q3c/Q4/Q6a/Q7/Q10/Q11a/Q11b use indexable joins, pre-lateral paging, and One-Time Filters', async () => {
-    // Q3b
-    const q3bSql = createMockSql((q) => (/FROM keyword_folders/i.test(q) ? [{ id: 2, workspace_id: 1, name: 'F' }] : []));
-    await getCampaignTrackedPinsSummary(q3bSql, { folderId: 2, workspaceId: 1 });
-    const q3b = q3bSql.calls.find((c) => /WITH paged_ctp AS/i.test(c.sql)).sql;
-    assert.match(q3b, /WITH paged_ctp AS/i);
-    assert.match(q3b, /ws_pin_anchors/i);
-    assert.match(q3b, /ws_gate\.needs_ws_escalation/i);
-    assert.match(q3b, /ORDER BY pdm\.recorded_date DESC[\s\S]*LIMIT 2/i);
-    assert.match(q3b, /MAX\(pdm\.recorded_date\)\s*-\s*MIN\(pdm\.recorded_date\)/i);
-
+  it('Q3c/Q4/Q6a/Q7/Q10/Q11a/Q11b use indexable joins, pre-lateral paging, and One-Time Filters', async () => {
     // Q3c
     const q3cSql = createMockSql((q) => {
       if (/FROM keyword_folders/i.test(q) && /WHERE id =/i.test(q)) return [{ id: 2, workspace_id: 1, name: 'F', metadata: {} }];

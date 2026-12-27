@@ -14,14 +14,14 @@ import { extractSettingsOverridesFromSnapshot } from '../../src/modules/newborn/
 import { planAndPersistStage0WorkItems } from '../../src/modules/newborn/stage0-pivot-planner.mjs';
 import { reapStaleNewbornRuns } from '../../src/modules/newborn/run-queue-state.mjs';
 import { parseStrictPositiveInt as parsePositiveInt } from '../../src/lib/validators.mjs';
-import { isPlainObject } from './fleet-matrix.mjs';
+import { isPlainObject } from '../../src/domain/normalizers.mjs';
 import {
   appendStepSummary,
   emitFleetDispatchOutputs,
   DEFAULT_FLEET_WORKER_TOTAL,
   parseOptionalWorkspaceId
 } from './fleet-runner.mjs';
-import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
+import { resolveFleetLaneBudget } from '../../src/lib/fleet-lane-budget.mjs';
 import { syncStage0OvernightHeartbeatOrCap } from '../../src/modules/overnight/overnight-collision-guard.mjs';
 import { isCiRedactionEnabled } from '../../src/lib/ci-redaction.mjs';
 import {

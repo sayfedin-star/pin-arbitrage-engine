@@ -10,6 +10,7 @@
  *   and 2-branch SARGable `UNION` history queries (`dossier-serp-history-sql.mjs`).
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { parseJsonArray, parseJsonObject } from '../../utils.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
@@ -249,6 +250,7 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
       LIMIT 1
     ) ocp ON TRUE;
   `.catch((err) => {
+    if (isFatalPgSqlError(err)) throw err;
     if (typeof captureDbErr === 'function') captureDbErr(err);
     return [];
   });
@@ -262,6 +264,7 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
  */
 export async function loadPinSerpCampaignsAndNewborn(sql, cleanPinId, cleanWid, captureDbErr = null) {
   const rows = await buildPinSerpCampaignsAndNewbornSql(sql, cleanPinId, cleanWid).catch((err) => {
+    if (isFatalPgSqlError(err)) throw err;
     if (typeof captureDbErr === 'function') captureDbErr(err);
     return [];
   });

@@ -9,10 +9,9 @@ import { toSafePrimitiveString } from '../domain/normalizers.mjs';
 import { resolveEffectiveExecutionMode } from '../modules/workspaces/context.mjs';
 import {
   addCampaignTrackedPins,
-  getCampaignTrackedPinsSummary,
   removeCampaignTrackedPin,
   bulkDismissCampaignTrackedPins
-} from '../modules/workspaces/campaign-tracking-service.mjs';
+} from '../modules/keywords/campaign-tracking-service.mjs';
 import { addCampaignPinGraphSeeds, listCampaignPinGraphSeeds, removeCampaignPinGraphSeed } from '../modules/workspaces/pin-graph-seeds-service.mjs';
 import { listFolderKeywordsSlim } from '../modules/keywords/folders-read.mjs';
 import { listFolderPromotedPins } from '../modules/keywords/serp-promoted-store.mjs';
@@ -22,10 +21,10 @@ import { buildHuntOverridesFromBody } from './newborn-helpers.mjs';
 import { jsonResponse, redactSecrets } from '../http/security-and-response.mjs';
 import {
   enforceArrayWireBudget,
-  enforcePromotedAdsWireBudget,
   paginateArraySlice,
   parseCampaignRoomPagination
 } from '../lib/wire-budget.mjs';
+import { enforcePromotedAdsWireBudget } from '../lib/wire-budget-compactors.mjs';
 import { handleRouteContractError } from './route-contract.mjs';
 import { parsePaginationParams, parseStrictPinIdList } from './route-helpers.mjs';
 
@@ -40,48 +39,6 @@ export function registerFolderTrackingSubroutes(app, { invalidateFolderCrossCach
   const bustFolderTrackingCaches = async (workspaceId, folderId) => {
     await Promise.resolve(invalidateFolderCrossCaches(workspaceId, folderId, { includeCreators: true, includeTaxonomy: true })).catch(() => {});
   };
-
-  // 4. Tracked pins: /api/folders/:id/tracked-pins/*
-  app.get('/api/folders/:id/tracked-pins', async (request, reply) => {
-    const { sql, workspaceId, env, searchParams } = request.paeApi;
-    const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
-    if (!own.ok) return own.response;
-    const pg = parseCampaignRoomPagination(searchParams, { defaultLimit: 25, maxLimit: 50 });
-    try {
-      const summary = await getCampaignTrackedPinsSummary(sql, {
-        folderId: own.folderId,
-        workspaceId,
-        sourceType: searchParams.get('source_type') || searchParams.get('source') || null,
-        limit: pg.limit,
-        offset: pg.offset,
-        verifiedFolder: own.folderRow
-      });
-      const total = Number(summary.total || 0);
-      const totalPages = Math.max(1, Math.ceil(total / pg.limit));
-      const payload = enforceArrayWireBudget({
-        success: true,
-        folder_id: summary.folder_id,
-        workspace_id: summary.workspace_id,
-        serp_top_n: summary.serp_top_n,
-        total,
-        pagination: { page: pg.page, limit: pg.limit, offset: pg.offset, total, total_pages: totalPages },
-        source_counts: summary.source_counts,
-        items: Array.isArray(summary.items) ? summary.items : []
-      }, {
-        listPaths: ['items'],
-        compactSteps: [(p, { truncateText }) => {
-          if (Array.isArray(p?.items)) {
-            p.items = p.items.map((it) => (it && typeof it === 'object'
-              ? { ...it, title: truncateText(it.title, 100), board_name: truncateText(it.board_name, 60) }
-              : it));
-          }
-        }]
-      });
-      return jsonResponse(payload, 200, 15);
-    } catch (err) {
-      return await handleRouteContractError(err, { env, reply });
-    }
-  });
 
   // 4A. Paginated & Searchable Slim Campaign Keywords: GET /api/folders/:id/keywords?fields=slim
   app.get('/api/folders/:id/keywords', async (request, reply) => {

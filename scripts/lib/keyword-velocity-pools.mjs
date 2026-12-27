@@ -7,6 +7,7 @@
 
 import crypto from 'node:crypto';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { isAbortError } from '../../src/lib/validators.mjs';
 import { activeVelocityCampaignFilterSql, shardModSql, trackedCreatorPinWatchlistGuardSql } from '../../src/lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import {
@@ -31,7 +32,6 @@ import { resolvePhase1BForceFlags, phase1bDuePinPredicateSql } from './keyword-v
 export { PHASE1B_SOFT_WALL_CLOCK_MS, inspectAndFlushVelocitySlice };
 
 const isTestEnv = () => typeof process !== 'undefined' && (process.env?.NODE_ENV === 'test' || Boolean(process.env?.NODE_TEST_CONTEXT));
-const isAbortError = (err, sig) => Boolean(sig?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR');
 
 function normalizePoolShard({
   workerIndex = 0, workerTotal = 20, folderId = null, workspaceId = null, shardSalt = null, activeBuckets = null

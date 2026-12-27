@@ -14,8 +14,8 @@ import {
 } from '../../src/lib/sql-guards.mjs';
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence-titles.mjs';
-import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
-import { clampInt, isPlainObject, toIsoOrNull, toPositiveIntOrNull, toTimestampMs } from './fleet-matrix.mjs';
+import { isPlainObject, normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
+import { clampInt, toIsoOrNull, toPositiveIntOrNull, toTimestampMs } from './fleet-matrix.mjs';
 
 export { flushCreatorProfilesChunk } from './creator-velocity-profile-flush.mjs';
 

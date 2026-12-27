@@ -8,7 +8,8 @@
  */
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
-import { CircuitBreakerOpenError } from '../../core/pinterest/client.mjs';
+import { isCircuitBreakerOpenError } from '../../http/circuit-breaker-guard.mjs';
+import { isAbortError } from '../../lib/validators.mjs';
 import {
   WORKSPACE_OPERATIONAL_DEFAULTS,
   getWorkspaceSettingsBundle,
@@ -25,8 +26,6 @@ import {
 import { readStandaloneSerp412Count, writeStandaloneSerp412Count } from './serp-crawler-fetch.mjs';
 
 const AUTH_GUARD_TTL_MS = 15_000;
-const isAbortError = (err, sig) => Boolean(sig?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR');
-const isCircuitBreakerOpenError = (err) => Boolean(err?.code === 'CIRCUIT_BREAKER_OPEN' || err instanceof CircuitBreakerOpenError);
 
 function isHoistedAuthHooks(hooks) {
   return Boolean(

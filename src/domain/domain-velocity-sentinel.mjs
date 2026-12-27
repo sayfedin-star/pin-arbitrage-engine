@@ -1,7 +1,7 @@
 /**
- * src/modules/domains/domain-velocity-sentinel.mjs
+ * src/domain/domain-velocity-sentinel.mjs
  *
- * Layer-3 pure leaf helper (`< 120 LOC`, 0 SCCs) centralizing:
+ * Layer-0 pure leaf helper (`< 120 LOC`, 0 SCCs) centralizing:
  * - Zero-DDL negative sentinel (`-1`) <-> `null` normalization for `domain_intelligence_rollup` velocity columns
  * - Independent cumulative Saves (`saves_filter`) + Daily Velocity (`velocity_filter`) normalization
  *   with transparent backward compatibility for legacy `saves_filter=vel_5|vel_20` tokens

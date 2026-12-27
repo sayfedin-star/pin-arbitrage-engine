@@ -8,6 +8,7 @@
 import { toNullableNumber } from '../../lib/validators.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { normalizeCountryCode } from '../../domain/normalizers.mjs';
 import {
   stripPgNulAndLoneSurrogates,
   clampPgVarchar,
@@ -19,7 +20,6 @@ import {
   SOURCE_TYPE_SET,
   ROUTING_STATUS_SET,
   cleanTermText,
-  normalizeCountryCode,
   clampHopDepth
 } from './expansion-mappers.mjs';
 import { formatIntakeWireResponse } from './intake-wire.mjs';

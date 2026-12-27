@@ -6,6 +6,7 @@
  * domain/keyword-slug.mjs, domain/wire-sanitizer.mjs, and ./pulse-normalizers.mjs.
  */
 
+import { parsePositiveRank as posRank } from '../../lib/validators.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { deriveDisplacedOrigin } from '../../domain/dual-serp-origin.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
@@ -51,12 +52,6 @@ function resolveSummaryExternalDomain(rawVal) {
   }
   return clean;
 }
-
-const posRank = (v) => {
-  if (v == null || v === '') return null;
-  const n = Number(v);
-  return (Number.isFinite(n) && n > 0) ? Math.round(n) : null;
-};
 
 /**
  * Formats compact pin summary preserving 100% of Pulse UI & Blueprint fields (< 900 KB wire budget).

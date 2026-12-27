@@ -18,7 +18,7 @@ import { resolveAndValidateHost } from '../src/lib/net-guard-policy.mjs';
 import { SsrfBlockedError, safeExternalFetch, closeSafeExternalFetch, connectSafeTcpSocket } from '../src/lib/net-guard.mjs';
 import { readBoundedResponseText, readBoundedResponseJson, cancelResponseBody } from '../src/lib/bounded-response.mjs';
 import { dispatchGitHubWorkflow, cancelGitHubWorkflowRun } from '../src/http/github-workflow.mjs';
-import { notifyVpsCacheInvalidate } from '../scripts/lib/taxonomy-harvester-sync.mjs';
+import { notifyVpsCacheInvalidate } from '../src/modules/keywords/taxonomy-harvester-sync.mjs';
 import { ensureCloudflaredBinary } from '../scripts/lib/db-cloudflared-binary.mjs';
 import { extractPinFromHtml, extractRelayCompletedPayloads } from '../src/core/pinterest/pin-html-extractor.mjs';
 import { unwrapXmlCdata } from '../src/core/pinterest/html-scan-helpers.mjs';

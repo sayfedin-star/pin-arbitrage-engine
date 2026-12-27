@@ -6,6 +6,7 @@
  * pagination, and Wave-1 workspace-anchored verified 24h save velocity.
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { escapeSqlWildcards, parseJsonArray, parseJsonObject } from '../../utils.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
@@ -352,6 +353,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
       FROM seed_summary ss;
     `;
   } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
     if (typeof captureDbErr === 'function') {
       captureDbErr(err);
       return emptyPayload;

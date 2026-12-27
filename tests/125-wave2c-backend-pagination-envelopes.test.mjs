@@ -4,10 +4,10 @@
  * Wave 2 Track W2-C backend regression & contract tests:
  * - [P1-13] GET /api/folders/:id/creators server pagination (>25, <65 KiB) & linked_ids mode
  * - [P1-14] GET /api/creators/:username/boards/:boardId/latest-pins can_track_pins envelope
- * - [P1-15] GET /api/creators/all-pins & /api/creators/boards/:boardId/pins offset + board_kpis
+ * - [P1-15] GET /api/creators/all-pins offset + board_kpis
  *           and POST /api/creators/tracked-pins/bulk include_curators / scope:'ecosystem'
  * - [P1-16] GET /api/domains CSV export unclamped (>50 up to 10,000) vs UI 50-clamp &
- *           GET /api/folders/:id/domains (+ /pinned-domains) server pagination (>25, <65 KiB)
+ *           GET /api/folders/:id/domains server pagination (>25, <65 KiB)
  * - [P1-17] fetchUniversalPinDossier default related_pins sort === 'velocity'
  */
 
@@ -185,7 +185,7 @@ describe('125.2 [P1-14] Board Peek 50 can_track_pins & Enrolled Competitor Envel
 });
 
 describe('125.3 [P1-15] Dedicated Board Detail Server Pagination (>100) & Curator Bulk Scope', () => {
-  it('returns offset, has_more, and full-board board_kpis on /api/creators/all-pins and /api/creators/boards/:boardId/pins', async () => {
+  it('returns offset, has_more, and full-board board_kpis on /api/creators/all-pins', async () => {
     const sql = createMockSql((q) => {
       if (/winning_pins_count/i.test(q) && /product_pins_count/i.test(q)) {
         return [{
@@ -251,18 +251,6 @@ describe('125.3 [P1-15] Dedicated Board Detail Server Pagination (>100) & Curato
       assert.equal(d1.board_kpis.total_saves, 54200);
       assert.equal(d1.board_kpis.winning_pins_count, 29);
       assert.equal(d1.board_kpis.product_pins_count, 17);
-
-      const r2 = await app.inject({
-        method: 'GET',
-        url: '/api/creators/boards/987654321012345/pins?limit=50&offset=0&refresh=true',
-        headers: makeWsHeaders(1)
-      });
-      assert.equal(r2.statusCode, 200);
-      const d2 = r2.json();
-      assert.equal(d2.board_id, '987654321012345');
-      assert.equal(d2.offset, 0);
-      assert.equal(d2.board_kpis.indexed_pins, 140);
-      assert.equal(d2.board_kpis.total_saves, 54200);
     } finally {
       await app.close();
     }
@@ -357,7 +345,7 @@ describe('125.4 [P1-16] Campaign CSV Export (>50 up to 10,000) & Pinned Domains 
     }
   });
 
-  it('paginates >25 pinned domains on both /api/folders/:id/domains and /api/folders/:id/pinned-domains under 65 KiB', async () => {
+  it('paginates >25 pinned domains on /api/folders/:id/domains under 65 KiB', async () => {
     const pinned60 = makePinnedDomainsFixture(60);
     const sql = createMockSql((q) => {
       if (/FROM\s+(?:public\.)?keyword_folders\b/i.test(q)) return [FOLDER_ROW];
@@ -368,7 +356,7 @@ describe('125.4 [P1-16] Campaign CSV Export (>50 up to 10,000) & Pinned Domains 
     try {
       const r1 = await app.inject({
         method: 'GET',
-        url: '/api/folders/5/pinned-domains?limit=25&offset=0',
+        url: '/api/folders/5/domains?limit=25&offset=0',
         headers: makeWsHeaders(1)
       });
       assert.equal(r1.statusCode, 200);

@@ -302,7 +302,6 @@ export async function readDossierDomainOwnerSignals(sql, {
     return { cachedOwnerEntry: null, profileVerifiedOwners: [] };
   }
   const wid = parseOptionalWorkspaceId(workspaceId);
-  const catchTimeout = (name) => (err) => (typeof guardQueryTimeout === 'function' ? guardQueryTimeout(err, name) : (() => { throw err; })());
 
   const [cacheRows, profileRows] = await Promise.all([
     wid !== null
@@ -316,7 +315,11 @@ export async function readDossierDomainOwnerSignals(sql, {
             AND filter_key = ${String(wid)}
             AND expires_at > NOW()
           LIMIT 1;
-        `.catch(catchTimeout('ws_domain_owners_cache'))
+        `.catch((err) => {
+          if (isFatalPgSqlError(err)) throw err;
+          if (typeof guardQueryTimeout === 'function') return guardQueryTimeout(err, 'ws_domain_owners_cache');
+          throw err;
+        })
       : Promise.resolve([]),
     sql`
       SELECT
@@ -332,14 +335,21 @@ export async function readDossierDomainOwnerSignals(sql, {
         AND ${makeRawSqlFragment(sql, CP_VERIFIED_DOMAIN_EXPR)} = ${dom}
       ORDER BY cp.follower_count DESC NULLS LAST, cp.id ASC
       LIMIT 5;
-    `.catch(catchTimeout('domain_verified_profiles'))
+    `.catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      if (typeof guardQueryTimeout === 'function') return guardQueryTimeout(err, 'domain_verified_profiles');
+      throw err;
+    })
   ]);
 
   let cachedOwnerEntry = parseJsonObjectSafe(cacheRows?.[0]?.owner_entry ?? null);
   const cacheMissed = wid !== null && (!Array.isArray(cacheRows) || cacheRows.length === 0);
   if (cacheMissed) {
-    const warmed = await warmWorkspaceDomainOwnersCache(sql, wid)
-      .catch(catchTimeout('ws_domain_owners_warm'));
+    const warmed = await warmWorkspaceDomainOwnersCache(sql, wid).catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      if (typeof guardQueryTimeout === 'function') return guardQueryTimeout(err, 'ws_domain_owners_warm');
+      throw err;
+    });
     if (warmed?.warmed && warmed.payload?.by_domain?.[dom]) {
       cachedOwnerEntry = parseJsonObjectSafe(warmed.payload.by_domain[dom]);
     }

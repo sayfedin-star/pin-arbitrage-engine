@@ -6,19 +6,10 @@
  * across live `postgres.js`, `fragSqlAdapter`, and offline mock SQL harnesses.
  */
 
-import { sanitizeForJsonb } from '../utils.mjs';
+import { jsonbParam } from '../utils.mjs';
 
 const SQL_FRAG_SYMBOL = Symbol.for('pae.sqlFrag');
 const SQL_JSONB_WRAPPER_SYMBOL = Symbol.for('pae.sqlJsonbParam');
-
-function bindJsonbForSql(sql, value) {
-  if (value === null || value === undefined) return null;
-  const clean = sanitizeForJsonb(value);
-  if (sql && typeof sql.json === 'function') {
-    return sql.json(clean);
-  }
-  return JSON.stringify(clean);
-}
 
 /**
  * Pure parameterized SQL fragment container tagged with `SQL_FRAG_SYMBOL` that flattens cleanly into
@@ -50,7 +41,7 @@ export function execComposedSql(sql, strings, ...values) {
         appendPart(v.strings, Array.isArray(v.args) ? v.args : (Array.isArray(v.values) ? v.values : []));
         outStrings[outStrings.length - 1] += strs[i + 1] ?? '';
       } else if (v && typeof v === 'object' && v[SQL_JSONB_WRAPPER_SYMBOL] === true) {
-        outValues.push(bindJsonbForSql(sql, v.value));
+        outValues.push(jsonbParam(sql, v.value));
         outStrings.push(strs[i + 1] ?? '');
       } else {
         outValues.push(v);

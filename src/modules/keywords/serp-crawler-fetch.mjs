@@ -7,8 +7,10 @@
  */
 
 import { getStandardPinterestHeaders, pinterestFetch, extractCanonicalNumericPinId } from '../../core/pinterest/index.mjs';
-import { AuthCookieUnavailableError, CircuitBreakerOpenError, checkLocalAuthSlotBlock } from '../../core/pinterest/circuit-breaker-hosts.mjs';
+import { AuthCookieUnavailableError, checkLocalAuthSlotBlock } from '../../core/pinterest/circuit-breaker-hosts.mjs';
 import { parseRetryAfterSeconds, isPinterestRateLimitedHeader } from '../../core/pinterest/client-transport.mjs';
+import { isCircuitBreakerOpenError } from '../../http/circuit-breaker-guard.mjs';
+import { isAbortError } from '../../lib/validators.mjs';
 import { sleepAbortable } from '../../utils.mjs';
 import { extractImageSignature, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { isCommercialOrAdPin, extractPromotedPinRecord } from './displaced-helpers.mjs';
@@ -20,8 +22,6 @@ import { applyCookieFailureTransition } from '../workspaces/cookie-state-machine
 
 const serpAuth412Counts = new Map();
 const isTestEnv = () => typeof process !== 'undefined' && (process.env?.NODE_ENV === 'test' || Boolean(process.env?.NODE_TEST_CONTEXT));
-const isAbortError = (err, sig) => Boolean(sig?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR');
-const isCircuitBreakerOpenError = (err) => Boolean(err?.code === 'CIRCUIT_BREAKER_OPEN' || err instanceof CircuitBreakerOpenError);
 
 export const readStandaloneSerp412Count = (key) => (key !== null && key !== undefined ? (serpAuth412Counts.get(key) || 0) : 0);
 

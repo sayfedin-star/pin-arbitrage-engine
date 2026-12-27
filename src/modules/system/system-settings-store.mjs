@@ -7,6 +7,7 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { isPlainObject } from '../../domain/normalizers.mjs';
 import { parseJsonObject, toIsoOrNull } from '../../utils.mjs';
 
 export const OVERNIGHT_STAGE_KEYS = Object.freeze([
@@ -24,12 +25,6 @@ export const DEFAULT_OVERNIGHT_STAGES = Object.freeze({
 });
 
 const OVERNIGHT_STAGE_KEY_SET = new Set(OVERNIGHT_STAGE_KEYS);
-
-function isPlainObject(val) {
-  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
-  const proto = Object.getPrototypeOf(val);
-  return proto === Object.prototype || proto === null;
-}
 
 function mergeOvernightStages(rawStages, base = DEFAULT_OVERNIGHT_STAGES) {
   const parsed = parseJsonObject(rawStages, { fallback: {} }) || {};

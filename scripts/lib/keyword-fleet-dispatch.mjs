@@ -16,7 +16,7 @@ import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
 import { isCiRedactionEnabled, formatOpaqueShardLabel } from '../../src/lib/ci-redaction.mjs';
 import { isWildcardTarget, parseBoolFlag, resolveOptionAShardCount, splitCsv } from './fleet-matrix.mjs';
 import { emitFleetShardPlanOutputs, serializeFleetMatrixJson, writeGitHubOutput } from './fleet-runner.mjs';
-import { resolveFleetLaneBudget } from './fleet-lane-budget.mjs';
+import { resolveFleetLaneBudget } from '../../src/lib/fleet-lane-budget.mjs';
 import { syncStage0OvernightHeartbeatOrCap } from '../../src/modules/overnight/overnight-collision-guard.mjs';
 import { buildDailyPulseManifestKey, saveDailyPulseManifestSnapshot } from './keyword-fleet-manifest.mjs';
 import { dispatchFolderPinPartitionMode, resolvePhase1ACookieAwareCap } from './keyword-fleet-dispatch-folder-queries.mjs';

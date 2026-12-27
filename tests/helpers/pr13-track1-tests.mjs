@@ -26,11 +26,9 @@ import {
   workspaceSettingsBootstrapCache
 } from '../../src/lib/cache-registry.mjs';
 import { getCachedWorkspaceSettingsBootstrap } from '../../src/routes/workspaces-settings-payload.mjs';
-import {
-  persistUrlGlobalSavesWriteBack,
-  _resetBatchGlobalSavesRateLimitForTest
-} from '../../src/routes/urls-global-saves-guards.mjs';
-import { notifyVpsCacheInvalidate } from '../../scripts/lib/taxonomy-harvester-sync.mjs';
+import { persistUrlGlobalSavesWriteBack } from '../../src/modules/pins/url-global-saves-service.mjs';
+import { _resetBatchGlobalSavesRateLimitForTest } from '../../src/routes/urls-global-saves-policy.mjs';
+import { notifyVpsCacheInvalidate } from '../../src/modules/keywords/taxonomy-harvester-sync.mjs';
 import { verifyWorkflowVaultAndDualModeHygiene } from '../../scripts/lib/workflow-hygiene-check.mjs';
 import {
   TEST_API_KEY,

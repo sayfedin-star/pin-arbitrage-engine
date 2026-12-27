@@ -12,8 +12,8 @@
  *  3. `trends-popular-pins-history-sql.mjs` & `trends-popular-pins.mjs` multi-WS velocity isolation
  *     + real JS behavioral filtering (snowflake validation, unscoped `has_dossier: false`, URL/entity
  *     sanitization).
- *  4. `campaign-tracking-queries.mjs` `ROLLING_GAINS_7D_MIN_SPAN_DAYS` (`7`) + mid-window/staleness
- *     SQL parity, real JS tombstone metric nulling & wire sanitization, and strict `>= 7d` math SSOT.
+ *  4. `workspace-gains-lateral-sql.mjs` `ROLLING_GAINS_7D_MIN_SPAN_DAYS` (`7`) + mid-window/staleness
+ *     SQL parity and strict `>= 7d` math SSOT.
  */
 
 import { describe, it } from 'node:test';
@@ -45,7 +45,10 @@ import {
   syncPopularPinsHistory,
   loadKeywordPopularPinsHistory
 } from '../src/modules/keywords/trends-popular-pins.mjs';
-import { getCampaignTrackedPinsSummary } from '../src/modules/workspaces/campaign-tracking-queries.mjs';
+import {
+  buildWorkspaceGains7dLateralSql,
+  buildWorkspaceGains7dSelectSql
+} from '../src/modules/workspaces/workspace-gains-lateral-sql.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';
 
 describe('230.1 L3 workspace-velocity-3d-sql SSOT & Crossover Sort-vs-Display 1:1 Parity', () => {
@@ -257,54 +260,25 @@ describe('230.3 Popular Pins Multi-WS Velocity Isolation & Real Behavioral Filte
 });
 
 describe('230.4 Campaign Tracking 7d SSOT SQL, Tombstone Nulling & Rolling Gains Parity', () => {
-  it('nulls tombstoned live metrics, decodes entities, strips unsafe URLs, and wires ROLLING_GAINS_7D_MIN_SPAN_DAYS + mid_hyd_7d/staleness SQL', async () => {
+  it('wires ROLLING_GAINS_7D_MIN_SPAN_DAYS + mid_hyd_7d/staleness SQL in workspace-gains-lateral-sql and enforces strict >= 7d math SSOT', async () => {
     assert.equal(ROLLING_GAINS_7D_MIN_SPAN_DAYS, 7);
 
-    const sql = createMockSql((q) => {
-      if (/FROM keyword_folders/i.test(q)) return [{ id: 15, workspace_id: 2, name: 'WS2 Camp', serp_top_n: 25 }];
-      if (/GROUP BY source_type/i.test(q)) return [{ source_type: 'newborn', cnt: 2 }];
-      if (/WITH paged_ctp AS/i.test(q)) {
-        return [
-          {
-            folder_id: 15, workspace_id: 2, pin_id: '230200000001', source_type: 'newborn', is_active: true,
-            title: 'Cozy &amp; Warm', board_name: 'Fall &quot;26&quot;',
-            image_url: 'https://i.pinimg.com/736x/aa/bb/cc/aabbcc.jpg', destination_url: 'javascript:alert(1)',
-            save_count: 700, repin_count: 90, is_deleted: false, pin_status: 'live',
-            daily_save_velocity: 25, delta_saves_24h: 25, gains_7d: null
-          },
-          {
-            folder_id: 15, workspace_id: 2, pin_id: '230200000002', source_type: 'newborn', is_active: true,
-            title: 'Removed Pin', board_name: 'Old Board',
-            image_url: 'https://i.pinimg.com/736x/dd/ee/ff/ddeeff.jpg', destination_url: 'https://shop.example/p',
-            save_count: 900, repin_count: 110, is_deleted: false, pin_status: 'archived_404',
-            daily_save_velocity: 99, daily_repin_velocity: 12, delta_saves_24h: 99, delta_repins_24h: 12, gains_7d: 500
-          }
-        ];
-      }
-      return [];
+    const sql = createMockSql(() => []);
+    const latFrag = buildWorkspaceGains7dLateralSql(sql, {
+      pinIdExpr: 'p.pin_id', umpAlias: 'p', anchorDateCol: 'resolved_anchor.anchor_date',
+      isDeletedExpr: 'ws_vel.is_tombstoned', lateralAlias: 'ws_span', minElapsedDays: ROLLING_GAINS_7D_MIN_SPAN_DAYS
     });
-    const res = await getCampaignTrackedPinsSummary(sql, { folderId: 15, workspaceId: 2 });
-    assert.equal(res.items.length, 2);
-    assert.deepEqual(
-      [res.items[0].title, res.items[0].board_name, res.items[0].destination_url, res.items[0].daily_save_velocity, res.items[0].is_deleted],
-      ['Cozy & Warm', 'Fall "26"', null, 25, false]
-    );
-    assert.deepEqual(
-      [res.items[1].is_deleted, res.items[1].deleted_status, res.items[1].daily_save_velocity, res.items[1].daily_repin_velocity, res.items[1].delta_saves_24h, res.items[1].delta_repins_24h, res.items[1].gains_7d],
-      [true, 'archived_404', null, null, null, null, null],
-      'JS tombstone guard must force is_deleted=true and null all 5 live velocity/gain fields even if raw row returned numbers'
-    );
-
-    const listCall = sql.calls.find((c) => /WITH paged_ctp AS/i.test(c.sql));
-    assert.ok(listCall, 'Expected listCampaignTrackedPins query');
-    const q = listCall.sql;
+    const selFrag = buildWorkspaceGains7dSelectSql(sql, {
+      umpAlias: 'p', anchorDateCol: 'resolved_anchor.anchor_date',
+      isDeletedExpr: 'ws_vel.is_tombstoned', lateralAlias: 'ws_span', minElapsedDays: ROLLING_GAINS_7D_MIN_SPAN_DAYS
+    });
+    const q = `${latFrag.text}\n${selFrag.text}`;
     assert.match(q, new RegExp(`COALESCE\\(ws_span\\.elapsed_days,\\s*0\\)\\s*<\\s*${ROLLING_GAINS_7D_MIN_SPAN_DAYS}`));
     assert.match(q, new RegExp(`COALESCE\\(s\\.elapsed_days,\\s*0\\)\\s*<\\s*${ROLLING_GAINS_7D_MIN_SPAN_DAYS}`));
     assert.match(q, new RegExp(`\\(pdm_w\\.latest_date\\s*-\\s*${ROLLING_GAINS_7D_MIN_SPAN_DAYS}\\)\\s+AS\\s+cutoff_date`));
     assert.match(q, /is_stale_7d/i, 'Must wire staleness guard into 7d lateral SQL');
     assert.match(q, /has_gap_exceeded_7d/i, 'Must wire baseline gap guard into 7d lateral SQL');
     assert.match(q, /mid_hyd_7d/i, 'Must wire mid-window hydration jump guard into 7d lateral SQL');
-    assert.match(q, /ws_pin_anchors/i);
 
     // Strict < 7d span (5d, 6d) -> null; >= 7d span -> exact integer (or 0 on 10M+ ceiling)
     const span5d = calculateRollingGainsFromSnapshots([

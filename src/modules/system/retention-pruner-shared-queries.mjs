@@ -1,9 +1,9 @@
 /**
- * scripts/lib/retention-pruner-shared-queries.mjs
+ * src/modules/system/retention-pruner-shared-queries.mjs
  *
- * Layer-6a Pure-SQL Class C2 (`keyword_popular_pins_history`) & Class C3 (`competitor_history_snapshots`)
+ * Layer-4 Pure-SQL Class C2 (`keyword_popular_pins_history`) & Class C3 (`competitor_history_snapshots`)
  * Keyset-Cursor Pruner Helpers (`<= 355 NL`, 0 SCCs).
- * Called exclusively by `scripts/lib/retention-pruner.mjs` (Class C1 lives in `./retention-pruner-pdm-queries.mjs`).
+ * Called exclusively by `src/modules/system/retention-pruner.mjs` (Class C1 lives in `./retention-pruner-pdm-queries.mjs`).
  */
 
 function buildKeywordOwnershipRowsSql(sql, workspaceId = null) {

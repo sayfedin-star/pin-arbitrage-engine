@@ -78,13 +78,6 @@
     }
     if (win.PAE && typeof win.PAE.invalidateBootstrap === 'function') { try { win.PAE.invalidateBootstrap(); } catch (_) {} }
     if (win.PAE && typeof win.PAE.clearPrefetchState === 'function') { try { win.PAE.clearPrefetchState(); } catch (_) {} }
-    if (typeof win.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-      try {
-        win.dispatchEvent(new CustomEvent('pae:workspace-switched', {
-          detail: { workspace_id: Number(win.__PAE_ACTIVE_WORKSPACE_ID__ || 0), workspaceEpoch: workspaceEpoch }
-        }));
-      } catch (_) {}
-    }
     return workspaceEpoch;
   }
 
@@ -161,6 +154,15 @@
     var code = data && (data.error || data.code);
     if (code === 'AUTH_NOT_CONFIGURED' || code === 'AUTH_MISCONFIGURED') return true;
     return Boolean(text && (text.indexOf('API_SECRET_KEY is not configured') !== -1 || text.indexOf('AUTH_NOT_CONFIGURED') !== -1 || text.indexOf('AUTH_MISCONFIGURED') !== -1));
+  }
+
+  function isLogoutRequestUrl(rawUrl) {
+    var s = typeof rawUrl === 'string' ? rawUrl : (rawUrl && typeof rawUrl.url === 'string' ? rawUrl.url : String(rawUrl || ''));
+    if (!s) return false;
+    try {
+      var base = (win.location && /^https?:\/\//i.test(String(win.location.href || ''))) ? win.location.href : 'http://localhost';
+      return new URL(s, base).pathname.replace(/\/+$/, '') === '/api/auth/logout';
+    } catch (_) { return /^\/api\/auth\/logout(?:\/?$|[?#])/.test(s); }
   }
 
   function createTimeoutSignal(timeoutMs) {
@@ -305,7 +307,7 @@
       }
     }
 
-    if (rawRes.status === 401 && win.location && typeof win.location.pathname === 'string' && win.location.pathname !== '/login') {
+    if (rawRes.status === 401 && !isLogoutRequestUrl(url) && win.location && typeof win.location.pathname === 'string' && win.location.pathname !== '/login') {
       var loginRedirectUrl = '/login?next=' + encodeURIComponent(win.location.pathname + (win.location.search || ''));
       try {
         if (typeof win.location.assign === 'function') win.location.assign(loginRedirectUrl);
@@ -318,8 +320,7 @@
       headers: rawRes.headers, url: rawRes.url, redirected: rawRes.redirected,
       type: rawRes.type, data: parsedData, raw: rawRes,
       json: async function() { return parsedData; },
-      text: async function() { return rawText || (typeof parsedData === 'string' ? parsedData : JSON.stringify(parsedData)); },
-      clone: function() { return Object.assign({}, wrapper); }
+      text: async function() { return rawText || (typeof parsedData === 'string' ? parsedData : JSON.stringify(parsedData)); }
     };
     return wrapper;
   }

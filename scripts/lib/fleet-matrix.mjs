@@ -19,10 +19,6 @@ const COMPACT_MATRIX_ITEM_THRESHOLD = 40;
 export const COMPACT_MATRIX_BYTE_THRESHOLD = 96 * 1024;
 const GITHUB_OUTPUT_MATRIX_MAX_BYTES = 256 * 1024;
 
-export function isPlainObject(val) {
-  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
-}
-
 export function formatUtcTimestamp(val, { timeOnly = false, fallback = 'Pending' } = {}) {
   const iso = toIsoOrNull(val);
   if (!iso) return fallback;

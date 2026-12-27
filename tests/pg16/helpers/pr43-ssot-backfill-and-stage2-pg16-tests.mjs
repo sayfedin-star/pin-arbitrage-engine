@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 
 import { jsonbParam } from '../../../src/db/client.mjs';
 import { invalidateWorkspaceCaches } from '../../../src/lib/cache-registry.mjs';
-import { buildFolderFiveSurfaceCreatorHandlesSql } from '../../../src/modules/keywords/campaign-creators-surface-sql.mjs';
+import { buildFolderFiveSurfaceCreatorHandlesSql } from '../../../src/modules/workspaces/campaign-creators-surface-sql.mjs';
 import { linkEligibleCampaignCreatorsToFoldersSql } from '../../../src/modules/keywords/campaign-creators-autolink-sql.mjs';
 import { linkEligibleSerpCreatorsToFoldersSql } from '../../../src/modules/keywords/folders-creators-discovery.mjs';
 import { probeCreatorsDue } from '../../../src/modules/fanout/fanout-due-probes.mjs';
@@ -25,7 +25,7 @@ import { reapOrphanedCreatorsAfterUnlink } from '../../../src/modules/workspaces
 import { runCampaignCreatorsBackfillAndCleanup } from '../../../scripts/lib/creator-profile-metrics-backfill.mjs';
 import { queryActiveCreatorsForDispatch } from '../../../scripts/lib/creator-fleet-helpers.mjs';
 import { resolveAssignedAccountIds } from '../../../scripts/lib/creator-velocity-worker-slices.mjs';
-import { prunePinsDailyMetricsBatch } from '../../../scripts/lib/retention-pruner-pdm-queries.mjs';
+import { prunePinsDailyMetricsBatch } from '../../../src/modules/system/retention-pruner-pdm-queries.mjs';
 import {
   createExplainRecorder,
   runWarmedCapturedExplain,

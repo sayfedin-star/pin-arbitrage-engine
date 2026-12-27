@@ -25,7 +25,7 @@ import {
   verifySameOriginBrowserOrApiRequest,
   enforceBatchGlobalSavesRateLimit,
   _resetBatchGlobalSavesRateLimitForTest
-} from '../src/routes/urls-global-saves-guards.mjs';
+} from '../src/routes/urls-global-saves-policy.mjs';
 import { syncPinAcrossAllFourPillars } from '../src/modules/pins/four-pillar-sync.mjs';
 import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.mjs';
 import { domainIntelligenceCache, invalidateWorkspaceCaches } from '../src/lib/cache-registry.mjs';

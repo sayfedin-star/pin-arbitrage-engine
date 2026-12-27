@@ -10,7 +10,7 @@
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { normalizePinterestInterestId, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
-import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { normalizeCountryCode as normalizeCountry, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { classifyInterestHierarchy, normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { stripPgNulAndLoneSurrogates, clampPgVarchar, clampPgBigInt } from '../../domain/pg-payload-guards.mjs';
@@ -26,7 +26,6 @@ import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
 import { registerWorkspaceCache, invalidateWorkspaceCaches, leanTaxonomyDictCache } from '../../lib/cache-registry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import { normalizeCountryCode as normalizeCountry } from './expansion-mappers.mjs';
 
 export const INTEREST_TAXONOMY_CACHE_KIND = 'interest_taxonomy';
 const DAY_MS = 86_400_000;
@@ -40,7 +39,6 @@ const trendsDbMemoryCache = registerWorkspaceCache(
 
 const getTrendsSqlKey = (sql, kind, cc, fk) => `${getSqlInstanceTag(sql)}:${kind}:${cc}:${fk}`;
 const getLeanTaxDictKey = (sql, cc, slug) => `${getSqlInstanceTag(sql)}:${cc}:${slug}`;
-export const isPgProgrammingError = isFatalPgSqlError;
 const normalizeKind = (cacheKind) => clampPgVarchar(cacheKind || 'top_trends', 32, { trim: true }).toLowerCase() || 'top_trends';
 const normalizeFilterKey = (filterKey) => clampPgVarchar(filterKey || '', 255, { trim: true });
 
@@ -164,7 +162,7 @@ export async function getTrendsCacheEntry(sql, { cacheKind, country = 'US', filt
       if (!row || !row.payload || typeof row.payload !== 'object') return miss;
       return { hit: true, payload: row.payload, updated_at: row.updated_at || null, expires_at: row.expires_at || null };
     } catch (err) {
-      if (isPgProgrammingError(err)) throw err;
+      if (isFatalPgSqlError(err)) throw err;
       console.warn(`[trends-cache] read failed (${kind}/${cc}):`, redactSecrets(err?.message || String(err)));
       return miss;
     }
@@ -206,7 +204,7 @@ export async function setTrendsCacheEntry(sql, {
     trendsDbMemoryCache.delete(getTrendsSqlKey(sql, kind, cc, fk));
     return true;
   } catch (err) {
-    if (isPgProgrammingError(err)) throw err;
+    if (isFatalPgSqlError(err)) throw err;
     console.warn(`[trends-cache] write failed (${kind}/${cc}):`, redactSecrets(err?.message || String(err)));
     return false;
   }
@@ -266,7 +264,7 @@ export async function getInterestTaxonomyCacheEntry(sql, slug, { country = 'US' 
       updated_at: row.updated_at || null, expires_at: row.expires_at || null
     };
   } catch (err) {
-    if (isPgProgrammingError(err)) throw err;
+    if (isFatalPgSqlError(err)) throw err;
     console.warn(`[trends-cache] taxonomy read failed (${cc}):`, redactSecrets(err?.message || String(err)));
     return miss;
   }
@@ -323,7 +321,7 @@ async function readInterestTaxonomyBatch(sql, slugs, { country = 'US', lean = fa
     }
     return results;
   } catch (err) {
-    if (isPgProgrammingError(err)) throw err;
+    if (isFatalPgSqlError(err)) throw err;
     console.warn(`[trends-cache] ${lean ? 'lean ' : ''}taxonomy batch read failed (${cc}):`, redactSecrets(err?.message || String(err)));
     return results;
   }
@@ -359,7 +357,7 @@ export async function setInterestTaxonomyCacheEntry(sql, slug, payload = {}, { c
     leanTaxonomyDictCache.delete(getLeanTaxDictKey(sql, cc, fk));
     return true;
   } catch (err) {
-    if (isPgProgrammingError(err)) throw err;
+    if (isFatalPgSqlError(err)) throw err;
     console.warn(`[trends-cache] taxonomy write failed (${cc}):`, redactSecrets(err?.message || String(err)));
     return false;
   }
@@ -398,7 +396,7 @@ export async function setInterestTaxonomyCacheBatch(sql, entries = [], { country
     for (const row of rows) leanTaxonomyDictCache.delete(getLeanTaxDictKey(sql, cc, row.slug));
     return rows.length;
   } catch (err) {
-    if (isPgProgrammingError(err)) throw err;
+    if (isFatalPgSqlError(err)) throw err;
     console.warn(`[trends-cache] taxonomy batch write failed (${cc}):`, redactSecrets(err?.message || String(err)));
     return 0;
   }

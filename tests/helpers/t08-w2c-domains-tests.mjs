@@ -251,9 +251,10 @@ export async function runWave2CDomainsBehavioralTests() {
   const vm = rig.appInstance;
   assert.equal(vm.getAdNetworkBadgeText('organic_unlinked'), 'Organic / Linkless');
   assert.equal(vm.getKeywordHref('sourdough-bread-tips'), '/keywords/sourdough-bread-tips');
-  assert.equal(vm.getCreatorHref('artisan_baker'), 'https://www.pinterest.com/artisan_baker/', 'Untracked handle must route externally via getCreatorNavHref');
-  assert.equal(vm.getCreatorHref('artisan_baker', { is_tracked_in_workspace: true, is_personal_account: false }, 'account'), '/creators/@artisan_baker');
-  assert.equal(vm.getCreatorHref('gone_404', { is_tracked_in_workspace: true, is_removed_404: true, profile_status: 'removed_404' }, 'account'), 'https://www.pinterest.com/gone_404/');
+  assert.equal(vm.getCreatorHref, undefined, 'Dead getCreatorHref wrapper must be removed');
+  assert.equal(vm.getCreatorNavHref('artisan_baker'), 'https://www.pinterest.com/artisan_baker/', 'Untracked handle must route externally via getCreatorNavHref');
+  assert.equal(vm.getCreatorNavHref('artisan_baker', { is_tracked_in_workspace: true, is_personal_account: false }, 'account'), '/creators/@artisan_baker');
+  assert.equal(vm.getCreatorNavHref('gone_404', { is_tracked_in_workspace: true, is_removed_404: true, profile_status: 'removed_404' }, 'account'), 'https://www.pinterest.com/gone_404/');
   assert.equal(vm.canTrackCreatorInline('gone_404', { is_removed_404: true, profile_status: 'removed_404' }, 'account'), false, 'removed_404 creators must not expose + Track Creator');
   assert.ok(domainsHtml.includes("getCreatorNavHref(acc.username, acc, 'account')"), 'Domains accounts profile link must delegate to getCreatorNavHref');
   assert.equal(vm.isOrganicDomain('uploaded by user'), true);

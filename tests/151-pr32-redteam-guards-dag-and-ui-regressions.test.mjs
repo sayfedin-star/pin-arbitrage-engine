@@ -18,9 +18,9 @@ import { performance } from 'node:perf_hooks';
 
 import {
   reconcileArticleUrlGlobalSaves,
-  queryDbCachedUrlGlobalSaves,
-  _resetBatchGlobalSavesRateLimitForTest
-} from '../src/routes/urls-global-saves-guards.mjs';
+  queryDbCachedUrlGlobalSaves
+} from '../src/modules/pins/url-global-saves-service.mjs';
+import { _resetBatchGlobalSavesRateLimitForTest } from '../src/routes/urls-global-saves-policy.mjs';
 import { sanitizeForJsonb } from '../src/utils.mjs';
 import { jsonbParam } from '../src/db/client.mjs';
 import { resetAllPinterestCircuitBreakers } from '../src/lib/circuit-breaker.mjs';

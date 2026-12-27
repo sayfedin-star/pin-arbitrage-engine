@@ -16,6 +16,7 @@ import {
   canMatchEmpty,
   collectChars
 } from './dag-regex-parser.mjs';
+import { resolveStaticString } from './dag-test-hygiene.mjs';
 
 function flattenPrefixAtoms(node, out = []) {
   if (!node || node.type === 'Anchor' || node.type === 'Lookaround') return { out, exact: true };
@@ -276,44 +277,6 @@ function analyzeRegexAst(root, { pattern = '', flags = '', checkR5 = true } = {}
 export function inspectRegexPatternForTest(pattern, flags = '') {
   if (typeof pattern !== 'string' || !pattern) return [];
   return analyzeRegexAst(parseRegexPattern(pattern, flags), { pattern, flags, checkR5: true });
-}
-
-function resolveStaticString(node, consts, arrays = null, depth = 0) {
-  if (!node || typeof node !== 'object' || depth > 10) return null;
-  if (node.type === 'Literal' && typeof node.value === 'string') return node.value;
-  if (node.type === 'Identifier' && consts.has(node.name)) return consts.get(node.name);
-  if (node.type === 'TemplateLiteral' && Array.isArray(node.quasis)) {
-    let out = '';
-    for (let i = 0; i < node.quasis.length; i++) {
-      out += String(node.quasis[i]?.value?.cooked ?? '');
-      if (i < (node.expressions?.length || 0)) {
-        const sub = resolveStaticString(node.expressions[i], consts, arrays, depth + 1);
-        if (sub === null) return null;
-        out += sub;
-      }
-    }
-    return out;
-  }
-  if (node.type === 'BinaryExpression' && node.operator === '+') {
-    const l = resolveStaticString(node.left, consts, arrays, depth + 1);
-    const r = resolveStaticString(node.right, consts, arrays, depth + 1);
-    return (l !== null && r !== null) ? `${l}${r}` : null;
-  }
-  if (
-    node.type === 'CallExpression' &&
-    node.callee?.type === 'MemberExpression' &&
-    !node.callee.computed &&
-    node.callee.property?.name === 'join'
-  ) {
-    const obj = node.callee.object;
-    const arrParts = obj?.type === 'ArrayExpression'
-      ? obj.elements.map((el) => resolveStaticString(el, consts, arrays, depth + 1))
-      : (obj?.type === 'Identifier' && arrays?.has(obj.name) ? arrays.get(obj.name) : null);
-    if (!arrParts || arrParts.some((s) => s === null)) return null;
-    const sep = node.arguments.length > 0 ? resolveStaticString(node.arguments[0], consts, arrays, depth + 1) : ',';
-    return sep !== null ? arrParts.join(sep) : null;
-  }
-  return null;
 }
 
 function lineFromOffset(code, offset) {

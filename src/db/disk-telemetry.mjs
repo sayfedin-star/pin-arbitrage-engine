@@ -1,5 +1,5 @@
 /**
- * src/lib/disk-telemetry.mjs
+ * src/db/disk-telemetry.mjs
  *
  * Layer-2 Zero-Dependency Async Disk & PostgreSQL Storage Telemetry Leaf (`<= 280 NL`, 0 SCCs).
  * Combines async Node 22 `fs.promises.statfs` filesystem capacity telemetry with PostgreSQL
@@ -15,7 +15,7 @@
  */
 
 import fs from 'node:fs';
-import { isFatalPgSqlError } from '../db/retry.mjs';
+import { isFatalPgSqlError } from './retry.mjs';
 
 const DISK_WARNING_PCT = 70;
 const DISK_CRITICAL_PCT = 85;

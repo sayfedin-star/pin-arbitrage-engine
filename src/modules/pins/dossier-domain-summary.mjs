@@ -8,6 +8,7 @@
  * into ONE fail-closed SQL roundtrip.
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { interestSlugPgExprSql } from '../../domain/interest-slug.mjs';
@@ -368,6 +369,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
     ) sib_tags ON TRUE
     LIMIT 1;
   `.catch((err) => {
+    if (isFatalPgSqlError(err)) throw err;
     if (typeof captureDbErr === 'function') captureDbErr(err);
     return [];
   });

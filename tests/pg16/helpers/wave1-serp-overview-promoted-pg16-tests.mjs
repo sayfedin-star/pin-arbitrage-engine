@@ -28,14 +28,14 @@ import { promoteUnresolvedGuestPinsBatch } from '../../../src/modules/pins/batch
 import { buildCampaignPinMembershipUnionSql } from '../../../src/modules/workspaces/campaign-scope-sql.mjs';
 import { queryWorkspaceAnchoredActiveSerpPins } from '../../../src/modules/keywords/serp-dossier-queries.mjs';
 import { consolidateFolderCluster } from '../../../scripts/lib/keyword-fleet-consolidate-modes.mjs';
-import { removeCampaignTrackedPin } from '../../../src/modules/workspaces/campaign-tracking-dismiss.mjs';
+import { removeCampaignTrackedPin } from '../../../src/modules/keywords/campaign-tracking-dismiss.mjs';
 import { fetchCreatorPinsFacetsAndTotals } from '../../../src/modules/creators/creator-pins-list-facets.mjs';
 import { syncPinAcrossAllFourPillars } from '../../../src/modules/pins/four-pillar-sync.mjs';
 import { queryAutocompletePins } from '../../../src/modules/search/autocomplete-queries.mjs';
 import { normalizeAutocompleteQuery } from '../../../src/modules/search/autocomplete-service.mjs';
 import { fetchActiveSerpKeywords } from '../../../scripts/lib/keyword-fleet-dispatch-queries.mjs';
 import { dispatchFolderPinPartitionMode } from '../../../scripts/lib/keyword-fleet-dispatch-folder-queries.mjs';
-import { finalizeTaxonomyHarvest } from '../../../scripts/lib/taxonomy-harvester-sync.mjs';
+import { finalizeTaxonomyHarvest } from '../../../src/modules/keywords/taxonomy-harvester-sync.mjs';
 import { hydrateStage0TaxonomyBatch } from '../../../src/modules/newborn/stage0-taxonomy-hydrator.mjs';
 import { listKeywords, getKeywordSERPComparison } from '../../../src/modules/keywords/serp-dossier-service.mjs';
 import { queryAggregatedFolderPins } from '../../../src/modules/keywords/folders-crossover-sql.mjs';

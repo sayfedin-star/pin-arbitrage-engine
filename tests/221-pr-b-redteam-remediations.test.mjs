@@ -23,7 +23,8 @@ import { fetchSerpSearchPages } from '../src/modules/keywords/serp-crawler-fetch
 import { buildDualSerpMetadataAndStatus, computeDualSerpEvictionThresholds, evaluateSerpSideCompletion, executeDualSerpPasses } from '../src/modules/keywords/serp-crawler-dual.mjs';
 import { collectPhase1AAuthTelemetry } from '../scripts/lib/overnight-digest-queries.mjs';
 import { evaluateOvernightAnomalies } from '../scripts/overnight-digest.mjs';
-import { checkCiWorkflow, splitWorkflowJobs } from '../scripts/lib/workflow-hygiene-rules.mjs';
+import { splitWorkflowJobs } from '../scripts/lib/workflow-hygiene-rules.mjs';
+import { checkCiWorkflow } from '../scripts/lib/workflow-hygiene-ci.mjs';
 import { createMockSql, loadWorkflowText, okJson, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 
 const AimdCtor = globalPinterestAimdController.constructor;

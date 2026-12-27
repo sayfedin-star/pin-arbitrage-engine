@@ -25,7 +25,7 @@ import { buildValidCreatorHandleWhereSql } from '../workspaces/creator-metrics-d
 import {
   buildPinCreatorProjectedColsSql,
   buildPinCreatorRawHandlesLateralSql
-} from './campaign-creators-surface-sql.mjs';
+} from '../workspaces/campaign-creators-surface-sql.mjs';
 
 export function buildFolderScopedHeaderCtesSql(sql, { wid, isSingle, fid, folderIds = null, projectId }) {
   const hasFolderIds = !isSingle && Array.isArray(folderIds) && folderIds.length > 0;

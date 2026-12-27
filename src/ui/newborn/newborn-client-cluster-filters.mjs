@@ -153,8 +153,6 @@ export function getNewbornClientClusterFiltersJs() {
           });
         },
 
-        resetClusterPage() { this.onClusterFilterChange(); },
-
         getClusterFilteredTotalCount() {
           if (typeof this._isClusterServerMode === 'function' && this._isClusterServerMode()) {
             return Math.max(0, Number(this.clusterFilteredTotal || 0));

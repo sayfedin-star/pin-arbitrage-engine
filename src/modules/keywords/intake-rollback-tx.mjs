@@ -10,6 +10,7 @@
 
 import { runInTx, jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { normalizePositiveIntList as normalizePositiveIds } from '../../lib/validators.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId, invalidateWorkspaceCache } from '../workspaces/context.mjs';
@@ -19,14 +20,6 @@ import {
 } from '../workspaces/tracked-keyword-reaper.mjs';
 import { invalidateNewbornRunCache } from '../newborn/run-read-cache.mjs';
 import { restoreIntakeExpansionsAndFolderClusterTx } from './intake-folder-tx.mjs';
-
-export function normalizePositiveIds(arr) {
-  return Array.from(new Set(
-    (Array.isArray(arr) ? arr : [])
-      .map((id) => Number(id))
-      .filter((id) => Number.isInteger(id) && id > 0)
-  )).sort((a, b) => a - b);
-}
 
 function buildTrackedMetaStripBranchSql(tx, { metaColSql, wsMetaKey, cleanBatchId }) {
   return tx`

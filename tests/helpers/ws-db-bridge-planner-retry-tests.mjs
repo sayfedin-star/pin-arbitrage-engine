@@ -11,13 +11,13 @@
 import assert from 'node:assert/strict';
 import net from 'node:net';
 
+import { sliceItemsForShard } from '../../src/utils.mjs';
 import { inspectStaticImportClosure } from '../../scripts/check-module-dag.mjs';
 import {
   MAX_TAXONOMY_SHARDS,
   buildHarvestManifestSnapshotKey,
   saveHarvestManifestSnapshot,
   loadHarvestManifestSnapshot,
-  sliceManifestForShard,
   computeDynamicShardPlan
 } from '../../scripts/lib/taxonomy-manifest-planner.mjs';
 import {
@@ -80,14 +80,14 @@ export async function runTaxonomyPlannerAndRetryAfterTests() {
   ]);
 
   const manyItems = Array.from({ length: 47 }, (_, i) => ({ slug: `slug-${i}`, term: `Term ${i}` }));
-  assert.deepEqual(sliceManifestForShard([], 0, 4), []);
-  assert.equal(sliceManifestForShard(manyItems, 0, 1).length, 47);
+  assert.deepEqual(sliceItemsForShard([], 0, 4), []);
+  assert.equal(sliceItemsForShard(manyItems, 0, 1).length, 47);
   const partitioned = [];
-  for (let w = 0; w < 5; w++) partitioned.push(...sliceManifestForShard(manyItems, w, 5));
+  for (let w = 0; w < 5; w++) partitioned.push(...sliceItemsForShard(manyItems, w, 5));
   assert.equal(partitioned.length, 47);
   assert.equal(new Set(partitioned.map((x) => x.slug)).size, 47);
   // Clamping out-of-range shard index safely maps to last shard
-  assert.deepEqual(sliceManifestForShard(manyItems, 99, 5), sliceManifestForShard(manyItems, 4, 5));
+  assert.deepEqual(sliceItemsForShard(manyItems, 99, 5), sliceItemsForShard(manyItems, 4, 5));
 
   assert.deepEqual(computeDynamicShardPlan(0), { strategy: 'noop', shardCount: 0, shards: [] });
   for (const [opts, cap] of [

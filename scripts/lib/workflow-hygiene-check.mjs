@@ -19,13 +19,10 @@ import {
   SECRETS_INHERIT_RE, GITHUB_WORKFLOW_EXPR_RE, isReusableCallerJob, splitWorkflowJobs, splitJobSteps,
   normalizeStepLines, scanYamlSectionEntries, hasYamlKeyInSection, collectMultilineKeyEntries,
   countWorkflowDispatchInputs, hasScheduleTrigger, checkSetupDbBridgeActionHygiene,
-  checkSetupPaeNodeActionHygiene, checkNotifyFanoutActionHygiene, checkCiWorkflow, checkOvernightOrchestratorWorkflow
+  checkSetupPaeNodeActionHygiene, checkNotifyFanoutActionHygiene
 } from './workflow-hygiene-rules.mjs';
-import {
-  checkActionManifestSecurity,
-  checkWorkflowSecurityHardening,
-  checkInstaboxHardcodedMachineId
-} from './workflow-hygiene-security.mjs';
+import { checkCiWorkflow, checkCiSecurityGates, checkOvernightOrchestratorWorkflow } from './workflow-hygiene-ci.mjs';
+import { checkActionManifestSecurity, checkWorkflowSecurityHardening, checkInstaboxHardcodedMachineId } from './workflow-hygiene-security.mjs';
 import { checkStageFailClosedGatesAndFanoutSplit } from './workflow-hygiene-gates.mjs';
 
 const MULTILINE_POLICY_KEYS = new Set(['DB_HOSTNAME', 'APP_PUBLIC_URL', 'app-public-url']);
@@ -148,7 +145,7 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
       errors.push(`${fileName} [job:${jobId}]: forbidden VPS_SSH_PRIVATE_KEY secret exposure.`);
     }
     for (const ifEntry of collectMultilineKeyEntries(jobLines, IF_KEY_SET)) {
-      if (/\bsecrets\s*(?:\.|\[)/.test(ifEntry.value)) {
+      if (/\bsecrets\b/i.test(ifEntry.value)) {
         errors.push(`${fileName} [job:${jobId}]: invalid GitHub Actions syntax — secrets.* cannot be used directly in if:.`);
       }
     }
@@ -209,6 +206,7 @@ function checkSingleWorkflow(fileName, yamlText, errors, stats, { strictHardenin
   }
 
   if (strictHardening) checkWorkflowSecurityHardening(fileName, text, jobs, wfHeaderLines, errors);
+  if (strictHardening && fileName === 'ci.yml') checkCiSecurityGates(jobs, text, errors);
   if (strictHardening) checkStageFailClosedGatesAndFanoutSplit(fileName, jobs, errors);
   if (fileName === 'ci.yml') checkCiWorkflow(jobs, text, errors, { strictHardening });
   if (fileName === 'overnight-orchestrator.yml') checkOvernightOrchestratorWorkflow(jobs, text, errors);

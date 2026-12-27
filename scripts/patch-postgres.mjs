@@ -3,7 +3,7 @@
 /**
  * scripts/patch-postgres.mjs
  *
- * Safe, idempotent postinstall patcher for postgres@3.4.9:
+ * Fail-closed, idempotent postinstall patcher & Iron Gate G3 verifier for postgres@3.4.9:
  * 1. Guards connection.js nextWrite() against null/destroyed sockets so race-condition
  *    writes after socket close reject queries cleanly instead of throwing uncaught TypeErrors.
  * 2. Guards connection.js closed(hadError) against null sockets and clears stale chunk/timer refs.
@@ -12,15 +12,16 @@
  * 4. Prevents connection.js Bind() from mutating parameters[i] in-place so prepared-statement
  *    retries never double-serialize JSONB parameters.
  *
- * If postgres is upgraded in the future where target snippets changed upstream,
- * logs a clear warning and exits 0 instead of locking `npm install`.
+ * Modes:
+ * - Default (apply): applies missing patches and exits 1 (fail-closed) on `missing_files`,
+ *   `corrupted_patch`, `skipped_upstream_changed`, or unexpected errors.
+ * - `--check` (strict read-only): never modifies files; exits 0 ONLY when all 4 full patched
+ *   bodies (`nextWrite`, `closed`, `bindNonMutating`, `rollback`) verify `'already_patched'`.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const __filename = fileURLToPath(import.meta.url);
+import { pathToFileURL } from 'node:url';
 
 const NEXT_WRITE_MARKER = '// [pae-postgres-patch:nextWrite-null-socket]';
 const CLOSED_MARKER = '// [pae-postgres-patch:closed-null-socket]';
@@ -129,36 +130,53 @@ function readInstalledPostgresVersion(rootDir) {
   return 'unknown';
 }
 
-function applySurgicalPatch(source, target, replacement, marker, label, installedVersion) {
+function inspectOrApplyPatch(source, target, replacement, marker, label, installedVersion, { checkOnly = false } = {}) {
   const normalized = normalizeLf(source);
-  if (normalized.includes(marker)) {
+  const normReplacement = normalizeLf(replacement);
+  const normTarget = normalizeLf(target);
+  if (normalized.includes(normReplacement)) {
     return { content: normalized, status: 'already_patched' };
   }
-  if (!normalized.includes(target)) {
-    console.warn(
-      `[patch-postgres] WARNING: Expected snippet not found for "${label}" (postgres@${installedVersion}). Upstream source may have changed; skipping patch cleanly.`
+  if (normalized.includes(marker)) {
+    console.error(
+      `[patch-postgres] ERROR: Patch marker found without intact patched body for "${label}" (postgres@${installedVersion}). Corrupted patch.`
+    );
+    return { content: normalized, status: 'corrupted_patch' };
+  }
+  if (!normalized.includes(normTarget)) {
+    console.error(
+      `[patch-postgres] ERROR: Expected snippet not found for "${label}" (postgres@${installedVersion}). Upstream source changed.`
     );
     return { content: normalized, status: 'skipped_upstream_changed' };
   }
-  const updated = normalized.replace(target, () => replacement);
-  if (!updated.includes(marker)) {
-    console.warn(
-      `[patch-postgres] WARNING: Replacement marker check did not match for "${label}" (postgres@${installedVersion}). Preserving original file.`
+  if (checkOnly) {
+    return { content: normalized, status: 'unpatched' };
+  }
+  const updated = normalized.replace(normTarget, () => normReplacement);
+  if (!updated.includes(normReplacement)) {
+    console.error(
+      `[patch-postgres] ERROR: Replacement body check did not match for "${label}" (postgres@${installedVersion}). Preserving original file.`
     );
-    return { content: normalized, status: 'skipped_upstream_changed' };
+    return { content: normalized, status: 'corrupted_patch' };
   }
   return { content: updated, status: 'patched' };
 }
 
-export function patchPostgresFiles(rootDir = process.cwd()) {
+function computePatchOutcomeOk(statuses, checkOnly) {
+  return statuses.every((s) => (checkOnly ? s === 'already_patched' : (s === 'patched' || s === 'already_patched')));
+}
+
+export function patchPostgresFiles(rootDir = process.cwd(), { check = false } = {}) {
+  const checkOnly = Boolean(check);
   const postgresSrcDir = path.join(rootDir, 'node_modules', 'postgres', 'src');
   const connectionPath = path.join(postgresSrcDir, 'connection.js');
   const indexPath = path.join(postgresSrcDir, 'index.js');
   const installedVersion = readInstalledPostgresVersion(rootDir);
 
   if (!fs.existsSync(connectionPath) || !fs.existsSync(indexPath)) {
-    console.warn(`[patch-postgres] WARNING: postgres source files not found at ${postgresSrcDir}. Skipping postinstall patch.`);
+    console.error(`[patch-postgres] ERROR: postgres source files not found at ${postgresSrcDir}.`);
     return {
+      ok: false,
       version: installedVersion,
       nextWrite: 'missing_files',
       closed: 'missing_files',
@@ -168,59 +186,67 @@ export function patchPostgresFiles(rootDir = process.cwd()) {
   }
 
   let connectionSrc = fs.readFileSync(connectionPath, 'utf8');
-  const resNextWrite = applySurgicalPatch(
+  const resNextWrite = inspectOrApplyPatch(
     connectionSrc,
     TARGET_NEXT_WRITE,
     PATCHED_NEXT_WRITE,
     NEXT_WRITE_MARKER,
     'connection.js:nextWrite',
-    installedVersion
+    installedVersion,
+    { checkOnly }
   );
   connectionSrc = resNextWrite.content;
 
-  const resClosed = applySurgicalPatch(
+  const resClosed = inspectOrApplyPatch(
     connectionSrc,
     TARGET_CLOSED,
     PATCHED_CLOSED,
     CLOSED_MARKER,
     'connection.js:closed',
-    installedVersion
+    installedVersion,
+    { checkOnly }
   );
   connectionSrc = resClosed.content;
 
-  const resBindNonMutating = applySurgicalPatch(
+  const resBindNonMutating = inspectOrApplyPatch(
     connectionSrc,
     TARGET_BIND_NON_MUTATING,
     PATCHED_BIND_NON_MUTATING,
     BIND_NON_MUTATING_MARKER,
     'connection.js:Bind',
-    installedVersion
+    installedVersion,
+    { checkOnly }
   );
   connectionSrc = resBindNonMutating.content;
 
-  if (
-    resNextWrite.status === 'patched' ||
-    resClosed.status === 'patched' ||
-    resBindNonMutating.status === 'patched'
-  ) {
-    fs.writeFileSync(connectionPath, connectionSrc, 'utf8');
-  }
-
   const indexSrc = fs.readFileSync(indexPath, 'utf8');
-  const resRollback = applySurgicalPatch(
+  const resRollback = inspectOrApplyPatch(
     indexSrc,
     TARGET_ROLLBACK,
     PATCHED_ROLLBACK,
     ROLLBACK_MARKER,
     'index.js:rollback',
-    installedVersion
+    installedVersion,
+    { checkOnly }
   );
 
-  if (resRollback.status === 'patched') {
-    fs.writeFileSync(indexPath, resRollback.content, 'utf8');
+  const statuses = [resNextWrite.status, resClosed.status, resBindNonMutating.status, resRollback.status];
+  const hasCorrupted = statuses.includes('corrupted_patch');
+  if (!checkOnly && !hasCorrupted) {
+    if (
+      resNextWrite.status === 'patched' ||
+      resClosed.status === 'patched' ||
+      resBindNonMutating.status === 'patched'
+    ) {
+      fs.writeFileSync(connectionPath, connectionSrc, 'utf8');
+    }
+    if (resRollback.status === 'patched') {
+      fs.writeFileSync(indexPath, resRollback.content, 'utf8');
+    }
   }
 
   return {
+    ok: computePatchOutcomeOk(statuses, checkOnly),
     version: installedVersion,
     nextWrite: resNextWrite.status,
     closed: resClosed.status,
@@ -229,15 +255,20 @@ export function patchPostgresFiles(rootDir = process.cwd()) {
   };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+if (isMain) {
+  const checkMode = process.argv.slice(2).includes('--check');
   try {
-    const result = patchPostgresFiles(process.cwd());
-    console.log(
-      `[patch-postgres] postgres@${result.version} processed (nextWrite=${result.nextWrite}, closed=${result.closed}, bindNonMutating=${result.bindNonMutating}, rollback=${result.rollback})`
-    );
+    const result = patchPostgresFiles(process.cwd(), { check: checkMode });
+    const summary = `postgres@${result.version} (nextWrite=${result.nextWrite}, closed=${result.closed}, bindNonMutating=${result.bindNonMutating}, rollback=${result.rollback})`;
+    if (!result.ok) {
+      console.error(`[patch-postgres] FAIL (${checkMode ? '--check' : 'apply'}): ${summary}`);
+      process.exit(1);
+    }
+    console.log(`[patch-postgres] ${checkMode ? 'CHECK OK' : 'processed'}: ${summary}`);
     process.exit(0);
   } catch (err) {
-    console.warn('[patch-postgres] WARNING: Unexpected error during postgres patch check:', err?.message || err);
-    process.exit(0);
+    console.error('[patch-postgres] FATAL: Unexpected error during postgres patch operation:', err?.message || err);
+    process.exit(1);
   }
 }

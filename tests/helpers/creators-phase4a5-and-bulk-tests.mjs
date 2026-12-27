@@ -24,7 +24,6 @@ import {
   autoDiscoverFolderCreatorsForKeyword
 } from '../../src/modules/keywords/folders-creators.mjs';
 import { upsertWatchlistItem } from '../../src/modules/workspaces/watchlist-service.mjs';
-import { getCampaignTrackedPinsSummary } from '../../src/modules/workspaces/campaign-tracking-service.mjs';
 import { listCampaignPinGraphSeeds } from '../../src/modules/workspaces/pin-graph-seeds-service.mjs';
 import { TEST_API_KEY, createMockSql } from './mock-harness.mjs';
 import { createPooledTestApp } from './test-app-lifecycle.mjs';
@@ -333,9 +332,6 @@ export async function runPhase4A6WireSweepTests() {
     return [];
   });
 
-  const campTracked = (await getCampaignTrackedPinsSummary(sweepSql, { folderId: 10, workspaceId: 1 })).items;
-  assert.deepEqual(campTracked.map((r) => [r.image_url, r.destination_url]), [[null, null], [null, null], [XSS.expectedSafePinUrl, 'https://example.com/recipe']]);
-
   const campSeeds = await listCampaignPinGraphSeeds(sweepSql, { folderId: 10, workspaceId: 1 });
   assert.deepEqual(campSeeds.map((r) => r.image_url), [null, null, XSS.expectedSafePinUrl]);
 
@@ -378,7 +374,7 @@ export async function runPhase4A6WireSweepTests() {
   const badBoardDetail = await getOrSyncBoardDetail(badBoardDetailSql, 'sweep_chef', 'Bad Board', { readOnly: true });
   assert.deepEqual([badBoardDetail.url, badBoardDetail.image_cover_url], [null, null]);
 
-  for (const [label, payload] of Object.entries({ campTracked, campSeeds, creatorTracked, allPins, detail, compBoards, boardDetail, badBoardDetail })) {
+  for (const [label, payload] of Object.entries({ campSeeds, creatorTracked, allPins, detail, compBoards, boardDetail, badBoardDetail })) {
     assert.equal(XSS.dangerousRe.test(JSON.stringify(payload)), false, `${label} must not leak dangerous URL schemes or non-Pinterest protocol-relative hosts`);
   }
 }

@@ -55,7 +55,7 @@ function unwrapNode(node) {
   return cur;
 }
 
-function resolveStaticString(node, stringVars = null, depth = 0) {
+export function resolveStaticString(node, stringVars = null, arrays = null, depth = 0) {
   const n = unwrapNode(node);
   if (!n || typeof n !== 'object' || depth > 10) return null;
   if (n.type === 'Literal' && typeof n.value === 'string') return n.value;
@@ -65,7 +65,7 @@ function resolveStaticString(node, stringVars = null, depth = 0) {
     for (let i = 0; i < n.quasis.length; i++) {
       out += String(n.quasis[i]?.value?.cooked ?? n.quasis[i]?.value?.raw ?? '');
       if (i < (n.expressions?.length || 0)) {
-        const sub = resolveStaticString(n.expressions[i], stringVars, depth + 1);
+        const sub = resolveStaticString(n.expressions[i], stringVars, arrays, depth + 1);
         if (sub === null) return null;
         out += sub;
       }
@@ -73,29 +73,27 @@ function resolveStaticString(node, stringVars = null, depth = 0) {
     return out;
   }
   if (n.type === 'BinaryExpression' && n.operator === '+') {
-    const l = resolveStaticString(n.left, stringVars, depth + 1);
-    const r = resolveStaticString(n.right, stringVars, depth + 1);
-    return (l !== null && r !== null) ? (l + r) : null;
+    const l = resolveStaticString(n.left, stringVars, arrays, depth + 1);
+    const r = resolveStaticString(n.right, stringVars, arrays, depth + 1);
+    return (l !== null && r !== null) ? `${l}${r}` : null;
   }
   if (
     n.type === 'CallExpression' &&
     n.callee?.type === 'MemberExpression' &&
-    getMemberPropertyName(n.callee, stringVars) === 'join' &&
-    n.callee.object?.type === 'ArrayExpression'
+    getMemberPropertyName(n.callee, stringVars) === 'join'
   ) {
-    const sep = resolveStaticString(n.arguments?.[0], stringVars, depth + 1) ?? ',';
-    const parts = [];
-    for (const el of n.callee.object.elements) {
-      const s = resolveStaticString(el, stringVars, depth + 1);
-      if (s === null) return null;
-      parts.push(s);
-    }
-    return parts.join(sep);
+    const obj = unwrapNode(n.callee.object);
+    const arrParts = obj?.type === 'ArrayExpression'
+      ? obj.elements.map((el) => resolveStaticString(el, stringVars, arrays, depth + 1))
+      : (obj?.type === 'Identifier' && arrays?.has(obj.name) ? arrays.get(obj.name) : null);
+    if (!arrParts || arrParts.some((s) => s === null)) return null;
+    const sep = n.arguments?.length > 0 ? resolveStaticString(n.arguments[0], stringVars, arrays, depth + 1) : ',';
+    return sep !== null ? arrParts.join(sep) : null;
   }
   return null;
 }
 
-function getMemberPropertyName(memberNode, stringVars = null) {
+export function getMemberPropertyName(memberNode, stringVars = null) {
   const n = unwrapNode(memberNode);
   if (!n || n.type !== 'MemberExpression') return '';
   if (!n.computed && n.property?.type === 'Identifier') return n.property.name;

@@ -10,7 +10,6 @@ import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
-import { SsrfBlockedError } from '../../lib/net-guard.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { toSafePgIsoTimestamp } from '../../domain/pg-payload-guards.mjs';
 import {
@@ -30,30 +29,11 @@ import {
   normalizeMonetizationRecord
 } from './ad-network-parser.mjs';
 import { fetchAdsTxt } from './ad-network-http.mjs';
-
-function tagDbError(err) {
-  const wrapped = err instanceof Error
-    ? err
-    : Object.assign(new Error(String(err?.message || err)), { code: err?.code, sqlState: err?.sqlState });
-  wrapped.isDbError = true;
-  return wrapped;
-}
-
-function attachTransport(obj, transport) {
-  if (obj && transport) {
-    Object.defineProperty(obj, '_transport', { value: transport, enumerable: false, configurable: true });
-  }
-  return obj;
-}
-
-function isNonOutageAdsError(err) {
-  if (!err) return true;
-  if (err instanceof SsrfBlockedError || err?.code === 'SSRF_BLOCKED' || err?.name === 'SsrfBlockedError') return true;
-  const code = String(err.code || err.cause?.code || '').toUpperCase();
-  if (code === 'ENETUNREACH' || code === 'ENOTFOUND' || code === 'EAI_NONAME' || code === 'ENODATA') return true;
-  if (err.name === 'AbortError' && code !== 'ETIMEDOUT') return true;
-  return false;
-}
+import {
+  attachTransport,
+  isNonOutageAdsError,
+  tagDbError
+} from './domain-transport-errors.mjs';
 
 /**
  * Fetches, detects network, tracks transitions, and caches results into Unified PostgreSQL.

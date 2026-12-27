@@ -25,7 +25,7 @@ import {
   buildPinCreatorRawHandlesLateralSql,
   buildPinCreatorHandlesLateralSql,
   buildActiveNonDismissedDiscoveryHandlesSql
-} from '../../../src/modules/keywords/campaign-creators-surface-sql.mjs';
+} from '../../../src/modules/workspaces/campaign-creators-surface-sql.mjs';
 import { resolveCreatorVerifiedDomainsFromDb } from '../../../src/modules/creators/creator-verified-domains-sql.mjs';
 import { querySinglePassBreakoutRadar } from '../../../src/modules/pulse/pulse-single-pass-sql.mjs';
 import {
@@ -33,7 +33,7 @@ import {
   enrollCreatorTrackedPinsByIds
 } from '../../../src/modules/creators/tracked-pins-repo.mjs';
 import { updateWorkspaceSettings } from '../../../src/modules/workspaces/settings-store.mjs';
-import { deleteInactivePromotedPinsBatch } from '../../../scripts/lib/retention-pruner-class-a-queries.mjs';
+import { deleteInactivePromotedPinsBatch } from '../../../src/modules/system/retention-pruner-class-a-queries.mjs';
 import {
   createExplainRecorder,
   runWarmedCapturedExplain,

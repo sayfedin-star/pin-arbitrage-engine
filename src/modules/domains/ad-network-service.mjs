@@ -7,6 +7,7 @@
  *   pin-intelligence-domain.mjs -> ad-network-parser.mjs -> ad-network-fetcher.mjs -> ad-network-service.mjs
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { sleep } from '../../core/pinterest/index.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
@@ -177,7 +178,7 @@ export async function getDatabaseMonetizationStats(sql, { workspaceId = null, th
     const rows = await execComposedSql(sql, ['', ' ', ''], scopeCte, selectTail);
     return formatMonetizationStatsRow(rows?.[0] || {});
   } catch (err) {
-    if (throwOnError) throw err;
+    if (throwOnError || isFatalPgSqlError(err)) throw err;
     return {
       ...formatMonetizationStatsRow({}),
       percent_complete: 0,

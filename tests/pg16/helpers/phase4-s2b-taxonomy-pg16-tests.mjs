@@ -29,7 +29,7 @@ import { setInterestTaxonomyCacheEntry, setInterestTaxonomyCacheBatch } from '..
 import { hydrateTermsFromGlobalKnowledge, persistTermKnowledgeWriteThrough } from '../../../src/modules/keywords/taxonomy-knowledge-ssot.mjs';
 import { upsertClusterKeywords, queryClusterKeywordsPage } from '../../../src/modules/newborn/cluster-keywords-repo.mjs';
 import { getWorkspaceSettings, updateWorkspaceSettings } from '../../../src/modules/workspaces/context.mjs';
-import { harvestTaxonomyForScope } from '../../../scripts/lib/taxonomy-harvester-core.mjs';
+import { harvestTaxonomyForScope } from '../../../src/modules/keywords/taxonomy-harvester-core.mjs';
 
 export async function runPg16Phase4S2bTaxonomyTests(sql) {
   const [ws2] = await sql`

@@ -35,7 +35,7 @@ import { queryDomainMasterPins } from '../../../src/modules/domains/dossier-blue
 import { buildFolderPinVelocityAndAggCtesSql } from '../../../src/modules/keywords/folders-creators-sql.mjs';
 import { listFolderCreatorsWithDiscovery } from '../../../src/modules/keywords/folders-creators-discovery.mjs';
 import { buildTaxonomyProbePinsSql } from '../../../src/modules/fanout/taxonomy-due-scope-sql.mjs';
-import { queryFolderTaxonomyTotals } from '../../../scripts/lib/taxonomy-harvester-queries.mjs';
+import { queryFolderTaxonomyTotals } from '../../../src/modules/keywords/taxonomy-harvester-queries.mjs';
 import { queryConsolidateCreatorMatrix } from '../../../scripts/lib/creator-fleet-consolidate-queries.mjs';
 import { loadCreatorHistoryBaselinesBatch } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
 import { resolveSeedsQueue } from '../../../scripts/lib/cluster-intel-seeds-queue.mjs';

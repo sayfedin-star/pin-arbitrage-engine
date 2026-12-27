@@ -23,12 +23,12 @@ import {
   applyMigration
 } from '../scripts/migrate.mjs';
 import { CANONICAL_V6_MIGRATIONS } from '../scripts/lib/migrate-cleanup.mjs';
-import { verifyMigrationsDirectoryParity } from '../scripts/check-module-dag.mjs';
+import { verifyMigrationsDirectoryParity } from '../scripts/lib/dag-migration-parity.mjs';
 import {
   buildPinCreatorHandlesLateralSql,
   buildActiveNonDismissedDiscoveryHandlesSql,
   buildFolderFiveSurfaceCreatorHandlesSql
-} from '../src/modules/keywords/campaign-creators-surface-sql.mjs';
+} from '../src/modules/workspaces/campaign-creators-surface-sql.mjs';
 import {
   linkEligibleCampaignCreatorsToFoldersSql,
   linkSpecificCreatorsToEligibleFoldersSql
@@ -69,8 +69,8 @@ import {
   EPHEMERAL_SERP_RETENTION_DAYS,
   deleteDisplacedGuestUnresolvedBatch,
   deleteInactivePromotedPinsBatch
-} from '../scripts/lib/retention-pruner-class-a-queries.mjs';
-import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
+} from '../src/modules/system/retention-pruner-class-a-queries.mjs';
+import { runTelemetryRetentionPruner } from '../src/modules/system/retention-pruner.mjs';
 import {
   HOT_ANALYZE_TABLE_GROUPS,
   HOT_ANALYZE_TABLES,

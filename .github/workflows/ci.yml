@@ -227,26 +227,7 @@ jobs:
           PAE_VPS_SSH_DEPLOY
             exit 0
           elif [ -n "${VPS_DEPLOY_HOOK_URL}" ]; then
-            if ! [[ "${VPS_DEPLOY_HOOK_URL}" =~ ^https:// ]]; then
-              echo "❌ VPS_DEPLOY_HOOK_URL must match ^https:// — refusing non-HTTPS webhook deploy (fail-closed)." >&2
-              exit 1
-            fi
-            if [ -z "${API_SECRET_KEY}" ]; then
-              echo "❌ API_SECRET_KEY secret is required to authenticate VPS_DEPLOY_HOOK_URL — aborting deploy (fail-closed)." >&2
-              exit 1
-            fi
-            echo "🚀 Deploying commit ${EXPECTED_COMMIT_SHA} to 24/7 VPS via authenticated webhook..."
-            PAYLOAD=$(jq -nc \
-              --arg sha "${EXPECTED_COMMIT_SHA}" \
-              --arg ref "${GITHUB_REF:-refs/heads/main}" \
-              --arg repo "${GITHUB_REPOSITORY:-}" \
-              '{expected_sha: $sha, commit_sha: $sha, ref: $ref, repository: $repo}')
-            curl --fail --silent --show-error --max-time 180 \
-              --proto '=https' --proto-redir '=https' \
-              -X POST "${VPS_DEPLOY_HOOK_URL}" \
-              -H "Authorization: Bearer ${API_SECRET_KEY}" \
-              -H "Content-Type: application/json" \
-              -d "${PAYLOAD}"
+            node scripts/ci-deploy-webhook.mjs
             exit 0
           else
             echo "❌ No deployment provider is configured — refusing false-green skipped deploy (fail-closed)." >&2

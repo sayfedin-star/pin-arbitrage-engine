@@ -1,5 +1,5 @@
 /**
- * src/modules/keywords/campaign-creators-surface-sql.mjs
+ * src/modules/workspaces/campaign-creators-surface-sql.mjs
  *
  * Layer-3 Acyclic Unified 5-Surface x 4-Column Campaign Creators Surface SQL Builders (`< 418 NL`, 0 SCCs).
  * Covers all 5 promoted campaign surfaces x all 4 pin creator attributions (`creator_username`,
@@ -10,17 +10,17 @@
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { assertSafeSqlColumn, assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
-import { buildCampaignFiveSurfacePinsSql } from '../workspaces/campaign-scope-sql.mjs';
+import { buildCampaignFiveSurfacePinsSql } from './campaign-scope-sql.mjs';
 import {
   buildFolderNotDismissedCreatorSql,
   buildTupleNotDismissedCreatorSql
-} from '../workspaces/creator-dismissals-sql.mjs';
-import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/settings-helpers.mjs';
+} from './creator-dismissals-sql.mjs';
+import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
 import {
   creatorIsNonBusinessCachedSql,
   creatorIsPersonalProfileHandleSql
-} from '../workspaces/entity-status-sql.mjs';
-import { buildValidCreatorHandleWhereSql } from '../workspaces/creator-metrics-due-sql.mjs';
+} from './entity-status-sql.mjs';
+import { buildValidCreatorHandleWhereSql } from './creator-metrics-due-sql.mjs';
 
 export function parseOptionalPositiveIntId(val) {
   if (val === null || val === undefined || val === '') return null;

@@ -29,7 +29,7 @@ import {
   reconcileArticleUrlGlobalSaves,
   queryDbCachedUrlGlobalSaves,
   persistUrlGlobalSavesWriteBack
-} from '../src/routes/urls-global-saves-guards.mjs';
+} from '../src/modules/pins/url-global-saves-service.mjs';
 import {
   classifyFatalSerpSqlError,
   runPhase1ASerpHarvestForKeyword

@@ -5,6 +5,7 @@
  */
 
 import crypto from 'node:crypto';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { pinterestFetch } from '../../core/pinterest/index.mjs';
 import { buildTrendsApiHeaders, computeTrendsCurveChanges } from '../../core/pinterest/trends-client.mjs';
 import { resolveLatestAvailableTrendsDate } from '../../core/pinterest/trends-metrics.mjs';
@@ -15,7 +16,7 @@ import { cancelResponseBody, readBoundedResponseJson } from '../../lib/bounded-r
 import { trendsCache, registerWorkspaceCache } from '../../lib/cache-registry.mjs';
 import { redactKeyword, redactText } from '../../lib/ci-redaction.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import { getTrendsCacheEntry, isPgProgrammingError } from './trends-cache.mjs';
+import { getTrendsCacheEntry } from './trends-cache.mjs';
 import { PINTEREST_FANOUT_CONCURRENCY } from './trends-related-interests.mjs';
 import {
   normalizeTrendCountry,
@@ -213,7 +214,7 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
           return pinterestFetch(demoUrl, { zone: 'ZERO_COOKIE', headers, signal: AbortSignal.timeout(7000) });
         };
 
-        const [prefixRes, relatedRes, interestData, demoRes, collageList] = await Promise.allSettled([
+        const settled = await Promise.allSettled([
           pinterestFetch(prefixUrl, { zone: 'ZERO_COOKIE', headers, signal: AbortSignal.timeout(7000) }),
           pinterestFetch(relatedUrl, { zone: 'ZERO_COOKIE', headers, signal: AbortSignal.timeout(7000) }),
           fetchPinterestInterestVolume(cleanTerm, {
@@ -229,6 +230,14 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
             ? fetchPinterestTrendsCollage(cleanTerm, safeCountry, { sql, force: Boolean(force), skipCacheWrite: skipCacheWrite || readOnly })
             : Promise.resolve([])
         ]);
+        const [prefixRes, relatedRes, interestData, demoRes, collageList] = settled;
+        const fatalOutcome = settled.find((r) => r.status === 'rejected' && isFatalPgSqlError(r.reason));
+        if (fatalOutcome) {
+          await Promise.all([prefixRes, relatedRes, demoRes].map((r) => (
+            r?.status === 'fulfilled' ? cancelResponseBody(r.value) : null
+          )));
+          throw fatalOutcome.reason;
+        }
 
         let primaryCounts = [];
         let matchedTerm = cleanTerm;
@@ -308,7 +317,7 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
           collage_images: (collageList.status === 'fulfilled' && Array.isArray(collageList.value)) ? collageList.value : []
         };
       } catch (err) {
-        if (isPgProgrammingError(err)) throw err;
+        if (isFatalPgSqlError(err)) throw err;
         console.warn(`[fetchPinterestTrends] Error for ${redactKeyword(cleanTerm)}:`, redactSecrets(redactText(err?.message || String(err), { keywords: [cleanTerm] })));
         return { success: false, error: redactSecrets(err?.message || String(err)) };
       }

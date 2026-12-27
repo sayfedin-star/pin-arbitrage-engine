@@ -179,7 +179,6 @@ jobs:
           RUN_STARTED_AT: ${{ needs.check-seeds.outputs.run_started_at }}
           MANIFEST_KEY: ${{ needs.check-seeds.outputs.manifest_key }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
-          DISPATCH_LEASE_TOKEN: ${{ inputs.dispatch_lease_token || '' }}
         run: |
           _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
           TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
@@ -187,6 +186,9 @@ jobs:
           IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID}"
           for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; if [ -n "$_p" ]; then _mask "$_p"; fi; done
           export TARGET_PIN_ID
+          DISPATCH_LEASE_TOKEN="$(jq -r '.inputs.dispatch_lease_token // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
+          if [ -n "$DISPATCH_LEASE_TOKEN" ]; then _mask "$DISPATCH_LEASE_TOKEN"; fi
+          export DISPATCH_LEASE_TOKEN
           node scripts/cluster-intelligence.mjs --job=crawl
 
   # ============================================================================
@@ -346,7 +348,6 @@ jobs:
           RUN_STARTED_AT: ${{ needs.check-seeds.outputs.run_started_at }}
           MANIFEST_KEY: ${{ needs.check-seeds.outputs.manifest_key }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
-          DISPATCH_LEASE_TOKEN: ${{ inputs.dispatch_lease_token || '' }}
         run: |
           _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
           TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
@@ -354,6 +355,9 @@ jobs:
           IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID}"
           for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; if [ -n "$_p" ]; then _mask "$_p"; fi; done
           export TARGET_PIN_ID
+          DISPATCH_LEASE_TOKEN="$(jq -r '.inputs.dispatch_lease_token // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"
+          if [ -n "$DISPATCH_LEASE_TOKEN" ]; then _mask "$DISPATCH_LEASE_TOKEN"; fi
+          export DISPATCH_LEASE_TOKEN
           node scripts/cluster-intelligence.mjs --job=finalize
       - name: Chain-Drain Remaining Queued Campaign Pin Graph Seeds
         if: success() && needs.crawl-seeds.result == 'success'

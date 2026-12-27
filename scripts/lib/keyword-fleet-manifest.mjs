@@ -8,18 +8,13 @@
 
 import crypto from 'node:crypto';
 import { jsonbParam } from '../../src/db/client.mjs';
+import { normalizePositiveIntList as normalizePositiveIdList } from '../../src/lib/validators.mjs';
 import { parseJsonObject } from '../../src/utils.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 export { evaluateAndDispatchDailyPulseResume } from './keyword-fleet-resume.mjs';
 
 const DAILY_PULSE_MANIFEST_CACHE_KIND = 'daily_pulse_manifest';
-
-function normalizePositiveIdList(ids) {
-  return Array.from(new Set(
-    (Array.isArray(ids) ? ids : []).map(toPositiveIntOrNull).filter((n) => n !== null)
-  )).sort((a, b) => a - b);
-}
 
 export function buildDailyPulseManifestKey({ mode = 'keyword_sweep', workspaceId = null, folderId = null, intakeBatchId = '' } = {}) {
   const scopeTag = folderId

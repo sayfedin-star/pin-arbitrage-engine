@@ -16,10 +16,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createMockSql } from './helpers/mock-harness.mjs';
-import {
-  resolveCanonicalDeletedStatus,
-  displaceTombstonedSerpPositionsTx
-} from '../src/modules/pins/tombstone.mjs';
+import { resolveCanonicalDeletedStatus } from '../src/lib/live-pin-sql.mjs';
+import { displaceTombstonedSerpPositionsTx } from '../src/modules/pins/tombstone.mjs';
 import {
   upsertMasterCatalogNonDestructiveTx
 } from '../src/modules/pins/catalog-hydration.mjs';
@@ -47,7 +45,7 @@ import {
   resolveHarvestScopes,
   collectShardedGlobalDueTerms,
   queryFolderTaxonomyTotals
-} from '../scripts/lib/taxonomy-harvester-queries.mjs';
+} from '../src/modules/keywords/taxonomy-harvester-queries.mjs';
 
 const CANONICAL_TAXONOMY_SURFACES = ['all', 'active_serp', 'displaced_vault', 'newborn', 'related'];
 const ALL_LIVE_VELOCITY_COLS = [

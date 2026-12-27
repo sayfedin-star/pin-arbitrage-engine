@@ -24,8 +24,8 @@ import { listNewbornCandidates } from '../../../src/modules/newborn/queries-cand
 import {
   removeCampaignTrackedPin,
   bulkDismissCampaignTrackedPins
-} from '../../../src/modules/workspaces/campaign-tracking-dismiss.mjs';
-import { addCampaignTrackedPins } from '../../../src/modules/workspaces/campaign-tracking-service.mjs';
+} from '../../../src/modules/keywords/campaign-tracking-dismiss.mjs';
+import { addCampaignTrackedPins } from '../../../src/modules/keywords/campaign-tracking-service.mjs';
 import { promoteNewbornCandidates } from '../../../src/modules/newborn/promotions.mjs';
 import {
   filterKnownAndDiscardedCandidates,
@@ -33,7 +33,7 @@ import {
 } from '../../../src/modules/newborn/harvester-prehydrate.mjs';
 import { upsertStagedCandidatesBatch } from '../../../src/modules/newborn/harvester-db.mjs';
 import { pruneFolderPins } from '../../../src/modules/keywords/folders-pruning.mjs';
-import { buildFolderFiveSurfaceCreatorHandlesSql } from '../../../src/modules/keywords/campaign-creators-surface-sql.mjs';
+import { buildFolderFiveSurfaceCreatorHandlesSql } from '../../../src/modules/workspaces/campaign-creators-surface-sql.mjs';
 import { listFolderCreatorsWithDiscovery } from '../../../src/modules/keywords/folders-creators-discovery.mjs';
 import {
   queryDomainSerpPins,

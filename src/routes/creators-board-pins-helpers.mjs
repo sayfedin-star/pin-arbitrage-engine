@@ -2,7 +2,7 @@
  * src/routes/creators-board-pins-helpers.mjs
  *
  * Extracted server pagination (`limit`, `offset`, `has_more`) and unpaginated `board_kpis`
- * helpers for Dedicated Board Detail (`GET /api/creators/all-pins` & `GET /api/creators/boards/:boardId/pins`).
+ * helpers for Dedicated Board Detail (`GET /api/creators/all-pins`).
  */
 
 import { isFatalPgSqlError } from '../db/retry.mjs';
@@ -10,17 +10,9 @@ import { makeRawSqlFragment as makeRawFrag } from '../lib/sql-guards.mjs';
 import { toNullableNumber } from '../lib/validators.mjs';
 import { PINTEREST_METRIC_CEILING } from '../lib/hydration-sql.mjs';
 import { liveMasterPinPredicateSql } from '../lib/live-pin-sql.mjs';
-import { workspaceOwnsCreatorSql } from '../modules/workspaces/ownership-sql.mjs';
 import { workspaceOwnsVisiblePinSql } from '../modules/workspaces/pin-admission-sql.mjs';
 import { buildCreatorPinVelocityGateCtesSql } from '../modules/creators/creator-velocity-anchor-sql.mjs';
-import { listCompetitorAccountPins } from '../modules/creators/creator-pins-list.mjs';
-import { clampLimit, jsonResponse } from '../http/security-and-response.mjs';
-import {
-  checkCreatorOwnership,
-  parseCreatorAllPinsQueryParams,
-  resolveCreatorTarget
-} from './creators-route-helpers.mjs';
-import { resolveEffectiveWorkspaceId } from './route-helpers.mjs';
+import { clampLimit } from '../http/security-and-response.mjs';
 import { boundPageParam, boundOffsetParam } from './route-bounds-helpers.mjs';
 
 export function resolveAllPinsPageAndOffset(searchParams, defaultLimit = 10, maxLimit = 100) {
@@ -110,68 +102,4 @@ export async function queryBoardPinKpis(sql, { competitorId, workspaceId, hasFul
     if (isFatalPgSqlError(err)) throw err;
     return null;
   }
-}
-
-export async function handleCreatorBoardPinsRequest(request, runCachedCreatorRead) {
-  const { sql, workspaceId, searchParams } = request.paeApi;
-  const boardId = String(request.params?.boardId || '').trim();
-  if (!boardId) return jsonResponse({ success: false, error: 'boardId is required' }, 400);
-  const numericWid = resolveEffectiveWorkspaceId(workspaceId);
-  const resTarget = resolveCreatorTarget(null, searchParams);
-  if (!resTarget.ok) return jsonResponse(resTarget.payload, resTarget.status);
-  let owned = null;
-  if (resTarget.target !== '') {
-    const own = await checkCreatorOwnership(sql, resTarget, numericWid);
-    if (!own.ok) return jsonResponse(own.payload, own.status);
-    owned = own.owned;
-  } else if (typeof sql === 'function') {
-    const [row] = await sql`
-      SELECT cb.competitor_id, cp.username
-      FROM competitor_boards cb
-      JOIN competitor_profiles cp ON cp.id = cb.competitor_id
-      WHERE cb.board_id = ${boardId} AND ${workspaceOwnsCreatorSql(sql, numericWid, 'cp')}
-      ORDER BY cb.id ASC
-      LIMIT 1;
-    `;
-    if (!row?.competitor_id) return jsonResponse({ success: false, error: 'Board not found in current workspace' }, 404);
-    const own = await checkCreatorOwnership(sql, { ok: true, target: Number(row.competitor_id), competitorId: Number(row.competitor_id), username: row.username || '' }, numericWid);
-    if (!own.ok) return jsonResponse(own.payload, own.status);
-    owned = own.owned;
-  }
-  if (!owned) return jsonResponse({ success: false, error: 'Board not found in current workspace' }, 404);
-  const hasFullSweep = owned.hasFullSweep === true;
-  const { limit, page, offset } = resolveAllPinsPageAndOffset(searchParams, 10, 100);
-  const parsed = parseCreatorAllPinsQueryParams(searchParams, {
-    workspaceId: numericWid,
-    idOrUser: owned.id,
-    username: owned.username || ''
-  });
-  const cacheParams = { ...parsed, board_id: boardId, page, limit, offset, hasFullSweep, has_full_sweep: hasFullSweep };
-  return runCachedCreatorRead(searchParams, {
-    cachePrefix: 'creators:board-pins',
-    cacheParams,
-    fetcher: async () => {
-      const [listData, boardKpis] = await Promise.all([
-        listCompetitorAccountPins(sql, owned.id, { ...cacheParams, prefetchedProfile: owned.profile || null }),
-        queryBoardPinKpis(sql, {
-          competitorId: owned.id,
-          workspaceId: numericWid,
-          hasFullSweep,
-          normCreator: owned.username || '',
-          boardId,
-          boardName: parsed.board
-        })
-      ]);
-      const pinsCount = Array.isArray(listData?.pins) ? listData.pins.length : 0;
-      const total = Number(listData?.total || 0);
-      return {
-        ...listData,
-        board_id: boardId,
-        offset,
-        has_more: (offset + pinsCount) < total,
-        board_kpis: boardKpis || { total_pins: total, indexed_pins: total, total_saves: null, winning_pins_count: 0, product_pins_count: 0 }
-      };
-    },
-    resolveErrorStatus: () => 500
-  });
 }

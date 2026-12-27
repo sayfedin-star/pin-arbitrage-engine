@@ -23,7 +23,7 @@ import { updateFolder, getFolder } from '../../../src/modules/keywords/folders-c
 import { listFolderSelectors } from '../../../src/modules/keywords/folders-read.mjs';
 import { refreshFolderSummaryStats } from '../../../src/modules/keywords/folder-summary-stats.mjs';
 import { calculateFolderCrossover } from '../../../src/modules/keywords/folders-crossover.mjs';
-import { removeCampaignTrackedPin, bulkDismissCampaignTrackedPins } from '../../../src/modules/workspaces/campaign-tracking-service.mjs';
+import { removeCampaignTrackedPin, bulkDismissCampaignTrackedPins } from '../../../src/modules/keywords/campaign-tracking-service.mjs';
 import { listCampaignPinGraphSeeds } from '../../../src/modules/workspaces/pin-graph-seeds-service.mjs';
 import { querySinglePassBreakoutRadar } from '../../../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { getGlobal24hPulseService } from '../../../src/modules/pulse/service.mjs';

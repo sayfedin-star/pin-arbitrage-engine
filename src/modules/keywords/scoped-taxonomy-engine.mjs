@@ -10,7 +10,7 @@ import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { STANDALONE_TREE_KEY, matchesTaxonomyBranch } from '../../domain/taxonomy-tree.mjs';
 import { parseStrictPositiveInt, toNullableNumber } from '../../lib/validators.mjs';
-import { enforceTaxonomyRoomWireBudget } from '../../lib/wire-budget.mjs';
+import { enforceTaxonomyRoomWireBudget } from '../../lib/wire-budget-compactors.mjs';
 import {
   scopedTaxonomyCache,
   scopedTaxonomyPinsCache

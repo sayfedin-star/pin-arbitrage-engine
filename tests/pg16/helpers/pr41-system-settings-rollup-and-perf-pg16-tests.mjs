@@ -34,8 +34,8 @@ import { runOvernightPreflight } from '../../../scripts/overnight-preflight.mjs'
 import { runMaintenanceRetention } from '../../../scripts/maintenance-retention.mjs';
 import { parseDomainEnrichArgs, runDomainEnrichPlan } from '../../../scripts/domain-enrich.mjs';
 import { loadDomainManifestSnapshot } from '../../../scripts/lib/domain-enrich-manifest.mjs';
-import { runTelemetryRetentionPruner } from '../../../scripts/lib/retention-pruner.mjs';
-import { prunePinsDailyMetricsBatch } from '../../../scripts/lib/retention-pruner-pdm-queries.mjs';
+import { runTelemetryRetentionPruner } from '../../../src/modules/system/retention-pruner.mjs';
+import { prunePinsDailyMetricsBatch } from '../../../src/modules/system/retention-pruner-pdm-queries.mjs';
 import { deletePinAtomicallyInWorkspace } from '../../../src/routes/pins-helpers.mjs';
 import { promoteUnresolvedGuestPinsBatch } from '../../../src/modules/pins/batch-writer-joins.mjs';
 import { readTempFileText, withTempSyntheticRepo } from '../../helpers/mock-harness.mjs';

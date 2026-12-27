@@ -166,12 +166,47 @@
       }
     } catch (_) {}
 
-    if (typeof win.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-      try {
-        win.dispatchEvent(new CustomEvent('pae:sidebar-changed', { detail: { collapsed: nextCollapsed } }));
-      } catch (_) {}
-    }
     return nextCollapsed;
+  }
+
+  var logoutInFlight = false;
+
+  function finalizeLogoutRedirect() {
+    if (win.PAE && typeof win.PAE.invalidateBootstrap === 'function') {
+      try { win.PAE.invalidateBootstrap(); } catch (_) {}
+    }
+    if (win.PAE && typeof win.PAE.clearPrefetchState === 'function') {
+      try { win.PAE.clearPrefetchState(); } catch (_) {}
+    }
+    if (win.location) {
+      if (typeof win.location.assign === 'function') win.location.assign('/login');
+      else win.location.href = '/login';
+    }
+  }
+
+  async function logoutAction() {
+    if (logoutInFlight) return false;
+    logoutInFlight = true;
+    try {
+      var reqFn = (win.PAE && typeof win.PAE.requestJson === 'function') ? win.PAE.requestJson : null;
+      if (!reqFn) throw new Error('Request client unavailable.');
+      try {
+        await reqFn('/api/auth/logout', {
+          method: 'POST',
+          credentials: 'same-origin',
+          json: {}
+        });
+      } catch (reqErr) {
+        if (!reqErr || Number(reqErr.status) !== 401) throw reqErr;
+      }
+      finalizeLogoutRedirect();
+      return true;
+    } catch (err) {
+      notifyToast('Failed to sign out: ' + ((err && err.message) || 'Unknown error'), 'error');
+      return false;
+    } finally {
+      logoutInFlight = false;
+    }
   }
 
   win.PAE = Object.assign({}, win.PAE || {}, {
@@ -179,7 +214,8 @@
     copyToClipboard: copyTextAction,
     downloadCsv: downloadCsvAction,
     toggleTheme: toggleThemeAction,
-    toggleSidebar: toggleSidebarAction
+    toggleSidebar: toggleSidebarAction,
+    logout: logoutAction
   });
 
   if (!win.paeCopyText) win.paeCopyText = copyTextAction;

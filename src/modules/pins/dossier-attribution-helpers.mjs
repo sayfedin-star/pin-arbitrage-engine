@@ -14,7 +14,7 @@ import {
   resolveVerifiedDomainOwner
 } from '../../domain/verified-domain-ownership.mjs';
 import { decodeWireTextOnce, isWireDecoded } from '../../domain/wire-sanitizer.mjs';
-import { normalizeRollupVelocity } from '../domains/domain-velocity-sentinel.mjs';
+import { normalizeRollupVelocity } from '../../domain/domain-velocity-sentinel.mjs';
 import { repoSafeIsoDate } from './dossier-normalizers.mjs';
 import {
   EMPTY_TOMBSTONE,

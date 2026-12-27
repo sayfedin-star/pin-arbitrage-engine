@@ -12,6 +12,10 @@ import {
   isHtmlOrChallengeBody,
   isWafChallengeSnippet
 } from './ad-network-parser.mjs';
+import {
+  isAbortOnlyError,
+  isIpv6EnetsUnreachableError
+} from './domain-transport-errors.mjs';
 
 const LINKLESS_DOMAIN_TOKENS = new Set([
   'uploaded by user',
@@ -116,22 +120,6 @@ function isExcludedSsrfOrDnsError(err, depth = 0) {
   const code = String(err.code || '').toUpperCase();
   if (code === 'ENOTFOUND' || code === 'EAI_NONAME' || code === 'ENODATA' || code === 'DNS_LOOKUP_FAILED') return true;
   return Boolean(err.cause && isExcludedSsrfOrDnsError(err.cause, depth + 1));
-}
-
-function isIpv6EnetsUnreachableError(err, depth = 0) {
-  if (!err || depth > 4) return false;
-  if (String(err.code || '').toUpperCase() === 'ENETUNREACH') return true;
-  if (err.cause && isIpv6EnetsUnreachableError(err.cause, depth + 1)) return true;
-  if (Array.isArray(err.errors) && err.errors.length > 0) {
-    return err.errors.every((inner) => isIpv6EnetsUnreachableError(inner, depth + 1));
-  }
-  return false;
-}
-
-function isAbortOnlyError(err, depth = 0) {
-  if (!err || depth > 4) return false;
-  if (err.name === 'AbortError' && String(err.code || '').toUpperCase() !== 'ETIMEDOUT') return true;
-  return Boolean(err.cause && isAbortOnlyError(err.cause, depth + 1));
 }
 
 async function fetchAdsTxtAttempt(host, fetchImpl, headers) {

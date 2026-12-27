@@ -35,11 +35,11 @@ import {
 import {
   evaluateTaxonomyAutoResume,
   DEFAULT_MAX_TAXONOMY_AUTO_RESUMES
-} from '../scripts/lib/taxonomy-harvester-queries.mjs';
+} from '../src/modules/keywords/taxonomy-harvester-queries.mjs';
 import {
   harvestTermsFromManifest,
   finalizeTaxonomyHarvest
-} from '../scripts/lib/taxonomy-harvester-core.mjs';
+} from '../src/modules/keywords/taxonomy-harvester-core.mjs';
 import { inspectStaticImportClosure } from '../scripts/check-module-dag.mjs';
 import { verifyWorkflowVaultAndDualModeHygiene } from '../scripts/lib/workflow-hygiene-check.mjs';
 import { EXPECTED_WORKFLOWS } from '../scripts/lib/workflow-hygiene-rules.mjs';

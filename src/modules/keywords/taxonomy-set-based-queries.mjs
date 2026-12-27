@@ -1,5 +1,5 @@
 /**
- * scripts/lib/taxonomy-set-based-queries.mjs
+ * src/modules/keywords/taxonomy-set-based-queries.mjs
  *
  * Single set-based Stage-0 SQL query replacing the sequential `for (const scope of scopes)`
  * loop across all active campaign, workspace-standalone, and keyword scopes (`<= 280 NL`).
@@ -7,26 +7,19 @@
  * single-pass annotation extraction, and strict `Tier 1 -> Tier 2 -> Tier 3 -> Tier 4` ordering.
  */
 
-import { jsonbParam } from '../../src/db/client.mjs';
-import { liveMasterPinPredicateSql, rawJsonbAnnotationTermsSql } from '../../src/lib/live-pin-sql.mjs';
-import { interestSlugPgExprSql, slugifyInterestTerm } from '../../src/domain/interest-slug.mjs';
-import { decodeHtmlEntities, toSafePrimitiveString } from '../../src/domain/normalizers.mjs';
-import { normalizeTaxonomyAnnotationCooldownDays } from '../../src/modules/workspaces/context.mjs';
-import { buildCampaignNotDismissedPinSql } from '../../src/modules/workspaces/campaign-dismissals-sql.mjs';
+import { jsonbParam } from '../../db/client.mjs';
+import { liveMasterPinPredicateSql, rawJsonbAnnotationTermsSql } from '../../lib/live-pin-sql.mjs';
+import { clampInt } from '../../lib/validators.mjs';
+import { interestSlugPgExprSql, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { decodeHtmlEntities, normalizeCountryCode as normalizeCountry, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { normalizeTaxonomyAnnotationCooldownDays } from '../workspaces/context.mjs';
+import { buildCampaignNotDismissedPinSql } from '../workspaces/campaign-dismissals-sql.mjs';
 import {
   normalizeTaxonomySurface,
   pickMinActiveRefreshDays,
   buildTaxonomyPreLimitDueFilterSql,
   isTaxonomyCandidateDue
-} from '../../src/modules/fanout/taxonomy-due-policy.mjs';
-import { clampInt } from './fleet-matrix.mjs';
-
-const normalizeCountry = (raw, fallback = 'US') => {
-  const cc = String(raw || '').trim().toUpperCase();
-  if (/^[A-Z]{2}$/.test(cc)) return cc;
-  const fb = String(fallback || 'US').trim().toUpperCase();
-  return /^[A-Z]{2}$/.test(fb) ? fb : 'US';
-};
+} from '../fanout/taxonomy-due-policy.mjs';
 
 function joinSqlBranches(sql, branches, emptySql) {
   if (!branches || branches.length === 0) return emptySql;

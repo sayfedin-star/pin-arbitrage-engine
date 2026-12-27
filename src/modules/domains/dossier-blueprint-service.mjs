@@ -23,7 +23,7 @@ import {
   loadWorkspaceCreatorStatuses,
   resolveCreatorStatusFlags
 } from './domain-official-owners-pure.mjs';
-import { sanitizeAuthenticAdSwitch } from './domain-velocity-sentinel.mjs';
+import { sanitizeAuthenticAdSwitch } from '../../domain/domain-velocity-sentinel.mjs';
 import { fetchAndCacheDomainAdNetwork } from './ad-network-service.mjs';
 import { fetchAndCacheDomainAge } from './whois-age-service.mjs';
 import {
@@ -77,6 +77,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
 
   let degraded = false;
   const guardQueryTimeout = (err, queryName = 'query') => {
+    if (isFatalPgSqlError(err)) throw err;
     const isTimeout = err?.name === 'AbortError' || err?.code === 'ETIMEDOUT' || err?.message?.includes('timeout');
     if (isTimeout) {
       degraded = true;

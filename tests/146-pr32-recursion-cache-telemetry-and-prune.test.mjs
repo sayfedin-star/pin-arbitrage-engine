@@ -22,7 +22,7 @@ import { extractCanonicalAnnotations } from '../src/domain/pin-intelligence-titl
 import { MAX_TAXONOMY_BREADCRUMB_DEPTH, packCompactBreadcrumbs, unpackCompactBreadcrumbs } from '../src/domain/taxonomy-diet.mjs';
 import { classifyInterestHierarchy, buildUnifiedCategoryTrees } from '../src/domain/taxonomy-tree.mjs';
 import { TtlSingleflightCache } from '../src/lib/ttl-cache.mjs';
-import { collectDiskTelemetry } from '../src/lib/disk-telemetry.mjs';
+import { collectDiskTelemetry } from '../src/db/disk-telemetry.mjs';
 import { getVendorAsset } from '../src/ui/shell-asset.mjs';
 import { stripSqlCommentsAndLiterals, isReadOnlyQuery } from '../src/db/sql-readonly.mjs';
 import { getCachedOrFetch, safeWaitUntil, registerDefaultBackgroundQueue } from '../src/http/security-and-response.mjs';

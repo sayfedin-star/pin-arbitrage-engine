@@ -19,8 +19,8 @@ import { createSqlClient, jsonbParam, runInRetryableTx } from '../../../src/db/c
 import { CANONICAL_V6_MIGRATIONS } from '../../../scripts/lib/migrate-cleanup.mjs';
 import { runMigrations } from '../../../scripts/migrate.mjs';
 import { runPostMigrationDataHygiene } from '../../../scripts/lib/migrate-data-hygiene.mjs';
-import { deleteKeywordSerpDailyHistoryBatch } from '../../../scripts/lib/retention-pruner-queries.mjs';
-import { deleteExpiredTrendsCacheBatch, deleteExpiredUnmappedTaxonomyBatch } from '../../../scripts/lib/retention-pruner-class-a-queries.mjs';
+import { deleteKeywordSerpDailyHistoryBatch } from '../../../src/modules/system/retention-pruner-queries.mjs';
+import { deleteExpiredTrendsCacheBatch, deleteExpiredUnmappedTaxonomyBatch } from '../../../src/modules/system/retention-pruner-class-a-queries.mjs';
 import { fetchCampaignTrackedPinsForWorker } from '../../../scripts/lib/keyword-velocity-pools.mjs';
 import { hydratePhase1BChunkPins } from '../../../scripts/lib/keyword-velocity-hydrate.mjs';
 import { persistSerpTransaction } from '../../../src/modules/keywords/serp-crawler-post.mjs';

@@ -5,7 +5,7 @@
  * rank/grace/displaced appearance helpers shared across Domain Dossier modules.
  */
 
-import { toNullableNumber } from '../../lib/validators.mjs';
+import { parsePositiveRank as posRank, toNullableNumber } from '../../lib/validators.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { deriveDisplacedOrigin, computeSameTrackSerpRankDelta } from '../../domain/dual-serp-origin.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
@@ -49,11 +49,6 @@ export function sumNullableField(items, getter, opts = {}) {
   const acc = createNullableSum();
   for (const item of items) addNullableSum(acc, getter(item), opts);
   return finalizeNullableSum(acc, opts);
-}
-
-function posRank(val) {
-  const n = toNullableNumber(val);
-  return n !== null && n > 0 ? Math.round(n) : null;
 }
 
 export function bestPositiveRank(authRank, guestRank) {

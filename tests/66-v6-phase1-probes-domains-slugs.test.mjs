@@ -15,7 +15,7 @@ import vm from 'node:vm';
 import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from '../src/modules/fanout/fanout-due-probes.mjs';
 import { buildTaxonomyProbePinsSql } from '../src/modules/fanout/taxonomy-due-policy.mjs';
 import { collectDueCreatorMetricsUsernames, loadDueCreatorMetricsTargets } from '../scripts/lib/creator-profile-metrics-queries.mjs';
-import { collectShardedGlobalDueTerms } from '../scripts/lib/taxonomy-harvester-queries.mjs';
+import { collectShardedGlobalDueTerms } from '../src/modules/keywords/taxonomy-harvester-queries.mjs';
 import { ensureKeywordTaxonomySynced } from '../src/modules/keywords/taxonomy-service.mjs';
 import { buildSurfacePinsUnionSql } from '../src/modules/keywords/campaign-taxonomy-surface-sql.mjs';
 import { queryScopedTaxonomyUniverse, queryScopedTaxonomyMatchingPins, formatScopedTaxonomyPinCard } from '../src/modules/keywords/scoped-taxonomy-sql.mjs';

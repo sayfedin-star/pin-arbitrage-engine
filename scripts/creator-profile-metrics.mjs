@@ -22,7 +22,7 @@ import {
   markCompetitorRemoved404,
   pruneDeadZeroOneCreators
 } from '../src/modules/creators/competitors-crud.mjs';
-import { Semaphore } from '../src/utils.mjs';
+import { Semaphore, sliceItemsForShard } from '../src/utils.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { redactCreator } from '../src/lib/ci-redaction.mjs';
 import {
@@ -46,7 +46,7 @@ import {
   runSettledFatalSafe,
   writeGitHubOutput
 } from './lib/fleet-runner.mjs';
-import { resolveFleetLaneBudget } from './lib/fleet-lane-budget.mjs';
+import { resolveFleetLaneBudget } from '../src/lib/fleet-lane-budget.mjs';
 import { syncStage0OvernightHeartbeatOrCap } from '../src/modules/overnight/overnight-collision-guard.mjs';
 import {
   CREATOR_METRICS_MANIFEST_CACHE_KIND,
@@ -55,10 +55,7 @@ import {
   saveCreatorMetricsManifestSnapshot,
   loadCreatorMetricsManifestSnapshot
 } from './lib/creator-profile-metrics-manifest.mjs';
-import {
-  sliceItemsForShard,
-  finalizeSingleShardManifestSafe
-} from './lib/trends-cache-manifest-ssot.mjs';
+import { finalizeSingleShardManifestSafe } from './lib/trends-cache-manifest-ssot.mjs';
 import {
   MAX_CREATOR_METRICS_SHARDS,
   buildCreatorProfileMetricRecord,

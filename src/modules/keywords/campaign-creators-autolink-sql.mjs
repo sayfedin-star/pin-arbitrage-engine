@@ -31,7 +31,7 @@ import {
   parseOptionalPositiveIntId,
   normalizePositiveIntIdArray,
   buildPinCreatorHandlesLateralSql
-} from './campaign-creators-surface-sql.mjs';
+} from '../workspaces/campaign-creators-surface-sql.mjs';
 
 function buildEligibleFoldersCteSql(sql, { workspaceId = null, folderId = null, keywordIds = null } = {}) {
   const cleanWid = parseOptionalPositiveIntId(workspaceId);

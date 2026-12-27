@@ -15,7 +15,7 @@ import {
   resolveVerifiedFolder,
   getWorkspaceSettingsBundle
 } from '../workspaces/context.mjs';
-import { resolveFleetLaneBudget } from '../../../scripts/lib/fleet-lane-budget.mjs';
+import { resolveFleetLaneBudget } from '../../lib/fleet-lane-budget.mjs';
 import {
   planNewbornFleetShards,
   foldWorkspaceTargetsIntoFleetOverrides
