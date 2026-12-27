@@ -11,6 +11,10 @@ routes = [
 [triggers]
 crons = ["17 1 * * *"]
 
+# Persist Workers Logs and scheduled cron execution diagnostics in Cloudflare Dashboard
+[observability]
+enabled = true
+
 # Required Wrangler secrets (configure via `wrangler secret put <NAME>`, never commit in [vars]):
 # - SHIELD_PIN / API_SECRET_KEY : Edge access gate credentials
 # - INSTABOX_MACHINE_ID         : Dedicated InstaBox sandbox machine identifier
