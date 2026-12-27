@@ -186,8 +186,8 @@ function mergeRelayV3Pin(target, v3) {
   if (v3.closeupUnifiedAttribution) {
     target.closeupUnifiedAttribution = v3.closeupUnifiedAttribution;
     if (!target.pinner) target.pinner = { ...(prevPinner || {}) };
-    if (v3.closeupUnifiedAttribution.followerCount !== undefined && v3.closeupUnifiedAttribution.followerCount !== null) {
-      target.pinner.follower_count = v3.closeupUnifiedAttribution.followerCount;
+    if ((v3.closeupUnifiedAttribution.followerCount ?? v3.closeupUnifiedAttribution.follower_count) != null) {
+      target.pinner.follower_count = v3.closeupUnifiedAttribution.followerCount ?? v3.closeupUnifiedAttribution.follower_count;
     }
     if (v3.closeupUnifiedAttribution.username) {
       target.pinner.username = v3.closeupUnifiedAttribution.username;
@@ -298,8 +298,8 @@ export function extractPinFromHtml(rawHtml, pinId) {
 
   const pinSavesMeta = findMetaContent(metaTags, 'name', 'pinterest:saves');
   const pinRepinsMeta = findMetaContent(metaTags, 'name', 'pinterest:repins');
-  let ogSaves = pinSavesMeta !== undefined ? parseCleanMetric(pinSavesMeta, null, { preserveCeiling: true }) : null;
-  const ogRepins = pinRepinsMeta !== undefined ? parseCleanMetric(pinRepinsMeta, null, { preserveCeiling: true }) : null;
+  let ogSaves = pinSavesMeta !== undefined ? parseCleanMetric(pinSavesMeta, null, { preserveCeiling: true, cap: 0 }) : null;
+  const ogRepins = pinRepinsMeta !== undefined ? parseCleanMetric(pinRepinsMeta, null, { preserveCeiling: true, cap: 0 }) : null;
   let ldReactionCount = null;
 
   for (const block of scriptBlocks) {
@@ -337,7 +337,7 @@ export function extractPinFromHtml(rawHtml, pinId) {
             const rawCount = stat.userInteractionCount;
             const cleanedRaw = rawCount !== undefined && rawCount !== null ? String(rawCount).replace(/,/g, '').trim() : '';
             if (!cleanedRaw || !Number.isFinite(Number(cleanedRaw))) continue;
-            const count = parseCleanMetric(cleanedRaw, null, { preserveCeiling: true });
+            const count = parseCleanMetric(cleanedRaw, null, { preserveCeiling: true, cap: 0 });
             if (count === null) continue;
             const interactionType = String(stat.interactionType || stat.name || '');
             if (interactionType.includes('SaveAction') || interactionType.includes('BookmarkAction')) {

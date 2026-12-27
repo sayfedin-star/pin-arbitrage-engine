@@ -35,6 +35,9 @@ export const DEFAULT_COOKIE_DAILY_WARN_THRESHOLD = 4000;
 export const DEFAULT_DB_GROWTH_WARN_PCT = 20;
 export const DEFAULT_DB_GROWTH_WARN_BYTES = 50 * 1024 * 1024;
 export const DEFAULT_PHASE1A_AUTH_DEGRADED_RATIO = 0.25;
+export const DEFAULT_PHASE1A_INCOMPLETE_CRITICAL_COUNT = 10;
+export const DEFAULT_PHASE1A_INCOMPLETE_CRITICAL_MIN_RATIO = 0.95;
+export const DEFAULT_PHASE1B_REMAINING_DUE_CRITICAL_THRESHOLD = 25;
 const ACTIVE_STAGE7_TAIL_STAGES = new Set(['newborn_rehunt', 'newborn_rehunt_active', 'related_pins_drain']);
 
 export {
@@ -45,6 +48,11 @@ export {
 
 export function shouldFailClosedOvernightDigest(digest) {
   return Boolean(digest && digest.severity === 'critical');
+}
+
+function toNonNegInt(val) {
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
 }
 
 function calcPhase1ADegradation(obj) {
@@ -69,10 +77,27 @@ export function evaluateOvernightAnomalies(telemetry, { env = process.env } = {}
   const preflightFailed = stages.find((s) => s.id === 'preflight-guard')?.result === 'failure';
   const anyStageCancelled = stages.some((s) => s.result === 'cancelled');
 
+  const p1b = telemetry?.phase1b || {};
+  const pidgetsDeferredCount = toNonNegInt(p1b.pidgets_deferred);
+  const remainingDueCount = toNonNegInt(p1b.remaining_due);
+  const terminalNeedsResume = p1b.terminal_needs_resume === true;
+  const pass3Succeeded = stages.some((s) => s.id === 'phase1b-pass3' && s.result === 'success');
+  const pass2RecoveredByPass3 = pass3Succeeded && pidgetsDeferredCount === 0 && !terminalNeedsResume;
+
   for (const st of stages) {
     if (st.id === 'kickoff-tail') continue;
-    if (st.result === 'failure') anomalies.push({ code: 'stage_failure', severity: 'critical', stage: st.id, message: `${st.label} failed` });
-    else if (st.result === 'cancelled') anomalies.push({ code: 'stage_cancelled', severity: 'warning', stage: st.id, message: `${st.label} was cancelled` });
+    if (st.result === 'failure') {
+      if (st.id === 'phase1b-pass2' && pass2RecoveredByPass3) {
+        anomalies.push({
+          code: 'stage_recovered', severity: 'warning', stage: st.id, recovered_by: 'phase1b-pass3',
+          message: `${st.label} failed but was recovered by Stage 1 (Pass 3) - Phase 1B Final Resume`
+        });
+      } else {
+        anomalies.push({ code: 'stage_failure', severity: 'critical', stage: st.id, message: `${st.label} failed` });
+      }
+    } else if (st.result === 'cancelled') {
+      anomalies.push({ code: 'stage_cancelled', severity: 'warning', stage: st.id, message: `${st.label} was cancelled` });
+    }
   }
 
   const cd = telemetry?.cron_drift || {};
@@ -90,16 +115,23 @@ export function evaluateOvernightAnomalies(telemetry, { env = process.env } = {}
     });
   }
 
-  const p1b = telemetry?.phase1b || {};
-  const unresolvedPhase1BCount = Math.max(Number(p1b.pidgets_deferred || 0), Number(p1b.remaining_due || 0));
-  if (unresolvedPhase1BCount > 0 || p1b.terminal_needs_resume === true) {
+  if (pidgetsDeferredCount > 0 || terminalNeedsResume) {
     anomalies.push({
       code: 'pidgets_deferred', severity: 'critical',
-      pidgets_deferred: Number(p1b.pidgets_deferred || 0),
+      pidgets_deferred: pidgetsDeferredCount,
       latest_transient_deferred: Number(p1b.latest_transient_deferred || 0),
-      remaining_due: Number(p1b.remaining_due || 0),
-      terminal_needs_resume: Boolean(p1b.terminal_needs_resume),
-      message: `Phase 1B ended with unresolved telemetry loss (${unresolvedPhase1BCount} deferred/remaining pin(s)${p1b.terminal_needs_resume ? ', terminal needs_resume=true' : ''})`
+      remaining_due: remainingDueCount,
+      terminal_needs_resume: terminalNeedsResume,
+      message: `Phase 1B ended with unresolved Pidgets deferrals (${pidgetsDeferredCount} deferred pin(s), remaining_due=${remainingDueCount}${terminalNeedsResume ? ', terminal needs_resume=true' : ''})`
+    });
+  } else if (remainingDueCount > 0) {
+    const remSeverity = remainingDueCount > DEFAULT_PHASE1B_REMAINING_DUE_CRITICAL_THRESHOLD ? 'critical' : 'warning';
+    anomalies.push({
+      code: 'phase1b_remaining_due', severity: remSeverity,
+      remaining_due: remainingDueCount,
+      pidgets_deferred: 0,
+      terminal_needs_resume: false,
+      message: `Phase 1B ended with ${remainingDueCount} non-deferred residual due pin(s) (0 Pidgets deferrals; critical threshold > ${DEFAULT_PHASE1B_REMAINING_DUE_CRITICAL_THRESHOLD})`
     });
   }
 
@@ -139,6 +171,45 @@ export function evaluateOvernightAnomalies(telemetry, { env = process.env } = {}
   }
 
   const p1a = telemetry?.phase1a_auth || {};
+  const dailyPulseStage = stages.find((s) => s.id === 'daily-pulse');
+  const phase1aCoverageExpected = !preflightFailed
+    && !anyStageCancelled
+    && dailyPulseStage?.result !== 'skipped'
+    && dailyPulseStage?.result !== 'cancelled';
+  if (phase1aCoverageExpected) {
+    const activeTotal = toNonNegInt(p1a.active_keywords_total);
+    const activeCrawled = activeTotal > 0 ? Math.min(activeTotal, toNonNegInt(p1a.active_crawled_today)) : 0;
+    const uncrawledToday = activeTotal > 0
+      ? (typeof p1a.uncrawled_keywords_today === 'number' && Number.isFinite(p1a.uncrawled_keywords_today)
+        ? Math.min(activeTotal, toNonNegInt(p1a.uncrawled_keywords_today))
+        : Math.max(0, activeTotal - activeCrawled))
+      : 0;
+    const coverageRatio = activeTotal > 0
+      ? (typeof p1a.coverage_ratio === 'number' && Number.isFinite(p1a.coverage_ratio)
+        ? Math.min(1, Math.max(0, p1a.coverage_ratio))
+        : Math.round((activeCrawled / activeTotal) * 10000) / 10000)
+      : 1;
+    const strandedLeases = toNonNegInt(p1a.stranded_leases_count);
+    if (activeTotal > 0 && uncrawledToday > 0) {
+      const covSeverity = (uncrawledToday >= DEFAULT_PHASE1A_INCOMPLETE_CRITICAL_COUNT || coverageRatio < DEFAULT_PHASE1A_INCOMPLETE_CRITICAL_MIN_RATIO)
+        ? 'critical' : 'warning';
+      const covPct = Math.round(coverageRatio * 1000) / 10;
+      anomalies.push({
+        code: 'phase1a_incomplete_coverage', severity: covSeverity,
+        active_keywords_total: activeTotal, active_crawled_today: activeCrawled,
+        uncrawled_keywords_today: uncrawledToday, coverage_ratio: coverageRatio,
+        stranded_leases_count: strandedLeases,
+        message: `Phase 1A active keyword coverage incomplete (${activeCrawled}/${activeTotal} crawled / ${covPct}%, ${uncrawledToday} uncrawled${strandedLeases > 0 ? `, stranded_leases=${strandedLeases}` : ''})`
+      });
+    }
+    if (strandedLeases > 0) {
+      anomalies.push({
+        code: 'phase1a_stranded_leases', severity: 'warning',
+        stranded_leases_count: strandedLeases, active_keywords_total: activeTotal,
+        message: `Phase 1A left ${strandedLeases} stranded active keyword crawl lease(s) (expired/unreleased crawl_lease_token)`
+      });
+    }
+  }
   const hasPoolCookies = cp.enabled_cookies === undefined ? true : Number(cp.enabled_cookies || 0) > 0;
   const p1aWorkspaces = Array.isArray(p1a.workspaces)
     ? p1a.workspaces.filter((w) => Number(w?.enabled_cookies ?? p1a.enabled_cookies ?? 0) > 0)
@@ -191,7 +262,10 @@ export function evaluateOvernightAnomalies(telemetry, { env = process.env } = {}
       cookie_daily_warn_threshold: cookieDailyWarnThreshold,
       db_growth_warn_pct: dbGrowthWarnPct,
       db_growth_warn_bytes: dbGrowthWarnBytes,
-      phase1a_auth_degraded_ratio: DEFAULT_PHASE1A_AUTH_DEGRADED_RATIO
+      phase1a_auth_degraded_ratio: DEFAULT_PHASE1A_AUTH_DEGRADED_RATIO,
+      phase1a_incomplete_critical_count: DEFAULT_PHASE1A_INCOMPLETE_CRITICAL_COUNT,
+      phase1a_incomplete_critical_min_coverage_ratio: DEFAULT_PHASE1A_INCOMPLETE_CRITICAL_MIN_RATIO,
+      phase1b_remaining_due_critical_threshold: DEFAULT_PHASE1B_REMAINING_DUE_CRITICAL_THRESHOLD
     }
   };
 }

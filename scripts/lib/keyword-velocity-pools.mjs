@@ -26,10 +26,10 @@ import {
   classifyFatalSerpSqlError, createPhase1AShardContextCache,
   preloadPhase1AShardData, releaseKeywordCrawlLease, runPhase1ASerpHarvestForKeyword
 } from './keyword-velocity-db.mjs';
-import { PHASE1B_SOFT_WALL_CLOCK_MS, inspectAndFlushVelocitySlice } from './keyword-velocity-phase1b.mjs';
+import { PHASE1B_SOFT_WALL_CLOCK_MS, inspectAndFlushVelocitySlice, shouldFailVelocitySliceExit } from './keyword-velocity-phase1b.mjs';
 import { resolvePhase1BForceFlags, phase1bDuePinPredicateSql } from './keyword-velocity-hydrate.mjs';
 
-export { PHASE1B_SOFT_WALL_CLOCK_MS, inspectAndFlushVelocitySlice };
+export { PHASE1B_SOFT_WALL_CLOCK_MS, inspectAndFlushVelocitySlice, shouldFailVelocitySliceExit };
 
 const isTestEnv = () => typeof process !== 'undefined' && (process.env?.NODE_ENV === 'test' || Boolean(process.env?.NODE_TEST_CONTEXT));
 

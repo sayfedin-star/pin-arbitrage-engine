@@ -23,6 +23,7 @@ import {
   parseIntEnv,
   isPinConfirmedDeleted,
   evaluateHydrationGuard,
+  isSplitLaneDeepPidgetsCandidate,
   canSatisfyPinFromPidgets,
   classifyInspectPinOutcome,
   buildCachedCarryoverRecord,
@@ -224,7 +225,8 @@ async function inspectPin(pin, kw, options = {}) {
     detail,
     {
       fetchRes, fetchError, isDead, pinResourceChecked, nonTransientDeepAttempt,
-      nowMs: options.nowMs ?? Date.now(), targetUtcDate: options.targetUtcDate ?? null
+      nowMs: options.nowMs ?? Date.now(), targetUtcDate: options.targetUtcDate ?? null,
+      pidgetsPin: options.pidgetsPin ?? null
     },
     kw
   );
@@ -264,16 +266,19 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
   const isPastDeadline = () => Boolean(deadlineMs && Date.now() >= deadlineMs);
   const batchPidgetsFn = typeof options.batchPidgetsFn === 'function' ? options.batchPidgetsFn : fetchPinsBatchFromPidgets;
 
-  const pinDecisions = pins.map((p) => ({
-    pin: p,
-    guard: evaluateHydrationGuard(p, nowMs, options),
-    sameDayAttemptSkipped: isSameDayUnhydratableSkip(p, nowMs, options)
-  }));
+  const pinDecisions = pins.map((p) => {
+    const guard = evaluateHydrationGuard(p, nowMs, options);
+    return {
+      pin: p, guard,
+      isSplitLanePidgets: isSplitLaneDeepPidgetsCandidate(p, guard),
+      sameDayAttemptSkipped: isSameDayUnhydratableSkip(p, nowMs, options)
+    };
+  });
 
   const pidgetsCandidateIds = [];
-  for (const { pin, guard, sameDayAttemptSkipped } of pinDecisions) {
+  for (const { pin, guard, isSplitLanePidgets, sameDayAttemptSkipped } of pinDecisions) {
     const pid = String(pin?.pin_id || '').trim();
-    if (!sameDayAttemptSkipped && guard.lane === 'pidgets' && /^\d{10,30}$/.test(pid)) {
+    if (!sameDayAttemptSkipped && (guard.lane === 'pidgets' || isSplitLanePidgets) && /^\d{10,30}$/.test(pid)) {
       pidgetsCandidateIds.push(pid);
     }
   }
@@ -319,7 +324,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
 
   console.log(`  [*] ${label}: Inspecting ${total} pins (Stage-1 Pidgets candidates: ${pidgetsCandidateIds.length}, Concurrency: ${CONCURRENCY}, Hub Batch: ${BATCH_SIZE})...`);
 
-  const pool = pinDecisions.map(({ pin: p, guard, sameDayAttemptSkipped }) => sem.run(async () => {
+  const pool = pinDecisions.map(({ pin: p, guard, isSplitLanePidgets, sameDayAttemptSkipped }) => sem.run(async () => {
     if (options.signal?.aborted) return;
     try {
       if (guard.lane === 'deleted') return;
@@ -350,7 +355,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
         return;
       }
 
-      const pidgetsPin = guard.lane === 'pidgets' ? pidgetsMap.get(String(p.pin_id)) : undefined;
+      const pidgetsPin = (guard.lane === 'pidgets' || isSplitLanePidgets) ? pidgetsMap.get(String(p.pin_id)) : undefined;
       if (guard.lane === 'pidgets' && canSatisfyPinFromPidgets(p, pidgetsPin, nowMs, options)) {
         pidgetsHitCount++;
         enrichedPins.push(buildPidgetsEnrichedPin(p, pidgetsPin, kw));
@@ -372,6 +377,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
         ...options,
         skipGuard: true,
         nowMs,
+        ...(isSplitLanePidgets && pidgetsPin ? { pidgetsPin } : {}),
         onTransientError: (info) => {
           deepTransientSkipCount++;
           options.onTransientError?.(info);

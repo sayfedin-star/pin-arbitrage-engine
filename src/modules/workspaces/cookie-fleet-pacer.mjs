@@ -62,7 +62,6 @@ function sleepWithSignal(ms, signal = null, sleepImpl = null) {
       resolve(ok);
     };
     const timer = setTimeout(() => finish(true), waitMs);
-    if (typeof timer.unref === 'function') timer.unref();
     if (signal) {
       onAbort = () => { clearTimeout(timer); finish(false); };
       signal.addEventListener('abort', onAbort, { once: true });

@@ -80,6 +80,12 @@ function redactSecrets(rawInput, knownSecrets = [], maxLen = MAX_LOG_MESSAGE_CHA
   return out.length > maxLen ? `${out.slice(0, maxLen - 3)}...` : out;
 }
 
+function normalizeEnvSecret(val) {
+  if (val === undefined || val === null) return '';
+  const str = String(val);
+  return FORBIDDEN_CONTROL_RE.test(str) ? '' : str.trim();
+}
+
 function resolveValidatedConfig(env, options) {
   const rawGhToken = env?.GITHUB_TOKEN === undefined || env?.GITHUB_TOKEN === null ? '' : String(env.GITHUB_TOKEN);
   const rawGhPat = env?.GITHUB_PAT === undefined || env?.GITHUB_PAT === null ? '' : String(env.GITHUB_PAT);
@@ -192,24 +198,50 @@ async function readBoundedTextSafely(res, maxChars = MAX_ERROR_BODY_CHARS) {
 export async function handleScheduledOvernightTrigger(controller, env, ctx, options = {}) {
   const safeEnv = env && typeof env === 'object' ? env : {};
   const knownSecrets = collectKnownSecrets(safeEnv);
-  const { githubToken, repo, ref, workflowFile } = resolveValidatedConfig(safeEnv, options);
-
   const getNowMs = typeof options?.nowMs === 'function'
     ? options.nowMs
     : (typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs) ? () => options.nowMs : () => Date.now());
   const sleep = typeof options?.sleepImpl === 'function' ? options.sleepImpl : defaultSleep;
-
   const scheduledForUtc = resolveScheduledForUtc(controller, getNowMs());
+
+  const machineId = normalizeEnvSecret(safeEnv.INSTABOX_MACHINE_ID);
+  const instaboxApiKey = normalizeEnvSecret(safeEnv.INSTABOX_API_KEY);
+  const hasInstaboxCreds = Boolean(machineId && instaboxApiKey);
+  const hasGithubToken = Boolean(
+    normalizeEnvSecret(safeEnv.GITHUB_TOKEN) || normalizeEnvSecret(safeEnv.GITHUB_PAT)
+  );
+
+  let config;
+  try {
+    config = resolveValidatedConfig(safeEnv, options);
+  } catch (configErr) {
+    console.error(JSON.stringify({
+      component: 'wake-shield:scheduled-cron',
+      event: 'scheduled_config_invalid',
+      scheduledForUtc,
+      has_github_token: hasGithubToken,
+      has_instabox_creds: hasInstaboxCreds,
+      message: redactSecrets(configErr?.message || 'Scheduled overnight trigger misconfigured.', knownSecrets)
+    }));
+    throw configErr;
+  }
+  const { githubToken, repo, ref, workflowFile } = config;
+
+  console.log(JSON.stringify({
+    component: 'wake-shield:scheduled-cron',
+    event: 'scheduled_trigger_started',
+    scheduledForUtc,
+    repo,
+    ref,
+    workflowFile,
+    has_instabox_creds: hasInstaboxCreds
+  }));
 
   // Step 1: Best-effort preemptive InstaBox wake when BOTH machine ID and API key are present.
   // Any wake failure or rejection MUST NEVER prevent dispatching the GitHub Actions orchestrator.
-  const rawMachineId = safeEnv.INSTABOX_MACHINE_ID ? String(safeEnv.INSTABOX_MACHINE_ID) : '';
-  const machineId = FORBIDDEN_CONTROL_RE.test(rawMachineId) ? '' : rawMachineId.trim();
-  const rawApiKey = safeEnv.INSTABOX_API_KEY ? String(safeEnv.INSTABOX_API_KEY) : '';
-  const instaboxApiKey = FORBIDDEN_CONTROL_RE.test(rawApiKey) ? '' : rawApiKey.trim();
   let wakeAttempted = false;
   let wakeResult = null;
-  if (machineId && instaboxApiKey) {
+  if (hasInstaboxCreds) {
     wakeAttempted = true;
     try {
       wakeResult = await triggerInstaBoxWake(machineId, instaboxApiKey, { force: true });
@@ -274,7 +306,7 @@ export async function handleScheduledOvernightTrigger(controller, env, ctx, opti
 
     if (res.ok || res.status === 204) {
       await cancelBodySafely(res);
-      return {
+      const result = {
         ok: true,
         status: res.status,
         attempts: attempt,
@@ -286,6 +318,20 @@ export async function handleScheduledOvernightTrigger(controller, env, ctx, opti
         wakeTriggered: Boolean(wakeResult?.triggered),
         wakePhase: wakeResult?.phase || null
       };
+      console.log(JSON.stringify({
+        component: 'wake-shield:scheduled-cron',
+        event: 'github_dispatch_succeeded',
+        status: result.status,
+        attempts: result.attempts,
+        repo,
+        ref,
+        workflowFile,
+        scheduledForUtc,
+        wakeAttempted: result.wakeAttempted,
+        wakeTriggered: result.wakeTriggered,
+        wakePhase: result.wakePhase ? redactSecrets(result.wakePhase, knownSecrets, 64) : null
+      }));
+      return result;
     }
 
     lastStatus = Number(res.status) || 0;

@@ -24,6 +24,25 @@ import {
 } from './keyword-fleet-manifest.mjs';
 
 export const PHASE1B_SOFT_WALL_CLOCK_MS = 80 * 60 * 1000;
+
+/**
+ * Canonical Phase 1B shard exit-code predicate shared across Modes A, B, and C.
+ * Exits non-zero on total Phase 1A failure or unexcused zero-enrichment hard failure,
+ * while cleanly exiting 0 on soft wall-clock handoffs or transient Pidgets-429 deferrals.
+ */
+export function shouldFailVelocitySliceExit({
+  phase1aFailed = false,
+  softWallClockHit = false,
+  transientDeferredCount = 0,
+  assignedPinCount = 0,
+  enrichedCount = 0,
+  aborted = false
+} = {}) {
+  if (aborted) return false;
+  if (phase1aFailed) return true;
+  const deferred = Number.isFinite(Number(transientDeferredCount)) ? Number(transientDeferredCount) : 0;
+  return !softWallClockHit && deferred === 0 && assignedPinCount > 0 && enrichedCount === 0;
+}
 const DEFAULT_STREAM_FLUSH_BATCH_SIZE = 350;
 const DAILY_PULSE_MANIFEST_CACHE_KIND = 'daily_pulse_manifest';
 

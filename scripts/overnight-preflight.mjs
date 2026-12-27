@@ -160,7 +160,7 @@ export async function runOvernightPreflight({ sql, env = process.env, nowMs = Da
       `S3:${overnightStages.stage3_taxonomy ? 'ON' : 'OFF'}`,
       `S4:${overnightStages.stage4_creator_metrics ? 'ON' : 'OFF'}`,
       `S5:${overnightStages.stage5_domain_intel ? 'ON' : 'OFF'}`
-    ].join(' | ');
+    ].join(' · ');
     const rows = [
       ['Decision', shouldRun ? 'Proceed (`should_run=true`)' : 'Skip (`already_ran_today`)'],
       ['UTC Date', ctx.utcDate],

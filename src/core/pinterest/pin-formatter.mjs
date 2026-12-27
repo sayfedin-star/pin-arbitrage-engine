@@ -165,15 +165,16 @@ export function formatPin(pin) {
 
   // [INVARIANT: GUEST-AUDIENCE-EXTRACTION] Extract creator audience from closeupUnifiedAttribution in guest mode
   const creatorFollowers = parseCleanMetric(
-    pin.pinner?.follower_count ||
-    pin.pinner?.followerCount ||
-    pin.creator?.follower_count ||
-    pin.closeupUnifiedAttribution?.followerCount ||
-    pin.closeupUnifiedAttribution?.follower_count ||
-    pin.closeup_attribution?.follower_count ||
+    pin.pinner?.follower_count ??
+    pin.pinner?.followerCount ??
+    pin.creator?.follower_count ??
+    pin.creator?.followerCount ??
+    pin.closeupUnifiedAttribution?.followerCount ??
+    pin.closeupUnifiedAttribution?.follower_count ??
+    pin.closeup_attribution?.follower_count ??
     0,
     0,
-    { preserveCeiling: true }
+    { preserveCeiling: true, cap: 0 }
   );
 
   const {
@@ -297,13 +298,17 @@ export function formatPin(pin) {
     origin_pinner: (pin.originPinner || pin.origin_pinner) ? {
       username: safeString(pin.originPinner?.username || pin.origin_pinner?.username || ''),
       full_name: cleanDecodedText(pin.originPinner?.fullName || pin.origin_pinner?.full_name || ''),
-      follower_count: parseCleanMetric(pin.originPinner?.followerCount || pin.origin_pinner?.follower_count || 0, 0, { preserveCeiling: true }),
+      follower_count: parseCleanMetric(
+        pin.originPinner?.followerCount ?? pin.originPinner?.follower_count ?? pin.origin_pinner?.follower_count ?? pin.origin_pinner?.followerCount ?? 0,
+        0,
+        { preserveCeiling: true, cap: 0 }
+      ),
       image_url: sanitizeHttpUrl(pin.originPinner?.imageMediumUrl || pin.originPinner?.image_medium_url || pin.originPinner?.imageSmallUrl || '') || null,
       is_verified_merchant: Boolean(pin.originPinner?.isVerifiedMerchant || pin.originPinner?.is_verified_merchant)
     } : null,
     domain_official_user: extractDomainOfficialUser(pin),
     creator_is_verified_merchant: Boolean(pin.pinner?.is_verified_merchant || pin.pinner?.isVerifiedMerchant || pin.creator?.is_verified_merchant || false),
-    board_pin_count: parseCleanMetric(pin.board?.pin_count || pin.board?.pinCount || 0),
+    board_pin_count: parseCleanMetric(pin.board?.pin_count ?? pin.board?.pinCount ?? 0, 0, { preserveCeiling: true, cap: 0 }),
     board_order_modified_at: pin.board?.board_order_modified_at || pin.board?.boardOrderModifiedAt || null,
     board_url: sanitizeHttpUrl(pin.board?.url || '', { allowRelative: true }) || null,
     image_signature: extractImageSignature(pin, imageUrl) || '',
