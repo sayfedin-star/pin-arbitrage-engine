@@ -14,7 +14,7 @@ import { clampInt, isWildcardTarget, splitCsv, toPositiveIntOrNull } from './fle
 import { appendStepSummary } from './fleet-runner.mjs';
 import {
   fetchCampaignTrackedPinsForWorker, fetchNewbornInboxPinsForWorker,
-  runPhase1ASerpBatch, runStage1ExpansionSafe, inspectAndFlushVelocitySlice
+  runPhase1ASerpBatch, runStage1ExpansionSafe, inspectAndFlushVelocitySlice, shouldFailVelocitySliceExit
 } from './keyword-velocity-pools.mjs';
 import { resolvePhase1BForceFlags, resolvePhase1BEmptyAnnotationRetryConfig, phase1bDuePinPredicateSql } from './keyword-velocity-hydrate.mjs';
 
@@ -245,5 +245,12 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg, runPh
     appendStepSummary(md, stepSummaryPath);
   }
 
-  if ((phase1aTotalFailureC || (!softWallClockHit && myPins.length > 0 && enrichedList.length === 0)) && !signal?.aborted) process.exitCode = 1;
+  if (shouldFailVelocitySliceExit({
+    phase1aFailed: phase1aTotalFailureC,
+    softWallClockHit,
+    transientDeferredCount,
+    assignedPinCount: myPins.length,
+    enrichedCount: enrichedList.length,
+    aborted: Boolean(signal?.aborted)
+  })) process.exitCode = 1;
 }

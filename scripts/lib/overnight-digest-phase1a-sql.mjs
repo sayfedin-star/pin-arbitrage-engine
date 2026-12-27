@@ -80,7 +80,6 @@ export async function collectPhase1AAuthTelemetry(sql, { utcDate, workspaceId, w
           )::int AS active_crawled_today,
           COUNT(*) FILTER (
             WHERE wk.crawl_lease_token IS NOT NULL
-              AND (wk.crawl_lease_until IS NULL OR wk.crawl_lease_until <= NOW())
           )::int AS stranded_leases_count
         FROM public.workspace_keywords wk
         WHERE wk.is_active = TRUE

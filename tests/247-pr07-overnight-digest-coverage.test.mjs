@@ -130,7 +130,8 @@ describe('247.1 [P1-2] Phase 1A Active-Keyword Coverage & Stranded-Lease Telemet
     assert.ok(covSql, 'Expected ALL-workspace active coverage SQL query');
     assert.doesNotMatch(covSql.sql, /workspace_cookie_pool/i, 'Active coverage SQL must span ALL active workspaces, not only cookie-enabled');
     assert.match(covSql.sql, /wk\.is_active = TRUE/i);
-    assert.match(covSql.sql, /wk\.crawl_lease_token IS NOT NULL[\s\S]*wk\.crawl_lease_until IS NULL OR wk\.crawl_lease_until <= NOW\(\)/i);
+    assert.match(covSql.sql, /wk\.crawl_lease_token IS NOT NULL/i);
+    assert.doesNotMatch(covSql.sql, /crawl_lease_until\s*<=\s*NOW\(\)/i, 'Stage 8 runs post-Phase 1A so unexpired crashed-shard leases must also count as stranded');
 
     assert.deepEqual(
       [

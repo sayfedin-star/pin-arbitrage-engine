@@ -16,7 +16,10 @@ import { buildStage1DeepDnaMetaPatch } from '../../src/modules/workspaces/settin
 import { resolvePinKeywordId } from './keyword-velocity-guard.mjs';
 
 function resolveSplitLanePidgetsMetrics(detail, isDead, pidgetsPin, { prevSaves, prevRepins, deepAcceptance }) {
-  if (isDead || !detail || !pidgetsPin || typeof pidgetsPin !== 'object') {
+  if (
+    isDead || !detail || !pidgetsPin || typeof pidgetsPin !== 'object' ||
+    pidgetsPin.is_missing === true || pidgetsPin.is_transient_error === true
+  ) {
     return {
       saveCount: deepAcceptance.saveCount,
       repinCount: deepAcceptance.repinCount,

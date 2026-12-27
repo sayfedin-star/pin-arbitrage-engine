@@ -16,7 +16,8 @@ import { resolveKeywordCampaignSwitches } from './keyword-fleet-dispatch-queries
 import {
   runPhase1ASerpBatch,
   runStage1ExpansionSafe,
-  inspectAndFlushVelocitySlice
+  inspectAndFlushVelocitySlice,
+  shouldFailVelocitySliceExit
 } from './keyword-velocity-pools.mjs';
 import {
   resolvePhase1BForceFlags,
@@ -187,5 +188,12 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     appendStepSummary(md, stepSummaryPath);
   }
 
-  if ((phase1aFailedB || (!softWallClockHit && allPins.length > 0 && enrichedList.length === 0)) && !signal?.aborted) process.exitCode = 1;
+  if (shouldFailVelocitySliceExit({
+    phase1aFailed: phase1aFailedB,
+    softWallClockHit,
+    transientDeferredCount,
+    assignedPinCount: allPins.length,
+    enrichedCount: enrichedList.length,
+    aborted: Boolean(signal?.aborted)
+  })) process.exitCode = 1;
 }

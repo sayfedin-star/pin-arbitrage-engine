@@ -21,6 +21,7 @@ import { createCooldownWaitCoordinator } from '../src/modules/workspaces/cookie-
 import { globalPinterestAimdController } from '../src/core/pinterest/aimd-controller.mjs';
 import { resetAllPinterestCircuitBreakers } from '../src/lib/circuit-breaker.mjs';
 import { runGlobalKeywordSweepMode } from '../scripts/lib/keyword-velocity-mode-a.mjs';
+import { shouldFailVelocitySliceExit } from '../scripts/lib/keyword-velocity-phase1b.mjs';
 import {
   evaluateHydrationGuard,
   isSplitLaneDeepPidgetsCandidate,
@@ -411,5 +412,13 @@ describe('246.3 [P1-1] Split-Lane Deep-DNA Pins Merge Live Pidgets Saves Without
     const recDead = outGuards.find((r) => r.pin_id === '982000000004');
     assert.deepEqual([recCollapse.was_live_scraped, recCollapse.save_count, recCollapse.repin_count], [false, 500, 62]);
     assert.deepEqual([recDead.is_deleted, recDead.was_live_scraped, recDead.save_count, recDead.is_hydrated, recDead.enrichment_lane], [true, false, null, false, 'deleted']);
+  });
+
+  it('unifies Mode A/B/C shard exit-code SSOT via shouldFailVelocitySliceExit', () => {
+    assert.equal(shouldFailVelocitySliceExit({ assignedPinCount: 120, enrichedCount: 0, transientDeferredCount: 120 }), false);
+    assert.equal(shouldFailVelocitySliceExit({ assignedPinCount: 120, enrichedCount: 0, softWallClockHit: true }), false);
+    assert.equal(shouldFailVelocitySliceExit({ assignedPinCount: 120, enrichedCount: 0, transientDeferredCount: 0 }), true);
+    assert.equal(shouldFailVelocitySliceExit({ phase1aFailed: true, assignedPinCount: 0, enrichedCount: 0 }), true);
+    assert.equal(shouldFailVelocitySliceExit({ phase1aFailed: true, aborted: true }), false);
   });
 });

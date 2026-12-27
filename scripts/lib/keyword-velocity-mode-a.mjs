@@ -15,7 +15,7 @@ import { appendStepSummary } from './fleet-runner.mjs';
 import {
   fetchCampaignTrackedPinsForWorker, fetchWatchlistPinsForWorker, fetchNewbornInboxPinsForWorker,
   fetchCreatorTrackedPinsForWorker, fetchFullSweepWatchlistBoardPinsForWorker,
-  runPhase1ASerpBatch, runStage1ExpansionSafe, inspectAndFlushVelocitySlice
+  runPhase1ASerpBatch, runStage1ExpansionSafe, inspectAndFlushVelocitySlice, shouldFailVelocitySliceExit
 } from './keyword-velocity-pools.mjs';
 import { resolvePhase1BForceFlags, resolvePhase1BEmptyAnnotationRetryConfig, phase1bDuePinPredicateSql } from './keyword-velocity-hydrate.mjs';
 
@@ -317,6 +317,12 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     appendStepSummary(md, stepSummaryPath);
   }
 
-  const hardZeroEnrichment = !softWallClockHit && transientDeferredCount === 0 && myPins.length > 0 && enrichedList.length === 0;
-  if ((phase1aTotalFailureA || hardZeroEnrichment) && !signal?.aborted) process.exitCode = 1;
+  if (shouldFailVelocitySliceExit({
+    phase1aFailed: phase1aTotalFailureA,
+    softWallClockHit,
+    transientDeferredCount,
+    assignedPinCount: myPins.length,
+    enrichedCount: enrichedList.length,
+    aborted: Boolean(signal?.aborted)
+  })) process.exitCode = 1;
 }
