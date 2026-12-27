@@ -13,6 +13,9 @@ import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { parseJsonObject, roundTo } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { readLatestPreviousOvernightDigest } from '../../src/modules/overnight/overnight-state-store.mjs';
+import { collectPhase1AAuthTelemetry } from './overnight-digest-phase1a-sql.mjs';
+
+export { collectPhase1AAuthTelemetry };
 
 const VALID_STAGE_RESULTS = new Set(['success', 'failure', 'cancelled', 'skipped']);
 
@@ -76,8 +79,6 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, 
     (s1p3Ran || s1p2Ran) &&
     s1p3Result !== 'cancelled' &&
     s1p2Result !== 'cancelled' &&
-    s1p3Result !== 'failure' &&
-    s1p2Result !== 'failure' &&
     terminalPassResult === 'success' &&
     terminalNeedsResumeExplicit === false &&
     terminalEnvRemainingDue === 0
@@ -93,7 +94,7 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, 
     stage1p3_needs_resume: stage1p3NeedsResume, terminal_needs_resume: terminalNeedsResume
   };
   if (typeof sql !== 'function') {
-    base.pidgets_deferred = Math.max(base.remaining_due, toNonNegInt(env?.STAGE1_PIDGETS_DEFERRED));
+    base.pidgets_deferred = toNonNegInt(env?.STAGE1_PIDGETS_DEFERRED);
     return base;
   }
   try {
@@ -170,7 +171,7 @@ export async function collectPhase1BTelemetry(sql, { utcDate, workspaceId, env, 
       ? 0
       : base.latest_transient_deferred;
     const envExplicit = toNonNegInt(env?.STAGE1_PIDGETS_DEFERRED);
-    base.pidgets_deferred = Math.max(effectiveLatestDeferred, base.remaining_due, envExplicit);
+    base.pidgets_deferred = Math.max(effectiveLatestDeferred, envExplicit);
     base.recovered_transient_deferred = (
       base.pidgets_deferred === 0 && !base.terminal_needs_resume && base.total_transient_deferred > 0
     ) ? base.total_transient_deferred : 0;
@@ -221,92 +222,6 @@ export async function collectCookiePoolTelemetry(sql, { utcDate, workspaceId, wa
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     warnings.push(`cookie_pool_telemetry: ${redactSecrets(err?.message || String(err)).slice(0, 180)}`);
-    return base;
-  }
-}
-
-export async function collectPhase1AAuthTelemetry(sql, { utcDate, workspaceId, warnings }) {
-  const base = {
-    cookie_enabled_workspaces: 0, enabled_cookies: 0, crawled_keywords_today: 0,
-    clean_auth_keywords_today: 0, soft_blocked_today: 0, partial_today: 0,
-    missing_auth_today: 0, degraded_keywords_today: 0, degraded_ratio: 0, workspaces: []
-  };
-  if (typeof sql !== 'function') return base;
-  try {
-    const rows = await sql`
-      WITH cookie_enabled_ws AS (
-        SELECT
-          w.id AS workspace_id,
-          COUNT(wcp.id) FILTER (WHERE wcp.is_enabled = TRUE)::int AS enabled_cookies
-        FROM public.workspaces w
-        INNER JOIN public.workspace_cookie_pool wcp ON wcp.workspace_id = w.id
-        WHERE (${workspaceId}::int IS NULL OR w.id = ${workspaceId}::int)
-        GROUP BY w.id
-        HAVING COUNT(wcp.id) FILTER (WHERE wcp.is_enabled = TRUE) > 0
-      ),
-      today_kw AS (
-        SELECT
-          cew.workspace_id, cew.enabled_cookies, wk.keyword_id, wk.last_crawl_status,
-          ((wk.last_auth_crawled_at AT TIME ZONE 'UTC')::date = ${utcDate}::date) AS auth_crawled_today
-        FROM cookie_enabled_ws cew
-        LEFT JOIN public.workspace_keywords wk
-          ON wk.workspace_id = cew.workspace_id
-         AND wk.is_active = TRUE
-         AND (
-           (wk.last_crawled_at AT TIME ZONE 'UTC')::date = ${utcDate}::date
-           OR (wk.last_auth_crawled_at AT TIME ZONE 'UTC')::date = ${utcDate}::date
-           OR (wk.last_guest_crawled_at AT TIME ZONE 'UTC')::date = ${utcDate}::date
-           OR (wk.last_crawl_status IN ('soft_blocked', 'partial', 'failed') AND (wk.updated_at AT TIME ZONE 'UTC')::date = ${utcDate}::date)
-         )
-      )
-      SELECT
-        workspace_id,
-        MAX(enabled_cookies)::int AS enabled_cookies,
-        COUNT(keyword_id)::int AS crawled_keywords_today,
-        COUNT(keyword_id) FILTER (WHERE auth_crawled_today = TRUE AND last_crawl_status = 'ok')::int AS clean_auth_keywords_today,
-        COUNT(keyword_id) FILTER (WHERE last_crawl_status = 'soft_blocked')::int AS soft_blocked_today,
-        COUNT(keyword_id) FILTER (WHERE last_crawl_status = 'partial')::int AS partial_today,
-        COUNT(keyword_id) FILTER (WHERE auth_crawled_today IS NOT TRUE)::int AS missing_auth_today,
-        COUNT(keyword_id) FILTER (
-          WHERE last_crawl_status IN ('soft_blocked', 'partial', 'failed') OR auth_crawled_today IS NOT TRUE
-        )::int AS degraded_keywords_today
-      FROM today_kw
-      GROUP BY workspace_id
-      ORDER BY workspace_id ASC;
-    `;
-    for (const r of Array.isArray(rows) ? rows : []) {
-      const wid = Number(r?.workspace_id);
-      const enabledCookies = toNonNegInt(r?.enabled_cookies);
-      if (!Number.isInteger(wid) || wid <= 0 || enabledCookies <= 0) continue;
-      const crawled = toNonNegInt(r?.crawled_keywords_today);
-      const cleanAuth = Math.min(crawled, toNonNegInt(r?.clean_auth_keywords_today));
-      const softBlocked = Math.min(crawled, toNonNegInt(r?.soft_blocked_today));
-      const partial = Math.min(crawled, toNonNegInt(r?.partial_today));
-      const missingAuth = Math.min(crawled, toNonNegInt(r?.missing_auth_today));
-      const rawDegraded = r?.degraded_keywords_today !== undefined && r?.degraded_keywords_today !== null
-        ? toNonNegInt(r.degraded_keywords_today)
-        : Math.max(crawled - cleanAuth, softBlocked, partial, missingAuth);
-      const degraded = Math.min(crawled, Math.max(rawDegraded, softBlocked, partial, missingAuth));
-      const ratio = crawled > 0 ? roundTo(degraded / crawled, 4) : 0;
-      base.cookie_enabled_workspaces += 1;
-      base.enabled_cookies += enabledCookies;
-      base.crawled_keywords_today += crawled;
-      base.clean_auth_keywords_today += cleanAuth;
-      base.soft_blocked_today += softBlocked;
-      base.partial_today += partial;
-      base.missing_auth_today += missingAuth;
-      base.degraded_keywords_today += degraded;
-      base.workspaces.push({
-        workspace_id: wid, enabled_cookies: enabledCookies, crawled_keywords_today: crawled,
-        clean_auth_keywords_today: cleanAuth, soft_blocked_today: softBlocked, partial_today: partial,
-        missing_auth_today: missingAuth, degraded_keywords_today: degraded, degraded_ratio: ratio
-      });
-    }
-    base.degraded_ratio = base.crawled_keywords_today > 0 ? roundTo(base.degraded_keywords_today / base.crawled_keywords_today, 4) : 0;
-    return base;
-  } catch (err) {
-    if (isFatalPgSqlError(err)) throw err;
-    warnings.push(`phase1a_auth_telemetry: ${redactSecrets(err?.message || String(err)).slice(0, 180)}`);
     return base;
   }
 }

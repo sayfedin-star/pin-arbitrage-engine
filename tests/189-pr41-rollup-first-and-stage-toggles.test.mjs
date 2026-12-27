@@ -343,7 +343,7 @@ describe('189.3 Pillar 5 — Stage 0 Preflight 4 Boolean Outputs & Stage 8 Disab
       });
       const kv1 = parseKvLines(await readTempFileText(o1));
       assert.deepEqual([r1.should_run, kv1.run_stage2_creator_sync, kv1.run_stage3_taxonomy, kv1.run_stage4_creator_metrics, kv1.run_stage5_domain_intel], [true, 'false', 'false', 'true', 'false']);
-      assert.match(await readTempFileText(s1), /Overnight Stages.*S2:OFF \| S3:OFF \| S4:ON \| S5:OFF/);
+      assert.match(await readTempFileText(s1), /Overnight Stages.*S2:OFF · S3:OFF · S4:ON · S5:OFF/);
 
       // Duplicate backup run (should_run=false) MUST STILL emit all 4 boolean outputs!
       const r2 = await runOvernightPreflight({
@@ -354,7 +354,7 @@ describe('189.3 Pillar 5 — Stage 0 Preflight 4 Boolean Outputs & Stage 8 Disab
       });
       const kv2 = parseKvLines(await readTempFileText(o2));
       assert.deepEqual([r2.should_run, kv2.should_run, kv2.run_stage2_creator_sync, kv2.run_stage3_taxonomy, kv2.run_stage4_creator_metrics, kv2.run_stage5_domain_intel], [false, 'false', 'false', 'false', 'true', 'false']);
-      assert.match(await readTempFileText(s2), /Overnight Stages.*S2:OFF \| S3:OFF \| S4:ON \| S5:OFF/);
+      assert.match(await readTempFileText(s2), /Overnight Stages.*S2:OFF · S3:OFF · S4:ON · S5:OFF/);
     });
 
     // Stage 8 Digest: disabled Stages 2, 3, 3 Pass 2, 4, 5 render disabled badge with 0 false anomalies

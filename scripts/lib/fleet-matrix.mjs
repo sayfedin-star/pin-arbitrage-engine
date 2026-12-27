@@ -247,12 +247,17 @@ export function appendStepSummary(markdown, stepSummaryPath = process.env.GITHUB
   }
 }
 
+function sanitizeMarkdownTableCell(val) {
+  return String(val ?? '').replace(/[\r\n]+/g, ' ').replace(/(?<!\\)\|/g, '\\|');
+}
+
 export function renderMarkdownTable(headers, rows, alignments = []) {
+  const safeHeaders = (Array.isArray(headers) ? headers : []).map(sanitizeMarkdownTableCell);
   const alignToken = (a) => (a === 'center' ? ':---:' : (a === 'right' ? '---:' : ':---'));
   const lines = [
-    `| ${headers.join(' | ')} |`,
-    `| ${headers.map((_, i) => alignToken(alignments[i])).join(' | ')} |`,
-    ...rows.map((cells) => `| ${cells.join(' | ')} |`)
+    `| ${safeHeaders.join(' | ')} |`,
+    `| ${safeHeaders.map((_, i) => alignToken(alignments[i])).join(' | ')} |`,
+    ...(Array.isArray(rows) ? rows : []).map((cells) => `| ${(Array.isArray(cells) ? cells : []).map(sanitizeMarkdownTableCell).join(' | ')} |`)
   ];
   return `${lines.join('\n')}\n`;
 }
