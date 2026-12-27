@@ -6,6 +6,7 @@
  */
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { enforceArrayWireBudget, WIRE_BUDGET_BYTES } from '../../lib/wire-budget.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
@@ -72,6 +73,7 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
     LIMIT 12;
   `;
 
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
   const notDismissedFolderSql = fid !== null
     ? buildNewbornNotDismissedPinSql(sql, { workspaceId: wid, folderId: fid, wnpAlias: 'wnp' })
     : sql`TRUE`;
@@ -109,7 +111,8 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
       ) AS active_daily_anchors_count
     FROM workspace_newborn_pins wnp
     JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-    WHERE wnp.workspace_id = ${wid} ${folderCondWnpSql};
+    WHERE wnp.workspace_id = ${wid}
+      AND ${liveUmpSql} ${folderCondWnpSql};
   `;
 
   const nextSchedulePromise = sql`
@@ -129,6 +132,7 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
         FROM workspace_newborn_pins wnp
         JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
         WHERE wnp.workspace_id = ${wid}
+          AND ${liveUmpSql}
           AND (${fid}::int IS NULL OR wnp.folder_id = ${fid})
           AND ${notDismissedFolderSql}
           AND wnp.stage IN ('discovered', 'watchlist', 'promoted')

@@ -24,6 +24,7 @@ import { listFolderSelectors } from '../../../src/modules/keywords/folders-read.
 import { refreshFolderSummaryStats } from '../../../src/modules/keywords/folder-summary-stats.mjs';
 import { calculateFolderCrossover } from '../../../src/modules/keywords/folders-crossover.mjs';
 import { removeCampaignTrackedPin, bulkDismissCampaignTrackedPins } from '../../../src/modules/keywords/campaign-tracking-service.mjs';
+import { listNewbornCandidates, getNewbornOverview } from '../../../src/modules/newborn/queries.mjs';
 import { listCampaignPinGraphSeeds } from '../../../src/modules/workspaces/pin-graph-seeds-service.mjs';
 import { querySinglePassBreakoutRadar } from '../../../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { getGlobal24hPulseService } from '../../../src/modules/pulse/service.mjs';
@@ -432,6 +433,32 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     assert.deepEqual([folderAfter.newborn_inbox_count, folderAfter.unique_pins_count, folderAfter.pin_graph_seeds_count, seedsAfter.length],
       [0, overviewAfter.summary.total_unique_pins, 3, 3],
       'Folder summary & pin graph seeds must exclude folder-scoped campaign_dismissed_pins after dismiss and match /crossover 1:1');
+
+    // PR-07b parity: shared-keyword cross-folder SERP pin owned by fSib + archived_404 tombstone in fMain must NOT inflate header/overview counts
+    const pDeadNb = '997300000000000099';
+    await tx`
+      INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, is_repin, save_count, repin_count, is_hydrated, pin_status, deleted_at, first_discovered_at, last_scraped_at)
+      VALUES (${pDeadNb}, 'Dead Tombstone Newborn', 'dead.example', FALSE, 40, 5, TRUE, 'archived_404', NOW(), NOW() - INTERVAL '5 days', NOW());
+    `;
+    await tx`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) VALUES (${fSib.id}, ${ws.id}, ${kw.id}, TRUE);`;
+    await tx`
+      INSERT INTO public.workspace_newborn_pins (workspace_id, pin_id, folder_id, stage, metadata, first_seen_at)
+      VALUES
+        (${ws.id}, ${pActive1}, ${fSib.id}, 'discovered', '{}'::jsonb, NOW() - INTERVAL '2 days'),
+        (${ws.id}, ${pDeadNb}, ${fMain.id}, 'discovered', '{}'::jsonb, NOW() - INTERVAL '2 days');
+    `;
+    await refreshFolderSummaryStats(tx, ws.id, [fMain.id, fSib.id]);
+    const fMainP = await getFolder(tx, fMain.id, { workspaceId: ws.id, bypassCache: true });
+    const fSibP = await getFolder(tx, fSib.id, { workspaceId: ws.id, bypassCache: true });
+    const candMain = await listNewbornCandidates(tx, { workspace_id: ws.id, folder_id: fMain.id, stage: 'discovered' });
+    const candSib = await listNewbornCandidates(tx, { workspace_id: ws.id, folder_id: fSib.id, stage: 'discovered' });
+    const ovMain = await getNewbornOverview(tx, {}, { workspaceId: ws.id, folderId: fMain.id, includeHighlights: true, includeCookieEnc: false });
+    const ovSib = await getNewbornOverview(tx, {}, { workspaceId: ws.id, folderId: fSib.id, includeHighlights: true, includeCookieEnc: false });
+    assert.deepEqual(
+      [fMainP.newborn_inbox_count, candMain.total, ovMain.counts.discovered_count, fSibP.newborn_inbox_count, candSib.total, ovSib.counts.discovered_count],
+      [0, 0, 0, 1, 1, 1],
+      'newborn_inbox_count must match /api/newborn/candidates & /api/newborn/overview 1:1 across overlapping folders and 404 tombstones'
+    );
     invalidateWorkspaceCaches(ws.id);
   });
 }

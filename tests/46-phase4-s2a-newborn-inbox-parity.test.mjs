@@ -20,6 +20,7 @@ import { upsertStagedCandidatesBatch } from '../src/modules/newborn/harvester-db
 import { listKeywordNewbornPins } from '../src/modules/newborn/keyword-newborn-service.mjs';
 import { buildFolderNewbornOwnershipSql } from '../src/modules/newborn/provenance-sql-helpers.mjs';
 import { promoteNewbornCandidates } from '../src/modules/newborn/promotions.mjs';
+import { getNewbornOverview } from '../src/modules/newborn/queries.mjs';
 import { removeCampaignTrackedPin } from '../src/modules/keywords/campaign-tracking-service.mjs';
 import {
   queryFoldersListWithCounts,
@@ -369,7 +370,8 @@ describe('46. Phase 4 S2A — Campaign Header Counts, Discovery-Only Domains & f
 
     for (const call of fSql.calls) {
       assert.match(call.sql, /COUNT\(\*\)\s+FILTER\s*\(WHERE is_newborn_inbox\)::int AS newborn_inbox_count/i);
-      assert.match(call.sql, /wnp_inb\.stage = 'discovered'[\s\S]*campaign_dismissed_pins/i);
+      assert.match(call.sql, /\(wnp_inb\.pin_id IS NOT NULL AND \(ump\.pin_status = 'live'\)\)\s+AS is_newborn_inbox/i);
+      assert.match(call.sql, /wnp_inb\.folder_id = dfp\.folder_id[\s\S]*wnp_inb\.stage = 'discovered'[\s\S]*campaign_dismissed_pins/i);
       assert.match(call.sql, /promoted_counts AS \([\s\S]*COUNT\(DISTINCT[\s\S]*?\)::int AS promoted_ads_count/i);
       assert.doesNotMatch(call.sql, /\binbox_counts\s+AS\s*\(|\bdead_owned_creator_handles\b/i, 'standalone inbox_counts & dead_owned_creator_handles CTEs must be purged');
       assert.match(call.sql, /LEFT JOIN promoted_counts pc_ads ON pc_ads\.folder_id = f\.id/i);
@@ -450,5 +452,18 @@ describe('46. Phase 4 S2A — Campaign Header Counts, Discovery-Only Domains & f
     const linkedKwCall = sql.calls.find((c) => /INSERT INTO tracked_keywords/i.test(c.sql));
     assert.ok(linkedKwCall && JSON.stringify(linkedKwCall.values).includes('easy lunch ideas'));
     assert.equal(JSON.stringify(linkedKwCall.values).includes('for work'), false, 'Campaign promotion must link root_seed_query rather than pivot');
+
+    const ovSql = createMockSql((q) => {
+      if (/FROM workspaces w/i.test(q)) return WORKSPACES;
+      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, default_newborn_cadence_days: 10 }];
+      if (/FROM workspace_cookie_pool/i.test(q)) return [];
+      if (/AS total_candidates/i.test(q)) return [{ total_candidates: 2, discovered_count: 2 }];
+      return [];
+    });
+    await getNewbornOverview(ovSql, {}, { workspaceId: 2, folderId: 13, includeHighlights: true, skipOwnershipCheck: true, includeCookieEnc: false });
+    const statsCall = ovSql.calls.find((c) => /AS total_candidates/i.test(c.sql));
+    const topCall = ovSql.calls.find((c) => /COALESCE\(wnp\.discovery_board_name/i.test(c.sql));
+    assert.match(statsCall?.sql || '', /ump\.pin_status = 'live'/i, 'getNewbornOverview stats must enforce live pin_status');
+    assert.match(topCall?.sql || '', /ump\.pin_status = 'live'/i, 'getNewbornOverview highlights must enforce live pin_status');
   });
 });
