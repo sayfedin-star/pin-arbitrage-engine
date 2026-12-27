@@ -34,12 +34,6 @@ const CREATORS_CSV_HEADERS = Object.freeze([
 export const CREATORS_CSV_CHUNK_SIZE = 200;
 export const CREATORS_CSV_MAX_ROWS = 10_000;
 
-export {
-  normalizeCreatorFilter,
-  normalizeCreatorSurfaceFilter,
-  normalizeCreatorRoleFilter
-};
-
 export function buildAliveCreatorPredSql(sql, alias = 'cp') {
   const p = alias ? `${alias}.` : '';
   return makeRawFrag(sql, `(

@@ -28,7 +28,7 @@ import {
   applyMigration
 } from '../scripts/migrate.mjs';
 import { CANONICAL_V6_MIGRATIONS } from '../scripts/lib/migrate-cleanup.mjs';
-import { verifyMigrationsDirectoryParity } from '../scripts/check-module-dag.mjs';
+import { verifyMigrationsDirectoryParity } from '../scripts/lib/dag-migration-parity.mjs';
 import { EXPECTED_CANONICAL_MIGRATIONS, loadMigrationBytes } from './helpers/mock-harness.mjs';
 
 const MIG013_FILENAME = '013_pg16_storage_toast_and_hot_indexes.sql';

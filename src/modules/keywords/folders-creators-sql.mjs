@@ -6,11 +6,7 @@
  * `is_origin_creator`, `is_saved_by_pinner`, and `is_domain_owner` attribution flags.
  */
 
-import {
-  normalizeCreatorFilter,
-  normalizeCreatorRoleFilter,
-  normalizeCreatorSurfaceFilter
-} from '../../lib/validators.mjs';
+import { normalizeCreatorSurfaceFilter } from '../../lib/validators.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { buildCampaignPinMembershipUnionSql } from '../workspaces/campaign-scope-sql.mjs';
 import {
@@ -19,12 +15,6 @@ import {
 } from '../workspaces/workspace-velocity-sql.mjs';
 import { buildValidCreatorHandleWhereSql } from '../workspaces/creator-metrics-due-sql.mjs';
 import { buildPinCreatorHandlesLateralSql } from '../workspaces/campaign-creators-surface-sql.mjs';
-
-export {
-  normalizeCreatorSurfaceFilter,
-  normalizeCreatorRoleFilter,
-  normalizeCreatorFilter
-};
 
 export function buildFolderPinVelocityAndAggCtesSql(sql, fid, wid, {
   filterValidHandles = false,

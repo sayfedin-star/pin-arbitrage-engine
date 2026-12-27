@@ -15,8 +15,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import * as acorn from 'acorn';
-
-import { verifyAcyclicModuleDag, verifyMigrationsDirectoryParity } from '../scripts/check-module-dag.mjs';
+import { verifyAcyclicModuleDag } from '../scripts/check-module-dag.mjs';
+import { verifyMigrationsDirectoryParity } from '../scripts/lib/dag-migration-parity.mjs';
 import { inspectRuntimeRawJsonbHygiene, inspectTestFileAstHygiene, inspectRuntimeDomXssHygiene } from '../scripts/lib/dag-ast-hygiene.mjs';
 import { inspectPulseFileSqlHygiene } from '../scripts/lib/dag-pulse-sql-hygiene.mjs';
 import { inspectRepositoryFileHygiene } from '../scripts/lib/dag-file-hygiene.mjs';

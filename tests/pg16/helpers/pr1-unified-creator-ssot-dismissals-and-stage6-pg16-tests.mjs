@@ -23,7 +23,7 @@ import assert from 'node:assert/strict';
 import { jsonbParam } from '../../../src/db/client.mjs';
 import { CANONICAL_V6_MIGRATIONS } from '../../../scripts/lib/migrate-cleanup.mjs';
 import { runMigrations } from '../../../scripts/migrate.mjs';
-import { verifyMigrationsDirectoryParity } from '../../../scripts/check-module-dag.mjs';
+import { verifyMigrationsDirectoryParity } from '../../../scripts/lib/dag-migration-parity.mjs';
 import { invalidateWorkspaceCaches } from '../../../src/lib/cache-registry.mjs';
 import { refreshFolderSummaryStats } from '../../../src/modules/keywords/folder-summary-stats.mjs';
 import { getFolder } from '../../../src/modules/keywords/folders-read.mjs';

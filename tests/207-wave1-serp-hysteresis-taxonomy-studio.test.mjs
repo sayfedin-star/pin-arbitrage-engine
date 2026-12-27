@@ -23,7 +23,7 @@ import {
   applyMigration
 } from '../scripts/migrate.mjs';
 import { CANONICAL_V6_MIGRATIONS } from '../scripts/lib/migrate-cleanup.mjs';
-import { verifyMigrationsDirectoryParity } from '../scripts/check-module-dag.mjs';
+import { verifyMigrationsDirectoryParity } from '../scripts/lib/dag-migration-parity.mjs';
 import * as serpCrawlerDual from '../src/modules/keywords/serp-crawler-dual.mjs';
 import { fetchSerpSearchPages } from '../src/modules/keywords/serp-crawler-fetch.mjs';
 import { buildPreparedSerpPins } from '../src/modules/keywords/serp-crawler-enrich.mjs';

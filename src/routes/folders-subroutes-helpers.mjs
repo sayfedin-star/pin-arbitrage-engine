@@ -13,7 +13,7 @@ import {
   normalizeCreatorFilter,
   normalizeCreatorRoleFilter,
   normalizeCreatorSurfaceFilter
-} from '../modules/keywords/folders-creators-sql.mjs';
+} from '../lib/validators.mjs';
 import { assertCompetitorInWorkspace, sanitizeStoredCeilingDelta } from '../modules/creators/competitors-crud.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
 import {

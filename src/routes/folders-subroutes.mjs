@@ -20,7 +20,7 @@ import {
   pruneFolderPins,
   toggleFolderCreatorTracking
 } from '../modules/keywords/folders-crud.mjs';
-import { normalizeCreatorFilter } from '../modules/keywords/folders-creators-sql.mjs';
+import { normalizeCreatorFilter } from '../lib/validators.mjs';
 import { computeFolderCreatorsTotalsFromRows } from '../modules/keywords/folders-creators-format.mjs';
 import { buildCreatorsCsvFilename } from '../modules/creators/competitors-crud-helpers.mjs';
 import {
