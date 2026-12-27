@@ -24,8 +24,16 @@ export function getKeywordsClientSerpMembers() {
           try {
             window.history.pushState({}, '', this.activeFolderId ? ('/campaigns/' + encodeURIComponent(this.activeFolderId) + '/keywords') : '/keywords');
           } catch (_) {}
+          if (!this._keywordsLoaded && !this.isKeywordsLoading) this.fetchKeywords(false);
         },
         switchToSerpStudio(kw) { if (!kw) return; this.viewModeLevel = 'serp_studio'; this.selectKeyword(kw, true); },
+        toggleKeywordSwitcher() {
+          this.isKeywordSwitcherOpen = !this.isKeywordSwitcherOpen;
+          if (this.isKeywordSwitcherOpen) {
+            if (!this._keywordsLoaded && !this.isKeywordsLoading) this.fetchKeywords(false);
+            if (typeof this.$nextTick === 'function') this.$nextTick(() => this.$refs?.kwSwitchInput?.focus?.());
+          }
+        },
         navigateToKeyword(kw) {
           if (!kw) return;
           this.isKeywordSwitcherOpen = false;

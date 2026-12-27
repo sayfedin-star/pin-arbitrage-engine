@@ -166,7 +166,8 @@ export async function runCoreShellAndPaletteVmTests() {
   assert.ok(img.src.startsWith('data:image/svg+xml'));
 
   const safeRes = await shellWin.safeApiFetch('/api/test');
-  assert.deepEqual(await safeRes.clone().json(), { ok: true, value: 42 });
+  assert.equal(safeRes.clone, undefined, 'Dead safeApiFetch wrapper clone() must be removed');
+  assert.deepEqual(await safeRes.json(), { ok: true, value: 42 });
   assert.equal(recordedFetchCalls.at(-1).headers['x-csrf-token'], undefined);
 
   for (const mutMethod of ['POST', 'PATCH', 'DELETE']) {

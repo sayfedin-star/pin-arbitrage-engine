@@ -195,6 +195,15 @@ export function renderCreatorAttributionCard({
   </div>`;
 }
 
+const LINE_CLAMP_CLASSES = Object.freeze({
+  1: 'line-clamp-1',
+  2: 'line-clamp-2',
+  3: 'line-clamp-3',
+  4: 'line-clamp-4',
+  5: 'line-clamp-5',
+  6: 'line-clamp-6'
+});
+
 /**
  * Reusable expandable text clamp (`See more` / `See less`) using Tailwind `line-clamp-*`.
  */
@@ -208,10 +217,11 @@ export function renderExpandableTextClamp({
   buttonClass = 'mt-1 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white underline cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400'
 } = {}) {
   const safeLines = Math.max(1, Math.min(6, Math.round(Number(lines) || 3)));
+  const clampClass = LINE_CLAMP_CLASSES[safeLines] || 'line-clamp-3';
   const safeThreshold = Math.max(20, Math.round(Number(threshold) || 180));
   const toggleShow = showToggleExpr || `String(${textExpr} || '').length > ${safeThreshold}`;
   return `<div x-data="{ ${stateVar}: false }">
-    <p class="${className}" :class="${stateVar} ? '' : 'line-clamp-${safeLines}'" x-text="${textExpr}"></p>
+    <p class="${className}" :class="${stateVar} ? '' : '${clampClass}'" x-text="${textExpr}"></p>
     <button type="button" x-show="${toggleShow}" x-cloak @click="${stateVar} = !${stateVar}" :aria-expanded="${stateVar} ? 'true' : 'false'" class="${buttonClass}" x-text="${stateVar} ? 'See less' : 'See more'"></button>
   </div>`;
 }

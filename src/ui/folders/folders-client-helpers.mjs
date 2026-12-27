@@ -246,7 +246,6 @@ export function getFoldersClientHelperMembers() {
 
         campTaxVelCls(v) { return (v !== null && v !== undefined && v !== '' && Number(v) > 0) ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'; },
         campTaxPillCls(active) { return active ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 font-semibold' : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'; },
-        radioBtnCls(active) { return active ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'; },
         windowDeltaCls(val, allowAll = true) { if (val === null || val === undefined) return 'text-slate-500 dark:text-slate-400'; return ((!allowAll || this.selectedTimeWindow !== 'all') && Number(val) > 0) ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'; },
         _emitCampaignPinMutationCounts(source = 'mutation') {
           const fid = this.activeFolder?.id || this.activeFolderId || '';
@@ -264,7 +263,6 @@ export function getFoldersClientHelperMembers() {
         creatorHref(handleOrObj, opts) { const fid = this.activeFolder?.id || this.activeFolderId || ''; return window.PAE.nav.creatorHref(handleOrObj, { folder_id: fid || undefined, ...(opts && typeof opts === 'object' ? opts : {}) }); },
         domainHref(domainOrObj, opts) { const fid = this.activeFolder?.id || this.activeFolderId || ''; return window.PAE.nav.domainHref(domainOrObj, { folder_id: fid || undefined, campaignScoped: Boolean(fid), ...(opts && typeof opts === 'object' ? opts : {}) }); },
         keywordHref(kwOrObj, opts) { const fid = this.activeFolder?.id || this.activeFolderId || ''; return window.PAE.nav.keywordHref(kwOrObj, { folder_id: fid || undefined, ...(opts && typeof opts === 'object' ? opts : {}) }); },
-        vaLabel(va) { return (typeof va === 'object' && va !== null) ? String(va.name || va.tag || va.label || va.term || '') : String(va || ''); },
 
         scopePinCount(key) {
           if (!this.crossoverData) {

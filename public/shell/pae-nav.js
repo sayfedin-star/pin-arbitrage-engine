@@ -206,8 +206,7 @@
     if (typeof pae.keywordHref === 'function') {
       return pae.keywordHref(slugOrTerm, params);
     }
-    var raw = (slugOrTerm && typeof slugOrTerm === 'object') ? (slugOrTerm.canonical_keyword || slugOrTerm.slug || slugOrTerm.keyword || '') : slugOrTerm;
-    var clean = String(raw == null ? '' : raw).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    var clean = typeof pae.toCanonicalKeywordSlug === 'function' ? pae.toCanonicalKeywordSlug(slugOrTerm) : '';
     return appendQuery(clean ? ('/keywords/' + encodeURIComponent(clean)) : '/keywords', params);
   }
 

@@ -78,13 +78,6 @@
     }
     if (win.PAE && typeof win.PAE.invalidateBootstrap === 'function') { try { win.PAE.invalidateBootstrap(); } catch (_) {} }
     if (win.PAE && typeof win.PAE.clearPrefetchState === 'function') { try { win.PAE.clearPrefetchState(); } catch (_) {} }
-    if (typeof win.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-      try {
-        win.dispatchEvent(new CustomEvent('pae:workspace-switched', {
-          detail: { workspace_id: Number(win.__PAE_ACTIVE_WORKSPACE_ID__ || 0), workspaceEpoch: workspaceEpoch }
-        }));
-      } catch (_) {}
-    }
     return workspaceEpoch;
   }
 
@@ -318,8 +311,7 @@
       headers: rawRes.headers, url: rawRes.url, redirected: rawRes.redirected,
       type: rawRes.type, data: parsedData, raw: rawRes,
       json: async function() { return parsedData; },
-      text: async function() { return rawText || (typeof parsedData === 'string' ? parsedData : JSON.stringify(parsedData)); },
-      clone: function() { return Object.assign({}, wrapper); }
+      text: async function() { return rawText || (typeof parsedData === 'string' ? parsedData : JSON.stringify(parsedData)); }
     };
     return wrapper;
   }

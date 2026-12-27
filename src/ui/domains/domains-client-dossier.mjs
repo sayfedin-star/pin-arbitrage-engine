@@ -344,15 +344,6 @@ export function getDomainsClientDossierMembers() {
           return this.keywordHref(slugOrTerm);
         },
 
-        getCreatorHref(username, contextObj = null, mode = 'pin') {
-          const clean = this.cleanHandle(username);
-          if (!clean) return '/creators';
-          if (typeof this.getCreatorNavHref === 'function') {
-            return this.getCreatorNavHref(clean, contextObj, mode);
-          }
-          return this.creatorProfileHref(clean);
-        },
-
         getPinInspectUrl(pinId) {
           const dom = encodeURIComponent(this.dossierDomain || '');
           const fid = this.scopedFolderId ? String(this.scopedFolderId) : '';

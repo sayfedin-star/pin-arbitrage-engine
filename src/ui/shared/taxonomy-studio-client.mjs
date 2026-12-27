@@ -354,7 +354,6 @@ ${getTaxonomyStudioInspectorClientMembers()},
         },
 
         fetchCampaignTaxonomy(options = {}) { return this.taxStudioLoad(this.taxStudioSurface || 'all', { refresh: Boolean(options?.refresh) }); },
-        fetchKeywordTaxonomy(surface = 'all', options = {}) { return this.taxStudioLoad(surface, options); },
         _resetTaxStudioState() {
           if (this._taxStudioAbort) { try { this._taxStudioAbort.abort(); } catch (_) {} this._taxStudioAbort = null; }
           ++this._taxStudioReqSeq;

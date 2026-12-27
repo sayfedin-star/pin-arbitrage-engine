@@ -266,7 +266,8 @@ describe('55.3 — Pillar 3: Unified Taxonomy Studio, Full-Phrase Modifiers, 0-O
     });
     const kvm = kwRig.appInstance;
     kvm.selectedKeyword = { id: 55, keyword: 'sheet pan', slug: 'sheet-pan' };
-    await kvm.fetchKeywordTaxonomy('all');
+    assert.equal(kvm.fetchKeywordTaxonomy, undefined, 'Dead fetchKeywordTaxonomy wrapper must be removed');
+    await kvm.taxStudioLoad('all');
     await kvm.taxStudioTrackTerm(kvm.taxStudioTopInterests[0].track_term);
     assert.deepEqual(kwPosts[0].keywords, ['sheet pan chicken dinner']);
     kvm.taxStudioInspectTerm(kvm.taxStudioTopInterests[0]);

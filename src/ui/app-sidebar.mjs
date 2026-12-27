@@ -11,6 +11,7 @@ import { renderClientJsScriptTag } from './client-assets.mjs';
 import { renderCommandPaletteModalHtml } from './app-sidebar-palette-modal.mjs';
 import { compactHtmlFragment } from './shared-head.mjs';
 import { renderIcon, renderDynamicIcon } from './shared/pae-icon.mjs';
+import { requestContextStorage } from '../http/security-and-response.mjs';
 
 function renderWorkspaceSwitcherHtml() {
   return `
@@ -256,6 +257,22 @@ export function renderAppSidebar({
           <kbd x-show="isMobileMenuOpen || !isSidebarCollapsed" class="pae-badge rounded px-1.5 py-0.5 text-[10px] font-mono">Cmd+K</kbd>
         </button>`;
 
+  const hasSessionCsrf = Boolean(String(requestContextStorage.getStore()?.csrfToken || '').trim());
+
+  const renderLogoutButton = () => `
+        <button
+          type="button"
+          @click="isMobileMenuOpen = false; window.PAE && typeof window.PAE.logout === 'function' && window.PAE.logout()"
+          class="pae-btn w-full justify-start px-3 py-2 active:scale-95"
+          :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!w-10 !h-10 !p-0 !justify-center mx-auto' : ''"
+          title="Sign Out"
+          aria-label="Sign Out">
+          <span class="flex items-center truncate space-x-2" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!space-x-0 justify-center' : ''">
+            ${renderIcon('log-out', 'w-3.5 h-3.5 shrink-0 text-slate-400 dark:text-slate-500')}
+            <span x-show="isMobileMenuOpen || !isSidebarCollapsed" class="truncate text-[11px]">Sign Out</span>
+          </span>
+        </button>`;
+
   const mobBtnCls = 'pae-icon-btn h-9 w-9';
 
   const html = `
@@ -343,6 +360,7 @@ export function renderAppSidebar({
 
     <div class="p-4 space-y-3 border-t pae-border bg-slate-50/70 dark:bg-slate-950/60 transition-all duration-300" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!p-3 !space-y-2' : 'p-4 space-y-3'">
       ${renderFooterShortcut()}
+      ${hasSessionCsrf ? renderLogoutButton() : ''}
       ${!showTopbar ? `
       <div :class="(isSidebarCollapsed && !isMobileMenuOpen) ? 'flex flex-col space-y-2 items-center' : 'flex items-center justify-between pt-1'">
         <button type="button" @click="toggleTheme()" class="pae-btn active:scale-95 shadow-xs" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? 'w-10 h-10 p-0' : 'flex-1 mr-2 space-x-2 py-2 px-3'" title="Switch Theme" aria-label="Toggle theme">

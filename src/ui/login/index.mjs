@@ -43,7 +43,7 @@ ${renderSharedDocumentHead({
               <h1 class="text-lg font-bold tracking-tight pae-text leading-tight">Pin Arbitrage Engine</h1>
             </div>
           </div>
-          <span class="pae-badge rounded-lg px-2.5 py-1 pae-num">V5</span>
+          <span class="pae-badge rounded-lg px-2.5 py-1 pae-num">V6</span>
         </div>
 
         <form id="pae-login-form" class="p-6 space-y-4" novalidate>

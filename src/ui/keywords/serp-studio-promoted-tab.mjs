@@ -64,7 +64,7 @@ export function renderSerpStudioPromotedTab() {
           <div class="py-12 text-center space-y-2 rounded-xl kw-w">
             ${renderIcon('megaphone', 'w-6 h-6 kw-m mx-auto')}
             <p class="text-xs font-semibold kw-t">No promoted ads captured for this keyword yet.</p>
-            <p class="text-[11px] kw-m">Paid Page-1 creatives are archived automatically during Auth and Guest SERP crawls.</p>
+            <p class="text-[11px] kw-m">Opt-in capture is off by default. Enable <a href="/settings" class="kw-i underline">Capture Promoted Ads</a> in Settings.</p>
           </div>
         </template>
 
