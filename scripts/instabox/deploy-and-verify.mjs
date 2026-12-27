@@ -274,6 +274,7 @@ export async function verifyInstaBoxLiveReadOnly(opts = {}) {
     "  'unencrypted_cookies', (SELECT COUNT(*)::int FROM workspace_cookie_pool WHERE cookie_enc IS NOT NULL AND BTRIM(cookie_enc) <> '' AND cookie_enc NOT LIKE 'enc:v1:%'),",
     "  'anchors_dropped', (to_regclass('public.newborn_daily_anchors') IS NULL),",
     "  'rule_profiles_dropped', (to_regclass('public.newborn_rule_profiles') IS NULL),",
+    "  'cam_dropped', (to_regclass('public.cluster_arbitrage_metrics') IS NULL),",
     "  'newborn_cluster_keywords_present', (to_regclass('public.newborn_cluster_keywords') IS NOT NULL)",
     ');',
     'ROLLBACK;',

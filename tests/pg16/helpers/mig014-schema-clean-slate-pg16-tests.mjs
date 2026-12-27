@@ -88,9 +88,15 @@ async function provePre014BackfillAndRunTypeNormalization(sql) {
     { key: 'valid7', payload: { taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }, expDays: 7, expRel: true },
     { key: 'valid14', payload: { taxonomy_refresh_days: 14, taxonomy_scope_include_related: false }, expDays: 14, expRel: false },
     { key: 'valid30', payload: { taxonomy_refresh_days: 30, taxonomy_scope_include_related: true }, expDays: 30, expRel: true },
+    { key: 'strValid7', payload: { taxonomy_refresh_days: '7', taxonomy_scope_include_related: false }, expDays: 7, expRel: false },
+    { key: 'strBoolTrue', payload: { taxonomy_refresh_days: 14, taxonomy_scope_include_related: 'true' }, expDays: 14, expRel: true },
     { key: 'corruptStr', payload: { taxonomy_refresh_days: 'abc', taxonomy_scope_include_related: 'false' }, expDays: 7, expRel: true },
     { key: 'outOfEnum', payload: { taxonomy_refresh_days: 5, taxonomy_scope_include_related: 0 }, expDays: 7, expRel: true },
-    { key: 'nonObj', payload: ['not-an-object'], expDays: 7, expRel: true }
+    { key: 'huge9999', payload: { taxonomy_refresh_days: 9999, taxonomy_scope_include_related: false }, expDays: 7, expRel: false },
+    { key: 'jsonNullProps', payload: { taxonomy_refresh_days: null, taxonomy_scope_include_related: null }, expDays: 7, expRel: true },
+    { key: 'emptyObj', payload: {}, expDays: 7, expRel: true },
+    { key: 'nonObj', payload: ['not-an-object'], expDays: 7, expRel: true },
+    { key: 'sqlNullJsonb', payload: null, expDays: 7, expRel: true }
   ];
   const wsIds = [];
   const wsByKey = new Map();
@@ -102,8 +108,8 @@ async function provePre014BackfillAndRunTypeNormalization(sql) {
       wsByKey.set(c.key, wid);
     }
 
-    // Temporarily simulate pre-014 state: re-add extraction_targets JSONB and relax chk_nr_run_type
-    await sql`ALTER TABLE public.workspace_settings ADD COLUMN IF NOT EXISTS extraction_targets JSONB NOT NULL DEFAULT '{}'::jsonb;`;
+    // Temporarily simulate pre-014 state: re-add nullable extraction_targets JSONB and relax chk_nr_run_type
+    await sql`ALTER TABLE public.workspace_settings ADD COLUMN IF NOT EXISTS extraction_targets JSONB DEFAULT '{}'::jsonb;`;
     await sql`
       UPDATE public.workspace_settings
       SET extraction_targets = jsonb_build_object(
@@ -111,16 +117,28 @@ async function provePre014BackfillAndRunTypeNormalization(sql) {
         'taxonomy_scope_include_related', taxonomy_scope_include_related
       );
     `;
-    // Pre-seed fallback rows to non-default (30, false) so proof confirms 014 CASE fallback overwrites them to (7, true)
+    // Pre-seed each test workspace to the opposite values so proof confirms 014 actively overwrote both columns
     for (const c of cases) {
       const wid = wsByKey.get(c.key);
-      await sql`
-        UPDATE public.workspace_settings
-        SET taxonomy_refresh_days = 30,
-            taxonomy_scope_include_related = FALSE,
-            extraction_targets = ${jsonbParam(sql, c.payload)}
-        WHERE workspace_id = ${wid};
-      `;
+      const seedDays = c.expDays === 30 ? 14 : 30;
+      const seedRel = !c.expRel;
+      if (c.payload === null) {
+        await sql`
+          UPDATE public.workspace_settings
+          SET taxonomy_refresh_days = ${seedDays},
+              taxonomy_scope_include_related = ${seedRel},
+              extraction_targets = NULL
+          WHERE workspace_id = ${wid};
+        `;
+      } else {
+        await sql`
+          UPDATE public.workspace_settings
+          SET taxonomy_refresh_days = ${seedDays},
+              taxonomy_scope_include_related = ${seedRel},
+              extraction_targets = ${jsonbParam(sql, c.payload)}
+          WHERE workspace_id = ${wid};
+        `;
+      }
     }
 
     const hostWs = wsByKey.get('valid0');
@@ -172,6 +190,7 @@ async function provePre014BackfillAndRunTypeNormalization(sql) {
       await sql`DELETE FROM public.workspaces WHERE id = ANY(${wsIds}::int[]) AND is_default = FALSE;`.catch(() => {});
       for (const wid of wsIds) invalidateWorkspaceCaches(wid);
     }
+    invalidateWorkspaceCaches(1);
     await runMigrations({ sqlClient: sql, singleFile: '014', force: true }).catch(() => {});
   }
 }
@@ -255,6 +274,7 @@ async function provePost014SchemaInventoryAndWireContract(sql) {
       }
     } finally {
       await app.close();
+      invalidateWorkspaceCaches(1);
     }
   });
 }

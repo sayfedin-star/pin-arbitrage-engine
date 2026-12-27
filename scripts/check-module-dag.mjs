@@ -136,10 +136,15 @@ export function verifyAcyclicModuleDag(
   const isLiveRepoRoot = process.platform === 'win32'
     ? absRoot.toLowerCase() === REPO_ROOT_DIR.toLowerCase()
     : absRoot === REPO_ROOT_DIR;
+  const publicShellFiles = collectPublicShellJsFiles(absRoot);
+  for (const pubJs of publicShellFiles) {
+    parsedByFile.set(pubJs, parseModuleInfo(pubJs, { sourceType: 'script' }));
+  }
+
   const layerEdgeViolations = inspectModuleLayerEdges(absRoot, runtimeParsedByFile);
   const dependencyLockViolations = inspectRuntimeDependenciesLock(absRoot, { requirePackageJson: isLiveRepoRoot });
   const { txLeakViolations, silentCatchViolations } = inspectRepoDbSafetyHygiene(absRoot, runtimeFiles, parsedByFile);
-  const retiredSymbolViolations = inspectRepoRetiredSymbols(absRoot, runtimeFiles, parsedByFile);
+  const retiredSymbolViolations = inspectRepoRetiredSymbols(absRoot, [...runtimeFiles, ...publicShellFiles], parsedByFile);
 
   const testReadFileSyncViolations = [];
   const testPublicIpViolations = [];
@@ -166,6 +171,7 @@ export function verifyAcyclicModuleDag(
     path.resolve(absRoot, 'scripts', 'lib', 'dag-pulse-sql-hygiene.mjs'),
     path.resolve(absRoot, 'scripts', 'lib', 'dag-test-hygiene.mjs'),
     path.resolve(absRoot, 'scripts', 'lib', 'dag-retired-symbols.mjs'),
+    path.resolve(absRoot, 'scripts', 'lib', 'dag-retired-sql-context.mjs'),
     path.resolve(absRoot, 'scripts', 'lib', 'dag-db-safety-hygiene.mjs'),
     path.resolve(absRoot, 'scripts', 'lib', 'ui-alpine-static-check.mjs')
   ]);
@@ -186,10 +192,8 @@ export function verifyAcyclicModuleDag(
     }
   }
 
-  const publicShellFiles = collectPublicShellJsFiles(absRoot);
   for (const pubJs of publicShellFiles) {
-    const info = parseModuleInfo(pubJs, { sourceType: 'script' });
-    parsedByFile.set(pubJs, info);
+    const info = parsedByFile.get(pubJs) || parseModuleInfo(pubJs, { sourceType: 'script' });
     const rel = path.relative(absRoot, pubJs).replace(/\\/g, '/');
     domXssViolations.push(...inspectRuntimeDomXssHygiene(info.ast, rel, { checkHtmlAttr: true, code: info.code }));
   }

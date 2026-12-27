@@ -59,7 +59,7 @@ function parseOptionalPositiveInt(val) {
 
 /**
  * Atomically ingests canonical pins into `universal_master_pins` + `pins_daily_metrics` FIRST
- * via `ingestPinsBatch`, then upserts the 28-column workspace overlay into `workspace_newborn_pins`,
+ * via `ingestPinsBatch`, then upserts the 26-column workspace overlay into `workspace_newborn_pins`,
  * and finally upserts `newborn_run_candidates`.
  */
 export async function upsertStagedCandidatesBatch(

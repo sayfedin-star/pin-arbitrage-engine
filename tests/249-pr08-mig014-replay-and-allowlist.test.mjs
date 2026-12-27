@@ -8,7 +8,12 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import * as acorn from 'acorn';
 
+import { verifyAcyclicModuleDag } from '../scripts/check-module-dag.mjs';
+import { inspectFileRetiredSymbolsForTest } from '../scripts/lib/dag-retired-symbols.mjs';
+import { evaluateWorkspaceSettingsPayload, evaluatePgReadOnlyPayload } from '../scripts/lib/verify-live-evaluators.mjs';
+import { evaluateRemotePgReadOnlyPayload } from '../scripts/instabox/deploy-preflight.mjs';
 import {
   getMigrationFiles,
   splitSqlStatements,
@@ -24,7 +29,7 @@ import {
   isSupersededMigrationChecksum
 } from '../scripts/lib/migrate-cleanup.mjs';
 import { verifyMigrationsDirectoryParity } from '../scripts/lib/dag-migration-parity.mjs';
-import { EXPECTED_CANONICAL_MIGRATIONS, loadMigrationBytes } from './helpers/mock-harness.mjs';
+import { EXPECTED_CANONICAL_MIGRATIONS, loadMigrationBytes, withTempSyntheticRepo } from './helpers/mock-harness.mjs';
 
 const MIG003_FILE = '003_hub_stats_retention_and_storage_hygiene.sql';
 const MIG004_FILE = '004_settings_ssot_and_autovacuum.sql';
@@ -359,5 +364,73 @@ describe('249.3 Superseded-Checksum Allowlist & Fail-Closed Read-Only Runner Beh
       forceMock.smInserts.map((r) => [r[0], r[1], r[2]]),
       files.map((f) => [f.version, f.name, f.checksum])
     );
+  });
+});
+
+const parseMod = (code) => acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'module', locations: true });
+
+describe('249.4 Gate G5 Lexical SQL-Context, Public Shell & Verifier Hardening (P1-1, P1-2, P2-1..P2-4)', () => {
+  it('closes all P1-1 production SQL idioms, P1-2 lexical scoping bugs & P2-1/P2-2 edge vectors', async () => {
+    const mustCatch = [
+      ['buildSqlOrFrag t+raw', "import { buildSqlOrFrag } from '../../lib/sql-fragments.mjs'; export const q = (sql) => buildSqlOrFrag(sql, (t, raw) => t`SELECT extraction_targets, ${raw('ws.min_save_count')} FROM workspace_settings ws`);"],
+      ['buildSqlOrFrag aliased', "import { buildSqlOrFrag as bsof } from '../../lib/sql-fragments.mjs'; export const q = (sql) => bsof(sql, (t, r) => t`SELECT ${r('ws.extraction_targets')} FROM workspace_settings ws`);"],
+      ['execComposedSql call', "import { execComposedSql } from '../../lib/sql-fragments.mjs'; export const q = (sql) => execComposedSql(sql, ['SELECT min_save_count FROM workspace_settings']);"],
+      ['sqlFrag call', "import { sqlFrag } from '../../lib/sql-fragments.mjs'; export const q = () => sqlFrag(['SELECT extraction_targets FROM workspace_settings']);"],
+      ['fragSqlAdapter call', "import { fragSqlAdapter } from '../../lib/sql-fragments.mjs'; export const q = () => fragSqlAdapter(['SELECT newborn_max_daily_campaigns FROM workspace_settings']);"],
+      ['shardModSql col', "import { shardModSql } from '../../lib/sql-guards.mjs'; export const q = (sql) => shardModSql(sql, 'ws.min_save_count', 0, 20);"],
+      ['assertSafeSqlColumn', "import { assertSafeSqlColumn } from '../../lib/sql-guards.mjs'; export const q = () => assertSafeSqlColumn('ws.extraction_targets');"],
+      ['resolveOptionalColumnExpr', "import { resolveOptionalColumnExpr } from '../../lib/sql-guards.mjs'; export const q = () => resolveOptionalColumnExpr('ws.watchlist_pins_related_limit');"],
+      ['sql.noRetry tag', 'export const q = (sql) => sql.noRetry`SELECT extraction_targets FROM workspace_settings`;'],
+      ['sql.bind tag', 'export const q = (sql) => sql.bind(null)`SELECT min_save_count FROM workspace_settings`;'],
+      ['runInSavepoint sp', "export const q = (tx) => runInSavepoint(tx, 's1', (sp) => sp`SELECT min_save_count FROM workspace_settings`);"],
+      ['tx.savepoint sp', "export const q = (tx) => tx.savepoint('s1', (sp) => sp`SELECT extraction_targets FROM workspace_settings`);"],
+      ['sql.reserve conn', 'export const q = async (sql) => { const reservedConn = await sql.reserve(); return reservedConn`SELECT extraction_targets FROM workspace_settings`; };'],
+      ['postgres sql(col)', "export const q = (sql) => sql('extraction_targets');"],
+      ['postgres tx(row,col)', "export const q = (tx, row) => tx(row, 'min_save_count');"],
+      ['postgres sql([col])', "export const q = (sql) => sql(['watchlist_pins_related_limit']);"],
+      ['param sql(col)+wid', "export const q = (sql, wid) => { const col = 'extraction_targets'; return sql`SELECT ${sql(col)} FROM workspace_settings WHERE workspace_id = ${wid}`; };"],
+      ['unsafe.apply arrayVar', "export const q = (tx) => { const args = ['SELECT min_save_count']; return tx.unsafe.apply(tx, args); };"],
+      ['Reflect.apply arrayVar', "export const q = (tx) => { const args = ['SELECT min_save_count']; return Reflect.apply(tx.unsafe, tx, args); };"],
+      ['P1-2 multi-fn same var', "export const a = () => { const query = 'SELECT 1'; return query; }; export const b = (tx) => { const query = 'SELECT extraction_targets FROM workspace_settings'; return tx.unsafe(query); };"],
+      ['P2-1 mixed-dyn tpl', "export const q = (sql, wid) => sql`SELECT * FROM ${'cluster_arbitrage'}_metrics WHERE workspace_id = ${wid}`;"],
+      ['P2-1 mixed-dyn concat', "export const q = (p) => p + 'cluster_' + 'arbitrage_metrics';"]
+    ];
+    for (const [label, src] of mustCatch) {
+      assert.ok(inspectFileRetiredSymbolsForTest(parseMod(src), src, 'src/probe.mjs').length > 0, `Gate G5 must catch ${label}`);
+    }
+
+    const mustAllow = [
+      ['P1-2 shadowed col param', "export const ui = () => { const col = 'extraction_targets'; return col; }; export const run = (tx, col) => tx.unsafe(col);"],
+      ['P1-2 top-level shadowed col', "const col = 'extraction_targets'; export const run = (tx, col) => [col, tx.unsafe(col)];"],
+      ['P1-2 shadowed fn param', "export const a = (tx) => { const fn = tx.unsafe; return fn('SELECT 1'); }; export const b = (fn) => fn('extraction_targets');"],
+      ['P2-2 bound JS param in sql tag', "export const q = (sql, searchParams) => sql`SELECT * FROM workspace_newborn_pins WHERE save_count >= ${Number(searchParams.get('min_save_count') || 0)}`;"],
+      ['P2-2 non-sql tags ctx/txt/feedback', 'export const a = (ctx, txt, feedback) => [ctx`extraction_targets`, txt`min_save_count`, feedback`extraction_targets`];']
+    ];
+    for (const [label, src] of mustAllow) {
+      assert.deepEqual(inspectFileRetiredSymbolsForTest(parseMod(src), src, 'src/ok.mjs'), [], `Gate G5 must NOT false-positive on ${label}`);
+    }
+
+    // P2-1: public/pae-shell.js must be enforced by Gate G5 in check-module-dag.mjs
+    await withTempSyntheticRepo('pae-g5-pub-', {
+      'public/pae-shell.js': "window.__BAD__ = 'owner_user_id';\n",
+      'src/server.mjs': 'export const ok = 1;\n'
+    }, (root) => {
+      const rep = verifyAcyclicModuleDag(root, { checkDeadExports: false });
+      assert.equal(rep.ok, false);
+      assert.ok(rep.retiredSymbolViolations.some((v) => v.includes('public/pae-shell.js') && v.includes('owner_user_id')));
+    });
+  });
+
+  it('enforces P2-4 promoted settings bounds and cam_dropped PG_RO assertions cleanly', () => {
+    const baseSettings = { success: true, workspace_id: 1, settings: { min_repin_count: 1500, default_serp_top_n: 25 } };
+    assert.equal(evaluateWorkspaceSettingsPayload(baseSettings).pass, true);
+    assert.equal(evaluateWorkspaceSettingsPayload({ ...baseSettings, settings: { ...baseSettings.settings, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true } }).pass, true);
+    assert.equal(evaluateWorkspaceSettingsPayload({ ...baseSettings, settings: { ...baseSettings.settings, taxonomy_refresh_days: 5 } }).pass, false);
+    assert.equal(evaluateWorkspaceSettingsPayload({ ...baseSettings, settings: { ...baseSettings.settings, taxonomy_scope_include_related: 'true' } }).pass, false);
+
+    assert.equal(evaluatePgReadOnlyPayload(JSON.stringify({ unencrypted_cookies: 0, anchors_dropped: true, cam_dropped: true })).pass, true);
+    assert.equal(evaluatePgReadOnlyPayload(JSON.stringify({ unencrypted_cookies: 0, anchors_dropped: true, cam_dropped: false })).pass, false);
+    assert.equal(evaluateRemotePgReadOnlyPayload(JSON.stringify({ unencrypted_cookies: 0, anchors_dropped: true, cam_dropped: true })).pass, true);
+    assert.equal(evaluateRemotePgReadOnlyPayload(JSON.stringify({ unencrypted_cookies: 0, anchors_dropped: true, cam_dropped: false })).pass, false);
   });
 });

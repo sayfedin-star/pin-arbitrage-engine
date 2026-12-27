@@ -197,6 +197,8 @@ export function evaluateWorkspaceSettingsPayload(payload) {
     && !Object.prototype.hasOwnProperty.call(guard, 'daily_cap')
     && !Object.prototype.hasOwnProperty.call(guard, 'lease_active')
   );
+  const taxRefreshOk = !hasOwn(settings, 'taxonomy_refresh_days') || [0, 7, 14, 30].includes(Number(settings.taxonomy_refresh_days));
+  const taxScopeOk = !hasOwn(settings, 'taxonomy_scope_include_related') || typeof settings.taxonomy_scope_include_related === 'boolean';
   return {
     workspaceId: Number(payload?.workspace_id || 1),
     minRepins,
@@ -205,7 +207,7 @@ export function evaluateWorkspaceSettingsPayload(payload) {
     parallelMode: guard ? guard.parallel_mode === true : null,
     hasRetiredKeys,
     guardValid,
-    pass: Boolean(payload?.success) && Number.isFinite(minRepins) && serpTopNValid && !hasRetiredKeys && guardValid
+    pass: Boolean(payload?.success) && Number.isFinite(minRepins) && serpTopNValid && !hasRetiredKeys && guardValid && taxRefreshOk && taxScopeOk
   };
 }
 
@@ -363,10 +365,11 @@ export function evaluatePgReadOnlyPayload(rawPgRo) {
     const anchorsDropped = parsed?.anchors_dropped === true;
     const ruleProfilesDropped = parsed?.rule_profiles_dropped !== false;
     const newbornClusterKeywordsPresent = parsed?.newborn_cluster_keywords_present !== false;
-    const pass = unencryptedCookies === 0 && anchorsDropped && ruleProfilesDropped && newbornClusterKeywordsPresent;
+    const camDropped = parsed?.cam_dropped !== false;
+    const pass = unencryptedCookies === 0 && anchorsDropped && ruleProfilesDropped && newbornClusterKeywordsPresent && camDropped;
     return {
       pass,
-      reason: pass ? 'OK' : `unencrypted_cookies=${unencryptedCookies}, anchors_dropped=${String(parsed?.anchors_dropped)}, rule_profiles_dropped=${String(parsed?.rule_profiles_dropped)}, newborn_cluster_keywords_present=${String(parsed?.newborn_cluster_keywords_present)}`,
+      reason: pass ? 'OK' : `unencrypted_cookies=${unencryptedCookies}, anchors_dropped=${String(parsed?.anchors_dropped)}, rule_profiles_dropped=${String(parsed?.rule_profiles_dropped)}, newborn_cluster_keywords_present=${String(parsed?.newborn_cluster_keywords_present)}, cam_dropped=${String(parsed?.cam_dropped)}`,
       parsed
     };
   } catch {
