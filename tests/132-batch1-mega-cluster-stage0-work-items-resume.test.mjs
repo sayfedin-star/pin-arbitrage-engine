@@ -280,7 +280,7 @@ describe('132. Batch 1 — Synthetic 353-Keyword Mega-Cluster, Stage-0, Work-Ite
         }];
       }
       if (/FROM newborn_run_candidates/i.test(q) && /verified_winners/i.test(q)) {
-        return [{ verified_winners: 3, golden_pins_count: 1, rookie_creators_count: 0, db_net_new_pins: 1 }];
+        return [{ verified_winners: 3, golden_pins_count: 1, db_net_new_pins: 1 }];
       }
       if (/FROM newborn_run_work_items/i.test(q)) {
         return [{

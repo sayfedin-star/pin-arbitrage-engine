@@ -107,9 +107,9 @@ describe('40. Phase 1.5 Part 2 — Pure Guest Discovery, Vault Preservation & Ze
     });
     const apiSql = createMockSql((q, vals) => {
       if (q.includes('INSERT INTO workspace_settings')) {
-        const pgRaw = vals[11]?.value ?? vals[11];
+        const pgRaw = vals[17]?.value ?? vals[17];
         storedEngineMode = (typeof pgRaw === 'string' ? JSON.parse(pgRaw) : pgRaw).engine_mode;
-        storedGuestOnly = Boolean(vals[12]);
+        storedGuestOnly = Boolean(vals[5]);
       }
       if (q.includes('FROM workspace_cookie_pool')) {
         return [{ id: 1, workspace_id: 1, label: 'Primary', cookie_enc: fakeVaultCipher, is_enabled: true, cookie_health: 'valid', updated_at: '2026-12-08T00:00:00.000Z' }];

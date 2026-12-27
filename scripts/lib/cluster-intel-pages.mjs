@@ -65,8 +65,7 @@ export async function resolveSeedEngineMode(sql, seed, seedWorkspaceId, env = pr
 
 /**
  * Paginates Related Pins for `pinId` across the selected engine(s), returning
- * deduplicated `candidatesMap`, `authoritativeCandidateCounts`, `utilitySnapshot`,
- * and `guidedSearchCapsulesMap`.
+ * deduplicated `candidatesMap` and `guidedSearchCapsulesMap`.
  */
 export async function crawlSeedRelatedPages({
   sql = null,
@@ -106,8 +105,6 @@ export async function crawlSeedRelatedPages({
     : { [RELATED_ENGINE_KEYS.PERSONALIZED]: Math.max(1, Number(maxPages) || 1) };
 
   const candidatesMap = new Map();
-  let authoritativeCandidateCounts = null;
-  let utilitySnapshot = null;
   const guidedSearchBubbles = new Set();
   const guidedSearchCapsulesMap = new Map();
   const enginesUsed = [];
@@ -121,7 +118,7 @@ export async function crawlSeedRelatedPages({
   if (!/^\d{10,30}$/.test(cleanPinId)) {
     return {
       engineMode: cleanEngineMode, enginesUsed, totalPagesFetched, candidatesMap,
-      authoritativeCandidateCounts, utilitySnapshot, guidedSearchCapsulesMap,
+      guidedSearchCapsulesMap,
       circuitBreakerOpen: false, authCookieUnavailable: false, seoAuthFailed: false, authRequiredFailed: false
     };
   }
@@ -129,7 +126,7 @@ export async function crawlSeedRelatedPages({
   if (deferGuestFallback && usedAuthCookie && !hasValidAuth) {
     return {
       engineMode: cleanEngineMode, enginesUsed, totalPagesFetched, candidatesMap,
-      authoritativeCandidateCounts, utilitySnapshot, guidedSearchCapsulesMap,
+      guidedSearchCapsulesMap,
       circuitBreakerOpen, authCookieUnavailable, seoAuthFailed, authRequiredFailed
     };
   }
@@ -224,7 +221,7 @@ export async function crawlSeedRelatedPages({
         console.log(`[+] [${engineLabel} Page ${page}] Received ${seoPins.length} SEO pure pin(s).`);
         if (seoPins.length === 0) break;
         for (const pinObj of seoPins) {
-          const parsed = parsePinCandidate(pinObj, pinId, null, utilitySnapshot, {
+          const parsed = parsePinCandidate(pinObj, pinId, null, {
             defaultProvenanceEngine: 'P2P_SEO_PURE'
           });
           if (parsed && !candidatesMap.has(parsed.candidate_pin_id)) {
@@ -238,35 +235,11 @@ export async function crawlSeedRelatedPages({
         if (!Array.isArray(items) || items.length === 0) break;
 
         for (const item of items) {
-          if (!authoritativeCandidateCounts && item?.aux_fields?.candidate_counts) {
-            try {
-              const rawCounts = typeof item.aux_fields.candidate_counts === 'string'
-                ? JSON.parse(item.aux_fields.candidate_counts)
-                : item.aux_fields.candidate_counts;
-              const twoTowerBase = Number(rawCounts.P2P_TWO_TOWER_EMBEDDING_CAND || 0);
-              const plpCand = Number(rawCounts.P2P_TWO_TOWER_PLP_CORPUS_CAND || 0);
-              const midFunnelFresh = Number(rawCounts.P2P_TWO_TOWER_MID_FUNNEL_FRESH_EMBEDDING_CAND || 0);
-              const p2bFresh = Number(rawCounts.P2P_P2B2P_FRESH || 0);
-              authoritativeCandidateCounts = {
-                navboost_count: Number(rawCounts.P2P_NAVBOOST_CAND || 0),
-                recgpt_count: Number(rawCounts.P2P_RECGPT || 0),
-                randomwalk_count: Number(rawCounts.P2P_RANDOMWALK_CAND || 0),
-                two_tower_count: twoTowerBase + plpCand,
-                fresh_candidate_count: p2bFresh > 0 ? p2bFresh : midFunnelFresh
-              };
-            } catch (err) {
-              console.warn('[Telemetry] Error parsing candidate counts:', err.message);
-            }
-          }
-          if (item?.aux_fields?.utility_config?.weights && !utilitySnapshot) {
-            utilitySnapshot = item.aux_fields.utility_config.weights;
-          }
-
           captureGuidedSearchCapsules(item, { pinId, guidedSearchBubbles, guidedSearchCapsulesMap, env });
 
           const pinsToProcess = extractPinsFromEntity(item);
           for (const pinObj of pinsToProcess) {
-            const parsed = parsePinCandidate(pinObj, pinId, item, utilitySnapshot);
+            const parsed = parsePinCandidate(pinObj, pinId, item);
             if (parsed && !candidatesMap.has(parsed.candidate_pin_id)) {
               candidatesMap.set(parsed.candidate_pin_id, parsed);
             }
@@ -310,8 +283,6 @@ export async function crawlSeedRelatedPages({
     enginesUsed,
     totalPagesFetched,
     candidatesMap,
-    authoritativeCandidateCounts,
-    utilitySnapshot,
     guidedSearchCapsulesMap,
     circuitBreakerOpen,
     authCookieUnavailable,

@@ -52,8 +52,7 @@ export function buildFolderScopedHeaderCtesSql(sql, { wid, isSingle, fid, folder
         COALESCE(
           CASE WHEN jsonb_typeof(f_sf.metadata) = 'object' AND jsonb_typeof(f_sf.metadata->'taxonomy_scope_include_related') = 'boolean'
             THEN (f_sf.metadata->>'taxonomy_scope_include_related')::boolean ELSE NULL END,
-          CASE WHEN jsonb_typeof(ws_sf.extraction_targets) = 'object' AND jsonb_typeof(ws_sf.extraction_targets->'taxonomy_scope_include_related') = 'boolean'
-            THEN (ws_sf.extraction_targets->>'taxonomy_scope_include_related')::boolean ELSE NULL END,
+          ws_sf.taxonomy_scope_include_related,
           TRUE
         ) AS include_related
       FROM keyword_folders f_sf

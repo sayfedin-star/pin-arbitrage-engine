@@ -151,18 +151,15 @@ describe('36. P2-07 Primary DB Propagation (cluster-builder, cluster-intel-crawl
     );
   });
 
-  it('propagates UMP FK prerequisite and fatal PG metrics lookup errors in crawlSeed while logging redacted transient warnings', async () => {
+  it('propagates UMP FK prerequisite and fatal PG reload errors in crawlSeed while logging redacted transient warnings (0 cluster_arbitrage_metrics SQL)', async () => {
     const baseSeed = { pin_id: '9111222333444555', label: 'Seed Pin', workspace_id: 2, folder_id: 9, pin_graph_rules: { max_pages: 1 } };
-    const makeRelatedFetch = (includeCounts = false, recgpt = 0, includeCapsule = false) => createMockFetchRouter([
+    const makeRelatedFetch = (includeCapsule = false) => createMockFetchRouter([
       {
         match: /RelatedModulesResource\/get/i,
         json: {
           resource_response: {
             data: [
-              {
-                type: 'pin', id: '9222333444555666', title: 'Candidate Pin', repin_count: 42,
-                ...(includeCounts ? { aux_fields: { candidate_counts: { P2P_NAVBOOST_CAND: 5, P2P_RECGPT: recgpt } } } : {})
-              },
+              { type: 'pin', id: '9222333444555666', title: 'Candidate Pin', repin_count: 42 },
               ...(includeCapsule ? [{ story_type: 'guide', title: 'Warm Autumn Soup', node_id: 'g1', link: '/search/pins/?q=warm+autumn+soup' }] : [])
             ],
             bookmark: '-end-'
@@ -177,35 +174,23 @@ describe('36. P2-07 Primary DB Propagation (cluster-builder, cluster-intel-crawl
       return [];
     });
     await assert.rejects(
-      () => crawlSeed(umpFailSql, baseSeed, { fetchImpl: makeRelatedFetch(true, 3, true), skipDelay: true, env: {} }),
+      () => crawlSeed(umpFailSql, baseSeed, { fetchImpl: makeRelatedFetch(true), skipDelay: true, env: {} }),
       /UMP FK insert failed/i
     );
 
-    const fatalRecgptSql = createMockSql((q) => {
-      if (/SELECT recgpt_count\s+FROM cluster_arbitrage_metrics/i.test(q)) throw makePgErr('42703', 'column "recgpt_count" does not exist');
+    const fatalReloadSql = createMockSql((q) => {
+      if (/FROM candidate_graph_nodes cgn/i.test(q) && /is_archived_404/i.test(q)) throw makePgErr('42703', 'column "ocr_text" does not exist');
       return [];
     });
-    await assert.rejects(() => crawlSeed(fatalRecgptSql, baseSeed, { fetchImpl: makeRelatedFetch(true, 0, false), skipDelay: true, env: {} }), /recgpt_count/i);
+    await assert.rejects(() => crawlSeed(fatalReloadSql, baseSeed, { fetchImpl: makeRelatedFetch(false), skipDelay: true, env: {} }), /ocr_text/i);
 
-    const transientRecgptSql = createMockSql((q) => {
-      if (/SELECT recgpt_count\s+FROM cluster_arbitrage_metrics/i.test(q)) throw makePgErr('57014', `timeout ${SECRET_DSN}`);
+    const transientReloadSql = createMockSql((q) => {
+      if (/FROM candidate_graph_nodes cgn/i.test(q) && /is_archived_404/i.test(q)) throw makePgErr('57014', `timeout ${SECRET_DSN}`);
       return [];
     });
-    const { warns: w1 } = await withCapturedConsole(() => crawlSeed(transientRecgptSql, baseSeed, { fetchImpl: makeRelatedFetch(true, 0, false), skipDelay: true, env: {} }));
-    assert.ok(w1.some((w) => w.includes('Previous recgpt_count lookup warning') && w.includes('[REDACTED_DATABASE_URL]') && !w.includes('TopSecretPass99')));
-
-    const fatalPrevSql = createMockSql((q) => {
-      if (/SELECT recgpt_count, navboost_count/i.test(q)) throw makePgErr('42P01', 'relation "cluster_arbitrage_metrics" does not exist');
-      return [];
-    });
-    await assert.rejects(() => crawlSeed(fatalPrevSql, baseSeed, { fetchImpl: makeRelatedFetch(false, 0, false), skipDelay: true, env: {} }), /cluster_arbitrage_metrics/i);
-
-    const transientPrevSql = createMockSql((q) => {
-      if (/SELECT recgpt_count, navboost_count/i.test(q)) throw makePgErr('57014', `timeout ${SECRET_DSN}`);
-      return [];
-    });
-    const { warns: w2 } = await withCapturedConsole(() => crawlSeed(transientPrevSql, baseSeed, { fetchImpl: makeRelatedFetch(false, 0, false), skipDelay: true, env: {} }));
-    assert.ok(w2.some((w) => w.includes('Previous cluster_arbitrage_metrics lookup warning') && w.includes('[REDACTED_DATABASE_URL]') && !w.includes('TopSecretPass99')));
+    const { warns: w1 } = await withCapturedConsole(() => crawlSeed(transientReloadSql, baseSeed, { fetchImpl: makeRelatedFetch(false), skipDelay: true, env: {} }));
+    assert.ok(w1.some((w) => w.includes('Post-enrichment candidate reload warning') && w.includes('[REDACTED_DATABASE_URL]') && !w.includes('TopSecretPass99')));
+    assert.equal(transientReloadSql.calls.some((c) => /cluster_arbitrage_metrics/i.test(c.sql)), false);
   });
 
   it('propagates dedupe getNewbornRunById and cluster last_run_id DB errors cleanly in enqueueNewbornRun', async () => {
@@ -283,10 +268,10 @@ describe('36. P2-07 Auxiliary SQL Error Hygiene (harvester-finalize, enrichment,
       signal: null, isShardMode: false, numericShardIndex: 0, numericShardTotal: 1, cleanSeeds: ['boho lamp'],
       resolveRootPin: false, maxAge: 30, minRepinsGate: 20, minSavesGate: 0,
       funnel: { scrolled_pins: 1, matched_repins: 1, hydrated_pins: 1, verified_winners: 1, boards_scanned: 0, pages_scrolled: 1 },
-      state: { dbPreHydratedCount: 0, dismissedSkippedCount: 0, alreadyKnownSkippedCount: 0, snowballHopsExecuted: 0, runIdeaPage: null, cancelledTriggered: false, salvageTriggered: false, stopReason: null },
+      state: { dbPreHydratedCount: 0, dismissedSkippedCount: 0, alreadyKnownSkippedCount: 0, runIdeaPage: null, cancelledTriggered: false, salvageTriggered: false, stopReason: null },
       surfacesExecuted: ['pin_serp_capsules'], surfaceDiagnostics: {}, discoveredTrends: [], freshBoardsDiscovered: [],
       verifiedQualified: [{ pin_id: '91000000000101', title: 'Lamp', repin_count: 50, save_count: 80, qualified: true, is_golden_pin: true, golden_score: 75, origin_creator_username: 'lampmaker', created_at_pinterest: '2026-11-18T00:00:00Z' }],
-      discardedInMemoryCount: 0, autoWatchlistedCount: 0, onProgress: null, onAutoPromotePins: null
+      discardedInMemoryCount: 0, onProgress: null, onAutoPromotePins: null
     });
 
     await assert.rejects(() => finalizeHarvestPipeline(makeCtx(createMockSql((q) => {
@@ -388,7 +373,7 @@ describe('36. P2-07 Auxiliary SQL Error Hygiene (harvester-finalize, enrichment,
       if (/UPDATE cluster_seeds/i.test(q) && /RETURNING crawl_lease_token/i.test(q)) return [{ crawl_lease_token: '11111111-1111-4111-8111-111111111111' }];
       if (failTarget === 'staging' && /INSERT INTO workspace_newborn_pins/i.test(q)) throw makePgErr('57014', 'staging transient error');
       if (failTarget === 'tracking' && /INSERT INTO campaign_tracked_pins/i.test(q)) throw makePgErr('57014', 'tracking transient error');
-      if (failTarget === 'crawl' && /INSERT INTO cluster_arbitrage_metrics/i.test(q)) throw makePgErr('57014', 'crawl metrics transient error');
+      if (failTarget === 'crawl' && /INSERT INTO candidate_graph_nodes/i.test(q)) throw makePgErr('57014', 'crawl graph upsert transient error');
       if (/UPDATE campaign_pin_graph_seeds/i.test(q)) throw markFailErr;
       return [];
     });

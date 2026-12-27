@@ -15,6 +15,7 @@ import { scopedTaxonomyCache } from '../../lib/cache-registry.mjs';
 import {
   WORKSPACE_OPERATIONAL_DEFAULTS,
   normalizeTaxonomyRefreshDays,
+  normalizeTaxonomyScopeIncludeRelated,
   resolveEffectiveExecutionMode
 } from '../workspaces/context.mjs';
 import { getLeanInterestTaxonomyCacheEntries, isInterestTaxonomyFresh } from './trends-cache.mjs';
@@ -111,13 +112,14 @@ export function buildScopedBaseCacheKey({ scope, wid, fid, kid, cleanSurface, in
  * explicit query param -> campaign folder metadata (`metadata.taxonomy_scope_include_related`) -> workspace discovery default -> `true`.
  */
 export async function resolveScopedTaxonomyConfig(sql, { wid, folderRow = null, explicitIncludeRelated = null, env = process.env }) {
-  const wsRows = await sql`SELECT extraction_targets FROM workspace_settings WHERE workspace_id = ${wid} LIMIT 1;`
+  const wsRows = await sql`SELECT taxonomy_refresh_days, taxonomy_scope_include_related FROM workspace_settings WHERE workspace_id = ${wid} LIMIT 1;`
     .catch((err) => { if (isFatalPgSqlError(err)) throw err; return []; });
-  const rawTargets = wsRows?.[0]?.extraction_targets ?? folderRow?.ws_extraction_targets;
-  const targets = parseWsTargetsObj(rawTargets);
+  const wsRow = wsRows?.[0] || null;
+  const wsRefreshRaw = wsRow?.taxonomy_refresh_days ?? folderRow?.ws_taxonomy_refresh_days;
+  const wsIncludeRelatedRaw = wsRow?.taxonomy_scope_include_related ?? folderRow?.ws_taxonomy_scope_include_related;
   const folderMeta = parseWsTargetsObj(folderRow?.metadata);
   const hasFolderOverride = typeof folderMeta.taxonomy_scope_include_related === 'boolean';
-  const wsDefault = targets.taxonomy_scope_include_related !== false;
+  const wsDefault = normalizeTaxonomyScopeIncludeRelated(wsIncludeRelatedRaw, true);
   const includeRelated = typeof explicitIncludeRelated === 'boolean'
     ? explicitIncludeRelated
     : (hasFolderOverride ? folderMeta.taxonomy_scope_include_related : wsDefault);
@@ -126,9 +128,17 @@ export async function resolveScopedTaxonomyConfig(sql, { wid, folderRow = null, 
     : (hasFolderOverride ? 'campaign_folder' : 'workspace_default');
 
   const executionMode = resolveEffectiveExecutionMode({ requestedMode: null, env });
-  const refreshDays = normalizeTaxonomyRefreshDays(targets.taxonomy_refresh_days, 7);
+  const refreshDays = normalizeTaxonomyRefreshDays(wsRefreshRaw, 7);
   const unmappedRetryDays = WORKSPACE_OPERATIONAL_DEFAULTS.taxonomy_unmapped_retry_days;
-  return { rawTargets, targets, includeRelated, includeRelatedSource, executionMode, refreshDays, unmappedRetryDays };
+  return {
+    wsTaxonomyRefreshDays: refreshDays,
+    wsTaxonomyScopeIncludeRelated: wsDefault,
+    includeRelated,
+    includeRelatedSource,
+    executionMode,
+    refreshDays,
+    unmappedRetryDays
+  };
 }
 
 export function buildLinkedQueriesForKeyword(seedRow, expansions) {
@@ -319,7 +329,13 @@ export async function computeScopedTaxonomyBaseState(sql, {
     pinMetricsByKey: mined.pinMetricsByKey, totalScopedPins, maxRoots: 60
   });
 
-  const formattedFolder = isCamp && folderRow ? formatFolderRow({ ...folderRow, ws_extraction_targets: scopeCfg.rawTargets }, wid) : null;
+  const formattedFolder = isCamp && folderRow
+    ? formatFolderRow({
+        ...folderRow,
+        ws_taxonomy_refresh_days: scopeCfg.wsTaxonomyRefreshDays ?? scopeCfg.refreshDays,
+        ws_taxonomy_scope_include_related: scopeCfg.wsTaxonomyScopeIncludeRelated
+      }, wid)
+    : null;
   const effRefreshDays = formattedFolder ? formattedFolder.effective_taxonomy_refresh_days : scopeCfg.refreshDays;
   const summary = summarizeTermRows(baseRows);
   const standaloneTotal = baseRows.filter((r) => r.is_standalone === true).length;

@@ -94,9 +94,6 @@ function buildConflictUpdateClauses(sql, isDeep) {
       [sql`aspect_ratio`, coal(sql`aspect_ratio`), true],
       [sql`ocr_text`, ocrExpr, true],
       [sql`daily_velocity`, () => sql`COALESCE(EXCLUDED.daily_velocity, candidate_graph_nodes.daily_velocity, 0)`, true],
-      [sql`individual_prod_score`, () => sql`EXCLUDED.individual_prod_score`, true],
-      [sql`recgpt_transition_score`, () => sql`EXCLUDED.recgpt_transition_score`, true],
-      [sql`sequence_role`, nnText(sql`sequence_role`), true],
       [sql`is_video`, orBool(sql`is_video`), true]
     );
   }
@@ -128,7 +125,7 @@ export async function upsertCandidateGraphEdges(sql, edges, {
   for (const chunk of chunks) {
     const { setSql, whereSql } = buildConflictUpdateClauses(sql, isDeep);
     const deepColsSql = isDeep
-      ? sql`, aspect_ratio, save_rate, ocr_text, daily_velocity, individual_prod_score, recgpt_transition_score, sequence_role, is_video`
+      ? sql`, aspect_ratio, save_rate, ocr_text, daily_velocity, is_video`
       : sql``;
     const deepValsSql = isDeep
       ? sql`,
@@ -136,13 +133,10 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           CASE WHEN COALESCE(x.repins, 0) > 0 AND COALESCE(x.saves, 0) > 0 THEN ROUND((x.repins::numeric / x.saves::numeric) * 100, 2) ELSE COALESCE(x.save_rate, 0) END,
           x.ocr_text,
           COALESCE(x.daily_velocity, 0),
-          COALESCE(x.individual_prod_score, 0),
-          COALESCE(x.recgpt_transition_score, 0),
-          COALESCE(NULLIF(x.sequence_role, ''), 'DIRECT_MATCH'),
           COALESCE(x.is_video, FALSE)`
       : sql``;
     const deepTypesSql = isDeep
-      ? sql`, aspect_ratio numeric, save_rate numeric, ocr_text text, daily_velocity numeric, individual_prod_score numeric, recgpt_transition_score numeric, sequence_role varchar, is_video boolean`
+      ? sql`, aspect_ratio numeric, save_rate numeric, ocr_text text, daily_velocity numeric, is_video boolean`
       : sql``;
 
     await execQuery(() => sql`

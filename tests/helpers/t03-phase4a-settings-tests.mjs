@@ -119,22 +119,23 @@ export async function runWorkspaceSettingsPersistenceTests() {
       return [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 }];
     }
     if (q.includes('INSERT INTO workspace_settings')) {
-      savedDailyMetrics = Boolean(vals[7]);
-      savedFullSweep = Boolean(vals[8]);
-      savedInterval = Number(vals[9]);
-      savedPinGraphRules = typeof vals[11] === 'string' ? JSON.parse(vals[11]) : (vals[11]?.value ?? vals[11]);
+      savedDailyMetrics = Boolean(vals[9]);
+      savedFullSweep = Boolean(vals[10]);
+      savedInterval = Number(vals[11]);
+      savedPinGraphRules = typeof vals[17] === 'string' ? JSON.parse(vals[17]) : (vals[17]?.value ?? vals[17]);
       return [{
         workspace_id: 1,
         max_pin_age_days: vals[1],
         min_repin_count: vals[2],
-        min_save_count: vals[3],
-        default_serp_top_n: vals[4],
-        auto_track_serp_creators: vals[5],
+        default_serp_top_n: vals[3],
+        auto_track_serp_creators: vals[4],
+        guest_only_discovery: vals[5],
         default_newborn_cadence_days: vals[6],
+        taxonomy_refresh_days: vals[7],
+        taxonomy_scope_include_related: vals[8],
         watchlist_daily_metrics_enabled: savedDailyMetrics,
         watchlist_full_sweep_enabled: savedFullSweep,
         watchlist_sweep_interval_days: savedInterval,
-        extraction_targets: DEFAULT_WORKSPACE_SETTINGS.extraction_targets,
         pin_graph_rules: savedPinGraphRules,
         updated_at: '2026-12-02T00:00:00.000Z'
       }];
@@ -144,12 +145,12 @@ export async function runWorkspaceSettingsPersistenceTests() {
         workspace_id: 1,
         max_pin_age_days: 30,
         min_repin_count: 1500,
-        min_save_count: 0,
         default_serp_top_n: 35,
+        taxonomy_refresh_days: 7,
+        taxonomy_scope_include_related: true,
         watchlist_daily_metrics_enabled: savedDailyMetrics,
         watchlist_full_sweep_enabled: savedFullSweep,
         watchlist_sweep_interval_days: savedInterval,
-        extraction_targets: DEFAULT_WORKSPACE_SETTINGS.extraction_targets,
         pin_graph_rules: savedPinGraphRules,
         updated_at: '2026-12-02T00:00:00.000Z'
       }];

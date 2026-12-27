@@ -18,7 +18,7 @@ on:
         type: string
         default: ''
       max_pages:
-        description: 'Max pagination depth per seed (leave empty to respect workspace pin_graph_rules.max_pages)'
+        description: 'Max pagination depth per seed (leave empty to use operational default pagination depth)'
         required: false
         type: string
         default: ''

@@ -16,7 +16,7 @@
  *     - Personal churn `folder_competitor_items` unlink (app layer + fleet layer)
  *     - Cookie Vault cooldown reset (`saveWorkspaceCookie` + `clearWorkspaceCookie`)
  *     - `match_mode='all'` WS1 vs fresh-workspace symmetry
- *     - Scheduled `watchlist_pins_related_limit` enforcement (`fetchDueWatchlistPinSeeds`)
+ *     - Scheduled internalized watchlist-pin related cap enforcement (`fetchDueWatchlistPinSeeds`)
  */
 
 import assert from 'node:assert/strict';
@@ -382,12 +382,13 @@ async function proveTrackCDAndEClosures(tx) {
   const freshSettings = await getWorkspaceSettings(tx, ws.id);
   for (const s of [ws1Settings, freshSettings]) {
     assert.deepEqual(Object.keys(s.pin_graph_rules).sort(), ['engine_mode', 'linkless_only', 'max_pin_age_days', 'min_repins', 'min_saves']);
-    assert.equal('extraction_targets' in s, false);
-    assert.equal('min_save_count' in s || 'default_capsule_mode' in s || 'watchlist_pins_related_limit' in s, false);
+    assert.equal(s.taxonomy_refresh_days, 7);
+    assert.equal(s.taxonomy_scope_include_related, true);
+    assert.equal('default_capsule_mode' in s || 'taxonomy_annotation_cooldown_days' in s, false);
     assert.equal('taxonomy_daily_harvest_limit' in s || 'taxonomy_interactive_sync_limit' in s, false);
   }
 
-  // (E3) Scheduled internalized watchlist_pins_related_limit enforcement (30 across 34 due pins & multi-shard sweep)
+  // (E3) Scheduled internalized watchlist-pin related cap enforcement (30 across 34 due pins & multi-shard sweep)
   await tx`
     UPDATE public.workspace_settings
     SET watchlist_pins_auto_related_enabled = TRUE
@@ -405,7 +406,7 @@ async function proveTrackCDAndEClosures(tx) {
     `;
   }
   const directDue = await fetchDueWatchlistPinSeeds(tx, { workspaceId: ws.id, limit: 100 });
-  assert.equal(directDue.length, 30, 'fetchDueWatchlistPinSeeds must cap workspace at internalized watchlist_pins_related_limit (30)');
+  assert.equal(directDue.length, 30, 'fetchDueWatchlistPinSeeds must cap workspace at internalized 30-pin limit');
   const shardedPins = new Set();
   for (let shardIdx = 0; shardIdx < 3; shardIdx++) {
     const shardRows = await fetchDueWatchlistPinSeeds(tx, { workspaceId: null, shardIdx, shardTotal: 3, limit: 100 });
@@ -413,7 +414,7 @@ async function proveTrackCDAndEClosures(tx) {
       if (Number(r.workspace_id) === Number(ws.id)) shardedPins.add(r.pin_id);
     }
   }
-  assert.equal(shardedPins.size, 30, 'Multi-shard scheduled sweep must honor internalized per-workspace watchlist_pins_related_limit (30)');
+  assert.equal(shardedPins.size, 30, 'Multi-shard scheduled sweep must honor internalized per-workspace 30-pin cap');
 }
 
 export async function runPostWave4AuditClosuresPg16Tests(sql) {

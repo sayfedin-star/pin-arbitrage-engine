@@ -18,18 +18,6 @@ import { isAbortError } from './harvester-surfaces.mjs';
 import { invalidateNewbornRunCache } from './run-read-cache.mjs';
 import { persistNewbornShardCompletion, persistNewbornShardFailure } from './shard-telemetry-sql.mjs';
 
-function countRookieOutlierCreators(candidates = []) {
-  const creators = new Set();
-  let anonymousCount = 0;
-  for (const c of (Array.isArray(candidates) ? candidates : [])) {
-    if (!c?.is_rookie_outlier) continue;
-    const uname = String(c.effective_creator_username || c.origin_creator_username || c.pinner_username || '').trim().toLowerCase();
-    if (uname) creators.add(uname);
-    else anonymousCount++;
-  }
-  return creators.size + anonymousCount;
-}
-
 /**
  * Persists verified candidates (UMP-first -> `workspace_newborn_pins` -> `newborn_run_candidates`),
  * auto-enrolls tracked creator pins, runs auto-promotions, and updates `newborn_runs` telemetry/status.
@@ -43,13 +31,12 @@ export async function finalizeHarvestPipeline(ctx) {
     signal, isShardMode, numericShardIndex, numericShardTotal, cleanSeeds, resolveRootPin,
     maxAge, minRepinsGate, minSavesGate, funnel, state, surfacesExecuted, surfaceDiagnostics,
     discoveredTrends, freshBoardsDiscovered, verifiedQualified, discardedInMemoryCount,
-    autoWatchlistedCount, alreadyPersisted = false, persistedSummary = null, onProgress, onAutoPromotePins
+    alreadyPersisted = false, persistedSummary = null, onProgress, onAutoPromotePins
   } = ctx;
 
   let persistedCandidates = verifiedQualified;
   let netNewPinsCount = Number(persistedSummary?.netNewPinsCount || 0);
   let creatorTrackedEnrolledCount = Number(persistedSummary?.creatorTrackedEnrolledCount || 0);
-  let autoPromotedCount = Number(persistedSummary?.autoPromotedCount || 0);
   const mergedGraphRules = mergeCampaignPinGraphRules(wsSettings?.pin_graph_rules || {}, folderPinGraphRules);
 
   if (!alreadyPersisted) {
@@ -85,8 +72,7 @@ export async function finalizeHarvestPipeline(ctx) {
         .filter((c) => evaluatePinAutoRules(c, settings).meets_promotion)
         .map((c) => c.pin_id);
       if (promotablePinIds.length > 0 && typeof onAutoPromotePins === 'function') {
-        const promoRes = await onAutoPromotePins(promotablePinIds, settings);
-        autoPromotedCount += Number(promoRes?.promoted_count || 0);
+        await onAutoPromotePins(promotablePinIds, settings);
       }
     }
   }
@@ -97,12 +83,6 @@ export async function finalizeHarvestPipeline(ctx) {
   const goldenPinsCount = persistedSummary?.goldenPinsCount !== undefined
     ? Number(persistedSummary.goldenPinsCount)
     : persistedCandidates.filter((c) => c.is_golden_pin).length;
-  const rookieCreatorsCount = persistedSummary?.rookieCreatorsCount !== undefined
-    ? Number(persistedSummary.rookieCreatorsCount)
-    : countRookieOutlierCreators(persistedCandidates);
-  const effectiveWatchlistedCount = persistedSummary?.autoWatchlistedCount !== undefined
-    ? Number(persistedSummary.autoWatchlistedCount)
-    : autoWatchlistedCount;
   const crossoverMatrix = buildNewbornCrossoverMatrix(persistedCandidates, { limit: 30 });
   const routerTelemetry = router.getRedactedTelemetry();
   const isCancelled = Boolean(state.cancelledTriggered || signal?.aborted);
@@ -154,7 +134,6 @@ export async function finalizeHarvestPipeline(ctx) {
     dismissed_skipped_count: summaryFunnel.dismissed_skipped,
     already_known_skipped_count: summaryFunnel.already_known_skipped,
     net_new_pins_count: netNewPinsCount,
-    rookie_creators_count: rookieCreatorsCount,
     stop_reason: resolvedStopReason,
     ...(isBudgetTimeout ? { partial_timeout: true, keywords_completed: keywordsCompleted, keywords_remaining: keywordsRemaining } : {}),
     salvaged_pins_count: salvagedPinsCount,
@@ -177,7 +156,7 @@ export async function finalizeHarvestPipeline(ctx) {
         dismissed_skipped: Number(state.dismissedSkippedCount || 0),
         already_known_skipped: Number(state.alreadyKnownSkippedCount || 0),
         net_new_pins: netNewPinsCount,
-        verified_winners: qualifiedCount, golden_pins_count: goldenPinsCount, rookie_creators_count: rookieCreatorsCount,
+        verified_winners: qualifiedCount, golden_pins_count: goldenPinsCount,
         surfaces_used: uniqueSurfacesExecuted, cookie_mode: router.effectiveMode, completed_at: new Date().toISOString()
       };
       const shardProgressDetail = isBudgetTimeout
@@ -192,11 +171,7 @@ export async function finalizeHarvestPipeline(ctx) {
         counters: {
           scrolled_pins: funnel.scrolled_pins,
           qualified_count: qualifiedCount,
-          golden_pins_count: goldenPinsCount,
-          rookie_creators_count: rookieCreatorsCount,
-          auto_watchlisted_count: effectiveWatchlistedCount,
-          auto_promoted_count: autoPromotedCount,
-          snowball_hops_executed: state.snowballHopsExecuted
+          golden_pins_count: goldenPinsCount
         },
         surfacesExecuted: uniqueSurfacesExecuted,
         cookieMode: router.effectiveMode,
@@ -214,9 +189,7 @@ export async function finalizeHarvestPipeline(ctx) {
             shards_completed = CASE WHEN ${finalStatus} = 'completed' THEN GREATEST(shards_completed, shards_total, 1) ELSE shards_completed END,
             cookie_mode = ${router.effectiveMode}, candidates_discovered = ${funnel.scrolled_pins},
             candidates_qualified = ${qualifiedCount}, golden_pins_count = ${goldenPinsCount},
-            rookie_creators_count = ${rookieCreatorsCount},
-            auto_watchlisted_count = ${effectiveWatchlistedCount}, auto_promoted_count = ${autoPromotedCount},
-            snowball_hops_executed = ${state.snowballHopsExecuted}, telemetry = ${jsonbParam(sql, finalTelemetry)}, completed_at = NOW()
+            telemetry = ${jsonbParam(sql, finalTelemetry)}, completed_at = NOW()
           WHERE status IN ('queued', 'running', 'waiting_for_serp')
             AND id = ${runRowId};
         `.catch((dbErr) => {
@@ -273,7 +246,6 @@ export async function finalizeHarvestPipeline(ctx) {
     profile: null,
     cookie_mode: router.effectiveMode,
     surfaces_executed: uniqueSurfacesExecuted,
-    snowball_hops_executed: state.snowballHopsExecuted,
     idea_page: state.runIdeaPage,
     pin_graph_rules: mergedGraphRules,
     funnel: summaryFunnel,
@@ -290,10 +262,7 @@ export async function finalizeHarvestPipeline(ctx) {
       candidates_discovered: funnel.scrolled_pins,
       candidates_qualified: qualifiedCount,
       golden_pins_count: goldenPinsCount,
-      rookie_creators_count: rookieCreatorsCount,
       fresh_boards_count: freshBoardsDiscovered.length,
-      auto_watchlisted_count: effectiveWatchlistedCount,
-      auto_promoted_count: autoPromotedCount,
       creator_tracked_enrolled_count: creatorTrackedEnrolledCount
     },
     router_telemetry: routerTelemetry,

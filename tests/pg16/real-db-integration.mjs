@@ -3,7 +3,7 @@
  *
  * Ephemeral PostgreSQL 16 Real-Database Integration Suite entrypoint (< 150 LOC).
  * Orchestrates modular PG16 suites under `tests/pg16/helpers/`:
- * - Clean empty-DB migration replay (`001_clean_schema.sql` .. `007_system_settings.sql`), idempotency & `--force`
+ * - Clean empty-DB migration replay (`001_clean_schema.sql` .. `014_schema_clean_slate_mirror.sql`), idempotency & `--force`
  * - Dropped legacy objects, canonical tables/WS1 seeds, CHECK constraints & key rotation
  * - Composite FKs, ON DELETE SET NULL, WS-scoped tombstones, ingestPinsBatch & cascade delete
  * - Typed OID 3802 JSONB via `jsonbParam`, PG16 cookie error rethrows, savepoints & advisory locks
@@ -79,6 +79,7 @@ import { runWave2RedteamPg16Tests } from './helpers/wave2-redteam-pg16-tests.mjs
 import { runPrBAuthCapMig012Pg16Tests } from './helpers/pr-b-auth-cap-mig012-pg16-tests.mjs';
 import { runPr04HydrationVelocityScalePg16Tests } from './helpers/pr04-hydration-velocity-scale-pg16-tests.mjs';
 import { runMig013PerfStoragePg16Tests } from './helpers/mig013-perf-storage-pg16-tests.mjs';
+import { runMig014SchemaCleanSlatePg16Tests } from './helpers/mig014-schema-clean-slate-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -87,7 +88,7 @@ if (!DATABASE_URL && REQUIRE_PG16) {
   throw new Error('PAE_REQUIRE_PG16=1 is set but DATABASE_URL is empty; refusing to skip PG16 integration suite.');
 }
 
-describe('PG16 Real-Database Integration (001..013 Canonical Schema & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
+describe('PG16 Real-Database Integration (001..014 Canonical Schema & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
   let sql;
 
   before(async () => {
@@ -114,7 +115,7 @@ describe('PG16 Real-Database Integration (001..013 Canonical Schema & Behavioral
     await runPg16LegacyV4PurgeTests(sql);
   });
 
-  it('omits dropped legacy & transitional objects, creates all 46 canonical tables + WS1 seeds, enforces constraints, and rotates keys', async () => {
+  it('omits dropped legacy & transitional objects, creates all 45 canonical tables + WS1 seeds, enforces constraints, and rotates keys', async () => {
     await runPg16SchemaAndCryptoTests(sql);
   });
 
@@ -340,5 +341,9 @@ describe('PG16 Real-Database Integration (001..013 Canonical Schema & Behavioral
 
   it('proves PR-05 Migration 013 Storage, TOAST Autovacuum, Hot Indexes & E2E Outcomes on real PG16: double --force replay, 7 drops / 10 creates, domain_official_username + interest_slug + promoted backfills, pg_stat_statements guard, warmed EXPLAIN index locks, 0 TOAST rewrite, A2/A3, promoted unsticking & wctp distinctness guard', async () => {
     await runMig013PerfStoragePg16Tests(sql);
+  });
+
+  it('proves PR-08 Migration 014 Clean-Slate Schema Mirror on real PG16: pre-014 backfill & corrupt fallback, 45 tables & 0 of 15 dropped symbols, 001..014 --force replay with 0 workspace_settings attnum churn, read-only superseded-checksum allowlist skip & fail-closed tamper guard, and tightened chk_nr_run_type & chk_ws_taxonomy_refresh_days', async () => {
+    await runMig014SchemaCleanSlatePg16Tests(sql);
   });
 });

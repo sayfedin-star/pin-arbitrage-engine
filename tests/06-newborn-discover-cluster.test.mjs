@@ -41,7 +41,7 @@ describe('06. Newborn Settings, Surface Deadlock Fix, Qualification & Outlier Ra
     await runNewbornSettingsAndScoringTests();
   });
 
-  it('parses smart hunt inputs, preserves snowball_hop >= 1, guards prototype pollution, and extracts uncapped Idea Page pivots & related interests', async () => {
+  it('parses smart hunt inputs, merges multi-surface candidate records, guards prototype pollution, and extracts uncapped Idea Page pivots & related interests', async () => {
     await runNewbornIdeaPageAndLaunchpadTests();
   });
 });

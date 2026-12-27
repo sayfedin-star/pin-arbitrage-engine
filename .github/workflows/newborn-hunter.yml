@@ -145,7 +145,7 @@ jobs:
           node scripts/newborn-fleet.mjs --mode=dispatch
 
   # ============================================================================
-  # STAGE 1: Sharded Newborn Discovery / Watchlist Poll Fleet (Up to 20 Workers)
+  # STAGE 1: Sharded Newborn Discovery & Scheduled Re-Hunt Fleet (Up to 20 Workers)
   # ============================================================================
   hunter-fleet:
     name: "Newborn Worker · ${{ matrix.label || format('Run #{0} Shard {1}/{2}', matrix.run_id, matrix.worker_index, matrix.worker_total) }}"

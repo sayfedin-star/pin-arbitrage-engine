@@ -54,7 +54,7 @@ function makeTaxMockSql({ folder, kw, targets = () => ({}), counts, pins = [], c
     if (/FROM workspaces w/i.test(q)) return TWO_WS;
     if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (folder && /FROM keyword_folders/i.test(q)) return [typeof folder === 'function' ? folder() : folder];
-    if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: targets() }];
+    if (/FROM workspace_settings/i.test(q)) return [{ ...targets() }];
     if (kw && /FROM tracked_keywords tk/i.test(q)) return [kw];
     if (/AS row_kind/i.test(q)) return [{ row_kind: 'counts', ...ZERO_COUNTS, ...counts }, ...pins];
     if (matchingPins && /COUNT\(\*\) OVER\(\)::int AS total_matching/i.test(q)) return matchingPins;

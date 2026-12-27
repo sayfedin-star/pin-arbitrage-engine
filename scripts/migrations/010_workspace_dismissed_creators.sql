@@ -42,34 +42,54 @@ CREATE TABLE IF NOT EXISTS public.workspace_dismissed_creators (
 CREATE INDEX IF NOT EXISTS idx_wdc_username_workspace
   ON public.workspace_dismissed_creators (username, workspace_id);
 
--- 2. Idempotently migrate legacy workspace-level JSONB dismissals (`folder_id = NULL`)
-INSERT INTO public.workspace_dismissed_creators (workspace_id, folder_id, username)
-SELECT DISTINCT
-  ws.workspace_id,
-  NULL::integer AS folder_id,
-  norm.username
-FROM public.workspace_settings ws
-CROSS JOIN LATERAL jsonb_array_elements(
-  CASE
-    WHEN jsonb_typeof(ws.extraction_targets) = 'object'
-      AND jsonb_typeof(ws.extraction_targets->'dismissed_creator_handles') = 'array'
-    THEN ws.extraction_targets->'dismissed_creator_handles'
-    ELSE '[]'::jsonb
-  END
-) AS raw(elem)
-CROSS JOIN LATERAL (
-  SELECT LOWER(BTRIM(REPLACE(COALESCE(raw.elem #>> '{}', ''), '@', ''), E' \t\r\n')) AS username
-) AS norm
-WHERE jsonb_typeof(ws.extraction_targets) = 'object'
-  AND jsonb_typeof(ws.extraction_targets->'dismissed_creator_handles') = 'array'
-  AND jsonb_typeof(raw.elem) = 'string'
-  AND norm.username <> ''
-  AND CHAR_LENGTH(norm.username) <= 50
-  AND norm.username ~ '^[a-z0-9][a-z0-9._-]{1,49}$'
-  AND norm.username !~ '^(preview_|__system_)'
-  AND norm.username = LOWER(BTRIM(norm.username))
-  AND POSITION('@' IN norm.username) = 0
-ON CONFLICT (workspace_id, folder_id, username) DO NOTHING;
+-- 2. Idempotently migrate & strip legacy workspace-level JSONB dismissals (`folder_id = NULL`) when pre-014 extraction_targets exists
+DO $mig010_guard$
+BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'workspace_settings'
+      AND column_name = 'extraction_targets'
+  ) THEN
+    EXECUTE $mig010_ins$
+      INSERT INTO public.workspace_dismissed_creators (workspace_id, folder_id, username)
+      SELECT DISTINCT
+        ws.workspace_id,
+        NULL::integer AS folder_id,
+        norm.username
+      FROM public.workspace_settings ws
+      CROSS JOIN LATERAL jsonb_array_elements(
+        CASE
+          WHEN jsonb_typeof(ws.extraction_targets) = 'object'
+            AND jsonb_typeof(ws.extraction_targets->'dismissed_creator_handles') = 'array'
+          THEN ws.extraction_targets->'dismissed_creator_handles'
+          ELSE '[]'::jsonb
+        END
+      ) AS raw(elem)
+      CROSS JOIN LATERAL (
+        SELECT LOWER(BTRIM(REPLACE(COALESCE(raw.elem #>> '{}', ''), '@', ''), E' \t\r\n')) AS username
+      ) AS norm
+      WHERE jsonb_typeof(ws.extraction_targets) = 'object'
+        AND jsonb_typeof(ws.extraction_targets->'dismissed_creator_handles') = 'array'
+        AND jsonb_typeof(raw.elem) = 'string'
+        AND norm.username <> ''
+        AND CHAR_LENGTH(norm.username) <= 50
+        AND norm.username ~ '^[a-z0-9][a-z0-9._-]{1,49}$'
+        AND norm.username !~ '^(preview_|__system_)'
+        AND norm.username = LOWER(BTRIM(norm.username))
+        AND POSITION('@' IN norm.username) = 0
+      ON CONFLICT (workspace_id, folder_id, username) DO NOTHING
+    $mig010_ins$;
+
+    EXECUTE $mig010_upd$
+      UPDATE public.workspace_settings
+      SET extraction_targets = extraction_targets - 'dismissed_creator_handles'
+      WHERE jsonb_typeof(extraction_targets) = 'object'
+        AND extraction_targets ? 'dismissed_creator_handles'
+    $mig010_upd$;
+  END IF;
+END $mig010_guard$;
 
 -- 3. Idempotently migrate legacy folder-level JSONB dismissals (`folder_id = kf.id`)
 INSERT INTO public.workspace_dismissed_creators (workspace_id, folder_id, username)
@@ -100,12 +120,7 @@ WHERE jsonb_typeof(kf.metadata) = 'object'
   AND POSITION('@' IN norm.username) = 0
 ON CONFLICT (workspace_id, folder_id, username) DO NOTHING;
 
--- 4. Strip legacy JSONB dismissal arrays from `workspace_settings` and `keyword_folders`
-UPDATE public.workspace_settings
-SET extraction_targets = extraction_targets - 'dismissed_creator_handles'
-WHERE jsonb_typeof(extraction_targets) = 'object'
-  AND extraction_targets ? 'dismissed_creator_handles';
-
+-- 4. Strip legacy JSONB dismissal array from `keyword_folders`
 UPDATE public.keyword_folders
 SET metadata = metadata - 'dismissed_creators'
 WHERE jsonb_typeof(metadata) = 'object'

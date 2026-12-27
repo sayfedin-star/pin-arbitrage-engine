@@ -59,7 +59,7 @@ function makeCampaignSql({ captured = [], universe = [COUNTS_ROW, ...UNIVERSE_PI
     if (/FROM workspaces w/i.test(q)) return TWO_WS;
     if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/FROM keyword_folders/i.test(q)) return [{ id: 12, workspace_id: 1, name: 'Dinner Ops', metadata: {} }];
-    if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7 } }];
+    if (/FROM workspace_settings/i.test(q)) return [{ taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
     if (/AS row_kind/i.test(q)) return universe;
     if (/total_matching/i.test(q)) return coldRows || [];
     if (/FROM pinterest_interest_taxonomy pit/i.test(q)) {
@@ -273,7 +273,7 @@ const makeSyncSql = ({ overnight = true } = {}) => createMockSql((q) => {
   if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
   if (/FROM public\.trends_cache/i.test(q) && /SELECT/i.test(q)) return overnight ? [overnightRow()] : [];
   if (/FROM keyword_folders/i.test(q)) return [{ id: 12, workspace_id: 1, name: 'Dinner Ops', metadata: {} }];
-  if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, execution_mode: 'fleet', extraction_targets: {} }];
+  if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
   return [];
 });
 
@@ -383,7 +383,7 @@ describe('214.7 RT-NEW-1 slim cached baseState, warm tree/unmapped pins & 96 MiB
     const sql = createMockSql((q, vals) => {
       captured.push({ q, vals });
       if (/FROM keyword_folders/i.test(q)) return [{ id: 12, workspace_id: 1, name: 'Dinner Ops', metadata: {} }];
-      if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7 } }];
+      if (/FROM workspace_settings/i.test(q)) return [{ taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       if (/AS row_kind/i.test(q)) return [{ ...COUNTS_ROW, all_count: branchPins.length, active_serp_count: branchPins.length }, ...branchPins];
       if (/FROM pinterest_interest_taxonomy pit/i.test(q)) return taxRows;
       return [];
@@ -424,7 +424,7 @@ describe('214.7 RT-NEW-1 slim cached baseState, warm tree/unmapped pins & 96 MiB
     ));
     const largeSql = createMockSql((q) => {
       if (/FROM keyword_folders/i.test(q)) return [{ id: 77, workspace_id: 1, name: 'Large Campaign', metadata: {} }];
-      if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7 } }];
+      if (/FROM workspace_settings/i.test(q)) return [{ taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       if (/AS row_kind/i.test(q)) return [{ ...COUNTS_ROW, all_count: largePins.length, active_serp_count: largePins.length }, ...largePins];
       if (/FROM pinterest_interest_taxonomy pit/i.test(q)) {
         return Array.from({ length: 600 }, (_, i) => ({
@@ -457,7 +457,7 @@ describe('214.8 RT-4 cold non-all campaign_total_unique_slugs & immutable warm r
     const sql = createMockSql((q) => {
       captured.push(q);
       if (/FROM keyword_folders/i.test(q)) return [{ id: 12, workspace_id: 1, name: 'Gingerbread', metadata: { taxonomy_sync_summary: { total: 13231 } } }];
-      if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7 } }];
+      if (/FROM workspace_settings/i.test(q)) return [{ taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       if (/AS row_kind/i.test(q)) return [{ ...COUNTS_ROW, all_count: 2, active_serp_count: 2, newborn_count: 2 }, UNIVERSE_PINS[0], UNIVERSE_PINS[2]];
       return [];
     });

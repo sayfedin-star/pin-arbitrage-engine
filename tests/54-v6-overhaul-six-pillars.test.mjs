@@ -126,7 +126,7 @@ describe('54.1 — Pillar 1: Non-Reactive Unified Taxonomy Studio Engine, Honest
     assert.equal(getSettingsPageHtml().includes('ext-boards'), false);
 
     const mockTerms = Array.from({ length: 720 }, (_, i) => ({ slug: `kw-term-${i}`, term: `kw term ${i}`, pin_count: 2, velocity_sum: 20, max_saves: 1000 - i }));
-    const qSql = createMockSql((q) => (/FROM tracked_keywords tk/i.test(q) ? [{ keyword_id: 42, keyword: 'kw term', workspace_id: 1, ws_targets: {}, folder_meta: null }] : (/FROM grouped_tags/i.test(q) ? mockTerms : [])));
+    const qSql = createMockSql((q) => (/FROM tracked_keywords tk/i.test(q) ? [{ keyword_id: 42, keyword: 'kw term', workspace_id: 1, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true, folder_meta: null }] : (/FROM grouped_tags/i.test(q) ? mockTerms : [])));
     const collected = await collectShardedGlobalDueTerms(qSql, { mode: 'keyword_sync', workspaceId: 1, keywordId: 42 });
     assert.equal(collected.shardDue.length, 720, 'keyword_sync must not truncate at legacy 500-term ceiling');
   });

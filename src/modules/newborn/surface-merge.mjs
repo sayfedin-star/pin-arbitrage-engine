@@ -102,8 +102,6 @@ export function mergeCandidatePinRecords(base, incoming) {
     const b = decodeHtmlEntities(bVal || '').trim(), inc = decodeHtmlEntities(iVal || '').trim();
     return (incoming.is_hydrated && inc) ? inc : ((base.is_hydrated && !incoming.is_hydrated && b) ? b : (inc || b || ''));
   };
-  const bHop = Number.isFinite(Number(base.snowball_hop)) ? Number(base.snowball_hop) : 0;
-  const iHop = Number.isFinite(Number(incoming.snowball_hop)) ? Number(incoming.snowball_hop) : 0;
 
   const selfPinId = incoming.pin_id || base.pin_id;
 
@@ -116,7 +114,6 @@ export function mergeCandidatePinRecords(base, incoming) {
     aggregated_pin_data_id: incoming.aggregated_pin_data_id || base.aggregated_pin_data_id || null, root_pin_id: resolveNonSelfRootPinId(incoming.root_pin_id || base.root_pin_id, selfPinId),
     first_surface: firstSurface, discovered_surfaces: surfaces, seed_query: base.seed_query || incoming.seed_query || null,
     matched_queries: Array.from(new Set([...(base.matched_queries || []), ...(base.seed_query ? [base.seed_query] : []), ...(incoming.matched_queries || []), ...(incoming.seed_query ? [incoming.seed_query] : [])].map((q) => String(q || '').trim().toLowerCase()).filter(Boolean))),
-    snowball_parent_pin_id: base.snowball_parent_pin_id || incoming.snowball_parent_pin_id || null, snowball_hop: (bHop > 0 && iHop > 0) ? Math.min(bHop, iHop) : Math.max(bHop, iHop),
     description: preferText(base.description, incoming.description), alt_text: preferText(base.alt_text, incoming.alt_text),
     image_url: incoming.image_url || base.image_url || '', image_signature: incoming.image_signature || base.image_signature || null,
     dominant_color: (incoming.dominant_color && incoming.dominant_color !== '#888888') ? incoming.dominant_color : (base.dominant_color || '#888888'),

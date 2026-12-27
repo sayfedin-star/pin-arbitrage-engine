@@ -122,7 +122,6 @@ export function buildPinSerpCampaignsAndNewbornSql(sql, cleanPinId, cleanWid) {
         wnp.pin_id, wnp.seed_query, wnp.stage, wnp.qualified,
         wnp.first_surface AS discovery_surface, wnp.discovered_surfaces,
         wnp.folder_id, wnp.source_keyword_id, wnp.first_run_id, wnp.last_run_id,
-        wnp.snowball_parent_pin_id, wnp.snowball_hop,
         wnp.discovery_board_name, wnp.discovery_board_url,
         wnp.golden_score, wnp.is_golden_pin, wnp.is_rookie_outlier, wnp.outlier_ratio,
         wnp.consecutive_qualifying_days, wnp.last_qualified_date,

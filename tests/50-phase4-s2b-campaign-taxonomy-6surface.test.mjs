@@ -32,7 +32,7 @@ const makeBaseTaxSql = (handler) => createMockSql((q, vals) => {
   const custom = handler?.(q, vals);
   if (custom !== undefined) return custom;
   if (/FROM keyword_folders/i.test(q) && !/LOWER\(BTRIM\(name\)\)/i.test(q)) return [{ id: 12, workspace_id: 1, name: 'Dinner Ops', metadata: {} }];
-  if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7 } }];
+  if (/FROM workspace_settings/i.test(q)) return [{ taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
   return [];
 });
 const postJson = (app, url, body) => app.inject({ method: 'POST', url, headers: H(1), payload: JSON.stringify(body) });
@@ -113,7 +113,7 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
         return (Number(vals[0]) === 12 && Number(vals[1]) === 1)
           ? [{ id: 12, workspace_id: 1, name: 'WS1 Dinner', metadata: { taxonomy_refresh_days: 14, taxonomy_last_synced_at: '2026-12-09T03:00:00Z' } }] : [];
       }
-      if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7 } }];
+      if (/FROM workspace_settings/i.test(q)) return [{ taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       if (/AS row_kind/i.test(q)) {
         aggQueries += 1;
         return [
@@ -211,7 +211,7 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
     const kwTaxSql = makeBaseTaxSql((q) => {
       kwSqlCalls.push(q);
       if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
-      if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_scope_include_related: true } }];
+      if (/FROM workspace_settings/i.test(q)) return [{ taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       if (/FROM tracked_keywords tk/i.test(q)) return [{ keyword_id: 71, term: 'easy dinner', slug: 'easy-dinner' }];
     });
     await getScopedTaxonomyIntelligence(kwTaxSql, { scope: 'keyword', keywordId: 71, workspaceId: 1, surface: 'all', refresh: true });
@@ -286,7 +286,7 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
 describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync Endpoints', () => {
   it('persists taxonomy_refresh_days (null|0|7|14|30) + reset_taxonomy_refresh_days and rejects invalid values with 400', async () => {
     let folderMeta = {};
-    const folderRow = () => [{ id: 12, workspace_id: 1, name: 'Dinner Ops', metadata: folderMeta, ws_extraction_targets: { taxonomy_refresh_days: 7 } }];
+    const folderRow = () => [{ id: 12, workspace_id: 1, name: 'Dinner Ops', metadata: folderMeta, ws_taxonomy_refresh_days: 7, ws_taxonomy_scope_include_related: true }];
     const cadSql = makeBaseTaxSql((q, vals) => {
       if (/UPDATE keyword_folders/i.test(q)) {
         const strip = vals[vals.length - 4] === true;
@@ -314,7 +314,7 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
     let wsMode = 'fleet';
     const syncSql = makeBaseTaxSql((q) => {
       if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
-      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, execution_mode: wsMode, extraction_targets: { taxonomy_refresh_days: 7 } }];
+      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, execution_mode: wsMode, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       if (/FROM tracked_keywords tk/i.test(q)) return [{ keyword_id: 71, id: 71, keyword: 'sheet pan dinner', term: 'sheet pan dinner', workspace_id: 1 }];
     });
 
@@ -459,7 +459,7 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
     const sql = createMockSql((q) => {
       overviewQueries.push(q);
       if (/FROM keyword_folders kf/i.test(q)) {
-        return [{ id: 12, workspace_id: 1, name: 'Test Camp', metadata: { taxonomy_scope_include_related: false }, ws_extraction_targets: {} }];
+        return [{ id: 12, workspace_id: 1, name: 'Test Camp', metadata: { taxonomy_scope_include_related: false }, ws_taxonomy_refresh_days: 7, ws_taxonomy_scope_include_related: true }];
       }
       if (/FROM keyword_folder_items i/i.test(q)) return [];
       if (/pin_graph_seeds_count/i.test(q)) return [{ pin_graph_seeds_count: 1, promoted_ads_count: 0, pinned_domain_count: 0, creator_count: 0 }];

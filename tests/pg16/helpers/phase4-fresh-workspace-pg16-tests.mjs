@@ -20,7 +20,6 @@ import {
   getWorkspaceSettingsBundle,
   saveWorkspaceCookie
 } from '../../../src/modules/workspaces/context.mjs';
-import { buildDefaultExtractionTargetsForDb } from '../../../src/modules/workspaces/settings-helpers.mjs';
 import { runModularKeywordIntake } from '../../../src/modules/keywords/intake-orchestrator.mjs';
 import { crawlKeywordSERP } from '../../../src/modules/keywords/serp-crawler.mjs';
 import {
@@ -94,13 +93,13 @@ export async function runPhase4FreshWorkspacePg16Tests(sql) {
     assert.equal(rawSettings.auto_track_serp_creators, true);
     assert.equal(Number(rawSettings.default_newborn_cadence_days), 10);
     assert.equal('execution_mode' in rawSettings, false, '004 drops workspace_settings.execution_mode');
-    assert.equal(Number(rawSettings.newborn_max_daily_campaigns), 5);
+    assert.equal(Number(rawSettings.taxonomy_refresh_days), 7);
+    assert.equal(rawSettings.taxonomy_scope_include_related, true);
     assert.equal(rawSettings.retention_enabled, false);
     assert.equal(Number(rawSettings.retention_days), 95);
     assert.equal(Number(rawSettings.auth_max_concurrent_shards_per_cookie), 4);
     assert.equal('cookie_health' in rawSettings || 'pinterest_cookie_enc' in rawSettings, false);
     assert.equal(rawSettings.pin_graph_rules?.engine_mode, 'seo_pure');
-    assert.deepEqual(rawSettings.extraction_targets, buildDefaultExtractionTargetsForDb());
 
     const wsSettings = await getWorkspaceSettings(tx, ws4.id);
     assert.equal(wsSettings.workspace_id, ws4.id);

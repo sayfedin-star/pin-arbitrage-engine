@@ -37,11 +37,7 @@ export async function persistNewbornShardCompletion(sql, {
     ? sql`
         candidates_discovered = candidates_discovered + ${Number(counters.scrolled_pins || 0)},
         candidates_qualified = candidates_qualified + ${Number(counters.qualified_count || 0)},
-        golden_pins_count = golden_pins_count + ${Number(counters.golden_pins_count || 0)},
-        rookie_creators_count = rookie_creators_count + ${Number(counters.rookie_creators_count || 0)},
-        auto_watchlisted_count = auto_watchlisted_count + ${Number(counters.auto_watchlisted_count || 0)},
-        auto_promoted_count = auto_promoted_count + ${Number(counters.auto_promoted_count || 0)},
-        snowball_hops_executed = GREATEST(snowball_hops_executed, ${Number(counters.snowball_hops_executed || 0)}),`
+        golden_pins_count = golden_pins_count + ${Number(counters.golden_pins_count || 0)},`
     : sql``;
   const surfacesSql = Array.isArray(surfacesExecuted)
     ? sql`

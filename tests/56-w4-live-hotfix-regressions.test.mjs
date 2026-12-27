@@ -142,7 +142,7 @@ describe('56A. P0 Fat-Breadcrumb 2,000-Term Campaign & Keyword Taxonomy Wire Bud
       if (/FROM workspaces w/i.test(q)) return [{ id: 1, name: 'WS1', slug: 'ws1', icon: 'briefcase', is_default: true }];
       if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
       if (/FROM keyword_folders/i.test(q)) return [{ id: 2, workspace_id: 1, name: 'Christmas Baking', metadata: { taxonomy_last_synced_at: '2026-12-11T08:00:00.000Z' } }];
-      if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7, taxonomy_scope_include_related: true } }];
+      if (/FROM workspace_settings/i.test(q)) return [{ taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       if (/AS row_kind/i.test(q)) return [{ row_kind: 'counts', all_count: 40, active_serp_count: 40, displaced_vault_count: 0, newborn_count: 0, related_count: 10, zero_annotation_pins_count: 0 }, ...pinRows];
       if (/FROM pinterest_interest_taxonomy/i.test(q)) return trendsCacheRows;
       if (/FROM keyword_folder_items kfi JOIN tracked_keywords tk/i.test(q)) return [{ keyword_id: 23, term: 'christmas cookies', slug: 'christmas-cookies', search_volume: 500000, interest_id: '999001' }];

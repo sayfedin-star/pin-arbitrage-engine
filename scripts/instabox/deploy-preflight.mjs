@@ -63,12 +63,13 @@ export function evaluateRemotePgReadOnlyPayload(rawPgRo) {
     const unencryptedCookies = Number(parsed?.unencrypted_cookies ?? -1);
     const anchorsDropped = parsed?.anchors_dropped === true;
     const ruleProfilesDropped = parsed?.rule_profiles_dropped !== false;
-    const pass = unencryptedCookies === 0 && anchorsDropped && ruleProfilesDropped;
+    const camDropped = parsed?.cam_dropped !== false;
+    const pass = unencryptedCookies === 0 && anchorsDropped && ruleProfilesDropped && camDropped;
     return {
       pass,
       reason: pass
         ? 'OK'
-        : `unencrypted_cookies=${unencryptedCookies}, anchors_dropped=${String(parsed?.anchors_dropped)}, rule_profiles_dropped=${String(parsed?.rule_profiles_dropped)}`,
+        : `unencrypted_cookies=${unencryptedCookies}, anchors_dropped=${String(parsed?.anchors_dropped)}, rule_profiles_dropped=${String(parsed?.rule_profiles_dropped)}, cam_dropped=${String(parsed?.cam_dropped)}`,
       parsed
     };
   } catch (_) {

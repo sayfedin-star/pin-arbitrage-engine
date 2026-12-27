@@ -36,7 +36,6 @@ import {
   updateWorkspaceSettings
 } from '../../src/modules/workspaces/context.mjs';
 import { buildWorkspaceCookieAad, encryptSecret } from '../../src/lib/secret-crypto.mjs';
-import { buildDefaultExtractionTargetsForDb } from '../../src/modules/workspaces/settings-helpers.mjs';
 import {
   checkPinterestCircuitBreaker,
   tripPinterestCircuitBreaker
@@ -232,7 +231,7 @@ export async function runQuickPeekAndTrackGateTests() {
 
 export async function runFreshWorkspaceColdStartAndLegacyContractTests() {
   resetPinterestCircuitBreakerForTest();
-  // 1. Transactional createWorkspace initializes full canonical defaults (incl. extraction_targets + pin_graph_rules)
+  // 1. Transactional createWorkspace initializes full canonical defaults (incl. typed taxonomy cols + pin_graph_rules)
   //    and collision-resistant slugs across rapid consecutive creations
   const createdSettingsInserts = [];
   const createdSlugs = [];
@@ -240,7 +239,7 @@ export async function runFreshWorkspaceColdStartAndLegacyContractTests() {
   const wsSql = createMockSql((q, vals) => {
     if (q.includes('INSERT INTO workspaces')) {
       createdSlugs.push(vals[1]);
-      return [{ id: nextWsId++, name: vals[0], slug: vals[1], icon: vals[2], is_default: false, owner_user_id: null }];
+      return [{ id: nextWsId++, name: vals[0], slug: vals[1], icon: vals[2], is_default: false }];
     }
     if (q.includes('INSERT INTO workspace_settings')) {
       createdSettingsInserts.push({ q, vals });
@@ -262,15 +261,15 @@ export async function runFreshWorkspaceColdStartAndLegacyContractTests() {
   const ws4SettingsVals = createdSettingsInserts[0].vals;
   assert.equal(ws4SettingsVals[0], 4);
   assert.equal(ws4SettingsVals[2], 1500, 'Fresh workspace min_repin_count must default to 1500');
-  assert.equal(ws4SettingsVals[4], 25, 'Fresh workspace default_serp_top_n must default to 25');
-  assert.equal(ws4SettingsVals[5], true, 'Fresh workspace auto_track_serp_creators must default to true');
+  assert.equal(ws4SettingsVals[3], 25, 'Fresh workspace default_serp_top_n must default to 25');
+  assert.equal(ws4SettingsVals[4], true, 'Fresh workspace auto_track_serp_creators must default to true');
+  assert.equal(ws4SettingsVals[7], 7, 'Fresh workspace taxonomy_refresh_days must default to 7');
+  assert.equal(ws4SettingsVals[8], true, 'Fresh workspace taxonomy_scope_include_related must default to true');
   assert.equal(ws4SettingsVals[13], 4, 'Fresh workspace auth_max_concurrent_shards_per_cookie must default to 4');
-  assert.equal(ws4SettingsVals[14], 5, 'Fresh workspace newborn_max_daily_campaigns must default to 5');
-  assert.equal(ws4SettingsVals[15], false, 'Fresh workspace retention_enabled must default to false');
-  assert.equal(ws4SettingsVals[16], 95, 'Fresh workspace retention_days must default to 95');
-  assert.equal(ws4SettingsVals[17], false, 'Fresh workspace capture_promoted_ads must default to false');
-  assert.deepEqual(parseJsonVal(ws4SettingsVals[18]), buildDefaultExtractionTargetsForDb());
-  assert.equal(parseJsonVal(ws4SettingsVals[19])?.engine_mode, 'seo_pure');
+  assert.equal(ws4SettingsVals[14], false, 'Fresh workspace retention_enabled must default to false');
+  assert.equal(ws4SettingsVals[15], 95, 'Fresh workspace retention_days must default to 95');
+  assert.equal(ws4SettingsVals[16], false, 'Fresh workspace capture_promoted_ads must default to false');
+  assert.equal(parseJsonVal(ws4SettingsVals[17])?.engine_mode, 'seo_pure');
 
   // 2. Fresh-Workspace 5-Keyword Cold-Start Intake in BOTH Zero-Cookie Guest-Only AND Authenticated Dual-SERP modes
   const fiveKeywords = ['sourdough starter', 'ceramic mug', 'linen curtains', 'matcha whisk', 'cedar planter'];
@@ -305,8 +304,7 @@ export async function runFreshWorkspaceColdStartAndLegacyContractTests() {
         return [{
           ...DEFAULT_WORKSPACE_SETTINGS,
           workspace_id: 4,
-          execution_mode: 'direct',
-          extraction_targets: buildDefaultExtractionTargetsForDb()
+          execution_mode: 'direct'
         }];
       }
       if (q.includes('FROM tracked_keywords') && q.includes('FOR KEY SHARE')) return [];

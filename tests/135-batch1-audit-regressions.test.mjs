@@ -246,7 +246,7 @@ describe('135. Batch 1 — Adversarial Audit Regressions (P1 #1..#4 & P2)', () =
         return [{ id: runRow.id }];
       }
       if (/FROM newborn_run_candidates/i.test(q) && /verified_winners/i.test(q)) {
-        return [{ verified_winners: 1, golden_pins_count: 0, rookie_creators_count: 0, db_net_new_pins: 1 }];
+        return [{ verified_winners: 1, golden_pins_count: 0, db_net_new_pins: 1 }];
       }
       if (/FROM keyword_folder_items kfi/i.test(q) && /newborn_empty_cycles/i.test(q)) {
         const kws = vals.find(Array.isArray) || [];

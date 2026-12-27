@@ -328,7 +328,7 @@ describe('45C. Zero-Cookie POST trends.pinterest.com/term_images/ CSRF Transport
 });
 
 describe('45D. Default Taxonomy Refresh Cadence (Zero-DDL), Schema Locks & /settings UI Audit', () => {
-  it('persists taxonomy_refresh_days in extraction_targets JSONB while locking wire keys & validating 400s', async () => {
+  it('persists taxonomy_refresh_days in typed column while locking wire keys & validating 400s', async () => {
     assert.deepEqual([...VALID_TAXONOMY_REFRESH_DAYS], [0, 7, 14, 30]);
     assert.equal(DEFAULT_WORKSPACE_SETTINGS.taxonomy_refresh_days, 7);
     assert.equal(Object.keys(DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules).length, 5);
@@ -341,16 +341,17 @@ describe('45D. Default Taxonomy Refresh Cadence (Zero-DDL), Schema Locks & /sett
     assert.deepEqual(wlProps.has_dossier, { type: ['boolean', 'null'] });
     assert.deepEqual(wlProps.has_domain_dossier, { type: ['boolean', 'null'] });
 
-    let storedExt = { taxonomy_refresh_days: 7, taxonomy_scope_include_related: true };
+    let storedTaxDays = 7;
+    let storedTaxIncRel = true;
     const sql = createMockSql((q, vals) => {
       if (q.includes('FROM workspaces w')) return [{ id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 }];
       if (q.includes('INSERT INTO workspace_settings')) {
-        const rawExt = vals[10]?.value ?? vals[10];
-        storedExt = typeof rawExt === 'string' ? JSON.parse(rawExt) : rawExt;
-        return [{ ...DEFAULT_WORKSPACE_SETTINGS, workspace_id: 1, default_serp_top_n: vals[4], extraction_targets: storedExt, updated_at: '2026-12-09T00:00:00Z' }];
+        storedTaxDays = Number(vals[7]);
+        storedTaxIncRel = Boolean(vals[8]);
+        return [{ ...DEFAULT_WORKSPACE_SETTINGS, workspace_id: 1, default_serp_top_n: vals[3], taxonomy_refresh_days: storedTaxDays, taxonomy_scope_include_related: storedTaxIncRel, updated_at: '2026-12-09T00:00:00Z' }];
       }
       if (q.includes('FROM workspace_settings')) {
-        return [{ ...DEFAULT_WORKSPACE_SETTINGS, workspace_id: 1, extraction_targets: storedExt, updated_at: '2026-12-09T00:00:00Z' }];
+        return [{ ...DEFAULT_WORKSPACE_SETTINGS, workspace_id: 1, taxonomy_refresh_days: storedTaxDays, taxonomy_scope_include_related: storedTaxIncRel, updated_at: '2026-12-09T00:00:00Z' }];
       }
       return [];
     });
@@ -367,14 +368,14 @@ describe('45D. Default Taxonomy Refresh Cadence (Zero-DDL), Schema Locks & /sett
         const p = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' }, payload: { taxonomy_refresh_days: days } });
         assert.equal(p.statusCode, 200);
         assert.equal(p.json().settings.taxonomy_refresh_days, days);
-        assert.equal(storedExt.taxonomy_refresh_days, days);
+        assert.equal(storedTaxDays, days);
         assert.equal('extraction_targets' in p.json().settings, false);
       }
 
       const partial = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' }, payload: { default_serp_top_n: 30 } });
       assert.equal(partial.statusCode, 200);
       assert.equal(partial.json().settings.taxonomy_refresh_days, 30);
-      assert.equal(storedExt.taxonomy_refresh_days, 30);
+      assert.equal(storedTaxDays, 30);
 
       for (const badVal of [5, 99, -1, 7.5, 'daily', null, true]) {
         const badRes = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' }, payload: { taxonomy_refresh_days: badVal } });

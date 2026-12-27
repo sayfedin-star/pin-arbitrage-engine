@@ -7,7 +7,7 @@
  *   - 244.2: Iron Gate G2 — AST outer-`sql` transaction leak guard (`.begin`, `.savepoint`, `.transaction`,
  *            `runInTx`, `runInRetryableTx`, `runInSavepoint`, `attachTransactionBridge`, nested closures)
  *   - 244.3: Iron Gate G3 — `scripts/patch-postgres.mjs --check` (strict read-only) & fail-closed apply
- *   - 244.4: Iron Gate G5 — Declarative AST retired-symbol guard (10 tables, comments/regclass/PR-08 1-block add)
+ *   - 244.4: Iron Gate G5 — Declarative AST retired-symbol guard (25 V6-001+V6-014 symbols & strict SQL-context AST scoping)
  *   - 244.5: Iron Gate G6 — Zero-heuristic fail-closed SQL `.catch()` guard (positive + negative + cross-file factory)
  *   - 244.6: Full live repository `verifyAcyclicModuleDag(process.cwd())` Iron Gate pass
  */
@@ -321,33 +321,79 @@ describe('244.3 Iron Gate G3 — patch-postgres.mjs --check & Fail-Closed Apply'
 });
 
 describe('244.4 Iron Gate G5 — Declarative AST Retired-Symbol Guard', () => {
-  it('enforces all 10 retired tables in literals, exempts comments/regclass/migrations, and supports PR-08 1-block additions', async () => {
+  it('enforces all 25 retired V6-001 & V6-014 symbols with strict AST SQL-context scoping and zero non-SQL false positives', async () => {
     const reg = getRetiredSymbolRegistryForTest();
-    assert.equal(reg.length, 10);
+    assert.equal(reg.length, 25);
     const names = reg.map((r) => r.symbol);
-    assert.ok(names.includes('pin_visual_search_cache'));
-    assert.ok(names.includes('app_settings'));
+    assert.ok(names.includes('pin_visual_search_cache') && names.includes('app_settings') && names.includes('cluster_arbitrage_metrics'));
 
     for (const sym of names) {
-      const src = `export const q = (sql) => sql\`SELECT * FROM ${sym}\`;`;
-      const v = inspectFileRetiredSymbolsForTest(parseMod(src), src, 'src/modules/pins/bad.mjs');
-      assert.ok(v.some((m) => m.includes(sym)), `G5 must catch retired table ${sym}`);
+      const src = `export const q = (sql) => sql\`SELECT ${sym} FROM t\`;`;
+      assert.ok(inspectFileRetiredSymbolsForTest(parseMod(src), src, 'src/modules/pins/bad.mjs').some((m) => m.includes(sym)), `G5 must catch ${sym} in SQL`);
+    }
+    const globalV614 = [
+      'cluster_arbitrage_metrics', 'rookie_creators_count', 'auto_watchlisted_count', 'auto_promoted_count',
+      'snowball_hops_executed', 'snowball_parent_pin_id', 'snowball_hop', 'individual_prod_score',
+      'recgpt_transition_score', 'sequence_role', 'owner_user_id'
+    ];
+    for (const sym of globalV614) {
+      const nonSql = `export const k = '${sym}';`;
+      assert.ok(inspectFileRetiredSymbolsForTest(parseMod(nonSql), nonSql, 'src/bad.mjs').some((m) => m.includes(sym)), `Global V6-014 ${sym} must fail outside SQL`);
+    }
+    const sqlOnlyV614 = ['min_save_count', 'watchlist_pins_related_limit', 'newborn_max_daily_campaigns', 'extraction_targets'];
+    for (const sym of sqlOnlyV614) {
+      const sqlSnippets = [
+        `export const q = (sql) => sql\`SELECT ${sym} FROM workspace_settings\`;`,
+        `export const q = (txOrSql) => txOrSql\`SELECT ${sym} FROM workspace_settings\`;`,
+        `export const q = (dbSql) => dbSql\`SELECT ${sym} FROM workspace_settings\`;`,
+        `export const q = (ctx) => ctx.sql\`SELECT ${sym} FROM workspace_settings\`;`,
+        `export const q = (tx) => tx.unsafe('SELECT ${sym} FROM workspace_settings');`,
+        `export const q = (tx) => tx.unsafe('SELECT ' + '${sym.slice(0, 6)}' + '${sym.slice(6)}');`,
+        `export const q = (tx) => tx.unsafe(\`SELECT \${'${sym.slice(0, 6)}' + '${sym.slice(6)}'}\`);`,
+        `export const q = (sql) => makeRawSqlFragment(sql, 'SELECT ${sym}');`,
+        `import { makeRawSqlFragment as rawFrag } from '../../lib/sql-guards.mjs'; export const q = (s) => rawFrag(s, 'SELECT ${sym}');`,
+        `import * as sg from '../../lib/sql-guards.mjs'; export const q = (s) => sg.makeRawSqlFragment(s, 'SELECT ${sym}');`
+      ];
+      for (const src of sqlSnippets) {
+        assert.ok(inspectFileRetiredSymbolsForTest(parseMod(src), src, 'src/bad.mjs').some((m) => m.includes(sym)), `G5 sqlContextOnly must catch ${sym} in: ${src}`);
+      }
+    }
+    const advBypasses = [
+      "export const q = (tx) => { const col = 'min_save_count'; const s = `SELECT ${col}`; return tx.unsafe(s); };",
+      "export const q = (tx) => { const a = 'min_'; const b = 'save_count'; const s = 'SELECT ' + a + b; return tx.unsafe(s); };",
+      "export const q = (tx) => { const parts = ['SELECT ', 'min_save_count']; return tx.unsafe(parts.join('')); };",
+      "export const q = (tx) => { const u = 'unsafe'; return tx[u]('SELECT min_save_count'); };",
+      "import * as sg from '../../lib/sql-guards.mjs'; export const q = (s) => { const k = 'makeRawSqlFragment'; return sg[k](s, 'SELECT extraction_targets'); };",
+      "export const q = (tx, c) => { const s = 'SELECT min_save_count'; return tx.unsafe(c ? s : 'SELECT 1'); };",
+      "export const q = (tx) => { const s = 'SELECT min_save_count'; return tx.unsafe.apply(tx, [s]); };",
+      "export const q = (tx) => { const u = tx.unsafe; return u('SELECT extraction_targets'); };",
+      "export const q = (tx) => { const { unsafe } = tx; return unsafe('SELECT extraction_targets'); };",
+      "export const q = (tx) => tx.unsafe.bind(tx)('SELECT min_save_count');",
+      "import { makeRawSqlFragment as rawFrag } from '../../lib/sql-guards.mjs'; export const q = (s) => { const fn = rawFrag.bind(null); return fn(s, 'SELECT min_save_count'); };"
+    ];
+    for (const src of advBypasses) {
+      assert.ok(inspectFileRetiredSymbolsForTest(parseMod(src), src, 'src/bad.mjs').length > 0, `G5 must catch P1-1 bypass: ${src}`);
     }
     const splitSrc = "export const q = 'SELECT * FROM ' + 'app_' + 'settings';";
     assert.ok(inspectFileRetiredSymbolsForTest(parseMod(splitSrc), splitSrc, 'src/bad.mjs').some((m) => m.includes('app_settings')));
     const disallowedRegclass = "export const q = \"SELECT to_regclass('public.app_settings')\";";
     assert.ok(inspectFileRetiredSymbolsForTest(parseMod(disallowedRegclass), disallowedRegclass, 'src/bad.mjs').length > 0);
 
-    const commentOnly = '/** Retired: pin_visual_search_cache, app_settings, newborn_daily_anchors */\nexport const ok = 1;\n';
-    assert.deepEqual(inspectFileRetiredSymbolsForTest(parseMod(commentOnly), commentOnly, 'src/modules/related-pins/live-preview.mjs'), []);
-    const allowedRegclass = "export const q = `SELECT to_regclass('public.newborn_daily_anchors'), to_regclass('public.newborn_rule_profiles')`;";
-    assert.deepEqual(inspectFileRetiredSymbolsForTest(parseMod(allowedRegclass), allowedRegclass, 'scripts/lib/migrate-cleanup.mjs'), []);
+    const safeNonSql = [
+      '/** Retired: pin_visual_search_cache, app_settings, cluster_arbitrage_metrics, extraction_targets */\nexport const ok = 1;\n',
+      "export const q = `SELECT to_regclass('public.newborn_daily_anchors'), to_regclass('public.newborn_rule_profiles')`;",
+      "export const RETIRED_WORKSPACE_SETTING_KEYS = new Set(['min_save_count', 'watchlist_pins_related_limit', 'newborn_max_daily_campaigns', 'extraction_targets']);",
+      "export const RETIRED_SETTINGS_WIRE_KEYS = ['min_save_count', 'watchlist_pins_related_limit', 'newborn_max_daily_campaigns', 'extraction_targets'];",
+      "export const f = (searchParams, WORKSPACE_OPERATIONAL_DEFAULTS) => [searchParams.get('min_save_count'), WORKSPACE_OPERATIONAL_DEFAULTS.extraction_targets];"
+    ];
+    for (const src of safeNonSql) {
+      assert.deepEqual(inspectFileRetiredSymbolsForTest(parseMod(src), src, 'src/modules/workspaces/ok.mjs'), []);
+    }
     assert.deepEqual(inspectFileRetiredSymbolsForTest(parseMod("const x = 'app_settings';"), "const x = 'app_settings';", 'scripts/migrations/001_clean_schema.sql'), []);
 
-    // Clean 1-block PR-08 Migration 014 extensibility proof
-    const pr08Reg = [...reg, Object.freeze({ symbol: 'legacy_pr08_dropped_table', kind: 'table', retiredIn: 'PR08-014', allowRegclassCheck: false })];
-    const pr08Bad = 'export const q = (sql) => sql`SELECT * FROM legacy_pr08_dropped_table`;';
-    assert.ok(inspectFileRetiredSymbolsForTest(parseMod(pr08Bad), pr08Bad, 'src/bad.mjs', { registry: pr08Reg }).some((m) => m.includes('legacy_pr08_dropped_table')));
+    const pr08Reg = [...reg, Object.freeze({ symbol: 'legacy_future_dropped_table', kind: 'table', retiredIn: 'V6-015', allowRegclassCheck: false })];
+    const pr08Bad = 'export const q = (sql) => sql`SELECT * FROM legacy_future_dropped_table`;';
+    assert.ok(inspectFileRetiredSymbolsForTest(parseMod(pr08Bad), pr08Bad, 'src/bad.mjs', { registry: pr08Reg }).some((m) => m.includes('legacy_future_dropped_table')));
   });
 });
 

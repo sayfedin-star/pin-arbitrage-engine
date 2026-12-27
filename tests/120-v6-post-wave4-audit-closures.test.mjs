@@ -41,6 +41,7 @@ import { enrollCampaignTrackedPinsTx } from '../src/modules/keywords/campaign-en
 import { executeNewbornHarvestPipeline } from '../src/modules/newborn/harvester-pipeline.mjs';
 import { enqueueNewbornRun } from '../src/modules/newborn/run-queue.mjs';
 import { createFleetBackedNewbornRun } from '../src/modules/newborn/run-queue-fleet-create.mjs';
+import { CANONICAL_NEWBORN_RUN_TYPES, VALID_NEWBORN_RUN_TYPES } from '../src/lib/fleet-lane-budget.mjs';
 import { ensureKeywordRow } from '../scripts/lib/keyword-fleet-dispatch-queries.mjs';
 import { runPostWave4AuditClosuresPg16Tests } from './pg16/helpers/post-wave4-audit-closures-pg16-tests.mjs';
 import { TEST_API_KEY } from './helpers/mock-harness.mjs';
@@ -315,12 +316,15 @@ describe('120.3 All 11 CHECK Write-Boundary Guard Modules & PG16 Suite Wiring', 
     await enrollCampaignTrackedPinsTx(ceSql, { folderId: 5, workspaceId: 1, pinIds: ['100000000001'], sourceType: 'related' });
     assert.equal(ceSql.calls[1].values[2], 'related');
 
-    // 8-10. harvester-pipeline.mjs, run-queue.mjs, run-queue-fleet-create.mjs (chk_nr_run_type)
+    // 8-10. harvester-pipeline.mjs, run-queue.mjs, run-queue-fleet-create.mjs (chk_nr_run_type L0 SSOT)
+    assert.deepEqual(CANONICAL_NEWBORN_RUN_TYPES, ['discovery', 'auto_cycle', 'scheduled_rehunt']);
+    assert.deepEqual([...VALID_NEWBORN_RUN_TYPES], ['discovery', 'auto_cycle', 'scheduled_rehunt']);
+    assert.equal(VALID_NEWBORN_RUN_TYPES.has('watchlist_poll') || VALID_NEWBORN_RUN_TYPES.has('snowball'), false);
     const hpSql = createMockSql((q) => (/INSERT INTO newborn_runs/i.test(q) ? [{ id: 501 }] : []));
     const ac = new AbortController();
     ac.abort();
     await executeNewbornHarvestPipeline(hpSql, {
-      workspaceId: 1, runType: 'evil_type', seedQueries: ['sourdough'], signal: ac.signal,
+      workspaceId: 1, runType: 'watchlist_poll', seedQueries: ['sourdough'], signal: ac.signal,
       rawCookieOverride: '', wsSettings: { workspace_id: 1, extraction_targets: {}, pin_graph_rules: {} }, preloadedRow: null
     }).catch(() => {});
     const hpInsert = hpSql.calls.find((c) => /INSERT INTO newborn_runs/i.test(c.sql));
@@ -329,7 +333,7 @@ describe('120.3 All 11 CHECK Write-Boundary Guard Modules & PG16 Suite Wiring', 
 
     const rqSql = createMockSql((q) => (/INSERT INTO newborn_runs/i.test(q) ? [{ id: 502, status: 'running', execution_mode: 'direct' }] : []));
     const rqRes = await enqueueNewbornRun(rqSql, {
-      workspaceId: 1, runType: 'evil_type', seedQueries: ['focaccia'],
+      workspaceId: 1, runType: 'snowball', seedQueries: ['focaccia'],
       wsSettings: { workspace_id: 1, pin_graph_rules: {} },
       workerExecutor: async () => ({ status: 'completed' })
     });
@@ -342,7 +346,7 @@ describe('120.3 All 11 CHECK Write-Boundary Guard Modules & PG16 Suite Wiring', 
     globalThis.fetch = async () => new Response(null, { status: 204 });
     try {
       await createFleetBackedNewbornRun(fleetSql, {
-        workspaceId: 1, runType: 'evil_type', seedQueries: ['brioche'],
+        workspaceId: 1, runType: 'watchlist_poll', seedQueries: ['brioche'],
         wsSettings: { workspace_id: 1, extraction_targets: {}, pin_graph_rules: {} },
         env: { GITHUB_TOKEN: 'ghp_test_token_123456', GITHUB_REPOSITORY: 'owner/repo' }
       });

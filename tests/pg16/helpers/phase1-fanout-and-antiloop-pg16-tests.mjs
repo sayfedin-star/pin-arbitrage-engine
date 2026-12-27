@@ -77,12 +77,14 @@ function findJitterSlugPair(refreshDays, lowAgeDays, highAgeDays, nowMs) {
   return { lowSlug, highSlug, lowTs, highTs };
 }
 
-async function createTestWorkspace(tx, slug, extractionTargets = {}) {
+async function createTestWorkspace(tx, slug, taxOpts = {}) {
   const [ws] = await tx`
     INSERT INTO public.workspaces (name, slug, icon, is_default)
     VALUES (${`PG16 ${slug}`}, ${slug}, 'layers', FALSE) RETURNING id;
   `;
-  await tx`INSERT INTO public.workspace_settings (workspace_id, extraction_targets) VALUES (${ws.id}, ${jsonbParam(tx, extractionTargets)});`;
+  const refreshDays = Number.isInteger(taxOpts?.taxonomy_refresh_days) ? taxOpts.taxonomy_refresh_days : 7;
+  const includeRel = typeof taxOpts?.taxonomy_scope_include_related === 'boolean' ? taxOpts.taxonomy_scope_include_related : true;
+  await tx`INSERT INTO public.workspace_settings (workspace_id, taxonomy_refresh_days, taxonomy_scope_include_related) VALUES (${ws.id}, ${refreshDays}, ${includeRel});`;
   return ws;
 }
 
@@ -329,7 +331,7 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
     await assertTaxFanoutModesParity(tx, ws.id, fMain.id, kwLow.id, { expectedDue: true, expectedSlugs: [lowSlug] });
 
     // 5C. taxonomy_refresh_days = 0 manual-only policy suppresses all 3 modes under triggerSource='fanout'
-    await tx`UPDATE public.workspace_settings SET extraction_targets = ${jsonbParam(tx, { taxonomy_refresh_days: 0 })} WHERE workspace_id = ${ws.id};`;
+    await tx`UPDATE public.workspace_settings SET taxonomy_refresh_days = 0 WHERE workspace_id = ${ws.id};`;
     await assertTaxFanoutModesParity(tx, ws.id, fMain.id, kwLow.id, { expectedDue: false, expectedSlugs: [], expectedReason: 'manual_policy' });
 
     // 5D. Mixed-cadence 30d vs 7d folders: 12d-old keyword in 30d folder must NOT trigger due alongside 7d folder

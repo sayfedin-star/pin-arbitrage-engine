@@ -165,14 +165,14 @@ export async function runPhase4A8ExpansionsAndGuardOrderTests() {
   assert.ok(delExp && /workspace_id\s*=/i.test(delExp.sql), 'keyword_expansions DELETE must be scoped to workspace_id');
   assert.ok(updExp && /workspace_id\s*<>/i.test(updExp.sql), 'foreign keyword_expansions must preserve rows with seed_keyword_id = NULL');
 
-  // 2. P1-3(B): deleteWorkspaceWithOrphanReap with unauthorized ownerUserId returns null with ZERO child DELETEs
+  // 2. P1-3(B): deleteWorkspaceWithOrphanReap when DELETE FROM workspaces returns empty executes ZERO child DELETEs
   const guardSql = createMockSql((q) => {
     if (/SELECT DISTINCT kfi\.keyword_id/i.test(q)) return [{ id: 301 }];
     if (/SELECT DISTINCT fci\.competitor_id/i.test(q)) return [{ id: 801 }];
     if (/DELETE FROM workspaces/i.test(q)) return [];
     return [];
   });
-  const delWsRes = await deleteWorkspaceWithOrphanReap(guardSql, 2, { ownerUserId: 999 });
+  const delWsRes = await deleteWorkspaceWithOrphanReap(guardSql, 2);
   assert.equal(delWsRes, null);
   assert.equal(
     guardSql.calls.some((c) => /DELETE FROM (?:keyword_folder_items|folder_competitor_items|workspace_watchlist|workspace_creator_tracked_pins|tracked_keywords|competitor_profiles)/i.test(c.sql)),

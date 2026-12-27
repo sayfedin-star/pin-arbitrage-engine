@@ -78,24 +78,24 @@ function makeInfraStateSql(state) {
     if (/INSERT INTO workspace_settings\b/i.test(q)) {
       state.ws1IncludeRelated = false;
       return [{
-        workspace_id: 1, default_serp_top_n: 25, min_repin_count: 1500, min_save_count: 0, max_pin_age_days: 30,
-        extraction_targets: { taxonomy_scope_include_related: false }, pin_graph_rules: { engine_mode: 'seo_pure' }
+        workspace_id: 1, default_serp_top_n: 25, min_repin_count: 1500, max_pin_age_days: 30,
+        taxonomy_refresh_days: 7, taxonomy_scope_include_related: false, pin_graph_rules: { engine_mode: 'seo_pure' }
       }];
     }
     if (/FROM workspace_settings\b/i.test(q)) {
       if (isWs2) {
         counts.settingsWs2 += 1;
         return [{
-          workspace_id: 2, default_serp_top_n: 25, min_repin_count: 1500, min_save_count: 0, max_pin_age_days: 30,
+          workspace_id: 2, default_serp_top_n: 25, min_repin_count: 1500, max_pin_age_days: 30,
           guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: 4,
-          extraction_targets: { taxonomy_scope_include_related: true }, pin_graph_rules: { engine_mode: 'seo_pure' }
+          taxonomy_refresh_days: 7, taxonomy_scope_include_related: true, pin_graph_rules: { engine_mode: 'seo_pure' }
         }];
       }
       counts.settingsWs1 += 1;
       return [{
-        workspace_id: 1, default_serp_top_n: 25, min_repin_count: 1500, min_save_count: 0, max_pin_age_days: 30,
+        workspace_id: 1, default_serp_top_n: 25, min_repin_count: 1500, max_pin_age_days: 30,
         guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: 4,
-        extraction_targets: { taxonomy_scope_include_related: state.ws1IncludeRelated }, pin_graph_rules: { engine_mode: 'seo_pure' }
+        taxonomy_refresh_days: 7, taxonomy_scope_include_related: state.ws1IncludeRelated, pin_graph_rules: { engine_mode: 'seo_pure' }
       }];
     }
     if (/UPDATE workspace_newborn_pins\b/i.test(q)) return [{ pin_id: '900000001234', stage: 'watchlist' }];
@@ -440,7 +440,7 @@ describe('75. Phase 2 Pillar 2D — Performance, DB JIT & Cache Hygiene', () => 
     ];
     const smallSql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 2 }];
-      if (/FROM workspace_settings\b/i.test(q)) return [{ workspace_id: 1, default_serp_top_n: 25, extraction_targets: {}, pin_graph_rules: {}, has_cookie: false }];
+      if (/FROM workspace_settings\b/i.test(q)) return [{ workspace_id: 1, default_serp_top_n: 25, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true, pin_graph_rules: {}, has_cookie: false }];
       return [];
     });
     const directBoot = await resolveAndAttachSsrBootstrap({
@@ -456,7 +456,7 @@ describe('75. Phase 2 Pillar 2D — Performance, DB JIT & Cache Hygiene', () => 
     }));
     const stressSql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 35 }];
-      if (/FROM workspace_settings\b/i.test(q)) return [{ workspace_id: 1, default_serp_top_n: 25, extraction_targets: {}, pin_graph_rules: {}, has_cookie: false }];
+      if (/FROM workspace_settings\b/i.test(q)) return [{ workspace_id: 1, default_serp_top_n: 25, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true, pin_graph_rules: {}, has_cookie: false }];
       if (/FROM keyword_folders\b/i.test(q)) return folders35;
       return [];
     });

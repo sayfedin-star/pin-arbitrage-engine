@@ -291,11 +291,11 @@ describe('34. Track 5 — source_keyword_id Persistence (harvester-db + harveste
       isShardMode: false, numericShardIndex: 0, numericShardTotal: 1, cleanSeeds: ['untracked term'],
       resolveRootPin: false, maxAge: 30, minRepinsGate: 0, minSavesGate: 0,
       funnel: { scrolled_pins: 1, matched_repins: 1, hydrated_pins: 1 },
-      state: { cancelledTriggered: false, salvageTriggered: false, snowballHopsExecuted: 0, dbPreHydratedCount: 0 },
+      state: { cancelledTriggered: false, salvageTriggered: false, dbPreHydratedCount: 0 },
       surfacesExecuted: ['pin_serp_capsules'], surfaceDiagnostics: {},
       discoveredTrends: [], freshBoardsDiscovered: [],
       verifiedQualified: [{ pin_id: '90000000000003', seed_query: 'untracked term', qualified: true }],
-      discardedInMemoryCount: 0, autoWatchlistedCount: 0
+      discardedInMemoryCount: 0
     });
     assert.equal(insertedWnp?.[0]?.source_keyword_id, 808, 'finalizeHarvestPipeline must forward ctx.sourceKeywordId');
   });

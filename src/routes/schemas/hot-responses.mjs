@@ -96,7 +96,6 @@ export const WORKSPACES_LIST_200_SCHEMA = openObject({
     ...propsOf(STR, ['name', 'slug']),
     ...propsOf(NULLABLE_STR, ['icon', 'created_at', 'updated_at']),
     is_default: BOOL,
-    owner_user_id: NULLABLE_INT,
     campaign_count: INT
   })
 });

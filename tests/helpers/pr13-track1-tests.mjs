@@ -72,12 +72,12 @@ function buildFolderWorkspaceMockSql(state) {
       const wid = Number(vals[0]) || 1;
       state.wsSettingsReads[wid] = (state.wsSettingsReads[wid] || 0) + 1;
       const incRel = state.wsTaxIncRel[wid] ?? true;
-      return [{ workspace_id: wid, default_serp_top_n: 25, taxonomy_scope_include_related: incRel, extraction_targets: { taxonomy_scope_include_related: incRel }, pin_graph_rules: {}, updated_at: nowIso() }];
+      return [{ workspace_id: wid, default_serp_top_n: 25, taxonomy_refresh_days: 7, taxonomy_scope_include_related: incRel, pin_graph_rules: {}, updated_at: nowIso() }];
     }
     if (/UPDATE workspace_settings|INSERT INTO workspace_settings/i.test(q)) {
       const wid = Number(vals.find((v) => v === 1 || v === 2)) || 1;
       const incRel = state.wsTaxIncRel[wid] ?? false;
-      return [{ workspace_id: wid, default_serp_top_n: 25, taxonomy_scope_include_related: incRel, extraction_targets: { taxonomy_scope_include_related: incRel }, pin_graph_rules: {}, updated_at: nowIso() }];
+      return [{ workspace_id: wid, default_serp_top_n: 25, taxonomy_refresh_days: 7, taxonomy_scope_include_related: incRel, pin_graph_rules: {}, updated_at: nowIso() }];
     }
     if (/INSERT INTO keyword_folders/i.test(q)) {
       const wid = Number(vals.find((v, idx) => idx >= 4 && (v === 1 || v === 2))) || 1;

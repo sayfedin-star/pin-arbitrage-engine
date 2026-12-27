@@ -247,8 +247,8 @@ describe('35. V6 Foundation — Layer-3 Seed Ownership SSOT, Lifecycle & Watchli
           workspace_id: 1,
           max_pin_age_days: Number(vals[1]),
           min_repin_count: Number(vals[2]),
-          default_serp_top_n: Number(vals[4]),
-          watchlist_pins_auto_related_enabled: Boolean(vals[13]),
+          default_serp_top_n: Number(vals[3]),
+          watchlist_pins_auto_related_enabled: Boolean(vals[12]),
           pinterest_cookie_enc: 'enc:v1:MUST_NEVER_LEAK',
           has_cookie: true,
           cookie_health: 'valid'

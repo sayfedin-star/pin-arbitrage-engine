@@ -18,15 +18,17 @@ import {
   parseCliArgs
 } from './lib/migrate-sql-parser.mjs';
 import {
+  SUPERSEDED_MIGRATION_CHECKSUMS,
   isAppliedMapCanonicalV6,
   isCleanSlateBaselineMigration,
+  isSupersededMigrationChecksum,
   isV6CleanSlateSchemaPresent,
   runCleanSlateRetirementCleanup
 } from './lib/migrate-cleanup.mjs';
 import { MIGRATION_CLIENT_OPTIONS, ensureDatabaseJitOff } from './lib/migrate-jit.mjs';
 import { runPostMigrationDataHygiene } from './lib/migrate-data-hygiene.mjs';
 
-export { splitSqlStatements, calculateChecksum, validateMigrationContent, getMigrationFiles, parseCliArgs };
+export { splitSqlStatements, calculateChecksum, validateMigrationContent, getMigrationFiles, parseCliArgs, SUPERSEDED_MIGRATION_CHECKSUMS, isSupersededMigrationChecksum };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -310,14 +312,15 @@ export async function runMigrations({
 
       const appliedEntry = await resolveEffectiveAppliedEntry(mig);
       if (appliedEntry && !effectiveForce) {
-        if (appliedEntry.checksum && appliedEntry.checksum !== mig.checksum) {
+        const hasChecksumMismatch = Boolean(appliedEntry.checksum && appliedEntry.checksum !== mig.checksum);
+        if (hasChecksumMismatch && !isSupersededMigrationChecksum(mig.version, appliedEntry.checksum)) {
           throw new Error(
             `Checksum mismatch for applied migration ${mig.version} (${mig.filename}): ` +
             `database recorded ${appliedEntry.checksum}, disk file has ${mig.checksum}. ` +
             `Refusing to proceed without --force.`
           );
         }
-        console.log(`  - [SKIPPED] Migration ${mig.version} (${mig.filename}) already applied at ${appliedEntry.applied_at}`);
+        console.log(`  - [SKIPPED] Migration ${mig.version} (${mig.filename}) already applied at ${appliedEntry.applied_at}${hasChecksumMismatch ? ' (superseded pre-PR-08 checksum)' : ''}`);
         results.skipped++;
         results.details.push({ version: mig.version, status: 'skipped' });
         continue;

@@ -66,7 +66,6 @@ export async function listNewbornRuns(sql, { limit = 10, offset = 0, folderId = 
         workspace_id, folder_id, cluster_id, chained_after_intake_batch_id,
         seed_queries, surfaces_used, cookie_mode,
         candidates_discovered, candidates_qualified, golden_pins_count,
-        auto_watchlisted_count, auto_promoted_count, snowball_hops_executed,
         shards_total, shards_completed, shards_failed,
         github_run_id, github_run_url, cancel_requested_at,
         telemetry, started_at, completed_at,

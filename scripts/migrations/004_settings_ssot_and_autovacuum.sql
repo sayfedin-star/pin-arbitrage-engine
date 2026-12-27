@@ -23,22 +23,36 @@
 --   - 100% idempotent on fresh DB, live V6 upgrade, and `--force` replays.
 -- ============================================================================
 
--- 1. Clean workspace_settings.extraction_targets column DEFAULT (remove retired related_pins)
-ALTER TABLE public.workspace_settings
-  ALTER COLUMN extraction_targets
-  SET DEFAULT '{"search":{"enabled":true,"target_pins":500},"boards":{"enabled":true,"max_boards_per_keyword":5,"target_pins_per_board":100},"idea_page":{"enabled":true,"target_pins":250},"home_feed":{"enabled":false,"target_pins":250},"default_capsule_mode":"smart_compound","taxonomy_refresh_days":7,"taxonomy_annotation_cooldown_days":60,"taxonomy_unmapped_retry_days":30,"taxonomy_min_annotation_pins":1,"taxonomy_scope_include_related":true,"empty_annotation_retry_enabled":true,"empty_annotation_retry_days":7}'::jsonb;
+-- 1. Clean workspace_settings.extraction_targets DEFAULT & legacy keys when pre-014 column exists
+DO $mig004_guard$
+BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'workspace_settings'
+      AND column_name = 'extraction_targets'
+  ) THEN
+    EXECUTE $mig004_def$
+      ALTER TABLE public.workspace_settings
+        ALTER COLUMN extraction_targets
+        SET DEFAULT '{"search":{"enabled":true,"target_pins":500},"boards":{"enabled":true,"max_boards_per_keyword":5,"target_pins_per_board":100},"idea_page":{"enabled":true,"target_pins":250},"home_feed":{"enabled":false,"target_pins":250},"default_capsule_mode":"smart_compound","taxonomy_refresh_days":7,"taxonomy_annotation_cooldown_days":60,"taxonomy_unmapped_retry_days":30,"taxonomy_min_annotation_pins":1,"taxonomy_scope_include_related":true,"empty_annotation_retry_enabled":true,"empty_annotation_retry_days":7}'::jsonb
+    $mig004_def$;
 
--- 2. Strip legacy related_pins and unify default_taxonomy_refresh_days -> taxonomy_refresh_days on existing rows
-UPDATE public.workspace_settings
-SET extraction_targets = (
-  CASE
-    WHEN (extraction_targets ? 'default_taxonomy_refresh_days') AND NOT (extraction_targets ? 'taxonomy_refresh_days')
-      THEN jsonb_set(extraction_targets, '{taxonomy_refresh_days}', extraction_targets -> 'default_taxonomy_refresh_days', TRUE)
-    ELSE extraction_targets
-  END
-) - 'related_pins' - 'default_taxonomy_refresh_days'
-WHERE extraction_targets ? 'related_pins'
-   OR extraction_targets ? 'default_taxonomy_refresh_days';
+    EXECUTE $mig004_upd$
+      UPDATE public.workspace_settings
+      SET extraction_targets = (
+        CASE
+          WHEN (extraction_targets ? 'default_taxonomy_refresh_days') AND NOT (extraction_targets ? 'taxonomy_refresh_days')
+            THEN jsonb_set(extraction_targets, '{taxonomy_refresh_days}', extraction_targets -> 'default_taxonomy_refresh_days', TRUE)
+          ELSE extraction_targets
+        END
+      ) - 'related_pins' - 'default_taxonomy_refresh_days'
+      WHERE extraction_targets ? 'related_pins'
+         OR extraction_targets ? 'default_taxonomy_refresh_days'
+    $mig004_upd$;
+  END IF;
+END $mig004_guard$;
 
 -- 3. Drop retired workspace_settings schedule & execution_mode columns (newborn_runs.execution_mode stays intact)
 ALTER TABLE public.workspace_settings

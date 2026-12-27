@@ -8,6 +8,7 @@
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
+import { CANONICAL_NEWBORN_RUN_TYPES, VALID_NEWBORN_RUN_TYPES } from '../../lib/fleet-lane-budget.mjs';
 import {
   invalidateWorkspaceEdgeCache,
   isValidPinId,
@@ -81,7 +82,6 @@ async function markNewbornRunFailed(sql, runRowId, safeErrMsg, { activeOnly = fa
   }
 }
 
-const VALID_NEWBORN_RUN_TYPES = new Set(['discovery', 'watchlist_poll', 'snowball', 'auto_cycle', 'scheduled_rehunt']);
 const MAX_ENQUEUE_SEED_QUERIES = 500;
 const MAX_ENQUEUE_SEED_PIN_IDS = 200;
 const MAX_ENQUEUE_SEED_BOARDS = 50;
@@ -107,7 +107,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
     wsSettings: preloadedWsSettings = null, resolvedCookie = null, preloadedRow = undefined, verifiedFolder = null
   } = options;
 
-  const runType = VALID_NEWBORN_RUN_TYPES.has(String(rawRunType || '').trim()) ? String(rawRunType).trim() : 'discovery';
+  const runType = VALID_NEWBORN_RUN_TYPES.has(String(rawRunType || '').trim()) ? String(rawRunType).trim() : CANONICAL_NEWBORN_RUN_TYPES[0];
   const cleanSeedsSet = new Set();
   for (const q of (Array.isArray(seedQueries) ? seedQueries : [seedQueries])) {
     const clean = String(q || '').trim().toLowerCase();

@@ -13,8 +13,7 @@ import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../src/doma
 import { extractCreatorAndLinkMeta } from '../../src/modules/related-pins/graph-writer.mjs';
 import {
   cleanString,
-  detectEngineProvenance,
-  classifySequenceRole
+  detectEngineProvenance
 } from './cluster-intel-scoring.mjs';
 import { redactKeyword } from '../../src/lib/ci-redaction.mjs';
 
@@ -22,7 +21,7 @@ import { redactKeyword } from '../../src/lib/ci-redaction.mjs';
  * Extract pin fields with complete fallback chain (never fabricating 180d age when date is omitted,
  * never promoting Pinterest AI vision captions into `title` or `ocr_text`).
  */
-export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWeights = null, { defaultProvenanceEngine = null } = {}) {
+export function parsePinCandidate(pin, seedPinId, parentEntity = null, { defaultProvenanceEngine = null } = {}) {
   if (!pin || typeof pin !== 'object') return null;
 
   const candidatePinId = String(pin.id || pin.pin_id || '').trim();
@@ -177,68 +176,10 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
     ))
   );
 
-  const isStory = Boolean(
-    pin.story_pin_data != null ||
-    pin.is_story === true ||
-    pin.is_story_pin === true ||
-    (pin.story_type && pin.story_type !== 'related_modules_header' && pin.story_type !== 'BUBBLE_ONE_COL') ||
-    aspectRatio === 0.562 ||
-    aspectRatio === 0.563
-  );
-
-  const sequenceRole = classifySequenceRole(title, pin.description || '', ocrText);
-
-  let recgptTransitionScore = 0;
-  let isRecgptCandidate = false;
-  let baseAffinity = 0;
-  if (sequenceRole === 'COMMERCIAL_TRANSACTION_HERO') {
-    baseAffinity = 95.0; isRecgptCandidate = true;
-  } else if (sequenceRole === 'ACTIONABLE_PILLAR_GUIDE') {
-    baseAffinity = 94.0; isRecgptCandidate = true;
-  } else if (sequenceRole === 'INSPIRATION_CURATION') {
-    baseAffinity = 90.0; isRecgptCandidate = true;
-  } else if (sequenceRole === 'NAVBOOST_CO_VISITOR') {
-    baseAffinity = 85.0;
-  }
-
-  if (baseAffinity > 0) {
-    const engagementFactor = saveRate > 0
-      ? (0.7 + 0.3 * Math.min(1.0, saveRate / 100))
-      : (0.75 + 0.25 * Math.min(1.0, Math.log10(Math.max(effectiveSaves, 10)) / 5));
-    recgptTransitionScore = Number(Math.min(99.9, baseAffinity * engagementFactor).toFixed(1));
-  }
-
   const provenanceEngine = defaultProvenanceEngine || detectEngineProvenance(
-    pin, parentEntity, effectiveSaves, saveRate, dailyVelocity, ageDays, isRecgptCandidate, recgptTransitionScore, sequenceRole
+    pin, parentEntity, effectiveSaves, saveRate, dailyVelocity, ageDays,
+    { title, description: pin.description || '', ocrText }
   );
-
-  let individualProdScore = 0;
-  const pClick = 1.0;
-  const pLongClick = Math.min(1.0, (saveRate / 100) * 1.2);
-  const pRepin = effectiveSaves > 0 ? Math.min(1.0, effectiveRepins / effectiveSaves) : 0;
-  const pShortClick = isProduct ? 0.10 : (isVideo ? 0.08 : (isStory ? 0.06 : 0.05));
-
-  if (utilityWeights && typeof utilityWeights === 'object') {
-    const headWeights = (isProduct && utilityWeights.PRODUCT_TRUSTWORTHY)
-      || (isVideo && utilityWeights.VIDEO)
-      || (isStory && utilityWeights.STORY)
-      || utilityWeights.ORGANIC
-      || null;
-    if (headWeights) {
-      const clickW = Number(headWeights.CLICK_WEIGHT ?? (isStory ? 1.0 : (isProduct ? 111.72 : (isVideo ? 0.05 : 1.97))));
-      const longClickW = Number(headWeights.LONG_CLICK_10S_WEIGHT ?? headWeights.LONG_CLICK_WEIGHT ?? (isStory ? 0.5 : (isProduct ? 137.80 : (isVideo ? 0.04 : 0.09))));
-      const shortClickW = Number(headWeights.SHORT_CLICK_5S_WEIGHT ?? (isStory ? -100.34 : (isProduct ? -186.62 : (isVideo ? -99.65 : -392.64))));
-      const repinW = Number(headWeights.REPIN_WEIGHT ?? (isStory ? 133.22 : (isProduct ? 133.83 : (isVideo ? 109.54 : 118.07))));
-      individualProdScore = Number(((clickW * pClick) + (longClickW * pLongClick) + (shortClickW * pShortClick) + (repinW * pRepin)).toFixed(2));
-    }
-  }
-
-  if (individualProdScore === 0) {
-    if (isProduct) individualProdScore = Number(((111.72 * pClick) + (137.80 * pLongClick) - (186.62 * pShortClick) + (133.83 * pRepin)).toFixed(2));
-    else if (isVideo) individualProdScore = Number(((0.05 * pClick) + (0.04 * pLongClick) - (99.65 * pShortClick) + (109.54 * pRepin)).toFixed(2));
-    else if (isStory) individualProdScore = Number(((1.0 * pClick) + (0.5 * pLongClick) - (100.34 * pShortClick) + (133.22 * pRepin)).toFixed(2));
-    else individualProdScore = Number(((1.97 * pClick) + (0.09 * pLongClick) - (392.64 * pShortClick) + (118.07 * pRepin)).toFixed(2));
-  }
 
   return {
     seed_pin_id: String(seedPinId),
@@ -266,9 +207,6 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
     age_days: ageDays,
     daily_velocity: dailyVelocity,
     provenance_engine: provenanceEngine,
-    individual_prod_score: individualProdScore,
-    recgpt_transition_score: recgptTransitionScore,
-    sequence_role: sequenceRole,
     image_url: imageUrl,
     is_video: isVideo
   };

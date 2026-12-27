@@ -29,7 +29,7 @@ export function getFoldersClientSettingsMembers() {
           const parsedCadence = (rawCadence !== null && rawCadence !== undefined && rawCadence !== '') ? Number(rawCadence) : 10;
           const wsCadenceDays = validCadences.includes(parsedCadence) ? parsedCadence : 10;
           const validTaxDays = [0, 7, 14, 30];
-          const rawTaxDays = ws.taxonomy_refresh_days ?? ws.extraction_targets?.taxonomy_refresh_days;
+          const rawTaxDays = ws.taxonomy_refresh_days;
           const parsedTaxDays = (rawTaxDays !== null && rawTaxDays !== undefined && rawTaxDays !== '') ? Number(rawTaxDays) : 7;
           const wsTaxRefreshDays = validTaxDays.includes(parsedTaxDays) ? parsedTaxDays : 7;
           this.workspaceSettingsDefaults = {

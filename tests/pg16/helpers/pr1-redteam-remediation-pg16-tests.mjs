@@ -245,11 +245,10 @@ async function proveP21Migration010NonStringSafetyOnPg16(sql) {
   const sfx = Date.now().toString(36);
   const tempWid = await createWs(sql, `rt-p21-${sfx}`);
   try {
-    await sql`UPDATE public.workspace_settings SET extraction_targets = ${jsonbParam(sql, { dismissed_creator_handles: [123, true, null, { bad: 'obj' }, ['nested'], '  @Valid_Handle  ', 'preview_skip', '__system_skip'] })} WHERE workspace_id = ${tempWid};`;
-    const [f] = await sql`INSERT INTO public.keyword_folders (workspace_id, name, project_id, metadata) VALUES (${tempWid}, 'RT P21 Camp', 'default', ${jsonbParam(sql, { dismissed_creators: [456, false, null, { bad: 1 }, ['arr'], '  @Valid_Folder_Handle  '] })}) RETURNING id;`;
+    const [f] = await sql`INSERT INTO public.keyword_folders (workspace_id, name, project_id, metadata) VALUES (${tempWid}, 'RT P21 Camp', 'default', ${jsonbParam(sql, { dismissed_creators: [456, false, null, { bad: 1 }, ['arr'], '  @Valid_Folder_Handle  ', 'preview_skip', '__system_skip'] })}) RETURNING id;`;
     await runMigrations({ sqlClient: sql, force: true });
     const rows = await sql`SELECT folder_id, username FROM public.workspace_dismissed_creators WHERE workspace_id = ${tempWid} ORDER BY folder_id NULLS FIRST, username ASC;`;
-    assert.deepEqual(rows.map((r) => [r.folder_id === null ? null : Number(r.folder_id), r.username]), [[null, 'valid_handle'], [Number(f.id), 'valid_folder_handle']]);
+    assert.deepEqual(rows.map((r) => [r.folder_id === null ? null : Number(r.folder_id), r.username]), [[Number(f.id), 'valid_folder_handle']]);
   } finally {
     await sql`DELETE FROM public.workspaces WHERE id = ${tempWid};`.catch(() => {});
     invalidateWorkspaceCaches(tempWid);

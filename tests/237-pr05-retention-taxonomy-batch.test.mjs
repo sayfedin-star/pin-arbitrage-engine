@@ -69,11 +69,11 @@ describe('237.1 Promoted-Ads Retention Leak Closure & Batch-Writer Guards', () =
       if (/SELECT[\s\S]*FROM workspace_settings/i.test(q)) {
         return [{
           workspace_id: 7, max_pin_age_days: 30, min_repin_count: 1500, default_serp_top_n: 25,
-          capture_promoted_ads: currentCaptured, extraction_targets: {}, pin_graph_rules: {}
+          capture_promoted_ads: currentCaptured, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true, pin_graph_rules: {}
         }];
       }
       if (/INSERT INTO workspace_settings/i.test(q)) {
-        return [{ workspace_id: 7, capture_promoted_ads: !currentCaptured, extraction_targets: {}, pin_graph_rules: {} }];
+        return [{ workspace_id: 7, capture_promoted_ads: !currentCaptured, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true, pin_graph_rules: {} }];
       }
       return [];
     });
@@ -84,7 +84,7 @@ describe('237.1 Promoted-Ads Retention Leak Closure & Batch-Writer Guards', () =
     assert.equal(offSql.calls.length, 3);
     assert.ok(offSql.calls.every((c) => c.inTx === true), 'All 3 queries must run inside one atomic transaction');
     assert.match(offSql.calls[0].sql, /FROM workspace_settings[\s\S]*FOR UPDATE/i);
-    assert.equal(offSql.calls[1].paramOids.filter((o) => o === 3802).length, 2, 'Must bind JSONB params via jsonbParam(tx, val)');
+    assert.equal(offSql.calls[1].paramOids.filter((o) => o === 3802).length, 1, 'Must bind pin_graph_rules JSONB param via jsonbParam(tx, val)');
     assert.match(offSql.calls[2].sql, /ORDER BY workspace_id ASC, keyword_id ASC, ad_identity_key ASC\s+FOR UPDATE[\s\S]*UPDATE keyword_serp_promoted_pins kspp[\s\S]*SET is_active_latest = FALSE/i);
 
     for (const [prev, next] of [[false, false], [false, true], [true, true]]) {
@@ -410,7 +410,7 @@ describe('237.3 Stored keyword_expansions.interest_slug, Due-Probe & skipEmptyRe
     }
 
     const probeSql = createMockSql((q) => {
-      if (/FROM workspace_settings ws/i.test(q)) return [{ ws_targets: { taxonomy_refresh_days: 7 }, has_expansions: true }];
+      if (/FROM workspace_settings ws/i.test(q)) return [{ taxonomy_refresh_days: 7, taxonomy_scope_include_related: true, has_expansions: true }];
       if (/FROM keyword_folders kf/i.test(q)) return [{ folder_id: 5, folder_meta: {}, folder_keyword_ids: [11] }];
       return [];
     });

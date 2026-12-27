@@ -17,7 +17,7 @@ const SAFE_WIRE_RUN_BYTES = WIRE_BUDGET_BYTES - 2048;
 const CORE_RUN_SCALAR_KEYS = [
   'id', 'run_type', 'status', 'execution_mode', 'workspace_id', 'folder_id', 'cluster_id',
   'cookie_mode', 'progress_pct', 'candidates_discovered', 'candidates_qualified',
-  'golden_pins_count', 'auto_watchlisted_count', 'auto_promoted_count', 'snowball_hops_executed',
+  'golden_pins_count',
   'shards_total', 'shards_completed', 'shards_failed', 'github_run_id',
   'cancel_requested_at', 'started_at', 'completed_at', 'created_at', 'updated_at'
 ];

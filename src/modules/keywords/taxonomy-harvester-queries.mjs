@@ -66,20 +66,21 @@ export async function resolveHarvestScopes(sql, {
   const activeFilterSql = activeCampaignFolderFilterSql(sql, 'kf');
   const folderActiveGateSql = isAutomatedDue ? activeFilterSql : sql`TRUE`;
   const scopes = []; let skippedManual = 0;
-  const pushScope = (meta, wsTargets, spec) => {
-    const policy = resolveTaxonomyScopePolicy(meta, wsTargets);
+  const wsTaxOf = (row) => ({ taxonomy_refresh_days: row.taxonomy_refresh_days, taxonomy_scope_include_related: row.taxonomy_scope_include_related });
+  const pushScope = (meta, wsSettings, spec) => {
+    const policy = resolveTaxonomyScopePolicy(meta, wsSettings);
     if (isAutomatedDue && policy.refreshDays === 0) { skippedManual += 1; return; }
     scopes.push({ country: explicitCountry || 'US', ...spec, ...policy });
   };
 
   if (cleanMode === 'cluster_sync' && cid) {
     const rows = await sql`
-      SELECT nkc.id AS cluster_id, nkc.workspace_id, nkc.folder_id, nkc.seed_keyword, nkc.country, ws.extraction_targets AS ws_targets
+      SELECT nkc.id AS cluster_id, nkc.workspace_id, nkc.folder_id, nkc.seed_keyword, nkc.country, ws.taxonomy_refresh_days, ws.taxonomy_scope_include_related
       FROM newborn_keyword_clusters nkc LEFT JOIN workspace_settings ws ON ws.workspace_id = nkc.workspace_id
       WHERE nkc.id = ${cid} AND (${wid}::int IS NULL OR nkc.workspace_id = ${wid}) LIMIT 1;`;
     const row = Array.isArray(rows) ? rows[0] : null;
     if (row) {
-      pushScope(null, row.ws_targets, {
+      pushScope(null, wsTaxOf(row), {
         kind: 'cluster', workspaceId: Number(row.workspace_id), folderId: toPositiveIntOrNull(row.folder_id),
         keywordId: null, clusterId: Number(row.cluster_id), country: normalizeHarvestCountry(explicitCountry || row.country),
         seedKeyword: String(row.seed_keyword || '').trim(), label: `cluster:${row.cluster_id}`
@@ -90,14 +91,14 @@ export async function resolveHarvestScopes(sql, {
 
   if (cleanMode === 'keyword_sync' && kid) {
     const rows = await sql`
-      SELECT tk.id AS keyword_id, tk.keyword, COALESCE(${wid}, wk.workspace_id, 1)::int AS workspace_id, ws.extraction_targets AS ws_targets,
+      SELECT tk.id AS keyword_id, tk.keyword, COALESCE(${wid}, wk.workspace_id, 1)::int AS workspace_id, ws.taxonomy_refresh_days, ws.taxonomy_scope_include_related,
              (SELECT kf.metadata FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id
               WHERE kfi.keyword_id = tk.id AND (${wid}::int IS NULL OR kf.workspace_id = ${wid}) AND ${folderActiveGateSql} ORDER BY kfi.folder_id ASC LIMIT 1) AS folder_meta
       FROM tracked_keywords tk LEFT JOIN workspace_keywords wk ON wk.keyword_id = tk.id AND (${wid}::int IS NULL OR wk.workspace_id = ${wid})
       LEFT JOIN workspace_settings ws ON ws.workspace_id = COALESCE(${wid}, wk.workspace_id, 1) WHERE tk.id = ${kid} LIMIT 1;`;
     const row = Array.isArray(rows) ? rows[0] : null;
     if (row) {
-      pushScope(row.folder_meta, row.ws_targets, {
+      pushScope(row.folder_meta, wsTaxOf(row), {
         kind: 'keyword', workspaceId: Number(row.workspace_id || wid || 1), folderId: null,
         keywordId: Number(row.keyword_id), keywordText: String(row.keyword || '').trim(), label: `keyword:${row.keyword_id}`
       });
@@ -107,31 +108,31 @@ export async function resolveHarvestScopes(sql, {
 
   if (cleanMode === 'campaign_sync' && fid) {
     const rows = await sql`
-      SELECT kf.id AS folder_id, kf.workspace_id, kf.name, kf.metadata, ws.extraction_targets AS ws_targets
+      SELECT kf.id AS folder_id, kf.workspace_id, kf.name, kf.metadata, ws.taxonomy_refresh_days, ws.taxonomy_scope_include_related
       FROM keyword_folders kf LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
       WHERE kf.id = ${fid} AND (${wid}::int IS NULL OR kf.workspace_id = ${wid}) AND ${folderActiveGateSql} LIMIT 1;`;
     const row = Array.isArray(rows) ? rows[0] : null;
     if (row) {
-      pushScope(row.metadata, row.ws_targets, { kind: 'campaign', workspaceId: Number(row.workspace_id), folderId: Number(row.folder_id), keywordId: null, label: `folder:${row.folder_id}` });
+      pushScope(row.metadata, wsTaxOf(row), { kind: 'campaign', workspaceId: Number(row.workspace_id), folderId: Number(row.folder_id), keywordId: null, label: `folder:${row.folder_id}` });
     }
     return { scopes, skippedManual };
   }
 
   const [folderRows, wsRows] = await Promise.all([
-    sql`SELECT kf.id AS folder_id, kf.workspace_id, kf.name, kf.metadata, ws.extraction_targets AS ws_targets
+    sql`SELECT kf.id AS folder_id, kf.workspace_id, kf.name, kf.metadata, ws.taxonomy_refresh_days, ws.taxonomy_scope_include_related
         FROM keyword_folders kf LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
         WHERE (${wid}::int IS NULL OR kf.workspace_id = ${wid}) AND ${activeFilterSql} ORDER BY kf.workspace_id ASC, kf.id ASC;`,
-    sql`SELECT w.id AS workspace_id, ws.extraction_targets AS ws_targets FROM workspaces w LEFT JOIN workspace_settings ws ON ws.workspace_id = w.id
+    sql`SELECT w.id AS workspace_id, ws.taxonomy_refresh_days, ws.taxonomy_scope_include_related FROM workspaces w LEFT JOIN workspace_settings ws ON ws.workspace_id = w.id
         WHERE (${wid}::int IS NULL OR w.id = ${wid}) AND (
           EXISTS (SELECT 1 FROM keyword_expansions ke WHERE ke.workspace_id = w.id AND ke.folder_id IS NULL AND ke.routing_status <> 'dismissed')
           OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = w.id AND wnp.folder_id IS NULL AND COALESCE(wnp.stage, '') <> 'discarded')
         ) ORDER BY w.id ASC;`
   ]);
   for (const r of (Array.isArray(folderRows) ? folderRows : [])) {
-    pushScope(r.metadata, r.ws_targets, { kind: 'campaign', workspaceId: Number(r.workspace_id), folderId: Number(r.folder_id), keywordId: null, label: `folder:${r.folder_id}` });
+    pushScope(r.metadata, wsTaxOf(r), { kind: 'campaign', workspaceId: Number(r.workspace_id), folderId: Number(r.folder_id), keywordId: null, label: `folder:${r.folder_id}` });
   }
   for (const w of (Array.isArray(wsRows) ? wsRows : [])) {
-    pushScope(null, w.ws_targets, { kind: 'workspace_standalone', workspaceId: Number(w.workspace_id), folderId: null, keywordId: null, label: `ws:${w.workspace_id}:standalone` });
+    pushScope(null, wsTaxOf(w), { kind: 'workspace_standalone', workspaceId: Number(w.workspace_id), folderId: null, keywordId: null, label: `ws:${w.workspace_id}:standalone` });
   }
   return { scopes, skippedManual };
 }

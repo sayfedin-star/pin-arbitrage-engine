@@ -24,7 +24,7 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
   const txQueries = [];
   const wsTxSql = createMockSql((q) => {
     if (q.includes('INSERT INTO workspaces')) {
-      return [{ id: 9, name: 'Tx Studio', slug: 'tx-studio-abcd', icon: 'flame', is_default: false, owner_user_id: null }];
+      return [{ id: 9, name: 'Tx Studio', slug: 'tx-studio-abcd', icon: 'flame', is_default: false }];
     }
     return [];
   });
@@ -150,17 +150,17 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
     if (q.includes('INSERT INTO workspace_settings')) {
       capturedMaxAge = Number(vals[1]);
       capturedCadenceDays = Number(vals[6]);
-      const extObj = typeof vals[9] === 'string' ? JSON.parse(vals[9]) : (vals[9]?.value ?? vals[9]);
       return [{
         workspace_id: 1,
         max_pin_age_days: capturedMaxAge,
         min_repin_count: 1500,
         default_serp_top_n: 20,
         default_newborn_cadence_days: capturedCadenceDays,
-        watchlist_daily_metrics_enabled: Boolean(vals[6]),
-        watchlist_full_sweep_enabled: Boolean(vals[7]),
+        taxonomy_refresh_days: Number(vals[7]),
+        taxonomy_scope_include_related: Boolean(vals[8]),
+        watchlist_daily_metrics_enabled: Boolean(vals[9]),
+        watchlist_full_sweep_enabled: Boolean(vals[10]),
         watchlist_sweep_interval_days: 7,
-        extraction_targets: extObj,
         pin_graph_rules: DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules,
         updated_at: '2026-12-02T00:00:00.000Z'
       }];
@@ -172,10 +172,11 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
         min_repin_count: 1500,
         default_serp_top_n: 20,
         default_newborn_cadence_days: 10,
+        taxonomy_refresh_days: 7,
+        taxonomy_scope_include_related: true,
         watchlist_daily_metrics_enabled: true,
         watchlist_full_sweep_enabled: true,
         watchlist_sweep_interval_days: 7,
-        extraction_targets: {},
         pin_graph_rules: DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules,
         updated_at: '2026-12-02T00:00:00.000Z'
       }];

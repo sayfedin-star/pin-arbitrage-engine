@@ -10,6 +10,7 @@ import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
+import { CANONICAL_NEWBORN_RUN_TYPES, VALID_NEWBORN_RUN_TYPES } from '../../lib/fleet-lane-budget.mjs';
 import { WORKSPACE_OPERATIONAL_DEFAULTS } from '../workspaces/settings-helpers.mjs';
 import { NewbornCookieRouter } from './cookie-router.mjs';
 import { resolveEffectiveNewbornSettings, resolveNewbornRawCookie } from './settings.mjs';
@@ -26,7 +27,6 @@ import { finalizeHarvestPipeline, recordHarvestPipelineFailure } from './harvest
 import { inMemoryRunProgressCache, setInMemoryRunProgress } from './run-queue-state.mjs';
 import { invalidateNewbornRunCache } from './run-read-cache.mjs';
 
-const VALID_NEWBORN_RUN_TYPES = new Set(['discovery', 'watchlist_poll', 'snowball', 'auto_cycle', 'scheduled_rehunt']);
 const DB_STAGE_CHECKPOINT_INTERVAL_MS = 30_000;
 const REMOTE_FLEET_CHECKPOINT_INTERVAL_MS = 12_000;
 const REMOTE_FLEET_CHECKPOINT_PCT_DELTA = 15;
@@ -48,7 +48,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   } = options;
 
   const effectiveEnv = options.env || routerOptions.env || {};
-  const runType = VALID_NEWBORN_RUN_TYPES.has(String(rawRunType || '').trim()) ? String(rawRunType).trim() : 'discovery';
+  const runType = VALID_NEWBORN_RUN_TYPES.has(String(rawRunType || '').trim()) ? String(rawRunType).trim() : CANONICAL_NEWBORN_RUN_TYPES[0];
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
   const isShardMode = Boolean(shardMode);
   const isRemoteFleetRun = !isShardMode && options.leaseMode === 'fleet';
@@ -235,7 +235,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   const state = {
     runIdeaPage: null, stopReason: null, salvageTriggered: false, cancelledTriggered: Boolean(signal?.aborted),
     budgetExceeded: false, partialTimeout: false, hydrationRateLimitedGlobal: false,
-    dbPreHydratedCount: 0, dismissedSkippedCount: 0, alreadyKnownSkippedCount: 0, snowballHopsExecuted: 0
+    dbPreHydratedCount: 0, dismissedSkippedCount: 0, alreadyKnownSkippedCount: 0
   };
   const ownsInMemoryProgress = isLocalNonShard && runRowId !== null && !inMemoryRunProgressCache.has(runRowId);
   const wallClockNow = typeof options.wallClockNow === 'function' ? options.wallClockNow : Date.now;
@@ -363,7 +363,6 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
       maxAge, minRepinsGate, minSavesGate, funnel, state, surfacesExecuted, surfaceDiagnostics,
       discoveredTrends, freshBoardsDiscovered, verifiedQualified: persistedCandidates,
       discardedInMemoryCount: persistedSummary.discardedInMemoryCount,
-      autoWatchlistedCount: persistedSummary.autoWatchlistedCount,
       alreadyPersisted: true, persistedSummary, onProgress, onAutoPromotePins
     });
   } catch (err) {

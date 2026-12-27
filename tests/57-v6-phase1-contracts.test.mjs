@@ -352,7 +352,7 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
     const taxSqlCalls = probeSql.calls.slice(2).map((c) => c.sql).join('\n');
     assert.match(taxSqlCalls, /ELSE s\.eff_days END\)::double precision \* 77760\.0[\s\S]*FROM ann_slugs a/i);
 
-    const manualTaxSql = createMockSql((q) => (/FROM workspace_settings/i.test(q) ? [{ ws_targets: { taxonomy_refresh_days: 0 } }] : []));
+    const manualTaxSql = createMockSql((q) => (/FROM workspace_settings/i.test(q) ? [{ taxonomy_refresh_days: 0, taxonomy_scope_include_related: true }] : []));
     const manualRes = await probeTaxonomyDue(manualTaxSql, { workspaceId: 1 });
     assert.deepEqual([manualRes.has_due, manualRes.reason], [false, 'manual_policy']);
 
@@ -364,7 +364,7 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
     }
     assert.ok(hiJitterSlug, 'Must find a slug with deterministic jitterFactor > 1.033');
     const jitterTaxSql = createMockSql((q) => {
-      if (/FROM workspace_settings/i.test(q)) return [{ ws_targets: { taxonomy_refresh_days: 7, taxonomy_annotation_cooldown_days: 60 } }];
+      if (/FROM workspace_settings/i.test(q)) return [{ taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       if (/FROM keyword_folders/i.test(q)) return [];
       if (/FROM slugged s/i.test(q)) return [{ kind: 'ann', scope_key: 0, slug: hiJitterSlug, updated_at: age62d, is_mapped: true }];
       return [];
@@ -433,10 +433,10 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
         }
         return rows;
       }
-      if (/FROM workspace_settings/i.test(q) && !/FROM keyword_folders/i.test(q) && !/FROM tracked_keywords/i.test(q) && !/FROM workspaces/i.test(q)) return [{ ws_targets: wsTargets }];
-      if (/FROM tracked_keywords tk LEFT JOIN workspace_keywords/i.test(q)) return [{ keyword_id: 42, keyword: 'autumn porch probe 1', workspace_id: 1, ws_targets: wsTargets, folder_meta: {} }];
-      if (/FROM keyword_folders kf/i.test(q)) return [{ folder_id: 11, workspace_id: 1, name: 'Fall', metadata: {}, folder_meta: {}, ws_targets: wsTargets }];
-      if (/FROM workspaces w/i.test(q)) return [{ workspace_id: 1, ws_targets: wsTargets, folder_meta: {} }];
+      if (/FROM workspace_settings/i.test(q) && !/FROM keyword_folders/i.test(q) && !/FROM tracked_keywords/i.test(q) && !/FROM workspaces/i.test(q)) return [{ ...wsTargets }];
+      if (/FROM tracked_keywords tk LEFT JOIN workspace_keywords/i.test(q)) return [{ keyword_id: 42, keyword: 'autumn porch probe 1', workspace_id: 1, ...wsTargets, folder_meta: {} }];
+      if (/FROM keyword_folders kf/i.test(q)) return [{ folder_id: 11, workspace_id: 1, name: 'Fall', metadata: {}, folder_meta: {}, ...wsTargets }];
+      if (/FROM workspaces w/i.test(q)) return [{ workspace_id: 1, ...wsTargets, folder_meta: {} }];
       if (/FROM slugged s/i.test(q)) return [{ slug: 'autumn-porch-probe-1', eff_days: 7, updated_at: age161h, is_mapped: true }];
       return [];
     });

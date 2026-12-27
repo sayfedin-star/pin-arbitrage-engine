@@ -6,11 +6,11 @@
  */
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { parseJsonObject } from '../../utils.mjs';
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 import {
   VALID_TAXONOMY_REFRESH_DAYS,
-  normalizeTaxonomyRefreshDays
+  normalizeTaxonomyRefreshDays,
+  normalizeTaxonomyScopeIncludeRelated
 } from '../workspaces/context.mjs';
 import {
   normalizePinGraphRulesObject,
@@ -24,9 +24,8 @@ function resolveFolderTaxonomyFields(r, meta) {
     const n = Number(rawFolderTax);
     if (Number.isInteger(n) && VALID_TAXONOMY_REFRESH_DAYS.includes(n)) folderTaxDays = n;
   }
-  const wsExt = parseJsonObject(r?.ws_extraction_targets ?? r?.extraction_targets, { fallback: {}, unwrapDoubleEncoded: true });
-  const wsDefaultTaxDays = normalizeTaxonomyRefreshDays(wsExt?.taxonomy_refresh_days, 7);
-  const wsIncludeRelated = wsExt?.taxonomy_scope_include_related !== false;
+  const wsDefaultTaxDays = normalizeTaxonomyRefreshDays(r?.ws_taxonomy_refresh_days, 7);
+  const wsIncludeRelated = normalizeTaxonomyScopeIncludeRelated(r?.ws_taxonomy_scope_include_related, true);
   const rawFolderIncRel = meta?.taxonomy_scope_include_related;
   const folderIncludeRelated = typeof rawFolderIncRel === 'boolean' ? rawFolderIncRel : null;
   const lastSyncedRaw = meta?.taxonomy_last_synced_at;
@@ -76,7 +75,8 @@ function buildCanonicalHeaderCounts(row, taxFields, overrides = {}) {
 
 export function formatFolderRow(r, wid) {
   const {
-    ws_extraction_targets: _wsExt,
+    ws_taxonomy_refresh_days: _wsTaxDays,
+    ws_taxonomy_scope_include_related: _wsTaxIncRel,
     items: _dropItems,
     _fss_dirty: _dropDirty,
     _total_count: _dropTotal,

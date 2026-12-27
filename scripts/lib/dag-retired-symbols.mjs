@@ -2,18 +2,29 @@
  * scripts/lib/dag-retired-symbols.mjs
  *
  * Iron Gate G5 (`<= 418 NL`, 0 third-party deps):
- * Declarative Acorn AST retired-symbol guard walking ONLY string/template literals
+ * Declarative Acorn AST retired-symbol guard walking string/template literals
  * (exempting `scripts/migrations/*.sql`, comments/JSDoc, and explicit `allowRegclassCheck` entries).
  *
- * Seeded with all 10 already-retired tables (8 V6 + `pin_visual_search_cache` + `app_settings`)
- * and structured for clean 1-block PR-08 Migration 014 additions.
+ * Enforces all 25 retired symbols (10 V6-001 tables + 15 PR-08 V6-014 dropped table/columns),
+ * applying lexical per-scope Acorn AST SQL-context tracking (`sql`/`tx`/`db`/`.noRetry`/`sp`/
+ * `reservedConn`, `buildSqlOrFrag`, `execComposedSql`, `sqlFrag`, `fragSqlAdapter`, `shardModSql`,
+ * `makeRawSqlFragment`, `.unsafe`, and `postgres.js` dynamic identifier calls) to colliding
+ * `sqlContextOnly: true` column names so legitimate non-SQL wire/query constants stay clean.
  */
 
 import path from 'node:path';
-import { resolveStaticString } from './dag-test-hygiene.mjs';
+import {
+  buildLexicalSqlContext,
+  getMemberPropName,
+  isReflectApplySqlCall,
+  isSqlFragmentCalleeExpr,
+  isSqlTagExpr,
+  isStringRawTag,
+  resolveStaticCandidates
+} from './dag-retired-sql-context.mjs';
 
 const RETIRED_SYMBOL_REGISTRY = Object.freeze([
-  // Pre-V6 / V6 retired tables (append PR-08 Migration 014 retired tables/columns as a single block below)
+  // Pre-V6 / V6-001 retired tables
   Object.freeze({ symbol: 'newborn_daily_anchors', kind: 'table', retiredIn: 'V6-001', allowRegclassCheck: true }),
   Object.freeze({ symbol: 'newborn_rule_profiles', kind: 'table', retiredIn: 'V6-001', allowRegclassCheck: true }),
   Object.freeze({ symbol: 'newborn_candidates', kind: 'table', retiredIn: 'V6-001', allowRegclassCheck: false }),
@@ -23,7 +34,24 @@ const RETIRED_SYMBOL_REGISTRY = Object.freeze([
   Object.freeze({ symbol: 'seed_guided_search_capsules', kind: 'table', retiredIn: 'V6-001', allowRegclassCheck: false }),
   Object.freeze({ symbol: 'pa_topic_clusters_page', kind: 'table', retiredIn: 'V6-001', allowRegclassCheck: false }),
   Object.freeze({ symbol: 'pin_visual_search_cache', kind: 'table', retiredIn: 'V6-001', allowRegclassCheck: false }),
-  Object.freeze({ symbol: 'app_settings', kind: 'table', retiredIn: 'V6-001', allowRegclassCheck: false })
+  Object.freeze({ symbol: 'app_settings', kind: 'table', retiredIn: 'V6-001', allowRegclassCheck: false }),
+  // PR-08 Migration 014 retired table & zero-collision columns (global)
+  Object.freeze({ symbol: 'cluster_arbitrage_metrics', kind: 'table', retiredIn: 'V6-014', allowRegclassCheck: true, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'rookie_creators_count', kind: 'column', retiredIn: 'V6-014', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'auto_watchlisted_count', kind: 'column', retiredIn: 'V6-014', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'auto_promoted_count', kind: 'column', retiredIn: 'V6-014', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'snowball_hops_executed', kind: 'column', retiredIn: 'V6-014', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'snowball_parent_pin_id', kind: 'column', retiredIn: 'V6-014', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'snowball_hop', kind: 'column', retiredIn: 'V6-014', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'individual_prod_score', kind: 'column', retiredIn: 'V6-014', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'recgpt_transition_score', kind: 'column', retiredIn: 'V6-014', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'sequence_role', kind: 'column', retiredIn: 'V6-014', allowRegclassCheck: false, sqlContextOnly: false }),
+  Object.freeze({ symbol: 'owner_user_id', kind: 'column', retiredIn: 'V6-014', allowRegclassCheck: false, sqlContextOnly: false }),
+  // PR-08 Migration 014 colliding columns (strict lexical AST SQL-context enforcement)
+  Object.freeze({ symbol: 'min_save_count', kind: 'column', retiredIn: 'V6-014', allowRegclassCheck: false, sqlContextOnly: true }),
+  Object.freeze({ symbol: 'watchlist_pins_related_limit', kind: 'column', retiredIn: 'V6-014', allowRegclassCheck: false, sqlContextOnly: true }),
+  Object.freeze({ symbol: 'newborn_max_daily_campaigns', kind: 'column', retiredIn: 'V6-014', allowRegclassCheck: false, sqlContextOnly: true }),
+  Object.freeze({ symbol: 'extraction_targets', kind: 'column', retiredIn: 'V6-014', allowRegclassCheck: false, sqlContextOnly: true })
 ]);
 
 function escapeRegex(str) {
@@ -31,7 +59,8 @@ function escapeRegex(str) {
 }
 
 function compileRetiredRules(registry) {
-  return (Array.isArray(registry) ? registry : RETIRED_SYMBOL_REGISTRY).map((entry) => {
+  const list = Array.isArray(registry) ? registry : RETIRED_SYMBOL_REGISTRY;
+  const rules = list.map((entry) => {
     const escaped = escapeRegex(entry.symbol);
     return {
       ...entry,
@@ -41,9 +70,13 @@ function compileRetiredRules(registry) {
         : null
     };
   });
+  const anySymbolRe = list.length > 0
+    ? new RegExp(`\\b(?:${list.map((e) => escapeRegex(e.symbol)).join('|')})\\b`, 'i')
+    : null;
+  return { rules, anySymbolRe };
 }
 
-const DEFAULT_COMPILED_RULES = compileRetiredRules(RETIRED_SYMBOL_REGISTRY);
+const DEFAULT_COMPILED = compileRetiredRules(RETIRED_SYMBOL_REGISTRY);
 
 function lineAtOffset(code, offset) {
   if (typeof code !== 'string' || !Number.isInteger(offset) || offset <= 0) return 1;
@@ -55,18 +88,22 @@ function lineAtOffset(code, offset) {
   return line;
 }
 
-function inspectFileRetiredSymbols(ast, code, relPath, compiledRules = DEFAULT_COMPILED_RULES) {
+function inspectFileRetiredSymbols(ast, code, relPath, compiled = DEFAULT_COMPILED) {
   if (!ast || typeof ast !== 'object') return [];
   const rel = String(relPath || '<memory>').replace(/\\/g, '/');
   if (rel.startsWith('scripts/migrations/')) return [];
 
+  const { rules, anySymbolRe } = compiled;
+  const { rootScope, scopeByNode } = buildLexicalSqlContext(ast);
   const violations = [];
   const seen = new Set();
 
-  const checkText = (rawText, node) => {
+  const checkText = (rawText, node, inSqlContext) => {
     if (typeof rawText !== 'string' || rawText.length === 0) return;
-    for (let i = 0; i < compiledRules.length; i++) {
-      const rule = compiledRules[i];
+    if (anySymbolRe && !anySymbolRe.test(rawText)) return;
+    for (let i = 0; i < rules.length; i++) {
+      const rule = rules[i];
+      if (rule.sqlContextOnly === true && !inSqlContext) continue;
       if (!rule.wordRe.test(rawText)) continue;
       const sanitized = rule.regclassRe ? rawText.replace(rule.regclassRe, '') : rawText;
       if (!rule.wordRe.test(sanitized)) continue;
@@ -79,22 +116,72 @@ function inspectFileRetiredSymbols(ast, code, relPath, compiledRules = DEFAULT_C
     }
   };
 
-  const walk = (node, parent) => {
+  const checkCandidates = (cands, node, inSqlContext) => {
+    if (!Array.isArray(cands)) return;
+    for (let i = 0; i < cands.length; i++) checkText(cands[i], node, inSqlContext);
+  };
+
+  const walk = (node, parent, curScope, inSqlContext, inRawSqlArg) => {
     if (!node || typeof node !== 'object') return;
+    const scope = scopeByNode.get(node) || curScope;
+
     if (node.type === 'Literal' && typeof node.value === 'string') {
-      checkText(node.value, node);
+      checkText(node.value, node, inSqlContext);
     } else if (node.type === 'TemplateElement') {
-      checkText(String(node.value?.cooked ?? node.value?.raw ?? ''), node);
+      checkText(String(node.value?.cooked ?? node.value?.raw ?? ''), node, inSqlContext);
     } else if (node.type === 'TemplateLiteral' && node.expressions?.length > 0) {
-      const resolved = resolveStaticString(node);
-      if (resolved !== null) checkText(resolved, node);
-    } else if (
-      node.type === 'BinaryExpression' &&
-      node.operator === '+' &&
-      !(parent?.type === 'BinaryExpression' && parent.operator === '+')
-    ) {
-      const resolved = resolveStaticString(node);
-      if (resolved !== null) checkText(resolved, node);
+      checkCandidates(resolveStaticCandidates(node, scope, { allowPartial: true }), node, inSqlContext);
+    } else if (node.type === 'BinaryExpression' && node.operator === '+') {
+      checkCandidates(resolveStaticCandidates(node, scope, { allowPartial: true }), node, inSqlContext);
+    } else if (inRawSqlArg && node.type === 'Identifier') {
+      const isNonComputedProp = parent?.type === 'MemberExpression' && !parent.computed && parent.property === node;
+      const isNonComputedKey = parent?.type === 'Property' && !parent.computed && parent.key === node;
+      if (!isNonComputedProp && !isNonComputedKey) {
+        checkCandidates(scope.lookupStrings(node.name), node, true);
+        const arr = scope.lookupArrays(node.name);
+        if (Array.isArray(arr)) {
+          for (let i = 0; i < arr.length; i++) checkText(arr[i], node, true);
+        }
+      }
+    }
+
+    if (node.type === 'TaggedTemplateExpression') {
+      if (isStringRawTag(node.tag, scope)) {
+        checkCandidates(resolveStaticCandidates(node.quasi, scope, { allowPartial: true }), node, inSqlContext);
+        walk(node.quasi, node, scope, inSqlContext, inRawSqlArg);
+        return;
+      }
+      walk(node.tag, node, scope, inSqlContext, inRawSqlArg);
+      const tagIsSql = isSqlTagExpr(node.tag, scope);
+      const quasis = node.quasi?.quasis || [];
+      for (let i = 0; i < quasis.length; i++) {
+        checkText(String(quasis[i]?.value?.cooked ?? quasis[i]?.value?.raw ?? ''), quasis[i], inSqlContext || tagIsSql);
+      }
+      if ((node.quasi?.expressions?.length || 0) > 0) {
+        // Check partial-template concatenation for global retired symbols without leaking tagIsSql into bound JS params
+        checkCandidates(resolveStaticCandidates(node.quasi, scope, { allowPartial: true }), node.quasi, inSqlContext);
+        for (let i = 0; i < node.quasi.expressions.length; i++) {
+          walk(node.quasi.expressions[i], node.quasi, scope, inSqlContext, inRawSqlArg);
+        }
+      }
+      return;
+    }
+
+    if (node.type === 'CallExpression') {
+      if (node.callee?.type === 'MemberExpression') {
+        const prop = getMemberPropName(node.callee, scope);
+        if (prop === 'join' || prop === 'concat') {
+          checkCandidates(resolveStaticCandidates(node, scope, { allowPartial: true }), node, inSqlContext);
+        }
+      }
+      walk(node.callee, node, scope, inSqlContext, inRawSqlArg);
+      const isRawSqlCall = isSqlFragmentCalleeExpr(node.callee, scope) || isReflectApplySqlCall(node, scope);
+      const argSqlCtx = inSqlContext || isRawSqlCall;
+      const argRawCtx = inRawSqlArg || isRawSqlCall;
+      for (let i = 0; i < (node.arguments?.length || 0); i++) {
+        walk(node.arguments[i], node, scope, argSqlCtx, argRawCtx);
+      }
+      return;
     }
 
     for (const key in node) {
@@ -102,16 +189,15 @@ function inspectFileRetiredSymbols(ast, code, relPath, compiledRules = DEFAULT_C
       const val = node[key];
       if (Array.isArray(val)) {
         for (let i = 0; i < val.length; i++) {
-          const child = val[i];
-          if (child && typeof child === 'object' && child.type) walk(child, node);
+          if (val[i]?.type) walk(val[i], node, scope, inSqlContext, inRawSqlArg);
         }
-      } else if (val && typeof val === 'object' && val.type) {
-        walk(val, node);
+      } else if (val?.type) {
+        walk(val, node, scope, inSqlContext, inRawSqlArg);
       }
     }
   };
 
-  walk(ast, null);
+  walk(ast, null, rootScope, false, false);
   return violations;
 }
 
@@ -120,24 +206,24 @@ export function getRetiredSymbolRegistryForTest() {
 }
 
 export function inspectFileRetiredSymbolsForTest(ast, code, relPath = '<memory>', { registry = null } = {}) {
-  const rules = registry ? compileRetiredRules(registry) : DEFAULT_COMPILED_RULES;
-  return inspectFileRetiredSymbols(ast, code, relPath, rules);
+  const compiled = registry ? compileRetiredRules(registry) : DEFAULT_COMPILED;
+  return inspectFileRetiredSymbols(ast, code, relPath, compiled);
 }
 
 /**
- * Inspects all runtime `.mjs` ASTs in the repository against the declarative retired-symbol registry.
+ * Inspects all runtime `.mjs` and public shell `.js` ASTs in the repository against the declarative retired-symbol registry.
  */
-export function inspectRepoRetiredSymbols(absRoot, runtimeFiles, parsedByFile, { registry = null } = {}) {
-  const rules = registry ? compileRetiredRules(registry) : DEFAULT_COMPILED_RULES;
+export function inspectRepoRetiredSymbols(absRoot, targetFiles, parsedByFile, { registry = null } = {}) {
+  const compiled = registry ? compileRetiredRules(registry) : DEFAULT_COMPILED;
   const selfExemptRel = 'scripts/lib/dag-retired-symbols.mjs';
   const violations = [];
 
-  for (const filePath of runtimeFiles) {
+  for (const filePath of targetFiles) {
     const rel = path.relative(absRoot, filePath).replace(/\\/g, '/');
     if (rel === selfExemptRel || rel.startsWith('scripts/migrations/')) continue;
     const parsed = parsedByFile.get(filePath);
     if (!parsed?.ast) continue;
-    violations.push(...inspectFileRetiredSymbols(parsed.ast, parsed.code || '', rel, rules));
+    violations.push(...inspectFileRetiredSymbols(parsed.ast, parsed.code || '', rel, compiled));
   }
   return violations;
 }

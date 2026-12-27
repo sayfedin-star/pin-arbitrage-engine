@@ -50,9 +50,9 @@ async function withRolledBackTx(sql, fn) {
   }
 }
 
-async function createWs(sqlOrTx, slug, targets = {}) {
+async function createWs(sqlOrTx, slug) {
   const [ws] = await sqlOrTx`INSERT INTO public.workspaces (name, slug, icon, is_default) VALUES (${`PG16 P3A ${slug}`}, ${slug}, 'zap', FALSE) RETURNING id;`;
-  await sqlOrTx`INSERT INTO public.workspace_settings (workspace_id, extraction_targets) VALUES (${ws.id}, ${jsonbParam(sqlOrTx, targets)});`;
+  await sqlOrTx`INSERT INTO public.workspace_settings (workspace_id) VALUES (${ws.id});`;
   return ws;
 }
 

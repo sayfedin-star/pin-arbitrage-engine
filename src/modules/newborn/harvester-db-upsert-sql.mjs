@@ -35,8 +35,6 @@ function sanitizeWnpRecord(rec, pid) {
     stage: VALID_WNP_STAGES.has(rawStage) ? rawStage : 'discovered',
     first_surface: clampPgVarchar(rec?.first_surface, 64, { trim: true }) || 'pin_serp_capsules',
     seed_query: clampPgVarchar(rec?.seed_query, 240, { trim: true }) || null,
-    snowball_parent_pin_id: clampPgVarchar(rec?.snowball_parent_pin_id, 64, { trim: true }) || null,
-    snowball_hop: clampPgInt4(rec?.snowball_hop, { fallback: 0, min: 0 }),
     golden_score: toFiniteNumberOr(rec?.golden_score, 0),
     outlier_ratio: toFiniteNumberOr(rec?.outlier_ratio, null),
     consecutive_qualifying_days: clampPgInt4(rec?.consecutive_qualifying_days, { fallback: 0, min: 0 }),
@@ -107,14 +105,14 @@ async function persistSingleCandidateChunkTx(tx, { chunkMaster, chunkWnp, chunkR
     await ingestPinsBatch(tx, chunkMaster, { pillar: 'newborn', inTransaction: true });
   }
 
-  // 2. Upsert lean 30-column workspace overlay in deterministic (workspace_id, pin_id) lock order
+  // 2. Upsert lean 28-column workspace overlay in deterministic (workspace_id, pin_id) lock order
   if (chunkWnp.length > 0) {
     const stripForbiddenMetaFrag = makeRawSqlFragment(tx, FORBIDDEN_META_ARRAY_LITERAL);
     await tx`
       INSERT INTO workspace_newborn_pins (
         workspace_id, pin_id, stage, qualified, folder_id, source_keyword_id,
         first_run_id, last_run_id, first_surface, discovered_surfaces, seed_query,
-        snowball_parent_pin_id, snowball_hop, discovery_board_name, discovery_board_url,
+        discovery_board_name, discovery_board_url,
         golden_score, is_golden_pin, is_rookie_outlier, outlier_ratio,
         consecutive_qualifying_days, last_qualified_date, crossover_blueprint,
         promoted_destinations, watchlist_added_at, promoted_at, last_polled_at,
@@ -123,7 +121,7 @@ async function persistSingleCandidateChunkTx(tx, { chunkMaster, chunkWnp, chunkR
       SELECT
         u.workspace_id, u.pin_id, u.stage, u.qualified, u.folder_id, u.source_keyword_id,
         u.first_run_id, u.last_run_id, u.first_surface, COALESCE(u.discovered_surfaces, '[]'::jsonb), u.seed_query,
-        u.snowball_parent_pin_id, u.snowball_hop, u.discovery_board_name, u.discovery_board_url,
+        u.discovery_board_name, u.discovery_board_url,
         u.golden_score, u.is_golden_pin, u.is_rookie_outlier, u.outlier_ratio,
         u.consecutive_qualifying_days, NULLIF(u.last_qualified_date, '')::date,
         COALESCE(u.crossover_blueprint, '{}'::jsonb), COALESCE(u.promoted_destinations, '[]'::jsonb),
@@ -133,7 +131,7 @@ async function persistSingleCandidateChunkTx(tx, { chunkMaster, chunkWnp, chunkR
       FROM jsonb_to_recordset(${jsonbParam(tx, chunkWnp)}) AS u(
         workspace_id int, pin_id text, stage text, qualified boolean, folder_id int, source_keyword_id int,
         first_run_id bigint, last_run_id bigint, first_surface text, discovered_surfaces jsonb, seed_query text,
-        snowball_parent_pin_id text, snowball_hop int, discovery_board_name text, discovery_board_url text,
+        discovery_board_name text, discovery_board_url text,
         golden_score double precision, is_golden_pin boolean, is_rookie_outlier boolean, outlier_ratio double precision,
         consecutive_qualifying_days int, last_qualified_date text, crossover_blueprint jsonb,
         promoted_destinations jsonb, watchlist_added_at text, promoted_at text, last_polled_at text, metadata jsonb
@@ -153,7 +151,6 @@ async function persistSingleCandidateChunkTx(tx, { chunkMaster, chunkWnp, chunkR
           ) ms WHERE elem #>> '{}' <> 'pin_resource'
         ), '[]'::jsonb),
         seed_query = COALESCE(EXCLUDED.seed_query, workspace_newborn_pins.seed_query),
-        snowball_parent_pin_id = COALESCE(workspace_newborn_pins.snowball_parent_pin_id, EXCLUDED.snowball_parent_pin_id),
         discovery_board_name = COALESCE(workspace_newborn_pins.discovery_board_name, EXCLUDED.discovery_board_name),
         discovery_board_url = COALESCE(workspace_newborn_pins.discovery_board_url, EXCLUDED.discovery_board_url),
         golden_score = EXCLUDED.golden_score,

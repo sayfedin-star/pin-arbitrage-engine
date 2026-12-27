@@ -17,7 +17,6 @@ import { fetchUserProfileUnauth } from '../src/core/pinterest/creators-ssr.mjs';
 import { normalizeUtcTimestampIso } from '../src/domain/normalizers.mjs';
 import { deriveDisplacedOrigin } from '../src/domain/dual-serp-origin.mjs';
 import { CREATOR_NON_BUSINESS_CACHE_KIND, buildCreatorProfileDueWhereSql, classifyFetchedCreatorProfile } from '../src/modules/workspaces/creator-metrics-due-sql.mjs';
-import { extractExtraExtractionTargetKeys } from '../src/modules/workspaces/settings-stage1-helpers.mjs';
 import { getWorkspaceSettings, updateWorkspaceSettings } from '../src/modules/workspaces/settings-store.mjs';
 import { workspaceOwnsCreatorSql } from '../src/modules/workspaces/ownership-sql.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../src/modules/workspaces/entity-lifecycle.mjs';
@@ -278,31 +277,30 @@ describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & 
 });
 
 describe('78.4 Multi-Workspace Soft-Unlink, Dismissal Memory, Zero SSR Bloat & Active Membership', () => {
-  it('strips retired dismissed_creator_handles on updateWorkspaceSettings while keeping live taxonomy keys & 0 bytes in GET /api/workspaces/settings', async () => {
-    const extra = extractExtraExtractionTargetKeys({ dismissed_creator_handles: [' @Brand_One ', 'brand_two'], taxonomy_refresh_days: 14, taxonomy_scope_include_related: false });
-    assert.deepEqual(extra, { taxonomy_refresh_days: 14, taxonomy_scope_include_related: false });
-
-    let storedTargets = { dismissed_creator_handles: ['brand_one', 'brand_two'], taxonomy_refresh_days: 14 };
+  it('writes typed taxonomy columns on updateWorkspaceSettings with 0 extraction_targets SQL and 0 dismissed_creator_handles bytes in GET /api/workspaces/settings', async () => {
+    let storedTaxDays = 14;
+    let storedTaxIncRel = false;
     const settingsSql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES;
-      if (/SELECT[\s\S]*FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, max_pin_age_days: 30, min_repin_count: 1500, min_save_count: 0, default_serp_top_n: 25, extraction_targets: storedTargets, pin_graph_rules: {} }];
+      if (/SELECT[\s\S]*FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, max_pin_age_days: 30, min_repin_count: 1500, default_serp_top_n: 25, taxonomy_refresh_days: storedTaxDays, taxonomy_scope_include_related: storedTaxIncRel, pin_graph_rules: {} }];
       if (/INSERT INTO workspace_settings/i.test(q)) {
-        const extParam = vals.map(unwrapJsonb).find((v) => v && typeof v === 'object' && 'taxonomy_refresh_days' in v);
-        assert.equal('dismissed_creator_handles' in (extParam || {}), false, 'Retired dismissed_creator_handles must be stripped from extraction_targets JSONB');
-        storedTargets = extParam || {};
-        return [{ workspace_id: 1, max_pin_age_days: 45, min_repin_count: 1500, min_save_count: 0, default_serp_top_n: 25, extraction_targets: storedTargets, pin_graph_rules: {} }];
+        assert.equal(/\bextraction_targets\b/i.test(q), false, 'updateWorkspaceSettings must not write retired extraction_targets column');
+        storedTaxDays = Number(vals[7]);
+        storedTaxIncRel = Boolean(vals[8]);
+        return [{ workspace_id: 1, max_pin_age_days: 45, min_repin_count: 1500, default_serp_top_n: 25, taxonomy_refresh_days: storedTaxDays, taxonomy_scope_include_related: storedTaxIncRel, pin_graph_rules: {} }];
       }
       return [];
     });
 
     const updated = await updateWorkspaceSettings(settingsSql, 1, { max_pin_age_days: 45 });
     const fetched = await getWorkspaceSettings(settingsSql, 1);
-    assert.deepEqual(['dismissed_creator_handles' in (updated.extraction_targets || {}), 'dismissed_creator_handles' in (fetched.extraction_targets || {})], [false, false]);
+    assert.deepEqual([updated.taxonomy_refresh_days, updated.taxonomy_scope_include_related, 'extraction_targets' in updated], [14, false, false]);
+    assert.deepEqual([fetched.taxonomy_refresh_days, fetched.taxonomy_scope_include_related, 'extraction_targets' in fetched], [14, false, false]);
 
     const app = await createPooledTestApp({ sql: settingsSql });
     try {
       const apiRes = await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: WS_HEADERS(1) });
-      assert.deepEqual([apiRes.statusCode, apiRes.body.includes('dismissed_creator_handles')], [200, false]);
+      assert.deepEqual([apiRes.statusCode, apiRes.body.includes('dismissed_creator_handles'), apiRes.body.includes('extraction_targets')], [200, false, false]);
     } finally {
       await app.close();
     }

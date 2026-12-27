@@ -49,9 +49,11 @@ async function withRolledBackTx(sql, fn) {
   }
 }
 
-async function createTestWs(tx, slug, extractionTargets = {}, pinGraphRules = {}) {
+async function createTestWs(tx, slug, taxOpts = {}, pinGraphRules = {}) {
   const [ws] = await tx`INSERT INTO public.workspaces (name, slug, icon, is_default) VALUES (${`Wave2A ${slug}`}, ${slug}, 'shield', FALSE) RETURNING id;`;
-  await tx`INSERT INTO public.workspace_settings (workspace_id, extraction_targets, pin_graph_rules) VALUES (${ws.id}, ${jsonbParam(tx, extractionTargets)}, ${jsonbParam(tx, pinGraphRules)});`;
+  const refreshDays = Number.isInteger(taxOpts?.taxonomy_refresh_days) ? taxOpts.taxonomy_refresh_days : 7;
+  const includeRel = typeof taxOpts?.taxonomy_scope_include_related === 'boolean' ? taxOpts.taxonomy_scope_include_related : true;
+  await tx`INSERT INTO public.workspace_settings (workspace_id, taxonomy_refresh_days, taxonomy_scope_include_related, pin_graph_rules) VALUES (${ws.id}, ${refreshDays}, ${includeRel}, ${jsonbParam(tx, pinGraphRules)});`;
   return ws;
 }
 
@@ -72,9 +74,7 @@ export async function runWave2aFoundationsPg16Tests(sql) {
   // 1. Two-Tier Loop-Safe Upsert De-Amplification (7 tables) & Zero Infinite Re-Crawl Loops
   await withRolledBackTx(sql, async (tx) => {
     _resetCacheEpochsForTest();
-    const ws = await createTestWs(tx, 'w2a-upsert-ws', {
-      taxonomy_refresh_days: 7, taxonomy_annotation_cooldown_days: 60, taxonomy_unmapped_retry_days: 30, taxonomy_min_annotation_pins: 1
-    });
+    const ws = await createTestWs(tx, 'w2a-upsert-ws', { taxonomy_refresh_days: 7 });
     const [folder] = await tx`INSERT INTO public.keyword_folders (name, workspace_id, project_id) VALUES ('W2A Due Camp', ${ws.id}, 'default') RETURNING id;`;
     const [kw] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES ('wave2a sourdough', 'wave2a-sourdough') RETURNING id;`;
     await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${ws.id}, ${kw.id}, TRUE);`;
@@ -99,8 +99,7 @@ export async function runWave2aFoundationsPg16Tests(sql) {
       image_url: 'https://i.pinimg.com/736x/11/22/33/brioche.jpg', dominant_color: '#ccbbaa',
       aspect_ratio: 0.67, saves: 310, repins: 40, domain, destination_url: `https://${domain}/brioche`,
       is_product: false, ocr_text: 'Brioche', pin_created_at: '2026-08-10T00:00:00.000Z', age_days: 15,
-      daily_velocity: 12, provenance_engine: 'P2P_TWO_TOWER', individual_prod_score: 0.8,
-      recgpt_transition_score: 0.7, sequence_role: 'DIRECT_MATCH', is_video: false,
+      daily_velocity: 12, provenance_engine: 'P2P_TWO_TOWER', is_video: false,
       creator_username: creator, creator_name: 'Wave2A Chef'
     }];
     await upsertCandidateGraphEdges(tx, edgePayload, { mode: 'deep' });
@@ -211,10 +210,7 @@ export async function runWave2aFoundationsPg16Tests(sql) {
   await withRolledBackTx(sql, async (tx) => {
     const encKey = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
     const rawCookie = '_pinterest_sess=Wave2AVaultSuperSecret99887766; _auth=1;';
-    const ws = await createTestWs(tx, 'w2a-settings-ws', {
-      taxonomy_refresh_days: 14, empty_annotation_retry_days: 10, default_capsule_mode: 'raw_capsule',
-      search: { enabled: true, target_pins: 450 }, boards: { enabled: true, max_boards_per_keyword: 9, target_pins_per_board: 80 }
-    }, {
+    const ws = await createTestWs(tx, 'w2a-settings-ws', { taxonomy_refresh_days: 14 }, {
       min_saves: 400, min_repins: 1800, max_pin_age_days: 60,
       match_mode: 'all', linkless_only: true, max_pages: 40, seed_dedup_days: 21, engine_mode: 'seo_pure'
     });
@@ -242,7 +238,7 @@ export async function runWave2aFoundationsPg16Tests(sql) {
 
       const pRetired = await app.inject({
         method: 'PATCH', url: '/api/workspaces/settings', headers: hdr,
-        payload: { extraction_targets: { search: { enabled: true, target_pins: 650 } } }
+        payload: { default_capsule_mode: 'raw_capsule' }
       });
       assert.equal(pRetired.statusCode, 400);
 
@@ -255,7 +251,7 @@ export async function runWave2aFoundationsPg16Tests(sql) {
       assertCleanWire(p1.body, p1Json);
       assert.deepEqual([
         p1Json.settings.taxonomy_refresh_days, p1Json.settings.pin_graph_rules.min_saves,
-        'extraction_targets' in p1Json.settings, 'max_pages' in p1Json.settings.pin_graph_rules, 'seed_dedup_days' in p1Json.settings.pin_graph_rules
+        'default_capsule_mode' in p1Json.settings, 'max_pages' in p1Json.settings.pin_graph_rules, 'seed_dedup_days' in p1Json.settings.pin_graph_rules
       ], [14, 750, false, false, false]);
 
       for (const method of ['GET', 'PATCH']) {

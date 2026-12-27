@@ -92,7 +92,8 @@ async function proveMigration010ContractsOnPg16(sql) {
   const tempWid = await createWs(sql, `mig010-${suffix}`);
   let fid = null;
   try {
-    await sql`UPDATE public.workspace_settings SET extraction_targets = ${jsonbParam(sql, { dismissed_creator_handles: ['@Legacy_WS_One', 'legacy_ws_one', '  @Legacy_WS_Two  ', ''], taxonomy_refresh_days: 14 })} WHERE workspace_id = ${tempWid};`;
+    await sql`UPDATE public.workspace_settings SET taxonomy_refresh_days = 14 WHERE workspace_id = ${tempWid};`;
+    await sql`INSERT INTO public.workspace_dismissed_creators (workspace_id, folder_id, username) VALUES (${tempWid}, NULL, 'legacy_ws_one'), (${tempWid}, NULL, 'legacy_ws_two');`;
     const [folder] = await sql`INSERT INTO public.keyword_folders (workspace_id, name, project_id, metadata) VALUES (${tempWid}, 'PR1 Mig010 Camp', 'default', ${jsonbParam(sql, { dismissed_creators: ['@Legacy_Camp_One', 'legacy_camp_one'], taxonomy_refresh_days: 7 })}) RETURNING id;`;
     fid = Number(folder.id);
 
@@ -113,10 +114,9 @@ async function proveMigration010ContractsOnPg16(sql) {
       [[null, 'legacy_ws_one'], [null, 'legacy_ws_two'], [fid, 'legacy_camp_one']]
     );
 
-    const [wsAfter] = await sql`SELECT extraction_targets FROM public.workspace_settings WHERE workspace_id = ${tempWid};`;
+    const [wsAfter] = await sql`SELECT taxonomy_refresh_days FROM public.workspace_settings WHERE workspace_id = ${tempWid};`;
     const [kfAfter] = await sql`SELECT metadata FROM public.keyword_folders WHERE id = ${fid};`;
-    assert.deepEqual([wsAfter.extraction_targets.taxonomy_refresh_days, 'dismissed_creator_handles' in wsAfter.extraction_targets], [14, false]);
-    assert.deepEqual([kfAfter.metadata.taxonomy_refresh_days, 'dismissed_creators' in kfAfter.metadata], [7, false]);
+    assert.deepEqual([Number(wsAfter.taxonomy_refresh_days), kfAfter.metadata.taxonomy_refresh_days, 'dismissed_creators' in kfAfter.metadata], [14, 7, false]);
 
     // PG16 UNIQUE NULLS NOT DISTINCT, chk_wdc_username_canon, composite FK & ON DELETE CASCADE
     await withRolledBackTx(sql, async (tx) => {

@@ -325,22 +325,16 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
 
     // Stateful mock DB verifying canonical /api/workspaces/settings partial updates, catalogs & zero secret leakage
     const dbRow = {
-      workspace_id: 1, max_pin_age_days: 30, min_repin_count: 1500, min_save_count: 100, default_serp_top_n: 25,
+      workspace_id: 1, max_pin_age_days: 30, min_repin_count: 1500, default_serp_top_n: 25,
       auto_track_serp_creators: true, guest_only_discovery: false, default_newborn_cadence_days: 10,
+      taxonomy_refresh_days: 14, taxonomy_scope_include_related: true,
       watchlist_daily_metrics_enabled: true, watchlist_full_sweep_enabled: true, watchlist_sweep_interval_days: 7,
-      watchlist_pins_auto_related_enabled: false, watchlist_pins_related_limit: 30, execution_mode: 'fleet',
-      auth_max_concurrent_shards_per_cookie: 4,
-      extraction_targets: {
-        taxonomy_refresh_days: 14, empty_annotation_retry_days: 10, default_capsule_mode: 'raw_capsule',
-        search: { enabled: true, target_pins: 400 }, boards: { enabled: true, max_boards_per_keyword: 8, target_pins_per_board: 75 },
-        idea_page: { enabled: true, target_pins: 250 }, home_feed: { enabled: false, target_pins: 250 }, related_pins: { target_pins: 300 }
-      },
+      watchlist_pins_auto_related_enabled: false, auth_max_concurrent_shards_per_cookie: 4,
+      retention_enabled: false, retention_days: 95, capture_promoted_ads: false,
       pin_graph_rules: {
         min_saves: 500, min_repins: 2500, max_pin_age_days: 45,
         match_mode: 'all', linkless_only: true, max_pages: 45, seed_dedup_days: 21, engine_mode: 'seo_pure'
       },
-      last_discovery_run_at: null,
-      last_watchlist_poll_at: null,
       updated_at: '2026-12-11T00:00:00.000Z'
     };
 
@@ -358,13 +352,13 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
         return [{ id: 1, workspace_id: 1, label: 'Primary', cookie_enc: encCookie, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: '2026-12-11', auth_daily_requests: 0 }];
       }
       if (/INSERT\s+INTO\s+workspace_settings/i.test(q)) {
-        const jsonObjs = vals.map(unwrapJsonArg).filter(Boolean);
         dbRow.max_pin_age_days = Number(vals[1]);
         dbRow.min_repin_count = Number(vals[2]);
-        dbRow.min_save_count = Number(vals[3]);
-        dbRow.default_serp_top_n = Number(vals[4]);
-        if (jsonObjs[0]) dbRow.extraction_targets = jsonObjs[0];
-        if (jsonObjs[1]) dbRow.pin_graph_rules = jsonObjs[1];
+        dbRow.default_serp_top_n = Number(vals[3]);
+        dbRow.taxonomy_refresh_days = Number(vals[7]);
+        dbRow.taxonomy_scope_include_related = Boolean(vals[8]);
+        const pgObj = unwrapJsonArg(vals[17]);
+        if (pgObj) dbRow.pin_graph_rules = pgObj;
         return [{ ...dbRow, has_cookie: true }];
       }
       if (/FROM\s+workspace_settings\b/i.test(q)) return [{ ...dbRow, has_cookie: true }];
@@ -399,16 +393,14 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
         assert.equal(badRes.statusCode, 400, `Expected 400 for ${JSON.stringify(badPayload)}, got ${badRes.statusCode}: ${badRes.body}`);
       }
 
-      // 1b) Valid-boundary PATCH /api/workspaces/settings -> updates bounds, keeps live taxonomy keys, strips retired dismissed_creator_handles
-      dbRow.extraction_targets.dismissed_creator_handles = ['spam_handle'];
+      // 1b) Valid-boundary PATCH /api/workspaces/settings -> updates bounds and preserves typed taxonomy columns
       const rWs = await app.inject({
         method: 'PATCH', url: '/api/workspaces/settings', headers: AUTH_HDR,
         payload: { max_pin_age_days: 3650, min_repin_count: 10_000_000 }
       });
       assert.equal(rWs.statusCode, 200, rWs.body);
       assertNoSecretLeak(rWs.body);
-      assert.deepEqual([dbRow.max_pin_age_days, dbRow.min_repin_count, dbRow.min_save_count], [3650, 10_000_000, 0]);
-      assert.deepEqual([dbRow.extraction_targets.taxonomy_refresh_days, 'dismissed_creator_handles' in dbRow.extraction_targets], [14, false]);
+      assert.deepEqual([dbRow.max_pin_age_days, dbRow.min_repin_count, dbRow.taxonomy_refresh_days], [3650, 10_000_000, 14]);
       assert.deepEqual([dbRow.pin_graph_rules.min_saves, dbRow.pin_graph_rules.min_repins, dbRow.pin_graph_rules.linkless_only], [500, 2500, true]);
       assert.deepEqual(Object.keys(dbRow.pin_graph_rules).sort(), ['engine_mode', 'linkless_only', 'max_pin_age_days', 'min_repins', 'min_saves']);
 
@@ -419,8 +411,7 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
       });
       assert.equal(rAlias.statusCode, 200, rAlias.body);
       assertNoSecretLeak(rAlias.body);
-      assert.deepEqual([dbRow.max_pin_age_days, dbRow.pin_graph_rules.engine_mode], [180, 'both']);
-      assert.deepEqual([dbRow.extraction_targets.taxonomy_refresh_days, 'dismissed_creator_handles' in dbRow.extraction_targets], [14, false]);
+      assert.deepEqual([dbRow.max_pin_age_days, dbRow.pin_graph_rules.engine_mode, dbRow.taxonomy_refresh_days], [180, 'both', 14]);
       assert.deepEqual([dbRow.pin_graph_rules.min_saves, dbRow.pin_graph_rules.min_repins, dbRow.pin_graph_rules.linkless_only, 'auto_trigger_enabled' in dbRow.pin_graph_rules], [500, 2500, true, false]);
 
       // 3) Canonical lean GET /api/workspaces/settings returns strictly 5 envelope keys, kept settings, cookie_status & zero secrets

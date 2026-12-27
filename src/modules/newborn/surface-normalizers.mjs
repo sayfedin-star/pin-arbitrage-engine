@@ -261,8 +261,6 @@ export function normalizeSurfaceCandidatePin(rawPin, context = {}) {
     discovered_surfaces: surfaceId ? [surfaceId] : [],
     seed_query: context.seed_query || null,
     matched_queries: context.seed_query ? [String(context.seed_query).trim().toLowerCase()] : [],
-    snowball_parent_pin_id: context.snowball_parent_pin_id || null,
-    snowball_hop: Number.isFinite(Number(context.snowball_hop)) ? Number(context.snowball_hop) : 0,
     title: titleInfo.title || '',
     title_tier: titleInfo.title_tier,
     auto_alt_text: titleInfo.auto_alt_text || (isAiVisionCaptionTitle(rawAutoAlt) ? rawAutoAlt.slice(0, 300) : null),

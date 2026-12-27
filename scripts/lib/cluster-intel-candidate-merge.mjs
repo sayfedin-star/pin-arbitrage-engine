@@ -1,7 +1,7 @@
 /**
  * scripts/lib/cluster-intel-candidate-merge.mjs
  *
- * Authoritative candidate provenance counts, enrichment row merge, and post-enrichment
+ * Enrichment row merge, archived candidate pruning, and post-enrichment / sharded
  * DB candidate reload helpers extracted from `scripts/lib/cluster-intel-crawl.mjs`.
  */
 
@@ -71,93 +71,6 @@ function applyStage1FieldsToCandidate(candidate, src) {
     candidate.title = src.title.trim();
   }
   return candidate;
-}
-
-export function countFreshCandidates30d(list) {
-  const cutoffMs = Date.now() - (30 * 86_400_000);
-  let count = 0;
-  for (const c of list) {
-    const rawDate = c?.pin_created_at ?? c?.created_at_pinterest ?? null;
-    if (rawDate) {
-      const ts = new Date(rawDate).getTime();
-      if (!Number.isNaN(ts)) {
-        if (ts >= cutoffMs) count++;
-        continue;
-      }
-    }
-    if (c?.age_days !== null && c?.age_days !== undefined && Number.isFinite(Number(c.age_days)) && Number(c.age_days) <= 30) {
-      count++;
-    }
-  }
-  return count;
-}
-
-export async function resolveAuthoritativeCandidateCounts(sql, {
-  pinId,
-  allCandidates,
-  authoritativeCandidateCounts
-}) {
-  let resolvedCounts = authoritativeCandidateCounts;
-  const hasAuthoritativeCounts = Boolean(
-    resolvedCounts &&
-    (resolvedCounts.navboost_count > 0 ||
-     resolvedCounts.recgpt_count > 0 ||
-     resolvedCounts.two_tower_count > 0)
-  );
-
-  if (hasAuthoritativeCounts) {
-    if (resolvedCounts.recgpt_count === 0) {
-      try {
-        const prevRecgpt = await sql`
-          SELECT recgpt_count
-          FROM cluster_arbitrage_metrics
-          WHERE seed_pin_id = ${pinId} AND recgpt_count > 0
-          ORDER BY analyzed_at DESC
-          LIMIT 1;
-        `;
-        if (prevRecgpt.length > 0 && prevRecgpt[0].recgpt_count > 0) {
-          resolvedCounts.recgpt_count = Number(prevRecgpt[0].recgpt_count);
-        }
-      } catch (err) {
-        if (isFatalPgSqlError(err)) throw err;
-        console.warn(`[cluster-intel-crawl] Previous recgpt_count lookup warning for seed ${pinId}: ${redactSecrets(err?.message || String(err))}`);
-      }
-    }
-    return resolvedCounts;
-  }
-
-  const computeCandidateFallbackCounts = () => ({
-    navboost_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_NAVBOOST').length,
-    recgpt_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_RECGPT').length,
-    randomwalk_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_RANDOMWALK').length,
-    two_tower_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_TWO_TOWER' || c.provenance_engine === 'P2P_SEO_PURE').length,
-    fresh_candidate_count: countFreshCandidates30d(allCandidates)
-  });
-  try {
-    const prevMetrics = await sql`
-      SELECT recgpt_count, navboost_count, randomwalk_count, two_tower_count, fresh_candidate_count
-      FROM cluster_arbitrage_metrics
-      WHERE seed_pin_id = ${pinId} AND (recgpt_count > 0 OR navboost_count > 0)
-      ORDER BY analyzed_at DESC
-      LIMIT 1;
-    `;
-    if (prevMetrics.length > 0) {
-      resolvedCounts = {
-        navboost_count: Number(prevMetrics[0].navboost_count || 0),
-        recgpt_count: Number(prevMetrics[0].recgpt_count || 0),
-        randomwalk_count: Number(prevMetrics[0].randomwalk_count || 0),
-        two_tower_count: Number(prevMetrics[0].two_tower_count || 0),
-        fresh_candidate_count: Number(prevMetrics[0].fresh_candidate_count || 0)
-      };
-    } else {
-      resolvedCounts = computeCandidateFallbackCounts();
-    }
-  } catch (err) {
-    if (isFatalPgSqlError(err)) throw err;
-    console.warn(`[cluster-intel-crawl] Previous cluster_arbitrage_metrics lookup warning for seed ${pinId}: ${redactSecrets(err?.message || String(err))}`);
-    resolvedCounts = computeCandidateFallbackCounts();
-  }
-  return resolvedCounts;
 }
 
 export function applyEnrichedRowsToCandidates(allCandidates, enrichedRows) {

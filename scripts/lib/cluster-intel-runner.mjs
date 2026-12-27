@@ -141,7 +141,7 @@ async function runJob2EnrichAndStage({
  * Supports `--job=plan-crawl | crawl | plan-enrich | enrich | finalize | all` (default `'all'`).
  */
 export async function runClusterIntelligenceMain({
-  getSql, sql, noRetrySql, sqlWithRetry, signal = null, dispatcher = null,
+  getSql, sql, sqlWithRetry, signal = null, dispatcher = null,
   enrichCandidatesWithPinMetrics, buildTargetPinSeeds, jobMode = parseClusterJobMode(),
   dispatchLeaseToken = null, leaseRenewIntervalMs = 3 * 60 * 1000, maxConsecutiveLeaseFailures = 2, crawlSeedFn = crawlSeed
 }) {
@@ -362,7 +362,7 @@ export async function runClusterIntelligenceMain({
 
     try {
       const crawlRes = await crawlSeedFn(sql, { ...seed, campaign_links: activeLinks }, {
-        signal: leaseAbortCtrl.signal, dispatcher, sqlWithRetry, noRetrySql, authStateByWorkspace, poolSessionByWorkspace,
+        signal: leaseAbortCtrl.signal, dispatcher, sqlWithRetry, authStateByWorkspace, poolSessionByWorkspace,
         shardIndex: shardIdx ?? 0, shardTotal: (shardTot !== null && !Number.isNaN(shardTot) && shardTot > 0) ? shardTot : 1, skipEnrich: jobMode === 'crawl'
       });
       if (leaseAborted || ((signal?.aborted || leaseAbortCtrl.signal.aborted) && (!crawlRes || crawlRes.totalCandidates === 0))) continue;

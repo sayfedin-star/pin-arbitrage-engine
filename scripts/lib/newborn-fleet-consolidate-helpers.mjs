@@ -117,7 +117,7 @@ export async function consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs,
     const [runRow] = await sql`
       SELECT
         id, workspace_id, folder_id, run_type, status, cancel_requested_at, shards_total, shards_completed, shards_failed,
-        seed_queries, selected_keywords, config_snapshot, surfaces_used, telemetry, candidates_discovered, candidates_qualified, golden_pins_count, rookie_creators_count
+        seed_queries, selected_keywords, config_snapshot, surfaces_used, telemetry, candidates_discovered, candidates_qualified, golden_pins_count
       FROM newborn_runs
       WHERE id = ${runId}
       LIMIT 1;
@@ -163,11 +163,9 @@ export async function consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs,
           SELECT
             COUNT(*) FILTER (WHERE rc.qualified_in_run = TRUE AND COALESCE(wnp.stage, 'discovered') <> 'discarded')::int AS verified_winners,
             COUNT(*) FILTER (WHERE rc.qualified_in_run = TRUE AND COALESCE(wnp.stage, 'discovered') <> 'discarded' AND wnp.is_golden_pin = TRUE)::int AS golden_pins_count,
-            COUNT(DISTINCT COALESCE(NULLIF(LOWER(TRIM(COALESCE(wnp.metadata->>'effective_creator_username', ump.origin_creator_username, ump.pinner_username, ump.creator_username, ''))), ''), rc.pin_id)) FILTER (WHERE rc.qualified_in_run = TRUE AND COALESCE(wnp.stage, 'discovered') <> 'discarded' AND wnp.is_rookie_outlier = TRUE)::int AS rookie_creators_count,
             COUNT(*) FILTER (WHERE wnp.first_run_id = ${runId} AND COALESCE(wnp.stage, 'discovered') <> 'discarded')::int AS db_net_new_pins
           FROM newborn_run_candidates rc
           LEFT JOIN workspace_newborn_pins wnp ON wnp.workspace_id = rc.workspace_id AND wnp.pin_id = rc.pin_id
-          LEFT JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
           WHERE rc.run_id = ${runId} AND rc.workspace_id = ${wid};
         `,
         getRunWorkItemSummary(sql, { runId, workspaceId: wid }).catch((err) => {
@@ -182,7 +180,6 @@ export async function consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs,
       const authCounts = Array.isArray(authRows) ? authRows[0] : null;
       const verifiedWinners = Number(authCounts?.verified_winners ?? runRow.candidates_qualified ?? 0);
       const goldenCount = Number(authCounts?.golden_pins_count ?? runRow.golden_pins_count ?? 0);
-      const rookieCreatorsCount = Number(authCounts?.rookie_creators_count ?? runRow.rookie_creators_count ?? 0);
       const effectiveNetNewPins = Number(authCounts?.db_net_new_pins ?? totals.net_new_pins);
       const shardsTotal = Math.max(1, Number(runRow.shards_total) || shardEntries.length || 1);
       const shardsCompleted = Math.max(Number(runRow.shards_completed || 0), telemetryFinishedShards);
@@ -230,7 +227,6 @@ export async function consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs,
           }
         } : {}),
         ...(anyPartialTimeout || hasPendingWorkItems ? { partial_timeout_shards: partialTimeoutShards, keywords_completed: effCompletedKw, keywords_remaining: effPendingKw } : {}),
-        rookie_creators_count: rookieCreatorsCount,
         net_new_pins_count: effectiveNetNewPins,
         funnel: { ...(existingTelemetry.funnel || {}), ...totals, verified_winners: verifiedWinners, net_new_pins: effectiveNetNewPins },
         consolidated_at: new Date(nowMs).toISOString()
@@ -241,7 +237,7 @@ export async function consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs,
         UPDATE newborn_runs
         SET status = ${finalStatus}, progress_stage = ${finalStatus}, progress_detail = ${finalDetail}, progress_pct = 100,
             candidates_discovered = ${totals.scrolled_pins}, candidates_qualified = ${verifiedWinners},
-            golden_pins_count = ${goldenCount}, rookie_creators_count = ${rookieCreatorsCount},
+            golden_pins_count = ${goldenCount},
             surfaces_used = ${jsonbParam(sql, mergedSurfaces)}, telemetry = ${jsonbParam(sql, mergedTelemetry)}, completed_at = NOW()
         WHERE id = ${runId};
       `;
@@ -324,7 +320,7 @@ export async function consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs,
         shards_total: shardsTotal, shards_completed: shardsCompleted, shards_failed: shardsFailed,
         ...(anyPartialTimeout || hasPendingWorkItems ? { partial_timeout_shards: partialTimeoutShards, keywords_completed: effCompletedKw, keywords_remaining: effPendingKw } : {}),
         scrolled_pins: totals.scrolled_pins, db_pre_hydrated: totals.db_pre_hydrated, hydrated_pins: totals.hydrated_pins,
-        verified_winners: verifiedWinners, golden_pins_count: goldenCount, rookie_creators_count: rookieCreatorsCount,
+        verified_winners: verifiedWinners, golden_pins_count: goldenCount,
         net_new_pins: effectiveNetNewPins, surfaces_used: mergedSurfaces, auto_resume: autoResume, rehunt_chain: rehuntChain
       };
     }

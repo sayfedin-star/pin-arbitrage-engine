@@ -41,7 +41,7 @@ export async function runCookieVaultEncryptFailClosedTests() {
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.default_serp_top_n, 25);
   const slugSql = createMockSql((q, vals) => (
     q.includes('INSERT INTO workspaces')
-      ? [{ id: 9, name: vals[0], slug: vals[1], icon: vals[2], is_default: false, owner_user_id: null }]
+      ? [{ id: 9, name: vals[0], slug: vals[1], icon: vals[2], is_default: false }]
       : []
   ));
   const createdWs = await createWorkspace(slugSql, { name: '  Kitchen & Garden! ' });

@@ -154,10 +154,11 @@ export async function createFolder(sql, {
     return Array.isArray(rows) ? rows[0] || null : null;
   });
   if (!created) return null;
-  if (cleanMetadata.taxonomy_refresh_days === undefined) {
-    const wsRows = await sql`SELECT extraction_targets FROM workspace_settings WHERE workspace_id = ${wid} LIMIT 1;`
+  if (cleanMetadata.taxonomy_refresh_days === undefined || cleanMetadata.taxonomy_scope_include_related === undefined) {
+    const wsRows = await sql`SELECT taxonomy_refresh_days, taxonomy_scope_include_related FROM workspace_settings WHERE workspace_id = ${wid} LIMIT 1;`
       .catch((err) => { if (isFatalPgSqlError(err)) throw err; return []; });
-    if (wsRows?.[0]?.extraction_targets !== undefined) created.ws_extraction_targets = wsRows[0].extraction_targets;
+    if (wsRows?.[0]?.taxonomy_refresh_days !== undefined) created.ws_taxonomy_refresh_days = wsRows[0].taxonomy_refresh_days;
+    if (wsRows?.[0]?.taxonomy_scope_include_related !== undefined) created.ws_taxonomy_scope_include_related = wsRows[0].taxonomy_scope_include_related;
   }
   invalidateWorkspaceMutation(wid, { folderId: created.id, scopes: ['folders'] });
   invalidateWorkspaceCache(sql);

@@ -66,7 +66,7 @@ function loadStudioV6Vm({ withPae = true } = {}) {
 describe('66A. Non-Starving Probes, Precedence & Live-Pin Quarantine (S4-1/2/5/6, S2-3)', () => {
   it('eliminates LIMIT 250/48/30 starvation, materializes surface_pins, enforces live-pin quarantine & active/paused guards', async () => {
     const sql = createMockSql((q) => {
-      if (/FROM workspace_settings/i.test(q)) return [{ ws_targets: { taxonomy_refresh_days: 7, taxonomy_annotation_cooldown_days: 60 } }];
+      if (/FROM workspace_settings/i.test(q)) return [{ taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       if (/FROM keyword_folders/i.test(q)) return [{ id: 10, metadata: {} }];
       return [{ has_due: false }];
     });
@@ -99,7 +99,7 @@ describe('66A. Non-Starving Probes, Precedence & Live-Pin Quarantine (S4-1/2/5/6
 
     // Independent kw short-circuit vs ann evaluation when kw is fresh
     const kwDueSql = createMockSql((q) => {
-      if (/FROM workspace_settings/i.test(q)) return [{ ws_targets: { taxonomy_refresh_days: 7 } }];
+      if (/FROM workspace_settings/i.test(q)) return [{ taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       if (/FROM slugged s/i.test(q)) return [{ kind: 'kw', slug: 'uncached-kw', days: 7, updated_at: null, is_mapped: true }];
       return [];
     });
@@ -148,7 +148,7 @@ describe('66B. Single-Pass Slugification, Browser Studio Parity & Taxonomy S8-2 
   it('prevents double-decoding across taxonomy harvester, taxonomy-service, campaign/keyword helpers & visual intelligence', async () => {
     // 1. Harvester SQL uses single-pass set-based rawJsonbAnnotationTermsSql + live pin predicate, and single-pass JS slug
     const harvSql = createMockSql((q) => {
-      if (/FROM workspaces w/i.test(q)) return [{ workspace_id: 1, ws_targets: { taxonomy_refresh_days: 7, taxonomy_min_annotation_pins: 1 } }];
+      if (/FROM workspaces w/i.test(q)) return [{ workspace_id: 1, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       if (/FROM keyword_folders/i.test(q) && !/FROM candidate_totals ct/i.test(q)) return [{ folder_id: 1, workspace_id: 1, name: 'Default Campaign', metadata: {} }];
       if (/FROM candidate_totals ct/i.test(q)) {
         return [

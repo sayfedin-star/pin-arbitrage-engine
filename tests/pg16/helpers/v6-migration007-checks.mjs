@@ -68,11 +68,10 @@ export async function runPg16Migration007Checks(sql) {
       AND (
         (table_name = 'newborn_run_candidates' AND column_name = 'golden_score_in_run')
         OR (table_name = 'domain_intelligence_rollup' AND column_name = 'arbitrage_score')
-        OR (table_name = 'cluster_arbitrage_metrics' AND column_name IN ('product_count', 'commercial_gap_ratio', 'winning_color_centroids', 'high_save_tokens'))
         OR (table_name = 'competitor_profiles' AND column_name = 'activity_status')
       );
   `;
-  assert.equal(droppedCols.length, 0, `007 must drop all 7 retired columns, found: ${JSON.stringify(droppedCols)}`);
+  assert.equal(droppedCols.length, 0, `007 must drop retired columns, found: ${JSON.stringify(droppedCols)}`);
 
   const [idxCheck] = await sql`
     SELECT

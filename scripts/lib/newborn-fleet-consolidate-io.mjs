@@ -116,7 +116,7 @@ export function triggerServerPatAutoResume({
 /**
  * Invokes server-PAT `POST /api/newborn/scheduled-rehunt/trigger?source=rehunt_chain`
  * strictly AFTER terminal `newborn_runs.status` is committed so due campaigns drain
- * sequentially within `workspace_settings.newborn_max_daily_campaigns` without GHA drops.
+ * sequentially within the operational daily Newborn campaign cap (`WORKSPACE_OPERATIONAL_DEFAULTS`) without GHA drops.
  */
 export function triggerScheduledRehuntChain({
   workspaceId,

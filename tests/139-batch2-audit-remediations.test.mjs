@@ -67,11 +67,11 @@ describe('139.1 [P0-1 / Batch 3] scheduled_rehunt Chain Advance (Non-Cancelled),
             id: 901, workspace_id: 4, folder_id: 41, run_type: 'scheduled_rehunt', status: 'running',
             cancel_requested_at: null, seed_queries: ['oak shelf'], selected_keywords: ['oak shelf'],
             config_snapshot: {}, surfaces_used: ['guest'], candidates_discovered: 10, candidates_qualified: 2,
-            golden_pins_count: 1, rookie_creators_count: 1, ...sc.row
+            golden_pins_count: 1, ...sc.row
           }];
         }
         if (/FROM newborn_run_candidates rc/i.test(q)) {
-          return [{ verified_winners: 2, golden_pins_count: 1, rookie_creators_count: 1, db_net_new_pins: 2 }];
+          return [{ verified_winners: 2, golden_pins_count: 1, db_net_new_pins: 2 }];
         }
         return [];
       });

@@ -1,7 +1,7 @@
 /**
  * scripts/lib/cluster-intel-crawl.mjs
  *
- * Paginated `RelatedModulesResource/get` seed crawler, macro arbitrage metrics writer,
+ * Paginated `RelatedModulesResource/get` & `RelatedPinFeedResource/get` seed crawler
  * and canonical `keyword_expansions` (`source_type = 'pin_graph_capsule'`) persistence.
  */
 
@@ -19,14 +19,9 @@ import {
   crawlSeedRelatedPages
 } from './cluster-intel-pages.mjs';
 import { enrichCandidatesWithPinMetrics } from './cluster-intel-enrichment.mjs';
-import {
-  resolveSeedCrawlMaxPages,
-  pruneClusterArbitrageMetrics
-} from './cluster-intel-campaign.mjs';
+import { resolveSeedCrawlMaxPages } from './cluster-intel-campaign.mjs';
 import { redactFolder } from '../../src/lib/ci-redaction.mjs';
 import {
-  countFreshCandidates30d,
-  resolveAuthoritativeCandidateCounts,
   applyEnrichedRowsToCandidates,
   pruneArchivedCandidatesInPlace,
   reloadPostEnrichmentCandidates
@@ -129,7 +124,6 @@ export async function crawlSeed(sql, seed, {
   signal = null,
   dispatcher = null,
   sqlWithRetry,
-  noRetrySql,
   authState = null,
   poolSessionByWorkspace = null,
   shardIndex = null,
@@ -271,7 +265,6 @@ export async function crawlSeed(sql, seed, {
     guidedSearchCapsulesMap: new Map(),
     totalPagesFetched: 0
   };
-  let { authoritativeCandidateCounts } = crawlPagesResult || { authoritativeCandidateCounts: null };
 
   const allCandidates = Array.from(candidatesMap.values());
   const totalCandidates = allCandidates.length;
@@ -328,49 +321,12 @@ export async function crawlSeed(sql, seed, {
     }
   }
 
-  // Rule A (S2-1): Compute cluster_arbitrage_metrics strictly AFTER dead-edge 404/410 pruning!
+  // Reload live post-enrichment candidates strictly after dead-edge 404/410 pruning
   if (!skipEnrich) {
     await reloadPostEnrichmentCandidates(sql, { pinId, allCandidates });
   }
 
   const liveTotalCandidates = allCandidates.length;
-  authoritativeCandidateCounts = await resolveAuthoritativeCandidateCounts(sql, {
-    pinId,
-    allCandidates,
-    authoritativeCandidateCounts
-  });
-
-  // Engine-agnostic live Fresh Pins (<= 30d) computed post-enrichment & post-404-pruning
-  const liveFreshCandidateCount = countFreshCandidates30d(allCandidates);
-  const enginePoolSum = authoritativeCandidateCounts
-    ? (
-        authoritativeCandidateCounts.recgpt_count +
-        authoritativeCandidateCounts.navboost_count +
-        authoritativeCandidateCounts.randomwalk_count +
-        authoritativeCandidateCounts.two_tower_count
-      )
-    : 0;
-  const candidatePoolTotal = liveTotalCandidates > 0 ? Math.max(liveTotalCandidates, enginePoolSum) : 0;
-
-  const insertMetricsSql = noRetrySql || sql;
-  await insertMetricsSql`
-    INSERT INTO cluster_arbitrage_metrics (
-      seed_pin_id, total_candidates, recgpt_count, navboost_count,
-      randomwalk_count, two_tower_count, fresh_candidate_count,
-      analyzed_at
-    ) VALUES (
-      ${pinId},
-      ${candidatePoolTotal},
-      ${authoritativeCandidateCounts.recgpt_count},
-      ${authoritativeCandidateCounts.navboost_count},
-      ${authoritativeCandidateCounts.randomwalk_count},
-      ${authoritativeCandidateCounts.two_tower_count},
-      ${liveFreshCandidateCount},
-      NOW()
-    );
-  `;
-
-  await runWithRetry(() => pruneClusterArbitrageMetrics(sql, pinId, 90));
 
   // Persist captured Guided Search Capsules into canonical `keyword_expansions` (`source_type = 'pin_graph_capsule'`)
   const allCapsules = Array.from(guidedSearchCapsulesMap.values());

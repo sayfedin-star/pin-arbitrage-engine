@@ -154,6 +154,12 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
     const parsedCand = parsePinCandidate(rawGrid);
     assert.equal(parsedCand.repins, null);
     assert.equal(parsedCand.has_explicit_repins, false);
+    assert.deepEqual(['individual_prod_score' in parsedCand, 'recgpt_transition_score' in parsedCand, 'sequence_role' in parsedCand], [false, false, false]);
+    const recgptCand = parsePinCandidate(makeGridPin('700000000008', 'Autumn Living Room Decor Ideas', {
+      created_at: 'Mon, 01 Jan 2024 10:00:00 +0000',
+      aggregated_pin_data: { aggregated_stats: { saves: 500 } }
+    }), '100000000001');
+    assert.equal(recgptCand.provenance_engine, 'P2P_RECGPT');
 
     const normGrid = normalizeSurfaceCandidatePin(rawGrid, { surface: 'pin_serp_capsules' });
     assert.equal(normGrid.repin_count, null);
@@ -205,7 +211,9 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
 
     const graphQueries = [];
     await upsertCandidateGraphEdges(createMockSql((q) => { graphQueries.push(q); return []; }), edges, { mode: 'quick' });
+    await upsertCandidateGraphEdges(createMockSql((q) => { graphQueries.push(q); return []; }), edges, { mode: 'deep' });
     assert.ok(graphQueries.some((q) => q.includes('pin_created_at') && q.includes('age_days') && q.includes('provenance_engine')));
+    assert.equal(graphQueries.some((q) => /individual_prod_score|recgpt_transition_score|sequence_role/i.test(q)), false);
 
     const catalogPayloads = [];
     await finalizeCrawledSeedStaging(createMockSql((q, vals) => {
