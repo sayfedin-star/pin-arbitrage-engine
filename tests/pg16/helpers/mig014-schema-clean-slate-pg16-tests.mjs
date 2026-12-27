@@ -236,25 +236,27 @@ async function provePost014SchemaInventoryAndWireContract(sql) {
   );
 
   // Verify live /api/workspaces/settings omits all 4 dropped DB columns and rejects them with HTTP 400
-  const app = makeTestApp({ sql });
-  try {
-    const hdr = makeWsHeaders(1);
-    const gRes = await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: hdr });
-    assert.equal(gRes.statusCode, 200);
-    const settings = gRes.json().settings;
-    for (const [k, badVal] of [
-      ['min_save_count', 50],
-      ['watchlist_pins_related_limit', 25],
-      ['newborn_max_daily_campaigns', 5],
-      ['extraction_targets', { search: { enabled: true } }]
-    ]) {
-      assert.equal(k in settings, false, `GET /api/workspaces/settings must omit dropped column wire key '${k}'`);
-      const pRes = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: hdr, payload: { [k]: badVal } });
-      assert.equal(pRes.statusCode, 400, `PATCH /api/workspaces/settings must reject retired key '${k}' with HTTP 400`);
+  await withRolledBackTx(sql, async (tx) => {
+    const app = makeTestApp({ sql: tx });
+    try {
+      const hdr = makeWsHeaders(1);
+      const gRes = await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: hdr });
+      assert.equal(gRes.statusCode, 200);
+      const settings = gRes.json().settings;
+      for (const [k, badVal] of [
+        ['min_save_count', 50],
+        ['watchlist_pins_related_limit', 25],
+        ['newborn_max_daily_campaigns', 5],
+        ['extraction_targets', { search: { enabled: true } }]
+      ]) {
+        assert.equal(k in settings, false, `GET /api/workspaces/settings must omit dropped column wire key '${k}'`);
+        const pRes = await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: hdr, payload: { [k]: badVal } });
+        assert.equal(pRes.statusCode, 400, `PATCH /api/workspaces/settings must reject retired key '${k}' with HTTP 400`);
+      }
+    } finally {
+      await app.close();
     }
-  } finally {
-    await app.close();
-  }
+  });
 }
 
 async function proveForceReplayZeroAttnumChurn(sql) {
