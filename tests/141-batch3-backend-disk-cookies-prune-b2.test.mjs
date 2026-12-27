@@ -16,7 +16,6 @@ import { scopedTaxonomyCache } from '../src/lib/cache-registry.mjs';
 import { encryptSecret, buildWorkspaceCookieAad } from '../src/lib/secret-crypto.mjs';
 import { validateWorkflowChoiceInputs, dispatchGitHubWorkflow } from '../src/http/github-workflow.mjs';
 import { resolveEffectiveExecutionMode } from '../src/modules/workspaces/context.mjs';
-import { extractExtraExtractionTargetKeys } from '../src/modules/workspaces/settings-stage1-helpers.mjs';
 import { runTelemetryRetentionPruner } from '../src/modules/system/retention-pruner.mjs';
 import { validateMigrationContent, splitSqlStatements } from '../scripts/migrate.mjs';
 import {
@@ -257,7 +256,7 @@ describe('141.3 [Lock #3 Server] Disabled-Cookie Decrypt Isolation, Option A1/B2
     let activePool = [];
     const sql = createMockSql((q) => {
       if (/FROM workspaces/i.test(q)) return [{ id: 1, name: 'Default', slug: 'default', is_default: true }];
-      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: 4, extraction_targets: {}, pin_graph_rules: {} }];
+      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: 4, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true, pin_graph_rules: {} }];
       if (/FROM workspace_cookie_pool/i.test(q)) return activePool.map((r) => ({ ...r }));
       return [];
     });
@@ -372,19 +371,6 @@ describe('141.3 [Lock #3 Server] Disabled-Cookie Decrypt Isolation, Option A1/B2
       assert.ok(stmts004.includes(tok), `004_settings_ssot_and_autovacuum.sql missing required DDL: ${tok}`);
     }
     assert.equal(/ALTER TABLE\s+public\.newborn_runs/i.test(stmts004), false, '004 must preserve newborn_runs.execution_mode audit column');
-
-    // extractExtraExtractionTargetKeys enforces strict LIVE_EXTRACTION_TARGET_KEYS allowlist (drops retired & unknown keys)
-    assert.deepEqual(
-      extractExtraExtractionTargetKeys({
-        default_taxonomy_refresh_days: 14,
-        related_pins: { target_pins: 300 },
-        dismissed_creator_handles: ['spam_user'],
-        custom_flag: true,
-        taxonomy_refresh_days: 14,
-        taxonomy_scope_include_related: false
-      }),
-      { taxonomy_refresh_days: 14, taxonomy_scope_include_related: false }
-    );
   });
 });
 

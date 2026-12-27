@@ -265,17 +265,6 @@ export function assertWorkspaceSettingsPatchBounds(patch = {}) {
 }
 
 /**
- * Builds the canonical `workspace_settings.extraction_targets` JSON object for fresh workspace
- * initialization (storing live taxonomy workspace settings while keeping DB JSONB schema intact).
- */
-export function buildDefaultExtractionTargetsForDb() {
-  return {
-    taxonomy_refresh_days: DEFAULT_WORKSPACE_SETTINGS.taxonomy_refresh_days,
-    taxonomy_scope_include_related: DEFAULT_WORKSPACE_SETTINGS.taxonomy_scope_include_related
-  };
-}
-
-/**
  * Canonical SSOT helper computing `zone_routing_mode` across all `/api/workspaces/cookies*`
  * and Discovery cookie status endpoints.
  */

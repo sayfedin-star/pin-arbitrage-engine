@@ -6,13 +6,11 @@
  */
 
 import { jsonbParam, runInTx } from '../../db/client.mjs';
-import { parseJsonObject } from '../../utils.mjs';
 import { invalidateWorkspaceMutation } from './workspace-invalidation.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   DEFAULT_WORKSPACE_SETTINGS,
   DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE,
-  WORKSPACE_OPERATIONAL_DEFAULTS,
   parsePositiveWorkspaceId,
   normalizeWatchlistSweepInterval,
   normalizeNewbornCadenceDays,
@@ -22,10 +20,7 @@ import {
   normalizeAuthMaxShardsPerCookie,
   assertWorkspaceSettingsPatchBounds
 } from './settings-helpers.mjs';
-import {
-  assertWorkspaceSettingsPatchObjects,
-  extractExtraExtractionTargetKeys
-} from './settings-stage1-helpers.mjs';
+import { assertWorkspaceSettingsPatchObjects } from './settings-stage1-helpers.mjs';
 import { buildZoneAGuardTelemetry } from './auth-session-sql.mjs';
 import {
   buildCookiePoolSummaryProjection,
@@ -35,19 +30,6 @@ import {
   resolvePrimaryCookieFromPoolRows,
   verifyWorkspaceCookiePoolRows
 } from './cookie-pool.mjs';
-
-const EXT_TARGET_FIELD_SPECS = [
-  { key: 'taxonomy_refresh_days', def: 7, norm: normalizeTaxonomyRefreshDays },
-  { key: 'taxonomy_scope_include_related', def: true, norm: normalizeTaxonomyScopeIncludeRelated, allowNull: true }
-];
-
-function resolveExtTargetFields(getter, fallback, opts) {
-  const out = {};
-  for (const spec of EXT_TARGET_FIELD_SPECS) {
-    out[spec.key] = spec.norm(getter(spec), fallback[spec.key] ?? spec.def, opts);
-  }
-  return out;
-}
 
 function buildDefaultWorkspaceSettings(wid) {
   return {
@@ -61,8 +43,6 @@ function parseOptionalBoolean(patch, key, fallback) {
   const val = patch?.[key];
   return typeof val === 'boolean' ? val : Boolean(fallback);
 }
-
-const parseJsonObjectSafe = (raw) => parseJsonObject(raw, { fallback: {} });
 
 function clampInt(val, fallback, min, max) {
   if (val === undefined || val === null || val === '' || typeof val === 'boolean') return fallback;
@@ -78,13 +58,6 @@ const pickValidatedInt = (val, fallback) => (val === undefined || val === null ?
 function projectWorkspaceSettingsRow(row, wid, fallback = null) {
   if (!row) return buildDefaultWorkspaceSettings(wid);
   const fb = fallback || DEFAULT_WORKSPACE_SETTINGS;
-  const rawExtTargets = parseJsonObjectSafe(row.extraction_targets);
-  const extFields = resolveExtTargetFields(
-    (s) => (rawExtTargets[s.key] !== undefined && (s.allowNull || rawExtTargets[s.key] !== null)
-      ? rawExtTargets[s.key]
-      : row[s.key]),
-    fb
-  );
   const pinGraphRules = normalizeWorkspacePinGraphRules(row.pin_graph_rules, fb.pin_graph_rules);
   const pickBool = (key, def) => (typeof row[key] === 'boolean' ? row[key] : Boolean(fb[key] ?? def));
   return {
@@ -96,7 +69,8 @@ function projectWorkspaceSettingsRow(row, wid, fallback = null) {
     auto_track_serp_creators: pickBool('auto_track_serp_creators', true),
     guest_only_discovery: pickBool('guest_only_discovery', false),
     default_newborn_cadence_days: normalizeNewbornCadenceDays(row.default_newborn_cadence_days, fb.default_newborn_cadence_days ?? 10),
-    ...extFields,
+    taxonomy_refresh_days: normalizeTaxonomyRefreshDays(row.taxonomy_refresh_days, fb.taxonomy_refresh_days ?? 7),
+    taxonomy_scope_include_related: normalizeTaxonomyScopeIncludeRelated(row.taxonomy_scope_include_related, fb.taxonomy_scope_include_related ?? true),
     watchlist_daily_metrics_enabled: pickBool('watchlist_daily_metrics_enabled', true),
     watchlist_full_sweep_enabled: pickBool('watchlist_full_sweep_enabled', true),
     watchlist_sweep_interval_days: normalizeWatchlistSweepInterval(row.watchlist_sweep_interval_days, fb.watchlist_sweep_interval_days ?? 7),
@@ -119,10 +93,11 @@ async function selectWorkspaceSettingsRow(sql, wid, { forUpdate = false } = {}) 
     SELECT
       workspace_id, max_pin_age_days, min_repin_count, default_serp_top_n,
       auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
+      taxonomy_refresh_days, taxonomy_scope_include_related,
       watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
       watchlist_pins_auto_related_enabled,
       auth_max_concurrent_shards_per_cookie, retention_enabled, retention_days, capture_promoted_ads,
-      extraction_targets, pin_graph_rules, updated_at
+      pin_graph_rules, updated_at
     FROM workspace_settings
     WHERE workspace_id = ${wid}
     LIMIT 1
@@ -216,7 +191,6 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       ? await selectWorkspaceSettingsRow(tx, wid, { forUpdate: lockForDisable })
       : null;
     const current = projectWorkspaceSettingsRow(rawExistingRow, wid);
-    const rawExistingExt = parseJsonObjectSafe(rawExistingRow?.extraction_targets);
 
     const maxPinAgeDays = pick(patch.max_pin_age_days, current.max_pin_age_days);
     const minRepinCount = pick(patch.min_repin_count, current.min_repin_count);
@@ -224,6 +198,8 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     const autoTrackSerpCreators = parseOptionalBoolean(patch, 'auto_track_serp_creators', current.auto_track_serp_creators ?? true);
     const guestOnlyDiscovery = parseOptionalBoolean(patch, 'guest_only_discovery', current.guest_only_discovery ?? false);
     const defaultNewbornCadenceDays = normalizeNewbornCadenceDays(patch.default_newborn_cadence_days, current.default_newborn_cadence_days ?? 10);
+    const taxonomyRefreshDays = normalizeTaxonomyRefreshDays(patch.taxonomy_refresh_days, current.taxonomy_refresh_days ?? 7, { strict: true });
+    const taxonomyScopeIncludeRelated = normalizeTaxonomyScopeIncludeRelated(patch.taxonomy_scope_include_related, current.taxonomy_scope_include_related ?? true, { strict: true });
     const watchlistDailyMetricsEnabled = parseOptionalBoolean(patch, 'watchlist_daily_metrics_enabled', current.watchlist_daily_metrics_enabled ?? true);
     const watchlistFullSweepEnabled = parseOptionalBoolean(patch, 'watchlist_full_sweep_enabled', current.watchlist_full_sweep_enabled ?? true);
     const watchlistSweepIntervalDays = normalizeWatchlistSweepInterval(patch.watchlist_sweep_interval_days, current.watchlist_sweep_interval_days);
@@ -235,57 +211,51 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     const retentionEnabled = parseOptionalBoolean(patch, 'retention_enabled', current.retention_enabled ?? false);
     const retentionDays = pick(patch.retention_days, current.retention_days ?? 95);
     const capturePromotedAds = parseOptionalBoolean(patch, 'capture_promoted_ads', current.capture_promoted_ads ?? false);
-    const extFields = resolveExtTargetFields((s) => patch[s.key], current, { strict: true });
-    const extractionTargetsForDb = {
-      ...extractExtraExtractionTargetKeys(rawExistingExt),
-      ...Object.fromEntries(EXT_TARGET_FIELD_SPECS.map((s) => [s.key, extFields[s.key]]))
-    };
     const pinGraphRules = normalizeWorkspacePinGraphRules(patch.pin_graph_rules, current.pin_graph_rules);
 
     const [upserted] = await tx`
       INSERT INTO workspace_settings (
-        workspace_id, max_pin_age_days, min_repin_count, min_save_count, default_serp_top_n,
-        auto_track_serp_creators, default_newborn_cadence_days, watchlist_daily_metrics_enabled,
-        watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
-        extraction_targets, pin_graph_rules, guest_only_discovery,
-        watchlist_pins_auto_related_enabled, watchlist_pins_related_limit,
-        auth_max_concurrent_shards_per_cookie, newborn_max_daily_campaigns, retention_enabled, retention_days, capture_promoted_ads, updated_at
+        workspace_id, max_pin_age_days, min_repin_count, default_serp_top_n,
+        auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
+        taxonomy_refresh_days, taxonomy_scope_include_related,
+        watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
+        watchlist_pins_auto_related_enabled, auth_max_concurrent_shards_per_cookie,
+        retention_enabled, retention_days, capture_promoted_ads, pin_graph_rules, updated_at
       ) VALUES (
-        ${wid}, ${maxPinAgeDays}, ${minRepinCount}, ${WORKSPACE_OPERATIONAL_DEFAULTS.min_save_count}, ${defaultSerpTopN},
-        ${autoTrackSerpCreators}, ${defaultNewbornCadenceDays}, ${watchlistDailyMetricsEnabled},
-        ${watchlistFullSweepEnabled}, ${watchlistSweepIntervalDays},
-        ${jsonbParam(tx, extractionTargetsForDb)}, ${jsonbParam(tx, pinGraphRules)}, ${guestOnlyDiscovery},
-        ${watchlistPinsAutoRelatedEnabled}, ${WORKSPACE_OPERATIONAL_DEFAULTS.watchlist_pins_related_limit},
-        ${authMaxConcurrentShardsPerCookie}, ${WORKSPACE_OPERATIONAL_DEFAULTS.newborn_max_daily_campaigns}, ${retentionEnabled}, ${retentionDays}, ${capturePromotedAds}, NOW()
+        ${wid}, ${maxPinAgeDays}, ${minRepinCount}, ${defaultSerpTopN},
+        ${autoTrackSerpCreators}, ${guestOnlyDiscovery}, ${defaultNewbornCadenceDays},
+        ${taxonomyRefreshDays}, ${taxonomyScopeIncludeRelated},
+        ${watchlistDailyMetricsEnabled}, ${watchlistFullSweepEnabled}, ${watchlistSweepIntervalDays},
+        ${watchlistPinsAutoRelatedEnabled}, ${authMaxConcurrentShardsPerCookie},
+        ${retentionEnabled}, ${retentionDays}, ${capturePromotedAds}, ${jsonbParam(tx, pinGraphRules)}, NOW()
       )
       ON CONFLICT (workspace_id) DO UPDATE SET
         max_pin_age_days = EXCLUDED.max_pin_age_days,
         min_repin_count = EXCLUDED.min_repin_count,
-        min_save_count = EXCLUDED.min_save_count,
         default_serp_top_n = EXCLUDED.default_serp_top_n,
         auto_track_serp_creators = EXCLUDED.auto_track_serp_creators,
+        guest_only_discovery = EXCLUDED.guest_only_discovery,
         default_newborn_cadence_days = EXCLUDED.default_newborn_cadence_days,
+        taxonomy_refresh_days = EXCLUDED.taxonomy_refresh_days,
+        taxonomy_scope_include_related = EXCLUDED.taxonomy_scope_include_related,
         watchlist_daily_metrics_enabled = EXCLUDED.watchlist_daily_metrics_enabled,
         watchlist_full_sweep_enabled = EXCLUDED.watchlist_full_sweep_enabled,
         watchlist_sweep_interval_days = EXCLUDED.watchlist_sweep_interval_days,
-        extraction_targets = EXCLUDED.extraction_targets,
-        pin_graph_rules = EXCLUDED.pin_graph_rules,
-        guest_only_discovery = EXCLUDED.guest_only_discovery,
         watchlist_pins_auto_related_enabled = EXCLUDED.watchlist_pins_auto_related_enabled,
-        watchlist_pins_related_limit = EXCLUDED.watchlist_pins_related_limit,
         auth_max_concurrent_shards_per_cookie = EXCLUDED.auth_max_concurrent_shards_per_cookie,
-        newborn_max_daily_campaigns = EXCLUDED.newborn_max_daily_campaigns,
         retention_enabled = EXCLUDED.retention_enabled,
         retention_days = EXCLUDED.retention_days,
         capture_promoted_ads = EXCLUDED.capture_promoted_ads,
+        pin_graph_rules = EXCLUDED.pin_graph_rules,
         updated_at = NOW()
       RETURNING
         workspace_id, max_pin_age_days, min_repin_count, default_serp_top_n,
         auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
+        taxonomy_refresh_days, taxonomy_scope_include_related,
         watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
         watchlist_pins_auto_related_enabled,
         auth_max_concurrent_shards_per_cookie, retention_enabled, retention_days, capture_promoted_ads,
-        extraction_targets, pin_graph_rules, updated_at;
+        pin_graph_rules, updated_at;
     `;
 
     const turningOffPromoted = current.capture_promoted_ads === true && capturePromotedAds === false;
@@ -317,7 +287,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
         max_pin_age_days: maxPinAgeDays, min_repin_count: minRepinCount,
         default_serp_top_n: defaultSerpTopN, auto_track_serp_creators: autoTrackSerpCreators,
         guest_only_discovery: guestOnlyDiscovery, default_newborn_cadence_days: defaultNewbornCadenceDays,
-        ...extFields,
+        taxonomy_refresh_days: taxonomyRefreshDays, taxonomy_scope_include_related: taxonomyScopeIncludeRelated,
         watchlist_daily_metrics_enabled: watchlistDailyMetricsEnabled,
         watchlist_full_sweep_enabled: watchlistFullSweepEnabled,
         watchlist_sweep_interval_days: watchlistSweepIntervalDays,

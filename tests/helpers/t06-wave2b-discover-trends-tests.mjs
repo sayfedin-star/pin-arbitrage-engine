@@ -319,7 +319,7 @@ export async function runWave2BDiscoverTrendsAndClusterTests() {
 
   // 4B. Cluster builder honors explicit per-run capsuleMode ('raw_capsule') while defaulting to internalized 'smart_compound'
   const rawCapsuleSql = createMockSql((q) => {
-    if (q.includes('FROM workspace_settings')) return [{ workspace_id: 1, extraction_targets: {}, updated_at: '2026-12-01T00:00:00.000Z' }];
+    if (q.includes('FROM workspace_settings')) return [{ workspace_id: 1, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true, updated_at: '2026-12-01T00:00:00.000Z' }];
     if (q.includes('INSERT INTO newborn_keyword_clusters')) return [{ id: 77, created_at: '2026-12-01T00:00:00.000Z', updated_at: '2026-12-01T00:00:00.000Z' }];
     return [];
   });

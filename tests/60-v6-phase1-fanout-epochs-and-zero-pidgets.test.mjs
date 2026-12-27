@@ -127,9 +127,9 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
     const ghDispatches = [];
     const multiWsSql = createMockSql((q, values) => {
       if (/SELECT workspace_id FROM keyword_folders/i.test(q)) return values[0] === 12 ? [{ workspace_id: 2 }] : [];
-      if (/FROM keyword_folders kf/i.test(q)) return [{ folder_id: 12, folder_meta: {}, ws_targets: { taxonomy_refresh_days: 7 } }];
+      if (/FROM keyword_folders kf/i.test(q)) return [{ folder_id: 12, folder_meta: {}, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       if (/SELECT DISTINCT workspace_id FROM workspace_keywords/i.test(q)) return values[0] === 77 ? [{ workspace_id: 1 }, { workspace_id: 3 }] : [];
-      if (/FROM workspaces w/i.test(q) || /FROM workspace_settings/i.test(q)) return [{ ws_targets: { taxonomy_refresh_days: 7 }, folder_meta: {} }];
+      if (/FROM workspaces w/i.test(q) || /FROM workspace_settings/i.test(q)) return [{ taxonomy_refresh_days: 7, taxonomy_scope_include_related: true, folder_meta: {} }];
       if (/FROM slugged s/i.test(q)) return [{ has_due: true }];
       if (/SELECT EXISTS/i.test(q) && /valid_handles/i.test(q)) return [{ has_due: true }];
       if (/SELECT EXISTS/i.test(q) && /ext_domains/i.test(q)) return [{ has_due: false }];

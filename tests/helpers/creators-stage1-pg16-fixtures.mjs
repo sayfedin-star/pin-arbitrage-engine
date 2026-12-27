@@ -14,8 +14,8 @@ export const STAGE1_WS_HEADERS = (wid = 1) => ({
 });
 
 export const STAGE1_WORKSPACES = [
-  { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, owner_user_id: null, campaign_count: '3', created_at: new Date('2026-01-01T00:00:00Z'), updated_at: new Date('2026-01-02T00:00:00Z') },
-  { id: 2, name: 'Workspace Two', slug: 'ws-two', icon: 'flame', is_default: false, owner_user_id: null, campaign_count: '2', created_at: new Date('2026-01-03T00:00:00Z'), updated_at: new Date('2026-01-04T00:00:00Z') }
+  { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: '3', created_at: new Date('2026-01-01T00:00:00Z'), updated_at: new Date('2026-01-02T00:00:00Z') },
+  { id: 2, name: 'Workspace Two', slug: 'ws-two', icon: 'flame', is_default: false, campaign_count: '2', created_at: new Date('2026-01-03T00:00:00Z'), updated_at: new Date('2026-01-04T00:00:00Z') }
 ];
 
 export function createPg16AllSchemaRoutesSql() {
@@ -41,13 +41,12 @@ export function createPg16AllSchemaRoutesSql() {
         workspace_id: '1',
         max_pin_age_days: '30',
         min_repin_count: '20',
-        min_save_count: '5',
         default_serp_top_n: '25',
         auto_track_serp_creators: true,
         default_newborn_cadence_days: '10',
+        taxonomy_refresh_days: '7',
+        taxonomy_scope_include_related: true,
         watchlist_sweep_interval_days: '7',
-        execution_mode: 'fleet',
-        extraction_targets: { related_pins: { enabled: false } },
         pin_graph_rules: {},
         has_cookie: false,
         cookie_health: 'missing',

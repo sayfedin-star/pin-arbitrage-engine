@@ -86,7 +86,7 @@ describe('52A. Choice 1A Standalone Isolation & Choice 2A Self-Leaf Folding / Se
     const campSql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return TWO_WS;
       if (/FROM keyword_folders/i.test(q)) return [{ id: 12, workspace_id: 1, name: 'Lunch Ops', metadata: {} }];
-      if (/FROM workspace_settings/i.test(q)) return [{ extraction_targets: { taxonomy_refresh_days: 7, taxonomy_unmapped_retry_days: 30 } }];
+      if (/FROM workspace_settings/i.test(q)) return [{ taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       if (/AS row_kind/i.test(q)) {
         return [
           { row_kind: 'counts', all_count: 2, active_serp_count: 2, displaced_vault_count: 0, newborn_count: 0, related_count: 0, zero_annotation_pins_count: 0 },
@@ -220,7 +220,7 @@ describe('52B. Choice 3A/4A/5B Zero-Cookie Harvester, HOT Cache, Anti-Poisoning,
     // 1. Single set-based pre-LIMIT SQL freshness join (terms #1501+ not starved) + scheduled minAnnotationPins
     const preLimitSql = createMockSql((q) => {
       if (/FROM keyword_folders kf/i.test(q) && !/FROM candidate_totals ct/i.test(q)) {
-        return [{ id: 12, folder_id: 12, workspace_id: 1, name: 'PL', metadata: {}, ws_targets: { taxonomy_refresh_days: 7, taxonomy_unmapped_retry_days: 30, taxonomy_min_annotation_pins: 2 } }];
+        return [{ id: 12, folder_id: 12, workspace_id: 1, name: 'PL', metadata: {}, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       }
       if (/FROM candidate_totals ct/i.test(q)) {
         return [{
@@ -294,8 +294,8 @@ describe('52B. Choice 3A/4A/5B Zero-Cookie Harvester, HOT Cache, Anti-Poisoning,
     const shardSql = createMockSql((q) => {
       if (/FROM keyword_folders kf/i.test(q) && !/FROM candidate_totals ct/i.test(q)) {
         return [
-          { folder_id: 1, workspace_id: 1, name: 'C30', metadata: { taxonomy_refresh_days: 30 }, ws_targets: { taxonomy_refresh_days: 30 } },
-          { folder_id: 2, workspace_id: 2, name: 'C7', metadata: { taxonomy_refresh_days: 7 }, ws_targets: { taxonomy_refresh_days: 30 } }
+          { folder_id: 1, workspace_id: 1, name: 'C30', metadata: { taxonomy_refresh_days: 30 }, taxonomy_refresh_days: 30, taxonomy_scope_include_related: true },
+          { folder_id: 2, workspace_id: 2, name: 'C7', metadata: { taxonomy_refresh_days: 7 }, taxonomy_refresh_days: 30, taxonomy_scope_include_related: true }
         ];
       }
       if (/FROM candidate_totals ct/i.test(q)) {
@@ -332,7 +332,7 @@ describe('52B. Choice 3A/4A/5B Zero-Cookie Harvester, HOT Cache, Anti-Poisoning,
     // 6. Phase-2 DB disconnect & Phase-3 reconnect lifecycle
     const events = [];
     const phase1Sql = createMockSql((q) => {
-      if (/FROM keyword_folders kf/i.test(q) && !/FROM candidate_totals ct/i.test(q)) return [{ folder_id: 12, workspace_id: 1, name: 'LC', metadata: {}, ws_targets: {} }];
+      if (/FROM keyword_folders kf/i.test(q) && !/FROM candidate_totals ct/i.test(q)) return [{ folder_id: 12, workspace_id: 1, name: 'LC', metadata: {}, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       if (/FROM candidate_totals ct/i.test(q)) {
         return [{
           total_candidates: 1, slug: 'lifecycle-wrap', term: 'Lifecycle Wrap', tier: 1,
@@ -364,15 +364,15 @@ describe('52C. /settings Overhaul Round-Trip, Strict 400 Validation, Locked 5-Ke
     const settingsSql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) return TWO_WS;
       if (/INSERT INTO workspace_settings/i.test(q)) {
-        const extRaw = vals[10]?.value ?? vals[10];
-        const pgRaw = vals[11]?.value ?? vals[11];
+        const pgRaw = vals[17]?.value ?? vals[17];
         storedRow = {
-          workspace_id: vals[0], max_pin_age_days: vals[1], min_repin_count: vals[2], min_save_count: vals[3],
-          default_serp_top_n: vals[4], auto_track_serp_creators: vals[5], default_newborn_cadence_days: vals[6],
-          watchlist_daily_metrics_enabled: vals[7], watchlist_full_sweep_enabled: vals[8], watchlist_sweep_interval_days: vals[9],
-          extraction_targets: typeof extRaw === 'string' ? JSON.parse(extRaw) : extRaw,
-          pin_graph_rules: typeof pgRaw === 'string' ? JSON.parse(pgRaw) : pgRaw, guest_only_discovery: vals[12],
-          watchlist_pins_auto_related_enabled: vals[13], watchlist_pins_related_limit: vals[14]
+          workspace_id: vals[0], max_pin_age_days: vals[1], min_repin_count: vals[2],
+          default_serp_top_n: vals[3], auto_track_serp_creators: vals[4], guest_only_discovery: vals[5],
+          default_newborn_cadence_days: vals[6], taxonomy_refresh_days: vals[7], taxonomy_scope_include_related: vals[8],
+          watchlist_daily_metrics_enabled: vals[9], watchlist_full_sweep_enabled: vals[10], watchlist_sweep_interval_days: vals[11],
+          watchlist_pins_auto_related_enabled: vals[12], auth_max_concurrent_shards_per_cookie: vals[13],
+          retention_enabled: vals[14], retention_days: vals[15], capture_promoted_ads: vals[16],
+          pin_graph_rules: typeof pgRaw === 'string' ? JSON.parse(pgRaw) : pgRaw
         };
         return [storedRow];
       }
@@ -404,8 +404,8 @@ describe('52C. /settings Overhaul Round-Trip, Strict 400 Validation, Locked 5-Ke
         assert.equal(g1.json().settings[k], v, `settings.${k} must round-trip`);
       }
       assert.equal('extraction_targets' in g1.json().settings, false);
-      assert.equal(storedRow.extraction_targets.taxonomy_refresh_days, 14, 'Zero-DDL DB storage inside extraction_targets');
-      assert.equal(storedRow.extraction_targets.taxonomy_scope_include_related, false);
+      assert.equal(storedRow.taxonomy_refresh_days, 14, 'Typed taxonomy_refresh_days column storage');
+      assert.equal(storedRow.taxonomy_scope_include_related, false);
 
       const badPayloads = [
         { taxonomy_refresh_days: 5 }, { taxonomy_refresh_days: true },

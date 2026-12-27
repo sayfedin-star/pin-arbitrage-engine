@@ -230,7 +230,7 @@ export function registerPhase4S2bTaxonomyFleetTests() {
         if (/UPDATE tracked_keywords/i.test(q)) return [{ id: 1 }, { id: 2 }];
         if (/UPDATE keyword_expansions/i.test(q)) return [{ id: 10 }, { id: 11 }, { id: 12 }];
         if (/FROM keyword_folders kf/i.test(q) && /WHERE kf\.id =/i.test(q)) {
-          return [{ folder_id: 12, workspace_id: 1, name: 'Dinner Ops', metadata: {}, ws_targets: { taxonomy_refresh_days: 7 } }];
+          return [{ folder_id: 12, workspace_id: 1, name: 'Dinner Ops', metadata: {}, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
         }
         if (/FROM classified/i.test(q)) {
           return [{ total: 420, mapped: 310, standalone: 45, unmapped: 98, pending: 12 }];
@@ -279,8 +279,8 @@ export function registerPhase4S2bTaxonomyFleetTests() {
         }
         if (/FROM keyword_folders kf/i.test(q)) {
           return [
-            { folder_id: 12, workspace_id: 1, name: 'F12', metadata: {}, ws_targets: { taxonomy_refresh_days: 7 } },
-            { folder_id: 13, workspace_id: 1, name: 'F13', metadata: {}, ws_targets: { taxonomy_refresh_days: 7 } }
+            { folder_id: 12, workspace_id: 1, name: 'F12', metadata: {}, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true },
+            { folder_id: 13, workspace_id: 1, name: 'F13', metadata: {}, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }
           ];
         }
         if (/FROM classified/i.test(q)) {
@@ -336,7 +336,7 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       });
       const sql = createMockSql((q) => {
         if (/FROM keyword_folders kf/i.test(q) && !/FROM candidate_totals ct/i.test(q)) {
-          return [{ folder_id: 12, workspace_id: 1, name: 'Cooldown Camp', metadata: {}, ws_targets: { taxonomy_refresh_days: 7 } }];
+          return [{ folder_id: 12, workspace_id: 1, name: 'Cooldown Camp', metadata: {}, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
         }
         if (/FROM candidate_totals ct/i.test(q)) {
           return [
@@ -367,7 +367,7 @@ export function registerPhase4S2bTaxonomyFleetTests() {
 
     it('removes hidden 500-term cap on campaign_sync in both dispatchOrRunTaxonomySync and Stage-0 planner', async () => {
       const dispatchSql = createMockSql((q) => (
-        /FROM workspace_settings/i.test(q) ? [{ workspace_id: 1, execution_mode: 'fleet', extraction_targets: {} }] : []
+        /FROM workspace_settings/i.test(q) ? [{ workspace_id: 1, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }] : []
       ));
       const dispatched = [];
       await withMockedGlobalFetch(async (_url, init) => {
@@ -394,7 +394,7 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       // Stage-0 collectShardedGlobalDueTerms for campaign_sync is fully uncapped (> 5,000 terms)
       const bigCampSql = createMockSql((q) => {
         if (/FROM keyword_folders kf/i.test(q) && !/FROM candidate_totals ct/i.test(q)) {
-          return [{ folder_id: 12, workspace_id: 1, name: 'Big Campaign', metadata: {}, ws_targets: {} }];
+          return [{ folder_id: 12, workspace_id: 1, name: 'Big Campaign', metadata: {}, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
         }
         if (/FROM candidate_totals ct/i.test(q)) {
           return Array.from({ length: 5150 }, (_, i) => ({

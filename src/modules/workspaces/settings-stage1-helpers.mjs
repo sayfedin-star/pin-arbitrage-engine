@@ -218,23 +218,8 @@ function assertPlainSettingsObject(val, fieldName) {
   }
 }
 
-const LIVE_EXTRACTION_TARGET_KEYS = new Set([
-  'taxonomy_refresh_days',
-  'taxonomy_scope_include_related'
-]);
-
 export function assertWorkspaceSettingsPatchObjects(patch = {}) {
   assertPlainSettingsObject(patch.pin_graph_rules, 'pin_graph_rules');
-}
-
-export function extractExtraExtractionTargetKeys(rawExistingExt = {}) {
-  const extra = {};
-  for (const [k, v] of Object.entries(rawExistingExt || {})) {
-    if (LIVE_EXTRACTION_TARGET_KEYS.has(k)) {
-      extra[k] = v;
-    }
-  }
-  return extra;
 }
 
 export const DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC = '08:00';

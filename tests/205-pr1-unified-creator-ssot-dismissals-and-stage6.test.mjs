@@ -121,7 +121,7 @@ describe('205.1 Migration 010_workspace_dismissed_creators.sql Hygiene, Parity &
     ]) {
       assert.ok(body.includes(tok), `010 missing required DDL token: ${tok}`);
     }
-    assert.equal(/\b(?:BEGIN|COMMIT|CONCURRENTLY)\b/i.test(body), false);
+    assert.equal(/\bCONCURRENTLY\b/i.test(body) || stmts.some((s) => /^(?:BEGIN|COMMIT)\b/i.test(s.trim())), false);
 
     const parity = verifyMigrationsDirectoryParity();
     assert.equal(parity.ok, true, `Migration parity failed: ${parity.violations.join('; ')}`);
@@ -409,7 +409,7 @@ describe('205.5 Pillar D — Class A Unconditional 30d Ephemeral Pruning & Zero 
     const settingsSql = createMockSql((q) => {
       if (/FROM workspaces/i.test(q)) return TWO_WORKSPACES_FIXTURE;
       if (/FROM workspace_settings/i.test(q)) {
-        return [{ workspace_id: 2, retention_enabled: false, retention_days: 95, max_pin_age_days: 30, min_repin_count: 1500, default_serp_top_n: 25, extraction_targets: {}, pin_graph_rules: {} }];
+        return [{ workspace_id: 2, retention_enabled: false, retention_days: 95, max_pin_age_days: 30, min_repin_count: 1500, default_serp_top_n: 25, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true, pin_graph_rules: {} }];
       }
       return [];
     });

@@ -111,7 +111,7 @@ describe('51B. 4-Tier Priority Queue Ordering & Manual (0) Cadence Scope Semanti
     });
     const sql = createMockSql((q) => {
       if (/FROM keyword_folders kf/i.test(q) && !/FROM candidate_totals ct/i.test(q)) {
-        return [{ folder_id: 12, workspace_id: 1, name: 'Tier Camp', metadata: {}, ws_targets: { taxonomy_refresh_days: 7 } }];
+        return [{ folder_id: 12, workspace_id: 1, name: 'Tier Camp', metadata: {}, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       }
       if (/FROM candidate_totals ct/i.test(q)) {
         return [
@@ -151,20 +151,20 @@ describe('51B. 4-Tier Priority Queue Ordering & Manual (0) Cadence Scope Semanti
     const scopeSql = createMockSql((q) => {
       if (/FROM keyword_folders kf/i.test(q) && /ORDER BY kf\.workspace_id ASC/i.test(q)) {
         return [
-          { folder_id: 10, workspace_id: 1, name: 'Manual Override Campaign', metadata: { taxonomy_refresh_days: 0 }, ws_targets: { taxonomy_refresh_days: 7 } },
-          { folder_id: 11, workspace_id: 1, name: 'Inherited 7d Campaign', metadata: {}, ws_targets: { taxonomy_refresh_days: 7 } },
-          { folder_id: 12, workspace_id: 2, name: 'Inherited Manual WS2 Campaign', metadata: {}, ws_targets: { taxonomy_refresh_days: 0 } },
-          { folder_id: 13, workspace_id: 2, name: 'Explicit 14d Override on Manual WS2', metadata: { taxonomy_refresh_days: 14 }, ws_targets: { taxonomy_refresh_days: 0 } }
+          { folder_id: 10, workspace_id: 1, name: 'Manual Override Campaign', metadata: { taxonomy_refresh_days: 0 }, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true },
+          { folder_id: 11, workspace_id: 1, name: 'Inherited 7d Campaign', metadata: {}, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true },
+          { folder_id: 12, workspace_id: 2, name: 'Inherited Manual WS2 Campaign', metadata: {}, taxonomy_refresh_days: 0, taxonomy_scope_include_related: true },
+          { folder_id: 13, workspace_id: 2, name: 'Explicit 14d Override on Manual WS2', metadata: { taxonomy_refresh_days: 14 }, taxonomy_refresh_days: 0, taxonomy_scope_include_related: true }
         ];
       }
       if (/FROM workspaces w/i.test(q)) {
         return [
-          { workspace_id: 1, ws_targets: { taxonomy_refresh_days: 7 } },
-          { workspace_id: 2, ws_targets: { taxonomy_refresh_days: 0 } }
+          { workspace_id: 1, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true },
+          { workspace_id: 2, taxonomy_refresh_days: 0, taxonomy_scope_include_related: true }
         ];
       }
       if (/FROM keyword_folders kf/i.test(q) && /WHERE kf\.id =/i.test(q)) {
-        return [{ folder_id: 10, workspace_id: 1, name: 'Manual Override Campaign', metadata: { taxonomy_refresh_days: 0 }, ws_targets: { taxonomy_refresh_days: 7 } }];
+        return [{ folder_id: 10, workspace_id: 1, name: 'Manual Override Campaign', metadata: { taxonomy_refresh_days: 0 }, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       }
       if (/FROM candidate_totals ct/i.test(q)) {
         return [
@@ -207,7 +207,7 @@ describe('51C. Zero-Cookie Purity, Anti-Poisoning, Rate-Limit Early Stop & Domai
     const sql = createMockSql((q, vals) => {
       assert.equal(/pinterest_cookie_enc/i.test(q), false, 'Harvester must NEVER query pinterest_cookie_enc');
       if (/FROM keyword_folders kf/i.test(q) && /WHERE kf\.id =/i.test(q)) {
-        return [{ folder_id: 12, workspace_id: 1, name: 'Dinner Ops', metadata: {}, ws_targets: { taxonomy_refresh_days: 7 } }];
+        return [{ folder_id: 12, workspace_id: 1, name: 'Dinner Ops', metadata: {}, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       }
       if (/FROM candidate_totals ct/i.test(q)) {
         return [
@@ -312,7 +312,7 @@ describe('51C. Zero-Cookie Purity, Anti-Poisoning, Rate-Limit Early Stop & Domai
     const rlWrites = [];
     const rlSql = createMockSql((q) => {
       if (/FROM keyword_folders kf/i.test(q) && /WHERE kf\.id =/i.test(q)) {
-        return [{ folder_id: 12, workspace_id: 1, name: 'RL Test', metadata: {}, ws_targets: { taxonomy_refresh_days: 7 } }];
+        return [{ folder_id: 12, workspace_id: 1, name: 'RL Test', metadata: {}, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       }
       if (/FROM candidate_totals ct/i.test(q)) {
         return Array.from({ length: 8 }, (_, i) => ({
@@ -375,7 +375,7 @@ describe('51C. Zero-Cookie Purity, Anti-Poisoning, Rate-Limit Early Stop & Domai
     let clusterCountsUpdated = false;
     const csSql = createMockSql((q, vals) => {
       if (/FROM newborn_keyword_clusters\b/i.test(q)) {
-        return [{ id: 42, cluster_id: 42, workspace_id: 1, folder_id: 12, seed_keyword: 'autumn porch', country: 'GB', idea_page: { found: true }, metadata: {}, ws_targets: {} }];
+        return [{ id: 42, cluster_id: 42, workspace_id: 1, folder_id: 12, seed_keyword: 'autumn porch', country: 'GB', idea_page: { found: true }, metadata: {}, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       }
       if (/FROM newborn_cluster_keywords nck/i.test(q) && /LEFT JOIN trends_cache/i.test(q)) {
         seenCountries.push(vals[0]);

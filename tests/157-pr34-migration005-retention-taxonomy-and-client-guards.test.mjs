@@ -270,7 +270,7 @@ describe('157.3 P2-20 interestSlugPgExprSql Parity with Migration 005 & 57014 Pr
 
     const cluster57014Sql = createMockSql((q) => {
       if (/FROM newborn_keyword_clusters nkc/i.test(q)) {
-        return [{ cluster_id: 77, workspace_id: 1, folder_id: null, seed_keyword: 'seed', country: 'US', ws_targets: {} }];
+        return [{ cluster_id: 77, workspace_id: 1, folder_id: null, seed_keyword: 'seed', country: 'US', taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       }
       if (/UPDATE newborn_cluster_keywords nck/i.test(q)) throw mkTimeoutErr();
       return [];
@@ -283,7 +283,7 @@ describe('157.3 P2-20 interestSlugPgExprSql Parity with Migration 005 & 57014 Pr
 
     const folder57014Sql = createMockSql((q) => {
       if (/FROM keyword_folders kf/i.test(q)) {
-        return [{ folder_id: 12, workspace_id: 1, name: 'F12', metadata: {}, ws_targets: { taxonomy_refresh_days: 7 } }];
+        return [{ folder_id: 12, workspace_id: 1, name: 'F12', metadata: {}, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       }
       if (/FROM classified/i.test(q)) throw mkTimeoutErr();
       return [];
@@ -360,7 +360,7 @@ describe('157.5 P2-26 <= 500-Row Chunking Across All 3 Bulk Writers', () => {
     let touchedPassIdx = 0;
     const clusterSql = createMockSql((q, vals) => {
       if (/FROM newborn_keyword_clusters nkc/i.test(q)) {
-        return [{ cluster_id: 77, workspace_id: 1, folder_id: null, seed_keyword: 'seed', country: 'US', ws_targets: {} }];
+        return [{ cluster_id: 77, workspace_id: 1, folder_id: null, seed_keyword: 'seed', country: 'US', taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       }
       if (/FROM newborn_keyword_clusters\b/i.test(q) && /SELECT id, workspace_id/i.test(q)) {
         return [{ id: 77, workspace_id: 1, seed_keyword: 'seed', country: 'US', idea_page: {}, metadata: {} }];

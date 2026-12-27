@@ -95,38 +95,25 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
     assert.deepEqual(Object.keys(normalizeWorkspacePinGraphRules({ match_mode: 'any', max_pages: 99, seed_dedup_days: 7, min_saves: 250 })).sort(), KEPT_PG_KEYS);
   });
 
-  it('2. strips retired keys on GET, rejects every retired key with HTTP 400 on PATCH, preserves DB JSONB handles & keeps Card 8 intact', async () => {
+  it('2. strips retired keys on GET, rejects every retired key with HTTP 400 on PATCH, writes typed taxonomy columns & keeps Card 8 intact', async () => {
     const dbRow = {
       workspace_id: 1,
       max_pin_age_days: 30,
       min_repin_count: 1500,
-      min_save_count: 250,
       default_serp_top_n: 25,
       auto_track_serp_creators: true,
       guest_only_discovery: false,
       default_newborn_cadence_days: 10,
+      taxonomy_refresh_days: 14,
+      taxonomy_scope_include_related: false,
       watchlist_daily_metrics_enabled: true,
       watchlist_full_sweep_enabled: true,
       watchlist_sweep_interval_days: 7,
       watchlist_pins_auto_related_enabled: false,
-      watchlist_pins_related_limit: 45,
       auth_max_concurrent_shards_per_cookie: 4,
-      newborn_max_daily_campaigns: 12,
       retention_enabled: false,
       retention_days: 95,
-      extraction_targets: {
-        search: { enabled: false, target_pins: 100 },
-        boards: { enabled: true, max_boards_per_keyword: 9, target_pins_per_board: 80 },
-        default_capsule_mode: 'raw_capsule',
-        taxonomy_refresh_days: 14,
-        taxonomy_scope_include_related: false,
-        taxonomy_annotation_cooldown_days: 90,
-        taxonomy_unmapped_retry_days: 60,
-        taxonomy_min_annotation_pins: 3,
-        empty_annotation_retry_enabled: false,
-        empty_annotation_retry_days: 14,
-        dismissed_creator_handles: ['spam_account_1', 'spam_account_2']
-      },
+      capture_promoted_ads: false,
       pin_graph_rules: {
         linkless_only: true,
         engine_mode: 'both',
@@ -140,6 +127,7 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
       updated_at: '2026-12-20T00:00:00.000Z'
     };
 
+    let lastInsertSql = '';
     let lastInsertVals = null;
     const unwrapJson = (v) => {
       const raw = v && typeof v === 'object' && 'value' in v ? v.value : v;
@@ -155,25 +143,25 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
         }];
       }
       if (/INSERT INTO workspace_settings/i.test(q)) {
+        lastInsertSql = q;
         lastInsertVals = vals;
         dbRow.max_pin_age_days = Number(vals[1]);
         dbRow.min_repin_count = Number(vals[2]);
-        dbRow.min_save_count = Number(vals[3]);
-        dbRow.default_serp_top_n = Number(vals[4]);
-        dbRow.auto_track_serp_creators = Boolean(vals[5]);
+        dbRow.default_serp_top_n = Number(vals[3]);
+        dbRow.auto_track_serp_creators = Boolean(vals[4]);
+        dbRow.guest_only_discovery = Boolean(vals[5]);
         dbRow.default_newborn_cadence_days = Number(vals[6]);
-        dbRow.watchlist_daily_metrics_enabled = Boolean(vals[7]);
-        dbRow.watchlist_full_sweep_enabled = Boolean(vals[8]);
-        dbRow.watchlist_sweep_interval_days = Number(vals[9]);
-        dbRow.extraction_targets = unwrapJson(vals[10]);
-        dbRow.pin_graph_rules = unwrapJson(vals[11]);
-        dbRow.guest_only_discovery = Boolean(vals[12]);
-        dbRow.watchlist_pins_auto_related_enabled = Boolean(vals[13]);
-        dbRow.watchlist_pins_related_limit = Number(vals[14]);
-        dbRow.auth_max_concurrent_shards_per_cookie = Number(vals[15]);
-        dbRow.newborn_max_daily_campaigns = Number(vals[16]);
-        dbRow.retention_enabled = Boolean(vals[17]);
-        dbRow.retention_days = Number(vals[18]);
+        dbRow.taxonomy_refresh_days = Number(vals[7]);
+        dbRow.taxonomy_scope_include_related = Boolean(vals[8]);
+        dbRow.watchlist_daily_metrics_enabled = Boolean(vals[9]);
+        dbRow.watchlist_full_sweep_enabled = Boolean(vals[10]);
+        dbRow.watchlist_sweep_interval_days = Number(vals[11]);
+        dbRow.watchlist_pins_auto_related_enabled = Boolean(vals[12]);
+        dbRow.auth_max_concurrent_shards_per_cookie = Number(vals[13]);
+        dbRow.retention_enabled = Boolean(vals[14]);
+        dbRow.retention_days = Number(vals[15]);
+        dbRow.capture_promoted_ads = Boolean(vals[16]);
+        dbRow.pin_graph_rules = unwrapJson(vals[17]);
         return [{ ...dbRow }];
       }
       if (/FROM workspace_settings/i.test(q)) return [{ ...dbRow }];
@@ -214,7 +202,7 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
         assert.equal(res.statusCode, 400, `Retired PATCH ${JSON.stringify(bad)} must return HTTP 400`);
       }
 
-      // Valid PATCH preserves live taxonomy fields in DB JSONB, scrubs retired dismissed_creator_handles & stale micro-knobs, binds internalized column defaults
+      // Valid PATCH persists typed taxonomy columns and omits all 4 dropped columns from SQL
       const pRes = await app.inject({
         method: 'PATCH',
         url: '/api/workspaces/settings',
@@ -223,11 +211,8 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
       });
       assert.equal(pRes.statusCode, 200, pRes.body);
       assert.ok(lastInsertVals);
-      assert.deepEqual([dbRow.min_save_count, dbRow.watchlist_pins_related_limit, dbRow.newborn_max_daily_campaigns], [0, 30, 5]);
-      assert.deepEqual(dbRow.extraction_targets, {
-        taxonomy_refresh_days: 30,
-        taxonomy_scope_include_related: false
-      });
+      assert.equal(/\b(?:min_save_count|watchlist_pins_related_limit|newborn_max_daily_campaigns|extraction_targets)\b/i.test(lastInsertSql), false);
+      assert.deepEqual([dbRow.taxonomy_refresh_days, dbRow.taxonomy_scope_include_related], [30, false]);
       assert.deepEqual(Object.keys(dbRow.pin_graph_rules).sort(), KEPT_PG_KEYS);
       assert.equal(dbRow.pin_graph_rules.min_saves, 250);
       assert.equal(dbRow.pin_graph_rules.linkless_only, true);

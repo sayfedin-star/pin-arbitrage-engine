@@ -219,7 +219,7 @@ async function _loadColdFolderCrossoverPage(sql, fid, wid, metaKey, queryOpts, {
       kf.*,
       COALESCE(kf.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
       COALESCE(kf.newborn_cadence_days, ws.default_newborn_cadence_days, 10)::int AS effective_newborn_cadence_days,
-      ws.extraction_targets AS ws_extraction_targets
+      ws.taxonomy_refresh_days AS ws_taxonomy_refresh_days, ws.taxonomy_scope_include_related AS ws_taxonomy_scope_include_related
     FROM keyword_folders kf
     LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
     WHERE kf.id = ${fid}

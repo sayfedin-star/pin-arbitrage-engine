@@ -256,8 +256,8 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
       }
       if (q.includes('INSERT INTO workspace_settings')) {
         const wid = Number(vals[0]);
-        wsState[wid] = { daily: Boolean(vals[7]), full: Boolean(vals[8]), interval: Number(vals[9]) };
-        return [makeRow(wid, wsState[wid], { max_pin_age_days: vals[1], min_repin_count: vals[2], min_save_count: vals[3], default_serp_top_n: vals[4], auto_track_serp_creators: vals[5], default_newborn_cadence_days: vals[6] })];
+        wsState[wid] = { daily: Boolean(vals[9]), full: Boolean(vals[10]), interval: Number(vals[11]) };
+        return [makeRow(wid, wsState[wid], { max_pin_age_days: vals[1], min_repin_count: vals[2], default_serp_top_n: vals[3], auto_track_serp_creators: vals[4], guest_only_discovery: vals[5], default_newborn_cadence_days: vals[6] })];
       }
       if (q.includes('FROM workspace_settings')) {
         const wid = Number(vals[0] || 1);

@@ -319,7 +319,7 @@ describe('72B. Topic-Pure 5-Surface Taxonomy Due-Pin Policies & Background Harve
     assert.equal(resolveTaxonomyScopePolicy({ taxonomy_scope_include_related: true }, { taxonomy_scope_include_related: true }, { explicitIncludeRelated: false }).includeRelated, false);
 
     const mixedPlanSql = createMockSql((q) => {
-      if (/FROM\s+workspace_settings\s+ws/i.test(q)) return [{ ws_targets: { taxonomy_refresh_days: 7, taxonomy_scope_include_related: false }, standalone_keyword_ids: [101] }];
+      if (/FROM\s+workspace_settings\s+ws/i.test(q)) return [{ taxonomy_refresh_days: 7, taxonomy_scope_include_related: false, standalone_keyword_ids: [101] }];
       if (/FROM\s+keyword_folders\s+kf/i.test(q)) {
         return [
           { folder_id: 10, folder_meta: { taxonomy_scope_include_related: true }, folder_keyword_ids: [201] },
@@ -340,7 +340,7 @@ describe('72B. Topic-Pure 5-Surface Taxonomy Due-Pin Policies & Background Harve
     assert.equal(rejectProbeSql.calls.length, 0);
 
     const probeSql = createMockSql((q) => {
-      if (/FROM\s+workspace_settings\s+ws/i.test(q)) return [{ ws_targets: { taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }, standalone_keyword_ids: [11] }];
+      if (/FROM\s+workspace_settings\s+ws/i.test(q)) return [{ taxonomy_refresh_days: 7, taxonomy_scope_include_related: true, standalone_keyword_ids: [11] }];
       if (/FROM\s+keyword_folders\s+kf/i.test(q)) return [{ folder_id: 5, folder_meta: {}, folder_keyword_ids: [12] }];
       return [];
     });
@@ -368,13 +368,13 @@ describe('72B. Topic-Pure 5-Surface Taxonomy Due-Pin Policies & Background Harve
         assertPureTopicSql(totalsSql.calls[0].sql, `scopePins(campaign, ${surface}, rel=${includeRelated})`);
         const shardedSql = createMockSql((q) => {
           if (/FROM tracked_keywords tk/i.test(q)) {
-            return [{ keyword_id: 9, keyword: 'cozy kitchen', workspace_id: 1, ws_targets: { taxonomy_scope_include_related: includeRelated }, folder_meta: null }];
+            return [{ keyword_id: 9, keyword: 'cozy kitchen', workspace_id: 1, taxonomy_refresh_days: 7, taxonomy_scope_include_related: includeRelated, folder_meta: null }];
           }
           if (/FROM keyword_folders kf/i.test(q)) {
-            return [{ folder_id: 5, workspace_id: 1, name: 'F', metadata: { taxonomy_scope_include_related: includeRelated }, ws_targets: {} }];
+            return [{ folder_id: 5, workspace_id: 1, name: 'F', metadata: { taxonomy_scope_include_related: includeRelated }, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
           }
           if (/FROM workspaces w/i.test(q)) {
-            return [{ workspace_id: 1, ws_targets: { taxonomy_scope_include_related: includeRelated } }];
+            return [{ workspace_id: 1, taxonomy_refresh_days: 7, taxonomy_scope_include_related: includeRelated }];
           }
           return [];
         });
@@ -435,7 +435,7 @@ describe('72B. Topic-Pure 5-Surface Taxonomy Due-Pin Policies & Background Harve
 
     const collectVaultSql = createMockSql((q) => {
       if (/FROM keyword_folders kf/i.test(q)) {
-        return [{ folder_id: 5, workspace_id: 1, name: 'F', metadata: { taxonomy_refresh_days: 7 }, ws_targets: {} }];
+        return [{ folder_id: 5, workspace_id: 1, name: 'F', metadata: { taxonomy_refresh_days: 7 }, taxonomy_refresh_days: 7, taxonomy_scope_include_related: true }];
       }
       return [];
     });

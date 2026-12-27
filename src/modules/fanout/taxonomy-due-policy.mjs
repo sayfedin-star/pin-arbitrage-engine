@@ -32,9 +32,9 @@ export {
   buildTaxonomyProbePinsSql
 };
 
-export function resolveTaxonomyScopePolicy(folderMetaRaw, wsTargetsRaw, { explicitIncludeRelated = undefined } = {}) {
+export function resolveTaxonomyScopePolicy(folderMetaRaw, wsSettingsRaw, { explicitIncludeRelated = undefined } = {}) {
   const fMeta = parseJsonObject(folderMetaRaw, { fallback: {} });
-  const ws = parseJsonObject(wsTargetsRaw, { fallback: {} });
+  const ws = (wsSettingsRaw && typeof wsSettingsRaw === 'object' && !Array.isArray(wsSettingsRaw)) ? wsSettingsRaw : {};
   let refreshDays = normalizeTaxonomyRefreshDays(ws.taxonomy_refresh_days, 7);
   const ov = fMeta.taxonomy_refresh_days;
   if (ov !== null && ov !== undefined && ov !== '' && typeof ov !== 'boolean' && Number.isInteger(Number(ov)) && VALID_TAXONOMY_REFRESH_DAYS.includes(Number(ov))) {
@@ -134,15 +134,16 @@ export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = nul
 
   if (fid !== null) {
     const rows = await sql`
-      SELECT kf.id AS folder_id, kf.metadata AS folder_meta, ws.extraction_targets AS ws_targets,
+      SELECT kf.id AS folder_id, kf.metadata AS folder_meta, ws.taxonomy_refresh_days, ws.taxonomy_scope_include_related,
              (SELECT COALESCE(ARRAY_AGG(kfi.keyword_id), ARRAY[]::int[]) FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = kf.id) AS folder_keyword_ids,
              ${presenceSql}
       FROM keyword_folders kf LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
       WHERE kf.id = ${fid} AND kf.workspace_id = ${wid} AND ${activeFolderFilter} LIMIT 1;`;
     const row = Array.isArray(rows) ? rows[0] : null;
     if (!row) return { active: false, reason: 'inactive_folder' };
-    const bare = isBareDueStubRow(row, ['folder_id', 'folder_meta', 'ws_targets']);
-    const pol = resolveTaxonomyScopePolicy(bare ? null : row.folder_meta, bare ? null : row.ws_targets, { explicitIncludeRelated });
+    const bare = isBareDueStubRow(row, ['folder_id', 'folder_meta', 'taxonomy_refresh_days', 'taxonomy_scope_include_related']);
+    const wsCfg = bare ? null : { taxonomy_refresh_days: row.taxonomy_refresh_days, taxonomy_scope_include_related: row.taxonomy_scope_include_related };
+    const pol = resolveTaxonomyScopePolicy(bare ? null : row.folder_meta, wsCfg, { explicitIncludeRelated });
     const plan = buildSinglePlan(pol, fid, true, readPresenceFlags(row));
     const folderKwIds = parsePositiveIntIds(row.folder_keyword_ids);
     if (folderKwIds !== null) plan.folderKeywordIds = folderKwIds;
@@ -151,19 +152,20 @@ export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = nul
 
   if (kid !== null) {
     const rows = await sql`
-      SELECT ws.extraction_targets AS ws_targets,
+      SELECT ws.taxonomy_refresh_days, ws.taxonomy_scope_include_related,
              (SELECT kf.metadata FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id
               WHERE kfi.keyword_id = ${kid} AND kf.workspace_id = ${wid} AND ${activeFolderFilter} ORDER BY kfi.folder_id ASC LIMIT 1) AS folder_meta,
              ${presenceSql}
       FROM workspaces w LEFT JOIN workspace_settings ws ON ws.workspace_id = w.id WHERE w.id = ${wid} LIMIT 1;`;
     const row = Array.isArray(rows) ? rows[0] : null;
-    const bare = !row || isBareDueStubRow(row, ['ws_targets', 'folder_meta']);
-    const pol = resolveTaxonomyScopePolicy(bare ? null : row.folder_meta, bare ? null : row.ws_targets, { explicitIncludeRelated });
+    const bare = !row || isBareDueStubRow(row, ['taxonomy_refresh_days', 'taxonomy_scope_include_related', 'folder_meta']);
+    const wsCfg = bare ? null : { taxonomy_refresh_days: row.taxonomy_refresh_days, taxonomy_scope_include_related: row.taxonomy_scope_include_related };
+    const pol = resolveTaxonomyScopePolicy(bare ? null : row.folder_meta, wsCfg, { explicitIncludeRelated });
     return buildSinglePlan(pol, 0, false, readPresenceFlags(row));
   }
 
   const [wsRows, folderRows] = await Promise.all([
-    sql`SELECT ws.extraction_targets AS ws_targets,
+    sql`SELECT ws.taxonomy_refresh_days, ws.taxonomy_scope_include_related,
                ${presenceSql}
         FROM workspace_settings ws WHERE ws.workspace_id = ${wid} LIMIT 1;`,
     sql`SELECT kf.id AS folder_id, kf.metadata AS folder_meta,
@@ -171,9 +173,10 @@ export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = nul
         FROM keyword_folders kf WHERE kf.workspace_id = ${wid} AND ${activeFolderFilter} ORDER BY kf.id ASC;`
   ]);
   const wsRow = Array.isArray(wsRows) ? wsRows[0] : null;
-  if (isBareDueStubRow(wsRow, ['ws_targets'])) return buildSinglePlan(resolveTaxonomyScopePolicy(null, null, { explicitIncludeRelated }), 0, false);
+  if (isBareDueStubRow(wsRow, ['taxonomy_refresh_days', 'taxonomy_scope_include_related'])) return buildSinglePlan(resolveTaxonomyScopePolicy(null, null, { explicitIncludeRelated }), 0, false);
   const presence = readPresenceFlags(wsRow);
-  const wsPolicy = resolveTaxonomyScopePolicy(null, wsRow?.ws_targets ?? null, { explicitIncludeRelated });
+  const wsCfg = wsRow ? { taxonomy_refresh_days: wsRow.taxonomy_refresh_days, taxonomy_scope_include_related: wsRow.taxonomy_scope_include_related } : null;
+  const wsPolicy = resolveTaxonomyScopePolicy(null, wsCfg, { explicitIncludeRelated });
   const includeStandalone = wsPolicy.refreshDays > 0;
   const activeFolderIds = [];
   const activeFolderRefreshDays = [];
@@ -187,7 +190,7 @@ export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = nul
   for (const fr of (Array.isArray(folderRows) ? folderRows : [])) {
     const folderId = Number(fr?.folder_id);
     if (!Number.isInteger(folderId) || folderId <= 0) continue;
-    const fPolicy = resolveTaxonomyScopePolicy(fr.folder_meta, wsRow?.ws_targets ?? null, { explicitIncludeRelated });
+    const fPolicy = resolveTaxonomyScopePolicy(fr.folder_meta, wsCfg, { explicitIncludeRelated });
     if (fPolicy.refreshDays === 0) continue;
     activeFolderIds.push(folderId);
     activeFolderRefreshDays.push(fPolicy.refreshDays);

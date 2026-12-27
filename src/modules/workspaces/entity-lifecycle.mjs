@@ -151,7 +151,7 @@ export async function reapOrphanedKeywordsAfterUnlink(tx, actuallyUnlinkedKeywor
  * to that workspace before deletion, cleans child links for real-PG and mock-SQL parity,
  * and reaps any orphaned `tracked_keywords` / `competitor_profiles` left with 0 links.
  */
-export async function deleteWorkspaceWithOrphanReap(sql, workspaceId, { ownerUserId = null } = {}) {
+export async function deleteWorkspaceWithOrphanReap(sql, workspaceId) {
   const wid = parseStrictPositiveInt(workspaceId);
   if (!wid || wid <= DEFAULT_WORKSPACE_ID) return null;
 
@@ -206,12 +206,9 @@ export async function deleteWorkspaceWithOrphanReap(sql, workspaceId, { ownerUse
       (seedRows || []).map((r) => String(r?.pin_id || '').trim()).filter(Boolean)
     )).sort((a, b) => a.localeCompare(b));
 
-    const ownerCondSql = ownerUserId !== null && ownerUserId !== undefined
-      ? tx`AND owner_user_id = ${Number(ownerUserId)} AND (SELECT COUNT(*) FROM workspaces WHERE owner_user_id = ${Number(ownerUserId)}) > 1`
-      : tx`AND (SELECT COUNT(*) FROM workspaces) > 1`;
     const rows = await tx`
       DELETE FROM workspaces
-      WHERE id = ${wid} AND is_default = FALSE ${ownerCondSql}
+      WHERE id = ${wid} AND is_default = FALSE AND (SELECT COUNT(*) FROM workspaces) > 1
       RETURNING id, name, slug;
     `;
 

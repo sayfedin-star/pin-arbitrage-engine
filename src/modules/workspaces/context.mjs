@@ -23,10 +23,8 @@ import {
 import {
   DEFAULT_WORKSPACE_ID,
   DEFAULT_WORKSPACE_SETTINGS,
-  WORKSPACE_OPERATIONAL_DEFAULTS,
   WORKSPACE_COOKIE_NAME,
   parsePositiveWorkspaceId,
-  buildDefaultExtractionTargetsForDb,
   normalizeWorkspacePinGraphRules
 } from './settings-helpers.mjs';
 
@@ -77,7 +75,6 @@ const DEFAULT_WORKSPACE_ROW = Object.freeze({
   slug: 'default',
   icon: 'briefcase',
   is_default: true,
-  owner_user_id: null,
   created_at: null
 });
 
@@ -158,26 +155,21 @@ function slugifyWorkspaceName(name) {
 /**
  * Lists all workspaces ordered with the default workspace first.
  */
-export async function listWorkspaces(sql, { ownerUserId = null, bypassCache = false } = {}) {
+export async function listWorkspaces(sql, { bypassCache = false } = {}) {
   if (!sql || typeof sql !== 'function') {
     return [{ ...DEFAULT_WORKSPACE_ROW, campaign_count: 0 }];
   }
 
-  const ownerKey = ownerUserId !== null && ownerUserId !== undefined ? String(Number(ownerUserId)) : 'all';
-  const cacheKey = `sql:${getSqlClientTag(sql)}:owner:${ownerKey}`;
+  const cacheKey = `sql:${getSqlClientTag(sql)}:all`;
   const list = await workspacesListCache.getOrFetch(cacheKey, async () => {
-    const ownerWhereSql = ownerUserId !== null && ownerUserId !== undefined
-      ? sql`WHERE w.owner_user_id = ${Number(ownerUserId)}`
-      : sql``;
     const rows = await sql`
       SELECT
-        w.id, w.name, w.slug, w.icon, w.is_default, w.owner_user_id, w.created_at, w.updated_at,
+        w.id, w.name, w.slug, w.icon, w.is_default, w.created_at, w.updated_at,
         COALESCE(fc.cnt, 0)::int AS campaign_count
       FROM workspaces w
       LEFT JOIN (
         SELECT workspace_id, COUNT(*)::int AS cnt FROM keyword_folders GROUP BY workspace_id
       ) fc ON fc.workspace_id = w.id
-      ${ownerWhereSql}
       ORDER BY w.is_default DESC, w.id ASC;
     `;
 
@@ -196,22 +188,19 @@ export async function listWorkspaces(sql, { ownerUserId = null, bypassCache = fa
 }
 
 /**
- * Fetches a single workspace by ID (optionally enforcing owner_user_id).
+ * Fetches a single workspace by ID.
  */
-export async function getWorkspaceById(sql, workspaceId, { ownerUserId = null } = {}) {
+export async function getWorkspaceById(sql, workspaceId) {
   const wid = parsePositiveWorkspaceId(workspaceId);
   if (!wid) return null;
   if (!sql || typeof sql !== 'function') {
     return wid === DEFAULT_WORKSPACE_ID ? { ...DEFAULT_WORKSPACE_ROW } : null;
   }
 
-  const ownerCondSql = ownerUserId !== null && ownerUserId !== undefined
-    ? sql`AND owner_user_id = ${Number(ownerUserId)}`
-    : sql``;
   const rows = await sql`
-    SELECT id, name, slug, icon, is_default, owner_user_id, created_at, updated_at
+    SELECT id, name, slug, icon, is_default, created_at, updated_at
     FROM workspaces
-    WHERE id = ${wid} ${ownerCondSql}
+    WHERE id = ${wid}
     LIMIT 1;
   `;
   const row = rows?.[0];
@@ -239,15 +228,13 @@ export function invalidateWorkspaceCache(sql = null) {
 /**
  * Resolves and validates the active workspace ID against the database (falls back to Default Workspace).
  */
-export async function resolveActiveWorkspaceId(sql, request, searchParams = null, { ownerUserId = null, bypassCache = false } = {}) {
+export async function resolveActiveWorkspaceId(sql, request, searchParams = null, { bypassCache = false } = {}) {
   const requestedId = parseWorkspaceIdFromRequest(request, searchParams);
   if (!sql || typeof sql !== 'function') return requestedId;
 
-  const cacheScope = ownerUserId !== null && ownerUserId !== undefined ? `owner:${Number(ownerUserId)}` : 'global';
   const now = Date.now();
   if (!bypassCache) {
-    const clientMap = _validWorkspaceCacheBySql.get(sql);
-    const cached = clientMap?.get(cacheScope);
+    const cached = _validWorkspaceCacheBySql.get(sql);
     if (cached && cached.gen === _workspaceCacheGen && now < cached.expiresAt) {
       if (cached.ids.has(requestedId)) return requestedId;
       return cached.fallbackId || DEFAULT_WORKSPACE_ID;
@@ -255,17 +242,12 @@ export async function resolveActiveWorkspaceId(sql, request, searchParams = null
   }
 
   const gen = _workspaceCacheGen;
-  const all = await listWorkspaces(sql, { ownerUserId, bypassCache });
+  const all = await listWorkspaces(sql, { bypassCache });
   const ids = new Set((Array.isArray(all) ? all : []).map((w) => Number(w.id)).filter((id) => Number.isInteger(id) && id > 0));
   const fallbackId = all?.[0]?.id ? Number(all[0].id) : DEFAULT_WORKSPACE_ID;
 
   if (gen === _workspaceCacheGen) {
-    let clientMap = _validWorkspaceCacheBySql.get(sql);
-    if (!clientMap) {
-      clientMap = new Map();
-      _validWorkspaceCacheBySql.set(sql, clientMap);
-    }
-    clientMap.set(cacheScope, {
+    _validWorkspaceCacheBySql.set(sql, {
       ids,
       fallbackId,
       gen,
@@ -287,44 +269,43 @@ function badWorkspaceReq(message) {
 /**
  * Creates a new Workspace + initializes its `workspace_settings` row.
  */
-export async function createWorkspace(sql, { name, icon = 'briefcase', ownerUserId = null } = {}) {
+export async function createWorkspace(sql, { name, icon = 'briefcase' } = {}) {
   const cleanName = typeof name === 'string' ? name.trim().slice(0, 120) : '';
   if (!cleanName) throw badWorkspaceReq('Workspace name is required.');
   if (icon !== undefined && icon !== null && typeof icon !== 'string') throw badWorkspaceReq('Workspace icon must be a string.');
   const cleanIcon = String(icon || 'briefcase').trim().slice(0, 64) || 'briefcase';
   const baseSlug = slugifyWorkspaceName(cleanName);
   const uniqueSlug = `${baseSlug}-${Date.now().toString(36).slice(-4)}${randomBytes(2).toString('hex')}`;
-  const defaultExtractionTargets = buildDefaultExtractionTargetsForDb();
   const defaultPinGraphRules = normalizeWorkspacePinGraphRules();
 
   const created = await runInTx(sql, async (tx) => {
     const [row] = await tx`
-      INSERT INTO workspaces (name, slug, icon, is_default, owner_user_id, created_at, updated_at)
-      VALUES (${cleanName}, ${uniqueSlug}, ${cleanIcon}, FALSE, ${ownerUserId !== null ? Number(ownerUserId) : null}, NOW(), NOW())
-      RETURNING id, name, slug, icon, is_default, owner_user_id, created_at, updated_at;
+      INSERT INTO workspaces (name, slug, icon, is_default, created_at, updated_at)
+      VALUES (${cleanName}, ${uniqueSlug}, ${cleanIcon}, FALSE, NOW(), NOW())
+      RETURNING id, name, slug, icon, is_default, created_at, updated_at;
     `;
 
     if (row?.id) {
       await tx`
         INSERT INTO workspace_settings (
-          workspace_id, max_pin_age_days, min_repin_count, min_save_count, default_serp_top_n,
+          workspace_id, max_pin_age_days, min_repin_count, default_serp_top_n,
           auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
+          taxonomy_refresh_days, taxonomy_scope_include_related,
           watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
-          watchlist_pins_auto_related_enabled, watchlist_pins_related_limit,
-          auth_max_concurrent_shards_per_cookie, newborn_max_daily_campaigns,
+          watchlist_pins_auto_related_enabled, auth_max_concurrent_shards_per_cookie,
           retention_enabled, retention_days, capture_promoted_ads,
-          extraction_targets, pin_graph_rules, updated_at
+          pin_graph_rules, updated_at
         ) VALUES (
           ${row.id}, ${DEFAULT_WORKSPACE_SETTINGS.max_pin_age_days}, ${DEFAULT_WORKSPACE_SETTINGS.min_repin_count},
-          ${WORKSPACE_OPERATIONAL_DEFAULTS.min_save_count}, ${DEFAULT_WORKSPACE_SETTINGS.default_serp_top_n},
+          ${DEFAULT_WORKSPACE_SETTINGS.default_serp_top_n},
           ${DEFAULT_WORKSPACE_SETTINGS.auto_track_serp_creators}, ${DEFAULT_WORKSPACE_SETTINGS.guest_only_discovery},
           ${DEFAULT_WORKSPACE_SETTINGS.default_newborn_cadence_days},
+          ${DEFAULT_WORKSPACE_SETTINGS.taxonomy_refresh_days}, ${DEFAULT_WORKSPACE_SETTINGS.taxonomy_scope_include_related},
           ${DEFAULT_WORKSPACE_SETTINGS.watchlist_daily_metrics_enabled}, ${DEFAULT_WORKSPACE_SETTINGS.watchlist_full_sweep_enabled},
           ${DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days},
-          ${DEFAULT_WORKSPACE_SETTINGS.watchlist_pins_auto_related_enabled}, ${WORKSPACE_OPERATIONAL_DEFAULTS.watchlist_pins_related_limit},
-          ${DEFAULT_WORKSPACE_SETTINGS.auth_max_concurrent_shards_per_cookie}, ${WORKSPACE_OPERATIONAL_DEFAULTS.newborn_max_daily_campaigns},
+          ${DEFAULT_WORKSPACE_SETTINGS.watchlist_pins_auto_related_enabled}, ${DEFAULT_WORKSPACE_SETTINGS.auth_max_concurrent_shards_per_cookie},
           ${DEFAULT_WORKSPACE_SETTINGS.retention_enabled}, ${DEFAULT_WORKSPACE_SETTINGS.retention_days}, ${DEFAULT_WORKSPACE_SETTINGS.capture_promoted_ads},
-          ${jsonbParam(tx, defaultExtractionTargets)}, ${jsonbParam(tx, defaultPinGraphRules)}, NOW()
+          ${jsonbParam(tx, defaultPinGraphRules)}, NOW()
         )
         ON CONFLICT (workspace_id) DO NOTHING;
       `;
@@ -342,7 +323,7 @@ export async function createWorkspace(sql, { name, icon = 'briefcase', ownerUser
 /**
  * Updates a workspace's name or icon.
  */
-export async function updateWorkspace(sql, workspaceId, { name, icon } = {}, { ownerUserId = null } = {}) {
+export async function updateWorkspace(sql, workspaceId, { name, icon } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId);
   if (!wid) throw badWorkspaceReq('Valid numeric workspace ID is required.');
   if (name !== undefined && (typeof name !== 'string' || !name.trim())) throw badWorkspaceReq('Workspace name cannot be empty.');
@@ -350,17 +331,14 @@ export async function updateWorkspace(sql, workspaceId, { name, icon } = {}, { o
   if (icon !== undefined && icon !== null && typeof icon !== 'string') throw badWorkspaceReq('Workspace icon must be a string.');
   const cleanIcon = (icon !== undefined && icon !== null) ? icon.trim().slice(0, 64) : null;
 
-  const ownerCondSql = ownerUserId !== null && ownerUserId !== undefined
-    ? sql`AND owner_user_id = ${Number(ownerUserId)}`
-    : sql``;
   const rows = await sql`
     UPDATE workspaces
     SET
       name = COALESCE(${cleanName}, name),
       icon = COALESCE(${cleanIcon}, icon),
       updated_at = NOW()
-    WHERE id = ${wid} ${ownerCondSql}
-    RETURNING id, name, slug, icon, is_default, owner_user_id, created_at, updated_at;
+    WHERE id = ${wid}
+    RETURNING id, name, slug, icon, is_default, created_at, updated_at;
   `;
 
   const updated = rows?.[0];
@@ -373,22 +351,22 @@ export async function updateWorkspace(sql, workspaceId, { name, icon } = {}, { o
  * Deletes a non-default workspace (never allows deleting the default or last remaining workspace).
  * Busts workspace, folder, and pulse caches on delete.
  */
-export async function deleteWorkspace(sql, workspaceId, { ownerUserId = null } = {}) {
+export async function deleteWorkspace(sql, workspaceId) {
   const wid = parsePositiveWorkspaceId(workspaceId);
   if (!wid) throw badWorkspaceReq('Valid numeric workspace ID is required.');
 
-  const target = await getWorkspaceById(sql, wid, { ownerUserId });
+  const target = await getWorkspaceById(sql, wid);
   if (!target) return null;
   if (target.is_default || target.id === DEFAULT_WORKSPACE_ID) {
     throw badWorkspaceReq('Cannot delete the default workspace.');
   }
 
-  const remaining = await listWorkspaces(sql, { ownerUserId });
+  const remaining = await listWorkspaces(sql);
   if (Array.isArray(remaining) && remaining.length <= 1) {
     throw badWorkspaceReq('Cannot delete the last remaining workspace.');
   }
 
-  const deleted = await deleteWorkspaceWithOrphanReap(sql, wid, { ownerUserId });
+  const deleted = await deleteWorkspaceWithOrphanReap(sql, wid);
   if (deleted) {
     invalidateWorkspaceCache(sql);
     invalidateWorkspaceMutation(wid);

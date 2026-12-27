@@ -166,7 +166,7 @@ export async function queryFoldersHubSnapshot(sql, {
     WITH ws_folders AS (
       SELECT
         f.id, f.name, f.description, f.color, f.icon, f.project_id, f.workspace_id, f.source_cluster_id,
-        f.serp_top_n, ws.extraction_targets AS ws_extraction_targets,
+        f.serp_top_n, ws.taxonomy_refresh_days AS ws_taxonomy_refresh_days, ws.taxonomy_scope_include_related AS ws_taxonomy_scope_include_related,
         COALESCE(f.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
         COALESCE(f.serp_crawl_enabled, TRUE) AS serp_crawl_enabled,
         COALESCE(f.newborn_crawl_enabled, TRUE) AS newborn_crawl_enabled, f.newborn_cadence_days,
@@ -272,7 +272,7 @@ export async function querySingleFolderSummarySnapshot(sql, { fid, wid }) {
   const rows = await sql`
     SELECT
       f.id, f.name, f.description, f.color, f.icon, f.project_id, f.workspace_id, f.source_cluster_id,
-      f.serp_top_n, ws.extraction_targets AS ws_extraction_targets,
+      f.serp_top_n, ws.taxonomy_refresh_days AS ws_taxonomy_refresh_days, ws.taxonomy_scope_include_related AS ws_taxonomy_scope_include_related,
       COALESCE(f.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
       COALESCE(f.serp_crawl_enabled, TRUE) AS serp_crawl_enabled,
       COALESCE(f.newborn_crawl_enabled, TRUE) AS newborn_crawl_enabled, f.newborn_cadence_days,
