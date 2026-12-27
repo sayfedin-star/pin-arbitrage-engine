@@ -317,5 +317,6 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     appendStepSummary(md, stepSummaryPath);
   }
 
-  if ((phase1aTotalFailureA || (!softWallClockHit && myPins.length > 0 && enrichedList.length === 0)) && !signal?.aborted) process.exitCode = 1;
+  const hardZeroEnrichment = !softWallClockHit && transientDeferredCount === 0 && myPins.length > 0 && enrichedList.length === 0;
+  if ((phase1aTotalFailureA || hardZeroEnrichment) && !signal?.aborted) process.exitCode = 1;
 }

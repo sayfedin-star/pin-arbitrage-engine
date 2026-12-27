@@ -15,6 +15,33 @@ import { evaluateLivePinMetricAcceptance } from '../../src/lib/math-hydration.mj
 import { buildStage1DeepDnaMetaPatch } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { resolvePinKeywordId } from './keyword-velocity-guard.mjs';
 
+function resolveSplitLanePidgetsMetrics(detail, isDead, pidgetsPin, { prevSaves, prevRepins, deepAcceptance }) {
+  if (isDead || !detail || !pidgetsPin || typeof pidgetsPin !== 'object') {
+    return {
+      saveCount: deepAcceptance.saveCount,
+      repinCount: deepAcceptance.repinCount,
+      acceptedSaves: deepAcceptance.acceptedSaves,
+      acceptedRepins: deepAcceptance.acceptedRepins
+    };
+  }
+  const pidgetsAcc = evaluateLivePinMetricAcceptance(pidgetsPin, {
+    prevSaves,
+    prevRepins,
+    requireExplicitSavesForPositive: true
+  });
+  const rawRepins = pidgetsPin.repin_count ?? pidgetsPin.repins;
+  const malformedRepins = rawRepins !== null && rawRepins !== undefined && pidgetsAcc.liveRepins === null;
+  const pidgetsMetricsClean = !pidgetsAcc.repinsCollapsed && !malformedRepins;
+  const usePidgetsSaves = Boolean(!deepAcceptance.acceptedSaves && pidgetsAcc.acceptedSaves && pidgetsMetricsClean);
+  const usePidgetsRepins = Boolean(!deepAcceptance.acceptedRepins && pidgetsAcc.acceptedRepins && pidgetsMetricsClean);
+  return {
+    saveCount: usePidgetsSaves ? pidgetsAcc.saveCount : deepAcceptance.saveCount,
+    repinCount: usePidgetsRepins ? pidgetsAcc.repinCount : deepAcceptance.repinCount,
+    acceptedSaves: Boolean(deepAcceptance.acceptedSaves || usePidgetsSaves),
+    acceptedRepins: Boolean(deepAcceptance.acceptedRepins || usePidgetsRepins)
+  };
+}
+
 /**
  * Pure inspected-pin record synthesizer combining Stage-2 deep detail with baseline pin metadata.
  */
@@ -28,7 +55,8 @@ export function buildInspectedPinRecord(
     pinResourceChecked,
     nonTransientDeepAttempt = undefined,
     nowMs = Date.now(),
-    targetUtcDate = null
+    targetUtcDate = null,
+    pidgetsPin = null
   },
   kw
 ) {
@@ -39,8 +67,13 @@ export function buildInspectedPinRecord(
     prevSaves: prevKnownSaves,
     prevRepins: prevKnownRepins
   });
-  const authenticSaves = acceptance.saveCount;
-  const hasExplicitDetailSaves = acceptance.acceptedSaves;
+  const mergedMetrics = resolveSplitLanePidgetsMetrics(detail, isDead, pidgetsPin, {
+    prevSaves: prevKnownSaves,
+    prevRepins: prevKnownRepins,
+    deepAcceptance: acceptance
+  });
+  const authenticSaves = mergedMetrics.saveCount;
+  const hasExplicitSaves = mergedMetrics.acceptedSaves;
   const resStatus = Number(fetchRes?.status);
   const hasClean2xxStatus = !Number.isFinite(resStatus) || resStatus === 0 || (resStatus >= 200 && resStatus < 300);
   const isNonTransientResponse = Boolean(
@@ -67,8 +100,8 @@ export function buildInspectedPinRecord(
   const safeNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const todayUtcIso = cleanTargetUtcDate || new Date(safeNowMs).toISOString().slice(0, 10);
   const lacksHydratedBaseline = pin?.save_count == null || pin?.is_hydrated === false;
-  const shouldStampAttemptUtc = Boolean(!isDead && isNonTransientResponse && !hasExplicitDetailSaves && lacksHydratedBaseline);
-  const authenticRepins = acceptance.repinCount;
+  const shouldStampAttemptUtc = Boolean(!isDead && isNonTransientResponse && !hasExplicitSaves && lacksHydratedBaseline);
+  const authenticRepins = mergedMetrics.repinCount;
   const authenticComments = (detail?.comments != null || detail?.comment_count != null)
     ? Number(detail?.comments ?? detail?.comment_count)
     : (pin.comment_count != null ? Number(pin.comment_count) : null);
@@ -113,7 +146,7 @@ export function buildInspectedPinRecord(
     !fetchError &&
     fetchRes?.isPartialFallback !== true &&
     detail?.is_partial_fallback !== true &&
-    (hasExplicitDetailSaves || Boolean(createdAtPinterest) || Boolean(detail?.image_signature) || cleanNewAnnotations.length > 0)
+    (acceptance.acceptedSaves || Boolean(createdAtPinterest) || Boolean(detail?.image_signature) || cleanNewAnnotations.length > 0)
   );
   const dnaPatch = buildStage1DeepDnaMetaPatch({
     pinResourceChecked: Boolean(isVerifiedLiveDeepFetch && pinResourceChecked),
@@ -209,9 +242,9 @@ export function buildInspectedPinRecord(
     created_at_pinterest: createdAtPinterest,
     created_at: createdAtPinterest,
     save_count: isDead ? null : authenticSaves,
-    has_explicit_saves: isDead ? false : hasExplicitDetailSaves,
+    has_explicit_saves: isDead ? false : hasExplicitSaves,
     repin_count: isDead ? null : authenticRepins,
-    has_explicit_repins: isDead ? false : acceptance.acceptedRepins,
+    has_explicit_repins: isDead ? false : mergedMetrics.acceptedRepins,
     comment_count: isDead ? null : authenticComments,
     share_count: isDead ? null : authenticShares,
     daily_save_velocity: null,
@@ -223,8 +256,8 @@ export function buildInspectedPinRecord(
     is_deleted: isDead,
     from_hydration_cache: false,
     ...(shouldStampAttemptUtc ? { scrape_failed: true } : {}),
-    was_live_scraped: !isDead && acceptance.acceptedSaves,
-    is_hydrated: isDead ? false : Boolean(detail && (acceptance.acceptedSaves || acceptance.acceptedRepins) && authenticSaves !== null),
+    was_live_scraped: !isDead && hasExplicitSaves,
+    is_hydrated: isDead ? false : Boolean(detail && (hasExplicitSaves || mergedMetrics.acceptedRepins) && authenticSaves !== null),
     enrichment_lane: isDead ? 'deleted' : 'deep',
     ...(typeof resolvedIsRepin === 'boolean' ? { is_repin: resolvedIsRepin } : {}),
     ...(typeof resolvedHasExplicitRepinFlag === 'boolean' ? { has_explicit_repin_flag: resolvedHasExplicitRepinFlag } : {}),

@@ -169,6 +169,19 @@ export function evaluateHydrationGuard(pin, currentUtcTimestamp = Date.now(), op
 }
 
 /**
+ * Identifies already-hydrated pins routed to Stage-2 Deep strictly for missing structural DNA
+ * (`deep_dna_checked_at` / empty-annotation retry) so Stage-1 Pidgets 50x can fetch live
+ * `save_count`/`repin_count` at 1/50th cost without blocking Deep DNA inspection.
+ */
+export function isSplitLaneDeepPidgetsCandidate(pin, guard) {
+  if (!pin || !guard || guard.lane !== 'deep' || guard.reason !== 'missing_structural_dna') return false;
+  if (pin.is_hydrated === false || pin.save_count == null || !pin.created_at_pinterest) return false;
+  const meta = (pin.metadata && typeof pin.metadata === 'object') ? pin.metadata : {};
+  const method = String(pin.creation_method || pin.method || meta.creation_method || meta.method || '').trim();
+  return method !== 'unhydrated_stub' && !isPinConfirmedDeleted(pin);
+}
+
+/**
  * Strict Stage-2 acceptance contract for zero-cookie Pidgets 50x fast telemetry.
  * Uniformly requires Stage-1 structural DNA completion across all 4 active surfaces.
  */
