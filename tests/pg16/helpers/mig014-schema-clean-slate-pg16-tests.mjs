@@ -126,12 +126,12 @@ async function provePre014BackfillAndRunTypeNormalization(sql) {
     const hostWs = wsByKey.get('valid0');
     await sql`ALTER TABLE public.newborn_runs DROP CONSTRAINT IF EXISTS chk_nr_run_type;`;
     const seededRuns = await sql`
-      INSERT INTO public.newborn_runs (workspace_id, run_type, status)
+      INSERT INTO public.newborn_runs (workspace_id, run_type, status, shards_total, shards_completed)
       VALUES
-        (${hostWs}, 'watchlist_poll', 'completed'),
-        (${hostWs}, 'snowball', 'completed'),
-        (${hostWs}, 'auto_cycle', 'completed'),
-        (${hostWs}, 'scheduled_rehunt', 'completed')
+        (${hostWs}, 'watchlist_poll', 'completed', 1, 1),
+        (${hostWs}, 'snowball', 'completed', 1, 1),
+        (${hostWs}, 'auto_cycle', 'completed', 1, 1),
+        (${hostWs}, 'scheduled_rehunt', 'completed', 1, 1)
       RETURNING id, run_type;
     `;
     const runIdByOrig = new Map(seededRuns.map((r) => [r.run_type, Number(r.id)]));

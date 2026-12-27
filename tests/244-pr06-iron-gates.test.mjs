@@ -358,6 +358,22 @@ describe('244.4 Iron Gate G5 — Declarative AST Retired-Symbol Guard', () => {
         assert.ok(inspectFileRetiredSymbolsForTest(parseMod(src), src, 'src/bad.mjs').some((m) => m.includes(sym)), `G5 sqlContextOnly must catch ${sym} in: ${src}`);
       }
     }
+    const advBypasses = [
+      "export const q = (tx) => { const col = 'min_save_count'; const s = `SELECT ${col}`; return tx.unsafe(s); };",
+      "export const q = (tx) => { const a = 'min_'; const b = 'save_count'; const s = 'SELECT ' + a + b; return tx.unsafe(s); };",
+      "export const q = (tx) => { const parts = ['SELECT ', 'min_save_count']; return tx.unsafe(parts.join('')); };",
+      "export const q = (tx) => { const u = 'unsafe'; return tx[u]('SELECT min_save_count'); };",
+      "import * as sg from '../../lib/sql-guards.mjs'; export const q = (s) => { const k = 'makeRawSqlFragment'; return sg[k](s, 'SELECT extraction_targets'); };",
+      "export const q = (tx, c) => { const s = 'SELECT min_save_count'; return tx.unsafe(c ? s : 'SELECT 1'); };",
+      "export const q = (tx) => { const s = 'SELECT min_save_count'; return tx.unsafe.apply(tx, [s]); };",
+      "export const q = (tx) => { const u = tx.unsafe; return u('SELECT extraction_targets'); };",
+      "export const q = (tx) => { const { unsafe } = tx; return unsafe('SELECT extraction_targets'); };",
+      "export const q = (tx) => tx.unsafe.bind(tx)('SELECT min_save_count');",
+      "import { makeRawSqlFragment as rawFrag } from '../../lib/sql-guards.mjs'; export const q = (s) => { const fn = rawFrag.bind(null); return fn(s, 'SELECT min_save_count'); };"
+    ];
+    for (const src of advBypasses) {
+      assert.ok(inspectFileRetiredSymbolsForTest(parseMod(src), src, 'src/bad.mjs').length > 0, `G5 must catch P1-1 bypass: ${src}`);
+    }
     const splitSrc = "export const q = 'SELECT * FROM ' + 'app_' + 'settings';";
     assert.ok(inspectFileRetiredSymbolsForTest(parseMod(splitSrc), splitSrc, 'src/bad.mjs').some((m) => m.includes('app_settings')));
     const disallowedRegclass = "export const q = \"SELECT to_regclass('public.app_settings')\";";

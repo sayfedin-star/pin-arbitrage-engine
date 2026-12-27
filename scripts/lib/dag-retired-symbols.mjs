@@ -96,11 +96,74 @@ function getImportedName(spec) {
   return '';
 }
 
+function getObjectPatternPropKey(prop, stringVars, arrayVars) {
+  if (!prop || prop.type !== 'Property') return '';
+  if (!prop.computed && prop.key?.type === 'Identifier') return prop.key.name;
+  return resolveStaticString(prop.key, stringVars, arrayVars) || '';
+}
+
+function isSqlTagNode(node, stringVars = null) {
+  const n = unwrapChain(node);
+  if (!n || typeof n !== 'object') return false;
+  if (n.type === 'Identifier') return SQL_TAG_NAME_RE.test(n.name);
+  if (n.type === 'MemberExpression') return SQL_TAG_NAME_RE.test(getMemberPropertyName(n, stringVars));
+  if (n.type === 'CallExpression') return isSqlTagNode(n.callee, stringVars);
+  return false;
+}
+
+function isSqlFragmentCallee(callee, rawSqlFragBindings, sqlGuardsNamespaces, stringVars = null, arrayVars = null) {
+  const c = unwrapChain(callee);
+  if (!c || typeof c !== 'object') return false;
+  if (c.type === 'Identifier') return rawSqlFragBindings.has(c.name);
+  if (c.type === 'MemberExpression') {
+    const prop = getMemberPropertyName(c, stringVars);
+    if (prop === 'unsafe') return true;
+    if (prop === 'makeRawSqlFragment') {
+      const obj = unwrapChain(c.object);
+      return Boolean(obj?.type === 'Identifier' && sqlGuardsNamespaces.has(obj.name));
+    }
+    if (prop === 'call' || prop === 'apply') {
+      return isSqlFragmentCallee(c.object, rawSqlFragBindings, sqlGuardsNamespaces, stringVars, arrayVars);
+    }
+  }
+  if (c.type === 'CallExpression' && c.callee?.type === 'MemberExpression') {
+    const prop = getMemberPropertyName(c.callee, stringVars);
+    if (prop === 'bind') {
+      return isSqlFragmentCallee(c.callee.object, rawSqlFragBindings, sqlGuardsNamespaces, stringVars, arrayVars);
+    }
+    const obj = unwrapChain(c.callee.object);
+    if (obj?.type === 'Identifier' && obj.name === 'Reflect' && prop === 'get') {
+      const key = resolveStaticString(c.arguments?.[1], stringVars, arrayVars);
+      if (key === 'unsafe') return true;
+      if (key === 'makeRawSqlFragment') {
+        const targetObj = unwrapChain(c.arguments?.[0]);
+        return Boolean(targetObj?.type === 'Identifier' && sqlGuardsNamespaces.has(targetObj.name));
+      }
+    }
+  }
+  return false;
+}
+
+function isReflectApplySqlCall(callNode, rawSqlFragBindings, sqlGuardsNamespaces, stringVars, arrayVars) {
+  const c = unwrapChain(callNode?.callee);
+  if (c?.type !== 'MemberExpression') return false;
+  const obj = unwrapChain(c.object);
+  return Boolean(
+    obj?.type === 'Identifier' &&
+    obj.name === 'Reflect' &&
+    getMemberPropertyName(c, stringVars) === 'apply' &&
+    isSqlFragmentCallee(callNode.arguments?.[0], rawSqlFragBindings, sqlGuardsNamespaces, stringVars, arrayVars)
+  );
+}
+
 function collectSqlContextBindings(ast) {
   const rawSqlFragBindings = new Set(['makeRawSqlFragment']);
   const sqlGuardsNamespaces = new Set();
   const stringVars = new Map();
-  const ambiguousStringVars = new Set();
+  const arrayVars = new Map();
+  const ambiguousVars = new Set();
+  const seenDeclNames = new Set();
+  const declPairs = [];
 
   for (const stmt of (ast.body || [])) {
     if (stmt?.type !== 'ImportDeclaration') continue;
@@ -115,94 +178,70 @@ function collectSqlContextBindings(ast) {
     }
   }
 
-  const scanBindings = (node) => {
+  const collectDecls = (node) => {
     if (!node || typeof node !== 'object') return;
     if (node.type === 'VariableDeclarator' && node.init) {
-      const rhs = unwrapChain(node.init);
       if (node.id?.type === 'Identifier') {
-        const name = node.id.name;
-        if (rhs?.type === 'Identifier' && rawSqlFragBindings.has(rhs.name)) rawSqlFragBindings.add(name);
-        else if (rhs?.type === 'Identifier' && sqlGuardsNamespaces.has(rhs.name)) sqlGuardsNamespaces.add(name);
-        else if (
-          rhs?.type === 'MemberExpression' &&
-          getMemberPropertyName(rhs) === 'makeRawSqlFragment' &&
-          unwrapChain(rhs.object)?.type === 'Identifier' &&
-          sqlGuardsNamespaces.has(unwrapChain(rhs.object).name)
-        ) {
-          rawSqlFragBindings.add(name);
-        }
-        const resolved = resolveStaticString(rhs);
-        if (resolved !== null) {
-          if (stringVars.has(name)) {
-            stringVars.delete(name);
-            ambiguousStringVars.add(name);
-          } else if (!ambiguousStringVars.has(name)) {
-            stringVars.set(name, resolved);
-          }
-        }
-      } else if (
-        node.id?.type === 'ObjectPattern' &&
-        rhs?.type === 'Identifier' &&
-        sqlGuardsNamespaces.has(rhs.name)
-      ) {
-        for (const prop of (node.id.properties || [])) {
-          if (prop.type !== 'Property') continue;
-          const key = !prop.computed && prop.key?.type === 'Identifier'
-            ? prop.key.name
-            : (resolveStaticString(prop.key) || '');
-          const target = prop.value?.type === 'AssignmentPattern' ? prop.value.left : prop.value;
-          if (key === 'makeRawSqlFragment' && target?.type === 'Identifier') {
-            rawSqlFragBindings.add(target.name);
-          }
-        }
+        if (seenDeclNames.has(node.id.name)) ambiguousVars.add(node.id.name);
+        seenDeclNames.add(node.id.name);
       }
+      declPairs.push([node.id, node.init]);
     } else if (node.type === 'AssignmentExpression' && node.left?.type === 'Identifier') {
-      stringVars.delete(node.left.name);
-      ambiguousStringVars.add(node.left.name);
+      ambiguousVars.add(node.left.name);
     }
-
     for (const key in node) {
       if (key === 'type' || key === 'loc' || key === 'start' || key === 'end') continue;
       const val = node[key];
       if (Array.isArray(val)) {
         for (let i = 0; i < val.length; i++) {
           const child = val[i];
-          if (child && typeof child === 'object' && child.type) scanBindings(child);
+          if (child && typeof child === 'object' && child.type) collectDecls(child);
         }
       } else if (val && typeof val === 'object' && val.type) {
-        scanBindings(val);
+        collectDecls(val);
       }
     }
   };
-  scanBindings(ast);
-  return { rawSqlFragBindings, sqlGuardsNamespaces, stringVars };
-}
+  collectDecls(ast);
 
-function isSqlTagNode(node) {
-  const n = unwrapChain(node);
-  if (!n || typeof n !== 'object') return false;
-  if (n.type === 'Identifier') return SQL_TAG_NAME_RE.test(n.name);
-  if (n.type === 'MemberExpression') return SQL_TAG_NAME_RE.test(getMemberPropertyName(n));
-  if (n.type === 'CallExpression') return isSqlTagNode(n.callee);
-  return false;
-}
-
-function isSqlFragmentCallee(callee, rawSqlFragBindings, sqlGuardsNamespaces) {
-  const c = unwrapChain(callee);
-  if (!c || typeof c !== 'object') return false;
-  if (c.type === 'Identifier') return rawSqlFragBindings.has(c.name);
-  if (c.type === 'MemberExpression') {
-    const prop = getMemberPropertyName(c);
-    if (prop === 'unsafe') return true;
-    if (prop === 'makeRawSqlFragment') {
-      const obj = unwrapChain(c.object);
-      return Boolean(obj?.type === 'Identifier' && sqlGuardsNamespaces.has(obj.name));
+  for (let pass = 0; pass < 3; pass++) {
+    const before = rawSqlFragBindings.size + sqlGuardsNamespaces.size + stringVars.size + arrayVars.size;
+    for (let i = 0; i < declPairs.length; i++) {
+      const [id, init] = declPairs[i];
+      const rhs = unwrapChain(init);
+      if (!rhs) continue;
+      if (id?.type === 'Identifier') {
+        const name = id.name;
+        if (rhs.type === 'Identifier' && sqlGuardsNamespaces.has(rhs.name)) sqlGuardsNamespaces.add(name);
+        if (isSqlFragmentCallee(rhs, rawSqlFragBindings, sqlGuardsNamespaces, stringVars, arrayVars)) {
+          rawSqlFragBindings.add(name);
+        }
+        if (!ambiguousVars.has(name)) {
+          if (rhs.type === 'ArrayExpression' && !arrayVars.has(name)) {
+            const parts = rhs.elements.map((el) => resolveStaticString(el, stringVars, arrayVars));
+            if (parts.length > 0 && parts.every((s) => s !== null)) arrayVars.set(name, parts);
+          } else if (!stringVars.has(name)) {
+            const resolved = resolveStaticString(rhs, stringVars, arrayVars);
+            if (resolved !== null) stringVars.set(name, resolved);
+          }
+        }
+      } else if (id?.type === 'ObjectPattern') {
+        const isNsObj = rhs.type === 'Identifier' && sqlGuardsNamespaces.has(rhs.name);
+        for (const prop of (id.properties || [])) {
+          if (prop.type !== 'Property') continue;
+          const key = getObjectPatternPropKey(prop, stringVars, arrayVars);
+          const target = prop.value?.type === 'AssignmentPattern' ? prop.value.left : prop.value;
+          if (target?.type !== 'Identifier') continue;
+          if (key === 'unsafe' || (isNsObj && key === 'makeRawSqlFragment')) {
+            rawSqlFragBindings.add(target.name);
+          }
+        }
+      }
     }
-    if (prop === 'call' || prop === 'apply') {
-      return isSqlFragmentCallee(c.object, rawSqlFragBindings, sqlGuardsNamespaces);
-    }
+    const after = rawSqlFragBindings.size + sqlGuardsNamespaces.size + stringVars.size + arrayVars.size;
+    if (after === before) break;
   }
-  return false;
+  return { rawSqlFragBindings, sqlGuardsNamespaces, stringVars, arrayVars };
 }
 
 function inspectFileRetiredSymbols(ast, code, relPath, compiledRules = DEFAULT_COMPILED_RULES) {
@@ -210,7 +249,7 @@ function inspectFileRetiredSymbols(ast, code, relPath, compiledRules = DEFAULT_C
   const rel = String(relPath || '<memory>').replace(/\\/g, '/');
   if (rel.startsWith('scripts/migrations/')) return [];
 
-  const { rawSqlFragBindings, sqlGuardsNamespaces, stringVars } = collectSqlContextBindings(ast);
+  const { rawSqlFragBindings, sqlGuardsNamespaces, stringVars, arrayVars } = collectSqlContextBindings(ast);
   const violations = [];
   const seen = new Set();
 
@@ -231,40 +270,43 @@ function inspectFileRetiredSymbols(ast, code, relPath, compiledRules = DEFAULT_C
     }
   };
 
-  const walk = (node, parent, inSqlContext) => {
+  const walk = (node, parent, inSqlContext, inRawSqlArg) => {
     if (!node || typeof node !== 'object') return;
     if (node.type === 'Literal' && typeof node.value === 'string') {
       checkText(node.value, node, inSqlContext);
     } else if (node.type === 'TemplateElement') {
       checkText(String(node.value?.cooked ?? node.value?.raw ?? ''), node, inSqlContext);
     } else if (node.type === 'TemplateLiteral' && node.expressions?.length > 0) {
-      const resolved = resolveStaticString(node, stringVars);
+      const resolved = resolveStaticString(node, stringVars, arrayVars);
       if (resolved !== null) checkText(resolved, node, inSqlContext);
     } else if (node.type === 'BinaryExpression' && node.operator === '+') {
-      const resolved = resolveStaticString(node, stringVars);
+      const resolved = resolveStaticString(node, stringVars, arrayVars);
       if (resolved !== null) checkText(resolved, node, inSqlContext);
+    } else if (inRawSqlArg && node.type === 'Identifier' && stringVars.has(node.name)) {
+      const isNonComputedProp = parent?.type === 'MemberExpression' && !parent.computed && parent.property === node;
+      const isNonComputedKey = parent?.type === 'Property' && !parent.computed && parent.key === node;
+      if (!isNonComputedProp && !isNonComputedKey) checkText(stringVars.get(node.name), node, true);
     }
 
     if (node.type === 'TaggedTemplateExpression') {
-      walk(node.tag, node, inSqlContext);
-      walk(node.quasi, node, inSqlContext || isSqlTagNode(node.tag));
+      walk(node.tag, node, inSqlContext, inRawSqlArg);
+      walk(node.quasi, node, inSqlContext || isSqlTagNode(node.tag, stringVars), inRawSqlArg);
       return;
     }
 
     if (node.type === 'CallExpression') {
-      if (node.callee?.type === 'MemberExpression' && getMemberPropertyName(node.callee) === 'join') {
-        const resolved = resolveStaticString(node, stringVars);
+      if (node.callee?.type === 'MemberExpression' && getMemberPropertyName(node.callee, stringVars) === 'join') {
+        const resolved = resolveStaticString(node, stringVars, arrayVars);
         if (resolved !== null) checkText(resolved, node, inSqlContext);
       }
-      walk(node.callee, node, inSqlContext);
-      const isRawSqlCall = isSqlFragmentCallee(node.callee, rawSqlFragBindings, sqlGuardsNamespaces);
+      walk(node.callee, node, inSqlContext, inRawSqlArg);
+      const isRawSqlCall =
+        isSqlFragmentCallee(node.callee, rawSqlFragBindings, sqlGuardsNamespaces, stringVars, arrayVars) ||
+        isReflectApplySqlCall(node, rawSqlFragBindings, sqlGuardsNamespaces, stringVars, arrayVars);
       const argSqlCtx = inSqlContext || isRawSqlCall;
+      const argRawCtx = inRawSqlArg || isRawSqlCall;
       for (let i = 0; i < (node.arguments?.length || 0); i++) {
-        const arg = node.arguments[i];
-        if (isRawSqlCall && arg?.type === 'Identifier' && stringVars.has(arg.name)) {
-          checkText(stringVars.get(arg.name), arg, true);
-        }
-        walk(arg, node, argSqlCtx);
+        walk(node.arguments[i], node, argSqlCtx, argRawCtx);
       }
       return;
     }
@@ -275,15 +317,15 @@ function inspectFileRetiredSymbols(ast, code, relPath, compiledRules = DEFAULT_C
       if (Array.isArray(val)) {
         for (let i = 0; i < val.length; i++) {
           const child = val[i];
-          if (child && typeof child === 'object' && child.type) walk(child, node, inSqlContext);
+          if (child && typeof child === 'object' && child.type) walk(child, node, inSqlContext, inRawSqlArg);
         }
       } else if (val && typeof val === 'object' && val.type) {
-        walk(val, node, inSqlContext);
+        walk(val, node, inSqlContext, inRawSqlArg);
       }
     }
   };
 
-  walk(ast, null, false);
+  walk(ast, null, false, false);
   return violations;
 }
 
