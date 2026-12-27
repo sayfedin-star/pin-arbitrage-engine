@@ -437,8 +437,8 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     // PR-07b parity: shared-keyword cross-folder SERP pin owned by fSib + archived_404 tombstone in fMain must NOT inflate header/overview counts
     const pDeadNb = '997300000000000099';
     await tx`
-      INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, is_repin, save_count, repin_count, is_hydrated, pin_status, first_discovered_at, last_scraped_at)
-      VALUES (${pDeadNb}, 'Dead Tombstone Newborn', 'dead.example', FALSE, 40, 5, TRUE, 'archived_404', NOW() - INTERVAL '5 days', NOW());
+      INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, is_repin, save_count, repin_count, is_hydrated, pin_status, deleted_at, first_discovered_at, last_scraped_at)
+      VALUES (${pDeadNb}, 'Dead Tombstone Newborn', 'dead.example', FALSE, 40, 5, TRUE, 'archived_404', NOW(), NOW() - INTERVAL '5 days', NOW());
     `;
     await tx`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) VALUES (${fSib.id}, ${ws.id}, ${kw.id}, TRUE);`;
     await tx`
