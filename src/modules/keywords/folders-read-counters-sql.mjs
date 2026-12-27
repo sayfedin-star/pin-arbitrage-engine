@@ -188,7 +188,7 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
         dfp.has_non_vault_surface,
         dfp.min_pin_rank,
         (dfp.has_taxonomy_base_surface OR (dfp.has_related AND sf.include_related)) AS in_taxonomy_scope,
-        (wnp_inb.pin_id IS NOT NULL) AS is_newborn_inbox,
+        (wnp_inb.pin_id IS NOT NULL AND (${livePinSql})) AS is_newborn_inbox,
         CASE
           WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND COALESCE(ump.is_linkless, FALSE) = FALSE
             THEN ump.clean_domain
@@ -202,6 +202,7 @@ export function buildFolderPinsAndEntityCtesSql(sql, { wid, isSingle, fid, folde
       JOIN universal_master_pins ump ON ump.pin_id = dfp.pin_id
       LEFT JOIN workspace_newborn_pins wnp_inb
         ON wnp_inb.workspace_id = ${wid}
+       AND wnp_inb.folder_id = dfp.folder_id
        AND wnp_inb.pin_id = dfp.pin_id
        AND wnp_inb.stage = 'discovered'
        AND ${notDismissedInbSql}
