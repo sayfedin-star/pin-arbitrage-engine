@@ -28,10 +28,8 @@ import { invalidateWorkspaceMutation } from '../modules/workspaces/workspace-inv
 import { markFolderSummaryDirty } from '../modules/keywords/folder-summary-stats.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
 import { jsonResponse, methodNotAllowedResponse, requestContextStorage } from '../http/security-and-response.mjs';
-import {
-  buildClampedRoomSearchParams,
-  enforceCrossoverWireBudget
-} from '../lib/wire-budget.mjs';
+import { buildClampedRoomSearchParams } from '../lib/wire-budget.mjs';
+import { enforceCrossoverWireBudget } from '../lib/wire-budget-compactors.mjs';
 import { FOLDER_DETAIL_200_SCHEMA } from './schemas/hot-responses.mjs';
 import { FOLDERS_LIST_200_SCHEMA, FOLDER_CROSSOVER_200_SCHEMA } from './schemas/folders-newborn-schemas.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';

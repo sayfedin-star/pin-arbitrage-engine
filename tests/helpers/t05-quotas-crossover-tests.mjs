@@ -20,7 +20,7 @@ import { fetchLiveRelatedPinsPageOnePreview } from '../../src/modules/related-pi
 import { crawlKeywordSERP } from '../../src/modules/keywords/serp-crawler.mjs';
 import { runKeywordFleetConsolidate } from '../../scripts/keyword-fleet.mjs';
 import { bulkCreateClusterSeedsService } from '../../src/modules/related-pins/seed-writer.mjs';
-import { getCampaignTrackedPinsSummary, addCampaignTrackedPins } from '../../src/modules/keywords/campaign-tracking-service.mjs';
+import { addCampaignTrackedPins } from '../../src/modules/keywords/campaign-tracking-service.mjs';
 import { addCampaignPinGraphSeeds } from '../../src/modules/workspaces/pin-graph-seeds-service.mjs';
 import {
   normalizeAutocompleteQuery,
@@ -174,7 +174,6 @@ export async function runCampaignTrackingWorkspaceIsolationTests() {
     return [];
   });
   assert.equal((await addCampaignTrackedPins(sql, { folderId: 10, workspaceId: 2, pinIds: ['123456789012345'], sourceType: 'newborn' })).added, 1);
-  assert.equal((await getCampaignTrackedPinsSummary(sql, { folderId: 10, workspaceId: 2 })).items.length, 1);
   assert.equal((await addCampaignPinGraphSeeds(sql, { folderId: 10, workspaceId: 2, pinIds: ['123456789012345'] })).added, 1);
   const seedInsert = sql.calls.find((c) => c.sql.includes('INSERT INTO campaign_pin_graph_seeds'));
   assert.ok(seedInsert && seedInsert.values.includes(10) && seedInsert.values.includes(2), 'Must bind folderId=10 and workspaceId=2');

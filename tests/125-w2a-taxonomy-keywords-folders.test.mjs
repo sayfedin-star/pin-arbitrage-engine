@@ -6,7 +6,7 @@
  * 2. Keywords Studio ([P1-9] Popular Pins keyword_id + no placeholder overwrite, [P1-10] Intake +New campaign,
  *    [P1-S2] capsule_mode reset, [P1-S3] execution_mode honor, [P2-7] dismissNewbornPin header sync).
  * 3. Server-Backed Pagination ([P1-11] GET /api/keywords >50 rows + header badge total).
- * 4. Displaced Vault Server Filters/Sort/Pagination ([P1-12] GET /api/keywords/:id/displaced & UI).
+ * 4. Displaced Vault Server Filters/Sort/Pagination ([P1-12] GET /api/keywords/displaced & UI).
  * 5. w1-redteam P2 Cache Hardening (serp-dossier-service invalid wid gate & mid-flight epochSnapshot).
  * 6. Campaigns/Folders Studio ([#14] init() waterfall collapse, [P1-S6] reset precedence & step="1",
  *    [P2-1] crossover header_counts sync, [P2-3] Promoted Ads 0-row filter empty state & Reset Filters).
@@ -271,7 +271,7 @@ describe('125.3 — Server-Backed Pagination [P1-11] & Displaced Vault Server Fi
     assert.equal(emitted.at(-1)?.header_counts?.keyword_count, 75);
   });
 
-  it('forwards q/format/sort/tag/domain/creator/limit/offset on GET /api/keywords/:id/displaced & client resets cleanly on 0 rows', async () => {
+  it('forwards q/format/sort/tag/domain/creator/limit/offset on GET /api/keywords/displaced & client resets cleanly on 0 rows', async () => {
     invalidateWorkspaceCaches(null);
     await invalidateEdgeCache();
     const sql = createMockSql((q) => {
@@ -286,7 +286,7 @@ describe('125.3 — Server-Backed Pagination [P1-11] & Displaced Vault Server Fi
     try {
       const res = await app.inject({
         method: 'GET',
-        url: '/api/keywords/12/displaced?q=oak&format=VIDEO%20PIN&sort=saves&tag=rustic&domain=woodcraft.com&creator=woodmaker&limit=10&offset=0',
+        url: '/api/keywords/displaced?keyword_id=12&q=oak&format=VIDEO%20PIN&sort=saves&tag=rustic&domain=woodcraft.com&creator=woodmaker&limit=10&offset=0',
         headers: AUTH_HDR
       });
       assert.equal(res.statusCode, 200);

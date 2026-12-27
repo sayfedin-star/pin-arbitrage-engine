@@ -5,7 +5,7 @@
  * - Delegates Tracked Pins, Promoted Ads, Pin Graph Seeds & Newborn Inbox to `./folders-tracking-routes.mjs`
  * - Pruning (`/api/folders/:id/prune-pins`)
  * - Creators (`/api/folders/:id/creators*`) with server pagination (`limit`, `offset`, `q`, `sort`, `linked_ids`)
- * - Pinned domains (`/api/folders/:id/domains*` & `/api/folders/:id/pinned-domains`) with server pagination
+ * - Pinned domains (`/api/folders/:id/domains*`) with server pagination
  * - Campaign 5-Surface Taxonomy (`/api/folders/:id/taxonomy*`)
  */
 
@@ -282,8 +282,8 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     return jsonResponse({ success: true, unlinked, folder_id: own.folderId });
   });
 
-  // 8. Folder pinned domains: /api/folders/:id/domains/* (& /api/folders/:id/pinned-domains alias)
-  async function handleListFolderPinnedDomains(request, reply) {
+  // 8. Folder pinned domains: /api/folders/:id/domains/*
+  app.get('/api/folders/:id/domains', buildOkResponseSchema(FOLDER_PINNED_DOMAINS_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
@@ -294,9 +294,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     } catch (err) {
       return await handleRouteContractError(err, { env, reply });
     }
-  }
-  app.get('/api/folders/:id/domains', buildOkResponseSchema(FOLDER_PINNED_DOMAINS_200_SCHEMA), handleListFolderPinnedDomains);
-  app.get('/api/folders/:id/pinned-domains', buildOkResponseSchema(FOLDER_PINNED_DOMAINS_200_SCHEMA), handleListFolderPinnedDomains);
+  });
 
   app.post('/api/folders/:id/domains', async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;

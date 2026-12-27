@@ -28,10 +28,11 @@ import {
   buildCanonicalCacheKey,
   getCachedOrFetch
 } from '../http/security-and-response.mjs';
+import { parseCampaignRoomPagination } from '../lib/wire-budget.mjs';
 import {
   enforceCandidatesWireBudget,
-  parseCampaignRoomPagination
-} from '../lib/wire-budget.mjs';
+  enforceNewbornClustersListWireBudget
+} from '../lib/wire-budget-compactors.mjs';
 import {
   bustNewbornMutationCaches,
   validateNewbornQueryOwnership,
@@ -312,7 +313,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
       NEWBORN_READ_CACHE_STALE_MS,
       { forceRefresh }
     );
-    return jsonResponse(payload, 200, forceRefresh ? 0 : 15);
+    return jsonResponse(enforceNewbornClustersListWireBudget(payload), 200, forceRefresh ? 0 : 15);
   });
 
   // 5B. GET /api/newborn/clusters/:id (first page of keywords + total count + pagination, strictly < 65 KiB)

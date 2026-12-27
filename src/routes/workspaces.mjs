@@ -137,16 +137,7 @@ export async function workspacesRoutesPlugin(app) {
   // 4C. Global System Settings Singleton Routes (`/api/system/settings`)
   registerSystemSettingsRoutes(app);
 
-  // 5. GET / PATCH / DELETE /api/workspaces/:id
-  app.get('/api/workspaces/:id', async (request) => {
-    const { sql } = request.paeApi;
-    const resolved = resolveWorkspacePathId(request.params?.id);
-    if (resolved.response) return resolved.response;
-    const ws = await getWorkspaceById(sql, resolved.id);
-    if (!ws) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Workspace ${resolved.id} not found.` }, 404);
-    return jsonResponse({ success: true, workspace: ws }, 200, 15);
-  });
-
+  // 5. PATCH / DELETE /api/workspaces/:id
   app.patch('/api/workspaces/:id', async (request) => {
     const { sql } = request.paeApi;
     const resolved = resolveWorkspacePathId(request.params?.id);

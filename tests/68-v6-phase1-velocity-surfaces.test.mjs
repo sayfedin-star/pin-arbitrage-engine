@@ -36,7 +36,6 @@ import { buildUnifiedDossier } from '../src/modules/pins/dossier-builder.mjs';
 import { buildCreatorPinVelocityGateCtesSql } from '../src/modules/creators/creator-velocity-anchor-sql.mjs';
 import { listCompetitorAccountPins } from '../src/modules/creators/creator-pins-list.mjs';
 import { queryCreatorDetailMetricsAndDomains } from '../src/modules/creators/creator-detail-domains.mjs';
-import { getCampaignTrackedPinsSummary } from '../src/modules/keywords/campaign-tracking-service.mjs';
 import { listCreatorTrackedPins } from '../src/modules/creators/tracked-pins-repo-sql.mjs';
 import { searchMultiEntityAutocomplete } from '../src/modules/search/autocomplete-service.mjs';
 import { querySinglePassBreakoutRadar } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
@@ -301,28 +300,7 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
   });
 
   it('5. S8-6, S8-7, S8-8, S8-11 & Rule C: Tracked Pins, Cmd+K, Pulse 3d, Competitors 10M+, and Newborn Candidate Sort', async () => {
-    // S8-6: campaign_tracked_pins + workspace_creator_tracked_pins
-    const campSql = createMockSql((q) => {
-      if (/FROM keyword_folders/i.test(q)) return [{ id: 10, workspace_id: 2 }];
-      if (/FROM campaign_tracked_pins ctp/i.test(q)) {
-        return [{
-          pin_id: '400000000001', title: 'Archived Tracked Pin', save_count: 500,
-          daily_save_velocity: null, gains_7d: null, is_deleted: true, deleted_status: 'archived_404'
-        }];
-      }
-      return [];
-    });
-    const campRes = (await getCampaignTrackedPinsSummary(campSql, { folderId: 10, workspaceId: 2 })).items;
-    assert.equal(campRes[0].is_deleted, true);
-    assert.equal(campRes[0].deleted_status, 'archived_404');
-    assert.equal(campRes[0].daily_save_velocity, null);
-    const campQuery = campSql.calls.find((c) => /WITH paged_ctp AS/i.test(c.sql))?.sql || '';
-    assert.equal(/COALESCE\(ump_f\.is_repin,\s*FALSE\)\s*=\s*FALSE/i.test(campQuery), false, 'Kernel 1: campaign tracked pins must liberate repins');
-    assert.match(campQuery, /campaign_dismissed_pins/i, 'Kernel 1: campaign tracked pins must enforce campaign_dismissed_pins');
-    assert.match(campQuery, /pdm\.save_count\s+IS\s+NOT\s+NULL/i, 'S8-6: campaign tracked pins must filter NULL save_count');
-    assert.match(campQuery, /ws_gains_7d/i, 'S8-6: campaign tracked pins must recompute post-anchor gains_7d delta');
-    assert.doesNotMatch(campQuery, /ws_gains_5d|ws_gains_10d|ws_gains_15d/i, 'Phase-0: retired 5d/10d/15d SQL must be absent');
-
+    // S8-6: workspace_creator_tracked_pins
     const crTrackSql = createMockSql(() => []);
     await listCreatorTrackedPins(crTrackSql, { workspaceId: 2, competitorId: 6 });
     const crTrackQuery = crTrackSql.calls.find((c) => /FROM tracked_scope t/i.test(c.sql))?.sql || '';

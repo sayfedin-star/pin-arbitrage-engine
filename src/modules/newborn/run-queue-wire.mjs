@@ -10,15 +10,17 @@
 
 import { sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { parseJsonArray, parseJsonObject } from '../../utils.mjs';
-import { measureUtf8JsonBytes, WIRE_BUDGET_BYTES } from '../../lib/wire-budget.mjs';
+import { measureUtf8JsonBytes, truncateText, WIRE_BUDGET_BYTES } from '../../lib/wire-budget.mjs';
 
 const DEFAULT_SEED_PREVIEW = 20;
 const SAFE_WIRE_RUN_BYTES = WIRE_BUDGET_BYTES - 2048;
-
-function truncateString(val, maxChars) {
-  if (typeof val !== 'string' || val.length <= maxChars) return val;
-  return maxChars > 1 ? `${val.slice(0, maxChars - 1).trimEnd()}\u2026` : val.slice(0, maxChars);
-}
+const CORE_RUN_SCALAR_KEYS = [
+  'id', 'run_type', 'status', 'execution_mode', 'workspace_id', 'folder_id', 'cluster_id',
+  'cookie_mode', 'progress_pct', 'candidates_discovered', 'candidates_qualified',
+  'golden_pins_count', 'auto_watchlisted_count', 'auto_promoted_count', 'snowball_hops_executed',
+  'shards_total', 'shards_completed', 'shards_failed', 'github_run_id',
+  'cancel_requested_at', 'started_at', 'completed_at', 'created_at', 'updated_at'
+];
 
 function projectRunTelemetry(rawTelemetry, { includeTelemetryShards = false } = {}) {
   if (rawTelemetry === undefined) return undefined;
@@ -65,7 +67,7 @@ export function projectWireNewbornRun(row, opts = {}) {
   const keywordsCount = Math.max(existingCount, rawSeeds.length, rawSelected.length);
   const seedPreview = sourceKeywords
     .slice(0, previewLimit)
-    .map((q) => truncateString(String(q ?? '').trim(), 160))
+    .map((q) => truncateText(String(q ?? '').trim(), 160))
     .filter(Boolean);
   const seedTruncated = Boolean(row.seed_queries_truncated === true || keywordsCount > seedPreview.length);
 
@@ -114,17 +116,49 @@ export function projectWireNewbornRun(row, opts = {}) {
   if (measureUtf8JsonBytes(projected) >= maxBytes) {
     projected.seed_queries = [];
     if (keywordsCount > 0) projected.seed_queries_truncated = true;
-    projected.progress_detail = truncateString(projected.progress_detail, 240);
-    projected.error_message = truncateString(projected.error_message, 240);
-    if (typeof projected.stop_reason === 'string') projected.stop_reason = truncateString(projected.stop_reason, 240);
+    projected.progress_detail = truncateText(projected.progress_detail, 240);
+    projected.error_message = truncateText(projected.error_message, 240);
+    if (typeof projected.stop_reason === 'string') projected.stop_reason = truncateText(projected.stop_reason, 240);
     if (Array.isArray(projected.surfaces_used) && projected.surfaces_used.length > 20) {
       projected.surfaces_used = projected.surfaces_used.slice(0, 20);
     }
     if (projected.telemetry && typeof projected.telemetry === 'object') {
       projected.telemetry = projected.telemetry.stop_reason
-        ? { stop_reason: truncateString(String(projected.telemetry.stop_reason), 240) }
+        ? { stop_reason: truncateText(String(projected.telemetry.stop_reason), 240) }
         : {};
     }
   }
-  return projected;
+  if (measureUtf8JsonBytes(projected) < maxBytes) return projected;
+
+  // Final hard byte-cap fallback: strip arbitrary/oversized non-core fields and clamp strings strictly < maxBytes
+  const hardCapped = {
+    seed_queries: [],
+    keywords_count: keywordsCount,
+    ...(keywordsCount > 0 ? { seed_queries_truncated: true } : {}),
+    wire_truncated: true
+  };
+  for (const key of CORE_RUN_SCALAR_KEYS) {
+    if (projected[key] !== undefined) {
+      hardCapped[key] = typeof projected[key] === 'string' ? truncateText(projected[key], 96) : projected[key];
+    }
+  }
+  for (const [key, lim] of [['progress_stage', 64], ['progress_detail', 120], ['error_message', 120], ['stop_reason', 120], ['github_run_url', 200]]) {
+    if (projected[key] !== undefined) {
+      hardCapped[key] = typeof projected[key] === 'string' ? truncateText(projected[key], lim) : projected[key];
+    }
+  }
+  if (Array.isArray(projected.surfaces_used)) {
+    hardCapped.surfaces_used = projected.surfaces_used.slice(0, 10).map((s) => truncateText(String(s ?? ''), 40));
+  }
+  if (projected.telemetry !== undefined) hardCapped.telemetry = {};
+  if (measureUtf8JsonBytes(hardCapped) < maxBytes) return hardCapped;
+
+  for (const dropKey of ['telemetry', 'surfaces_used', 'github_run_url', 'progress_detail', 'error_message', 'stop_reason']) {
+    delete hardCapped[dropKey];
+    if (measureUtf8JsonBytes(hardCapped) < maxBytes) return hardCapped;
+  }
+  for (const key of Object.keys(hardCapped)) {
+    if (typeof hardCapped[key] === 'string') hardCapped[key] = truncateText(hardCapped[key], 32);
+  }
+  return hardCapped;
 }

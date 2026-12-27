@@ -34,7 +34,6 @@ import {
   buildWorkspaceGains7dLateralSql,
   buildWorkspaceGains7dSelectSql
 } from '../src/modules/workspaces/workspace-gains-lateral-sql.mjs';
-import { getCampaignTrackedPinsSummary } from '../src/modules/keywords/campaign-tracking-service.mjs';
 import { listCreatorTrackedPins } from '../src/modules/creators/tracked-pins-repo-sql.mjs';
 import { TEST_API_KEY, createMockSql } from './helpers/mock-harness.mjs';
 import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
@@ -392,8 +391,8 @@ describe('202. PR #44 Pillar 2 — End-to-End Retirement of Dead gains_5d / gain
     assertNoRetiredGainKeys(dispRow, 'formatDisplacedPinRow(deleted)');
   });
 
-  it('6. preserves live gains_7d SQL contracts across Workspace Lateral SSOT, Campaign Tracking & Creator Tracked Pins', async () => {
-    const sql = createMockSql((q) => (/FROM keyword_folders/i.test(q) ? [{ id: 10, workspace_id: 2 }] : []));
+  it('6. preserves live gains_7d SQL contracts across Workspace Lateral SSOT & Creator Tracked Pins', async () => {
+    const sql = createMockSql(() => []);
 
     const latFrag = buildWorkspaceGains7dLateralSql(sql).text;
     const selFrag = buildWorkspaceGains7dSelectSql(sql).text;
@@ -402,14 +401,10 @@ describe('202. PR #44 Pillar 2 — End-to-End Retirement of Dead gains_5d / gain
     assert.doesNotMatch(latFrag, RETIRED_GAIN_SQL_RE);
     assert.doesNotMatch(selFrag, RETIRED_GAIN_SQL_RE);
 
-    await getCampaignTrackedPinsSummary(sql, { folderId: 10, workspaceId: 2 });
     await listCreatorTrackedPins(sql, { workspaceId: 2, competitorId: 6 });
 
-    const campQuery = sql.calls.find((c) => /WITH paged_ctp AS/i.test(c.sql))?.sql || '';
     const crQuery = sql.calls.find((c) => /FROM tracked_scope t/i.test(c.sql))?.sql || '';
-    assert.match(campQuery, /\bws_gains_7d\b/i);
     assert.match(crQuery, /\bws_gains_7d\b/i);
-    assert.doesNotMatch(campQuery, RETIRED_GAIN_SQL_RE);
     assert.doesNotMatch(crQuery, RETIRED_GAIN_SQL_RE);
   });
 });

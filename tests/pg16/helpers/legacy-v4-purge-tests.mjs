@@ -23,7 +23,6 @@ import { encryptSecret, decryptSecret, buildWorkspaceCookieAad } from '../../../
 import { queryAutocompleteKeywords, queryAutocompleteDomains, queryAutocompletePins } from '../../../src/modules/search/autocomplete-queries.mjs';
 import { querySinglePassBreakoutRadar } from '../../../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { queryFoldersListWithCounts } from '../../../src/modules/keywords/folders-read-sql.mjs';
-import { getCampaignTrackedPinsSummary } from '../../../src/modules/keywords/campaign-tracking-service.mjs';
 import { listFolderCreatorsWithDiscovery } from '../../../src/modules/keywords/folders-creators-discovery.mjs';
 import { listKeywordNewbornPins } from '../../../src/modules/newborn/keyword-newborn-service.mjs';
 import { listCompetitors } from '../../../src/modules/creators/competitors-crud.mjs';
@@ -370,13 +369,12 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   await sql`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (1, ${kwSeed.id}, TRUE) ON CONFLICT DO NOTHING;`;
   const [smokeFolder] = await sql`INSERT INTO public.keyword_folders (workspace_id, name, project_id) VALUES (1, 'PG16 Phase3 Smoke', 'default') RETURNING id;`;
   const normSmoke = { raw: 'christmas', matchPattern: '%christmas%', prefixPattern: 'christmas%' };
-  const [kwHits, domHits, pinHits, kpiRes, folderRes, ctpRes, fcRes, nbRes, compRes, wlRes, domSumRes, relRes, rollupRes] = await Promise.all([
+  const [kwHits, domHits, pinHits, kpiRes, folderRes, fcRes, nbRes, compRes, wlRes, domSumRes, relRes, rollupRes] = await Promise.all([
     queryAutocompleteKeywords(sql, { wid: 1, norm: normSmoke, lim: 5 }),
     queryAutocompleteDomains(sql, { wid: 1, norm: { raw: 'holiday', matchPattern: '%holiday%', prefixPattern: 'holiday%' }, lim: 5 }),
     queryAutocompletePins(sql, { wid: 1, norm: normSmoke, lim: 5 }),
     querySinglePassBreakoutRadar(sql, { wid: 1, folderIdNum: null, windowParam: '24h' }),
     queryFoldersListWithCounts(sql, { projectId: 'default', wid: 1 }),
-    getCampaignTrackedPinsSummary(sql, { folderId: smokeFolder.id, workspaceId: 1 }),
     listFolderCreatorsWithDiscovery(sql, smokeFolder.id, { workspaceId: 1 }),
     listKeywordNewbornPins(sql, { keywordId: kwSeed.id, workspaceId: 1, sort: 'recent' }),
     listCompetitors(sql, { workspaceId: 1 }),
@@ -387,7 +385,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   ]);
   assert.equal(kwHits.length, 1);
   assert.ok(Array.isArray(domHits) && Array.isArray(pinHits) && pinHits.length === 1);
-  assert.ok(kpiRes && Array.isArray(folderRes) && Array.isArray(ctpRes?.items) && Array.isArray(fcRes.creators));
+  assert.ok(kpiRes && Array.isArray(folderRes) && Array.isArray(fcRes.creators));
   assert.ok(nbRes.success && Array.isArray(compRes) && Array.isArray(wlRes.items) && domSumRes.pin && relRes && rollupRes.success);
 
   // Verify candidate_graph_nodes HOT preservation: unchanged re-upsert preserves extracted_at

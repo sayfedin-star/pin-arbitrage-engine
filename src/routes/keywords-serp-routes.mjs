@@ -37,6 +37,11 @@ import {
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import { enforceArrayWireBudget } from '../lib/wire-budget.mjs';
 import {
+  enforceKeywordDisplacedWireBudget,
+  enforceKeywordNewbornWireBudget,
+  enforcePromotedAdsWireBudget
+} from '../lib/wire-budget-compactors.mjs';
+import {
   KEYWORD_SERP_COMPARE_200_SCHEMA,
   KEYWORD_DISPLACED_200_SCHEMA,
   SCOPED_TAXONOMY_200_SCHEMA,
@@ -113,10 +118,10 @@ export async function keywordsSerpRoutesPlugin(app) {
     }
   });
 
-  // 4. GET /api/keywords/displaced & GET /api/keywords/:keywordId/displaced
-  const handleDisplacedRequest = async (request, explicitKeywordId = null) => {
+  // 4. GET /api/keywords/displaced
+  app.get('/api/keywords/displaced', buildOkResponseSchema(KEYWORD_DISPLACED_200_SCHEMA), async (request) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
-    const keywordId = parseStrictPositiveInt(explicitKeywordId ?? searchParams.get('keyword_id'));
+    const keywordId = parseStrictPositiveInt(searchParams.get('keyword_id'));
     if (!keywordId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id is required' }, 400);
     const status = searchParams.get('status') || 'ALL';
     const filter = String(searchParams.get('filter') || searchParams.get('vault_filter') || 'all').trim().toLowerCase();
@@ -137,13 +142,11 @@ export async function keywordsSerpRoutesPlugin(app) {
         () => getKeywordDisplacedPins(sql, keywordId, { status, filter, q, format, sort, tag, domain, creator, limit, offset, env, forceRefresh, workspaceId }),
         30000, 120000, { forceRefresh }
       );
-      return jsonResponse(result, 200, 15);
+      return jsonResponse(enforceKeywordDisplacedWireBudget(result), 200, 15);
     } catch (err) {
       return handleScopedKeywordError(err);
     }
-  };
-  app.get('/api/keywords/displaced', buildOkResponseSchema(KEYWORD_DISPLACED_200_SCHEMA), (request) => handleDisplacedRequest(request, null));
-  app.get('/api/keywords/:keywordId/displaced', buildOkResponseSchema(KEYWORD_DISPLACED_200_SCHEMA), (request) => handleDisplacedRequest(request, request.params?.keywordId));
+  });
 
   // 4B. GET /api/keywords/promoted
   app.get('/api/keywords/promoted', async (request) => {
@@ -166,7 +169,7 @@ export async function keywordsSerpRoutesPlugin(app) {
       }
       if (!keywordId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id or slug is required' }, 400);
       const result = await listKeywordPromotedPins(sql, keywordId, { workspaceId, folderId, activeOnly, limit });
-      return jsonResponse({ success: true, workspace_id: workspaceId, ...result }, 200, 15);
+      return jsonResponse(enforcePromotedAdsWireBudget({ success: true, workspace_id: workspaceId, ...result }), 200, 15);
     } catch (err) {
       return handleScopedKeywordError(err);
     }
@@ -186,7 +189,7 @@ export async function keywordsSerpRoutesPlugin(app) {
         limit: searchParams.get('limit'),
         offset: searchParams.get('offset')
       });
-      return jsonResponse(result, 200, 15);
+      return jsonResponse(enforceKeywordNewbornWireBudget(result), 200, 15);
     } catch (err) {
       return handleScopedKeywordError(err);
     }

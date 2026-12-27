@@ -130,7 +130,7 @@ export async function runCookieVaultRejectPlaintextTests() {
       url: '/api/workspaces/cookie',
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
     });
-    assert.ok(retiredRes.statusCode === 400 || retiredRes.statusCode === 404, `Retired singular GET /api/workspaces/cookie must not mount (got ${retiredRes.statusCode})`);
+    assert.ok([400, 404, 405].includes(retiredRes.statusCode), `Retired singular GET /api/workspaces/cookie must not mount (got ${retiredRes.statusCode})`);
 
     const res = await app.inject({
       method: 'GET',

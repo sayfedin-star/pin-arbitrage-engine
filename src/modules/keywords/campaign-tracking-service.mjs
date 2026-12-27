@@ -30,9 +30,6 @@ export {
   removeCampaignTrackedPin,
   bulkDismissCampaignTrackedPins
 } from './campaign-tracking-dismiss.mjs';
-export {
-  getCampaignTrackedPinsSummary
-} from '../workspaces/campaign-tracking-queries.mjs';
 
 /**
  * Adds one or more pins to a Campaign's unified 3-source daily tracking table (`campaign_tracked_pins`).

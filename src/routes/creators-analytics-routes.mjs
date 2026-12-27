@@ -14,7 +14,6 @@
 import { isTransientPgConnectionError } from '../db/client.mjs';
 import { getCompetitorDetail } from '../modules/creators/creator-detail-service.mjs';
 import {
-  handleCreatorBoardPinsRequest,
   queryBoardPinKpis,
   resolveAllPinsPageAndOffset
 } from './creators-board-pins-helpers.mjs';
@@ -171,9 +170,6 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       resolveErrorStatus: () => 500
     });
   });
-
-  // 2b. GET /api/creators/boards/:boardId/pins (dedicated board detail server pagination + board_kpis)
-  app.get('/api/creators/boards/:boardId/pins', buildOkResponseSchema(CREATOR_ALL_PINS_200_SCHEMA), (request) => handleCreatorBoardPinsRequest(request, runCachedCreatorRead));
 
   // 3. GET /api/creators/top-urls & GET /api/creators/top-urls/pins (tenant-guarded)
   app.get('/api/creators/top-urls', buildOkResponseSchema(CREATOR_TOP_URLS_200_SCHEMA), async (request) => {

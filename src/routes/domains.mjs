@@ -24,10 +24,8 @@ import {
   clampLimit,
   redactSecrets
 } from '../http/security-and-response.mjs';
-import {
-  enforceCampaignDomainsWireBudget,
-  parseCampaignRoomPagination
-} from '../lib/wire-budget.mjs';
+import { parseCampaignRoomPagination } from '../lib/wire-budget.mjs';
+import { enforceCampaignDomainsWireBudget } from '../lib/wire-budget-compactors.mjs';
 import {
   isOrganicVaultName,
   getErrorStatus,

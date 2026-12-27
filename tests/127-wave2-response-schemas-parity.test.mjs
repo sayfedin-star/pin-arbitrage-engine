@@ -122,7 +122,7 @@ const PARITY_CASES = [
     }
   },
   {
-    name: 'GET /api/keywords/displaced (+ alias)', url: '/p/displaced', schema: KEYWORD_DISPLACED_200_SCHEMA,
+    name: 'GET /api/keywords/displaced', url: '/p/displaced', schema: KEYWORD_DISPLACED_200_SCHEMA,
     payload: {
       success: true, keyword_id: 101, filter: 'all', total: 2, all_total: 2, resolved_total: 1,
       unresolved_total: 1, displaced_unresolved_total: 1, limit: 10, offset: 0, page: 1, total_pages: 1,
@@ -270,7 +270,7 @@ const PARITY_CASES = [
     }
   },
   {
-    name: 'GET /api/folders/:id/domains & /pinned-domains', url: '/p/folder-domains', schema: FOLDER_PINNED_DOMAINS_200_SCHEMA,
+    name: 'GET /api/folders/:id/domains', url: '/p/folder-domains', schema: FOLDER_PINNED_DOMAINS_200_SCHEMA,
     payload: {
       success: true, folder_id: 7, total: 1, limit: 25, offset: 0, has_more: false, pinned_domain_count: 1, _extra_sentinel: 'kept',
       pagination: { page: 1, limit: 25, offset: 0, total: 1, total_pages: 1, has_more: false },
@@ -294,7 +294,7 @@ const PARITY_CASES = [
     }
   },
   {
-    name: 'GET /api/creators/all-pins & /api/creators/boards/:boardId/pins', url: '/p/creator-all-pins', schema: CREATOR_ALL_PINS_200_SCHEMA,
+    name: 'GET /api/creators/all-pins', url: '/p/creator-all-pins', schema: CREATOR_ALL_PINS_200_SCHEMA,
     payload: {
       success: true, board_id: '777888999', total: 1, scope_total: 1, catalog_total: 1, external_pins_total: 0,
       curator_pins_total: 0, ecosystem_catalog_total: 1, primary_domain: 'decor.example.com',
@@ -374,7 +374,7 @@ describe('127. Wave 2 Phase 2B — Top-18 Response Schemas Zero-Stripping & Null
     }
   });
 
-  it('wires compiled 200 response schemas onto all 20 hot target routes during real Fastify plugin registration', async () => {
+  it('wires compiled 200 response schemas onto all 17 live hot target routes during real Fastify plugin registration', async () => {
     const app = Fastify();
     const registered = new Map();
     app.addHook('onRoute', (routeOptions) => {
@@ -394,10 +394,10 @@ describe('127. Wave 2 Phase 2B — Top-18 Response Schemas Zero-Stripping & Null
       '/api/keywords/serp-compare', '/api/folders/:id/crossover', '/api/folders/:id/taxonomy',
       '/api/keywords/:keywordId/taxonomy', '/api/folders/:id/taxonomy/pins', '/api/keywords/:keywordId/taxonomy/pins',
       '/api/newborn/candidates', '/api/creators/all-pins', '/api/creators/top-urls',
-      '/api/creators/boards', '/api/creators/boards/:boardId/pins', '/api/folders',
-      '/api/keywords', '/api/keywords/displaced', '/api/keywords/:keywordId/displaced',
+      '/api/creators/boards', '/api/folders',
+      '/api/keywords', '/api/keywords/displaced',
       '/api/pins/:pin_id/related-pins', '/api/search/autocomplete', '/api/folders/:id/creators',
-      '/api/folders/:id/domains', '/api/folders/:id/pinned-domains'
+      '/api/folders/:id/domains'
     ];
     for (const url of expectedRoutes) {
       const respMap = registered.get(url);

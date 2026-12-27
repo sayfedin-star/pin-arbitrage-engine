@@ -18,7 +18,6 @@ import {
 } from '../../src/modules/workspaces/context.mjs';
 import {
   addCampaignTrackedPins,
-  getCampaignTrackedPinsSummary,
   removeCampaignTrackedPin
 } from '../../src/modules/keywords/campaign-tracking-service.mjs';
 import { TEST_API_KEY, createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
@@ -277,21 +276,9 @@ export async function runWorkspaceSettingsPersistenceTests() {
   );
   assert.equal(addRes.promoted_from_newborn, 1);
 
-  const listed = (await getCampaignTrackedPinsSummary(sql, { folderId: 5, workspaceId: 1 })).items;
-  assert.equal(listed[0].title, 'Mac & Cheese');
-  assert.equal(listed[0].board_name, 'Quick & Easy');
-  assert.equal(listed[0].destination_url, 'https://recipes.example.com/mac?a=1&b=2');
-  assert.equal(listed[1].destination_url, null, 'javascript: destination_url must be sanitized to null');
-
   // Reject 6-9 digit Pin IDs (strict 10..30 digits)
   const shortPinRes = await addCampaignTrackedPins(sql, { folderId: 5, workspaceId: 1, pinIds: ['123456789'], sourceType: 'newborn' });
   assert.equal(shortPinRes.added, 0);
-
-  // Summary & sync inherit workspace_settings.default_serp_top_n (35) when folder.serp_top_n is NULL, and omit 'creator'
-  const summary = await getCampaignTrackedPinsSummary(sql, { folderId: 5, workspaceId: 1 });
-  assert.equal(summary.serp_top_n, 35);
-  assert.deepEqual(summary.source_counts, { all: 5, search: 3, newborn: 2, related: 0 });
-  assert.equal('creator' in summary.source_counts, false);
 
   const remRes = await removeCampaignTrackedPin(sql, { folderId: 5, workspaceId: 1, pinId: '123456789012', sourceType: 'newborn' });
   assert.equal(remRes.removed, 1);

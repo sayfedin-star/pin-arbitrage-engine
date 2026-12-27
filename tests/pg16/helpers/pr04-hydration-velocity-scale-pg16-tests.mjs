@@ -20,7 +20,6 @@ import assert from 'node:assert/strict';
 import { invalidateWorkspaceCaches } from '../../../src/lib/cache-registry.mjs';
 import { queryAggregatedFolderPins, queryAnchoredPinWindowMetrics } from '../../../src/modules/keywords/folders-crossover-sql.mjs';
 import { buildFolderCrossoverMatrix } from '../../../src/modules/keywords/folders-crossover-builders.mjs';
-import { getCampaignTrackedPinsSummary } from '../../../src/modules/workspaces/campaign-tracking-queries.mjs';
 import { listCreatorTrackedPins } from '../../../src/modules/creators/tracked-pins-repo-sql.mjs';
 import { queryDomainSerpPins, queryDomainMasterPins } from '../../../src/modules/domains/dossier-blueprint-queries.mjs';
 import { getDomainDeepDossier } from '../../../src/modules/domains/dossier-blueprint-service.mjs';
@@ -207,7 +206,18 @@ async function proveV22Rolling7d3dParityAndLegacyLeak(sql) {
         (${p3d1Snap}, (NOW() AT TIME ZONE 'UTC')::date - 1, 200, 20, TRUE);
     `;
 
-    const ctp = await getCampaignTrackedPinsSummary(tx, { folderId: folder.id, workspaceId: ws });
+    const [comp] = await tx`INSERT INTO public.competitor_profiles (username, display_name, monthly_reach, profile_views, last_synced_at) VALUES (${`pr04_v22_${suf}`}, 'V22 Creator', 100000, 200000, NOW()) RETURNING id;`;
+    await tx`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key, sweep_mode, is_paused) VALUES (${ws}, 'creator', ${`pr04_v22_${suf}`}, 'full_sweep', FALSE);`;
+    await tx`
+      INSERT INTO public.workspace_creator_tracked_pins (workspace_id, competitor_id, pin_id, enrollment_source, is_active, enrolled_at) VALUES
+        (${ws}, ${comp.id}, ${pLeg5d}, 'manual_filter', TRUE, NOW() - INTERVAL '20 days'),
+        (${ws}, ${comp.id}, ${pMidHyd}, 'manual_filter', TRUE, NOW() - INTERVAL '20 days'),
+        (${ws}, ${comp.id}, ${pSpan6d}, 'manual_filter', TRUE, NOW() - INTERVAL '20 days'),
+        (${ws}, ${comp.id}, ${pSpan7d}, 'manual_filter', TRUE, NOW() - INTERVAL '20 days'),
+        (${ws}, ${comp.id}, ${pStale5d}, 'manual_filter', TRUE, NOW() - INTERVAL '20 days');
+    `;
+
+    const ctp = await listCreatorTrackedPins(tx, { workspaceId: ws, competitorId: comp.id, limit: 20 });
     const byId = new Map(ctp.items.map((r) => [r.pin_id, r]));
     assert.equal(byId.get(pLeg5d).gains_7d, null, 'V-22: <7d span must block stale legacy ump.gains_7d=999');
     assert.equal(byId.get(pMidHyd).gains_7d, 0, 'V-22: mid-window 100/hyd -> 0/unhyd -> 5000/hyd must suppress gains_7d to 0');

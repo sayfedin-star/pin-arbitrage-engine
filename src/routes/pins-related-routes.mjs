@@ -11,6 +11,7 @@
 import { isFatalPgSqlError } from '../db/retry.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
 import { parseStrictPositiveInt } from '../lib/validators.mjs';
+import { enforceRelatedPinsWireBudget } from '../lib/wire-budget-compactors.mjs';
 import {
   assertFolderInWorkspace,
   getWorkspaceSettingsBundle,
@@ -150,7 +151,7 @@ export function registerPinRelatedRoutes(app) {
         });
         livePreview = sanitizeLivePreviewPayload(rawPreview);
       }
-      return jsonResponse({
+      return jsonResponse(enforceRelatedPinsWireBudget({
         success: true,
         seed_pin_id: pinId,
         engine_mode: engineMode,
@@ -159,7 +160,7 @@ export function registerPinRelatedRoutes(app) {
         offset,
         related_pins: payload.nodes,
         ...(livePreview ? { live_preview: livePreview } : {})
-      }, 200, wantPreview ? -1 : 15);
+      }), 200, wantPreview ? -1 : 15);
     } catch (err) {
       if (err?.code === 'CIRCUIT_BREAKER_OPEN') {
         return jsonResponse({ success: false, error: 'PINTEREST_RATE_LIMITED', message: redactSecrets(err.message || 'Pinterest rate-limit circuit breaker is active.') }, 429, -1);

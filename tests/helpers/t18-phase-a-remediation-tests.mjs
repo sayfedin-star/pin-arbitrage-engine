@@ -18,7 +18,6 @@ import { getTopDestinationUrls } from '../../src/modules/creators/creator-top-ur
 import { getTopDestinationUrlPins } from '../../src/modules/creators/creator-top-url-pins.mjs';
 import { bulkEnrollTrackedPins } from '../../src/modules/creators/tracked-pins-service.mjs';
 import { listCreatorTrackedPins } from '../../src/modules/creators/tracked-pins-repo.mjs';
-import { getCampaignTrackedPinsSummary } from '../../src/modules/keywords/campaign-tracking-service.mjs';
 import { calculateFolderCrossover } from '../../src/modules/keywords/folders-crossover.mjs';
 import { workspaceOwnsVisiblePinSql } from '../../src/modules/workspaces/pin-admission-sql.mjs';
 import { buildUnifiedDossier } from '../../src/modules/pins/dossier-builder.mjs';
@@ -177,7 +176,7 @@ export async function runPhaseARemediationSparseGainsAndDeleteTests() {
   assert.equal(fullSpanDossier.creative.gains_7d, 210, '7-day post-anchor span must expose BIGINT gains_7d');
   assert.deepEqual(['gains_5d' in fullSpanDossier.creative, 'gains_10d' in fullSpanDossier.creative, 'gains_15d' in fullSpanDossier.creative], [false, false, false]);
 
-  // 3B. Verify SQL post-anchor span MAX(recorded_date) - MIN(recorded_date) in campaign-tracking, creator-tracked, and folders-crossover (+ single 5-surface union & standalone newborn anchor alignment)
+  // 3B. Verify SQL post-anchor span MAX(recorded_date) - MIN(recorded_date) in creator-tracked and folders-crossover (+ single 5-surface union & standalone newborn anchor alignment)
   const spanQueries = [];
   const spanSql = createMockSql((q) => {
     spanQueries.push(q);
@@ -188,12 +187,11 @@ export async function runPhaseARemediationSparseGainsAndDeleteTests() {
     }
     return [];
   });
-  await getCampaignTrackedPinsSummary(spanSql, { folderId: 20, workspaceId: 2 });
   await listCreatorTrackedPins(spanSql, { workspaceId: 2, competitorId: 10 });
   await calculateFolderCrossover(spanSql, 20, { workspaceId: 2, refresh: true });
 
   const spanMatches = spanQueries.filter((q) => /MAX\(pdm\.recorded_date\)\s*-\s*MIN\(pdm\.recorded_date\)/i.test(q));
-  assert.ok(spanMatches.length >= 3, 'All 3 SQL surfaces (campaign-tracking, creator-tracked, folders-crossover) must gate gains_W by MAX-MIN post-anchor span');
+  assert.ok(spanMatches.length >= 2, 'All live SQL surfaces (creator-tracked, folders-crossover) must gate gains_W by MAX-MIN post-anchor span');
   const crossoverUnionQueries = spanQueries.filter((q) => /WITH membership_union AS MATERIALIZED/i.test(q));
   assert.equal(crossoverUnionQueries.length, 1, 'calculateFolderCrossover must execute the 5-surface union strictly ONCE');
   assert.match(crossoverUnionQueries[0], /FROM workspace_newborn_pins wnp/i, 'folders-crossover must use Kernel 1 newborn anchor branch');
