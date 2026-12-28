@@ -18,21 +18,34 @@ export function getSettingsCookiePoolClientMembersJs() {
     editingCookieLabel: '',
     testingCookieId: null,
     mutatingCookieId: null,
-    savedShardCap: 4,
-    shardCapInput: 4,
+    savedShardCap: null,
+    shardCapInput: null,
     isSavingShardCap: false,
     shardCapError: '',
-    poolSummary: { pool_size: 0, enabled_count: 0, healthy_count: 0, cooling_count: 0, expired_count: 0 },
+    poolSummary: {
+      pool_size: 0, enabled_count: 0, healthy_count: 0, cooling_count: 0, expired_count: 0,
+      auto_adaptive_shards: true, effective_shards_per_cookie: 20, anti_ban_warning: false
+    },
 
     _applyPoolSummary(data) {
       if (!data || typeof data !== 'object') return;
-      if (data.pool_size !== undefined || data.healthy_count !== undefined) {
+      const cur = this.poolSummary || {};
+      if (
+        data.pool_size !== undefined || data.healthy_count !== undefined
+        || data.auto_adaptive_shards !== undefined || data.effective_shards_per_cookie !== undefined
+        || data.anti_ban_warning !== undefined
+      ) {
         this.poolSummary = {
-          pool_size: Number(data.pool_size || 0),
-          enabled_count: Number(data.enabled_count ?? data.pool_size ?? 0),
-          healthy_count: Number(data.healthy_count || 0),
-          cooling_count: Number(data.cooling_count || 0),
-          expired_count: Number(data.expired_count || 0)
+          pool_size: data.pool_size !== undefined ? Number(data.pool_size || 0) : Number(cur.pool_size || 0),
+          enabled_count: data.enabled_count !== undefined ? Number(data.enabled_count || 0) : (data.pool_size !== undefined ? Number(data.pool_size || 0) : Number(cur.enabled_count || 0)),
+          healthy_count: data.healthy_count !== undefined ? Number(data.healthy_count || 0) : Number(cur.healthy_count || 0),
+          cooling_count: data.cooling_count !== undefined ? Number(data.cooling_count || 0) : Number(cur.cooling_count || 0),
+          expired_count: data.expired_count !== undefined ? Number(data.expired_count || 0) : Number(cur.expired_count || 0),
+          auto_adaptive_shards: typeof data.auto_adaptive_shards === 'boolean' ? data.auto_adaptive_shards : Boolean(cur.auto_adaptive_shards ?? true),
+          effective_shards_per_cookie: Number.isInteger(Number(data.effective_shards_per_cookie)) && Number(data.effective_shards_per_cookie) >= 1
+            ? Number(data.effective_shards_per_cookie)
+            : Number(cur.effective_shards_per_cookie || MANUAL_SHARDS_PER_COOKIE_MAX),
+          anti_ban_warning: typeof data.anti_ban_warning === 'boolean' ? data.anti_ban_warning : Boolean(cur.anti_ban_warning)
         };
       }
     },
@@ -41,31 +54,61 @@ ${getSettingsCookiePoolHelperMembersJs()},
 
     _parseShardCapInput(rawOverride = undefined) {
       const raw = rawOverride !== undefined ? rawOverride : this.shardCapInput;
-      return parseStrictSettingInt(raw, 1, 6, 'Max Concurrent Shards / Cookie');
+      if (raw === null) return { ok: true, value: null, isAuto: true };
+      return parseStrictSettingInt(raw, MANUAL_SHARDS_PER_COOKIE_MIN, MANUAL_SHARDS_PER_COOKIE_MAX, 'Max Concurrent Shards / Cookie');
+    },
+
+    get isShardCapAutoAdaptive() {
+      return this.shardCapInput === null;
     },
 
     get isShardCapDirty() {
       const p = this._parseShardCapInput();
-      return !p.ok || p.value !== Number(this.savedShardCap);
+      if (!p.ok) return true;
+      return p.value !== (this.savedShardCap === null ? null : Number(this.savedShardCap));
+    },
+
+    get isShardCapAntiBanWarning() {
+      const p = this._parseShardCapInput();
+      if (p.ok) return p.value !== null && p.value > ANTI_BAN_RECOMMENDED_MAX_IPS_PER_COOKIE;
+      return Boolean(
+        this.poolSummary?.anti_ban_warning === true
+        || (this.savedShardCap !== null && Number(this.savedShardCap) > ANTI_BAN_RECOMMENDED_MAX_IPS_PER_COOKIE)
+      );
     },
 
     isShardCapChipActive(cap) {
+      if (cap === null) return this.shardCapInput === null;
       const p = this._parseShardCapInput();
       return p.ok && p.value === cap;
     },
 
     _effectiveShardCapForPreview() {
+      const active = this.cookiePoolActiveEligible();
+      const k = (Array.isArray(this.cookiePool) && this.cookiePool.length > 0)
+        ? active.length
+        : Math.max(0, Number(this.poolSummary?.healthy_count || 0));
       const p = this._parseShardCapInput();
-      if (p.ok) return p.value;
-      const saved = parseStrictSettingInt(this.savedShardCap, 1, 6, 'Max Concurrent Shards / Cookie');
-      return saved.ok ? saved.value : 4;
+      const savedParsed = this._parseShardCapInput(this.savedShardCap);
+      const resolvedManual = p.ok ? p.value : (savedParsed.ok ? savedParsed.value : AUTO_ADAPTIVE_SHARDS_PER_COOKIE);
+      if (resolvedManual !== null) return resolvedManual;
+      const poolEff = Number(this.poolSummary?.effective_shards_per_cookie);
+      if (
+        this.savedShardCap === null && this.poolSummary?.auto_adaptive_shards === true
+        && Number.isInteger(poolEff) && poolEff >= 1 && k > 0 && k === Number(this.poolSummary?.healthy_count || 0)
+      ) {
+        return poolEff;
+      }
+      return computeAutoAdaptiveShardsPerCookieClient(k, 0, this._poolMinTargetRps());
     },
 
     applyShardCap(cap) {
-      this.shardCapInput = cap;
+      const nextVal = cap === null ? null : cap;
+      this.shardCapInput = nextVal;
       this.shardCapError = '';
-      if (Number(cap) === Number(this.savedShardCap)) return Promise.resolve();
-      return this.saveShardCap(cap);
+      const curSaved = this.savedShardCap === null ? null : Number(this.savedShardCap);
+      if (nextVal === curSaved) return Promise.resolve();
+      return this.saveShardCap(nextVal);
     },
 
     async saveShardCap(overrideVal = undefined) {
@@ -86,13 +129,14 @@ ${getSettingsCookiePoolHelperMembersJs()},
         if (!res.ok) throw new Error(res.error || 'Failed to save shard cap');
         this._cookiePoolReqSeq += 1;
         invalidateBoot('workspace_settings');
-        const savedVal = parseStrictSettingInt(res.data?.settings?.auth_max_concurrent_shards_per_cookie, 1, 6, 'Max Concurrent Shards / Cookie');
+        const hasRespVal = Boolean(res.data?.settings && Object.prototype.hasOwnProperty.call(res.data.settings, 'auth_max_concurrent_shards_per_cookie'));
+        const savedVal = this._parseShardCapInput(hasRespVal ? res.data.settings.auth_max_concurrent_shards_per_cookie : parsed.value);
         const nextCap = savedVal.ok ? savedVal.value : parsed.value;
         this.savedShardCap = nextCap;
         this.shardCapInput = nextCap;
         this._applyZoneAGuard(res.data?.zone_a_guard);
         this._applyPoolSummary(res.data?.cookie_status);
-        this.notify('Max concurrent shards per cookie saved', 'success');
+        this.notify(nextCap === null ? 'Auto Adaptive shard concurrency enabled' : ('Manual shard override (' + nextCap + '/cookie) saved'), 'success');
       } catch (err) {
         this.shardCapError = err.message || 'Could not save shard cap';
         this.notify(this.shardCapError, 'error');
@@ -115,54 +159,7 @@ ${getSettingsCookiePoolHelperMembersJs()},
         : Math.max(0, Number(this.poolSummary?.healthy_count || 0));
       if (k === 0) return 0;
       const cap = this._effectiveShardCapForPreview();
-      return Math.min(20, k * cap);
-    },
-
-    cookiePoolShardPreview() {
-      const active = this.cookiePoolActiveEligible();
-      const k = active.length;
-      const cap = this._effectiveShardCapForPreview();
-      const perCookieAssigned = {};
-      const out = [];
-      for (let i = 0; i < 20; i++) {
-        if (k === 0) {
-          out.push({ shard: i, active: false, capped: false, shortLabel: 'Guest', title: 'Shard ' + i + ': Guest Zero-Cookie Mode' });
-          continue;
-        }
-        const ck = active[i % k];
-        const prev = perCookieAssigned[ck.id] || 0;
-        perCookieAssigned[ck.id] = prev + 1;
-        const isCapped = prev >= cap;
-        const lbl = String(ck.label || ('#' + ck.id)).trim();
-        out.push({
-          shard: i,
-          active: true,
-          capped: isCapped,
-          shortLabel: lbl.slice(0, 8),
-          title: 'Shard ' + i + ' -> ' + lbl + ' (#' + ck.id + ')' + (isCapped ? ' [over per-cookie cap]' : '')
-        });
-      }
-      return out;
-    },
-
-    poolShardSplitSummary() {
-      const active = this.cookiePoolActiveEligible();
-      const k = (Array.isArray(this.cookiePool) && this.cookiePool.length > 0)
-        ? active.length
-        : Math.max(0, Number(this.poolSummary?.healthy_count || 0));
-      const cooling = Math.max(0, Number(this.poolSummary?.cooling_count || 0));
-      if (k === 0) {
-        return cooling > 0
-          ? ('0 healthy cookies (' + cooling + ' cooling) — all 20 shards run in Guest Zero-Cookie mode until cooldown clears.')
-          : '0 healthy cookies — all 20 shards run in Guest Zero-Cookie mode.';
-      }
-      const cap = this._effectiveShardCapForPreview();
-      const basePer = Math.floor(20 / k);
-      const maxPer = Math.ceil(20 / k);
-      const splitTxt = basePer === maxPer ? (basePer + ' shards/cookie') : (basePer + '–' + maxPer + ' shards/cookie');
-      const capTxt = 'cap ' + Math.min(20, k * cap) + '/20 concurrent (' + cap + '/cookie)';
-      const coolSuffix = cooling > 0 ? (' · ' + cooling + ' cooling excluded') : '';
-      return '20 shards split across ' + k + ' healthy cookie' + (k === 1 ? '' : 's') + ' (' + splitTxt + ' · ' + capTxt + coolSuffix + ').';
+      return Math.max(1, Math.min(MANUAL_SHARDS_PER_COOKIE_MAX, k * cap));
     },
 
     async loadCookiePool() {
@@ -178,7 +175,8 @@ ${getSettingsCookiePoolHelperMembersJs()},
         this.cookiePool = Array.isArray(res.data?.cookies) ? res.data.cookies : [];
         this._applyPoolSummary(res.data);
         this._applyCookiePayload(res.data, 'load');
-        const capFromPool = parseStrictSettingInt(res.data?.auth_max_concurrent_shards_per_cookie, 1, 6, 'Max Concurrent Shards / Cookie');
+        const hasCapKey = Boolean(res.data && Object.prototype.hasOwnProperty.call(res.data, 'auth_max_concurrent_shards_per_cookie'));
+        const capFromPool = hasCapKey ? this._parseShardCapInput(res.data.auth_max_concurrent_shards_per_cookie) : { ok: false };
         if (capFromPool.ok) {
           const wasDirty = this.isShardCapDirty;
           this.savedShardCap = capFromPool.value;
