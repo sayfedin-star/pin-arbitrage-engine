@@ -176,7 +176,7 @@ export async function getNewbornCookieStatus(
       const targetWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0
         ? Number(workspaceId)
         : DEFAULT_WORKSPACE_ID;
-      effectivePoolSummary = await getWorkspaceCookieStatus(sql, targetWid);
+      effectivePoolSummary = await getWorkspaceCookieStatus(sql, targetWid, { includeCookieEnc: false });
     }
     const metaPool = effectivePoolSummary || wsSettings || {};
     const metaHealth = String(metaPool.cookie_health || '').trim().toLowerCase();
