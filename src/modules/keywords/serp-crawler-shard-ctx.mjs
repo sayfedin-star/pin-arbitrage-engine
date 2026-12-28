@@ -1,15 +1,18 @@
 /**
  * src/modules/keywords/serp-crawler-shard-ctx.mjs
  *
- * Hoisted Per-Workspace Multi-Cookie Shard Context & Lock-Free Zone-A Failover Helper (`<= 240 NL`, 0 SCCs).
- * Loads all enabled `workspace_cookie_pool` cookies once per workspace per shard, assigns primary slot
- * `pool[shardIndex % pool.length]` with hash-sorted anti-stampede backups, and flushes batched
- * per-cookie telemetry (`WHERE id = $cookieId`) once in shard `finally`.
+ * Hoisted Per-Workspace Multi-Cookie Shard Context & Unified `createCookiePoolSession` Zone-A Failover Helper (`<= 280 NL`, 0 SCCs).
+ * - Replaces hardcoded `15_000 ms` TTL with `DEFAULT_GUARD_TTL_MS` (`2_500 ms`).
+ * - Collapses standalone & pool branches into the single unified `createCookiePoolSession` runtime.
+ * - Caches standalone runtimes in a `WeakMap` keyed by `sql` (with nested `(wid, cookieId)` map)
+ *   so sequential `executeDualSerpPasses(sql, ...)` calls share 412 streak & cooldown state cleanly
+ *   through the unified runtime without module-global 412 maps.
  */
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { isCircuitBreakerOpenError } from '../../http/circuit-breaker-guard.mjs';
 import { isAbortError } from '../../lib/validators.mjs';
+import { DEFAULT_GUARD_TTL_MS } from '../../lib/cookie-runtime-policy.mjs';
 import {
   WORKSPACE_OPERATIONAL_DEFAULTS,
   getWorkspaceSettingsBundle,
@@ -17,15 +20,9 @@ import {
 } from '../workspaces/context.mjs';
 import { loadWorkspaceCookiePool } from '../workspaces/cookie-pool.mjs';
 import { resolvePoolCookieId } from '../workspaces/auth-session-sql.mjs';
-import {
-  runWorkspaceAuthSession,
-  createWorkspacePinterestAuthHooks,
-  createShardCookiePoolSession,
-  recordWorkspaceAuthCooldown
-} from '../workspaces/auth-session-guard.mjs';
-import { readStandaloneSerp412Count, writeStandaloneSerp412Count } from './serp-crawler-fetch.mjs';
+import { createCookiePoolSession } from '../workspaces/cookie-pool-session.mjs';
 
-const AUTH_GUARD_TTL_MS = 15_000;
+const standaloneRuntimesBySql = new WeakMap();
 
 function isHoistedAuthHooks(hooks) {
   return Boolean(
@@ -60,6 +57,67 @@ function resolveShardIndex(explicitIndex) {
   return 0;
 }
 
+function isRateLimitedAuthError(err, errStatus) {
+  if (errStatus === 429) return true;
+  if (errStatus === 403) {
+    return Boolean(
+      err?.rateLimited === true ||
+      (err?.retryAfter !== undefined && err?.retryAfter !== null && String(err.retryAfter).trim() !== '')
+    );
+  }
+  return false;
+}
+
+function getOrCreateStandaloneSerpSession(sql, {
+  workspaceId = null,
+  cookieId = null,
+  cookieSource = '',
+  rawCookie = '',
+  shardIndex = null,
+  fleetPacing = null,
+  guardTtlMs = DEFAULT_GUARD_TTL_MS
+} = {}) {
+  const wid = parsePositiveWorkspaceId(workspaceId) || 0;
+  const cid = resolvePoolCookieId(cookieId, cookieSource);
+  const canCacheBySql = typeof sql === 'function' || (sql !== null && typeof sql === 'object');
+  const cacheKey = `${wid}:${cid ?? (String(cookieSource || '').trim() || 'raw')}`;
+
+  if (canCacheBySql) {
+    let byCookie = standaloneRuntimesBySql.get(sql);
+    if (!byCookie) {
+      byCookie = new Map();
+      standaloneRuntimesBySql.set(sql, byCookie);
+    }
+    const existing = byCookie.get(cacheKey);
+    const activeCookie = existing?.getActiveCookie?.();
+    const cookieChanged = Boolean(rawCookie && activeCookie && activeCookie !== rawCookie);
+    if (existing && existing.size > 0 && !cookieChanged) {
+      return existing;
+    }
+    const created = createCookiePoolSession(typeof sql === 'function' ? sql : null, wid || null, {
+      rawCookie,
+      cookieId: cid,
+      cookieSource,
+      shardIndex: resolveShardIndex(shardIndex),
+      guardTtlMs,
+      checkSharedGuard: Boolean(typeof sql === 'function' && wid && cid),
+      ...(fleetPacing ? { fleetPacing } : {})
+    });
+    byCookie.set(cacheKey, created);
+    return created;
+  }
+
+  return createCookiePoolSession(null, wid || null, {
+    rawCookie,
+    cookieId: cid,
+    cookieSource,
+    shardIndex: resolveShardIndex(shardIndex),
+    guardTtlMs,
+    checkSharedGuard: false,
+    ...(fleetPacing ? { fleetPacing } : {})
+  });
+}
+
 /**
  * Resolves effective capsule mode honoring explicit per-run override, else internalized SSOT default.
  */
@@ -76,13 +134,13 @@ export function resolveEffectiveCapsuleMode(explicitMode) {
  */
 export function createShardWorkspaceContextCache(sql, {
   env = null,
-  guardTtlMs = AUTH_GUARD_TTL_MS,
+  guardTtlMs = DEFAULT_GUARD_TTL_MS,
   shardIndex = null,
   fleetPacing = null
 } = {}) {
   const entries = new Map();
   const inflight = new Map();
-  const safeTtlMs = Math.max(1000, Number(guardTtlMs) || AUTH_GUARD_TTL_MS);
+  const safeTtlMs = Math.max(500, Number(guardTtlMs) || DEFAULT_GUARD_TTL_MS);
   const effectiveShardIndex = resolveShardIndex(shardIndex);
 
   async function getOrLoad(workspaceId) {
@@ -98,9 +156,7 @@ export function createShardWorkspaceContextCache(sql, {
         getWorkspaceSettingsBundle(sql, wid, { includeCookieEnc: false, env }),
         loadWorkspaceCookiePool(sql, wid, { env, enabledOnly: true })
       ]);
-      const poolSession = createShardCookiePoolSession({
-        sql,
-        workspaceId: wid,
+      const poolSession = createCookiePoolSession(sql, wid, {
         cookies: pool.cookies,
         shardIndex: effectiveShardIndex,
         guardTtlMs: safeTtlMs,
@@ -150,7 +206,7 @@ export function createShardWorkspaceContextCache(sql, {
         wsSettings: bundle?.wsSettings || null,
         resolvedCookie,
         poolSession,
-        authHooks: firstUsable?.authHooks || poolSession.getPrimaryAuthHooks(),
+        authHooks: firstUsable?.authHooks || poolSession.createAuthHooks?.() || poolSession.getPrimaryAuthHooks(),
         cookieSource: resolvedCookie.source || ''
       };
       entries.set(wid, entry);
@@ -192,8 +248,9 @@ export function createShardWorkspaceContextCache(sql, {
 }
 
 /**
- * Executes a Zone-A SERP auth burst with deterministic multi-cookie pool failover
- * (hoisted shard `poolSession`, standalone pool failover, or caller-injected `hoistedAuthHooks`).
+ * Executes a Zone-A SERP auth burst through the unified `createCookiePoolSession` runtime
+ * (hoisted shard `poolSession`, caller-injected `hoistedAuthHooks`, DB-backed pool session,
+ * or WeakMap-cached standalone single-cookie session).
  */
 export async function executeZoneASerpAuthBurst(sql, {
   workspaceId,
@@ -228,12 +285,12 @@ export async function executeZoneASerpAuthBurst(sql, {
         if (authErr?.code === 'AUTH_COOKIE_UNAVAILABLE') return { failover: true, status: authErr.status || 429 };
         if (isCircuitBreakerOpenError(authErr)) return { failover: true, circuitBreakerOpen: true };
         const errStatus = Number(authErr?.httpStatus ?? authErr?.status ?? 0);
-        if ((errStatus === 429 || errStatus === 403) && !authErr?._authCooldownRecorded) {
+        if (isRateLimitedAuthError(authErr, errStatus) && !authErr?._authCooldownRecorded) {
           if (authErr && typeof authErr === 'object') authErr._authCooldownRecorded = true;
           const cd = await sel.authHooks.onAuthCooldown({
             status: errStatus,
-            retryAfterSec: authErr.retryAfterSec || 90,
-            retryAfter: authErr.retryAfter,
+            retryAfterSec: authErr.retryAfterSec ?? undefined,
+            retryAfter: authErr.retryAfter ?? null,
             reason: 'serp_auth_rate_limit'
           });
           if (cd?.triggered) return { failover: true };
@@ -280,12 +337,12 @@ export async function executeZoneASerpAuthBurst(sql, {
         return { authLeaseReason };
       }
       const errStatus = Number(authErr?.httpStatus ?? authErr?.status ?? 0);
-      if ((errStatus === 429 || errStatus === 403) && !authErr?._authCooldownRecorded) {
+      if (isRateLimitedAuthError(authErr, errStatus) && !authErr?._authCooldownRecorded) {
         if (authErr && typeof authErr === 'object') authErr._authCooldownRecorded = true;
         await hoistedAuthHooks.onAuthCooldown({
           status: errStatus,
-          retryAfterSec: authErr.retryAfterSec || 90,
-          retryAfter: authErr.retryAfter,
+          retryAfterSec: authErr.retryAfterSec ?? undefined,
+          retryAfter: authErr.retryAfter ?? null,
           reason: 'serp_auth_rate_limit'
         });
       }
@@ -299,12 +356,10 @@ export async function executeZoneASerpAuthBurst(sql, {
     if (isPoolBacked) {
       const pool = await loadWorkspaceCookiePool(sql, workspaceId, { env, enabledOnly: true });
       if (pool.cookies.length > 0) {
-        const localSession = createShardCookiePoolSession({
-          sql,
-          workspaceId,
+        const localSession = createCookiePoolSession(sql, workspaceId, {
           cookies: pool.cookies,
           shardIndex: resolveShardIndex(shardIndex),
-          guardTtlMs: AUTH_GUARD_TTL_MS,
+          guardTtlMs: DEFAULT_GUARD_TTL_MS,
           ...(fleetPacing ? { fleetPacing } : {})
         });
         try {
@@ -314,71 +369,20 @@ export async function executeZoneASerpAuthBurst(sql, {
         }
       }
     }
-    const standaloneKey = resolvePoolCookieId(cookieId, cookieSource) ?? (workspaceId ? `ws:${workspaceId}` : null);
-    const standaloneState = { consecutive412Count: readStandaloneSerp412Count(standaloneKey) };
-    let sessionOut;
-    try {
-      sessionOut = await runWorkspaceAuthSession(
-        sql,
-        workspaceId,
-        async ({ authHooks, markExpired, cookieId: cid, cookieSource: csrc }) => {
-          try {
-            return await runBurstFn({
-              rawCookie,
-              cookieId: cid ?? cookieId,
-              cookieSource: csrc || cookieSource,
-              authHooks,
-              markExpired
-            });
-          } catch (burstErr) {
-            if (isFatalPgSqlError(burstErr) || isAbortError(burstErr, signal)) throw burstErr;
-            if (isCircuitBreakerOpenError(burstErr)) return { circuitBreakerOpen: true };
-            throw burstErr;
-          }
-        },
-        { cookieId, cookieSource, authState: standaloneState }
-      );
-    } finally {
-      writeStandaloneSerp412Count(standaloneKey, standaloneState.degraded ? 0 : standaloneState.consecutive412Count);
-    }
-    if (sessionOut?.circuitBreakerOpen) authLeaseReason = 'circuit_breaker_open';
-    else if (sessionOut && sessionOut.blocked) authLeaseReason = sessionOut.reason || 'auth_blocked';
-    return { authLeaseReason };
   }
 
-  const standaloneKey = resolvePoolCookieId(cookieId, cookieSource) ?? (workspaceId ? `ws:${workspaceId}` : null);
-  const standaloneState = { consecutive412Count: readStandaloneSerp412Count(standaloneKey) };
-  const authHooks = createWorkspacePinterestAuthHooks({ sql, workspaceId, cookieId, cookieSource, authState: standaloneState });
+  const standaloneSession = getOrCreateStandaloneSerpSession(sql, {
+    workspaceId,
+    cookieId,
+    cookieSource,
+    rawCookie,
+    shardIndex,
+    fleetPacing,
+    guardTtlMs: DEFAULT_GUARD_TTL_MS
+  });
   try {
-    const burstOut = await runBurstFn({
-      rawCookie,
-      cookieId,
-      cookieSource,
-      authHooks,
-      markExpired: (reason) => authHooks.onAuthExpired?.({ status: 401, reason })
-    });
-    if (burstOut?.circuitBreakerOpen) authLeaseReason = 'circuit_breaker_open';
-    else if (burstOut?.localAuthBlocked) authLeaseReason = burstOut.status === 429 ? 'cooldown_active' : 'cookie_unhealthy';
-  } catch (authErr) {
-    if (isFatalPgSqlError(authErr) || isAbortError(authErr, signal)) throw authErr;
-    if (isCircuitBreakerOpenError(authErr)) {
-      authLeaseReason = 'circuit_breaker_open';
-    } else {
-      const errStatus = Number(authErr?.httpStatus ?? authErr?.status ?? 0);
-      if ((errStatus === 429 && authErr?.retryAfter) || errStatus === 403) {
-        await recordWorkspaceAuthCooldown(sql, workspaceId, {
-          cookieId,
-          cookieSource,
-          status: errStatus,
-          retryAfterSec: authErr.retryAfterSec || 90,
-          reason: 'serp_auth_rate_limit'
-        });
-      }
-      console.warn(`[crawlKeywordSERP] Auth pass warning for keyword ${keywordId} (degrading to Guest pass):`, authErr?.message || authErr);
-    }
+    return await execViaPoolSession(standaloneSession);
   } finally {
-    writeStandaloneSerp412Count(standaloneKey, standaloneState.degraded ? 0 : standaloneState.consecutive412Count);
-    await authHooks.flushTelemetry();
+    await standaloneSession.flushTelemetry();
   }
-  return { authLeaseReason };
 }

@@ -9,9 +9,10 @@
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { clampSerpTopN } from '../../src/lib/validators.mjs';
 import {
-  applyCookieAwareShardCap,
-  getWorkspaceCookiePoolSummary
-} from '../../src/modules/workspaces/cookie-pool.mjs';
+  normalizeManualShardsPerCookie,
+  resolveEffectiveZoneAShardCap
+} from '../../src/lib/cookie-runtime-policy.mjs';
+import { getWorkspaceCookiePoolSummary } from '../../src/modules/workspaces/cookie-pool.mjs';
 import {
   activeSerpCampaignFilterSql,
   activeVelocityCampaignFilterSql,
@@ -30,8 +31,9 @@ import { countDueVelocityPins } from './keyword-fleet-resume.mjs';
 export { resolveStage0ExpansionConfig };
 
 /**
- * Applies Zone-A cookie-aware shard cap (`min(plannedShards, K * M)` with `M` clamped to `[1..6]`,
- * preserving `plannedShards` on Pure Guest `K=0`) for Daily Pulse Phase 1A SERP dispatch.
+ * Applies Zone-A cookie-aware shard cap (`min(plannedShards, sum_ws(wsEffectiveCap))` using
+ * nullable Auto Adaptive / `[1..20]` manual override and honoring Pure Guest `K=0` / `guest_only_discovery`)
+ * for Daily Pulse Phase 1A SERP dispatch so a 1-cookie workspace never crushes sibling workspaces.
  */
 export async function resolvePhase1ACookieAwareCap(sql, { plannedShards = 0, workspaceId = null, serpKeywordIds = [] } = {}) {
   const base = Math.max(0, Math.floor(Number(plannedShards) || 0));
@@ -41,37 +43,70 @@ export async function resolvePhase1ACookieAwareCap(sql, { plannedShards = 0, wor
   const wid = toPositiveIntOrNull(workspaceId);
   try {
     if (wid !== null) {
-      const summary = await getWorkspaceCookiePoolSummary(sql, wid);
-      return applyCookieAwareShardCap({
+      const summary = await getWorkspaceCookiePoolSummary(sql, wid, { queueDepth: cleanKwIds.length });
+      const healthyCookies = Array.isArray(summary?.cookies)
+        ? summary.cookies.filter((c) => c?.is_enabled !== false && c?.cookie_health !== 'expired' && c?.cookie_health !== 'decrypt_failed' && !c?.is_cooling_down)
+        : [];
+      const minRpsVals = healthyCookies.map((c) => Number(c?.aimd_target_rps)).filter((n) => Number.isFinite(n) && n > 0);
+      return resolveEffectiveZoneAShardCap({
         plannedShards: base,
-        healthyPoolCount: summary?.healthy_count,
-        authMaxConcurrentShardsPerCookie: summary?.auth_max_concurrent_shards_per_cookie,
-        guestOnly: false
+        guestOnly: Boolean(summary?.guest_only_discovery === true),
+        healthyCookieCount: Number(summary?.healthy_count || 0),
+        manualShardsPerCookie: normalizeManualShardsPerCookie(summary?.auth_max_concurrent_shards_per_cookie, null),
+        queueDepth: cleanKwIds.length,
+        minTargetRps: minRpsVals.length > 0 ? Math.min(...minRpsVals) : 2.0,
+        repoCap: base
       });
     }
     const rows = await sql`
+      WITH active_ws AS (
+        SELECT workspace_id, COUNT(DISTINCT keyword_id)::int AS queue_depth
+        FROM (
+          SELECT wk.workspace_id, wk.keyword_id
+          FROM workspace_keywords wk
+          WHERE wk.keyword_id = ANY(${cleanKwIds}::int[]) AND wk.is_active = TRUE
+          UNION
+          SELECT kfi.workspace_id, kfi.keyword_id
+          FROM keyword_folder_items kfi
+          WHERE kfi.keyword_id = ANY(${cleanKwIds}::int[]) AND kfi.is_active = TRUE
+        ) scoped_kw
+        GROUP BY workspace_id
+      )
       SELECT
-        wcp.workspace_id::int AS workspace_id,
-        COUNT(*) FILTER (WHERE wcp.is_enabled = TRUE AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') NOT IN ('expired', 'decrypt_failed') AND (wcp.auth_cooldown_until IS NULL OR wcp.auth_cooldown_until <= NOW()))::int AS healthy_count,
-        COALESCE(ws.auth_max_concurrent_shards_per_cookie, 4)::int AS auth_max_concurrent_shards_per_cookie
-      FROM workspace_cookie_pool wcp
-      LEFT JOIN workspace_settings ws ON ws.workspace_id = wcp.workspace_id
-      WHERE wcp.is_enabled = TRUE
-        AND (
-          EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = wcp.workspace_id AND wk.keyword_id = ANY(${cleanKwIds}::int[]))
-          OR EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = wcp.workspace_id AND kfi.keyword_id = ANY(${cleanKwIds}::int[]) AND kfi.is_active = TRUE)
-        )
-      GROUP BY wcp.workspace_id, ws.auth_max_concurrent_shards_per_cookie;`;
-    let capped = base;
-    for (const row of (Array.isArray(rows) ? rows : [])) {
-      const k = Number(row?.healthy_count || 0);
-      if (!Number.isFinite(k) || k <= 0) continue;
-      capped = Math.min(capped, applyCookieAwareShardCap({
-        plannedShards: base, healthyPoolCount: k,
-        authMaxConcurrentShardsPerCookie: row?.auth_max_concurrent_shards_per_cookie, guestOnly: false
-      }));
+        aw.workspace_id::int AS workspace_id,
+        aw.queue_depth::int AS queue_depth,
+        COALESCE(ws.guest_only_discovery, FALSE) AS guest_only_discovery,
+        ws.auth_max_concurrent_shards_per_cookie::int AS auth_max_concurrent_shards_per_cookie,
+        COUNT(wcp.id) FILTER (
+          WHERE wcp.is_enabled = TRUE
+            AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') NOT IN ('expired', 'decrypt_failed')
+            AND (wcp.auth_cooldown_until IS NULL OR wcp.auth_cooldown_until <= NOW())
+        )::int AS healthy_count,
+        COALESCE(MIN(wcp.aimd_target_rps) FILTER (
+          WHERE wcp.is_enabled = TRUE
+            AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') NOT IN ('expired', 'decrypt_failed')
+            AND (wcp.auth_cooldown_until IS NULL OR wcp.auth_cooldown_until <= NOW())
+        ), 2.0)::real AS min_target_rps
+      FROM active_ws aw
+      LEFT JOIN workspace_settings ws ON ws.workspace_id = aw.workspace_id
+      LEFT JOIN workspace_cookie_pool wcp ON wcp.workspace_id = aw.workspace_id
+      GROUP BY aw.workspace_id, aw.queue_depth, ws.guest_only_discovery, ws.auth_max_concurrent_shards_per_cookie;`;
+    const wsRows = Array.isArray(rows) ? rows : [];
+    if (wsRows.length === 0) return base;
+    let sumCap = 0;
+    for (const row of wsRows) {
+      const rawRps = Number(row?.min_target_rps);
+      sumCap += resolveEffectiveZoneAShardCap({
+        plannedShards: base,
+        guestOnly: Boolean(row?.guest_only_discovery === true),
+        healthyCookieCount: Number(row?.healthy_count || 0),
+        manualShardsPerCookie: normalizeManualShardsPerCookie(row?.auth_max_concurrent_shards_per_cookie, null),
+        queueDepth: Number(row?.queue_depth || 0),
+        minTargetRps: Number.isFinite(rawRps) && rawRps > 0 ? rawRps : 2.0,
+        repoCap: base
+      });
     }
-    return capped;
+    return Math.max(1, Math.min(base, sumCap));
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     return base;

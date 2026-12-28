@@ -8,6 +8,10 @@
 import crypto from 'node:crypto';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { isAbortError } from '../../src/lib/validators.mjs';
+import {
+  normalizeManualShardsPerCookie,
+  resolveEffectiveZoneAShardCap
+} from '../../src/lib/cookie-runtime-policy.mjs';
 import { activeVelocityCampaignFilterSql, shardModSql, trackedCreatorPinWatchlistGuardSql } from '../../src/lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import {
@@ -179,6 +183,78 @@ export async function fetchFullSweepWatchlistBoardPinsForWorker(targetSql, opts 
 }
 
 /**
+ * Loads active Phase 1A workspace pool/policy summaries (`auth_max_concurrent_shards_per_cookie`
+ * nullable Auto Adaptive, live `aimd_target_rps`, `healthyCookieCount`, `queueDepth`, and
+ * `activeWorkersOnWorkspace`) for multi-worker work-stealing sweeps.
+ */
+export async function loadPhase1AWorkStealingWorkspaces(targetSql, {
+  workspaceId = null,
+  totalWorkers = 1,
+  staleBeforeIso = null
+} = {}) {
+  if (typeof targetSql !== 'function') return [];
+  const cleanWid = toPositiveIntOrNull(workspaceId);
+  const safeTotal = Math.max(1, Math.trunc(Number(totalWorkers) || 1));
+  const cleanStale = typeof staleBeforeIso === 'string' && staleBeforeIso.trim() ? staleBeforeIso.trim() : null;
+  const staleFilterSql = cleanStale
+    ? targetSql`AND (wk.last_crawled_at IS NULL OR wk.last_crawled_at < ${cleanStale}::timestamptz OR COALESCE(wk.last_crawl_status, 'pending') <> 'ok')`
+    : targetSql``;
+  const rows = await targetSql`
+    SELECT
+      wk.workspace_id::int AS workspace_id,
+      COUNT(DISTINCT wk.keyword_id)::int AS queue_depth,
+      COALESCE(ws.guest_only_discovery, FALSE) AS guest_only_discovery,
+      ws.auth_max_concurrent_shards_per_cookie::int AS auth_max_concurrent_shards_per_cookie,
+      COUNT(DISTINCT wcp.id) FILTER (
+        WHERE wcp.is_enabled = TRUE
+          AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') NOT IN ('expired', 'decrypt_failed')
+          AND (wcp.auth_cooldown_until IS NULL OR wcp.auth_cooldown_until <= NOW())
+      )::int AS healthy_count,
+      COALESCE(MIN(wcp.aimd_target_rps) FILTER (
+        WHERE wcp.is_enabled = TRUE
+          AND COALESCE(NULLIF(LOWER(wcp.cookie_health), ''), 'untested') NOT IN ('expired', 'decrypt_failed')
+          AND (wcp.auth_cooldown_until IS NULL OR wcp.auth_cooldown_until <= NOW())
+      ), 2.0)::real AS min_target_rps
+    FROM workspace_keywords wk
+    LEFT JOIN workspace_settings ws ON ws.workspace_id = wk.workspace_id
+    LEFT JOIN workspace_cookie_pool wcp ON wcp.workspace_id = wk.workspace_id
+    WHERE wk.is_active = TRUE
+      AND (${cleanWid}::int IS NULL OR wk.workspace_id = ${cleanWid})
+      ${staleFilterSql}
+    GROUP BY wk.workspace_id, ws.guest_only_discovery, ws.auth_max_concurrent_shards_per_cookie
+    ORDER BY wk.workspace_id ASC;`;
+  return (Array.isArray(rows) ? rows : [])
+    .map((r) => {
+      const wid = toPositiveIntOrNull(r?.workspace_id);
+      if (wid === null) return null;
+      const healthyCookieCount = Math.max(0, Math.floor(Number(r?.healthy_count || 0)));
+      const queueDepth = Math.max(0, Math.floor(Number(r?.queue_depth || 0)));
+      const rawRps = Number(r?.min_target_rps);
+      const minTargetRps = Number.isFinite(rawRps) && rawRps > 0 ? rawRps : 2.0;
+      const manualShardsPerCookie = normalizeManualShardsPerCookie(r?.auth_max_concurrent_shards_per_cookie, null);
+      const guestOnly = Boolean(r?.guest_only_discovery === true);
+      const activeWorkersOnWorkspace = resolveEffectiveZoneAShardCap({
+        plannedShards: safeTotal,
+        guestOnly,
+        healthyCookieCount,
+        manualShardsPerCookie,
+        queueDepth,
+        minTargetRps
+      });
+      return {
+        workspaceId: wid,
+        healthyCookieCount,
+        manualShardsPerCookie,
+        queueDepth,
+        minTargetRps,
+        guestOnly,
+        activeWorkersOnWorkspace
+      };
+    })
+    .filter(Boolean);
+}
+
+/**
  * Shared Phase 1A SERP harvest semaphore runner with fatal-SQL propagation
  * and guaranteed `workspace_keywords` lease release across Modes A, B, and C.
  */
@@ -186,17 +262,20 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
   concurrency = 2, cookie = null, explicitMaxSerpPins = null,
   explicitFolderId = null, explicitWorkspaceId = null, intakeBatchId = null,
   redactCtx = {}, signal = null, logStartPerKeyword = false,
-  workerIndex = null, workerTotal = null,
+  workerIndex = null, workerTotal = null, activeWorkersOnWorkspace = null,
+  leaseToken = null, preClaimedLeaseToken = null, managedBatchLease = false,
   shardContextCache: injectedShardContextCache = null,
   sleepFn = sleepAbortable, allowPhaseStaggerInTest = false
 } = {}) {
   if (signal?.aborted) return { serpSuccessCount: 0, serpErrorCount: 0, allFailed: false };
   const resolvedWorkerTotal = Math.max(1, Math.trunc(Number(workerTotal ?? (typeof process !== 'undefined' ? process.env?.WORKER_TOTAL : null)) || 1));
+  const effectiveActiveWorkers = Math.max(1, Math.trunc(Number(activeWorkersOnWorkspace ?? resolvedWorkerTotal) || 1));
   const resolvedWorkerIndex = workerIndex !== null && workerIndex !== undefined ? Math.max(0, Math.trunc(Number(workerIndex) || 0)) : null;
+  const sharedPreClaimedToken = preClaimedLeaseToken || leaseToken || null;
   const shardContextCache = injectedShardContextCache || createPhase1AShardContextCache(sql, {
     ...(resolvedWorkerIndex !== null ? { shardIndex: resolvedWorkerIndex } : {}),
-    workerTotal: resolvedWorkerTotal,
-    fleetPacing: { enabled: true, activeShards: resolvedWorkerTotal, safeRpsPerCookie: 2.0 }
+    workerTotal: effectiveActiveWorkers,
+    activeWorkersOnWorkspace: effectiveActiveWorkers
   });
   const effectiveBatchId = intakeBatchId ?? (typeof process !== 'undefined' ? process.env?.INTAKE_BATCH_ID : null) ?? null;
   const [capsuleModeByKwId, preloadedShardData] = await Promise.all([
@@ -225,14 +304,15 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
     if (!signal?.aborted) {
       await runSettledFatalSafe(keywordIds.map((kid) => sem.run(async () => {
         if (signal?.aborted) return;
-        const effectiveToken = crypto.randomUUID();
+        const effectiveToken = sharedPreClaimedToken || crypto.randomUUID();
         let taskFatalErr = null, leaseConfirmedClear = false;
         const kwCapsuleMode = capsuleModeByKwId.get(Number(kid)) || null;
         const crawlFn = kwCapsuleMode ? (tSql, kwId, opts) => crawlKeywordSERP(tSql, kwId, { ...opts, capsule_mode: kwCapsuleMode }) : undefined;
         try {
           if (logStartPerKeyword) console.log(`  [*] [Phase 1A] Harvesting SERP for Keyword ID ${kid}...`);
           const { crawlRes: res, workspaceResults = [], dynamicMaxTopN } = await runPhase1ASerpHarvestForKeyword(sql, kid, {
-            cookie, explicitMaxSerpPins, leaseToken: effectiveToken, ...(crawlFn ? { crawlFn } : {}),
+            cookie, explicitMaxSerpPins, leaseToken: effectiveToken, preClaimedLeaseToken: sharedPreClaimedToken,
+            ...(crawlFn ? { crawlFn } : {}),
             explicitFolderId, explicitWorkspaceId, shardContextCache, preloadedShardData, resolveWorkspaceCookie: true,
             ...(signal ? { signal } : {})
           });
@@ -256,7 +336,7 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
             if (isFatalPgSqlError(err)) taskFatalErr = err;
           }
         } finally {
-          if (!leaseConfirmedClear) {
+          if (!leaseConfirmedClear && !managedBatchLease) {
             try {
               await releaseKeywordCrawlLease(sql, kid, effectiveToken, explicitWorkspaceId);
             } catch (leaseErr) {
@@ -273,7 +353,7 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
       })));
     }
   } finally {
-    if (typeof shardContextCache?.flushAll === 'function') await shardContextCache.flushAll();
+    if (!injectedShardContextCache && typeof shardContextCache?.flushAll === 'function') await shardContextCache.flushAll();
   }
 
   if (fatalSerpDbErr) {

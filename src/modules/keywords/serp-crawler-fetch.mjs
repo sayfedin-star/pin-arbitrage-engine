@@ -8,7 +8,7 @@
 
 import { getStandardPinterestHeaders, pinterestFetch, extractCanonicalNumericPinId } from '../../core/pinterest/index.mjs';
 import { AuthCookieUnavailableError, checkLocalAuthSlotBlock } from '../../core/pinterest/circuit-breaker-hosts.mjs';
-import { parseRetryAfterSeconds, isPinterestRateLimitedHeader } from '../../core/pinterest/client-transport.mjs';
+import { extractRetryAfterHeader, parseRetryAfterSeconds, isPinterestRateLimitedHeader } from '../../core/pinterest/client-transport.mjs';
 import { isCircuitBreakerOpenError } from '../../http/circuit-breaker-guard.mjs';
 import { isAbortError } from '../../lib/validators.mjs';
 import { sleepAbortable } from '../../utils.mjs';
@@ -20,26 +20,10 @@ import { cancelResponseBody, readBoundedResponseJson } from '../../lib/bounded-r
 import { resolvePoolCookieId } from '../workspaces/auth-session-sql.mjs';
 import { applyCookieFailureTransition } from '../workspaces/cookie-state-machine.mjs';
 
-const serpAuth412Counts = new Map();
 const isTestEnv = () => typeof process !== 'undefined' && (process.env?.NODE_ENV === 'test' || Boolean(process.env?.NODE_TEST_CONTEXT));
 
-export const readStandaloneSerp412Count = (key) => (key !== null && key !== undefined ? (serpAuth412Counts.get(key) || 0) : 0);
-
-export function writeStandaloneSerp412Count(key, count) {
-  if (key === null || key === undefined) return;
-  const n = Math.max(0, Math.floor(Number(count) || 0));
-  if (n > 0) serpAuth412Counts.set(key, n);
-  else serpAuth412Counts.delete(key);
-}
-
-export function resetSerpAuth412CountsForTest(cookieId = null) {
-  if (cookieId === null || cookieId === undefined) { serpAuth412Counts.clear(); return; }
-  const cid = Number(cookieId);
-  if (Number.isInteger(cid) && cid > 0) { serpAuth412Counts.delete(cid); serpAuth412Counts.delete(`ws:${cid}`); }
-}
-
 export async function fetchSerpSearchPages({
-  query, rawCookie = '', mode = null, workspaceId = null, cookieId = null, cookieSource = '',
+  query, rawCookie = '', mode = null, cookieId = null, cookieSource = '',
   initialConsecutive412 = null, targetCount = 25, maxPages = null,
   excludePromoted = true, excludeBoardsAndSuggestions = true, excludeIgnoredPins = true,
   ignoredPinSet = new Set(), skipTopEnrich = false, onHeartbeat = null, authHooks = null, signal = null
@@ -64,15 +48,13 @@ export async function fetchSerpSearchPages({
   let preparedGuides = [];
   const seenPagingIds = new Set(), seenGuestSigs = new Set(), seenPromotedKeys = new Set();
   let organicPinsCollected = 0, e1TokenCount = 0, totalSlotCursor = 0;
-  const widKey = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   const cookieKey = resolvePoolCookieId(cookieId, cookieSource);
-  const countKey = cookieKey !== null ? cookieKey : (widKey !== null ? `ws:${widKey}` : null);
   const hasAuthHooks = Boolean(useAuthZone && authHooks && typeof authHooks.getState === 'function');
   let consecutive412 = hasAuthHooks
     ? Number(authHooks.getState()?.consecutive412Count || 0)
     : (initialConsecutive412 !== null && Number.isFinite(Number(initialConsecutive412))
         ? Math.max(0, Math.floor(Number(initialConsecutive412)))
-        : readStandaloneSerp412Count(countKey));
+        : 0);
   const fetchAuthHooks = useAuthZone && authHooks
     ? Object.create(authHooks, { onAuthSuccess: { value: undefined, configurable: true } })
     : null;
@@ -110,12 +92,14 @@ export async function fetchSerpSearchPages({
 
     let res;
     try {
+      const reqStartMs = Date.now();
       res = await pinterestFetch(url, {
         zone: activeZone, cookie: useAuthZone ? cleanCookie : '', headers, timeoutMs: 8000,
         ...(useAuthZone ? { deferAuthSuccess: true } : {}),
         ...(fetchAuthHooks ? { authHooks: fetchAuthHooks } : {}),
         ...(signal ? { signal } : {})
       });
+      const reqLatencyMs = Math.max(0, Date.now() - reqStartMs);
       lastHttpStatus = res.status;
 
       if (res.status === 401 || res.status === 412) {
@@ -132,12 +116,11 @@ export async function fetchSerpSearchPages({
             }
           } else if (res.status === 401) {
             authExpired = true; authExpiredReason = 'HTTP 401 session expired';
-            writeStandaloneSerp412Count(countKey, 0);
+            consecutive412 = 0;
           } else {
             const tr = applyCookieFailureTransition({ consecutive412Count: consecutive412 }, { status: 412 });
             consecutive412 = tr.consecutive412Count;
             if (tr.handledExpiry) { authExpired = true; authExpiredReason = tr.reason; }
-            writeStandaloneSerp412Count(countKey, tr.handledExpiry ? 0 : consecutive412);
           }
           paginationAbortedByHttp = true; break;
         }
@@ -146,13 +129,24 @@ export async function fetchSerpSearchPages({
       }
 
       const isRateLimitedHdr = isPinterestRateLimitedHeader(res);
-      if (res.status === 403 || res.status === 429 || isRateLimitedHdr) {
+      const retryAfterHdr = extractRetryAfterHeader(res);
+      const isAuthRateLimited403 = res.status === 403 && (isRateLimitedHdr || Boolean(retryAfterHdr));
+      if (res.status === 429 || isRateLimitedHdr || isAuthRateLimited403) {
         await cancelResponseBody(res);
         if (useAuthZone) {
           authRateLimited = true;
           authRateLimitStatus = isRateLimitedHdr ? 429 : res.status;
-          authRetryAfterHeader = res.headers?.get?.('retry-after') || null;
-          authRetryAfterSec = parseRetryAfterSeconds(authRetryAfterHeader, 90);
+          authRetryAfterHeader = retryAfterHdr;
+          authRetryAfterSec = retryAfterHdr ? parseRetryAfterSeconds(retryAfterHdr, null) : null;
+          paginationAbortedByHttp = true; break;
+        }
+        await sleepAbortable(isTestEnv() ? 0 : (2500 + Math.floor(Math.random() * 1500)), signal);
+        res = await pinterestFetch(url, { zone: activeZone, cookie: '', headers, timeoutMs: 8000, ...(signal ? { signal } : {}) });
+        lastHttpStatus = res.status;
+      } else if (res.status === 403) {
+        await cancelResponseBody(res);
+        if (useAuthZone) {
+          // Plain non-rate-limit HTTP 403 does not mark authRateLimited or trigger cookie cooldown.
           paginationAbortedByHttp = true; break;
         }
         await sleepAbortable(isTestEnv() ? 0 : (2500 + Math.floor(Math.random() * 1500)), signal);
@@ -164,7 +158,7 @@ export async function fetchSerpSearchPages({
         if (page === 1) throw new Error(`Pinterest ${effectiveMode === 'auth' ? 'Auth' : 'Guest'} Search API returned HTTP ${res.status}`);
         paginationAbortedByHttp = true; break;
       }
-      if (useAuthZone) { lastAuthUrl = url; authSuccessPages.push({ status: res.status || 200, url }); }
+      if (useAuthZone) { lastAuthUrl = url; authSuccessPages.push({ status: res.status || 200, url, latencyMs: reqLatencyMs }); }
 
       const data = await readBoundedResponseJson(res, 4 * 1024 * 1024);
       const rr = data?.resource_response || {};
@@ -250,13 +244,12 @@ export async function fetchSerpSearchPages({
 
   if (useAuthZone && organicPinsCollected > 0 && !paginationAbortedByHttp && !authExpired && !authRateLimited && !authLocalBlocked && !circuitBreakerOpen && lastHttpStatus !== 412) {
     consecutive412 = 0;
-    if (!hasAuthHooks) writeStandaloneSerp412Count(countKey, 0);
     if (typeof authHooks?.onAuthSuccess === 'function') {
       if (typeof authHooks?.onAuthRequestSent === 'function') {
         const lastOk = authSuccessPages[authSuccessPages.length - 1];
-        await authHooks.onAuthSuccess({ status: lastOk?.status || 200, url: lastOk?.url || lastAuthUrl, skipTelemetry: true });
+        await authHooks.onAuthSuccess({ status: lastOk?.status || 200, url: lastOk?.url || lastAuthUrl, latencyMs: lastOk?.latencyMs, skipTelemetry: true });
       } else {
-        for (const pg of authSuccessPages) await authHooks.onAuthSuccess({ status: pg.status, url: pg.url, skipTelemetry: false });
+        for (const pg of authSuccessPages) await authHooks.onAuthSuccess({ status: pg.status, url: pg.url, latencyMs: pg.latencyMs, skipTelemetry: false });
       }
     }
   }
