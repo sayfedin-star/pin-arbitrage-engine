@@ -32,8 +32,8 @@ export { resolveStage0ExpansionConfig };
 
 /**
  * Applies Zone-A cookie-aware shard cap (`min(plannedShards, sum_ws(wsEffectiveCap))` using
- * nullable Auto Adaptive / `[1..20]` manual override and honoring Pure Guest `K=0` / `guest_only_discovery`)
- * for Daily Pulse Phase 1A SERP dispatch so a 1-cookie workspace never crushes sibling workspaces.
+ * nullable Auto Adaptive / `[1..20]` manual override and honoring Pure Guest `K=0`, ignoring
+ * Newborn-only `guest_only_discovery`) for Daily Pulse Phase 1A SERP dispatch.
  */
 export async function resolvePhase1ACookieAwareCap(sql, { plannedShards = 0, workspaceId = null, serpKeywordIds = [] } = {}) {
   const base = Math.max(0, Math.floor(Number(plannedShards) || 0));
@@ -44,17 +44,21 @@ export async function resolvePhase1ACookieAwareCap(sql, { plannedShards = 0, wor
   try {
     if (wid !== null) {
       const summary = await getWorkspaceCookiePoolSummary(sql, wid, { queueDepth: cleanKwIds.length });
+      const summaryMinRps = Number(summary?.min_target_rps);
       const healthyCookies = Array.isArray(summary?.cookies)
         ? summary.cookies.filter((c) => c?.is_enabled !== false && c?.cookie_health !== 'expired' && c?.cookie_health !== 'decrypt_failed' && !c?.is_cooling_down)
         : [];
       const minRpsVals = healthyCookies.map((c) => Number(c?.aimd_target_rps)).filter((n) => Number.isFinite(n) && n > 0);
+      const minTargetRps = Number.isFinite(summaryMinRps) && summaryMinRps > 0
+        ? summaryMinRps
+        : (minRpsVals.length > 0 ? Math.min(...minRpsVals) : 2.0);
       return resolveEffectiveZoneAShardCap({
         plannedShards: base,
-        guestOnly: Boolean(summary?.guest_only_discovery === true),
+        guestOnly: false,
         healthyCookieCount: Number(summary?.healthy_count || 0),
         manualShardsPerCookie: normalizeManualShardsPerCookie(summary?.auth_max_concurrent_shards_per_cookie, null),
         queueDepth: cleanKwIds.length,
-        minTargetRps: minRpsVals.length > 0 ? Math.min(...minRpsVals) : 2.0,
+        minTargetRps,
         repoCap: base
       });
     }
@@ -75,7 +79,6 @@ export async function resolvePhase1ACookieAwareCap(sql, { plannedShards = 0, wor
       SELECT
         aw.workspace_id::int AS workspace_id,
         aw.queue_depth::int AS queue_depth,
-        COALESCE(ws.guest_only_discovery, FALSE) AS guest_only_discovery,
         ws.auth_max_concurrent_shards_per_cookie::int AS auth_max_concurrent_shards_per_cookie,
         COUNT(wcp.id) FILTER (
           WHERE wcp.is_enabled = TRUE
@@ -90,7 +93,7 @@ export async function resolvePhase1ACookieAwareCap(sql, { plannedShards = 0, wor
       FROM active_ws aw
       LEFT JOIN workspace_settings ws ON ws.workspace_id = aw.workspace_id
       LEFT JOIN workspace_cookie_pool wcp ON wcp.workspace_id = aw.workspace_id
-      GROUP BY aw.workspace_id, aw.queue_depth, ws.guest_only_discovery, ws.auth_max_concurrent_shards_per_cookie;`;
+      GROUP BY aw.workspace_id, aw.queue_depth, ws.auth_max_concurrent_shards_per_cookie;`;
     const wsRows = Array.isArray(rows) ? rows : [];
     if (wsRows.length === 0) return base;
     let sumCap = 0;
@@ -98,7 +101,7 @@ export async function resolvePhase1ACookieAwareCap(sql, { plannedShards = 0, wor
       const rawRps = Number(row?.min_target_rps);
       sumCap += resolveEffectiveZoneAShardCap({
         plannedShards: base,
-        guestOnly: Boolean(row?.guest_only_discovery === true),
+        guestOnly: false,
         healthyCookieCount: Number(row?.healthy_count || 0),
         manualShardsPerCookie: normalizeManualShardsPerCookie(row?.auth_max_concurrent_shards_per_cookie, null),
         queueDepth: Number(row?.queue_depth || 0),

@@ -142,8 +142,8 @@ describe('140. Batch 3 — /settings Option C1 Per-Card UX & Client Safety Guard
     await vm.loadAll();
     requests.length = 0;
 
-    // Card 5: "" / "   " / undefined / NaN / 0 / "0" / 21 / "21" / "-1" / "2.5" must all reject with 0 PATCH requests (null is valid Auto Adaptive)
-    for (const badCap of ['', '   ', undefined, Number.NaN, 'abc', '-1', 0, '0', 21, '21', '2.5']) {
+    // Card 5: undefined / NaN / "abc" / "-1" / 0 / "0" / 21 / "21" / "2.5" must reject with 0 PATCH requests (null and cleared "" map to Auto Adaptive)
+    for (const badCap of [undefined, Number.NaN, 'abc', '-1', 0, '0', 21, '21', '2.5']) {
       vm.shardCapInput = badCap;
       assert.equal(vm.isShardCapChipActive(1), false, `Bad shardCapInput=${String(badCap)} must never highlight chip`);
       await vm.saveShardCap();

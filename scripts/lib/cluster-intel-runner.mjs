@@ -14,8 +14,6 @@ import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { WORKSPACE_OPERATIONAL_DEFAULTS } from '../../src/modules/workspaces/context.mjs';
-import { normalizeManualShardsPerCookie, resolveEffectiveZoneAShardCap } from '../../src/lib/cookie-runtime-policy.mjs';
-import { getWorkspaceCookiePoolSummary } from '../../src/modules/workspaces/cookie-pool.mjs';
 import { clampInt, parseBoolFlag, resolveOptionAShardCount, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { resolveFleetLaneBudget } from '../../src/lib/fleet-lane-budget.mjs';
 import { syncStage0OvernightHeartbeatOrCap } from '../../src/modules/overnight/overnight-collision-guard.mjs';
@@ -24,7 +22,7 @@ import { parseShardConfig, parseTargetPinIdsInput, parseOptionalWorkspaceIdEnv, 
 import { crawlSeed } from './cluster-intel-crawl.mjs';
 import { loadShardedCandidatesForSeed } from './cluster-intel-candidate-merge.mjs';
 import { finalizeCrawledSeedStaging, finalizeRelatedSeedStatuses } from './cluster-intel-staging.mjs';
-import { markSeedLinkFailed, resolveSeedsQueue, loadCachedWorkspaceSettings, parseDispatchLeaseToken, claimSeedCrawlLease, releaseSeedCrawlLeases } from './cluster-intel-seeds-queue.mjs';
+import { markSeedLinkFailed, resolveSeedsQueue, loadCachedWorkspaceSettings, parseDispatchLeaseToken, claimSeedCrawlLease, releaseSeedCrawlLeases, resolveRelatedCrawlCookieCap } from './cluster-intel-seeds-queue.mjs';
 
 const VALID_CLUSTER_JOBS = new Set(['plan-crawl', 'crawl', 'plan-enrich', 'enrich', 'finalize', 'all']);
 const RELATED_MANIFEST_CACHE_KIND = 'related_pins_manifest';
@@ -34,58 +32,38 @@ const RELATED_SHARD_PINRESOURCE_CEILING = 400;
 const RELATED_SEED_PINRESOURCE_DEFAULT = 80;
 const isTestEnv = () => process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
 
-async function resolveRelatedCrawlCookieCap(sql, { plannedMax, workspaceFilterId = null, seeds = [] }) {
-  const base = Math.max(1, Math.floor(Number(plannedMax) || 1));
-  if (base <= 1 || typeof sql !== 'function') return base;
-  const depthByWid = new Map();
-  const seedList = Array.isArray(seeds) ? seeds : [];
-  if (workspaceFilterId !== null) depthByWid.set(workspaceFilterId, seedList.length);
-  else {
-    for (const s of seedList) {
-      const sw = toPositiveIntOrNull(s?.workspace_id);
-      if (sw !== null) depthByWid.set(sw, (depthByWid.get(sw) || 0) + 1);
-      for (const l of (Array.isArray(s?.campaign_links) ? s.campaign_links : [])) {
-        const lw = toPositiveIntOrNull(l?.workspace_id);
-        if (lw !== null && lw !== sw) depthByWid.set(lw, (depthByWid.get(lw) || 0) + 1);
-      }
-    }
-  }
-  if (depthByWid.size === 0) return base;
-  let sumCap = 0;
-  for (const [wid, wsDepth] of depthByWid.entries()) {
-    try {
-      const s = await getWorkspaceCookiePoolSummary(sql, wid, { queueDepth: wsDepth });
-      const rps = (Array.isArray(s?.cookies) ? s.cookies : [])
-        .filter((c) => c?.is_enabled !== false && c?.cookie_health !== 'expired' && c?.cookie_health !== 'decrypt_failed' && !c?.is_cooling_down)
-        .map((c) => Number(c?.aimd_target_rps)).filter((n) => Number.isFinite(n) && n > 0);
-      sumCap += resolveEffectiveZoneAShardCap({
-        plannedShards: base, guestOnly: Boolean(s?.guest_only_discovery === true), healthyCookieCount: Number(s?.healthy_count || 0),
-        manualShardsPerCookie: normalizeManualShardsPerCookie(s?.auth_max_concurrent_shards_per_cookie, null),
-        queueDepth: wsDepth, minTargetRps: rps.length > 0 ? Math.min(...rps) : 2.0, repoCap: base
-      });
-    } catch (err) { if (isFatalPgSqlError(err)) throw err; sumCap += base; }
-  }
-  return Math.max(1, Math.min(base, sumCap));
-}
-
-async function saveRelatedSeedManifest(sql, { crawlMode, workspaceFilterId, folderFilterId, pinIds = [] }) {
+async function saveRelatedSeedManifest(sql, { crawlMode, workspaceFilterId, folderFilterId, pinIds = [], seeds = [] }) {
   const cleanIds = [...new Set((Array.isArray(pinIds) ? pinIds : []).map((id) => String(id || '').trim()).filter((id) => /^\d{10,30}$/.test(id)))];
   if (typeof sql !== 'function' || cleanIds.length === 0) return '';
+  const workspaceByPin = {};
+  for (const s of (Array.isArray(seeds) ? seeds : [])) {
+    const pid = String(s?.pin_id || '').trim();
+    const wid = toPositiveIntOrNull(s?.workspace_id)
+      ?? (Array.isArray(s?.campaign_links) ? s.campaign_links.map((l) => toPositiveIntOrNull(l?.workspace_id)).find((id) => id !== null) ?? null : null);
+    if (/^\d{10,30}$/.test(pid) && wid !== null && workspaceByPin[pid] === undefined) workspaceByPin[pid] = wid;
+  }
   const scopeTag = folderFilterId ? `f${folderFilterId}` : (workspaceFilterId ? `w${workspaceFilterId}` : 'all');
   const key = `related-manifest:${String(crawlMode || 'seed_deep')}:${scopeTag}:${Date.now()}:${crypto.randomBytes(6).toString('hex')}`.slice(0, 255);
-  const payload = { version: 1, crawl_mode: crawlMode, count: cleanIds.length, pin_ids: cleanIds, created_at: new Date().toISOString() };
+  const payload = {
+    version: 1, crawl_mode: crawlMode, count: cleanIds.length, pin_ids: cleanIds,
+    ...(Object.keys(workspaceByPin).length > 0 ? { workspace_by_pin: workspaceByPin } : {}),
+    created_at: new Date().toISOString()
+  };
   await sql`INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
     VALUES (${RELATED_MANIFEST_CACHE_KIND}, 'GL', ${key}, ${jsonbParam(sql, payload)}, NOW() + INTERVAL '6 hours', NOW())
     ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = NOW();`;
   return key;
 }
 
-async function loadRelatedSeedManifestIds(sql, manifestKey = '') {
+async function loadRelatedSeedManifest(sql, manifestKey = '') {
   const cleanKey = String(manifestKey || '').trim().slice(0, 255);
   if (typeof sql !== 'function' || !cleanKey) return null;
   const rows = await sql`SELECT payload FROM trends_cache WHERE cache_kind = ${RELATED_MANIFEST_CACHE_KIND} AND country = 'GL' AND filter_key = ${cleanKey} AND expires_at > NOW() LIMIT 1;`;
-  const ids = Array.isArray(rows) ? rows[0]?.payload?.pin_ids : null;
-  return Array.isArray(ids) && ids.length > 0 ? ids.map((id) => String(id || '').trim()).filter((id) => /^\d{10,30}$/.test(id)) : null;
+  const payload = Array.isArray(rows) ? rows[0]?.payload : null;
+  const ids = Array.isArray(payload?.pin_ids) ? payload.pin_ids.map((id) => String(id || '').trim()).filter((id) => /^\d{10,30}$/.test(id)) : null;
+  if (!ids || ids.length === 0) return null;
+  const workspaceByPin = payload?.workspace_by_pin && typeof payload.workspace_by_pin === 'object' ? payload.workspace_by_pin : null;
+  return { pinIds: ids, workspaceByPin };
 }
 
 export function parseClusterJobMode(argv = process.argv, env = process.env) {
@@ -162,12 +140,16 @@ export async function runClusterIntelligenceMain({
   const callerLeaseToken = parseDispatchLeaseToken(dispatchLeaseToken, process.argv, process.env);
   const { shardIdx, shardTot } = parseShardConfig();
   let rawIdsAll = parseTargetPinIdsInput();
+  let manifestWorkspaceByPin = null;
   if (rawIdsAll.length === 0 && manifestKeyInput && jobMode !== 'plan-crawl') {
-    const snapIds = await loadRelatedSeedManifestIds(sql, manifestKeyInput).catch((err) => {
+    const snap = await loadRelatedSeedManifest(sql, manifestKeyInput).catch((err) => {
       if (isFatalPgSqlError(err)) throw err;
       return null;
     });
-    if (Array.isArray(snapIds) && snapIds.length > 0) rawIdsAll = snapIds;
+    if (Array.isArray(snap?.pinIds) && snap.pinIds.length > 0) {
+      rawIdsAll = snap.pinIds;
+      manifestWorkspaceByPin = snap.workspaceByPin || null;
+    }
   }
   const laneBudget = resolveFleetLaneBudget({ workflow: 'related_pins', crawlMode, triggerSource: process.env.TRIGGER_SOURCE || '', env: process.env });
   const resolvePlanMaxShards = async (baseMax, hasWork) => {
@@ -183,6 +165,7 @@ export async function runClusterIntelligenceMain({
   const resolveQueue = (overrides = {}) => resolveSeedsQueue({
     sql, sqlWithRetry, crawlMode, workspaceFilterId, folderFilterId, rawIdsAll,
     shardIdx: null, shardTot: null, buildTargetPinSeeds, applySeedSharding: false, runStartedAt, includeRecentlyCrawled: true,
+    manifestWorkspaceByPin,
     ...overrides
   });
 
@@ -199,7 +182,7 @@ export async function runClusterIntelligenceMain({
     const nowIso = new Date().toISOString();
     const { seeds } = await resolveQueue({ includeRecentlyCrawled: forceRecrawl, runStartedAt: forceRecrawl ? new Date(0).toISOString() : null });
     const seedCount = seeds.length;
-    const manifestKey = seedCount > 0 ? await saveRelatedSeedManifest(sql, { crawlMode, workspaceFilterId, folderFilterId, pinIds: seeds.map((s) => s.pin_id) }) : '';
+    const manifestKey = seedCount > 0 ? await saveRelatedSeedManifest(sql, { crawlMode, workspaceFilterId, folderFilterId, pinIds: seeds.map((s) => s.pin_id), seeds }) : '';
     const planMaxShards = await resolvePlanMaxShards(laneBudget.maxShards, seedCount > 0);
     const crawlMaxShards = seedCount > 0 ? await resolveRelatedCrawlCookieCap(sql, { plannedMax: planMaxShards, workspaceFilterId, seeds }) : planMaxShards;
     const plannedCrawlShards = seedCount > 0 ? Math.min(seedCount, crawlMaxShards) : 0;

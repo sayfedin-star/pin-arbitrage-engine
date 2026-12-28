@@ -309,11 +309,17 @@ describe('252.4 Multi-Workspace Dispatch Cap Sum (Phase 1A & Cluster plan-crawl)
     ]), { plannedShards: 20, workspaceId: null, serpKeywordIds: [1, 2, 3, 4] });
     assert.equal(capSum2And6, 8);
 
-    const capWithPureGuest = await resolvePhase1ACookieAwareCap(mkMultiSql([
+    const capIgnoringDiscGuest = await resolvePhase1ACookieAwareCap(mkMultiSql([
       { workspace_id: 1, queue_depth: 40, guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: 2, healthy_count: 1, min_target_rps: 2.0 },
       { workspace_id: 3, queue_depth: 80, guest_only_discovery: true, auth_max_concurrent_shards_per_cookie: 2, healthy_count: 1, min_target_rps: 2.0 }
     ]), { plannedShards: 20, workspaceId: null, serpKeywordIds: [1, 2, 3, 4] });
-    assert.equal(capWithPureGuest, 20);
+    assert.equal(capIgnoringDiscGuest, 4, 'Discovery-only guest_only_discovery must NOT uncap cookie-backed Phase 1A SERP');
+
+    const capWithPureGuest = await resolvePhase1ACookieAwareCap(mkMultiSql([
+      { workspace_id: 1, queue_depth: 40, guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: 2, healthy_count: 1, min_target_rps: 2.0 },
+      { workspace_id: 3, queue_depth: 80, guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: null, healthy_count: 0, min_target_rps: 2.0 }
+    ]), { plannedShards: 20, workspaceId: null, serpKeywordIds: [1, 2, 3, 4] });
+    assert.equal(capWithPureGuest, 20, 'True Pure Guest (K=0) sibling workspace contributes full 20 capacity');
 
     // cluster-intel-runner plan-crawl sums per-workspace caps across WS1 (1 cookie -> 2) + WS2 (2 cookies * 3 -> 6) = 8
     const envKeys = ['WORKSPACE_ID', 'FOLDER_ID', 'TARGET_PIN_ID', 'GITHUB_OUTPUT', 'TRIGGER_SOURCE', 'COOKIE_ENCRYPTION_KEY'];

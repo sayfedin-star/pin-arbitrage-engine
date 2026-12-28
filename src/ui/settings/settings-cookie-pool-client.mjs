@@ -54,12 +54,15 @@ ${getSettingsCookiePoolHelperMembersJs()},
 
     _parseShardCapInput(rawOverride = undefined) {
       const raw = rawOverride !== undefined ? rawOverride : this.shardCapInput;
-      if (raw === null) return { ok: true, value: null, isAuto: true };
+      if (raw === null || (typeof raw === 'string' && raw.trim() === '')) {
+        return { ok: true, value: null, isAuto: true };
+      }
       return parseStrictSettingInt(raw, MANUAL_SHARDS_PER_COOKIE_MIN, MANUAL_SHARDS_PER_COOKIE_MAX, 'Max Concurrent Shards / Cookie');
     },
 
     get isShardCapAutoAdaptive() {
-      return this.shardCapInput === null;
+      const p = this._parseShardCapInput();
+      return p.ok && p.value === null;
     },
 
     get isShardCapDirty() {
@@ -78,8 +81,8 @@ ${getSettingsCookiePoolHelperMembersJs()},
     },
 
     isShardCapChipActive(cap) {
-      if (cap === null) return this.shardCapInput === null;
       const p = this._parseShardCapInput();
+      if (cap === null) return p.ok && p.value === null;
       return p.ok && p.value === cap;
     },
 

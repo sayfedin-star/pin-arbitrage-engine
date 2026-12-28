@@ -133,7 +133,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   const { bypassSameDaySkip } = resolvePhase1BForceFlags(cfg);
   const useWorkStealingSweep = Boolean(
     runPhase1A && enableSerpHarvest && !hasExplicitKeywordIdsEnv && serpKeywordIdsInput.length === 0
-    && !isTargetedCommaRun && !keywordIdInput && (workerTotal > 1 || cfg.useWorkStealingQueue === true)
+    && !isTargetedCommaRun && (cfg.useWorkStealingQueue === true || (!keywordIdInput && workerTotal > 1))
     && typeof sql === 'function'
   );
   const workStealingStaleBeforeIso = bypassSameDaySkip
@@ -149,7 +149,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
       workspaces: workStealingWorkspaces, workerIndex, totalWorkers: workerTotal
     });
   }
-  const activeWorkStealingSweep = Boolean(useWorkStealingSweep && workStealingWorkspaces.length > 0);
+  const activeWorkStealingSweep = useWorkStealingSweep;
 
   let allSerpFleetKeywordIds = [];
   if (runPhase1A && enableSerpHarvest && !activeWorkStealingSweep) {

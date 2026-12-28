@@ -268,7 +268,7 @@ export async function addWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_ID
 
   let insertedRow = null;
   try {
-    insertedRow = await runInTx(sql, async (tx) => {
+    const txOut = await runInTx(sql, async (tx) => {
       const existing = await selectWorkspaceCookiesForUpdateSql(tx, wid);
       if (existing.length >= MAX_WORKSPACE_COOKIES) {
         throw makeStatusErr(400, `Workspace cookie pool cannot exceed ${MAX_WORKSPACE_COOKIES} cookies.`, 'COOKIE_POOL_LIMIT_EXCEEDED');
@@ -298,10 +298,15 @@ export async function addWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_ID
           claimed.add(expPrimaryFp);
         }
       }
-      if (duplicateDetected || (primaryFingerprint && claimed.has(primaryFingerprint))) throw createDuplicateCookieError();
+      if (duplicateDetected || (primaryFingerprint && claimed.has(primaryFingerprint))) {
+        return { duplicate: true, insertedRow: null };
+      }
       const finalLabel = requestedLabel || (existing.length === 0 ? 'Primary' : `Cookie #${existing.length + 1}`);
-      return insertWorkspaceCookieSql(tx, { wid, label: finalLabel, cookieEnc, fingerprint: primaryFingerprint, isEnabled });
+      const row = await insertWorkspaceCookieSql(tx, { wid, label: finalLabel, cookieEnc, fingerprint: primaryFingerprint, isEnabled });
+      return { duplicate: false, insertedRow: row };
     });
+    if (txOut?.duplicate) throw createDuplicateCookieError();
+    insertedRow = txOut?.insertedRow || null;
   } catch (err) {
     if (err?.code === '23505') throw createDuplicateCookieError();
     throw err;

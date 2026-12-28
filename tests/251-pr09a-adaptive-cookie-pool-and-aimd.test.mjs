@@ -455,6 +455,13 @@ describe('251.5 Probe Semaphore(4), 8s Timeout, 500ms 412 Retry & Settings UI Au
       await vm.applyShardCap(null);
       assert.deepEqual([vm.savedShardCap, vm.shardCapInput, vm.isShardCapAutoAdaptive, vm.isShardCapAntiBanWarning], [null, null, true, false]);
       assert.deepEqual(patchBodies, [{ auth_max_concurrent_shards_per_cookie: null }]);
+      // P2-2: clearing <input placeholder="Auto"> to "" restores Auto Adaptive (null) without validation error
+      vm.savedShardCap = 8;
+      vm.shardCapInput = '';
+      assert.deepEqual([vm.isShardCapDirty, vm.isShardCapAutoAdaptive, vm.isShardCapAntiBanWarning], [true, true, false]);
+      await vm.saveShardCap();
+      assert.deepEqual([vm.savedShardCap, vm.shardCapInput, vm.shardCapError], [null, null, '']);
+      assert.deepEqual(patchBodies[1], { auth_max_concurrent_shards_per_cookie: null });
       vm.cookiePool = [
         { id: 1, label: 'Alpha', is_enabled: true, cookie_health: 'valid', is_cooling_down: false, aimd_target_rps: 2.0 },
         { id: 2, label: 'Beta', is_enabled: true, cookie_health: 'valid', is_cooling_down: true, aimd_target_rps: 1.0 }

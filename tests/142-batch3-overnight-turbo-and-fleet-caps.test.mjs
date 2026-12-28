@@ -80,11 +80,11 @@ describe('142.1 [Lock #4] Cookie-Aware Shard Cap on Daily Pulse & Related Pins +
     const resCapped = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 2, maxPerCookie: 4, guestOnly: false }), env: envPulse });
     assert.deepEqual([resCapped.phase1aMatrixTasks.length, resCapped.matrixTasks.length], [8, 20]);
 
-    // Daily Pulse SERP honors Pure Guest (guest_only_discovery -> uncapped 20) & K=0 -> 20, while legacy M=0 normalizes to Auto Adaptive (K=1 @2.0 RPS -> 2)
+    // Daily Pulse SERP ignores Discovery-only guest_only_discovery (caps to K*M=2), K=0 stays 20, legacy M=0 normalizes to Auto Adaptive (K=1 @2.0 RPS -> 2)
     const resDiscGuest = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 1, maxPerCookie: 2, guestOnly: true }), env: envPulse });
     const resZeroK = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 0, maxPerCookie: 4, guestOnly: false }), env: envPulse });
     const resLegacyZeroM = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 1, maxPerCookie: 0, guestOnly: false }), env: envPulse });
-    assert.deepEqual([resDiscGuest.phase1aMatrixTasks.length, resZeroK.phase1aMatrixTasks.length, resLegacyZeroM.phase1aMatrixTasks.length], [20, 20, 2]);
+    assert.deepEqual([resDiscGuest.phase1aMatrixTasks.length, resZeroK.phase1aMatrixTasks.length, resLegacyZeroM.phase1aMatrixTasks.length], [2, 20, 2]);
     assert.deepEqual([
       applyCookieAwareShardCap({ plannedShards: 20, healthyPoolCount: 1, authMaxConcurrentShardsPerCookie: 2, guestOnly: true }),
       applyCookieAwareShardCap({ plannedShards: 20, healthyPoolCount: 1, authMaxConcurrentShardsPerCookie: 0 }),

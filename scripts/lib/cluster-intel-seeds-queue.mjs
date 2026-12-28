@@ -7,7 +7,9 @@
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
-import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
+import { normalizeManualShardsPerCookie, resolveEffectiveZoneAShardCap } from '../../src/lib/cookie-runtime-policy.mjs';
+import { getWorkspaceSettingsBundle, normalizeRelatedPinEngineMode } from '../../src/modules/workspaces/context.mjs';
+import { getWorkspaceCookiePoolSummary } from '../../src/modules/workspaces/cookie-pool.mjs';
 import { toPositiveIntOrNull, clampInt, parseCliFlags } from './fleet-matrix.mjs';
 import {
   mergePinGraphCrawlDepth,
@@ -89,35 +91,194 @@ export async function markSeedLinkFailed(dbSql, link) {
   }
 }
 
+function resolveSeedOwningWorkspaceId(seed, workspaceFilterId = null) {
+  const fromFilter = toPositiveIntOrNull(workspaceFilterId);
+  if (fromFilter !== null) return fromFilter;
+  const direct = toPositiveIntOrNull(seed?.workspace_id);
+  if (direct !== null) return direct;
+  if (Array.isArray(seed?.campaign_links)) {
+    for (const link of seed.campaign_links) {
+      const lw = toPositiveIntOrNull(link?.workspace_id);
+      if (lw !== null) return lw;
+    }
+  }
+  return null;
+}
+
+function getExplicitSeedEngineMode(seed) {
+  return seed?.pin_graph_rules?.engine_mode
+    || seed?.campaign_links?.find((l) => l?.pin_graph_rules?.engine_mode)?.pin_graph_rules?.engine_mode
+    || seed?.workspace_pin_graph_rules?.engine_mode
+    || null;
+}
+
+function isSeedPersonalizedZeroCookie(seed, wsSettings = null, env = process.env) {
+  const rawMode = getExplicitSeedEngineMode(seed)
+    || wsSettings?.pin_graph_rules?.engine_mode
+    || env?.RELATED_ENGINE_MODE
+    || 'seo_pure';
+  return normalizeRelatedPinEngineMode(rawMode, 'seo_pure') === 'personalized';
+}
+
+function resolveSummaryMinTargetRps(summary) {
+  const direct = Number(summary?.min_target_rps);
+  if (Number.isFinite(direct) && direct > 0) return direct;
+  const rps = (Array.isArray(summary?.cookies) ? summary.cookies : [])
+    .filter((c) => c?.is_enabled !== false && c?.cookie_health !== 'expired' && c?.cookie_health !== 'decrypt_failed' && !c?.is_cooling_down)
+    .map((c) => Number(c?.aimd_target_rps))
+    .filter((n) => Number.isFinite(n) && n > 0);
+  return rps.length > 0 ? Math.min(...rps) : 2.0;
+}
+
+async function computeWorkspaceRelatedEffectiveCap(sql, wid, wsSeeds, plannedMax, wsSettingsCache, env = process.env) {
+  const list = Array.isArray(wsSeeds) ? wsSeeds : [];
+  const summary = await getWorkspaceCookiePoolSummary(sql, wid, { queueDepth: list.length });
+  const needsWsSettings = list.some((seed) => !getExplicitSeedEngineMode(seed));
+  const wsSettings = needsWsSettings ? await loadCachedWorkspaceSettings(sql, wid, wsSettingsCache) : null;
+  const isPersonalizedOnly = list.length > 0 && list.every((seed) => isSeedPersonalizedZeroCookie(seed, wsSettings, env));
+  return resolveEffectiveZoneAShardCap({
+    plannedShards: plannedMax,
+    guestOnly: isPersonalizedOnly,
+    healthyCookieCount: Number(summary?.healthy_count || 0),
+    manualShardsPerCookie: normalizeManualShardsPerCookie(summary?.auth_max_concurrent_shards_per_cookie, null),
+    queueDepth: list.length,
+    minTargetRps: resolveSummaryMinTargetRps(summary),
+    repoCap: plannedMax
+  });
+}
+
+/**
+ * Computes Related Pins `plan-crawl` Zone-A shard cap across one or more workspaces.
+ * Ignores Newborn-only `guest_only_discovery`, honors `engine_mode === 'personalized'` (`ZERO_COOKIE`)
+ * and `K === 0` Pure Guest, and reads live `summary.min_target_rps` for Auto Adaptive scaling.
+ */
+export async function resolveRelatedCrawlCookieCap(sql, { plannedMax, workspaceFilterId = null, seeds = [], env = process.env } = {}) {
+  const base = Math.max(1, Math.floor(Number(plannedMax) || 1));
+  if (base <= 1 || typeof sql !== 'function') return base;
+  const seedsByWid = new Map();
+  const seedList = Array.isArray(seeds) ? seeds : [];
+  const cleanFilterWid = toPositiveIntOrNull(workspaceFilterId);
+  if (cleanFilterWid !== null) {
+    seedsByWid.set(cleanFilterWid, seedList);
+  } else {
+    for (const s of seedList) {
+      const ownerWid = resolveSeedOwningWorkspaceId(s);
+      if (ownerWid !== null) (seedsByWid.get(ownerWid) || seedsByWid.set(ownerWid, []).get(ownerWid)).push(s);
+      for (const l of (Array.isArray(s?.campaign_links) ? s.campaign_links : [])) {
+        const lw = toPositiveIntOrNull(l?.workspace_id);
+        if (lw !== null && lw !== ownerWid) (seedsByWid.get(lw) || seedsByWid.set(lw, []).get(lw)).push(s);
+      }
+    }
+  }
+  if (seedsByWid.size === 0) return base;
+  const wsSettingsCache = new Map();
+  let sumCap = 0;
+  for (const [wid, wsSeeds] of seedsByWid.entries()) {
+    try {
+      sumCap += await computeWorkspaceRelatedEffectiveCap(sql, wid, wsSeeds, base, wsSettingsCache, env);
+    } catch (err) {
+      if (isFatalPgSqlError(err)) throw err;
+      sumCap += base;
+    }
+  }
+  return Math.max(1, Math.min(base, sumCap));
+}
+
+/**
+ * Deterministic multi-workspace Anti-IP-Churn worker affinity partitioning for Related Pins shards:
+ * every seed owned by `wid` is routed strictly to `wid`'s `wsCap` eligible shard slots
+ * `((offset + (k % slotCap)) % effectiveShardTot)` so a 20-shard multi-WS crawl never fans a
+ * 1-cookie workspace across > `wsCap` runner IPs (0 dropped seeds, 0 duplicate assignments).
+ */
+async function filterRelatedSeedsByWorkspaceAffinity(sql, seeds, { shardIdx, shardTot, env = process.env } = {}) {
+  const list = Array.isArray(seeds) ? seeds : [];
+  const effectiveShardTot = (shardTot !== null && !Number.isNaN(shardTot) && shardTot > 0) ? Math.floor(Number(shardTot)) : 20;
+  if (shardIdx === null || shardIdx === undefined || effectiveShardTot <= 1 || list.length === 0) return list;
+  const effIdx = clampInt(shardIdx, 0, 0, effectiveShardTot - 1);
+
+  const byWid = new Map();
+  const unowned = [];
+  for (const s of list) {
+    const wid = resolveSeedOwningWorkspaceId(s);
+    if (wid === null) unowned.push(s);
+    else (byWid.get(wid) || byWid.set(wid, []).get(wid)).push(s);
+  }
+
+  const kept = [];
+  for (let i = 0; i < unowned.length; i++) {
+    if ((i % effectiveShardTot) === effIdx) kept.push(unowned[i]);
+  }
+  const wsSettingsCache = new Map();
+  for (const [wid, wsSeeds] of byWid.entries()) {
+    let wsCap = effectiveShardTot;
+    if (typeof sql === 'function') {
+      try {
+        wsCap = await computeWorkspaceRelatedEffectiveCap(sql, wid, wsSeeds, effectiveShardTot, wsSettingsCache, env);
+      } catch (err) {
+        if (isFatalPgSqlError(err)) throw err;
+        wsCap = effectiveShardTot;
+      }
+    }
+    const slotCap = Math.max(1, Math.min(effectiveShardTot, wsCap));
+    const offset = (Math.max(1, wid) - 1) % effectiveShardTot;
+    for (let k = 0; k < wsSeeds.length; k++) {
+      if (((offset + (k % slotCap)) % effectiveShardTot) === effIdx) kept.push(wsSeeds[k]);
+    }
+  }
+  return kept;
+}
+
+async function upsertClusterSeedsBatch(sql, sqlWithRetry, seeds) {
+  const seedLabelByPin = new Map();
+  for (const s of (Array.isArray(seeds) ? seeds : [])) {
+    const pid = String(s?.pin_id || '').trim();
+    if (/^\d{10,30}$/.test(pid) && !seedLabelByPin.has(pid)) seedLabelByPin.set(pid, s?.label ?? 'Target Pin Override');
+  }
+  if (seedLabelByPin.size === 0) return;
+  const sorted = [...seedLabelByPin.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  const pinIds = sorted.map(([pid]) => pid);
+  const labels = sorted.map(([, label]) => label);
+  await sqlWithRetry(() => sql`
+    INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity)
+    SELECT u.pin_id, u.label, false, 0
+    FROM UNNEST(${pinIds}::text[], ${labels}::text[]) AS u(pin_id, label)
+    ORDER BY u.pin_id ASC
+    ON CONFLICT (pin_id) DO NOTHING;
+  `).catch((insErr) => { if (isFatalPgSqlError(insErr)) throw insErr; });
+}
+
 export async function resolveSeedsQueue({
   sql, sqlWithRetry, crawlMode, workspaceFilterId, folderFilterId,
   rawIdsAll, shardIdx, shardTot, buildTargetPinSeeds,
   applySeedSharding = true, runStartedAt = null, includeRecentlyCrawled = false,
-  queueLimit = null
+  queueLimit = null, manifestWorkspaceByPin = null
 }) {
   const effectiveShardTot = (shardTot !== null && !Number.isNaN(shardTot) && shardTot > 0) ? shardTot : 20;
   const effShardIdx = applySeedSharding ? shardIdx : null;
+  const useMultiWsAffinity = Boolean(effShardIdx !== null && effectiveShardTot > 1 && workspaceFilterId === null && folderFilterId === null);
   const effectiveQueueLimit = clampInt(
     queueLimit ?? process.env.RELATED_SEED_QUEUE_LIMIT,
     DEFAULT_SEED_QUEUE_LIMIT, 1, MAX_SEED_QUEUE_LIMIT
   );
 
   let rawIds = rawIdsAll;
-  if (rawIdsAll.length > 0 && effShardIdx !== null) {
+  if (rawIdsAll.length > 0 && effShardIdx !== null && !useMultiWsAffinity) {
     rawIds = rawIdsAll.filter((_, idx) => (idx % effectiveShardTot) === effShardIdx);
     if (rawIds.length === 0) return { seeds: [], emptyForShard: true, effectiveShardTot };
   }
 
   const cleanRawIds = rawIds.filter((id) => /^\d{10,30}$/.test(String(id || '').trim()));
   if (cleanRawIds.length > 0) {
-    const uniqueSortedIds = [...new Set(cleanRawIds.map((id) => String(id).trim()))].sort();
-    await sqlWithRetry(() => sql`
-      INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity)
-      SELECT u.pin_id, 'Target Pin Override', false, 0
-      FROM UNNEST(${uniqueSortedIds}::text[]) AS u(pin_id)
-      ORDER BY u.pin_id ASC
-      ON CONFLICT (pin_id) DO NOTHING;
-    `);
+    if (!useMultiWsAffinity) {
+      const uniqueSortedIds = [...new Set(cleanRawIds.map((id) => String(id).trim()))].sort();
+      await sqlWithRetry(() => sql`
+        INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity)
+        SELECT u.pin_id, 'Target Pin Override', false, 0
+        FROM UNNEST(${uniqueSortedIds}::text[]) AS u(pin_id)
+        ORDER BY u.pin_id ASC
+        ON CONFLICT (pin_id) DO NOTHING;
+      `);
+    }
     const existing = await sqlWithRetry(() => sql`
       SELECT pin_id, label, is_competitor, velocity, last_crawled_at
       FROM cluster_seeds WHERE pin_id = ANY(${cleanRawIds});
@@ -135,24 +296,37 @@ export async function resolveSeedsQueue({
       list.push(cs);
       campaignLinksByPin.set(cs.pin_id, list);
     }
-    return {
-      seeds: buildTargetPinSeeds(cleanRawIds, { existingMap, campaignLinksByPin, workspaceFilterId, folderFilterId }),
-      emptyForShard: false,
-      effectiveShardTot
-    };
+    let builtSeeds = buildTargetPinSeeds(cleanRawIds, { existingMap, campaignLinksByPin, workspaceFilterId, folderFilterId });
+    if (manifestWorkspaceByPin && typeof manifestWorkspaceByPin === 'object') {
+      builtSeeds = builtSeeds.map((seed) => {
+        if (resolveSeedOwningWorkspaceId(seed) !== null) return seed;
+        const mWid = toPositiveIntOrNull(manifestWorkspaceByPin[String(seed?.pin_id || '').trim()]);
+        return mWid !== null ? { ...seed, workspace_id: mWid } : seed;
+      });
+    }
+    if (useMultiWsAffinity) {
+      builtSeeds = await filterRelatedSeedsByWorkspaceAffinity(sql, builtSeeds, { shardIdx: effShardIdx, shardTot: effectiveShardTot });
+      if (builtSeeds.length === 0) return { seeds: [], emptyForShard: true, effectiveShardTot };
+      await upsertClusterSeedsBatch(sql, sqlWithRetry, builtSeeds);
+    }
+    return { seeds: builtSeeds, emptyForShard: false, effectiveShardTot };
   }
 
+  const dbShardIdx = useMultiWsAffinity ? null : effShardIdx;
   if (crawlMode === 'watchlist_pins') {
-    const seeds = await sqlWithRetry(() => fetchDueWatchlistPinSeeds(sql, {
-      workspaceId: workspaceFilterId, shardIdx: effShardIdx, shardTotal: effectiveShardTot, limit: effectiveQueueLimit
+    let seeds = await sqlWithRetry(() => fetchDueWatchlistPinSeeds(sql, {
+      workspaceId: workspaceFilterId, shardIdx: dbShardIdx, shardTotal: effectiveShardTot, limit: effectiveQueueLimit
     }));
+    if (useMultiWsAffinity) {
+      seeds = await filterRelatedSeedsByWorkspaceAffinity(sql, seeds, { shardIdx: effShardIdx, shardTot: effectiveShardTot });
+    }
     return { seeds, emptyForShard: effShardIdx !== null && seeds.length === 0, effectiveShardTot };
   }
 
   let seedsToProcess = [];
   if (workspaceFilterId === null && folderFilterId === null) {
     seedsToProcess = await sqlWithRetry(() => fetchDueOwnedClusterSeeds(sql, {
-      shardIdx: effShardIdx, shardTotal: effectiveShardTot, limit: effectiveQueueLimit
+      shardIdx: dbShardIdx, shardTotal: effectiveShardTot, limit: effectiveQueueLimit
     }));
     if (includeRecentlyCrawled && runStartedAt) {
       const recent = await sqlWithRetry(() => fetchRecentlyCrawledOwnedSeeds(sql, { runStartedAt, limit: effectiveQueueLimit }));
@@ -167,28 +341,13 @@ export async function resolveSeedsQueue({
   }
 
   const campaignSeeds = await fetchQueuedCampaignPinGraphSeeds(sql, {
-    shardIdx: effShardIdx, shardTotal: effectiveShardTot,
+    shardIdx: dbShardIdx, shardTotal: effectiveShardTot,
     workspaceId: workspaceFilterId, folderId: folderFilterId, limit: effectiveQueueLimit
   });
   if (campaignSeeds.length > 0) {
     const validCampaignSeeds = campaignSeeds.filter((cs) => /^\d{10,30}$/.test(String(cs.pin_id || '').trim()));
     if (validCampaignSeeds.length > 0) {
-      const seedLabelByPin = new Map();
-      for (const cs of validCampaignSeeds) {
-        const pid = String(cs.pin_id).trim();
-        if (!seedLabelByPin.has(pid)) seedLabelByPin.set(pid, cs.label ?? null);
-      }
-      const sortedEntries = [...seedLabelByPin.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-      const batchPinIds = sortedEntries.map(([pid]) => pid);
-      const batchLabels = sortedEntries.map(([, label]) => label);
-      await sqlWithRetry(() => sql`
-        INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity)
-        SELECT u.pin_id, u.label, false, 0
-        FROM UNNEST(${batchPinIds}::text[], ${batchLabels}::text[]) AS u(pin_id, label)
-        ORDER BY u.pin_id ASC
-        ON CONFLICT (pin_id) DO NOTHING;
-      `).catch((insErr) => { if (isFatalPgSqlError(insErr)) throw insErr; });
-
+      if (!useMultiWsAffinity) await upsertClusterSeedsBatch(sql, sqlWithRetry, validCampaignSeeds);
       const existingByPin = new Map(seedsToProcess.map((s) => [String(s.pin_id), s]));
       for (const cs of validCampaignSeeds) {
         const existingSeed = existingByPin.get(cs.pin_id);
@@ -203,6 +362,10 @@ export async function resolveSeedsQueue({
         }
       }
     }
+  }
+  if (useMultiWsAffinity) {
+    seedsToProcess = await filterRelatedSeedsByWorkspaceAffinity(sql, seedsToProcess, { shardIdx: effShardIdx, shardTot: effectiveShardTot });
+    if (seedsToProcess.length > 0) await upsertClusterSeedsBatch(sql, sqlWithRetry, seedsToProcess);
   }
   return { seeds: seedsToProcess, emptyForShard: effShardIdx !== null && seedsToProcess.length === 0, effectiveShardTot };
 }

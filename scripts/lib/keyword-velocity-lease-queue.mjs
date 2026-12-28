@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import { withDbRetry } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { resolveEffectiveZoneAShardCap } from '../../src/lib/cookie-runtime-policy.mjs';
+import { activeSerpCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 export const PHASE1A_LEASE_TTL_SECONDS = 600;
@@ -63,7 +64,7 @@ export function computeEligiblePhase1AWorkspacesForWorker({
     const minTargetRps = Number(w.minTargetRps ?? w.min_target_rps ?? 2.0);
     const cap = resolveEffectiveZoneAShardCap({
       plannedShards: safeTotal,
-      guestOnly: Boolean(w.guestOnly ?? w.guest_only_discovery),
+      guestOnly: Boolean(w.guestOnly === true),
       healthyCookieCount: Number.isFinite(healthyCount) && healthyCount > 0 ? Math.floor(healthyCount) : 0,
       manualShardsPerCookie: w.manualShardsPerCookie ?? w.auth_max_concurrent_shards_per_cookie ?? null,
       queueDepth: Number.isFinite(queueDepth) && queueDepth > 0 ? Math.floor(queueDepth) : 0,
@@ -77,16 +78,56 @@ export function computeEligiblePhase1AWorkspacesForWorker({
   return eligible;
 }
 
+function activePhase1ASerpWorkspaceKeywordGuardSql(sql) {
+  return sql`AND (
+    EXISTS (
+      SELECT 1
+      FROM keyword_folder_items kfi
+      JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
+      WHERE kfi.workspace_id = wk.workspace_id
+        AND kfi.keyword_id = wk.keyword_id
+        AND kfi.is_active = TRUE
+        AND ${activeSerpCampaignFilterSql(sql, 'kf')}
+    )
+    OR NOT EXISTS (
+      SELECT 1
+      FROM keyword_folder_items kfi_any
+      WHERE kfi_any.workspace_id = wk.workspace_id
+        AND kfi_any.keyword_id = wk.keyword_id
+    )
+  )`;
+}
+
+function normalizeExcludePairs(excludeWorkspaceIds, excludeKeywordIds) {
+  const wids = Array.isArray(excludeWorkspaceIds) ? excludeWorkspaceIds : [];
+  const kids = Array.isArray(excludeKeywordIds) ? excludeKeywordIds : [];
+  const len = Math.min(wids.length, kids.length);
+  const outW = [];
+  const outK = [];
+  for (let i = 0; i < len; i++) {
+    const w = toPositiveIntOrNull(wids[i]);
+    const k = toPositiveIntOrNull(kids[i]);
+    if (w !== null && k !== null) {
+      outW.push(w);
+      outK.push(k);
+    }
+  }
+  return { outW, outK };
+}
+
 /**
  * Atomically claims a micro-batch of active `workspace_keywords` rows across `workspaceIds`
- * via `FOR UPDATE SKIP LOCKED`, matching `idx_wk_active_lease_claim`.
+ * via `FOR UPDATE SKIP LOCKED`, matching `idx_wk_active_lease_claim` and excluding paused
+ * SERP campaigns as well as `(workspace_id, keyword_id)` pairs already attempted in this sweep.
  */
 export async function claimPhase1AKeywordLeaseBatch(sql, {
   workspaceIds = [],
   leaseToken = '',
   batchSize = PHASE1A_DEFAULT_CLAIM_BATCH_SIZE,
   leaseTtlSeconds = PHASE1A_LEASE_TTL_SECONDS,
-  staleBeforeIso = null
+  staleBeforeIso = null,
+  excludeWorkspaceIds = [],
+  excludeKeywordIds = []
 } = {}) {
   const cleanWids = normalizeWorkspaceIdList(workspaceIds);
   const cleanToken = typeof leaseToken === 'string' ? leaseToken.trim() : '';
@@ -96,7 +137,16 @@ export async function claimPhase1AKeywordLeaseBatch(sql, {
   const ttlSec = Math.max(MIN_LEASE_TTL_SECONDS, Math.min(MAX_LEASE_TTL_SECONDS, Math.trunc(Number(leaseTtlSeconds) || PHASE1A_LEASE_TTL_SECONDS)));
   const cleanStaleBefore = typeof staleBeforeIso === 'string' && staleBeforeIso.trim() ? staleBeforeIso.trim() : null;
   const staleFilterSql = cleanStaleBefore
-    ? sql`AND (wk.last_crawled_at IS NULL OR wk.last_crawled_at < ${cleanStaleBefore}::timestamptz)`
+    ? sql`AND (wk.last_crawled_at IS NULL OR wk.last_crawled_at < ${cleanStaleBefore}::timestamptz OR COALESCE(wk.last_crawl_status, 'pending') <> 'ok')`
+    : sql``;
+  const { outW: exWids, outK: exKids } = normalizeExcludePairs(excludeWorkspaceIds, excludeKeywordIds);
+  const excludeFilterSql = exWids.length > 0
+    ? sql`AND NOT EXISTS (
+        SELECT 1
+        FROM UNNEST(${exWids}::int[], ${exKids}::int[]) AS ex(workspace_id, keyword_id)
+        WHERE ex.workspace_id = wk.workspace_id
+          AND ex.keyword_id = wk.keyword_id
+      )`
     : sql``;
 
   const rows = await sql`
@@ -107,6 +157,8 @@ export async function claimPhase1AKeywordLeaseBatch(sql, {
         AND wk.workspace_id = ANY(${cleanWids}::int[])
         AND (wk.crawl_lease_until IS NULL OR wk.crawl_lease_until < NOW())
         ${staleFilterSql}
+        ${activePhase1ASerpWorkspaceKeywordGuardSql(sql)}
+        ${excludeFilterSql}
       ORDER BY wk.workspace_id, wk.last_crawled_at ASC NULLS FIRST, wk.keyword_id
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
@@ -188,6 +240,8 @@ export async function runPhase1AWorkStealingSweep(sql, {
 
   const safeMaxBatches = Math.max(1, Math.trunc(Number(maxBatches) || DEFAULT_MAX_SWEEP_BATCHES));
   const attemptedPairs = new Set();
+  const attemptedWids = [];
+  const attemptedKids = [];
 
   for (let batchIndex = 0; batchIndex < safeMaxBatches; batchIndex++) {
     if (typeof shouldStop === 'function' && shouldStop()) {
@@ -205,7 +259,9 @@ export async function runPhase1AWorkStealingSweep(sql, {
       leaseToken,
       batchSize,
       leaseTtlSeconds,
-      staleBeforeIso
+      staleBeforeIso,
+      excludeWorkspaceIds: attemptedWids,
+      excludeKeywordIds: attemptedKids
     });
     if (!Array.isArray(claimedRows) || claimedRows.length === 0) break;
 
@@ -218,9 +274,15 @@ export async function runPhase1AWorkStealingSweep(sql, {
     try {
       const freshRows = [];
       for (const row of claimedRows) {
+        const rWid = toPositiveIntOrNull(row?.workspace_id);
+        const rKid = toPositiveIntOrNull(row?.keyword_id);
         const pairKey = `${Number(row?.workspace_id)}:${Number(row?.keyword_id)}`;
         if (attemptedPairs.has(pairKey)) continue;
         attemptedPairs.add(pairKey);
+        if (rWid !== null && rKid !== null) {
+          attemptedWids.push(rWid);
+          attemptedKids.push(rKid);
+        }
         freshRows.push(row);
       }
       if (freshRows.length === 0) {

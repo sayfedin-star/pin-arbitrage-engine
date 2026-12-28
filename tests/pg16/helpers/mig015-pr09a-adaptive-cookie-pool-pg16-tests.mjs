@@ -38,6 +38,7 @@ import {
   claimPhase1AKeywordLeaseBatch,
   runPhase1AWorkStealingSweep
 } from '../../../scripts/lib/keyword-velocity-lease-queue.mjs';
+import { loadPhase1AWorkStealingWorkspaces } from '../../../scripts/lib/keyword-velocity-pools.mjs';
 import { invalidateWorkspaceCaches } from '../../../src/lib/cache-registry.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_mig015_rollback__');
@@ -255,8 +256,8 @@ async function proveConcurrentCasAimdRace(sql, sqlPeer) {
 }
 
 async function provePg16HkdfRotationAndCrossWsIsolation(sql) {
+  const sfx = Date.now().toString(36);
   await withRolledBackTx(sql, async (tx) => {
-    const sfx = Date.now().toString(36);
     const wsA = await createIsoWs(tx, `m15-hkdf-a-${sfx}`);
     const wsB = await createIsoWs(tx, `m15-hkdf-b-${sfx}`);
     const rawShared = '_pinterest_sess=mig015HkdfShared_112233; _auth=1';
@@ -302,7 +303,7 @@ async function provePg16HkdfRotationAndCrossWsIsolation(sql) {
     assert.notEqual(expWsA, legacyShaShared);
     assert.equal(byId.get(Number(rowLeg.id)), computeWorkspaceCookieHmac(canonLegacy, wsA, KEY_CUR_BUF));
 
-    // Lazy addWorkspaceCookie upgrade from legacy SHA-256 + 409 DUPLICATE_COOKIE
+    // Lazy addWorkspaceCookie upgrade from legacy SHA-256 + 409 DUPLICATE_COOKIE (tx path)
     await tx`UPDATE public.workspace_cookie_pool SET cookie_fingerprint = ${legacyShaShared} WHERE id = ${rowA.id};`;
     await assert.rejects(
       () => addWorkspaceCookie(tx, wsA, rawSharedReordered, { env: envBoth }),
@@ -311,6 +312,29 @@ async function provePg16HkdfRotationAndCrossWsIsolation(sql) {
     const [rechecked] = await tx`SELECT cookie_fingerprint FROM public.workspace_cookie_pool WHERE id = ${rowA.id};`;
     assert.equal(rechecked.cookie_fingerprint, expWsA);
   });
+
+  // P2-1: Real top-level sql.begin pool commits lazy HKDF-HMAC upgrade BEFORE rejecting 409 DUPLICATE_COOKIE
+  let wsPool = null;
+  try {
+    wsPool = await createIsoWs(sql, `m15-hkdf-pool-${sfx}`);
+    const rawPool = '_pinterest_sess=mig015RealPoolCommit_778899; _auth=1';
+    const rawPoolReordered = '_auth=1; _pinterest_sess=mig015RealPoolCommit_778899';
+    const legacyPoolSha = computeCookieFingerprint(rawPool);
+    const expPoolHmac = computeWorkspaceCookieHmac(normalizeCookiePlaintextForFingerprint(rawPool), wsPool, KEY_CUR_BUF);
+    const encPool = encryptSecret(rawPool, { aad: buildWorkspaceCookieAad(wsPool), env: { COOKIE_ENCRYPTION_KEY: KEY_CUR_HEX } });
+    const [poolRow] = await sql`
+      INSERT INTO public.workspace_cookie_pool (workspace_id, label, cookie_enc, cookie_fingerprint, cookie_health)
+      VALUES (${wsPool}, 'RealPoolLeg', ${encPool}, ${legacyPoolSha}, 'valid') RETURNING id;
+    `;
+    await assert.rejects(
+      () => addWorkspaceCookie(sql, wsPool, rawPoolReordered, { env: { COOKIE_ENCRYPTION_KEY: KEY_CUR_HEX } }),
+      (err) => err?.status === 409 && err?.code === 'DUPLICATE_COOKIE'
+    );
+    const [committedRow] = await sql`SELECT cookie_fingerprint FROM public.workspace_cookie_pool WHERE id = ${poolRow.id};`;
+    assert.equal(committedRow.cookie_fingerprint, expPoolHmac, 'Top-level sql.begin must commit lazy HKDF-HMAC backfill before throwing 409');
+  } finally {
+    if (wsPool) await sql`DELETE FROM public.workspaces WHERE id = ${wsPool} AND is_default = FALSE;`.catch(() => {});
+  }
 }
 
 async function proveConcurrentWorkStealingExplainAndZeroStranded(sql, sqlPeer) {
@@ -333,23 +357,63 @@ async function proveConcurrentWorkStealingExplainAndZeroStranded(sql, sqlPeer) {
     `;
     await sql`ANALYZE public.workspace_keywords;`;
 
-    // Warmed EXPLAIN proving idx_wk_active_lease_claim usage on real PG16
+    // Warmed EXPLAIN proving idx_wk_active_lease_claim usage on real PG16 with campaign guard & UNNEST exclusion
     await withRolledBackTx(sql, async (tx) => {
       await tx`SET LOCAL enable_seqscan = OFF;`;
       const planRows = await tx`
         EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
-        SELECT wk.workspace_id, wk.keyword_id
-        FROM public.workspace_keywords wk
-        WHERE wk.is_active = TRUE
-          AND wk.workspace_id = ANY(${[wid]}::int[])
+        SELECT wk.workspace_id, wk.keyword_id FROM public.workspace_keywords wk
+        WHERE wk.is_active = TRUE AND wk.workspace_id = ANY(${[wid]}::int[])
           AND (wk.crawl_lease_until IS NULL OR wk.crawl_lease_until < NOW())
-        ORDER BY wk.workspace_id, wk.last_crawled_at ASC NULLS FIRST, wk.keyword_id
-        LIMIT 12
-        FOR UPDATE SKIP LOCKED;
-      `;
+          AND (
+            EXISTS (
+              SELECT 1 FROM public.keyword_folder_items kfi
+              JOIN public.keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
+              WHERE kfi.workspace_id = wk.workspace_id AND kfi.keyword_id = wk.keyword_id AND kfi.is_active = TRUE AND COALESCE(kf.serp_crawl_enabled, TRUE) = TRUE
+            )
+            OR NOT EXISTS (SELECT 1 FROM public.keyword_folder_items kfi_any WHERE kfi_any.workspace_id = wk.workspace_id AND kfi_any.keyword_id = wk.keyword_id)
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM UNNEST(${[wid]}::int[], ${[kwIds[0]]}::int[]) AS ex(workspace_id, keyword_id)
+            WHERE ex.workspace_id = wk.workspace_id AND ex.keyword_id = wk.keyword_id
+          )
+        ORDER BY wk.workspace_id, wk.last_crawled_at ASC NULLS FIRST, wk.keyword_id LIMIT 12 FOR UPDATE SKIP LOCKED;`;
       const planText = planRows.map((r) => r['QUERY PLAN']).join('\n');
       assert.ok(planText.includes('idx_wk_active_lease_claim'), `Expected idx_wk_active_lease_claim in PG16 EXPLAIN plan:\n${planText}`);
     });
+
+    // P1-1: Real PG16 serp_crawl_enabled=FALSE exclusion, same-day 'partial' retry & >12 soft-blocked non-starvation
+    const [pausedFolder] = await sql`
+      INSERT INTO public.keyword_folders (workspace_id, name, serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled)
+      VALUES (${wid}, 'Mig015 Serp Paused', FALSE, FALSE, FALSE) RETURNING id;`;
+    const pausedKids = kwIds.slice(0, 5);
+    const partialKids = kwIds.slice(5, 8);
+    const softBlockKids = new Set(kwIds.slice(8, 23)); // 15 > batchSize(12)
+    await sql`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) SELECT ${pausedFolder.id}, ${wid}, kid, TRUE FROM UNNEST(${pausedKids}::int[]) AS kid;`;
+    await sql`UPDATE public.workspace_keywords SET last_crawled_at = NOW(), last_crawl_status = 'partial' WHERE workspace_id = ${wid} AND keyword_id = ANY(${partialKids}::int[]);`;
+    await sql`UPDATE public.workspace_keywords SET last_crawled_at = NOW(), last_crawl_status = 'ok' WHERE workspace_id = ${wid} AND keyword_id = ANY(${kwIds.slice(30)}::int[]);`;
+    const staleBeforeIso = new Date(Date.now() - 3_600_000).toISOString();
+    const wsLoad = await loadPhase1AWorkStealingWorkspaces(sql, { workspaceId: wid, totalWorkers: 4, staleBeforeIso });
+    assert.equal(wsLoad[0]?.queueDepth, 25, 'loadPhase1AWorkStealingWorkspaces must exclude 5 serp_crawl_enabled=FALSE rows (30 - 5 = 25)');
+    const sweptKids = [];
+    const sweepRes = await runPhase1AWorkStealingSweep(sql, {
+      workspaceIds: [wid], batchSize: 12, staleBeforeIso,
+      processBatch: async (rows) => {
+        for (const r of rows) {
+          const kid = Number(r.keyword_id);
+          sweptKids.push(kid);
+          if (!softBlockKids.has(kid)) {
+            await sql`UPDATE public.workspace_keywords SET last_crawled_at = NOW(), last_crawl_status = 'ok' WHERE workspace_id = ${wid} AND keyword_id = ${kid};`;
+          }
+        }
+      }
+    });
+    assert.equal(sweepRes.rowsProcessed, 25, 'Must sweep all 25 eligible rows (15 soft-blocked + 3 partial + 7 healthy) without starving past batch 1');
+    assert.ok(pausedKids.every((k) => !sweptKids.includes(k)), 'serp_crawl_enabled=FALSE keywords must NEVER be claimed');
+    assert.ok(partialKids.every((k) => sweptKids.includes(k)), 'Same-day partial keywords MUST be claimed');
+
+    await sql`DELETE FROM public.keyword_folder_items WHERE folder_id = ${pausedFolder.id};`;
+    await sql`UPDATE public.workspace_keywords SET last_crawled_at = NULL, last_crawl_status = 'pending', crawl_lease_token = NULL, crawl_lease_until = NULL WHERE workspace_id = ${wid};`;
 
     // 2-session concurrent FOR UPDATE SKIP LOCKED claim: 0 overlap, 0 deadlocks
     const tokA = '11111111-1111-4111-8111-111111111111';

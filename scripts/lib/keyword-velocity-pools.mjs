@@ -12,7 +12,7 @@ import {
   normalizeManualShardsPerCookie,
   resolveEffectiveZoneAShardCap
 } from '../../src/lib/cookie-runtime-policy.mjs';
-import { activeVelocityCampaignFilterSql, shardModSql, trackedCreatorPinWatchlistGuardSql } from '../../src/lib/sql-guards.mjs';
+import { activeSerpCampaignFilterSql, activeVelocityCampaignFilterSql, shardModSql, trackedCreatorPinWatchlistGuardSql } from '../../src/lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import {
   buildCampaignNotDismissedPinSql,
@@ -203,7 +203,6 @@ export async function loadPhase1AWorkStealingWorkspaces(targetSql, {
     SELECT
       wk.workspace_id::int AS workspace_id,
       COUNT(DISTINCT wk.keyword_id)::int AS queue_depth,
-      COALESCE(ws.guest_only_discovery, FALSE) AS guest_only_discovery,
       ws.auth_max_concurrent_shards_per_cookie::int AS auth_max_concurrent_shards_per_cookie,
       COUNT(DISTINCT wcp.id) FILTER (
         WHERE wcp.is_enabled = TRUE
@@ -221,7 +220,24 @@ export async function loadPhase1AWorkStealingWorkspaces(targetSql, {
     WHERE wk.is_active = TRUE
       AND (${cleanWid}::int IS NULL OR wk.workspace_id = ${cleanWid})
       ${staleFilterSql}
-    GROUP BY wk.workspace_id, ws.guest_only_discovery, ws.auth_max_concurrent_shards_per_cookie
+      AND (
+        EXISTS (
+          SELECT 1
+          FROM keyword_folder_items kfi
+          JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
+          WHERE kfi.workspace_id = wk.workspace_id
+            AND kfi.keyword_id = wk.keyword_id
+            AND kfi.is_active = TRUE
+            AND ${activeSerpCampaignFilterSql(targetSql, 'kf')}
+        )
+        OR NOT EXISTS (
+          SELECT 1
+          FROM keyword_folder_items kfi_any
+          WHERE kfi_any.workspace_id = wk.workspace_id
+            AND kfi_any.keyword_id = wk.keyword_id
+        )
+      )
+    GROUP BY wk.workspace_id, ws.auth_max_concurrent_shards_per_cookie
     ORDER BY wk.workspace_id ASC;`;
   return (Array.isArray(rows) ? rows : [])
     .map((r) => {
@@ -232,7 +248,7 @@ export async function loadPhase1AWorkStealingWorkspaces(targetSql, {
       const rawRps = Number(r?.min_target_rps);
       const minTargetRps = Number.isFinite(rawRps) && rawRps > 0 ? rawRps : 2.0;
       const manualShardsPerCookie = normalizeManualShardsPerCookie(r?.auth_max_concurrent_shards_per_cookie, null);
-      const guestOnly = Boolean(r?.guest_only_discovery === true);
+      const guestOnly = false;
       const activeWorkersOnWorkspace = resolveEffectiveZoneAShardCap({
         plannedShards: safeTotal,
         guestOnly,
@@ -265,6 +281,7 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
   workerIndex = null, workerTotal = null, activeWorkersOnWorkspace = null,
   leaseToken = null, preClaimedLeaseToken = null, managedBatchLease = false,
   shardContextCache: injectedShardContextCache = null,
+  crawlFn: injectedCrawlFn = null,
   sleepFn = sleepAbortable, allowPhaseStaggerInTest = false
 } = {}) {
   if (signal?.aborted) return { serpSuccessCount: 0, serpErrorCount: 0, allFailed: false };
@@ -307,11 +324,13 @@ export async function runPhase1ASerpBatch(sql, keywordIds, {
         const effectiveToken = sharedPreClaimedToken || crypto.randomUUID();
         let taskFatalErr = null, leaseConfirmedClear = false;
         const kwCapsuleMode = capsuleModeByKwId.get(Number(kid)) || null;
-        const crawlFn = kwCapsuleMode ? (tSql, kwId, opts) => crawlKeywordSERP(tSql, kwId, { ...opts, capsule_mode: kwCapsuleMode }) : undefined;
+        const crawlFn = injectedCrawlFn
+          || (kwCapsuleMode ? (tSql, kwId, opts) => crawlKeywordSERP(tSql, kwId, { ...opts, capsule_mode: kwCapsuleMode }) : undefined);
         try {
           if (logStartPerKeyword) console.log(`  [*] [Phase 1A] Harvesting SERP for Keyword ID ${kid}...`);
           const { crawlRes: res, workspaceResults = [], dynamicMaxTopN } = await runPhase1ASerpHarvestForKeyword(sql, kid, {
             cookie, explicitMaxSerpPins, leaseToken: effectiveToken, preClaimedLeaseToken: sharedPreClaimedToken,
+            skipLeaseRelease: Boolean(managedBatchLease),
             ...(crawlFn ? { crawlFn } : {}),
             explicitFolderId, explicitWorkspaceId, shardContextCache, preloadedShardData, resolveWorkspaceCookie: true,
             ...(signal ? { signal } : {})
