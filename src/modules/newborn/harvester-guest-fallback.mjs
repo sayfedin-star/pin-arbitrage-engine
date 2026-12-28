@@ -1,11 +1,12 @@
 /**
  * src/modules/newborn/harvester-guest-fallback.mjs
  *
- * Layer-4 Guest-Fallback Router View & Surface Diagnostics Helpers (`<= 120 NL`, 0 SCCs).
+ * Layer-4 Guest-Fallback Router View & Surface Diagnostics Helpers (`<= 190 NL`, 0 SCCs).
  * Prevents Zone-A fallback from blindly forcing `zone: 'ZERO_COOKIE'` onto auth-only endpoints
  * (`home_feed` / `UserHomefeedResource`, `zero_query_popular` / `SearchTabResource`,
- * `board_more_ideas`, `related_pin_feed`, `related_modules`), while allowing dual-zone and
- * zero-cookie surfaces (including Trends guest fallback) to execute cleanly in `ZERO_COOKIE`.
+ * `board_more_ideas`, `related_pin_feed`), while allowing `ZERO_COOKIE` (`STRICT_ZERO`) surfaces
+ * (`related_modules` / `RelatedModulesResource`, `best_pins_ideas` / `BestPinsFeedAltResource`,
+ * `trends_api`, `board_feed`) and dual-zone `K=1` pivot fallback to execute cleanly without auth contamination.
  */
 
 import {
@@ -21,8 +22,15 @@ function isAuthOnlyEndpointForGuestFallback(url, reqOpts = {}) {
   const u = String(url || '');
   if (String(reqOpts?.zone || '').trim().toUpperCase() === 'ZERO_COOKIE') return false;
   if (reqOpts?.allowGuestRetry === true) return false;
-  if (STRICT_ZERO_COOKIE_URL_PATTERNS.some((re) => re.test(u))) return false;
   const endpointKey = String(reqOpts?.endpointKey || '').trim();
+  if (
+    endpointKey === 'related_modules' ||
+    endpointKey === 'best_pins_ideas' ||
+    /RelatedModulesResource\/+get|BestPinsFeedAltResource\/+get/i.test(u)
+  ) {
+    return false;
+  }
+  if (STRICT_ZERO_COOKIE_URL_PATTERNS.some((re) => re.test(u))) return false;
   const rule = resolveUrlCookieZone(u, endpointKey);
   if (rule.zone !== COOKIE_ZONES.AUTH_SESSION) return false;
   if (rule.requiresAuthCookie && !rule.allowGuestRetry) return true;
@@ -44,23 +52,28 @@ function isAuthOnlyEndpointForGuestFallback(url, reqOpts = {}) {
 export function syncRouterAuthDegradation(router, reason = 'cookie_unhealthy') {
   if (!router || typeof router !== 'object') return;
   const cleanReason = String(reason || 'cookie_unhealthy');
-  if (router.poolSession) router._poolAllExpired = true;
-  if (router._authState && typeof router._authState === 'object') {
-    router._authState.degraded = true;
-    router._authState.degradedReason = router._authState.degradedReason || cleanReason;
+  if (typeof router.markAuthDegraded === 'function') {
+    router.markAuthDegraded(cleanReason);
+    return;
+  }
+  const slot = router.poolSession?.getActiveSlot?.();
+  if (slot && typeof slot === 'object') {
+    slot.degraded = true;
+    slot.degradedReason = slot.degradedReason || cleanReason;
   }
 }
 
 /**
  * Builds an immutable guest-fallback view of `router`:
  * - Auth-only endpoints short-circuit at 0 wire calls with `skippedAuthOnly: true` & `authRequiredFallback: true`.
- * - Dual-zone (`search_pins`, `best_pins_ideas`) and `ZERO_COOKIE` (`trends_api`, `board_feed`, etc.)
- *   endpoints execute cleanly via `router.requestJson(url, { ...reqOpts, zone: 'ZERO_COOKIE' })`.
+ * - `ZERO_COOKIE` (`related_modules`, `best_pins_ideas`, `trends_api`, `board_feed`) and dual-zone
+ *   (`search_pins`) endpoints execute cleanly in `ZERO_COOKIE` with zero cookie/auth contamination.
  */
 export function createGuestFallbackRouterView(router, { reason = null, status = null } = {}) {
   const resolvedReason = String(
     reason ||
-    router?._authState?.degradedReason ||
+    router?.getDegradedReason?.() ||
+    router?.poolSession?.getActiveSlot?.()?.degradedReason ||
     (router?.hasInitialAuthCookie ? 'AUTH_GUARD_FALLBACK' : 'NO_AUTH_COOKIE_CONFIGURED')
   );
   const isCooling = resolvedReason === 'cooldown_active' || resolvedReason === 'AUTH_COOLDOWN_ACTIVE';
@@ -71,6 +84,9 @@ export function createGuestFallbackRouterView(router, { reason = null, status = 
 
   return {
     ...router,
+    isGuestFallbackView: true,
+    poolSession: null,
+    authCookieHeader: '',
     canUseAuthSession: false,
     effectiveMode: 'guest_fallback_lease',
     pidgetsBreaker: router?.pidgetsBreaker,
@@ -96,7 +112,7 @@ export function createGuestFallbackRouterView(router, { reason = null, status = 
           error: resolvedReason
         };
       }
-      return router.requestJson(url, { ...reqOpts, zone: 'ZERO_COOKIE' });
+      return router.requestJson(url, { ...reqOpts, zone: 'ZERO_COOKIE', cookie: '', allowGuestRetry: false });
     }
   };
 }
@@ -150,14 +166,19 @@ export async function runStage0PivotsIdeasPath({
         const targetPins = Number(piv?.target_pins) > 0 ? Number(piv.target_pins) : Math.max(25, Math.min(250, defaultTarget));
         const localPins = new Map();
         const localE1 = [];
-        const subRes = await runZoneABurst((activeRouter) => harvestIdeasLikeThisQuery(activeRouter, pivotQuery, {
-          sourceUrl: piv?.source_url || '/ideas/',
-          maxPages: Math.max(1, Math.min(40, Math.ceil(targetPins / 25) + 2)),
-          targetPins,
-          pinsMap: localPins,
-          guestE1Items: localE1,
-          signal: effectiveSignal
-        }));
+        const subRes = await runZoneABurst((activeRouter) => {
+          const pivotRouter = activeRouter?.canUseAuthSession === false && activeRouter?.isGuestFallbackView !== true
+            ? createGuestFallbackRouterView(activeRouter)
+            : activeRouter;
+          return harvestIdeasLikeThisQuery(pivotRouter, pivotQuery, {
+            sourceUrl: piv?.source_url || '/ideas/',
+            maxPages: Math.max(1, Math.min(40, Math.ceil(targetPins / 25) + 2)),
+            targetPins,
+            pinsMap: localPins,
+            guestE1Items: localE1,
+            signal: effectiveSignal
+          });
+        });
         funnel.pages_scrolled += Number(subRes?.pages_fetched || 0);
         for (const e1 of localE1) {
           const e1Seed = String(e1?.seed_query || pivotQuery).trim().toLowerCase();

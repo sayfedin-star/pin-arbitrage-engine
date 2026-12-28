@@ -14,7 +14,8 @@ import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { WORKSPACE_OPERATIONAL_DEFAULTS } from '../../src/modules/workspaces/context.mjs';
-import { applyCookieAwareShardCap, getWorkspaceCookiePoolSummary } from '../../src/modules/workspaces/cookie-pool.mjs';
+import { normalizeManualShardsPerCookie, resolveEffectiveZoneAShardCap } from '../../src/lib/cookie-runtime-policy.mjs';
+import { getWorkspaceCookiePoolSummary } from '../../src/modules/workspaces/cookie-pool.mjs';
 import { clampInt, parseBoolFlag, resolveOptionAShardCount, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { resolveFleetLaneBudget } from '../../src/lib/fleet-lane-budget.mjs';
 import { syncStage0OvernightHeartbeatOrCap } from '../../src/modules/overnight/overnight-collision-guard.mjs';
@@ -36,31 +37,35 @@ const isTestEnv = () => process.env.NODE_ENV === 'test' || Boolean(process.env.N
 async function resolveRelatedCrawlCookieCap(sql, { plannedMax, workspaceFilterId = null, seeds = [] }) {
   const base = Math.max(1, Math.floor(Number(plannedMax) || 1));
   if (base <= 1 || typeof sql !== 'function') return base;
-  const wids = new Set();
-  if (workspaceFilterId !== null) wids.add(workspaceFilterId);
+  const depthByWid = new Map();
+  const seedList = Array.isArray(seeds) ? seeds : [];
+  if (workspaceFilterId !== null) depthByWid.set(workspaceFilterId, seedList.length);
   else {
-    for (const s of (Array.isArray(seeds) ? seeds : [])) {
+    for (const s of seedList) {
       const sw = toPositiveIntOrNull(s?.workspace_id);
-      if (sw !== null) wids.add(sw);
+      if (sw !== null) depthByWid.set(sw, (depthByWid.get(sw) || 0) + 1);
       for (const l of (Array.isArray(s?.campaign_links) ? s.campaign_links : [])) {
         const lw = toPositiveIntOrNull(l?.workspace_id);
-        if (lw !== null) wids.add(lw);
+        if (lw !== null && lw !== sw) depthByWid.set(lw, (depthByWid.get(lw) || 0) + 1);
       }
     }
   }
-  let capped = base;
-  for (const wid of wids) {
+  if (depthByWid.size === 0) return base;
+  let sumCap = 0;
+  for (const [wid, wsDepth] of depthByWid.entries()) {
     try {
-      const summary = await getWorkspaceCookiePoolSummary(sql, wid);
-      capped = Math.min(capped, applyCookieAwareShardCap({
-        plannedShards: base, healthyPoolCount: summary?.healthy_count,
-        authMaxConcurrentShardsPerCookie: summary?.auth_max_concurrent_shards_per_cookie, guestOnly: false
-      }));
-    } catch (err) {
-      if (isFatalPgSqlError(err)) throw err;
-    }
+      const s = await getWorkspaceCookiePoolSummary(sql, wid, { queueDepth: wsDepth });
+      const rps = (Array.isArray(s?.cookies) ? s.cookies : [])
+        .filter((c) => c?.is_enabled !== false && c?.cookie_health !== 'expired' && c?.cookie_health !== 'decrypt_failed' && !c?.is_cooling_down)
+        .map((c) => Number(c?.aimd_target_rps)).filter((n) => Number.isFinite(n) && n > 0);
+      sumCap += resolveEffectiveZoneAShardCap({
+        plannedShards: base, guestOnly: Boolean(s?.guest_only_discovery === true), healthyCookieCount: Number(s?.healthy_count || 0),
+        manualShardsPerCookie: normalizeManualShardsPerCookie(s?.auth_max_concurrent_shards_per_cookie, null),
+        queueDepth: wsDepth, minTargetRps: rps.length > 0 ? Math.min(...rps) : 2.0, repoCap: base
+      });
+    } catch (err) { if (isFatalPgSqlError(err)) throw err; sumCap += base; }
   }
-  return capped;
+  return Math.max(1, Math.min(base, sumCap));
 }
 
 async function saveRelatedSeedManifest(sql, { crawlMode, workspaceFilterId, folderFilterId, pinIds = [] }) {
@@ -367,9 +372,8 @@ export async function runClusterIntelligenceMain({
       });
       if (leaseAborted || ((signal?.aborted || leaseAbortCtrl.signal.aborted) && (!crawlRes || crawlRes.totalCandidates === 0))) continue;
       if (jobMode === 'crawl') {
-        if (crawlRes?.failed || crawlRes?.authFailed || crawlRes?.rateLimited) {
-          for (const link of activeLinks) await markSeedLinkFailed(sql, link);
-        } else if (crawlRes?.cleanCompletion && crawlRes.totalCandidates === 0) {
+        if (crawlRes?.failed || crawlRes?.authFailed || crawlRes?.rateLimited) { for (const link of activeLinks) await markSeedLinkFailed(sql, link); }
+        else if (crawlRes?.cleanCompletion && crawlRes.totalCandidates === 0) {
           for (const link of activeLinks) await markCampaignPinGraphSeedStatus(sql, { folderId: link.folder_id, workspaceId: link.workspace_id, seedPinId: link.pin_id, status: 'crawled' });
         }
       } else {
@@ -380,9 +384,7 @@ export async function runClusterIntelligenceMain({
       }
     } catch (err) {
       console.error(`[-] Error crawling seed ${seed.pin_id}: ${redactSecrets(err?.message || String(err))}`);
-      if (!signal?.aborted && !leaseAbortCtrl.signal.aborted) {
-        for (const link of activeLinks) await markSeedLinkFailed(sql, link);
-      }
+      if (!signal?.aborted && !leaseAbortCtrl.signal.aborted) { for (const link of activeLinks) await markSeedLinkFailed(sql, link); }
       if (isFatalPgSqlError(err)) throw err;
     } finally {
       crawlFinished = true;

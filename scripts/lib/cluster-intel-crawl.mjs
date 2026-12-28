@@ -6,11 +6,12 @@
  */
 
 import { parseStrictPositiveInt as parsePositiveWorkspaceId } from '../../src/lib/validators.mjs';
+import { DEFAULT_GUARD_TTL_MS } from '../../src/lib/cookie-runtime-policy.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { buildZoneARelatedModulesHeaders } from '../../src/core/pinterest/client-transport.mjs';
 import { WORKSPACE_OPERATIONAL_DEFAULTS, getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
 import { loadWorkspaceCookiePool } from '../../src/modules/workspaces/cookie-pool.mjs';
-import { createShardCookiePoolSession } from '../../src/modules/workspaces/auth-session-guard.mjs';
+import { createCookiePoolSession } from '../../src/modules/workspaces/cookie-pool-session.mjs';
 import { upsertCandidateGraphEdges } from '../../src/modules/related-pins/graph-writer.mjs';
 import { upsertKeywordExpansionsBatch } from '../../src/modules/keywords/expansion-engine.mjs';
 import { createZoneASeedAuthState } from './cluster-intel-http.mjs';
@@ -167,15 +168,15 @@ export async function crawlSeed(sql, seed, {
     : { enabled: true, activeShards: effectiveShardTotal, safeRpsPerCookie: 2.0 };
 
   // Phase 1.6 P0-1: `guest_only_discovery` is strictly Discovery-scoped and never strips Vault cookies here.
+  // `personalized` (`RelatedModulesResource`) is strictly ZERO_COOKIE and never consumes Zone-A cookies.
   let poolSession = (poolSessionByWorkspace instanceof Map) ? (poolSessionByWorkspace.get(seedWorkspaceId) || null) : null;
   let ownsLocalPoolSession = false;
-  if (!poolSession) {
+  if (!poolSession && engineMode !== 'personalized') {
     const pool = await loadWorkspaceCookiePool(sql, seedWorkspaceId, { env, enabledOnly: true });
-    poolSession = createShardCookiePoolSession({
-      sql,
-      workspaceId: seedWorkspaceId,
+    poolSession = createCookiePoolSession(sql, seedWorkspaceId, {
       cookies: pool.cookies,
       shardIndex: effectiveShardIndex,
+      guardTtlMs: DEFAULT_GUARD_TTL_MS,
       ...(resolvedFleetPacing ? { fleetPacing: resolvedFleetPacing } : {}),
       ...(typeof sleepImpl === 'function' ? { sleepImpl } : {})
     });
@@ -207,7 +208,7 @@ export async function crawlSeed(sql, seed, {
   };
 
   try {
-    if (poolSession.size > 0 && !authState?.degraded) {
+    if (engineMode !== 'personalized' && poolSession && poolSession.size > 0 && !authState?.degraded) {
       const failoverOut = await poolSession.runWithCookieFailover(async (sel) => {
         const { res, slotState } = await runPagesWithCookie({
           rawCookie: sel.cookie,

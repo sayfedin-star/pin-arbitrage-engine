@@ -5,6 +5,7 @@
  * Extracted from `rehunt-scheduler.mjs` to keep both modules comfortably `< 400 LOC`.
  */
 
+import { normalizeManualShardsPerCookie } from '../../lib/cookie-runtime-policy.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   getWorkspaceSettingsBundle,
@@ -85,9 +86,12 @@ export async function validateNewbornPreflightSurfaces(sql, {
   const coolingCount = Number(poolSummary?.cooling_count ?? wsSettings?.cooling_count ?? 0);
   const expiredCount = Number(poolSummary?.expired_count ?? wsSettings?.expired_count ?? 0);
   const enabledCount = Number(poolSummary?.enabled_count ?? wsSettings?.enabled_count ?? 0);
-  const authMaxShardsPerCookie = Number(
-    poolSummary?.auth_max_concurrent_shards_per_cookie ?? wsSettings?.auth_max_concurrent_shards_per_cookie ?? 4
-  );
+  const hasPoolCap = Boolean(poolSummary && Object.prototype.hasOwnProperty.call(poolSummary, 'auth_max_concurrent_shards_per_cookie') && poolSummary.auth_max_concurrent_shards_per_cookie !== undefined);
+  const hasWsCap = Boolean(wsSettings && Object.prototype.hasOwnProperty.call(wsSettings, 'auth_max_concurrent_shards_per_cookie') && wsSettings.auth_max_concurrent_shards_per_cookie !== undefined);
+  const rawMaxShardsPerCookie = hasPoolCap
+    ? poolSummary.auth_max_concurrent_shards_per_cookie
+    : (hasWsCap ? wsSettings.auth_max_concurrent_shards_per_cookie : null);
+  const authMaxShardsPerCookie = normalizeManualShardsPerCookie(rawMaxShardsPerCookie, null);
   const poolUnusable = poolSize > 0 && healthyCount <= 0 && coolingCount <= 0;
   const hasUsableCookie = !effectiveGuestOnly
     && !poolUnusable
@@ -98,7 +102,7 @@ export async function validateNewbornPreflightSurfaces(sql, {
     healthy_count: healthyCount,
     cooling_count: coolingCount,
     expired_count: expiredCount,
-    auth_max_concurrent_shards_per_cookie: Number.isFinite(authMaxShardsPerCookie) ? authMaxShardsPerCookie : 4
+    auth_max_concurrent_shards_per_cookie: authMaxShardsPerCookie
   };
 
   const { settings } = await resolveEffectiveNewbornSettings(sql, {
