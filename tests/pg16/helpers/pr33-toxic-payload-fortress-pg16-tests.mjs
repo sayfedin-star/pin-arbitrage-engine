@@ -326,6 +326,7 @@ async function proveAdsTxtWhoisRollupAndManifestFortress(sql) {
       VALUES (${wid}, ${folder.id}, '999833200000000001', 'search', TRUE);
     `;
 
+    await tx`ANALYZE public.universal_master_pins, public.campaign_tracked_pins;`;
     const rollupRes = await refreshDomainIntelligenceRollup(tx, { workspaceId: wid, throwOnError: true });
     assert.equal(rollupRes.success, true);
 

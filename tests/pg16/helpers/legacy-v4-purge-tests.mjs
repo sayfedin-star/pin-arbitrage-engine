@@ -182,9 +182,10 @@ export async function runPg16LegacyV4PurgeTests(sql) {
       ['012', 'auth_shard_cap_safe_bounds'],
       ['013', 'pg16_storage_toast_and_hot_indexes'],
       ['014', 'schema_clean_slate_mirror'],
-      ['015', 'adaptive_cookie_pool_and_lease_index']
+      ['015', 'adaptive_cookie_pool_and_lease_index'],
+      ['016', 'pg16_jsonb_compaction_and_safe_indexes']
     ],
-    'CANONICAL_V6_MIGRATIONS must dynamically discover strictly 001..015'
+    'CANONICAL_V6_MIGRATIONS must dynamically discover strictly 001..016'
   );
   assert.deepEqual(getCanonicalV6Migrations(), CANONICAL_V6_MIGRATIONS);
   const purgePass = await runMigrations({ sqlClient: sql });

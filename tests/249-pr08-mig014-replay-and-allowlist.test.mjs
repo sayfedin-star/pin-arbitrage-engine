@@ -309,24 +309,27 @@ describe('249.3 Superseded-Checksum Allowlist & Fail-Closed Read-Only Runner Beh
   it('performs read-only skip for pre-PR-08/09A 003/004/010/012 digests without mutating schema_migrations and fails closed on tampered/cross-version mismatches', async () => {
     const files = getMigrationFiles();
     const baseApplied001To013 = files
-      .filter((f) => f.version !== '014' && f.version !== '015')
+      .filter((f) => Number(f.version) <= 13)
       .map((f) => ({
         version: f.version,
         name: f.name,
         checksum: EXPECTED_SUPERSEDED_DIGESTS[f.version] || f.checksum,
         applied_at: '2026-12-20T00:00:00.000Z'
       }));
+    const expectedPending = EXPECTED_CANONICAL_MIGRATIONS
+      .filter((m) => Number(m.version) > 13)
+      .map((m) => [m.version, m.name]);
 
-    // 1. Live pre-PR-08/09A upgrade: skips 001..013 read-only (0 UPDATE/INSERT on 003/004/010/012) and applies pending 014..015
+    // 1. Live pre-PR-08/09A/10 upgrade: skips 001..013 read-only (0 UPDATE/INSERT on 003/004/010/012) and applies pending >013
     const upgradeMock = makeRunnerSqlMock(baseApplied001To013);
     const upRes = await runMigrations({ sqlClient: upgradeMock.c });
     assert.equal(upRes.skipped, 13);
-    assert.equal(upRes.applied, 2);
+    assert.equal(upRes.applied, expectedPending.length);
     assert.equal(upgradeMock.smUpdates.length, 0, 'Superseded checksum skip must NEVER execute UPDATE schema_migrations');
     assert.deepEqual(
       upgradeMock.smInserts.map((r) => [r[0], r[1]]),
-      [['014', 'schema_clean_slate_mirror'], ['015', 'adaptive_cookie_pool_and_lease_index']],
-      'Only pending 014..015 may write to schema_migrations'
+      expectedPending,
+      'Only pending >013 migrations may write to schema_migrations'
     );
     for (const ver of ['003', '004', '010', '012']) {
       assert.deepEqual(upRes.details.find((d) => d.version === ver), { version: ver, status: 'skipped' });

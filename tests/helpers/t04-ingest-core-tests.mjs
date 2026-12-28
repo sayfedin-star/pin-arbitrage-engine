@@ -64,8 +64,8 @@ export async function runIngestBatchSnowflakeDedupeTests() {
   assert.match(umpQuery.sql, /\bgains_7d\b/i, 'ingestPinsBatch must preserve live gains_7d column');
   assert.equal(/prev\.save_count\s*<\s*100\s+AND\s+rb\.save_count\s*>=\s*500/i.test(umpQuery.sql), false, 'Removed legacy <100 & >=500 SQL divergence must stay absent');
   assert.ok(
-    umpQuery.sql.includes("ARRAY['rich_metadata','story_pin_data','carousel_data','embed_data','native_pin_stats','pin_join_annotations','shopping_data','videos','images','raw_pin']::text[]"),
-    'Upsert must strip all 10 TOAST blob keys from existing metadata'
+    umpQuery.sql.includes("ARRAY['rich_metadata','story_pin_data','carousel_data','embed_data','native_pin_stats','pin_join_annotations','shopping_data','videos','images','raw_pin','board_cover_url','board_thumbnail_url','board_name']::text[]"),
+    'Upsert must strip all 13 TOAST blob keys from existing metadata'
   );
   assert.ok(
     umpQuery.sql.includes("'board_id','is_product','is_video','is_repin','root_pin_id'") && umpQuery.sql.includes("'has_explicit_repin_flag'"),
