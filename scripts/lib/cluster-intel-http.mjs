@@ -157,7 +157,7 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
       try {
         const ck = isExplicitZeroCookie ? '' : (activeHeaders.Cookie || activeHeaders.cookie || '');
         const res = await pinterestRequestJson(url, {
-          endpointKey: isStrictAuth ? 'related_pin_feed' : 'related_modules',
+          endpointKey: isStrictAuth ? 'related_pin_feed' : (options.endpointKey || ''),
           zone: isExplicitZeroCookie ? 'ZERO_COOKIE' : (ck ? undefined : 'ZERO_COOKIE'),
           cookie: ck,
           headers: activeHeaders,
