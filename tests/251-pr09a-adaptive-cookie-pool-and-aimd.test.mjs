@@ -46,6 +46,7 @@ import {
   defaultLivePinterestCookieProbe
 } from '../src/routes/workspaces-cookie-probe.mjs';
 import { encryptSecret, buildWorkspaceCookieAad } from '../src/lib/secret-crypto.mjs';
+import { sleepAbortable } from '../src/utils.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getSettingsPageHtml } from '../src/ui/settings/index.mjs';
@@ -380,9 +381,8 @@ describe('251.5 Probe Semaphore(4), 8s Timeout, 500ms 412 Retry & Settings UI Au
             peakInFlight = Math.max(peakInFlight, inFlight);
             try {
               if (opts.cookieId === 3) {
-                return await new Promise((_res, rej) => {
-                  opts.signal.addEventListener('abort', () => rej(opts.signal.reason || new DOMException('timeout', 'TimeoutError')), { once: true });
-                });
+                await sleepAbortable(5_000, opts.signal);
+                return { valid: true, inconclusive: false, status: 200 };
               }
               await new Promise((r) => setTimeout(r, (9 - opts.cookieId) * 4));
               return { valid: true, inconclusive: false, status: 200 };

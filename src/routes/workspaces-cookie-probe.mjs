@@ -81,7 +81,6 @@ export function createPerCookieProbeTimeoutSignal(parentSignal = null, timeoutMs
         }
       }, safeTimeoutMs)
     : null;
-  if (timer && typeof timer.unref === 'function') timer.unref();
   const cleanup = () => {
     if (timer !== null) clearTimeout(timer);
     if (parentSignal && typeof parentSignal.removeEventListener === 'function') {
