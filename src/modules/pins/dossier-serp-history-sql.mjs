@@ -14,6 +14,9 @@ import {
 export function buildPinSerpCampaignsAndNewbornSql(sql, cleanPinId, cleanWid) {
   const effectiveCampaignWid = cleanWid || 1;
   const k1CampaignsSql = buildPinCampaignMembershipsSql(sql, { wid: effectiveCampaignWid, pinId: cleanPinId });
+  const ksdhWsPredSql = cleanWid
+    ? sql`ksdh.workspace_id = ${cleanWid}`
+    : sql`ksdh.workspace_id = ANY(ARRAY(SELECT id FROM workspaces))`;
 
   return sql`
     WITH ws_serp AS MATERIALIZED (
@@ -169,7 +172,7 @@ export function buildPinSerpCampaignsAndNewbornSql(sql, cleanPinId, cleanWid) {
           ksdh.auth_rank, ksdh.guest_rank, ksdh.recorded_at
         FROM keyword_serp_daily_history ksdh
         LEFT JOIN tracked_keywords tk_d ON tk_d.id = ksdh.keyword_id
-        WHERE (${cleanWid}::int IS NULL OR ksdh.workspace_id = ${cleanWid})
+        WHERE ${ksdhWsPredSql}
           AND ksdh.pin_id = ${cleanPinId}
         UNION ALL
         SELECT
@@ -179,7 +182,7 @@ export function buildPinSerpCampaignsAndNewbornSql(sql, cleanPinId, cleanWid) {
           ksdh.auth_rank, ksdh.guest_rank, ksdh.recorded_at
         FROM target_sig ts
         JOIN keyword_serp_daily_history ksdh
-          ON (${cleanWid}::int IS NULL OR ksdh.workspace_id = ${cleanWid})
+          ON ${ksdhWsPredSql}
          AND ksdh.image_signature = ts.image_signature
          AND ksdh.pin_id IS NULL
         LEFT JOIN tracked_keywords tk_d ON tk_d.id = ksdh.keyword_id
