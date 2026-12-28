@@ -16,19 +16,30 @@
 --   - 100% idempotent on fresh DB, live V6 upgrade, double replay & `--force`.
 -- ============================================================================
 
-UPDATE public.workspace_settings
-SET auth_max_concurrent_shards_per_cookie = 4
-WHERE auth_max_concurrent_shards_per_cookie IS NULL
-   OR auth_max_concurrent_shards_per_cookie <= 0
-   OR auth_max_concurrent_shards_per_cookie > 6;
+DO $mig012_guard$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'workspace_cookie_pool'
+      AND column_name = 'aimd_target_rps'
+  ) THEN
+    UPDATE public.workspace_settings
+    SET auth_max_concurrent_shards_per_cookie = 4
+    WHERE auth_max_concurrent_shards_per_cookie IS NULL
+       OR auth_max_concurrent_shards_per_cookie <= 0
+       OR auth_max_concurrent_shards_per_cookie > 6;
 
-ALTER TABLE public.workspace_settings
-  ALTER COLUMN auth_max_concurrent_shards_per_cookie SET DEFAULT 4,
-  ALTER COLUMN auth_max_concurrent_shards_per_cookie SET NOT NULL;
+    ALTER TABLE public.workspace_settings
+      ALTER COLUMN auth_max_concurrent_shards_per_cookie SET DEFAULT 4,
+      ALTER COLUMN auth_max_concurrent_shards_per_cookie SET NOT NULL;
 
-ALTER TABLE public.workspace_settings
-  DROP CONSTRAINT IF EXISTS chk_ws_settings_auth_max_shards;
+    ALTER TABLE public.workspace_settings
+      DROP CONSTRAINT IF EXISTS chk_ws_settings_auth_max_shards;
 
-ALTER TABLE public.workspace_settings
-  ADD CONSTRAINT chk_ws_settings_auth_max_shards
-  CHECK (auth_max_concurrent_shards_per_cookie BETWEEN 1 AND 6);
+    ALTER TABLE public.workspace_settings
+      ADD CONSTRAINT chk_ws_settings_auth_max_shards
+      CHECK (auth_max_concurrent_shards_per_cookie BETWEEN 1 AND 6);
+  END IF;
+END $mig012_guard$;

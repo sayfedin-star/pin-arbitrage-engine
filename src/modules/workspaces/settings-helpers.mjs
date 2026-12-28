@@ -7,6 +7,11 @@
 
 import { parseStrictFiniteNumber } from '../../lib/validators.mjs';
 import {
+  AUTO_ADAPTIVE_SHARDS_PER_COOKIE,
+  MANUAL_SHARDS_PER_COOKIE_BOUNDS,
+  normalizeManualShardsPerCookie
+} from '../../lib/cookie-runtime-policy.mjs';
+import {
   VALID_RELATED_PIN_ENGINE_MODES,
   WORKSPACE_OPERATIONAL_DEFAULTS,
   DEFAULT_WORKSPACE_PIN_GRAPH_RULES,
@@ -51,8 +56,8 @@ const VALID_NEWBORN_CADENCE_DAYS = Object.freeze([0, 7, 10, 14, 30]);
 export const VALID_TAXONOMY_REFRESH_DAYS = Object.freeze([0, 7, 14, 30]);
 const VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS = Object.freeze([14, 30, 60, 90]);
 export const VALID_DEFAULT_CAPSULE_MODES = Object.freeze(['smart_compound', 'raw_capsule']);
-export const AUTH_MAX_SHARDS_PER_COOKIE_BOUNDS = Object.freeze([1, 6]);
-export const DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE = 4;
+export const AUTH_MAX_SHARDS_PER_COOKIE_BOUNDS = MANUAL_SHARDS_PER_COOKIE_BOUNDS;
+export const DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE = AUTO_ADAPTIVE_SHARDS_PER_COOKIE;
 
 export const EXTRACTION_TARGET_BOUNDS = Object.freeze({
   search: Object.freeze({ min: 10, max: 1000 }),
@@ -156,21 +161,12 @@ export function normalizeTaxonomyScopeIncludeRelated(raw, fallback = true, opts 
 }
 
 /**
- * Normalizes `auth_max_concurrent_shards_per_cookie` into strict safe bounds `[1..6]` (default `4`).
- * Any invalid, empty, boolean, non-finite, `< 1` (including legacy `0`), or `> 6` (including legacy `7..20`)
- * value maps directly to the validated fallback (`4`), NEVER clamping `0 -> 1` or `20 -> 6`.
+ * Normalizes `auth_max_concurrent_shards_per_cookie` into `null` (Auto Adaptive) or manual `[1..20]`.
+ * Any invalid, empty, boolean, non-integer, `< 1` (including `0`), or `> 20` value maps to
+ * the validated fallback (`null` Auto Adaptive by default), NEVER clamping `0 -> 1` or `25 -> 20`.
  */
 export function normalizeAuthMaxShardsPerCookie(raw, fallback = DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE) {
-  const [minCap, maxCap] = AUTH_MAX_SHARDS_PER_COOKIE_BOUNDS;
-  const parsedFallback = parseStrictFiniteNumber(fallback);
-  const roundedFallback = parsedFallback === null ? null : Math.round(parsedFallback);
-  const safeFallback = roundedFallback !== null && roundedFallback >= minCap && roundedFallback <= maxCap
-    ? roundedFallback
-    : DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE;
-  const parsed = parseStrictFiniteNumber(raw);
-  if (parsed === null) return safeFallback;
-  const rounded = Math.round(parsed);
-  return rounded >= minCap && rounded <= maxCap ? rounded : safeFallback;
+  return normalizeManualShardsPerCookie(raw, fallback);
 }
 
 const RETIRED_WORKSPACE_SETTING_KEYS = Object.freeze([

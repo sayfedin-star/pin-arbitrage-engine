@@ -56,10 +56,7 @@ export {
   getWorkspaceCookieStatus,
   saveWorkspaceCookie,
   clearWorkspaceCookie,
-  resolveActivePinterestCookie
-} from './cookie-vault.mjs';
-
-export {
+  resolveActivePinterestCookie,
   listWorkspaceCookies,
   updateWorkspaceCookie,
   deleteWorkspaceCookie,
