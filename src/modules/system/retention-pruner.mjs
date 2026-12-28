@@ -27,6 +27,7 @@ import {
 import { sweepOrphanedCreatorsBatch } from '../workspaces/creator-orphan-reaper.mjs';
 import {
   EPHEMERAL_SERP_RETENTION_DAYS,
+  DISABLED_PROMOTED_SERP_RETENTION_DAYS,
   deleteExpiredTrendsCacheBatch,
   deleteExpiredUnmappedTaxonomyBatch,
   pruneWorkspaceKeywordIntakeBatches,
@@ -53,6 +54,7 @@ const RETENTION_DEFAULTS = Object.freeze({
   batchSize: 5000,
   defaultRetentionDays: 95,
   ephemeralSerpTtlDays: EPHEMERAL_SERP_RETENTION_DAYS,
+  disabledPromotedSerpTtlDays: DISABLED_PROMOTED_SERP_RETENTION_DAYS,
   orphanCreatorBatchSize: 200,
   orphanCreatorMaxBatches: 50,
   timeBudgetMs: 60_000,
@@ -227,41 +229,40 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
     counts[key] = (await runBatchedDelete(fn, bOpts(key, overrideDryRun))).affected;
   };
 
-  // Class A: 30d SERP ephemerals (global + workspace-scoped) + global TTL caches, intake tokens & orphan sweep.
+  // Class A: SERP ephemerals (30d active/7d disabled-promoted; global + workspace-scoped) + global caches, intake tokens & orphan sweep.
   const ttlDays = RETENTION_DEFAULTS.ephemeralSerpTtlDays;
+  const disabledTtlDays = RETENTION_DEFAULTS.disabledPromotedSerpTtlDays;
   const classALanes = [
-    batchLane('keyword_serp_promoted_pins', (lim) => deleteInactivePromotedPinsBatch(sql, { workspaceId: targetWorkspaceId, ttlDays, lim, dryRun })),
+    batchLane('keyword_serp_promoted_pins', (lim) => deleteInactivePromotedPinsBatch(sql, { workspaceId: targetWorkspaceId, ttlDays, disabledTtlDays, lim, dryRun })),
     batchLane('keyword_serp_guest_unresolved', (lim) => deleteDisplacedGuestUnresolvedBatch(sql, { workspaceId: targetWorkspaceId, ttlDays, lim, dryRun }))
   ];
   if (!isWorkspaceScoped) {
+    classALanes.unshift(
+      async () => {
+        const res = await runBatchedDelete((lim) => deleteExpiredTrendsCacheBatch(sql, { lim, dryRun }), bOpts('trends_cache'));
+        counts.trends_cache = res.affected;
+        if (!dryRun && res.affected > 0) {
+          console.log(`  ✓ Purged ${counts.trends_cache} expired trends cache entries.`);
+        }
+      },
+      batchLane('pinterest_interest_taxonomy', (lim) => deleteExpiredUnmappedTaxonomyBatch(sql, { lim, dryRun })),
+      async () => {
+        counts.workspace_keywords_intake_batches = (await runBatchedDelete(
+          (lim) => pruneWorkspaceKeywordIntakeBatches(sql, { intakeBatchDays, maxIntakeBatches, lim, dryRun }),
+          bOpts('workspace_keywords_intake_batches')
+        )).affected;
+        counts.tracked_keywords_intake_meta = (await runBatchedDelete(
+          (lim) => pruneTrackedKeywordIntakeMetaBatch(sql, { intakeBatchDays, lim, dryRun }),
+          bOpts('tracked_keywords_intake_meta')
+        )).affected;
+      }
+    );
     classALanes.push(async () => {
       orphanSweep = await runOrphanedCreatorsSweep(sql, {
         limit: orphanBatchSize, maxBatches: orphanMaxBatches, deadlineMs, dryRun, markExhausted
       });
       counts.orphaned_creators = dryRun ? orphanSweep.candidates : orphanSweep.deleted;
     });
-    if (!dryRun) {
-      classALanes.unshift(
-        async () => {
-          const res = await runBatchedDelete((lim) => deleteExpiredTrendsCacheBatch(sql, { lim }), bOpts('trends_cache', false));
-          counts.trends_cache = res.affected;
-          if (res.affected > 0) {
-            console.log(`  ✓ Purged ${counts.trends_cache} expired trends cache entries.`);
-          }
-        },
-        batchLane('pinterest_interest_taxonomy', (lim) => deleteExpiredUnmappedTaxonomyBatch(sql, { lim }), false),
-        async () => {
-          counts.workspace_keywords_intake_batches = (await runBatchedDelete(
-            (lim) => pruneWorkspaceKeywordIntakeBatches(sql, { intakeBatchDays, maxIntakeBatches, lim }),
-            bOpts('workspace_keywords_intake_batches', false)
-          )).affected;
-          counts.tracked_keywords_intake_meta = (await runBatchedDelete(
-            (lim) => pruneTrackedKeywordIntakeMetaBatch(sql, { intakeBatchDays, lim }),
-            bOpts('tracked_keywords_intake_meta', false)
-          )).affected;
-        }
-      );
-    }
   }
   await executeLanes(classALanes, concurrency);
 

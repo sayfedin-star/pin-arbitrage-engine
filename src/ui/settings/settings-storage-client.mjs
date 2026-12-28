@@ -18,6 +18,7 @@ export function getSettingsStorageClientMembersJs() {
       thresholds: { warning_pct: 70, critical_pct: 85 },
       database_size_bytes: null,
       top_tables: [],
+      promoted_ads: { capture_enabled: false, residual_rows: 0, phantom_campaign_count: 0, estimated_bytes: 0 },
       collected_at: null
     },
     isLoadingStorage: false,
@@ -131,12 +132,46 @@ export function getSettingsStorageClientMembersJs() {
       return Boolean(this.isPruningRetention || this.isSavingRetentionPolicy || !this.isRetentionDaysValid || this.isRetentionPolicyDirty);
     },
 
+    formatTopTableMeta(tbl) {
+      const dead = Number(tbl?.dead_tuples || 0);
+      return '~' + this.formatNumberSafe(tbl?.estimated_rows || 0) +
+        ' rows · table ' + this.formatBytes(tbl?.table_bytes ?? 0) +
+        ' · toast ' + this.formatBytes(tbl?.toast_bytes ?? 0) +
+        ' · idx ' + this.formatBytes(tbl?.index_bytes ?? 0) +
+        (Number.isFinite(dead) && dead > 0 ? (' · dead ' + this.formatNumberSafe(dead)) : '');
+    },
+
+    hasResidualPromotedBloat() {
+      const pa = this.storageDisk?.promoted_ads;
+      return Boolean(
+        !this.capturePromotedAds &&
+        !pa?.capture_enabled &&
+        (Number(pa?.residual_rows || 0) > 0 || Number(pa?.phantom_campaign_count || 0) > 0)
+      );
+    },
+
+    formatResidualPromotedSummary() {
+      const pa = this.storageDisk?.promoted_ads || {};
+      const rows = Math.max(0, Number(pa.residual_rows || 0) || 0);
+      const bytes = Math.max(0, Number(pa.estimated_bytes || 0) || 0);
+      const phantoms = Math.max(0, Number(pa.phantom_campaign_count || 0) || 0);
+      const base = this.formatNumberSafe(rows) + ' residual promoted ad ' + (rows === 1 ? 'row' : 'rows') +
+        ' (~' + this.formatBytes(bytes) + ' estimated reclaimable)';
+      const phantomNote = phantoms > 0
+        ? (' · ' + this.formatNumberSafe(phantoms) + ' stale campaign promoted-ad ' + (phantoms === 1 ? 'count' : 'counts'))
+        : '';
+      return base + phantomNote + ' while Capture Promoted Ads is OFF.';
+    },
+
     formatPruneBreakdown(res) {
       if (!res || !res.classes) return '';
       const parts = [];
-      const b = res.classes.class_b || {};
-      const c = res.classes.class_c || {};
-      for (const [k, v] of Object.entries({ ...b, ...c })) {
+      const merged = {
+        ...(res.classes.class_a || {}),
+        ...(res.classes.class_b || {}),
+        ...(res.classes.class_c || {})
+      };
+      for (const [k, v] of Object.entries(merged)) {
         const cnt = Number(v || 0);
         if (cnt > 0) parts.push(k + ': ' + this.formatNumberSafe(cnt));
       }
@@ -151,6 +186,7 @@ export function getSettingsStorageClientMembersJs() {
         if (!res.ok) throw new Error(res.error || 'Failed to load storage telemetry');
         if (res.data && res.data.disk && typeof res.data.disk === 'object') {
           const d = res.data.disk;
+          const pa = d.promoted_ads && typeof d.promoted_ads === 'object' ? d.promoted_ads : null;
           this.storageDisk = {
             available: Boolean(d.available),
             mount_path: d.mount_path ? String(d.mount_path) : null,
@@ -162,6 +198,12 @@ export function getSettingsStorageClientMembersJs() {
             thresholds: d.thresholds || { warning_pct: 70, critical_pct: 85 },
             database_size_bytes: d.database_size_bytes ?? null,
             top_tables: Array.isArray(d.top_tables) ? d.top_tables : [],
+            promoted_ads: {
+              capture_enabled: Boolean(pa?.capture_enabled),
+              residual_rows: Math.max(0, Number(pa?.residual_rows || 0) || 0),
+              phantom_campaign_count: Math.max(0, Number(pa?.phantom_campaign_count || 0) || 0),
+              estimated_bytes: Math.max(0, Number(pa?.estimated_bytes || 0) || 0)
+            },
             collected_at: d.collected_at || null
           };
         }
@@ -249,7 +291,7 @@ export function getSettingsStorageClientMembersJs() {
       if (days === null) return;
       const confirmed = await this.confirmAction({
         title: 'Prune Workspace History',
-        message: 'Permanently delete historical rows older than ' + days + ' days for this workspace (Class B + exclusively-owned Class C)? Shared multi-workspace rows and Day-1 baseline anchors are preserved.',
+        message: 'Permanently delete expired rows older than ' + days + ' days for this workspace (Class A ephemeral SERP + Class B history + exclusively-owned Class C)? Shared multi-workspace rows and Day-1 baseline anchors are preserved.',
         confirmLabel: 'Prune History',
         cancelLabel: 'Cancel',
         destructive: true
@@ -286,6 +328,9 @@ export function getSettingsStorageClientMembersJs() {
         const resolved = typeof saved.capture_promoted_ads === 'boolean' ? saved.capture_promoted_ads : nextVal;
         this.savedCapturePromotedAds = resolved;
         this.capturePromotedAds = resolved;
+        if (this.storageDisk && this.storageDisk.promoted_ads) {
+          this.storageDisk.promoted_ads.capture_enabled = resolved;
+        }
         this.notify(resolved ? 'Capture Promoted Ads enabled' : 'Capture Promoted Ads disabled', 'success');
       } catch (err) {
         this.capturePromotedAds = prevVal;
@@ -314,7 +359,11 @@ export function getSettingsStorageClientMembersJs() {
         invalidateBoot('folders');
         this.clearPromotedResult = res.data || null;
         const deleted = Number(res.data?.deleted_count || 0);
-        this.notify('Cleared ' + this.formatNumberSafe(deleted) + ' promoted ad row' + (deleted === 1 ? '' : 's') + ' for this workspace.', 'success');
+        const reset = Number(res.data?.folder_stats_reset || 0);
+        const toastMsg = deleted === 0 && reset > 0
+          ? ('Reset stale promoted ad counters on ' + this.formatNumberSafe(reset) + ' campaign' + (reset === 1 ? '' : 's') + ' for this workspace.')
+          : ('Cleared ' + this.formatNumberSafe(deleted) + ' promoted ad row' + (deleted === 1 ? '' : 's') + ' for this workspace.');
+        this.notify(toastMsg, 'success');
         await this.loadStorageTelemetry();
       } catch (err) {
         this.capturePromotedError = err.message || 'Failed to clear promoted ads';

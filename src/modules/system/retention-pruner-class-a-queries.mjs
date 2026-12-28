@@ -9,6 +9,7 @@
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 
 export const EPHEMERAL_SERP_RETENTION_DAYS = 30;
+export const DISABLED_PROMOTED_SERP_RETENTION_DAYS = 7;
 
 function resolveOptionalWorkspaceId(workspaceId) {
   if (workspaceId === null || workspaceId === undefined) return null;
@@ -29,7 +30,14 @@ function workspaceDriverSubquerySql(sql, wid) {
     : sql`(SELECT id FROM workspaces ORDER BY id ASC)`;
 }
 
-export function deleteExpiredTrendsCacheBatch(sql, { lim = 5000 }) {
+export function deleteExpiredTrendsCacheBatch(sql, { lim = 5000, dryRun = false } = {}) {
+  if (dryRun) {
+    return sql`
+      SELECT COUNT(*)::int AS cnt
+      FROM trends_cache tc
+      WHERE tc.expires_at <= NOW();
+    `;
+  }
   return sql`
     WITH doomed AS (
       SELECT tc.cache_kind, tc.country, tc.filter_key
@@ -47,7 +55,15 @@ export function deleteExpiredTrendsCacheBatch(sql, { lim = 5000 }) {
   `;
 }
 
-export function deleteExpiredUnmappedTaxonomyBatch(sql, { lim = 5000 }) {
+export function deleteExpiredUnmappedTaxonomyBatch(sql, { lim = 5000, dryRun = false } = {}) {
+  if (dryRun) {
+    return sql`
+      SELECT COUNT(*)::int AS cnt
+      FROM pinterest_interest_taxonomy pit
+      WHERE pit.mapped = FALSE
+        AND pit.expires_at <= NOW();
+    `;
+  }
   return sql`
     WITH doomed AS (
       SELECT pit.country, pit.slug
@@ -66,39 +82,45 @@ export function deleteExpiredUnmappedTaxonomyBatch(sql, { lim = 5000 }) {
   `;
 }
 
-export function pruneWorkspaceKeywordIntakeBatches(sql, { intakeBatchDays, maxIntakeBatches, lim = 5000 }) {
+export function pruneWorkspaceKeywordIntakeBatches(sql, { intakeBatchDays, maxIntakeBatches, lim = 5000, dryRun = false } = {}) {
+  const predSql = sql`
+    jsonb_typeof(wk.metadata) = 'object'
+    AND wk.metadata ?| ARRAY['intake_batches', 'intake_batch_id']
+    AND (
+      (
+        jsonb_typeof(wk.metadata->'intake_batches') = 'object'
+        AND (
+          (SELECT COUNT(*) FROM jsonb_object_keys(wk.metadata->'intake_batches')) > ${maxIntakeBatches}::int
+          OR EXISTS (
+            SELECT 1
+            FROM jsonb_each(wk.metadata->'intake_batches') AS e(k, v)
+            WHERE jsonb_typeof(e.v) <> 'object'
+               OR CASE
+                 WHEN (e.v->>'created_at') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
+                 THEN (e.v->>'created_at')::timestamptz < NOW() - (${intakeBatchDays}::int * INTERVAL '1 day')
+                 ELSE TRUE
+               END
+          )
+        )
+      )
+      OR (
+        wk.metadata ? 'intake_batch_id'
+        AND (
+          jsonb_typeof(wk.metadata->'intake_batches') <> 'object'
+          OR NOT ((wk.metadata->'intake_batches') ? (wk.metadata->>'intake_batch_id'))
+        )
+        AND wk.updated_at < NOW() - (${intakeBatchDays}::int * INTERVAL '1 day')
+      )
+    )
+  `;
+  if (dryRun) {
+    return sql`SELECT COUNT(*)::int AS cnt FROM workspace_keywords wk WHERE ${predSql};`;
+  }
   return sql`
     WITH candidates AS (
       SELECT wk.workspace_id, wk.keyword_id, wk.metadata
       FROM workspace_keywords wk
-      WHERE jsonb_typeof(wk.metadata) = 'object'
-        AND wk.metadata ?| ARRAY['intake_batches', 'intake_batch_id']
-        AND (
-          (
-            jsonb_typeof(wk.metadata->'intake_batches') = 'object'
-            AND (
-              (SELECT COUNT(*) FROM jsonb_object_keys(wk.metadata->'intake_batches')) > ${maxIntakeBatches}::int
-              OR EXISTS (
-                SELECT 1
-                FROM jsonb_each(wk.metadata->'intake_batches') AS e(k, v)
-                WHERE jsonb_typeof(e.v) <> 'object'
-                   OR CASE
-                     WHEN (e.v->>'created_at') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
-                     THEN (e.v->>'created_at')::timestamptz < NOW() - (${intakeBatchDays}::int * INTERVAL '1 day')
-                     ELSE TRUE
-                   END
-              )
-            )
-          )
-          OR (
-            wk.metadata ? 'intake_batch_id'
-            AND (
-              jsonb_typeof(wk.metadata->'intake_batches') <> 'object'
-              OR NOT ((wk.metadata->'intake_batches') ? (wk.metadata->>'intake_batch_id'))
-            )
-            AND wk.updated_at < NOW() - (${intakeBatchDays}::int * INTERVAL '1 day')
-          )
-        )
+      WHERE ${predSql}
       LIMIT ${lim}
     ),
     recomputed AS (
@@ -149,26 +171,32 @@ export function pruneWorkspaceKeywordIntakeBatches(sql, { intakeBatchDays, maxIn
   `;
 }
 
-export function pruneTrackedKeywordIntakeMetaBatch(sql, { intakeBatchDays, lim = 5000 }) {
+export function pruneTrackedKeywordIntakeMetaBatch(sql, { intakeBatchDays, lim = 5000, dryRun = false } = {}) {
+  const predSql = sql`
+    jsonb_typeof(tk.metadata) = 'object'
+    AND tk.metadata <> '{}'::jsonb
+    AND EXISTS (
+      SELECT 1
+      FROM jsonb_each(tk.metadata) AS e(k, v)
+      WHERE e.k ~ '^intake_ws_[1-9][0-9]*$'
+        AND (
+          CASE
+            WHEN jsonb_typeof(e.v) = 'object'
+              AND (e.v->>'created_at') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
+            THEN (e.v->>'created_at')::timestamptz < NOW() - (${intakeBatchDays}::int * INTERVAL '1 day')
+            ELSE tk.updated_at < NOW() - (${intakeBatchDays}::int * INTERVAL '1 day')
+          END
+        )
+    )
+  `;
+  if (dryRun) {
+    return sql`SELECT COUNT(*)::int AS cnt FROM tracked_keywords tk WHERE ${predSql};`;
+  }
   return sql`
     WITH candidates AS (
       SELECT tk.id, tk.metadata, tk.updated_at
       FROM tracked_keywords tk
-      WHERE jsonb_typeof(tk.metadata) = 'object'
-        AND tk.metadata <> '{}'::jsonb
-        AND EXISTS (
-          SELECT 1
-          FROM jsonb_each(tk.metadata) AS e(k, v)
-          WHERE e.k ~ '^intake_ws_[1-9][0-9]*$'
-            AND (
-              CASE
-                WHEN jsonb_typeof(e.v) = 'object'
-                  AND (e.v->>'created_at') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
-                THEN (e.v->>'created_at')::timestamptz < NOW() - (${intakeBatchDays}::int * INTERVAL '1 day')
-                ELSE tk.updated_at < NOW() - (${intakeBatchDays}::int * INTERVAL '1 day')
-              END
-            )
-        )
+      WHERE ${predSql}
       LIMIT ${lim}
     ),
     cleaned AS (
@@ -285,19 +313,24 @@ export function deleteDisplacedGuestUnresolvedBatch(
 }
 
 /**
- * Class A unconditional 30-day TTL pruner for `keyword_serp_promoted_pins` rows via a
- * disjoint 2-branch `UNION ALL`:
- * - Branch 1: `is_active_latest = FALSE` rows past TTL (hits `idx_kspp_inactive_retention`).
- * - Branch 2: legacy/orphaned `is_active_latest = TRUE` rows past TTL under workspaces with
- *   `capture_promoted_ads = FALSE` (closes the disabled-capture retention leak).
+ * Class A unconditional TTL pruner for `keyword_serp_promoted_pins` via a disjoint 2-branch `UNION ALL`:
+ * - `capture_promoted_ads = TRUE`: preserves 30d TTL (`ttlDays`) on `is_active_latest = FALSE` (`0` active rows touched).
+ * - `capture_promoted_ads = FALSE`: enforces 7d TTL (`disabledTtlDays`) across BOTH inactive and active rows.
  */
 export function deleteInactivePromotedPinsBatch(
   sql,
-  { workspaceId = null, ttlDays = EPHEMERAL_SERP_RETENTION_DAYS, lim = 5000, dryRun = false } = {}
+  {
+    workspaceId = null,
+    ttlDays = EPHEMERAL_SERP_RETENTION_DAYS,
+    disabledTtlDays = DISABLED_PROMOTED_SERP_RETENTION_DAYS,
+    lim = 5000,
+    dryRun = false
+  } = {}
 ) {
   const wid = resolveOptionalWorkspaceId(workspaceId);
   const wsDriverSql = workspaceDriverSubquerySql(sql, wid);
   const days = Math.max(1, Math.trunc(Number(ttlDays) || EPHEMERAL_SERP_RETENTION_DAYS));
+  const offDays = Math.max(1, Math.trunc(Number(disabledTtlDays) || DISABLED_PROMOTED_SERP_RETENTION_DAYS));
   if (dryRun) {
     return sql`
       SELECT COALESCE(SUM(d.cnt), 0)::int AS cnt
@@ -311,7 +344,7 @@ export function deleteInactivePromotedPinsBatch(
             FROM keyword_serp_promoted_pins kspp
             WHERE kspp.workspace_id = w.id
               AND kspp.is_active_latest = FALSE
-              AND kspp.last_seen_at < NOW() - (${days}::int * INTERVAL '1 day')
+              AND kspp.last_seen_at < NOW() - ((CASE WHEN COALESCE(ws.capture_promoted_ads, FALSE) = FALSE THEN ${offDays}::int ELSE ${days}::int END) * INTERVAL '1 day')
           )
           UNION ALL
           (
@@ -320,7 +353,7 @@ export function deleteInactivePromotedPinsBatch(
             WHERE kspp.workspace_id = w.id
               AND kspp.is_active_latest = TRUE
               AND COALESCE(ws.capture_promoted_ads, FALSE) = FALSE
-              AND kspp.last_seen_at < NOW() - (${days}::int * INTERVAL '1 day')
+              AND kspp.last_seen_at < NOW() - (${offDays}::int * INTERVAL '1 day')
           )
         ) u
       ) d ON TRUE;
@@ -338,7 +371,7 @@ export function deleteInactivePromotedPinsBatch(
           FROM keyword_serp_promoted_pins kspp
           WHERE kspp.workspace_id = w.id
             AND kspp.is_active_latest = FALSE
-            AND kspp.last_seen_at < NOW() - (${days}::int * INTERVAL '1 day')
+            AND kspp.last_seen_at < NOW() - ((CASE WHEN COALESCE(ws.capture_promoted_ads, FALSE) = FALSE THEN ${offDays}::int ELSE ${days}::int END) * INTERVAL '1 day')
           ORDER BY kspp.last_seen_at ASC
           LIMIT ${lim}
         )
@@ -349,7 +382,7 @@ export function deleteInactivePromotedPinsBatch(
           WHERE kspp.workspace_id = w.id
             AND kspp.is_active_latest = TRUE
             AND COALESCE(ws.capture_promoted_ads, FALSE) = FALSE
-            AND kspp.last_seen_at < NOW() - (${days}::int * INTERVAL '1 day')
+            AND kspp.last_seen_at < NOW() - (${offDays}::int * INTERVAL '1 day')
           ORDER BY kspp.last_seen_at ASC
           LIMIT ${lim}
         )
@@ -363,7 +396,7 @@ export function deleteInactivePromotedPinsBatch(
       AND target.keyword_id = d.keyword_id
       AND target.ad_identity_key = d.ad_identity_key
       AND (target.is_active_latest = FALSE OR d.capture_off)
-      AND target.last_seen_at < NOW() - (${days}::int * INTERVAL '1 day')
+      AND target.last_seen_at < NOW() - ((CASE WHEN d.capture_off THEN ${offDays}::int ELSE ${days}::int END) * INTERVAL '1 day')
     RETURNING target.ad_identity_key;
   `;
 }

@@ -1,16 +1,25 @@
 /**
  * src/routes/workspaces-retention-routes.mjs
  *
- * Layer-5 Workspace Storage Telemetry & Manual Opt-In Retention Pruner Routes (`<= 115 NL`, 0 SCCs):
+ * Layer-5 Workspace Storage Telemetry & Manual Opt-In Retention Pruner Routes (`<= 418 NL`, 0 SCCs):
  * - `GET /api/workspaces/storage`: live host disk capacity (including monitored `mount_path`),
- *   alert levels (`ok` / `warning` >= 70% / `critical` >= 85%), and PostgreSQL DB + top-5 table sizes.
+ *   alert levels (`ok` / `warning` >= 70% / `critical` >= 85%), PostgreSQL DB + top-5 table sizes
+ *   (including TOAST & dead tuples), and workspace-scoped residual promoted-ads telemetry.
  * - `POST /api/workspaces/retention/prune`: strictly workspace-scoped manual dry-run preview or execution
- *   (`WS1 === WSN`, Class B + exclusively-owned Class C, reusing canonical `scripts/lib/retention-pruner.mjs`).
- * - `POST /api/workspaces/retention/clear-promoted`: workspace-scoped batched promoted-ads reclamation,
- *   synchronous `folder_summary_stats` reset, workspace cache invalidation, and non-blocking post-commit VACUUM.
+ *   (`WS1 === WSN`, Class A/B/C) guarded by unified per-workspace in-process + PG16 advisory locks.
+ * - `POST /api/workspaces/retention/clear-promoted`: workspace-scoped PK-indexed promoted-ads reclamation,
+ *   synchronous `folder_summary_stats` reset, workspace cache invalidation, and non-blocking TRUNCATE/VACUUM.
  */
 
 import { runTelemetryRetentionPruner } from '../modules/system/retention-pruner.mjs';
+import {
+  acquireRetentionLock,
+  isRetentionBusyInProcess
+} from '../modules/system/retention-locks.mjs';
+import {
+  readWorkspacePromotedAdsTelemetry,
+  reclaimWorkspacePromotedAds
+} from '../modules/system/promoted-reclamation.mjs';
 import { collectDiskTelemetry } from '../db/disk-telemetry.mjs';
 import { parseStrictFiniteNumber } from '../lib/validators.mjs';
 import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
@@ -30,43 +39,6 @@ import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 const NO_STORE_HEADER = 'private, no-store, no-cache, must-revalidate';
 const DEFAULT_PRUNE_COOLDOWN_MS = 30_000;
 const MAX_COOLDOWN_TRACKED_KEYS = 256;
-const CLEAR_PROMOTED_BATCH_SIZE = 25_000;
-const CLEAR_PROMOTED_MAX_BATCHES = 40;
-const CLEAR_PROMOTED_TIME_BUDGET_MS = 20_000;
-const CLEAR_PROMOTED_VACUUM_WAIT_MS = 3_000;
-
-function parseDeletedBatchCount(rows) {
-  if (Array.isArray(rows)) {
-    if (rows.length > 0 && rows[0] && typeof rows[0] === 'object' && 'deleted_count' in rows[0]) {
-      return Math.max(0, Number(rows[0].deleted_count) || 0);
-    }
-    return rows.length;
-  }
-  return Math.max(0, Number(rows) || 0);
-}
-
-async function runBoundedPostCommitVacuum(sql, waitMs = CLEAR_PROMOTED_VACUUM_WAIT_MS) {
-  const rawSql = sql.noRetry || sql;
-  let timer = null;
-  const vacuumPromise = (async () => {
-    try {
-      await rawSql`VACUUM (ANALYZE) public.keyword_serp_promoted_pins;`;
-      return 'completed';
-    } catch (err) {
-      console.warn('[workspaces-retention-routes] Post-clear VACUUM (ANALYZE) warning:', err?.message || String(err));
-      return 'warning';
-    }
-  })();
-  const timeoutPromise = new Promise((resolve) => {
-    timer = setTimeout(() => resolve('deferred'), waitMs);
-    if (typeof timer?.unref === 'function') timer.unref();
-  });
-  try {
-    return await Promise.race([vacuumPromise, timeoutPromise]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
 
 function resolvePruneCooldownMs(env) {
   const raw = env?.PAE_RETENTION_PRUNE_COOLDOWN_MS ?? process.env.PAE_RETENTION_PRUNE_COOLDOWN_MS;
@@ -98,9 +70,15 @@ function parsePruneRequestBody(body) {
   return { dryRun, retentionDays };
 }
 
+function recordCooldownStamp(map, key, nowMs) {
+  if (map.size >= MAX_COOLDOWN_TRACKED_KEYS) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(key, nowMs);
+}
+
 export function registerWorkspaceRetentionRoutes(app) {
-  let pruneInFlight = false;
-  const clearPromotedInFlight = new Set();
   const cooldownMapBySql = new WeakMap();
   const getCooldownMap = (sqlRef) => {
     const key = sqlRef.noRetry || sqlRef;
@@ -112,16 +90,19 @@ export function registerWorkspaceRetentionRoutes(app) {
     return map;
   };
 
-  // GET /api/workspaces/storage — live host disk telemetry & PG top-5 tables
+  // GET /api/workspaces/storage — live host disk telemetry, PG top-5 tables & workspace promoted-ads residual signal
   app.get('/api/workspaces/storage', buildOkResponseSchema(WORKSPACE_STORAGE_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
     reply.header('Cache-Control', NO_STORE_HEADER);
     const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const disk = await collectDiskTelemetry({ sql, env });
+    const [disk, promotedAds] = await Promise.all([
+      collectDiskTelemetry({ sql, env }),
+      readWorkspacePromotedAdsTelemetry(sql, numericWid)
+    ]);
     return jsonResponse({
       success: true,
       workspace_id: numericWid,
-      disk
+      disk: { ...disk, promoted_ads: promotedAds }
     }, 200, -1);
   });
 
@@ -150,7 +131,8 @@ export function registerWorkspaceRetentionRoutes(app) {
       }, 503, -1);
     }
 
-    if (pruneInFlight) {
+    const scopeKey = sql.noRetry || sql;
+    if (isRetentionBusyInProcess(scopeKey, numericWid)) {
       return jsonResponse({
         success: false,
         error: 'PRUNE_IN_PROGRESS',
@@ -180,7 +162,16 @@ export function registerWorkspaceRetentionRoutes(app) {
       }
     }
 
-    pruneInFlight = true;
+    const lock = await acquireRetentionLock(sql, { workspaceId: numericWid, scopeKey });
+    if (!lock.acquired) {
+      return jsonResponse({
+        success: false,
+        error: 'PRUNE_IN_PROGRESS',
+        code: 'PRUNE_IN_PROGRESS',
+        message: 'A telemetry retention prune is already running. Retry once the active run completes.'
+      }, 409, -1, { 'Retry-After': '5' });
+    }
+
     let result;
     try {
       result = await runTelemetryRetentionPruner(sql, {
@@ -191,14 +182,10 @@ export function registerWorkspaceRetentionRoutes(app) {
         concurrency: 1
       });
       if (cooldownMs > 0) {
-        if (lastPruneCompletedAt.size >= MAX_COOLDOWN_TRACKED_KEYS) {
-          const oldestKey = lastPruneCompletedAt.keys().next().value;
-          if (oldestKey !== undefined) lastPruneCompletedAt.delete(oldestKey);
-        }
-        lastPruneCompletedAt.set(cooldownKey, Date.now());
+        recordCooldownStamp(lastPruneCompletedAt, cooldownKey, Date.now());
       }
     } finally {
-      pruneInFlight = false;
+      await lock.release();
     }
 
     if (!result.dry_run && (Number(result.totals?.total || 0) > 0 || Number(result.totals?.nullified || 0) > 0)) {
@@ -219,7 +206,7 @@ export function registerWorkspaceRetentionRoutes(app) {
     }, 200, -1);
   });
 
-  // POST /api/workspaces/retention/clear-promoted — workspace-scoped batched promoted-ads reclamation (`WS1 === WSN`)
+  // POST /api/workspaces/retention/clear-promoted — workspace-scoped PK-indexed promoted-ads reclamation (`WS1 === WSN`)
   app.post('/api/workspaces/retention/clear-promoted', buildOkResponseSchema(WORKSPACE_RETENTION_CLEAR_PROMOTED_200_SCHEMA), async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
     reply.header('Cache-Control', NO_STORE_HEADER);
@@ -233,7 +220,8 @@ export function registerWorkspaceRetentionRoutes(app) {
       }, 503, -1);
     }
 
-    if (clearPromotedInFlight.has(numericWid)) {
+    const scopeKey = sql.noRetry || sql;
+    if (isRetentionBusyInProcess(scopeKey, numericWid)) {
       return jsonResponse({
         success: false,
         error: 'CLEAR_PROMOTED_IN_PROGRESS',
@@ -263,81 +251,38 @@ export function registerWorkspaceRetentionRoutes(app) {
       }
     }
 
-    clearPromotedInFlight.add(numericWid);
-    let deletedCount = 0;
-    let batches = 0;
-    let budgetExhausted = false;
-    let folderStatsReset = 0;
+    const lock = await acquireRetentionLock(sql, { workspaceId: numericWid, scopeKey });
+    if (!lock.acquired) {
+      return jsonResponse({
+        success: false,
+        error: 'CLEAR_PROMOTED_IN_PROGRESS',
+        code: 'CLEAR_PROMOTED_IN_PROGRESS',
+        message: `Promoted ads reclamation is already running for workspace ${numericWid}. Retry once the active run completes.`
+      }, 409, -1, { 'Retry-After': '5' });
+    }
+
+    let reclaimRes;
     try {
-      const deadlineMs = Date.now() + CLEAR_PROMOTED_TIME_BUDGET_MS;
-      while (batches < CLEAR_PROMOTED_MAX_BATCHES) {
-        if (Date.now() >= deadlineMs) {
-          budgetExhausted = true;
-          break;
-        }
-        const delRows = await sql`
-          WITH deleted AS (
-            DELETE FROM keyword_serp_promoted_pins
-            WHERE ctid IN (
-              SELECT ctid
-              FROM keyword_serp_promoted_pins
-              WHERE workspace_id = ${numericWid}
-              LIMIT ${CLEAR_PROMOTED_BATCH_SIZE}
-            )
-            RETURNING 1
-          )
-          SELECT COUNT(*)::int AS deleted_count FROM deleted;
-        `;
-        const chunkDeleted = parseDeletedBatchCount(delRows);
-        deletedCount += chunkDeleted;
-        batches += 1;
-        if (chunkDeleted < CLEAR_PROMOTED_BATCH_SIZE) break;
-        if (batches >= CLEAR_PROMOTED_MAX_BATCHES) budgetExhausted = true;
-      }
-
-      if (budgetExhausted) {
-        await sql`
-          UPDATE folder_summary_stats
-          SET dirty_version = dirty_version + 1,
-              refreshed_at = NOW()
-          WHERE workspace_id = ${numericWid};
-        `;
-      } else {
-        const fssRows = await sql`
-          UPDATE folder_summary_stats
-          SET promoted_ads_count = 0,
-              dirty_version = dirty_version + 1,
-              refreshed_at = NOW()
-          WHERE workspace_id = ${numericWid}
-          RETURNING folder_id;
-        `;
-        folderStatsReset = Array.isArray(fssRows) ? fssRows.length : 0;
-
-        if (cooldownMs > 0) {
-          if (lastCompletedAt.size >= MAX_COOLDOWN_TRACKED_KEYS) {
-            const oldestKey = lastCompletedAt.keys().next().value;
-            if (oldestKey !== undefined) lastCompletedAt.delete(oldestKey);
-          }
-          lastCompletedAt.set(cooldownKey, Date.now());
-        }
+      reclaimRes = await reclaimWorkspacePromotedAds(sql, numericWid);
+      if (!reclaimRes.budgetExhausted && cooldownMs > 0) {
+        recordCooldownStamp(lastCompletedAt, cooldownKey, Date.now());
       }
     } finally {
-      clearPromotedInFlight.delete(numericWid);
+      await lock.release();
     }
 
     invalidateWorkspaceCaches(numericWid);
     await invalidateWorkspaceEdgeCache(numericWid).catch(() => {});
 
-    const vacuumStatus = deletedCount > 0 ? await runBoundedPostCommitVacuum(sql) : 'skipped';
-
     return jsonResponse({
       success: true,
       workspace_id: numericWid,
-      deleted_count: deletedCount,
-      batches,
-      budget_exhausted: budgetExhausted,
-      folder_stats_reset: folderStatsReset,
-      vacuum_status: vacuumStatus
+      deleted_count: reclaimRes.deletedCount,
+      batches: reclaimRes.batches,
+      budget_exhausted: reclaimRes.budgetExhausted,
+      folder_stats_reset: reclaimRes.folderStatsReset,
+      reclamation_mode: reclaimRes.reclamation_mode,
+      vacuum_status: reclaimRes.vacuum_status
     }, 200, -1);
   });
 }

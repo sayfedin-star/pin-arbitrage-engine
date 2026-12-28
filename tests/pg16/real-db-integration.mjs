@@ -80,6 +80,7 @@ import { runPrBAuthCapMig012Pg16Tests } from './helpers/pr-b-auth-cap-mig012-pg1
 import { runPr04HydrationVelocityScalePg16Tests } from './helpers/pr04-hydration-velocity-scale-pg16-tests.mjs';
 import { runMig013PerfStoragePg16Tests } from './helpers/mig013-perf-storage-pg16-tests.mjs';
 import { runMig014SchemaCleanSlatePg16Tests } from './helpers/mig014-schema-clean-slate-pg16-tests.mjs';
+import { runPr09bRetentionToastReclamationPg16Tests } from './helpers/pr09b-retention-toast-reclamation-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -345,5 +346,9 @@ describe('PG16 Real-Database Integration (001..014 Canonical Schema & Behavioral
 
   it('proves PR-08 Migration 014 Clean-Slate Schema Mirror on real PG16: pre-014 backfill & corrupt fallback, 45 tables & 0 of 15 dropped symbols, 001..014 --force replay with 0 workspace_settings attnum churn, read-only superseded-checksum allowlist skip & fail-closed tamper guard, and tightened chk_nr_run_type & chk_ws_taxonomy_refresh_days', async () => {
     await runMig014SchemaCleanSlatePg16Tests(sql);
+  });
+
+  it('proves PR-09B O(N) retention pruner, exact PG16 TOAST telemetry, unified advisory locks & non-blocking promoted-ads reclamation on real PG16', async () => {
+    await runPr09bRetentionToastReclamationPg16Tests(sql, DATABASE_URL);
   });
 });
