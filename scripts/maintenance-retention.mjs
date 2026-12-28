@@ -26,6 +26,10 @@ import {
   renderMarkdownTable
 } from './lib/fleet-runner.mjs';
 import { runTelemetryRetentionPruner } from '../src/modules/system/retention-pruner.mjs';
+import {
+  RETENTION_LOCK_CLASS_ID,
+  acquireRetentionLock
+} from '../src/modules/system/retention-locks.mjs';
 import { runDomainRollupRefresh } from './lib/domain-enrich-runners.mjs';
 import { writeOvernightStageHeartbeat } from '../src/modules/overnight/overnight-state-store.mjs';
 
@@ -116,6 +120,43 @@ async function analyzeHotTables(sql) {
   return { analyzedCount, warnings };
 }
 
+function buildSkippedLockPruneResult(cfg) {
+  return {
+    mode: cfg.workspaceId !== null ? 'workspace_sweep' : 'global_sweep',
+    dry_run: cfg.dryRun,
+    workspace_id: cfg.workspaceId,
+    retention_days: null,
+    enabled_workspace_count: 0,
+    budget_exhausted: false,
+    skipped_lock: true,
+    orphan_creators_sweep: { scanned: 0, deleted: 0, candidates: 0, batches: 0, has_more: false },
+    classes: {
+      class_a: {
+        trends_cache: 0,
+        pinterest_interest_taxonomy: 0,
+        workspace_keywords_intake_batches: 0,
+        tracked_keywords_intake_meta: 0,
+        keyword_serp_guest_unresolved: 0,
+        keyword_serp_promoted_pins: 0,
+        orphaned_creators: 0
+      },
+      class_b: {
+        keyword_serp_daily_history: 0,
+        keyword_expansions: 0,
+        keyword_serp_positions: 0,
+        newborn_runs: 0
+      },
+      class_c: {
+        pins_daily_metrics: 0,
+        keyword_popular_pins_history: 0,
+        competitor_history_snapshots: 0
+      }
+    },
+    nullified: { workspace_newborn_pins_last_run_nullified: 0 },
+    totals: { class_a: 0, class_b: 0, class_c: 0, total: 0, nullified: 0 }
+  };
+}
+
 export async function runMaintenanceRetention({ sql, argv = [], env = process.env, runRollupRefreshFn = runDomainRollupRefresh } = {}) {
   const cfg = parseMaintenanceRetentionArgs(argv, env);
   const workspaceScope = cfg.workspaceId !== null ? `workspace:${cfg.workspaceId}` : 'all';
@@ -132,13 +173,29 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
   console.log('================================================================');
   console.log(`[Config] Scope: ${workspaceScope} | Budget: ${cfg.timeBudgetMs}ms | Batch: ${cfg.batchSize} | Dry-Run: ${cfg.dryRun} | Skip ANALYZE: ${cfg.skipAnalyze}`);
 
-  const pruneResult = await runTelemetryRetentionPruner(sql, {
-    workspaceId: cfg.workspaceId,
-    requireOptIn: true,
-    timeBudgetMs: cfg.timeBudgetMs,
-    batchSize: cfg.batchSize,
-    dryRun: cfg.dryRun
-  });
+  let pruneResult;
+  let skippedLock = false;
+  const lock = await acquireRetentionLock(sql, { workspaceId: cfg.workspaceId });
+  if (!lock.acquired) {
+    skippedLock = true;
+    console.warn(
+      `[maintenance-retention] Skipping retention prune due to advisory lock contention ` +
+      `(class=${RETENTION_LOCK_CLASS_ID}, scope=${workspaceScope}, reason=${lock.reason || 'advisory_lock'}, busy=${lock.busyWorkspaceId ?? 'unknown'}).`
+    );
+    pruneResult = buildSkippedLockPruneResult(cfg);
+  } else {
+    try {
+      pruneResult = await runTelemetryRetentionPruner(sql, {
+        workspaceId: cfg.workspaceId,
+        requireOptIn: true,
+        timeBudgetMs: cfg.timeBudgetMs,
+        batchSize: cfg.batchSize,
+        dryRun: cfg.dryRun
+      });
+    } finally {
+      await lock.release();
+    }
+  }
 
   const stage5Result = String(env?.STAGE5_RESULT || '').trim().toLowerCase();
   const stage5Enabled = String(env?.STAGE5_ENABLED || '').trim().toLowerCase();
@@ -214,7 +271,7 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
         ['Workspace Scope', scopeSummary],
         ['Mode', cfg.dryRun ? 'Dry-Run (0 writes)' : 'Live Apply'],
         [`Class A ${actionLabel} (Caches/Intake/Ephemeral/Orphans)`, String(pruneResult?.totals?.class_a || 0)],
-        [`Class A Promoted Ads (30d TTL ${actionLabel})`, String(promotedPinsCount)],
+        [`Class A Promoted Ads (30d/7d TTL ${actionLabel})`, String(promotedPinsCount)],
         [`Class A Displaced Guest Unresolved (30d TTL ${actionLabel})`, String(guestUnresolvedCount)],
         [`Class A Orphaned Creators (${actionLabel})`, orphanSummary],
         [`Class B ${actionLabel} (Workspace History)`, String(pruneResult?.totals?.class_b || 0)],
@@ -236,6 +293,7 @@ export async function runMaintenanceRetention({ sql, argv = [], env = process.en
     workspace_id: cfg.workspaceId,
     workspace_scope: workspaceScope,
     dry_run: cfg.dryRun,
+    skipped_lock: skippedLock,
     prune: pruneResult,
     rollup_refreshed: rollupRefreshed,
     analyzed_tables: analyzeResult.analyzedCount,
@@ -262,7 +320,7 @@ if (isMainModule) {
     'maintenance-retention',
     async ({ sql }) => runMaintenanceRetention({ sql, argv, env: process.env }),
     {
-      sqlOptions: { max: cfg.poolMax, connection: { statement_timeout: 180_000 } },
+      sqlOptions: { max: Math.max(2, cfg.poolMax), connection: { statement_timeout: 180_000 } },
       enableHttpKeepAlive: false,
       skipStartupJitter: true
     }

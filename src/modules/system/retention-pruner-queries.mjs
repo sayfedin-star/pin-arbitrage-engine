@@ -1,7 +1,7 @@
 /**
  * src/modules/system/retention-pruner-queries.mjs
  *
- * Layer-4 Pure-SQL Policy Loaders & Class B (Workspace-Scoped History) Retention Helpers (`<= 310 NL`, 0 SCCs).
+ * Layer-4 Pure-SQL Policy Loaders & Class B (Workspace-Scoped History) Retention Helpers (`<= 418 NL`, 0 SCCs).
  * Called exclusively by `src/modules/system/retention-pruner.mjs` (Class A in `./retention-pruner-class-a-queries.mjs`,
  * Class C in `./retention-pruner-pdm-queries.mjs` & `./retention-pruner-shared-queries.mjs`).
  */
@@ -144,34 +144,120 @@ export function deleteStaleKeywordExpansionsBatch(sql, { workspaceId = null, ret
 }
 
 export function deleteDisplacedSerpPositionsBatch(sql, { workspaceId = null, retentionDays = 95, lim = 5000, dryRun = false }) {
-  const wsCol = sql`ksp.workspace_id`;
-  const joinSql = wsJoinSql(sql, wsCol, workspaceId);
-  const filterSql = wsFilterSql(sql, wsCol, workspaceId);
-  const daysSql = daysExprSql(sql, workspaceId, retentionDays);
+  if (workspaceId !== null) {
+    if (dryRun) {
+      return sql`
+        SELECT COUNT(*)::int AS cnt
+        FROM (
+          (
+            SELECT 1
+            FROM keyword_serp_positions ksp
+            WHERE ksp.workspace_id = ${workspaceId}
+              AND ksp.is_displaced = TRUE
+              AND ksp.displaced_date < NOW() - (${retentionDays}::int * INTERVAL '1 day')
+          )
+          UNION ALL
+          (
+            SELECT 1
+            FROM keyword_serp_positions ksp
+            WHERE ksp.workspace_id = ${workspaceId}
+              AND ksp.is_displaced = TRUE
+              AND ksp.displaced_date IS NULL AND ksp.updated_at < NOW() - (${retentionDays}::int * INTERVAL '1 day')
+          )
+        ) u;
+      `;
+    }
+    return sql`
+      WITH doomed AS (
+        (
+          SELECT ksp.workspace_id, ksp.keyword_id, ksp.pin_id
+          FROM keyword_serp_positions ksp
+          WHERE ksp.workspace_id = ${workspaceId}
+            AND ksp.is_displaced = TRUE
+            AND ksp.displaced_date < NOW() - (${retentionDays}::int * INTERVAL '1 day')
+          ORDER BY ksp.displaced_date ASC
+          LIMIT ${lim}
+        )
+        UNION ALL
+        (
+          SELECT ksp.workspace_id, ksp.keyword_id, ksp.pin_id
+          FROM keyword_serp_positions ksp
+          WHERE ksp.workspace_id = ${workspaceId}
+            AND ksp.is_displaced = TRUE
+            AND ksp.displaced_date IS NULL AND ksp.updated_at < NOW() - (${retentionDays}::int * INTERVAL '1 day')
+          ORDER BY ksp.updated_at ASC
+          LIMIT ${lim}
+        )
+        LIMIT ${lim}
+      )
+      DELETE FROM keyword_serp_positions target
+      USING doomed d
+      WHERE target.workspace_id = d.workspace_id
+        AND target.keyword_id = d.keyword_id
+        AND target.pin_id = d.pin_id
+        AND target.is_displaced = TRUE
+        AND (
+          target.displaced_date < NOW() - (${retentionDays}::int * INTERVAL '1 day')
+          OR (target.displaced_date IS NULL AND target.updated_at < NOW() - (${retentionDays}::int * INTERVAL '1 day'))
+        )
+      RETURNING target.pin_id;
+    `;
+  }
   if (dryRun) {
     return sql`
-      SELECT COUNT(*)::int AS cnt
-      FROM keyword_serp_positions ksp
-      ${joinSql}
-      WHERE ${filterSql}
-        AND ksp.is_displaced = TRUE
-        AND (
-          ksp.displaced_date < NOW() - (${daysSql} * INTERVAL '1 day')
-          OR (ksp.displaced_date IS NULL AND ksp.updated_at < NOW() - (${daysSql} * INTERVAL '1 day'))
-        );
+      SELECT COALESCE(SUM(d.cnt), 0)::int AS cnt
+      FROM workspace_settings ws
+      JOIN LATERAL (
+        SELECT COUNT(*)::int AS cnt
+        FROM (
+          (
+            SELECT 1
+            FROM keyword_serp_positions ksp
+            WHERE ksp.workspace_id = ws.workspace_id
+              AND ksp.is_displaced = TRUE
+              AND ksp.displaced_date < NOW() - (GREATEST(30, COALESCE(ws.retention_days, 95))::int * INTERVAL '1 day')
+          )
+          UNION ALL
+          (
+            SELECT 1
+            FROM keyword_serp_positions ksp
+            WHERE ksp.workspace_id = ws.workspace_id
+              AND ksp.is_displaced = TRUE
+              AND ksp.displaced_date IS NULL AND ksp.updated_at < NOW() - (GREATEST(30, COALESCE(ws.retention_days, 95))::int * INTERVAL '1 day')
+          )
+        ) u
+      ) d ON TRUE
+      WHERE ws.retention_enabled = TRUE;
     `;
   }
   return sql`
     WITH doomed AS (
-      SELECT ksp.workspace_id, ksp.keyword_id, ksp.pin_id
-      FROM keyword_serp_positions ksp
-      ${joinSql}
-      WHERE ${filterSql}
-        AND ksp.is_displaced = TRUE
-        AND (
-          ksp.displaced_date < NOW() - (${daysSql} * INTERVAL '1 day')
-          OR (ksp.displaced_date IS NULL AND ksp.updated_at < NOW() - (${daysSql} * INTERVAL '1 day'))
+      SELECT d.workspace_id, d.keyword_id, d.pin_id,
+             GREATEST(30, COALESCE(ws.retention_days, 95))::int AS eff_days
+      FROM workspace_settings ws
+      JOIN LATERAL (
+        (
+          SELECT ksp.workspace_id, ksp.keyword_id, ksp.pin_id
+          FROM keyword_serp_positions ksp
+          WHERE ksp.workspace_id = ws.workspace_id
+            AND ksp.is_displaced = TRUE
+            AND ksp.displaced_date < NOW() - (GREATEST(30, COALESCE(ws.retention_days, 95))::int * INTERVAL '1 day')
+          ORDER BY ksp.displaced_date ASC
+          LIMIT ${lim}
         )
+        UNION ALL
+        (
+          SELECT ksp.workspace_id, ksp.keyword_id, ksp.pin_id
+          FROM keyword_serp_positions ksp
+          WHERE ksp.workspace_id = ws.workspace_id
+            AND ksp.is_displaced = TRUE
+            AND ksp.displaced_date IS NULL AND ksp.updated_at < NOW() - (GREATEST(30, COALESCE(ws.retention_days, 95))::int * INTERVAL '1 day')
+          ORDER BY ksp.updated_at ASC
+          LIMIT ${lim}
+        )
+        LIMIT ${lim}
+      ) d ON TRUE
+      WHERE ws.retention_enabled = TRUE
       LIMIT ${lim}
     )
     DELETE FROM keyword_serp_positions target
@@ -180,6 +266,10 @@ export function deleteDisplacedSerpPositionsBatch(sql, { workspaceId = null, ret
       AND target.keyword_id = d.keyword_id
       AND target.pin_id = d.pin_id
       AND target.is_displaced = TRUE
+      AND (
+        target.displaced_date < NOW() - (d.eff_days * INTERVAL '1 day')
+        OR (target.displaced_date IS NULL AND target.updated_at < NOW() - (d.eff_days * INTERVAL '1 day'))
+      )
     RETURNING target.pin_id;
   `;
 }

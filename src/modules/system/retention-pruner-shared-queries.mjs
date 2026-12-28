@@ -2,7 +2,7 @@
  * src/modules/system/retention-pruner-shared-queries.mjs
  *
  * Layer-4 Pure-SQL Class C2 (`keyword_popular_pins_history`) & Class C3 (`competitor_history_snapshots`)
- * Keyset-Cursor Pruner Helpers (`<= 355 NL`, 0 SCCs).
+ * Keyset-Cursor Pruner Helpers (`<= 418 NL`, 0 SCCs).
  * Called exclusively by `src/modules/system/retention-pruner.mjs` (Class C1 lives in `./retention-pruner-pdm-queries.mjs`).
  */
 
@@ -90,12 +90,16 @@ export function pruneKeywordPopularPinsHistoryBatch(sql, {
         SELECT DISTINCT keyword_id FROM (${buildKeywordOwnershipRowsSql(sql, workspaceId)}) t
       ),
       candidate_kpph AS MATERIALIZED (
-        SELECT kpph.keyword_id, kpph.country, kpph.recorded_date, kpph.slot_rank
-        FROM keyword_popular_pins_history kpph
-        JOIN ws_target_keywords tk ON tk.keyword_id = kpph.keyword_id
-        WHERE kpph.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - ${cutoffDays}::int)
-          ${cursorPredSql}
-        ORDER BY kpph.recorded_date ASC, kpph.keyword_id ASC, kpph.country ASC, kpph.slot_rank ASC
+        SELECT cand.keyword_id, cand.country, cand.recorded_date, cand.slot_rank
+        FROM (
+          SELECT kpph.keyword_id, kpph.country, kpph.recorded_date, kpph.slot_rank
+          FROM keyword_popular_pins_history kpph
+          WHERE kpph.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - ${cutoffDays}::int)
+            ${cursorPredSql}
+          ORDER BY kpph.recorded_date ASC, kpph.keyword_id ASC, kpph.country ASC, kpph.slot_rank ASC
+          OFFSET 0
+        ) cand
+        WHERE ((SELECT jsonb_object_agg(tk.keyword_id::text, true) FROM ws_target_keywords tk WHERE tk.keyword_id IS NOT NULL) -> (cand.keyword_id::text)) IS NOT NULL
         LIMIT ${lim}
       )
     `
@@ -109,29 +113,54 @@ export function pruneKeywordPopularPinsHistoryBatch(sql, {
         LIMIT ${lim}
       )
     `;
-  const policyCteSql = workspaceId !== null
+  const kpphEvalCteSql = workspaceId !== null
     ? sql`
-      kw_policy AS MATERIALIZED (
-        SELECT wa.keyword_id, COUNT(*)::int AS owner_count, BOOL_AND(wa.workspace_id = ${workspaceId}) AS exclusive_to_target
-        FROM ws_anchors wa
-        GROUP BY wa.keyword_id
+      kpph_eval AS MATERIALIZED (
+        SELECT
+          ckc.keyword_id, ckc.country, gb.min_date, gb.max_date,
+          COUNT(wa.workspace_id)::int AS owner_count,
+          BOOL_AND(wa.workspace_id = ${workspaceId}) AS exclusive_to_target,
+          COALESCE(
+            ARRAY_AGG(DISTINCT k_anchor.recorded_date) FILTER (WHERE k_anchor.recorded_date IS NOT NULL),
+            ARRAY[]::date[]
+          ) AS protected_dates
+        FROM candidate_kw_countries ckc
+        JOIN global_bounds gb ON gb.keyword_id = ckc.keyword_id AND gb.country = ckc.country
+        JOIN ws_anchors wa ON wa.keyword_id = ckc.keyword_id
+        LEFT JOIN LATERAL (
+          SELECT k3.recorded_date FROM keyword_popular_pins_history k3
+          WHERE k3.keyword_id = wa.keyword_id AND k3.country = ckc.country AND k3.recorded_date >= wa.anchor_date
+          ORDER BY k3.recorded_date ASC LIMIT 1
+        ) k_anchor ON TRUE
+        GROUP BY ckc.keyword_id, ckc.country, gb.min_date, gb.max_date
       )
     `
     : sql`
-      kw_policy AS MATERIALIZED (
+      kpph_eval AS MATERIALIZED (
         SELECT
-          wa.keyword_id,
-          COUNT(*)::int AS owner_count,
+          ckc.keyword_id, ckc.country, gb.min_date, gb.max_date,
+          COUNT(wa.workspace_id)::int AS owner_count,
           BOOL_AND(COALESCE(ws.retention_enabled, FALSE)) AS all_retention_enabled,
-          MAX(GREATEST(30, COALESCE(ws.retention_days, 95)))::int AS effective_retention_days
-        FROM ws_anchors wa
+          MAX(GREATEST(30, COALESCE(ws.retention_days, 95)))::int AS effective_retention_days,
+          COALESCE(
+            ARRAY_AGG(DISTINCT k_anchor.recorded_date) FILTER (WHERE k_anchor.recorded_date IS NOT NULL),
+            ARRAY[]::date[]
+          ) AS protected_dates
+        FROM candidate_kw_countries ckc
+        JOIN global_bounds gb ON gb.keyword_id = ckc.keyword_id AND gb.country = ckc.country
+        JOIN ws_anchors wa ON wa.keyword_id = ckc.keyword_id
         LEFT JOIN workspace_settings ws ON ws.workspace_id = wa.workspace_id
-        GROUP BY wa.keyword_id
+        LEFT JOIN LATERAL (
+          SELECT k3.recorded_date FROM keyword_popular_pins_history k3
+          WHERE k3.keyword_id = wa.keyword_id AND k3.country = ckc.country AND k3.recorded_date >= wa.anchor_date
+          ORDER BY k3.recorded_date ASC LIMIT 1
+        ) k_anchor ON TRUE
+        GROUP BY ckc.keyword_id, ckc.country, gb.min_date, gb.max_date
       )
     `;
   const eligibilitySql = workspaceId !== null
-    ? sql`kp.owner_count = 1 AND kp.exclusive_to_target = TRUE AND c.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - ${retentionDays}::int)`
-    : sql`kp.owner_count > 0 AND kp.all_retention_enabled = TRUE AND c.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - kp.effective_retention_days)`;
+    ? sql`ke.owner_count = 1 AND ke.exclusive_to_target = TRUE AND c.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - ${retentionDays}::int)`
+    : sql`ke.owner_count > 0 AND ke.all_retention_enabled = TRUE AND c.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - ke.effective_retention_days)`;
   const finalSql = dryRun
     ? sql`
       SELECT
@@ -186,29 +215,15 @@ export function pruneKeywordPopularPinsHistoryBatch(sql, {
       FROM (${buildKeywordOwnershipRowsSql(sql, null)}) ws_adm
       GROUP BY ws_adm.workspace_id, ws_adm.keyword_id
     ),
-    ${policyCteSql},
-    protected_rows AS (
-      SELECT DISTINCT wa.keyword_id, ckc.country, k_anchor.recorded_date
-      FROM ws_anchors wa
-      JOIN candidate_kw_countries ckc ON ckc.keyword_id = wa.keyword_id
-      JOIN LATERAL (
-        SELECT k3.recorded_date FROM keyword_popular_pins_history k3
-        WHERE k3.keyword_id = wa.keyword_id AND k3.country = ckc.country AND k3.recorded_date >= wa.anchor_date
-        ORDER BY k3.recorded_date ASC LIMIT 1
-      ) k_anchor ON TRUE
-    ),
+    ${kpphEvalCteSql},
     doomed AS (
       SELECT c.keyword_id, c.country, c.recorded_date, c.slot_rank
       FROM candidate_kpph c
-      JOIN global_bounds gb ON gb.keyword_id = c.keyword_id AND gb.country = c.country
-      JOIN kw_policy kp ON kp.keyword_id = c.keyword_id
-      WHERE c.recorded_date > gb.min_date
-        AND c.recorded_date < gb.max_date
+      JOIN kpph_eval ke ON ke.keyword_id = c.keyword_id AND ke.country = c.country
+      WHERE c.recorded_date > ke.min_date
+        AND c.recorded_date < ke.max_date
         AND ${eligibilitySql}
-        AND NOT EXISTS (
-          SELECT 1 FROM protected_rows pr
-          WHERE pr.keyword_id = c.keyword_id AND pr.country = c.country AND pr.recorded_date = c.recorded_date
-        )
+        AND NOT (c.recorded_date = ANY(ke.protected_dates))
     )
     ${finalSql}
   `;
@@ -252,29 +267,54 @@ export function pruneCompetitorHistorySnapshotsBatch(sql, {
         LIMIT ${lim}
       )
     `;
-  const policyCteSql = workspaceId !== null
+  const compEvalCteSql = workspaceId !== null
     ? sql`
-      comp_policy AS MATERIALIZED (
-        SELECT wa.competitor_id, COUNT(*)::int AS owner_count, BOOL_AND(wa.workspace_id = ${workspaceId}) AS exclusive_to_target
-        FROM ws_anchors wa
-        GROUP BY wa.competitor_id
+      comp_eval AS MATERIALIZED (
+        SELECT
+          cc.competitor_id, gm.min_date,
+          COUNT(wa.workspace_id)::int AS owner_count,
+          BOOL_AND(wa.workspace_id = ${workspaceId}) AS exclusive_to_target,
+          COALESCE(
+            ARRAY_AGG(DISTINCT c_anchor.recorded_date) FILTER (WHERE c_anchor.recorded_date IS NOT NULL),
+            ARRAY[]::date[]
+          ) AS protected_dates
+        FROM candidate_competitors cc
+        JOIN global_min gm ON gm.competitor_id = cc.competitor_id
+        JOIN ws_anchors wa ON wa.competitor_id = cc.competitor_id
+        LEFT JOIN LATERAL (
+          SELECT c3.recorded_date FROM competitor_history_snapshots c3
+          WHERE c3.competitor_id = wa.competitor_id AND c3.recorded_date >= wa.anchor_date
+          ORDER BY c3.recorded_date ASC LIMIT 1
+        ) c_anchor ON TRUE
+        GROUP BY cc.competitor_id, gm.min_date
       )
     `
     : sql`
-      comp_policy AS MATERIALIZED (
+      comp_eval AS MATERIALIZED (
         SELECT
-          wa.competitor_id,
-          COUNT(*)::int AS owner_count,
+          cc.competitor_id, gm.min_date,
+          COUNT(wa.workspace_id)::int AS owner_count,
           BOOL_AND(COALESCE(ws.retention_enabled, FALSE)) AS all_retention_enabled,
-          MAX(GREATEST(30, COALESCE(ws.retention_days, 95)))::int AS effective_retention_days
-        FROM ws_anchors wa
+          MAX(GREATEST(30, COALESCE(ws.retention_days, 95)))::int AS effective_retention_days,
+          COALESCE(
+            ARRAY_AGG(DISTINCT c_anchor.recorded_date) FILTER (WHERE c_anchor.recorded_date IS NOT NULL),
+            ARRAY[]::date[]
+          ) AS protected_dates
+        FROM candidate_competitors cc
+        JOIN global_min gm ON gm.competitor_id = cc.competitor_id
+        JOIN ws_anchors wa ON wa.competitor_id = cc.competitor_id
         LEFT JOIN workspace_settings ws ON ws.workspace_id = wa.workspace_id
-        GROUP BY wa.competitor_id
+        LEFT JOIN LATERAL (
+          SELECT c3.recorded_date FROM competitor_history_snapshots c3
+          WHERE c3.competitor_id = wa.competitor_id AND c3.recorded_date >= wa.anchor_date
+          ORDER BY c3.recorded_date ASC LIMIT 1
+        ) c_anchor ON TRUE
+        GROUP BY cc.competitor_id, gm.min_date
       )
     `;
   const eligibilitySql = workspaceId !== null
-    ? sql`cp.owner_count = 1 AND cp.exclusive_to_target = TRUE AND c.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - ${retentionDays}::int)`
-    : sql`cp.owner_count > 0 AND cp.all_retention_enabled = TRUE AND c.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - cp.effective_retention_days)`;
+    ? sql`ce.owner_count = 1 AND ce.exclusive_to_target = TRUE AND c.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - ${retentionDays}::int)`
+    : sql`ce.owner_count > 0 AND ce.all_retention_enabled = TRUE AND c.recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - ce.effective_retention_days)`;
   const finalSql = dryRun
     ? sql`
       SELECT
@@ -319,27 +359,14 @@ export function pruneCompetitorHistorySnapshotsBatch(sql, {
       FROM (${buildCompetitorOwnershipRowsSql(sql, null)}) ws_adm
       GROUP BY ws_adm.workspace_id, ws_adm.competitor_id
     ),
-    ${policyCteSql},
-    protected_rows AS (
-      SELECT DISTINCT wa.competitor_id, c_anchor.recorded_date
-      FROM ws_anchors wa
-      JOIN LATERAL (
-        SELECT c3.recorded_date FROM competitor_history_snapshots c3
-        WHERE c3.competitor_id = wa.competitor_id AND c3.recorded_date >= wa.anchor_date
-        ORDER BY c3.recorded_date ASC LIMIT 1
-      ) c_anchor ON TRUE
-    ),
+    ${compEvalCteSql},
     doomed AS (
       SELECT c.id
       FROM candidate_chs c
-      JOIN global_min gm ON gm.competitor_id = c.competitor_id
-      JOIN comp_policy cp ON cp.competitor_id = c.competitor_id
-      WHERE c.recorded_date > gm.min_date
+      JOIN comp_eval ce ON ce.competitor_id = c.competitor_id
+      WHERE c.recorded_date > ce.min_date
         AND ${eligibilitySql}
-        AND NOT EXISTS (
-          SELECT 1 FROM protected_rows pr
-          WHERE pr.competitor_id = c.competitor_id AND pr.recorded_date = c.recorded_date
-        )
+        AND NOT (c.recorded_date = ANY(ce.protected_dates))
     )
     ${finalSql}
   `;

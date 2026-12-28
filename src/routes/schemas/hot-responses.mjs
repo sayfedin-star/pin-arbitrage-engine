@@ -29,8 +29,14 @@ import { OVERNIGHT_STAGE_KEYS } from '../../modules/system/system-settings-store
 
 const DISK_TOP_TABLE_SCHEMA = openObject({
   table_name: STR,
-  ...propsOf(NUM, ['total_bytes', 'table_bytes', 'index_bytes', 'estimated_rows'])
+  ...propsOf(NUM, ['total_bytes', 'table_bytes', 'toast_bytes', 'index_bytes', 'estimated_rows', 'dead_tuples'])
 });
+
+const DISK_PROMOTED_ADS_SCHEMA = openObject({
+  capture_enabled: BOOL,
+  ...propsOf(INT, ['residual_rows', 'phantom_campaign_count']),
+  estimated_bytes: NUM
+}, { nullable: true });
 
 const DISK_TELEMETRY_SCHEMA = openObject({
   available: BOOL,
@@ -39,6 +45,7 @@ const DISK_TELEMETRY_SCHEMA = openObject({
   alert_level: STR,
   thresholds: openObject(propsOf(INT, ['warning_pct', 'critical_pct']), { nullable: true }),
   top_tables: { type: 'array', items: DISK_TOP_TABLE_SCHEMA },
+  promoted_ads: DISK_PROMOTED_ADS_SCHEMA,
   collected_at: NULLABLE_STR
 }, { nullable: true });
 
@@ -85,6 +92,7 @@ export const WORKSPACE_RETENTION_CLEAR_PROMOTED_200_SCHEMA = openObject({
   batches: INT,
   budget_exhausted: BOOL,
   folder_stats_reset: INT,
+  reclamation_mode: STR,
   vacuum_status: STR
 });
 

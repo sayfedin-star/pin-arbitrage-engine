@@ -248,15 +248,15 @@ describe('190.3 Pillar 4 — prunePinsDailyMetricsBatch Global Orphan Pruning & 
     const q180 = sql180.calls[0];
     assert.equal(q180.values[0], 95, 'candidate_pdm cutoff must use Math.min(180, 95) = 95 so 95-179d orphans are not starved');
     assert.equal(q180.values[q180.values.length - 1], 95, 'Orphan eligibility cutoff must bind 95');
-    assert.match(q180.sql, /LEFT JOIN pin_policy pp ON pp\.pin_id = c\.pin_id/i);
-    assert.match(q180.sql, /WHERE c\.recorded_date > gm\.min_date/i);
-    assert.match(q180.sql, /pp\.pin_id IS NOT NULL AND pp\.owner_count > 0 AND pp\.all_retention_enabled = TRUE[\s\S]*pp\.effective_retention_days/i);
-    assert.match(q180.sql, /OR[\s\S]*pp\.pin_id IS NULL[\s\S]*c\.recorded_date < \(\(NOW\(\) AT TIME ZONE 'UTC'\)::date - \$\d+::int\)/i);
+    assert.match(q180.sql, /pin_eval AS MATERIALIZED[\s\S]*JOIN pin_eval pe ON pe\.pin_id = c\.pin_id/i);
+    assert.match(q180.sql, /WHERE c\.recorded_date > pe\.min_date/i);
+    assert.match(q180.sql, /pe\.owner_count > 0 AND pe\.all_retention_enabled = TRUE[\s\S]*pe\.effective_retention_days/i);
+    assert.match(q180.sql, /OR[\s\S]*pe\.owner_count = 0[\s\S]*c\.recorded_date < \(\(NOW\(\) AT TIME ZONE 'UTC'\)::date - \$\d+::int\)/i);
 
-    // Must preserve post-LIMIT PK-top-1 protected_rows LATERAL (never regress to unbounded GROUP BY scan)
+    // Must preserve post-LIMIT PK-top-1 LEFT JOIN LATERAL inside pin_eval (never regress to unbounded GROUP BY scan)
     assert.match(
       q180.sql,
-      /protected_rows AS\s*\(\s*SELECT DISTINCT wa\.pin_id,\s*p_anchor\.recorded_date\s+FROM ws_anchors wa\s+JOIN LATERAL\s*\(\s*SELECT p3\.recorded_date FROM pins_daily_metrics p3\s+WHERE p3\.pin_id = wa\.pin_id AND p3\.recorded_date >= wa\.anchor_date\s+ORDER BY p3\.recorded_date ASC LIMIT 1\s*\)\s*p_anchor ON TRUE\s*\)/i
+      /pin_eval AS MATERIALIZED\s*\([\s\S]*ARRAY_AGG\(DISTINCT p_anchor\.recorded_date\)[\s\S]*LEFT JOIN LATERAL\s*\(\s*SELECT p3\.recorded_date FROM pins_daily_metrics p3\s+WHERE p3\.pin_id = wa\.pin_id AND p3\.recorded_date >= wa\.anchor_date\s+ORDER BY p3\.recorded_date ASC LIMIT 1\s*\)\s*p_anchor ON TRUE/i
     );
 
     // B. Global sweep with minCutoffDays=60, orphanCutoffDays=95 -> candidate_pdm scans 60d while orphan branch stays 95d
@@ -287,8 +287,8 @@ describe('190.3 Pillar 4 — prunePinsDailyMetricsBatch Global Orphan Pruning & 
       });
       const call = wsManualSql.calls[0];
       assert.match(call.sql, /ws_target_pins AS MATERIALIZED/i);
-      assert.match(call.sql, /pp\.owner_count = 1 AND pp\.exclusive_to_target = TRUE/i);
-      assert.equal(/pp\.pin_id IS NULL/i.test(call.sql), false, 'Workspace manual mode must NEVER prune unowned orphans');
+      assert.match(call.sql, /pe\.owner_count = 1 AND pe\.exclusive_to_target = TRUE/i);
+      assert.equal(/pe\.owner_count = 0/i.test(call.sql), false, 'Workspace manual mode must NEVER prune unowned orphans');
       assert.equal(call.values.includes(95), false, 'Workspace manual mode must use retentionDays (60), not orphanCutoffDays (95)');
       assert.ok(call.values.includes(60));
     }

@@ -181,11 +181,14 @@ async function readPostgresStorageStats(sql) {
         SELECT
           c.relname AS table_name,
           pg_total_relation_size(c.oid)::bigint AS total_bytes,
-          pg_relation_size(c.oid)::bigint AS table_bytes,
+          GREATEST(0, pg_table_size(c.oid) - CASE WHEN c.reltoastrelid <> 0 THEN COALESCE(pg_total_relation_size(c.reltoastrelid), 0) ELSE 0 END)::bigint AS table_bytes,
+          CASE WHEN c.reltoastrelid <> 0 THEN COALESCE(pg_total_relation_size(c.reltoastrelid), 0) ELSE 0 END::bigint AS toast_bytes,
           pg_indexes_size(c.oid)::bigint AS index_bytes,
-          GREATEST(0, COALESCE(c.reltuples, 0))::bigint AS estimated_rows
+          GREATEST(0, COALESCE(c.reltuples, 0))::bigint AS estimated_rows,
+          COALESCE(st.n_dead_tup, 0)::bigint AS dead_tuples
         FROM pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace
+        LEFT JOIN pg_stat_user_tables st ON st.relid = c.oid
         WHERE n.nspname = 'public'
           AND c.relkind IN ('r', 'p')
         ORDER BY pg_total_relation_size(c.oid) DESC, c.relname ASC
@@ -201,8 +204,10 @@ async function readPostgresStorageStats(sql) {
         table_name: r.table_name.trim(),
         total_bytes: toSafeNonNegNum(r.total_bytes) ?? 0,
         table_bytes: toSafeNonNegNum(r.table_bytes) ?? 0,
+        toast_bytes: toSafeNonNegNum(r.toast_bytes) ?? 0,
         index_bytes: toSafeNonNegNum(r.index_bytes) ?? 0,
-        estimated_rows: toSafeNonNegNum(r.estimated_rows) ?? 0
+        estimated_rows: toSafeNonNegNum(r.estimated_rows) ?? 0,
+        dead_tuples: toSafeNonNegNum(r.dead_tuples) ?? 0
       }));
     return { database_size_bytes: databaseSizeBytes, top_tables: topTables };
   } catch (err) {

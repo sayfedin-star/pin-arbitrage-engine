@@ -3,7 +3,7 @@
  *
  * Calm Slate Monochrome SSR Card for Disk Telemetry Alerts & Opt-In History Retention (`/settings`).
  * Strictly zero DOM-XSS sinks, pre-compiled Tailwind utilities only,
- * `< 240 NL`. Client controller mixin lives in `./settings-storage-client.mjs`.
+ * `<= 418 NL`. Client controller mixin lives in `./settings-storage-client.mjs`.
  */
 
 import { renderIcon } from '../shared/pae-icon.mjs';
@@ -100,7 +100,7 @@ export function getSettingsStorageCardHtml() {
 
           <div class="lg:col-span-7 pae-panel p-4 space-y-2.5">
             <div class="flex items-center justify-between gap-2 text-xs">
-              <span class="font-semibold pae-text">Top 5 PostgreSQL Tables (Data + Indexes)</span>
+              <span class="font-semibold pae-text">Top 5 PostgreSQL Tables (Data + TOAST + Indexes)</span>
               <span class="text-[10px] font-mono uppercase pae-muted">Live catalog size</span>
             </div>
             <div class="divide-y divide-slate-100 dark:divide-slate-800 border pae-border rounded-xl overflow-hidden bg-white dark:bg-slate-900/70">
@@ -111,7 +111,7 @@ export function getSettingsStorageCardHtml() {
                 <div class="px-3 py-2 flex items-center justify-between gap-2 text-xs">
                   <div class="min-w-0">
                     <span class="font-mono font-semibold pae-text truncate block" x-text="tbl.table_name"></span>
-                    <span class="text-[10px] pae-num pae-muted" x-text="'~' + formatNumberSafe(tbl.estimated_rows || 0) + ' rows · table ' + formatBytes(tbl.table_bytes) + ' · idx ' + formatBytes(tbl.index_bytes)"></span>
+                    <span class="text-[10px] pae-num pae-muted" x-text="formatTopTableMeta(tbl)"></span>
                   </div>
                   <span class="pae-num font-semibold pae-text shrink-0" x-text="formatBytes(tbl.total_bytes)"></span>
                 </div>
@@ -163,7 +163,7 @@ export function getSettingsStorageCardHtml() {
             <div class="pae-panel p-3.5 space-y-2.5">
               <div class="space-y-0.5">
                 <span class="block text-xs font-semibold pae-text">Manual Workspace Prune (Active Workspace Only)</span>
-                <p class="text-[11px] pae-muted">Scoped strictly to this workspace (Class B history + exclusively-owned Class C rows; shared multi-workspace rows and Day-1 anchors are never deleted).</p>
+                <p class="text-[11px] pae-muted">Scoped strictly to this workspace (Class A ephemeral SERP cleanup + Class B history + exclusively-owned Class C rows; shared multi-workspace rows and Day-1 anchors are never deleted).</p>
               </div>
               <template x-if="!isRetentionDaysValid || isRetentionPolicyDirty">
                 <p class="text-[11px] text-amber-700 dark:text-amber-300" x-text="!isRetentionDaysValid ? 'Enter a valid Retention Window (30–3,650 days) and save the policy before running Manual Prune.' : 'Save Retention Policy changes before running Manual Prune.'"></p>
@@ -187,17 +187,24 @@ export function getSettingsStorageCardHtml() {
                 <span class="font-semibold pae-text" x-text="retentionPruneResult.dry_run ? ('Dry-Run Preview (' + retentionPruneResult.retention_days + 'd window)') : ('Prune Complete (' + retentionPruneResult.retention_days + 'd window)')"></span>
                 <span class="pae-badge pae-num font-semibold" x-text="formatNumberSafe(retentionPruneResult.totals?.total || 0) + (retentionPruneResult.dry_run ? ' rows eligible' : ' rows deleted')"></span>
               </div>
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
                 <div class="p-2.5 rounded-lg bg-white dark:bg-slate-900 border pae-border flex items-center justify-between gap-2">
-                  <span class="pae-muted">Class B (Workspace History)</span>
-                  <span class="pae-num font-semibold pae-text" x-text="formatNumberSafe(retentionPruneResult.totals?.class_b || 0) + ' rows'">0 rows</span>
+                  <span class="pae-muted">Class A · Ephemeral SERP Cleanup</span>
+                  <span class="pae-num font-semibold pae-text shrink-0" x-text="formatNumberSafe(retentionPruneResult.totals?.class_a || 0) + ' rows'">0 rows</span>
                 </div>
                 <div class="p-2.5 rounded-lg bg-white dark:bg-slate-900 border pae-border flex items-center justify-between gap-2">
-                  <span class="pae-muted">Class C (Exclusive Shared History)</span>
-                  <span class="pae-num font-semibold pae-text" x-text="formatNumberSafe(retentionPruneResult.totals?.class_c || 0) + ' rows'">0 rows</span>
+                  <span class="pae-muted">Class B · Workspace History</span>
+                  <span class="pae-num font-semibold pae-text shrink-0" x-text="formatNumberSafe(retentionPruneResult.totals?.class_b || 0) + ' rows'">0 rows</span>
+                </div>
+                <div class="p-2.5 rounded-lg bg-white dark:bg-slate-900 border pae-border flex items-center justify-between gap-2">
+                  <span class="pae-muted">Class C · Exclusive Shared History</span>
+                  <span class="pae-num font-semibold pae-text shrink-0" x-text="formatNumberSafe(retentionPruneResult.totals?.class_c || 0) + ' rows'">0 rows</span>
                 </div>
               </div>
               <p class="text-[11px] font-mono pae-muted break-words" x-text="formatPruneBreakdown(retentionPruneResult)"></p>
+              <template x-if="Number(retentionPruneResult.totals?.nullified || 0) > 0">
+                <p class="text-[11px] font-mono pae-muted" x-text="formatNumberSafe(retentionPruneResult.totals?.nullified || 0) + (retentionPruneResult.dry_run ? ' newborn last-run references to clear' : ' newborn last-run references cleared') + ' (UPDATE, excluded from deleted row total).'"></p>
+              </template>
               <template x-if="retentionPruneResult.budget_exhausted">
                 <p class="text-[11px] text-amber-700 dark:text-amber-300">Wall-clock budget reached for this request — run again to process remaining batches.</p>
               </template>
@@ -220,6 +227,22 @@ export function getSettingsStorageCardHtml() {
             </div>
           </div>
 
+          <template x-if="hasResidualPromotedBloat()">
+            <div role="status" class="px-3.5 py-3 rounded-xl border bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <div class="flex items-start gap-2.5 min-w-0">
+                <span class="shrink-0 mt-0.5">${renderIcon('alert-triangle', 'w-4 h-4')}</span>
+                <div class="space-y-0.5 min-w-0">
+                  <p class="font-semibold">Residual Promoted Ads Storage Detected</p>
+                  <p class="text-[11px] pae-num" x-text="formatResidualPromotedSummary()"></p>
+                </div>
+              </div>
+              <button type="button" @click="clearWorkspacePromotedAds()" :disabled="isClearingPromotedAds || isSavingCapturePromotedAds" class="pae-btn px-3 py-1.5 font-semibold shrink-0 disabled:opacity-50">
+                ${renderIcon('trash-2', 'w-3.5 h-3.5')}
+                <span x-text="isClearingPromotedAds ? 'Reclaiming...' : 'Reclaim Now'">Reclaim Now</span>
+              </button>
+            </div>
+          </template>
+
           <div class="pae-panel p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div class="space-y-0.5 min-w-0">
               <span class="block text-xs font-semibold pae-text">Workspace Promoted Ads Reclamation</span>
@@ -241,7 +264,7 @@ export function getSettingsStorageCardHtml() {
                 <span class="font-semibold pae-text">Promoted Ads Cleared</span>
                 <span class="pae-badge pae-num font-semibold" x-text="formatNumberSafe(clearPromotedResult.deleted_count || 0) + ' rows deleted'"></span>
               </div>
-              <p class="text-[11px] font-mono pae-muted" x-text="'Batches: ' + formatNumberSafe(clearPromotedResult.batches || 0) + ' · Campaign stats reset: ' + formatNumberSafe(clearPromotedResult.folder_stats_reset || 0) + ' · Vacuum: ' + (clearPromotedResult.vacuum_status || 'skipped')"></p>
+              <p class="text-[11px] font-mono pae-muted break-words" x-text="'Batches: ' + formatNumberSafe(clearPromotedResult.batches || 0) + ' · Campaign stats reset: ' + formatNumberSafe(clearPromotedResult.folder_stats_reset || 0) + ' · Reclamation: ' + (clearPromotedResult.reclamation_mode || 'skipped') + ' · Vacuum: ' + (clearPromotedResult.vacuum_status || 'skipped')"></p>
               <template x-if="clearPromotedResult.budget_exhausted">
                 <p class="text-[11px] text-amber-700 dark:text-amber-300">Batch budget reached for this request — click Clear Promoted Ads again to remove remaining rows.</p>
               </template>
