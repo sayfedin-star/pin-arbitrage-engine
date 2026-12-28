@@ -19,7 +19,7 @@ import { liveMasterPinPredicateSql, isPinTombstoned } from '../../lib/live-pin-s
 import { extractImageSignature, normalizeCanonicalCreationMethod, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence-titles.mjs';
 import { slimAnnotationsWithLinks } from '../../domain/pin-intelligence-slim.mjs';
-import { FORBIDDEN_UMP_METADATA_KEYS, stripForbiddenPinMetadataKeys } from '../../domain/pin-intelligence-meta.mjs';
+import { BLOATED_UMP_METADATA_KEYS, FORBIDDEN_UMP_METADATA_KEYS, stripForbiddenPinMetadataKeys } from '../../domain/pin-intelligence-meta.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../domain/pin-title-engine.mjs';
 import { extractDomainOfficialUser, normalizeDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
@@ -115,6 +115,7 @@ function buildAttributionMetadataPatch(source = {}, basePatch = {}) {
   const resolvedLinks = existingLinks || incomingLinks;
   if (resolvedLinks) patch.annotations_with_links = resolvedLinks;
   else delete patch.annotations_with_links;
+  for (const bloatKey of BLOATED_UMP_METADATA_KEYS) delete patch[bloatKey];
   stripForbiddenPinMetadataKeys(patch);
   return { patch, officialUser, pinner, nativeCreator, originPinner, verifiedMerchant };
 }
@@ -275,11 +276,7 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
     });
     totalUpserted += tombRes.tombstonedCount;
   }
-  const baseStripKeys = Array.from(new Set([
-    'rich_metadata', 'story_pin_data', 'carousel_data', 'embed_data', 'native_pin_stats',
-    'pin_join_annotations', 'shopping_data', 'videos', 'images', 'raw_pin',
-    ...FORBIDDEN_UMP_METADATA_KEYS
-  ]));
+  const baseStripKeys = Array.from(new Set([...BLOATED_UMP_METADATA_KEYS, ...FORBIDDEN_UMP_METADATA_KEYS]));
   const stripMetaFrag = makeRawSqlFragment(tx, `ARRAY[${baseStripKeys.map((k) => `'${k}'`).join(',')}]::text[]`);
   const insertOfficialUserSql = buildDomainOfficialUsernameFromMetaSql(tx, 'metadata_patch');
   const guardedMetaSql = buildGuardedCatalogMetadataOnConflictSql(tx, stripMetaFrag);
