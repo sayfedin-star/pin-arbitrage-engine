@@ -195,9 +195,6 @@ export async function deleteWorkspaceWithOrphanReap(sql, workspaceId) {
       SELECT DISTINCT cpgs.seed_pin_id AS pin_id FROM campaign_pin_graph_seeds cpgs
       JOIN cluster_seeds cs ON cs.pin_id = cpgs.seed_pin_id WHERE cpgs.workspace_id = ${wid}
       UNION
-      SELECT DISTINCT csp.pin_id AS pin_id FROM competitor_seed_pins csp
-      JOIN cluster_seeds cs ON cs.pin_id = csp.pin_id WHERE csp.workspace_id = ${wid}
-      UNION
       SELECT DISTINCT dp.pin_id AS pin_id
       FROM (${discoverySeedPinsSql}) dp
       JOIN cluster_seeds cs ON cs.pin_id = dp.pin_id;

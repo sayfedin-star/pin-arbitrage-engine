@@ -19,7 +19,6 @@ import { getNewbornCookieStatus } from '../src/modules/newborn/settings.mjs';
 import { validateNewbornPreflightSurfaces } from '../src/modules/newborn/preflight-surfaces.mjs';
 import { planNewbornFleetShards, foldWorkspaceTargetsIntoFleetOverrides } from '../src/modules/newborn/fleet-work-units.mjs';
 import { createFleetBackedNewbornRun } from '../src/modules/newborn/run-queue-fleet.mjs';
-import { fetchLiveRelatedPinsPageOnePreview } from '../src/modules/related-pins/live-preview.mjs';
 import { crawlKeywordSERP } from '../src/modules/keywords/serp-crawler.mjs';
 import { resolveGuestCandidatesWithMultiSignal } from '../src/modules/keywords/serp-guest-resolver.mjs';
 import { fetchPinterestTrendsPopularPins } from '../src/modules/keywords/trends-popular-pins.mjs';
@@ -94,13 +93,14 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
       }, async () => {
         const relRes = await app.inject({ method: 'GET', url: '/api/pins/100000000001/related-pins?preview=true', headers: { 'x-api-key': TEST_API_KEY } });
         assert.equal(relRes.statusCode, 200, relRes.body);
+        assert.equal(relRes.json().live_preview, undefined, 'PR-12 Zero-VPS-Egress must omit live_preview');
         const retiredLensRes = await app.inject({ method: 'GET', url: '/api/keywords/visual-search?pin_id=100000000001&refresh=true', headers: { 'x-api-key': TEST_API_KEY } });
         assert.equal(retiredLensRes.statusCode, 404);
       });
     } finally {
       await app.close();
     }
-    assert.ok(capturedRouteCalls.some((c) => c.url.includes('RelatedPinFeedResource') && c.cookie.includes('_pinterest_sess=')));
+    assert.equal(capturedRouteCalls.length, 0, 'Zero-VPS-Egress related-pins GET must perform 0 outbound Pinterest fetches');
 
     const prevKey = process.env.COOKIE_ENCRYPTION_KEY;
     process.env.COOKIE_ENCRYPTION_KEY = TEST_ENC_KEY;
@@ -285,15 +285,15 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
     }
   });
 
-  it('P1-3: Multi-dimensional Fleet sharding honors live workspace settings (guest_only_discovery, engine_mode) and per-run surface alias overrides', async () => {
+  it('P1-3: Multi-dimensional Fleet sharding honors live workspace settings (guest_only_discovery, no related_engine_mode) and per-run surface alias overrides', async () => {
     const wsSettings = {
       guest_only_discovery: true,
-      pin_graph_rules: { engine_mode: 'both' }
+      pin_graph_rules: { engine_mode: 'personalized' }
     };
 
     const folded = foldWorkspaceTargetsIntoFleetOverrides({}, wsSettings);
     assert.equal(folded.discovery.guest_only_discovery, true);
-    assert.equal(folded.discovery.related_engine_mode, 'both');
+    assert.equal('related_engine_mode' in folded.discovery, false);
 
     const perRunOv = { discovery: { surfaces: { search: { enabled: false }, idea_page: { enabled: true }, boards: { enabled: true } } } };
     const plan = planNewbornFleetShards({ keywords: ['cozy kitchen', 'modern bathroom'], requestedShards: 8, settingsOverrides: perRunOv, workspaceSettings: wsSettings });
@@ -374,14 +374,6 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
       router: { pidgetsBreaker: { isOpen: () => true }, async requestJson() { calledOpen = true; return { ok: false, status: 503 }; } }
     });
     assert.deepEqual([calledOpen, resOpen.stats.pidgets_creators_queried], [false, 0]);
-
-    let dbQueries = 0, fetchCount = 0;
-    const sql = createMockSql(() => { dbQueries++; return []; });
-    const fetchStub = async () => { fetchCount++; return okJson({ resource_response: { data: [makeGridPin('790000000010')] } }); };
-    const first = await fetchLiveRelatedPinsPageOnePreview('790000000002', { sql, workspaceId: 1, cookie: '', engineMode: 'seo_pure', fetchImpl: fetchStub });
-    const second = await fetchLiveRelatedPinsPageOnePreview('790000000002', { sql, workspaceId: 1, cookie: '', engineMode: 'seo_pure', fetchImpl: fetchStub });
-    assert.deepEqual([first.source_mode, first.degraded_fallback, dbQueries, fetchCount], ['related_modules_guest_fallback', true, 0, 2]);
-    assert.equal(second.degraded_fallback, true);
   });
 
   it('P2-4: unifies Cookie Vault zone_routing_mode SSOT, guards isVaultCookieSource, and clamps seed_dedup_days to 1..365', async () => {
@@ -413,7 +405,7 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
       workspaceId: 1, rawCookie: '_pinterest_sess=adHocTest; _auth=1', cookieSource: 'runtime_adhoc',
       fetchImpl: async () => new Response('Unauthorized', { status: 401 })
     });
-    const res401 = await adHocRouter.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed' });
+    const res401 = await adHocRouter.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/', { endpointKey: 'related_modules' });
     assert.deepEqual([res401.ok, vaultMutated], [false, false]);
     assert.deepEqual([normalizePinGraphRules({ seed_dedup_days: 0 }).seed_dedup_days, normalizePinGraphRules({ seed_dedup_days: 999 }).seed_dedup_days], [1, 365]);
     assert.throws(() => sanitizeFolderPinGraphRules({ seed_dedup_days: 0 }), /positive finite number/i);

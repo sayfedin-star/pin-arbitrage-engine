@@ -274,7 +274,7 @@ export async function runWatchlistContextAndPinGraphTests() {
   globalPinterestCircuitBreaker.reset();
   try {
     await assert.rejects(
-      () => fetchWithRetry('https://www.pinterest.com/resource/RelatedModulesResource/get/', {}, 1, {
+      () => fetchWithRetry('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', {}, 1, {
         circuitBreaker: globalPinterestCircuitBreaker,
         sleepImpl: async () => {},
         fetchImpl: async () => ({
@@ -347,7 +347,7 @@ export async function runClusterFetchHalfOpenRecoveryTests() {
     globalPinterestApiCircuitBreaker.reset();
     globalPinterestAimdController.reset();
 
-    const targetUrl = 'https://www.pinterest.com/resource/RelatedModulesResource/get/';
+    const targetUrl = 'https://www.pinterest.com/resource/RelatedPinFeedResource/get/';
     const expiredTripAt = () => Date.now() - Math.max(10_000, globalPinterestCircuitBreaker.maxCooldownMs + 10_000);
 
     // 1. HTTP 503 during HALF_OPEN probe -> re-opens breaker, clears probeInFlight, allows next probe after cooldown

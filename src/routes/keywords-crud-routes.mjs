@@ -1,8 +1,7 @@
 /**
  * src/routes/keywords-crud-routes.mjs
  *
- * Native Fastify Route Plugin for Keywords Read, Intake, Sync, Status,
- * Delete & Related-Pin Crawl Dispatch.
+ * Native Fastify Route Plugin for Keywords Read, Intake, Sync, Status & Delete.
  */
 
 import { runInTx } from '../db/client.mjs';
@@ -18,7 +17,6 @@ import {
   parseStrictPositiveIntList,
   reapOrphanedKeywordsAfterUnlink
 } from '../modules/workspaces/entity-lifecycle.mjs';
-import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
 import {
   jsonResponse,
   sendPinterestCircuitBreakerResponse,
@@ -30,7 +28,6 @@ import {
 import { createIdempotencyStore, runWithIdempotency } from '../http/idempotency.mjs';
 import {
   parsePaginationParams,
-  parseStrictPinIdList,
   rejectForbiddenClientCookie,
   resolveEffectiveWorkspaceId,
   resolveOptionalScopedId
@@ -374,42 +371,5 @@ export async function keywordsCrudRoutesPlugin(app) {
 
     await invalidateKeywordMutationCaches(numericWid, { keywordIds: ownedIds });
     return jsonResponse({ success: true, deleted_ids: ownedIds, purged_ids: purgedIds, unlinked_only: purgedIds.length === 0 });
-  });
-
-  // 6. POST /api/keywords/:keywordId/related-pins/crawl
-  app.post('/api/keywords/:keywordId/related-pins/crawl', async (request) => {
-    const { sql, workspaceId, env } = request.paeApi;
-    const keywordId = parseStrictPositiveInt(request.params?.keywordId);
-    if (!keywordId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keywordId is required.' }, 400, -1);
-    const body = await request.json().catch(() => ({}));
-    const rawList = Array.isArray(body?.pin_ids) ? body.pin_ids : (body?.pin_id ? [body.pin_id] : []);
-    const pinList = parseStrictPinIdList(rawList, { max: 250 });
-    if (!pinList.ok) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Provide pin_ids (1 to 250 valid numeric Snowflake identifiers).' }, 400, -1);
-    }
-    const rawFolderId = body?.folder_id ?? body?.folderId ?? null;
-    const folderId = rawFolderId !== null && rawFolderId !== undefined && rawFolderId !== '' ? parseStrictPositiveInt(rawFolderId) : null;
-    if (rawFolderId !== null && rawFolderId !== undefined && rawFolderId !== '' && !folderId) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required.' }, 400, -1);
-    }
-    try {
-      await assertKeywordInWorkspace(sql, keywordId, workspaceId);
-      const result = await launchManualRelatedSeedDeep(sql, {
-        workspaceId, folderId, pinIds: pinList.pinIds,
-        maxPages: body?.max_pages ?? body?.maxPages ?? 20,
-        forceRecrawl: Boolean(body?.force_recrawl ?? body?.forceRecrawl ?? body?.force),
-        sourceType: 'manual', env
-      });
-      if (!result?.ok) {
-        return jsonResponse({
-          success: false, error: result?.error || 'DISPATCH_FAILED',
-          message: redactSecrets(result?.message || 'Failed to dispatch Related Pins Fleet.')
-        }, result?.status || 502, -1);
-      }
-      await invalidateKeywordMutationCaches(workspaceId, { keywordId, folderId });
-      return jsonResponse({ success: true, keyword_id: keywordId, ...result }, 202, -1);
-    } catch (err) {
-      return handleKeywordScopedErr(err);
-    }
   });
 }

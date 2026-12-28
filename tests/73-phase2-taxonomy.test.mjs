@@ -128,10 +128,17 @@ describe('73A. 5-Surface Topic Purity, Fail-Closed 400s, SET LOCAL jit=off & 3-T
         const rawUnionsSql = sql.calls.filter((c) => /WITH\s+raw_union AS/i.test(c.sql)).map((c) => c.sql.split(/pin_raw AS/i)[0]).join('\n');
         const campUnionSql = buildSurfacePinsUnionSql(sql, { fid: 12, wid: 1, surface: 'all', includeRelated: true }).text;
         assert.match(allSql, /SET LOCAL jit = off/i);
-        for (const banned of ['folder_competitor_items', 'competitor_board_pins', 'workspace_creator_tracked_pins', 'keyword_serp_promoted_pins', 'ww.notes', "'creators'::text", "'promoted_ads'::text", "'organic_serp'::text"]) {
+        for (const banned of ['folder_competitor_items', 'competitor_board_pins', 'workspace_creator_tracked_pins', 'workspace_watchlist', 'keyword_serp_promoted_pins', 'ww.notes', "'creators'::text", "'promoted_ads'::text", "'organic_serp'::text"]) {
+          assert.equal(campUnionSql.includes(banned), false, `Purged token ${banned} must never appear in campaign taxonomy union`);
+        }
+        for (const banned of ['keyword_serp_promoted_pins', 'ww.notes', "'creators'::text", "'promoted_ads'::text", "'organic_serp'::text"]) {
           assert.equal(rawUnionsSql.includes(banned), false, `Purged token ${banned} must never appear in taxonomy pin universe union`);
         }
-        assert.equal(campUnionSql.includes('workspace_watchlist'), false);
+        assert.equal(
+          /(?:UNION\s+ALL|SELECT\s+\w+\.pin_id)[\s\S]{0,180}\bFROM\s+(?:folder_competitor_items|competitor_board_pins|workspace_creator_tracked_pins)\b/i.test(rawUnionsSql),
+          false,
+          'Creator tables must never be unioned as a taxonomy pin surface (only allowed inside WHERE crawled-seed ownership predicate)'
+        );
         sql.calls.length = 0;
         await getScopedTaxonomyIntelligence(sql, { scope: 'campaign', folderId: 12, workspaceId: 1, surface: 'active_serp', refresh: true });
         assert.equal(sql.calls.filter((c) => /AS row_kind/i.test(c.sql)).length, 1);

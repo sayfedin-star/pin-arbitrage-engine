@@ -211,7 +211,8 @@ describe('200.3 — P1-4 (/discover Age Override & /keywords?folder_id=N Preload
     });
     const activeDetail = {
       id: 42, name: 'Fast Seasonal', keyword_count: 6, unique_pins_count: 120,
-      pin_graph_rules: { max_pin_age_days: 14, min_repins: 1500 },
+      max_pin_age_days: 14,
+      pin_graph_rules: { max_pin_age_days: 0, min_repins: 0 },
       header_counts: { unique_pins_count: 120, promoted_ads_count: 2, keyword_count: 6, taxonomy_terms_count: 30, discovered_creator_count: 5, domain_count: 8, pinned_domain_count: 0, newborn_inbox_count: 11, pin_graph_seeds_count: 2 }
     };
     const selectors40 = [

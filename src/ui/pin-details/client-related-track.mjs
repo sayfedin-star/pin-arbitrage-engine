@@ -184,19 +184,23 @@ export function getPinDetailsClientRelatedTrackMembers() {
           if (this.isLaunchingRelatedFleet || !this.pinId) return;
           this.isLaunchingRelatedFleet = true;
           try {
-            const payload = {};
+            const payload = { pin_ids: [String(this.pinId)] };
             const defaultFolderId = this.originFolderId || this.uniqueTrackedCampaigns?.[0]?.folder_id || null;
             if (defaultFolderId) payload.folder_id = Number(defaultFolderId);
-            const res = await this._relatedApiJson('/api/pins/' + encodeURIComponent(this.pinId) + '/related-pins/crawl', {
+            const res = await this._relatedApiJson('/api/related-pins/extract', {
               method: 'POST',
               json: payload
             });
             const data = res.data || {};
             const errCode = String(data?.error || data?.code || '').toUpperCase();
             if (res.status === 202 || res.ok) {
-              const runLabel = data?.run?.id ? (' (Run #' + data.run.id + ')') : '';
-              this.showToast('Related pin crawl dispatched for #' + this.pinId + runLabel + '.');
+              if (defaultFolderId && typeof window !== 'undefined') {
+                window.PAE?.emitCampaignCountsUpdated?.({ folder_id: Number(defaultFolderId) });
+              }
+              this.showToast('Related pin crawl dispatched for #' + this.pinId + '.');
               await this.loadDossier(true, true);
+            } else if (res.status === 409) {
+              this.showToast(data?.message || 'Related Pins crawl is already queued for this pin.', 'warning');
             } else if (res.status === 503 && errCode.includes('TOKEN_MISSING')) {
               this.showToast('Fleet dispatch is unavailable because workflow authentication is not configured on this server.', 'error');
             } else if (res.status === 503) {

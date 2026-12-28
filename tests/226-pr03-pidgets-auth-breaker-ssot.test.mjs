@@ -324,7 +324,7 @@ describe('226.4 D1 — Stage-7 & Related-Pins Parity, Failover, Exempt-403 & gue
     const poolMap = new Map();
     const crawlSql = createMockSql((q) => (
       /FROM workspace_cookie_pool/i.test(q) && /SELECT/i.test(q) ? [{ id: 1, workspace_id: 1, label: 'P1', cookie_enc: encA, is_enabled: true, cookie_health: 'valid', cookie_checked_at: '2026-12-26T00:00:00Z' }]
-        : /FROM workspace_settings/i.test(q) ? [{ workspace_id: 1, guest_only_discovery: false, pin_graph_rules: {} }] : []
+        : /FROM workspace_settings/i.test(q) ? [{ workspace_id: 1, guest_only_discovery: false, pin_graph_rules: { engine_mode: 'personalized' } }] : []
     ));
     await crawlSeed(crawlSql, { pin_id: '910000000555', workspace_id: 1, label: 'Lamp' }, {
       shardIndex: 0, shardTotal: 4, poolSessionByWorkspace: poolMap, skipDelay: true, skipEnrich: true,
@@ -354,12 +354,12 @@ describe('226.4 D1 — Stage-7 & Related-Pins Parity, Failover, Exempt-403 & gue
     const seenFailoverCookies = [];
     const foRouter = new NewbornCookieRouter({ cookies: twoCookies, workspaceId: 1, shardIndex: 0, aimdController: null, fetchImpl: async (_u, init) => { seenFailoverCookies.push(init?.headers?.Cookie || ''); return okJson({ resource_response: { data: [] } }); } });
     foRouter.poolSession.getSlotById(1).circuitBreaker.trip('HTTP 503', { status: 503, isRateLimit: false });
-    const fo1 = await foRouter.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/?data=%7B%7D', { endpointKey: 'related_pin_feed' });
+    const fo1 = await foRouter.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D', { endpointKey: 'related_modules' });
     assert.deepEqual([fo1.ok, fo1.usedAuthCookie, seenFailoverCookies[0].includes('pr03SessionBeta_222222')], [true, true, true]);
 
     const foRouter2 = new NewbornCookieRouter({ cookies: twoCookies, workspaceId: 1, shardIndex: 0, aimdController: null, fetchImpl: async (_u, init) => { seenFailoverCookies.push(init?.headers?.Cookie || ''); return okJson({ resource_response: { data: [] } }); } });
     foRouter2.poolSession.getSlotById(1).cooldownUntilMs = Date.now() + 60_000;
-    const fo2 = await foRouter2.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/?data=%7B%7D', { endpointKey: 'related_pin_feed' });
+    const fo2 = await foRouter2.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D', { endpointKey: 'related_modules' });
     assert.deepEqual([fo2.ok, fo2.usedAuthCookie, seenFailoverCookies[1].includes('pr03SessionBeta_222222')], [true, true, true]);
 
     // crawlSeed per-cookie breaker failover to healthy sibling cookie
@@ -374,7 +374,7 @@ describe('226.4 D1 — Stage-7 & Related-Pins Parity, Failover, Exempt-403 & gue
 
     let ex403Calls = 0;
     const exRouter = new NewbornCookieRouter({ cookies: twoCookies, workspaceId: 1, shardIndex: 0, aimdController: null, fetchImpl: async () => { ex403Calls += 1; return new Response('Forbidden', { status: 403 }); } });
-    const exRes = await exRouter.requestJson('https://widgets.pinterest.com/exempt-probe', { endpointKey: 'related_pin_feed' });
+    const exRes = await exRouter.requestJson('https://widgets.pinterest.com/exempt-probe', { endpointKey: 'related_modules' });
     const exCd = applyCookieCooldownTransition({}, { status: 403, url: 'https://trends.pinterest.com/term_images/test' });
     assert.deepEqual([ex403Calls, exRes.status, exRouter.telemetry.cookieFailovers, exRouter.poolSession.getSlotById(1).cooldownUntilMs, exCd.triggered, exCd.exempt], [1, 403, 0, 0, false, true]);
     await assert.rejects(

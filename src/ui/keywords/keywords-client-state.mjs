@@ -48,7 +48,7 @@ export function getKeywordsClientStateMembers() {
               default_country: _s?.default_country ? String(_s.default_country).toUpperCase() : 'US',
               guest_only_discovery: Boolean(_s?.guest_only_discovery),
               ...(_s || {}),
-              pin_graph_rules: { linkless_only: false, engine_mode: 'seo_pure', min_saves: 100, min_repins: 1500, max_pin_age_days: 30, ...(_s?.pin_graph_rules || {}) }
+              pin_graph_rules: { linkless_only: false, engine_mode: 'seo_pure', min_saves: 100, min_repins: 0, max_pin_age_days: 0, ...(_s?.pin_graph_rules || {}) }
             }
           };
         })(),

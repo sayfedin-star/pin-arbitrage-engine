@@ -3,7 +3,7 @@
  *
  * Calm Slate Monochrome SSR fragments for Settings Cards 1–3:
  * 1. Global Discovery & SERP Defaults (6 user-configurable controls)
- * 2. Watchlist Automation & Full-Sweep Cadence (4 user-configurable controls)
+ * 2. Watchlist Automation & Full-Sweep Cadence (3 user-configurable controls)
  * 3. Related Pins Graph Rules (5 user-configurable keys)
  */
 
@@ -163,16 +163,6 @@ export function getSettingsCoreCardsHtml() {
               </template>
             </div>
           </div>
-
-          <div class="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-            ${renderToggleCard({
-              id: 'set-wl-pins-auto-related',
-              title: 'Watchlist Pins Auto-Related',
-              desc: 'Automatically extract related pins during scheduled Watchlist Pin sweeps.',
-              model: 'form.watchlist_pins_auto_related_enabled',
-              defaultOn: false
-            })}
-          </div>
         </section>
 
         <!-- Card 3: Related Pins Graph Rules (5 User-Configurable Keys) -->
@@ -183,7 +173,7 @@ export function getSettingsCoreCardsHtml() {
             </div>
             <div>
               <h2 id="settings-card-graph-title" class="text-sm font-semibold pae-text">Related Pins Graph Rules</h2>
-              <p class="text-xs pae-muted">Qualification thresholds for on-demand Related Pins extraction, Campaign seeding, and Watchlist Pin sweeps.</p>
+              <p class="text-xs pae-muted">Default qualification thresholds for on-demand Related Pins extraction and Campaign Auto-Enrollment.</p>
             </div>
           </div>
 
@@ -199,9 +189,8 @@ export function getSettingsCoreCardsHtml() {
             <select id="pg-engine-mode" aria-describedby="pg-engine-mode-hint" x-model="form.pin_graph_rules.engine_mode" class="${SEL_INPUT}">
               <option value="seo_pure">SEO Pure Match (RelatedPinFeed)</option>
               <option value="personalized">Personalized Graph (RelatedModules)</option>
-              <option value="both">Dual Merge (SEO + Personalized)</option>
             </select>
-            <p id="pg-engine-mode-hint" class="text-[11px] pae-muted mt-1">SEO Pure Match prioritizes higher external-link density and cleaner topical overlap across Related Pins and Deep Graph crawls.</p>
+            <p id="pg-engine-mode-hint" class="text-[11px] pae-muted mt-1">SEO Pure Match runs zero-cookie across full fleet capacity; Personalized Graph uses your session cookie and falls back cleanly to SEO Pure Match when unavailable.</p>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -210,12 +199,12 @@ export function getSettingsCoreCardsHtml() {
               <input id="pg-min-saves" type="number" min="0" max="10000000" x-model.number="form.pin_graph_rules.min_saves" class="${NUM_INPUT}" />
             </div>
             <div>
-              <label for="pg-min-repins" class="${LBL}">Min Re-pins</label>
+              <label for="pg-min-repins" class="${LBL}">Min Re-pins (0 = off)</label>
               <input id="pg-min-repins" type="number" min="0" max="10000000" x-model.number="form.pin_graph_rules.min_repins" class="${NUM_INPUT}" />
             </div>
             <div>
-              <label for="pg-max-age" class="${LBL}">Max Pin Age (days)</label>
-              <input id="pg-max-age" type="number" min="1" max="3650" x-model.number="form.pin_graph_rules.max_pin_age_days" class="${NUM_INPUT}" />
+              <label for="pg-max-age" class="${LBL}">Max Pin Age (0 = Any Age)</label>
+              <input id="pg-max-age" type="number" min="0" max="3650" placeholder="0 = Any Age" x-model.number="form.pin_graph_rules.max_pin_age_days" class="${NUM_INPUT}" />
             </div>
           </div>
         </section>

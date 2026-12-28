@@ -117,9 +117,6 @@ function buildPinVisibleUnionSql(sql, wid, { mode = 'single', cleanPinId = '', c
     SELECT ${sel('GREATEST(cpgs.created_at, COALESCE(cpgs.last_crawled_at, cpgs.created_at))', 'cpgs.seed_pin_id')} FROM campaign_pin_graph_seeds cpgs
     WHERE cpgs.workspace_id = ${wid} AND ${eqPin('cpgs.seed_pin_id')} AND cpgs.status = 'crawled'
     ${uOp}
-    SELECT ${sel('csp.created_at', 'csp.pin_id')} FROM competitor_seed_pins csp
-    WHERE csp.workspace_id = ${wid} AND ${eqPin('csp.pin_id')}
-    ${uOp}
     ${graphLinks}
   `;
 }

@@ -70,9 +70,7 @@ outputs:
   http_status:
     description: 'HTTP status code returned by origin (0 on config/network/timeout failure)'
   tail_stage:
-    description: 'Sanitized stage string projected from bounded JSON response (e.g. idle, newborn_rehunt, related_pins_drain, cutoff_reached)'
-  cutoff_reached:
-    description: 'Whether the origin reported cutoff_reached=true (true or false)'
+    description: 'Sanitized stage string projected from bounded JSON response (e.g. idle, newborn_rehunt, yielded_to_next_night)'
   dispatched_count:
     description: 'Non-negative integer dispatched_count projected from bounded JSON response'
   error_count:

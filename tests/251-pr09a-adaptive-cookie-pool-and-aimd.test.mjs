@@ -147,9 +147,14 @@ describe('251.1 cookie-runtime-policy.mjs SSOT Physics', () => {
 });
 
 describe('251.2 Transport Offload Rules (client-transport.mjs)', () => {
-  it('routes best_pins_ideas & related_modules strictly to ZERO_COOKIE while keeping search_tab_ideas AUTH_SESSION', () => {
+  it('routes best_pins_ideas & related_pin_feed strictly to ZERO_COOKIE while keeping related_modules & search_tab_ideas AUTH_SESSION', () => {
     assert.deepEqual(ENDPOINT_BOUNDARY_RULES.best_pins_ideas, { zone: COOKIE_ZONES.ZERO_COOKIE, strictZeroCookie: true });
-    assert.deepEqual(ENDPOINT_BOUNDARY_RULES.related_modules, { zone: COOKIE_ZONES.ZERO_COOKIE, strictZeroCookie: true });
+    assert.deepEqual(ENDPOINT_BOUNDARY_RULES.related_pin_feed, { zone: COOKIE_ZONES.ZERO_COOKIE, strictZeroCookie: true });
+    assert.deepEqual(ENDPOINT_BOUNDARY_RULES.related_modules, {
+      zone: COOKIE_ZONES.AUTH_SESSION,
+      allowGuestRetry: false,
+      requiresAuthCookie: true
+    });
     assert.deepEqual(ENDPOINT_BOUNDARY_RULES.search_tab_ideas, {
       zone: COOKIE_ZONES.AUTH_SESSION,
       allowGuestRetry: false,
@@ -157,13 +162,16 @@ describe('251.2 Transport Offload Rules (client-transport.mjs)', () => {
     });
 
     const bestUrl = 'https://www.pinterest.com/resource/BestPinsFeedAltResource/get/?data=%7B%7D';
+    const relFeedUrl = 'https://www.pinterest.com/resource/RelatedPinFeedResource/get/?data=%7B%7D';
     const relModUrl = 'https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D';
     const searchTabUrl = 'https://www.pinterest.com/resource/SearchTabResource/get/?data=%7B%7D';
     assert.deepEqual(resolveUrlCookieZone(bestUrl), ENDPOINT_BOUNDARY_RULES.best_pins_ideas);
+    assert.deepEqual(resolveUrlCookieZone(relFeedUrl), ENDPOINT_BOUNDARY_RULES.related_pin_feed);
     assert.deepEqual(resolveUrlCookieZone(relModUrl), ENDPOINT_BOUNDARY_RULES.related_modules);
     assert.deepEqual(resolveUrlCookieZone(searchTabUrl), ENDPOINT_BOUNDARY_RULES.search_tab_ideas);
     assert.equal(resolveEffectiveZoneForUrl(bestUrl, 'AUTH_COOKIE'), 'ZERO_COOKIE');
-    assert.equal(resolveEffectiveZoneForUrl(relModUrl, 'AUTH_COOKIE'), 'ZERO_COOKIE');
+    assert.equal(resolveEffectiveZoneForUrl(relFeedUrl, 'AUTH_COOKIE'), 'ZERO_COOKIE');
+    assert.equal(resolveEffectiveZoneForUrl(relModUrl, 'AUTH_COOKIE'), 'AUTH_COOKIE');
     assert.equal(resolveEffectiveZoneForUrl(searchTabUrl, 'AUTH_COOKIE'), 'AUTH_COOKIE');
   });
 });
@@ -173,7 +181,7 @@ describe('251.3 client.mjs & aimd-controller.mjs Pre-Acquire Pacing, HALF_OPEN B
     resetAllPinterestCircuitBreakers();
     globalPinterestAimdController.reset();
     try {
-      const authUrl = 'https://www.pinterest.com/resource/RelatedPinFeedResource/get/?data=%7B%7D';
+      const authUrl = 'https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D';
       const inFlightDuringPace = [];
       const inFlightDuringFetch = [];
       let paceCalls = 0;
@@ -312,11 +320,13 @@ describe('251.4 Unified CookieSessionRuntime & Generation-CAS Bidirectional AIMD
     for (let i = 21; i <= 60; i++) await h0.onAuthSuccess({ latencyMs: 350, nowMs: now + i * 10 });
     assert.deepEqual([h0.getState().aimdTargetRps, h0.getState().backoffStrikeCount], [1.45, 0]);
 
-    // Proactive x0.75 step-down on 8-sample p95 >= 1200ms
-    for (let i = 0; i < AIMD_RPS_POLICY.latencyWindow; i++) {
-      await h0.onAuthSuccess({ latencyMs: i === 7 ? 1350 : 400, nowMs: now + 1000 + i * 10 });
-    }
-    assert.equal(h0.getState().aimdTargetRps, Number((1.45 * 0.75).toFixed(4)));
+    // PR-12 true p95 (latencyWindow=20, p95StepDownMs=1800, p95RecoveryMaxMs=1200):
+    // 1 spike (1900ms) keeps p95=400ms -> steps up 1.45 -> 1.6; 2 spikes -> p95=1900ms -> x0.75 step-down (1.6 -> 1.2)
+    assert.deepEqual([AIMD_RPS_POLICY.latencyWindow, AIMD_RPS_POLICY.p95StepDownMs, AIMD_RPS_POLICY.p95RecoveryMaxMs], [20, 1800, 1200]);
+    for (let i = 0; i < AIMD_RPS_POLICY.latencyWindow; i++) await h0.onAuthSuccess({ latencyMs: i === 19 ? 1900 : 400, nowMs: now + 1000 + i * 10 });
+    assert.equal(h0.getState().aimdTargetRps, 1.6);
+    for (let i = 0; i < AIMD_RPS_POLICY.latencyWindow; i++) await h0.onAuthSuccess({ latencyMs: i >= 18 ? 1900 : 400, nowMs: now + 2000 + i * 10 });
+    assert.equal(h0.getState().aimdTargetRps, 1.2);
 
     // Proactive x0.75 step-down on 1st Guest-Oracle soft-block strike (no cooldown yet)
     const oracleDb = createCasPoolSql({ id: 1, aimd_target_rps: 2.0, aimd_generation: 1, backoff_strike_count: 0 });
@@ -338,18 +348,9 @@ describe('251.5 Probe Semaphore(4), 8s Timeout, 500ms 412 Retry & Settings UI Au
     try {
       const enc = encryptSecret(RAW_COOKIE_BASE, { aad: buildWorkspaceCookieAad(1), env: { COOKIE_ENCRYPTION_KEY: TEST_ENC_KEY } });
       const rows = Array.from({ length: 8 }, (_, idx) => ({
-        id: idx + 1,
-        workspace_id: 1,
-        label: `Pool #${idx + 1}`,
-        cookie_enc: enc,
-        is_enabled: true,
-        cookie_health: 'untested',
-        cookie_checked_at: null,
-        cookie_last_error: null,
-        auth_cooldown_until: null,
-        auth_daily_date: null,
-        auth_daily_requests: 0,
-        aimd_target_rps: 2.0
+        id: idx + 1, workspace_id: 1, label: `Pool #${idx + 1}`, cookie_enc: enc, is_enabled: true,
+        cookie_health: 'untested', cookie_checked_at: null, cookie_last_error: null,
+        auth_cooldown_until: null, auth_daily_date: null, auth_daily_requests: 0, aimd_target_rps: 2.0
       }));
       const routeSql = createMockSql((q, vals) => {
         if (/FROM\s+workspace_cookie_pool/i.test(q) && /SELECT/i.test(q)) return rows.map((r) => ({ ...r }));

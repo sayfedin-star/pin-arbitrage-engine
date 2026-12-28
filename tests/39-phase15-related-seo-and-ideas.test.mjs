@@ -23,8 +23,6 @@ import {
   planNewbornFleetShards,
   resolveShardAssignmentForWorker
 } from '../src/modules/newborn/fleet-work-units.mjs';
-import { fetchLiveRelatedPinsPageOnePreview } from '../src/modules/related-pins/live-preview.mjs';
-import { computeDualEnginePageBudgets } from '../src/modules/related-pins/engine-requests.mjs';
 import { crawlSeed } from '../scripts/lib/cluster-intel-crawl.mjs';
 import { encryptSecret, buildWorkspaceCookieAad } from '../src/lib/secret-crypto.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
@@ -66,15 +64,21 @@ function makeSilentBreaker() {
   };
 }
 
-describe('39. Phase 1.5 Part 1 — Selectable RelatedPinFeed Engine & Smart Anti-Duplicate Idea Page', () => {
-  it('classifies RelatedPinFeedResource as AUTH_SESSION (0 breaker trips on 401/412) and wires all 3 Related Pins paths across seo_pure, personalized, and both', async () => {
+describe('39. Phase 1.5 Part 1 — Option A 2-Mode Related Pins Engine & Smart Anti-Duplicate Idea Page', () => {
+  it('classifies RelatedPinFeedResource as ZERO_COOKIE and RelatedModulesResource as AUTH_SESSION (0 breaker trips on 412) and wires crawlSeed 2-mode routing', async () => {
     const seoUrl = 'https://www.pinterest.com/resource/RelatedPinFeedResource/get/?source_url=%2Fpin%2F100000000001%2F&data=%7B%7D';
+    const modUrl = 'https://www.pinterest.com/resource/RelatedModulesResource/get/?source_url=%2Fpin%2F100000000001%2F&data=%7B%7D';
     assert.deepEqual(ENDPOINT_BOUNDARY_RULES.related_pin_feed, {
+      zone: COOKIE_ZONES.ZERO_COOKIE,
+      strictZeroCookie: true
+    });
+    assert.deepEqual(ENDPOINT_BOUNDARY_RULES.related_modules, {
       zone: COOKIE_ZONES.AUTH_SESSION,
       allowGuestRetry: false,
       requiresAuthCookie: true
     });
     assert.equal(resolveUrlCookieZone(seoUrl), ENDPOINT_BOUNDARY_RULES.related_pin_feed);
+    assert.equal(resolveUrlCookieZone(modUrl), ENDPOINT_BOUNDARY_RULES.related_modules);
 
     const breaker = makeSilentBreaker();
     let networkCalls = 0;
@@ -84,7 +88,7 @@ describe('39. Phase 1.5 Part 1 — Selectable RelatedPinFeed Engine & Smart Anti
       aimdController: null,
       fetchImpl: async () => { networkCalls++; return okJson({}); }
     });
-    const skippedRes = await guestRouter.requestJson(seoUrl, { endpointKey: 'related_pin_feed' });
+    const skippedRes = await guestRouter.requestJson(modUrl, { endpointKey: 'related_modules' });
     assert.equal(skippedRes.skippedAuthOnly, true);
     assert.equal(skippedRes.breakerRecorded, false);
     assert.equal(networkCalls, 0);
@@ -96,59 +100,23 @@ describe('39. Phase 1.5 Part 1 — Selectable RelatedPinFeed Engine & Smart Anti
       aimdController: null,
       fetchImpl: async () => okJson({ error: 'login' }, 412)
     });
-    const res412 = await auth412Router.requestJson(seoUrl, { endpointKey: 'related_pin_feed' });
+    const res412 = await auth412Router.requestJson(modUrl, { endpointKey: 'related_modules' });
     assert.equal(res412.ok, false);
     assert.equal(res412.status, 412);
     assert.equal(breaker.failures, 0, 'HTTP 412 must never trip host circuit breaker');
 
-    // Path 1: SQL-free Related Pins Live Preview (`seo_pure`, `personalized`, `both`)
-    const lensFetch = async (url) => {
-      const u = String(url);
-      assert.equal(u.includes('gated'), false);
-      if (u.includes('RelatedPinFeedResource')) {
-        return okJson({ resource_response: { data: [makePin('300000000001', 'Lens SEO Match'), makePin('300000000002', 'Lens Overlap')] } });
-      }
-      return okJson({ resource_response: { data: [makePin('300000000002', 'Lens Overlap'), makePin('300000000003', 'Lens Graph Match')] } });
-    };
-    const emptySql = createMockSql(() => []);
-    const lensSeo = await fetchLiveRelatedPinsPageOnePreview('100000000001', {
-      sql: emptySql, workspaceId: 1, cookie: '_pinterest_sess=ok; _auth=1', engineMode: 'seo_pure', fetchImpl: lensFetch
-    });
-    assert.equal(lensSeo.engine_mode, 'seo_pure');
-    assert.equal(lensSeo.source_mode, 'related_pin_feed_seo_preview');
-    assert.deepEqual(lensSeo.matches.map((m) => m.pin_id), ['300000000001', '300000000002']);
-
-    const lensPers = await fetchLiveRelatedPinsPageOnePreview('100000000001', {
-      sql: emptySql, workspaceId: 1, cookie: '_pinterest_sess=ok; _auth=1', engineMode: 'personalized', fetchImpl: lensFetch
-    });
-    assert.equal(lensPers.engine_mode, 'personalized');
-    assert.equal(lensPers.source_mode, 'related_modules_guest_preview');
-    assert.deepEqual(lensPers.matches.map((m) => m.pin_id), ['300000000002', '300000000003']);
-
-    const lensBoth = await fetchLiveRelatedPinsPageOnePreview('100000000001', {
-      sql: emptySql, workspaceId: 1, cookie: '_pinterest_sess=ok; _auth=1', engineMode: 'both', fetchImpl: lensFetch
-    });
-    assert.equal(lensBoth.engine_mode, 'both');
-    assert.equal(lensBoth.source_mode, 'related_dual_merge_preview');
-    assert.deepEqual(lensBoth.matches.map((m) => m.pin_id), ['300000000001', '300000000002', '300000000003']);
-
-    // Path 3A: Deep Related Pins Graph Crawler (`crawlSeed`) with encrypted WS1 Vault cookie
+    // Deep Related Pins Graph Crawler (`crawlSeed`): 'seo_pure' (and normalized retired 'both') runs 100% ZERO_COOKIE via RelatedPinFeedResource
     const testEncKey = 'a'.repeat(64);
     const encWs1Cookie = encryptSecret('_pinterest_sess=ok; _auth=1', {
       aad: buildWorkspaceCookieAad(1),
       env: { COOKIE_ENCRYPTION_KEY: testEncKey }
     });
-    const crawlUrls = [];
-    const mockCrawlSql = createMockSql((q) => {
-      if (q.includes('FROM workspace_cookie_pool')) {
-        return [{ id: 1, workspace_id: 1, label: 'Primary', cookie_enc: encWs1Cookie, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 0 }];
-      }
-      if (q.includes('FROM workspace_settings')) {
-        return [{ workspace_id: 1, pin_graph_rules: { engine_mode: 'both' } }];
-      }
+    const seoCrawlReqs = [];
+    const mockSeoSql = createMockSql((q) => {
+      if (q.includes('FROM workspace_settings')) return [{ workspace_id: 1, pin_graph_rules: { engine_mode: 'both' } }];
       return [];
     });
-    const crawlRes = await crawlSeed(mockCrawlSql, {
+    const seoCrawlRes = await crawlSeed(mockSeoSql, {
       pin_id: '100000000001',
       workspace_id: 1,
       label: 'Seed Test',
@@ -156,43 +124,23 @@ describe('39. Phase 1.5 Part 1 — Selectable RelatedPinFeed Engine & Smart Anti
     }, {
       skipDelay: true,
       env: { COOKIE_ENCRYPTION_KEY: testEncKey },
-      fetchImpl: async (url) => {
+      fetchImpl: async (url, opts) => {
         const u = String(url);
-        crawlUrls.push(u);
+        seoCrawlReqs.push({ url: u, headers: opts?.headers || {} });
         assert.equal(u.includes('gated'), false);
-        if (u.includes('RelatedPinFeedResource')) {
-          return okJson({ resource_response: { data: [makePin('400000000001', 'Deep SEO Pin')], bookmark: '-end-' } });
-        }
-        return okJson({ resource_response: { data: [makePin('400000000002', 'Deep Graph Pin')], bookmark: '-end-' } });
+        return okJson({ resource_response: { data: [makePin('400000000001', 'Deep SEO Pin')], bookmark: '-end-' } });
       }
     });
-    assert.equal(crawlRes.engineMode, 'both');
-    assert.ok(crawlUrls.some((u) => u.includes('RelatedPinFeedResource')));
-    assert.ok(crawlUrls.some((u) => u.includes('RelatedModulesResource')));
-    assert.deepEqual(crawlRes.candidates.map((c) => c.candidate_pin_id), ['400000000001', '400000000002']);
-    assert.equal(crawlRes.candidates[0].provenance_engine, 'P2P_SEO_PURE');
-
-    // Audit regressions: Dual budget sum === total, invalid auth string never calls RelatedPinFeedResource,
-    // guest_only_discovery=true blocks Vault cookie in crawlSeed, and invalid ?engine_mode returns 400
-    assert.deepEqual(computeDualEnginePageBudgets('both', 2), { related_pin_feed: 1, related_modules: 1 });
-    const dummyAuthUrls = [];
-    const lensDummyAuth = await fetchLiveRelatedPinsPageOnePreview('100000000001', {
-      sql: emptySql,
-      workspaceId: 1,
-      cookie: '_auth=0',
-      engineMode: 'seo_pure',
-      fetchImpl: async (url) => {
-        dummyAuthUrls.push(String(url));
-        return okJson({ resource_response: { data: [makePin('300000000099', 'Guest Fallback')] } });
-      }
-    });
-    assert.equal(dummyAuthUrls.some((u) => u.includes('RelatedPinFeedResource')), false, 'Malformed cookie must never hit RelatedPinFeedResource');
-    assert.equal(lensDummyAuth.source_mode, 'related_modules_guest_fallback');
+    assert.equal(seoCrawlRes.engineMode, 'seo_pure', 'Retired engine_mode=both must normalize to seo_pure');
+    assert.equal(seoCrawlReqs.every((r) => r.url.includes('RelatedPinFeedResource')), true);
+    assert.equal(seoCrawlReqs.some((r) => Object.keys(r.headers).some((k) => k.toLowerCase() === 'cookie')), false, 'seo_pure must send 0 cookies');
+    assert.deepEqual(seoCrawlRes.candidates.map((c) => c.candidate_pin_id), ['400000000001']);
+    assert.equal(seoCrawlRes.candidates[0].provenance_engine, 'P2P_SEO_PURE');
 
     // Phase 1.6 P0-1 isolation: guest_only_discovery=true is strictly Discovery-scoped and MUST NOT
-    // strip the workspace Vault cookie from Related Pins Graph Crawlers (crawlSeed).
-    const guestCrawlHeaders = [];
-    const guestCrawlSql = createMockSql((q) => {
+    // strip the workspace Vault cookie from Related Pins Graph Crawlers (crawlSeed) in 'personalized' mode.
+    const persCrawlHeaders = [];
+    const persCrawlSql = createMockSql((q) => {
       if (q.includes('FROM workspace_cookie_pool')) {
         return [{ id: 1, workspace_id: 1, label: 'Primary', cookie_enc: encWs1Cookie, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 0 }];
       }
@@ -200,35 +148,38 @@ describe('39. Phase 1.5 Part 1 — Selectable RelatedPinFeed Engine & Smart Anti
         return [{ id: 1, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 0 }];
       }
       if (q.includes('FROM workspace_settings')) {
-        return [{ workspace_id: 1, guest_only_discovery: true, pin_graph_rules: { engine_mode: 'seo_pure' } }];
+        return [{ workspace_id: 1, guest_only_discovery: true, pin_graph_rules: { engine_mode: 'personalized' } }];
       }
       return [];
     });
-    await crawlSeed(guestCrawlSql, {
+    const persRes = await crawlSeed(persCrawlSql, {
       pin_id: '100000000001',
       workspace_id: 1,
       label: 'Guest Isolation Crawl Test',
-      pin_graph_rules: { engine_mode: 'seo_pure', max_pages: 1 }
+      pin_graph_rules: { engine_mode: 'personalized', max_pages: 1 }
     }, {
       skipDelay: true,
       env: { COOKIE_ENCRYPTION_KEY: testEncKey },
       fetchImpl: async (url, opts) => {
-        guestCrawlHeaders.push({ url: String(url), headers: opts?.headers || {} });
-        return okJson({ resource_response: { data: [makePin('400000000099', 'Auth SEO Pin')], bookmark: '-end-' } });
+        persCrawlHeaders.push({ url: String(url), headers: opts?.headers || {} });
+        return okJson({ resource_response: { data: [makePin('400000000099', 'Auth Personalized Pin')], bookmark: '-end-' } });
       }
     });
-    assert.ok(guestCrawlHeaders.length >= 1);
-    assert.equal(guestCrawlHeaders.some((r) => r.url.includes('RelatedPinFeedResource')), true, 'guest_only_discovery=true must preserve Vault auth for RelatedPinFeedResource');
-    assert.equal(guestCrawlHeaders.some((r) => Object.keys(r.headers).some((k) => k.toLowerCase() === 'cookie')), true, 'crawlSeed must still send workspace Vault Cookie when guest_only_discovery=true');
+    assert.equal(persRes.engineMode, 'personalized');
+    assert.ok(persCrawlHeaders.length >= 1);
+    assert.equal(persCrawlHeaders.some((r) => r.url.includes('RelatedModulesResource')), true, 'guest_only_discovery=true must preserve Vault auth for RelatedModulesResource');
+    assert.equal(persCrawlHeaders.some((r) => Object.keys(r.headers).some((k) => k.toLowerCase() === 'cookie')), true, 'crawlSeed personalized must still send workspace Vault Cookie when guest_only_discovery=true');
 
     const routeApp = makeTestApp({ sql: createMockSql(() => []) });
     try {
-      const badRel = await routeApp.inject({
-        method: 'GET',
-        url: '/api/pins/100000000001/related-pins?preview=true&engine_mode=bogus',
-        headers: { 'x-api-key': TEST_API_KEY }
-      });
-      assert.equal(badRel.statusCode, 400);
+      for (const badMode of ['bogus', 'both']) {
+        const badRel = await routeApp.inject({
+          method: 'GET',
+          url: `/api/pins/100000000001/related-pins?preview=true&engine_mode=${badMode}`,
+          headers: { 'x-api-key': TEST_API_KEY }
+        });
+        assert.equal(badRel.statusCode, 400, `engine_mode=${badMode} must return 400`);
+      }
     } finally {
       await routeApp.close();
     }

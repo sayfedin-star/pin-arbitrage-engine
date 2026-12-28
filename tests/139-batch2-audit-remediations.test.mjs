@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { consolidateNewbornDbRun } from '../scripts/lib/newborn-fleet-consolidate-helpers.mjs';
 import { triggerDueNewbornRehunts } from '../src/modules/newborn/rehunt-scheduler.mjs';
 import { refreshDomainIntelligenceRollup } from '../src/modules/domains/rollup-refresh-service.mjs';
-import { drainStrandedCampaignGraphSeeds } from '../src/modules/related-pins/seed-deep-dispatch.mjs';
+import { launchManualRelatedSeedDeep } from '../src/modules/related-pins/seed-deep-dispatch.mjs';
 import { listFolders } from '../src/modules/keywords/folders-read.mjs';
 import { scheduleBackgroundFolderSummaryRefresh } from '../src/modules/keywords/folder-summary-stats.mjs';
 import { listCompetitors } from '../src/modules/creators/competitors-crud.mjs';
@@ -221,28 +221,24 @@ describe('139.3 [P1-2] Multi-Workspace Zero-Starvation in Global triggerDueNewbo
   });
 });
 
-describe('139.4 [P1-3] related-pins-crawler.yml success() Chain-Drain Gate & trends_cache Daily Cap', () => {
-  it('gates Chain-Drain step on success() && needs.crawl-seeds.result == success and enforces UTC-day related_drain_count cap', async () => {
+describe('139.4 [P1-3] related-pins-crawler.yml Retired Chain-Drain Removal & Canonical Manual Extract', () => {
+  it('verifies Chain-Drain & /api/watchlist/pins/scheduled-related/trigger are retired while canonical manual dispatch enforces active leases', async () => {
     const wfYaml = await loadWorkflowText('related-pins-crawler.yml');
     const consolidateSteps = splitJobSteps(splitWorkflowJobs(wfYaml).get('consolidate') || []).steps;
-    const drainStep = consolidateSteps.find((lines) => lines.join('\n').includes('Chain-Drain Remaining Queued Campaign Pin Graph Seeds'));
-    assert.ok(drainStep, 'related-pins-crawler.yml consolidate job must contain Chain-Drain step');
-    const drainText = drainStep.join('\n');
-    assert.match(drainText, /^\s*if:\s*success\(\)\s*&&\s*needs\.crawl-seeds\.result\s*==\s*'success'\s*$/m);
-    assert.equal(/\balways\(\)/i.test(drainText), false, 'Chain-Drain step must NEVER use always()');
+    assert.equal(consolidateSteps.some((lines) => lines.join('\n').includes('Chain-Drain')), false, 'Retired Chain-Drain step must stay removed');
+    assert.equal(wfYaml.includes('/api/watchlist/pins/scheduled-related/trigger'), false, 'Retired scheduled-related endpoint must stay absent');
+    assert.equal(/\bchain_scope_all\b/.test(wfYaml), false, 'Retired chain_scope_all input must stay absent');
+    assert.ok(consolidateSteps.some((lines) => lines.join('\n').includes('--job=finalize')), 'consolidate must keep --job=finalize');
+    assert.ok(consolidateSteps.some((lines) => lines.join('\n').includes('/api/cache/post-crawl-fanout')), 'consolidate must keep post-crawl-fanout');
 
-    const nowMs = Date.parse('2026-12-21T10:00:00Z');
-    let storedCount = 9;
     let ghDispatches = 0;
+    let leaseActive = false;
     const sql = createMockSql((q, vals) => {
       if (/FROM workspaces/i.test(q)) return TWO_WORKSPACES_FIXTURE;
-      if (/INSERT INTO cluster_seeds/i.test(q)) return (vals.find(Array.isArray) || []).map((pin_id) => ({ pin_id }));
-      if (/FROM campaign_pin_graph_seeds cpgs/i.test(q)) return [{ workspace_id: 2, pin_id: '777000111222', workspace_pin_graph_rules: { max_pages: 15 } }];
-      if (/FROM trends_cache[\s\S]*cache_kind\s*=\s*\$\d+/i.test(q)) return [{ filter_key: 'related_drain_count:2:2026-12-21', payload: { drain_count: storedCount } }];
-      if (/INSERT INTO trends_cache/i.test(q)) {
-        const parsed = typeof vals[2] === 'string' ? JSON.parse(vals[2]) : vals[2];
-        storedCount = Number(parsed?.drain_count || storedCount);
-        return [];
+      if (/INSERT INTO cluster_seeds/i.test(q)) {
+        if (leaseActive) return [];
+        leaseActive = true;
+        return (vals.find(Array.isArray) || []).map((pin_id) => ({ pin_id }));
       }
       return [];
     });
@@ -252,28 +248,19 @@ describe('139.4 [P1-3] related-pins-crawler.yml success() Chain-Drain Gate & tre
       return new Response(null, { status: 204 });
     }, async () => {
       const env = { GITHUB_TOKEN: 'ghp_drain', GITHUB_REPOSITORY: 'owner/repo' };
-      const pass10 = await drainStrandedCampaignGraphSeeds(sql, { workspaceId: 2, source: 'related_drain', maxDailyDrains: 10, nowMs, env });
-      assert.deepEqual([pass10.dispatched_count, pass10.skipped_count, ghDispatches], [1, 0, 1]);
-      assert.deepEqual([pass10.dispatched[0].drain_count, pass10.dispatched[0].max_daily_drains], [10, 10]);
+      const first = await launchManualRelatedSeedDeep(sql, { workspaceId: 2, pinIds: ['777000111222'], verifiedPinOwnership: true, env });
+      assert.deepEqual([first.ok, first.dispatched, first.seed_count, ghDispatches], [true, true, 1, 1]);
 
-      const cacheInsert = sql.calls.find((c) => /INSERT INTO trends_cache/i.test(c.sql));
-      assert.ok(cacheInsert, 'Successful related_drain must persist counter in trends_cache');
-      assert.deepEqual([cacheInsert.values[0], cacheInsert.values[1], cacheInsert.paramOids[2]], ['related_drain_count', 'related_drain_count:2:2026-12-21', 3802]);
-
-      const capped = await drainStrandedCampaignGraphSeeds(sql, { workspaceId: 2, source: 'related_drain', maxDailyDrains: 10, nowMs, env });
-      assert.deepEqual([capped.dispatched_count, capped.skipped_count, ghDispatches], [0, 1, 1], 'At cap (10/10), must skip with 0 GitHub dispatches');
-      assert.equal(capped.skipped[0].reason, 'related_drain_daily_cap_reached');
+      const blocked = await launchManualRelatedSeedDeep(sql, { workspaceId: 2, pinIds: ['777000111222'], verifiedPinOwnership: true, env });
+      assert.deepEqual([blocked.ok, blocked.status, blocked.code, ghDispatches], [false, 409, 'SEED_LEASE_ACTIVE', 1]);
 
       const app = makeTestApp({ sql, env });
       try {
-        const routeRes = await app.inject({
+        const retiredRes = await app.inject({
           method: 'POST', url: '/api/watchlist/pins/scheduled-related/trigger?source=related_drain',
           headers: makeWsHeaders(2), payload: { workspace_id: 2 }
         });
-        assert.equal(routeRes.statusCode, 200);
-        const body = routeRes.json();
-        assert.deepEqual([body.success, body.source, body.dispatched_count, body.skipped_count], [true, 'related_drain', 0, 1]);
-        assert.equal(body.skipped[0].reason, 'related_drain_daily_cap_reached');
+        assert.equal(retiredRes.statusCode, 404, 'Retired scheduled-related trigger route must return 404');
       } finally {
         await app.close();
       }

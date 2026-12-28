@@ -16,7 +16,7 @@
  *     - Personal churn `folder_competitor_items` unlink (app layer + fleet layer)
  *     - Cookie Vault cooldown reset (`saveWorkspaceCookie` + `clearWorkspaceCookie`)
  *     - `match_mode='all'` WS1 vs fresh-workspace symmetry
- *     - Scheduled internalized watchlist-pin related cap enforcement (`fetchDueWatchlistPinSeeds`)
+ *     - Retired `watchlist_pins_auto_related_enabled` wire omission & 400 rejection
  */
 
 import assert from 'node:assert/strict';
@@ -39,8 +39,7 @@ import { syncPopularPinsHistory, loadKeywordPopularPinsHistory } from '../../../
 import { markExistingCreatorPersonal } from '../../../src/modules/creators/competitors-profile-sync-helpers.mjs';
 import { saveWorkspaceCookie, clearWorkspaceCookie } from '../../../src/modules/workspaces/cookie-pool.mjs';
 import { flushAuthTelemetryDelta } from '../../../src/modules/workspaces/auth-session-guard.mjs';
-import { getWorkspaceSettings } from '../../../src/modules/workspaces/settings-store.mjs';
-import { fetchDueWatchlistPinSeeds } from '../../../scripts/lib/cluster-intel-staging.mjs';
+import { getWorkspaceSettings, updateWorkspaceSettings } from '../../../src/modules/workspaces/settings-store.mjs';
 import { EXPECTED_V6_BASE_TABLE_COUNT } from './pg16-bench-utils.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_post_wave4_rollback__');
@@ -388,33 +387,14 @@ async function proveTrackCDAndEClosures(tx) {
     assert.equal('taxonomy_daily_harvest_limit' in s || 'taxonomy_interactive_sync_limit' in s, false);
   }
 
-  // (E3) Scheduled internalized watchlist-pin related cap enforcement (30 across 34 due pins & multi-shard sweep)
-  await tx`
-    UPDATE public.workspace_settings
-    SET watchlist_pins_auto_related_enabled = TRUE
-    WHERE workspace_id = ${ws.id};
-  `;
-  for (let i = 1; i <= 34; i++) {
-    const pid = String(992000000000 + i);
-    await tx`
-      INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, is_linkless, pin_status)
-      VALUES (${pid}, ${`WL Pin ${i}`}, NULL, TRUE, 'live');
-    `;
-    await tx`
-      INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key, is_paused, last_swept_at)
-      VALUES (${ws.id}, 'pin', ${pid}, FALSE, NULL);
-    `;
+  // (E3) PR-12: retired watchlist_pins_auto_related_enabled omitted from settings & rejected 400
+  for (const s of [ws1Settings, freshSettings]) {
+    assert.equal('watchlist_pins_auto_related_enabled' in s, false);
   }
-  const directDue = await fetchDueWatchlistPinSeeds(tx, { workspaceId: ws.id, limit: 100 });
-  assert.equal(directDue.length, 30, 'fetchDueWatchlistPinSeeds must cap workspace at internalized 30-pin limit');
-  const shardedPins = new Set();
-  for (let shardIdx = 0; shardIdx < 3; shardIdx++) {
-    const shardRows = await fetchDueWatchlistPinSeeds(tx, { workspaceId: null, shardIdx, shardTotal: 3, limit: 100 });
-    for (const r of shardRows) {
-      if (Number(r.workspace_id) === Number(ws.id)) shardedPins.add(r.pin_id);
-    }
-  }
-  assert.equal(shardedPins.size, 30, 'Multi-shard scheduled sweep must honor internalized per-workspace 30-pin cap');
+  await assert.rejects(
+    () => updateWorkspaceSettings(tx, ws.id, { watchlist_pins_auto_related_enabled: true }),
+    (err) => err?.status === 400
+  );
 }
 
 export async function runPostWave4AuditClosuresPg16Tests(sql) {

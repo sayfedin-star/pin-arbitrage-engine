@@ -31,18 +31,6 @@ export function isCleanAnnotationName(val) {
 }
 
 /**
- * Returns true if a RelatedModulesResource entry is a non-pin wrapper/container entity.
- */
-export function isContainer(e) {
-  return Boolean(
-    !e || typeof e !== 'object' || e.container_type != null ||
-    e.story_type === 'related_modules_header' || e.story_type === 'BUBBLE_ONE_COL' ||
-    e.story_type === 'explore_article' || e.story_type === 'guide' ||
-    e.type === 'story' || e.type === 'explorearticle' || e.type === 'guide'
-  );
-}
-
-/**
  * Extracts a numeric Pinterest `/ideas/<slug>/<id>` annotation identifier from a URL.
  */
 export function extractIdeaIdFromUrl(url) {

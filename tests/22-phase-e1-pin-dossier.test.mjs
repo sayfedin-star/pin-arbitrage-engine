@@ -361,8 +361,8 @@ describe('22. Phase E1 — Pin Dossier Bento UI, Keywords Drawer & Newborn Slide
       fetchImpl: async (url, opts = {}) => {
         const u = String(url);
         const method = String(opts.method || 'GET').toUpperCase();
-        reqs.push({ url: u, method });
-        if (u.startsWith('/api/pins/900000001234/related-pins/crawl')) {
+        reqs.push({ url: u, method, body: opts.body || null });
+        if (u.startsWith('/api/related-pins/extract')) {
           return new Response(JSON.stringify({ success: true, dispatched: true }), { status: 202, headers: { 'content-type': 'application/json' } });
         }
         return new Response(JSON.stringify({
@@ -401,7 +401,7 @@ describe('22. Phase E1 — Pin Dossier Bento UI, Keywords Drawer & Newborn Slide
     assert.equal(app.isDomainWatchlisted, false);
 
     await app.launchRelatedFleet();
-    assert.ok(reqs.some((r) => r.url === '/api/pins/900000001234/related-pins/crawl' && r.method === 'POST'));
+    assert.ok(reqs.some((r) => r.url === '/api/related-pins/extract' && r.method === 'POST' && JSON.parse(r.body || '{}').pin_ids?.includes('900000001234')));
   });
 
   it('unifies Keywords Inspector Drawer and Newborn Slide-Over onto GET /api/pins/:pin_id with #20 key parity and zero banned grid-cols-3 gap-2', async () => {

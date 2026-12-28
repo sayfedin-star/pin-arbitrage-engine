@@ -8,13 +8,9 @@
  */
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
-import {
-  insertWatchlistClusterSeedsBatch,
-  batchFinalizeRelatedSeedStatuses
-} from './cluster-intel-staging-batch.mjs';
+import { batchFinalizeRelatedSeedStatuses } from './cluster-intel-staging-batch.mjs';
 import { isValidPinId, redactSecrets } from '../../src/http/security-and-response.mjs';
-import { shardModSql } from '../../src/lib/sql-guards.mjs';
-import { WORKSPACE_OPERATIONAL_DEFAULTS, getWorkspaceSettings, parsePositiveWorkspaceId } from '../../src/modules/workspaces/context.mjs';
+import { getWorkspaceSettings, parsePositiveWorkspaceId } from '../../src/modules/workspaces/context.mjs';
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
 import {
   mergeCampaignPinGraphRules,
@@ -54,66 +50,11 @@ async function stampCompletedSeedOwnership(dbSql, workspaceId, pinId, label = ''
       ON CONFLICT (pin_id) DO UPDATE SET
         last_crawled_at = NOW();
     `;
-    await dbSql`
-      UPDATE competitor_seed_pins
-      SET last_crawled_at = NOW()
-      WHERE workspace_id = ${wid}
-        AND pin_id = ${cleanPinId};
-    `;
     await stampWatchlistPinLastSwept(dbSql, wid, cleanPinId);
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     console.warn(`[cluster-intel-staging] Failed stamping completed seed ownership (ws=${wid}, pin=${cleanPinId}): ${redactSecrets(err?.message || String(err))}`);
   }
-}
-
-export async function fetchDueWatchlistPinSeeds(dbSql, {
-  workspaceId = null, shardIdx = null, shardTotal = 20, limit = 5000
-} = {}) {
-  const wid = parsePositiveWorkspaceId(workspaceId);
-  const effShardTot = Number.isInteger(Number(shardTotal)) && Number(shardTotal) > 0 ? Number(shardTotal) : 20;
-  const lim = Math.max(1, Math.min(10000, Number(limit) || 5000));
-  const pinLimitPerWs = WORKSPACE_OPERATIONAL_DEFAULTS.watchlist_pins_related_limit;
-  const dedupDays = WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules.seed_dedup_days;
-  const rows = await dbSql`
-    WITH ranked_due AS (
-      SELECT
-        w.workspace_id, w.entity_key AS pin_id,
-        COALESCE(NULLIF(BTRIM(ump.title), ''), 'Watchlist Pin ' || w.entity_key) AS label,
-        cs.last_crawled_at, ws.pin_graph_rules, w.last_swept_at, w.created_at,
-        ROW_NUMBER() OVER (
-          PARTITION BY w.workspace_id
-          ORDER BY w.last_swept_at ASC NULLS FIRST, w.created_at ASC, w.entity_key ASC
-        ) AS ws_rn
-      FROM workspace_watchlist w
-      LEFT JOIN workspace_settings ws ON ws.workspace_id = w.workspace_id
-      LEFT JOIN universal_master_pins ump ON ump.pin_id = w.entity_key
-      LEFT JOIN cluster_seeds cs ON cs.pin_id = w.entity_key
-      WHERE w.entity_type = 'pin' AND w.is_paused = FALSE
-        AND ((${wid}::int IS NOT NULL AND w.workspace_id = ${wid}::int)
-          OR (${wid}::int IS NULL AND COALESCE(ws.watchlist_pins_auto_related_enabled, FALSE) = TRUE))
-        AND (w.last_swept_at IS NULL OR w.last_swept_at < NOW() - MAKE_INTERVAL(days => ${dedupDays}::int))
-        AND (cs.crawl_lease_until IS NULL OR cs.crawl_lease_until < NOW())
-    )
-    SELECT r.workspace_id, r.pin_id, r.label, r.last_crawled_at, r.pin_graph_rules
-    FROM ranked_due r
-    WHERE r.ws_rn <= ${pinLimitPerWs}
-      AND (${shardIdx}::int IS NULL OR ${shardModSql(dbSql, 'r.pin_id', shardIdx ?? 0, effShardTot)})
-    ORDER BY r.last_swept_at ASC NULLS FIRST, r.created_at ASC, r.pin_id ASC
-    LIMIT ${lim};
-  `;
-  const list = Array.isArray(rows) ? rows : [];
-  await insertWatchlistClusterSeedsBatch(dbSql, list);
-  return list.map((r) => ({
-    pin_id: String(r.pin_id),
-    label: String(r.label || `Watchlist Pin ${r.pin_id}`).slice(0, 250),
-    is_competitor: false,
-    velocity: 0,
-    last_crawled_at: r.last_crawled_at || null,
-    workspace_id: Number(r.workspace_id),
-    workspace_pin_graph_rules: r.pin_graph_rules && typeof r.pin_graph_rules === 'object' ? r.pin_graph_rules : {},
-    is_watchlist_pin: true
-  }));
 }
 
 async function resolveWorkspacePinGraphRules(dbSql, workspaceId, preloadedRules = null) {

@@ -327,20 +327,22 @@ describe('Phase 3 Objective 4.2 — Pure Application-Code Security & Boundary Ha
     }
   });
 
-  it('8. enforces newborn createHttpError boundary validation order and drops dead hydration/board aliases', () => {
+  it('8. enforces newborn createHttpError boundary validation order and drops dead hydration/board/related_engine_mode aliases', () => {
     assert.throws(
       () => buildHuntOverridesFromBody({ guest_only_discovery: 'yes' }),
       (err) => err.status === 400 && err.statusCode === 400 && err.code === 'BAD_REQUEST' && err.message === 'guest_only_discovery must be a boolean.'
     );
     assert.throws(
-      () => buildHuntOverridesFromBody({ related_engine_mode: 'bogus' }),
-      (err) => err.status === 400 && err.statusCode === 400 && err.code === 'BAD_REQUEST' && /Invalid related_engine_mode/i.test(err.message)
+      () => buildHuntOverridesFromBody({ capsule_mode: 'bogus' }),
+      (err) => err.status === 400 && err.statusCode === 400 && err.code === 'BAD_REQUEST' && /Invalid capsule_mode/i.test(err.message)
     );
     const sanitized = buildHuntOverridesFromBody({
+      related_engine_mode: 'personalized',
       max_pin_hydrations_per_run: 100,
       hydration: { max_pin_hydrations_per_run: 200 },
       paths: { boards: { enabled: true, max_boards_per_keyword: 99, max_boards: 2, target_pins_per_board: 100 } }
     });
+    assert.equal('related_engine_mode' in sanitized.discovery, false);
     assert.equal(sanitized.discovery.hydration, undefined);
     assert.equal(sanitized.discovery.surfaces.fresh_boards.max_boards_per_keyword, 50);
     assert.equal('max_boards' in sanitized.discovery.surfaces.fresh_boards, false);

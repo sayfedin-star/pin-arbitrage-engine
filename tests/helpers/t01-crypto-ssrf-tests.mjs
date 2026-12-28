@@ -165,7 +165,7 @@ export async function runWorkflowChoiceEnumGuardTests() {
   for (const mode of ['auto_cycle', 'discovery', 'db_run']) {
     assert.equal(validateWorkflowChoiceInputs('newborn-hunter.yml', { mode }).ok, true);
   }
-  for (const mode of ['seed_deep', 'watchlist_pins']) {
+  for (const mode of ['seed_deep']) {
     assert.equal(validateWorkflowChoiceInputs('related-pins-crawler.yml', { mode }).ok, true);
   }
 
@@ -174,7 +174,6 @@ export async function runWorkflowChoiceEnumGuardTests() {
   assert.deepEqual(validateWorkflowChoiceInputs('.github/workflows/keyword-intelligence-velocity.yml', { intake_batch_id: 'intake_ws_2_abc123' }), { ok: true });
   assert.deepEqual(validateWorkflowChoiceInputs('newborn-hunter.yml', { mode: 'db_run' }), { ok: true });
   assert.deepEqual(validateWorkflowChoiceInputs('related-pins-crawler.yml', { mode: 'seed_deep' }), { ok: true });
-  assert.deepEqual(validateWorkflowChoiceInputs('related-pins-crawler.yml', { mode: 'watchlist_pins' }), { ok: true });
   assert.deepEqual(validateWorkflowChoiceInputs('overnight-orchestrator.yml', { workspace_id: 'all' }), { ok: true });
   const unknownWf = validateWorkflowChoiceInputs('custom-unknown.yml', { mode: 'anything' });
   assert.deepEqual([unknownWf.ok, unknownWf.status, unknownWf.code], [false, 400, 'BAD_REQUEST']);
@@ -185,6 +184,7 @@ export async function runWorkflowChoiceEnumGuardTests() {
   const invalidCases = [
     ['crawler-pipeline.yml', { crawl_mode: 'bogus_mode' }, 'crawl_mode'],
     ['newborn-hunter.yml', { mode: 'instant_scrape' }, 'mode'],
+    ['related-pins-crawler.yml', { mode: 'watchlist_pins' }, 'mode'],
     ['related-pins-crawler.yml', { mode: 'full_graph' }, 'mode'],
     ['related-pins-crawler.yml', { mode: 'account_quick' }, 'mode']
   ];

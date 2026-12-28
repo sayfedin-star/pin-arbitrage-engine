@@ -122,8 +122,10 @@ export async function finalizeHarvestPipeline(ctx) {
     verified_winners: qualifiedCount,
     net_new_pins: netNewPinsCount
   };
+  const authZoneRequests = Number(routerTelemetry?.auth_zone_requests ?? routerTelemetry?.authZoneRequests ?? 0);
   const finalTelemetry = sanitizeForJsonb({
     router: routerTelemetry,
+    auth_zone_requests: authZoneRequests,
     funnel: summaryFunnel,
     idea_page: state.runIdeaPage,
     cluster_id: numericClusterId,
@@ -156,6 +158,7 @@ export async function finalizeHarvestPipeline(ctx) {
         dismissed_skipped: Number(state.dismissedSkippedCount || 0),
         already_known_skipped: Number(state.alreadyKnownSkippedCount || 0),
         net_new_pins: netNewPinsCount,
+        auth_zone_requests: authZoneRequests,
         verified_winners: qualifiedCount, golden_pins_count: goldenPinsCount,
         surfaces_used: uniqueSurfacesExecuted, cookie_mode: router.effectiveMode, completed_at: new Date().toISOString()
       };

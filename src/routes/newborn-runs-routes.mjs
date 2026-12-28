@@ -372,18 +372,14 @@ export async function newbornRunsRoutesPlugin(app) {
           source,
           triggerSource: triggerSource || 'overnight_tail',
           dryRun: body?.dry_run === true || body?.dryRun === true,
-          limit: clampLimit(body?.limit, 25, 100),
-          staleMinutes: body?.stale_minutes ?? body?.staleMinutes ?? 0
+          limit: clampLimit(body?.limit, 25, 100)
         });
         return jsonResponse({
           success: true,
           ...(tailRes.newborn || {}),
           stage: tailRes.stage,
-          cutoff_reached: tailRes.cutoff_reached,
-          cutoff_utc: tailRes.cutoff_utc,
-          current_utc: tailRes.current_utc,
-          handoff_to_related_pins: tailRes.handoff_to_related_pins,
-          related_pins: tailRes.related_pins
+          dispatched_count: tailRes.dispatched_count,
+          ...(tailRes.active_overnight_stage ? { active_overnight_stage: tailRes.active_overnight_stage } : {})
         }, 200, -1);
       }
       const result = await triggerDueNewbornRehunts(sql, {

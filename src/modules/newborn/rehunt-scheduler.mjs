@@ -16,7 +16,7 @@ import {
   DEFAULT_WORKSPACE_ID, WORKSPACE_OPERATIONAL_DEFAULTS,
   resolveVerifiedFolder, getWorkspaceSettingsBundle,
   parsePositiveWorkspaceId,
-  resolveEffectiveExecutionMode, evaluateOvernightTailCutoff
+  resolveEffectiveExecutionMode
 } from '../workspaces/context.mjs';
 import { resolveFleetLaneBudget } from '../../lib/fleet-lane-budget.mjs';
 import { validateNewbornPreflightSurfaces } from './preflight-surfaces.mjs';
@@ -56,7 +56,7 @@ function buildScheduledRehuntOverrides() {
  */
 export async function triggerDueNewbornRehunts(sql, {
   env = null, workspaceId = null, limit = 25, dryRun = false, source = 'manual',
-  triggerSource = null, overnightScopeAll = undefined, enforceCutoff = undefined, nowMs = Date.now()
+  triggerSource = null, overnightScopeAll = undefined, nowMs = Date.now()
 } = {}) {
   if (!sql || typeof sql !== 'function') {
     throw Object.assign(new Error('Database client is required to check due Newborn re-hunts.'), { status: 503 });
@@ -73,20 +73,6 @@ export async function triggerDueNewbornRehunts(sql, {
     : (lowerSource === 'overnight_tail' ? 'overnight_tail' : 'scheduled_rehunt');
   const nowDate = new Date(nowMs);
   const nowIso = nowDate.toISOString();
-  const shouldEnforceCutoff = enforceCutoff !== undefined
-    ? Boolean(enforceCutoff)
-    : (lowerSource === 'overnight_tail' || lowerSource === 'rehunt_chain' || effectiveTriggerSource === 'overnight_tail');
-  if (shouldEnforceCutoff) {
-    const cutoff = evaluateOvernightTailCutoff({ env: env || process.env, nowMs });
-    if (cutoff.past_cutoff) {
-      return {
-        ok: true, dry_run: Boolean(dryRun), source: cleanSource, trigger_source: effectiveTriggerSource,
-        checked_at: nowIso, cutoff_reached: true, cutoff_utc: cutoff.cutoff_utc, current_utc: cutoff.current_utc,
-        reason: 'morning_cutoff_reached', active_rehunt_workspaces: [], reaped_stale_runs: 0,
-        due_folders_found: 0, dispatched_count: 0, skipped_count: 0, error_count: 0, dispatched: [], skipped: [], errors: []
-      };
-    }
-  }
   const utcDayStartIso = new Date(Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate())).toISOString();
   const reapRes = await reapStaleNewbornRuns(sql, { workspaceId: targetWid, nowMs }).catch((err) => {
     if (isFatalPgSqlError(err)) throw err;
@@ -308,7 +294,7 @@ export async function triggerDueNewbornRehunts(sql, {
 
   return {
     ok: errors.length === 0, dry_run: Boolean(dryRun), source: cleanSource, trigger_source: effectiveTriggerSource,
-    checked_at: nowIso, cutoff_reached: false, active_rehunt_workspaces: Array.from(activeRehuntWorkspaces),
+    checked_at: nowIso, active_rehunt_workspaces: Array.from(activeRehuntWorkspaces),
     reaped_stale_runs: Number(reapRes?.reapedCount || 0),
     due_folders_found: (dueFolderRows || []).length,
     dispatched_count: dispatched.length, skipped_count: skipped.length, error_count: errors.length,

@@ -32,7 +32,6 @@ import { getNewbornSettings } from '../src/modules/newborn/settings.mjs';
 import { mergeCampaignPinGraphRules } from '../src/modules/related-pins/rule-evaluator.mjs';
 import { resolvePhase1BEmptyAnnotationRetryConfig } from '../scripts/lib/keyword-velocity-hydrate.mjs';
 import { resolveSeedCrawlMaxPages } from '../scripts/lib/cluster-intel-campaign.mjs';
-import { fetchDueWatchlistPinSeeds } from '../scripts/lib/cluster-intel-staging.mjs';
 import { evaluateWorkspaceSettingsPayload } from '../scripts/lib/verify-live-evaluators.mjs';
 import { evaluateBannedLegacyDomTokens } from '../scripts/lib/verify-live-v6-parity.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
@@ -48,6 +47,7 @@ const RETIRED_TOP_KEYS = [
   'default_capsule_mode',
   'newborn_max_daily_campaigns',
   'extraction_targets',
+  'watchlist_pins_auto_related_enabled',
   'watchlist_pins_related_limit',
   'taxonomy_annotation_cooldown_days',
   'taxonomy_unmapped_retry_days',
@@ -116,7 +116,7 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
       capture_promoted_ads: false,
       pin_graph_rules: {
         linkless_only: true,
-        engine_mode: 'both',
+        engine_mode: 'personalized',
         min_saves: 200,
         min_repins: 1800,
         max_pin_age_days: 45,
@@ -156,12 +156,11 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
         dbRow.watchlist_daily_metrics_enabled = Boolean(vals[9]);
         dbRow.watchlist_full_sweep_enabled = Boolean(vals[10]);
         dbRow.watchlist_sweep_interval_days = Number(vals[11]);
-        dbRow.watchlist_pins_auto_related_enabled = Boolean(vals[12]);
-        dbRow.auth_max_concurrent_shards_per_cookie = vals[13] === null ? null : Number(vals[13]);
-        dbRow.retention_enabled = Boolean(vals[14]);
-        dbRow.retention_days = Number(vals[15]);
-        dbRow.capture_promoted_ads = Boolean(vals[16]);
-        dbRow.pin_graph_rules = unwrapJson(vals[17]);
+        dbRow.auth_max_concurrent_shards_per_cookie = vals[12] === null ? null : Number(vals[12]);
+        dbRow.retention_enabled = Boolean(vals[13]);
+        dbRow.retention_days = Number(vals[14]);
+        dbRow.capture_promoted_ads = Boolean(vals[15]);
+        dbRow.pin_graph_rules = unwrapJson(vals[16]);
         return [{ ...dbRow }];
       }
       if (/FROM workspace_settings/i.test(q)) return [{ ...dbRow }];
@@ -187,6 +186,7 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
         { default_capsule_mode: 'smart_compound' },
         { newborn_max_daily_campaigns: 5 },
         { extraction_targets: { search: { enabled: true, target_pins: 500 } } },
+        { watchlist_pins_auto_related_enabled: true },
         { watchlist_pins_related_limit: 30 },
         { taxonomy_annotation_cooldown_days: 60 },
         { taxonomy_unmapped_retry_days: 30 },
@@ -211,7 +211,7 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
       });
       assert.equal(pRes.statusCode, 200, pRes.body);
       assert.ok(lastInsertVals);
-      assert.equal(/\b(?:min_save_count|watchlist_pins_related_limit|newborn_max_daily_campaigns|extraction_targets)\b/i.test(lastInsertSql), false);
+      assert.equal(/\b(?:min_save_count|watchlist_pins_auto_related_enabled|watchlist_pins_related_limit|newborn_max_daily_campaigns|extraction_targets)\b/i.test(lastInsertSql), false);
       assert.deepEqual([dbRow.taxonomy_refresh_days, dbRow.taxonomy_scope_include_related], [30, false]);
       assert.deepEqual(Object.keys(dbRow.pin_graph_rules).sort(), KEPT_PG_KEYS);
       assert.equal(dbRow.pin_graph_rules.min_saves, 250);
@@ -380,13 +380,6 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
     });
     assert.equal(capRes.staged_count, 1);
 
-    // fetchDueWatchlistPinSeeds binds internalized 30-pin limit & 14-day dedup in SQL
-    const wlSeedSql = createMockSql(() => []);
-    await fetchDueWatchlistPinSeeds(wlSeedSql, { workspaceId: 1 });
-    assert.equal(wlSeedSql.calls[0].sql.includes('ws.watchlist_pins_related_limit'), false);
-    assert.equal(wlSeedSql.calls[0].sql.includes('seed_dedup_days'), false);
-    assert.ok(wlSeedSql.calls[0].values.includes(30) && wlSeedSql.calls[0].values.includes(14));
-
     // rehunt-scheduler binds internalized newborn_max_daily_campaigns=5 and omits kf.metadata in SQL
     const rehuntSql = createMockSql(() => []);
     const rehuntRes = await triggerDueNewbornRehunts(rehuntSql, { dryRun: true, workspaceId: 1 });
@@ -394,15 +387,8 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
     const dueSql = rehuntSql.calls.find((c) => c.sql.includes('due_candidates'));
     assert.ok(dueSql && !dueSql.sql.includes('ws.newborn_max_daily_campaigns') && !dueSql.sql.includes('kf.metadata') && dueSql.values.includes(5));
 
-    // POST /api/watchlist/pins/scheduled-related/trigger ignores stale raw DB overrides & uses WORKSPACE_OPERATIONAL_DEFAULTS (30/14/20)
-    const schedSql = createMockSql((q) => {
-      if (/FROM workspace_settings\b/i.test(q)) {
-        return [{ workspace_id: 1, watchlist_pins_auto_related_enabled: true, watchlist_pins_related_limit: 10, pin_graph_rules: { seed_dedup_days: 99, max_pages: 99 } }];
-      }
-      if (/FROM workspace_watchlist\b/i.test(q)) return [{ entity_key: '123456789012' }];
-      return [];
-    });
-    const schedApp = await createPooledTestApp({ sql: schedSql });
+    // Retired POST /api/watchlist/pins/scheduled-related/trigger returns HTTP 404 (removed in PR-12)
+    const schedApp = await createPooledTestApp({ sql: createMockSql(() => []) });
     try {
       const sRes = await schedApp.inject({
         method: 'POST',
@@ -410,11 +396,7 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
         headers: { 'x-api-key': TEST_API_KEY },
         payload: { workspace_id: 1, dry_run: true }
       });
-      assert.equal(sRes.statusCode, 200);
-      const wsSel = schedSql.calls.find((c) => /FROM workspace_settings\b/i.test(c.sql));
-      assert.ok(wsSel && !wsSel.sql.includes('watchlist_pins_related_limit') && !wsSel.sql.includes('pin_graph_rules'));
-      const wlSel = schedSql.calls.find((c) => /FROM workspace_watchlist\b/i.test(c.sql));
-      assert.ok(wlSel && wlSel.values.includes(14) && wlSel.values.includes(30), 'scheduled trigger must bind internalized dedupDays=14 and pinLimit=30');
+      assert.equal(sRes.statusCode, 404);
     } finally {
       await schedApp.close();
     }

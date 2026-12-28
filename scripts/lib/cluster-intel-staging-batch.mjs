@@ -10,29 +10,6 @@ import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { parsePositiveWorkspaceId } from '../../src/modules/workspaces/context.mjs';
 
-export async function insertWatchlistClusterSeedsBatch(dbSql, rows = []) {
-  const seedRowsByPin = new Map();
-  for (const r of rows) {
-    const pid = String(r?.pin_id || '').trim();
-    if (!/^\d{10,30}$/.test(pid) || seedRowsByPin.has(pid)) continue;
-    seedRowsByPin.set(pid, {
-      pin_id: pid,
-      label: String(r?.label || `Watchlist Pin ${pid}`).slice(0, 250)
-    });
-  }
-  const seedInsertRows = Array.from(seedRowsByPin.values()).sort((a, b) => a.pin_id.localeCompare(b.pin_id));
-  if (seedInsertRows.length === 0) return;
-  await dbSql`
-    INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity)
-    SELECT x.pin_id, x.label, false, 0
-    FROM jsonb_to_recordset(${jsonbParam(dbSql, seedInsertRows)}) AS x(pin_id text, label text)
-    ORDER BY x.pin_id ASC
-    ON CONFLICT (pin_id) DO NOTHING;
-  `.catch((err) => {
-    if (isFatalPgSqlError(err)) throw err;
-  });
-}
-
 export async function batchFinalizeRelatedSeedStatuses(dbSql, {
   seedList,
   crawledPinSet,
@@ -116,11 +93,6 @@ export async function batchFinalizeRelatedSeedStatuses(dbSql, {
         `;
       }
       if (ownerPairs.length > 0) {
-        await dbSql`
-          UPDATE competitor_seed_pins csp SET last_crawled_at = NOW()
-          FROM jsonb_to_recordset(${jsonbParam(dbSql, ownerPairs)}) AS x(workspace_id int, pin_id text)
-          WHERE csp.workspace_id = x.workspace_id AND csp.pin_id = x.pin_id;
-        `;
         await dbSql`
           UPDATE workspace_watchlist ww SET last_swept_at = NOW(), updated_at = NOW()
           FROM jsonb_to_recordset(${jsonbParam(dbSql, ownerPairs)}) AS x(workspace_id int, pin_id text)

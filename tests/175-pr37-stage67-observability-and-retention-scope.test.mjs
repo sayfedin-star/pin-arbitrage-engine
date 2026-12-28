@@ -39,9 +39,9 @@ import {
 } from './helpers/mock-harness.mjs';
 import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 
-const BEFORE_CUTOFF_MS = Date.parse('2026-12-22T03:30:00.000Z');
-const AFTER_CUTOFF_MS = Date.parse('2026-12-22T08:15:00.000Z');
-const GH_ENV = { GITHUB_PAT: 'ghp_test_token_1234567890', GITHUB_REPOSITORY: 'owner/repo', OVERNIGHT_TAIL_CUTOFF_UTC: '08:00' };
+const EARLY_UTC_MS = Date.parse('2026-12-22T03:30:00.000Z');
+const MORNING_UTC_MS = Date.parse('2026-12-22T08:15:00.000Z');
+const GH_ENV = { GITHUB_PAT: 'ghp_test_token_1234567890', GITHUB_REPOSITORY: 'owner/repo' };
 
 function makeAbortAwareNeverFetch(onCall = null) {
   return async (url, init) => {
@@ -86,13 +86,14 @@ function makeNewbornDueSql() {
   });
 }
 
-function makeRelatedSeedSql() {
+function makeActiveHeartbeatSql(stage = 'daily_pulse') {
   return createMockSql((q) => {
-    if (/FROM campaign_pin_graph_seeds cpgs/i.test(q)) {
-      return [{ workspace_id: 1, pin_id: '777777777777', workspace_pin_graph_rules: { max_pages: 10 } }];
-    }
-    if (/INSERT INTO cluster_seeds/i.test(q)) {
-      return [{ pin_id: '777777777777' }];
+    if (/FROM public\.trends_cache/i.test(q)) {
+      return [{
+        payload: { stage, workflow: 'keyword-intelligence-velocity.yml', workspace_scope: 'all', github_run_id: 'ov-175' },
+        expires_at: '2026-12-22T04:30:00.000Z',
+        updated_at: '2026-12-22T03:25:00.000Z'
+      }];
     }
     return [];
   });
@@ -121,10 +122,10 @@ async function withLoopbackServer(handler, fn) {
 }
 
 describe('175.1 [Item 3a] POST /api/overnight/tail-drain/start HTTP 502 on Dispatch Failure & 200 Telemetry', () => {
-  it('returns HTTP 502 + success:false on Newborn or Related Pins dispatch errors and HTTP 200 + consistent fields for all healthy stages', async () => {
+  it('returns HTTP 502 + success:false on Newborn dispatch errors and HTTP 200 + consistent fields for idle, newborn_rehunt & yielded_to_next_night', async () => {
     const origDateNow = Date.now;
     try {
-      Date.now = () => BEFORE_CUTOFF_MS;
+      Date.now = () => EARLY_UTC_MS;
 
       // 1. Newborn dispatch error (GitHub 502) -> runOvernightTailDrain ok:false & HTTP 502, success: false, secret-redacted
       const nbErrApp = await createPooledTestApp({ sql: makeNewbornDueSql(), env: GH_ENV });
@@ -132,7 +133,7 @@ describe('175.1 [Item 3a] POST /api/overnight/tail-drain/start HTTP 502 on Dispa
         await withMockedGlobalFetch(
           async () => new Response('upstream failure token=ghp_leak_nb_9999999999', { status: 502 }),
           async () => {
-            const direct = await runOvernightTailDrain(makeNewbornDueSql(), { env: GH_ENV, nowMs: BEFORE_CUTOFF_MS });
+            const direct = await runOvernightTailDrain(makeNewbornDueSql(), { env: GH_ENV, nowMs: EARLY_UTC_MS });
             assert.deepEqual([direct.ok, direct.stage, direct.error_count], [false, 'newborn_rehunt', 1]);
             const res = await nbErrApp.inject({
               method: 'POST', url: '/api/overnight/tail-drain/start?trigger_source=overnight_tail',
@@ -151,65 +152,41 @@ describe('175.1 [Item 3a] POST /api/overnight/tail-drain/start HTTP 502 on Dispa
         await nbErrApp.close();
       }
 
-      // 2. Related Pins dispatch error (GitHub 502) -> HTTP 502, success: false
-      const rpErrApp = await createPooledTestApp({ sql: makeRelatedSeedSql(), env: GH_ENV });
-      try {
-        await withMockedGlobalFetch(
-          async () => new Response('github dispatch down', { status: 502 }),
-          async () => {
-            const res = await rpErrApp.inject({
-              method: 'POST', url: '/api/overnight/tail-drain/start?trigger_source=overnight_tail',
-              headers: makeWsHeaders(1), payload: '{}'
-            });
-            assert.equal(res.statusCode, 502, `Related Pins dispatch failure must return HTTP 502, got ${res.statusCode}: ${res.body}`);
-            const body = res.json();
-            assert.deepEqual(
-              [body.success, body.error, body.stage, body.reason, body.handoff_to_related_pins, body.dispatched_count, body.error_count, body.related_pins?.error_count],
-              [false, 'OVERNIGHT_TAIL_DISPATCH_FAILED', 'related_pins_drain', 'related_pins_dispatch_errors', true, 0, 1, 1]
-            );
-          }
-        );
-      } finally {
-        await rpErrApp.close();
-      }
-
-      // 3. Healthy HTTP 200: idle
+      // 2. Healthy HTTP 200: idle (pure Newborn — no related_pins handoff or cutoff_reached)
       const idleApp = await createPooledTestApp({ sql: createMockSql(() => []), env: GH_ENV });
       try {
         const res = await idleApp.inject({ method: 'POST', url: '/api/overnight/tail-drain/start?trigger_source=overnight_tail', headers: makeWsHeaders(1), payload: '{}' });
         assert.equal(res.statusCode, 200);
         const b = res.json();
-        assert.deepEqual([b.success, b.stage, b.reason, b.cutoff_reached, b.handoff_to_related_pins, b.dispatched_count, b.error_count], [true, 'idle', 'no_due_work', false, true, 0, 0]);
+        assert.deepEqual([b.success, b.stage, b.reason, b.dispatched_count, b.error_count, 'related_pins' in b], [true, 'idle', 'no_due_work', 0, 0, false]);
       } finally { await idleApp.close(); }
 
-      // 4. Healthy HTTP 200: newborn_rehunt
+      // 3. Healthy HTTP 200: newborn_rehunt
       const nbOkApp = await createPooledTestApp({ sql: makeNewbornDueSql(), env: GH_ENV });
       try {
         await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
           const res = await nbOkApp.inject({ method: 'POST', url: '/api/overnight/tail-drain/start?trigger_source=overnight_tail', headers: makeWsHeaders(1), payload: '{}' });
           assert.equal(res.statusCode, 200);
           const b = res.json();
-          assert.deepEqual([b.success, b.stage, b.reason, b.handoff_to_related_pins, b.dispatched_count, b.error_count, b.newborn?.dispatched_count], [true, 'newborn_rehunt', 'newborn_rehunt_dispatched', false, 1, 0, 1]);
+          assert.deepEqual([b.success, b.stage, b.reason, b.dispatched_count, b.error_count, b.newborn?.dispatched_count], [true, 'newborn_rehunt', 'newborn_rehunt_dispatched', 1, 0, 1]);
         });
       } finally { await nbOkApp.close(); }
 
-      // 5. Healthy HTTP 200: related_pins_drain
-      const rpOkApp = await createPooledTestApp({ sql: makeRelatedSeedSql(), env: GH_ENV });
+      // 4. Healthy HTTP 200: yielded_to_next_night when another overnight stage heartbeat is active
+      const yieldApp = await createPooledTestApp({ sql: makeActiveHeartbeatSql('daily_pulse'), env: GH_ENV });
       try {
-        await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
-          const res = await rpOkApp.inject({
-            method: 'POST', url: '/api/overnight/tail-drain/start?trigger_source=overnight_tail',
-            headers: makeWsHeaders(1), payload: '{}'
-          });
-          assert.equal(res.statusCode, 200);
-          const body = res.json();
-          assert.deepEqual(
-            [body.success, body.stage, body.reason, body.handoff_to_related_pins, body.dispatched_count, body.error_count, body.related_pins?.dispatched_count],
-            [true, 'related_pins_drain', 'related_pins_dispatched', true, 1, 0, 1]
-          );
+        const res = await yieldApp.inject({
+          method: 'POST', url: '/api/overnight/tail-drain/start?trigger_source=overnight_tail',
+          headers: makeWsHeaders(1), payload: '{}'
         });
+        assert.equal(res.statusCode, 200);
+        const body = res.json();
+        assert.deepEqual(
+          [body.success, body.stage, body.reason, body.dispatched_count, body.error_count, body.active_overnight_stage],
+          [true, 'yielded_to_next_night', 'yielded_to_next_night', 0, 0, 'daily_pulse']
+        );
       } finally {
-        await rpOkApp.close();
+        await yieldApp.close();
       }
 
       // 1b. P2-2 globalHandoff: both scoped WS1 and global WS2 Newborn dispatch errors are preserved & summed
@@ -226,19 +203,21 @@ describe('175.1 [Item 3a] POST /api/overnight/tail-drain/start HTTP 502 on Dispa
         return [];
       });
       await withMockedGlobalFetch(async () => new Response('gh down', { status: 502 }), async () => {
-        const merged = await runOvernightTailDrain(dualErrSql, { workspaceId: 1, globalHandoff: true, env: GH_ENV, nowMs: BEFORE_CUTOFF_MS });
+        const merged = await runOvernightTailDrain(dualErrSql, { workspaceId: 1, globalHandoff: true, env: GH_ENV, nowMs: EARLY_UTC_MS });
         assert.deepEqual([merged.ok, merged.error_count, merged.newborn.error_count, merged.newborn.errors.map((e) => e.folder_id)], [false, 2, 2, [10, 20]]);
       });
 
-      // 6. Healthy HTTP 200: cutoff_reached (08:15 UTC)
-      Date.now = () => AFTER_CUTOFF_MS;
-      const cutApp = await createPooledTestApp({ sql: createMockSql(() => []), env: GH_ENV });
+      // 5. Morning cutoff removed: 08:15 UTC still dispatches due Newborn campaigns cleanly
+      Date.now = () => MORNING_UTC_MS;
+      const morningApp = await createPooledTestApp({ sql: makeNewbornDueSql(), env: GH_ENV });
       try {
-        const res = await cutApp.inject({ method: 'POST', url: '/api/overnight/tail-drain/start?trigger_source=overnight_tail', headers: makeWsHeaders(1), payload: '{}' });
-        assert.equal(res.statusCode, 200);
-        const b = res.json();
-        assert.deepEqual([b.success, b.stage, b.reason, b.cutoff_reached, b.handoff_to_related_pins, b.dispatched_count, b.error_count], [true, 'cutoff_reached', 'morning_cutoff_reached', true, false, 0, 0]);
-      } finally { await cutApp.close(); }
+        await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
+          const res = await morningApp.inject({ method: 'POST', url: '/api/overnight/tail-drain/start?trigger_source=overnight_tail', headers: makeWsHeaders(1), payload: '{}' });
+          assert.equal(res.statusCode, 200);
+          const b = res.json();
+          assert.deepEqual([b.success, b.stage, b.dispatched_count, b.error_count], [true, 'newborn_rehunt', 1, 0]);
+        });
+      } finally { await morningApp.close(); }
     } finally {
       Date.now = origDateNow;
     }

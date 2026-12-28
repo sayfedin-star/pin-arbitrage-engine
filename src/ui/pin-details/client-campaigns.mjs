@@ -207,18 +207,20 @@ export function getPinDetailsClientCampaignsMembers() {
           if (!this.v4SelectedFolderId || this.v4CampaignActionBusy) return;
           this.v4CampaignActionBusy = true;
           try {
-            const res = await this.paeApiJson('/api/folders/' + encodeURIComponent(this.v4SelectedFolderId) + '/pin-graph-seeds', {
+            const fid = Number(this.v4SelectedFolderId);
+            const res = await this.paeApiJson('/api/related-pins/extract', {
               method: 'POST',
-              json: { pin_ids: [String(this.pinId)], source_type: 'manual', dispatch_now: true }
+              json: { pin_ids: [String(this.pinId)], folder_id: fid }
             });
             const data = res.data || {};
-            if (res.ok) {
-              this.showToast(
-                data?.dispatch?.dispatched
-                  ? ('Dispatched Related Pins crawl for Pin #' + this.pinId)
-                  : ('Queued Pin #' + this.pinId + ' as campaign graph seed')
-              );
+            if (res.status === 202 || res.ok) {
+              if (Number.isInteger(fid) && fid > 0 && typeof window !== 'undefined') {
+                window.PAE?.emitCampaignCountsUpdated?.({ folder_id: fid });
+              }
+              this.showToast('Dispatched Related Pins crawl for Pin #' + this.pinId);
               this.v4CampaignModalOpen = false;
+            } else if (res.status === 409) {
+              this.showToast(data?.message || 'Related Pins crawl is already queued for this pin.', 'warning');
             } else {
               this.showToast(data?.message || data?.error || 'Failed to launch Related Pins crawl', 'error');
             }

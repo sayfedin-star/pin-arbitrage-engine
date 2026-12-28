@@ -13,7 +13,6 @@ import vm from 'node:vm';
 
 import { recheckPinAnnotationsZeroCookie } from '../../src/modules/pins/annotations-recheck.mjs';
 import { tombstoneMasterPins } from '../../src/modules/pins/tombstone.mjs';
-import { hydrateRelatedPinCandidatesPidgets } from '../../src/modules/pins/related-pin-hydrator.mjs';
 import { loadPinRelatedPinsContext } from '../../src/modules/pins/dossier-related.mjs';
 import {
   normalizeRelatedSort,
@@ -28,8 +27,6 @@ import { getPinDetailPageHtml } from '../../src/ui/pin-details/index.mjs';
 import { getPinDetailsClientStateMembers } from '../../src/ui/pin-details/client-state.mjs';
 import { getPinDetailsClientRelatedMembers } from '../../src/ui/pin-details/client-related.mjs';
 import { pinDossierCache } from '../../src/lib/cache-registry.mjs';
-import { tripPinterestCircuitBreaker } from '../../src/http/security-and-response.mjs';
-import { resetPinterestCircuitBreakerForTest } from '../../src/http/circuit-breaker-guard.mjs';
 import { TEST_API_KEY, createMockSql } from './mock-harness.mjs';
 import { createPooledTestApp } from './test-app-lifecycle.mjs';
 
@@ -129,7 +126,8 @@ export async function runWave2BPinDossierAndRelatedTests() {
   assert.ok(pinHtml.includes('<use href="#pd-'), 'repeated icons must reference sprite via <use>');
   assert.ok(pinHtml.includes('Vision Tags'), 'Vision Tags section must always render in SSR HTML');
   assert.ok(pinHtml.includes('Re-check Annotations') && pinHtml.includes('Fetch Annotations'), '1-click Fetch / Re-check Annotations button must be wired');
-  assert.ok(pinHtml.includes('hydrateRelatedPinsPidgets'), '1-click Pidgets Related Pins hydration handler must be wired');
+  assert.equal(pinHtml.includes('hydrateRelatedPinsPidgets'), false, 'PR-12 Zero-VPS-Egress must remove Hydrate Metrics client handler');
+  assert.equal(pinHtml.includes('Hydrate Metrics'), false, 'PR-12 Zero-VPS-Egress must remove Hydrate Metrics button');
   assert.ok(pinHtml.includes('buildKeywordHref('), 'Pin Dossier SSR links must route through buildKeywordHref');
   assert.ok(getPinDetailsClientStateMembers().includes('window.PAE.keywordHref'), 'Pin Dossier client state must delegate to canonical window.PAE.keywordHref');
   assert.equal(pinHtml.includes('/keywords?q='), false, 'legacy /keywords?q= links must not remain on Pin Dossier');
@@ -227,29 +225,7 @@ export async function runWave2BPinDossierAndRelatedTests() {
   assert.equal(provSqlText.includes('kf_fb.name = w.seed_query'), false, 'K1 provenance must NEVER fall back to unindexed kf_fb.name = w.seed_query');
   assert.ok(provSqlText.includes('UNION') && provSqlText.includes('target_sig'), 'daily_serp_history and popular_pins_history must use 2-branch SARGable UNION via target_sig');
 
-  // 4. Related Pins Pidgets hydration: batched update, cache invalidation, 0 pins_daily_metrics writes, 'pidgets' CB guard
-  const hydSql = createMockSql((q) => {
-    if (q.includes('SELECT cgn.candidate_pin_id')) {
-      return [{ candidate_pin_id: '880011223344' }];
-    }
-    return [];
-  });
-  pinDossierCache.set('ws:2:pin:990011223344', { cached: true });
-  const hydRes = await hydrateRelatedPinCandidatesPidgets({
-    sql: hydSql,
-    seedPinId: '990011223344',
-    workspaceId: 2,
-    fetchPidgetsFn: async () => new Map([
-      ['880011223344', { save_count: 320, repin_count: 42, domain: 'recipes.example.com', destination_url: 'https://recipes.example.com/pie', title: 'Apple Pie' }]
-    ])
-  });
-  assert.equal(hydRes.ok, true);
-  assert.equal(hydRes.hydrated_count, 1);
-  assert.equal(pinDossierCache.get('ws:2:pin:990011223344'), undefined);
-  assert.ok(hydSql.calls.some((c) => c.sql.includes('UPDATE candidate_graph_nodes cgn') && c.sql.includes('jsonb_to_recordset')));
-  assert.equal(hydSql.calls.some((c) => c.sql.includes('pins_daily_metrics')), false, 'Pidgets hydration must write 0 rows to pins_daily_metrics');
-
-  // 5. HTTP Route checks: 'pidgets' CB returns 503 on hydrate; mutually exclusive Campaign vs Watchlist track
+  // 4. PR-12 Zero-VPS-Egress: retired /related-pins/hydrate & /related-pins/crawl return 404; mutually exclusive Campaign vs Watchlist track
   const routeSql = createMockSql((q) => {
     if (q.includes('WITH visible_links') || q.includes('AS owned')) {
       return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
@@ -282,16 +258,21 @@ export async function runWave2BPinDossierAndRelatedTests() {
   const env = {};
   const app = await createPooledTestApp({ sql: routeSql, env });
   try {
-    await tripPinterestCircuitBreaker(env, 'test pidgets 429', 120, 'pidgets');
-    const blockedHyd = await app.inject({
+    const retiredHyd = await app.inject({
       method: 'POST',
       url: '/api/pins/990011223344/related-pins/hydrate',
       headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
       payload: { limit: 20 }
     });
-    assert.equal(blockedHyd.statusCode, 429, 'pidgets circuit breaker must block /related-pins/hydrate with 429');
-    assert.ok(Number(blockedHyd.headers['retry-after']) >= 1, '429 response must include Retry-After header');
-    await resetPinterestCircuitBreakerForTest('pidgets');
+    assert.equal(retiredHyd.statusCode, 404, 'Retired /related-pins/hydrate must return 404');
+
+    const retiredCrawl = await app.inject({
+      method: 'POST',
+      url: '/api/pins/990011223344/related-pins/crawl',
+      headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+      payload: {}
+    });
+    assert.equal(retiredCrawl.statusCode, 404, 'Retired /related-pins/crawl must return 404');
 
     // Campaign enrollment: writes campaign_tracked_pins, ZERO workspace_watchlist inserts
     const campTrackRes = await app.inject({
@@ -309,7 +290,6 @@ export async function runWave2BPinDossierAndRelatedTests() {
       'Campaign enrollment must execute ZERO workspace_watchlist inserts'
     );
   } finally {
-    await resetPinterestCircuitBreakerForTest('pidgets');
     await app.close();
   }
 }

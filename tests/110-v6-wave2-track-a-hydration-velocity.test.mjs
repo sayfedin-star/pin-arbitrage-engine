@@ -238,7 +238,7 @@ describe('110. V6 Wave 2 Track A — Unified Pin Hydration, Metric Integrity, Ve
     assert.equal(boardPins[0].repin_count, 100);
     assert.equal(boardPins[0].was_live_scraped, false);
 
-    // Caller 3: related-pin-tracker.mjs (fallback saves=0 w/ null created_at + collapsed live backfill guard)
+    // Caller 3: related-pin-tracker.mjs (Zero-VPS-Egress CGN-only enrollment: 0 Pidgets calls, fallback saves=0 w/ null created_at)
     const relSql = createMockSql((q) => {
       if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00Z' }];
       if (/FROM candidate_graph_nodes cgn/i.test(q)) {
@@ -254,23 +254,18 @@ describe('110. V6 Wave 2 Track A — Unified Pin Hydration, Metric Integrity, Ve
       seedPinId: '110000000300',
       candidatePinIds: ['110000000301', '110000000302'],
       watchlistOnly: true,
-      workspaceId: 1,
-      batchHydrateFn: async () => new Map([
-        ['110000000302', { pin_id: '110000000302', save_count: 0, has_explicit_saves: true, repin_count: 45, has_explicit_repins: true }]
-      ])
+      workspaceId: 1
     });
     const unwrapJson = (v) => (typeof v === 'string' ? JSON.parse(v) : (v?.value ?? v));
-    const cgnUpd = relSql.calls.find((c) => /UPDATE candidate_graph_nodes cgn/i.test(c.sql));
-    assert.ok(cgnUpd, 'Expected CGN backfill UPDATE');
-    const cgnRows = unwrapJson(cgnUpd.values[0]);
-    assert.equal(cgnRows[0].saves, null, 'Rejected collapsed saves must write NULL to CGN backfill (preserving existing saves)');
-    assert.equal(cgnRows[0].repins, 45);
+    assert.equal(relSql.calls.some((c) => /UPDATE candidate_graph_nodes/i.test(c.sql)), false, 'Zero-VPS-Egress tracker must execute 0 live CGN backfill UPDATEs');
     const umpUpd = relSql.calls.find((c) => /INSERT INTO universal_master_pins/i.test(c.sql));
     const umpRows = unwrapJson(umpUpd.values[0]);
     const row301 = umpRows.find((r) => r.pin_id === '110000000301');
     const row302 = umpRows.find((r) => r.pin_id === '110000000302');
     assert.equal(row301.is_hydrated, false, 'Fallback saves=0 with null pin_created_at must NOT be marked is_hydrated=true');
     assert.equal(row302.save_count, 500);
+    assert.equal(row302.repin_count, 40);
+    assert.equal(row302.is_hydrated, true);
     assert.equal(row302.was_live_scraped, false);
 
     // Caller 4: keyword-velocity-inspect.mjs + keyword-velocity-inspect-record.mjs

@@ -325,7 +325,7 @@ describe('104. Node 24 setup-db-bridge Action, 25-Job Workflow Hygiene & Subproc
     for (const expected of [
       'manual tunnel-PID cleanup', 'crawler run step must not inject InstaBox env',
       'ubuntu-slim', 'Stage 0 timeout-minutes must be >= 30',
-      '0 schedule triggers', 'retired Step 8 Newborn trigger', 'retired Step 9 Watchlist related trigger',
+      '0 schedule triggers', 'retired Step 8 Newborn trigger', 'retired /api/watchlist/pins/scheduled-related/trigger endpoint is forbidden across all workflows.',
       "redundant cache: 'npm'", 'inline cloudflared bash install',
       'hardcoded machine ID', 'file-existence gated'
     ]) {

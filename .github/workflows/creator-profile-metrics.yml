@@ -93,6 +93,7 @@ on:
 concurrency:
   group: creator-profile-metrics-${{ github.ref }}
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read

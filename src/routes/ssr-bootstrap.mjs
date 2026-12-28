@@ -187,7 +187,7 @@ function resolveSsrPreloadUrl({ routeKind, pathOnly, searchParams, activeFolderI
       || sub === 'results' || sub === 'candidates' || sub === 'hunt'
       || (!sub && Boolean(qSearch));
     if (!isResultsView) return null;
-    const rawAge = activeFolderRaw?.max_pin_age_days ?? activeFolderRaw?.pin_graph_rules?.max_pin_age_days ?? settingsSlice?.settings?.max_pin_age_days ?? 30;
+    const rawAge = activeFolderRaw?.max_pin_age_days ?? settingsSlice?.settings?.max_pin_age_days ?? 30;
     const maxAgeDays = Number.isFinite(Number(rawAge)) && Number(rawAge) > 0 ? Math.round(Number(rawAge)) : 30;
     const sp = new URLSearchParams({ limit: '10', offset: '0', sort: 'repins' });
     if (activeFolderId) sp.set('folder_id', String(activeFolderId));

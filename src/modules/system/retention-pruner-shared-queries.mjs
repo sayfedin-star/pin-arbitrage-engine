@@ -51,8 +51,6 @@ function buildCompetitorOwnershipRowsSql(sql, workspaceId = null) {
       WHERE ww.workspace_id = ${workspaceId}
       UNION ALL
       SELECT wctp.competitor_id FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${workspaceId}
-      UNION ALL
-      SELECT csp.competitor_id FROM competitor_seed_pins csp WHERE csp.workspace_id = ${workspaceId}
     `;
   }
   return sql`
@@ -63,8 +61,6 @@ function buildCompetitorOwnershipRowsSql(sql, workspaceId = null) {
     WHERE cp.id IN (SELECT competitor_id FROM candidate_competitors)
     UNION ALL
     SELECT wctp.workspace_id, wctp.enrolled_at AS adm_ts, wctp.competitor_id FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id IN (SELECT competitor_id FROM candidate_competitors)
-    UNION ALL
-    SELECT csp.workspace_id, csp.created_at AS adm_ts, csp.competitor_id FROM competitor_seed_pins csp WHERE csp.competitor_id IN (SELECT competitor_id FROM candidate_competitors)
   `;
 }
 

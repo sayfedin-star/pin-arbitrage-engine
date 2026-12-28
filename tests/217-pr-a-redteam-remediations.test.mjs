@@ -72,10 +72,10 @@ function makeCompletePin(pinId) {
 
 describe('217.1 [P0-1] Manual Phase-1B Catch-Up 20-Shard Scaling & Clean Same-Day Resume Lifecycle', () => {
   it('scales manual enable_serp_harvest=false catch-ups to 20 shards, caps on overnight/fanout, resets on manual/preflight, and bounds self_resume', async () => {
-    // 1. Lane budget: pure Phase-1B interactive -> 20; mixed interactive -> 12/16; fanout -> 6
+    // 1. Lane budget: pure Phase-1B interactive -> 20; mixed interactive -> 20; fanout -> 6
     assert.equal(resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'manual', phase1bOnly: true, keywordCount: 721 }).maxShards, 20);
     assert.equal(resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'self_resume', phase1bOnly: true, keywordCount: 721 }).maxShards, 20);
-    assert.equal(resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'manual', phase1bOnly: false, keywordCount: 721 }).maxShards, 16);
+    assert.equal(resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'manual', phase1bOnly: false, keywordCount: 721 }).maxShards, 20);
     assert.equal(resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'fanout', phase1bOnly: true, keywordCount: 721 }).maxShards, 6);
 
     // 2. End-to-end live-like 721-keyword / 2,735-pin manual catch-up scales to 20 shards & resets saturated wall:global=2/2 counter

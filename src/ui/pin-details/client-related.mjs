@@ -1,7 +1,6 @@
 /**
  * Pin Details Client App — Related Pins V6 Composable Filters, Server Sorting/Pagination,
- * Zero-Cookie Public Preview Hydration, Multi-Select & Campaign vs Watchlist Bulk Track
- * (`src/ui/pin-details/client-related.mjs`, < 440 LOC)
+ * Multi-Select & Campaign vs Watchlist Bulk Track (`src/ui/pin-details/client-related.mjs`, < 400 LOC)
  */
 
 import { getPinDetailsClientRelatedTrackMembers } from './client-related-track.mjs';
@@ -20,7 +19,6 @@ export function getPinDetailsClientRelatedMembers() {
         trackingRelatedPinIds: {},
         relatedSelectedIds: [],
         isBulkTrackingRelated: false,
-        relatedHydratingPidgets: false,
         _relatedLoadSeq: 0,
         _relatedServerPaged: false,
         _relatedServerFiltered: false,
@@ -100,30 +98,6 @@ export function getPinDetailsClientRelatedMembers() {
           if (data.total_related_pins !== undefined) this.dossier.related_pins.total_related_pins = Number(data.total_related_pins || 0);
           if (data.filtered_total !== undefined) this.dossier.related_pins.filtered_total = Number(data.filtered_total || 0);
           this.relatedPage = safePage;
-        },
-
-        async hydrateRelatedPinsPidgets() {
-          if (this.relatedHydratingPidgets || !this.pinId) return;
-          this.relatedHydratingPidgets = true;
-          try {
-            const visibleIds = this.getPaginatedRelatedNodes().map((n) => this.getRelatedNodeId(n)).filter(Boolean);
-            const res = await this._relatedApiJson('/api/pins/' + encodeURIComponent(this.pinId) + '/related-pins/hydrate', {
-              method: 'POST',
-              json: { candidate_pin_ids: visibleIds.length > 0 ? visibleIds : undefined, limit: 60 }
-            });
-            const data = res.data || {};
-            if (res.ok) {
-              this.showToast('Hydrated ' + this.formatNumber(data.hydrated_count || 0) + ' related pins.');
-              await this.loadRelatedPinsServerPage(this.relatedPage);
-            } else if (res.status === 429) {
-              const waitHint = data?.retry_after ? (' Retry in ' + data.retry_after + 's.') : '';
-              this.showToast(data?.message || ('Public preview rate limit active.' + waitHint), 'error');
-            } else if (!res.aborted) {
-              this.showToast(data?.message || data?.error || res.error || ('Hydration failed (HTTP ' + res.status + ')'), 'error');
-            }
-          } finally {
-            this.relatedHydratingPidgets = false;
-          }
         },
 
         _parseRelatedNum(val) {

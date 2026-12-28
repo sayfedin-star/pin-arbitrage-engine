@@ -9,10 +9,7 @@
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import {
-  DEFAULT_WORKSPACE_ID,
-  normalizeRelatedPinEngineMode
-} from '../workspaces/context.mjs';
+import { DEFAULT_WORKSPACE_ID } from '../workspaces/context.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../workspaces/settings-helpers.mjs';
 import { queryCampaignDismissedPinIds } from '../workspaces/campaign-dismissals-sql.mjs';
 
@@ -280,7 +277,7 @@ export function resolveCandidateOutlierRatio(c) {
 
 /**
  * Syncs live workspace qualification/discovery settings (`max_pin_age_days`, `min_repin_count`,
- * `guest_only_discovery`, `pin_graph_rules.engine_mode`) onto normalized Newborn `settings`
+ * `guest_only_discovery`) onto normalized Newborn `settings`
  * without overriding explicit per-run `explicitOverrides`.
  */
 export function applyWorkspaceExtractionTargetsToSettings(
@@ -308,9 +305,6 @@ export function applyWorkspaceExtractionTargetsToSettings(
   if (settings.discovery && typeof settings.discovery === 'object' && !hasCustomProfile) {
     if (explicitOverrides?.discovery?.guest_only_discovery === undefined && typeof workspaceSettings.guest_only_discovery === 'boolean') {
       settings.discovery.guest_only_discovery = workspaceSettings.guest_only_discovery;
-    }
-    if (explicitOverrides?.discovery?.related_engine_mode === undefined && explicitOverrides?.discovery?.engine_mode === undefined && workspaceSettings.pin_graph_rules?.engine_mode) {
-      settings.discovery.related_engine_mode = normalizeRelatedPinEngineMode(workspaceSettings.pin_graph_rules.engine_mode);
     }
   }
 

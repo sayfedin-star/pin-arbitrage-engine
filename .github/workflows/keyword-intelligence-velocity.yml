@@ -141,10 +141,17 @@ on:
       remaining_due:
         description: 'Remaining unhydrated-today pins across active pools after Phase 1B consolidation'
         value: ${{ jobs.consolidate.outputs.remaining_due }}
+      needs_phase1a_resume:
+        description: 'True when Phase 1A hit soft wall-clock with remaining uncrawled active keywords for in-DAG resume'
+        value: ${{ jobs.consolidate.outputs.needs_phase1a_resume }}
+      remaining_phase1a_due:
+        description: 'Remaining uncrawled-today active keywords after Phase 1A consolidation'
+        value: ${{ jobs.consolidate.outputs.remaining_phase1a_due }}
 
 concurrency:
   group: daily-pulse-${{ github.ref }}
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
@@ -447,6 +454,8 @@ jobs:
       needs_resume: ${{ steps.consolidate.outputs.needs_resume }}
       resume_dispatched: ${{ steps.consolidate.outputs.resume_dispatched }}
       remaining_due: ${{ steps.consolidate.outputs.remaining_due }}
+      needs_phase1a_resume: ${{ steps.consolidate.outputs.needs_phase1a_resume }}
+      remaining_phase1a_due: ${{ steps.consolidate.outputs.remaining_phase1a_due }}
     steps:
       - name: 1. Checkout repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -498,8 +507,10 @@ jobs:
               echo "needs_resume=false"
               echo "resume_dispatched=false"
               echo "remaining_due=0"
+              echo "needs_phase1a_resume=false"
+              echo "remaining_phase1a_due=0"
             } >> "$GITHUB_OUTPUT"
-            echo "[Stage 2] Zero tasks dispatched (task_count=0); emitting clean consolidate outputs (needs_resume=false, remaining_due=0, resume_dispatched=false)."
+            echo "[Stage 2] Zero tasks dispatched (task_count=0); emitting clean consolidate outputs (needs_resume=false, remaining_due=0, needs_phase1a_resume=false, remaining_phase1a_due=0, resume_dispatched=false)."
           else
             _mask() { local _m; _m="$(printf '%s' "$1" | tr -d '\r\n')"; if [ -n "$_m" ]; then printf '::add-mask::%s\n' "$_m"; fi; }
             TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null | tr -d '\r\n' || true)"

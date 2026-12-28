@@ -21,7 +21,6 @@ import { getKeywordSERPComparison } from '../../../src/modules/keywords/serp-dos
 import { resolveGuestCandidatesWithMultiSignal } from '../../../src/modules/keywords/serp-guest-resolver.mjs';
 import { stageSerpNewbornDualCapture } from '../../../src/modules/keywords/serp-newborn-capture.mjs';
 import { loadPinRelatedPinsContext } from '../../../src/modules/pins/dossier-related.mjs';
-import { hydrateRelatedPinCandidatesPidgets } from '../../../src/modules/pins/related-pin-hydrator.mjs';
 import { planSeedDedupAndReuse } from '../../../src/modules/related-pins/rule-evaluator.mjs';
 import { assertPinSoleOwnerForDestructiveOp } from '../../../src/modules/workspaces/pin-admission-sql.mjs';
 import { recheckPinAnnotationsZeroCookie } from '../../../src/modules/pins/annotations-recheck.mjs';
@@ -310,15 +309,6 @@ export async function runPhase1Seam25TombstonePg16Tests(sql) {
 
     const dedupPlan = await planSeedDedupAndReuse(tx, { workspaceId: ws.id, folderId: folder.id, seedPins: [{ pin_id: seed }], linkReusedToCampaign: false });
     assert.deepEqual(dedupPlan.reused_edges.map((e) => e.candidate_pin_id), [livePin], 'rule-evaluator 14d reuse must exclude tombstones');
-
-    const pidgetFetched = [];
-    await hydrateRelatedPinCandidatesPidgets({
-      sql: tx,
-      seedPinId: seed,
-      workspaceId: ws.id,
-      fetchPidgetsFn: async (ids) => { pidgetFetched.push(...ids); return new Map(); }
-    });
-    assert.deepEqual(pidgetFetched, [livePin], 'S2-6: related-pin-hydrator must never re-scrape tombstoned candidates');
 
     const forceClause = buildCreatorPhase2FreshnessClause(tx, { forceRefresh: true });
     const forcedCreatorRows = await tx`

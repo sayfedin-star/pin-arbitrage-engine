@@ -80,9 +80,11 @@ describe('55.1 — Pillar 1: 6-Path Crawled Graph Seed Ownership Parity & WS3 Fa
       return [];
     });
 
-    const sixTables = [
+    const ownedTables = [
       'campaign_pin_graph_seeds',
-      'competitor_seed_pins',
+      'workspace_creator_tracked_pins',
+      'competitor_board_pins',
+      'folder_competitor_items',
       'workspace_watchlist',
       'keyword_serp_positions',
       'workspace_newborn_pins',
@@ -99,13 +101,16 @@ describe('55.1 — Pillar 1: 6-Path Crawled Graph Seed Ownership Parity & WS3 Fa
     const otherWs = String(otherWorkspaceCrawledGraphCandidateLinksSql(fragSql, 3, '900000001234'));
     const anyOwner = String(clusterSeedHasAnyOwnerSql(fragSql, 'cs', 'pin_id'));
 
-    for (const tbl of sixTables) {
+    for (const tbl of ownedTables) {
       assert.ok(ownsSql.includes(tbl), `workspaceOwnsCrawledGraphSeedSql must include ${tbl}`);
       assert.ok(candNoTs.includes(tbl), `workspaceCrawledGraphCandidateLinksSql(noTs) must include ${tbl}`);
       assert.ok(candWithTs.includes(tbl), `workspaceCrawledGraphCandidateLinksSql(withTs) must include ${tbl}`);
       assert.ok(batchIds.includes(tbl), `workspaceCrawledGraphCandidatePinIdsSql must include ${tbl}`);
       assert.ok(otherWs.includes(tbl), `otherWorkspaceCrawledGraphCandidateLinksSql must include ${tbl}`);
       assert.ok(anyOwner.includes(tbl), `clusterSeedHasAnyOwnerSql must include ${tbl}`);
+    }
+    for (const frag of [ownsSql, candNoTs, candWithTs, batchIds, otherWs, anyOwner]) {
+      assert.equal(frag.includes('competitor_seed_pins'), false, 'Retired competitor_seed_pins must be purged across all seed-ownership SQL helpers');
     }
     assert.ok(ownsSql.includes('cluster_seeds') && ownsSql.includes('keyword_ignored_pins'));
 

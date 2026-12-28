@@ -1,7 +1,7 @@
 /**
  * src/ui/newborn/newborn-client-hunts.mjs
  *
- * Unified Basket & Omnibar hunt execution (`discover`, `cluster/hunt`, per-pin Related Pins crawl),
+ * Unified Basket & Omnibar hunt execution (`discover`, `cluster/hunt`, batched Related Pins extract),
  * HTTP 202 live run polling, and Tab 4 Past Hunts CRUD.
  */
 
@@ -155,20 +155,22 @@ export function getNewbornClientHuntsJs() {
           if (this.isSubmittingHunt) return;
           const ids = Array.from(new Set((Array.isArray(pinIds) ? pinIds : [pinIds]).map((x) => String(x || '').trim()).filter(Boolean)));
           if (ids.length === 0) return;
-          if (ids.length > 10) {
-            this.toast('Related Pins crawls up to 10 seed pins at once (' + ids.length + ' selected; launching first 10).', 'warning');
+          const batch = ids.slice(0, 50);
+          if (ids.length > 50) {
+            this.toast('Related Pins extracts up to 50 seed pins per batch (' + ids.length + ' selected; launching first 50).', 'warning');
           }
           this.isSubmittingHunt = true;
           try {
-            let launched = 0;
-            for (const pid of ids.slice(0, 10)) {
-              await this.apiJson('/api/pins/' + encodeURIComponent(pid) + '/related-pins/crawl', {
-                method: 'POST',
-                body: JSON.stringify({
-                  ...(this.scopedFolderId ? { folder_id: Number(this.scopedFolderId) } : {})
-                })
-              });
-              launched++;
+            const { data } = await this.apiJson('/api/related-pins/extract', {
+              method: 'POST',
+              body: JSON.stringify({
+                pin_ids: batch,
+                ...(this.scopedFolderId ? { folder_id: Number(this.scopedFolderId) } : {})
+              })
+            });
+            const launched = Number(data?.dispatched_count ?? data?.claimed_count ?? batch.length) || batch.length;
+            if (this.scopedFolderId && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+              window.dispatchEvent(new CustomEvent('pae:campaign-counts-updated', { detail: { folder_id: Number(this.scopedFolderId) } }));
             }
             await this.loadOverviewAndRuns();
             this.toast('Launched Related Pins extraction for ' + launched + ' seed pin(s)', 'success');

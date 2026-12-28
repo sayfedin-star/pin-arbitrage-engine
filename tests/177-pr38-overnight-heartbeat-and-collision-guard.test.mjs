@@ -289,13 +289,20 @@ describe('177.5 Fastify Manual Dispatch Collision Guard (409 Block, force Overri
         assert.equal(scoped.statusCode, 200, scoped.body);
         assert.deepEqual([scoped.json().overnight_active, scoped.json().shard_cap, fetches], [true, 4, 2]);
 
-        const tailRes = await app.inject({
+        const retiredTail = await app.inject({
           method: 'POST', url: '/api/watchlist/pins/scheduled-related/trigger',
           headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
           payload: { source: 'overnight_tail', trigger_source: 'overnight_tail', dry_run: true }
         });
+        assert.equal(retiredTail.statusCode, 404, 'Retired scheduled-related trigger must return 404');
+
+        const tailRes = await app.inject({
+          method: 'POST', url: '/api/overnight/tail-drain/start',
+          headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+          payload: { source: 'overnight_tail', trigger_source: 'overnight_tail', dry_run: true }
+        });
         assert.equal(tailRes.statusCode, 200, tailRes.body);
-        assert.equal(tailRes.json().trigger_source, 'overnight_tail');
+        assert.deepEqual([tailRes.json().trigger_source, tailRes.json().stage, tailRes.json().dispatched_count], ['overnight_tail', 'yielded_to_next_night', 0]);
       });
     } finally {
       await app.close();

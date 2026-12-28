@@ -289,9 +289,14 @@ describe('148.3 — P2-10, P2-16 & P3-06: Bulk pin_ids <= 500 Caps, Pagination O
     });
     const app = makeTestApp({ sql });
     try {
+      const retiredPost = await app.inject({ method: 'POST', url: '/api/folders/10/pin-graph-seeds', headers: AUTH(1), payload: { pin_ids: pins501 } });
+      assert.equal(retiredPost.statusCode, 405, 'Retired POST /api/folders/:id/pin-graph-seeds must return 405');
+
+      const overRelated51 = await app.inject({ method: 'POST', url: '/api/related-pins/extract', headers: AUTH(1), payload: { pin_ids: pins501.slice(0, 51), folder_id: 10 } });
+      assert.equal(overRelated51.statusCode, 400, `POST /api/related-pins/extract must reject 51 pin_ids with 400, got ${overRelated51.statusCode}: ${overRelated51.body}`);
+      assert.match(overRelated51.json().message || '', /50/);
+
       const cases = [
-        ['/api/folders/10/pin-graph-seeds', { pin_ids: pins501 }],
-        ['/api/folders/10/pin-graph-seeds', { seed_pin_ids: pins501 }],
         ['/api/folders/10/tracked-pins', { pin_ids: pins501 }],
         ['/api/newborn/promote', { pin_ids: pins501, folder_id: 10 }],
         ['/api/newborn/candidates/stage', { pin_ids: pins501, stage: 'watchlist' }],

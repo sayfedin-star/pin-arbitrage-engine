@@ -68,10 +68,10 @@ export function sanitizeFolderPinGraphRules(raw) {
   }
   if (raw.max_pin_age_days !== undefined && raw.max_pin_age_days !== null && raw.max_pin_age_days !== '') {
     const n = Number(raw.max_pin_age_days);
-    if (!Number.isFinite(n) || n < 1) {
-      throw createHttpError(400, 'pin_graph_rules.max_pin_age_days must be a positive finite number.');
+    if (!Number.isFinite(n) || n < 0) {
+      throw createHttpError(400, 'pin_graph_rules.max_pin_age_days must be a non-negative finite number (0 = Any Age).');
     }
-    out.max_pin_age_days = Math.min(3650, Math.max(1, Math.round(n)));
+    out.max_pin_age_days = Math.min(3650, Math.max(0, Math.round(n)));
   }
   if (raw.match_mode !== undefined && raw.match_mode !== null && raw.match_mode !== '') {
     const m = typeof raw.match_mode === 'string' ? raw.match_mode.trim().toLowerCase() : '';
@@ -96,8 +96,8 @@ export function sanitizeFolderPinGraphRules(raw) {
   }
   if (raw.engine_mode !== undefined && raw.engine_mode !== null && raw.engine_mode !== '') {
     const em = typeof raw.engine_mode === 'string' ? raw.engine_mode.trim().toLowerCase() : '';
-    if (!['seo_pure', 'personalized', 'both'].includes(em)) {
-      throw createHttpError(400, "pin_graph_rules.engine_mode must be 'seo_pure', 'personalized', or 'both'.");
+    if (!['seo_pure', 'personalized'].includes(em)) {
+      throw createHttpError(400, "pin_graph_rules.engine_mode must be 'seo_pure' or 'personalized'.");
     }
     out.engine_mode = em;
   }

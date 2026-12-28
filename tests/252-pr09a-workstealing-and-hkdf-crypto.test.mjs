@@ -341,7 +341,7 @@ describe('252.4 Multi-Workspace Dispatch Cap Sum (Phase 1A & Cluster plan-crawl)
       const planSql = createMockSql((q, vals) => {
         if (/FROM\s+workspace_settings/i.test(q)) {
           const wid = Number(vals[0]);
-          return [{ workspace_id: wid, guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: wid === 1 ? null : 3 }];
+          return [{ workspace_id: wid, guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: wid === 1 ? null : 3, pin_graph_rules: { engine_mode: 'personalized' } }];
         }
         if (/FROM\s+workspace_cookie_pool/i.test(q)) {
           const wid = Number(vals[0]);

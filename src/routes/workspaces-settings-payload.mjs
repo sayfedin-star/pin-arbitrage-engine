@@ -157,7 +157,6 @@ export function projectWorkspaceSettingsScalars(
       src.watchlist_sweep_interval_days,
       DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days
     ),
-    watchlist_pins_auto_related_enabled: pickBool('watchlist_pins_auto_related_enabled', false),
     auth_max_concurrent_shards_per_cookie: normalizeManualShardsPerCookie(
       src.auth_max_concurrent_shards_per_cookie,
       AUTO_ADAPTIVE_SHARDS_PER_COOKIE

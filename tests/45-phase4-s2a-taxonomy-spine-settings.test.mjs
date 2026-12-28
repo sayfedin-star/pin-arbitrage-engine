@@ -391,7 +391,8 @@ describe('45D. Default Taxonomy Refresh Cadence (Zero-DDL), Schema Locks & /sett
     assert.ok(html.includes('Default Taxonomy Refresh Cadence') && html.includes('form.taxonomy_refresh_days'));
     assert.equal(html.includes('Guest 50 (Pidgets)'), false);
     assert.equal(html.includes('id="set-min-saves"'), false);
-    assert.ok(html.includes('Qualification thresholds for on-demand Related Pins extraction') && html.includes('Campaign seeding') && html.includes('Watchlist Pin sweeps'));
+    assert.ok(html.includes('Default qualification thresholds for on-demand Related Pins extraction and Campaign Auto-Enrollment'));
+    assert.equal(html.includes('Watchlist Pin sweeps'), false, 'Retired automated Watchlist Pin sweeps copy must be absent');
     for (const id of ['set-min-repins', 'pg-min-saves', 'pg-min-repins']) {
       assert.match(html, new RegExp(`id="${id}"[^>]*min="0"[^>]*max="10000000"`));
     }

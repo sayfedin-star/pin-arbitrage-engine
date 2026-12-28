@@ -1,17 +1,12 @@
 /**
  * src/modules/related-pins/engine-requests.mjs
  *
- * Canonical Related Pins Engine Request & Dual-Merge Planner (SSOT, `< 160 LOC`).
- * Powers all 3 Related Pins execution paths:
- *   1. Newborn Related Pin Snowball (`surface-social-snowball.mjs`)
- *   2. Pin Dossier live preview (`live-preview.mjs`)
- *   3. Deep Related Pins Graph Crawlers (`cluster-intel-pages.mjs` & `account-related-crawler.mjs`)
+ * Canonical 2-Mode Related Pins Engine Request Planner (SSOT, `< 130 LOC`).
+ * Powers Deep Related Pins Graph Crawlers (`cluster-intel-pages.mjs`).
  *
- * Enforces:
- * - `seo_pure` (Default): `RelatedPinFeedResource/get` (`{ pin, page_size: 25 }` + `bookmarks`, `gated` strictly omitted).
- * - `personalized`: `RelatedModulesResource/get` (`v3_related_modules_for_pin`, `gated` strictly omitted).
- * - `both`: Dual Merge prioritizing `RelatedPinFeedResource` first, then `RelatedModulesResource`,
- *   deduplicated within the configured page/pin budget.
+ * Enforces Option A 2-Mode SSOT:
+ * - `seo_pure` (Default): Zero-Cookie `RelatedPinFeedResource/get` (`{ pin, page_size: 25 }` + `bookmarks`, `gated` omitted; retains `e1_*` + numeric items).
+ * - `personalized`: `AUTH_SESSION` `RelatedModulesResource/get` (`v3_related_modules_for_pin`, `gated` omitted; preserves 100% numeric IDs & `pin_graph_capsule`, auto-degrades to `seo_pure` when cookie unavailable/401/412).
  */
 
 import { isCommercialOrAdPin } from '../../domain/ad-classifier.mjs';
@@ -27,37 +22,13 @@ export const RELATED_ENGINE_KEYS = Object.freeze({
 });
 
 /**
- * Returns the ordered list of Pinterest endpoint keys to execute for a given `engineMode`.
- * For `'both'`, `related_pin_feed` (SEO Pure Match) is always prioritized first for higher
- * external-link density and topical purity.
+ * Returns the canonical single Pinterest endpoint key to execute for a given `engineMode`
+ * (`'seo_pure'` -> Zero-Cookie `related_pin_feed`, `'personalized'` -> AUTH_SESSION `related_modules`).
  */
 export function resolveRelatedEngineSequence(engineMode = 'seo_pure') {
   const mode = normalizeRelatedPinEngineMode(engineMode, 'seo_pure');
   if (mode === 'personalized') return [RELATED_ENGINE_KEYS.PERSONALIZED];
-  if (mode === 'both') return [RELATED_ENGINE_KEYS.SEO_PURE, RELATED_ENGINE_KEYS.PERSONALIZED];
   return [RELATED_ENGINE_KEYS.SEO_PURE];
-}
-
-/**
- * Splits a configured `totalMaxPages` budget across engines cleanly so Dual Merge (`both`)
- * never exceeds the operator's configured page budget (`seoPages + modPages === totalMaxPages`
- * when `totalMaxPages >= 2`, prioritizing `related_pin_feed` first).
- */
-export function computeDualEnginePageBudgets(engineMode = 'seo_pure', totalMaxPages = 10) {
-  const mode = normalizeRelatedPinEngineMode(engineMode, 'seo_pure');
-  const clampedTotal = Math.max(1, Math.min(200, Math.round(Number(totalMaxPages) || 1)));
-  if (mode === 'seo_pure') {
-    return { [RELATED_ENGINE_KEYS.SEO_PURE]: clampedTotal, [RELATED_ENGINE_KEYS.PERSONALIZED]: 0 };
-  }
-  if (mode === 'personalized') {
-    return { [RELATED_ENGINE_KEYS.SEO_PURE]: 0, [RELATED_ENGINE_KEYS.PERSONALIZED]: clampedTotal };
-  }
-  if (clampedTotal === 1) {
-    return { [RELATED_ENGINE_KEYS.SEO_PURE]: 1, [RELATED_ENGINE_KEYS.PERSONALIZED]: 1 };
-  }
-  const seoPages = Math.min(clampedTotal - 1, Math.max(1, Math.ceil(clampedTotal * 0.6)));
-  const modPages = clampedTotal - seoPages;
-  return { [RELATED_ENGINE_KEYS.SEO_PURE]: seoPages, [RELATED_ENGINE_KEYS.PERSONALIZED]: modPages };
 }
 
 /**
@@ -104,7 +75,8 @@ export function buildRelatedModulesUrl(pinId, { bookmark = null, pageSize = RELA
 
 /**
  * Extracts valid organic pin items from a `RelatedPinFeedResource/get` response,
- * excluding the seed pin itself, non-pins, and promoted items.
+ * retaining BOTH numeric Snowflake IDs and zero-cookie guest `e1_*` items for 4-tier resolution,
+ * while excluding the seed pin itself, non-pins, and promoted items.
  */
 export function extractRelatedPinFeedItems(payload, seedPinId = '') {
   const cleanSeed = String(seedPinId || '').trim();
@@ -117,9 +89,15 @@ export function extractRelatedPinFeedItems(payload, seedPinId = '') {
     if (!item || typeof item !== 'object') continue;
     if (isCommercialOrAdPin(item)) continue;
     const rawId = String(item.id ?? item.pin_id ?? '').trim();
+    if (!rawId || rawId.startsWith('-') || rawId === cleanSeed) continue;
     const isPin = item.type === 'pin' || (!item.type && Boolean(item.images || item.image_signature || item.pinner));
-    if (!isPin || !isValidPinId(rawId) || rawId === cleanSeed || seen.has(rawId)) continue;
-    seen.add(rawId);
+    if (!isPin) continue;
+    const isNumeric = isValidPinId(rawId);
+    const isGuestE1 = !isNumeric && /^e1_/i.test(rawId);
+    if (!isNumeric && !isGuestE1) continue;
+    const dedupKey = isNumeric ? `id:${rawId}` : `raw:${rawId}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
     out.push(item);
   }
   return out;

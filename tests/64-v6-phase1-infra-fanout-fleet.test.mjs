@@ -36,7 +36,7 @@ import {
   dispatchGitHubWorkflow
 } from '../src/http/github-workflow.mjs';
 import {
-  buildZoneARelatedModulesHeaders
+  buildBaseXhrHeaders
 } from '../src/core/pinterest/client-transport.mjs';
 import { pinterestRequestJson } from '../src/core/pinterest/index.mjs';
 import { createWorkspacePinterestAuthHooks } from '../src/modules/workspaces/auth-session-guard.mjs';
@@ -246,7 +246,7 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
       sql: modeASql,
       env: { TARGET_KEYWORD: kws45.join(','), WORKSPACE_ID: '1', DYNAMIC_SHARD_SIZING: 'true', RUN_KEYWORD_EXPANSION: 'false' }
     });
-    assert.equal(dispA.taskCount, 10);
+    assert.equal(dispA.taskCount, 20);
     assert.ok(Buffer.byteLength(JSON.stringify(dispA.matrixTasks), 'utf8') < 256 * 1024);
     const unionSerpA = dispA.phase1aMatrixTasks.flatMap((t) => (t.serp_keyword_ids ? t.serp_keyword_ids.split(',').map(Number) : [])).sort((a, b) => a - b);
     assert.equal(unionSerpA.length, 45, 'Mode A >40 comma dispatch must emit 100% of 45 SERP keyword IDs across Phase 1A shards');
@@ -289,7 +289,7 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
       sql: modeCSql,
       env: { FOLDER_ID: '7', TARGET_KEYWORD: kws45.join(','), WORKSPACE_ID: '1', DYNAMIC_SHARD_SIZING: 'true', RUN_KEYWORD_EXPANSION: 'false' }
     });
-    assert.equal(dispC.taskCount, 10);
+    assert.equal(dispC.taskCount, 20);
     assert.ok(Buffer.byteLength(JSON.stringify(dispC.matrixTasks), 'utf8') < 256 * 1024);
     const unionSerpC = dispC.phase1aMatrixTasks.flatMap((t) => (t.serp_keyword_ids ? t.serp_keyword_ids.split(',').map(Number) : [])).sort((a, b) => a - b);
     assert.equal(unionSerpC.length, 45, 'Mode C >40 comma dispatch must emit all 45 scoped SERP IDs across Phase 1A shards');
@@ -418,14 +418,14 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
       await app.close();
     }
 
-    // CV-3: pinterestRequestJson + buildZoneARelatedModulesHeaders + authHooks update PG16 auth counters/cooldowns
-    const url64 = 'https://www.pinterest.com/resource/RelatedPinFeedResource/get/?data=%7B%7D';
+    // CV-3: pinterestRequestJson + RelatedModulesResource (AUTH_SESSION) + authHooks update PG16 auth counters/cooldowns
+    const url64 = 'https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D';
     const cookie64 = '_pinterest_sess=abc; csrftoken=xyz; _auth=1';
-    const { headers: hdrs64 } = buildZoneARelatedModulesHeaders({ pinId: '100000000001', rawCookie: cookie64 });
+    const hdrs64 = buildBaseXhrHeaders({ sourceUrl: '/pin/100000000001/', handler: 'www/pin/[id].js' });
     const telSql = createMockSql(() => []);
     const hooks200 = createWorkspacePinterestAuthHooks({ sql: telSql, workspaceId: 2, cookieId: 1, cookieSource: 'workspace:2:pool:1' });
     const res200 = await pinterestRequestJson(url64, {
-      endpointKey: 'related_pin_feed',
+      endpointKey: 'related_modules',
       cookie: cookie64,
       headers: hdrs64,
       skipCircuitBreaker: true,
@@ -440,7 +440,7 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
 
     const cdSql = createMockSql(() => []);
     const res429 = await pinterestRequestJson(url64, {
-      endpointKey: 'related_pin_feed',
+      endpointKey: 'related_modules',
       cookie: cookie64,
       headers: hdrs64,
       skipCircuitBreaker: true,

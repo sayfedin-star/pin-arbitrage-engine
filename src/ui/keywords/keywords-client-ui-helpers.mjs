@@ -272,38 +272,33 @@ export function getKeywordsClientUiHelpersMembers() {
             this.showToast('Select at least one pin first.', 'warning');
             return;
           }
+          if (pinIds.length > 50) {
+            this.showToast('Select up to 50 pins per Related Pins extraction batch.', 'warning');
+            return;
+          }
           this.isExtractingRelatedBulk = true;
           try {
-            let res;
             const apiFetch = window.PAE?.apiFetch || window.apiFetch;
-            if (this.activeFolderId) {
-              res = await apiFetch(this.getApiUrl('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/pin-graph-seeds'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ pin_ids: pinIds, depth: 1, dispatch_now: true, max_pages: 20 })
-              });
-            } else if (this.selectedKeyword?.id) {
-              res = await apiFetch(this.getApiUrl('/api/keywords/' + encodeURIComponent(this.selectedKeyword.id) + '/related-pins/crawl'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ pin_ids: pinIds, max_pages: 20, force_recrawl: false })
-              });
-            } else {
-              res = await apiFetch(this.getApiUrl('/api/pins/' + encodeURIComponent(pinIds[0]) + '/related-pins/crawl'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ max_pages: 20, force_recrawl: false })
-              });
-            }
+            const payload = {
+              pin_ids: pinIds,
+              max_pages: 20,
+              force_recrawl: false,
+              ...(this.activeFolderId ? { folder_id: Number(this.activeFolderId) } : {})
+            };
+            const res = await apiFetch(this.getApiUrl('/api/related-pins/extract'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            });
             const data = await res.json().catch(() => ({}));
             if (res.status === 200 || res.status === 202) {
-              const disp = data?.dispatch || data;
-              const skipped = Number(disp?.skipped_fresh_count || 0);
-              const queued = Number(disp?.dispatched_count ?? disp?.seed_count ?? data?.added ?? pinIds.length);
-              const msg = skipped > 0 && queued === 0
-                ? (disp?.message || ('All ' + skipped + ' pin(s) were already crawled within 14 days.'))
-                : ('Related Pins extraction queued for ' + queued + ' pin(s)' + (skipped > 0 ? (' (' + skipped + ' fresh skipped)') : '') + '.');
-              this.showToast(msg, skipped > 0 && queued === 0 ? 'info' : 'success');
+              const queued = Number(data?.seed_count ?? pinIds.length);
+              const skippedLeased = Number(data?.skipped_leased_count || 0);
+              const msg = 'Related Pins extraction queued for ' + queued + ' pin(s)' + (skippedLeased > 0 ? (' (' + skippedLeased + ' already leased)') : '') + '.';
+              this.showToast(msg, 'success');
+              if (this.activeFolderId && typeof window !== 'undefined') {
+                window.PAE?.emitCampaignCountsUpdated?.({ folder_id: Number(this.activeFolderId) });
+              }
               this.selectedPinIds = [];
               return;
             }

@@ -178,7 +178,9 @@ describe('109A. Wave 1 Dynamic Migrations, Consolidated 001..007 Schema & UTC/JI
     const sqlPgrDefault = JSON.parse(pgrMatch[1]);
     assert.equal('auto_trigger_enabled' in sqlPgrDefault, false, '001_clean_schema.sql pin_graph_rules default must omit auto_trigger_enabled');
     assert.equal('auto_trigger_enabled' in DEFAULT_WORKSPACE_PIN_GRAPH_RULES, false, 'DEFAULT_WORKSPACE_PIN_GRAPH_RULES must omit retired auto_trigger_enabled');
-    assert.deepEqual(sqlPgrDefault, { ...DEFAULT_WORKSPACE_PIN_GRAPH_RULES, ...WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules });
+    // PR-12 Zero-DDL: 001_clean_schema.sql stays immutable (historical min_repins=1500, max_pin_age_days=30), while runtime DEFAULT_WORKSPACE_PIN_GRAPH_RULES adopts Evergreen (0, 0).
+    assert.deepEqual(sqlPgrDefault, { ...DEFAULT_WORKSPACE_PIN_GRAPH_RULES, min_repins: 1500, max_pin_age_days: 30, ...WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules });
+    assert.deepEqual([DEFAULT_WORKSPACE_PIN_GRAPH_RULES.min_repins, DEFAULT_WORKSPACE_PIN_GRAPH_RULES.max_pin_age_days], [0, 0]);
 
     const extMatch = sql001.match(/extraction_targets\s+JSONB\s+NOT\s+NULL\s+DEFAULT\s+'([^']+)'::jsonb/i);
     assert.ok(extMatch, '001_clean_schema.sql must define extraction_targets JSONB default');

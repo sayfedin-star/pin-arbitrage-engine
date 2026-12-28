@@ -42,8 +42,8 @@ export async function runPhase4AConstantsAndNormalizationTests() {
   assert.equal(WORKSPACE_OPERATIONAL_DEFAULTS.empty_annotation_retry_days, 7);
   assert.deepEqual(DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules, {
     min_saves: 100,
-    min_repins: 1500,
-    max_pin_age_days: 30,
+    min_repins: 0,
+    max_pin_age_days: 0,
     linkless_only: false,
     engine_mode: 'seo_pure'
   });
@@ -122,7 +122,7 @@ export async function runWorkspaceSettingsPersistenceTests() {
       savedDailyMetrics = Boolean(vals[9]);
       savedFullSweep = Boolean(vals[10]);
       savedInterval = Number(vals[11]);
-      savedPinGraphRules = typeof vals[17] === 'string' ? JSON.parse(vals[17]) : (vals[17]?.value ?? vals[17]);
+      savedPinGraphRules = typeof vals[16] === 'string' ? JSON.parse(vals[16]) : (vals[16]?.value ?? vals[16]);
       return [{
         workspace_id: 1,
         max_pin_age_days: vals[1],
@@ -227,20 +227,28 @@ export async function runWorkspaceSettingsPersistenceTests() {
     });
     assert.equal(retiredPgRes.statusCode, 400, 'Retired pin_graph_rules.match_mode must return 400');
 
+    const retiredEngineRes = await app.inject({
+      method: 'PATCH',
+      url: '/api/workspaces/settings',
+      headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+      payload: { pin_graph_rules: { engine_mode: 'both' } }
+    });
+    assert.equal(retiredEngineRes.statusCode, 400, 'Retired pin_graph_rules.engine_mode=both must return 400');
+
     const patchRes = await app.inject({
       method: 'PATCH',
       url: '/api/workspaces/settings',
       headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
       payload: {
         watchlist_sweep_interval_days: 14,
-        pin_graph_rules: { min_saves: 150, engine_mode: 'both' }
+        pin_graph_rules: { min_saves: 150, engine_mode: 'personalized' }
       }
     });
     assert.equal(patchRes.statusCode, 200);
     const patchBody = patchRes.json();
     assert.deepEqual(Object.keys(patchBody).sort(), ['cookie_status', 'settings', 'success', 'workspace_id', 'zone_a_guard']);
     assert.equal(patchBody.settings.watchlist_sweep_interval_days, 14);
-    assert.equal(patchBody.settings.pin_graph_rules.engine_mode, 'both');
+    assert.equal(patchBody.settings.pin_graph_rules.engine_mode, 'personalized');
     assert.equal('match_mode' in patchBody.settings.pin_graph_rules, false);
     assert.equal('related_pins_status' in patchBody, false);
 

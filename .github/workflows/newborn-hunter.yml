@@ -63,6 +63,7 @@ on:
 concurrency:
   group: newborn-hunter-${{ github.ref }}-ws-${{ inputs.workspace_id || 'all' }}-${{ inputs.concurrency_scope == 'scheduled_rehunt' && 'rehunt' || 'manual' }}
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read

@@ -1,47 +1,34 @@
 /**
  * src/routes/pins-related-routes.mjs
  *
- * Pin Dossier Related Pins Routes:
+ * Canonical Related Pins Routes (100% Zero-VPS-Egress):
  * - `GET /api/pins/:pin_id/related-pins` (server-side sorting, filtering & pagination)
- * - `POST /api/pins/:pin_id/related-pins/hydrate` (zero-cookie Pidgets hydration via `'pidgets'` CB)
- * - `POST /api/pins/:pin_id/related-pins/crawl` (Wave-1 `launchManualRelatedSeedDeep` / direct mode)
- * - `POST /api/pins/:pin_id/related-pins/track` (Campaign OR Personal Watchlist)
+ * - `POST /api/related-pins/extract` (single canonical manual launch endpoint -> HTTP `202`)
+ * - `POST /api/pins/:pin_id/related-pins/track` (Campaign OR Personal Watchlist from CGN)
  */
 
-import { isFatalPgSqlError } from '../db/retry.mjs';
-import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
+import { assertPinVisibleWithAnchor, queryWorkspaceOwnedPinIds } from '../modules/workspaces/ownership-sql.mjs';
 import { parseStrictPositiveInt } from '../lib/validators.mjs';
 import { enforceRelatedPinsWireBudget } from '../lib/wire-budget-compactors.mjs';
 import {
   assertFolderInWorkspace,
   getWorkspaceSettingsBundle,
   normalizeRelatedPinEngineMode,
-  resolveEffectiveExecutionMode,
   VALID_RELATED_PIN_ENGINE_MODES,
   WORKSPACE_OPERATIONAL_DEFAULTS
 } from '../modules/workspaces/context.mjs';
-import { fetchLiveRelatedPinsPageOnePreview } from '../modules/related-pins/live-preview.mjs';
+import { invalidateWorkspaceMutation } from '../modules/workspaces/workspace-invalidation.mjs';
 import { loadPinRelatedPinsContext } from '../modules/pins/dossier-related.mjs';
-import { hydrateRelatedPinCandidatesPidgets } from '../modules/pins/related-pin-hydrator.mjs';
 import { trackRelatedPinCandidatesBatch } from '../modules/pins/related-pin-tracker.mjs';
-import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
+import {
+  MAX_MANUAL_RELATED_EXTRACT_PINS,
+  launchManualRelatedSeedDeep
+} from '../modules/related-pins/seed-deep-dispatch.mjs';
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
+import { resolveGitHubAuth } from '../http/github-workflow.mjs';
 import { invalidatePinMutationCaches } from './pins-helpers.mjs';
-import { sanitizeWireMetadata } from '../domain/wire-sanitizer.mjs';
-import {
-  jsonResponse,
-  clampLimit,
-  checkPinterestCircuitBreaker,
-  tripPinterestCircuitBreaker,
-  redactSecrets
-} from '../http/security-and-response.mjs';
-import {
-  assertPinVisibleOrError,
-  isPlainObj,
-  resolveEffectiveWorkspaceId,
-  sendRateLimitedResponse,
-  validatePinIdParam
-} from './route-helpers.mjs';
+import { jsonResponse, clampLimit, redactSecrets } from '../http/security-and-response.mjs';
+import { isPlainObj, parseStrictPinIdList, resolveEffectiveWorkspaceId, validatePinIdParam } from './route-helpers.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
 import { PIN_RELATED_PINS_200_SCHEMA } from './schemas/creators-related-schemas.mjs';
 import { acquireFleetDispatchCooldown } from './fleet-dispatch-cooldown.mjs';
@@ -86,21 +73,67 @@ async function readRouteBody(request) {
   return typeof request.json === 'function' ? await request.json().catch(() => ({})) : {};
 }
 
-function sanitizeLivePreviewPayload(preview) {
-  if (!preview || typeof preview !== 'object') return preview;
-  const cleaned = sanitizeWireMetadata(preview, { parseJson: false, decodeText: false, keepEmptyUrlStrings: true });
-  if (typeof preview.seed_deep_launch_url === 'string' && /^\/api\/pins\/\d+\/related-pins\/crawl$/.test(preview.seed_deep_launch_url)) {
-    cleaned.seed_deep_launch_url = preview.seed_deep_launch_url;
+function parseExtractRequestBody(body) {
+  let scope = 'explicit';
+  if (body?.scope !== undefined && body?.scope !== null && body?.scope !== '') {
+    if (typeof body.scope !== 'string') return { ok: false, message: "scope must be 'explicit' or 'watchlist_all'." };
+    const clean = body.scope.trim().toLowerCase();
+    if (clean !== 'explicit' && clean !== 'watchlist_all') {
+      return { ok: false, message: "Invalid scope. Allowed values: 'explicit', 'watchlist_all'." };
+    }
+    scope = clean;
   }
-  if (typeof preview.related_pins_url === 'string' && /^\/api\/pins\/\d+\/related-pins$/.test(preview.related_pins_url)) {
-    cleaned.related_pins_url = preview.related_pins_url;
+
+  let pinIds = [];
+  if (scope !== 'watchlist_all') {
+    const parsedIds = parseStrictPinIdList(body?.pin_ids, { max: MAX_MANUAL_RELATED_EXTRACT_PINS, min: 1 });
+    if (!parsedIds.ok) {
+      return {
+        ok: false,
+        message: parsedIds.exceededMax
+          ? `Maximum ${MAX_MANUAL_RELATED_EXTRACT_PINS} pin_ids allowed per request (received ${body.pin_ids.length}).`
+          : `pin_ids must be a non-empty array of 1 to ${MAX_MANUAL_RELATED_EXTRACT_PINS} valid numeric Snowflake pin IDs (10-30 digits).`
+      };
+    }
+    pinIds = parsedIds.pinIds;
   }
-  return cleaned;
+
+  const rawFolderId = body?.folder_id ?? body?.folderId ?? null;
+  let folderId = null;
+  if (rawFolderId !== null && rawFolderId !== undefined && rawFolderId !== '') {
+    if (typeof rawFolderId !== 'number' && typeof rawFolderId !== 'string') {
+      return { ok: false, message: 'Valid positive integer folder_id is required.' };
+    }
+    folderId = parseStrictPositiveInt(rawFolderId, { allowLeadingZeros: true });
+    if (!folderId) return { ok: false, message: 'Valid positive integer folder_id is required.' };
+  }
+
+  const defaultMaxPages = WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules.max_pages;
+  const rawMaxPages = body?.max_pages ?? body?.maxPages;
+  let maxPages = defaultMaxPages;
+  if (rawMaxPages !== undefined && rawMaxPages !== null && rawMaxPages !== '') {
+    if (typeof rawMaxPages === 'boolean' || (typeof rawMaxPages !== 'number' && typeof rawMaxPages !== 'string')) {
+      return { ok: false, message: 'max_pages must be a positive integer between 1 and 200.' };
+    }
+    const parsedPages = Number(rawMaxPages);
+    if (!Number.isFinite(parsedPages) || parsedPages < 1) {
+      return { ok: false, message: 'max_pages must be a positive integer between 1 and 200.' };
+    }
+    maxPages = Math.max(1, Math.min(200, Math.round(parsedPages)));
+  }
+
+  const rawForce = body?.force_recrawl ?? body?.forceRecrawl ?? body?.force;
+  if (rawForce !== undefined && rawForce !== null && typeof rawForce !== 'boolean' && rawForce !== 'true' && rawForce !== 'false') {
+    return { ok: false, message: 'force_recrawl must be a boolean.' };
+  }
+  const forceRecrawl = rawForce === true || rawForce === 'true';
+
+  return { ok: true, scope, pinIds, folderId, maxPages, forceRecrawl };
 }
 
 export function registerPinRelatedRoutes(app) {
-  // GET /api/pins/:pin_id/related-pins
-  app.get('/api/pins/:pin_id/related-pins', buildOkResponseSchema(PIN_RELATED_PINS_200_SCHEMA), async (request, reply) => {
+  // 1. GET /api/pins/:pin_id/related-pins (100% DB-backed, Zero-VPS-Egress)
+  app.get('/api/pins/:pin_id/related-pins', buildOkResponseSchema(PIN_RELATED_PINS_200_SCHEMA), async (request) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);
     const pinCheck = validatePinIdParam(request.params?.pin_id, { cacheSeconds: -1, message: INVALID_RELATED_PIN_MSG });
@@ -116,11 +149,6 @@ export function registerPinRelatedRoutes(app) {
     try {
       await assertPinVisibleWithAnchor(sql, pinId, effectiveWid);
       const { limit, offset } = pg;
-      const wantPreview = searchParams.get('preview') === 'true' || searchParams.get('live') === 'true';
-      if (wantPreview) {
-        const cb = await checkPinterestCircuitBreaker(env, 'www');
-        if (cb?.active) return sendRateLimitedResponse(reply, cb, { cacheSeconds: -1 });
-      }
       const [payload, bundle] = await Promise.all([
         loadPinRelatedPinsContext(sql, pinId, {
           workspaceId: effectiveWid,
@@ -137,20 +165,9 @@ export function registerPinRelatedRoutes(app) {
           minRepins: searchParams.get('min_repins') ?? searchParams.get('minRepins') ?? null,
           search: searchParams.get('q') || searchParams.get('search') || ''
         }),
-        getWorkspaceSettingsBundle(sql, effectiveWid, { includeCookieEnc: wantPreview, env })
+        getWorkspaceSettingsBundle(sql, effectiveWid, { includeCookieEnc: false, env })
       ]);
       const engineMode = normalizeRelatedPinEngineMode(rawEngineParam || bundle?.wsSettings?.pin_graph_rules?.engine_mode, 'seo_pure');
-      let livePreview = null;
-      if (wantPreview) {
-        const rawPreview = await fetchLiveRelatedPinsPageOnePreview(pinId, {
-          sql,
-          workspaceId: effectiveWid,
-          cookie: bundle?.resolvedCookie?.rawCookie || '',
-          cookieSource: bundle?.resolvedCookie?.source || 'none',
-          engineMode
-        });
-        livePreview = sanitizeLivePreviewPayload(rawPreview);
-      }
       return jsonResponse(enforceRelatedPinsWireBudget({
         success: true,
         seed_pin_id: pinId,
@@ -158,13 +175,9 @@ export function registerPinRelatedRoutes(app) {
         ...payload,
         limit,
         offset,
-        related_pins: payload.nodes,
-        ...(livePreview ? { live_preview: livePreview } : {})
-      }), 200, wantPreview ? -1 : 15);
+        related_pins: payload.nodes
+      }), 200, 15);
     } catch (err) {
-      if (err?.code === 'CIRCUIT_BREAKER_OPEN') {
-        return jsonResponse({ success: false, error: 'PINTEREST_RATE_LIMITED', message: redactSecrets(err.message || 'Pinterest rate-limit circuit breaker is active.') }, 429, -1);
-      }
       if (err?.status === 400 || err?.status === 404) {
         return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(err.message) }, err.status, -1);
       }
@@ -172,168 +185,112 @@ export function registerPinRelatedRoutes(app) {
     }
   });
 
-  // POST /api/pins/:pin_id/related-pins/hydrate (zero-cookie Pidgets strictly through 'pidgets' CB)
-  app.post('/api/pins/:pin_id/related-pins/hydrate', async (request, reply) => {
-    const { sql, workspaceId, env, ctx } = request.paeApi;
+  // 2. POST /api/related-pins/extract — Canonical Manual Fleet Launch Endpoint (HTTP 202, 100% Zero-VPS-Egress)
+  app.post('/api/related-pins/extract', async (request, reply) => {
+    const { sql, workspaceId, env } = request.paeApi;
     const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);
-    const pinCheck = validatePinIdParam(request.params?.pin_id, { cacheSeconds: -1, message: INVALID_RELATED_PIN_MSG });
-    if (!pinCheck.ok) return pinCheck.response;
-    const { pinId } = pinCheck;
-    const vis = await assertPinVisibleOrError(sql, pinId, effectiveWid, { cacheSeconds: -1 });
-    if (!vis.ok) return vis.response;
-
-    const cb = await checkPinterestCircuitBreaker(env, 'pidgets');
-    if (cb?.active) {
-      return sendRateLimitedResponse(reply, { ...cb, host: cb.host || 'pidgets' }, {
-        message: `Pinterest public preview rate limit is active. Cooling down for ${cb.remaining_seconds}s.`,
-        extra: { seed_pin_id: pinId },
-        cacheSeconds: -1
-      });
-    }
-
     const body = await readRouteBody(request);
-    const candidatePinIds = Array.isArray(body?.candidate_pin_ids) ? body.candidate_pin_ids : (Array.isArray(body?.pin_ids) ? body.pin_ids : null);
-    const outcome = await hydrateRelatedPinCandidatesPidgets({
-      sql,
-      seedPinId: pinId,
-      workspaceId: effectiveWid,
-      candidatePinIds,
-      limit: clampLimit(body?.limit, 60, 100),
-      ...(typeof env?.FETCH_PIDGETS_BATCH === 'function' ? { fetchPidgetsFn: env.FETCH_PIDGETS_BATCH } : {})
-    });
-    if (!outcome.ok) {
-      if (outcome.rate_limited || Number(outcome.status) === 429) {
-        const retryAfter = Math.max(1, Number(outcome.retry_after) || 60);
-        await tripPinterestCircuitBreaker(env, `Rate limit in POST /api/pins/${pinId}/related-pins/hydrate (pidgets)`, retryAfter, 'pidgets').catch(() => {});
-        return sendRateLimitedResponse(reply, { remaining_seconds: retryAfter, host: 'pidgets' }, {
-          message: redactSecrets(String(outcome.error || 'Pinterest public preview rate limited (HTTP 429).').replace(/\bPidgets\b/gi, 'public preview')),
-          extra: { seed_pin_id: pinId },
-          cacheSeconds: -1
-        });
-      }
-      return jsonResponse({
-        success: false,
-        error: 'PIN_HYDRATE_FAILED',
-        message: redactSecrets(String(outcome.error || 'Public pin hydration failed.').replace(/\bPidgets\b/gi, 'public preview')),
-        seed_pin_id: pinId
-      }, outcome.status || 502, -1);
-    }
+    const parsed = parseExtractRequestBody(body);
+    if (!parsed.ok) return badReqRes(parsed.message);
+    const { scope, pinIds, folderId, maxPages, forceRecrawl } = parsed;
 
-    await invalidatePinMutationCaches(pinId, effectiveWid);
-    schedulePostCrawlFanout({ sql, env, ctx, workspaceId: effectiveWid, source: 'related_pins_hydrate', scopes: ['pins', 'domains'] });
-    return jsonResponse({ success: true, seed_pin_id: pinId, ...outcome }, 200, -1);
-  });
-
-  // POST /api/pins/:pin_id/related-pins/crawl ("Launch Related Fleet" unified seed_deep / direct mode)
-  app.post('/api/pins/:pin_id/related-pins/crawl', async (request, reply) => {
-    const { sql, workspaceId, env, ctx } = request.paeApi;
-    const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);
-    const pinCheck = validatePinIdParam(request.params?.pin_id, { cacheSeconds: -1, message: INVALID_RELATED_PIN_MSG });
-    if (!pinCheck.ok) return pinCheck.response;
-    const { pinId } = pinCheck;
-    const body = await readRouteBody(request);
     try {
-      const bundle = await getWorkspaceSettingsBundle(sql, effectiveWid, { includeCookieEnc: false, env }).catch((err) => {
-        if (isFatalPgSqlError(err)) throw err;
-        return null;
-      });
-      const executionMode = resolveEffectiveExecutionMode({ requestedMode: body?.execution_mode ?? null, env });
-      const defaultMaxPages = WORKSPACE_OPERATIONAL_DEFAULTS.pin_graph_rules.max_pages;
+      let verifiedFolder = null;
+      if (folderId !== null) {
+        verifiedFolder = await assertFolderInWorkspace(sql, folderId, effectiveWid);
+      }
+      if (scope === 'explicit' && typeof sql === 'function') {
+        if (pinIds.length === 1) {
+          await assertPinVisibleWithAnchor(sql, pinIds[0], effectiveWid);
+        } else {
+          const ownedSet = await queryWorkspaceOwnedPinIds(sql, pinIds, effectiveWid);
+          const missingPin = pinIds.find((pid) => !ownedSet.has(pid));
+          if (missingPin) {
+            return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Pin ${missingPin} not found in current workspace` }, 404, -1);
+          }
+        }
+      }
 
-      if (executionMode === 'direct') {
-        await assertPinVisibleWithAnchor(sql, pinId, effectiveWid);
-        const rawFolderId = body?.folder_id ?? body?.folderId ?? null;
-        let validatedFolderId = null;
-        if (rawFolderId !== null && rawFolderId !== undefined && String(rawFolderId).trim() !== '') {
-          const parsedFolderId = parseStrictPositiveInt(rawFolderId);
-          if (!parsedFolderId) return badReqRes('Valid positive integer folder_id is required.');
-          await assertFolderInWorkspace(sql, parsedFolderId, effectiveWid);
-          validatedFolderId = parsedFolderId;
-        }
-        const cb = await checkPinterestCircuitBreaker(env, 'www');
-        if (cb?.active) {
-          return sendRateLimitedResponse(reply, { ...cb, host: cb.host || 'www' }, {
-            message: `Pinterest rate-limit circuit breaker is active. Cooling down for ${cb.remaining_seconds}s.`,
-            cacheSeconds: -1
-          });
-        }
-        const authBundle = await getWorkspaceSettingsBundle(sql, effectiveWid, { includeCookieEnc: true, env }).catch((err) => {
-          if (isFatalPgSqlError(err)) throw err;
-          return bundle;
-        });
-        const engineMode = normalizeRelatedPinEngineMode(body?.engine_mode || authBundle?.wsSettings?.pin_graph_rules?.engine_mode, 'seo_pure');
-        const rawPreview = await fetchLiveRelatedPinsPageOnePreview(pinId, {
-          sql,
-          workspaceId: effectiveWid,
-          cookie: authBundle?.resolvedCookie?.rawCookie || '',
-          cookieSource: authBundle?.resolvedCookie?.source || 'none',
-          engineMode
-        });
-        const preview = sanitizeLivePreviewPayload(rawPreview);
-        await invalidatePinMutationCaches(pinId, effectiveWid);
-        schedulePostCrawlFanout({
-          sql, env, ctx, workspaceId: effectiveWid,
-          folderId: validatedFolderId,
-          source: 'related_pins_crawl',
-          scopes: ['pins', 'folders', 'domains']
-        });
+      const { githubToken, githubRepo } = resolveGitHubAuth(env, { allowPat: true });
+      if (!githubToken || !githubRepo) {
         return jsonResponse({
-          success: true,
-          dispatched: false,
-          execution_mode: 'direct',
-          mode: 'seed_deep',
-          seed_pin_id: pinId,
-          engine_mode: engineMode,
-          extracted_count: Array.isArray(preview?.matches) ? preview.matches.length : 0,
-          live_preview: preview
-        }, 200, -1);
+          success: false,
+          error: !githubToken ? 'GITHUB_TOKEN_MISSING' : 'GITHUB_REPOSITORY_MISSING',
+          code: !githubToken ? 'GITHUB_TOKEN_MISSING' : 'GITHUB_REPOSITORY_MISSING',
+          message: !githubToken
+            ? 'GITHUB_TOKEN or GITHUB_PAT is required to dispatch Related Pins Fleet (`related-pins-crawler.yml`).'
+            : 'Missing GITHUB_REPOSITORY in environment.'
+        }, 503, -1);
       }
 
-      const fleetFolderInput = body?.folder_id ?? body?.folderId ?? null;
-      let fleetFolderId = null;
-      if (fleetFolderInput !== null && fleetFolderInput !== undefined && fleetFolderInput !== '') {
-        fleetFolderId = parseStrictPositiveInt(fleetFolderInput, { allowLeadingZeros: true });
-        if (!fleetFolderId) return badReqRes('Valid positive integer folder_id is required.');
-      }
       const overnightGuard = await applyOvernightCollisionGuard(sql, {
-        workflowFile: 'related-pins-crawler.yml', workspaceId: effectiveWid, isScoped: true, force: body?.force === true || body?.force === 'true'
+        workflowFile: 'related-pins-crawler.yml',
+        workspaceId: effectiveWid,
+        isScoped: scope !== 'watchlist_all',
+        force: forceRecrawl
       }, reply);
       if (overnightGuard.blocked) return overnightGuard.response;
+
+      const scopeKey = scope === 'watchlist_all'
+        ? `watchlist_all|f:${folderId ?? '-'}`
+        : `pins:${pinIds.slice(0, 4).join(',')}|n:${pinIds.length}|f:${folderId ?? '-'}`;
       const cooldown = acquireFleetDispatchCooldown(app, {
-        env, workspaceId: effectiveWid, workflow: 'related-pins-crawler.yml',
-        route: 'pins_related_crawl', scopeKey: `pin:${pinId}|f:${fleetFolderId ?? '-'}`
+        env,
+        workspaceId: effectiveWid,
+        workflow: 'related-pins-crawler.yml',
+        route: 'related_pins_extract',
+        scopeKey
       });
       if (!cooldown.ok) return cooldown.send(reply);
+
       let result;
       try {
         result = await launchManualRelatedSeedDeep(sql, {
           workspaceId: effectiveWid,
-          folderId: fleetFolderId,
-          pinIds: [pinId],
-          maxPages: body?.max_pages ?? body?.maxPages ?? defaultMaxPages,
-          forceRecrawl: Boolean(body?.force_recrawl ?? body?.forceRecrawl ?? body?.force),
+          folderId,
+          pinIds,
+          scope,
+          maxPages,
+          forceRecrawl,
           sourceType: 'manual',
-          env
+          env,
+          verifiedFolder,
+          verifiedPinOwnership: scope === 'explicit'
         });
       } catch (dispErr) {
         cooldown.release();
         throw dispErr;
       }
-      if (!result.ok) {
+
+      if (!result?.ok) {
         cooldown.release();
-        return jsonResponse({ success: false, error: result.error || 'DISPATCH_FAILED', message: result.message || 'Failed to dispatch Related Pins Fleet.' }, result.status || 502, -1);
+        return jsonResponse({
+          success: false,
+          error: result?.error || 'DISPATCH_FAILED',
+          ...(result?.code ? { code: result.code } : {}),
+          message: redactSecrets(result?.message || 'Failed to dispatch Related Pins Fleet.')
+        }, result?.status || 502, -1);
       }
+
       cooldown.commit();
+      invalidateWorkspaceMutation(effectiveWid, {
+        ...(folderId ? { folderId } : {}),
+        scopes: folderId ? ['pins', 'folders'] : ['pins', 'watchlist']
+      });
       return jsonResponse({ success: true, execution_mode: 'fleet', ...result }, 202, -1);
     } catch (err) {
       if (err?.status === 400 || err?.status === 404 || err?.status === 409) {
-        return jsonResponse({ success: false, error: err.code || (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST'), message: redactSecrets(err.message) }, err.status, -1);
+        return jsonResponse({
+          success: false,
+          error: err.code || (err.status === 404 ? 'NOT_FOUND' : (err.status === 409 ? 'CONFLICT' : 'BAD_REQUEST')),
+          message: redactSecrets(err.message)
+        }, err.status, -1);
       }
       throw err;
     }
   });
 
-  // POST /api/pins/:pin_id/related-pins/track — Zero-IDOR 1-Click & Batch Track
+  // 3. POST /api/pins/:pin_id/related-pins/track — Zero-IDOR 1-Click & Batch Track (100% CGN, Zero-VPS-Egress)
   app.post('/api/pins/:pin_id/related-pins/track', async (request) => {
     const { sql, workspaceId, env, ctx } = request.paeApi;
     const pinId = String(request.params?.pin_id || '').trim();
@@ -381,7 +338,7 @@ export function registerPinRelatedRoutes(app) {
     try {
       const result = await trackRelatedPinCandidatesBatch({
         sql, seedPinId: pinId, candidatePinIds, folderId, watchlistOnly,
-        addToWatchlist: explicitAddToWatchlist, workspaceId: effectiveWid, singleMode: !hasBatchList, env
+        addToWatchlist: explicitAddToWatchlist, workspaceId: effectiveWid, singleMode: !hasBatchList
       });
       await invalidatePinMutationCaches(pinId, effectiveWid);
       schedulePostCrawlFanout({

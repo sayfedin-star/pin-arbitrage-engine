@@ -26,7 +26,7 @@ import {
   computeSummaryFromNodes
 } from './dossier-related-helpers.mjs';
 
-export function buildEmptyRelatedPinsContext(cleanPinId) {
+export function buildEmptyRelatedPinsContext(_cleanPinId) {
   return {
     seed_status: 'not_seeded',
     last_crawled_at: null,
@@ -35,7 +35,7 @@ export function buildEmptyRelatedPinsContext(cleanPinId) {
     fresh_30d_count: 0,
     sort: 'extracted',
     dir: 'desc',
-    launch_url: `/api/pins/${cleanPinId}/related-pins/crawl`,
+    launch_url: '/api/related-pins/extract',
     summary: buildEmptyRelatedSummary(),
     arbitrage_summary: null,
     nodes: [],
@@ -193,17 +193,13 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         FROM campaign_pin_graph_seeds cpgs
         WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${cleanPinId}
         UNION ALL
-        SELECT csp.created_at, (csp.last_crawled_at IS NOT NULL) AS is_crawled, csp.last_crawled_at,
-          CASE WHEN csp.last_crawled_at IS NOT NULL THEN 'crawled' ELSE 'queued' END AS status,
-          CASE WHEN csp.last_crawled_at IS NOT NULL THEN 1 ELSE 0 END AS status_pri
-        FROM competitor_seed_pins csp
-        WHERE csp.workspace_id = ${wid} AND csp.pin_id = ${cleanPinId}
-        UNION ALL
         SELECT ww.created_at, TRUE AS is_crawled, ww.last_swept_at AS last_crawled_at, 'crawled'::text AS status, 1 AS status_pri
         FROM workspace_watchlist ww
         WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.entity_key = ${cleanPinId} AND ww.last_swept_at IS NOT NULL
         UNION ALL
-        SELECT ws_own.created_at, TRUE AS is_crawled, cs_u.last_crawled_at, 'crawled'::text AS status, 1 AS status_pri
+        SELECT ws_own.created_at, (cs_u.last_crawled_at IS NOT NULL) AS is_crawled, cs_u.last_crawled_at,
+          CASE WHEN cs_u.crawl_lease_until > NOW() THEN 'queued'::text ELSE 'crawled'::text END AS status,
+          CASE WHEN cs_u.crawl_lease_until > NOW() THEN 0 ELSE 1 END AS status_pri
         FROM cluster_seeds cs_u
         JOIN LATERAL (
           SELECT MIN(src_ts) AS created_at FROM (
@@ -219,10 +215,19 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
             UNION ALL
             SELECT ww_own.created_at AS src_ts FROM workspace_watchlist ww_own WHERE ww_own.workspace_id = ${wid} AND ww_own.entity_type = 'pin' AND ww_own.entity_key = ${cleanPinId.toLowerCase()} AND ww_own.is_paused = FALSE
             UNION ALL
-            SELECT csp_own.created_at AS src_ts FROM competitor_seed_pins csp_own WHERE csp_own.workspace_id = ${wid} AND csp_own.pin_id = ${cleanPinId}
+            SELECT wctp_g.enrolled_at AS src_ts FROM workspace_creator_tracked_pins wctp_g WHERE wctp_g.workspace_id = ${wid} AND wctp_g.pin_id = ${cleanPinId} AND wctp_g.is_active = TRUE
+            UNION ALL
+            SELECT GREATEST(fci_g.added_at, COALESCE(cbp_f.discovered_at, fci_g.added_at)) AS src_ts FROM competitor_board_pins cbp_f
+            JOIN folder_competitor_items fci_g ON fci_g.competitor_id = cbp_f.competitor_id AND fci_g.workspace_id = ${wid} AND fci_g.tracking_mode = 'full_sweep' AND fci_g.is_active = TRUE
+            WHERE cbp_f.pin_id = ${cleanPinId}
+            UNION ALL
+            SELECT GREATEST(ww_cg.created_at, COALESCE(cbp_w.discovered_at, ww_cg.created_at)) AS src_ts FROM competitor_board_pins cbp_w
+            JOIN competitor_profiles cp_wg ON cp_wg.id = cbp_w.competitor_id
+            JOIN workspace_watchlist ww_cg ON ww_cg.workspace_id = ${wid} AND ww_cg.entity_type = 'creator' AND ww_cg.sweep_mode = 'full_sweep' AND ww_cg.is_paused = FALSE AND ww_cg.entity_key = cp_wg.username
+            WHERE cbp_w.pin_id = ${cleanPinId}
           ) owned_ts
         ) ws_own ON ws_own.created_at IS NOT NULL
-        WHERE cs_u.pin_id = ${cleanPinId} AND cs_u.last_crawled_at IS NOT NULL
+        WHERE cs_u.pin_id = ${cleanPinId} AND (cs_u.last_crawled_at IS NOT NULL OR cs_u.crawl_lease_until > NOW())
       ),
       seed_summary AS (
         SELECT
@@ -393,7 +398,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
     fresh_30d_count: liveFresh30dCount,
     sort: cleanSort,
     dir: cleanDir,
-    launch_url: `/api/pins/${cleanPinId}/related-pins/crawl`,
+    launch_url: '/api/related-pins/extract',
     summary: computeSummaryFromNodes(nodes, total, liveFresh30dCount, row),
     arbitrage_summary: null,
     nodes,

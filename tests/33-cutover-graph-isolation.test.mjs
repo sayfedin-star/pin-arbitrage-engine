@@ -15,11 +15,10 @@ import assert from 'node:assert/strict';
 import { TEST_API_KEY, createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
 import { assertPinSoleOwnerForDestructiveOp } from '../src/modules/workspaces/pin-admission-sql.mjs';
-import { addCampaignPinGraphSeeds } from '../src/modules/workspaces/pin-graph-seeds-service.mjs';
+import { launchManualRelatedSeedDeep } from '../src/modules/related-pins/seed-deep-dispatch.mjs';
 import { planSeedDedupAndReuse } from '../src/modules/related-pins/rule-evaluator.mjs';
 import { evaluateSeedDedupBeforeCrawl } from '../scripts/lib/cluster-intel-campaign.mjs';
 import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.mjs';
-import { fetchLiveRelatedPinsPageOnePreview } from '../src/modules/related-pins/live-preview.mjs';
 
 const WORKSPACES_FIXTURE = [
   { id: 1, name: 'WS1 Primary', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
@@ -73,8 +72,8 @@ describe('33. Cutover P1-02 — Sole-Owner Destructive Lock Cascade Protection',
   });
 });
 
-describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic dispatch_now Pre-Flight', () => {
-  it('rejects unowned and mixed-ownership pin batches in addCampaignPinGraphSeeds with 404 before runInTx and admits owned batches', async () => {
+describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic Extract Pre-Flight', () => {
+  it('rejects unowned and mixed-ownership pin batches in launchManualRelatedSeedDeep with 404 before runInTx and admits owned batches', async () => {
     const ownedInWs2 = new Set(['900000000801', '900000000802']);
     let txStarted = 0;
     const writeOps = [];
@@ -90,7 +89,7 @@ describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic dispatch_now
       }
       if (/INSERT INTO (universal_master_pins|cluster_seeds|campaign_pin_graph_seeds)/i.test(q)) {
         writeOps.push(q);
-        return [{ seed_pin_id: '900000000801', source_type: 'manual', status: 'queued' }, { seed_pin_id: '900000000802', source_type: 'manual', status: 'queued' }];
+        return [{ pin_id: '900000000801', seed_pin_id: '900000000801' }, { pin_id: '900000000802', seed_pin_id: '900000000802' }];
       }
       return [];
     });
@@ -98,25 +97,30 @@ describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic dispatch_now
       txStarted++;
       return await cb(sql);
     };
+    const ghEnv = { GITHUB_TOKEN: 'ghp_test_token_123456', GITHUB_REPOSITORY: 'owner/repo' };
 
     await assert.rejects(
-      () => addCampaignPinGraphSeeds(sql, { folderId: 20, workspaceId: 2, pinIds: ['999999999901'] }),
+      () => launchManualRelatedSeedDeep(sql, { folderId: 20, workspaceId: 2, pinIds: ['999999999901'], env: ghEnv }),
       (err) => err?.status === 404 && err?.statusCode === 404
     );
     await assert.rejects(
-      () => addCampaignPinGraphSeeds(sql, { folderId: 20, workspaceId: 2, pinIds: ['900000000801', '999999999901'] }),
+      () => launchManualRelatedSeedDeep(sql, { folderId: 20, workspaceId: 2, pinIds: ['900000000801', '999999999901'], env: ghEnv }),
       (err) => err?.status === 404 && err?.code === 'NOT_FOUND'
     );
     assert.equal(txStarted, 0, 'Rejected seed batches must NEVER open runInTx');
     assert.equal(writeOps.length, 0, 'Rejected seed batches must perform ZERO DB writes');
 
-    const okRes = await addCampaignPinGraphSeeds(sql, { folderId: 20, workspaceId: 2, pinIds: ['900000000802', '900000000801'] });
+    const okRes = await withMockedGlobalFetch(
+      async () => new Response(null, { status: 204 }),
+      () => launchManualRelatedSeedDeep(sql, { folderId: 20, workspaceId: 2, pinIds: ['900000000802', '900000000801'], env: ghEnv })
+    );
     assert.equal(txStarted, 1);
-    assert.equal(okRes.added, 2);
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.seed_count, 2);
     assert.equal(writeOps.length, 3);
   });
 
-  it('enforces 400/404/503/502 error propagation and zero orphaned queued rows on POST /api/folders/:id/pin-graph-seeds', async () => {
+  it('enforces 405 on retired POST /api/folders/:id/pin-graph-seeds and 400/404/503/502/202 on canonical POST /api/related-pins/extract', async () => {
     const ownedInWs2 = new Set(['900000000811']);
     const writeOps = [];
     const sql = createMockSql((q, vals) => {
@@ -140,7 +144,7 @@ describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic dispatch_now
       return [];
     });
 
-    // 1. No GITHUB_TOKEN: validates 400 upfront, 404 unowned, and 503 pre-flight with ZERO queued row writes
+    // 1. No GITHUB_TOKEN: retired route returns 405; canonical route validates 400 upfront, 404 unowned, and 503 pre-flight with ZERO queued row writes
     const noTokApp = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
     let ghDials = 0;
     try {
@@ -148,19 +152,19 @@ describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic dispatch_now
         ghDials++;
         return new Response(null, { status: 204 });
       }, async () => {
-        for (const badPayload of [{ pin_ids: [] }, { pin_ids: ['not-numeric'] }, { pin_ids: ['900000000811', 'bad'] }, { pin_ids: [{ toString: 1 }] }]) {
-          const r400 = await noTokApp.inject({ method: 'POST', url: '/api/folders/20/pin-graph-seeds', headers: WS_HEADERS(2), payload: JSON.stringify(badPayload) });
+        const r405 = await noTokApp.inject({ method: 'POST', url: '/api/folders/20/pin-graph-seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['900000000811'] }) });
+        assert.equal(r405.statusCode, 405, 'Retired POST /api/folders/:id/pin-graph-seeds must return 405');
+
+        for (const badPayload of [{ folder_id: 20, pin_ids: [] }, { folder_id: 20, pin_ids: ['not-numeric'] }, { folder_id: 20, pin_ids: ['900000000811', 'bad'] }, { folder_id: 20, pin_ids: [{ toString: 1 }] }]) {
+          const r400 = await noTokApp.inject({ method: 'POST', url: '/api/related-pins/extract', headers: WS_HEADERS(2), payload: JSON.stringify(badPayload) });
           assert.equal(r400.statusCode, 400, `Expected 400 for ${JSON.stringify(badPayload)}, got ${r400.statusCode}`);
         }
 
-        const r404Queue = await noTokApp.inject({ method: 'POST', url: '/api/folders/20/pin-graph-seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['999999999901'] }) });
-        assert.equal(r404Queue.statusCode, 404);
-        assert.equal(r404Queue.json().error, 'NOT_FOUND');
+        const r404 = await noTokApp.inject({ method: 'POST', url: '/api/related-pins/extract', headers: WS_HEADERS(2), payload: JSON.stringify({ folder_id: 20, pin_ids: ['999999999901'] }) });
+        assert.equal(r404.statusCode, 404, 'Unowned pin must fail 404 before token pre-flight');
+        assert.equal(r404.json().error, 'NOT_FOUND');
 
-        const r404Dispatch = await noTokApp.inject({ method: 'POST', url: '/api/folders/20/pin-graph-seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['999999999901'], dispatch_now: true }) });
-        assert.equal(r404Dispatch.statusCode, 404, 'Unowned pin with dispatch_now: true must fail 404 before token pre-flight');
-
-        const r503 = await noTokApp.inject({ method: 'POST', url: '/api/folders/20/pin-graph-seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['900000000811'], dispatch_now: true }) });
+        const r503 = await noTokApp.inject({ method: 'POST', url: '/api/related-pins/extract', headers: WS_HEADERS(2), payload: JSON.stringify({ folder_id: 20, pin_ids: ['900000000811'] }) });
         assert.equal(r503.statusCode, 503, `Expected 503 GITHUB_TOKEN_MISSING, got ${r503.statusCode}: ${r503.body}`);
         assert.deepEqual([r503.json().success, r503.json().error, writeOps.length, ghDials], [false, 'GITHUB_TOKEN_MISSING', 0, 0]);
       });
@@ -168,13 +172,13 @@ describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic dispatch_now
       await noTokApp.close();
     }
 
-    // 2. With GITHUB_TOKEN: GitHub 502 must NOT be swallowed into HTTP 200; GitHub 204 succeeds with dispatch payload
+    // 2. With GITHUB_TOKEN: GitHub 502 propagates non-200 status + rollback; GitHub 204 returns HTTP 202
     const tokApp = await createPooledTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_test_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
     try {
       await withMockedGlobalFetch(async () => new Response('Bad Gateway', { status: 502 }), async () => {
         const r502 = await tokApp.inject({
-          method: 'POST', url: '/api/folders/20/pin-graph-seeds',
-          headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['900000000811'], dispatch_now: true })
+          method: 'POST', url: '/api/related-pins/extract',
+          headers: WS_HEADERS(2), payload: JSON.stringify({ folder_id: 20, pin_ids: ['900000000811'] })
         });
         assert.equal(r502.statusCode, 502, `GitHub dispatch failure must propagate non-200 status, got ${r502.statusCode}`);
         assert.equal(r502.json().success, false);
@@ -183,16 +187,16 @@ describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic dispatch_now
 
       writeOps.length = 0;
       await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
-        const r200 = await tokApp.inject({
-          method: 'POST', url: '/api/folders/20/pin-graph-seeds',
-          headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['900000000811'], dispatch_now: true, depth: 2 })
+        const r202 = await tokApp.inject({
+          method: 'POST', url: '/api/related-pins/extract',
+          headers: WS_HEADERS(2), payload: JSON.stringify({ folder_id: 20, pin_ids: ['900000000811'], max_pages: 15 })
         });
-        assert.equal(r200.statusCode, 200, r200.body);
-        const body = r200.json();
+        assert.equal(r202.statusCode, 202, r202.body);
+        const body = r202.json();
         assert.equal(body.success, true);
-        assert.equal(body.added, 1);
-        assert.equal(body.depth, 2);
-        assert.equal(body.dispatch?.dispatched, true);
+        assert.equal(body.dispatched, true);
+        assert.equal(body.seed_count, 1);
+        assert.equal(body.max_pages, 15);
         assert.ok(writeOps.some((q) => /INSERT INTO campaign_pin_graph_seeds/i.test(q)));
       });
     } finally {
@@ -237,7 +241,8 @@ describe('33. Cutover P1-03 — Workspace-Scoped 14-Day Seed Reuse Isolation', (
 
     const histSql = sql.calls.find((c) => /WITH seed_history AS/i.test(c.sql))?.sql || '';
     assert.match(histSql, /FROM campaign_pin_graph_seeds cpgs[\s\S]*cpgs\.workspace_id = \$\d+[\s\S]*cpgs\.status = 'crawled'/i);
-    assert.match(histSql, /FROM competitor_seed_pins csp[\s\S]*csp\.workspace_id = \$\d+/i);
+    assert.match(histSql, /FROM workspace_creator_tracked_pins wctp_d[\s\S]*wctp_d\.workspace_id = \$\d+/i);
+    assert.doesNotMatch(histSql, /competitor_seed_pins/i, 'seed_history must emit 0 retired competitor_seed_pins SQL');
     assert.doesNotMatch(histSql, /FROM cluster_seeds cs\b/i, 'seed_history must NEVER read unscoped global cluster_seeds');
 
     // Explicit null workspaceId fails closed with zero DB queries
@@ -330,27 +335,27 @@ describe('33. Cutover P1-05 & P2-04 — Related-Graph Trajectory Anchor & Visual
     }
   });
 
-  it('P2-04: retired GET /api/keywords/visual-search returns 404 and live-preview runs SQL-free without touching candidate_graph_nodes or pin_visual_search_cache', async () => {
+  it('P2-04: retired GET /api/keywords/visual-search returns 404 and ?preview=true on GET /related-pins performs 0 VPS egress fetches', async () => {
     const sql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
+      if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-05T00:00:00.000Z' }];
       return [];
     });
 
-    const preview = await fetchLiveRelatedPinsPageOnePreview('900000000930', {
-      sql,
-      workspaceId: 2,
-      cookie: '',
-      engineMode: 'personalized',
-      fetchImpl: async () => new Response(JSON.stringify({ resource_response: { data: [] } }), { status: 200, headers: { 'content-type': 'application/json' } })
-    });
-    assert.equal(preview.success, true);
-    assert.deepEqual(preview.matches, []);
-    assert.equal(sql.calls.length, 0, 'SQL-free live-preview must never touch pin_visual_search_cache or candidate_graph_nodes');
-
     const app = await createPooledTestApp({ sql });
+    let outboundCalls = 0;
     try {
-      const res = await app.inject({ method: 'GET', url: '/api/keywords/visual-search?pin_id=900000000930', headers: WS_HEADERS(2) });
-      assert.equal(res.statusCode, 404);
+      await withMockedGlobalFetch(async () => {
+        outboundCalls++;
+        return new Response('{}', { status: 200 });
+      }, async () => {
+        const res = await app.inject({ method: 'GET', url: '/api/keywords/visual-search?pin_id=900000000930', headers: WS_HEADERS(2) });
+        assert.equal(res.statusCode, 404);
+        const relPrev = await app.inject({ method: 'GET', url: '/api/pins/900000000930/related-pins?preview=true', headers: WS_HEADERS(2) });
+        assert.equal(relPrev.statusCode, 200);
+        assert.equal(relPrev.json().live_preview, undefined);
+      });
+      assert.equal(outboundCalls, 0, 'Zero-VPS-Egress related-pins GET must perform 0 outbound HTTP calls');
     } finally {
       await app.close();
     }

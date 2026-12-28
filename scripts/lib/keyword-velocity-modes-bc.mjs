@@ -32,10 +32,12 @@ async function queryModeCCompactFolderSerpSlice(sql, { folderId, workspaceId = n
     SELECT tk.id FROM keyword_folder_items kfi
     JOIN keyword_folders kf ON kf.id = kfi.folder_id
     JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+    LEFT JOIN workspace_keywords wk ON wk.workspace_id = kf.workspace_id AND wk.keyword_id = tk.id
     WHERE kfi.folder_id = ${fid} AND kfi.is_active = TRUE
       AND (${wid}::int IS NULL OR kf.workspace_id = ${wid}::int) ${termsClause}
       AND ${activeSerpCampaignFilterSql(sql, 'kf')} AND ${shardModSql(sql, 'tk.id::text', safeIndex, safeTotal)}
-    ORDER BY tk.id ASC;`;
+    GROUP BY tk.id
+    ORDER BY MIN(wk.last_crawled_at) ASC NULLS FIRST, tk.id ASC;`;
   return (rows || []).map((r) => toPositiveIntOrNull(r.id)).filter((n) => n !== null);
 }
 

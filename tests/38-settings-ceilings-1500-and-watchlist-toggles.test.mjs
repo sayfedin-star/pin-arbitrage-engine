@@ -112,23 +112,27 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     assert.equal('related_pin_snowball' in huntOv.discovery.surfaces, false);
   });
 
-  it('enforces canonical 1500 min_repin defaults across workspace, Newborn, keywords & /settings UI', async () => {
+  it('enforces canonical 1500 min_repin_count workspace/Newborn defaults & Evergreen 0 pin_graph_rules defaults across API & /settings UI', async () => {
     assert.equal(DEFAULT_WORKSPACE_SETTINGS.min_repin_count, 1500);
-    assert.equal(DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules.min_repins, 1500);
+    assert.equal(DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules.min_repins, 0);
+    assert.equal(DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules.max_pin_age_days, 0);
     assert.equal(DEFAULT_NEWBORN_SETTINGS.qualification.min_repin_count, 1500);
-    assert.equal(normalizePinGraphRules({}).min_repins, 1500);
+    assert.equal(normalizePinGraphRules({}).min_repins, 0);
+    assert.equal(normalizePinGraphRules({}).max_pin_age_days, 0);
     assert.equal(normalizeNewbornSettings({}).qualification.min_repin_count, 1500);
 
     const emptySql = createMockSql(() => []);
     const wsFallback = await getWorkspaceSettings(emptySql, 1);
     assert.equal(wsFallback.min_repin_count, 1500);
-    assert.equal(wsFallback.pin_graph_rules.min_repins, 1500);
+    assert.equal(wsFallback.pin_graph_rules.min_repins, 0);
+    assert.equal(wsFallback.pin_graph_rules.max_pin_age_days, 0);
     assert.equal(wsFallback.watchlist_daily_metrics_enabled, true);
     assert.equal(wsFallback.watchlist_full_sweep_enabled, true);
 
     const kwFallback = await getAppSettings(emptySql, { workspaceId: 1 });
     assert.equal(kwFallback.min_repin_count, 1500);
-    assert.equal(kwFallback.pin_graph_rules.min_repins, 1500);
+    assert.equal(kwFallback.pin_graph_rules.min_repins, 0);
+    assert.equal(kwFallback.pin_graph_rules.max_pin_age_days, 0);
   });
 
   it('wires both independent Watchlist toggles through /settings UI, Alpine VM & Fastify hot-responses (4 states + WS1/WS2 isolation)', async () => {
@@ -178,7 +182,8 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     const vm = rig.appInstance;
     assert.equal(vm.deleteWorkspace, undefined, 'Dead deleteWorkspace alias must stay purged');
     assert.equal(vm.form.min_repin_count, 1500);
-    assert.equal(vm.form.pin_graph_rules.min_repins, 1500);
+    assert.equal(vm.form.pin_graph_rules.min_repins, 0);
+    assert.equal(vm.form.pin_graph_rules.max_pin_age_days, 0);
     assert.equal(vm.form.watchlist_daily_metrics_enabled, true);
     assert.equal(vm.form.watchlist_full_sweep_enabled, true);
     assertAlpineTemplateBindings({

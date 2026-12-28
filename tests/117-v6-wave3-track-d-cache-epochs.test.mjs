@@ -12,7 +12,7 @@
  *     - Single-pass `O(|cacheKeys|)` `pinDossierCache` eviction + in-flight stale-write protection
  *  3. L3 Batched `workspace-invalidation.mjs` SSOT & Caller Parity (`251x -> 1x` P0-2):
  *     - `related-pin-tracker.mjs` (1 seed + 250 candidates = 251 pins -> 1x bump in Campaign & Watchlist modes)
- *     - `campaign-tracking-dismiss.mjs`, `promotions.mjs`, `related-pin-hydrator.mjs`,
+ *     - `campaign-tracking-dismiss.mjs`, `promotions.mjs`, `invalidatePinBatchMutation`,
  *       `annotations-recheck.mjs`, `post-crawl-fanout.mjs`
  */
 
@@ -24,7 +24,6 @@ import { crossoverCache, scopedTaxonomyCache, scopedTaxonomyPinsCache, discoverC
 import { getCachedOrFetch, invalidateEdgeCache } from '../src/http/security-and-response.mjs';
 import { invalidateWorkspaceMutation, invalidatePinBatchMutation, flushWorkspaceFanoutCachesSync } from '../src/modules/workspaces/workspace-invalidation.mjs';
 import { trackRelatedPinCandidatesBatch } from '../src/modules/pins/related-pin-tracker.mjs';
-import { hydrateRelatedPinCandidatesPidgets } from '../src/modules/pins/related-pin-hydrator.mjs';
 import { recheckPinAnnotationsZeroCookie } from '../src/modules/pins/annotations-recheck.mjs';
 import { bulkDismissCampaignTrackedPins } from '../src/modules/keywords/campaign-tracking-dismiss.mjs';
 import { promoteNewbornCandidates } from '../src/modules/newborn/promotions.mjs';
@@ -310,7 +309,7 @@ describe('117.3 Wave 3 Track D — L3 Batched SSOT & 251x -> 1x Caller Verificat
     const preCampAll = getWorkspaceScopeEpoch(1, 'all');
     const campRes = await trackRelatedPinCandidatesBatch({
       sql: makeTrackerSql(), seedPinId, candidatePinIds: candidateIds,
-      folderId: 7, workspaceId: 1, batchHydrateFn: async () => new Map()
+      folderId: 7, workspaceId: 1
     });
     assert.equal(campRes.success, true);
     assert.equal(campRes.tracked_pin_ids.length, 250);
@@ -346,7 +345,7 @@ describe('117.3 Wave 3 Track D — L3 Batched SSOT & 251x -> 1x Caller Verificat
     const preWlAll = getWorkspaceScopeEpoch(1, 'all');
     const wlRes = await trackRelatedPinCandidatesBatch({
       sql: makeTrackerSql(), seedPinId, candidatePinIds: candidateIds,
-      watchlistOnly: true, workspaceId: 1, batchHydrateFn: async () => new Map()
+      watchlistOnly: true, workspaceId: 1
     });
     assert.equal(wlRes.destination, 'watchlist');
     assert.equal(getWorkspaceScopeEpoch(1, 'all') - preWlAll, 1, '251-pin Watchlist track must bump WS1 epoch strictly 1x');
@@ -360,7 +359,7 @@ describe('117.3 Wave 3 Track D — L3 Batched SSOT & 251x -> 1x Caller Verificat
     await resetAllCaches();
   });
 
-  it('routes dismiss, promotions, hydrator, annotations-recheck & post-crawl-fanout through L3 SSOT with 1x narrowed bumps', async () => {
+  it('routes dismiss, promotions, pin-batch, annotations-recheck & post-crawl-fanout through L3 SSOT with 1x narrowed bumps', async () => {
     await resetAllCaches();
     const p1 = '991100000000000001';
     const p2 = '991100000000000002';
@@ -416,18 +415,14 @@ describe('117.3 Wave 3 Track D — L3 Batched SSOT & 251x -> 1x Caller Verificat
       crossoverCache.get('ws:1:folder:7'), crossoverCache.get('ws:1:folder:8')
     ], [undefined, { keep: true }, undefined, { f: 8 }]);
 
-    // 3. related-pin-hydrator & annotations-recheck: 1x narrow pin eviction without pins_ws wipe
+    // 3. invalidatePinBatchMutation & annotations-recheck: 1x narrow pin eviction without pins_ws wipe
     pinDossierCache.set(`ws:1:pin:${p1}`, { seed: true });
     pinDossierCache.set(`ws:1:pin:${p2}`, { cand: true });
     pinDossierCache.set(`ws:1:pin:${pKeep}`, { keep: true });
-    const preHyd = getWorkspaceScopeEpoch(1, 'all');
-    const hydSql = createMockSql((q) => (/SELECT cgn\.candidate_pin_id/i.test(q) ? [{ candidate_pin_id: p2 }] : []));
-    const hydRes = await hydrateRelatedPinCandidatesPidgets({
-      sql: hydSql, seedPinId: p1, workspaceId: 1,
-      fetchPidgetsFn: async () => new Map([[p2, { save_count: 50, repin_count: 5, title: 'Hydrated' }]])
-    });
-    assert.equal(hydRes.ok, true);
-    assert.equal(getWorkspaceScopeEpoch(1, 'all') - preHyd, 1);
+    const preBatch = getWorkspaceScopeEpoch(1, 'all');
+    invalidatePinBatchMutation(1, { pinIds: [p1, p2], scopes: ['pins'] });
+    assert.equal(getWorkspaceScopeEpoch(1, 'all') - preBatch, 1);
+    assert.equal(getWorkspaceScopeEpoch(1, 'pins_ws'), 0);
     assert.deepEqual([
       pinDossierCache.get(`ws:1:pin:${p1}`), pinDossierCache.get(`ws:1:pin:${p2}`), pinDossierCache.get(`ws:1:pin:${pKeep}`)
     ], [undefined, undefined, { keep: true }]);

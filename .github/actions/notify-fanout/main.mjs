@@ -206,11 +206,9 @@ const toNonNegInt = (val) => (Number.isFinite(Number(val)) && Number(val) > 0 ? 
 
 function buildNotifyOutputs({ status = 0, summary = null, ok = false, secret = '' } = {}) {
   const tailStage = sanitizeSingleLineOutput(summary?.stage || '', secret, 64);
-  const cutoffReached = summary?.cutoff_reached === true || tailStage === 'cutoff_reached';
   return {
     http_status: String(toNonNegInt(status)),
     tail_stage: tailStage,
-    cutoff_reached: cutoffReached ? 'true' : 'false',
     dispatched_count: String(toNonNegInt(summary?.dispatched_count)),
     error_count: String(Math.max(toNonNegInt(summary?.error_count), ok ? 0 : 1)),
     outcome_ok: ok ? 'true' : 'false'
@@ -232,10 +230,10 @@ function emitGitHubOutputs(env, outputs) {
 function projectSummaryFields(obj, secret, { includeNested = false } = {}) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
   const out = {};
-  for (const k of ['ok', 'success', 'cutoff_reached', 'handoff_to_related_pins', 'global_handoff', 'dry_run', 'deferred']) {
+  for (const k of ['ok', 'success', 'handoff_to_related_pins', 'global_handoff', 'dry_run', 'deferred']) {
     if (typeof obj[k] === 'boolean') out[k] = obj[k];
   }
-  for (const k of ['stage', 'reason', 'error', 'cutoff_utc', 'current_utc', 'source', 'trigger_source']) {
+  for (const k of ['stage', 'reason', 'error', 'current_utc', 'source', 'trigger_source']) {
     if (typeof obj[k] === 'string' && obj[k].trim()) out[k] = sanitizeText(obj[k].trim(), secret, 120);
   }
   for (const k of ['dispatched_count', 'skipped_count', 'error_count', 'due_folders_found', 'scanned_workspaces', 'reaped_stale_runs']) {

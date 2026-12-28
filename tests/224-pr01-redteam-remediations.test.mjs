@@ -180,30 +180,25 @@ describe('224.2 [RT-1E / RT-1F] Stage-8 kickoff_tail Preservation, Tail Worker R
     }
     assert.equal(isoSql._state.unconditionalWrites, 0);
 
-    // 3. runOvernightTailDrain idle & rehunt_chain cutoff clear kickoff_tail (without touching daily_pulse)
+    // 3. runOvernightTailDrain idle clears kickoff_tail (without touching daily_pulse); active non-kickoff yields cleanly
     const tailSql = createStatefulOvernightSql();
     await writeOvernightStageHeartbeat(tailSql, { stage: 'kickoff_tail', nowMs: beforeCutoffMs });
     assert.equal((await runOvernightTailDrain(tailSql, { env: GH_ENV, nowMs: beforeCutoffMs })).stage, 'idle');
     assert.equal(await readOvernightStageHeartbeat(tailSql, { nowMs: beforeCutoffMs + 1000 }), null);
 
-    await writeOvernightStageHeartbeat(tailSql, { stage: 'kickoff_tail', nowMs: afterCutoffMs - 10_000 });
-    assert.equal((await runOvernightTailDrain(tailSql, { env: GH_ENV, source: 'rehunt_chain', nowMs: afterCutoffMs })).stage, 'cutoff_reached');
-    assert.equal(await readOvernightStageHeartbeat(tailSql, { nowMs: afterCutoffMs + 1000 }), null);
+    await writeOvernightStageHeartbeat(tailSql, { stage: 'daily_pulse', nowMs: afterCutoffMs - 10_000 });
+    assert.equal((await runOvernightTailDrain(tailSql, { env: GH_ENV, source: 'rehunt_chain', nowMs: afterCutoffMs })).stage, 'yielded_to_next_night');
+    assert.equal((await readOvernightStageHeartbeat(tailSql, { nowMs: afterCutoffMs + 1000 }))?.stage, 'daily_pulse');
 
-    await writeOvernightStageHeartbeat(tailSql, { stage: 'daily_pulse', nowMs: beforeCutoffMs });
-    assert.equal((await runOvernightTailDrain(tailSql, { env: GH_ENV, nowMs: beforeCutoffMs })).stage, 'idle');
-    assert.equal((await readOvernightStageHeartbeat(tailSql, { nowMs: beforeCutoffMs + 1000 }))?.stage, 'daily_pulse');
-
-    // 4. watchlist-related-routes overnight_tail with dispatched_count === 0 clears kickoff_tail
+    // 4. Retired /api/watchlist/pins/scheduled-related/trigger returns 404 (removed in PR-12)
     const wlSql = createStatefulOvernightSql((q) => (/FROM workspaces/i.test(q) ? TWO_WORKSPACES_FIXTURE : []));
-    await writeOvernightStageHeartbeat(wlSql, { stage: 'kickoff_tail', nowMs: Date.now() });
     const app = makeTestApp({ sql: wlSql, env: GH_ENV });
     try {
       const res = await app.inject({
         method: 'POST', url: '/api/watchlist/pins/scheduled-related/trigger?source=overnight_tail&trigger_source=overnight_tail',
         headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' }, payload: { workspace_id: 'all' }
       });
-      assert.deepEqual([res.statusCode, res.json().dispatched_count, await readOvernightStageHeartbeat(wlSql, { nowMs: Date.now() + 1000 })], [200, 0, null]);
+      assert.equal(res.statusCode, 404);
     } finally { await app.close(); }
   });
 });
@@ -287,8 +282,8 @@ describe('224.3 [RT-2A] Overnight-Deferred Chained waiting_for_serp Survival & S
     }, async () => {
       const tailRes = await runOvernightTailDrain(sql, { env: GH_ENV, nowMs: beforeCutoffMs });
       assert.deepEqual(
-        [tailRes.stage, tailRes.dispatched_count, tailRes.handoff_to_related_pins, tailRes.newborn?.deferred_chained?.dispatched_count],
-        ['newborn_rehunt', 1, false, 1]
+        [tailRes.stage, tailRes.dispatched_count, tailRes.newborn?.deferred_chained?.dispatched_count],
+        ['newborn_rehunt', 1, 1]
       );
       assert.deepEqual([runs.get(9101).status, runs.get(9101).started_at_reset, runs.get(9101).telemetry.serp_completed_deferred_overnight], ['queued', true, undefined]);
       assert.deepEqual([dispatches.length, dispatches[0].body.inputs.run_id, dispatches[0].body.inputs.trigger_source], [1, '9101', 'overnight_tail']);

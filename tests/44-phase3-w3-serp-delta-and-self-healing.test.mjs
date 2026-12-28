@@ -31,10 +31,10 @@ import {
 import { cancelNewbornRun, createFleetBackedNewbornRun } from '../src/modules/newborn/run-queue-fleet.mjs';
 import { runNewbornFleetDispatch } from '../scripts/lib/newborn-fleet-dispatch.mjs';
 import { runFleetLifecycle } from '../scripts/lib/fleet-runner.mjs';
-import { fetchDueWatchlistPinSeeds, finalizeCrawledSeedStaging } from '../scripts/lib/cluster-intel-staging.mjs';
+import { finalizeCrawledSeedStaging } from '../scripts/lib/cluster-intel-staging.mjs';
 import { crawlSeed } from '../scripts/lib/cluster-intel-crawl.mjs';
 import { fetchDueOwnedClusterSeeds } from '../scripts/lib/cluster-intel-campaign.mjs';
-import { launchManualRelatedSeedDeep, drainStrandedCampaignGraphSeeds } from '../src/modules/related-pins/seed-deep-dispatch.mjs';
+import { launchManualRelatedSeedDeep } from '../src/modules/related-pins/seed-deep-dispatch.mjs';
 import { globalPinterestCircuitBreaker } from '../src/core/pinterest/index.mjs';
 import { TEST_API_KEY, createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { createPooledTestApp } from './helpers/test-app-lifecycle.mjs';
@@ -321,16 +321,8 @@ describe('44.3 Phase 3 Objective 3: Bounded Lifecycle Handle & Bounded PG Pool',
   });
 });
 
-describe('44.4 Phase 3 Objective 3: Watchlist/Related 0-Candidate Stamping, Dynamic Dedup Days, Rollback & Drain', () => {
-  it('uses internalized 14d seed_dedup_days SQL in fetchDueWatchlistPinSeeds & fetchDueOwnedClusterSeeds and stamps clean 0-candidate completions only', async () => {
-    const wlSql = createMockSql(() => []);
-    await fetchDueWatchlistPinSeeds(wlSql, { workspaceId: 2, shardIdx: 0, shardTotal: 3 });
-    const wlCall = wlSql.calls.find((c) => /FROM workspace_watchlist w/i.test(c.sql));
-    const wlQuery = wlCall?.sql || '';
-    assert.match(wlQuery, /MAKE_INTERVAL\(days\s*=>\s*\$\d+::int\)/i);
-    assert.equal(wlCall?.values.includes(14), true);
-    assert.equal(/INTERVAL\s+'14 DAYS'/i.test(wlQuery), false);
-
+describe('44.4 Phase 3 Objective 3: Watchlist/Related 0-Candidate Stamping, Dynamic Dedup Days & Lease Rollback', () => {
+  it('uses internalized 14d seed_dedup_days SQL in fetchDueOwnedClusterSeeds and stamps clean 0-candidate completions only', async () => {
     const ownedSql = createMockSql(() => []);
     await fetchDueOwnedClusterSeeds(ownedSql, { shardIdx: 0, shardTotal: 3 });
     const ownedCall = ownedSql.calls.find((c) => /FROM cluster_seeds cs/i.test(c.sql));
@@ -387,34 +379,35 @@ describe('44.4 Phase 3 Objective 3: Watchlist/Related 0-Candidate Stamping, Dyna
     }
   });
 
-  it('stamps clean 0-candidate direct watchlist extraction, rolls back queued campaign seeds on !ghRes.ok, and drains stranded queued seeds', async () => {
-    const directSql = createMockSql((q) => {
-      if (/FROM workspaces w/i.test(q)) return TWO_WORKSPACES;
-      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, execution_mode: 'direct', pin_graph_rules: { engine_mode: 'personalized' } }];
-      if (/SELECT entity_key FROM workspace_watchlist/i.test(q)) return [{ entity_key: '100000000021' }];
-      return [];
-    });
-    const app = await createPooledTestApp({ sql: directSql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } });
+  it('retires /api/watchlist/pins/* routes (404), rolls back cluster_seeds lease & queued campaign seeds on !ghRes.ok, and dispatches canonical watchlist_all', async () => {
+    const retiredSql = createMockSql((q) => (/FROM workspaces w/i.test(q) ? TWO_WORKSPACES : []));
+    const app = await createPooledTestApp({ sql: retiredSql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } });
+    let retiredOutbound = 0;
     try {
-      const res = await withMockedGlobalFetch(
-        async () => new Response(JSON.stringify({ resource_response: { data: [] } }), { status: 200 }),
-        () => app.inject({
-          method: 'POST', url: '/api/watchlist/pins/extract-related',
-          headers: WS_HEADERS(2), payload: JSON.stringify({ pin_id: '100000000021', execution_mode: 'direct' })
-        })
+      await withMockedGlobalFetch(
+        async () => { retiredOutbound += 1; return new Response('{}', { status: 200 }); },
+        async () => {
+          const r1 = await app.inject({
+            method: 'POST', url: '/api/watchlist/pins/extract-related',
+            headers: WS_HEADERS(2), payload: JSON.stringify({ pin_id: '100000000021' })
+          });
+          assert.equal(r1.statusCode, 404);
+          const r2 = await app.inject({
+            method: 'POST', url: '/api/watchlist/pins/scheduled-related/trigger',
+            headers: WS_HEADERS(2), payload: JSON.stringify({ workspace_id: 2 })
+          });
+          assert.equal(r2.statusCode, 404);
+        }
       );
-      assert.equal(res.statusCode, 200);
-      assert.equal(res.json().total_discovered, 0);
-      assert.ok(directSql.calls.some((c) => /UPDATE workspace_watchlist SET last_swept_at = NOW\(\)/i.test(c.sql)));
-      assert.ok(directSql.calls.some((c) => /INSERT INTO cluster_seeds[\s\S]*last_crawled_at/i.test(c.sql)));
+      assert.equal(retiredOutbound, 0, 'Retired /api/watchlist/pins/* routes must make 0 outbound calls');
     } finally {
       await app.close();
     }
 
     const rbSql = createMockSql((q) => {
       if (/FROM keyword_folders/i.test(q)) return [{ id: 15, workspace_id: 2, name: 'Test', metadata: {} }];
-      if (/FROM visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
-      if (/FROM universal_master_pins/i.test(q)) return [{ pin_id: '100000000031', title: 'Seed Pin' }];
+      if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
+      if (/INSERT INTO cluster_seeds/i.test(q)) return [{ pin_id: '100000000031' }];
       return [];
     });
     const rbRes = await withMockedGlobalFetch(
@@ -426,46 +419,42 @@ describe('44.4 Phase 3 Objective 3: Watchlist/Related 0-Candidate Stamping, Dyna
     );
     assert.equal(rbRes.ok, false);
     assert.ok(rbSql.calls.some(
-      (c) => /UPDATE campaign_pin_graph_seeds/i.test(c.sql) && /SET status\s*=\s*'failed'/i.test(c.sql) && /status\s*=\s*'queued'/i.test(c.sql)
-    ));
+      (c) => /UPDATE cluster_seeds/i.test(c.sql) && /crawl_lease_token\s*=\s*NULL/i.test(c.sql) && /crawl_lease_until\s*=\s*NULL/i.test(c.sql)
+    ), 'Dispatch failure must release cluster_seeds pre-dispatch lease');
+    assert.ok(rbSql.calls.some(
+      (c) => /DELETE FROM campaign_pin_graph_seeds/i.test(c.sql) && /status\s*=\s*'queued'/i.test(c.sql)
+    ), 'Dispatch failure must roll back newly inserted queued campaign_pin_graph_seeds rows');
 
     const dispatchedBodies = [];
-    const drainSql = createMockSql((q, vals) => {
+    const wlAllSql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) return TWO_WORKSPACES;
-      if (/FROM workspace_settings[\s\S]*watchlist_pins_auto_related_enabled/i.test(q)) return [];
-      if (/INSERT INTO cluster_seeds/i.test(q)) return (vals.find(Array.isArray) || []).map((pin_id) => ({ pin_id }));
-      if (/FROM campaign_pin_graph_seeds cpgs/i.test(q)) {
-        return [
-          { workspace_id: 2, pin_id: '100000000041', workspace_pin_graph_rules: { max_pages: 12 } },
-          { workspace_id: 2, pin_id: '100000000042', workspace_pin_graph_rules: { max_pages: 12 } }
-        ];
+      if (/SELECT entity_key[\s\S]*FROM workspace_watchlist/i.test(q)) {
+        return [{ entity_key: '100000000041' }, { entity_key: '100000000042' }];
       }
+      if (/INSERT INTO cluster_seeds/i.test(q)) return (vals.find(Array.isArray) || []).map((pin_id) => ({ pin_id }));
       return [];
     });
-    const dryDrain = await drainStrandedCampaignGraphSeeds(drainSql, { workspaceId: 2, dryRun: true, staleMinutes: 15 });
-    assert.equal(dryDrain.dispatched_count, 1);
-    assert.deepEqual(dryDrain.dispatched[0].seed_pin_ids, ['100000000041', '100000000042']);
-
-    const triggerApp = await createPooledTestApp({ sql: drainSql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } });
+    const wlApp = await createPooledTestApp({ sql: wlAllSql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } });
     try {
-      const trigRes = await withMockedGlobalFetch(
+      const extRes = await withMockedGlobalFetch(
         async (url, init) => {
           dispatchedBodies.push({ url: String(url), body: JSON.parse(String(init?.body || '{}')) });
           return new Response(null, { status: 204 });
         },
-        () => triggerApp.inject({
-          method: 'POST', url: '/api/watchlist/pins/scheduled-related/trigger',
-          headers: WS_HEADERS(2), payload: JSON.stringify({ workspace_id: 2 })
+        () => wlApp.inject({
+          method: 'POST', url: '/api/related-pins/extract',
+          headers: WS_HEADERS(2), payload: JSON.stringify({ scope: 'watchlist_all' })
         })
       );
-      assert.equal(trigRes.statusCode, 200);
-      assert.equal(trigRes.json().stranded_campaign_seeds?.dispatched_count, 1);
+      assert.equal(extRes.statusCode, 202, extRes.body);
+      assert.equal(extRes.json().seed_count, 2);
       assert.equal(dispatchedBodies.length, 1);
       assert.equal(dispatchedBodies[0].body.inputs.mode, 'seed_deep');
-      assert.equal(dispatchedBodies[0].body.inputs.seed_pin_id, '100000000041,100000000042');
+      assert.equal(dispatchedBodies[0].body.inputs.trigger_source, 'manual');
+      assert.equal(dispatchedBodies[0].body.inputs.seed_pin_id, '100000000041');
       assert.equal(dispatchedBodies[0].body.inputs.max_pages, '20');
     } finally {
-      await triggerApp.close();
+      await wlApp.close();
     }
   });
 });

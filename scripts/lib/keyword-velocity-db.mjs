@@ -299,9 +299,11 @@ export function createPhase1AShardContextCache(sql, opts = {}) {
   const rawTotal = opts.activeWorkersOnWorkspace ?? opts.workerTotal ?? opts.activeShards ?? (typeof process !== 'undefined' ? process.env?.WORKER_TOTAL : null);
   const activeShards = Math.max(1, Math.trunc(Number(rawTotal) || 1));
   const fleetPacing = opts.fleetPacing !== undefined ? opts.fleetPacing : { enabled: true, activeShards, activeWorkersOnCookie: activeShards };
+  const resolvedAuthLane = opts.authLane
+    || ((opts.explicitFolderId || opts.folderId || opts.intakeBatchId || (typeof process !== 'undefined' && (process.env?.FOLDER_ID || process.env?.INTAKE_BATCH_ID))) ? 'folder_intake' : 'stage1a_serp');
   const cache = createShardWorkspaceContextCache(sql, {
     env: typeof process !== 'undefined' ? process.env : null, guardTtlMs: opts.guardTtlMs ?? DEFAULT_GUARD_TTL_MS,
-    ...opts, fleetPacing, ...(defaultShardIdx !== null && defaultShardIdx !== undefined ? { shardIndex: defaultShardIdx } : {})
+    ...opts, authLane: resolvedAuthLane, fleetPacing, ...(defaultShardIdx !== null && defaultShardIdx !== undefined ? { shardIndex: defaultShardIdx } : {})
   });
   return {
     getOrLoad: cache.getOrLoad, flushAll: cache.flushAll, get size() { return cache.size; },

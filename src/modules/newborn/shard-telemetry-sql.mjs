@@ -56,6 +56,7 @@ export async function persistNewbornShardCompletion(sql, {
     UPDATE newborn_runs
     SET
       status = CASE WHEN status = 'queued' AND cancel_requested_at IS NULL THEN 'running' ELSE status END,
+      started_at = CASE WHEN status = 'queued' AND cancel_requested_at IS NULL THEN NOW() ELSE started_at END,
       shards_completed = shards_completed + 1,
       shards_failed = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') = 'failed' THEN GREATEST(0, shards_failed - 1) ELSE shards_failed END,
       ${extraColsSql}

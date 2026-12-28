@@ -89,7 +89,7 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
       assert.equal(rWs.statusCode, 200);
       const rSecond = await app.inject({
         method: 'PATCH', url: '/api/workspaces/settings', headers: hdr,
-        payload: { max_pin_age_days: 180, pin_graph_rules: { engine_mode: 'both' } }
+        payload: { max_pin_age_days: 180, pin_graph_rules: { engine_mode: 'personalized' } }
       });
       assert.equal(rSecond.statusCode, 200);
       const [dbWs] = await tx`SELECT taxonomy_refresh_days, pin_graph_rules FROM public.workspace_settings WHERE workspace_id = ${ws.id};`;
@@ -101,8 +101,8 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
       assert.deepEqual([
         dbWs.pin_graph_rules.min_saves, dbWs.pin_graph_rules.min_repins, dbWs.pin_graph_rules.linkless_only,
         dbWs.pin_graph_rules.engine_mode
-      ], [500, 2500, true, 'both']);
-      assert.deepEqual([s.pin_graph_rules.min_saves, s.pin_graph_rules.engine_mode], [500, 'both']);
+      ], [500, 2500, true, 'personalized']);
+      assert.deepEqual([s.pin_graph_rules.min_saves, s.pin_graph_rules.engine_mode], [500, 'personalized']);
       assert.deepEqual(Object.keys(s.pin_graph_rules).sort(), ['engine_mode', 'linkless_only', 'max_pin_age_days', 'min_repins', 'min_saves']);
       assert.equal((await app.inject({ method: 'GET', url: '/api/newborn/settings', headers: hdr })).statusCode, 404);
       assert.equal((await app.inject({ method: 'PATCH', url: '/api/newborn/settings', headers: hdr, payload: {} })).statusCode, 404);

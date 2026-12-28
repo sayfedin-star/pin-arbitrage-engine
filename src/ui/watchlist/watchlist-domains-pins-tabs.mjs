@@ -2,9 +2,9 @@
  * Watchlist Domains & Pins Tabs Partial (`src/ui/watchlist/watchlist-domains-pins-tabs.mjs`)
  *
  * Unified high-density visual polish across Domains & Pins (`< 460 LOC`):
- * - Selection checkboxes + contextual Bulk Action Bar (Export CSV, Remove Selected, Clear)
+ * - Selection checkboxes + contextual Bulk Action Bar (Extract Selected on Pins, Export CSV, Remove Selected, Clear)
  * - Compact 2-icon Actions cell (primary vector SVG action + `...` overflow menu)
- * - Preserves Daily Auto-Extract toggle & `item.has_dossier !== false` Pin link gating
+ * - Preserves `item.has_dossier !== false` Pin link gating
  * - Zero creator-only sub-tabs or `#Tags` filters on Domains or Pins
  */
 
@@ -13,10 +13,14 @@ import { renderSvgIcon } from '../shared/svg-icons.mjs';
 
 function renderTabBulkBar(tabKey, selectedExpr, label) {
   const btn = 'pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold disabled:opacity-50';
+  const extractBtn = tabKey === 'pin'
+    ? `<button type="button" @click="extractSelectedWatchlistPinsRelated()" :disabled="isBulkExtractingPins || isBulkBusy" class="pae-btn-pri px-2.5 py-1 rounded-lg text-[11px] font-semibold disabled:opacity-50" x-text="isBulkExtractingPins ? 'Dispatching...' : 'Extract Selected'"></button>`
+    : '';
   return `<template x-if="${selectedExpr}.length > 0">
             <div class="px-3.5 py-2 border-b pae-border bg-slate-100 dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2" role="region" aria-label="Bulk ${label} actions">
               <span class="text-xs font-semibold pae-text pae-num" x-text="${selectedExpr}.length + ' selected'"></span>
               <div class="flex flex-wrap items-center gap-1.5">
+                ${extractBtn}
                 <button type="button" @click="exportSelectedWatchlistCsv('${tabKey}')" class="${btn}">Export CSV</button>
                 <button type="button" @click="bulkRemoveSelected('${tabKey}')" :disabled="isBulkBusy" class="${btn} text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60">Remove Selected</button>
                 <button type="button" @click="clearTabSelection('${tabKey}')" class="px-2 py-1 text-[11px] font-semibold pae-muted hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer">Clear</button>
@@ -148,17 +152,9 @@ export function renderWatchlistPinsTabHtml() {
       <template x-if="activeTab === 'pin'">
         <div class="pae-card overflow-visible">
           <div class="px-4 py-3 border-b pae-border bg-slate-50/80 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-3 rounded-t-2xl">
-            <div class="flex items-center gap-2.5">
-              <button type="button" role="switch" :aria-checked="watchlistPinsAutoRelatedEnabled ? 'true' : 'false'" aria-label="Daily Auto-Extract related pins for Watchlist Pins"
-                @click="toggleWatchlistPinsAutoRelated()" :disabled="isSavingPinsAutoRelated"
-                class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                :class="watchlistPinsAutoRelatedEnabled ? 'bg-slate-900 border-slate-900 dark:bg-slate-100 dark:border-slate-100' : 'bg-slate-200 border-slate-300 dark:bg-slate-800 dark:border-slate-700'">
-                <span class="inline-block h-3.5 w-3.5 rounded-full transition-transform" :class="watchlistPinsAutoRelatedEnabled ? 'translate-x-4 bg-white dark:bg-slate-900' : 'translate-x-0.5 bg-white dark:bg-slate-400'"></span>
-              </button>
-              <div class="text-xs">
-                <span class="font-semibold pae-text">Daily Auto-Extract</span>
-                <span class="pae-muted ml-1.5 pae-num text-[11px]" x-text="'(opt-in · up to ' + watchlistPinsRelatedLimit + ' pins/day)'"></span>
-              </div>
+            <div class="text-xs pae-muted">
+              <span class="font-semibold pae-text pae-num" x-text="filteredPins.length">0</span>
+              <span> watched pins in active workspace</span>
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <div class="relative w-48 sm:w-56">

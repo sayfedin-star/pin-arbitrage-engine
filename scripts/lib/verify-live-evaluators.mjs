@@ -172,7 +172,8 @@ const RETIRED_SETTINGS_WIRE_KEYS = Object.freeze([
   'taxonomy_daily_harvest_limit', 'taxonomy_interactive_sync_limit', 'execution_mode',
   'default_taxonomy_refresh_days', 'related_pins_status', 'has_cookie', 'cookie_health', 'pool_size',
   'min_save_count', 'default_capsule_mode', 'newborn_max_daily_campaigns', 'extraction_targets',
-  'watchlist_pins_related_limit', 'taxonomy_annotation_cooldown_days', 'taxonomy_unmapped_retry_days',
+  'watchlist_pins_related_limit', 'watchlist_pins_auto_related_enabled',
+  'taxonomy_annotation_cooldown_days', 'taxonomy_unmapped_retry_days',
   'taxonomy_min_annotation_pins', 'empty_annotation_retry_enabled', 'empty_annotation_retry_days'
 ]);
 const RETIRED_PIN_GRAPH_WIRE_KEYS = Object.freeze(['match_mode', 'max_pages', 'seed_dedup_days']);

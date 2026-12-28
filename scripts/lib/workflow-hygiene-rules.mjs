@@ -21,7 +21,7 @@ export const WORKER_WORKFLOWS = Object.freeze([
 export const ALLOWED_COOKIE_SECRET_JOBS = Object.freeze({
   'ci.yml': new Set(['deploy_and_verify']), 'crawler-pipeline.yml': new Set(), 'creator-profile-metrics.yml': new Set(),
   'domain-intelligence.yml': new Set(), 'keyword-intelligence-velocity.yml': new Set(['phase1a-serp']),
-  'newborn-hunter.yml': new Set(['hunter-fleet']), 'overnight-orchestrator.yml': new Set(['daily-pulse']),
+  'newborn-hunter.yml': new Set(['hunter-fleet']), 'overnight-orchestrator.yml': new Set(['daily-pulse', 'phase1a-pass2', 'phase1a-pass3']),
   'related-pins-crawler.yml': new Set(['crawl-seeds']), 'taxonomy-harvester.yml': new Set()
 });
 

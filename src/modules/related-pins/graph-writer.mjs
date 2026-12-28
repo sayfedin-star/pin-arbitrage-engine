@@ -5,7 +5,7 @@
  *  - Re-exporting creator/link normalization & edge deduplication from `graph-writer-normalize.mjs`
  *  - Non-destructive HOT-preserving batch upserts into unified `candidate_graph_nodes` (`deep` and `quick` modes)
  *    with L0 quality-tier title healing and `WHERE (... IS DISTINCT FROM ...)` no-op write suppression
- *  - Orphan-safe edge pruning across `cluster_seeds`, `competitor_seed_pins`, and `campaign_pin_graph_seeds`
+ *  - Orphan-safe edge pruning across `cluster_seeds` and `campaign_pin_graph_seeds`
  */
 
 import { chunkArray } from '../../utils.mjs';

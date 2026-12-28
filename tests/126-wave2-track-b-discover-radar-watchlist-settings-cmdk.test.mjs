@@ -347,8 +347,8 @@ describe('126.3 — Pulse / Radar Watchlist Hydration & Polish ([P1-8], [P2])', 
 });
 
 describe('126.4 — Watchlist Sync, Settings Boot TTI ([#14]) & Cmd+K / Switcher ([P1-18])', () => {
-  it('clamps Watchlist pages after deletion shrinks list and invalidates workspace_settings bootstrap on Daily Auto-Extract toggle', async () => {
-    const invalidated = [];
+  it('clamps Watchlist pages after deletion shrinks list and routes Extract Selected to POST /api/related-pins/extract', async () => {
+    const extractCalls = [];
     let itemCount = 12;
     const rig = makeStudioRig('watchlist', 'window.watchlistApp()', '/watchlist', {
       pageData: { initialTab: 'creator' },
@@ -359,18 +359,19 @@ describe('126.4 — Watchlist Sync, Settings Boot TTI ([#14]) & Cmd+K / Switcher
           const items = [
             ...Array.from({ length: itemCount }, (_, i) => ({ id: i + 1, entity_type: 'creator', entity_key: `creator_${i + 1}` })),
             ...Array.from({ length: itemCount }, (_, i) => ({ id: 100 + i, entity_type: 'domain', entity_key: `site${i + 1}.example` })),
-            ...Array.from({ length: itemCount }, (_, i) => ({ id: 200 + i, entity_type: 'pin', entity_key: String(900000 + i) }))
+            ...Array.from({ length: itemCount }, (_, i) => ({ id: 200 + i, entity_type: 'pin', entity_key: String(900000000000 + i) }))
           ];
           return okJson({ success: true, items, counts: { all: items.length, creator: itemCount, domain: itemCount, pin: itemCount } });
         }
-        if (u === '/api/workspaces/settings' && m === 'PATCH') {
-          return okJson({ success: true, settings: { watchlist_pins_auto_related_enabled: true } });
+        if (u === '/api/related-pins/extract' && m === 'POST') {
+          const body = JSON.parse(opts.body || '{}');
+          extractCalls.push(body);
+          return okJson({ success: true, dispatched: true, seed_count: (body.pin_ids || []).length }, 202);
         }
         return okJson({ success: true });
       }
     });
     const wl = rig.appInstance;
-    rig.win.PAE.invalidateBootstrap = (slice) => invalidated.push(slice);
     await wl.loadWatchlist();
     wl.creatorPage = 2;
     wl.domainPage = 2;
@@ -380,8 +381,11 @@ describe('126.4 — Watchlist Sync, Settings Boot TTI ([#14]) & Cmd+K / Switcher
     await wl.loadWatchlist();
     assert.deepEqual([wl.creatorPage, wl.domainPage, wl.pinPage], [1, 1, 1], 'All Watchlist pages must clamp from Page 2 / 1 back to 1');
 
-    await wl.toggleWatchlistPinsAutoRelated();
-    assert.ok(invalidated.includes('workspace_settings'), 'Daily Auto-Extract toggle must invalidate workspace_settings bootstrap');
+    assert.equal(typeof wl.toggleWatchlistPinsAutoRelated, 'undefined', 'Retired Daily Auto-Extract toggle must be removed');
+    wl.selectedPinIds = [200, 201];
+    await wl.extractSelectedWatchlistPinsRelated();
+    assert.deepEqual(extractCalls, [{ pin_ids: ['900000000000', '900000000001'] }]);
+    assert.equal(wl.selectedPinIds.length, 0, 'Extract Selected must clear pin selection after 202 dispatch');
   });
 
   it('hydrates from SSR bootstrap without calling retired /api/workspaces/cookie and refetches live on forceRefresh ([#14])', async () => {

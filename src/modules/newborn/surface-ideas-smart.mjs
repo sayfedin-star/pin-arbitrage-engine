@@ -90,7 +90,7 @@ export async function harvestIdeasLikeThisQuery(
       source_url: cleanSourceUrl, ...(bookmark ? { bookmarks: [bookmark] } : {})
     };
     const res = await router.requestJson(buildIdeaResourceUrl('BaseSearchResource', cleanSourceUrl, opts), {
-      endpointKey: 'search_pins', sourceUrl: cleanSourceUrl, handler: IDEAS_HANDLER, signal
+      zone: 'ZERO_COOKIE', endpointKey: 'search_pins', sourceUrl: cleanSourceUrl, handler: IDEAS_HANDLER, signal
     });
 
     if (!res.ok || !res.data) break;
@@ -260,9 +260,9 @@ export async function harvestIdeasHubSurface(
 
   // Fallback to ungated BestPinsFeedAltResource (gated strictly omitted) only if no pins/guest-e1 resolved
   if (pinsMap.size === 0 && localGuestE1Items.length === 0 && !signal?.aborted) {
-    const opts = { interest_id: interest.id, interest: urlName, url_name: urlName, field_set_key: 'grid_item', page_size: 25 };
+    const opts = { interest: String(interest.id), field_set_key: 'unauth_react', add_vase: true, img_nii: true, override_ids: [] };
     const feedRes = await router.requestJson(buildIdeaResourceUrl('BestPinsFeedAltResource', ideasSourceUrl, opts), {
-      endpointKey: 'best_pins_ideas', sourceUrl: ideasSourceUrl, handler: IDEAS_HANDLER, signal
+      zone: 'ZERO_COOKIE', endpointKey: 'best_pins_ideas', sourceUrl: ideasSourceUrl, handler: IDEAS_HANDLER, signal
     });
     if (feedRes.ok && feedRes.data) {
       pagesFetched++;

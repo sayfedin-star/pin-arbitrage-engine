@@ -25,6 +25,7 @@ import { resolveCanonicalMediaFormat } from '../src/modules/keywords/folders-cro
 import { formatDisplacedPinRow } from '../src/modules/keywords/displaced-helpers.mjs';
 import { normalizeSurfaceCandidatePin } from '../src/modules/newborn/surface-normalizers.mjs';
 import { classifyPinProvenance } from '../src/modules/newborn/intelligence.mjs';
+import { upsertCandidateGraphEdges } from '../src/modules/related-pins/graph-writer.mjs';
 import { buildPageHtmlHeaders } from '../src/http/security-and-response.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
@@ -263,32 +264,21 @@ describe('53.2 — All 6 Surfaces Format Integrity, Badge Declutter & Watchlist 
     assert.equal(nbRig.win.PAE.resolvePinFormat({ is_linkless: true, is_idea_pin: true }, { style: 'title' }), 'Idea Pin');
   });
 
-  it('prevents empty {} videos/story_pin_data from setting is_video:true on Watchlist Related Pins direct extraction', async () => {
+  it('retires POST /api/watchlist/pins/extract-related (404, 0 egress) and prevents empty {} videos/story_pin_data from setting is_video:true on candidate_graph_nodes writes', async () => {
     const insertedEdgeCalls = [];
     const sql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
-      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, execution_mode: 'direct', pin_graph_rules: {} }];
-      if (/FROM workspace_watchlist/i.test(q)) return [{ entity_key: '1104648614905636505' }];
       if (/INSERT INTO candidate_graph_nodes/i.test(q)) insertedEdgeCalls.push({ q, vals });
       return [];
     });
     const app = makeTestApp({ sql });
+    let fetchCalls = 0;
     try {
       await withMockedGlobalFetch(
-        async () => new Response(JSON.stringify({
-          resource_response: {
-            data: [{
-              id: '1104648614905636999',
-              type: 'pin',
-              title: 'Outbound Blog Candidate',
-              domain: 'cookies.com',
-              link: 'https://cookies.com/recipe',
-              videos: {},
-              story_pin_data: {},
-              images: { orig: { url: 'https://i.pinimg.com/originals/11/22/33/abc.jpg' } }
-            }]
-          }
-        }), { status: 200, headers: { 'content-type': 'application/json' } }),
+        async () => {
+          fetchCalls += 1;
+          return new Response(JSON.stringify({ resource_response: { data: [] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+        },
         async () => {
           const res = await app.inject({
             method: 'POST',
@@ -296,15 +286,41 @@ describe('53.2 — All 6 Surfaces Format Integrity, Badge Declutter & Watchlist 
             headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' },
             payload: JSON.stringify({ pin_id: '1104648614905636505', execution_mode: 'direct' })
           });
-          assert.equal(res.statusCode, 200, res.body);
-          assert.ok(insertedEdgeCalls.length >= 1, 'Expected candidate_graph_nodes upsert');
-          const hasFalseVideo = insertedEdgeCalls.some((c) => c.vals.some((v) => Array.isArray(v) ? v.includes(true) : v === true));
-          assert.equal(hasFalseVideo, false, 'Empty videos:{} and story_pin_data:{} must NEVER produce is_video=true');
+          assert.equal(res.statusCode, 404, 'Retired direct watchlist related-pins route must return 404');
+          assert.equal(fetchCalls, 0, 'Retired route must execute 0 outbound Pinterest calls');
+          assert.equal(insertedEdgeCalls.length, 0);
         }
       );
     } finally {
       await app.close();
     }
+
+    const rawCandidate = {
+      id: '1104648614905636999',
+      type: 'pin',
+      title: 'Outbound Blog Candidate',
+      domain: 'cookies.com',
+      link: 'https://cookies.com/recipe',
+      videos: {},
+      story_pin_data: {},
+      images: { orig: { url: 'https://i.pinimg.com/originals/11/22/33/abc.jpg' } }
+    };
+    const isVideo = hasValidVideoSignal(rawCandidate);
+    assert.equal(isVideo, false, 'Empty videos:{} and story_pin_data:{} must NEVER produce is_video=true');
+    const out = await upsertCandidateGraphEdges(sql, [{
+      seed_pin_id: '1104648614905636505',
+      candidate_pin_id: rawCandidate.id,
+      title: rawCandidate.title,
+      domain: rawCandidate.domain,
+      destination_url: rawCandidate.link,
+      image_url: rawCandidate.images.orig.url,
+      is_video: isVideo
+    }], { mode: 'deep' });
+    assert.equal(out.upsertedCount, 1);
+    assert.equal(insertedEdgeCalls.length, 1);
+    const payloadJson = insertedEdgeCalls[0].vals.find((v) => typeof v === 'string' && v.includes(rawCandidate.id));
+    const rows = JSON.parse(payloadJson || '[]');
+    assert.equal(rows[0].is_video, false);
   });
 });
 

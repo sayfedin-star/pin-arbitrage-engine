@@ -396,8 +396,8 @@ describe('158.4 [P2-21] Cmd+K Autocomplete Numeric Prefix Floor (>= 6 Digits) & 
     assert.match(textLeg, /ORDER BY[\s\S]*LOWER\(COALESCE\(ump\.title, ''\)\) LIKE[\s\S]*ump\.clean_domain LIKE[\s\S]*ump\.save_count DESC NULLS LAST,\s*ump\.pin_id ASC\s+LIMIT \$\d+/i);
     assert.ok(textLeg.indexOf('EXISTS') < textLeg.indexOf('ORDER BY') && textLeg.indexOf('ORDER BY') < textLeg.indexOf('LIMIT'));
 
-    // Exact pin leg: workspace core + exact-pin (cpgs/csp) EXISTS before LIMIT 1 (promoted ads decoupled)
-    assert.match(exactLeg, /ump\.pin_id = \$\d+[\s\S]*EXISTS[\s\S]*campaign_pin_graph_seeds[\s\S]*competitor_seed_pins[\s\S]*LIMIT 1/i);
+    // Exact pin leg: workspace core + exact-pin (wctp/cbp/cpgs) EXISTS before LIMIT 1 (promoted ads decoupled)
+    assert.match(exactLeg, /ump\.pin_id = \$\d+[\s\S]*EXISTS[\s\S]*workspace_creator_tracked_pins[\s\S]*competitor_board_pins[\s\S]*campaign_pin_graph_seeds[\s\S]*LIMIT 1/i);
     assert.equal(/keyword_serp_promoted_pins/i.test(exactLeg), false, 'Promoted ads must be decoupled from Cmd+K exact-pin ownership');
 
     // >=6-digit numeric prefix leg: workspace EXISTS strictly BEFORE ORDER BY ump.pin_id ASC LIMIT cap

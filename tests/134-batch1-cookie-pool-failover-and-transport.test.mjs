@@ -272,11 +272,11 @@ describe('134. Batch 1 — Multi-Cookie Pool, Anti-Stampede Failover & Transport
       assert.equal(globalPinterestAuthCircuitBreaker.state, 'OPEN');
       assert.equal(globalPinterestCircuitBreaker.state, 'CLOSED', 'Tripping www_auth breaker must NOT trip guest www breaker');
 
-      const guestData = await fetchWithRetry('https://www.pinterest.com/resource/RelatedModulesResource/get/?p=1', {}, 1, {
+      const guestData = await fetchWithRetry('https://www.pinterest.com/resource/RelatedPinFeedResource/get/?p=1', {}, 1, {
         fetchImpl: async () => okJson({ resource_response: { data: [{ id: '123' }] } }),
         sleepImpl: async () => {}
       });
-      assert.equal(guestData.resource_response.data.length, 1, 'Guest RelatedModulesResource must succeed while www_auth breaker is OPEN');
+      assert.equal(guestData.resource_response.data.length, 1, 'Guest RelatedPinFeedResource must succeed while www_auth breaker is OPEN');
     } finally {
       resetAllPinterestCircuitBreakers();
     }

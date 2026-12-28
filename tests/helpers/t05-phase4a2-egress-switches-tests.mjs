@@ -180,7 +180,7 @@ export async function runPhase4A2SingleKeywordSwitchParityTests() {
     return [];
   });
   const compactRes = await runKeywordFleetDispatch({ sql: compactModeASql, env: { WORKSPACE_ID: '2', ...dynEnv } });
-  assert.deepEqual([compactRes.phase1aTaskCount, compactRes.phase1bTaskCount, compactRes.matrixTasks[0].compact_matrix, compactRes.matrixTasks[0].serp_keyword_ids, compactRes.matrixTasks[0].velocity_keyword_ids], [3, 10, true, '', '']);
+  assert.deepEqual([compactRes.phase1aTaskCount, compactRes.phase1bTaskCount, compactRes.matrixTasks[0].compact_matrix, compactRes.matrixTasks[0].serp_keyword_ids, compactRes.matrixTasks[0].velocity_keyword_ids], [3, 20, true, '', '']);
   assert.ok(Buffer.byteLength(JSON.stringify(compactRes.matrixTasks), 'utf8') < 256 * 1024);
 
   const zeroSerpCreatorSql = createMockSql((q) => {

@@ -333,8 +333,10 @@ describe('18. Phase A W6 Destructive Lock & Zero-Oracle Admission', () => {
       const rBulk = await app.inject({ method: 'POST', url: '/api/creators/tracked-pins/bulk', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, mode: 'ids', pin_ids: ['999999999901'] }) });
       assert.equal(rBulk.statusCode, 404);
 
-      // Unified Zero-Oracle 404 on POST /api/folders/:id/pin-graph-seeds (P1-03): unowned pins rejected with 0 DB writes
-      const rGraphSeeds = await app.inject({ method: 'POST', url: '/api/folders/20/pin-graph-seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['999999999901'] }) });
+      // Retired POST /api/folders/:id/pin-graph-seeds returns 405 (GET/DELETE kept); canonical POST /api/related-pins/extract returns uniform Zero-Oracle 404 with 0 DB writes
+      const rRetiredSeeds = await app.inject({ method: 'POST', url: '/api/folders/20/pin-graph-seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['999999999901'] }) });
+      assert.equal(rRetiredSeeds.statusCode, 405);
+      const rGraphSeeds = await app.inject({ method: 'POST', url: '/api/related-pins/extract', headers: WS_HEADERS(2), payload: JSON.stringify({ folder_id: 20, pin_ids: ['999999999901'] }) });
       assert.equal(rGraphSeeds.statusCode, 404);
       assert.equal(seedInserts.length, 0);
       const visQuery = sql.calls.find((c) => /WITH visible_links/i.test(c.sql))?.sql || '';
@@ -370,7 +372,9 @@ describe('18. Phase A All 5 Shared-Pin (P_shared) Leak Closures', () => {
     assert.equal(unseededRel.reverse_edges.length, 0);
     assert.equal(unseededRel.seed_status, 'not_seeded');
     const relCteCall = queries.find((q) => /WITH ws_seeds AS/i.test(q));
-    assert.ok(relCteCall && /campaign_pin_graph_seeds/i.test(relCteCall) && /competitor_seed_pins/i.test(relCteCall));
+    assert.ok(
+      relCteCall && /campaign_pin_graph_seeds/i.test(relCteCall) && /workspace_creator_tracked_pins/i.test(relCteCall) && /competitor_board_pins/i.test(relCteCall) && !/competitor_seed_pins/i.test(relCteCall)
+    );
     assert.match(relCteCall, /ON\s+ss\.seed_count\s*>\s*0/i, 'Outgoing candidate_graph_nodes branch must enforce workspace seed_count > 0');
     assert.match(relCteCall, /ss\.has_crawled\s*=\s*TRUE/i, 'Outgoing candidate_graph_nodes branch must enforce strict post-crawl gate');
     assert.equal(/min_csp_created_at|cgn\.extracted_at\s*>=\s*ss\./i.test(relCteCall), false, 'Outgoing candidate_graph_nodes must NOT retain leaky extracted_at >= created_at fallback');

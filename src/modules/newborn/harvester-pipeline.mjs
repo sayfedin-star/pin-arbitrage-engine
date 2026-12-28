@@ -160,6 +160,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
         workspaceId: wid,
         cookies: loadedPool.cookies,
         shardIndex: numericShardIndex,
+        authLane: routerOptions?.authLane || 'newborn_hunt',
         ...(resolvedFleetPacing ? { fleetPacing: resolvedFleetPacing } : {}),
         ...(routerOptions?.guardTtlMs !== undefined ? { guardTtlMs: routerOptions.guardTtlMs } : {}),
         ...(typeof routerOptions?.sleepImpl === 'function' ? { sleepImpl: routerOptions.sleepImpl } : {}),
@@ -297,6 +298,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
         UPDATE newborn_runs
         SET
           status = CASE WHEN status = 'queued' AND cancel_requested_at IS NULL THEN 'running' ELSE status END,
+          started_at = CASE WHEN status = 'queued' AND cancel_requested_at IS NULL THEN NOW() ELSE started_at END,
           progress_stage = ${stage}, progress_detail = ${detail}, progress_pct = ${clampedPct}, cookie_mode = ${router.effectiveMode},
           candidates_discovered = COALESCE(${counters?.candidates_discovered ?? funnel.scrolled_pins}::int, candidates_discovered),
           candidates_qualified = COALESCE(${counters?.candidates_qualified ?? null}::int, candidates_qualified),

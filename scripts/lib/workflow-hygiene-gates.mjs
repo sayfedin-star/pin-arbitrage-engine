@@ -21,10 +21,11 @@ const STAGE_FINALIZE_GATE_SPECS = Object.freeze({
   'domain-intelligence.yml': ['plan-domains', 'enrich-domains', 'notify-cache']
 });
 const OVERNIGHT_TOGGLE_OUTPUTS = Object.freeze([
-  'run_stage2_creator_sync', 'run_stage3_taxonomy', 'run_stage4_creator_metrics', 'run_stage5_domain_intel'
+  'run_stage2_creator_sync', 'stage2_has_due', 'run_stage3_taxonomy', 'run_stage4_creator_metrics', 'run_stage5_domain_intel'
 ]);
 const OVERNIGHT_STAGE_TOGGLE_GATES = Object.freeze([
   ['creator-sync', 'run_stage2_creator_sync'],
+  ['creator-sync', 'stage2_has_due'],
   ['taxonomy-harvester', 'run_stage3_taxonomy'],
   ['taxonomy-harvester-pass2', 'run_stage3_taxonomy'],
   ['creator-profile-metrics', 'run_stage4_creator_metrics'],
@@ -32,10 +33,12 @@ const OVERNIGHT_STAGE_TOGGLE_GATES = Object.freeze([
 ]);
 const OVERNIGHT_DIGEST_ENABLED_ENVS = Object.freeze([
   ['STAGE2_ENABLED', 'run_stage2_creator_sync'],
+  ['STAGE2_HAS_DUE', 'stage2_has_due'],
   ['STAGE3_ENABLED', 'run_stage3_taxonomy'],
   ['STAGE4_ENABLED', 'run_stage4_creator_metrics'],
   ['STAGE5_ENABLED', 'run_stage5_domain_intel']
 ]);
+const FORBIDDEN_STAGE0_DUE_SKIP_RE = /\bstage[345]_has_due\b/;
 const FANOUT_SPLIT_SPECS = Object.freeze({
   'keyword-intelligence-velocity.yml': {
     upstreamJobs: ['phase1a-serp', 'phase1b-velocity'], requireNoResume: true,
@@ -201,6 +204,9 @@ function checkOvernightStageTogglesAndFallback(jobs, errors) {
         errors.push(`overnight-orchestrator.yml [job:preflight-guard]: must expose ${outKey} output.`);
       }
     }
+    if (FORBIDDEN_STAGE0_DUE_SKIP_RE.test(headerLines.join('\n'))) {
+      errors.push('overnight-orchestrator.yml [job:preflight-guard]: must NOT skip Stages 3/4/5 at Stage 0 (only stage2_has_due is permitted).');
+    }
   }
   for (const [jobId, outKey] of OVERNIGHT_STAGE_TOGGLE_GATES) {
     const jLines = jobs.get(jobId);
@@ -210,6 +216,9 @@ function checkOvernightStageTogglesAndFallback(jobs, errors) {
     const andClauses = splitTopLevelOp(ifVal, '&');
     if (!andClauses.some((c) => isEqStr(c, `needs.preflight-guard.outputs.${outKey}`, 'true'))) {
       errors.push(`overnight-orchestrator.yml [job:${jobId}]: if: must gate on needs.preflight-guard.outputs.${outKey} == 'true'.`);
+    }
+    if (jobId !== 'creator-sync' && FORBIDDEN_STAGE0_DUE_SKIP_RE.test(ifVal)) {
+      errors.push(`overnight-orchestrator.yml [job:${jobId}]: must NOT skip Stages 3/4/5 via Stage 0 due probes.`);
     }
   }
   const maintLines = jobs.get('maintenance-retention');
@@ -274,9 +283,30 @@ function checkOvernightStageTogglesAndFallback(jobs, errors) {
   }
 }
 
-export function checkStageFailClosedGatesAndFanoutSplit(fileName, jobs, errors) {
+function checkDailyPulsePhase1AResumeOutputs(jobs, wfHeaderLines, errors) {
+  const consLines = jobs.get('consolidate');
+  if (consLines) {
+    const { headerLines } = splitJobSteps(consLines);
+    for (const outKey of ['needs_phase1a_resume', 'remaining_phase1a_due']) {
+      if (!hasYamlKeyInSection(headerLines, 4, 'outputs', outKey, new RegExp(`steps\\.consolidate\\.outputs\\.${outKey}`))) {
+        errors.push(`keyword-intelligence-velocity.yml [job:consolidate]: must expose ${outKey} output for overnight phase1a-pass2/pass3.`);
+      }
+    }
+  }
+  if (Array.isArray(wfHeaderLines) && wfHeaderLines.length > 0) {
+    const headerTxt = wfHeaderLines.join('\n');
+    for (const outKey of ['needs_phase1a_resume', 'remaining_phase1a_due']) {
+      if (!new RegExp(`\\b${outKey}:[\\s\\S]*?\\bvalue:\\s*\\$\\{\\{\\s*jobs\\.consolidate\\.outputs\\.${outKey}\\s*\\}\\}`).test(headerTxt)) {
+        errors.push(`keyword-intelligence-velocity.yml: workflow_call must expose ${outKey} output from jobs.consolidate.outputs.${outKey}.`);
+      }
+    }
+  }
+}
+
+export function checkStageFailClosedGatesAndFanoutSplit(fileName, jobs, errors, wfHeaderLines = null) {
   if (STAGE_FINALIZE_GATE_SPECS[fileName]) checkFinalizeGateJob(fileName, STAGE_FINALIZE_GATE_SPECS[fileName], jobs, errors);
   if (FANOUT_SPLIT_SPECS[fileName]) checkStageFanoutSplit(fileName, FANOUT_SPLIT_SPECS[fileName], jobs, errors);
+  if (fileName === 'keyword-intelligence-velocity.yml') checkDailyPulsePhase1AResumeOutputs(jobs, wfHeaderLines, errors);
   if (fileName === 'domain-intelligence.yml') checkStage5RollupFirstContract(jobs, errors);
   if (fileName === 'overnight-orchestrator.yml') checkOvernightStageTogglesAndFallback(jobs, errors);
 }

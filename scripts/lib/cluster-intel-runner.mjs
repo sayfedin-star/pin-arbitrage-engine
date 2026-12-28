@@ -141,7 +141,8 @@ export async function runClusterIntelligenceMain({
   const { shardIdx, shardTot } = parseShardConfig();
   let rawIdsAll = parseTargetPinIdsInput();
   let manifestWorkspaceByPin = null;
-  if (rawIdsAll.length === 0 && manifestKeyInput && jobMode !== 'plan-crawl') {
+  let loadedFromManifest = false;
+  if (manifestKeyInput && jobMode !== 'plan-crawl') {
     const snap = await loadRelatedSeedManifest(sql, manifestKeyInput).catch((err) => {
       if (isFatalPgSqlError(err)) throw err;
       return null;
@@ -149,6 +150,7 @@ export async function runClusterIntelligenceMain({
     if (Array.isArray(snap?.pinIds) && snap.pinIds.length > 0) {
       rawIdsAll = snap.pinIds;
       manifestWorkspaceByPin = snap.workspaceByPin || null;
+      loadedFromManifest = true;
     }
   }
   const laneBudget = resolveFleetLaneBudget({ workflow: 'related_pins', crawlMode, triggerSource: process.env.TRIGGER_SOURCE || '', env: process.env });
@@ -165,7 +167,7 @@ export async function runClusterIntelligenceMain({
   const resolveQueue = (overrides = {}) => resolveSeedsQueue({
     sql, sqlWithRetry, crawlMode, workspaceFilterId, folderFilterId, rawIdsAll,
     shardIdx: null, shardTot: null, buildTargetPinSeeds, applySeedSharding: false, runStartedAt, includeRecentlyCrawled: true,
-    manifestWorkspaceByPin,
+    manifestWorkspaceByPin, dispatchLeaseToken: loadedFromManifest ? null : callerLeaseToken,
     ...overrides
   });
 
@@ -240,9 +242,13 @@ export async function runClusterIntelligenceMain({
             COALESCE(
               ${workspaceFilterId}::int,
               (SELECT cpgs.workspace_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cgn.seed_pin_id ORDER BY cpgs.created_at ASC LIMIT 1),
-              (SELECT csp.workspace_id FROM competitor_seed_pins csp WHERE csp.pin_id = cgn.seed_pin_id ORDER BY csp.created_at ASC LIMIT 1),
               (SELECT ww.workspace_id FROM workspace_watchlist ww WHERE ww.entity_type = 'pin' AND ww.entity_key = cgn.seed_pin_id ORDER BY ww.created_at ASC LIMIT 1),
-              (SELECT ctp.workspace_id FROM campaign_tracked_pins ctp WHERE ctp.pin_id = cgn.seed_pin_id AND ctp.is_active = TRUE ORDER BY ctp.added_at ASC LIMIT 1)
+              (SELECT ctp.workspace_id FROM campaign_tracked_pins ctp WHERE ctp.pin_id = cgn.seed_pin_id AND ctp.is_active = TRUE ORDER BY ctp.added_at ASC LIMIT 1),
+              (SELECT ksp.workspace_id FROM keyword_serp_positions ksp WHERE ksp.pin_id = cgn.seed_pin_id AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id) AND (EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ksp.workspace_id AND wk.keyword_id = ksp.keyword_id) OR EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ksp.workspace_id)) ORDER BY ksp.first_seen_at ASC LIMIT 1),
+              (SELECT wnp.workspace_id FROM workspace_newborn_pins wnp WHERE wnp.pin_id = cgn.seed_pin_id AND wnp.stage <> 'discarded' ORDER BY wnp.first_seen_at ASC LIMIT 1),
+              (SELECT wctp.workspace_id FROM workspace_creator_tracked_pins wctp WHERE wctp.pin_id = cgn.seed_pin_id AND wctp.is_active = TRUE ORDER BY wctp.enrolled_at ASC LIMIT 1),
+              (SELECT fci.workspace_id FROM competitor_board_pins cbp_f JOIN folder_competitor_items fci ON fci.competitor_id = cbp_f.competitor_id AND fci.tracking_mode = 'full_sweep' AND fci.is_active = TRUE WHERE cbp_f.pin_id = cgn.seed_pin_id ORDER BY fci.added_at ASC LIMIT 1),
+              (SELECT ww_c.workspace_id FROM competitor_board_pins cbp_w JOIN competitor_profiles cp_w ON cp_w.id = cbp_w.competitor_id JOIN workspace_watchlist ww_c ON ww_c.entity_type = 'creator' AND ww_c.sweep_mode = 'full_sweep' AND ww_c.is_paused = FALSE AND ww_c.entity_key = cp_w.username WHERE cbp_w.pin_id = cgn.seed_pin_id ORDER BY ww_c.created_at ASC LIMIT 1)
             )::int AS workspace_id
           FROM candidate_graph_nodes cgn
           INNER JOIN cluster_seeds cs ON cs.pin_id = cgn.seed_pin_id

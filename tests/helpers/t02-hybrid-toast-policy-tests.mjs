@@ -220,12 +220,12 @@ export function runDomainVisibilityPolicyTests() {
 
 export async function runTwoZoneCookieRouterTests() {
   assert.equal(ENDPOINT_BOUNDARY_RULES.pin_resource.zone, COOKIE_ZONES.ZERO_COOKIE);
-  assert.equal(ENDPOINT_BOUNDARY_RULES.related_modules.zone, COOKIE_ZONES.ZERO_COOKIE);
+  assert.equal(ENDPOINT_BOUNDARY_RULES.related_pin_feed.zone, COOKIE_ZONES.ZERO_COOKIE);
   assert.equal(ENDPOINT_BOUNDARY_RULES.best_pins_ideas.zone, COOKIE_ZONES.ZERO_COOKIE);
-  assert.equal(ENDPOINT_BOUNDARY_RULES.related_pin_feed.zone, COOKIE_ZONES.AUTH_SESSION);
+  assert.equal(ENDPOINT_BOUNDARY_RULES.related_modules.zone, COOKIE_ZONES.AUTH_SESSION);
   assert.equal(resolveUrlCookieZone('https://www.pinterest.com/resource/PinResource/get/').zone, COOKIE_ZONES.ZERO_COOKIE);
-  assert.equal(resolveUrlCookieZone('https://www.pinterest.com/resource/RelatedModulesResource/get/').zone, COOKIE_ZONES.ZERO_COOKIE);
-  assert.equal(resolveUrlCookieZone('https://www.pinterest.com/resource/RelatedPinFeedResource/get/').zone, COOKIE_ZONES.AUTH_SESSION);
+  assert.equal(resolveUrlCookieZone('https://www.pinterest.com/resource/RelatedPinFeedResource/get/').zone, COOKIE_ZONES.ZERO_COOKIE);
+  assert.equal(resolveUrlCookieZone('https://www.pinterest.com/resource/RelatedModulesResource/get/').zone, COOKIE_ZONES.AUTH_SESSION);
 
   const formatted = normalizePinterestCookie('_pinterest_sess=tokenXYZ; csrftoken=csrf123', { authFlag: 1 });
   assert.match(String(formatted), /_pinterest_sess="?tokenXYZ"?/);
@@ -246,17 +246,17 @@ export async function runTwoZoneCookieRouterTests() {
   await router.requestJson('https://www.pinterest.com/resource/PinResource/get/?data=%7B%7D', {
     endpointKey: 'pin_resource'
   });
-  await router.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D', {
-    endpointKey: 'related_modules'
-  });
   await router.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/?data=%7B%7D', {
     endpointKey: 'related_pin_feed'
   });
+  await router.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D', {
+    endpointKey: 'related_modules'
+  });
 
   const zeroReq = mockFetch.requests.find((r) => r.url.includes('PinResource'));
-  const zeroRelModReq = mockFetch.requests.find((r) => r.url.includes('RelatedModulesResource'));
-  const authReq = mockFetch.requests.find((r) => r.url.includes('RelatedPinFeedResource'));
+  const zeroRelFeedReq = mockFetch.requests.find((r) => r.url.includes('RelatedPinFeedResource'));
+  const authReq = mockFetch.requests.find((r) => r.url.includes('RelatedModulesResource'));
   assert.ok(zeroReq && !zeroReq.headers.cookie && !zeroReq.headers['x-csrftoken'], 'Zone B PinResource must send ZERO cookies/CSRF');
-  assert.ok(zeroRelModReq && !zeroRelModReq.headers.cookie && !zeroRelModReq.headers['x-csrftoken'], 'Zone B RelatedModulesResource must send ZERO cookies/CSRF');
-  assert.ok(authReq && authReq.headers.cookie?.includes('_pinterest_sess='), 'Zone A RelatedPinFeedResource must carry auth session cookie');
+  assert.ok(zeroRelFeedReq && !zeroRelFeedReq.headers.cookie && !zeroRelFeedReq.headers['x-csrftoken'], 'Zone B RelatedPinFeedResource must send ZERO cookies/CSRF');
+  assert.ok(authReq && authReq.headers.cookie?.includes('_pinterest_sess='), 'Zone A RelatedModulesResource must carry auth session cookie');
 }

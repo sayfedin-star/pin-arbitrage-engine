@@ -286,11 +286,12 @@ describe('54.4 — Pillar 4 & Pillar 5: Minimalist Metadata, Keyword 6-Surface S
     assert.ok(kwHtml.includes('formatPinCreationMethod(') && campHtml.includes('formatPinCreationMethod('));
     assert.ok(kwHtml.includes('aria-label="Taxonomy surface scope"'));
 
-    // Unified fail-closed workspace graph-seed ownership SQL includes all 5 workspace-owned surfaces gated by cluster_seeds.last_crawled_at
+    // Unified fail-closed workspace graph-seed ownership SQL includes all 7 workspace-owned surfaces gated by cluster_seeds.last_crawled_at (0 retired competitor_seed_pins)
     const ownFrag = workspaceOwnsCrawledGraphSeedSql(null, 2, 'cgn.seed_pin_id').toString();
-    for (const clause of ['campaign_pin_graph_seeds', 'competitor_seed_pins', 'workspace_watchlist', 'cluster_seeds', 'keyword_serp_positions', 'workspace_newborn_pins', 'campaign_tracked_pins']) {
+    for (const clause of ['campaign_pin_graph_seeds', 'workspace_creator_tracked_pins', 'competitor_board_pins', 'folder_competitor_items', 'workspace_watchlist', 'cluster_seeds', 'keyword_serp_positions', 'workspace_newborn_pins', 'campaign_tracked_pins']) {
       assert.ok(ownFrag.includes(clause), `workspaceOwnsCrawledGraphSeedSql must include ${clause}`);
     }
+    assert.equal(ownFrag.includes('competitor_seed_pins'), false, 'Retired competitor_seed_pins must be purged from workspaceOwnsCrawledGraphSeedSql');
 
     // Live HTTP test for GET /api/keywords/:keywordId/taxonomy?surface=related + cross-workspace 404 isolation
     const kwSql = createMockSql((q, vals) => {

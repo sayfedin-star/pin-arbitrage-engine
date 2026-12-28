@@ -84,7 +84,7 @@ function pushSlicedUnits(units, total, baseUnit, idxKey, totKey, { alwaysSlice =
 
 /**
  * Pure SSOT helper that folds live workspace settings (`guest_only_discovery = true` safety
- * ceiling and `pin_graph_rules.engine_mode`) into `settingsOverrides` when not explicitly overridden.
+ * ceiling) into `settingsOverrides` when not explicitly overridden.
  * Never freezes implicit `guest_only_discovery = false` into `config_snapshot` so toggling Workspace
  * Pure Guest ON protects queued `waiting_for_serp` runs from leaking Auth cookies.
  */
@@ -95,17 +95,13 @@ export function foldWorkspaceTargetsIntoFleetOverrides(settingsOverrides = null,
   }
 
   const wsGuestEnabled = workspaceSettings.guest_only_discovery === true;
-  const wsEngineMode = workspaceSettings.pin_graph_rules?.engine_mode;
-  if (!wsGuestEnabled && !wsEngineMode) {
+  if (!wsGuestEnabled) {
     return Object.keys(base).length > 0 ? base : null;
   }
 
   base.discovery = isPlainObject(base.discovery) ? base.discovery : {};
-  if (wsGuestEnabled && base.discovery.guest_only_discovery === undefined) {
+  if (base.discovery.guest_only_discovery === undefined) {
     base.discovery.guest_only_discovery = true;
-  }
-  if (wsEngineMode && base.discovery.related_engine_mode === undefined && base.discovery.engine_mode === undefined) {
-    base.discovery.related_engine_mode = String(wsEngineMode).trim().toLowerCase();
   }
 
   return base;

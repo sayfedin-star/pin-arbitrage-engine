@@ -48,7 +48,7 @@ import {
   getDefaultDispatcher
 } from '../../src/core/pinterest/client.mjs';
 import {
-  buildZoneARelatedModulesHeaders
+  getStandardPinterestHeaders
 } from '../../src/core/pinterest/client-transport.mjs';
 import { NewbornCookieRouter } from '../../src/modules/newborn/cookie-router.mjs';
 import {
@@ -228,18 +228,18 @@ export async function runUndici8LiveCompatTests() {
         assert.equal(routerRes.status, 200);
         assert.equal(routerRes.data?.path, '/router-json');
 
-        // 3. pinterestRequestJson + buildZoneARelatedModulesHeaders over live undici@8 dispatcher
-        const { headers: zoneAHdrs } = buildZoneARelatedModulesHeaders({ rawCookie: '' });
-        const relatedRes = await pinterestRequestJson(`${baseUrl}/related-zone-a`, {
-          endpointKey: 'related_modules',
+        // 3. pinterestRequestJson + getStandardPinterestHeaders over live undici@8 dispatcher
+        const zeroCookieHdrs = getStandardPinterestHeaders({ cookie: '' });
+        const relatedRes = await pinterestRequestJson(`${baseUrl}/related-zero-cookie`, {
+          endpointKey: 'related_pin_feed',
           zone: 'ZERO_COOKIE',
           cookie: '',
-          headers: zoneAHdrs,
+          headers: zeroCookieHdrs,
           circuitBreaker: globalPinterestCircuitBreaker
         });
         assert.equal(relatedRes.ok, true);
         assert.equal(relatedRes.status, 200);
-        assert.equal(relatedRes.data?.path, '/related-zone-a');
+        assert.equal(relatedRes.data?.path, '/related-zero-cookie');
 
         // 4. cluster-intelligence fetchWithRetry over live undici@8 dispatcher (both default & explicit)
         const retryResDefault = await fetchWithRetry(`${baseUrl}/cluster-retry-default`, {}, 1, {

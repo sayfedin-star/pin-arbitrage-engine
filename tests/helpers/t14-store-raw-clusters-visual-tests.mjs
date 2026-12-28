@@ -201,21 +201,13 @@ export async function runPhase4A10VisualTrendsStoreRawTests() {
   });
 
   const app = await createPooledTestApp({ sql });
+  const relatedEgressUrls = [];
   try {
     await withMockedGlobalFetch(async (url) => {
       const u = String(url);
       if (u.includes('RelatedModulesResource') || u.includes('VisualLiveSearchResource')) {
-        return new Response(JSON.stringify({
-          resource_response: {
-            data: [{
-              type: 'pin',
-              id: '980000000099',
-              title: DBL,
-              images: { '736x': { url: 'https://i.pinimg.com/736x/match.jpg' } },
-              link: 'https://shop.example.com/match'
-            }]
-          }
-        }), { status: 200, headers: { 'content-type': 'application/json' } });
+        relatedEgressUrls.push(u);
+        return new Response(JSON.stringify({ resource_response: { data: [] } }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
       if (u.includes('trends.pinterest.com/term_images')) {
         return new Response(JSON.stringify({
@@ -243,13 +235,16 @@ export async function runPhase4A10VisualTrendsStoreRawTests() {
       }
       return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
     }, async () => {
-      // 1. Retired Visual Search returns 404; Live Related Preview decodes exact 1x
+      // 1. Retired Visual Search returns 404; ?preview=true stays 100% DB-only (Zero-VPS-Egress, no live_preview)
       const vRetired = await app.inject({ method: 'GET', url: '/api/keywords/visual-search?pin_id=980000000001&engine_mode=personalized', headers: WS_HEADERS(1) });
       assert.equal(vRetired.statusCode, 404, vRetired.body);
 
-      const livePrev = await app.inject({ method: 'GET', url: '/api/pins/980000000001/related-pins?preview=true&engine_mode=personalized', headers: WS_HEADERS(1) });
-      assert.equal(livePrev.statusCode, 200, livePrev.body);
-      assert.equal(livePrev.json().live_preview.matches[0].title, ONCE);
+      const dbOnlyRel = await app.inject({ method: 'GET', url: '/api/pins/980000000001/related-pins?preview=true&engine_mode=personalized', headers: WS_HEADERS(1) });
+      assert.equal(dbOnlyRel.statusCode, 200, dbOnlyRel.body);
+      const dbOnlyJson = dbOnlyRel.json();
+      assert.equal(dbOnlyJson.live_preview, undefined);
+      assert.equal(dbOnlyJson.engine_mode, 'personalized');
+      assert.equal(relatedEgressUrls.length, 0, 'GET /api/pins/:pin_id/related-pins?preview=true must perform 0 VPS egress fetches');
 
       // 2. Trends POST /refresh -> GET (Store-Raw in trends_cache + Zero-Cookie term_images 736x collage filtering)
       const tPost = await app.inject({

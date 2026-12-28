@@ -4,8 +4,8 @@
  * Layer-4 Guest-Fallback Router View & Surface Diagnostics Helpers (`<= 190 NL`, 0 SCCs).
  * Prevents Zone-A fallback from blindly forcing `zone: 'ZERO_COOKIE'` onto auth-only endpoints
  * (`home_feed` / `UserHomefeedResource`, `zero_query_popular` / `SearchTabResource`,
- * `board_more_ideas`, `related_pin_feed`), while allowing `ZERO_COOKIE` (`STRICT_ZERO`) surfaces
- * (`related_modules` / `RelatedModulesResource`, `best_pins_ideas` / `BestPinsFeedAltResource`,
+ * `board_more_ideas`, `related_modules`), while allowing `ZERO_COOKIE` (`STRICT_ZERO`) surfaces
+ * (`related_pin_feed` / `RelatedPinFeedResource`, `best_pins_ideas` / `BestPinsFeedAltResource`,
  * `trends_api`, `board_feed`) and dual-zone `K=1` pivot fallback to execute cleanly without auth contamination.
  */
 
@@ -24,11 +24,17 @@ function isAuthOnlyEndpointForGuestFallback(url, reqOpts = {}) {
   if (reqOpts?.allowGuestRetry === true) return false;
   const endpointKey = String(reqOpts?.endpointKey || '').trim();
   if (
-    endpointKey === 'related_modules' ||
+    endpointKey === 'related_pin_feed' ||
     endpointKey === 'best_pins_ideas' ||
-    /RelatedModulesResource\/+get|BestPinsFeedAltResource\/+get/i.test(u)
+    /RelatedPinFeedResource\/+get|BestPinsFeedAltResource\/+get/i.test(u)
   ) {
     return false;
+  }
+  if (
+    endpointKey === 'related_modules' ||
+    /RelatedModulesResource\/+get/i.test(u)
+  ) {
+    return true;
   }
   if (STRICT_ZERO_COOKIE_URL_PATTERNS.some((re) => re.test(u))) return false;
   const rule = resolveUrlCookieZone(u, endpointKey);
@@ -66,7 +72,7 @@ export function syncRouterAuthDegradation(router, reason = 'cookie_unhealthy') {
 /**
  * Builds an immutable guest-fallback view of `router`:
  * - Auth-only endpoints short-circuit at 0 wire calls with `skippedAuthOnly: true` & `authRequiredFallback: true`.
- * - `ZERO_COOKIE` (`related_modules`, `best_pins_ideas`, `trends_api`, `board_feed`) and dual-zone
+ * - `ZERO_COOKIE` (`related_pin_feed`, `best_pins_ideas`, `trends_api`, `board_feed`) and dual-zone
  *   (`search_pins`) endpoints execute cleanly in `ZERO_COOKIE` with zero cookie/auth contamination.
  */
 export function createGuestFallbackRouterView(router, { reason = null, status = null } = {}) {
@@ -140,6 +146,7 @@ export function mergeGuestE1Stats(surfaceDiagnostics, stats) {
  * directly via `"Ideas like this"` (`rs: 'ipsf'`) without redundant `InterestResource/get` calls.
  */
 export async function runStage0PivotsIdeasPath({
+  router,
   chunkPivots,
   surfacesCfg,
   effectiveSignal,
@@ -147,7 +154,6 @@ export async function runStage0PivotsIdeasPath({
   guestE1Queue,
   e1RootBySeedQuery,
   ingestCandidate,
-  runZoneABurst,
   isHalted,
   workItemTracker = null,
   isBudgetAbortError = null
@@ -166,18 +172,13 @@ export async function runStage0PivotsIdeasPath({
         const targetPins = Number(piv?.target_pins) > 0 ? Number(piv.target_pins) : Math.max(25, Math.min(250, defaultTarget));
         const localPins = new Map();
         const localE1 = [];
-        const subRes = await runZoneABurst((activeRouter) => {
-          const pivotRouter = activeRouter?.canUseAuthSession === false && activeRouter?.isGuestFallbackView !== true
-            ? createGuestFallbackRouterView(activeRouter)
-            : activeRouter;
-          return harvestIdeasLikeThisQuery(pivotRouter, pivotQuery, {
-            sourceUrl: piv?.source_url || '/ideas/',
-            maxPages: Math.max(1, Math.min(40, Math.ceil(targetPins / 25) + 2)),
-            targetPins,
-            pinsMap: localPins,
-            guestE1Items: localE1,
-            signal: effectiveSignal
-          });
+        const subRes = await harvestIdeasLikeThisQuery(router, pivotQuery, {
+          sourceUrl: piv?.source_url || '/ideas/',
+          maxPages: Math.max(1, Math.min(40, Math.ceil(targetPins / 25) + 2)),
+          targetPins,
+          pinsMap: localPins,
+          guestE1Items: localE1,
+          signal: effectiveSignal
         });
         funnel.pages_scrolled += Number(subRes?.pages_fetched || 0);
         for (const e1 of localE1) {

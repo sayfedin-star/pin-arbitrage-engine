@@ -21,6 +21,10 @@ import {
   evaluateAndDispatchDailyPulseResume
 } from './keyword-fleet-manifest.mjs';
 import {
+  countDueVelocityPins,
+  evaluateAndDispatchPhase1AResume
+} from './keyword-fleet-resume.mjs';
+import {
   refreshRollingWindowGainsBatch,
   pruneConsumedAndExpiredIntakeMetadata
 } from './keyword-fleet-gains.mjs';
@@ -150,7 +154,7 @@ async function catchPage1NewbornPinsSql(sql, {
       first_surface, discovered_surfaces, seed_query,
       discovery_board_name, discovery_board_url,
       golden_score, is_golden_pin, outlier_ratio,
-      first_seen_at, last_seen_at, updated_at, metadata
+      last_polled_at, first_seen_at, last_seen_at, updated_at, metadata
     )
     SELECT
       d.workspace_id,
@@ -167,6 +171,7 @@ async function catchPage1NewbornPinsSql(sql, {
       d.golden_score,
       (d.golden_score >= 10.0 OR d.repins >= GREATEST(20, d.min_repins)),
       d.outlier_ratio,
+      NOW(),
       NOW(),
       NOW(),
       NOW(),
@@ -191,6 +196,7 @@ async function catchPage1NewbornPinsSql(sql, {
         WHEN workspace_newborn_pins.discovered_surfaces ? 'serp_dual_capture' THEN workspace_newborn_pins.discovered_surfaces
         ELSE workspace_newborn_pins.discovered_surfaces || '["serp_dual_capture"]'::jsonb
       END,
+      last_polled_at = NOW(),
       last_seen_at = NOW(),
       updated_at = NOW()
     WHERE workspace_newborn_pins.stage <> 'discarded'
@@ -231,37 +237,50 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   const effectiveWid = outcome.workspaceId ?? workspaceId;
   const effectiveFid = outcome.folderId ?? folderIdInput;
 
+  const manifestKey = String(env.MANIFEST_KEY || '').trim();
+  const manifest = manifestKey
+    ? await loadDailyPulseManifestSnapshot(sql, manifestKey).catch((err) => { if (isFatalPgSqlError(err)) throw err; return null; })
+    : null;
+  const velocityKeywordIds = (manifest?.velocityKeywordIds?.length ? manifest.velocityKeywordIds : outcome.keywordIds) || [];
+  const stage1bResult = String(env?.STAGE1B_RESULT || '').trim().toLowerCase();
+  let preMutationRemainingDue = undefined;
+  if (stage1bResult !== 'skipped' && stage1bResult !== 'cancelled' && typeof sql === 'function') {
+    try {
+      preMutationRemainingDue = await countDueVelocityPins(sql, {
+        todayUtcIso: manifest?.targetUtcDate || new Date().toISOString().slice(0, 10),
+        workspaceId: effectiveWid, folderId: effectiveFid,
+        targetKeyword: isWildcard ? '' : targetKeyword, intakeBatchId, velocityKeywordIds
+      });
+    } catch (snapErr) {
+      if (isFatalPgSqlError(snapErr)) throw snapErr;
+      console.warn('[!] Pre-mutation remaining_due snapshot warning:', redactCredentialSecrets(snapErr?.message || String(snapErr)));
+      preMutationRemainingDue = null;
+    }
+  }
+
   let newbornPage1Staged = 0;
   try {
     const useKwFilter = mode === 'pin_partition' || Boolean(intakeBatchId) || !isWildcard;
     const nbRes = await catchPage1NewbornPinsSql(sql, {
-      workspaceId: effectiveWid,
-      folderId: effectiveFid,
+      workspaceId: effectiveWid, folderId: effectiveFid,
       ...(useKwFilter && Array.isArray(outcome.keywordIds) ? { keywordIds: outcome.keywordIds } : {})
     });
     newbornPage1Staged = Number(nbRes?.staged_count || 0);
-    if (newbornPage1Staged > 0) {
-      console.log(`  ✓ Staged ${newbornPage1Staged} Page-1 Newborn candidate(s) via set-based consolidate catch.`);
-    }
+    if (newbornPage1Staged > 0) console.log(`  ✓ Staged ${newbornPage1Staged} Page-1 Newborn candidate(s) via set-based consolidate catch.`);
   } catch (nbErr) {
     if (isFatalPgSqlError(nbErr)) throw nbErr;
     console.warn('[!] Page-1 Newborn consolidate catch non-fatal warning:', redactCredentialSecrets(nbErr?.message || String(nbErr)));
   }
 
-  // Run campaign creator auto-linking AFTER Page-1 Newborn catch so newly staged newborn pins
-  // participate in the unified 5-surface x 4-col creator auto-linker in the same pass.
+  // Run campaign creator auto-linking AFTER Page-1 Newborn catch so newly staged newborn pins participate in the same pass.
   let linkedSerpCreators = 0;
   try {
-    const linkScope = {
-      workspaceId: effectiveWid,
-      folderId: effectiveFid,
+    const linkRes = await linkEligibleSerpCreatorsToFoldersSql(sql, {
+      workspaceId: effectiveWid, folderId: effectiveFid,
       ...(Array.isArray(outcome.keywordIds) ? { keywordIds: outcome.keywordIds } : {})
-    };
-    const linkRes = await linkEligibleSerpCreatorsToFoldersSql(sql, linkScope);
+    });
     linkedSerpCreators = Number(linkRes?.linked || 0);
-    if (linkedSerpCreators > 0) {
-      console.log(`  ✓ Linked ${linkedSerpCreators} eligible campaign creator(s) across ${linkRes.folder_ids.length} campaign folder(s).`);
-    }
+    if (linkedSerpCreators > 0) console.log(`  ✓ Linked ${linkedSerpCreators} eligible campaign creator(s) across ${linkRes.folder_ids.length} campaign folder(s).`);
   } catch (linkErr) {
     if (isFatalPgSqlError(linkErr)) throw linkErr;
     console.warn('[!] Campaign creator folder auto-link non-fatal warning:', redactCredentialSecrets(linkErr?.message || String(linkErr)));
@@ -274,77 +293,79 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   let folderSummaryRefreshed = 0;
   try {
     if (effectiveFid && effectiveWid !== null) {
-      const res = await refreshFolderSummaryStats(sql, effectiveWid, [effectiveFid], { chunkSize: 10 });
-      folderSummaryRefreshed += Number(res?.refreshed || 0);
+      folderSummaryRefreshed += Number((await refreshFolderSummaryStats(sql, effectiveWid, [effectiveFid], { chunkSize: 10 }))?.refreshed || 0);
     } else if (effectiveWid !== null) {
-      const res = await refreshFolderSummaryStats(sql, effectiveWid, null, { chunkSize: 10 });
-      folderSummaryRefreshed += Number(res?.refreshed || 0);
+      folderSummaryRefreshed += Number((await refreshFolderSummaryStats(sql, effectiveWid, null, { chunkSize: 10 }))?.refreshed || 0);
     } else {
-      const wsRows = await sql`
-        SELECT DISTINCT workspace_id::int AS workspace_id
-        FROM keyword_folders
-        ORDER BY workspace_id ASC;
-      `;
+      const wsRows = await sql`SELECT DISTINCT workspace_id::int AS workspace_id FROM keyword_folders ORDER BY workspace_id ASC;`;
       for (const row of wsRows || []) {
         const wid = Number(row?.workspace_id || 0);
-        if (!Number.isInteger(wid) || wid <= 0) continue;
-        const res = await refreshFolderSummaryStats(sql, wid, null, { chunkSize: 10 });
-        folderSummaryRefreshed += Number(res?.refreshed || 0);
+        if (Number.isInteger(wid) && wid > 0) {
+          folderSummaryRefreshed += Number((await refreshFolderSummaryStats(sql, wid, null, { chunkSize: 10 }))?.refreshed || 0);
+        }
       }
     }
-    if (folderSummaryRefreshed > 0) {
-      console.log(`  ✓ Pre-warmed Hub folder summary snapshots (${folderSummaryRefreshed} folder(s), chunk=10).`);
-    }
+    if (folderSummaryRefreshed > 0) console.log(`  ✓ Pre-warmed Hub folder summary snapshots (${folderSummaryRefreshed} folder(s), chunk=10).`);
   } catch (statsErr) {
     if (isFatalPgSqlError(statsErr)) throw statsErr;
     console.warn('[!] Hub folder summary warmup non-fatal warning:', redactCredentialSecrets(statsErr?.message || String(statsErr)));
   }
 
-  let resumeRes = { resume_dispatched: false, needs_resume: false, remaining_due: null, reason: 'skipped' };
+  let phase1aResumeRes = { needs_phase1a_resume: false, phase1a_resume_dispatched: false, remaining_phase1a_due: 0, reason: 'skipped' };
   try {
-    const manifestKey = String(env.MANIFEST_KEY || '').trim();
-    const manifest = manifestKey ? await loadDailyPulseManifestSnapshot(sql, manifestKey) : null;
-    const velocityKeywordIds = (manifest?.velocityKeywordIds?.length ? manifest.velocityKeywordIds : outcome.keywordIds) || [];
-    resumeRes = await evaluateAndDispatchDailyPulseResume(sql, {
-      env,
-      manifestKey,
-      softWallClockHit: Boolean(manifest?.softWallClockHit),
-      transientDeferredCount: Number(manifest?.transientDeferredCount || 0),
-      triggerSource: env.TRIGGER_SOURCE || '',
-      todayUtcIso: manifest?.targetUtcDate || undefined,
-      workspaceId: effectiveWid,
-      folderId: effectiveFid,
-      targetKeyword: isWildcard ? '' : targetKeyword,
-      intakeBatchId,
-      velocityKeywordIds
+    phase1aResumeRes = await evaluateAndDispatchPhase1AResume(sql, {
+      env, manifestKey, phase1aSoftWallClockHit: Boolean(manifest?.phase1aSoftWallClockHit),
+      triggerSource: env.TRIGGER_SOURCE || '', todayUtcIso: manifest?.targetUtcDate || undefined,
+      workspaceId: effectiveWid, folderId: effectiveFid, targetKeyword: isWildcard ? '' : targetKeyword, intakeBatchId
     });
-    const deferredTag = resumeRes.transient_deferred_count > 0 ? `, transient_deferred=${resumeRes.transient_deferred_count}` : '';
-    if (resumeRes.resume_dispatched) {
-      console.log(`  ↻ Dispatched Phase-1B-only self-resume (${resumeRes.resume_count}/${resumeRes.max_resumes}, remaining=${resumeRes.remaining_due}${deferredTag}).`);
-    } else if (resumeRes.needs_resume && resumeRes.reason === 'in_dag_resume_requested') {
-      console.log(`  ↻ Signaled in-DAG Phase-1B pass-2 resume (${resumeRes.resume_count}/${resumeRes.max_resumes}, remaining=${resumeRes.remaining_due}${deferredTag}).`);
-    } else if (resumeRes.capped) {
-      console.warn(`  [!] Daily Pulse self-resume cap reached (${resumeRes.resume_count}/${resumeRes.max_resumes}, remaining=${resumeRes.remaining_due}${deferredTag}).`);
-    } else if (resumeRes.reason === 'no_progress') {
-      console.warn(`  [!] Daily Pulse self-resume halted (no progress: remaining=${resumeRes.remaining_due}, prev=${resumeRes.prev_remaining_due}${deferredTag}).`);
-    }
-  } catch (resumeErr) {
-    if (isFatalPgSqlError(resumeErr)) throw resumeErr;
-    console.warn('[!] Daily Pulse self-resume evaluation warning:', redactCredentialSecrets(resumeErr?.message || String(resumeErr)));
+    if (phase1aResumeRes.phase1a_resume_dispatched) console.log(`  ↻ Dispatched Phase-1A SERP self-resume (${phase1aResumeRes.resume_count}/${phase1aResumeRes.max_resumes}, remaining_phase1a=${phase1aResumeRes.remaining_phase1a_due}).`);
+    else if (phase1aResumeRes.needs_phase1a_resume && phase1aResumeRes.reason === 'in_dag_phase1a_resume_requested') console.log(`  ↻ Signaled in-DAG Phase-1A resume (${phase1aResumeRes.resume_count}/${phase1aResumeRes.max_resumes}, remaining_phase1a=${phase1aResumeRes.remaining_phase1a_due}).`);
+    else if (phase1aResumeRes.capped) console.warn(`  [!] Daily Pulse Phase-1A self-resume cap reached (${phase1aResumeRes.resume_count}/${phase1aResumeRes.max_resumes}, remaining_phase1a=${phase1aResumeRes.remaining_phase1a_due}).`);
+    else if (phase1aResumeRes.reason === 'no_progress') console.warn(`  [!] Daily Pulse Phase-1A self-resume halted (no progress: remaining=${phase1aResumeRes.remaining_phase1a_due}, prev=${phase1aResumeRes.prev_remaining_phase1a_due}).`);
+  } catch (p1aErr) {
+    if (isFatalPgSqlError(p1aErr)) throw p1aErr;
+    console.warn('[!] Daily Pulse Phase-1A self-resume evaluation warning:', redactCredentialSecrets(p1aErr?.message || String(p1aErr)));
   }
-  await writeGitHubOutput('needs_resume', resumeRes.needs_resume ? 'true' : 'false', env.GITHUB_OUTPUT || null);
-  await writeGitHubOutput('resume_dispatched', resumeRes.resume_dispatched ? 'true' : 'false', env.GITHUB_OUTPUT || null);
-  const remainingDueOut = Number.isInteger(resumeRes.remaining_due) && resumeRes.remaining_due >= 0
-    ? String(resumeRes.remaining_due)
-    : '';
-  await writeGitHubOutput('remaining_due', remainingDueOut, env.GITHUB_OUTPUT || null);
+
+  let resumeRes = { resume_dispatched: false, needs_resume: false, remaining_due: null, reason: 'skipped' };
+  if (phase1aResumeRes.needs_phase1a_resume) {
+    resumeRes = {
+      resume_dispatched: false, needs_resume: false,
+      remaining_due: Number.isInteger(preMutationRemainingDue) ? preMutationRemainingDue : null,
+      reason: 'deferred_to_phase1a_resume'
+    };
+  } else {
+    try {
+      resumeRes = await evaluateAndDispatchDailyPulseResume(sql, {
+        env, manifestKey, softWallClockHit: Boolean(manifest?.softWallClockHit),
+        transientDeferredCount: Number(manifest?.transientDeferredCount || 0),
+        remainingDueOverride: preMutationRemainingDue,
+        triggerSource: env.TRIGGER_SOURCE || '', todayUtcIso: manifest?.targetUtcDate || undefined,
+        workspaceId: effectiveWid, folderId: effectiveFid, targetKeyword: isWildcard ? '' : targetKeyword, intakeBatchId, velocityKeywordIds
+      });
+      const deferredTag = resumeRes.transient_deferred_count > 0 ? `, transient_deferred=${resumeRes.transient_deferred_count}` : '';
+      if (resumeRes.resume_dispatched) console.log(`  ↻ Dispatched Phase-1B-only self-resume (${resumeRes.resume_count}/${resumeRes.max_resumes}, remaining=${resumeRes.remaining_due}${deferredTag}).`);
+      else if (resumeRes.needs_resume && resumeRes.reason === 'in_dag_resume_requested') console.log(`  ↻ Signaled in-DAG Phase-1B pass-2 resume (${resumeRes.resume_count}/${resumeRes.max_resumes}, remaining=${resumeRes.remaining_due}${deferredTag}).`);
+      else if (resumeRes.capped) console.warn(`  [!] Daily Pulse self-resume cap reached (${resumeRes.resume_count}/${resumeRes.max_resumes}, remaining=${resumeRes.remaining_due}${deferredTag}).`);
+      else if (resumeRes.reason === 'no_progress') console.warn(`  [!] Daily Pulse self-resume halted (no progress: remaining=${resumeRes.remaining_due}, prev=${resumeRes.prev_remaining_due}${deferredTag}).`);
+    } catch (resumeErr) {
+      if (isFatalPgSqlError(resumeErr)) throw resumeErr;
+      console.warn('[!] Daily Pulse self-resume evaluation warning:', redactCredentialSecrets(resumeErr?.message || String(resumeErr)));
+    }
+  }
+  const anyResumeDispatched = Boolean(resumeRes.resume_dispatched || phase1aResumeRes.phase1a_resume_dispatched);
+  const ghOut = env.GITHUB_OUTPUT || null;
+  await writeGitHubOutput('needs_resume', resumeRes.needs_resume ? 'true' : 'false', ghOut);
+  await writeGitHubOutput('resume_dispatched', anyResumeDispatched ? 'true' : 'false', ghOut);
+  await writeGitHubOutput('remaining_due', Number.isInteger(resumeRes.remaining_due) && resumeRes.remaining_due >= 0 ? String(resumeRes.remaining_due) : '', ghOut);
+  await writeGitHubOutput('needs_phase1a_resume', phase1aResumeRes.needs_phase1a_resume ? 'true' : 'false', ghOut);
+  const remP1a = Number.isInteger(phase1aResumeRes.remaining_phase1a_due) && phase1aResumeRes.remaining_phase1a_due >= 0 ? phase1aResumeRes.remaining_phase1a_due : 0;
+  await writeGitHubOutput('remaining_phase1a_due', String(remP1a), ghOut);
 
   if (intakeBatchId) {
     try {
       const pruned = await pruneConsumedAndExpiredIntakeMetadata(sql, { intakeBatchId, workspaceId, isGlobalSweep: false });
-      if (pruned.wk_pruned > 0 || pruned.tk_pruned > 0) {
-        console.log(`  ✓ Pruned intake metadata: workspace_keywords=${pruned.wk_pruned}, tracked_keywords=${pruned.tk_pruned}`);
-      }
+      if (pruned.wk_pruned > 0 || pruned.tk_pruned > 0) console.log(`  ✓ Pruned intake metadata: workspace_keywords=${pruned.wk_pruned}, tracked_keywords=${pruned.tk_pruned}`);
     } catch (pruneErr) {
       if (isFatalPgSqlError(pruneErr)) throw pruneErr;
       console.warn('[!] Intake metadata prune non-fatal warning:', redactCredentialSecrets(pruneErr?.message || String(pruneErr)));
@@ -353,13 +374,9 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
 
   appendStepSummary(outcome.mdReport, stepSummaryPath);
   return {
-    mode,
-    skipped: false,
-    linked_serp_creators: linkedSerpCreators,
-    newborn_page1_staged: newbornPage1Staged,
-    folder_summary_refreshed: folderSummaryRefreshed,
-    needs_resume: Boolean(resumeRes.needs_resume),
-    resume_dispatched: Boolean(resumeRes.resume_dispatched),
-    resume: resumeRes
+    mode, skipped: false, linked_serp_creators: linkedSerpCreators, newborn_page1_staged: newbornPage1Staged,
+    folder_summary_refreshed: folderSummaryRefreshed, needs_resume: Boolean(resumeRes.needs_resume),
+    resume_dispatched: anyResumeDispatched, needs_phase1a_resume: Boolean(phase1aResumeRes.needs_phase1a_resume),
+    remaining_phase1a_due: remP1a, phase1a_resume: phase1aResumeRes, resume: resumeRes
   };
 }

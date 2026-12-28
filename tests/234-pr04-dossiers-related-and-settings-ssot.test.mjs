@@ -355,7 +355,7 @@ describe('234.5 [P2 #5 / #6 / #8] Autocomplete Domains, Rollup Filter/Format & S
     assert.deepEqual([lb.domains[1].total_saves, lb.domains[1].avg_saves, lb.domains[1].total_repins], [0, 0, 0]);
   });
 
-  it('clamps default_serp_top_n to [5, 50], guards Number.isFinite directly, and maintains 17/17 scalar parity', () => {
+  it('clamps default_serp_top_n to [5, 50], guards Number.isFinite directly, and maintains 16/16 scalar parity', () => {
     assert.equal(projectWorkspaceSettingsScalars({ default_serp_top_n: 100 }, 2).default_serp_top_n, 50);
     assert.equal(projectWorkspaceSettingsScalars({ default_serp_top_n: 1 }, 2).default_serp_top_n, 5);
     assert.equal(projectWorkspaceSettingsScalars({ default_serp_top_n: 0 }, 2).default_serp_top_n, 5);
@@ -373,7 +373,7 @@ describe('234.5 [P2 #5 / #6 / #8] Autocomplete Domains, Rollup Filter/Format & S
 
     const expectedScalarKeys = Object.keys(DEFAULT_WORKSPACE_SETTINGS).filter((k) => k !== 'pin_graph_rules').sort();
     const projected = projectWorkspaceSettingsScalars({}, 2);
-    assert.equal(expectedScalarKeys.length, 17);
+    assert.equal(expectedScalarKeys.length, 16);
     assert.deepEqual(Object.keys(projected).sort(), expectedScalarKeys);
     for (const k of expectedScalarKeys) {
       if (k === 'workspace_id') assert.equal(projected[k], 2);

@@ -14,6 +14,7 @@ import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { shardModSql, activeSerpCampaignFilterSql, activeVelocityCampaignFilterSql, activeScopedKeywordWhereSql } from '../../src/lib/sql-guards.mjs';
 import { clampInt, isWildcardTarget, splitCsv, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { appendStepSummary } from './fleet-runner.mjs';
+import { recordDailyPulsePhase1ASoftWallClockHit } from './keyword-fleet-manifest.mjs';
 import { createPhase1AShardContextCache } from './keyword-velocity-db.mjs';
 import {
   PHASE1A_LEASE_TTL_SECONDS, PHASE1A_DEFAULT_CLAIM_BATCH_SIZE, computeEligiblePhase1AWorkspacesForWorker,
@@ -34,7 +35,10 @@ const PRIORITY_FLAGS = ['is_campaign_tracked', 'is_watchlist_pin', 'is_newborn_i
 async function queryModeAKeywordIds(sql, { workspaceIdInput = null, filterSqlFn, terms = [] }) {
   const whereSql = activeScopedKeywordWhereSql(sql, { workspaceId: workspaceIdInput, filterSqlFn });
   const termsClause = terms.length > 0 ? sql`LOWER(tk.keyword) = ANY(${terms}) AND` : sql``;
-  const rows = await sql`SELECT tk.id FROM tracked_keywords tk WHERE ${termsClause} ${whereSql} ORDER BY tk.id ASC;`;
+  const wkJoinCond = workspaceIdInput !== null ? sql`AND wk.workspace_id = ${workspaceIdInput}` : sql``;
+  const rows = await sql`
+    SELECT tk.id FROM tracked_keywords tk LEFT JOIN workspace_keywords wk ON wk.keyword_id = tk.id ${wkJoinCond}
+    WHERE ${termsClause} ${whereSql} GROUP BY tk.id ORDER BY MIN(wk.last_crawled_at) ASC NULLS FIRST, tk.id ASC;`;
   return (rows || []).map((r) => Number(r.id));
 }
 
@@ -47,10 +51,11 @@ async function queryModeACompactSerpSlice(sql, {
   const cleanTerms = Array.isArray(terms) ? terms.filter(Boolean) : [];
   if (requireTerms && cleanTerms.length === 0) return [];
   const termsClause = cleanTerms.length > 0 ? sql`LOWER(tk.keyword) = ANY(${cleanTerms}) AND` : sql``;
+  const wkJoinCond = workspaceIdInput !== null ? sql`AND wk.workspace_id = ${workspaceIdInput}` : sql``;
   const rows = await sql`
-    SELECT tk.id FROM tracked_keywords tk
+    SELECT tk.id FROM tracked_keywords tk LEFT JOIN workspace_keywords wk ON wk.keyword_id = tk.id ${wkJoinCond}
     WHERE ${termsClause} ${whereSql} AND ${shardModSql(sql, 'tk.id::text', safeIndex, safeTotal)}
-    ORDER BY tk.id ASC;`;
+    GROUP BY tk.id ORDER BY MIN(wk.last_crawled_at) ASC NULLS FIRST, tk.id ASC;`;
   return (rows || []).map((r) => toPositiveIntOrNull(r.id)).filter((n) => n !== null);
 }
 
@@ -133,7 +138,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   const { bypassSameDaySkip } = resolvePhase1BForceFlags(cfg);
   const useWorkStealingSweep = Boolean(
     runPhase1A && enableSerpHarvest && !hasExplicitKeywordIdsEnv && serpKeywordIdsInput.length === 0
-    && !isTargetedCommaRun && (cfg.useWorkStealingQueue === true || (!keywordIdInput && workerTotal > 1))
+    && !isTargetedCommaRun && (cfg.useWorkStealingQueue === true || (!keywordIdInput && workerTotal >= 1))
     && typeof sql === 'function'
   );
   const workStealingStaleBeforeIso = bypassSameDaySkip
@@ -234,7 +239,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
         console.log(`[Phase 1A] Worker ${workerIndex + 1}/${workerTotal}: Work-stealing sweep across ${eligibleWorkStealingWids.length} eligible workspace(s) (batch=${PHASE1A_DEFAULT_CLAIM_BATCH_SIZE}, ttl=${PHASE1A_LEASE_TTL_SECONDS}s, soft wall-clock=${Math.round(phase1aSoftWallMs / 60000)}m)...`);
         const wsMetaById = new Map(workStealingWorkspaces.map((w) => [w.workspaceId, w]));
         const wsCaches = new Map();
-        let sweepErrors = 0, flushFatalErr = null;
+        let sweepErrors = 0, flushFatalErr = null, workerPhaseStaggerApplied = false;
         try {
           await runPhase1AWorkStealingSweep(sql, {
             workspaceIds: eligibleWorkStealingWids, workerIndex, totalWorkers: workerTotal,
@@ -251,13 +256,14 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
               for (const [wid, kwIds] of byWs.entries()) {
                 if (signal?.aborted || phase1aCtrl.signal.aborted || phase1aSoftWallClockHit) break;
                 const activeWsWorkers = wsMetaById.get(wid)?.activeWorkersOnWorkspace || workerTotal;
-                const wsCache = wsCaches.get(wid) || wsCaches.set(wid, createPhase1AShardContextCache(sql, { shardIndex: workerIndex, workerTotal: activeWsWorkers, activeWorkersOnWorkspace: activeWsWorkers })).get(wid);
+                const wsCache = wsCaches.get(wid) || wsCaches.set(wid, createPhase1AShardContextCache(sql, { shardIndex: workerIndex, workerTotal: activeWsWorkers, activeWorkersOnWorkspace: activeWsWorkers, authLane: 'stage1a_serp' })).get(wid);
                 phase1aAssignedCount += kwIds.length;
                 const batchRes = await runPhase1ASerpBatch(sql, kwIds, {
                   concurrency: 2, cookie, explicitMaxSerpPins, explicitWorkspaceId: wid, redactCtx: { keywords: commaTargets },
                   signal: phase1aCtrl.signal, workerIndex, workerTotal: activeWsWorkers, activeWorkersOnWorkspace: activeWsWorkers,
-                  shardContextCache: wsCache, preClaimedLeaseToken: leaseToken, managedBatchLease: true
+                  shardContextCache: wsCache, preClaimedLeaseToken: leaseToken, managedBatchLease: true, skipPhaseStagger: workerPhaseStaggerApplied
                 });
+                workerPhaseStaggerApplied = true;
                 phase1aSuccessCount += Number(batchRes?.serpSuccessCount || 0);
                 sweepErrors += Number(batchRes?.serpErrorCount || 0);
               }
@@ -277,7 +283,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
         console.log(`[Phase 1A] Worker ${workerIndex + 1}/${workerTotal}: Harvesting Dual-SERP for ${mySerpKeywordIds.length} assigned keywords (soft wall-clock=${Math.round(phase1aSoftWallMs / 60000)}m)...`);
         const batchRes = await runPhase1ASerpBatch(sql, mySerpKeywordIds, {
           concurrency: 2, cookie, explicitMaxSerpPins,
-          explicitWorkspaceId: workspaceIdInput, redactCtx: { keywords: commaTargets },
+          explicitWorkspaceId: workspaceIdInput, intakeBatchId, redactCtx: { keywords: commaTargets },
           signal: phase1aCtrl.signal, workerIndex, workerTotal
         });
         phase1aSuccessCount = Number(batchRes?.serpSuccessCount || 0);
@@ -289,6 +295,10 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     } finally {
       if (phase1aTimer) clearTimeout(phase1aTimer);
       if (signal) signal.removeEventListener('abort', onParentAbort);
+      if (phase1aSoftWallClockHit && manifestKey && typeof sql === 'function') {
+        await recordDailyPulsePhase1ASoftWallClockHit(sql, { manifestKey, workerIndex, completedCount: phase1aSuccessCount, assignedCount: phase1aAssignedCount })
+          .catch((err) => { if (isFatalPgSqlError(err)) throw err; console.warn(`[Phase 1A] Soft wall-clock stamp warning: ${err?.message || err}`); });
+      }
     }
   } else if (runPhase1A && !enableSerpHarvest) {
     console.log('[Phase 1A] SERP harvest disabled via ENABLE_SERP_HARVEST=false.');

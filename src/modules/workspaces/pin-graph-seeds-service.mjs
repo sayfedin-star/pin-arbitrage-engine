@@ -17,7 +17,6 @@ import {
   parsePositiveWorkspaceId,
   resolveVerifiedFolder
 } from './context.mjs';
-import { assertPinAdmissibleInWorkspace } from './pin-admission-sql.mjs';
 import {
   clusterSeedHasAnyOwnerSql,
   buildCampaignUnifiedSeedsCteSql
@@ -28,7 +27,6 @@ import {
 } from './workspace-velocity-sql.mjs';
 
 const VALID_PIN_GRAPH_SEED_STATUSES = Object.freeze(['queued', 'crawled', 'failed']);
-const VALID_PIN_GRAPH_SEED_SOURCES = Object.freeze(['manual', 'trigger', 'newborn', 'search']);
 
 const sanitizeSeedImageUrl = (raw) => (raw ? (sanitizeHttpUrl(String(raw), { allowRelative: false }) || null) : null);
 
@@ -172,68 +170,6 @@ export async function listCampaignPinGraphSeeds(sql, { folderId, workspaceId, st
   }
 
   return Array.from(deduped.values());
-}
-
-export async function addCampaignPinGraphSeeds(sql, { folderId, workspaceId, pinIds = [], sourceType = 'manual', depth = 1, verifiedFolder = null } = {}) {
-  await resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder);
-  const fid = Number(folderId);
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const cleanDepth = Math.min(3, Math.max(1, Math.round(Number(depth) || 1)));
-  const rawSource = String(sourceType || 'manual').trim().toLowerCase();
-  const cleanSource = VALID_PIN_GRAPH_SEED_SOURCES.includes(rawSource) ? rawSource : 'manual';
-  const cleanPinIds = Array.from(
-    new Set(
-      (Array.isArray(pinIds) ? pinIds : [pinIds])
-        .map((id) => String(id || '').trim())
-        .filter((id) => /^[0-9]{10,30}$/.test(id))
-    )
-  ).sort((a, b) => a.localeCompare(b));
-
-  if (cleanPinIds.length === 0) {
-    return { added: 0, folder_id: fid, workspace_id: wid, source_type: cleanSource, depth: cleanDepth };
-  }
-
-  await assertPinAdmissibleInWorkspace(sql, cleanPinIds, wid, { throwOnMissing: true });
-
-  const rows = await runInTx(sql, async (tx) => {
-    await tx`
-      INSERT INTO universal_master_pins (pin_id, first_discovered_pillar, first_discovered_at, last_scraped_at)
-      SELECT p_id, 'related', NOW(), NULL
-      FROM UNNEST(${cleanPinIds}::text[]) AS p_id
-      ORDER BY p_id ASC
-      ON CONFLICT (pin_id) DO NOTHING;
-    `;
-
-    await tx`
-      INSERT INTO cluster_seeds (pin_id, label, is_competitor, created_at)
-      SELECT p_id, 'Campaign Pin Graph Seed', FALSE, NOW()
-      FROM UNNEST(${cleanPinIds}::text[]) AS p_id
-      ORDER BY p_id ASC
-      ON CONFLICT (pin_id) DO NOTHING;
-    `;
-
-    return await tx`
-      INSERT INTO campaign_pin_graph_seeds (folder_id, workspace_id, seed_pin_id, source_type, status, created_at)
-      SELECT ${fid}, ${wid}, p_id, ${cleanSource}, 'queued', NOW()
-      FROM UNNEST(${cleanPinIds}::text[]) AS p_id
-      ORDER BY p_id ASC
-      ON CONFLICT (folder_id, seed_pin_id) DO UPDATE SET
-        source_type = CASE WHEN EXCLUDED.source_type <> 'manual' THEN EXCLUDED.source_type ELSE campaign_pin_graph_seeds.source_type END,
-        status = CASE WHEN campaign_pin_graph_seeds.status = 'failed' THEN 'queued' ELSE campaign_pin_graph_seeds.status END
-      RETURNING seed_pin_id, source_type, status;
-    `;
-  });
-
-  invalidateFolderCache(fid, wid);
-
-  return {
-    added: Array.isArray(rows) ? rows.length : 0,
-    folder_id: fid,
-    workspace_id: wid,
-    source_type: cleanSource,
-    depth: cleanDepth,
-    seeds: Array.isArray(rows) ? rows : []
-  };
 }
 
 export async function removeCampaignPinGraphSeed(sql, { folderId, workspaceId, pinId, verifiedFolder = null } = {}) {

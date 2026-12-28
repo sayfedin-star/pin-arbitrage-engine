@@ -27,8 +27,8 @@ export const COOKIE_ZONES = Object.freeze({
 const STRICT_ZERO = Object.freeze({ zone: COOKIE_ZONES.ZERO_COOKIE, strictZeroCookie: true });
 
 export const ENDPOINT_BOUNDARY_RULES = Object.freeze({
-  related_pin_feed: Object.freeze({ zone: COOKIE_ZONES.AUTH_SESSION, allowGuestRetry: false, requiresAuthCookie: true }),
-  related_modules: STRICT_ZERO,
+  related_pin_feed: STRICT_ZERO,
+  related_modules: Object.freeze({ zone: COOKIE_ZONES.AUTH_SESSION, allowGuestRetry: false, requiresAuthCookie: true }),
   search_pins: Object.freeze({ zone: COOKIE_ZONES.AUTH_SESSION, allowGuestRetry: true, requiresAuthCookie: false }),
   board_more_ideas: Object.freeze({ zone: COOKIE_ZONES.AUTH_SESSION, allowGuestRetry: false, requiresAuthCookie: true }),
   best_pins_ideas: STRICT_ZERO,
@@ -57,7 +57,7 @@ export const STRICT_ZERO_COOKIE_URL_PATTERNS = Object.freeze([
   /\/+resource\/+AdvancedTypeaheadResource\b/i,
   /\/+resource\/+InterestResource\b/i,
   /\/+resource\/+BestPinsFeedAltResource\b/i,
-  /\/+resource\/+RelatedModulesResource\b/i,
+  /\/+resource\/+RelatedPinFeedResource\b/i,
   /\/+resource\/+PinResource\b/i,
   /\/+resource\/+UserResource\b/i,
   /widgets\.pinterest\.com\/+v3\/+pidgets\b/i,
@@ -134,13 +134,13 @@ export function resolveUrlCookieZone(urlStr, endpointHint = '') {
   if (/AdvancedTypeaheadResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.advanced_typeahead;
   if (/InterestResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.interest_resource;
   if (/BestPinsFeedAltResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.best_pins_ideas;
-  if (/RelatedModulesResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.related_modules;
+  if (/RelatedPinFeedResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.related_pin_feed;
   if (STRICT_ZERO_COOKIE_URL_PATTERNS.some((re) => re.test(u))) return ENDPOINT_BOUNDARY_RULES.ssr_page_zero_cookie;
   if (isBaseSearchBoardsUrl(u)) return ENDPOINT_BOUNDARY_RULES.search_boards;
 
   if (endpointHint && ENDPOINT_BOUNDARY_RULES[endpointHint]) return ENDPOINT_BOUNDARY_RULES[endpointHint];
   if (/BaseSearchResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.search_pins;
-  if (/RelatedPinFeedResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.related_pin_feed;
+  if (/RelatedModulesResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.related_modules;
   if (/SearchTabResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.search_tab_ideas;
   if (/UserHomefeedResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.home_feed;
   if (/BoardContentRecommendationResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.board_more_ideas;
@@ -333,27 +333,6 @@ export function buildBaseXhrHeaders({ sourceUrl = '/', handler = 'www/index.js',
     'priority': 'u=0, i',
     ...normalizedExtra
   });
-}
-
-export function buildZoneARelatedModulesHeaders({ pinId = '', rawCookie = '', extraHeaders = {} } = {}) {
-  const cleanPinId = String(pinId || '').trim();
-  const sourceUrl = cleanPinId ? `/pin/${cleanPinId}/` : '/';
-  const guestHeaders = stripAllCookiesFromHeaders(buildBaseXhrHeaders({
-    sourceUrl,
-    handler: 'www/pin/[id].js',
-    referer: `${PINTEREST_ORIGIN}${sourceUrl}`,
-    extraHeaders: {
-      Origin: PINTEREST_ORIGIN,
-      'Screen-Dpr': '1',
-      ...normalizeHeadersToPlainObject(extraHeaders)
-    }
-  }));
-  const authCookie = formatPinterestAuthCookie(rawCookie);
-  return {
-    headers: authCookie ? { ...guestHeaders, Cookie: authCookie } : { ...guestHeaders },
-    guestHeaders,
-    usedAuthCookie: Boolean(authCookie)
-  };
 }
 
 export function extractRetryAfterHeader(res) {

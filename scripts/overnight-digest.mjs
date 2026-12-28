@@ -38,7 +38,7 @@ export const DEFAULT_PHASE1A_AUTH_DEGRADED_RATIO = 0.25;
 export const DEFAULT_PHASE1A_INCOMPLETE_CRITICAL_COUNT = 10;
 export const DEFAULT_PHASE1A_INCOMPLETE_CRITICAL_MIN_RATIO = 0.95;
 export const DEFAULT_PHASE1B_REMAINING_DUE_CRITICAL_THRESHOLD = 25;
-const ACTIVE_STAGE7_TAIL_STAGES = new Set(['newborn_rehunt', 'newborn_rehunt_active', 'related_pins_drain']);
+const ACTIVE_STAGE7_TAIL_STAGES = new Set(['newborn_rehunt', 'newborn_rehunt_active']);
 
 export {
   STAGE_DEFINITIONS, formatBytes, collectOvernightDigestTelemetry,
@@ -78,9 +78,7 @@ export function evaluateOvernightAnomalies(telemetry, { env = process.env } = {}
   const anyStageCancelled = stages.some((s) => s.result === 'cancelled');
 
   const p1b = telemetry?.phase1b || {};
-  const pidgetsDeferredCount = toNonNegInt(p1b.pidgets_deferred);
-  const remainingDueCount = toNonNegInt(p1b.remaining_due);
-  const terminalNeedsResume = p1b.terminal_needs_resume === true;
+  const [pidgetsDeferredCount, remainingDueCount, terminalNeedsResume] = [toNonNegInt(p1b.pidgets_deferred), toNonNegInt(p1b.remaining_due), p1b.terminal_needs_resume === true];
   const pass3Succeeded = stages.some((s) => s.id === 'phase1b-pass3' && s.result === 'success');
   const pass2RecoveredByPass3 = pass3Succeeded && pidgetsDeferredCount === 0 && !terminalNeedsResume;
 
@@ -102,10 +100,17 @@ export function evaluateOvernightAnomalies(telemetry, { env = process.env } = {}
 
   const cd = telemetry?.cron_drift || {};
   const triggerOrigin = String(telemetry?.trigger_origin || cd.trigger_origin || 'manual').trim().toLowerCase();
+  const wsState = telemetry?.wake_shield_state || {};
+  const wsArmed = wsState.armed === true;
+  const wsConsecutiveMisses = toNonNegInt(wsState.consecutive_misses);
   if (triggerOrigin === 'github_schedule') {
+    const wsSeverity = (wsArmed && wsConsecutiveMisses >= 2) ? 'critical' : 'warning';
     anomalies.push({
-      code: 'wake_shield_missed_rescue', severity: 'warning', trigger_origin: triggerOrigin,
-      message: 'Overnight train was rescued by GitHub backup schedule (03:17 UTC) after Wake-Shield 01:17 UTC cron missed'
+      code: 'wake_shield_missed_rescue', severity: wsSeverity, trigger_origin: triggerOrigin,
+      armed: wsArmed, consecutive_misses: wsConsecutiveMisses,
+      message: wsSeverity === 'critical'
+        ? `Wake-Shield 01:17 UTC cron missed ${wsConsecutiveMisses} consecutive night(s) (armed=true); rescued by GitHub backup schedule (03:17 UTC)`
+        : 'Overnight train was rescued by GitHub backup schedule (03:17 UTC) after Wake-Shield 01:17 UTC cron missed'
     });
   }
   if (cd.scheduled_for_utc && typeof cd.drift_minutes === 'number' && cd.drift_minutes > cronDriftWarnMinutes) {
@@ -115,6 +120,8 @@ export function evaluateOvernightAnomalies(telemetry, { env = process.env } = {}
     });
   }
 
+  const softWallClockHit = p1b.soft_wall_clock_hit === true;
+  const totalTransientDeferred = toNonNegInt(p1b.total_transient_deferred);
   if (pidgetsDeferredCount > 0 || terminalNeedsResume) {
     anomalies.push({
       code: 'pidgets_deferred', severity: 'critical',
@@ -124,13 +131,15 @@ export function evaluateOvernightAnomalies(telemetry, { env = process.env } = {}
       terminal_needs_resume: terminalNeedsResume,
       message: `Phase 1B ended with unresolved Pidgets deferrals (${pidgetsDeferredCount} deferred pin(s), remaining_due=${remainingDueCount}${terminalNeedsResume ? ', terminal needs_resume=true' : ''})`
     });
-  } else if (remainingDueCount > 0) {
+  } else if (
+    remainingDueCount > 0 &&
+    (softWallClockHit || totalTransientDeferred > 0 || remainingDueCount > DEFAULT_PHASE1B_REMAINING_DUE_CRITICAL_THRESHOLD)
+  ) {
     const remSeverity = remainingDueCount > DEFAULT_PHASE1B_REMAINING_DUE_CRITICAL_THRESHOLD ? 'critical' : 'warning';
     anomalies.push({
       code: 'phase1b_remaining_due', severity: remSeverity,
-      remaining_due: remainingDueCount,
-      pidgets_deferred: 0,
-      terminal_needs_resume: false,
+      remaining_due: remainingDueCount, pidgets_deferred: 0,
+      soft_wall_clock_hit: softWallClockHit, total_transient_deferred: totalTransientDeferred, terminal_needs_resume: false,
       message: `Phase 1B ended with ${remainingDueCount} non-deferred residual due pin(s) (0 Pidgets deferrals; critical threshold > ${DEFAULT_PHASE1B_REMAINING_DUE_CRITICAL_THRESHOLD})`
     });
   }
@@ -145,12 +154,6 @@ export function evaluateOvernightAnomalies(telemetry, { env = process.env } = {}
       code: 'stage7_error', severity: 'critical', result: s7.result, http_status: Number(s7.http_status || 0),
       tail_stage: s7.tail_stage || '', error_count: Number(s7.error_count || 0),
       message: `Stage 7 Tail Drain error (result=${s7.result}, http=${s7.http_status || 0}, errors=${s7.error_count || 0})`
-    });
-  }
-  if (s7.cutoff_reached === true) {
-    anomalies.push({
-      code: 'stage7_cutoff_reached', severity: 'warning', tail_stage: s7.tail_stage || 'cutoff_reached',
-      message: 'Stage 7 reached Morning Cutoff UTC before draining remaining tail work'
     });
   }
 
@@ -209,6 +212,17 @@ export function evaluateOvernightAnomalies(telemetry, { env = process.env } = {}
         message: `Phase 1A left ${strandedLeases} stranded active keyword crawl lease(s) (expired/unreleased crawl_lease_token)`
       });
     }
+  }
+  const aimdFloorLatchedCount = toNonNegInt(cp.aimd_floor_latched_count)
+    || (cp.aimd_floor_latched_count === undefined && typeof cp.aimd_target_rps === 'number' && cp.aimd_target_rps <= 0.5 && Number(cp.backoff_strike_count ?? 0) === 0 ? 1 : 0);
+  if (aimdFloorLatchedCount > 0) {
+    const phase1aIncompleteFired = anomalies.some((a) => a.code === 'phase1a_incomplete_coverage');
+    anomalies.push({
+      code: 'cookie_aimd_floor_latched', severity: phase1aIncompleteFired ? 'critical' : 'warning',
+      aimd_floor_latched_count: aimdFloorLatchedCount, min_aimd_target_rps: cp.min_aimd_target_rps ?? null,
+      phase1a_incomplete_coverage: phase1aIncompleteFired,
+      message: `${aimdFloorLatchedCount} healthy Zone-A cookie(s) latched at AIMD floor (aimd_target_rps <= 0.5, backoff_strike_count=0${phase1aIncompleteFired ? '; escalated to critical with phase1a_incomplete_coverage' : ''})`
+    });
   }
   const hasPoolCookies = cp.enabled_cookies === undefined ? true : Number(cp.enabled_cookies || 0) > 0;
   const p1aWorkspaces = Array.isArray(p1a.workspaces)

@@ -334,9 +334,20 @@ describe('247.3 [P1-1] Decoupled Phase 1B remaining_due vs pidgets_deferred', ()
     });
     assert.deepEqual([telExplicit.pidgets_deferred, telExplicit.remaining_due], [7, 18]);
 
-    // 3. End-to-end digest with 18 residual pins & 0 Pidgets deferrals -> warning phase1b_remaining_due (NOT pidgets_deferred!)
-    const warnDigest = await runOvernightDigest({
+    // 3. End-to-end digest: 18 residual pins with 0 deferrals & soft_wall_clock_hit=false is noise-suppressed (ok); with soft_wall_clock_hit=true -> warning phase1b_remaining_due
+    const okCleanDigest = await runOvernightDigest({
       sql: decDb.sql, nowMs: NOW_MS, logger: SILENT,
+      env: { ...OK_STAGES_ENV, STAGE1_NEEDS_RESUME: 'false', STAGE1_REMAINING_DUE: '18' }
+    });
+    assert.deepEqual([okCleanDigest.severity, okCleanDigest.anomalies.length], ['ok', 0]);
+
+    const warnDb = createDigestMockSql({
+      manifests: [{ transient_deferred_count: 0, soft_wall_clock_hit: true }],
+      resumeCounter: { remaining_due: 18, last_remaining_due: 18 },
+      phase1aCoverageRow: { active_keywords_total: 100, active_crawled_today: 100, stranded_leases_count: 0 }
+    });
+    const warnDigest = await runOvernightDigest({
+      sql: warnDb.sql, nowMs: NOW_MS, logger: SILENT,
       env: { ...OK_STAGES_ENV, STAGE1_NEEDS_RESUME: 'false', STAGE1_REMAINING_DUE: '18' }
     });
     assert.deepEqual(
@@ -344,14 +355,16 @@ describe('247.3 [P1-1] Decoupled Phase 1B remaining_due vs pidgets_deferred', ()
       ['warning', false, ['warning:phase1b_remaining_due']]
     );
 
-    // 4. Exact boundary checks: 1 -> warning, 25 -> warning, 26 -> critical; pidgets_deferred>0 or terminal_needs_resume suppresses duplicate phase1b_remaining_due
-    const r1 = evaluateOvernightAnomalies({ phase1b: { pidgets_deferred: 0, remaining_due: 1, terminal_needs_resume: false } });
-    const r25 = evaluateOvernightAnomalies({ phase1b: { pidgets_deferred: 0, remaining_due: 25, terminal_needs_resume: false } });
+    // 4. Exact boundary checks: 1..25 without soft_wall_clock_hit/transient_deferred -> suppressed; with soft_wall_clock_hit -> warning; 26 -> critical; pidgets_deferred>0 or terminal_needs_resume suppresses duplicate phase1b_remaining_due
+    const rNoise = evaluateOvernightAnomalies({ phase1b: { pidgets_deferred: 0, remaining_due: 25, terminal_needs_resume: false, soft_wall_clock_hit: false, total_transient_deferred: 0 } });
+    const r1 = evaluateOvernightAnomalies({ phase1b: { pidgets_deferred: 0, remaining_due: 1, terminal_needs_resume: false, soft_wall_clock_hit: true } });
+    const r25 = evaluateOvernightAnomalies({ phase1b: { pidgets_deferred: 0, remaining_due: 25, terminal_needs_resume: false, total_transient_deferred: 3 } });
     const r26 = evaluateOvernightAnomalies({ phase1b: { pidgets_deferred: 0, remaining_due: 26, terminal_needs_resume: false } });
     const rDef = evaluateOvernightAnomalies({ phase1b: { pidgets_deferred: 5, remaining_due: 30, terminal_needs_resume: false } });
     const rRes = evaluateOvernightAnomalies({ phase1b: { pidgets_deferred: 0, remaining_due: 10, terminal_needs_resume: true } });
     assert.deepEqual(
       [
+        rNoise.anomalies.length,
         r1.anomalies.map((a) => `${a.severity}:${a.code}`),
         r25.anomalies.map((a) => `${a.severity}:${a.code}`),
         r26.anomalies.map((a) => `${a.severity}:${a.code}`),
@@ -360,6 +373,7 @@ describe('247.3 [P1-1] Decoupled Phase 1B remaining_due vs pidgets_deferred', ()
         rRes.anomalies.map((a) => `${a.severity}:${a.code}`)
       ],
       [
+        0,
         ['warning:phase1b_remaining_due'],
         ['warning:phase1b_remaining_due'],
         ['critical:phase1b_remaining_due'],
@@ -418,13 +432,13 @@ describe('247.4 [P2-2] SSOT Markdown Table Pipe Escaping & Clean Step Summary Se
       cron_drift: { trigger_origin: 'wake_shield_cron', scheduled_for_utc: '2026-12-27T01:17:00Z', run_started_at: '2026-12-27T01:17:05Z', drift_minutes: 0.1 },
       phase1a_auth: { cookie_enabled_workspaces: 1, crawled_keywords_today: 814, clean_auth_keywords_today: 814, degraded_keywords_today: 0, soft_blocked_today: 0, partial_today: 0, missing_auth_today: 0, active_keywords_total: 814, active_crawled_today: 814, uncrawled_keywords_today: 0, coverage_ratio: 1, stranded_leases_count: 0 },
       phase1b: { pidgets_deferred: 0, latest_transient_deferred: 0, total_transient_deferred: 0, recovered_transient_deferred: 0, remaining_due: 0 },
-      stage7: { result: 'success', http_status: 200, tail_stage: 'idle', dispatched_count: 0, error_count: 0, cutoff_reached: false },
+      stage7: { result: 'success', http_status: 200, tail_stage: 'idle', dispatched_count: 0, error_count: 0 },
       cookie_pool: { total_cookies: 2, enabled_cookies: 2, healthy_count: 2, cooldown_count: 0, expired_count: 0, total_daily_requests: 600, max_cookie_daily_requests: 310 },
       database: { db_size_bytes: 120 * 1024 * 1024, top_tables: [] },
       webhook: { sent: false, skipped_reason: 'no_anomalies' },
       anomalies: []
     });
-    assert.match(md, /\| Stage 7 Tail Drain \| result=success · http=200 · stage=idle · dispatched=0 · errors=0 · cutoff=false \|/);
+    assert.match(md, /\| Stage 7 Tail Drain \| result=success · http=200 · stage=idle · dispatched=0 · errors=0 \|/);
     assert.match(md, /\| Cookie Daily Requests \(UTC\) \| total=600 · max_single_cookie=310 \|/);
     assert.equal(md.includes('\\|'), false, 'Healthy digest markdown must not need escaped pipes in normal cells');
     for (const line of md.split('\n').filter((l) => l.startsWith('| '))) {

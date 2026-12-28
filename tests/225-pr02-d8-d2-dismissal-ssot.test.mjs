@@ -21,7 +21,6 @@ import { inspectStaticImportClosure } from '../scripts/check-module-dag.mjs';
 import { runClusterIntelligenceMain } from '../scripts/lib/cluster-intel-runner.mjs';
 import { loadShardedCandidatesForSeed } from '../scripts/lib/cluster-intel-candidate-merge.mjs';
 import { planSeedDedupAndReuse } from '../src/modules/related-pins/rule-evaluator.mjs';
-import { hydrateRelatedPinCandidatesPidgets } from '../src/modules/pins/related-pin-hydrator.mjs';
 import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.mjs';
 import {
   buildCampaignNotDismissedPinSql,
@@ -149,24 +148,8 @@ describe('225.1 All 8 D8-P0 LEFT JOIN universal_master_pins Null-Safe Tombstone 
     assertNullSafeLeftJoinLiveGuard(reuseQ, 'ump', 'rule-evaluator planSeedDedupAndReuse');
   });
 
-  it('guards related-pin-hydrator both paths (5 & 6) and dossier-related base_outgoing (7) & reverse_nodes (8)', async () => {
-    // 5. related-pin-hydrator.mjs explicit candidatePinIds path
-    const hydExplicitSql = createMockSql(() => []);
-    await hydrateRelatedPinCandidatesPidgets({
-      sql: hydExplicitSql, seedPinId: '910000000001', workspaceId: 2, candidatePinIds: ['920000000001', '920000000002']
-    });
-    assert.match(hydExplicitSql.calls[0].sql, /cgn\.candidate_pin_id\s*=\s*ANY/i);
-    assertNullSafeLeftJoinLiveGuard(hydExplicitSql.calls[0].sql, 'ump', 'related-pin-hydrator explicitIds');
-
-    // 6. related-pin-hydrator.mjs default candidate path
-    const hydDefaultSql = createMockSql(() => []);
-    await hydrateRelatedPinCandidatesPidgets({
-      sql: hydDefaultSql, seedPinId: '910000000001', workspaceId: 2, candidatePinIds: null
-    });
-    assert.equal(/cgn\.candidate_pin_id\s*=\s*ANY/i.test(hydDefaultSql.calls[0].sql), false);
-    assertNullSafeLeftJoinLiveGuard(hydDefaultSql.calls[0].sql, 'ump', 'related-pin-hydrator default');
-
-    // 7 & 8. dossier-related.mjs base_outgoing (ump) & reverse_nodes (ump_s)
+  it('guards dossier-related base_outgoing (5) & reverse_nodes (6) with null-safe tombstone predicates', async () => {
+    // 5 & 6. dossier-related.mjs base_outgoing (ump) & reverse_nodes (ump_s)
     const dossSql = createMockSql(() => []);
     await loadPinRelatedPinsContext(dossSql, '910000000001', { workspaceId: 2 });
     const fullQ = dossSql.calls[0].sql;

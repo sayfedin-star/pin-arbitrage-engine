@@ -33,12 +33,12 @@ export {
   VALID_WATCHLIST_SWEEP_MODES, VALID_CREATOR_TRACKING_MODES,
   VALID_TAXONOMY_REFRESH_DAYS, VALID_RELATED_PIN_ENGINE_MODES,
   VALID_DEFAULT_CAPSULE_MODES, EXTRACTION_TARGET_BOUNDS,
-  DEFAULT_WORKSPACE_SETTINGS, WORKSPACE_OPERATIONAL_DEFAULTS, DEFAULT_OVERNIGHT_TAIL_CUTOFF_UTC,
+  DEFAULT_WORKSPACE_SETTINGS, WORKSPACE_OPERATIONAL_DEFAULTS,
   parsePositiveWorkspaceId, normalizeWatchlistSweepMode,
   normalizeNewbornCadenceDays, normalizeTaxonomyRefreshDays, normalizeTaxonomyAnnotationCooldownDays,
   normalizeTaxonomyScopeIncludeRelated,
   normalizeRelatedPinEngineMode, normalizeWorkspacePinGraphRules, normalizePinGraphRules,
-  resolveEffectiveExecutionMode, evaluateOvernightTailCutoff, computeWorkspaceZoneRoutingMode
+  resolveEffectiveExecutionMode, computeWorkspaceZoneRoutingMode
 } from './settings-helpers.mjs';
 
 export {
@@ -289,7 +289,7 @@ export async function createWorkspace(sql, { name, icon = 'briefcase' } = {}) {
           auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
           taxonomy_refresh_days, taxonomy_scope_include_related,
           watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
-          watchlist_pins_auto_related_enabled, auth_max_concurrent_shards_per_cookie,
+          auth_max_concurrent_shards_per_cookie,
           retention_enabled, retention_days, capture_promoted_ads,
           pin_graph_rules, updated_at
         ) VALUES (
@@ -300,7 +300,7 @@ export async function createWorkspace(sql, { name, icon = 'briefcase' } = {}) {
           ${DEFAULT_WORKSPACE_SETTINGS.taxonomy_refresh_days}, ${DEFAULT_WORKSPACE_SETTINGS.taxonomy_scope_include_related},
           ${DEFAULT_WORKSPACE_SETTINGS.watchlist_daily_metrics_enabled}, ${DEFAULT_WORKSPACE_SETTINGS.watchlist_full_sweep_enabled},
           ${DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days},
-          ${DEFAULT_WORKSPACE_SETTINGS.watchlist_pins_auto_related_enabled}, ${DEFAULT_WORKSPACE_SETTINGS.auth_max_concurrent_shards_per_cookie},
+          ${DEFAULT_WORKSPACE_SETTINGS.auth_max_concurrent_shards_per_cookie},
           ${DEFAULT_WORKSPACE_SETTINGS.retention_enabled}, ${DEFAULT_WORKSPACE_SETTINGS.retention_days}, ${DEFAULT_WORKSPACE_SETTINGS.capture_promoted_ads},
           ${jsonbParam(tx, defaultPinGraphRules)}, NOW()
         )

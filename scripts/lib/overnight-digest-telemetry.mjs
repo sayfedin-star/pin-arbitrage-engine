@@ -4,8 +4,8 @@
  * Stage 8 Overnight Digest telemetry coordinator (`< 330 NL`, 0 SCCs):
  *   1. Stage 0..7 outcomes & run metadata
  *   2. Cron drift calculation (`run_started_at - scheduled_for_utc`)
- *   3. Stage 7 Tail Drain structured status (`http_status`, `tail_stage`, `cutoff_reached`, `error_count`)
- *   4. Delegates live PG16 SQL collectors (Phase 1B, Cookie Pool, Phase 1A Auth-SERP, DB Growth)
+ *   3. Stage 7 Tail Drain structured status (`http_status`, `tail_stage`, `error_count`)
+ *   4. Delegates live PG16 SQL collectors (Phase 1B, Cookie Pool, Wake-Shield Latch, Phase 1A Auth-SERP, DB Growth)
  *      to `scripts/lib/overnight-digest-queries.mjs`.
  */
 
@@ -16,6 +16,7 @@ import {
   collectPhase1BTelemetry,
   collectPhase1BStampedStubTelemetry,
   collectCookiePoolTelemetry,
+  collectWakeShieldState,
   collectPhase1AAuthTelemetry,
   collectDatabaseGrowthTelemetry
 } from './overnight-digest-queries.mjs';
@@ -23,9 +24,11 @@ import {
 export const STAGE_DEFINITIONS = Object.freeze([
   Object.freeze({ id: 'preflight-guard', label: 'Stage 0 - Preflight Guard', envKey: 'STAGE0_RESULT', optionalPass2: false }),
   Object.freeze({ id: 'daily-pulse', label: 'Stage 1 - Daily Pulse', envKey: 'STAGE1_RESULT', optionalPass2: false }),
+  Object.freeze({ id: 'phase1a-pass2', label: 'Stage 1 (Phase 1A Pass 2) - SERP Resume', envKey: 'STAGE1A_P2_RESULT', optionalPass2: true }),
+  Object.freeze({ id: 'phase1a-pass3', label: 'Stage 1 (Phase 1A Pass 3) - SERP Final Resume', envKey: 'STAGE1A_P3_RESULT', optionalPass2: true }),
   Object.freeze({ id: 'phase1b-pass2', label: 'Stage 1 (Pass 2) - Phase 1B Resume', envKey: 'STAGE1P2_RESULT', optionalPass2: true }),
   Object.freeze({ id: 'phase1b-pass3', label: 'Stage 1 (Pass 3) - Phase 1B Final Resume', envKey: 'STAGE1P3_RESULT', optionalPass2: true }),
-  Object.freeze({ id: 'creator-sync', label: 'Stage 2 - Creator Sync', envKey: 'STAGE2_RESULT', enabledEnvKey: 'STAGE2_ENABLED', optionalPass2: false }),
+  Object.freeze({ id: 'creator-sync', label: 'Stage 2 - Creator Sync', envKey: 'STAGE2_RESULT', enabledEnvKey: 'STAGE2_ENABLED', dueEnvKey: 'STAGE2_HAS_DUE', optionalPass2: false }),
   Object.freeze({ id: 'taxonomy-harvester', label: 'Stage 3 - Taxonomy Harvester', envKey: 'STAGE3_RESULT', enabledEnvKey: 'STAGE3_ENABLED', optionalPass2: false }),
   Object.freeze({ id: 'taxonomy-harvester-pass2', label: 'Stage 3 (Pass 2) - Taxonomy Resume', envKey: 'STAGE3P2_RESULT', enabledEnvKey: 'STAGE3_ENABLED', optionalPass2: true }),
   Object.freeze({ id: 'creator-profile-metrics', label: 'Stage 4 - Creator Profile Metrics', envKey: 'STAGE4_RESULT', enabledEnvKey: 'STAGE4_ENABLED', optionalPass2: false }),
@@ -68,7 +71,8 @@ function collectStageOutcomes(env) {
     label: def.label,
     result: normalizeStageResult(env?.[def.envKey]),
     optional_pass2: def.optionalPass2,
-    disabled_by_setting: Boolean(def.enabledEnvKey && env?.[def.enabledEnvKey] === 'false')
+    disabled_by_setting: Boolean(def.enabledEnvKey && env?.[def.enabledEnvKey] === 'false'),
+    skipped_zero_due: Boolean(def.dueEnvKey && env?.[def.dueEnvKey] === 'false')
   }));
 }
 
@@ -96,7 +100,6 @@ function collectStage7Status(env) {
     .replace(/[\r\n\0]+/g, ' ')
     .trim()
     .slice(0, 64);
-  const cutoffReached = parseBoolFlag(env?.STAGE7_CUTOFF_REACHED, false) || tailStage === 'cutoff_reached';
   const dispatchedCount = toNonNegInt(env?.STAGE7_DISPATCHED_COUNT);
   const errorCount = toNonNegInt(env?.STAGE7_ERROR_COUNT);
   const outcomeOk = parseBoolFlag(env?.STAGE7_OUTCOME_OK, result !== 'failure' && errorCount === 0);
@@ -104,7 +107,6 @@ function collectStage7Status(env) {
     result,
     http_status: httpStatus,
     tail_stage: tailStage,
-    cutoff_reached: cutoffReached,
     dispatched_count: dispatchedCount,
     error_count: errorCount,
     outcome_ok: outcomeOk
@@ -132,10 +134,11 @@ export async function collectOvernightDigestTelemetry(sql, {
   const stages = collectStageOutcomes(env);
   const cronDrift = collectCronDrift(env, safeNowMs);
   const stage7 = collectStage7Status(env);
-  const [phase1bRaw, stampedStubDb, cookiePool, phase1aAuth, database] = await Promise.all([
+  const [phase1bRaw, stampedStubDb, cookiePool, wakeShieldState, phase1aAuth, database] = await Promise.all([
     collectPhase1BTelemetry(sql, { utcDate: resolvedUtcDate, workspaceId: resolvedWid, env, warnings: telemetryWarnings }),
     collectPhase1BStampedStubTelemetry(sql, { utcDate: resolvedUtcDate, workspaceId: resolvedWid, warnings: telemetryWarnings }),
     collectCookiePoolTelemetry(sql, { utcDate: resolvedUtcDate, workspaceId: resolvedWid, warnings: telemetryWarnings }),
+    collectWakeShieldState(sql, { utcDate: resolvedUtcDate, triggerOrigin: cronDrift.trigger_origin, nowMs: safeNowMs, warnings: telemetryWarnings }),
     collectPhase1AAuthTelemetry(sql, { utcDate: resolvedUtcDate, workspaceId: resolvedWid, warnings: telemetryWarnings }),
     collectDatabaseGrowthTelemetry(sql, { utcDate: resolvedUtcDate, githubRunId: resolvedRunId, warnings: telemetryWarnings })
   ]);
@@ -174,6 +177,7 @@ export async function collectOvernightDigestTelemetry(sql, {
     phase1a_auth: phase1aAuth,
     stage7,
     cookie_pool: cookiePool,
+    wake_shield_state: wakeShieldState,
     database,
     telemetry_warnings: telemetryWarnings
   };

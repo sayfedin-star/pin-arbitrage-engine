@@ -1,7 +1,7 @@
 /**
  * tests/helpers/t03-phase4a-tx-invalidation-tests.mjs
  *
- * Suite 03: createWorkspace & addCampaignPinGraphSeeds runInTx wrapping and scoped cache invalidation tests.
+ * Suite 03: createWorkspace & launchManualRelatedSeedDeep runInTx wrapping and scoped cache invalidation tests.
  */
 
 import assert from 'node:assert/strict';
@@ -10,7 +10,7 @@ import {
   createWorkspace
 } from '../../src/modules/workspaces/context.mjs';
 import { addCampaignTrackedPins } from '../../src/modules/keywords/campaign-tracking-service.mjs';
-import { addCampaignPinGraphSeeds } from '../../src/modules/workspaces/pin-graph-seeds-service.mjs';
+import { launchManualRelatedSeedDeep } from '../../src/modules/related-pins/seed-deep-dispatch.mjs';
 import {
   TEST_API_KEY,
   createMockSql,
@@ -44,7 +44,7 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
   assert.ok(txQueries.some((q) => q.includes('INSERT INTO workspaces')));
   assert.ok(txQueries.some((q) => q.includes('INSERT INTO workspace_settings')));
 
-  // 2. addCampaignPinGraphSeeds enforces 10..30 digits, sorts ascending, and pre-inserts UMP stubs before seeds in runInTx
+  // 2. launchManualRelatedSeedDeep enforces 10..30 digits (400 on invalid), sorts ascending, pre-leases cluster_seeds, and inserts UMP + campaign_pin_graph_seeds in runInTx
   let beganSeedTx = false;
   const seedOps = [];
   const seedSql = createMockSql((q) => {
@@ -64,25 +64,37 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
     const tx = async (strings, ...vals) => {
       const q = strings.join('?').replace(/\s+/g, ' ').trim();
       seedOps.push({ q, vals });
-      if (q.includes('INSERT INTO campaign_pin_graph_seeds')) {
-        return [{ seed_pin_id: '1000000001', source_type: 'manual', status: 'queued' }, { seed_pin_id: '2000000002', source_type: 'manual', status: 'queued' }];
+      if (q.includes('INSERT INTO cluster_seeds')) {
+        return [{ pin_id: '1000000001' }, { pin_id: '2000000002' }];
       }
       return [];
     };
     return await cb(tx);
   };
-  const seedRes = await addCampaignPinGraphSeeds(seedSql, {
-    folderId: 7,
-    workspaceId: 1,
-    pinIds: ['2000000002', '123456789', '1000000001', '9999999999999999999999999999999']
-  });
-  assert.equal(beganSeedTx, true, 'addCampaignPinGraphSeeds must execute inside runInTx');
-  assert.equal(seedRes.added, 2);
-  assert.equal(seedOps.length, 3);
-  assert.ok(seedOps[0].q.includes('INSERT INTO universal_master_pins'), 'UMP stub pre-insert must execute first');
-  assert.deepEqual(seedOps[0].vals[0], ['1000000001', '2000000002'], 'UMP stub pin IDs must be strictly 10..30 digits and sorted ASC');
-  assert.ok(seedOps[1].q.includes('INSERT INTO cluster_seeds'), 'cluster_seeds insert must execute second');
-  assert.ok(seedOps[2].q.includes('INSERT INTO campaign_pin_graph_seeds'), 'campaign_pin_graph_seeds insert must execute third');
+  await assert.rejects(
+    () => launchManualRelatedSeedDeep(seedSql, {
+      folderId: 7,
+      workspaceId: 1,
+      pinIds: ['2000000002', '123456789'],
+      env: { GITHUB_TOKEN: 'ghp_tx_tok', GITHUB_REPOSITORY: 'owner/repo' }
+    }),
+    (err) => err?.status === 400
+  );
+  const seedRes = await withMockedGlobalFetch(
+    async () => new Response(null, { status: 204 }),
+    () => launchManualRelatedSeedDeep(seedSql, {
+      folderId: 7,
+      workspaceId: 1,
+      pinIds: ['2000000002', '1000000001'],
+      env: { GITHUB_TOKEN: 'ghp_tx_tok', GITHUB_REPOSITORY: 'owner/repo' }
+    })
+  );
+  assert.equal(beganSeedTx, true, 'launchManualRelatedSeedDeep must execute inside runInTx');
+  assert.equal(seedRes.ok, true);
+  assert.deepEqual(seedRes.seed_pin_ids, ['1000000001', '2000000002']);
+  assert.ok(seedOps.some((op) => op.q.includes('INSERT INTO cluster_seeds')), 'cluster_seeds pre-lease must execute in tx');
+  assert.ok(seedOps.some((op) => op.q.includes('INSERT INTO universal_master_pins')), 'UMP stub pre-insert must execute in tx');
+  assert.ok(seedOps.some((op) => op.q.includes('INSERT INTO campaign_pin_graph_seeds')), 'campaign_pin_graph_seeds insert must execute in tx');
 
   // 2B. P1-4 + Phase A Zero-Oracle: addCampaignTrackedPins validates workspace visibility before runInTx and inserts campaign_tracked_pins
   let beganTrackTx = false;

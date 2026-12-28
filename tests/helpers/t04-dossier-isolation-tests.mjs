@@ -177,8 +177,8 @@ export async function runDossierWorkspaceDeleteGuardsTests() {
     );
     const cteCall = sharedSql.calls.find((c) => c.sql.includes('WITH caller_links AS'));
     assert.ok(
-      cteCall && cteCall.sql.includes('FROM candidate_graph_nodes cgn') && cteCall.sql.includes('FROM competitor_seed_pins csp'),
-      'caller_links/other_ws_links CTE must cover candidate_graph_nodes and competitor_seed_pins'
+      cteCall && cteCall.sql.includes('FROM candidate_graph_nodes cgn') && cteCall.sql.includes('workspace_creator_tracked_pins') && !cteCall.sql.includes('competitor_seed_pins'),
+      'caller_links/other_ws_links CTE must cover candidate_graph_nodes + wctp/cbp with 0 retired competitor_seed_pins'
     );
     assert.ok(
       sharedSql.calls.some((c) => c.sql.includes('SELECT pin_id FROM universal_master_pins WHERE pin_id =') && c.sql.includes('FOR UPDATE')),
@@ -194,10 +194,10 @@ export async function runDossierWorkspaceDeleteGuardsTests() {
       false,
       'DELETE /api/pins/:id must preserve campaign_dismissed_pins tombstones (0 deletes)'
     );
-    const cspDel = sharedSql.calls.find((c) => c.sql.includes('DELETE FROM competitor_seed_pins'));
-    assert.ok(
-      cspDel && cspDel.sql.includes('workspace_id =') && cspDel.values.includes(1),
-      'competitor_seed_pins delete must unlink caller workspace via workspace_id ='
+    assert.equal(
+      sharedSql.calls.some((c) => c.sql.includes('competitor_seed_pins')),
+      false,
+      'DELETE /api/pins/:id must emit 0 retired competitor_seed_pins SQL'
     );
     const wnpDel = sharedSql.calls.find((c) => c.sql.includes('DELETE FROM workspace_newborn_pins'));
     assert.ok(

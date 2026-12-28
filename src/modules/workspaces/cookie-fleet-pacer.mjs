@@ -33,9 +33,9 @@ export function computePerWorkerPacingRps(aimdTargetRps, activeWorkersOnCookie =
   return Math.max(MIN_WORKER_PACING_RPS, Number((safeRps / Math.max(1, Math.floor(Number(activeWorkersOnCookie) || 1))).toFixed(4)));
 }
 
-/** Records a latency sample into the 8-sample rolling window and proposes proactive `* 0.75` step-down when `p95 >= 1200ms`. */
+/** Records a pure wire-RTT latency sample into the 20-sample rolling window (`sorted[18]` = true p95) and proposes proactive `* 0.75` step-down when `p95 >= 1800ms`. */
 export function recordSlotLatencyAndCheckStepDown(slot, latencyMs) {
-  if (!slot || typeof slot !== 'object') return { hasFullWindow: false, p95Ms: 0, stepDownProposal: null };
+  if (!slot || typeof slot !== 'object') return { hasFullWindow: false, p95Ms: 0, latencyStepDownTriggered: false, stepDownProposal: null };
   if (!Array.isArray(slot.recentLatenciesMs)) slot.recentLatenciesMs = [];
   const lat = Number(latencyMs);
   if (latencyMs !== undefined && latencyMs !== null && Number.isFinite(lat) && lat >= 0) {
@@ -51,7 +51,7 @@ export function recordSlotLatencyAndCheckStepDown(slot, latencyMs) {
     slot.recentLatenciesMs = [];
     if (nextTargetRps < curRps) {
       return {
-        hasFullWindow, p95Ms,
+        hasFullWindow, p95Ms, latencyStepDownTriggered: true,
         stepDownProposal: {
           action: 'proactive_step_down', shouldCas: true,
           expectedGeneration: Math.max(1, Math.floor(Number(slot.aimdGeneration) || 1)),
@@ -60,32 +60,37 @@ export function recordSlotLatencyAndCheckStepDown(slot, latencyMs) {
         }
       };
     }
+    return { hasFullWindow, p95Ms, latencyStepDownTriggered: true, stepDownProposal: null };
   }
-  return { hasFullWindow, p95Ms, stepDownProposal: null };
+  return { hasFullWindow, p95Ms, latencyStepDownTriggered: false, stepDownProposal: null };
 }
 
-/** Bidirectional AIMD evaluation on `200 OK`: proactive step-down (`p95 >= 1200ms`), `+0.15` every `20` OKs (`p95 < 900ms`), & `60`-OK strike decay. */
-export function evaluateAimdSuccessProposal(slot, { latencyMs = undefined, softBlockStrikes = 0 } = {}) {
+/** Evaluates AIMD additive recovery (`+0.15` every `20` OKs) & `60`-OK strike decay from the existing wire-RTT window without re-pushing or re-triggering step-down. */
+export function evaluateAimdSuccessProposal(slot, { softBlockStrikes = 0 } = {}) {
   if (!slot || typeof slot !== 'object') return { action: 'none', shouldCas: false, p95Ms: 0 };
-  const latEval = recordSlotLatencyAndCheckStepDown(slot, latencyMs);
-  if (latEval.stepDownProposal) return latEval.stepDownProposal;
+  const samples = Array.isArray(slot.recentLatenciesMs) ? slot.recentLatenciesMs : [];
+  const hasFullWindow = samples.length >= AIMD_RPS_POLICY.latencyWindow;
+  const p95Ms = computeP95Ms(samples);
   const nextHealthy = Math.max(0, Math.floor(Number(slot.consecutiveHealthyCount) || 0)) + 1;
   slot.consecutiveHealthyCount = nextHealthy;
   const curRps = clampAimdRps(slot.aimdTargetRps, AIMD_RPS_POLICY.defaultRps);
   const curStrikes = Math.max(0, Math.floor(Number(slot.backoffStrikeCount) || 0));
+  const p95CeilingMs = curRps < AIMD_RPS_POLICY.defaultRps ? AIMD_RPS_POLICY.p95RecoveryMaxMs : AIMD_RPS_POLICY.p95HealthyCeilingMs;
   const canIncrease = Boolean(
     Math.max(0, Math.floor(Number(softBlockStrikes) || 0)) === 0 &&
     nextHealthy >= AIMD_RPS_POLICY.healthyWindow && (nextHealthy % AIMD_RPS_POLICY.healthyWindow === 0) &&
-    latEval.hasFullWindow && latEval.p95Ms < AIMD_RPS_POLICY.p95HealthyCeilingMs
+    hasFullWindow && p95Ms < p95CeilingMs
   );
-  const nextTargetRps = canIncrease ? clampAimdRps(curRps + AIMD_RPS_POLICY.additiveStepRps, curRps) : curRps;
+  const rawNextRps = canIncrease ? clampAimdRps(curRps + AIMD_RPS_POLICY.additiveStepRps, curRps) : curRps;
+  const nextTargetRps = (canIncrease && curRps < AIMD_RPS_POLICY.defaultRps && p95Ms >= AIMD_RPS_POLICY.p95HealthyCeilingMs)
+    ? Math.min(AIMD_RPS_POLICY.defaultRps, rawNextRps) : rawNextRps;
   const rpsIncreased = nextTargetRps > curRps;
   const shouldDecay = curStrikes > 0 && nextHealthy >= AIMD_RPS_POLICY.strikeDecayHealthyWindow;
-  if (!rpsIncreased && !shouldDecay) return { action: 'none', shouldCas: false, p95Ms: latEval.p95Ms };
+  if (!rpsIncreased && !shouldDecay) return { action: 'none', shouldCas: false, p95Ms };
   return {
     action: rpsIncreased && shouldDecay ? 'additive_increase_and_strike_decay' : (shouldDecay ? 'strike_decay' : 'additive_increase'),
     shouldCas: true, expectedGeneration: Math.max(1, Math.floor(Number(slot.aimdGeneration) || 1)),
-    nextTargetRps, nextStrikeCount: shouldDecay ? 0 : curStrikes, cooldownSec: 0, p95Ms: latEval.p95Ms,
+    nextTargetRps, nextStrikeCount: shouldDecay ? 0 : curStrikes, cooldownSec: 0, p95Ms,
     reason: shouldDecay ? 'aimd_strike_decay' : 'aimd_additive_increase'
   };
 }

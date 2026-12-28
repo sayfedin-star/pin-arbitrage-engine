@@ -18,7 +18,7 @@ import {
   AUTH_MAX_SHARDS_PER_COOKIE_BOUNDS, DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE,
   DEFAULT_WORKSPACE_ID, normalizeAuthMaxShardsPerCookie, parsePositiveWorkspaceId
 } from './settings-helpers.mjs';
-import { buildPoolCookieSource, toAuthIsoOrNull, toAuthTsMs } from './auth-session-sql.mjs';
+import { buildPoolCookieSource, resetIdleAimdCookiePoolTargets, toAuthIsoOrNull, toAuthTsMs } from './auth-session-sql.mjs';
 import {
   normalizeCookiePlaintextForFingerprint, orderPoolForShard, sanitizeCookieLabel, formatPoolCookieRow,
   buildCookiePoolSummaryProjection, selectWorkspaceCookiePoolRowsSql, selectWorkspaceCookieRowByIdSql,
@@ -121,40 +121,54 @@ export function resolvePrimaryCookieFromPoolRows(rows, workspaceId = DEFAULT_WOR
   };
 }
 
-/**
- * Loads and decrypts all enabled pool cookies for `workspaceId` once at shard startup (`ORDER BY id ASC`).
- */
+const IDLE_AIMD_RESET_MS = 6 * 3600 * 1000;
+function hasIdleAimdResetCandidate(rows, nowMs = Date.now()) {
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    if (!r || r.is_enabled === false) continue;
+    const h = String(r.cookie_health || 'untested').trim().toLowerCase();
+    const rps = Number(r.aimd_target_rps);
+    const cdMs = toAuthTsMs(r.auth_cooldown_until);
+    if ((h !== 'valid' && h !== 'untested') || Number(r.backoff_strike_count || 0) !== 0 || !Number.isFinite(rps) || rps >= AIMD_RPS_POLICY.defaultRps || cdMs > nowMs) continue;
+    const lastActMs = Math.max(toAuthTsMs(r.updated_at), toAuthTsMs(r.cookie_checked_at), cdMs, toAuthTsMs(r.created_at));
+    if (lastActMs > 0 && lastActMs <= nowMs - IDLE_AIMD_RESET_MS) return true;
+  }
+  return false;
+}
+
+/** Loads and decrypts all enabled pool cookies for `workspaceId` once at shard startup (`ORDER BY id ASC`). */
 export async function loadWorkspaceCookiePool(sql, workspaceId = DEFAULT_WORKSPACE_ID, { env = null, enabledOnly = true } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   if (typeof sql !== 'function') {
-    return {
-      workspaceId: wid, cookies: [], decryptFailedCookies: [],
-      decryptFailedCount: 0, firstDecryptError: null, authMaxConcurrentShardsPerCookie: DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE
-    };
+    return { workspaceId: wid, cookies: [], decryptFailedCookies: [], decryptFailedCount: 0, firstDecryptError: null, authMaxConcurrentShardsPerCookie: DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE };
   }
-  const [rows, policy] = await Promise.all([
+  const [rawRows, policy] = await Promise.all([
     selectWorkspaceCookiePoolRowsSql(sql, wid, { includeEnc: true, enabledOnly }),
     fetchWorkspaceCookiePolicySql(sql, wid)
   ]);
-  const cookies = [];
-  const decryptFailedCookies = [];
-  let decryptFailedCount = 0;
-  let firstDecryptError = null;
+  let rows = rawRows;
+  if (hasIdleAimdResetCandidate(rows)) {
+    const resetOut = await resetIdleAimdCookiePoolTargets(sql, wid);
+    if (resetOut?.ok) {
+      if (resetOut.resetCount > 0 && Array.isArray(resetOut.resetRows)) {
+        const byId = new Map(resetOut.resetRows.map((r) => [Number(r.id), r]));
+        rows = rows.map((r) => {
+          const u = byId.get(Number(r?.id));
+          return u ? { ...r, aimd_target_rps: u.aimd_target_rps ?? AIMD_RPS_POLICY.defaultRps, aimd_generation: u.aimd_generation ?? (Number(r.aimd_generation || 1) + 1) } : r;
+        });
+      } else {
+        rows = await selectWorkspaceCookiePoolRowsSql(sql, wid, { includeEnc: true, enabledOnly });
+      }
+    }
+  }
+  const cookies = [], decryptFailedCookies = [];
+  let decryptFailedCount = 0, firstDecryptError = null;
   for (const row of rows) {
     const dec = decryptPoolCookieRow(row, wid, { env });
     if (!dec) continue;
-    if (dec.decryptFailed) {
-      decryptFailedCount += 1;
-      decryptFailedCookies.push(dec);
-      if (!firstDecryptError) firstDecryptError = dec.errorCode || 'SECRET_DECRYPT_FAILED';
-    } else if (dec.hasCookie) {
-      cookies.push(dec);
-    }
+    if (dec.decryptFailed) { decryptFailedCount += 1; decryptFailedCookies.push(dec); if (!firstDecryptError) firstDecryptError = dec.errorCode || 'SECRET_DECRYPT_FAILED'; }
+    else if (dec.hasCookie) cookies.push(dec);
   }
-  return {
-    workspaceId: wid, cookies, decryptFailedCookies, decryptFailedCount, firstDecryptError,
-    authMaxConcurrentShardsPerCookie: normalizeAuthMaxShardsPerCookie(policy.auth_max_concurrent_shards_per_cookie, DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE)
-  };
+  return { workspaceId: wid, cookies, decryptFailedCookies, decryptFailedCount, firstDecryptError, authMaxConcurrentShardsPerCookie: normalizeAuthMaxShardsPerCookie(policy.auth_max_concurrent_shards_per_cookie, DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE) };
 }
 
 /**
@@ -381,19 +395,7 @@ export async function persistPoolCookieProbeResult(
   return { cookie: updated ? formatPoolCookieRow(updated) : null, summary };
 }
 
-export async function getWorkspaceCookieStatus(sql, workspaceId = DEFAULT_WORKSPACE_ID, { env = process.env, nowMs = Date.now(), queueDepth = 0, includeCookieEnc = true } = {}) {
-  return getWorkspaceCookiePoolSummary(sql, workspaceId, { env, nowMs, queueDepth, includeCookieEnc });
-}
-
-export async function saveWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_ID, rawCookie = '', options = {}) {
-  return addWorkspaceCookie(sql, workspaceId, rawCookie, options);
-}
-
-export async function clearWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_ID, options = {}) {
-  return clearWorkspaceCookiePool(sql, workspaceId, options);
-}
-
-export async function resolveActivePinterestCookie(sql, { workspaceId = DEFAULT_WORKSPACE_ID, env = null, shardIndex = 0 } = {}) {
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  return resolvePrimaryPoolCookie(sql, wid, { env, shardIndex });
-}
+export const getWorkspaceCookieStatus = (sql, wid = DEFAULT_WORKSPACE_ID, opts = {}) => getWorkspaceCookiePoolSummary(sql, wid, opts);
+export const saveWorkspaceCookie = (sql, wid = DEFAULT_WORKSPACE_ID, rawCookie = '', opts = {}) => addWorkspaceCookie(sql, wid, rawCookie, opts);
+export const clearWorkspaceCookie = (sql, wid = DEFAULT_WORKSPACE_ID, opts = {}) => clearWorkspaceCookiePool(sql, wid, opts);
+export const resolveActivePinterestCookie = (sql, { workspaceId = DEFAULT_WORKSPACE_ID, env = null, shardIndex = 0 } = {}) => resolvePrimaryPoolCookie(sql, parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID, { env, shardIndex });

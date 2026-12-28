@@ -88,9 +88,6 @@ window.watchlistApp = function watchlistApp() {
     syncingCreatorKeys: {},
     extractingPinKeys: {},
     isBulkExtractingPins: false,
-    watchlistPinsAutoRelatedEnabled: false,
-    watchlistPinsRelatedLimit: 30,
-    isSavingPinsAutoRelated: false,
     removingIds: {},
     isImportingFromRadar: false,
 
@@ -111,10 +108,7 @@ window.watchlistApp = function watchlistApp() {
         this.isSidebarCollapsed = localStorage.getItem('pae_sidebar_collapsed') === 'true';
       } catch (_) {}
 
-      await Promise.all([
-        this.loadWatchlist(),
-        this.loadWatchlistPinSettings()
-      ]);
+      await this.loadWatchlist();
       this.refreshIcons();
       if (typeof this.$watch === 'function') {
         const refresh = () => this.refreshIcons();

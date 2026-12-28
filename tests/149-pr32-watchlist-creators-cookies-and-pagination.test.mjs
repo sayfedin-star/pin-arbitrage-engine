@@ -311,7 +311,9 @@ describe('149.3 — P2-10, P2-17 & P3-06: Array Caps, Creator Batch Dedup & Dire
 
     const app = await createPooledTestApp({ sql });
     try {
-      assert.equal((await app.inject({ method: 'POST', url: '/api/watchlist/pins/extract-related', headers: HDR(1), payload: { pin_ids: pins501 } })).statusCode, 400);
+      assert.equal((await app.inject({ method: 'POST', url: '/api/watchlist/pins/extract-related', headers: HDR(1), payload: { pin_ids: pins501 } })).statusCode, 404);
+      assert.equal((await app.inject({ method: 'POST', url: '/api/related-pins/extract', headers: HDR(1), payload: { pin_ids: pins501 } })).statusCode, 400);
+      assert.equal((await app.inject({ method: 'POST', url: '/api/related-pins/extract', headers: HDR(1), payload: { pin_ids: pins501.slice(0, 51) } })).statusCode, 400);
       assert.equal((await app.inject({ method: 'POST', url: '/api/creators/tracked-pins/bulk', headers: HDR(1), payload: { competitor_id: 201, mode: 'ids', pin_ids: pins501 } })).statusCode, 400);
       assert.equal((await app.inject({ method: 'DELETE', url: '/api/creators/tracked-pins', headers: HDR(1), payload: { competitor_id: 201, pin_ids: pins501 } })).statusCode, 400);
       assert.equal((await app.inject({ method: 'DELETE', url: `/api/creators/tracked-pins?pin_ids=${pins501.join(',')}`, headers: HDR(1) })).statusCode, 400);

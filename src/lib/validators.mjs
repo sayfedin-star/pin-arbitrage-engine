@@ -394,19 +394,21 @@ export function normalizeCreatorRoleFilter(rawRole) {
   return (r === 'origin' || r === 'saved_by') ? r : 'all';
 }
 
-/**
- * Deduplicates and numerically sorts valid positive safe integers from an array.
- */
+/** Deduplicates and numerically sorts valid positive safe integers from an array. */
 export function normalizePositiveIntList(ids) {
   if (!Array.isArray(ids) || ids.length === 0) return [];
-  return Array.from(new Set(
-    ids.map((id) => parseStrictPositiveInt(id)).filter((n) => n !== null)
-  )).sort((a, b) => a - b);
+  return Array.from(new Set(ids.map((id) => parseStrictPositiveInt(id)).filter((n) => n !== null))).sort((a, b) => a - b);
 }
 
-/**
- * Returns true when `signal` is aborted or `err` represents an AbortError (`AbortError` / `ABORT_ERR`).
- */
+/** Deduplicates valid positive safe integers from an array while preserving original order. */
+export function dedupePositiveIdListPreserveOrder(ids) {
+  if (!Array.isArray(ids) || ids.length === 0) return [];
+  const out = [], seen = new Set();
+  for (const id of ids) { const n = parseStrictPositiveInt(id); if (n !== null && !seen.has(n)) { seen.add(n); out.push(n); } }
+  return out;
+}
+
+/** Returns true when `signal` is aborted or `err` represents an AbortError (`AbortError` / `ABORT_ERR`). */
 export function isAbortError(err, signal = null) {
   return Boolean(signal?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR');
 }

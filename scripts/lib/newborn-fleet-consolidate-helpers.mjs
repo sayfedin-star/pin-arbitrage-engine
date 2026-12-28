@@ -131,7 +131,7 @@ export async function consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs,
       const shardsMap = isPlainObject(existingTelemetry.shards) ? existingTelemetry.shards : {};
       const shardEntries = Object.values(shardsMap).filter(isPlainObject);
 
-      const totals = { scrolled_pins: 0, matched_repins: 0, db_pre_hydrated: 0, hydrated_pins: 0, dismissed_skipped: 0, already_known_skipped: 0, net_new_pins: 0 };
+      const totals = { scrolled_pins: 0, matched_repins: 0, db_pre_hydrated: 0, hydrated_pins: 0, dismissed_skipped: 0, already_known_skipped: 0, net_new_pins: 0, auth_zone_requests: 0 };
       let anyRateLimited = false;
       let anyPartialTimeout = false;
       let partialTimeoutShards = 0;
@@ -140,7 +140,12 @@ export async function consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs,
       let totalKeywordsRemaining = 0;
       const mergedSurfacesSet = new Set((Array.isArray(runRow.surfaces_used) ? runRow.surfaces_used : []).map((s) => String(s || '').trim()).filter(Boolean));
       for (const s of shardEntries) {
-        for (const k of Object.keys(totals)) totals[k] += Number(s[k] || 0);
+        for (const k of Object.keys(totals)) {
+          const val = k === 'auth_zone_requests'
+            ? (s.auth_zone_requests ?? s.router?.auth_zone_requests ?? s.router?.authZoneRequests ?? 0)
+            : (s[k] || 0);
+          totals[k] += Number(val || 0);
+        }
         const shardStatus = String(s.status || '').trim();
         if (FINISHED_SHARD_STATUSES.has(shardStatus)) telemetryFinishedShards++;
         if (shardStatus === 'partial_rate_limited') anyRateLimited = true;
@@ -228,6 +233,7 @@ export async function consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs,
         } : {}),
         ...(anyPartialTimeout || hasPendingWorkItems ? { partial_timeout_shards: partialTimeoutShards, keywords_completed: effCompletedKw, keywords_remaining: effPendingKw } : {}),
         net_new_pins_count: effectiveNetNewPins,
+        auth_zone_requests: totals.auth_zone_requests,
         funnel: { ...(existingTelemetry.funnel || {}), ...totals, verified_winners: verifiedWinners, net_new_pins: effectiveNetNewPins },
         consolidated_at: new Date(nowMs).toISOString()
       };
@@ -320,6 +326,7 @@ export async function consolidateNewbornDbRun(sql, { runId, requestedWid, nowMs,
         shards_total: shardsTotal, shards_completed: shardsCompleted, shards_failed: shardsFailed,
         ...(anyPartialTimeout || hasPendingWorkItems ? { partial_timeout_shards: partialTimeoutShards, keywords_completed: effCompletedKw, keywords_remaining: effPendingKw } : {}),
         scrolled_pins: totals.scrolled_pins, db_pre_hydrated: totals.db_pre_hydrated, hydrated_pins: totals.hydrated_pins,
+        auth_zone_requests: totals.auth_zone_requests,
         verified_winners: verifiedWinners, golden_pins_count: goldenCount,
         net_new_pins: effectiveNetNewPins, surfaces_used: mergedSurfaces, auto_resume: autoResume, rehunt_chain: rehuntChain
       };

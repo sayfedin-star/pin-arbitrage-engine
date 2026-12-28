@@ -30,6 +30,8 @@ import {
 } from './work-items-repo.mjs';
 import { hydrateStage0TaxonomyBatch } from './stage0-taxonomy-hydrator.mjs';
 
+const MAX_TOTAL_PIVOTS_PER_RUN = 300;
+
 /**
  * Stage-0 Planner & Work-Item Persistence:
  * - On resume runs (existing rows in `newborn_run_work_items`), re-balances remaining `'pending'`
@@ -120,11 +122,19 @@ export async function planAndPersistStage0WorkItems(sql, {
   );
   const maxPivotsPerSeed = Math.min(MAX_IDEA_AUTO_PIVOTS, Math.max(1, Math.floor(ideaPinTarget / NATURAL_IPSF_PAGE_SIZE)));
 
-  const pivotRecords = [];
+  const pivotCandidates = [];
   if (activity.ideasEnabled && activity.searchEnabled && cleanKeywords.length > 0) {
-    for (const kw of cleanKeywords) {
+    const rankedSeeds = cleanKeywords.map((kw) => {
       const slug = slugifyInterestTerm(kw).slice(0, 255);
       const entry = slug ? hydration.taxonomyBySlug.get(slug) : null;
+      const rawVol = entry?.search_volume;
+      const vol = rawVol !== null && rawVol !== undefined && rawVol !== '' && Number.isFinite(Number(rawVol))
+        ? Number(rawVol)
+        : -1;
+      return { kw, slug, entry, vol };
+    }).sort((a, b) => (b.vol - a.vol) || a.kw.localeCompare(b.kw));
+
+    for (const { kw, slug, entry, vol } of rankedSeeds) {
       if (!entry || !entry.mapped || !entry.interest_id) continue;
       const selected = selectDistinctPivotQueries(entry, {
         coveredSet: globalSeenSet, seedKeys: globalSeedSet, maxPivots: maxPivotsPerSeed
@@ -136,17 +146,22 @@ export async function planAndPersistStage0WorkItems(sql, {
         const key = normalizeWorkItemKey(piv.normalized);
         if (!key || globalSeenSet.has(key)) continue;
         globalSeenSet.add(key);
-        pivotRecords.push({
-          item_kind: 'pivot',
-          item_key: key,
-          payload: sanitizeForJsonb({
-            query: piv.query, root_seed_query: kw, source_url: toRelativeIdeaSourceUrl(piv.url, fallbackUrl),
-            interest_id: entry.interest_id, target_pins: perPivotTarget
-          })
+        pivotCandidates.push({
+          vol,
+          record: {
+            item_kind: 'pivot',
+            item_key: key,
+            payload: sanitizeForJsonb({
+              query: piv.query, root_seed_query: kw, source_url: toRelativeIdeaSourceUrl(piv.url, fallbackUrl),
+              interest_id: entry.interest_id, target_pins: perPivotTarget
+            })
+          }
         });
       }
     }
   }
+  pivotCandidates.sort((a, b) => (b.vol - a.vol) || a.record.item_key.localeCompare(b.record.item_key));
+  const pivotRecords = pivotCandidates.slice(0, MAX_TOTAL_PIVOTS_PER_RUN).map((entry) => entry.record);
 
   let pivotTargetShards = Array.from({ length: effectiveShards }, (_, idx) => idx);
   const ideasShardByKeyword = new Map();

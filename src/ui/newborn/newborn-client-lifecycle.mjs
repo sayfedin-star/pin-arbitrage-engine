@@ -110,7 +110,6 @@ export function getNewbornClientLifecycleJs() {
 
         getActiveMaxPinAgeDays() {
           const raw = this.activeFolder?.max_pin_age_days ??
-            this.activeFolder?.pin_graph_rules?.max_pin_age_days ??
             this.workspaceSettings?.max_pin_age_days ??
             30;
           const n = Number(raw);

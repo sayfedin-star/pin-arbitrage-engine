@@ -12,21 +12,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  clampSerpQuota,
-  resolveEffectiveSerpQuota
-} from '../src/modules/keywords/settings.mjs';
+import { clampSerpQuota, resolveEffectiveSerpQuota } from '../src/modules/keywords/settings.mjs';
 import { sanitizeFolderMetadataPatch } from '../src/modules/keywords/folders-crud-helpers.mjs';
 import { fetchSerpSearchPages } from '../src/modules/keywords/serp-crawler-fetch.mjs';
-import {
-  resolveClampedDirectCrawlPages,
-  resolveClampedSerpMaxPins
-} from '../src/routes/keywords-sync-helpers.mjs';
+import { resolveClampedDirectCrawlPages, resolveClampedSerpMaxPins } from '../src/routes/keywords-sync-helpers.mjs';
 import { planSeedDedupAndReuse } from '../src/modules/related-pins/rule-evaluator.mjs';
-import {
-  launchManualRelatedSeedDeep,
-  launchWatchlistPinsRelatedFleet
-} from '../src/modules/related-pins/seed-deep-dispatch.mjs';
+import { launchManualRelatedSeedDeep } from '../src/modules/related-pins/seed-deep-dispatch.mjs';
 import { probeCreatorsDue } from '../src/modules/fanout/fanout-due-probes.mjs';
 import { parseOptionalPositiveInt } from '../scripts/lib/fleet-matrix.mjs';
 import { runSettledFatalSafe } from '../scripts/lib/fleet-runner.mjs';
@@ -263,7 +254,8 @@ describe('112.2 P0-8 runSettledFatalSafe & Fatal PG SQLSTATE Propagation', () =>
     const rbSql = createMockSql((q) => {
       if (/FROM keyword_folders/i.test(q)) return [{ id: 15, workspace_id: 2, name: 'Camp', metadata: {} }];
       if (/FROM visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00Z' }];
-      if (/FROM universal_master_pins/i.test(q)) return [{ pin_id: '100000000031', title: 'Seed' }];
+      if (/INSERT INTO cluster_seeds/i.test(q)) return [{ pin_id: '100000000031' }];
+      if (/FROM campaign_pin_graph_seeds/i.test(q) && /SELECT/i.test(q)) return [{ seed_pin_id: '100000000031', status: 'failed' }];
       if (/UPDATE campaign_pin_graph_seeds[\s\S]*SET status\s*=\s*'failed'/i.test(q)) throw makePgFatalErr('42703', 'bad col');
       return [];
     });
@@ -304,11 +296,16 @@ describe('112.3 P0-5/P0-6 Option B+ Related Pins Hardening', () => {
     const campDismissSql = campSql.calls.find((c) => /FROM campaign_dismissed_pins/i.test(c.sql));
     assert.ok(campDismissSql && !/workspace_newborn_pins|campaign_tracked_pins[\s\S]*is_active\s*=\s*FALSE/i.test(campDismissSql.sql));
 
-    // Zero cross-campaign seed minting on standalone & watchlist launches + standalone staging
-    const standaloneSql = createMockSql((q) => (/FROM visible_links/i.test(q) ? [{ owned: true, anchor_ts: '2026-12-01T00:00:00Z' }] : []));
+    // Zero cross-campaign seed minting on standalone & watchlist_all launches + standalone staging
+    const standaloneSql = createMockSql((q, vals) => {
+      if (/FROM visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00Z' }];
+      if (/FROM workspace_watchlist/i.test(q)) return [{ entity_key: '100000000052' }];
+      if (/INSERT INTO cluster_seeds/i.test(q)) return (vals.find((v) => Array.isArray(v)) || ['100000000051']).map((pin_id) => ({ pin_id }));
+      return [];
+    });
     await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
       await launchManualRelatedSeedDeep(standaloneSql, { workspaceId: 1, folderId: null, pinIds: ['100000000051'], env: { GITHUB_TOKEN: 'ghp_t', GITHUB_REPOSITORY: 'o/r' } });
-      await launchWatchlistPinsRelatedFleet(standaloneSql, { workspaceId: 1, pinIds: ['100000000052'], env: { GITHUB_TOKEN: 'ghp_t', GITHUB_REPOSITORY: 'o/r' } });
+      await launchManualRelatedSeedDeep(standaloneSql, { workspaceId: 1, folderId: null, scope: 'watchlist_all', env: { GITHUB_TOKEN: 'ghp_t', GITHUB_REPOSITORY: 'o/r' } });
     });
     await finalizeCrawledSeedStaging(standaloneSql, {
       seed: { pin_id: '100000000051', workspace_id: 1 },

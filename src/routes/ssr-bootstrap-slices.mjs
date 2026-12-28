@@ -116,7 +116,7 @@ function attachActiveFolderCounts(entry, detail, { includeTaxonomySeed = false }
   const pinnedDomainCount = Number(hc?.pinned_domain_count ?? detail.pinned_domain_count ?? 0);
   const newbornInboxCount = Number(hc?.newborn_inbox_count ?? detail.newborn_inbox_count ?? 0);
   const pinGraphSeedsCount = Number(hc?.pin_graph_seeds_count ?? detail.pin_graph_seeds_count ?? entry.pin_graph_seeds_count ?? 0);
-  const rawMaxAge = detail.max_pin_age_days ?? detail.pin_graph_rules?.max_pin_age_days;
+  const rawMaxAge = detail.max_pin_age_days;
   const parsedMaxAge = rawMaxAge != null && rawMaxAge !== '' ? Number(rawMaxAge) : NaN;
   const maxPinAgeDays = Number.isFinite(parsedMaxAge) && parsedMaxAge > 0 ? Math.round(parsedMaxAge) : null;
   return {

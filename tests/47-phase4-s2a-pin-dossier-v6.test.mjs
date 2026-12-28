@@ -405,24 +405,28 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
 
       edgeExists = true;
       sql.calls.length = 0;
-      await withMockedGlobalFetch(async () => new Response('upstream unavailable', { status: 503 }), async () => {
+      let trackEgressCalls = 0;
+      await withMockedGlobalFetch(async () => {
+        trackEgressCalls += 1;
+        return new Response('upstream unavailable', { status: 503 });
+      }, async () => {
         const okRes = await postTrack('900000001234', { candidate_pin_id: '900000009999', watchlist_only: true });
         assert.equal(okRes.statusCode, 200, okRes.body);
         assert.deepEqual(okRes.json(), {
           success: true, seed_pin_id: '900000001234', destination: 'watchlist',
           tracked_pin_ids: ['900000009999'], newly_tracked_count: 1, already_tracked_count: 0,
           folder_id: null, folder_name: null, enrolled_campaigns: [],
-          pin_id: '900000009999', has_dossier: true, is_watchlisted: true, hydrated: false, dossier_url: '/pin/900000009999'
+          pin_id: '900000009999', has_dossier: true, is_watchlisted: true, hydrated: true, dossier_url: '/pin/900000009999'
         });
       });
+      assert.equal(trackEgressCalls, 0, 'PR-12 Zero-VPS-Egress: related-pins/track must perform 0 outbound Pinterest fetches');
       assert.ok(sql.calls.some((c) => /INSERT INTO universal_master_pins/i.test(c.sql) && /pins_daily_metrics/i.test(c.sql)));
       assert.ok(sql.calls.some((c) => /INSERT INTO workspace_watchlist/i.test(c.sql)));
 
-      const liveTrack = await trackRelatedPinCandidatesBatch({
-        sql, seedPinId: '900000001234', candidatePinIds: ['900000009999'], workspaceId: 2, watchlistOnly: true, singleMode: true,
-        hydratePinFn: async () => ({ ok: true, pin: { pin_id: '900000009999', title: 'Live Hydrated Rye', save_count: 410, repin_count: 62 } })
+      const directTrack = await trackRelatedPinCandidatesBatch({
+        sql, seedPinId: '900000001234', candidatePinIds: ['900000009999'], workspaceId: 2, watchlistOnly: true, singleMode: true
       });
-      assert.equal(liveTrack.hydrated && liveTrack.has_dossier && liveTrack.is_watchlisted, true);
+      assert.equal(directTrack.hydrated && directTrack.has_dossier && directTrack.is_watchlisted, true);
     } finally {
       resetAllBreakers();
       await app.close();

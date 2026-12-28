@@ -7,7 +7,7 @@
  *   - Overnight sequential train (`overnight` / `overnight_tail`):
  *       Zone-B = 20, Zone-A = min(20, K * perCookie) (20 if Pure Guest or `K = 0`)
  *   - Daytime interactive user bursts (`interactive` / `manual`):
- *       Zone-B = 12 (16 mega-cluster >= 200 keywords), Zone-A = min(12|16, K * perCookie)
+ *       Zone-B = 20, Zone-A = min(20, K * perCookie)
  *   - Daytime 3-prong post-crawl fan-out (`fanout`):
  *       6 shards per prong (6 + 6 + 6 = 18 <= 20)
  */
@@ -24,9 +24,7 @@ import {
 
 const REPO_RUNNER_CAP = MANUAL_SHARDS_PER_COOKIE_MAX;
 const OVERNIGHT_CAP = MANUAL_SHARDS_PER_COOKIE_MAX;
-const MEGA_CLUSTER_KEYWORD_THRESHOLD = 200;
-const INTERACTIVE_BASE_CAP = 12;
-const INTERACTIVE_MEGA_CLUSTER_CAP = 16;
+const INTERACTIVE_BASE_CAP = MANUAL_SHARDS_PER_COOKIE_MAX;
 const FANOUT_PRONG_CAP = 6;
 
 export const CANONICAL_NEWBORN_RUN_TYPES = Object.freeze(['discovery', 'auto_cycle', 'scheduled_rehunt']);
@@ -63,7 +61,6 @@ const WORKFLOW_ALIASES = Object.freeze({
   'newborn-hunter': 'newborn',
   'newborn-hunter.yml': 'newborn',
   related_pins: 'related_pins',
-  related_drain: 'related_pins',
   cluster_intel: 'related_pins',
   cluster_intelligence: 'related_pins',
   'related-pins-crawler': 'related_pins',
@@ -78,7 +75,6 @@ const LANE_ALIASES = Object.freeze({
   cron: 'overnight',
   scheduled_rehunt: 'overnight_tail',
   rehunt: 'overnight_tail',
-  related_drain: 'overnight_tail',
   scheduled_related: 'overnight_tail',
   fanout: 'fanout',
   fan_out: 'fanout',
@@ -92,7 +88,6 @@ const LANE_ALIASES = Object.freeze({
 });
 
 const TAIL_WORKFLOWS = new Set(['newborn', 'related_pins']);
-const MEGA_CLUSTER_WORKFLOWS = new Set(['daily_pulse', 'newborn', 'taxonomy', 'generic']);
 
 function normalizeToken(raw) {
   return String(raw ?? '').trim().toLowerCase();
@@ -113,7 +108,6 @@ function resolveEffectiveLane({
   lane = '',
   triggerSource = '',
   runType = '',
-  crawlMode = '',
   env = null
 }) {
   const explicitRaw = normalizeToken(lane);
@@ -128,7 +122,6 @@ function resolveEffectiveLane({
   const safeEnv = env && typeof env === 'object' ? env : {};
   const triggerToken = normalizeToken(triggerSource || safeEnv.TRIGGER_SOURCE || '');
   const runTypeToken = normalizeToken(runType);
-  const crawlModeToken = normalizeToken(crawlMode);
   const eventToken = normalizeToken(safeEnv.GITHUB_EVENT_NAME);
 
   if (triggerToken === 'overnight') return 'overnight';
@@ -137,7 +130,6 @@ function resolveEffectiveLane({
   if (
     triggerToken === 'scheduled_rehunt' ||
     triggerToken === 'rehunt' ||
-    triggerToken === 'related_drain' ||
     triggerToken === 'scheduled_related'
   ) {
     return 'overnight_tail';
@@ -157,11 +149,10 @@ function resolveEffectiveLane({
   }
 
   if (runTypeToken === 'scheduled_rehunt' || runTypeToken === 'auto_cycle') return 'overnight_tail';
-  if (crawlModeToken === 'related_drain') return 'overnight_tail';
   if (eventToken === 'schedule') return resolveOvernightLaneForWorkflow(workflow);
 
   const workflowToken = normalizeToken(rawWorkflow);
-  if (workflowToken === 'scheduled_rehunt' || workflowToken === 'related_drain') return 'overnight_tail';
+  if (workflowToken === 'scheduled_rehunt') return 'overnight_tail';
 
   return 'interactive';
 }
@@ -224,13 +215,11 @@ export function resolveFleetLaneBudget(options = {}) {
     lane = '',
     triggerSource = '',
     runType = '',
-    crawlMode = '',
     zone = 'zone_b',
     phase1bOnly = false,
     keywordCount = 0,
     queueDepth = null,
     minTargetRps = null,
-    isMegaCluster = undefined,
     requestedMaxShards = null,
     guestOnly = false,
     healthyCookieCount = null,
@@ -249,7 +238,6 @@ export function resolveFleetLaneBudget(options = {}) {
     lane,
     triggerSource,
     runType,
-    crawlMode,
     env
   });
   const isOvernightRegime = resolvedLane === 'overnight' || resolvedLane === 'overnight_tail';
@@ -261,25 +249,15 @@ export function resolveFleetLaneBudget(options = {}) {
   const effectiveQueueDepth = (queueDepth !== null && queueDepth !== undefined && Number.isFinite(Number(queueDepth)))
     ? Math.max(0, Math.floor(Number(queueDepth)))
     : safeKeywordCount;
-  const megaClusterActive = (
-    resolvedLane === 'interactive' &&
-    isMegaCluster !== false &&
-    MEGA_CLUSTER_WORKFLOWS.has(canonicalWorkflow) &&
-    safeKeywordCount >= MEGA_CLUSTER_KEYWORD_THRESHOLD
-  );
 
-  const isPhase1bOnlySweep = Boolean(phase1bOnly);
   let baseCap = INTERACTIVE_BASE_CAP;
   if (isOvernightRegime) {
     baseCap = OVERNIGHT_CAP;
   } else if (resolvedLane === 'fanout') {
     baseCap = FANOUT_PRONG_CAP;
-  } else if (resolvedLane === 'interactive' && isPhase1bOnlySweep) {
-    baseCap = REPO_RUNNER_CAP;
   }
 
-  let zoneBMaxShards = (megaClusterActive && !isPhase1bOnlySweep) ? INTERACTIVE_MEGA_CLUSTER_CAP : baseCap;
-  zoneBMaxShards = Math.max(MANUAL_SHARDS_PER_COOKIE_MIN, Math.min(REPO_RUNNER_CAP, zoneBMaxShards));
+  let zoneBMaxShards = Math.max(MANUAL_SHARDS_PER_COOKIE_MIN, Math.min(REPO_RUNNER_CAP, baseCap));
 
   if (requestedMaxShards !== null && requestedMaxShards !== undefined && requestedMaxShards !== '') {
     const parsedReq = Number(requestedMaxShards);
@@ -319,9 +297,7 @@ export function resolveFleetLaneBudget(options = {}) {
     effectiveShardsPerCookie,
     baseCap,
     repoCap: REPO_RUNNER_CAP,
-    phase1bOnly: isPhase1bOnlySweep,
-    isMegaCluster: megaClusterActive,
-    megaClusterThreshold: MEGA_CLUSTER_KEYWORD_THRESHOLD,
+    phase1bOnly: Boolean(phase1bOnly),
     maxConcurrentRunsPerWorkspace
   });
 }
