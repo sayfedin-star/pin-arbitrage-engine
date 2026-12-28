@@ -21,7 +21,7 @@ import {
   updateWorkspaceCookie, deleteWorkspaceCookie, resolvePoolCookieById, buildZoneAGuardTelemetry
 } from '../modules/workspaces/context.mjs';
 import { createWorkspacePinterestAuthHooks } from '../modules/workspaces/auth-session-guard.mjs';
-import { MAX_WORKSPACE_COOKIES, loadWorkspaceCookiePool } from '../modules/workspaces/cookie-pool.mjs';
+import { MAX_WORKSPACE_COOKIES, addWorkspaceCookie, loadWorkspaceCookiePool } from '../modules/workspaces/cookie-pool.mjs';
 import { createDisconnectAbortController } from './route-bounds-helpers.mjs';
 import {
   COOKIE_PROBE_TIMEOUT_MS, createPerCookieProbeTimeoutSignal,
@@ -243,7 +243,8 @@ async function handleSaveCookieRequest(request, reply, successStatus = 201) {
     if (body?.is_enabled !== undefined && typeof body.is_enabled !== 'boolean') {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'is_enabled must be a boolean.' }, 400, -1);
     }
-    const saved = await saveWorkspaceCookie(sql, workspaceId, String(body?.cookie ?? '').trim(), {
+    const writeCookieFn = (body?.label !== undefined || body?.is_enabled !== undefined) ? addWorkspaceCookie : saveWorkspaceCookie;
+    const saved = await writeCookieFn(sql, workspaceId, String(body?.cookie ?? '').trim(), {
       label: body?.label, is_enabled: body?.is_enabled, env
     });
     await invalidateCookieBootstrap(workspaceId);
