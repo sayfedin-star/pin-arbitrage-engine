@@ -213,7 +213,8 @@ export async function runPhase1AWorkStealingSweep(sql, {
     stats.rowsClaimed += claimedRows.length;
 
     let allDuplicateInSweep = false;
-    let batchErr = null;
+    let sweepErr = null;
+    let releaseErr = null;
     try {
       const freshRows = [];
       for (const row of claimedRows) {
@@ -229,20 +230,22 @@ export async function runPhase1AWorkStealingSweep(sql, {
         stats.rowsProcessed += freshRows.length;
       }
     } catch (err) {
-      batchErr = err;
-      throw err;
+      sweepErr = err;
     } finally {
       try {
         await releaseBatchFn(sql, leaseToken);
         stats.releasedBatches += 1;
-      } catch (releaseErr) {
-        if (isFatalPgSqlError(releaseErr)) throw releaseErr;
-        if (logger && typeof logger.warn === 'function') {
-          logger.warn(`[phase1a-lease-queue] Lease batch release warning (${leaseToken}): ${releaseErr?.message || releaseErr}`);
+      } catch (rErr) {
+        releaseErr = rErr;
+        if (!isFatalPgSqlError(rErr) && logger && typeof logger.warn === 'function') {
+          logger.warn(`[phase1a-lease-queue] Lease batch release warning (${leaseToken}): ${rErr?.message || rErr}`);
         }
-        if (!batchErr) throw releaseErr;
       }
     }
+
+    if (releaseErr && isFatalPgSqlError(releaseErr)) throw releaseErr;
+    if (sweepErr) throw sweepErr;
+    if (releaseErr) throw releaseErr;
 
     if (allDuplicateInSweep) break;
     if (typeof shouldStop === 'function' && shouldStop()) {
