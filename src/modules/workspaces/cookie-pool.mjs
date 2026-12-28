@@ -274,20 +274,21 @@ export async function addWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_ID
       }
       const claimed = new Set();
       const pendingUpgrades = [];
+      let duplicateDetected = false;
       for (const row of existing) {
         const rowId = Number(row?.id);
         const existingFp = row?.cookie_fingerprint ? String(row.cookie_fingerprint).trim() : '';
         if (existingFp) {
-          if (incomingCandidateSet.has(existingFp)) throw createDuplicateCookieError();
+          if (incomingCandidateSet.has(existingFp)) duplicateDetected = true;
           claimed.add(existingFp);
         }
         if (!row?.cookie_enc) continue;
         const dec = decryptPoolCiphertext(row.cookie_enc, wid, rowId, { env });
         if (dec.decryptFailed || !dec.rawCookie) continue;
         const rowCanonical = normalizeCookiePlaintextForFingerprint(dec.rawCookie);
-        if (rowCanonical && incomingCanonical && rowCanonical === incomingCanonical) throw createDuplicateCookieError();
+        if (rowCanonical && incomingCanonical && rowCanonical === incomingCanonical) duplicateDetected = true;
         const expPrimaryFp = rowCanonical ? computeWorkspaceCookieHmac(rowCanonical, wid, primaryKey) : null;
-        if (expPrimaryFp && incomingCandidateSet.has(expPrimaryFp)) throw createDuplicateCookieError();
+        if (expPrimaryFp && incomingCandidateSet.has(expPrimaryFp)) duplicateDetected = true;
         if (expPrimaryFp && existingFp !== expPrimaryFp) pendingUpgrades.push({ rowId, expPrimaryFp });
       }
       for (const { rowId, expPrimaryFp } of pendingUpgrades) {
@@ -296,7 +297,7 @@ export async function addWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_ID
           claimed.add(expPrimaryFp);
         }
       }
-      if (primaryFingerprint && claimed.has(primaryFingerprint)) throw createDuplicateCookieError();
+      if (duplicateDetected || (primaryFingerprint && claimed.has(primaryFingerprint))) throw createDuplicateCookieError();
       const finalLabel = requestedLabel || (existing.length === 0 ? 'Primary' : `Cookie #${existing.length + 1}`);
       return insertWorkspaceCookieSql(tx, { wid, label: finalLabel, cookieEnc, fingerprint: primaryFingerprint, isEnabled });
     });
@@ -338,7 +339,7 @@ export async function deleteWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE
   return { ...summary, deleted_id: deletedId };
 }
 
-export async function clearWorkspaceCookiePool(sql, workspaceId = DEFAULT_WORKSPACE_ID, { env = process.env } = {}) {
+async function clearWorkspaceCookiePool(sql, workspaceId = DEFAULT_WORKSPACE_ID, { env = process.env } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   if (typeof sql !== 'function') throw new Error('Database client (sql) is required to clear workspace cookie.');
   const deletedCount = await deleteAllWorkspaceCookiesSql(sql, wid);
@@ -354,7 +355,7 @@ export async function resolvePoolCookieById(sql, workspaceId = DEFAULT_WORKSPACE
   return row ? decryptPoolCookieRow(row, wid, { env }) : null;
 }
 
-export async function resolvePrimaryPoolCookie(sql, workspaceId = DEFAULT_WORKSPACE_ID, { env = null, shardIndex = 0, nowMs = Date.now() } = {}) {
+async function resolvePrimaryPoolCookie(sql, workspaceId = DEFAULT_WORKSPACE_ID, { env = null, shardIndex = 0, nowMs = Date.now() } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   if (typeof sql !== 'function') return resolvePrimaryCookieFromPoolRows([], wid, { env, shardIndex, nowMs });
   const rows = await selectWorkspaceCookiePoolRowsSql(sql, wid, { includeEnc: true, enabledOnly: true });
