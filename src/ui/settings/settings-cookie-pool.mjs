@@ -6,6 +6,7 @@
  */
 
 import { renderIcon } from '../shared/pae-icon.mjs';
+import { formatCookieAimdRps } from './settings-cookie-pool-helpers.mjs';
 export { getSettingsCookiePoolClientMembersJs } from './settings-cookie-pool-client.mjs';
 
 const CHIP_BASE = 'pae-btn px-2 py-1 rounded-lg text-[11px] pae-num font-semibold';
@@ -69,34 +70,44 @@ export function getSettingsCookieVaultCardHtml() {
           </template>
         </div>
 
-        <!-- Shard Concurrency Control (Instant-Save) + Live 20-Shard Distribution Preview -->
+        <!-- Shard Concurrency Control (Instant-Save) + Live 20-Worker Topology Preview -->
         <div class="pae-panel p-3.5 space-y-3">
           <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div class="space-y-0.5">
-              <label for="set-auth-max-shards-per-cookie" class="block text-xs font-semibold pae-text">Max Concurrent Shards / Cookie (1–6, default 4)</label>
+              <label for="set-auth-max-shards-per-cookie" class="block text-xs font-semibold pae-text">Zone-A Worker Concurrency / Cookie (Auto Adaptive or Manual 1–20)</label>
               <p class="text-[11px] pae-muted" x-text="poolShardSplitSummary()"></p>
             </div>
             <form @submit.prevent="saveShardCap()" class="flex items-center gap-1.5 flex-wrap">
-              <template x-for="cap in [1, 2, 3, 4, 5, 6]" :key="'shard-cap-' + cap">
+              <button type="button" @click="applyShardCap(null)" :disabled="isSavingShardCap" :aria-pressed="isShardCapAutoAdaptive ? 'true' : 'false'" class="${CHIP_BASE} disabled:opacity-50" :class="isShardCapAutoAdaptive ? '${CHIP_ON}' : ''">Auto Adaptive</button>
+              <template x-for="cap in [1, 2, 4, 6, 8, 12, 20]" :key="'shard-cap-' + cap">
                 <button type="button" @click="applyShardCap(cap)" :disabled="isSavingShardCap" :aria-pressed="isShardCapChipActive(cap) ? 'true' : 'false'" class="${CHIP_BASE} disabled:opacity-50" :class="isShardCapChipActive(cap) ? '${CHIP_ON}' : ''" x-text="cap + '/ck'"></button>
               </template>
-              <input id="set-auth-max-shards-per-cookie" type="number" min="1" max="6" x-model="shardCapInput" @input="shardCapError = ''" aria-label="Max concurrent shards per cookie" class="pae-input pae-num w-16 px-2 py-1 rounded-lg bg-white dark:bg-slate-900" />
+              <input id="set-auth-max-shards-per-cookie" type="number" min="1" max="20" placeholder="Auto" x-model="shardCapInput" @input="shardCapError = ''" aria-label="Manual override max concurrent workers per cookie (1 to 20)" class="pae-input pae-num w-16 px-2 py-1 rounded-lg bg-white dark:bg-slate-900" />
               <button type="submit" :disabled="isSavingShardCap || !isShardCapDirty" class="pae-btn-pri px-2.5 py-1 rounded-lg text-[11px] disabled:opacity-40" x-text="isSavingShardCap ? 'Saving...' : 'Apply'">Apply</button>
             </form>
           </div>
+          <template x-if="isShardCapAntiBanWarning">
+            <div role="status" data-cookie-antiban-warning="true" class="px-3.5 py-3 rounded-xl border bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 flex items-start gap-2.5 text-xs">
+              <span class="shrink-0 mt-0.5">${renderIcon('alert-triangle', 'w-4 h-4')}</span>
+              <div class="space-y-0.5">
+                <p class="font-semibold">Elevated Anti-Ban Risk (&gt; 4 Simultaneous Datacenter IPs / Cookie)</p>
+                <p class="text-[11px]">Running more than 4 simultaneous datacenter IPs on one Pinterest session cookie elevates soft-block and account ban risk. Use Auto Adaptive or keep manual overrides at &lt;= 4/cookie.</p>
+              </div>
+            </div>
+          </template>
           <template x-if="shardCapError">
             <div role="alert" class="text-[11px] font-mono text-rose-700 dark:text-rose-300" x-text="shardCapError"></div>
           </template>
 
           <div class="space-y-1.5">
             <div class="flex items-center justify-between text-[10px] font-mono uppercase pae-muted">
-              <span>Live 20-Shard Primary Slot Split (shard % K)</span>
-              <span x-text="'Effective Auth Shards: ' + poolEffectiveAuthShards() + '/20'"></span>
+              <span>Live 20-Worker Zone-A Topology (Work-Stealing Affinity)</span>
+              <span x-text="'Active Zone-A Workers: ' + poolEffectiveAuthShards() + '/20'"></span>
             </div>
-            <div class="grid grid-cols-5 sm:grid-cols-10 gap-1" role="list" aria-label="20-shard cookie split preview">
+            <div class="grid grid-cols-5 sm:grid-cols-10 gap-1" role="list" aria-label="20-worker Zone-A cookie topology preview">
               <template x-for="slot in cookiePoolShardPreview()" :key="slot.shard">
                 <div role="listitem" class="px-1.5 py-1 rounded-md border text-[10px] font-mono truncate text-center" :class="slot.active ? (slot.capped ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300' : 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300') : 'bg-slate-100 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400'" :title="slot.title">
-                  <span class="font-semibold" x-text="'S' + slot.shard"></span>
+                  <span class="font-semibold" x-text="'W' + slot.shard"></span>
                   <span class="block text-[9px] truncate opacity-85" x-text="slot.shortLabel"></span>
                 </div>
               </template>
@@ -141,6 +152,7 @@ export function getSettingsCookieVaultCardHtml() {
                         <span data-cookie-stale-row="true" class="px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300" title="Last live or authenticated check was over 24 hours ago. Click Test to re-verify." x-text="formatCookieStaleBadge(item.cookie_checked_at)"></span>
                       </template>
                       <span class="pae-badge rounded px-1.5 py-0.5 text-[10px] pae-num" x-text="formatNumberSafe(item.auth_daily_requests || 0) + ' req today'"></span>
+                      <span class="pae-badge rounded px-1.5 py-0.5 text-[10px] pae-num" title="Live shared AIMD pace (default ${formatCookieAimdRps(2.0)})" x-text="formatCookieAimdRps(item.aimd_target_rps)">${formatCookieAimdRps(2.0)}</span>
                       <span class="text-[10px] font-mono pae-muted" x-text="formatCookieAssignedShards(item)"></span>
                       <template x-if="item.is_cooling_down">
                         <span class="px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300" x-text="formatCookieCooldown(item)"></span>

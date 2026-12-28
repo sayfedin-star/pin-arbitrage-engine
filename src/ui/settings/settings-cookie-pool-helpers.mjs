@@ -1,10 +1,32 @@
 /**
  * src/ui/settings/settings-cookie-pool-helpers.mjs
  *
- * Pure Alpine.js display, health-badge, >24h stale-verification badge, and per-cookie
- * shard/cooldown formatting helpers injected into `window.settingsApp()` via
- * `src/ui/settings/settings-cookie-pool-client.mjs`.
+ * Pure Alpine.js display, health-badge, >24h stale-verification badge, AIMD RPS,
+ * and truthful active Zone-A worker formatting helpers injected into `window.settingsApp()`
+ * via `src/ui/settings/settings-cookie-pool-client.mjs`.
  */
+
+import {
+  MANUAL_SHARDS_PER_COOKIE_MAX,
+  computeAutoAdaptiveShardsPerCookie,
+  resolveEffectiveZoneAShardCap
+} from '../../lib/cookie-runtime-policy.mjs';
+
+const DEFAULT_SINGLE_COOKIE_AUTO_CAP = resolveEffectiveZoneAShardCap({
+  plannedShards: MANUAL_SHARDS_PER_COOKIE_MAX,
+  healthyCookieCount: 1,
+  manualShardsPerCookie: null
+});
+const DEFAULT_MULTI_COOKIE_AUTO_PER_COOKIE = computeAutoAdaptiveShardsPerCookie({ healthyCookieCount: 2 });
+
+/**
+ * Formats a cookie's live shared AIMD target RPS for UI badges (e.g. `"2.00 rps"`).
+ */
+export function formatCookieAimdRps(rps) {
+  const n = (rps === null || rps === undefined || rps === '' || typeof rps === 'boolean') ? NaN : Number(rps);
+  const val = (Number.isFinite(n) && n > 0) ? n : 2.0;
+  return `${val.toFixed(2)} rps`;
+}
 
 export function getSettingsCookiePoolHelperMembersJs() {
   return `
@@ -63,16 +85,25 @@ export function getSettingsCookiePoolHelperMembersJs() {
       return cnt > 0 ? (cnt + ' stale (>24h)') : '';
     },
 
+    formatCookieAimdRps(rps) {
+      const n = (rps === null || rps === undefined || rps === '' || typeof rps === 'boolean') ? NaN : Number(rps);
+      const val = (Number.isFinite(n) && n > 0) ? n : 2.0;
+      return val.toFixed(2) + ' rps';
+    },
+
     formatCookieAssignedShards(item) {
-      if (!item || item.is_enabled === false) return 'Disabled (0 shards)';
-      if (item.cookie_health === 'expired' || item.cookie_health === 'decrypt_failed') return 'Excluded (0 shards)';
-      if (item.is_cooling_down) return 'Cooling down (0 shards)';
+      if (!item || item.is_enabled === false) return 'Disabled (0 active workers)';
+      if (item.cookie_health === 'expired' || item.cookie_health === 'decrypt_failed') return 'Excluded (0 active workers)';
+      if (item.is_cooling_down) return 'Cooling down (0 active workers)';
       const active = this.cookiePoolActiveEligible();
       const idx = active.findIndex((c) => Number(c.id) === Number(item.id));
-      if (idx === -1 || active.length === 0) return '0 shards';
+      if (idx === -1 || active.length === 0) return '0 active workers';
+      const fallbackCap = active.length === 1 ? ${DEFAULT_SINGLE_COOKIE_AUTO_CAP} : Math.min(${MANUAL_SHARDS_PER_COOKIE_MAX}, active.length * ${DEFAULT_MULTI_COOKIE_AUTO_PER_COOKIE});
+      const totalActive = typeof this.poolEffectiveAuthShards === 'function' ? this.poolEffectiveAuthShards() : fallbackCap;
+      if (totalActive <= 0) return '0 active workers';
       let cnt = 0;
-      for (let i = 0; i < 20; i++) { if (i % active.length === idx) cnt++; }
-      return cnt + ' primary shard' + (cnt === 1 ? '' : 's');
+      for (let i = 0; i < totalActive; i++) { if (i % active.length === idx) cnt++; }
+      return cnt + ' active worker' + (cnt === 1 ? '' : 's');
     },
 
     formatCookieCooldown(item) {
@@ -80,5 +111,57 @@ export function getSettingsCookiePoolHelperMembersJs() {
       const sec = Number(item.cooldown_remaining_sec || 0);
       const until = this.formatZoneACooldownUntil(item.auth_cooldown_until);
       return sec > 0 ? ('Cooldown ' + sec + 's (until ' + until + ')') : ('Cooldown until ' + until);
+    },
+
+    _poolMinTargetRps() {
+      const active = this.cookiePoolActiveEligible();
+      if (active.length === 0) return 2.0;
+      let minRps = Infinity;
+      for (const c of active) {
+        const r = Number(c?.aimd_target_rps);
+        if (Number.isFinite(r) && r > 0 && r < minRps) minRps = r;
+      }
+      return Number.isFinite(minRps) ? minRps : 2.0;
+    },
+
+    cookiePoolShardPreview() {
+      const active = this.cookiePoolActiveEligible();
+      const k = active.length;
+      const totalActive = k > 0 ? this.poolEffectiveAuthShards() : 0;
+      const out = [];
+      for (let i = 0; i < MANUAL_SHARDS_PER_COOKIE_MAX; i++) {
+        if (k === 0) {
+          out.push({ shard: i, active: false, capped: false, shortLabel: 'Guest', title: 'Worker ' + i + ': Guest Zero-Cookie Mode' });
+          continue;
+        }
+        if (i >= totalActive) {
+          out.push({ shard: i, active: false, capped: false, shortLabel: 'Steal', title: 'Worker ' + i + ': Free for sibling workspace stealing / Guest lane' });
+          continue;
+        }
+        const ck = active[i % k];
+        const lbl = String(ck.label || ('#' + ck.id)).trim();
+        out.push({ shard: i, active: true, capped: false, shortLabel: lbl.slice(0, 8), title: 'Worker ' + i + ' -> ' + lbl + ' (#' + ck.id + ') [active Zone-A worker]' });
+      }
+      return out;
+    },
+
+    poolShardSplitSummary() {
+      const active = this.cookiePoolActiveEligible();
+      const k = (Array.isArray(this.cookiePool) && this.cookiePool.length > 0)
+        ? active.length
+        : Math.max(0, Number(this.poolSummary?.healthy_count || 0));
+      const cooling = Math.max(0, Number(this.poolSummary?.cooling_count || 0));
+      if (k === 0) {
+        return cooling > 0
+          ? ('0 healthy cookies (' + cooling + ' cooling) — all 20 workers run in Guest Zero-Cookie mode until cooldown clears.')
+          : '0 healthy cookies — all 20 workers run in Guest Zero-Cookie mode.';
+      }
+      const perCookie = this._effectiveShardCapForPreview();
+      const effectiveTotal = Math.min(MANUAL_SHARDS_PER_COOKIE_MAX, k * perCookie);
+      const modeTxt = this.isShardCapAutoAdaptive
+        ? ('Auto Adaptive · ' + perCookie + '/cookie')
+        : ('Manual Override · ' + perCookie + '/cookie');
+      const coolSuffix = cooling > 0 ? (' · ' + cooling + ' cooling excluded') : '';
+      return effectiveTotal + '/20 active Zone-A workers across ' + k + ' healthy cookie' + (k === 1 ? '' : 's') + ' (' + modeTxt + coolSuffix + ').';
     }`;
 }

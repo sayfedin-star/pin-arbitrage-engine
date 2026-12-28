@@ -6,6 +6,13 @@
  * `window.settingsApp()` by `src/ui/settings/settings-client-app.mjs`.
  */
 
+import {
+  AUTO_ADAPTIVE_SHARDS_PER_COOKIE,
+  MANUAL_SHARDS_PER_COOKIE_MIN,
+  MANUAL_SHARDS_PER_COOKIE_MAX,
+  ANTI_BAN_RECOMMENDED_MAX_IPS_PER_COOKIE
+} from '../../lib/cookie-runtime-policy.mjs';
+
 export function getSettingsClientConstantsAndDefaultsJs() {
   return `
   const VALID_HEALTH_STATES = ['missing', 'untested', 'valid', 'expired', 'decrypt_failed'];
@@ -13,6 +20,19 @@ export function getSettingsClientConstantsAndDefaultsJs() {
   const VALID_NEWBORN_CADENCES = [0, 7, 10, 14, 30];
   const VALID_TAXONOMY_REFRESH_DAYS = [0, 7, 14, 30];
   const VALID_ENGINE_MODES = ['seo_pure', 'personalized', 'both'];
+  const AUTO_ADAPTIVE_SHARDS_PER_COOKIE = ${JSON.stringify(AUTO_ADAPTIVE_SHARDS_PER_COOKIE)};
+  const MANUAL_SHARDS_PER_COOKIE_MIN = ${MANUAL_SHARDS_PER_COOKIE_MIN};
+  const MANUAL_SHARDS_PER_COOKIE_MAX = ${MANUAL_SHARDS_PER_COOKIE_MAX};
+  const ANTI_BAN_RECOMMENDED_MAX_IPS_PER_COOKIE = ${ANTI_BAN_RECOMMENDED_MAX_IPS_PER_COOKIE};
+
+  const computeAutoAdaptiveShardsPerCookieClient = (healthyCount, queueDepth = 0, minTargetRps = 2.0) => {
+    const k = Math.max(0, Math.floor(Number(healthyCount) || 0));
+    if (k <= 0) return MANUAL_SHARDS_PER_COOKIE_MAX;
+    const qd = Math.max(0, Number(queueDepth) || 0);
+    const rps = Number.isFinite(Number(minTargetRps)) && Number(minTargetRps) > 0 ? Number(minTargetRps) : 2.0;
+    if (k === 1) return (qd > 200 && rps >= 3.0) ? 4 : 2;
+    return rps < 1.25 ? 3 : 4;
+  };
 
   const parseStrictSettingInt = (raw, min, max, label) => {
     if (raw === '' || raw === null || raw === undefined || typeof raw === 'boolean') {
@@ -211,10 +231,18 @@ export function getSettingsClientFormHelpersJs() {
 
     _hydrateOperationalPolicies(s, opts = {}) {
       if (!s || typeof s !== 'object') return;
-      if (!opts.skipShardCap) {
-        const cap = parseStrictSettingInt(s.auth_max_concurrent_shards_per_cookie, 1, 6, 'Max Concurrent Shards / Cookie');
-        const nextCap = cap.ok ? cap.value : 4;
-        this.savedShardCap = nextCap; this.shardCapInput = nextCap; this.shardCapError = '';
+      if (!opts.skipShardCap && Object.prototype.hasOwnProperty.call(s, 'auth_max_concurrent_shards_per_cookie')) {
+        const rawCap = s.auth_max_concurrent_shards_per_cookie;
+        if (rawCap === null || rawCap === undefined) {
+          this.savedShardCap = AUTO_ADAPTIVE_SHARDS_PER_COOKIE;
+          this.shardCapInput = AUTO_ADAPTIVE_SHARDS_PER_COOKIE;
+        } else {
+          const cap = parseStrictSettingInt(rawCap, MANUAL_SHARDS_PER_COOKIE_MIN, MANUAL_SHARDS_PER_COOKIE_MAX, 'Max Concurrent Shards / Cookie');
+          const nextCap = cap.ok ? cap.value : AUTO_ADAPTIVE_SHARDS_PER_COOKIE;
+          this.savedShardCap = nextCap;
+          this.shardCapInput = nextCap;
+        }
+        this.shardCapError = '';
       }
       if (typeof s.retention_enabled === 'boolean') { this.savedRetentionEnabled = s.retention_enabled; this.retentionEnabled = s.retention_enabled; }
       const rDays = parseStrictSettingInt(s.retention_days, 30, 3650, 'Retention Window');
