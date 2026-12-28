@@ -172,12 +172,13 @@ export function verifyWorkspaceCookiePoolRows(rows, workspaceId = DEFAULT_WORKSP
   });
 }
 
-async function fetchVerifiedPoolSummaryAndRows(sql, wid, { env = process.env, nowMs = Date.now(), queueDepth = 0 } = {}) {
+async function fetchVerifiedPoolSummaryAndRows(sql, wid, { env = process.env, nowMs = Date.now(), queueDepth = 0, includeCookieEnc = true } = {}) {
+  const shouldVerifyEnc = includeCookieEnc !== false;
   const [rows, policy] = await Promise.all([
-    selectWorkspaceCookiePoolRowsSql(sql, wid, { includeEnc: true, enabledOnly: false }),
+    selectWorkspaceCookiePoolRowsSql(sql, wid, { includeEnc: shouldVerifyEnc, enabledOnly: false }),
     fetchWorkspaceCookiePolicySql(sql, wid)
   ]);
-  const verifiedRows = verifyWorkspaceCookiePoolRows(rows, wid, { env });
+  const verifiedRows = shouldVerifyEnc ? verifyWorkspaceCookiePoolRows(rows, wid, { env }) : rows;
   const summary = buildCookiePoolSummaryProjection(verifiedRows, {
     workspaceId: wid,
     guestOnlyDiscovery: policy.guest_only_discovery,
@@ -188,10 +189,10 @@ async function fetchVerifiedPoolSummaryAndRows(sql, wid, { env = process.env, no
   return { verifiedRows, summary };
 }
 
-export async function getWorkspaceCookiePoolSummary(sql, workspaceId = DEFAULT_WORKSPACE_ID, { env = process.env, nowMs = Date.now(), queueDepth = 0 } = {}) {
+export async function getWorkspaceCookiePoolSummary(sql, workspaceId = DEFAULT_WORKSPACE_ID, { env = process.env, nowMs = Date.now(), queueDepth = 0, includeCookieEnc = true } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   if (typeof sql !== 'function') return buildCookiePoolSummaryProjection([], { workspaceId: wid, queueDepth, nowMs });
-  const { summary } = await fetchVerifiedPoolSummaryAndRows(sql, wid, { env, nowMs, queueDepth });
+  const { summary } = await fetchVerifiedPoolSummaryAndRows(sql, wid, { env, nowMs, queueDepth, includeCookieEnc });
   return summary;
 }
 
@@ -375,8 +376,8 @@ export async function persistPoolCookieProbeResult(
   return { cookie: updated ? formatPoolCookieRow(updated) : null, summary };
 }
 
-export async function getWorkspaceCookieStatus(sql, workspaceId = DEFAULT_WORKSPACE_ID, { env = process.env, nowMs = Date.now(), queueDepth = 0 } = {}) {
-  return getWorkspaceCookiePoolSummary(sql, workspaceId, { env, nowMs, queueDepth });
+export async function getWorkspaceCookieStatus(sql, workspaceId = DEFAULT_WORKSPACE_ID, { env = process.env, nowMs = Date.now(), queueDepth = 0, includeCookieEnc = true } = {}) {
+  return getWorkspaceCookiePoolSummary(sql, workspaceId, { env, nowMs, queueDepth, includeCookieEnc });
 }
 
 export async function saveWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_ID, rawCookie = '', options = {}) {
