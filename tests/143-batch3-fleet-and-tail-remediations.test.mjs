@@ -108,25 +108,27 @@ describe('143.1 [P1-3] Newborn Stage-0 cookiePoolSummary Pass-Through (auto_cycl
       parsedArgs: baseArgs,
       env
     });
-    assert.deepEqual([pureGuest.taskCount, zeroK.taskCount, legacyZeroM.taskCount, legacyOverM.taskCount, maxSafeM.taskCount], [20, 20, 4, 4, 6]);
+    assert.deepEqual([pureGuest.taskCount, zeroK.taskCount, legacyZeroM.taskCount, legacyOverM.taskCount, maxSafeM.taskCount], [20, 20, 2, 20, 6]);
 
-    // Backend [1..6] SSOT normalizer & strict HTTP 400 PATCH bounds
-    assert.deepEqual(AUTH_MAX_SHARDS_PER_COOKIE_BOUNDS, [1, 6]);
-    assert.equal(DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE, 4);
-    for (const v of [1, 2, 3, 4, 5, 6]) {
+    // Backend NULL | [1..20] SSOT normalizer & strict HTTP 400 PATCH bounds
+    assert.deepEqual(AUTH_MAX_SHARDS_PER_COOKIE_BOUNDS, [1, 20]);
+    assert.strictEqual(DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE, null);
+    assert.strictEqual(normalizeAuthMaxShardsPerCookie(null), null);
+    assert.doesNotThrow(() => assertWorkspaceSettingsPatchBounds({ auth_max_concurrent_shards_per_cookie: null }));
+    for (const v of [1, 2, 4, 6, 8, 12, 20]) {
       assert.equal(normalizeAuthMaxShardsPerCookie(v), v);
       assert.doesNotThrow(() => assertWorkspaceSettingsPatchBounds({ auth_max_concurrent_shards_per_cookie: v }));
     }
-    for (const bad of [null, undefined, '', true, false, Number.NaN, 0, -2, 7, 20, '0', '7']) {
-      assert.equal(normalizeAuthMaxShardsPerCookie(bad), 4, `normalizeAuthMaxShardsPerCookie(${String(bad)}) must map to 4 (never clamp)`);
+    for (const bad of [undefined, '', true, false, Number.NaN, 0, -2, 21, '0', '21']) {
+      assert.strictEqual(normalizeAuthMaxShardsPerCookie(bad), null, `normalizeAuthMaxShardsPerCookie(${String(bad)}) must fall back to null (Auto Adaptive)`);
     }
     assert.equal(normalizeAuthMaxShardsPerCookie(0, 3), 3);
-    assert.equal(normalizeAuthMaxShardsPerCookie(null, 0), 4);
-    assert.equal(normalizeAuthMaxShardsPerCookie(null, 20), 4);
-    for (const badPatch of [0, -1, 7, 20, '0', '7', 2.5, '', true]) {
+    assert.strictEqual(normalizeAuthMaxShardsPerCookie(null, 3), null);
+    assert.strictEqual(normalizeAuthMaxShardsPerCookie(undefined, 21), null);
+    for (const badPatch of [0, -1, 21, '0', '21', 2.5, '', true]) {
       assert.throws(
         () => assertWorkspaceSettingsPatchBounds({ auth_max_concurrent_shards_per_cookie: badPatch }),
-        (err) => err?.status === 400 && /between 1 and 6/i.test(err?.message || '')
+        (err) => err?.status === 400 && /between 1 and 20/i.test(err?.message || '')
       );
     }
   });

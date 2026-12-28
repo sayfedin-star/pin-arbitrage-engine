@@ -254,13 +254,16 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
         return {
           display_label: displayLabel,
           keyword: displayLabel,
-          keyword_id: serpChunk[0]?.id || expChunk[0]?.id || serpTargetRows[0]?.id || velocityTargetRows[0]?.id || expansionTargetRows[0]?.id || null,
+          keyword_id: (isSweepAll && total > 1)
+            ? null
+            : (serpChunk[0]?.id || expChunk[0]?.id || serpTargetRows[0]?.id || velocityTargetRows[0]?.id || expansionTargetRows[0]?.id || null),
           velocity_keywords_count: velocityTargetRows.length,
           due_velocity_pins_count: existingDuePinsToday,
           category: 'Global Pin Swarm'
         };
       };
 
+      const usePhase1AWorkStealing = Boolean(isSweepAll && phase1aWorkerCount > 1 && enableSerpHarvest && serpTargetRows.length > 0);
       if (phase1aWorkerCount > 0) {
         phase1aMatrixTasks = buildBoundedShardedTasks({
           ...commonSweepArgs,
@@ -270,6 +273,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
           expansionRows: expansionTargetRows,
           hasExpansionTargets,
           enableSerpHarvest,
+          workStealingSerp: usePhase1AWorkStealing,
           buildExtraFields: mkSweepExtra(phase1aWorkerCount)
         });
       }

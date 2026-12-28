@@ -149,7 +149,8 @@ const POOL_COOKIE_ITEM_PROPS = {
   cookie_health: STR,
   ...propsOf(NULLABLE_STR, ['cookie_checked_at', 'cookie_last_error', 'auth_cooldown_until', 'auth_daily_date', 'created_at', 'updated_at']),
   is_cooling_down: BOOL,
-  ...propsOf(INT, ['cooldown_remaining_sec', 'auth_daily_requests'])
+  ...propsOf(INT, ['cooldown_remaining_sec', 'auth_daily_requests', 'aimd_generation', 'backoff_strike_count']),
+  aimd_target_rps: NUM
 };
 
 const POOL_COOKIE_ITEM_SCHEMA = closedObject(POOL_COOKIE_ITEM_PROPS, { nullable: true });
@@ -166,7 +167,7 @@ const POOL_PROBE_RESULT_ITEM_SCHEMA = closedObject({
 const COOKIE_STATUS_SHARED_PROPS = {
   success: BOOL,
   ...WORKSPACE_ID_INT_PROP,
-  ...propsOf(BOOL, ['has_cookie', 'is_configured']),
+  ...propsOf(BOOL, ['has_cookie', 'is_configured', 'auto_adaptive_shards', 'anti_ban_warning']),
   ...propsOf(NULLABLE_BOOL, ['guest_only_discovery', 'misconfigured', 'is_valid', 'inconclusive']),
   ...propsOf(NULLABLE_STR, ['status', 'error_code', 'cookie_health', 'cookie_checked_at', 'cookie_last_error', 'preview']),
   zone_routing_mode: STR,
@@ -174,6 +175,7 @@ const COOKIE_STATUS_SHARED_PROPS = {
     'pool_size', 'enabled_count', 'healthy_count', 'cooling_count', 'expired_count',
     'auth_max_concurrent_shards_per_cookie', 'deleted_id', 'deleted_count'
   ]),
+  effective_shards_per_cookie: INT,
   zone_a_guard: ZONE_A_GUARD_SCHEMA,
   cookie: POOL_COOKIE_ITEM_SCHEMA,
   results: { type: ['array', 'null'], items: POOL_PROBE_RESULT_ITEM_SCHEMA }
@@ -191,12 +193,16 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = closedObject({
   ...WORKSPACE_ID_INT_PROP,
   settings: closedObject(WORKSPACE_SETTING_OBJECT_PROPS, { nullable: true }),
   cookie_status: closedObject({
-    ...propsOf(BOOL, ['has_cookie', 'is_configured']),
+    ...propsOf(BOOL, ['has_cookie', 'is_configured', 'auto_adaptive_shards', 'anti_ban_warning']),
     ...propsOf(NULLABLE_BOOL, ['guest_only_discovery', 'misconfigured']),
     ...propsOf(NULLABLE_STR, ['status', 'error_code', 'cookie_health', 'cookie_checked_at', 'cookie_last_error']),
     ...propsOf(STR, ['preview', 'zone_routing_mode', 'source']),
     ...propsOf(STR_ARRAY, ['auth_surfaces_unlocked', 'zero_cookie_surfaces']),
-    ...propsOf(NULLABLE_INT, ['pool_size', 'enabled_count', 'healthy_count', 'cooling_count', 'expired_count'])
+    ...propsOf(NULLABLE_INT, [
+      'pool_size', 'enabled_count', 'healthy_count', 'cooling_count', 'expired_count',
+      'auth_max_concurrent_shards_per_cookie'
+    ]),
+    effective_shards_per_cookie: INT
   }, { nullable: true }),
   zone_a_guard: ZONE_A_GUARD_SCHEMA
 });

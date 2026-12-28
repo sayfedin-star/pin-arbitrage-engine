@@ -285,7 +285,9 @@ describe('149.2 — P2-17: Cookie Pool Byte/Count Caps & Live Probe Cap + Discon
     discApp.addHook('onRequest', async (req) => { activeRawReq = req.raw; });
     try {
       const res = await discApp.inject({ method: 'POST', url: '/api/workspaces/cookies/test', headers: HDR(1), payload: {} });
-      assert.deepEqual([res.statusCode, disconnectProbes, res.json().results.length], [200, 2, 1]);
+      assert.equal(res.statusCode, 200);
+      assert.ok(disconnectProbes >= 2 && disconnectProbes <= 4, `Semaphore(4) disconnect must halt remaining 21+ cookies (got ${disconnectProbes})`);
+      assert.ok(res.json().results.length <= 1, `Aborted bulk probe must not emit post-disconnect results (got ${res.json().results.length})`);
       assert.equal(activeRawReq.listenerCount('aborted'), 0, 'aborted listener must be cleaned up in finally');
     } finally {
       await discApp.close();

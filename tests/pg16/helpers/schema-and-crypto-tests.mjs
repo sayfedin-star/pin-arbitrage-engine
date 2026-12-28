@@ -60,9 +60,10 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       ['011', 'serp_hysteresis_and_promoted_toggle'],
       ['012', 'auth_shard_cap_safe_bounds'],
       ['013', 'pg16_storage_toast_and_hot_indexes'],
-      ['014', 'schema_clean_slate_mirror']
+      ['014', 'schema_clean_slate_mirror'],
+      ['015', 'adaptive_cookie_pool_and_lease_index']
     ],
-    'Expected strictly 14 canonical migrations (001..014)'
+    'Expected strictly 15 canonical migrations (001..015)'
   );
   assert.deepEqual(
     inventory.fn_names || [],
@@ -281,7 +282,7 @@ export async function runPg16SchemaAndCryptoTests(sql) {
     WHERE workspace_id = 1;
   `;
   assert.equal(Number(ws1Settings?.workspace_id), 1);
-  assert.equal(Number(ws1Settings?.auth_max_concurrent_shards_per_cookie), 4);
+  assert.strictEqual(ws1Settings?.auth_max_concurrent_shards_per_cookie, null);
   assert.equal(Number(ws1Settings?.min_repin_count), 1500);
   assert.equal(Number(ws1Settings?.default_serp_top_n), 25);
   assert.equal(ws1Settings?.guest_only_discovery, false);
@@ -323,7 +324,7 @@ export async function runPg16SchemaAndCryptoTests(sql) {
     (err) => String(err?.code || '') === '23514'
   );
 
-  for (const invalidCap of [0, 7, 21]) {
+  for (const invalidCap of [-1, 0, 21]) {
     await assert.rejects(
       () => sql`
         UPDATE public.workspace_settings
@@ -335,17 +336,18 @@ export async function runPg16SchemaAndCryptoTests(sql) {
     );
   }
   try {
-    for (const validCap of [1, 2, 3, 4, 5, 6]) {
+    for (const validCap of [null, 1, 2, 4, 6, 12, 20]) {
       const [capRow] = await sql`
         UPDATE public.workspace_settings
         SET auth_max_concurrent_shards_per_cookie = ${validCap}
         WHERE workspace_id = 1
         RETURNING auth_max_concurrent_shards_per_cookie;
       `;
-      assert.equal(Number(capRow?.auth_max_concurrent_shards_per_cookie), validCap);
+      if (validCap === null) assert.strictEqual(capRow?.auth_max_concurrent_shards_per_cookie, null);
+      else assert.equal(Number(capRow?.auth_max_concurrent_shards_per_cookie), validCap);
     }
   } finally {
-    await sql`UPDATE public.workspace_settings SET auth_max_concurrent_shards_per_cookie = 4 WHERE workspace_id = 1;`;
+    await sql`UPDATE public.workspace_settings SET auth_max_concurrent_shards_per_cookie = NULL WHERE workspace_id = 1;`;
   }
 
   await assert.rejects(

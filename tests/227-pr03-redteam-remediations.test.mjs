@@ -198,28 +198,35 @@ describe('227.4 BLOCKER-4 & RT-3E.1 P2-1 — Disconnect Abort 0-DB-Write Safety 
       assert.deepEqual([r.statusCode, s2.getWrites(), r.json().is_valid, r.json().inconclusive], [200, 0, false, true]);
     });
 
-    // 3. Bulk route: slot #1 valid (1 write), slot #2 disconnects in custom probeFn (no aborted:true) -> 0 writes for #2/#3 & loop breaks
-    let probes3 = 0;
-    const rows3 = [mkPoolRow(1, encCookie(COOKIE_A)), mkPoolRow(2, encCookie(COOKIE_B)), mkPoolRow(3, 'enc:v1:corrupted-ciphertext')];
+    // 3. Bulk route (Semaphore(4)): slot #1 completes & writes [1], slot #2 disconnects -> in-flight #2/#3/#4 & queued decryptFailed #5 write 0 rows
+    let slot1Done;
+    const waitSlot1 = new Promise((r) => { slot1Done = r; });
+    const rows3 = [mkPoolRow(1, encCookie(COOKIE_A)), mkPoolRow(2, encCookie(COOKIE_B)), mkPoolRow(3, encCookie(COOKIE_A)), mkPoolRow(4, encCookie(COOKIE_B)), mkPoolRow(5, 'enc:v1:corrupted-ciphertext')];
     const s3 = mkCookieRouteSql(rows3, {
-      onWrite: (_q, vals) => [{ ...rows3[0], cookie_health: vals[0], cookie_checked_at: '2026-12-26T06:00:00.000Z', cookie_last_error: null }]
+      onWrite: (_q, vals) => {
+        slot1Done();
+        return [{ ...rows3[0], cookie_health: vals[0], cookie_checked_at: '2026-12-26T06:00:00.000Z', cookie_last_error: null }];
+      }
     });
+    let probes3 = 0;
     await withTestApp({
       sql: s3.sql,
       env: {
         PINTEREST_COOKIE_PROBE_FN: async (_raw, opts) => {
           probes3++;
-          if (probes3 === 2) {
+          if (opts.cookieId === 1) return { valid: true };
+          await waitSlot1;
+          if (opts.cookieId === 2) {
             emitDisconnect();
             assert.equal(opts.signal.aborted, true);
-            return { valid: false, inconclusive: true, status: 0, error: 'PROBE_ABORTED' };
           }
-          return { valid: true };
+          return { valid: false, inconclusive: true, status: 0, error: 'PROBE_ABORTED' };
         }
       }
     }, async (app) => {
       const r = await app.inject({ method: 'POST', url: '/api/workspaces/cookies/test', headers: HDR, payload: {} });
-      assert.deepEqual([r.statusCode, probes3, s3.getCookieWriteIds(), r.json().results.length, r.json().results[0].cookie_id], [200, 2, [1], 1, 1]);
+      const b3 = r.json();
+      assert.deepEqual([r.statusCode, probes3, s3.getCookieWriteIds(), b3.results.length <= 1, b3.results.every((x) => x.cookie_id === 1)], [200, 4, [1], true, true]);
     });
 
     // 4. Bulk route: pre-aborted decryptFailed -> 0 DB writes, 0 results

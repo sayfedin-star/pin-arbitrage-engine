@@ -1,7 +1,7 @@
 /**
  * src/modules/workspaces/cookie-pool-sql.mjs
  *
- * Layer-3 leaf SQL primitives, canonical SHA-256 cookie fingerprint SSOT
+ * Layer-3 leaf SQL primitives, canonical cookie plaintext normalization SSOT
  * (shared by `cookie-pool.mjs` and `scripts/encrypt-workspace-cookies.mjs`),
  * and strictly redacted wire formatters for `public.workspace_cookie_pool`.
  */
@@ -10,41 +10,32 @@ import { createHash } from 'node:crypto';
 import { normalizePinterestCookie } from '../../utils.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import {
-  DEFAULT_WORKSPACE_ID,
-  DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE,
-  computeWorkspaceZoneRoutingMode,
-  normalizeAuthMaxShardsPerCookie
+  AIMD_RPS_POLICY, ANTI_BAN_RECOMMENDED_MAX_IPS_PER_COOKIE, AUTO_ADAPTIVE_SHARDS_PER_COOKIE,
+  computeAutoAdaptiveShardsPerCookie, shouldWarnManualShardCapAntiBan
+} from '../../lib/cookie-runtime-policy.mjs';
+import {
+  DEFAULT_WORKSPACE_ID, DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE,
+  computeWorkspaceZoneRoutingMode, normalizeAuthMaxShardsPerCookie
 } from './settings-helpers.mjs';
 import {
-  aggregatePoolGuardTelemetry,
-  buildZoneAGuardTelemetry,
-  resolveTodayDailyRequests,
-  toAuthIsoOrNull,
-  toAuthTsMs
+  aggregatePoolGuardTelemetry, buildZoneAGuardTelemetry,
+  resolveTodayDailyRequests, toAuthIsoOrNull, toAuthTsMs
 } from './auth-session-sql.mjs';
 
 const MAX_COOKIE_LABEL_LEN = 64;
 
 /**
  * Canonicalizes a Pinterest cookie plaintext string for deterministic fingerprinting
- * (sole Layer-3 SSOT consumed via `computeCookieFingerprint`):
- * 1. Trims outer whitespace.
- * 2. Normalizes via `normalizePinterestCookie(trimmed, { authFlag: 1 })`.
- * 3. Splits on `;`, trims segments, drops empties/duplicates, sorts by UTF-16 code units,
- *    and rejoins with `'; '`.
+ * (sole Layer-3 SSOT consumed by HKDF-HMAC and transient SHA-256 fingerprint helpers):
+ * trims, normalizes via `normalizePinterestCookie(..., { authFlag: 1 })`, deduplicates, sorts, and rejoins.
  */
-function normalizeCookiePlaintextForFingerprint(rawPlaintext) {
+export function normalizeCookiePlaintextForFingerprint(rawPlaintext) {
   const trimmed = typeof rawPlaintext === 'string' ? rawPlaintext.trim() : '';
   if (!trimmed) return '';
   const normalized = normalizePinterestCookie(trimmed, { authFlag: 1 });
   if (!normalized) return trimmed;
   const uniqueParts = Array.from(
-    new Set(
-      normalized
-        .split(';')
-        .map((part) => part.trim())
-        .filter(Boolean)
-    )
+    new Set(normalized.split(';').map((part) => part.trim()).filter(Boolean))
   ).sort((a, b) => (a < b ? -1 : (a > b ? 1 : 0)));
   return uniqueParts.length > 0 ? uniqueParts.join('; ') : trimmed;
 }
@@ -54,8 +45,7 @@ function normalizeCookiePlaintextForFingerprint(rawPlaintext) {
  */
 export function computeCookieFingerprint(rawPlaintext) {
   const canonical = normalizeCookiePlaintextForFingerprint(rawPlaintext);
-  if (!canonical) return null;
-  return createHash('sha256').update(canonical, 'utf8').digest('hex');
+  return canonical ? createHash('sha256').update(canonical, 'utf8').digest('hex') : null;
 }
 
 /**
@@ -64,6 +54,25 @@ export function computeCookieFingerprint(rawPlaintext) {
 export function sanitizeCookieLabel(rawLabel) {
   if (rawLabel === undefined || rawLabel === null) return '';
   return String(rawLabel).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, MAX_COOKIE_LABEL_LEN);
+}
+
+const parseAimdTargetRps = (raw) => {
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= AIMD_RPS_POLICY.minRps && n <= 10.0 ? Number(n.toFixed(4)) : AIMD_RPS_POLICY.defaultRps;
+};
+const parseAimdGeneration = (raw) => (Number.isInteger(Number(raw)) && Number(raw) >= 1 ? Number(raw) : 1);
+const parseBackoffStrikeCount = (raw) => (Number.isInteger(Number(raw)) && Number(raw) >= 0 ? Number(raw) : 0);
+
+function resolveMinHealthyTargetRps(rows, nowMs = Date.now()) {
+  let minRps = Infinity;
+  for (const row of (Array.isArray(rows) ? rows : [])) {
+    if (!row || typeof row !== 'object' || row.is_enabled === false) continue;
+    const health = String(row.cookie_health || 'untested').trim().toLowerCase();
+    if ((health !== 'valid' && health !== 'untested') || toAuthTsMs(row.auth_cooldown_until) > nowMs) continue;
+    const rps = parseAimdTargetRps(row.aimd_target_rps);
+    if (rps < minRps) minRps = rps;
+  }
+  return Number.isFinite(minRps) ? minRps : AIMD_RPS_POLICY.defaultRps;
 }
 
 /**
@@ -89,6 +98,9 @@ export function formatPoolCookieRow(row, { nowMs = Date.now() } = {}) {
     cooldown_remaining_sec: isCoolingDown ? Math.ceil((cdMs - nowMs) / 1000) : 0,
     auth_daily_date: dailyDate,
     auth_daily_requests: dailyRequests,
+    aimd_target_rps: parseAimdTargetRps(row.aimd_target_rps),
+    aimd_generation: parseAimdGeneration(row.aimd_generation),
+    backoff_strike_count: parseBackoffStrikeCount(row.backoff_strike_count),
     created_at: toAuthIsoOrNull(row.created_at),
     updated_at: toAuthIsoOrNull(row.updated_at)
   };
@@ -97,21 +109,17 @@ export function formatPoolCookieRow(row, { nowMs = Date.now() } = {}) {
 /**
  * Projects an array of `workspace_cookie_pool` rows into the canonical redacted workspace summary.
  */
-export function buildCookiePoolSummaryProjection(
-  rows,
-  {
-    workspaceId = DEFAULT_WORKSPACE_ID,
-    guestOnlyDiscovery = false,
-    authMaxConcurrentShardsPerCookie = DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE,
-    nowMs = Date.now()
-  } = {}
-) {
+export function buildCookiePoolSummaryProjection(rows, {
+  workspaceId = DEFAULT_WORKSPACE_ID, guestOnlyDiscovery = false,
+  authMaxConcurrentShardsPerCookie = AUTO_ADAPTIVE_SHARDS_PER_COOKIE, queueDepth = 0, nowMs = Date.now()
+} = {}) {
   const wid = parseStrictPositiveInt(workspaceId) || DEFAULT_WORKSPACE_ID;
   const agg = aggregatePoolGuardTelemetry(rows, { nowMs });
-  const maxShards = normalizeAuthMaxShardsPerCookie(
-    authMaxConcurrentShardsPerCookie,
-    DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE
-  );
+  const manual = normalizeAuthMaxShardsPerCookie(authMaxConcurrentShardsPerCookie, AUTO_ADAPTIVE_SHARDS_PER_COOKIE);
+  const minTargetRps = resolveMinHealthyTargetRps(rows, nowMs);
+  const effectiveShardsPerCookie = manual ?? computeAutoAdaptiveShardsPerCookie({
+    healthyCookieCount: agg.healthyCount, queueDepth, minTargetRps
+  });
   return {
     workspace_id: wid,
     has_cookie: agg.hasCookie,
@@ -123,17 +131,23 @@ export function buildCookiePoolSummaryProjection(
     cookie_checked_at: agg.cookieCheckedAt,
     cookie_last_error: agg.cookieLastError,
     zone_routing_mode: computeWorkspaceZoneRoutingMode({
-      hasCookie: agg.hasCookie,
-      cookieHealth: agg.cookieHealth,
-      decryptFailed: agg.misconfigured,
-      guestOnlyDiscovery: Boolean(guestOnlyDiscovery === true)
+      hasCookie: agg.hasCookie, cookieHealth: agg.cookieHealth,
+      decryptFailed: agg.misconfigured, guestOnlyDiscovery: Boolean(guestOnlyDiscovery === true)
     }),
     pool_size: agg.poolSize,
     enabled_count: agg.enabledCount,
     healthy_count: agg.healthyCount,
     cooling_count: agg.coolingCount,
     expired_count: agg.expiredCount,
-    auth_max_concurrent_shards_per_cookie: maxShards,
+    auth_max_concurrent_shards_per_cookie: manual,
+    auto_adaptive_shards: manual === null,
+    effective_shards_per_cookie: effectiveShardsPerCookie,
+    anti_ban_warning: shouldWarnManualShardCapAntiBan({
+      healthyCookieCount: agg.healthyCount,
+      manualShardsPerCookie: manual,
+      recommendedMaxIps: ANTI_BAN_RECOMMENDED_MAX_IPS_PER_COOKIE
+    }),
+    min_target_rps: minTargetRps,
     zone_a_guard: buildZoneAGuardTelemetry(rows, { nowMs })
   };
 }
@@ -142,17 +156,15 @@ export async function selectWorkspaceCookiePoolRowsSql(sql, wid, { includeEnc = 
   const enabledClause = enabledOnly ? sql`AND is_enabled = TRUE` : sql``;
   const rows = includeEnc
     ? await sql`
-        SELECT id, workspace_id, label, cookie_enc, is_enabled, cookie_health,
-          cookie_checked_at, cookie_last_error, auth_cooldown_until,
-          auth_daily_date, auth_daily_requests, created_at, updated_at
+        SELECT id, workspace_id, label, cookie_enc, is_enabled, cookie_health, cookie_checked_at, cookie_last_error,
+          auth_cooldown_until, auth_daily_date, auth_daily_requests, aimd_target_rps, aimd_generation, backoff_strike_count, created_at, updated_at
         FROM workspace_cookie_pool
         WHERE workspace_id = ${wid} ${enabledClause}
         ORDER BY id ASC;
       `
     : await sql`
-        SELECT id, workspace_id, label, is_enabled, cookie_health,
-          cookie_checked_at, cookie_last_error, auth_cooldown_until,
-          auth_daily_date, auth_daily_requests, created_at, updated_at
+        SELECT id, workspace_id, label, is_enabled, cookie_health, cookie_checked_at, cookie_last_error,
+          auth_cooldown_until, auth_daily_date, auth_daily_requests, aimd_target_rps, aimd_generation, backoff_strike_count, created_at, updated_at
         FROM workspace_cookie_pool
         WHERE workspace_id = ${wid} ${enabledClause}
         ORDER BY id ASC;
@@ -165,17 +177,15 @@ export async function selectWorkspaceCookieRowByIdSql(sql, wid, cookieId, { incl
   if (!cid) return null;
   const rows = includeEnc
     ? await sql`
-        SELECT id, workspace_id, label, cookie_enc, is_enabled, cookie_health,
-          cookie_checked_at, cookie_last_error, auth_cooldown_until,
-          auth_daily_date, auth_daily_requests, created_at, updated_at
+        SELECT id, workspace_id, label, cookie_enc, is_enabled, cookie_health, cookie_checked_at, cookie_last_error,
+          auth_cooldown_until, auth_daily_date, auth_daily_requests, aimd_target_rps, aimd_generation, backoff_strike_count, created_at, updated_at
         FROM workspace_cookie_pool
         WHERE id = ${cid} AND workspace_id = ${wid}
         LIMIT 1;
       `
     : await sql`
-        SELECT id, workspace_id, label, is_enabled, cookie_health,
-          cookie_checked_at, cookie_last_error, auth_cooldown_until,
-          auth_daily_date, auth_daily_requests, created_at, updated_at
+        SELECT id, workspace_id, label, is_enabled, cookie_health, cookie_checked_at, cookie_last_error,
+          auth_cooldown_until, auth_daily_date, auth_daily_requests, aimd_target_rps, aimd_generation, backoff_strike_count, created_at, updated_at
         FROM workspace_cookie_pool
         WHERE id = ${cid} AND workspace_id = ${wid}
         LIMIT 1;
@@ -198,20 +208,16 @@ export async function backfillCookieFingerprintSql(tx, wid, cookieId, fingerprin
   await tx`
     UPDATE workspace_cookie_pool
     SET cookie_fingerprint = ${fingerprint}, updated_at = NOW()
-    WHERE id = ${cookieId} AND workspace_id = ${wid} AND cookie_fingerprint IS NULL;
+    WHERE id = ${cookieId} AND workspace_id = ${wid} AND cookie_fingerprint IS DISTINCT FROM ${fingerprint};
   `;
 }
 
 export async function insertWorkspaceCookieSql(tx, { wid, label, cookieEnc, fingerprint, isEnabled = true }) {
   const rows = await tx`
-    INSERT INTO workspace_cookie_pool (
-      workspace_id, label, cookie_enc, cookie_fingerprint, is_enabled, cookie_health,
-      created_at, updated_at
-    )
+    INSERT INTO workspace_cookie_pool (workspace_id, label, cookie_enc, cookie_fingerprint, is_enabled, cookie_health, created_at, updated_at)
     VALUES (${wid}, ${label}, ${cookieEnc}, ${fingerprint}, ${Boolean(isEnabled)}, 'untested', NOW(), NOW())
-    RETURNING id, workspace_id, label, is_enabled, cookie_health,
-      cookie_checked_at, cookie_last_error, auth_cooldown_until,
-      auth_daily_date, auth_daily_requests, created_at, updated_at;
+    RETURNING id, workspace_id, label, is_enabled, cookie_health, cookie_checked_at, cookie_last_error,
+      auth_cooldown_until, auth_daily_date, auth_daily_requests, aimd_target_rps, aimd_generation, backoff_strike_count, created_at, updated_at;
   `;
   return Array.isArray(rows) && rows[0] ? rows[0] : null;
 }
@@ -221,9 +227,7 @@ export async function updateWorkspaceCookieMetaSql(sql, wid, cookieId, { label =
   if (!cid) return null;
   const hasLabel = label !== undefined;
   const hasEnabled = typeof isEnabled === 'boolean';
-  if (!hasLabel && !hasEnabled) {
-    return selectWorkspaceCookieRowByIdSql(sql, wid, cid);
-  }
+  if (!hasLabel && !hasEnabled) return selectWorkspaceCookieRowByIdSql(sql, wid, cid);
   const cleanLabel = hasLabel ? sanitizeCookieLabel(label) : null;
   const rows = await sql`
     UPDATE workspace_cookie_pool
@@ -231,9 +235,8 @@ export async function updateWorkspaceCookieMetaSql(sql, wid, cookieId, { label =
         is_enabled = CASE WHEN ${hasEnabled} THEN ${Boolean(isEnabled)} ELSE is_enabled END,
         updated_at = NOW()
     WHERE id = ${cid} AND workspace_id = ${wid}
-    RETURNING id, workspace_id, label, is_enabled, cookie_health,
-      cookie_checked_at, cookie_last_error, auth_cooldown_until,
-      auth_daily_date, auth_daily_requests, created_at, updated_at;
+    RETURNING id, workspace_id, label, is_enabled, cookie_health, cookie_checked_at, cookie_last_error,
+      auth_cooldown_until, auth_daily_date, auth_daily_requests, aimd_target_rps, aimd_generation, backoff_strike_count, created_at, updated_at;
   `;
   return Array.isArray(rows) && rows[0] ? rows[0] : null;
 }
@@ -241,52 +244,33 @@ export async function updateWorkspaceCookieMetaSql(sql, wid, cookieId, { label =
 export async function deleteWorkspaceCookieSql(sql, wid, cookieId) {
   const cid = parseStrictPositiveInt(cookieId);
   if (!cid) return null;
-  const rows = await sql`
-    DELETE FROM workspace_cookie_pool
-    WHERE id = ${cid} AND workspace_id = ${wid}
-    RETURNING id;
-  `;
+  const rows = await sql`DELETE FROM workspace_cookie_pool WHERE id = ${cid} AND workspace_id = ${wid} RETURNING id;`;
   return Array.isArray(rows) && rows[0] ? Number(rows[0].id) : null;
 }
 
 export async function deleteAllWorkspaceCookiesSql(sql, wid) {
-  const rows = await sql`
-    DELETE FROM workspace_cookie_pool
-    WHERE workspace_id = ${wid}
-    RETURNING id;
-  `;
+  const rows = await sql`DELETE FROM workspace_cookie_pool WHERE workspace_id = ${wid} RETURNING id;`;
   return Array.isArray(rows) ? rows.length : 0;
 }
 
-export async function updateWorkspaceCookieProbeHealthSql(sql, wid, cookieId, {
-  cookieHealth,
-  cookieLastError = null,
-  preserveHealth = false
-}) {
+export async function updateWorkspaceCookieProbeHealthSql(sql, wid, cookieId, { cookieHealth, cookieLastError = null, preserveHealth = false }) {
   const cid = parseStrictPositiveInt(cookieId);
   if (!cid) return null;
   const safeErr = cookieLastError == null ? null : String(cookieLastError).slice(0, 128);
   const rows = preserveHealth
     ? await sql`
         UPDATE workspace_cookie_pool
-        SET cookie_health = COALESCE(NULLIF(cookie_health, ''), 'untested'),
-            cookie_last_error = ${safeErr},
-            updated_at = NOW()
+        SET cookie_health = COALESCE(NULLIF(cookie_health, ''), 'untested'), cookie_last_error = ${safeErr}, updated_at = NOW()
         WHERE id = ${cid} AND workspace_id = ${wid}
-        RETURNING id, workspace_id, label, is_enabled, cookie_health,
-          cookie_checked_at, cookie_last_error, auth_cooldown_until,
-          auth_daily_date, auth_daily_requests, created_at, updated_at;
+        RETURNING id, workspace_id, label, is_enabled, cookie_health, cookie_checked_at, cookie_last_error,
+          auth_cooldown_until, auth_daily_date, auth_daily_requests, aimd_target_rps, aimd_generation, backoff_strike_count, created_at, updated_at;
       `
     : await sql`
         UPDATE workspace_cookie_pool
-        SET cookie_health = ${cookieHealth},
-            cookie_checked_at = NOW(),
-            cookie_last_error = ${safeErr},
-            updated_at = NOW()
+        SET cookie_health = ${cookieHealth}, cookie_checked_at = NOW(), cookie_last_error = ${safeErr}, updated_at = NOW()
         WHERE id = ${cid} AND workspace_id = ${wid}
-        RETURNING id, workspace_id, label, is_enabled, cookie_health,
-          cookie_checked_at, cookie_last_error, auth_cooldown_until,
-          auth_daily_date, auth_daily_requests, created_at, updated_at;
+        RETURNING id, workspace_id, label, is_enabled, cookie_health, cookie_checked_at, cookie_last_error,
+          auth_cooldown_until, auth_daily_date, auth_daily_requests, aimd_target_rps, aimd_generation, backoff_strike_count, created_at, updated_at;
       `;
   return Array.isArray(rows) && rows[0] ? rows[0] : null;
 }
@@ -343,9 +327,7 @@ export async function fetchWorkspaceCookiePolicySql(sql, wid) {
     return { guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE };
   }
   const rows = await sql`
-    SELECT
-      COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery,
-      COALESCE(auth_max_concurrent_shards_per_cookie, 4)::int AS auth_max_concurrent_shards_per_cookie
+    SELECT COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery, auth_max_concurrent_shards_per_cookie
     FROM workspace_settings
     WHERE workspace_id = ${wid}
     LIMIT 1;

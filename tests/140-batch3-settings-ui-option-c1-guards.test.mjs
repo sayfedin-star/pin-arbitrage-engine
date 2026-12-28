@@ -107,9 +107,9 @@ describe('140. Batch 3 — /settings Option C1 Per-Card UX & Client Safety Guard
     const html = getSettingsPageHtml();
     assert.ok(html.includes('Zero-Cookie · Permanent Taxonomy Store'));
     assert.ok(html.includes('Preserves full 90-day Pin Dossier charts + 5d UTC buffer'));
-    assert.ok(html.includes('Max Concurrent Shards / Cookie (1–6, default 4)'));
-    assert.ok(html.includes('x-for="cap in [1, 2, 3, 4, 5, 6]"'));
-    assert.ok(html.includes('id="set-auth-max-shards-per-cookie" type="number" min="1" max="6"'));
+    assert.ok(html.includes('Zone-A Worker Concurrency / Cookie (Auto Adaptive or Manual 1–20)'));
+    assert.ok(html.includes('x-for="cap in [1, 2, 4, 6, 8, 12, 20]"'));
+    assert.ok(html.includes('id="set-auth-max-shards-per-cookie" type="number" min="1" max="20" placeholder="Auto"'));
     assert.equal(html.includes('Unlim'), false, 'Retired Unlim chip must be absent');
     assert.equal(html.includes('0 = Unlimited'), false, 'Retired 0 = Unlimited label must be absent');
     assert.equal(html.includes('Execution Mode'), false, 'Retired Execution Mode control must be absent');
@@ -142,8 +142,8 @@ describe('140. Batch 3 — /settings Option C1 Per-Card UX & Client Safety Guard
     await vm.loadAll();
     requests.length = 0;
 
-    // Card 5: "" / "   " / NaN / 0 / "0" / 7 / "7" / "20" / "-1" / "2.5" must all reject with 0 PATCH requests
-    for (const badCap of ['', '   ', null, undefined, Number.NaN, 'abc', '-1', 0, '0', 7, '7', '20', '21', '2.5']) {
+    // Card 5: undefined / NaN / "abc" / "-1" / 0 / "0" / 21 / "21" / "2.5" must reject with 0 PATCH requests (null and cleared "" map to Auto Adaptive)
+    for (const badCap of [undefined, Number.NaN, 'abc', '-1', 0, '0', 21, '21', '2.5']) {
       vm.shardCapInput = badCap;
       assert.equal(vm.isShardCapChipActive(1), false, `Bad shardCapInput=${String(badCap)} must never highlight chip`);
       await vm.saveShardCap();
@@ -153,11 +153,13 @@ describe('140. Batch 3 — /settings Option C1 Per-Card UX & Client Safety Guard
       assert.equal(Object.is(vm.shardCapInput, badCap), true, 'Invalid shardCapInput must not be mutated silently');
     }
 
-    // Legacy invalid hydration (0 or 20) falls back to safe default 4
+    // Legacy invalid hydration (0 or 21) falls back to Auto Adaptive (null); 20 is valid manual override
     vm._hydrateOperationalPolicies({ auth_max_concurrent_shards_per_cookie: 0 });
-    assert.deepEqual([vm.savedShardCap, vm.shardCapInput], [4, 4]);
+    assert.deepEqual([vm.savedShardCap, vm.shardCapInput], [null, null]);
+    vm._hydrateOperationalPolicies({ auth_max_concurrent_shards_per_cookie: 21 });
+    assert.deepEqual([vm.savedShardCap, vm.shardCapInput], [null, null]);
     vm._hydrateOperationalPolicies({ auth_max_concurrent_shards_per_cookie: 20 });
-    assert.deepEqual([vm.savedShardCap, vm.shardCapInput], [4, 4]);
+    assert.deepEqual([vm.savedShardCap, vm.shardCapInput], [20, 20]);
 
     // Explicit valid cap=6 works, sends ONLY { auth_max_concurrent_shards_per_cookie: 6 }, and never emits unlimited text
     vm.form.default_serp_top_n = 40; // unsaved Card 1 edit must be preserved!
@@ -263,7 +265,7 @@ describe('140. Batch 3 — /settings Option C1 Per-Card UX & Client Safety Guard
     // Healthy-only shard preview must exclude cooling, disabled, and expired cookies (K=1, cap=4 -> 4/20)
     assert.deepEqual(vm.cookiePoolActiveEligible().map((c) => c.id), [1]);
     assert.equal(vm.poolEffectiveAuthShards(), 4);
-    assert.equal(vm.formatCookieAssignedShards(vm.cookiePool[1]), 'Cooling down (0 shards)');
+    assert.equal(vm.formatCookieAssignedShards(vm.cookiePool[1]), 'Cooling down (0 active workers)');
     assert.match(vm.poolShardSplitSummary(), /1 healthy cookie[\s\S]*1 cooling excluded/);
 
     // Make unsaved edits across Cards 1–4

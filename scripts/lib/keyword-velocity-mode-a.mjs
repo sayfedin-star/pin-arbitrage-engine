@@ -6,16 +6,24 @@
  * + 100% `workspace_newborn_pins` + `workspace_creator_tracked_pins` + full-sweep board pins.
  */
 
+import crypto from 'node:crypto';
 import { withDbRetry } from '../../src/db/client.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { sleepAbortable } from '../../src/utils.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { shardModSql, activeSerpCampaignFilterSql, activeVelocityCampaignFilterSql, activeScopedKeywordWhereSql } from '../../src/lib/sql-guards.mjs';
 import { clampInt, isWildcardTarget, splitCsv, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import { appendStepSummary } from './fleet-runner.mjs';
+import { createPhase1AShardContextCache } from './keyword-velocity-db.mjs';
+import {
+  PHASE1A_LEASE_TTL_SECONDS, PHASE1A_DEFAULT_CLAIM_BATCH_SIZE, computeEligiblePhase1AWorkspacesForWorker,
+  claimPhase1AKeywordLeaseBatch, releasePhase1ALeaseTokenBatch, runPhase1AWorkStealingSweep
+} from './keyword-velocity-lease-queue.mjs';
 import {
   fetchCampaignTrackedPinsForWorker, fetchWatchlistPinsForWorker, fetchNewbornInboxPinsForWorker,
   fetchCreatorTrackedPinsForWorker, fetchFullSweepWatchlistBoardPinsForWorker,
-  runPhase1ASerpBatch, runStage1ExpansionSafe, inspectAndFlushVelocitySlice, shouldFailVelocitySliceExit
+  loadPhase1AWorkStealingWorkspaces, runPhase1ASerpBatch, runStage1ExpansionSafe,
+  inspectAndFlushVelocitySlice, shouldFailVelocitySliceExit
 } from './keyword-velocity-pools.mjs';
 import { resolvePhase1BForceFlags, resolvePhase1BEmptyAnnotationRetryConfig, phase1bDuePinPredicateSql } from './keyword-velocity-hydrate.mjs';
 
@@ -121,8 +129,30 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     else if (targetKeyword && workerTotal === 1) velocityKeywordIds = await queryModeAKeywordIds(sql, { workspaceIdInput, filterSqlFn: activeVelocityCampaignFilterSql, terms: [targetKeyword] });
   }
 
+  const baseSql = sql?.noRetry || sql;
+  const { bypassSameDaySkip } = resolvePhase1BForceFlags(cfg);
+  const useWorkStealingSweep = Boolean(
+    runPhase1A && enableSerpHarvest && !hasExplicitKeywordIdsEnv && serpKeywordIdsInput.length === 0
+    && !isTargetedCommaRun && (cfg.useWorkStealingQueue === true || (!keywordIdInput && workerTotal > 1))
+    && typeof sql === 'function'
+  );
+  const workStealingStaleBeforeIso = bypassSameDaySkip
+    ? null
+    : `${targetUtcDate || new Date().toISOString().slice(0, 10)}T00:00:00.000Z`;
+  let workStealingWorkspaces = [];
+  let eligibleWorkStealingWids = [];
+  if (useWorkStealingSweep) {
+    workStealingWorkspaces = await loadPhase1AWorkStealingWorkspaces(sql, {
+      workspaceId: workspaceIdInput, totalWorkers: workerTotal, staleBeforeIso: workStealingStaleBeforeIso
+    });
+    eligibleWorkStealingWids = computeEligiblePhase1AWorkspacesForWorker({
+      workspaces: workStealingWorkspaces, workerIndex, totalWorkers: workerTotal
+    });
+  }
+  const activeWorkStealingSweep = useWorkStealingSweep;
+
   let allSerpFleetKeywordIds = [];
-  if (runPhase1A && enableSerpHarvest) {
+  if (runPhase1A && enableSerpHarvest && !activeWorkStealingSweep) {
     if (hasExplicitAllSerpKeywordIdsEnv || (Array.isArray(allSerpKeywordIdsInput) && allSerpKeywordIdsInput.length > 0)) allSerpFleetKeywordIds = allSerpKeywordIdsInput;
     else if (isTargetedCommaRun && commaTargets.length > 0) allSerpFleetKeywordIds = await queryModeAKeywordIds(sql, { workspaceIdInput, filterSqlFn: activeSerpCampaignFilterSql, terms: commaTargets });
     else if (isTargetedCommaRun) allSerpFleetKeywordIds = serpKeywordIdsInput.length > 0 ? serpKeywordIdsInput : fallbackScopedIds;
@@ -132,9 +162,9 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   }
 
   const useCompactDbSerpSlice = Boolean(
-    runPhase1A && compactMatrix && enableSerpHarvest && !hasExplicitKeywordIdsEnv && serpKeywordIdsInput.length === 0 && (!isTargetedCommaRun || commaTargets.length > 0)
+    runPhase1A && !activeWorkStealingSweep && compactMatrix && enableSerpHarvest && !hasExplicitKeywordIdsEnv && serpKeywordIdsInput.length === 0 && (!isTargetedCommaRun || commaTargets.length > 0)
   );
-  const mySerpKeywordIds = !runPhase1A
+  const mySerpKeywordIds = !runPhase1A || activeWorkStealingSweep
     ? []
     : (hasExplicitKeywordIdsEnv || serpKeywordIdsInput.length > 0
       ? serpKeywordIdsInput
@@ -148,8 +178,6 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     runPhase1A && runExpansion && workspaceIdInput && (expansionKeywordIdsInput.length > 0 || (compactMatrix && (!isTargetedCommaRun || Boolean(intakeBatchId) || commaTargets.length > 0)))
   );
 
-  const baseSql = sql?.noRetry || sql;
-  const { bypassSameDaySkip } = resolvePhase1BForceFlags(cfg);
   let cachedRetryConfig = null;
   const getRetryConfig = async () => {
     if (!cachedRetryConfig) cachedRetryConfig = await resolvePhase1BEmptyAnnotationRetryConfig(sql, { workspaceId: workspaceIdInput, logPrefix: '[Mode A]' });
@@ -175,7 +203,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     ? await fetchStandalonePools(baseSql, await getRetryConfig())
     : [[], [], [], [], []];
 
-  if (!useUnscopedGlobalVelocitySql && velocityKeywordIds.length === 0 && mySerpKeywordIds.length === 0 && !hasExpansionWork && preCheckPools.every((arr) => arr.length === 0)) {
+  if (!useUnscopedGlobalVelocitySql && velocityKeywordIds.length === 0 && mySerpKeywordIds.length === 0 && !(activeWorkStealingSweep && eligibleWorkStealingWids.length > 0) && !hasExpansionWork && preCheckPools.every((arr) => arr.length === 0)) {
     console.log('[!] No active keywords, expansions, tracked pins, Watchlist pins, Creator pins, or Newborn inbox pins in this worker slice. Exiting cleanly.');
     return;
   }
@@ -183,12 +211,12 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   let phase1aTotalFailureA = false;
   let phase1aSoftWallClockHit = false;
   let phase1aSuccessCount = 0;
+  let phase1aAssignedCount = mySerpKeywordIds.length;
   const rawPhase1aWall = cfg.phase1aSoftWallClockMs ?? process.env.PHASE1A_SOFT_WALL_CLOCK_MS ?? (fleetPhase === 'phase1a' ? process.env.SOFT_WALL_CLOCK_MS : undefined);
   const phase1aSoftWallMs = rawPhase1aWall !== undefined && rawPhase1aWall !== null && String(rawPhase1aWall).trim() !== ''
     ? clampInt(rawPhase1aWall, PHASE1A_SOFT_WALL_CLOCK_MS, 0, 120 * 60 * 1000) : PHASE1A_SOFT_WALL_CLOCK_MS;
 
-  if (runPhase1A && enableSerpHarvest && mySerpKeywordIds.length > 0 && !signal?.aborted) {
-    console.log(`[Phase 1A] Worker ${workerIndex + 1}/${workerTotal}: Harvesting Dual-SERP for ${mySerpKeywordIds.length} assigned keywords (soft wall-clock=${Math.round(phase1aSoftWallMs / 60000)}m)...`);
+  if (runPhase1A && enableSerpHarvest && (mySerpKeywordIds.length > 0 || (activeWorkStealingSweep && eligibleWorkStealingWids.length > 0)) && !signal?.aborted) {
     const phase1aCtrl = new AbortController();
     const onParentAbort = () => phase1aCtrl.abort(signal?.reason);
     if (signal) signal.addEventListener('abort', onParentAbort, { once: true });
@@ -202,15 +230,61 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
       if (typeof phase1aTimer.unref === 'function') phase1aTimer.unref();
     }
     try {
-      const batchRes = await runPhase1ASerpBatch(sql, mySerpKeywordIds, {
-        concurrency: 2, cookie, explicitMaxSerpPins,
-        explicitWorkspaceId: workspaceIdInput, redactCtx: { keywords: commaTargets },
-        signal: phase1aCtrl.signal, workerIndex, workerTotal
-      });
-      phase1aSuccessCount = Number(batchRes?.serpSuccessCount || 0);
-      if (batchRes.allFailed && !phase1aSoftWallClockHit) {
-        phase1aTotalFailureA = true;
-        console.error(`[Phase 1A Error] All ${batchRes.serpErrorCount} assigned keyword SERP harvests failed on worker ${workerIndex + 1}/${workerTotal}.`);
+      if (activeWorkStealingSweep) {
+        console.log(`[Phase 1A] Worker ${workerIndex + 1}/${workerTotal}: Work-stealing sweep across ${eligibleWorkStealingWids.length} eligible workspace(s) (batch=${PHASE1A_DEFAULT_CLAIM_BATCH_SIZE}, ttl=${PHASE1A_LEASE_TTL_SECONDS}s, soft wall-clock=${Math.round(phase1aSoftWallMs / 60000)}m)...`);
+        const wsMetaById = new Map(workStealingWorkspaces.map((w) => [w.workspaceId, w]));
+        const wsCaches = new Map();
+        let sweepErrors = 0, flushFatalErr = null;
+        try {
+          await runPhase1AWorkStealingSweep(sql, {
+            workspaceIds: eligibleWorkStealingWids, workerIndex, totalWorkers: workerTotal,
+            batchSize: PHASE1A_DEFAULT_CLAIM_BATCH_SIZE, leaseTtlSeconds: PHASE1A_LEASE_TTL_SECONDS,
+            staleBeforeIso: workStealingStaleBeforeIso, makeLeaseToken: () => crypto.randomUUID(),
+            claimBatchFn: claimPhase1AKeywordLeaseBatch, releaseBatchFn: releasePhase1ALeaseTokenBatch,
+            shouldStop: () => Boolean(signal?.aborted || phase1aCtrl.signal.aborted || phase1aSoftWallClockHit),
+            processBatch: async (claimedRows, { leaseToken }) => {
+              const byWs = new Map();
+              for (const row of claimedRows) {
+                const rWid = toPositiveIntOrNull(row?.workspace_id), rKid = toPositiveIntOrNull(row?.keyword_id);
+                if (rWid !== null && rKid !== null) (byWs.get(rWid) || byWs.set(rWid, []).get(rWid)).push(rKid);
+              }
+              for (const [wid, kwIds] of byWs.entries()) {
+                if (signal?.aborted || phase1aCtrl.signal.aborted || phase1aSoftWallClockHit) break;
+                const activeWsWorkers = wsMetaById.get(wid)?.activeWorkersOnWorkspace || workerTotal;
+                const wsCache = wsCaches.get(wid) || wsCaches.set(wid, createPhase1AShardContextCache(sql, { shardIndex: workerIndex, workerTotal: activeWsWorkers, activeWorkersOnWorkspace: activeWsWorkers })).get(wid);
+                phase1aAssignedCount += kwIds.length;
+                const batchRes = await runPhase1ASerpBatch(sql, kwIds, {
+                  concurrency: 2, cookie, explicitMaxSerpPins, explicitWorkspaceId: wid, redactCtx: { keywords: commaTargets },
+                  signal: phase1aCtrl.signal, workerIndex, workerTotal: activeWsWorkers, activeWorkersOnWorkspace: activeWsWorkers,
+                  shardContextCache: wsCache, preClaimedLeaseToken: leaseToken, managedBatchLease: true
+                });
+                phase1aSuccessCount += Number(batchRes?.serpSuccessCount || 0);
+                sweepErrors += Number(batchRes?.serpErrorCount || 0);
+              }
+            }
+          });
+        } finally {
+          for (const wsCache of wsCaches.values()) {
+            await wsCache.flushAll().catch((err) => { if (isFatalPgSqlError(err) && !flushFatalErr) flushFatalErr = err; });
+          }
+        }
+        if (flushFatalErr) throw flushFatalErr;
+        if (sweepErrors > 0 && phase1aSuccessCount === 0 && !phase1aSoftWallClockHit) {
+          phase1aTotalFailureA = true;
+          console.error(`[Phase 1A Error] All ${sweepErrors} claimed keyword SERP harvests failed on worker ${workerIndex + 1}/${workerTotal}.`);
+        }
+      } else {
+        console.log(`[Phase 1A] Worker ${workerIndex + 1}/${workerTotal}: Harvesting Dual-SERP for ${mySerpKeywordIds.length} assigned keywords (soft wall-clock=${Math.round(phase1aSoftWallMs / 60000)}m)...`);
+        const batchRes = await runPhase1ASerpBatch(sql, mySerpKeywordIds, {
+          concurrency: 2, cookie, explicitMaxSerpPins,
+          explicitWorkspaceId: workspaceIdInput, redactCtx: { keywords: commaTargets },
+          signal: phase1aCtrl.signal, workerIndex, workerTotal
+        });
+        phase1aSuccessCount = Number(batchRes?.serpSuccessCount || 0);
+        if (batchRes.allFailed && !phase1aSoftWallClockHit) {
+          phase1aTotalFailureA = true;
+          console.error(`[Phase 1A Error] All ${batchRes.serpErrorCount} assigned keyword SERP harvests failed on worker ${workerIndex + 1}/${workerTotal}.`);
+        }
       }
     } finally {
       if (phase1aTimer) clearTimeout(phase1aTimer);
@@ -231,8 +305,8 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
 
   if (!runPhase1B) {
     if (stepSummaryPath) {
-      let md = `### 🌐 Phase 1A SERP Slice ${workerIndex + 1}/${workerTotal}\n\n- **SERP Keywords Harvested**: **${mySerpKeywordIds.length}**\n`;
-      if (phase1aSoftWallClockHit) md += `- **Phase 1A Soft Wall-Clock**: ⏱️ Cleanly exited at ${Math.round(phase1aSoftWallMs / 60000)}m budget (**${phase1aSuccessCount}/${mySerpKeywordIds.length}** completed)\n`;
+      let md = `### 🌐 Phase 1A SERP Slice ${workerIndex + 1}/${workerTotal}\n\n- **SERP Keywords Harvested**: **${phase1aAssignedCount}**\n`;
+      if (phase1aSoftWallClockHit) md += `- **Phase 1A Soft Wall-Clock**: ⏱️ Cleanly exited at ${Math.round(phase1aSoftWallMs / 60000)}m budget (**${phase1aSuccessCount}/${phase1aAssignedCount}** completed)\n`;
       if (phase1aTotalFailureA) md += '- **Phase 1A Status**: ⚠️ All assigned SERP harvests failed on this runner\n';
       appendStepSummary(`${md}\n`, stepSummaryPath);
     }
@@ -307,7 +381,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   if (stepSummaryPath) {
     const phase1bBudgetMin = Math.round((Number(softWallClockMs ?? process.env.PHASE1B_SOFT_WALL_CLOCK_MS ?? process.env.SOFT_WALL_CLOCK_MS) || 4800000) / 60000);
     let md = `### 🌐 Global Swarm Slice ${workerIndex + 1}/${workerTotal} Summary\n\n`;
-    if (runPhase1A) md += `- **SERP Keywords Harvested (Phase 1A)**: **${mySerpKeywordIds.length}**\n`;
+    if (runPhase1A) md += `- **SERP Keywords Harvested (Phase 1A)**: **${phase1aAssignedCount}**\n`;
     if (phase1aSoftWallClockHit) md += `- **Phase 1A Soft Wall-Clock**: ⏱️ Cleanly exited at ${Math.round(phase1aSoftWallMs / 60000)}m budget\n`;
     if (phase1aTotalFailureA) md += '- **Phase 1A Status**: ⚠️ All assigned SERP harvests failed on this runner\n';
     if (softWallClockHit) md += `- **Phase 1B Soft Wall-Clock**: ⏱️ Cleanly exited at ${phase1bBudgetMin}m budget (**${remainingCount}** pins deferred to bounded resume)\n`;

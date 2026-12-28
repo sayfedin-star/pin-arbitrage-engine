@@ -60,10 +60,11 @@ function resolveDispatcherAndFetch(url, { dispatcher = undefined, fetchImpl = un
   return { fetchFn: globalThis.fetch, effectiveDispatcher };
 }
 
-async function applyAuthHooksAfterResponse(response, { url, authHooks, authState, deferAuthSuccess = false }) {
+async function applyAuthHooksAfterResponse(response, { url, authHooks, authState, deferAuthSuccess = false, latencyMs = undefined }) {
   const status = Number(response?.status || 0);
   const retryAfter = extractRetryAfterHeader(response);
   const isRateLimitedHdr = isPinterestRateLimitedHeader(response);
+  const hasExplicitRetryAfter = retryAfter !== null;
   if (status === 401) {
     if (authState) { authState.degraded = true; authState.degradedReason = 'HTTP_401'; authState.consecutive412Count = 0; }
     await authHooks?.onAuthExpired?.({ status: 401, reason: 'HTTP 401 session expired', url });
@@ -81,20 +82,21 @@ async function applyAuthHooksAfterResponse(response, { url, authHooks, authState
         await authHooks?.onAuthExpired?.({ status: 412, reason: 'HTTP 412 login required (3 consecutive)', url });
       }
     }
-  } else if ((status === 429 || isRateLimitedHdr || status === 403) && (!isBreakerExemptResponse(url, status, 'AUTH_COOKIE') || isRateLimitedHdr)) {
+  } else if (status === 429 || isRateLimitedHdr || (status === 403 && hasExplicitRetryAfter && !isBreakerExemptResponse(url, status, 'AUTH_COOKIE'))) {
     const effectiveStatus = isRateLimitedHdr ? 429 : status;
-    const retryAfterSec = parseRetryAfterSeconds(retryAfter, 90);
+    const parsedRetrySec = hasExplicitRetryAfter ? parseRetryAfterSeconds(retryAfter, null) : null;
+    const retryAfterSec = parsedRetrySec ?? undefined;
     if (typeof authHooks?.onAuthCooldown === 'function') {
-      await authHooks.onAuthCooldown({ status: effectiveStatus, retryAfterSec, retryAfter, url });
+      await authHooks.onAuthCooldown({ status: effectiveStatus, retryAfterSec, retryAfter: retryAfter ?? null, url });
     } else if (authState) {
-      authState.cooldownUntilMs = Math.max(authState.cooldownUntilMs || 0, Date.now() + (retryAfterSec * 1000));
+      authState.cooldownUntilMs = Math.max(authState.cooldownUntilMs || 0, Date.now() + ((parsedRetrySec ?? 15) * 1000));
     }
   } else if (status >= 200 && status < 300) {
     if (deferAuthSuccess === true) {
-      await authHooks?.onAuthRequestSent?.({ status, url });
+      await authHooks?.onAuthRequestSent?.({ status, url, latencyMs });
     } else {
       if (authState) authState.consecutive412Count = 0;
-      await authHooks?.onAuthSuccess?.({ status, url });
+      await authHooks?.onAuthSuccess?.({ status, url, latencyMs });
     }
   }
 }
@@ -208,19 +210,9 @@ export async function pinterestFetch(url, options = {}) {
   assertPreWireReady();
   if (activeBreaker && (activeBreaker.state === 'OPEN' || activeBreaker.state === 'HALF_OPEN')) { acquireBreakerPermit(); preAcquiredProbe = true; }
   const aimdLane = aimdController?.resolveAimdLane ? aimdController.resolveAimdLane(url, hasAuthCookieHeader) : url;
+  let lastElapsedMs = 0;
 
   const execNetwork = async () => {
-    if (callerSignal?.aborted) throw callerSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
-    assertPreWireReady();
-    const hookPacing = hasAuthCookieHeader ? authHooks?.getPacingConfig?.() : null;
-    const paceOpts = {
-      ...(hookPacing?.pacingKey ? { pacingKey: hookPacing.pacingKey } : {}),
-      ...(hookPacing?.minMs !== undefined ? { minMs: hookPacing.minMs } : {}),
-      ...(hookPacing?.maxMs !== undefined ? { maxMs: hookPacing.maxMs } : {}),
-      signal: callerSignal
-    };
-    if (aimdController?.paceHostRequest) await aimdController.paceHostRequest(aimdLane, paceOpts);
-    else if (aimdLane === PINTEREST_HOSTS.WWW_AUTH && aimdController?.paceAuthRequest) await aimdController.paceAuthRequest(aimdLane, paceOpts);
     if (callerSignal?.aborted) throw callerSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
     assertPreWireReady();
     if (!preAcquiredProbe) acquireBreakerPermit();
@@ -235,6 +227,7 @@ export async function pinterestFetch(url, options = {}) {
       const recordResponseOutcome = (response) => {
         probeSettled = true;
         const elapsedMs = Math.max(0, Date.now() - startedAt);
+        lastElapsedMs = elapsedMs;
         const status = Number(response?.status || 0);
         const isRateLimitedHdr = isPinterestRateLimitedHeader(response);
         if (isBreakerExemptResponse(url, status, effectiveZone) && !isRateLimitedHdr) { releaseProbe(); return; }
@@ -280,12 +273,23 @@ export async function pinterestFetch(url, options = {}) {
 
   let res;
   try {
+    const hookPacing = hasAuthCookieHeader ? authHooks?.getPacingConfig?.() : null;
+    const paceOpts = {
+      ...(hookPacing?.pacingKey ? { pacingKey: hookPacing.pacingKey } : {}),
+      ...(hookPacing?.minMs !== undefined ? { minMs: hookPacing.minMs } : {}),
+      ...(hookPacing?.maxMs !== undefined ? { maxMs: hookPacing.maxMs } : {}),
+      signal: callerSignal
+    };
+    if (aimdController?.paceHostRequest) await aimdController.paceHostRequest(aimdLane, paceOpts);
+    else if (aimdLane === PINTEREST_HOSTS.WWW_AUTH && aimdController?.paceAuthRequest) await aimdController.paceAuthRequest(aimdLane, paceOpts);
+    if (callerSignal?.aborted) throw callerSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
+    assertPreWireReady();
     res = aimdController ? await aimdController.run(aimdLane, execNetwork, callerSignal) : await execNetwork();
   } finally {
     if (preAcquiredProbe && !probeSettled) { probeSettled = true; releaseProbe(); }
   }
   if (hasAuthCookieHeader && (authHooks || authState)) {
-    await applyAuthHooksAfterResponse(res, { url, authHooks, authState, deferAuthSuccess: deferAuthSuccess === true });
+    await applyAuthHooksAfterResponse(res, { url, authHooks, authState, deferAuthSuccess: deferAuthSuccess === true, latencyMs: lastElapsedMs });
   }
   return res;
 }

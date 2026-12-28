@@ -36,10 +36,11 @@ const MIG004_FILE = '004_settings_ssot_and_autovacuum.sql';
 const MIG010_FILE = '010_workspace_dismissed_creators.sql';
 const MIG014_FILE = '014_schema_clean_slate_mirror.sql';
 
-const EXPECTED_PRE_PR08_DIGESTS = Object.freeze({
+const EXPECTED_SUPERSEDED_DIGESTS = Object.freeze({
   '003': 'd00f44ccfc7f5ae41746fed1f7f96d9cd2654f8aeec5a78d68d6cb0eefe84cf1',
   '004': 'a72b0a94de49dea54985c178265f2594ab85380c83e0656078681a51f0f48d5d',
-  '010': '508eee83ca94bb10c99f00d2803c8acb75ce0b8f47b777e0264ed68a0563d534'
+  '010': '508eee83ca94bb10c99f00d2803c8acb75ce0b8f47b777e0264ed68a0563d534',
+  '012': '43ff5bd8e08d38f67821f77fe34fd13f70e05c0fb658a4db2acb94f2f1c147b7'
 });
 
 function countNewlines(buf) {
@@ -100,8 +101,8 @@ describe('249.1 PR-08 Migration 014 DDL Hygiene, Parity & Double --force Replay'
 
     const text = raw.toString('utf8');
     const files = getMigrationFiles();
-    assert.equal(files.length, 14);
-    assert.equal(CANONICAL_V6_MIGRATIONS.length, 14);
+    assert.equal(files.length, EXPECTED_CANONICAL_MIGRATIONS.length);
+    assert.equal(CANONICAL_V6_MIGRATIONS.length, EXPECTED_CANONICAL_MIGRATIONS.length);
     assert.deepEqual(CANONICAL_V6_MIGRATIONS, EXPECTED_CANONICAL_MIGRATIONS);
     assert.deepEqual(CANONICAL_V6_MIGRATIONS.find((m) => m.version === '014'), {
       version: '014',
@@ -115,7 +116,7 @@ describe('249.1 PR-08 Migration 014 DDL Hygiene, Parity & Double --force Replay'
 
     const parity = verifyMigrationsDirectoryParity();
     assert.equal(parity.ok, true, `Migration parity failed: ${parity.violations.join('; ')}`);
-    assert.equal(parity.migrations.length, 14);
+    assert.equal(parity.migrations.length, EXPECTED_CANONICAL_MIGRATIONS.length);
     assert.equal(parity.migrations.includes(MIG014_FILE), true);
 
     const stmts = splitSqlStatements(text.replace(/^\s*--.*$/gm, ''));
@@ -183,7 +184,7 @@ describe('249.2 Historical Replay Guards on Migrations 003, 004, and 010', () =>
     const text = raw.toString('utf8');
     const mig003 = getMigrationFiles().find((f) => f.version === '003');
     assert.deepEqual([validateMigrationContent(mig003, text).valid, validateMigrationContent(mig003, text).hasConcurrently], [true, false]);
-    assert.notEqual(mig003.checksum, EXPECTED_PRE_PR08_DIGESTS['003'], '003 on-disk checksum must reflect PR-08 guard update');
+    assert.notEqual(mig003.checksum, EXPECTED_SUPERSEDED_DIGESTS['003'], '003 on-disk checksum must reflect PR-08 guard update');
 
     const stmts = splitSqlStatements(text.replace(/^\s*--.*$/gm, ''));
     const guardStmt = stmts.find((s) => /DO\s+\$mig003_guard\$/i.test(s));
@@ -209,7 +210,7 @@ describe('249.2 Historical Replay Guards on Migrations 003, 004, and 010', () =>
     const text = raw.toString('utf8');
     const mig004 = getMigrationFiles().find((f) => f.version === '004');
     assert.deepEqual([validateMigrationContent(mig004, text).valid, validateMigrationContent(mig004, text).hasConcurrently], [true, false]);
-    assert.notEqual(mig004.checksum, EXPECTED_PRE_PR08_DIGESTS['004'], '004 on-disk checksum must reflect PR-08 guard update');
+    assert.notEqual(mig004.checksum, EXPECTED_SUPERSEDED_DIGESTS['004'], '004 on-disk checksum must reflect PR-08 guard update');
 
     const stmts = splitSqlStatements(text.replace(/^\s*--.*$/gm, ''));
     const guardStmt = stmts.find((s) => /DO\s+\$mig004_guard\$/i.test(s));
@@ -234,7 +235,7 @@ describe('249.2 Historical Replay Guards on Migrations 003, 004, and 010', () =>
     const text = raw.toString('utf8');
     const mig010 = getMigrationFiles().find((f) => f.version === '010');
     assert.deepEqual([validateMigrationContent(mig010, text).valid, validateMigrationContent(mig010, text).hasConcurrently], [true, false]);
-    assert.notEqual(mig010.checksum, EXPECTED_PRE_PR08_DIGESTS['010'], '010 on-disk checksum must reflect PR-08 guard update');
+    assert.notEqual(mig010.checksum, EXPECTED_SUPERSEDED_DIGESTS['010'], '010 on-disk checksum must reflect PR-08 guard update');
 
     const stmts = splitSqlStatements(text.replace(/^\s*--.*$/gm, ''));
     const guardStmt = stmts.find((s) => /DO\s+\$mig010_guard\$/i.test(s));
@@ -254,17 +255,17 @@ describe('249.2 Historical Replay Guards on Migrations 003, 004, and 010', () =>
 });
 
 describe('249.3 Superseded-Checksum Allowlist & Fail-Closed Read-Only Runner Behavior', () => {
-  it('locks strictly 3 versions (003/004/010) with exact 64-char lowercase hex SHA-256 digests and fails closed on all invalid inputs', () => {
+  it('locks strictly 4 versions (003/004/010/012) with exact 64-char lowercase hex SHA-256 digests and fails closed on all invalid inputs', () => {
     assert.strictEqual(RUNNER_SUPERSEDED_CHECKSUMS, SUPERSEDED_MIGRATION_CHECKSUMS);
     assert.strictEqual(runnerIsSuperseded, isSupersededMigrationChecksum);
     assert.equal(Object.isFrozen(SUPERSEDED_MIGRATION_CHECKSUMS), true);
-    assert.deepEqual(Object.keys(SUPERSEDED_MIGRATION_CHECKSUMS).sort(), ['003', '004', '010']);
+    assert.deepEqual(Object.keys(SUPERSEDED_MIGRATION_CHECKSUMS).sort(), ['003', '004', '010', '012']);
 
     const hex64Re = /^[0-9a-f]{64}$/;
-    for (const [ver, expectedHex] of Object.entries(EXPECTED_PRE_PR08_DIGESTS)) {
+    for (const [ver, expectedHex] of Object.entries(EXPECTED_SUPERSEDED_DIGESTS)) {
       const set = SUPERSEDED_MIGRATION_CHECKSUMS[ver];
       assert.ok(set instanceof Set, `SUPERSEDED_MIGRATION_CHECKSUMS['${ver}'] must be a Set`);
-      assert.equal(set.size, 1, `SUPERSEDED_MIGRATION_CHECKSUMS['${ver}'] must hold strictly 1 pre-PR-08 digest`);
+      assert.equal(set.size, 1, `SUPERSEDED_MIGRATION_CHECKSUMS['${ver}'] must hold strictly 1 superseded digest`);
       const [actualHex] = [...set];
       assert.match(actualHex, hex64Re);
       assert.equal(actualHex, expectedHex);
@@ -272,12 +273,13 @@ describe('249.3 Superseded-Checksum Allowlist & Fail-Closed Read-Only Runner Beh
     }
 
     // Cross-version checks strictly rejected
-    assert.equal(isSupersededMigrationChecksum('003', EXPECTED_PRE_PR08_DIGESTS['004']), false);
-    assert.equal(isSupersededMigrationChecksum('004', EXPECTED_PRE_PR08_DIGESTS['010']), false);
-    assert.equal(isSupersededMigrationChecksum('010', EXPECTED_PRE_PR08_DIGESTS['003']), false);
+    assert.equal(isSupersededMigrationChecksum('003', EXPECTED_SUPERSEDED_DIGESTS['004']), false);
+    assert.equal(isSupersededMigrationChecksum('004', EXPECTED_SUPERSEDED_DIGESTS['010']), false);
+    assert.equal(isSupersededMigrationChecksum('010', EXPECTED_SUPERSEDED_DIGESTS['012']), false);
+    assert.equal(isSupersededMigrationChecksum('012', EXPECTED_SUPERSEDED_DIGESTS['003']), false);
 
     // Format, type, prototype, and unallowlisted version checks strictly rejected
-    const d003 = EXPECTED_PRE_PR08_DIGESTS['003'];
+    const d003 = EXPECTED_SUPERSEDED_DIGESTS['003'];
     for (const [ver, csum] of [
       ['003', d003.toUpperCase()],
       ['003', ` ${d003}`],
@@ -295,6 +297,7 @@ describe('249.3 Superseded-Checksum Allowlist & Fail-Closed Read-Only Runner Beh
       ['002', d003],
       ['005', d003],
       ['014', d003],
+      ['015', d003],
       ['constructor', d003],
       ['toString', d003],
       ['__proto__', d003]
@@ -303,34 +306,34 @@ describe('249.3 Superseded-Checksum Allowlist & Fail-Closed Read-Only Runner Beh
     }
   });
 
-  it('performs read-only skip for pre-PR-08 003/004/010 digests without mutating schema_migrations and fails closed on tampered/cross-version mismatches', async () => {
+  it('performs read-only skip for pre-PR-08/09A 003/004/010/012 digests without mutating schema_migrations and fails closed on tampered/cross-version mismatches', async () => {
     const files = getMigrationFiles();
     const baseApplied001To013 = files
-      .filter((f) => f.version !== '014')
+      .filter((f) => f.version !== '014' && f.version !== '015')
       .map((f) => ({
         version: f.version,
         name: f.name,
-        checksum: EXPECTED_PRE_PR08_DIGESTS[f.version] || f.checksum,
+        checksum: EXPECTED_SUPERSEDED_DIGESTS[f.version] || f.checksum,
         applied_at: '2026-12-20T00:00:00.000Z'
       }));
 
-    // 1. Live pre-PR-08 upgrade: skips 001..013 read-only (0 UPDATE/INSERT on 003/004/010) and applies ONLY 014
+    // 1. Live pre-PR-08/09A upgrade: skips 001..013 read-only (0 UPDATE/INSERT on 003/004/010/012) and applies pending 014..015
     const upgradeMock = makeRunnerSqlMock(baseApplied001To013);
     const upRes = await runMigrations({ sqlClient: upgradeMock.c });
     assert.equal(upRes.skipped, 13);
-    assert.equal(upRes.applied, 1);
+    assert.equal(upRes.applied, 2);
     assert.equal(upgradeMock.smUpdates.length, 0, 'Superseded checksum skip must NEVER execute UPDATE schema_migrations');
     assert.deepEqual(
       upgradeMock.smInserts.map((r) => [r[0], r[1]]),
-      [['014', 'schema_clean_slate_mirror']],
-      'Only pending 014 may write to schema_migrations'
+      [['014', 'schema_clean_slate_mirror'], ['015', 'adaptive_cookie_pool_and_lease_index']],
+      'Only pending 014..015 may write to schema_migrations'
     );
-    for (const ver of ['003', '004', '010']) {
+    for (const ver of ['003', '004', '010', '012']) {
       assert.deepEqual(upRes.details.find((d) => d.version === ver), { version: ver, status: 'skipped' });
     }
 
-    // 2. Fail-closed on tampered checksum for 003, 004, 010 and non-allowlisted 005
-    for (const targetVer of ['003', '004', '010', '005']) {
+    // 2. Fail-closed on tampered checksum for 003, 004, 010, 012 and non-allowlisted 005
+    for (const targetVer of ['003', '004', '010', '012', '005']) {
       const badRows = baseApplied001To013.map((r) => (r.version === targetVer ? { ...r, checksum: 'a'.repeat(64) } : r));
       const badMock = makeRunnerSqlMock(badRows);
       await assert.rejects(
@@ -342,10 +345,10 @@ describe('249.3 Superseded-Checksum Allowlist & Fail-Closed Read-Only Runner Beh
       assert.equal(badMock.smUpdates.length, 0);
     }
 
-    // 3. Fail-closed on cross-version digest swap (e.g., 003 digest on 004, 004 digest on 010, 010 digest on 003)
-    for (const [targetVer, wrongDigestVer] of [['004', '003'], ['010', '004'], ['003', '010']]) {
+    // 3. Fail-closed on cross-version digest swap (e.g., 003 digest on 004, 004 digest on 010, 010 digest on 012, 012 digest on 003)
+    for (const [targetVer, wrongDigestVer] of [['004', '003'], ['010', '004'], ['012', '010'], ['003', '012']]) {
       const swappedRows = baseApplied001To013.map((r) => (
-        r.version === targetVer ? { ...r, checksum: EXPECTED_PRE_PR08_DIGESTS[wrongDigestVer] } : r
+        r.version === targetVer ? { ...r, checksum: EXPECTED_SUPERSEDED_DIGESTS[wrongDigestVer] } : r
       ));
       const swapMock = makeRunnerSqlMock(swappedRows);
       await assert.rejects(
@@ -355,10 +358,10 @@ describe('249.3 Superseded-Checksum Allowlist & Fail-Closed Read-Only Runner Beh
       assert.equal(swapMock.ddlExecuted.length, 0, `Cross-version digest on ${targetVer} must fail closed with 0 DDL`);
     }
 
-    // 4. --force replays all 14 migrations cleanly and records current disk checksums for 001..014
+    // 4. --force replays all canonical migrations cleanly and records current disk checksums for 001..015
     const forceMock = makeRunnerSqlMock(baseApplied001To013);
     const forceRes = await runMigrations({ sqlClient: forceMock.c, force: true });
-    assert.equal(forceRes.applied, 14);
+    assert.equal(forceRes.applied, EXPECTED_CANONICAL_MIGRATIONS.length);
     assert.equal(forceRes.skipped, 0);
     assert.deepEqual(
       forceMock.smInserts.map((r) => [r[0], r[1], r[2]]),

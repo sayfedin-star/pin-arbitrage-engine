@@ -335,15 +335,15 @@ describe('221.3 [P1-3]/[P2-2] V2-E1/E1b Coalesced Cooldown Budget & V2-E2 Phanto
       sess.recordSerpGuestOracleOutcome({ cookieId: 101, authOrganic: 0, guestOrganic: 20, nowMs: now }),
       sess.recordSerpGuestOracleOutcome({ cookieId: 101, authOrganic: 0, guestOrganic: 20, nowMs: now })
     ]);
-    assert.deepEqual([o1.triggered, o1.strikes, o1.escalations, o1.safeRps], [true, 0, 1, 1.0]);
-    assert.deepEqual([o2.triggered, o2.ignored, o2.strikes, o2.escalations, o2.safeRps], [false, true, 0, 1, 1.0]);
+    assert.deepEqual([o1.triggered, o1.strikes, o1.escalations, o1.safeRps], [true, 0, 1, 0.75]);
+    assert.deepEqual([o2.triggered, o2.ignored, o2.strikes, o2.escalations, o2.safeRps], [false, true, 0, 1, 0.75]);
 
     // After cooldown expires, Wave 2 still requires 3 full strikes (2 strikes must NOT trigger)
     now += 185_000;
     assert.equal((await sess.recordSerpGuestOracleOutcome({ cookieId: 101, authOrganic: 0, guestOrganic: 20, nowMs: now })).strikes, 1);
     assert.equal((await sess.recordSerpGuestOracleOutcome({ cookieId: 101, authOrganic: 0, guestOrganic: 20, nowMs: now })).strikes, 2);
     const wave2Tri = await sess.recordSerpGuestOracleOutcome({ cookieId: 101, authOrganic: 0, guestOrganic: 20, nowMs: now });
-    assert.deepEqual([wave2Tri.triggered, wave2Tri.escalations, wave2Tri.cooldownSec, wave2Tri.safeRps], [true, 2, 360, 0.5]);
+    assert.deepEqual([wave2Tri.triggered, wave2Tri.escalations, wave2Tri.cooldownSec, wave2Tri.safeRps], [true, 2, 360, 0.2813]);
   });
 });
 

@@ -80,7 +80,7 @@ export async function runWave2CCreatorsBehavioralTests() {
       if (/FROM workspace_cookie_pool/i.test(q)) {
         return [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 1 }];
       }
-      if (/SET auth_cooldown_until =/i.test(q)) throw Object.assign(new Error(`fatal cooldown sqlstate ${code}`), { code });
+      if (/auth_cooldown_until\s*=\s*GREATEST/i.test(q)) throw Object.assign(new Error(`fatal cooldown sqlstate ${code}`), { code });
       return [];
     });
     await assert.rejects(
@@ -93,7 +93,7 @@ export async function runWave2CCreatorsBehavioralTests() {
     if (/FROM workspace_cookie_pool/i.test(q)) {
       return [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: new Date().toISOString().slice(0, 10), auth_daily_requests: 1 }];
     }
-    if (/SET auth_cooldown_until =/i.test(q)) throw Object.assign(new Error('transient timeout'), { code: '57014' });
+    if (/auth_cooldown_until\s*=\s*GREATEST/i.test(q)) throw Object.assign(new Error('transient timeout'), { code: '57014' });
     return [];
   });
   await assert.rejects(

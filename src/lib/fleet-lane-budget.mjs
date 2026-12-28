@@ -1,25 +1,33 @@
 /**
  * src/lib/fleet-lane-budget.mjs
  *
- * Pure leaf 2-Regime 20-runner GitHub Free lane-budget SSOT (0 imports, 0 I/O, 24/7-VPS-native).
- * Resolves deterministic Stage-0 matrix shard caps strictly from `trigger_source`:
+ * Pure L0 2-Regime 20-runner GitHub Free lane-budget SSOT (0 I/O, 24/7-VPS-native).
+ * Resolves deterministic Stage-0 matrix shard caps strictly from `trigger_source` and
+ * `cookie-runtime-policy.mjs` Auto Adaptive (`null`) / manual `[1..20]` per-cookie caps:
  *   - Overnight sequential train (`overnight` / `overnight_tail`):
- *       Zone-B = 20, Zone-A = min(20, K * M) (`M in [1..6]`, default `4`; 20 if Pure Guest or `K = 0`)
+ *       Zone-B = 20, Zone-A = min(20, K * perCookie) (20 if Pure Guest or `K = 0`)
  *   - Daytime interactive user bursts (`interactive` / `manual`):
- *       Zone-B = 12 (16 mega-cluster >= 200 keywords), Zone-A = min(12|16, K * M)
+ *       Zone-B = 12 (16 mega-cluster >= 200 keywords), Zone-A = min(12|16, K * perCookie)
  *   - Daytime 3-prong post-crawl fan-out (`fanout`):
  *       6 shards per prong (6 + 6 + 6 = 18 <= 20)
  */
 
-const REPO_RUNNER_CAP = 20;
-const OVERNIGHT_CAP = 20;
+import {
+  AIMD_RPS_POLICY,
+  AUTO_ADAPTIVE_SHARDS_PER_COOKIE,
+  MANUAL_SHARDS_PER_COOKIE_MIN,
+  MANUAL_SHARDS_PER_COOKIE_MAX,
+  computeAutoAdaptiveShardsPerCookie,
+  normalizeManualShardsPerCookie,
+  resolveEffectiveZoneAShardCap
+} from './cookie-runtime-policy.mjs';
+
+const REPO_RUNNER_CAP = MANUAL_SHARDS_PER_COOKIE_MAX;
+const OVERNIGHT_CAP = MANUAL_SHARDS_PER_COOKIE_MAX;
 const MEGA_CLUSTER_KEYWORD_THRESHOLD = 200;
 const INTERACTIVE_BASE_CAP = 12;
 const INTERACTIVE_MEGA_CLUSTER_CAP = 16;
 const FANOUT_PRONG_CAP = 6;
-const AUTH_MIN_SHARDS_PER_COOKIE = 1;
-const AUTH_MAX_SHARDS_PER_COOKIE = 6;
-const AUTH_DEFAULT_SHARDS_PER_COOKIE = 4;
 
 export const CANONICAL_NEWBORN_RUN_TYPES = Object.freeze(['discovery', 'auto_cycle', 'scheduled_rehunt']);
 export const VALID_NEWBORN_RUN_TYPES = new Set(CANONICAL_NEWBORN_RUN_TYPES);
@@ -158,41 +166,53 @@ function resolveEffectiveLane({
   return 'interactive';
 }
 
-function normalizeZoneAShardsPerCookie(rawM) {
-  if (rawM === undefined || rawM === null || typeof rawM === 'boolean') return AUTH_DEFAULT_SHARDS_PER_COOKIE;
-  if (typeof rawM === 'string' && rawM.trim() === '') return AUTH_DEFAULT_SHARDS_PER_COOKIE;
-  const parsed = Number(typeof rawM === 'string' ? rawM.trim() : rawM);
-  if (!Number.isFinite(parsed)) return AUTH_DEFAULT_SHARDS_PER_COOKIE;
-  const rounded = Math.round(parsed);
-  return rounded >= AUTH_MIN_SHARDS_PER_COOKIE && rounded <= AUTH_MAX_SHARDS_PER_COOKIE
-    ? rounded
-    : AUTH_DEFAULT_SHARDS_PER_COOKIE;
-}
-
 function resolveZoneACap(baseCap, {
   guestOnly = false,
   healthyCookieCount = null,
   healthyPoolCount = null,
-  maxShardsPerCookie = null,
-  authMaxConcurrentShardsPerCookie = null,
+  maxShardsPerCookie = undefined,
+  authMaxConcurrentShardsPerCookie = undefined,
+  queueDepth = 0,
+  minTargetRps = null,
   workspaceSettings = null,
   cookiePoolSummary = null
 }) {
   const isGuestOnly = typeof guestOnly === 'boolean' && guestOnly
     ? true
-    : Boolean(workspaceSettings?.guest_only_discovery === true);
-  if (isGuestOnly) return baseCap;
+    : Boolean(workspaceSettings?.guest_only_discovery === true || cookiePoolSummary?.guest_only_discovery === true);
   const rawK = healthyCookieCount ?? healthyPoolCount ?? cookiePoolSummary?.healthy_count ?? workspaceSettings?.healthy_count ?? 0;
   const parsedK = Number(rawK);
-  const k = Number.isFinite(parsedK) ? Math.floor(parsedK) : 0;
-  if (k <= 0) return baseCap;
-  const rawM = maxShardsPerCookie
-    ?? authMaxConcurrentShardsPerCookie
-    ?? workspaceSettings?.auth_max_concurrent_shards_per_cookie
-    ?? cookiePoolSummary?.auth_max_concurrent_shards_per_cookie
-    ?? AUTH_DEFAULT_SHARDS_PER_COOKIE;
-  const m = normalizeZoneAShardsPerCookie(rawM);
-  return Math.max(1, Math.min(baseCap, k * m));
+  const k = Number.isFinite(parsedK) ? Math.max(0, Math.floor(parsedK)) : 0;
+  const rawManual = maxShardsPerCookie !== undefined
+    ? maxShardsPerCookie
+    : (authMaxConcurrentShardsPerCookie !== undefined
+        ? authMaxConcurrentShardsPerCookie
+        : (workspaceSettings?.auth_max_concurrent_shards_per_cookie !== undefined
+            ? workspaceSettings.auth_max_concurrent_shards_per_cookie
+            : (cookiePoolSummary?.auth_max_concurrent_shards_per_cookie !== undefined
+                ? cookiePoolSummary.auth_max_concurrent_shards_per_cookie
+                : AUTO_ADAPTIVE_SHARDS_PER_COOKIE)));
+  const manual = normalizeManualShardsPerCookie(rawManual, AUTO_ADAPTIVE_SHARDS_PER_COOKIE);
+  const effectiveMinRps = minTargetRps ?? cookiePoolSummary?.min_target_rps ?? AIMD_RPS_POLICY.defaultRps;
+  const effectiveShardsPerCookie = manual ?? computeAutoAdaptiveShardsPerCookie({
+    healthyCookieCount: k,
+    queueDepth,
+    minTargetRps: effectiveMinRps
+  });
+  const zoneAMaxShards = resolveEffectiveZoneAShardCap({
+    plannedShards: baseCap,
+    guestOnly: isGuestOnly,
+    healthyCookieCount: k,
+    manualShardsPerCookie: manual,
+    queueDepth,
+    minTargetRps: effectiveMinRps,
+    repoCap: REPO_RUNNER_CAP
+  });
+  return {
+    zoneAMaxShards,
+    manualShardsPerCookie: manual,
+    effectiveShardsPerCookie
+  };
 }
 
 /**
@@ -208,13 +228,15 @@ export function resolveFleetLaneBudget(options = {}) {
     zone = 'zone_b',
     phase1bOnly = false,
     keywordCount = 0,
+    queueDepth = null,
+    minTargetRps = null,
     isMegaCluster = undefined,
     requestedMaxShards = null,
     guestOnly = false,
     healthyCookieCount = null,
     healthyPoolCount = null,
-    maxShardsPerCookie = null,
-    authMaxConcurrentShardsPerCookie = null,
+    maxShardsPerCookie = undefined,
+    authMaxConcurrentShardsPerCookie = undefined,
     workspaceSettings = null,
     cookiePoolSummary = null,
     env = process.env
@@ -236,6 +258,9 @@ export function resolveFleetLaneBudget(options = {}) {
   const safeKeywordCount = Number.isFinite(Number(keywordCount))
     ? Math.max(0, Math.floor(Number(keywordCount)))
     : 0;
+  const effectiveQueueDepth = (queueDepth !== null && queueDepth !== undefined && Number.isFinite(Number(queueDepth)))
+    ? Math.max(0, Math.floor(Number(queueDepth)))
+    : safeKeywordCount;
   const megaClusterActive = (
     resolvedLane === 'interactive' &&
     isMegaCluster !== false &&
@@ -254,21 +279,27 @@ export function resolveFleetLaneBudget(options = {}) {
   }
 
   let zoneBMaxShards = (megaClusterActive && !isPhase1bOnlySweep) ? INTERACTIVE_MEGA_CLUSTER_CAP : baseCap;
-  zoneBMaxShards = Math.max(1, Math.min(REPO_RUNNER_CAP, zoneBMaxShards));
+  zoneBMaxShards = Math.max(MANUAL_SHARDS_PER_COOKIE_MIN, Math.min(REPO_RUNNER_CAP, zoneBMaxShards));
 
   if (requestedMaxShards !== null && requestedMaxShards !== undefined && requestedMaxShards !== '') {
     const parsedReq = Number(requestedMaxShards);
-    if (Number.isFinite(parsedReq) && parsedReq >= 1) {
-      zoneBMaxShards = Math.max(1, Math.min(zoneBMaxShards, Math.floor(parsedReq)));
+    if (Number.isFinite(parsedReq) && parsedReq >= MANUAL_SHARDS_PER_COOKIE_MIN) {
+      zoneBMaxShards = Math.max(MANUAL_SHARDS_PER_COOKIE_MIN, Math.min(zoneBMaxShards, Math.floor(parsedReq)));
     }
   }
 
-  const zoneAMaxShards = resolveZoneACap(zoneBMaxShards, {
+  const {
+    zoneAMaxShards,
+    manualShardsPerCookie,
+    effectiveShardsPerCookie
+  } = resolveZoneACap(zoneBMaxShards, {
     guestOnly,
     healthyCookieCount,
     healthyPoolCount,
     maxShardsPerCookie,
     authMaxConcurrentShardsPerCookie,
+    queueDepth: effectiveQueueDepth,
+    minTargetRps,
     workspaceSettings,
     cookiePoolSummary
   });
@@ -284,6 +315,8 @@ export function resolveFleetLaneBudget(options = {}) {
     maxShards,
     zoneBMaxShards,
     zoneAMaxShards,
+    authMaxConcurrentShardsPerCookie: manualShardsPerCookie,
+    effectiveShardsPerCookie,
     baseCap,
     repoCap: REPO_RUNNER_CAP,
     phase1bOnly: isPhase1bOnlySweep,

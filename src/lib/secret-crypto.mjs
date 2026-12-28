@@ -12,12 +12,14 @@
  * - Strict `enc:v1:`-only reads (500 `UNENCRYPTED_SECRET_REJECTED` on any legacy plaintext value)
  */
 
-import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
+import { randomBytes, createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync } from 'node:crypto';
 
 const ENCRYPTED_SECRET_PREFIX = 'enc:v1:';
 const IV_LENGTH_BYTES = 12;
 const AUTH_TAG_LENGTH_BYTES = 16;
 const KEY_LENGTH_BYTES = 32;
+const COOKIE_FINGERPRINT_HKDF_INFO = Buffer.from('pae:cookie-fingerprint:v1', 'utf8');
+const COOKIE_FINGERPRINT_HKDF_SALT = Buffer.alloc(0);
 
 /**
  * Builds the canonical workspace cookie AAD string (`workspace:${workspaceId}:pinterest_cookie`).
@@ -227,4 +229,85 @@ export function decryptSecretWithMeta(storedValue, { aad, env = null } = {}) {
  */
 export function decryptSecret(storedValue, options = {}) {
   return decryptSecretWithMeta(storedValue, options).plaintext;
+}
+
+function deriveCookieFingerprintKey(keyBuf) {
+  const buf = Buffer.isBuffer(keyBuf)
+    ? keyBuf
+    : (keyBuf instanceof Uint8Array ? Buffer.from(keyBuf) : null);
+  if (!buf || buf.length !== KEY_LENGTH_BYTES) {
+    const err = new Error('A valid 32-byte key buffer is required for HKDF cookie fingerprint derivation.');
+    err.status = 500;
+    err.code = 'INVALID_ENCRYPTION_KEY';
+    throw err;
+  }
+  return Buffer.from(
+    hkdfSync('sha256', buf, COOKIE_FINGERPRINT_HKDF_SALT, COOKIE_FINGERPRINT_HKDF_INFO, KEY_LENGTH_BYTES)
+  );
+}
+
+/**
+ * Computes a domain-separated, workspace-scoped 64-char lowercase hex HMAC-SHA256 fingerprint
+ * using an HKDF-SHA256 subkey (`info = 'pae:cookie-fingerprint:v1'`, payload `ws:${wid}:${canonicalPlaintext}`).
+ */
+export function computeWorkspaceCookieHmac(canonicalPlaintext, workspaceId, keyBuf) {
+  const wid = Number(workspaceId);
+  if (!Number.isInteger(wid) || wid <= 0) {
+    const err = new Error('A valid positive integer workspaceId is required for cookie fingerprint HMAC.');
+    err.status = 400;
+    err.code = 'INVALID_WORKSPACE_ID';
+    throw err;
+  }
+  const canonical = typeof canonicalPlaintext === 'string' ? canonicalPlaintext.trim() : '';
+  if (!canonical) return null;
+  const fpKey = deriveCookieFingerprintKey(keyBuf);
+  return createHmac('sha256', fpKey).update(`ws:${wid}:${canonical}`, 'utf8').digest('hex');
+}
+
+/**
+ * Computes all deterministic fingerprint candidates for a canonical cookie plaintext in `workspaceId`:
+ * current HKDF-HMAC (`primaryFingerprint`), optional rotated previous-key HKDF-HMAC (`prevFingerprint`),
+ * legacy unsalted SHA-256 (`legacySha256Fingerprint`), and deduplicated `allCandidates`.
+ * Fails closed (`503 COOKIE_ENCRYPTION_KEY_MISSING`) when `requirePrimary === true` and `primaryKey` is absent.
+ */
+export function computeWorkspaceCookieFingerprintCandidates(
+  canonicalPlaintext,
+  workspaceId,
+  { env = process.env, requirePrimary = false } = {}
+) {
+  const wid = Number(workspaceId);
+  if (!Number.isInteger(wid) || wid <= 0) {
+    const err = new Error('A valid positive integer workspaceId is required for cookie fingerprint candidates.');
+    err.status = 400;
+    err.code = 'INVALID_WORKSPACE_ID';
+    throw err;
+  }
+  const canonical = typeof canonicalPlaintext === 'string' ? canonicalPlaintext.trim() : '';
+  if (!canonical) {
+    return {
+      primaryFingerprint: null,
+      prevFingerprint: null,
+      legacySha256Fingerprint: null,
+      allCandidates: []
+    };
+  }
+  const { primaryKey, prevKey } = resolveEncryptionKeys(env);
+  if (requirePrimary && !primaryKey) {
+    const err = new Error('COOKIE_ENCRYPTION_KEY is not configured; refusing to derive write cookie fingerprint.');
+    err.status = 503;
+    err.code = 'COOKIE_ENCRYPTION_KEY_MISSING';
+    throw err;
+  }
+  const primaryFingerprint = primaryKey ? computeWorkspaceCookieHmac(canonical, wid, primaryKey) : null;
+  const prevFingerprint = prevKey ? computeWorkspaceCookieHmac(canonical, wid, prevKey) : null;
+  const legacySha256Fingerprint = createHash('sha256').update(canonical, 'utf8').digest('hex');
+  const allCandidates = Array.from(
+    new Set([primaryFingerprint, prevFingerprint, legacySha256Fingerprint].filter(Boolean))
+  );
+  return {
+    primaryFingerprint,
+    prevFingerprint,
+    legacySha256Fingerprint,
+    allCandidates
+  };
 }

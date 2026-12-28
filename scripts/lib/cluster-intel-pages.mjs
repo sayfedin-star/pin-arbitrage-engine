@@ -5,10 +5,10 @@
  * Keeps `scripts/lib/cluster-intel-crawl.mjs` comfortably `< 400 LOC`.
  *
  * Supports all 3 `pin_graph_rules.engine_mode` settings:
- * - `'seo_pure'` (Default): `RelatedPinFeedResource/get` (`_auth=1`, `gated` omitted; graceful skip on missing/expired cookie)
- * - `'personalized'`: `RelatedModulesResource/get` (`v3_related_modules_for_pin`)
- * - `'both'`: Dual Merge running `RelatedPinFeedResource` first, then `RelatedModulesResource`,
- *   deduplicated by `candidate_pin_id` strictly within `maxPages`.
+ * - `'seo_pure'` (Default): `RelatedPinFeedResource/get` (`AUTH_SESSION` `_auth=1`, `gated` omitted; graceful skip on missing/expired cookie)
+ * - `'personalized'`: `RelatedModulesResource/get` (strictly `ZERO_COOKIE` `guestHeaders`, never sends `Cookie`)
+ * - `'both'`: Dual Merge running `RelatedPinFeedResource` (`AUTH_SESSION`) first, then `RelatedModulesResource`
+ *   (`ZERO_COOKIE` `guestHeaders`), deduplicated by `candidate_pin_id` strictly within `maxPages`.
  */
 
 import { sleep, randomJitterMs } from '../../src/core/pinterest/index.mjs';
@@ -109,7 +109,6 @@ export async function crawlSeedRelatedPages({
   const guidedSearchCapsulesMap = new Map();
   const enginesUsed = [];
   let totalPagesFetched = 0;
-  let forceGuestFallback = !hasValidAuth;
   let circuitBreakerOpen = breakerOpenOnStart;
   let authCookieUnavailable = Boolean(!breakerOpenOnStart && usedAuthCookie && !hasValidAuth);
   let seoAuthFailed = false;
@@ -123,7 +122,7 @@ export async function crawlSeedRelatedPages({
     };
   }
 
-  if (deferGuestFallback && usedAuthCookie && !hasValidAuth) {
+  if (deferGuestFallback && cleanEngineMode !== 'personalized' && usedAuthCookie && !hasValidAuth) {
     return {
       engineMode: cleanEngineMode, enginesUsed, totalPagesFetched, candidatesMap,
       guidedSearchCapsulesMap,
@@ -143,16 +142,26 @@ export async function crawlSeedRelatedPages({
     }
     await sleep(ms);
   };
-  const fetchPageGuarded = async (targetUrl, useAuthHeaders, isSeoPure) => {
+  const fetchPageGuarded = async (targetUrl, isSeoPure) => {
+    if (!isSeoPure) {
+      // RelatedModulesResource ALWAYS executes strictly in ZERO_COOKIE mode with guestHeaders (never sends Cookie/auth).
+      return fetchWithRetry(targetUrl, guestHeaders, 3, {
+        zone: 'ZERO_COOKIE',
+        signal,
+        allowGuestFallback: true,
+        ...(typeof fetchImpl === 'function' ? { fetchImpl } : {}),
+        ...(dispatcher ? { dispatcher } : {})
+      });
+    }
     const baseOpts = {
       signal,
       ...(authHooks ? { authHooks } : { authState: seedAuthState }),
-      allowGuestFallback: !isSeoPure && !(deferGuestFallback && useAuthHeaders),
+      allowGuestFallback: false,
       sleepImpl: cooldownAwareSleep,
       ...(typeof fetchImpl === 'function' ? { fetchImpl } : {}),
       ...(dispatcher ? { dispatcher } : {})
     };
-    return fetchWithRetry(targetUrl, useAuthHeaders ? baseHeaders : guestHeaders, 3, baseOpts);
+    return fetchWithRetry(targetUrl, baseHeaders, 3, baseOpts);
   };
 
   try {
@@ -187,26 +196,21 @@ export async function crawlSeedRelatedPages({
         : buildRelatedModulesUrl(cleanPinId, { bookmark, pageSize: 24 });
 
       let responseData;
-      const useAuthHeaders = isSeoPure || (!forceGuestFallback && usedAuthCookie && !isSlotDegraded() && !isSlotCooling() && hasValidAuth);
       try {
-        responseData = await fetchPageGuarded(targetUrl, useAuthHeaders, isSeoPure);
+        responseData = await fetchPageGuarded(targetUrl, isSeoPure);
       } catch (err) {
         if (isCircuitBreakerOpenError(err)) {
           circuitBreakerOpen = true;
-          if (useAuthHeaders) forceGuestFallback = true;
           if (isSeoPure) seoAuthFailed = true;
         } else if (isAuthCookieUnavailableErr(err)) {
           authCookieUnavailable = true;
-          forceGuestFallback = true;
           if (isSeoPure) seoAuthFailed = true;
-        } else if (err?.rateLimited || err?.httpStatus === 429 || (err?.httpStatus === 403 && !err?.breakerExempt) || isSlotCooling()) {
-          forceGuestFallback = true;
+        } else if (err?.rateLimited || err?.httpStatus === 429 || (isSeoPure && err?.httpStatus === 403 && !err?.breakerExempt) || isSlotCooling()) {
           if (isSeoPure) seoAuthFailed = true;
         } else if (isSeoPure && (err?.authRequired || isSlotDegraded())) {
           seoAuthFailed = true;
-        } else if (useAuthHeaders && (err?.authRequired || isSlotDegraded())) {
+        } else if (err?.authRequired || isSlotDegraded()) {
           authRequiredFailed = true;
-          forceGuestFallback = true;
         }
         console.error(`[-] Failed to fetch ${engineLabel} page ${page} for seed ${cleanPinId}: ${redactSecrets(err?.message || String(err))}`);
         break;
@@ -261,7 +265,6 @@ export async function crawlSeedRelatedPages({
       !engineSequence.includes(RELATED_ENGINE_KEYS.PERSONALIZED)
     ) {
       console.log(`[*] RelatedPinFeedResource returned auth error for seed ${pinId}; falling back cleanly to RelatedModulesResource (Guest Mode).`);
-      forceGuestFallback = true;
       engineSequence.push(RELATED_ENGINE_KEYS.PERSONALIZED);
       pageBudgets[RELATED_ENGINE_KEYS.PERSONALIZED] = Math.max(1, Number(maxPages) || 1);
     }

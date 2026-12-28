@@ -196,7 +196,8 @@ async function provePre014BackfillAndRunTypeNormalization(sql) {
 }
 
 async function provePost014SchemaInventoryAndWireContract(sql) {
-  assert.equal(CANONICAL_V6_MIGRATIONS.length, 14, 'Expected strictly 14 canonical migrations (001..014)');
+  const migCount = CANONICAL_V6_MIGRATIONS.length;
+  assert.ok(migCount >= 14, `Expected at least 14 canonical migrations (got ${migCount})`);
   assert.deepEqual(CANONICAL_V6_MIGRATIONS.find((m) => m.version === '014'), {
     version: '014',
     name: 'schema_clean_slate_mirror'
@@ -220,8 +221,8 @@ async function provePost014SchemaInventoryAndWireContract(sql) {
   `;
   assert.deepEqual(
     [inv.pg_tables_cnt, inv.info_tables_cnt, inv.matviews, inv.user_views, inv.funcs, inv.triggers, inv.migrations, inv.dropped_cam],
-    [EXPECTED_V6_BASE_TABLE_COUNT, EXPECTED_V6_BASE_TABLE_COUNT, 0, 0, 4, 4, 14, null],
-    'Migration 014 must yield strictly 45 base tables, 0 matviews, 0 non-ext views, 4 functions, 4 triggers, 14 migrations & 0 cluster_arbitrage_metrics'
+    [EXPECTED_V6_BASE_TABLE_COUNT, EXPECTED_V6_BASE_TABLE_COUNT, 0, 0, 4, 4, migCount, null],
+    `Migration 014+ must yield strictly ${EXPECTED_V6_BASE_TABLE_COUNT} base tables, 0 matviews, 0 non-ext views, 4 functions, 4 triggers, ${migCount} migrations & 0 cluster_arbitrage_metrics`
   );
 
   // Verify 0 of the 14 dropped columns exist in information_schema.columns
@@ -305,10 +306,11 @@ async function proveForceReplayZeroAttnumChurn(sql) {
   const noop = await runMigrations({ sqlClient: sql });
   const after = await readWsAttnumStats();
 
+  const migCount = CANONICAL_V6_MIGRATIONS.length;
   assert.deepEqual(
     [force1.applied, force2.applied, noop.applied, noop.skipped],
-    [14, 14, 0, 14],
-    'Full 001..014 double --force replay and subsequent no-op pass must succeed with 0 SQLSTATE 42703 errors'
+    [migCount, migCount, 0, migCount],
+    'Full canonical double --force replay and subsequent no-op pass must succeed with 0 SQLSTATE 42703 errors'
   );
   assert.deepEqual(
     after,
@@ -347,9 +349,10 @@ async function proveSupersededChecksumAllowlistAndFailClosed(sql) {
       ORDER BY version ASC;
     `).map((r) => ({ version: r.version, checksum: r.checksum, applied_at: r.applied_at }));
 
-    // Non-force runMigrations() must skip 001..013 read-only (0 checksum mutation!) and apply ONLY 014
+    // Non-force runMigrations() must skip all other canonical versions read-only (0 checksum mutation!) and apply ONLY 014
+    const migCount = CANONICAL_V6_MIGRATIONS.length;
     const upRes = await runMigrations({ sqlClient: sql });
-    assert.deepEqual([upRes.skipped, upRes.applied, upRes.total], [13, 1, 14]);
+    assert.deepEqual([upRes.skipped, upRes.applied, upRes.total], [migCount - 1, 1, migCount]);
     for (const ver of ['003', '004', '010']) {
       assert.deepEqual(upRes.details.find((d) => d.version === ver), { version: ver, status: 'skipped' });
     }
@@ -388,8 +391,9 @@ async function proveSupersededChecksumAllowlistAndFailClosed(sql) {
           applied_at = EXCLUDED.applied_at;
       `;
     }
+    const migCount = CANONICAL_V6_MIGRATIONS.length;
     const cleanPass = await runMigrations({ sqlClient: sql });
-    assert.deepEqual([cleanPass.applied, cleanPass.skipped], [0, 14], 'DB must be restored to clean 001..014 checksums');
+    assert.deepEqual([cleanPass.applied, cleanPass.skipped], [0, migCount], 'DB must be restored to clean canonical checksums');
   }
 }
 

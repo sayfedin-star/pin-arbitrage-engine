@@ -27,12 +27,13 @@ const DEFAULT_MIGRATIONS_DIR = path.resolve(__dirname, '../migrations');
 const MIGRATION_FILENAME_RE = /^(\d+)_([a-z0-9_]+)\.sql$/;
 const SHA256_LOWER_HEX_RE = /^[0-9a-f]{64}$/;
 
-// Verified pre-PR-08 SHA-256 digests for historical migrations retrofitted with
-// post-014 replay guards (read-only skip in scripts/migrate.mjs; never mutates DB).
+// Verified pre-PR-08 / pre-PR-09A SHA-256 digests for historical migrations retrofitted with
+// post-014 / post-015 replay guards (read-only skip in scripts/migrate.mjs; never mutates DB).
 export const SUPERSEDED_MIGRATION_CHECKSUMS = Object.freeze({
   '003': Object.freeze(new Set(['d00f44ccfc7f5ae41746fed1f7f96d9cd2654f8aeec5a78d68d6cb0eefe84cf1'])),
   '004': Object.freeze(new Set(['a72b0a94de49dea54985c178265f2594ab85380c83e0656078681a51f0f48d5d'])),
-  '010': Object.freeze(new Set(['508eee83ca94bb10c99f00d2803c8acb75ce0b8f47b777e0264ed68a0563d534']))
+  '010': Object.freeze(new Set(['508eee83ca94bb10c99f00d2803c8acb75ce0b8f47b777e0264ed68a0563d534'])),
+  '012': Object.freeze(new Set(['43ff5bd8e08d38f67821f77fe34fd13f70e05c0fb658a4db2acb94f2f1c147b7']))
 });
 
 export function isSupersededMigrationChecksum(version, recordedChecksum) {

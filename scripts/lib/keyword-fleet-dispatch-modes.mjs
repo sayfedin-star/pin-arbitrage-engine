@@ -68,6 +68,7 @@ export function buildBoundedShardedTasks({
   mode, workerCount, itemCount, hasDurableDbReloadKey, serpRows, velocityRows, expansionRows,
   intakeBatchId, isSweepAll, ciRedact, commaKeywords, workspaceIdStr, hasExpansionTargets,
   expansionCountry, resolvedMaxSerpPins, resolvedMaxCatalogInspect, enableSerpHarvest,
+  workStealingSerp = false,
   buildExtraFields
 }) {
   const buildForMode = (compact) => {
@@ -76,7 +77,7 @@ export function buildBoundedShardedTasks({
 
     return Array.from({ length: workerCount }, (_, w) => {
       const serpChunk = serpRows.filter((_, idx) => idx % workerCount === w);
-      const serpChunkCsv = omitIdLists ? '' : serpChunk.map((r) => r.id).join(',');
+      const serpChunkCsv = (omitIdLists || workStealingSerp) ? '' : serpChunk.map((r) => r.id).join(',');
       const expChunk = expansionRows.filter((_, idx) => idx % workerCount === w);
       const expChunkCsv = omitIdLists ? '' : expChunk.map((r) => r.id).join(',');
       const velChunk = velocityRows.filter((_, idx) => idx % workerCount === w);

@@ -81,6 +81,7 @@ import { runPr04HydrationVelocityScalePg16Tests } from './helpers/pr04-hydration
 import { runMig013PerfStoragePg16Tests } from './helpers/mig013-perf-storage-pg16-tests.mjs';
 import { runMig014SchemaCleanSlatePg16Tests } from './helpers/mig014-schema-clean-slate-pg16-tests.mjs';
 import { runPr09bRetentionToastReclamationPg16Tests } from './helpers/pr09b-retention-toast-reclamation-pg16-tests.mjs';
+import { runMig015Pr09aAdaptiveCookiePoolPg16Tests } from './helpers/mig015-pr09a-adaptive-cookie-pool-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -350,5 +351,9 @@ describe('PG16 Real-Database Integration (001..014 Canonical Schema & Behavioral
 
   it('proves PR-09B O(N) retention pruner, exact PG16 TOAST telemetry, unified advisory locks & non-blocking promoted-ads reclamation on real PG16', async () => {
     await runPr09bRetentionToastReclamationPg16Tests(sql, DATABASE_URL);
+  });
+
+  it('proves PR-09A Migration 015 Adaptive Cookie Pool, Generation-CAS AIMD, HKDF-HMAC rotation, idx_wk_active_lease_claim EXPLAIN & 0-stranded work-stealing on real PG16', async () => {
+    await runMig015Pr09aAdaptiveCookiePoolPg16Tests(sql, DATABASE_URL);
   });
 });

@@ -28,7 +28,6 @@ import {
 } from '../src/modules/workspaces/auth-session-guard.mjs';
 import { persistVaultCookieValidSql } from '../src/modules/workspaces/auth-session-sql.mjs';
 import { defaultLivePinterestCookieProbe } from '../src/routes/workspaces-cookie-probe.mjs';
-import { resetSerpAuth412CountsForTest } from '../src/modules/keywords/serp-crawler-fetch.mjs';
 import { executeDualSerpPasses } from '../src/modules/keywords/serp-crawler-dual.mjs';
 import { computeNextNewbornRehuntAt } from '../src/modules/newborn/settings-schedule.mjs';
 import { triggerDueNewbornRehunts, triggerManualFolderNewbornHunt } from '../src/modules/newborn/rehunt-scheduler.mjs';
@@ -54,24 +53,24 @@ describe('43. Phase 3 W2 — Zero-Cookie URL Parity & www_auth AIMD Isolation', 
       'https://www.pinterest.com/chef_monroe/',
       'https://www.pinterest.com/chef_monroe/quick-dinners/',
       'https://www.pinterest.com/ideas/boho-kitchen/918530398158/',
-      'https://www.pinterest.com/search/pins/?q=pasta'
+      'https://www.pinterest.com/search/pins/?q=pasta',
+      'https://www.pinterest.com/resource/BestPinsFeedAltResource/get/?data=%7B%7D',
+      'https://www.pinterest.com//resource/RelatedModulesResource/get/?data=%7B%7D'
     ]) {
       assert.equal(resolveEffectiveZoneForUrl(url, 'AUTH_COOKIE'), 'ZERO_COOKIE', url);
       assert.equal(resolveUrlCookieZone(url, 'related_modules').zone, COOKIE_ZONES.ZERO_COOKIE, url);
     }
     for (const url of [
       'https://www.pinterest.com/resource/BoardContentRecommendationResource/get/?data=%7B%7D',
-      'https://www.pinterest.com/resource/BestPinsFeedAltResource/get/?data=%7B%7D',
       'https://www.pinterest.com/resource/SearchTabResource/get/?data=%7B%7D',
-      'https://www.pinterest.com/resource/RelatedPinFeedResource/get/?data=%7B%7D',
-      'https://www.pinterest.com//resource/RelatedModulesResource/get/?data=%7B%7D'
+      'https://www.pinterest.com/resource/RelatedPinFeedResource/get/?data=%7B%7D'
     ]) {
       assert.equal(resolveEffectiveZoneForUrl(url, 'AUTH_COOKIE'), 'AUTH_COOKIE', url);
       assert.equal(resolveUrlCookieZone(url).zone, COOKIE_ZONES.AUTH_SESSION, url);
     }
   });
 
-  it('isolates www_auth (1/1/1) from www (4/1/8) in AimdConcurrencyController and paces AUTH_COOKIE www calls', async () => {
+  it('isolates www_auth (1/1/2) from www (4/1/8) in AimdConcurrencyController and paces AUTH_COOKIE www calls', async () => {
     const aimd = globalPinterestAimdController;
     aimd.reset();
     globalPinterestCircuitBreaker.reset();
@@ -83,6 +82,8 @@ describe('43. Phase 3 W2 — Zero-Cookie URL Parity & www_auth AIMD Isolation', 
       aimd.recordFailure('www_auth', 429);
       assert.deepEqual([aimd.getLimit('www_auth'), aimd.getLimit('www')], [1, 4]);
       for (let i = 0; i < 60; i++) aimd.recordSuccess('www_auth', 120, 200);
+      assert.equal(aimd.getLimit('www_auth'), 2);
+      aimd.recordFailure('www_auth', 429);
       assert.equal(aimd.getLimit('www_auth'), 1);
 
       const sleeps = [];
@@ -146,7 +147,17 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
     const highVolSql = createMockSql((q) => (/SELECT[\s\S]*FROM workspace_cookie_pool/i.test(q) ? [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: todayUtc, auth_daily_requests: 5000 }] : []));
     assert.equal((await runWorkspaceAuthSession(highVolSql, 2, async () => ({ ok: true }), { cookieId: 1 })).ok, true);
 
-    const cdSql = createMockSql((q) => (/auth_cooldown_until/i.test(q) ? [{ id: 1, auth_cooldown_until: futureIso }] : []));
+    let cdGen = 1;
+    const cdSql = createMockSql((q, vals) => {
+      if (/UPDATE workspace_cookie_pool[\s\S]*auth_cooldown_until/i.test(q)) {
+        cdGen += 1;
+        return [{ id: 1, aimd_target_rps: Number(vals?.[0] ?? 1.0), aimd_generation: cdGen, backoff_strike_count: Number(vals?.[1] ?? 1), auth_cooldown_until: futureIso }];
+      }
+      if (/FROM workspace_cookie_pool/i.test(q)) {
+        return [{ id: 1, is_enabled: true, cookie_health: 'valid', aimd_target_rps: 2.0, aimd_generation: cdGen, backoff_strike_count: 0, auth_cooldown_until: futureIso }];
+      }
+      return [];
+    });
     const hooks = createWorkspacePinterestAuthHooks({ sql: cdSql, workspaceId: 2, cookieId: 1, cookieSource: 'workspace:2:pool:1' });
     assert.equal((await hooks.onAuthCooldown({ status: 429, retryAfterSec: 90 })).persisted, true, '1st bare 429 must immediately persist per-cookie cooldown');
     assert.equal((await hooks.onAuthCooldown({ status: 429, retryAfterSec: 90 })).persisted, true, '2nd consecutive 429 must also persist per-cookie cooldown');
@@ -208,8 +219,8 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
       const cache = new Map();
       assert.equal((await resolveSerpCookieForKeyword(ttlSql, 55, { explicitWorkspaceId: 2, cookieCache: cache, nowMs: t0 })).cookie, RAW_AUTH_COOKIE);
       cooldownActive = true;
-      assert.equal((await resolveSerpCookieForKeyword(ttlSql, 55, { explicitWorkspaceId: 2, cookieCache: cache, nowMs: t0 + 10_000 })).cookie, RAW_AUTH_COOKIE);
-      const r3 = await resolveSerpCookieForKeyword(ttlSql, 55, { explicitWorkspaceId: 2, cookieCache: cache, nowMs: t0 + 15_500 });
+      assert.equal((await resolveSerpCookieForKeyword(ttlSql, 55, { explicitWorkspaceId: 2, cookieCache: cache, nowMs: t0 + 1_500 })).cookie, RAW_AUTH_COOKIE);
+      const r3 = await resolveSerpCookieForKeyword(ttlSql, 55, { explicitWorkspaceId: 2, cookieCache: cache, nowMs: t0 + 3_000 });
       assert.deepEqual([r3.cookie, r3.authBlockedReason], ['', 'cooldown_active']);
 
       cooldownActive = false;
@@ -235,13 +246,15 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
     }
 
     let ciCooldownUntil = null;
-    const ciSql = createMockSql((q) => {
+    let ciGen = 1;
+    const ciSql = createMockSql((q, vals) => {
       if (/UPDATE workspace_cookie_pool[\s\S]*auth_cooldown_until/i.test(q)) {
+        ciGen += 1;
         ciCooldownUntil = new Date(Date.now() + 180_000).toISOString();
-        return [{ id: 1, auth_cooldown_until: ciCooldownUntil }];
+        return [{ id: 1, aimd_target_rps: Number(vals?.[0] ?? 1.0), aimd_generation: ciGen, backoff_strike_count: Number(vals?.[1] ?? 1), auth_cooldown_until: ciCooldownUntil }];
       }
       if (/SELECT[\s\S]*FROM workspace_cookie_pool/i.test(q)) {
-        return [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: ciCooldownUntil, auth_daily_date: '2026-12-10', auth_daily_requests: 1 }];
+        return [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: ciCooldownUntil, auth_daily_date: '2026-12-10', auth_daily_requests: 1, aimd_target_rps: 2.0, aimd_generation: ciGen, backoff_strike_count: 0 }];
       }
       return [];
     });
@@ -251,7 +264,7 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
     ciBreaker.reset();
     try {
       const ciState = createZoneASeedAuthState({ sql: ciSql, workspaceId: 2, cookieId: 1, cookieSource: 'workspace:2:pool:1' });
-      await fetchWithRetry('https://www.pinterest.com/resource/RelatedModulesResource/get/?p=0', { Cookie: RAW_AUTH_COOKIE }, 1, {
+      await fetchWithRetry('https://www.pinterest.com/resource/BaseSearchResource/get/?p=0', { Cookie: RAW_AUTH_COOKIE }, 1, {
         authState: ciState, circuitBreaker: ciBreaker, aimdController: ciAimd, sleepImpl: async () => {},
         fetchImpl: async () => okJson({ resource_response: { data: [] } })
       });
@@ -261,7 +274,7 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
 
       let callN = 0;
       const retryCookiePresence = [];
-      await fetchWithRetry('https://www.pinterest.com/resource/RelatedModulesResource/get/?p=1', { Cookie: RAW_AUTH_COOKIE }, 2, {
+      await fetchWithRetry('https://www.pinterest.com/resource/BaseSearchResource/get/?p=1', { Cookie: RAW_AUTH_COOKIE }, 2, {
         authState: ciState, circuitBreaker: ciBreaker, aimdController: ciAimd, sleepImpl: async () => {},
         fetchImpl: async (_u, init) => {
           retryCookiePresence.push(Boolean(init?.headers?.Cookie));
@@ -273,7 +286,7 @@ describe('43. Phase 3 W2 — PG16 Auth Session Guard & 2-Shard Auth / 20-Worker 
       assert.deepEqual([ciAimd.getSnapshot().www_auth.totalThrottles, ciAimd.getSnapshot()['www.pinterest.com'].totalThrottles], [1, 0]);
 
       const seenAfter = [];
-      await fetchWithRetry('https://www.pinterest.com/resource/RelatedModulesResource/get/?p=2', { Cookie: RAW_AUTH_COOKIE }, 1, {
+      await fetchWithRetry('https://www.pinterest.com/resource/BaseSearchResource/get/?p=2', { Cookie: RAW_AUTH_COOKIE }, 1, {
         authState: ciState, circuitBreaker: ciBreaker, aimdController: ciAimd, sleepImpl: async () => {},
         fetchImpl: async (_u, init) => { seenAfter.push(Boolean(init?.headers?.Cookie)); return okJson({ resource_response: { data: [] } }); }
       });
@@ -347,17 +360,17 @@ describe('43. Phase 3 W2 — Honest cookie_health State Machine & pae_workspace_
     const cdRouterSql = createMockSql((q) => (/auth_cooldown_until/i.test(q) ? [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: new Date(Date.now() + 120_000).toISOString() }] : []));
     let netCalls = 0;
     const cdRouter = new NewbornCookieRouter({ rawCookie: RAW_AUTH_COOKIE, sql: cdRouterSql, workspaceId: 2, cookieId: 1, cookieSource: 'workspace:2:pool:1', aimdController: null, fetchImpl: async () => { netCalls++; return okJson({}); } });
-    const skipped = await cdRouter.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed' });
-    assert.deepEqual([skipped.skippedAuthOnly, skipped.error, netCalls], [true, 'AUTH_COOLDOWN_ACTIVE', 0]);
+    const skipped = await cdRouter.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowSleepWhenAllCooling: false });
+    assert.deepEqual([skipped.skippedAuthOnly, skipped.error, netCalls], [true, 'cooldown_active', 0]);
 
-    resetSerpAuth412CountsForTest();
     const serpSql = createMockSql(() => []);
+    const hooks412 = createWorkspacePinterestAuthHooks({ sql: serpSql, workspaceId: 7, cookieId: 7, cookieSource: 'workspace:7:pool:7' });
     const baseOpts = { workspaceId: 7, cookieId: 7, cookieSource: 'workspace:7:pool:7', keywordId: 10, keywordText: 'cozy mug', query: 'cozy%20mug', rawCookie: RAW_AUTH_COOKIE, targetCount: 25, maxPages: 1, excludePromoted: true, excludeBoardsAndSuggestions: true, excludeIgnoredPins: true, ignoredPinSet: new Set(), skipGuestPass: true };
     await withMockedGlobalFetch(async () => new Response('412', { status: 412 }), async () => {
-      assert.equal((await executeDualSerpPasses(serpSql, baseOpts)).authFetchRes.authExpired, false);
-      assert.equal((await executeDualSerpPasses(serpSql, baseOpts)).authFetchRes.authExpired, false);
+      assert.equal((await executeDualSerpPasses(serpSql, { ...baseOpts, authHooks: hooks412 })).authFetchRes.authExpired, false);
+      assert.equal((await executeDualSerpPasses(serpSql, { ...baseOpts, authHooks: hooks412 })).authFetchRes.authExpired, false);
       assert.equal(serpSql.calls.some((c) => /cookie_health\s*=\s*'expired'/i.test(c.sql)), false);
-      assert.equal((await executeDualSerpPasses(serpSql, baseOpts)).authFetchRes.authExpired, true);
+      assert.equal((await executeDualSerpPasses(serpSql, { ...baseOpts, authHooks: hooks412 })).authFetchRes.authExpired, true);
       assert.ok(serpSql.calls.some((c) => /cookie_health\s*=\s*'expired'/i.test(c.sql)));
     });
 
@@ -369,7 +382,7 @@ describe('43. Phase 3 W2 — Honest cookie_health State Machine & pae_workspace_
     });
 
     const sql429 = createMockSql(() => []);
-    await withMockedGlobalFetch(async () => new Response('429', { status: 429, headers: { 'retry-after': '90' } }), async () => {
+    await withMockedGlobalFetch(async () => new Response('429', { status: 429, headers: { 'retry-after': '180' } }), async () => {
       const r429 = await executeDualSerpPasses(sql429, { ...baseOpts, workspaceId: 8, cookieId: 8, cookieSource: 'workspace:8:pool:8' });
       assert.deepEqual([r429.authPassSucceeded, r429.authFetchRes.authRateLimited], [false, true]);
       assert.ok(sql429.calls.some((c) => /auth_cooldown_until/i.test(c.sql)));
@@ -384,7 +397,6 @@ describe('43. Phase 3 W2 — Honest cookie_health State Machine & pae_workspace_
       assert.ok(sql200.calls.some((c) => /cookie_health\s*=\s*'valid'/i.test(c.sql)));
       assert.ok(sql200.calls.some((c) => /auth_daily_requests/i.test(c.sql)));
     });
-    resetSerpAuth412CountsForTest();
   });
 });
 

@@ -10,9 +10,15 @@
 import { createHttpError } from '../http/security-and-response.mjs';
 import { workspaceSettingsBootstrapCache } from '../lib/cache-registry.mjs';
 import {
-  DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE,
+  AUTO_ADAPTIVE_SHARDS_PER_COOKIE,
+  MANUAL_SHARDS_PER_COOKIE_MIN,
+  MANUAL_SHARDS_PER_COOKIE_MAX,
+  normalizeManualShardsPerCookie,
+  computeAutoAdaptiveShardsPerCookie,
+  shouldWarnManualShardCapAntiBan
+} from '../lib/cookie-runtime-policy.mjs';
+import {
   assertWorkspaceSettingsPatchBounds,
-  normalizeAuthMaxShardsPerCookie,
   normalizeWatchlistSweepInterval
 } from '../modules/workspaces/settings-helpers.mjs';
 import {
@@ -31,6 +37,20 @@ import { getSqlInstanceTag, hasOwn, isPlainObj } from './route-helpers.mjs';
 
 const toIsoOrStr = (v) => (v instanceof Date ? v.toISOString() : (v !== null && v !== undefined && v !== '' ? String(v) : null));
 
+function assertValidManualShardsPerCookiePatchValue(raw) {
+  if (raw === undefined || raw === null) return;
+  const isStrictIntString = typeof raw === 'string' && /^\s*-?\d+\s*$/.test(raw);
+  const isNumeric = typeof raw === 'number';
+  const normalized = (isNumeric || isStrictIntString) ? normalizeManualShardsPerCookie(raw, null) : null;
+  if (normalized === null || normalized < MANUAL_SHARDS_PER_COOKIE_MIN || normalized > MANUAL_SHARDS_PER_COOKIE_MAX) {
+    throw createHttpError(
+      400,
+      `Invalid auth_max_concurrent_shards_per_cookie. Expected null (Auto Adaptive) or integer between ${MANUAL_SHARDS_PER_COOKIE_MIN} and ${MANUAL_SHARDS_PER_COOKIE_MAX}.`,
+      { code: 'BAD_REQUEST' }
+    );
+  }
+}
+
 function sanitizeCookieStatusWire(raw, wsSettings = null, poolSummary = null) {
   const hasCookie = Boolean(raw?.has_cookie);
   const misconfigured = raw?.misconfigured === true;
@@ -39,6 +59,32 @@ function sanitizeCookieStatusWire(raw, wsSettings = null, poolSummary = null) {
     : String(poolSummary?.cookie_health || (hasCookie ? 'untested' : 'missing'));
   const checkedAt = poolSummary?.cookie_checked_at ?? null;
   const lastErr = poolSummary?.cookie_last_error ?? null;
+  const healthyCount = Number(poolSummary?.healthy_count ?? 0);
+  const wsHasManualKey = isPlainObj(wsSettings) && hasOwn(wsSettings, 'auth_max_concurrent_shards_per_cookie');
+  const poolHasManualKey = isPlainObj(poolSummary) && hasOwn(poolSummary, 'auth_max_concurrent_shards_per_cookie');
+  const rawManualShards = wsHasManualKey
+    ? wsSettings.auth_max_concurrent_shards_per_cookie
+    : (poolHasManualKey ? poolSummary.auth_max_concurrent_shards_per_cookie : AUTO_ADAPTIVE_SHARDS_PER_COOKIE);
+  const manualShards = normalizeManualShardsPerCookie(rawManualShards, AUTO_ADAPTIVE_SHARDS_PER_COOKIE);
+  const poolManualShards = poolHasManualKey
+    ? normalizeManualShardsPerCookie(poolSummary.auth_max_concurrent_shards_per_cookie, AUTO_ADAPTIVE_SHARDS_PER_COOKIE)
+    : AUTO_ADAPTIVE_SHARDS_PER_COOKIE;
+  const autoAdaptiveShards = manualShards === null;
+  const hasMatchingPoolEffective = (
+    autoAdaptiveShards
+    && poolManualShards === null
+    && Number.isInteger(Number(poolSummary?.effective_shards_per_cookie))
+    && Number(poolSummary?.effective_shards_per_cookie) >= 1
+  );
+  const effectiveShards = manualShards !== null
+    ? manualShards
+    : (hasMatchingPoolEffective
+        ? Number(poolSummary.effective_shards_per_cookie)
+        : computeAutoAdaptiveShardsPerCookie({ healthyCookieCount: healthyCount }));
+  const antiBanWarning = shouldWarnManualShardCapAntiBan({
+    healthyCookieCount: healthyCount,
+    manualShardsPerCookie: manualShards
+  });
   return {
     has_cookie: hasCookie,
     is_configured: Boolean(raw?.is_configured ?? hasCookie),
@@ -56,9 +102,13 @@ function sanitizeCookieStatusWire(raw, wsSettings = null, poolSummary = null) {
       : (lastErr ? String(lastErr) : null),
     pool_size: Number(poolSummary?.pool_size ?? 0),
     enabled_count: Number(poolSummary?.enabled_count ?? 0),
-    healthy_count: Number(poolSummary?.healthy_count ?? 0),
+    healthy_count: healthyCount,
     cooling_count: Number(poolSummary?.cooling_count ?? 0),
-    expired_count: Number(poolSummary?.expired_count ?? 0)
+    expired_count: Number(poolSummary?.expired_count ?? 0),
+    auth_max_concurrent_shards_per_cookie: manualShards,
+    auto_adaptive_shards: autoAdaptiveShards,
+    effective_shards_per_cookie: effectiveShards,
+    anti_ban_warning: antiBanWarning
   };
 }
 
@@ -69,6 +119,9 @@ export function normalizeWorkspaceSettingsPatchBody(body) {
   }
   const src = isPlainObj(body.settings) ? body.settings : body;
   const out = { ...src };
+  if (hasOwn(out, 'auth_max_concurrent_shards_per_cookie')) {
+    assertValidManualShardsPerCookiePatchValue(out.auth_max_concurrent_shards_per_cookie);
+  }
   assertWorkspaceSettingsPatchBounds(out);
   return out;
 }
@@ -105,9 +158,9 @@ export function projectWorkspaceSettingsScalars(
       DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days
     ),
     watchlist_pins_auto_related_enabled: pickBool('watchlist_pins_auto_related_enabled', false),
-    auth_max_concurrent_shards_per_cookie: normalizeAuthMaxShardsPerCookie(
+    auth_max_concurrent_shards_per_cookie: normalizeManualShardsPerCookie(
       src.auth_max_concurrent_shards_per_cookie,
-      DEFAULT_AUTH_MAX_SHARDS_PER_COOKIE
+      AUTO_ADAPTIVE_SHARDS_PER_COOKIE
     ),
     retention_enabled: pickBool('retention_enabled', false),
     retention_days: clampSettingInt(src.retention_days, DEFAULT_WORKSPACE_SETTINGS.retention_days, 30, 3650),

@@ -232,9 +232,10 @@ export async function runMigrationCliAndBaselineTests() {
   assert.equal(text009.includes('DROP COLUMN IF EXISTS gains_7d'), false, '009 must preserve gains_7d');
   await assertMig(byVer('010'), ['CREATE TABLE IF NOT EXISTS public.workspace_dismissed_creators', 'UNIQUE NULLS NOT DISTINCT (workspace_id, folder_id, username)', 'fk_wdc_folder_workspace', 'chk_wdc_username_canon', 'idx_wdc_username_workspace']);
   await assertMig(byVer('011'), ['missed_auth_days', 'missed_guest_days', 'chk_ksp_active_has_slot', "'grace'", 'capture_promoted_ads']);
-  await assertMig(byVer('012'), ['UPDATE public.workspace_settings', 'SET auth_max_concurrent_shards_per_cookie = 4', 'SET DEFAULT 4', 'SET NOT NULL', 'DROP CONSTRAINT IF EXISTS chk_ws_settings_auth_max_shards', 'ADD CONSTRAINT chk_ws_settings_auth_max_shards', 'CHECK (auth_max_concurrent_shards_per_cookie BETWEEN 1 AND 6)']);
+  await assertMig(byVer('012'), ['$mig012_guard$', 'UPDATE public.workspace_settings', 'SET auth_max_concurrent_shards_per_cookie = 4', 'SET DEFAULT 4', 'SET NOT NULL', 'DROP CONSTRAINT IF EXISTS chk_ws_settings_auth_max_shards', 'ADD CONSTRAINT chk_ws_settings_auth_max_shards', 'CHECK (auth_max_concurrent_shards_per_cookie BETWEEN 1 AND 6)']);
   await assertMig(byVer('013'), ['domain_official_username VARCHAR(128)', 'chk_ump_domain_official_username_canon', 'interest_slug VARCHAR(255)', 'chk_fci_tracking_mode', 'idx_ksp_ws_kw_displaced_cov', 'idx_wdc_ws_user_folder', 'toast.autovacuum_vacuum_scale_factor', 'pg_stat_statements']);
   await assertMig(byVer('014'), ['DROP TABLE IF EXISTS public.cluster_arbitrage_metrics', 'taxonomy_refresh_days SMALLINT NOT NULL DEFAULT 7', 'taxonomy_scope_include_related BOOLEAN NOT NULL DEFAULT TRUE', 'chk_ws_taxonomy_refresh_days', 'DROP COLUMN IF EXISTS extraction_targets', 'chk_nr_run_type', 'DROP COLUMN IF EXISTS owner_user_id']);
+  await assertMig(byVer('015'), ['$mig015_ws$', 'aimd_target_rps', 'aimd_generation', 'backoff_strike_count', 'fillfactor = 50', 'idx_wk_active_lease_claim', 'auth_max_concurrent_shards_per_cookie >= 1 AND auth_max_concurrent_shards_per_cookie <= 20']);
 
   const rawBytes = await loadMigrationBytes('001_clean_schema.sql');
   const crCount = rawBytes.filter((b) => b === 13).length;
@@ -359,27 +360,27 @@ export async function runMigrationCliAndBaselineTests() {
   assert.equal(case1aRes.skipped, CANONICAL_V6_MIGRATIONS.length, 'Case 1A (V6 fully applied) must skip all canonical V6 migrations');
   assert.equal(case1a.ddlExecuted.length, 0, 'Case 1A (V6 fully applied) must execute 0 DDL');
 
-  // Case 1C (Pre-PR-08 superseded 003/004/010 digests): read-only skip 001..013 without mutating schema_migrations, apply pending 014
-  const prePr08Rows = files
-    .filter((f) => f.version !== '014')
+  // Case 1C (Pre-PR-09A superseded 003/004/010/012 digests): read-only skip 001..014 without mutating schema_migrations, apply pending 015
+  const prePr09Rows = files
+    .filter((f) => f.version !== '015')
     .map((f) => ({
       version: f.version,
       name: f.name,
       checksum: SUPERSEDED_MIGRATION_CHECKSUMS[f.version] ? [...SUPERSEDED_MIGRATION_CHECKSUMS[f.version]][0] : f.checksum
     }));
-  const case1c = makeCaseSql(prePr08Rows);
+  const case1c = makeCaseSql(prePr09Rows);
   const case1cRes = await runMigrations({ sqlClient: case1c.c });
-  assert.equal(case1cRes.skipped, files.length - 1, 'Case 1C must read-only skip 001..013 including superseded 003/004/010');
-  assert.equal(case1cRes.applied, 1, 'Case 1C must apply ONLY pending 014');
-  assert.deepEqual(case1c.insertedRows.map((r) => [r[0], r[1]]), [['014', 'schema_clean_slate_mirror']]);
+  assert.equal(case1cRes.skipped, files.length - 1, 'Case 1C must read-only skip 001..014 including superseded 003/004/010/012');
+  assert.equal(case1cRes.applied, 1, 'Case 1C must apply ONLY pending 015');
+  assert.deepEqual(case1c.insertedRows.map((r) => [r[0], r[1]]), [['015', 'adaptive_cookie_pool_and_lease_index']]);
 
   // Case 1D (Tampered or cross-version checksum mismatch): fail closed without --force
-  const tampered003 = prePr08Rows.map((r) => (r.version === '003' ? { ...r, checksum: 'f'.repeat(64) } : r));
+  const tampered003 = prePr09Rows.map((r) => (r.version === '003' ? { ...r, checksum: 'f'.repeat(64) } : r));
   const case1dTampered = makeCaseSql(tampered003);
   await assert.rejects(() => runMigrations({ sqlClient: case1dTampered.c }), /Checksum mismatch for applied migration 003/);
   assert.equal(case1dTampered.ddlExecuted.length, 0);
 
-  const crossVer004 = prePr08Rows.map((r) => (r.version === '004' ? { ...r, checksum: [...SUPERSEDED_MIGRATION_CHECKSUMS['003']][0] } : r));
+  const crossVer004 = prePr09Rows.map((r) => (r.version === '004' ? { ...r, checksum: [...SUPERSEDED_MIGRATION_CHECKSUMS['003']][0] } : r));
   const case1dCross = makeCaseSql(crossVer004);
   await assert.rejects(() => runMigrations({ sqlClient: case1dCross.c }), /Checksum mismatch for applied migration 004/);
   assert.equal(case1dCross.ddlExecuted.length, 0);

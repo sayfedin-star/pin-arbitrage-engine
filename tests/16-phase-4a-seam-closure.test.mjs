@@ -283,14 +283,14 @@ describe('16. Phase 4A Cross-Phase Seam Closure (P0-1, P1-1..P1-4 & P2)', () => 
       return new Response(JSON.stringify({ resource_response: { data: [] } }), { status: 200 });
     };
 
-    await fetchWithRetry('https://www.pinterest.com/resource/RelatedModulesResource/get/?p=1', authHeaders, 3, {
+    await fetchWithRetry('https://www.pinterest.com/resource/BaseSearchResource/get/?p=1', authHeaders, 3, {
       fetchImpl: fetch401,
       circuitBreaker: breaker401,
       aimdController: aimd401,
       authState: state401,
       sleepImpl: async () => {}
     });
-    await fetchWithRetry('https://www.pinterest.com/resource/RelatedModulesResource/get/?p=2', authHeaders, 3, {
+    await fetchWithRetry('https://www.pinterest.com/resource/BaseSearchResource/get/?p=2', authHeaders, 3, {
       fetchImpl: fetch401,
       circuitBreaker: breaker401,
       aimdController: aimd401,
@@ -329,7 +329,7 @@ describe('16. Phase 4A Cross-Phase Seam Closure (P0-1, P1-1..P1-4 & P2)', () => 
     };
 
     for (let page = 1; page <= 4; page++) {
-      await fetchWithRetry(`https://www.pinterest.com/resource/RelatedModulesResource/get/?p=${page}`, authHeaders, 3, {
+      await fetchWithRetry(`https://www.pinterest.com/resource/BaseSearchResource/get/?p=${page}`, authHeaders, 3, {
         fetchImpl: fetch412,
         circuitBreaker: breaker412,
         aimdController: aimd412,

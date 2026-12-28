@@ -7,9 +7,12 @@
  *   `workspace:${workspaceId}:pinterest_cookie`.
  * - Rotates any ciphertext encrypted under `COOKIE_ENCRYPTION_KEY_PREV` to
  *   `COOKIE_ENCRYPTION_KEY`.
- * - Deterministically backfills `cookie_fingerprint = SHA-256(normalized_plaintext)`
- *   for every row where `cookie_fingerprint IS NULL` while handling intra-workspace
+ * - Deterministically backfills/upgrades `cookie_fingerprint` to workspace-scoped
+ *   HKDF-HMAC-SHA256 (`pae:cookie-fingerprint:v1`) across `NULL`, legacy SHA-256,
+ *   and `PREV`-keyed HMAC rows in a single idempotent pass while handling intra-workspace
  *   duplicate collisions cleanly without triggering `uq_wcp_ws_fingerprint` (`23505`).
+ * - Detects cross-workspace duplicates via a transient in-memory SHA-256 digest of
+ *   canonical plaintext that is NEVER persisted to PostgreSQL.
  *
  * Usage:
  *   node scripts/encrypt-workspace-cookies.mjs [--dry-run] [--allow-duplicates]
@@ -18,7 +21,10 @@
 import { fileURLToPath } from 'node:url';
 import { createSqlClient } from '../src/db/client.mjs';
 import { redactCredentialSecrets } from '../src/lib/ci-redaction.mjs';
-import { computeCookieFingerprint } from '../src/modules/workspaces/cookie-pool-sql.mjs';
+import {
+  computeCookieFingerprint,
+  normalizeCookiePlaintextForFingerprint
+} from '../src/modules/workspaces/cookie-pool-sql.mjs';
 import { loadDotEnvIfPresent } from './lib/fleet-runner.mjs';
 import { CANONICAL_V6_MIGRATIONS } from './lib/migrate-cleanup.mjs';
 import {
@@ -26,13 +32,15 @@ import {
   isEncryptedSecret,
   resolveEncryptionKeys,
   encryptSecret,
-  decryptSecretWithMeta
+  decryptSecretWithMeta,
+  computeWorkspaceCookieHmac,
+  computeWorkspaceCookieFingerprintCandidates
 } from '../src/lib/secret-crypto.mjs';
 
 /**
- * Idempotently encrypts/rotates `workspace_cookie_pool.cookie_enc` rows and backfills
- * NULL `cookie_fingerprint` digests inside a single transaction. Fails closed if
- * `COOKIE_ENCRYPTION_KEY` is absent.
+ * Idempotently encrypts/rotates `workspace_cookie_pool.cookie_enc` rows and upgrades
+ * `cookie_fingerprint` digests to current HKDF-HMAC inside a single transaction.
+ * Fails closed (`503 COOKIE_ENCRYPTION_KEY_MISSING`) if `COOKIE_ENCRYPTION_KEY` is absent.
  */
 export async function encryptWorkspaceCookies(
   sql,
@@ -45,6 +53,7 @@ export async function encryptWorkspaceCookies(
   const { primaryKey } = resolveEncryptionKeys(env);
   if (!primaryKey) {
     const err = new Error('COOKIE_ENCRYPTION_KEY must be configured (32-byte hex or base64) to encrypt workspace cookies.');
+    err.status = 503;
     err.code = 'COOKIE_ENCRYPTION_KEY_MISSING';
     throw err;
   }
@@ -192,28 +201,38 @@ export async function encryptWorkspaceCookies(
         encrypted++;
       }
 
-      const computedFp = computeCookieFingerprint(plaintext);
-      if (computedFp) {
-        let wsSet = digestToWorkspaceIds.get(computedFp);
+      const canonical = normalizeCookiePlaintextForFingerprint(plaintext);
+      // Transient in-memory SHA-256 strictly for cross-workspace duplicate warning (NEVER persisted to PG)
+      const transientCrossWsSha256 = computeCookieFingerprint(plaintext);
+      if (transientCrossWsSha256) {
+        let wsSet = digestToWorkspaceIds.get(transientCrossWsSha256);
         if (!wsSet) {
           wsSet = new Set();
-          digestToWorkspaceIds.set(computedFp, wsSet);
+          digestToWorkspaceIds.set(transientCrossWsSha256, wsSet);
         }
         wsSet.add(wid);
       }
 
+      const candidates = canonical
+        ? computeWorkspaceCookieFingerprintCandidates(canonical, wid, { env, requirePrimary: true })
+        : null;
+      const primaryFingerprint = canonical
+        ? (candidates?.primaryFingerprint || computeWorkspaceCookieHmac(canonical, wid, primaryKey))
+        : null;
+
       let nextFp = null;
-      if (!existingFp && computedFp) {
-        const wsFpKey = `${wid}:${computedFp}`;
-        if (!claimedFpByWorkspace.has(wsFpKey)) {
+      if (primaryFingerprint && existingFp !== primaryFingerprint) {
+        const wsFpKey = `${wid}:${primaryFingerprint}`;
+        const ownerRowId = claimedFpByWorkspace.get(wsFpKey);
+        if (ownerRowId === undefined || ownerRowId === rowId) {
           claimedFpByWorkspace.set(wsFpKey, rowId);
-          nextFp = computedFp;
+          nextFp = primaryFingerprint;
           fingerprintsBackfilled++;
         } else {
           duplicatePoolRows.push({
             workspace_id: wid,
             id: rowId,
-            duplicate_of_id: claimedFpByWorkspace.get(wsFpKey)
+            duplicate_of_id: ownerRowId
           });
         }
       }
@@ -298,7 +317,7 @@ if (isDirectExecution) {
         .map((d) => `ws=${d.workspace_id}:id=${d.id}(dup_of=${d.duplicate_of_id})`)
         .join(', ');
       console.warn(
-        `[encrypt-workspace-cookies] ⚠️ Duplicate Pinterest session cookies detected within workspace_cookie_pool (${dupList}); cookie_fingerprint left NULL to preserve uq_wcp_ws_fingerprint.`
+        `[encrypt-workspace-cookies] ⚠️ Duplicate Pinterest session cookies detected within workspace_cookie_pool (${dupList}); cookie_fingerprint left unchanged to preserve uq_wcp_ws_fingerprint.`
       );
     }
     if ((summary.duplicateWorkspaceGroups.length > 0 || summary.duplicatePoolRows.length > 0) && !allowDuplicates) {

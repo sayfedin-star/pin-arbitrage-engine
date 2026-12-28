@@ -283,7 +283,7 @@ describe('222.2 [P1-2] Mid-Sleep Sibling Cooldown Extension Never Triggers Perma
 
       // Burst 1: cooldown extended mid-sleep -> falls back to Guest once, NEVER latches zoneAPermanentlyDisabledReason
       const burst1Auth = await runZoneABurst(async (r) => r.canUseAuthSession);
-      assert.deepEqual([burst1Auth, isZoneADisabled(), diag.auth_guard_fallback, stgRouter.canUseAuthSession, stgRouter._poolAllExpired], [false, false, 'cooldown_active', true, false]);
+      assert.deepEqual([burst1Auth, isZoneADisabled(), diag.auth_guard_fallback, stgRouter.canUseAuthSession, stgPool.getSlotById(101).expired], [false, false, 'cooldown_active', true, false]);
       // Burst 2: sleeps remaining 200s -> Auth resumes cleanly!
       const burst2Auth = await runZoneABurst(async (r) => {
         const res = await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed' });

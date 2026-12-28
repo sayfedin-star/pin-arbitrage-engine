@@ -61,12 +61,20 @@ function createParallelGuardSql(initialRow = {}) {
       return row ? [{ ...row }] : [];
     }
 
-    if (/^UPDATE workspace_cookie_pool SET auth_cooldown_until = GREATEST/i.test(q)) {
-      const [sec, cid, wid] = [Number(params[0]), Number(params[1]), Number(params[2])];
+    if (/^UPDATE workspace_cookie_pool SET[\s\S]*auth_cooldown_until = GREATEST/i.test(q)) {
+      const isCas = /aimd_target_rps/i.test(q);
+      const sec = Number(isCas ? params[4] : params[0]);
+      const cid = Number(isCas ? params[5] : params[1]);
+      const wid = Number(isCas ? params[6] : params[2]);
       const row = getRow(wid);
       const prevCd = row.auth_cooldown_until ? Date.parse(row.auth_cooldown_until) : 0;
       row.auth_cooldown_until = new Date(Math.max(prevCd, now, now + sec * 1000)).toISOString();
-      return [{ id: cid, auth_cooldown_until: row.auth_cooldown_until }];
+      if (isCas) {
+        row.aimd_target_rps = Number(params[0]);
+        row.backoff_strike_count = Number(params[1]);
+        row.aimd_generation = Number(row.aimd_generation || 1) + 1;
+      }
+      return [{ id: cid, aimd_target_rps: row.aimd_target_rps ?? 2.0, aimd_generation: row.aimd_generation ?? 1, backoff_strike_count: row.backoff_strike_count ?? 0, auth_cooldown_until: row.auth_cooldown_until }];
     }
 
     if (/^UPDATE workspace_cookie_pool SET auth_daily_requests =/i.test(q)) {
@@ -143,7 +151,7 @@ describe('106. V6 Session 1 Parallel Zone-A Guard, Fallback, 4-Tier Guest & Inva
     const hooks = createWorkspacePinterestAuthHooks({ sql: streakGuard.sql, workspaceId: 3, cookieId: 1, cookieSource: 'workspace:3:pool:1' });
     const cd1 = await hooks.onAuthCooldown({ status: 429 });
     assert.deepEqual([cd1.triggered, cd1.persisted, hooks.getState().consecutive429Count], [true, true, 1]);
-    assert.ok(Date.parse(streakGuard.getRow(3).auth_cooldown_until) >= Date.now() + 55_000);
+    assert.ok(Date.parse(streakGuard.getRow(3).auth_cooldown_until) >= Date.now() + 10_000, '1st bare 429 must apply graduated 15s cooldown');
     await hooks.onAuthSuccess();
     assert.equal(hooks.getState().consecutive429Count, 0);
     const cdAfterOk = await hooks.onAuthCooldown({ status: 429 });

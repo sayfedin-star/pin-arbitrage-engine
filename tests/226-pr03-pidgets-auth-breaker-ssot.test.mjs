@@ -28,7 +28,7 @@ import { harvestZeroQueryPopularSurface } from '../src/modules/newborn/surface-t
 import { DEFAULT_VALID_REFRESH_INTERVAL_MS, applyCookieCooldownTransition, reconcileCookieSlotWithDbRow } from '../src/modules/workspaces/cookie-state-machine.mjs';
 import { persistVaultCookieValidSql, refreshVaultCookieCheckedAtSql } from '../src/modules/workspaces/auth-session-sql.mjs';
 import { createWorkspacePinterestAuthHooks, createShardCookiePoolSession } from '../src/modules/workspaces/auth-session-guard.mjs';
-import { computeCookieFingerprint } from '../src/modules/workspaces/cookie-pool-sql.mjs';
+import { computeCookieFingerprint, normalizeCookiePlaintextForFingerprint } from '../src/modules/workspaces/cookie-pool-sql.mjs';
 import { encryptWorkspaceCookies } from '../scripts/encrypt-workspace-cookies.mjs';
 import { crawlSeed } from '../scripts/lib/cluster-intel-crawl.mjs';
 import { runClusterIntelligenceMain } from '../scripts/lib/cluster-intel-runner.mjs';
@@ -41,7 +41,7 @@ import { notifyVpsCacheInvalidate } from '../src/modules/keywords/taxonomy-harve
 import { getSettingsCookieVaultCardHtml } from '../src/ui/settings/settings-cookie-pool.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
-import { encryptSecret, buildWorkspaceCookieAad } from '../src/lib/secret-crypto.mjs';
+import { encryptSecret, buildWorkspaceCookieAad, computeWorkspaceCookieHmac } from '../src/lib/secret-crypto.mjs';
 import { TEST_API_KEY, TEST_ENCRYPTION_KEY_HEX, createMockSql, okJson, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { withTestApp } from './helpers/test-app-lifecycle.mjs';
 import { instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
@@ -175,14 +175,19 @@ describe('226.2 RFC-1 C2, C4 & C1 — 30m HOT Refresh, /settings Stale Badge, Pu
 
     const encCookie = encryptSecret(COOKIE_A, { aad: buildWorkspaceCookieAad(1), env: { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX } });
     for (const sc of [
-      { label: '412-expired', httpStatus: 412, expectedHealth: 'expired', expectedInconclusive: false, expectedErr: 'HTTP_412_LOGIN_REQUIRED' },
-      { label: '429-inconclusive', httpStatus: 429, expectedHealth: 'valid', expectedInconclusive: true, expectedErr: 'HTTP_429' }
+      { label: '412-expired', httpStatus: 412, expectedHealth: 'expired', expectedInconclusive: false, expectedErr: 'HTTP_412_LOGIN_REQUIRED', expectedCooldownWrites: 0 },
+      { label: '429-inconclusive', httpStatus: 429, expectedHealth: 'valid', expectedInconclusive: true, expectedErr: 'HTTP_429', expectedCooldownWrites: 1 }
     ]) {
-      let updateCount = 0;
+      let probeHealthUpdateCount = 0;
+      let cooldownUpdateCount = 0;
       const routeSql = createMockSql((q, vals) => {
         if (/FROM workspaces\b/i.test(q)) return [{ id: 1, name: 'WS1', slug: 'default', icon: 'home', is_default: true }];
+        if (/UPDATE workspace_cookie_pool[\s\S]*SET aimd_target_rps =/i.test(q)) {
+          cooldownUpdateCount += 1;
+          return [{ id: 1, aimd_target_rps: Number(vals[0]), aimd_generation: 2, backoff_strike_count: Number(vals[1]), auth_cooldown_until: new Date(Date.now() + 15_000).toISOString() }];
+        }
         if (/UPDATE workspace_cookie_pool/i.test(q)) {
-          updateCount += 1;
+          probeHealthUpdateCount += 1;
           const preserved = /COALESCE\(NULLIF\(cookie_health/i.test(q);
           return [{
             id: 1, workspace_id: 1, label: 'Primary', is_enabled: true,
@@ -191,7 +196,7 @@ describe('226.2 RFC-1 C2, C4 & C1 — 30m HOT Refresh, /settings Stale Badge, Pu
           }];
         }
         if (/FROM workspace_cookie_pool/i.test(q)) {
-          return [{ id: 1, workspace_id: 1, label: 'Primary', cookie_enc: encCookie, is_enabled: true, cookie_health: 'valid', cookie_checked_at: '2026-12-26T05:00:00.000Z', cookie_last_error: null, auth_cooldown_until: null, auth_daily_date: '2026-12-26', auth_daily_requests: 0 }];
+          return [{ id: 1, workspace_id: 1, label: 'Primary', cookie_enc: encCookie, is_enabled: true, cookie_health: 'valid', cookie_checked_at: '2026-12-26T05:00:00.000Z', cookie_last_error: null, auth_cooldown_until: null, auth_daily_date: '2026-12-26', auth_daily_requests: 0, aimd_target_rps: 2.0, aimd_generation: 1, backoff_strike_count: 0 }];
         }
         if (/FROM workspace_settings/i.test(q)) return [{ guest_only_discovery: false, auth_max_concurrent_shards_per_cookie: 4 }];
         return [];
@@ -200,7 +205,7 @@ describe('226.2 RFC-1 C2, C4 & C1 — 30m HOT Refresh, /settings Stale Badge, Pu
         await withMockedGlobalFetch(async () => new Response('status', { status: sc.httpStatus }), async () => {
           const res = await app.inject({ method: 'POST', url: '/api/workspaces/cookies/1/test', headers: { 'x-api-key': TEST_API_KEY } });
           const body = res.json();
-          assert.deepEqual([res.statusCode, updateCount, body.cookie_health, body.inconclusive, body.cookie_last_error], [200, 1, sc.expectedHealth, sc.expectedInconclusive, sc.expectedErr], sc.label);
+          assert.deepEqual([res.statusCode, probeHealthUpdateCount, cooldownUpdateCount, body.cookie_health, body.inconclusive, body.cookie_last_error], [200, 1, sc.expectedCooldownWrites, sc.expectedHealth, sc.expectedInconclusive, sc.expectedErr], sc.label);
         });
       });
     }
@@ -208,6 +213,7 @@ describe('226.2 RFC-1 C2, C4 & C1 — 30m HOT Refresh, /settings Stale Badge, Pu
     const fpA = computeCookieFingerprint('_auth=1; _pinterest_sess=pr03ParityToken_777');
     const fpB = computeCookieFingerprint('_pinterest_sess=pr03ParityToken_777; _auth=1');
     assert.ok(fpA && fpA.length === 64 && fpA === fpB);
+    const expectedHmac = computeWorkspaceCookieHmac(normalizeCookiePlaintextForFingerprint('_pinterest_sess=pr03ParityToken_777; _auth=1'), 1, Buffer.from(TEST_ENCRYPTION_KEY_HEX, 'hex'));
     const writtenFps = [];
     const encSql = createMockSql((q, vals) => {
       if (/to_regclass/i.test(q)) return [{ reg: 'workspace_cookie_pool', sm_reg: null, has_id_col: true, has_workspace_col: true, has_cookie_col: true, has_fingerprint_col: true, has_updated_at_col: true }];
@@ -216,7 +222,7 @@ describe('226.2 RFC-1 C2, C4 & C1 — 30m HOT Refresh, /settings Stale Badge, Pu
       return [];
     });
     const encSummary = await encryptWorkspaceCookies(encSql, { env: { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX } });
-    assert.deepEqual([encSummary.encrypted, encSummary.fingerprintsBackfilled, writtenFps[0]], [1, 1, fpA]);
+    assert.deepEqual([encSummary.encrypted, encSummary.fingerprintsBackfilled, writtenFps[0]], [1, 1, expectedHmac]);
   });
 });
 
@@ -378,7 +384,7 @@ describe('226.4 D1 — Stage-7 & Related-Pins Parity, Failover, Exempt-403 & gue
 
     const validRouter = new NewbornCookieRouter({ rawCookie: COOKIE_A, cookieId: 1, cookieHealth: 'valid', cookieCheckedAt: '2026-12-20T00:00:00Z' });
     const seedState = createZoneASeedAuthState({ cookieId: 1, cookieHealth: 'valid', cookieCheckedAt: '2026-12-20T00:00:00Z', checkGuardOnStart: true });
-    assert.deepEqual([validRouter._authState.validatedPersisted, seedState.validatedPersisted, seedState.guardCheckedAt], [true, true, 0]);
+    assert.deepEqual([validRouter.poolSession.getActiveSlot().validatedPersisted, seedState.validatedPersisted, seedState.guardCheckedAt], [true, true, 0]);
 
     const wireUrls = [];
     const baseRouter = new NewbornCookieRouter({

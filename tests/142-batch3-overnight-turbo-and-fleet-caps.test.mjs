@@ -80,17 +80,17 @@ describe('142.1 [Lock #4] Cookie-Aware Shard Cap on Daily Pulse & Related Pins +
     const resCapped = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 2, maxPerCookie: 4, guestOnly: false }), env: envPulse });
     assert.deepEqual([resCapped.phase1aMatrixTasks.length, resCapped.matrixTasks.length], [8, 20]);
 
-    // Daily Pulse SERP ignores Discovery-only guest_only_discovery (caps to K*M=2), K=0 stays 20, legacy M=0 normalizes to 4 (K*4=4)
+    // Daily Pulse SERP ignores Discovery-only guest_only_discovery (caps to K*M=2), K=0 stays 20, legacy M=0 normalizes to Auto Adaptive (K=1 @2.0 RPS -> 2)
     const resDiscGuest = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 1, maxPerCookie: 2, guestOnly: true }), env: envPulse });
     const resZeroK = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 0, maxPerCookie: 4, guestOnly: false }), env: envPulse });
     const resLegacyZeroM = await runKeywordFleetDispatch({ sql: makePulseSql({ healthyCookies: 1, maxPerCookie: 0, guestOnly: false }), env: envPulse });
-    assert.deepEqual([resDiscGuest.phase1aMatrixTasks.length, resZeroK.phase1aMatrixTasks.length, resLegacyZeroM.phase1aMatrixTasks.length], [2, 20, 4]);
+    assert.deepEqual([resDiscGuest.phase1aMatrixTasks.length, resZeroK.phase1aMatrixTasks.length, resLegacyZeroM.phase1aMatrixTasks.length], [2, 20, 2]);
     assert.deepEqual([
       applyCookieAwareShardCap({ plannedShards: 20, healthyPoolCount: 1, authMaxConcurrentShardsPerCookie: 2, guestOnly: true }),
       applyCookieAwareShardCap({ plannedShards: 20, healthyPoolCount: 1, authMaxConcurrentShardsPerCookie: 0 }),
       applyCookieAwareShardCap({ plannedShards: 20, healthyPoolCount: 1, authMaxConcurrentShardsPerCookie: 20 }),
       applyCookieAwareShardCap({ plannedShards: 20, healthyPoolCount: 1, authMaxConcurrentShardsPerCookie: 6 })
-    ], [20, 4, 4, 6]);
+    ], [20, 2, 20, 6]);
 
     // Related Pins plan-crawl (Zone-A capped by K*M) vs plan-enrich (Zone-B uncapped 20/20)
     const envKeys = ['WORKSPACE_ID', 'FOLDER_ID', 'TARGET_PIN_ID', 'GITHUB_OUTPUT', 'TRIGGER_SOURCE'];
@@ -133,7 +133,7 @@ describe('142.1 [Lock #4] Cookie-Aware Shard Cap on Daily Pulse & Related Pins +
 
     // Multi-workspace all-workspaces Phase 1A cap SQL must exclude cooldown-active cookies
     const multiWsSql = createMockSql((q) => {
-      if (/FROM workspace_cookie_pool wcp/i.test(q)) {
+      if (/workspace_cookie_pool wcp/i.test(q)) {
         return [
           { workspace_id: 1, healthy_count: 2, auth_max_concurrent_shards_per_cookie: 4 },
           { workspace_id: 2, healthy_count: 1, auth_max_concurrent_shards_per_cookie: 3 }
@@ -142,7 +142,7 @@ describe('142.1 [Lock #4] Cookie-Aware Shard Cap on Daily Pulse & Related Pins +
       return [];
     });
     const multiCap = await resolvePhase1ACookieAwareCap(multiWsSql, { plannedShards: 20, workspaceId: null, serpKeywordIds: [11, 22] });
-    assert.equal(multiCap, 3, 'Multi-workspace cap must apply min(20, 2*4, 1*3) = 3');
+    assert.equal(multiCap, 11, 'Multi-workspace cap must sum per-WS caps: min(20, 2*4 + 1*3) = 11');
     assert.match(multiWsSql.calls[0]?.sql || '', /auth_cooldown_until\s+IS\s+NULL\s+OR\s+wcp\.auth_cooldown_until\s*<=\s*NOW\(\)/i);
   });
 
@@ -272,7 +272,7 @@ describe('142.2 [Lock #5A] overnight-orchestrator.yml Static Hygiene Locks & 2-R
       resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'overnight', zone: 'zone_a', healthyCookieCount: 0, maxShardsPerCookie: 4 }).maxShards,
       resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'overnight', zone: 'zone_a', healthyCookieCount: 1, maxShardsPerCookie: 2, guestOnly: true }).maxShards,
       resolveFleetLaneBudget({ workflow: 'daily_pulse', triggerSource: 'interactive', phase1bOnly: true }).maxShards
-    ], [4, 4, 6, 20, 20, 20]);
+    ], [2, 7, 6, 20, 20, 20]);
   });
 });
 

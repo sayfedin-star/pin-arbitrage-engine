@@ -8,6 +8,7 @@
 import { withDbRetry, isTransientPgConnectionError, isStatementTimeoutError } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { isAbortError } from '../../src/lib/validators.mjs';
+import { DEFAULT_GUARD_TTL_MS } from '../../src/lib/cookie-runtime-policy.mjs';
 import { crawlKeywordSERP } from '../../src/modules/keywords/serp-crawler.mjs';
 import { fetchSerpSearchPages } from '../../src/modules/keywords/serp-crawler-fetch.mjs';
 import { createShardWorkspaceContextCache } from '../../src/modules/keywords/serp-crawler-shard-ctx.mjs';
@@ -16,7 +17,6 @@ import { getWorkspaceAuthGuardState } from '../../src/modules/workspaces/auth-se
 import { activeSerpCampaignFilterSql, effectiveSerpTopNSql } from '../../src/lib/sql-guards.mjs';
 import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
-const AUTH_STATE_CACHE_TTL_MS = 15_000;
 const UNHEALTHY_COOKIE_STATES = new Set(['expired', 'missing', 'decrypt_failed']);
 const PHASE1A_PRELOAD_CHUNK_SIZE = 500;
 const RFC4122_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -250,7 +250,7 @@ export async function releaseKeywordCrawlLease(sql, kid, leaseToken, workspaceId
 
 export async function resolveSerpCookieForKeyword(targetSql, keywordId, {
   explicitFolderId = null, explicitWorkspaceId = null, cookieCache = null,
-  shardIndex = 0, nowMs = Date.now(), ttlMs = AUTH_STATE_CACHE_TTL_MS
+  shardIndex = 0, nowMs = Date.now(), ttlMs = DEFAULT_GUARD_TTL_MS
 } = {}) {
   const cache = cookieCache instanceof Map ? cookieCache : new Map();
   const workspaceIds = await resolveKeywordOwnerWorkspaces(targetSql, keywordId, { explicitFolderId, explicitWorkspaceId, activeOnly: false });
@@ -296,19 +296,27 @@ export async function resolveSerpCookieForKeyword(targetSql, keywordId, {
 
 export function createPhase1AShardContextCache(sql, opts = {}) {
   const defaultShardIdx = opts.shardIndex ?? opts.workerIndex ?? (typeof process !== 'undefined' ? process.env?.WORKER_INDEX : null);
-  const rawTotal = opts.workerTotal ?? opts.activeShards ?? (typeof process !== 'undefined' ? process.env?.WORKER_TOTAL : null);
+  const rawTotal = opts.activeWorkersOnWorkspace ?? opts.workerTotal ?? opts.activeShards ?? (typeof process !== 'undefined' ? process.env?.WORKER_TOTAL : null);
   const activeShards = Math.max(1, Math.trunc(Number(rawTotal) || 1));
-  const fleetPacing = opts.fleetPacing !== undefined ? opts.fleetPacing : { enabled: true, activeShards, safeRpsPerCookie: 2.0 };
-  return createShardWorkspaceContextCache(sql, {
-    env: typeof process !== 'undefined' ? process.env : null, ...opts, fleetPacing,
-    ...(defaultShardIdx !== null && defaultShardIdx !== undefined ? { shardIndex: defaultShardIdx } : {})
+  const fleetPacing = opts.fleetPacing !== undefined ? opts.fleetPacing : { enabled: true, activeShards, activeWorkersOnCookie: activeShards };
+  const cache = createShardWorkspaceContextCache(sql, {
+    env: typeof process !== 'undefined' ? process.env : null, guardTtlMs: opts.guardTtlMs ?? DEFAULT_GUARD_TTL_MS,
+    ...opts, fleetPacing, ...(defaultShardIdx !== null && defaultShardIdx !== undefined ? { shardIndex: defaultShardIdx } : {})
   });
+  return {
+    getOrLoad: cache.getOrLoad, flushAll: cache.flushAll, get size() { return cache.size; },
+    async getActiveAimdTargetRps(workspaceId) {
+      const rps = Number((await cache.getOrLoad(workspaceId))?.poolSession?.getActiveAimdTargetRps?.());
+      return Number.isFinite(rps) && rps > 0 ? rps : 2.0;
+    }
+  };
 }
 
 export async function runPhase1ASerpHarvestForKeyword(targetSql, keywordId, {
-  cookie = null, explicitMaxSerpPins = null, leaseToken = null, crawlFn = crawlKeywordSERP,
-  explicitFolderId = null, explicitWorkspaceId = null, cookieCache = null, shardContextCache = null,
-  preloadedShardData = null, resolveWorkspaceCookie = false, authLeaseMode = 'fleet', nowMs = Date.now(), signal = null
+  cookie = null, explicitMaxSerpPins = null, leaseToken = null, preClaimedLeaseToken = null, skipLeaseRelease = false,
+  crawlFn = crawlKeywordSERP, explicitFolderId = null, explicitWorkspaceId = null, cookieCache = null,
+  shardContextCache = null, preloadedShardData = null, resolveWorkspaceCookie = false,
+  authLeaseMode = 'fleet', nowMs = Date.now(), signal = null
 } = {}) {
   if (signal?.aborted) throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
   const fid = toPositiveIntOrNull(explicitFolderId);
@@ -368,6 +376,9 @@ export async function runPhase1ASerpHarvestForKeyword(targetSql, keywordId, {
     const canReuseSharedGuest = Boolean(sharedGuestFetchResult) && (resolvedSerpQuota === null || resolvedSerpQuota <= 25);
     const preloadedKeywordRow = preloadedShardData?.crawlContextByWsKw?.get(wsKwKey) || null;
     const preloadedIgnoredPins = preloadedShardData?.ignoredPinsReliable ? (preloadedShardData.ignoredPinsByWsKw?.get(wsKwKey) || new Set()) : undefined;
+    const effectiveLeaseToken = preClaimedLeaseToken || leaseToken || null;
+    const liveAimdRps = Number(hoistedCtx?.poolSession?.getActiveAimdTargetRps?.());
+    const aimdTargetRps = Number.isFinite(liveAimdRps) && liveAimdRps > 0 ? liveAimdRps : null;
     const crawlRes = await crawlFn(targetSql, keywordId, {
       ...(hasCallerCookieOverride || !hoistedCtx ? { cookie: effectiveCookie } : {}),
       ...(effectiveCookieId ? { cookieId: effectiveCookieId } : {}),
@@ -384,9 +395,10 @@ export async function runPhase1ASerpHarvestForKeyword(targetSql, keywordId, {
       ...(canReuseSharedGuest ? { sharedGuestFetchResult } : {}),
       ...(signal ? { signal } : {}),
       authLeaseMode, skip_top_enrich: true, force: true,
-      ...(leaseToken ? { lease_token: leaseToken } : {})
+      ...(effectiveLeaseToken ? { lease_token: effectiveLeaseToken } : {}),
+      ...(skipLeaseRelease ? { skip_lease_release: true } : {})
     });
-    workspaceResults.push({ workspaceId: wid, crawlRes, dynamicMaxTopN, resolvedSerpQuota });
+    workspaceResults.push({ workspaceId: wid, crawlRes, dynamicMaxTopN, resolvedSerpQuota, ...(aimdTargetRps !== null ? { aimdTargetRps } : {}) });
   }
 
   return { crawlRes: workspaceResults[0]?.crawlRes || null, workspaceResults, dynamicMaxTopN: lastDynamicMaxTopN, resolvedSerpQuota: lastResolvedSerpQuota };

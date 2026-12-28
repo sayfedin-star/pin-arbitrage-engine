@@ -119,9 +119,11 @@ export async function runCookieVaultRejectPlaintextTests() {
   assert.equal(raw.decryptFailed, true);
   assert.equal(raw.errorCode, 'UNENCRYPTED_SECRET_REJECTED');
 
-  const status = await getWorkspaceCookieStatus(plaintextSql, 1);
+  const status = await getWorkspaceCookieStatus(plaintextSql, 1, { env });
   assert.equal(status.workspace_id, 1);
-  assert.equal(status.has_cookie, true);
+  assert.equal(status.has_cookie, false);
+  assert.equal(status.cookie_health, 'decrypt_failed');
+  assert.equal(status.misconfigured, true);
 
   const app = await createPooledTestApp({ sql: plaintextSql, env });
   try {
@@ -266,7 +268,9 @@ export async function runWorkspacePgErrorAndMissingKeyTests() {
   assert.equal(saved.cookie_health, 'untested');
   assert.equal(saved.cookie_checked_at, null);
   assert.equal(saved.cookie_last_error, null);
-  const afterSave = await getWorkspaceCookieStatus(stateSql, 2);
+  const afterSave = await getWorkspaceCookieStatus(stateSql, 2, {
+    env: { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX }
+  });
   assert.equal(afterSave.cookie_health, 'untested');
 
   // 3. decrypt_failed on wrong key via HTTP route

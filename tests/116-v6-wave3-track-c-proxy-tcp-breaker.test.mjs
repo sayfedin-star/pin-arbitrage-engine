@@ -368,8 +368,8 @@ describe('116. Wave 3 Track C — www_auth Circuit Breaker Isolation (R2-S2-P1-1
 
       // pinterestRequestJson falls back to execGuest on www when www_auth is OPEN and allowGuestRetry=true
       const seenCookies = [];
-      const fallbackOut = await pinterestRequestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/', {
-        endpointKey: 'related_modules', cookie: RAW_AUTH_COOKIE, allowGuestRetry: true, aimdController: null,
+      const fallbackOut = await pinterestRequestJson('https://www.pinterest.com/resource/BaseSearchResource/get/', {
+        endpointKey: 'search_pins', cookie: RAW_AUTH_COOKIE, allowGuestRetry: true, aimdController: null,
         fetchImpl: async (_u, init) => { seenCookies.push(init?.headers?.Cookie || init?.headers?.cookie || ''); return jsonRes({ resource_response: { data: [{ id: '123456789012' }] } }); }
       });
       assert.deepEqual([fallbackOut.ok, fallbackOut.usedAuthCookie, fallbackOut.fallbackFromAuth, fallbackOut.usedGuestFallback], [true, false, true, true]);

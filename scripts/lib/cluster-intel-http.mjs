@@ -1,12 +1,14 @@
 /**
- * scripts/lib/cluster-intel-http.mjs — Thin L6 Adapter (< 90 LOC)
+ * scripts/lib/cluster-intel-http.mjs — Thin L6 Adapter (`<= 200 NL`)
  *
- * Binds `www_auth` (`globalPinterestAuthCircuitBreaker`) for authenticated Zone-A calls
- * (isolating guest `www` breaker) and enforces `checkGuardOnStart = true`.
+ * Delegates all Zone-A cookie session state to the unified `createCookiePoolSession`
+ * runtime (`DEFAULT_GUARD_TTL_MS = 2_500`), eliminating shadow cookie state machines
+ * and decoupling plain non-rate-limit HTTP 403 from cookie cooldown.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { sleepAbortable } from '../../src/utils.mjs';
 import { withDbRetry } from '../../src/db/client.mjs';
+import { DEFAULT_GUARD_TTL_MS } from '../../src/lib/cookie-runtime-policy.mjs';
 import {
   AuthCookieUnavailableError,
   isBreakerExemptResponse
@@ -14,8 +16,7 @@ import {
 import { CircuitBreakerOpenError, globalPinterestAimdController, pinterestRequestJson } from '../../src/core/pinterest/index.mjs';
 import { stripAllCookiesFromHeaders } from '../../src/core/pinterest/client-transport.mjs';
 import { resolvePoolCookieId } from '../../src/modules/workspaces/auth-session-sql.mjs';
-import { createWorkspacePinterestAuthHooks } from '../../src/modules/workspaces/auth-session-guard.mjs';
-import { initCookieSlotState } from '../../src/modules/workspaces/cookie-state-machine.mjs';
+import { createCookiePoolSession } from '../../src/modules/workspaces/cookie-pool-session.mjs';
 
 const retryCtx = new AsyncLocalStorage();
 const termErr = (msg, extra = {}) => Object.assign(new Error(msg), { noRetry: true, skipCircuitBreaker: true, ...extra });
@@ -45,25 +46,33 @@ export function createZoneASeedAuthState({
   cookieCheckedAt = undefined,
   cooldownUntilMs = undefined,
   checkGuardOnStart = true,
-  guardTtlMs = 15_000,
+  guardTtlMs = DEFAULT_GUARD_TTL_MS,
   nowMs = undefined
 } = {}) {
   const src = typeof cookieSource === 'string' ? cookieSource.trim() : '';
   const resolvedCid = resolvePoolCookieId(cookieId, src);
   const now = Number.isFinite(Number(nowMs)) && Number(nowMs) > 0 ? Number(nowMs) : Date.now();
-  const state = initCookieSlotState({
+  const parsedTtl = Number(guardTtlMs);
+  const safeTtlMs = Number.isFinite(parsedTtl) && parsedTtl >= 0 ? parsedTtl : DEFAULT_GUARD_TTL_MS;
+  const state = {
     sql: typeof sql === 'function' ? sql : null,
     workspaceId,
     cookieSource: src,
-    guardTtlMs: Math.max(0, Number(guardTtlMs) || 15_000)
-  }, {
+    guardTtlMs: safeTtlMs
+  };
+  const session = createCookiePoolSession(state.sql, workspaceId, {
     cookieId: resolvedCid,
-    ...(cookieHealth != null ? { health: cookieHealth } : {}),
+    cookieSource: src,
+    ...(cookieHealth != null ? { cookieHealth } : {}),
     ...(cookieCheckedAt !== undefined ? { cookieCheckedAt } : {}),
     ...(cooldownUntilMs !== undefined ? { cooldownUntilMs } : {}),
-    nowMs: now
+    authState: state,
+    checkSharedGuard: true,
+    guardTtlMs: safeTtlMs,
+    ...(nowMs !== undefined ? { nowFn: () => now } : {})
   });
   state.guardCheckedAt = checkGuardOnStart ? 0 : now;
+  Object.defineProperty(state, '_session', { value: session, enumerable: false, configurable: true });
   return state;
 }
 
@@ -81,37 +90,43 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
     }
     await sleepAbortable(ms, signal, 'Fetch aborted by caller signal');
   };
-  const hasExternalAuthHooks = Boolean(options.authHooks && typeof options.authHooks.onAuthCooldown === 'function');
-  const ownsEphemeralAuthState = !hasExternalAuthHooks && !options.authState && typeof options.sql === 'function';
-  const authState = hasExternalAuthHooks
-    ? null
-    : (options.authState || (ownsEphemeralAuthState
-        ? createZoneASeedAuthState({
-            sql: options.sql,
-            workspaceId: options.workspaceId,
-            cookieId: options.cookieId ?? null,
-            cookieSource: options.cookieSource || '',
-            checkGuardOnStart: true
-          })
-        : null));
   const isStrictAuth = /RelatedPinFeedResource\/+get/i.test(String(url || ''));
+  const isExplicitZeroCookie = String(options.zone || '').trim().toUpperCase() === 'ZERO_COOKIE';
   const allowGuest = isStrictAuth ? false : (options.allowGuestFallback !== false);
-  const authHooks = hasExternalAuthHooks
-    ? options.authHooks
-    : (authState
-        ? createWorkspacePinterestAuthHooks({
-            sql: authState.sql,
-            workspaceId: authState.workspaceId,
-            cookieId: authState.cookieId ?? null,
-            cookieSource: authState.cookieSource,
-            authState,
-            checkSharedGuard: true,
-            guardTtlMs: authState.guardTtlMs
-          })
-        : null);
-  const hasIncomingCookie = Boolean(headers?.Cookie || headers?.cookie);
-  let activeHeaders = { ...(headers || {}) };
-  let attemptedGuest = !allowGuest;
+  const hasExternalAuthHooks = Boolean(!isExplicitZeroCookie && options.authHooks && typeof options.authHooks.onAuthCooldown === 'function');
+  const ownsEphemeralSession = !isExplicitZeroCookie && !hasExternalAuthHooks && !options.authState && typeof options.sql === 'function';
+  let ephemeralSession = null;
+  let authHooks = null;
+  let authState = null;
+
+  if (!isExplicitZeroCookie) {
+    if (hasExternalAuthHooks) {
+      authHooks = options.authHooks;
+    } else if (options.authState) {
+      authState = options.authState;
+      const attachedSession = authState._session || createCookiePoolSession(authState.sql, authState.workspaceId, {
+        cookieId: authState.cookieId ?? null,
+        cookieSource: authState.cookieSource || '',
+        authState,
+        checkSharedGuard: true,
+        guardTtlMs: authState.guardTtlMs ?? DEFAULT_GUARD_TTL_MS
+      });
+      authHooks = attachedSession.createAuthHooks?.() || attachedSession.getPrimaryAuthHooks?.() || null;
+    } else if (ownsEphemeralSession) {
+      ephemeralSession = createCookiePoolSession(options.sql, options.workspaceId, {
+        cookieId: options.cookieId ?? null,
+        cookieSource: options.cookieSource || '',
+        checkSharedGuard: true,
+        guardTtlMs: options.guardTtlMs ?? DEFAULT_GUARD_TTL_MS
+      });
+      authHooks = ephemeralSession.createAuthHooks?.() || ephemeralSession.getPrimaryAuthHooks?.() || null;
+      authState = ephemeralSession.getActiveSlot?.() || null;
+    }
+  }
+
+  let activeHeaders = isExplicitZeroCookie ? stripAllCookiesFromHeaders(headers || {}) : { ...(headers || {}) };
+  const hasIncomingCookie = !isExplicitZeroCookie && Boolean(activeHeaders.Cookie || activeHeaders.cookie);
+  let attemptedGuest = !allowGuest || isExplicitZeroCookie;
   if (hasIncomingCookie && authHooks) {
     const pre = await authHooks.beforeAuthRequest();
     if (pre?.blocked) {
@@ -131,21 +146,29 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
       activeHeaders = stripAllCookiesFromHeaders(activeHeaders);
       attemptedGuest = true;
     }
-  } else if (authState?.degraded) {
+  } else if (!isExplicitZeroCookie && authState?.degraded) {
     activeHeaders = stripAllCookiesFromHeaders(activeHeaders);
     attemptedGuest = true;
   }
   if (!allowGuest && !(activeHeaders.Cookie || activeHeaders.cookie)) throw termErr('HTTP error 412: Zone-A auth cookie required', { httpStatus: 412, authRequired: true });
   try {
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
-      if (signal?.aborted) throw Object.assign(new Error('Fetch aborted by caller signal'), { name: 'AbortError' });
+      if (signal?.aborted) throw makeAbortErr();
       try {
-        const ck = activeHeaders.Cookie || activeHeaders.cookie || '';
+        const ck = isExplicitZeroCookie ? '' : (activeHeaders.Cookie || activeHeaders.cookie || '');
         const res = await pinterestRequestJson(url, {
-          endpointKey: isStrictAuth ? 'related_pin_feed' : 'related_modules', zone: ck ? undefined : 'ZERO_COOKIE', cookie: ck, headers: activeHeaders,
-          signal, timeoutMs: 8000, circuitBreaker: options.circuitBreaker, aimdController: aimd, dispatcher: options.dispatcher,
-          fetchImpl: typeof options.fetchImpl === 'function' ? options.fetchImpl : undefined, allowGuestRetry: !attemptedGuest && allowGuest,
-          authHooks: authHooks ? { ...authHooks, beforeAuthRequest: undefined } : null
+          endpointKey: isStrictAuth ? 'related_pin_feed' : (options.endpointKey || ''),
+          zone: isExplicitZeroCookie ? 'ZERO_COOKIE' : (ck ? undefined : 'ZERO_COOKIE'),
+          cookie: ck,
+          headers: activeHeaders,
+          signal,
+          timeoutMs: 8000,
+          circuitBreaker: options.circuitBreaker,
+          aimdController: aimd,
+          dispatcher: options.dispatcher,
+          fetchImpl: typeof options.fetchImpl === 'function' ? options.fetchImpl : undefined,
+          allowGuestRetry: !attemptedGuest && allowGuest,
+          authHooks: ck && authHooks ? { ...authHooks, beforeAuthRequest: undefined } : null
         });
         if (res.ok) return res.data;
         if (res.status === 404 || res.status === 410) throw termErr(`HTTP error ${res.status}: Not Found`);
@@ -157,18 +180,23 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
           });
         }
         if (res.status === 401 || res.status === 412) throw termErr(`HTTP error ${res.status}: Login required`, { httpStatus: res.status, authRequired: true });
-        const isExempt403 = res.status === 403 && res.rateLimited !== true && isBreakerExemptResponse(url, 403, ck ? 'AUTH_COOKIE' : 'ZERO_COOKIE');
+        const hasRetryAfter = res.retryAfter !== null && res.retryAfter !== undefined && String(res.retryAfter).trim() !== '';
+        const isRateLimited403 = res.status === 403 && (res.rateLimited === true || hasRetryAfter);
+        const isExempt403 = res.status === 403 && !isRateLimited403 && isBreakerExemptResponse(url, 403, ck ? 'AUTH_COOKIE' : 'ZERO_COOKIE');
         if (isExempt403) {
           throw termErr(`HTTP error 403: ${res.error || 'Forbidden'}`, { httpStatus: 403, rateLimited: false, breakerExempt: true });
         }
         const isSlotCoolingNow = Boolean(authHooks?.checkLocalSlotReady?.()?.cooling || Number(authHooks?.getState?.()?.cooldownUntilMs || 0) > Date.now());
-        if (res.status === 403 && ck && isSlotCoolingNow) {
+        if (res.status === 403 && ck && (isRateLimited403 || isSlotCoolingNow)) {
           throw termErr(`HTTP error 403: ${res.error || 'Forbidden'}`, { httpStatus: 403, rateLimited: true });
+        }
+        if (res.status === 403 && !isRateLimited403) {
+          throw termErr(`HTTP error 403: ${res.error || 'Forbidden'}`, { httpStatus: 403, rateLimited: false });
         }
         if (attempt === maxRetries) {
           throw termErr(`HTTP error ${res.status}: ${res.error || 'Failed'}`, {
             httpStatus: res.status,
-            rateLimited: res.status === 429 || res.rateLimited === true || res.status === 403
+            rateLimited: res.status === 429 || res.rateLimited === true || isRateLimited403
           });
         }
         await waitBackoff(res.status === 429 ? Math.min(60000, 15000 * attempt) : 3000 * attempt);
@@ -188,6 +216,6 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
       }
     }
   } finally {
-    if (ownsEphemeralAuthState && authHooks) await authHooks.flushTelemetry();
+    if (ephemeralSession) await ephemeralSession.flushTelemetry();
   }
 }

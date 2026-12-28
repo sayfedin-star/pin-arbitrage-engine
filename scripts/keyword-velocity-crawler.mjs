@@ -19,6 +19,7 @@ import { validateIntakeBatchId } from '../src/modules/keywords/intake-helpers.mj
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { redactKeyword, redactText } from '../src/lib/ci-redaction.mjs';
 import {
+  isWildcardTarget,
   parseBoolFlag,
   parseCsvPositiveInts,
   parseOptionalPositiveInt,
@@ -56,7 +57,8 @@ export {
   classifyInspectPinOutcome,
   inspectPinsConcurrently,
   flushToUnifiedPostgres,
-  readWorkerRuntimeConfig
+  readWorkerRuntimeConfig,
+  run as runKeywordVelocityWorker
 };
 
 const isMainModule = Boolean(process.argv[1] && (
@@ -83,19 +85,7 @@ function readWorkerRuntimeConfig() {
   const runExpansion = parseBoolFlag(process.env.RUN_KEYWORD_EXPANSION, false);
   const expansionCountry = String(process.env.EXPANSION_COUNTRY || process.env.TREND_COUNTRY || 'US').trim().toUpperCase() || 'US';
 
-  const hasExplicitKeywordIdsEnv = compactMatrix
-    ? serpKeywordIdsInput.length > 0
-    : (process.env.SERP_KEYWORD_IDS !== undefined);
-  const hasExplicitAllKeywordIdsEnv = compactMatrix
-    ? velocityKeywordIdsInput.length > 0
-    : (process.env.VELOCITY_KEYWORD_IDS !== undefined);
-  const hasExplicitAllSerpKeywordIdsEnv = false;
-  const hasExplicitExpansionIdsEnv = compactMatrix
-    ? expansionKeywordIdsInput.length > 0
-    : (process.env.EXPANSION_KEYWORD_IDS !== undefined);
-
   const rawTargetKeyword = (process.env.TARGET_KEYWORD || '').trim().toLowerCase();
-  const targetKeyword = (hasExplicitKeywordIdsEnv || hasExplicitAllKeywordIdsEnv || scopedKeywordIdsInput.length > 0 || targetKeywordIdsInput.length > 0) ? '' : rawTargetKeyword;
   const keywordIdInput = parseOptionalPositiveInt(process.env.KEYWORD_ID, 'KEYWORD_ID');
   const folderIdInput = parseOptionalPositiveInt(process.env.FOLDER_ID, 'FOLDER_ID');
   const parsedWorkspaceId = parseOptionalWorkspaceId(process.env.WORKSPACE_ID);
@@ -115,8 +105,30 @@ function readWorkerRuntimeConfig() {
     || scopedKeywordIdsInput.length > 0
     || targetKeywordIdsInput.length > 0;
 
+  const useWorkStealingQueue = Boolean(
+    mode === 'keyword_sweep' &&
+    fleetPhase !== 'phase1b' &&
+    enableSerpHarvest &&
+    workerTotal > 1 &&
+    !scopedKeywordsEnv &&
+    serpKeywordIdsInput.length === 0 &&
+    isWildcardTarget(rawTargetKeyword)
+  );
+  const hasExplicitKeywordIdsEnv = useWorkStealingQueue
+    ? false
+    : (compactMatrix ? serpKeywordIdsInput.length > 0 : (process.env.SERP_KEYWORD_IDS !== undefined));
+  const hasExplicitAllKeywordIdsEnv = compactMatrix
+    ? velocityKeywordIdsInput.length > 0
+    : (process.env.VELOCITY_KEYWORD_IDS !== undefined);
+  const hasExplicitAllSerpKeywordIdsEnv = false;
+  const hasExplicitExpansionIdsEnv = compactMatrix
+    ? expansionKeywordIdsInput.length > 0
+    : (process.env.EXPANSION_KEYWORD_IDS !== undefined);
+  const targetKeyword = (hasExplicitKeywordIdsEnv || hasExplicitAllKeywordIdsEnv || scopedKeywordIdsInput.length > 0 || targetKeywordIdsInput.length > 0) ? '' : rawTargetKeyword;
+
   return {
     mode, fleetPhase, manifestKey, softWallClockMs, compactMatrix, workerIndex, workerTotal,
+    useWorkStealingQueue,
     hasExplicitKeywordIdsEnv, hasExplicitAllKeywordIdsEnv, hasExplicitAllSerpKeywordIdsEnv, hasExplicitExpansionIdsEnv,
     runExpansion, expansionKeywordIdsInput, expansionCountry,
     scopedKeywordsEnv, scopedKeywordIdsInput, targetKeywordIdsInput,
@@ -159,7 +171,7 @@ async function run({ sql: dbSql, signal = null } = {}) {
           cfg.allSerpKeywordIdsInput = snap.serpKeywordIds;
           cfg.hasExplicitAllSerpKeywordIdsEnv = true;
         }
-        if (cfg.serpKeywordIdsInput.length === 0) {
+        if (cfg.serpKeywordIdsInput.length === 0 && !cfg.useWorkStealingQueue) {
           const mySerpSlice = snap.serpKeywordIds.filter((_, idx) => idx % cfg.workerTotal === cfg.workerIndex);
           cfg.serpKeywordIdsInput = mySerpSlice;
           cfg.hasExplicitKeywordIdsEnv = true;
