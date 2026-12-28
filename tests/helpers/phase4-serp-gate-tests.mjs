@@ -265,7 +265,7 @@ export async function runFreshWorkspaceColdStartAndLegacyContractTests() {
   assert.equal(ws4SettingsVals[4], true, 'Fresh workspace auto_track_serp_creators must default to true');
   assert.equal(ws4SettingsVals[7], 7, 'Fresh workspace taxonomy_refresh_days must default to 7');
   assert.equal(ws4SettingsVals[8], true, 'Fresh workspace taxonomy_scope_include_related must default to true');
-  assert.equal(ws4SettingsVals[13], 4, 'Fresh workspace auth_max_concurrent_shards_per_cookie must default to 4');
+  assert.strictEqual(ws4SettingsVals[13], null, 'Fresh workspace auth_max_concurrent_shards_per_cookie must default to null (Auto Adaptive)');
   assert.equal(ws4SettingsVals[14], false, 'Fresh workspace retention_enabled must default to false');
   assert.equal(ws4SettingsVals[15], 95, 'Fresh workspace retention_days must default to 95');
   assert.equal(ws4SettingsVals[16], false, 'Fresh workspace capture_promoted_ads must default to false');

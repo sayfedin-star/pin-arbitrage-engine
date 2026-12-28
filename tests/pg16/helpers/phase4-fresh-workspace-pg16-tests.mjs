@@ -97,7 +97,7 @@ export async function runPhase4FreshWorkspacePg16Tests(sql) {
     assert.equal(rawSettings.taxonomy_scope_include_related, true);
     assert.equal(rawSettings.retention_enabled, false);
     assert.equal(Number(rawSettings.retention_days), 95);
-    assert.equal(Number(rawSettings.auth_max_concurrent_shards_per_cookie), 4);
+    assert.strictEqual(rawSettings.auth_max_concurrent_shards_per_cookie, null);
     assert.equal('cookie_health' in rawSettings || 'pinterest_cookie_enc' in rawSettings, false);
     assert.equal(rawSettings.pin_graph_rules?.engine_mode, 'seo_pure');
 

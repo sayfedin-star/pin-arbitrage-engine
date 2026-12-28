@@ -122,7 +122,7 @@ describe('39. Phase 1.5 Part 1 — Selectable RelatedPinFeed Engine & Smart Anti
       sql: emptySql, workspaceId: 1, cookie: '_pinterest_sess=ok; _auth=1', engineMode: 'personalized', fetchImpl: lensFetch
     });
     assert.equal(lensPers.engine_mode, 'personalized');
-    assert.equal(lensPers.source_mode, 'related_modules_auth_preview');
+    assert.equal(lensPers.source_mode, 'related_modules_guest_preview');
     assert.deepEqual(lensPers.matches.map((m) => m.pin_id), ['300000000002', '300000000003']);
 
     const lensBoth = await fetchLiveRelatedPinsPageOnePreview('100000000001', {

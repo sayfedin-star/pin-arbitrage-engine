@@ -259,8 +259,8 @@ async function verifyWwwAuthBreakerIsolationOnPg16(sql) {
     assert.equal(globalPinterestCircuitBreaker.getState().state, 'CLOSED');
 
     // Guest fallback succeeds on www while www_auth is OPEN, and real PG16 remains healthy
-    const fb = await pinterestRequestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/', {
-      endpointKey: 'related_modules',
+    const fb = await pinterestRequestJson('https://www.pinterest.com/resource/BaseSearchResource/get/', {
+      endpointKey: 'search_pins',
       cookie: RAW_AUTH_COOKIE,
       allowGuestRetry: true,
       aimdController: null,

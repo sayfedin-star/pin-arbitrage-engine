@@ -157,7 +157,7 @@ describe('204. PR #44 — Global Settings Internalization, Wire Pruning & Lockst
         dbRow.watchlist_full_sweep_enabled = Boolean(vals[10]);
         dbRow.watchlist_sweep_interval_days = Number(vals[11]);
         dbRow.watchlist_pins_auto_related_enabled = Boolean(vals[12]);
-        dbRow.auth_max_concurrent_shards_per_cookie = Number(vals[13]);
+        dbRow.auth_max_concurrent_shards_per_cookie = vals[13] === null ? null : Number(vals[13]);
         dbRow.retention_enabled = Boolean(vals[14]);
         dbRow.retention_days = Number(vals[15]);
         dbRow.capture_promoted_ads = Boolean(vals[16]);

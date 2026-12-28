@@ -181,9 +181,10 @@ export async function runPg16LegacyV4PurgeTests(sql) {
       ['011', 'serp_hysteresis_and_promoted_toggle'],
       ['012', 'auth_shard_cap_safe_bounds'],
       ['013', 'pg16_storage_toast_and_hot_indexes'],
-      ['014', 'schema_clean_slate_mirror']
+      ['014', 'schema_clean_slate_mirror'],
+      ['015', 'adaptive_cookie_pool_and_lease_index']
     ],
-    'CANONICAL_V6_MIGRATIONS must dynamically discover strictly 001..014'
+    'CANONICAL_V6_MIGRATIONS must dynamically discover strictly 001..015'
   );
   assert.deepEqual(getCanonicalV6Migrations(), CANONICAL_V6_MIGRATIONS);
   const purgePass = await runMigrations({ sqlClient: sql });
@@ -268,7 +269,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   assert.equal(Number(ws1?.id), 1);
   assert.equal(ws1?.slug, 'default');
   assert.equal(ws1?.is_default, true);
-  assert.equal(Number(ws1?.auth_max_concurrent_shards_per_cookie), 4);
+  assert.strictEqual(ws1?.auth_max_concurrent_shards_per_cookie, null);
   assert.equal(Number(ws1?.retention_days), 95);
 
   // 5. Re-running migrate.mjs a second time must be a fast idempotent no-op

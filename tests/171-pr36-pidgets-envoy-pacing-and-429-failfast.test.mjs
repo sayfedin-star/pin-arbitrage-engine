@@ -309,9 +309,10 @@ describe('171.4 Open-Breaker Short-Circuit Ordering (pinterestFetch & fetchPinsB
       );
       assert.equal(sibFetchCount, 1, 'Queued sibling waking after breaker trip must NOT execute HTTP fetch');
 
-      // 3. Queued Request 3 waiting on AIMD permit while breaker trips -> pre-pacer check in execNetwork skips paceHostRequest!
+      // 3. Queued Request 2 paces pre-acquire (0 AIMD slots held while sleeping), then rejects post-AIMD with 0 HTTP fetches once breaker opens
       resetAll();
       let prePacerCalls = 0;
+      let secondFetchCalls = 0;
       const aimdPermit = new AimdCtor({ profiles: { 'widgets.pinterest.com': { start: 1, min: 1, max: 1 } } });
       const origPace = aimdPermit.paceHostRequest.bind(aimdPermit);
       aimdPermit.paceHostRequest = async (...args) => { prePacerCalls += 1; return origPace(...args); };
@@ -331,12 +332,12 @@ describe('171.4 Open-Breaker Short-Circuit Ordering (pinterestFetch & fetchPinsB
       const pSecond = pinterestFetch(PIDGETS_URL, {
         circuitBreaker: globalPidgetsCircuitBreaker,
         aimdController: aimdPermit,
-        fetchImpl: async () => okJson({ data: [] })
+        fetchImpl: async () => { secondFetchCalls += 1; return okJson({ data: [] }); }
       });
       resolveFirstResp();
       await pFirst;
       await assert.rejects(() => pSecond, (e) => e instanceof CircuitBreakerOpenError && e.retryAfterSeconds >= 595);
-      assert.equal(prePacerCalls, 1, 'Request dequeued from AIMD after breaker opened must NOT call paceHostRequest');
+      assert.deepEqual([prePacerCalls, secondFetchCalls], [2, 0], 'Pre-acquire pacing runs before AIMD acquire, and post-AIMD breaker recheck blocks fetch');
 
       // 4. Multi-chunk fetchPinsBatchFromPidgets (250 pins = 5 chunks): Chunk 1 hits 429 -> remaining 4 chunks short-circuit with 0 aimd/fetch calls
       resetAll();

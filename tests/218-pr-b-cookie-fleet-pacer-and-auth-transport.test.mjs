@@ -53,6 +53,29 @@ function createPoolSqlHarness(initialRows = [], nowFn = Date.now) {
       }
       return Array.from(rowsById.values()).map((r) => ({ ...r }));
     }
+    if (/UPDATE workspace_cookie_pool[\s\S]*SET aimd_target_rps =/i.test(q)) {
+      const hasCd = /auth_cooldown_until = GREATEST/i.test(q);
+      const nextRps = Number(vals[0]);
+      const nextStrikes = Number(vals[1]);
+      const cid = Number(hasCd ? vals[5] : vals[2]);
+      const expectedGen = Number(hasCd ? vals[7] : vals[4]);
+      const row = rowsById.get(cid);
+      if (row && Number(row.aimd_generation || 1) !== expectedGen) return [];
+      const nextGen = (row ? Number(row.aimd_generation || 1) : expectedGen) + 1;
+      let iso = row?.auth_cooldown_until ?? null;
+      if (hasCd) {
+        const sec = Number(vals[4]);
+        iso = new Date(Number(nowFn()) + sec * 1000).toISOString();
+        cooldownWrites.push({ cookieId: cid, sec, iso });
+      }
+      if (row) {
+        row.aimd_target_rps = nextRps;
+        row.backoff_strike_count = nextStrikes;
+        row.aimd_generation = nextGen;
+        row.auth_cooldown_until = iso;
+      }
+      return [{ id: cid, aimd_target_rps: nextRps, aimd_generation: nextGen, backoff_strike_count: nextStrikes, auth_cooldown_until: iso }];
+    }
     if (/UPDATE workspace_cookie_pool[\s\S]*SET auth_cooldown_until = GREATEST/i.test(q)) {
       const [sec, cid] = [Number(vals[0]), Number(vals[1])];
       const iso = new Date(Number(nowFn()) + sec * 1000).toISOString();
@@ -85,10 +108,10 @@ describe('218.1 L2 www_auth {1,1,1}, Per-Cookie Pacing Slot Isolation & Zero-Sle
 
     assert.deepEqual(
       [aimd.getLimit('www_auth'), aimd.getSnapshot().www_auth.min, aimd.getSnapshot().www_auth.max],
-      [1, 1, 1]
+      [1, 1, 2]
     );
     for (let i = 0; i < 40; i++) aimd.recordSuccess('www_auth', 50, 200);
-    assert.equal(aimd.getLimit('www_auth'), 1, 'www_auth must never scale above max=1');
+    assert.equal(aimd.getLimit('www_auth'), 2, 'www_auth must cap strictly at max=2');
     aimd.recordFailure('www_auth', 429);
     assert.equal(aimd.getLimit('www_auth'), 1);
 
@@ -163,16 +186,16 @@ describe('218.2 Dynamic K_effective Fleet Pacer, Phase Stagger & Fastify 150-350
       ['www_auth:cookie:20', 1, 8, 4000, 3600, 4400]
     );
 
-    // Advance past Cookie #10's 90s cooldown -> K_effective recovers 1 -> 2 + one-shot post-cooldown wake-up stagger on #10
+    // Advance past Cookie #10's 90s cooldown -> K_effective recovers 1 -> 2, #10 AIMD halved 2.0 -> 1.0 (4000ms [3600, 4400]) + one-shot post-cooldown wake-up stagger
     fakeNow += 95_000;
     const cfgWake10 = hooks10.getPacingConfig();
-    assert.equal(cfgWake10.kEffective, 2);
+    assert.deepEqual([cfgWake10.kEffective, cfgWake10.safeRps], [2, 1.0]);
     assert.ok(cfgWake10.wakeupStaggerMs > 0, `Expected positive post-cooldown wake-up stagger, got ${cfgWake10.wakeupStaggerMs}`);
-    assert.deepEqual([cfgWake10.minMs, cfgWake10.maxMs], [1800 + cfgWake10.wakeupStaggerMs, 2200 + cfgWake10.wakeupStaggerMs]);
+    assert.deepEqual([cfgWake10.minMs, cfgWake10.maxMs], [3600 + cfgWake10.wakeupStaggerMs, 4400 + cfgWake10.wakeupStaggerMs]);
 
-    // 2nd request after cooldown returns to steady-state ±10% [1800, 2200]
+    // 2nd request after cooldown returns to steady-state ±10% [3600, 4400] at stepped-down 1.0 RPS
     const cfgSteady10 = hooks10.getPacingConfig();
-    assert.deepEqual([cfgSteady10.wakeupStaggerMs, cfgSteady10.minMs, cfgSteady10.maxMs], [0, 1800, 2200]);
+    assert.deepEqual([cfgSteady10.wakeupStaggerMs, cfgSteady10.minMs, cfgSteady10.maxMs], [0, 3600, 4400]);
 
     // 2. Cookie-aware startup phase stagger across 8 shards with K_effective = 2 vs K_effective = 1
     const offsetsK2 = Array.from({ length: 8 }, (_, shardIdx) =>
@@ -216,7 +239,7 @@ describe('218.2 Dynamic K_effective Fleet Pacer, Phase Stagger & Fastify 150-350
     const fleetAimd = new AimdCtor({ nowFn: () => fleetNow, sleepFn: async (ms) => { fleetSleeps.push(ms); fleetNow += ms; }, randomFn: () => 0 });
     await pinterestFetch(AUTH_URL, { zone: 'AUTH_COOKIE', cookie: cookies[0].rawCookie, authHooks: hooks10, aimdController: fleetAimd, fetchImpl: async () => okJson() });
     await pinterestFetch(AUTH_URL, { zone: 'AUTH_COOKIE', cookie: cookies[0].rawCookie, authHooks: hooks10, aimdController: fleetAimd, fetchImpl: async () => okJson() });
-    assert.deepEqual(fleetSleeps, [1800], 'Fleet-enabled pinterestFetch must pace with hookPacing [1800, 2200]');
+    assert.deepEqual(fleetSleeps, [3600], 'Fleet-enabled pinterestFetch must pace with live AIMD hookPacing [3600, 4400]');
 
     const fastifySess = createShardCookiePoolSession({ sql: null, workspaceId: 2, cookies, shardIndex: 0 });
     assert.equal(fastifySess.getPrimaryAuthHooks().getPacingConfig(), null);
@@ -252,19 +275,19 @@ describe('218.3 Guest Oracle 3-Strike Escalation (180s -> 360s -> 600s & 2.0 -> 
     const lowGuest = await sess.recordSerpGuestOracleOutcome({ cookieId: 10, authOrganic: 0, guestOrganic: 9, nowMs: fakeNow });
     assert.deepEqual([lowGuest.triggered, lowGuest.failover, lowGuest.strikes, lowGuest.safeRps], [false, false, 0, 2.0]);
 
-    // 2 strikes then authOrganic > 0 resets strikes cleanly to 0
+    // 2 strikes (1st proactively steps down 2.0 -> 1.5 RPS via CAS) then authOrganic > 0 resets strikes cleanly to 0
     assert.equal((await sess.recordSerpGuestOracleOutcome({ cookieId: 10, authOrganic: 0, guestOrganic: 12, nowMs: fakeNow })).strikes, 1);
     assert.equal((await sess.recordSerpGuestOracleOutcome({ cookieId: 10, authOrganic: 0, guestOrganic: 15, nowMs: fakeNow })).strikes, 2);
     const resetRes = await sess.recordSerpGuestOracleOutcome({ cookieId: 10, authOrganic: 5, guestOrganic: 0, nowMs: fakeNow });
-    assert.deepEqual([resetRes.triggered, resetRes.failover, resetRes.strikes, resetRes.safeRps], [false, false, 0, 2.0]);
+    assert.deepEqual([resetRes.triggered, resetRes.failover, resetRes.strikes, resetRes.safeRps], [false, false, 0, 1.5]);
     assert.equal(db.cooldownWrites.length, 0);
 
-    // Escalations #1 (180s, 1.0), #2 (360s, 0.5), #3 (600s, 0.5 floor), #4 (600s, 0.5 floor)
+    // Escalations #1 (180s, 1.5*0.75*0.5=0.5625), #2 (360s, 0.25 floor), #3 (600s, 0.25 floor), #4 (600s, 0.25 floor)
     const expected = [
-      { esc: 1, sec: 180, rps: 1.0 },
-      { esc: 2, sec: 360, rps: 0.5 },
-      { esc: 3, sec: 600, rps: 0.5 },
-      { esc: 4, sec: 600, rps: 0.5 }
+      { esc: 1, sec: 180, rps: 0.5625 },
+      { esc: 2, sec: 360, rps: 0.25 },
+      { esc: 3, sec: 600, rps: 0.25 },
+      { esc: 4, sec: 600, rps: 0.25 }
     ];
     for (const exp of expected) {
       assert.equal((await sess.recordSerpGuestOracleOutcome({ cookieId: 10, authOrganic: 0, guestOrganic: 10, nowMs: fakeNow })).triggered, false);

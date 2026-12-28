@@ -250,7 +250,8 @@ async function proveMig013DdlBackfillsTriggerAndStorage(sql) {
     for (const smallTbl of ['newborn_runs', 'keyword_folders', 'workspace_cookie_pool']) {
       assert.ok(heapMap.get(smallTbl).includes('autovacuum_vacuum_threshold=5'), `${smallTbl} missing autovacuum_vacuum_threshold=5`);
       assert.ok(heapMap.get(smallTbl).includes('autovacuum_vacuum_scale_factor=0.05'), `${smallTbl} missing autovacuum_vacuum_scale_factor=0.05`);
-      assert.ok(heapMap.get(smallTbl).includes('fillfactor=80'), `${smallTbl} must retain fillfactor=80`);
+      const expFf = smallTbl === 'workspace_cookie_pool' ? 'fillfactor=50' : 'fillfactor=80';
+      assert.ok(heapMap.get(smallTbl).includes(expFf), `${smallTbl} must retain ${expFf}`);
     }
     assert.ok(heapMap.get('keyword_serp_positions').includes('autovacuum_vacuum_scale_factor=0.02'), 'keyword_serp_positions must tighten autovacuum_vacuum_scale_factor=0.02');
     assert.ok(heapMap.get('keyword_serp_positions').includes('fillfactor=80'), 'keyword_serp_positions must retain fillfactor=80');
@@ -291,7 +292,7 @@ async function proveMig013WarmedIndexPlans(sql) {
 
     await tx`
       INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, is_active)
-      SELECT CASE WHEN g <= 5 THEN ${fTarget.id}::int ELSE ${fNoise.id}::int END, ${wid}::int, c.id, CASE WHEN g = 1 THEN 'full_sweep' ELSE 'metrics_only' END, g <= 200
+      SELECT CASE WHEN g <= 25 THEN ${fTarget.id}::int ELSE ${fNoise.id}::int END, ${wid}::int, c.id, CASE WHEN g = 1 THEN 'full_sweep' ELSE 'metrics_only' END, (g <= 5 OR (g > 25 AND g <= 40))
       FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS g FROM UNNEST(${comps.map((c) => c.id)}::int[]) AS t(id)) c;
     `;
     await tx`

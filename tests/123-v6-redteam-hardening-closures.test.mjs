@@ -50,13 +50,17 @@ describe('123.1 P1-1: Zone-A Single-Owner AuthHooks (Zero-Cookie Isolation & No 
     try {
       const cooldownCalls = [];
       const flushCalls = [];
+      let cdGen = 1;
+      let cdUntilIso = null;
       const sql = createMockSql((q, vals) => {
         if (/FROM workspace_cookie_pool/i.test(q)) {
-          return [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: '2026-12-19', auth_daily_requests: 5 }];
+          return [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: cdUntilIso, auth_daily_date: '2026-12-19', auth_daily_requests: 5, aimd_target_rps: 2.0, aimd_generation: cdGen, backoff_strike_count: 0 }];
         }
-        if (/SET auth_cooldown_until/i.test(q)) {
+        if (/auth_cooldown_until\s*=\s*GREATEST/i.test(q)) {
           cooldownCalls.push({ sql: q, vals });
-          return [{ auth_cooldown_until: new Date(Date.now() + 90_000).toISOString() }];
+          cdGen += 1;
+          cdUntilIso = new Date(Date.now() + 90_000).toISOString();
+          return [{ id: 1, aimd_target_rps: Number(vals?.[0] ?? 1.0), aimd_generation: cdGen, backoff_strike_count: Number(vals?.[1] ?? 1), auth_cooldown_until: cdUntilIso }];
         }
         if (/auth_daily_requests\s*=/i.test(q)) {
           flushCalls.push({ sql: q, vals });
@@ -89,20 +93,22 @@ describe('123.1 P1-1: Zone-A Single-Owner AuthHooks (Zero-Cookie Isolation & No 
         await r.requestJson('https://www.pinterest.com/resource/InterestResource/get/', { zone: 'ZERO_COOKIE' });
         await r.requestJson('https://www.pinterest.com/resource/InterestResource/get/', { zone: 'ZERO_COOKIE' });
         assert.equal(cooldownCalls.length, 0, 'ZERO_COOKIE 429s must never poison Auth cooldown');
-        assert.equal(router._authHooks.getState().consecutive429Count, 0);
+        assert.equal(router.poolSession.getPrimaryAuthHooks().getState().consecutive429Count, 0);
         assert.equal(isZoneADisabled(), false);
-        const okRes = await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false });
+        const okRes = await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false, allowSleepWhenAllCooling: false });
         assert.deepEqual([okRes.ok, cooldownCalls.length, isZoneADisabled()], [true, 0, false]);
-        await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false });
-        assert.deepEqual([cooldownCalls.length, router._authHooks.getState().consecutive429Count, isZoneADisabled()], [1, 1, true]);
-        const blocked = await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false });
+        await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false, allowSleepWhenAllCooling: false });
+        assert.deepEqual([cooldownCalls.length, router.poolSession.getPrimaryAuthHooks().getState().consecutive429Count, Boolean(router.poolSession.getPrimaryAuthHooks().checkLocalSlotReady().cooling)], [1, 1, true]);
+        const blocked = await r.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed', allowGuestRetry: false, allowSleepWhenAllCooling: false });
         assert.deepEqual([blocked.ok, blocked.status, blocked.skippedAuthOnly, idx], [false, 429, true, 4]);
       });
 
+      await router.flushTelemetry();
       assert.equal(cooldownCalls.length, 1, 'Single bare Auth 429 must immediately trip global cooldown strictly once');
-      assert.equal(router._authHooks.getState().consecutive429Count, 1, 'Single bare Auth 429 must not double-count consecutive429Count');
-      assert.equal(isZoneADisabled(), true, 'Zone-A burst runner must disable Zone-A once cooldown triggers');
-      assert.equal(flushCalls.length, 1, 'Telemetry delta from the 200 OK Auth request must flush in finally');
+      assert.equal(router.poolSession.getPrimaryAuthHooks().getState().consecutive429Count, 1, 'Single bare Auth 429 must not double-count consecutive429Count');
+      assert.equal(isZoneADisabled(), false, 'Unified poolSession cooldown is non-permanent (isZoneADisabled stays false while slot cools)');
+      assert.equal(router.poolSession.getPrimaryAuthHooks().checkLocalSlotReady().cooling, true, 'Unified poolSession slot must remain cooling after 429');
+      assert.equal(flushCalls.length, 1, 'Telemetry delta from the 200 OK Auth request must flush cleanly');
     } finally {
       resetAllPinterestCircuitBreakers();
     }
@@ -110,9 +116,9 @@ describe('123.1 P1-1: Zone-A Single-Owner AuthHooks (Zero-Cookie Isolation & No 
 
   it('does not double-count a single thrown bare 429 error across runZoneABurst and runWorkspaceAuthSession', async () => {
     const cooldownCalls = [];
-    const sql = createMockSql((q) => {
-      if (/FROM workspace_cookie_pool/i.test(q)) return [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null }];
-      if (/SET auth_cooldown_until/i.test(q)) { cooldownCalls.push(q); return [{ auth_cooldown_until: new Date(Date.now() + 90_000).toISOString() }]; }
+    const sql = createMockSql((q, vals) => {
+      if (/FROM workspace_cookie_pool/i.test(q)) return [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, aimd_target_rps: 2.0, aimd_generation: 1, backoff_strike_count: 0 }];
+      if (/auth_cooldown_until\s*=\s*GREATEST/i.test(q)) { cooldownCalls.push(q); return [{ id: 1, aimd_target_rps: Number(vals?.[0] ?? 1.0), aimd_generation: 2, backoff_strike_count: Number(vals?.[1] ?? 1), auth_cooldown_until: new Date(Date.now() + 90_000).toISOString() }]; }
       return [];
     });
     const mockRouter = {
@@ -140,9 +146,9 @@ describe('123.1 P1-1: Zone-A Single-Owner AuthHooks (Zero-Cookie Isolation & No 
     try {
       const cooldownCalls = [];
       const flushCalls = [];
-      const sql = createMockSql((q) => {
-        if (/FROM workspace_cookie_pool/i.test(q)) return [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null }];
-        if (/SET auth_cooldown_until/i.test(q)) { cooldownCalls.push(q); return [{ auth_cooldown_until: new Date(Date.now() + 90_000).toISOString() }]; }
+      const sql = createMockSql((q, vals) => {
+        if (/FROM workspace_cookie_pool/i.test(q)) return [{ id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, aimd_target_rps: 2.0, aimd_generation: 1, backoff_strike_count: 0 }];
+        if (/auth_cooldown_until\s*=\s*GREATEST/i.test(q)) { cooldownCalls.push(q); return [{ id: 1, aimd_target_rps: Number(vals?.[0] ?? 1.0), aimd_generation: 2, backoff_strike_count: Number(vals?.[1] ?? 1), auth_cooldown_until: new Date(Date.now() + 90_000).toISOString() }]; }
         if (/auth_daily_requests\s*=/i.test(q)) { flushCalls.push(q); return []; }
         return [];
       });

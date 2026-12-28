@@ -20,9 +20,9 @@ import { createSqlClient, jsonbParam } from '../../../src/db/client.mjs';
 import { CANONICAL_V6_MIGRATIONS } from '../../../scripts/lib/migrate-cleanup.mjs';
 import { runMigrations } from '../../../scripts/migrate.mjs';
 import { encryptWorkspaceCookies } from '../../../scripts/encrypt-workspace-cookies.mjs';
-import { encryptSecret, buildWorkspaceCookieAad } from '../../../src/lib/secret-crypto.mjs';
+import { encryptSecret, buildWorkspaceCookieAad, computeWorkspaceCookieHmac } from '../../../src/lib/secret-crypto.mjs';
 import { addWorkspaceCookie, loadWorkspaceCookiePool } from '../../../src/modules/workspaces/cookie-pool.mjs';
-import { computeCookieFingerprint } from '../../../src/modules/workspaces/cookie-pool-sql.mjs';
+import { normalizeCookiePlaintextForFingerprint } from '../../../src/modules/workspaces/cookie-pool-sql.mjs';
 import {
   seedRunWorkItems,
   rebalancePendingRunWorkItems,
@@ -72,8 +72,8 @@ export async function runBatch1CookiePoolAndWorkItemsPg16Tests(sql, databaseUrl)
       ) AS wcp_indexed_cols;
   `;
   assert.equal(Number(schemaInfo.table_count), EXPECTED_V6_BASE_TABLE_COUNT, `Canonical schema must contain strictly ${EXPECTED_V6_BASE_TABLE_COUNT} public tables`);
-  assert.ok((schemaInfo.wcp_reloptions || []).some((o) => /fillfactor=80/i.test(String(o))), 'workspace_cookie_pool must have fillfactor=80');
-  for (const mutableCol of ['cookie_health', 'auth_cooldown_until', 'auth_daily_requests', 'auth_daily_date', 'cookie_checked_at', 'updated_at']) {
+  assert.ok((schemaInfo.wcp_reloptions || []).some((o) => /fillfactor=50/i.test(String(o))), 'workspace_cookie_pool must have fillfactor=50 after Migration 015');
+  for (const mutableCol of ['cookie_health', 'auth_cooldown_until', 'auth_daily_requests', 'auth_daily_date', 'cookie_checked_at', 'updated_at', 'aimd_target_rps', 'aimd_generation', 'backoff_strike_count']) {
     assert.equal((schemaInfo.wcp_indexed_cols || []).includes(mutableCol), false, `HOT safety violated: mutable column ${mutableCol} must NOT be indexed`);
   }
 
@@ -109,7 +109,7 @@ export async function runBatch1CookiePoolAndWorkItemsPg16Tests(sql, databaseUrl)
       (err) => err?.status === 409 && err?.code === 'DUPLICATE_COOKIE'
     );
     const [checkedRow1] = await tx`SELECT cookie_fingerprint FROM public.workspace_cookie_pool WHERE id = ${row1.id};`;
-    assert.equal(checkedRow1.cookie_fingerprint, computeCookieFingerprint(rawA), 'Lazy backfill must persist SHA-256 fingerprint');
+    assert.equal(checkedRow1.cookie_fingerprint, computeWorkspaceCookieHmac(normalizeCookiePlaintextForFingerprint(rawA), ws.id, Buffer.from(TEST_KEY_HEX, 'hex')), 'Lazy backfill must persist workspace-scoped HKDF-HMAC fingerprint');
 
     const addedB = await addWorkspaceCookie(tx, ws.id, rawB, { label: 'Secondary B', env: { COOKIE_ENCRYPTION_KEY: TEST_KEY_HEX } });
     assert.equal(addedB.pool_size, 2);

@@ -20,14 +20,14 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
-import { encryptSecret, decryptSecret, buildWorkspaceCookieAad } from '../src/lib/secret-crypto.mjs';
+import { encryptSecret, decryptSecret, buildWorkspaceCookieAad, computeWorkspaceCookieHmac } from '../src/lib/secret-crypto.mjs';
 import { encryptWorkspaceCookies } from '../scripts/encrypt-workspace-cookies.mjs';
 import { addWorkspaceCookie, orderPoolForShard } from '../src/modules/workspaces/cookie-pool.mjs';
-import { computeCookieFingerprint } from '../src/modules/workspaces/cookie-pool-sql.mjs';
+import { normalizeCookiePlaintextForFingerprint } from '../src/modules/workspaces/cookie-pool-sql.mjs';
 import { createShardCookiePoolSession } from '../src/modules/workspaces/cookie-pool-session.mjs';
+import { createWorkspacePinterestAuthHooks } from '../src/modules/workspaces/auth-session-guard.mjs';
 import { crawlKeywordSERP } from '../src/modules/keywords/serp-crawler.mjs';
 import { executeDualSerpPasses } from '../src/modules/keywords/serp-crawler-dual.mjs';
-import { resetSerpAuth412CountsForTest } from '../src/modules/keywords/serp-crawler-fetch.mjs';
 import { createZoneASeedAuthState, fetchWithRetry } from '../scripts/lib/cluster-intel-http.mjs';
 import { globalPinterestAuthCircuitBreaker } from '../src/core/pinterest/circuit-breaker-hosts.mjs';
 import { globalPinterestCircuitBreaker } from '../src/core/pinterest/client.mjs';
@@ -127,7 +127,7 @@ describe('134. Batch 1 — Multi-Cookie Pool, Anti-Stampede Failover & Transport
       'Equivalent reordered cookie must fail with 409 DUPLICATE_COOKIE after lazy fingerprint backfill'
     );
     assert.equal(backfilledFpCount, 1, 'Lazy backfill must populate NULL cookie_fingerprint on migrated row');
-    assert.equal(poolState[0].cookie_fingerprint, computeCookieFingerprint(rawA));
+    assert.equal(poolState[0].cookie_fingerprint, computeWorkspaceCookieHmac(normalizeCookiePlaintextForFingerprint(rawA), 1, Buffer.from(TEST_ENCRYPTION_KEY_HEX, 'hex')));
 
     const addedFresh = await addWorkspaceCookie(lazySql, 1, '_pinterest_sess=poolTokenBeta_222222; _auth=1', { label: 'Secondary', env: { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX } });
     assert.deepEqual([addedFresh.pool_size, addedFresh.cookie.id, addedFresh.cookie.label], [2, 11, 'Secondary']);
@@ -168,10 +168,12 @@ describe('134. Batch 1 — Multi-Cookie Pool, Anti-Stampede Failover & Transport
         return [];
       }
       if (/UPDATE workspace_cookie_pool[\s\S]*auth_cooldown_until = GREATEST/i.test(q)) {
-        const [sec, cid] = [Number(vals[0]), Number(vals[1])];
+        const isCas = /aimd_target_rps/i.test(q);
+        const [sec, cid] = [Number(isCas ? vals[4] : vals[0]), Number(isCas ? vals[5] : vals[1])];
         const iso = new Date(Date.now() + sec * 1000).toISOString();
-        if (poolDbRows.has(cid)) poolDbRows.get(cid).auth_cooldown_until = iso;
-        return [{ id: cid, auth_cooldown_until: iso }];
+        const row = poolDbRows.get(cid);
+        if (row) Object.assign(row, { auth_cooldown_until: iso, ...(isCas ? { aimd_target_rps: Number(vals[0]), backoff_strike_count: Number(vals[1]), aimd_generation: Number(row.aimd_generation || 1) + 1 } : {}) });
+        return [{ id: cid, aimd_target_rps: row?.aimd_target_rps ?? 2.0, aimd_generation: row?.aimd_generation ?? 1, backoff_strike_count: row?.backoff_strike_count ?? 0, auth_cooldown_until: iso }];
       }
       if (/UPDATE workspace_cookie_pool[\s\S]*auth_daily_requests =/i.test(q)) {
         flushWrites.push({ count: Number(vals[0]), cookieId: Number(vals[2]), workspaceId: Number(vals[3]) });
@@ -232,15 +234,19 @@ describe('134. Batch 1 — Multi-Cookie Pool, Anti-Stampede Failover & Transport
   });
 
   it('3. enforces cookieId-isolated serpAuth412Counts, www_auth breaker + checkGuardOnStart in cluster-intel-http, and non-permanent cooldown in harvester-surfaces-helpers', async () => {
-    // 3a. cookieId-isolated serpAuth412Counts within the SAME workspace
-    resetSerpAuth412CountsForTest();
+    // 3a. cookieId-isolated 412 expiry counters within the SAME workspace via unified authHooks
     const expiredIds = [];
     const serpSql = createMockSql((q, vals) => {
       if (/UPDATE workspace_cookie_pool[\s\S]*cookie_health = 'expired'/i.test(q)) expiredIds.push(Number(vals[1]));
       return [];
     });
+    const hooksByCookie = new Map([
+      [10, createWorkspacePinterestAuthHooks({ sql: serpSql, workspaceId: 1, cookieId: 10, cookieSource: 'workspace:1:pool:10' })],
+      [20, createWorkspacePinterestAuthHooks({ sql: serpSql, workspaceId: 1, cookieId: 20, cookieSource: 'workspace:1:pool:20' })]
+    ]);
     const makeSerpOpts = (cookieId) => ({
       workspaceId: 1, cookieId, cookieSource: `workspace:1:pool:${cookieId}`,
+      authHooks: hooksByCookie.get(cookieId),
       keywordId: 10, keywordText: 'linen lamp', query: 'linen%20lamp',
       rawCookie: `_pinterest_sess=serpSess_${cookieId}_123456; _auth=1`,
       targetCount: 25, maxPages: 1, excludePromoted: true, excludeBoardsAndSuggestions: true,
@@ -255,7 +261,6 @@ describe('134. Batch 1 — Multi-Cookie Pool, Anti-Stampede Failover & Transport
       assert.equal((await executeDualSerpPasses(serpSql, makeSerpOpts(10))).authFetchRes.authExpired, true);
       assert.deepEqual(expiredIds, [10], '3rd 412 on cookie 10 must expire strictly cookie 10');
     });
-    resetSerpAuth412CountsForTest();
 
     // 3b. cluster-intel-http: checkGuardOnStart=true default & www_auth breaker isolation from guest www
     resetAllPinterestCircuitBreakers();

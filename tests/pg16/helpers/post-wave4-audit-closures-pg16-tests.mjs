@@ -37,7 +37,7 @@ import { fetchUniversalPinDossier } from '../../../src/modules/pins/dossier-read
 import { promoteUnresolvedGuestPinsBatch } from '../../../src/modules/pins/batch-writer-joins.mjs';
 import { syncPopularPinsHistory, loadKeywordPopularPinsHistory } from '../../../src/modules/keywords/trends-popular-pins.mjs';
 import { markExistingCreatorPersonal } from '../../../src/modules/creators/competitors-profile-sync-helpers.mjs';
-import { saveWorkspaceCookie, clearWorkspaceCookie } from '../../../src/modules/workspaces/cookie-vault.mjs';
+import { saveWorkspaceCookie, clearWorkspaceCookie } from '../../../src/modules/workspaces/cookie-pool.mjs';
 import { flushAuthTelemetryDelta } from '../../../src/modules/workspaces/auth-session-guard.mjs';
 import { getWorkspaceSettings } from '../../../src/modules/workspaces/settings-store.mjs';
 import { fetchDueWatchlistPinSeeds } from '../../../scripts/lib/cluster-intel-staging.mjs';

@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import { CircuitBreakerOpenError, globalPinterestAuthCircuitBreaker, resetAllPinterestCircuitBreakers } from '../src/lib/circuit-breaker.mjs';
 import { globalPinterestAimdController } from '../src/core/pinterest/aimd-controller.mjs';
 import { createShardCookiePoolSession, createWorkspacePinterestAuthHooks } from '../src/modules/workspaces/auth-session-guard.mjs';
-import { fetchSerpSearchPages, readStandaloneSerp412Count, resetSerpAuth412CountsForTest } from '../src/modules/keywords/serp-crawler-fetch.mjs';
+import { fetchSerpSearchPages } from '../src/modules/keywords/serp-crawler-fetch.mjs';
 import { evaluateSerpSideCompletion, executeDualSerpPasses } from '../src/modules/keywords/serp-crawler-dual.mjs';
 import { executeZoneASerpAuthBurst } from '../src/modules/keywords/serp-crawler-shard-ctx.mjs';
 import { crawlKeywordSERP } from '../src/modules/keywords/serp-crawler.mjs';
@@ -50,12 +50,16 @@ function createPoolDb(cookieIds = [10, 20], cookieHealth = 'valid') {
     if (/SELECT[\s\S]*FROM workspace_cookie_pool/i.test(q)) {
       return /WHERE id =/i.test(q) ? (rows.has(Number(vals[0])) ? [{ ...rows.get(Number(vals[0])) }] : []) : Array.from(rows.values()).map((r) => ({ ...r }));
     }
-    if (/UPDATE workspace_cookie_pool[\s\S]*SET auth_cooldown_until = GREATEST/i.test(q)) {
-      const [sec, cid] = [Number(vals[0]), Number(vals[1])];
-      const iso = new Date(Date.now() + sec * 1000).toISOString();
-      cooldownWrites.push({ cookieId: cid, sec });
-      if (rows.has(cid)) rows.get(cid).auth_cooldown_until = iso;
-      return [{ id: cid, auth_cooldown_until: iso }];
+    if (/UPDATE workspace_cookie_pool[\s\S]*SET aimd_target_rps =/i.test(q)) {
+      const hasCd = /auth_cooldown_until = GREATEST/i.test(q);
+      const [nextRps, nextStrikes, cid, expectedGen] = [Number(vals[0]), Number(vals[1]), Number(hasCd ? vals[5] : vals[2]), Number(hasCd ? vals[7] : vals[4])];
+      const row = rows.get(cid);
+      if (row && Number(row.aimd_generation || 1) !== expectedGen) return [];
+      const nextGen = (row ? Number(row.aimd_generation || 1) : expectedGen) + 1;
+      const iso = hasCd ? new Date(Date.now() + Number(vals[4]) * 1000).toISOString() : (row?.auth_cooldown_until ?? null);
+      if (hasCd) cooldownWrites.push({ cookieId: cid, sec: Number(vals[4]) });
+      if (row) Object.assign(row, { aimd_target_rps: nextRps, backoff_strike_count: nextStrikes, aimd_generation: nextGen, auth_cooldown_until: iso });
+      return [{ id: cid, aimd_target_rps: nextRps, aimd_generation: nextGen, backoff_strike_count: nextStrikes, auth_cooldown_until: iso }];
     }
     if (/UPDATE workspace_cookie_pool[\s\S]*SET cookie_health = 'valid'/i.test(q)) {
       const cid = Number(vals[0]); validWrites.push(cid); if (rows.has(cid)) rows.get(cid).cookie_health = 'valid'; return [];
@@ -68,39 +72,16 @@ function createPoolDb(cookieIds = [10, 20], cookieHealth = 'valid') {
   return { sql, rows, cooldownWrites, validWrites };
 }
 
-function attachOracleSeam(session, sql, workspaceId = 2) {
+function attachOracleSeam(session) {
   const calls = [];
-  if (typeof session.recordSerpGuestOracleOutcome === 'function') {
-    const orig = session.recordSerpGuestOracleOutcome.bind(session);
-    session.recordSerpGuestOracleOutcome = async (args) => { const res = await orig(args); calls.push({ args, res }); return res; };
-    return { session, calls };
-  }
-  const strikes = new Map();
-  session.recordSerpGuestOracleOutcome = async ({ cookieId, authOrganic = 0, guestOrganic = 0 } = {}) => {
-    const cid = Number(cookieId);
-    let res = { triggered: false, failover: false, strikes: strikes.get(cid) || 0 };
-    if (Number(authOrganic) > 0) { strikes.set(cid, 0); res = { triggered: false, failover: false, strikes: 0 }; }
-    else if (Number(guestOrganic) >= 10) {
-      const next = (strikes.get(cid) || 0) + 1;
-      if (next >= 3) {
-        strikes.set(cid, 0);
-        const slot = session.getSlotById(cid);
-        if (slot) slot.cooldownUntilMs = Date.now() + 180_000;
-        if (typeof sql === 'function') {
-          await sql`UPDATE workspace_cookie_pool SET auth_cooldown_until = GREATEST(COALESCE(auth_cooldown_until, NOW()), NOW() + (${180} * INTERVAL '1 second')) WHERE id = ${cid} AND workspace_id = ${workspaceId};`;
-        }
-        res = { triggered: true, failover: true, cooldownSec: 180, nextSafeRps: 1.0 };
-      } else { strikes.set(cid, next); res = { triggered: false, failover: false, strikes: next }; }
-    }
-    calls.push({ args: { cookieId: cid, authOrganic, guestOrganic }, res });
-    return res;
-  };
+  const orig = session.recordSerpGuestOracleOutcome.bind(session);
+  session.recordSerpGuestOracleOutcome = async (args) => { const res = await orig(args); calls.push({ args, res }); return res; };
   return { session, calls };
 }
 
 describe('219.1 Hole A — deferAuthSuccess & Zero Auth Double-Sleep', () => {
   it('never resets 412 or calls onAuthSuccess on 0-organic 200 OK, and calls onAuthSuccess once with 0 inter-page Auth sleep on >0 organic', async () => {
-    resetTransport(); resetSerpAuth412CountsForTest();
+    resetTransport();
     try {
       const rawCookie = '_pinterest_sess=prb_holeA_71_abcdef123456; _auth=1';
       let seq = 0;
@@ -108,11 +89,13 @@ describe('219.1 Hole A — deferAuthSuccess & Zero Auth Double-Sleep', () => {
         seq += 1;
         return (seq <= 2 || seq === 4) ? new Response('412', { status: 412 }) : okJson({ resource_response: { bookmark: '-end-', data: { results: [] } } });
       }, async () => {
-        assert.deepEqual([(await fetchSerpSearchPages({ query: 'oak', mode: 'auth', rawCookie, cookieId: 71 })).consecutive412, readStandaloneSerp412Count(71)], [1, 1]);
-        assert.deepEqual([(await fetchSerpSearchPages({ query: 'oak', mode: 'auth', rawCookie, cookieId: 71 })).consecutive412, readStandaloneSerp412Count(71)], [2, 2]);
-        const sb = await fetchSerpSearchPages({ query: 'oak', mode: 'auth', rawCookie, cookieId: 71 });
-        assert.deepEqual([sb.organicPinsCollected, sb.consecutive412, sb.authExpired, readStandaloneSerp412Count(71)], [0, 2, false, 2]);
-        const exp = await fetchSerpSearchPages({ query: 'oak', mode: 'auth', rawCookie, cookieId: 71 });
+        const c1 = await fetchSerpSearchPages({ query: 'oak', mode: 'auth', rawCookie, cookieId: 71, initialConsecutive412: 0 });
+        assert.equal(c1.consecutive412, 1);
+        const c2 = await fetchSerpSearchPages({ query: 'oak', mode: 'auth', rawCookie, cookieId: 71, initialConsecutive412: c1.consecutive412 });
+        assert.equal(c2.consecutive412, 2);
+        const sb = await fetchSerpSearchPages({ query: 'oak', mode: 'auth', rawCookie, cookieId: 71, initialConsecutive412: c2.consecutive412 });
+        assert.deepEqual([sb.organicPinsCollected, sb.consecutive412, sb.authExpired], [0, 2, false]);
+        const exp = await fetchSerpSearchPages({ query: 'oak', mode: 'auth', rawCookie, cookieId: 71, initialConsecutive412: sb.consecutive412 });
         assert.deepEqual([exp.authExpired, exp.consecutive412], [true, 3]);
       });
 
@@ -148,11 +131,11 @@ describe('219.1 Hole A — deferAuthSuccess & Zero Auth Double-Sleep', () => {
         assert.deepEqual([pageNo, res.organicPinsCollected, successCalls, state.consecutive412Count, res.emptyPageOnContinuation], [2, 25, 1, 0, false]);
         assert.ok(elapsedMs < 1500, `Auth multi-page fetch must NOT incur 2500-4000ms inter-page sleep (took ${elapsedMs}ms)`);
       });
-    } finally { resetSerpAuth412CountsForTest(); resetTransport(); }
+    } finally { resetTransport(); }
   });
 
   it('counts Auth SERP HTTP 2xx pages 1:1 (never N+1) on pool & single-cookie authHooks while persisting valid & resetting 412', async () => {
-    resetTransport(); resetSerpAuth412CountsForTest();
+    resetTransport();
     try {
       const db = createPoolDb([81, 82], 'untested');
       const pCk = mkCookie(81, 'telPool', { cookieHealth: 'untested' }), sCk = mkCookie(82, 'telSingle', { cookieHealth: 'untested' });
@@ -174,7 +157,7 @@ describe('219.1 Hole A — deferAuthSuccess & Zero Auth Double-Sleep', () => {
         assert.deepEqual([out.authPagesSucceeded, out.organicPinsCollected, sHooks.getState().pendingRequests, sHooks.getState().consecutive412Count, sHooks.getState().validatedPersisted, db.rows.get(82).cookie_health], [1, 10, 1, 0, true, 'valid']);
       });
       assert.deepEqual([await pool.flushTelemetry(), await sHooks.flushTelemetry(), pHooks.getState().pendingRequests, sHooks.getState().pendingRequests, db.rows.get(81).auth_daily_requests, db.rows.get(82).auth_daily_requests, db.validWrites], [2, 1, 0, 0, 2, 1, [81, 82]]);
-    } finally { resetSerpAuth412CountsForTest(); resetTransport(); }
+    } finally { resetTransport(); }
   });
 });
 
@@ -399,7 +382,9 @@ describe('219.5 Fleet Pacing & Once-Per-Shard Cookie-Aware Phase Stagger', () =>
         sleepFn: async (ms) => { events.push(`sleep:${ms}`); }
       }));
       assert.deepEqual(batchRes, { serpSuccessCount: 3, serpErrorCount: 0, allFailed: false });
-      assert.deepEqual([staggerCalls, events.slice(0, 3), events.at(-1)], [1, ['compute_stagger', 'sleep:250', 'fetch'], 'flush']);
+      assert.deepEqual([staggerCalls, events.slice(0, 3), events.includes('flush')], [1, ['compute_stagger', 'sleep:250', 'fetch'], false]);
+      await fakeCache.flushAll();
+      assert.equal(events.at(-1), 'flush');
     } finally { resetTransport(); }
   });
 });

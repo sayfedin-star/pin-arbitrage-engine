@@ -253,12 +253,21 @@ describe('121.3 Pillar 3 — 20-Shard Parallel Auth, Uncapped Newborn + Intra-Sh
     // 1. 20-shard parallel Auth: >1200 daily volume, 0 lease_busy, batched telemetry flush, 1st 429 cooldown gate
     let flushSqlCalls = 0;
     let cooldownWrites = 0;
-    const authSql = createMockSql((q) => {
+    let aimdGen = 1;
+    let aimdRps = 2.0;
+    let aimdStrikes = 0;
+    const authSql = createMockSql((q, vals) => {
       if (/FROM workspace_cookie_pool/i.test(q)) {
-        return [{ id: 1, workspace_id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: '2026-12-19', auth_daily_requests: 1500 }];
+        return [{ id: 1, workspace_id: 1, is_enabled: true, cookie_health: 'valid', auth_cooldown_until: null, auth_daily_date: '2026-12-19', auth_daily_requests: 1500, aimd_target_rps: aimdRps, aimd_generation: aimdGen, backoff_strike_count: aimdStrikes }];
       }
       if (/auth_daily_requests\s*=\s*CASE/i.test(q)) { flushSqlCalls += 1; return [{ auth_daily_requests: 1525 }]; }
-      if (/SET\s+auth_cooldown_until/i.test(q)) { cooldownWrites += 1; return [{ auth_cooldown_until: new Date(Date.now() + 900_000).toISOString() }]; }
+      if (/auth_cooldown_until\s*=\s*GREATEST/i.test(q)) {
+        cooldownWrites += 1;
+        aimdGen += 1;
+        aimdRps = Number(vals?.[0] ?? aimdRps);
+        aimdStrikes = Number(vals?.[1] ?? aimdStrikes);
+        return [{ id: 1, aimd_target_rps: aimdRps, aimd_generation: aimdGen, backoff_strike_count: aimdStrikes, auth_cooldown_until: new Date(Date.now() + 900_000).toISOString() }];
+      }
       return [];
     });
     const shardResults = await Promise.all(Array.from({ length: 20 }, (_, i) =>
