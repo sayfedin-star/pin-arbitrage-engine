@@ -323,6 +323,13 @@ export class NewbornCookieRouter {
       if (effectiveAllowGuestRetry) {
         return await this._execGuestFallback(u, options);
       }
+      const lastWireRes = failoverOut.lastResult && !failoverOut.lastResult.localAuthBlocked
+        ? failoverOut.lastResult.res
+        : null;
+      if (lastWireRes?.status === 401) {
+        if (lastWireRes.usedAuthCookie) this.telemetry.authZoneRequests++;
+        return this.poolSession.size > 1 ? { ...lastWireRes, skippedAuthOnly: true } : lastWireRes;
+      }
       this.telemetry.skippedAuthOnlyEndpoints++;
       return {
         ok: false,
