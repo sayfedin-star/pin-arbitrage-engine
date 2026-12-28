@@ -134,7 +134,8 @@ async function proveCatalogToastDeadTupleAndStorageIsolation(sql, databaseUrl) {
     const [ksppMeta] = await sql`SELECT pg_total_relation_size('public.keyword_serp_promoted_pins'::regclass)::bigint AS rel_bytes, COUNT(*)::int AS total_rows FROM public.keyword_serp_promoted_pins;`;
     const expEst = (n) => Math.round(Number(ksppMeta.rel_bytes) * (n / Math.max(n, Number(ksppMeta.total_rows))));
     const promCap = [];
-    await readWorkspacePromotedAdsTelemetry(createExplainRecorder(sql, promCap), ws1);
+    const promRec = createExplainRecorder(sql.noRetry || sql, promCap);
+    await readWorkspacePromotedAdsTelemetry(new Proxy(promRec, { get: (t, p, r) => (p === 'noRetry' ? t : Reflect.get(t, p, r)) }), ws1);
     const promExp = await runWarmedCapturedExplain(sql, promCap[0], { warmup: 1, samples: 3 });
     const [promNodes, hasRel] = [[], (n, rel) => Boolean(n && typeof n === 'object' && (n['Relation Name'] === rel || (Array.isArray(n.Plans) && n.Plans.some((c) => hasRel(c, rel)))))];
     const walkProm = (n) => { if (!n || typeof n !== 'object') return; promNodes.push(n); if (Array.isArray(n.Plans)) n.Plans.forEach(walkProm); };
