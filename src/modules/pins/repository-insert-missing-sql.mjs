@@ -11,10 +11,10 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
-import { FORBIDDEN_UMP_METADATA_KEYS } from '../../domain/pin-intelligence-meta.mjs';
+import { BLOATED_UMP_METADATA_KEYS, FORBIDDEN_UMP_METADATA_KEYS } from '../../domain/pin-intelligence-meta.mjs';
 import { buildDomainOfficialUsernameFromMetaSql } from './repository-upsert-meta-sql.mjs';
 
-export const TOAST_BLOAT_ARRAY_LITERAL = "ARRAY['rich_metadata','story_pin_data','carousel_data','embed_data','native_pin_stats','pin_join_annotations','shopping_data','videos','images','raw_pin']::text[]";
+export const TOAST_BLOAT_ARRAY_LITERAL = `ARRAY[${BLOATED_UMP_METADATA_KEYS.map((k) => `'${k}'`).join(',')}]::text[]`;
 export const FORBIDDEN_META_ARRAY_LITERAL = `ARRAY[${FORBIDDEN_UMP_METADATA_KEYS.map((k) => `'${k}'`).join(',')}]::text[]`;
 
 export function buildCapVisualAnnotationsSql(tx, colExpr) {

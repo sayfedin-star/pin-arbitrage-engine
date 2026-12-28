@@ -12,7 +12,7 @@ import {
   MAX_VISUAL_ANNOTATION_TAGS,
   sanitizeVisualAnnotations
 } from '../../domain/pin-intelligence-titles.mjs';
-import { resolveNonSelfRootPinId } from '../../domain/pin-intelligence-slim.mjs';
+import { resolveNonSelfRootPinId, slimAnnotationsWithLinks } from '../../domain/pin-intelligence-slim.mjs';
 import { normalizeCanonicalCreationMethod } from '../../domain/normalizers.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../workspaces/settings-helpers.mjs';
 import { extractCanonicalUmpFields, safeParseIsoTimestamp } from './ingest-normalizer.mjs';
@@ -37,7 +37,6 @@ function buildSyncMetadataPayload(
   const rawMetaToStore = {
     alt_text: scrapedPin.alt_text || scrapedPin.seo_title || '',
     description: scrapedPin.description || '',
-    board_name: scrapedPin.board_name || '',
     creation_method: canonicalSyncMethod,
     method: canonicalSyncMethod,
     is_carousel: isCarousel,
@@ -182,14 +181,7 @@ export function prepareFourPillarSyncInput(scrapedPin, cleanPinId) {
   const rawLinkedAnnotations = Array.isArray(scrapedPin.annotations_with_links) && scrapedPin.annotations_with_links.length > 0
     ? scrapedPin.annotations_with_links
     : (Array.isArray(scrapedPin.annotations) ? scrapedPin.annotations.filter((a) => a && typeof a === 'object' && (a.url || a.idea_id)) : []);
-  const cleanLinkedAnnotations = rawLinkedAnnotations
-    .map((a) => ({
-      name: typeof a?.name === 'string' ? a.name.trim() : '',
-      idea_id: a?.idea_id ? String(a.idea_id).trim() : null,
-      url: typeof a?.url === 'string' && a.url.trim() ? a.url.trim() : null
-    }))
-    .filter((a) => a.name.length >= 2 && !/^\[object\s+object\]$/i.test(a.name))
-    .slice(0, MAX_VISUAL_ANNOTATION_TAGS);
+  const cleanLinkedAnnotations = slimAnnotationsWithLinks(rawLinkedAnnotations) || [];
 
   const mappedAnnotations = sanitizeVisualAnnotations(
     (scrapedPin.has_linked_annotations && Array.isArray(scrapedPin.annotations) && scrapedPin.annotations.length > 0)

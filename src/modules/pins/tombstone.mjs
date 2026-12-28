@@ -14,7 +14,7 @@
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { isPinTombstoned, buildCanonicalTombstoneMetadata, resolveCanonicalDeletedStatus } from '../../lib/live-pin-sql.mjs';
-import { FORBIDDEN_UMP_METADATA_KEYS } from '../../domain/pin-intelligence-meta.mjs';
+import { BLOATED_UMP_METADATA_KEYS, FORBIDDEN_UMP_METADATA_KEYS } from '../../domain/pin-intelligence-meta.mjs';
 import { isValidNumericPinId, toSafePgIsoTimestamp } from '../../domain/pg-payload-guards.mjs';
 
 const STRICT_ISO_PRESERVE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
@@ -29,10 +29,7 @@ function validateTombstoneTimestamp(raw) {
   return iso;
 }
 
-const TOMBSTONE_STRIP_METADATA_KEYS = Object.freeze([
-  'visual_annotations', 'rich_metadata', 'story_pin_data', 'carousel_data', 'embed_data',
-  'native_pin_stats', 'pin_join_annotations', 'shopping_data', 'videos', 'images', 'raw_pin'
-]);
+const TOMBSTONE_STRIP_METADATA_KEYS = Object.freeze(['visual_annotations', ...BLOATED_UMP_METADATA_KEYS]);
 
 const TOMBSTONE_STRIP_KEYS_LITERAL = `ARRAY[${[...TOMBSTONE_STRIP_METADATA_KEYS, ...FORBIDDEN_UMP_METADATA_KEYS].map((k) => `'${k}'`).join(',')}]::text[]`;
 

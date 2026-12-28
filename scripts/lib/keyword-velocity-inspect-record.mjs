@@ -10,7 +10,7 @@ import {
   MAX_VISUAL_ANNOTATION_TAGS,
   sanitizeVisualAnnotations
 } from '../../src/domain/pin-intelligence-titles.mjs';
-import { resolveNonSelfRootPinId } from '../../src/domain/pin-intelligence-slim.mjs';
+import { resolveNonSelfRootPinId, slimAnnotationsWithLinks } from '../../src/domain/pin-intelligence-slim.mjs';
 import { evaluateLivePinMetricAcceptance } from '../../src/lib/math-hydration.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { resolvePinKeywordId } from './keyword-velocity-guard.mjs';
@@ -133,14 +133,7 @@ export function buildInspectedPinRecord(
   const rawLinkedAnnotations = Array.isArray(detail?.annotations_with_links) && detail.annotations_with_links.length > 0
     ? detail.annotations_with_links
     : (Array.isArray(detail?.annotations) ? detail.annotations.filter((a) => a && typeof a === 'object' && (a.url || a.idea_id)) : []);
-  const cleanLinkedAnnotations = rawLinkedAnnotations
-    .map((a) => ({
-      name: typeof a?.name === 'string' ? a.name.trim() : '',
-      idea_id: a?.idea_id ? String(a.idea_id).trim() : null,
-      url: typeof a?.url === 'string' && a.url.trim() ? a.url.trim() : null
-    }))
-    .filter((a) => a.name.length >= 2 && !/^\[object\s+object\]$/i.test(a.name))
-    .slice(0, MAX_VISUAL_ANNOTATION_TAGS);
+  const cleanLinkedAnnotations = slimAnnotationsWithLinks(rawLinkedAnnotations) || [];
 
   const isVerifiedLiveDeepFetch = Boolean(
     fetchRes?.ok === true &&
@@ -194,15 +187,13 @@ export function buildInspectedPinRecord(
     domain_official_user: detail?.domain_official_user?.username ? detail.domain_official_user : (meta.domain_official_user || null),
     board_pin_count: validBoardCount,
     board_order_modified_at: detail?.board_order_modified_at || meta.board_order_modified_at || null,
-    board_cover_url: detail?.board_cover_url || meta.board_cover_url || null,
-    board_thumbnail_url: detail?.board_thumbnail_url || meta.board_thumbnail_url || null,
     image_dimensions: detail?.image_dimensions || meta.image_dimensions || null,
     rich_metadata: detail?.rich_metadata || meta.rich_metadata || null,
     article_published_at: detail?.article_published_at || detail?.rich_metadata?.article_published_at || meta.article_published_at || null,
     seo_related_interests: Array.isArray(detail?.seo_related_interests) && detail.seo_related_interests.length > 0 ? detail.seo_related_interests : (meta.seo_related_interests || []),
     category_breadcrumbs: Array.isArray(detail?.category_breadcrumbs) && detail.category_breadcrumbs.length > 0 ? detail.category_breadcrumbs : (meta.category_breadcrumbs || []),
     visual_objects: Array.isArray(detail?.visual_objects) && detail.visual_objects.length > 0 ? detail.visual_objects : (meta.visual_objects || []),
-    annotations_with_links: cleanLinkedAnnotations.length > 0 ? cleanLinkedAnnotations : (meta.annotations_with_links || []),
+    annotations_with_links: cleanLinkedAnnotations.length > 0 ? cleanLinkedAnnotations : (slimAnnotationsWithLinks(meta.annotations_with_links) || []),
     deep_dna_checked_at: deepDnaCheckedAt,
     ...(emptyAnnotationRetriedAt ? { empty_annotation_retried_at: emptyAnnotationRetriedAt } : {}),
     ...(shouldStampAttemptUtc ? { hydration_attempted_utc: todayUtcIso } : {}),

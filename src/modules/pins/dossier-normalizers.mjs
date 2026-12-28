@@ -9,6 +9,7 @@ import { parseJsonArray } from '../../utils.mjs';
 import { extractIdeaIdFromUrl as extractIdeaIdFromAnnotationUrl } from '../../core/pinterest/pin-formatter-annotations.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal, resolveCanonicalPinFormat } from '../../domain/pin-format.mjs';
 import { normalizePinterestInterestId } from '../../domain/interest-slug.mjs';
+import { resolveCanonicalAnnotationIdeaUrl } from '../../domain/pin-intelligence-slim.mjs';
 import { normalizeCanonicalCreationMethod, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import {
   decodeWireTextOnce,
@@ -162,11 +163,15 @@ function extractLinkedAnnotationsFromRaw(raw) {
     const rawName = toSafePrimitiveString(item.name || item.label || item.tag || item.term || '');
     const name = decodeWireTextOnce(rawName, isWireDecoded(item) || listDecoded).trim();
     if (name.length < 2 || /^\[object\s+object\]$/i.test(name)) continue;
-    const url = typeof item.url === 'string' && item.url.trim()
+    const hasRawUrl = typeof item.url === 'string' && item.url.trim().length > 0;
+    const rawUrl = hasRawUrl
       ? sanitizeWireUrlOrRelativePath(item.url, { pinterestBase: true })
       : null;
-    const rawId = item.idea_id ?? item.annotation_id ?? item.id ?? extractIdeaIdFromAnnotationUrl(url);
-    const ideaId = normalizePinterestInterestId(rawId);
+    const ideaId = normalizePinterestInterestId(item.idea_id ?? item.annotation_id ?? item.id)
+      || extractIdeaIdFromAnnotationUrl(rawUrl ? rawUrl.split('#')[0] : null);
+    const url = (hasRawUrl && !rawUrl)
+      ? null
+      : resolveCanonicalAnnotationIdeaUrl(name, ideaId, rawUrl || '', { absolute: true });
     if (url || ideaId) out.push(markWireDecoded({ name, idea_id: ideaId, url }));
   }
   return markWireDecoded(out);
